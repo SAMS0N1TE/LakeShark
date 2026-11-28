@@ -18,6 +18,7 @@
 
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
+#include "../../ls_deskframe.h"
 #include "../../ls_braille.h"
 #include "../../ls_glyph.h"
 #include "../../ls_options.h"
@@ -52,6 +53,7 @@ static char s_hint[96] = "R radio  L listen  P pin  N name  O options";
 /* What is listening, and how. */
 typedef enum { SRC_NONE, SRC_SDR, SRC_LR } src_t;
 static src_t s_src;
+static int64_t s_since_us;        /* listening since, 0 when not */
 static bool s_listen = true;      /* listening while open, unless paused */
 static char s_why[64];
 
@@ -85,6 +87,7 @@ static void stop(void)
         if (e && (ls_exp_running() == e || ls_exp_wanted() == e)) ls_exp_stop();
     }
     s_src = SRC_NONE;
+    s_since_us = 0;
 }
 
 static void start(void)
@@ -93,6 +96,7 @@ static void start(void)
     s_why[0] = 0;
     if (!s_listen) return;
     const ls_rsel_radio_t r = radio();
+    s_since_us = esp_timer_get_time();
     if (r == LS_RSEL_SDR_RTL || r == LS_RSEL_SDR_HACKRF) {
         ls_tui_radio_want("REC");
         const bool scan = s_centre >= N_CENTRES;
@@ -487,9 +491,226 @@ static void list(tui_surface *sf, tui_rect r, const lsm_meter_t *sel, int64_t no
     if (!s_n) str(sf, in, in.x + 1, in.y, in.w - 2, s_show ? "No pinned meters" : "None yet", NOTE);
 }
 
+/* ---------------------------------------------------------- the street --
+   A house a meter heard, drawn oblique: gable end, long wall, the meter on
+   the wall in its protocol's hue. The meter lights when its reading lands.
+   With none heard yet the street's houses keep their meters dark. 5 rows,
+   10 across. */
+static void house(tui_surface *sf, tui_rect c, int x, int y, uint8_t meter_at, char meter, bool lit)
+{
+    const uint8_t roof = INK(TUI_RED), wall = INK(TUI_CYAN), win = INK(TUI_YELLOW);
+    tui_hline(sf, c, x + 3, y, 5, '_', roof);
+    tui_put_char(sf, c, x + 2, y + 1, '/', roof);
+    tui_put_char(sf, c, x + 3, y + 1, '\\', roof);
+    tui_put_char(sf, c, x + 8, y + 1, '\\', roof);
+    tui_put_char(sf, c, x + 1, y + 2, '/', roof);
+    tui_put_char(sf, c, x + 4, y + 2, '\\', roof);
+    tui_hline(sf, c, x + 5, y + 2, 4, '_', roof);
+    tui_put_char(sf, c, x + 9, y + 2, '\\', roof);
+    for (int r = 3; r <= 4; r++) {
+        tui_put_char(sf, c, x + 1, y + r, '|', wall);
+        tui_put_char(sf, c, x + 4, y + r, '|', wall);
+        tui_put_char(sf, c, x + 9, y + r, '|', wall);
+    }
+    str(sf, c, x + 2, y + 3, 2, "[]", win);
+    tui_hline(sf, c, x + 2, y + 4, 2, '_', wall);
+    tui_hline(sf, c, x + 5, y + 4, 4, '_', wall);
+    tui_put_char(sf, c, x + 6, y + 3, '[', meter_at);
+    tui_put_char(sf, c, x + 7, y + 3, meter, meter_at);
+    tui_put_char(sf, c, x + 8, y + 3, ']', meter_at);
+    if (lit) {
+        str(sf, c, x + 10, y + 2, 1, ")", WHEEL);
+        str(sf, c, x + 10, y + 3, 2, "))", WHEEL);
+    }
+}
+
+/* The street: houses, then each one's name and rate. 7 rows. */
+static void street(tui_surface *sf, tui_rect r, const lsm_meter_t *sel, int64_t now_us)
+{
+    const int per = 12, fit = (r.w - 2) / per;
+    const int shown = s_n < fit ? s_n : fit;
+    const int x0 = r.x + (r.w - shown * per) / 2;
+    tui_hline(sf, r, r.x + 1, r.y + 4, r.w - 2, '_', GHOST);     /* the kerb */
+    for (int k = 0; k < shown; k++) {
+        const lsm_meter_t *m = &s_view.m[s_order[k]];
+        const uint8_t hue = proto_hue(m->proto);
+        const bool fresh = now_us < s_lamp_until && m->last_s == s_last_heard;
+        const int x = x0 + k * per;
+        house(sf, r, x, r.y, fresh ? WHEEL : INK(hue | TUI_BRIGHT), fresh ? '*' : 'o', fresh);
+        char t[16];
+        if (m->name[0]) snprintf(t, sizeof(t), "%.9s", m->name);
+        else snprintf(t, sizeof(t), "..%s", m->id + (strlen(m->id) > 4 ? strlen(m->id) - 4 : 0));
+        const int n = (int)strlen(t);
+        str(sf, r, x + 5 - n / 2, r.y + 5, n, t, m == sel ? INK(hue | TUI_BRIGHT) : VALUE);
+        if (m == sel) tui_put_char(sf, r, x + 4 - n / 2, r.y + 5, '>', INK(hue | TUI_BRIGHT));
+        fmt_rate(t, sizeof(t), lsm_rate_per_hour(m));
+        strncat(t, "/h", sizeof(t) - strlen(t) - 1);
+        str(sf, r, x + 5 - (int)strlen(t) / 2, r.y + 6, (int)strlen(t), t, INK(hue));
+    }
+    if (s_n > shown) {
+        char t[12];
+        snprintf(t, sizeof(t), "+%d", s_n - shown);
+        str(sf, r, r.x + r.w - 1 - (int)strlen(t), r.y + 3, (int)strlen(t), t, NOTE);
+    }
+}
+
+/* When each meter's kept readings landed, a lane a meter, braille ticks
+   on a clock that runs to now; the newest tick lights while the lamp is
+   lit. Lanes + 1 rows. */
+static void lanes(tui_surface *sf, tui_rect r, int rows, const lsm_meter_t *sel, int64_t now_s, int64_t now_us)
+{
+    const int lx = r.x + 7, w = r.x + r.w - 1 - lx;
+    if (w < 12 || rows < 1) return;
+    /* the window: the oldest kept point shown, to the hour, 1 to 12 hours */
+    int64_t oldest = now_s;
+    for (int k = 0; k < s_n && k < rows; k++) {
+        const lsm_meter_t *m = &s_view.m[s_order[k]];
+        if (m->count && lsm_point(m, 0)->t < oldest) oldest = lsm_point(m, 0)->t;
+    }
+    int hours = (int)((now_s - oldest + 3599) / 3600);
+    if (hours < 1) hours = 1;
+    if (hours > 12) hours = 12;
+    const int64_t span = (int64_t)hours * 3600, t0 = now_s - span;
+    for (int k = 0; k < s_n && k < rows; k++) {
+        const lsm_meter_t *m = &s_view.m[s_order[k]];
+        const uint8_t hue = proto_hue(m->proto);
+        const int y = r.y + k;
+        char t[8];
+        if (m->name[0]) snprintf(t, sizeof(t), "%.5s", m->name);
+        else snprintf(t, sizeof(t), "%.5s", m->id + (strlen(m->id) > 5 ? strlen(m->id) - 5 : 0));
+        str(sf, r, r.x + 1, y, 5, t, m == sel ? INK(hue | TUI_BRIGHT) : NOTE);
+        uint8_t bits[160] = {0};
+        const int cells = w < 160 ? w : 160;
+        int newest = -1;
+        for (int i = 0; i < m->count; i++) {
+            const int64_t t = lsm_point(m, i)->t;
+            if (t < t0) continue;
+            const int px = (int)((t - t0) * (cells * 2 - 1) / span);
+            bits[px / 2] |= ls_braille_column(4, px & 1);
+            if (px / 2 > newest) newest = px / 2;
+        }
+        const bool fresh = now_us < s_lamp_until && m->last_s == s_last_heard;
+        for (int x = 0; x < cells; x++) {
+            if (bits[x]) ls_braille_put(sf, r, lx + x, y, (int16_t)(0x2800 | bits[x]),
+                                        x == newest && fresh ? WHEEL : INK(hue | (x == newest ? TUI_BRIGHT : 0)));
+            else tui_put_char(sf, r, lx + x, y, x % 2 ? ' ' : '.', GHOST);
+        }
+    }
+    /* the clock under them: an hour a tick */
+    const int ay = r.y + (rows < s_n ? rows : s_n);
+    for (int x = 0; x < w; x++) tui_put_char(sf, r, lx + x, ay, '-', GHOST);
+    for (int h = 0; h <= hours; h++) tui_put_char(sf, r, lx + (int)((int64_t)h * (w - 1) / hours), ay, '+', NOTE);
+    char t[16];
+    snprintf(t, sizeof(t), "%dh ago", hours);
+    str(sf, r, r.x + 1, ay, 6, t, NOTE);
+    str(sf, r, r.x + r.w - 4, ay, 3, "now", NOTE);
+}
+
+/* ------------------------------------------------------------ the idle --
+   Nothing heard yet: the band and where in it this radio listens, the
+   street with its meters still dark, the meter face, and how long it has
+   listened on a clock with a tick every 30 s (the slowest meters take a
+   few minutes). */
+static void band(tui_surface *sf, tui_rect a, int y)
+{
+    const int x0 = a.x + 2, w = a.w - 4;
+    const double lo = 902.0, hi = 928.0;
+    str(sf, a, x0, y, 8, "902", NOTE);
+    str(sf, a, x0 + w / 2 - 1, y, 3, "915", NOTE);
+    str(sf, a, x0 + w - 7, y, 7, "928 MHz", NOTE);
+    for (int k = 0; k < w; k++) {
+        const int mhz0 = (int)(lo + (hi - lo) * k / w), mhz1 = (int)(lo + (hi - lo) * (k + 1) / w);
+        tui_put_char(sf, a, x0 + k, y + 1, mhz1 != mhz0 ? (mhz1 % 5 == 0 ? '+' : ':') : '-', mhz1 != mhz0 && mhz1 % 5 == 0 ? NOTE : GHOST);
+    }
+    double f0 = 0, f1 = 0;
+    char t[48] = "";
+    if (s_src == SRC_SDR) {
+        rec_ism_listen_t st;
+        rec_ism_listen_status(&st);
+        if (st.plan_n > 1)
+            for (int i = 0; i < N_CENTRES; i++) {
+                const int x = x0 + (int)((CENTRES[i] / 1e6 - lo) / (hi - lo) * w);
+                tui_put_char(sf, a, x, y + 2, '^', INK(TUI_CYAN));
+            }
+        f0 = st.hz / 1e6 - 0.125;
+        f1 = st.hz / 1e6 + 0.125;
+        snprintf(t, sizeof(t), "%s hears %.3f-%.3f%s", ls_rsel_name(radio()), f0, f1, st.plan_n > 1 ? ", hopping" : "");
+    } else if (s_src == SRC_LR) {
+        f0 = 911.5;
+        f1 = 913.7;
+        snprintf(t, sizeof(t), "%s hears %.1f-%.1f", ls_rsel_name(LS_RSEL_LORA), f0, f1);
+    }
+    if (f1 > f0) {
+        int a0 = x0 + (int)((f0 - lo) / (hi - lo) * w), a1 = x0 + (int)((f1 - lo) / (hi - lo) * w);
+        if (a1 < a0) a1 = a0;
+        for (int x = a0; x <= a1; x++) tui_put_char(sf, a, x, y + 1, '=', INK(TUI_GREEN | TUI_BRIGHT));
+        tui_put_char(sf, a, (a0 + a1) / 2, y + 2, '^', INK(TUI_GREEN | TUI_BRIGHT));
+    } else snprintf(t, sizeof(t), "not listening");
+    const int n = (int)strlen(t);
+    str(sf, a, a.x + (a.w - n) / 2, y + 3, n, t, f1 > f0 ? INK(TUI_GREEN) : NOTE);
+}
+
+static void listen_clock(tui_surface *sf, tui_rect a, int y, int64_t now_us)
+{
+    const int x0 = a.x + 2, w = a.w - 4;
+    const int64_t s = s_since_us && s_src != SRC_NONE ? (now_us - s_since_us) / 1000000 : -1;
+    const int scale = s < 300 ? 300 : s < 900 ? 900 : 3600;     /* 5, 15, 60 minutes */
+    char t[48];
+    if (s >= 0) snprintf(t, sizeof(t), "listening %lldm %02llds", (long long)(s / 60), (long long)(s % 60));
+    else snprintf(t, sizeof(t), "not listening");
+    str(sf, a, x0, y, w, t, s >= 0 ? VALUE : NOTE);
+    snprintf(t, sizeof(t), "a tick every %s", scale == 300 ? "30 s" : scale == 900 ? "minute" : "5 min");
+    str(sf, a, x0 + w - (int)strlen(t), y, (int)strlen(t), t, NOTE);
+    const int tick = scale == 300 ? 30 : scale == 900 ? 60 : 300;
+    const int fill = s < 0 ? -1 : (int)(s * w / scale);
+    for (int k = 0; k < w; k++) {
+        const int sec0 = k * scale / w, sec1 = (k + 1) * scale / w;
+        const bool mark = sec1 / tick != sec0 / tick;
+        char ch = mark ? ':' : '.';
+        uint8_t at = GHOST;
+        if (k < fill) { ch = mark ? '|' : '='; at = INK(TUI_GREEN | (mark ? TUI_BRIGHT : 0)); }
+        else if (k == fill) { ch = '>'; at = INK(TUI_GREEN | TUI_BRIGHT); }
+        tui_put_char(sf, a, x0 + k, y + 1, ch, at);
+    }
+    str(sf, a, x0, y + 2, 2, "0", NOTE);
+    snprintf(t, sizeof(t), "%dm", scale / 120);
+    str(sf, a, x0 + w / 2 - 1, y + 2, 4, t, NOTE);
+    snprintf(t, sizeof(t), "%dm", scale / 60);
+    str(sf, a, x0 + w - (int)strlen(t), y + 2, (int)strlen(t), t, NOTE);
+}
+
 /* ---------------------------------------------------------------- draw -- */
 
+static bool key(ls_tk_t k, char c);
+#if LS_TUI_HAS_COMPACT
+static const char *const DESK_MENUS[] = { "Meters", "View" };
+static void desk_fill(int which, ls_dui_menu_t *m)
+{
+    const lsm_meter_t *sel = selected();
+    if (which == 0) {
+        ls_dui_menu_item(m, "Listen", "L", 'l', s_src != SRC_NONE ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Radio...", "R", 'r', 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Pin this meter", "P", 'p', (sel && sel->pinned ? LS_DUI_CHECK : 0) | (sel ? 0 : LS_DUI_OFF));
+        ls_dui_menu_item(m, "Name this meter...", "N", 'n', sel ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Options...", "O", 'o', 0);
+    } else {
+        ls_dui_menu_item(m, "Previous meter", "Up", LS_DF_KEY(LS_TK_UP), s_n > 1 ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Next meter", "Down", LS_DF_KEY(LS_TK_DOWN), s_n > 1 ? 0 : LS_DUI_OFF);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_YELLOW };
+#endif
+static void draw_inner(tui_surface *sf, tui_rect a);
 static void draw(tui_surface *sf, tui_rect a)
+{
+    draw_inner(sf, a);
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && a.w >= 60) ls_df_end(sf);
+#endif
+}
+static void draw_inner(tui_surface *sf, tui_rect a)
 {
     const int64_t now_us = esp_timer_get_time(), now_s = ls_meters_now_s();
     refresh(now_us);
@@ -504,10 +725,28 @@ static void draw(tui_surface *sf, tui_rect a)
         { "NAME", sel && sel->name[0] ? sel->name : "METER", 'n', false, !sel, false },
         ls_opt_button(&CTX),
     };
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && a.w >= 60) {
+        /* A desk window: a menu bar and one toolbar of the same keys. */
+        a = ls_df_begin(sf, a, &DESK, true);
+        char t[40];
+        snprintf(t, sizeof(t), "RADIO %s", ls_rsel_name(radio()));
+        ls_df_tool(sf, t, 'r', false, false, TUI_CYAN);
+        ls_df_tool(sf, s_src ? "LISTEN ON" : "PAUSED", 'l', s_src != SRC_NONE, false, TUI_GREEN);
+        ls_df_gap();
+        ls_df_tool(sf, sel && sel->pinned ? "UNPIN" : "PIN", 'p', sel && sel->pinned, !sel, TUI_YELLOW);
+        ls_df_tool(sf, "NAME...", 'n', false, !sel, TUI_CYAN);
+        ls_df_gap();
+        ls_df_tool(sf, "OPTIONS", 'o', false, false, TUI_CYAN);
+        a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+    } else
+#endif
+    {
     const int bh = ls_btn_raised_height(a, 5);
     ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bh), b, 5, -1);
     a.y += bh;
     a.h -= bh;
+    }
 
     const int hh = 4;
     header(sf, tui_rect_make(a.x, a.y, a.w, hh), now_us);
@@ -530,13 +769,25 @@ static void draw(tui_surface *sf, tui_rect a)
             snprintf(l1, sizeof(l1), "%s", s_why[0] ? s_why : "Paused");
             LS_SNPUTS(t_scr_meters_listen_starts_it_radio, l2, sizeof(l2), "LISTEN starts it; RADIO picks SDR or LR2021");
         }
-        face(sf, a, l1, l2);
+        if (ls_tui_compact() || a.h < 34 || a.w < 44) { face(sf, a, l1, l2); return; }
+        int y = a.y + (a.h - 31) / 2;
+        band(sf, a, y);
+        y += 6;
+        /* the street, its meters dark until one is heard */
+        const int per = 12, fit = (a.w - 2) / per, x0 = a.x + (a.w - fit * per) / 2;
+        tui_hline(sf, a, a.x + 1, y + 4, a.w - 2, '_', GHOST);
+        for (int k = 0; k < fit; k++) house(sf, a, x0 + k * per, y, GHOST, 'o', false);
+        str(sf, a, a.x + (a.w - 22) / 2, y + 5, 22, "meters on the street", NOTE);
+        y += 8;
+        face(sf, tui_rect_make(a.x, y, a.w, 11), l1, l2);
+        y += 11;
+        listen_clock(sf, a, y, now_us);
         return;
     }
     const bool wide = a.w >= 2 * a.h + 10 && a.w >= 90;
     if (wide) {
         const int dw = a.w * 11 / 20;
-        list(sf, tui_rect_make(a.x, a.y, a.w - dw, a.h), sel, now_s, now_us);
+        list(sf, tui_rect_make(a.x, a.y, a.w - dw - (ls_dui_desk() ? 1 : 0), a.h), sel, now_s, now_us);
         detail(sf, tui_rect_make(a.x + a.w - dw, a.y, dw, a.h), sel, now_s, now_us);
     } else {
         /* The list takes what its meters need, the register the rest. */
@@ -545,7 +796,21 @@ static void draw(tui_surface *sf, tui_rect a)
         if (dh > 24) dh = 24;   /* all the register panel draws */
         if (dh < 14) dh = a.h >= 24 ? 14 : a.h >= 18 ? 9 : 0;
         if (dh) detail(sf, tui_rect_make(a.x, a.y, a.w, dh), sel, now_s, now_us);
-        list(sf, tui_rect_make(a.x, a.y + dh, a.w, a.h - dh), sel, now_s, now_us);
+        /* What the list leaves: the street, and when each was heard. */
+        int lh = a.h - dh, sh = 0;
+        const int spare = lh - need, nl = s_n < 6 ? s_n : 6;
+        if (!ls_tui_compact() && a.w >= 40 && spare >= 9) {
+            sh = spare >= 12 + nl ? 12 + nl : 9;
+            lh -= sh;
+        }
+        list(sf, tui_rect_make(a.x, a.y + dh, a.w, lh), sel, now_s, now_us);
+        if (sh) {
+            const tui_rect sr = tui_rect_make(a.x, a.y + dh + lh, a.w, sh);
+            panel(sf, sr, " STREET ", TUI_RED | TUI_BRIGHT, sh > 9 ? "heard, by the hour" : NULL, NOTE);
+            const tui_rect in = tui_rect_make(sr.x + 1, sr.y + 1, sr.w - 2, sr.h - 2);
+            street(sf, in, sel, now_us);
+            if (sh > 9) lanes(sf, tui_rect_make(in.x, in.y + 8, in.w, in.h - 8), nl, sel, now_s, now_us);
+        }
     }
 }
 
@@ -573,6 +838,9 @@ static void radio_picked(ls_rsel_radio_t r) { s_radio = r; start(); }
 
 static bool key(ls_tk_t k, char c)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, c)) return true;
+#endif
     if (ls_opt_key(&CTX, c)) return true;
     if (k == LS_TK_UP || c == '[') { move(-1); return true; }
     if (k == LS_TK_DOWN || c == ']') { move(1); return true; }
@@ -592,7 +860,13 @@ static bool key(ls_tk_t k, char c)
 
 static bool touch(int col, int row)
 {
-    const int b = ls_btn_hit(col, row);
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
+#endif
+    int b = ls_btn_hit(col, row);
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK)) b = -1;     /* no handheld bar in a desk window */
+#endif
     if (b >= 0 && b < 4) return key(LS_TK_CHAR, "rlpn"[b]);
     if (b == 4) { ls_opt_open(&CTX); return true; }
     const int r = row - s_list.y;

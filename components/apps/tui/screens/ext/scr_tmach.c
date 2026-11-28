@@ -31,6 +31,9 @@
 #include "../../ls_options.h"
 #include "../../ls_theme.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskframe.h"
+#include "../../ls_box.h"
+#include "../../ls_tui_touch.h"
 #include "../../ls_text.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -313,7 +316,11 @@ static int draw_tape(tui_surface *sf, tui_rect a, int y, int rows)
     const int span = span_ticks();
     char note[48];
     snprintf(note, sizeof(note), "last %d s", span / 10);
-    panel(sf, a, box, " TAPE ", note, NOTE);
+    if (ls_dui_desk()) {
+        char cap[48];
+        snprintf(cap, sizeof(cap), "Tape, %s", note);
+        ls_dui_group(sf, box, cap);
+    } else panel(sf, a, box, " TAPE ", note, NOTE);
     if (ls_tui_compact()) {     /* a desk window: the tape is a scope, on black glass */
         const tui_rect in = tui_rect_make(box.x + 1, box.y + 1, box.w - 2, h - 2);
         tui_fill(sf, in, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
@@ -487,13 +494,17 @@ static int card(tui_surface *sf, tui_rect a, int y, const ls_tm_event_t *e, bool
         snprintf(who + wl0, sizeof(who) - wl0, "%sx%u", wl0 ? " " : "", e->count);
     }
     const int tx = x + 5;
-    char clip[24] = "";
+    char clip[24] = "", like[24] = "";
     if (e->clip) snprintf(clip, sizeof(clip), "[> tm%04lu +%.1fs]", (unsigned long)e->clip, e->clip_ms / 1000.0);
-    const int room = x + w - tx - (clip[0] ? (int)strlen(clip) + 1 : 0);
+    /* Signal ID's best match for the clip, "~LoRa 85": what was on the air,
+       beside what the decoder made of it. */
+    if (e->clip && e->sigid.label[0]) snprintf(like, sizeof(like), "~%.12s %u", e->sigid.label, (unsigned)e->sigid.confidence);
+    const int room = x + w - tx - (clip[0] ? (int)strlen(clip) + 1 : 0) - (like[0] ? (int)strlen(like) + 1 : 0);
     const int wl = who[0] ? (int)strlen(who) + 2 : 0;
     if (who[0]) str(sf, a, tx, y + 1, room, who, VALUE);
     if (e->text[0] && wl < room) str(sf, a, tx + wl, y + 1, room - wl, e->text, NOTE);
     if (clip[0]) right(sf, a, x, w, y + 1, clip, INK(TUI_YELLOW | TUI_BRIGHT));
+    if (like[0]) str(sf, a, x + w - (int)strlen(clip) - 1 - (int)strlen(like), y + 1, (int)strlen(like), like, INK(TUI_MAGENTA | TUI_BRIGHT));
     return 2;
 }
 
@@ -518,7 +529,12 @@ static int draw_clip_card(tui_surface *sf, tui_rect a, int y)
         str(sf, a, x, y + 1, w, t, VALUE);
         right(sf, a, x, w, y + 1, "P plays it back", NOTE);
     }
-    str(sf, a, x, y + 2, w, s_st.note[0] ? s_st.note : "", NOTE);
+    if (!s_st.saving && !s_st.replaying && s_st.last_sigid.label[0]) {
+        snprintf(t, sizeof(t), "sounds like %s", s_st.last_sigid.label);
+        str(sf, a, x, y + 2, w - 8, t, INK(TUI_MAGENTA | TUI_BRIGHT));
+        snprintf(t, sizeof(t), "%u/100", (unsigned)s_st.last_sigid.confidence);
+        right(sf, a, x, w, y + 2, t, VALUE);
+    } else str(sf, a, x, y + 2, w, s_st.note[0] ? s_st.note : "", NOTE);
     return 4;
 }
 
@@ -610,8 +626,217 @@ static int bar_buttons(ls_btn_t *b)
     return n;
 }
 
+static bool key(ls_tk_t k, char ch);
+static void scroll(int d);
+#if LS_TUI_HAS_COMPACT
+/* ------------------------------------------------------------ desk window --
+   A menu bar, one toolbar (WHAT WAS THAT? first), the buffer and the last
+   clip as two group boxes, the tape on glass, and the events as a table in
+   a well: one row an event, a click picks it, twice plays its clip. */
+enum { DC_TAPE, DC_TIMELINE };
+static const char *const DESK_MENUS[] = { "Tape", "View" };
+static ls_dui_table_t s_dt;
+enum { EC_KIND, EC_AGE, EC_FREQ, EC_RADIO, EC_FROM, EC_TEXT, EC_CLIP, EC__N };
+static const ls_dui_col_t EV_COLS[EC__N] = {
+    { "Kind", 9, 9, 0, 0 }, { "When", 11, 11, LS_DUI_RIGHT, 0 }, { "Frequency", 13, 13, LS_DUI_RIGHT, 3 },
+    { "Radio", 7, 7, 0, 4 }, { "From", 14, 8, 0, 2 }, { "What", 30, 10, LS_DUI_FLEX, 0 }, { "Clip", 8, 8, 0, 1 },
+};
+static void desk_cmd(int n)
+{
+    if ((n == DC_TAPE) != (s_view == VIEW_TAPE)) key(LS_TK_CHAR, 'v');
+}
+static void desk_fill(int which, ls_dui_menu_t *m)
+{
+    const bool tl = s_view == VIEW_TIMELINE;
+    if (which == 0) {
+        ls_dui_menu_item(m, "What was that? Save the last seconds", "W", 'w', !s_have_st || !s_st.enabled || s_st.saving ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Replay the last clip", "P", 'p', s_have_st && s_st.last_clip ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Play the chosen event's clip", "Enter", LS_DF_KEY(LS_TK_ENTER),
+                         tl && s_sel >= (int)s_scroll && s_sel < (int)(s_scroll + s_ev_n) && s_ev[s_sel - (int)s_scroll].clip ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Options...", "O", 'o', 0);
+    } else {
+        ls_dui_menu_item(m, "Tape", NULL, LS_DF_CMD + DC_TAPE, !tl ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Timeline", NULL, LS_DF_CMD + DC_TIMELINE, tl ? LS_DUI_CHECK : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Newer events", "J", 'j', tl && s_scroll ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Older events", "K", 'k', tl && s_scroll + s_ev_n < s_ev_total ? 0 : LS_DUI_OFF);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_MAGENTA };
+
+static void desk_buffer(tui_surface *sf, tui_rect r)
+{
+    const tui_rect in = ls_dui_group(sf, r, "Rewind buffer");
+    const int vx = in.x + 10;
+    const uint8_t val = ls_ink(LS_INK_STRONG, VALUE);
+    const bool rec = s_have_st && s_st.recording;
+    char t[96];
+    const ls_tm_seg_t *g = &s_st.seg;
+    if (s_have_st && g->id) {
+        ls_df_kv(sf, in, in.x + 1, in.y, vx, "Source", ls_tm_radio_name(g->src.radio), val);
+        snprintf(t, sizeof(t), "%.4f MHz", g->src.center_hz / 1e6);
+        const int fx = vx + (int)strlen(ls_tm_radio_name(g->src.radio)) + 2;
+        if (fx + (int)strlen(t) + 2 <= in.x + in.w)
+            ls_dui_vfd(sf, tui_rect_make(fx, in.y, (int)strlen(t) + 2, 1), t, LS_DUI_VFD_CYAN | LS_DUI_VFD_SMALL);
+        snprintf(t, sizeof(t), "%lu kS/s %s", (unsigned long)(g->rate_hz / 1000), ls_tm_fmt_name(g->fmt));
+        ls_df_kv(sf, in, in.x + 1, in.y + 1, vx, "Rate", t, val);
+    } else {
+        ls_df_kv(sf, in, in.x + 1, in.y, vx, "Source", "no receiver kept yet", NOTE);
+        ls_df_kv(sf, in, in.x + 1, in.y + 1, vx, "Rate", "-", NOTE);
+    }
+    if (s_have_st) snprintf(t, sizeof(t), "%.1f s of %.1f s", s_st.held_s, s_st.capacity_s);
+    else snprintf(t, sizeof(t), "-");
+    ls_df_kv(sf, in, in.x + 1, in.y + 2, vx, "Holding", t, val);
+    /* How full the ring is, as a line: lit part heavy, the rest the groove. */
+    const int bx = vx + (int)strlen(t) + 2, bw = in.x + in.w - 1 - bx;
+    if (s_have_st && bw >= 6 && s_st.capacity_s > 0) {
+        const int lit = (int)(bw * (s_st.held_s / s_st.capacity_s) + 0.5);
+        for (int i = 0; i < bw; i++)
+            ls_box_put(sf, in, bx + i, in.y + 2, i < lit ? 0x2501 : LS_BOX_H,
+                       i < lit ? ls_ink(LS_INK_GOOD, INK(TUI_GREEN)) : ls_ink(LS_INK_RULE, GHOST));
+    }
+    const char *state = rec ? "recording" : s_have_st && s_st.enabled ? "idle" : "off";
+    if (s_have_st && s_st.why[0] && strcmp(s_st.why, state)) snprintf(t, sizeof(t), "%s: %s", state, s_st.why);
+    else if (s_have_st && s_st.gaps) snprintf(t, sizeof(t), "%s, %lu gaps", state, (unsigned long)s_st.gaps);
+    else snprintf(t, sizeof(t), "%s", state);
+    ls_df_kv(sf, in, in.x + 1, in.y + 3, vx, "State", t,
+             rec ? ls_ink(LS_INK_BAD, INK(TUI_RED | TUI_BRIGHT)) : s_have_st && s_st.enabled ? val : NOTE);
+}
+
+static void desk_clip(tui_surface *sf, tui_rect r)
+{
+    char cap[32], t[96];
+    const bool any = s_have_st && (s_st.last_clip || s_st.saving || s_st.replaying);
+    const uint32_t no = !any ? 0 : s_st.saving ? s_st.saving_no : s_st.replaying ? s_st.replay_no : s_st.last_clip;
+    if (no) snprintf(cap, sizeof(cap), "%s tm%04lu", s_st.saving ? "Saving" : s_st.replaying ? "Replaying" : "Last clip", (unsigned long)no);
+    else snprintf(cap, sizeof(cap), "Last clip");
+    const tui_rect in = ls_dui_group(sf, r, cap);
+    if (!any) {
+        str(sf, in, in.x + 1, in.y, in.w - 2, "No clip yet.", ls_ink(LS_INK_TEXT, VALUE));
+        str(sf, in, in.x + 1, in.y + 1, in.w - 2, "Save one with What was that?", NOTE);
+        return;
+    }
+    if (s_st.saving || s_st.replaying) {
+        const int pct = s_st.saving ? s_st.save_pct : s_st.replay_pct, bw = in.w - 8;
+        for (int i = 0; i < bw; i++)
+            ls_box_put(sf, in, in.x + 1 + i, in.y, i < bw * pct / 100 ? 0x2501 : LS_BOX_H,
+                       i < bw * pct / 100 ? ls_ink(LS_INK_WARN, INK(TUI_YELLOW | TUI_BRIGHT)) : ls_ink(LS_INK_RULE, GHOST));
+        snprintf(t, sizeof(t), "%3d%%", pct);
+        str(sf, in, in.x + in.w - 5, in.y, 4, t, ls_ink(LS_INK_STRONG, VALUE));
+    } else {
+        snprintf(t, sizeof(t), "%.1f s kept on the card", s_st.last_clip_s);
+        str(sf, in, in.x + 1, in.y, in.w - 2, t, ls_ink(LS_INK_STRONG, VALUE));
+    }
+    if (s_st.note[0]) str(sf, in, in.x + 1, in.y + 1, in.w - 2, s_st.note, NOTE);
+}
+
+static void desk_events(tui_surface *sf, tui_rect r)
+{
+    char cap[48], t[96], age[24];
+    snprintf(cap, sizeof(cap), "Events (%lu)", (unsigned long)s_ev_total);
+    const tui_rect in = ls_dui_well(sf, r, cap);
+    ls_dui_table_layout(&s_dt, in, EV_COLS, EC__N, (1u << EC__N) - 1);
+    ls_dui_table_head(sf, &s_dt, EV_COLS, EC__N, -1, false, TUI_MAGENTA);
+    s_cards_n = 0;
+    s_tl_rows = tui_rect_make(0, 0, 0, 0);
+    if (!s_ev_n) {
+        const tui_rect b = s_dt.body;
+        str(sf, b, b.x + 1, b.y, b.w - 2, "No events yet. Pages, APRS, AIS, aircraft, P25 calls, SUB-GHZ", NOTE);
+        str(sf, b, b.x + 1, b.y + 1, b.w - 2, "catches and DETECTOR alerts all land here.", NOTE);
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    const bool tl = s_view == VIEW_TIMELINE;
+    s_dt.first = 0;
+    for (int row = 0; row < s_dt.rows && row < (int)s_ev_n; row++) {
+        const ls_tm_event_t *e = &s_ev[row];
+        const bool on = tl && (int)(s_scroll + row) == s_sel;
+        ls_dui_table_row(sf, &s_dt, row, on, true);
+        const uint8_t hue = kind_hue(e->kind);
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_KIND, row, ls_tm_kind_name(e->kind), INK(hue | TUI_BRIGHT));
+        age_text(age, sizeof(age), now - e->at_us);
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_AGE, row, age, NOTE);
+        if (e->freq_hz) snprintf(t, sizeof(t), "%.4f MHz", e->freq_hz / 1e6); else t[0] = 0;
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_FREQ, row, t, ls_ink(LS_INK_STRONG, VALUE));
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_RADIO, row, radio_short(e->radio), NOTE);
+        if (e->from[0]) snprintf(t, sizeof(t), "%s", e->from);
+        else if (e->address) snprintf(t, sizeof(t), "%lu", (unsigned long)e->address);
+        else t[0] = 0;
+        if (e->count > 1) { const size_t l = strlen(t); snprintf(t + l, sizeof(t) - l, "%sx%u", l ? " " : "", e->count); }
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_FROM, row, t, ls_ink(LS_INK_TEXT, VALUE));
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_TEXT, row, e->text, NOTE);
+        if (e->clip) snprintf(t, sizeof(t), "tm%04lu", (unsigned long)e->clip); else t[0] = 0;
+        ls_dui_table_cell(sf, &s_dt, EV_COLS, EC_CLIP, row, t, ls_ink(LS_INK_WARN, INK(TUI_YELLOW | TUI_BRIGHT)));
+        s_cards_n++;
+    }
+    ls_dui_table_strip(sf, &s_dt, (int)s_ev_n, TUI_MAGENTA);
+}
+
+static void desk_draw(tui_surface *sf, tui_rect a)
+{
+    const tui_rect body = ls_df_begin(sf, a, &DESK, true);
+    char t[48];
+    const ls_btn_t big = big_key();
+    ls_df_tool(sf, "What was that?", 'w', s_have_st && s_st.saving, big.dim, TUI_YELLOW);
+    if (s_have_st && s_st.last_clip) snprintf(t, sizeof(t), "Replay tm%04lu", (unsigned long)s_st.last_clip);
+    else snprintf(t, sizeof(t), "Replay");
+    ls_df_tool(sf, t, 'p', s_have_st && s_st.replaying, !(s_have_st && s_st.last_clip), TUI_GREEN);
+    ls_df_gap();
+    ls_df_tool(sf, "Tape", LS_DF_CMD + DC_TAPE, s_view == VIEW_TAPE, false, TUI_CYAN);
+    ls_df_tool(sf, "Timeline", LS_DF_CMD + DC_TIMELINE, s_view == VIEW_TIMELINE, false, TUI_CYAN);
+    ls_df_gap();
+    ls_df_tool(sf, "Newer", 'j', false, s_view != VIEW_TIMELINE || !s_scroll, TUI_CYAN);
+    ls_df_tool(sf, "Older", 'k', false, s_view != VIEW_TIMELINE || s_scroll + s_ev_n >= s_ev_total, TUI_CYAN);
+    ls_df_gap();
+    ls_df_tool(sf, "Options", 'o', false, false, TUI_CYAN);
+    /* The lamp in the bar's corner: lit while samples are kept. */
+    const bool rec = s_have_st && s_st.recording;
+    ls_df_bar_note(sf, rec ? "* REC" : s_have_st && s_st.enabled ? "o IDLE" : "o OFF", rec ? ls_ink(LS_INK_BAD, INK(TUI_RED | TUI_BRIGHT)) : NOTE, false);
+    /* Buffer and clip side by side, the tape, then the events. */
+    const int top = 6, x = body.x + 1, w = body.w - 2;
+    const int bw = w * 3 / 5;
+    desk_buffer(sf, tui_rect_make(x, body.y, bw - 1, top));
+    desk_clip(sf, tui_rect_make(x + bw, body.y, w - bw, top));
+    const int left = body.h - top;
+    int rows = s_view == VIEW_TAPE ? left - 4 - 7 : 2;
+    if (rows > TAPE_ROWS_MAX) rows = TAPE_ROWS_MAX;
+    if (rows < 2) rows = 2;
+    int th = 0;      /* the tape pane is art for the black screen: drawn whole on its own glass */
+    LS_DF_ART(sf, tui_rect_make(x, body.y + top, w, rows + 4), th = draw_tape(sf, tui_rect_make(x, body.y + top, w, rows + 4), body.y + top, rows));
+    const int ey = body.y + top + th;
+    if (body.y + body.h - ey >= 4) desk_events(sf, tui_rect_make(x, ey, w, body.y + body.h - ey));
+    const int64_t now = esp_timer_get_time();
+    ls_tui_status_set(s_flash[0] && now < s_flash_until ? s_flash : s_have_st && s_st.enabled ? "Keeping what the receiver hears" : "Off: Options > Recording turns it on", NULL);
+    ls_df_end(sf);
+}
+
+static bool desk_touch(int col, int row)
+{
+    if (ls_df_touch(col, row)) return true;
+    int what = 0;
+    switch (ls_dui_table_hit(&s_dt, EC__N, col, row, &what)) {
+    case LS_DUI_T_ROW:
+        if (what >= (int)s_ev_n) return true;
+        if (s_view == VIEW_TAPE) { s_view = VIEW_TIMELINE; s_sel = (int)s_scroll + what; return true; }
+        if (s_sel == (int)s_scroll + what && ls_tui_input_clicks() >= 2) return key(LS_TK_ENTER, 0);
+        s_sel = (int)s_scroll + what;
+        return true;
+    case LS_DUI_T_STRIP: scroll(what); return true;
+    default: return true;
+    }
+}
+#endif
+
 static void draw(tui_surface *sf, tui_rect a)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && a.w >= 60 && a.h >= 18) {
+        refresh();
+        desk_draw(sf, a);
+        return;
+    }
+#endif
     /* A finger on the timeline's cards carries them, a card per three rows;
        the events for the new window are fetched just below. */
     if (s_view == VIEW_TIMELINE && s_tl_rows.h > 0 && s_cards_n) {
@@ -702,6 +927,9 @@ static void scroll(int d)
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
+#endif
     if (k == LS_TK_CHAR && ls_opt_key(&OPT, ch)) return true;
     if (k == LS_TK_CHAR) {
         switch (ch | 0x20) {
@@ -740,6 +968,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK)) return desk_touch(col, row);
+#endif
     /* The big key, lit or not: a dim one still says why it is dim. */
     int kx, ky, kw, kh;
     if (ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL) == 0 ||

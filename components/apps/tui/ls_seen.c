@@ -112,7 +112,7 @@ void ls_seen_observe(const uint8_t mac[6], uint8_t type, uint8_t source, uint8_t
 }
 void ls_seen_drone(unsigned band, unsigned channel, unsigned rate_guess, int rssi, unsigned hits_per_min, int64_t now) {
     if ((band != 868 && band != 915) || now < 0 || !(ls_seen_wanted() & LS_SEEN_LORA)) return;
-    ls_seen_t s = {.source = LS_SEEN_LORA, .category = 2 /* SW_DRONE */, .section = 255, .rssi = dbm(rssi),
+    ls_seen_t s = {.source = LS_SEEN_LORA, .category = 2 /* SW_DRONE */, .section = 255, .rssi = rssi == INT8_MIN ? INT8_MIN : dbm(rssi),
                    .band = (uint16_t)band, .entity = ((uint64_t)band << 32) | channel, .a = channel,
                    .b = rate_guess, .hits_per_min = hits_per_min, .at_us = now};
     LOCK(); push(&s); UNLOCK();
@@ -128,7 +128,7 @@ void ls_seen_signal(const ls_det_signal_t *g) {
 bool ls_seen_drone_watch(uint64_t id, int rssi, bool calibrated, unsigned band, bool approaching, int64_t now) {
     if (!id || now < 0) return false;
     if (ls_seen_wanted() & LS_SEEN_DRONE) {
-        ls_seen_t s = {.source = LS_SEEN_DRONE, .category = 2 /* SW_DRONE */, .section = 255, .rssi = dbm(rssi),
+        ls_seen_t s = {.source = LS_SEEN_DRONE, .category = 2 /* SW_DRONE */, .section = 255, .rssi = rssi == INT8_MIN ? INT8_MIN : dbm(rssi),
                        .flags = (calibrated ? LS_SEEN_F_VALIDATED : 0) | (approaching ? LS_SEEN_F_APPROACHING : 0),
                        .band = (uint16_t)band, .entity = id, .at_us = now};
         bool ok;
@@ -170,7 +170,8 @@ void ls_seen_banner_poll(void) {
 #if defined(ESP_PLATFORM)
     ls_notice_t n = {0};
     snprintf(n.title, sizeof(n.title), "DRONE WATCH");
-    snprintf(n.body, sizeof(n.body), "Drone link nearby, %u MHz %d dB%s", band, rssi, approaching ? ", approaching" : "");
+    if (rssi == INT8_MIN) snprintf(n.body, sizeof(n.body), "Hopping link nearby, %u MHz", band);
+    else snprintf(n.body, sizeof(n.body), "Drone link nearby, %u MHz %d dB%s", band, rssi, approaching ? ", approaching" : "");
     n.screen = -1;
     for (int i = 0; i < ls_tui_screen_count(); i++) {
         const char *name = ls_tui_screen_name(i);

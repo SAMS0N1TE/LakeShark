@@ -38,6 +38,15 @@ int ls_btn_hit_slot(int col, int row, int slot) {
     return -1;
 }
 int ls_btn_shortcut(char ch, int slot) { (void)slot; return ch == 'o' ? 0 : -1; }
+/* No desk here: the app's keys stay where it draws them (ls_lap_api_desk_bar). */
+bool ls_dui_desk(void) { return false; }
+bool ls_ink_on;
+void ls_ink_keep(tui_rect r) { (void)r; }
+void ls_dui_art_begin(tui_surface *sf, tui_rect r, bool clear) { (void)sf; (void)r; (void)clear; }
+void ls_dui_art_end(void) {}
+void ls_btn_bar_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot) {
+    ls_btn_bar_raised_slot(sf, bar, btn, n, focus, slot);
+}
 
 static const ls_opt_ctx_t *opt_open;
 void ls_opt_open(const ls_opt_ctx_t *ctx) { opt_open = ctx; lap_kit_seen.opt = ctx; }

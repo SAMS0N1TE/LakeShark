@@ -77,6 +77,15 @@ static struct {
     char *rules_text;
     int rules_job;
     int view, pick, first;
+    /* the list stays put: HOLD freezes it, and a picked alert below the
+       newest keeps its row while new ones land above (they used to push
+       every row down and move the pick onto another alert) */
+    bool hold;
+    int64_t anchor_at;
+    uint32_t anchor_src;
+    bool anchor_ok;
+    uint32_t air_ord[AIR_MAX];          /* HOLD: aircraft in the order they had */
+    int air_ord_n;
     uint32_t seen_mask;
     lap_service_t svc;
     lap_seen_t seen;
@@ -115,11 +124,11 @@ static struct {
     lap_decoded_t emit;
     saved_t saved;
     /* screen */
-    lap_btn_t keys[5];
+    lap_btn_t keys[6];
     char key_text[2][16];
     lap_chip_t chips[4];
     int kh, list_x, list_w, list_y, list_rows;
-    int key_rows, key_w, key_top;      /* portrait: two rows of big keys (3 + 2) */
+    int key_rows, key_w, key_top;      /* portrait: two rows of big keys (3 + 3) */
     uint32_t test_at;
     /* what each source has done, for its tile: real counts and times only */
     struct { uint32_t seen, hits, seen_ms, hit_ms; bool emerg; } src[NSRC];
@@ -475,11 +484,30 @@ static void take_seen(int64_t now) {
     }
     s.d->dropped = lap_seen_dropped();
 }
+/* HOLD: the aircraft keep the rows they had; new ones join at the bottom. */
+static void air_keep_order(void) {
+    if (!s.hold) {
+        s.air_ord_n = 0;
+        for (int i = 0; i < s.air_n; i++) s.air_ord[s.air_ord_n++] = s.air[i].icao;
+        return;
+    }
+    static lap_aircraft_t tmp[AIR_MAX];
+    bool used[AIR_MAX] = {false};
+    int n = 0;
+    for (int k = 0; k < s.air_ord_n; k++)
+        for (int i = 0; i < s.air_n; i++)
+            if (!used[i] && s.air[i].icao == s.air_ord[k]) { tmp[n++] = s.air[i]; used[i] = true; break; }
+    for (int i = 0; i < s.air_n; i++) if (!used[i]) tmp[n++] = s.air[i];
+    memcpy(s.air, tmp, sizeof(lap_aircraft_t) * (size_t)n);
+    s.air_ord_n = 0;
+    for (int i = 0; i < n; i++) s.air_ord[s.air_ord_n++] = s.air[i].icao;
+}
 static void air_poll(int64_t now) {
     if (lap_millis() - s.air_at < 1000) return;
     s.air_at = lap_millis();
     s.air_n = lap_aircraft(s.air, AIR_MAX);
     if (s.air_n < 0) s.air_n = 0;
+    air_keep_order();
     if (!det_wants(s.d, DET_ADSB)) return;
     for (int i = 0; i < s.air_n; i++) {
         const lap_aircraft_t *p = &s.air[i];
@@ -895,10 +923,28 @@ static void draw_alerts(int x, int y, int w, int h) {
     if (!d->history_n) { draw_idle(x, y, w, h, false); return; }
     const bool split = h >= 12;
     const int rows = split ? h - 7 : h;
+    /* keep the picked alert where it was: below the newest, or held */
+    if (s.anchor_ok && (s.hold || s.pick > 0)) {
+        for (int i = 0; i < (int)d->history_n; i++)
+            if (d->history[i].at == s.anchor_at && d->history[i].source == s.anchor_src) {
+                s.first += i - s.pick;
+                if (s.first < 0) s.first = 0;
+                s.pick = i;
+                break;
+            }
+    }
     if (s.pick >= (int)d->history_n) s.pick = (int)d->history_n - 1;
     if (s.pick < s.first) s.first = s.pick;
     if (s.pick >= s.first + rows) s.first = s.pick - rows + 1;
     s.list_rows = rows;
+    s.anchor_at = d->history[s.pick].at;
+    s.anchor_src = d->history[s.pick].source;
+    s.anchor_ok = true;
+    if (s.first > 0 && (s.hold || s.pick > 0)) {
+        char up[24];
+        snprintf(up, sizeof(up), " %d newer ^ ", s.first);
+        clip(x + w - 1 - (int)strlen(up), y - 1, (int)strlen(up), up, LAP_ATTR(LAP_BLACK, LAP_YELLOW));
+    }
     for (int r = 0; r < rows && s.first + r < (int)d->history_n; r++) {
         const int i = s.first + r;
         const det_event_t *e = &d->history[i];
@@ -1086,7 +1132,7 @@ static void draw(void) {
     const det_t *d = s.d;
     lap_clear(LAP_UI_DIM);
     /* Portrait: five keys in one row came out thin and narrow, so they go in
-       two full-width rows (RUN VIEW TEST, RELOAD OPTIONS), each as tall as
+       two full-width rows (RUN VIEW TEST, RELOAD HOLD OPTIONS), each as tall as
        the board's own big keys. Landscape keeps the one row. */
     if (W < H) {
         int rh = lap_ui_keys_rows(3);
@@ -1096,7 +1142,7 @@ static void draw(void) {
         s.kh = rh * 2;
     } else {
         s.key_rows = 1;
-        s.kh = lap_ui_keys_rows(5);
+        s.kh = lap_ui_keys_rows(6);
     }
     s.key_w = W;
     s.key_top = H - s.kh;
@@ -1143,13 +1189,14 @@ static void draw(void) {
     s.keys[1] = (lap_btn_t){"VIEW", s.key_text[1], 'v', false, false, false};
     s.keys[2] = (lap_btn_t){s.view == VIEW_RULES ? "TOGGLE" : "TEST", NULL, 't', false, false, false};
     s.keys[3] = (lap_btn_t){"RELOAD", NULL, 'l', s.rules_job >= 0, false, false};
-    s.keys[4] = (lap_btn_t)LAP_BTN_OPTIONS;
+    s.keys[4] = (lap_btn_t){s.hold ? "RESUME" : "HOLD", NULL, 'h', s.hold, false, false};
+    s.keys[5] = (lap_btn_t)LAP_BTN_OPTIONS;
     if (s.key_rows == 2) {
         const int rh = s.kh / 2;
         lap_ui_keys(0, H - s.kh, W, rh, s.keys, 3, -1);
-        lap_ui_keys(0, H - s.kh + rh, W, s.kh - rh, s.keys + 3, 2, -1);
+        lap_ui_keys(0, H - s.kh + rh, W, s.kh - rh, s.keys + 3, 3, -1);
     } else
-        lap_ui_keys(0, H - s.kh, W, s.kh, s.keys, 5, -1);
+        lap_ui_keys(0, H - s.kh, W, s.kh, s.keys, 6, -1);
 }
 
 /* Which key a tap landed on: the SDK remembers only the last row drawn, so
@@ -1159,7 +1206,7 @@ static int key_at(int col, int row) {
     if (row < s.key_top || row >= s.key_top + s.kh || col < 0 || col >= s.key_w) return -1;
     const int rh = s.kh / 2;
     if (row < s.key_top + rh) return col * 3 / s.key_w;
-    return 3 + col * 2 / s.key_w;
+    return 3 + col * 3 / s.key_w;
 }
 
 /* ---- input ---------------------------------------------------------------- */
@@ -1172,18 +1219,19 @@ static void toggle_rule(void) {
 }
 static bool key(lap_key_t k, char ch) {
     const int count = s.view == VIEW_ALERTS ? (int)s.d->history_n : s.view == VIEW_RULES ? (int)s.d->n_rules : s.air_n;
-    if (k == LAP_KEY_UP) { if (s.pick > 0) s.pick--; return true; }
-    if (k == LAP_KEY_DOWN) { if (s.pick + 1 < count) s.pick++; return true; }
+    if (k == LAP_KEY_UP) { if (s.pick > 0) s.pick--; s.anchor_ok = false; return true; }
+    if (k == LAP_KEY_DOWN) { if (s.pick + 1 < count) s.pick++; s.anchor_ok = false; return true; }
     if (k == LAP_KEY_ENTER && s.view == VIEW_RULES) { toggle_rule(); return true; }
     if (k != LAP_KEY_CHAR) return false;
     switch (ch | 0x20) {
     case 'r': run(!s.running); return true;
-    case 'v': s.view = (s.view + 1) % VIEWS; s.pick = s.first = 0; save(); return true;
+    case 'v': s.view = (s.view + 1) % VIEWS; s.pick = s.first = 0; s.anchor_ok = false; save(); return true;
     case 't':
         if (s.view == VIEW_RULES) toggle_rule();
         else det_test(s.d, now_us());
         return true;
     case 'l': reload(); return true;
+    case 'h': s.hold = !s.hold; if (!s.hold) { s.pick = s.first = 0; } return true;
     case 'o': lap_options_open(&OPTIONS); return true;
     default: return false;
     }
@@ -1196,7 +1244,7 @@ static bool touch(int col, int row) {
         const int count = s.view == VIEW_ALERTS ? (int)s.d->history_n : (int)s.d->n_rules;
         if (at >= count) return true;
         if (s.view == VIEW_RULES && at == s.pick) toggle_rule();
-        else if (s.view != VIEW_AIR) s.pick = at;
+        else if (s.view != VIEW_AIR) { s.pick = at; s.anchor_ok = false; }
         return true;
     }
     return false;
@@ -1224,7 +1272,7 @@ static void leave(void) {
     s.ready = false;
 }
 
-LAP_APP(.id = "detector", .name = "DETECTOR", .sub = "rule matches", .version = "3.2",
+LAP_APP(.id = "detector", .name = "DETECTOR", .sub = "rule matches", .version = "3.3",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_SERVICE,
         .icon_art = {"  .----.  ", " / .--. \\ ", "| ( () ) |", " \\ '--' / ", "  '----'  ", " DETECTOR "},

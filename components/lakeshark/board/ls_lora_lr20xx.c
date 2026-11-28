@@ -79,6 +79,8 @@ static bool     s_cop_scan, s_cop_scan_rx, s_cop_off;
 static bool     s_agc_forced;
 static bool s_exp_active, s_exp_reset;
 static lr20xx_engine_t s_exp_engine;
+/* Owned by the background receiver, outside the public experiment API. */
+#define LR20XX_ENGINE_ZB ((lr20xx_engine_t)0x7e)
 static unsigned s_exp_preset, s_exp_channel, s_exp_fec;
 
 /* ------------------------------------------------------------------ pure -- */
@@ -2398,6 +2400,7 @@ static uint32_t lr_caps(void)
     uint32_t c = LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST |
                  LS_LORA_CAP_WIDE_RX_BW | LS_LORA_CAP_MODES_RX | LS_LORA_CAP_RX_WIDE |
                  LS_LORA_CAP_FSK_STREAM | LS_LORA_CAP_FSK_DETECT;
+    if (s_info.lr2021 && s_info.fw_major == 1 && s_info.fw_minor == 24) c |= LS_LORA_CAP_CHIP_PROGRAMS;
     if (s_info.lr2021) c |= LS_LORA_CAP_BAND_1G5_2G5 | LS_LORA_CAP_RX_EXT | LS_LORA_CAP_FLRC;
     return c;
 }
@@ -3813,6 +3816,18 @@ static esp_err_t exp_arm(void)
 static esp_err_t exp_program_once(void)
 {
     if (s_exp_engine == (lr20xx_engine_t)0x7F) return lr20xx_set_standby(false);   /* lrx own */
+    if (s_exp_engine == LR20XX_ENGINE_ZB) {
+        uint32_t hz = 2405000000u + (s_exp_channel - 11) * 5000000u;
+        esp_err_t err = setup_radio(LR20XX_PKT_TYPE_OQPSK, hz);
+        /* PN32, auto BW, max PHR, 32 preamble bits, unfiltered with FCS in FIFO. */
+        const uint8_t params[] = {0, 0xff, 127, 0, 32, 1};
+        if (err == ESP_OK) err = step_ok(lr20xx_write(LR20XX_OP_SET_OQPSK_PARAMS,
+                                       params, sizeof params), "OQPSK params");
+        if (err == ESP_OK) err = lr20xx_dcdc_workaround_set();
+        if (err == ESP_OK) err = exp_arm();
+        if (err != ESP_OK) (void)lr20xx_set_standby(false);
+        return err;
+    }
     if (s_exp_engine == LR20XX_ENGINE_BLE) {
         /* Advertising channels 37, 38, 39 sit at 2402, 2426, 2480 MHz. Whitening
            seeds with the channel index (bit 6 set), bit reversed: 0x53 for 37. */
@@ -3876,18 +3891,12 @@ static esp_err_t exp_program(void)
     if (err == ESP_OK) s_reset_seen = false;
     return err;
 }
-esp_err_t lr20xx_exp_begin(lr20xx_engine_t engine, unsigned preset, unsigned channel, unsigned fec)
+static esp_err_t exp_begin_locked(lr20xx_engine_t engine, unsigned preset, unsigned channel, unsigned fec)
 {
-    if (engine == LR20XX_ENGINE_BLE) {
-        if (preset > 3 || channel < 37 || channel > 39) return ESP_ERR_INVALID_ARG;
-    } else
-    if (engine > LR20XX_ENGINE_WISUN || preset > 2 || channel > (engine == LR20XX_ENGINE_WISUN && preset == 2 ? 41u : 128u) || fec > 3) return ESP_ERR_INVALID_ARG;
-    ls_lora_hw_lock();
     /* Not an LR2021 (an SX126x socket, or an LR2012/LR2022 without the engines): not a state, a fact. */
-    if (!s_bound || !s_info.lr2021) { ls_lora_hw_unlock(); return ESP_ERR_NOT_SUPPORTED; }
-    if (s_exp_active || lr.fsk_active || lr.scanning || lr.tx_busy || lr20xx_modes_active()) {
-        ls_lora_hw_unlock(); return ESP_ERR_INVALID_STATE;
-    }
+    if (!s_bound || !s_info.lr2021) return ESP_ERR_NOT_SUPPORTED;
+    if (s_exp_active || lr.fsk_active || lr.scanning || lr.tx_busy || lr20xx_modes_active())
+        return ESP_ERR_INVALID_STATE;
     lr.restore_rx = lr.rx_mode || lr.rearm;
     lr.programmed = lr.rx_mode = lr.rearm = false;
     s_exp_reset = false;
@@ -3895,10 +3904,17 @@ esp_err_t lr20xx_exp_begin(lr20xx_engine_t engine, unsigned preset, unsigned cha
     const esp_err_t err = exp_program();
     s_exp_active = err == ESP_OK;
     if (err != ESP_OK) (void)restore_lora(lr.restore_rx);
-    ls_lora_hw_unlock();
     return err;
 }
-static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *out)
+esp_err_t lr20xx_exp_begin(lr20xx_engine_t engine, unsigned preset, unsigned channel, unsigned fec)
+{
+    if (engine == LR20XX_ENGINE_BLE) {
+        if (preset > 3 || channel < 37 || channel > 39) return ESP_ERR_INVALID_ARG;
+    } else
+    if (engine > LR20XX_ENGINE_WISUN || preset > 2 || channel > (engine == LR20XX_ENGINE_WISUN && preset == 2 ? 41u : 128u) || fec > 3) return ESP_ERR_INVALID_ARG;
+    LOCKED_RET(esp_err_t, exp_begin_locked(engine, preset, channel, fec));
+}
+static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *out, int64_t *rx_us)
 {
     if (!s_exp_active || !buf || !size || !out) return -1;
     heal();
@@ -3915,9 +3931,11 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
         if (LR20XX_STAT_MODE(st.stat) != LR20XX_MODE_RX) return exp_arm() == ESP_OK ? 0 : -1;
         return 0;
     }
-    if (st.irq & (LR20XX_IRQ_CRC_ERROR | LR20XX_IRQ_LEN_ERROR)) {
+    if ((st.irq & LR20XX_IRQ_LEN_ERROR) ||
+        (s_exp_engine != LR20XX_ENGINE_ZB && (st.irq & LR20XX_IRQ_CRC_ERROR))) {
         (void)exp_arm(); return -1;
     }
+    if (rx_us) *rx_us = esp_timer_get_time();
     esp_err_t err;
     memset(out, 0, sizeof(*out));
     if (s_exp_engine == LR20XX_ENGINE_LORAMON) {
@@ -3926,6 +3944,23 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
         if (err == ESP_OK) {
             out->length = p.length; out->rssi_dbm = p.rssi_dbm; out->snr_db = p.snr_db;
             out->cr = p.cr; out->detector = p.detector; out->fei_hz = p.fei_hz;
+        }
+    } else if (s_exp_engine == LR20XX_ENGINE_ZB) {
+        uint8_t d[7];
+        /* A later RxDone must stay latched while these bytes are drained. */
+        err = lr20xx_clear_irq(st.irq);
+        if (err == ESP_OK) err = read_locked(LR20XX_OP_GET_OQPSK_STATUS, NULL, 0, d, sizeof d);
+        if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
+        if (err == ESP_OK) {
+            out->length = (uint16_t)((d[1] << 8) | d[2]);
+            if (d[0] != out->length || out->length < 2 || out->length > 127)
+                err = ESP_ERR_INVALID_SIZE;
+            /* Only the newest PHR survives a missed IRQ. Discard an ambiguous FIFO. */
+            uint16_t level = 0;
+            if (err == ESP_OK) err = get_rx_fifo_level_locked(&level);
+            if (err == ESP_OK && level != out->length) err = ESP_ERR_INVALID_SIZE;
+            out->rssi_dbm = -((int)d[3] * 2 + ((d[5] >> 2) & 1)) * 0.5f;
+            out->snr_db = d[6] * 0.25f;  /* OQPSK LQI */
         }
     } else if (s_exp_engine == LR20XX_ENGINE_BLE) {
         uint8_t d[6] = {0};
@@ -3944,14 +3979,14 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
         if (out->length > size || out->length > 255) n = -2;
         else if (out->length && lr20xx_read_rx_fifo(buf, out->length) == ESP_OK) n = out->length;
     }
+    if (s_exp_engine == LR20XX_ENGINE_ZB && n > 0) return n;
     if (exp_arm() != ESP_OK) return -1;
     return n;
 }
 int lr20xx_exp_poll(uint8_t *buf, size_t size, lr20xx_engine_packet_t *out)
-{ LOCKED_RET(int, exp_poll_locked(buf, size, out)); }
-esp_err_t lr20xx_exp_end(void)
+{ LOCKED_RET(int, s_exp_engine == LR20XX_ENGINE_ZB ? -1 : exp_poll_locked(buf, size, out, NULL)); }
+static esp_err_t exp_end_locked(void)
 {
-    ls_lora_hw_lock();
     esp_err_t err = ESP_OK;
     if (s_exp_active) {
         err = lr20xx_set_standby(false);
@@ -3960,7 +3995,12 @@ esp_err_t lr20xx_exp_end(void)
         const esp_err_t restored = restore_lora(lr.restore_rx);
         if (err == ESP_OK) err = restored;
     }
-    ls_lora_hw_unlock(); return err;
+    return err;
+}
+esp_err_t lr20xx_exp_end(void)
+{
+    LOCKED_RET(esp_err_t, s_exp_active && s_exp_engine == LR20XX_ENGINE_ZB ?
+               ESP_ERR_INVALID_STATE : exp_end_locked());
 }
 
 typedef struct { uint32_t freq_hz; int gain_step; } modes_args_t;
@@ -5516,8 +5556,81 @@ LR_CMD lrble_command(int argc, char **argv)
     return 0;
 }
 
+/* Bench-only commands (BLE I/Q captures and the printer connection follower,
+ * which names one bench printer): in a dev-console build only, not in what
+ * users run. */
+#if defined(CONFIG_LS_DEV_CONSOLE) && CONFIG_LS_DEV_CONSOLE
+#define LR_BENCH_CMDS 1
+#else
+#define LR_BENCH_CMDS 0
+#endif
+#if LR_BENCH_CMDS
+/* Short, checked 1 Msps receive-only captures on the first BLE advertising
+ * channel. Buffer samples before any serial output. Failed bursts emit stats
+ * only; downstream offset estimates require a contiguous, full-size window. */
+static bool ble_iq_collect(void *ctx, const uint8_t *data, size_t n, uint64_t first,
+                           uint32_t rate, lr20xx_iq_format_t format)
+{
+    iq_collect_t *out = ctx;
+    if (format != LR20XX_IQ8 || rate != 1000000 || first != out->bytes / 2) return false;
+    return iq_collect(ctx, data, n, first);
+}
+
+LR_CMD lrbleiq_command(int argc, char **argv)
+{
+    uint32_t ms = 20;
+    bool hex = argc == 4 && !strcmp(argv[3], "hex");
+    if (argc > 4 || (argc > 2 && (!probe_number(argv[2], 100, &ms) || ms < 20)) ||
+        (argc == 4 && !hex)) {
+        puts("usage: lora lrbleiq [ms 20..100 [hex]]");
+        return 1;
+    }
+    const size_t goal = (size_t)ms * 2000u;
+    iq_collect_t capture = {.capacity = goal, .data = malloc(goal)};
+    if (!capture.data) { puts("lrbleiq: no buffer"); return 1; }
+    const lr20xx_iq_config_t config = {.route = LR20XX_IQ_SOURCE1, .code = 0x19,
+        .frequency_hz = 2402000000u, .path = LR20XX_PATH_HF, .gain = 13};
+    lr20xx_stream_result_t r;
+    UBaseType_t priority = uxTaskPriorityGet(NULL);
+    vTaskDelay(1);
+    vTaskPrioritySet(NULL, configMAX_PRIORITIES - 2);
+    /* The checked stream releases up to 4096 bytes per validated batch. */
+    esp_err_t err = lr20xx_stream(&config, ms + 3, ble_iq_collect, &capture, &r);
+    vTaskPrioritySet(NULL, priority);
+    bool complete = err == ESP_OK && capture.bytes == goal && !r.overflows && !r.underflows;
+    printf("lrbleiq: ms=%lu validated_pairs=%u read_bytes=%llu elapsed_us=%lld "
+           "overflow=%lu underflow=%lu first_error_us=%lld peak_fifo=%lu gap_us=%lld "
+           "spi_hz=%lu flags=%02X capture=%s restore=%s complete=%u\n",
+           (unsigned long)ms, (unsigned)(capture.bytes/2), (unsigned long long)r.bytes,
+           (long long)r.elapsed_us, (unsigned long)r.overflows, (unsigned long)r.underflows,
+           (long long)r.first_fifo_error_us, (unsigned long)r.max_fifo_level,
+           (long long)r.max_drain_gap_us, (unsigned long)r.spi_hz, r.fifo_flags,
+           esp_err_to_name(r.capture_error), esp_err_to_name(r.recovery_error), complete);
+    if (complete && hex) {
+        static const char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < goal; i += 64) {
+            char line[129];
+            size_t n = goal - i < 64 ? goal - i : 64;
+            for (size_t j = 0; j < n; j++) {
+                const uint8_t pair_byte = capture.data[i + j];
+                line[2*j] = digits[pair_byte >> 4]; line[2*j+1] = digits[pair_byte & 15];
+            }
+            line[2*n] = 0;
+            printf("lrbleiq-hex %u %s\n", (unsigned)i, line);
+        }
+        puts("lrbleiq-hex end");
+    }
+    free(capture.data);
+    return complete ? 0 : 1;
+}
+
+#include "lr2021_printer_bench.inc"
+#endif /* LR_BENCH_CMDS */
 #include "lr2021_tx_upload.inc"
 #include "lr2021_coproc.inc"
+#ifdef ESP_PLATFORM
+#include "lr2021_survey.inc"
+#endif
 #if LS_TX_UNLOCKED_BUILD   /* bench probes: never in a release image */
 #include "lr2021_lab.inc"
 #endif
@@ -5820,8 +5933,15 @@ static int lrrssical_command(int argc, char **argv)
     return 0;
 }
 
+#ifdef ESP_PLATFORM
+#include "lr2021_zb.inc"
+#endif
+
 int lr20xx_clock_command(int argc, char **argv)
 {
+#ifdef ESP_PLATFORM
+    if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
+#endif
     if (argc > 1 && !strcmp(argv[1], "lrrssical")) return lrrssical_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrroute")) return lrroute_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrreads")) return lrreads_command(argc, argv);
@@ -5865,6 +5985,10 @@ int lr20xx_clock_command(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "lrfifo")) return capture_fifo_probe_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrprobe")) return lrprobe_command(argc, argv);
+#if LR_BENCH_CMDS
+    if (argc > 1 && !strcmp(argv[1], "lrbleiq")) return lrbleiq_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "lrbleconn")) return lrbleconn_command(argc, argv);
+#endif
     if (argc > 1 && !strcmp(argv[1], "lrble")) return lrble_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrgain")) {
         if (argc == 3) {
@@ -5902,6 +6026,9 @@ static void lr_stop(void)
     /* The part may have lost power: forget the sessions and the
        configuration, send it nothing. */
     s_exp_active = false;
+#ifdef ESP_PLATFORM
+    atomic_store(&zb_recording, 0);
+#endif
     memset(&ms, 0, sizeof(ms));
     memset(&lr, 0, sizeof(lr));
     s_bound = false;
@@ -6004,6 +6131,29 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
     if (out) { memset(out, 0, sizeof(*out)); out->error = ESP_ERR_NOT_SUPPORTED; }
     return ESP_ERR_NOT_SUPPORTED;
 }
+esp_err_t lr20xx_chip_scan_counters_locked(lr20xx_chip_scan_stats_t *stats)
+{ (void)stats; return ESP_ERR_NOT_SUPPORTED; }
+#ifdef ESP_PLATFORM
+#include "lr2021_survey.h"
+esp_err_t lr20xx_link_window(lr_link_detect_t *link, lr_link_cursor_t *cursor, int64_t end,
+                             lr_survey_keep_t keep, lr_link_window_t *out)
+{ (void)link; (void)cursor; (void)end; (void)keep; (void)out; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_reader_window(int64_t end, lr_survey_keep_t keep, lr_reader_detect_t *out)
+{ (void)end; (void)keep; (void)out; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_detect_readers(unsigned seconds, lr_reader_detect_t *out)
+{ (void)seconds; (void)out; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_detect_links(unsigned seconds, lr_link_survey_t *out)
+{ (void)seconds; (void)out; return ESP_ERR_NOT_SUPPORTED; }
+int lr20xx_detect_command(int argc, char **argv)
+{ (void)argc; (void)argv; puts("lora: survey requires an LR2021"); return 1; }
+#endif
+esp_err_t lr20xx_chip_cad_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_cad_sink_t sink,
+                               void *ctx, lr20xx_chip_result_t *out)
+{
+    (void)cfg; (void)sink; (void)ctx;
+    if (out) { memset(out, 0, sizeof(*out)); out->error = ESP_ERR_NOT_SUPPORTED; }
+    return ESP_ERR_NOT_SUPPORTED;
+}
 esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_scan_sink_t sink, void *ctx,
                                 lr20xx_chip_scan_stats_t *stats, lr20xx_chip_result_t *out)
 {
@@ -6044,5 +6194,11 @@ int lr20xx_exp_poll(uint8_t *buf, size_t size, lr20xx_engine_packet_t *out)
     return 0;
 }
 esp_err_t lr20xx_exp_end(void) { return ESP_OK; }
+
+esp_err_t lr20xx_zb_start(unsigned channel) { (void)channel; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_zb_listen(unsigned channel) { (void)channel; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_zb_hop(unsigned channel) { (void)channel; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t lr20xx_zb_stop(void) { return ESP_ERR_NOT_SUPPORTED; }
+bool lr20xx_zb_read(lr20xx_zb_frame_t *out) { (void)out; return false; }
 
 #endif

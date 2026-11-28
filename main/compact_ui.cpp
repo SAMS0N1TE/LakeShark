@@ -42,8 +42,10 @@ static inline bool ls_desk_focused(void) { return false; }
 #include "ls_lora.h"
 #include "ls_lora_port.h"
 #include "ls_lora_lr20xx.h"
+#include "lr2021_survey.h"
 #include "ls_tx_unlock.h"
 #include "lr_wf_session.h"
+#include "ls_sigid_lr.h"
 extern "C" {
 #include "lr_iq_spectrum.h"   /* a C header without its own guards */
 }
@@ -3762,6 +3764,8 @@ static int lora_cmd(int argc, char **argv)
     if (lr_clock >= 0) return lr_clock;
 #endif
     if (ls_field_owned()) { fputs(LS_TEXT(msg_compact_ui_lora_labs_owns_the, "LoRa Labs owns the radio; turn DIRECT off first\n"), stdout); return 1; }
+    if (argc > 1 && (!strcmp(argv[1], "elrs") || !strcmp(argv[1], "rfid")))
+        return lr20xx_detect_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "sxprobe")) {
         if (ls_mesh_running()) { puts(LS_TEXT(msg_compact_ui_lora_meshcore_owns_the, "lora: MeshCore owns the radio - 'mesh stop' first")); return 1; }
         return ls_lora_sx126x_probe_command(argc, argv);
@@ -4865,6 +4869,9 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
               "(onboard socket or a module on the header)"),
         .hint=nullptr,.func=lora_cmd,.argtable=nullptr};
     esp_console_cmd_register(&lora);
+    static const esp_console_cmd_t sigid = {.command="sigid", .help="Identify a received signal",
+        .hint="now [MHz] [ms] | <MHz> [ms] [--confirm] [--save]", .func=ls_sigid_command, .argtable=nullptr};
+    esp_console_cmd_register(&sigid);
     static const esp_console_cmd_t adsbc={.command="adsb",
         .help=LS_TXT(con_compact_ui_adsb_help, "ADS-B on the LoRa chip: 'adsb chips' prints the last 8 raw Mode S frames with "
               "level and verdict, the counters, trigger and decode rates and the first-bad-bit "

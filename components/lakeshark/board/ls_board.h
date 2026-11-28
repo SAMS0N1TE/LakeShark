@@ -21,6 +21,11 @@
 #elif defined(CONFIG_LS_BOARD_P4_NANO)
 #include "variants/p4_nano.h"
 #define LS_BOARD_SELECTED 1
+/* Its own update folder and manifest board name (ls_ota.c, ls_profile.c):
+   until 3.2.0 it fell through to the T-Display ones and a check offered it
+   the T-Display image. Boards without these use their edition's folder. */
+#define LS_BOARD_OTA_DIR   "/p4nano/"
+#define LS_BOARD_OTA_NAME  "ESP32-P4-NANO"
 #elif defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
 #include "variants/t_display_p4.h"
 #define LS_BOARD_SELECTED 1

@@ -29,8 +29,21 @@ int  wd_feed_poll(wd_obs_t *out, int cap, uint32_t now_ms, unsigned *scans);
    the screen then steps the session from its frame. */
 bool wd_feed_spawn(void);
 bool wd_feed_worker_alive(void);
+/* A one-off job on its own short task, off the screen's: card reads that take
+   seconds on a full card. False where there is no task to run it (the
+   simulator) or it could not start: the caller then runs the job itself. */
+bool wd_feed_run(void (*job)(void));
 void wd_lock(void);
 void wd_unlock(void);
+#ifdef ESP_PLATFORM
+/* wdperf: on the board each wd_lock()
+   names its file:line, so a hold or a wait over 100 ms says where it was.
+   The function wd_lock stays for callers by name (PARTY, ls_mod_sym). */
+void wd_lock_at(const char *site);
+#define WD_SITE_STR_(l) #l
+#define WD_SITE_STR(l) WD_SITE_STR_(l)
+#define wd_lock() wd_lock_at(__FILE_NAME__ ":" WD_SITE_STR(__LINE__))
+#endif
 void *wd_feed_alloc(size_t bytes);  /* zeroed, PSRAM on the board */
 void wd_feed_free(void *p);
 

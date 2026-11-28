@@ -514,7 +514,18 @@ void ls_lap_api_callback(bool on) {
 #endif
     runtime_state.callback = on;
 }
+/* In a desk window an app's keys are the window's toolbar: the top row of
+   its area is kept for them and the app draws below it (ls_lap_kit.c puts
+   every lap_ui_keys there). The handheld's area is the app's, as before. */
+static bool s_desk_bar;
+static tui_rect s_desk_bar_row;
 void ls_lap_api_draw_begin(tui_surface *sf, tui_rect area) {
+    s_desk_bar = ls_dui_desk() && area.h >= 8 && area.w >= 20;
+    if (s_desk_bar) {
+        s_desk_bar_row = tui_rect_make(area.x, area.y, area.w, 1);
+        area.y++;
+        area.h--;
+    }
     if (runtime_state.area.w != area.w || runtime_state.area.h != area.h) {
         int cw = 0, ch = 0; ls_tui_geometry(NULL, NULL, &cw, &ch);
         ls_lap_lifecycle(LAP_INPUT_RESIZE, area.w * cw, area.h * ch);
@@ -522,9 +533,18 @@ void ls_lap_api_draw_begin(tui_surface *sf, tui_rect area) {
     runtime_state.surface = sf;
     runtime_state.area = tui_rect_intersect(area, tui_surface_rect(sf));
     runtime_state.frame++;
+#if LS_TUI_HAS_COMPACT
+    /* The app draws for a black screen in its own colours: in a desk window
+       its area is black glass the scheme leaves alone, and the scheme's inks
+       are off while it draws (its toolbar above turns them back on). */
+    if (s_desk_bar) ls_dui_art_begin(sf, runtime_state.area, true);
+#endif
     runtime_state.image_called = false;
 }
 void ls_lap_api_draw_end(void) {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk_bar) ls_dui_art_end();
+#endif
     if (runtime_state.surface && runtime_state.image_active && !runtime_state.image_called) {
         ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
         runtime_state.image_active = false;
@@ -629,6 +649,12 @@ void ls_lap_api_cleanup(void) {
     memset(&active_instance->service_context,0,sizeof(active_instance->service_context));
 }
 static bool draw(void) { return inside() && runtime_state.surface; }
+bool ls_lap_api_desk_bar(tui_rect *bar) {
+    if (s_desk_bar && bar) *bar = s_desk_bar_row;
+    return s_desk_bar;
+}
+uint32_t ls_lap_api_frame(void) { return runtime_state.frame; }
+tui_rect ls_lap_api_area(void) { return runtime_state.area; }
 bool ls_lap_api_canvas(tui_surface **sf, tui_rect *area) {
     if (!draw())
         return false;

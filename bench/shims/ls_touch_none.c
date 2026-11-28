@@ -7,3 +7,6 @@ bool ls_tui_touch_held(int *start_col, int *start_row, int *col, int *row)
     (void)start_col; (void)start_row; (void)col; (void)row;
     return false;
 }
+
+/* No keyboard modifiers either (the desk frame asks for Alt). */
+uint8_t ls_tui_input_mods(void) { return 0; }

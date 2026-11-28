@@ -293,6 +293,120 @@ static void draw_error(tui_surface *sf, tui_rect area, const char *error)
                 ls_tr(s_error_pages > 1 ? "Tap next / ESC back" : "Tap or ESC to return"), LS_ATTR_DIM);
 }
 
+/* ------------------------------------------------------------ the desk -- */
+
+/* In a desk window HOME is a program group the way Program Manager showed
+   one: the four groups as tabs, the apps as icons with their names under
+   them on the tab's page (no frame round each one), the chosen one's name
+   on the selection band, the receiver's figures in a group box at the
+   right, and the page keys in the page's bottom corner only when there is
+   more than one page. An open folder trades the tabs for a Back button. */
+#if LS_TUI_HAS_COMPACT
+#include "../../ls_deskui.h"
+enum { HC_PREV = 100, HC_NEXT, HC_BACK };
+static EXT_RAM_BSS_ATTR ls_dui_hits_t s_dhits;
+static EXT_RAM_BSS_ATTR tui_rect s_dtile[24];
+static int s_dtile_n, s_dcols = 1, s_dtab_y = -100;
+static int16_t s_dtab_x[4], s_dtab_w[4];
+static bool s_desk;
+
+static void desk_home(tui_surface *sf, tui_rect area, const ls_tile_t *tiles, int n, bool news, const char *error)
+{
+    s_desk = true;
+    s_dhits.n = 0;
+    s_dtile_n = 0;
+    s_dtab_y = -100;
+    s_error_banner = tui_rect_make(0, 0, 0, 0);
+    tui_fill(sf, area, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    tui_rect body = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
+    const int status_w = body.w >= 90 ? 32 : 0;
+    if (status_w) {
+        draw_status(sf, tui_rect_make(body.x + body.w - status_w, body.y + 2, status_w, body.h - 2));
+        body.w -= status_w + 1;
+    }
+    tui_rect page;
+    if (s_folder >= 0) {
+        const tui_rect tb = tui_rect_make(body.x, body.y, body.w, 1);
+        const int x = tb.x + ls_dui_tbtn(sf, tb, tb.x, "< &Back", HC_BACK, LS_DUI_B_BASE, &s_dhits);
+        char t[48];
+        snprintf(t, sizeof(t), "%s: %d apps", FOLDERS[s_folder].name, n);
+        tui_put_str(sf, tb, x + 1, tb.y, t, ls_ink(LS_INK_STRONG, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
+        page = ls_dui_group(sf, tui_rect_make(body.x, body.y + 2, body.w, body.h - 2), NULL);
+    } else {
+        static const char *const NAME[4] = {"Radio", "Field", "System", "User"};
+        const char *names[4] = {NAME[0], NAME[1], news ? "System *" : NAME[2], NAME[3]};
+        page = ls_dui_tabs(sf, body, names, 4, s_group, s_dtab_x, s_dtab_w);
+        s_dtab_y = body.y;
+    }
+    page = tui_rect_make(page.x + 1, page.y + 1, page.w - 2, page.h - 2);
+    if (error) {
+        s_error_banner = tui_rect_make(page.x, page.y, page.w, 2);
+        tui_put_str(sf, page, page.x, page.y, "An SD app was rejected: click here, or E, for why.",
+                    ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+        page.y += 2;
+        page.h -= 2;
+    }
+    /* The icons: a cell wider than the longest name, the art, the name. */
+    int longest = 0;
+    for (int i = 0; i < n; i++) {
+        const int len = tiles[i].name ? (int)strlen(ls_tr(tiles[i].name)) : 0;
+        if (len > longest) longest = len;
+    }
+    const int pw = longest + 3 > LS_ICON_COLS + 4 ? longest + 3 : LS_ICON_COLS + 4, ph = LS_ICON_ROWS + 4;   /* the glass round the art, the name, a row of air */
+    int cols = page.w / pw, rows = (page.h - 1) / ph;
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+    s_dcols = cols;
+    int per = cols * rows;
+    if (per > 24) per = 24;
+    s_page_tiles = per;
+    const int pages = (n + per - 1) / per;
+    if (s_tile_page >= pages) s_tile_page = 0;
+    const int first = s_tile_page * per;
+    int shown = n - first;
+    if (shown > per) shown = per;
+    if (s_sel < first || s_sel >= first + shown) s_sel = first;
+    if (!shown) {
+        ls_dui_empty(sf, page, "No apps in this group.", "User apps load from the SD card.");
+        return;
+    }
+    const int gx = page.x + (page.w - cols * pw) / 2;
+    for (int k = 0; k < shown; k++) {
+        const ls_tile_t *t = &tiles[first + k];
+        const int x = gx + (k % cols) * pw, y = page.y + (k / cols) * ph;
+        const bool sel = first + k == s_sel;
+        const uint8_t hue = t->hue ? t->hue : TUI_CYAN;
+        const tui_rect cell = tui_rect_make(x, y, pw, ph - 1);
+        s_dtile[s_dtile_n++] = cell;
+        /* The art on its own black glass: its inks are its own in every scheme. */
+        const tui_rect art = ls_dui_art(sf, tui_rect_make(x + (pw - LS_ICON_COLS) / 2, y + 1, LS_ICON_COLS, LS_ICON_ROWS));
+        ls_icon_draw(sf, art, art.x, art.y, t->icon, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        char name[40];
+        snprintf(name, sizeof(name), "%s%s%s", t->badge ? "* " : "", ls_tr(t->name ? t->name : ""), t->more ? " >" : "");
+        int nw = (int)strlen(name);
+        if (nw > pw - 1) nw = pw - 1;
+        name[nw] = 0;
+        const int nx = x + (pw - nw) / 2;
+        const tui_rect nr = tui_rect_make(nx - 1, y + LS_ICON_ROWS + 2, nw + 2, 1);
+        const uint8_t band = ls_dui_line(sf, nr, sel, true);
+        if (sel) tui_fill(sf, nr, ' ', band);
+        tui_put_str(sf, cell, nx, y + LS_ICON_ROWS + 2, name,
+                    band ? band : t->live ? ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK))
+                                : ls_ink(LS_INK_TEXT, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
+    }
+    if (pages > 1) {
+        const tui_rect pr = tui_rect_make(page.x, page.y + page.h - 1, page.w, 1);
+        char t[24];
+        snprintf(t, sizeof(t), "Page %d of %d", s_tile_page + 1, pages);
+        const int bw = ls_dui_button_width("<") + ls_dui_button_width(">") + 1;
+        const int x = pr.x + pr.w - bw;
+        tui_put_str(sf, pr, x - (int)strlen(t) - 2, pr.y, t, ls_ink(LS_INK_DIM, LS_ATTR_DIM));
+        ls_dui_tbtn(sf, pr, x, "<", HC_PREV, 0, &s_dhits);
+        ls_dui_tbtn(sf, pr, x + ls_dui_button_width("<") + 1, ">", HC_NEXT, 0, &s_dhits);
+    }
+}
+#endif /* LS_TUI_HAS_COMPACT */
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     if(area.w<24 || area.h<12) {
@@ -310,8 +424,16 @@ static void draw(tui_surface *sf, tui_rect area)
     const int n = build_tiles(tiles, apps, MAX_TILES);
     if (s_sel >= n) s_sel = n ? n - 1 : 0;
 
-    ls_btn_t groups[4];
     const bool news = update_known();
+#if LS_TUI_HAS_COMPACT
+    s_desk = false;
+    if (ls_dui_desk()) {
+        ls_btn_bar_raised_slot(sf, tui_rect_make(0, 0, 0, 0), NULL, 0, -1, LS_BTN_SLOT_QUICK);
+        desk_home(sf, area, tiles, n, news, error);
+        return;
+    }
+#endif
+    ls_btn_t groups[4];
     for (int i = 0; i < 4; i++) groups[i] = (ls_btn_t){GROUPS[i], ls_tui_is_wide()?(const char *const[]){"F1","F2","F3","F4"}[i]:NULL, 0, s_group == i, false, news && !strcmp(GROUPS[i], "SYSTEM")};
     /* An open folder swaps the group bar for the way back out of it. */
     char count[16];
@@ -412,6 +534,9 @@ static bool key(ls_tk_t k, char ch)
     const int n = build_tiles(tiles, apps, MAX_TILES);
     int cols = 1, rows = 1;
     ls_tile_shape(&cols, &rows);
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) cols = s_dcols;
+#endif
     if (cols < 1) cols = 1;
 
     if (k>=LS_TK_F1 && k<=LS_TK_F4) {
@@ -478,6 +603,27 @@ static bool touch(int col, int row)
         row >= s_error_banner.y && row < s_error_banner.y + s_error_banner.h) {
         s_error_detail = true; s_error_page = 0; return true;
     }
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int c = ls_dui_hits_at(&s_dhits, col, row);
+        if (c == HC_BACK) return key(LS_TK_ESC, 0);
+        if (c == HC_PREV) return key(LS_TK_F5, 0);
+        if (c == HC_NEXT) return key(LS_TK_F6, 0);
+        if (row == s_dtab_y || row == s_dtab_y + 1)
+            for (int g = 0; g < 4; g++)
+                if (s_dtab_x[g] >= 0 && col >= s_dtab_x[g] && col < s_dtab_x[g] + s_dtab_w[g]) {
+                    s_group = g; s_tile_page = s_sel = 0; return true;
+                }
+        for (int k = 0; k < s_dtile_n; k++) {
+            if (!tui_rect_contains(s_dtile[k], col, row)) continue;
+            const int n = build_tiles(s_tiles, s_apps, MAX_TILES);
+            const int i = s_tile_page * PAGE_TILES + k;
+            if (i < n) { s_sel = i; open_tile(s_apps[i], s_tiles[i].more); }
+            return true;
+        }
+        return true;
+    }
+#endif
     const int group = ls_btn_hit(col, row);
     if (s_folder >= 0 && group >= 0) return group ? true : key(LS_TK_ESC, 0);
     if (group >= 0 && group < 4) { s_group = group; s_tile_page = s_sel = 0; return true; }

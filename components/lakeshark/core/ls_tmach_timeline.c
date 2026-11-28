@@ -67,6 +67,7 @@ static void link_clip(ls_tm_timeline_t *tl, ls_tm_event_t *e)
         const uint32_t i = (tl->clips - 1 - k) % LS_TM_TL_CLIPS;
         if (e->at_us >= tl->clip[i].from_us && e->at_us <= tl->clip[i].to_us) {
             e->clip = tl->clip[i].no;
+            e->sigid = tl->clip[i].sigid;
             e->clip_ms = (int32_t)((e->at_us - tl->clip[i].from_us) / 1000);
             return;
         }
@@ -143,7 +144,14 @@ uint32_t ls_tm_tl_add(ls_tm_timeline_t *tl, const ls_decoded_t *d,
 
 void ls_tm_tl_clip(ls_tm_timeline_t *tl, uint32_t no, int64_t from_us, int64_t to_us)
 {
+    ls_tm_tl_clip_identified(tl, no, from_us, to_us, NULL);
+}
+
+void ls_tm_tl_clip_identified(ls_tm_timeline_t *tl, uint32_t no, int64_t from_us, int64_t to_us,
+                              const ls_tm_id_t *id)
+{
     const uint32_t i = tl->clips % LS_TM_TL_CLIPS;
+    tl->clip[i].sigid = id ? *id : (ls_tm_id_t){0};
     tl->clip[i].no = no;
     tl->clip[i].from_us = from_us;
     tl->clip[i].to_us = to_us;
@@ -151,6 +159,7 @@ void ls_tm_tl_clip(ls_tm_timeline_t *tl, uint32_t no, int64_t from_us, int64_t t
     for (uint32_t k = 0; k < tl->n; k++) {
         ls_tm_event_t *e = &tl->ev[k];
         if (!e->clip && e->at_us >= from_us && e->at_us <= to_us) {
+            e->sigid = tl->clip[i].sigid;
             e->clip = no;
             e->clip_ms = (int32_t)((e->at_us - from_us) / 1000);
         }

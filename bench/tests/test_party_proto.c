@@ -118,6 +118,20 @@ static void test_roundtrip(void)
     CHECK(party_decode(buf, n, 0xBEEF, &g, &m) == PARTY_ACK);
     CHECK(m.ack.base == 17 && m.ack.bits == 0xF0F0F0F0u && m.ack.flags == PARTY_ACK_DONE);
 
+    party_voice_msg_t v = { .talk = 0x1234, .seq = 30, .predictor = -12345,
+        .codec = PARTY_IMA8, .index = 87, .bytes = 180, .data = data };
+    n = party_enc_voice(buf, sizeof(buf), &h, PARTY_TALK_FRAME, &v);
+    CHECK(n == PARTY_VOICE_OVERHEAD + 180);
+    CHECK(party_decode(buf, n, h.party, &g, &m) == PARTY_TALK_FRAME);
+    CHECK(m.voice.talk == v.talk && m.voice.predictor == v.predictor &&
+          m.voice.index == 87 && m.voice.seq == 30 && !memcmp(m.voice.data, data, 180));
+    CHECK(party_enc_voice(buf, n-1, &h, PARTY_TALK_FRAME, &v) < 0);
+    CHECK(party_decode(buf, n-1, h.party, &g, &m) == PARTY_E_BODY);
+    buf[PARTY_VOICE_OVERHEAD-1] = 89;
+    CHECK(party_decode(buf, n, h.party, &g, &m) == PARTY_E_BODY);
+    v.codec = 2;
+    CHECK(party_enc_voice(buf, sizeof(buf), &h, PARTY_TALK_FRAME, &v) < 0);
+
     n = party_enc_bye(buf, sizeof(buf), &h);
     CHECK(n == PARTY_HDR && party_decode(buf, n, 0xBEEF, &g, &m) == PARTY_BYE);
     buf[0] = (uint8_t)((PARTY_PROTO_VER << 5) | 30);

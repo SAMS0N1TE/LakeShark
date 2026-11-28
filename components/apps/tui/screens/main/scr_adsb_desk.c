@@ -336,9 +336,12 @@ static void layout(tui_rect a)
     int y = a.y;
     s_r_menu = tui_rect_make(a.x, y++, a.w, 1);
     s_r_tools = a.h >= 18 ? tui_rect_make(a.x, y++, a.w, 1) : none;
+    if (s_r_tools.h && ls_dui_desk()) y++;      /* the shadow under the toolbar's buttons */
     s_r_filter = tui_rect_make(a.x, y++, a.w, 1);
     s_r_status = none;              /* its words go to the window's status bar */
-    const tui_rect body = tui_rect_make(a.x, y, a.w, a.y + a.h - y);
+    /* a cell of the face round the body on the desk, as every window has */
+    const int m = ls_dui_desk() ? 1 : 0;
+    const tui_rect body = tui_rect_make(a.x + m, y, a.w - 2 * m, a.y + a.h - y - m);
     /* The right-hand column: the map over the details, when there is room
        for either beside a table that can still be read. */
     int rw = 0;
@@ -382,6 +385,24 @@ static void draw_tools(tui_surface *sf)
     if (!r.h) return;
     char label[32];
     int x = r.x + 1;
+    if (ls_dui_desk()) {
+        /* Raised buttons, their shadow on the row under them; what does
+           not fit is in the menus. */
+        const int B = LS_DUI_B_BASE;
+        x += ls_dui_tbtn(sf, r, x, "&Radio", C_RADIO, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "&Options", C_OPTIONS, B, &s_hits);
+        x += ls_dui_tsep(sf, r, x);
+        snprintf(label, sizeof(label), "&Follow %s", ls_scr_adsb_follow());
+        x += ls_dui_tbtn(sf, r, x, label, C_FOLLOW, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "+", C_ZOOM_IN, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "-", C_ZOOM_OUT, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "Map only", C_MAP_ONLY, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "Full &map", C_FULL_MAP, B, &s_hits);
+        if (x + 3 + ls_dui_button_width("&Weather") <= r.x + r.w) x += ls_dui_tsep(sf, r, x);
+        x += ls_dui_tbtn(sf, r, x, "&Weather", C_WEATHER, B, &s_hits);
+        x += ls_dui_tbtn(sf, r, x, "Save CSV", C_EXPORT, B | (s_n ? 0 : LS_DUI_B_OFF), &s_hits);
+        return;
+    }
     x += ls_dui_tool(sf, r, x, "Radio", C_RADIO, false, false, TUI_GREEN, &s_hits);
     x += ls_dui_tool(sf, r, x, "Options", C_OPTIONS, false, false, TUI_BLUE, &s_hits);
     x += 1;
@@ -577,7 +598,9 @@ static void draw_detail(tui_surface *sf)
     /* Its altitude over the reports heard, when the pane has rows left. */
     y = yl > yr ? yl : yr;
     if (!two && in.y + in.h - y >= 4) {
-        tui_put_str(sf, in, x0, y + 1, "ALTITUDE, RECENT REPORTS", LS_ATTR_FAINT);
+        /* the chart and its title on black glass, in their own inks */
+        ls_dui_art_ground(sf, tui_rect_make(x0 - 1, y + 1, in.w, in.y + in.h - y - 1));
+        tui_put_str(sf, in, x0, y + 1, "ALTITUDE, RECENT REPORTS", TUI_ATTR(TUI_WHITE, TUI_BLACK));
         ls_scr_adsb_trend(sf, tui_rect_make(x0, y + 2, in.w - 2, in.y + in.h - y - 2), a);
     }
 }

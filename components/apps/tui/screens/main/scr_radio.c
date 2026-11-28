@@ -21,6 +21,15 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
+#include "../../ls_deskframe.h"
+/* The receiver's glass, the spectrum and a decoder's panel are art made for
+   the black screen: in a desk window each is drawn on its own black glass in
+   its own colours, the same in every scheme. */
+#if LS_TUI_HAS_COMPACT
+#define RADIO_ART(r, call) LS_DF_ART(sf, r, call)
+#else
+#define RADIO_ART(r, call) LS_DF_ART(sf, r, call)
+#endif
 #include "../../ls_i18n.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_radio_select.h"
@@ -164,8 +173,73 @@ static const ls_btn_t DECK[] = {
 #define N_DECK ((int)(sizeof(DECK) / sizeof(DECK[0])))
 #define SLOT_DECK LS_BTN_SLOT_SCREEN
 #define SLOT_TABS LS_BTN_SLOT_QUICK
-
+static bool key(ls_tk_t k, char ch);
+static bool deck_action(int i);
+#if LS_TUI_HAS_COMPACT
+/* A desk window: a menu bar (the presets and the decoders are its rows) and
+   the deck as one toolbar of real keys. */
+enum { DC_DECK = 0, DC_PRESET = 10, DC_FOCUS = 30 };
+static const char *const DESK_MENUS[] = { "Radio", "View" };
+static bool s_desk;
+static void desk_cmd(int n)
+{
+    if (n >= DC_PRESET && n < DC_PRESET + N_PRESETS) preset_picked(n - DC_PRESET);
+    else if (n >= DC_FOCUS && n < DC_FOCUS + LS_RX_SLOTS) s_focus = n - DC_FOCUS;
+    else deck_action(n - DC_DECK);
+}
+static void desk_fill(int which, ls_dui_menu_t *m)
+{
+    if (which == 0) {
+        ls_dui_menu_item(m, "Radio...", "R", LS_DF_CMD + DC_DECK + 0, 0);
+        ls_dui_menu_rule(m);
+        const int now = preset_now();
+        for (int i = 0; i < N_PRESETS; i++)
+            ls_dui_menu_item(m, PRESETS[i].name, NULL, LS_DF_CMD + DC_PRESET + i, i == now ? LS_DUI_CHECK : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Recorded calls", "C", LS_DF_CMD + DC_DECK + 3, 0);
+        ls_dui_menu_item(m, "Sweep for a signal", "W", LS_DF_CMD + DC_DECK + 4, 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DF_CMD + DC_DECK + 2, 0);
+    } else {
+        const ls_rx_head_t *h = lakeshark_fm_rx_head();
+        const int n = h ? h->n : 0;
+        static const char *const KEYS[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+        for (int i = 0; i < n && i < 9; i++) {
+            const ls_rx_panel_t *pn = ls_rx_panel_for(h->slot[i].p);
+            ls_dui_menu_item(m, pn->tab ? pn->tab : h->slot[i].p->name, KEYS[i], LS_DF_CMD + DC_FOCUS + i, i == s_focus ? LS_DUI_CHECK : 0);
+        }
+        if (!n) ls_dui_menu_item(m, "No decoder running", NULL, -1, LS_DUI_HEAD);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Next decoder", "Tab", LS_DF_KEY(LS_TK_TAB), n > 1 ? 0 : LS_DUI_OFF);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_GREEN };
+#endif
+static void draw_inner(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
+{
+#if LS_TUI_HAS_COMPACT
+    s_desk = ls_dui_desk() && area.w >= 60 && area.h >= 18 && !ls_calls_active();
+    if (s_desk) {
+        const tui_rect body = ls_df_begin(sf, area, &DESK, true);
+        char t[40], r[40];
+        snprintf(t, sizeof(t), "MODE %s", PRESETS[preset_now()].name);
+        const ls_btn_t radio = ls_rsel_button(PRESETS[preset_now()].job);
+        snprintf(r, sizeof(r), "RADIO %s", radio.value ? radio.value : "");
+        ls_df_tool(sf, r, LS_DF_CMD + DC_DECK + 0, false, false, TUI_CYAN);
+        ls_df_tool(sf, t, LS_DF_CMD + DC_DECK + 1, false, false, TUI_GREEN);
+        ls_df_gap();
+        ls_df_tool(sf, "CALLS", LS_DF_CMD + DC_DECK + 3, false, false, TUI_YELLOW);
+        ls_df_tool(sf, "SWEEP", LS_DF_CMD + DC_DECK + 4, false, false, TUI_MAGENTA);
+        ls_df_gap();
+        ls_df_tool(sf, "OPTIONS", LS_DF_CMD + DC_DECK + 2, false, false, TUI_CYAN);
+        draw_inner(sf, tui_rect_make(body.x + 1, body.y, body.w - 2, body.h));
+        ls_df_end(sf);
+        return;
+    }
+#endif
+    draw_inner(sf, area);
+}
+static void draw_inner(tui_surface *sf, tui_rect area)
 {
     if (ls_calls_active()) { ls_wf_source_release(); ls_calls_draw(sf, area); return; }
     s_frame++;
@@ -190,7 +264,11 @@ static void draw(tui_surface *sf, tui_rect area)
     /* A desk window: the deck is one toolbar row, the frequency big on the
        glass (a VFD), the spectrum on black glass, the decoders a tab strip. */
     const bool desk = ls_tui_compact();
+#if LS_TUI_HAS_COMPACT
+    const int deck_h = s_desk ? 0 : desk ? 1 : wide ? 3 : 5;
+#else
     const int deck_h = desk ? 1 : wide ? 3 : 5;
+#endif
     s_deck = wide ? tui_rect_make(area.x, area.y, area.w, deck_h)
                   : tui_rect_make(area.x, area.y + area.h - deck_h, area.w, deck_h);
     tui_rect body = wide ? tui_rect_make(area.x, area.y + deck_h, area.w, area.h - deck_h)
@@ -198,7 +276,7 @@ static void draw(tui_surface *sf, tui_rect area)
 
     const int glass_h = desk && body.h >= 26 ? 11 : wide ? 6 : 11;
     if (body.h < glass_h + 8) { draw_glass(sf, body, h); goto deck; }
-    draw_glass(sf, tui_rect_make(body.x, body.y, body.w, glass_h), h);
+    draw_glass(sf, tui_rect_make(body.x, body.y, body.w, glass_h), h);   /* its own glass already, the frequency a desk VFD */
     body.y += glass_h; body.h -= glass_h;
 
     /* The one spectrum. */
@@ -213,7 +291,7 @@ static void draw(tui_surface *sf, tui_rect area)
     } else {
         if (desk) {
             const tui_rect in = ls_dui_glass(sf, tui_rect_make(body.x, body.y, body.w, wf_h + 2));
-            ls_wf_draw_mini(sf, in);
+            RADIO_ART(in, ls_wf_draw_mini(sf, in));
             body.y += wf_h + 2; body.h -= wf_h + 2;
         } else {
         ls_wf_draw_mini(sf, tui_rect_make(body.x, body.y, body.w, wf_h));
@@ -230,7 +308,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const int tab_h = desk ? 1 : 3;
     s_tabs = tui_rect_make(body.x, body.y, body.w, tab_h);
     if (n > 1) {
-        if (desk) ls_btn_tabs_slot(sf, s_tabs, tabs, n, -1, SLOT_TABS);
+        if (desk) ls_btn_tabs_flat_slot(sf, s_tabs, tabs, n, -1, SLOT_TABS);
         else ls_btn_bar_slot(sf, s_tabs, tabs, n, -1, SLOT_TABS);
         body.y += tab_h; body.h -= tab_h;
     } else s_tabs = tui_rect_make(0, -1, 0, 0);
@@ -238,7 +316,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_panel = body;
     if (s_shown) {
         s_shown = ls_rx_panel_for(h->slot[s_focus].p);
-        s_shown->draw(sf, body, s_frame);
+        RADIO_ART(body, s_shown->draw(sf, body, s_frame));
         snprintf(s_hint, sizeof(s_hint), "%s  m mode  o options%s", s_shown->hint,
                  n > 1 ? "  1-9 decoder" : "");
     } else {
@@ -246,7 +324,7 @@ static void draw(tui_surface *sf, tui_rect area)
         tui_put_str(sf, body, body.x + 2, body.y + 2, ls_tr("no decoder running: MODE picks one"), LS_ATTR_DIM);
     }
 deck:
-    ls_btn_bar_slot(sf, s_deck, deck, N_DECK, -1, SLOT_DECK);
+    if (deck_h > 0) ls_btn_bar_slot(sf, s_deck, deck, N_DECK, -1, SLOT_DECK);
 }
 
 static bool deck_action(int i)
@@ -264,6 +342,9 @@ static bool deck_action(int i)
 static bool key(ls_tk_t k, char ch)
 {
     if (ls_calls_active()) return ls_calls_key(k, ch);
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
+#endif
     if (k == LS_TK_CHAR && ls_opt_key(&CTX_HEAD, ch)) return true;
     const ls_rx_head_t *h = lakeshark_fm_rx_head();
     const int n = h ? h->n : 0;
@@ -279,6 +360,9 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (ls_calls_active()) return ls_calls_touch(col, row);
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
+#endif
     const int d = ls_btn_hit_slot(col, row, SLOT_DECK);
     if (d >= 0) return deck_action(d);
     const int t = ls_btn_hit_slot(col, row, SLOT_TABS);

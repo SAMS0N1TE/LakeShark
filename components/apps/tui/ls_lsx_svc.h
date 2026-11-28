@@ -43,10 +43,13 @@ const char *ls_lsx_svc_name(void);
    and SNR (127: none). Stops any other role; ls_lsx_svc_stop() ends it.
    false with ls_lsx_svc_why() saying why. */
 typedef void (*ls_lsx_party_rx_t)(void *ctx, uint32_t src, uint8_t port, const uint8_t *data, int len,
-                                  int8_t rssi, int8_t snr);
+                                  int8_t rssi, int8_t snr, uint8_t mode);
 bool ls_lsx_svc_party(const uint8_t key[16], ls_lsx_party_rx_t rx, void *ctx);
 /* A broadcast datagram while the PARTY role runs: 0 queued, -1 not (not
    running, queue full, longer than LSX_BODY_MAX - 1). */
+int ls_lsx_svc_party_mode(uint8_t common_caps);
+void ls_lsx_svc_party_quiet(void);
+int ls_lsx_svc_bulk(uint8_t port, const uint8_t *data, int len, uint8_t kind);
 int  ls_lsx_svc_dgram(uint8_t port, const uint8_t *data, int len);
 /* LSX_CAP_* of this board's LoRa chip, 0 when there is none. */
 uint32_t ls_lsx_svc_caps(void);

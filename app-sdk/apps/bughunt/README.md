@@ -35,6 +35,24 @@ drops the board's Wi-Fi link.
 SWEEP, FINDINGS, TAGS and HUNT: `<` `>` on the strip, a swipe, or LEFT /
 RIGHT. The keys along the bottom change with the tab; OPTIONS has the settings.
 
+### Ten-second RF window for your device
+
+On TAGS, select a device you have marked **MINE** and press **W**, or choose **OPTIONS > TAGS AND ALERTS > MINE: 10 S RF WINDOW**. Finish any active sweep or hunt first. The window borrows the live BLE source and opens the LR2021 scanner. BACK releases the scanner immediately. A completed measurement releases it automatically.
+
+The BLE count includes delivered advertisements matching the selected address and address type during the ten-second interval. Each LR row shows how many valid RSSI steps peaked at least 3 dB above that frequency's learned floor. The LR visits 2402, 2426 and 2480 MHz sequentially. These readings include ambient energy from any source. Queue drops cover the measurement session, including warmup and drain. An unavailable frequency, failed receiver, or timeout is marked incomplete. BLE file replay has its own clock and cannot supply the live BLE side of this measurement.
+
+A completed window also shows the longest gap between delivered reports, including the time from the start to the first report and from the last report to the end. Zero reports gives a 10,000 ms gap. Press **R** or tap **REPEAT** to compare against the last complete window for the same selected address and address type. The previous queue-drop count stays visible because a dropped report can lengthen the observed gap. BACK clears the comparison.
+
+**Visit BLE queue** counts all reports accepted and lost by the app's BLE source from opening the window through warm-up, measurement and final drain. **Visit LR queue** shows the LR driver's drop count for that visit. A BLE queue loss has no device address, so the selected device's loss count remains unknown. Each queue line shows **unavailable** if its own counters could not be verified.
+
+Both queue rows refresh once per second while the window is open and once more at the end. The selected-device report count and the three LR traces continue to update between queue reads.
+
+The LR scanner can briefly queue while it waits to reacquire the radio. A successful status read during this wait still supplies the cumulative LR drop count. The window requires a drained interval and valid readings at all three centers to finish successfully. A failed status read or a failed or cancelled scan still leaves the LR counter unavailable.
+
+With MINE RF WINDOW open, send `tui key q` over the console for a compact `rfwin` status line. It reads the app's cached counters. `phase` is waiting, warmup, sampling, drain, complete or incomplete. `ms` is the latest observed receiver time within the ten-second interval, or -1 before it starts. `owner` is the selected device's delivered report count. `steps` gives valid LR readings in 2402, 2426 and 2480 MHz order. `q_ms` is the time of the last queue snapshot in milliseconds since the visit opened, or -1 before the first snapshot. `ble` shows aggregate accepted/lost and `lr` shows LR queue losses. A dash means that source's counters are unavailable. The command is also available after the visit ends.
+
+Press **T** or tap **TIMING** to put the selected device's BLE arrivals and the three ambient LR channels on the same ten-second time scale. Each cell spans 250 ms on the handheld and desktop. A `#` marks one or more delivered BLE reports. An LR cell shows `-` for a valid step and `*` when any step reached 3 dB above that center's floor. A dot means the receiver time reached the cell and the row has no reading there yet. Later arrivals can fill earlier cells. Blank cells are ahead of receiver time. The age below the chart uses the newest in-window receiver timestamp and stops at 10,000 ms. The longest LR step-close gap measures the largest spacing between two observed in-window close timestamps, in whole milliseconds across all three centers. It updates with the queue counters once at least two steps arrive. **REPEAT** keeps the chosen view and dwell. A new window starts with a requested 20 ms dwell. Once it ends, press **D** or tap **TRY 2 MS** to repeat the same device and channels with shorter dwells. **TRY 20 MS** switches back. The current dwell appears beside the device address. A repeat shows the previous complete visit's dwell, LR step count and maximum step-close gap. Each visit learns a fresh signal floor; its upward adjustment runs once per step. Shorter dwells revisit the channels sooner. Longer dwells give each peak more RSSI readings to draw from. **TRACES** restores the signal-level graphs.
+
 ## Sweep
 
 1. Put your own phone in airplane mode: it transmits in the same bands.
@@ -443,3 +461,7 @@ HUNT, the alert on any tab, the log, wide screen, scan fallback).
   (about 10 lines a second, so lengths are to about 0.1 s). The simulator's
   SDR has no line at its 48 kHz lowest rate around an offset target; its
   pictures were made with a 1 MHz rate.
+
+### Compare advertising channels on an LR2021
+
+From the repository root, run `python app-sdk/apps/bughunt/tools/ble_channel_check.py --port COM19 --seconds 10 c2:00:00:00:00:01` with the address of your bench device. The PC needs pyserial and the LR console needs the `lora lrble` command. Each channel gets a separate observation window. The CSV gives the number of decoded legacy advertisements and the median and strongest RSSI per address. An empty RSSI field means that window yielded no matching advertisement.

@@ -7,7 +7,11 @@
 #include <math.h>
 #include <string.h>
 
+#ifdef ESP_PLATFORM
 #include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "ls_cold.h"
 
 #ifndef M_PI

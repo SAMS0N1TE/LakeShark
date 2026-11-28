@@ -1,0 +1,5 @@
+{
+  "category": "radio",
+  "group": "field",
+  "description": "Sweep 13 Wi-Fi channel centers with the LR2021 and inspect narrowband energy and register-read timing on the native waterfall."
+}

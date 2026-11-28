@@ -7,6 +7,7 @@
 #include "esp_attr.h"
 #include "ls_tui.h"
 #include "ls_tui_ui.h"
+#include "ls_deskui.h"
 #define LS_ATTR_DIM_COMPAT LS_ATTR_DIM
 #define LS_ATTR_FAINT_COMPAT LS_ATTR_FAINT
 
@@ -531,9 +532,41 @@ EXT_RAM_BSS_ATTR static ls_compass_scene_t s_art_scene;
 static int s_art_w, s_art_h, s_art_cw, s_art_ch;
 static bool s_art_valid;
 
+static void art_draw_cells(tui_surface *sf, tui_rect area, const ls_compass_scene_t *sc);
+#if LS_TUI_HAS_COMPACT
+/* Weak: test_compass_art draws the dial without the desk kit. */
+extern void ls_dui_art_begin(tui_surface *sf, tui_rect r, bool clear) __attribute__((weak));
+extern void ls_dui_art_end(void) __attribute__((weak));
+#endif
+/* The dial is art for a black screen: in a desk window it sits on its own
+   black glass and keeps the colours it was drawn in, whatever the scheme
+   (the scheme's roles would turn its black dots into holes in the face and
+   its labels into grey boxes). COMPASS's pages and LORA LABS share it. */
 void ls_compass_art_draw(tui_surface *sf, tui_rect area, const ls_compass_scene_t *sc)
 {
     if (!sf || !sc || area.w < 12 || area.h < 6) return;
+#if LS_TUI_HAS_COMPACT
+    if (ls_ink_on) {
+        const tui_rect in = ls_dui_glass(sf, area);
+        if (ls_dui_art_begin) {
+            ls_dui_art_begin(sf, in, true);     /* the art's own inks, not the scheme's */
+            art_draw_cells(sf, in, sc);
+            ls_dui_art_end();
+        } else {                                /* a bench test without the desk kit */
+            tui_fill(sf, in, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            ls_ink_on = false;
+            art_draw_cells(sf, in, sc);
+            ls_ink_on = true;
+        }
+        return;
+    }
+#endif
+    art_draw_cells(sf, area, sc);
+}
+
+static void art_draw_cells(tui_surface *sf, tui_rect area, const ls_compass_scene_t *sc)
+{
+    if (area.w < 12 || area.h < 6) return;
     if (area.w * area.h > MAX_DOTS / 6 || sc->lobe || sc->recent || sc->blips ||
         sc->marks || sc->peaks || area.x < 0 || area.y < 0 ||
         area.x + area.w > sf->w || area.y + area.h > sf->h) {

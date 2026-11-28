@@ -482,6 +482,38 @@ LS_CASE(lsx_party_role_broadcasts_both_ways)
     rig_free(&r);
 }
 
+LS_CASE(lsx_party_fast_broadcast)
+{
+    for (int lr = 0; lr <= 1; lr++) {
+        rig_t r = {0};
+        uint8_t caps = LSX_CAP_LORA | LSX_CAP_GFSK | (lr ? LSX_CAP_FLRC : 0);
+        r.loop = ls_lsx_loop_create(7, caps, 9);
+        r.home = mk(&r, 0, LSX_ROLE_PARTY, 1, "A", &r.ah, 0);
+        r.field = mk(&r, 1, LSX_ROLE_PARTY, 2, "B", &r.af, 0);
+        ls_lsx_loop_set(r.loop, 0, -65);
+        int mode = lr ? LSX_M_FLRC325 : LSX_M_GFSK200;
+        LS_EQ_INT(ls_lsx_party_mode(r.home, caps), mode);
+        LS_EQ_INT(ls_lsx_party_mode(r.field, caps), mode);
+        run(&r, 250);
+        for (int i = 0; i < 80; i++) {
+            uint8_t d[195] = {0};
+            LS_EQ_INT(ls_lsx_party_bulk(r.home, 0x50, d, sizeof(d), LSX_BULK_VOICE_AUDIO), 0);
+            run(&r, 45);
+        }
+        ls_lsx_status_t s;
+        ls_lsx_status(r.field, &s);
+        LS_EQ_INT(s.mode, mode);
+        LS_EQ_INT(r.af.dgrams, 80);
+        ls_lsx_status(r.home, &s);
+        LS_EQ_UINT(s.voice_frames_tx, 80);
+        LS_EQ_UINT(s.voice_air_us, 80 * ls_lsx_airtime_us(mode, LSX_FRAME_MAX));
+        run(&r, 500);
+        ls_lsx_status(r.field, &s);
+        LS_EQ_INT(s.mode, LSX_M_LORA);
+        rig_free(&r);
+    }
+}
+
 LS_CASE(lsx_eu_region_stays_narrow)
 {
     rig_t r;

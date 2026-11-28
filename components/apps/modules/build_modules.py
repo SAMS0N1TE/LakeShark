@@ -270,6 +270,12 @@ def main():
         raise SystemExit('modules: lint failed (add "mod-lint: ok <why>" once reviewed):\n  ' + '\n  '.join(findings))
     out.mkdir(parents=True, exist_ok=True)
     table, undefined, built = [], set(), []
+    # preload loads code at boot (ls_mod.c); an init could start a service, which
+    # nothing may do at boot, so the two do not go together.
+    for m in mods:
+        if m.get('preload') and m.get('init'):
+            sys.exit('modules: %s has both preload and init; a preloaded module may not run code at boot' % m['id'])
+    preload = {m['id'] for m in mods if m.get('preload')}
     for m in mods:
         mid = m['id']
         mdir = out / mid
@@ -342,7 +348,8 @@ def main():
     rows, srows = [], []
     for mi, (mid, blob, screens) in enumerate(table):
         sha = hashlib.sha256(blob).digest()
-        rows.append('    {"%s", %du, {%s}},' % (mid, len(blob), ','.join('0x%02x' % b for b in sha)))
+        rows.append('    {"%s", %du, {%s}, %s},' % (mid, len(blob), ','.join('0x%02x' % b for b in sha),
+                                                 'true' if mid in preload else 'false'))
         for k, (sname, f) in enumerate(screens):
             t.append('LS_MOD_SCREEN(%d)' % scr_index)
             live = f.get('hint_live')

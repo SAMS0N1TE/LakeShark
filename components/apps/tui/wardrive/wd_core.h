@@ -191,6 +191,9 @@ const char *wd_auth_name(unsigned auth);
 const char *wd_auth_short(unsigned auth);
 /* Session metres of a place. */
 void wd_local(double lat, double lon, float *x, float *z);
+/* Gives the session a place to be about when it has none and is not
+   running (the 3D view showing the atlas alone). Under wd_lock. */
+void wd_view_origin(double lat, double lon);
 /* A kind's name ("WI-FI", "BLUETOOTH", "CELL", "DRONES", "SUB-GHZ",
    "AIRCRAFT", "LORA"), its short word ("WI-FI", "BT", "CELL", "DRONE", "RF",
    "AIR", "LORA") and its three-letter tag for lists ("BT", "LTE", "UAS",

@@ -49,6 +49,12 @@ const char *ls_lap_api_error(void);
 bool ls_lap_api_inside(void); /* on the screen task, inside an app callback */
 /* Inside draw(): the surface and the app's area (absolute cells), for the shared controls. */
 bool ls_lap_api_canvas(tui_surface **sf, tui_rect *area);
+/* A desk window: the row above the app's area that holds its keys as a
+   toolbar (false off the desk). The frame count, and the area the app draws
+   in (below that row), for the host's own hit tests. */
+bool ls_lap_api_desk_bar(tui_rect *bar);
+uint32_t ls_lap_api_frame(void);
+tui_rect ls_lap_api_area(void);
 /* The loaded image, for ls_lap_api_owns; kept across begin/cleanup. */
 void ls_lap_api_set_image(const void *base, size_t bytes);
 bool ls_lap_api_owns(const void *p, size_t n);

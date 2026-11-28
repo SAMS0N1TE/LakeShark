@@ -48,7 +48,7 @@ typedef struct {
     uint32_t flash_ms;          /* when its signal last pulsed on screen: at most every 1.5 s */
     int8_t hist[HISTN];
 } ap_t;
-typedef struct { uint32_t frames, air_us, listened_ms; } chan_t;
+typedef struct { uint32_t frames, air_us, listened_ms, data_frames, data_retries; } chan_t;
 
 static ap_t *ap;
 static chan_t *ch;
@@ -197,7 +197,12 @@ static void poll(uint32_t budget_ms)
         }
         if (paused && !rec_wants_wifi()) continue;      /* PAUSE holds the tabs, not a recording */
         lap_dot11_t f;
-        if (lap_dot11_parse(buf, (size_t)n, &f) && f.type == LAP_DOT11_MGMT && !f.protect &&
+        if (!lap_dot11_parse(buf, (size_t)n, &f)) continue;
+        if (!paused && f.type == LAP_DOT11_DATA && f.have_ta) {
+            ch[m.channel].data_frames++;
+            if (f.retry) ch[m.channel].data_retries++;
+        }
+        if (f.type == LAP_DOT11_MGMT && !f.protect &&
             (f.subtype == LAP_DOT11_BEACON || (f.subtype == LAP_DOT11_PROBE_RESP && f.ssid_len))) {
             if (!paused) from_beacon(&f, m.rssi, m.channel);
             rec_wifi(f.bssid, f.ssid_hidden ? "" : f.ssid, f.channel ? f.channel : m.channel, f.security, m.rssi);
@@ -259,12 +264,12 @@ static void chan_aps(int c, int *aps, int *best)
 static size_t csv_channels(void)
 {
     size_t u = 0;
-    static const char *const head[8] = {"channel", "mhz", "aps", "strongest_dbm", "frames", "airtime_ms", "listened_ms", "busy_percent"};
-    for (int i = 0; i < 8; i++) field(&u, head[i], i == 7);
+    static const char *const head[] = {"channel", "mhz", "aps", "strongest_dbm", "frames", "airtime_ms", "listened_ms", "busy_percent", "data_frames", "data_retries"};
+    for (size_t i = 0; i < sizeof(head)/sizeof(head[0]); i++) field(&u, head[i], i+1 == sizeof(head)/sizeof(head[0]));
     for (int c = 1; c < CHN; c++) {
         int n, best;
         chan_aps(c, &n, &best);
-        if (c > 13 && !n && !ch[c].frames) continue;
+        if (c > 13 && !n && !ch[c].frames && !ch[c].listened_ms) continue;
         if (!lap_dot11_channel_mhz((unsigned)c)) continue;
         const unsigned busy = ch[c].listened_ms ? (unsigned)((uint64_t)ch[c].air_us / 10u / ch[c].listened_ms) : 0;
         char bs[8] = "";
@@ -272,7 +277,8 @@ static size_t csv_channels(void)
         const size_t keep = u;
         if (!(fieldf(&u, false, "%d", c) && fieldf(&u, false, "%u", lap_dot11_channel_mhz((unsigned)c)) && fieldf(&u, false, "%d", n) &&
               field(&u, bs, false) && fieldf(&u, false, "%u", (unsigned)ch[c].frames) && fieldf(&u, false, "%u", (unsigned)(ch[c].air_us / 1000u)) &&
-              fieldf(&u, false, "%u", (unsigned)ch[c].listened_ms) && fieldf(&u, true, "%u", busy > 100 ? 100u : busy))) { u = keep; csv[u] = 0; break; }
+              fieldf(&u, false, "%u", (unsigned)ch[c].listened_ms) && fieldf(&u, false, "%u", busy > 100 ? 100u : busy) &&
+              fieldf(&u, false, "%u", (unsigned)ch[c].data_frames) && fieldf(&u, true, "%u", (unsigned)ch[c].data_retries))) { u = keep; csv[u] = 0; break; }
     }
     return u;
 }
@@ -323,7 +329,7 @@ static void save_step(void)
 #define REC_SBUF 16384
 #define REC_LIST 256
 #define REC_FLUSH_MS 5000u
-#define REC_VERSION "1.3.1"
+#define REC_VERSION "1.3.4"
 enum { R_OFF, R_STARTING, R_ON, R_STOPPING, R_RETAIN };
 enum { J_NONE, J_MKDIR1, J_MKDIR2, J_LIST, J_HEAD, J_SHEAD, J_ROWS, J_SUM, J_RLIST, J_REMOVE };
 typedef struct { uint8_t magic, wifi, ble, only_fix, scan_s, keep, sort, pad; } rec_opt_t;
@@ -1350,22 +1356,38 @@ static void traffic_tab(int y)
     }
     uint32_t maxf = 1;
     for (int c = 1; c < CHN; c++) if (ch[c].frames > maxf) maxf = ch[c].frames;
-    const int bw = desk ? 40 : IW - 40;
-    row(&y, 0, fg(LAP_UI_VALUE), "%3s %7s %8s %8s %5s %s", "Ch", "Frames", "Air ms", "Heard ms", "Busy", desk ? "Frames" : "");
+    const int bw = desk ? 40 : IW - 46;
+    row(&y, 0, fg(LAP_UI_VALUE), "%3s %7s %5s %8s %8s %5s %s", "Ch", "Frames", "Retry", "Air ms", "Heard ms", "Busy", desk ? "Frames" : "");
     for (int c = 1; c < CHN; c++) {
-        if (c > 13 && !ch[c].frames) continue;
+        if (c > 13 && !ch[c].frames && !ch[c].listened_ms) continue;
         if (!lap_dot11_channel_mhz((unsigned)c)) continue;
-        const unsigned busy = ch[c].listened_ms ? (unsigned)((uint64_t)ch[c].air_us / 10u / ch[c].listened_ms) : 0;
+        unsigned busy = 0;
         char bz[8] = "-";
-        if (ch[c].listened_ms) snprintf(bz, sizeof(bz), "%u%%", busy > 100 ? 100u : busy);
+        if (ch[c].listened_ms) {
+            /* us / ms gives tenths of one percent. */
+            const uint32_t tenths = ch[c].air_us / ch[c].listened_ms;
+            busy = tenths / 10u;
+            if (!tenths && ch[c].air_us) snprintf(bz, sizeof(bz), "<0.1%%");
+            else if (tenths && tenths < 10u) snprintf(bz, sizeof(bz), "0.%u%%", (unsigned)tenths);
+            else snprintf(bz, sizeof(bz), "%u%%", busy > 100 ? 100u : busy);
+        }
         const uint8_t at = busy >= 50 ? fg(LAP_UI_ALARM) : busy >= 20 ? fg(LAP_UI_WARN) : c == chan && h > 0 ? fg(LAP_UI_LIVE) : DIM;
         if (vis(y)) {
-            put(X0, y, 39, at, "%3d %7u %8u %8u %5s", c, (unsigned)ch[c].frames, (unsigned)(ch[c].air_us / 1000u), (unsigned)ch[c].listened_ms, bz);
-            if (bw > 4) lap_ui_bargraph(X0 + 39, y, bw, 1, (float)ch[c].frames / (float)maxf, -1);
+            char retry[8] = "-";
+            if (ch[c].data_frames) {
+                const unsigned pct10 = (unsigned)((uint64_t)ch[c].data_retries * 1000 / ch[c].data_frames);
+                if (pct10 >= 1000) snprintf(retry, sizeof(retry), "100%%");
+                else if (!pct10 && ch[c].data_retries) snprintf(retry, sizeof(retry), "<0.1%%");
+                else if (pct10 % 10) snprintf(retry, sizeof(retry), "%u.%u%%", pct10/10, pct10%10);
+                else snprintf(retry, sizeof(retry), "%u%%", pct10/10);
+            }
+            put(X0, y, 45, at, "%3d %7u %5s %8u %8u %5s", c, (unsigned)ch[c].frames, retry, (unsigned)(ch[c].air_us / 1000u), (unsigned)ch[c].listened_ms, bz);
+            if (bw > 4) lap_ui_bargraph(X0 + 45, y, bw, 1, (float)ch[c].frames / (float)maxf, -1);
         }
         y++;
     }
     y++;
+    wrap(0, &y, IW, FAINT, "Retry is the share of observed data frames marked for retry. A dash means no readable data header.");
     wrap(0, &y, IW, FAINT, "Air ms: the time the frames heard would take on air at their rates (6 Mb/s when the radio does not say). Busy: air time over the time spent listening on that channel.");
     smax = y + scroll - first - (clip1 - first);
 }

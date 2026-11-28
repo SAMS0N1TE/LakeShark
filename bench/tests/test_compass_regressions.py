@@ -72,12 +72,18 @@ static void ls_dfs_set_channels(int k,int *f,int n,uint32_t ms){(void)k;(void)f;
 static void ls_dfs_stop_slot(int k){active[k]=false;}
 static void cal_end(void){}
 static void ls_field_watch(bool on){(void)on;}
+static const char *owner;
+static bool ls_dfs_owned_by(const char *o){return owner && !strcmp(owner,o);}
+static void ls_dfs_set_owner(int k,const char *o){(void)k;(void)o;}
+static void say(const char *m){(void)m;}
 """ + body(SCREEN, 'static void find_stop(void)') + '\n' + body(SCREEN, 'static void find_start(void)') + '\n' + body(SCREEN, 'static void show_page(int p)\n{') + '\n' + body(SCREEN, 'static void leave(void)') + r"""
 int main(void){
  active[0]=true;active[1]=true;find_start();CHECK(!s_find_on && !active[0] && !active[1]);
  fail=false;find_start();CHECK(s_find_on && active[0] && active[1]);show_page(0);CHECK(!active[0] && !active[1]);
  active[1]=true;s_find_on=false;show_page(0);CHECK(!active[1]);
- active[1]=true;leave();CHECK(!active[0] && !active[1]);return 0;
+ active[1]=true;leave();CHECK(!active[0] && !active[1]);
+ owner="rfsurvey";active[0]=active[1]=true;leave();CHECK(active[0] && active[1]);
+ find_start();CHECK(!s_find_on && active[0] && active[1]);return 0;
 }
 """
         run_c(harness)
@@ -172,6 +178,11 @@ static const char *borrowed_value(float *level,uint32_t *hz){*level=-50;*hz=borr
 static const char *ls_radio_err_name(int e){(void)e;return "busy";}
 static void status(int k,const char *m){(void)k;(void)m;}
 static void publish(int k,int ch,uint32_t hz,float level,const char *unit,int flags){(void)k;(void)hz;(void)level;(void)unit;(void)flags;published++;channel=ch;}
+static bool hackrf;
+#define LS_RADIO_ENDPOINT_HACKRF_USB "hackrf"
+#define LS_RADIO_ENDPOINT_RTL_USB "rtl"
+#define LS_SNPRINTF(id, ...) snprintf(__VA_ARGS__)
+static bool (*ls_radios_holder)(const char *endpoint_id, char *app, size_t n);
 static void attempt(void){
 """ + body(SOURCES, 'if (err != LS_RADIO_OK) {') + r"""
 }

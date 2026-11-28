@@ -42,6 +42,7 @@
 #include "../../ls_rfsim.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
+#include "../../ls_desk_appbar.h"
 #include "ls_textpack.h"
 
 #define WHITE   TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)
@@ -120,6 +121,7 @@ static void listen(void)
     if (ls_rfs_running()) { say(LS_TEXT(t_scr_fox_rf_survey_has_the, "RF SURVEY has the receiver: stop it, or use SIM")); return; }
     const char *why = ls_dfs_unavailable(s_src);
     if (why) { say(why); return; }
+    ls_dfs_set_owner(0, "fox-hunt");
     if (!ls_dfs_select_slot(0, s_src, s_hz)) { say(LS_TEXT(t_scr_fox_that_receiver_would_not, "That receiver would not start")); return; }
     ls_dfs_set_channels(0, &s_hz, 1, 300);
     { ls_dfs_reading_t junk[16]; while (ls_dfs_take(junk, 16) > 0) {} }
@@ -333,11 +335,20 @@ static void polar(int cx, int cy, float r, float ry_k, float brg, int *x, int *y
     *y = cy - (int)lrintf(r * ry_k * cosf(t));
 }
 
+static void scope_body(tui_surface *sf, tui_rect a);
+/* The scope is art: black, in its own colours, in any scheme. */
 static void scope(tui_surface *sf, tui_rect a)
+{
+    scope_body(sf, a);
+    ls_dab_art_end();
+}
+
+static void scope_body(tui_surface *sf, tui_rect a)
 {
     ls_panel_box(sf, a, "TURN SCOPE", TUI_YELLOW);
     const tui_rect in = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
-    ls_ink_keep(in);                    /* a scope stays on black in any scheme */
+    if (ls_dui_desk()) ls_dab_art_strip(sf, in);
+    else ls_ink_keep(in);
     s_scope = in;
     if (in.w < 10 || in.h < 6) return;
     const float k = dot_aspect();
@@ -532,6 +543,27 @@ static void options_preview(tui_surface *sf, tui_rect a)
     for (unsigned i = 0; i < sizeof(L) / sizeof(L[0]); i++) if (L[i][0]) put(sf, a, a.x + 2, a.y + 2 + (int)i, L[i], H[i]);
 }
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: Hunt and Radio menus over one toolbar of the same keys. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "Hunt", "Radio" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    const bool aimed = s_fit.valid || s_est.valid;
+    if (menu == 0) {
+        ls_dui_menu_item(m, "Take a bearing", "K", LS_DAB_CH('k'), aimed ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Forget this turn", "F", LS_DAB_CH('f'), 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Bearings on MAP", "M", LS_DAB_CH('m'), 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else {
+        ls_dui_menu_item(m, "Receiver...", "R", LS_DAB_CH('r'), 0);
+        ls_dui_menu_item(m, "Tune...", "T", LS_DAB_CH('t'), s_src == SIM_SOURCE ? LS_DUI_OFF : 0);
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_RED };
+#endif
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     const int64_t now = esp_timer_get_time();
@@ -547,7 +579,13 @@ static void draw(tui_surface *sf, tui_rect area)
     const bool wide = ls_tui_is_wide();
     int bar_h = ls_btn_raised_height(area, 5);
     tui_rect tool = tui_rect_make(0, -1, 0, 0);
-    if (ls_tui_compact() && area.h >= 12) {
+    const tui_rect whole = area;
+    const bool desk = ls_dui_desk() && area.h >= 12;
+    if (desk) {
+        /* Desk: the menu bar and the toolbar on top, a cell of margin. */
+        area = tui_rect_make(area.x + 1, area.y + 2, area.w - 2, area.h - 2);
+        bar_h = 0;
+    } else if (ls_tui_compact() && area.h >= 12) {
         /* Desk: the keys are the window's one toolbar, under its menu bar. */
         tool = tui_rect_make(area.x, area.y, area.w, 1);
         area.y++; area.h--; bar_h = 0;
@@ -584,11 +622,25 @@ static void draw(tui_surface *sf, tui_rect area)
         { "MAP", h.n ? "bearings" : NULL, 'm', false, false, h.n > 1 },
         ls_opt_button(&C_ROOT),
     };
+#if LS_TUI_HAS_COMPACT
+    if (desk) {
+        char right[24];
+        snprintf(right, sizeof(right), "%d bearing%s", h.n, h.n == 1 ? "" : "s");
+        ls_dab_frame(sf, whole, &DAB, b, 5, right);
+        ls_dab_end(sf, whole, &DAB);
+        return;
+    }
+#else
+    (void)whole; (void)desk;
+#endif
     ls_btn_bar_raised(sf, tool.h > 0 ? tool : tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h), b, 5, -1);
 }
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (k == LS_TK_ENTER) { take(); return true; }
     if (k != LS_TK_CHAR) return false;
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
@@ -604,6 +656,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
+#endif
     const int b = ls_btn_hit(col, row);
     if (b >= 0) return key(LS_TK_CHAR, "rtkmo"[b]);
     return true;

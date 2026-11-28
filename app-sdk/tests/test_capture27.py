@@ -275,6 +275,26 @@ class Capture27(unittest.TestCase):
                 text,_=self.run_tap('60:key=/;62:dialogtext=%s'%f,capture=path,landscape=False,frames=80,LAPSIM_CAPTURE_PACE='0')
                 self.assertNotIn('filter: ',text,f)     # refused
                 self.assertEqual(self.shown(text),(len(self.tshark(files[0],'-Y',f,'-T','fields','-e','frame.number')),total),f)
+    def test_repeated_ble_uuid_filter(self):
+        source = Pcapng(ble=True)
+        addr = bytes.fromhex("621000416ee0")
+        for i, ad in enumerate(("0303e7fe0303f018", "0502f0180f18", "0514e7fe0f18", "05160f18f018", "020106")):
+            source.ble_adv(1_000_000 + i * 100_000, addr, bytes.fromhex(ad))
+        # This directed advertisement carries a target address that resembles an AD list.
+        source.ble_adv(1_500_000, addr, bytes.fromhex("0303f0180000"), pdu=1)
+        field = "btcommon.eir_ad.entry.uuid_16"
+        with tempfile.TemporaryDirectory(dir=BUILD) as d:
+            path = Path(d) / "advertisements.pcapng"
+            source.save(path)
+            for expr, expected in ((field, 4), (field + " == 0x18f0", 2), (field + " != 0x18f0", 2),
+                                   (field + " in {0xfee7, 0x180f}", 4)):
+                text, _ = self.run_tap("60:key=/;62:dialogtext=" + expr, capture=path, landscape=False,
+                                       frames=80, LAPSIM_CAPTURE_PACE="0")
+                self.assertEqual(self.shown(text), (expected, 6), expr)
+                if TSHARK:
+                    self.assertEqual(len(self.tshark(source.bytes(), "-Y", expr, "-T", "fields",
+                                                     "-e", "frame.number")), expected, expr)
+
     def test_wireshark_filter_names_and_short_forms(self):
         for f,n in (('wlan.fc.type_subtype == 0x08',14),('wlan.fc.type_subtype == 8',14),('beacon',14),('eapol || wlan.fc.type_subtype == 12',5),
                     ('wlan.ssid contains "Open"',7),('ssid == test-opencafe',7),('btle',5),('btcommon.eir_ad.entry.company_id == 0x004c',2),

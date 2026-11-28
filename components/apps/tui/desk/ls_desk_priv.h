@@ -61,6 +61,11 @@ const char *dk_scheme_palette(int i);   /* the TUI theme's name */
    light schemes (dk_theme_own: not in the TUI's cycle, never saved). */
 const ls_tui_theme_t *dk_scheme_theme(int i);
 bool dk_theme_own(const ls_tui_theme_t *t);
+/* The light schemes' palette (dark plain hues for text on silver). */
+bool dk_theme_light(const ls_tui_theme_t *t);
+/* A one-hue scheme's palette (Amber): its roles in that hue, the standard
+   hues kept for art on black glass, the rest folded onto the hue. */
+bool dk_theme_mono(const ls_tui_theme_t *t);
 const char *dk_item_name(int it);
 const dk_prefs_t *dk_prefs(void);
 void dk_prefs_set(const dk_prefs_t *p);   /* takes effect at once; ls_desk_apply_prefs saves */

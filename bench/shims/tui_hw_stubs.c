@@ -174,6 +174,7 @@ ls_wf_src_t ls_wf_source_get(void)               { return s_src; }
 const char *ls_wf_source_name(void)              { return "none"; }
 void ls_wf_source_view(uint32_t hz) { (void)hz; }
 void        ls_wf_source_pump(void)              { ls_test_wf_pumps++; }
+bool ls_wf_source_yield_lr_sweep(void) { return true; }
 void        ls_wf_source_release(void)           { ls_test_wf_releases++; }
 /* FM's SWEEP page starts the sweep through this, so the screen tests
    need it. Selecting is all a stub can honestly do: there is no receiver. */

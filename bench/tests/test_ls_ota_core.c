@@ -284,6 +284,11 @@ LS_CASE(a_url_saved_by_another_edition_moves_to_this_editions_folder)
     LS_EQ_STR(out, "https://ota.terminalbay.com/tdp4net/stable.txt");
     LS_CHECK(ls_ota_url_to_edition("https://ota.terminalbay.com/tdp4net/dev.txt", "/tdp4/", out, sizeof(out)));
     LS_EQ_STR(out, "https://ota.terminalbay.com/tdp4/dev.txt");
+    /* A P4-NANO that saved the T-Display folder (every Nano build before its own folder). */
+    LS_CHECK(ls_ota_url_to_edition("https://ota.terminalbay.com/tdp4/dev.txt", "/p4nano/", out, sizeof(out)));
+    LS_EQ_STR(out, "https://ota.terminalbay.com/p4nano/dev.txt");
+    LS_CHECK(ls_ota_url_to_edition("https://ota.terminalbay.com/tdp4/stable.txt", "/p4nano/", out, sizeof(out)));
+    LS_EQ_STR(out, "https://ota.terminalbay.com/p4nano/stable.txt");
     /* Its own folder, or no edition folder at all, is left alone. */
     char keep[160] = "keep";
     LS_CHECK(!ls_ota_url_to_edition("https://ota.terminalbay.com/tdp4tft/stable.txt", "/tdp4tft/", keep, sizeof(keep)));

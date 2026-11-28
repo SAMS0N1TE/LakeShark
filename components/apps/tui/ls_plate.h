@@ -21,6 +21,7 @@
 #include "ls_tui.h"
 #include "ls_tui_ui.h"
 #include "ls_braille.h"
+#include "ls_deskui.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -72,6 +73,23 @@ static inline tui_rect ls_plate(tui_surface *sf, tui_rect clip, tui_rect r, uint
 {
     if (r.w < 6 || r.h < 4) return tui_rect_make(r.x, r.y, 0, 0);
     tui_fill(sf, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+#if LS_TUI_HAS_COMPACT
+    /* A desk window: an etched group box, its caption on the top line and
+       the chip at the line's right end in its own hue. */
+    if (ls_dui_desk()) {
+        ls_dui_group(sf, tui_rect_intersect(clip, r), title);
+        if (chip && *chip) {
+            const int cw = (int)strlen(chip) + 2;
+            if (r.w > cw + 4 + (title ? (int)strlen(title) + 4 : 0)) {
+                char t[48];
+                snprintf(t, sizeof(t), " %s ", chip);
+                tui_put_str(sf, clip, r.x + r.w - 2 - cw, r.y, t, TUI_ATTR(chip_hue | TUI_BRIGHT, TUI_BLACK));
+            }
+        }
+        (void)hue;
+        return tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    }
+#endif
     ls_plate_frame(sf, clip, r, hue);
     if (title && *title) ls_plate_tab(sf, clip, r.x + 2, r.y, title, hue);
     if (chip && *chip) {
@@ -109,6 +127,17 @@ static inline void ls_plate_key(tui_surface *sf, tui_rect clip, tui_rect b, cons
                                 bool on, bool can)
 {
     if (b.w < 3 || b.h < 1) return;
+#if LS_TUI_HAS_COMPACT
+    /* A desk window: one raised key, centred, as wide as its words. */
+    if (ls_dui_desk()) {
+        const int n = label ? (int)strlen(label) : 0;
+        int x = b.x + (b.w - n - 2) / 2;
+        if (x < b.x) x = b.x;
+        tui_fill(sf, tui_rect_intersect(clip, b), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        ls_dui_key(sf, tui_rect_intersect(clip, b), x, b.y + (b.h - 1) / 2, label ? label : "", on, !can, hue, NULL);
+        return;
+    }
+#endif
     const uint8_t h = can ? hue : (uint8_t)TUI_BLUE;
     const uint8_t edge = TUI_ATTR(h, TUI_BLACK);
     const uint8_t at = on ? TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT)

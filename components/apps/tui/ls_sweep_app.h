@@ -53,6 +53,15 @@ typedef struct {
     ls_sweep_settings_t value;
 } ls_sweep_settings_blob_t;
 typedef struct {
+    int64_t seen_us;
+    uint32_t hz;
+    unsigned confidence, channels;
+    bool hopping;
+} ls_sweep_reader_t;
+typedef enum { SW_READER_OFF, SW_READER_WAIT, SW_READER_LISTEN, SW_READER_IDLE, SW_READER_ERROR } ls_sweep_reader_state_t;
+typedef struct {
+    ls_sweep_reader_state_t reader_state;
+    ls_sweep_reader_t reader;
     bool requested, running, flood;
     unsigned rules, dropped, owner_nearby;
     float adverts_s;
@@ -144,6 +153,11 @@ void ls_sweep_clear(void);
 /* Platform hooks; host builds have inert defaults. */
 void ls_sweep_wake(void);
 void ls_sweep_tick(void);
+/* The RF worker visits READERS between drone slices, also while DRONES is off. */
+void ls_sweep_reader_step(void);
+void ls_sweep_reader_foreground(bool on);
+uint32_t ls_sweep_reader_session(void);
+void ls_sweep_reader_status(uint32_t session, ls_sweep_reader_state_t state, const ls_sweep_reader_t *seen);
 #ifdef __cplusplus
 }
 #endif

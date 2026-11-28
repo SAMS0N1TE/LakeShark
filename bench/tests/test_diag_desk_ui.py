@@ -54,10 +54,17 @@ assert 'Diagnostics: Overview' in c[44]                       # the open section
 assert chosen(c) == 'Overview', chosen(c)
 for name in ('Endpoint', 'Memory', 'Alerts', 'Radios and sensors', 'Error log', 'Receiver trial'):
     assert has(c, name), name
-assert has(c, 'P25 CHAIN') and has(c, 'STORAGE AND FIRMWARE'), 'the page lost a block'
+# The right column: three etched group boxes with their captions on the top line (desk apps 11-25).
+for box in ('+ P25 chain -', '+ Storage and firmware -', '+ This screen -'):
+    assert has(c, box), box
+assert not has(c, 'P25 CHAIN') and not has(c, 'L LOG'), 'an ASCII box or a boxed key row on the desk'
 for box in ('+ Radio -', '+ Memory -', '+ Alerts -', '+ Radios and sensors -'):     # the overview's group boxes
     assert has(c, box), box
-assert has(c, '| TEST ALERT |') and has(c, '| CHECK SD |'), 'the page lost its keys'
+def key(cells, label):          # a key cap, as the kit draws one: [LABEL] or | LABEL |
+    return has(cells, '[%s]' % label) or has(cells, '| %s |' % label)
+
+
+assert key(c, 'TEST ALERT') and key(c, 'CHECK SD'), 'the page lost its keys'
 
 # Arrow keys walk the sections; the page follows.
 c = run('down2', OPEN + ',@down,@down,~2')
@@ -126,6 +133,6 @@ assert bgs != {face}, 'the open section has no bar'
 # handheld page (11-20 desk pass: DIAG keeps them at Small too).
 c = run('narrow', '!diag,~3', grid='120x40')
 assert has(c, ' Tools  View ') and has(c, '| Section ') and chosen(c) == 'Overview', chosen(c)
-assert has(c, '+ Radio -') and has(c, 'P25 CHAIN')
+assert has(c, '+ Radio -') and has(c, '+ P25 chain -')
 
 print('PASS: DIAG desk layout')

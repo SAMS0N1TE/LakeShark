@@ -11,7 +11,7 @@
 enum { F_TAG, F_NUM, F_ADDR, F_STR, F_SADDR, F_BYTES, F_TEXT, F_AND, F_OR, F_NOT };
 enum { C_EQ, C_NE, C_GT, C_LT, C_GE, C_LE, C_HAS, C_RE, C_EXISTS };
 enum { N_NO, N_FLEN, N_CAPLEN, N_TREL, N_MARKED, N_TYPE, N_SUB, N_TYPESUB, N_PROT, N_RETRY, N_TODS, N_FROMDS, N_WCH, N_FREQ,
-       N_WRSSI, N_RATE, N_REASON, N_MSGNR, N_PDU, N_COMPANY, N_BRSSI, N_BCH, N_RSSI, N_LEN, N_CH, N_SF };
+       N_WRSSI, N_RATE, N_REASON, N_MSGNR, N_PDU, N_COMPANY, N_UUID16, N_BRSSI, N_BCH, N_RSSI, N_LEN, N_CH, N_SF };
 enum { A_ANY, A_SA, A_DA, A_TA, A_RA, A_BSSID, A_ADV };
 enum { S_SSID, S_BTNAME, S_NAME, S_INFO, S_PROTO, S_SRC, S_DST, S_ANYADDR };
 
@@ -25,6 +25,7 @@ static const struct { const char *name; uint8_t op, id; } fields[] = {
     {"radiotap.datarate", F_NUM, N_RATE}, {"wlan.fixed.reason_code", F_NUM, N_REASON},
     {"wlan_rsna_eapol.keydes.msgnr", F_NUM, N_MSGNR}, {"btle.advertising_header.pdu_type", F_NUM, N_PDU},
     {"btcommon.eir_ad.entry.company_id", F_NUM, N_COMPANY}, {"btle_rf.signal_dbm", F_NUM, N_BRSSI},
+    {"btcommon.eir_ad.entry.uuid_16", F_NUM, N_UUID16},
     {"btle_rf.channel", F_NUM, N_BCH}, {"loratap.channel.sf", F_NUM, N_SF},
     {"wlan.addr", F_ADDR, A_ANY}, {"wlan.sa", F_ADDR, A_SA}, {"wlan.da", F_ADDR, A_DA}, {"wlan.ta", F_ADDR, A_TA},
     {"wlan.ra", F_ADDR, A_RA}, {"wlan.bssid", F_ADDR, A_BSSID}, {"btle.advertising_address", F_ADDR, A_ADV},
@@ -382,6 +383,32 @@ static bool num_is(int64_t v, const tap_fnode_t *n)
     switch (n->cmp) { case C_EQ: return v == n->num; case C_NE: return v != n->num; case C_GT: return v > n->num;
         case C_LT: return v < n->num; case C_GE: return v >= n->num; default: return v <= n->num; }
 }
+/* UUID lists and solicitation can span multiple AD elements in one report.
+   Service data has just one UUID followed by service-specific bytes. */
+static bool uuid16_matches(const tap_fnode_t *n, const tap_pkt_t *p, const uint8_t *data)
+{
+    if (p->radio != R_BLE || p->kind == LAP_BLE_ADV_DIRECT_IND) return false;
+    bool present = false;
+    for (int pos = 0; pos < p->len;) {
+        const int size = data[pos++];
+        if (!size || size > p->len - pos) break;
+        const int end = pos + size;
+        const uint8_t type = data[pos++];
+        if (type == 0x02 || type == 0x03 || type == 0x14 || type == 0x16) {
+            for (; pos + 1 < end; pos += 2) {
+                const uint16_t uuid = (uint16_t)(data[pos] | data[pos + 1] << 8);
+                present = true;
+                if (n->cmp == C_EXISTS) return true;
+                const bool match = num_is(uuid, n);
+                if (n->cmp == C_NE && !match) return false;
+                if (n->cmp != C_NE && match) return true;
+                if (type == 0x16) break;
+            }
+        }
+        pos = end;
+    }
+    return present && n->cmp == C_NE;
+}
 static int addrs(int id, const tap_dis_t *o, const uint8_t **v)
 {
     int k = 0;
@@ -442,6 +469,7 @@ bool tap_filter_match(const tap_filter_t *f, const tap_pkt_t *p, const uint8_t *
         case F_NOT: if (sp >= 1) st[sp - 1] = !st[sp - 1]; continue;
         case F_TAG: v = (o->tags & n->mask) != 0; break;
         case F_NUM: {
+            if (n->field == N_UUID16) { v = uuid16_matches(n, p, d); break; }
             int64_t x[2];
             const int k = nums(n, p, d, o, c, x);
             if (n->cmp == C_EXISTS) v = k > 0;

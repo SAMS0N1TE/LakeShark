@@ -401,46 +401,111 @@ static void globe_in(tui_surface *sf, tui_rect r)
     } else wire_globe(sf, s_globe);
 }
 
-/* A desk window: both rows of keys on the one toolbar (BACK is the title
-   bar's close and Esc), the globe on black glass, what is on the card in a
-   group box, the packs in a white well, the news in the status bar. */
-static void draw_desk(tui_surface *sf, tui_rect a, const ls_packs_status_t *st, const ls_btn_t *bar, const char *km, bool wide)
+/* A desk window: a menu bar (Packs, View) and one toolbar of raised
+   buttons (BACK is the title bar's close and Esc); the globe on black glass
+   once there is a list to show on it, what is on the card in a group box,
+   the packs in a white well under a header, the news in the status bar.
+   With no list yet the well says so in two lines, and nothing else is
+   drawn: no empty globe. */
+#if LS_TUI_HAS_COMPACT
+enum { PC_INSTALL = 1, PC_REMOVE, PC_UPDATE, PC_REFRESH, PC_AREA, PC_RADIUS, PC_ZIN, PC_ZOUT, PC_MARK, PC_GLOBE };
+static EXT_RAM_BSS_ATTR ls_dui_appbar_t s_dbar;
+static EXT_RAM_BSS_ATTR ls_dui_hits_t s_dhits;
+static bool s_desk, s_no_globe;
+static int s_dn[3];                         /* marked to install, marked to remove, updates */
+static const char *s_dkm;
+
+static void desk_menu(ls_dui_menu_t *m, int which)
 {
+    char t[44];
+    if (which == 0) {
+        snprintf(t, sizeof(t), "Install the marked packs (%d)", s_dn[0]);
+        ls_dui_menu_item(m, t, "I", PC_INSTALL, s_dn[0] ? 0 : LS_DUI_OFF);
+        snprintf(t, sizeof(t), "Remove the marked packs (%d)", s_dn[1]);
+        ls_dui_menu_item(m, t, "X", PC_REMOVE, s_dn[1] ? 0 : LS_DUI_OFF);
+        snprintf(t, sizeof(t), "Update all (%d)", s_dn[2]);
+        ls_dui_menu_item(m, t, "U", PC_UPDATE, s_dn[2] ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Mark or unmark the row", "Space", PC_MARK, s_nvis ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Install my area by GPS", "A", PC_AREA, 0);
+        snprintf(t, sizeof(t), "Radius: %s", s_dkm ? s_dkm : "");
+        ls_dui_menu_item(m, t, "K", PC_RADIUS, 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Refresh the list", "R", PC_REFRESH, 0);
+    } else {
+        ls_dui_menu_item(m, "Globe", NULL, PC_GLOBE, s_no_globe ? 0 : LS_DUI_CHECK);
+        ls_dui_menu_item(m, "Zoom in", "+", PC_ZIN, s_no_globe ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Zoom out", "-", PC_ZOUT, s_no_globe ? LS_DUI_OFF : 0);
+    }
+}
+
+/* The list's column titles, where row() puts its columns. */
+static void list_head(tui_surface *sf, tui_rect r)
+{
+    const uint8_t at = ls_ink(LS_INK_KEY, A(TUI_BLACK, TUI_WHITE));
+    tui_fill(sf, tui_rect_make(r.x - 1, r.y, r.w + 2, 1), ' ', at);
+    tui_put_str(sf, r, r.x + 4, r.y, "Region", at);
+    if (r.w - 23 > 20) tui_put_str(sf, r, r.x + r.w - 23, r.y, "Kinds", at);
+    tui_put_str(sf, r, r.x + r.w - 15, r.y, " Size", at);
+    tui_put_str(sf, r, r.x + r.w - 8, r.y, "State", at);
+}
+
+static void draw_desk(tui_surface *sf, tui_rect a, const ls_packs_status_t *st, const char *km, bool wide)
+{
+    s_desk = true;
+    s_dkm = km;
+    s_dhits.n = 0;
+    s_zin = s_zout = tui_rect_make(0, 0, 0, 0);
     tui_fill(sf, a, ' ', A(TUI_WHITE, TUI_BLACK));
-    const ls_btn_t mine[2] = {
-        { "INSTALL MY AREA", LS_TEXT(t_packs_around, "by GPS"), 'a', false, st->state == LS_PACKS_FETCHING, false },
-        { "RADIUS", km, 'k', false, false, false },
-    };
-    const int w1 = ls_btn_bar_width(bar, 4) + 2;
-    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, w1 < a.w ? w1 : a.w, 1), bar, 4, -1, LS_BTN_SLOT_SCREEN);
-    /* MY AREA and RADIUS on the toolbar when they fit, else in the card's group */
-    const bool quick_top = w1 + ls_btn_bar_width(mine, 2) + 2 <= a.w;
-    if (quick_top) ls_btn_bar_raised_slot(sf, tui_rect_make(a.x + w1, a.y, a.w - w1, 1), mine, 2, -1, LS_BTN_SLOT_QUICK);
-    const tui_rect body = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 1);
+    static const char *const TITLES[] = { "Packs", "View" };
+    ls_dui_appbar_draw(sf, tui_rect_make(a.x, a.y, a.w, 1), &s_dbar, TITLES, 2, HUE, desk_menu);
+    /* The toolbar and the shadow under its buttons: two rows. */
+    const tui_rect tb = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, 1);
+    char l0[24], l1[24], l2[24], l5[24];
+    snprintf(l0, sizeof(l0), "&Install %d", s_dn[0]);
+    snprintf(l1, sizeof(l1), "Remove %d", s_dn[1]);
+    snprintf(l2, sizeof(l2), "&Update %d", s_dn[2]);
+    snprintf(l5, sizeof(l5), "Radius %s", km);
+    int x = tb.x;
+    x += ls_dui_tbtn(sf, tb, x, l0, PC_INSTALL, LS_DUI_B_BASE | (s_dn[0] ? 0 : LS_DUI_B_OFF), &s_dhits);
+    x += ls_dui_tbtn(sf, tb, x, l1, PC_REMOVE, LS_DUI_B_BASE | (s_dn[1] ? 0 : LS_DUI_B_OFF), &s_dhits);
+    x += ls_dui_tbtn(sf, tb, x, l2, PC_UPDATE, LS_DUI_B_BASE | (s_dn[2] ? 0 : LS_DUI_B_OFF), &s_dhits);
+    x += ls_dui_tsep(sf, tb, x);
+    x += ls_dui_tbtn(sf, tb, x, "&Refresh", PC_REFRESH, LS_DUI_B_BASE, &s_dhits);
+    x += ls_dui_tsep(sf, tb, x);
+    x += ls_dui_tbtn(sf, tb, x, "My &area", PC_AREA, LS_DUI_B_BASE | (st->state == LS_PACKS_FETCHING ? LS_DUI_B_OFF : 0), &s_dhits);
+    x += ls_dui_tbtn(sf, tb, x, l5, PC_RADIUS, LS_DUI_B_BASE, &s_dhits);
+    const tui_rect body = tui_rect_make(a.x + 1, a.y + 3, a.w - 2, a.h - 4);
     char t[80];
     ls_tui_status_set(say(st, t, sizeof(t)), NULL);
+    const int gh = 4;
+    const bool globe = wide && s_nu && !s_no_globe;
     tui_rect list = body;
-    if (wide) {
+    if (globe) {
         const int lw = body.w * 2 / 5;
-        const int gh = quick_top ? 4 : 5;
         const tui_rect g = ls_dui_glass(sf, tui_rect_make(body.x, body.y, lw, body.h - gh));
         globe_in(sf, g);
         const tui_rect c = ls_dui_group(sf, tui_rect_make(body.x, body.y + body.h - gh, lw, gh), "On card");
         status(sf, tui_rect_make(c.x + 1, c.y, c.w - 2, 2), st);
-        if (!quick_top) ls_btn_bar_raised_slot(sf, tui_rect_make(c.x + 1, c.y + 2, c.w - 2, 1), mine, 2, -1, LS_BTN_SLOT_QUICK);
         list = tui_rect_make(body.x + lw + 1, body.y, body.w - lw - 1, body.h);
     } else {
         s_globe = tui_rect_make(body.x, body.y, 0, 0);
-        const int gh = quick_top ? 4 : 5;
         const tui_rect c = ls_dui_group(sf, tui_rect_make(body.x, body.y, body.w, gh), "On card");
         status(sf, tui_rect_make(c.x + 1, c.y, c.w - 2, 2), st);
-        if (!quick_top) ls_btn_bar_raised_slot(sf, tui_rect_make(c.x + 1, c.y + 2, c.w - 2, 1), mine, 2, -1, LS_BTN_SLOT_QUICK);
         list = tui_rect_make(body.x, body.y + gh, body.w, body.h - gh);
     }
     const tui_rect in = ls_dui_well(sf, list, NULL);
-    tree(sf, tui_rect_make(in.x + 1, in.y, in.w - 2, in.h), st);
+    if (!s_nu) {
+        s_list = in;
+        ls_dui_empty(sf, in, LS_TEXT(t_packs_nolist, "No list of packs on the card yet."),
+                     st->state == LS_PACKS_NO_WIFI ? LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: connect Wi-Fi in Settings.")
+                                                   : "Refresh fetches it over Wi-Fi, or copy catalog.txt to /lakeshark/packs.");
+        return;
+    }
+    list_head(sf, tui_rect_make(in.x + 1, in.y, in.w - 2, 1));
+    tree(sf, tui_rect_make(in.x + 1, in.y + 1, in.w - 2, in.h - 1), st);
 }
-
+#endif /* LS_TUI_HAS_COMPACT */
 static void draw(tui_surface *sf, tui_rect a)
 {
     ls_packs_status_t st;
@@ -477,7 +542,15 @@ static void draw(tui_surface *sf, tui_rect a)
         { "REFRESH", NULL, 'r', false, false, false },
         { "BACK", NULL, 'b', false, false, false },
     };
-    if (compact) { draw_desk(sf, a, &st, bar, km, wide); return; }
+#if LS_TUI_HAS_COMPACT
+    s_desk = false;
+    if (compact) {
+        s_dn[0] = nm; s_dn[1] = nr; s_dn[2] = nu;
+        draw_desk(sf, a, &st, km, wide);
+        ls_dui_appbar_popup(sf, a, &s_dbar);
+        return;
+    }
+#endif
     const int bh = compact ? 1 : ls_btn_raised_height(a, 5);
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bh, a.w, bh), bar, 5, -1, LS_BTN_SLOT_SCREEN);
     const tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - bh - 1);
@@ -581,8 +654,34 @@ static void button(int b)
     else if (b == 4) back();
 }
 
+#if LS_TUI_HAS_COMPACT
+static void desk_run(int c)
+{
+    switch (c) {
+    case PC_INSTALL: button(0); break;
+    case PC_REMOVE: button(1); break;
+    case PC_UPDATE: button(2); break;
+    case PC_REFRESH: button(3); break;
+    case PC_AREA: area(); break;
+    case PC_RADIUS: s_km_i = (s_km_i + 1) % 4; break;
+    case PC_ZIN: zoom(true); break;
+    case PC_ZOUT: zoom(false); break;
+    case PC_MARK: toggle(s_cur); break;
+    case PC_GLOBE: s_no_globe = !s_no_globe; break;
+    default: break;
+    }
+}
+#endif
+
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_appbar_key(&s_dbar, k, ch);
+        if (r >= 0) { desk_run(r); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     if (k == LS_TK_WHEEL_UP || k == LS_TK_UP) { move(-1); return true; }
     if (k == LS_TK_WHEEL_DOWN || k == LS_TK_DOWN) { move(1); return true; }
     if (k == LS_TK_PGUP || k == LS_TK_PGDN) { move(k == LS_TK_PGUP ? -s_rows : s_rows); return true; }
@@ -600,6 +699,14 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        int r = ls_dui_appbar_tap(&s_dbar, col, row);
+        if (r == LS_DUI_PASS) r = ls_dui_hits_at(&s_dhits, col, row);
+        if (r >= 0) { desk_run(r); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     int b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
     if (b >= 0) { if (ls_btn_enabled(LS_BTN_SLOT_SCREEN, b)) button(b); return true; }
     b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);

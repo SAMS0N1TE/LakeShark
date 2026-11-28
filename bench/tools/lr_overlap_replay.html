@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shared-frequency RSSI replay</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:1rem auto;padding:0 .8rem;max-width:56rem;background:#081116;color:#cee3e0;font:15px/1.5 Consolas,monospace}
+h1,h2{color:#79e7d4;line-height:1.2}h1{font-size:clamp(1.25rem,4vw,1.9rem)}h2{font-size:1rem}p{margin:.55rem 0}small{overflow-wrap:anywhere}
+nav{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin-block:1rem}button,select{background:#10242b;border:1px solid #548087;color:#b6eee0;font:inherit;padding:.25rem .5rem}button:disabled{opacity:.4}
+main{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}.strip{position:relative;height:152px;background:#000}.strip img{width:100%;height:100%;display:block;image-rendering:pixelated}
+.cursor{position:absolute;left:0;right:0;border:1px solid #fff;box-shadow:0 0 0 1px #182b30;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){body.playing .cursor{transition:top 150ms linear}}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;max-width:44rem}caption{text-align:left;padding:.7rem 0;color:#ade4de}th,td{text-align:right;border-bottom:1px solid #254047;padding:.26rem .4rem}th:first-child,td:first-child{text-align:left}
+@media(max-width:420px){body{font-size:13px}main{gap:.4rem}h2{font-size:.85rem}th,td{padding:.25rem .2rem}}
+</style>
+<h1>LR2021 / SHARED FREQUENCIES</h1><small>{{LOG}}</small>
+<nav aria-label="Replay controls"><button id="prev">[&lt;] Prev</button><button id="play" aria-pressed="false">[&gt;] Play</button>
+<label>Round <select id="pick"></select></label><button id="next">Next [&gt;]</button></nav>
+<main>{{WELLS}}</main>
+<p>2439 through 2443 MHz, left to right. Newest round at top. Both histories use {{SCALE}}.</p>
+<table><caption id="caption"></caption><thead><tr><th>MHz</th><th>Handheld<br>dBm</th><th>Desktop<br>dBm</th><th>Difference<br>dB</th></tr></thead><tbody></tbody></table>
+<p>The difference is handheld minus desktop. Each receiver visits the shared frequencies in sequence at a different point in its sweep.</p>
+<script>
+const rounds={{DATA}};
+const pick=document.querySelector('#pick'), prev=document.querySelector('#prev'), next=document.querySelector('#next'), play=document.querySelector('#play');
+const body=document.querySelector('tbody'), caption=document.querySelector('#caption');
+const cursors=document.querySelectorAll('.cursor');
+let timer=0;
+rounds.forEach((r,i)=>pick.add(new Option(String(r.number),i)));
+const rows=Array.from({length:5},(_,i)=>{
+    const row=body.insertRow();row.insertCell().textContent=2439+i;
+    return [row.insertCell(),row.insertCell(),row.insertCell()];
+});
+function show(i){
+    const r=rounds[i];pick.selectedIndex=i;prev.disabled=i===0;next.disabled=i===rounds.length-1;
+    caption.textContent='Round '+r.number+' / shared-bin readings';
+    rows.forEach(([a,b,d],j)=>{
+        const h=r.v[0][j], desk=r.v[1][j];
+        a.textContent=h.toFixed(1);b.textContent=desk.toFixed(1);d.textContent=(h-desk).toFixed(1);
+    });
+    cursors.forEach(cursor=>{
+        cursor.style.top=(100*(rounds.length-1-i)/rounds.length)+'%';
+        cursor.style.height=(100/rounds.length)+'%';
+    });
+}
+function stop(){
+    clearTimeout(timer);timer=0;document.body.classList.remove('playing');play.setAttribute('aria-pressed','false');play.textContent='[>] Play';
+}
+function advance(){
+    const i=pick.selectedIndex;
+    if(i===rounds.length-1){stop();return;}
+    timer=setTimeout(()=>{show(i+1);advance();},rounds[i+1].ms-rounds[i].ms);
+}
+play.onclick=()=>{
+    if(timer){stop();return;}
+    if(pick.selectedIndex===rounds.length-1)show(0);
+    play.setAttribute('aria-pressed','true');play.textContent='[||] Pause';document.body.classList.add('playing');advance();
+};
+prev.onclick=()=>{stop();show(pick.selectedIndex-1);};
+next.onclick=()=>{stop();show(pick.selectedIndex+1);};
+pick.onchange=()=>{stop();show(pick.selectedIndex);};
+show(0);
+</script></html>

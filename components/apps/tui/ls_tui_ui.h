@@ -133,6 +133,8 @@ int  ls_btn_bar_width(const ls_btn_t *btn, int n);
    with .on is the chosen one. Hits in `slot` as ls_btn_bar_slot; off the
    desk it is ls_btn_bar_slot. */
 void ls_btn_tabs_slot(tui_surface *sf, tui_rect row, const ls_btn_t *btn, int n, int focus, int slot);
+/* The same tabs as one row of words (the chosen one a raised cap): FM, P25, RADIO. */
+void ls_btn_tabs_flat_slot(tui_surface *sf, tui_rect row, const ls_btn_t *btn, int n, int focus, int slot);
 /* A one-row text field "[162.5500_     ]": sunken ends, text on black. */
 void ls_field1_draw(tui_surface *sf, tui_rect clip, int x, int y, int w,
                     const char *text, bool caret, uint8_t ink);

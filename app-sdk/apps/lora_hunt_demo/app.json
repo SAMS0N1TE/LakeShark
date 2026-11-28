@@ -1,0 +1,5 @@
+{
+  "category": "tools",
+  "group": "radio",
+  "description": "Listen on two LoRa channels using the LR2021 scanner."
+}

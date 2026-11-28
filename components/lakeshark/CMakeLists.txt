@@ -77,6 +77,11 @@ idf_component_register(
         klatt_tts
 )
 
+if(NOT CMAKE_SCRIPT_MODE_FILE)
+    include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ls_sigid_pack.cmake)
+    ls_sigid_pack(${COMPONENT_LIB})
+endif()
+
 # esp_err_to_name() answers "UNKNOWN ERROR" for every code, ESP_OK included,
 # when IDF's name table is compiled out (as this board's image does for app
 # space). Route every caller to a small table instead (core/ls_err_name.c).

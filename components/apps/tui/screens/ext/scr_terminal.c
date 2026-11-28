@@ -34,6 +34,19 @@ static bool     s_greeted;
 static int      s_bar_n;
 static tui_rect s_out_hit, s_in_hit;
 
+/* The field's usual first questions, one tap each, shown in the empty part
+   of the scrollback: with no keyboard, KEYS and typing "crumb log" on glass
+   was the slow way to read a fault. None of them changes anything. */
+static const struct { const char *cmd, *note; } QUICK[] = {
+    { "version", "this build" },  { "status", "radio now" },
+    { "heap", "memory" },         { "power", "battery" },
+    { "crumb log", "faults" },    { "crash", "last dump" },
+    { "bootlog", "this boot" },   { "help", "every command" },
+};
+#define QUICK_N ((int)(sizeof(QUICK) / sizeof(QUICK[0])))
+static tui_rect s_quick_hit[QUICK_N];
+static int      s_quick_n;
+
 /* ------------------------------------------------------------- the line */
 
 static void set_input(const char *text)
@@ -196,6 +209,60 @@ static int rows_of(tui_surface *sf, tui_rect r, const char *text, int w, int fir
     return row;
 }
 
+/* --------------------------------------------------------- QUICK panel */
+
+/* A prompt on a dark sea with a fin through it: this screen's own mark. */
+static void quick_art(tui_surface *sf, tui_rect r, int x, int y)
+{
+    static const char *const ART[] = {
+        ".------------------.",
+        "|lakeshark> _      |",
+        "|          .-'     |",
+        "|        .'  /     |",
+        "|      .'   /      |",
+        "| ~~~~'____/~~~~~~ |",
+        "|  ~~  ~~~   ~~  ~ |",
+        "'------------------'",
+    };
+    for (int j = 0; j < 8; j++) {
+        for (int i = 0; ART[j][i]; i++) {
+            const char c = ART[j][i];
+            uint8_t at = A(TUI_CYAN, TUI_BLACK);                       /* the frame */
+            if (j == 1 && i >= 1 && i <= 12) at = A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK);
+            else if (c == '~') at = A((i + j) % 3 ? TUI_BLUE | TUI_BRIGHT : TUI_CYAN, TUI_BLACK);
+            else if (j >= 2 && j <= 5 && i > 0 && i < 19) at = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);   /* the fin */
+            tui_put_char(sf, r, x + i, y + j, c, at);
+        }
+    }
+}
+
+/* Drawn into r (the bottom of the scrollback) only while the output above
+   leaves room; the hit boxes go with it. */
+static void quick(tui_surface *sf, tui_rect r)
+{
+    s_quick_n = 0;
+    const bool art = r.w >= 52;
+    const int gx = art ? r.x + 22 : r.x;
+    const int gw = r.x + r.w - gx;
+    const int cols = gw >= 48 ? 3 : 2;
+    const int cw = gw / cols;
+    if (cw < 14) return;
+    /* header rule: what this is, in the house's dim frame colour */
+    for (int i = 0; i < r.w; i++) tui_put_char(sf, r, r.x + i, r.y, '-', A(TUI_CYAN, TUI_BLACK));
+    tui_put_str(sf, r, r.x + 2, r.y, " QUICK ", A(TUI_BLACK, TUI_GREEN));
+    tui_put_str(sf, r, r.x + 10, r.y, " tap one to run it ", LS_ATTR_DIM);
+    if (art) quick_art(sf, r, r.x, r.y + 1);
+    for (int k = 0; k < QUICK_N; k++) {
+        const int cx = gx + (k % cols) * cw, cy = r.y + 1 + (k / cols) * 2;
+        if (cy + 1 >= r.y + r.h) break;
+        tui_put_str(sf, r, cx, cy, ">", A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, r, cx + 2, cy, QUICK[k].cmd, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, r, cx + 2, cy + 1, QUICK[k].note, LS_ATTR_DIM);
+        s_quick_hit[k] = tui_rect_make(cx, cy, cw - 1, 2);
+        s_quick_n = k + 1;
+    }
+}
+
 /* ----------------------------------------------------------- the screen */
 
 static void enter(void)
@@ -214,8 +281,16 @@ static void leave(void)
     s_runner = false;
 }
 
+#if LS_TUI_HAS_COMPACT
+static EXT_RAM_BSS_ATTR ls_dui_keys_t s_dkeys;
+static bool s_desk;
+#endif
+
 static void draw(tui_surface *sf, tui_rect a)
 {
+#if LS_TUI_HAS_COMPACT
+    s_desk = false;
+#endif
     s_out_hit = s_in_hit = tui_rect_make(0, 0, 0, 0);
     if (a.w < 24 || a.h < 10) {
         s_bar_n = 0;
@@ -237,9 +312,23 @@ static void draw(tui_surface *sf, tui_rect a)
            bar closes, Esc goes home), the console on black glass the whole
            way down, the news line in the window's status bar. */
         tui_fill(sf, a, ' ', A(TUI_WHITE, TUI_BLACK));
+#if LS_TUI_HAS_COMPACT
+        /* A Console menu and a raised toolbar; letters are the console's. */
+        const ls_btn_t dk[] = {
+            { "ON-SCREEN", "keys", 0, false, false },
+            { "ERROR", "log", 0, false, busy },
+            { "MEMORY", NULL, 0, false, busy },
+            { "CLEAR", "screen", 0, false, false },
+        };
+        s_desk = true;
+        s_bar_n = 0;
+        const int kh = ls_dui_keys_draw(sf, a, &s_dkeys, "Console", dk, 4, TUI_GREEN);
+        a = tui_rect_make(a.x + 1, a.y + kh, a.w - 2, a.h - kh - 1);
+#else
         ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 1), btn + 1, 4, -1);
         s_bar_n = 4;
         a = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1);
+#endif
         body = tui_rect_make(a.x, a.y, a.w, a.h);
         ls_dui_glass(sf, body);
     } else {
@@ -268,6 +357,14 @@ static void draw(tui_surface *sf, tui_rect a)
     if (ls_drag_scroll(&s_drag, out, 1, &first, total, out.h)) s_back = most - first;
     rows_of(sf, out, s_view, out.w, most - s_back);
     s_out_hit = out;
+    /* Room under the output: the QUICK commands, until output needs it. */
+    s_quick_n = 0;
+    if (!busy && !s_back && total + 11 <= out.h) {
+        quick(sf, tui_rect_make(out.x, out.y + out.h - 9, out.w, 9));
+        /* Too narrow for the art beside the keys: above them, when tall. */
+        if (out.w < 52 && out.w >= 20 && total + 19 <= out.h)
+            quick_art(sf, out, out.x + (out.w - 20) / 2, out.y + out.h - 18);
+    }
     if (s_back) {
         char mark[24];
         snprintf(mark, sizeof(mark), " back %d ", s_back);
@@ -302,10 +399,20 @@ static void draw(tui_surface *sf, tui_rect a)
     if (desk) ls_tui_status_set(s_note[0] || !s_runner ? foot : "Enter runs a command; 'help' lists them.", NULL);
     else
     ls_safe_line(sf, a, a.y + a.h - 1, foot, s_note[0] || !s_runner ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) ls_dui_keys_popup(sf, tui_rect_make(a.x - 1, a.y - 3, a.w + 2, a.h + 4), &s_dkeys);
+#endif
 }
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_keys_key(&s_dkeys, k, ch);
+        if (r >= 0) { action(r + 1); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     const int len = (int)strlen(s_in);
     switch (k) {
     case LS_TK_CHAR:
@@ -334,11 +441,20 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int x, int y)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_keys_tap(&s_dkeys, x, y);
+        if (r >= 0) { if (!s_dkeys.off[r]) action(r + 1); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     int i = ls_btn_hit(x, y);
     if (i >= 0 && i < s_bar_n) { action(ls_tui_compact() ? i + 1 : i); return true; }   /* the desk's bar has no BACK */
     if (s_in_hit.w > 0 && tui_rect_contains(s_in_hit, x, y)) { open_keys(); return true; }
     if (s_out_hit.w > 0 && tui_rect_contains(s_out_hit, x, y)) {
         if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag */
+        for (int k = 0; k < s_quick_n; k++)
+            if (tui_rect_contains(s_quick_hit[k], x, y)) { run(QUICK[k].cmd); return true; }
         scroll(y < s_out_hit.y + s_out_hit.h / 2 ? s_page : -s_page);
         return true;
     }

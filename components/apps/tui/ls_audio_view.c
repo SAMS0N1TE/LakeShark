@@ -1,4 +1,5 @@
 #include "ls_audio_view.h"
+#include "ls_deskui.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "ls_music_backend.h"
@@ -236,6 +237,22 @@ static uint8_t seg_attr(int s, float level, int held) {
     return TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
   return level >= SEG[s] ? TUI_ATTR(seg_hue(SEG[s]), TUI_BLACK) : ghost;
 }
+/* A desk window: the meters are line ladders, not filled blocks. A lit
+   segment is a heavy rule in its zone's colour, the held peak a white one,
+   an unlit segment a faint dot on its first cell and nothing else - never a
+   grey slab. `up` draws a column meter's rows (horizontal rules). */
+static bool line_meters(void) { return ls_tui_compact(); }   /* the desk, art mode or not */
+static void seg_line(tui_surface *sf, tui_rect clip, int x, int y, int s,
+                     int c, int pitch, float level, int held, bool up, bool dots) {
+  const bool lit = level >= SEG[s], peak = s == held && !lit;
+  if (lit || peak) {
+    const bool gap = !up && pitch > 1 && c == pitch - 1;
+    tui_put_char(sf, clip, x, y, gap ? ' ' : up ? 0x2501 : 0x2503,
+                 peak ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)
+                      : TUI_ATTR(seg_hue(SEG[s]), TUI_BLACK));
+  } else
+    tui_put_char(sf, clip, x, y, dots && c == 0 ? '.' : ' ', ghost);
+}
 static void over_lamp(tui_surface *sf, tui_rect clip, int x, int y, int ch) {
   bool on = esp_timer_get_time() < over_until[ch];
   tui_put_str(sf, clip, x, y, "OVER",
@@ -308,6 +325,13 @@ static void meters_across(tui_surface *sf, tui_rect a) {
     int y = y0 + ch * (thick + 1), held = hold_segment(hold_db[ch]);
     for (int s = 0; s < SEGS; s++) {
       uint8_t at = seg_attr(s, meter_db[ch], held);
+      if (line_meters()) {
+        for (int yy = 0; yy < thick; yy++)
+          for (int c = 0; c < pitch; c++)
+            seg_line(sf, a, x0 + s * pitch + c, y + yy, s, c, pitch,
+                     meter_db[ch], held, false, yy == thick / 2);
+        continue;
+      }
       for (int yy = 0; yy < thick; yy++)
         for (int c = 0; c < pitch; c++)
           tui_put_char(sf, a, x0 + s * pitch + c, y + yy,
@@ -375,6 +399,14 @@ static void meters_up(tui_surface *sf, tui_rect a) {
       int s = i * SEGS / step_num;
       bool gap = (i + 1) * SEGS / step_num != s || i == height - 1;
       uint8_t at = seg_attr(s, meter_db[ch], held);
+      if (line_meters()) {
+        /* A rung a segment; the rows between rungs stay clear. */
+        for (int c = 0; c < bar; c++) {
+          if (gap) seg_line(sf, a, x + c, base - i, s, c == bar / 2 ? 0 : 1, 1, meter_db[ch], held, true, true);
+          else tui_put_char(sf, a, x + c, base - i, ' ', ghost);
+        }
+        continue;
+      }
       for (int c = 0; c < bar; c++)
         tui_put_char(sf, a, x + c, base - i,
                      gap ? LS_TUI_SEXT(0x3C) : LS_TUI_BLOCK_FULL, at);

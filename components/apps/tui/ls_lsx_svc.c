@@ -38,7 +38,7 @@ static void party_dgram(void *c, uint32_t peer, uint8_t port, const uint8_t *d, 
     if (!S.party_rx || !S.x) return;
     ls_lsx_status_t st;
     ls_lsx_status(S.x, &st);
-    S.party_rx(S.party_ctx, peer, port, d, n, st.rssi, st.snr);
+    S.party_rx(S.party_ctx, peer, port, d, n, st.rssi, st.snr, st.mode);
 }
 
 static const ls_lsx_store_t *store_now(void)
@@ -89,6 +89,16 @@ static uint32_t key_print(const uint8_t key[16])
 static SemaphoreHandle_t s_lock;
 static TaskHandle_t s_task;
 static volatile bool s_stop;
+static bool s_quiet;
+static int s_next_caps = -1;
+static uint8_t s_party_region;
+void ls_lsx_svc_party_quiet(void) { __atomic_store_n(&s_quiet, true, __ATOMIC_RELEASE); }
+static void party_pending(void)
+{
+    int caps = __atomic_exchange_n(&s_next_caps, -1, __ATOMIC_ACQ_REL);
+    if (caps >= 0) ls_lsx_party_mode(S.x, caps);
+    if (__atomic_exchange_n(&s_quiet, false, __ATOMIC_ACQ_REL)) ls_lsx_party_quiet(S.x);
+}
 /* Each task runs for one generation: a stop that gave up waiting moves the
    generation on, so a task still busy in the store cannot carry on beside
    the next one (or clear the next one's handle) once it gets free. */
@@ -319,6 +329,7 @@ static void task(void *arg)
     while (!s_stop && gen == s_gen) {
         lock();
         const uint32_t now = now_ms();
+        if (S.role == LSX_ROLE_PARTY) party_pending();
         uint32_t wait = ls_lsx_step(S.x, now);
         if (S.sync) ls_lsx_sync_tick(S.sync, now);
         size_t bl = 0;
@@ -329,7 +340,17 @@ static void task(void *arg)
         if (wait > 20) wait = 20;
         vTaskDelay(wait ? pdMS_TO_TICKS(wait) : 1);
     }
-    if (gen == s_gen) s_task = NULL;
+    /* Let go of the chip from this task. MeshCore files a service hold under
+       the task that took it and the first one listed owns the radio; a
+       release from the stopping caller's task left this dead task first in
+       the list, so after PARTY leave and join the new task waited for the
+       radio forever, "WAIT RADIO, radio free" (LR bench 11-28). */
+    if (gen == s_gen) {
+        lock();
+        (void)p_claim(NULL, false);
+        unlock();
+        s_task = NULL;
+    }
     vTaskDelete(NULL);
 }
 
@@ -446,6 +467,8 @@ bool ls_lsx_svc_party(const uint8_t key[16], ls_lsx_party_rx_t rx, void *ctx)
     lock();
     S.x = x;
     S.sync = NULL;
+    s_party_region = S.region;
+    __atomic_store_n(&s_next_caps, -1, __ATOMIC_RELEASE);
     S.party_rx = rx;
     S.party_ctx = ctx;
     S.role = LSX_ROLE_PARTY;
@@ -462,6 +485,22 @@ bool ls_lsx_svc_party(const uint8_t key[16], ls_lsx_party_rx_t rx, void *ctx)
         return false;
     }
     return true;
+}
+
+int ls_lsx_svc_party_mode(uint8_t common_caps)
+{
+    uint8_t caps = common_caps & s_phy.caps;
+    __atomic_store_n(&s_next_caps, caps, __ATOMIC_RELEASE);
+    return ls_lsx_bulk_mode(caps, s_party_region);
+}
+
+int ls_lsx_svc_bulk(uint8_t port, const uint8_t *data, int len, uint8_t kind)
+{
+    if (!s_lock || xSemaphoreTake(s_lock, 0) != pdTRUE) return -1;
+    party_pending();
+    int rc = ls_lsx_party_bulk(S.x, port, data, len, kind);
+    unlock();
+    return rc;
 }
 
 int ls_lsx_svc_dgram(uint8_t port, const uint8_t *data, int len)
@@ -558,6 +597,10 @@ bool ls_lsx_svc_party(const uint8_t key[16], ls_lsx_party_rx_t rx, void *ctx)
     S.why = "no LoRa chip on the host";
     return false;
 }
+void ls_lsx_svc_party_quiet(void) {}
+int ls_lsx_svc_party_mode(uint8_t caps) { (void)caps; return LSX_M_LORA; }
+int ls_lsx_svc_bulk(uint8_t port, const uint8_t *data, int len, uint8_t kind)
+{ (void)port; (void)data; (void)len; (void)kind; return -1; }
 int ls_lsx_svc_dgram(uint8_t port, const uint8_t *data, int len) { (void)port; (void)data; (void)len; return -1; }
 uint32_t ls_lsx_svc_caps(void) { return 0; }
 

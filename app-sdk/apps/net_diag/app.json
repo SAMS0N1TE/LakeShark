@@ -1,1 +1,1 @@
-{"category":"tools","group":"system","description":"Ping with an RTT graph, traceroute, DNS lookup, Wake-on-LAN and the interface addresses and ARP table. API 2.8."}
+{"category":"tools","group":"system","description":"Live connection picture with a verdict, ping, traceroute, a DNS race across five resolvers, mDNS and SSDP device discovery, public IP and clock offset on request, Wake-on-LAN and the interface's addresses. API 2.8."}

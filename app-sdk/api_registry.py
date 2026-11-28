@@ -23,7 +23,7 @@ def since(entry, sdk):
     for line in before.splitlines():
         if re.match(r'\s*#\s*if', line): guards.append(line)
         elif re.match(r'\s*#\s*endif', line) and guards: guards.pop()
-    for minor in (9, 8, 7, 6, 5, 4, 3, 2, 1):
+    for minor in range(10, 0, -1):
         if any('LAP_API_2' + str(minor) in g for g in guards): return '2.' + str(minor)
     n = entry['name']
     if entry['header'] == 'lakeshark_ui.h': return '2.1'
@@ -118,6 +118,9 @@ def policy(n):
     if n in ('lap_net_info', 'lap_ping_start', 'lap_ping_next', 'lap_ping_stop', 'lap_dns_resolve', 'lap_dns_result', 'lap_arp_probe', 'lap_arp_table'):
         cap = None if n == 'lap_ping_stop' else 'LAP_CAP_NETWORK'
         status, reason = 'faked', 'Shared handle limits, validation and worker lifecycle over a fixed LAN (192.0.2.0/24, board .2, hosts .1 .3 .10 .23 .42; outside addresses four hops away; names resolve to fixed addresses). LAPSIM_SCRIPT netdown=1 and dnsfail=1 inject failures. Board ICMP, ARP and DNS go through lwIP and need a joined network to verify.'
+    if n == 'lap_radio_features' or n.startswith(('lap_lrscan_', 'lap_zb_', 'lap_sweep_')):
+        cap = 'LAP_CAP_RADIO_RX'
+        status, reason = 'limited', 'Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.'
     if n == 'lap_text_size':
         status, reason = 'real', 'Shared renderer text measurement.'
     if n in ('lap_random', 'lap_millis', 'lap_frame'):

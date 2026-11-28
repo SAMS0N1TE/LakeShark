@@ -24,6 +24,7 @@
 #include "../../wardrive/wd_replay.h"
 #include "../../wardrive/wd_page.h"
 #include "../../ls_plate.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_calls.h"
 #include "../../wardrive/wd_sig.h"
 #include "../../wardrive/wd_radio.h"
@@ -46,6 +47,7 @@
 #include "core/settings.h"
 #include "core/ls_tz.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -117,7 +119,10 @@ static uint32_t real_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); 
 static uint32_t now_ms(void) { return wd_replay_now(real_ms()); }
 static uint8_t a_text(void)   { return ls_ink(LS_INK_TEXT, TUI_ATTR(TUI_WHITE, TUI_BLACK)); }
 static uint8_t a_strong(void) { return ls_ink(LS_INK_STRONG, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)); }
-static uint8_t a_dim(void)    { return ls_ink(LS_INK_DIM, LS_ATTR_FAINT); }
+/* Quiet words. On the desk the scheme's greyed ink is for what cannot be
+   had, and in the dark schemes it falls under the contrast line: there they
+   are plain text, the bright and coloured values still stand out. */
+static uint8_t a_dim(void)    { return ls_dui_desk() ? ls_ink(LS_INK_TEXT, TUI_ATTR(TUI_WHITE, TUI_BLACK)) : ls_ink(LS_INK_DIM, LS_ATTR_FAINT); }
 static uint8_t a_rule(void)   { return ls_ink(LS_INK_RULE, LS_ATTR_FAINT); }
 static uint8_t a_accent(void) { return ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)); }
 
@@ -233,6 +238,63 @@ static void session_toggle(void)
 bool ls_wardrive_running(void) { return wd_stats()->running && !wd_stats()->replay; }
 
 /* ------------------------------------------------------------ REPLAY */
+
+/* Going back empties the scene and feeds it again from the start, so a
+   replay that has ended, or a tap on the seek bar behind the playhead, asks
+   for a second tap first: one stray touch near the end used to throw the
+   whole drive away (11-27). The second tap must come within CONFIRM_MS. */
+#define CONFIRM_MS 5000u
+enum { CF_NONE, CF_AGAIN, CF_BACK };
+static int s_cf;
+static uint32_t s_cf_ms;
+static float s_cf_frac;
+
+static bool confirm_armed(int what)
+{
+    return s_cf == what && real_ms() - s_cf_ms < CONFIRM_MS;
+}
+static void confirm_arm(int what, const char *say)
+{
+    s_cf = what;
+    s_cf_ms = real_ms();
+    say_now(say);
+}
+
+/* PAUSE / PLAY, or AGAIN once the drive has ended. */
+static void replay_again(uint32_t r)
+{
+    wd_replay_info_t ri;
+    wd_replay_info(&ri);
+    if (!ri.on) return;
+    if (!ri.done) { s_cf = CF_NONE; wd_replay_pause(r); return; }
+    if (!confirm_armed(CF_AGAIN)) { confirm_arm(CF_AGAIN, "ended: AGAIN once more starts it over"); return; }
+    s_cf = CF_NONE;
+    s_say[0] = 0;
+    wd_replay_pause(r);         /* at the end this starts it from the top */
+}
+
+/* A tap on the seek bar: ahead goes there at once, behind asks first. */
+static void replay_bar(float frac, uint32_t r)
+{
+    wd_replay_info_t ri;
+    wd_replay_info(&ri);
+    if (!ri.on) return;
+    frac = frac < 0 ? 0 : frac > 1 ? 1 : frac;
+    const float at = ri.len_s ? (float)ri.pos_s / (float)ri.len_s : 0;
+    if (frac >= at - 0.02f) { s_cf = CF_NONE; wd_replay_seek(frac, r); return; }
+    /* a second tap anywhere behind the playhead takes it to the first's place */
+    if (!confirm_armed(CF_BACK)) {
+        char c[16], t[64];
+        clock_text(c, sizeof(c), (uint32_t)(frac * (float)ri.len_s) * 1000u);
+        snprintf(t, sizeof(t), "back to %s? tap the bar again", c);
+        s_cf_frac = frac;
+        confirm_arm(CF_BACK, t);
+        return;
+    }
+    s_cf = CF_NONE;
+    s_say[0] = 0;
+    wd_replay_seek(s_cf_frac, r);
+}
 
 static char s_logs[WD_REPLAY_LIST][WD_REPLAY_NAME];
 static int s_nlogs;
@@ -391,11 +453,107 @@ static void replay_pick(void)
 
 /* ------------------------------------------------------------ MAP layer */
 
+/* The atlas on MAP (ATLAS > ON MAP): every place cell ever driven, stippled
+   by how many runs went through it on the heat ramp, and every device in the
+   atlas a dot in its kind's colour where it was heard best, bright when it
+   was heard on more than one drive. Under the drive's own layer.
+
+   Thousands of devices through MAP's projection each frame took 125 ms a
+   frame on the P4 (wdperf, 11-27: it has no double-precision FPU), so the
+   frame is linearised about the middle of the view, once a frame: central
+   differences give dots per 1e-7 degree each way there. Places stay 1e-7
+   degree integers (a cell's edge is cx * 15625 of them) and only the
+   difference from the middle goes to float. Lon is linear; lat's mercator
+   curve is flat enough across one screen. */
+typedef struct { int32_t lat0, lon0; float x0, y0, ax, ay; int w, h; } proj_t;
+#define CELL_E7 15625               /* 1e7 / WD_ATLAS_CELL_DEG */
+
+static bool proj_at(const ls_rfmap_frame_t *f, double lat, double lon, proj_t *p)
+{
+    const double d = 0.25;
+    int xa, ya, xb, yb, xc, yc, xd, yd;
+    if (lat > 80) lat = 80;
+    if (lat < -80) lat = -80;
+    if (!f->dot(lat, lon - d, &xa, &ya) || !f->dot(lat, lon + d, &xb, &yb) ||
+        !f->dot(lat - d, lon, &xc, &yc) || !f->dot(lat + d, lon, &xd, &yd)) return false;
+    p->lat0 = (int32_t)lrint(lat * 1e7); p->lon0 = (int32_t)lrint(lon * 1e7);
+    p->ax = (float)((xb - xa) / (2 * d * 1e7));
+    p->ay = (float)((yd - yc) / (2 * d * 1e7));
+    p->x0 = (float)((xa + xb) / 2.0);
+    p->y0 = (float)((yc + yd) / 2.0);
+    p->w = f->w; p->h = f->h;
+    return p->ax != 0 && p->ay != 0;
+}
+/* About the middle of the view, starting from any place in the atlas. */
+static bool proj_view(const ls_rfmap_frame_t *f, double lat, double lon, proj_t *p)
+{
+    if (!proj_at(f, lat, lon, p)) return false;
+    const double mlat = (p->lat0 + (p->h / 2.0 - p->y0) / p->ay) * 1e-7, mlon = (p->lon0 + (p->w / 2.0 - p->x0) / p->ax) * 1e-7;
+    return proj_at(f, mlat, mlon, p);
+}
+static inline void proj(const proj_t *p, int32_t lat, int32_t lon, float *x, float *y)
+{
+    *x = p->x0 + (float)(lon - p->lon0) * p->ax;
+    *y = p->y0 + (float)(lat - p->lat0) * p->ay;
+}
+
+typedef struct { const proj_t *p; int n; } cells_ctx_t;
+static void cell_draw(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *v)
+{
+    (void)mask;
+    cells_ctx_t *c = v;
+    const proj_t *p = c->p;
+    float x0, y0, x1, y1;
+    proj(p, cy * CELL_E7, cx * CELL_E7, &x0, &y0);
+    proj(p, (cy + 1) * CELL_E7, (cx + 1) * CELL_E7, &x1, &y1);
+    if (x1 < x0) { const float t = x0; x0 = x1; x1 = t; }
+    if (y1 < y0) { const float t = y0; y0 = y1; y1 = t; }
+    if (x1 < 0 || y1 < 0 || x0 >= p->w || y0 >= p->h) return;
+    const int step = visits >= 9 ? 4 : visits >= 5 ? 3 : visits >= 3 ? 2 : visits >= 2 ? 1 : 0;
+    const uint8_t at = TUI_ATTR(ls_rfmap_hue(step), TUI_BLACK);
+    int ix0 = (int)floorf(x0), iy0 = (int)floorf(y0), ix1 = (int)ceilf(x1), iy1 = (int)ceilf(y1);
+    if (ix1 - ix0 < 2 && iy1 - iy0 < 2) { ls_ink_dot(ix0, iy0, at, 2); c->n++; return; }
+    ix0 = ix0 < 0 ? 0 : ix0; iy0 = iy0 < 0 ? 0 : iy0;
+    ix1 = ix1 > p->w ? p->w : ix1; iy1 = iy1 > p->h ? p->h : iy1;
+    /* a stipple, sparser where fewer runs went and on big (zoomed in) cells,
+       so the map reads through */
+    const int side = ix1 - ix0 > iy1 - iy0 ? ix1 - ix0 : iy1 - iy0;
+    const int gap = (step >= 3 ? 2 : 3) + side / 12;
+    for (int y = iy0; y < iy1; y += gap)
+        for (int x = ix0 + ((y / gap) & 1) * (gap / 2); x < ix1; x += gap) ls_ink_dot(x, y, at, 1);
+    c->n++;
+}
+
+static void atlas_layer(const ls_rfmap_frame_t *f)
+{
+    const wd_atlas_pin_t *pin;
+    double ext[4];
+    const int np = wd_atlas_pins(&pin, ext);
+    proj_t p;
+    double lat, lon;
+    if (np > 0) { lat = (ext[0] + ext[1]) / 2; lon = (ext[2] + ext[3]) / 2; }
+    else if (st.origin) { lat = st.lat0; lon = st.lon0; }
+    else if (st.fix.fix) { lat = st.fix.lat; lon = st.fix.lon; }
+    else return;
+    if (!proj_view(f, lat, lon, &p)) return;
+    cells_ctx_t c = { &p, 0 };
+    wd_atlas_cells_each(cell_draw, &c);
+    const float w = (float)p.w, h = (float)p.h;
+    for (int i = 0; i < np; i++) {
+        float x, y;
+        proj(&p, pin[i].lat, pin[i].lon, &x, &y);
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const bool reg = pin[i].drives >= 2;
+        ls_ink_dot((int)x, (int)y, TUI_ATTR(kind_hue(pin[i].kind, 0) | (reg ? TUI_BRIGHT : 0), TUI_BLACK), reg ? 3 : 2);
+    }
+}
+
 /* The drive on MAP, drawn into its ink canvas with the RF SURVEY heat: the
    route as a yellow line, each network a dot in its colour. */
 static void map_layer(const ls_rfmap_frame_t *f)
 {
     wd_lock();
+    if (wd3d_atlas()) atlas_layer(f);
     int px = 0, py = 0;
     bool have = false;
     const int nt = wd_trail_count();
@@ -417,14 +575,33 @@ static void map_layer(const ls_rfmap_frame_t *f)
     wd_unlock();
 }
 
+/* MAP with WARDRIVE's layer, centred on the box and at the zoom where it
+   fills most of the screen. */
+static void map_show(const ls_app_t *m, double lo_lat, double hi_lat, double lo_lon, double hi_lon, const char *label)
+{
+    const double lat = (lo_lat + hi_lat) / 2, lon = (lo_lon + hi_lon) / 2;
+    /* metres across, then the zoom whose 256-dot tiles put that in ~250 dots */
+    const double span = fmax(fmax((hi_lat - lo_lat) * 111320.0, (hi_lon - lo_lon) * 111320.0 * cos(lat * M_PI / 180)), 150.0);
+    int z = (int)floor(log2(156543.0 * cos(lat * M_PI / 180) * 250.0 / span));
+    z = z < 3 ? 3 : z > 17 ? 17 : z;
+    ls_rfmap_set_extra(map_layer);
+    ls_rfmap_set_extra_label(label);
+    ls_map_follow_set(false);
+    ls_map_center(lat, lon);
+    ls_map_zoom_by(z - ls_map_zoom());
+    ls_tui_screen_show(ls_tui_screen_index_of(m->screen));
+}
+
 /* MAP with the drive on it, framed so the whole drive is in view: the
    route's and the finds' extent, at the zoom where it fills most of the
    screen. With nothing placed yet there is nothing to show, and it says so
    here instead of opening a map with nothing of the drive on it. */
+static void open_atlas_flat(const ls_app_t *m);
 static void open_map(void)
 {
     const ls_app_t *m = ls_app_by_id("map");
     if (!m || !m->screen) return;
+    if (wd3d_atlas()) { open_atlas_flat(m); return; }      /* 3D shows the atlas: MAP shows it too */
     double lo_lat = 90, hi_lat = -90, lo_lon = 180, hi_lon = -180;
     int n = 0;
     wd_lock();
@@ -446,23 +623,50 @@ static void open_map(void)
         return;
     }
     if (!n) { lo_lat = hi_lat = st.fix.lat; lo_lon = hi_lon = st.fix.lon; }
-    const double lat = (lo_lat + hi_lat) / 2, lon = (lo_lon + hi_lon) / 2;
-    /* metres across, then the zoom whose 256-dot tiles put that in ~250 dots */
-    const double span = fmax(fmax((hi_lat - lo_lat) * 111320.0, (hi_lon - lo_lon) * 111320.0 * cos(lat * M_PI / 180)), 150.0);
-    int z = (int)floor(log2(156543.0 * cos(lat * M_PI / 180) * 250.0 / span));
-    z = z < 3 ? 3 : z > 17 ? 17 : z;
     char label[40];
     wd_replay_info_t ri;
     wd_replay_info(&ri);
     if (ri.on) snprintf(label, sizeof(label), "REPLAY %.18s  %u found", ri.name, st.total[0] + st.total[1] + st.total[2] + st.total[3]);
     else snprintf(label, sizeof(label), "WARDRIVE %.1f %s  %u found", (double)dist_shown(st.dist_m), dist_unit(),
                   st.total[0] + st.total[1] + st.total[2] + st.total[3]);
-    ls_rfmap_set_extra(map_layer);
-    ls_rfmap_set_extra_label(label);
-    ls_map_follow_set(false);
-    ls_map_center(lat, lon);
-    ls_map_zoom_by(z - ls_map_zoom());
-    ls_tui_screen_show(ls_tui_screen_index_of(m->screen));
+    map_show(m, lo_lat, hi_lat, lo_lon, hi_lon, label);
+}
+
+/* M while the 3D view shows the atlas: MAP with every place driven and every
+   device heard, framed so all the places are in view (the 3D view asked the
+   worker for the devices; they join the layer once read). */
+typedef struct { int32_t x0, x1, y0, y1; int n; } cext_t;
+static void cell_ext(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *v)
+{
+    (void)visits; (void)mask;
+    cext_t *e = v;
+    if (cx < e->x0) e->x0 = cx;
+    if (cx > e->x1) e->x1 = cx;
+    if (cy < e->y0) e->y0 = cy;
+    if (cy > e->y1) e->y1 = cy;
+    e->n++;
+}
+static void open_atlas_flat(const ls_app_t *m)
+{
+    cext_t e = { INT32_MAX, INT32_MIN, INT32_MAX, INT32_MIN, 0 };
+    wd_lock();
+    wd_atlas_cells_each(cell_ext, &e);
+    wd_unlock();
+    if (!e.n) { say_now("ATLAS: nothing driven yet to show on MAP"); return; }
+    wd_atlas_info_t in;
+    wd_atlas_info(&in);
+    char label[40];
+    snprintf(label, sizeof(label), "ATLAS %u devices  %u runs", (unsigned)in.devices, (unsigned)in.runs);
+    map_show(m, e.y0 / WD_ATLAS_CELL_DEG, (e.y1 + 1) / WD_ATLAS_CELL_DEG, e.x0 / WD_ATLAS_CELL_DEG, (e.x1 + 1) / WD_ATLAS_CELL_DEG, label);
+}
+
+/* ATLAS > ON MAP: the 3D page showing the whole atlas, with its turn, tilt
+   and zoom (wd_view3d.c SHOW ATLAS). */
+void wd_open_atlas_map(void)
+{
+    if (!wd_atlas_cell_count()) { say_now("ATLAS: nothing driven yet to show"); return; }
+    wd3d_show_atlas();
+    page(PG_3D);
 }
 
 /* ------------------------------------------------------------ LIVE */
@@ -496,25 +700,59 @@ static void car_art(tui_surface *sf, tui_rect a, int x, int y, unsigned arcs, bo
 }
 
 /* What is on the card, counted when the screen opens and after a drive ends
-   (not per frame: a directory read is I/O). Names are the session stems. */
-static struct { int logs, tracks; uint32_t stop_ms; bool known; char newest[28]; } s_card;
+   (not per frame: a directory read is I/O). Names are the session stems.
+   The count runs off the screen's task (wd_feed_run): with 14 drives the
+   folder listing alone took 2.5 s, which froze every open (wdperf, 11-27).
+   The page keeps the last count until the new one lands. */
+typedef struct { int logs, tracks; uint32_t stop_ms; bool known; char newest[28]; } card_count_t;
+enum { SCAN_IDLE, SCAN_RUNNING, SCAN_DONE };
+static card_count_t s_card;         /* what the page shows */
+static card_count_t s_card_next;    /* the job's while SCAN_RUNNING, the screen's after */
+static int s_scan = SCAN_IDLE;
+static uint32_t s_scan_stop;        /* the drive end the running count is for */
+static bool s_card_stale;           /* count again (the screen was opened) */
 
-static void card_scan(void)
+static void card_scan_job(void)
 {
-    memset(&s_card, 0, sizeof(s_card));
-    s_card.known = true;
-    s_card.stop_ms = st.stop_ms;
+    card_count_t *c = &s_card_next;
+    memset(c, 0, sizeof(*c));
+    c->known = true;
+    c->stop_ms = s_scan_stop;
+    const int64_t t0 = esp_timer_get_time();
     /* drives, each in its folder (old loose ones moved in); the newest by when */
     (void)wd_drives_tidy();
+    const int64_t t1 = esp_timer_get_time();
     static char stems[WD_REPLAY_LIST][WD_STEM];
     const int n = wd_drives(stems, WD_REPLAY_LIST);
-    s_card.logs = n;
+    const int64_t t2 = esp_timer_get_time();
+    c->logs = n;
     if (n) {
         wd_drive_info_t d;
         wd_drive_info(stems[0], &d);
-        s_card.tracks = d.track;
-        when_text(s_card.newest, sizeof(s_card.newest), d.start_utc);
+        c->tracks = d.track;
+        when_text(c->newest, sizeof(c->newest), d.start_utc);
     }
+    const int64_t t3 = esp_timer_get_time();
+    ESP_LOGW("wdperf", "card scan: %u ms (tidy %u, list %u for %d drives, newest info %u)",
+             (unsigned)((t3 - t0) / 1000), (unsigned)((t1 - t0) / 1000), (unsigned)((t2 - t1) / 1000), n,
+             (unsigned)((t3 - t2) / 1000));
+    __atomic_store_n(&s_scan, SCAN_DONE, __ATOMIC_RELEASE);
+}
+
+/* From the frame that shows the files: take a finished count, start one
+   when the screen was opened or a drive has ended since the last. */
+static void card_poll(void)
+{
+    if (__atomic_load_n(&s_scan, __ATOMIC_ACQUIRE) == SCAN_DONE) {
+        s_card = s_card_next;
+        __atomic_store_n(&s_scan, SCAN_IDLE, __ATOMIC_RELAXED);
+    }
+    if (s_scan != SCAN_IDLE) return;
+    if (s_card.known && !s_card_stale && s_card.stop_ms == st.stop_ms) return;
+    s_card_stale = false;
+    s_scan_stop = st.stop_ms;
+    s_scan = SCAN_RUNNING;
+    if (!wd_feed_run(card_scan_job)) card_scan_job();   /* no task (the simulator): here */
 }
 
 /* The empty middle of the idle page: what the GPS has right now (its own
@@ -544,11 +782,14 @@ static void idle_extras(tui_surface *sf, tui_rect a, int *py)
         }
     }
     if (wd_feed_card() && y + 2 <= bottom) {
-        if (!s_card.known || s_card.stop_ms != st.stop_ms) card_scan();
+        card_poll();
         char t[48];
-        snprintf(t, sizeof(t), "%d drive%s, each in its folder", s_card.logs, s_card.logs == 1 ? "" : "s");
+        if (s_card.known)
+            snprintf(t, sizeof(t), "%d drive%s, each in its folder", s_card.logs, s_card.logs == 1 ? "" : "s");
+        else
+            snprintf(t, sizeof(t), "counting the drives...");
         put(sf, a, a.x + 2, y, "FILES", a_strong());
-        put(sf, a, a.x + 18, y++, t, a_text());
+        put(sf, a, a.x + 18, y++, t, s_card.known ? a_text() : a_dim());
         if (s_card.newest[0] && y <= bottom) {
             put(sf, a, a.x + 2, y, "NEWEST", a_strong());
             put(sf, a, a.x + 18, y++, s_card.newest, a_accent());
@@ -620,10 +861,21 @@ static void idle_page(tui_surface *sf, tui_rect a)
 {
     int y = a.y + 1;
     const bool wide = a.w >= 92;
-    if (ls_tui_compact()) {
+    tui_rect kinds = tui_rect_make(0, 0, 0, 0);
+    if (ls_dui_desk() && a.w >= 80 && a.h >= 22) {
+        /* A desk window: the car on black glass as tall as the car, what
+           is logged in a group under it, the particulars in a white well. */
+        const tui_rect g = ls_dab_art_begin(sf, tui_rect_make(a.x, a.y, 38, 11));
+        car_art(sf, g, g.x + 3, g.y + 1, 3, false);
+        ls_dab_art_end();
+        kinds = ls_dui_group(sf, tui_rect_make(a.x, a.y + 12, 38, WD_KINDS + 3), "Logged");
+        a = ls_dui_well(sf, tui_rect_make(a.x + 39, a.y, a.w - 39, a.h), NULL);
+        y = a.y;
+    } else if (ls_tui_compact()) {
         /* A desk window: the car on black glass, the particulars in a white well. */
-        const tui_rect g = ls_dui_glass(sf, wide ? tui_rect_make(a.x, a.y, 36, a.h) : tui_rect_make(a.x + (a.w - 36) / 2, a.y, 36, 10));
+        const tui_rect g = ls_dab_art_begin(sf, wide ? tui_rect_make(a.x, a.y, 36, a.h) : tui_rect_make(a.x + (a.w - 36) / 2, a.y, 36, 10));
         car_art(sf, g, g.x + 2, g.y + (wide ? g.h / 3 - 3 : 1), 3, false);
+        ls_dab_art_end();
         a = ls_dui_well(sf, wide ? tui_rect_make(a.x + 37, a.y, a.w - 37, a.h) : tui_rect_make(a.x, a.y + 10, a.w, a.h - 10), NULL);
         y = a.y;
     } else {
@@ -642,6 +894,11 @@ static void idle_page(tui_surface *sf, tui_rect a)
         const bool has = wd_feed_has(k), on = s_src[k] && has;
         char line[80];
         snprintf(line, sizeof(line), "[%c] %-10s", on ? 'x' : ' ', wd_kind_name(k));
+        if (kinds.w > 0) {          /* the desk: in the group under the car, one line each */
+            put(sf, kinds, kinds.x + 1, kinds.y + 1 + k, line, on ? LIT(kind_hue(k, 3)) : a_dim());
+            put(sf, kinds, kinds.x + 17, kinds.y + 1 + k, has ? (on ? "logged" : "off") : "not here", on ? a_text() : a_dim());
+            continue;
+        }
         put(sf, a, a.x + 2, y, line, on ? LIT(kind_hue(k, 3)) : a_dim());
         put(sf, a, a.x + 18, y++, has ? WHAT[k] : "not on this board", on ? a_text() : a_dim());
     }
@@ -943,6 +1200,8 @@ static void latest(tui_surface *sf, tui_rect r, uint32_t now)
 static void live_page(tui_surface *sf, tui_rect a, uint32_t now)
 {
     if (!st.running) {
+        /* a desk window has its name on the title bar: no plate round the page */
+        if (ls_dui_desk()) { idle_page(sf, a); return; }
         const tui_rect in = ls_plate(sf, a, a, TUI_YELLOW, "WARDRIVE", st.ever ? "LAST DRIVE" : "READY", st.ever ? TUI_CYAN : TUI_GREEN);
         idle_page(sf, tui_rect_make(in.x - 1, in.y, in.w + 2, in.h));
         return;
@@ -976,7 +1235,10 @@ static void live_page(tui_surface *sf, tui_rect a, uint32_t now)
                              : tui_rect_make(a.x, y, a.w, a.y + a.h - y);
     ls_plate(sf, a, np, TUI_CYAN, cap, NULL, 0);
     const int inner = np.h - 2, lh = inner / 2 < 12 ? inner / 2 : 12;
+    /* the rain of names is art: black, its own colours, on the desk */
+    ls_dab_art_strip(sf, tui_rect_make(np.x + 1, np.y + 1, np.w - 2, inner - lh));
     rain(sf, tui_rect_make(np.x + 1, np.y + 1, np.w - 2, inner - lh), now);
+    ls_dab_art_end();
     if (ls_tui_compact()) {
         const tui_rect w = ls_dui_well(sf, tui_rect_make(np.x + 1, np.y + 1 + inner - lh, np.w - 2, lh), NULL);
         latest(sf, tui_rect_make(w.x + 1, w.y, w.w - 2, w.h), now);
@@ -988,7 +1250,8 @@ static void live_page(tui_surface *sf, tui_rect a, uint32_t now)
 
 static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
 {
-    if (ls_tui_compact()) a = ls_dui_glass(sf, a);   /* a desk window: the view on black glass */
+    /* a desk window: the view is art, on black glass in its own colours (draw_page ends it) */
+    if (ls_tui_compact()) a = ls_dab_art_begin(sf, a);
     s_3d = a;
     {
         wd_replay_info_t ri;
@@ -1059,7 +1322,7 @@ static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
             err_ms = now;
         }
         const bool fresh_err = err_seen[0] && now - err_ms < 5000;
-        const bool scene = st.ever || wd_trail_count() > 0;
+        const bool scene = st.ever || wd_trail_count() > 0 || wd3d_atlas();
         if (!scene || fresh_err) {
             char m[72];
             if (err_seen[0]) snprintf(m, sizeof(m), " %.20s: %.26s ", ri.name, err_seen);   /* fits the 50-cell view */
@@ -1457,6 +1720,7 @@ static const ls_opt_ctx_t CTX = {.name = "WARDRIVE", .job = -1, .radio = LS_RSEL
 
 /* ------------------------------------------------------------ screen */
 
+static void seek_bar(tui_surface *sf, tui_rect *ap, const wd_replay_info_t *rip);
 /* The 3D page's keys and, while a replay plays, its transport and seek bar,
    from the bottom of `*ap` up; `*ap` is left with what the view gets. */
 static void keys_3d(tui_surface *sf, tui_rect *ap, bool wide)
@@ -1496,14 +1760,24 @@ static void keys_3d(tui_surface *sf, tui_rect *ap, bool wide)
     if (ri.on) {
         ls_btn_t r[4] = {
             { "SLOWER", NULL, ',', false, ri.speed <= 1, false },
-            { ri.done ? "AGAIN" : ri.paused ? "PLAY" : "PAUSE", NULL, ' ', ri.paused, false, false },
+            /* armed: the next tap starts it over (replay_again) */
+            { ri.done ? (confirm_armed(CF_AGAIN) ? "SURE?" : "AGAIN") : ri.paused ? "PLAY" : "PAUSE",
+              ri.done && confirm_armed(CF_AGAIN) ? "START OVER" : NULL, ' ', ri.paused || confirm_armed(CF_AGAIN), false, false },
             { "FASTER", NULL, '.', false, ri.speed >= 32, false },
             { "END", "REPLAY", 'x', false, false, false },
         };
         const int rb = ls_tui_compact() ? 1 : wide ? 3 : 4;
         ls_btn_bar_raised_slot(sf, tui_rect_make(ap->x, ap->y + ap->h - rb, ap->w, rb), r, 4, -1, LS_BTN_SLOT_QUICK);
         ap->h -= rb;
-        /* the seek bar over them, with where and how fast */
+        seek_bar(sf, ap, &ri);
+    } else s_rp_bar = tui_rect_make(0, -1, 0, 0);
+}
+
+/* The replay's seek bar on the bottom row of `*ap`, with where and how fast. */
+static void seek_bar(tui_surface *sf, tui_rect *ap, const wd_replay_info_t *rip)
+{
+    const wd_replay_info_t ri = *rip;
+    {
         const int by = ap->y + ap->h - 1, bw = ap->w - 18 > 8 ? ap->w - 18 : ap->w - 2;
         tui_fill(sf, tui_rect_make(ap->x, by, ap->w, 1), ' ', TUI_ATTR(TUI_WHITE, G));
         const int lit = ri.len_s ? (int)((uint64_t)ri.pos_s * (unsigned)bw / ri.len_s) : bw;
@@ -1514,14 +1788,131 @@ static void keys_3d(tui_surface *sf, tui_rect *ap, bool wide)
         char t1[16], t2[16], t[40];
         clock_text(t1, sizeof(t1), ri.pos_s * 1000u);
         clock_text(t2, sizeof(t2), ri.len_s * 1000u);
-        snprintf(t, sizeof(t), "%dx %s", ri.speed, t1);
+        if (ri.done) snprintf(t, sizeof(t), "ENDED %s", t1);    /* the scene holds the whole drive */
+        else snprintf(t, sizeof(t), "%dx %s", ri.speed, t1);
         if (bw + 3 + (int)strlen(t) <= ap->w) tui_put_str(sf, *ap, ap->x + bw + 2, by, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, G));
         (void)t2;
         ap->h -= 1;
-    } else s_rp_bar = tui_rect_make(0, -1, 0, 0);
+    }
 }
 
-static void draw(tui_surface *sf, tui_rect a)
+/* wdperf: a frame over 40 ms (one at 25 fps; once a second at most) logs
+   where it went, so a stall like the launch freeze names itself. */
+#define WDPERF_SLOW_US 40000
+static int64_t s_pt[4];         /* marks inside a frame; 0 when it returned before them */
+static void perf_mark(int i) { s_pt[i] = esp_timer_get_time(); }
+static unsigned perf_ms(int64_t a, int64_t b) { return a && b ? (unsigned)((b - a) / 1000) : 0; }
+
+#if LS_TUI_HAS_COMPACT
+/* ---------------------------------------------------------- the desk window
+
+       Drive  View  3D   Desk  Window  Help                  Recording 0:12:40
+       [Stop] [Live] [3D] [List 212] [Hunt] [Radio] [Atlas] [Map] [Options]
+       ...the page...
+
+   The nine keys and the 3D page's D-pad and replay keys are the menus and
+   one toolbar; every one is still its key. */
+static bool key(ls_tk_t k, char ch);
+static void desk_cmd(int k)
+{
+    if (s_page != PG_3D) page(PG_3D);
+    wd3d_act(k);
+}
+static const char *const DESK_MENUS[] = { "Drive", "View", "3D" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    wd_replay_info_t ri;
+    wd_replay_info(&ri);
+    const int rp = ri.on ? 0 : LS_DUI_OFF;
+    if (menu == 0) {
+        ls_dui_menu_item(m, st.replay ? "End the replay" : st.running ? "Stop the drive" : "Start a drive", "S", LS_DAB_CH('s'), 0);
+        ls_dui_menu_item(m, "Replay a drive in 3D...", "D", LS_DAB_CH('d'), 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, ri.paused || ri.done ? "Play the replay" : "Pause the replay", "Space", LS_DAB_CH(' '), rp);
+        ls_dui_menu_item(m, "Slower", ",", LS_DAB_CH(','), rp | (ri.on && ri.speed <= 1 ? LS_DUI_OFF : 0));
+        ls_dui_menu_item(m, "Faster", ".", LS_DAB_CH('.'), rp | (ri.on && ri.speed >= 32 ? LS_DUI_OFF : 0));
+        ls_dui_menu_item(m, "Back a tenth", "[", LS_DAB_CH('['), rp);
+        ls_dui_menu_item(m, "On a tenth", "]", LS_DAB_CH(']'), rp);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Show on MAP", "M", LS_DAB_CH('m'), !st.origin && !st.ever ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else if (menu == 1) {
+        static const char *const NAME[] = { "Live dash", "3D view", "List", "Hunt targets", "Radio jobs", "Atlas of routes" };
+        static const int PG[] = { PG_LIVE, PG_3D, PG_LIST, PG_HUNT, PG_RADIO, PG_ATLAS };
+        for (int i = 0; i < 6; i++) {
+            const char k[2] = { (char)('1' + i), 0 };
+            ls_dui_menu_item(m, NAME[i], k, LS_DAB_CH('1' + i), s_page == PG[i] ? LS_DUI_CHECK : 0);
+        }
+    } else {
+        char lab[16];
+        for (int i = 0; i < GRID_N; i++) {
+            const int k = GRID[i];
+            if (k < 0) continue;
+            const char *l = wd3d_label(k, lab, sizeof(lab));
+            ls_dui_menu_item(m, l, NULL, LS_DAB_CMD(k), wd3d_lit(k) ? LS_DUI_CHECK : 0);
+        }
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Frame times", "P", LS_DAB_CH('p'), (s_page == PG_3D ? 0 : LS_DUI_OFF) | (s_perf ? LS_DUI_CHECK : 0));
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 3, desk_fill, key, desk_cmd, TUI_GREEN };
+
+/* The menu bar, the toolbar and the status line; answers the page's room. */
+static tui_rect desk_frame(tui_surface *sf, tui_rect a, const ls_btn_t *b, uint32_t now, unsigned all, bool say_on)
+{
+    char t[72], c[16];
+    clock_text(c, sizeof(c), st.running ? now - st.start_ms : st.stop_ms - st.start_ms);
+    if (say_on) snprintf(t, sizeof(t), "%s", s_say);
+    else if (st.replay) snprintf(t, sizeof(t), "Replaying a drive, %u found", all);
+    else if (st.running) snprintf(t, sizeof(t), "Recording %s  %u found  %u rows", c, all, st.rows);
+    else if (st.ever) snprintf(t, sizeof(t), "Stopped; last drive %s, %u found", c, all);
+    else snprintf(t, sizeof(t), "Ready: Start logs what is heard, and where");
+    ls_tui_status_set(t, NULL);
+    char right[32];
+    if (st.replay) snprintf(right, sizeof(right), "replay");
+    else if (st.running) snprintf(right, sizeof(right), "recording %s", c);
+    else snprintf(right, sizeof(right), "stopped");
+    tui_fill(sf, a, ' ', a_text());
+    if (s_page != PG_3D) {
+        ls_btn_t bt[9];
+        static const char *const NAME[9] = { NULL, "Live", "3D", "List", "Hunt", "Radio", "Atlas", "Map", "Options" };
+        for (int i = 0; i < 9; i++) {
+            bt[i] = b[i];
+            bt[i].label = NAME[i] ? NAME[i] : st.replay ? "End replay" : st.running ? "Stop" : "Start";
+            if (i != 3) bt[i].value = NULL;
+        }
+        bt[8].key = 'o';
+        return ls_dab_frame(sf, a, &DAB, bt, 9, right);
+    }
+    /* the 3D page: its view keys, and the replay's while one plays */
+    ls_btn_t k[16];
+    int id[16], n = 0;
+    char lab[GRID_N][16];
+    k[n] = (ls_btn_t){ "Live", NULL, '1', false, false, false }; id[n++] = LS_DAB_CH('1');
+    for (int i = 0; i < GRID_N && n < 12; i++) {
+        const int g = GRID[i];
+        if (g < 0) continue;
+        const char *l = wd3d_label(g, lab[i], sizeof(lab[i]));
+        if (l != lab[i]) snprintf(lab[i], sizeof(lab[i]), "%s", l);
+        for (char *c = lab[i] + 1; *c; c++)           /* "FIT ALL" reads "Fit all" on a desk */
+            if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+        k[n] = (ls_btn_t){ lab[i], NULL, 0, wd3d_lit(g), false, false };
+        id[n++] = LS_DAB_CMD(g);
+    }
+    wd_replay_info_t ri;
+    wd_replay_info(&ri);
+    if (ri.on) {
+        k[n] = (ls_btn_t){ ri.done ? "Again" : ri.paused ? "Play" : "Pause", NULL, ' ', ri.paused, false, false }; id[n++] = LS_DAB_CH(' ');
+        k[n] = (ls_btn_t){ "Slower", NULL, ',', false, ri.speed <= 1, false }; id[n++] = LS_DAB_CH(',');
+        k[n] = (ls_btn_t){ "Faster", NULL, '.', false, ri.speed >= 32, false }; id[n++] = LS_DAB_CH('.');
+        k[n] = (ls_btn_t){ "End replay", NULL, 'x', false, false, false }; id[n++] = LS_DAB_CH('x');
+    }
+    return ls_dab_frame_ids(sf, a, &DAB, k, id, n, right);
+}
+#endif
+
+static void draw_page(tui_surface *sf, tui_rect a, uint32_t now);
+static void draw_frame(tui_surface *sf, tui_rect a)
 {
     units_settle();                 /* the first fix decides, until someone picks */
     {
@@ -1533,15 +1924,20 @@ static void draw(tui_surface *sf, tui_rect a)
         if (was && !ri.loading && ri.on && ri.full) say_now("long drive: replaying the part that fits");
         was = ri.loading;
     }
+    perf_mark(0);
     const uint32_t now = now_ms();
     s_replay_chip = tui_rect_make(0, -1, 0, 0);
-    /* No worker (the simulator, or a task that could not start): step here. */
-    if (!wd_feed_worker_alive() && wd_busy() && now - s_step_ms >= 250) { s_step_ms = now; wd_step(now); }
+    /* Session work with no worker running starts it: on the first open after
+       boot that is the atlas's load from the card, 5.6 s on the frame when it
+       was stepped here (wdperf, 11-27). Only with no worker at all (the
+       simulator, or a task that could not start) does the frame step it. */
+    if (!wd_feed_worker_alive() && wd_busy() && !wd_feed_spawn() && now - s_step_ms >= 250) { s_step_ms = now; wd_step(now); }
     wd_lock();
     st = *wd_stats();
     ndrops = 0;
     for (const wd_drop_t *d; ndrops < WD_DROPS && (d = wd_drop_at(ndrops)); ndrops++) drops[ndrops] = *d;
     wd_unlock();
+    perf_mark(1);
     if (a.w < 30 || a.h < 16) { ls_panel_notice(sf, a, NULL, "More screen space needed", "Use a smaller font"); return; }
     const bool wide = ls_tui_is_wide();
     /* nine keys: three rows of three in portrait, one row on a wide screen */
@@ -1565,6 +1961,24 @@ static void draw(tui_surface *sf, tui_rect a)
     };
     static const uint8_t hues[9] = { TUI_RED, 0, 0, 0, TUI_YELLOW, 0, 0, 0, 0 };
     const bool say_on = s_say[0] && real_ms() - s_say_ms < 4000;
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) {
+        const tui_rect area = a;
+        a = desk_frame(sf, a, b, now, all, say_on);
+        if (!say_on) s_say[0] = 0;
+        if (s_page == PG_3D) {
+            wd_replay_info_t ri;
+            wd_replay_info(&ri);
+            if (ri.on) seek_bar(sf, &a, &ri);
+            else s_rp_bar = tui_rect_make(0, -1, 0, 0);
+        } else a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+        if (s_page != PG_3D) wd3d_leave();
+        replay_summarize_step();
+        draw_page(sf, a, now);
+        ls_dab_end(sf, area, &DAB);
+        return;
+    }
+#endif
     if (ls_tui_compact()) {
         /* A desk window: the keys are the toolbar under the menu bar, the
            pages draw under it, the state goes to the status bar. The 3D
@@ -1607,9 +2021,16 @@ static void draw(tui_surface *sf, tui_rect a)
     } else s_say[0] = 0;
     }
     if (s_page != PG_3D) wd3d_leave();
+    perf_mark(2);
     replay_summarize_step();
+    perf_mark(3);
+    draw_page(sf, a, now);
+}
+
+static void draw_page(tui_surface *sf, tui_rect a, uint32_t now)
+{
     switch (s_page) {
-    case PG_3D: page_3d(sf, a, now); break;
+    case PG_3D: page_3d(sf, a, now); ls_dab_art_end(); break;
     case PG_LIST: {
         char lt[24];
         snprintf(lt, sizeof(lt), "LIST  %d", s_norder);
@@ -1620,6 +2041,21 @@ static void draw(tui_surface *sf, tui_rect a)
     case PG_HUNT: case PG_RADIO: case PG_ATLAS: xpage(s_page)->draw(sf, a, now); break;
     default: live_page(sf, a, now); break;
     }
+}
+
+static void draw(tui_surface *sf, tui_rect a)
+{
+    static uint32_t said_ms;
+    memset(s_pt, 0, sizeof(s_pt));
+    const int64_t t0 = esp_timer_get_time();
+    draw_frame(sf, a);
+    const int64_t t1 = esp_timer_get_time();
+    if (t1 - t0 < WDPERF_SLOW_US || real_ms() - said_ms < 1000) return;
+    said_ms = real_ms();
+    ESP_LOGW("wdperf", "slow frame, page %d: %u ms (replay %u, stats %u, chrome %u, summary %u, page %u)",
+             s_page, (unsigned)((t1 - t0) / 1000),
+             perf_ms(t0, s_pt[0]), perf_ms(s_pt[0], s_pt[1]), perf_ms(s_pt[1], s_pt[2]),
+             perf_ms(s_pt[2], s_pt[3]), perf_ms(s_pt[3], t1));
 }
 
 static void page(int p)
@@ -1633,6 +2069,9 @@ static void page(int p)
 static bool key(ls_tk_t k, char ch)
 {
     const uint32_t now = now_ms();
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (ls_opt_key(&CTX, ch)) return true;
     if (ch == 's' || ch == 'S') { session_toggle(); return true; }
     if (ch == '1') { page(PG_LIVE); return true; }
@@ -1649,7 +2088,7 @@ static bool key(ls_tk_t k, char ch)
     if (ch == 'd' || ch == 'D') { replay_pick(); return true; }
     if (wd_replay_on()) {
         const uint32_t r = real_ms();
-        if (ch == ' ' || (k == LS_TK_ENTER && s_page != PG_LIST)) { wd_replay_pause(r); return true; }
+        if (ch == ' ' || (k == LS_TK_ENTER && s_page != PG_LIST)) { replay_again(r); return true; }
         if (ch == ',' || ch == '<') { wd_replay_speed(-1, r); return true; }
         if (ch == '.' || ch == '>') { wd_replay_speed(+1, r); return true; }
         if (ch == '[' || ch == ']') {
@@ -1688,6 +2127,9 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int x, int y)
 {
     const uint32_t now = now_ms();
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, x, y)) return true;
+#endif
     const int hit = ls_btn_hit(x, y);
     if (s_page == PG_3D) {
         if (s_keys_hidden) {
@@ -1703,11 +2145,11 @@ static bool touch(int x, int y)
         const int rp = ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK);
         const uint32_t r = real_ms();
         if (rp == 0) { wd_replay_speed(-1, r); return true; }
-        if (rp == 1) { wd_replay_pause(r); return true; }
+        if (rp == 1) { replay_again(r); return true; }
         if (rp == 2) { wd_replay_speed(+1, r); return true; }
         if (rp == 3) { session_toggle(); return true; }
         if (s_rp_bar.h > 0 && y == s_rp_bar.y && x >= s_rp_bar.x && x < s_rp_bar.x + s_rp_bar.w) {
-            wd_replay_seek((float)(x - s_rp_bar.x) / (float)(s_rp_bar.w > 1 ? s_rp_bar.w - 1 : 1), r);
+            replay_bar((float)(x - s_rp_bar.x) / (float)(s_rp_bar.w > 1 ? s_rp_bar.w - 1 : 1), r);
             return true;
         }
         if (s_replay_chip.h > 0 && y == s_replay_chip.y && x >= s_replay_chip.x && x < s_replay_chip.x + s_replay_chip.w) { replay_pick(); return true; }
@@ -1727,14 +2169,14 @@ static bool touch(int x, int y)
     if (s_page == PG_3D && wd_replay_on()) {
         const uint32_t r = real_ms();
         if (s_rp_bar.h > 0 && y == s_rp_bar.y && x >= s_rp_bar.x && x < s_rp_bar.x + s_rp_bar.w) {
-            wd_replay_seek((float)(x - s_rp_bar.x) / (float)(s_rp_bar.w > 1 ? s_rp_bar.w - 1 : 1), r);
+            replay_bar((float)(x - s_rp_bar.x) / (float)(s_rp_bar.w > 1 ? s_rp_bar.w - 1 : 1), r);
             return true;
         }
         for (int i = 0; i < 4; i++) {
             const tui_rect b = s_rp_btn[i];
             if (b.h <= 0 || y != b.y || x < b.x || x >= b.x + b.w) continue;
             if (i == 0) wd_replay_speed(-1, r);
-            else if (i == 1) wd_replay_pause(r);
+            else if (i == 1) replay_again(r);
             else if (i == 2) wd_replay_speed(+1, r);
             else session_toggle();
             return true;
@@ -1762,7 +2204,11 @@ static bool touch(int x, int y)
             return true;
         }
     }
-    return false;
+    /* Every page draws its own controls. A tap that hit none of them stops
+       here: the router turns an unanswered tap into UP / ENTER / DOWN by
+       screen third, which tilted the 3D view and could start or stop a drive
+       on LIVE (owner 11-27). */
+    return true;
 }
 
 /* The home base's link reads and merges WARDRIVE's atlas (ls_lsx_svc.h);
@@ -1780,18 +2226,35 @@ static int lsx_apply(void *c, const uint8_t *b, size_t n, uint32_t origin)
 }
 static const ls_lsx_store_t WD_LSX = { NULL, lsx_seq, lsx_delta, lsx_apply };
 
+/* sigs.txt is read again on each open (it may have changed on the card),
+   off the screen's task: up to 169 ms on a busy card (wdperf, 11-27). The
+   built-in table is there at once (wd_sig_ensure reads no file), so a drive
+   started before the card's copy lands still matches. One read at a time. */
+static int s_sig_busy;
+static void sig_job(void)
+{
+    wd_sig_init();
+    __atomic_store_n(&s_sig_busy, 0, __ATOMIC_RELEASE);
+}
+static void sig_refresh(void)
+{
+    wd_sig_ensure();
+    if (__atomic_exchange_n(&s_sig_busy, 1, __ATOMIC_ACQ_REL)) return;   /* one is reading already */
+    if (!wd_feed_run(sig_job)) sig_job();   /* no task (the simulator): here */
+}
+
 static void enter(void)
 {
     static bool attached;
     if (!attached) { attached = true; ls_lsx_set_store(&WD_LSX); wd_hunt_attach(); }
     ls_location_want();
     units_settle();
-    wd_sig_init();
+    sig_refresh();
     const uint32_t pa = settings_get_rec("wd_pocket", 0);
     s_pocket_auto = pa < 4 ? (int)pa : 0;
     ls_tui_pocket_auto(POCKET_MS[s_pocket_auto]);
     s_order_ms = 0;
-    s_card.known = false;
+    s_card_stale = true;                /* counted again off this task (card_poll) */
     if (wd_stats()->ever) ls_rfmap_set_extra(map_layer);   /* the last drive, on MAP too */
 }
 

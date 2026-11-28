@@ -18,6 +18,7 @@
 #include "../../ls_options.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskframe.h"
 #include "digi_engine.h"
 #include "digi_ftx_tables.h"
 #include "esp_timer.h"
@@ -32,6 +33,14 @@
 
 #define LAND_MS 2200            /* how long a new decode stays lit */
 #define ATTR(f) ls_ink_hue(TUI_ATTR((f), TUI_BLACK))
+/* A pane of art made for the black screen (the slot clock and block
+   letters, the band picture, the WHERE ring): in a desk window it is drawn
+   whole on its own black glass, in its own colours, in every scheme. */
+#if LS_TUI_HAS_COMPACT
+#define DIGI_ART(r, call) LS_DF_ART(sf, r, call)
+#else
+#define DIGI_ART(r, call) LS_DF_ART(sf, r, call)
+#endif
 
 EXT_RAM_BSS_ATTR static digi_view_t s_v;
 static uint32_t s_seen;
@@ -530,12 +539,174 @@ static void ring(tui_surface *sf, tui_rect r)
         tui_put_str(sf, r, tx, ty + 1, "rings 3k / 20k km", LS_ATTR_FAINT);
 }
 
+/* ACTIVITY, under a list with rows to spare: the recent slots as a row of
+   brick towers, one brick per decode (slot_hist, newest on the right, the
+   slot being recorded as an empty frame), and under them the band's audio
+   kept as a waterfall, one row a second, the newest on top. A row is only
+   written when the spectrum actually changed in that second, so no audio
+   leaves it still; a slot boundary is marked down its left edge. */
+#define WF_ROWS 24
+#define WF_COLS 48
+static EXT_RAM_BSS_ATTR uint8_t s_wf[WF_ROWS][WF_COLS];
+static EXT_RAM_BSS_ATTR uint8_t s_wf_acc[WF_COLS];
+static EXT_RAM_BSS_ATTR uint8_t s_wf_last[DIGI_SPEC_CELLS];
+static int64_t s_wf_sec[WF_ROWS];       /* the UTC second each row stands for */
+static int s_wf_head, s_wf_n;
+static int64_t s_wf_acc_sec = -1;       /* the second being gathered, -1 none */
+
+static void wf_take(void)
+{
+    if (!s_v.running || s_v.audio_age_ms < 0 || s_v.audio_age_ms > 1000 || !s_v.time_ok) return;
+    if (!memcmp(s_wf_last, s_v.spec, sizeof(s_wf_last))) return;       /* nothing new */
+    memcpy(s_wf_last, s_v.spec, sizeof(s_wf_last));
+    const int64_t sec = s_v.utc_ms / 1000;
+    if (s_wf_acc_sec >= 0 && sec != s_wf_acc_sec) {
+        memcpy(s_wf[s_wf_head], s_wf_acc, WF_COLS);
+        s_wf_sec[s_wf_head] = s_wf_acc_sec;
+        s_wf_head = (s_wf_head + 1) % WF_ROWS;
+        if (s_wf_n < WF_ROWS) s_wf_n++;
+        s_wf_acc_sec = -1;
+    }
+    if (s_wf_acc_sec < 0) { memset(s_wf_acc, 0, sizeof(s_wf_acc)); s_wf_acc_sec = sec; }
+    for (int c = 0; c < WF_COLS; ++c) {
+        const uint8_t a = s_v.spec[c * DIGI_SPEC_CELLS / WF_COLS], b = s_v.spec[(c * DIGI_SPEC_CELLS + DIGI_SPEC_CELLS / 2) / WF_COLS];
+        const uint8_t m = a > b ? a : b;
+        if (m > s_wf_acc[c]) s_wf_acc[c] = m;
+    }
+}
+
+/* The rows of the list as it would draw them: header, a divider per slot, a row per decode. */
+static int list_need(void)
+{
+    if (!s_v.running || !s_v.n) return 7;
+    int dividers = 0;
+    uint32_t prev = 0;
+    for (int i = s_scroll; i < s_v.n; ++i)
+        if (s_v.row[i].slot_utc != prev) { dividers++; prev = s_v.row[i].slot_utc; }
+    return 2 + 1 + (s_v.n - s_scroll) + dividers;
+}
+
+/* One tower of bricks, 4 columns: "[=]" and a blue side, a cap on top. */
+static void tower(tui_surface *sf, tui_rect clip, int x, int base, int h, uint8_t at)
+{
+    const uint8_t side = ATTR(TUI_BLUE | TUI_BRIGHT);
+    if (h <= 0) { tui_put_str(sf, clip, x, base, "___", LS_ATTR_FAINT); return; }
+    for (int k = 0; k < h; ++k) {
+        tui_put_str(sf, clip, x, base - k, "[=]", at);
+        tui_put_char(sf, clip, x + 3, base - k, k ? '|' : '/', side);
+    }
+    tui_put_str(sf, clip, x, base - h, "___", at);
+}
+
+static void activity(tui_surface *sf, tui_rect r)
+{
+    ls_panel_box(sf, r, "ACTIVITY", TUI_MAGENTA);
+    const int x = r.x + 2, w = r.w - 4;
+    char t[48];
+    /* SLOTS: how many decoded in each recent slot. */
+    const int inner = r.h - 2;
+    int sky = inner >= 13 ? (inner >= 20 ? 9 : 7) : inner;
+    if (sky > 9) sky = 9;
+    const int ntow = (w - 8) / 4 < DIGI_SLOT_HIST ? (w - 8) / 4 : DIGI_SLOT_HIST;
+    const int base = r.y + sky - 2;              /* the towers stand here */
+    const int hmax = sky - 4;
+    int most = 1;
+    for (int i = 0; i < DIGI_SLOT_HIST; ++i) if (s_v.slot_hist[i] > most) most = s_v.slot_hist[i];
+    snprintf(t, sizeof(t), " DECODES / SLOT, LAST %d ", ntow);
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, ATTR(TUI_MAGENTA | TUI_BRIGHT));
+    for (int k = 0; k < ntow && hmax >= 1; ++k) {
+        const int i = DIGI_SLOT_HIST - ntow + k;
+        const int n = s_v.slot_hist[i];
+        int h = n <= hmax && most <= hmax ? n : (n * hmax + most - 1) / most;
+        if (n && !h) h = 1;
+        const bool newest = k == ntow - 1;
+        const uint8_t at = ATTR(n == 0 ? TUI_BLUE : newest ? (TUI_YELLOW | TUI_BRIGHT) : n >= 6 ? (TUI_GREEN | TUI_BRIGHT) : TUI_GREEN);
+        const int tx = x + k * 4;
+        tower(sf, r, tx, base, h, at);
+        if (n) {
+            snprintf(t, sizeof(t), "%d", n);
+            tui_put_str(sf, r, tx + 1, base - h - 1, t, ATTR(TUI_WHITE | TUI_BRIGHT));
+        }
+    }
+    /* the slot being recorded: an empty frame, as tall as the clock is far in */
+    const int rx = x + ntow * 4 + 1;
+    if (s_v.running && s_v.capturing && hmax >= 2 && s_v.slot_ms > 0) {
+        int fh = 1 + s_v.slot_pos_ms * (hmax - 1) / s_v.slot_ms;
+        for (int k = 0; k < fh; ++k) tui_put_str(sf, r, rx, base - k, "[ ]", ATTR(TUI_YELLOW));
+        tui_put_str(sf, r, rx, base - fh, "rec", ATTR(TUI_RED | TUI_BRIGHT));
+    }
+    for (int c = 0; c < w; ++c) tui_put_char(sf, r, x + c, base + 1, '~', ATTR(TUI_BLUE));
+    snprintf(t, sizeof(t), "-%ds", ntow * s_v.slot_ms / 1000);
+    tui_put_str(sf, r, x, base + 2, t, LS_ATTR_DIM);
+    snprintf(t, sizeof(t), "%lu decodes in %lu slots", (unsigned long)s_v.total, (unsigned long)s_v.slots);
+    tui_put_str(sf, r, x + (w - (int)strlen(t)) / 2, base + 2, t, ATTR(TUI_GREEN));
+    tui_put_str(sf, r, x + w - 3, base + 2, "now", LS_ATTR_DIM);
+
+    /* AUDIO: the waterfall under them. */
+    const int wy = base + 4, wh = r.y + r.h - 1 - wy;
+    if (wh < 3) return;
+    const int gx = x + 6, gw = w - 6;
+    /* its scale: the same 0-3 kHz as the band strip above */
+    tui_put_str(sf, r, x, wy - 1, "AUDIO", ATTR(TUI_MAGENTA | TUI_BRIGHT));
+    for (int k = 0; k <= 3; ++k) {
+        snprintf(t, sizeof(t), k ? "%dk" : "0", k);
+        int tx = gx + k * (gw - 1) / 3 - (k == 3 ? 1 : 0);
+        tui_put_str(sf, r, tx, wy - 1, t, LS_ATTR_DIM);
+    }
+    static const char RAMP[] = " .:-=+*#";
+    if (!s_wf_n) {
+        tui_put_str(sf, r, x + (w - 34) / 2, wy + wh / 2,
+                    s_v.running ? "no audio yet: the band shows here" : "START and the band shows here", LS_ATTR_FAINT);
+    }
+    for (int row = 0; row < wh && row < s_wf_n; ++row) {
+        const int idx = (s_wf_head - 1 - row + WF_ROWS) % WF_ROWS;
+        const int64_t sec = s_wf_sec[idx];
+        const int slot_s = s_v.slot_ms >= 1000 ? s_v.slot_ms / 1000 : 15;
+        /* the slot edge, and its time, on the left */
+        if (sec % slot_s == 0) {
+            snprintf(t, sizeof(t), ":%02d", (int)(sec % 60));
+            tui_put_str(sf, r, x, wy + row, t, ATTR(TUI_BLUE | TUI_BRIGHT));
+            tui_put_char(sf, r, gx - 1, wy + row, '>', ATTR(TUI_BLUE | TUI_BRIGHT));
+        } else tui_put_char(sf, r, gx - 1, wy + row, '|', ATTR(TUI_BLUE));
+        for (int c = 0; c < gw; ++c) {
+            const int v = s_wf[idx][c * WF_COLS / gw];
+            int lv = v < 24 ? 0 : (v - 24) * 7 / 160 + 1;
+            if (lv > 7) lv = 7;
+            if (!lv) continue;
+            static const uint8_t HUE[8] = { TUI_BLUE, TUI_BLUE, TUI_CYAN, TUI_CYAN, TUI_GREEN, TUI_YELLOW, TUI_YELLOW, TUI_RED };
+            tui_put_char(sf, r, gx + c, wy + row, RAMP[lv], ATTR(HUE[lv] | (lv >= 4 ? TUI_BRIGHT : 0)));
+        }
+    }
+}
+
 static tui_rect s_list_r;
+static bool key(ls_tk_t k, char ch);
+#if LS_TUI_HAS_COMPACT
+static const char *const DESK_MENUS[] = { "Receive", "View" };
+static void desk_fill(int which, ls_dui_menu_t *m)
+{
+    if (which == 0) {
+        ls_dui_menu_item(m, s_v.running ? "Stop receiving" : "Start receiving", "S", 's', 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Next band", "B", 'b', 0);
+        ls_dui_menu_item(m, "Previous band", "Shift+B", 'B', 0);
+        ls_dui_menu_item(m, "Next mode", "M", 'm', 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Test signal", "T", 't', digi_test_source() ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Options...", "O", 'o', 0);
+    } else {
+        ls_dui_menu_item(m, "Scroll up", "Up", LS_DF_KEY(LS_TK_UP), 0);
+        ls_dui_menu_item(m, "Scroll down", "Down", LS_DF_KEY(LS_TK_DOWN), 0);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_GREEN };
+#endif
 
 static void draw(tui_surface *sf, tui_rect area)
 {
     digi_view(&s_v);
     note_arrivals();
+    wf_take();
     const bool wide = area.w > area.h * 2;
     /* Four keys at the house height: five in a fixed five rows cut every
        label short on the portrait grid. */
@@ -543,6 +714,29 @@ static void draw(tui_surface *sf, tui_rect area)
     if (bar_h < 5) bar_h = 5;
     tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
     tui_rect body = tui_rect_make(area.x, area.y, area.w - (wide ? 8 : 0), area.h - bar_h);
+    const digi_band_t *bd = digi_band(s_v.band);
+    int gap = 0;
+#if LS_TUI_HAS_COMPACT
+    const bool desk = ls_dui_desk() && area.w >= 60;
+    if (desk) {
+        /* A desk window: a menu bar, one toolbar, the panes a cell apart
+           and a cell off the frame. */
+        body = ls_df_begin(sf, area, &DESK, true);
+        ls_df_tool(sf, s_v.running ? "STOP RX" : "START RX", 's', s_v.running, false, TUI_GREEN);
+        ls_df_gap();
+        char t[32];
+        snprintf(t, sizeof(t), "BAND %s", bd ? bd->band : "?");
+        ls_df_tool(sf, t, 'b', false, false, TUI_CYAN);
+        snprintf(t, sizeof(t), "MODE %s", digi_mode_name(s_v.mode));
+        ls_df_tool(sf, t, 'm', false, false, TUI_CYAN);
+        ls_df_gap();
+        ls_df_tool(sf, digi_test_source() ? "TEST ON" : "TEST", 't', digi_test_source(), false, TUI_YELLOW);
+        ls_df_tool(sf, "OPTIONS", 'o', false, false, TUI_CYAN);
+        body = tui_rect_make(body.x + 1, body.y, body.w - 2, body.h);
+        bar = tui_rect_make(0, -1, 0, 0);
+        gap = 1;
+    } else
+#endif
     if (ls_tui_compact()) {
         /* Desk: the keys are the one toolbar under the menu bar, and the
            panes take the whole width and height under it. */
@@ -555,7 +749,7 @@ static void draw(tui_surface *sf, tui_rect area)
         if (lw < 48) lw = 48;
         h = tui_rect_make(body.x, body.y, lw, 11);
         b = tui_rect_make(body.x, body.y + 11, lw, body.h - 11);
-        l = tui_rect_make(body.x + lw, body.y, body.w - lw, body.h);
+        l = tui_rect_make(body.x + lw + gap, body.y, body.w - lw - gap, body.h);
     } else {
         h = tui_rect_make(body.x, body.y, body.w, 11);
         b = tui_rect_make(body.x, body.y + 11, body.w, 9);
@@ -563,14 +757,34 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     /* Tall enough: the WHERE ring between the band and the list. */
     if (!wide && body.h >= 20 + 15 + 14) {
-        ring(sf, tui_rect_make(body.x, body.y + 20, body.w, 15));
+        const tui_rect rr = tui_rect_make(body.x, body.y + 20, body.w, 15);
+        DIGI_ART(rr, ring(sf, rr));
         l = tui_rect_make(body.x, body.y + 35, body.w, body.h - 35);
     }
-    head(sf, h);
-    band(sf, b);
+    /* Rows the list does not need go to ACTIVITY. */
+    if (!wide && !ls_tui_compact() && l.w >= 44) {
+        int need = list_need();
+        if (need < 7) need = 7;
+        if (l.h - need >= 10) {
+            activity(sf, tui_rect_make(l.x, l.y + need, l.w, l.h - need));
+            l.h = need;
+        }
+    }
+    bool show_band = true;
+    if (gap && body.w < 90 && body.h >= 20) {
+        /* A small desk window: the clock over the list, both full width;
+           the band picture needs a wider window. */
+        h = tui_rect_make(body.x, body.y, body.w, 11);
+        l = tui_rect_make(body.x, body.y + 11, body.w, body.h - 11);
+        show_band = false;
+    }
+    DIGI_ART(h, head(sf, h));
+    if (show_band) DIGI_ART(b, band(sf, b));
     list(sf, l);
     s_list_r = l;
-    const digi_band_t *bd = digi_band(s_v.band);
+#if LS_TUI_HAS_COMPACT
+    if (desk) { ls_df_end(sf); return; }
+#endif
     /* TEST SIGNAL is a row in OPTIONS (and still on T); a bench switch does
        not need a quarter of the bar in the field. */
     ls_btn_t btn[4] = {
@@ -587,6 +801,9 @@ static const int BAR_ACT[4] = { A_RUN, A_BAND, A_MODE, A_OPT };
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
+#endif
     if (k == LS_TK_UP || k == LS_TK_WHEEL_UP) { act(A_UP); return true; }
     if (k == LS_TK_DOWN || k == LS_TK_WHEEL_DOWN) { act(A_DOWN); return true; }
     if (k != LS_TK_CHAR) return false;
@@ -603,7 +820,13 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
+#endif
     int i = ls_btn_hit(col, row);
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK)) i = -1;     /* no handheld bar in a desk window */
+#endif
     if (i >= 0 && i < 4) { act(BAR_ACT[i]); return true; }
     /* The decode list scrolls by its top and bottom thirds. */
     if (tui_rect_contains(s_list_r, col, row) && s_v.n) {

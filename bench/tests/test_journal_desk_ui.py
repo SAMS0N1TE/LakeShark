@@ -38,19 +38,20 @@ OPEN = '!journal,^,~10'
 # The window: menus, a toolbar, the table, the entry being read, the CSV's status.
 c = run('open', OPEN)
 assert ' Journal  View  Entry' in c[1] and '14 entries' in c[1]
-assert '[New]' in c[2] and '[Record OFF]' in c[2] and 'Find [' in c[2] and '[Save as text]' in c[2]
+assert '| New |' in c[2] and '| Record off |' in c[2] and 'Find [' in c[2] and '| Save as text |' in c[2]   # raised buttons (11-25)
+assert '[New]' not in c[2] and c[3][c[2].index('| New |'):].startswith('-------')   # their shadow on the row under them
 top = row_of(c, 'ENTRIES 14 of 14')
 assert 'Ridge trail / north overlook' in c[top] and 'on the card' in c[top]
 head = top + 1
 assert all(t in c[head] for t in ('TITLE', 'WHEN', 'RADIO', 'MHz', 'PLACE'))
-assert c[head + 1].lstrip('|').startswith('>Ridge trail')
+assert c[head + 1].lstrip('| ').startswith('>Ridge trail')
 assert has(c, 'Mesh reception returned near the overlook.') and has(c, '43.200000, -71.650000')
 assert 'CSV STOPPED' in c[44]
 title_x = c[head].index('TITLE')
 
 # Down moves the cursor and the pane reads that entry.
 c = run('down', OPEN + ',@down,@down,~2')
-assert c[head + 3].lstrip('|').startswith('>Entry 12') and 'Entry 12' in c[top]
+assert c[head + 3].lstrip('| ').startswith('>Entry 12') and 'Entry 12' in c[top]
 
 # A click on a header sorts by it; again turns it round.
 c = run('sort', OPEN + ',C%d:%d,~2' % (title_x, head))
@@ -96,7 +97,7 @@ assert ' Journal  View  Entry' in c[1]
 
 # Record from the toolbar is the handheld's own request.
 c = run('record', OPEN + ',C%d:2,~3' % c[2].index('Record'))
-assert has(c, 'Queued; SD result appears below') or has(c, 'Record ON') or has(c, 'Request not accepted')
+assert has(c, 'Queued; SD result appears below') or has(c, 'Record on') or has(c, 'Record ON') or has(c, 'Request not accepted')
 
 # A narrower window puts the entry under the table.
 c = run('narrow', OPEN, grid='100x34')

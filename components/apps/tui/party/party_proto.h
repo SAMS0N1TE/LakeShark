@@ -34,6 +34,10 @@
                 the 32 chunks from there (bit set = have it), flags (DONE,
                 REFUSED).
      BYE    (7) leaving the party.
+     TALK_START (8), TALK_FRAME (9), TALK_END (10): src is the talker.
+                talk:u16 frame_seq:u16 codec bytes predictor:i16 index.
+                FRAME adds bytes of IMA ADPCM, low nibble first.
+                START seq is zero; END seq is the count, including gaps.
 
    Nothing here encrypts: the link (ls_lsx) does, with the key from
    party_key_derive. */
@@ -59,7 +63,13 @@ extern "C" {
 
 enum {
     PARTY_HELLO = 1, PARTY_POS, PARTY_PING, PARTY_OFFER, PARTY_CHUNK, PARTY_ACK, PARTY_BYE,
+    PARTY_TALK_START, PARTY_TALK_FRAME, PARTY_TALK_END,
 };
+
+#define PARTY_IMA8 1
+#define PARTY_VOICE_BYTES 180
+#define PARTY_VOICE_OVERHEAD (PARTY_HDR + 9)
+static inline bool party_voice_type(int t) { return t >= PARTY_TALK_START && t <= PARTY_TALK_END; }
 
 /* What a member's radio and build can do (HELLO caps). */
 #define PARTY_CAP_LORA    0x01
@@ -67,6 +77,8 @@ enum {
 #define PARTY_CAP_FLRC    0x04     /* an LR2021 */
 #define PARTY_CAP_FILES   0x08
 #define PARTY_CAP_VOICE   0x10
+#define PARTY_CAP_BULK    0x80     /* accepts the LSX fast broadcast rendezvous */
+#define PARTY_CAP_TALK    0x40
 #define PARTY_CAP_COMPASS 0x20
 
 /* How a member shares its position. */
@@ -174,7 +186,19 @@ typedef struct {
     uint8_t flags;
 } party_ack_t;
 
+/* Header src is the talker. END seq is one past the last frame.
+   Each payload byte holds two samples, low nibble first. */
+typedef struct {
+    uint16_t talk, seq;
+    int16_t predictor;
+    uint8_t codec, index, bytes;
+    const uint8_t *data;
+} party_voice_msg_t;
+
+int party_enc_voice(uint8_t *out, int cap, party_hdr_t *h, int type, const party_voice_msg_t *v);
+
 typedef union {
+    party_voice_msg_t voice;
     party_hello_t hello;
     party_pos_t pos;
     party_ping_t ping;

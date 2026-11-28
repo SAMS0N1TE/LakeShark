@@ -18,6 +18,7 @@
 #include "wd_names.h"
 #include "wd_feed.h"
 #include "wd_replay.h"
+#include "wd_atlas.h"
 #include "../ls_tui.h"
 #include "../ls_tui_ui.h"
 #include "../ls_tui_touch.h"
@@ -100,11 +101,20 @@ static EXT_RAM_BSS_ATTR hit_t s_hits[DRAWN_PILLARS];
 static int s_nhits;
 static int s_sel = -1;                       /* device index, -1 none */
 static uint8_t s_sel_addr[6], s_sel_kind;
+/* ATLAS: what a tap can land on is the atlas's marks (an index into
+   wd_atlas_pins, checked by address before use) */
+typedef struct { int16_t x, y; int32_t pin; } ahit_t;
+#define ATLAS_HITS 6144
+static EXT_RAM_BSS_ATTR ahit_t s_ahits[ATLAS_HITS];
+static int s_nahits;
+static int32_t s_asel = -1;
+static uint8_t s_asel_addr[6];
 
 /* SHOW: what the pillars are. */
-enum { SH_ALL, SH_WIFI, SH_OPEN, SH_BT, SH_OTHER, SH_RADIO, SH_TARGET, SH_N };
+enum { SH_ALL, SH_WIFI, SH_OPEN, SH_BT, SH_OTHER, SH_RADIO, SH_TARGET, SH_ATLAS, SH_N };
 static int s_show;
-static const char *const SHOW_N[SH_N] = { "ALL", "WI-FI", "OPEN", "BT", "CELL+UAS", "RF+AIR+LORA", "TARGETS" };
+static const char *const SHOW_N[SH_N] = { "ALL", "WI-FI", "OPEN", "BT", "CELL+UAS", "RF+AIR+LORA", "TARGETS", "ATLAS" };
+static float wrap180(float d);
 
 static tui_rect s_view;                      /* the image cells */
 
@@ -692,9 +702,237 @@ static float disp_grow(int i)
     return age < 500 ? 0.15f + 0.85f * (float)age / 500.0f : 1.0f;
 }
 
+/* ------------------------------------------------------------ SHOW ATLAS */
+
+/* Everything the atlas holds instead of this drive's networks: each place
+   cell ever driven laid on the ground, tinted by how many runs went through
+   it, and every device in the atlas a mark where it was heard best (a short
+   stem when it was heard on more than one drive). The places come in
+   lat/lon; they are turned into session metres once (doubles are slow here)
+   and kept until the session's origin, the cells or the devices change. The
+   devices are read off the card by the worker (wd_atlas_pins), so they join
+   a second or two after the cells. */
+typedef struct { float x, z; int32_t src; uint8_t kind, drives; } apin_t;
+typedef struct { float x0, z0, x1, z1; uint16_t visits; } acel_t;
+static apin_t *s_ap;
+static acel_t *s_ac;
+static int s_nap, s_nac;
+static const void *s_ap_src;
+static int s_ap_srcn;
+static uint32_t s_ac_key;
+static double s_a_lat0, s_a_lon0;          /* the origin both were made at */
+static bool s_fit_atlas;                    /* frame it once both are in */
+static float a_lx = 1e30f, a_hx = -1e30f, a_lz = 1e30f, a_hz = -1e30f;
+
+static void atlas_free(void)
+{
+    V3_FREE(s_ap); s_ap = NULL; s_nap = 0; s_ap_src = NULL; s_ap_srcn = 0;
+    V3_FREE(s_ac); s_ac = NULL; s_nac = 0; s_ac_key = 0;
+    s_nahits = 0; s_asel = -1;
+}
+
+typedef struct { int n; int32_t x0, x1, y0, y1; } a_ext_t;
+static void ac_count(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *v)
+{
+    (void)visits; (void)mask;
+    a_ext_t *e = v;
+    if (!e->n++) { e->x0 = e->x1 = cx; e->y0 = e->y1 = cy; return; }
+    if (cx < e->x0) e->x0 = cx;
+    if (cx > e->x1) e->x1 = cx;
+    if (cy < e->y0) e->y0 = cy;
+    if (cy > e->y1) e->y1 = cy;
+}
+static void ac_put(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *v)
+{
+    (void)mask; (void)v;
+    if (!s_ac) return;
+    acel_t *c = &s_ac[s_nac++];
+    wd_local(cy / WD_ATLAS_CELL_DEG, cx / WD_ATLAS_CELL_DEG, &c->x0, &c->z0);
+    wd_local((cy + 1) / WD_ATLAS_CELL_DEG, (cx + 1) / WD_ATLAS_CELL_DEG, &c->x1, &c->z1);
+    c->visits = visits;
+    a_lx = fminf(a_lx, fminf(c->x0, c->x1)); a_hx = fmaxf(a_hx, fmaxf(c->x0, c->x1));
+    a_lz = fminf(a_lz, fminf(c->z0, c->z1)); a_hz = fmaxf(a_hz, fmaxf(c->z0, c->z1));
+}
+
+/* Under wd_lock. */
+static void atlas_ready(void)
+{
+    const wd_atlas_pin_t *pin;
+    double ext[4];
+    const int np = wd_atlas_pins(&pin, ext);
+    if (np == 0) { wd_atlas_pins_want(); (void)wd_feed_spawn(); }    /* SHOW reached ATLAS: read them */
+    const uint32_t key = wd_atlas_cell_count();
+    a_ext_t e = { 0, 0, 0, 0, 0 };
+    if (key != s_ac_key || !wd_stats()->origin) wd_atlas_cells_each(ac_count, &e);
+    /* nothing has given the session a place: the middle of the atlas */
+    if (!wd_stats()->origin) {
+        if (np > 0) wd_view_origin((ext[0] + ext[1]) / 2, (ext[2] + ext[3]) / 2);
+        else if (e.n) wd_view_origin((e.y0 + e.y1 + 1) / (2 * WD_ATLAS_CELL_DEG), (e.x0 + e.x1 + 1) / (2 * WD_ATLAS_CELL_DEG));
+        else return;
+    }
+    const wd_stats_t *st = wd_stats();
+    const bool moved = st->lat0 != s_a_lat0 || st->lon0 != s_a_lon0;
+    if (moved) { s_a_lat0 = st->lat0; s_a_lon0 = st->lon0; s_ac_key = 0; s_ap_src = NULL; }
+    if (key && key != s_ac_key) {
+        if (!e.n) wd_atlas_cells_each(ac_count, &e);
+        V3_FREE(s_ac);
+        s_ac = e.n ? V3_ALLOC(sizeof(acel_t) * (size_t)e.n) : NULL;
+        s_nac = 0;
+        a_lx = a_lz = 1e30f; a_hx = a_hz = -1e30f;
+        if (s_ac) wd_atlas_cells_each(ac_put, NULL);
+        s_ac_key = key;
+        s_sig = 0;
+    }
+    if (np > 0 && (pin != s_ap_src || np != s_ap_srcn)) {
+        V3_FREE(s_ap);
+        s_ap = V3_ALLOC(sizeof(apin_t) * (size_t)np);
+        s_nap = 0;
+        s_ap_src = pin; s_ap_srcn = np;
+        s_sig = 0;
+    }
+    /* Placed a few thousand a frame: 14,684 at once (LR atlas) held one
+       frame for 58-126 ms under the lock. They join over a few frames. */
+    if (s_ap && np > 0 && pin == s_ap_src && s_nap < np) {
+        const int64_t until = esp_timer_get_time() + 6000;
+        while (s_nap < np) {
+            const int i = s_nap;
+            apin_t *a = &s_ap[i];
+            wd_local(pin[i].lat * 1e-7, pin[i].lon * 1e-7, &a->x, &a->z);
+            a->kind = pin[i].kind; a->drives = pin[i].drives; a->src = i;
+            s_nap++;
+            if (!(s_nap & 255) && esp_timer_get_time() > until) break;
+        }
+        s_sig = 0;
+    }
+}
+
+/* runs through a place: 1 deep blue, 2 cyan, 3-4 green, 5-8 yellow, 9+ red */
+static uint16_t runs_rgb(int v)
+{
+    return v >= 9 ? rgb(255, 80, 60) : v >= 5 ? rgb(240, 210, 50) : v >= 3 ? rgb(60, 220, 110) : v >= 2 ? rgb(40, 200, 230) : rgb(50, 90, 200);
+}
+
+/* Each cell's square on the ground, filled with its colour over the map
+   (a third of it, so the streets read through). */
+static void atlas_cells_draw(void)
+{
+    const float far = c_dist * 4.5f;
+    for (int i = 0; i < s_nac; i++) {
+        const acel_t *c = &s_ac[i];
+        float sx[4], sy[4], d;
+        const float cx[4] = { c->x0, c->x1, c->x1, c->x0 }, cz[4] = { c->z0, c->z0, c->z1, c->z1 };
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; k++) ok = project(cx[k], 0, cz[k], &sx[k], &sy[k], &d) && d < far;
+        if (!ok) continue;
+        float lx = sx[0], hx = sx[0], ly = sy[0], hy = sy[0];
+        for (int k = 1; k < 4; k++) { lx = fminf(lx, sx[k]); hx = fmaxf(hx, sx[k]); ly = fminf(ly, sy[k]); hy = fmaxf(hy, sy[k]); }
+        if (hx < 0 || hy < 0 || lx >= s_pw || ly >= s_ph) continue;
+        const uint16_t col = runs_rgb(c->visits);
+        /* a cell is ~170 m: at FIT ALL it is under a pixel, and one pixel
+           under the route line read as no atlas at all (LR/SX 11-27) */
+        if (hx - lx < 3 && hy - ly < 3) { box((int)((lx + hx) / 2), (int)((ly + hy) / 2), 1, col); continue; }
+        /* the screen quad is convex: inside when on the same side of all four edges */
+        const float sgn = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]) >= 0 ? 1.0f : -1.0f;
+        const int y0 = (int)fmaxf(0, ly), y1 = (int)fminf(s_ph - 1, hy), x0 = (int)fmaxf(0, lx), x1 = (int)fminf(s_pw - 1, hx);
+        for (int y = y0; y <= y1; y++) {
+            uint16_t *row = s_img + (size_t)y * s_pw;
+            for (int x = x0; x <= x1; x++) {
+                bool in = true;
+                for (int k = 0; k < 4 && in; k++) {
+                    const int j = (k + 1) & 3;
+                    in = sgn * ((sx[j] - sx[k]) * (y - sy[k]) - (sy[j] - sy[k]) * (x - sx[k])) >= 0;
+                }
+                if (in) row[x] = mix(row[x], col, 90);
+            }
+        }
+    }
+}
+
+static void atlas_pins_draw(void)
+{
+    const bool far = c_dist > 1400;
+    const uint16_t black = rgb(0, 0, 0);
+    const float stem = c_dist * 0.05f;
+    int m = 0;
+    s_nahits = 0;
+    int sel_x = -1, sel_y = -1;
+    for (int i = 0; i < s_nap; i++) {
+        const apin_t *a = &s_ap[i];
+        float bx, by;
+        if (!project(a->x, 0, a->z, &bx, &by, NULL) || bx < 0 || by < 0 || bx >= s_pw || by >= s_ph) continue;
+        const uint16_t c = kind_rgb(a->kind, WD_SEC_WPA2);
+        const bool reg = a->drives >= 2;
+        m++;
+        if (s_nahits < ATLAS_HITS) s_ahits[s_nahits++] = (ahit_t){ (int16_t)bx, (int16_t)by, a->src };
+        if (a->src == s_asel) { sel_x = (int)bx; sel_y = (int)by; }
+        /* far away a dimmed single pixel vanished on the panel: a 2 px dot,
+           3x3 bright for a device heard on more than one drive */
+        if (far) {
+            if (reg) box((int)bx, (int)by, 1, c);
+            else { const uint16_t d = mix(c, black, 50); px((int)bx, (int)by, d); px((int)bx + 1, (int)by, d); px((int)bx, (int)by + 1, d); px((int)bx + 1, (int)by + 1, d); }
+            continue;
+        }
+        if (!reg) { box((int)bx, (int)by, 1, mix(c, black, 60)); continue; }
+        float tx, ty;
+        if (!project(a->x, stem * (0.4f + 0.6f * fminf(1, a->drives / 8.0f)), a->z, &tx, &ty, NULL)) continue;
+        line((int)bx, (int)by, (int)tx, (int)ty, mix(c, black, 80), 1);
+        box((int)tx, (int)ty, 1, c);
+    }
+    /* the tapped one: a white ring round it, on top of the rest */
+    if (sel_x >= 0) {
+        const uint16_t w = rgb(255, 255, 255);
+        for (int k = -4; k <= 4; k++) { px(sel_x + k, sel_y - 4, w); px(sel_x + k, sel_y + 4, w); px(sel_x - 4, sel_y + k, w); px(sel_x + 4, sel_y + k, w); }
+    }
+    st_dots = (unsigned)m;
+}
+
+static int cmp_float(const void *a, const void *b)
+{
+    const float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* The atlas in view, from above at a slant, north up. An atlas is often
+   places far apart (home, a trip 1700 km away: SX 11-27): their box put the
+   camera at its zoom limit over the empty middle with nothing on screen. So
+   frame the main cluster: around the median cell, every cell within reach. */
+static void atlas_fit(void)
+{
+    if (a_lx > a_hx) return;
+    float lx = a_lx, hx = a_hx, lz = a_lz, hz = a_hz;
+    float *t = s_nac > 0 ? V3_ALLOC(sizeof(float) * (size_t)s_nac * 2) : NULL;
+    if (t) {
+        float *zs = t + s_nac;
+        for (int i = 0; i < s_nac; i++) { t[i] = (s_ac[i].x0 + s_ac[i].x1) / 2; zs[i] = (s_ac[i].z0 + s_ac[i].z1) / 2; }
+        qsort(t, (size_t)s_nac, sizeof(float), cmp_float);
+        qsort(zs, (size_t)s_nac, sizeof(float), cmp_float);
+        const float mx = t[s_nac / 2], mz = zs[s_nac / 2], reach = MAX_DIST * 0.5f;
+        lx = lz = 1e30f; hx = hz = -1e30f;
+        for (int i = 0; i < s_nac; i++) {
+            const acel_t *c = &s_ac[i];
+            const float cx = (c->x0 + c->x1) / 2, cz = (c->z0 + c->z1) / 2;
+            if (fabsf(cx - mx) > reach || fabsf(cz - mz) > reach) continue;
+            lx = fminf(lx, fminf(c->x0, c->x1)); hx = fmaxf(hx, fmaxf(c->x0, c->x1));
+            lz = fminf(lz, fminf(c->z0, c->z1)); hz = fmaxf(hz, fmaxf(c->z0, c->z1));
+        }
+        V3_FREE(t);
+        if (lx > hx) { lx = a_lx; hx = a_hx; lz = a_lz; hz = a_hz; }
+    }
+    const float span = fmaxf(fmaxf((hx - lx) * 1.15f, (hz - lz) * 1.25f), 400.0f);
+    c_follow = false; g_pan = true;
+    g_tx = (lx + hx) / 2; g_tz = (lz + hz) / 2;
+    g_yaw = c_yaw + wrap180(0 - c_yaw);
+    g_pitch = 55;
+    g_dist = fminf(MAX_DIST, span);
+}
+
+void wd3d_show_atlas(void) { s_show = SH_ATLAS; s_fit_atlas = true; c_follow = false; s_sig = 0; }
+bool wd3d_atlas(void) { return s_show == SH_ATLAS; }
+
 static void pillars_draw(void)
 {
     s_ntag = 0;
+    if (s_show == SH_ATLAS) { s_nhits = 0; s_agg_on = false; atlas_pins_draw(); return; }
     s_agg_on = c_dist > 1400;
     if (s_agg_on) { s_nhits = 0; columns_draw(); return; }
     disp_frame();
@@ -933,6 +1171,7 @@ void wd3d_leave(void)
     V3_FREE(s_img); s_img = NULL;
     V3_FREE(s_tex); s_tex = NULL;
     rt_free();
+    atlas_free();
     s_tex_have = false; s_tex_serial = 0; s_style_set = false;
     ls_carto_map_leave();
     c_init = false;
@@ -1037,11 +1276,48 @@ static void legend(tui_surface *sf, tui_rect a)
 {
     /* the route's colours, bottom left over the view */
     const int y = a.y + a.h - 1;
+    if (s_show == SH_ATLAS) {
+        /* ATLAS: what the ground's colours count, and the devices in it */
+        char t[24];
+        put(sf, a, a.x, y, " runs ", TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        put(sf, a, a.x + 6, y, "1", TUI_ATTR(TUI_BLUE | TUI_BRIGHT, TUI_BLACK));
+        put(sf, a, a.x + 8, y, "2", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        put(sf, a, a.x + 10, y, "3", TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        put(sf, a, a.x + 12, y, "5", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        put(sf, a, a.x + 14, y, "9+ ", TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+        if (s_nap) snprintf(t, sizeof(t), " %d devices ", s_nap);
+        else snprintf(t, sizeof(t), " reading devices ");
+        put(sf, a, a.x + 18, y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        return;
+    }
     put(sf, a, a.x, y, " new/min ", TUI_ATTR(TUI_WHITE, TUI_BLACK));
     put(sf, a, a.x + 9, y, "0", TUI_ATTR(TUI_BLUE, TUI_BLACK));
     put(sf, a, a.x + 11, y, "1-3", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     put(sf, a, a.x + 15, y, "4-11", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     put(sf, a, a.x + 20, y, "12+ ", TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+}
+
+/* The tapped atlas mark's card, top left over the view. */
+static void atlas_card(tui_surface *sf, tui_rect a)
+{
+    if (s_asel < 0) return;
+    const wd_atlas_pin_t *pin;
+    wd_atlas_pin_t p;
+    wd_lock();
+    const int np = wd_atlas_pins(&pin, NULL);
+    const bool ok = s_asel < np && !memcmp(pin[s_asel].addr, s_asel_addr, 6);
+    if (ok) p = pin[s_asel];
+    wd_unlock();
+    if (!ok) { s_asel = -1; s_sig = 0; return; }
+    char l[4][56];
+    snprintf(l[0], sizeof(l[0]), " %.30s ", p.name[0] ? p.name : p.kind == WD_WIFI ? "<hidden>" : "(no name)");
+    snprintf(l[1], sizeof(l[1]), " %02x:%02x:%02x:%02x:%02x:%02x  %s ", p.addr[0], p.addr[1], p.addr[2], p.addr[3],
+             p.addr[4], p.addr[5], wd_kind_short(p.kind));
+    snprintf(l[2], sizeof(l[2]), " best %d dBm  on %u drive%s ", p.rssi, (unsigned)p.drives, p.drives == 1 ? "" : "s");
+    snprintf(l[3], sizeof(l[3]), " %.5f, %.5f ", p.lat * 1e-7, p.lon * 1e-7);
+    const uint8_t hue = p.kind == WD_WIFI ? TUI_GREEN : p.kind == WD_BLE ? TUI_MAGENTA : TUI_WHITE;
+    put(sf, a, a.x, a.y + 1, l[0], TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT));
+    for (int i = 1; i < 4; i++) put(sf, a, a.x, a.y + 1 + i, l[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
 bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
@@ -1050,9 +1326,12 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     s_view = a;
     if (!buffers(s_view.w * PX_X, s_view.h * PX_Y)) return false;
     wd_lock();
+    if (s_show == SH_ATLAS) atlas_ready();      /* may give the session its place */
     const wd_stats_t st = *wd_stats();
     wd_unlock();
     follow(&st, now);
+    /* ATLAS framed once the camera is set up and the cells are in */
+    if (s_fit_atlas && c_init && s_show == SH_ATLAS && s_nac) { s_fit_atlas = false; atlas_fit(); }
     drag(now);
     if (c_pitch > 89.5f) c_pitch = 89.5f;      /* straight down, as near as the maths allows */
     basis();
@@ -1060,7 +1339,8 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     /* a still view is not redrawn */
     uint32_t sig = sq(c_tx * 7) ^ sq(c_tz * 13) << 3 ^ sq(c_yaw * 101) << 7 ^ sq(c_pitch * 3) << 11 ^
                    sq(c_dist) << 13 ^ s_tex_serial * 2654435761u ^ (uint32_t)wd_dev_count() << 17 ^
-                   (uint32_t)wd_trail_count() * 40503u ^ (uint32_t)(s_sel + 2) << 21 ^ (uint32_t)s_show << 27 ^ sq(b_x * 4) ^ sq(b_z * 4) << 5;
+                   (uint32_t)wd_trail_count() * 40503u ^ (uint32_t)(s_sel + 2) << 21 ^ (uint32_t)s_show << 27 ^ sq(b_x * 4) ^ sq(b_z * 4) << 5 ^
+                   (uint32_t)s_nap * 2246822519u ^ (uint32_t)s_nac << 9 ^ (uint32_t)(s_asel + 2) * 2654435769u;
     static int sightings;
     /* where a slow frame's time went, in 'carto trace' (only slow ones) */
     const int64_t t0 = esp_timer_get_time();
@@ -1071,6 +1351,7 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
         t_ground = esp_timer_get_time();
         wd_lock();
         rate_bins(&st);
+        if (s_show == SH_ATLAS) atlas_cells_draw();    /* on the ground, under the drive */
         t_bins = esp_timer_get_time();
         route_draw(&st);
         t_route = esp_timer_get_time();
@@ -1085,7 +1366,8 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
         for (int x = 0; x < s_view.w; x++) tui_put_char(sf, s_view, s_view.x + x, s_view.y + y, LS_TUI_IMAGE_CELL, 0);
     ls_tui_image(s_view, s_img, s_pw, s_ph, s_img_serial);
     names(sf, s_view);
-    card(sf, s_view, sightings);
+    if (s_show == SH_ATLAS) atlas_card(sf, s_view);
+    else card(sf, s_view, sightings);
     legend(sf, s_view);
     const int64_t t_end = esp_timer_get_time();
     st_us = (unsigned)(t_end - t0);
@@ -1097,7 +1379,7 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     return true;
 }
 
-static void sel_none(void) { s_sel = -1; s_sig = 0; }
+static void sel_none(void) { s_sel = -1; s_asel = -1; s_sig = 0; }
 
 /* The whole drive in view: the route and every placed network, from above
    at a slant, north up. */
@@ -1158,8 +1440,12 @@ void wd3d_act(int k)
     case WD3D_IN: g_dist = fmaxf(60, g_dist * 0.7f); break;
     case WD3D_OUT: g_dist = fminf(MAX_DIST, g_dist * 1.43f); break;
     case WD3D_FOLLOW: c_follow = !c_follow; if (!c_follow) { g_tx = c_tx; g_tz = c_tz; } break;
-    case WD3D_FIT: fit_all(); break;
-    case WD3D_SHOW: s_show = (s_show + 1) % SH_N; break;
+    case WD3D_FIT: if (s_show == SH_ATLAS) atlas_fit(); else fit_all(); break;
+    case WD3D_SHOW:
+        if (s_show == SH_ATLAS) { atlas_free(); wd_atlas_pins_free(); }   /* its ~200 KB back */
+        s_show = (s_show + 1) % SH_N;
+        if (s_show == SH_ATLAS) s_fit_atlas = true;
+        break;
     }
     s_sig = 0;
 }
@@ -1175,7 +1461,7 @@ bool wd3d_key(ls_tk_t k, char ch, uint32_t now)
     if (ch == 'f' || ch == 'F') { wd3d_act(WD3D_FOLLOW); return true; }
     if (ch == 't' || ch == 'T') { wd3d_act(WD3D_TILT); return true; }
     if (ch == 'v' || ch == 'V') { wd3d_act(WD3D_SHOW); return true; }
-    if (k == LS_TK_ESC && s_sel >= 0) { sel_none(); return true; }
+    if (k == LS_TK_ESC && (s_sel >= 0 || s_asel >= 0)) { sel_none(); return true; }
     return false;
 }
 
@@ -1185,6 +1471,25 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
     if (col < s_view.x || col >= s_view.x + s_view.w || row < s_view.y || row >= s_view.y + s_view.h) return false;
     /* the pillar nearest the tap: its top or anywhere down its line */
     const int x = (col - s_view.x) * PX_X + PX_X / 2, y = (row - s_view.y) * PX_Y + PX_Y / 2;
+    if (s_show == SH_ATLAS) {
+        int32_t pick = -1;
+        int pd = 16 * 16;
+        for (int i = s_nahits - 1; i >= 0; i--) {
+            const int dx = x - s_ahits[i].x, dy = y - s_ahits[i].y, d = dx * dx + dy * dy;
+            if (d < pd) { pd = d; pick = s_ahits[i].pin; }
+        }
+        s_asel = -1;
+        if (pick >= 0) {
+            const wd_atlas_pin_t *pin;
+            wd_lock();
+            const int np = wd_atlas_pins(&pin, NULL);
+            if (pick < np) { memcpy(s_asel_addr, pin[pick].addr, 6); s_asel = pick; }
+            wd_unlock();
+        }
+        s_sel = -1;
+        s_sig = 0;
+        return true;                /* a miss on the view clears; it never reaches the router as a key */
+    }
     int best = -1, bd = 14 * 14;
     for (int i = s_nhits - 1; i >= 0; i--) {             /* nearest drawn last */
         const hit_t *h = &s_hits[i];
@@ -1193,7 +1498,10 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
         const int dx = x - h->tx, dy = y - cy, d = dx * dx + dy * dy;
         if (d < bd) { bd = d; best = h->dev; }
     }
-    if (best < 0) { if (s_sel >= 0) { sel_none(); return true; } return false; }
+    /* a miss on the view clears the pick and stays here: an unanswered tap
+       went to the router, which made the top third of the screen UP and
+       tilted the camera (owner 11-27) */
+    if (best < 0) { if (s_sel >= 0) sel_none(); return true; }
     s_sel = best;
     const wd_dev_t *e = wd_dev_at(best);
     memcpy(s_sel_addr, e->addr, 6);

@@ -14,10 +14,11 @@
             heard bright. NOW: the road unrolled, what this run drove, the
             car where it is.
    LISTS    NEW here, regulars MISSING, MOVED, REGULARS heard.
+   ON MAP   every place driven and every device heard, over MAP.
    IMPORT   old drives on the card into the atlas; COMPACT the index now.
 
    Keys: < > (or left/right) pick a route, TAB or L the list, up/down
-   scroll it, I import, C compact, F follow the drive. Everything moves only
+   scroll it, M the atlas on MAP, I import, C compact, F follow the drive. Everything moves only
    on real data: a cell driven, a number changing, an import reading. */
 #include "wd_page.h"
 #include "wd_atlas.h"
@@ -64,7 +65,7 @@ static unsigned s_val[V_N];
 static uint32_t s_val_ms[V_N];
 /* touch targets */
 #define CARDS_MAX 8
-static tui_rect s_card[CARDS_MAX], s_tab[WD_ATLAS_LISTS], s_btn_imp, s_btn_cmp, s_list_r;
+static tui_rect s_card[CARDS_MAX], s_tab[WD_ATLAS_LISTS], s_btn_imp, s_btn_cmp, s_btn_map, s_list_r;
 static int s_card_route[CARDS_MAX], s_ncard;
 
 static void put(tui_surface *sf, tui_rect clip, int x, int y, const char *s, uint8_t at)
@@ -479,24 +480,28 @@ static void lists_plate(tui_surface *sf, tui_rect r)
     }
 }
 
-/* IMPORT and COMPACT as big keys, and what the atlas is doing beside them. */
+/* ON MAP, IMPORT and COMPACT as big keys, and what the atlas is doing beside
+   them. IMPORT reads ALL IN once every drive on the card is in the atlas: a
+   dim IMPORT alone looked broken (11-27). */
 static void actions(tui_surface *sf, tui_rect r)
 {
     const bool busy = s_in.job != WD_ATLAS_JOB_NONE;
     /* a narrow tall column stacks the keys; otherwise side by side */
-    const bool stack = r.w < 30 && r.h >= 9;
-    const int bw = stack ? r.w : r.w >= 60 ? 18 : 15, kh = 3;
+    const bool stack = r.w < 30 && r.h >= 11;
+    const int bw = stack ? r.w : r.w >= 60 ? 16 : 12, kh = 3;
     char t[64];
+    s_btn_map = tui_rect_make(r.x, r.y, bw, stack ? kh : r.h);
+    ls_plate_key(sf, r, s_btn_map, "ON MAP", TUI_GREEN, false, s_in.cells > 0);
     if (s_in.import_left > 0) snprintf(t, sizeof(t), "IMPORT %d", s_in.import_left);
-    else snprintf(t, sizeof(t), "IMPORT");
-    s_btn_imp = tui_rect_make(r.x, r.y, bw, stack ? kh : r.h);
+    else snprintf(t, sizeof(t), s_in.import_left == 0 ? "ALL IN" : "IMPORT");
+    s_btn_imp = stack ? tui_rect_make(r.x, r.y + kh + 1, bw, kh) : tui_rect_make(r.x + bw + 1, r.y, bw, r.h);
     ls_plate_key(sf, r, s_btn_imp, t, TUI_CYAN, false, !(busy || s_in.live || s_in.import_left == 0));
     if (!s_in.live && s_in.tail) snprintf(t, sizeof(t), "COMPACT %u", (unsigned)s_in.tail);
     else snprintf(t, sizeof(t), "COMPACT");
-    s_btn_cmp = stack ? tui_rect_make(r.x, r.y + kh + 1, bw, kh) : tui_rect_make(r.x + bw + 1, r.y, bw, r.h);
+    s_btn_cmp = stack ? tui_rect_make(r.x, r.y + 2 * (kh + 1), bw, kh) : tui_rect_make(r.x + 2 * (bw + 1), r.y, bw, r.h);
     ls_plate_key(sf, r, s_btn_cmp, t, TUI_MAGENTA, false, !(busy || s_in.live));
-    const tui_rect st = stack ? tui_rect_make(r.x, r.y + 2 * kh + 2, r.w, r.h - 2 * kh - 2)
-                              : tui_rect_make(r.x + 2 * bw + 3, r.y, r.w - 2 * bw - 3, r.h);
+    const tui_rect st = stack ? tui_rect_make(r.x, r.y + 3 * kh + 3, r.w, r.h - 3 * kh - 3)
+                              : tui_rect_make(r.x + 3 * bw + 4, r.y, r.w - 3 * bw - 4, r.h);
     if (st.h < 1) return;
     if (st.w < 8) return;
     if (busy) {
@@ -584,7 +589,7 @@ static void draw(tui_surface *sf, tui_rect a, uint32_t now)
         wd_atlas_request(WD_ATLAS_REQ_COUNT);
     }
     s_ncard = 0;
-    s_btn_imp = s_btn_cmp = s_list_r = tui_rect_make(0, 0, 0, 0);
+    s_btn_imp = s_btn_cmp = s_btn_map = s_list_r = tui_rect_make(0, 0, 0, 0);
     for (int k = 0; k < WD_ATLAS_LISTS; k++) s_tab[k] = tui_rect_make(0, 0, 0, 0);
     if (s_in.state == WD_ATLAS_NOCARD || s_in.state == WD_ATLAS_NOMEM || s_in.state == WD_ATLAS_OFF || s_in.state == WD_ATLAS_LOADING) {
         const char *why = s_in.state == WD_ATLAS_NOCARD ? "No card: the atlas lives on the SD card"
@@ -658,6 +663,7 @@ static bool key(ls_tk_t k, char ch, uint32_t now)
     if (ch == 'i' || ch == 'I') { if (!s_in.live) wd_atlas_request(WD_ATLAS_REQ_IMPORT); return true; }
     if (ch == 'c' || ch == 'C') { if (!s_in.live) wd_atlas_request(WD_ATLAS_REQ_COMPACT); return true; }
     if (ch == 'f' || ch == 'F') { s_sel = -1; return true; }     /* follow the drive again */
+    if (ch == 'm' || ch == 'M') { wd_open_atlas_map(); return true; }   /* here M is the atlas on MAP */
     return false;
 }
 
@@ -668,6 +674,7 @@ static bool touch(int x, int y, uint32_t now)
         if (in(s_card[i], x, y)) { s_sel = s_card_route[i] == s_sel && s_in.live ? -1 : s_card_route[i]; return true; }
     for (int k = 0; k < WD_ATLAS_LISTS; k++)
         if (in(s_tab[k], x, y)) { s_list = k; s_top = 0; return true; }
+    if (in(s_btn_map, x, y)) { wd_open_atlas_map(); return true; }
     if (in(s_btn_imp, x, y)) { if (!s_in.live) wd_atlas_request(WD_ATLAS_REQ_IMPORT); return true; }
     if (in(s_btn_cmp, x, y)) { if (!s_in.live) wd_atlas_request(WD_ATLAS_REQ_COMPACT); return true; }
     if (in(s_list_r, x, y)) {

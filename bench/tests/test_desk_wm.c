@@ -211,7 +211,9 @@ LS_CASE(the_router_lays_out_in_a_window_and_its_hit_rects_move_with_it)
     s_win_hit = -2;
     click(old_x, old_y);
     LS_EQ_INT(1, s_win_hit);
-    ls_desk_move(id, w.x + 11, w.y + 7);
+    /* Down, and a little across: where the key was is still inside the window
+       (desk toolbar keys are "[LABEL]" now, so the second one sits nearer the left). */
+    ls_desk_move(id, w.x + 3, w.y + 7);
     frame(160, 45);
     LS_CHECK(info(id, &w));
     LS_EQ_INT(w.cx, s_org_x); LS_EQ_INT(w.cy, s_org_y);

@@ -85,7 +85,17 @@ int main(void)
     remove(path);
     snprintf(path, sizeof(path), "%s/notes.txt", s_dir);
     remove(path);
-    CHECK(party_init());
+    /* the screen's way in: profiles.bin is read off its task and handed in;
+       until then nothing is listed, made or saved (no empty file over them) */
+    CHECK(party_init_deferred());
+    CHECK(party_prof_pending() && party_prof_count() == 0);
+    CHECK(!party_prof_save());
+    CHECK(party_prof_new("EARLY") == -1);
+    static party_prof_file_t pf;
+    CHECK(!party_prof_read(&pf) && pf.n == 0);   /* no file yet */
+    party_prof_take(&pf);
+    CHECK(!party_prof_pending() && party_prof_count() == 0);
+    CHECK(party_init());                         /* already up: no second read */
     CHECK(!party_start());                       /* no profile yet */
     const int pi = party_prof_new("TEST");
     party_prof_t *pr = party_prof(pi);
@@ -351,6 +361,13 @@ int main(void)
     drain(0, NULL, NULL);
     party_stop();
     CHECK(!party_running());
+
+    /* saved, read back as the screen's job reads it, taken in unchanged */
+    CHECK(party_prof_save());
+    CHECK(party_prof_read(&pf) && pf.n == party_prof_count() && pf.cur == party_prof_cur());
+    CHECK(pf.n > 0 && !strcmp(pf.profs[pf.cur].name, party_prof(party_prof_cur())->name));
+    party_prof_take(&pf);
+    CHECK(!party_prof_pending() && party_prof_count() == pf.n);
 
     if (fails) { printf("test_party_core: %d failed\n", fails); return 1; }
     printf("test_party_core: ok\n");

@@ -83,6 +83,7 @@ typedef struct {
     int64_t start_us, pass_start_us;
     float level[LS_RFS_CH_MAX];
     uint32_t got;
+    bool stalled;                   /* the status says why levels stopped */
     int group;
     int64_t group_until;
     uint32_t pass;
@@ -501,6 +502,7 @@ static void begin(void)
     lock();
     memset(&s_view, 0, sizeof(s_view));
     s_view.running = true; s_view.src = w.set.src;
+    s_view.threshold_db = w.set.threshold_db;
     snprintf(s_view.src_name, sizeof(s_view.src_name), "%s", ls_rfs_src_name(w.set.src));
     snprintf(s_view.unit, sizeof(s_view.unit), "%s", unit_of(w.set.src));
     snprintf(s_view.plan, sizeof(s_view.plan), "%s", p->name);
@@ -521,6 +523,7 @@ static void begin(void)
     case LS_RFS_SRC_RTL: case LS_RFS_SRC_HACKRF: case LS_RFS_SRC_LORA: case LS_RFS_SRC_CC1101: {
         const ls_dfs_t d = dfs_of(w.set.src);
         if (ls_dfs_any_active()) { finish(LS_TEXT(t_ls_rfs_run_compass_find_has_a, "COMPASS FIND has a receiver: stop FIND first")); return; }
+        ls_dfs_set_owner(0, "rfsurvey");
         if (!ls_dfs_select_slot(0, d, p->ch[0].hz)) { finish(LS_TEXT(t_ls_rfs_run_that_receiver_would_not, "That receiver would not start")); return; }
         w.dfs = d;
         w.group = 0;
@@ -548,6 +551,18 @@ static void begin(void)
 }
 
 /* --------------------------------------------------------------- a pass -- */
+
+/* Under the snapshot lock. Live passes include indoor runs without a position;
+   replay counts only the measured rows actually present in the saved file. */
+static void count_busy_samples(uint32_t valid, uint32_t occupied)
+{
+    for (int i = 0; i < s_view.nch; i++) {
+        const uint32_t bit = 1u << i;
+        if (!(valid & bit)) continue;
+        s_view.valid_samples[i]++;
+        if (occupied & bit) s_view.busy_hits[i]++;
+    }
+}
 
 static void keep_row(void)
 {
@@ -592,6 +607,7 @@ static void keep_row(void)
     }
     lock();
     for (int i = 0; i < n; i++) { s_view.level[i] = w.level[i]; s_view.floor[i] = floor[i]; }
+    count_busy_samples(heard, occ);
     s_view.occ = occ; s_view.heard = heard;
     s_view.pass_serial++; s_view.passes++; s_view.pass_us = now;
     s_view.where_ok = where; s_view.where_flags = fl; s_view.lat = lat; s_view.lon = lon;
@@ -630,7 +646,10 @@ static void take_dfs(void)
     const uint32_t want = (span >= 32 ? 0xFFFFFFFFu : ((1u << span) - 1)) << base;
     const bool timed_out = esp_timer_get_time() > w.group_until;
     if ((w.got & want) == want || timed_out) {
-        if (timed_out && !(w.got & want)) say("%s", st.status[0] ? st.status : "No levels from the receiver yet");
+        if (timed_out && !(w.got & want)) { say("%s", st.status[0] ? st.status : "No levels from the receiver yet"); w.stalled = true; }
+        /* Levels again (RADIOS stopped the app that had the SDR): the
+           reason it gave is over, so the status says so. */
+        else if (w.stalled && (w.got & want)) { say("%s", w.f ? "Surveying" : "No card: surveying without saving"); w.stalled = false; }
         if (base + span >= w.set.plan.n) keep_row();
         else { w.group++; group_apply(); }
     }
@@ -666,7 +685,9 @@ static uint32_t lr_centre_for(const ls_rfs_ch_t *c) { return w.set.wide ? c->hz 
 static void take_lr(void)
 {
     if (!w.mesh_held) return;
-    if (!ls_mesh_radio_held()) { say("%s", LS_TEXT(t_ls_rfs_run_waiting_for_mesh_to, "Waiting for Mesh to let go of the LR2021")); return; }
+    /* Acquire before starting IQ. Its worker then holds the SPI lock, so
+       probing send completion again would stall the spectrum reader. */
+    if (!w.lr && !ls_mesh_radio_held()) { say("%s", LS_TEXT(t_ls_rfs_run_waiting_for_mesh_to, "Waiting for Mesh to let go of the LR2021")); return; }
     int next = -1;
     for (int i = 0; i < w.set.plan.n; i++) if (!(w.got & (1u << i))) { next = i; break; }
     if (next < 0) { keep_row(); return; }
@@ -758,6 +779,7 @@ static void replay_begin(void)
     lock();
     memset(&s_view, 0, sizeof(s_view));
     s_view.replaying = true; s_view.have_file = true;
+    s_view.threshold_db = r.hdr.threshold_cdb / 100.0f;
     snprintf(s_view.src_name, sizeof(s_view.src_name), "%s", r.hdr.source);
     snprintf(s_view.unit, sizeof(s_view.unit), "%s", strstr(r.hdr.source, "SDR") || strstr(r.hdr.source, "HackRF") || strstr(r.hdr.source, "IQ") ? "dBFS" : "dBm");
     snprintf(s_view.plan, sizeof(s_view.plan), "%s", r.hdr.plan);
@@ -792,16 +814,23 @@ static void replay_step(void)
         }
         ls_rfs_row_t row;
         if (!ls_rfs_row_unpack(&r.hdr, s_io, r.hdr.row_bytes, &row)) continue;
+        uint32_t heard = 0, valid = 0;
         lock();
         for (int i = 0; i < r.hdr.nch; i++) {
             s_view.level[i] = row.level[i] == LS_RFS_NO_LEVEL ? NAN : row.level[i] / 100.0f;
             s_view.floor[i] = row.floor[i] == LS_RFS_NO_LEVEL ? NAN : row.floor[i] / 100.0f;
+            if (row.level[i] != LS_RFS_NO_LEVEL) {
+                heard |= 1u << i;
+                if (row.floor[i] != LS_RFS_NO_LEVEL) valid |= 1u << i;
+            }
         }
         if (s_view.rows) {
             const float d = (float)ls_rfs_distance_m(s_view.lat, s_view.lon, row.lat, row.lon);
             if (d < 500) s_view.walked_m += d;
         }
-        s_view.occ = row.occ; s_view.pass_serial++; s_view.pass_us = now; s_view.rows++; s_view.passes++;
+        count_busy_samples(valid, row.occ);
+        s_view.heard = heard;
+        s_view.occ = row.occ & valid; s_view.pass_serial++; s_view.pass_us = now; s_view.rows++; s_view.passes++;
         s_view.where_ok = true; s_view.where_flags = row.flags; s_view.lat = row.lat; s_view.lon = row.lon;
         s_view.elapsed_s = row.t_ms / 1000;
         s_view.replay_done = ++r.done;
@@ -882,7 +911,11 @@ void ls_rfs_step(void)
     case REQ_EXPORT: export_file(); break;
     case REQ_CLEAR:
         reset_heat(s_grid.cell_m, s_grid.nch);
-        lock(); s_view.rows = 0; s_view.walked_m = 0; s_view.passes = 0; s_view.status[0] = 0; unlock();
+        lock();
+        memset(s_view.valid_samples, 0, sizeof(s_view.valid_samples));
+        memset(s_view.busy_hits, 0, sizeof(s_view.busy_hits));
+        s_view.rows = 0; s_view.walked_m = 0; s_view.passes = 0; s_view.status[0] = 0;
+        unlock();
         break;
     default: break;
     }
@@ -964,8 +997,13 @@ int ls_rfs_command(int argc, char **argv)
            v.running ? "RUNNING" : v.replaying ? "REPLAY" : "idle", v.src_name, v.plan, (unsigned long)v.rows,
            (unsigned long)v.passes, v.cells, v.walked_m, v.file);
     LS_PRINTF(t_ls_rfs_run_where_s_6f_6f, "  where: %s %.6f, %.6f   %s\n", v.where_ok ? (v.where_flags & LS_RFS_ROW_SIM ? "SIM" : "GPS") : "none", v.lat, v.lon, v.status);
-    for (int i = 0; i < v.nch; i++)
+    if (v.nch) printf("  busy hits/valid samples at %g dB over floor\n", (double)v.threshold_db);
+    for (int i = 0; i < v.nch; i++) {
+        char busy[48];
+        snprintf(busy, sizeof(busy), "%shits=%lu/%lu", (v.occ >> i) & 1 ? "BUSY " : "",
+                 (unsigned long)v.busy_hits[i], (unsigned long)v.valid_samples[i]);
         LS_PRINTF(fmt_ls_rfs_run_mhz_floor, "  %2d %-8s %10.4f MHz  %7.1f  floor %7.1f %s %s\n", i, v.ch[i].label, v.ch[i].hz / 1e6, v.level[i], v.floor[i], v.unit,
-               (v.occ >> i) & 1 ? "BUSY" : "");
+               busy);
+    }
     return 0;
 }

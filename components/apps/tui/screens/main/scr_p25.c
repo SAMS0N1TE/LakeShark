@@ -1816,7 +1816,7 @@ static void draw(tui_surface *sf, tui_rect area)
 #if LS_TUI_HAS_COMPACT
     if (compact && desk_body()) s_bar = ls_p25_desk_tabs();
     if (compact && ntabs == N_VIEWS) {
-        if (s_bar.h > 0) ls_btn_tabs_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
+        if (s_bar.h > 0) ls_btn_tabs_flat_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     } else
 #endif
     if (wide) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);

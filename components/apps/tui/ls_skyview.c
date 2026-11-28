@@ -23,6 +23,14 @@ int ls_skyview_touch(int col, int row)
     return -1;
 }
 
+/* The end of the plot's art block; nothing off the desk. */
+static void ls_skyview_art_end(void)
+{
+#if LS_TUI_HAS_COMPACT
+    ls_dui_art_end();
+#endif
+}
+
 void ls_skyview_draw(tui_surface *sf, tui_rect a, const ls_gps_state_t *g, int selected)
 {
     s_nhits = 0;
@@ -50,10 +58,19 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
     tui_rect plot_frame=tui_rect_make(a.x,a.y+hdr,a.w/2-1,a.h-hdr);
     tui_rect table_frame=tui_rect_make(a.x+a.w/2,a.y+hdr,a.w-a.w/2,a.h-hdr-7);
     tui_rect detail_frame=tui_rect_make(table_frame.x,table_frame.y+table_frame.h,table_frame.w,7);
+    bool art=false;      /* the plot is drawing as art (the kit's art block) */
     if(framed && desk) {
-        ls_dui_glass(sf,plot_frame);
+        const tui_rect plot_in=ls_dui_glass(sf,plot_frame);
         ls_dui_well(sf,table_frame,NULL);
         ls_dui_group(sf,detail_frame,"Selected");
+#if LS_TUI_HAS_COMPACT
+        /* The sky plot is art: its own colours on its glass, in every
+           scheme (Amber too). The table and the selection stay the scheme's. */
+        ls_dui_art_begin(sf,plot_in,false);
+        art=true;
+#else
+        (void)plot_in;
+#endif
     } else if(framed) {
         ls_panel_box(sf,plot_frame,"SKY / NORTH UP",TUI_CYAN);
         ls_panel_box(sf,table_frame,"SATELLITES",TUI_CYAN);
@@ -62,9 +79,11 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
     if(!fresh) {
         tui_put_str(sf,a,a.x+2,a.y+4,g->last_gsv_us?"GSV table is stale":"No GSV reports received",LS_ATTR_DIM);
         if(framed) {
+            if(art) { ls_skyview_art_end(); art=false; }
             tui_put_str(sf,table_frame,table_frame.x+2,table_frame.y+2,LS_TEXT(t_ls_skyview_waiting_for_current_gsv, "Waiting for current GSV reports"),LS_ATTR_DIM);
             tui_put_str(sf,detail_frame,detail_frame.x+2,detail_frame.y+1,LS_TEXT(t_ls_skyview_no_current_selection, "No current selection"),LS_ATTR_DIM);
         }
+        if(art) ls_skyview_art_end();
         return;
     }
     int plot_h=framed?plot_frame.h-2:a.h-8;
@@ -98,6 +117,7 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
         if(count && rows[selected]>=0)
             tui_put_char(sf,p,p.x+cols[selected],p.y+rows[selected],'@',TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
     } else plot_h=0;
+    if(art) ls_skyview_art_end();
     if((a.w>=85 || (desk && framed)) && plot_h>=5) {
         tui_rect table=tui_rect_make(a.x+a.w/2,a.y+2,a.w-a.w/2,plot_h);
         if(framed) table=tui_rect_make(table_frame.x+2,table_frame.y+1,table_frame.w-4,table_frame.h-2);

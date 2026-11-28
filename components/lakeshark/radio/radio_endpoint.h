@@ -304,6 +304,10 @@ ls_radio_err_t ls_radio_endpoint_get(const char *endpoint_id,
                                      ls_radio_endpoint_info_t *out);
 /* Nonblocking metadata read for UI. No registry allocation; BUSY leaves out
    untouched so callers can retain their last snapshot. */
+/* As try_get, waiting up to ms for the registry: for a first look that has
+   no earlier answer to fall back on. */
+ls_radio_err_t ls_radio_endpoint_get_within(const char *endpoint_id,
+                                            ls_radio_endpoint_info_t *out, uint32_t ms);
 ls_radio_err_t ls_radio_endpoint_try_get(const char *endpoint_id,
                                          ls_radio_endpoint_info_t *out);
 bool ls_radio_endpoint_available(

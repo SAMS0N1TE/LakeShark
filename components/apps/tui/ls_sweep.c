@@ -57,7 +57,15 @@ static uint32_t serial;
 _Static_assert(sizeof(ls_sweep_settings_t)==20 && offsetof(ls_sweep_settings_t,on)==19,
                "SWEEP v3 must preserve the stored v1/v2 blob layout");
 static ls_sweep_settings_t settings = {.version=3,.enabled=15,.receive_only=true,.alerts_muted=true};
-static ls_sweep_status_t status;
+static EXT_RAM_BSS_ATTR ls_sweep_status_t status;
+static uint32_t reader_session;
+/* Called under the SWEEP lock. Odd generations are live sessions. */
+static void reader_reset(bool on) {
+    uint32_t generation=__atomic_load_n(&reader_session,__ATOMIC_RELAXED);
+    __atomic_store_n(&reader_session,((generation+2u)&~1u)|(unsigned)on,__ATOMIC_RELEASE);
+    status.reader_state=SW_READER_OFF;
+    status.reader=(ls_sweep_reader_t){0};
+}
 static void lock(void);
 static void unlock(void);
 static ls_sweep_stats_t stats;
@@ -478,12 +486,12 @@ bool ls_sweep_settings_set(const ls_sweep_settings_t *o) {
 void ls_sweep_settings_load(void) {
 #ifdef ESP_PLATFORM
     lock();settings=(ls_sweep_settings_t){.version=3,.enabled=15,.receive_only=true,.alerts_muted=true};
-    status.requested=false;queued=0;unlock();
+    status.requested=false;reader_reset(false);queued=0;unlock();
     nvs_job_t j={0};if(ls_nvs_run(nvs_job,&j,0)==ESP_OK && valid_settings(&j.value)) {
         if(j.value.version==1) j.value.alerts_muted=false; /* Ignore old padding. */
         if(j.value.version<3) j.value.on=false; /* Ignore former padding. */
         j.value.version=3;lock();settings=j.value;settings.receive_only=true;
-        status.requested=settings.on;
+        status.requested=settings.on;reader_reset(settings.on);
         if(settings.on) status.last_advert_us=esp_timer_get_time();
         unlock();ls_sweep_wake();
     }
@@ -494,12 +502,25 @@ void ls_sweep_start(bool on) {
     lock();bool changed=settings.on!=on;settings.on=on;
     ls_sweep_settings_t value=settings;
     if(on && !status.requested) status.last_advert_us=esp_timer_get_time();
+    if(status.requested!=on) reader_reset(on);
     status.requested=on;
     if(!on) {queued=log_count=0;storm=false;tracker_beeps=0;memset(table,0,sizeof(table));memset(recent,0,sizeof(recent));memset(nearby,0,sizeof(nearby));memset(&near_signal,0,sizeof(near_signal));memset(rate_count,0,sizeof(rate_count));}
     unlock();
     /* Save the captured preference without reapplying an old settings snapshot. */
     if(changed) (void)settings_save(&value);
     ls_sweep_wake();
+}
+uint32_t ls_sweep_reader_session(void) {
+    uint32_t generation=__atomic_load_n(&reader_session,__ATOMIC_ACQUIRE);
+    return generation&1u ? generation : 0;
+}
+void ls_sweep_reader_status(uint32_t session,ls_sweep_reader_state_t state,const ls_sweep_reader_t *seen) {
+    lock();
+    if(session && session==ls_sweep_reader_session()) {
+        status.reader_state=state;
+        if(seen && seen->seen_us>status.reader.seen_us) status.reader=*seen;
+    }
+    unlock();
 }
 bool ls_sweep_pending(void) {lock();bool b=status.requested || status.running || reload_requested || detector();unlock();return b;}
 /* Published outside the lock for the HOME lamp and the update check, which
@@ -716,7 +737,7 @@ static int alert(int64_t now,bool scoped,bool *click) {
 }
 int ls_sweep_alert(int64_t now) {return alert(now,false,NULL);}
 int ls_sweep_alert_scoped(int64_t now,bool *click) {return alert(now,true,click);}
-void ls_sweep_clear(void) {lock();memset(table,0,sizeof(table));memset(recent,0,sizeof(recent));memset(unique,0,sizeof(unique));memset(nearby,0,sizeof(nearby));memset(&near_signal,0,sizeof(near_signal));memset(rate_count,0,sizeof(rate_count));status.last_advert_us=0;status.gps_fix=false;queued=log_count=0;storm=false;flood_until=last_sound=hunt_sound=tracker_window=0;tracker_beeps=spam_count=0;unlock();}
+void ls_sweep_clear(void) {lock();memset(table,0,sizeof(table));memset(recent,0,sizeof(recent));memset(unique,0,sizeof(unique));memset(nearby,0,sizeof(nearby));memset(&near_signal,0,sizeof(near_signal));memset(rate_count,0,sizeof(rate_count));reader_reset(status.requested);status.last_advert_us=0;status.gps_fix=false;queued=log_count=0;storm=false;flood_until=last_sound=hunt_sound=tracker_window=0;tracker_beeps=spam_count=0;unlock();}
 void ls_sweep_mac_text(char *s,const ls_sweep_device_t *d) {
     const uint8_t *p=d->mac;LS_SNPRINTF(t_ls_sweep_02x_02x_02x_02x, s,18,"%02X:%02X:%02X:%02X:%02X:%02X",p[d->radio?0:5],p[d->radio?1:4],p[d->radio?2:3],p[d->radio?3:2],p[d->radio?4:1],p[d->radio?5:0]);
 }

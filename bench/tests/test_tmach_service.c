@@ -89,6 +89,8 @@ static uint8_t *page_iq(size_t *bytes, size_t lead)
             const size_t at = (size_t)((k - lead) * step);
             if (at < nb) { hz += bits[at] ? 4500 : -4500; amp = 90; }
         }
+        /* The saved tail contains a carrier after the page has finished. */
+        if (k + FM_RTL_RATE*7/10 > pairs) { hz = 12000; amp = 80; }
         ph = remainder(ph + 6.283185307179586 * hz / FM_RTL_RATE, 6.283185307179586);
         const long i = lround(128 + amp * cos(ph) + 3 * ls_rng_noise(&rng));
         const long q = lround(128 + amp * sin(ph) + 3 * ls_rng_noise(&rng));
@@ -151,11 +153,19 @@ LS_CASE(what_was_that_saves_a_clip_the_timeline_links_and_replay_decodes)
     LS_CHECK(st.last_clip_s > 4.0);
     ls_tm_clip_meta_t m;
     LS_CHECK(ls_tm_clip_read_meta(dir(), "tm0001", &m));
+    /* Signal ID reads the loudest part of the clip, the page itself; the
+       window's last 600 ms used to be read, and called this clip CW. */
+    LS_EQ_STR(m.sigid.label, "POCSAG pager");
+    LS_CHECK(m.sigid.confidence > 0);
+    LS_EQ_STR(m.sigid.label, st.last_sigid.label);
+    LS_EQ_UINT(m.sigid.confidence, st.last_sigid.confidence);
     LS_EQ_UINT(m.decim, 4);
     LS_EQ_STR(m.decoder, "POCSAG");
     LS_EQ_UINT(m.center_hz, 152600000);
     LS_EQ_UINT(ls_tm_events(ev, 0, 4, &total), 1);
     LS_EQ_UINT(ev[0].clip, 1);
+    LS_EQ_STR(ev[0].sigid.label, m.sigid.label);
+    LS_EQ_UINT(ev[0].sigid.confidence, m.sigid.confidence);
     /* Replayed through the real pager chain: the page again, from the clip. */
     LS_CHECK(ls_tm_replay(1));
     for (int k = 0; k < 2000 && (ls_tm_service(t), status().replaying || !status().replay_found); k++) {

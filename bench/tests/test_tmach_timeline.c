@@ -119,14 +119,19 @@ LS_CASE(clips_link_rows_already_there_and_rows_that_arrive_later)
     ls_decoded_t b = ev(LS_DECODED_PAGE, 10, 2, "POCSAG", "before");
     ls_tm_tl_add(tl, &a, NULL, NULL);
     ls_tm_tl_add(tl, &b, NULL, NULL);
-    ls_tm_tl_clip(tl, 7, 30000000, 60000000);
+    ls_tm_id_t id = {.label = "Test signal", .confidence = 78};
+    ls_tm_tl_clip_identified(tl, 7, 30000000, 60000000, &id);
     LS_EQ_UINT(ls_tm_tl_newest(tl, 0)->clip, 7);
+    LS_EQ_STR(ls_tm_tl_newest(tl, 0)->sigid.label, id.label);
+    LS_EQ_UINT(ls_tm_tl_newest(tl, 0)->sigid.confidence, id.confidence);
     LS_EQ_INT(ls_tm_tl_newest(tl, 0)->clip_ms, 20000);
     LS_EQ_UINT(ls_tm_tl_newest(tl, 1)->clip, 0);
     /* A decoder that reports late still finds its clip. */
     ls_decoded_t late = ev(LS_DECODED_P25, 55, 9, "TG 9", "");
     ls_tm_tl_add(tl, &late, NULL, NULL);
     LS_EQ_UINT(ls_tm_tl_newest(tl, 0)->clip, 7);
+    LS_EQ_STR(ls_tm_tl_newest(tl, 0)->sigid.label, id.label);
+    LS_EQ_UINT(ls_tm_tl_newest(tl, 0)->sigid.confidence, id.confidence);
     LS_EQ_INT(ls_tm_tl_newest(tl, 0)->clip_ms, 25000);
     free(tl);
 }

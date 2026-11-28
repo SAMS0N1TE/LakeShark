@@ -96,6 +96,7 @@ static int call_async_resp_callback(ctrl_cmd_t *app_resp);
 static int set_async_resp_callback(ctrl_cmd_t *app_req, rpc_rsp_cb_t resp_cb, void *timer_hdl);
 static int set_sync_resp_sem(ctrl_cmd_t *app_req);
 static int wait_for_sync_response(ctrl_cmd_t *app_req);
+static void release_sync_slot(uint32_t uid);
 static void rpc_async_timeout_handler(void *arg);
 static int post_sync_resp_sem(ctrl_cmd_t *app_resp);
 
@@ -285,6 +286,7 @@ fail_req:
 
 		app_resp->msg_type = RPC_TYPE__Resp;
 		app_resp->msg_id = (app_req->msg_id - RPC_ID__Req_Base + RPC_ID__Resp_Base);
+		app_resp->uid = app_req->uid; /* LakeShark: so its waiter finds it */
 		app_resp->resp_event_status = failure_status;
 
 		// same as process_rpc_rx_msg() for failed condition
@@ -420,6 +422,18 @@ static int process_rpc_rx_msg(Rpc * proto_msg, rpc_rx_ind_t rpc_rx_func)
 			 * app_resp in case of async callbacks NOT provided
 			 * to free memory, please refer CLEANUP_APP_MSG macro
 			 **/
+			/* LakeShark: a reply whose caller already gave up (timed
+			 * out) has nobody to take it; queueing it handed it to the
+			 * next sync caller instead. Drop it here. */
+			if (CALLBACK_AVAILABLE != is_sync_resp_sem_available(app_resp->uid)) {
+				ESP_LOGW(TAG, "late RPC resp [0x%x] uid %" PRIu32 " dropped (caller gone)",
+						app_resp->msg_id, app_resp->uid);
+				CLEANUP_APP_MSG(app_resp);
+				rpc__free_unpacked(proto_msg, NULL);
+				proto_msg = NULL;
+				return SUCCESS;
+			}
+
 			elem.buf = app_resp;
 			elem.buf_len = sizeof(ctrl_cmd_t);
 
@@ -643,23 +657,46 @@ static ctrl_cmd_t * get_response(int *read_len, ctrl_cmd_t *app_req)
 		return NULL;
 	}
 
-	/* Fetch response from `esp_queue` */
-	if (g_h.funcs->_h_dequeue_item(rpc_rx_q, &elem, HOSTED_BLOCK_MAX)) {
-		ESP_LOGE(TAG, "rpc Rx Q Failed to dequeue");
-		return NULL;
-	}
-
-	if (elem.buf_len) {
-
-		*read_len = elem.buf_len;
+	/* LakeShark: fetch OUR response by uid. rpc_rx_q is shared by every sync
+	 * caller, and a reply whose caller already timed out could still land in
+	 * it; taking the head blindly handed that stale reply to the next caller,
+	 * which read another message's union (LR 11-27: a late
+	 * GetCoprocessorFwVersion reply read as scan records, NULL list, assert in
+	 * hosted_memcpy). Replies a live waiter still needs go back in the queue;
+	 * replies nobody waits for are freed. */
+	for (int tries = 0; tries < 2 * MAX_SYNC_RPC_TRANSACTIONS + 4; tries++) {
+		/* first wait as before; after that 1 s (the wrapper's unit), so a
+		 * reply another caller is putting back is not missed */
+		if (g_h.funcs->_h_dequeue_item(rpc_rx_q, &elem, tries ? 1 : HOSTED_BLOCK_MAX)) {
+			break;
+		}
 		buf = elem.buf;
-		return (ctrl_cmd_t*)buf;
-
-	} else {
-		ESP_LOGE(TAG, "rpc Q empty or uninitialised");
-		return NULL;
+		if (!elem.buf_len || !buf) {
+			continue;
+		}
+		ctrl_cmd_t *r = (ctrl_cmd_t *)buf;
+		if (r->uid == app_req->uid) {
+			release_sync_slot(app_req->uid);
+			*read_len = elem.buf_len;
+			return r;
+		}
+		if (r->uid != 0 && CALLBACK_AVAILABLE == is_sync_resp_sem_available(r->uid)) {
+			/* a live caller's reply: put it back (queue put takes ticks) */
+			if (g_h.funcs->_h_queue_item(rpc_rx_q, &elem, pdMS_TO_TICKS(1000)) == 0) {
+				continue;
+			}
+			ESP_LOGE(TAG, "Rx Q full; live RPC resp [0x%x] uid %" PRIu32 " lost",
+					r->msg_id, r->uid);
+			CLEANUP_APP_MSG(r);
+			continue;
+		}
+		ESP_LOGW(TAG, "dropping stale RPC resp [0x%x] uid %" PRIu32 " (want uid %" PRIu32 ")",
+				r->msg_id, r->uid, app_req->uid);
+		CLEANUP_APP_MSG(r);
 	}
 
+	release_sync_slot(app_req->uid);
+	ESP_LOGE(TAG, "rpc resp for [0x%x] uid %" PRIu32 " not in Rx Q", app_req->msg_id, app_req->uid);
 	return NULL;
 }
 
@@ -725,11 +762,27 @@ static int post_sync_resp_sem(ctrl_cmd_t *app_resp)
 
 	for (i = 0; i < MAX_SYNC_RPC_TRANSACTIONS; i++) {
 		if (sync_rsp_table[i].uid == app_resp->uid) {
-			return g_h.funcs->_h_post_semaphore(sync_rsp_table[i].sem);
+			void *sem = sync_rsp_table[i].sem;
+			return sem ? g_h.funcs->_h_post_semaphore(sem) : SUCCESS;
 		}
 	}
 
 	return CALLBACK_NOT_REGISTERED;
+}
+
+/* LakeShark: free the sync slot a caller kept until its reply was dequeued. */
+static void release_sync_slot(uint32_t uid)
+{
+	int i;
+
+	if (!uid)
+		return;
+	for (i = 0; i < MAX_SYNC_RPC_TRANSACTIONS; i++) {
+		if (sync_rsp_table[i].uid == uid) {
+			sync_rsp_table[i].uid = 0;
+			sync_rsp_table[i].sem = NULL;
+		}
+	}
 }
 
 
@@ -845,13 +898,17 @@ static int wait_for_sync_response(ctrl_cmd_t *app_req)
 			app_req->msg_id, timeout_sec);
 	for (i = 0; i < MAX_SYNC_RPC_TRANSACTIONS; i++) {
 		if (sync_rsp_table[i].uid == app_req->uid) {
-			ret = g_h.funcs->_h_get_semaphore(sync_rsp_table[i].sem, SEC_TO_MILLISEC(timeout_sec));
-			if (g_h.funcs->_h_destroy_semaphore(sync_rsp_table[i].sem)) {
+			void *sem = sync_rsp_table[i].sem;
+			ret = g_h.funcs->_h_get_semaphore(sem, SEC_TO_MILLISEC(timeout_sec));
+			// LakeShark: on success keep the uid until get_response has
+			// dequeued this reply, so the rx path and other callers still
+			// see a live waiter; the sem is done either way.
+			sync_rsp_table[i].sem = NULL;
+			if (ret)
+				sync_rsp_table[i].uid = 0;
+			if (g_h.funcs->_h_destroy_semaphore(sem)) {
 				ESP_LOGE(TAG, "read sem rx for resp[0x%x] destroy failed", exp_resp_msg_id);
 			}
-			// clear table entry
-			sync_rsp_table[i].uid = 0;
-			sync_rsp_table[i].sem = NULL;
 			return ret;
 		}
 	}
@@ -1028,6 +1085,9 @@ int rpc_send_req(ctrl_cmd_t *app_req)
 	return SUCCESS;
 
 fail_req:
+	/* LakeShark: a sync slot registered above would otherwise stay taken
+	 * forever (nobody waits on it), filling sync_rsp_table */
+	release_sync_slot(app_req->uid);
 	if (app_req->rx_sem)
 		g_h.funcs->_h_destroy_semaphore(app_req->rx_sem);
 

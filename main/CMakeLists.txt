@@ -27,7 +27,7 @@ idf_component_register(
     PRIV_REQUIRES ls_textpack console esp_driver_uart esp_driver_gpio esp_timer lakeshark apps meshcore espressif__esp_hosted
                   esp_eth esp_netif lwip esp_driver_jpeg esp_event esp_http_client app_update esp_app_format mbedtls nvs_flash spi_flash bt ${LS_BLE_REQ})
 
-target_sources(${COMPONENT_LIB} PRIVATE ls_eth.c)
+target_sources(${COMPONENT_LIB} PRIVATE ls_eth.c ls_sigid_lr.c ls_sigid_live.c)
 
 # The apps component's radio picker reads the wireless snapshot, and the
 # headless main code does not, so the linker would pass main before

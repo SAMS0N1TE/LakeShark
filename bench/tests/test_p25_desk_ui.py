@@ -47,7 +47,8 @@ ST = 44          # the window's status bar (11-20 desk pass: counts and news liv
 c = run('open', OPEN)
 assert ' Receiver  View  Talkgroup' in c[1] and '851.0125 MHz' in c[1]
 assert '[Follow ' in c[2] and '[Hold 1041]' in c[2] and '[Lock out 1041]' in c[2] and 'Find [' in c[2]
-assert all('| %s |' % v in c[3] or '-%s-' % v in c[3] for v in ('VFO', 'WATERFALL', 'SCANNER'))
+# The view tabs (11-25 rework): words in a row, the chosen one a raised cap "| VFO |".
+assert '| VFO |' in c[3] and all(' %s ' % v in c[3] for v in ('VFO', 'WATERFALL', 'SCANNER'))
 assert c[3].index('VFO') < c[3].index('WATERFALL') < c[3].index('SCANNER')
 assert 'Maximized' in c[ST]
 top = row_of(c, 'TALKGROUPS 7')

@@ -27,6 +27,7 @@
 #include "ls_task_reap.h"
 #include "ls_board.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi_types.h"
 #include "freertos/FreeRTOS.h"
@@ -378,12 +379,64 @@ bool wd_feed_spawn(void)
 
 bool wd_feed_worker_alive(void) { return s_task != NULL; }
 
-void wd_lock(void)
+static void run_task(void *arg)
+{
+    ((void (*)(void))arg)();
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    ls_task_retire_self();      /* no helper task in internal RAM (ls_task_reap.h) */
+#else
+    vTaskDelete(NULL);
+#endif
+}
+
+bool wd_feed_run(void (*job)(void))
+{
+    if (!job) return false;
+    /* Card reads only, as the worker's: the stack may be PSRAM. Below the
+       worker, so a drive's own writes go first. */
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    const BaseType_t ok = xTaskCreateWithCaps(run_task, "wd_job", 6144, (void *)job, 2, NULL,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t ok = xTaskCreate(run_task, "wd_job", 6144, (void *)job, 2, NULL);
+#endif
+    return ok == pdPASS;
+}
+
+/* Who holds wd_lock and since when, for the wdperf log only (read without the
+   lock by a waiter, so a name can be a moment stale). Holds do not nest. */
+#define WD_LOCK_SLOW_US 100000
+static const char *volatile s_lock_site;
+static int64_t s_lock_us;
+
+void wd_lock_at(const char *site)
 {
     if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
-    if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (!s_mutex) return;
+    if (xSemaphoreTake(s_mutex, 0) != pdTRUE) {
+        const char *holder = s_lock_site;
+        const int64_t t0 = esp_timer_get_time();
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        const int64_t w = esp_timer_get_time() - t0;
+        if (w >= WD_LOCK_SLOW_US)
+            ESP_LOGW("wdperf", "wd_lock: %s (%s) waited %u ms on %s", site, pcTaskGetName(NULL),
+                     (unsigned)(w / 1000), holder ? holder : "?");
+    }
+    s_lock_site = site;
+    s_lock_us = esp_timer_get_time();
 }
-void wd_unlock(void) { if (s_mutex) xSemaphoreGive(s_mutex); }
+void (wd_lock)(void) { wd_lock_at("wd_lock by name"); }
+void wd_unlock(void)
+{
+    if (!s_mutex) return;
+    const char *site = s_lock_site;
+    const int64_t held = esp_timer_get_time() - s_lock_us;
+    s_lock_site = NULL;
+    xSemaphoreGive(s_mutex);
+    if (held >= WD_LOCK_SLOW_US)
+        ESP_LOGW("wdperf", "wd_lock: %s (%s) held %u ms", site ? site : "?", pcTaskGetName(NULL),
+                 (unsigned)(held / 1000));
+}
 
 void *wd_feed_alloc(size_t bytes) { return heap_caps_calloc(1, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 void wd_feed_free(void *p) { heap_caps_free(p); }

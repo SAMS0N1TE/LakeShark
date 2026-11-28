@@ -7,6 +7,7 @@
 #include <math.h>
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskframe.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
 #include "../../ls_picker.h"
@@ -22,6 +23,8 @@
 #include "p25_state.h"
 #include "apps/fm/fm_mode_label.h"
 #include "ls_textpack.h"
+#include "ls_lora.h"
+#include "ls_sigid_live.h"
 
 /* The SDRs and the LoRa chip draw a spectrum; the other radios use honest
    passive data views until their spectrum adapters are available. */
@@ -72,6 +75,156 @@ static bool show_data(int data)
     return true;
 }
 
+/* Some host screen builds have no receiver service. */
+#pragma weak ls_sigid_start
+#pragma weak ls_sigid_poll
+#pragma weak ls_sigid_cancel
+#pragma weak ls_sigid_reason
+enum { ID_IDLE, ID_RUN, ID_DONE, ID_FAIL };
+static int s_id;
+static bool s_id_direct;
+static ls_sigid_job_t *s_id_job;
+static uint64_t s_id_hz;
+static esp_err_t s_id_err;
+static int64_t s_id_at;
+static tui_rect s_id_card;
+EXT_RAM_BSS_ATTR static sigid_result_t s_id_res;
+
+static unsigned id_radio(void)
+{
+    ls_rsel_radio_t radio = in_use();
+    ls_wf_src_t src = ls_wf_source_get();
+    if (src == LS_WF_SRC_FM || src == LS_WF_SRC_P25) {
+        bool fm = src == LS_WF_SRC_FM;
+        if (fm ? FM.lr_iq_active : P25.lr_iq_active) radio = LS_RSEL_LORA;
+        else {
+            ls_rsel_radio_t held = ls_rsel_sdr_held_by(fm ? "fm" : "p25");
+            if (held != LS_RSEL_NONE) radio = held;
+        }
+    }
+    switch (radio) {
+    case LS_RSEL_SDR_RTL: return LS_TM_RADIO_RTL;
+    case LS_RSEL_SDR_HACKRF: return LS_TM_RADIO_HACKRF;
+    case LS_RSEL_LORA: return ls_lora_chip() == LS_LORA_CHIP_LR20XX ? LS_TM_RADIO_LR2021 : 0;
+    default: return 0;
+    }
+}
+
+static bool id_available(void) { return ls_sigid_start && id_radio(); }
+
+static void id_task(void)
+{
+    if (s_id != ID_RUN || !ls_sigid_poll(&s_id_job, &s_id_res, &s_id_err)) return;
+    if (!s_id_err) s_id_hz = s_id_res.center_hz;
+    s_id_at = esp_timer_get_time();
+    s_id = s_id_err ? ID_FAIL : ID_DONE;
+}
+
+static void identify(void)
+{
+    if (s_id == ID_RUN || !id_available()) return;
+    unsigned radio = id_radio();
+    s_id_hz = ls_wf_marker_hz();
+    s_id_direct = false;
+    s_id_err = ls_sigid_start(radio, s_id_hz, 600, false, &s_id_job);
+    if (s_id_err == ESP_ERR_NOT_FOUND && radio == LS_TM_RADIO_LR2021) {
+        s_id_err = ls_sigid_start(LS_TM_RADIO_NONE, s_id_hz, 600, false, &s_id_job);
+        if (s_id_err == ESP_ERR_NOT_FOUND && s_id_hz && ls_wf_source_get() == LS_WF_SRC_LORA &&
+            ls_wf_source_yield_lr_sweep()) {
+            s_id_direct = true;
+            s_id_err = ls_sigid_start(radio, s_id_hz, 600, true, &s_id_job);
+        }
+    }
+    s_id_at = esp_timer_get_time();
+    s_id = s_id_err ? ID_FAIL : ID_RUN;
+}
+
+/* A small picture of each class: what its signal looks like in time. */
+static const char *id_glyph(sigid_class_t m, int row)
+{
+    static const char *const G[][3] = {
+        [SIGID_UNKNOWN] = { "  ??  ", " ?  ? ", "  ??  " },
+        [SIGID_NOISE]   = { " . :. ", ".: . :", " :. . " },
+        [SIGID_CW]      = { "      ", "------", "      " },
+        [SIGID_OOK]     = { "#_##__", "#_##__", "#_##__" },
+        [SIGID_FSK2]    = { "-_-__-", "_-_--_", "      " },
+        [SIGID_FSK4]    = { "=-_~=_", "~_=-~=", "      " },
+        [SIGID_LORA]    = { "  / / ", " /|/| ", "/ |/ |" },
+        [SIGID_FM]      = { "~ ~~ ~", "~~ ~~~", " ~ ~ ~" },
+        [SIGID_AFSK]    = { "~_~__~", "_~_~~_", "      " },
+        [SIGID_DBPSK]   = { "-|_|-|", "      ", "      " },
+        [SIGID_WIDE]    = { "######", "######", "######" },
+        [SIGID_154]     = { "<>o<>o", "o<>o<>", "      " },
+        [SIGID_ASK]     = { "=_==_=", "-_--_-", "      " },
+    };
+    const unsigned i = (unsigned)m < sizeof(G) / sizeof(G[0]) ? (unsigned)m : SIGID_UNKNOWN;
+    return G[i][row];
+}
+
+static uint8_t id_hue(sigid_class_t m)
+{
+    switch (m) {
+    case SIGID_LORA: return TUI_MAGENTA;
+    case SIGID_OOK: case SIGID_ASK: return TUI_YELLOW;
+    case SIGID_FSK2: case SIGID_FSK4: case SIGID_AFSK: return TUI_GREEN;
+    case SIGID_FM: case SIGID_CW: return TUI_CYAN;
+    case SIGID_154: case SIGID_DBPSK: return TUI_BLUE;
+    case SIGID_WIDE: return TUI_RED;
+    default: return TUI_WHITE;
+    }
+}
+
+/* The answer as a card over the top of the waterfall. */
+static void id_draw(tui_surface *sf, tui_rect body)
+{
+    if (s_id == ID_IDLE) { s_id_card = tui_rect_make(0, 0, 0, 0); return; }
+    char t[96];
+    const int w = body.w < 58 ? body.w : 58, h = s_id == ID_DONE ? 9 : 4;
+    const tui_rect r = tui_rect_make(body.x + (body.w - w) / 2, body.y + 1, w, h);
+    s_id_card = r;
+    tui_fill(sf, r, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    if (s_id_hz) snprintf(t, sizeof(t), "WHAT IS THAT  %.4f MHz", s_id_hz / 1e6);
+    else snprintf(t, sizeof(t), "WHAT IS THAT  strongest signal");
+    ls_panel_box(sf, r, t, s_id == ID_FAIL ? TUI_RED : TUI_YELLOW);
+    const tui_rect in = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+    if (s_id == ID_RUN) {
+        tui_put_str(sf, in, in.x + 1, in.y, "listening for 600 ms...", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        return;
+    }
+    if (s_id == ID_FAIL) {
+        snprintf(t, sizeof(t), "could not listen: %s", ls_sigid_reason(s_id_err));
+        tui_put_str(sf, in, in.x + 1, in.y, t, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, in, in.x + 1, in.y + 1, "tap to close", LS_ATTR_DIM);
+        return;
+    }
+    const sigid_result_t *res = &s_id_res;
+    const uint8_t hue = id_hue(res->modulation);
+    for (int g = 0; g < 3; g++) tui_put_str(sf, in, in.x + 1, in.y + g, id_glyph(res->modulation, g), TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    /* the guesses, each with its confidence as a ladder */
+    const int bw = in.w - 30 > 4 ? (in.w - 30 < 16 ? in.w - 30 : 16) : 4;
+    for (unsigned i = 0; i < res->count && i < 3; i++) {
+        const sigid_candidate_t *c = &res->top[i];
+        snprintf(t, sizeof(t), "%-14.14s %3u", c->label, c->confidence);
+        tui_put_str(sf, in, in.x + 9, in.y + (int)i, t, i == 0 ? TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        const int lit = (int)(c->confidence * (unsigned)bw / 100u);
+        for (int k = 0; k < bw; k++)
+            tui_put_char(sf, in, in.x + 28 + k, in.y + (int)i, k < lit ? '=' : '.', k < lit ? TUI_ATTR(i == 0 ? hue | TUI_BRIGHT : hue, TUI_BLACK) : LS_ATTR_DIM);
+    }
+    if (!res->count) tui_put_str(sf, in, in.x + 9, in.y, "nothing I know", LS_ATTR_DIM);
+    /* what it measured */
+    const sigid_features_t *f = &res->features;
+    int n = snprintf(t, sizeof(t), "BW %.1fk", f->bw20_hz / 1000.0);
+    if (f->sf) n += snprintf(t + n, sizeof(t) - n, "  SF%u/%.1fk", f->sf, f->lora_bw_hz / 1000.0);
+    if (f->symbol_hz > 0) n += snprintf(t + n, sizeof(t) - n, "  %.0f Bd", (double)f->symbol_hz);
+    if (f->tones > 1) n += snprintf(t + n, sizeof(t) - n, "  %u tones %.1fk apart", f->tones, f->spacing_hz / 1000.0);
+    tui_put_str(sf, in, in.x + 1, in.y + 4, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    snprintf(t, sizeof(t), "%s  %lu burst%s  longest %.0f ms  duty %.0f%%", f->continuous ? "continuous" : "bursty",
+             (unsigned long)f->bursts, f->bursts == 1 ? "" : "s", (double)f->burst_ms, (double)(f->duty * 100.0f));
+    tui_put_str(sf, in, in.x + 1, in.y + 5, t, LS_ATTR_DIM);
+    snprintf(t, sizeof(t), "%s pack, %u signatures  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows);
+    tui_put_str(sf, in, in.x + 1, in.y + 6, t, LS_ATTR_DIM);
+}
+
 static void enter(void)
 {
     s_data = -1;
@@ -86,7 +239,14 @@ static void enter(void)
     else ls_wf_source_select(LS_WF_SRC_AUTO);
     if (data >= 0) show_data(data);
 }
-static void leave(void) { if(s_data>=0) ls_field_watch(false); s_data=-1; ls_wf_source_release(); }
+static void leave(void)
+{
+    if (s_id_job) ls_sigid_cancel(&s_id_job);
+    if (s_data >= 0) ls_field_watch(false);
+    s_data = -1;
+    ls_wf_source_release();
+    s_id = ID_IDLE;
+}
 
 
 /* WHICH RADIO, as one button that opens a list. */
@@ -246,12 +406,14 @@ static void open_radio_picker(void) { ls_rsel_open(LS_RSEL_WATERFALL, picked); }
 
 /* How many of the buttons below apply: RADIO alone for a data view, BAND
    for a spectrum, MODE for an SDR, and FM's TUNE and SWEEP when FM is it. */
-static int button_count(void)
+static int base_count(void)
 {
     if (s_data >= 0) return data_sources[s_data].field == LS_FIELD_NONE ? 3 : 1;
     if (ls_wf_source_get() == LS_WF_SRC_FM) return 5;
     return sdr_view() ? 3 : 2;
 }
+static bool id_button(void) { return s_data < 0 && id_available(); }
+static int button_count(void) { return base_count() + (id_button() ? 1 : 0); }
 
 /* The waterfall's display settings, while a spectrum is what is shown; a
    data view has none. */
@@ -275,9 +437,13 @@ static void draw_buttons(tui_surface *sf, tui_rect r)
         buttons[1] = (ls_btn_t){"PREV", "satellite", 'k', false, false};
         buttons[2] = (ls_btn_t){"NEXT", "satellite", 'j', false, false};
     }
+    ls_btn_t all[8];
+    const int base = base_count();
+    memcpy(all, buttons, sizeof(ls_btn_t) * (size_t)base);
+    if (id_button()) all[base] = (ls_btn_t){"IDENTIFY", s_id == ID_RUN ? "listening" : "marker", 'i', s_id == ID_RUN, false};
     const int n = button_count();
-    buttons[n] = ls_opt_button(falls_options());
-    ls_btn_bar_raised(sf, r, buttons, bar_count(), -1);
+    all[n] = ls_opt_button(falls_options());
+    ls_btn_bar_raised(sf, r, all, bar_count(), -1);
 }
 
 /* Current measurement only: no extra history or fabricated spectrum. */
@@ -353,20 +519,88 @@ static void draw_data(tui_surface *sf, tui_rect area)
     }
 }
 
-static void draw(tui_surface *sf, tui_rect area)
+static bool key(ls_tk_t k, char ch);
+#if LS_TUI_HAS_COMPACT
+/* A desk window: a menu bar and one toolbar for what the key row had; the
+   waterfall's own display controls stay its group box under the picture. */
+static const char *const DESK_MENUS[] = { "Radio", "View" };
+static void desk_fill(int which, ls_dui_menu_t *m)
 {
+    const bool sats = s_data >= 0 && data_sources[s_data].field == LS_FIELD_NONE;
+    const bool fm = s_data < 0 && ls_wf_source_get() == LS_WF_SRC_FM;
+    if (which == 0) {
+        ls_dui_menu_item(m, "Radio...", "R", 'r', 0);
+        ls_dui_menu_item(m, "Band...", "N", 'n', s_data >= 0 || ls_wf_preset_count(ls_wf_source_get()) == 0 ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Mode...", "E", 'e', sdr_view() ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Tune...", "T", 't', fm ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Sweep", "W", 'w', (fm && FM.mode == FM_MODE_SCAN ? LS_DUI_CHECK : 0) | (fm ? 0 : LS_DUI_OFF));
+        if (sats) {
+            ls_dui_menu_rule(m);
+            ls_dui_menu_item(m, "Next satellite", "J", 'j', 0);
+            ls_dui_menu_item(m, "Previous satellite", "K", 'k', 0);
+        }
+    } else {
+        ls_dui_menu_item(m, "Display options...", "O", 'o', falls_options() ? 0 : LS_DUI_OFF);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
+static void desk_tools(tui_surface *sf)
+{
+    const ls_wf_src_t src = ls_wf_source_get();
+    const ls_btn_t radio = ls_rsel_button(LS_RSEL_WATERFALL);
+    char t[48];
+    snprintf(t, sizeof(t), "%s %s", radio.label ? radio.label : "RADIO", radio.value ? radio.value : "");
+    ls_df_tool(sf, t, 'r', false, radio.dim, TUI_CYAN);
+    if (s_data >= 0 && data_sources[s_data].field == LS_FIELD_NONE) {
+        ls_df_tool(sf, "Prev satellite", 'k', false, false, TUI_CYAN);
+        ls_df_tool(sf, "Next satellite", 'j', false, false, TUI_CYAN);
+        return;
+    }
+    if (s_data >= 0) return;
+    snprintf(t, sizeof(t), "BAND %s", ls_wf_preset_current(src));
+    ls_df_tool(sf, t, 'n', false, ls_wf_preset_count(src) == 0, TUI_CYAN);
+    if (sdr_view()) { snprintf(t, sizeof(t), "MODE %s", mode_face()); ls_df_tool(sf, t, 'e', false, false, TUI_CYAN); }
+    if (src == LS_WF_SRC_FM) {
+        ls_df_tool(sf, "TUNE MHz", 't', false, false, TUI_YELLOW);
+        ls_df_tool(sf, FM.mode == FM_MODE_SCAN ? "SWEEP ON" : "SWEEP OFF", 'w', FM.mode == FM_MODE_SCAN, false, TUI_GREEN);
+    }
+    ls_df_gap();
+    if (falls_options()) ls_df_tool(sf, "Options", 'o', false, false, TUI_CYAN);
+}
+#endif
+
+static void draw_inner(tui_surface *sf, tui_rect area)
+{
+#if LS_TUI_HAS_COMPACT
+    const bool desk = ls_dui_desk() && area.w >= 50 && area.h >= 16;
+#endif
     snprintf(s_hint, sizeof(s_hint), "%s", s_data >= 0 ?
              (data_sources[s_data].field == LS_FIELD_NONE ? "R radio  J next sat  K prev sat" : "R radio") :
              ls_wf_source_get() == LS_WF_SRC_FM ? "R radio  E mode  T tune  N band  W sweep  O options" :
              sdr_view() ? "R radio  E mode  N band  O options" : "R radio  N band  O options");
-    if(s_data<0) ls_wf_source_pump();
+    id_task();
+    if (s_data < 0 && !(s_id == ID_RUN && s_id_direct)) ls_wf_source_pump();
+    if (s_id == ID_DONE || s_id == ID_FAIL) {
+        if (esp_timer_get_time() - s_id_at > 20000000) s_id = ID_IDLE;     /* the card goes after 20 s */
+    }
 
     /* The waterfall is the screen: its keys stay at the height of the
        control rows under it rather than the house height. */
+    tui_rect body;
+#if LS_TUI_HAS_COMPACT
+    if (desk) {
+        body = ls_df_begin(sf, area, &DESK, true);
+        desk_tools(sf);
+        body = tui_rect_make(body.x + 1, body.y, body.w - 2, body.h);
+    } else
+#endif
+    {
     int want = ls_btn_raised_height(area, bar_count());
     if (want > 4 && !ls_tui_compact()) want = 4;
     draw_buttons(sf, tui_rect_make(area.x, area.y, area.w, want));
-    tui_rect body = tui_rect_make(area.x, area.y + want, area.w, area.h - want);
+    body = tui_rect_make(area.x, area.y + want, area.w, area.h - want);
+    }
 
     if (s_flash[0] && s_flash_ttl > 0) {
         s_flash_ttl--;
@@ -383,6 +617,7 @@ static void draw(tui_surface *sf, tui_rect area)
         !P25.lr_iq_active) {
         ls_panel_notice(sf, body, "P25 / LR2021",
                         "LR IQ acquiring", LS_TEXT(t_scr_falls_waiting_for_the_iq, "waiting for the IQ stream"));
+        id_draw(sf, body);
         return;
     }
     /* Keep HOLD reachable while the shared display is paused. */
@@ -396,14 +631,27 @@ static void draw(tui_surface *sf, tui_rect area)
                         ls_wf_source_idle() == LS_WF_IDLE_BUSY ? "Stop owner or change RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_FAILED ? "Choose another RADIO or retry" :
                         "First row after acquisition");
+        id_draw(sf, body);
         return;
     }
 
     ls_wf_draw(sf, body);
+    id_draw(sf, body);
+}
+
+static void draw(tui_surface *sf, tui_rect area)
+{
+    draw_inner(sf, area);
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && area.w >= 50 && area.h >= 16) ls_df_end(sf);
+#endif
 }
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
+#endif
     if(s_data>=0 && data_sources[s_data].field==LS_FIELD_NONE && k==LS_TK_CHAR &&
        (ch=='j' || ch=='J' || ch=='k' || ch=='K')) {
         int n=s_gps.sat_count;
@@ -411,6 +659,8 @@ static bool key(ls_tk_t k, char ch)
         if(n) s_satellite=(s_satellite+(ch=='j'||ch=='J'?1:n-1))%n;
         return true;
     }
+    if (k == LS_TK_CHAR && s_data < 0 && (ch == 'i' || ch == 'I')) { identify(); return true; }
+    if (k == LS_TK_ESC && (s_id == ID_DONE || s_id == ID_FAIL)) { s_id = ID_IDLE; return true; }
     if (k == LS_TK_CHAR && sdr_view() && (ch == 'e' || ch == 'E')) { open_mode_picker(); return true; }
     if (k == LS_TK_CHAR && s_data<0 && ls_wf_source_get() == LS_WF_SRC_FM) {
         if (ch == 'w' || ch == 'W') {
@@ -444,8 +694,16 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if ((s_id == ID_DONE || s_id == ID_FAIL) && s_id_card.h > 0 && tui_rect_contains(s_id_card, col, row)) { s_id = ID_IDLE; return true; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK)) {
+        if (ls_df_touch(col, row)) return true;
+        return s_data < 0 && ls_wf_touch(col, row);
+    }
+#endif
     int i = ls_btn_hit(col, row);
-    if (i >= 0 && i < button_count()) {
+    if (i >= 0 && id_button() && i == base_count()) { identify(); return true; }
+    if (i >= 0 && i < base_count()) {
         if (s_data >= 0 && data_sources[s_data].field == LS_FIELD_NONE)
             return key(LS_TK_CHAR, "rkj"[i]);
         return key(LS_TK_CHAR, "rnetw"[i]);

@@ -1114,6 +1114,13 @@ void ls_wf_source_pump(void)
     }
 }
 
+bool ls_wf_source_yield_lr_sweep(void)
+{
+    if (s_lr_owned || FM.lr_iq_active || P25.lr_iq_active) return false;
+    lora_stop();
+    return true;
+}
+
 void ls_wf_source_release(void)
 {
     s_view_hz = 0; s_lr_mode = false; s_lr_span_seen_ms = 0;

@@ -7,6 +7,8 @@
 extern uint32_t (*ls_lap_api_host_clock)(void);
 static uint32_t tick_ms = 1000;
 static uint32_t io_clock(void) { return tick_ms; }
+static unsigned clock_step_ms;
+static uint32_t advancing_io_clock(void) { tick_ms += clock_step_ms; return tick_ms; }
 static void pump_io(unsigned n) {
     ls_lap_api_callback(false);
     for (unsigned i = 0; i < n; i++) {
@@ -278,7 +280,7 @@ static void scan_peaks(void) {
     lap_scan_config_t c = list(2, 4, 2);
     c.dwell_ms = 0;
     assert(lap_scan_start(&c) == LAP_RX_EINVAL);
-    c.version = 3;
+    c.version = LAP_SCAN_VERSION_TIMED_PEAKS + 1;
     c.dwell_ms = 2;
     assert(lap_scan_start(&c) == LAP_RX_EINVAL);
     c = list(1, 4, 2);
@@ -313,6 +315,34 @@ static void scan_peaks(void) {
     assert(per[0] && per[1] && per[2] && per[3] && burst_hit == per[2]);
     lap_scan_stop(h);
     pump_io(1);
+    c = list(LAP_SCAN_VERSION_TIMED_PEAKS, 4, 2);
+    h = lap_scan_start(&c);
+    assert(h > 0);
+    pump_io(6);
+    unsigned timed = 0;
+    while (lap_scan_next(h, &r) == 1) {
+        assert(r.timestamp_us && r.peak_read_us == 0); /* fixed clock inside each simulator pass */
+        assert((r.flags & LAP_DATA_SYNTHETIC) && r.length > 0);
+        if (r.sequence == 2) assert(r.rssi_tenths_dbm == -600);
+        timed++;
+    }
+    assert(timed > 0);
+    lap_scan_stop(h);
+    pump_io(1);
+    /* A timestamp after the read includes the backend call. Long calls
+       explicitly lose their width rather than wrapping to a smaller value. */
+    for (unsigned trial = 0; trial < 2; ++trial) {
+        clock_step_ms = trial ? 70 : 1;
+        ls_lap_api_host_clock = advancing_io_clock;
+        h = lap_scan_start(&c);
+        assert(h > 0);
+        pump_io(16);
+        assert(lap_scan_next(h, &r) == 1);
+        assert(r.peak_read_us == (trial ? UINT16_MAX : 1000) && r.timestamp_us != 0);
+        lap_scan_stop(h);
+        pump_io(1);
+        ls_lap_api_host_clock = io_clock;
+    }
     /* the squelch passes only steps that reached it */
     c = list(2, 4, 2);
     c.squelch_tenths_dbm = -900;

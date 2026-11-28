@@ -169,6 +169,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check('the walk is marked complete', table.get('complete') is True, json.dumps(table)[:300])
 
     # a second connection where the board grants one: refused politely, the first kept
+    for screen in ([], ['-l']):
+        t = run('ble_explorer', d, '-f', '40', *screen,
+                script="1:blead=-20,02010a0303e7fe0303f01809ff0000e06e41001062;34:key=@down;36:key=a")
+        check('scan lists both printer service UUIDs ' + str(screen), 'UUIDs fee7 18f0' in t, t)
+
     d = tmp / 'explorer_limit'
     d.mkdir()
     t = run('ble_explorer', d, '-f', '120',

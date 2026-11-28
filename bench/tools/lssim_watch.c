@@ -140,6 +140,9 @@ bool rec_watch_lr_fsk(void){return sim_lr_fsk;}
 /* Refused under a running WATCH, as the runtime does. */
 bool rec_watch_set_lr_fsk(bool fsk){if(state.enabled)return false;sim_lr_fsk=fsk;return true;}
 static bool sim_lr_raw;
+static bool sim_replay_clean;
+void rec_watch_set_replay_clean(bool clean) { sim_replay_clean = clean; }
+bool rec_watch_replay_clean(void) { return sim_replay_clean; }
 bool rec_watch_lr_raw(void){return sim_lr_raw;}
 bool rec_watch_stop_nowait(void){return rec_watch_enable(false);}
 bool rec_watch_set_lr_raw(bool raw){if(state.enabled)return false;sim_lr_raw=raw;return true;}

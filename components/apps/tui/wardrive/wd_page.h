@@ -22,6 +22,8 @@ typedef struct {
 extern const wd_page_t wd_page_hunt, wd_page_radio, wd_page_atlas;
 /* HUNT's alerts on any screen (an ls_notify probe); once, from WARDRIVE's enter. */
 void wd_hunt_attach(void);
+/* MAP with the whole atlas on it (scr_wardrive.c), from ATLAS's ON MAP. */
+void wd_open_atlas_map(void);
 
 #ifdef __cplusplus
 }

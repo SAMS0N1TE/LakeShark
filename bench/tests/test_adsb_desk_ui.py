@@ -35,38 +35,42 @@ def has(cells, text):
 
 OPEN = '!adsb,^,~10'
 
-# The window: menus, a toolbar, filters, the table, the map, this aircraft, traffic.
+# The window: menus, one toolbar of raised buttons (their shadow on the row
+# under them), filters, the table, the map, this aircraft, traffic.
 c = run('open', OPEN)
 assert ' Receiver  View  Aircraft' in c[1] and '7 aircraft' in c[1]
-assert '[Radio]' in c[2] and '[Follow ' in c[2] and '[Save CSV]' in c[2]
-assert 'Find [' in c[3] and '|x| Emergencies first' in c[3] and '| | Positions only' in c[3] and 'as tracked' in c[3]   # check boxes (11-20)
+assert '| Radio |' in c[2] and '| Follow FIT ALL |' in c[2] and '| + |' in c[2] and '| Save CSV |' in c[2]
+assert '[Radio]' not in c[2]                                            # buttons, not bracketed words
+assert c[3][c[2].index('| Radio |'):].startswith('---------')            # the shadow under the first button
+F = 4                                                                   # the filter row, under the shadow
+assert 'Find [' in c[F] and '|x| Emergencies first' in c[F] and '| | Positions only' in c[F] and 'as tracked' in c[F]   # check boxes (11-20)
 top = row_of(c, 'AIRCRAFT 7 of 7')
 assert '! N55EM EMERGENCY' in c[top] and 'MINI MAP' in c[top]
 head = top + 1
 assert all(t in c[head] for t in ('CALLSIGN', 'ICAO', 'ALT ft', 'V/S', 'KT', 'HDG', 'NM', 'BRG', 'SQWK', 'SEEN'))
 assert '! N55EM' in c[head + 1] and '7700' in c[head + 1]              # the emergency, first
-assert 'UAL442' in c[head + 2] and c[head + 2].lstrip('|').startswith('>')   # the tracker's selection
+assert 'UAL442' in c[head + 2] and c[head + 2].lstrip('| ').startswith('>')   # the tracker's selection
 assert has(c, 'THIS ONE') and has(c, 'A3 large') and has(c, '34000 ft') and has(c, 'HISTORY')
 assert '1 emergency' in c[44]
 alt_x, call_x = c[head].index('ALT ft'), c[head].index('CALLSIGN')
 
 # A click on a header sorts by it, again turns it round, a third time is the tracker's order.
 c = run('sort', OPEN + ',C%d:%d,~2' % (alt_x, head))
-assert 'by ALT ft' in c[3]
+assert 'by ALT ft' in c[F]
 order = [c[head + 1 + i][call_x:call_x + 8].strip() for i in range(7)]
 assert order[0] == 'N55EM' and order[1] == 'LIFE1' and order[-1].startswith('UAL442'), order
 c = run('sort2', OPEN + ',C%d:%d,~1,C%d:%d,~2' % (alt_x, head, alt_x, head))
-assert 'turned round' in c[3] and 'N55EM' in c[head + 1] and 'UAL442' in c[head + 2]
+assert 'turned round' in c[F] and 'N55EM' in c[head + 1] and 'UAL442' in c[head + 2]
 c = run('sort3', OPEN + ',C%d:%d,~1,C%d:%d,~1,C%d:%d,~2' % (alt_x, head, alt_x, head, alt_x, head))
-assert 'as tracked' in c[3]
+assert 'as tracked' in c[F]
 # With the emergency unpinned it sorts where its column puts it.
-pin = c[3].index('Emergencies first')
-c = run('unpin', OPEN + ',C%d:3,~1,C%d:%d,~2' % (pin, alt_x, head))
+pin = c[F].index('Emergencies first')
+c = run('unpin', OPEN + ',C%d:%d,~1,C%d:%d,~2' % (pin, F, alt_x, head))
 assert 'LIFE1' in c[head + 1] and 'N55EM' in c[head + 3]
 
 # The arrows move the tracker's selection; the details follow.
 c = run('down', OPEN + ',@down,~2')
-assert c[head + 3].lstrip('|').startswith('>') and has(c, '5500 ft')
+assert c[head + 3].lstrip('| ').startswith('>') and has(c, '5500 ft')
 
 # Find: a squawk, an address or a callsign.
 c = run('find', OPEN + ',M4,+f,M0,+7700,~2')
@@ -95,7 +99,8 @@ assert 'A1B2C3' in c[3] and 'CALLSIGN' in c[4] and 'RX CRC' in c[row_of(c, 'RX C
 c = run('pageback', OPEN + ',@enter,~2,@esc,~2')
 assert ' Receiver  View  Aircraft' in c[1]
 c = run('maponly', OPEN + ',+v,~3')
-assert ' File  View  Window  Help' in c[1] and 'MAP ONLY' not in c[2] and '| LIST |' in c[2]
+# The keys are the handheld's caps, drawn as the merged kit draws a key: [LIST] or | LIST |.
+assert ' File  View  Window  Help' in c[1] and 'MAP ONLY' not in c[2] and ('[LIST]' in c[2] or '| LIST |' in c[2])
 c = run('maponly2', OPEN + ',+v,~2,+v,~2')
 assert ' Receiver  View  Aircraft' in c[1]
 c = run('classic', OPEN + ',M4,+l,M0,~3')

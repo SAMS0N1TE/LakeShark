@@ -25,6 +25,7 @@
        "saved_us"                     when the clip was asked for
        "lat","lon","alt_m","fix"      GPS at that moment; fix false = none
        "decoder": "POCSAG"            what the receiver was decoding, or ""
+       "sigid_label","sigid_confidence"  top match in the saved tail, 0..100
        "gaps": 0                      samples lost inside the window (0: none)
 
    Version 1 readers refuse a different "format" or a larger "version". */
@@ -37,6 +38,7 @@
 #include <stdio.h>
 
 #include "rec_sidecar.h"
+#include "ls_tmach_timeline.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,6 +65,7 @@ typedef struct {
     float    alt_m;
     char     decoder[16];
     uint32_t gaps;
+    ls_tm_id_t sigid;
 } ls_tm_clip_meta_t;
 
 /* "tm0007" for clip 7. */

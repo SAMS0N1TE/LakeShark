@@ -680,8 +680,12 @@ static tui_rect last_area;
 static bool touch(int col, int row)
 {
     if (!app || !app->touch) return false;
+    /* A desk window: as ls_lap.c, the toolbar is the app's keys. */
+    const int desk_key = ls_lap_kit_desk_key(col, row);
+    if (desk_key > 0) return key(LS_TK_CHAR, (char)desk_key);
+    const tui_rect at = ls_lap_api_desk_bar(NULL) ? ls_lap_api_area() : last_area;
     ls_lap_api_callback(true);
-    bool used = app->touch(col - last_area.x, row - last_area.y);
+    bool used = app->touch(col - at.x, row - at.y);
     ls_lap_api_callback(false);
     return used;
 }

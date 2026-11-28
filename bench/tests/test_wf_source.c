@@ -449,6 +449,8 @@ LS_CASE(a_receiver_left_on_the_chip_gives_it_to_the_sweep)
     ls_wf_source_pump();
     LS_EQ_INT(1, g_begins);
     LS_EQ_INT(LS_WF_OWNER_LORA, g_owner);
+    LS_CHECK(ls_wf_source_yield_lr_sweep());
+    LS_CHECK(!g_hold_asked);
 }
 
 LS_CASE(an_fsk_session_of_the_sweeps_own_kind_still_keeps_it_off)
@@ -1074,6 +1076,8 @@ LS_CASE(auto_lr_only_idle_starts_view_session_and_releases_it_once)
     LS_EQ_INT(LS_WF_SRC_LORA, ls_wf_source_get()); ls_wf_source_pump();
     LS_CHECK(lr_tap_enabled()); LS_EQ_UINT(154785000, g_iq_hz);
     LS_EQ_INT(1, g_iq_starts); LS_CHECK(g_hold_asked);
+    LS_CHECK(!ls_wf_source_yield_lr_sweep());
+    LS_EQ_INT(0, g_iq_stops); LS_CHECK(g_hold_asked);
     ls_wf_source_release(); LS_CHECK(!lr_tap_enabled()); LS_CHECK(!g_hold_asked);
     LS_EQ_INT(1, g_iq_stops); ls_wf_source_release(); LS_EQ_INT(1, g_iq_stops);
 }

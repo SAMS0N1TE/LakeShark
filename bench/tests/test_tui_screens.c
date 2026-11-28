@@ -48,6 +48,7 @@ p25_state_t P25;
 #include "ls_field.h"
 #include "ls_waterfall.h"
 #include "ls_wf_source.h"
+#include "ls_sigid_live.h"
 #include "ls_skyview.h"
 #include "ls_picker.h"
 #include "ls_options.h"
@@ -6867,6 +6868,62 @@ LS_CASE(rec_all_metadata_sources_select_and_record_without_sdr_claim)
     board_usual();
 }
 
+static unsigned id_started, id_cancelled;
+static bool id_ready;
+static int id_cookie;
+
+esp_err_t ls_sigid_start(unsigned radio, uint64_t hz, unsigned ms, bool direct, ls_sigid_job_t **job)
+{
+    (void)hz;
+    LS_EQ_UINT(ms, 600);
+    LS_CHECK(!direct);
+    id_started = radio;
+    *job = (ls_sigid_job_t *)&id_cookie;
+    return ESP_OK;
+}
+
+bool ls_sigid_poll(ls_sigid_job_t **job, sigid_result_t *out, esp_err_t *err)
+{
+    if (!id_ready) return false;
+    *job = NULL;
+    *err = ESP_OK;
+    *out = (sigid_result_t){.center_hz = 915300000, .modulation = SIGID_LORA, .count = 1};
+    strcpy(out->top[0].label, "Test chirp");
+    return true;
+}
+
+void ls_sigid_cancel(ls_sigid_job_t **job) { id_cancelled++; *job = NULL; }
+const char *ls_sigid_reason(esp_err_t err) { return "capture failed"; }
+
+LS_CASE(falls_identify_follows_the_sdr_and_cancels_on_leave)
+{
+    board_full();
+    const ls_rsel_radio_t radios[] = {LS_RSEL_SDR_RTL, LS_RSEL_SDR_HACKRF};
+    for (int k = 0; k < 2; k++) {
+        ls_rsel_set(LS_RSEL_WATERFALL, radios[k]);
+        ls_scr_falls.enter();
+        fresh(); draw_pane(&ls_scr_falls, PANES[0]);
+        int x, y;
+        LS_CHECK(find_text("IDENTIFY", &x, &y));
+        int stops = ls_test_wf_releases, pumps = ls_test_wf_pumps;
+        id_ready = false;
+        ls_scr_falls.key(LS_TK_CHAR, 'i');
+        LS_EQ_UINT(id_started, k ? LS_TM_RADIO_HACKRF : LS_TM_RADIO_RTL);
+        fresh(); draw_pane(&ls_scr_falls, PANES[0]);
+        LS_CHECK(ls_test_wf_pumps > pumps);
+        LS_EQ_INT(stops, ls_test_wf_releases);
+        if (k) {
+            id_ready = true;
+            fresh(); draw_pane(&ls_scr_falls, PANES[0]);
+            LS_CHECK(find_text("Test chirp", &x, &y));
+        }
+        unsigned before = id_cancelled;
+        ls_scr_falls.leave();
+        LS_EQ_UINT(id_cancelled, before + !k);
+    }
+    board_usual();
+}
+
 LS_CASE(falls_all_radio_data_views_release_spectrum_and_preserve_recording_source)
 {
     int64_t old_time=esp_timer_get_time();
@@ -6889,6 +6946,8 @@ LS_CASE(falls_all_radio_data_views_release_spectrum_and_preserve_recording_sourc
         int pumps=ls_test_wf_pumps;
         fresh(); draw_pane(&ls_scr_falls,PANES[1]);
         LS_EQ_INT(pumps,ls_test_wf_pumps);
+        int id_x, id_y;
+        LS_CHECK(!find_text("IDENTIFY", &id_x, &id_y));
         LS_CHECK(!ls_scr_falls.key(LS_TK_CHAR,'w'));
         LS_CHECK(!ls_scr_falls.key(LS_TK_CHAR,'t'));
         LS_CHECK(!ls_scr_falls.key(LS_TK_CHAR,'n'));

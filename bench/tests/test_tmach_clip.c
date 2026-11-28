@@ -39,6 +39,8 @@ static ls_tm_clip_meta_t sample_meta(void)
     m.start_us = 120000000; m.end_us = 150000000; m.saved_us = 150100000;
     m.fix = true; m.lat = 43.444512; m.lon = -71.647301; m.alt_m = 132.5f;
     snprintf(m.decoder, sizeof(m.decoder), "POCSAG");
+    snprintf(m.sigid.label, sizeof(m.sigid.label), "Local \"FSK\"");
+    m.sigid.confidence = 81;
     m.gaps = 2;
     return m;
 }
@@ -70,6 +72,8 @@ LS_CASE(sidecar_round_trips_and_rec_reads_its_own_half)
     LS_NEAR(back.lon, -71.647301, 1e-6);
     LS_NEAR(back.alt_m, 132.5, 0.05);
     LS_EQ_STR(back.decoder, "POCSAG");
+    LS_EQ_STR(back.sigid.label, m.sigid.label);
+    LS_EQ_UINT(back.sigid.confidence, 81);
     LS_EQ_UINT(back.gaps, 2);
     /* REC's own parser, unchanged, reads the REC half. */
     rec_sidecar_t rec;

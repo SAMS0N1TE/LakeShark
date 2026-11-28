@@ -37,6 +37,7 @@ typedef enum {
 #define LS_LORA_CAP_FSK_STREAM  (1u << 8)  /* ls_fsk_cfg_t.stream and its reads        */
 #define LS_LORA_CAP_FSK_DETECT  (1u << 9)  /* ls_fsk_cfg_t.preamble_detect_bits        */
 #define LS_LORA_CAP_RX_EXT      (1u << 10) /* LR2021: measured receive 104-2740 MHz    */
+#define LS_LORA_CAP_CHIP_PROGRAMS (1u << 12) /* scan and sweep images match this ROM */
 #define LS_LORA_CAP_FLRC        (1u << 11) /* LR2021: ls_fsk_cfg_t.flrc sessions        */
 
 /* Where a receive-only sweep or an FSK listener may sit. Without

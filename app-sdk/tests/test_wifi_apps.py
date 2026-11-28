@@ -13,6 +13,8 @@ SDK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SDK))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lsdk
+sys.path.insert(0, str(SDK / "tools"))
+from wifi_survey_diff import compare as survey_diff, compare_channels
 from pcapng_gen import Pcapng, mac, BCAST, beacon, probe_req, deauth, assoc_req, eapol_key, qos_data
 BUILD = Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent / 'bench/build')
 
@@ -105,10 +107,28 @@ def crowd_capture():
     return p
 
 
+def retry_capture(retry_indices=(1, 4, 6)):
+    """Synthetic data, protected data and a management retry on two channels."""
+    capture = Pcapng()
+    for i in range(12):
+        ch = 6 if i < 8 else 11
+        frame = bytearray(qos_data(STA, AP, AP, n=60, seq=i))
+        if i == 6:
+            frame[1] |= 0x40
+        if i in retry_indices:
+            frame[1] |= 8
+        capture.wifi(1_000_000+i*100_000,bytes(frame),ch=ch,rssi=-55)
+    beacon_retry = bytearray(beacon(AP,"TEST-Retry",6,seq=20))
+    beacon_retry[1] |= 8
+    capture.wifi(2_200_000,bytes(beacon_retry),ch=6,rssi=-55)
+    return capture
+
+
 class WifiApps(unittest.TestCase):
     def run_app(self, app, script, capture=None, frames=120, grid=None, landscape=False, taps=None, **more):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
-            env = dict(lsdk.host_env(), LAPSIM=app, LAPSIM_SCRIPT=script, LAPSIM_CONSENT='grant', LAPSIM_RADIO='none', **more)
+            env = dict(lsdk.host_env(), LAPSIM=app, LAPSIM_SCRIPT=script, LAPSIM_CONSENT='grant', LAPSIM_RADIO='none')
+            env.update(more)
             for k in ('LAPSIM_DLL', 'LSSIM_FRAMES', 'LAPSIM_NFC', 'LAPSIM_HW', 'LAPSIM_CAPTURE', 'LSSIM_GRID'):
                 if k not in more:
                     env.pop(k, None)
@@ -126,6 +146,47 @@ class WifiApps(unittest.TestCase):
             self.assertEqual(run.returncode, 0, text)
             logs = {p.name: p.read_bytes().decode('utf-8', 'replace') for p in Path(d).glob('sdcard/**/*.csv')}
             return text, logs
+
+    def test_energy_waterfall_channel_and_hold(self):
+        signal = ('1:iorssi=-990;2:ionoise=70;3:ioburst=2437,-610,12;'
+                  '60:key=.;64:key=.;68:key=.;72:key=.;76:key=.;100:key=h')
+        for grid in ('52x70', '160x45'):
+            held, files = self.run_app('wifi_energy', signal, frames=130, grid=grid, LAPSIM_RADIO='sim')
+            self.assertIn('SIM  HOLD', held)
+            self.assertIn('CH 6   2437 MHz', held)
+            self.assertIn('Peak -61.0 dBm', held)
+            self.assertIn('Read window 1 us', held)
+            self.assertNotIn('dBFS', held)
+            self.assertRegex(held, r'Sweeps [1-9][0-9]*')
+            self.assertFalse(files)
+        resumed, _ = self.run_app('wifi_energy', signal+';140:key=h', frames=180, LAPSIM_RADIO='sim')
+        self.assertIn('SIM  LIVE', resumed)
+        self.assertIn('CH 6   2437 MHz', resumed)
+
+    def test_energy_tap_selects_marker_or_channel_strip(self):
+        for target, expected in (('37:23', 'CH 10   2457 MHz'), ('22:57', 'CH 6   2437 MHz')):
+            text, _ = self.run_app('wifi_energy', '', frames=130, grid='52x70',
+                                   taps='~90,'+target+',~5', LAPSIM_RADIO='sim')
+            self.assertIn(expected, text)
+
+    def test_energy_query_reads_last_complete_sweep(self):
+        signal = ('3:ioburst=2437,-610,12;60:key=.;64:key=.;68:key=.;72:key=.;76:key=.;'
+                  '100:key=h;105:key=q;110:key=q;115:key=h;140:key=q')
+        text, _ = self.run_app('wifi_energy', signal, frames=150, LAPSIM_RADIO='sim')
+        records = re.findall(r'wifi_energy src=SIM state=(HOLD|LIVE) sweep=(\d+) drops=(\d+) '
+                             r'ch=6 db10=-610 reads=([1-9]\d*) t_us=(\d+) width_us=1', text)
+        self.assertEqual([r[0] for r in records], ['HOLD', 'HOLD', 'LIVE'], text)
+        self.assertEqual(records[0], records[1])
+        self.assertGreater(int(records[2][1]), int(records[0][1]))
+        self.assertGreater(int(records[2][4]), int(records[0][4]))
+
+    def test_energy_without_lr_receiver(self):
+        text, files = self.run_app('wifi_energy', '60:key=h;65:key=q', grid='52x70')
+        self.assertIn('LR2021 unavailable', text)
+        self.assertIn('RETRY', text)
+        self.assertNotIn('Read window', text)
+        self.assertRegex(text, r'wifi_energy src=LR2021 state=OFF sweep=0 drops=0 ch=1\s')
+        self.assertFalse(files)
 
     # ---- WIFI WATCH ----------------------------------------------------
     def test_watch_raises_each_alert_and_logs_them(self):
@@ -305,6 +366,18 @@ class WifiApps(unittest.TestCase):
         self.assertIn('+- TRAFFIC ', text)
         self.assertRegex(text, r' 6 +1\d\d ')                    # 120 data + beacons heard on channel 6
 
+    def test_survey_data_retries_follow_observed_channel(self):
+        import csv
+        import io
+        capture = retry_capture()
+        text, logs = self.run_app('wifi_survey', '85:key=3;100:key=w', capture, frames=140)
+        self.assertRegex(text, r'6 +9 +37.5%')
+        self.assertRegex(text, r'11 +4 +0%')
+        raw = next(v for k,v in logs.items() if k.endswith('-channels.csv'))
+        rows = {int(r['channel']):r for r in csv.DictReader(io.StringIO(raw))}
+        for ch, expected in ((6,(8,3)), (11,(4,0)), (1,(0,0))):
+            self.assertEqual(tuple(int(rows[ch][k]) for k in ('data_frames','data_retries')), expected)
+
     def test_survey_history_and_csv(self):
         text, logs = self.run_app('wifi_survey', '5:wifi=8;30:wifiwalk=3;60:wifiwalk=3;90:key=4;120:key=w', survey_capture(), frames=150)
         self.assertIn('4/5', text)
@@ -316,7 +389,76 @@ class WifiApps(unittest.TestCase):
         self.assertTrue(aps.startswith('ssid,bssid,channel,band,rssi,rssi_min,rssi_max,security,heard_by,first_s,last_s\r\n'), aps[:100])
         self.assertIn('TEST-LakeNet,02:aa:00:00:00:01,6,2.4,', aps)
         self.assertIn('TEST-Home5G,,36,5,', aps)
-        self.assertTrue(chans.startswith('channel,mhz,aps,strongest_dbm,frames,airtime_ms,listened_ms,busy_percent\r\n'), chans[:100])
+        self.assertTrue(chans.startswith('channel,mhz,aps,strongest_dbm,frames,airtime_ms,listened_ms,busy_percent,data_frames,data_retries\r\n'), chans[:100])
+
+    def test_ap_drift_and_light_airtime_from_beacons(self):
+        address = "02:aa:00:00:00:01"
+        exports = []
+        for ch, sec, rssi in ((6, "wpa2", -62), (11, "wpa3", -54)):
+            capture = Pcapng()
+            for i in range(15):
+                capture.wifi(1_000_000 + 102_400 * i, beacon(AP, "TEST-LakeBench", ch, sec, seq=i),
+                             ch=ch, rssi=rssi)
+            text, logs = self.run_app("wifi_survey", "100:key=3;120:key=w", capture, frames=160)
+            if ch == 6:
+                self.assertRegex(text, r" 6 +15 +- +[0-9]+ +[0-9]+ +0\.[1-9]%")
+            exports.append(next(data for name, data in logs.items() if name.endswith("-aps.csv")))
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / f"{i}.csv" for i in range(2)]
+            for path, data in zip(paths, exports):
+                path.write_text(data)
+            result = survey_diff(*paths, address)
+            self.assertEqual(result["changed_fields"], {"channel": [6, 11], "security": ["WPA2", "WPA3"]})
+            self.assertEqual(result["latest_rssi_delta_db"], 8)
+            self.assertEqual(survey_diff(*paths, "02:00:00:00:aa:ff")["status"], "missing from both surveys")
+
+    def test_silent_5ghz_window_survives_csv_export(self):
+        capture = Pcapng()
+        capture.wifi(1_000_000, beacon(AP, "TEST-Quiet", 36), ch=36)
+        # Clear after the beacon, then record the silent dwell on the tuned channel.
+        text, logs = self.run_app("wifi_survey", "30:key=m;32:dialogpick=5;100:key=w",
+                                  capture, frames=140)
+        channels = next(data for name, data in logs.items() if name.endswith("-channels.csv"))
+        self.assertRegex(channels, r"(?m)^36,5180,0,,0,0,[1-9][0-9]*,0")
+
+    def test_channel_coverage_preserves_missing_and_zero_dwell(self):
+        header = "channel,mhz,frames,airtime_ms,listened_ms\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "before.csv", Path(tmp) / "after.csv"
+            a.write_text(header + "6,2437,10,8,2000\n11,2462,4,2,0\n36,5180,0,0,4000\n")
+            b.write_text(header + "6,2437,0,0,500\n11,2462,2,1,1000\n")
+            active, untimed, missing = compare_channels(a, b)
+            self.assertEqual(active["delta_frames_per_s"], -5)
+            self.assertEqual(active["current"]["frames_per_s"], 0)
+            self.assertEqual(untimed["baseline"]["frames"], 4)
+            self.assertIsNone(untimed["baseline"]["frames_per_s"])
+            self.assertIsNone(untimed["delta_frames_per_s"])
+            self.assertIsNone(missing["current"])
+            self.assertIsNone(missing["delta_frames_per_s"])
+            b.write_text(header + "6,2437,0,0,0\n6,2437,0,0,0\n")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                compare_channels(a, b)
+
+    def test_retry_diff_preserves_unmeasured_and_legacy_counts(self):
+        with tempfile.TemporaryDirectory() as path:
+            a,b = Path(path)/"a.csv",Path(path)/"b.csv"
+            header = "channel,mhz,frames,airtime_ms,listened_ms"
+            new_header = header+",data_frames,data_retries\n"
+            a.write_text(header+"\n6,2437,12,1,3000\n")
+            b.write_text(new_header+"6,2437,9,1,2500,8,3\n")
+            row, = compare_channels(a,b)
+            self.assertIsNone(row["baseline"]["data_frames"])
+            self.assertIsNone(row["delta_data_retry_percentage_points"])
+            a.write_text(new_header+"6,2437,8,1,3000,8,0\n")
+            row, = compare_channels(a,b)
+            self.assertEqual(row["delta_data_retry_percentage_points"], 37.5)
+            a.write_text(new_header+"6,2437,1,1,3000,0,0\n")
+            row, = compare_channels(a,b)
+            self.assertIsNone(row["baseline"]["data_retry_percent"])
+            self.assertIsNone(row["delta_data_retry_percentage_points"])
+            b.write_text(new_header+"6,2437,9,1,2500,2,3\n")
+            with self.assertRaisesRegex(ValueError,"inconsistent retry"):
+                compare_channels(a,b)
 
     def test_survey_without_capture_still_scans(self):
         text, _ = self.run_app('wifi_survey', '5:wifi=8;100:key=3', survey_capture(), frames=110, LAPSIM_CAPTURE_NO_TRANSPORT='1')

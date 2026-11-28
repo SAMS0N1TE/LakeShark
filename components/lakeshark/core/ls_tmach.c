@@ -8,6 +8,7 @@
                     across card I/O.
      UI             snapshots under a try-lock: a frame never waits. */
 #include "ls_tmach.h"
+#include "sigid_channel.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -44,6 +45,7 @@
 #include "ls_time.h"
 #include "ls_version.h"
 #include "lr_wf_session.h"
+#include "ls_sigid_live.h"
 #include "radio_endpoint.h"
 static SemaphoreHandle_t s_lock;
 static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -96,6 +98,7 @@ static ls_tm_claim_t s_sdr_claim;         /* which dongle the SDR queue follows 
 
 static uint8_t *s_ring_mem, *s_stage_mem;
 static uint32_t s_ring_kb;
+static bool s_resize;
 static int s_primary = -1;
 static int s_reader = -1;
 static bool s_tl_ready;
@@ -117,11 +120,17 @@ static EXT_RAM_BSS_ATTR struct {
     uint32_t no;
     char base[16];
     uint64_t bytes;
+    atomic_bool identifying;
+    bool write_failed;
+    ls_tm_id_t id;
+    uint8_t *tail;
+    size_t tail_pairs;
     int64_t asked_us;
     char decoder[16];
 } s_save;
 static uint32_t s_next_no, s_clips_saved, s_last_clip;
 static double s_last_clip_s;
+static EXT_RAM_BSS_ATTR ls_tm_id_t s_last_id;
 
 static struct { bool pending; int64_t from_us, to_us; } s_auto;
 
@@ -303,27 +312,25 @@ static void tap_sdr(const char *id, const ls_radio_iq_config_t *t, const void *d
 {
     const int64_t now = esp_timer_get_time();
     const unsigned radio = id && !strcmp(id, LS_RADIO_ENDPOINT_HACKRF_USB) ? LS_TM_RADIO_HACKRF : LS_TM_RADIO_RTL;
-    /* Two dongles streaming at once, each on its own task: the queue
-       follows the one it has, and only one copies into the stage at a time. */
+    const ls_tm_src_t src = {
+        .center_hz = t ? t->center_hz : 0, .rate_hz = t ? t->sample_rate_hz : 0,
+        .gain_tenths = (int16_t)(t && t->gain_mode != LS_RADIO_GAIN_AUTO ? t->gain_tenths_db : -1),
+        .fmt = LS_TM_FMT_CU8, .radio = radio,
+    };
+    ls_sigid_tap(&src, t ? data : NULL, bytes, now);
+    /* TIME MACHINE keeps following its first dongle if both are streaming. */
     if (!ls_tm_claim_enter(&s_sdr_claim, radio, now, FRESH_US)) return;
-    if (!t || !data) {
-        ls_tm_tap_end(LS_TM_Q_SDR, now);
-    } else {
-        const ls_tm_src_t src = {
-            .center_hz = t->center_hz, .rate_hz = t->sample_rate_hz,
-            .gain_tenths = (int16_t)(t->gain_mode == LS_RADIO_GAIN_AUTO ? -1 : t->gain_tenths_db),
-            .fmt = LS_TM_FMT_CU8, .radio = (uint8_t)radio,
-        };
-        ls_tm_tap(LS_TM_Q_SDR, &src, data, bytes, now);
-    }
+    if (!t || !data) ls_tm_tap_end(LS_TM_Q_SDR, now);
+    else ls_tm_tap(LS_TM_Q_SDR, &src, data, bytes, now);
     ls_tm_claim_leave(&s_sdr_claim);
 }
 
 static void tap_lr(uint32_t hz, const uint8_t *iq16, size_t bytes)
 {
     const int64_t now = esp_timer_get_time();
-    if (!iq16 || !bytes) { ls_tm_tap_end(LS_TM_Q_LR, now); return; }
     const ls_tm_src_t src = { .center_hz = hz, .rate_hz = 125000, .fmt = LS_TM_FMT_CS16, .radio = LS_TM_RADIO_LR2021 };
+    ls_sigid_tap(&src, bytes ? iq16 : NULL, bytes, now);
+    if (!iq16 || !bytes) { ls_tm_tap_end(LS_TM_Q_LR, now); return; }
     ls_tm_tap(LS_TM_Q_LR, &src, iq16, bytes, now);
 }
 
@@ -498,6 +505,74 @@ static void note(const char *fmt, const char *a, double v)
     snprintf(s_note, sizeof(s_note), fmt, a, v);
 }
 
+static void identify_tail(void *arg)
+{
+    (void)arg;
+    ls_tm_src_t src = s_save.w.seg.src;
+    src.rate_hz = s_save.w.seg.rate_hz;
+    src.fmt = s_save.w.seg.fmt;
+    sigid_result_t result;
+    if (!sigid_channel(&src, s_save.tail, s_save.tail_pairs, 0, NULL, &result) && result.count) {
+        snprintf(s_save.id.label, sizeof(s_save.id.label), "%s", result.top[0].label);
+        s_save.id.confidence = result.top[0].confidence;
+    }
+    BIG_FREE(s_save.tail);
+    atomic_store(&s_save.identifying, false);
+#if TM_DEVICE
+    vTaskDeleteWithCaps(NULL);
+#endif
+}
+
+/* Where in the window to read `bytes` for Signal ID: centred on the loudest
+   100 ms tick the tape holds inside it. WHAT WAS THAT? is pressed after the
+   moment, so the window's last 600 ms were mostly noise: a MeshCore advert
+   12 s back came out "CW 54" (SX + RTL-SDR V4, 11-28). The tail when no tick
+   falls inside. */
+static uint64_t loudest_start(const ls_tm_window_t *w, size_t bytes)
+{
+    const ls_tm_seg_t *g = &w->seg;
+    const double us_per_byte = 1e6 / ((double)g->rate_hz * g->pair_bytes);
+    const int64_t t_from = g->start_us + (int64_t)((double)(w->from - g->first_byte) * us_per_byte);
+    const int64_t t_to = g->start_us + (int64_t)((double)(w->to - g->first_byte) * us_per_byte);
+    const uint32_t have = s_ring.tick_count < LS_TM_TICKS ? s_ring.tick_count : LS_TM_TICKS;
+    int64_t loud_us = 0;
+    int best = -1;
+    for (uint32_t k = 0; k < have; k++) {
+        const ls_tm_tick_t *t = &s_ring.tick[(s_ring.tick_count - 1 - k) % LS_TM_TICKS];
+        if (!(t->flags & LS_TM_TICK_DATA) || t->end_us <= t_from + 100000 || t->end_us > t_to) continue;
+        if (t->peak > best) { best = t->peak; loud_us = t->end_us - 50000; }
+    }
+    if (best < 0) return w->to - bytes;
+    uint64_t centre = g->first_byte + (uint64_t)((double)(loud_us - g->start_us) / us_per_byte);
+    uint64_t start = centre > w->from + bytes / 2 ? centre - bytes / 2 : w->from;
+    if (start + bytes > w->to) start = w->to - bytes;
+    return start - (start - w->from) % g->pair_bytes;
+}
+
+static void start_tail(void)
+{
+    const ls_tm_window_t *w = &s_save.w;
+    size_t n = (uint64_t)w->seg.rate_hz * 600 / 1000;
+    if (n > (w->to-w->from)/w->seg.pair_bytes) n = (w->to-w->from)/w->seg.pair_bytes;
+    if (n < 512) return;
+    const size_t bytes = n*w->seg.pair_bytes;
+    s_save.tail = BIG_ALLOC(bytes);
+    if (!s_save.tail) return;
+    if (ls_tm_ring_read(&s_ring, loudest_start(w, bytes), s_save.tail, bytes)) {
+        s_save.tail_pairs = n;
+        atomic_store(&s_save.identifying, true);
+#if TM_DEVICE
+        if (xTaskCreatePinnedToCoreWithCaps(identify_tail, "tm_id", 8192, NULL, 1, NULL, 0,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return;
+#else
+        identify_tail(NULL);
+        return;
+#endif
+        atomic_store(&s_save.identifying, false);
+    }
+    BIG_FREE(s_save.tail);
+}
+
 static void save_begin(int64_t from_us, int64_t to_us, int64_t now)
 {
     if (s_save.active || !s_ring.cap) return;
@@ -520,6 +595,9 @@ static void save_begin(int64_t from_us, int64_t to_us, int64_t now)
     }
     s_save.no = s_next_no++;
     s_save.bytes = 0;
+    s_save.write_failed = false;
+    s_save.id = (ls_tm_id_t){0};
+    if (!to_us) start_tail();
     s_save.asked_us = now;
     s_save.active = true;
     s_save.decoder[0] = 0;
@@ -532,12 +610,9 @@ static void save_begin(int64_t from_us, int64_t to_us, int64_t now)
 
 static void save_finish(bool ok)
 {
-    fclose(s_save.f);
+    if (fclose(s_save.f)) ok = false;
     s_save.f = NULL;
-    lock();
     ls_tm_window_t w = s_save.w;
-    ls_tm_window_end(&s_ring, &s_save.w);
-    unlock();
     s_save.active = false;
     char path[160];
     snprintf(path, sizeof(path), "%s/%s.%s", s_dir, s_save.base, ls_tm_fmt_name(w.seg.fmt));
@@ -580,17 +655,19 @@ static void save_finish(bool ok)
     m.end_us = w.end_us;
     m.saved_us = s_save.asked_us;
     snprintf(m.decoder, sizeof(m.decoder), "%s", s_save.decoder);
+    m.sigid = s_save.id;
     if (!ls_tm_clip_write_meta(s_dir, s_save.base, &m)) {
         remove(path);
         LS_SNPRINTF(t_ls_tmach_card_write_failed_s, s_note, sizeof(s_note), "Card write failed: %s not saved", s_save.base);
         return;
     }
     lock();
-    ls_tm_tl_clip(&s_tl, s_save.no, w.start_us, w.end_us);
-    unlock();
+    ls_tm_tl_clip_identified(&s_tl, s_save.no, w.start_us, w.end_us, &m.sigid);
+    s_last_id = m.sigid;
     s_last_clip = s_save.no;
     s_last_clip_s = (double)(w.end_us - w.start_us) / 1e6;
     s_clips_saved++;
+    unlock();
     note("%s saved, %.1f s", s_save.base, s_last_clip_s);
 }
 
@@ -598,10 +675,15 @@ static void save_step(void)
 {
     for (int k = 0; k < 4 && s_save.active; k++) {
         lock();
-        const size_t n = ls_tm_window_step(&s_ring, &s_save.w, s_chunk, sizeof(s_chunk));
+        const size_t n = s_save.write_failed ? 0 : ls_tm_window_step(&s_ring, &s_save.w, s_chunk, sizeof(s_chunk));
+        if (!n && s_save.w.active) ls_tm_window_end(&s_ring, &s_save.w);
         unlock();
-        if (!n) { save_finish(s_save.w.at >= s_save.w.to); return; }
-        if (fwrite(s_chunk, 1, n, s_save.f) != n) { save_finish(false); return; }
+        if (!n) {
+            if (!atomic_load(&s_save.identifying))
+                save_finish(!s_save.write_failed && s_save.w.at >= s_save.w.to);
+            return;
+        }
+        if (fwrite(s_chunk, 1, n, s_save.f) != n) { s_save.write_failed = true; return; }
         s_save.bytes += n;
     }
 }
@@ -669,12 +751,13 @@ void ls_tm_service(int64_t now)
         CFG_LOCK();
         s_cfg = s_cfg_req;
         CFG_UNLOCK();
-        if (s_ring_mem && (old.budget_kb != s_cfg.budget_kb || !s_cfg.enabled)) teardown();
-        else if (s_ring_mem && old.keep_hz != s_cfg.keep_hz) {
+        if (s_ring_mem && old.budget_kb != s_cfg.budget_kb) s_resize = true;
+        if (s_ring_mem && old.keep_hz != s_cfg.keep_hz) {
             lock(); s_ring.keep_hz = s_cfg.keep_hz; ls_tm_ring_break(&s_ring); unlock();
         }
         config_save();
     }
+    if (s_resize && !s_save.active) { teardown(); s_resize = false; }
     atomic_store(&s_enabled, s_cfg.enabled);
     pump_timeline();
     if (!s_cfg.enabled) {
@@ -746,10 +829,10 @@ void ls_tm_init(void)
     s_cfg_req = s_cfg;
     atomic_store(&s_enabled, s_cfg.enabled);
 #if TM_DEVICE
-    s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) return;
     ls_radio_endpoint_set_capture_tap(tap_sdr);
     lr_wf_set_capture_tap(tap_lr);
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) return;
     event_bus_subscribe(on_bus, NULL);
     /* Core 0, under the UI (core 1, 4) and every capture task. */
     xTaskCreateStaticPinnedToCore(worker, "tmach", sizeof(s_stack) / sizeof(s_stack[0]),
@@ -809,6 +892,7 @@ bool ls_tm_status(ls_tm_status_t *o)
     o->saving_no = s_save.active ? s_save.no : 0;
     if (s_save.active) { o->save_from_us = s_save.w.start_us; o->save_to_us = s_save.w.end_us; }
     o->last_clip = s_last_clip;
+    o->last_sigid = s_last_id;
     o->last_clip_s = s_last_clip_s;
     o->clips_saved = s_clips_saved;
     snprintf(o->note, sizeof(o->note), "%s", s_note);

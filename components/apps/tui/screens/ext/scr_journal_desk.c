@@ -301,9 +301,10 @@ static void layout(tui_rect a)
     int y = a.y;
     s_r_menu = tui_rect_make(a.x, y++, a.w, 1);
     s_r_tools = tui_rect_make(a.x, y++, a.w, 1);
+    y++;                                    /* the toolbar buttons' shadow */
     /* the CSV line is the window's status bar now: no row of its own */
     s_r_status = tui_rect_make(a.x, a.y + a.h, a.w, 0);
-    const tui_rect body = tui_rect_make(a.x, y, a.w, a.y + a.h - y);
+    const tui_rect body = tui_rect_make(a.x + 1, y, a.w - 2, a.y + a.h - y - 1);
     s_r_read = none;
     int rw = 0, rh = 0;
     if (s_show_read) {
@@ -339,13 +340,16 @@ static void draw_tools(tui_surface *sf)
     char label[40];
     const ls_jrnd_row_t *row = selected();
     int x = r.x + 1;
-    x += ls_dui_tool(sf, r, x, "New", C_NEW, false, false, TUI_GREEN, &s_hits);
-    x += ls_dui_tool(sf, r, x, "Edit", C_EDIT, false, !row, HUE, &s_hits);
-    x += ls_dui_tool(sf, r, x, s_st.recording ? "Record ON" : "Record OFF", C_RECORD, s_st.recording, false, TUI_RED, &s_hits);
+    /* Raised buttons, their shadow on the row under them. */
+    const int B = LS_DUI_B_BASE;
+    x += ls_dui_tbtn(sf, r, x, "&New", C_NEW, B, &s_hits);
+    x += ls_dui_tbtn(sf, r, x, "&Edit", C_EDIT, B | (row ? 0 : LS_DUI_B_OFF), &s_hits);
+    x += ls_dui_tsep(sf, r, x);
+    x += ls_dui_tbtn(sf, r, x, s_st.recording ? "Record on" : "Record off", C_RECORD, B | (s_st.recording ? LS_DUI_B_ON : 0), &s_hits);
     snprintf(label, sizeof(label), "Radio %.16s", ls_scr_journal_radio());
-    x += ls_dui_tool(sf, r, x, label, C_RADIO, false, false, TUI_MAGENTA, &s_hits);
-    x += ls_dui_tool(sf, r, x, "Sensors", C_SENSORS, false, false, TUI_YELLOW, &s_hits);
-    x += ls_dui_tool(sf, r, x, "Map", C_MAP, false, !row || !row->gps, TUI_YELLOW, &s_hits);
+    x += ls_dui_tbtn(sf, r, x, label, C_RADIO, B, &s_hits);
+    x += ls_dui_tbtn(sf, r, x, "Sensors", C_SENSORS, B, &s_hits);
+    x += ls_dui_tbtn(sf, r, x, "Map", C_MAP, B | (!row || !row->gps ? LS_DUI_B_OFF : 0), &s_hits);
     x += 1;
     s_r_find = tui_rect_make(0, 0, 0, 0);
     if (x + 26 < r.x + r.w) {
@@ -354,7 +358,7 @@ static void draw_tools(tui_surface *sf)
         ls_dui_edit_draw(sf, r, x + 5, r.y, 18, &s_find, s_find_focus, TUI_YELLOW);
         x += 25;
     }
-    x += ls_dui_tool(sf, r, x, "Save as text", C_EXPORT, false, !s_n, TUI_GREEN, &s_hits);
+    x += ls_dui_tbtn(sf, r, x, "Save as text", C_EXPORT, B | (s_n ? 0 : LS_DUI_B_OFF), &s_hits);
 }
 
 static void draw_table(tui_surface *sf)

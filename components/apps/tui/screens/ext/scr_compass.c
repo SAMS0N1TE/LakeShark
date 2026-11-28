@@ -5,6 +5,7 @@
    parts. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_compass_live.h"
 #include "../../ls_compass_art.h"
 #include "../../ls_df.h"
@@ -70,6 +71,8 @@ EXT_RAM_BSS_ATTR static ls_df_bearing_t s_bearings[LS_DF_BEARINGS];
 static int s_bearing_count;
 static ls_df_method_t s_method = LS_DF_PEAK;
 EXT_RAM_BSS_ATTR static ls_dfs_status_t s_dfs;
+void ls_radios_open(void) __attribute__((weak));
+static tui_rect s_radios_key;           /* FIND's key to RADIOS while another app has the SDR */
 static ls_dfs_t s_dfs_source = LS_DFS_MESH;
 static uint32_t s_dfs_freq = 915000000;
 /* Beacon calibration (ls_df_cal.h) and the correction in use for the
@@ -278,7 +281,8 @@ static void mag_lamp(tui_surface *sf, tui_rect a, int x, int y)
 {
     const uint8_t colour = s_r.quality == LS_COMPASS_GOOD ? TUI_GREEN :
                            s_r.quality == LS_COMPASS_DISTURBED ? TUI_RED : TUI_YELLOW;
-    const uint8_t rim = ls_ink_hue(TUI_ATTR(colour | TUI_BRIGHT, TUI_BLACK));
+    /* on the desk it lies on the dial's glass: the literal hue, not the scheme's */
+    const uint8_t rim = ls_dui_desk() ? TUI_ATTR(colour | TUI_BRIGHT, TUI_BLACK) : ls_ink_hue(TUI_ATTR(colour | TUI_BRIGHT, TUI_BLACK));
     const uint8_t lamp = rim;
     tui_put_str(sf, a, x, y, "+-------+", rim);
     tui_put_str(sf, a, x, y + 1, "|", rim);
@@ -290,13 +294,29 @@ static void mag_lamp(tui_surface *sf, tui_rect a, int x, int y)
 /* Pages without the big readout carry the lamp in the dial's corner. */
 static void mag_caution(tui_surface *sf, tui_rect dial)
 {
-    if (dial.w >= 12 && dial.h >= 5) mag_lamp(sf, dial, dial.x, dial.y);
+    if (dial.w >= 12 && dial.h >= 5) mag_lamp(sf, dial, dial.x + (ls_dui_desk() ? 1 : 0), dial.y + (ls_dui_desk() ? 1 : 0));
 }
 
 /* The heading readout: three big digits, T or M, and where that is. */
 static void readout(tui_surface *sf, tui_rect a, int y)
 {
     const float h = shown_heading();
+    if (ls_dui_desk() && a.w >= 30) {
+        /* A desk window: the heading on a VFD (the big digits are art for a
+           black screen), what it is and the field's state beside it in
+           the scheme's words. */
+        char t[8];
+        if (isfinite(h)) snprintf(t, sizeof(t), "%03.0f", h); else snprintf(t, sizeof(t), "---");
+        const int vw = 20;
+        ls_dui_vfd(sf, tui_rect_make(a.x + 1, y - 1, vw, 5), t, LS_DUI_VFD_AMBER);
+        const int tx = a.x + vw + 3;
+        tui_put_str(sf, a, tx, y, true_mode() ? "true" : "magnetic", ls_ink(LS_INK_TEXT, TUI_ATTR(TUI_WHITE, TUI_BLACK)));
+        tui_put_str(sf, a, tx, y + 1, cardinal(h), ls_ink(LS_INK_STRONG, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
+        const uint8_t q = s_r.quality == LS_COMPASS_GOOD ? TUI_GREEN : s_r.quality == LS_COMPASS_DISTURBED ? TUI_RED : TUI_YELLOW;
+        tui_put_str(sf, a, tx, y + 3, s_r.quality == LS_COMPASS_GOOD ? "field ok" : s_r.quality == LS_COMPASS_DISTURBED ? "field bad" : "not calibrated",
+                    ls_ink_hue(TUI_ATTR(q | TUI_BRIGHT, TUI_BLACK)));
+        return;
+    }
     const int w = 3 * (LS_GLYPH_COLS + 1) - 1;
     const int x = a.x + (a.w - w - 5) / 2;
     big_number(sf, a, x, y, h, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
@@ -594,6 +614,10 @@ static void find_start(void)
        else; filed now, they land at this heading and a bin's "latest" keeps
        them up until it is forgotten. */
     { EXT_RAM_BSS_ATTR static ls_dfs_reading_t junk[16]; while (ls_dfs_take(junk, 16) > 0) {} }
+    /* RF SURVEY walks on with its receiver after its screen closes: taking
+       the slot from it here killed the survey when COMPASS was left. */
+    if (ls_dfs_owned_by("rfsurvey")) { s_find_on = false; say("RF SURVEY has the receiver: stop it to FIND"); return; }
+    ls_dfs_set_owner(0, "compass-find"); ls_dfs_set_owner(1, "compass-find");
     s_find_on = !ls_dfs_unavailable(s_dfs_source) && ls_dfs_select_slot(0, s_dfs_source, s_ch[0][0]);
     if (s_find_on) ls_dfs_set_channels(0, s_ch[0], s_nch[0], (uint32_t)OPTV(O_DWELL));
     else ls_dfs_stop_slot(0);
@@ -605,8 +629,12 @@ static void find_start(void)
 
 static void find_stop(void)
 {
-    ls_dfs_stop_slot(0); ls_dfs_stop_slot(1);
     s_find_on = false;
+    /* Only COMPASS's own receivers. RF SURVEY and FOX HUNT run on the same
+       slots, and this runs on every enter, leave and page change: opening
+       COMPASS ended a running RF SURVEY (LR bench 11-28). */
+    if (ls_dfs_owned_by("rfsurvey") || ls_dfs_owned_by("fox-hunt")) return;
+    ls_dfs_stop_slot(0); ls_dfs_stop_slot(1);
 }
 
 /* The level a reading is filed at while calibrating: the strongest of the
@@ -1004,6 +1032,7 @@ static void cal_start(uint32_t hz)
     find_stop();
     s_cal_hz = hz;
     s_dfs_source = src; s_dfs_freq = hz;
+    ls_dfs_set_owner(0, "compass-find");
     s_find_on = ls_dfs_select_slot(0, s_dfs_source, s_dfs_freq);
     if (s_find_on) ls_dfs_set_channels(0, &s_dfs_freq, 1, (uint32_t)OPTV(O_DWELL));
     s_sel = 0;
@@ -1315,7 +1344,16 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
             break;
         }
     }
-    ls_safe_line(sf, side, y++, s_dfs.status, LS_ATTR_DIM);
+    /* FIND waiting on an SDR another app holds: who it is, and a key to
+       RADIOS, where that app's STOP is. */
+    const char *held = strstr(s_dfs.status, " has the SDR");
+    if (held && ls_radios_open && y + 1 < side.y + side.h) {
+        char k[40];
+        snprintf(k, sizeof(k), " RADIOS: STOP %.*s  x ", (int)(held - s_dfs.status) > 14 ? 14 : (int)(held - s_dfs.status), s_dfs.status);
+        ls_safe_line(sf, side, y++, s_dfs.status, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        s_radios_key = tui_rect_make(side.x, y, (int)strlen(k), 1);
+        tui_put_str(sf, side, side.x, y++, k, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    } else ls_safe_line(sf, side, y++, s_dfs.status, LS_ATTR_DIM);
     if (s_dfs2.active) {
         snprintf(line, sizeof(line), "2ND %s: %s", ls_dfs_name(s_dfs2.source), s_dfs2.status);
         ls_safe_line(sf, side, y++, line, LS_ATTR_DIM);
@@ -1385,7 +1423,9 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
 __attribute__((noinline)) static void draw_level(tui_surface *sf, tui_rect body)
 {
     tui_rect box = tui_rect_make(body.x + 1, body.y + 1, body.w - 2, body.h - 8);
-    ls_panel_box(sf, box, "LEVEL", TUI_CYAN);
+    /* the level is art: on the desk, on its own glass */
+    if (ls_dui_desk()) box = ls_dab_art_begin(sf, box);
+    else ls_panel_box(sf, box, "LEVEL", TUI_CYAN);
     int cw = 10, ch = 17; ls_tui_geometry(NULL, NULL, &cw, &ch);
     const int cx = box.x + box.w / 2, cy = box.y + box.h / 2;
     float ry = (box.h - 4) * 0.45f, rx = ry * ch / cw;
@@ -1404,6 +1444,7 @@ __attribute__((noinline)) static void draw_level(tui_surface *sf, tui_rect body)
     const uint8_t hue = level ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW | TUI_BRIGHT;
     tui_put_str(sf, box, px - 1, py - 1, " _ ", ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     tui_put_str(sf, box, px - 1, py, "(O)", ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    ls_dab_art_end();
     EXT_RAM_BSS_ATTR static char line[100];
     LS_SNPRINTF(t_scr_compass_pitch_5_1f_roll, line, sizeof(line), "PITCH %+5.1f   ROLL %+5.1f   TILT %.1f", s_r.pitch, s_r.roll, s_r.tilt);
     ls_safe_line(sf, body, body.y + body.h - 6, line, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
@@ -1419,8 +1460,38 @@ static int64_t s_fusion_sample_us;
 static float s_rate = NAN, s_yaw = NAN;
 static void find_requests(void);
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: Compass and View menus in the window's one menu bar; the
+   page's keys stay the toolbar under it and the pages a tab strip. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "Compass", "View" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    if (menu == 0) {
+        ls_dui_menu_item(m, "Recalibrate...", "K", LS_DAB_CH('k'), 0);
+        ls_dui_menu_item(m, "Looks...", "Y", LS_DAB_CH('y'), 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else {
+        for (int i = 0; i < P_COUNT; i++) {
+            const char k[2] = { (char)('1' + i), 0 };
+            char t[24];
+            snprintf(t, sizeof(t), "%s", PAGE_NAMES[i]);
+            for (char *c = t + 1; *c; c++) if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+            ls_dui_menu_item(m, t, k, LS_DAB_CH('1' + i), s_page == i ? LS_DUI_CHECK : 0);
+        }
+        if (s_page == P_FIND) {
+            ls_dui_menu_rule(m);
+            ls_dui_menu_item(m, "Previous channel", "[", LS_DAB_CH('['), 0);
+            ls_dui_menu_item(m, "Next channel", "]", LS_DAB_CH(']'), 0);
+        }
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
+#endif
+
 static void draw(tui_surface *sf, tui_rect a)
 {
+    s_radios_key = tui_rect_make(0, 0, 0, 0);
     if (a.h < 16 || a.w < 30) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
@@ -1469,6 +1540,16 @@ static void draw(tui_surface *sf, tui_rect a)
     const int bar_h = ls_btn_raised_height(a, P_COUNT + 1);
     tui_rect body = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
     s_tool = tui_rect_make(0, -1, 0, 0);
+    const tui_rect whole = a;
+    const bool desk = ls_dui_desk() && a.h >= 16;
+#if LS_TUI_HAS_COMPACT
+    if (desk) {
+        char right[24];
+        snprintf(right, sizeof(right), "%s", s_r.calibrated ? (true_mode() ? "true north" : "magnetic north") : "not calibrated");
+        a = ls_dab_frame(sf, a, &DAB, NULL, 0, right);
+        a.h++;            /* the last row is the page's: what COMPASS says goes to the status bar */
+    }
+#endif
     if (ls_tui_compact() && a.h >= 14) {
         /* Desk: the page's keys are the one toolbar, the pages a tab strip
            on the page under it (LOOKS is y, OPTIONS is o and View). */
@@ -1482,6 +1563,17 @@ static void draw(tui_surface *sf, tui_rect a)
     else if (s_page == P_FIND) draw_find(sf, body);
     else if (s_page == P_GOTO) draw_goto(sf, body);
     else draw_level(sf, body);
+#if LS_TUI_HAS_COMPACT
+    if (desk) {
+        char strip[96] = "";
+        if (ls_route_live()->valid && !s_feedback[0]) ls_route_guidance(strip, sizeof(strip));
+        ls_tui_status_set(s_feedback[0] ? s_feedback : strip[0] ? strip : "Ready", NULL);
+        ls_dab_end(sf, whole, &DAB);
+        return;
+    }
+#else
+    (void)whole; (void)desk;
+#endif
     if (ls_route_live()->valid && !s_feedback[0]) {
         char strip[96];ls_route_guidance(strip,sizeof(strip));
         ls_safe_line(sf,a,a.y+a.h-1,strip,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
@@ -2168,6 +2260,10 @@ static void show_page(int p)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if ((ch == 'x' || ch == 'X') && s_radios_key.w && ls_radios_open) { ls_radios_open(); return true; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (s_page == P_FIND && s_logmode && (k == LS_TK_UP || k == LS_TK_DOWN)) {
         const int total = ls_df_log_count(&s_log);
         int row = s_log_pick < 0 ? 0 : s_log_pick + (k == LS_TK_DOWN ? 1 : -1);
@@ -2201,6 +2297,10 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (s_radios_key.w && tui_rect_contains(s_radios_key, col, row) && ls_radios_open) { ls_radios_open(); return true; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
+#endif
     const int tab = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
     if (tab >= 0) {
         if (tab < P_COUNT) show_page(tab);

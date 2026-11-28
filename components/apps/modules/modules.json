@@ -1,10 +1,12 @@
 {
-  "_comment": "Built-in apps kept in the internal app storage as firmware modules (tui/ls_mod.h). srcs leave the firmware image when CONFIG_LS_APP_MODULES is on; screens keep their symbol as a proxy; syms are what the firmware still calls by name (stubs in tui/ls_mod_stubs.c); init runs once when the module is loaded. Optional: if / unless (a CONFIG_ name without the prefix), opt (-O2), cflags.",
+  "_comment": "Built-in apps kept in the internal app storage as firmware modules (tui/ls_mod.h). srcs leave the firmware image when CONFIG_LS_APP_MODULES is on; screens keep their symbol as a proxy; syms are what the firmware still calls by name (stubs in tui/ls_mod_stubs.c); init runs once when the module is loaded. Optional: if / unless (a CONFIG_ name without the prefix), opt (-O2), cflags, preload (true: read and linked in the background once HOME is idle after boot, so the first open does not wait; code only, so a module with init may not preload).",
   "modules": [
     {
       "id": "compass",
       "srcs": ["components/apps/tui/screens/ext/scr_compass.c",
-               "components/apps/tui/screens/ext/scr_labs.c"],
+               "components/apps/tui/screens/ext/scr_labs.c",
+               "components/apps/tui/screens/ext/labs_hunt.c",
+               "components/apps/tui/screens/ext/labs_zigbee.c"],
       "screens": ["ls_scr_compass", "ls_scr_labs"],
       "syms": ["ls_scr_compass_console", "ls_scr_labs_tune_marker", "ls_sweep_find_target"]
     },
@@ -118,18 +120,24 @@
                "components/apps/tui/wardrive/wd_page_radio.c",
                "components/apps/tui/wardrive/wd_page_atlas.c"],
       "screens": ["ls_scr_wardrive"],
-      "syms": ["ls_wardrive_running", "wd_lock", "wd_unlock", "wd_stats", "wd_dev_count", "wd_dev_at"]
+      "syms": ["ls_wardrive_running", "wd_lock", "wd_unlock", "wd_stats", "wd_dev_count", "wd_dev_at"],
+      "preload": true
     },
     {
       "id": "party",
       "srcs": ["components/apps/tui/screens/ext/scr_party.c",
                "components/apps/tui/party/party_core.c",
                "components/apps/tui/party/party_proto.c",
+               "components/apps/tui/party/party_codec.c",
+               "components/apps/tui/party/party_voice.c",
+               "components/apps/tui/party/party_audio_board.c",
+               "components/apps/tui/party/party_voice_console.c",
                "components/apps/tui/party/party_wd.c",
                "components/apps/tui/party/party_io_board.c",
                "components/apps/tui/party/party_link_board.c"],
       "screens": ["ls_scr_party"],
-      "syms": ["ls_party_running", "party_peer_since"]
+      "syms": ["ls_party_running", "party_peer_since", "party_console_command"],
+      "preload": true
     },
     {
       "id": "tools",

@@ -9,6 +9,10 @@ reads, and writes only when you press a key for it or start a flow.
   RSSI and when last heard. A device with no name of its own shows a name
   you gave it, one it gave before, or what it is: the service it
   advertises, the maker in its data, the maker of its address.
+  Press **UUIDS** (A) to see the service UUIDs heard in advertisements and
+  scan responses. Press again to page through longer lists. The app keeps
+  the first eight distinct UUIDs per device. A trailing plus sign marks
+  another page or additional UUIDs beyond that limit.
 - **Connections**: up to three at once, in slots `[1] [2] [3]`. The board
   decides how many an app may hold. When the board refuses another
   (`LAP_IO_EBUSY`) the app says how many it allows, keeps the connections it
@@ -162,3 +166,9 @@ NOTIFY `CLEAR` `NOTIFY` `SAVE`; FLOWS `RUN` `STOP` `RELOAD`.
 `LAPSIM=ble_explorer lssim lap -A 40 -f 200 -d` connects to the
 simulator's synthetic peripheral (one Battery service with a notifying
 level). `LAPSIM_SCRIPT=1:blead=-70,<hex AD>` adds an advertiser.
+
+## Compare saved GATT maps
+
+Run `python app-sdk/tools/gatt_diff.py before.json after.json` on the PC to compare two completed exports from the same address and address type. It reports added, removed and changed service ranges, characteristic declarations and properties, and descriptor handles. Giving it one export prints the inventory. The exit code is 0 for identical maps, 1 for differences and 2 for input errors. Live values, display names and notification history are excluded from the comparison.
+
+To compare advertising with a GATT walk, run `python app-sdk/tools/ble_service_coverage.py capture.pcapng snapshot.json`. Use a little-endian TAP capture and a complete BLE EXPLORER export from the same device. The report matches the address and its type and counts each advertised service UUID once per usable report. A zero means the UUID did not occur in the captured advertising or scan-response fields. The last column shows whether the GATT walk discovered it.

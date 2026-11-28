@@ -22,7 +22,9 @@
 #include "esp_timer.h"
 
 #include "../../ls_app.h"
+#include "ls_gps.h"
 #include "../../ls_braille.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_field.h"
 #include "../../ls_map.h"
 #include "../../ls_map_ink.h"
@@ -347,20 +349,59 @@ static bool stipple(int x, int y, int step)
 /* The heat around you. A heat cell is drawn `zoom` times two columns by
    `zoom` rows (about square on this glass), as large as lets the whole walk
    fit; north is up; you are the '@'. */
+static tui_rect s_gps_key;             /* the GPS key while a survey waits for a position */
+static void open_gps(void)
+{
+    for (int i = 0; ls_app_at(i); i++)
+        if (ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, "gps")) { ls_app_open(i); return; }
+}
+
+static void heat_field_body(tui_surface *sf, tui_rect a);
+/* The heat is art: on the desk it is drawn as art (heat_field_body starts it). */
 static void heat_field(tui_surface *sf, tui_rect a)
 {
+    heat_field_body(sf, a);
+    ls_dab_art_end();
+}
+
+static void heat_field_body(tui_surface *sf, tui_rect a)
+{
     ls_panel_box(sf, a, "HEAT FIELD", TUI_MAGENTA);
-    const tui_rect in = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+    /* a desk window: the heat on black glass inside its group */
+    const bool desk = ls_dui_desk();       /* asked before the art block turns the scheme off */
+    const tui_rect in = desk ? ls_dab_art_begin(sf, tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2))
+                                      : tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
     s_heat = in;
     if (in.w < 8 || in.h < 4) return;
     int ch; ls_rfs_metric_t m; ls_rfs_shown(&ch, &m);
     const ls_rfs_grid_t *g = ls_rfs_grid_lock();
     if (!g->count) {
         ls_rfs_grid_unlock();
-        if (!live()) idle_art(sf, in);
-        else {
-            const char *w = s_v.where_ok ? "First row lands after one pass" : "Waiting for a position: GPS or rfsim";
+        if (!live() && desk) {
+            /* a desk window: the grid of cells to come, and one line */
+            for (int r = 1; r < in.h; r += 2)
+                for (int c = 1; c < in.w; c += 4) ls_braille_put(sf, in, in.x + c, in.y + r, (int16_t)0x2804, LS_ATTR_FAINT);
+            const char *w = "No walk yet: Start, then walk or drive.";
+            const int n = (int)strlen(w);
+            for (int c = -1; c <= n; c++) tui_put_char(sf, in, in.x + (in.w - n) / 2 + c, in.y + in.h / 2, ' ', LS_ATTR_DIM);
+            put(sf, in, in.x + (in.w - n) / 2, in.y + in.h / 2, w, WHITE);
+        } else if (!live()) idle_art(sf, in);
+        else if (s_v.where_ok) {
+            const char *w = "First row lands after one pass";
             put(sf, in, in.x + (in.w - (int)strlen(w)) / 2, in.y + in.h / 2, w, YELLOW);
+        } else {
+            /* No position yet: how far the GPS has got, and a key to the GPS
+               page to watch it come in (a wait with no way out read as hung). */
+            EXT_RAM_BSS_ATTR static ls_gps_state_t gs;
+            ls_gps_get(&gs);
+            char w[64];
+            if (!gs.alive) snprintf(w, sizeof(w), "Waiting for a position: no GPS data");
+            else snprintf(w, sizeof(w), "Waiting for a position: %u satellite%s, no fix yet",
+                          (unsigned)gs.sats_tracked, gs.sats_tracked == 1 ? "" : "s");
+            put(sf, in, in.x + (in.w - (int)strlen(w)) / 2, in.y + in.h / 2, w, YELLOW);
+            static const char K[] = " GPS: WATCH THE FIX  g ";
+            s_gps_key = tui_rect_make(in.x + (in.w - (int)sizeof(K) + 1) / 2, in.y + in.h / 2 + 2, (int)sizeof(K) - 1, 1);
+            put(sf, in, s_gps_key.x, s_gps_key.y, K, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
         }
         return;
     }
@@ -460,10 +501,11 @@ static void heat_field(tui_surface *sf, tui_rect a)
 static void channel_strip(tui_surface *sf, tui_rect a)
 {
     int ch; ls_rfs_metric_t m; ls_rfs_shown(&ch, &m);
-    const int nch = live() ? s_v.nch : s_set.plan.n;
-    const ls_rfs_ch_t *chs = live() ? s_v.ch : s_set.plan.ch;
+    const bool measured = live() || s_v.passes > 0;
+    const int nch = measured ? s_v.nch : s_set.plan.n;
+    const ls_rfs_ch_t *chs = measured ? s_v.ch : s_set.plan.ch;
     char title[64];
-    if (ch >= 0 && ch < nch && isfinite(s_v.level[ch]))
+    if (measured && ch >= 0 && ch < nch && isfinite(s_v.level[ch]))
         snprintf(title, sizeof(title), "CH %s  %.1f %s%s", chs[ch].label, s_v.level[ch], s_v.unit, (s_v.occ >> ch) & 1 ? "  BUSY" : "");
     else if (ch >= 0 && ch < nch) snprintf(title, sizeof(title), "CH %s  %.4f MHz", chs[ch].label, chs[ch].hz / 1e6);
     else snprintf(title, sizeof(title), "CHANNELS  %d  %s", nch, live() ? s_v.unit : "");
@@ -471,6 +513,7 @@ static void channel_strip(tui_surface *sf, tui_rect a)
     s_strip = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
     const int h = a.h - 4;                   /* bar rows; one for labels, two frame */
     if (h < 2 || nch < 1) return;
+    ls_dab_art_strip(sf, s_strip);           /* the bars are a graph: black, their own colours, on the desk */
     s_strip_pitch = (a.w - 4) / nch >= 2 ? ((a.w - 4) / nch > 6 ? 6 : (a.w - 4) / nch) : 1;
     s_strip_x0 = a.x + 2 + ((a.w - 4) - s_strip_pitch * nch) / 2;
     float lo = INFINITY, hi = -INFINITY;
@@ -505,10 +548,44 @@ static void channel_strip(tui_surface *sf, tui_rect a)
         tui_put_char(sf, a, x, base, lab, i == ch ? TUI_ATTR(TUI_BLACK, TUI_CYAN) : LS_ATTR_DIM);
     }
     if (s_v.passes > 0 || s_v.replaying) {
+        const bool selected = ch >= 0 && ch < nch;
+        uint64_t hits = 0, samples = 0;
+        for (int i = 0; i < nch; i++) {
+            if (selected && i != ch) continue;
+            hits += s_v.busy_hits[i];
+            samples += s_v.valid_samples[i];
+        }
+        char counts[80];
+        snprintf(counts, sizeof(counts), "%s busy %llu/%llu  floor%+g dB",
+                 selected ? "Ch" : "All", (unsigned long long)hits, (unsigned long long)samples,
+                 (double)s_v.threshold_db);
+        put(sf, a, a.x + 1, base + 1, counts, CYAN);
         char scale[24];
         snprintf(scale, sizeof(scale), "%.0f", hi);
         put(sf, a, a.x + a.w - 1 - (int)strlen(scale), a.y + 1, scale, LS_ATTR_FAINT);
     }
+    ls_dab_art_end();
+}
+
+/* A survey waiting on an SDR another app holds: who it is, and a key to
+   RADIOS, where that app's STOP is. */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
+void ls_radios_open(void) __attribute__((weak));
+static const char *s_held_id;
+static tui_rect s_free;
+static const char *held_sdr(char *app, size_t n)
+{
+    static const char *const ids[2] = { "rtl-sdr.usb", "hackrf.usb" };
+    if (!ls_radios_holder || !s_v.running || !strstr(s_v.status, "SDR")) return NULL;
+    for (int i = 0; i < 2; i++)
+        if (ls_radios_holder(ids[i], app, n) && strcmp(app, "RF SURVEY")) return ids[i];
+    return NULL;
+}
+static bool free_sdr(void)
+{
+    if (!s_held_id || !ls_radios_open) return false;
+    ls_radios_open();
+    return true;
 }
 
 static void stats(tui_surface *sf, tui_rect a, int y)
@@ -519,7 +596,17 @@ static void stats(tui_surface *sf, tui_rect a, int y)
     else LS_SNPRINTF(t_scr_rfsurvey_rows_lu_walked_2f, t, sizeof(t), "ROWS %lu  WALKED %.2f km  CELLS %d  %02lu:%02lu", (unsigned long)s_v.rows, s_v.walked_m / 1000,
                   s_v.cells, (unsigned long)(s_v.elapsed_s / 60), (unsigned long)(s_v.elapsed_s % 60));
     put(sf, a, a.x, y, t, WHITE);
-    if (s_v.status[0]) put(sf, a, a.x, y + 1, s_v.status, s_v.running ? GREEN : YELLOW);
+    char app[24];
+    s_free = tui_rect_make(0, 0, 0, 0);
+    s_held_id = held_sdr(app, sizeof(app));
+    if (s_held_id) {
+        char k[40];
+        snprintf(k, sizeof(k), " RADIOS: STOP %.10s  x ", app);
+        const int kw = (int)strlen(k);
+        put(sf, a, a.x, y + 1, s_v.status, YELLOW);
+        s_free = tui_rect_make(a.x + a.w - kw, y + 1, kw, 1);
+        put(sf, a, s_free.x, y + 1, k, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    } else if (s_v.status[0]) put(sf, a, a.x, y + 1, s_v.status, s_v.running ? GREEN : YELLOW);
     else if (s_v.file[0]) put(sf, a, a.x, y + 1, s_v.file, LS_ATTR_DIM);
     else if (!ls_tui_compact()) put(sf, a, a.x, y + 1, "tap the heat or a bar to pick a channel", LS_ATTR_DIM);
 }
@@ -539,13 +626,75 @@ static void options_preview(tui_surface *sf, tui_rect a)
     put(sf, a, a.x + 2, a.y + 14, LS_TEXT(t_scr_rfsurvey_export_writes_csv_and, "EXPORT writes .csv and .geojson"), LS_ATTR_DIM);
 }
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: Survey and View menus and one toolbar; the walk's figures
+   go to the window's status bar. Every row is one of the keys above. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "Survey", "View" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    if (menu == 0) {
+        ls_dui_menu_item(m, live() ? "Stop the survey" : "Start the survey", "S", LS_DAB_CH('s'), s_v.busy ? LS_DUI_OFF : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Receiver...", "R", LS_DAB_CH('r'), live() ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Band...", "B", LS_DAB_CH('b'), live() ? LS_DUI_OFF : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else {
+        ls_dui_menu_item(m, "Pick a channel...", "C", LS_DAB_CH('c'), 0);
+        ls_dui_menu_item(m, "Heat on MAP", "M", LS_DAB_CH('m'), 0);
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_MAGENTA };
+#endif
+
+#if LS_TUI_HAS_COMPACT
+static void desk_draw(tui_surface *sf, tui_rect area)
+{
+    char src[24], plan[24], right[48], t[128];
+    snprintf(src, sizeof(src), "%.12s", live() ? s_v.src_name : ls_rfs_src_name(s_set.src));
+    snprintf(plan, sizeof(plan), "%.12s", live() ? s_v.plan : s_set.plan.name);
+    const ls_btn_t b[] = {
+        { s_v.busy ? "Wait" : live() ? "Stop" : "Start", s_v.replaying ? "replay" : NULL, 's', live(), s_v.busy, false },
+        { "Radio", src, 'r', false, live(), false },
+        { "Band", plan, 'b', false, live(), false },
+        { "Map", NULL, 'm', false, false, false },
+        { "Options", NULL, 'o', false, false, false },
+    };
+    snprintf(right, sizeof(right), "%s", s_v.busy ? "busy" : s_v.running ? "surveying" : s_v.replaying ? "replay" : "ready");
+    tui_rect a = ls_dab_frame(sf, area, &DAB, b, 5, right);
+    a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+    header(sf, tui_rect_make(a.x, a.y, a.w, 4));
+    const int body_y = a.y + 4, body_h = a.h - 4;
+    const int hw = a.w * 11 / 20;
+    heat_field(sf, tui_rect_make(a.x, body_y, hw, body_h));
+    channel_strip(sf, tui_rect_make(a.x + hw + 1, body_y, a.w - hw - 1, body_h));
+    /* the walk's figures and what the survey says, in the window's status bar */
+    if (s_v.replaying)
+        snprintf(t, sizeof(t), "Replay %lu/%lu  walked %.2f km  %d cells", (unsigned long)s_v.replay_done,
+                 (unsigned long)s_v.replay_total, s_v.walked_m / 1000, s_v.cells);
+    else if (s_v.status[0]) snprintf(t, sizeof(t), "%s", s_v.status);
+    else if (s_v.rows || s_v.running)
+        snprintf(t, sizeof(t), "%lu rows  walked %.2f km  %d cells  %02lu:%02lu", (unsigned long)s_v.rows, s_v.walked_m / 1000,
+                 s_v.cells, (unsigned long)(s_v.elapsed_s / 60), (unsigned long)(s_v.elapsed_s % 60));
+    else if (s_v.file[0]) snprintf(t, sizeof(t), "%s", s_v.file);
+    else snprintf(t, sizeof(t), "Ready: Start, then walk or drive");
+    ls_tui_status_set(t, NULL);
+    ls_dab_end(sf, area, &DAB);
+}
+#endif
+
 static void draw(tui_surface *sf, tui_rect area)
 {
+    s_gps_key = tui_rect_make(0, 0, 0, 0);
     settings_ready();
     ls_rfs_view(&s_v);
     const bool wide = ls_tui_is_wide();
     int bar_h = ls_btn_raised_height(area, 5);
     tui_rect tool = tui_rect_make(0, -1, 0, 0);
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && area.h >= 14 && area.w >= 60) { desk_draw(sf, area); return; }
+#endif
     if (ls_tui_compact() && area.h >= 12) {
         /* Desk: the keys are the window's one toolbar, under its menu bar. */
         tool = tui_rect_make(area.x, area.y, area.w, 1);
@@ -589,6 +738,9 @@ static void start_stop(void)
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (k != LS_TK_CHAR) return false;
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     switch (ch) {
@@ -597,16 +749,23 @@ static bool key(ls_tk_t k, char ch)
     case 'b': open_band(); return true;
     case 'm': open_map(); return true;
     case 'c': ls_rfmap_pick(); return true;
+    case 'x': return free_sdr();
+    case 'g': if (!s_gps_key.w) return false; open_gps(); return true;
     default: return ls_opt_key(&C_ROOT, ch);
     }
 }
 
 static bool touch(int col, int row)
 {
+    if (s_free.w && tui_rect_contains(s_free, col, row)) { (void)free_sdr(); return true; }
+    if (s_gps_key.w && tui_rect_contains(s_gps_key, col, row)) { open_gps(); return true; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
+#endif
     const int b = ls_btn_hit(col, row);
     if (b >= 0) return key(LS_TK_CHAR, "srbmo"[b]);
     if (tui_rect_contains(s_strip, col, row) && s_strip_pitch > 0) {
-        const int nch = live() ? s_v.nch : s_set.plan.n;
+        const int nch = (live() || s_v.passes > 0) ? s_v.nch : s_set.plan.n;
         const int i = (col - s_strip_x0) / s_strip_pitch;
         ls_rfs_metric_t m; ls_rfs_shown(NULL, &m);
         int cur; ls_rfs_shown(&cur, NULL);
