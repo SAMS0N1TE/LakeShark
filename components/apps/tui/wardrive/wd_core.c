@@ -182,6 +182,18 @@ const char *wd_tag_word(uint16_t t)
     return "";
 }
 
+/* A place for the views to be about when nothing has given the session one
+   (the atlas shown with no drive since boot): only while no session runs and
+   none has a place. A drive's START sets its own (wd_begin clears this). */
+void wd_view_origin(double lat, double lon)
+{
+    if (S.running || S.origin) return;
+    S.origin = true;
+    S.lat0 = lat; S.lon0 = lon;
+    S.m_lat = (float)M_PER_DEG;
+    S.m_lon = (float)(M_PER_DEG * cos(lat * M_PI / 180));
+}
+
 void wd_local(double lat, double lon, float *x, float *z)
 {
     double dl = lon - S.lon0;

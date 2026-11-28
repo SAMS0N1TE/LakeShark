@@ -398,6 +398,35 @@ static void http_finish(struct http *q, int error) {
 #endif
 }
 static bool network_process(void) {
+#if LAP_DEVICE
+    /* The link is read before the lock is taken. sta_info is an RPC to the
+       C6 (tens of ms) and lap_wifi_status only try-locks, so an app reading
+       while the worker sat in it got EBUSY: NET DIAG's INFO drew "not
+       joined" every other frame (11-27). Signal and channel are asked once a
+       second, not on every wake (each app read wakes the worker). */
+    static uint32_t sta_ms;
+    static int8_t sta_rssi = -127;
+    static uint8_t sta_ch;
+    ls_wifi_link_status_t link;
+    ls_wifi_link_status(&link);
+    if (!link.connected) {
+        sta_ms = 0;
+        sta_rssi = -127;
+        sta_ch = 0;
+    } else if (!sta_ms || ls_lap_av_now() - sta_ms >= 1000) {
+        /* sta_info has the firmware operation gate: worker only. */
+        ls_wifi_scan_ap_t ap;
+        if (ls_wifi_sta_info(&ap) == ESP_OK) {
+            sta_rssi = ap.rssi;
+            sta_ch = ap.channel;
+        }
+        sta_ms = ls_lap_av_now() | 1;
+    }
+    const bool t_synced = ls_time_is_synced();
+    const int t_source = ls_time_source();
+    const uint32_t t_last = ls_time_last_sync_ms();
+    const bool ap_on = ls_wifi_running();
+#endif
     if (!av_take(&lock))
         return true;
     unsigned epoch = atomic_load(&ls_lap_av_epoch);
@@ -417,23 +446,16 @@ static bool network_process(void) {
     if (!wifi.connected)
         wifi.rssi = -127;
 #if LAP_DEVICE
-    ls_wifi_link_status_t link;
-    ls_wifi_link_status(&link);
     wifi.connected = link.connected;
     snprintf(wifi.ssid, sizeof(wifi.ssid), "%s", link.ssid);
     snprintf(wifi.ip, sizeof(wifi.ip), "%s", link.ip);
     wifi.saved_count = link.saved < 0 ? 0 : link.saved;
-    wifi.ap_running = ls_wifi_running();
-    wifi.rssi = -127;
-    /* sta_info has the firmware operation gate: worker only. */
-    ls_wifi_scan_ap_t ap;
-    if (wifi.connected && ls_wifi_sta_info(&ap) == ESP_OK) {
-        wifi.rssi = ap.rssi;
-        wifi.channel = ap.channel;
-    }
-    ts.synced = ls_time_is_synced();
-    ts.source = ls_time_source();
-    ts.last_sync_ms = ls_time_last_sync_ms();
+    wifi.ap_running = ap_on;
+    wifi.rssi = link.connected ? sta_rssi : -127;
+    wifi.channel = link.connected ? sta_ch : 0;
+    ts.synced = t_synced;
+    ts.source = t_source;
+    ts.last_sync_ms = t_last;
 #endif
     for (int i = 0; i < 4; i++)
         if (p4_ops[i].id) {

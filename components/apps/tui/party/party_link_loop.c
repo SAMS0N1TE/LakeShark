@@ -20,8 +20,8 @@ static party_link_stats_t s_st;
 static uint32_t airtime(int len, bool bulk)
 {
     if (bulk && s_cfg.mode != PARTY_MODE_LONG) {
-        if (s_lr && (s_cfg.bulk_caps & PARTY_CAP_FLRC)) return 2 + (uint32_t)len * 8 / 650;   /* FLRC 650 kb/s */
-        return 3 + (uint32_t)len * 8 / 50;                                                    /* GFSK 50 kb/s */
+        if (s_lr && (s_cfg.bulk_caps & PARTY_CAP_FLRC)) return 7; /* fixed 255-byte FLRC325 */
+        if (s_cfg.bulk_caps & PARTY_CAP_GFSK) return 11;         /* GFSK200 */
     }
     if (s_cfg.mode == PARTY_MODE_LONG) return 120 + (uint32_t)len * 8000 / 537;  /* LoRa SF11 BW125 */
     if (s_cfg.mode == PARTY_MODE_FAST) return 8 + (uint32_t)len * 8000 / 21875;  /* LoRa SF7 BW500 */
@@ -48,6 +48,8 @@ static bool lp_send(const uint8_t *d, int len, uint8_t dst, bool bulk)
     memcpy(s->d, d, (size_t)len);
     s->len = (uint8_t)len;
     s->bulk = bulk;
+    if ((d[0] & 31) == PARTY_TALK_FRAME) s_st.voice_frames_tx++;
+    if (party_voice_type(d[0] & 31)) s_st.voice_air_ms += airtime(len, bulk);
     s_st.tx++;
     return true;
 }
@@ -75,9 +77,9 @@ static void lp_stats(party_link_stats_t *out)
     s_st.caps = PARTY_CAP_LORA | PARTY_CAP_GFSK | (s_lr ? PARTY_CAP_FLRC : 0);
     s_st.mtu = PARTY_DGRAM_MAX;
     s_st.bulk_via = s_cfg.mode == PARTY_MODE_LONG ? PARTY_VIA_LORA
-                  : s_lr && (s_cfg.bulk_caps & PARTY_CAP_FLRC) ? PARTY_VIA_FLRC : PARTY_VIA_GFSK;
+                  : s_lr && (s_cfg.bulk_caps & PARTY_CAP_FLRC) ? PARTY_VIA_FLRC : s_cfg.bulk_caps & PARTY_CAP_GFSK ? PARTY_VIA_GFSK : PARTY_VIA_LORA;
     s_st.beacon_bps = s_cfg.mode == PARTY_MODE_LONG ? 537 : s_cfg.mode == PARTY_MODE_FAST ? 21875 : 1760;
-    s_st.bulk_bps = s_st.bulk_via == PARTY_VIA_FLRC ? 650000 : s_st.bulk_via == PARTY_VIA_GFSK ? 50000 : s_st.beacon_bps;
+    s_st.bulk_bps = s_st.bulk_via == PARTY_VIA_FLRC ? 325000 : s_st.bulk_via == PARTY_VIA_GFSK ? 200000 : s_st.beacon_bps;
     *out = s_st;
 }
 

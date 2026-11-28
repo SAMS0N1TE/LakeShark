@@ -254,6 +254,8 @@ static int key1_width_fit(const ls_btn_t *b, int fit)
     char lab[32], val[24];
     key1_text(b, fit, lab, sizeof(lab), val, sizeof(val));
     const int l = (int)strlen(lab), v = (int)strlen(val);
+    /* A desk toolbar key is "[LABEL value]", as the desk kit's keys are. */
+    if (ls_dui_desk()) return 2 + l + (v ? v + 1 : 0) + (b->badge ? 1 : 0);
     return 4 + l + (v ? v + 1 : 0);
 }
 
@@ -303,8 +305,41 @@ static int key1_paint(tui_surface *sf, tui_rect clip, int x, int y,
        pressed in), the brackets' cells, so it is just as wide. */
     const bool desk = ls_dui_desk();
     int cx = x;
-    if (desk) cx++;
-    else tui_put_char(sf, clip, cx++, y, '[', TUI_ATTR(b->dim ? LS_FAINT_FG : (TUI_WHITE | TUI_BRIGHT), TUI_BLACK));
+#if LS_TUI_HAS_COMPACT
+    if (desk) {
+        /* A desk window: "[LABEL value]" like the kit's keys (ls_dui_key):
+           brackets in the scheme's accent, the words on the Button face,
+           a latched key in its title colours, the accelerator picked out.
+           Under the pointer the face lights. */
+        const bool over = !b->dim && ls_dui_over(tui_rect_intersect(clip, tui_rect_make(x, y, key1_width_fit(b, fit), 1)));
+        if (over && !focus && !changed && !b->on) {
+            const uint8_t a = ls_ink(LS_INK_SELECT_DIM, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+            cap_bg = TUI_ATTR_BG(a); ink = vink = accel = TUI_ATTR_FG(a);
+        }
+        const uint8_t face = TUI_ATTR(ink, cap_bg);
+        const uint8_t edge = b->dim ? LS_ATTR_DIM : ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        tui_put_char(sf, clip, cx++, y, '[', edge);
+        int hot = -1;
+        if (b->key && !b->dim) {
+            const char k = (char)(b->key >= 'a' && b->key <= 'z' ? b->key - 32 : b->key);
+            for (int i = 0; lab[i]; i++) {
+                const char c = (char)(lab[i] >= 'a' && lab[i] <= 'z' ? lab[i] - 32 : lab[i]);
+                if (c == k) { hot = i; break; }
+            }
+        }
+        for (int i = 0; lab[i]; i++)
+            tui_put_char(sf, clip, cx++, y, lab[i], i == hot ? TUI_ATTR(accel, cap_bg) : face);
+        if (val[0]) {
+            tui_put_char(sf, clip, cx++, y, ' ', face);
+            for (int i = 0; val[i]; i++) tui_put_char(sf, clip, cx++, y, val[i], TUI_ATTR(vink, cap_bg));
+        }
+        if (b->badge) tui_put_char(sf, clip, cx++, y, drip_glyph(), TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, cap_bg));
+        tui_put_char(sf, clip, cx++, y, ']', edge);
+        if (s_key1_mark) ls_ink_mark(tui_rect_make(x, y, cx - x, 1), LS_INK_K_FILL);
+        return cx - x;
+    }
+#endif
+    tui_put_char(sf, clip, cx++, y, '[', TUI_ATTR(b->dim ? LS_FAINT_FG : (TUI_WHITE | TUI_BRIGHT), TUI_BLACK));
     tui_put_char(sf, clip, cx++, y, ' ', cap);
     /* The shortcut, picked out in the label the way an accelerator was. */
     int hot = -1;
@@ -361,6 +396,8 @@ static int key1_rows(const ls_btn_t *btn, int n, int w, int fit)
 static void compact_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
                         int focus, int slot)
 {
+    /* A desk toolbar keeps a cell clear of the window's frame. */
+    if (ls_dui_desk() && bar.w > 8) { bar.x++; bar.w--; }
     int fit = 0;
     while (fit < 2 && key1_rows(btn, n, bar.w, fit) > bar.h) fit++;
     int x = bar.x, y = bar.y;
@@ -1719,6 +1756,67 @@ void ls_btn_tabs_slot(tui_surface *sf, tui_rect row, const ls_btn_t *btn, int n,
     }
     /* The page's top edge runs on under the rest of the row. */
     for (; x < row.x + row.w; x++) ls_box_put(sf, row, x, row.y, LS_EDGE_B, hi);
+    ls_ink_mark(row, LS_INK_K_FILL);
+}
+
+/* The same tabs as one row of words over the page, the way a TUI tab bar
+   reads: the chosen tab a raised cap in the title colours, the others plain
+   words with their accelerator, a thin rule between them. No eighth-block
+   base line (it reads as a broken underline in cells). Hits as
+   ls_btn_tabs_slot records them. Off the desk it is ls_btn_bar_slot. */
+void ls_btn_tabs_flat_slot(tui_surface *sf, tui_rect row, const ls_btn_t *btn, int n, int focus, int slot)
+{
+    if (!ls_tui_compact() || !ls_dui_desk()) { ls_btn_bar_slot(sf, row, btn, n, focus, slot); return; }
+    ls_btn_t tr_copy[TR_BTN_MAX];
+    btn = tr_buttons(btn, n, tr_copy);
+    if (slot < 0 || slot >= BTN_SLOTS) slot = 0;
+    hit_clear(s_btn_hit[slot], &s_btn_n[slot]);
+    if (!sf || n <= 0 || row.w < 6 || row.h < 1) return;
+    row.h = 1;
+    const uint8_t hi = kit_hi(), lo = kit_lo();
+    const uint8_t cap = ls_ink(LS_INK_TITLE, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLUE));
+    const uint8_t text = ls_ink(LS_INK_TEXT, KIT_TEXT);
+    const uint8_t quiet = ls_ink(LS_INK_DIM, LS_ATTR_DIM);
+    const uint8_t rule = ls_ink(LS_INK_RULE, LS_ATTR_FAINT);
+    const uint8_t accel = ls_ink(LS_INK_ACCEL, TUI_ATTR(TUI_RED, TUI_BLACK));
+    tui_fill(sf, row, ' ', KIT_TEXT);
+    int x = row.x + 1;
+    for (int i = 0; i < n && s_btn_n[slot] < MAX_HITS; i++) {
+        char lab[32], val[24];
+        key1_text(&btn[i], 0, lab, sizeof(lab), val, sizeof(val));
+        const int lw = (int)strlen(lab), vw = (int)strlen(val);
+        const int w = 2 + lw + (vw ? vw + 1 : 0) + 2;          /* edge, pad, words, pad, edge */
+        if (x + w > row.x + row.w) break;
+        const bool on = btn[i].on;
+        const uint8_t face = on ? cap : btn[i].dim ? quiet
+                           : i == focus ? ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)) : text;
+        if (on) ls_box_put(sf, row, x, row.y, LS_EDGE_L, hi);
+        else if (i && !btn[i - 1].on) ls_box_put(sf, row, x, row.y, LS_BOX_V, rule);
+        int cx = x + 1;
+        tui_put_char(sf, row, cx++, row.y, ' ', on ? cap : text);
+        int hot = -1;
+        if (btn[i].key && !btn[i].dim) {
+            const char k = (char)(btn[i].key >= 'a' && btn[i].key <= 'z' ? btn[i].key - 32 : btn[i].key);
+            for (int j = 0; lab[j]; j++) {
+                const char c = (char)(lab[j] >= 'a' && lab[j] <= 'z' ? lab[j] - 32 : lab[j]);
+                if (c == k) { hot = j; break; }
+            }
+        }
+        for (int j = 0; lab[j]; j++)
+            tui_put_char(sf, row, cx++, row.y, lab[j], j == hot && !on ? TUI_ATTR(TUI_ATTR_FG(accel), TUI_ATTR_BG(text)) : face);
+        if (vw) {
+            tui_put_char(sf, row, cx++, row.y, ' ', face);
+            for (int j = 0; val[j]; j++) tui_put_char(sf, row, cx++, row.y, val[j], on ? cap : quiet);
+        }
+        tui_put_char(sf, row, cx++, row.y, ' ', on ? cap : text);
+        if (on) ls_box_put(sf, row, cx, row.y, LS_EDGE_R, lo);
+        const int k = s_btn_n[slot];
+        s_btn_enabled[slot][k] = !btn[i].dim;
+        s_btn_keys[slot][k] = btn[i].key;
+        s_btn_hit[slot][k] = (hit_t){(int16_t)x, (int16_t)row.y, (int16_t)(x + w - 1), (int16_t)row.y};
+        s_btn_n[slot]++;
+        x += w;
+    }
     ls_ink_mark(row, LS_INK_K_FILL);
 }
 

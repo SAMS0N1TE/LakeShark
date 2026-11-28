@@ -177,3 +177,7 @@ sim.bmp
 
 # Native ELF loader is fetched from its pinned IDF component dependency.
 /managed_components/espressif__elf_loader/
+
+# host test output written to the repo root
+/test_wd_replay_dir/
+/lf_packs_root/

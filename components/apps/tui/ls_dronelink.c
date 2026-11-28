@@ -56,7 +56,7 @@ static bool tune(void) {
     return ls_lora_configure(&cfg)==ESP_OK && ls_lora_receive()==ESP_OK;
 }
 void ls_dronelink_suspend(void) {
-    if(held) {release();resume=true;retry_at=0;status(0);}
+    if(held || waiting) {resume=held;release();retry_at=0;status(0);}
 }
 void ls_dronelink_tick(bool enabled,int64_t now) {
     if(!enabled) {release();resume=false;status(0);return;}

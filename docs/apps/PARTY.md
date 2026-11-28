@@ -82,6 +82,37 @@ CLEAR HELP, and it always sounds on the other boards.
 **FILES** sends a file from `/sdcard/party/share`, up to 64 KB, to the whole
 party. Files received go into `/sdcard/party`.
 
+## VOICE
+
+Push-to-talk broadcasts 8 kHz mono audio to the party. A press lasts up to
+30 seconds. Release before pressing again. A board that heard another
+talker in the last 300 ms waits. If two people press together, the lower
+member number keeps the channel. NANO can listen.
+
+VOICE uses FLRC on an all-LR2021 party and GFSK in a mixed party. LONG
+uses LoRa and has insufficient bandwidth for the 32 kb/s audio stream.
+A short authenticated announcement on LoRa brings listeners to the fast
+mode. The link repeats this rendezvous during longer talks so a listener
+can catch up. Voice has its own transmit-time counter. The regional link
+limit still applies.
+
+The backend in `party_core.h` exposes `party_ptt_down()`, `party_ptt_up()`
+and `party_voice_stats(&snapshot)`. Call down on the press edge and up on
+release, including after a collision or timeout. The snapshot copies the
+state, reason, talker ID, 0-100 input and output peaks, counters, estimated
+latency and remaining whole seconds. The latency estimate includes a
+frame and 150 ms of playout buffering. It excludes radio setup and codec
+wake time.
+
+On a dev-console image, join both boards with `party join "fox den 7"`.
+Check `party status`, then run `party voice send /sdcard/test.wav` on the
+sender. PCM WAV input can be mono or stereo at common rates. The board
+converts the first 30 seconds to 8 kHz before taking the channel.
+`party voice stats` reports counters for this join. The receiver writes
+the played audio, including concealed frames, as 16-bit mono PCM to
+`/sdcard/party/voice/last.wav` after the talk. `party leave` ends the
+bench session. Joining from the console leaves saved profiles alone.
+
 ## OPTIONS
 
 - **PROFILE**, **PROFILE NAME**, **PARTY NAME**, **PARTY CODE**, **CALL

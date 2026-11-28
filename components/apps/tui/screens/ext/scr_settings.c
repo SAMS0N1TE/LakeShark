@@ -833,9 +833,22 @@ static void panel_sound(tui_surface *sf, tui_rect r, uint8_t hue)
 }
 
 /* The pack drawn as a cell: filled to the charge, green to red. */
+/* Art (the battery, the current graph) on the desk: its rows are black
+   glass and its inks its own, the same in every scheme. */
+static uint8_t art_ink(uint8_t a) { return ls_dui_desk() ? a : ls_ink_hue(a); }
+static void art_ground(tui_surface *sf, tui_rect r)
+{
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) ls_dui_art_ground(sf, r);
+#else
+    (void)sf; (void)r;
+#endif
+}
+
 static void battery_art(tui_surface *sf, tui_rect r, int x, int y, int w, int pct, bool charging)
 {
     if (w < 6) return;
+    art_ground(sf, tui_rect_intersect(r, tui_rect_make(x, y, w, 3)));
     const uint8_t fill = pct > 50 ? (TUI_GREEN | TUI_BRIGHT) : pct > 20 ? (TUI_YELLOW | TUI_BRIGHT) : (TUI_RED | TUI_BRIGHT);
     const uint8_t edge = TUI_ATTR(TUI_WHITE, TUI_BLACK);
     const int in = w - 3, lit = (pct * in + 50) / 100;
@@ -849,7 +862,7 @@ static void battery_art(tui_surface *sf, tui_rect r, int x, int y, int w, int pc
     tui_put_char(sf, r, x + in + 2, y + 1, LS_TUI_SHADE_FULL, edge);
     for (int c = 0; c < in; c++)
         tui_put_char(sf, r, x + 1 + c, y + 1, c < lit ? LS_TUI_SHADE_FULL : LS_TUI_SHADE_25,
-                     ls_ink_hue(TUI_ATTR(c < lit ? fill : LS_FAINT_FG, TUI_BLACK)));
+                     art_ink(TUI_ATTR(c < lit ? fill : LS_FAINT_FG, TUI_BLACK)));
     if (charging) tui_put_char(sf, r, x + 1 + in / 2, y + 1, '+', TUI_ATTR(TUI_BLACK, fill));
 }
 
@@ -898,8 +911,9 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue)
     int peak = 1;
     for (int i = 0; i < n; i++) { const int a = h[i] < 0 ? -h[i] : h[i]; if (a > peak) peak = a; }
     const int scale = (peak + 99) / 100 * 100;
+    art_ground(sf, tui_rect_intersect(r, tui_rect_make(r.x, gy, r.w, gh + 1)));
     snprintf(v, sizeof(v), ls_tr("CURRENT  %d min  top %d mA"), n, scale);
-    tui_put_str(sf, r, r.x, gy, v, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    tui_put_str(sf, r, r.x, gy, v, ls_dui_desk() ? TUI_ATTR(HUE_HI(hue), TUI_BLACK) : ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     const int cols = r.w < n / 2 + 1 ? r.w : (n + 1) / 2;
     const int first = n - cols * 2 < 0 ? 0 : n - cols * 2;
     const int levels = gh * 4;
@@ -919,7 +933,7 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue)
                 if (k > 0) bits |= ls_braille_column((unsigned)k, half);
             }
             if (bits) ls_braille_put(sf, r, r.x + c, gy + gh - row, (int16_t)(0x2800 | bits),
-                                     ls_ink_hue(TUI_ATTR(row >= gh * 3 / 4 ? (TUI_YELLOW | TUI_BRIGHT) : HUE_HI(hue), TUI_BLACK)));
+                                     art_ink(TUI_ATTR(row >= gh * 3 / 4 ? (TUI_YELLOW | TUI_BRIGHT) : HUE_HI(hue), TUI_BLACK)));
         }
     }
 }
@@ -1255,52 +1269,85 @@ static void draw_compact(tui_surface *sf, tui_rect body, const set_page_t *pg)
     }
 }
 
-/* A desk window: the settings as a property list in a white well, a
-   header like a list view's, the page's live panel in a group box beside
-   it, and what the chosen row does in the window's status bar. */
+#if LS_TUI_HAS_COMPACT
+/* A desk window: a property sheet the way Control Panel lays one out. The
+   categories in a list well down the left (General is the quick settings,
+   the rest the pages), the chosen one's settings in a group box holding a
+   list well with a header like a list view's, the page's live panel in a
+   group box under it, and what the chosen row does in the window's status
+   bar. On General, Down past the last setting walks the category list. */
+static void title_case(char *out, size_t n, const char *s)
+{
+    size_t k = 0;
+    bool first = true;
+    for (; s && *s && k + 1 < n; s++) {
+        char c = *s;
+        if (!first && c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        first = c == ' ';
+        out[k++] = c;
+    }
+    out[k] = 0;
+}
+
 static void draw_desk(tui_surface *sf, tui_rect body, const set_page_t *pg)
 {
     tui_fill(sf, body, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    const bool side = body.w >= 78 + 30 && s_page != SETP_ROOT && pg->panel && body.h >= 10;
-    const int w = side ? 78 : body.w;
-    const tui_rect in = ls_dui_well(sf, tui_rect_make(body.x, body.y, w, body.h), NULL);
-    /* the header: two columns on the button face */
     const uint8_t head = ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_WHITE));
+    const uint8_t text = ls_ink(LS_INK_TEXT, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    const uint8_t bar = ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_WHITE, TUI_BLUE));
+    char name[32];
+    body = tui_rect_make(body.x, body.y + 1, body.w, body.h - 2);       /* a cell of face above and below */
+
+    /* The categories. */
+    const int nw = body.w >= 70 ? 20 : 16;
+    const tui_rect nav = ls_dui_well(sf, tui_rect_make(body.x, body.y, nw, body.h), NULL);
+    tui_fill(sf, tui_rect_make(nav.x, nav.y, nav.w, 1), ' ', head);
+    tui_put_str(sf, nav, nav.x + 1, nav.y, ls_tr("Category"), head);
+    const int on = s_page == SETP_ROOT && s_sel >= s_vis_n ? s_sel - s_vis_n + 1 : s_page;
+    for (int c = 0; c <= N_CARDS && nav.y + 1 + c < nav.y + nav.h; c++) {
+        const set_page_t *cp = &SET_PAGES[c];
+        const tui_rect row = tui_rect_make(nav.x, nav.y + 1 + c, nav.w, 1);
+        const bool sel = c == on;
+        const uint8_t band = ls_dui_line(sf, row, sel, true);
+        if (sel) tui_fill(sf, row, ' ', bar);
+        ls_box_put(sf, row, row.x + 1, row.y, LS_SHAPE_SQUARE, band ? band : TUI_ATTR(HUE_HI(cp->hue), TUI_BLACK));
+        title_case(name, sizeof(name), c ? ls_tr(cp->title) : "General");
+        tui_put_str(sf, row, row.x + 3, row.y, name, band ? band : text);
+        if (c) hit_add(row, -1, c);
+        else if (s_page != SETP_ROOT) s_back = row;
+    }
+
+    /* The chosen page. */
+    const tui_rect rr = tui_rect_make(body.x + nw + 1, body.y, body.w - nw - 1, body.h);
+    const bool panel = s_page != SETP_ROOT && pg->panel && rr.h >= 18;
+    const int ph = panel ? 9 : 0;
+    title_case(name, sizeof(name), s_page == SETP_ROOT ? "General" : ls_tr(pg->title));
+    const tui_rect g = ls_dui_group(sf, tui_rect_make(rr.x, rr.y, rr.w, rr.h - ph), name);
+    if (s_page != SETP_ROOT && pg->what) {
+        tui_put_str(sf, g, g.x + 1, g.y, ls_tr(pg->what), ls_ink(LS_INK_DIM, LS_ATTR_DIM));
+    }
+    const int top = s_page != SETP_ROOT && pg->what ? 2 : 1;
+    const tui_rect in = ls_dui_well(sf, tui_rect_make(g.x + 1, g.y + top, g.w - 2, g.h - top - 1), NULL);
     tui_fill(sf, tui_rect_make(in.x, in.y, in.w, 1), ' ', head);
-    tui_put_str(sf, in, in.x + 1, in.y, ls_tr(s_page == SETP_ROOT ? "Setting" : pg->title), head);
+    tui_put_str(sf, in, in.x + 1, in.y, ls_tr("Setting"), head);
     tui_put_str(sf, in, in.x + 20, in.y, ls_tr("Value"), head);
     tui_put_char(sf, in, in.x + 19, in.y, '|', head);
-    const int x = in.x, rw = in.w;
     int y = in.y + 1;
-    if (s_page != SETP_ROOT) {
-        s_back = tui_rect_make(x, y, rw, 1);
-        tui_put_str(sf, in, x + 1, y++, ls_tr("< SETTINGS"), ls_ink_hue(TUI_ATTR(HUE_HI(pg->hue), TUI_BLACK)));
-    }
     for (int k = 0; k < s_vis_n && y < in.y + in.h; k++, y++) {
-        const tui_rect row = tui_rect_make(x, y, rw, 1);
+        const tui_rect row = tui_rect_make(in.x, y, in.w, 1);
         line_draw(sf, row, &pg->items[s_vis[k]], s_vis[k], pg->hue, s_sel == k);
         hit_add(row, s_vis[k], -1);
     }
-    if (s_page == SETP_ROOT)
-        for (int c = 0; c < N_CARDS && y < in.y + in.h; c++, y++) {
-            const set_page_t *cp = &SET_PAGES[c + 1];
-            const tui_rect row = tui_rect_make(x, y, rw, 1);
-            const bool sel = s_sel == s_vis_n + c;
-            const uint8_t bar = ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_WHITE, TUI_BLUE));
-            if (sel) tui_fill(sf, row, ' ', bar);
-            tui_put_str(sf, row, row.x + 1, y, ls_tr(cp->title), sel ? bar : TUI_ATTR(HUE_HI(cp->hue), TUI_BLACK));
-            tui_put_str(sf, row, row.x + 20, y, ls_tr(cp->what), sel ? bar : TUI_ATTR(TUI_WHITE, TUI_BLACK));
-            tui_put_char(sf, row, row.x + row.w - 2, y, '>', sel ? bar : TUI_ATTR(HUE_HI(cp->hue), TUI_BLACK));
-            hit_add(row, -1, c + 1);
-        }
-    if (side) {
-        const tui_rect g = ls_dui_group(sf, tui_rect_make(body.x + w + 1, body.y, body.w - w - 1, 9), ls_tr(pg->title));
-        pg->panel(sf, tui_rect_make(g.x + 1, g.y, g.w - 2, g.h), pg->hue);
+    if (!s_vis_n) ls_dui_empty(sf, tui_rect_make(in.x, in.y + 1, in.w, in.h - 1), "Nothing to set here on this board.", NULL);
+    if (panel) {
+        const tui_rect pgx = ls_dui_group(sf, tui_rect_make(rr.x, rr.y + rr.h - ph, rr.w, ph), "Now");
+        pg->panel(sf, tui_rect_make(pgx.x + 1, pgx.y, pgx.w - 2, pgx.h), pg->hue);
     }
     /* what the chosen row does */
     if (s_sel < s_vis_n) ls_tui_status_set(ls_tr(help_for(pg->items[s_vis[s_sel]].label)), NULL);
     else if (s_page == SETP_ROOT && s_sel - s_vis_n < N_CARDS) ls_tui_status_set(ls_tr(SET_PAGES[s_sel - s_vis_n + 1].what), NULL);
 }
+#endif /* LS_TUI_HAS_COMPACT */
 
 /* The hint row: SETTINGS' keys, or the report sheet's while it is up. */
 #define SET_HINT "TAP to change  UP DOWN ENTER  < > step  ESC back"
@@ -1323,7 +1370,9 @@ static void draw(tui_surface *sf, tui_rect area)
     if (s_page == SETP_POWER) services_refresh();
     visible_refresh();
     if (s_sel >= entries()) s_sel = entries() ? entries() - 1 : 0;
+#if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && area.w >= 40 && area.h >= 8) { draw_desk(sf, tui_rect_make(area.x + 1, area.y, area.w - 2, area.h), pg); return; }
+#endif
     ls_panel_box(sf, area, NULL, pg->hue);
     if (area.h < 6 || area.w < 18) return;
     const tui_rect body = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);

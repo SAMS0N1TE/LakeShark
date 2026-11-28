@@ -174,12 +174,18 @@ typedef struct {
 
 /* ---- life ---- */
 bool party_init(void);                 /* allocates; false when out of memory */
+/* party_init without reading profiles.bin: the screen reads it off its own
+   task (a card open, ~100 ms on a busy card) and hands it in with
+   party_prof_take. Until then the profiles are pending: none are listed and
+   nothing saves, so an early leave cannot write an empty file over them. */
+bool party_init_deferred(void);
 const party_t *party_state(void);      /* read under party_io_lock() */
 bool party_start(void);                /* with the current profile */
+bool party_start_profile(const party_prof_t *pr); /* transient bench profile */
 void party_stop(void);
 bool party_running(void);
 /* One service pass: how long until the next one wants to run (ms), 0 once
-   the party has stopped. 20 while the motor plays a pattern, else 100. */
+   the party has stopped. 10 during voice, 20 for the motor, else 100. */
 int  party_tick(void);
 
 /* ---- profiles (UI task) ---- */
@@ -193,10 +199,36 @@ void party_prof_defaults(party_prof_t *p);
 void party_prof_preset(party_prof_t *p, int preset);   /* WATCH FOR presets, see party_preset_name */
 const char *party_preset_name(int preset);
 int  party_preset_count(void);
-bool party_prof_save(void);
-void party_prof_load(void);
+bool party_prof_save(void);           /* false while pending */
+void party_prof_load(void);           /* read and take, here */
+/* profiles.bin as read: party_prof_read touches no party state, so any task
+   may call it; party_prof_take (UI task) puts it in place and ends pending. */
+typedef struct { int n, cur; party_prof_t profs[PARTY_PROFILES]; } party_prof_file_t;
+bool party_prof_read(party_prof_file_t *out);   /* false: no card, no file or not ours (n = 0) */
+void party_prof_take(const party_prof_file_t *in);
+bool party_prof_pending(void);
 /* A setting of the running party changed: send it to the others now. */
 void party_prof_applied(void);
+
+typedef enum {
+    PARTY_VOICE_IDLE, PARTY_VOICE_TALKING, PARTY_VOICE_LISTENING,
+    PARTY_VOICE_BUSY, PARTY_VOICE_UNAVAILABLE
+} party_voice_state_t;
+
+typedef struct {
+    party_voice_state_t state;
+    const char *why;                 /* static text, safe after returning */
+    uint8_t talker, mic_level, rx_level, seconds_left; /* member ID, peaks 0..100 */
+    uint16_t latency_ms;             /* jitter delay + packet duration, excludes radio setup */
+    /* Per join: transmitted frames, unique received, concealed/skipped, late,
+       rejected or expired frames and estimated time on air. */
+    uint32_t sent, received, lost, late, tx_dropped, voice_air_ms;
+} party_voice_stats_t;
+
+/* Call down once per press and up on release. Both and the snapshot take their own lock. */
+party_voice_state_t party_ptt_down(void);
+void party_ptt_up(void);
+void party_voice_stats(party_voice_stats_t *out);
 
 /* ---- doing things ---- */
 void party_mark(int cls, const char *label);   /* a ping of where I am */

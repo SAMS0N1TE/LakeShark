@@ -896,9 +896,279 @@ static int page_count(void)
     return n;
 }
 
+/* TRAFFIC: the pages this screen has seen, under the list while it has
+   room. Every mark is a decoded page: the pager's LCD shows the newest, its
+   lamp lights for three seconds when one lands, the timeline is arrivals
+   per minute over the last half hour and the RICs are counted as they come.
+   Nothing moves until a page arrives except the timeline sliding with the
+   clock. The ring holds sixteen; arrivals are tallied here as they appear in
+   it, so the tally covers this boot while the pager page was drawn. */
+#define TRAFFIC_ARRIVALS 256
+#define TRAFFIC_RICS     12
+#define TRAFFIC_WIN_S    (30 * 60)
+typedef struct { int64_t ts; char type; } traffic_hit_t;
+typedef struct { uint32_t ric; uint16_t n; char type; int64_t last; } traffic_ric_t;
+static EXT_RAM_BSS_ATTR traffic_hit_t s_tr_hit[TRAFFIC_ARRIVALS];
+static EXT_RAM_BSS_ATTR traffic_ric_t s_tr_ric[TRAFFIC_RICS];
+static int s_tr_nhit, s_tr_head, s_tr_nric;
+static uint32_t s_tr_total, s_tr_alpha, s_tr_num, s_tr_tone, s_tr_b512, s_tr_b1200, s_tr_b2400;
+static int64_t s_tr_seen_ts = -1;  /* the newest page already tallied */
+static uint32_t s_tr_seen_ric;
+
+static void traffic_take(void)
+{
+    const int n = page_count();
+    /* New pages are the ones above the last tallied one; when it has left
+       the ring (or the ring was cleared) every page there is new. */
+    int fresh = n;
+    for (int i = 0; i < n; i++) {
+        const fm_page_t *pg = page_at(i);
+        if (pg && pg->ts_us == s_tr_seen_ts && pg->address == s_tr_seen_ric) { fresh = i; break; }
+    }
+    /* Oldest first, so the tally reads in arrival order. */
+    for (int i = fresh - 1; i >= 0; i--) {
+        const fm_page_t *pg = page_at(i);
+        if (!pg) continue;
+        s_tr_seen_ts = pg->ts_us;
+        s_tr_seen_ric = pg->address;
+        s_tr_total++;
+        const char t = pg->type ? pg->type : '?';
+        if (t == 'A') s_tr_alpha++; else if (t == 'N') s_tr_num++; else if (t == 'T') s_tr_tone++;
+        if (pg->baud == 512) s_tr_b512++; else if (pg->baud == 1200) s_tr_b1200++; else if (pg->baud == 2400) s_tr_b2400++;
+        s_tr_hit[s_tr_head] = (traffic_hit_t){ pg->ts_us, t };
+        s_tr_head = (s_tr_head + 1) % TRAFFIC_ARRIVALS;
+        if (s_tr_nhit < TRAFFIC_ARRIVALS) s_tr_nhit++;
+        int k = 0;
+        while (k < s_tr_nric && s_tr_ric[k].ric != pg->address) k++;
+        if (k == s_tr_nric) {
+            if (s_tr_nric < TRAFFIC_RICS) s_tr_nric++;
+            else {                  /* full: the quietest, oldest goes */
+                k = 0;
+                for (int j = 1; j < TRAFFIC_RICS; j++)
+                    if (s_tr_ric[j].n < s_tr_ric[k].n || (s_tr_ric[j].n == s_tr_ric[k].n && s_tr_ric[j].last < s_tr_ric[k].last)) k = j;
+            }
+            s_tr_ric[k] = (traffic_ric_t){ pg->address, 0, t, 0 };
+        }
+        s_tr_ric[k].n++;
+        s_tr_ric[k].type = t;
+        s_tr_ric[k].last = pg->ts_us;
+    }
+}
+
+static uint8_t type_hue(char t)
+{
+    return t == 'A' ? TUI_GREEN : t == 'N' ? TUI_YELLOW : t == 'T' ? TUI_MAGENTA : TUI_RED;
+}
+
+/* The pager, drawn in oblique: 22 columns by 8 rows, its top face and
+   right side a cell deep. */
+static void traffic_pager(tui_surface *sf, tui_rect clip, int x, int y, const fm_page_t *pg, bool lamp)
+{
+    static const char *const ART[8] = {
+        " ____________________",
+        "/___________________/|",
+        "| .---------------. ||",
+        "| |               | ||",
+        "| |               | ||",
+        "| '---------------' ||",
+        "|  [<]   (o)   [>]  ||",
+        "'-------------------'/",
+    };
+    const uint8_t edge = TUI_ATTR(TUI_CYAN, TUI_BLACK), top_face = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t side = TUI_ATTR(TUI_BLUE | TUI_BRIGHT, TUI_BLACK), glass = TUI_ATTR(TUI_GREEN, TUI_BLACK);
+    const uint8_t lcd = TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK), key = TUI_ATTR(TUI_YELLOW, TUI_BLACK);
+    for (int i = 0; i < 8; i++) tui_put_str(sf, clip, x, y + i, ART[i], i < 2 ? top_face : edge);
+    for (int i = 1; i < 8; i++) tui_put_char(sf, clip, x + 21, y + i, i == 7 ? '/' : '|', side);
+    tui_put_str(sf, clip, x + 2, y + 2, ".---------------.", glass);
+    tui_put_str(sf, clip, x + 2, y + 5, "'---------------'", glass);
+    for (int i = 3; i <= 4; i++) {
+        tui_put_char(sf, clip, x + 2, y + i, '|', glass);
+        tui_put_char(sf, clip, x + 18, y + i, '|', glass);
+    }
+    tui_put_str(sf, clip, x + 3, y + 6, "[<]", key);
+    tui_put_str(sf, clip, x + 15, y + 6, "[>]", key);
+    tui_put_char(sf, clip, x + 10, y + 6, lamp ? '*' : 'o',
+                 lamp ? TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_FAINT);
+    char l1[16], l2[16];
+    if (pg) {
+        snprintf(l1, sizeof(l1), "%-9lu %c", (unsigned long)pg->address, pg->type ? pg->type : '?');
+        snprintf(l2, sizeof(l2), "%-13.13s", pg->text);
+    } else {
+        snprintf(l1, sizeof(l1), "---------");
+        snprintf(l2, sizeof(l2), "NO PAGES YET");
+    }
+    tui_put_str(sf, clip, x + 4, y + 3, l1, pg ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_FAINT);
+    tui_put_str(sf, clip, x + 4, y + 4, l2, pg ? lcd : LS_ATTR_FAINT);
+}
+
+static void draw_traffic(tui_surface *sf, tui_rect r)
+{
+    ls_panel_box(sf, r, "TRAFFIC", TUI_YELLOW);
+    const int64_t now = esp_timer_get_time();
+    const fm_page_t *top = page_count() ? page_at(0) : NULL;
+    const bool lamp = top && now - top->ts_us < 3000000;
+    const int x = r.x + 2, w = r.w - 4;
+    int y = r.y + 1;
+    char t[64];
+
+    /* The pager and, beside it, what came. */
+    traffic_pager(sf, r, x, y, top, lamp);
+    const int sx = x + 25, sw = r.x + r.w - 2 - sx;
+    if (sw >= 14) {
+        snprintf(t, sizeof(t), "%lu", (unsigned long)s_tr_total);
+        tui_put_str(sf, r, sx, y + 1, "PAGES", LS_ATTR_DIM);
+        tui_put_str(sf, r, sx + 7, y + 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        snprintf(t, sizeof(t), "%d", s_tr_nric);
+        tui_put_str(sf, r, sx, y + 2, "RICS", LS_ATTR_DIM);
+        tui_put_str(sf, r, sx + 7, y + 2, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        static const char TY[3] = { 'A', 'N', 'T' };
+        const uint32_t tn[3] = { s_tr_alpha, s_tr_num, s_tr_tone };
+        int cx = sx;
+        for (int i = 0; i < 3; i++) {
+            snprintf(t, sizeof(t), "%c%lu ", TY[i], (unsigned long)tn[i]);
+            tui_put_str(sf, r, cx, y + 4, t, TUI_ATTR(type_hue(TY[i]) | (tn[i] ? TUI_BRIGHT : 0), TUI_BLACK));
+            cx += (int)strlen(t);
+        }
+        snprintf(t, sizeof(t), "%lu/%lu/%lu bd", (unsigned long)s_tr_b512, (unsigned long)s_tr_b1200,
+                 (unsigned long)s_tr_b2400);
+        tui_put_str(sf, r, sx, y + 5, "512/1200/2400", LS_ATTR_FAINT);
+        tui_put_str(sf, r, sx, y + 6, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        if (top) {
+            const long ago = (long)((now - top->ts_us) / 1000000);
+            if (ago < 60) snprintf(t, sizeof(t), "last %lds ago", ago);
+            else if (ago < 3600) snprintf(t, sizeof(t), "last %ldm ago", ago / 60);
+            else snprintf(t, sizeof(t), "last %ldh ago", ago / 3600);
+        } else snprintf(t, sizeof(t), "waiting");
+        tui_put_str(sf, r, sx, y + 7, t, lamp ? TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+    }
+    y += 9;
+
+    /* Arrivals per slice of the last half hour, two braille rows tall. */
+    if (y + 2 < r.y + r.h - 1 && w >= 20) {
+        snprintf(t, sizeof(t), " PAGES / LAST 30 MIN ");
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        enum { MAXB = 256 };
+        static EXT_RAM_BSS_ATTR uint8_t cnt[MAXB];
+        static EXT_RAM_BSS_ATTR char ty[MAXB];
+        const int bins = w * 2 > MAXB ? MAXB : w * 2;
+        memset(cnt, 0, sizeof(cnt));
+        memset(ty, 0, sizeof(ty));
+        for (int i = 0; i < s_tr_nhit; i++) {
+            const traffic_hit_t *h = &s_tr_hit[(s_tr_head - 1 - i + TRAFFIC_ARRIVALS) % TRAFFIC_ARRIVALS];
+            const int64_t age = (now - h->ts) / 1000000;
+            if (age < 0 || age >= TRAFFIC_WIN_S) continue;
+            const int b = bins - 1 - (int)(age * bins / TRAFFIC_WIN_S);
+            if (cnt[b] < 255) cnt[b]++;
+            if (!ty[b]) ty[b] = h->type;
+        }
+        int peak = 1;
+        for (int b = 0; b < bins; b++) if (cnt[b] > peak) peak = cnt[b];
+        for (int c = 0; c < bins / 2; c++) {
+            unsigned hi = 0, lo = 0;
+            char tc = 0;
+            for (int half = 0; half < 2; half++) {
+                const int b = c * 2 + half, n = cnt[b];
+                if (!n) continue;
+                if (!tc) tc = ty[b];
+                int lv = 1 + (n - 1) * 7 / (peak > 1 ? peak - 1 : 1);
+                if (lv > 8) lv = 8;
+                for (int k = 0; k < lv; k++) {
+                    if (k < 4) lo |= ls_braille_dot((unsigned)k, half);
+                    else hi |= ls_braille_dot((unsigned)(k - 4), half);
+                }
+            }
+            const uint8_t at = TUI_ATTR(type_hue(tc) | TUI_BRIGHT, TUI_BLACK);
+            if (hi) ls_braille_put(sf, r, x + c, y, (int16_t)(0x2800 | hi), at);
+            if (lo) ls_braille_put(sf, r, x + c, y + 1, (int16_t)(0x2800 | lo), at);
+            else tui_put_char(sf, r, x + c, y + 1, '_', LS_ATTR_FAINT);
+        }
+        y += 2;
+        for (int c = 0; c < w; c++)
+            tui_put_char(sf, r, x + c, y, c % 10 == 0 ? '+' : '-', TUI_ATTR(TUI_BLUE, TUI_BLACK));
+        tui_put_str(sf, r, x, y, "-30m", LS_ATTR_DIM);
+        tui_put_str(sf, r, x + w / 2 - 2, y, "-15m", LS_ATTR_DIM);
+        tui_put_str(sf, r, x + w - 3, y, "now", LS_ATTR_DIM);
+        y += 2;
+    }
+
+    /* Who is paged most: RIC, a line meter of its share, the last type. */
+    if (y + 1 < r.y + r.h - 1 && w >= 30) {
+        tui_put_str(sf, r, x, y++, "BUSIEST RICS", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        int order[TRAFFIC_RICS];
+        for (int i = 0; i < s_tr_nric; i++) order[i] = i;
+        for (int i = 1; i < s_tr_nric; i++) {
+            const int v = order[i];
+            int j = i;
+            while (j > 0 && s_tr_ric[order[j - 1]].n < s_tr_ric[v].n) { order[j] = order[j - 1]; j--; }
+            order[j] = v;
+        }
+        const int most = s_tr_nric ? s_tr_ric[order[0]].n : 1;
+        if (!s_tr_nric) tui_put_str(sf, r, x, y, "none yet: each RIC lands here as it is paged", LS_ATTR_FAINT);
+        for (int i = 0; i < s_tr_nric && y < r.y + r.h - 1; i++, y++) {
+            const traffic_ric_t *q = &s_tr_ric[order[i]];
+            const uint8_t hue = type_hue(q->type);
+            snprintf(t, sizeof(t), "%-9lu", (unsigned long)q->ric);
+            tui_put_str(sf, r, x, y, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+            const int mw = w - 18;
+            tui_put_char(sf, r, x + 10, y, '[', LS_ATTR_FAINT);
+            const int lit = (int)((long)q->n * mw / most);
+            for (int k = 0; k < mw; k++)
+                tui_put_char(sf, r, x + 11 + k, y, k < lit ? '=' : '.',
+                             k < lit ? TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(hue, TUI_BLACK));
+            tui_put_char(sf, r, x + 11 + mw, y, ']', LS_ATTR_FAINT);
+            snprintf(t, sizeof(t), "%3u%c", (unsigned)q->n, q->type);
+            tui_put_str(sf, r, x + w - 4, y, t, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        }
+    }
+}
+
+/* Who has the SDR while FM waits for it, and the key that frees it. A page
+   list that only said "listening..." while RF SURVEY held the RTL-SDR read
+   as a dead receiver (user report, 3.2.1). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n);
+void ls_radios_open(void);
+static const char *s_held_id;          /* the dongle another app holds, NULL when none */
+static char s_held_app[24];
+static tui_rect s_free;                /* the STOP key under the list */
+static bool sdr_held(char *out, size_t n)
+{
+    s_held_id = NULL;
+    ls_iq_control_status_t st;
+    fm_get_receiver_status(&st);
+    if (s_lora_pager || st.receiver_streaming || st.receiver_error != LS_RADIO_ERR_BUSY) return false;
+    static const char *const ids[2] = { LS_RADIO_ENDPOINT_RTL_USB, LS_RADIO_ENDPOINT_HACKRF_USB };
+    for (int i = 0; i < 2; i++) {
+        if (!ls_radios_holder(ids[i], s_held_app, sizeof(s_held_app))) continue;
+        s_held_id = ids[i];
+        snprintf(out, n, "%s has the %s", s_held_app, i ? "HackRF" : "RTL-SDR");
+        return true;
+    }
+    return false;
+}
+/* The key under "listening...": RADIOS, where the holder's STOP is. */
+static void draw_free(tui_surface *sf, tui_rect list)
+{
+    s_free = tui_rect_make(0, 0, 0, 0);
+    if (!s_held_id || list.h < 9 || list.w < 24) return;
+    char t[40];
+    snprintf(t, sizeof(t), " RADIOS: STOP %.12s  x ", s_held_app);
+    const int w = (int)strlen(t) + 2;
+    const tui_rect b = tui_rect_make(list.x + 2, list.y + 5, w, 3);
+    tui_box(sf, b, NULL, TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+    tui_put_str(sf, b, b.x + 1, b.y + 1, t, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    s_free = b;
+}
+static bool free_sdr(void)
+{
+    if (!s_held_id) return false;
+    ls_radios_open();
+    return true;
+}
+
 static void draw_pages(tui_surface *sf, tui_rect whole)
 {
     rx_pages_refind(&s_pv, &FM_PAGES);
+    traffic_take();
     tape_sample();
 
     s_pv.list = tui_rect_make(0, -1, 0, 0);
@@ -936,7 +1206,27 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
                           ls_lora_chip() != LS_LORA_CHIP_LR20XX;
     if (flex_sdr) LS_SNPRINTF(t_scr_fm_flex_needs_an_sdr, why, sizeof(why), "FLEX needs an SDR; the %s reads POCSAG",
                            ls_rsel_name(LS_RSEL_LORA));
-    rx_pages_list(&s_pv, &FM_PAGES, sf, area, box, flex_sdr ? why : NULL);
+    const char *empty = flex_sdr ? why : sdr_held(why, sizeof(why)) ? why : NULL;
+    /* Tall enough: the list takes the rows its pages need (and keeps at
+       least four of them), TRAFFIC the rest. A full list still leaves
+       TRAFFIC its pager and timeline. */
+    if (area.h >= 26 && area.w >= 44) {
+        const int n = page_count();
+        int need = 3 + (n ? n : 2) * rx_pages_row_h();
+        const int min_list = 3 + 4 * rx_pages_row_h();
+        if (n >= 4 && need < min_list) need = min_list;
+        int th = area.h - need;
+        if (th < 14) th = 14;
+        if (th > area.h - 8) th = area.h - 8;
+        if (th >= 12) {
+            rx_pages_list(&s_pv, &FM_PAGES, sf, tui_rect_make(area.x, area.y, area.w, area.h - th), box, empty);
+            if (!page_count()) draw_free(sf, tui_rect_make(area.x, area.y, area.w, area.h - th));
+            draw_traffic(sf, tui_rect_make(area.x, area.y + area.h - th, area.w, th));
+            return;
+        }
+    }
+    rx_pages_list(&s_pv, &FM_PAGES, sf, area, box, empty);
+    if (!page_count()) draw_free(sf, area);
 }
 
 static void draw_sweep(tui_surface *sf, tui_rect area)
@@ -2538,6 +2828,7 @@ static int build_tabs(ls_btn_t *b)
 
 static void draw_body(tui_surface *sf, tui_rect area)
 {
+    s_free = tui_rect_make(0, 0, 0, 0);    /* set again below only where the page list shows it */
     /* Every frame, whatever is shown, so a drag always sees its finger lift;
        then the bars are forgotten until the deck draws them again, so a
        page without the deck has none for a finger to take. */
@@ -2579,7 +2870,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
         const int nb = build_tabs(b);
         s_tab_count = nb;
         s_bar = tui_rect_make(area.x, area.y + 1, area.w, 1);
-        ls_btn_tabs_slot(sf, s_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
+        ls_btn_tabs_flat_slot(sf, s_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
         ls_radio_panel_draw(&s_radio, &s_view, sf,
                             tui_rect_make(area.x, area.y + 2, area.w, area.h - 2));
         return;
@@ -2637,6 +2928,11 @@ static void draw_body(tui_surface *sf, tui_rect area)
         control_rows = 1;
         ctl_rect = tui_rect_make(area.x, area.y, area.w, 1);
         s_bar = tui_rect_make(area.x, area.y + 1, area.w, 1);
+        if (ls_dui_desk() && area.w >= 40) {
+            /* A desk window: the tab strip and the body a cell off the frame. */
+            s_bar = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, 1);
+            body.x++; body.w -= 2;
+        }
     }
     body.y += control_rows;
     body.h -= control_rows;
@@ -2747,7 +3043,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
                                       kw, tabs_bar.h);
         }
     }
-    if (compact) ls_btn_tabs_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
+    if (compact) ls_btn_tabs_flat_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
     else ls_btn_bar_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
     if (!wide && s_kbd_btn.h > 0) draw_kbd_toggle(sf, s_kbd_btn);
     (void)draw_controls(sf, ctl_rect, vfo);
@@ -3080,6 +3376,7 @@ static bool key(ls_tk_t k, char ch)
 static bool key_main(ls_tk_t k, char ch)
 {
     if (ls_here_up(&HERE)) return ls_here_key(k, ch);
+    if (k == LS_TK_CHAR && (ch == 'x' || ch == 'X') && s_free.w && free_sdr()) return true;
     if (k == LS_TK_CHAR && ch == '7' && s_details && !s_freq_keyboard && !ls_calls_active()) { here_open(); return true; }
     rx_pages_refind(&s_pv, &FM_PAGES);
     const bool handled = key_in(k, ch);
@@ -3090,6 +3387,7 @@ static bool key_main(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (fm_menu_touch(col, row)) return true;
+    if (s_free.w && tui_rect_contains(s_free, col, row)) { (void)free_sdr(); return true; }
     if (ls_here_up(&HERE)) return ls_here_touch(col, row);
     rx_pages_refind(&s_pv, &FM_PAGES);
     const bool handled = touch_in(col, row);

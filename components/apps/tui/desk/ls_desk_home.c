@@ -17,10 +17,18 @@
 static bool s_focus_close;
 static char s_note[64];
 
-static uint8_t hue(uint8_t light, uint8_t dark) { return dk_fit(dk_light_face() ? light : dark, dk_face_bg(), 45); }
-static uint8_t dim(void) { return dk_attr(R_SHADOW); }
+/* The picture is drawn on its own black glass (s_glass): there it keeps
+   the inks it was made with, the same in every scheme. Off the glass the
+   colours fit the face. */
+static bool s_glass;
+static uint8_t hue(uint8_t light, uint8_t dark)
+{
+    return s_glass ? TUI_ATTR(dark, LS_PLATE_GROUND) : dk_fit(dk_light_face() ? light : dark, dk_face_bg(), 45);
+}
+static uint8_t dim(void) { return s_glass ? TUI_ATTR(TUI_BLACK | TUI_BRIGHT, LS_PLATE_GROUND) : dk_attr(R_SHADOW); }
+static uint8_t strong(void) { return s_glass ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, LS_PLATE_GROUND) : dk_attr(R_STRONG); }
 
-static tui_rect run_rect(tui_rect c) { return tui_rect_make(c.x + c.w - 37, c.y + c.h - 2, 22, 1); }
+static tui_rect run_rect(tui_rect c) { return tui_rect_make(c.x + c.w - 38, c.y + c.h - 2, 22, 1); }
 static tui_rect ok_rect(tui_rect c) { return tui_rect_make(c.x + c.w - 14, c.y + c.h - 2, 12, 1); }
 
 static uint8_t mode_hue(int mode)
@@ -122,7 +130,7 @@ static void car_and_lane(tui_surface *sf, tui_rect clip, int x, int y, const ls_
     put(sf, clip, cx + 6, y + 7, LS_BOX_ARC_UL, body);
     char nm[LSX_NAME];
     snprintf(nm, sizeof(nm), "%.9s", l->peer_name);
-    dk_text(sf, clip, cx, y + 3, nm, dk_attr(R_STRONG));
+    dk_text(sf, clip, cx, y + 3, nm, strong());
     /* The lane, x+15 .. x+28 on the window row: dots, and packets placed by
        how many chunks have crossed each way. */
     const int a = x + 15, n = 14;
@@ -154,14 +162,32 @@ static uint8_t p_mode(int mode)
     return P(k == LSX_K_FLRC ? TUI_MAGENTA | TUI_BRIGHT : k == LSX_K_GFSK ? TUI_CYAN | TUI_BRIGHT : TUI_GREEN | TUI_BRIGHT);
 }
 
-/* A plate kept inside the window's client area: one that would not fit is
-   not drawn, so a small window never paints past its own edge. */
+/* A panel kept inside the window's client area: one that would not fit is
+   not drawn, so a small window never paints past its own edge. It is the
+   desk's own section: black glass in a sunken frame (what is on it was made
+   for a dark ground), its caption on the frame's top edge in the face's
+   words, "Link" then the state in its own hue. */
 static tui_rect plate(tui_surface *sf, tui_rect clip, tui_rect c, tui_rect r, uint8_t h, const char *title,
                       const char *chip, uint8_t chip_hue)
 {
+    (void)h;
     r = tui_rect_intersect(r, c);
     if (r.w < 12 || r.h < 3) return tui_rect_make(r.x, r.y, 0, 0);
-    return ls_plate(sf, tui_rect_intersect(clip, r), r, h, title, chip, chip_hue);
+    const tui_rect k = tui_rect_intersect(clip, r);
+    dk_sunken(sf, k, r);
+    tui_fill(sf, tui_rect_intersect(k, dk_inner(r)), ' ', TUI_ATTR(TUI_WHITE, LS_PLATE_GROUND));
+    if (title && *title && r.w > 8) {
+        char t[32];
+        snprintf(t, sizeof(t), " %s", title);
+        for (int i = 2; t[i]; i++) if (t[i] >= 'A' && t[i] <= 'Z') t[i] = (char)(t[i] + 32);
+        int x = r.x + 1 + dk_text(sf, k, r.x + 1, r.y, t, dk_attr(R_INFO));
+        if (chip && *chip && x + (int)strlen(chip) + 4 < r.x + r.w) {
+            x += dk_text(sf, k, x, r.y, ": ", dk_attr(R_FACE));
+            x += dk_text(sf, k, x, r.y, chip, hue(chip_hue == TUI_WHITE ? TUI_BLACK : chip_hue, chip_hue | TUI_BRIGHT));
+        }
+        dk_text(sf, k, x, r.y, " ", dk_attr(R_FACE));
+    }
+    return tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
 }
 
 /* The last 32 frames' RSSI, -130 .. -30 dBm over `rows` braille rows, on a plate. */
@@ -347,20 +373,25 @@ void dk_home_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     ls_lsx_sync_status_t s;
     ls_lsx_svc_status(&l, &s);
     const bool on = ls_lsx_svc_role() == LSX_ROLE_HOME;
-    /* the picture, on the window's face; the home base's name over it */
-    house(sf, clip, c.x + 1, c.y + 1, &l, on);
-    car_and_lane(sf, clip, c.x + 1, c.y + 1, &l);
+    /* the picture on its own black glass; the home base's name over it */
+    const tui_rect g = tui_rect_make(c.x + 1, c.y, 41, 12);
+    dk_sunken(sf, clip, g);
+    tui_fill(sf, tui_rect_intersect(clip, dk_inner(g)), ' ', TUI_ATTR(TUI_WHITE, LS_PLATE_GROUND));
+    const tui_rect pic = tui_rect_intersect(clip, dk_inner(g));
+    s_glass = true;
+    house(sf, pic, c.x + 2, c.y + 1, &l, on);
+    car_and_lane(sf, pic, c.x + 2, c.y + 1, &l);
     char b[32];
     snprintf(b, sizeof(b), "%.12s", ls_lsx_svc_name());
-    dk_text(sf, clip, c.x + 24, c.y + 1, b, dk_attr(R_STRONG));
+    dk_text(sf, pic, c.x + 25, c.y + 1, b, strong());
+    s_glass = false;
 
     /* the plates: LINK beside the picture, SYNC and UNITS across under it */
-    const int foot = c.y + c.h - 3;                 /* the rule over the buttons */
-    link_plate(sf, clip, c, tui_rect_make(c.x + 42, c.y, c.w - 42, 11), &l, on);
-    sync_plate(sf, clip, c, tui_rect_make(c.x, c.y + 11, c.w, 4), &l, &s, on);
-    units_plate(sf, clip, c, tui_rect_make(c.x, c.y + 15, c.w, foot - (c.y + 15)), &l, &s, on);
+    const int foot = c.y + c.h - 4;                 /* the buttons' top line */
+    link_plate(sf, clip, c, tui_rect_make(c.x + 42, c.y + 1, c.w - 43, 11), &l, on);
+    sync_plate(sf, clip, c, tui_rect_make(c.x + 1, c.y + 12, c.w - 2, 4), &l, &s, on);
+    units_plate(sf, clip, c, tui_rect_make(c.x + 1, c.y + 16, c.w - 2, foot - (c.y + 16)), &l, &s, on);
 
-    dk_hline(sf, clip, c.x + 1, foot, c.w - 2, LS_BOX_H, dim());
     const char *note = s_note[0] ? s_note : on ? "" : ls_lsx_svc_has_key() ? "" : "no key yet: lsx key phrase <words>";
     dk_text(sf, clip, c.x + 2, c.y + c.h - 2, note, s_note[0] ? hue(TUI_RED, TUI_RED | TUI_BRIGHT) : dim());
     dk_pushbtn(sf, clip, run_rect(c), on ? "&Stop home base" : "&Start home base", s_focus_close ? 0 : DK_BS_DEFAULT | DK_BS_FOCUS);
@@ -403,5 +434,5 @@ int dk_open_home(void)
 #endif
     s_focus_close = false;
     s_note[0] = 0;
-    return dk_open_shell(DK_SHELL_HOME, "Home Base", 76, 24);
+    return dk_open_shell(DK_SHELL_HOME, "Home Base", 78, 27);
 }

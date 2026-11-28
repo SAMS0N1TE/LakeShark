@@ -64,6 +64,8 @@ typedef struct {
     uint8_t mtu;               /* largest datagram send() takes, <= PARTY_DGRAM_MAX */
     uint8_t bulk_via;          /* PARTY_VIA_* bulk is using now */
     uint32_t tx, rx, tx_fail, rx_bad;
+    uint32_t voice_frames_tx, voice_expired;
+    uint32_t voice_air_ms;      /* cumulative voice TX this session */
     uint32_t air_ms_min;       /* transmit time in the last 60 s */
     uint32_t beacon_bps, bulk_bps;   /* raw rates of the two modes now */
 } party_link_stats_t;
@@ -81,6 +83,7 @@ typedef struct {
     bool (*send)(const uint8_t *d, int len, uint8_t dst, bool bulk);
     /* One received datagram into *out: true, or false when there is none. */
     bool (*poll)(party_rx_t *out);
+    void (*quiet)(void);       /* discard queued local voice after losing the floor */
     void (*stats)(party_link_stats_t *out);
     /* Air time of a datagram of len bytes, ms, for PARTY's own budget. */
     uint32_t (*airtime_ms)(int len, bool bulk);

@@ -491,3 +491,15 @@ lap_ble_passkey
 lap_ble_forget
 lap_ble_conn_info
 lap_gatt_write_cmd
+# API 2.10 LR2021 receive
+lap_radio_features
+lap_lrscan_start
+lap_lrscan_next
+lap_lrscan_status
+lap_lrscan_stop
+lap_zb_start
+lap_zb_hop
+lap_zb_next
+lap_zb_stop
+lap_sweep_start
+lap_sweep_result

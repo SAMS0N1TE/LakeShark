@@ -50,8 +50,23 @@ ls_radio_err_t ls_radio_iq_read(ls_radio_session_t *s,void *dst,size_t bytes,uin
     uint8_t *d=dst;for(size_t i=0;i<bytes/2;i++) {double a=50+25*cos(6.283185307179586*15625*i/2000000), phase=dc_only?0:6.283185307179586*200000*i/2000000;d[2*i]=(uint8_t)(127.5+a*cos(phase));d[2*i+1]=(uint8_t)(127.5+a*sin(phase));}
     *got=bytes;return LS_RADIO_OK;
 }
+static unsigned link_calls, reader_turns;
+static int64_t sampling_end;
+static esp_err_t survey_error;
+static lr_link_window_t sample;
+ls_lora_chip_t ls_lora_chip(void) {return caps&LS_LORA_CAP_CHIP_PROGRAMS?LS_LORA_CHIP_LR20XX:LS_LORA_CHIP_SX126X;}
+void ls_sweep_reader_step(void) {LS_CHECK(!lease);reader_turns++;}
+esp_err_t lr20xx_link_window(lr_link_detect_t *link,lr_link_cursor_t *c,int64_t end,
+                             lr_survey_keep_t keep,lr_link_window_t *out) {
+    LS_CHECK(lease && keep() && end<turn_at+(int64_t)cfg.slice_ms*1000);
+    link_calls++;
+    sampling_end=end;
+    *out=sample;
+    return survey_error;
+}
 static unsigned hop_ch;
 static void reset(void) {
+    ls_shim_time_set(0);survey_error=ESP_OK;link_calls=reader_turns=0;link_retry_us=0;link_cursor=(lr_link_cursor_t){0};
     release();ls_dronelink_tick(false,0);ls_rid_clear();
     memset(tracks,0,sizeof(tracks));memset(evidence,0,sizeof(evidence));memset(&view,0,sizeof(view));
     mesh=foreground=background=lease=unsupported=rx=false;scan_ok=present=accept=attached=true;
@@ -169,6 +184,41 @@ LS_CASE(worker_round_robin_restores_lease_and_yields_to_mesh) {
     foreground=false;ls_drone_watch_step(14000000);LS_CHECK(lease && scan);
     mesh=true;ls_drone_watch_step(14005000);LS_CHECK(!lease && !scan);mesh=false;
     ls_drone_watch_enable(false);ls_drone_watch_step(14010000);LS_CHECK(!lease && !sdr);
+}
+LS_CASE(chip_survey_uses_one_slice_and_only_hopping_verdicts) {
+    reset();
+    caps|=LS_LORA_CAP_CHIP_PROGRAMS;
+    sample=(lr_link_window_t){.sf=7,.band_mhz=915,.hz=913100000,.seen_us=10000000,
+        .result={.kind=LR_LINK_FIXED,.confidence=80}};
+    ls_drone_watch_step(10000000);
+    LS_CHECK(!lease && !configs && link_calls==1 && snapshot()==0);
+    sample.result=(lr_link_result_t){.kind=LR_LINK_HOPPING,.type=LR_LINK_ELRS_CAD,.rate_hz=100,.confidence=86,.channels=5,.hits=18};
+    sample.channel_hits=4;
+    ls_drone_watch_step(10500000);
+    LS_CHECK(!lease && snapshot()==1 && entries[0].confidence==LS_DW_LIKELY);
+    LS_CHECK(entries[0].link_rate_hz==100 && entries[0].link_score==86 && entries[0].channel_hits==4);
+    sample.sf=0;sample.result.type=LR_LINK_CROSSFIRE_BURST;sample.result.confidence=72;sample.result.rate_hz=150;sample.seen_us+=500000;
+    ls_drone_watch_step(11000000);
+    LS_CHECK(snapshot()==1 && entries[0].confidence==LS_DW_POSSIBLE && !strcmp(entries[0].channel,"Crossfire-like"));
+    ls_drone_watch_step(11990000);
+    LS_CHECK(!lease && link_calls==3 && reader_turns==1);
+    ls_drone_watch_step(12000000);
+    LS_CHECK(turn==LS_DW_ELRS24 && link_calls==3 && reader_turns==2);
+}
+LS_CASE(shortest_chip_slice_reserves_handback_even_after_a_late_claim) {
+    reset();cfg.slice_ms=500;caps|=LS_LORA_CAP_CHIP_PROGRAMS;
+    background=true;
+    ls_drone_watch_step(10000000);
+    LS_CHECK(!link_calls && !lease);
+    background=false;survey_error=ESP_FAIL;
+    ls_drone_watch_step(10150000);
+    LS_CHECK(link_calls==1 && sampling_end==10350000 && !lease);
+    ls_drone_watch_status_t status;
+    LS_CHECK(ls_drone_watch_status(&status) && !status.running[LS_DW_ELRS900]);
+    ls_drone_watch_step(10400000);
+    LS_CHECK(link_calls==1 && !lease);
+    ls_drone_watch_step(10500000);
+    LS_CHECK(turn==LS_DW_ELRS24 && link_calls==1);
 }
 LS_CASE(worker_unsupported_parameters_fallback_and_missing_hardware_status) {
     reset();pref&=~(4u<<LS_DW_ELRS900);unsupported=true;

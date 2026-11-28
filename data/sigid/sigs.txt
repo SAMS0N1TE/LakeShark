@@ -1,0 +1,35 @@
+# id|label|frequency MHz|BW Hz|modulation|symbol rates Bd|pattern|notes/source
+# Copy to /sdcard/sigid/sigs.txt or install as /sdcard/lakeshark/packs/sigid.bin (plain text).
+# A valid card file replaces the fallback. Start with this file to extend it.
+# Comma lists accept inclusive ranges. Single RF channels match within 5 kHz.
+# BW is a search window for measured -20 dB width, not a regulatory emission mask.
+# Rates are physical symbols/s. * ignores a field. Patterns: any, burst, continuous.
+# Use distinct ids for variants. ASCII, up to 511 characters per line and 64 KiB per file.
+pocsag|POCSAG pager|137-174,450-470,929-932|3000-25000|2FSK|512,1200,2400|any|ITU-R M.584 code 1 https://www.itu.int/rec/R-REC-M.584/en
+flex2|FLEX pager (2-level)|152-159,929-932|3000-25000|2FSK|1600,3200|any|TI SPRA193 https://www.ti.com/lit/ml/spra193/spra193.pdf
+flex4|FLEX pager (4-level)|152-159,929-932|3000-25000|4FSK|1600,3200|any|TI SPRA193 https://www.ti.com/lit/ml/spra193/spra193.pdf
+p25|P25 Phase 1 C4FM (possible control channel)|136-174,380-512,769-775,851-869|4000-15000|4FSK|4800|continuous|9600 bit/s. Control role needs framing. https://www.taitradioacademy.com/wp-content/uploads/2016/02/TRG-00001-01-M_Intro_to_P25.pdf
+dmr|DMR|136-174,400-480|4000-15000|4FSK|4800|any|ETSI TS 102 361-1, 30 ms TDMA slots https://www.etsi.org/deliver/etsi_ts/102300_102399/10236101/01.04.01_60/ts_10236101v010401p.pdf
+nxdn|NXDN|136-174,400-520|2500-12500|4FSK|2400,4800|any|NXDN Forum https://www.nxdn-forum.com/what-is-nxdn/technical-specifications-of-nxdn/
+nfm|Analog FM voice|136-174,400-520|2500-22000|FM|*|any|ETSI EN 300 086 https://www.etsi.org/deliver/etsi_EN/300001_300099/300086/02.01.02_60/en_300086v020102p.pdf
+noaa|NOAA Weather Radio|162.400,162.425,162.450,162.475,162.500,162.525,162.550|2500-22000|FM|*|continuous|US voice channels https://www.weather.gov/phi/nwrfaq
+aprs|APRS packet radio|144.390,144.800|2500-20000|AFSK|1200|any|Bell 202 on FM https://www.aprs.org/fix14439.html
+ais|AIS|161.975,162.025|6000-24000|2FSK|9600|burst|GMSK https://www.itu.int/rec/R-REC-M.1371/en
+lorawan|LoRaWAN|433.05-434.79,863-870,902-928|100000-550000|LoRa|*|burst|Regional parameters https://resources.lora-alliance.org/document/rp002-1-0-4-regional-parameters
+meshtastic|Meshtastic|433.05-434.79,869.4-869.65,902-928,2400-2483.5|140000-1625000|LoRa|*|burst|Regional presets https://meshtastic.org/docs/overview/radio-settings/
+meshcore|MeshCore|433.05-434.79,869.4-869.65,902-928|50000-300000|LoRa|*|burst|Configurable LoRa mesh https://github.com/meshcore-dev/MeshCore
+elrs|ExpressLRS (LoRa modes)|863-870,902-928,2400-2483.5|350000-1800000|LoRa|*|burst|Hopping link https://www.expresslrs.org/quick-start/transmitters/lua-howto/
+sigfox-eu|Sigfox RC1 uplink|868.034-868.226|50-500|DBPSK|100|any|Nominal 100 Hz UNB https://build.sigfox.com/sigfox-radio-configurations-rc
+sigfox-us|Sigfox RC2 uplink|902.137-904.663|300-2000|DBPSK|600|any|US uplink 600 baud https://build.sigfox.com/sigfox-radio-configurations-rc
+zwave|Z-Wave classic|868.4-868.45,869.80-869.90,908.38-908.45,915.95-916.05|10000-250000|2FSK|19200,40000,100000|burst|R1 Manchester, R2/R3 NRZ https://community.silabs.com/s/article/Introduction-of-Z-Wave
+wmbus|Wireless M-Bus S/T/C|868.25-868.35,868.90-869.00|40000-300000|2FSK|32768,100000|burst|EN 13757-4 modes https://docs.silabs.com/rail/3.1.2/rail-wmbus-apps-with-efr32/03-using-the-configurator
+tpms|TPMS sensor (FSK)|314.8-315.2,433.7-434.1|4000-120000|2FSK|*|burst|Ford sensor family https://github.com/merbanan/rtl_433/blob/master/src/devices/tpms_ford.c
+tpms-ook|TPMS sensor (OOK)|314.8-315.2,433.7-434.1|1000-60000|OOK|*|burst|Schrader sensors https://github.com/merbanan/rtl_433/blob/master/src/devices/schraeder.c
+key-ook|Remote key fob (OOK)|314.8-315.2,433.7-434.1|500-60000|OOK|*|burst|Microchip ATA5823/4 https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-4829-Car-Access-ATA5823-ATA5824_Datasheet.pdf
+key-fsk|Remote key fob (FSK)|314.8-315.2,433.7-434.1|2000-120000|2FSK|*|burst|Microchip ATA5823/4 https://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-4829-Car-Access-ATA5823-ATA5824_Datasheet.pdf
+weather|433 MHz weather sensor|433.7-434.1|500-60000|OOK|*|burst|Acurite pulse protocols https://github.com/merbanan/rtl_433/blob/master/src/devices/acurite.c
+remote|ISM remote (OOK)|314.8-315.2,433.05-434.79|500-60000|OOK|*|burst|Generic PWM remotes https://github.com/merbanan/rtl_433/blob/master/src/devices/generic_remote.c
+rs41|RS41 radiosonde|400.15-406|4000-18000|2FSK|4800|any|Vaisala RS41-SG https://docs.vaisala.com/api/khub/documents/W5_swVDtbQnWE5K5pQ7o1Q/content
+ieee154|802.15.4 (Zigbee/Thread possible)|2405,2410,2415,2420,2425,2430,2435,2440,2445,2450,2455,2460,2465,2470,2475,2480|1500000-3000000|802.15.4|62500|burst|O-QPSK DSSS at 2 Mchip/s https://docs.silabs.com/zigbee/latest/zigbee-fundamentals/01-overview
+ble-adv|BLE primary advertising (energy only)|2402,2426,2480|700000-2000000|wide|*|burst|Bluetooth Core primary channels https://www.bluetooth.com/wp-content/uploads/2023/03/bluetooth-le-regulatory-aspects-document.pdf
+wifi|2.4 GHz Wi-Fi (energy only)|2401-2483|16000000-42000000|wide|*|burst|IEEE 802.11 https://grouper.ieee.org/groups/802/11/main.html

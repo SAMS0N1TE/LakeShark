@@ -31,8 +31,8 @@
 extern "C" {
 #endif
 
-/* The API an app declares. Firmware with API 2.6 runs every 1.x app (1.0 to
-   1.3), every 2.0 through 2.6 app unchanged; older firmware refuses a
+/* The API an app declares. Firmware with API 2.10 runs every 1.x app (1.0 to
+   1.3) and every 2.0 through 2.10 app; older firmware refuses a
    newer app with a clear message. An app that wants to keep running on 1.3
    firmware (2.18 / 2.19) defines LAP_TARGET_API_1 before including this
    header: it is then built as a 1.3 app and the 2.x calls are not declared.
@@ -46,6 +46,7 @@ extern "C" {
    LAP_TARGET_API_26 builds for 2.6 firmware: the 2.7 calls are not declared.
    LAP_TARGET_API_27 builds for 2.7 firmware: the 2.8 calls are not declared.
    LAP_TARGET_API_28 builds for 2.8 firmware: the 2.9 calls are not declared.
+   LAP_TARGET_API_29 builds for 2.9 firmware. LAP_TARGET_API_210 selects 2.10, the default.
    API 2.5 games/assets: include lib/lap_assets.h, lap_game.h, lap_music.h.
    These helpers compile into the app and add no firmware imports. PNG assets
    use caller-owned bounded arenas; SD reads and PCM use existing services. */
@@ -120,14 +121,7 @@ extern "C" {
 #define LAP_API_26 1
 #define LAP_API_27 1
 #define LAP_API_28 1
-#else
-/* API 2.9: GATT client pairing, long values, connection info (lap_ble_pair ...).
-   API 2.8: network diagnostics (lap_ping_start, lap_dns_resolve, lap_arp_*, lap_net_info).
-   API 2.7: raw Wi-Fi and Bluetooth capture (lap_wifi_capture_start ...).
-   API 2.6: HackRF TX / desktop host and Bluetooth peripheral roles.
-   API 2.5: system services, games/assets, input devices and sensors.
-   Helpers compile into apps; descriptor stays 228 bytes. */
-/* API 2.6 services: concurrent residents and budgeted custom DSP. */
+#elif defined(LAP_TARGET_API_29)
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 9
 #define LAP_API_21 1
@@ -139,6 +133,19 @@ extern "C" {
 #define LAP_API_27 1
 #define LAP_API_28 1
 #define LAP_API_29 1
+#else /* LAP_TARGET_API_210 or the default */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 10
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
 #endif
 #define LAP_MAGIC     0x3150414Cu   /* "LAP1" */
 
@@ -1071,7 +1078,8 @@ typedef struct {
     uint64_t timestamp_us, frequency_hz;
     uint32_t sequence, dropped, flags;
     int16_t rssi_tenths_dbm, snr_tenths_db; /* INT16_MIN when unavailable */
-    uint16_t length, reserved;
+    uint16_t length;
+    union { uint16_t reserved; uint16_t peak_read_us; };
 } lap_packet_meta_t;
 typedef struct {
     uint16_t size, version;
@@ -1124,6 +1132,13 @@ int lap_io_status(int job, lap_io_status_t *out);
  * the list index. It never holds by itself (HOLD still does); hang_ms is
  * unused. Older firmware refuses version 2 with EINVAL: fall back to 1. */
 #define LAP_SCAN_VERSION_PEAKS 2
+/* Version 3 on LR2021 or SIM: same peaks and thresholds as v2. A valid
+ * peak timestamps the end of the earliest strongest RSSI backend read.
+ * Its board-clock call interval is [timestamp_us - peak_read_us,
+ * timestamp_us + 1) in microseconds (integer clock quantization).
+ * UINT16_MAX means the duration is unavailable. Without a valid reading,
+ * cached RSSI has INT16_MIN and a dwell-close timestamp. */
+#define LAP_SCAN_VERSION_TIMED_PEAKS 3
 typedef struct {
     uint16_t size, version;
     int32_t radio;
@@ -2389,6 +2404,63 @@ int lap_ble_conn_info(int connection, lap_ble_conn_info_t *out);
    len is over the MTU or LAP_IO_EBUSY when the radio has no buffer free. */
 int lap_gatt_write_cmd(int connection, uint16_t attribute, const void *data, size_t len);
 #endif /* API 2.9: GATT client pairing, long values, connection info */
+/* ---- API 2.10: LR2021 receive ----------------------------------------- */
+#if defined(LAP_API_210)
+enum {
+    LAP_RADIO_MULTI_SCAN = 1, LAP_RADIO_IEEE802154 = 2,
+    LAP_RADIO_CHIP_SWEEP = 4, LAP_RADIO_RX_24GHZ = 8
+};
+#define LAP_LRSCAN_CHANNELS 32
+#define LAP_SWEEP_POINTS 256
+
+typedef struct {
+    uint32_t frequency_hz, bandwidth_hz;
+    uint8_t sf, reserved[3];
+} lap_lrscan_channel_t;
+/* All channels use the same RF input. Zero reserved fields. */
+typedef struct {
+    uint16_t size, version;
+    uint8_t count, sync_word, reserved[2];
+    lap_lrscan_channel_t channels[LAP_LRSCAN_CHANNELS];
+} lap_lrscan_config_t;
+typedef struct {
+    float rssi_dbm, snr_db;
+    uint8_t channel, crc_ok, length, bytes[255];
+} lap_lrscan_packet_t;
+typedef struct {
+    uint32_t passes, cads, lost;
+    int32_t state, error;
+} lap_lrscan_status_t;
+typedef struct {
+    int64_t timestamp_us;
+    int16_t rssi_half_dbm;
+    uint8_t channel, lqi_quarter_db, fcs_ok, length, psdu[127];
+} lap_zb_frame_t;
+
+/* Fitted socket features, zero on other boards. Requires LAP_CAP_RADIO_RX. */
+int lap_radio_features(void);
+/* Queue a scan using a private copy of the channel table. Returns a handle. */
+int lap_lrscan_start(const lap_lrscan_config_t *cfg);
+/* Read one packet (1), empty (0), or a negative LAP_IO error. */
+int lap_lrscan_next(int h, lap_lrscan_packet_t *out);
+/* Read the chip counters and total chip plus queue losses. */
+int lap_lrscan_status(int h, lap_lrscan_status_t *out);
+/* Invalidate the handle and ask the worker to release the radio. */
+int lap_lrscan_stop(int h);
+/* Queue receive on an IEEE 802.15.4 channel (11..26). Returns a handle. */
+int lap_zb_start(unsigned channel);
+/* Queue a retune. Already queued frames keep their reception channel. */
+int lap_zb_hop(int h, unsigned channel);
+/* Read one frame (1), empty (0), or a negative LAP_IO error. PSDU includes FCS. */
+int lap_zb_next(int h, lap_zb_frame_t *out);
+/* Invalidate the handle and end receive. */
+int lap_zb_stop(int h);
+/* Queue points start_hz + i * step_hz up to and including stop_hz. */
+int lap_sweep_start(uint32_t start_hz, uint32_t stop_hz, uint32_t step_hz);
+/* Return the point count and consume the result, or EAGAIN while pending.
+   ELIMIT keeps the result for a larger array. A terminal error consumes it. */
+int lap_sweep_result(int h, float *dbm, unsigned capacity);
+#endif
 #ifdef __cplusplus
 }
 #endif

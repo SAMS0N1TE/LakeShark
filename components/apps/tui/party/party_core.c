@@ -1,5 +1,6 @@
 /* PARTY's state and its service pass (party_core.h). */
 #include "party_core.h"
+#include "party_voice.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -58,6 +59,7 @@ typedef struct {
     notice_t notes[NOTICES];
     int note_h, note_n;
     uint32_t bucket_ms, air_cur, air_prev;
+    uint32_t service_ms;
     uint32_t link_try_ms, wd_ms, wd_since, hello_due_ms;
     double v_lat, v_lon;           /* speed and course from fixes, when the GPS gives neither */
     uint32_t v_ms;
@@ -66,6 +68,7 @@ typedef struct {
     uint8_t vibe_step;
     uint32_t vibe_next;
     uint8_t bulk_caps;
+    bool legacy_files;
     ftx_t ftx;
     frx_t frx[RX_SLOTS];
     uint8_t buf[PARTY_DGRAM_MAX];
@@ -259,6 +262,9 @@ void party_prof_preset(party_prof_t *p, int preset)
     p->send_mask = p->recv_mask = (uint16_t)(PRESET[preset].mask | ALWAYS);
 }
 
+static bool s_prof_pending;     /* party_init_deferred: profiles.bin not taken yet */
+bool party_prof_pending(void) { return C && s_prof_pending; }
+
 int party_prof_count(void) { return C ? C->nprof : 0; }
 int party_prof_cur(void) { return C ? C->cur : 0; }
 void party_prof_select(int i) { if (C && i >= 0 && i < C->nprof) C->cur = i; }
@@ -266,7 +272,7 @@ party_prof_t *party_prof(int i) { return C && i >= 0 && i < C->nprof ? &C->profs
 
 int party_prof_new(const char *name)
 {
-    if (!C || C->nprof >= PARTY_PROFILES) return -1;
+    if (!C || s_prof_pending || C->nprof >= PARTY_PROFILES) return -1;
     party_prof_t *p = &C->profs[C->nprof];
     if (C->nprof) {                    /* start from the one in use: same call sign, same tastes */
         *p = C->profs[C->cur];
@@ -279,7 +285,7 @@ int party_prof_new(const char *name)
 
 void party_prof_delete(int i)
 {
-    if (!C || i < 0 || i >= C->nprof) return;
+    if (!C || s_prof_pending || i < 0 || i >= C->nprof) return;
     memmove(&C->profs[i], &C->profs[i + 1], (size_t)(C->nprof - i - 1) * sizeof(party_prof_t));
     C->nprof--;
     if (C->cur >= C->nprof) C->cur = C->nprof ? C->nprof - 1 : 0;
@@ -288,7 +294,7 @@ void party_prof_delete(int i)
 #define PROF_MAGIC 0x50504C31u   /* "1LPP" */
 bool party_prof_save(void)
 {
-    if (!C || !party_io_card()) return false;
+    if (!C || s_prof_pending || !party_io_card()) return false;
     char path[96];
     party_io_mkdir(party_io_dir());
     snprintf(path, sizeof(path), "%s/profiles.bin", party_io_dir());
@@ -300,19 +306,19 @@ bool party_prof_save(void)
     return fclose(f) == 0 && ok;
 }
 
-void party_prof_load(void)
+bool party_prof_read(party_prof_file_t *out)
 {
-    if (!C) return;
+    memset(out, 0, sizeof(*out));
     char path[96];
     snprintf(path, sizeof(path), "%s/profiles.bin", party_io_dir());
     FILE *f = party_io_card() ? fopen(path, "rb") : NULL;
     uint32_t hdr[4];
     if (f && fread(hdr, sizeof(hdr), 1, f) == 1 && hdr[0] == PROF_MAGIC && hdr[1] == sizeof(party_prof_t) &&
-        hdr[2] <= PARTY_PROFILES && fread(C->profs, sizeof(party_prof_t), hdr[2], f) == hdr[2]) {
-        C->nprof = (int)hdr[2];
-        C->cur = hdr[3] < hdr[2] ? (int)hdr[3] : 0;
-        for (int i = 0; i < C->nprof; i++) {   /* nothing read from a card is trusted to be terminated */
-            party_prof_t *p = &C->profs[i];
+        hdr[2] <= PARTY_PROFILES && fread(out->profs, sizeof(party_prof_t), hdr[2], f) == hdr[2]) {
+        out->n = (int)hdr[2];
+        out->cur = hdr[3] < hdr[2] ? (int)hdr[3] : 0;
+        for (int i = 0; i < out->n; i++) {   /* nothing read from a card is trusted to be terminated */
+            party_prof_t *p = &out->profs[i];
             p->name[sizeof(p->name) - 1] = p->party[sizeof(p->party) - 1] = 0;
             p->code[sizeof(p->code) - 1] = p->call[sizeof(p->call) - 1] = 0;
             for (int k = 0; k < PARTY_KW; k++) p->kw[k][12] = 0;
@@ -320,6 +326,26 @@ void party_prof_load(void)
         }
     }
     if (f) fclose(f);
+    return out->n > 0;
+}
+
+void party_prof_take(const party_prof_file_t *in)
+{
+    if (!C || !in) return;
+    if (in->n > 0) {
+        memcpy(C->profs, in->profs, (size_t)in->n * sizeof(party_prof_t));
+        C->nprof = in->n;
+        C->cur = in->cur;
+    }
+    s_prof_pending = false;
+}
+
+void party_prof_load(void)
+{
+    if (!C) return;
+    static party_prof_file_t f;     /* six profiles: kept off the caller's stack */
+    party_prof_read(&f);
+    party_prof_take(&f);
 }
 
 /* ------------------------------------------------------------ sending */
@@ -340,6 +366,7 @@ static bool send(int len, uint8_t dst, bool bulk, int prio)
 {
     if (len <= 0 || !P.link_up) return false;
     const uint32_t now = party_io_ms();
+    bulk = bulk && !C->legacy_files;
     const uint32_t air = C->link->airtime_ms(len, bulk);
     const uint32_t budget = AIR_PCT[P.prof.airtime < PARTY_AIRS ? P.prof.airtime : 2] * 600u;
     const uint32_t used = air_used(now);
@@ -356,9 +383,16 @@ static party_hdr_t hdr(uint8_t dst)
     return h;
 }
 
+bool party_voice_emit(int type, const party_voice_msg_t *v)
+{
+    party_hdr_t h = hdr(PARTY_ALL);
+    int n = party_enc_voice(C->buf, P.link.mtu, &h, type, v);
+    return P.link_up && n > 0 && C->link->send(C->buf, n, PARTY_ALL, true);
+}
+
 static uint8_t my_caps(void)
 {
-    return (uint8_t)((P.link.caps & (PARTY_CAP_LORA | PARTY_CAP_GFSK | PARTY_CAP_FLRC)) | PARTY_CAP_FILES |
+    return (uint8_t)((P.link.caps & (PARTY_CAP_LORA | PARTY_CAP_GFSK | PARTY_CAP_FLRC)) | PARTY_CAP_FILES | PARTY_CAP_BULK | party_io_voice_caps() |
                      (P.heading >= 0 ? PARTY_CAP_COMPASS : 0));
 }
 
@@ -733,7 +767,7 @@ static void tx_step(uint32_t now)
     if (send(party_enc_chunk(C->buf, sizeof(C->buf), &h, &c), PARTY_ALL, true, 1)) {
         P.tx.sent++;
         t->idle_ms = now;
-        t->next_ms = now + C->link->airtime_ms(len + 11, true) + 5;
+        t->next_ms = now + C->link->airtime_ms(len + 11, !C->legacy_files) + 5;
     } else {
         /* Over the airtime, or the link is busy: put it back and wait. */
         party_ack_t a = { t->ftx.fid, (uint16_t)idx, 0xFFFFFFFEu, 0 };
@@ -956,7 +990,7 @@ static void on_rx(const party_rx_t *rx, uint32_t now)
     party_hdr_t h;
     party_msg_t m;
     const int t = party_decode(rx->data, rx->len, P.key.party, &h, &m);
-    if (t < 0) return;
+    if (t < 0 || (party_voice_type(t) && rx->via == PARTY_VIA_LORA)) return;
     P.heard_ms[P.heard_i++ & 15] = now ? now : 1;
     if (h.src == P.me) {
         /* Another board picked my number: the one with the other call sign keeps it. */
@@ -1005,6 +1039,11 @@ static void on_rx(const party_rx_t *rx, uint32_t now)
         }
         break;
     }
+    case PARTY_TALK_START:
+    case PARTY_TALK_FRAME:
+    case PARTY_TALK_END:
+        party_voice_hear(&h, &m.voice, now);
+        break;
     case PARTY_POS: {
         const double lat = party_e7_deg(m.pos.lat_e7), lon = party_e7_deg(m.pos.lon_e7);
         if (mm->pos) {
@@ -1106,6 +1145,18 @@ int party_tick(void)
     party_io_lock();
     if (!P.running) { party_io_unlock(); return 0; }
     const uint32_t now = party_io_ms();
+    /* Drain radio frames at voice cadence without polling the gauge, GPS
+       and card at audio rates. */
+    if (P.link_up) {
+        party_rx_t rx;
+        for (int n = 0; n < 16 && C->link->poll(&rx); n++) on_rx(&rx, now);
+    }
+    if (now - C->service_ms < (P.vibe_pat >= 0 ? 20u : 100u)) {
+        bool active = party_voice_tick(now);
+        party_io_unlock();
+        return active ? 10 : 20;
+    }
+    C->service_ms = now;
     /* where I am */
     party_fix_t fx;
     memset(&fx, 0, sizeof(fx));
@@ -1138,12 +1189,21 @@ int party_tick(void)
     C->link->stats(&P.link);
     snprintf(P.link_why, sizeof(P.link_why), "%s", P.link_up ? "" : P.link.why ? P.link.why : "no radio");
     if (P.link_up) {
-        party_rx_t rx;
-        for (int n = 0; n < 16 && C->link->poll(&rx); n++) on_rx(&rx, now);
         /* what every member's radio can do decides the bulk mode */
         uint8_t caps = P.link.caps & (PARTY_CAP_FLRC | PARTY_CAP_GFSK);
-        for (int i = 0; i < PARTY_MEMBERS; i++) if (P.member[i].used && P.member[i].caps) caps &= P.member[i].caps;
-        if (caps != C->bulk_caps) { C->bulk_caps = caps; const party_link_cfg_t cfg = link_cfg(); C->link->reconfig(&cfg); }
+        C->legacy_files = false;
+        int known = 0;
+        for (int i = 0; i < PARTY_MEMBERS; i++) if (P.member[i].used) {
+            caps &= P.member[i].caps ? P.member[i].caps : PARTY_CAP_GFSK;
+            if (!(P.member[i].caps & PARTY_CAP_BULK)) C->legacy_files = true;
+            known++;
+        }
+        /* Nobody's hello heard yet: GFSK, which every radio here has, not
+           this board's best. An LR2021 that joined beside an SX1262 sent its
+           file ACKs on FLRC until the SX's next hello a minute later, and the
+           SX resent for 40 s (bench 11-28: 32 KB took 73 s, 106 resends). */
+        if (!known && (caps & PARTY_CAP_GFSK)) caps = PARTY_CAP_GFSK;
+        if (caps != C->bulk_caps) { C->bulk_caps = caps; const party_link_cfg_t cfg = link_cfg(); C->link->reconfig(&cfg); C->link->stats(&P.link); }
         /* hello: a burst on joining, then every minute */
         if ((C->hello_burst || now - P.hello_tx_ms >= 60000) && (int32_t)(now - C->hello_due_ms) >= 0) {
             send_hello();
@@ -1182,20 +1242,28 @@ int party_tick(void)
     find_step(now);
     vibe_step(now);
     P.air_used_ms = air_used(now);
-    const int wait = P.vibe_pat >= 0 ? 20 : 100;
+    const int wait = party_voice_tick(now) ? 10 : P.vibe_pat >= 0 ? 20 : 100;
     party_io_unlock();
     return wait;
 }
 
 /* ------------------------------------------------------------ life */
 
-bool party_init(void)
+bool party_init_deferred(void)
 {
     if (C) return true;
     C = party_io_alloc(sizeof(core_t));
     if (!C) return false;
     P.vibe_pat = -1;
     C->link = party_io_link();
+    s_prof_pending = true;
+    return true;
+}
+
+bool party_init(void)
+{
+    if (C) return true;
+    if (!party_init_deferred()) return false;
     party_prof_load();
     return true;
 }
@@ -1203,13 +1271,13 @@ bool party_init(void)
 const party_t *party_state(void) { return C ? &P : NULL; }
 bool party_running(void) { return C && P.running; }
 
-bool party_start(void)
+bool party_start_profile(const party_prof_t *pr)
 {
-    if (!C || P.running || !C->nprof) return false;
-    const party_prof_t *pr = &C->profs[C->cur];
+    if (!C || P.running || !pr) return false;
     party_key_t k;
     if (!party_key_derive(pr->code, &k)) return false;
     party_io_lock();
+    if (P.running) { party_io_unlock(); return false; }
     const bool motor = P.vibe_motor;
     memset(&P, 0, sizeof(P));
     P.vibe_motor = motor;
@@ -1226,18 +1294,27 @@ bool party_start(void)
     memset(&C->ftx, 0, sizeof(C->ftx));
     C->bucket_ms = P.start_ms;
     C->air_cur = C->air_prev = 0;
+    party_voice_reset();
+    C->service_ms = P.start_ms - 100;
     C->wd_ms = 0;
     C->wd_since = P.start_ms;
     C->bulk_caps = 0;
     C->link_try_ms = P.start_ms - 10000;
     C->v_ms = 0;
     party_io_unlock();
-    return party_io_spawn(party_tick);
+    if (party_io_spawn(party_tick)) return true;
+    party_stop();
+    return false;
+}
+
+bool party_start(void)
+{
+    return C && C->nprof && party_start_profile(&C->profs[C->cur]);
 }
 
 void party_prof_applied(void)
 {
-    if (!C || !P.running) return;
+    if (!C || !P.running || !C->nprof) return;
     party_io_lock();
     const party_prof_t *pr = &C->profs[C->cur];
     /* the code is the party: a new one is a new party, which STOP + START makes */
@@ -1245,7 +1322,11 @@ void party_prof_applied(void)
     memcpy(code, P.prof.code, sizeof(code));
     P.prof = *pr;
     memcpy(P.prof.code, code, sizeof(code));
-    if (P.link_up) { const party_link_cfg_t cfg = link_cfg(); C->link->reconfig(&cfg); }
+    if (P.link_up) {
+        const party_link_cfg_t cfg = link_cfg();
+        C->link->reconfig(&cfg);
+        C->link->stats(&P.link);
+    }
     C->hello_due_ms = party_io_ms();
     C->hello_burst = 1;
     party_io_unlock();
@@ -1270,6 +1351,7 @@ void party_stop(void)
     }
     P.running = false;
     P.link_up = false;
+    party_voice_reset();
     P.find_kind = 0;
     party_io_unlock();
 }

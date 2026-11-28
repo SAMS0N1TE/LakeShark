@@ -353,9 +353,21 @@ static void draw_card(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     ls_panel_box(sf, r, a->name, GROUP_HUE[a->group <= 4 ? a->group : 0]);
     const tui_rect in = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
     int x0 = in.x;
+    bool art_glass = false;
     if (in.w >= 40) {      /* the app's own tile picture */
-        draw_art(sf, in, a);
-        x0 = in.x + 13;
+#if LS_TUI_HAS_COMPACT
+        if (ls_dui_desk()) {
+            /* On the desk on its own black glass: the picture keeps its inks in every scheme. */
+            const tui_rect g = ls_dui_art(sf, tui_rect_make(in.x + 1, in.y + 1, LS_ICON_COLS + 1, LS_ICON_ROWS));
+            draw_art(sf, tui_rect_make(g.x - 1, g.y, g.w + 1, g.h), a);
+            art_glass = true;
+            x0 = in.x + 14;
+        } else
+#endif
+        {
+            draw_art(sf, in, a);
+            x0 = in.x + 13;
+        }
     }
     const tui_rect kv = tui_rect_make(x0, in.y, in.x + in.w - x0, in.h);
     int y = 0;
@@ -375,6 +387,7 @@ static void draw_card(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
     ls_kv_col(sf, kv, y++, "FIRMWARE", t, s == LS_ST_NEEDS_FW ? ls_ink_hue(A(TUI_RED | TUI_BRIGHT)) : A(TUI_GREEN), 10);
     if (a->license[0]) ls_kv_col(sf, kv, y++, "LICENSE", a->license, LS_ATTR_DIM, 10);
     y = y < 6 && in.w >= 40 ? 6 : y;
+    if (art_glass && y < 8) y = 8;          /* under the glass's bottom edge */
     char (*lines)[72] = S.lines;
     const int ww = in.w - 2 < 71 ? in.w - 2 : 71;
     if (s == LS_ST_NEEDS_FW) {
@@ -427,12 +440,66 @@ static const char *message(const ls_store_status_t *st, uint8_t *at)
 /* A desk window: the keys as the one toolbar, the shelves as tabs over a
    page holding the list (a white well) and the picked app's card (a group
    box); the line under it all goes to the window's status bar. */
+#if LS_TUI_HAS_COMPACT
+/* The desk's menus and toolbar: a command is the key the handheld's key
+   row answers to ('i' get, 'u' update, 'x' remove, 'a' all, 'r' reload),
+   or a shelf, '1'..'7'. */
+static EXT_RAM_BSS_ATTR ls_dui_appbar_t s_dbar;
+static EXT_RAM_BSS_ATTR ls_dui_hits_t s_dhits;
+static bool s_desk;
+static const char *const SHELF[C_N] = {"All", "Updates", "Installed", "Radio", "Field", "System", "User"};
+
+static void desk_menu(ls_dui_menu_t *m, int which)
+{
+    if (which == 0) {
+        const primary_t p = primary();
+        const ls_store_app_t *a = picked(NULL);
+        char t[44];
+        snprintf(t, sizeof(t), "%s %s", p == ACT_UPDATE ? "Update" : "Get", a ? a->name : "");
+        ls_dui_menu_item(m, t, p == ACT_UPDATE ? "U" : "I", p == ACT_UPDATE ? 'u' : 'i', p == ACT_NONE ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Remove...", "X", 'x', can_remove() ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Update all", "A", 'a', 0);
+        ls_dui_menu_item(m, "Reload the list", "R", 'r', 0);
+    } else {
+        static const char *const K[C_N] = {"1", "2", "3", "4", "5", "6", "7"};
+        for (int c = 0; c < C_N; c++) ls_dui_menu_item(m, SHELF[c], K[c], '1' + c, S.cat == c ? LS_DUI_CHECK : 0);
+    }
+}
+#endif
+
 static void draw_desk(tui_surface *sf, tui_rect area, const ls_store_status_t *st, const ls_btn_t *btn, int nb)
 {
     static const char *const LONG[C_N] = {"ALL", "UPDATES", "INSTALLED", "RADIO", "FIELD", "SYSTEM", "USER"};
     static const char *const SHORT[C_N] = {"ALL", "UPD", "MINE", "RADIO", "FIELD", "SYS", "USER"};
     tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
+#if LS_TUI_HAS_COMPACT
+    (void)btn; (void)nb; (void)LONG; (void)SHORT;
+    s_desk = true;
+    s_dhits.n = 0;
+    static const char *const TITLES[] = {"Store", "Shelf"};
+    ls_dui_appbar_draw(sf, tui_rect_make(area.x, area.y, area.w, 1), &s_dbar, TITLES, 2, TUI_CYAN, desk_menu);
+    {
+        /* One toolbar of raised buttons, its shadow on the row under it. */
+        const tui_rect tb = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, 1);
+        const primary_t p = primary();
+        const ls_store_app_t *a = picked(NULL);
+        const bool asking = a && S.rm_until > esp_timer_get_time() && !strcmp(S.rm_id, a->id);
+        char l0[32], l1[32], l2[24];
+        snprintf(l0, sizeof(l0), "%s %s", p == ACT_UPDATE ? "&Update" : "&Get", a && p != ACT_NONE ? a->ver : "");
+        snprintf(l1, sizeof(l1), "%s", asking ? "Remove: click again" : "Remove");
+        snprintf(l2, sizeof(l2), "Update &all %d", st->updates);
+        int x = tb.x;
+        x += ls_dui_tbtn(sf, tb, x, l0, p == ACT_UPDATE ? 'u' : 'i', LS_DUI_B_BASE | (p == ACT_NONE ? LS_DUI_B_OFF : 0), &s_dhits);
+        x += ls_dui_tbtn(sf, tb, x, l1, 'x', LS_DUI_B_BASE | (can_remove() ? 0 : LS_DUI_B_OFF) | (asking ? LS_DUI_B_ON : 0), &s_dhits);
+        x += ls_dui_tsep(sf, tb, x);
+        x += ls_dui_tbtn(sf, tb, x, l2, 'a', LS_DUI_B_BASE | (st->updates ? 0 : LS_DUI_B_OFF), &s_dhits);
+        x += ls_dui_tbtn(sf, tb, x, "&Reload list", 'r', LS_DUI_B_BASE, &s_dhits);
+    }
+    area = tui_rect_make(area.x, area.y + 2, area.w, area.h - 2);
+#else
     ls_btn_bar_raised_row(sf, tui_rect_make(area.x, area.y, area.w, 1), btn, nb, -1);
+#endif
     char names[C_N][16];
     const char *np[C_N];
     int need = 0;
@@ -473,8 +540,14 @@ static void draw(tui_surface *sf, tui_rect area)
     focus_apply(&st);
     ls_btn_t btn[4];
     const int nb = buttons(btn, st.updates);
+#if LS_TUI_HAS_COMPACT
+    s_desk = false;
+#endif
     if (ls_tui_compact()) {
         draw_desk(sf, area, &st, btn, nb);
+#if LS_TUI_HAS_COMPACT
+        ls_dui_appbar_popup(sf, area, &s_dbar);
+#endif
         ls_store_unlock();
         return;
     }
@@ -521,8 +594,23 @@ static void set_cat(int c)
     S.free = false;
 }
 
+#if LS_TUI_HAS_COMPACT
+static bool desk_run(int c)
+{
+    if (c >= '1' && c <= '7') { set_cat(c - '1'); return true; }
+    return act((char)c);
+}
+#endif
+
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_appbar_key(&s_dbar, k, ch);
+        if (r >= 0) return desk_run(r);
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     S.free = false;
     switch (k) {
     case LS_TK_UP:         S.sel--; break;
@@ -550,6 +638,14 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (ls_drag_scroll_tap_is_lift(&S.drag)) return true;
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        int r = ls_dui_appbar_tap(&s_dbar, col, row);
+        if (r == LS_DUI_PASS) r = ls_dui_hits_at(&s_dhits, col, row);
+        if (r >= 0) return desk_run(r);
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     ls_btn_t btn[4];
     ls_store_status_t st;
     ls_store_status(&st);

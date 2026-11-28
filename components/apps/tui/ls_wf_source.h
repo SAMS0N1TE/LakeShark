@@ -100,6 +100,8 @@ void ls_wf_source_pump(void);
    bandwidth on the path already competing for it, so leaving is not
    optional. */
 void ls_wf_source_release(void);
+/* Yield a chip FFT or RSSI sweep for a direct LR listen. */
+bool ls_wf_source_yield_lr_sweep(void);
 
 #ifdef __cplusplus
 }

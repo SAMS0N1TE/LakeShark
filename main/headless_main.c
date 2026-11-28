@@ -1147,7 +1147,12 @@ void ls_tui_radio_want(const char *mode_name)
 
 void ls_tui_radio_screen(bool radio_app)
 {
-    ls_mesh_radio_bg_allow(radio_app);
+    const char *screen = ls_tui_screen_name(ls_tui_screen_current());
+    bool survey = (ls_lora_caps() & LS_LORA_CAP_CHIP_PROGRAMS) != 0;
+    bool readers = survey && screen && !strcmp(screen, "SWEEP");
+    ls_sweep_reader_foreground(readers);
+    /* Survey screens borrow short slices without selecting a receiver mode. */
+    ls_mesh_radio_bg_allow(radio_app || readers || (survey && screen && !strcmp(screen, "DRONES")));
 }
 
 /* Which receiver mode is claimed, or NULL when the radio is parked. */
@@ -3200,7 +3205,14 @@ static int cmd_wifi(int argc, char **argv)
    which on the desktop edition is a black window. So the block is taken at
    the start of boot, from the LP RAM the radios leave alone when it can be,
    and handed back just before the REPL asks for it. */
-#define CONSOLE_HOLD_BYTES (4096 + 768)
+/* On the P4, radio diagnostics can exhaust IDF's 4 KiB REPL stack.
+   Reserve the configured task size before the radio heaps fragment. */
+#if CONFIG_IDF_TARGET_ESP32P4
+#define CONSOLE_STACK_BYTES 6144
+#else
+#define CONSOLE_STACK_BYTES 4096
+#endif
+#define CONSOLE_HOLD_BYTES (CONSOLE_STACK_BYTES + 768)
 static void *s_console_hold;
 static void console_hold_take(void)
 {
@@ -3214,6 +3226,7 @@ static bool console_start(bool full)
 {
     esp_console_repl_t *repl = NULL;
     esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    repl_cfg.task_stack_size = CONSOLE_STACK_BYTES;
     repl_cfg.prompt = "lakeshark>";
     repl_cfg.max_cmdline_length = 256; /* escaped 32-byte SSID + 63-byte password */
 
@@ -3411,6 +3424,11 @@ static bool console_start(bool full)
         ls_ctl_register_commands();
         extern void digi_console_register(void);
         digi_console_register();
+        /* PARTY's command: from ls_mod_stubs.c where PARTY is a module, from
+           party_voice_console.c where it is linked in (a weak reference
+           would not pull that object out of the library: the Nano lost it). */
+        extern void party_console_register(void);
+        party_console_register();
 #if defined(LS_BOARD_PANEL_RUNTIME)
         ls_panel_ws_register_console();
 #endif

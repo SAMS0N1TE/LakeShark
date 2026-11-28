@@ -43,6 +43,9 @@
 #error "Native apps require PSRAM segment loading (P4)"
 #endif
 enum { IO_IDLE, IO_LOAD, IO_READY, IO_CLEAN, IO_CLEANED };
+/* load() found the file on the card is not the one scanned (replaced by hand or by a copy tool):
+   the UI task rescans that file and opens it again, once. */
+#define LS_LAP_FILE_CHANGED "app file changed on the card"
 EXT_RAM_BSS_ATTR static struct {
     char error[128], work_error[128], crash[64];
     ls_lap_status_t status;
@@ -50,6 +53,7 @@ EXT_RAM_BSS_ATTR static struct {
     const lap_app_t *app;
     uint32_t generation, opened_ms;
     int active, desired;
+    int rescanned;              /* catalog slot + 1 rescanned after LS_LAP_FILE_CHANGED, 0 none */
     bool visible, entered, radio_requested;
     atomic_uint stack_unused;
     unsigned callbacks;
@@ -349,6 +353,25 @@ int ls_lap_scan_file(const char *path) {
     }
     rc = register_info(a);
 done:
+    heap_caps_free(a);
+    return rc;
+}
+
+/* The file at path is not the one scanned there (copied over by hand or a tool): read it again into its
+   own tile, whatever its version. ls_lap_scan_file keeps a listed path and an older version on purpose
+   (boot de-duplication), so it cannot do this. Only the same app id at the same path is refreshed. */
+static int refresh_file(const char *path) {
+    ls_lap_info_t *a = heap_caps_calloc(1, sizeof(*a), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!a)
+        return -1;
+    int rc = -1;
+    if (read_info(path, a, false, lap_state.error, sizeof(lap_state.error))) {
+        const char *crashed = ls_trail_last_native();
+        a->needs_confirmation = (crashed && !strcmp(crashed, a->manifest.id)) || !a->signature_present;
+        const ls_lap_info_t *other = ls_lap_by_id(a->manifest.id);
+        if (other && other->installed && !strcmp(other->path, path))
+            rc = register_info(a);
+    }
     heap_caps_free(a);
     return rc;
 }
@@ -658,7 +681,8 @@ static int relocate_internal(esp_elf_t *elf, const uint8_t *data, char *why, siz
     return rc;
 }
 /* One link at a time: the loader's symbol resolver and the link stack are
-   single. Apps link on lap_io, firmware modules (ls_mod.c) on the UI task. */
+   single. Apps link on lap_io, firmware modules (ls_mod.c) on the UI task or
+   its preload task. */
 static atomic_flag s_linking = ATOMIC_FLAG_INIT;
 static void link_lock(void) {
     while (atomic_flag_test_and_set(&s_linking))
@@ -688,14 +712,26 @@ static bool load(void) {
     FILE *f = NULL;
     bool ok = false;
     lap_state.work_error[0] = 0;
+    /* Each way this can fail says which: a file replaced on the card since the scan used to read as
+       "cannot read app into PSRAM", which the screen shows as "not enough free memory". */
     if (internal_path(a->path)) {
         size_t n = 0;
-        if (!(data = slurp_internal(a->path, &n)) || n != a->size)
+        if (!(data = slurp_internal(a->path, &n)) || n != a->size) {
+            if (data) snprintf(lap_state.work_error, sizeof(lap_state.work_error), "%s", LS_LAP_FILE_CHANGED);
             goto done;
-    } else if (stat(a->path, &st) || st.st_size != (long)a->size ||
-               !(data = heap_caps_malloc(a->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) ||
-               !(f = fopen(a->path, "rb")) || fread(data, 1, a->size, f) != a->size)
+        }
+    } else if (stat(a->path, &st)) {
+        snprintf(lap_state.work_error, sizeof(lap_state.work_error), "app removed; restart to refresh");
         goto done;
+    } else if (st.st_size != (long)a->size) {
+        snprintf(lap_state.work_error, sizeof(lap_state.work_error), "%s", LS_LAP_FILE_CHANGED);
+        goto done;
+    } else if (!(data = heap_caps_malloc(a->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) {
+        goto done;                                  /* the PSRAM message below is the true one */
+    } else if (!(f = fopen(a->path, "rb")) || fread(data, 1, a->size, f) != a->size) {
+        snprintf(lap_state.work_error, sizeof(lap_state.work_error), "cannot read the app file from the card");
+        goto done;
+    }
     ls_lap_reader_t r = {memory_read, data, a->size};
     uint8_t hash[32];
     size_t elf_size;
@@ -994,10 +1030,23 @@ static void poll_selected(void) {
     }
     if (op == IO_READY && lap_state.status.state == LS_LAP_LOADING) {
         if (lap_state.work_error[0]) {
+            if (!strcmp(lap_state.work_error, LS_LAP_FILE_CHANGED) && lap_state.rescanned != lap_state.active + 1) {
+                /* Read the new file into the catalog here on the UI task, then open it again through
+                   the normal path (clean, idle, load). A second failure shows its error. */
+                lap_state.rescanned = lap_state.active + 1;
+                char path[sizeof(catalog.apps[0].path)];
+                snprintf(path, sizeof(path), "%s", catalog.apps[lap_state.active].path);
+                lap_state.work_error[0] = 0;
+                const int rc = refresh_file(path);
+                ESP_LOGW("lap", "%s changed on the card since the scan: rescanned (%d), opening again", path, rc);
+                request(IO_CLEAN);
+                return;
+            }
             memmove(lap_state.error, lap_state.work_error, sizeof(lap_state.error));
             lap_state.status.state = LS_LAP_FAILED;
             return;
         }
+        lap_state.rescanned = 0;
         memcpy(catalog.apps[lap_state.active].sha256, lap_state.work_hash, 32);
         catalog.apps[lap_state.active].is_signed = lap_state.work_signed;
         catalog.apps[lap_state.active].signature_present = lap_state.work_signed;
@@ -1187,8 +1236,13 @@ static bool touch(int col, int row) {
         /* Router supplies absolute cells. area from last draw owns the origin. */
         if (!tui_rect_contains(lap_state.area, col, row))
             return false;
+        /* A desk window: its toolbar is the app's keys (ls_lap_kit.c), and the
+           app's own cells start below it. */
+        const int desk_key = ls_lap_kit_desk_key(col, row);
+        if (desk_key > 0) return key(LS_TK_CHAR, (char)desk_key);
+        const tui_rect at = ls_lap_api_desk_bar(NULL) ? ls_lap_api_area() : lap_state.area;
         before();
-        used = lap_state.app->touch(col - lap_state.area.x, row - lap_state.area.y);
+        used = lap_state.app->touch(col - at.x, row - at.y);
         after();
     }
     if (ls_lap_api_exit_requested()) {

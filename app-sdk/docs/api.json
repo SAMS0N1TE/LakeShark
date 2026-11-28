@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "api_version": "2.9",
+  "api_version": "2.10",
   "calls": [
     {
       "name": "l3_apply",
@@ -3018,6 +3018,66 @@
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
     },
     {
+      "name": "lap_lrscan_next",
+      "kind": "function",
+      "signature": "int lap_lrscan_next(int h, lap_lrscan_packet_t *out)",
+      "doc": "Read one packet (1), empty (0), or a negative LAP_IO error. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_lrscan_start",
+      "kind": "function",
+      "signature": "int lap_lrscan_start(const lap_lrscan_config_t *cfg)",
+      "doc": "Queue a scan using a private copy of the channel table. Returns a handle. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_lrscan_status",
+      "kind": "function",
+      "signature": "int lap_lrscan_status(int h, lap_lrscan_status_t *out)",
+      "doc": "Read the chip counters and total chip plus queue losses. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_lrscan_stop",
+      "kind": "function",
+      "signature": "int lap_lrscan_stop(int h)",
+      "doc": "Invalidate the handle and ask the worker to release the radio. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
       "name": "lap_map_node",
       "kind": "function",
       "signature": "int lap_map_node(const lap_map_node_t *node)",
@@ -3883,6 +3943,21 @@
       "simulator": {
         "status": "real",
         "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_radio_features",
+      "kind": "function",
+      "signature": "int lap_radio_features(void)",
+      "doc": "Fitted socket features, zero on other boards. Requires LAP_CAP_RADIO_RX. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
       },
       "exported": true,
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
@@ -5103,6 +5178,36 @@
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
     },
     {
+      "name": "lap_sweep_result",
+      "kind": "function",
+      "signature": "int lap_sweep_result(int h, float *dbm, unsigned capacity)",
+      "doc": "Return the point count and consume the result, or EAGAIN while pending. ELIMIT keeps the result for a larger array. A terminal error consumes it. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_sweep_start",
+      "kind": "function",
+      "signature": "int lap_sweep_start(uint32_t start_hz, uint32_t stop_hz, uint32_t step_hz)",
+      "doc": "Queue points start_hz + i * step_hz up to and including stop_hz. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
       "name": "lap_swipe",
       "kind": "function",
       "signature": "int lap_swipe(void)",
@@ -6028,6 +6133,66 @@
       "simulator": {
         "status": "limited",
         "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_zb_hop",
+      "kind": "function",
+      "signature": "int lap_zb_hop(int h, unsigned channel)",
+      "doc": "Queue a retune. Already queued frames keep their reception channel. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_zb_next",
+      "kind": "function",
+      "signature": "int lap_zb_next(int h, lap_zb_frame_t *out)",
+      "doc": "Read one frame (1), empty (0), or a negative LAP_IO error. PSDU includes FCS. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_zb_start",
+      "kind": "function",
+      "signature": "int lap_zb_start(unsigned channel)",
+      "doc": "Queue receive on an IEEE 802.15.4 channel (11..26). Returns a handle. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_zb_stop",
+      "kind": "function",
+      "signature": "int lap_zb_stop(int h)",
+      "doc": "Invalidate the handle and end receive. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.10. Capability: LAP_CAP_RADIO_RX. Simulator: limited \u2014 Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.",
+      "header": "lakeshark_app.h",
+      "since": "2.10",
+      "capability": "LAP_CAP_RADIO_RX",
+      "simulator": {
+        "status": "limited",
+        "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
       },
       "exported": true,
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."

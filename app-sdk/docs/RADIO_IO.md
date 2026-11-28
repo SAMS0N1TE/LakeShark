@@ -1,4 +1,4 @@
-# API 2.4 radio I/O (R6–R11)
+# API 2.4 radio I/O (R6-R11)
 
 These are firmware services. Apps choose workflows, frequency lists, thresholds,
 UI and protocol interpretation; they do not manipulate buses or radio registers.
@@ -45,8 +45,8 @@ mode EUNSUPPORTED, a conflicting lease EBUSY. Check both service and mode bits.
 | SIM | Scripted LoRa/FSK/OOK packets and edges | Scripted signed pulses | Scripted trajectory | Synthetic completion and the shared protection ledger; never RF |
 
 For packet/edge configuration use `size=sizeof(cfg)`, `version=1`, zero reserved
-bytes, frequency, bandwidth and modulation-specific settings. LoRa uses SF 5–12,
-CR 5–8, preamble symbols, sync byte and CRC flag. FSK uses bitrate, deviation,
+bytes, frequency, bandwidth and modulation-specific settings. LoRa uses SF 5-12,
+CR 5-8, preamble symbols, sync byte and CRC flag. FSK uses bitrate, deviation,
 sync bits/word, preamble bits and fixed payload length (LR2021 starts at
 500 bit/s; SX1262 at 600 bit/s). Current FSK backends use
 CRC-off frames; requesting CRC gives EUNSUPPORTED rather than silently dropping
@@ -97,7 +97,7 @@ a named bank or the active bank; `lap_io_status` reports persistence completion.
 `active` uses the board's channel store, including its NVS/SD replacement path.
 Named banks use the firmware's `/sdcard/channels/<bank>.bin` format with magic,
 version, build identifier and checksum. Existing `.bak` recovery and `.new`
-staging/rename paths are reused. Bank names are 1–32 ASCII letters, digits, `-`
+staging/rename paths are reused. Bank names are 1-32 ASCII letters, digits, `-`
 or `_`, never arbitrary paths. Reads/writes of shared profile files are serialized
 across firmware and app workers. A replacement is one bank transaction, not an
 incremental edit; query pages to inspect a larger existing database first. The
@@ -111,7 +111,7 @@ Record I/Q16, 16 kHz mono audio16, packets or edge batches with
 the app I/Q/audio tap. Files live only in
 `/sdcard/apps_data/<app-id>/<plain-name>`. Existing files are refused using
 exclusive creation. File names are at most 32 characters; no slash or traversal.
-The file cap is 1 KiB–64 MiB. Eight 2048-byte blocks buffer capture; SD stalls
+The file cap is 1 KiB-64 MiB. Eight 2048-byte blocks buffer capture; SD stalls
 produce counted gaps. `lap_record_mark` queues a bounded metadata label.
 `lap_record_stop` drains, flushes and closes; failures retain a partial file.
 
@@ -143,7 +143,7 @@ struct dumps, pointers or target-dependent padding.
 | 0 | 4 | ASCII `LSR2` |
 | 4 / 6 | 2 / 2 | version 1 / header bytes 128 |
 | 8 / 12 / 16 | 4 / 4 / 8 | format / sample or bit rate / frequency Hz |
-| 24–29 | 6 | modulation, sync bits, CRC, SF, CR, fixed payload bytes |
+| 24-29 | 6 | modulation, sync bits, CRC, SF, CR, fixed payload bytes |
 | 32 / 36 / 40 / 44 / 48 | 4 / 4 / 4 / 4 / 2 | bitrate, bandwidth, deviation, sync word, preamble |
 | remaining | | zero, reserved |
 
@@ -267,39 +267,50 @@ The host chip emulators and syntax checks do not establish RF or thermal safety.
 - `components/lakeshark/radio/tx_policy.c`
 - `components/lakeshark/radio/tx_protection.h`
 
-## Proposal, not implemented: one-call band sweep (LR2021)
+## API 2.10 on the LR2021
 
-The LR2021 can sweep a band on its own CPU (`lr20xx_chip_sweep`: about 1.4-2 ms
-a point including settling, `avg` readings each, front-end calibration every
-20 MHz), where the scanner above still costs a retune and a settle per step.
-Exposing it is more than a small change, so it is written down here first.
+Declare `LAP_CAP_RADIO_RX` in the app manifest. `lap_radio_features()` returns a
+bitmask, zero for an unsupported socket, or a negative permission or context
+error. Check the return value before testing bits. The fitted LR2021 reports
+`LAP_RADIO_IEEE802154` and `LAP_RADIO_RX_24GHZ`. ROM 1.24 also reports
+`LAP_RADIO_MULTI_SCAN` and `LAP_RADIO_CHIP_SWEEP`. An unavailable operation
+returns `LAP_IO_ENOTSUP`.
 
-```c
-#define LAP_MODE_SWEEP 256u             /* lap_radio_modes: the radio sweeps a band itself */
-typedef struct {
-    uint16_t size, version;             /* sizeof, 1 */
-    int32_t radio;
-    uint64_t start_hz;
-    uint32_t step_hz, bandwidth_hz;     /* bandwidth: the receive filter; 0 = from the step */
-    uint16_t points;                    /* 1..256 */
-    uint16_t dwell_us;                  /* settling per point; 0 = the filter's own */
-    uint8_t readings;                   /* averaged (1..64) or, with LAP_SWEEP_PEAK, the peak kept */
-    uint8_t flags, reserved[2];
-} lap_sweep_config_t;
-int lap_sweep_start(const lap_sweep_config_t *cfg);   /* a job; RX grant; EUNSUPPORTED without LAP_MODE_SWEEP */
-int lap_sweep_read(int job, int16_t *tenths_dbm, int max, lap_io_status_t *status);  /* EAGAIN until DONE */
-```
+* **LoRa.** Initialize a `lap_lrscan_config_t` with its size, version 1, one
+  sync byte and 1 to 32 channels. Each channel supplies Hz, SF 5 to 12 and
+  bandwidth in Hz (7813 to 1000000, rounded to the nearest chip setting).
+  All frequencies must be within 104 to 2740 MHz and on the same input.
+  The HF input starts at 1500 MHz. `lap_lrscan_start` copies the table and
+  returns a positive handle. Poll `lap_lrscan_next` for a packet and its
+  zero-based channel index. RSSI is in dBm and SNR in dB. The eight-packet
+  queue drops new arrivals when full. `lap_lrscan_status` reports the job
+  state, error, passes, CAD operations and total losses. The chip counters
+  refresh about four times a second. End the session with `lap_lrscan_stop`.
+* **802.15.4.** `lap_zb_start` takes a channel from 11 through 26. Use
+  `lap_zb_hop` to request a new channel. The worker takes the latest request.
+  `lap_zb_next` returns frames in arrival order, including any queued before
+  the hop. A frame carries the receive channel, timestamp in microseconds
+  since boot, RSSI in half-dBm units, LQI in quarter-dB units, FCS result
+  and up to 127 PSDU bytes including FCS. `lap_zb_stop` releases the
+  session. The app queue holds eight frames and drops new arrivals when full.
+* **RSSI sweep.** `lap_sweep_start(start_hz, stop_hz, step_hz)` queues
+  measurements from 104 to 2740 MHz. It includes each point at or below
+  the stop, up to 256 points. A single point is valid. The chip uses a
+  62.5 kHz filter and averages four readings. Poll `lap_sweep_result` with
+  a float array and its capacity in elements. It returns `LAP_IO_EAGAIN`
+  while pending, then the point count and dBm values in frequency order.
+  A short array returns `LAP_IO_ELIMIT` and preserves the result for retry.
+  Reading a completed result or a terminal job error consumes the handle.
 
-* One job at a time per app, like a database job; the worker runs it while
-  holding the LoRa lease, then gives the lease back. A 256-point sweep holds
-  the radio and the app worker for about half a second, so the worker splits
-  it into calls of at most 32 points (one chip program upload, then one
-  reset-and-reprogram at the end, as `lora lrchip sweep` does).
-* `LAP_MODE_SWEEP` only where the chip program runs (LR2021 ROM 1.24) and the
-  band stays on one input (LF below 1 GHz, HF 1.9-2.2 and 2.4-2.5 GHz); other
-  radios refuse, and apps keep the version 2 scanner as the fallback.
-* What it needs: an API minor (exports, registry, docs, simulator backend
-  with a scripted spectrum), lease and step-aside handling in
-  `ls_lap_radio_io.c`, the chip call made safe to run on the app worker
-  (today only the console calls it), and a board check of the 2.4 GHz HF
-  path through the chip program, which nothing exercises yet.
+An app can own one of these handles at a time. Both `next` calls return 1 for data, 0 for an empty queue, or a negative
+error. Start calls return before the radio is ready. The worker acquires
+the mesh hold and restores the chip before releasing it. A busy socket,
+a service yielding to a foreground screen, or a change of service visibility
+can report `LAP_IO_EBUSY`. Stop the receive handle before retrying. Stop and
+app exit invalidate handles immediately. Hardware cleanup can still be in
+progress when the next start is attempted.
+
+The PC simulator's SIM radio delivers three LoRa packets and three
+802.15.4 frames per session, one per worker pass. The third has a failed
+CRC or FCS. Sweeps return a repeatable frequency-dependent level.
+`LAPSIM_RADIO=none` exercises the unsupported path.

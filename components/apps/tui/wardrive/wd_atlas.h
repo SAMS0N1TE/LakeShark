@@ -117,6 +117,28 @@ void wd_atlas_reload(void);
 /* This atlas's board id (the origin its own records carry), 0 before loading. */
 uint32_t wd_atlas_board(void);
 
+/* ---- MAP's ATLAS layer ---- */
+/* Every device's best place, copied out of the index by the worker. */
+typedef struct {
+    int32_t lat, lon;           /* 1e-7 degrees */
+    uint8_t kind, drives;       /* drives heard on, 255 = 255 or more */
+    uint8_t addr[6];            /* so a tap on one in the 3D view can name it */
+    int8_t rssi;                /* best heard */
+    char name[25];              /* SSID or device name, cut */
+} wd_atlas_pin_t;
+/* Ask the worker for a fresh copy (then wd_feed_spawn). Under wd_lock. */
+void wd_atlas_pins_want(void);
+/* The copy: its count and *out, -1 while it is read, 0 none. ext: lat lo,
+   lat hi, lon lo, lon hi of all of them. Read and use it under wd_lock. */
+int  wd_atlas_pins(const wd_atlas_pin_t **out, double ext[4]);
+void wd_atlas_pins_free(void);
+/* Every place cell ever driven: runs through it and the WD_AS_* bits heard
+   there. Under wd_lock. How many. */
+int  wd_atlas_cells_each(void (*cb)(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *ctx), void *ctx);
+#define WD_ATLAS_CELL_DEG 640.0 /* cells are floor(lat * this), floor(lon * this) */
+/* Cells held: changes when a drive or a peer adds some (a cache's key). */
+uint32_t wd_atlas_cell_count(void);
+
 #ifdef __cplusplus
 }
 #endif

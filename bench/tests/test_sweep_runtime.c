@@ -1,5 +1,7 @@
 #include "ls_test.h"
 #include "ls_sweep_app.h"
+#include "board/lr2021_survey.h"
+#include "board/ls_lora.h"
 #include "ls_wifi.h"
 #include "ls_gps.h"
 #include "ble_link.h"
@@ -27,10 +29,56 @@ int ls_wifi_scan_cached(ls_wifi_scan_ap_t *out,int cap,int64_t *us) {
     *out=(ls_wifi_scan_ap_t){.bssid={0,0x40,0x8c,1,2,3},.rssi=-50};return 1;
 }
 bool audio_is_muted(void) {return muted;}
+/* SWEEP holds the audio up while it sounds: counted, so a test can see it given back. */
+static int amp_holds;
+void audio_out_park_hold(bool hold) {amp_holds+=hold?1:-1;}
 int audio_volume_get(void) {return volume;}
 bool snd_test_busy(void) {return busy;}
 bool snd_sweep_click(void) {LS_CHECK(!muted && volume==23);sounds++;return true;}
 bool snd_sweep_start(int category) {LS_CHECK(!muted && volume==23 && category<SW_CATS);sounds++;return true;}
+static bool lr_board, mesh_owner, rf_lease, hopping;
+static unsigned reader_windows;
+static int fixed_bin;
+uint32_t ls_lora_caps(void) {return lr_board?LS_LORA_CAP_CHIP_PROGRAMS:0;}
+bool ls_mesh_radio_wanted(void) {return mesh_owner;}
+bool ls_mesh_running(void) {return false;}
+bool ls_mesh_radio_bg(void) {return false;}
+bool ls_mesh_radio_hold_bg(bool on) {rf_lease=on;return true;}
+esp_err_t lr20xx_reader_window(int64_t end,lr_survey_keep_t keep,lr_reader_detect_t *out) {
+    LS_CHECK(rf_lease && keep());
+    reader_windows++;
+    lr_reader_init(out);
+    for(int i=0;i<60;i++) {
+        float row[LR_READER_BINS];
+        for(unsigned n=0;n<LR_READER_BINS;n++) row[n]=-110;
+        row[hopping?3+2*(i/5):fixed_bin]=-55;
+        lr_reader_frame(out,end-1500000+i*25000,row);
+    }
+    return ESP_OK;
+}
+LS_CASE(reader_source_runs_only_for_sweep_and_releases_its_lease) {
+    ls_sweep_start(true);
+    ls_shim_time_set(10000000);ls_sweep_reader_step();
+    LS_EQ_UINT(reader_windows,0);
+    lr_board=true;mesh_owner=true;ls_sweep_reader_step();
+    LS_EQ_UINT(reader_windows,0);
+    mesh_owner=false;fixed_bin=54;
+    ls_shim_time_set(11000000);ls_sweep_reader_step();
+    ls_sweep_status_t s;ls_sweep_status(&s,13000000);
+    LS_CHECK(reader_windows==1 && !rf_lease && !s.reader.seen_us);
+    fixed_bin=55;ls_shim_time_set(15000000);ls_sweep_reader_step();ls_sweep_status(&s,17000000);
+    LS_CHECK(!s.reader.hopping && s.reader.confidence==35 && s.reader.hz==915750000 && s.reader.seen_us==16975000);
+    hopping=true;ls_shim_time_set(19000000);ls_sweep_reader_step();ls_sweep_status(&s,21000000);
+    LS_CHECK(s.reader.hopping && s.reader.channels==11 && s.reader.hz==907750000 && s.reader.seen_us==20850000);
+    uint32_t previous=ls_sweep_reader_session();
+    ls_sweep_start(false);ls_sweep_start(true);
+    ls_sweep_reader_status(previous,SW_READER_IDLE,&s.reader);
+    ls_sweep_status(&s,22000000);
+    LS_CHECK(!s.reader.seen_us);
+    ls_sweep_start(false);ls_sweep_reader_step();ls_sweep_status(&s,25000000);
+    LS_CHECK(reader_windows==3 && !rf_lease && !s.reader.seen_us && s.reader_state==SW_READER_OFF);
+    lr_board=false;
+}
 LS_CASE(runtime_cached_only_ownership_rollback_and_global_mute) {
     scans=cached=starts=stops=sounds=0;volume=23;
     external_wifi=external_ble=owned_wifi=owned_ble=ble_fail=wifi_fail=muted=busy=false;

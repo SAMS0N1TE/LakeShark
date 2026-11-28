@@ -22,6 +22,7 @@
 #if LS_TUI_HAS_COMPACT
 
 #include "../../ls_deskui.h"
+#include "../../ls_deskframe.h"
 #include "../../ls_p25_desk.h"
 #include "../../ls_box.h"
 #include "../../ls_calls.h"
@@ -371,9 +372,9 @@ static void layout(tui_rect a)
     s_r_tools = tui_rect_make(a.x, y++, a.w, 1);
     /* The view tabs (scr_p25.c draws them) sit on the page under the
        toolbar; the counts and the last word go to the window's status bar. */
-    s_r_tabs = a.h >= 14 ? tui_rect_make(a.x, y++, a.w, 1) : tui_rect_make(0, -1, 0, 0);
+    s_r_tabs = a.h >= 14 ? tui_rect_make(a.x + 1, y++, a.w - 2, 1) : tui_rect_make(0, -1, 0, 0);
     s_r_status = tui_rect_make(0, -1, 0, 0);
-    const tui_rect body = tui_rect_make(a.x, y, a.w, a.y + a.h - y);
+    const tui_rect body = tui_rect_make(a.x + 1, y, a.w - 2, a.y + a.h - y);   /* a cell clear of the frame */
     int rw = 0;
     if ((s_show_card || s_show_health) && a.w >= 100) { rw = a.w * 2 / 5; if (rw > 72) rw = 72; if (rw < 44) rw = 44; }
     s_r_card = s_r_health = none;
@@ -448,20 +449,10 @@ static void draw_table(tui_surface *sf)
     const tui_rect b = s_t.body;
     if (!s_n) {
         const char *why = s_nrow ? "Nothing matches Find." : P25.dsd_has_sync ? "Synced, nothing heard yet." : "No sync: nothing to hear.";
-        tui_put_str(sf, b, b.x + 2, b.y + 1, why, LS_ATTR_DIM);
-        if (!s_nrow) {
-            static const struct { const char *key, *what; } HOW[] = {
-                { "< >", "step the channel, << >> seek" },
-                { "T", "type a frequency" },
-                { "SCANNER", "search a list of channels" },
-                { "R", "pick the radio it listens with" },
-                { "GAIN", "raise it until SIG moves, not past CLIP" },
-            };
-            for (int i = 0; i < 5 && b.y + 3 + i < b.y + b.h; i++) {
-                tui_put_str(sf, b, b.x + 2, b.y + 3 + i, HOW[i].key, INK(TUI_YELLOW));
-                tui_put_str(sf, b, b.x + 12, b.y + 3 + i, HOW[i].what, TUI_ATTR(TUI_WHITE, TUI_BLACK));
-            }
-        }
+        /* An empty table is a line in the well; the keys are under Help. */
+        tui_put_str(sf, b, b.x + 1, b.y, why, LS_ATTR_DIM);
+        if (!s_nrow && b.h >= 2)
+            tui_put_str(sf, b, b.x + 1, b.y + 1, "Arrows tune; Receiver > Radio picks the radio.", LS_ATTR_DIM);
         return;
     }
     if (!s_free && s_sel >= 0) ls_dui_table_follow(&s_t, s_sel, s_n);
@@ -559,7 +550,7 @@ void ls_p25_desk_draw(tui_surface *sf, tui_rect a)
     draw_table(sf);
     if (s_r_card.h) {
         const tui_rect in = ls_dui_pane(sf, s_r_card, "NOW PLAYING", ls_scr_p25_voice_status(), s_on_air ? TUI_GREEN : HUE, false);
-        p25_calls_live_card(sf, in);
+        LS_DF_ART(sf, in, p25_calls_live_card(sf, in));   /* the call card is art for the black screen: its own glass */
     }
     if (s_r_health.h) ls_scr_p25_health(sf, s_r_health);
     draw_status(sf);

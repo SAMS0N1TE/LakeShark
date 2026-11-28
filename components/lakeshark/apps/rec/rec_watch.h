@@ -250,6 +250,10 @@ bool rec_watch_air(bool tx, rec_air_t *out);
 bool rec_watch_stop_nowait(void);
 bool rec_watch_lr_raw(void);
 bool rec_watch_set_lr_raw(bool raw);
+/* LR2021 SEND of a 2-FSK recording: false (the default) sends it as heard;
+   true sends the packets the decoder proves, rebuilt clean, once each. */
+void rec_watch_set_replay_clean(bool clean);
+bool rec_watch_replay_clean(void);
 bool rec_watch_enabled(void);
 void rec_watch_snapshot(rec_watch_status_t *out);
 /* The copy rec_watch_snapshot makes while it holds the lock, on its own so it

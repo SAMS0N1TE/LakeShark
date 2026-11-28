@@ -75,6 +75,9 @@ static const ls_panel_desc_t *const PANELS[1] = { NULL };
 #define FIXED_NET  LS_PREF_ON
 #define OTA_DIR    "/tdp4net/"
 #define OTA_BOARD  "T-Display-P4-NET"
+#elif defined(LS_BOARD_OTA_DIR)
+#define OTA_DIR    LS_BOARD_OTA_DIR
+#define OTA_BOARD  LS_BOARD_OTA_NAME
 #else
 #define OTA_DIR    "/tdp4/"
 #define OTA_BOARD  "T-Display-P4"

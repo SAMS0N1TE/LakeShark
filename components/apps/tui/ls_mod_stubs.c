@@ -157,6 +157,19 @@ bool ls_wardrive_running(void) {
 #endif
 
 #ifdef LS_MOD_HAS_PARTY
+static int party_cmd(int argc, char **argv) {
+    int (*f)(int, char **) = MOD_FN("party", party_console_command, true);
+    if (!f) { MOD_ABSENT("party"); return 1; }
+    return f(argc, argv);
+}
+void party_console_register(void) {
+    const esp_console_cmd_t c = {
+        .command = "party",
+        .help = "PARTY: join CODE | leave | status | voice send WAV | voice stats | file send PATH | file stats",
+        .func = &party_cmd,
+    };
+    esp_console_cmd_register(&c);
+}
 /* HOME's lamp: a party can only be running once the app has been opened. */
 bool ls_party_running(void) {
     bool (*f)(void) = MOD_FN("party", ls_party_running, false);

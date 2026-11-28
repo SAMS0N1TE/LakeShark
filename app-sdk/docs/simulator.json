@@ -1005,6 +1005,26 @@
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
   {
+    "name": "lap_lrscan_next",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_lrscan_start",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_lrscan_status",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_lrscan_stop",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
     "name": "lap_map_node",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
@@ -1293,6 +1313,11 @@
     "name": "lap_put_str",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_radio_features",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
   },
   {
     "name": "lap_radio_info2",
@@ -1700,6 +1725,16 @@
     "reason": "Shared copied notice/launch broker, bounded topic mailboxes and per-instance storage/UI state; API 2.6 subscriptions/notices expire on unload while 2.5 persistence is retained. LAPSIM_SCRIPT desktop/pick/pickcancel/notice fixtures. FAT durability, actual viewer lifecycle and trusted launcher need board checks. PC URL/save requests negotiate desk1; bounded copied files and scripted completions; real OS dialogs/USB/RF need hardware verification."
   },
   {
+    "name": "lap_sweep_result",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_sweep_start",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
     "name": "lap_swipe",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
@@ -2008,5 +2043,25 @@
     "name": "lap_wifi_status",
     "status": "limited",
     "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
+  },
+  {
+    "name": "lap_zb_hop",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_zb_next",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_zb_start",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_zb_stop",
+    "status": "limited",
+    "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
   }
 ]

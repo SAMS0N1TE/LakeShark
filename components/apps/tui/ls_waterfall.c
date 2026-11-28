@@ -915,7 +915,8 @@ static void draw_readout(tui_surface *sf, tui_rect r)
         }
         char mhz[16];
         fmt_mhz(mhz, sizeof(mhz), hz);
-        LS_SNPRINTF(t_ls_waterfall_mark_s_mhz_s, buf, sizeof(buf), "MARK %s MHz  %s  SPACE tune", mhz, lvl);
+        if (ls_dui_desk()) snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);   /* the keys are under Help */
+        else LS_SNPRINTF(t_ls_waterfall_mark_s_mhz_s, buf, sizeof(buf), "MARK %s MHz  %s  SPACE tune", mhz, lvl);
         tui_put_str(sf, r, r.x, r.y, buf, hot);
         text_end += (int)strlen(buf);
     } else if (s_have_feed && s_feed.note) {
@@ -1577,6 +1578,12 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         const int chrome_y = s_bar_rect.y;
         if (group) s_bar_rect = ls_dui_group(sf, s_bar_rect, "Waterfall");
         body = tui_rect_make(area.x, area.y, area.w, area.h - bar_h - 2);
+        if (group && body.h >= 6) {
+            /* A desk window: the picture in a sunken frame (its plot already
+               keeps the side columns free); a row over it for the top line. */
+            ls_dui_edge(sf, tui_rect_make(body.x, body.y, body.w, body.h), true);
+            body = tui_rect_make(body.x, body.y + 1, body.w, body.h - 2);
+        }
 
         ls_btn_t b[LS_WF_BTNS];
         char v[LS_WF_BTNS][12];

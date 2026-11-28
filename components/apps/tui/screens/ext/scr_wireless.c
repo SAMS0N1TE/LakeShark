@@ -13,6 +13,7 @@
 #include "../../ls_rid_ui.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_wireless.h"
 #include "../../ls_app.h"
@@ -599,7 +600,10 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
     const int lit = wifi_busy ? ls_motion_phase(4, 1200) : bars();
     /* The portrait emblem's own strings carry their margin; the text column
        starts one clear of the widest arc so a refusal gets 43 columns. */
+    /* the emblem is art: black, its own colours, on the desk */
+    if (ls_dui_desk()) ls_dab_art_strip(sf, tui_rect_make(a.x, a.y, 11, 3));
     art(sf, a, wide ? a.x + 1 : a.x, a.y, wide, lit, wifi_busy, s_view.wifi_connected);
+    ls_dab_art_end();
     const int tx = a.x + (wide ? 11 : 12), tw = a.w - (tx - a.x) - 1;
     const tui_rect clip = tui_rect_make(tx, a.y, tw > 0 ? tw : 0, wide ? 4 : 6);
 
@@ -665,6 +669,8 @@ static void trace(tui_surface *sf, tui_rect a, bool bt, bool traffic)
     tui_rect g = tui_rect_make(a.x + 5, a.y + 2, a.w - 7, a.h - 4);
     if (g.w < 4 || g.h < 2) return;
     line(sf, a, 1, traffic ? "RX commands +  TX telemetry *" : "Fixed scale  -100 to -20", LS_ATTR_DIM);
+    /* the plot and its scale are art: black, their own colours, on the desk */
+    ls_dab_art_strip(sf, tui_rect_make(a.x + 1, a.y + 2, a.w - 2, a.h - 3));
     int top = traffic ? 10 : -20, bottom = traffic ? 0 : -100;
     const ls_wireless_history_t *h = &s_view.history;
     if (traffic) {
@@ -702,12 +708,15 @@ static void trace(tui_surface *sf, tui_rect a, bool bt, bool traffic)
         traffic ? "Waiting for link traffic" : "Connect to measure signal", WHITE);
     line(sf, a, a.h - 2, "60s ago", LS_ATTR_DIM);
     tui_put_str(sf, a, a.x + a.w - 5, a.y + a.h - 2, "now", LS_ATTR_DIM);
+    ls_dab_art_end();
 }
 
 /* A tap picks a saved network; a second tap on the picked one connects. */
 static void saved_networks(tui_surface *sf, tui_rect a)
 {
-    char title[48]; snprintf(title, sizeof(title), "SAVED / %d / TAP TWICE TO CONNECT", s_view.saved_count);
+    char title[48];
+    if (ls_dui_desk()) snprintf(title, sizeof(title), "Saved  %d", s_view.saved_count);   /* twice on a row connects */
+    else snprintf(title, sizeof(title), "SAVED / %d / TAP TWICE TO CONNECT", s_view.saved_count);
     ls_panel_box(sf, a, title, TUI_CYAN);
     int rows = a.h - 3;
     if (rows <= 0) return;
@@ -737,12 +746,17 @@ static void saved_networks(tui_surface *sf, tui_rect a)
 
 static void networks(tui_surface *sf, tui_rect a)
 {
-    ls_panel_box(sf, a, LS_TEXT(t_scr_wireless_nearby_tap_to_join, "NEARBY / TAP TO JOIN"), TUI_CYAN);
-    int row_h = ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
-    int nav_h = ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
+    /* A desk window: two lines a network, no finger-sized PREV and NEXT (the
+       Network menu, [ and ] page; a click joins). */
+    const bool desk = ls_dui_desk();
+    char cap[40];
+    if (desk) snprintf(cap, sizeof(cap), "Nearby  %d", s_view.ap_count);
+    ls_panel_box(sf, a, desk ? cap : LS_TEXT(t_scr_wireless_nearby_tap_to_join, "NEARBY / TAP TO JOIN"), TUI_CYAN);
+    int row_h = desk ? 2 : ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
+    int nav_h = desk ? 0 : ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
     s_page_size = (a.h - 3 - nav_h) / row_h;
     if (s_page_size < 1) s_page_size = 1;
-    if (s_page_size > 5) s_page_size = 5;
+    if (s_page_size > 5 && !desk) s_page_size = 5;
     int start = s_selected / s_page_size * s_page_size;
     if (!s_view.ap_count) {
         line(sf, a, 3, (s_view.busy && s_view.operation == LS_WIRELESS_SCAN) ? "Scanning..." : "Press SCAN to find networks", WHITE);
@@ -761,6 +775,7 @@ static void networks(tui_surface *sf, tui_rect a)
         line(sf, r, 1, text, INK(TUI_YELLOW | TUI_BRIGHT));
         if (s_hit_count < HIT_MAX) s_hits[s_hit_count++] = (hit_t){r, 'j', start + i};
     }
+    if (desk) return;
     int width = (a.w - 2) / 2;
     int y = a.y + a.h - nav_h - 1;
     button(sf, tui_rect_make(a.x + 1, y, width, nav_h), "PREV", '[', false,
@@ -817,6 +832,43 @@ static void wifi_page(tui_surface *sf, tui_rect content)
     saved_networks(sf, tui_rect_make(second.x, second.y + h, second.w, second.h - h));
 }
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: Link and Network menus over one toolbar of the page's
+   keys; the three pages stay a tab strip on the page. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "Link", "Network" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    if (menu == 0) {
+        ls_dui_menu_item(m, "Wi-Fi", "W", LS_DAB_CH('W'), s_tab == TAB_WIFI ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Bluetooth", "B", LS_DAB_CH('B'), s_tab == TAB_BT ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Remote", "E", LS_DAB_CH('E'), s_tab == TAB_REMOTE ? LS_DUI_CHECK : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Drones", "G", LS_DAB_CH('g'), 0);
+        ls_dui_menu_item(m, "Wi-Fi survey", "V", LS_DAB_CH('v'), 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else if (s_tab == TAB_WIFI) {
+        const int busy = s_view.busy || !s_view.wifi_available ? LS_DUI_OFF : 0;
+        ls_dui_menu_item(m, "Scan", "S", LS_DAB_CH('s'), busy);
+        ls_dui_menu_item(m, "Join the chosen one", "J", LS_DAB_CH('j'), busy | (s_view.ap_count ? 0 : LS_DUI_OFF));
+        ls_dui_menu_item(m, "Leave", "D", LS_DAB_CH('d'), busy);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Previous page", "[", LS_DAB_CH('['), s_view.ap_count > s_page_size ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Next page", "]", LS_DAB_CH(']'), s_view.ap_count > s_page_size ? 0 : LS_DUI_OFF);
+    } else if (s_tab == TAB_BT) {
+        const int busy = s_view.busy || !s_view.bt_available ? LS_DUI_OFF : 0;
+        ls_dui_menu_item(m, "Scan for heads", "S", LS_DAB_CH('s'), busy);
+        ls_dui_menu_item(m, "Stop", "D", LS_DAB_CH('d'), busy);
+    } else {
+        ls_dui_menu_item(m, "Web screen", "M", LS_DAB_CH('m'), 0);
+        ls_dui_menu_item(m, "Terminal", "T", LS_DAB_CH('t'), 0);
+        ls_dui_menu_item(m, "SSH", "S", LS_DAB_CH('s'), 0);
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
+#endif
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     uint32_t old_scan = s_view.scan_revision;
@@ -844,8 +896,11 @@ static void draw(tui_surface *sf, tui_rect area)
     /* Desk: the keys are the one toolbar under the menu bar, and the three
        pages a tab strip on the page; the finger-sized tabs are the handheld's. */
     const bool desk = ls_tui_compact();
+    const bool dab = ls_dui_desk();
+    const tui_rect whole = area;
     tui_rect tool = tui_rect_make(0, -1, 0, 0);
-    if (desk) tool = tui_rect_make(area.x, y++, area.w, 1);
+    if (dab) { y += 2; area = tui_rect_make(area.x + 1, area.y, area.w - 2, area.h); }   /* menu bar and toolbar, drawn last */
+    else if (desk) tool = tui_rect_make(area.x, y++, area.w, 1);
     y += header(sf, tui_rect_make(area.x, y, area.w, area.y + area.h - y), &st, wide);
 
     s_desk_tabs = desk;
@@ -898,11 +953,23 @@ static void draw(tui_surface *sf, tui_rect area)
     if (s_tab == TAB_REMOTE) remote_panels(sf, content, &st, wide);
     else if (s_tab == TAB_BT) bt_page(sf, content, wide);
     else wifi_page(sf, content);
+#if LS_TUI_HAS_COMPACT
+    if (dab) {
+        ls_dab_frame(sf, whole, &DAB, bar, n, s_view.wifi_connected ? "online" : "offline");
+        ls_dab_end(sf, whole, &DAB);
+        return;
+    }
+#else
+    (void)dab; (void)whole;
+#endif
     ls_btn_bar_raised(sf, desk ? tool : tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), bar, n, s_focus);
 }
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (k == LS_TK_TAB) {
         static const char NEXT[] = { 'b', 'e', 'w' };   /* the tabs, left to right */
         act(NEXT[s_tab == TAB_WIFI ? 0 : s_tab == TAB_BT ? 1 : 2]);
@@ -930,6 +997,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int x, int y)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, x, y)) return true;
+#endif
     const int b = ls_btn_hit(x, y);
     if (b >= 0 && b < s_bar_n) { act(s_bar_keys[b]); return true; }
     if (s_desk_tabs) {

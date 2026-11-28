@@ -85,6 +85,11 @@ bool ls_dfs_select_slot(int slot, ls_dfs_t s, uint32_t freq_hz);
 /* Follow only this cached Drone Watch entry. Does not retune/acquire radios. */
 bool ls_dfs_drone_target(int slot, uint64_t stable_id);
 void ls_dfs_stop_slot(int slot);
+/* Who runs the slot ("compass-find", "fox-hunt", "rfsurvey"): an SDR it
+   opens is claimed in that name, so RADIOS can say and stop the right app. */
+void ls_dfs_set_owner(int slot, const char *owner);
+/* A slot started by an owner with this prefix is running. */
+bool ls_dfs_owned_by(const char *prefix);
 void ls_dfs_poll_slot(int slot, ls_dfs_status_t *out);
 /* The channels a tunable slot scans, one at least; each dwells dwell_ms
    where it must be retuned to. Channels the radio cannot reach are left

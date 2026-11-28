@@ -6,6 +6,7 @@
    LISTEN keeps a light once-a-minute poll after you leave. Network: core/ls_hub.h. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_deskui.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_app.h"
@@ -192,6 +193,69 @@ static void draw_head(tui_surface *sf, tui_rect r)
     tui_put_str(sf, in, in.x, in.y + 3, t, ls_ink_hue(A(ls_hub_online() ? TUI_GREEN : TUI_YELLOW | TUI_BRIGHT)));
 }
 
+/* The handles heard in the room's held history, each once, oldest first:
+   counted again only when the ring changes. */
+EXT_RAM_BSS_ATTR static struct { uint32_t seq; int n, msgs; char h[16][24]; } V;
+static void voices(void)
+{
+    if (V.seq == ls_chat_seq() && V.msgs) return;
+    V.seq = ls_chat_seq();
+    V.n = 0;
+    V.msgs = ls_chat_count();
+    for (int i = 0; i < V.msgs; i++) {
+        if (!ls_chat_get(i, &C.m) || !C.m.handle[0]) continue;
+        int k = 0;
+        while (k < V.n && strcmp(V.h[k], C.m.handle)) k++;
+        if (k == V.n && V.n < 16) snprintf(V.h[V.n++], sizeof(V.h[0]), "%s", C.m.handle);
+    }
+}
+
+/* Above the oldest message, when the room's history does not fill the
+   window: where the room begins, a globe, and who has spoken in it, each in
+   their own colour. All of it from the held messages; nothing moves. */
+static void draw_start(tui_surface *sf, tui_rect r)
+{
+    static const char *const GLOBE[5] = { "  .-~~~-.  ", " /  | |  \\ ", "|---+-+---|", " \\  | |  / ", "  '-~~~-'  " };
+    voices();
+    const int y0 = r.y + r.h - 7;               /* sits just above the conversation */
+    const bool art = r.w >= 40;
+    if (art)
+        for (int j = 0; j < 5; j++)
+            for (int i = 0; GLOBE[j][i]; i++) {
+                const char ch = GLOBE[j][i];
+                if (ch == ' ') continue;
+                const bool rim = (j == 0 || j == 4) ? ch != '~' : (i == 0 || i == 10 || ch == '/' || ch == '\\');
+                const uint8_t at = ch == '~' ? A(TUI_GREEN | TUI_BRIGHT) : rim ? A(TUI_CYAN) : A(TUI_BLUE | TUI_BRIGHT);
+                tui_put_char(sf, r, r.x + 1 + i, y0 + j, ch, at);
+            }
+    const int x = r.x + (art ? 14 : 0), w = r.x + r.w - x;
+    char t[48];
+    snprintf(t, sizeof(t), "#%s", ls_chat_channel()[0] ? ls_chat_channel() : room(C.ch));
+    tui_put_str(sf, r, x, y0, t, A(TUI_WHITE | TUI_BRIGHT));
+    tui_put_str(sf, r, x + (int)strlen(t) + 1, y0, "where the room begins", LS_ATTR_DIM);
+    snprintf(t, sizeof(t), "%d", V.msgs);
+    tui_put_str(sf, r, x, y0 + 1, t, A(TUI_WHITE | TUI_BRIGHT));
+    int cx = x + (int)strlen(t) + 1;
+    tui_put_str(sf, r, cx, y0 + 1, V.msgs == 1 ? "message held," : "messages held,", LS_ATTR_DIM);
+    cx += V.msgs == 1 ? 14 : 15;
+    snprintf(t, sizeof(t), "%d", V.n);
+    tui_put_str(sf, r, cx, y0 + 1, t, A(TUI_WHITE | TUI_BRIGHT));
+    tui_put_str(sf, r, cx + (int)strlen(t) + 1, y0 + 1, V.n == 1 ? "voice" : "voices", LS_ATTR_DIM);
+    /* the voices, packed into three lines */
+    int yy = y0 + 2, xx = x;
+    const char *me = ls_chat_handle();
+    for (int k = 0; k < V.n && yy < y0 + 5; k++) {
+        const int len = (int)strlen(V.h[k]);
+        if (xx > x && xx + len > x + w) { yy++; xx = x; }
+        if (yy >= y0 + 5) break;
+        const bool mine = me[0] && !strcmp(V.h[k], me);
+        tui_put_str(sf, r, xx, yy, V.h[k], mine ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, handle_hue(V.h[k]) | TUI_BRIGHT))
+                                             : A(handle_hue(V.h[k]) | TUI_BRIGHT));
+        xx += len + 2;
+    }
+    for (int i = 0; i < r.w; i += 2) tui_put_char(sf, r, r.x + i, r.y + r.h - 1, '.', LS_ATTR_FAINT);
+}
+
 static void draw_msgs(tui_surface *sf, tui_rect r)
 {
     tui_fill(sf, r, ' ', TUI_DEFAULT_ATTR);
@@ -212,7 +276,8 @@ static void draw_msgs(tui_surface *sf, tui_rect r)
     const uint32_t now = (uint32_t)time(NULL);
     const char *me = ls_chat_handle();
     int y = r.y + r.h + C.up;                   /* the row under the newest message's last line */
-    for (int i = n - 1; i >= 0 && y > r.y; i--) {
+    int i;
+    for (i = n - 1; i >= 0 && y > r.y; i--) {
         const int h = C.nlines[i];
         y -= h;
         if (y >= r.y + r.h) continue;           /* below the window: scrolled past */
@@ -239,6 +304,8 @@ static void draw_msgs(tui_surface *sf, tui_rect r)
             if (ty >= r.y) tui_put_str(sf, r, wide ? r.x + 28 : r.x + 2, ty, C.wrap[l],
                                        ls_ink(LS_INK_TEXT, A(mine ? TUI_WHITE | TUI_BRIGHT : TUI_WHITE)));
     }
+    /* the whole history shown and room above it: where the room begins */
+    if (i < 0 && !C.up && y - r.y >= 8) draw_start(sf, tui_rect_make(r.x, r.y, r.w, y - r.y - 1));
     /* scrolled up: how many arrived below */
     if (ls_chat_get(n - 1, &C.m)) {
         if (!C.up) C.seen[C.ch] = C.m.id;
@@ -283,11 +350,72 @@ static const char *message(const ls_hub_status_t *st, char *t, size_t n, uint8_t
     return "Be kind. One message every 3 seconds.";
 }
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: Chat and Room menus over one toolbar. Letters are the
+   message being typed, so every menu row and key is a command of its own. */
+enum { DC_TYPE, DC_SEND, DC_NEXT, DC_LISTEN, DC_PREV, DC_NEWEST, DC_ROOM = 10 };
+static bool key(ls_tk_t k, char ch);
+static void send(void);
+static void type(void);
+static void room_next(int d);
+static void listen_toggle(void);
+static void desk_cmd(int id)
+{
+    switch (id) {
+    case DC_TYPE: type(); break;
+    case DC_SEND: send(); break;
+    case DC_NEXT: room_next(1); break;
+    case DC_PREV: room_next(-1); break;
+    case DC_LISTEN: listen_toggle(); break;
+    case DC_NEWEST: C.up = 0; break;
+    default: if (id >= DC_ROOM && id < DC_ROOM + CH_N && room(id - DC_ROOM)[0]) go(id - DC_ROOM); break;
+    }
+}
+static const char *const DESK_MENUS[] = { "Chat", "Room" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    if (menu == 0) {
+        ls_dui_menu_item(m, "Send", "Enter", LS_DAB_CMD(DC_SEND), !C.draft[0] || C.sending ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "On-screen keyboard...", NULL, LS_DAB_CMD(DC_TYPE), C.sending ? LS_DUI_OFF : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Listen in the background", NULL, LS_DAB_CMD(DC_LISTEN), ls_chat_background() ? LS_DUI_CHECK : 0);
+    } else {
+        for (int c = 0; c < CH_N; c++) {
+            char t[24];
+            snprintf(t, sizeof(t), "#%s", room(c)[0] ? (c == CH_AREA ? "area" : room(c)) : c == CH_CC ? "country" : "area");
+            ls_dui_menu_item(m, t, NULL, LS_DAB_CMD(DC_ROOM + c), (room(c)[0] ? 0 : LS_DUI_OFF) | (c == C.ch ? LS_DUI_CHECK : 0));
+        }
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Next room", "Tab", LS_DAB_CMD(DC_NEXT), 0);
+        ls_dui_menu_item(m, "Previous room", "Left", LS_DAB_CMD(DC_PREV), 0);
+        ls_dui_menu_item(m, "Newest messages", "End", LS_DAB_CMD(DC_NEWEST), 0);
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_CYAN };
+#endif
+
 /* A desk window: the rooms are tabs over a page with the talk in a white
    well and the line being typed in a sunken edit under it. */
 static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st, const ls_btn_t *btn, int nb)
 {
     tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
+    const tui_rect whole = area;
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) {
+        (void)btn; (void)nb;
+        char rv[16];
+        snprintf(rv, sizeof(rv), "#%.8s", C.ch == CH_AREA ? "area" : room(C.ch));
+        const ls_btn_t db[] = {
+            { "Send", NULL, 0, false, !C.draft[0] || C.sending, false },
+            { "Keyboard", NULL, 0, false, C.sending, false },
+            { "Next room", NULL, 0, false, false, false },
+            { "Listen", ls_chat_background() ? "on" : "off", 0, ls_chat_background(), false, false },
+        };
+        static const int ids[] = { LS_DAB_CMD(DC_SEND), LS_DAB_CMD(DC_TYPE), LS_DAB_CMD(DC_NEXT), LS_DAB_CMD(DC_LISTEN) };
+        area = ls_dab_frame_ids(sf, area, &DAB, db, ids, 4, rv);
+        area = tui_rect_make(area.x, area.y - 1, area.w, area.h + 1);   /* the tab strip below takes the next row */
+    } else
+#endif
     ls_btn_bar_raised_row(sf, tui_rect_make(area.x, area.y, area.w, 1), btn, nb, -1);
     char names[CH_N][24];
     const char *np[CH_N];
@@ -317,10 +445,40 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st,
         page.y += 6;
         page.h -= 6;
     }
+    char t[40], lines[2][96];
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) {
+        /* the talk in a well, the line being typed in one sunken edit field */
+        const tui_rect mr = ls_dui_well(sf, tui_rect_make(page.x, page.y, page.w, page.h - 2), NULL);
+        draw_msgs(sf, tui_rect_make(mr.x + 1, mr.y, mr.w - 1, mr.h));
+        const int fy = page.y + page.h - 1;
+        snprintf(t, sizeof(t), "Say in #%.12s:", room(C.ch)[0] ? (C.ch == CH_AREA ? "area" : room(C.ch)) : "global");
+        tui_put_str(sf, page, page.x, fy, t, ls_ink(LS_INK_TEXT, TUI_DEFAULT_ATTR));
+        const int len = (int)strlen(C.draft);
+        char cnt[12];
+        snprintf(cnt, sizeof(cnt), "%d/280", len);
+        const int fx = page.x + (int)strlen(t) + 1, fw = page.w - (fx - page.x) - (int)strlen(cnt) - 1;
+        tui_put_str(sf, page, page.x + page.w - (int)strlen(cnt), fy, cnt, ls_ink_hue(A(len > 260 ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE)));
+        const tui_rect in = ls_dui_field(sf, page, fx, fy, fw);
+        C.compose = tui_rect_make(fx, fy, fw, 1);
+        if (!len) tui_put_str(sf, in, in.x, in.y, "Type here; Enter sends.", LS_ATTR_DIM);
+        else {
+            const char *s = C.draft;
+            if (len > in.w - 1) s += len - (in.w - 1);
+            tui_put_str(sf, in, in.x, in.y, s, C.sending ? LS_ATTR_DIM : ls_ink(LS_INK_TEXT, A(TUI_WHITE | TUI_BRIGHT)));
+            if (!C.sending) tui_put_char(sf, in, in.x + (int)strlen(s), in.y, ' ', ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
+        }
+        uint8_t at;
+        char mt[96];
+        ls_tui_status_set(message(st, mt, sizeof(mt), &at), NULL);
+        ls_dab_end(sf, whole, &DAB);
+        return;
+    }
+#endif
+    (void)whole;
     const tui_rect comp = tui_rect_make(page.x, page.y + page.h - 4, page.w, 4);
     const tui_rect mr = ls_dui_well(sf, tui_rect_make(page.x, page.y, page.w, page.h - 4), NULL);
     draw_msgs(sf, tui_rect_make(mr.x + 1, mr.y, mr.w - 1, mr.h));
-    char t[40], lines[2][96];
     snprintf(t, sizeof(t), "Say in #%.12s", room(C.ch)[0] ? (C.ch == CH_AREA ? "area" : room(C.ch)) : "global");
     const tui_rect in0 = ls_dui_well(sf, comp, t);
     const tui_rect in = tui_rect_make(in0.x + 1, in0.y, in0.w - 2, in0.h);
@@ -431,6 +589,9 @@ static void listen_toggle(void) { ls_chat_set_background(!ls_chat_background());
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     const int len = (int)strlen(C.draft);
     switch (k) {
     case LS_TK_UP:         C.up++; return true;
@@ -459,6 +620,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
+#endif
     ls_btn_t btn[4];
     const int nb = buttons(btn);
     const int b = ls_btn_hit(col, row);

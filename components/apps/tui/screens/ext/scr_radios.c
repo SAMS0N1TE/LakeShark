@@ -13,6 +13,7 @@
 
 #include "../../ls_tui.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskframe.h"
 #include "../../ls_deskui.h"
 #include "../../ls_box.h"
 #include "../../ls_i18n.h"
@@ -170,8 +171,10 @@ void rec_catch_stop(void) __attribute__((weak));
 bool ls_drone_watch_enable(bool on) __attribute__((weak));
 void cell_monitor_stop(void) __attribute__((weak));
 void cell_iq_stop(void) __attribute__((weak));
+void ls_dfs_stop_slot(int slot) __attribute__((weak));
+void ls_rfs_stop(void) __attribute__((weak));
 
-typedef enum { ST_NONE, ST_MODE, ST_WATCH, ST_REC, ST_CATCH, ST_DRONES, ST_CELL, ST_CELL_IQ, ST_SERVICE } stop_kind_t;
+typedef enum { ST_NONE, ST_MODE, ST_WATCH, ST_REC, ST_CATCH, ST_DRONES, ST_CELL, ST_CELL_IQ, ST_SERVICE, ST_FIND, ST_SURVEY } stop_kind_t;
 static stop_kind_t stop_kind(const char *owner, const char **app)
 {
     static const struct { const char *prefix, *app; stop_kind_t kind; } OWNERS[] = {
@@ -182,6 +185,10 @@ static stop_kind_t stop_kind(const char *owner, const char **app)
         /* CELL WATCH's I/Q capture is its own loop that retakes the radio;
            stopping the monitor leaves it running. Before "cell". */
         { "drone", "DRONES", ST_DRONES }, { "cell-iq", "CELL", ST_CELL_IQ }, { "cell", "CELL", ST_CELL }, { "lap", "APP", ST_SERVICE },
+        /* The direction-finding receivers: an RTL-SDR left with one blocked
+           every radio app (owner report 11-28), and STOP only paused it, so
+           it was taken straight back. "compass-df" is the old shared name. */
+        { "compass", "COMPASS FIND", ST_FIND }, { "fox-hunt", "FOX HUNT", ST_FIND }, { "rfsurvey", "RF SURVEY", ST_SURVEY },
     };
     if (!owner || !owner[0]) return ST_NONE;
     for (size_t i = 0; i < sizeof(OWNERS) / sizeof(OWNERS[0]); i++) {
@@ -210,9 +217,29 @@ static bool stop_owner(const char *owner, const char **app)
     case ST_CELL:    if (!cell_monitor_stop) return false; cell_monitor_stop(); return true;
     case ST_CELL_IQ: if (!cell_iq_stop) return false; cell_iq_stop(); return true;
     case ST_SERVICE: return ls_lap_service_request_stop(s_svc.id);
+    case ST_FIND:    if (!ls_dfs_stop_slot) return false; ls_dfs_stop_slot(0); ls_dfs_stop_slot(1); return true;
+    case ST_SURVEY:  if (!ls_rfs_stop) return false; ls_rfs_stop(); return true;
     default:         return false;
     }
 }
+/* For any screen that waits on an SDR: which app holds it, in RADIOS'
+   words, and a way here, where its STOP is. A "busy" line that named
+   nobody and offered nothing read as a dead receiver (report, 3.2.1). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n)
+{
+    EXT_RAM_BSS_ATTR static ls_radio_endpoint_info_t info;
+    const char *a = NULL;
+    if (ls_radio_endpoint_get(endpoint_id, &info) != LS_RADIO_OK || !info.leased || !info.owner[0] ||
+        stop_kind(info.owner, &a) == ST_NONE || !a) return false;
+    snprintf(app, n, "%s", a);
+    return true;
+}
+void ls_radios_open(void)
+{
+    for (int i = 0; ls_app_at(i); i++)
+        if (ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, "radios")) { ls_app_open(i); return; }
+}
+
 static const char *stop_label(const char *owner)
 {
     static char t[24];
@@ -677,7 +704,9 @@ static void draw_compact(tui_surface *sf, tui_rect area)
     if (s_sel < N_ROWS) {
         const radio_state_t st = ROWS[s_sel].read();
         const bool can = ROWS[s_sel].set && (st != RS_ABSENT || ROWS[s_sel].set == open_link);
-        const ls_btn_t key = { .label = ROWS[s_sel].action_text ? ROWS[s_sel].action_text() : action_word(st, can),
+        /* The key names the radio it acts on, then what it does. */
+        const ls_btn_t key = { .label = ROWS[s_sel].name,
+                               .value = ROWS[s_sel].action_text ? ROWS[s_sel].action_text() : action_word(st, can),
                                .dim = !can };
         const int kw = ls_key1_draw(sf, area, tx, area.y, &key, false);
         s_tool_act = tui_rect_make(tx, area.y, kw, 1);
@@ -769,6 +798,31 @@ static void draw_compact(tui_surface *sf, tui_rect area)
     }
 }
 
+static bool key(ls_tk_t k, char ch);
+static void toggle(int i);
+#if LS_TUI_HAS_COMPACT
+static const char *const DESK_MENUS[] = { "Radio", "View" };
+static void desk_cmd(int n) { if (n >= 0 && n < N_ROWS) { s_sel = n; toggle(n); } }
+static void desk_fill(int which, ls_dui_menu_t *m)
+{
+    if (which == 0) {
+        for (int i = 0; i < N_ROWS; i++) {
+            const radio_state_t st = ROWS[i].read();
+            const bool can = ROWS[i].set && (st != RS_ABSENT || ROWS[i].set == open_link);
+            char label[44];
+            snprintf(label, sizeof(label), "%s: %s", ls_tr(ROWS[i].name),
+                     ls_tr(ROWS[i].action_text ? ROWS[i].action_text() : action_word(st, can)));
+            ls_dui_menu_item(m, label, i == s_sel ? "Enter" : NULL, LS_DF_CMD + i, can ? 0 : LS_DUI_OFF);
+        }
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Options...", "O", 'o', 0);
+    } else {
+        ls_dui_menu_item(m, "Previous radio", "Up", LS_DF_KEY(LS_TK_UP), 0);
+        ls_dui_menu_item(m, "Next radio", "Down", LS_DF_KEY(LS_TK_DOWN), 0);
+    }
+}
+static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_RED };
+#endif
 static void draw(tui_surface *sf, tui_rect area)
 {
     const uint8_t dim = A(DIM_FG, TUI_BLACK);
@@ -776,6 +830,7 @@ static void draw(tui_surface *sf, tui_rect area)
 
     s_hit_n = 0;
     s_options_hit = s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
+#if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && area.w >= 72 && area.h >= 12) {
         /* A desk window: the count and any refusal go to the status bar. */
         const int live = count_live();
@@ -786,9 +841,13 @@ static void draw(tui_surface *sf, tui_rect area)
         snprintf(buf, sizeof(buf), ls_tr("%d of %d powered"), live, loads);
         snprintf(st, sizeof(st), "%s%s%s", buf, s_error ? ".  " : "", s_error ? ls_tr(s_error) : "");
         ls_tui_status_set(st, NULL);
-        draw_compact(sf, area);
+        /* A menu bar over it, and a cell clear of the frame each side. */
+        area = ls_df_begin(sf, area, &DESK, false);
+        draw_compact(sf, tui_rect_make(area.x + 1, area.y, area.w - 2, area.h));
+        ls_df_end(sf);
         return;
     }
+#endif
     ls_panel_box(sf, area, NULL, TUI_CYAN);
     if (area.h < 8 || area.w < 20) return;
 
@@ -868,6 +927,9 @@ static void leave(void)
 static bool key(ls_tk_t k, char ch)
 {
     (void)ch;
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
+#endif
     if (k == LS_TK_CHAR && (ch == LS_OPT_KEY || ch == 'O')) {
         options_open(); return true;
     }
@@ -885,6 +947,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
+#endif
     if (col >= s_options_hit.x && col < s_options_hit.x + s_options_hit.w &&
         row >= s_options_hit.y && row < s_options_hit.y + s_options_hit.h) {
         options_open(); return true;

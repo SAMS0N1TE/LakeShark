@@ -16,6 +16,7 @@
 #include <string.h>
 #include "ls_textpack.h"
 #include "ls_text.h"
+#include "ls_deskframe.h"
 
 /* SWEEP screen.
 
@@ -299,7 +300,24 @@ static int header(tui_surface *sf,tui_rect a,const cols_t *c,const ls_sweep_sett
     LS_SNPRINTF(t_ls_sweep_ui_ble_s_wifi_cache, t,sizeof(t)," BLE %s / WiFi CACHE ",st->running?"RX":st->requested?"WAIT":"OFF");
     if(xr-(int)strlen(t)<=view_end) snprintf(t,sizeof(t)," BLE %s CACHE ",st->running?"RX":st->requested?"WAIT":"OFF");
     int rl=(int)strlen(t);str(sf,a,xr-rl,box.y+3,rl,t,NOTE);
-    return box.y+box.h;
+    int y=box.y+box.h;
+    if(st->reader_state!=SW_READER_OFF) {
+        char line[80];
+        const ls_sweep_reader_t *r=&st->reader;
+        if(r->seen_us && now-r->seen_us<LS_SWEEP_LIST_US) {
+            snprintf(line,sizeof(line),"READERS %s %u/100",r->hopping?"hopping":"possible toll",r->confidence);
+            int used=(int)strlen(line);
+            if(c->w<58) {
+                str(sf,a,c->x,y++,c->w,line,VALUE);
+                used=0;
+            }
+            snprintf(line+used,sizeof(line)-used,"  %.2f MHz  %u ch  %lds ago",
+                     r->hz/1e6,r->channels,(long)((now-r->seen_us)/1000000));
+        } else snprintf(line,sizeof(line),"READERS  %s",st->reader_state==SW_READER_LISTEN?"listening":
+                        st->reader_state==SW_READER_ERROR?"scan failed":st->reader_state==SW_READER_IDLE?"between scans":"waiting for radio");
+        str(sf,a,c->x,y++,c->w,line,r->seen_us && now-r->seen_us<LS_SWEEP_LIST_US?VALUE:NOTE);
+    }
+    return y;
 }
 
 /* --------------------------------------------------------------- LIST -- */
@@ -398,12 +416,168 @@ static void rings(tui_surface *sf,tui_rect clip,int cx,int y,int cols,int rows,b
         if(bits) put(sf,clip,x0+i,y+j,(int16_t)(0x2800|bits),hue[best]);
     }
 }
+/* --------------------------------------------------- while it is quiet -- */
+
+/* What the last run held, kept by this screen while the list showed it:
+   stopping clears the receiver's table, and a stopped screen should still
+   say what was there. */
+typedef struct { char label[22]; uint8_t cat; int8_t rssi; } last_one_t;
+static struct {
+    bool valid;
+    int64_t end_us;
+    unsigned n[SW_CATS],total;
+    last_one_t top[4];
+    unsigned ntop;
+} last_run;
+static void last_run_keep(int64_t now) {
+    if(!count) return;
+    last_run.valid=true;last_run.end_us=now;last_run.total=count;
+    memset(last_run.n,0,sizeof(last_run.n));
+    for(unsigned i=0;i<count;i++) if(view[i].match.category<SW_CATS) last_run.n[view[i].match.category]++;
+    last_run.ntop=0;
+    for(unsigned i=0;i<count && last_run.ntop<4;i++) {
+        last_one_t *o=&last_run.top[last_run.ntop++];
+        snprintf(o->label,sizeof(o->label),"%s",view[i].match.label[0]?view[i].match.label:view[i].match.vendor);
+        o->cat=view[i].match.category;o->rssi=view[i].rssi;
+    }
+}
+static void fmt_ago(char *t,size_t n,int64_t us) {
+    long s=(long)(us/1000000);
+    if(s<60) snprintf(t,n,"%lds",s);else if(s<3600) snprintf(t,n,"%ldm",s/60);else snprintf(t,n,"%ldh",s/3600);
+}
+static const unsigned cat_order[]={SW_TRACKER,SW_CAMERA,SW_BODYCAM,SW_DRONE,SW_ATTACK};
+static const char *const cat_code[]={"TRK","CAM","BWC","UAS","ATK"};
+static const char cat_letter[SW_CATS]={'C','B','D','T','A'};
+
+/* LAST RUN: the counts and the strongest few, as they were. */
+static int last_box(tui_surface *sf,tui_rect a,const cols_t *c,int y,int64_t now) {
+    if(!last_run.valid) return 0;
+    int h=4+(int)last_run.ntop;
+    char t[64],ago[16];fmt_ago(ago,sizeof(ago),now-last_run.end_us);
+    snprintf(t,sizeof(t),"%u heard, %s ago",last_run.total,ago);
+    panel(sf,a,tui_rect_make(c->x,y,c->w,h)," LAST HEARD ",t,NOTE);
+    int x=c->x+2;
+    for(int j=0;j<5;j++) {
+        unsigned cat=cat_order[j];
+        snprintf(t,sizeof(t),"%s %u",cat_code[j],last_run.n[cat]);
+        str(sf,a,x,y+1,(int)strlen(t),t,last_run.n[cat]?INK(cat_hue[cat]|TUI_BRIGHT):GHOST);
+        x+=(int)strlen(t)+2;
+    }
+    for(unsigned i=0;i<last_run.ntop;i++) {
+        const last_one_t *o=&last_run.top[i];
+        int yy=y+3+(int)i;uint8_t hue=o->cat<SW_CATS?cat_hue[o->cat]:TUI_WHITE;
+        tui_put_char(sf,a,c->x+2,yy,o->cat<SW_CATS?cat_letter[o->cat]:'?',INK(hue|TUI_BRIGHT));
+        str(sf,a,c->x+4,yy,c->w-16,o->label,INK(hue));
+        meter(sf,a,c->x+c->w-14,yy,8,o->rssi,STALE_US);
+        snprintf(t,sizeof(t),"%4d",o->rssi);right(sf,a,c->x+c->w-6,4,yy,t,NOTE);
+    }
+    return h+1;
+}
+
+/* SINCE BOOT: the receiver's lifetime counters, a line meter per category
+   on a log scale (a hundred adverts is half, ten thousand the whole). */
+static int boot_box(tui_surface *sf,tui_rect a,const cols_t *c,int y,int64_t now) {
+    static ls_sweep_stats_t s;static int64_t at=-1;
+    if(at<0 || now-at>1000000 || now<at) {ls_sweep_stats(&s,now);at=now;}
+    ls_sweep_settings_t set;ls_sweep_settings_get(&set);
+    const int h=7;
+    char t[48];
+    snprintf(t,sizeof(t),"%lu adverts",(unsigned long)s.adverts_in);
+    panel(sf,a,tui_rect_make(c->x,y,c->w,h)," SINCE BOOT ",t,NOTE);
+    const bool two=c->w>=44;
+    const int mw=two?c->w-34:c->w-16;
+    for(int j=0;j<5;j++) {
+        unsigned cat=cat_order[j];bool on=set.enabled&(1u<<cat);
+        int yy=y+1+j;uint32_t n=s.accepted[cat];
+        str(sf,a,c->x+2,yy,3,cat_code[j],INK(cat_hue[cat]|(n?TUI_BRIGHT:0)));
+        float f=n?log10f((float)n+1.0f)/4.0f:0;if(f>1) f=1;
+        int lit=(int)lroundf(f*mw);if(n && !lit) lit=1;
+        tui_put_char(sf,a,c->x+6,yy,'[',GHOST);
+        for(int k=0;k<mw;k++) tui_put_char(sf,a,c->x+7+k,yy,k<lit?'=':'.',k<lit?INK(cat_hue[cat]|TUI_BRIGHT):INK(cat_hue[cat]));
+        tui_put_char(sf,a,c->x+7+mw,yy,']',GHOST);
+        if(on) snprintf(t,sizeof(t),"%lu",(unsigned long)n);else snprintf(t,sizeof(t),"off");
+        right(sf,a,c->x+8+mw,6,yy,t,on && n?VALUE:NOTE);
+    }
+    if(two) {
+        int x=c->x+c->w-18;
+        static const char *const L[]={"ADDR/60S","EXPIRED","FLOODS","TABLE"};
+        unsigned long v[4]={(unsigned long)s.unique_addresses_min,(unsigned long)s.expiries,(unsigned long)s.flood_entries,(unsigned long)s.table_size};
+        for(int i=0;i<4;i++) {
+            tui_put_char(sf,a,x-2,y+1+i,'|',CHROME);
+            str(sf,a,x,y+1+i,9,L[i],NOTE);
+            snprintf(t,sizeof(t),"%lu",v[i]);right(sf,a,x+9,7,y+1+i,t,i==2 && v[i]?INK(TUI_RED|TUI_BRIGHT):VALUE);
+        }
+        tui_put_char(sf,a,x-2,y+5,'|',CHROME);
+        str(sf,a,x,y+5,16,set.logging?"log to card ON":"log to card off",set.logging?INK(TUI_GREEN):NOTE);
+    }
+    return h+1;
+}
+
+/* THE BAND: 2.4 GHz as SWEEP hears it. The three BLE advertising channels
+   it listens on stand as masts (37, 38, 39), the data channels it does not
+   are a faint comb, and the three Wi-Fi channels the cache holds are the
+   humps. Static: it is a plan, lit while the receiver runs. */
+static int band_box(tui_surface *sf,tui_rect a,const cols_t *c,int y,bool live) {
+    const int h=10,w=c->w-4,x=c->x+2;
+    if(w<30) return 0;
+    panel(sf,a,tui_rect_make(c->x,y,c->w,h)," 2.4 GHz ",live?"listening on 37 38 39":"what START listens to",NOTE);
+    const float lo=2400.0f,hi=2484.0f;
+#define COL(mhz) (x+(int)lroundf(((mhz)-lo)*(float)(w-1)/(hi-lo)))
+    const int base=y+6;
+    /* the comb: BLE data channels every 2 MHz, 2404..2478 */
+    for(int f=2404;f<=2478;f+=2) if(f!=2426) tui_put_char(sf,a,COL((float)f),base,':',GHOST);
+    /* Wi-Fi 1, 6, 11: 22 MHz humps */
+    static const int WIFI[3]={2412,2437,2462};
+    static const char *const WN[3]={"1","6","11"};
+    for(int i=0;i<3;i++) {
+        int l=COL(WIFI[i]-10.0f),r=COL(WIFI[i]+10.0f),m=COL((float)WIFI[i]);
+        uint8_t at=INK(TUI_BLUE|TUI_BRIGHT);
+        tui_put_char(sf,a,l,base-1,'/',at);tui_put_char(sf,a,r,base-1,'\\',at);
+        tui_put_char(sf,a,l+1,base-2,'.',at);tui_put_char(sf,a,r-1,base-2,'.',at);
+        for(int k=l+2;k<=r-2;k++) tui_put_char(sf,a,k,base-2,'-',at);
+        str(sf,a,m-(int)strlen(WN[i])/2,base+2,3,WN[i],INK(TUI_BLUE|TUI_BRIGHT));
+    }
+    /* the masts */
+    static const int ADV[3]={2402,2426,2480};
+    static const char *const AN[3]={"37","38","39"};
+    const uint8_t mast=live?INK(TUI_GREEN|TUI_BRIGHT):INK(TUI_GREEN);
+    for(int i=0;i<3;i++) {
+        int m=COL((float)ADV[i]);
+        for(int r=base-3;r<=base;r++) tui_put_char(sf,a,m,r,'|',mast);
+        tui_put_char(sf,a,m,base-4,live?'*':'o',mast);
+        int lx=m-1;if(lx<x) lx=x;if(lx+2>x+w) lx=x+w-2;
+        str(sf,a,lx,base-5,2,AN[i],mast);
+    }
+    /* the scale */
+    for(int k=0;k<w;k++) tui_put_char(sf,a,x+k,base+1,'-',CHROME);
+    str(sf,a,x,base+1,4,"2400",NOTE);
+    right(sf,a,x,w,base+1,"2484",NOTE);
+    right(sf,a,x,w,base+2,"Wi-Fi",NOTE);
+    str(sf,a,x+w-17,base-5,8,"BLE adv",NOTE);
+#undef COL
+    return h+1;
+}
+
 static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_sweep_status_t *st,int64_t now) {
     bool live=st->running;
     const char *word=live?"QUIET":st->requested?"WAIT":"OFF";
     char t[64];
     int room=a.y+a.h-y,ring_rows=room>=34?9:room>=24?7:5,body=ring_rows+1+5+2+1+1,box_h=body+4;
     int box_w=c->w<38?c->w:38;
+    /* Tall enough: a smaller receiver panel at the top, and under it what
+       the last run held, what came in since boot and the band itself. */
+    if(!ls_tui_is_wide() && c->w>=40 && room>=19+1+7+1+10) {
+        /* the rings take what the three panels leave */
+        const int spare=room-(19+1+8+11+(last_run.valid?5+(int)last_run.ntop:0));
+        ring_rows=spare>=8?9:spare>=4?7:5;body=ring_rows+1+5+2+1+1;box_h=body+4;
+        const int bottom=a.y+a.h;
+        int yy=y+box_h+1;
+        /* most telling first: what was there, then the counters, then the plan */
+        if(last_run.valid && yy+4+(int)last_run.ntop<=bottom) yy+=last_box(sf,a,c,yy,now);
+        if(yy+7<=bottom) yy+=boot_box(sf,a,c,yy,now);
+        if(yy+10<=bottom) band_box(sf,a,c,yy,live);
+        a.y=y;a.h=box_h;
+    }
     if(a.y+a.h-y<box_h) {box_h=a.y+a.h-y;ring_rows=0;}
     tui_rect box=tui_rect_make(c->x+(c->w-box_w)/2,y+(a.y+a.h-y-box_h)/2,box_w,box_h);
     panel(sf,a,box,live?" RECEIVER ":" STOPPED ",NULL,0);
@@ -416,7 +590,10 @@ static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_swee
     centre(sf,a,box.x+1,box.w-2,yy+2,st->requested?"Wi-Fi cached / no scan":"START to listen",NOTE);
 }
 static void draw_list(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_sweep_status_t *st,bool fix,int64_t now) {
-    if(!count && !st->owner_nearby) {quiet(sf,a,c,y,st,now);return;}
+    if(!count && !st->owner_nearby) {
+        if(!st->reader.seen_us || now-st->reader.seen_us>=LS_SWEEP_LIST_US) quiet(sf,a,c,y,st,now);
+        return;
+    }
     /* Column heads, quiet, over the columns they name. */
     str(sf,a,c->id,y,4,"ID",NOTE);str(sf,a,c->label,y,c->label_w,"CONTACT",NOTE);
     str(sf,a,c->state,y,5,"STATE",NOTE);str(sf,a,c->meter,y,c->segs,c->segs>=12?"SIGNAL":"SIG",NOTE);
@@ -610,12 +787,104 @@ static void draw_hunt(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_
     }
 }
 
+static bool key(ls_tk_t k,char c);
+#if LS_TUI_HAS_COMPACT
+/* ------------------------------------------------------------ desk window --
+   A menu bar and one toolbar, the counts as a group of readouts, the list
+   in a well (an empty one says so in a line), HUNT in a group box. */
+enum {DC_LIST,DC_HUNT};
+static const char *const DESK_MENUS[]={"Sweep","View"};
+static void desk_cmd(int n) {if((n==DC_HUNT)!=(screen_view==VIEW_HUNT)) key(LS_TK_CHAR,'v');}
+static void desk_fill(int which,ls_dui_menu_t *m) {
+    ls_sweep_settings_t s;ls_sweep_settings_get(&s);ls_sweep_status_t st;ls_sweep_status(&st,esp_timer_get_time());
+    const bool any=count || st.owner_nearby,chosen=selected && (count || owner_selected);
+    if(which==0) {
+        ls_dui_menu_item(m,st.requested?"Stop receiving":"Start receiving","S",'s',0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m,"Select the next device","H",'h',any?0:LS_DUI_OFF);
+        ls_dui_menu_item(m,"Previous device","Up",LS_DF_KEY(LS_TK_UP),any?0:LS_DUI_OFF);
+        ls_dui_menu_item(m,"Next device","Down",LS_DF_KEY(LS_TK_DOWN),any?0:LS_DUI_OFF);
+        ls_dui_menu_item(m,"Find it (turn for a bearing)","F",'f',chosen?0:LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m,"Mute the alerts","M",'m',s.alerts_muted?LS_DUI_CHECK:0);
+        ls_dui_menu_item(m,"Options...","O",'o',0);
+    } else {
+        ls_dui_menu_item(m,"List",NULL,LS_DF_CMD+DC_LIST,screen_view==VIEW_LIST?LS_DUI_CHECK:0);
+        ls_dui_menu_item(m,"Hunt the chosen device",NULL,LS_DF_CMD+DC_HUNT,(screen_view==VIEW_HUNT?LS_DUI_CHECK:0)|(chosen?0:LS_DUI_OFF));
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m,"Slow averaging (hunt)","B",'b',slow?LS_DUI_CHECK:0);
+    }
+}
+static const ls_df_app_t DESK={DESK_MENUS,2,desk_fill,key,desk_cmd,TUI_GREEN};
+static void desk_draw(tui_surface *sf,tui_rect a,const ls_sweep_settings_t *s,const ls_sweep_status_t *st,int64_t now) {
+    const bool chosen=selected && (count || owner_selected);
+    const tui_rect body=ls_df_begin(sf,a,&DESK,true);
+    ls_df_tool(sf,st->requested?"Stop RX":"Start RX",'s',st->requested,false,TUI_GREEN);
+    ls_df_gap();
+    ls_df_tool(sf,"Select",'h',false,!count && !st->owner_nearby,TUI_CYAN);
+    ls_df_tool(sf,"Find",'f',false,!chosen,TUI_YELLOW);
+    ls_df_tool(sf,s->alerts_muted?"Muted":"Mute",'m',s->alerts_muted,false,TUI_MAGENTA);
+    ls_df_gap();
+    ls_df_tool(sf,"List",LS_DF_CMD+DC_LIST,screen_view==VIEW_LIST,false,TUI_CYAN);
+    ls_df_tool(sf,"Hunt",LS_DF_CMD+DC_HUNT,screen_view==VIEW_HUNT,!chosen,TUI_CYAN);
+    ls_df_gap();
+    ls_df_tool(sf,"Options",'o',false,false,TUI_CYAN);
+    ls_df_bar_note(sf,st->running?"BLE RX":st->requested?"BLE WAIT":"BLE OFF",st->running?ls_ink(LS_INK_GOOD,INK(TUI_GREEN|TUI_BRIGHT)):NOTE,false);
+    if(st->flood) ls_df_bar_note(sf," FLOOD ",ALERT,false);
+    ls_tui_status_set(now<note_until?note:st->status[0]?st->status:"Wi-Fi cached / no scan",NULL);
+    ls_gps_state_t gps;ls_gps_get(&gps);const bool fix=gps.fix && now-gps.last_fix_us<5000000;
+    /* The counts: five categories, then the receiver's two. */
+    const int x=body.x+1,w=body.w-2;
+    tui_rect in=ls_dui_group(sf,tui_rect_make(x,body.y,w,4),"Nearby");
+    unsigned n[SW_CATS]={0};for(unsigned i=0;i<count;i++) if(view[i].match.category<SW_CATS) n[view[i].match.category]++;
+    static const unsigned order[]={SW_TRACKER,SW_CAMERA,SW_BODYCAM,SW_DRONE,SW_ATTACK};
+    static const char *const name[]={"Trackers","Cameras","Bodycams","Drones","Attacks"};
+    const int cw=in.w/7;
+    char t[40];
+    for(int j=0;j<5;j++) {
+        const unsigned cat=order[j];const bool off=cat==SW_ATTACK && !(s->enabled&(1<<SW_ATTACK));
+        const int cx=in.x+1+j*cw;
+        str(sf,in,cx,in.y,cw-1,name[j],INK(cat_hue[cat]));
+        snprintf(t,sizeof(t),"%u",n[cat]);
+        str(sf,in,cx,in.y+1,cw-1,off?"off":t,off||!n[cat]?NOTE:ls_ink(LS_INK_STRONG,INK(cat_hue[cat]|TUI_BRIGHT)));
+    }
+    const int rx=in.x+1+5*cw;
+    str(sf,in,rx,in.y,cw-1,"Adverts/s",ls_ink(LS_INK_TEXT,VALUE));
+    snprintf(t,sizeof(t),st->adverts_s>=999.5f?"%.0f":"%.1f",st->adverts_s);
+    str(sf,in,rx,in.y+1,cw-1,t,ls_ink(LS_INK_STRONG,VALUE));
+    str(sf,in,rx+cw,in.y,cw-1,"GPS",ls_ink(LS_INK_TEXT,VALUE));
+    str(sf,in,rx+cw,in.y+1,cw-1,fix?"fix":"no fix",fix?ls_ink(LS_INK_GOOD,INK(TUI_GREEN)):NOTE);
+    const tui_rect rest=tui_rect_make(x,body.y+4,w,body.h-4);
+    list_area=tui_rect_make(0,0,0,0);list_shown=0;mode_row=-1;for(unsigned i=0;i<128;i++) row_device[i]=-1;
+    if(screen_view==VIEW_HUNT && chosen) {
+        in=ls_dui_group(sf,rest,"Hunt");
+        ls_sweep_hunt_view_seen(now);
+        list_area=in;
+        cols_t c=layout(in);
+        LS_DF_ART(sf,in,draw_hunt(sf,in,&c,in.y,owner_selected?&near_target:&view[pick],fix,now));   /* the gauge and bearing: art on glass */
+        return;
+    }
+    snprintf(t,sizeof(t),"Devices (%u)",count);
+    in=ls_dui_well(sf,rest,t);
+    list_area=in;
+    if(!count && !st->owner_nearby) {
+        str(sf,in,in.x+1,in.y,in.w-2,st->running?"Quiet: no adverts heard yet.":st->requested?"BLE starting; waiting for the receiver.":"Receiver stopped. Start RX to listen.",ls_ink(LS_INK_TEXT,VALUE));
+        if(st->running) {snprintf(t,sizeof(t),"No adverts for %lds.",(long)((now-st->last_advert_us)/1000000));str(sf,in,in.x+1,in.y+1,in.w-2,t,NOTE);}
+        return;
+    }
+    cols_t c=layout(in);
+    {const int dx=in.x-c.x;c.x+=dx;c.id+=dx;c.label+=dx;c.state+=dx;c.meter+=dx;c.dbm+=dx;c.trend+=dx;c.age+=dx;c.strip+=dx;c.sub+=dx;}   /* a list reads from the left */
+    draw_list(sf,in,&c,in.y,st,fix,now);
+}
+#endif
+
 /* --------------------------------------------------------------- draw -- */
 
 static void draw(tui_surface *sf,tui_rect a) {
     int64_t now=esp_timer_get_time();ls_sweep_settings_t s;ls_sweep_status_t st;
     ls_sweep_settings_get(&s);ls_sweep_status(&st,now);
     count=ls_sweep_snapshot(view,LS_SWEEP_CAP,now);
+    if(st.requested) last_run_keep(now);
     /* Stable IDs survive rank changes; a target that expires returns to LIST. */
     bool found=owner_selected && st.requested && st.owner_nearby && now-near_target.seen_us<60000000;
     if(owner_selected) {
@@ -626,6 +895,9 @@ static void draw(tui_surface *sf,tui_rect a) {
     for(unsigned i=0;i<count;i++) if(view[i].serial==selected) {pick=i;found=true;break;}
     if(!found) {selected=0;pick=0;owner_selected=false;screen_view=VIEW_LIST;if(s.hunt) ls_sweep_hunt(NULL,0,0);}
     if(a.w<26 || a.h<18) {ls_panel_notice(sf,a,NULL,LS_TEXT(t_ls_sweep_ui_more_screen_space_needed, "More screen space needed"),"Use a smaller font");return;}
+#if LS_TUI_HAS_COMPACT
+    if(ls_dui_desk() && a.w>=60) {desk_draw(sf,a,&s,&st,now);ls_df_end(sf);return;}
+#endif
     int bh=ls_tui_compact()?1:ls_tui_is_wide()?3:5;
     ls_btn_t b[]={ {st.requested?"STOP":"START","RX",'s',false,false,false},
         {screen_view==VIEW_HUNT?"FIND":"SELECT",screen_view==VIEW_HUNT?"TURN FOR BEARING":"DEVICE",screen_view==VIEW_HUNT?'f':'h',false,!count && !st.owner_nearby,false},
@@ -671,6 +943,9 @@ static void select_next(void) {
     LS_SNPRINTF(t_ls_sweep_ui_s_selected_u_of, note,sizeof(note),"%s selected (%u of %u): VIEW hunts it",id,(owner_selected?count:pick)+1,ranks);
 }
 static bool key(ls_tk_t k,char c) {
+#if LS_TUI_HAS_COMPACT
+    if(ls_df_on(&DESK) && ls_df_key(k,c)) return true;
+#endif
     if(ls_opt_key(&ctx,c)) return true;
     if(c=='m' || c=='M') {ls_sweep_settings_t s;ls_sweep_settings_get(&s);s.alerts_muted=!s.alerts_muted;ls_sweep_settings_set(&s);return true;}
     if(c=='v' || c=='V') {screen_view=selected && (count || owner_selected)?(screen_view==VIEW_LIST?VIEW_HUNT:VIEW_LIST):VIEW_LIST;ls_sweep_device_t *d=owner_selected?&near_target:count?&view[pick]:NULL;ls_sweep_hunt(screen_view==VIEW_HUNT && d?d->mac:NULL,d?d->radio:0,d?d->address_type:0);return true;}
@@ -690,7 +965,14 @@ static bool key(ls_tk_t k,char c) {
     return false;
 }
 static bool touch(int x,int y) {
-    int b=ls_btn_hit(x,y);if(b==0) return key(LS_TK_CHAR,'s');if(b==1) return key(LS_TK_CHAR,screen_view==VIEW_HUNT?'f':'h');if(b==2) return key(LS_TK_CHAR,'m');if(b==3) return key(LS_TK_CHAR,'v');if(b==4) {ls_opt_open(&ctx);return true;}
+#if LS_TUI_HAS_COMPACT
+    if(ls_df_on(&DESK) && ls_df_touch(x,y)) return true;
+    if(ls_df_on(&DESK)) goto body;
+#endif
+    {int b=ls_btn_hit(x,y);if(b==0) return key(LS_TK_CHAR,'s');if(b==1) return key(LS_TK_CHAR,screen_view==VIEW_HUNT?'f':'h');if(b==2) return key(LS_TK_CHAR,'m');if(b==3) return key(LS_TK_CHAR,'v');if(b==4) {ls_opt_open(&ctx);return true;}}
+#if LS_TUI_HAS_COMPACT
+    body:
+#endif
     if(screen_view==VIEW_HUNT && y==mode_row) return key(LS_TK_CHAR,'b');
     int row=y-list_area.y;
     if(screen_view==VIEW_LIST && x>=list_area.x && x<list_area.x+list_area.w && row>=0 && row<128 && row_device[row]!=-1) {

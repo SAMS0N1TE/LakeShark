@@ -1,7 +1,7 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.9**. Exported SDK calls: **402**.
+Current default target: **API 2.10**. Exported SDK calls: **413**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
 
@@ -213,7 +213,7 @@ Losing the station address closes live sockets with `LAP_NET_ENETDOWN`.
 
 | Call | Result |
 |---|---|
-| `lap_tcp_connect(host, port, timeout_ms)` | Immediate handle >=0, or negative error. Starts DNS/connect in the background; timeout 1–30000 ms covers both. |
+| `lap_tcp_connect(host, port, timeout_ms)` | Immediate handle >=0, or negative error. Starts DNS/connect in the background; timeout 1-30000 ms covers both. |
 | `lap_tcp_state(handle)` | `LAP_TCP_PENDING`, `LAP_TCP_CONNECTED`, or a negative terminal error. |
 | `lap_tcp_send(handle, buf, len)` | Bytes copied into the TX queue, possibly fewer than requested; retry remaining bytes later. `LAP_NET_EAGAIN` means pending/full. |
 | `lap_tcp_recv(handle, buf, len)` | Bytes copied from the RX queue; `LAP_NET_EAGAIN` means pending/empty; zero means peer EOF after buffered data drains. |
@@ -255,7 +255,7 @@ host-key verification and authentication. Whether it fits the 512 KiB ELF /
 4 MiB app allocation limit depends on the library and enabled algorithms.
 The firmware's existing inbound screen SSH service is separate from this API.
 Networking was introduced in API 1.3; older firmware rejects apps importing it clearly.
-Existing API 1.0–1.2 apps keep their descriptor layout and remain compatible.
+Existing API 1.0-1.2 apps keep their descriptor layout and remain compatible.
 
 ## Radios (API 2.0)
 

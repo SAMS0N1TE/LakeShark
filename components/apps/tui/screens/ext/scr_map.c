@@ -87,8 +87,10 @@ static bool s_controls_hidden;
 static tui_rect s_show_rect;
 /* Set-up, archives, layers and leaving: run on a key or on entering MAP. */
 LS_COLD_BEGIN
+static bool s_desk_window;                 /* the last frame was drawn in a desk window */
 static void controls_toggle(void)
 {
+    if (s_desk_window) return;             /* a desk window keeps its toolbar (F11 gives the map the screen) */
     s_controls_hidden = !s_controls_hidden;
     ls_tui_screen_set_bare(s_controls_hidden);
     ls_tui_invalidate();
@@ -5497,7 +5499,9 @@ static void draw(tui_surface *sf, tui_rect area)
        right; the counts, the centre and a key's answer go to the window's
        status bar, and the key hints to Help > Keys. */
     const bool desk = ls_tui_compact() && area.h >= 12;
-    const int ctl_h = desk ? (s_controls_hidden ? 0 : 1)
+    s_desk_window = desk;
+    /* a desk window always keeps its one toolbar: no HIDE KEYS there */
+    const int ctl_h = desk ? 1
                     : (!s_controls_hidden && area.h > want + 10) ? want : 0;
     const bool guidance=ls_route_live()->valid;
     /* What is downloading, from TILES or a search: said here too, so a
@@ -5511,7 +5515,7 @@ static void draw(tui_surface *sf, tui_rect area)
     tui_rect body = tui_rect_make(area.x, area.y + s_header_h, area.w, area.h - (desk ? 0 : ctl_h) - s_header_h);
 
     s_quick_rect = ctl_h
-        ? desk ? tui_rect_make(area.x, area.y, area.w - 14, 1)
+        ? desk ? tui_rect_make(area.x, area.y, area.w, 1)
                : tui_rect_make(area.x, body.y + body.h, area.w, ctl_h)
         : tui_rect_make(0, -1, 0, 0);
 
@@ -5594,7 +5598,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const uint8_t head = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
     /* The button's own rows only: the download and route strips under it
        take their own taps. */
-    s_controls_hit = tui_rect_make(area.x + area.w - 13, area.y, 13, desk ? 1 : ls_tui_is_wide() ? 3 : 4);
+    s_controls_hit = desk ? tui_rect_make(0, -1, 0, 0) : tui_rect_make(area.x + area.w - 13, area.y, 13, ls_tui_is_wide() ? 3 : 4);
     tui_rect heading = area;
     heading.w -= 14;
     const char *gps = s_track ? "TRACK" : !s_receiver_fresh ? "WAIT" : ls_map_following() ? "FOLLOW" : "LIVE";
@@ -5624,8 +5628,9 @@ static void draw(tui_surface *sf, tui_rect area)
         snprintf(b, sizeof(b), "GPS %s", gps);
         tui_put_str(sf, area, area.x + 24, area.y + 1, b, TUI_ATTR(TUI_CYAN, TUI_BLACK));
     }
-    tui_put_str(sf, area, s_controls_hit.x, area.y, s_controls_hidden ? "[SHOW KEYS]" : "[HIDE KEYS]",
-                ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
+    if (!desk)
+        tui_put_str(sf, area, s_controls_hit.x, area.y, s_controls_hidden ? "[SHOW KEYS]" : "[HIDE KEYS]",
+                    ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
 
     mc_mark(MC_HEAD);
     s_nhits = 0;

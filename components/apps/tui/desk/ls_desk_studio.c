@@ -22,10 +22,15 @@ static bool s_focus_close;            /* Tab moved the ring to Close */
 static tui_rect open_rect(tui_rect c) { return tui_rect_make(c.x + c.w - 32, c.y + c.h - 2, 17, 1); }
 static tui_rect ok_rect(tui_rect c) { return tui_rect_make(c.x + c.w - 14, c.y + c.h - 2, 12, 1); }
 
-/* A monitor with an app's first lines on it, and its stand. */
+/* A monitor with an app's first lines on it, and its stand, on its own
+   black glass: grey bezel, the same inks in every scheme. */
 static void art(tui_surface *sf, tui_rect clip, int x, int y)
 {
-    const uint8_t hi = dk_attr(R_HILITE), lo = dk_attr(R_SHADOW);
+    const tui_rect g = tui_rect_make(x - 1, y - 1, 18, 11);
+    dk_sunken(sf, clip, g);
+    tui_fill(sf, tui_rect_intersect(clip, dk_inner(g)), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    clip = tui_rect_intersect(clip, dk_inner(g));
+    const uint8_t hi = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK), lo = TUI_ATTR(TUI_WHITE, TUI_BLACK);
     ls_box_put(sf, clip, x, y, LS_BOX_ARC_DR, hi);
     dk_hline(sf, clip, x + 1, y, 14, LS_BOX_H, hi);
     ls_box_put(sf, clip, x + 15, y, LS_BOX_ARC_DL, lo);
@@ -59,19 +64,20 @@ void dk_studio_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     const int x = c.x + 21;
     dk_text(sf, clip, x, c.y + 1, "L A K E S H A R K   S T U D I O", hue(TUI_BLUE, TUI_CYAN | TUI_BRIGHT));
     dk_text(sf, clip, x, c.y + 2, "Write apps for this board on your PC.", tx);
-    dk_text(sf, clip, x, c.y + 4, "Press Open Studio. Studio opens in its", strong);
-    dk_text(sf, clip, x, c.y + 5, "own window on your PC, next to this one.", strong);
-    dk_text(sf, clip, x, c.y + 7, "In Studio: New app, then", tx);
-    dk_text(sf, clip, x + 2, c.y + 8, "F7 build   F5 run on the PC", url);
-    dk_text(sf, clip, x + 2, c.y + 9, "F8 install on this board", url);
-    dk_text(sf, clip, x, c.y + 11, "No window? On the PC run", tx);
+    /* What to do, in three etched groups the way a setup dialog has them. */
+    const int gw = c.x + c.w - 1 - (x - 2);
+    dk_group(sf, clip, tui_rect_make(x - 2, c.y + 3, gw, 4), "Open", 0);
+    dk_text(sf, clip, x, c.y + 4, "Open Studio: it opens in its own window", strong);
+    dk_text(sf, clip, x, c.y + 5, "on your PC, next to this one.", strong);
+    dk_group(sf, clip, tui_rect_make(x - 2, c.y + 7, gw, 4), "In Studio", 0);
+    dk_text(sf, clip, x, c.y + 8, "New app, then F7 build, F5 run on the PC,", tx);
+    dk_text(sf, clip, x, c.y + 9, "F8 install on this board.", url);
+    dk_group(sf, clip, tui_rect_make(x - 2, c.y + 11, gw, 3), "No window? On the PC run", 0);
     {   /* the command in a read-only edit, the way a dialog shows a line to copy */
         static const char CMD[] = "python app-sdk/lsdk.py studio";
-        const tui_rect in = dk_well_field(sf, clip, x + 1, c.y + 12, (int)sizeof(CMD) + 2);
-        dk_text(sf, tui_rect_intersect(clip, in), x + 3, c.y + 12, CMD, dk_attr(R_WELL));
-        (void)url;
+        const tui_rect in = dk_well_field(sf, clip, x, c.y + 12, (int)sizeof(CMD) + 2);
+        dk_text(sf, tui_rect_intersect(clip, in), x + 2, c.y + 12, CMD, dk_attr(R_WELL));
     }
-    dk_hline(sf, clip, c.x + 2, c.y + c.h - 3, c.w - 4, LS_BOX_H, dk_attr(R_SHADOW));
     /* Left of the buttons, on their row: the note that the PC was asked. */
     const int64_t ago = esp_timer_get_time() - s_asked_us;
     if (s_asked_us && ago < 6000000)

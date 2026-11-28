@@ -214,6 +214,8 @@ static EXT_RAM_BSS_ATTR struct {
 static LS_LAP_POOL char p4_app_id_slots[LS_LAP_CONTEXTS][32];
 #define p4_app_id (p4_app_id_slots[ls_lap_context_index()])
 
+#include "ls_lap_lr210.inc"
+
 bool ls_lap_io_radio_busy(void) {
     lk();
     bool busy=false;
@@ -376,10 +378,16 @@ int lap_radio_rssi(int h, lap_packet_meta_t *out) {
     return e;
 }
 int lap_scan_start(const lap_scan_config_t *cfg) {
-    if (!ptr(cfg, sizeof(*cfg)) || cfg->size != sizeof(*cfg) || cfg->version < 1 || cfg->version > 2 ||
-        cfg->count < 1 || cfg->count > 64 || cfg->dwell_ms < (cfg->version == 2 ? 1u : 20u) ||
+    if (!ptr(cfg, sizeof(*cfg)) || cfg->size != sizeof(*cfg) || cfg->version < 1 || cfg->version > LAP_SCAN_VERSION_TIMED_PEAKS ||
+        cfg->count < 1 || cfg->count > 64 || cfg->dwell_ms < (cfg->version >= 2 ? 1u : 20u) ||
         cfg->dwell_ms > 10000 || cfg->hang_ms > 10000)
         return LAP_RX_EINVAL;
+    if (cfg->version == LAP_SCAN_VERSION_TIMED_PEAKS) {
+        lap_radio_info_t info;
+        if (ls_lap_radio_snapshot(cfg->radio, &info) < 0 ||
+            (info.kind != LAP_RADIO_KIND_LR2021 && info.kind != LAP_RADIO_KIND_SIM))
+            return LAP_RX_EUNSUPPORTED;
+    }
     lap_scan_config_t c = *cfg;
     for (unsigned i = 0; i < c.count; i++)
         if (!c.frequencies[i] || c.frequencies[i] > UINT32_MAX)
@@ -782,10 +790,11 @@ void lap_nfc_close(int h) {}
 #endif
 void ls_lap_io_end(void) {
     lk();
+    lr_close_locked(&lr_jobs[ls_lap_context_index()]);
     p4_tx.status.state = LAP_IO_CANCELLED;
     p4_db.status.state = LAP_IO_CANCELLED;
     p4_rec.status.state = LAP_IO_CANCELLED;
-    p4_rx.id = 0;
+    if (p4_rx.id != LR_WORKER_RESERVATION) p4_rx.id = 0;
     p4_tx.cancel = true;
     p4_tx.id = 0;
     p4_db.id = 0;
@@ -973,6 +982,8 @@ static LS_LAP_POOL struct {
        strongest, time spent reading; when the lease was last handed back */
     unsigned reads, got;
     int16_t peak;
+    uint16_t peak_read_us;
+    uint64_t peak_end_us;
     uint32_t heard_us;
     /* since when this app's sessions have held the radio without a break
        (back-to-back scans count as one); when the last one let go */
@@ -1159,13 +1170,21 @@ static void scan_listen(const ls_lap_io_backend_t *be, int id, int radio, lap_pa
         while (!cut && p4_w.reads < reads_max && p4_w.heard_us < dwell_us) {
             const uint64_t t = now_us();
             int16_t v = INT16_MIN;
-            if (be->rssi(&v) >= 0 && v != INT16_MIN) {
-                if (!p4_w.got || v > p4_w.peak)
+            const int result = be->rssi(&v);
+            const uint64_t end = now_us();
+            const uint64_t elapsed = end - t;
+            if (result >= 0 && v != INT16_MIN) {
+                if (!p4_w.got || v > p4_w.peak) {
                     p4_w.peak = v;
+                    if (sc->version == LAP_SCAN_VERSION_TIMED_PEAKS) {
+                        p4_w.peak_end_us = end;
+                        p4_w.peak_read_us = elapsed < UINT16_MAX ? (uint16_t)elapsed : UINT16_MAX;
+                    }
+                }
                 p4_w.got++;
             }
             p4_w.reads++;
-            p4_w.heard_us += (uint32_t)(now_us() - t);
+            p4_w.heard_us += (uint32_t)elapsed;
             spent += SCAN_READ_US;
             if (spent >= SCAN_PASS_US || now_us() - start >= SCAN_PASS_US)
                 return;
@@ -1177,6 +1196,11 @@ static void scan_listen(const ls_lap_io_backend_t *be, int id, int radio, lap_pa
                                .flags = flags,
                                .length = (uint16_t)(p4_w.got > 65535u ? 65535u : p4_w.got)};
         stamp(&m);
+        if (sc->version == LAP_SCAN_VERSION_TIMED_PEAKS) {
+            m.peak_read_us = p4_w.got ? p4_w.peak_read_us : UINT16_MAX;
+            if (p4_w.got)
+                m.timestamp_us = p4_w.peak_end_us;
+        }
         const bool open = p4_w.got && p4_w.peak >= sc->squelch_tenths_dbm;
         lk();
         bool held = false;
@@ -1216,7 +1240,7 @@ bool ls_lap_io_service(void) {
     lap_scan_config_t sc;
     unsigned control;
     lk();
-    id = p4_rx.id;
+    id = p4_rx.id == LR_WORKER_RESERVATION ? 0 : p4_rx.id;
     kind = p4_rx.kind;
     radio = p4_rx.radio;
     cfg = p4_rx.cfg;
@@ -1293,7 +1317,7 @@ bool ls_lap_io_service(void) {
             p4_rx.ss.error = e;
         }
         ul();
-        if (p4_w.opened && kind == 3 && sc.version == 2)
+        if (p4_w.opened && kind == 3 && sc.version >= 2)
             scan_listen(be, id, radio, &cfg, &sc, control);
         else if (p4_w.opened) {
             lap_packet_meta_t m = {.frequency_hz = cfg.frequency_hz,
@@ -1710,16 +1734,19 @@ bool ls_lap_io_service(void) {
     }
     if(!nh && !p4_w.nfc_id) ls_lap_resource_claim(LS_LAP_LEASE_NFC,false);
 #endif
+    lk();
+    bool lr_busy = lr_service_locked(!p4_w.rx_id && !p4_w.tx_id);
     if(!p4_rx.id && !p4_w.opened && !p4_w.tx_id && !atomic_load(&p4_physical_tx) &&
         p4_tx.status.state!=LAP_IO_QUEUED && p4_tx.status.state!=LAP_IO_RUNNING)
         ls_lap_resource_claim(LS_LAP_LEASE_PACKET,false);
-    return id || rh || th || nh || (dh && ds == LAP_IO_QUEUED) || p4_w.file || p4_w.opened;
+    ul();
+    return lr_busy || id || rh || th || nh || (dh && ds == LAP_IO_QUEUED) || p4_w.file || p4_w.opened;
 }
 
 #include "ls_lap_usage.h"
 ls_lap_usage_t ls_lap_io_usage(unsigned s) {
-    ls_lap_usage_t v={sizeof(p4_rx_slots[s])+sizeof(p4_tx_slots[s])+sizeof(p4_db_slots[s])+sizeof(p4_rec_slots[s]),
-        (p4_rx_slots[s].id>0)+(p4_tx_slots[s].id>0)+(p4_db_slots[s].id>0)+(p4_rec_slots[s].id>0)};
+    ls_lap_usage_t v={sizeof(lr_jobs[s])+sizeof(p4_rx_slots[s])+sizeof(p4_tx_slots[s])+sizeof(p4_db_slots[s])+sizeof(p4_rec_slots[s]),
+        (lr_jobs[s].id>0)+(p4_rx_slots[s].id>0)+(p4_tx_slots[s].id>0)+(p4_db_slots[s].id>0)+(p4_rec_slots[s].id>0)};
 #if LAP_NFC
     v.bytes += sizeof(p4_nfc_slots[s]); v.handles += p4_nfc_slots[s].id>0;
 #endif

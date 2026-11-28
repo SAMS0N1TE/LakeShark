@@ -59,6 +59,8 @@ void lr_wf_get_stats(lr_wf_stats *out) { *out=(lr_wf_stats){0}; }
 void lr_wf_stop_stats(lr_wf_stats *out) { *out=(lr_wf_stats){0}; }
 static portMUX_TYPE s_lock=portMUX_INITIALIZER_UNLOCKED;
 static bool s_iq_busy,s_iq_pending,s_watch_waiting,s_scan_busy,s_learn_busy,s_replay_busy;
+/* rec_watch_runtime.c's SETTINGS choice: false, the recording is replayed as heard. */
+static volatile bool s_replay_clean;
 static uint32_t s_scan_min,s_learn_secs,s_replay_id;
 static char s_replay_path[160];
 static struct { bool enabled; } s_status;

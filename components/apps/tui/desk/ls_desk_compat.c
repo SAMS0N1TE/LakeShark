@@ -251,6 +251,21 @@ static void ink_build(void)
    the contrast ground, a bevel rect's white and grey lines take the
    scheme's light and dark line, everything else the face. */
 enum { G_FACE, G_WELL, G_BEVEL, G_GLASS, G_VFD };
+/* One colour onto a one-hue scheme: black stays black, the bright and
+   white ones go to the bright amber, the rest to the plain amber. */
+static uint8_t mono_one(uint8_t c)
+{
+    if (c == TUI_BLACK) return TUI_BLACK;
+    if (c == (TUI_BLACK | TUI_BRIGHT) || c == TUI_BLUE) return TUI_YELLOW;
+    return (c & TUI_BRIGHT) || c == TUI_WHITE ? (uint8_t)(TUI_YELLOW | TUI_BRIGHT) : TUI_YELLOW;
+}
+static uint8_t mono_fold(uint8_t a)
+{
+    uint8_t f = mono_one(TUI_ATTR_FG(a)), b = mono_one(TUI_ATTR_BG(a));
+    if (f == b) f = b == TUI_BLACK ? TUI_YELLOW : TUI_BLACK;     /* a band keeps its words readable */
+    return TUI_ATTR(f, b);
+}
+
 static bool kept(const ls_ink_keep_t *k, int y, int w)
 {
     if (w > (int)sizeof(s_cls)) w = (int)sizeof(s_cls);
@@ -284,7 +299,11 @@ static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at
     if (keep && !keep->n) keep = NULL;
     /* The light schemes' palette has dark plain hues, for text on silver: on
        black glass they take their bright twins. */
-    const bool glass_fix = keep && dk_theme_own(ls_tui_get_theme());
+    const bool glass_fix = keep && dk_theme_light(ls_tui_get_theme());
+    /* A one-hue scheme: everything but art (glass, VFD) onto the scheme's
+       black and two ambers; art keeps its own colour numbers, which the
+       palette keeps standard. */
+    const bool mono = dk_theme_mono(ls_tui_get_theme());
     const uint8_t HI = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK), LO = TUI_ATTR(TUI_BLACK | TUI_BRIGHT, TUI_BLACK);
     for (int y = 0; y < h && y < at.h; y++) {
         const int gy = at.y + y;
@@ -322,6 +341,7 @@ static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at
                 if (map && !same) c.attr = s_map[c.attr];
                 break;
             }
+            if (mono && g != G_GLASS && g != G_VFD && !image) c.attr = mono_fold(c.attr);
             sf->back[(size_t)gy * sf->w + gx] = c;
         }
     }

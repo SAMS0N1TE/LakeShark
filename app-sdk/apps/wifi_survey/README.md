@@ -34,7 +34,7 @@ of the same SSID on the same channel when capture hears them.
   Nano's C5 is dual-band. On a short (landscape) screen this tab gives the
   header's rows to the plot.
 - TRAFFIC (capture): frames, airtime (from length and rate; 6 Mb/s when the
-  radio does not say), time listened and busy percent per channel.
+  radio does not say), time listened, busy percent and the share of observed data frames carrying the Retry flag per channel. Retry includes protected data with a readable base MAC header. A dash means no qualifying data frames. SAVE CSV includes the raw numerator (`data_retries`) and denominator (`data_frames`). Earlier exports have unknown retry counts in `wifi_survey_diff.py --channels`.
 - HISTORY: the selected AP's RSSI, one column per 2 s, strongest reading in
   each, dots where it was not heard. UP/DOWN pick another AP.
 - RECORD: the survey recorder (below). A cassette that turns while it
@@ -139,6 +139,18 @@ Until then the survey runs on scans (SCAN ONLY in the title) and TRAFFIC says
 why it is empty. While the board is joined to a network, hopping would drop
 it: the survey listens on the link's channel and MORE > ALLOW LINK DROP asks
 first.
+
+To compare one access point across two saved surveys, run this from the repository root.
+
+    python app-sdk/tools/wifi_survey_diff.py before-aps.csv after-aps.csv --bssid 02:aa:00:00:00:01
+
+The JSON report shows changes in the observed SSID, channel, band and security label, plus the change in the latest RSSI reading. Each observation includes its signal range and whether it came from a scan, a capture or both. If a survey lacks a row for the selected BSSID, the report marks that observation missing.
+
+To compare listening coverage and received frame rates, use the two channel exports.
+
+    python app-sdk/tools/wifi_survey_diff.py before-channels.csv after-channels.csv --channels
+
+Each channel includes the raw frame count, recorded listening time and captured airtime for both surveys. A missing CSV row appears as null. A row with zero listening time has an unknown frame rate. A measured window with zero frames has a rate of zero. The rate difference requires recorded listening time in both surveys.
 
 ## Limits
 

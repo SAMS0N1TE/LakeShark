@@ -1291,7 +1291,16 @@ static int cmd_spec(int argc, char **argv)
    than no date - see ls_time.c. */
 static int cmd_date(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    if (argc > 1 && !strcmp(argv[1], "mono")) {
+        if (argc != 3 || strlen(argv[2]) != 8 ||
+            strspn(argv[2], "0123456789abcdefABCDEF") != 8) {
+            puts("usage: date mono <8 hex digits>");
+            return 1;
+        }
+        const int64_t sampled_us = esp_timer_get_time();
+        printf("M%s=%lld\n", argv[2], (long long)sampled_us);
+        return 0;
+    }
     char stamp[LS_TIME_STAMP_MAX];
     ls_time_render_stamp(stamp, sizeof(stamp));
     printf("%s  (%s)\n", stamp,

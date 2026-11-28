@@ -25,6 +25,7 @@ void lr_wf_stop(void);
  * Consumer-less owners (the waterfall, RF SURVEY) start with
  * lr_wf_start_consumer(hz, NULL, &their_tag) to be told apart. */
 bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx);
+bool lr_wf_stop_if_stats(lr_wf_consumer_t consume, void *ctx, lr_wf_stats *out);
 
 /* Wide mode, off by default. The LO sits offset_hz below the channel, the
  * 576k IQ8 route streams, and a down-converter in the owner task hands the

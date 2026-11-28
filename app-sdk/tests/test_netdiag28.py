@@ -81,39 +81,43 @@ class NetDiag28(unittest.TestCase):
     def test_lan_scan_without_network(self):
         text=run('lan_scan','1:udpdrop=1',120,folder=self.dir,hw='sd')     # no Wi-Fi fitted
         self.assertIn('No network: join Wi-Fi first',text)
-        text=run('net_diag','1:netdown=1;5:key=5',40,folder=self.dir)
+        text=run('net_diag','1:netdown=1;5:key=8',40,folder=self.dir)
         self.assertIn('no network',text)
         self.assertIn('Link      down',text)
 
     def test_traceroute_dns_and_info(self):
-        text=run('net_diag','10:key=2;20:key=s',200,folder=self.dir)
+        text=run('net_diag','10:key=3;20:key=s',200,folder=self.dir)
         self.assertRegex(text,r'1\s+192\.0\.2\.1\s+5\.30')
         self.assertRegex(text,r'3\s+203\.0\.113\.9\s')
         self.assertRegex(text,r'4\s+198\.51\.100\.\d+\s')
         self.assertRegex(text,r'@\s+4\s+198\.51\.100\.')           # the chain ends at the destination node
         self.assertNotRegex(text,r'[O@*o.]\s+5\s+\S')               # and stops there
         self.assertIn('TRACEROUTE  4 HOPS',text)
-        text=run('net_diag','10:key=3;20:key=s;40:key=e;42:dialogtext=nowhere.invalid;50:key=s',100,folder=self.dir)
-        self.assertIn('name not found',text)
+        text=run('net_diag','10:key=4;20:key=s',100,folder=self.dir)        # DNS RACE: five resolvers
+        self.assertIn('DNS RACE',text)
         self.assertRegex(text,r'198\.51\.100\.\d+')
-        text=run('net_diag','5:key=1;8:key=s;100:key=5',150,folder=self.dir)
+        text=run('net_diag','10:key=4;20:key=s;40:key=e;42:dialogtext=nowhere.invalid;250:key=s',400,folder=self.dir)
+        self.assertIn('NXDOMAIN',text)
+        self.assertIn('No such name',text)
+        text=run('net_diag','5:key=2;8:key=s;100:key=8',150,folder=self.dir)
         self.assertIn('Ethernet  not available',text)
         self.assertIn('Gateway   192.0.2.1',text)
         self.assertRegex(text,r'192\.0\.2\.1\s+50:c7:bf:4c:53:01')
 
     def test_ping_counts_and_timeouts(self):
-        text=run('net_diag','20:key=e;22:dialogtext=192.0.2.99;24:key=s',200,folder=self.dir)
-        self.assertRegex(text,r'sent \d+  received 0  loss 100%')
+        text=run('net_diag','10:key=2;20:key=e;22:dialogtext=192.0.2.99;24:key=s',200,folder=self.dir)
+        self.assertRegex(text,r'sent \d+\s+received 0\s+lost [1-9]')
+        self.assertIn('100%',text)
         self.assertIn('timeout',text)
-        text=run('net_diag','20:key=e;22:dialogtext=192.0.2.10;24:key=s',300,folder=self.dir)
-        self.assertRegex(text,r'sent (\d+)  received \1  loss 0%')
+        text=run('net_diag','10:key=2;20:key=e;22:dialogtext=192.0.2.10;24:key=s',300,folder=self.dir)
+        self.assertRegex(text,r'sent (\d+)\s+received \1\s+lost 0 ')
         self.assertRegex(text,r'seq=\d+\s+192\.0\.2\.10\s+ttl=64\s+1\.\d\d ms')
 
     def test_wake_on_lan_sends_the_magic_packet(self):
         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('127.0.0.1',0)); s.settimeout(10)
         port=s.getsockname()[1]
         try:
-            text=run('net_diag','10:key=4;20:key=e;22:dialogtext=dc-a6-32-4c-53-0a;30:key=c;32:dialogtext=127.0.0.1:%d;40:key=s'%port,
+            text=run('net_diag','10:key=7;20:key=e;22:dialogtext=dc-a6-32-4c-53-0a;30:key=c;32:dialogtext=127.0.0.1:%d;40:key=s'%port,
                      80,folder=self.dir)
             data,_=s.recvfrom(2048)
         finally:
@@ -123,11 +127,11 @@ class NetDiag28(unittest.TestCase):
 
     def test_board_keys_replace_the_softkey_line(self):
         # The board's finger-sized keys (lap_ui_keys), not a row of [KEY] text.
-        text=run('net_diag','',20,folder=self.dir)
+        text=run('net_diag','5:key=2',20,folder=self.dir)       # PULSE opens first; 2 is PING
         self.assertNotIn('[START]',text)
         self.assertRegex(text,r'\|\W*START\W*\|')
         self.assertRegex(text,r'\|\W*PING\W*\|')              # the < PING > tab strip
-        self.assertIn('1/5',text)
+        self.assertIn('2/8',text)
         text=run('throughput','',20,folder=self.dir)
         self.assertNotIn('[START]',text)
         self.assertRegex(text,r'\|\W*RATE\W*\|')
@@ -137,7 +141,7 @@ class NetDiag28(unittest.TestCase):
 
     def test_art_panels(self):
         # Each app draws its picture inside the board's bezel, not bare text.
-        text=run('net_diag','20:key=s',100,folder=self.dir)
+        text=run('net_diag','10:key=2;20:key=s',100,folder=self.dir)
         self.assertIn('===PING',text)                              # the tab's bezel, title on the rule
         self.assertRegex(text,r'\| LS \|[-.<>o]+\| 192\.0\.2\.1 \|')   # the path to the host
         self.assertIn('RTT ms',text)                               # the framed braille graph

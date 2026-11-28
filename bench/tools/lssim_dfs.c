@@ -14,6 +14,7 @@ extern float lssim_turn_deg(void);
 
 static struct {
     bool active;
+    char owner[16];
     ls_dfs_t src;
     uint32_t freq[LS_DFS_CHANNELS];
     int nch;
@@ -55,6 +56,19 @@ const char *ls_dfs_conflict(int slot, ls_dfs_t s)
 }
 bool ls_dfs_band_status(ls_dfs_band_status_t *out) { memset(out, 0, sizeof(*out)); return false; }
 bool ls_dfs_in_range(ls_dfs_t s, uint32_t hz) { (void)s; return hz >= 24000000u && hz <= 2500000000u; }
+void ls_dfs_set_owner(int k, const char *owner)
+{
+    if (k >= 0 && k < LS_DFS_SLOTS)
+        snprintf(s_slot[k].owner, sizeof(s_slot[k].owner), "%s", owner ? owner : "");
+}
+
+bool ls_dfs_owned_by(const char *prefix)
+{
+    for (int k = 0; k < LS_DFS_SLOTS; k++)
+        if (s_slot[k].active && !strncmp(s_slot[k].owner, prefix, strlen(prefix))) return true;
+    return false;
+}
+
 bool ls_dfs_select_slot(int k, ls_dfs_t s, uint32_t f)
 {
     if (k < 0 || k >= LS_DFS_SLOTS) return false;

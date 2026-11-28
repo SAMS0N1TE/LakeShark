@@ -212,7 +212,16 @@ int ls_lsx_send_object(ls_lsx_t *x, uint8_t port, const uint8_t *meta, int mlen,
    LSX_BODY_MAX - 1 bytes. 0 queued, -1 not. */
 int ls_lsx_send_dgram(ls_lsx_t *x, uint32_t dst, uint8_t port, const uint8_t *data, int len);
 
+/* PARTY opens a short fast broadcast window from the discovery channel. */
+int ls_lsx_bulk_mode(uint8_t common_caps, uint8_t region);
+int ls_lsx_party_mode(ls_lsx_t *x, uint8_t common_caps);
+void ls_lsx_party_quiet(ls_lsx_t *x);
+enum { LSX_BULK_FILE, LSX_BULK_VOICE_CONTROL, LSX_BULK_VOICE_AUDIO };
+int ls_lsx_party_bulk(ls_lsx_t *x, uint8_t port, const uint8_t *data, int len, uint8_t kind);
+
 typedef struct {
+    uint32_t voice_frames_tx, voice_frames_dropped;
+    uint64_t voice_air_us;       /* actual fast voice transmissions since opening */
     uint8_t  state, role;
     bool     held;              /* the radio is ours now          */
     uint32_t peer;

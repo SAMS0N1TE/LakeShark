@@ -706,9 +706,13 @@ static void stop_locked(lr_wf_stats *out)
 void lr_wf_stop(void) { lr_wf_stop_stats(NULL); }
 bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx)
 {
+    return lr_wf_stop_if_stats(consume, ctx, NULL);
+}
+bool lr_wf_stop_if_stats(lr_wf_consumer_t consume, void *ctx, lr_wf_stats *out)
+{
     session_lock();
     const bool mine = session && session->consume == consume && session->ctx == ctx;
-    if (mine) stop_locked(NULL);
+    if (mine) stop_locked(out);
     session_unlock();
     return mine;
 }

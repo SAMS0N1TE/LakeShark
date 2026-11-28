@@ -20,6 +20,7 @@
 #include "../../ls_map_motion.h"
 #include "../../ls_quick.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskui.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
 #include "../../ls_rffe_ui.h"
@@ -81,6 +82,17 @@ static int s_rows;
 
 /* Plot the model's 32 altitude samples using eighth-cell bars. */
 #define ALT_SENTINEL ADSB_ALT_UNKNOWN   /* adsb_state_init's "never written" mark */
+
+/* A graph drawn for the handheld's black: on the desk its rows are kept
+   black glass, so its inks are its own in every scheme. */
+static void art_rows(tui_surface *sf, tui_rect r)
+{
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) ls_dui_art_ground(sf, r);
+#else
+    (void)sf; (void)r;
+#endif
+}
 
 static void draw_altitude_trend(tui_surface *sf, tui_rect r,
                                 const adsb_aircraft_t *a)
@@ -265,6 +277,7 @@ static void draw_detail(tui_surface *sf, tui_rect area,
 
     row += 1;
     if (row < area.h - 4) {
+        art_rows(sf, tui_rect_make(area.x + 1, area.y + row, area.w - 2, area.h - 1 - row));   /* the chart and its title */
         tui_put_str(sf, area, area.x + 2, area.y + row, ls_tr("ALTITUDE, RECENT REPORTS"),
                     TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
         row += 1;
@@ -485,6 +498,7 @@ static void draw_radar(tui_surface *sf, tui_rect area)
     snprintf(title,sizeof(title),ls_tr("MINI MAP / %s ADS-B"),ls_rsel_name(ls_rsel_effective(LS_RSEL_ADSB)));
     tui_box(sf,area,title,bright);
     if(area.w<20 || area.h<10) return;
+    art_rows(sf,tui_rect_make(area.x+1,area.y+1,area.w-2,area.h-2));   /* the map, its legend and scale: one picture */
     double lat,lon; bool live;
     if(!radar_center(&lat,&lon,&live)) {
         ls_panel_notice(sf,area,"SET HOME",LS_TEXT(t_scr_adsb_gps_coordinates_or_map, "GPS, coordinates or map"),"Saved for next time");
@@ -588,6 +602,7 @@ static void draw_dash(tui_surface *sf, tui_rect r, int64_t now)
     const int gw = r.w - 4;
     if (gw < 8 || gy <= r.y + 1) return;
 
+    art_rows(sf, tui_rect_make(r.x + 1, r.y + r.h - 3, r.w - 2, 2));
     if (!s_traffic_len) {
         tui_put_str(sf, r, r.x + 2, gy, ls_tr("nothing sampled yet"), dim);
         return;
@@ -606,7 +621,7 @@ static void draw_dash(tui_surface *sf, tui_rect r, int64_t now)
         if (eighths < 1) eighths = 1;
         if (eighths > 8) eighths = 8;
         tui_put_char(sf, r, r.x + 2 + x, gy, LS_TUI_TRACE(eighths),
-                     ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
+                     TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));       /* the graph's own ink */
     }
 
     snprintf(buf, sizeof(buf), "%d", top);
@@ -801,6 +816,7 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
     tui_rect foot = tui_rect_make(area.x, area.y + list_hh, area.w, foot_h);
     tui_box(sf, foot, ls_tr("TRAFFIC"), frame);
     const uint16_t *hist = perf_history_good();
+    if (hist) art_rows(sf, tui_rect_make(foot.x + 1, foot.y + 1, foot.w - 2, 1));
     if (hist) {
         int w = foot.w - 4;
         if (w > 60) w = 60;
@@ -814,7 +830,7 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
                timeline of quiet, not as a missing graph. */
             tui_put_char(sf, foot, foot.x + 2 + x, foot.y + 1,
                          LS_TUI_TRACE(eighths ? eighths : 1),
-                         eighths ? ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)) : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
+                         eighths ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
         }
     }
     snprintf(buf, sizeof(buf), ls_tr("%d active   %d msg/s   %d crc err"),

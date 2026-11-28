@@ -63,6 +63,14 @@ static void replay_file(const char *path,int dbm,char *result,size_t len);
 static int clean_fsk_packets(fsk_pkt_t *pkt,int found);
 static void send_fsk_packets(const char *what,uint32_t freq_hz,uint32_t deviation_hz,
                              const fsk_pkt_t *pkt,int n,int dbm,char *result,size_t len);
+/* Since 11-24 SEND rebuilt a decoded 2-FSK packet and sent it once instead
+   of the recording. Remotes send a frame several times and receivers wait
+   for repeats, so recordings that replayed before stopped working (owner
+   11-27). The recording as heard is the default again; the clean packet is
+   a SETTINGS choice. */
+static volatile bool s_replay_clean;
+void rec_watch_set_replay_clean(bool clean){s_replay_clean=clean;}
+bool rec_watch_replay_clean(void){return s_replay_clean;}
 static uint32_t s_scan_min,s_scan_max,s_scan_secs;
 static int s_scan_bins=REC_SCAN_BINS;
 static TaskHandle_t s_worker_task;
@@ -1569,7 +1577,7 @@ static void send_fsk(const char *what,uint32_t freq_hz,uint32_t bitrate,
     /* A packet the decoder can prove - its sync word found and its CRC
        checking - goes out as a clean copy of itself. A receiver that acts
        on it (a CC1101 relay board) wants every bit and the CRC right. */
-    if(ls_lora_chip()==LS_LORA_CHIP_LR20XX) {
+    if(ls_lora_chip()==LS_LORA_CHIP_LR20XX && s_replay_clean) {
         replay_stage("Decoding the capture");
         static EXT_RAM_BSS_ATTR fsk_pkt_t pkts[4];
         const int found=clean_fsk_packets(pkts,fsk_pkt_from_edges(pulse,(size_t)edges,pkts,4));

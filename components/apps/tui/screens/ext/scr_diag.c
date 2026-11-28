@@ -145,6 +145,12 @@ static void trend_row(tui_surface *sf, tui_rect a, int y, const ls_trend_t *t,
     const int shown = n < w ? n : w;
     const uint16_t lo = ls_trend_min(t, shown);
     const uint16_t hi = ls_trend_max(t, shown);
+    /* On the desk the trace is a little graph on its own black glass, in its
+       own inks: the scheme does not recolour it. */
+    const bool glass = ls_dui_desk();
+#if LS_TUI_HAS_COMPACT
+    if (glass) ls_dui_art_ground(sf, tui_rect_intersect(a, tui_rect_make(x0, a.y + y, w, 1)));
+#endif
 
     /* Newest on the right, which is the direction every chart of time is read
        in, and is also where the eye already is after the value. */
@@ -156,7 +162,7 @@ static void trend_row(tui_surface *sf, tui_rect a, int y, const ls_trend_t *t,
         const uint8_t hue = lvl >= 4 ? (TUI_GREEN | TUI_BRIGHT)
                                      : (TUI_YELLOW | TUI_BRIGHT);
         tui_put_char(sf, a, x1 - 1 - i, a.y + y, LS_TUI_TRACE(lvl),
-                     ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+                     glass ? TUI_ATTR(hue, TUI_BLACK) : ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     }
 }
 
@@ -1499,6 +1505,20 @@ static void draw_page(tui_surface *sf, tui_rect area)
     }
 
     /* ---- p25 decode chain ---------------------------------------------- */
+    /* On the desk the column is three etched group boxes (the chain, storage
+       and firmware, this screen) and the log and report rows take a click
+       as they are, with no box drawn round them. */
+    const bool desk = ls_dui_desk();
+    const bool report = s_detail == D_NONE && (desk ? right.h >= 31 : 25 <= right.h - 5);
+    if (desk) {
+        ls_dui_group(sf, tui_rect_make(right.x, right.y, right.w, 13), "P25 chain");
+        if (right.h >= 24) {
+            int bot = report ? 24 : 22;
+            if (bot > right.h - 7) bot = right.h - 7;
+            ls_dui_group(sf, tui_rect_make(right.x, right.y + 13, right.w, bot - 13 + 1), "Storage and firmware");
+        }
+        ls_dui_group(sf, tui_rect_make(right.x, right.y + right.h - 6, right.w, 5), "This screen");
+    } else
     tui_box(sf, right, "P25 CHAIN", frame);
 
     EXT_RAM_BSS_ATTR static p25_health_snapshot_t ph;
@@ -1571,7 +1591,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
     /* STORAGE AND FIRMWARE, in the seventeen rows this panel has been leaving empty in both postures. */
 
     if (right.h >= 24) {
-        tui_put_str(sf, right, right.x + 2, right.y + 13,
+        if (!desk) tui_put_str(sf, right, right.x + 2, right.y + 13,
                     LS_TEXT(t_scr_diag_storage_and_firmware, "STORAGE AND FIRMWARE"), TUI_ATTR(TUI_CYAN, TUI_BLACK));
 
         const bool checking = __atomic_load_n(&s_sd_busy, __ATOMIC_ACQUIRE);
@@ -1618,8 +1638,9 @@ static void draw_page(tui_surface *sf, tui_rect area)
                          last ? last->reason : "?", last && last->wall > 0 ? when + 5 : "");
             }
             tui_rect log = tui_rect_make(right.x + 1, right.y + 17, right.w - 2, 3);
-            ls_panel_box(sf, log, NULL, TUI_CYAN | TUI_BRIGHT);
-            row(sf, right, 18, "L LOG", buf, n ? bad : good);
+            if (desk) log = tui_rect_make(right.x + 1, right.y + 18, right.w - 2, 1);
+            else ls_panel_box(sf, log, NULL, TUI_CYAN | TUI_BRIGHT);
+            row(sf, right, 18, desk ? "error log" : "L LOG", buf, n ? bad : good);
             s_err_hit = s_detail == D_NONE ? log : tui_rect_make(0, -1, 0, 0);
         }
 
@@ -1650,11 +1671,12 @@ static void draw_page(tui_surface *sf, tui_rect area)
             }
         }
         /* SEND REPORT: the log above, the board's state, a note, to the team. */
-        if (s_detail == D_NONE && 25 <= right.h - 5) {
-            const tui_rect rep = tui_rect_make(right.x + 1, right.y + 22, right.w - 2, 3);
+        if (report) {
+            const tui_rect rep = desk ? tui_rect_make(right.x + 1, right.y + 23, right.w - 2, 1)
+                                      : tui_rect_make(right.x + 1, right.y + 22, right.w - 2, 3);
             const bool crash = ls_report_offer_pending();
-            ls_panel_box(sf, rep, NULL, crash ? TUI_YELLOW | TUI_BRIGHT : TUI_MAGENTA | TUI_BRIGHT);
-            row(sf, right, 23, "P REPORT", crash ? "a crash is waiting: send it" : "send this to the team", crash ? bad : val);
+            if (!desk) ls_panel_box(sf, rep, NULL, crash ? TUI_YELLOW | TUI_BRIGHT : TUI_MAGENTA | TUI_BRIGHT);
+            row(sf, right, 23, desk ? "report" : "P REPORT", crash ? "a crash is waiting: send it" : desk ? "send this to the team..." : "send this to the team", crash ? bad : val);
             s_rep_hit = rep;
         } else s_rep_hit = tui_rect_make(0, -1, 0, 0);
     }
@@ -1876,10 +1898,14 @@ static tui_rect dk_draw(tui_surface *sf, tui_rect area)
         "    =+=    probe ",
     };
     const int art = (int)(sizeof(PROBE) / sizeof(PROBE[0]));
-    if (in.y + in.h - art > y + 1)
+    /* The probe on its own black glass in the list's corner: it keeps its
+       inks in every scheme. */
+    if (in.y + in.h - art - 2 > y + 1) {
+        const tui_rect g = ls_dui_art(sf, tui_rect_make(in.x + 2, in.y + in.h - art - 1, 18, art));
         for (int i = 0; i < art; i++)
-            tui_put_str(sf, in, in.x + 2, in.y + in.h - art + i, PROBE[i],
-                        TUI_ATTR(i < 2 ? (DK_HUE | TUI_BRIGHT) : i < 4 ? TUI_MAGENTA : LS_FAINT_FG, TUI_BLACK));
+            tui_put_str(sf, g, g.x, g.y + i, PROBE[i],
+                        TUI_ATTR(i < 2 ? (DK_HUE | TUI_BRIGHT) : i < 4 ? TUI_MAGENTA : TUI_WHITE, TUI_BLACK));
+    }
     return tui_rect_make(area.x + DK_NAV_W, area.y + 1, area.w - DK_NAV_W, area.h - 1);
 }
 #else

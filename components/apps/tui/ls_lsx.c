@@ -75,7 +75,7 @@ uint32_t ls_lsx_airtime_us(int mode, int len)
 /* ---- wire --------------------------------------------------------------- */
 
 enum {
-    T_PROBE = 1, T_WELCOME, T_BEACON, T_DGRAM,
+    T_PROBE = 1, T_WELCOME, T_BEACON, T_DGRAM, T_BULK_WINDOW,
     T_POLL = 8, T_PONG, T_BEGIN, T_DATA, T_ACK, T_MODE, T_BYE, T_SDGRAM,
 };
 #define F_SESS  0x01    /* session keys (else the network's)         */
@@ -92,6 +92,9 @@ enum {
 #define BITS_LEN  ((NCH_MAX + 7) / 8)
 #define TXQ       4
 #define DGQ       4
+/* The fast-mode queue: a voice talk queues 45 ms frames while the sender is
+   away on LoRa re-announcing; 4 (DGQ) overflowed in every such gap. */
+#define BULKQ     16
 #define PEERS     8
 #define PLAN_MAX  12
 #define BEGIN_FIXED 12  /* id 2, port 1, len 4, crc 4, mlen 1 */
@@ -136,7 +139,7 @@ typedef struct {
 } peer_t;
 
 enum { I_ACK = 1, I_MODE, I_BYE, I_DGRAM, I_BEGIN, I_DATA, I_POLL, I_PONG };
-enum { AFTER_NONE, AFTER_WELCOME, AFTER_BYE, AFTER_SWITCH };
+enum { AFTER_NONE, AFTER_WELCOME, AFTER_BYE, AFTER_SWITCH, AFTER_BULK };
 
 struct ls_lsx {
     ls_lsx_cfg_t cfg;
@@ -207,6 +210,15 @@ struct ls_lsx {
     rxobj_t rx, partial;
     struct { bool used; uint32_t dst; uint8_t port, len; uint8_t d[LSX_BODY_MAX]; } dq[DGQ];
     peer_t peers[PEERS];
+    uint8_t bulk_mode, window_mode, bulk_head, bulk_count;
+    bool bulk_window;
+    bool window_own;                /* this board announced the window it is in */
+    uint32_t bulk_heard;            /* last fast frame heard in a window */
+    uint32_t bulk_until, bulk_ready, bulk_return;
+    struct {
+        uint32_t at;
+        uint8_t kind, len, body[LSX_BODY_MAX];
+    } bulk[BULKQ];
 
     uint32_t air_us[60];
     uint32_t air_sec;
@@ -1119,6 +1131,20 @@ static void group_rx(ls_lsx_t *x, uint8_t type, uint32_t src, uint32_t dst, cons
         x->s.rssi = m->rssi;
         break;
     }
+    case T_BULK_WINDOW:
+        if (x->cfg.role == LSX_ROLE_PARTY && dst == LSX_BCAST && n == 1 &&
+            x->bulk_mode && b[0] > LSX_M_LORA && b[0] <= x->bulk_mode &&
+            (ls_lsx_region(x->cfg.region)->modes & (1u << b[0])) &&
+            (x->cfg.phy->caps & (b[0] >= LSX_M_FLRC130 ? LSX_CAP_FLRC : LSX_CAP_GFSK))) {
+            x->window_mode = b[0];
+            x->bulk_window = true;
+            x->window_own = false;
+            x->bulk_heard = x->now;
+            x->bulk_ready = x->now + 15;
+            x->bulk_until = x->now + 320;
+            x->bulk_return = x->now + 2000;
+        }
+        break;
     case T_BEACON:
         if (n >= 18) {
             char name[LSX_NAME] = { 0 };
@@ -1131,6 +1157,10 @@ static void group_rx(ls_lsx_t *x, uint8_t type, uint32_t src, uint32_t dst, cons
             peer_t *p = peer_get(x, src, true);
             p->p.heard_ms = x->now;
             p->p.rssi = m->rssi;
+            if (x->bulk_window && x->tuned_mode == x->window_mode) {
+                x->bulk_until = x->now + 320;
+                x->bulk_heard = x->now;
+            }
             /* someone else just finished: do not all answer at once */
             const uint32_t t = x->now + 5 + rnd(x) % 40;
             if (!after(x->t_bcast, t)) x->t_bcast = t;
@@ -1202,6 +1232,106 @@ static bool bcast_queued(const ls_lsx_t *x)
     return false;
 }
 
+int ls_lsx_bulk_mode(uint8_t caps, uint8_t region)
+{
+    const unsigned modes = ls_lsx_region(region)->modes;
+    int mode = LSX_M_LORA;
+    if ((caps & LSX_CAP_FLRC) && (modes & (1 << LSX_M_FLRC325))) mode = LSX_M_FLRC325;
+    else if ((caps & LSX_CAP_GFSK) && (modes & (1 << LSX_M_GFSK200))) mode = LSX_M_GFSK200;
+    else if ((caps & LSX_CAP_GFSK) && (modes & (1 << LSX_M_GFSK50))) mode = LSX_M_GFSK50;
+    return mode;
+}
+
+int ls_lsx_party_mode(ls_lsx_t *x, uint8_t common_caps)
+{
+    if (!x || x->cfg.role != LSX_ROLE_PARTY) return LSX_M_LORA;
+    int mode = ls_lsx_bulk_mode(common_caps & x->cfg.phy->caps, x->cfg.region);
+    if (mode != x->bulk_mode) {
+        x->bulk_mode = mode;
+        x->bulk_window = false;
+        x->bulk_count = 0;
+    }
+    return mode;
+}
+
+void ls_lsx_party_quiet(ls_lsx_t *x)
+{
+    if (!x) return;
+    int keep = 0;
+    for (int j = 0; j < x->bulk_count; j++) {
+        int i = (x->bulk_head + j) % BULKQ;
+        if (x->bulk[i].kind == LSX_BULK_FILE) {
+            x->bulk[(x->bulk_head + keep) % BULKQ] = x->bulk[i];
+            keep++;
+        }
+    }
+    x->bulk_count = keep;
+}
+
+int ls_lsx_party_bulk(ls_lsx_t *x, uint8_t port, const uint8_t *data, int len, uint8_t kind)
+{
+    if (!x || !x->held || !x->bulk_mode || x->bulk_count == BULKQ ||
+        len <= 0 || len >= LSX_BODY_MAX) return -1;
+    if (!x->bulk_window && !x->bulk_count && after(x->now, x->bulk_ready))
+        x->bulk_ready = x->now + rnd(x) % 28;
+    if (x->bulk_window && !x->bulk_count && after(x->now, x->bulk_ready))
+        x->bulk_ready = x->now + rnd(x) % 15;
+    int i = (x->bulk_head + x->bulk_count++) % BULKQ;
+    x->bulk[i].kind = kind;
+    x->bulk[i].at = x->now;
+    x->bulk[i].len = len + 1;
+    x->bulk[i].body[0] = port;
+    memcpy(x->bulk[i].body + 1, data, len);
+    return 0;
+}
+
+/* Both ends return to discovery after a gap. Ordinary beacons wait on
+   their own queue while a talk holds the fast channel. */
+static bool party_bulk_step(ls_lsx_t *x, uint32_t hz)
+{
+    while (x->bulk_count && x->now - x->bulk[x->bulk_head].at > 350) {
+        if (x->bulk[x->bulk_head].kind == LSX_BULK_VOICE_AUDIO) x->st.voice_frames_dropped++;
+        x->bulk_head = (x->bulk_head + 1) % BULKQ;
+        x->bulk_count--;
+    }
+    /* The sender goes back to LoRa every 2 s to announce again, so a member
+       that missed the start can join a long press. A listener stays on the
+       fast mode until it has been quiet for bulk_until: leaving on the same
+       2 s clock, it had to catch every re-announcement and lost the next
+       2 s of a talk each time it missed one (LR to SX bench 11-28: 42 of
+       152 frames heard). */
+    if (x->bulk_window && ((x->bulk_count && after(x->now, x->bulk_return)) || after(x->now, x->bulk_until))) {
+        x->bulk_window = false;
+        /* Let the last fast packet finish and every listener retune. */
+        x->bulk_ready = x->now + 15 + rnd(x) % 8;
+    }
+    if (!x->bulk_window) {
+        if (!x->bulk_count) return false;
+        if (tune(x, LSX_M_LORA, hz) == 0 && after(x->now, x->bulk_ready) &&
+            send_frame(x, T_BULK_WINDOW, 0, LSX_BCAST, &x->bulk_mode, 1) == 0) {
+            x->after = AFTER_BULK;
+        }
+        return true;
+    }
+    if (tune(x, x->window_mode, hz) || !x->bulk_count || !after(x->now, x->bulk_ready)) return true;
+    uint32_t duration = ls_lsx_airtime_us(x->window_mode, LSX_FRAME_MAX) / 1000 + 10;
+    /* In someone else's window, answer (a file ACK) only once the channel has
+       been quiet for a frame: sent the moment a chunk landed, it met the
+       sender's next chunk or its turn from transmit to receive, and an LR2021
+       sending 32 KB to the Nano got 32 of 35 ACKs as bad frames (11-28). */
+    if (!x->window_own && x->now - x->bulk_heard < duration) return true;
+    if (after(x->now + duration, x->bulk_return)) return true;
+    const int i = x->bulk_head;
+    if (send_frame(x, T_DGRAM, 0, LSX_BCAST, x->bulk[i].body, x->bulk[i].len) == 0) {
+        if (x->bulk[i].kind == LSX_BULK_VOICE_AUDIO) x->st.voice_frames_tx++;
+        if (x->bulk[i].kind != LSX_BULK_FILE) x->st.voice_air_us += ls_lsx_airtime_us(x->window_mode, LSX_FRAME_MAX);
+        x->bulk_until = x->now + 320;
+        x->bulk_head = (i + 1) % BULKQ;
+        x->bulk_count--;
+    }
+    return true;
+}
+
 /* ---- receive ------------------------------------------------------------ */
 
 static void receive(ls_lsx_t *x)
@@ -1251,7 +1381,23 @@ static void after_tx(ls_lsx_t *x)
 {
     const uint8_t a = x->after;
     x->after = AFTER_NONE;
-    if (a == AFTER_WELCOME) {
+    if (a == AFTER_BULK && x->bulk_mode) {
+        /* Start the rendezvous clock at the end of the LoRa announcement,
+           the same instant a receiving radio can read it. */
+        x->window_mode = x->bulk_mode;
+        x->bulk_window = true;
+        x->window_own = true;
+        /* Every listener retunes from LoRa first; an LR2021's FSK setup can
+           take a 15 ms retry, and an ACK sent 18 ms after its announcement
+           reached the file's sender half tuned (bad frame, 11-28). */
+        x->bulk_ready = x->now + 45;
+        x->bulk_until = x->now + 320;
+        /* A talk goes back to LoRa to re-announce every 6 s, files every
+           2 s: each trip is a gap in the voice, and listeners already on
+           the fast mode stay there (a late joiner waits a little longer). */
+        const bool voice = x->bulk_count && x->bulk[x->bulk_head].kind != LSX_BULK_FILE;
+        x->bulk_return = x->now + (voice ? 6000 : 2000);
+    } else if (a == AFTER_WELCOME) {
         const uint8_t mask = x->s.ladder[0], start = x->s.ladder[1];
         const uint32_t hz = x->s.hz, peer = x->s.peer;
         const uint16_t sid = x->s.sid;
@@ -1286,7 +1432,7 @@ uint32_t ls_lsx_step(ls_lsx_t *x, uint32_t now)
         /* after() is a half-range compare: a deadline left at 0 reads as
            24.8 days ahead once uptime passes 2^31 ms. Start them at now. */
         x->clock_set = true;
-        x->t_claim = x->t_next_probe = x->t_probe_end = x->t_beacon = x->t_bcast = now;
+        x->bulk_ready = x->t_claim = x->t_next_probe = x->t_probe_end = x->t_beacon = x->t_bcast = now;
     }
     air_roll(x);
     x->st.airtime_ms_60s = air_used_ms(x);
@@ -1333,6 +1479,7 @@ uint32_t ls_lsx_step(ls_lsx_t *x, uint32_t now)
     const ls_lsx_region_t *rg = ls_lsx_region(x->cfg.region);
     switch (x->state) {
     case LSX_ST_LISTEN:
+        if (x->cfg.role == LSX_ROLE_PARTY && party_bulk_step(x, rg->disc_hz)) return 1;
         tune(x, LSX_M_LORA, rg->disc_hz);
         if (x->txing) break;
         if (x->wel.due && after(now, x->wel.at)) { send_welcome(x); break; }
@@ -1404,7 +1551,7 @@ void ls_lsx_status(const ls_lsx_t *x, ls_lsx_status_t *out)
         out->snr = x->s.snr;
     } else {
         out->hz = x->tuned_hz;
-        out->mode = LSX_M_LORA;
+        out->mode = x->tuned_mode < 0 ? LSX_M_LORA : x->tuned_mode;
         out->peer = 0;
     }
 }

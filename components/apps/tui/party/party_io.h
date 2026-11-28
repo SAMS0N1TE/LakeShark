@@ -38,10 +38,20 @@ void party_io_lock(void);
 void party_io_unlock(void);
 /* Run fn on a worker, sleeping the ms it returns, until it returns 0. */
 bool party_io_spawn(int (*fn)(void));
+/* A one-off job on its own short task, off the screen's (a card read). False
+   where there is none (the simulator) or it could not start: run it there. */
+bool party_io_run(void (*job)(void));
 bool party_io_mkdir(const char *path);
 bool party_io_worker_alive(void);
 const party_link_ops_t *party_io_link(void);
 uint32_t party_io_random(void);
+
+/* Nonblocking 8 kHz mono endpoints. Capture < 0 means the lease failed. */
+uint8_t party_io_voice_caps(void);
+bool party_io_voice_begin(bool capture);
+void party_io_voice_end(void);
+int party_io_voice_read(int16_t *pcm, int samples);
+void party_io_voice_play(const int16_t *pcm, int samples);
 #ifdef __cplusplus
 }
 #endif

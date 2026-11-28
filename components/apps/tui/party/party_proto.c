@@ -147,6 +147,29 @@ int party_enc_ack(uint8_t *out, int cap, party_hdr_t *h, const party_ack_t *m)
     return done(&w);
 }
 
+static bool valid_voice(const party_hdr_t *h, const party_voice_msg_t *v)
+{
+    return h->dst == PARTY_ALL && h->src && h->src != PARTY_ALL &&
+           v->codec == PARTY_IMA8 && v->index <= 88 && v->bytes >= 40 &&
+           v->bytes <= PARTY_VOICE_BYTES && !(v->bytes % 4) &&
+           (uint32_t)v->seq * v->bytes <= 120000 &&
+           (h->type != PARTY_TALK_START || !v->seq);
+}
+
+int party_enc_voice(uint8_t *out, int cap, party_hdr_t *h, int type, const party_voice_msg_t *v)
+{
+    wr_t w = head(out, cap, h, type);
+    if (!party_voice_type(type) || !valid_voice(h, v)) return -1;
+    w16(&w, v->talk); w16(&w, v->seq);
+    w8(&w, v->codec); w8(&w, v->bytes);
+    w16(&w, (uint16_t)v->predictor); w8(&w, v->index);
+    if (type == PARTY_TALK_FRAME) {
+        if (!v->data) return -1;
+        wbytes(&w, v->data, v->bytes);
+    }
+    return done(&w);
+}
+
 int party_enc_bye(uint8_t *out, int cap, party_hdr_t *h)
 {
     wr_t w = head(out, cap, h, PARTY_BYE);
@@ -202,6 +225,18 @@ int party_decode(const uint8_t *d, int n, uint16_t party, party_hdr_t *h, party_
         m->ack.fid = (uint16_t)r16(&r); m->ack.base = (uint16_t)r16(&r);
         m->ack.bits = r32(&r); m->ack.flags = (uint8_t)r8(&r);
         break;
+    case PARTY_TALK_START:
+    case PARTY_TALK_FRAME:
+    case PARTY_TALK_END: {
+        party_voice_msg_t *v = &m->voice;
+        v->talk = r16(&r); v->seq = r16(&r);
+        v->codec = r8(&r); v->bytes = r8(&r);
+        v->predictor = (int16_t)r16(&r); v->index = r8(&r);
+        if (!valid_voice(h, v) || n - r.at != (h->type == PARTY_TALK_FRAME ? v->bytes : 0))
+            return PARTY_E_BODY;
+        v->data = d + r.at;
+        break;
+    }
     case PARTY_BYE:
         break;
     default:

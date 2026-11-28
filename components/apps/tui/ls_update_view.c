@@ -28,6 +28,7 @@
 
 #include "esp_timer.h"
 #include "ls_action.h"
+#include "ls_box.h"
 #include "ls_glyph.h"
 #include "ls_tui_ui.h"
 #include "ls_deskui.h"
@@ -842,6 +843,208 @@ static void channel(void)
     ls_action_call("ota.channel", &in, &out, LS_CAP_STORE);
 }
 
+/* ------------------------------------------------------------- the desk -- */
+
+#if LS_TUI_HAS_COMPACT
+/* In a desk window UPDATE is an updater dialog: a menu bar, the versions as
+   form rows, the steps with a progress bar and the percent on a VFD, a log
+   well of what happened, and the buttons at the bottom right. The scene,
+   the block-letter word and the big button are the handheld's. */
+#include "esp_attr.h"
+
+enum { UC_C6 = 1, UC_CHANNEL, UC_STEP };   /* the buttons' order, left to right */
+enum { LOG_N = 16, LOG_W = 80 };
+
+static EXT_RAM_BSS_ATTR ls_dui_hits_t s_hits;
+static EXT_RAM_BSS_ATTR ls_dui_appbar_t s_bar;
+static EXT_RAM_BSS_ATTR char s_log[LOG_N][LOG_W];
+static EXT_RAM_BSS_ATTR uint8_t s_log_hue[LOG_N];
+static EXT_RAM_BSS_ATTR char s_log_last[LOG_W];
+static int s_log_n;
+static bool s_desk_drawn;
+static const char *s_press;                 /* what the default button does now, NULL: nothing */
+
+/* A line in the log each time the state line changes; nothing on a timer. */
+static void log_note(const char *state, uint8_t hue)
+{
+    if (!state[0] || !strcmp(state, s_log_last)) return;
+    snprintf(s_log_last, sizeof(s_log_last), "%s", state);
+    const long s = (long)(esp_timer_get_time() / 1000000);
+    char *line = s_log[s_log_n % LOG_N];
+    snprintf(line, LOG_W, "%02ld:%02ld:%02ld  %s", s / 3600, s / 60 % 60, s % 60, state);
+    s_log_hue[s_log_n % LOG_N] = hue;
+    s_log_n++;
+}
+
+static void desk_menu(ls_dui_menu_t *m, int which)
+{
+    (void)which;
+    char chan[12], label[44];
+    get_text("ota.channel", chan, sizeof(chan));
+    snprintf(label, sizeof(label), "%s", s_press ? s_press : "Check for updates");
+    ls_dui_menu_item(m, label, "Enter", UC_STEP, s_press ? 0 : LS_DUI_OFF);
+    ls_dui_menu_rule(m);
+    snprintf(label, sizeof(label), "Channel: %s", chan[0] ? chan : "?");
+    ls_dui_menu_item(m, label, "H", UC_CHANNEL, 0);
+    ls_dui_menu_item(m, "C6 radio firmware...", "C", UC_C6, 0);
+}
+
+/* The five steps on one row: done ticked, the one under way pointed at,
+   the failed one crossed, the rest quiet. */
+static void desk_steps(tui_surface *sf, tui_rect clip, int x, int y, long st, long got, long size)
+{
+    static const char *const NAME[] = { "Check", "Download", "Verify", "Install", "Restart" };
+    int active = -1, done = 0, failed = -1;
+    switch (st) {
+    case LS_OTA_ST_WIFI: case LS_OTA_ST_CHECKING: active = 0; break;
+    case LS_OTA_ST_CURRENT: case LS_OTA_ST_AVAILABLE: done = 1; break;
+    case LS_OTA_ST_DOWNLOADING: done = 1; active = 1; break;
+    case LS_OTA_ST_VERIFYING:   done = 2; active = 2; break;
+    case LS_OTA_ST_RESTARTING:  done = 4; active = ready_to_restart(st) ? -1 : 4; break;
+    case LS_OTA_ST_UPDATED:     done = 5; break;
+    case LS_OTA_ST_FAILED:      failed = got <= 0 ? 0 : got < size ? 1 : 2; done = failed; break;
+    default: break;
+    }
+    const uint8_t dim = ls_ink(LS_INK_DIM, LS_ATTR_DIM);
+    for (int i = 0; i < 5; i++) {
+        if (i) { tui_put_str(sf, clip, x, y, " > ", dim); x += 3; }
+        int cp = LS_SHAPE_DOT;
+        uint8_t mark = dim, word = dim;
+        if (i == failed) { cp = LS_SHAPE_TIMES; mark = word = ls_ink(LS_INK_BAD, A(BR(TUI_RED), TUI_BLACK)); }
+        else if (i == active) { cp = LS_SHAPE_RIGHT; mark = word = ls_ink(LS_INK_ACCENT, A(BR(TUI_CYAN), TUI_BLACK)); }
+        else if (i < done) { cp = LS_SHAPE_CHECK; mark = ls_ink(LS_INK_GOOD, A(BR(TUI_GREEN), TUI_BLACK));
+                             word = ls_ink(LS_INK_TEXT, A(TUI_WHITE, TUI_BLACK)); }
+        ls_box_put(sf, clip, x, y, cp, mark);
+        tui_put_str(sf, clip, x + 2, y, NAME[i], word);
+        x += 2 + (int)strlen(NAME[i]);
+    }
+}
+
+static void desk_dialog(tui_surface *sf, tui_rect a, long st, long got, long size, long trial,
+                        const char *run, const char *offer, const char *failed, const char *state,
+                        const char *chan, bool ready, long left)
+{
+    s_desk_drawn = true;
+    s_hits.n = 0;
+    static const char *const TITLES[] = { "Update" };
+    ls_dui_appbar_draw(sf, tui_rect_make(a.x, a.y, a.w, 1), &s_bar, TITLES, 1, TUI_CYAN, desk_menu);
+    const uint8_t text = ls_ink(LS_INK_TEXT, A(TUI_WHITE, TUI_BLACK));
+    const uint8_t strong = ls_ink(LS_INK_STRONG, A(BR(TUI_WHITE), TUI_BLACK));
+    const tui_rect in = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 1);
+    int y = in.y;
+
+    /* The versions: what runs here, what the server has, the channel. */
+    const bool extra = failed[0] || st == LS_OTA_ST_UPDATED;
+    const int vh = extra ? 6 : 5;
+    const tui_rect vg = ls_dui_group(sf, tui_rect_make(in.x, y, in.w, vh), "LakeShark firmware");
+    const bool two = vg.w >= 70;
+    const int lw = 15, fw = two ? vg.w - 2 - lw - 30 : vg.w - 2 - lw;
+    char v[64], sz[24];
+    ls_dui_prop(sf, vg, vg.x + 1, vg.y, lw, "This board", run[0] ? run : "?", fw, strong);
+    snprintf(v, sizeof(v), "%s", offer[0] ? offer : st == LS_OTA_ST_CURRENT ? "nothing newer published" : "not checked yet");
+    ls_dui_prop(sf, vg, vg.x + 1, vg.y + 1, lw, "On the server", v, fw,
+                st == LS_OTA_ST_AVAILABLE ? ls_ink(LS_INK_ACCENT, A(BR(TUI_MAGENTA), TUI_BLACK)) : text);
+    static const char *const WORD[] = {
+        [LS_OTA_ST_IDLE] = "Not checked", [LS_OTA_ST_WIFI] = "Joining WiFi", [LS_OTA_ST_CHECKING] = "Asking",
+        [LS_OTA_ST_CURRENT] = "Up to date", [LS_OTA_ST_AVAILABLE] = "Update ready", [LS_OTA_ST_DOWNLOADING] = "Downloading",
+        [LS_OTA_ST_VERIFYING] = "Checking", [LS_OTA_ST_RESTARTING] = "Restarting", [LS_OTA_ST_UPDATED] = "Updated",
+        [LS_OTA_ST_FAILED] = "Failed",
+    };
+    const char *word = st >= 0 && st < (long)(sizeof(WORD) / sizeof(WORD[0])) && WORD[st] ? WORD[st] : "?";
+    if (ready) word = "Ready to restart";
+    const uint8_t whue = st == LS_OTA_ST_FAILED ? ls_ink(LS_INK_BAD, A(BR(TUI_RED), TUI_BLACK))
+                       : st == LS_OTA_ST_CURRENT || st == LS_OTA_ST_UPDATED || ready ? ls_ink(LS_INK_GOOD, A(BR(TUI_GREEN), TUI_BLACK))
+                       : st == LS_OTA_ST_AVAILABLE ? ls_ink(LS_INK_ACCENT, A(BR(TUI_MAGENTA), TUI_BLACK)) : strong;
+    if (size > 0) snprintf(sz, sizeof(sz), "%.2f MB", size / 1048576.0);
+    else snprintf(sz, sizeof(sz), "-");
+    if (two) {
+        const int rx = vg.x + 1 + lw + fw + 2;
+        ls_dui_prop(sf, vg, rx, vg.y, 10, "Channel", chan[0] ? chan : "?", 0, strong);
+        ls_dui_prop(sf, vg, rx, vg.y + 1, 10, "Size", sz, 0, text);
+        if (size > 0) snprintf(v, sizeof(v), "%.2f MB", got / 1048576.0);
+        else snprintf(v, sizeof(v), "-");
+        ls_dui_prop(sf, vg, rx, vg.y + 2, 10, "Received", v, 0, text);
+        ls_dui_prop(sf, vg, vg.x + 1, vg.y + 2, lw, "State", word, fw, whue);
+    } else {
+        snprintf(v, sizeof(v), "%s   channel %s", word, chan[0] ? chan : "?");
+        ls_dui_prop(sf, vg, vg.x + 1, vg.y + 2, lw, "State", v, fw, whue);
+    }
+    if (failed[0]) {
+        char rel[32];
+        release_of(failed, rel, sizeof(rel));
+        LS_SNPRINTF(t_ls_update_view_s_did_not_start, v, sizeof(v), "%s did not start, so this build came back", rel);
+        ls_dui_prop(sf, vg, vg.x + 1, vg.y + 3, lw, "Last try", v, 0, ls_ink(LS_INK_BAD, A(BR(TUI_RED), TUI_BLACK)));
+    } else if (st == LS_OTA_ST_UPDATED) {
+        if (trial > 0) snprintf(v, sizeof(v), "proving itself: kept in %ld s", trial);
+        else if (trial < 0) snprintf(v, sizeof(v), trial == -2 ? "validation failed; still pending" : "waiting for health checks");
+        else snprintf(v, sizeof(v), "kept");
+        ls_dui_prop(sf, vg, vg.x + 1, vg.y + 3, lw, "Trial", v, 0, ls_ink(LS_INK_GOOD, A(BR(TUI_GREEN), TUI_BLACK)));
+    }
+    y += vh;
+
+    /* The steps, the bar and the figures. */
+    const int ph = 5;
+    const tui_rect pg = ls_dui_group(sf, tui_rect_make(in.x, y, in.w, ph), "Progress");
+    const int vfd_w = pg.w >= 60 ? 14 : 0;
+    const int bw = pg.w - 2 - (vfd_w ? vfd_w + 2 : 0);
+    desk_steps(sf, pg, pg.x + 1, pg.y, st, got, size);
+    int pm = -1;
+    if ((st == LS_OTA_ST_DOWNLOADING || st == LS_OTA_ST_FAILED) && size > 0 && got > 0) pm = (int)((int64_t)got * 1000 / size);
+    else if (st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_RESTARTING || st == LS_OTA_ST_UPDATED) pm = 1000;
+    ls_dui_progress(sf, pg, pg.x + 1, pg.y + 1, bw, pm, NULL);
+    char line[96] = "";
+    if (st == LS_OTA_ST_DOWNLOADING && size > 0) {
+        if (s_rate > 1)
+            snprintf(line, sizeof(line), "%.2f of %.2f MB   %.0f KB/s   %d s left", got / 1048576.0, size / 1048576.0,
+                     s_rate / 1024.0, (int)((size - got) / s_rate));
+        else
+            snprintf(line, sizeof(line), "%.2f of %.2f MB", got / 1048576.0, size / 1048576.0);
+    } else if (ready) {
+        LS_SNPRINTF(t_ls_update_view_restarts_by_itself_in, line, sizeof(line), "restarts by itself in %ld s", left);
+    } else {
+        snprintf(line, sizeof(line), "%s", state);
+    }
+    ls_safe_line(sf, tui_rect_make(pg.x + 1, pg.y + 2, bw, 1), pg.y + 2, line, text);
+    if (vfd_w) {
+        char fig[16] = "";
+        if (pm >= 0) snprintf(fig, sizeof(fig), "%3d", pm / 10);
+        ls_dui_vfd(sf, tui_rect_make(pg.x + pg.w - vfd_w - 1, pg.y, vfd_w, 3), fig, LS_DUI_VFD_GREEN);
+    }
+    y += ph;
+
+    /* The log, newest last, down to the buttons. */
+    const int by = in.y + in.h - 2;
+    const tui_rect lw_r = ls_dui_well(sf, tui_rect_make(in.x, y, in.w, by - 1 - y), "Log");
+    if (lw_r.h > 0) {
+        const int n = s_log_n < LOG_N ? s_log_n : LOG_N;
+        if (!n) ls_dui_empty(sf, lw_r, "Nothing has happened yet.", NULL);
+        const int shown = n < lw_r.h ? n : lw_r.h;
+        for (int i = 0; i < shown; i++) {
+            const int k = (s_log_n - shown + i) % LOG_N;
+            ls_safe_line(sf, tui_rect_make(lw_r.x + 1, lw_r.y + i, lw_r.w - 2, 1), lw_r.y + i, s_log[k],
+                         i == shown - 1 ? ls_ink_hue(s_log_hue[k]) : text);
+        }
+    }
+
+    /* The buttons: the radio's firmware, the channel, and the one thing a
+       press does now, the default. */
+    char cb[24], pb[24];
+    snprintf(cb, sizeof(cb), "C&hannel: %s", chan[0] ? chan : "?");
+    snprintf(pb, sizeof(pb), "&%s", s_press ? s_press : "Check now");
+    const char *const labels[] = { "&C6 radio firmware...", cb, pb };
+    const uint32_t off = (working(st) || ready ? 2u : 0u) | (s_press ? 0u : 4u);
+    ls_dui_buttons(sf, tui_rect_make(in.x, by, in.w, 1), labels, 3, 2, off, 12, LS_DUI_B_FRAME, UC_C6, &s_hits);
+    ls_dui_appbar_popup(sf, a, &s_bar);
+}
+
+static void desk_run(int cmd)
+{
+    if (cmd == UC_STEP) step();
+    else if (cmd == UC_CHANNEL) channel();
+    else if (cmd == UC_C6) { s_c6_page = true; ls_c6_view_enter(); }
+}
+#endif /* LS_TUI_HAS_COMPACT */
+
 void ls_update_view_enter(void)
 {
     s_c6_page = false;
@@ -860,6 +1063,9 @@ void ls_update_view_enter(void)
 
 void ls_update_view_draw(tui_surface *sf, tui_rect a)
 {
+#if LS_TUI_HAS_COMPACT
+    s_desk_drawn = false;
+#endif
     if (s_c6_page) { ls_c6_view_draw(sf, a); return; }
     long st = -1;
     if (!get_int("ota.stage", &st)) {
@@ -932,6 +1138,16 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
         LS_SNPUTS(t_ls_update_view_ask_the_server_again, csub, sizeof(csub), "ask the server again");
     char chan[12];
     get_text("ota.channel", chan, sizeof(chan));
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) {
+        s_press = !press ? NULL : ready ? "Restart now" : retry || st == LS_OTA_ST_FAILED ? "Retry"
+                : st == LS_OTA_ST_AVAILABLE ? "Install" : "Check now";
+        ls_tui_status_set(state, NULL);
+        log_note(state, hue_of(st));
+        desk_dialog(sf, a, st, got, size, trial, run, offer, failed, state, chan, ready, left);
+        return;
+    }
+#endif
     const ls_btn_t btn[] = {
         { "BACK", "HOME", 0, false, false, false },
         { press ? press : "WAIT", busy ? DOING[st] : !press ? "trial" : ready ? bsub : st == LS_OTA_ST_AVAILABLE ? sub : "again",
@@ -1065,8 +1281,17 @@ bool ls_update_view_key(ls_tk_t k, char ch)
             if (ls_c6_view_key(k, ch)) return true;
             ls_c6_view_leave(); s_c6_page = false; return true;
         }
-        return ls_c6_view_key(k, ch);
+        const bool used = ls_c6_view_key(k, ch);
+        if (ls_c6_view_wants_back()) { ls_c6_view_leave(); s_c6_page = false; }
+        return used;
     }
+#if LS_TUI_HAS_COMPACT
+    if (s_desk_drawn) {
+        const int r = ls_dui_appbar_key(&s_bar, k, ch);
+        if (r >= 0) { desk_run(r); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     if (ch == 'c' || ch == 'C') { s_c6_page = true; ls_c6_view_enter(); return true; }
     if (ch == 'h' || ch == 'H') { channel(); return true; }
     if (k != LS_TK_ENTER) return false;      /* ESC home, F-keys switch apps: the router's */
@@ -1080,6 +1305,14 @@ bool ls_update_view_touch(int col, int row)
         if (ls_c6_view_touch(col, row)) s_c6_page = false;
         return false;
     }
+#if LS_TUI_HAS_COMPACT
+    if (s_desk_drawn) {
+        int r = ls_dui_appbar_tap(&s_bar, col, row);
+        if (r == LS_DUI_PASS) r = ls_dui_hits_at(&s_hits, col, row);
+        if (r >= 0) desk_run(r);
+        return false;
+    }
+#endif
     int i = ls_btn_hit(col, row);
     if (i >= 0 && ls_tui_compact()) i++;     /* the desk's bar has no BACK */
     if (i == 3) { s_c6_page = true; ls_c6_view_enter(); return false; }

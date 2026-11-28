@@ -332,7 +332,9 @@ static void full_palette(bool full)
 {
     if (full) {
         if (!s_full_pal && dk_theme_own(ls_tui_get_theme())) {
-            ls_tui_set_theme(ls_tui_theme_at(0));
+            /* full screen is the handheld's look: Amber's own phosphor, else the first theme */
+            const ls_tui_theme_t *amber = ls_tui_theme_by_name("Amber");
+            ls_tui_set_theme(dk_theme_mono(ls_tui_get_theme()) && amber ? amber : ls_tui_theme_at(0));
             s_seen_theme = ls_tui_get_theme();
             s_full_pal = true;
             dk_roles_sync();

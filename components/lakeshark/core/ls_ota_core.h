@@ -158,7 +158,7 @@ bool ls_ota_github_url(const char *url, char *out, size_t cap);
    other edition's folder or `out` is too small. */
 /* /tdp4u/ (T-Display-P4-U) is the universal image: one build for all four,
    which finds its radio and panel at boot. */
-#define LS_OTA_DIRS { "/tdp4/", "/tdp4lr/", "/tdp4tft/", "/tdp4net/", "/tdp4u/" }
+#define LS_OTA_DIRS { "/tdp4/", "/tdp4lr/", "/tdp4tft/", "/tdp4net/", "/tdp4u/", "/p4nano/" }
 bool ls_ota_url_to_edition(const char *url, const char *dir, char *out, size_t cap);
 
 /* ------------------------------------------------- the background check

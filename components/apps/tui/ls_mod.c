@@ -21,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ls_lap.h"
+#include "ls_task_reap.h"
 #include "ls_tui_screen.h"
 #include "mbedtls/sha256.h"
 
@@ -41,6 +42,7 @@ typedef struct {
     const char *id;
     uint32_t size;
     uint8_t sha[32];
+    bool preload;       /* modules.json "preload": loaded in the background after boot */
 } ls_mod_info_t;
 typedef struct {
     uint8_t mod, ordinal;
@@ -238,13 +240,16 @@ static void stamp_when_complete(void) {
 }
 
 static bool load_locked(int m);
+static int64_t s_wait_us;   /* how long the last load waited for another task's load */
 /* The UI task (a screen) and the console task (a verb) may ask at once. */
 static bool load(int m) {
     static atomic_flag busy = ATOMIC_FLAG_INIT;
     if (mods[m].state == M_LOADED)
         return true;
+    const int64_t w0 = esp_timer_get_time();
     while (atomic_flag_test_and_set(&busy))
         vTaskDelay(1);
+    s_wait_us = esp_timer_get_time() - w0;
     const bool ok = load_locked(m);
     atomic_flag_clear(&busy);
     return ok;
@@ -252,6 +257,9 @@ static bool load(int m) {
 static bool load_locked(int m) {
     if (mods[m].state == M_LOADED)
         return true;
+    /* A probe before the first ls_mod_poll pass reaches this module can hash
+       the whole image (after an update), so it is timed apart from the read. */
+    const int64_t tp = esp_timer_get_time();
     if (mods[m].state == M_UNKNOWN)
         probe(m);
     if (mods[m].state != M_STORED)
@@ -299,11 +307,15 @@ static bool load_locked(int m) {
     mods[m].why[0] = 0;
     mods[m].desc = d;
     mods[m].state = M_LOADED;
+    const int64_t t2 = esp_timer_get_time();
     if (d->init)
         d->init();
-    ESP_LOGW("mod", "%s loaded: %u bytes, read %u ms, link %u ms, link stack %u B left", info->id,
-             (unsigned)info->size, (unsigned)((t1 - t0) / 1000), (unsigned)((esp_timer_get_time() - t1) / 1000),
+    const int64_t t3 = esp_timer_get_time();
+    ESP_LOGW("mod", "%s loaded: %u bytes, wait %u ms, probe %u ms, read %u ms, link %u ms, init %u ms, link stack %u B left",
+             info->id, (unsigned)info->size, (unsigned)(s_wait_us / 1000), (unsigned)((t0 - tp) / 1000),
+             (unsigned)((t1 - t0) / 1000), (unsigned)((t2 - t1) / 1000), (unsigned)((t3 - t2) / 1000),
              ls_lap_link_spare());
+    s_wait_us = 0;
     return true;
 }
 
@@ -402,6 +414,90 @@ static bool fetch(int m, bool user) {
     }
     return true;
 }
+
+/* ---- preloading (modules.json "preload")
+   Opening a module's app the first time read and linked it on the UI task:
+   WARDRIVE's 205 KB took 175 ms, four frames of the open animation (wdperf,
+   2026-11-27). The modules marked preload are loaded by a low task once boot
+   has settled and HOME has been on screen a while. Code only: build_modules.py
+   refuses preload with an init, so nothing starts. Opening the app meanwhile
+   waits on load()'s flag for the one link in progress, as before. */
+#define PRELOAD_AFTER_MS 20000u             /* splash, Wi-Fi join and the first probes are done */
+#define PRELOAD_IDLE_MS 3000u               /* HOME on screen this long */
+#define PRELOAD_PSRAM_SPARE (4u << 20)      /* left for MAP, replays and the radios */
+extern const ls_tui_screen_t ls_scr_home;
+static atomic_bool s_preloading;
+static bool s_preload_done;
+
+static bool on_home(void) {
+    return ls_tui_screen_current() == ls_tui_screen_index_of(&ls_scr_home);
+}
+static void preload_task(void *arg) {
+    (void)arg;
+    for (int m = 0; m < LS_MOD_COUNT; m++) {
+        if (!LS_MODS[m].preload || mods[m].state != M_STORED)
+            continue;
+        if (!on_home())
+            break;                          /* an app was opened: the next quiet spell finishes */
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < LS_MODS[m].size + PRELOAD_PSRAM_SPARE) {
+            ESP_LOGW("mod", "%s not preloaded: PSRAM is short; it loads when opened", LS_MODS[m].id);
+            s_preload_done = true;          /* not again every second */
+            continue;
+        }
+        const int64_t t0 = esp_timer_get_time();
+        const bool ok = load(m);
+        ESP_LOGW("mod", "%s preload %s in %u ms", LS_MODS[m].id, ok ? "done" : "failed",
+                 (unsigned)((esp_timer_get_time() - t0) / 1000));
+        vTaskDelay(pdMS_TO_TICKS(200));     /* let the card and the UI breathe between modules */
+    }
+    atomic_store(&s_preloading, false);
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    ls_task_retire_self();                  /* a PSRAM stack: no helper in internal RAM (ls_task_reap.h) */
+#else
+    vTaskDelete(NULL);
+#endif
+}
+static void preload_poll(uint32_t t) {
+    static int shown = -1;
+    static uint32_t since;
+    if (s_preload_done || atomic_load(&s_preloading))
+        return;
+    const int scr = ls_tui_screen_current();
+    if (scr != shown) {
+        shown = scr;
+        since = t;
+    }
+    if (t < PRELOAD_AFTER_MS || !on_home() || t - since < PRELOAD_IDLE_MS)
+        return;
+    bool waiting = false, wanted = false;
+    for (int m = 0; m < LS_MOD_COUNT; m++) {
+        if (!LS_MODS[m].preload)
+            continue;
+        waiting = waiting || mods[m].state == M_UNKNOWN;     /* not probed yet */
+        wanted = wanted || mods[m].state == M_STORED;
+    }
+    if (waiting)
+        return;
+    if (!wanted) {          /* all loaded, failed or not on the board (a fetched one loads on open) */
+        s_preload_done = true;
+        return;
+    }
+    atomic_store(&s_preloading, true);
+    /* The read goes through ls_nvs_run and the link has its own internal
+       stack (ls_lap.c), so this task's stack may be PSRAM. */
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    const BaseType_t ok = xTaskCreateWithCaps(preload_task, "mod_preload", 6144, NULL, 1, NULL,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t ok = xTaskCreate(preload_task, "mod_preload", 6144, NULL, 1, NULL);
+#endif
+    if (ok != pdPASS) {
+        atomic_store(&s_preloading, false);
+        s_preload_done = true;
+        ESP_LOGW("mod", "no task for the preload; modules load when opened");
+    }
+}
+
 void ls_mod_poll(void) {
     static uint32_t next;
     static int turn;
@@ -409,6 +505,7 @@ void ls_mod_poll(void) {
     if ((int32_t)(t - next) < 0 || !LS_MOD_COUNT)
         return;
     next = t + 1000;
+    preload_poll(t);
     /* One module a second: the first pass looks at what is stored, later
        passes fetch what is not, one download at a time. */
     const int m = turn++ % LS_MOD_COUNT;
@@ -473,12 +570,17 @@ static void s_leave(int i) {
 static void s_draw(int i, tui_surface *sf, tui_rect area) {
     const int m = LS_MOD_SCREENS[i].mod;
     const ls_tui_screen_t *r = real(i);
+    /* The frame that loads also enters and draws: the UI task holds all
+       three, so the whole frame is logged (wdperf: WARDRIVE launch stall). */
+    int64_t f0 = 0, f1 = 0, f2 = 0;
     if (!r && screens[i].asked && mods[m].state != M_FAILED) {
         /* The frame before this one said LOADING; now do it. */
+        f0 = esp_timer_get_time();
         if (load(m))
             r = real(i);
         else if (mods[m].state == M_ABSENT && !mods[m].fetched_bad)
             fetch_for_user(m);
+        f1 = esp_timer_get_time();
     }
     if (r) {
         if (!screens[i].entered) {
@@ -486,7 +588,13 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
             if (r->enter)
                 r->enter();
         }
+        if (f0)
+            f2 = esp_timer_get_time();
         r->draw(sf, area);
+        if (f0)
+            ESP_LOGW("mod", "%s first frame: load %u ms, enter %u ms, draw %u ms", LS_MOD_SCREENS[i].proxy->name,
+                     (unsigned)((f1 - f0) / 1000), (unsigned)((f2 - f1) / 1000),
+                     (unsigned)((esp_timer_get_time() - f2) / 1000));
         if (LS_MOD_SCREENS[i].hint && r->hint)
             snprintf(LS_MOD_SCREENS[i].hint, LS_MOD_HINT_MAX, "%s", r->hint);
         return;

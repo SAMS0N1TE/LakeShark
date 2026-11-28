@@ -1,0 +1,13 @@
+# Keep source citations on the card and only matching fields in flash.
+function(ls_sigid_pack target)
+    set(pack "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../data/sigid/sigs.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pack}")
+    file(STRINGS "${pack}" rows REGEX "^[a-z0-9]")
+    set(text "")
+    foreach(row IN LISTS rows)
+        string(REGEX REPLACE "[|][^|]*$" "|source" row "${row}")
+        string(APPEND text "\"${row}\\n\"\n")
+    endforeach()
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sigid_rows.inc" CONTENT "${text}" @ONLY)
+    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endfunction()

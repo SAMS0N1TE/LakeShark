@@ -27,7 +27,9 @@
 #include "../../ls_options.h"
 #include "../../ls_picker.h"
 #include "../../ls_plate.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_tui_screen.h"
+#include "../../ls_tui_touch.h"
 #include "../../ls_tui_ui.h"
 #include "esp_attr.h"
 
@@ -36,9 +38,10 @@
 #endif
 
 extern const ls_tui_screen_t ls_scr_party;
+static bool prof_ready(void);
 bool ls_party_running(void) { return party_running(); }
 
-enum { PG_ROSTER, PG_RADAR, PG_PINGS, PG_FILES };
+enum { PG_ROSTER, PG_RADAR, PG_PINGS, PG_FILES, PG_TALK, PG_COUNT };
 static int s_page = PG_RADAR;
 static int s_wiz = -1;                 /* guided setup step, -1 off */
 static int s_range = -1;               /* RANGES index, -1 automatic */
@@ -73,7 +76,7 @@ static void say(const char *t) { snprintf(s_say, sizeof(s_say), "%s", t); s_say_
 
 /* ------------------------------------------------------------ taps */
 
-enum { T_NONE, T_PROF, T_MEMBER, T_PING, T_SHARE, T_WIZ, T_RADAR, T_LOBBY };
+enum { T_NONE, T_PROF, T_MEMBER, T_PING, T_SHARE, T_WIZ, T_RADAR, T_LOBBY, T_PTT };
 typedef struct { tui_rect r; uint8_t kind; int arg; } hit_t;
 static hit_t s_hit[40];
 static int s_nhit;
@@ -546,6 +549,7 @@ static void page_radar(tui_surface *sf, tui_rect a, uint32_t now, bool wide)
     tab_after(sf, pr, "RADAR", rt, TUI_WHITE);
     const int ox = in.x + (in.w - rw) / 2, oy = in.y;
     s_radar = tui_rect_make(ox, oy, rw, rh);
+    ls_dab_art_strip(sf, s_radar);          /* the radar is art: black, its own colours, on the desk */
     memset(s_dot, 0, (size_t)(rw * rh));
     memset(s_dat, 0, (size_t)(rw * rh));
     const int cx = rw, cy = rh * 2;
@@ -648,6 +652,7 @@ static void page_radar(tui_surface *sf, tui_rect a, uint32_t now, bool wide)
         }
         putch(sf, in, ox + cx / 2, oy + cy / 4, (char)s_snap.prof.glyph, TUI_ATTR(TUI_BLACK, (s_snap.prof.colour & 7) | TUI_BRIGHT));
     }
+    ls_dab_art_end();
     if (!wide) near_list(sf, tui_rect_make(a.x, a.y + ph + 1, a.w, a.y + a.h - (a.y + ph + 1)), now);
 }
 
@@ -747,6 +752,284 @@ static void share_scan(void)
 
 static void kb(char *o, size_t n, uint32_t bytes) { snprintf(o, n, "%.1f KB", bytes / 1024.0f); }
 
+/* ------------------------------------------------------------ talk */
+
+/* The walkie. A finger held on the big key talks while it stays down; a
+   short tap leaves it talking and the next tap stops it, which is also what
+   T does on a keyboard. The backend ends a talk at 30 s or when a member
+   with priority starts at the same moment; the page then lets go too. */
+static tui_rect s_ptt;                 /* the big key's cells, last frame */
+static bool s_ptt_hold, s_ptt_latch, s_ptt_stop_lift, s_ptt_on;
+static uint32_t s_ptt_t0, s_ptt_swallow;
+static uint8_t s_lvl[120];             /* levels, newest last; bit 7: heard, else sent */
+static uint32_t s_lvl_ms;
+
+static void talk_start(void)
+{
+    const party_voice_state_t st = party_ptt_down();
+    s_ptt_on = st == PARTY_VOICE_TALKING;
+    if (s_ptt_on) return;
+    party_ptt_up();
+    party_voice_stats_t v;
+    party_voice_stats(&v);
+    say(st == PARTY_VOICE_BUSY ? "SOMEONE ELSE HAS THE AIR" : v.why && v.why[0] ? v.why : "CANNOT TALK NOW");
+}
+static void talk_stop(void)
+{
+    if (s_ptt_on) party_ptt_up();
+    s_ptt_on = s_ptt_latch = s_ptt_stop_lift = false;
+}
+static void talk_tap(void)
+{
+    if (s_ptt_on) { talk_stop(); return; }
+    talk_start();
+    s_ptt_latch = s_ptt_on;
+}
+static void ptt_lift(uint32_t now)
+{
+    s_ptt_hold = false;
+    s_ptt_swallow = now + 400;          /* the tap the router sends for this lift */
+    if (s_ptt_stop_lift) talk_stop();
+    else if (s_ptt_on && now - s_ptt_t0 < 400) s_ptt_latch = true;
+    else talk_stop();
+}
+/* The finger on the key, followed every frame the page is up. */
+static void ptt_follow(uint32_t now)
+{
+    int sc, sr, c, r;
+    const bool held = s_ptt.w && ls_tui_touch_held(&sc, &sr, &c, &r) && tui_rect_contains(s_ptt, sc, sr);
+    if (held && !s_ptt_hold) {
+        s_ptt_hold = true;
+        s_ptt_t0 = now;
+        if (s_ptt_latch) s_ptt_stop_lift = true;
+        else talk_start();
+    } else if (!held && s_ptt_hold) ptt_lift(now);
+}
+
+/* A handheld radio: the antenna's rings light with the level going out
+   (yellow) or coming in (green), the window says TX or RX, the grille
+   lights while a voice plays. Dark when the air is quiet. */
+static void walkie_art(tui_surface *sf, tui_rect c, int x, int y, bool tx, bool rx, int lvl)
+{
+    static const char *const ART[8] = {
+        " ((( | ))) ",
+        "     |     ",
+        "  .--+--.  ",
+        "  |     |  ",
+        "  |:::::|  ",
+        "  |:::::|  ",
+        "  | PTT |  ",
+        "  '-----'  ",
+    };
+    const uint8_t wave = tx ? TUI_YELLOW : TUI_GREEN;
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; ART[j][i]; i++) {
+            const char ch = ART[j][i];
+            if (ch == ' ') continue;
+            uint8_t at = A(TUI_CYAN);
+            if (j == 0 && ch != '|') {
+                const int ring = i < 5 ? 3 - i : i - 7;          /* 1 inner .. 3 outer */
+                const bool lit = (tx || rx) && lvl > (ring - 1) * 30;
+                at = lit ? A(wave | TUI_BRIGHT) : FAINT;
+            } else if (ch == '|' && j <= 1) at = TXT;
+            else if (ch == ':') at = rx ? A(TUI_GREEN | TUI_BRIGHT) : FAINT;
+            else if (j == 6 && ch >= 'A') at = tx ? A(TUI_YELLOW | TUI_BRIGHT) : DIM;
+            putch(sf, c, x + i, y + j, ch, at);
+        }
+    put(sf, c, x + 4, y + 3, tx ? "TX" : rx ? "RX" : "--", tx ? A(TUI_YELLOW | TUI_BRIGHT) : rx ? A(TUI_GREEN | TUI_BRIGHT) : FAINT);
+}
+
+/* The last twelve seconds of the air as a braille trace two rows tall,
+   mirrored about its middle: yellow what this board sent, green what it
+   heard, a faint line for silence. */
+static void level_trace(tui_surface *sf, tui_rect c, int x, int y, int w)
+{
+    static const uint8_t BL[4] = { 0x01, 0x02, 0x04, 0x40 }, BR[4] = { 0x08, 0x10, 0x20, 0x80 };
+    const int n = (int)sizeof(s_lvl);
+    for (int cx = 0; cx < w; cx++) {
+        uint8_t top = 0, bot = 0;
+        bool heard = false, any = false;
+        for (int half = 0; half < 2; half++) {
+            const int k = n - 2 * w + 2 * cx + half;
+            const uint8_t s = k >= 0 ? s_lvl[k] : 0;
+            const int lv = s & 0x7F;
+            int amp = (lv * 4 + 50) / 100;
+            if (lv && !amp) amp = 1;
+            if (amp > 4) amp = 4;
+            if (lv) { any = true; heard |= (s & 0x80) != 0; }
+            for (int r = 0; r < 4; r++) {
+                if (r >= 4 - amp) top |= half ? BR[r] : BL[r];
+                if (r < amp) bot |= half ? BR[r] : BL[r];
+            }
+        }
+        if (!any) { ls_braille_put(sf, c, x + cx, y + 1, (int16_t)(0x2800 | 0x09), FAINT); continue; }
+        const uint8_t at = A((heard ? TUI_GREEN : TUI_YELLOW) | TUI_BRIGHT);
+        if (top) ls_braille_put(sf, c, x + cx, y, (int16_t)(0x2800 | top), at);
+        if (bot) ls_braille_put(sf, c, x + cx, y + 1, (int16_t)(0x2800 | bot), at);
+    }
+}
+
+static const party_member_t *member_by_id(int id)
+{
+    for (int i = 0; i < PARTY_MEMBERS; i++)
+        if (s_snap.member[i].used && s_snap.member[i].id == id) return &s_snap.member[i];
+    return NULL;
+}
+
+/* The talks of this party, newest first: followed every frame from the
+   voice state, whatever page is up, so a talk heard on RADAR is listed. */
+#define TALKS 8
+static struct { char call[PARTY_CALL_MAX + 1]; uint8_t glyph, colour; bool mine; uint32_t at, ms; } s_talks[TALKS];
+static int s_ntalks, s_talk_state, s_talk_who;
+static uint32_t s_talk_t0;
+static void talk_track(uint32_t now)
+{
+    party_voice_stats_t v;
+    party_voice_stats(&v);
+    const int st = v.state == PARTY_VOICE_TALKING || v.state == PARTY_VOICE_LISTENING ? (int)v.state : 0;
+    if (st == s_talk_state) return;
+    if (s_talk_state && now - s_talk_t0 >= 300) {
+        memmove(&s_talks[1], &s_talks[0], sizeof(s_talks[0]) * (TALKS - 1));
+        const bool mine = s_talk_state == PARTY_VOICE_TALKING;
+        const party_member_t *m = mine ? NULL : member_by_id(s_talk_who);
+        snprintf(s_talks[0].call, sizeof(s_talks[0].call), "%s", mine ? "you" : m ? m->call : "?");
+        s_talks[0].glyph = mine ? '>' : m ? m->glyph : '?';
+        s_talks[0].colour = mine ? (TUI_YELLOW | TUI_BRIGHT) : m ? m->colour : TUI_WHITE;
+        s_talks[0].mine = mine;
+        s_talks[0].at = s_talk_t0;
+        s_talks[0].ms = now - s_talk_t0;
+        if (s_ntalks < TALKS) s_ntalks++;
+    }
+    s_talk_state = st;
+    s_talk_t0 = now;
+    s_talk_who = v.talker;
+}
+
+static void page_talk(tui_surface *sf, tui_rect a, uint32_t now)
+{
+    ptt_follow(now);
+    party_voice_stats_t v;
+    party_voice_stats(&v);
+    if (s_ptt_on && v.state != PARTY_VOICE_TALKING) {
+        const bool cap = v.seconds_left == 0;
+        talk_stop();
+        s_ptt_hold = false;
+        say(cap ? "30 S A PRESS: PRESS AGAIN" : "STOPPED: SOMEONE ELSE HAS THE AIR");
+    }
+    const bool tx = v.state == PARTY_VOICE_TALKING, rx = v.state == PARTY_VOICE_LISTENING;
+    if (now - s_lvl_ms >= 100) {
+        s_lvl_ms = now;
+        memmove(s_lvl, s_lvl + 1, sizeof(s_lvl) - 1);
+        s_lvl[sizeof(s_lvl) - 1] = tx ? (uint8_t)(v.mic_level & 0x7F) : rx ? (uint8_t)(0x80 | (v.rx_level & 0x7F)) : 0;
+    }
+    const uint8_t hue = tx ? TUI_YELLOW : rx ? TUI_GREEN : v.state == PARTY_VOICE_UNAVAILABLE ? TUI_RED
+                      : v.state == PARTY_VOICE_BUSY ? TUI_MAGENTA : TUI_CYAN;
+    const party_member_t *who = rx || v.state == PARTY_VOICE_BUSY ? member_by_id(v.talker) : NULL;
+    char t[64], chip[24];
+    const int via = s_snap.link.bulk_via;
+    snprintf(chip, sizeof(chip), "%s %u kb/s", via == PARTY_VIA_FLRC ? "FLRC" : via == PARTY_VIA_GFSK ? "GFSK" : "LORA",
+             (unsigned)(s_snap.link.bulk_bps / 1000));
+    /* the radio and what it is doing */
+    const int ph = a.h >= 26 ? 13 : 11;
+    const tui_rect pr = tui_rect_make(a.x, a.y, a.w, ph);
+    const tui_rect in = ls_plate(sf, a, pr, hue, "WALKIE", chip, via == PARTY_VIA_FLRC ? TUI_GREEN : via == PARTY_VIA_GFSK ? TUI_CYAN : TUI_RED);
+    if (in.w > 0) {
+        const int lvl = tx ? v.mic_level : rx ? v.rx_level : 0;
+        walkie_art(sf, in, in.x, in.y, tx, rx, lvl);
+        const int tx0 = in.x + 13, tw = in.x + in.w - tx0;
+        const char *word = tx ? "TALKING" : rx ? "HEARING" : v.state == PARTY_VOICE_BUSY ? "BUSY"
+                         : v.state == PARTY_VOICE_UNAVAILABLE ? "NO VOICE" : "READY";
+        int yy = in.y;
+        if (headline(sf, in, tx0, yy, tw, word, hue)) yy += 3; else yy += 1;
+        if (tx) {
+            putf(sf, in, tx0, yy, TXT, "%u s", (unsigned)v.seconds_left);
+            put(sf, in, tx0 + 5, yy, "left in this press", DIM);
+        } else if (who) {
+            putch(sf, in, tx0, yy, (char)who->glyph, A(who->colour));
+            putf(sf, in, tx0 + 2, yy, A(who->colour), "%s", who->call);
+            put(sf, in, tx0 + 3 + (int)strlen(who->call), yy, rx ? "is talking" : "has the air", DIM);
+        } else if (v.state == PARTY_VOICE_UNAVAILABLE) {
+            putf(sf, in, tx0, yy, A(TUI_RED | TUI_BRIGHT), "%-.*s", tw > 0 ? tw : 0, v.why && v.why[0] ? v.why : "voice is off");
+        } else {
+            int hear = 0;
+            for (int i = 0; i < PARTY_MEMBERS; i++) hear += s_snap.member[i].used && (s_snap.member[i].caps & PARTY_CAP_VOICE);
+            putf(sf, in, tx0, yy, TXT, "%d", hear);
+            put(sf, in, tx0 + (hear > 9 ? 3 : 2), yy, hear == 1 ? "member can hear you" : "members can hear you", DIM);
+        }
+        yy++;
+        put(sf, in, tx0, yy, tx ? "mic" : "in ", DIM);
+        ls_plate_meter(sf, in, tx0 + 4, yy, tw - 4, lvl / 100.0f, tx ? TUI_YELLOW : TUI_GREEN);
+        yy++;
+        if (yy < in.y + 8) putf(sf, in, tx0, yy++, DIM, "sent %lu  heard %lu", (unsigned long)v.sent, (unsigned long)v.received);
+        if (yy < in.y + 8) putf(sf, in, tx0, yy++, v.lost || v.late ? A(TUI_YELLOW | TUI_BRIGHT) : DIM,
+                                "lost %lu  late %lu", (unsigned long)v.lost, (unsigned long)v.late);
+        if (yy < in.y + 8) putf(sf, in, tx0, yy++, DIM, "delay %u ms  air %lu.%lu s", (unsigned)v.latency_ms,
+                                (unsigned long)(v.voice_air_ms / 1000), (unsigned long)(v.voice_air_ms % 1000 / 100));
+        if (in.h >= 10) level_trace(sf, in, in.x, in.y + in.h - 2, in.w);
+    }
+    /* who is in range of the voice, with their signal */
+    int y = a.y + ph + 1;
+    int kh = a.h >= 22 ? 5 : 3;
+    int ky = a.y + a.h - kh;
+    for (int i = 0; i < PARTY_MEMBERS && y < ky - 1; i++) {
+        const party_member_t *m = &s_snap.member[i];
+        if (!m->used) continue;
+        const bool hears = (m->caps & PARTY_CAP_VOICE) != 0;
+        const bool on = who == m;
+        putch(sf, a, a.x + 1, y, on ? '>' : ' ', A(hue | TUI_BRIGHT));
+        putch(sf, a, a.x + 3, y, (char)m->glyph, A(m->colour));
+        putf(sf, a, a.x + 5, y, A(m->colour), "%-8s", m->call);
+        put(sf, a, a.x + 15, y, hears ? (m->caps & PARTY_CAP_TALK ? "talks + hears" : "hears only") : "no voice",
+            hears ? DIM : FAINT);
+        snprintf(t, sizeof(t), "%d dBm", m->rssi);
+        put(sf, a, a.x + a.w - 1 - (int)strlen(t), y, t, DIM);
+        y++;
+    }
+    /* the talks so far, newest first */
+    if (s_ntalks && y + 3 < ky - 1) {
+        y++;
+        put(sf, a, a.x + 1, y, "RECENT", A(TUI_CYAN | TUI_BRIGHT));
+        for (int i = 10; i < a.w - 1; i++) putch(sf, a, a.x + i, y, '-', FAINT);
+        y++;
+        for (int i = 0; i < s_ntalks && y < ky - 1; i++, y++) {
+            char age[8];
+            fmt_age(age, sizeof(age), now - s_talks[i].at);
+            putf(sf, a, a.x + 1, y, DIM, "%4s ago", age);
+            putch(sf, a, a.x + 11, y, (char)s_talks[i].glyph, A(s_talks[i].colour));
+            putf(sf, a, a.x + 13, y, A(s_talks[i].colour), "%-8s", s_talks[i].call);
+            putf(sf, a, a.x + 23, y, TXT, "%lu.%lu s", (unsigned long)(s_talks[i].ms / 1000), (unsigned long)(s_talks[i].ms % 1000 / 100));
+            /* the length as a bar: a second a cell, up to the 30 s a press */
+            const int bw = a.w - 33 > 0 ? a.w - 33 : 0;
+            int lit = (int)(s_talks[i].ms * (uint32_t)bw / 30000u);
+            if (lit < 1) lit = 1;
+            for (int k = 0; k < bw; k++)
+                putch(sf, a, a.x + 31 + k, y, k < lit ? '=' : '.', k < lit ? A((s_talks[i].mine ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT) : FAINT);
+        }
+    }
+    /* the key itself: everything left under the list, up to nine rows */
+    if (ky - y > kh + 1) {
+        int grow = ky - y - 1 - kh;
+        if (grow > 9 - kh) grow = 9 - kh;
+        if (grow > 0) { kh += grow; ky -= grow; }
+    }
+    const tui_rect kr = tui_rect_make(a.x, ky, a.w, kh);
+    const char *cap = tx ? "TALKING" : v.state == PARTY_VOICE_BUSY ? "WAIT" : v.state == PARTY_VOICE_UNAVAILABLE ? "OFF" : "PUSH";
+    const tui_rect ki = ls_plate(sf, a, kr, tx ? TUI_YELLOW : TUI_GREEN, cap, s_ptt_latch ? "STAYS ON" : NULL, TUI_YELLOW);
+    if (ki.w > 0) {
+        const char *big = tx ? (s_ptt_latch ? "TAP TO STOP" : "LET GO TO STOP") : "HOLD TO TALK";
+        const uint8_t kc = (tx ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT;
+        const int bw = ls_calls_big_width(big);
+        if (ki.h >= 6 && bw <= ki.w) ls_calls_big_text(sf, ki, ki.x + (ki.w - bw) / 2, ki.y + (ki.h - 4) / 2, big, A(kc));
+        else put(sf, ki, ki.x + (ki.w - (int)strlen(big)) / 2, ki.y + (ki.h > 2 ? 1 : 0), big, A(kc));
+        if (ki.h > 2) {
+            const char *small = "a short tap stays on, T on a keyboard";
+            put(sf, ki, ki.x + (ki.w - (int)strlen(small)) / 2, ki.y + ki.h - 1, small, DIM);
+        }
+    }
+    s_ptt = kr;
+    hit_add(kr.x, kr.y, kr.w, kr.h, T_PTT, 0);
+}
+
 static void page_files(tui_surface *sf, tui_rect a, uint32_t now)
 {
     int y = a.y;
@@ -827,6 +1110,175 @@ static void page_files(tui_surface *sf, tui_rect a, uint32_t now)
 
 /* ------------------------------------------------------------ lobby */
 
+/* The party that ran last, still in the state after LEAVE: who came and
+   what they found. Nothing here moves; it is a record. Returns rows used. */
+static int lobby_last(tui_surface *sf, tui_rect a, int y)
+{
+    if (s_snap.running || !s_snap.start_ms) return 0;
+    int nmem = 0, npings = 0, cls_n[PARTY_CLASSES] = { 0 };
+    uint32_t end = s_snap.start_ms;
+    for (int i = 0; i < PARTY_MEMBERS; i++) {
+        const party_member_t *m = &s_snap.member[i];
+        if (!m->used) continue;
+        nmem++;
+        if (m->last_ms > end) end = m->last_ms;
+    }
+    for (int i = 0; i < PARTY_PINGS; i++) {
+        const party_pingrec_t *p = &s_snap.ping[i];
+        if (!p->used) continue;
+        npings++;
+        if (p->cls < PARTY_CLASSES) cls_n[p->cls]++;
+        if (p->rx_ms > end) end = p->rx_ms;
+    }
+    if (!nmem && !npings) return 0;
+    if (y + 7 > a.y + a.h) return 0;
+    char chip[24], t[48], dur[8];
+    fmt_age(dur, sizeof(dur), end - s_snap.start_ms);
+    snprintf(chip, sizeof(chip), "%.12s %.7s", s_snap.prof.party, dur);
+    const tui_rect in = ls_plate(sf, a, tui_rect_make(a.x, y, a.w, 6), TUI_YELLOW, "LAST PARTY", chip, TUI_WHITE);
+    if (in.w <= 0) return 0;
+    /* who came, each in their own mark and colour */
+    int x = in.x;
+    put(sf, in, x, in.y, "came", DIM);
+    x += 5;
+    for (int i = 0; i < PARTY_MEMBERS && x < in.x + in.w - 4; i++) {
+        const party_member_t *m = &s_snap.member[i];
+        if (!m->used) continue;
+        putch(sf, in, x, in.y, (char)m->glyph, A((m->colour ? m->colour : TUI_WHITE) | TUI_BRIGHT));
+        putf(sf, in, x + 2, in.y, A(m->colour ? m->colour : TUI_WHITE), "%-.*s", in.x + in.w - x - 2, m->call);
+        x += 3 + (int)strlen(m->call);
+    }
+    if (!nmem) put(sf, in, x, in.y, "nobody else", FAINT);
+    /* what was found, class by class in the class colours */
+    putf(sf, in, in.x, in.y + 1, DIM, "finds %d   in %lu  out %lu", npings, (unsigned long)s_snap.pings_in,
+         (unsigned long)s_snap.pings_out);
+    x = in.x;
+    int row = in.y + 2;
+    for (int c = 1; c < PARTY_CLASSES; c++) {
+        if (!cls_n[c]) continue;
+        snprintf(t, sizeof(t), "%s %d", party_class_tag(c), cls_n[c]);
+        const int tw = (int)strlen(t) + 2;
+        if (x + tw > in.x + in.w) { x = in.x; row++; }
+        if (row > in.y + 3) break;
+        putch(sf, in, x, row, CLASS_MARK[c], A(CLASS_HUE[c] | TUI_BRIGHT));
+        put(sf, in, x + 2, row, t, A(CLASS_HUE[c]));
+        x += tw + 2;
+    }
+    return 7;
+}
+
+/* WATCH FOR, as the radar will draw it: every class's mark on a ring
+   around my own, lit in its colour when this profile sends or takes it,
+   a spoke out to each one it sends, and beside the ring the list with
+   SEND / GET and how each alerts. All of it is the profile; nothing moves. */
+static int lobby_ring(tui_surface *sf, tui_rect a, int y, int h, const party_prof_t *p)
+{
+    if (h < 13) return 0;
+    if (h > 21) h = 21;
+    int ns = 0, nr = 0;
+    for (int c = 1; c < PARTY_CLASSES; c++) { ns += !!(p->send_mask & PARTY_CMASK(c)); nr += !!(p->recv_mask & PARTY_CMASK(c)); }
+    char chip[32];
+    snprintf(chip, sizeof(chip), "SEND %d  GET %d", ns, nr);
+    const tui_rect in = ls_plate(sf, a, tui_rect_make(a.x, y, a.w, h), TUI_CYAN, "WATCH FOR", chip, TUI_CYAN);
+    if (in.w < 40) return h + 1;
+    const int cx = in.x + 11, cy = in.y + in.h / 2;
+    const float ry = (float)(in.h - 2) / 2.0f, rx = 2.0f * ry > 11.0f ? 11.0f : 2.0f * ry;
+    /* the ring itself, faint */
+    for (int k = 0; k < 48; k++) {
+        const float t = (float)k * 6.2831853f / 48.0f;
+        putch(sf, in, cx + (int)lroundf(sinf(t) * rx), cy - (int)lroundf(cosf(t) * ry), '.', FAINT);
+    }
+    /* spokes to the classes this profile sends */
+    const int ncls = PARTY_CLASSES - 1;
+    for (int c = 1; c < PARTY_CLASSES; c++) {
+        if (!(p->send_mask & PARTY_CMASK(c))) continue;
+        const float t = (float)(c - 1) * 6.2831853f / (float)ncls;
+        for (int s = 3; s < 9; s += 2) {
+            const float f = (float)s / 10.0f;
+            putch(sf, in, cx + (int)lroundf(sinf(t) * rx * f), cy - (int)lroundf(cosf(t) * ry * f), '.', A(CLASS_HUE[c]));
+        }
+    }
+    for (int c = 1; c < PARTY_CLASSES; c++) {
+        const float t = (float)(c - 1) * 6.2831853f / (float)ncls;
+        const bool on = (p->send_mask | p->recv_mask) & PARTY_CMASK(c);
+        putch(sf, in, cx + (int)lroundf(sinf(t) * rx), cy - (int)lroundf(cosf(t) * ry), CLASS_MARK[c],
+              on ? A(CLASS_HUE[c] | TUI_BRIGHT) : FAINT);
+    }
+    /* me in the middle, bracketed */
+    const uint8_t mine = A((p->colour ? p->colour : TUI_WHITE) | TUI_BRIGHT);
+    putch(sf, in, cx - 1, cy, '(', A(TUI_WHITE));
+    putch(sf, in, cx, cy, (char)p->glyph, mine);
+    putch(sf, in, cx + 1, cy, ')', A(TUI_WHITE));
+    /* the list beside it */
+    const int lx = in.x + 25;
+    put(sf, in, lx + 6, in.y, "SND GET ALERT", FAINT);
+    int row = in.y + 1;
+    /* the classes in use first, then the rest while there is room */
+    for (int pass = 0; pass < 2; pass++)
+    for (int c = 1; c < PARTY_CLASSES && row < in.y + in.h; c++) {
+        const bool snd = p->send_mask & PARTY_CMASK(c), get = p->recv_mask & PARTY_CMASK(c);
+        if ((snd || get) != (pass == 0)) continue;
+        const uint8_t hue = CLASS_HUE[c];
+        putch(sf, in, lx, row, CLASS_MARK[c], snd || get ? A(hue | TUI_BRIGHT) : FAINT);
+        put(sf, in, lx + 2, row, party_class_tag(c), snd || get ? A(hue) : FAINT);
+        put(sf, in, lx + 7, row, snd ? ">" : ".", snd ? A(TUI_GREEN | TUI_BRIGHT) : FAINT);
+        put(sf, in, lx + 11, row, get ? "<" : ".", get ? A(TUI_CYAN | TUI_BRIGHT) : FAINT);
+        const int st = p->style[c];
+        putf(sf, in, lx + 14, row, get && st ? A(TUI_YELLOW) : FAINT, "%-.*s", in.x + in.w - lx - 14,
+             get ? ls_alert_name(st) : "-");
+        row++;
+    }
+    return h + 1;
+}
+
+/* The camp the profile pitches: a tent in oblique, and beside it how this
+   profile talks - position, rate, link, airtime and the code. */
+static int lobby_camp(tui_surface *sf, tui_rect a, int y, int h, const party_prof_t *p)
+{
+    if (h < 8) return 0;
+    if (h > 9) h = 9;
+    static const char *const RATE[] = { "SMART", "10 S", "30 S", "1 MIN", "5 MIN" };
+    static const char *const MODE[] = { "AUTO", "LONG RANGE", "FAST" };
+    static const char *const AIR[] = { "1 %", "3 %", "10 %", "25 %" };
+    static const char *const NEAR[] = { "ANYWHERE", "500 M", "2 KM", "10 KM" };
+    const tui_rect in = ls_plate(sf, a, tui_rect_make(a.x, y, a.w, h), TUI_GREEN, "CAMP", p->name, TUI_GREEN);
+    if (in.w < 40) return h + 1;
+    static const char *const TENT[5] = {
+        "      .^.        ",
+        "     /   \\`.     ",
+        "    / /^\\ \\ `.   ",
+        "   /_/   \\_\\__`. ",
+        " ~~~~~~~~~~~~~~~~",
+    };
+    const int ty = in.y + (in.h - 5) / 2;
+    for (int i = 0; i < 4; i++) put(sf, in, in.x, ty + i, TENT[i], A(i == 0 ? TUI_YELLOW | TUI_BRIGHT : TUI_YELLOW));
+    /* the door is the profile's own mark, in its colour */
+    putch(sf, in, in.x + 7, ty + 3, (char)p->glyph, A((p->colour ? p->colour : TUI_WHITE) | TUI_BRIGHT));
+    put(sf, in, in.x, ty + 4, TENT[4], A(TUI_GREEN));
+    const int x = in.x + 19;
+    int row = in.y;
+    const char *share = p->share == PARTY_SHARE_EXACT ? "EXACT" : p->share == PARTY_SHARE_ROUGH ? "ROUGH 1 KM" : "HIDDEN";
+    put(sf, in, x, row, "WHERE", DIM);
+    put(sf, in, x + 7, row++, share, A(TUI_YELLOW | TUI_BRIGHT));
+    put(sf, in, x, row, "EVERY", DIM);
+    putf(sf, in, x + 7, row++, A(TUI_CYAN | TUI_BRIGHT), "%s%s", p->rate < PARTY_RATES ? RATE[p->rate] : "?",
+         p->vehicle ? "  IN A CAR" : "");
+    put(sf, in, x, row, "LINK", DIM);
+    putf(sf, in, x + 7, row++, A(TUI_MAGENTA | TUI_BRIGHT), "%s  AIR %s", p->mode < 3 ? MODE[p->mode] : "?",
+         p->airtime < PARTY_AIRS ? AIR[p->airtime] : "?");
+    put(sf, in, x, row, "NEAR", DIM);
+    put(sf, in, x + 7, row++, p->near < PARTY_NEARS ? NEAR[p->near] : "?", A(TUI_GREEN | TUI_BRIGHT));
+    if (row < in.y + in.h) {
+        put(sf, in, x, row, "CODE", DIM);
+        put(sf, in, x + 7, row++, p->code[0] ? "SET" : "NONE YET", p->code[0] ? A(TUI_GREEN | TUI_BRIGHT) : A(TUI_RED | TUI_BRIGHT));
+    }
+    if (row < in.y + in.h && p->quiet) {
+        put(sf, in, x, row, "QUIET", DIM);
+        putf(sf, in, x + 7, row, A(TUI_BLUE | TUI_BRIGHT), "%02u-%02u h", (unsigned)p->quiet_from, (unsigned)p->quiet_to);
+    }
+    return h + 1;
+}
+
 static void page_lobby(tui_surface *sf, tui_rect a)
 {
     int y = a.y;
@@ -839,13 +1291,21 @@ static void page_lobby(tui_surface *sf, tui_rect a)
             "     (  ) ( ) )     ",
             "    __\\/\\/\\/__      ",
         };
-        const int h = a.h < 22 ? a.h : 22;
+        const int h = a.h < 22 || ls_dui_desk() ? a.h : 22;
         const tui_rect in = ls_plate(sf, a, tui_rect_make(a.x, y, a.w, h), TUI_CYAN, "A PARTY", "NEW HERE", TUI_WHITE);
         hit_add(a.x, a.y, a.w, a.h, T_LOBBY, 0);
         if (in.w <= 0) return;
         y = in.y + 1;
+        if (ls_dui_desk()) {
+            /* the party is art: on its own glass */
+            const tui_rect g = ls_dab_art_begin(sf, tui_rect_make(in.x + (in.w - 26) / 2, y - 1, 26, 7));
+            for (int i = 0; i < 5; i++) put(sf, g, g.x + 2, g.y + i, ART[i], i < 3 ? A(TUI_CYAN | TUI_BRIGHT) : A(TUI_YELLOW | TUI_BRIGHT));
+            ls_dab_art_end();
+            y += 7;
+        } else {
         for (int i = 0; i < 5; i++) put(sf, in, in.x + (in.w - 20) / 2, y + i, ART[i], i < 3 ? A(TUI_CYAN | TUI_BRIGHT) : A(TUI_YELLOW | TUI_BRIGHT));
         y += 6;
+        }
         put(sf, in, in.x, y++, "Share where you are and what you find with", TXT);
         put(sf, in, in.x, y++, "other LakeShark users: Flock cameras, drones,", TXT);
         put(sf, in, in.x, y++, "police gear, trackers, the same car twice.", TXT);
@@ -877,7 +1337,18 @@ static void page_lobby(tui_surface *sf, tui_rect a)
         putf(sf, in, in.x + 6, in.y + 1, A(TUI_CYAN | (cur ? TUI_BRIGHT : 0)), "%-.*s", in.w - 6, watch);
     }
     if (y < a.y + a.h) put(sf, a, a.x + 2, y++, "START joins the lit one. UP/DOWN picks.", BK(TUI_WHITE));
-    if (y < a.y + a.h) put(sf, a, a.x + 2, y, "OPTIONS edits it; N makes another.", BK(TUI_WHITE));
+    if (y < a.y + a.h) put(sf, a, a.x + 2, y++, "OPTIONS edits it; N makes another.", BK(TUI_WHITE));
+    /* Below the cards: the last party, the lit profile's watch ring and its camp. */
+    y++;
+    const party_prof_t *cur = party_prof(party_prof_cur());
+    if (!cur) return;
+    y += lobby_last(sf, a, y);
+    const int left = a.y + a.h - y;
+    int ring_h = left - 9;              /* room for the camp's eight rows under it */
+    if (ring_h > 21) ring_h = 21;
+    if (ring_h < 13) ring_h = left;     /* not both: the ring alone, when it fits */
+    y += lobby_ring(sf, a, y, ring_h, cur);
+    lobby_camp(sf, a, y, a.y + a.h - y, cur);
 }
 
 /* ------------------------------------------------------------ guided setup */
@@ -1536,23 +2007,212 @@ static void toggle(void)
     else party_go();
 }
 
+#if LS_TUI_HAS_COMPACT
+/* ---------------------------------------------------------- the desk window
+
+       Party  View   Desk  Window  Help                  LAKE CREW  running
+       [Leave] [Roster 2] [Radar] [Pings 1] [Files] [Mark] [Find] [Lock] [Options]
+       +- LAKE CREW -----------+ +- RADAR ------------------------------------+
+       |  fire   2 WITH YOU    | |  the page, as the handheld draws it      |
+       |         link ch you   | |                                          |
+       +-----------------------+ |                                          |
+       +- NEAR ----------------+ |                                          |
+       |  members, finds       | |                                          |
+       +-----------------------+ +------------------------------------------+
+
+   Every key is the handheld's; the bottom key grid becomes the menu bar and
+   one toolbar, and what PARTY says goes to the window's status bar. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "Party", "View" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    const bool run = party_running();
+    const int off_run = run ? 0 : LS_DUI_OFF;
+    if (menu == 0) {
+        ls_dui_menu_item(m, run ? "Leave the party" : party_prof_count() ? "Join the party" : "Set up a party...", "S", LS_DAB_CH('s'), 0);
+        ls_dui_menu_item(m, "New profile...", "N", LS_DAB_CH('n'), run ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), party_prof_count() ? 0 : LS_DUI_OFF);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, s_snap.help ? "Mark (HELP is on)..." : "Mark a find...", "M", LS_DAB_CH('m'), off_run);
+        ls_dui_menu_item(m, "Find...", "F", LS_DAB_CH('f'), off_run | (s_snap.find_kind ? LS_DUI_CHECK : 0));
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Lock for the pocket", "L", LS_DAB_CH('l'), 0);
+    } else {
+        ls_dui_menu_item(m, "Roster", "1", LS_DAB_CH('1'), off_run | (run && s_page == PG_ROSTER ? LS_DUI_CHECK : 0));
+        ls_dui_menu_item(m, "Radar", "2", LS_DAB_CH('2'), off_run | (run && s_page == PG_RADAR ? LS_DUI_CHECK : 0));
+        ls_dui_menu_item(m, "Pings", "3", LS_DAB_CH('3'), off_run | (run && s_page == PG_PINGS ? LS_DUI_CHECK : 0));
+        ls_dui_menu_item(m, "Files", "4", LS_DAB_CH('4'), off_run | (run && s_page == PG_FILES ? LS_DUI_CHECK : 0));
+        ls_dui_menu_rule(m);
+        const int radar = run && s_page == PG_RADAR ? 0 : LS_DUI_OFF;
+        ls_dui_menu_item(m, "Zoom in", "+", LS_DAB_CH('+'), radar);
+        ls_dui_menu_item(m, "Zoom out", "-", LS_DAB_CH('-'), radar);
+        ls_dui_menu_item(m, "Range to fit", "A", LS_DAB_CH('a'), radar | (s_range < 0 ? LS_DUI_CHECK : 0));
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_MAGENTA };
+
+/* The party at a glance, in a group box: the fire (as tall as the last ten
+   seconds of traffic), how many are with you on the VFD, the link, the
+   channel and airtime, and you. */
+static void desk_party(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    static const char *const FLAME[4][3] = {
+        { "          ", "    ..    ", "   (__)   " },
+        { "          ", "    ()    ", "   (  )   " },
+        { "    (     ", "   ) )(   ", "  ( (  )  " },
+        { "   ) (    ", "  ( ))( ) ", " ) (  )(( " },
+    };
+    const bool run = s_snap.running;
+    const party_prof_t *pr = run ? &s_snap.prof : party_prof(party_prof_cur());
+    /* the fire is art: on its own glass, the party's words beside it */
+    const tui_rect fg = ls_dab_art_begin(sf, tui_rect_make(r.x, r.y, 12, r.h));
+    const int lv = run ? fire_level(now) : 0;
+    const uint8_t fl[3] = { A(TUI_RED | TUI_BRIGHT), A(TUI_YELLOW | TUI_BRIGHT), A(TUI_YELLOW) };
+    for (int i = 0; i < 3; i++) put(sf, fg, fg.x, fg.y + i, FLAME[lv][i], fl[i]);
+    put(sf, fg, fg.x, fg.y + 3, "  /\\/\\/\\  ", A(TUI_YELLOW));
+    put(sf, fg, fg.x, fg.y + 4, " '=-==-=' ", A(TUI_RED | TUI_BRIGHT));
+    ls_dab_art_end();
+    const tui_rect in = ls_dui_group(sf, tui_rect_make(r.x + 13, r.y, r.w - 13, r.h), pr ? pr->party : "Party");
+    if (in.w < 20 || in.h < 3) return;
+    const int x = in.x + 1, w = in.x + in.w - x - 1;
+    int nm = 0;
+    for (int i = 0; i < PARTY_MEMBERS; i++) nm += s_snap.member[i].used;
+    char t[48];
+    if (run) snprintf(t, sizeof(t), "%d WITH YOU", nm);
+    else snprintf(t, sizeof(t), "%s", party_prof_count() ? "READY" : "NO PROFILE");
+    ls_dui_vfd(sf, tui_rect_make(x, in.y, w, 1), t, (run ? LS_DUI_VFD_GREEN : LS_DUI_VFD_AMBER) | LS_DUI_VFD_SMALL | LS_DUI_VFD_LEFT);
+    int y = in.y + 2;
+    if (!run) {
+        const int n = party_prof_count();
+        if (n) {
+            putf(sf, in, x, y++, TXT, "%d profile%s saved", n, n == 1 ? "" : "s");
+            put(sf, in, x, y, "Join starts the lit one", DIM);
+        } else {
+            put(sf, in, x, y++, "No profiles yet.", TXT);
+            put(sf, in, x, y, "Set up makes one.", DIM);
+        }
+        return;
+    }
+    put(sf, in, x, y, "link", DIM);
+    if (s_snap.link_up)
+        putf(sf, in, x + 6, y, A(TUI_GREEN | TUI_BRIGHT), "%.10s %s", s_snap.link.radio ? s_snap.link.radio : "",
+             s_snap.link.bulk_via == PARTY_VIA_FLRC ? "FLRC" : s_snap.link.bulk_via == PARTY_VIA_GFSK ? "GFSK" : "LORA");
+    else putf(sf, in, x + 6, y, A(TUI_RED | TUI_BRIGHT), "%.*s", w - 6 > 0 ? w - 6 : 0, s_snap.link_why[0] ? s_snap.link_why : "no link");
+    y++;
+    const float budget = s_snap.prof.airtime == PARTY_AIR_1 ? 600 : s_snap.prof.airtime == PARTY_AIR_3 ? 1800 : s_snap.prof.airtime == PARTY_AIR_25 ? 15000 : 6000;
+    put(sf, in, x, y, "ch", DIM);
+    putf(sf, in, x + 6, y, TXT, "%u", s_snap.key.channel + 1);
+    put(sf, in, x + 10, y, "air", DIM);
+    snprintf(t, sizeof(t), "%u.%u s/min", (unsigned)(s_snap.air_used_ms / 1000), (unsigned)(s_snap.air_used_ms % 1000 / 100));
+    const int mw = w - 14 - (int)strlen(t) - 1;
+    if (mw >= 3) ls_plate_meter(sf, in, x + 14, y, mw, s_snap.air_used_ms / budget, TUI_CYAN);
+    put(sf, in, x + w - (int)strlen(t), y, t, TXT);
+    y++;
+    put(sf, in, x, y, "you", DIM);
+    putch(sf, in, x + 6, y, (char)s_snap.prof.glyph, A(s_snap.prof.colour | TUI_BRIGHT));
+    putf(sf, in, x + 8, y, TXT, "%-8s", s_snap.prof.call);
+    put(sf, in, x + 17, y, s_snap.fix ? "GPS" : "NO FIX", s_snap.fix ? A(TUI_GREEN | TUI_BRIGHT) : A(TUI_RED | TUI_BRIGHT));
+    put(sf, in, x + 24, y, s_snap.prof.share == PARTY_SHARE_EXACT ? "EXACT" : s_snap.prof.share == PARTY_SHARE_ROUGH ? "ROUGH" : "HIDDEN",
+        A(TUI_YELLOW | TUI_BRIGHT));
+}
+
+/* The saved profiles as a list in a well, the lit one is the one to join. */
+static void desk_profiles(tui_surface *sf, tui_rect r)
+{
+    const tui_rect in = ls_dui_well(sf, r, NULL);
+    const int n = party_prof_count();
+    if (in.w < 10 || in.h < 1) return;
+    if (!n) {
+        put(sf, in, in.x + 1, in.y, "No profiles yet.", DIM);
+        hit_add(in.x, in.y, in.w, 1, T_LOBBY, 0);
+        return;
+    }
+    for (int i = 0; i < n && i < in.h; i++) {
+        const party_prof_t *p = party_prof(i);
+        const tui_rect line = tui_rect_make(in.x, in.y + i, in.w, 1);
+        const uint8_t band = ls_dui_line(sf, line, i == party_prof_cur(), true);
+        putch(sf, in, in.x + 1, in.y + i, (char)p->glyph, band ? band : A(p->colour | TUI_BRIGHT));
+        putf(sf, in, in.x + 3, in.y + i, band ? band : TXT, "%-12.12s %-8.8s %s", p->name, p->call, p->code[0] ? p->party : "(no code)");
+        hit_add(in.x, in.y + i, in.w, 1, T_PROF, i);
+    }
+}
+
+static void desk_draw(tui_surface *sf, tui_rect a, uint32_t now)
+{
+    int npings = 0, nmem = 0;
+    for (int i = 0; i < PARTY_PINGS; i++) npings += s_snap.ping[i].used;
+    for (int i = 0; i < PARTY_MEMBERS; i++) nmem += s_snap.member[i].used;
+    const bool run = s_snap.running;
+    char nm[12], np[12], right[48];
+    snprintf(nm, sizeof(nm), "%d", nmem);
+    snprintf(np, sizeof(np), "%d", npings);
+    const ls_btn_t b[] = {
+        { run ? "Leave" : party_prof_count() ? "Join" : "Set up", NULL, 's', run, false, false },
+        { "Roster", nm, '1', run && s_wiz < 0 && s_page == PG_ROSTER, !run, false },
+        { "Radar", NULL, '2', run && s_wiz < 0 && s_page == PG_RADAR, !run, false },
+        { "Pings", np, '3', run && s_wiz < 0 && s_page == PG_PINGS, !run, false },
+        { "Files", NULL, '4', run && s_wiz < 0 && s_page == PG_FILES, !run, false },
+        { "Mark", NULL, 'm', s_snap.help, !run, false },
+        { "Find", NULL, 'f', s_snap.find_kind != 0, !run, false },
+        { "Lock", NULL, 'l', false, false, false },
+        party_prof_count() ? (ls_btn_t){ "Options", NULL, 'o', false, false, false }
+                           : (ls_btn_t){ "New profile", NULL, 'n', false, false, false },
+    };
+    const party_prof_t *pr = run ? &s_snap.prof : party_prof(party_prof_cur());
+    snprintf(right, sizeof(right), "%.16s  %s", pr ? pr->party : "", run ? "running" : "not running");
+    tui_rect body = ls_dab_frame(sf, a, &DAB, b, 9, right);
+    /* what PARTY says, in the window's status bar */
+    if (s_say[0] && now - s_say_ms < 4000) ls_tui_status_set(s_say, NULL);
+    else s_say[0] = 0;
+    body = tui_rect_make(body.x + 1, body.y, body.w - 2, body.h);
+    if (s_wiz >= 0) { page_wiz(sf, body, true); return; }
+    const int sw = body.w >= 110 ? 46 : 40;
+    const tui_rect side = tui_rect_make(body.x, body.y, sw, body.h);
+    const tui_rect page = tui_rect_make(body.x + sw + 1, body.y, body.w - sw - 1, body.h);
+    desk_party(sf, tui_rect_make(side.x, side.y, side.w, 7), now);
+    const tui_rect low = tui_rect_make(side.x, side.y + 7, side.w, side.h - 7);
+    if (run) near_list(sf, low, now);
+    else {
+        /* as tall as the list, not a big empty box */
+        const int n = party_prof_count();
+        const int h = (n ? n : 1) + 3;
+        put(sf, low, low.x + 1, low.y, "Profiles", TXT);
+        desk_profiles(sf, tui_rect_make(low.x, low.y + 1, low.w, h < low.h - 1 ? h : low.h - 1));
+    }
+    if (!run) { page_lobby(sf, page); return; }
+    switch (s_page) {
+    case PG_ROSTER: page_roster(sf, page, now); break;
+    case PG_PINGS: page_pings(sf, page, now); break;
+    case PG_FILES: page_files(sf, page, now); break;
+    default: page_radar(sf, page, now, true); break;
+    }
+}
+#endif
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     tui_rect a = area;
     s_nhit = 0;
     ls_btn_clear_hits();               /* a step without tiles leaves none behind */
     s_radar = tui_rect_make(0, 0, 0, 0);
-    if (!party_init()) { ls_panel_notice(sf, a, "PARTY", "Out of memory", "Close an app and try again"); return; }
+    if (!party_init_deferred()) { ls_panel_notice(sf, a, "PARTY", "Out of memory", "Close an app and try again"); return; }
+    if (!prof_ready()) { ls_panel_notice(sf, a, "PARTY", "Reading your profiles", NULL); return; }
     if (party_running() && !party_io_worker_alive()) party_tick();     /* no worker: the simulator */
     party_io_lock();
     memcpy(&s_snap, party_state(), sizeof(s_snap));
     party_io_unlock();
     const uint32_t now = ms();
     if (a.w < 40 || a.h < 20) { ls_panel_notice(sf, a, NULL, "More screen space needed", "Use a smaller font"); return; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) { desk_draw(sf, a, now); ls_dab_end(sf, area, &DAB); return; }
+#endif
     const bool wide = ls_tui_is_wide();
     const bool run = s_snap.running;
     const int bar_rows = wide ? 1 : 3;
-    const int bar_h = wide ? 3 : 9;
+    /* Thumb-sized keys where the glass has the rows (owner 11-28: the 3-row
+       keys were too small): five rows a key in a tall portrait, four in a
+       mid one; the radar and lists give up the space. */
+    const int bar_h = wide ? (a.h >= 30 ? 4 : 3) : a.h >= 60 ? 15 : a.h >= 44 ? 12 : 9;
     int npings = 0, nmem = 0;
     for (int i = 0; i < PARTY_PINGS; i++) npings += s_snap.ping[i].used;
     for (int i = 0; i < PARTY_MEMBERS; i++) nmem += s_snap.member[i].used;
@@ -1565,13 +2225,14 @@ static void draw(tui_surface *sf, tui_rect area)
         { "RADAR", s_range < 0 ? "AUTO" : "FIXED", '2', run && s_wiz < 0 && s_page == PG_RADAR, !run, false },
         { "PINGS", np, '3', run && s_wiz < 0 && s_page == PG_PINGS, !run, false },
         { "FILES", s_snap.tx.state == PARTY_X_SEND ? "SENDING" : "CARD", '4', run && s_wiz < 0 && s_page == PG_FILES, !run, false },
+        { "TALK", s_ptt_on ? "ON AIR" : "VOICE", '5', run && s_wiz < 0 && s_page == PG_TALK, !run, false },
         { "MARK", s_snap.help ? "HELP ON" : "PING", 'm', s_snap.help, !run, false },
         { "FIND", s_snap.find_kind ? "ON" : "BUZZ", 'f', s_snap.find_kind != 0, !run, false },
         { "LOCK", "POCKET", 'l', false, false, false },
         party_prof_count() ? ls_opt_button(&CTX) : (ls_btn_t){ "NEW", "PROFILE", 'n', false, false, false },
     };
-    static const uint8_t hues[9] = { TUI_RED, TUI_GREEN, TUI_CYAN, TUI_RED, TUI_YELLOW, TUI_MAGENTA, TUI_YELLOW, TUI_BLUE, 0 };
-    ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, 9, -1, LS_BTN_SLOT_SCREEN, bar_rows, hues);
+    static const uint8_t hues[10] = { TUI_RED, TUI_GREEN, TUI_CYAN, TUI_RED, TUI_YELLOW, TUI_GREEN, TUI_MAGENTA, TUI_YELLOW, TUI_BLUE, 0 };
+    ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, 10, -1, LS_BTN_SLOT_SCREEN, bar_rows, hues);
     a.h -= bar_h + 1;
     if (s_say[0] && now - s_say_ms < 4000) {
         char t[80];
@@ -1580,6 +2241,12 @@ static void draw(tui_surface *sf, tui_rect area)
         put(sf, a, x > a.x ? x : a.x, a.y + a.h - 1, t, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
         a.h--;
     } else s_say[0] = 0;
+    if (run) talk_track(now);
+    if (!run || s_wiz >= 0 || s_page != PG_TALK) {
+        if (s_ptt_hold) ptt_lift(now);
+        if (s_ptt_on && (!run || s_wiz >= 0)) talk_stop();
+        s_ptt = tui_rect_make(0, 0, 0, 0);
+    }
     if (s_wiz >= 0) { page_wiz(sf, a, wide); return; }
     if (wide) {
         /* landscape: the fire and the nearest things down the left, the page beside them */
@@ -1596,6 +2263,7 @@ static void draw(tui_surface *sf, tui_rect area)
     case PG_ROSTER: page_roster(sf, a, now); break;
     case PG_PINGS: page_pings(sf, a, now); break;
     case PG_FILES: page_files(sf, a, now); break;
+    case PG_TALK: page_talk(sf, a, now); break;
     default: page_radar(sf, a, now, wide); break;
     }
 }
@@ -1637,6 +2305,10 @@ static bool wiz_key(ls_tk_t k, char ch)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (!prof_ready()) return false;    /* a key now would see no profiles and open the setup */
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if (s_wiz >= 0) return wiz_key(k, ch);
     if (party_prof_count() && ls_opt_key(&CTX, ch)) return true;
     if (ch == 's' || ch == 'S') { toggle(); return true; }
@@ -1644,6 +2316,8 @@ static bool key(ls_tk_t k, char ch)
     if (ch == '2') { page_to(PG_RADAR); return true; }
     if (ch == '3') { page_to(PG_PINGS); return true; }
     if (ch == '4') { page_to(PG_FILES); return true; }
+    if (ch == '5') { page_to(PG_TALK); return true; }
+    if ((ch == 't' || ch == 'T') && party_running()) { s_page = PG_TALK; s_wiz = -1; talk_tap(); return true; }
     if (ch == 'm' || ch == 'M') { open_mark(); return true; }
     if (ch == 'f' || ch == 'F') { open_find(); return true; }
     if (ch == 'n' || ch == 'N') { if (!party_running()) wiz_open(true); return true; }
@@ -1662,7 +2336,7 @@ static bool key(ls_tk_t k, char ch)
     }
     if (k == LS_TK_UP) { s_top--; return true; }
     if (k == LS_TK_DOWN) { s_top++; return true; }
-    if (k == LS_TK_LEFT || k == LS_TK_RIGHT) { s_page = (s_page + (k == LS_TK_LEFT ? 3 : 1)) % 4; s_top = 0; return true; }
+    if (k == LS_TK_LEFT || k == LS_TK_RIGHT) { s_page = (s_page + (k == LS_TK_LEFT ? PG_COUNT - 1 : 1)) % PG_COUNT; s_top = 0; return true; }
     if (k == LS_TK_ESC || ch == 'b' || ch == 'B') {
         if (s_page != PG_RADAR) { s_page = PG_RADAR; return true; }
         return false;
@@ -1672,6 +2346,10 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int x, int y)
 {
+    if (!prof_ready()) return false;
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, x, y)) return true;
+#endif
     if (s_wiz >= 0) {
         const int q = ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK);
         if (q >= 0) { wiz_act(q); return true; }
@@ -1690,10 +2368,11 @@ static bool touch(int x, int y)
         case 2: page_to(PG_RADAR); return true;
         case 3: page_to(PG_PINGS); return true;
         case 4: page_to(PG_FILES); return true;
-        case 5: open_mark(); return true;
-        case 6: open_find(); return true;
-        case 7: ls_tui_pocket_set(true); return true;
-        case 8: if (party_prof_count()) ls_opt_open(&CTX); else wiz_open(true); return true;
+        case 5: page_to(PG_TALK); return true;
+        case 6: open_mark(); return true;
+        case 7: open_find(); return true;
+        case 8: ls_tui_pocket_set(true); return true;
+        case 9: if (party_prof_count()) ls_opt_open(&CTX); else wiz_open(true); return true;
         }
     }
     if (s_wiz >= 0) {
@@ -1716,6 +2395,10 @@ static bool touch(int x, int y)
             else { party_find_set(2, h->arg); say("FIND: BUZZES FASTER AS YOU GET CLOSE"); }
             return true;
         case T_SHARE: send_share(h->arg); return true;
+        case T_PTT:
+            if (s_ptt_hold) ptt_lift(ms());
+            else if ((int32_t)(ms() - s_ptt_swallow) >= 0) talk_tap();
+            return true;
         }
     }
     /* a tap on the radar: the nearest thing to it is the one to find */
@@ -1749,9 +2432,39 @@ static uint32_t pocket_ms(void)
     return p ? POCKET_MS[p->pocket & 3] : 0;
 }
 
+/* profiles.bin is read once per boot, off the screen's task: the open took
+   102 ms of card read on the UI task (wdperf, 2026-11-27). The job fills
+   s_pf; the next frame hands it to the core (party_prof_take, UI task). */
+enum { PF_IDLE, PF_READING, PF_READ };
+static EXT_RAM_BSS_ATTR party_prof_file_t s_pf;
+static int s_pf_state = PF_IDLE;
+static void prof_job(void)
+{
+    party_prof_read(&s_pf);
+    __atomic_store_n(&s_pf_state, PF_READ, __ATOMIC_RELEASE);
+}
+/* Each frame and each key: true once the profiles are in. */
+static bool prof_ready(void)
+{
+    if (!party_prof_pending()) return true;
+    if (__atomic_load_n(&s_pf_state, __ATOMIC_ACQUIRE) == PF_READ) {
+        party_prof_take(&s_pf);
+        __atomic_store_n(&s_pf_state, PF_IDLE, __ATOMIC_RELAXED);
+        ls_tui_pocket_auto(pocket_ms());        /* the profile's own lock, now it is known */
+        return true;
+    }
+    if (s_pf_state == PF_IDLE) {
+        s_pf_state = PF_READING;
+        if (!party_io_run(prof_job)) prof_job();    /* no task (the simulator): here */
+        return prof_ready();
+    }
+    return false;
+}
+
 static void enter(void)
 {
-    if (!party_init()) return;
+    if (!party_init_deferred()) return;
+    (void)prof_ready();                 /* starts the read */
     s_share_ms = 0;
     ls_tui_pocket_auto(pocket_ms());
     if (party_running()) ls_notify_add_probe(probe);
@@ -1759,12 +2472,14 @@ static void enter(void)
 
 static void leave(void)
 {
+    talk_stop();                        /* a talk never outlives the screen that holds its key */
+    s_ptt_hold = false;
     ls_tui_pocket_auto(0);              /* the auto lock is PARTY's; a lock already on stays until unlocked */
     party_prof_save();
 }
 
 const ls_tui_screen_t ls_scr_party = {
     .name = "PARTY",
-    .hint = "S join/leave  1 roster  2 radar  3 pings  4 files  M mark  F find  L lock  O options",
+    .hint = "S join/leave  1 roster  2 radar  3 pings  4 files  5 talk  T talk  M mark  F find  L lock  O options",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };

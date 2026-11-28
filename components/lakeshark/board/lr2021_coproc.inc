@@ -21,10 +21,43 @@
 
 typedef struct {
     uint32_t sessions, frames, sweeps, points, uploads, upload_fail;
+    uint32_t input_retries, input_recovered;
     uint32_t last_chip_us, max_chip_us, last_read_us;
     esp_err_t last_error;
 } cop_stats_t;
 static cop_stats_t s_cop;
+
+/* Radio recovery resets the command status and error register. Keep the last
+   failed FFT session's evidence in RAM while the driver still owns the part. */
+typedef struct {
+    int chip_errors;
+    unsigned trace_count;
+    struct { uint16_t op, stat; } trace[4];
+} cop_evidence_t;
+typedef struct {
+    const char *stage;
+    uint32_t session, hz, frames;
+    uint8_t segments;
+    esp_err_t error, recovery;
+    int returned_segments, capture_pointer;
+    cop_evidence_t evidence;
+} cop_fft_fault_t;
+static cop_fft_fault_t s_fft_fault;
+
+static void cop_evidence_locked(cop_evidence_t *e, esp_err_t err)
+{
+    e->trace_count = 0;
+    e->chip_errors = -1;
+    for (unsigned i = 0; i < 4 && i < s_trace_n; i++) {
+        const unsigned k = (s_trace_n - 1 - i) % TRACE_N;
+        e->trace[i].op = s_trace[k].op;
+        e->trace[i].stat = s_trace[k].stat;
+        e->trace_count++;
+    }
+    uint16_t errors;
+    if (err == ESP_ERR_INVALID_RESPONSE && lr20xx_get_errors(&errors) == ESP_OK)
+        e->chip_errors = errors;
+}
 
 /* One command on the packet buffer, the answer after a BUSY wait as long as
    the chip program needs (a 400-point sweep takes most of a second). */
@@ -149,7 +182,34 @@ static esp_err_t cop_finish_locked(bool rx, const char *why)
 /* Receive set up for the capture: LoRa modulation at the bandwidth that sets
    the sample rate (4 x bw: 62.5 kHz -> 250 kS/s), then raw packet type 0x0B.
    The program's entry 9 runs the capture and SetRx itself. */
-static esp_err_t cop_program_rx_locked(uint32_t hz, uint32_t bw_hz, uint8_t gain)
+static esp_err_t cop_tune_input_locked(uint32_t hz, lr20xx_rx_path_t path, cop_evidence_t *e)
+{
+    for (unsigned attempt = 0;; attempt++) {
+        esp_err_t err = lr20xx_calib_fe_hz(hz, path);
+        if (err == ESP_OK) err = lr20xx_wait_ready(200);
+        if (err == ESP_OK) err = step_ok(lr20xx_set_rf_frequency(hz), "chip program tune");
+        if (err != ESP_OK) return err;
+        err = step_ok(lr20xx_set_rx_path(path, path == LR20XX_PATH_HF ? 4 : 0), "chip program input");
+        if (attempt) {
+            if (err == ESP_OK) s_cop.input_recovered++;
+            return err;
+        }
+        if (err != ESP_ERR_INVALID_RESPONSE) return err;
+        cop_evidence_locked(e, err);
+        if (!(e->chip_errors & LR20XX_ERR_SRC_SATURATION)) return err;   /* other bits may be set too */
+        /* On the bench SetRfFrequency could be accepted even when CalibFE
+           flagged saturation. SetRxPath then refused the input. */
+        s_cop.input_retries++;
+        ESP_LOGW(TAG, "FFT input recalibration at %lu Hz, errors 0x%04X",
+                 (unsigned long)hz, (unsigned)e->chip_errors);
+        e->trace_count = 0; /* A later failure needs its own evidence. */
+        err = step_ok(lr20xx_clear_errors(), "chip program clear saturation");
+        if (err != ESP_OK) return err;
+        vTaskDelay(pdMS_TO_TICKS(5) ? pdMS_TO_TICKS(5) : 1);
+    }
+}
+
+static esp_err_t cop_program_rx_locked(uint32_t hz, uint32_t bw_hz, uint8_t gain, cop_evidence_t *e)
 {
     const lr20xx_rx_path_t path = lr20xx_path_for_hz(hz);
     const lr20xx_lora_bw_t bw = lr20xx_lora_bw_nearest(bw_hz);
@@ -157,10 +217,7 @@ static esp_err_t cop_program_rx_locked(uint32_t hz, uint32_t bw_hz, uint8_t gain
     s_pa_lf = false;
     esp_err_t err = step_ok(lr20xx_clear_errors(), "chip program errors");
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0207, &lora, 1), "chip program packet type");
-    if (err == ESP_OK) err = lr20xx_calib_fe_hz(hz, path);
-    if (err == ESP_OK) err = lr20xx_wait_ready(200);
-    if (err == ESP_OK) err = step_ok(lr20xx_set_rf_frequency(hz), "chip program tune");
-    if (err == ESP_OK) err = step_ok(lr20xx_set_rx_path(path, path == LR20XX_PATH_HF ? 4 : 0), "chip program input");
+    if (err == ESP_OK) err = cop_tune_input_locked(hz, path, e);
     if (err == ESP_OK) err = step_ok(lr20xx_lora_set_modulation(7, bw.code, 1, false), "chip program modulation");
     if (err == ESP_OK) err = step_ok(lr20xx_set_agc_gain(gain), "chip program gain");
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0207, &raw, 1), "chip program raw type");
@@ -188,18 +245,35 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (touched) s_cop.sessions++;
+    const char *stage = "upload";
+    cop_evidence_t evidence = {0};
+    int returned_segments = -1, capture_pointer = -1;
     if (err == ESP_OK) err = cop_upload_locked();
-    if (err == ESP_OK) err = cop_program_rx_locked(cfg->hz, cfg->bw_hz, cfg->gain);
+    if (err == ESP_OK) {
+        stage = "rx-setup";
+        err = cop_program_rx_locked(cfg->hz, cfg->bw_hz, cfg->gain, &evidence);
+    }
     LORA_TABLE static uint8_t db[256];   /* console callers have a small stack */
     while (err == ESP_OK) {
         const uint8_t p[3] = {9, cfg->nseg, 0};
         uint8_t r[4] = {0};
+        stage = "fft-call";
         const int64_t t0 = esp_timer_get_time();
         err = cop_call_locked(p, 3, r, 4, 50);
         const int64_t t1 = esp_timer_get_time();
-        if (err == ESP_OK && !r[1]) err = ESP_ERR_INVALID_RESPONSE;
-        if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB, db, 32);
-        if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB + 128u, db + 128, 32);
+        if (err != ESP_OK) break;
+        if (!r[1]) {
+            stage = "fft-segments";
+            returned_segments = ((int)r[0] << 8) | r[1];
+            capture_pointer = ((int)r[2] << 8) | r[3];
+            err = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        stage = "bins-first";
+        err = cop_mem_read_locked(COP_FFT_DB, db, 32);
+        if (err != ESP_OK) break;
+        stage = "bins-second";
+        err = cop_mem_read_locked(COP_FFT_DB + 128u, db + 128, 32);
         if (err != ESP_OK) break;
         res.frames++;
         s_cop.frames++;
@@ -210,43 +284,24 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
     }
     res.error = err;
     s_cop.last_error = err;
+    if (touched && err != ESP_OK) {
+        if (!evidence.trace_count) cop_evidence_locked(&evidence, err);
+        s_fft_fault = (cop_fft_fault_t){.session=s_cop.sessions, .hz=cfg->hz, .segments=cfg->nseg,
+            .frames=res.frames, .stage=stage, .error=err, .evidence=evidence,
+            .returned_segments=returned_segments, .capture_pointer=capture_pointer};
+    }
     if (touched) res.recovery_error = cop_finish_locked(rx, "chip spectrum finished");
+    if (touched && err != ESP_OK) s_fft_fault.recovery = res.recovery_error;
     ls_lora_hw_unlock();
     atomic_store(&s_iq_live_active, false);
     if (out) *out = res;
     return err != ESP_OK ? err : res.recovery_error;
 }
 
-/* Entry 1 over n points: the part retunes in continuous receive and sums
-   `avg` instant RSSI readings per point after `dwell` x16 loop iterations
-   (1000 is about 1.4 ms, what a 62.5 kHz filter needs to settle). */
-esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20xx_chip_result_t *out)
+static esp_err_t cop_sweep_frame_locked(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, uint32_t *count)
 {
-    lr20xx_chip_result_t res = {0};
-    const uint32_t avg = cfg ? cfg->avg : 0;
-    if (!cfg || !dbm || !cfg->points || !cfg->step_hz || !avg || avg > 64 || cfg->bw_hz == 0 ||
-        cfg->start_hz < LR20XX_FREQ_MIN_HZ ||
-        cfg->start_hz + (uint64_t)cfg->step_hz * (cfg->points - 1) > LR20XX_FREQ_MAX_HZ) {
-        if (out) { *out = res; out->error = ESP_ERR_INVALID_ARG; }
-        return ESP_ERR_INVALID_ARG;
-    }
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
-    const bool rx = lr.rx_mode || lr.rearm;
-    const bool touched = err == ESP_OK;
-    if (err == ESP_OK) err = cop_upload_locked();
-    /* The filter of the scan plan, on GFSK as the host-driven sweep has it;
-       one front-end calibration at the start of each stretch of the band. */
-    uint32_t done = 0, cal_hz = 0;
-    if (err == ESP_OK) {
-        const lr20xx_rx_bw_t bw = lr20xx_fsk_rx_bw(cfg->bw_hz);
-        uint32_t rate = bw.hz / 4, dev = bw.hz / 8;
-        if (rate < 600) rate = 600;
-        if (dev < 600) dev = 600;
-        const uint8_t gfsk = LR20XX_PKT_TYPE_GFSK;
-        err = step_ok(lr20xx_write(0x0207, &gfsk, 1), "chip sweep packet type");
-        if (err == ESP_OK) err = step_lr(lr20xx_gfsk_set_modulation(rate, 0, bw.index, dev), "chip sweep modulation");
-    }
+    esp_err_t err = ESP_OK;
+    uint32_t done = 0, cal_hz = 0, avg = cfg->avg;
     while (err == ESP_OK && done < cfg->points) {
         const uint32_t f = cfg->start_hz + done * cfg->step_hz;
         uint32_t n = cfg->points - done;
@@ -292,15 +347,63 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
         }
         if (err == ESP_OK) done += n;
     }
-    res.frames = done;
-    s_cop.sweeps++;
-    s_cop.points += done;
+    *count = done;
+    return err;
+}
+
+/* Entry 1 over n points: the part retunes in continuous receive and sums
+   `avg` instant RSSI readings per point after `dwell` x16 loop iterations
+   (1000 is about 1.4 ms, what a 62.5 kHz filter needs to settle). */
+typedef bool (*cop_sweep_sink_t)(void *ctx, int64_t midpoint_us);
+
+static esp_err_t cop_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20xx_chip_result_t *out,
+                           cop_sweep_sink_t sink, void *ctx)
+{
+    lr20xx_chip_result_t res = {0};
+    const uint32_t avg = cfg ? cfg->avg : 0;
+    if (!cfg || !dbm || !cfg->points || !cfg->step_hz || !avg || avg > 64 || cfg->bw_hz == 0 ||
+        cfg->start_hz < LR20XX_FREQ_MIN_HZ ||
+        cfg->start_hz + (uint64_t)cfg->step_hz * (cfg->points - 1) > LR20XX_FREQ_MAX_HZ) {
+        if (out) { *out = res; out->error = ESP_ERR_INVALID_ARG; }
+        return ESP_ERR_INVALID_ARG;
+    }
+    ls_lora_hw_lock();
+    esp_err_t err = cop_state_ok_locked();
+    const bool rx = lr.rx_mode || lr.rearm;
+    const bool touched = err == ESP_OK;
+    if (err == ESP_OK) err = cop_upload_locked();
+    /* The filter of the scan plan, on GFSK as the host-driven sweep has it;
+       one front-end calibration at the start of each stretch of the band. */
+    uint32_t done;
+    if (err == ESP_OK) {
+        const lr20xx_rx_bw_t bw = lr20xx_fsk_rx_bw(cfg->bw_hz);
+        uint32_t rate = bw.hz / 4, dev = bw.hz / 8;
+        if (rate < 600) rate = 600;
+        if (dev < 600) dev = 600;
+        const uint8_t gfsk = LR20XX_PKT_TYPE_GFSK;
+        err = step_ok(lr20xx_write(0x0207, &gfsk, 1), "chip sweep packet type");
+        if (err == ESP_OK) err = step_lr(lr20xx_gfsk_set_modulation(rate, 0, bw.index, dev), "chip sweep modulation");
+    }
+    do {
+        int64_t start = esp_timer_get_time();
+        done = 0;
+        if (err == ESP_OK) err = cop_sweep_frame_locked(cfg, dbm, &done);
+        res.frames += done;
+        s_cop.sweeps++;
+        s_cop.points += done;
+        if (err != ESP_OK || !sink || !sink(ctx, start + (esp_timer_get_time() - start) / 2)) break;
+    } while (true);
     res.error = err;
     s_cop.last_error = err;
     if (touched) res.recovery_error = cop_finish_locked(rx, "chip sweep finished");
     ls_lora_hw_unlock();
     if (out) *out = res;
     return err != ESP_OK ? err : res.recovery_error;
+}
+
+esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20xx_chip_result_t *out)
+{
+    return cop_sweep(cfg, dbm, out, NULL, NULL);
 }
 
 /* ---- the RSSI sweep on the chip ------------------------------------------- *
@@ -443,12 +546,70 @@ static esp_err_t cop_scan_op_locked(uint8_t op, const uint8_t *extra, size_t n, 
     return err;
 }
 
-esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_scan_sink_t sink, void *ctx,
-                                lr20xx_chip_scan_stats_t *stats, lr20xx_chip_result_t *out)
+esp_err_t lr20xx_chip_scan_counters_locked(lr20xx_chip_scan_stats_t *stats)
+{
+    uint32_t w[10];
+    esp_err_t err = cop_scan_op_locked(2, NULL, 0, w);
+    if (err == ESP_OK && stats)
+        *stats = (lr20xx_chip_scan_stats_t){.cads = w[1], .falses = w[2], .rx_lost = w[3],
+                                           .packets = w[4], .passes = w[5]};
+    return err;
+}
+
+/* scan.bin entry 1 returns the channel on CAD, before sync or RX. */
+static esp_err_t cop_cad_watch_locked(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_cad_sink_t sink,
+                                      void *ctx, lr20xx_chip_result_t *res)
+{
+    const uint8_t args[] = {1, cfg->n, cfg->cad_symbols, 0, 8, cfg->cad_flags, 0, 0, 1};
+    /* Entry 4 opens the ROM IRQ gate itself. Entry 1 needs CadDone and CadDetected enabled. */
+    const uint32_t cad_irqs = (1u << 20) | (1u << 7);
+    esp_err_t err = step_lr(lr20xx_write_reg_mask32(0x80060cu, cad_irqs, cad_irqs), "CAD IRQ gate");
+    if (err != ESP_OK) return err;
+    /* Slow SFs on a narrow filter can take seconds for a single pass. */
+    uint32_t budget_ms = 50;
+    for (unsigned i = 0; i < cfg->n; i++) {
+        const lr20xx_chip_chan_t *ch = &cfg->chans[i];
+        uint32_t bw = lr20xx_lora_bw_nearest(ch->bw_hz).hz;
+        budget_ms += 2 + ((1u << ch->sf) * (cfg->cad_symbols + 3u) * 1000u + bw - 1) / bw;
+    }
+    const bool slept = ls_lora_hw_busy_sleep(true) == ESP_OK;
+    bool inverted = false;
+    int64_t flip_us = esp_timer_get_time() + 90000;
+    for (;;) {
+        /* Leave the command's full BUSY timeout inside the sampling window. */
+        if (cfg->cad_deadline_us && esp_timer_get_time() + (budget_ms+20)*1000 >= cfg->cad_deadline_us) break;
+        uint8_t reply[8];
+        err = cop_call_locked(args, sizeof(args), reply, sizeof(reply), (int)budget_ms);
+        if (err != ESP_OK) break;
+        unsigned tried = reply[3] * 256u + reply[4];
+        int hit = reply[0] == 0xff ? -1 : (int)reply[0];
+        if (tried == 0 || tried > cfg->n ||
+            (hit < 0 ? tried != cfg->n : hit + 1 != (int)tried)) {
+            err = ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        res->frames += hit >= 0;
+        int64_t now = esp_timer_get_time();
+        if (!sink(ctx, tried, hit, now)) break;
+        /* The ExpressLRS UID selects the preamble polarity. */
+        if (now >= flip_us) {
+            inverted = !inverted;
+            err = step_lr(lr20xx_lora_set_packet(10, 255, false, true, inverted), "CAD polarity");
+            if (err != ESP_OK) break;
+            flip_us = now + 90000;
+        }
+    }
+    if (slept) (void)ls_lora_hw_busy_sleep(false);
+    return err;
+}
+
+static esp_err_t cop_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_scan_sink_t sink,
+                               lr20xx_cad_sink_t cad, void *ctx, lr20xx_chip_scan_stats_t *stats,
+                               lr20xx_chip_result_t *out)
 {
     lr20xx_chip_result_t res = {0};
     if (stats) memset(stats, 0, sizeof(*stats));
-    bool bad = !cfg || !sink || !cfg->chans || cfg->n < 1 || cfg->n > 32 || cfg->cad_symbols < 1 || cfg->cad_symbols > 2;
+    bool bad = !cfg || (!sink && !cad) || !cfg->chans || cfg->n < 1 || cfg->n > 32 || cfg->cad_symbols < 1 || cfg->cad_symbols > 2;
     for (unsigned i = 0; !bad && i < cfg->n; i++) {
         const lr20xx_chip_chan_t *c = &cfg->chans[i];
         bad = c->sf < 5 || c->sf > 12 || !ls_lora_packet_rx_hz_ok(lr_caps(), c->hz) ||
@@ -479,7 +640,7 @@ esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_s
         err = step_lr(lr20xx_lora_set_modulation(c0->sf, bw.code, 1, lr20xx_lora_ldro(c0->sf, bw.hz)), "scan modulation");
     }
     if (err == ESP_OK) err = step_lr(lr20xx_lora_set_packet(c0->sf <= 8 ? 32 : 16, 255, false, true, false), "scan packet");
-    if (err == ESP_OK) err = step_lr(lr20xx_lora_set_syncword(cfg->sync_word), "scan syncword");
+    if (err == ESP_OK && !cad) err = step_lr(lr20xx_lora_set_syncword(cfg->sync_word), "scan syncword");
     if (err == ESP_OK) {
         /* Fallback FS keeps the synthesizer running between hops; a detected
            preamble stops the short RX timeout of a CAD hit. */
@@ -495,11 +656,17 @@ esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_s
            1-2 CAD symbol range and stops on array-bounds. */
         const unsigned cad_i = cfg->cad_symbols >= 2 ? 1u : 0u;
         const unsigned sf_i = c->sf >= 5 && c->sf <= 12 ? (unsigned)(c->sf - 5) : 0u;
-        const uint32_t peak = COP_CAD_PEAK[cad_i][sf_i], pre = c->sf <= 8 ? 32u : 16u;
+        const uint32_t peak = COP_CAD_PEAK[cad_i][sf_i];
+        /* Zero leaves the host's packet parameters, including IQ polarity, in place. */
+        const uint32_t pre = cad ? 0 : (c->sf <= 8 ? 32u : 16u);
         err = lr20xx_write_reg32(COP_SCAN_TAB + 8u * i, c->hz);
         if (err == ESP_OK) err = lr20xx_write_reg32(COP_SCAN_TAB + 8u * i + 4u, mod0 | mod1 << 8 | peak << 16 | pre << 24);
     }
     if (err == ESP_OK) err = step_ok(lr20xx_clear_irq(LR20XX_IRQ_ALL), "scan irq");
+    if (cad) {
+        if (err == ESP_OK) err = cop_cad_watch_locked(cfg, cad, ctx, &res);
+        goto finish;
+    }
     uint32_t w[10] = {0};
     if (err == ESP_OK) {
         const uint8_t start[4] = {cfg->n, cfg->cad_symbols, 8, cfg->cad_flags};
@@ -524,7 +691,7 @@ esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_s
         if (lr20xx_get_rx_pkt_length(&len) == ESP_OK && len && len <= 255 &&
             lr20xx_read_rx_fifo(data, len) == ESP_OK) p.len = (uint8_t)len;
         lr20xx_lora_pkt_status_t ps;
-        if (lr20xx_get_lora_packet_status(&ps) == ESP_OK) { p.rssi_dbm = ps.rssi_dbm; p.snr_db = ps.snr_db; }
+        if (lr20xx_get_lora_packet_status(&ps) == ESP_OK) { p.rssi_dbm = ps.rssi_dbm; p.snr_db = ps.snr_db; p.fei_hz = ps.fei_hz; }
         (void)lr20xx_clear_rx_fifo();
         /* The resume clears RxDone and answers which channel it came in on. */
         err = cop_scan_op_locked(3, NULL, 0, w);
@@ -533,10 +700,9 @@ esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_s
         res.frames++;
         if (p.len && !sink(ctx, &p)) break;
     }
-    if (touched && cop_scan_op_locked(2, NULL, 0, w) == ESP_OK && stats) {
-        stats->cads = w[1]; stats->falses = w[2]; stats->rx_lost = w[3]; stats->packets = w[4]; stats->passes = w[5];
-    }
+    if (touched) (void)lr20xx_chip_scan_counters_locked(stats);
     if (touched) (void)cop_scan_op_locked(0, NULL, 0, NULL);
+finish:
     res.error = err;
     s_cop.last_error = err;
     if (touched) res.recovery_error = cop_finish_locked(rx, "chip scan finished");
@@ -544,6 +710,18 @@ esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_s
     atomic_store(&s_iq_live_active, false);
     if (out) *out = res;
     return err != ESP_OK ? err : res.recovery_error;
+}
+
+esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_scan_sink_t sink, void *ctx,
+                                lr20xx_chip_scan_stats_t *stats, lr20xx_chip_result_t *out)
+{
+    return cop_lora_scan(cfg, sink, NULL, ctx, stats, out);
+}
+
+esp_err_t lr20xx_chip_cad_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_cad_sink_t sink,
+                               void *ctx, lr20xx_chip_result_t *out)
+{
+    return cop_lora_scan(cfg, NULL, sink, ctx, NULL, out);
 }
 
 /* lora lrscan <MHz[,MHz...] | start:stop:step MHz> [sf 7] [bw kHz 62.5] [seconds 30] [sync 0x12]:
@@ -555,10 +733,10 @@ static bool cop_scan_probe_sink(void *ctx, const lr20xx_chip_packet_t *p)
     cop_scan_probe_t *s = ctx;
     if (!p) return esp_timer_get_time() < s->end;
     s->packets++;
-    printf("lrscan: %.3f s ch=%u %.4f MHz len=%u crc=%s rssi=%.1f snr=%.1f data=",
+    printf("lrscan: %.3f s ch=%u %.4f MHz len=%u crc=%s rssi=%.1f snr=%.1f fei=%ld data=",
            (double)(esp_timer_get_time() % 100000000) / 1e6, p->channel,
            p->channel < 32 ? s->chans[p->channel].hz / 1e6 : 0.0, p->len, p->crc_ok ? "ok" : "bad",
-           (double)p->rssi_dbm, (double)p->snr_db);
+           (double)p->rssi_dbm, (double)p->snr_db, (long)p->fei_hz);
     for (unsigned i = 0; i < p->len && i < 48; i++) printf("%02X", p->data[i]);
     printf(p->len > 48 ? "...\n" : "\n");
     return true;
@@ -882,8 +1060,106 @@ static bool cop_probe_sink(void *ctx, const uint8_t *db, uint32_t chip_us)
     p->t_end = esp_timer_get_time();
     return p->got < p->want;
 }
+/* A bounded observation: retain the FFT codes, then print after recovery.
+   The timestamp is the P4 callback arrival following the SPI bin read. */
+typedef struct {
+    int64_t arrival_us;
+    uint8_t bins[256];
+} cop_frame_t;
+
+typedef struct {
+    unsigned count, capacity;
+    cop_frame_t *frames;
+    int64_t first_us, last_us;
+} cop_capture_t;
+
+static bool cop_capture_sink(void *ctx, const uint8_t *bins, uint32_t chip_us)
+{
+    (void)chip_us;
+    cop_capture_t *capture = ctx;
+    const int64_t now = esp_timer_get_time();
+    if (!capture->count) capture->first_us = now;
+    capture->last_us = now;
+    if (capture->frames) {
+        cop_frame_t *frame = &capture->frames[capture->count];
+        frame->arrival_us = now;
+        memcpy(frame->bins, bins, sizeof(frame->bins));
+    }
+    capture->count++;
+    return capture->count < capture->capacity;
+}
+
+static int cop_frames_command(int argc, char **argv)
+{
+    uint32_t hz, count, segments;
+    const bool span = !strcmp(argv[2], "span");
+    if (argc != 6 || !probe_number(argv[3], LR20XX_FREQ_MAX_HZ, &hz) || hz < LR20XX_FREQ_MIN_HZ ||
+        !probe_number(argv[4], 128, &count) || !count ||
+        !probe_number(argv[5], 4, &segments) || !segments) {
+        puts("usage: lora lrchip <frames|span> <Hz> <1..128 frames> <1..4 segments>");
+        return 1;
+    }
+    cop_capture_t capture = {.capacity = count};
+    if (!span) {
+        capture.frames = heap_caps_malloc(count * sizeof(cop_frame_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!capture.frames) { puts("lrchip frames: out of memory"); return 1; }
+    }
+    const lr20xx_chip_spec_cfg_t cfg = {.hz = hz, .bw_hz = 62500, .nseg = (uint8_t)segments, .gain = 0};
+    lr20xx_chip_result_t result;
+    esp_err_t err = lr20xx_chip_spectrum(&cfg, cop_capture_sink, &capture, &result);
+    if (span) {
+        printf("lrchip span: hz=%lu segments=%lu frames=%u first_us=%lld last_us=%lld result=%s recovery=%s\n",
+               (unsigned long)hz, (unsigned long)segments, capture.count,
+               (long long)capture.first_us, (long long)capture.last_us,
+               esp_err_to_name(err), esp_err_to_name(result.recovery_error));
+        return err != ESP_OK || result.recovery_error != ESP_OK || capture.count != count;
+    }
+    static const char digits[] = "0123456789abcdef";
+    for (unsigned i = 0; i < capture.count; i++) {
+        const cop_frame_t *frame = &capture.frames[i];
+        for (unsigned part = 0; part < 4; part++) {
+            char hex[129];
+            for (unsigned j = 0; j < 64; j++) {
+                uint8_t code = frame->bins[part * 64 + j];
+                hex[2*j] = digits[code >> 4];
+                hex[2*j+1] = digits[code & 15];
+            }
+            hex[128] = 0;
+            printf("lrchip bins: %u %lld %u %s\n", i, (long long)frame->arrival_us, part, hex);
+        }
+    }
+    heap_caps_free(capture.frames);
+    printf("lrchip frames: hz=%lu segments=%lu frames=%u result=%s recovery=%s\n",
+           (unsigned long)hz, (unsigned long)segments, capture.count,
+           esp_err_to_name(err), esp_err_to_name(result.recovery_error));
+    return err != ESP_OK || result.recovery_error != ESP_OK || capture.count != count;
+}
+
 LR_CMD cop_command(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[2], "stats") && !strcmp(argv[3], "calib")) {
+        ls_lora_hw_lock();
+        const uint32_t attempts = s_cop.input_retries, recovered = s_cop.input_recovered;
+        ls_lora_hw_unlock();
+        printf("lrchip calibration: input_retries=%lu input_recovered=%lu\n",
+               (unsigned long)attempts, (unsigned long)recovered);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[2], "fault")) {
+        ls_lora_hw_lock();
+        const cop_fft_fault_t f = s_fft_fault;
+        ls_lora_hw_unlock();
+        if (!f.stage) { puts("lrchip fault: none"); return 0; }
+        printf("lrchip fault: session=%lu hz=%lu segments=%u frames=%lu stage=%s chip_errors=%d returned_segments=%d pointer=%d trace=",
+               (unsigned long)f.session, (unsigned long)f.hz, (unsigned)f.segments,
+               (unsigned long)f.frames, f.stage, f.evidence.chip_errors, f.returned_segments, f.capture_pointer);
+        for (unsigned i = 0; i < f.evidence.trace_count; i++)
+            printf("%s%04X>%04X", i ? "," : "", (unsigned)f.evidence.trace[i].op, (unsigned)f.evidence.trace[i].stat);
+        printf(" result=%s recovery=%s\n", esp_err_to_name(f.error), esp_err_to_name(f.recovery));
+        return 0;
+    }
+    if (argc >= 3 && (!strcmp(argv[2], "frames") || !strcmp(argv[2], "span")))
+        return cop_frames_command(argc, argv);
     if (argc >= 3 && !strcmp(argv[2], "cpu")) {
         /* Both cores' busy share over a window, from the idle tasks' run time. */
         uint32_t a[2], b[2], ms = argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 0) : 3000;

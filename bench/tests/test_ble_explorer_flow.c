@@ -119,8 +119,11 @@ LS_CASE(flow_builtins_match_the_pack_source_and_all_parse) {
     LS_CHECK(f != NULL);
     if (!f) return;
     static char txt[65536];
-    const size_t n = fread(txt, 1, sizeof(txt), f);
+    size_t got_n = fread(txt, 1, sizeof(txt), f), n = 0;
     fclose(f);
+    /* A Windows checkout with core.autocrlf gives the .txt CRLF endings;
+       the built-in string is LF. Compare the text, not the line endings. */
+    for (size_t i = 0; i < got_n; i++) if (txt[i] != '\r') txt[n++] = txt[i];
     LS_EQ_UINT(n, bx_flows_builtin_len);
     LS_CHECK(!memcmp(txt, bx_flows_builtin, n));
     bxf_lib_init(&lib);

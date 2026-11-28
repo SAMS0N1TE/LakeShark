@@ -13,6 +13,8 @@ static float counted_atan(float x, float y) { trig_calls++; return atan2f(x,y); 
 /* Colour roles belong to the desk (ls_tui_ui.c); this suite has no desk, so the roles stay off. */
 uint8_t ls_ink_tab[LS_INK_COUNT];
 bool ls_ink_on;
+/* The desk puts the dial on glass; with the roles off it is never asked for. */
+tui_rect ls_dui_glass(tui_surface *sf, tui_rect r) { (void)sf; return r; }
 #undef sinf
 #undef cosf
 #undef atan2f

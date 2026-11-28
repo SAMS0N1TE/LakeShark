@@ -2266,6 +2266,161 @@ static void import_step(void)
     A.req |= WD_ATLAS_REQ_COMPACT;
 }
 
+/* ------------------------------------------------------------ pins: every device, for MAP */
+
+/* MAP's ATLAS layer: where every device in the atlas was heard best. The
+   index is on the card (88 B a device, ~1.3 MB for 15k), so the worker reads
+   it once into a compact copy (12 B a device) in slices, then the devices the
+   log holds that the index has not folded yet. The screen reads the copy
+   only once it is whole (P.ready), and never while the worker writes it. */
+#define PIN_SLICE 512               /* index devices a pass (45 KB) */
+static struct {
+    wd_atlas_pin_t *pin, *next;     /* the copy MAP draws; the one being read */
+    int n, cap, nn;
+    bool ready, want;
+    int stage;                      /* 0 idle, 1 index, 2 log */
+    FILE *idx;
+    uint32_t idx_left;
+    lrd_t rd;
+    uint8_t *buf;
+    double lat_lo, lat_hi, lon_lo, lon_hi;
+} P;
+
+static void pin_put(int32_t lat, int32_t lon, uint8_t kind, uint16_t drives, const uint8_t *addr, int8_t rssi,
+                    const char *name, int nlen)
+{
+    if (lat == NOPOS || P.nn >= P.cap) return;
+    wd_atlas_pin_t *p = &P.next[P.nn++];
+    p->lat = lat; p->lon = lon; p->kind = kind;
+    p->drives = (uint8_t)(drives > 255 ? 255 : drives ? drives : 1);
+    memcpy(p->addr, addr, 6);
+    p->rssi = rssi;
+    if (nlen < 0 || nlen > (int)sizeof(p->name) - 1) nlen = (int)sizeof(p->name) - 1;
+    int k = 0;
+    for (; k < nlen && name[k]; k++) p->name[k] = name[k];
+    p->name[k] = 0;
+}
+
+static void pins_abort(void)
+{
+    if (P.idx) fclose(P.idx);
+    P.idx = NULL;
+    lrd_close(&P.rd);
+    wd_feed_free(P.next); P.next = NULL;
+    wd_feed_free(P.buf); P.buf = NULL;
+    P.stage = 0;
+}
+
+static void pins_finish(void)
+{
+    double a = 90, b = -90, c = 180, d = -180;
+    for (int i = 0; i < P.nn; i++) {
+        const double la = P.next[i].lat * 1e-7, lo = P.next[i].lon * 1e-7;
+        a = la < a ? la : a; b = la > b ? la : b; c = lo < c ? lo : c; d = lo > d ? lo : d;
+    }
+    wd_lock();
+    wd_atlas_pin_t *old = P.pin;
+    P.pin = P.next; P.n = P.nn;
+    P.lat_lo = a; P.lat_hi = b; P.lon_lo = c; P.lon_hi = d;
+    P.ready = true;
+    wd_unlock();
+    printf("atlas map: %d devices\n", P.nn);
+    P.next = NULL;
+    wd_feed_free(old);
+    if (P.idx) fclose(P.idx);
+    P.idx = NULL;
+    lrd_close(&P.rd);
+    wd_feed_free(P.buf); P.buf = NULL;
+    P.stage = 0;
+}
+
+static void pins_step(void)
+{
+    if (P.stage == 0) {
+        if (!P.want || A.job != WD_ATLAS_JOB_NONE) return;     /* a compaction swaps dev.idx: after it */
+        P.want = false;
+        P.cap = (int)(A.dev_count + A.tail_dev + 256);
+        if (P.cap > 65536) P.cap = 65536;
+        P.next = wd_feed_alloc(sizeof(wd_atlas_pin_t) * (size_t)P.cap);
+        P.buf = wd_feed_alloc(RD_BUF);
+        if (!P.next || !P.buf) { pins_abort(); say("not enough memory for the atlas map"); return; }
+        P.nn = 0;
+        char p[160];
+        apath(p, sizeof(p), "dev.idx");
+        P.idx = fopen(p, "rb");
+        static dev_hdr_t h;
+        P.idx_left = 0;
+        if (P.idx && fread(&h, sizeof(h), 1, P.idx) == 1 && !memcmp(h.magic, "WDIX", 4) && h.seq == A.dev_seq) P.idx_left = h.count;
+        P.stage = 1;
+        return;
+    }
+    if (P.stage == 1) {
+        static EXT_RAM_BSS_ATTR adev_t d[64];
+        for (int round = 0; round < PIN_SLICE / 64 && P.idx_left; round++) {
+            const size_t want = P.idx_left < 64 ? P.idx_left : 64;
+            const size_t got = P.idx ? fread(d, sizeof(adev_t), want, P.idx) : 0;
+            P.idx_left = got == want ? P.idx_left - (uint32_t)got : 0;
+            for (size_t i = 0; i < got; i++) pin_put(d[i].lat, d[i].lon, d[i].kind, d[i].drives, d[i].addr, d[i].rssi, d[i].name, d[i].nlen);
+        }
+        if (P.idx_left) return;
+        if (P.idx) fclose(P.idx);
+        P.idx = NULL;
+        log_close();
+        if (!lrd_open(&P.rd, P.buf, A.dev_off)) { pins_finish(); return; }
+        P.stage = 2;
+        return;
+    }
+    /* the log's devices after the index: a device the index has too may get
+       a second dot where it was heard since, which is where it was */
+    static rec_t rec;
+    static m_dev_t m;
+    for (int i = 0; i < 2000; i++) {
+        long at;
+        if (lrd_next(&P.rd, &rec, &at) != 1) { pins_finish(); return; }
+        if (rec.type != R_DEV || rec.seq <= A.dev_seq || !dec_dev(&rec, &m)) continue;
+        pin_put(m.lat, m.lon, m.kind, 1, m.addr, m.rssi, m.name, m.nlen);
+    }
+}
+
+void wd_atlas_pins_want(void)   /* under wd_lock: the 3D view asks mid-frame */
+{
+    if (!P.stage) P.want = true;
+    if (A.state == WD_ATLAS_NOCARD || A.state == WD_ATLAS_NOMEM) A.last_try = 0;
+}
+
+int wd_atlas_pins(const wd_atlas_pin_t **out, double ext[4])
+{
+    if (!P.ready) { *out = NULL; return P.stage || P.want ? -1 : 0; }
+    *out = P.pin;
+    if (ext) { ext[0] = P.lat_lo; ext[1] = P.lat_hi; ext[2] = P.lon_lo; ext[3] = P.lon_hi; }
+    return P.n;
+}
+
+void wd_atlas_pins_free(void)
+{
+    wd_lock();
+    wd_atlas_pin_t *p = P.pin;
+    P.pin = NULL; P.n = 0; P.ready = false; P.want = false;
+    wd_unlock();
+    wd_feed_free(p);
+}
+
+uint32_t wd_atlas_cell_count(void) { return A.state == WD_ATLAS_READY ? A.ncells : 0; }
+
+int wd_atlas_cells_each(void (*cb)(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *ctx), void *ctx)
+{
+    if (!C || A.state != WD_ATLAS_READY) return 0;
+    int n = 0;
+    for (int i = 0; i < CELL_CAP; i++) {
+        if (!C[i].used || !C[i].visits) continue;
+        uint8_t mask = 0;
+        for (int s = 0; s < WD_AS_N; s++) if (nib(C[i].src, s)) mask |= (uint8_t)(1u << s);
+        cb(C[i].cx, C[i].cy, C[i].visits, mask, ctx);
+        n++;
+    }
+    return n;
+}
+
 /* ------------------------------------------------------------ the worker's pass */
 
 void wd_atlas_step(uint32_t now)
@@ -2277,6 +2432,7 @@ void wd_atlas_step(uint32_t now)
     }
     live_step(now);
     known_step(now);
+    pins_step();
     /* a peer's records are compacted in once it has been quiet for 30 s */
     if (A.applied) { A.applied = false; A.quiet_from = now ? now : 1; }
     if (A.quiet_from && now - A.quiet_from >= 30000) { A.quiet_from = 0; if (A.tail_dev) A.req |= WD_ATLAS_REQ_COMPACT; }
@@ -2284,7 +2440,7 @@ void wd_atlas_step(uint32_t now)
         if (A.job == WD_ATLAS_JOB_COMPACT) compact_step();
         else if (A.job == WD_ATLAS_JOB_IMPORT) import_step();
         else if (A.req & WD_ATLAS_REQ_IMPORT) { A.req &= ~WD_ATLAS_REQ_IMPORT; import_start(); }
-        else if ((A.req & WD_ATLAS_REQ_COMPACT) && K.state == KS_IDLE) {
+        else if ((A.req & WD_ATLAS_REQ_COMPACT) && K.state == KS_IDLE && !P.stage) {   /* both read dev.idx */
             A.req &= ~WD_ATLAS_REQ_COMPACT;
             if (A.tail_dev || !A.dev_count) compact_start();
         } else if (A.req & WD_ATLAS_REQ_COUNT) {
@@ -2596,7 +2752,7 @@ void wd_atlas_request(int what)
 bool wd_atlas_pending(void)
 {
     return A.state == WD_ATLAS_OFF || A.state == WD_ATLAS_LOADING || A.job != WD_ATLAS_JOB_NONE ||
-           (A.state == WD_ATLAS_READY && (A.req || A.state_dirty || A.applied || A.quiet_from)) || L.done_end != L.evt_end;
+           (A.state == WD_ATLAS_READY && (A.req || A.state_dirty || A.applied || A.quiet_from || P.want || P.stage)) || L.done_end != L.evt_end;
 }
 
 void wd_atlas_reload(void)
@@ -2605,6 +2761,7 @@ void wd_atlas_reload(void)
     log_close();
     if (A.job == WD_ATLAS_JOB_COMPACT) compact_abort();
     if (A.job == WD_ATLAS_JOB_IMPORT) import_abort();
+    if (P.stage) pins_abort();
     if (K.idx) fclose(K.idx);
     K.idx = NULL;
     lrd_close(&K.rd);

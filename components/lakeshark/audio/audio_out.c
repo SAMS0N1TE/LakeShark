@@ -39,7 +39,7 @@ static volatile int      s_volume = 35;
 static volatile bool     s_muted  = false;
 /* Off: the clocks keep running on silence, as before parking existed. */
 static volatile bool     s_idle_park = true;
-static volatile bool     s_park_hold = false;
+static atomic_uint       s_park_holds;
 static bool              s_ready  = false;
 static atomic_bool s_capture_owned;
 static atomic_bool       s_media_request = false, s_media_owned = false;
@@ -137,7 +137,11 @@ uint32_t audio_out_ring_avail(void){ return s_ring ? (uint32_t)xStreamBufferByte
 void audio_out_play_now(void) { s_play_now = true; }
 void audio_out_idle_park_set(bool on) { s_idle_park = on; }
 bool audio_out_idle_park_get(void) { return s_idle_park; }
-void audio_out_park_hold(bool hold) { s_park_hold = hold; }
+void audio_out_park_hold(bool hold)
+{
+    if (hold) atomic_fetch_add(&s_park_holds, 1);
+    else atomic_fetch_sub(&s_park_holds, 1);
+}
 
 static inline size_t IRAM_ATTR ring_send_locked(const void *p, size_t want)
 {
@@ -449,7 +453,7 @@ static void __attribute__((noinline)) player_idle(const int16_t *silence, int64_
         vTaskDelay(pdMS_TO_TICKS(20));
         return;
     }
-    if (s_idle_park && !s_park_hold && now - *idle_since >= PARK_IDLE_US &&
+    if (s_idle_park && !atomic_load(&s_park_holds) && now - *idle_since >= PARK_IDLE_US &&
         ls_audio_hw_park(true) == ESP_OK) return;
     player_write(silence, CHUNK_FRAMES * 2 * sizeof(int16_t));
 }

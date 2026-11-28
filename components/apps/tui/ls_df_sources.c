@@ -11,6 +11,9 @@
 #include <string.h>
 
 #include "esp_attr.h"
+
+/* RADIOS' names for whoever holds a dongle (scr_radios.c). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -60,6 +63,7 @@ typedef struct {
     char status[96];
     bool retune;                    /* worker must re-apply the channels */
     int cur;                        /* channel being dwelt on, from the worker */
+    char owner[16];                 /* who started it: the SDR is claimed in this name */
 } slot_t;
 
 static StaticSemaphore_t s_lock_memory;
@@ -318,7 +322,7 @@ bool ls_dfs_drone_target(int k,uint64_t id)
 #ifndef ESP_PLATFORM
     if(!ls_drone_watch_read)return false;
 #endif
-    if(!slot_ok(k) || !ls_drone_watch_read(id,&e) || !ls_dfs_select_slot(k,LS_DFS_DRONE,0))return false;
+    if(!slot_ok(k) || !ls_drone_watch_read(id,&e) || e.link_rate_hz || !ls_dfs_select_slot(k,LS_DFS_DRONE,0))return false;
     lock();s.slot[k].drone_id=id;
     snprintf(s.slot[k].target_name,sizeof(s.slot[k].target_name),"Drone link %.3f MHz",e.centre_hz/1e6);
     unlock();return true;
@@ -341,6 +345,27 @@ int ls_dfs_set_channels(int k, const uint32_t *hz, int n, uint32_t dwell_ms)
 }
 
 bool ls_dfs_tune(uint32_t freq_hz) { return freq_hz && ls_dfs_set_channels(0, &freq_hz, 1, s.slot[0].dwell_ms) == 1; }
+
+void ls_dfs_set_owner(int k, const char *owner)
+{
+    if (!slot_ok(k)) return;
+    lock();
+    if (strcmp(s.slot[k].owner, owner ? owner : "")) {
+        snprintf(s.slot[k].owner, sizeof(s.slot[k].owner), "%s", owner ? owner : "");
+        s.slot[k].retune = true;     /* an open SDR session is retaken under the new name */
+    }
+    unlock();
+}
+
+bool ls_dfs_owned_by(const char *prefix)
+{
+    bool yes = false;
+    lock();
+    for (int k = 0; k < LS_DFS_SLOTS; k++)
+        yes |= s.slot[k].active && !strncmp(s.slot[k].owner, prefix, strlen(prefix));
+    unlock();
+    return yes;
+}
 
 void ls_dfs_stop_slot(int k)
 {
@@ -618,7 +643,10 @@ static void step_sdr(int k, const slot_t *c, bool hackrf, bool retune)
             .min_hz = centre, .max_hz = centre, .sample_rate_hz = rate,
             .iq_format = LS_RADIO_IQ_FORMAT_U8_INTERLEAVED,
             .preferred_endpoint_id = hackrf ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB };
-        const ls_radio_err_t err = ls_radio_acquire("compass-df", &req, &s_session);
+        /* In the name of whoever started the slot: one shared "compass-df"
+           made RADIOS and every busy message say COMPASS while RF SURVEY or
+           FOX HUNT had the SDR, and RADIOS' STOP could not stop it. */
+        const ls_radio_err_t err = ls_radio_acquire(c->owner[0] ? c->owner : "compass-find", &req, &s_session);
         if (err != LS_RADIO_OK) {
             s_session = NULL;
             float level; uint32_t f;
@@ -628,7 +656,13 @@ static void step_sdr(int k, const slot_t *c, bool hackrf, bool retune)
                 char line[96]; LS_SNPRINTF(t_ls_df_sources_s_has_the_sdr, line, sizeof(line), "%s has the SDR: following its level at %.4f MHz", app, f / 1e6);
                 status(k, line);
             } else {
-                char line[96]; LS_SNPRINTF(t_ls_df_sources_sdr_busy_s_close, line, sizeof(line), "SDR busy (%s); close the app using it", ls_radio_err_name(err));
+                /* Say who has it, as RADIOS does: "close the app using it"
+                   left the user to guess, and the holder is often FM's
+                   background receive, not an open screen. */
+                char line[96], app[24];
+                if (ls_radios_holder && ls_radios_holder(hackrf ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB, app, sizeof(app)))
+                    snprintf(line, sizeof(line), "%s has the SDR", app);
+                else LS_SNPRINTF(t_ls_df_sources_sdr_busy_s_close, line, sizeof(line), "SDR busy (%s); close the app using it", ls_radio_err_name(err));
                 status(k, line);
             }
             return;
@@ -897,7 +931,7 @@ static void step_drone(int k,uint64_t id)
     if(!ls_drone_watch_read)return;
 #endif
     int64_t now=esp_timer_get_time();
-    if(ls_drone_watch_read(id,&e) && e.last_us!=w[k].det_us && now>=e.last_us && now-e.last_us<FRESH_US) {
+    if(ls_drone_watch_read(id,&e) && !e.link_rate_hz && e.last_us!=w[k].det_us && now>=e.last_us && now-e.last_us<FRESH_US) {
         w[k].det_us=e.last_us;
         publish_at(k,0,e.centre_hz,e.rssi_dbm,e.calibrated?"dBm":"dB",0,e.last_us);
         status(k,LS_TEXT(t_ls_df_sources_drone_watch_measured_level, "Drone Watch measured level; turn slowly between revisits"));

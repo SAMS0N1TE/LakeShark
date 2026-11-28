@@ -25,6 +25,9 @@ bool ls_lap_dialog_active(void);
 bool ls_lap_dialog_answer(const char *text, int index, bool cancel);
 #endif
 void ls_lap_dialog_forget(void); /* unloaded generation; UI already closed */
+/* A click on a desk window's toolbar (the app's keys, see ls_lap_api_desk_bar):
+   the key's letter (0 when it has none), -1 when the click is not on the row. */
+int ls_lap_kit_desk_key(int col, int row);
 #ifdef __cplusplus
 }
 #endif

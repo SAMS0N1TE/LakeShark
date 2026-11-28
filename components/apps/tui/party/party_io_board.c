@@ -25,6 +25,7 @@
 
 static SemaphoreHandle_t s_mutex;
 static TaskHandle_t s_task;
+static bool s_restart;
 static int (*s_fn)(void);
 
 uint32_t party_io_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -69,17 +70,33 @@ void *party_io_alloc(size_t bytes) { return heap_caps_calloc(1, bytes, MALLOC_CA
 
 void party_io_lock(void)
 {
-    if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
-    if (s_mutex) xSemaphoreTake(s_mutex, portMAX_DELAY);
+    SemaphoreHandle_t mutex = __atomic_load_n(&s_mutex, __ATOMIC_ACQUIRE);
+    if (!mutex) {
+        mutex = xSemaphoreCreateMutex();
+        configASSERT(mutex);
+        SemaphoreHandle_t expected = NULL;
+        if (!__atomic_compare_exchange_n(&s_mutex, &expected, mutex, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            vSemaphoreDelete(mutex);
+            mutex = expected;
+        }
+    }
+    xSemaphoreTake(mutex, portMAX_DELAY);
 }
 void party_io_unlock(void) { if (s_mutex) xSemaphoreGive(s_mutex); }
 
 static void worker(void *arg)
 {
     (void)arg;
-    int wait;
-    while ((wait = s_fn()) > 0) vTaskDelay(pdMS_TO_TICKS(wait));
-    s_task = NULL;
+    for (;;) {
+        int wait = s_fn();
+        if (wait > 0) { vTaskDelay(pdMS_TO_TICKS(wait)); continue; }
+        party_io_lock();
+        bool again = s_restart;
+        s_restart = false;
+        if (!again) s_task = NULL;
+        party_io_unlock();
+        if (!again) break;
+    }
 #if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
     ls_task_retire_self();          /* no helper task in internal RAM (ls_task_reap.h) */
 #else
@@ -89,8 +106,9 @@ static void worker(void *arg)
 
 bool party_io_spawn(int (*fn)(void))
 {
+    party_io_lock();
+    if (s_task) { s_restart = true; party_io_unlock(); return true; }
     s_fn = fn;
-    if (s_task) return true;
     /* The link, the card and the motor: no NVS or internal flash, so the
        stack may be PSRAM, as WARDRIVE's worker is. */
 #if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
@@ -99,9 +117,33 @@ bool party_io_spawn(int (*fn)(void))
     const BaseType_t ok = xTaskCreate(worker, "party", 6144, NULL, 3, &s_task);
 #endif
     if (ok != pdPASS) s_task = NULL;
-    return s_task != NULL;
+    party_io_unlock();
+    return ok == pdPASS;
 }
 
 bool party_io_worker_alive(void) { return s_task != NULL; }
+
+static void run_task(void *arg)
+{
+    ((void (*)(void))arg)();
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    ls_task_retire_self();      /* no helper task in internal RAM (ls_task_reap.h) */
+#else
+    vTaskDelete(NULL);
+#endif
+}
+
+bool party_io_run(void (*job)(void))
+{
+    if (!job) return false;
+    /* A card read, as the worker's: the stack may be PSRAM. */
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    const BaseType_t ok = xTaskCreateWithCaps(run_task, "party_job", 4096, (void *)job, 2, NULL,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t ok = xTaskCreate(run_task, "party_job", 4096, (void *)job, 2, NULL);
+#endif
+    return ok == pdPASS;
+}
 const party_link_ops_t *party_io_link(void) { return party_link_board(); }
 uint32_t party_io_random(void) { return esp_random(); }

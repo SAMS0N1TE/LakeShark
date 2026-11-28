@@ -76,6 +76,11 @@ EXT_RAM_BSS_ATTR static struct {
     opt_tree_t *opts;
     float wf[LS_WF_BINS_MAX];
     bool wf_claimed;
+    /* A desk window's toolbar: every lap_ui_keys of one frame, in order. */
+    ls_btn_t desk_btn[LAP_KEYS_MAX * 2];
+    char desk_text[LAP_KEYS_MAX * 2][2][TEXT];
+    int desk_n;
+    uint32_t desk_frame;
 } p4_k_slots[LS_LAP_CONTEXTS];
 #define p4_k (p4_k_slots[ls_lap_context_index()])
 
@@ -250,12 +255,47 @@ int lap_ui_keys_rows(int n) {
     tui_surface *sf;
     tui_rect a;
     if (!canvas(&sf, &a)) return 0;
+    if (ls_lap_api_desk_bar(NULL)) return 0;     /* a desk window: they are its toolbar, above the app */
     return ls_btn_raised_height(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
+}
+/* A desk window: the keys go on the toolbar row above the app, wherever the
+   app asked for them; a second call in the same frame adds to the row. */
+static void desk_keys(tui_surface *sf, tui_rect bar, const lap_btn_t *keys, int n, int focus) {
+    if (p4_k.desk_frame != ls_lap_api_frame()) {
+        p4_k.desk_frame = ls_lap_api_frame();
+        p4_k.desk_n = 0;
+    }
+    const int first = p4_k.desk_n;
+    for (int i = 0; i < n && p4_k.desk_n < LAP_KEYS_MAX * 2; i++) {
+        const lap_btn_t b = keys[i];
+        const int k = p4_k.desk_n++;
+        text(p4_k.desk_text[k][0], TEXT, b.label);
+        text(p4_k.desk_text[k][1], TEXT, b.value);
+        p4_k.desk_btn[k] = (ls_btn_t){p4_k.desk_text[k][0], b.value ? p4_k.desk_text[k][1] : NULL,
+                                      b.key >= 32 && b.key < 127 ? b.key : 0, b.on, b.dim, b.badge};
+    }
+#if LS_TUI_HAS_COMPACT
+    const bool ink = ls_ink_on;
+    ls_ink_on = true;                    /* the toolbar is the window's: the scheme's colours */
+#endif
+    tui_fill(sf, bar, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    ls_btn_bar_slot(sf, tui_rect_make(bar.x + 1, bar.y, bar.w - 2, 1), p4_k.desk_btn, p4_k.desk_n,
+                    focus >= 0 && focus < n ? first + focus : -1, LS_BTN_SLOT_SCREEN);
+#if LS_TUI_HAS_COMPACT
+    ls_ink_on = ink;
+#endif
+}
+int ls_lap_kit_desk_key(int col, int row) {
+    tui_rect bar;
+    if (!ls_lap_api_desk_bar(&bar) || row != bar.y || col < bar.x || col >= bar.x + bar.w) return -1;
+    const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
+    return i >= 0 && i < p4_k.desk_n ? (unsigned char)p4_k.desk_btn[i].key : 0;
 }
 void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int focus) {
     tui_surface *sf;
-    tui_rect a;
+    tui_rect a, bar;
     if (!canvas(&sf, &a) || n < 1 || n > LAP_KEYS_MAX || !ls_lap_api_readable(keys, sizeof(*keys) * (size_t)n)) return;
+    if (ls_lap_api_desk_bar(&bar)) { desk_keys(sf, bar, keys, n, focus); return; }
     const tui_rect r = box(a, x, y, w, h);
     if (empty(r)) return;
     for (int i = 0; i < n; i++) {

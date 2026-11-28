@@ -20,6 +20,7 @@
 #include "../../ls_spectro.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskframe.h"
 #include "../../ls_deskui.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -947,8 +948,10 @@ static void info_boxed(tui_surface *sf, tui_rect r, bool playing) {
     tui_put_str(sf, box, box.x + box.w - 2 - len, box.y, n,
                 ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
   }
-  ls_icon_draw(sf, box, box.x + 2, box.y + 1, LS_ICON_MUSIC,
-               ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
+  /* The picture is art for the black screen: on the desk, its own glass. */
+  LS_DF_ART(sf, tui_rect_make(box.x + 2, box.y + 1, LS_ICON_COLS, LS_ICON_ROWS),
+            ls_icon_draw(sf, box, box.x + 2, box.y + 1, LS_ICON_MUSIC,
+                         ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK))));
   const int tx = box.x + 2 + LS_ICON_COLS + 2, tw = box.x + box.w - 2 - tx;
   tui_rect text = tui_rect_make(tx, box.y + 1, tw, 6);
   ls_music_mic_t mic = ls_music_mic_state();
@@ -1378,7 +1381,55 @@ static void draw_desk(tui_surface *sf, tui_rect r, bool playing, bool live) {
     up_next(sf, tui_rect_make(side.x, y, side.w, side.y + side.h - y));
 }
 
+static bool key(ls_tk_t key, char ch);
+#if LS_TUI_HAS_COMPACT
+/* A desk window: a menu bar over the player; every key the face has is a
+   row in it, the visuals by name. */
+static const char *const DESK_MENUS[] = {"Play", "View", "Record"};
+static void desk_cmd(int n) { if (n >= 0 && n < VIEWS) view = n; }
+static void desk_fill(int which, ls_dui_menu_t *m) {
+  const bool playing = ls_music_state() == LS_MUSIC_PLAYING;
+  if (which == 0) {
+    ls_dui_menu_item(m, playing ? "Pause" : "Play", "Space", 'p', 0);
+    ls_dui_menu_item(m, "Stop", "S", 's', 0);
+    ls_dui_menu_item(m, "Previous track", "B", 'b', 0);
+    ls_dui_menu_item(m, "Next track", "N", 'n', 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Back 5 s", "[", '[', 0);
+    ls_dui_menu_item(m, "Forward 5 s", "]", ']', 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Louder", "+", '+', 0);
+    ls_dui_menu_item(m, "Quieter", "-", '-', 0);
+    ls_dui_menu_item(m, "Mute", "M", 'm', 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Tracks...", "L", 'l', 0);
+    ls_dui_menu_item(m, "Look for tracks again", "R", 'r', 0);
+  } else if (which == 1) {
+    static const char *const KEYS[VIEWS] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    for (int i = 0; i < VIEWS; i++) ls_dui_menu_item(m, VIEW_NAME[i], KEYS[i], LS_DF_CMD + i, view == i ? LS_DUI_CHECK : 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Next visual", "V", 'v', 0);
+    ls_dui_menu_item(m, "Colour", "C", 'c', 0);
+    ls_dui_menu_item(m, "Hold the peaks", "H", 'h', 0);
+    ls_dui_menu_item(m, "Span", "Z", 'z', 0);
+    ls_dui_menu_item(m, "Axis", "A", 'a', 0);
+  } else {
+    ls_dui_menu_item(m, "Microphone", "I", 'i', 0);
+    ls_dui_menu_item(m, "Record", "W", 'w', 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Tone", "E", 'e', 0);
+    ls_dui_menu_item(m, "Source", "D", 'd', 0);
+    ls_dui_menu_rule(m);
+    ls_dui_menu_item(m, "Options...", "O", 'o', 0);
+  }
+}
+static const ls_df_app_t DESK = {DESK_MENUS, 3, desk_fill, key, desk_cmd, TUI_CYAN};
+#endif
 static void draw(tui_surface *sf, tui_rect r) {
+#if LS_TUI_HAS_COMPACT
+  const bool framed = ls_dui_desk() && !library && r.w >= 60 && r.h >= 16;
+  if (framed) { r = ls_df_begin(sf, r, &DESK, false); r = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h); }
+#endif
   memset(hits, 0, sizeof(hits));
   next_rect = tui_rect_make(0, 0, 0, 0);
   memset(enabled, 0, sizeof(enabled));
@@ -1397,6 +1448,9 @@ static void draw(tui_surface *sf, tui_rect r) {
   bool live = ls_music_live();
   if (ls_tui_compact()) {
     draw_desk(sf, r, playing, live);
+#if LS_TUI_HAS_COMPACT
+    if (framed) ls_df_end(sf);
+#endif
     return;
   }
 
@@ -1441,6 +1495,10 @@ static void draw(tui_surface *sf, tui_rect r) {
   }
 }
 static bool key(ls_tk_t key, char ch) {
+#if LS_TUI_HAS_COMPACT
+  if (ls_df_on(&DESK) && !library && ls_df_key(key, ch))
+    return true;
+#endif
   if (key == LS_TK_ESC) {
     if (library) {
       library = false;
@@ -1574,6 +1632,10 @@ static bool key(ls_tk_t key, char ch) {
   return true;
 }
 static bool touch(int x, int y) {
+#if LS_TUI_HAS_COMPACT
+  if (ls_df_on(&DESK) && !library && ls_df_touch(x, y))
+    return true;
+#endif
   for (int i = 0; i < ACTIONS; i++)
     if (enabled[i] && tui_rect_contains(hits[i], x, y)) {
       act(i);

@@ -1594,13 +1594,27 @@ int rpc_wifi_scan_get_ap_records(uint16_t *number, wifi_ap_record_t *ap_records)
 
 	g_h.funcs->_h_memset(ap_records, 0, (*number)*sizeof(wifi_ap_record_t));
 
+	uint16_t room = *number;
 	req->u.wifi_scan_ap_list.number = *number;
 	resp = rpc_slaveif_wifi_scan_get_ap_records(req);
 	if (resp && resp->resp_event_status == SUCCESS) {
-		ESP_LOGV(TAG, "num: %u",resp->u.wifi_scan_ap_list.number);
-		*number = resp->u.wifi_scan_ap_list.number;
-		g_h.funcs->_h_memcpy(ap_records, resp->u.wifi_scan_ap_list.out_list,
-				resp->u.wifi_scan_ap_list.number * sizeof(wifi_ap_record_t));
+		/* LakeShark: never trust count/list blindly - a parse that bailed
+		 * early leaves SUCCESS with a NULL list, and the slave may answer
+		 * with more records than the caller has room for. */
+		uint16_t n = resp->u.wifi_scan_ap_list.number;
+		if (resp->msg_id != RPC_ID__Resp_WifiScanGetApRecords ||
+		    (n && !resp->u.wifi_scan_ap_list.out_list)) {
+			ESP_LOGW(TAG, "scan records: bad reply [0x%x] n=%u", resp->msg_id, n);
+			n = 0;
+			resp->resp_event_status = ESP_FAIL;
+		}
+		if (n > room)
+			n = room;
+		ESP_LOGV(TAG, "num: %u", n);
+		*number = n;
+		if (n)
+			g_h.funcs->_h_memcpy(ap_records, resp->u.wifi_scan_ap_list.out_list,
+					n * sizeof(wifi_ap_record_t));
 	}
 	return rpc_rsp_callback(resp);
 }
@@ -1658,6 +1672,10 @@ int rpc_wifi_sta_get_ap_info(wifi_ap_record_t *ap_info)
 
 	resp = rpc_slaveif_wifi_sta_get_ap_info(req);
 
+	if (resp && resp->resp_event_status == SUCCESS && !resp->u.wifi_scan_ap_list.out_list) {
+		/* LakeShark: parse bailed early (SUCCESS, NULL list) */
+		resp->resp_event_status = ESP_FAIL;
+	}
 	if (resp && resp->resp_event_status == SUCCESS) {
 		g_h.funcs->_h_memcpy(ap_info, resp->u.wifi_scan_ap_list.out_list,
 				sizeof(wifi_ap_record_t));

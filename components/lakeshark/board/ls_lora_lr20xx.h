@@ -134,6 +134,9 @@ extern "C" {
 #define LR20XX_PKT_TYPE_LORA       0x00    /* 8.1.1 */
 #define LR20XX_PKT_TYPE_GFSK       0x02
 #define LR20XX_PKT_TYPE_OOK        0x0A
+#define LR20XX_PKT_TYPE_OQPSK      0x0D
+#define LR20XX_OP_SET_OQPSK_PARAMS 0x029F
+#define LR20XX_OP_GET_OQPSK_STATUS 0x02A1
 #define LR20XX_FALLBACK_STBY_RC    0x01    /* 6.3.7 */
 
 /* Stat(15:0), Table 6-38. */
@@ -398,16 +401,25 @@ typedef struct {
     const lr20xx_chip_chan_t *chans;
     uint8_t n, sync_word, cad_symbols /* 1 or 2 */, cad_flags /* 0x10 preamble only, 0x08 fast */;
     uint32_t poll_ms;
+    int64_t cad_deadline_us; /* zero for an unbounded CAD session */
 } lr20xx_chip_scan_cfg_t;
 typedef struct {
     uint8_t channel, len; bool crc_ok;
     float rssi_dbm, snr_db; const uint8_t *data;
+    int32_t fei_hz;     /* the packet's carrier offset from the channel: a transmitter's crystal, its fingerprint */
 } lr20xx_chip_packet_t;
 /* NULL packet: an idle tick, return false to end. Radio locked: copy and return. */
 typedef bool (*lr20xx_chip_scan_sink_t)(void *ctx, const lr20xx_chip_packet_t *pkt);
 typedef struct { uint32_t cads, falses, rx_lost, packets, passes; } lr20xx_chip_scan_stats_t;
+/* Only from the scan sink, while it owns the radio lock. */
+esp_err_t lr20xx_chip_scan_counters_locked(lr20xx_chip_scan_stats_t *stats);
 esp_err_t lr20xx_chip_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_scan_sink_t sink, void *ctx,
                                 lr20xx_chip_scan_stats_t *stats, lr20xx_chip_result_t *out);
+/* Entry 1 stops at the first positive CAD. tried is the prefix visited;
+   hit is its zero-based channel or -1. Return false to finish the session. */
+typedef bool (*lr20xx_cad_sink_t)(void *ctx, unsigned tried, int hit, int64_t us);
+esp_err_t lr20xx_chip_cad_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_cad_sink_t sink,
+                               void *ctx, lr20xx_chip_result_t *out);
 /* Down-conversion on the chip (ddc.bin): a raw route streams into the chip's
  * RAM, the chip mixes by fs/4 and decimates (CIC), the host reads int8 pairs
  * with the channel at 0 Hz. The channel is lo_hz + in_rate / 4, or with plus
@@ -715,6 +727,24 @@ typedef enum { LR20XX_ENGINE_LORAMON, LR20XX_ENGINE_ZWAVE, LR20XX_ENGINE_WISUN,
 esp_err_t lr20xx_exp_begin(lr20xx_engine_t engine, unsigned preset, unsigned channel, unsigned fec);
 int lr20xx_exp_poll(uint8_t *buf, size_t size, lr20xx_engine_packet_t *out);
 esp_err_t lr20xx_exp_end(void);
+
+typedef struct {
+    int64_t timestamp_us;           /* RX done observed, microseconds since boot */
+    int16_t rssi_half_dbm;
+    uint8_t lqi_quarter_db;
+    uint8_t channel, length;
+    bool fcs_ok;
+    uint8_t psdu[127];              /* PHR excluded, received FCS included */
+} lr20xx_zb_frame_t;
+
+/* Channels 11..26. A mounted SD card receives a new .pcap for the session. */
+esp_err_t lr20xx_zb_start(unsigned channel);
+/* Receive in memory for card apps. */
+esp_err_t lr20xx_zb_listen(unsigned channel);
+esp_err_t lr20xx_zb_hop(unsigned channel);
+esp_err_t lr20xx_zb_stop(void);
+/* Oldest unread frame. Frames remain available after stop until the next start. */
+bool lr20xx_zb_read(lr20xx_zb_frame_t *out);
 
 /* 6.2.1 WriteRegMem32, one word: Addr(3) then Data(4). */
 esp_err_t lr20xx_write_reg32(uint32_t addr, uint32_t data);

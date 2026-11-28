@@ -2,7 +2,7 @@
 
 A packet analyser for the radios the board can listen on: the list, tree
 and bytes, display filters, colouring rules, statistics and capture files a
-Wireshark user expects, in the hand. Receive only. Version 1.2.0.
+Wireshark user expects, in the hand. Receive only. Version 1.2.3.
 
 | Source | Through | Shows |
 |---|---|---|
@@ -155,6 +155,7 @@ eapol  llc  arp  ip  ipv6  radiotap  wlan_radio  wlan.mgt  _ws.malformed
 btle  btle.advertising_address  btle.advertising_header.pdu_type
 btle_rf.signal_dbm  btle_rf.channel  btcommon
 btcommon.eir_ad.entry.device_name  btcommon.eir_ad.entry.company_id
+btcommon.eir_ad.entry.uuid_16
 loratap  loratap.channel.sf  _ws.col.info  _ws.col.protocol
 
 ==  !=  >  <  >=  <=   (eq ne gt lt ge le)
@@ -162,6 +163,7 @@ contains   matches (~)   in {a, b}
 &&  ||  !   and  or  not   ( )
 
 wlan.fc.type_subtype == 0x08 && wlan.ssid contains "Lake"
+btcommon.eir_ad.entry.uuid_16 == 0x18f0
 wlan.fc.type_subtype in {10, 12} || eapol
 wlan.addr == 02:aa:00:00:00:01 && radiotap.dbm_antsignal > -60
 frame contains "LakeNet"      wlan contains 88:8e

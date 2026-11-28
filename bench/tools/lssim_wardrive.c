@@ -417,6 +417,7 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
 
 bool wd_feed_spawn(void) { return false; }
 bool wd_feed_worker_alive(void) { return false; }
+bool wd_feed_run(void (*job)(void)) { (void)job; return false; }
 void wd_lock(void) { }
 void wd_unlock(void) { }
 void *wd_feed_alloc(size_t bytes) { return calloc(1, bytes); }

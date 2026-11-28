@@ -37,6 +37,10 @@ const char *wd3d_mode(void);
 void wd3d_stats(unsigned *us, unsigned *dots);
 /* Off screen: the scene's memory goes back. */
 void wd3d_leave(void);
+/* SHOW ATLAS: every place the atlas holds and every device in it, framed
+   once they are in (ATLAS > ON MAP). Whether SHOW is on ATLAS. */
+void wd3d_show_atlas(void);
+bool wd3d_atlas(void);
 
 #ifdef __cplusplus
 }

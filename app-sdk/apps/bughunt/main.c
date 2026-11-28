@@ -19,6 +19,7 @@
 #include "lap_scroll.h"
 #include "bh_core.h"
 #include "bh_watch.h"
+#include "bh_window.h"
 #include "bh_hunt.h"
 #include "bh_lookup.h"
 #include <math.h>
@@ -577,6 +578,7 @@ static bool same_target_ble(const uint8_t addr[6])
 }
 static void ble_in(const uint8_t addr[6], uint8_t type, uint8_t pdu, int rssi, const uint8_t *ad, size_t n, uint64_t ts_us)
 {
+    bh_window_advert(addr, type, ts_us);
     bhw_advert(addr, type, pdu, rssi, ad, n, ts_us);         /* every advert, whatever the tab */
     if (state == ST_SWEEP || hunting) bh_ble_advert(h, addr, type, pdu, rssi, ad, n, now_ms);
     ble_seen_ms = now_ms;
@@ -2359,6 +2361,7 @@ enum {
     MA_TONE, MA_DMODE, MA_RANGE, MA_CAL, MA_FREQ,
     MA_RX, MA_SDRDIR, MA_FOUND,
     MA_SDRGAIN, MA_SDRSPAN, MA_TUNE, MA_HSOUND,
+    MA_WINDOW,
     MA_KIND0,                           /* + index into KINDS */
 };
 static const struct { uint8_t cls; const char *name; } KINDS[] = {
@@ -2404,6 +2407,7 @@ static void menu_open(int level)
         mrow(MA_POSSIBLE, "POSSIBLE TAGS: %s", pos ? "ALERT" : "LIST ONLY");
         mrow(MA_GO_KINDS, "TRACK KINDS: %s >", off ? "SOME" : "ALL");
         mrow(MA_WATCH, "WATCH: GONE AFTER %u MIN", cfg.watch_min);
+        mrow(MA_WINDOW, "MINE: 10 S RF WINDOW");
         mrow(MA_MARKS, "MARKED: %d MINE %d WATCH", mine, watching);
         mrow(MA_LOG, "TAG LOG TO CARD: %s", bhw_log_on() ? "ON" : "OFF");
         mrow(MA_CLEAR, "CLEAR THE TAG LIST");
@@ -2449,6 +2453,15 @@ static void menu_open(int level)
     dlg = lap_choose(l, mrows);
     dlg_kind = 1;
 }
+static void open_mine_window(void)
+{
+    const bw_dev_t *d = bhw_dev(bhw_pick());
+    if (state == ST_SWEEP || hunting || rf_h > 0) { say("Finish the active sweep or hunt first"); return; }
+    if (!d || d->mark != BW_MARK_MINE) { say("On TAGS, select a device marked MINE"); return; }
+    const char *why = bh_window_open(d->addr, d->addr_type, ble_cap, ble_scan);
+    if (why) say("%s", why);
+}
+
 static void more(void) { menu_open(MT_TOP); }
 
 /* HUNT FREQ: a frequency from the list, or typed */
@@ -2639,6 +2652,7 @@ static void dialogs(void)
         bhw_tracking(cfg.kind_off, (uint32_t)cfg.watch_min * 60000u);
         break;
     }
+    case MA_WINDOW: open_mine_window(); return;
     case MA_MARKS: say("Mark a tag on TAGS: MARK (or K) steps NONE, MINE, WATCH"); break;
     case MA_LOG: bhw_log_toggle(); break;
     case MA_CLEAR: bhw_clear(); alert_uid = 0; break;
@@ -2706,6 +2720,7 @@ static void enter(void)
 }
 static void leave(void)
 {
+    bh_window_close();
     if (cfg_dirty && cfg_job < 0) lap_save("cfg", &cfg, sizeof(cfg));     /* a change made just before closing */
     rf_stop();
     sdr_stop();
@@ -2776,6 +2791,7 @@ static void draw(void)
         }
         if (now_ms - h->t0_ms >= h->dur_ms) sweep_end();
     }
+    bh_window_poll_radio();
     sources_poll();
     {
         const int a = bhw_poll();           /* the tag watch: rotations, the following alert, the log */
@@ -2793,6 +2809,7 @@ static void draw(void)
     /* awake while it works for you: a sweep, a hunt, or watching the tags */
     lap_keep_awake(state == ST_SWEEP || hunting || tab == TAB_TAGS);
 
+    if (bh_window_visible()) { lap_keep_awake(true); bh_window_frame(); return; }
     layout();
     const int sw2 = lap_swipe();
     if (sw2 == LAP_SWIPE_LEFT) to_tab(tab + 1);
@@ -2902,6 +2919,15 @@ static void act(char c)
 }
 static bool key(lap_key_t k, char ch)
 {
+    if (bh_window_visible()) {
+        if (k == LAP_KEY_BACK || (k == LAP_KEY_CHAR && (ch == 'b' || ch == 'B'))) bh_window_close();
+        else if (k == LAP_KEY_CHAR && (ch == 'r' || ch == 'R')) bh_window_repeat();
+        else if (k == LAP_KEY_CHAR && (ch == 't' || ch == 'T')) bh_window_toggle_timing();
+        else if (k == LAP_KEY_CHAR && (ch == 'd' || ch == 'D')) bh_window_other_dwell();
+        else if (k == LAP_KEY_CHAR && (ch == 'q' || ch == 'Q')) bh_window_log_status();
+        return true;
+    }
+    if (tab == TAB_TAGS && k == LAP_KEY_CHAR && (ch == 'w' || ch == 'W')) { open_mine_window(); return true; }
     if (k == LAP_KEY_LEFT) { to_tab(tab - 1); return true; }
     if (k == LAP_KEY_RIGHT || k == LAP_KEY_TAB) { to_tab(tab + 1); return true; }
     if (tab == TAB_TAGS) {
@@ -2932,6 +2958,7 @@ static bool key(lap_key_t k, char ch)
 }
 static bool touch(int col, int row)
 {
+    if (bh_window_visible()) return bh_window_touch(col, row);
     if (row >= H - kr) {
         if (dragging) return true;
         const int b = lap_ui_key_hit(col, row);
@@ -2987,7 +3014,7 @@ LAP_ICON_PX(".........99.........", "......99999999......", "....99....9...99...
             "..9....aaa2aa....9..", "...9.888aa2a.88.9...", "...99....a2....99...", "....99........99....",
             "......99999999......", ".........99.........");
 
-LAP_APP(.id = "bughunt", .name = "BUGHUNT", .sub = "trackers, tags and bugs", .version = "1.4",
+LAP_APP(.id = "bughunt", .name = "BUGHUNT", .sub = "trackers, tags and bugs", .version = "1.5.8",
         .author = "LakeShark", .color = LAP_GREEN,
         .icon_art = { " .-'''-.  ", "/  \\ /  \\ ", "| -(@)- | ", "\\  / \\  / ", " '-...-'\\ ", "         \\" },
         .flags = LAP_CAP_RADIO_RX,

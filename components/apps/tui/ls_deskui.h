@@ -321,6 +321,44 @@ ls_dui_item_t *ls_dui_menu_item(ls_dui_menu_t *m, const char *label, const char 
 void ls_dui_menu_rule(ls_dui_menu_t *m);
 void ls_dui_menu_open(ls_dui_menu_t *m, int x, int y, int bar, uint8_t hue);
 
+/* ------------------------------------------------- an app's own menu bar -- */
+
+/* The whole of an app's menu bar in one: its titles (then the desk's), the
+   menu that is down, Alt+letter, the arrows between titles and the clicks.
+   The app keeps one (in PSRAM), says how a menu is filled (`build`, called
+   each time one comes down, with ls_dui_menu_item / _rule), draws the bar
+   on its first row, the popup last of all, and hands keys and clicks to it
+   first. A choice comes back as its id. */
+#define LS_DUI_APPBAR_MAX 6
+enum { LS_DUI_PASS = -5 };          /* not the bar's: the app goes on with it */
+typedef struct {
+    ls_dui_menu_t menu;
+    const char *const *titles;
+    int n;
+    int16_t x[LS_DUI_APPBAR_MAX + 1];
+    tui_rect row;
+    uint8_t hue;
+    void (*build)(ls_dui_menu_t *m, int which);
+} ls_dui_appbar_t;
+
+/* The bar on `row` (titles[0..n-1], then Desk, Window, Help where they fit). */
+void ls_dui_appbar_draw(tui_surface *sf, tui_rect row, ls_dui_appbar_t *b, const char *const *titles, int n,
+                        uint8_t hue, void (*build)(ls_dui_menu_t *m, int which));
+/* The menu that is down, over everything: the frame's last draw. */
+void ls_dui_appbar_popup(tui_surface *sf, tui_rect area, ls_dui_appbar_t *b);
+/* Menu `which` down (keyboard or code). */
+void ls_dui_appbar_open(ls_dui_appbar_t *b, int which);
+/* A popup at x, y of the bar's kind, filled by build(m, which): the menu
+   under the right button. */
+void ls_dui_appbar_context(ls_dui_appbar_t *b, int which, int x, int y);
+bool ls_dui_appbar_is_open(const ls_dui_appbar_t *b);
+/* A key: a choice (id >= 0), LS_DUI_NONE when the bar used it, LS_DUI_PASS
+   when it is the app's. Alt + the first letter of a title (or F10, the
+   first title) opens its menu. */
+int ls_dui_appbar_key(ls_dui_appbar_t *b, ls_tk_t k, char ch);
+/* A click: the same answers. */
+int ls_dui_appbar_tap(ls_dui_appbar_t *b, int col, int row);
+
 /* ------------------------------------------------------- keys on a toolbar -- */
 
 /* Where each key of a toolbar was drawn and the command it stands for. */
@@ -333,6 +371,106 @@ int ls_dui_tool(tui_surface *sf, tui_rect row, int x, const char *label, int cmd
                 ls_dui_hits_t *hits);
 /* The command under a click, -1 for none. */
 int ls_dui_hits_at(const ls_dui_hits_t *hits, int col, int row);
+
+/* ------------------------------------------------------- push buttons -- */
+
+/* A push button on one row, the desk's own: " Label " on the scheme's
+   Button face between a light end and a dark one; heavy ends on the
+   default one, ends swapped (pressed in) when latched on, no face and the
+   disabled ink when off; the pointer over it lights it. "&" before a letter
+   marks the accelerator ("&Install"). `w` 0: as wide as the label and a
+   cell of padding each side; else at least that, the label centred.
+   Answers the cells it took; `hit` (may be NULL) gets its rect. */
+/* LS_DUI_B_FRAME: a button with a free row above and below it, which get
+   its top and bottom lines: a whole raised rectangle (dialog buttons).
+   LS_DUI_B_BASE: only the row below is free and takes the bottom line (a
+   toolbar under the menu bar: the toolbar and its shadow are two rows). */
+enum { LS_DUI_B_DEFAULT = 1, LS_DUI_B_ON = 2, LS_DUI_B_OFF = 4, LS_DUI_B_FOCUS = 8, LS_DUI_B_FRAME = 16,
+       LS_DUI_B_BASE = 32 };
+int ls_dui_button(tui_surface *sf, tui_rect clip, int x, int y, int w, const char *label, int flags,
+                  tui_rect *hit);
+/* The width ls_dui_button takes for `label` with `w` 0. */
+int ls_dui_button_width(const char *label);
+/* A toolbar button at x on `row`, recorded in `hits` unless off. Answers
+   the cells to step on by (its width and a gap: one cell, two with
+   LS_DUI_B_FRAME / _BASE), 0 when it did not fit. The toolbar form of
+   ls_dui_tool; `row` is the label row, the edge rows are found from it. */
+int ls_dui_tbtn(tui_surface *sf, tui_rect row, int x, const char *label, int cmd, int flags,
+                ls_dui_hits_t *hits);
+/* An etched upright rule between groups of toolbar buttons at x: answers
+   the cells it took (2: the rule and a gap). */
+int ls_dui_tsep(tui_surface *sf, tui_rect row, int x);
+/* Dialog buttons in a row, right aligned on `row` with one-cell gaps, every
+   one at least `minw` wide (Win98's OK / Cancel width): labels[i] gets
+   command cmd0 + i; `def` is the default one (-1 none); `off` a bit per
+   button that is greyed; `flags` go to every one (LS_DUI_B_FRAME: two
+   cells between). Answers the x of the leftmost button. */
+int ls_dui_buttons(tui_surface *sf, tui_rect row, const char *const *labels, int n, int def, uint32_t off,
+                   int minw, int flags, int cmd0, ls_dui_hits_t *hits);
+
+/* ------------------------------------------------------ art on glass -- */
+
+/* Custom art made for the handheld's black screen (icons, dials, scenes,
+   graphs, maps) never sits on the scheme's face: it goes on black glass,
+   where the desk keeps its literal inks (ls_ink_keep). ls_dui_art puts a
+   sunken glass frame round `inside` (one cell out on every side) and
+   answers `inside`, black and kept. ls_dui_art_ground keeps `r` black
+   with no frame, for art that already sits in a section of its own (a
+   tile, a well's corner). Draw the art with literal TUI_ATTR colours, not
+   ls_ink roles: a role is the scheme's and would change from scheme to
+   scheme. Labels that belong to the art go on the glass, in its inks. */
+tui_rect ls_dui_art(tui_surface *sf, tui_rect inside);
+tui_rect ls_dui_art_ground(tui_surface *sf, tui_rect r);
+/* The one place art is named to the desk: `r` (cleared to black when
+   `clear`) is kept black glass, which the desk copies with the art's own
+   colour numbers and no scheme mapping (in the mono schemes too: Amber's
+   palette keeps the standard hues for art and folds only the rest), and
+   until ls_dui_art_end the scheme's roles are off, so ls_ink / ls_ink_hue
+   hand back the colours the art asks for. Nests. Every art helper
+   (ls_dui_art*, ls_df_art_*, ls_dab_art_*, ls_compass_art_draw) goes
+   through here. A no-op off the desk. */
+void ls_dui_art_begin(tui_surface *sf, tui_rect r, bool clear);
+void ls_dui_art_end(void);
+
+/* ------------------------------------------------- progress and quiet -- */
+
+/* A progress bar w cells wide at x, y: a sunken field whose done part
+   (permille 0..1000) is a band in the selection colours, `text` (NULL: the
+   percent) centred over it, each letter in the colours of the part it sits
+   on. permille < 0: nothing known yet, an empty field with the text. */
+void ls_dui_progress(tui_surface *sf, tui_rect clip, int x, int y, int w, int permille, const char *text);
+/* An empty state inside a well or a page: `line` (and `sub`, may be NULL)
+   centred in r, quiet, nothing else drawn. */
+void ls_dui_empty(tui_surface *sf, tui_rect r, const char *line, const char *sub);
+/* "Label:" right aligned in `lw` cells ending at x + lw - 1, then a
+   sunken one-row field of `fw` cells (0: to r's right edge) holding
+   `value` in `vattr`. Answers the field's inside. A form's row. */
+tui_rect ls_dui_prop(tui_surface *sf, tui_rect r, int x, int y, int lw, const char *label,
+                     const char *value, int fw, uint8_t vattr);
+
+/* --------------------------------------- a handheld key row, desk form -- */
+
+/* An app's row of ls_btn_t keys, as a desk program has them: one menu
+   (`title`) on the app's own menu bar holding every key, and one toolbar of
+   raised buttons under it with its shadow row; a key that does not fit the
+   toolbar is still in the menu. Labels read "New note" for {"NEW","NOTE"},
+   the key's letter marked. Answers the rows it took (3: bar, toolbar,
+   shadow). A choice or a click answers the key's index in `b`; the input
+   calls answer LS_DUI_NONE when they used the event, LS_DUI_PASS when not. */
+#define LS_DUI_KEYS_MAX 12
+typedef struct {
+    ls_dui_appbar_t bar;
+    ls_dui_hits_t hits;
+    char lab[LS_DUI_KEYS_MAX][40];
+    char sc[LS_DUI_KEYS_MAX][4];
+    uint8_t off[LS_DUI_KEYS_MAX];
+    int n;
+} ls_dui_keys_t;
+int  ls_dui_keys_draw(tui_surface *sf, tui_rect a, ls_dui_keys_t *k, const char *title, const ls_btn_t *b, int n,
+                      uint8_t hue);
+void ls_dui_keys_popup(tui_surface *sf, tui_rect area, ls_dui_keys_t *k);
+int  ls_dui_keys_key(ls_dui_keys_t *k, ls_tk_t tk, char ch);
+int  ls_dui_keys_tap(ls_dui_keys_t *k, int col, int row);
 
 /* -------------------------------------------------------- selection bits -- */
 

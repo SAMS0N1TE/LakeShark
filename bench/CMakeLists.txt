@@ -33,6 +33,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(FW  ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(APP ${FW}/components/lakeshark/apps)
+set(SIGID_DSP ${FW}/components/lakeshark/dsp/sigid_channel.c
+    ${FW}/components/lakeshark/dsp/sigid.c ${FW}/components/lakeshark/dsp/sigid_pack.c)
+add_executable(test_sigid tests/test_sigid.c tests/sigid_lr_fixture.c ${FW}/main/ls_sigid_lr.c
+    ${SIGID_DSP} ${FW}/main/ls_sigid_live.c ${FW}/components/lakeshark/dsp/spectrum.c)
+target_include_directories(test_sigid PRIVATE shims ${FW}/components/lakeshark/core ${FW}/components/lakeshark/dsp
+    ${FW}/components/lakeshark/board ${FW}/components/lakeshark/radio ${FW}/components/meshcore)
+target_compile_definitions(test_sigid PRIVATE SIGID_CARD="${FW}/data/sigid/sigs.txt"
+    SIGID_ADVERT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16")
+if(MINGW)
+    target_compile_options(test_sigid PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/p25pack/shims/posix.h)
+endif()
+target_link_libraries(test_sigid PRIVATE m)
+include(${FW}/cmake/ls_sigid_pack.cmake)
+ls_sigid_pack(test_sigid)
+add_test(NAME test_sigid COMMAND test_sigid)
 # LS_TEXT/LS_TXT (components/ls_textpack): on the host they are the literal itself.
 include_directories(${FW}/components/ls_textpack/include)
 
@@ -67,6 +82,8 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/ls_sweep_ui.c
     ${FW}/components/apps/tui/ls_ble_names.c
     ${FW}/app-sdk/lib/lap_ids_fmt.c
+    ${FW}/components/apps/tui/ls_deskframe.c   # the radio apps' desk menu bar and toolbar
+    ${FW}/components/apps/tui/ls_deskui.c
     ${FW}/components/apps/tui/ls_rid.c
     ${FW}/components/apps/tui/ls_rid_ui.c
     ${FW}/components/apps/tui/ls_drone_ui.c
@@ -304,6 +321,8 @@ function(ls_add_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+ls_add_test(test_ieee802154)
+
 # LSX, the LakeShark link: two engines over the loopback channel.
 set(LS_LSX_SRCS ${FW}/components/apps/tui/ls_lsx.c ${FW}/components/apps/tui/ls_lsx_crypto.c
     ${FW}/components/apps/tui/ls_lsx_loop.c ${FW}/components/apps/tui/ls_lsx_sync.c)
@@ -413,6 +432,8 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/ls_theme.c
     tools/lssim_field.c
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
+    ${FW}/components/apps/tui/screens/ext/labs_hunt.c
+    ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
     ${FW}/components/apps/tui/screens/ext/scr_subghz.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
@@ -546,6 +567,9 @@ target_include_directories(test_wifi_survey_rec PRIVATE ${FW}/app-sdk/apps/wifi_
 # HUNT's burst timing and SDR spectrum helpers (bh_hunt.c).
 ls_add_test(test_bughunt_core ${FW}/app-sdk/apps/bughunt/bh_core.c ${FW}/app-sdk/apps/bughunt/bh_tags.c ${FW}/app-sdk/apps/bughunt/bh_hunt.c ${FW}/app-sdk/lib/lap_dot11.c)
 target_include_directories(test_bughunt_core PRIVATE ${FW}/app-sdk/apps/bughunt ${FW}/app-sdk/lib ${FW}/app-sdk/include)
+ls_add_test(test_bughunt_window ${FW}/app-sdk/apps/bughunt/bh_window.c)
+target_include_directories(test_bughunt_window PRIVATE ${FW}/app-sdk/apps/bughunt ${FW}/app-sdk/include)
+
 ls_add_test(test_carrier_app ${FW}/app-sdk/apps/level/meter.c)
 target_include_directories(test_carrier_app PRIVATE ${FW}/app-sdk/apps/level)
 ls_add_test(test_iridium_app ${FW}/app-sdk/apps/iridium/irid.c)
@@ -834,6 +858,7 @@ target_include_directories(test_tui_keyboard PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_tui_wireless
     ${FW}/components/apps/tui/ls_compass_art.c
+    ${FW}/components/apps/tui/ls_deskui.c ${FW}/bench/shims/tui_desk_input_stubs.c   # its desk menu bar (ls_desk_appbar.h)
     ${FW}/components/apps/tui/screens/ext/scr_wireless.c
     ${FW}/bench/shims/ls_rterm_fake.c
     ${FW}/components/apps/tui/ls_wireless_history.c
@@ -890,6 +915,8 @@ add_executable(lssim
     tools/lssim_radio_preview.c
     tools/lssim_field.c
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
+    ${FW}/components/apps/tui/screens/ext/labs_hunt.c
+    ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
     ${FW}/components/apps/tui/screens/ext/scr_subghz.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
@@ -986,10 +1013,11 @@ add_executable(lssim
     tools/lssim_wd_atlas_seed.c
     ${FW}/components/apps/tui/screens/ext/scr_party.c
     ${FW}/components/apps/tui/party/party_core.c
+    ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_codec.c
     ${FW}/components/apps/tui/party/party_proto.c
     ${FW}/components/apps/tui/party/party_wd.c
     ${FW}/components/apps/tui/party/party_link_loop.c
-    tools/lssim_party.c
+    tools/lssim_party.c tools/lssim_party_audio.c
     ${FW}/components/apps/tui/ls_map.c ${FW}/components/apps/tui/ls_maptiles.c
     ${FW}/components/apps/tui/ls_map_ink.c
     ${FW}/components/apps/tui/ls_map_marks.c
@@ -1439,11 +1467,20 @@ target_include_directories(test_party_proto PRIVATE ${FW}/components/apps/tui)
 target_link_libraries(test_party_proto PRIVATE m)
 add_test(NAME test_party_proto COMMAND test_party_proto)
 # PARTY's core over the loopback link: roster, pings, merges, filters, own finds, files to the card.
-add_executable(test_party_core tests/test_party_core.c ${FW}/components/apps/tui/party/party_core.c
+add_executable(test_party_core tests/test_party_core.c tools/lssim_party_audio.c ${FW}/components/apps/tui/party/party_core.c
+    ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_codec.c
     ${FW}/components/apps/tui/party/party_proto.c ${FW}/components/apps/tui/party/party_link_loop.c)
 target_include_directories(test_party_core PRIVATE ${FW}/components/apps/tui)
 target_link_libraries(test_party_core PRIVATE m)
 add_test(NAME test_party_core COMMAND test_party_core)
+
+add_executable(test_party_voice tests/test_party_voice.c tools/lssim_party.c tools/lssim_party_audio.c
+    ${FW}/components/apps/tui/party/party_core.c ${FW}/components/apps/tui/party/party_proto.c
+    ${FW}/components/apps/tui/party/party_link_loop.c ${FW}/components/apps/tui/party/party_codec.c
+    ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_voice_console.c)
+target_include_directories(test_party_voice PRIVATE shims ${FW}/components/apps/tui)
+target_link_libraries(test_party_voice PRIVATE m)
+add_test(NAME test_party_voice COMMAND test_party_voice)
 
 ls_add_test(test_gps_nmea ${FW}/components/lakeshark/board/ls_gps.c
     ${FW}/components/lakeshark/core/ls_uart_claim.c)
@@ -1897,6 +1934,8 @@ ls_add_test(test_tui_music
     ${FW}/components/apps/tui/ls_picker.c
     ${FW}/components/apps/tui/ls_pixel_wf.c
     ${FW}/components/apps/tui/screens/ext/scr_music.c
+    ${FW}/components/apps/tui/ls_deskframe.c
+    ${FW}/components/apps/tui/ls_deskui.c
     ${FW}/components/apps/tui/ls_tui_ui.c
     ${FW}/components/apps/tui/ls_icons.c
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
@@ -2659,6 +2698,7 @@ foreach(route_ui_target test_tui_router test_tui_p25_screen test_tui_render_cost
     target_sources(${route_ui_target} PRIVATE shims/ls_route_hw_fake.c)
 endforeach()
 target_sources(test_tui_screens PRIVATE shims/ls_route_hw_fake.c)
+target_sources(test_tui_screens PRIVATE shims/radios_holder_stub.c)   # FM / RF SURVEY / COMPASS busy-SDR keys
 target_compile_definitions(test_tui_screens PRIVATE LS_ROUTE_FAKE_START_ONLY=1
     LS_FOX_DIR="${CMAKE_CURRENT_BINARY_DIR}/sim-sd/fox")
 
@@ -2874,7 +2914,8 @@ ls_add_test(test_sweep_runtime ${FW}/main/ls_sweep_runtime.c ${FW}/components/ap
 ls_add_test(test_sdio_rx_watchdog)
 ls_add_test(test_ble_link_observer ${FW}/main/ble_link_observer.c ${FW}/components/apps/tui/ls_rid.c)
 target_include_directories(test_ble_link_observer PRIVATE ${FW}/main ${LS_TUI_APP_INCLUDES})
-target_include_directories(test_sweep_runtime PRIVATE ${LS_TUI_APP_INCLUDES})
+target_sources(test_sweep_runtime PRIVATE ${FW}/components/lakeshark/radio/lr_reader_detect.c)
+target_include_directories(test_sweep_runtime PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark)
 
 target_compile_definitions(test_sweep_runtime PRIVATE LS_SWEEP_DIR="${CMAKE_CURRENT_BINARY_DIR}/sweep-runtime")
 
@@ -3830,6 +3871,11 @@ target_include_directories(test_lap_radio_io PRIVATE ${LAP_TUI} ${FW}/components
 target_link_libraries(test_lap_radio_io lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
 target_compile_definitions(test_lap_radio_io PRIVATE LS_LAP_SD_ROOT="lap-sd-io")
 add_test(NAME test_lap_radio_io COMMAND test_lap_radio_io)
+add_executable(test_lap_lr210 tests/test_lap_lr210.c ${LAP_API_TEST_SOURCES})
+target_include_directories(test_lap_lr210 PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_link_libraries(test_lap_lr210 lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
+target_compile_definitions(test_lap_lr210 PRIVATE LS_LAP_SD_ROOT="lap-sd-io")
+add_test(NAME test_lap_lr210 COMMAND test_lap_lr210)
 add_executable(test_lap_phase1 tests/test_lap_phase1.c ${LAP_API_TEST_SOURCES})
 target_include_directories(test_lap_phase1 PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
 target_link_libraries(test_lap_phase1 lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
@@ -3870,6 +3916,8 @@ set_tests_properties(test_lap_services26_examples PROPERTIES ENVIRONMENT "LS_BEN
 # API 2.7 capture over lssim: TAP (wide and handheld, heavy traffic) and the
 # WIFI WATCH / WIFI SURVEY apps on generated pcapng files.
 add_test(NAME test_lap_capture27 COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_capture27.py)
+# Store apps run on a 12 KB worker stack: no app function may take over half of it (BLE EXPLORER 2.2 save).
+add_test(NAME test_lap_app_stack_frames COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_app_stack_frames.py)
 add_test(NAME test_lap_wifi_apps COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_wifi_apps.py)
 set_tests_properties(test_lap_capture27 test_lap_wifi_apps PROPERTIES ENVIRONMENT "LS_BENCH_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -3973,7 +4021,8 @@ ls_add_test(test_tmach_timeline ${TMACH}/ls_tmach_timeline.c ${TMACH}/ls_decoded
 # ls_decoded readers: bounded scans per critical section, same answers.
 ls_add_test(test_decoded_next ${TMACH}/ls_decoded.c)
 # lssim draws TIME MACHINE from the real worker, fed by LSSIM_TMACH.
-target_sources(lssim PRIVATE ${TMACH}/ls_tmach.c ${TMACH}/ls_tmach_ring.c ${TMACH}/ls_tmach_clip.c
+ls_sigid_pack(lssim)
+target_sources(lssim PRIVATE ${SIGID_DSP} ${TMACH}/ls_tmach.c ${TMACH}/ls_tmach_ring.c ${TMACH}/ls_tmach_clip.c
     ${TMACH}/ls_tmach_timeline.c
     ${FW}/components/apps/tui/screens/ext/scr_tmach.c)
 get_target_property(lssim_sources lssim SOURCES)
@@ -3985,11 +4034,12 @@ if(NOT "${lssim_sources}" MATCHES "rec/rec_sidecar\\.c")
 endif()
 # The worker end to end: taps, WHAT WAS THAT?, the clip, the timeline link,
 # and replay through the real pager chains.
-ls_add_test(test_tmach_service ${TMACH}/ls_tmach.c ${TMACH}/ls_tmach_ring.c ${TMACH}/ls_tmach_clip.c
+ls_add_test(test_tmach_service ${SIGID_DSP} ${FW}/components/lakeshark/dsp/spectrum.c ${TMACH}/ls_tmach.c ${TMACH}/ls_tmach_ring.c ${TMACH}/ls_tmach_clip.c
     ${TMACH}/ls_tmach_timeline.c ${TMACH}/ls_decoded.c ${APP}/rec/rec_sidecar.c
     ${FW}/components/apps/tui/ls_tmach_decode.c ${APP}/fm/fm_dsp.c ${APP}/fm/pocsag.c
     ${APP}/fm/fm_mode_label.c ${FW}/components/apps/tui/experiments/pager_iq.c)
-target_include_directories(test_tmach_service PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark
+ls_sigid_pack(test_tmach_service)
+target_include_directories(test_tmach_service PRIVATE ${FW}/components/lakeshark/dsp ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark
     ${APP}/rec ${APP}/fm ${APP}/p25 ${FW}/components/apps/tui/experiments ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
 target_compile_definitions(test_tmach_service PRIVATE TMACH_DEFAULTS="${FW}/data/tmach/config.json")
 
@@ -4304,3 +4354,57 @@ endforeach()
 
 # The two packs suites share the lf_packs_root scratch folder: never run them at once.
 set_tests_properties(test_fault_packs test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+
+foreach(detector IN ITEMS lr_link_detect lr_reader_detect)
+    add_executable(test_${detector} tests/test_${detector}.c
+        ${FW}/components/lakeshark/radio/${detector}.c)
+    add_test(NAME test_${detector} COMMAND test_${detector})
+endforeach()
+
+add_executable(test_lr2021_survey tests/test_lr2021_survey.c
+    ${FW}/components/lakeshark/radio/lr_link_detect.c
+    ${FW}/components/lakeshark/radio/lr_reader_detect.c)
+add_test(NAME test_lr2021_survey COMMAND test_lr2021_survey)
+# Desk kit (ls_deskui.c, ls_deskframe.c): the shared button, tab and waterfall code and
+# the radio apps call it when drawn in a desk window, so every target that compiles one
+# of them needs the kit, plus stand-ins for the input and screen calls it makes when the
+# target has no touch layer or router of its own.
+# Tests that #include ls_tui_ui.c, a waterfall or a screen .c directly (not in SOURCES).
+set(_desk_include_tests test_character_mix_helpers test_falls_display test_files_safety
+    test_freqs_desk test_map_place_search test_radio_select test_radios_status
+    test_tui_button_centre test_tui_calls test_tui_keyboard test_tui_p25_calls test_tui_picker
+    test_tui_quick test_tui_waterfall_claim test_tui_waterfall_scale test_tui_waterfall_stall
+    test_wf_span_mark)
+get_property(_desk_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t IN LISTS _desk_targets)
+  get_target_property(_type ${t} TYPE)
+  if(NOT _type STREQUAL "EXECUTABLE")
+    continue()
+  endif()
+  get_target_property(_srcs ${t} SOURCES)
+  if("${_srcs}" MATCHES "(ls_tui_ui|ls_waterfall|scr_[a-z_]+|ls_audio_view|ls_deskframe)\\.c"
+     OR t IN_LIST _desk_include_tests)
+    if(NOT "${_srcs}" MATCHES "ls_deskui\\.c")
+      target_sources(${t} PRIVATE ${FW}/components/apps/tui/ls_deskui.c)
+    endif()
+    if(NOT "${_srcs}" MATCHES "ls_deskframe\\.c")
+      target_sources(${t} PRIVATE ${FW}/components/apps/tui/ls_deskframe.c)
+    endif()
+    if(t IN_LIST _desk_include_tests)
+      file(READ ${CMAKE_CURRENT_SOURCE_DIR}/tests/${t}.c _tsrc)
+      if(NOT _tsrc MATCHES "ls_tui_input_mods\\(void\\)[ \t\r\n]*{" AND
+         NOT "${_srcs}" MATCHES "(ls_tui_touch|ls_touch_none)\\.c")
+        target_sources(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/tui_desk_mods_stub.c)
+      endif()
+      if(NOT _tsrc MATCHES "ls_tui_screen_current\\(void\\)[ \t\r\n]*{")
+        target_sources(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/tui_desk_screen_stub.c)
+      endif()
+    endif()
+  endif()
+endforeach()
+# Two narrow tests reach the desk kit through a screen file; they stub their own parts of
+# ls_tui_ui.c, so they get only the two calls the kit makes (shims/desk_kit_ui_stub.c).
+target_sources(test_freqs_desk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/desk_kit_ui_stub.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/shims/ls_compact_none.c)
+target_sources(test_radios_status PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/desk_kit_ui_stub.c)
+target_compile_definitions(test_radios_status PRIVATE DESK_KIT_STUB_UNKEEP=1)

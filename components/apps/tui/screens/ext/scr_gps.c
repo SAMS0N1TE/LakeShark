@@ -14,6 +14,7 @@
 #include "../../ls_map.h"
 #include "../../ls_quick.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_desk_appbar.h"
 #include "../../ls_deskui.h"
 
 #include "ls_gps.h"
@@ -352,7 +353,40 @@ static void draw_wire(tui_surface *sf, tui_rect wire, const ls_gps_state_t *g)
 
 /* ----------------------------------------------------------------- draw -- */
 
+#if LS_TUI_HAS_COMPACT
+/* The desk window: GPS and View menus over one toolbar of the receiver's
+   keys; each is the key the handheld has. */
+static bool key(ls_tk_t k, char ch);
+static const char *const DESK_MENUS[] = { "GPS", "View" };
+static void desk_fill(int menu, ls_dui_menu_t *m)
+{
+    if (menu == 0) {
+        const char *on = ls_quick_state(&QUICK[0]), *rec = ls_quick_state(&QUICK[1]);
+        ls_dui_menu_item(m, "Receiver on", "G", LS_DAB_CH('g'), on && !strcmp(on, "ON") ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Record the track", "R", LS_DAB_CH('r'), (rec && !strcmp(rec, "ON") ? LS_DUI_CHECK : 0) | (s_busy ? LS_DUI_OFF : 0));
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Here on MAP", "M", LS_DAB_CH('m'), 0);
+        ls_dui_menu_item(m, "Options...", "O", LS_DAB_CH('o'), 0);
+    } else {
+        ls_dui_menu_item(m, "Satellite sky", "V", LS_DAB_CH('v'), s_sky_mode ? LS_DUI_CHECK : 0);
+        ls_dui_menu_rule(m);
+        ls_dui_menu_item(m, "Previous satellite", "K", LS_DAB_CH('k'), s_sky_count ? 0 : LS_DUI_OFF);
+        ls_dui_menu_item(m, "Next satellite", "J", LS_DAB_CH('j'), s_sky_count ? 0 : LS_DUI_OFF);
+    }
+}
+static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_GREEN };
+#endif
+
+static void draw_body(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
+{
+    draw_body(sf, area);
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact()) ls_dab_end(sf, area, &DAB);
+#endif
+}
+
+static void draw_body(tui_surface *sf, tui_rect area)
 {
     /* Static and in PSRAM: the snapshot carries both satellite tables, and
        this runs on the TUI task's internal-RAM stack. */
@@ -381,19 +415,21 @@ static void draw(tui_surface *sf, tui_rect area)
            the receiver and the track log in group boxes; the state line in
            the window's status bar. */
         tui_fill(sf, area, ' ', A(TUI_WHITE, TUI_BLACK));
-        const ls_btn_t vb = {"VIEW", s_sky_mode ? "SKY" : "DETAILS", 'v', false, false, false};
-        const ls_btn_t ob = {"OPTIONS", "GPS", 'o', false, false, false};
-        const int wv = ls_key1_width(&vb), wo = ls_key1_width(&ob);
-        const int qx = area.w - wv - wo - 2;
-        s_quick_rect = tui_rect_make(area.x, area.y, qx > 10 ? qx : area.w, 1);
-        ls_quick_draw_posture(sf, s_quick_rect, true, QUICK, N_QUICK);
-        if (qx > 10) {
-            s_view_hit = tui_rect_make(area.x + qx, area.y, wv, 1);
-            ls_key1_draw(sf, area, s_view_hit.x, area.y, &vb, false);
-            s_options_hit = tui_rect_make(area.x + qx + wv + 1, area.y, wo, 1);
-            ls_key1_draw(sf, area, s_options_hit.x, area.y, &ob, false);
-        } else s_view_hit = s_options_hit = tui_rect_make(0, -1, 0, 0);
-        body = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 1);
+#if LS_TUI_HAS_COMPACT
+        char qv[N_QUICK][16];
+        ls_btn_t tb[N_QUICK + 2];
+        for (int i = 0; i < N_QUICK; i++) {
+            const char *v = ls_quick_state(&QUICK[i]);
+            snprintf(qv[i], sizeof(qv[i]), "%s", v ? v : "");
+            for (char *c = qv[i]; *c; c++) if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+            tb[i] = (ls_btn_t){ QUICK[i].key == 'm' ? "Map" : QUICK[i].label, qv[i][0] ? qv[i] : NULL, QUICK[i].key, false, s_busy && QUICK[i].key == 'r', false };
+        }
+        tb[N_QUICK] = (ls_btn_t){ "View", s_sky_mode ? "sky" : "details", 'v', s_sky_mode, false, false };
+        tb[N_QUICK + 1] = (ls_btn_t){ "Options", NULL, 'o', false, false, false };
+        s_quick_rect = s_view_hit = s_options_hit = tui_rect_make(0, -1, 0, 0);
+        body = ls_dab_frame(sf, area, &DAB, tb, N_QUICK + 2, ls_gps_fix_current(&g, esp_timer_get_time()) ? "fix" : "no fix");
+        body = tui_rect_make(body.x + 1, body.y, body.w - 2, body.h);
+#endif
         char state[60], health[80];
         state_line(state, sizeof(state), &g);
         ls_tui_status_set(state, NULL);
@@ -554,6 +590,9 @@ static void enter(void)
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+#endif
     if(k==LS_TK_CHAR && ls_opt_key(&GPS_CTX,ch)) return true;
     if(s_busy && k==LS_TK_CHAR && (ch=='r'||ch=='R')) return true;
     if(k==LS_TK_CHAR && (ch=='v'||ch=='V')) {s_sky_mode=!s_sky_mode;return true;}
@@ -569,6 +608,9 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
+#endif
     if(tui_rect_contains(s_options_hit,col,row)) {ls_opt_open(&GPS_CTX);return true;}
     if(s_sky_drawn) {
         int i=ls_skyview_touch(col,row);

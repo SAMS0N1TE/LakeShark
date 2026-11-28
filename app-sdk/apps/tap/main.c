@@ -1771,6 +1771,7 @@ static void help_screen(void)
         " wlan_radio.channel radiotap.dbm_antsignal eapol",
         " btle btle.advertising_address",
         " btcommon.eir_ad.entry.device_name btcommon.eir_ad.entry.company_id",
+        " btcommon.eir_ad.entry.uuid_16",
         " == != > < >= <= contains matches in {..}   && || !   and or not ( )",
         " wlan.fc.type_subtype == 0x08 && wlan.ssid contains \"Lake\"",
         "A bare field is true when the frame has it; == and contains keep case, matches does not.", "",
@@ -2392,6 +2393,6 @@ static void leave(void)
     pk = NULL; arena = chunk = marks = sbuf = fbuf = NULL; view = NULL; lines = NULL; stats = NULL; arrive = NULL; fl.ent = NULL;
 }
 
-LAP_APP(.id = "tap", .name = "TAP", .sub = "packet sniffer", .version = "1.2.2", .author = "LakeShark",
+LAP_APP(.id = "tap", .name = "TAP", .sub = "packet sniffer", .version = "1.2.3", .author = "LakeShark",
         .icon = LAP_ICON_WAVE, .color = LAP_CYAN, .flags = LAP_CAP_RADIO_RX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

@@ -53,7 +53,7 @@ static const scheme_t SCHEMES[] = {
     {"High Contrast", K, WB, WB, K, YB, WB, WB, K, CB, WB, B, K, CB, K, WB, YB, K, YB, GB, YB, RB, CB, MB, K, CB, W, "Terminal Bay"},
     {"Teal", B, WB, K, W, K, WB, KB, WB, C, W, KB, WB, C, K, W, TUI_RED, K, CB,
      TUI_GREEN, TUI_YELLOW, TUI_RED, TUI_BLUE, TUI_MAGENTA, WB, C, KB, "Classic"},
-    {"Amber phosphor", K, Y, Y, K, YB, YB, Y, K, YB, YB, K, K, Y, K, Y, WB, K, YB, YB, YB, RB, YB, YB, K, Y, Y, "Amber"},
+    {"Amber phosphor", K, Y, Y, K, YB, YB, Y, K, YB, YB, K, K, Y, K, Y, YB, K, YB, YB, YB, RB, YB, YB, K, Y, Y, "Amber desk"},
     {"Night", B, WB, W, K, WB, CB, B, WB, TUI_MAGENTA, W, B, WB, TUI_MAGENTA, WB, B, CB, K, CB, GB, YB, RB, CB, MB,
      WB, TUI_MAGENTA, W, "Night"},
     /* The other TUI themes, each on the dark Bay layout with its own title colour. */
@@ -80,13 +80,27 @@ static const ls_tui_theme_t s_theme_classic = {
     .palette = {0x0000, 0x80A2, 0x0A43, 0x59E0, 0x1191, 0x68CF, 0x0249, 0xAD97,
                 0x3A09, 0xFB4D, 0x6F0F, 0xFE4A, 0x6DBF, 0xDC5F, 0x5F1C, 0xF7BF},
 };
+/* Amber on the desk (owner 11-25: a theme must not recolour custom art).
+   The amber phosphor's black and its two ambers, where the scheme's roles
+   live, and Terminal Bay's standard hues everywhere else: art on black
+   glass keeps its greens, cyans and reds, and the desk folds everything
+   else an app draws onto the ambers (dk_theme_mono, ls_desk_compat.c). */
+static const ls_tui_theme_t s_theme_amber_desk = {
+    .name = "Amber desk",
+    .desc = "amber chrome and words, art in its own colours",
+    .palette = {0x0000, 0xB249, 0x4C6B, 0xB3C3, 0x3B74, 0x8AD4, 0x3C73, 0xAD97,
+                0x3A09, 0xFB4D, 0x6F0F, 0xFE4A, 0x6DBF, 0xDC5F, 0x5F1C, 0xF7BF},
+};
 const ls_tui_theme_t *dk_scheme_theme(int i)
 {
     const char *name = dk_scheme_palette(i);
     if (!name) return NULL;
+    if (!strcmp(name, s_theme_amber_desk.name)) return &s_theme_amber_desk;
     return !strcmp(name, s_theme_classic.name) ? &s_theme_classic : ls_tui_theme_by_name(name);
 }
-bool dk_theme_own(const ls_tui_theme_t *t) { return t == &s_theme_classic; }
+bool dk_theme_own(const ls_tui_theme_t *t) { return t == &s_theme_classic || t == &s_theme_amber_desk; }
+bool dk_theme_light(const ls_tui_theme_t *t) { return t == &s_theme_classic; }
+bool dk_theme_mono(const ls_tui_theme_t *t) { return t == &s_theme_amber_desk; }
 
 static const char *const ITEMS[DK_IT_COUNT] = {
     "Desktop", "Title bar, active", "Title bar, inactive", "Menu", "Selected items", "Window",
@@ -207,6 +221,10 @@ int dk_contrast(uint8_t fg, uint8_t bg) { return cr_build() ? s_cr[fg & 15][bg &
 uint8_t dk_fit(uint8_t fg, uint8_t bg, int min)
 {
     fg &= 15; bg &= 15;
+    /* A one-hue scheme: the shell's words are its hue (art on glass is drawn
+       in literals and keeps its own). */
+    if (dk_theme_mono(ls_tui_get_theme()) && fg != K)
+        fg = (fg & TUI_BRIGHT) || fg == W ? YB : Y;
     if (!cr_build() || s_cr[fg][bg] >= min) return TUI_ATTR(fg, bg);
     const uint8_t twin = (uint8_t)(fg ^ TUI_BRIGHT);
     if (s_cr[twin][bg] >= min) return TUI_ATTR(twin, bg);

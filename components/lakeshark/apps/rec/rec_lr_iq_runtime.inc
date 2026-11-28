@@ -255,7 +255,7 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
 static void iq_replay(const char *path,int dbm,char *result,size_t len)
 {
     uint32_t hz;size_t bytes;
-    if(rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
+    if(s_replay_clean && rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
         replay_stage("Decoding the recording");
         fsk_pkt_rf_t rf={0};
         const size_t n=fsk_pkt_iq16_edges((const int16_t *)s_iq_data,bytes/4,REC_LR_IQ_RATE,s_iq_pkt_edges,IQ_PKT_EDGES,&rf);

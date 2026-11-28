@@ -21,6 +21,7 @@ typedef struct {
     char channel[16], identity[41]; /* RID aircraft Basic ID only; no operator fields */
     float rssi_dbm, peak_dbm, db_per_10s, hits_per_second;
     bool calibrated; /* false: SDR relative dB, never pass off dBFS as dBm */
+    unsigned link_rate_hz, link_score, link_channels, link_hits, channel_hits, cadence_percent;
     ls_dw_trend_t trend;
     ls_dw_confidence_t confidence;
     int64_t first_us, last_us;

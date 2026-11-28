@@ -2172,6 +2172,18 @@ int main(int argc, char **argv)
     lssim_ota_publish();          /* what main/ls_ota.c publishes on the board */
     _Static_assert(N_APPS <= LS_TUI_MAX_SCREENS, "Simulator apps must fit the registry");
     void ls_lap_sim_tile(ls_app_t *tile);
+    /* LSSIM_DESK_OPEN=detector (any SD app's id): the board registers a card
+       app under its own id, the simulator has one card-app slot ("lap") that
+       runs the app LAPSIM names. Name it, so the window below opens on it. */
+    if (getenv("LSSIM_DESK_OPEN") && !getenv("LAPSIM")) {
+        bool builtin = false;
+        for (int i = 0; i < N_APPS; i++) if (!strcmp(APPS[i].id, getenv("LSSIM_DESK_OPEN"))) builtin = true;
+        if (!builtin) {
+            static char lapsim_env[64];
+            snprintf(lapsim_env, sizeof(lapsim_env), "LAPSIM=%s", getenv("LSSIM_DESK_OPEN"));
+            putenv(lapsim_env);
+        }
+    }
     for (int i = 0; i < N_APPS; i++) {
         ls_app_t app = APPS[i];
         if (!strcmp(app.id, "lap")) ls_lap_sim_tile(&app);
@@ -2394,7 +2406,10 @@ int main(int argc, char **argv)
            LSSIM_DESK_SIZE=WxH sizes it instead (an app window: the smallest preset
            at least that big), LSSIM_DESK_PRESET=0..3 Small, Medium, Large, Maximized. */
         if (getenv("LSSIM_DESK_OPEN")) {
-            const int id = ls_desk_open_app(getenv("LSSIM_DESK_OPEN"));
+            int id = ls_desk_open_app(getenv("LSSIM_DESK_OPEN"));
+            /* an SD app: the card-app slot it runs in (see LAPSIM above) */
+            if (id < 0 && getenv("LAPSIM") && !strcmp(getenv("LAPSIM"), getenv("LSSIM_DESK_OPEN")))
+                id = ls_desk_open_app("lap");
             int ww = 0, wh = 0;
             ls_shim_time_advance(1000000);              /* the opening zoom has ended by the shot */
             frame(8);

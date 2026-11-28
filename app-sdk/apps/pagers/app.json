@@ -1,0 +1,6 @@
+{
+  "category": "radio",
+  "group": "field",
+  "version": "1.1.0",
+  "description": "Scan US paging and restaurant channels or monitor one frequency. Decode POCSAG and FLEX from I/Q, review pages and capcodes, and log messages to the SD card."
+}

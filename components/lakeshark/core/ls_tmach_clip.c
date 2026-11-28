@@ -43,6 +43,14 @@ int ls_tm_clip_format(char *out, size_t len, const ls_tm_clip_meta_t *m)
     if (n < 3 || strcmp(out + n - 3, "\n}\n")) { out[0] = 0; return 0; }
     n -= 3;
     char iq[sizeof(m->iq)], dec[sizeof(m->decoder)];
+    char label[2*sizeof(m->sigid.label)];
+    size_t used = 0;
+    for (size_t j = 0; j < sizeof(m->sigid.label)-1 && m->sigid.label[j]; j++) {
+        unsigned char c = m->sigid.label[j];
+        if (c == '"' || c == '\\') label[used++] = '\\';
+        label[used++] = c < 0x20 ? ' ' : c;
+    }
+    label[used] = 0;
     safe(iq, sizeof(iq), m->iq);
     safe(dec, sizeof(dec), m->decoder);
     const int k = snprintf(out + n, len - (size_t)n,
@@ -64,13 +72,15 @@ int ls_tm_clip_format(char *out, size_t len, const ls_tm_clip_meta_t *m)
         "  \"lon\": %.6f,\n"
         "  \"alt_m\": %.1f,\n"
         "  \"decoder\": \"%s\",\n"
+        "  \"sigid_label\": \"%s\",\n"
+        "  \"sigid_confidence\": %u,\n"
         "  \"gaps\": %lu\n"
         "}\n",
         LS_TM_CLIP_FORMAT, LS_TM_CLIP_VERSION, iq, ls_tm_fmt_name(m->iq_fmt),
         m->center_hz, m->pairs, (unsigned long)m->src_rate, ls_tm_fmt_name(m->src_fmt),
         (unsigned)m->decim, m->start_us, m->end_us, m->saved_us,
         m->fix ? "true" : "false", m->fix ? m->lat : 0.0, m->fix ? m->lon : 0.0,
-        m->fix ? (double)m->alt_m : 0.0, dec, (unsigned long)m->gaps);
+        m->fix ? (double)m->alt_m : 0.0, dec, label, (unsigned)m->sigid.confidence, (unsigned long)m->gaps);
     if (k < 0 || (size_t)k >= len - (size_t)n) { out[0] = 0; return 0; }
     return n + k;
 }
@@ -98,7 +108,10 @@ static void str_of(const char *in, const char *key, char *dst, size_t cap)
     const char *p = value_of(in, key);
     if (!p || *p != '"') return;
     size_t j = 0;
-    for (p++; *p && *p != '"' && j + 1 < cap; p++) dst[j++] = *p;
+    for (p++; *p && *p != '"' && j + 1 < cap; p++) {
+        if (*p == '\\' && (p[1] == '"' || p[1] == '\\')) p++;
+        dst[j++] = *p;
+    }
     dst[j] = 0;
 }
 
@@ -144,6 +157,9 @@ bool ls_tm_clip_parse(const char *in, ls_tm_clip_meta_t *out)
     out->lon = f_of(in, "lon");
     out->alt_m = (float)f_of(in, "alt_m");
     str_of(in, "decoder", out->decoder, sizeof(out->decoder));
+    str_of(in, "sigid_label", out->sigid.label, sizeof(out->sigid.label));
+    int64_t confidence = i64_of(in, "sigid_confidence");
+    if (confidence >= 0 && confidence <= 100) out->sigid.confidence = confidence;
     out->gaps = (uint32_t)i64_of(in, "gaps");
     /* A clip the upsampler cannot play is not a clip. */
     if ((out->iq_fmt != LS_TM_FMT_CS8 && out->iq_fmt != LS_TM_FMT_CS16) ||

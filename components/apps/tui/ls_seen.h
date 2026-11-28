@@ -50,6 +50,7 @@ uint32_t ls_seen_dropped(void);
 /* Producers. Nonblocking and bounded; a full queue counts a drop. */
 void ls_seen_observe(const uint8_t mac[6], uint8_t type, uint8_t source, uint8_t category,
                      int rssi, bool validated, bool flood, uint8_t section, int64_t now);
+/* INT8_MIN marks cadence evidence without a measured signal level. */
 void ls_seen_drone(unsigned band, unsigned channel, unsigned rate_guess, int rssi,
                    unsigned hits_per_min, int64_t now);
 /* Drone watch's alert: the app's while it watches LS_SEEN_DRONE, else the

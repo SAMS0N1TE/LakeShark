@@ -18,6 +18,8 @@
 
 #include "../../ls_tui.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskui.h"
+#include "../../ls_deskframe.h"
 #include "apps/rec/rec_state.h"
 #include "apps/rec/rec_watch.h"
 #include "../../ls_picker.h"
@@ -259,6 +261,10 @@ static void draw_facts(tui_surface *sf, tui_rect a, const rec_hub_status_t *st)
         tui_put_char(sf, a, a.x + 13, a.y + 1, LS_TUI_SHADE_FULL, hot);
 
     snprintf(buf, sizeof(buf), "%.4f MHz", (double)st->freq_hz / 1e6);
+    if (ls_dui_desk()) {                 /* a desk window: the frequency on a VFD */
+        row(sf, a, 2, "frequency", "", val);
+        ls_dui_vfd(sf, tui_rect_make(a.x + 13, a.y + 2, (int)strlen(buf) + 2, 1), buf, LS_DUI_VFD_CYAN | LS_DUI_VFD_SMALL);
+    } else
     row(sf, a, 2, "frequency", buf, val);
 
     row(sf, a, 3, "receiver", st->receiver_streaming ? "streaming" : "stopped",
@@ -303,6 +309,18 @@ static void level_scale(int width)
     }
 }
 
+/* A chart's box: on the desk an etched group with the chart's rows on black
+   glass (chart() draws at x+1, y+1, w-2, h-5); elsewhere the house panel. */
+static void rec_chart_box(tui_surface *sf, tui_rect a, const char *title, const char *caption)
+{
+    if (!ls_dui_desk()) { ls_panel_box(sf, a, title, TUI_CYAN); return; }
+    ls_dui_group(sf, a, caption);
+    if (a.h < 7 || a.w < 24) return;
+    const tui_rect g = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 5);
+    tui_fill(sf, g, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    ls_ink_keep(g);
+}
+
 static void draw_level(tui_surface *sf, tui_rect a, const rec_hub_status_t *st,
                        bool sampled)
 {
@@ -312,7 +330,7 @@ static void draw_level(tui_surface *sf, tui_rect a, const rec_hub_status_t *st,
     const uint8_t on   = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
     char buf[48];
 
-    ls_panel_box(sf, a, "LEVEL", TUI_CYAN);
+    rec_chart_box(sf, a, "LEVEL", "Level");
     if (a.h < 7 || a.w < 24) return;
 
     if (sampled) level_scale(a.w - 2);
@@ -322,8 +340,14 @@ static void draw_level(tui_surface *sf, tui_rect a, const rec_hub_status_t *st,
     const int threshold = s_head >= 0 ? s_thresh[s_head] : 0;
 
     const int h = a.h - 5;
-    chart(sf, a, a.x + 1, a.y + 1, a.w - 2, h, s_mag, s_thresh, lo, top,
-          threshold, on, hot, val);
+    /* On the desk the chart is art on glass: its own literal inks, not the
+       scheme's good / warn / bad, which change from scheme to scheme. */
+    const bool lit = ls_dui_desk();
+    LS_DF_ART(sf, tui_rect_make(a.x + 1, a.y + 1, a.w - 2, h),
+              chart(sf, a, a.x + 1, a.y + 1, a.w - 2, h, s_mag, s_thresh, lo, top, threshold,
+                    lit ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : on,
+                    lit ? TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK) : hot,
+                    lit ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : val));
 
     LS_SNPRINTF(t_scr_rec_level_d_trigger_d, buf, sizeof(buf), "level %d  trigger %d",
              level, threshold);
@@ -343,7 +367,7 @@ static void draw_rate(tui_surface *sf, tui_rect a, const rec_hub_status_t *st)
     const uint8_t dim = LS_ATTR_DIM;
     const uint8_t on  = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
 
-    ls_panel_box(sf, a, "RX RATE", TUI_CYAN);
+    rec_chart_box(sf, a, "RX RATE", "Receive rate");
     if (a.h < 7 || a.w < 24) return;
 
     int lo, top;
@@ -351,8 +375,9 @@ static void draw_rate(tui_surface *sf, tui_rect a, const rec_hub_status_t *st)
     if (top < lo + 8) top = lo + 8;
 
     const int h = a.h - 5;
-    chart(sf, a, a.x + 1, a.y + 1, a.w - 2, h, s_rate, NULL, lo, top, -1,
-          on, on, dim);
+    /* On the desk the chart is art on glass: its own literal inks. */
+    LS_DF_ART(sf, tui_rect_make(a.x + 1, a.y + 1, a.w - 2, h),
+              chart(sf, a, a.x + 1, a.y + 1, a.w - 2, h, s_rate, NULL, lo, top, -1, on, on, LS_ATTR_DIM));
 
     const int now = (s_head >= 0) ? s_rate[s_head] : 0;
     char cap[80];
@@ -430,22 +455,41 @@ static void draw(tui_surface *sf, tui_rect area)
     if(st.captures || st.phase==REC_CAPTURING)
         ls_time_render_stamp_at(stamp,sizeof(stamp),0,(int64_t)st.capture_uptime_s*1000000);
     else snprintf(stamp,sizeof(stamp),"-- / no capture");
+    const bool desk = ls_dui_desk() && area.w >= 60;
+    if (desk) {
+        /* A desk window: the start time is the group's caption, ARM a key
+           at its foot; no handheld slab of a button. */
+        snprintf(buf, sizeof(buf), "Capture, started %s", stamp);
+        ls_dui_group(sf, area, buf);
+    } else {
     snprintf(buf,sizeof(buf),"CAPTURE START %s",stamp);
     tui_put_str(sf,area,area.x,area.y,buf,dim);
     area.y++;area.h--;
+    }
     s_blink++;
 
-    tui_box(sf, area, "CAPTURE", frame);
+    if (!desk) tui_box(sf, area, "CAPTURE", frame);
 
     tui_rect body = tui_rect_make(area.x + 1, area.y + 1,
                                   area.w - 2, area.h - 2);
     if (body.h < 6 || body.w < 14) return;
+    if (desk) { body.x++; body.w -= 2; }      /* a cell inside the group each side */
 
     const int foot = (body.h > 10) ? 1 : 0;
     int usable = body.h - foot;
 
     s_btn.w = 0;
-    if (usable >= REC_BTN_H + 8) {
+    if (desk) {
+        const bool active = st.phase == REC_ARMED || st.phase == REC_CAPTURING;
+        const ls_btn_t arm = { active ? "STOP" : "ARM", active ? "capture" : "wait for a signal", 0, active, false };
+        const int y = body.y + body.h - 1;
+        const int w = ls_key1_draw(sf, body, body.x + 1, y, &arm, false);
+        s_btn = tui_rect_make(body.x + 1, y, w, 1);
+        const char *d = rec_dir();
+        snprintf(buf, sizeof(buf), "to %s", d ? d : "?");
+        tui_put_str(sf, body, body.x + w + 3, y, buf, LS_ATTR_DIM);
+        usable = body.h - 1;
+    } else if (usable >= REC_BTN_H + 8) {
         draw_button(sf, tui_rect_make(body.x, body.y + usable - REC_BTN_H,
                                       body.w, REC_BTN_H),
                     st.phase == REC_ARMED || st.phase == REC_CAPTURING);
@@ -484,7 +528,7 @@ static void draw(tui_surface *sf, tui_rect area)
         }
     }
 
-    if (foot) {
+    if (foot && !desk) {
         const char *d = rec_dir();
         snprintf(buf, sizeof(buf), "to %s", d ? d : "?");
         tui_put_str(sf, area, area.x + 2, area.y + area.h - 2, buf, dim);
@@ -613,6 +657,7 @@ static void replay_draw(tui_surface *sf,tui_rect a)
     const bool on_cc=player_on_cc();
     if(subghz_file_is_iq(&player.file)) snprintf(title,sizeof(title),"REPLAY / LR2021 I/Q");
     else snprintf(title,sizeof(title),"REPLAY / %s %s",on_cc?"CC1101":ls_rsel_name(LS_RSEL_LORA),ook?"OOK":"FSK");
+    if(ls_dui_desk())ls_dui_group(sf,a,title); else
     ls_panel_box(sf,a,title,TUI_CYAN);
     ls_motion_busy(sf,a,player.waiting);
     const uint8_t ink=TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK);
@@ -620,6 +665,14 @@ static void replay_draw(tui_surface *sf,tui_rect a)
     char text[112];
     tui_put_str(sf,a,a.x+2,a.y+1,name,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
     LS_SNPRINTF(t_scr_rec_4f_mhz_s_0f, text,sizeof(text),"%.4f MHz  |  %s  |  %+.0f dBm nominal",player.file.freq_hz/1e6,subghz_file_is_iq(&player.file)?"I/Q 125 kS/s":ook?"RAW OOK":"RAW FSK",(double)replay_dbm());
+    if(ls_dui_desk()){
+        /* A desk window: the frequency on a VFD, the rest after it. */
+        char mhz[24];snprintf(mhz,sizeof(mhz),"%.4f MHz",player.file.freq_hz/1e6);
+        const int vw=(int)strlen(mhz)+2;
+        ls_dui_vfd(sf,tui_rect_make(a.x+2,a.y+2,vw,1),mhz,LS_DUI_VFD_CYAN|LS_DUI_VFD_SMALL);
+        const char *rest=strchr(text,'|');
+        if(rest)tui_put_str(sf,a,a.x+3+vw,a.y+2,rest,ls_ink(LS_INK_TEXT,ink));
+    } else
     tui_put_str(sf,a,a.x+2,a.y+2,text,ink);
     if(subghz_file_is_iq(&player.file))LS_SNPRINTF(t_scr_rec_2f_ms_lu_i, text,sizeof(text),"%.2f ms | %lu I/Q pairs | auto replay rate",player.file.span_us/1000.,(unsigned long)player.file.iq_samples);
     else LS_SNPRINTF(t_scr_rec_2f_ms_d_edges, text,sizeof(text),"%.2f ms  |  %d edges  |  one transmission",player.file.span_us/1000.,player.file.edges);
@@ -627,6 +680,7 @@ static void replay_draw(tui_surface *sf,tui_rect a)
     if(a.h>=15 && player.n && player.preview_us) {
         replay_trace=tui_rect_make(a.x+3,a.y+6,a.w-6,a.h-12);
         if(replay_trace.h>12)replay_trace.h=12;
+        LS_DF_ART_BEGIN(sf,replay_trace);   /* the trace on glass, in its own inks */
         tui_put_str(sf,a,a.x+2,a.y+5,LS_TEXT(t_scr_rec_stored_pulses_high_low, "STORED PULSES: HIGH / LOW"),ink);
         /* This sweep indicates worker activity, not measured RF position.
            Pulse geometry stays fixed while the palette and cursor move. */
@@ -671,10 +725,12 @@ static void replay_draw(tui_surface *sf,tui_rect a)
             for(int y=replay_trace.y;y<replay_trace.y+replay_trace.h;y++)
                 tui_put_char(sf,a,replay_trace.x+head,y,y==head_y?'+':':',glow_ink);
         }
+        LS_DF_ART_END();
         LS_SNPRINTF(t_scr_rec_0_2f_ms_first, text,sizeof(text),"0 -> %.2f ms  (first %d/%d edges)",player.preview_us/1000.,player.n,player.file.edges);
         tui_put_str(sf,a,a.x+2,replay_trace.y+replay_trace.h,text,LS_ATTR_DIM);
         int32_t v=player.edges[player.selected];
         LS_SNPRINTF(t_scr_rec_tap_trace_d_s, text,sizeof(text),"Tap trace: #%d %s %lu us",player.selected+1,v>0?"HIGH":"LOW",(unsigned long)(v<0?-(int64_t)v:v));
+        if(ls_dui_desk() && !strncmp(text,"Tap trace:",10)){memmove(text+6,text+9,strlen(text+9)+1);memcpy(text,"Picked",6);}
         tui_put_str(sf,a,a.x+2,replay_trace.y+replay_trace.h+1,text,ink);
     }
     if(player.waiting)LS_SNPRINTF(t_scr_rec_c_working_1fs_one, text,sizeof(text),"%c Working %.1fs - one bounded send",ls_motion_pip(true),(esp_timer_get_time()-player.started)/1e6);

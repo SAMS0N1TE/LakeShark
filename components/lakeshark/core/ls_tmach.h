@@ -7,7 +7,7 @@
    its consumer, narrow or wide (lr_wf_set_capture_tap). The taps copy into a lock
    free stage and return; a worker task (core 0, low priority) decimates
    into the PSRAM ring, keeps the tape and the timeline, and writes clips.
-   Off, the taps are one atomic load.
+   Signal ID sees the same blocks even when this recorder is off.
 
    Memory: the ring (budget_kb, PSRAM, from the first sample after it is
    switched on) plus 2 x 256 KB of stage; freed when switched off, and when
@@ -82,6 +82,7 @@ typedef struct {
     uint32_t replay_no, replay_found;
     /* timeline */
     uint32_t tl_version, tl_count;
+    ls_tm_id_t last_sigid;        /* last_clip's match, empty if unavailable */
 } ls_tm_status_t;
 
 /* Board: taps, worker. Safe to call once at boot. */

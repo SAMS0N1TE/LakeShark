@@ -57,6 +57,7 @@
 #include "ls_task_reap.h"
 #include "settings.h"
 #include "ls_panel.h"
+#include "ls_board.h"
 
 #include "esp_app_desc.h"
 #include "esp_timer.h"
@@ -104,6 +105,11 @@ static const char *TAG = "ota";
 #elif CONFIG_LS_EDITION_NET
 #define OTA_DIR       "/tdp4net/"
 #define BOARD_NAME    "T-Display-P4-NET"
+#elif defined(LS_BOARD_OTA_DIR)
+/* A board with its own folder (the ESP32-P4-NANO, desktop and headless
+   builds; ls_board.h). A saved /tdp4/ URL moves here (url_load). */
+#define OTA_DIR       LS_BOARD_OTA_DIR
+#define BOARD_NAME    LS_BOARD_OTA_NAME
 #else
 #define OTA_DIR       "/tdp4/"
 #define BOARD_NAME    "T-Display-P4"

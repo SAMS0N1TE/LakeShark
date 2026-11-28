@@ -62,6 +62,8 @@ typedef struct {
     ls_rfs_ch_t ch[LS_RFS_CH_MAX];
     /* The last complete pass. */
     float level[LS_RFS_CH_MAX], floor[LS_RFS_CH_MAX];
+    uint32_t busy_hits[LS_RFS_CH_MAX], valid_samples[LS_RFS_CH_MAX];
+    float threshold_db;
     uint32_t occ, heard;     /* bit masks */
     uint32_t pass_serial;    /* bumps once per pass */
     int64_t pass_us;

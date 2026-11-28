@@ -27,6 +27,10 @@ static bool endpoint_present(const char *id, char *owner, size_t cap, bool *seen
     ls_radio_endpoint_info_t *info = &cached[slot];
     /* Radio owners may hold the registry while doing IO. Never wait in draw. */
     if (ls_radio_endpoint_try_get(id, info) == LS_RADIO_OK) had[slot] = true;
+    /* No answer yet this boot and the registry busy (an SDR app reading
+       through it): wait a little, once, rather than tell the user to plug
+       in the RTL-SDR FM is streaming from (LR bench 11-28). */
+    else if (!had[slot] && ls_radio_endpoint_get_within(id, info, 20) == LS_RADIO_OK) had[slot] = true;
     *seen = had[slot] || info->present;
     if (!info->present) return false;
     if (info->leased) snprintf(owner, cap, "%s", info->owner);

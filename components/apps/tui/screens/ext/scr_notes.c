@@ -401,6 +401,26 @@ static int draw_line(tui_surface *sf, tui_rect clip, int x, int y, int w, const 
     return rows ? rows : 1;
 }
 
+/* A view's keys: on the desk one Note menu and one toolbar of raised
+   buttons (keys.c's desk form), elsewhere the raised key row. Answers the
+   rows the keys took. */
+#if LS_TUI_HAS_COMPACT
+static EXT_RAM_BSS_ATTR ls_dui_keys_t s_dkeys;
+static bool s_desk;
+#endif
+static int keys_bar(tui_surface *sf, tui_rect a, const ls_btn_t *b, int n)
+{
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) {
+        s_desk = true;
+        return ls_dui_keys_draw(sf, a, &s_dkeys, "Note", b, n, TUI_CYAN);
+    }
+#endif
+    const int bar_h = ls_btn_raised_height(a, n);
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), b, n, button_focus);
+    return bar_h;
+}
+
 /* The emblem: a page of the notebook with the pen beside it. The lines are
    lit for the notes on the card, up to three, so the picture is the count;
    the pen walks the lines only while the card is being read or written,
@@ -484,25 +504,31 @@ static void draw_list(tui_surface *sf, tui_rect a)
     /* COMPASS APP was the fourth key here; it is on HOME and still on C. */
     ls_btn_t buttons[] = {{"NEW", "NOTE", 'n', false, false}, {"FIND", find, 'f', s_filter[0] != 0, false},
                           {"OPEN", total ? "READ" : NULL, 'o', false, !total}};
-    int bar_h;
+    int bar_h = 0;
     if (ls_tui_compact()) {      /* the keys first, under the menu bar */
-        bar_h = 0;
-        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 1), buttons, 3, button_focus);
-        a = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 1);
+        const int kh = keys_bar(sf, a, buttons, 3);
+        a = tui_rect_make(a.x + 1, a.y + kh, a.w - 2, a.h - kh - 1);
     }
-    const int head_h = list_header(sf, a, total);
+    const int head_h = ls_dui_desk() ? 0 : list_header(sf, a, total);
     a = tui_rect_make(a.x, a.y + head_h, a.w, a.h - head_h);
     if (!ls_tui_compact()) {
     bar_h = ls_btn_raised_height(a, 3);
     ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 3, button_focus);
     }
     tui_rect panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - foot_h());
-    char title[40]; snprintf(title, sizeof(title), "%d SAVED", ls_notes_count());
+    char title[40];
+    if (ls_dui_desk()) snprintf(title, sizeof(title), "Notes: %d on the card", ls_notes_count());
+    else snprintf(title, sizeof(title), "%d SAVED", ls_notes_count());
     panel_frame(sf, panel, title, TUI_CYAN);
     s_list_area = tui_rect_make(panel.x + 2, panel.y + 2, panel.w - 8, panel.h - 3);
     const int per = 3, rows = s_list_area.h / per;
     s_row_count = 0;
-    if (!total) {
+    if (!total && ls_dui_desk()) {
+#if LS_TUI_HAS_COMPACT
+        ls_dui_empty(sf, s_list_area, ls_notes_scanning() ? "Reading the SD card..." : s_filter[0] ? "No note title matches."
+                     : "Nothing on the card yet.", s_filter[0] ? NULL : "New starts one. Notes are plain text in /sdcard/notes.");
+#endif
+    } else if (!total) {
         const char *lines[] = { ls_notes_scanning() ? "Reading the SD card..." : s_filter[0] ? "No note title matches." :
                                 "Nothing on the card yet.", "", "Notes are plain text files in",
                                 "/sdcard/notes on the card." };
@@ -541,8 +567,10 @@ static void draw_list(tui_surface *sf, tui_rect a)
             tui_put_str(sf, panel, cx, y, c, ls_ink_hue(TUI_ATTR((n.checks_open ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT, TUI_BLACK)));
         }
     }
-    tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y, '^', LS_ATTR_DIM);
-    tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y + s_list_area.h - 1, 'v', LS_ATTR_DIM);
+    if (total || !ls_dui_desk()) {
+        tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y, '^', LS_ATTR_DIM);
+        tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y + s_list_area.h - 1, 'v', LS_ATTR_DIM);
+    }
     foot_line(sf, a, s_feedback[0] ? s_feedback : ls_notes_status());
 }
 
@@ -553,8 +581,8 @@ static void draw_read(tui_surface *sf, tui_rect a)
                           {"GO TO", "COMPASS", 'g', false, !s_info.has_place},
                           {armed ? "SURE?" : "TRASH", armed ? "TAP AGAIN" : NULL, 't', armed, false},
                           {"BACK", "LIST", 'b', false, false}};
-    const int bar_h = ls_btn_raised_height(a, 5);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 5, button_focus);
+    const int bar_h = keys_bar(sf, a, buttons, 5);
+    if (ls_dui_desk()) a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 1);
     tui_rect panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - foot_h());
     panel_frame(sf, panel, NULL, TUI_CYAN);
     s_read_area = tui_rect_make(panel.x + 2, panel.y + 1, panel.w - 4, panel.h - 2);
@@ -579,10 +607,13 @@ static void draw_read(tui_surface *sf, tui_rect a)
             const int y0 = s_read_area.y + row;
             if (row >= 0 && y0 + MAP_ROWS <= s_read_area.y + s_read_area.h) {
                 tui_rect box = tui_rect_make(s_read_area.x, y0, s_read_area.w, MAP_ROWS);
+#if LS_TUI_HAS_COMPACT
+                if (ls_dui_desk()) ls_dui_art_ground(sf, box);     /* the map keeps its own inks in the well */
+#endif
                 ls_map_preview(sf, box, lat, lon);
                 int px, py;
                 if (ls_map_preview_point(lat, lon, box, &px, &py))
-                    tui_put_char(sf, box, px, py, '+', ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+                    tui_put_char(sf, box, px, py, '+', TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));   /* the map's own ink */
             }
             row += MAP_ROWS; total += MAP_ROWS;
         }
@@ -603,8 +634,8 @@ static void draw_edit(tui_surface *sf, tui_rect a)
                           {"INSERT", "DATA", 'i', false, false},
                           {"KEYS", ls_keypad_present() ? "KB ON" : s_dock ? "ON" : "OFF", 'k',
                            dock_shown(), ls_keypad_present()}};
-    const int bar_h = ls_btn_raised_height(a, 3);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 3, button_focus);
+    const int bar_h = keys_bar(sf, a, buttons, 3);
+    if (ls_dui_desk()) a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 1);
     tui_rect body = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - foot_h());
     int dock_h = dock_shown() ? ls_keydock_height(body) : 0;
     s_dock_area = tui_rect_make(body.x, body.y + body.h - dock_h, body.w, dock_h);
@@ -648,8 +679,8 @@ static void draw_map(tui_surface *sf, tui_rect a)
     ls_btn_t buttons[] = {{"SAVE", "PICTURE", 's', false, ls_map_render_busy()}, {"ZOOM", "-", '-', false, false},
                           {"ZOOM", "+", '+', false, false}, {"HERE", "GPS", 'h', false, false},
                           {"CANCEL", NULL, 'x', false, false}};
-    const int bar_h = ls_btn_raised_height(a, 5);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 5, button_focus);
+    const int bar_h = keys_bar(sf, a, buttons, 5);
+    if (ls_dui_desk()) a = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 1);
     tui_rect box = tui_rect_make(a.x + 1, a.y + bar_h + 1, a.w - 2, a.h - bar_h - 3);
     if (ls_tui_compact()) box = ls_dui_glass(sf, tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h));
     s_map_area = box;
@@ -657,7 +688,7 @@ static void draw_map(tui_surface *sf, tui_rect a)
     ls_map_preview(sf, box, lat, lon);
     int px, py;
     if (ls_map_preview_point(lat, lon, box, &px, &py))
-        tui_put_char(sf, box, px, py, '+', ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+        tui_put_char(sf, box, px, py, '+', TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));   /* the map's own ink */
     char line[100];
     /* ls_map_status() is NULL when the map is fine; a NULL under %s took the
        board down on the first finished frame. */
@@ -683,12 +714,18 @@ static void draw(tui_surface *sf, tui_rect a)
     /* A tick made while the last tick was still saving: save it now. */
     if (s_view == V_READ && s_tb.dirty && s_loaded && !s_save_ticket && !s_trash_ticket &&
         esp_timer_get_time() - s_last_edit_us > 1000000) save_now();   /* a second apart, so a failing card is not hammered */
+#if LS_TUI_HAS_COMPACT
+    s_desk = false;
+#endif
     switch (s_view) {
     case V_LIST: draw_list(sf, a); break;
     case V_READ: draw_read(sf, a); break;
     case V_EDIT: draw_edit(sf, a); break;
     case V_MAP:  draw_map(sf, a); break;
     }
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) ls_dui_keys_popup(sf, a, &s_dkeys);
+#endif
 }
 
 /* ---------------------------------------------------------------- input -- */
@@ -790,6 +827,13 @@ static bool edit_key(ls_tk_t k, char ch)
 
 static bool key(ls_tk_t k, char ch)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_keys_key(&s_dkeys, k, ch);
+        if (r >= 0) { action(r); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     if (s_view == V_EDIT) {
         if (k == LS_TK_CHAR || k == LS_TK_ENTER || k == LS_TK_BACKSPACE || k == LS_TK_TAB ||
             k == LS_TK_LEFT || k == LS_TK_RIGHT || k == LS_TK_UP || k == LS_TK_DOWN ||
@@ -853,6 +897,13 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+#if LS_TUI_HAS_COMPACT
+    if (s_desk) {
+        const int r = ls_dui_keys_tap(&s_dkeys, col, row);
+        if (r >= 0) { if (r < s_dkeys.n && !s_dkeys.off[r]) action(r); return true; }
+        if (r == LS_DUI_NONE) return true;
+    }
+#endif
     const int b = ls_btn_hit(col, row);
     if (b >= 0) { action(b); return true; }
     if (s_view == V_EDIT) {
