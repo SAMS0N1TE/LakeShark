@@ -110,6 +110,7 @@
 #include "compact_ui.h"
 #include "ls_i2c.h"
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include <math.h>
 /**/
 #include "ls_version.h"
@@ -2209,8 +2210,15 @@ static const char *imu_pose_word(ls_imu_pose_t p)
 
     case LS_IMU_UP:    return "portrait          -> rotation 0";
     case LS_IMU_DOWN:  return "portrait inverted -> rotation 2";
-    case LS_IMU_LEFT:  return "landscape         -> rotation 1";
-    case LS_IMU_RIGHT: return "landscape other   -> rotation 3";
+    /* The TFT glass swaps the two landscapes (#31, ls_imu_pose_quarter). */
+    case LS_IMU_LEFT:
+    case LS_IMU_RIGHT: {
+        const ls_panel_desc_t *glass = ls_profile_panel();
+        const bool other = p == LS_IMU_RIGHT;
+        return ls_imu_pose_quarter(p, glass && glass->kind == LS_PANEL_KIND_HI8561) == 1
+            ? (other ? "landscape other   -> rotation 1" : "landscape         -> rotation 1")
+            : (other ? "landscape other   -> rotation 3" : "landscape         -> rotation 3");
+    }
     default:           return "flat - gravity says nothing about rotation";
     }
 }

@@ -13,6 +13,9 @@ bool lr20xx_stream_source2_active(void) { return false; }
 static bool levels[16], outputs[16], ready;
 static unsigned low_delay, high_delay;
 static esp_err_t init_result;
+/* Settings > GPS as stored, read before settings_init(). */
+static bool gps_on = true;
+bool settings_peek_gps_on(void) { return gps_on; }
 
 LS_CASE(a_capability_reached_through_the_expander_still_counts)
 {
@@ -85,6 +88,20 @@ LS_CASE(boot_enables_active_low_rails_and_releases_resets)
                  "boot drove IO5 - that is the Ethernet PHY reset");
     LS_CHECK(low_delay >= pdMS_TO_TICKS(30));
     LS_CHECK(high_delay >= pdMS_TO_TICKS(100));
+}
+
+LS_CASE(gps_off_in_settings_leaves_the_module_in_standby_at_boot)
+{
+    memset(levels, 1, sizeof(levels));
+    memset(outputs, 0, sizeof(outputs));
+    init_result = ESP_OK;
+    gps_on = false;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    LS_CHECK_MSG(outputs[9] && !levels[9],
+                 "GPS Off, but boot drove IO11 GPS_WAKE_UP high - the module tracks");
+    gps_on = true;
+    LS_EQ_INT(ls_board_hw_early_init(), ESP_OK);
+    LS_CHECK(outputs[9] && levels[9]);
 }
 
 LS_CASE(c6_control_uses_bank_one_bit_four)

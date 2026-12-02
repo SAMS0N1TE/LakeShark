@@ -613,7 +613,7 @@ static void draw_compose(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st)
 
 /* A node row you can actually hit with a thumb. */
 
-static int node_row_h(bool compact) { return (compact || ls_tui_is_wide()) ? 1 : 3; }
+static int node_row_h(bool compact) { return (compact || (ls_tui_is_wide() && !ls_tui_touchkeys_wide())) ? 1 : 3; }
 
 /* Which node a row belongs to, from the rect the list was drawn in. Draw and
    hit test both go through this so they cannot disagree. */
@@ -1636,25 +1636,52 @@ static void page_tabs(tui_surface *sf, tui_rect r)
                     A(DIM_FG, TUI_BLACK));
 }
 
+/* TOUCH KEYS: the bottom row as four tall keys - the two pages, the
+   transmit switch (red while armed) and OPTIONS - in their own hit slot. */
+enum { TK_CHAT, TK_NODES, TK_TX, TK_OPT, TK_N };
+static void touch_keys(tui_surface *sf, tui_rect r)
+{
+    const bool armed = ls_mesh_tx_enabled();
+    const ls_btn_t k[TK_N] = {
+        { "CHAT",  NULL, 0, s_page == PAGE_CHAT,  false, false },
+        { "NODES", NULL, 0, s_page == PAGE_NODES, false, false },
+        { armed ? "TX ARMED" : "TX SAFE", ls_mesh_running() ? (armed ? "tap to disarm" : "tap to arm") : "mesh stopped",
+          0, armed, false, false },
+        { "OPTIONS", NULL, 0, false, false, false },
+    };
+    /* safe is the good state and green; armed lights red */
+    const uint8_t hues[TK_N] = { TUI_CYAN, TUI_MAGENTA, armed ? TUI_RED : TUI_GREEN, TUI_WHITE };
+    s_opt_tab = tui_rect_make(0, -1, 0, 0);
+    for (int i = 0; i < PAGE__COUNT; i++) s_page_tab[i] = tui_rect_make(0, -1, 0, 0);
+    ls_btn_bar_grid_slot(sf, r, k, TK_N, -1, LS_BTN_SLOT_QUICK, 1, hues);
+}
+
 static void draw_landscape(tui_surface *sf, tui_rect area,
                            const ls_mesh_stats_t *st, uint32_t now)
 {
+    const bool tk = ls_tui_touchkeys_wide();
+    const int kh = tk ? ls_btn_raised_height(area, TK_N) : 1;
     tui_rect head = tui_rect_make(area.x, area.y, area.w, 1);
-    tui_rect tabs = tui_rect_make(area.x, area.y + area.h - 1, area.w, 1);
-    tui_rect body = tui_rect_make(area.x, area.y + 1, area.w, area.h - 2);
+    tui_rect tabs = tui_rect_make(area.x, area.y + area.h - kh, area.w, kh);
+    tui_rect body = tui_rect_make(area.x, area.y + 1, area.w, area.h - 1 - kh);
 
     header(sf, head, st);
-    page_tabs(sf, tabs);
+    if (tk) touch_keys(sf, tabs);
+    else page_tabs(sf, tabs);
 
     switch (s_page) {
     case PAGE_CHAT: {
         /* Feed and a compact node rail. The rail is a quarter of the width -
            enough for an id and a signal meter, which is what you glance at
            while typing. */
-        const int railw = body.w / 4 < 22 ? body.w / 4 : 22;
-        const int scopeh = body.h >= 14 ? 5 : 0;   /* only when there is room */
-        tui_rect feed = tui_rect_make(body.x, body.y, body.w - railw, body.h - 3);
-        tui_rect comp = tui_rect_make(body.x, body.y + feed.h, body.w - railw, 3);
+        /* TOUCH KEYS: a rail wide enough for whole names, and a compose
+           box a finger lands on. */
+        const int railmax = tk ? 44 : 22;
+        const int railw = body.w / 4 < railmax ? body.w / 4 : railmax;
+        const int scopeh = body.h >= 14 ? (tk ? 8 : 5) : 0;   /* only when there is room */
+        const int comph = tk ? 5 : 3;
+        tui_rect feed = tui_rect_make(body.x, body.y, body.w - railw, body.h - comph);
+        tui_rect comp = tui_rect_make(body.x, body.y + feed.h, body.w - railw, comph);
         tui_rect rail = tui_rect_make(body.x + body.w - railw, body.y,
                                       railw, body.h - scopeh);
         tui_rect scope = tui_rect_make(body.x + body.w - railw,
@@ -2544,6 +2571,23 @@ static bool touch(int col, int row)
 
     /* Landscape: the tab strip is the bottom row, and it is the one thing
        worth hit-testing here - the rest of the page is a display. */
+    if (ls_tui_touchkeys_wide()) {
+        switch (ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK)) {
+        case TK_CHAT: case TK_NODES:
+            s_page = (mesh_page_t)ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
+            s_edit_field = -1; s_detail = false; s_inspect_page = false;
+            return true;
+        case TK_TX:
+            if (!ls_mesh_running()) {
+                flash(LS_TEXT(t_scr_mesh_not_running_start_it, "not running - start it in OPTIONS or type /start"));
+                return true;
+            }
+            act_set_tx(!ls_mesh_tx_enabled());
+            return true;
+        case TK_OPT: ls_opt_open(&CTX_MESH); return true;
+        default: break;
+        }
+    }
 
     if (s_opt_tab.w > 0 && tui_rect_contains(s_opt_tab, col, row)) {
         ls_opt_open(&CTX_MESH);

@@ -84,14 +84,19 @@ LS_CASE(option_numeric_setters_keep_fractional_frequency_and_integer_validation)
     o_fsk_set(&row, 256); LS_EQ_UINT(fsk_requests, 1);
 }
 
-/* SPECTRUM left LORA LABS (the RF LAB app has it on every radio): MODE never
-   lands on the worker's sweep, and leaves it for PACKETS when RF SURVEY or
-   COMPASS left the worker sweeping. */
-LS_CASE(mode_cycle_skips_the_sweep_and_leaves_it_for_packets)
+/* Every lab is a card on the LABS page, HUNT and ZIGBEE marked LR2021, and
+   the card picked on the way back is the lab just left. SPECTRUM (RF SURVEY
+   or COMPASS left the worker sweeping) comes back to PACKETS. */
+LS_CASE(every_lab_is_a_card_and_the_page_returns_to_the_one_left)
 {
-    LS_EQ_INT(next_mode(LS_LAB_PACKETS), LS_LAB_BEARING);
-    LS_EQ_INT(next_mode(LS_LAB_BEARING), LS_LAB_GFSK);
-    LS_EQ_INT(next_mode(LS_LAB_GFSK), LS_LAB_POCSAG);
-    LS_EQ_INT(next_mode(LS_LAB_POCSAG), LS_LAB_PACKETS);
-    LS_EQ_INT(next_mode(LS_LAB_SPECTRUM), LS_LAB_PACKETS);
+    LS_EQ_INT(C_N, 6);
+    LS_CHECK(!strcmp(CARDS[C_HUNT].name, "HUNT") && CARDS[C_HUNT].lr && CARDS[C_ZIGBEE].lr && !CARDS[C_POCSAG].lr);
+    s_x = X_NONE;
+    s.mode = LS_LAB_GFSK;     LS_EQ_INT(card_now(), C_GFSK);
+    s.mode = LS_LAB_POCSAG;   LS_EQ_INT(card_now(), C_POCSAG);
+    s.mode = LS_LAB_BEARING;  LS_EQ_INT(card_now(), C_BEARING);
+    s.mode = LS_LAB_SPECTRUM; LS_EQ_INT(card_now(), C_PACKETS);
+    s_x = X_HUNT;   LS_EQ_INT(card_now(), C_HUNT);
+    s_x = X_ZIGBEE; LS_EQ_INT(card_now(), C_ZIGBEE);
+    s_x = X_NONE;
 }

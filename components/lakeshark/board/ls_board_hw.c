@@ -25,6 +25,9 @@
 #if LS_HAS_IO_EXPANDER
 #include "ls_xl9535.h"
 #endif
+#ifdef LS_BOARD_XL_GPS_WAKE
+#include "settings.h"
+#endif
 
 static const char *TAG = "board_hw";
 
@@ -286,9 +289,11 @@ esp_err_t ls_board_hw_early_init(void)
 #ifdef LS_BOARD_XL_GPS_WAKE
     /* The L76K's WAKE_UP: low is standby. The vendor drives it high as an
        output; left an input, its level is whatever the board's resistors
-       make it. Not fatal: nothing at boot needs the GPS. */
+       make it. Driven as Settings > GPS says: high woke the module on every
+       boot with GPS Off, and nothing put it back. Not fatal: nothing at
+       boot needs the GPS. */
     {
-        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, true);
+        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, settings_peek_gps_on());
         if (wake != ESP_OK)
             ESP_LOGW(TAG, "GPS wake: %s", esp_err_to_name(wake));
     }

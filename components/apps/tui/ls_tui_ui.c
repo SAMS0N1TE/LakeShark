@@ -30,7 +30,7 @@ void ls_safe_line(tui_surface *sf, tui_rect area, int row,
 
 typedef struct { int16_t x0, y0, x1, y1; } hit_t;
 
-#define BTN_SLOTS 3
+#define BTN_SLOTS 4
 /* A button stops getting wider. At file scope because
    ls_btn_compact_fits has to answer for the same button the renderer
    will draw, and a second copy of this number is a second chance for
@@ -630,7 +630,9 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
     const int max_h = raised ? 7 : 5;
     if (row_h > max_h) row_h = max_h;
     int cell_w = bar.w / per_row;
-    if (cell_w > BTN_MAX_W) cell_w = BTN_MAX_W;
+    /* TOUCH KEYS: a key grows with the bar, up to a thumb and a half. */
+    const int max_w = ls_tui_touchkeys_wide() ? 44 : BTN_MAX_W;
+    if (cell_w > max_w) cell_w = max_w;
     if (cell_w < 3 || row_h < 1) return;
 
     for (int i = 0; i < n && i < MAX_HITS; i++) {
@@ -888,6 +890,9 @@ int ls_btn_raised_height(tui_rect area, int n)
     const bool wide = area.w > area.h * 2;
     int height = wide ? (!ls_tui_keyboard_mode() && area.h >= 20 ? 4 : 3)
                       : area.h >= 48 ? 7 : 5;
+    /* TOUCH KEYS: 14 px rows on a 6 inch panel make a 3-row key 4 mm
+       tall. Seven rows is 9 mm, a fingertip; five where the pane is short. */
+    if (ls_tui_touchkeys_wide()) height = area.h >= 36 ? 7 : 5;
     if (height * rows > area.h / 3) height = area.h / (3 * rows);
     if (height < 1) height = 1;
     return height * rows < area.h ? height * rows : area.h;
@@ -1128,9 +1133,20 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
         }
     }
 
+    /* TOUCH KEYS: the width is the room. Fewer, fuller rows of tiles, up to
+       eight across, before a third row that stands half empty. */
+    const bool tk = ls_tui_touchkeys_wide();
+    if (tk) {
+        const int fits = area.h / 14;
+        for (int c = cols + 1; fits >= 1 && rows > 1 && c <= 8 && c <= n; c++) {
+            const int r = (n + c - 1) / c;
+            if (area.w / c < LS_ICON_COLS + 8) break;
+            if (r < rows && r <= fits) { cols = c; rows = r; }
+        }
+    }
     int tw = area.w / cols;
     int th = area.h / rows;
-    if (th > TILE_MAX_H) th = TILE_MAX_H;
+    if (th > (tk ? 18 : TILE_MAX_H)) th = tk ? 18 : TILE_MAX_H;
     if (th < 4) {
 
         rows = area.h / 4;

@@ -290,6 +290,9 @@ void settings_set_update_check(bool daily);
    app asks. Settings > Auto data: packs for where the board is are fetched by
    themselves on Wi-Fi (the default) or only from GET DATA FOR HERE. */
 bool settings_get_gps_on(void);
+/* Same value, readable before settings_init(): the expander sets the GPS
+   wake pin long before that. */
+bool settings_peek_gps_on(void);
 void settings_set_gps_on(bool on);
 bool settings_get_auto_data(void);
 void settings_set_auto_data(bool on);
@@ -323,6 +326,9 @@ void settings_set_keyboard_dim(bool on);
 bool settings_get_keyboard_light(void);
 void settings_set_keyboard_light(bool on);
 void settings_set_daylight(bool on);
+/* TOUCH KEYS: the finger-sized landscape (ls_tui_set_touchkeys). */
+bool settings_get_touchkeys(void);
+void settings_set_touchkeys(bool on);
 
 /* HOME widget IDs are defined in home_widget_pref.h. Getter is RAM-only;
  * false means selection was not accepted by the deferred persistence path. */
