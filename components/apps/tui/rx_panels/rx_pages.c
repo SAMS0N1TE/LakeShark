@@ -67,11 +67,12 @@ int rx_pages_controls(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf,
     char center[32];
     snprintf(center, sizeof(center), "%s %d/%d", v->open ? "LIST" : "OPEN",
              count ? v->sel + 1 : 0, count);
-    const char *labels[] = {"UP", center, "DOWN"};
-    const bool enabled[] = {v->sel > 0, count > 0, v->sel + 1 < count};
-    for (int i = 0; i < 3; ++i) {
-        int x0 = area.x + area.w * i / 3;
-        int x1 = area.x + area.w * (i + 1) / 3;
+    const char *labels[] = {"UP", center, "DOWN", v->full ? "SPLIT" : "FULL"};
+    const bool enabled[] = {v->sel > 0, count > 0, v->sel + 1 < count, true};
+    const int keys = v->can_full && !v->open ? 4 : 3;
+    for (int i = 0; i < keys; ++i) {
+        int x0 = area.x + area.w * i / keys;
+        int x1 = area.x + area.w * (i + 1) / keys;
         tui_rect box = tui_rect_make(x0, area.y + area.h - height, x1 - x0, height);
         v->hit[i] = box;
         uint8_t attr = enabled[i] ? TUI_ATTR(TUI_BLACK, TUI_CYAN)
@@ -297,10 +298,11 @@ bool rx_pages_key(rx_pages_t *v, const rx_pages_src_t *src, ls_tk_t k)
 
 bool rx_pages_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row)
 {
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         if (!tui_rect_contains(v->hit[i], col, row)) continue;
         if (i == 0) rx_pages_move(v, src, -1);
         else if (i == 2) rx_pages_move(v, src, 1);
+        else if (i == 3) v->full = !v->full;
         else if (src->count() > 0) v->open = !v->open;
         return true;
     }

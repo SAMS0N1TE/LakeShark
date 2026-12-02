@@ -405,6 +405,10 @@ static void bri_preview(int v)
     display_ctl_preview_user(v);
     s_bri_unsaved = true;
 }
+/* TOUCH KEYS: tall keys across a landscape screen (ls_tui_screen.h). */
+static void tkeys_show(char *b, size_t n) { snprintf(b, n, "%s", ls_tr(ls_tui_touchkeys() ? "large" : "standard")); }
+static void tkeys_next(void) { ls_tui_set_touchkeys(!ls_tui_touchkeys()); }
+static int  tkeys_on(void)   { return ls_tui_touchkeys(); }
 static int mute_on(void)      { return audio_is_muted(); }
 static int rotlock_on(void)   { return !settings_get_auto_rotate(); }
 static int day_on(void)       { return ls_tui_daylight(); }
@@ -488,11 +492,13 @@ static const item_t QUICK_ITEMS[] = {
     { .label = "Mute",        .show = mute_show,    .next = mute_next,    .on = mute_on, .warn = true },
     { .label = "Screen lock", .show = lock_show,    .next = lock_next },
     { .label = "Rotate lock", .show = rotlock_show, .next = rotlock_next, .on = rotlock_on },
+    { .label = "Touch keys",  .show = tkeys_show,   .next = tkeys_next,   .on = tkeys_on },
 };
 static const item_t DISPLAY_ITEMS[] = {
     { .label = "Theme",     .show = theme_show, .next = theme_next },
     { .label = "Daylight",  .show = day_show,   .next = day_next, .on = day_on },
     { .label = "Font",      .show = font_show,  .next = font_next },
+    { .label = "Touch keys", .show = tkeys_show, .next = tkeys_next, .on = tkeys_on },
     { .label = "Auto dim",  .show = dim_show,   .next = dim_next, .on = dim_on },
     { .label = "Dim after", .show = dimt_show,  .next = dimt_next, .step = dimt_step, .pct = dimt_pct },
     { .label = "Screen off", .show = ls_lock_off_show, .next = ls_lock_off_next, .step = ls_lock_off_step },
@@ -1051,25 +1057,31 @@ static void draw_root(tui_surface *sf, tui_rect body)
 {
     const int q = COUNT(QUICK_ITEMS);
     const bool wide = ls_tui_is_wide() && body.w >= 70;
+    /* TOUCH KEYS: a wider quick column, taller switches, cards to the floor */
+    const bool tk = ls_tui_touchkeys_wide();
     tui_rect left = body, right = body;
     if (wide) {
-        left.w = body.w * 2 / 5 > 44 ? 44 : body.w * 2 / 5;
+        const int lmax = tk ? 60 : 44;
+        left.w = body.w * 2 / 5 > lmax ? lmax : body.w * 2 / 5;
         right = tui_rect_make(body.x + left.w + 1, body.y, body.w - left.w - 1, body.h);
     }
     status_line(sf, left, left.y);
     /* the line is a way into POWER as well as a reading */
     hit_add(tui_rect_make(left.x, left.y, left.w, 1), -1, SETP_POWER);
     int y = left.y + 1;
-    const int lh = body.h >= 40 || wide ? 4 : 3;
+    const int lh = tk ? 7 : body.h >= 40 || wide ? 4 : 3;
     /* volume and brightness as the radio screens' slider cards (volume in
-       SOUND's colour, brightness in DISPLAY's), then mute, lock and rotate */
-    /* three across when each has room for its name, else a row each */
+       SOUND's colour, brightness in DISPLAY's), then the switches */
+    /* two across when each has room for its name, else a row each */
     const bool across = left.w >= 45;
-    const int cw = left.w / 3;
+    const int cw = left.w / 2;
+    const int nsw = q - 2;
+    const int quick_h = across ? (nsw + 1) / 2 * lh : nsw * 3;
     /* the cards as tall as the radio screens' where the column has the
        room; on a short pane a row each with the meter */
-    int sh = (left.y + left.h - y - (across ? lh : 9)) / 2;
-    if (sh > (wide || body.h >= 60 ? 8 : 6)) sh = wide || body.h >= 60 ? 8 : 6;
+    int sh = (left.y + left.h - y - quick_h) / 2;
+    const int shmax = tk ? 12 : wide || body.h >= 60 ? 8 : 6;
+    if (sh > shmax) sh = shmax;
     for (int i = 0; i < 2; i++) {
         const tui_rect a = tui_rect_make(left.x, y, left.w, sh >= 5 ? sh : lh);
         if (sh >= 5) lv_draw(sf, a, &QUICK_ITEMS[i], i, i == 0 ? TUI_MAGENTA : TUI_CYAN);
@@ -1079,19 +1091,19 @@ static void draw_root(tui_surface *sf, tui_rect body)
     }
     for (int i = 2; i < q; i++) {
         const int k = i - 2;
-        const tui_rect a = across ? tui_rect_make(left.x + k * cw, y, k == 2 ? left.w - 2 * cw : cw, lh)
+        const tui_rect a = across ? tui_rect_make(left.x + (k % 2) * cw, y + k / 2 * lh, k % 2 ? left.w - cw : cw, lh)
                                   : tui_rect_make(left.x, y + k * 3, left.w, 3);
         row_draw(sf, a, &QUICK_ITEMS[i], i, TUI_CYAN, s_sel == i);
         hit_add(a, i, -1);
     }
-    y += across ? lh : 9;
+    y += quick_h;
     /* the six cards: a column in portrait, a grid beside the quick ones in landscape */
     tui_rect area = wide ? right : tui_rect_make(body.x, y, body.w, body.y + body.h - y);
     if (area.h < 3) return;
     const int cols = wide ? (area.w >= 90 ? 3 : 2) : (area.h / N_CARDS >= LS_ICON_ROWS + 2 ? 1 : 2);
     const int rows = (N_CARDS + cols - 1) / cols;
     int ch = area.h / rows;
-    if (ch > 12) ch = 12;
+    if (ch > (tk ? 26 : 12)) ch = tk ? 26 : 12;
     const int cwid = area.w / cols;
     for (int c = 0; c < N_CARDS; c++) {
         const int col = c % cols, row = c / cols;
@@ -1111,6 +1123,7 @@ static const struct { const char *label, *what; } HELP[] = {
     { "Mute", "Silences the speaker without losing the volume." },
     { "Screen lock", "Locks touch and keys until the unlock gesture." },
     { "Rotate lock", "Holds the screen the way it is when the board turns." },
+    { "Touch keys", "Large: in landscape the tabs, BACK and HELP become tall keys along the top and every app's keys grow for a finger." },
     { "Theme", "The colours every app is drawn in. On the desk it brings its window scheme." },
     { "Daylight", "A white theme for sunlight, over the chosen one." },
     { "Font", "Cell font: bigger reads easier, smaller fits more." },
@@ -1170,16 +1183,18 @@ static void draw_page(tui_surface *sf, tui_rect body, const set_page_t *pg)
         list = tui_rect_make(body.x + head.w + 1, body.y, body.w - head.w - 1, body.h);
     }
     /* BACK, and the page's name in its colour */
-    const int bh = 3;
-    s_back = tui_rect_make(head.x, head.y, 12, bh);
+    /* TOUCH KEYS: BACK as a fingertip, 18 by 5 */
+    const bool tk = ls_tui_touchkeys_wide();
+    const int bh = tk ? 5 : 3, bw = tk ? 18 : 12;
+    s_back = tui_rect_make(head.x, head.y, bw, bh);
     ls_panel_box(sf, s_back, NULL, HUE_HI(hue));
-    tui_fill(sf, tui_rect_make(s_back.x + 1, s_back.y + 1, s_back.w - 2, 1), ' ', ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, HUE_HI(hue))));
-    tui_put_str(sf, s_back, s_back.x + 2, s_back.y + 1, ls_tr("< BACK"), ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, HUE_HI(hue))));
+    tui_fill(sf, tui_rect_make(s_back.x + 1, s_back.y + 1, s_back.w - 2, bh - 2), ' ', ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, HUE_HI(hue))));
+    tui_put_str(sf, s_back, s_back.x + (bw - 6) / 2, s_back.y + bh / 2, ls_tr("< BACK"), ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, HUE_HI(hue))));
     char t[40];
     snprintf(t, sizeof(t), "%s", ls_tr(pg->title));
-    tui_put_str(sf, head, head.x + 14, head.y + 1, t, ls_ink_hue(TUI_ATTR(HUE_HI(hue), TUI_BLACK)));
-    for (int c = head.x + 14; c < head.x + head.w - 1; c++)
-        ls_box_put(sf, head, c, head.y + 2, LS_BOX_H, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    tui_put_str(sf, head, head.x + bw + 2, head.y + bh / 2, t, ls_ink_hue(TUI_ATTR(HUE_HI(hue), TUI_BLACK)));
+    for (int c = head.x + bw + 2; c < head.x + head.w - 1; c++)
+        ls_box_put(sf, head, c, head.y + bh / 2 + 1, LS_BOX_H, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     /* the live panel: the page's art and what its settings act on */
     /* the panel takes what the rows leave, so a short page is not a long
        empty one */

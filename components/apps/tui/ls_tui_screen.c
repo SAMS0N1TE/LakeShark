@@ -105,6 +105,7 @@ static int tab_rows(void)
        lands on the middle one, and the touch target grows a row rather than
        losing one. */
 
+    if (ls_tui_touchkeys_wide()) return 5;     /* TOUCH KEYS: a row of keys */
     return ls_tui_is_wide() ? 1 : 5;
 }
 
@@ -112,7 +113,8 @@ static int tab_rows(void)
 
 static int hint_rows(void)
 {
-    return ls_tui_is_wide() && !s_full ? 1 : 0;
+    /* TOUCH KEYS: the strip's BACK and HELP keys say what the row said. */
+    return ls_tui_is_wide() && !s_full && !ls_tui_touchkeys_wide() ? 1 : 0;
 }
 
 static const ls_tui_screen_t *s_screens[MAX_SCREENS];
@@ -372,6 +374,24 @@ bool ls_tui_is_wide(void)
     return cols > rows;
 }
 
+/* See the header. */
+static bool s_touchkeys;
+static void (*s_touchkeys_save)(bool on);
+bool ls_tui_touchkeys(void) { return s_touchkeys; }
+void ls_tui_set_touchkeys_saver(void (*save)(bool on)) { s_touchkeys_save = save; }
+void ls_tui_set_touchkeys(bool on)
+{
+    if (on == s_touchkeys) return;
+    s_touchkeys = on;
+    if (s_touchkeys_save) s_touchkeys_save(on);
+    ls_tui_invalidate();
+}
+bool ls_tui_touchkeys_wide(void)
+{
+    /* Only the grid itself: a desk window has a mouse and its own frame. */
+    return s_touchkeys && s_view_w <= 0 && !ls_tui_compact() && ls_tui_is_wide();
+}
+
 /* The size touch is resolved against: what was drawn last. */
 static void drawn_size(int *cols, int *rows)
 {
@@ -620,8 +640,47 @@ static void tab_box(tui_surface *sf, tui_rect r, bool on,
     if (named)    ls_dither_label(sf, f, ly   - f.y, name, sub);
 }
 
+/* TOUCH KEYS: BACK, the tabs, HELP, as the shared raised keys across the
+   whole width, each tab in its app's own colour and the open one lit. The
+   keys have their own hit slot, so no screen's bar can take their taps. */
+enum { TK_BACK = 0 };
+static int s_tk_n;                      /* keys drawn: BACK + tabs + HELP */
+
+static uint8_t tab_hue(int scr)
+{
+    for (int i = 0; i < ls_app_count(); i++) {
+        const ls_app_t *a = ls_app_at(i);
+        if (a && a->screen == s_screens[scr] && a->hue) return a->hue & 7;
+    }
+    return TUI_CYAN;
+}
+
+static void draw_touch_tabs(tui_surface *sf, int cols, int row, int height)
+{
+    const int ntab = tab_count() < 8 ? tab_count() : 8;
+    const bool kbd = ls_tui_keyboard_mode();
+    static const char *const FK[8] = { "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8" };
+    ls_btn_t k[10];
+    uint8_t hues[10];
+    int n = 0;
+    k[n] = (ls_btn_t){ "< BACK", kbd ? "ESC" : NULL, 0, false, false, false };
+    hues[n++] = TUI_YELLOW;
+    for (int i = 0; i < ntab; i++) {
+        const int scr = tab_screen(i);
+        k[n] = (ls_btn_t){ s_screens[scr]->name, kbd ? FK[i] : NULL, 0, scr == s_current, false, false };
+        hues[n++] = tab_hue(scr);
+    }
+    k[n] = (ls_btn_t){ "? HELP", kbd ? "F10" : NULL, 0, s_help_open, false, false };
+    hues[n++] = TUI_WHITE;
+    s_tk_n = n;
+    tui_fill(sf, tui_rect_make(0, row, cols, height), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    ls_btn_bar_grid_slot(sf, tui_rect_make(0, row, cols, height), k, n, -1,
+                         LS_BTN_SLOT_CHROME, 1, hues);
+}
+
 static void draw_tabs(tui_surface *sf, int cols, int row, int height)
 {
+    if (ls_tui_touchkeys_wide()) { draw_touch_tabs(sf, cols, row, height); return; }
     tui_rect all = tui_surface_rect(sf);
     /* Narrow grids get the number only. The name is a convenience; the number
        is the function key and the touch target, so it is the part that must
@@ -1269,6 +1328,13 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     }
 
     if (row == 0 && status_rows()) return true; /* The status row has no touch controls. */
+    if (row >= 1 && row < 1 + th && ls_tui_touchkeys_wide()) {
+        const int k = ls_btn_hit_slot(col, row, LS_BTN_SLOT_CHROME);
+        if (k == TK_BACK) return ls_tui_router_key(LS_TK_ESC, 0);
+        if (k == s_tk_n - 1) { s_help_open = true; return true; }
+        if (k > TK_BACK && k - 1 < tab_count()) ls_tui_screen_show(tab_screen(k - 1));
+        return true;
+    }
     if (row >= 1 && row < 1 + th) {
         for (int i = 0; i < tab_count(); i++)
             if (col >= s_tab_x0[i] && col <= s_tab_x1[i]) {

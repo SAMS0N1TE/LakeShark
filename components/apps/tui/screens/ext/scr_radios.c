@@ -860,15 +860,19 @@ static void draw(tui_surface *sf, tui_rect area)
                 live ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : dim);
     if (s_error) tui_put_str(sf, area, area.x + 2, area.y + 2, ls_tr(s_error), A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
 
+    /* TOUCH KEYS: four columns across the width, cards as tall as the
+       height gives, and OPTIONS a fingertip high under them. */
+    const bool tk = ls_tui_touchkeys_wide();
+    const int opt_h = tk ? 5 : 3;
     tui_rect body = tui_rect_make(area.x + 1, area.y + 3,
-                                  area.w - 2, area.h - 8);
+                                  area.w - 2, area.h - 5 - opt_h);
     if (body.h < 4) return;
 
     const int ncols = ls_tui_is_wide() && body.w >= 48 ?
-        (body.w >= 72 ? 3 : 2) : 1;
+        (tk && body.w >= 180 ? 5 : tk && body.w >= 150 ? 4 : body.w >= 72 ? 3 : 2) : 1;
     const int total_per = (N_ROWS + ncols - 1) / ncols;
     int bh = (body.h - (total_per - 1)) / total_per;
-    if (bh > 9) bh = 9;
+    if (bh > (tk ? 20 : 9)) bh = tk ? 20 : 9;
     if (bh < 4) bh = 4;
     const int gap = body.h >= total_per * bh + total_per - 1 ? 1 : 0;
     const int per = (body.h + gap) / (bh + gap);
@@ -883,7 +887,7 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
     if (s_page_size < N_ROWS) {
-        const int y = area.y + area.h - 5;
+        const int y = area.y + area.h - 2 - opt_h;
         snprintf(buf, sizeof(buf), "%d/%d",
                  s_page_first / s_page_size + 1, (N_ROWS + s_page_size - 1) / s_page_size);
         tui_put_str(sf, area, area.x + 2, y, ls_tr("< PREV"), A(TUI_CYAN, TUI_BLACK));
@@ -893,7 +897,7 @@ static void draw(tui_surface *sf, tui_rect area)
         s_page_next = tui_rect_make(area.x + 1 + area.w / 2, y, area.w / 2 - 1, 1);
     }
 
-    s_options_hit = tui_rect_make(area.x + 2, area.y + area.h - 4, area.w - 4, 3);
+    s_options_hit = tui_rect_make(area.x + 2, area.y + area.h - 1 - opt_h, area.w - 4, opt_h);
     const ls_btn_t opt = ls_opt_button(&RADIO_CONTEXT);
     ls_btn_bar_raised(sf, s_options_hit, &opt, 1, s_sel == N_ROWS ? 0 : -1);
 

@@ -209,6 +209,17 @@ void ls_tui_split_at(tui_rect area, int want, tui_rect *first,
    this; if it does, prefer ls_tui_split. */
 bool ls_tui_is_wide(void);
 
+/* TOUCH KEYS: the operator's choice of a finger-sized landscape. The top
+   strip becomes a row of tall keys (BACK, the tabs, HELP), the hint row
+   goes, and shared key bars grow and spread across the width. Saved by the
+   saver the firmware hands in (SET > Touch keys, or `tui touchkeys on|off`).
+   ls_tui_touchkeys_wide() is what layouts test: chosen, landscape, and not a
+   desk window. Portrait is touch-first already and ignores it. */
+bool ls_tui_touchkeys(void);
+void ls_tui_set_touchkeys(bool on);
+void ls_tui_set_touchkeys_saver(void (*save)(bool on));
+bool ls_tui_touchkeys_wide(void);
+
 /* True while a physical keyboard is attached. This, not the orientation,
    decides whether controls carry key legends: landscape does not mean a
    keyboard, and a keyboard does not mean landscape. */

@@ -67,6 +67,7 @@ extern "C" {
 #include "ls_gauge.h"
 /* The nine-axis sensor, for auto-rotate. */
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include "ls_safe_mode.h"
 #include "ls_vitals.h"
 /* Whether the wall clock is real yet, for the status row's clock. */
@@ -1456,6 +1457,9 @@ static bool tui_session(void)
         s_look_restored = true;
         ls_tui_set_theme(ls_tui_theme_at(settings_get_theme()));
         ls_tui_set_daylight(cell_performance_active()?true:settings_get_daylight());
+        /* Read before the saver goes in, so restoring it is not a write. */
+        ls_tui_set_touchkeys(settings_get_touchkeys());
+        ls_tui_set_touchkeys_saver(settings_set_touchkeys);
         /* The language, read at settings_init; a change in Settings > Device
            goes back through the setting (no flash write on this path). */
         ls_i18n_load(settings_get_ui_lang());
@@ -1943,14 +1947,10 @@ static bool tui_session(void)
             if (s_manual_held && pose != s_manual_pose && pose != LS_IMU_FLAT)
                 s_manual_held = false;
 
-            int want = -1;
-            switch (pose) {
-            case LS_IMU_UP:    want = 0; break;
-            case LS_IMU_LEFT:  want = 1; break;
-            case LS_IMU_DOWN:  want = 2; break;
-            case LS_IMU_RIGHT: want = 3; break;
-            default: break;             /* FLAT: leave it where it is */
-            }
+            /* FLAT: -1, leave it where it is. The TFT glass found at boot
+               swaps the two landscapes (#31); the AMOLED keeps its mapping. */
+            const ls_panel_desc_t *glass = ls_profile_panel();
+            const int want = ls_imu_pose_quarter(pose, glass && glass->kind == LS_PANEL_KIND_HI8561);
             if (!s_manual_held && want >= 0 && want != s_rotation) {
                 /* Turning the board over is using it. */
                 display_ctl_activity();
@@ -2987,6 +2987,12 @@ static int tui_cmd(int argc, char **argv)
         s_tui_open_req = found;
         for (int i = 0; i < 50 && s_tui_open_req >= 0; i++) vTaskDelay(pdMS_TO_TICKS(20));
         printf(s_tui_open_req < 0 ? "tui: opened %s\n" : "tui: %s queued\n", argv[2]);
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "touchkeys")) {
+        /* TOUCH KEYS: 'tui touchkeys on|off', saved; bare reports. */
+        if (argc >= 3) ls_tui_set_touchkeys(!strcmp(argv[2], "on") || !strcmp(argv[2], "1"));
+        printf("tui: touch keys %s\n", ls_tui_touchkeys() ? "on" : "off");
         return 0;
     }
     if (argc >= 4 && !strcmp(argv[1], "tap")) {

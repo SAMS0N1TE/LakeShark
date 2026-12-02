@@ -4,11 +4,14 @@
    have moved the host's pointer or stick, and how many reports a second
    went out. Every moving part follows a held key or a sent report. */
 #include <lakeshark_app.h>
+#include <lakeshark_ui.h>
+#include <lap3d.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 static int device, kind = LAP_HID_GAMEPAD, result;
 static bool supported;
+static bool view_ascii;               /* VIEW: the ASCII picture instead of 3D */
 static uint32_t sent_at;
 static unsigned reports, events;
 static uint8_t report_map[128];
@@ -65,13 +68,21 @@ static void leave(void) {
         lap_hid_device_close(device);
     device = 0;
 }
+/* A new kind closes the device and opens the new one: the host sees a
+   different descriptor, so it pairs again. */
+static void set_kind(int k) {
+    if (k < 1 || k > 3) return;
+    const bool was_open = device > 0;
+    leave();
+    kind = k;
+    if (was_open) enter();
+    else map_size = supported ? lap_hid_device_report_map(kind, report_map, sizeof(report_map)) : 0;
+}
 static bool key(lap_key_t k, char ch) {
     if (k != LAP_KEY_CHAR)
         return false;
-    /* Switch after close acknowledgement (A opens; 1/2/3 select). */
     if (ch >= '1' && ch <= '3') {
-        leave();
-        kind = ch - '0';
+        set_kind(ch - '0');
         return true;
     }
     if (ch == 'a' && device <= 0) {
@@ -80,6 +91,14 @@ static bool key(lap_key_t k, char ch) {
     }
     if (ch == 's') {
         leave();
+        return true;
+    }
+    if (ch == 't') {
+        set_kind(kind % 3 + 1);
+        return true;
+    }
+    if (ch == 'v') {
+        view_ascii = !view_ascii;
         return true;
     }
     return false;
@@ -120,15 +139,94 @@ static int link(int y) {
     return 7;
 }
 /* the three kinds as chips, the one in use filled */
+static int chip_y = -1, chip_x[4];
 static int chips(int y) {
     static const char *const names[3] = {"1 KEYBOARD", "2 MOUSE", "3 GAMEPAD"};
     int x = (W - 38) / 2 > 0 ? (W - 38) / 2 : 0;
+    chip_y = y;
     for (int i = 0; i < 3; i++) {
         const bool on = kind == i + 1;
+        chip_x[i] = x;
         put(x, y, on ? LAP_ATTR(LAP_BLACK, LAP_CYAN | LAP_BRIGHT) : A(LAP_CYAN), " %s ", names[i]);
         x += (int)strlen(names[i]) + 3;
     }
+    chip_x[3] = x;
     return 1;
+}
+
+/* ---- the touch controller -------------------------------------------------
+   What a finger on the glass presses while it is held: a D-pad and button 1
+   for the gamepad, a trackpad and a click for the mouse, one wide SPACE for
+   the keyboard. The pad follows lap_touch() every frame, so holding works;
+   taps on it are not commands. */
+static int pad_y0 = -1, pad_h, pad_split;
+static bool t_l, t_r, t_u, t_d, t_f;
+static int t_lastx, t_lasty;
+static bool t_tracking;
+static int acc_x, acc_y;              /* trackpad motion not yet sent */
+static void pad_read(void) {
+    t_l = t_r = t_u = t_d = t_f = false;
+    lap_touch_t t;
+    int cw = 1, chh = 1;
+    lap_cell_px(&cw, &chh);
+    if (cw < 1) cw = 1;
+    if (chh < 1) chh = 1;
+    if (pad_y0 < 0 || !lap_touch(&t) || !t.down) { t_tracking = false; return; }
+    const int col = t.x / cw, row = t.y / chh;
+    if (row < pad_y0 || row >= pad_y0 + pad_h) { t_tracking = false; return; }
+    if (kind == LAP_HID_KEYBOARD) { t_f = true; return; }
+    if (col >= pad_split) { t_f = true; t_tracking = false; return; }
+    if (kind == LAP_HID_MOUSE) {
+        if (t_tracking) { acc_x += t.x - t_lastx; acc_y += t.y - t_lasty; }
+        t_lastx = t.x; t_lasty = t.y; t_tracking = true;
+        return;
+    }
+    /* the D-pad: which ninth of the pad the finger is in */
+    const int cx = col * 3 / (pad_split > 0 ? pad_split : 1), cy = (row - pad_y0) * 3 / (pad_h > 0 ? pad_h : 1);
+    t_l = cx == 0; t_r = cx == 2; t_u = cy == 0; t_d = cy == 2;
+}
+static void box(int x, int y, int w, int h, uint8_t a) {
+    for (int c = 1; c < w - 1; c++) { cell(x + c, y, '-', a); cell(x + c, y + h - 1, '-', a); }
+    for (int r = 1; r < h - 1; r++) { cell(x, y + r, '|', a); cell(x + w - 1, y + r, '|', a); }
+    cell(x, y, '.', a); cell(x + w - 1, y, '.', a); cell(x, y + h - 1, '\'', a); cell(x + w - 1, y + h - 1, '\'', a);
+}
+static void mid(int x, int y, int w, uint8_t a, const char *t) { put(x + (w - (int)strlen(t)) / 2, y, a, "%s", t); }
+static int pad_draw(int y, int h, bool l, bool r, bool u, bool d, bool f) {
+    pad_y0 = y; pad_h = h;
+    const uint8_t on = LAP_ATTR(LAP_BLACK, LAP_CYAN | LAP_BRIGHT), go = LAP_ATTR(LAP_BLACK, LAP_GREEN | LAP_BRIGHT);
+    if (kind == LAP_HID_KEYBOARD) {
+        pad_split = W;
+        for (int rr = 1; rr < h - 1; rr++) for (int c = 1; c < W - 1; c++) cell(c, y + rr, ' ', f ? go : A(LAP_GREEN));
+        box(0, y, W, h, A(f ? LAP_GREEN | LAP_BRIGHT : LAP_GREEN));
+        mid(0, y + h / 2, W, f ? go : A(LAP_GREEN | LAP_BRIGHT), "S P A C E");
+        mid(0, y + h / 2 + 1, W, f ? go : FAINT, "hold to press");
+        return h;
+    }
+    pad_split = W * 3 / 5;
+    if (kind == LAP_HID_MOUSE) {
+        box(0, y, pad_split - 1, h, A(t_tracking ? LAP_CYAN | LAP_BRIGHT : LAP_CYAN));
+        for (int rr = 1; rr < h - 1; rr++) for (int c = 2; c < pad_split - 2; c += 4) cell(c, y + rr, '.', FAINT);
+        mid(0, y + h / 2, pad_split - 1, A(LAP_CYAN | LAP_BRIGHT), t_tracking ? "tracking" : "TRACKPAD: drag");
+    } else {
+        /* the D-pad as three by three keys, the corners blank */
+        const int kw = (pad_split - 1) / 3, kh = h / 3;
+        static const char *const arrow[3][3] = {{"", "^", ""}, {"<", "", ">"}, {"", "v", ""}};
+        const bool lit3[3][3] = {{false, u, false}, {l, false, r}, {false, d, false}};
+        for (int ry = 0; ry < 3; ry++)
+            for (int cx = 0; cx < 3; cx++) {
+                if (!arrow[ry][cx][0]) continue;
+                const int bx = cx * kw, by = y + ry * kh;
+                const bool lit = lit3[ry][cx];
+                for (int rr = 1; rr < kh - 1; rr++) for (int c = 1; c < kw - 1; c++) cell(bx + c, by + rr, ' ', lit ? on : A(LAP_CYAN));
+                box(bx, by, kw, kh, A(lit ? LAP_CYAN | LAP_BRIGHT : LAP_CYAN));
+                mid(bx, by + kh / 2, kw, lit ? on : A(LAP_CYAN | LAP_BRIGHT), arrow[ry][cx]);
+            }
+    }
+    const int fx = pad_split, fw = W - pad_split;
+    for (int rr = 1; rr < h - 1; rr++) for (int c = 1; c < fw - 1; c++) cell(fx + c, y + rr, ' ', f ? go : A(LAP_GREEN));
+    box(fx, y, fw, h, A(f ? LAP_GREEN | LAP_BRIGHT : LAP_GREEN));
+    mid(fx, y + h / 2, fw, f ? go : A(LAP_GREEN | LAP_BRIGHT), kind == LAP_HID_MOUSE ? "CLICK" : "( 1 )");
+    return h;
 }
 static void lit(int x, int y, const char *t, bool on, uint8_t hue) {
     put(x, y, on ? LAP_ATTR(LAP_BLACK, hue | LAP_BRIGHT) : A(hue), "%s", t);
@@ -200,6 +298,118 @@ static int device_art(int y, bool l, bool r, bool u, bool d, bool f) {
     put(x, y + 7, A(LAP_YELLOW), "STICK %+4d,%+4d  BUTTON 1 %s", pad_x, pad_y, f ? "down" : "up");
     return 8;
 }
+/* ---- the device in 3D -------------------------------------------------------
+   The same device as the ASCII picture, drawn with the board's 3D engine:
+   the controller leans toward the held direction, a pressed key sinks and
+   lights, the stick sits where the last report put it, the mouse rides its
+   mat as far as the reports have moved it. Every movement is a key held or
+   a report sent. VIEW (V) swaps to the ASCII picture. */
+static l3_scene *sc;
+static int sc_w, sc_h, m_body, m_grip, m_key, m_lit, m_stick, m_mat;
+static float tilt_p, tilt_r;          /* eased lean, degrees */
+static bool scene_ready(int w, int h) {
+    if (!sc) {
+        sc = l3_create(w, h);
+        if (!sc) return false;
+        static const uint8_t body[] = {LAP_BLACK, 8, 8, LAP_WHITE}, grip[] = {LAP_BLACK, 8, 8},
+                             key[] = {LAP_BLACK, LAP_BLUE, 12, 15}, lit[] = {LAP_GREEN, 10, 15},
+                             stick[] = {LAP_BLACK, 8, LAP_YELLOW, 11}, mat[] = {LAP_BLACK, 8};
+        m_body = l3_material(sc, body, 4, .25f, 0);
+        m_grip = l3_material(sc, grip, 3, .1f, L3_GRAIN);
+        m_key = l3_material(sc, key, 4, .5f, 0);
+        m_lit = l3_material(sc, lit, 3, .6f, L3_GLOW);
+        m_stick = l3_material(sc, stick, 4, .4f, 0);
+        m_mat = l3_material(sc, mat, 2, 0, L3_GRAIN);
+        l3_outline(sc, LAP_BLACK);
+        l3_sky(sc, LAP_DOT_CLEAR, LAP_DOT_CLEAR);
+        l3_shadows(sc, false);
+    } else if ((w != sc_w || h != sc_h) && !l3_resize(sc, w, h))
+        return false;
+    sc_w = w; sc_h = h;
+    return true;
+}
+static void scene_free(void) {
+    if (sc) l3_destroy(sc);
+    sc = NULL;
+}
+/* a box placed in the device's own frame */
+static void part(const l3_xform *dev, l3_vec at, l3_vec half, float round, int mat) {
+    const l3_xform local = l3_pose(at, l3_quat_euler(0, 0, 0), 1);
+    const l3_xform t = l3_mul(dev, &local);
+    if (round > 0) l3_rbox(sc, &t, half, round, mat);
+    else l3_box(sc, &t, half, mat);
+}
+static void cyl(const l3_xform *dev, l3_vec base, float hgt, float r, int mat) {
+    l3_cylinder(sc, l3_apply(dev, base), l3_apply(dev, l3_add(base, l3v(0, hgt, 0))), r, mat);
+}
+static int scene_draw(int y, int h, bool l, bool r, bool u, bool d, bool f) {
+    if (h < 6 || !scene_ready(W, h)) return 0;
+    /* lean toward what is held, eased so a tap is a nod, not a jump */
+    const float want_p = (float)(d - u) * 9, want_r = (float)(l - r) * 9;
+    tilt_p += (want_p - tilt_p) * .35f;
+    tilt_r += (want_r - tilt_r) * .35f;
+    l3_begin(sc);
+    l3_sun(sc, l3v(-.4f, -1, -.5f), .85f, .22f);
+    if (kind == LAP_HID_GAMEPAD) {
+        /* square-on from above and in front, scaled to fill the width */
+        l3_camera_ortho(sc, l3v(0, 5, 3.2f), l3v(0, 0, .25f), 2.9f);
+        const l3_xform dev = l3_pose(l3v(0, 0, 0), l3_quat_euler(0, tilt_p, tilt_r), 1);
+        part(&dev, l3v(0, 0, 0), l3v(2.2f, .3f, .8f), .3f, m_body);
+        l3_capsule(sc, l3_apply(&dev, l3v(-1.7f, -.05f, .3f)), l3_apply(&dev, l3v(-2.05f, -.2f, 1.15f)), .48f, m_grip);
+        l3_capsule(sc, l3_apply(&dev, l3v(1.7f, -.05f, .3f)), l3_apply(&dev, l3v(2.05f, -.2f, 1.15f)), .48f, m_grip);
+        /* the D-pad: four arms round a hub, a held arm down and lit */
+        const l3_vec dp = l3v(-1.35f, .36f, -.05f);
+        part(&dev, dp, l3v(.2f, .07f, .2f), 0, m_key);
+        const struct { float x, z; bool on; } arm[4] = {{0, -.4f, u}, {0, .4f, d}, {-.4f, 0, l}, {.4f, 0, r}};
+        for (int i = 0; i < 4; i++)
+            part(&dev, l3v(dp.x + arm[i].x, dp.y - (arm[i].on ? .08f : 0), dp.z + arm[i].z),
+                 l3v(.2f, .08f, .2f), .04f, arm[i].on ? m_lit : m_key);
+        /* the stick, where the last report put it */
+        const float sx = pad_x / 127.f * .28f, sz = pad_y / 127.f * .28f;
+        cyl(&dev, l3v(.2f, .28f, .3f), .1f, .42f, m_body);
+        l3_sphere(sc, l3_apply(&dev, l3v(.2f + sx, .62f, .3f + sz)), .27f, pad_x || pad_y ? m_lit : m_stick);
+        /* button 1, and three that are drawn but not sent */
+        cyl(&dev, l3v(1.4f, .28f, -.05f), f ? .03f : .14f, .27f, f ? m_lit : m_key);
+        cyl(&dev, l3v(1.85f, .28f, -.4f), .1f, .2f, m_grip);
+        cyl(&dev, l3v(.95f, .28f, -.4f), .1f, .2f, m_grip);
+        cyl(&dev, l3v(1.4f, .28f, -.72f), .1f, .2f, m_grip);
+    } else if (kind == LAP_HID_KEYBOARD) {
+        l3_camera_ortho(sc, l3v(0, 5, 2.6f), l3v(0, 0, .1f), 2.9f);
+        const l3_xform dev = l3_pose(l3v(0, 0, 0), l3_quat_euler(0, tilt_p * .3f, 0), 1);
+        part(&dev, l3v(0, 0, 0), l3v(2.7f, .14f, 1.05f), .08f, m_body);
+        for (int row = 0; row < 4; row++)
+            for (int c = 0; c < 12; c++)
+                part(&dev, l3v(-2.35f + c * .43f + (row & 1) * .1f, .2f, -.75f + row * .4f),
+                     l3v(.16f, .06f, .15f), .03f, m_key);
+        part(&dev, l3v(0, f ? .14f : .2f, .9f), l3v(1.15f, .06f, .14f), .03f, f ? m_lit : m_key);
+    } else {
+        /* the mouse on its mat: it has travelled as far as the reports moved it, wrapped */
+        l3_camera_ortho(sc, l3v(0, 5, 2.8f), l3v(0, 0, 0), 3.2f);
+        { const l3_xform pad = l3_pose(l3v(0, -.4f, 0), l3_quat_euler(0, 0, 0), 1); l3_rbox(sc, &pad, l3v(2.5f, .04f, 1.7f), .03f, m_mat); }
+        float mx = (float)(mouse_x % 600) / 150.f, mz = (float)(mouse_y % 400) / 150.f;
+        if (mx > 2) mx -= 4;
+        if (mx < -2) mx += 4;
+        if (mz > 1.33f) mz -= 2.67f;
+        if (mz < -1.33f) mz += 2.67f;
+        const l3_xform dev = l3_pose(l3v(mx, 0, mz), l3_quat_euler(tilt_r * 2, 0, 0), 1);
+        l3_ellipsoid(sc, &dev, l3v(.55f, .32f, .85f), m_body);
+        part(&dev, l3v(-.22f, f ? .2f : .26f, -.5f), l3v(.2f, .05f, .25f), .04f, f ? m_lit : m_key);
+        part(&dev, l3v(.22f, .26f, -.5f), l3v(.2f, .05f, .25f), .04f, m_key);
+        cyl(&dev, l3v(0, .22f, -.5f), .08f, .05f, m_grip);
+    }
+    l3_end(sc);
+    l3_show(sc, 0, y);
+    /* one line of what the picture means, in words */
+    if (kind == LAP_HID_GAMEPAD) put(1, y + h - 1, A(LAP_YELLOW), "STICK %+4d,%+4d  BUTTON 1 %s", pad_x, pad_y, f ? "down" : "up");
+    else if (kind == LAP_HID_MOUSE) put(1, y + h - 1, A(LAP_YELLOW), "moved %+d,%+d  %s", mouse_x, mouse_y, f ? "clicking" : "");
+    else put(1, y + h - 1, A(LAP_GREEN), "SPACES SENT %u", spaces);
+    return h;
+}
+static void app_leave(void) {
+    leave();
+    scene_free();
+}
+
 /* The report the keys make right now, byte by byte under what each byte
    means; bright while reports are going out, faint while nothing is sent. */
 static uint8_t cur[8];
@@ -271,9 +481,10 @@ static int rate_graph(int y, int h) {
 static void draw(void) {
     W = lap_cols();
     H = lap_rows();
-    const bool left = lap_key_down(LAP_KEY_LEFT), right = lap_key_down(LAP_KEY_RIGHT);
-    const bool up = lap_key_down(LAP_KEY_UP), down = lap_key_down(LAP_KEY_DOWN);
-    const bool fire = lap_key_down(128 + ' ');
+    pad_read();
+    const bool left = lap_key_down(LAP_KEY_LEFT) || t_l, right = lap_key_down(LAP_KEY_RIGHT) || t_r;
+    const bool up = lap_key_down(LAP_KEY_UP) || t_u, down = lap_key_down(LAP_KEY_DOWN) || t_d;
+    const bool fire = lap_key_down(128 + ' ') || t_f;
     /* Held input sends release reports too. Keyboard sends space; mouse
        uses arrow movement; gamepad axes follow arrows and space=button1. */
     uint8_t *report = cur;
@@ -284,8 +495,12 @@ static void draw(void) {
             report[2] = 0x2c;
     } else if (kind == LAP_HID_MOUSE) {
         report[0] = fire;
-        report[1] = (right - left) * 4;
-        report[2] = (down - up) * 4;
+        /* arrows move 4 a report; the trackpad moves what the finger moved */
+        int dx = (right - left) * 4 + acc_x / 2, dy = (down - up) * 4 + acc_y / 2;
+        dx = dx > 127 ? 127 : dx < -127 ? -127 : dx;
+        dy = dy > 127 ? 127 : dy < -127 ? -127 : dy;
+        report[1] = (uint8_t)(int8_t)dx;
+        report[2] = (uint8_t)(int8_t)dy;
     } else {
         report[0] = fire;
         report[2] = (right - left) * 100;
@@ -302,6 +517,7 @@ static void draw(void) {
             const size_t n = cur_n;
             result = lap_hid_device_send(device, report, n);
             if (!result) {
+                acc_x = acc_y = 0;
                 ok_at = lap_millis();
                 reports++;
                 this_sec++;
@@ -320,27 +536,51 @@ static void draw(void) {
         this_sec = 0;
         if (now - sec_at > 60000) sec_at = now - 1000;
     }
-    char text[100];
-    snprintf(text, sizeof(text), "Board HID %s type %d handle %d map %d bytes",
-             supported ? "available" : "unsupported", kind, device, map_size);
-    lap_put_str(0, 0, text, LAP_ATTR(LAP_CYAN, LAP_BLACK));
-    snprintf(text, sizeof(text), "Connected %u encrypted %u reports %u events %u result %d",
-             status.connected, status.encrypted, reports, events, result);
-    lap_put_str(0, 2, text, LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    lap_put_str(0, 4, "1 keyboard / 2 mouse / 3 gamepad; A open; S stop",
-                LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    lap_put_str(0, 5, "Pair on PC/phone. Arrows move; space button. Release clears.",
-                LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    int y = 7;
+    const int kr = lap_ui_keys_rows(3), bottom = H - kr;
+    put(0, 0, A(LAP_CYAN | LAP_BRIGHT), "BOARD GAMEPAD");
+    put(15, 0, FAINT, "%u reports  %u events%s", reports, events, result ? "  last send refused" : "");
+    put(0, 1, FAINT, "Pair from the PC or phone, then hold the pad.");
+    int y = 3;
     y += link(y) + 1;
     y += chips(y) + 1;
-    y += device_art(y, left, right, up, down, fire) + 1;
+    /* the touch pad gets its room first: it is how the board is played */
+    const int ph = bottom - y > 40 ? 12 : bottom - y > 24 ? 9 : 7;
+    const int art_rows = kind == LAP_HID_MOUSE ? 9 : 8;
+    const int room = bottom - y - ph - 1;
+    if (!view_ascii && room >= 8) {
+        const int sh = room > 34 ? 16 : room > 24 ? 14 : room - 2 > 8 ? 8 : room - 2;
+        y += scene_draw(y, sh, left, right, up, down, fire) + 1;
+    } else if (room >= art_rows + 1) {
+        y += device_art(y, left, right, up, down, fire) + 1;
+    }
     if (!status.connected && (left || right || up || down || fire))
         put(0, y - 1, A(LAP_YELLOW | LAP_BRIGHT), "held, but nothing is sent until a host joins");
-    y += report_strip(y) + 1;
-    y += descriptor(y, 6) + 1;
-    const int gh = H - y - 2;
-    rate_graph(y, gh > 16 ? 16 : gh < 3 ? 3 : gh);
+    y += pad_draw(y, ph, left, right, up, down, fire) + 1;
+    if (bottom - y >= 4) y += report_strip(y) + 1;
+    if (bottom - y >= 9) y += descriptor(y, 6) + 1;
+    const int gh = bottom - y - 2;
+    if (gh >= 3) rate_graph(y, gh > 16 ? 16 : gh);
+    char kname[12];
+    snprintf(kname, sizeof(kname), "%s", kind == LAP_HID_KEYBOARD ? "KEYBOARD" : kind == LAP_HID_MOUSE ? "MOUSE" : "GAMEPAD");
+    const lap_btn_t keys[3] = {
+        {device > 0 ? "STOP" : "OPEN", device > 0 ? (status.connected ? "joined" : "pairing") : "closed", device > 0 ? 's' : 'a', device > 0, !supported, false},
+        {"TYPE", kname, 't', false, false, false},
+        {"VIEW", view_ascii ? "ASCII" : "3D", 'v', false, false, false},
+    };
+    lap_ui_keys(0, bottom, W, kr, keys, 3, -1);
+}
+static bool touch(int col, int row) {
+    if (row >= H - lap_ui_keys_rows(3)) {
+        const int b = lap_ui_key_hit(col, row);
+        if (b == 0) { if (device > 0) leave(); else enter(); }
+        else if (b == 1) set_kind(kind % 3 + 1);
+        else if (b == 2) view_ascii = !view_ascii;
+        return true;
+    }
+    if (row == chip_y)
+        for (int i = 0; i < 3; i++)
+            if (col >= chip_x[i] && col < chip_x[i + 1]) { set_kind(i + 1); return true; }
+    return true;   /* the pad is read while held, not on release */
 }
 LAP_ICON_PX("........cccc........", ".......c....c.......", "........cccc........", "....................",
             "....................", "....................", "..fffffffffffffffff.", "..7777777777777777..",
@@ -349,5 +589,5 @@ LAP_ICON_PX("........cccc........", ".......c....c.......", "........cccc.......
             "....................", "....................");
 
 LAP_APP(.id = "board_gamepad", .name = "BOARD GAMEPAD", .sub = "BLE keyboard/mouse/gamepad",
-        .version = "1.0.1", .author = "LakeShark", .flags = LAP_CAP_RADIO_TX | LAP_CAP_HID_DEVICE,
-        .color = LAP_CYAN, .enter = enter, .leave = leave, .draw = draw, .key = key);
+        .version = "1.0.2", .author = "LakeShark", .flags = LAP_CAP_RADIO_TX | LAP_CAP_HID_DEVICE,
+        .color = LAP_CYAN, .enter = enter, .leave = app_leave, .draw = draw, .key = key, .touch = touch);

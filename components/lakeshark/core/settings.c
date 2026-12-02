@@ -1753,6 +1753,13 @@ bool settings_peek_wifi_at_boot(void)
     return peek_on_by_default("wifiboot");
 }
 
+/* Settings > GPS Off was stored and shown, but the expander bring-up woke
+   the module before settings_init(), so it tracked from every boot. */
+bool settings_peek_gps_on(void)
+{
+    return peek_on_by_default("gps_on");
+}
+
 bool settings_get_ble_at_boot(void)
 {
     return __atomic_load_n(&s_ble_at_boot,__ATOMIC_ACQUIRE);
@@ -1902,6 +1909,19 @@ void settings_set_daylight(bool on)
 {
     if (!s_nvs_ok) return;
     sput_u8("ui_daylight", on ? 1 : 0);
+}
+
+/* TOUCH KEYS (ls_tui_screen.h): absent reads as off, the keyboard layout. */
+bool settings_get_touchkeys(void)
+{
+    if (!s_nvs_ok) return false;
+    uint8_t v = 0;
+    if (nvs_get_u8(s_nvs, "ui_touch", &v) != ESP_OK) return false;
+    return v != 0;
+}
+void settings_set_touchkeys(bool on)
+{
+    if (s_nvs_ok) sput_u8("ui_touch", on ? 1 : 0);
 }
 
 /**/

@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 
 #include "../../ls_app.h"
+#include "../../ls_braille.h"
 #include "../../ls_icons.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_userapp.h"
@@ -271,6 +272,152 @@ static void draw_status(tui_surface *sf, tui_rect a)
                     ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
 }
 
+/* ---------------------------------------------------- TOUCH KEYS panel -- */
+
+/* What the board is doing, as history: one sample a second of the figures
+   above, drawn as braille areas that only move when the figures do. */
+#define HIST_N 128
+EXT_RAM_BSS_ATTR static uint16_t s_h_int[HIST_N], s_h_ps[HIST_N], s_h_adsb[HIST_N];
+static int s_h_head, s_h_count;
+static int64_t s_h_last;
+
+static void hist_sample(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (s_h_count && now - s_h_last < 1000000) return;
+    s_h_last = now;
+    s_h_int[s_h_head]  = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 256);    /* 256 B steps */
+    s_h_ps[s_h_head]   = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 65536);    /* 64 KB steps */
+    const int r = perf_get_msgs_per_sec();
+    s_h_adsb[s_h_head] = (uint16_t)(r < 0 ? 0 : r > 65535 ? 65535 : r);
+    s_h_head = (s_h_head + 1) % HIST_N;
+    if (s_h_count < HIST_N) s_h_count++;
+}
+
+/* Newest at the right, two samples a cell, scaled between the window's own
+   low and high so a heap that breathes a few KB is seen breathing. */
+static void hist_draw(tui_surface *sf, tui_rect r, const uint16_t *v, bool from_zero,
+                      uint8_t lo_ink, uint8_t hi_ink)
+{
+    const int want = r.w * 2;
+    const int n = s_h_count < want ? s_h_count : want;
+    if (n < 1 || r.h < 1) return;
+    uint16_t mn = 0xFFFF, mx = 0;
+    for (int s = 0; s < n; s++) {
+        const uint16_t x = v[(s_h_head - 1 - s + HIST_N) % HIST_N];
+        if (x < mn) mn = x;
+        if (x > mx) mx = x;
+    }
+    if (from_zero) mn = 0;
+    const int span = mx > mn ? mx - mn : 1;
+    const int dots = r.h * 4;
+    for (int cx = 0; cx < r.w; cx++) {
+        int h[2] = { -1, -1 };
+        for (int half = 0; half < 2; half++) {
+            const int back = want - 1 - (cx * 2 + half);
+            if (back >= n) continue;
+            const uint16_t x = v[(s_h_head - 1 - back + HIST_N) % HIST_N];
+            h[half] = mx == mn ? (from_zero && !mx ? 0 : dots / 2) : 1 + (x - mn) * (dots - 1) / span;
+        }
+        for (int ry = 0; ry < r.h; ry++) {
+            const int base = (r.h - 1 - ry) * 4;
+            uint8_t bits = 0;
+            for (int half = 0; half < 2; half++) {
+                if (h[half] < 0) continue;
+                int k = h[half] - base;
+                if (k > 4) k = 4;
+                if (k > 0) bits |= ls_braille_column((unsigned)k, half);
+            }
+            /* the floor shows as a dotted rule where nothing stands on it */
+            if (!bits && ry == r.h - 1) bits = (h[0] >= 0 ? ls_braille_dot(0, 0) : 0);
+            if (bits) ls_braille_put(sf, r, r.x + cx, r.y + ry, (int16_t)(0x2800 | bits),
+                                     ry < r.h / 2 ? hi_ink : lo_ink);
+        }
+    }
+}
+
+/* The receiver panel for TOUCH KEYS: the same figures, each with its last
+   minute or two beside it, and the shark under it all. */
+static void draw_status_tk(tui_surface *sf, tui_rect a)
+{
+    hist_sample();
+    char buf[48];
+    const uint8_t good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t bad  = ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t dim  = LS_ATTR_DIM;
+    const uint8_t lab  = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+    ls_panel_box(sf, a, "RECEIVER", TUI_CYAN);
+    const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - 4, a.h - 2);
+    int y = in.y;
+
+    radio_health_snapshot_t h;
+    static const char *const SDRS[] = { LS_RADIO_ENDPOINT_RTL_USB, LS_RADIO_ENDPOINT_HACKRF_USB };
+    bool present = false;
+    for (int i = 0; i < 2; i++) {
+        if (!radio_health_get(SDRS[i], &h) || h.state == RH_ABSENT) continue;
+        present = true;
+        snprintf(buf, sizeof(buf), "%s  %lu B/s", radio_health_state_name(h.state), (unsigned long)h.bytes_per_second);
+        tui_put_str(sf, in, in.x, y, i ? "HACKRF" : "RTL-SDR", lab);
+        tui_put_str(sf, in, in.x + in.w - (int)strlen(buf), y++, buf, h.state == RH_OK ? good : bad);
+    }
+    if (!present) {
+        tui_put_str(sf, in, in.x, y, "SDR", lab);
+        tui_put_str(sf, in, in.x + in.w - 6, y++, ls_tr("absent"), bad);
+    }
+    y++;
+
+    /* three histories, each a caption, its figure and a strip of braille */
+    const int rest = in.y + in.h - y - 8;          /* the shark keeps eight rows */
+    int gh = rest / 3 - 2;
+    if (gh > 7) gh = 7;
+    if (gh < 1) gh = 1;
+    const struct { const char *name; const uint16_t *v; bool zero; uint8_t lo, hi; } G[3] = {
+        { "ADS-B /s",  s_h_adsb, true,  TUI_YELLOW, TUI_YELLOW | TUI_BRIGHT },
+        { "INTERNAL",  s_h_int,  false, TUI_CYAN,   TUI_CYAN | TUI_BRIGHT },
+        { "PSRAM",     s_h_ps,   false, TUI_MAGENTA, TUI_MAGENTA | TUI_BRIGHT },
+    };
+    const int last = (s_h_head - 1 + HIST_N) % HIST_N;
+    for (int g = 0; g < 3 && y + gh + 1 < in.y + in.h; g++) {
+        tui_put_str(sf, in, in.x, y, G[g].name, ls_ink_hue(TUI_ATTR(G[g].hi, TUI_BLACK)));
+        if (g == 0)      snprintf(buf, sizeof(buf), "%d/s  %d err", perf_get_msgs_per_sec(), perf_get_crc_err());
+        else if (g == 1) snprintf(buf, sizeof(buf), "%u KB free", (unsigned)(s_h_int[last] / 4));
+        else             snprintf(buf, sizeof(buf), "%u.%u MB free", (unsigned)(s_h_ps[last] / 16), (unsigned)(s_h_ps[last] % 16 * 10 / 16));
+        const bool low = g == 1 && s_h_int[last] < 40000 / 256;
+        tui_put_str(sf, in, in.x + in.w - (int)strlen(buf), y, buf, low ? bad : lab);
+        y++;
+        hist_draw(sf, tui_rect_make(in.x, y, in.w, gh), G[g].v, G[g].zero,
+                  ls_ink_hue(TUI_ATTR(G[g].lo, TUI_BLACK)), ls_ink_hue(TUI_ATTR(G[g].hi, TUI_BLACK)));
+        y += gh + 1;
+    }
+
+    /* the shark, cruising the bottom of the panel (still art; nothing here
+       pretends to move) */
+    static const char *const SHARK[] = {
+        "               ,-.",
+        "              /  |",
+        "   _,.--~~``~~    `~~--..__       ,",
+        " <  o   )))                `~~-./ |",
+        "  `--..___________.....---~~``   `|",
+        "~ ~ ~  ~ ~ ~ ~  ~ ~ ~ ~ ~  ~ ~ ~ ~ ~",
+    };
+    const int sy = in.y + in.h - 7;
+    if (sy > y) {
+        const uint8_t fin  = ls_ink_hue(TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        const uint8_t body = ls_ink_hue(TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        const uint8_t sea  = ls_ink_hue(TUI_ATTR(TUI_BLUE | TUI_BRIGHT, TUI_BLACK));
+        const int sx = in.x + (in.w - 36) / 2;
+        for (int i = 0; i < 6; i++)
+            tui_put_str(sf, in, sx, sy + i, SHARK[i], i < 2 ? fin : i == 5 ? sea : body);
+        tui_put_char(sf, in, sx + 4, sy + 3, 'o', ls_ink_hue(TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+        int64_t up = esp_timer_get_time() / 1000000;
+        up -= up % 10;
+        snprintf(buf, sizeof(buf), "up %lld:%02lld:%02lld", (long long)(up / 3600), (long long)((up / 60) % 60), (long long)(up % 60));
+        tui_put_str(sf, in, in.x + in.w - (int)strlen(buf), in.y + in.h - 1, buf, dim);
+        const char *e = ls_userapp_last_error();
+        if (e) tui_put_str(sf, in, in.x, in.y + in.h - 1, e, bad);
+    }
+}
+
 static void draw_error(tui_surface *sf, tui_rect area, const char *error)
 {
     ls_panel_box(sf, area, "USER APP ERROR", TUI_RED);
@@ -433,13 +580,16 @@ static void draw(tui_surface *sf, tui_rect area)
         return;
     }
 #endif
+    /* TOUCH KEYS: tall keys, the F-key legend only under a keyboard. */
+    const bool tk = ls_tui_touchkeys_wide();
+    const bool legends = ls_tui_is_wide() && (!tk || ls_tui_keyboard_mode());
     ls_btn_t groups[4];
-    for (int i = 0; i < 4; i++) groups[i] = (ls_btn_t){GROUPS[i], ls_tui_is_wide()?(const char *const[]){"F1","F2","F3","F4"}[i]:NULL, 0, s_group == i, false, news && !strcmp(GROUPS[i], "SYSTEM")};
+    for (int i = 0; i < 4; i++) groups[i] = (ls_btn_t){GROUPS[i], legends?(const char *const[]){"F1","F2","F3","F4"}[i]:NULL, 0, s_group == i, false, news && !strcmp(GROUPS[i], "SYSTEM")};
     /* An open folder swaps the group bar for the way back out of it. */
     char count[16];
     if (s_folder >= 0) {
         snprintf(count, sizeof(count), ls_tr("%d APPS"), n);
-        groups[0] = (ls_btn_t){"< BACK", "ESC", 0, false, false, false};
+        groups[0] = (ls_btn_t){"< BACK", legends ? "ESC" : NULL, 0, false, false, false};
         groups[1] = (ls_btn_t){FOLDERS[s_folder].name, count, 0, true, false, false};
     }
     const int nb = s_folder >= 0 ? 2 : 4;
@@ -452,7 +602,8 @@ static void draw(tui_surface *sf, tui_rect area)
     tui_rect body=tui_rect_make(area.x,area.y+bar_h,area.w,area.h-bar_h-1);
     int status_w = 0;
     if (ls_tui_is_wide()) {
-        status_w = body.w / 3; if (status_w > 34) status_w = 34;
+        const int smax = tk ? 46 : 34;
+        status_w = body.w / 3; if (status_w > smax) status_w = smax;
         body.w -= status_w;
     }
     if (error) {
@@ -467,7 +618,7 @@ static void draw(tui_surface *sf, tui_rect area)
     int fit_rows = body.h / (LS_ICON_ROWS + 4);
     if (fit_cols < 1) fit_cols = 1;
     if (fit_rows < 1) fit_rows = 1;
-    const int page_h = ls_tui_is_wide()?4:6;
+    const int page_h = tk ? 7 : ls_tui_is_wide()?4:6;
     if (n > fit_cols * fit_rows || n > 24) {
         body.h -= page_h;
         fit_rows = body.h / (LS_ICON_ROWS + 4);
@@ -485,9 +636,9 @@ static void draw(tui_surface *sf, tui_rect area)
     char paging[24];
     snprintf(paging,sizeof(paging),ls_tr("PAGE %d/%d"),pages?s_tile_page+1:1,pages?pages:1);
     ls_btn_t pager[]={
-        {"< PREV",ls_tui_is_wide()?"F5":NULL,0,false,pages<=1},
+        {"< PREV",legends?"F5":NULL,0,false,pages<=1},
         {paging,pages<=1?"SINGLE PAGE":"APP PAGES",0,true,true},
-        {"NEXT >",ls_tui_is_wide()?"F6":NULL,0,false,pages<=1}};
+        {"NEXT >",legends?"F6":NULL,0,false,pages<=1}};
     ls_btn_bar_raised_slot(sf,pages>1?tui_rect_make(area.x,area.y+area.h-page_h,area.w,page_h):tui_rect_make(0,0,0,0),pager,pages>1?3:0,-1,LS_BTN_SLOT_QUICK);
     if (status_w) {
         /* A camera hole on the left edge gets the text panel, which bends
@@ -503,7 +654,8 @@ static void draw(tui_surface *sf, tui_rect area)
             right = tui_rect_make(body.x, body.y, status_w - 2, body.h);
             body.x += status_w;
         }
-        draw_status(sf, right);
+        if (tk) draw_status_tk(sf, right);
+        else draw_status(sf, right);
     }
     ls_tile_grid(sf, body, tiles + first, shown, s_sel - first);
     if (!shown) ls_panel_notice(sf, body, GROUPS[s_group], error ? "SD app rejected" : "No apps in this group", error ? "Tap error above for details" : "User apps load from the SD card");

@@ -186,6 +186,9 @@ void ls_location_init(void)
     }
 #if HAS_GPS
     if (settings_get_gps_on()) (void)ls_gps_start();
+    /* Off: standby now, whatever left the module awake before settings were
+       read. A reader already up (a restored track) is left alone. */
+    else if (!ls_gps_running()) ls_gps_stop();
     xTaskCreatePinnedToCoreWithCaps(tick, "ls_loc", 4096, NULL, 2, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
 }

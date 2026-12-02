@@ -35,6 +35,8 @@ typedef struct {
 #define LS_BTN_SLOT_WATERFALL  1
 
 #define LS_BTN_SLOT_QUICK      2
+/* The router's own: TOUCH KEYS' top strip (ls_tui_screen.c). */
+#define LS_BTN_SLOT_CHROME     3
 
 /* Fill `bar` with n buttons, wrapping onto as many rows as its height allows.
    `focus` is the keyboard-focused index, -1 for none. */

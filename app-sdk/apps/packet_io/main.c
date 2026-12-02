@@ -1,5 +1,6 @@
 /* API 2.4: packet/edge sniffer, recorder and explicit sender. */
 #include "lakeshark_app.h"
+#include "lakeshark_ui.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -313,7 +314,7 @@ static int recorder(int y) {
     for (int c = 0; c < mw; c++) cell(26 + c, y + 2, c < n ? '=' : '.', c < n ? A(LAP_RED | LAP_BRIGHT) : FAINT);
     cell(26 + mw, y + 2, ']', FAINT);
     if (recording > 0) print(25, y + 1, A(LAP_WHITE), "%lu B  %lu blocks", b, (unsigned long)recstat.blocks);
-    else print(25, y + 1, FAINT, "R records what is heard");
+    else print(25, y + 1, FAINT, "RECORD keeps what is heard");
     print(25, y + 3, recstat.dropped ? A(LAP_RED | LAP_BRIGHT) : FAINT, "%s %lu dropped", on ? "REC" : recording > 0 ? "done" : "idle",
           (unsigned long)recstat.dropped);
     return 4;
@@ -346,9 +347,10 @@ static void heard(int y, int rows) {
         print(40, r, FAINT, "#%lu", (unsigned long)heard_[k].seq);
     }
 }
+static int keys_h;                  /* the finger keys at the bottom */
 static void pictures(int y) {
     W = lap_cols();
-    H = lap_rows();
+    H = lap_rows() - keys_h;
     y += air(y) + 1;
     y += last_packet(y) + 1;
     y += strengths(y, 4) + 1;
@@ -420,17 +422,43 @@ static void draw(void) {
           received, replayed, error);
     lap_put_str(1, 5, radio < 0 ? "No supported packet radio fitted" : last,
                 LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    lap_put_str(1, 7, "F mode  T send  R record/stop  P local replay",
-                LAP_ATTR(LAP_GREEN, LAP_BLACK));
-    lap_put_str(1, 8, "M mark  K seek  B RF replay  I IQ8 TX  X stop",
-                LAP_ATTR(LAP_GREEN, LAP_BLACK));
-    print(1, 10, LAP_ATTR(LAP_WHITE, LAP_BLACK), "capture %s state %ld", filename,
+    print(1, 7, LAP_ATTR(LAP_WHITE, LAP_BLACK), "capture %s state %ld", filename[0] ? filename : "-",
           (long)recstat.state);
-    pictures(12);
+    /* Every command as a finger key; the letters still work. The ones that
+       cannot run right now are shown dim rather than hidden. */
+    static lap_btn_t k[9];
+    static char rec_v[16];
+    const bool rec_on = recording > 0 && recstat.state <= LAP_IO_RUNNING;
+    const bool cap_done = filename[0] && recstat.state == LAP_IO_DONE;
+    if (rec_on) snprintf(rec_v, sizeof(rec_v), "%lu B", (unsigned long)recstat.bytes);
+    k[0] = (lap_btn_t){"MODE", cfg.modulation == LAP_MOD_OOK ? "OOK" : cfg.modulation == LAP_MOD_FSK ? "FSK" : "LORA", 'f', false, radio < 0 || txh, false};
+    k[1] = (lap_btn_t){rec_on ? "STOP REC" : "RECORD", rec_on ? rec_v : NULL, 'r', rec_on, rxh <= 0 && !rec_on, false};
+    k[2] = (lap_btn_t){"MARK", NULL, 'm', false, !rec_on, false};
+    k[3] = (lap_btn_t){"SEND", "test", 't', txh > 0, radio < 0 || txh || !(modes & LAP_MODE_TX_PACKET), false};
+    k[4] = (lap_btn_t){"REPLAY", "here", 'p', replay > 0, !cap_done, false};
+    k[5] = (lap_btn_t){"SEEK", "start", 'k', false, replay <= 0, false};
+    k[6] = (lap_btn_t){"RF REPLAY", NULL, 'b', false, !cap_done || txh || radio < 0, false};
+    k[7] = (lap_btn_t){"IQ TX", NULL, 'i', false, radio < 0 || txh || !(modes & LAP_MODE_TX_IQ), false};
+    k[8] = (lap_btn_t){"STOP", NULL, 'x', false, radio < 0, false};
+    keys_h = lap_ui_keys_rows(9);
+    pictures(9);
+    lap_ui_keys(0, lap_rows() - keys_h, lap_cols(), keys_h, k, 9, -1);
 }
+static bool act(char ch);
 static bool key(lap_key_t key, char ch) {
     if (key != LAP_KEY_CHAR || radio < 0)
         return false;
+    return act(ch);
+}
+static bool touch(int col, int row) {
+    if (row >= lap_rows() - keys_h) {
+        const int b = lap_ui_key_hit(col, row);
+        static const char LET[9] = {'f', 'r', 'm', 't', 'p', 'k', 'b', 'i', 'x'};
+        if (b >= 0 && b < 9 && radio >= 0) act(LET[b]);
+    }
+    return true;
+}
+static bool act(char ch) {
     if (ch == 'x') {
         close_rx();
         if (recording > 0)
@@ -532,7 +560,7 @@ LAP_ICON_PX("....................", ".................e..", "..9997777777.....e.
             ".................d..", ".................d..", "..aaa7777777.....d..", "..aaa7777777.....d..",
             "..aaa7777777.....d..", "....................");
 
-LAP_APP(.id = "packet_io", .name = "PACKET I/O", .sub = "sniff / record / send", .version = "1.0.1",
+LAP_APP(.id = "packet_io", .name = "PACKET I/O", .sub = "sniff / record / send", .version = "1.0.2",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX, .enter = enter, .leave = leave, .draw = draw,
-        .key = key);
+        .key = key, .touch = touch);
