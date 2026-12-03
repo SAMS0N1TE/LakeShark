@@ -19,7 +19,7 @@ The graph shows Mbit/s every half second. What is measured is the app SDK's
 socket path: bytes the board's network worker accepted (as iperf2's client
 reports bytes written). The worker's queues are small (4 KB for TCP, four
 datagrams for UDP), so expect a few Mbit/s from an app, less than the board's
-own Wi-Fi link can carry. A name is looked up with `lap_dns_resolve` (API 2.8)
+own link (Wi-Fi or cable) can carry. A name is looked up with `lap_dns_resolve` (API 2.8)
 before a UDP test. Settings are kept in `apps_data/throughput/settings.txt`.
 
 | Key | Button | Does |

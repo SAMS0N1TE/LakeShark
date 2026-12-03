@@ -27,6 +27,7 @@
 #include "ls_task_reap.h"
 #include <utime.h>
 #include "../../../main/ls_wifi.h"
+#include "ls_official.h"
 #define CACHE_ROOT "/sdcard/maps/cache"
 #define MKDIR(p) mkdir(p, 0777)
 static const char *root(void) { return CACHE_ROOT; }
@@ -96,9 +97,16 @@ static void tile_path(char *out, size_t cap, int z, uint32_t x, uint32_t y, cons
 uint32_t ls_maptiles_serial(void) { return s_serial; }
 
 #ifdef ESP_PLATFORM
-bool ls_maptiles_online(void) { return ls_wifi_sta_connected(); }
+/* tiles.terminalbay.com is for official builds (ls_official.h): a community build never asks it. */
+bool ls_maptiles_online(void) { return ls_official_build() && ls_wifi_sta_connected(); }
+const char *ls_maptiles_offline_why(void)
+{
+    return ls_wifi_sta_connected() && !ls_official_build() ? "online map tiles: official builds only"
+                                                           : "no saved map here: connect Wi-Fi";
+}
 #else
 bool ls_maptiles_online(void) { return false; }
+const char *ls_maptiles_offline_why(void) { return "no saved map here: connect Wi-Fi"; }
 #endif
 
 static bool missed(tile_id t, int64_t now)
@@ -243,7 +251,10 @@ bool ls_maptiles_download_area(double w, double s, double e, double n, int z0, i
     if (!total) { note("nothing to download here"); return false; }
     if (total > LS_MAPTILES_AREA_MAX) { note("area too big: zoom in first"); return false; }
     if (!card()) { note("no SD card for the tiles"); return false; }
-    if (!ls_maptiles_online()) { note("connect Wi-Fi to download"); return false; }
+    if (!ls_maptiles_online()) {
+        note(strstr(ls_maptiles_offline_why(), "official") ? "map downloads: official builds only" : "connect Wi-Fi to download");
+        return false;
+    }
     if (s_job.on) { note("a download is already running"); return false; }
     lock();
     /* An area must fit the cache with room to spare, or the tidy after it
@@ -437,6 +448,12 @@ static int fetch_tile(tile_id t)
         s_http = esp_http_client_init(&cfg);
         if (!s_http) return 0;
     } else esp_http_client_set_url(s_http, url);
+    char path[40], sig[LS_OFFICIAL_SIG_MAX];
+    snprintf(path, sizeof(path), "/v1/%d/%u/%u.mvt", t.z, (unsigned)t.x, (unsigned)t.y);
+    if (ls_official_sign_request("GET", path, NULL, NULL, 0, sig, sizeof(sig))) {
+        esp_http_client_set_header(s_http, "X-LS-Ver", ls_official_version());
+        esp_http_client_set_header(s_http, "X-LS-Sig", sig);
+    }
     s_body_len = 0;
     s_body_over = false;
     const esp_err_t err = esp_http_client_perform(s_http);

@@ -203,7 +203,9 @@ static void glass(int x, int y, int w, int h, bool live)
     const lap_chip_t left[] = { { "FILTER", true, LAP_CYAN }, { f, true, LAP_CYAN }, { th, true, LAP_YELLOW },
                                 { rate, false, LAP_WHITE } };
     const lap_chip_t right[] = { { live ? "LIVE" : s.sc.reads ? "HELD" : "IDLE", live, live ? LAP_GREEN : LAP_WHITE } };
-    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, left, 4, right, 1);
+    /* A narrow column (landscape) leaves out the reading interval so LIVE /
+       HELD / IDLE keeps its place on the right. */
+    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, left, w < 42 ? 3 : 4, right, 1);
 }
 
 static void level_view(int x, int y, int w, int h)
@@ -300,13 +302,20 @@ static void hist_view(int x, int y, int w, const char *title, const uint32_t *n,
     uint32_t most = 0;
     for (int i = 0; i < buckets; i++) if (n[i] > most) most = n[i];
     trial_rule(x, y, w, title, NULL, LAP_WHITE | LAP_BRIGHT);
-    const int bar = w - 9;
+    const int bar = w - 10;
     for (int i = 0; i < buckets; i++) {
-        lap_put_str(x + 4 - (int)strlen(label(i)), y + 1 + i, label(i), LAP_UI_DIM);
+        /* The readout's short labels in full units: "3m" is 3 ms, and the
+           last row, ">", is over the one before it (">.1s", ">3s"). */
+        char lb[8];
+        const char *l = label(i);
+        const size_t ln = strlen(l);
+        if (ln == 1 && l[0] == '>' && i) snprintf(lb, sizeof(lb), ">%s", label(i - 1));
+        else snprintf(lb, sizeof(lb), "%s%s", l, ln && l[ln - 1] == 'm' ? "s" : "");
+        lap_put_str(x + 5 - (int)strlen(lb), y + 1 + i, lb, LAP_UI_DIM);
         int fill = most ? (int)((n[i] * (uint32_t)bar + most - 1) / most) : 0;
         if (n[i] && fill < 1) fill = 1;
         const uint8_t ink = n[i] == most && most ? TRIAL_A(LAP_YELLOW | LAP_BRIGHT) : TRIAL_A(LAP_GREEN | LAP_BRIGHT);
-        trial_ticks(x + 5, y + 1 + i, bar, fill, ink, '|');
+        trial_ticks(x + 6, y + 1 + i, bar, fill, ink, '|');
         char c[8];
         snprintf(c, sizeof(c), "%3lu", (unsigned long)(n[i] > 999 ? 999 : n[i]));
         lap_put_str(x + w - 3, y + 1 + i, n[i] ? c : "  .", n[i] ? LAP_UI_TEXT : LAP_UI_FAINT);
@@ -513,7 +522,7 @@ static void leave(void)
     stop();                         /* the board would do it anyway */
 }
 
-LAP_APP(.id = "burst", .name = "BURST SCOPE", .sub = "burst timing", .version = "1.1",
+LAP_APP(.id = "burst", .name = "BURST SCOPE", .sub = "burst timing", .version = "1.1.1",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_YELLOW, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "  |  |  | ", " _|__|__|_", "          ", " |<-->|   ", "  BURST   ", "  SCOPE   " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

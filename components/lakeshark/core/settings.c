@@ -1753,6 +1753,13 @@ bool settings_peek_wifi_at_boot(void)
     return peek_on_by_default("wifiboot");
 }
 
+/* Settings > GPS Off was stored and shown, but the expander bring-up woke
+   the module before settings_init(), so it tracked from every boot. */
+bool settings_peek_gps_on(void)
+{
+    return peek_on_by_default("gps_on");
+}
+
 bool settings_get_ble_at_boot(void)
 {
     return __atomic_load_n(&s_ble_at_boot,__ATOMIC_ACQUIRE);

@@ -468,9 +468,8 @@ static void begin_listen(int64_t now)
 
 /* The pages the decoder finished on this batch, newest first, in front of
    the ones already held. */
-static void take_pages(uint32_t hz, uint32_t before)
+static void take_pages(uint32_t hz, uint32_t before, uint32_t after)
 {
-    const uint32_t after = rx_pocsag_pages(s_text);
     int fresh = (int)(after - before);
     if (fresh <= 0 || s_text_state->page_count <= 0) return;
     if (fresh > PAGES) fresh = PAGES;
@@ -519,8 +518,9 @@ static bool take_batch(int64_t now, chan_t *c, const pgr_probe_t *p, const uint8
             .rate_hz = (uint32_t)p->baud, .at_us = now,
             .flags = (uint8_t)((p->inverted ? LS_RX_B_INVERTED : 0) | (contiguous ? LS_RX_B_CONTIGUOUS : 0)) };
         ls_rx_head_feed(&s_text_head, &b);
-        c->pages += rx_pocsag_pages(s_text) - before;
-        if (s_text_on) take_pages(c->hz, before);
+        const uint32_t after = rx_pocsag_pages(s_text);
+        c->pages += after - before;
+        if (s_text_on) take_pages(c->hz, before, after);
     }
     s_last_batch_us = now;
     return true;
@@ -822,11 +822,7 @@ static void poll_listen(int64_t now)
                     }
                     for (int k = 0; k < s_stream.caps[i].n; k++)
                         pgr_capset_add(&c->caps, s_stream.caps[i].v[k]);
-                    if (s_text_on) {
-                        s_text = d;
-                        take_pages(c->hz, s_stream_pages[i]);
-                        s_text = NULL;
-                    }
+                    if (s_text_on) take_pages(c->hz, s_stream_pages[i], pages);
                     s_stream_frames[i] = frames;
                     s_stream_pages[i] = pages;
                     s_stream_cw[i] = cw;

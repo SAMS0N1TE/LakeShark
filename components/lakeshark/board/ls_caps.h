@@ -58,7 +58,7 @@
 
 /* Either kind of pin counts, the same way fixed the RF switch. */
 
-#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST)
+#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST) || defined(LS_BOARD_PIO_TOUCH_RST)
 #define LS_HAS_TOUCH         1
 #else
 #define LS_HAS_TOUCH         0

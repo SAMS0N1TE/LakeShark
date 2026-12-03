@@ -69,8 +69,9 @@
 #define LS_BOARD_SDIO_D3_GPIO    42
 
 /* Boot button: 35, matching the shared default.  Note the vendor header also
-   maps 35 as ip101::kRmiiTxd1 - the two are mutually exclusive, and Ethernet
-   is not something LakeShark brings up. */
+   maps 35 as ip101::kRmiiTxd1 - the two are mutually exclusive.  With
+   CONFIG_LS_TDP4_ETH (V1.0 boards, boards/t_display_p4_eth.defaults) the
+   EMAC takes it at 'eth on' and the boot-button poll stands down. */
 
 /* ------------------------------------------------------------- display */
 

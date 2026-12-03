@@ -20,7 +20,8 @@ direct receive. Changing the source clears the marker.
 
 HOME uses F1-F4 for RADIO, FIELD, SYSTEM and USER. F5/F6 or PREV/NEXT changes
 pages. Arrows select tiles; Enter opens one. Digits 1-9 open tiles on the current
-page. An app's initial selects its tile. The number of tiles depends on the
+page. An app's initial selects its tile; the same letter again moves to the next
+app with that initial. The number of tiles depends on the
 screen size. Disabled controls cannot be activated.
 
 Portrait NFC has block paging and a Back control. Tap a block, then VIEW for

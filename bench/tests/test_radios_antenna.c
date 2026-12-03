@@ -3,6 +3,9 @@
 #include "ls_board_hw.h"
 #include "ls_lora_lr20xx.h"
 
+/* ls_board_hw.c reads Settings > GPS for the wake pin at bring-up. */
+bool settings_peek_gps_on(void) { return true; }
+
 esp_err_t ls_xl9535_set(int pin, bool level) { return ls_xl9535_out(pin, level); }
 esp_err_t ls_xl9535_init(ls_i2c_bus_id_t bus, uint8_t addr) { return ESP_OK; }
 

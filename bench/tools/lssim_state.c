@@ -391,6 +391,8 @@ static ls_gps_state_t s_gps = {
     .bytes = 184320,
     .sentences = 2044,
     .checksum_errors = 0,
+    /* A fix has a first fix: 38 s after the reader started. */
+    .first_fix_us = 38000000,
     /* The satellites themselves, which this fixture never had. */
 
     .sat_count = 14,
@@ -548,7 +550,9 @@ void lssim_seed_state(void)
         hw.lora_caps |= LS_LORA_CAP_FSK_STREAM;
         extern void lssim_rsel_board(const ls_rsel_hw_t *hw);
         lssim_rsel_board(&hw);
-        P25.lora_rx = true;
+        /* "wait": P25 on the LoRa chip while another task has it. */
+        P25.lora_wait = !strcmp(lr, "wait");
+        P25.lora_rx = !P25.lora_wait;
         P25.lr_iq_active = !strcmp(lr, "iq");
         ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
     }

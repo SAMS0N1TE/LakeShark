@@ -1,3 +1,4 @@
+#include "display_ctl.h"
 #include "tui/ls_lap_capture.h"
 #include "tui/ls_sweep_app.h"
 #include "tui/ls_rid.h"
@@ -154,7 +155,7 @@ static bool advert_worker_start(void)
     ble_link_observer_subscribe(&s_adverts, sweep_advert, NULL);
     ble_link_observer_subscribe(&s_adverts, rid_advert, NULL);
     ble_link_observer_subscribe(&s_adverts, heard_advert, NULL);
-#if CONFIG_LS_NANO_RAM_BUDGET
+#if CONFIG_LS_RAM_BUDGET
     /* Dispatch only: SWEEP/RID/SEEN update RAM/queues; HID pump prints.
      * Nothing here touches FAT, flash or NVS (the Wi-Fi/BLE survey that
      * wrote SD from this task moved to the WIFI SURVEY app). Keep 4096 B;
@@ -846,6 +847,12 @@ static void scan_refresh(struct ble_npl_event *event)
     if (ble_gap_conn_active()) want=BLE_SCAN_OFF;
     bool active = ble_gap_disc_active();
     ble_scan_action_t action = ble_scan_action(want, s_scan_mode, active);
+    /* Looking for the head with the screen dark: the observer's 30 % duty
+       instead of 100 %. It still connects when it sees one; a keyboard
+       being paired keeps the full rate. */
+    static bool s_scan_lowduty;
+    const bool lowduty = want == BLE_SCAN_HEAD && !ble_hid_discovery_active() && display_ctl_off();
+    if (action == BLE_SCAN_KEEP && want == BLE_SCAN_HEAD && lowduty != s_scan_lowduty) action = BLE_SCAN_RESTART;
     /* A keyboard scan needs no restart of its own: the running scan's legacy
        adverts already reach ble_hid_advert (extended reports are folded into
        DISC). Restarting into legacy commands after extended ones is refused by
@@ -867,7 +874,9 @@ static void scan_refresh(struct ble_npl_event *event)
         p.itvl = BLE_LINK_OBSERVER_INTERVAL;
         p.window = BLE_LINK_OBSERVER_WINDOW;
     }
+    else if (lowduty) {p.itvl=BLE_LINK_OBSERVER_INTERVAL;p.window=BLE_LINK_OBSERVER_WINDOW;}
     else {p.itvl=BLE_LINK_HEAD_INTERVAL;p.window=BLE_LINK_HEAD_WINDOW;}
+    s_scan_lowduty = lowduty;
     p.filter_duplicates = 0;
     int rc;
     s_scan_coded=false;
@@ -1412,7 +1421,7 @@ static bool workers_start(void)
         ESP_LOGE(TAG, "command task create failed (internal RAM exhausted?)");
         return false;
     }
-#if CONFIG_LS_NANO_RAM_BUDGET
+#if CONFIG_LS_RAM_BUDGET
     /* tel_task only posts scan events to nimble_host, reads snapshots and
      * sends GATT data. It never dispatches commands or writes flash/NVS.
      * Keep the full float-formatting budget. It lives forever; if shutdown

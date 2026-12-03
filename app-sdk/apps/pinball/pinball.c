@@ -629,7 +629,14 @@ static void draw_overlay(uint32_t now)
         snprintf(t,sizeof(t),"BEST %d",bests[level]); put_c(r++,t,INK(LAP_YELLOW|LAP_BRIGHT));
         put_c(r++,LEVEL_NOTE[level],INK(LAP_WHITE));
         put_c(r++,"HOLD SIDE: FLIP / RIGHT: PLUNGER",INK(LAP_WHITE));
-        put_c(r++,"SHAKE: NUDGE / VIEW: 3D OR 2D",INK(LAP_WHITE));
+        put_c(r++,"SHAKE: NUDGE",INK(LAP_WHITE));
+        /* The view key by the name it shows, and where it is. */
+        snprintf(t,sizeof(t),"%s TOP LEFT: 3D / TOP / 2D",camera_mode==2?"[2D]":camera_mode==1?"[TOP]":"[3D]");
+        put_c(r++,t,INK(LAP_WHITE));
+        /* A keyboard's keys, quieter than the touch ones. */
+        r++;
+        put_c(r++,"ENTER PLAY / < > PACE / 1 2 TABLE",INK(LAP_CYAN));
+        put_c(r++,"Z A M L: FLIP / V: VIEW",INK(LAP_CYAN));
         if((now/400)%2) put_c(row+rows-2,"TAP GLASS TO PLAY",INK(LAP_GREEN|LAP_BRIGHT));
     } else if (state == ST_OVER) {
         const int row = Y(44) / 3, rows = 22;
@@ -949,7 +956,7 @@ LAP_ICON_PX(
     "c.....ff....ff.....c",
     "c..................c");
 
-LAP_APP(.id = "pinball", .name = "PINBALL", .sub = "two tables / 2D + 3D", .version = "2.1",
+LAP_APP(.id = "pinball", .name = "PINBALL", .sub = "two tables / 2D + 3D", .version = "2.1.1",
         .author = "LakeShark", .color = LAP_MAGENTA,
         .icon_art = { "|  .--.  |", "| ( () ) |", "|  '--'  |", "|  o     |", "|\\_    _/|", "  \\    /  " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

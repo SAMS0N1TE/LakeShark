@@ -10,6 +10,9 @@
 static EXT_RAM_BSS_ATTR tui_rect s_hits[LS_GPS_MAX_SATS * 2 + 2];
 static EXT_RAM_BSS_ATTR int s_ids[LS_GPS_MAX_SATS * 2 + 2];
 static int s_nhits;
+/* A mark per satellite, without N E S W: those letters are the rim's.
+   54 marks, more than LS_GPS_MAX_SATS. */
+static const char MARKS[] = "ABCDFGHIJKLMOPQRTUVXYZabcdfghijklmopqrtuvxyz0123456789";
 static void hit(tui_rect r, int id)
 {
     if (s_nhits >= (int)(sizeof(s_hits) / sizeof(s_hits[0]))) return;
@@ -110,7 +113,7 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
             if(!s->prn || s->azimuth>=360 || s->elevation>90 || !ls_sky_located(s->azimuth,s->elevation)) continue;
             if(!ls_sky_project(s->azimuth,s->elevation,p.h,p.w,cw,ch,&rows[i],&cols[i])) continue;
             hit(tui_rect_make(p.x+cols[i]-1,p.y+rows[i],3,1),i);
-            char mark=i<26?'A'+i:'a'+i-26;
+            char mark=MARKS[i];
             for(int j=0;j<i;j++) if(rows[j]==rows[i] && cols[j]==cols[i]) mark='*';
             tui_put_char(sf,p,p.x+cols[i],p.y+rows[i],mark,s->used?green:amber);
         }
@@ -132,7 +135,7 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
             if(located) {snprintf(az,sizeof(az),"%03u",sat->azimuth);snprintf(el,sizeof(el),"%02u",sat->elevation);}
             else {snprintf(az,sizeof(az),"---");snprintf(el,sizeof(el),"--");}
             if(sat->snr)snprintf(cn,sizeof(cn),"%u",sat->snr);else snprintf(cn,sizeof(cn),"--");
-            LS_SNPRINTF(t_ls_skyview_c_c_3u_s, text,sizeof(text),"%c %c %3u    %s    %s     %2s   %s",i==selected?'>':' ',i<26?'A'+i:'a'+i-26,sat->prn,az,el,cn,sat->used?"USED":"seen");
+            LS_SNPRINTF(t_ls_skyview_c_c_3u_s, text,sizeof(text),"%c %c %3u    %s    %s     %2s   %s",i==selected?'>':' ',MARKS[i],sat->prn,az,el,cn,sat->used?"USED":"seen");
             hit(tui_rect_make(table.x,table.y+2+i-first,table.w,1),i);
             tui_put_str(sf,table,table.x,table.y+2+i-first,text,i==selected?cyan:sat->used?green:amber);
         }
@@ -159,7 +162,7 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
     }
     if(!count) { tui_put_str(sf,a,a.x,a.y+y+1,LS_TEXT(t_ls_skyview_gsv_reports_an_empty, "GSV reports an empty sky"),LS_ATTR_DIM);return; }
     const ls_gps_sat_t *s=&g->sats[selected];
-    snprintf(text,sizeof(text),"%c ID %u  %d/%d  %s",selected<26?'A'+selected:'a'+selected-26,s->prn,selected+1,count,s->used?"USED in fix":"NOT used in fix");
+    snprintf(text,sizeof(text),"%c ID %u  %d/%d  %s",MARKS[selected],s->prn,selected+1,count,s->used?"USED in fix":"NOT used in fix");
     tui_put_str(sf,a,a.x,a.y+y+1,text,s->used?green:amber);
     if(s->azimuth<360 && s->elevation<=90 && ls_sky_located(s->azimuth,s->elevation))
         LS_SNPRINTF(t_ls_skyview_az_03u_deg_true, text,sizeof(text),"AZ %03u deg true  EL %02u deg",s->azimuth,s->elevation);
@@ -187,7 +190,7 @@ LS_SNPRINTF(t_ls_skyview_sky_gsv_rx_age, text,sizeof(text),"SKY / GSV  RX age %s
             if(sat->snr) snprintf(cn,sizeof(cn),"%u",sat->snr);
             else snprintf(cn,sizeof(cn),"--");
             LS_SNPRINTF(t_ls_skyview_c_c_3u_s_2, text,sizeof(text),"%c%c %3u   %s    %s     %2s   %s",
-                     i==selected?'>':' ',i<26?'A'+i:'a'+i-26,sat->prn,az,el,cn,sat->used?"USED":"seen");
+                     i==selected?'>':' ',MARKS[i],sat->prn,az,el,cn,sat->used?"USED":"seen");
             hit(tui_rect_make(a.x,a.y+table_y+1+i-first,a.w,1),i);
             tui_put_str(sf,a,a.x,a.y+table_y+1+i-first,text,
                         i==selected?cyan:sat->used?green:amber);

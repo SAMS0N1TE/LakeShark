@@ -64,6 +64,8 @@
 #include "ble_link.h"
 #include "ls_wifi.h"
 #include "ls_eth.h"
+#include "ls_lr_tcp.h"
+#include "ls_lr_bridge.h"
 #if CONFIG_LS_BLE_HEAD
 #include "ble_hci_rx_guard.h"
 #endif
@@ -92,6 +94,7 @@
 #include "ls_board.h"
 #include "ls_profile.h"
 #include "ls_pins.h"
+#include "ls_pio.h"
 #include "ls_vitals.h"
 #include "ls_sdcard.h"
 #include "ls_keypad.h"
@@ -110,6 +113,7 @@
 #include "compact_ui.h"
 #include "ls_i2c.h"
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include <math.h>
 /**/
 #include "ls_version.h"
@@ -546,6 +550,9 @@ static void boot_btn_task(void *arg)
     (void)arg;
     int stable = 1, prev = 1, cnt = 0;
     for (;;) {
+        /* GPIO35 is RMII TXD1 on the T-Display-P4: once the EMAC has it the
+           level is transmit data, not the button. */
+        if (ls_eth_holds_pins()) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
         int lvl = gpio_get_level(BOOT_BTN_GPIO);
         if (lvl == stable) {
             cnt = 0;
@@ -2209,8 +2216,15 @@ static const char *imu_pose_word(ls_imu_pose_t p)
 
     case LS_IMU_UP:    return "portrait          -> rotation 0";
     case LS_IMU_DOWN:  return "portrait inverted -> rotation 2";
-    case LS_IMU_LEFT:  return "landscape         -> rotation 1";
-    case LS_IMU_RIGHT: return "landscape other   -> rotation 3";
+    /* The TFT glass swaps the two landscapes (#31, ls_imu_pose_quarter). */
+    case LS_IMU_LEFT:
+    case LS_IMU_RIGHT: {
+        const ls_panel_desc_t *glass = ls_profile_panel();
+        const bool other = p == LS_IMU_RIGHT;
+        return ls_imu_pose_quarter(p, glass && glass->kind == LS_PANEL_KIND_HI8561) == 1
+            ? (other ? "landscape other   -> rotation 1" : "landscape         -> rotation 1")
+            : (other ? "landscape other   -> rotation 3" : "landscape         -> rotation 3");
+    }
     default:           return "flat - gravity says nothing about rotation";
     }
 }
@@ -3312,8 +3326,14 @@ static bool console_start(bool full)
         { .command = "fm",     .help = LS_TXT(con_headless_main_fm_help, "FM sub-mode (hops into FM)"),
           .hint = LS_TXT(con_headless_main_fm_hint, "listen|scan|pocsag|wfm|am|acars|flex|same|aprs|ais"), .func = &cmd_fm },
         { .command = "wifi", .help = LS_TXT(con_headless_main_wifi_help, "Saved Wi-Fi networks; wifi add \"My Net\" pass"), .func = &cmd_wifi },
-#if CONFIG_LS_NANO_ETH || CONFIG_LS_USB_ETH
-        { .command = "eth", .help = "Wired Ethernet: status, on, off, dhcp, static <ip> <mask> <gw>", .func = &ls_eth_command },
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH || CONFIG_LS_USB_ETH
+        { .command = "eth", .help = "Wired Ethernet: status, phy, heap, on, off, dhcp, static <ip> <mask> <gw>, perf [secs|off|status] (throughput to a PC: tools/eth_perf.py)", .func = &ls_eth_command },
+#endif
+#if CONFIG_LS_LR_TCP
+        { .command = "lrtcp", .help = "rtl_tcp server for the LR2021: on [port] | off | status", .func = &ls_lr_tcp_command },
+#endif
+#if CONFIG_LS_LR_BRIDGE
+        { .command = "lrbridge", .help = "LR BRIDGE, lr2021-sdr bridge server on TCP 51021: on [port] | off | status", .func = &ls_lr_bridge_command },
 #endif
         { .command = "vol",    .help = LS_TXT(con_headless_main_vol_help, "Volume 0-100 (or +n / -n)"), .hint = LS_TXT(con_headless_main_vol_hint, "<n|+n|-n>"),
           .func = &cmd_vol },
@@ -3344,6 +3364,10 @@ static bool console_start(bool full)
           .hint = LS_TXT(con_headless_main_c6_hint, "<0|1|up|ver|reset|release|update [path] [force]|status>"), .func = &cmd_c6 },
         { .command = "pin",    .help = "Add-on wiring: GPS, LoRa/LR2021, IMU, Flipper link pins (next boot)",
           .hint = "[set <key> <gpio|none> | imu <addr> | reset]", .func = &ls_pins_cmd },
+#if defined(LS_BOARD_PIO_ADDRS)
+        { .command = "pio",    .help = "Board I/O expanders: show every line, or drive one (bring-up)",
+          .hint = "[<chip> <bit> hi|lo|in|pu]", .func = &ls_pio_cmd },
+#endif
         { .command = "link",   .help = LS_TXT(con_headless_main_link_help, "Flipper serial head control"),
           .hint = LS_TXT(con_headless_main_link_hint, "[on|off|verbose <0|1>|baud <n>|tel <hz>|pins <rx> <tx>]"),
           .func = &cmd_link },
@@ -3460,6 +3484,8 @@ static void console_retry_start(void)
         ESP_LOGI(TAG, "console ready after main-task memory release");
         ls_lap_reserve_link_memory(false);
         ls_eth_start();
+        ls_lr_tcp_start();
+        ls_lr_bridge_start();
     } else
         ESP_LOGE(TAG, "console retry failed; no further retries this boot");
 }
@@ -3918,7 +3944,7 @@ void app_main(void)
     /* Ethernet's DMA buffers come out of the same internal RAM the REPL needs:
        started before it, it left the console 3.3 KB short and the board deaf.
        So the console goes first, and a deferred console starts it later. */
-    if (console_up) ls_eth_start();
+    if (console_up) { ls_eth_start(); ls_lr_tcp_start(); ls_lr_bridge_start(); }
 #if LS_HAS_COMPACT_UI
     esp_err_t ui_err=compact_ui_start(compact_mode_changed);
     if (ui_err!=ESP_OK) ESP_LOGE(TAG,"compact UI: %s",esp_err_to_name(ui_err));

@@ -228,7 +228,8 @@ int fc0012_set_params(void *dev, uint32_t freq, uint32_t bandwidth)
         reg[6] = 0x02;
     }
 
-    f_vco = freq * multi;
+    /* 64-bit: freq * 4 passes 2^32 above 1073.7 MHz in the top band. */
+    f_vco = (uint64_t)freq * multi;
 
     if (f_vco >= 3060000000U)
     {

@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory() as tmp:
     d.mkdir()
     t = run('ble_explorer', d, '-f', '160', '-l', script='10:key=c;40:key=@down;42:key=n')
     check('explorer wide shows devices, table and log', 'DEVICES' in t and 'Battery Level' in t and 'DISCONNECT' in t
-          and 'TIME  # HANDLE' in t, t)
+          and 'TIME # HANDLE' in t, t)
 
     d = tmp / 'explorer_none'
     d.mkdir()

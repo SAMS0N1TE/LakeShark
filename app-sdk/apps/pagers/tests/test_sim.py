@@ -56,7 +56,24 @@ def main():
         # MANUAL holds the starting frequency through the same quiet input.
         grid = run(args.exe,args.dll,d,"5:key=m",260)
         assert "MANUAL" in grid and ">929.6125" in grid, grid
-        print("PASS: replay, JSONL append/escaping, newest-first messages, capcodes, AUTO and MANUAL")
+        # ENTER on Channels: the footer says it holds the radio's row (>),
+        # and after a scroll it tunes the lit top row.
+        grid = run(args.exe,args.dll,d,"",40)
+        assert "ENTER holds >" in grid, grid
+        grid = run(args.exe,args.dll,d,"10:key=@down;11:key=@down;12:key=@down",40)
+        assert "ENTER tunes lit" in grid and "Channels 4/" in grid, grid
+        grid = run(args.exe,args.dll,d,"10:key=@down;11:key=@down;12:key=@down;13:key=@enter",40)
+        assert "MANUAL 931.3125" in grid, grid
+        # No free radio: the wait is named and so is the way out.
+        grid = run(args.exe,args.dll,d,"0:radio=none",40)
+        assert "Waiting for a free I/Q radio" in grid and "RADIOS on the top bar" in grid, grid
+        # A replay with no fixture fails and says how to get back to live.
+        target.unlink()
+        grid = run(args.exe,args.dll,d,"10:key=r",200)
+        assert "REPLAY" in grid and "MODE goes back to live" in grid, grid
+        grid = run(args.exe,args.dll,d,"10:key=r;190:key=m",200)
+        assert "AUTO" in grid and "MODE goes back" not in grid, grid
+        print("PASS: replay, JSONL append/escaping, newest-first messages, capcodes, AUTO and MANUAL, QoL keys and waits")
 
 if __name__ == "__main__":
     main()

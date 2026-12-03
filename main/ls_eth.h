@@ -17,3 +17,6 @@ int ls_eth_command(int argc, char **argv);
    yet. */
 typedef void (*ls_eth_tap_fn)(const uint8_t *frame, size_t len, bool tx, void *ctx);
 void ls_eth_set_l2_tap(ls_eth_tap_fn fn, void *ctx);
+
+/* True once the EMAC has taken its pins (on the T-Display-P4, TXD1 is the BOOT button). */
+bool ls_eth_holds_pins(void);

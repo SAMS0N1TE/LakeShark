@@ -71,6 +71,8 @@ void ls_btn_bar_raised(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
 { rendered_button = bar; }
 void ls_btn_bar_transport(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus)
 { rendered_button = bar; }
+/* The paged bar's keys (large font); these panes fit on one page. */
+int ls_btn_hit_slot(int col, int row, int slot) { (void)col; (void)row; (void)slot; return -1; }
 bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h)
 { *x = rendered_button.x; *y = rendered_button.y; *w = rendered_button.w; *h = rendered_button.h; return true; }
 bool settings_get_ble_at_boot(void) { return false; }

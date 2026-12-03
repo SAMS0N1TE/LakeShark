@@ -1849,8 +1849,13 @@ void ls_cartocore_register_command(void)
        index moves for both cores) can pass IDLE0 over for seconds while it
        works: the task watchdog fired on dense cells. Above it, IDLE0 runs
        whenever the worker sleeps: every turn, and every 50 ms (carto_yield). */
+    /* Core 1, not the console's core 0: the LR2021 I/Q capture runs on core 0
+       at the top priority, and with this worker there the capture's wake
+       was held up to 475 us after its timer fired, long enough to overflow
+       the radio's FIFO on the 576k raw route (every such late wake found
+       carto-idle running). Core 1 is the UI's, above this one. */
     if(xTaskCreatePinnedToCoreWithCaps(cache_idle,"carto-idle",16384,NULL,tskIDLE_PRIORITY+1,&idle,
-                                     xPortGetCoreID(),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS) {
+                                     1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS) {
         vSemaphoreDelete(file_lock); file_lock=NULL;
         vSemaphoreDelete(command_lock); command_lock=NULL;
         vSemaphoreDelete(view_lock); view_lock=NULL; LS_PUTS(t_ls_cartocore_carto_idle_worker_allocation, "carto: idle worker allocation failed"); return;

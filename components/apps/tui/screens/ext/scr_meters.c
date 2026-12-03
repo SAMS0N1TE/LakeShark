@@ -27,6 +27,7 @@
 #include "../../ls_experiments.h"
 #include "../../ls_meters.h"
 #include "rec_ism.h"
+#include "radio/radio_endpoint.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "ls_textpack.h"
@@ -56,6 +57,14 @@ static src_t s_src;
 static int64_t s_since_us;        /* listening since, 0 when not */
 static bool s_listen = true;      /* listening while open, unless paused */
 static char s_why[64];
+
+/* An SDR another app holds: the reason is a key to RADIOS, where that app's
+   STOP is ("Stop SUB-GHZ WATCH first" named it and offered no way there). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
+void ls_radios_open(void) __attribute__((weak));
+#define RKEY TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT)
+static tui_rect s_rkey[2];        /* where it is drawn: the header, the idle face */
+static bool held(void) { return !strncmp(s_why, " RADIOS: ", 9); }
 
 /* SDR centres: rtlamr's 912.6 first, then the rest of the band in steps a
    256 kS/s capture can see; SCAN visits them all. */
@@ -102,7 +111,13 @@ static void start(void)
         const bool scan = s_centre >= N_CENTRES;
         if (rec_ism_listen(scan ? CENTRES : &CENTRES[s_centre], scan ? N_CENTRES : 1, (uint32_t)s_dwell_s * 1000u))
             s_src = SRC_SDR;
-        else LS_SNPUTS(t_scr_meters_stop_sub_ghz_watch, s_why, sizeof(s_why), "Stop SUB-GHZ WATCH first");
+        else {
+            char who[20];
+            if (!ls_radios_holder || !ls_radios_holder(r == LS_RSEL_SDR_HACKRF ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB,
+                                                       who, sizeof(who)) || !strcmp(who, "REC"))
+                snprintf(who, sizeof(who), "SUB-GHZ WATCH");
+            snprintf(s_why, sizeof(s_why), " RADIOS: STOP %s  x ", who);
+        }
     } else if (r == LS_RSEL_LORA) {
         const ls_experiment_t *e = lr433();
         char arg[] = "ert", *argv[] = { arg };
@@ -274,7 +289,7 @@ static void usage_bars(tui_surface *sf, tui_rect clip, int x, int y, int w, int 
 static void face(tui_surface *sf, tui_rect a, const char *line1, const char *line2)
 {
     static const char *const ART[] = {
-        " .---------------------. ",
+        " .----------------------. ",
         " |  .-.  .-.  .-.  .-.  | ",
         " | ( | )( / )( - )( \\ ) | ",
         " |  '-'  '-'  '-'  '-'  | ",
@@ -291,7 +306,9 @@ static void face(tui_surface *sf, tui_rect a, const char *line1, const char *lin
     }
     y += h + 1;
     int n = (int)strlen(line1);
-    str(sf, a, a.x + (a.w - n) / 2, y, n, line1, VALUE);
+    const bool k = held() && !strcmp(line1, s_why) && ls_radios_open;
+    str(sf, a, a.x + (a.w - n) / 2, y, n, line1, k ? RKEY : VALUE);
+    if (k) s_rkey[1] = tui_rect_make(a.x + (a.w - n) / 2, y, n, 1);
     n = (int)strlen(line2);
     str(sf, a, a.x + (a.w - n) / 2, y + 1, n, line2, NOTE);
 }
@@ -330,7 +347,11 @@ static void header(tui_surface *sf, tui_rect r, int64_t now_us)
     LS_SNPRINTF(t_scr_meters_s_d_meter_s, line, sizeof(line), "%s  %d meter%s  %lu reading%s", on ? "LISTENING" : "STOPPED", s_n,
              s_n == 1 ? "" : "s", (unsigned long)readings, readings == 1 ? "" : "s");
     str(sf, r, r.x + 6, r.y + 1, r.w - 8, line, on ? VALUE : NOTE);
-    if (r.h >= 4) str(sf, r, r.x + 6, r.y + 2, r.w - 8, state, NOTE);
+    if (r.h >= 4) {
+        const bool k = !on && held() && ls_radios_open;
+        str(sf, r, r.x + 6, r.y + 2, r.w - 8, state, k ? RKEY : NOTE);
+        if (k) s_rkey[0] = tui_rect_make(r.x + 6, r.y + 2, (int)strlen(state), 1);
+    }
     if (vfd) {
         /* A desk window: where it listens is a readout, not a caption note. */
         char mhz[16];
@@ -714,13 +735,15 @@ static void draw_inner(tui_surface *sf, tui_rect a)
 {
     const int64_t now_us = esp_timer_get_time(), now_s = ls_meters_now_s();
     refresh(now_us);
+    memset(s_rkey, 0, sizeof(s_rkey));
     CTX.radio = radio();
     const lsm_meter_t *sel = selected();
     if (a.w < 30 || a.h < 16) { ls_panel_notice(sf, a, NULL, LS_TEXT(t_scr_meters_more_screen_space_needed, "More screen space needed"), "Use a smaller font"); return; }
 
     ls_btn_t b[] = {
         { "RADIO", ls_rsel_name(radio()), 'r', false, false, false },
-        { s_src ? "LISTEN" : "PAUSED", s_src ? "ON" : "OFF", 'l', s_src != SRC_NONE, false, false },
+        /* PAUSED only when L paused it; a start the radio refused is LISTEN OFF. */
+        { s_src || s_listen ? "LISTEN" : "PAUSED", s_src ? "ON" : "OFF", 'l', s_src != SRC_NONE, false, false },
         { sel && sel->pinned ? "UNPIN" : "PIN", "METER", 'p', sel && sel->pinned, !sel, false },
         { "NAME", sel && sel->name[0] ? sel->name : "METER", 'n', false, !sel, false },
         ls_opt_button(&CTX),
@@ -732,7 +755,7 @@ static void draw_inner(tui_surface *sf, tui_rect a)
         char t[40];
         snprintf(t, sizeof(t), "RADIO %s", ls_rsel_name(radio()));
         ls_df_tool(sf, t, 'r', false, false, TUI_CYAN);
-        ls_df_tool(sf, s_src ? "LISTEN ON" : "PAUSED", 'l', s_src != SRC_NONE, false, TUI_GREEN);
+        ls_df_tool(sf, s_src ? "LISTEN ON" : s_listen ? "LISTEN OFF" : "PAUSED", 'l', s_src != SRC_NONE, false, TUI_GREEN);
         ls_df_gap();
         ls_df_tool(sf, sel && sel->pinned ? "UNPIN" : "PIN", 'p', sel && sel->pinned, !sel, TUI_YELLOW);
         ls_df_tool(sf, "NAME...", 'n', false, !sel, TUI_CYAN);
@@ -846,6 +869,7 @@ static bool key(ls_tk_t k, char c)
     if (k == LS_TK_DOWN || c == ']') { move(1); return true; }
     if (c == 'r' || c == 'R') { ls_rsel_open(LS_RSEL_SUBGHZ_READ, radio_picked); return true; }
     if (c == 'l' || c == 'L') { s_listen = !s_src; if (s_listen) start(); else stop(); return true; }
+    if ((c == 'x' || c == 'X') && !s_src && held() && ls_radios_open) { ls_radios_open(); return true; }
     const lsm_meter_t *sel = selected();
     if (!sel) return false;
     pick(sel);
@@ -869,6 +893,7 @@ static bool touch(int col, int row)
 #endif
     if (b >= 0 && b < 4) return key(LS_TK_CHAR, "rlpn"[b]);
     if (b == 4) { ls_opt_open(&CTX); return true; }
+    for (int i = 0; i < 2; i++) if (s_rkey[i].w && tui_rect_contains(s_rkey[i], col, row)) return key(LS_TK_CHAR, 'x');
     const int r = row - s_list.y;
     if (col >= s_list.x && col < s_list.x + s_list.w && r >= 0 && r < (int)sizeof(s_row_slot) && s_row_slot[r] >= 0) {
         pick(&s_view.m[s_row_slot[r]]);

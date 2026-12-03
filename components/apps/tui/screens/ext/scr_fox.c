@@ -77,6 +77,12 @@ static int s_hh_n, s_hh_at;
 
 static void say(const char *t) { snprintf(s_say, sizeof(s_say), "%s", t); s_say_us = esp_timer_get_time(); }
 
+/* A receiver another app holds: who it is, and a key to RADIOS, where that
+   app's STOP is. "R RADIO to listen" picked the same busy radio again. */
+void ls_radios_open(void) __attribute__((weak));
+EXT_RAM_BSS_ATTR static ls_dfs_status_t s_st;
+static tui_rect s_radios_key;
+
 /* ------------------------------------------------------------- heading -- */
 
 static void heading_note(int64_t us, float h)
@@ -117,6 +123,7 @@ static const char *src_name(void) { return s_src == SIM_SOURCE ? "SIM FOX" : ls_
 static void listen(void)
 {
     s_on = false;
+    s_st.status[0] = 0;
     if (s_src == SIM_SOURCE) { s_on = true; return; }
     if (ls_rfs_running()) { say(LS_TEXT(t_scr_fox_rf_survey_has_the, "RF SURVEY has the receiver: stop it, or use SIM")); return; }
     const char *why = ls_dfs_unavailable(s_src);
@@ -150,7 +157,7 @@ static void radio_sim(int row)
 
 static void open_radio(void)
 {
-    static const ls_rsel_extra_t X[] = { { "SIMULATED FOX", "a pretend transmitter (rfsim on the console)" } };
+    static const ls_rsel_extra_t X[] = { { "SIMULATED FOX", "a pretend TX (console: rfsim)" } };
     ls_rsel_open_with(LS_RSEL_FIND, radio_done, X, 1, radio_sim);
 }
 
@@ -256,9 +263,8 @@ static void feed(int64_t now)
         ls_df_add(&s_sw, s_heading, s_level, now);
         return;
     }
-    ls_dfs_status_t st;
-    ls_dfs_poll_slot(0, &st);
-    if (!st.active || st.source != s_src) { s_on = false; say(LS_TEXT(t_scr_fox_another_app_took_the, "Another app took the receiver")); return; }
+    ls_dfs_poll_slot(0, &s_st);
+    if (!s_st.active || s_st.source != s_src) { s_on = false; say(LS_TEXT(t_scr_fox_another_app_took_the, "Another app took the receiver")); return; }
     /* Static, not on the UI task's stack (see draw). */
     EXT_RAM_BSS_ATTR static ls_dfs_reading_t rd[32];
     const int n = ls_dfs_take(rd, 32);
@@ -419,9 +425,20 @@ static void scope_body(tui_surface *sf, tui_rect a)
         int x, y; polar(cx, cy, R * 0.62f, k, brg + (brg > 90 && brg < 270 ? -14 : 14), &x, &y);
         put(sf, in, in.x + x / 2 - 1, in.y + y / 4, t, TUI_ATTR(TUI_BLACK, TUI_YELLOW));
     }
+    s_radios_key = tui_rect_make(0, 0, 0, 0);
     if (!s_sw.samples) {
         const char *m = s_on ? "hold it out, turn slowly" : "R RADIO to listen";
-        put(sf, in, in.x + (in.w - (int)strlen(m)) / 2, in.y + in.h - 1, m, LS_ATTR_DIM);
+        /* RF SURVEY on the receiver, or an SDR another app holds. */
+        const char *held = s_on ? strstr(s_st.status, " has the SDR") : NULL;
+        const int hl = held ? (int)(held - s_st.status) : !s_on && s_src != SIM_SOURCE && ls_rfs_running() ? 9 : 0;
+        char k[40];
+        if (hl && ls_radios_open) {
+            snprintf(k, sizeof(k), " RADIOS: STOP %.*s  x ", hl > 12 ? 12 : hl, held ? s_st.status : "RF SURVEY");
+            m = k;
+        }
+        const int x = in.x + (in.w - (int)strlen(m)) / 2;
+        put(sf, in, x, in.y + in.h - 1, m, m == k ? TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT) : LS_ATTR_DIM);
+        if (m == k) s_radios_key = tui_rect_make(x, in.y + in.h - 1, (int)strlen(k), 1);
     }
 }
 
@@ -578,6 +595,9 @@ static void draw(tui_surface *sf, tui_rect area)
     ls_fox_get(&h);
     const bool wide = ls_tui_is_wide();
     int bar_h = ls_btn_raised_height(area, 5);
+    /* Tall portrait: two rows of five-row keys; three-row ones cut TUNE's
+       146.565 to 146.56 under a readout with rows to spare. */
+    if (!wide && area.h >= 48) bar_h = 10;
     tui_rect tool = tui_rect_make(0, -1, 0, 0);
     const tui_rect whole = area;
     const bool desk = ls_dui_desk() && area.h >= 12;
@@ -650,6 +670,7 @@ static bool key(ls_tk_t k, char ch)
     case 'k': case ' ': take(); return true;
     case 'm': open_map(); return true;
     case 'f': forget_turn(); return true;
+    case 'x': if (!s_radios_key.w) return false; ls_radios_open(); return true;
     default: return ls_opt_key(&C_ROOT, ch);
     }
 }
@@ -659,6 +680,7 @@ static bool touch(int col, int row)
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
 #endif
+    if (s_radios_key.w && tui_rect_contains(s_radios_key, col, row)) return key(LS_TK_CHAR, 'x');
     const int b = ls_btn_hit(col, row);
     if (b >= 0) return key(LS_TK_CHAR, "rtkmo"[b]);
     return true;

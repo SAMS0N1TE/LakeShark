@@ -1,22 +1,30 @@
 /* API 2.4: packet/edge sniffer, recorder and explicit sender. */
 #include "lakeshark_app.h"
+#include "lakeshark_ui.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+/* Everything is drawn into a column: OX its left edge, W its width and H
+   the rows above the keys, so landscape can set two side by side and no
+   text runs into the keys. */
+static int W, H, OX;
+static void cell(int x, int y, int16_t ch, uint8_t a) {
+    if (x >= 0 && x < W && y >= 0 && y < H) lap_put_cell(OX + x, y, ch, a);
+}
 static void print(int x, int y, uint8_t attr, const char *fmt, ...) {
     char text[128];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
-    lap_put_str(x, y, text, attr);
+    for (int i = 0; text[i]; i++) cell(x + i, y, (unsigned char)text[i], attr);
 }
 
 static int radio = -1, rxh, recording, replay, txh, error;
 static unsigned received, replayed;
 static uint32_t modes;
-static char filename[33], last[64];
+static char filename[33], last[64], radio_name[24];
 static lap_packet_config_t cfg;
 static lap_record_status_t recstat;
 
@@ -97,6 +105,7 @@ static void enter(void) {
     received = replayed = 0;
     filename[0] = 0;
     last[0] = 0;
+    radio_name[0] = 0;
     recstat = (lap_record_status_t){0};
     last_len = last_n_edges = live_n = pkt_n = heard_n = 0;
     live_at = lap_millis();
@@ -138,10 +147,6 @@ static void leave(void) {
 /* ---- pictures ------------------------------------------------------------ */
 #define A(fg) LAP_ATTR((fg), LAP_BLACK)
 #define FAINT A(LAP_BLACK | LAP_BRIGHT)
-static int W, H;
-static void cell(int x, int y, int16_t ch, uint8_t a) {
-    if (x >= 0 && x < W && y >= 0 && y < H) lap_put_cell(x, y, ch, a);
-}
 static void rule(int y, const char *t, uint8_t hue) {
     for (int x = 1; x < W - 1; x++) cell(x, y, '-', A(hue & 7));
     print(3, y, A(hue), " %s ", t);
@@ -313,7 +318,7 @@ static int recorder(int y) {
     for (int c = 0; c < mw; c++) cell(26 + c, y + 2, c < n ? '=' : '.', c < n ? A(LAP_RED | LAP_BRIGHT) : FAINT);
     cell(26 + mw, y + 2, ']', FAINT);
     if (recording > 0) print(25, y + 1, A(LAP_WHITE), "%lu B  %lu blocks", b, (unsigned long)recstat.blocks);
-    else print(25, y + 1, FAINT, "R records what is heard");
+    else print(25, y + 1, FAINT, "RECORD keeps what is heard");
     print(25, y + 3, recstat.dropped ? A(LAP_RED | LAP_BRIGHT) : FAINT, "%s %lu dropped", on ? "REC" : recording > 0 ? "done" : "idle",
           (unsigned long)recstat.dropped);
     return 4;
@@ -346,9 +351,79 @@ static void heard(int y, int rows) {
         print(40, r, FAINT, "#%lu", (unsigned long)heard_[k].seq);
     }
 }
+/* What an error number means, for the status rows. */
+static const char *err_text(int e) {
+    switch (e) {
+    case LAP_RX_EINVAL: return "the radio refused these settings";
+    case LAP_RX_EACCES: return "radio access not granted";
+    case LAP_RX_EBUSY: return "radio busy: RADIOS on the top bar frees it";
+    case LAP_RX_EAGAIN: return "not ready: try again";
+    case LAP_RX_ENODEV: return "the radio is gone";
+    case LAP_RX_EUNSUPPORTED: return "this radio cannot do that";
+    case LAP_RX_EIO: return "radio I/O error";
+    case LAP_RX_ERANGE: return "out of the radio's range";
+    case LAP_RX_ENOMEM: return "out of memory";
+    case LAP_IO_ESIZE: return "too large";
+    case LAP_IO_EPOWER: return "over the radio's power limit";
+    case LAP_IO_EDUTY: return "over the transmit duty limit: wait";
+    case LAP_IO_ETHERMAL: return "amplifier too hot: wait";
+    case LAP_IO_ERXPORT: return "that port only receives";
+    case LAP_IO_EFORMAT: return "the capture cannot be read";
+    case LAP_IO_ECANCELLED: return "cancelled";
+    case LAP_IO_ENOSPC: return "the SD card is full";
+    default: return "failed";
+    }
+}
+static const char *rec_word(int32_t st) {
+    switch (st) {
+    case LAP_IO_QUEUED: return "starting";
+    case LAP_IO_RUNNING: return "recording";
+    case LAP_IO_DONE: return "saved";
+    case LAP_IO_FAILED: return "failed";
+    case LAP_IO_CANCELLED: return "stopped";
+    default: return "";
+    }
+}
+/* The radio, the counts, the last packet, the capture and any error, in
+   words, above the pictures (rows 1-4). */
+static void status_rows(void) {
+    if (radio >= 0 && !radio_name[0]) {
+        static lap_radio_info_t list[LAP_RADIOS_MAX];
+        const int n = lap_radio_list(list, LAP_RADIOS_MAX);
+        snprintf(radio_name, sizeof(radio_name), "%s", radio < n ? list[radio].name : "radio");
+    }
+    print(1, 1, A(LAP_CYAN | LAP_BRIGHT), "PACKET I/O");
+    if (radio < 0) print(13, 1, LAP_UI_WARN, "No supported packet radio fitted");
+    else print(13, 1, A(LAP_WHITE), "%s  %u packets  %u replayed", radio_name, received, replayed);
+    print(1, 2, A(LAP_CYAN), "LAST");
+    print(9, 2, last[0] ? A(LAP_WHITE | LAP_BRIGHT) : FAINT, "%s", last[0] ? last : "nothing heard yet");
+    print(1, 3, A(LAP_CYAN), "CAPTURE");
+    if (filename[0]) print(9, 3, A(LAP_WHITE), "%s  %s", filename, rec_word(recstat.state));
+    else print(9, 3, FAINT, "none");
+    if (error) print(1, 4, LAP_UI_WARN, "! %s (%d)", err_text(error), error);
+}
+static int keys_h;                  /* the finger keys at the bottom */
 static void pictures(int y) {
     W = lap_cols();
-    H = lap_rows();
+    H = lap_rows() - keys_h;
+    OX = 0;
+    if (W >= 100) {
+        /* Landscape: too few rows for one column. The air, the last packet
+           and the strengths on the left; the recorder and HEARD on the right. */
+        const int full = W, top = y;
+        W = full / 2;
+        y += air(y) + 1;
+        y += last_packet(y) + 1;
+        if (H - y >= 3) strengths(y, H - y - 1 < 4 ? H - y - 1 : 4);
+        OX = full / 2;
+        W = full - full / 2;
+        y = top;
+        y += recorder(y) + 1;
+        heard(y, H - y);
+        OX = 0;
+        W = full;
+        return;
+    }
     y += air(y) + 1;
     y += last_packet(y) + 1;
     y += strengths(y, 4) + 1;
@@ -397,8 +472,12 @@ static void draw(void) {
             received++;
             if (meta.flags & LAP_DATA_REPLAY)
                 replayed++;
-            snprintf(last, sizeof(last), "%u bytes %s RSSI %d", meta.length,
-                     (meta.flags & LAP_DATA_REPLAY) ? "REPLAY" : "RX", meta.rssi_tenths_dbm);
+            if (meta.rssi_tenths_dbm == INT16_MIN)
+                snprintf(last, sizeof(last), "%u bytes %s", meta.length,
+                         (meta.flags & LAP_DATA_REPLAY) ? "REPLAY" : "RX");
+            else
+                snprintf(last, sizeof(last), "%u bytes %s  %.1f dBm", meta.length,
+                         (meta.flags & LAP_DATA_REPLAY) ? "REPLAY" : "RX", meta.rssi_tenths_dbm / 10.0);
             if (cfg.modulation == LAP_MOD_OOK) got_packet(&meta, NULL, edges, n);
             else got_packet(&meta, packet, NULL, n);
         }
@@ -415,23 +494,53 @@ static void draw(void) {
         live_push();
         if (now - live_at > 30000) live_at = now - 250;
     }
-    lap_put_str(1, 1, "PACKET I/O: LoRa / FSK / OOK", LAP_ATTR(LAP_CYAN, LAP_BLACK));
-    print(1, 3, LAP_ATTR(LAP_WHITE, LAP_BLACK), "radio %d packets %u replay %u error %d", radio,
-          received, replayed, error);
-    lap_put_str(1, 5, radio < 0 ? "No supported packet radio fitted" : last,
-                LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    lap_put_str(1, 7, "F mode  T send  R record/stop  P local replay",
-                LAP_ATTR(LAP_GREEN, LAP_BLACK));
-    lap_put_str(1, 8, "M mark  K seek  B RF replay  I IQ8 TX  X stop",
-                LAP_ATTR(LAP_GREEN, LAP_BLACK));
-    print(1, 10, LAP_ATTR(LAP_WHITE, LAP_BLACK), "capture %s state %ld", filename,
-          (long)recstat.state);
-    pictures(12);
+    W = lap_cols();
+    H = lap_rows();
+    OX = 0;
+    status_rows();
+    /* Every command as a finger key; the letters still work. The ones that
+       cannot run right now are shown dim rather than hidden. */
+    static lap_btn_t k[9];
+    static char rec_v[16];
+    const bool rec_on = recording > 0 && recstat.state <= LAP_IO_RUNNING;
+    const bool cap_done = filename[0] && recstat.state == LAP_IO_DONE;
+    if (rec_on) snprintf(rec_v, sizeof(rec_v), "%lu B", (unsigned long)recstat.bytes);
+    k[0] = (lap_btn_t){"MODE", cfg.modulation == LAP_MOD_OOK ? "OOK" : cfg.modulation == LAP_MOD_FSK ? "FSK" : "LORA", 'f', false, radio < 0 || txh || rec_on, false};
+    k[1] = (lap_btn_t){rec_on ? "STOP REC" : "RECORD", rec_on ? rec_v : NULL, 'r', rec_on, rxh <= 0 && !rec_on, false};
+    k[2] = (lap_btn_t){"MARK", NULL, 'm', false, !rec_on, false};
+    k[3] = (lap_btn_t){"SEND", "test", 't', txh > 0, radio < 0 || txh || !(modes & LAP_MODE_TX_PACKET), false};
+    k[4] = (lap_btn_t){"REPLAY", "here", 'p', replay > 0, !cap_done, false};
+    k[5] = (lap_btn_t){"SEEK", "start", 'k', false, replay <= 0, false};
+    k[6] = (lap_btn_t){"RF REPLAY", NULL, 'b', false, !cap_done || txh || radio < 0, false};
+    k[7] = (lap_btn_t){"IQ TX", NULL, 'i', false, radio < 0 || txh || !(modes & LAP_MODE_TX_IQ), false};
+    /* Stopped (or a replay closed), the same key listens again. */
+    const bool idle = rxh <= 0 && replay <= 0 && !txh;
+    k[8] = (lap_btn_t){idle ? "LISTEN" : "STOP", NULL, 'x', false, radio < 0, false};
+    keys_h = lap_ui_keys_rows(9);
+    pictures(5);
+    lap_ui_keys(0, lap_rows() - keys_h, lap_cols(), keys_h, k, 9, -1);
 }
+static bool act(char ch);
 static bool key(lap_key_t key, char ch) {
     if (key != LAP_KEY_CHAR || radio < 0)
         return false;
+    return act(ch);
+}
+static bool touch(int col, int row) {
+    if (row >= lap_rows() - keys_h) {
+        const int b = lap_ui_key_hit(col, row);
+        static const char LET[9] = {'f', 'r', 'm', 't', 'p', 'k', 'b', 'i', 'x'};
+        if (b >= 0 && b < 9 && radio >= 0) act(LET[b]);
+    }
+    return true;
+}
+static bool act(char ch) {
     if (ch == 'x') {
+        if (rxh <= 0 && replay <= 0 && !txh) {   /* LISTEN */
+            listen();
+            if (rxh > 0) error = 0;
+            return true;
+        }
         close_rx();
         if (recording > 0)
             lap_record_stop(recording);
@@ -486,7 +595,7 @@ static bool key(lap_key_t key, char ch) {
         }
         return true;
     }
-    if (ch == 'm' && recording > 0) {
+    if (ch == 'm' && recording > 0 && recstat.state <= LAP_IO_RUNNING) {
         error = lap_record_mark(recording, "operator mark");
         return true;
     }
@@ -507,7 +616,15 @@ static bool key(lap_key_t key, char ch) {
     if ((ch == 't' || ch == 'i' || ch == 'b') && !txh) {
         lap_caps_t c;
         lap_caps(&c, sizeof(c));
-        if (!(c.granted & LAP_CAP_RADIO_TX))
+        if (!(c.granted & LAP_CAP_RADIO_TX)) {
+            error = LAP_RX_EACCES;
+            return true;
+        }
+        /* A key shown dim does nothing: it does not stop the listening. */
+        const bool can = ch == 't' ? (modes & LAP_MODE_TX_PACKET) != 0
+                       : ch == 'i' ? (modes & LAP_MODE_TX_IQ) != 0
+                                   : filename[0] && recstat.state == LAP_IO_DONE;
+        if (!can)
             return true;
         close_rx();
         if (ch == 't' && (modes & LAP_MODE_TX_PACKET)) {
@@ -518,9 +635,10 @@ static bool key(lap_key_t key, char ch) {
             txh = lap_tx_iq(radio, &cfg, iq, 128, 125000);
         } else if (ch == 'b' && filename[0] && recstat.state == LAP_IO_DONE)
             txh = lap_tx_replay(radio, &cfg, filename);
-        if (txh < 0) {
+        if (txh < 0) {               /* refused: say why and listen again */
             error = txh;
             txh = 0;
+            listen();
         }
         return true;
     }
@@ -532,7 +650,7 @@ LAP_ICON_PX("....................", ".................e..", "..9997777777.....e.
             ".................d..", ".................d..", "..aaa7777777.....d..", "..aaa7777777.....d..",
             "..aaa7777777.....d..", "....................");
 
-LAP_APP(.id = "packet_io", .name = "PACKET I/O", .sub = "sniff / record / send", .version = "1.0.1",
+LAP_APP(.id = "packet_io", .name = "PACKET I/O", .sub = "sniff / record / send", .version = "1.0.3",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX, .enter = enter, .leave = leave, .draw = draw,
-        .key = key);
+        .key = key, .touch = touch);

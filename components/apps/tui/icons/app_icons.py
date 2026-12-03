@@ -728,6 +728,89 @@ def chat():                        # CHAT: two speech bubbles, one typing
     return i
 
 
+def cat_radio():                    # RADIO group: a mast radiating both ways
+    i = Ic()
+    for r, c in ((4, A), (7.5, a)):
+        i.ring(10, 6, r, c, t=1.3, a0=125, a1=235)
+        i.ring(10, 6, r, c, t=1.3, a0=305, a1=55)
+    i.line(10, 7, 6.5, 17, '7'); i.line(10, 7, 13.5, 17, '7')
+    i.line(8, 12, 12, 12, '8'); i.line(7, 15, 13, 15, '8')
+    i.disc(10, 6, 1.7, 'f')
+    return i
+
+
+def cat_survey():                   # SURVEY group: rings on the ground, a contact
+    i = Ic()
+    i.line(10, 0, 10, 17, '8'); i.line(1, 9, 19, 9, '8')
+    i.ring(10, 9, 8.5, 'a', t=1.1); i.ring(10, 9, 5.5, A, t=1.1); i.ring(10, 9, 2.4, A, t=1.1)
+    i.disc(14.8, 4.8, 1.5, 'f')
+    return i
+
+
+def cat_net():                      # NETWORKS group: three nodes and their links
+    i = Ic()
+    i.line(10, 5, 10, 9, '7'); i.line(4, 9, 16, 9, '7')
+    i.line(4, 9, 4, 12, '7'); i.line(16, 9, 16, 12, '7')
+    for x, y in ((10, 3), (4, 14.5), (16, 14.5)):
+        i.disc(x, y, 2.8, A); i.disc(x, y, 1.2, 'f')
+    return i
+
+
+def cat_field():                    # FIELD group: a pin over the trail walked to it
+    i = Ic()
+    for x, y in ((1, 16), (3, 17), (5, 17), (7, 16), (9, 16)): i.set(x, y, '7')
+    i.disc(12, 5.5, 4.6, A)
+    i.poly([(7.6, 7.2), (16.4, 7.2), (12, 15.5)], A)
+    i.rect(14, 3, 2, 6, 'a')
+    i.disc(12, 5.5, 1.8, '0')
+    return i
+
+
+def cat_comms():                    # COMMS group: two open speech bubbles
+    i = Ic()
+    i.frame(1, 1, 12, 8, A)
+    for x, y in ((3, 9), (3, 10), (4, 9)): i.set(x, y, A)
+    i.rect(7, 7, 12, 8, '.')
+    i.frame(7, 7, 12, 8, 'f')
+    for x, y in ((16, 15), (16, 16), (15, 15)): i.set(x, y, 'f')
+    i.rect(9, 10, 7, 1, '7'); i.rect(9, 12, 4, 1, '7')
+    return i
+
+
+def cat_system():                   # SYSTEM group: three faders on their tracks
+    i = Ic()
+    for x, y in ((4, 10), (10, 3), (16, 12)):
+        i.rect(x, 1, 1, 16, '8')
+        i.rect(x - 2, y, 5, 3, A); i.rect(x - 2, y, 5, 1, 'f')
+    return i
+
+
+def cat_user():                     # USER group: blocks stacked, two and one
+    i = Ic()
+    def block(x, y):
+        i.rect(x, y, 7, 7, a); i.rect(x, y, 7, 2, A); i.rect(x + 6, y, 1, 7, '8'); i.set(x, y, 'f')
+    block(6, 2); block(2, 10); block(11, 10)
+    return i
+
+
+def speaker():                      # QUICK's MUTE, sound on: a speaker, its waves
+    i = Ic()
+    i.rect(1, 6, 4, 6, '7')                           # the magnet
+    i.poly([(4, 6), (10, 1), (10, 17), (4, 12)], A)   # the cone
+    i.ring(10, 9, 4.5, 'f', t=1.3, a0=310, a1=50)
+    i.ring(10, 9, 8.0, a, t=1.3, a0=318, a1=42)
+    return i
+
+
+def muted():                        # QUICK's MUTE, sound off: the speaker crossed out
+    i = Ic()
+    i.rect(1, 6, 4, 6, '7')
+    i.poly([(4, 6), (10, 1), (10, 17), (4, 12)], '8')
+    for d in (0, 1):
+        i.line(12 + d, 5, 18 + d, 13, A); i.line(12 + d, 13, 18 + d, 5, A)
+    return i
+
+
 ICONS = [  # (enum name, function, sample hue for the preview)
     ('SHARK', shark, 6), ('TOWER', tower, 2), ('WAVE', wave, 3), ('PLANE', plane, 5),
     ('RECORD', record, 1), ('FALLS', falls, 4), ('MAP', map_, 2), ('FILES', files, 3),
@@ -741,6 +824,10 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('METER', meter, 3), ('PINS', pins, 2), ('BOOTLOG', bootlog, 3), ('STORE', store, 6),
     ('PACKS', packs, 6), ('WARDRIVE', wardrive, 3), ('PARTY', party, 5), ('LOCKER', locker, 6),
     ('CHAT', chat, 5),
+    ('CAT_RADIO', cat_radio, 3), ('CAT_SURVEY', cat_survey, 1), ('CAT_NET', cat_net, 6),
+    ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
+    ('CAT_USER', cat_user, 4),
+    ('SPEAKER', speaker, 2), ('MUTED', muted, 1),
 ]
 
 

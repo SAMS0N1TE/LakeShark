@@ -122,7 +122,9 @@ static bool v_state(ls_val_t *o)
         else         snprintf(text, sizeof(text), "restarting");
         break;
     }
-    case LS_OTA_ST_FAILED:      snprintf(text, sizeof(text), "download cut short"); break;
+    case LS_OTA_ST_FAILED:      /* LSSIM_OTA_FAIL_TEXT: another reason, e.g. "join WiFi first" */
+                                snprintf(text, sizeof(text), "%s", getenv("LSSIM_OTA_FAIL_TEXT")
+                                         ? getenv("LSSIM_OTA_FAIL_TEXT") : "download cut short"); break;
     case LS_OTA_ST_UPDATED:     snprintf(text, sizeof(text), "updated to 2.8.4-rc1"); break;
     default:                    snprintf(text, sizeof(text), "2.8.3: tap CHECK"); break;
     }

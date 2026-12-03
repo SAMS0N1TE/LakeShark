@@ -216,6 +216,7 @@ enum { CAT_NONE, CAT_GO, CAT_READ, CAT_OK, CAT_FAIL };
 static int cat_st, cat_h, want_get = -1;
 static uint32_t cat_t0;
 static unsigned cat_found;                      /* bits of the languages it lists */
+static char cat_why[48];                        /* why the pack list was not read, kept on screen */
 static char line[160];
 static uint16_t ln;
 /* "pack lang-ru LANG <bbox> 185468 <sha256> packs/lang-ru.bin 20261119" */
@@ -266,6 +267,7 @@ static void cat_start(void)
     if (net_denied) { say(true, "No network for this app: open it again, ALLOW"); return; }
     if (!wifi_up) { say(true, "No Wi-Fi. Connect in SETTINGS, then RELOAD"); return; }
     cat_st = CAT_GO;
+    cat_why[0] = 0;
     cat_t0 = lap_millis();
     ln = 0;
 }
@@ -274,7 +276,11 @@ static void cat_end(bool ok, const char *fmt, int code)
     if (cat_h > 0) lap_http_close(cat_h);
     cat_h = 0;
     cat_st = ok ? CAT_OK : CAT_FAIL;
-    if (!ok) { say(true, fmt, code); want_get = -1; }
+    if (!ok) {
+        snprintf(cat_why, sizeof(cat_why), fmt, code);
+        say(true, "%s, RELOAD", cat_why);
+        want_get = -1;
+    }
 }
 static void dl_begin(int i);
 static void cat_pump(void)
@@ -294,15 +300,15 @@ static void cat_pump(void)
     for (int k = 0; k < 8; k++) {
         const int n = http_read(cat_h, io, sizeof(io));
         if (n == LAP_IO_EAGAIN) break;
-        if (n < 0) { cat_end(false, n == LAP_IO_EBUSY ? "The board is busy, RELOAD (%d)" : "Could not reach terminalbay.com (%d)", n); return; }
+        if (n < 0) { cat_end(false, n == LAP_IO_EBUSY ? "The board is busy (%d)" : "Could not reach terminalbay.com (%d)", n); return; }
         cat_feed(io, n, n == 0);
         if (n == 0 || cat_found == (1u << NL) - 1) {
-            cat_end(cat_found != 0, "The pack list has no languages (%d)", 0);
+            cat_end(cat_found != 0, "The pack list has no languages yet", 0);
             if (cat_found && want_get >= 0) { const int i = want_get; want_get = -1; dl_begin(i); }
             return;
         }
     }
-    if ((int32_t)(lap_millis() - cat_t0) > 40000) cat_end(false, "terminalbay.com did not answer (%d)", 0);
+    if ((int32_t)(lap_millis() - cat_t0) > 40000) cat_end(false, "terminalbay.com did not answer", 0);
 }
 
 /* ---- a download: confirm, the bytes, the hash, the card, read back ------ */
@@ -645,7 +651,8 @@ static void draw(void)
         for (int i = 0; i < NL; i++) c += (cat_found >> i) & 1;
         put(n + 3, y, W - n - 4, LAP_ATTR(LAP_WHITE, LAP_BLACK), "%s",
             cat_st == CAT_OK ? (c == NL ? "pack list: all eight" : "pack list read") :
-            cat_st == CAT_FAIL ? "pack list: not read" : cat_st == CAT_NONE ? "" : "reading the pack list");
+            cat_st == CAT_FAIL ? (strstr(cat_why, "no languages") ? "pack list: no languages" : "pack list: not read")
+            : cat_st == CAT_NONE ? "" : "reading the pack list");
     }
     y++;
     for (int k = 0; k < W; k++) lap_put_cell(k, y, '-', LAP_ATTR(LAP_BLACK | LAP_BRIGHT, LAP_BLACK));
@@ -665,6 +672,8 @@ static void draw(void)
     const int my = H - kr - 1;
     if (msg[0] && lap_millis() - msg_ms < 8000u)
         put(1, my, W - 2, A(msg_bad ? LAP_YELLOW | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT), "%s", msg);
+    else if (cat_st == CAT_FAIL && cat_why[0] && wifi_up && !net_denied)
+        put(1, my, W - 2, A(LAP_YELLOW | LAP_BRIGHT), "%s, RELOAD", cat_why);   /* the cause stays, and the way out */
     else put(1, my, W - 2, LAP_ATTR(LAP_CYAN, LAP_BLACK), "Turn them on in MESHTASTIC > TRANSLATE > FROM");
     /* the keys */
     snprintf(kv0, sizeof(kv0), "%u KB", kb(L[sel].size));
@@ -712,7 +721,7 @@ LAP_ICON_PX("....................", "444444444...........", "4444f4444b.........
             "..4........999fff999", "........b..999fff999", ".........b.99f9f9f99", "..........b999999999",
             "...........b.....9..", "....................");
 
-LAP_APP(.id = "meshlang", .name = "MESH LANGUAGES", .sub = "translator languages", .version = "1.0",
+LAP_APP(.id = "meshlang", .name = "MESH LANGUAGES", .sub = "translator languages", .version = "1.0.1",
         .author = "LakeShark", .color = LAP_MAGENTA,
         .icon_art = { " .------. ", "( Ola Hoi)", "( Privet )", " '-.----' ", "   \\ ((o ", "  pt..uk  " },
         .flags = LAP_CAP_NETWORK,

@@ -2239,8 +2239,9 @@ void lap_capture_stop(int capture);
    LAPSIM_SCRIPT netdown=1 takes the link down, dnsfail=1 fails lookups. */
 enum { LAP_IO_ENOTFOUND = -112,     /* the name did not resolve */
        LAP_IO_ENETDOWN = -113 };    /* no interface is up with an address */
-/* Interfaces, for lap_net_info and lap_arp_entry_t. LAP_NETIF_ETH is
-   reserved for USB Ethernet; this firmware has none and reports it absent. */
+/* Interfaces, for lap_net_info and lap_arp_entry_t. LAP_NETIF_ETH is the
+   wired port (the T-Display-P4's RJ45, the Nano's, a USB adapter); a build
+   without one reports it absent. */
 enum { LAP_NETIF_ACTIVE = 0, LAP_NETIF_NONE = 0, LAP_NETIF_WIFI = 1, LAP_NETIF_ETH = 2 };
 /* Reserved capture source for USB Ethernet frames (lap_capture_*). Not
    implemented: nothing starts it yet. */
@@ -2253,8 +2254,8 @@ typedef struct {
     char ip[16], mask[16], gateway[16], dns[16];   /* dotted quads; empty when down */
     uint32_t reserved[2];
 } lap_net_info_t;
-/* iface LAP_NETIF_ACTIVE: the interface holding the default route (Wi-Fi
-   today). 0 and *out filled, LAP_IO_ENOTSUP for an interface this board
+/* iface LAP_NETIF_ACTIVE: the interface holding the default route (the
+   cable when it carries it, else Wi-Fi). 0 and *out filled, LAP_IO_ENOTSUP for an interface this board
    does not have (out->kind NONE), LAP_IO_EINVAL, LAP_IO_EACCES. A snapshot
    the worker refreshes about twice a second. */
 int lap_net_info(int iface, lap_net_info_t *out);

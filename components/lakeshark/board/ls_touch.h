@@ -15,6 +15,9 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed);
 /* Runtime-chosen DSI panels (LS_BOARD_PANEL_RUNTIME): a GT911 on the primary
    bus, its address, product ID and reported range. */
 esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_t *yres);
+/* The M5Stack Tab5's ST7121/ST7123 touch at 0x55: its firmware version
+   (1 ST7121, 3 ST7123), which names the panel. */
+esp_err_t ls_touch_st71xx_fw(uint8_t *fw);
 #ifdef __cplusplus
 }
 #endif

@@ -20,6 +20,7 @@
 #include "ls_panel_ws.h"
 #include "tui/ls_rterm.h"
 #include "ls_cast.h"
+#include "ls_netcon.h"
 #include "tui/ls_input_ev.h"
 #if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
 #include "tui/desk/ls_desk.h"
@@ -67,6 +68,7 @@ extern "C" {
 #include "ls_gauge.h"
 /* The nine-axis sensor, for auto-rotate. */
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include "ls_safe_mode.h"
 #include "ls_vitals.h"
 /* Whether the wall clock is real yet, for the status row's clock. */
@@ -199,7 +201,11 @@ static void tui_perf_service()
     __atomic_store_n(&s_perf_request, 0, __ATOMIC_RELEASE);
 }
 
-static int s_rotation;
+/* A board can start landscape (the Tab5 is held sideways); a saved turn wins. */
+#ifndef LS_BOARD_DEFAULT_ROTATION
+#define LS_BOARD_DEFAULT_ROTATION 0
+#endif
+static int s_rotation = LS_BOARD_DEFAULT_ROTATION;
 static bool s_touch_ok;
 #define TOUCH_TASK_STACK_BYTES 3072
 /* USB/Wi-Fi startup leaves enough internal RAM in aggregate but not always a
@@ -1223,16 +1229,25 @@ static bool term_resize(int c, int r, const char *font)
     tui_request_regrid();
     return true;
 }
+/* The screen feed goes back down the console that asked for it: the UART,
+   or the network console (ls_netcon). 'term serial' calls wait and baud in
+   the asking task before the feed starts; the feed's worker calls them again
+   at the end, and that call keeps the choice. */
 static void term_uart_write(const char *b, size_t n)
 {
+    if (ls_netcon_term_write(b, n)) return;
     uart_write_bytes((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, b, n);
 }
 static void term_uart_wait(void)
 {
+    if (!ls_rterm_is_worker()) ls_netcon_term_claim();
+    if (ls_netcon_term_owned()) return;
     uart_wait_tx_done((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, pdMS_TO_TICKS(500));
 }
 static void term_uart_baud(int baud)
 {
+    if (!ls_rterm_is_worker()) ls_netcon_term_claim();
+    if (ls_netcon_term_owned()) return;
     uart_set_baudrate((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, (uint32_t)baud);
 }
 
@@ -1943,14 +1958,10 @@ static bool tui_session(void)
             if (s_manual_held && pose != s_manual_pose && pose != LS_IMU_FLAT)
                 s_manual_held = false;
 
-            int want = -1;
-            switch (pose) {
-            case LS_IMU_UP:    want = 0; break;
-            case LS_IMU_LEFT:  want = 1; break;
-            case LS_IMU_DOWN:  want = 2; break;
-            case LS_IMU_RIGHT: want = 3; break;
-            default: break;             /* FLAT: leave it where it is */
-            }
+            /* FLAT: -1, leave it where it is. The TFT glass found at boot
+               swaps the two landscapes (#31); the AMOLED keeps its mapping. */
+            const ls_panel_desc_t *glass = ls_profile_panel();
+            const int want = ls_imu_pose_quarter(pose, glass && glass->kind == LS_PANEL_KIND_HI8561);
             if (!s_manual_held && want >= 0 && want != s_rotation) {
                 /* Turning the board over is using it. */
                 display_ctl_activity();
@@ -2236,8 +2247,14 @@ static bool tui_session(void)
             /* Focused mode (the desk's one-app full rate): a 20 ms period.
                A full-screen app (an immersive game: PINBALL, CARRIER) runs a
                33 ms period, 30 frames a second; the rest keep 40 ms. */
-            const int base_ms = ls_power_frame_ms(LS_DESK_BUILD ? (ls_desk_focused() ? 20 : 40)
-                                                  : ls_tui_screen_is_full() ? 33 : 40);
+            int base_ms = ls_power_frame_ms(LS_DESK_BUILD ? (ls_desk_focused() ? 20 : 40)
+                                            : ls_tui_screen_is_full() ? 33 : 40);
+            /* A dark panel shows nothing: in any power mode, four frames a
+               second keep the screens' state moving at a tenth of the cost,
+               unless someone watches remotely (telnet, cast, a recording). */
+            if (display_ctl_off() && !ls_rterm_active() && !ls_cast_active() && !s_rec_on && !s_rec_busy &&
+                base_ms < 250)
+                base_ms = 250;
             /* Idle: the same frame for a while, nobody touching or watching
                and no source streaming, so the loop slows until something
                changes or input wakes it (ls_tui_idle.h). The draw still runs. */
@@ -2514,7 +2531,7 @@ static bool tui_start_session(void)
             esp_timer_start_periodic(beat_timer, 1000000);
     }
     if (!stall_task) {
-#if CONFIG_LS_NANO_RAM_BUDGET
+#if CONFIG_LS_RAM_BUDGET
         /* Read-only diagnostics, timer/task queries and abort on a fatal
          * stall; no flash/NVS writes. Preserve the full diagnostic stack.
          * Permanent static task: never self-delete this PSRAM stack. */
@@ -2553,7 +2570,7 @@ void compact_ui_splash_early(void)
     if (ls_panel_start() != ESP_OK) return;     /* compact_ui_start tries again */
     nvs_handle_t h;
     if (nvs_open("compact_ui", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t r = 0; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
+        uint8_t r = LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
     }
     ls_panel_set_brightness(0);
     display_ctl_init();                 /* default level until settings load */
@@ -4765,7 +4782,7 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ESP_LOGI("tdp_ui","touch: %s",esp_err_to_name(e));
     nvs_handle_t h;
     if (nvs_open("compact_ui",NVS_READONLY,&h)==ESP_OK) {
-        uint8_t r=0; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
+        uint8_t r=LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
     }
     /* Dark until the TUI has a frame up, and lit on its first present,
        so the boot reads as deliberate. there is no longer an old
@@ -4845,6 +4862,8 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_rterm_set_input(term_key, term_tap);
     ls_rterm_set_resize(term_resize);
     ls_rterm_set_serial(term_uart_write, term_uart_wait, term_uart_baud);
+    ls_rterm_set_serial_socket(ls_netcon_term_owned);
+    ls_netcon_init();
 #if CONFIG_LS_DEV_CONSOLE
     static const esp_console_cmd_t perf={.command="perf",
         .help=LS_TXT(con_compact_ui_perf_help, "TUI/panel performance windows; perf reset clears samples"),

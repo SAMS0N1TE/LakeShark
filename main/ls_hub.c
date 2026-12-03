@@ -3,6 +3,7 @@
 #include "ls_hub_int.h"
 #include "ls_fetch.h"
 #include "ls_nvs_safe.h"
+#include "ls_official.h"
 #include "ls_ota.h"
 #include "ls_version.h"
 
@@ -146,6 +147,7 @@ int hub_call(const hub_req_t *q, uint32_t *got_out)
     uint8_t *chunk = NULL;
     esp_http_client_handle_t c = NULL;
     if (got_out) *got_out = 0;
+    if (!ls_official_build()) return HUB_OFFICIAL_ONLY;   /* the hub refuses community builds: never ask it */
     if (!ensure_id()) return -3;
     if (!hub_online()) return -1;
     snprintf(url, sizeof(url), LS_HUB_URL "%s", q->path);
@@ -160,6 +162,11 @@ int hub_call(const hub_req_t *q, uint32_t *got_out)
     snprintf(bearer, sizeof(bearer), "Bearer %s", s_id.auth);
     esp_http_client_set_header(c, "Authorization", bearer);
     esp_http_client_set_header(c, "User-Agent", "LakeShark/1");
+    char sig[LS_OFFICIAL_SIG_MAX];
+    if (ls_official_sign_request(q->method, q->path, s_id.dhex, q->upfile ? NULL : q->body, q->upfile ? 0 : q->blen, sig, sizeof(sig))) {
+        esp_http_client_set_header(c, "X-LS-Ver", ls_official_version());
+        esp_http_client_set_header(c, "X-LS-Sig", sig);
+    }
     if (q->note && *q->note) esp_http_client_set_header(c, "X-Note", q->note);
     esp_http_client_set_header(c, "Content-Type", q->ctype ? q->ctype : "application/octet-stream");
     uint32_t blen = q->blen;

@@ -236,6 +236,8 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 #include "ls_i2c.h"
 #include "ls_panel_ws.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <string.h>
 static i2c_master_dev_handle_t s_dev;
 static uint16_t s_res_x, s_res_y, s_last_x, s_last_y;
@@ -281,6 +283,47 @@ esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_
     i2c_master_bus_rm_device(d);
     return e;
 }
+#if defined(LS_BOARD_PANEL_M5)
+/* ST7121/ST7123 touch at 0x55, 16-bit registers (M5GFX Touch_ST7123):
+   0x0000 fw, 0x0005 max X/Y, 0x0009 max touches, 0x0010 bit 3 = data,
+   0x0014 7-byte records (bit 7 valid, X 14 bits, Y 16 bits). */
+#define ST_ADDR 0x55
+static bool s_st;
+esp_err_t ls_touch_st71xx_fw(uint8_t *fw)
+{
+    i2c_master_dev_handle_t d = s_st ? s_dev : NULL;
+    esp_err_t e = ESP_OK;
+    if (!d) {
+        if ((e = ls_i2c_probe(LS_I2C_PRIMARY, ST_ADDR, 30)) != ESP_OK) return e;
+        if ((e = ls_i2c_device(LS_I2C_PRIMARY, ST_ADDR, 400000, &d)) != ESP_OK) return e;
+    }
+    uint8_t v = 0;
+    for (int i = 0; i < 6; i++) {                 /* M5GFX retries its first read six times */
+        if ((e = gt_read(d, 0x0000, &v, 1)) == ESP_OK) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!s_st) i2c_master_bus_rm_device(d);
+    if (e == ESP_OK && fw) *fw = v;
+    return e;
+}
+static esp_err_t st_open(void)
+{
+    esp_err_t e = ls_i2c_probe(LS_I2C_PRIMARY, ST_ADDR, 30);
+    if (e != ESP_OK) return e;
+    if ((e = ls_i2c_device(LS_I2C_PRIMARY, ST_ADDR, 400000, &s_dev)) != ESP_OK) return e;
+    uint8_t fw = 0, r[4] = {0};
+    e = gt_read(s_dev, 0x0000, &fw, 1);
+    if (e == ESP_OK) e = gt_read(s_dev, 0x0005, r, sizeof(r));
+    if (e != ESP_OK) { i2c_master_bus_rm_device(s_dev); s_dev = NULL; return e; }
+    s_res_x = (uint16_t)(r[0] << 8 | r[1]);
+    s_res_y = (uint16_t)(r[2] << 8 | r[3]);
+    if (!s_res_x || !s_res_y) { s_res_x = 720; s_res_y = 1280; }
+    s_st = true;
+    ESP_LOGI("touch", "ST71%s touch at 0x%02X (fw %u), range %ux%u",
+             fw == 1 ? "21" : fw == 3 ? "23" : "xx", ST_ADDR, fw, s_res_x, s_res_y);
+    return ESP_OK;
+}
+#endif
 esp_err_t ls_touch_init(void)
 {
     if (s_dev) return ESP_OK;
@@ -288,6 +331,13 @@ esp_err_t ls_touch_init(void)
     if (!ls_panel_ws_size(&w, &h)) return ESP_ERR_INVALID_STATE;
     uint8_t addr = 0;
     esp_err_t e = gt_open(&addr, &s_dev);
+#if defined(LS_BOARD_PANEL_M5)
+    if (e != ESP_OK) {
+        e = st_open();
+        if (e == ESP_OK) touch_multi_ready = true;
+        return e;
+    }
+#endif
     if (e != ESP_OK) return e;
     char id[5] = {0};
     if ((e = gt_info(s_dev, id, &s_res_x, &s_res_y)) != ESP_OK) {
@@ -303,9 +353,55 @@ static uint16_t scale(uint16_t v, uint16_t range, int native)
     uint32_t n = range ? (uint32_t)v * native / range : v;
     return n < (uint32_t)native ? n : native - 1;
 }
+static void map_point(uint16_t rx, uint16_t ry, int w, int h, const ls_panel_ws_touch_map_t *m,
+                      uint16_t *tx, uint16_t *ty)
+{
+    *tx = m->swap_xy ? scale(ry, s_res_y, w) : scale(rx, s_res_x, w);
+    *ty = m->swap_xy ? scale(rx, s_res_x, h) : scale(ry, s_res_y, h);
+    if (m->mirror_x) *tx = w - 1 - *tx;
+    if (m->mirror_y) *ty = h - 1 - *ty;
+}
+#if defined(LS_BOARD_PANEL_M5)
+static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
+{
+    uint8_t adv = 0;
+    if (gt_read(s_dev, 0x0010, &adv, 1) != ESP_OK) return false;
+    ls_touch_contact_t next[5];
+    unsigned n = 0;
+    if (adv & 0x08) {
+        uint8_t max = 0;
+        if (gt_read(s_dev, 0x0009, &max, 1) != ESP_OK) return false;
+        if (max > 5) max = 5;
+        uint8_t p[5 * 7];
+        if (max && gt_read(s_dev, 0x0014, p, (size_t)max * 7) != ESP_OK) return false;
+        int w = 0, h = 0;
+        ls_panel_ws_touch_map_t m = {0};
+        if (!ls_panel_ws_size(&w, &h) || w < 1 || h < 1) return false;
+        ls_panel_ws_touch_map(&m);
+        for (unsigned i = 0; i < max; i++) {
+            const uint8_t *q = p + i * 7;
+            if (!(q[0] & 0x80)) continue;
+            uint16_t tx, ty;
+            map_point((uint16_t)((q[0] & 0x3F) << 8 | q[1]), (uint16_t)(q[2] << 8 | q[3]), w, h, &m, &tx, &ty);
+            next[n++] = (ls_touch_contact_t){ (uint16_t)i, tx, ty };
+        }
+    }
+    /* No coordinates is a lift: report it once, not every poll. */
+    if (n || s_down) {
+        if (ls_touch_frame) ls_touch_frame(next, n);
+        s_down = n > 0;
+        if (n) { s_last_x = next[0].x; s_last_y = next[0].y; }
+    }
+    *x = s_last_x; *y = s_last_y; *pressed = s_down;
+    return true;
+}
+#endif
 bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     if (!s_dev) return false;
+#if defined(LS_BOARD_PANEL_M5)
+    if (s_st) return st_read(x, y, pressed);
+#endif
     uint8_t status;
     if (gt_read(s_dev,0x814E,&status,1)!=ESP_OK) return false;
     if(status & 0x80) {

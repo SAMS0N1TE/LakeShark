@@ -4188,6 +4188,43 @@ static void lr_diagnostics(void)
 }
 
 /* Strict unsigned parsing: reject signs, whitespace, overflow and trailing text. */
+static bool probe_number(const char *s, uint32_t limit, uint32_t *out);
+
+/* `lora lrgain read [n]`: the receive gain the LR2021 is using now, from the
+   lr2021-sdr research (research/agc-readback; on a board, the step matched a
+   forced step for all 13 in LoRa RX). 0xF30154 bits 23:20 are the step in use
+   (1..13) and 19:16 the manual setting (0 = AGC); 0xF3012C bits 26:18 the
+   step's gain value (139 at step 13 down to 16 at step 1, LoRa RX only; under
+   the FSK setup the I/Q routes use it reads otherwise); 0xF301A8 bits 26:18
+   the instantaneous RSSI, dBm = -raw/2. Valid only while receiving. No dB per
+   step has been measured yet, so none is claimed. A running I/Q stream holds
+   the radio for its whole session: then this says so instead of waiting. */
+static int gain_read_command(int argc, char **argv)
+{
+    uint32_t n = 1;
+    if (argc > 4 || (argc == 4 && (!probe_number(argv[3], 50, &n) || !n))) {
+        puts("usage: lora lrgain read [1..50]");
+        return 1;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        if (i) vTaskDelay(pdMS_TO_TICKS(20));
+        if (!ls_lora_hw_try_lock()) { puts("lrgain: an I/Q stream holds the radio; ask again when it stops"); return 1; }
+        uint32_t agc = 0, value = 0, rssi = 0;
+        esp_err_t e = lr20xx_read_reg32(0xF30154u, &agc);
+        if (e == ESP_OK) e = lr20xx_read_reg32(0xF3012Cu, &value);
+        if (e == ESP_OK) e = lr20xx_read_reg32(0xF301A8u, &rssi);
+        const uint16_t stat = lr20xx_last_stat();
+        ls_lora_hw_unlock();
+        if (e != ESP_OK) { printf("lrgain: read failed: %s\n", esp_err_to_name(e)); return 1; }
+        const unsigned step = agc >> 20 & 15u, manual = agc >> 16 & 15u;
+        const unsigned value9 = value >> 18 & 0x1FFu, rssi9 = rssi >> 18 & 0x1FFu;
+        const bool rx = LR20XX_STAT_MODE(stat) == LR20XX_MODE_RX;
+        printf("lrgain: step %u of 13 (%s), gain value %u, RSSI %.1f dBm%s\n", step,
+               manual ? "manual" : "AGC", value9, -(double)rssi9 / 2, rx ? "" : "  (not receiving: not valid)");
+    }
+    return 0;
+}
+
 static bool probe_number(const char *s, uint32_t limit, uint32_t *out)
 {
     if (!s || *s < '0' || *s > '9') return false;
@@ -4456,12 +4493,18 @@ typedef struct {
     TaskHandle_t task;
     volatile int64_t deadline_us;
     volatile int64_t fired_us;
+    /* The task the timer interrupt found running on its core: when the
+       capture task resumes late, who held the core it waits for. */
+    volatile TaskHandle_t held_by;
 } iq_wake_context_t;
 
 static void IRAM_ATTR iq_wake(void *arg)
 {
     iq_wake_context_t *wake = arg;
     wake->fired_us = esp_timer_get_time();
+#ifdef ESP_PLATFORM
+    wake->held_by = xTaskGetCurrentTaskHandleForCore(esp_cpu_get_core_id());
+#endif
     BaseType_t woken = pdFALSE;
     vTaskNotifyGiveFromISR(wake->task, &woken);
     if (woken) esp_timer_isr_dispatch_need_yield();
@@ -4769,11 +4812,29 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                139 ms of samples). Any rate sleeps whenever a quarter of the
                headroom is worth it, never past the headroom. */
             const unsigned quarter_us = headroom_us / 4;
-            if (err == ESP_OK && (residual <= LR20XX_LIVE_SLEEP_LEVEL ||
-                                  quarter_us >= LR20XX_FAST_MIN_SLEEP_US)) {
-                const unsigned sleep_us = residual <= LR20XX_LIVE_SLEEP_LEVEL &&
+            unsigned sleep_us = 0;
+            if (err == ESP_OK && byte_rate > 500000) {
+                /* Past narrow IQ16's 500 kB/s: the raw routes (576k IQ8 is
+                   1.152 MB/s, the 1024-byte FIFO full in 889 us). A quarter
+                   of the headroom let it reach 858 bytes before the next
+                   read, and a wake 150 us late or a 160 us level query then
+                   overflowed it. Sleep only while it
+                   stays under three quarters at the wake even that late;
+                   otherwise drain again at once. At 576k that is still about
+                   190 us of every ~400 us cycle, so the idle task runs. */
+                const unsigned target = capacity * 3 / 4;
+                const int64_t budget = residual < target ?
+                    (int64_t)(target - residual) * 1000000 / byte_rate - LR20XX_RAW_WAKE_MARGIN_US : 0;
+                if (budget >= LR20XX_FAST_MIN_SLEEP_US)
+                    sleep_us = budget < LR20XX_LIVE_WAKE_US ? (unsigned)budget : LR20XX_LIVE_WAKE_US;
+            } else if (err == ESP_OK && (residual <= LR20XX_LIVE_SLEEP_LEVEL ||
+                                         quarter_us >= LR20XX_FAST_MIN_SLEEP_US)) {
+                sleep_us = residual <= LR20XX_LIVE_SLEEP_LEVEL &&
                     byte_rate < 500000 ? LR20XX_LIVE_WAKE_US :
                     quarter_us < LR20XX_LIVE_WAKE_US ? quarter_us : LR20XX_LIVE_WAKE_US;
+                if (!sleep_us) sleep_us = 1;
+            }
+            if (sleep_us) {
                 wake->deadline_us = esp_timer_get_time() + sleep_us;
                 wake->fired_us = 0;
                 err = esp_timer_start_once(wake_timer, sleep_us ? sleep_us : 1);
@@ -4787,8 +4848,13 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                     if (late > out->max_wake_latency_us) out->max_wake_latency_us = late;
                     if (isr_late > out->max_wake_isr_lateness_us)
                         out->max_wake_isr_lateness_us = isr_late;
-                    if (resume_late > out->max_wake_resume_us)
+                    if (resume_late > out->max_wake_resume_us) {
                         out->max_wake_resume_us = resume_late;
+                        const TaskHandle_t h = wake->held_by;
+                        snprintf(out->max_wake_holder, sizeof(out->max_wake_holder), "%s",
+                                 h ? pcTaskGetName(h) : "?");
+                    }
+                    if (resume_late > 250) out->late_resumes++;
                     out->wakes++;
                     woke = true;
                 }
@@ -5991,6 +6057,7 @@ int lr20xx_clock_command(int argc, char **argv)
 #endif
     if (argc > 1 && !strcmp(argv[1], "lrble")) return lrble_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrgain")) {
+        if (argc >= 3 && !strcmp(argv[2], "read")) return gain_read_command(argc, argv);
         if (argc == 3) {
             uint32_t g = 0;
             if (!strcmp(argv[2], "auto")) s_iq_gain_mode = LS_IQ_GAIN_AUTO;

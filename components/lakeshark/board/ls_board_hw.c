@@ -25,6 +25,13 @@
 #if LS_HAS_IO_EXPANDER
 #include "ls_xl9535.h"
 #endif
+#ifdef LS_BOARD_XL_GPS_WAKE
+#include "settings.h"
+#endif
+#if defined(LS_BOARD_PIO_ADDRS)
+#include "ls_pio.h"
+#include "esp_ldo_regulator.h"
+#endif
 
 static const char *TAG = "board_hw";
 
@@ -233,9 +240,42 @@ bool ls_board_hw_antenna_is_external(void)
 #endif
 }
 
+#if defined(LS_BOARD_TOUCH_INT_GPIO)
+/* GT911 address strap: INT high while reset rises selects 0x14. */
+static void touch_int_drive_high(void)
+{
+    const gpio_config_t out = {
+        .pin_bit_mask = 1ULL << LS_BOARD_TOUCH_INT_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&out);
+    gpio_set_level((gpio_num_t)LS_BOARD_TOUCH_INT_GPIO, 1);
+}
+
+static void touch_int_release(void)
+{
+    const gpio_config_t in = {
+        .pin_bit_mask = 1ULL << LS_BOARD_TOUCH_INT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&in);
+}
+#endif
+
 esp_err_t ls_board_hw_touch_reset(void)
 {
-#if LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_TOUCH_RST)
+#if defined(LS_BOARD_PIO_TOUCH_RST)
+    if (!ls_pio_ready()) return ESP_ERR_INVALID_STATE;
+    touch_int_drive_high();
+    esp_err_t e = ls_pio_drive(LS_BOARD_PIO_TOUCH_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (e == ESP_OK) e = ls_pio_drive(LS_BOARD_PIO_TOUCH_RST, true);
+    vTaskDelay(pdMS_TO_TICKS(60));                  /* INT held past the GT911's 5 ms */
+    touch_int_release();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return e;
+#elif LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_TOUCH_RST)
     /* Match vendor InitGt9895 at a47cf73e: INT is an input,
        reset stays low for 30 ms, then allow 100 ms before I2C access.
        Do not guess a GT911 address-strapping sequence for the GT9895. */
@@ -252,7 +292,33 @@ esp_err_t ls_board_hw_touch_reset(void)
 
 esp_err_t ls_board_hw_early_init(void)
 {
-#if !LS_HAS_IO_EXPANDER
+#if defined(LS_BOARD_PIO_ADDRS)
+    /* LDO4 feeds SD and GPIO39-48: on from boot. */
+#ifdef LS_BOARD_SDCARD_LDO_CHAN
+    static esp_ldo_channel_handle_t bank;
+    if (!bank) {
+        const esp_ldo_channel_config_t ldo = { .chan_id = LS_BOARD_SDCARD_LDO_CHAN, .voltage_mv = 3300 };
+        const esp_err_t le = esp_ldo_acquire_channel(&ldo, &bank);
+        if (le != ESP_OK) ESP_LOGW(TAG, "GPIO39-48 rail (LDO %d): %s", LS_BOARD_SDCARD_LDO_CHAN, esp_err_to_name(le));
+    }
+#endif
+#if defined(LS_BOARD_TOUCH_INT_GPIO)
+    touch_int_drive_high();                         /* across the touch reset in the sequence */
+#endif
+    /* Expander init: LCD and touch reset, amp, C6, USB-A 5 V, charging. */
+    esp_err_t err = ls_pio_init();
+#if defined(LS_BOARD_TOUCH_INT_GPIO)
+    touch_int_release();
+#endif
+    if (err != ESP_OK) {
+        /* Not fatal: the console still runs; 'pio' retries and says which chip. */
+        ESP_LOGE(TAG, "I/O expanders: %s - no panel, touch, amp or C6 power until 'pio' answers",
+                 esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "expanders up: LCD reset released, touch, amp, C6 power, USB-A 5 V, charging");
+    return ESP_OK;
+#elif !LS_HAS_IO_EXPANDER
     return ESP_OK;
 #else
     esp_err_t err = ls_xl9535_init((ls_i2c_bus_id_t)LS_BOARD_IO_EXPANDER_BUS,
@@ -286,9 +352,11 @@ esp_err_t ls_board_hw_early_init(void)
 #ifdef LS_BOARD_XL_GPS_WAKE
     /* The L76K's WAKE_UP: low is standby. The vendor drives it high as an
        output; left an input, its level is whatever the board's resistors
-       make it. Not fatal: nothing at boot needs the GPS. */
+       make it. Driven as Settings > GPS says: high woke the module on every
+       boot with GPS Off, and nothing put it back. Not fatal: nothing at
+       boot needs the GPS. */
     {
-        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, true);
+        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, settings_peek_gps_on());
         if (wake != ESP_OK)
             ESP_LOGW(TAG, "GPS wake: %s", esp_err_to_name(wake));
     }

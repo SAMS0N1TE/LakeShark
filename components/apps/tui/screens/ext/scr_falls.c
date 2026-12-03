@@ -139,6 +139,14 @@ static void identify(void)
     s_id = s_id_err ? ID_FAIL : ID_RUN;
 }
 
+/* The card answers for one frequency: on a band or radio change it goes, or
+   a 446 MHz answer stayed up over the US915 sweep for its 20 s. */
+static void id_close(void)
+{
+    if (s_id_job) ls_sigid_cancel(&s_id_job);
+    s_id = ID_IDLE;
+}
+
 /* A small picture of each class: what its signal looks like in time. */
 static const char *id_glyph(sigid_class_t m, int row)
 {
@@ -218,8 +226,13 @@ static void id_draw(tui_surface *sf, tui_rect body)
     if (f->symbol_hz > 0) n += snprintf(t + n, sizeof(t) - n, "  %.0f Bd", (double)f->symbol_hz);
     if (f->tones > 1) n += snprintf(t + n, sizeof(t) - n, "  %u tones %.1fk apart", f->tones, f->spacing_hz / 1000.0);
     tui_put_str(sf, in, in.x + 1, in.y + 4, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-    snprintf(t, sizeof(t), "%s  %lu burst%s  longest %.0f ms  duty %.0f%%", f->continuous ? "continuous" : "bursty",
-             (unsigned long)f->bursts, f->bursts == 1 ? "" : "s", (double)f->burst_ms, (double)(f->duty * 100.0f));
+    /* Noise is an answer about the 600 ms, not the band: a mesh packet comes
+       and goes, so say when to try again rather than count noise bursts. */
+    if (res->modulation == SIGID_NOISE)
+        snprintf(t, sizeof(t), "nothing above the noise: IDENTIFY while it sends");
+    else
+        snprintf(t, sizeof(t), "%s  %lu burst%s  longest %.0f ms  duty %.0f%%", f->continuous ? "continuous" : "bursty",
+                 (unsigned long)f->bursts, f->bursts == 1 ? "" : "s", (double)f->burst_ms, (double)(f->duty * 100.0f));
     tui_put_str(sf, in, in.x + 1, in.y + 5, t, LS_ATTR_DIM);
     snprintf(t, sizeof(t), "%s pack, %u signatures  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows);
     tui_put_str(sf, in, in.x + 1, in.y + 6, t, LS_ATTR_DIM);
@@ -335,6 +348,7 @@ static void pick(ls_wf_src_t src)
     if (!ls_wf_source_start(src)) {
         LS_SNPUTS(t_scr_falls_source_could_not_start, s_flash, sizeof(s_flash), "Source could not start"); s_flash_ttl=90; return;
     }
+    id_close();
     if(s_data>=0) ls_field_watch(false);
     s_data=-1;
     snprintf(s_flash, sizeof(s_flash), "%s - %s",
@@ -379,6 +393,7 @@ static void preset_picked(int index)
 {
     const ls_wf_src_t src = ls_wf_source_get();
     if (!ls_wf_preset_apply(src, index)) return;
+    id_close();
     snprintf(s_flash, sizeof(s_flash), "%s - %s",
              ls_wf_source_label(src), ls_wf_preset_current(src));
     s_flash_ttl = 40;
@@ -630,7 +645,7 @@ static void draw_inner(tui_surface *sf, tui_rect area)
                         ls_wf_source_idle() == LS_WF_IDLE_NONE ? "Tap RADIO to pick a receiver" :
                         ls_wf_source_idle() == LS_WF_IDLE_BUSY ? "Stop owner or change RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_FAILED ? "Choose another RADIO or retry" :
-                        "First row after acquisition");
+                        "Wait, or tap RADIO to change");
         id_draw(sf, body);
         return;
     }

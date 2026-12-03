@@ -179,7 +179,7 @@ static const char *bt_why(const ls_opt_t *o)
 {
     ls_wireless_get(&s_view);
     if (s_view.busy) return "Connection update running";
-    if (!s_view.bt_available) return "Bluetooth unavailable";
+    if (!s_view.bt_available) return "Not in this build";
     if (!o->arg && !s_view.bt_ready) return "Connect a head first";
     return NULL;
 }
@@ -635,9 +635,12 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
             while (*state == ' ') state++;
         }
     }
-    /* Wide has three rows beside the art; a message takes the third. */
-    const char *message = s_note[0] ? s_note : (bt_busy == (s_tab == TAB_BT)) ? s_view.message : "";
-    if (s_view.busy && bt_busy == (s_tab == TAB_BT)) {
+    /* Wide has three rows beside the art; a message takes the third. The
+       worker's message belongs to its last operation's tab: a Wi-Fi tip
+       says nothing on REMOTE, a head's result nothing on WI-FI. */
+    const bool mine = s_tab == (s_view.operation >= LS_WIRELESS_BT_START ? TAB_BT : TAB_WIFI);
+    const char *message = s_note[0] ? s_note : mine ? s_view.message : "";
+    if (s_view.busy && mine) {
         snprintf(s, sizeof(s), "%c %s", "|/-\\"[(s_view.now_ms / 180) % 4],
                  s_view.operation == LS_WIRELESS_SCAN ? "Scanning nearby networks..." : "Updating connection...");
         message = s;
@@ -645,7 +648,7 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
     if ((!wide && row < 5) || (wide && !message[0])) {
         char t[96];
         if (s_view.bt_ready) snprintf(t, sizeof(t), "BT  LINKED  %.24s", s_view.peer);
-        else snprintf(t, sizeof(t), "BT  %.40s", s_view.bt_available ? s_view.bt_status : "unavailable");
+        else snprintf(t, sizeof(t), "BT  %.40s", s_view.bt_available ? s_view.bt_status : "not in this build");
         tui_put_str(sf, clip, tx, a.y + row++, t, s_view.bt_ready ? INK(TUI_GREEN | TUI_BRIGHT) : LS_ATTR_DIM);
     }
     if (!wide && row < 5) {
@@ -802,6 +805,7 @@ static void activity(tui_surface *sf, tui_rect a)
     }
     tui_put_str(sf, a, cx - 3, cy, s_view.bt_ready ? "LINKED" : "  BT  ", WHITE);
     line(sf, a, a.h - 2, s_view.bt_ready ? "Live commands + radio telemetry" :
+         !s_view.bt_available ? "No Bluetooth in this build: no head to find" :
          s_view.stock_head_seen ? "Open LakeShark on the Flipper" : "SCAN searches for LakeShark heads", LS_ATTR_DIM);
 }
 
