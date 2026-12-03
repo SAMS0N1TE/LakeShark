@@ -48,6 +48,7 @@ int main(void){
  CHECK(strstr(message,"kept"));gps=true;save_bearing();CHECK(!s_bearing_count && !clears);
  CHECK(!foxes);
  accept=true;save_bearing();CHECK(s_bearing_count==1 && clears==1 && !s_est.valid && foxes==1);
+ CHECK(strstr(message,"Take the next") && strlen(message)<=40);   /* fits the last row */
  accept=false;make_fix();CHECK(targets==1 && strstr(message,"busy") && !strstr(message,"saved"));
  accept=true;make_fix();CHECK(targets==2 && strstr(message,"saved"));return 0;
 }

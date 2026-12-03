@@ -182,7 +182,7 @@ LS_CASE(each_job_takes_only_the_radios_that_can_run_it)
     LS_CHECK(ls_rsel_cant(LS_RSEL_LABS, LS_RSEL_SDR_RTL) != NULL);
     /* FIND aims everything but the two that cannot give a bearing. */
     LS_CHECK(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_BLE) == NULL);
-    LS_EQ_STR(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_NFC), "NFC reaches a few centimetres: hold the board to the tag");
+    LS_EQ_STR(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_NFC), "Reaches a few cm: hold it to the tag");
     LS_CHECK(ls_rsel_cant(LS_RSEL_FIND2, LS_RSEL_GPS) != NULL);
     /* Everything records something and shows something. */
     for (int r = 0; r < LS_RSEL_P25_SPLIT; r++) {

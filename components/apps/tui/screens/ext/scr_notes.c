@@ -614,6 +614,12 @@ static void draw_read(tui_surface *sf, tui_rect a)
                 int px, py;
                 if (ls_map_preview_point(lat, lon, box, &px, &py))
                     tui_put_char(sf, box, px, py, '+', TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));   /* the map's own ink */
+            } else {
+                /* Drawn only whole: say what the blank rows are, or a short
+                   landscape pane looks as if the note ended at > MAP. */
+                const int top = y0 > s_read_area.y ? y0 : s_read_area.y;
+                if (top < s_read_area.y + s_read_area.h && top < y0 + MAP_ROWS)
+                    tui_put_str(sf, s_read_area, s_read_area.x + 2, top, "[ map picture: scroll to show it whole ]", LS_ATTR_DIM);
             }
             row += MAP_ROWS; total += MAP_ROWS;
         }
@@ -669,7 +675,7 @@ static void draw_edit(tui_surface *sf, tui_rect a)
     }
     if (dock_h) ls_keydock_draw(sf, s_dock_area);
     char foot[100];
-    snprintf(foot, sizeof(foot), "%s  %d/%d", s_feedback[0] ? s_feedback : (s_tb.dirty ? "unsaved changes" : ls_notes_status()),
+    snprintf(foot, sizeof(foot), "%s  %d/%d bytes", s_feedback[0] ? s_feedback : (s_tb.dirty ? "unsaved changes" : ls_notes_status()),
              s_tb.len, LS_NOTE_TEXT_MAX - 1);
     foot_line(sf, a, foot);
 }
@@ -698,12 +704,20 @@ static void draw_map(tui_surface *sf, tui_rect a)
     foot_line(sf, a, s_feedback[0] ? s_feedback : line);
 }
 
+/* The key row names this view's keys: the list's N and F type letters in
+   the editor, and F1 there goes HOME from the list. */
+static const char *const HINT[] = {
+    "N new  F find  ENTER open  C compass",
+    "E edit  M map  G go to  T trash  SPACE next item  ESC list",
+    "F1 insert  F2 save  F5 F6 page  ESC done",
+    "Arrows pan  - + zoom  S save picture  H here  ESC back"};
+static EXT_RAM_BSS_ATTR char s_hint[64];
 static void draw(tui_surface *sf, tui_rect a)
 {
     poll_saves();
     {   /* each view has its own buttons: a focus left on the last view's BACK made ENTER dead here */
         static int drawn = -1;
-        if ((int)s_view != drawn) { button_focus = -1; drawn = (int)s_view; }
+        if ((int)s_view != drawn) { button_focus = -1; drawn = (int)s_view; snprintf(s_hint, sizeof(s_hint), "%s", HINT[s_view]); }
     }
     if (a.h < 16 || a.w < 30) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
@@ -981,6 +995,6 @@ static void leave(void)
 }
 
 const ls_tui_screen_t ls_scr_notes = {
-    .name = "NOTES", .hint = "N new  F find  ENTER open  F1 insert  ESC done",
+    .name = "NOTES", .hint = s_hint,
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };

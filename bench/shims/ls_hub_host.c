@@ -1,6 +1,7 @@
 /* lssim: core/ls_hub.h over fixed sample data, so SEND REPORT, LOCKER and CHAT can be looked at.
    LSSIM_HUB picks a state: offline, unlinked, pair (a live code), busy (transfers part way), sent
-   (the next report answers with an id). Default: online, linked, a few files, a busy #global. */
+   (the next report answers with an id), community (a build without the official key: LOCKER says
+   official builds only). Default: online, linked, a few files, a busy #global. */
 #include "ls_hub.h"
 
 #include <stdio.h>
@@ -89,7 +90,7 @@ bool ls_locker_pull(void) { set(LS_HUB_OK, "pull", "2 new in /inbox"); return tr
 bool ls_locker_unpair(void) { set(LS_HUB_OK, "unpair", "website and desktop sessions ended"); return true; }
 bool ls_locker_delete(const char *name) { (void)name; set(LS_HUB_OK, "delete", "deleted"); return true; }
 bool ls_locker_get(const char *name) { (void)name; set(LS_HUB_OK, "get", "in /inbox"); return true; }
-int  ls_locker_ready(void) { return is("offline") ? -1 : linked() ? 1 : 0; }
+int  ls_locker_ready(void) { return is("offline") ? -1 : is("community") ? -2 : linked() ? 1 : 0; }
 
 /* ---- chat ---- */
 static const struct { const char *h, *x; int ago; } MSG[] = {

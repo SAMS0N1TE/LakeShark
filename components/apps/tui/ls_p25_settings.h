@@ -151,15 +151,15 @@ static void ps_value(int i, char *out, size_t n)
             snprintf(here, sizeof(here), "not named yet");
         const unsigned rules = P25.lockout_count + P25.allow_count + (P25.hold_tg ? 1u : 0u);
         snprintf(out, n, "%s / %s", here,
-                 !P25.roster_applies ? "list not used here"
+                 !P25.roster_applies ? "list off here"
                  : rules || P25.list_mode || P25.roster_follow_off ? "own list" : "follow all");
         break;
     }
     case LS_P25_SETTING_FOLLOW_HERE:
         snprintf(out, n, "%s", P25.roster_follow_off && P25.roster_applies ? "OFF HERE" : "ON");
         break;
-    case LS_P25_SETTING_FORGET_LIST: snprintf(out, n, "ENTER clears this system only"); break;
-    case 18: snprintf(out, n, "TG %u%s", P25.hold_tg, P25.hold_tg ? " / HELD" : " / OFF"); break;
+    case LS_P25_SETTING_FORGET_LIST: snprintf(out, n, "ENTER clears it"); break;
+    case 18: if (P25.hold_tg) snprintf(out, n, "TG %u / HELD", P25.hold_tg); else snprintf(out, n, "OFF"); break;
     case 19: snprintf(out, n, "TG %u", P25.grant_on_traffic ? P25.grant_talkgroup : (unsigned)P25.dsd_tg); break;
     case 20: case 22: case 23: snprintf(out, n, "ENTER talkgroup number"); break;
     case 21: snprintf(out, n, "%s", P25.list_mode == 1 ? "ALLOW ONLY" : P25.list_mode == 2 ? "FOLLOW NONE" : "ALL"); break;
@@ -175,7 +175,7 @@ static void ps_value(int i, char *out, size_t n)
         else if (ps && ps->active_valid)
             snprintf(out, n, "loaded");
         else
-            snprintf(out, n, "none loaded - ENTER to choose");
+            snprintf(out, n, "none / ENTER chooses");
         break;
     }
     }

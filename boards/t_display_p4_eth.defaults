@@ -1,0 +1,27 @@
+# T-Display-P4 V1.0 with its RJ45 port (IP101GRI) in use, on top of
+# t_display_p4.defaults. The full edition, so an LR2021 board keeps the USB
+# host and its RTL-SDR as well.
+CONFIG_LS_TDP4_ETH=y
+CONFIG_LS_LR_TCP=y
+CONFIG_LS_LR_BRIDGE=y
+# The native-app 3D renderer does not fit beside the EMAC driver in the
+# 4.5 MB slot; apps that import l3_* are refused by the loader.
+CONFIG_LS_LAP_3D=y
+
+# One full frame per EMAC DMA buffer. With 512 B buffers a frame spans three
+# descriptors and the P4's small TX FIFO (threshold mode) underflows on the
+# fetches between them.
+# 16 to receive: with 6, a PC's burst into the 32 KB TCP window overflowed
+# the ring and uploads ran at 3.6-4.7 Mbit/s with 4% of segments resent
+# (`eth perf`); sending ran at 81 Mbit/s. 16 is also the least
+# IDF's software flow control takes: PAUSE frames to the PC when the ring
+# runs low (ls_eth.c asks for it; the link partner must offer pause).
+# About 15 KB more internal RAM than 6.
+CONFIG_ETH_DMA_BUFFER_SIZE=1536
+CONFIG_ETH_DMA_RX_BUFFER_NUM=16
+CONFIG_ETH_DMA_TX_BUFFER_NUM=6
+CONFIG_ETH_SOFT_FLOW_CONTROL=y
+# 16 segments in flight for I/Q streams, with lwIP's buffers in PSRAM so the
+# window does not come out of internal RAM.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=23040
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

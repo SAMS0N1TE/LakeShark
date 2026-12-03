@@ -316,6 +316,8 @@ typedef struct {
     int64_t max_wake_latency_us; /* Actual task resume minus requested alarm deadline. */
     int64_t max_wake_isr_lateness_us; /* Timer callback timestamp minus requested deadline. */
     int64_t max_wake_resume_us; /* Task resume timestamp minus timer callback timestamp. */
+    char max_wake_holder[16];   /* The task running on the timer's core at that worst wake. */
+    uint32_t late_resumes;      /* Resumes more than 250 us after the timer fired. */
     uint32_t max_wake_fifo_level, wakes; /* First poll after each blocking wait. */
     lr20xx_iq_format_t format;
     uint8_t route_bytes[11];
@@ -349,6 +351,9 @@ esp_err_t lr20xx_stream_source2_checked(unsigned duration_ms, lr20xx_iq_sink_t s
 #define LR20XX_LIVE_SLEEP_LEVEL 256u
 /* Shortest sleep worth taking on a wide (above 500 kB/s) stream. */
 #define LR20XX_FAST_MIN_SLEEP_US 50u
+/* Above 500 kB/s, what a sleep must leave for: the worst wake seen on the
+   T-Display-P4 (150 us late) and a slow level query (162 us). */
+#define LR20XX_RAW_WAKE_MARGIN_US 320u
 
 /* Checked blocks until the sink rejects a block. Requires extended 1024-byte
    FIFO and a dedicated internal-RAM task; reserves notification index 0.
@@ -890,6 +895,27 @@ esp_err_t lr20xx_iq_send(const uint8_t *data, size_t bytes, uint32_t hz, int dbm
 esp_err_t lr20xx_iq_send_reason(const uint8_t *data, size_t bytes, uint32_t hz, int dbm, const char **reason);
 /* Same bounded send and safety gates, caller-selected sample rate. */
 esp_err_t lr20xx_iq_send_rate_reason(const uint8_t *data, size_t bytes, uint32_t hz, int dbm, uint32_t rate, const char **reason);
+/* Which software limits a transmit gets. SETTING: the operator's TX limits
+   switch decides, as for the console. HARDWARE: none, like a HackRF: any rate
+   1..1M, repeats, duration and magnitude the chip takes, LR20XX_FREQ_MIN_HZ to
+   the LF PA's 960 MHz, -9..22 dBm. MEASURED: the bench-measured envelope
+   (125k-family rates, |IQ| <= 56, -9..10 dBm, 150..960 MHz, <= 0.9 s, 16
+   repeats) whatever the switch says. Every mode keeps the hardware's own
+   protection: LF PA only, ls_tx_protect's power, heat and duty budget. */
+typedef enum { LR20XX_TX_LIMITS_SETTING, LR20XX_TX_LIMITS_HARDWARE, LR20XX_TX_LIMITS_MEASURED } lr20xx_tx_limits_t;
+typedef struct {
+    esp_err_t error, stop_error, recovery_error;
+    const char *reason;           /* static string on a refusal, else NULL */
+    uint8_t tx_flags;             /* FIFO flags byte 1 at the end */
+    uint16_t final_level, min_level, final_errors;
+    uint32_t irq, samples;        /* samples queued to the FIFO */
+    int64_t started_us, elapsed_us, max_poll_gap_us;
+} lr20xx_iq_tx_result_t;
+/* Signed I8/Q8 pairs, played `repeats` times at `rate` on hz through the LF
+   PA (samples x repeats <= 32767, the ROM's count). Blocks for the burst;
+   the caller holds the MeshCore radio. */
+esp_err_t lr20xx_iq_tx(const uint8_t *data, size_t bytes, uint32_t rate, uint32_t repeats,
+                       uint32_t hz, int dbm, lr20xx_tx_limits_t limits, lr20xx_iq_tx_result_t *out);
 
 #ifdef __cplusplus
 }

@@ -172,6 +172,10 @@ static bool s_amp_on = true;
 #ifdef LS_BOARD_XL_AUDIO_PWR_EN
 #include "ls_xl9535.h"
 static void amp(bool on) { (void)ls_xl9535_out(LS_BOARD_XL_AUDIO_PWR_EN, on); s_amp_on = on; }
+#elif defined(LS_BOARD_PIO_SPK_EN)
+/* The Tab5's speaker amplifier enable is an expander line. */
+#include "ls_pio.h"
+static void amp(bool on) { (void)ls_pio_drive(LS_BOARD_PIO_SPK_EN, on); s_amp_on = on; }
 #else
 static void amp(bool on) { (void)on; }
 #endif
@@ -300,6 +304,16 @@ static esp_err_t hw_init(bool speaker_only)
     s_gpio = audio_codec_new_gpio();
     err = ESP_ERR_NO_MEM;
     if (!s_data || !s_ctrl || !s_gpio) goto fail;
+#if defined(LS_BOARD_CODEC_ES8388)
+    /* ES8388: I2S slave, DAC only; amp() switches the amplifier. */
+    es8388_codec_cfg_t codec_cfg = {
+        .ctrl_if = s_ctrl, .gpio_if = s_gpio,
+        .codec_mode = s_rx ? ESP_CODEC_DEV_WORK_MODE_BOTH : ESP_CODEC_DEV_WORK_MODE_DAC,
+        .master_mode = false, .pa_pin = -1,
+        .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
+    };
+    s_codec = es8388_codec_new(&codec_cfg);
+#else
     es8311_codec_cfg_t codec_cfg = {
         .ctrl_if = s_ctrl, .gpio_if = s_gpio,
         /* BOTH when there is a microphone to listen to, so the
@@ -312,6 +326,7 @@ static esp_err_t hw_init(bool speaker_only)
         .hw_gain = { .pa_voltage = 3.3, .codec_dac_voltage = 3.3 },
     };
     s_codec = es8311_codec_new(&codec_cfg);
+#endif
     if (!s_codec) { err = ESP_FAIL; goto fail; }
     esp_codec_dev_cfg_t dev_cfg = {
         .dev_type = s_rx ? ESP_CODEC_DEV_TYPE_IN_OUT : ESP_CODEC_DEV_TYPE_OUT,
@@ -398,6 +413,11 @@ static esp_err_t hw_volume(int volume, int *actual)
        The default curve is -50..0 dB and this board's hw_gain is zero:
        register 191 is 0 dB, matching LilyGO's SetDacVolume(191). No boost.
        Without readback, a failed write can leave 15% audible while UI says 100. */
+#if defined(LS_BOARD_CODEC_ES8388)
+    /* No ES8311 register to read back on this codec. */
+    if (actual) *actual = volume;
+    return ESP_OK;
+#endif
     int reg = -1;
     int expected = volume == 0 ? 0 : 91 + volume;
     if (!s_codec->get_reg ||

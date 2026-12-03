@@ -113,12 +113,14 @@ static const int OWN[] = {
 #ifdef LS_BOARD_LCD_BL_GPIO
     LS_BOARD_LCD_BL_GPIO,
 #endif
-#if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
+#if defined(LS_BOARD_OWN_GPIOS)
+    LS_BOARD_OWN_GPIOS,                       /* the variant's own list of fixed lines */
+#elif defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
     37, 38,                                   /* the console UART: the PC link and the desktop */
     28, 29, 30, 31, 34, 35, 49, 50, 51, 52,   /* Ethernet RMII, MDC/MDIO, PHY reset, REF_CLK */
 #endif
-    -1,
 };
+#define N_OWN ((int)(sizeof(OWN) / sizeof(OWN[0])))
 
 static int8_t  s_now[LS_PIN_COUNT];
 static int8_t  s_next[LS_PIN_COUNT];
@@ -272,8 +274,8 @@ bool ls_pin_check(ls_pin_id_t id, int g, char *why, size_t n)
         return true;
     }
     if (g < 0 || g > GPIO_MAX) { snprintf(why, n, "GPIO 0-%d", GPIO_MAX); return false; }
-    for (int i = 0; OWN[i] >= 0; i++)
-        if (OWN[i] == g) { snprintf(why, n, "GPIO%d is the board's own", g); return false; }
+    for (int i = 0; i < N_OWN; i++)          /* a variant's -1 (no such pin) never matches */
+        if (OWN[i] >= 0 && OWN[i] == g) { snprintf(why, n, "GPIO%d is the board's own", g); return false; }
 #if defined(LS_BOARD_VBUS_EN_GPIO)
     if (LS_BOARD_VBUS_EN_GPIO >= 0 && g == LS_BOARD_VBUS_EN_GPIO) {
         snprintf(why, n, "GPIO%d is the USB power switch", g);
@@ -364,7 +366,7 @@ bool ls_pins_check_in(const int *table, ls_pin_id_t id, char *why, size_t n)
 bool ls_pin_board_own(int g)
 {
     if (g < 0) return false;
-    for (int i = 0; OWN[i] >= 0; i++) if (OWN[i] == g) return true;
+    for (int i = 0; i < N_OWN; i++) if (OWN[i] >= 0 && OWN[i] == g) return true;
 #if defined(LS_BOARD_VBUS_EN_GPIO)
     if (LS_BOARD_VBUS_EN_GPIO >= 0 && g == LS_BOARD_VBUS_EN_GPIO) return true;
 #endif

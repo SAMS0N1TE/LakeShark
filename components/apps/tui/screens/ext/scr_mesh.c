@@ -533,6 +533,13 @@ static void draw_feed(tui_surface *sf, tui_rect r, uint32_t now, bool with_box)
             tui_put_str(sf, r, r.x + 7, y++, s_feed_line, A(TUI_WHITE, TUI_BLACK));
         }
     }
+    /* What the gutter marks say, on the last row while the feed leaves it
+       free: '*' and '+' read alike and nothing else on screen tells them
+       apart. ('.' and ':' are sending and queued, there a moment.) */
+    if (y < top + rows - 1)
+        tui_put_str(sf, r, r.x + 1, top + rows - 1,
+                    LS_TEXT(t_scr_mesh_feed_legend, "< in  > sent  * relayed  + acked  ! failed  @ DM"),
+                    A(FAINT_FG, TUI_BLACK));
 }
 
 static void draw_compose(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st)
@@ -730,7 +737,7 @@ static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
                 tui_put_str(sf, r, r.x + 2, y + 1, s_peer_buf[i].id, dim);
         } else {
             char meta[48];
-            LS_SNPRINTF(t_scr_mesh_s_4_0f_dbm, meta, sizeof(meta), "%s  %4.0f dBm  %4.1f dB  x%lu",
+            LS_SNPRINTF(t_scr_mesh_s_4_0f_dbm, meta, sizeof(meta), "%s  %4.0f dBm  %4.1f dB  %lu adverts",
                      age, (double)s_peer_buf[i].rssi, (double)s_peer_buf[i].snr,
                      (unsigned long)s_peer_buf[i].adverts);
             tui_put_str(sf, r, r.x + 2 + 18, y, meta, dim);
@@ -1649,9 +1656,9 @@ static void draw_landscape(tui_surface *sf, tui_rect area,
     switch (s_page) {
     case PAGE_CHAT: {
         /* Feed and a compact node rail. The rail is a quarter of the width -
-           enough for an id and a signal meter, which is what you glance at
+           enough for a name and a signal meter, which is what you glance at
            while typing. */
-        const int railw = body.w / 4 < 22 ? body.w / 4 : 22;
+        const int railw = body.w / 4 < 28 ? body.w / 4 : 28;   /* 22 cut TILTON ROOM to TILTON RO */
         const int scopeh = body.h >= 14 ? 5 : 0;   /* only when there is room */
         tui_rect feed = tui_rect_make(body.x, body.y, body.w - railw, body.h - 3);
         tui_rect comp = tui_rect_make(body.x, body.y + feed.h, body.w - railw, 3);

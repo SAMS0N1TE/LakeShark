@@ -68,6 +68,18 @@ static ls_drag_scroll_t s_ldrag;
 static bool s_lfree;
 static struct { bool held, moved; float lat0, lon0; int64_t lift_us; } s_gd;
 static tui_rect s_zin, s_zout;
+/* No Wi-Fi: the status lines are a key to LINK, where Wi-Fi is joined. */
+static tui_rect s_wkey;
+
+static int link_app(void)
+{
+    for (int i = 0; i < ls_app_count(); i++) {
+        const ls_app_t *a = ls_app_at(i);
+        if (a && !strcmp(a->id, "link")) return i;
+    }
+    return -1;
+}
+static void open_link(void) { const int l = link_app(); if (l >= 0) ls_app_open(l); }
 
 /* ------------------------------------------------------------- the model -- */
 
@@ -221,7 +233,7 @@ static void area(void)
 {
     double la, lo;
     if (ls_location_here(&la, &lo) == LS_LOC_SRC_NONE) {
-        snprintf(s_say, sizeof(s_say), "%s", LS_TEXT(t_packs_nofix, "No position yet: wait for a GPS fix or set HOME."));
+        snprintf(s_say, sizeof(s_say), "%s", LS_TEXT(t_packs_nofix, "No position: wait for a GPS fix or set HOME."));
         ls_location_want();
         return;
     }
@@ -293,7 +305,12 @@ static void status(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
         return;
     }
     const char *s = s_say;
-    if (st->state == LS_PACKS_NO_WIFI) { s = LS_TEXT(t_packs_nowifi, "No Wi-Fi: connect Wi-Fi in Settings or copy packs from the desktop"); at = A(BR(TUI_RED), TUI_BLACK); }
+    if (st->state == LS_PACKS_NO_WIFI && link_app() >= 0) {
+        s = " NO WI-FI: JOIN ONE IN LINK  w ";
+        at = A(TUI_BLACK, BR(TUI_YELLOW));
+        s_wkey = tui_rect_make(r.x, r.y, r.w, 2);
+    }
+    else if (st->state == LS_PACKS_NO_WIFI) { s = LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK."); at = A(BR(TUI_RED), TUI_BLACK); }
     else if (st->state == LS_PACKS_FAILED) { s = LS_TEXT(t_packs_failed, "A download failed; it tries again in 10 min"); at = A(BR(TUI_RED), TUI_BLACK); }
     else if (!s[0]) { ls_packs_status_text(t, sizeof(t)); s = t; }
     tui_put_str(sf, r, r.x, r.y + 1, s, at);
@@ -359,7 +376,7 @@ static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist3, "Or copy catalog.txt and packs from the desktop"), LS_ATTR_DIM);
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist4, "to /lakeshark/packs on the card."), LS_ATTR_DIM);
         if (st->state == LS_PACKS_NO_WIFI)
-            tui_put_str(sf, r, r.x, y + 1, LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: connect Wi-Fi in Settings."), A(BR(TUI_RED), TUI_BLACK));
+            tui_put_str(sf, r, r.x, y + 1, LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK."), A(BR(TUI_RED), TUI_BLACK));
         return;
     }
     s_per = ls_tui_compact() || r.h < 10 ? 1 : 2;
@@ -386,7 +403,7 @@ static const char *say(const ls_packs_status_t *st, char *t, size_t n)
         ls_packs_status_text(t, n);
         return t;
     }
-    if (st->state == LS_PACKS_NO_WIFI) return LS_TEXT(t_packs_nowifi, "No Wi-Fi: connect Wi-Fi in Settings or copy packs from the desktop");
+    if (st->state == LS_PACKS_NO_WIFI) return LS_TEXT(t_packs_nowifi, "No Wi-Fi: join one in LINK (w), or copy packs from the desktop");
     if (st->state == LS_PACKS_FAILED) return LS_TEXT(t_packs_failed, "A download failed; it tries again in 10 min");
     return s_say;
 }
@@ -498,7 +515,7 @@ static void draw_desk(tui_surface *sf, tui_rect a, const ls_packs_status_t *st, 
     if (!s_nu) {
         s_list = in;
         ls_dui_empty(sf, in, LS_TEXT(t_packs_nolist, "No list of packs on the card yet."),
-                     st->state == LS_PACKS_NO_WIFI ? LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: connect Wi-Fi in Settings.")
+                     st->state == LS_PACKS_NO_WIFI ? LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK.")
                                                    : "Refresh fetches it over Wi-Fi, or copy catalog.txt to /lakeshark/packs.");
         return;
     }
@@ -515,6 +532,7 @@ static void draw(tui_surface *sf, tui_rect a)
         s_inst = st.installed; s_upd = st.updatable;
     }
     visible();
+    s_wkey = tui_rect_make(0, 0, 0, 0);
     /* Open on the region the board is in, its country unfolded. */
     if (s_find_here && s_nu) {
         ls_location_t l;
@@ -693,6 +711,7 @@ static bool key(ls_tk_t k, char ch)
     if (p) { button((int)(p - "ixurb")); return true; }
     if (ch == 'a') { area(); return true; }
     if (ch == 'k') { s_km_i = (s_km_i + 1) % 4; return true; }
+    if (ch == 'w') { open_link(); return true; }
     if (ch == '+' || ch == '=' || ch == '-') { zoom(ch != '-'); return true; }
     return false;
 }
@@ -707,6 +726,7 @@ static bool touch(int col, int row)
         if (r == LS_DUI_NONE) return true;
     }
 #endif
+    if (s_wkey.w && tui_rect_contains(s_wkey, col, row)) { open_link(); return true; }
     int b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
     if (b >= 0) { if (ls_btn_enabled(LS_BTN_SLOT_SCREEN, b)) button(b); return true; }
     b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);

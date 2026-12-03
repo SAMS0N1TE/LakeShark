@@ -10,7 +10,7 @@
  * bands; the first frame, a turn of the screen and an idle second send
  * the whole frame.
  *
- * Wire format, TCP port 7878 on the Wi-Fi station address only:
+ * Wire format, TCP port 7878 on the wired address when it is up, else the Wi-Fi station:
  *   client -> board: the token printed by 'tui cast on', then '\n'
  *   board -> client: "OK <width> <height> 2\n", "NO\n" (wrong token) or
  *                    "BUSY\n" (someone else is watching)
@@ -88,12 +88,18 @@ static uint32_t s_last_size;
 static float s_fps_now, s_avg_kb, s_enc_ms, s_send_ms, s_avg_rows;
 static const char *s_why_off = "never started";
 
+/* The address the stream listens on: the wired port when it is up with an
+   address (a cable is faster and steadier than Wi-Fi), else the Wi-Fi
+   station. Never the soft-AP. */
 static uint32_t wifi_ip(void)
 {
-    esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    esp_netif_ip_info_t ip = {0};
-    if (nif && esp_netif_is_netif_up(nif) && esp_netif_get_ip_info(nif, &ip) == ESP_OK)
-        return ip.ip.addr;
+    static const char *const keys[] = {"ETH_DEF", "WIFI_STA_DEF"};
+    for (int i = 0; i < 2; i++) {
+        esp_netif_t *nif = esp_netif_get_handle_from_ifkey(keys[i]);
+        esp_netif_ip_info_t ip = {0};
+        if (nif && esp_netif_is_netif_up(nif) && esp_netif_get_ip_info(nif, &ip) == ESP_OK && ip.ip.addr)
+            return ip.ip.addr;
+    }
     return 0;
 }
 
@@ -417,7 +423,7 @@ static void session(void)
     int lfd = listen_on(s_ip);
     if (lfd < 0) {
         free(out[0]); free(out[1]); jpeg_del_encoder_engine(enc);
-        s_why_off = "could not listen on Wi-Fi";
+        s_why_off = "could not listen on the network";
         return;
     }
     s_why_off = "turned off";
@@ -430,7 +436,7 @@ static void session(void)
     if (ps_err != ESP_OK) printf("tui cast: Wi-Fi stays in power save (%s): expect a slow stream\n", esp_err_to_name(ps_err));
     while (s_on) {
         if (esp_timer_get_time() >= s_deadline_us) { s_why_off = "10 minutes are up"; break; }
-        if (wifi_ip() != s_ip) { s_why_off = "Wi-Fi went down"; break; }
+        if (wifi_ip() != s_ip) { s_why_off = "the network went down"; break; }
         fd_set rs;
         FD_ZERO(&rs);
         FD_SET(lfd, &rs);
@@ -555,7 +561,7 @@ int ls_cast_cmd(int argc, char **argv)
     for (int i = 0; i < 50 && s_busy; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (s_busy) { printf("tui cast: the last session is still closing - try again\n"); return 1; }
     const uint32_t ip = wifi_ip();
-    if (!ip) { printf("tui cast: Wi-Fi is not connected - join a network first\n"); return 1; }
+    if (!ip) { printf("tui cast: no network - join Wi-Fi or plug in the cable first\n"); return 1; }
     ls_panel_fb_t fb;
     if (!ls_panel_fb(&fb) || !fb.pixels) { printf("tui cast: no framebuffer on this screen\n"); return 1; }
     if (!s_tx_q) {

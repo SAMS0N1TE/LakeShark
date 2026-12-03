@@ -105,6 +105,25 @@ static EXT_RAM_BSS_ATTR cell_lte_t s_cells[CELL_MAX_CELLS];
 static SemaphoreHandle_t s_mutex;
 static TaskHandle_t s_task;
 
+/* The first wd_lock can come from the UI task and the worker it just spawned
+   at once (the module's statics start empty on every load). Two plain
+   "if (!s_mutex) create" calls made two mutexes: one task then gave the one
+   the other held, and FreeRTOS asserted in xTaskPriorityDisinherit (report
+   0mx1vl0gj-c6fad5, 3.3.0, opening WARDRIVE). One handle wins here. */
+static portMUX_TYPE s_once_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t mutex_once(SemaphoreHandle_t *slot)
+{
+    if (*slot) return *slot;
+    SemaphoreHandle_t made = xSemaphoreCreateMutex();
+    if (!made) return NULL;
+    portENTER_CRITICAL(&s_once_mux);
+    const bool won = *slot == NULL;
+    if (won) *slot = made;
+    portEXIT_CRITICAL(&s_once_mux);
+    if (!won) vSemaphoreDelete(made);
+    return *slot;
+}
+
 static uint8_t auth_of(unsigned a)
 {
     switch (a) {
@@ -411,8 +430,7 @@ static int64_t s_lock_us;
 
 void wd_lock_at(const char *site)
 {
-    if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) return;
+    if (!mutex_once(&s_mutex)) return;
     if (xSemaphoreTake(s_mutex, 0) != pdTRUE) {
         const char *holder = s_lock_site;
         const int64_t t0 = esp_timer_get_time();

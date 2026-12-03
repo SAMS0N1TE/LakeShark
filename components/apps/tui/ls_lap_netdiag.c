@@ -77,7 +77,7 @@ static LS_LAP_POOL atomic_int ping_cancel[LS_LAP_CONTEXTS][PINGS], ping_pub[LS_L
 static LS_LAP_POOL atomic_int dns_cancel[LS_LAP_CONTEXTS][LOOKUPS], dns_pub[LS_LAP_CONTEXTS][LOOKUPS];
 static EXT_RAM_BSS_ATTR struct { uint32_t ip, seen; uint8_t mac[6]; } cache[CACHE];
 /* Interface snapshot, double-buffered: the worker writes the hidden copy. */
-static EXT_RAM_BSS_ATTR lap_net_info_t info[2];
+static EXT_RAM_BSS_ATTR lap_net_info_t info[2], info_eth[2];
 static atomic_uint info_pub;
 static uint32_t info_at, touched_at, probed_at;
 #if LAP_DEVICE
@@ -120,12 +120,11 @@ static uint32_t own_ip(uint32_t *mask) {
 /* ---- the network: board ---------------------------------------------------- */
 #if LAP_DEVICE
 static esp_netif_t *sta(void) { return esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); }
-static void info_refresh(lap_net_info_t *o) {
+static void info_fill(lap_net_info_t *o, esp_netif_t *n, uint8_t kind) {
     memset(o, 0, sizeof(*o));
     o->size = sizeof(*o); o->version = 1;
-    esp_netif_t *n = sta();
     if (!n) return;
-    o->kind = LAP_NETIF_WIFI;
+    o->kind = kind;
     esp_netif_get_mac(n, o->mac);
     esp_netif_ip_info_t ip = {0};
     if (!esp_netif_is_netif_up(n) || esp_netif_get_ip_info(n, &ip) != ESP_OK || !ip.ip.addr) return;
@@ -137,6 +136,17 @@ static void info_refresh(lap_net_info_t *o) {
     if (esp_netif_get_dns_info(n, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK && dns.ip.type == ESP_IPADDR_TYPE_V4)
         fmt_ip(o->dns, lwip_ntohl(dns.ip.u_addr.ip4.addr));
 }
+/* The wired port, when the board has one (the T-Display-P4's RJ45, the
+   Nano's EMAC, a USB adapter). */
+static esp_netif_t *eth(void) { return esp_netif_get_handle_from_ifkey("ETH_DEF"); }
+/* ACTIVE is the interface holding the default route: the cable when it
+   carries it, else Wi-Fi. */
+static void info_refresh(lap_net_info_t *o) {
+    esp_netif_t *e = eth();
+    if (e && esp_netif_get_default_netif() == e && esp_netif_is_netif_up(e)) info_fill(o, e, LAP_NETIF_ETH);
+    else info_fill(o, sta(), LAP_NETIF_WIFI);
+}
+static void info_refresh_eth(lap_net_info_t *o) { info_fill(o, eth(), LAP_NETIF_ETH); }
 
 /* tcpip thread: DNS. The resolver's storage outlives the callback. */
 static void dns_done(const char *name, const ip_addr_t *ip, void *arg) {
@@ -310,6 +320,10 @@ static void info_refresh(lap_net_info_t *o) {
     strcpy(o->ip, "192.0.2.2"); strcpy(o->mask, "255.255.255.0");
     strcpy(o->gateway, "192.0.2.1"); strcpy(o->dns, "192.0.2.1");
 }
+static void info_refresh_eth(lap_net_info_t *o) {
+    memset(o, 0, sizeof(*o));
+    o->size = sizeof(*o); o->version = 1;
+}
 static bool dns_ask(resolver_t *r) {
     uint32_t a = 0, h = 2166136261u;
     for (const char *p = r->name; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
@@ -440,6 +454,7 @@ bool ls_lap_netdiag_service(void) {
     if (!info_valid || now - info_at >= 500) {
         unsigned hidden = (atomic_load(&info_pub) + 1) & 1;
         info_refresh(&info[hidden]);
+        info_refresh_eth(&info_eth[hidden]);
         atomic_store(&info_pub, hidden);
         info_at = now; info_valid = true;
     }
@@ -524,9 +539,9 @@ int lap_net_info(int iface, lap_net_info_t *out) {
         return LAP_IO_EINVAL;
     ls_lap_av_wake();
     if (iface == LAP_NETIF_ETH) {
-        memset(out, 0, sizeof(*out));
+        *out = info_eth[atomic_load(&info_pub) & 1];
         out->size = sizeof(*out); out->version = 1;
-        return LAP_IO_ENOTSUP;
+        return out->kind == LAP_NETIF_ETH ? 0 : LAP_IO_ENOTSUP;
     }
     *out = *current();
     out->size = sizeof(*out); out->version = 1;

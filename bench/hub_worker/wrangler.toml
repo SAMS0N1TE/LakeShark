@@ -33,4 +33,11 @@ class_name = "Registry"
 tag = "v1"
 new_sqlite_classes = ["ChatRoom", "Locker", "Registry"]
 
-# Secrets (set with wrangler secret put, never in this file): MOD_SECRET, NTFY_TOPIC
+# Secrets (set with wrangler secret put, never in this file): MOD_SECRET, NTFY_TOPIC, BUILD_KEYS
+# (the official build keys, see ../workers/official_gate.js).
+
+[vars]
+# "0" refuses requests with no build signature (boards up to 3.3.0 send none): flip it once the
+# boards in the field have updated. WEB_CHAT "0" closes chat from the website as well.
+LEGACY_UNSIGNED = "1"
+LEGACY_MAX_VERSION = "3.3.0"

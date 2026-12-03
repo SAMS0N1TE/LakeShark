@@ -131,6 +131,8 @@ void cell_monitor_init(void){
     if(getenv("CELL_LTE_HISTORY")){survey.lte=true;survey.band=0;cell_count=1;cells[0]=(cell_lte_t){.hz=881500000,.earfcn=2525,.pci=42,.hits=4,.sss=.9f,.rsrp10=CELL_NO_POWER};}
     if(getenv("CELL_LTE_SCAN"))seed_scan(getenv("CELL_LTE_SCAN"));
     if(getenv("CELL_SURVEY"))seed_survey((unsigned)atoi(getenv("CELL_SURVEY")));
+    /* CELL_MESSAGE: the worker's last word, e.g. "Sweep failed: busy; no comparison". */
+    if(getenv("CELL_MESSAGE"))snprintf(survey.message,sizeof(survey.message),"%s",getenv("CELL_MESSAGE"));
 }
 unsigned cell_monitor_cells(cell_lte_t *out,unsigned max){unsigned n=cell_count<max?cell_count:max;memcpy(out,cells,n*sizeof(cells[0]));return n;}
 void cell_monitor_set_full_scan(bool full){survey.gated=!full;}

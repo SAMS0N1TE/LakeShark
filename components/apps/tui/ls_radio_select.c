@@ -71,11 +71,11 @@ const char *ls_rsel_absent(ls_rsel_radio_t r)
     if (!radio_ok(r)) return "No such radio";
     const ls_rsel_hw_t *h = hw();
     if (r == LS_RSEL_P25_SPLIT)
-        return "LR IQ control-channel helper unavailable; use RTL-SDR";
+        return "LR IQ helper missing; use an RTL dongle";
     if (r == LS_RSEL_ADSB_DUAL) {
         if (!h->present[LS_RSEL_SDR_RTL]) return "Dual mode needs an RTL-SDR";
         if (!h->present[LS_RSEL_LORA] || !(h->lora_caps & LS_LORA_CAP_MODES_RX))
-            return "Dual mode needs LR2021; SX1262 has no Mode S stream";
+            return "Needs LR2021: SX1262 has no Mode S";
         return NULL;
     }
     if (h->present[r]) return NULL;
@@ -130,7 +130,7 @@ void ls_rsel_fm_context(uint32_t hz, bool nfm) { s_fm_hz = hz; s_fm_nfm = nfm; }
 const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
 {
     if (!job_ok(job) || !radio_ok(r)) return "Not a radio for this";
-    if (r == LS_RSEL_P25_SPLIT) return "LR IQ control-channel helper unavailable; use RTL-SDR";
+    if (r == LS_RSEL_P25_SPLIT) return "LR IQ helper missing; use an RTL dongle";
     if (r == LS_RSEL_ADSB_DUAL) return job == LS_RSEL_ADSB ? NULL : "Dual mode is for ADS-B";
     const char *kind = not_a_receiver(r);
     switch (job) {
@@ -141,7 +141,7 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
                     ? (s_fm_hz < LS_LORA_RX_EXT_MIN_HZ || s_fm_hz > LS_LORA_RX_EXT_MAX_HZ)
                     : (s_fm_hz < LS_LORA_RX_MIN_HZ || s_fm_hz > LS_LORA_RX_NARROW_MAX_HZ))
                 return hw()->lora_lr20xx ? "LR tunes 104-2740 MHz" : "LoRa tunes 150-960 MHz";
-            if (!s_fm_nfm) return "LR IQ carries NFM, AM, pagers, APRS, SAME, ACARS";
+            if (!s_fm_nfm) return "LR IQ: NFM AM pager APRS SAME ACARS";
             return hw()->lora_lr20xx ? NULL : "NFM IQ needs LR2021";
         }
         return kind ? kind : "No IQ stream to demodulate audio";
@@ -190,12 +190,12 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         return NULL;
     case LS_RSEL_FIND:
     case LS_RSEL_FIND2:
-        if (r == LS_RSEL_NFC) return "NFC reaches a few centimetres: hold the board to the tag";
-        if (r == LS_RSEL_GPS) return "Satellites are overhead: GPS places each bearing instead";
+        if (r == LS_RSEL_NFC) return "Reaches a few cm: hold it to the tag";
+        if (r == LS_RSEL_GPS) return "Not a DF radio: GPS places bearings";
         return NULL;
     case LS_RSEL_CELL:
         if (r == LS_RSEL_SDR_RTL) return NULL;
-        if (r == LS_RSEL_SDR_HACKRF) return "Surveys on the RTL-SDR; HackRF is HIGH RATE";
+        if (r == LS_RSEL_SDR_HACKRF) return "RTL-SDR surveys; HackRF is HIGH RATE";
         return kind ? kind : "Cannot hear the LTE bands";
     case LS_RSEL_MIXRF:
         if (r == LS_RSEL_CC1101 || r == LS_RSEL_NRF24 || r == LS_RSEL_NFC) return NULL;

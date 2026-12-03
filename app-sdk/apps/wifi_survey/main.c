@@ -144,7 +144,7 @@ enum { PLAN_HOP13, PLAN_HOP3, PLAN_STAY };
 static int h, reason, plan, chan;
 static bool drop_link, fell_back, paused;
 static char why[72];
-static uint32_t lost, frames, scan_ms, seq, last_draw, scans;
+static uint32_t lost, frames, scan_ms, seq, last_draw, scans, scan_heard_ms;
 static int choose_h, confirm_h;
 
 static void start(void)
@@ -176,6 +176,7 @@ static void poll(uint32_t budget_ms)
         const int n = lap_wifi_aps(list, 16);
         if (!paused) for (int i = 0; i < n; i++) from_scan(&list[i]);
         scans++;
+        scan_heard_ms = now ? now : 1;
     }
     if (h <= 0) { last_draw = now; return; }
     lap_capture_status_t st;
@@ -329,7 +330,7 @@ static void save_step(void)
 #define REC_SBUF 16384
 #define REC_LIST 256
 #define REC_FLUSH_MS 5000u
-#define REC_VERSION "1.3.4"
+#define REC_VERSION "1.3.5"
 enum { R_OFF, R_STARTING, R_ON, R_STOPPING, R_RETAIN };
 enum { J_NONE, J_MKDIR1, J_MKDIR2, J_LIST, J_HEAD, J_SHEAD, J_ROWS, J_SUM, J_RLIST, J_REMOVE };
 typedef struct { uint8_t magic, wifi, ble, only_fix, scan_s, keep, sort, pad; } rec_opt_t;
@@ -728,10 +729,22 @@ static bool desk, dragging, show_sel;
 static lap_scroll_t drag;
 enum { T_APS, T_CHANNELS, T_TRAFFIC, T_HISTORY, T_RECORD, TABS };
 static const char *const tabs[TABS] = {"ACCESS POINTS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
+/* the handheld's tab key holds 11 characters: "ACCESS POINTS" read "ACCESS POIN" */
+static const char *const tab_keys[TABS] = {"ACCESS PTS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
 #define FPSN 128
 static float fps[FPSN];         /* frames heard per second, oldest first */
 static int fps_n;
 static uint32_t fps_at, fps_frames;
+/* One step each time something new is heard (a frame or a finished scan), at
+   most one every 120 ms: the radar's beam and RECORD's walker move with the
+   air and stand still when nothing comes in, or while paused. */
+static uint32_t beam, beam_seen, beam_ms;
+static void beam_step(void)
+{
+    const uint32_t heard = frames + scans, now = lap_millis();
+    if (paused) beam_seen = heard;                     /* no jump on RESUME */
+    else if (heard != beam_seen && now - beam_ms >= 120u) { beam++; beam_ms = now; beam_seen = heard; }
+}
 
 #define FAINT LAP_UI_FAINT
 #define DIM LAP_UI_DIM
@@ -844,7 +857,7 @@ static void radar(int x, int y)
     for (int r = 1; r < 4; r++)               /* the crosshair in the faint colour */
         for (int c = 1; c < 14; c++)
             if (face[r][c] != ' ') lap_put_cell(x + c, y + r, face[r][c], FAINT);
-    const int k = paused ? 2 : (int)((lap_millis() / 120u) & 15u);
+    const int k = paused ? 2 : (int)(beam & 15u);     /* a step per frame or scan heard: still when the air is */
     /* the beam and its afterglow */
     for (int g = 2; g >= 0; g--) {
         const int d = (k - g) & 15;
@@ -891,7 +904,7 @@ static void header(int y)
                   best->ssid[0] ? best->ssid : "<hidden>", best->rssi, best->channel);
     else {
         static const char *const dots[4] = {"", ".", "..", "..."};
-        put(x, y + 1, w, fg(LAP_UI_FRAME), "listening%s", dots[(lap_millis() / 400u) & 3u]);
+        put(x, y + 1, w, fg(LAP_UI_FRAME), "listening%s", dots[scans & 3u]);    /* a dot a scan */
     }
     char mode[12];
     if (paused) snprintf(mode, sizeof(mode), "PAUSED");
@@ -920,17 +933,19 @@ static void capture_note(int *y)
         return;
     }
     wrap(0, y, IW, warn, "No frame capture: the list comes from scans, without BSSIDs or traffic.");
-    wrap(0, y, IW, DIM, why[0] ? why : "Wi-Fi capture did not start");
+    /* the board's own reason only where the tip below does not say it already, better */
     if (reason == LAP_CAPTURE_NO_TRANSPORT) {
         wrap(0, y, IW, tip, "Wi-Fi capture needs the C6 monitor firmware. The board installs it by itself a minute after it boots on Wi-Fi, or now from:");
         row(y, 2, TEXT, "SYSTEM > UPDATE > C6 RADIO FW > UPDATE");
     } else if (reason == LAP_CAPTURE_LINK_IN_USE) wrap(0, y, IW, tip, "The board is on a Wi-Fi network and hopping would drop it. MORE > ALLOW LINK DROP.");
     else if (reason == LAP_CAPTURE_BUSY) wrap(0, y, IW, tip, "Another app holds the Wi-Fi capture. Close it, then MORE > RESTART CAPTURE.");
+    else wrap(0, y, IW, DIM, why[0] ? why : "Wi-Fi capture did not start");
 }
-/* Nothing heard yet: a mast sending out rings. */
+/* Nothing heard yet: a mast; its rings go out as each scan comes back. */
 static void listening_art(int *y, const char *say1, const char *say2)
 {
-    const int p = (int)((lap_millis() / 250u) & 3u);
+    const uint32_t age = lap_millis() - scan_heard_ms;
+    const int p = scan_heard_ms && age < 750u ? 1 + (int)(age / 250u) : 0;
     char l[24], r[24];
     snprintf(l, sizeof(l), "%*s%.*s", 3 - p, "", p, "(((");
     snprintf(r, sizeof(r), "%.*s%*s", p, ")))", 3 - p, "");
@@ -1497,8 +1512,9 @@ static void cassette(int x, int *y)
     const bool live = rec_live(), saving = rec.phase == R_STOPPING || rec.phase == R_RETAIN;
     const uint32_t t = lap_millis();
     static const char spin[4] = {'|', '/', '-', '\\'};
-    /* recording, the reels turn; saving, they rewind fast; idle, they drift */
-    const char reel = spin[(live ? t / 120u : saving ? t / 50u : t / 700u) & 3u];
+    /* recording, the reels turn a step per sighting taken in; saving, they
+       rewind fast; idle, they stand */
+    const char reel = spin[(live ? rec.activity : saving ? t / 50u : 0u) & 3u];
     const uint8_t reel_at = live ? fg(LAP_UI_LIVE) : saving ? fg(LAP_UI_WARN) : FAINT;
     for (int r = 0; r < 5; r++, (*y)++) {
         if (!vis(*y)) continue;
@@ -1518,17 +1534,18 @@ static void cassette(int x, int *y)
         }
         if (r == 3 && (live || saving)) {   /* the tape running between the reels */
             for (int k = 0; k < 14; k++)
-                if ((k + (int)(t / (saving ? 50u : 150u))) % 4 == 0) lap_put_cell(x + 10 + (saving ? k : 13 - k), *y, '=', fg(LAP_UI_FRAME));
+                if ((k + (int)(saving ? t / 50u : rec.activity)) % 4 == 0) lap_put_cell(x + 10 + (saving ? k : 13 - k), *y, '=', fg(LAP_UI_FRAME));
         }
     }
 }
 /* Idle: someone walking a street of access points, each lighting as they
-   pass and leaving a mark where a row would be written. */
+   pass and leaving a mark where a row would be written. A step each time
+   the survey hears something; standing while the air is quiet. */
 static void walker(int *y)
 {
     const int pw = IW - 4 > 44 ? 44 : IW - 4, x0 = X0 + (IW - pw) / 2;
     if (pw < 12) return;
-    const int t = (int)(lap_millis() / 260u), pos = t % (pw - 3), stride = t & 1;
+    const int t = (int)(beam % 100000u), pos = t % (pw - 3), stride = t & 1;
     for (int r = 0; r < 3; r++, (*y)++) {
         if (!vis(*y)) continue;
         for (int c = 0; c < pw; c++) {
@@ -1648,7 +1665,7 @@ static void rec_tab(int y)
     if (desk) row(&y, 0, fg(LAP_UI_VALUE), "  %-24s %-17s %-14s %7s %-3s %6s %4s", "NAME", "ADDRESS", "SECURITY", "SIGNAL", "FIX", "SEEN", "AGE");
     if (!rec.order_n) {
         char dots[8] = "      ";
-        dots[(lap_millis() / 300u) % 6u] = '.';
+        dots[scans % 6u] = '.';                         /* a step a scan */
         row(&y, 2, FAINT, "nothing heard yet %s", live ? dots : "");
     }
     const uint8_t hl = LAP_ATTR(LAP_BLACK, LAP_YELLOW);
@@ -1757,6 +1774,19 @@ static void rec_menu_pick(int v)
     rec_more();                 /* the list again, showing the new value */
 }
 
+/* CHANNELS from MORE or the H key: the next plan, and what came of it. */
+static void next_plan(void)
+{
+    plan = (plan + 1) % 3;
+    start();
+    /* short words: the note is one row of a 52-column hand */
+    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) say(true, "Scan only: the C6 needs its monitor firmware");
+    else if (h <= 0) say(true, "Wi-Fi: %s", reason == LAP_CAPTURE_LINK_IN_USE ? "on a network: MORE > ALLOW LINK DROP" : why);
+    else if (fell_back) say(true, "on a network: listening on its channel only");
+    else say(false, "%s", plan == PLAN_HOP13 ? "hopping 1-13" : plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : "staying on the link channel");
+}
+static void scan_now(void) { lap_wifi_scan(); scan_ms = lap_millis(); say(false, "scanning"); }
+
 static void more(void);
 static void draw(void)
 {
@@ -1764,6 +1794,7 @@ static void draw(void)
     W = lap_cols(); H = lap_rows();
     desk = W >= 90 && H >= 24;
     poll(12u);
+    beam_step();
     rec_step();
     save_step();
     if (choose_h > 0) {
@@ -1773,8 +1804,8 @@ static void draw(void)
         if (r) {
             choose_h = 0;
             if (r == 1) {
-                if (v == 0) { lap_wifi_scan(); scan_ms = lap_millis(); say(false, "scanning"); }
-                else if (v == 1) { plan = (plan + 1) % 3; start(); if (h <= 0) say(true, "Wi-Fi: %s", why); }
+                if (v == 0) scan_now();
+                else if (v == 1) next_plan();
                 else if (v == 2) { if (drop_link) { drop_link = false; start(); } else if (!confirm_h) confirm_h = lap_confirm("Hopping channels drops the board's Wi-Fi link (LINK, remote screens, network apps). Allow it?"); }
                 else if (v == 3) save_begin();
                 else if (v == 4) { paused = !paused; say(false, "%s", paused ? "paused" : "surveying"); }
@@ -1846,7 +1877,7 @@ static void draw(void)
     else {
         char n[16];
         snprintf(n, sizeof(n), "%d/%d", tab + 1, TABS);
-        art_strip(ty, W, tr, tabs[tab], n, false);   /* one board key bar a frame: see lap_art.h */
+        art_strip(ty, W, tr, tab_keys[tab], n, false);   /* one board key bar a frame: see lap_art.h */
     }
     /* the panel the tab scrolls in, its name on the rule */
     char title[48];
@@ -1959,9 +1990,9 @@ static bool key(lap_key_t k, char c)
     switch (c >= 'A' && c <= 'Z' ? c + 32 : c) {
     case 'w': save_begin(); return true;
     case 'r': rec_toggle(); return true;
-    case 's': lap_wifi_scan(); scan_ms = lap_millis(); return true;
-    case 'p': case ' ': paused = !paused; return true;
-    case 'h': plan = (plan + 1) % 3; start(); return true;
+    case 's': scan_now(); return true;
+    case 'p': case ' ': paused = !paused; say(false, "%s", paused ? "paused" : "surveying"); return true;
+    case 'h': next_plan(); return true;
     case 'm': more(); return true;
     case 'z': zoom_set(zm % ZOOMS + 1); return true;
     case '+': case '=': zoom_set(zm + 1); return true;
@@ -1981,7 +2012,7 @@ static bool touch(int col, int r)
         if (b < 0) return true;
         if (b == 2 && tab == T_CHANNELS) { zoom_set(zm % ZOOMS + 1); return true; }
         if (b == 2 && tab == T_RECORD) { rec_toggle(); return true; }
-        if (b == 2) { lap_wifi_scan(); scan_ms = lap_millis(); say(false, "scanning"); return true; }
+        if (b == 2) { scan_now(); return true; }
         const int page = clip1 - clip0 > 2 ? clip1 - clip0 - 1 : 1;
         const bool picks = tab == T_APS || tab == T_HISTORY || (tab == T_RECORD && rec.order_n);
         if (b == 0) { if (picks) step(-1); else scroll = scroll > page ? scroll - page : 0; }
@@ -2079,7 +2110,8 @@ static void enter(void)
     fps_n = 0; fps_at = 0; fps_frames = 0;
     kr = 1; tr = 1; hh = 0; ty = 1; X0 = 2; IW = 1;
     paused = drop_link = false;
-    frames = lost = scans = 0;
+    frames = lost = scans = scan_heard_ms = 0;
+    beam = beam_seen = beam_ms = 0;
     scan_ms = 0; seq = lap_wifi_seq() - 1u; last_draw = 0;
     status[0] = 0;
     memset(&save, 0, sizeof(save));
@@ -2087,7 +2119,7 @@ static void enter(void)
     chan = 0;
     plan = PLAN_HOP13;
     start();
-    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) say(true, "scan only: frame capture needs the C6 monitor firmware");
+    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) say(true, "Scan only: the C6 needs its monitor firmware");   /* fits a 52-column hand */
 }
 static void leave(void)
 {

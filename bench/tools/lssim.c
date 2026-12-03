@@ -88,6 +88,8 @@ extern const ls_tui_screen_t ls_scr_meters;
 
 static int NATIVE_W = 568, NATIVE_H = 1232, CORNER_R = 72;
 static bool s_tft;
+/* --tab5: M5Stack Tab5 720x1280, landscape; -p for portrait. */
+static bool s_tab5;
 static uint16_t g_fb[384 * 15 * 112 * 26];     /* the biggest LSSIM_GRID, 384x112; the T-Display is 568 x 1232 */
 
 bool ls_panel_fb(ls_panel_fb_t *out)
@@ -917,6 +919,8 @@ static void feed_adsb(void)
         a->good_msg_count = a->msg_count - (int)i;
         a->crc_err_count  = (int)i;
         a->last_seen_us   = now - (int64_t)SEED[i].age_s * 1000000LL;
+        a->sources        = 1;                 /* heard on 1090, like a real track */
+        a->source_seen_us[0] = a->last_seen_us;
         a->pos_ts_us      = a->pos_valid ? a->last_seen_us : 0;
         a->first_seen_us  = a->last_seen_us - 120 * 1000000LL;
         a->altitude_valid = a->velocity_valid = a->heading_valid = a->vert_rate_valid = true;
@@ -1591,6 +1595,7 @@ static void usage(void)
     printf("  -l        clockwise landscape (default portrait)\n");
     printf("  --ccw     counter-clockwise landscape\n");
     printf("  --tft     HI8561 panel with camera hole\n");
+    printf("  --tab5    M5Stack Tab5 720x1280, landscape (add -p for portrait)\n");
     printf("  -t NAME   theme by name\n");
     printf("  -D        Daylight: black on white over the theme\n");
     printf("  --ev HEX one term ev batch (24-byte records), delivered before -k\n");
@@ -1912,6 +1917,7 @@ int main(int argc, char **argv)
     const char *replay_path = NULL;
     bool landscape = false;
     bool clockwise = true;
+    bool portrait_forced = false;
     bool dump = false;
     bool term = false;
     bool feed = false;
@@ -1938,6 +1944,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-l")) landscape = true;
         else if (!strcmp(argv[i], "--ccw")) { landscape = true; clockwise = false; }
         else if (!strcmp(argv[i], "--tft")) s_tft = true;
+        else if (!strcmp(argv[i], "--tab5")) { s_tab5 = true; landscape = true; }
+        else if (!strcmp(argv[i], "-p")) portrait_forced = true;
         else if (!strcmp(argv[i], "-d")) dump = true;
         else if (!strcmp(argv[i], "--term")) term = true;
         else if (!strcmp(argv[i], "--feed")) feed = true;
@@ -1985,6 +1993,12 @@ int main(int argc, char **argv)
         NATIVE_H = LS_BOARD_LCD_V_RES;
         CORNER_R = LS_BOARD_LCD_CORNER_R;
         ls_tui_set_cutout(LS_PANEL_CUTOUT_CX, LS_PANEL_CUTOUT_CY, LS_PANEL_CUTOUT_R);
+    }
+    if (s_tab5) {
+        NATIVE_W = 720;
+        NATIVE_H = 1280;
+        CORNER_R = 0;
+        if (portrait_forced) landscape = false;
     }
     /* LSSIM_GRID=160x45: a grid like a Nano's terminal panel ('panel term',
        40-384 x 12-112), for a desktop window. */
@@ -2320,6 +2334,13 @@ int main(int argc, char **argv)
     }
     if (route_path && !ls_route_live_load(route_path,false)) {
         fprintf(stderr,"lssim: cannot load route %s\n",route_path);return 1;
+    }
+    /* LSSIM_COMPASS_TARGET=lat,lon: a GO TO target, as SET leaves one. */
+    if (getenv("LSSIM_COMPASS_TARGET")) {
+        extern void ls_compass_set_target(double lat, double lon, const char *name);
+        double lat = 0, lon = 0;
+        if (sscanf(getenv("LSSIM_COMPASS_TARGET"), "%lf,%lf", &lat, &lon) == 2)
+            ls_compass_set_target(lat, lon, "Sim target");
     }
     if (getenv("LSSIM_RS41")) {
         extern void lssim_seed_rs41(void);

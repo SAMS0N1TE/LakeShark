@@ -22,12 +22,12 @@ if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/private_console.cpp)
 endif()
 
 idf_component_register(
-    SRCS headless_main.c compact_ui.cpp sx1262_console.cpp ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c
+    SRCS headless_main.c compact_ui.cpp sx1262_console.cpp ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_official.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c ls_netcon.c
     INCLUDE_DIRS .
     PRIV_REQUIRES ls_textpack console esp_driver_uart esp_driver_gpio esp_timer lakeshark apps meshcore espressif__esp_hosted
                   esp_eth esp_netif lwip esp_driver_jpeg esp_event esp_http_client app_update esp_app_format mbedtls nvs_flash spi_flash bt ${LS_BLE_REQ})
 
-target_sources(${COMPONENT_LIB} PRIVATE ls_eth.c ls_sigid_lr.c ls_sigid_live.c)
+target_sources(${COMPONENT_LIB} PRIVATE ls_eth.c ls_eth_perf.c ls_lr_tcp.c ls_lr_bridge.c lr2021_bridge.c ls_sigid_lr.c ls_sigid_live.c)
 
 # The apps component's radio picker reads the wireless snapshot, and the
 # headless main code does not, so the linker would pass main before
@@ -35,7 +35,18 @@ target_sources(${COMPONENT_LIB} PRIVATE ls_eth.c ls_sigid_lr.c ls_sigid_live.c)
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u ls_wireless_get")
 # The same for the services apps call: the downloader and the data packs.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u ls_fetch_start" "-u ls_packs_get_here"
-    "-u ls_report_send" "-u ls_locker_pair" "-u ls_chat_join")
+    "-u ls_report_send" "-u ls_locker_pair" "-u ls_chat_join" "-u ls_official_sign_request")
+# Official build key: a private build input outside this tree (core/ls_official.h). The header is
+# remade in the build folder on every build and changes only when the key does; with no key file it
+# says community build.
+set(LS_OFFICIAL_DIR "${CMAKE_BINARY_DIR}/ls_official")
+file(MAKE_DIRECTORY "${LS_OFFICIAL_DIR}")
+add_custom_target(ls_official_key
+    COMMAND ${CMAKE_COMMAND} "-DOUT=${LS_OFFICIAL_DIR}/ls_build_key.h" -P "${CMAKE_CURRENT_LIST_DIR}/ls_official_key.cmake"
+    BYPRODUCTS "${LS_OFFICIAL_DIR}/ls_build_key.h"
+    COMMENT "Build key (official or community)" VERBATIM)
+add_dependencies(${COMPONENT_LIB} ls_official_key)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${LS_OFFICIAL_DIR}")
 idf_component_get_property(LS_HOSTED_DIR espressif__esp_hosted COMPONENT_DIR)
 target_include_directories(${COMPONENT_LIB} PRIVATE
     "${LS_HOSTED_DIR}/host/port/esp/freertos/include")

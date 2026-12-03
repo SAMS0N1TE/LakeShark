@@ -180,9 +180,9 @@ void ls_sigid_print(const sigid_result_t *r, unsigned ms)
     const sigid_features_t *f = &r->features;
     printf("%.6f MHz %u ms %s, %s pack (%u rows)\n", r->center_hz/1e6, ms, sigid_class_name(r->modulation),
            r->custom_pack ? "card" : "built-in", r->pack_rows);
-    printf("BW -10/-20 dB %.0f/%.0f Hz (%.0f Hz bins%s), AM depth %.2f, duty %.2f, %s\n",
+    printf("BW -10/-20 dB %.0f/%.0f Hz (%.0f Hz bins%s), AM depth %.2f, on/off %.1f dB, duty %.2f, %s\n",
            f->bw10_hz, f->bw20_hz, f->resolution_hz, f->band_limited ? ", slice limited" : "",
-           f->am_depth, f->duty, f->continuous ? "continuous" : "bursty");
+           f->am_depth, f->contrast_db, f->duty, f->continuous ? "continuous" : "bursty");
     printf("%lu runs, longest on/off %.2f/%.2f ms, %u tones", (unsigned long)f->bursts, f->burst_ms, f->gap_ms, f->tones);
     for (unsigned j = 0; j < f->tones; j++) printf(" %.0f", f->tone_hz[j]);
     printf(" Hz, spacing %.0f Hz, deviation %.0f Hz, rate %.1f Bd\n", f->spacing_hz, f->deviation_hz, f->symbol_hz);

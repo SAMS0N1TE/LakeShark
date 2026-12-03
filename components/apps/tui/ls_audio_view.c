@@ -325,7 +325,9 @@ static void meters_across(tui_surface *sf, tui_rect a) {
     int y = y0 + ch * (thick + 1), held = hold_segment(hold_db[ch]);
     for (int s = 0; s < SEGS; s++) {
       uint8_t at = seg_attr(s, meter_db[ch], held);
-      if (line_meters()) {
+      /* An unlit segment is a faint dot on black, as on the desk: a
+         block in the faint ink was a grey slab on the AMOLED. */
+      if (line_meters() || at == ghost) {
         for (int yy = 0; yy < thick; yy++)
           for (int c = 0; c < pitch; c++)
             seg_line(sf, a, x0 + s * pitch + c, y + yy, s, c, pitch,
@@ -399,7 +401,7 @@ static void meters_up(tui_surface *sf, tui_rect a) {
       int s = i * SEGS / step_num;
       bool gap = (i + 1) * SEGS / step_num != s || i == height - 1;
       uint8_t at = seg_attr(s, meter_db[ch], held);
-      if (line_meters()) {
+      if (line_meters() || at == ghost) {
         /* A rung a segment; the rows between rungs stay clear. */
         for (int c = 0; c < bar; c++) {
           if (gap) seg_line(sf, a, x + c, base - i, s, c == bar / 2 ? 0 : 1, 1, meter_db[ch], held, true, true);
@@ -488,9 +490,12 @@ static void spectrum(tui_surface *sf, tui_rect a) {
                    : i == cap && cap >= lit
                        ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)
                        : ghost;
+      /* Unlit is black over a dotted floor and a band past the source's
+         Nyquist a ':' texture: blocks in the faint ink were a grey grid. */
       for (int c = 0; c < pitch - 1; c++)
         tui_put_char(sf, a, x + c, base - i,
-                     measured ? LS_TUI_SEXT(0x3C) : LS_TUI_SHADE_25, at);
+                     !measured ? ':' : at != ghost ? LS_TUI_SEXT(0x3C)
+                     : i ? ' ' : '.', at);
     }
     int n = (int)strlen(BAND_NAME[b]);
     int lx = x + (pitch - 1) / 2 - (n - 1) / 2;

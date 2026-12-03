@@ -167,3 +167,34 @@ LS_CASE(unplugging_a_full_board_counts_down_from_100)
     LS_CHECK(last >= 90);                              /* 4120 mV rest: about 94 % */
     LS_EQ_INT(f.state, LS_BATT_DISCHARGING);
 }
+
+LS_CASE(a_low_start_on_battery_recovers_when_the_cell_is_charged)
+{
+    /* Booted reading 8 % (a loaded or unsettled sample), then the cell
+       rests at 4.05 V on battery for the rest of the hour: the percent
+       climbs back instead of staying at 8 % forever. */
+    ls_batt_filter_t f;
+    ls_batt_filter_init(&f);
+    LS_CHECK(run(&f, 1, 0.0f, 3500, -400) <= 10);
+    run(&f, 60, 1.0f, 3500, -400);                 /* warm-up passes at 8 % */
+    const int stuck = run(&f, 120, 1.0f, 4010, -400);
+    LS_CHECK(stuck <= 12);                         /* two minutes: not yet */
+    const int later = run(&f, 3600, 1.0f, 4010, -400);
+    LS_CHECK(later >= 80);
+}
+
+LS_CASE(a_normal_discharge_never_rises)
+{
+    /* Load swings move the instant a few points up and down: never 10 for 3 minutes. */
+    ls_batt_filter_t f;
+    ls_batt_filter_init(&f);
+    run(&f, 120, 1.0f, 3800, -400);
+    const int before = ls_batt_filter_percent(&f);
+    int worst = 0;
+    for (int i = 0; i < 1800; i++) {
+        const int ma = (i / 30) % 2 ? -900 : -300;
+        const int p = ls_batt_filter_step(&f, ma == -900 ? 3740 : 3800, ma, 1.0f);
+        if (p > worst) worst = p;
+    }
+    LS_CHECK(worst <= before);
+}

@@ -19,7 +19,7 @@ menu "LakeShark"
     config LS_LAP_SERVICES_MAX
         int "Maximum resident native app services"
         range 1 4
-        default 2 if LS_BOARD_P4_NANO
+        default 2 if LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5
         default 3
         help
             Bounded resident service slots, plus one foreground app. Each slot
@@ -45,6 +45,11 @@ menu "LakeShark"
 
         config LS_BOARD_P4_TOUCH_LCD_43
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (32MB)"
+
+        config LS_BOARD_M5_TAB5
+            bool "M5Stack Tab5 (16MB, ESP32-P4 below rev 3)"
+            help
+                M5Stack Tab5. Add-on LoRa, GPS and IMU are set in PINS.
 
         config LS_BOARD_T_DISPLAY_P4
             bool "LilyGO T-Display-P4 (16MB)"
@@ -119,7 +124,7 @@ menu "LakeShark"
 
     config LS_PANEL_RUNTIME
         bool "Waveshare DSI panel chosen at runtime ('panel' command)"
-        depends on LS_BOARD_P4_NANO && LAKESHARK_HEADLESS
+        depends on (LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5) && LAKESHARK_HEADLESS
         default n
         help
             Builds in the TUI and a driver for Waveshare's MIPI-DSI panels on
@@ -138,13 +143,22 @@ menu "LakeShark"
 
     config LS_NANO_RAM_BUDGET
         bool "Nano desktop internal RAM budget"
-        depends on LS_BOARD_P4_NANO && LS_PANEL_RUNTIME && SPIRAM
+        depends on (LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5) && LS_PANEL_RUNTIME && SPIRAM
         depends on FREERTOS_TASK_CREATE_ALLOW_EXT_MEM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help
             Keep flash-writing workers in DRAM; put the read-only BLE
             telemetry, advertisement and UI stall monitor stacks in PSRAM.
             Right-size measured desktop workers to leave room for EMAC DMA.
+
+    config LS_RAM_BUDGET
+        bool
+        depends on SPIRAM && FREERTOS_TASK_CREATE_ALLOW_EXT_MEM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+        default y if LS_NANO_RAM_BUDGET || LS_TDP4_ETH
+        help
+            The internal RAM budget above, on whichever board runs the EMAC:
+            the Nano's desktop, or the T-Display-P4 with LS_TDP4_ETH, where
+            the full edition otherwise leaves the EMAC ~3 KB short.
 
     config LS_NANO_ETH
         bool "Nano wired Ethernet (IP101GRI)"
@@ -158,7 +172,7 @@ menu "LakeShark"
 
     config LS_USB_ETH
         bool "Wired Ethernet through a USB adapter (CDC-ECM, RNDIS)"
-        depends on !LS_LR2021_ONLY && !LS_NANO_ETH
+        depends on !LS_LR2021_ONLY && !LS_NANO_ETH && !LS_TDP4_ETH
         select USB_HOST_ENABLE_ENUM_FILTER_CALLBACK
         default n
         help
@@ -171,6 +185,38 @@ menu "LakeShark"
 
             Same 'eth' console command, DHCP or static address, as the Nano's
             wired port. Off until 'eth on'; the choice is saved.
+
+    config LS_TDP4_ETH
+        bool "T-Display-P4 V1.0 wired Ethernet (IP101GRI), test"
+        depends on LS_BOARD_T_DISPLAY_P4
+        select ETH_USE_ESP32_EMAC
+        default n
+        help
+            Bench test of the V1.0 board's RJ45 port. Same RMII pins as the
+            Nano; the PHY reset is XL9535 IO5 (on V2.0 boards that pin is
+            the C5 enable, so leave this off there). TXD1 is GPIO35, the BOOT
+            button: while the EMAC holds it the button does nothing.
+            Off until 'eth on'.
+
+    config LS_LR_TCP
+        bool "rtl_tcp server for the LR2021"
+        default y if LS_TDP4_ETH
+        default n
+        help
+            'lrtcp on' serves the LR2021's I/Q as rtl_tcp on port 1234 over
+            whichever network is up (wired or Wi-Fi). 125 kHz of RF, resampled
+            to the rate the client asks for. Receive only, no authentication.
+
+    config LS_LR_BRIDGE
+        bool "lr2021-sdr bridge server for the LR2021 (LR BRIDGE)"
+        default y if LS_TDP4_ETH
+        default n
+        help
+            'lrbridge on' serves the LR2021 over lr2021-sdr's bridge protocol
+            on TCP port 51021 (SoapySDR driver=lr2021, the lr2021-sdr host
+            tools), on the wired port when it is up, else Wi-Fi. Source 2 at
+            125k IQ16 or the raw IQ8 routes, and I/Q TX bursts on the LF PA.
+            No authentication.
 
     config LS_VBUS_EN_GPIO
         int "USB host VBUS enable GPIO (-1 if the port is hard-powered)"

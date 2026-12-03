@@ -290,6 +290,9 @@ void settings_set_update_check(bool daily);
    app asks. Settings > Auto data: packs for where the board is are fetched by
    themselves on Wi-Fi (the default) or only from GET DATA FOR HERE. */
 bool settings_get_gps_on(void);
+/* Same value, readable before settings_init(): the expander sets the GPS
+   wake pin long before that. */
+bool settings_peek_gps_on(void);
 void settings_set_gps_on(bool on);
 bool settings_get_auto_data(void);
 void settings_set_auto_data(bool on);

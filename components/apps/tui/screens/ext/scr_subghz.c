@@ -539,7 +539,7 @@ static void fsk_value(double value)
 {
     static const double low[]={600,600,5,8,0};
     static const double high[]={300000,200000,467,1024,4294967295.0};
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(fsk_item<0 || fsk_item>4 || !isfinite(value) ||
        value<low[fsk_item] || value>high[fsk_item]) {
         LS_SNPUTS(t_scr_subghz_value_outside_the_displayed, feedback, sizeof(feedback), "Value outside the displayed range");return;
@@ -563,7 +563,7 @@ static void fsk_value(double value)
 }
 static void fsk_done(int i)
 {
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(i==5) {
         const rec_fsk_mod_t d={.bitrate=4800,.deviation_hz=25000,
             .sync_word=0x2DD42DD4u,.preamble_bits=32,.bandwidth_khz=59};
@@ -646,23 +646,23 @@ static const char *disabled_reason(char c)
     switch(c) {
     case 'w': return !s.ready?"Still loading capture history from the card":
                      learning?"LEARN has the radio - L stops it":
-                     !watching && rec_watch_scan_busy()?"Stop SCAN before WATCH":NULL;
-    case 'f': return rec_watch_scan_busy()?"Stop SCAN before retuning":
-                     learning?"Stop LEARN before retuning":NULL;
+                     !watching && rec_watch_scan_busy()?"Stop SCAN before WATCH (N)":NULL;
+    case 'f': return rec_watch_scan_busy()?"Stop SCAN before retuning (N)":
+                     learning?"Stop LEARN before retuning (L)":NULL;
     /* Stopping a sweep must never be refused. Starting one stops WATCH
        itself, once a band is picked: the sweep and the receiver want the
        same radio, and making somebody stop one by hand to start the other
        is the compartment this screen is trying not to be. */
     case 'n': return rec_watch_scan_busy()?NULL:
-                     learning?"Stop LEARN before sweeping":NULL;
-    case 's': return watching?"Stop WATCH before changing capture settings":
-                     rec_watch_scan_busy()?"Stop SCAN before changing capture settings":
-                     learning?"Stop LEARN before changing capture settings":
+                     learning?"Stop LEARN before sweeping (L)":NULL;
+    case 's': return watching?"Stop WATCH before changing capture settings (W)":
+                     rec_watch_scan_busy()?"Stop SCAN before changing capture settings (N)":
+                     learning?"Stop LEARN before changing capture settings (L)":
                      rec_watch_source()==REC_SOURCE_CC1101?
                      "CC1101 capture settings are fixed":
                      NULL;
-    case 'r': return watching?"Stop WATCH before changing source":
-                     learning?"Stop LEARN before changing source":NULL;
+    case 'r': return watching?"Stop WATCH before changing source (W)":
+                     learning?"Stop LEARN before changing source (L)":NULL;
     case 'p': return s.count?NULL:"Nothing captured yet";
     case 'j': return s.count?NULL:"Nothing captured yet";
     case 'e': return !s.count?"Nothing captured yet":
@@ -674,15 +674,15 @@ static const char *disabled_reason(char c)
         if(learning)return NULL;
         snprintf(lora_only,sizeof(lora_only),"LEARN measures on the %s - SETTINGS > Radio",ls_rsel_name(LS_RSEL_LORA));
         return !can_learn()?lora_only:
-               rec_watch_scan_busy()?"Stop SCAN before LEARN":NULL;
+               rec_watch_scan_busy()?"Stop SCAN before LEARN (N)":NULL;
     }
     case 'd': case 'v': {
         EXT_RAM_BSS_ATTR static char rtl_only[48];
         if(rec_mine || (c=='v' && on_band()))return NULL;
         LS_SNPRINTF(t_scr_subghz_record_records_with, rtl_only,sizeof(rtl_only),"RECORD needs the %s or %s",ls_rsel_name(LS_RSEL_SDR_RTL),ls_rsel_name(LS_RSEL_SDR_HACKRF));
         return !can_record()?rtl_only:
-               rec_watch_scan_busy()?"Stop SCAN before RECORD":
-               learning?"Stop LEARN before RECORD":NULL;
+               rec_watch_scan_busy()?"Stop SCAN before RECORD (N)":
+               learning?"Stop LEARN before RECORD (L)":NULL;
     }
     default:  return NULL;
     }
@@ -765,8 +765,8 @@ static void tx_power_step(int d, bool wrap)
 }
 static const char *tx_blocked(void)
 {
-    if (rec_watch_scan_busy()) return "Stop SCAN before sending";
-    if (rec_watch_learn_busy()) return "Stop LEARN before sending";
+    if (rec_watch_scan_busy()) return "Stop SCAN before sending (N)";
+    if (rec_watch_learn_busy()) return "Stop LEARN before sending (L)";
     if (rec_mine) return "Stop RECORD before sending";
     if (rec_watch_iq_status(NULL, 0)) return "Stop I/Q recording first";
     if (tx_busy()) return "Still sending - wait for it to finish";
@@ -1771,8 +1771,8 @@ static void listen_here(uint32_t hz)
 {
     if (!hz) return;
     if (band_catch || ls_catch_running()) { ls_catch_stop(); band_catch = false; }
-    if (rec_watch_learn_busy()) { snprintf(feedback, sizeof(feedback), "Stop LEARN first"); return; }
-    if (rec_mine) { snprintf(feedback, sizeof(feedback), "Stop RECORD first"); return; }
+    if (rec_watch_learn_busy()) { snprintf(feedback, sizeof(feedback), "Stop LEARN first (L)"); return; }
+    if (rec_mine) { snprintf(feedback, sizeof(feedback), "Stop RECORD first (D)"); return; }
     sweep_hits = false;
     if (rec_watch_scan_busy()) {
         /* The runtime starts WATCH itself when READ's radio is the one that
@@ -1921,7 +1921,7 @@ static void scan_result_done(int index)
     rec_scan_bin_t bins[REC_SCAN_BINS];
     const int n=rec_watch_scan_result(bins,REC_SCAN_BINS);
     if(index<0 || index>=n)return;
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(!rec_set_freq(bins[index].hz)) {
         LS_SNPUTS(t_scr_subghz_frequency_refused_by_selected, feedback, sizeof(feedback), "Frequency refused by selected receiver");return;
     }
@@ -2129,7 +2129,7 @@ static void learn_finish(const char *result)
 static void learn_undo(void)
 {
     if(!learn_undo_ok){snprintf(feedback,sizeof(feedback),"Nothing learned to undo");return;}
-    if(rec_watch_learn_busy()){snprintf(feedback,sizeof(feedback),"Stop LEARN first");return;}
+    if(rec_watch_learn_busy()){snprintf(feedback,sizeof(feedback),"Stop LEARN first (L)");return;}
     const bool was_watching=rec_watch_enabled();
     if(was_watching)watch_set(false);
     const bool ok=rec_watch_fsk_set(&learn_undo_fsk);
@@ -4739,6 +4739,8 @@ void ls_scr_subghz_show(int which)
     if(which==0){player_file=-1;detail_from=PG_SAVED;go(PG_PLAYER);}
     else if(which==1)go(PG_BAND);
     else if(which==2)go(PG_RECORD);
+    else if(which==4)go(PG_READ);       /* HOME's SUB-GHZ folder: READ    */
+    else if(which==5)go(PG_RAW);        /* and RECORD RAW                 */
     else go(PG_SAVED);
 }
 /* From another app: a file FILES opened, or the recorder REC used to show.
@@ -4919,7 +4921,7 @@ static void draw(tui_surface *sf,tui_rect a)
         snprintf(hint_text,sizeof(hint_text),"T send  E save  Q more  +/- power  ESC back");
         break;
     case PG_PLAYER:
-        snprintf(hint_text,sizeof(hint_text),"T send  N rename  X delete  +/- power  ESC back");
+        snprintf(hint_text,sizeof(hint_text),"T send  < > pulse  N rename  X delete  +/- power  ESC back");
         break;
     default:
         snprintf(hint_text,sizeof(hint_text),"D arm/stop  ESC back");

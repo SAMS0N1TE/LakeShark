@@ -73,6 +73,7 @@ static ls_df_method_t s_method = LS_DF_PEAK;
 EXT_RAM_BSS_ATTR static ls_dfs_status_t s_dfs;
 void ls_radios_open(void) __attribute__((weak));
 static tui_rect s_radios_key;           /* FIND's key to RADIOS while another app has the SDR */
+static tui_rect s_gps_key;              /* GO TO's key to GPS while it waits for a fix */
 static ls_dfs_t s_dfs_source = LS_DFS_MESH;
 static uint32_t s_dfs_freq = 915000000;
 /* Beacon calibration (ls_df_cal.h) and the correction in use for the
@@ -616,7 +617,7 @@ static void find_start(void)
     { EXT_RAM_BSS_ATTR static ls_dfs_reading_t junk[16]; while (ls_dfs_take(junk, 16) > 0) {} }
     /* RF SURVEY walks on with its receiver after its screen closes: taking
        the slot from it here killed the survey when COMPASS was left. */
-    if (ls_dfs_owned_by("rfsurvey")) { s_find_on = false; say("RF SURVEY has the receiver: stop it to FIND"); return; }
+    if (ls_dfs_owned_by("rfsurvey")) { s_find_on = false; say("RF SURVEY has it: stop it there to FIND"); return; }
     ls_dfs_set_owner(0, "compass-find"); ls_dfs_set_owner(1, "compass-find");
     s_find_on = !ls_dfs_unavailable(s_dfs_source) && ls_dfs_select_slot(0, s_dfs_source, s_ch[0][0]);
     if (s_find_on) ls_dfs_set_channels(0, s_ch[0], s_nch[0], (uint32_t)OPTV(O_DWELL));
@@ -1054,7 +1055,7 @@ static void cal_step(void)
         if (!isfinite(h)) { say("No heading yet"); return; }
         ls_df_cal_mark(&s_cal, h);
         clear_track(0); memset(&s_est, 0, sizeof(s_est)); s_peak = NAN;
-        char t[64]; LS_SNPRINTF(t_scr_compass_beacon_at_03_0f, t, sizeof(t), "Beacon at %03.0f. Turn slowly, full circles", h);
+        char t[64]; LS_SNPRINTF(t_scr_compass_beacon_at_03_0f, t, sizeof(t), "Beacon %03.0f: turn slowly, full circles", h);
         say(t);
         return;
     }
@@ -1072,9 +1073,9 @@ static void cal_step(void)
     cal_end();
     char t[96];
     if (s_method == LS_DF_FIT)
-        LS_SNPRINTF(t_scr_compass_saved_s_pattern_from, t, sizeof(t), "Saved: %s pattern from %u circles for FIT", ls_dfs_name(calibrated), (unsigned)circles);
+        LS_SNPRINTF(t_scr_compass_saved_s_pattern_from, t, sizeof(t), "Saved: %s FIT pattern, %u circles", ls_dfs_name(calibrated), (unsigned)circles);
     else
-        LS_SNPRINTF(fmt_scr_compass_saved_corrected_by_deg, t, sizeof(t), "Saved: %s %s corrected by %+.1f deg, and a pattern for FIT", ls_dfs_name(calibrated),
+        LS_SNPRINTF(fmt_scr_compass_saved_corrected_by_deg, t, sizeof(t), "%s %s %+.1f deg saved, FIT too", ls_dfs_name(calibrated),
                  method_name(), -r.offset);
     say(t);
 }
@@ -1086,13 +1087,13 @@ static void cal_remark(void)
     ls_df_pattern_clear(&s_pat_cal);
     s_recent_n = 0;
     clear_track(0); memset(&s_est, 0, sizeof(s_est)); s_peak = NAN;
-    say(LS_TEXT(t_scr_compass_aim_the_board_s, "Aim the board's top at the beacon again, then MARK"));
+    say(LS_TEXT(t_scr_compass_aim_the_board_s, "Aim at the beacon again, then MARK"));
 }
 
 static void cal_cancel(void)
 {
     cal_end();
-    say(LS_TEXT(t_scr_compass_calibration_cancelled_the_saved, "Calibration cancelled; the saved correction is unchanged"));
+    say(LS_TEXT(t_scr_compass_calibration_cancelled_the_saved, "Cancelled; saved correction unchanged"));
 }
 
 /* The side panel while calibrating. */
@@ -1175,7 +1176,7 @@ __attribute__((noinline)) static void draw_log(tui_surface *sf, tui_rect side)
     if (s_log_pick >= 0 && s_log_pick < s_log_top) s_log_top = s_log_pick;
     if (rows > 0 && s_log_pick >= s_log_top + rows) s_log_top = s_log_pick - rows + 1;
     if (s_log_top > total - 1) s_log_top = total > 0 ? total - 1 : 0;
-    if (!total) ls_safe_line(sf, side, y, "No hits yet: a level over its channel noise", LS_ATTR_DIM);
+    if (!total) ls_safe_line(sf, side, y, "No hits yet: hits are levels over channel noise", LS_ATTR_DIM);
     for (int r = 0; r < rows && s_log_top + r < total; r++) {
         const int i = s_log_top + r;
         const ls_df_hit_t *h = ls_df_log_at(&s_log, i);
@@ -1371,7 +1372,7 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
         ls_safe_line(sf, side, y++, line, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     }
     if (!s_r.calibrated)
-        ls_safe_line(sf, side, y++, "Calibrate first: a bent heading bends the bearing", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        ls_safe_line(sf, side, y++, "Calibrate first (K): bent heading, bent bearing", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
 }
 
 __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
@@ -1398,7 +1399,18 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
     }
     ls_safe_line(sf, side, y++, name, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     if (route->valid && route->arrived) { ls_safe_line(sf,side,y++,"Arrived at route end",TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));return; }
-    if (!have) { ls_safe_line(sf, side, y++, "Waiting for a GPS fix to measure from", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK))); return; }
+    if (!have) {
+        ls_safe_line(sf, side, y++, "Waiting for a GPS fix to measure from", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        /* Waiting named no way on: GPS shows the sky, the satellites and
+           whether it is on at all. */
+        static const char k[] = " GPS: see the fix  p ";
+        if (y + 4 <= side.y + side.h && side.w >= (int)sizeof(k) + 2) {
+            s_gps_key = tui_rect_make(side.x + 1, y + 1, (int)sizeof(k) + 1, 3);
+            tui_box(sf, s_gps_key, NULL, TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+            tui_put_str(sf, s_gps_key, side.x + 2, y + 2, k, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+        }
+        return;
+    }
     const float bearing = to_dial((float)tb);
     big_number(sf, side, side.x + 2, y, bearing, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     char d[24]; distance_text(tm, d, sizeof(d));
@@ -1492,6 +1504,7 @@ static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 static void draw(tui_surface *sf, tui_rect a)
 {
     s_radios_key = tui_rect_make(0, 0, 0, 0);
+    s_gps_key = tui_rect_make(0, 0, 0, 0);
     if (a.h < 16 || a.w < 30) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
@@ -1612,12 +1625,18 @@ static void more_done(int i)
         say(s_magnetic ? "Magnetic north" : s_r.true_valid ? "True north" : "True north once there is a GPS fix"); }
     else if (i == M_STYLE) { s_simple = !s_simple; save_options(); say(s_simple ? "Simple style" : "3D style"); }
     else if (i == M_CAL) { ls_scr_labs_request_calibration(); open_app("labs"); }
+    /* The clear rows say so when there was nothing to clear: "Lock cleared"
+       under a row that read "none set" looked like it had done something. */
+    else if (i == M_LOCK && !isfinite(s_lock)) say("No lock to clear");
     else if (i == M_LOCK) { s_lock = NAN; say("Lock cleared"); }
+    else if (i == M_TARGET && !ls_compass_target(NULL, NULL, NULL, 0)) say("No target to clear");
     else if (i == M_TARGET) { ls_compass_clear_target(); say("Target cleared"); }
+    else if (i == M_BEARINGS && !s_bearing_count) say("No saved bearings to clear");
     else if (i == M_BEARINGS) { s_bearing_count = 0; memset(&s_fix, 0, sizeof(s_fix)); say(LS_TEXT(t_scr_compass_saved_bearings_cleared, "Saved bearings cleared")); }
     else if (i == M_DFCAL) { show_page(P_FIND); cal_start(BEACON_915); }
+    else if (i == M_DFCLEAR && !isfinite(s_df_offset)) say("No FIND correction for this radio");
     else if (i == M_DFCLEAR) { settings_set_df_offset((int)s_dfs_source, (int)s_method, NAN); s_df_offset = NAN;
-                               say(LS_TEXT(t_scr_compass_find_correction_cleared_for, "FIND correction cleared for this radio and method")); }
+                               say(LS_TEXT(t_scr_compass_find_correction_cleared_for, "Correction cleared: this radio, method")); }
 }
 
 static void open_more(void)
@@ -1839,7 +1858,7 @@ static void o_find_show(const ls_opt_t *o, char *out, size_t n)
 static const char *o_second_why(const ls_opt_t *o)
 {
     (void)o;
-    return s_src2 < LS_DFS_COUNT ? NULL : "Turn a second radio on first";
+    return s_src2 < LS_DFS_COUNT ? NULL : "second radio off";   /* fits beside its label */
 }
 #define MORE_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_more, .show = o_more_show }
 #define FIND_OPT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_find_opt, .show = o_find_opt_show }
@@ -2027,7 +2046,7 @@ static void pick_source_done(int i)
     }
     s_sel = 0;
     find_start();
-    if (!s_dfs2.active && s_src2 < LS_DFS_COUNT && ls_dfs_conflict(1, s_src2)) say(LS_TEXT(t_scr_compass_second_radio_off_it, "Second radio off: it shares hardware with this one"));
+    if (!s_dfs2.active && s_src2 < LS_DFS_COUNT && ls_dfs_conflict(1, s_src2)) say(LS_TEXT(t_scr_compass_second_radio_off_it, "Second radio off: shares this hardware"));
     clear_all();
     load_df_offset();
     if (s_find_on) say(LS_TEXT(t_scr_compass_now_turn_slowly_through, "Now turn slowly through a full circle"));
@@ -2101,22 +2120,24 @@ static void save_bearing(void)
         if (s_bearing_count == LS_DF_BEARINGS) { memmove(s_bearings, s_bearings + 1, sizeof(s_bearings[0]) * (LS_DF_BEARINGS - 1)); s_bearing_count--; }
         s_bearings[s_bearing_count++] = b;
     }
-    say(placed ? "Bearing saved. Move somewhere else and take another." : "Saved to NOTES, but no GPS: it cannot join a fix");
+    say(!placed ? "In NOTES only: no GPS to join a FIX"
+        : s_est.valid ? "Saved. Take the next one from elsewhere"
+        : "Saved, hand-aimed +-10: no sweep yet");
     clear_track(s_sel); memset(&s_est, 0, sizeof(s_est));
 }
 
 static void make_fix(void)
 {
     if (!ls_df_triangulate(s_bearings, s_bearing_count, &s_fix)) {
-        say(LS_TEXT(t_scr_compass_these_bearings_do_not, "These bearings do not cross: take one from further round")); return;
+        say(LS_TEXT(t_scr_compass_these_bearings_do_not, "No crossing: take one from further round")); return;
     }
     ls_compass_set_target(s_fix.lat, s_fix.lon, "DF fix");
     char body[200];
     LS_SNPRINTF(t_scr_compass_fix_6f_6f_0f, body, sizeof(body), "> FIX %.6f, %.6f  +/-%.0f m  from %d bearings\n", s_fix.lat, s_fix.lon, s_fix.radius_m, s_fix.used);
     if (!ls_notes_mark("Transmitter fix", body)) {
-        say(LS_TEXT(t_scr_compass_go_to_target_set, "GO TO target set; NOTES is busy, retry FIX")); return;
+        say(LS_TEXT(t_scr_compass_go_to_target_set, "Target set; NOTES busy, retry FIX")); return;
     }
-    say(LS_TEXT(t_scr_compass_fix_saved_to_notes, "Fix saved to NOTES and set as the GO TO target"));
+    say(LS_TEXT(t_scr_compass_fix_saved_to_notes, "Fix saved to NOTES; GO TO set"));
 }
 
 /* The log as a note: the newest rows that fit. */
@@ -2261,6 +2282,7 @@ static void show_page(int p)
 static bool key(ls_tk_t k, char ch)
 {
     if ((ch == 'x' || ch == 'X') && s_radios_key.w && ls_radios_open) { ls_radios_open(); return true; }
+    if ((ch == 'p' || ch == 'P') && s_gps_key.w) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
@@ -2298,6 +2320,7 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (s_radios_key.w && tui_rect_contains(s_radios_key, col, row) && ls_radios_open) { ls_radios_open(); return true; }
+    if (s_gps_key.w && tui_rect_contains(s_gps_key, col, row)) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, col, row)) return true;
 #endif

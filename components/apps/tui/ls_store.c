@@ -415,7 +415,7 @@ static void do_refresh(void)
     }
     if (live) say(false, "Catalog fresh from terminalbay.com.", 0, 0);
     else if (kept) say(true, online ? "Store unreachable: the list kept on the card." : "Offline: the list kept on the card.", 0, 0);
-    else say(true, online ? "Could not reach the store. Try RELOAD." : "No Wi-Fi: connect in Settings, or use the desktop.", 0, 0);
+    else say(true, online ? "Could not reach the store. Try RELOAD." : "No Wi-Fi: join one in LINK, or use the desktop.", 0, 0);
 out:
     PS_FREE(buf);
     PS_FREE(S.stage);
@@ -449,7 +449,7 @@ static void do_install(const char *id)
         return;
     }
 #endif
-    if (!net_up()) { say(true, "No Wi-Fi: connect in Settings, or install from the desktop.", 0, 0); return; }
+    if (!net_up()) { say(true, "No Wi-Fi: join one in LINK, or install from the desktop.", 0, 0); return; }
 #ifdef ESP_PLATFORM
     const ls_lap_info_t *in = ls_lap_by_id(a.id);
     if (in && in->installed && !strncmp(in->path, "/spiffs/", 8)) {   /* the loader refuses it too */

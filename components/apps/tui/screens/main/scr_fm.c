@@ -1173,6 +1173,7 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
 
     s_pv.list = tui_rect_make(0, -1, 0, 0);
     s_pv.back = tui_rect_make(0, -1, 0, 0);
+    s_pv.can_full = true;
     whole.h -= rx_pages_controls(&s_pv, &FM_PAGES, sf, whole);
 
     /* The full view takes the whole pane. It is one message and it
@@ -1185,9 +1186,10 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
 
     /* The stream takes the top third, the pages the rest. Below about
        fourteen rows there is only room for one of them, and it is the pages:
-       a decoded page is the answer and the tape is the working. */
+       a decoded page is the answer and the tape is the working. FULL (Z)
+       gives the list the whole pane: no tape, no TRAFFIC. */
     tui_rect area = whole;
-    if (whole.h >= 14) {
+    if (!s_pv.full && whole.h >= 14) {
         int th = whole.h / 3;
         if (th < 6)  th = 6;
         if (th > 10) th = 10;
@@ -1210,15 +1212,16 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
     /* Tall enough: the list takes the rows its pages need (and keeps at
        least four of them), TRAFFIC the rest. A full list still leaves
        TRAFFIC its pager and timeline. */
-    if (area.h >= 26 && area.w >= 44) {
+    if (!s_pv.full && area.h >= 26 && area.w >= 44) {
         const int n = page_count();
         int need = 3 + (n ? n : 2) * rx_pages_row_h();
+        /* The list keeps room for four pages before TRAFFIC gets any: the
+           pages are what the screen is for, the pager art is the extra. */
         const int min_list = 3 + 4 * rx_pages_row_h();
-        if (n >= 4 && need < min_list) need = min_list;
+        if (n >= 2 && need < min_list) need = min_list;
         int th = area.h - need;
-        if (th < 14) th = 14;
-        if (th > area.h - 8) th = area.h - 8;
-        if (th >= 12) {
+        if (th > 22) th = 22;
+        if (th >= 14) {
             rx_pages_list(&s_pv, &FM_PAGES, sf, tui_rect_make(area.x, area.y, area.w, area.h - th), box, empty);
             if (!page_count()) draw_free(sf, tui_rect_make(area.x, area.y, area.w, area.h - th));
             draw_traffic(sf, tui_rect_make(area.x, area.y + area.h - th, area.w, th));
@@ -1302,7 +1305,9 @@ static void draw_acars(tui_surface *sf, tui_rect area)
         const acars_msg_out_t *msg = acars_at(index);
         if (!msg) break;
         snprintf(buf, sizeof(buf), "%s %s %s", msg->reg, msg->label, msg->text);
-        tui_put_str(sf, area, area.x + 2, s_pv.list.y + 1 + row * rx_pages_row_h(),
+        /* Inside the box: a long message stops short of its right edge. */
+        tui_put_str(sf, tui_rect_make(area.x + 1, area.y, area.w - 3, area.h), area.x + 2,
+                    s_pv.list.y + 1 + row * rx_pages_row_h(),
                     buf, index == s_pv.sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)) : val);
     }
 }
@@ -1897,7 +1902,12 @@ static int draw_controls(tui_surface *sf, tui_rect area, bool vfo)
     }
     CTL(CTL_LOCK, {"LOCK", locked, 'k', lakeshark_fm_frequency_locked(), false, false});
     buttons[s_ctl_n] = ls_rsel_button(fm_job()); s_ctl_id[s_ctl_n++] = CTL_RADIO;
-    if (opts) { buttons[s_ctl_n] = ls_opt_button(fm_options()); s_ctl_id[s_ctl_n++] = CTL_OPTIONS; }
+    if (opts) {
+        buttons[s_ctl_n] = ls_opt_button(fm_options());
+        /* Landscape's ten-key row: MODE already names the mode. */
+        if (wide && !vfo) buttons[s_ctl_n].value = NULL;
+        s_ctl_id[s_ctl_n++] = CTL_OPTIONS;
+    }
     CTL(CTL_CALLS, {"CALLS", NULL, '5', false, false, false});
     CTL(CTL_HERE, {"HERE", ls_here_count(&HERE), '7', false, false, false});
     CTL(CTL_MUTE, {"MUTE", audio_is_muted() ? "ON" : "OFF", 'b', audio_is_muted(), false, false});
@@ -3184,6 +3194,9 @@ static bool key_in(ls_tk_t k, char ch)
         return true;
     case LS_TK_ENTER:
         return s_page == 1 && rx_pages_key(&s_pv, &FM_PAGES, k);
+    case LS_TK_CHAR:
+        if (s_page == 1 && (ch == 'z' || ch == 'Z')) { s_pv.full = !s_pv.full; return true; }
+        return false;
     default: return false;
     }
 }

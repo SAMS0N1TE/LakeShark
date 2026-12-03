@@ -359,7 +359,9 @@ LS_COLD const char *ls_wf_preset_detail(ls_wf_src_t src, int i)
         /* Above 1 GHz a third decimal no longer fits, and the bands there are
            never closer than 100 kHz. */
         const bool ghz = t[i].hi_hz >= 1000000000u;
+        /* A single channel (NOAA weather) is one frequency, not a span. */
         snprintf(s_pre_detail, sizeof(s_pre_detail),
+                 t[i].lo_hz == t[i].hi_hz ? "%.3f MHz" :
                  !fractional ? "%.0f-%.0f" : ghz ? "%.1f-%.1f" : "%.3f-%.3f",
                  t[i].lo_hz / 1e6, t[i].hi_hz / 1e6);
         return s_pre_detail;

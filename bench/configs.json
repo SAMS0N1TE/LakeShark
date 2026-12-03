@@ -72,6 +72,16 @@
       "board": "T-Display-P4"
     },
     {
+      "name": "t-display-p4-eth",
+      "dir": "build_tdp4_full_eth",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_eth.defaults",
+      "enabled": true,
+      "usb_serial": "5B91081095",
+      "flash_mb": 16,
+      "board": "T-Display-P4"
+    },
+    {
       "name": "t-display-p4-tft",
       "ram_budget_kb": 88,
       "ram_growth_kb": 6,
@@ -132,6 +142,18 @@
       "board": "T-Display-P4"
     },
     {
+      "name": "t-display-p4-u-eth",
+      "ram_budget_kb": 88,
+      "ram_growth_kb": 6,
+      "dir": "build_tdp4_u_eth",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults;boards/t_display_p4_eth.defaults",
+      "enabled": true,
+      "usb_serial": "5C84301528",
+      "flash_mb": 16,
+      "board": "T-Display-P4"
+    },
+    {
       "name": "t-display-p4-txunlocked",
       "ram_budget_kb": 88,
       "ram_growth_kb": 6,
@@ -176,6 +198,18 @@
       "usb_serial": "",
       "flash_mb": 16,
       "board": "ESP32-P4-NANO"
+    },
+    {
+      "name": "m5-tab5",
+      "ram_budget_kb": 250,
+      "ram_growth_kb": 6,
+      "dir": "build_m5_tab5",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/m5_tab5.defaults",
+      "enabled": true,
+      "usb_serial": "",
+      "flash_mb": 16,
+      "board": "M5Stack-Tab5"
     },
     {
       "name": "p4-nano-v3-dsi-c6",

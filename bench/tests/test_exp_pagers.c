@@ -1070,6 +1070,29 @@ LS_CASE(stream_console_uses_software_sync_and_keeps_text_off)
     s_caps = caps;
 }
 
+LS_CASE(stream_with_message_text_shows_the_page)
+{
+    /* The stream decoders are bare POCSAG contexts, not the packet path's
+       plugin state; counting their pages must not read one as the other. */
+    fresh(152600000u, 1200, true, true);
+    const uint32_t caps = s_caps;
+    s_caps |= LS_LORA_CAP_FSK_STREAM;
+    uint8_t bits[BITS_GEN_MAX];
+    const size_t nb = pocsag_build_bits(1234568, 3, "STREAM TEXT", 576, bits, sizeof(bits));
+    memset(s_stream_fifo, 0, sizeof(s_stream_fifo));
+    const size_t samples = PGR_STREAM_RATE / 1200;
+    for (size_t i = 0; i < nb * samples + 128; i++)
+        s_stream_fifo[i / 8] |= (uint8_t)((bits[i / samples < nb ? i / samples : nb - 1] ^ 1) << (7 - i % 8));
+    s_stream_n = nb * samples / 8 + 16;
+    start_stream_console("sign");
+    run_for(1000000);
+    dump();
+    LS_CHECK(lines_have("STREAM frames 2 pages 1"));
+    LS_CHECK(lines_have("152.6000 1234568 A STREAM TEXT"));
+    ls_exp_stop(); ls_exp_settle(100);
+    s_caps = caps;
+}
+
 LS_CASE(sign_stream_trim_uses_retune_and_reports_read_errors)
 {
     fresh(152600000u, 1200, false, false);

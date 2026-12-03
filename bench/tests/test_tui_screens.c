@@ -442,6 +442,7 @@ int audio_volume_get(void) { return s_audio_vol; }
 static bool s_audio_muted;
 bool audio_is_muted(void) { return s_audio_muted; }
 void audio_toggle_mute(void) { s_audio_muted = !s_audio_muted; }
+void audio_mute_set(bool muted) { s_audio_muted = muted; }
 void audio_volume_set(int v)
 {
     s_audio_vol_calls++;
@@ -1170,13 +1171,12 @@ LS_CASE(home_touch_opens_an_unselected_app_and_plays_its_splash)
     for (int p = 0; p < 2; p++) {
         ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
         ls_scr_home.key(LS_TK_F1, 0);
+        ls_scr_home.key(LS_TK_ENTER, 0);   /* RADIO > RECEIVERS */
         fresh();
         draw_pane(&ls_scr_home, PANES[p]);
         int xhit = -1, yhit = -1;
-        for (int y = PANES[p].y; y < PANES[p].y + PANES[p].h && xhit < 0; y++)
-            for (int x = PANES[p].x; x < PANES[p].x + PANES[p].w; x++)
-                if (ls_tile_hit(x, y) == 1) { xhit = x; yhit = y; break; }
-        LS_CHECK(xhit >= 0);
+        LS_CHECK(find_text("ADSB", &xhit, &yhit));
+        LS_CHECK(ls_tile_hit(xhit, yhit) > 0);
         LS_CHECK(ls_scr_home.touch(xhit, yhit));
         LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_adsb), ls_tui_screen_current());
         LS_CHECK(ls_anim_active());
@@ -1382,10 +1382,15 @@ LS_CASE(home_landscape_tiles_keep_their_labels)
     fresh();
     draw_pane(&ls_scr_home, PANES[0]);   /* landscape body, 113x24 */
 
+    /* The group's F key, then the folder to open: its first letter, or
+       '\n' for the first tile, or 0 to stay at the group. */
     static const char *const NAMES[] = { "SET", "DIAG", "SUB-GHZ", "FM", "ADSB", "LABS", "NOTES" };
-    static const char GROUP[] = {'s','s','r','r','r','r','f'};
+    static const ls_tk_t GROUP[] = { LS_TK_F6, LS_TK_F6, LS_TK_F1, LS_TK_F1, LS_TK_F1, LS_TK_F1, LS_TK_F4 };
+    static const char INTO[] = { 0, 'a', 0, '\n', '\n', 0, 0 };
     for (unsigned i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
-        ls_scr_home.key((ls_tk_t)(LS_TK_F1+(GROUP[i]=='s'?2:GROUP[i]=='f'?1:0)), 0);
+        ls_scr_home.key(GROUP[i], 0);
+        if (INTO[i] && INTO[i] != '\n') ls_scr_home.key(LS_TK_CHAR, INTO[i]);
+        if (INTO[i]) ls_scr_home.key(LS_TK_ENTER, 0);
         fresh();
         draw_pane(&ls_scr_home, PANES[0]);
         bool found = false;
@@ -7066,9 +7071,8 @@ static const ls_app_doc_t k_fixture_doc = {
 LS_CASE(home_folder_folds_children_and_opens_by_key_and_touch)
 {
     apps_once();
-    /* A built-in cannot be unregistered, so LABS stays a folder for every
-       case run after this one. (REC was the folder here, around TIME
-       MACHINE; REC is SUB-GHZ now and TIME MACHINE a tile of its own.) */
+    /* RADIO holds folders; RECEIVERS opens on ENTER from the keys and its
+       apps are not on the group's page until it does. */
     static const ls_app_t kid={.id="meters",.name="METERS",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc};
     if(!ls_app_by_id("meters")) ls_app_register(&kid);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
@@ -7077,13 +7081,16 @@ LS_CASE(home_folder_folds_children_and_opens_by_key_and_touch)
     for(int p=0;p<2;p++) {
         ls_scr_home.key(LS_TK_F1,0);
         fresh();draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(find_text("[+1]",&x,&y));
-        LS_CHECK(!find_text("METERS",&x,&y));
-        LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'l'));
+        LS_CHECK(find_text("RECEIVERS",&x,&y));
+        LS_CHECK(find_text("[+",&x,&y));
+        /* QUICK under the tiles may name it as a recent app; no tile does. */
+        LS_CHECK(!find_text("METERS",&x,&y) || ls_tile_hit(x,y) < 0);
         LS_CHECK(ls_scr_home.key(LS_TK_ENTER,0));
         LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_home),ls_tui_screen_current());
         fresh();draw_pane(&ls_scr_home,PANES[p]);
+        LS_CHECK(find_text("RADIO / RECEIVERS",&x,&y));
         LS_CHECK(find_text("< BACK",&x,&y));
+        if (!find_text("METERS",&x,&y)) { ls_scr_home.key(LS_TK_PGDN,0); fresh();draw_pane(&ls_scr_home,PANES[p]); }
         LS_CHECK(find_text("METERS",&x,&y));
         LS_CHECK(ls_scr_home.touch(x,y-2));
         LS_CHECK(ls_tui_screen_current()!=ls_tui_screen_index_of(&ls_scr_home));
@@ -7093,52 +7100,51 @@ LS_CASE(home_folder_folds_children_and_opens_by_key_and_touch)
         LS_CHECK(find_text("< BACK",&x,&y));
         LS_CHECK(ls_scr_home.touch(x,y));
         fresh();draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(find_text("RADIO",&x,&y));
+        LS_CHECK(find_text("RECEIVERS",&x,&y));
+        LS_CHECK(!find_text("RADIO / RECEIVERS",&x,&y));
+        /* BACK again: the seven, where FIND has its place. */
+        LS_CHECK(ls_scr_home.key(LS_TK_ESC,0));
+        fresh();draw_pane(&ls_scr_home,PANES[p]);
         LS_CHECK(!find_text("< BACK",&x,&y));
+        LS_CHECK(find_text("ALL APPS",&x,&y));
     }
 }
 
 LS_CASE(home_card_apps_fold_into_the_wifi_bt_kit_from_two_installed)
 {
     apps_once();
+    /* Card apps the layout names land where it names them, marked as the
+       card's; a folder with nothing in it stays out of sight until one does. */
     static const ls_app_t card[]={
         {.id="wifi_survey",.name="WIFI SURVEY",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="bughunt",.name="BUGHUNT",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="dice",.name="DICE",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
     int x,y;
-    /* One kit app on the card: its own tile, no folder, marked as the card's. */
     ls_app_register(&card[0]); ls_app_register(&card[2]);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
-    ls_scr_home.key(LS_TK_F4,0);
+    ls_scr_home.key(LS_TK_F3,0);
     fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI SURVEY",&x,&y));
-    LS_CHECK(find_text("[SD]",&x,&y));
-    LS_CHECK(!find_text("WIFI/BT KIT",&x,&y));
-    /* Two: one folder tile in FIELD beside WARDRIVE, the apps inside it; DICE
-       stays in USER. */
-    ls_app_register(&card[1]);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(!find_text("WIFI/BT KIT",&x,&y));
-    LS_CHECK(find_text("DICE",&x,&y));
-    ls_scr_home.key(LS_TK_F2,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI/BT KIT",&x,&y));
-    LS_CHECK(find_text("[+2]",&x,&y));
-    LS_CHECK(!find_text("DICE",&x,&y));
-    LS_CHECK(!find_text("BUGHUNT",&x,&y));
+    LS_CHECK(find_text("WI-FI",&x,&y));
+    LS_CHECK(!find_text("SECURITY",&x,&y));
     LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'w'));
     LS_CHECK(ls_scr_home.key(LS_TK_ENTER,0));
     LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_home),ls_tui_screen_current());
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("< BACK",&x,&y));
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
     LS_CHECK(find_text("WIFI SURVEY",&x,&y));
-    LS_CHECK(find_text("BUGHUNT",&x,&y));
+    LS_CHECK(find_text("[SD]",&x,&y));
     LS_CHECK(!find_text("DICE",&x,&y));
     LS_CHECK(ls_scr_home.key(LS_TK_ESC,0));
+    ls_app_register(&card[1]);
     fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI/BT KIT",&x,&y));
-    LS_CHECK(!find_text("< BACK",&x,&y));
+    LS_CHECK(find_text("SECURITY",&x,&y));
+    LS_CHECK(!find_text("BUGHUNT",&x,&y));
+    ls_scr_home.key(LS_TK_F7,0);
+    ls_scr_home.key(LS_TK_CHAR,'g');
+    ls_scr_home.key(LS_TK_ENTER,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(find_text("USER / GAMES",&x,&y));
+    LS_CHECK(find_text("DICE",&x,&y));
     for(int i=0;i<3;i++) ls_app_unregister(card[i].id);
     ls_scr_home.key(LS_TK_F1,0);
 }
@@ -7146,17 +7152,17 @@ LS_CASE(home_card_apps_fold_into_the_wifi_bt_kit_from_two_installed)
 LS_CASE(home_card_app_sits_in_the_group_it_names)
 {
     apps_once();
-    static const ls_app_t card={.id="rflab",.name="RF LAB",.cat=LS_APP_USER,.screen=&ls_scr_fm,
+    static const ls_app_t card={.id="cardlab",.name="RF LAB",.cat=LS_APP_USER,.screen=&ls_scr_fm,
                                 .doc=&k_fixture_doc,.group=LS_APP_GROUP_FIELD};
     int x,y;
     ls_app_register(&card);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
-    ls_scr_home.key(LS_TK_F4,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(!find_text("RF LAB",&x,&y));
     ls_scr_home.key(LS_TK_F2,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(!find_text("RF LAB",&x,&y));
+    ls_scr_home.key(LS_TK_F4,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
     LS_CHECK(find_text("RF LAB",&x,&y));
     LS_CHECK(find_text("[SD]",&x,&y));
     ls_app_unregister(card.id);
@@ -7171,21 +7177,26 @@ LS_CASE(home_later_page_returns_and_sky_landscape_has_referenced_table)
         {.id="page-b",.name="TEST B",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="page-c",.name="TEST C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
     for(int i=0;i<3;i++)ls_app_register(&extra[i]);
+    /* Apps no line names land in SYSTEM > ADVANCED, which then pages. */
     ls_scr_home.key(LS_TK_F1,0);
     const tui_rect small={1,2,46,33};
     fresh();draw_pane(&ls_scr_home,small);
     ls_scr_home.key(LS_TK_F6,0);
+    ls_scr_home.key(LS_TK_CHAR,'a');
+    ls_scr_home.key(LS_TK_ENTER,0);
     fresh();draw_pane(&ls_scr_home,small);
-    int x,y;LS_CHECK(find_text("PAGE 2/",&x,&y));
+    ls_scr_home.key(LS_TK_PGDN,0);
+    fresh();draw_pane(&ls_scr_home,small);
+    int x,y;LS_CHECK(find_text("2 OF",&x,&y));
     /* Whichever app leads page 2; the page is what has to survive. */
     ls_scr_home.key(LS_TK_CHAR,'1');
     LS_CHECK(ls_tui_screen_current()!=ls_tui_screen_index_of(&ls_scr_home));
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     fresh();draw_pane(&ls_scr_home,small);
-    LS_CHECK(find_text("PAGE 2/",&x,&y));
+    LS_CHECK(find_text("2 OF",&x,&y));
     ls_scr_home.key(LS_TK_F5,0);
     fresh();draw_pane(&ls_scr_home,small);
-    LS_CHECK(find_text("PAGE 1/",&x,&y));
+    LS_CHECK(!find_text("< PAGE",&x,&y));
     int64_t old=esp_timer_get_time();ls_shim_time_set(1000000);
     ls_gps_state_t g={0};g.last_gsv_us=1000000;g.sat_count=1;
     g.sats[0]=(ls_gps_sat_t){.prn=7,.azimuth=90,.elevation=45,.snr=38,.used=true};
@@ -7203,15 +7214,96 @@ LS_CASE(home_portrait_pager_has_large_touch_targets_and_no_function_labels)
     static const ls_app_t extra[]={
         {.id="touch-a",.name="TOUCH A",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="touch-b",.name="TOUCH B",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
-        {.id="touch-c",.name="TOUCH C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
-    for(int i=0;i<3;i++)ls_app_register(&extra[i]);
-    ls_scr_home.key(LS_TK_F1,0);fresh();draw_pane(&ls_scr_home,small);
+        {.id="touch-c",.name="TOUCH C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-d",.name="TOUCH D",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-e",.name="TOUCH E",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-f",.name="TOUCH F",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
+    for(int i=0;i<6;i++)ls_app_register(&extra[i]);
+    ls_scr_home.key(LS_TK_F6,0);ls_scr_home.key(LS_TK_CHAR,'a');ls_scr_home.key(LS_TK_ENTER,0);
+    fresh();draw_pane(&ls_scr_home,small);
     int x,y;LS_CHECK(!find_text("F1",&x,&y));LS_CHECK(!find_text("F5",&x,&y));
+    LS_CHECK(find_text("PAGE >",&x,&y));
+    /* PAGE > is the last key on the bottom bar, BACK the first. */
     int hits=0,hitx=-1,hity=-1;
     for(int row=small.y;row<small.y+small.h;row++)for(int col=small.x;col<small.x+small.w;col++)
-        if(ls_btn_hit_slot(col,row,LS_BTN_SLOT_QUICK)==2){hits++;hitx=col;hity=row;}
-    LS_CHECK(hits>=40);LS_CHECK(ls_scr_home.touch(hitx,hity));
-    fresh();draw_pane(&ls_scr_home,small);LS_CHECK(find_text("PAGE 2/",&x,&y));
+        if(ls_btn_hit(col,row)==3){hits++;hitx=col;hity=row;}
+    LS_CHECK(hits>=40);LS_CHECK(hity>small.y+small.h/2);LS_CHECK(ls_scr_home.touch(hitx,hity));
+    fresh();draw_pane(&ls_scr_home,small);LS_CHECK(find_text("2 OF",&x,&y));
+}
+
+/* QUICK under the groups: MUTE as shipped, flipped in place, and the app
+   last opened from HOME at its head the next time, by touch or the keys. */
+LS_CASE(home_quick_strip_mutes_and_remembers_the_last_app)
+{
+    apps_once();
+    const int home = ls_tui_screen_index_of(&ls_scr_home);
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+    while (ls_scr_home.key(LS_TK_ESC, 0)) {}
+    int x, y, qx, qy;
+    s_audio_muted = false;
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("QUICK", &qx, &qy));
+    LS_CHECK(find_text("SOUND", &x, &y));
+    LS_CHECK(y > qy);
+    LS_CHECK(ls_scr_home.touch(x, y));
+    LS_CHECK(s_audio_muted);
+    LS_EQ_INT(home, ls_tui_screen_current());
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("MUTED", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y));
+    LS_CHECK(!s_audio_muted);
+
+    ls_scr_home.key(LS_TK_F4, 0);
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("NOTES", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y - 2));
+    const int notes = ls_tui_screen_current();
+    LS_CHECK(notes != home);
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+    while (ls_scr_home.key(LS_TK_ESC, 0)) {}
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("QUICK", &qx, &qy));
+    LS_CHECK(find_text("NOTES", &x, &y));
+    LS_CHECK(y > qy);
+    /* DOWN past the last row of groups lands on the strip's first. */
+    for (int i = 0; i < 4; i++) ls_scr_home.key(LS_TK_DOWN, 0);
+    LS_CHECK(ls_scr_home.key(LS_TK_ENTER, 0));
+    LS_EQ_INT(notes, ls_tui_screen_current());
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+}
+
+/* More apps than one list carries: ALL APPS opens on letter ranges, and
+   none of the apps in a range is a row of the first list. */
+LS_CASE(home_all_apps_past_one_list_opens_on_letter_ranges)
+{
+    apps_once();
+    static char ids[40][8], names[40][8];
+    static ls_app_t many[40];
+    int added = 0;
+    for (int i = 0; i < 40 && ls_app_count() < 70; i++) {
+        snprintf(ids[i], sizeof(ids[i]), "zz%02d", i);
+        snprintf(names[i], sizeof(names[i]), "ZZ %02d", i);
+        many[i] = (ls_app_t){.id = ids[i], .name = names[i], .cat = LS_APP_EXTRA,
+                             .screen = &ls_scr_fm, .doc = &k_fixture_doc};
+        if (ls_app_register(&many[i]) >= 0) added++;
+    }
+    LS_CHECK(ls_app_count() > LS_PICKER_MAX);
+    ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
+    ls_anim_cancel();
+    LS_CHECK(ls_scr_home.key(LS_TK_CHAR, '/'));
+    LS_CHECK(ls_picker_active());
+    int x, y;
+    const tui_rect pane = PANES[1];
+    grid_for(pane);
+    fresh(); ls_picker_draw(&g_sf, pane);
+    LS_CHECK(find_text("ALL APPS", &x, &y));
+    LS_CHECK(find_text(" - ", &x, &y));
+    LS_CHECK(!find_text("ZZ 05", &x, &y));
+    ls_picker_close();
+    for (int i = 0; i < added; i++) ls_app_unregister(ids[i]);
 }
 
 static bool keyboard_light=true;
@@ -8220,11 +8312,13 @@ LS_CASE(home_reports_both_receivers_and_labels_adsb_totals)
 LS_CASE(home_user_named_home_launches_and_error_details_are_reachable)
 {
     apps_once();
+    /* The error shows in USER, where the app that failed would have been;
+       a card app called "home" is an app in INSTALLED, not HOME. */
     ls_test_userapp_error = "bad.lsapp line 3: expected key=value";
-    ls_scr_home.key(LS_TK_F4,0);
+    ls_scr_home.key(LS_TK_F7,0);
     fresh(); draw_pane(&ls_scr_home,PANES[1]);
     int x,y;
-    LS_CHECK(find_text("SD app rejected",&x,&y));
+    LS_CHECK(find_text("SD app error",&x,&y));
     LS_CHECK(find_text("bad.lsapp line 3",&x,&y));
     LS_CHECK(ls_scr_home.touch(x,y));
     fresh(); draw_pane(&ls_scr_home,PANES[1]);
@@ -8237,8 +8331,11 @@ LS_CASE(home_user_named_home_launches_and_error_details_are_reachable)
     const int screen = ls_app_register(&app);
     LS_CHECK(screen >= 0);
     for (int p = 0; p < 2; p++) {
-        ls_scr_home.key(LS_TK_F4,0);
+        ls_scr_home.key(LS_TK_F7,0);
+        ls_scr_home.key(LS_TK_CHAR,'c'); ls_scr_home.key(LS_TK_ENTER,0);
+        ls_scr_home.key(LS_TK_CHAR,'i'); ls_scr_home.key(LS_TK_ENTER,0);
         fresh(); draw_pane(&ls_scr_home,PANES[p]);
+        LS_CHECK(find_text("INSTALLED",&x,&y));
         LS_CHECK(find_text("SD app error",&x,&y));
         LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'e'));
         fresh(); draw_pane(&ls_scr_home,PANES[p]);
@@ -8251,6 +8348,7 @@ LS_CASE(home_user_named_home_launches_and_error_details_are_reachable)
         ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     }
     ls_test_userapp_error = NULL;
+    ls_app_unregister(app.id);
     ls_scr_home.key(LS_TK_F1,0);
 }
 

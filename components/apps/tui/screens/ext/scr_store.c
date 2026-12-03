@@ -104,8 +104,19 @@ static bool can_remove(void)
     return picked(&i) && (state_of(i, have), have[0]);
 }
 
-static int buttons(ls_btn_t *b, int upd)
+/* LINK joins Wi-Fi: its index in the app list, -1 when this build has none. */
+static int link_app(void)
 {
+    for (int i = 0; i < ls_app_count(); i++) {
+        const ls_app_t *a = ls_app_at(i);
+        if (a && !strcmp(a->id, "link")) return i;
+    }
+    return -1;
+}
+
+static int buttons(ls_btn_t *b, const ls_store_status_t *st)
+{
+    const int upd = st->updates;
     int n = 0;
     const primary_t p = primary();
     const ls_store_app_t *a = picked(NULL);
@@ -121,7 +132,9 @@ static int buttons(ls_btn_t *b, int upd)
         b[n++] = (ls_btn_t){.label = "X REMOVE", .value = asking ? "AGAIN" : have, .key = 'x', .on = asking};
     }
     snprintf(all, sizeof(S.btn_all), "%d UPD", upd);
-    b[n++] = (ls_btn_t){.label = "A ALL", .value = upd ? all : "NONE", .key = 'a', .dim = !upd, .badge = upd > 0};
+    /* No Wi-Fi: nothing can update, and the way out is LINK, where Wi-Fi is joined. */
+    if (!st->online && link_app() >= 0) b[n++] = (ls_btn_t){.label = "W WI-FI", .value = "IN LINK", .key = 'w'};
+    else b[n++] = (ls_btn_t){.label = "A ALL", .value = upd ? all : "NONE", .key = 'a', .dim = !upd, .badge = upd > 0};
     b[n++] = (ls_btn_t){.label = "R RELOAD", .value = "LIST", .key = 'r'};
     return n;
 }
@@ -145,6 +158,7 @@ static bool act(char k)
         return true;
     case 'a': ls_store_update_all(); return true;
     case 'r': ls_store_refresh(); return true;
+    case 'w': { const int l = link_app(); if (l >= 0) ls_app_open(l); return true; }
     default: return false;
     }
 }
@@ -285,7 +299,7 @@ static void draw_list(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
         if (!st->loaded)
             ls_panel_notice(sf, r, st->online ? "STORE" : "NO WI-FI",
                             st->online ? (st->busy ? "Reading the catalog..." : "No catalog yet.")
-                                       : "Connect Wi-Fi in Settings,",
+                                       : "Join Wi-Fi in LINK (W),",
                             st->online ? "" : "or install apps from the desktop.");
         else
             ls_panel_notice(sf, r, "NOTHING HERE", S.cat == C_UPD ? "Every app is up to date." : "No apps on this shelf.", "");
@@ -432,7 +446,7 @@ static const char *message(const ls_store_status_t *st, uint8_t *at)
         return ls_tui_compact() ? "Click REMOVE again to delete. Saved data stays." : "Tap REMOVE again to delete. Saved data stays.";
     }
     if (st->msg[0]) { *at = ls_ink_hue(A(st->msg_bad ? TUI_YELLOW | TUI_BRIGHT : TUI_GREEN | TUI_BRIGHT)); return st->msg; }
-    if (!st->online) { *at = ls_ink_hue(A(TUI_YELLOW)); return "No Wi-Fi: connect in Settings, or use the desktop."; }
+    if (!st->online) { *at = ls_ink_hue(A(TUI_YELLOW)); return "No Wi-Fi: join one in LINK, or use the desktop."; }
     *at = A(TUI_CYAN);
     return "Signed apps from terminalbay.com, checked before install.";
 }
@@ -539,7 +553,7 @@ static void draw(tui_surface *sf, tui_rect area)
     build();
     focus_apply(&st);
     ls_btn_t btn[4];
-    const int nb = buttons(btn, st.updates);
+    const int nb = buttons(btn, &st);
 #if LS_TUI_HAS_COMPACT
     s_desk = false;
 #endif
@@ -649,7 +663,7 @@ static bool touch(int col, int row)
     ls_btn_t btn[4];
     ls_store_status_t st;
     ls_store_status(&st);
-    const int nb = buttons(btn, st.updates);
+    const int nb = buttons(btn, &st);
     const int b = ls_btn_hit(col, row);
     if (b >= 0 && b < nb) return act(btn[b].key);
     if (row == S.tab_y || row == S.tab_y + 1)     /* the rule under the shelf names takes a finger too */
@@ -664,7 +678,7 @@ static bool touch(int col, int row)
 }
 
 const ls_tui_screen_t ls_scr_store = {
-    .name = "STORE", .hint = "up/down pick  left/right shelf  i get  u update  x remove  a update all  r refresh",
+    .name = "STORE", .hint = "up/down pick  left/right shelf  i get  u update  x remove  a update all  r reload",
     .enter = enter, .draw = draw, .key = key, .touch = touch, .diff_switch = true, .wheel = true,
 };
 

@@ -40,7 +40,8 @@ add_executable(test_sigid tests/test_sigid.c tests/sigid_lr_fixture.c ${FW}/main
 target_include_directories(test_sigid PRIVATE shims ${FW}/components/lakeshark/core ${FW}/components/lakeshark/dsp
     ${FW}/components/lakeshark/board ${FW}/components/lakeshark/radio ${FW}/components/meshcore)
 target_compile_definitions(test_sigid PRIVATE SIGID_CARD="${FW}/data/sigid/sigs.txt"
-    SIGID_ADVERT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16")
+    SIGID_ADVERT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16"
+    SIGID_PULSES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_lr_pulses_910525.iq16")
 if(MINGW)
     target_compile_options(test_sigid PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/p25pack/shims/posix.h)
 endif()
@@ -481,6 +482,7 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/screens/ext/scr_rec.c
     ${FW}/components/apps/tui/screens/ext/scr_falls.c
     ${FW}/components/apps/tui/screens/main/scr_home.c
+    ${FW}/components/apps/tui/ls_home_layout.c
     ${APP}/fm/fm_tone.c
     ${APP}/acars/acars_app.c
     ${FW}/components/apps/tui/screens/main/scr_fm.c
@@ -887,6 +889,9 @@ ls_add_test(test_ls_registry
 target_include_directories(test_ls_registry PRIVATE ${FW}/components/apps/tui)
 
 ls_add_test(test_ls_ota_core ${FW}/components/lakeshark/core/ls_ota_core.c)
+# Official-build signatures (core/ls_official_core.h); the shim is a self-contained SHA-256.
+ls_add_test(test_ls_official_core ${FW}/components/lakeshark/core/ls_official_core.c)
+target_include_directories(test_ls_official_core BEFORE PRIVATE tests/fault_shims)
 
 add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_bootlog.c
@@ -954,6 +959,7 @@ add_executable(lssim
     ${FW}/components/apps/tui/ls_font_mono_16.c
     ${FW}/components/apps/tui/ls_font_mono_14.c
     ${FW}/components/apps/tui/screens/main/scr_home.c
+    ${FW}/components/apps/tui/ls_home_layout.c
     ${FW}/components/apps/tui/screens/main/scr_p25.c
     ${FW}/components/apps/tui/screens/main/p25_calls_live.c
     ${APP}/p25/p25_tg_observed.c
@@ -1144,7 +1150,7 @@ target_compile_definitions(test_lssim_store_open PRIVATE LSSIM_EXE="$<TARGET_FIL
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_lssim_term_key COMMAND "${Python3_EXECUTABLE}" -I
-             "${CMAKE_CURRENT_SOURCE_DIR}/tools/term_check.py" "$<TARGET_FILE:lssim>" home --keys 2 --expect "LAKESHARK  FM")
+             "${CMAKE_CURRENT_SOURCE_DIR}/tools/term_check.py" "$<TARGET_FILE:lssim>" home --keys "f1,f,enter" --expect "LAKESHARK  FREQS")
     add_test(NAME test_lssim_term_tap COMMAND "${Python3_EXECUTABLE}" -I
              "${CMAKE_CURRENT_SOURCE_DIR}/tools/term_check.py" "$<TARGET_FILE:lssim>" home --tap 70:1 --expect "LAKESHARK  SET")
 endif()
@@ -1570,6 +1576,7 @@ ls_add_test(test_tui_render_dump
     ${FW}/components/apps/tui/screens/main/p25_calls_live.c
     ${APP}/p25/p25_tg_observed.c
     ${FW}/components/apps/tui/screens/main/scr_home.c
+    ${FW}/components/apps/tui/ls_home_layout.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
@@ -1671,6 +1678,18 @@ target_include_directories(test_gauge_soc PRIVATE ${FW}/components/lakeshark/boa
 ls_add_test(test_tz ${FW}/components/lakeshark/core/ls_tz.c)
 ls_add_test(test_tdp4_power ${FW}/components/lakeshark/board/ls_board_hw.c)
 target_compile_definitions(test_tdp4_power PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+# M5Stack Tab5: board bring-up against a model of its two PI4IOE expanders,
+# and its ST7123 touch. The board itself has never been on this bench.
+set(LS_TAB5_DEFS CONFIG_LS_BOARD_M5_TAB5=1 CONFIG_LS_PANEL_RUNTIME=1
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=12 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=13
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=11 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=10
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=9 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=8)
+ls_add_test(test_m5_tab5_board ${FW}/components/lakeshark/board/ls_board_hw.c
+    ${FW}/components/lakeshark/board/ls_pio.c ${FW}/components/lakeshark/board/ls_pins.c)
+target_compile_definitions(test_m5_tab5_board PRIVATE ${LS_TAB5_DEFS})
+ls_add_test(test_m5_tab5_touch ${FW}/components/lakeshark/board/ls_touch.c)
+target_include_directories(test_m5_tab5_touch PRIVATE shims ${FW}/components/lakeshark/board)
+target_compile_definitions(test_m5_tab5_touch PRIVATE ${LS_TAB5_DEFS})
 ls_add_test(test_cache_wb_policy)
 target_include_directories(test_cache_wb_policy PRIVATE ${FW}/main)
 ls_add_test(test_hosted_board ${FW}/main/ls_hosted_board.c)
@@ -2031,6 +2050,88 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_compass_quality_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compass_quality_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_ble_explorer_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ble_explorer_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_trial_apps_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_trial_apps_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_lab_apps_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lab_apps_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_net_apps_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_net_apps_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_pad_mesh_apps_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pad_mesh_apps_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_tap_dice_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tap_dice_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_iridium_pinball_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_iridium_pinball_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_drones_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_drones_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_diag_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_diag_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_experiments_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_experiments_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_falls_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_falls_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_fm_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fm_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_gps_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gps_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_home_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_home_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_meshtastic_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_meshtastic_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_labs_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_labs_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_link_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_link_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_map_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_map_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_mesh_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mesh_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_mixrf_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mixrf_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_music_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_music_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_notes_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notes_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_p25_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p25_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_radios_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_radios_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_rec_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rec_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_set_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_set_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_subghz_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_subghz_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_sweep_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sweep_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_terminal_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_terminal_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_tiles_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tiles_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_update_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_freqs_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_freqs_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_rfsurvey_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfsurvey_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_fox_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fox_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_meters_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_meters_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_digi_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_digi_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_tmach_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tmach_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_store_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_store_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_packs_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_packs_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_bootlog_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bootlog_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_files_menu_fit COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_files_menu_fit.py")
     add_test(NAME test_compass_accuracy_io COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compass_accuracy_io.py")
     add_test(NAME test_flash_polling COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flash_polling.py")
@@ -4166,6 +4267,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_lsweb_input COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsweb_input.py)
 endif()
 find_program(LS_INPUT_NODE NAMES node)
+# Official-build gate of the hub and tiles Workers, against the board's own signatures.
+if(LS_INPUT_NODE)
+    add_test(NAME test_official_gate COMMAND ${LS_INPUT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_official_gate.mjs)
+endif()
 if(LS_INPUT_NODE)
     add_test(NAME test_screen_input COMMAND ${LS_INPUT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screen_input.js)
 endif()
@@ -4408,3 +4513,8 @@ target_sources(test_freqs_desk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/desk_ki
     ${CMAKE_CURRENT_SOURCE_DIR}/shims/ls_compact_none.c)
 target_sources(test_radios_status PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/desk_kit_ui_stub.c)
 target_compile_definitions(test_radios_status PRIVATE DESK_KIT_STUB_UNKEEP=1)
+
+# HOME's layout tree (ls_home_layout.c): text form, default tree, editor operations.
+add_executable(test_home_layout tests/test_home_layout.c ${FW}/components/apps/tui/ls_home_layout.c)
+target_include_directories(test_home_layout PRIVATE ${FW}/components/apps/tui ${FW}/components/apps/tui/tuilib)
+add_test(NAME test_home_layout COMMAND test_home_layout)

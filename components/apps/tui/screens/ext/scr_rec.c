@@ -739,7 +739,7 @@ static void replay_draw(tui_surface *sf,tui_rect a)
     uint8_t result_color=player.waiting || !player.result[0]?TUI_CYAN:
                          !strncmp(player.result,"Sent",4)?TUI_GREEN:TUI_RED;
     tui_put_str(sf,a,a.x+2,a.y+a.h-3,text,ls_fresh_attr(level,TUI_WHITE,result_color,TUI_BLACK));
-    const char *hint=player.waiting?"White line = activity, not RF progress":"Yellow = selected pulse; stored preview";
+    const char *hint=player.waiting?"White line = activity, not RF progress":"Yellow = selected pulse; LEFT/RIGHT moves it";
     if(subghz_file_is_iq(&player.file)) {
         unsigned long rate=0;const char *at=strstr(player.result,"rate=");
         if(strstr(player.result,"path=OOK-regen"))hint="OOK rebuilt from edges";
