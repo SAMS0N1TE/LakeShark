@@ -10,6 +10,8 @@
 extern void ls_touch_frame(const ls_touch_contact_t *,unsigned) __attribute__((weak));
 static bool touch_multi_ready;
 bool ls_touch_multitouch(void) { return touch_multi_ready; }
+static volatile bool s_cancel;
+bool ls_touch_cancel_take(void) { const bool c = s_cancel; s_cancel = false; return c; }
 #if defined(LS_BOARD_PANEL_RM69A10)
 #include "ls_profile.h"
 static const ls_panel_desc_t *t_pd;
@@ -236,8 +238,10 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 #include "ls_i2c.h"
 #include "ls_panel_ws.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <stdlib.h>
 #include <string.h>
 static i2c_master_dev_handle_t s_dev;
 static uint16_t s_res_x, s_res_y, s_last_x, s_last_y;
@@ -291,6 +295,7 @@ esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_
    0x0014 7-byte records (bit 7 valid, X 14 bits, Y 16 bits). */
 #define ST_ADDR 0x55
 static bool s_st;
+static void st_track_reset(void);
 esp_err_t ls_touch_st71xx_fw(uint8_t *fw)
 {
     i2c_master_dev_handle_t d = s_st ? s_dev : NULL;
@@ -375,6 +380,7 @@ void ls_touch_close(void)
     s_stats.kind = 0;
 #if defined(LS_BOARD_PANEL_M5)
     s_st = false;
+    st_track_reset();
 #endif
 }
 static uint16_t scale(uint16_t v, uint16_t range, int native)
@@ -391,11 +397,56 @@ static void map_point(uint16_t rx, uint16_t ry, int w, int h, const ls_panel_ws_
     if (m->mirror_y) *ty = h - 1 - *ty;
 }
 #if defined(LS_BOARD_PANEL_M5)
+/* A contact that stays within ST_REST_SLOP px of where it settled for
+   ST_REST_US is set aside as resting until it lifts: a thumb on the glass,
+   the case lip, or a report the controller never clears. Without this one
+   held contact keeps the single-point reader pressed and no tap ever lands.
+   The newest
+   contact that is not resting drives the single-point reader. */
+#define ST_REST_US   4000000
+#define ST_REST_SLOP 12
+static struct { bool live, rest; uint16_t ax, ay; int64_t still_us, down_us; } s_tr[5];
+static int s_follow = -1;    /* slot the single-point reader follows */
+static void st_track_reset(void)
+{
+    memset(s_tr, 0, sizeof(s_tr));
+    s_follow = -1;
+}
+/* raw: this report's contacts, ids 0..4. Keeps the ones not resting in
+   next[] and returns their count; *newest is next[]'s index of the newest
+   one (-1 when none). */
+static unsigned st_track(const ls_touch_contact_t *raw, unsigned n, ls_touch_contact_t *next, int *newest)
+{
+    const int64_t now = esp_timer_get_time();
+    bool seen[5] = { false };
+    unsigned m = 0;
+    *newest = -1;
+    for (unsigned k = 0; k < n; k++) {
+        const ls_touch_contact_t c = raw[k];
+        if (c.id >= 5) continue;
+        seen[c.id] = true;
+        __typeof__(s_tr[0]) *t = &s_tr[c.id];
+        if (!t->live) { t->live = true; t->down_us = now; t->ax = c.x; t->ay = c.y; t->still_us = now; }
+        else if (abs((int)c.x - t->ax) > ST_REST_SLOP || abs((int)c.y - t->ay) > ST_REST_SLOP) {
+            t->ax = c.x; t->ay = c.y; t->still_us = now;
+            t->rest = false;                             /* it moved: a finger again */
+        }
+        if (!t->rest && now - t->still_us >= ST_REST_US) { t->rest = true; s_stats.rests++; }
+        if (t->rest) continue;
+        if (*newest < 0 || t->down_us >= s_tr[next[*newest].id].down_us) *newest = (int)m;
+        next[m++] = c;
+    }
+    for (unsigned i = 0; i < 5; i++)
+        if (!seen[i]) s_tr[i].live = s_tr[i].rest = false;
+    s_stats.contacts = (uint8_t)n;
+    if (n) { s_stats.raw_x = raw[0].x; s_stats.raw_y = raw[0].y; }
+    return m;
+}
 static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     uint8_t adv = 0;
     if (gt_read(s_dev, 0x0010, &adv, 1) != ESP_OK) return false;
-    ls_touch_contact_t next[5];
+    ls_touch_contact_t raw[5], next[5];
     unsigned n = 0;
     if (adv & 0x08) {
         uint8_t max = 0;
@@ -412,15 +463,21 @@ static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
             if (!(q[0] & 0x80)) continue;
             uint16_t tx, ty;
             map_point((uint16_t)((q[0] & 0x3F) << 8 | q[1]), (uint16_t)(q[2] << 8 | q[3]), w, h, &m, &tx, &ty);
-            next[n++] = (ls_touch_contact_t){ (uint16_t)i, tx, ty };
+            raw[n++] = (ls_touch_contact_t){ (uint16_t)i, tx, ty };
         }
     }
+    int newest;
+    const unsigned live = st_track(raw, n, next, &newest);
+    /* The press ends because the contact it followed went to rest, not
+       because a finger lifted: no tap. */
+    if (s_down && !live && s_follow >= 0 && s_tr[s_follow].rest) s_cancel = true;
+    s_follow = newest >= 0 ? next[newest].id : -1;
     /* No coordinates is a lift: report it once, not every poll. */
-    if (n || s_down) {
-        if (ls_touch_frame) ls_touch_frame(next, n);
+    if (live || s_down) {
+        if (ls_touch_frame) ls_touch_frame(next, live);
         s_stats.events++;
-        s_down = n > 0;
-        if (n) { s_last_x = next[0].x; s_last_y = next[0].y; }
+        s_down = live > 0;
+        if (live) { s_last_x = next[newest].x; s_last_y = next[newest].y; }
     }
     *x = s_last_x; *y = s_last_y; *pressed = s_down;
     return true;
