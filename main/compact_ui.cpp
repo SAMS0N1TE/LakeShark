@@ -179,6 +179,9 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if CONFIG_LS_BOARD_M5_TAB5
+#include "tab5_diag.h"
+#endif
 
 /* Single writer: the TUI owns the rings. The console's existing command lock
  * serializes requests; release/acquire transfers ownership of the snapshot.
@@ -247,15 +250,49 @@ static const char *const IDLE_B_NAME[IDLE_B_N] = { "desk build", "full-screen ap
                                                    "waterfall source", "touch held", "touch edge" };
 static uint32_t s_idle_busy_n[IDLE_B_N];
 static uint32_t s_idle_busy_last;
+#if CONFIG_LS_BOARD_M5_TAB5
+/* Touch is the Tab5's only input: a controller missing at start is probed
+   again every 2 s, and one that stops answering for 1 s is reopened. */
+#define TOUCH_RECOVER 1
+#endif
 static void touch_task(void *)
 {
     TouchSample sample={};
     bool was=false;
     uint16_t last_x=0,last_y=0;
     int64_t last_ok=0;
+#ifdef TOUCH_RECOVER
+    int64_t last_probe=0;
+    unsigned fails=0, reopens=0;
+#endif
     for(;;) {
         const int64_t now=esp_timer_get_time();
+#ifdef TOUCH_RECOVER
+        if(!s_touch_ok) {
+            if(now-last_probe>=2000000) {
+                last_probe=now;
+                if(ls_touch_init()==ESP_OK) {
+                    s_touch_ok=true;
+                    ESP_LOGI("tdp_ui","touch: found at %d s",(int)(now/1000000));
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+#endif
         bool ok=ls_touch_read(&sample.x,&sample.y,&sample.pressed);
+#ifdef TOUCH_RECOVER
+        if(ok) fails=0;
+        else if(++fails>=100) {
+            fails=0;
+            if(reopens<1000) reopens++;
+            if(reopens<=5 || reopens%100==0)
+                ESP_LOGW("tdp_ui","touch: no answer for 1 s, reopening (%u)",reopens);
+            ls_touch_close();
+            s_touch_ok=false;
+            last_probe=now;
+        }
+#endif
         if(ok) last_ok=now;
         else sample.pressed=was && now-last_ok<=250000;
         sample.received=now;
@@ -1521,7 +1558,11 @@ static bool tui_session(void)
        edge of perceptible - it fires on every control in the interface, and
        a tick you notice becomes a tick you resent. */
     ls_tui_set_tap_cb([] { ls_haptic_play(LS_HAPTIC_TICK); });
+#ifdef TOUCH_RECOVER
+    ls_tui_touch_set_source(tui_touch_source);   /* touch may come up later */
+#else
     ls_tui_touch_set_source(s_touch_ok ? tui_touch_source : nullptr);
+#endif
     /* Front-end warnings (bias-T on, amp forced) as banners. */
     ls_rffe_ui_init();
 
@@ -2492,9 +2533,15 @@ static void tui_stall_task(void *arg)
     (void)arg;
     uint32_t last_ui = 0, last_timer = 0;
     int ui_still = 0, timer_still = 0;
+#if CONFIG_LS_BOARD_M5_TAB5
+    unsigned hb = 0;
+#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         const uint32_t beat = __atomic_load_n(&s_tui_beat, __ATOMIC_RELAXED);
+#if CONFIG_LS_BOARD_M5_TAB5
+        if (++hb >= 10) { hb = 0; tab5_diag_beat(beat, ls_tui_screen_name(ls_tui_screen_current())); }
+#endif
         if (!s_tui_task || s_tui_stop || beat != last_ui) { last_ui = beat; ui_still = 0; }
         else ui_still++;
         const uint32_t tb = __atomic_load_n(&s_timer_beat, __ATOMIC_RELAXED);
@@ -4775,7 +4822,12 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     StackType_t *touch_stack=(StackType_t *)heap_caps_malloc(TOUCH_TASK_STACK_BYTES,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!touch_stack) touch_stack=s_touch_stack;
-    if(s_touch_ok && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
+#ifdef TOUCH_RECOVER
+    const bool touch_task_wanted=true;
+#else
+    const bool touch_task_wanted=s_touch_ok;
+#endif
+    if(touch_task_wanted && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
             TOUCH_TASK_STACK_BYTES, nullptr, 2, touch_stack, &s_touch_tcb, 1)) {
         s_touch_ok=false; e=ESP_ERR_NO_MEM;
     }

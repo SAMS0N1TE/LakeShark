@@ -117,6 +117,9 @@
 #include <math.h>
 /**/
 #include "ls_version.h"
+#if CONFIG_LS_BOARD_M5_TAB5
+#include "tab5_diag.h"
+#endif
 #include "ls_cpu_busy.h"
 #include "ls_c6_update.h"
 
@@ -3552,6 +3555,9 @@ void app_main(void)
     ls_link_ctl_register(&s_link_ctl);
     /* First, before anything that can fault. */
     const ls_safe_boot_t *boot = ls_safe_boot_begin();
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_boot(boot->safe);
+#endif
     panic_crumb_boot();
     ls_trail_boot();
     ls_safe_boot_plan_t plan;
@@ -3605,6 +3611,9 @@ void app_main(void)
     /* Before storage, the codec, USB host or the co-processor: on a
        board whose rails live behind an I2C expander, none of those exist
        until this has run.  A no-op on every board that is hard-powered. */
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("board");
+#endif
     ls_board_hw_early_init();
     ls_hosted_board_init();
 
@@ -3617,6 +3626,9 @@ void app_main(void)
        says the stored value is not a time. */
     ls_rtc_seed_system_time();
 
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("panel");
+#endif
     ls_panel_test_start();
     /* The splash from here on, with its progress line following the stages
        below, instead of a dark screen until compact_ui_start. */
@@ -3802,11 +3814,17 @@ void app_main(void)
 #endif
 #if defined(LS_BOARD_LORA_CS_GPIO)
     /* Reserve radio DMA buffers before USB enumeration consumes transient heap. */
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("lora");
+#endif
     esp_err_t lora_err = ls_lora_start();
     if (lora_err != ESP_OK)
         ESP_LOGW(TAG, "early LoRa initialization: %s", esp_err_to_name(lora_err));
 #endif
     ls_mesh_boot();
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("backend");
+#endif
     lakeshark_backend_start();
     /* The alert switches as stored. The notice path started with both on and
        nothing loaded them, so "Alert sound: off" or "Vibrate: off" in SETTINGS
@@ -3940,12 +3958,18 @@ void app_main(void)
         ESP_LOGI(TAG,"CELL sensors: GPS=%s IMU=%s",
                  esp_err_to_name(ls_gps_start()),esp_err_to_name(ls_imu_start()));
     }
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("console");
+#endif
     const bool console_up = console_start(true);
     /* Ethernet's DMA buffers come out of the same internal RAM the REPL needs:
        started before it, it left the console 3.3 KB short and the board deaf.
        So the console goes first, and a deferred console starts it later. */
     if (console_up) { ls_eth_start(); ls_lr_tcp_start(); ls_lr_bridge_start(); }
 #if LS_HAS_COMPACT_UI
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_mark("ui");
+#endif
     esp_err_t ui_err=compact_ui_start(compact_mode_changed);
     if (ui_err!=ESP_OK) ESP_LOGE(TAG,"compact UI: %s",esp_err_to_name(ui_err));
 #endif
@@ -3959,6 +3983,9 @@ void app_main(void)
     /* Not healthy yet: the one-shot at LS_SAFE_HEALTHY_MS clears the
        startup fault counter, not the end of app_main. */
     ls_safe_stage(LS_SAFE_STAGE_RUNNING);
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_running();
+#endif
     ls_safe_healthy_arm();
     if (!console_up && s_defer_q) atomic_store(&s_console_retry, true);
 }
