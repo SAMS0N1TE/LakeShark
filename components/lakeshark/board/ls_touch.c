@@ -242,6 +242,8 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 static i2c_master_dev_handle_t s_dev;
 static uint16_t s_res_x, s_res_y, s_last_x, s_last_y;
 static bool s_down;
+static ls_touch_stats_t s_stats;
+void ls_touch_stats(ls_touch_stats_t *out) { *out = s_stats; }
 static esp_err_t gt_read(i2c_master_dev_handle_t d, uint16_t reg, uint8_t *p, size_t n)
 {
     const uint8_t a[2] = { reg >> 8, reg & 0xFF };
@@ -308,13 +310,24 @@ esp_err_t ls_touch_st71xx_fw(uint8_t *fw)
 }
 static esp_err_t st_open(void)
 {
-    esp_err_t e = ls_i2c_probe(LS_I2C_PRIMARY, ST_ADDR, 30);
+    esp_err_t e = ESP_FAIL;
+    for (int i = 0; i < 6 && e != ESP_OK; i++) {  /* six tries, as M5GFX */
+        if (i) vTaskDelay(pdMS_TO_TICKS(50));
+        e = ls_i2c_probe(LS_I2C_PRIMARY, ST_ADDR, 30);
+    }
     if (e != ESP_OK) return e;
     if ((e = ls_i2c_device(LS_I2C_PRIMARY, ST_ADDR, 400000, &s_dev)) != ESP_OK) return e;
     uint8_t fw = 0, r[4] = {0};
-    e = gt_read(s_dev, 0x0000, &fw, 1);
-    if (e == ESP_OK) e = gt_read(s_dev, 0x0005, r, sizeof(r));
-    if (e != ESP_OK) { i2c_master_bus_rm_device(s_dev); s_dev = NULL; return e; }
+    for (int i = 0; i < 6; i++) {
+        if (i) vTaskDelay(pdMS_TO_TICKS(20));
+        e = gt_read(s_dev, 0x0000, &fw, 1);
+        if (e == ESP_OK) e = gt_read(s_dev, 0x0005, r, sizeof(r));
+        if (e == ESP_OK) break;
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW("touch", "ST71xx at 0x%02X does not answer: %s", ST_ADDR, esp_err_to_name(e));
+        i2c_master_bus_rm_device(s_dev); s_dev = NULL; return e;
+    }
     s_res_x = (uint16_t)(r[0] << 8 | r[1]);
     s_res_y = (uint16_t)(r[2] << 8 | r[3]);
     if (!s_res_x || !s_res_y) { s_res_x = 720; s_res_y = 1280; }
@@ -334,7 +347,7 @@ esp_err_t ls_touch_init(void)
 #if defined(LS_BOARD_PANEL_M5)
     if (e != ESP_OK) {
         e = st_open();
-        if (e == ESP_OK) touch_multi_ready = true;
+        if (e == ESP_OK) { touch_multi_ready = true; s_stats.opens++; s_stats.kind = 2; }
         return e;
     }
 #endif
@@ -346,7 +359,23 @@ esp_err_t ls_touch_init(void)
     }
     ESP_LOGI("gt911", "GT%s at 0x%02X, range %ux%u, panel %dx%d", id, addr, s_res_x, s_res_y, w, h);
     touch_multi_ready=true;
+    s_stats.opens++; s_stats.kind = 1;
     return ESP_OK;
+}
+void ls_touch_close(void)
+{
+    if (!s_dev) return;
+    i2c_master_bus_rm_device(s_dev);
+    s_dev = NULL;
+    if (s_down && ls_touch_frame) {                   /* lift what was held */
+        const ls_touch_contact_t none = {0};
+        ls_touch_frame(&none, 0);
+    }
+    s_down = false;
+    s_stats.kind = 0;
+#if defined(LS_BOARD_PANEL_M5)
+    s_st = false;
+#endif
 }
 static uint16_t scale(uint16_t v, uint16_t range, int native)
 {
@@ -389,6 +418,7 @@ static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
     /* No coordinates is a lift: report it once, not every poll. */
     if (n || s_down) {
         if (ls_touch_frame) ls_touch_frame(next, n);
+        s_stats.events++;
         s_down = n > 0;
         if (n) { s_last_x = next[0].x; s_last_y = next[0].y; }
     }
@@ -396,9 +426,16 @@ static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
     return true;
 }
 #endif
+static bool touch_read_once(uint16_t *x, uint16_t *y, bool *pressed);
 bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     if (!s_dev) return false;
+    const bool ok = touch_read_once(x, y, pressed);
+    if (ok) s_stats.reads++; else s_stats.fails++;
+    return ok;
+}
+static bool touch_read_once(uint16_t *x, uint16_t *y, bool *pressed)
+{
 #if defined(LS_BOARD_PANEL_M5)
     if (s_st) return st_read(x, y, pressed);
 #endif
@@ -425,6 +462,7 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
         }
         if(gt_write8(0x814E,0)!=ESP_OK)return false;
         if (ls_touch_frame) ls_touch_frame(next, n);
+        s_stats.events++;
         s_down = n > 0;
         if(n){s_last_x=next[0].x;s_last_y=next[0].y;}
     }

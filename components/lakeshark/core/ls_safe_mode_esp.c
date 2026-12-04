@@ -15,6 +15,11 @@
 
 static const char *TAG = "safe";
 
+#if CONFIG_LS_BOARD_M5_TAB5
+/* main/tab5_diag.c prints each stage on the USB-C console. */
+void tab5_diag_mark(const char *what) __attribute__((weak));
+#endif
+
 RTC_NOINIT_ATTR static ls_safe_state_t s_state;
 
 static ls_safe_boot_t s_boot;
@@ -89,6 +94,9 @@ void ls_safe_stage(ls_safe_stage_t stage)
     portENTER_CRITICAL(&s_state_mux);
     ls_safe_note_stage(&s_state, stage);
     portEXIT_CRITICAL(&s_state_mux);
+#if CONFIG_LS_BOARD_M5_TAB5
+    if (tab5_diag_mark) tab5_diag_mark(ls_safe_stage_name(stage));
+#endif
 }
 
 void ls_safe_app(const char *name)

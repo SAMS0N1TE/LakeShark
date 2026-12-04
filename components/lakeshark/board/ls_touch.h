@@ -18,6 +18,16 @@ esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_
 /* The M5Stack Tab5's ST7121/ST7123 touch at 0x55: its firmware version
    (1 ST7121, 3 ST7123), which names the panel. */
 esp_err_t ls_touch_st71xx_fw(uint8_t *fw);
+/* Runtime-chosen panels: poll and init counts since boot. */
+typedef struct {
+    uint32_t reads, fails;  /* ls_touch_read answered / failed */
+    uint32_t events;        /* reports passed on: contacts or a lift */
+    uint32_t opens;         /* controller found and opened */
+    uint8_t  kind;          /* 0 none, 1 GT911, 2 ST7121/ST7123 */
+} ls_touch_stats_t;
+void ls_touch_stats(ls_touch_stats_t *out);
+/* Forget the open controller; the next ls_touch_init probes again. */
+void ls_touch_close(void);
 #ifdef __cplusplus
 }
 #endif

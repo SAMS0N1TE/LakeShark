@@ -15,12 +15,14 @@ static bool mirror_x;
 static unsigned frames, count;
 static ls_touch_contact_t contacts[5];
 static int bad_reads;
+static int probe_misses, adv_fails;
 
 void vTaskDelay(TickType_t t) { (void)t; }
 
 esp_err_t ls_i2c_probe(ls_i2c_bus_id_t b, uint8_t a, int t)
 {
     (void)b; (void)t;
+    if (a == 0x55 && probe_misses > 0) { probe_misses--; return ESP_ERR_NOT_FOUND; }
     return a == 0x55 ? ESP_OK : ESP_ERR_NOT_FOUND;     /* no GT911 at 0x5D or 0x14 */
 }
 esp_err_t ls_i2c_device(ls_i2c_bus_id_t b, uint8_t a, uint32_t hz, i2c_master_dev_handle_t *out)
@@ -47,7 +49,7 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t d, const uint8_t *
     case 0x0000: if (nr != 1) bad_reads++; rx[0] = fw; break;
     case 0x0005: if (nr != 4) bad_reads++; memcpy(rx, range, nr < 4 ? nr : 4); break;
     case 0x0009: if (nr != 1) bad_reads++; rx[0] = max_touch; break;
-    case 0x0010: if (nr != 1) bad_reads++; rx[0] = adv; break;
+    case 0x0010: if (nr != 1) bad_reads++; if (adv_fails) return ESP_ERR_TIMEOUT; rx[0] = adv; break;
     case 0x0014: if (nr > sizeof(rec) || nr % 7) bad_reads++; memcpy(rx, rec, nr); break;
     default: bad_reads++; return ESP_FAIL;
     }
@@ -76,6 +78,60 @@ static void finger(unsigned slot, bool valid, unsigned x, unsigned y)
     q[3] = (uint8_t)y;
     q[4] = 9;      /* area */
     q[5] = 40;     /* intensity */
+}
+
+/* Cases run last-defined first: this one runs after the one below. */
+LS_CASE(st7123_slow_to_answer_counted_and_reopened)
+{
+    uint16_t x, y;
+    bool down;
+    ls_touch_stats_t st;
+    ls_touch_stats(&st);
+    const unsigned opens = st.opens;
+
+    /* Held finger, then the controller is closed: a lift goes out. */
+    memset(rec, 0, sizeof(rec));
+    finger(0, true, 50, 60);
+    adv = 0x08;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(down);
+    const unsigned before = frames;
+    ls_touch_close();
+    LS_EQ_INT((int)frames, (int)before + 1);
+    LS_EQ_INT((int)count, 0);
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+
+    /* Missing for the first few probes: found on a later try. */
+    probe_misses = 3;
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+    LS_EQ_INT(probe_misses, 0);
+    ls_touch_stats(&st);
+    LS_EQ_INT((int)st.opens, (int)opens + 1);
+    LS_EQ_INT(st.kind, 2);
+
+    /* Missing on every probe: a clean error, nothing opened. */
+    ls_touch_close();
+    probe_misses = 100;
+    LS_CHECK(ls_touch_init() != ESP_OK);
+    probe_misses = 0;
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+
+    /* Reads and failures are counted, events follow the frames. */
+    ls_touch_stats(&st);
+    const unsigned reads = st.reads, fails = st.fails, events = st.events;
+    adv = 0;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    adv_fails = 1;
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+    adv_fails = 0;
+    finger(0, true, 70, 80);
+    adv = 0x08;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    ls_touch_stats(&st);
+    LS_EQ_INT((int)st.reads, (int)reads + 2);
+    LS_EQ_INT((int)st.fails, (int)fails + 1);
+    LS_EQ_INT((int)st.events, (int)events + 1);
+    LS_EQ_INT(bad_reads, 0);
 }
 
 LS_CASE(st7123_touch_found_without_a_gt911)
