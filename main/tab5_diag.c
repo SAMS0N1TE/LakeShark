@@ -10,7 +10,11 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "esp_console.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "hal/usb_serial_jtag_ll.h"
@@ -19,6 +23,7 @@
 #include "ls_panel.h"
 #include "ls_safe_mode.h"
 #include "ls_touch.h"
+#include "tui/ls_tui_touch.h"
 #include "ls_version.h"
 
 /* The boot must reach RUNNING in this time, or the run ends in a panic so
@@ -129,15 +134,18 @@ void tab5_diag_beat(uint32_t ui_frames, const char *screen)
     const unsigned ifree = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const unsigned ibig = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     const unsigned pfree = (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    char line[240];
+    uint32_t taps = 0;
+    ls_tui_touch_stats(NULL, &taps, NULL, NULL);
+    char line[320];
     /* c=contacts now (resting ones too) @ the first one's panel position, rest=contacts set aside */
     snprintf(line, sizeof(line),
              "hb up=%lus ui=%lu scr=%s vsync=%lu touch=%s ev=%lu(+%lu) rd=%lu fail=%lu open=%lu "
-             "c=%u@%u,%u rest=%lu int=%u big=%u psram=%u",
+             "c=%u@%u,%u rest=%lu st_down=%lu st_up=%lu ui_taps=%lu int=%u big=%u psram=%u",
              (unsigned long)up, (unsigned long)ui_frames, screen ? screen : "-", (unsigned long)vsync,
              KIND[t.kind < 3 ? t.kind : 0], (unsigned long)t.events, (unsigned long)(t.events - last_events),
              (unsigned long)t.reads, (unsigned long)t.fails, (unsigned long)t.opens,
              (unsigned)t.contacts, (unsigned)t.raw_x, (unsigned)t.raw_y, (unsigned long)t.rests,
+             (unsigned long)t.presses, (unsigned long)t.releases, (unsigned long)taps,
              ifree, ibig, pfree);
     last_events = t.events;
     esp_rom_printf("%s\n", line);
@@ -149,5 +157,78 @@ void tab5_diag_beat(uint32_t ui_frames, const char *screen)
     s_rec.int_free = ifree;
     s_rec.int_big = ibig;
     rec_seal();
+}
+
+/* Commands typed on the USB-C port. The REPL reads UART0, which the Tab5
+   brings out on internal pads only, so a console on the USB-C port could
+   read but not type. This polls the USB Serial/JTAG receive FIFO directly
+   (no driver: the secondary console's writes stay as they are), echoes,
+   and runs each line as the REPL would. Both read lines into the same
+   esp_console, so typing on the internal UART at the same moment is not
+   supported. */
+static char s_usj_prompt[32];
+
+static void usj_run(char *line)
+{
+    int ret = 0;
+    const esp_err_t err = esp_console_run(line, &ret);
+    if (err == ESP_ERR_NOT_FOUND) printf("Unrecognized command\n");
+    else if (err == ESP_OK && ret != ESP_OK) printf("Command returned non-zero error code: 0x%x (%s)\n", ret, esp_err_to_name(ret));
+    else if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) printf("Internal error: %s\n", esp_err_to_name(err));
+}
+
+static void usj_console_task(void *arg)
+{
+    (void)arg;
+    char line[256];
+    size_t n = 0;
+    enum { TEXT, ESC, CSI } st = TEXT;    /* arrow keys and the like are dropped */
+    bool after_cr = false;
+    for (;;) {
+        uint8_t b[64];
+        const int got = usb_serial_jtag_ll_rxfifo_data_available() ? usb_serial_jtag_ll_read_rxfifo(b, sizeof b) : 0;
+        if (got <= 0) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        for (int i = 0; i < got; i++) {
+            const char c = (char)b[i];
+            if (st == ESC) { st = c == '[' ? CSI : TEXT; continue; }
+            if (st == CSI) { if (c >= 0x40 && c <= 0x7E) st = TEXT; continue; }
+            if (c == 0x1B) { st = ESC; continue; }
+            if (c == '\n' && after_cr) { after_cr = false; continue; }
+            after_cr = c == '\r';
+            if (c == '\r' || c == '\n') {
+                line[n] = 0;
+                fputs("\n", stdout);
+                if (n) usj_run(line);
+                n = 0;
+                fputs(s_usj_prompt, stdout);
+                fflush(stdout);
+            } else if (c == 0x08 || c == 0x7F) {
+                if (n) { n--; fputs("\b \b", stdout); fflush(stdout); }
+            } else if (c == 0x03) {                    /* Ctrl-C drops the line */
+                n = 0;
+                fputs("^C\n", stdout);
+                fputs(s_usj_prompt, stdout);
+                fflush(stdout);
+            } else if (c >= 0x20 && c < 0x7F && n < sizeof line - 1) {
+                line[n++] = c;
+                putchar(c);
+                fflush(stdout);
+            }
+        }
+    }
+}
+
+void tab5_diag_console(const char *prompt, uint32_t stack_bytes)
+{
+    static bool started;
+    if (started) return;
+    snprintf(s_usj_prompt, sizeof s_usj_prompt, "%s ", prompt ? prompt : ">");
+    /* Internal stack: commands write NVS and flash. */
+    if (xTaskCreatePinnedToCore(usj_console_task, "usj_con", stack_bytes, NULL, 2, NULL, tskNO_AFFINITY) == pdPASS) {
+        started = true;
+        esp_rom_printf("console: commands can be typed on this USB-C port\n");
+    } else {
+        ESP_LOGW("tab5", "USB-C console: no stack (%u bytes)", (unsigned)stack_bytes);
+    }
 }
 #endif

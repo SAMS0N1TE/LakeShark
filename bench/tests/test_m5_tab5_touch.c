@@ -4,6 +4,7 @@
 #include "ls_touch.h"
 #include "ls_test.h"
 #include "driver/i2c_master.h"
+#include "driver/gpio.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -11,12 +12,16 @@
 
 static uint8_t fw = 3, adv, max_touch = 5;
 static uint8_t range[4] = { 0x02, 0xCF, 0x04, 0xFF };   /* 719 x 1279 */
-static uint8_t rec[5 * 7];
+static uint8_t rec[10 * 7];
 static bool mirror_x;
 static unsigned frames, count;
 static ls_touch_contact_t contacts[5];
 static int bad_reads;
 static int probe_misses, adv_fails;
+static bool int_high, latched, lift_waiting, fail_records;
+static unsigned wire_reads, acknowledgements;
+
+int gpio_get_level(gpio_num_t gpio) { LS_EQ_INT(gpio, 23); return int_high; }
 
 void vTaskDelay(TickType_t t) { (void)t; }
 
@@ -45,13 +50,25 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t d, const uint8_t *
     (void)d; (void)t;
     LS_EQ_INT((int)nt, 2);
     const unsigned reg = (unsigned)tx[0] << 8 | tx[1];
+    wire_reads++;
     memset(rx, 0, nr);
     switch (reg) {
     case 0x0000: if (nr != 1) bad_reads++; rx[0] = fw; break;
     case 0x0005: if (nr != 4) bad_reads++; memcpy(rx, range, nr < 4 ? nr : 4); break;
     case 0x0009: if (nr != 1) bad_reads++; rx[0] = max_touch; break;
     case 0x0010: if (nr != 1) bad_reads++; if (adv_fails) return ESP_ERR_TIMEOUT; rx[0] = adv; break;
-    case 0x0014: if (nr > sizeof(rec) || nr % 7) bad_reads++; memcpy(rx, rec, nr); break;
+    case 0x0014:
+        if (nr > sizeof(rec) || nr % 7) { bad_reads++; return ESP_FAIL; }
+        if (fail_records) return ESP_ERR_TIMEOUT;
+        memcpy(rx, rec, nr);
+        if (latched && nr == 7u * max_touch) {
+            acknowledgements++;
+            memset(rec, 0, sizeof(rec));
+            adv = lift_waiting ? 0x08 : 0;
+            int_high = !lift_waiting;
+            lift_waiting = false;
+        }
+        break;
     default: bad_reads++; return ESP_FAIL;
     }
     return ESP_OK;
@@ -82,6 +99,67 @@ static void finger(unsigned slot, bool valid, unsigned x, unsigned y)
 }
 
 /* Cases run last-defined first: this one runs after the ones below. */
+LS_CASE(st7121_acknowledges_all_slots_and_diagnostics_cannot_consume_a_lift)
+{
+    ls_touch_close();
+    max_touch = 10;
+    fw = 1;
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+    uint16_t x, y;
+    bool down;
+    ls_st_report_t report;
+    latched = true;
+    adv = 0x08;
+    int_high = false;
+    memset(rec, 0, sizeof(rec));
+    finger(9, true, 250, 340);
+    fail_records = true;
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+    LS_EQ_INT(ls_touch_st71xx_snapshot(&report), ESP_OK);
+    LS_EQ_INT(report.seq, 0);
+    LS_EQ_INT(acknowledgements, 0);
+    fail_records = false;
+    lift_waiting = true;
+    LS_CHECK(ls_touch_read(&x, &y, &down) && down);
+    LS_EQ_INT(contacts[0].id, 9);
+    LS_EQ_INT(x, 250);
+    LS_EQ_INT(acknowledgements, 1);
+    const unsigned before = wire_reads;
+    LS_EQ_INT(ls_touch_st71xx_snapshot(&report), ESP_OK);
+    uint8_t old_adv, old_slots, old_records[35];
+    LS_EQ_INT(ls_touch_st71xx_raw(&old_adv, &old_slots, old_records), ESP_OK);
+    LS_EQ_INT(old_slots, 10);
+    LS_EQ_INT(old_adv, 8);
+    LS_EQ_INT(wire_reads, before);
+    LS_EQ_INT(report.slots, 10);
+    LS_EQ_INT(report.seq, 1);
+    LS_CHECK(report.records[9][0] & 0x80);
+    LS_CHECK(ls_touch_read(&x, &y, &down) && !down);
+    LS_EQ_INT(acknowledgements, 2);
+    LS_EQ_INT(ls_touch_st71xx_snapshot(&report), ESP_OK);
+    LS_EQ_INT(report.seq, 2);
+
+    /* More than five valid IDs still fit the UI contract. A later quiet poll
+       must preserve the press until the controller reports a real lift. */
+    for (unsigned i = 0; i < 10; i++) finger(i, true, 100+i, 200);
+    adv = 0x08;
+    LS_CHECK(ls_touch_read(&x, &y, &down) && down);
+    LS_EQ_INT(count, 5);
+    LS_CHECK(int_high && !adv);
+    LS_CHECK(ls_touch_read(&x, &y, &down) && down);
+    adv = 0x08;                    /* fresh report with every slot invalid */
+    LS_CHECK(ls_touch_read(&x, &y, &down) && !down);
+    ls_touch_close();
+    LS_EQ_INT(ls_touch_st71xx_snapshot(&report), ESP_ERR_INVALID_STATE);
+    max_touch = 11;
+    LS_CHECK(ls_touch_init() != ESP_OK);
+    max_touch = 0;
+    LS_CHECK(ls_touch_init() != ESP_OK);
+    max_touch = 5;
+    latched = int_high = false;
+    fw = 3;
+}
+
 LS_CASE(st7123_resting_contact_set_aside)
 {
     uint16_t x, y;

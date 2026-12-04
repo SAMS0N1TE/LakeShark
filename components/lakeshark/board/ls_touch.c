@@ -294,7 +294,11 @@ esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_
    0x0000 fw, 0x0005 max X/Y, 0x0009 max touches, 0x0010 bit 3 = data,
    0x0014 7-byte records (bit 7 valid, X 14 bits, Y 16 bits). */
 #define ST_ADDR 0x55
+#include "driver/gpio.h"
 static bool s_st;
+static uint8_t s_slots;
+static ls_st_report_t s_report;
+static portMUX_TYPE s_report_lock = portMUX_INITIALIZER_UNLOCKED;
 static void st_track_reset(void);
 esp_err_t ls_touch_st71xx_fw(uint8_t *fw)
 {
@@ -313,6 +317,27 @@ esp_err_t ls_touch_st71xx_fw(uint8_t *fw)
     if (e == ESP_OK && fw) *fw = v;
     return e;
 }
+esp_err_t ls_touch_st71xx_snapshot(ls_st_report_t *out)
+{
+    if (!out) return ESP_ERR_INVALID_ARG;
+    portENTER_CRITICAL(&s_report_lock);
+    *out = s_report;
+    portEXIT_CRITICAL(&s_report_lock);
+    return out->slots ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+esp_err_t ls_touch_st71xx_raw(uint8_t *adv, uint8_t *max, uint8_t rec[35])
+{
+    if (!adv || !max || !rec) return ESP_ERR_INVALID_ARG;
+    ls_st_report_t report;
+    esp_err_t e = ls_touch_st71xx_snapshot(&report);
+    if (e == ESP_OK) {
+        *adv = report.adv;
+        *max = report.slots;
+        const unsigned slots = report.slots < 5 ? report.slots : 5;
+        memcpy(rec, report.records, slots * LS_ST_RECORD_BYTES);
+    }
+    return e;
+}
 static esp_err_t st_open(void)
 {
     esp_err_t e = ESP_FAIL;
@@ -327,6 +352,8 @@ static esp_err_t st_open(void)
         if (i) vTaskDelay(pdMS_TO_TICKS(20));
         e = gt_read(s_dev, 0x0000, &fw, 1);
         if (e == ESP_OK) e = gt_read(s_dev, 0x0005, r, sizeof(r));
+        if (e == ESP_OK) e = gt_read(s_dev, 0x0009, &s_slots, 1);
+        if (e == ESP_OK && (!s_slots || s_slots > LS_ST_MAX_SLOTS)) e = ESP_ERR_INVALID_SIZE;
         if (e == ESP_OK) break;
     }
     if (e != ESP_OK) {
@@ -337,8 +364,11 @@ static esp_err_t st_open(void)
     s_res_y = (uint16_t)(r[2] << 8 | r[3]);
     if (!s_res_x || !s_res_y) { s_res_x = 720; s_res_y = 1280; }
     s_st = true;
-    ESP_LOGI("touch", "ST71%s touch at 0x%02X (fw %u), range %ux%u",
-             fw == 1 ? "21" : fw == 3 ? "23" : "xx", ST_ADDR, fw, s_res_x, s_res_y);
+    portENTER_CRITICAL(&s_report_lock);
+    s_report = (ls_st_report_t){ .slots = s_slots };
+    portEXIT_CRITICAL(&s_report_lock);
+    ESP_LOGI("touch", "ST71%s touch at 0x%02X (fw %u), range %ux%u, slots=%u",
+             fw == 1 ? "21" : fw == 3 ? "23" : "xx", ST_ADDR, fw, s_res_x, s_res_y, s_slots);
     return ESP_OK;
 }
 #endif
@@ -380,6 +410,9 @@ void ls_touch_close(void)
     s_stats.kind = 0;
 #if defined(LS_BOARD_PANEL_M5)
     s_st = false;
+    portENTER_CRITICAL(&s_report_lock);
+    s_report = (ls_st_report_t){0};
+    portEXIT_CRITICAL(&s_report_lock);
     st_track_reset();
 #endif
 }
@@ -405,25 +438,24 @@ static void map_point(uint16_t rx, uint16_t ry, int w, int h, const ls_panel_ws_
    contact that is not resting drives the single-point reader. */
 #define ST_REST_US   4000000
 #define ST_REST_SLOP 12
-static struct { bool live, rest; uint16_t ax, ay; int64_t still_us, down_us; } s_tr[5];
+static struct { bool live, rest; uint16_t ax, ay; int64_t still_us, down_us; } s_tr[LS_ST_MAX_SLOTS];
 static int s_follow = -1;    /* slot the single-point reader follows */
 static void st_track_reset(void)
 {
     memset(s_tr, 0, sizeof(s_tr));
     s_follow = -1;
 }
-/* raw: this report's contacts, ids 0..4. Keeps the ones not resting in
+/* raw: this report's contacts, indexed by hardware slot. Keeps the ones not resting in
    next[] and returns their count; *newest is next[]'s index of the newest
    one (-1 when none). */
 static unsigned st_track(const ls_touch_contact_t *raw, unsigned n, ls_touch_contact_t *next, int *newest)
 {
     const int64_t now = esp_timer_get_time();
-    bool seen[5] = { false };
+    bool seen[LS_ST_MAX_SLOTS] = { false };
     unsigned m = 0;
     *newest = -1;
     for (unsigned k = 0; k < n; k++) {
         const ls_touch_contact_t c = raw[k];
-        if (c.id >= 5) continue;
         seen[c.id] = true;
         __typeof__(s_tr[0]) *t = &s_tr[c.id];
         if (!t->live) { t->live = true; t->down_us = now; t->ax = c.x; t->ay = c.y; t->still_us = now; }
@@ -436,7 +468,7 @@ static unsigned st_track(const ls_touch_contact_t *raw, unsigned n, ls_touch_con
         if (*newest < 0 || t->down_us >= s_tr[next[*newest].id].down_us) *newest = (int)m;
         next[m++] = c;
     }
-    for (unsigned i = 0; i < 5; i++)
+    for (unsigned i = 0; i < s_slots; i++)
         if (!seen[i]) s_tr[i].live = s_tr[i].rest = false;
     s_stats.contacts = (uint8_t)n;
     if (n) { s_stats.raw_x = raw[0].x; s_stats.raw_y = raw[0].y; }
@@ -444,28 +476,37 @@ static unsigned st_track(const ls_touch_contact_t *raw, unsigned n, ls_touch_con
 }
 static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
-    uint8_t adv = 0;
-    if (gt_read(s_dev, 0x0010, &adv, 1) != ESP_OK) return false;
-    ls_touch_contact_t raw[5], next[5];
+    const bool notified = gpio_get_level(LS_BOARD_TOUCH_INT_GPIO) == 0;
+    ls_st_report_t report = { .slots = s_slots };
+    if (gt_read(s_dev, 0x0010, &report.adv, 1) != ESP_OK) return false;
+    if (!(report.adv & 0x08) && !notified) {
+        /* A poll between controller reports carries no new finger state. */
+        *x = s_last_x; *y = s_last_y; *pressed = s_down;
+        return true;
+    }
+    ls_touch_contact_t raw[LS_ST_MAX_SLOTS], next[LS_ST_MAX_SLOTS];
     unsigned n = 0;
-    if (adv & 0x08) {
-        uint8_t max = 0;
-        if (gt_read(s_dev, 0x0009, &max, 1) != ESP_OK) return false;
-        if (max > 5) max = 5;
-        uint8_t p[5 * 7];
-        if (max && gt_read(s_dev, 0x0014, p, (size_t)max * 7) != ESP_OK) return false;
+    if (report.adv & 0x08) {
+        /* Sitronix protocol A 6.6: reaching the last hardware slot
+           acknowledges this report, including a report with no valid IDs. */
+        if (gt_read(s_dev, 0x0014, (uint8_t *)report.records, s_slots * LS_ST_RECORD_BYTES) != ESP_OK)
+            return false;
         int w = 0, h = 0;
         ls_panel_ws_touch_map_t m = {0};
         if (!ls_panel_ws_size(&w, &h) || w < 1 || h < 1) return false;
         ls_panel_ws_touch_map(&m);
-        for (unsigned i = 0; i < max; i++) {
-            const uint8_t *q = p + i * 7;
+        for (unsigned i = 0; i < s_slots; i++) {
+            const uint8_t *q = report.records[i];
             if (!(q[0] & 0x80)) continue;
             uint16_t tx, ty;
             map_point((uint16_t)((q[0] & 0x3F) << 8 | q[1]), (uint16_t)(q[2] << 8 | q[3]), w, h, &m, &tx, &ty);
             raw[n++] = (ls_touch_contact_t){ (uint16_t)i, tx, ty };
         }
     }
+    portENTER_CRITICAL(&s_report_lock);
+    report.seq = s_report.seq + 1;
+    s_report = report;
+    portEXIT_CRITICAL(&s_report_lock);
     int newest;
     const unsigned live = st_track(raw, n, next, &newest);
     /* The press ends because the contact it followed went to rest, not
@@ -474,8 +515,10 @@ static bool st_read(uint16_t *x, uint16_t *y, bool *pressed)
     s_follow = newest >= 0 ? next[newest].id : -1;
     /* No coordinates is a lift: report it once, not every poll. */
     if (live || s_down) {
-        if (ls_touch_frame) ls_touch_frame(next, live);
+        if (ls_touch_frame) ls_touch_frame(next, live > 5 ? 5 : live);
         s_stats.events++;
+        if (!s_down && live) s_stats.presses++;
+        if (s_down && !live) s_stats.releases++;
         s_down = live > 0;
         if (live) { s_last_x = next[newest].x; s_last_y = next[newest].y; }
     }

@@ -15,6 +15,8 @@ void tab5_diag_mark(const char *what);
 void tab5_diag_running(void);
 /* Every 10 s from the UI stall watcher. */
 void tab5_diag_beat(uint32_t ui_frames, const char *screen);
+/* After the REPL starts: commands typed on the USB-C port run too. */
+void tab5_diag_console(const char *prompt, uint32_t stack_bytes);
 #ifdef __cplusplus
 }
 #endif
