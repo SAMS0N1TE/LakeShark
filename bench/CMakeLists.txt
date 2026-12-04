@@ -4458,7 +4458,10 @@ foreach(t IN LISTS _pins_targets)
 endforeach()
 
 # The two packs suites share the lf_packs_root scratch folder: never run them at once.
-set_tests_properties(test_fault_packs test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+set_tests_properties(test_fault_packs PROPERTIES RESOURCE_LOCK lf_packs_root)
+if(TEST test_fault_packs_old)
+    set_tests_properties(test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+endif()
 
 foreach(detector IN ITEMS lr_link_detect lr_reader_detect)
     add_executable(test_${detector} tests/test_${detector}.c

@@ -3476,6 +3476,9 @@ static bool console_start(bool full)
         ESP_LOGE(TAG, "console REPL would not start: %s", esp_err_to_name(serr));
         return false;
     }
+#if CONFIG_LS_BOARD_M5_TAB5
+    tab5_diag_console(repl_cfg.prompt, CONSOLE_STACK_BYTES);
+#endif
     return true;
 }
 

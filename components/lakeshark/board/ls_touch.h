@@ -18,6 +18,17 @@ esp_err_t ls_touch_gt911_info(uint8_t *addr, char id[5], uint16_t *xres, uint16_
 /* The M5Stack Tab5's ST7121/ST7123 touch at 0x55: its firmware version
    (1 ST7121, 3 ST7123), which names the panel. */
 esp_err_t ls_touch_st71xx_fw(uint8_t *fw);
+enum { LS_ST_MAX_SLOTS = 10, LS_ST_RECORD_BYTES = 7 };
+typedef struct {
+    uint32_t seq; /* Completed reports since open. Zero until the first report. */
+    uint8_t adv, slots;
+    uint8_t records[LS_ST_MAX_SLOTS][LS_ST_RECORD_BYTES];
+} ls_st_report_t;
+/* Snapshot of the sampler's last report. Reading the chip here would
+   acknowledge a report behind the sampler's back. */
+esp_err_t ls_touch_st71xx_snapshot(ls_st_report_t *out);
+/* RC4's five-record view of the same snapshot. max is the hardware slot count. */
+esp_err_t ls_touch_st71xx_raw(uint8_t *adv, uint8_t *max, uint8_t rec[35]);
 /* Runtime-chosen panels: poll and init counts since boot. */
 typedef struct {
     uint32_t reads, fails;  /* ls_touch_read answered / failed */
@@ -29,6 +40,7 @@ typedef struct {
     uint8_t  contacts;
     uint16_t raw_x, raw_y;
     uint32_t rests;
+    uint32_t presses, releases; /* transitions sent to the single-point reader */
 } ls_touch_stats_t;
 void ls_touch_stats(ls_touch_stats_t *out);
 /* True once when the press that just lifted was a contact set aside as

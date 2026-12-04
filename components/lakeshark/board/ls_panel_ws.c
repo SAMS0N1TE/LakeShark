@@ -88,7 +88,9 @@ typedef struct {
 static const ws_panel_t CATALOG[] = {
     { "ili9881c", "Tab5 ILI9881C + GT911", 720, 1280, 730, 60, 40, 140, 40,  4, 20,  20, CTL_M5, TBL(M5_ILI9881C), BRIDGE_M5, 0, T_ID, false },
     { "st7123",   "Tab5 ST7123",           720, 1280, 965, 70,  2,  40, 40,  2,  8, 220, CTL_M5, TBL(M5_ST7123),   BRIDGE_M5, 0, T_ID, false },
-    { "st7121",   "Tab5 ST7121",           720, 1280, 965, 70,  2,  40, 40, 20, 24, 200, CTL_M5, TBL(M5_ST7121),   BRIDGE_M5, 0, T_ID, false },
+    /* ST7121: 900 Mbps as M5GFX sets for these units alone; the timings are
+       the same as M5GFX's. Touch and display share the chip (TDDI). */
+    { "st7121",   "Tab5 ST7121",           720, 1280, 900, 70,  2,  40, 40, 20, 24, 200, CTL_M5, TBL(M5_ST7121),   BRIDGE_M5, 0, T_ID, false },
 };
 #else
 static const ws_panel_t CATALOG[] = {
@@ -995,6 +997,35 @@ static int cmd_panel(int argc, char **argv)
         printf("panel: touch map %s, in use now\n", e == ESP_OK ? "saved" : esp_err_to_name(e));
         return e == ESP_OK ? 0 : 1;
     }
+#if defined(LS_BOARD_PANEL_M5)
+    if (!strcmp(argv[1], "touchraw") && argc <= 3) {
+        /* Sample the driver's snapshot at 10 Hz. An unchanged seq means
+           the same report is displayed again. */
+        int n = argc == 3 ? atoi(argv[2]) : 20;
+        if (n < 1) n = 1;
+        if (n > 300) n = 300;
+        for (int i = 0; i < n; i++) {
+            ls_st_report_t report;
+            const esp_err_t e = ls_touch_st71xx_snapshot(&report);
+            if (e != ESP_OK) { printf("touchraw: %s\n", esp_err_to_name(e)); return 1; }
+            printf("touchraw %3d: adv=0x%02X max=%u seq=%lu", i, report.adv, report.slots,
+                   (unsigned long)report.seq);
+            for (unsigned k = 0; k < report.slots; k++) {
+                const uint8_t *q = report.records[k];
+                printf("  [%u]%s x=%u y=%u a=%u", k, (q[0] & 0x80) ? "V" : "-",
+                       (unsigned)((q[0] & 0x3F) << 8 | q[1]), (unsigned)(q[2] << 8 | q[3]), q[4]);
+            }
+            printf("\n");
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        ls_touch_stats_t t;
+        ls_touch_stats(&t);
+        printf("touchraw: reads %lu fails %lu events %lu contacts %u at %u,%u resting set aside %lu\n",
+               (unsigned long)t.reads, (unsigned long)t.fails, (unsigned long)t.events, (unsigned)t.contacts,
+               (unsigned)t.raw_x, (unsigned)t.raw_y, (unsigned long)t.rests);
+        return 0;
+    }
+#endif
     if (!strcmp(argv[1], "reg") && (argc == 3 || argc == 4)) {
         /* bench poking of the panel adapter at 0x45: read, or write a byte */
         if (bridge_open() != ESP_OK) { puts("panel: nothing at 0x45"); return 1; }
