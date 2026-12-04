@@ -24,8 +24,16 @@ typedef struct {
     uint32_t events;        /* reports passed on: contacts or a lift */
     uint32_t opens;         /* controller found and opened */
     uint8_t  kind;          /* 0 none, 1 GT911, 2 ST7121/ST7123 */
+    /* ST7121/ST7123: contacts in the last report (resting ones included),
+       the first one's native position, and contacts set aside as resting. */
+    uint8_t  contacts;
+    uint16_t raw_x, raw_y;
+    uint32_t rests;
 } ls_touch_stats_t;
 void ls_touch_stats(ls_touch_stats_t *out);
+/* True once when the press that just lifted was a contact set aside as
+   resting (it never left the glass): not a tap. */
+bool ls_touch_cancel_take(void);
 /* Forget the open controller; the next ls_touch_init probes again. */
 void ls_touch_close(void);
 #ifdef __cplusplus

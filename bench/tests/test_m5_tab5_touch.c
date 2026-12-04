@@ -4,6 +4,7 @@
 #include "ls_touch.h"
 #include "ls_test.h"
 #include "driver/i2c_master.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <string.h>
@@ -80,7 +81,100 @@ static void finger(unsigned slot, bool valid, unsigned x, unsigned y)
     q[5] = 40;     /* intensity */
 }
 
-/* Cases run last-defined first: this one runs after the one below. */
+/* Cases run last-defined first: this one runs after the ones below. */
+LS_CASE(st7123_resting_contact_set_aside)
+{
+    uint16_t x, y;
+    bool down;
+    ls_touch_close();
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+    ls_shim_time_set(1000000);
+    ls_touch_stats_t st;
+    ls_touch_stats(&st);
+    const unsigned rests = st.rests;
+
+    /* A thumb settles in slot 0 and stays: pressed for 4 s, then set aside
+       as resting, and that lift is no tap. */
+    memset(rec, 0, sizeof(rec));
+    finger(0, true, 30, 1200);
+    adv = 0x08;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(down);
+    LS_EQ_INT(x, 30);
+    ls_shim_time_advance(3900000);
+    finger(0, true, 34, 1195);                  /* jitter inside the slop */
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(down);
+    LS_CHECK(!ls_touch_cancel_take());
+    ls_shim_time_advance(200000);
+    const unsigned before = frames;
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(!down);
+    LS_EQ_INT((int)frames, (int)before + 1);   /* one lift frame */
+    LS_EQ_INT((int)count, 0);
+    LS_CHECK(ls_touch_cancel_take());
+    LS_CHECK(!ls_touch_cancel_take());          /* once */
+    ls_touch_stats(&st);
+    LS_EQ_INT((int)st.rests, (int)rests + 1);
+    LS_EQ_INT(st.contacts, 1);
+    LS_EQ_INT(st.raw_x, 34);
+
+    /* Still resting: quiet, no events. */
+    const unsigned events = st.events;
+    ls_shim_time_advance(500000);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(!down);
+    ls_touch_stats(&st);
+    LS_EQ_INT((int)st.events, (int)events);
+
+    /* A tap in slot 1 beside the resting thumb lands as an ordinary press
+       and a real lift (no cancel). */
+    finger(1, true, 400, 500);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(down);
+    LS_EQ_INT(x, 400);
+    LS_EQ_INT(y, 500);
+    LS_EQ_INT((int)count, 1);
+    LS_EQ_INT(contacts[0].id, 1);
+    finger(1, false, 0, 0);
+    ls_shim_time_advance(100000);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(!down);
+    LS_CHECK(!ls_touch_cancel_take());
+
+    /* With two live fingers, the newest one drives the single point. */
+    finger(0, false, 0, 0);
+    LS_CHECK(ls_touch_read(&x, &y, &down));    /* the thumb lifts: tracking clears */
+    finger(0, true, 100, 100);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_EQ_INT(x, 100);
+    ls_shim_time_advance(50000);
+    finger(2, true, 600, 900);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_EQ_INT(x, 600);
+    LS_EQ_INT(y, 900);
+    LS_EQ_INT((int)count, 2);
+
+    /* The resting thumb moves away: a finger again. */
+    memset(rec, 0, sizeof(rec));
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    finger(0, true, 50, 50);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    ls_shim_time_advance(4100000);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(!down);
+    LS_CHECK(ls_touch_cancel_take());
+    finger(0, true, 200, 50);
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(down);
+    LS_EQ_INT(x, 200);
+    memset(rec, 0, sizeof(rec));
+    LS_CHECK(ls_touch_read(&x, &y, &down));
+    LS_CHECK(!down);
+    LS_CHECK(!ls_touch_cancel_take());
+    LS_EQ_INT(bad_reads, 0);
+}
+
 LS_CASE(st7123_slow_to_answer_counted_and_reopened)
 {
     uint16_t x, y;

@@ -129,13 +129,16 @@ void tab5_diag_beat(uint32_t ui_frames, const char *screen)
     const unsigned ifree = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     const unsigned ibig = (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     const unsigned pfree = (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    char line[200];
+    char line[240];
+    /* c=contacts now (resting ones too) @ the first one's panel position, rest=contacts set aside */
     snprintf(line, sizeof(line),
              "hb up=%lus ui=%lu scr=%s vsync=%lu touch=%s ev=%lu(+%lu) rd=%lu fail=%lu open=%lu "
-             "int=%u big=%u psram=%u",
+             "c=%u@%u,%u rest=%lu int=%u big=%u psram=%u",
              (unsigned long)up, (unsigned long)ui_frames, screen ? screen : "-", (unsigned long)vsync,
              KIND[t.kind < 3 ? t.kind : 0], (unsigned long)t.events, (unsigned long)(t.events - last_events),
-             (unsigned long)t.reads, (unsigned long)t.fails, (unsigned long)t.opens, ifree, ibig, pfree);
+             (unsigned long)t.reads, (unsigned long)t.fails, (unsigned long)t.opens,
+             (unsigned)t.contacts, (unsigned)t.raw_x, (unsigned)t.raw_y, (unsigned long)t.rests,
+             ifree, ibig, pfree);
     last_events = t.events;
     esp_rom_printf("%s\n", line);
     s_rec.up_s = up;

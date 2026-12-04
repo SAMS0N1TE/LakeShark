@@ -32,6 +32,10 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
     return true;
 }
 
+/* The board driver's resting-contact flag (the Tab5's), one-shot. */
+static bool s_cancel;
+bool ls_touch_cancel_take(void) { const bool c = s_cancel; s_cancel = false; return c; }
+
 bool ls_tui_pixel_to_cell(int nx, int ny, int *col, int *row)
 {
     if (nx < 0 || ny < 0) return false;
@@ -83,6 +87,27 @@ LS_CASE(a_press_alone_fires_nothing)
     LS_CHECK(!poll(NULL));
     /* And staying down keeps firing nothing, however long it is held. */
     for (int i = 0; i < 20; i++) LS_CHECK(!poll(NULL));
+}
+
+LS_CASE(a_contact_set_aside_as_resting_fires_nothing)
+{
+    settle();
+    finger_at(20, 7, true);
+    poll(NULL);
+
+    /* The driver set the contact aside: the press ends with no tap. */
+    finger_at(20, 7, false);
+    s_cancel = true;
+    LS_CHECK(!poll(NULL));
+    LS_CHECK(!s_cancel);
+
+    /* The next ordinary tap fires as usual. */
+    finger_at(4, 4, true);
+    poll(NULL);
+    finger_at(4, 4, false);
+    ls_tui_touch_t t = { -1, -1 };
+    LS_CHECK(poll(&t));
+    LS_EQ_INT(4, t.col);
 }
 
 LS_CASE(a_press_and_release_on_one_cell_fires_that_cell)
