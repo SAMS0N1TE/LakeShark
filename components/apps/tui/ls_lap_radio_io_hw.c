@@ -4,6 +4,9 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include <stdatomic.h>
 #include "lr_iq_spectrum.h"
 #include "ls_cc_capture.h"
 #include "ls_field.h"
@@ -11,9 +14,17 @@
 #include "ls_lap_features.h"
 #include "ls_lap_service.h"
 #include "ls_lora.h"
+#include "ls_lora_lr20xx.h"
+#include "ls_board_hw.h"
+#include "ls_lap_burst.h"
+#include "bits_mod.h"
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#endif
 #include "ls_mesh.h"
 #include "ls_mixrf.h"
 #include "ls_nfc_suite.h"
+#include "settings.h"
 #include "tx_protection.h"
 #include "hackrf_radio.h"
 #include <limits.h>
@@ -47,7 +58,7 @@ static int modes(int radio, lap_radio_modes_t *out) {
     out->duty_window_ms = 60000;
     out->duty_airtime_ms = 10000;
     if (r.kind == LAP_RADIO_KIND_HACKRF) {
-        out->modes=LAP_HACKRF_TX ? LAP_MODE_TX_IQ : 0; out->min_power_dbm=0; out->max_power_dbm=15; return 0;
+        out->modes=LAP_HACKRF_TX ? LAP_MODE_TX_IQ | LAP_MODE_TX_BITS : 0; out->min_power_dbm=0; out->max_power_dbm=15; return 0;
     }
     if (r.kind == LAP_RADIO_KIND_MIXRF) {
         out->modes = LAP_MODE_OOK | LAP_MODE_EDGES | LAP_MODE_RSSI | LAP_MODE_TX_EDGES;
@@ -60,6 +71,10 @@ static int modes(int radio, lap_radio_modes_t *out) {
     uint32_t c = ls_lora_fitted_caps();
     out->min_power_dbm = -9;
     out->max_power_dbm = 22;
+    if (ls_lap_radio_b(&r)) {
+        out->modes = LAP_MODE_TX_BITS;
+        return 0;
+    }
     if (c & LS_LORA_CAP_LORA)
         out->modes |= LAP_MODE_LORA | LAP_MODE_TX_PACKET;
     if (c & LS_LORA_CAP_FSK)
@@ -70,7 +85,7 @@ static int modes(int radio, lap_radio_modes_t *out) {
         out->modes |= LAP_MODE_RSSI;
     /* IQ upload is ROM-version-dependent; the send reports unsupported ROMs. */
     if (r.kind == LAP_RADIO_KIND_LR2021)
-        out->modes |= LAP_MODE_TX_IQ | LAP_MODE_TX_EDGES;
+        out->modes |= LAP_MODE_TX_IQ | LAP_MODE_TX_EDGES | LAP_MODE_TX_BITS;
     return 0;
 }
 static void close_rx(void) {
@@ -141,8 +156,14 @@ static int configure(const lap_packet_config_t *c) {
 }
 static int lease(void) {
     if (!hw.lease) {
-        if (ls_field_owned() || ls_lora_scanning() || lr_spec_center())
+        if (ls_field_owned() || ls_lora_scanning())
             return LAP_RX_EBUSY;
+        /* A live I/Q stream is often the app's own LISTEN, stopping or
+           pausing for this send in the same worker pass: ask again (the
+           callers give up after 250 passes, then report busy). Refusing at
+           once made every DISSECT send on the LR fail. */
+        if (lr_spec_center())
+            return LAP_RX_EAGAIN;
         hw.svc = in_background();
         if (!hw.svc)
             ls_mesh_radio_hold(true);
@@ -315,7 +336,7 @@ static int read_rx(void *data, int cap, lap_packet_meta_t *m) {
     m->length = used * 4;
     return used * 4;
 }
-static int tx_start(int radio, const lap_packet_config_t *c, int format, const void *data,
+static int tx_start_hw(int radio, const lap_packet_config_t *c, int format, const void *data,
                     size_t bytes, uint32_t rate, unsigned vga, bool amp) {
     ls_tx_clear_error(LS_TX_SOCKET);
     ls_tx_clear_error(LS_TX_MIXRF);
@@ -326,8 +347,11 @@ static int tx_start(int radio, const lap_packet_config_t *c, int format, const v
         return LAP_RX_ENODEV;
     if (r.kind == LAP_RADIO_KIND_HACKRF) {
 #if LAP_HACKRF_TX
-        if(format!=LAP_RECORD_IQ16) return LAP_RX_EUNSUPPORTED;
-        int e=ls_hackrf_tx_start(c->frequency_hz,rate,vga,amp,c->power_dbm,data,bytes);
+        if (format != LAP_RECORD_IQ16 && format != LS_LAP_IO_BITS_FORMAT)
+            return LAP_RX_EUNSUPPORTED;
+        int e = format == LS_LAP_IO_BITS_FORMAT
+            ? ls_hackrf_tx_start_bits(c->frequency_hz, rate, vga, amp, c->power_dbm, data, bytes)
+            : ls_hackrf_tx_start(c->frequency_hz, rate, vga, amp, c->power_dbm, data, bytes);
         if(!e) hw.hackrf=true;
         return e;
 #else
@@ -343,7 +367,18 @@ static int tx_start(int radio, const lap_packet_config_t *c, int format, const v
         int e = ls_tx_last_error(LS_TX_MIXRF);
         return ok ? 0 : e < 0 ? e : LAP_RX_EIO;
     }
+    if (ls_lap_radio_b(&r)) return LAP_RX_EUNSUPPORTED;
     if(r.kind!=LAP_RADIO_KIND_LR2021&&r.kind!=LAP_RADIO_KIND_SX1262) return LAP_RX_EUNSUPPORTED;
+    /* API 2.11: an LR2021 transmits about 0.055 ppm above the crystal its
+       receiver measures. Once a correction is saved, ask that much lower, as
+       lrft8 does; the driver then adds the correction and picks the grid line
+       (packets) or turns the I/Q by the rest (lap_tx_iq, I/Q replay). */
+    lap_packet_config_t lr_cfg;
+    if (r.kind == LAP_RADIO_KIND_LR2021) {
+        lr_cfg = *c;
+        lr_cfg.frequency_hz = ls_lap_lr_tx_hz(c->frequency_hz, settings_get_lr_fcorr_ppb());
+        c = &lr_cfg;
+    }
     int e = lease();
     if (e)
         return e;
@@ -352,10 +387,12 @@ static int tx_start(int radio, const lap_packet_config_t *c, int format, const v
             close_rx();
             return LAP_IO_EPOWER;
         }
+        const char *reason = NULL;
         e = configure(c);
         if (!e)
             e = map(ls_lora_iq_send_rate_reason(data, bytes, c->frequency_hz, c->power_dbm, rate,
-                                                NULL));
+                                                &reason));
+        if (reason && strstr(reason, "cancelled")) e = LAP_IO_ECANCELLED;
         int p = ls_tx_last_error(LS_TX_SOCKET);
         close_rx();
         return e < 0 && p < 0 ? p : e;
@@ -427,7 +464,54 @@ static int tx_start(int radio, const lap_packet_config_t *c, int format, const v
     hw.tx = true;
     return 0;
 }
+/* LR2021 reports the key command from the task that started this send. */
+static _Atomic(TaskHandle_t) tx_radio_task;
+static int tx_radio_index, tx_radio_handle;
+static uint64_t tx_radio_key_us;
+
+bool ls_lap_lr_tx_cancelled(void)
+{
+    return atomic_load(&tx_radio_task) == xTaskGetCurrentTaskHandle() &&
+           ls_lap_tx_cancelled(tx_radio_handle);
+}
+
+void ls_lap_lr_tx_key(uint64_t us)
+{
+    TaskHandle_t owner = atomic_load(&tx_radio_task);
+    if (!owner || owner != xTaskGetCurrentTaskHandle() || tx_radio_key_us)
+        return;
+    tx_radio_key_us = us;
+    ls_lap_tx_air_start(tx_radio_index, tx_radio_handle, us);
+}
+
+static int tx_start(int radio, const lap_packet_config_t *c, int format, const void *data,
+                    size_t bytes, uint32_t rate, unsigned vga, bool amp, int handle, uint64_t *started_us)
+{
+    if (handle > 0) {
+        tx_radio_index = radio;
+        tx_radio_handle = handle;
+        tx_radio_key_us = 0;
+        atomic_store(&tx_radio_task, xTaskGetCurrentTaskHandle());
+    }
+    int e = tx_start_hw(radio, c, format, data, bytes, rate, vga, amp);
+    if (handle > 0) {
+        atomic_store(&tx_radio_task, NULL);
+        if (started_us) {
+            *started_us = tx_radio_key_us;
+            if (!e && !tx_radio_key_us) e = LAP_RX_EIO;
+        }
+        if (tx_radio_key_us && (e < 0 || (format == LAP_RECORD_IQ16 && !started_us)))
+            ls_lap_tx_air_end(handle, esp_timer_get_time());
+        else if (!tx_radio_key_us && !e)
+            ls_lap_tx_air_start(radio, handle, esp_timer_get_time());
+    }
+    return e;
+}
+
+#include "ls_lap_bits_hw.inc"
+
 static int tx_poll(void) {
+    if (bits_hw.active) return bits_hw_poll();
 #if LAP_HACKRF_TX
     if(hw.hackrf) { int e=ls_hackrf_tx_poll(); if(e) hw.hackrf=false; return e; }
 #endif
@@ -447,6 +531,7 @@ void ls_lap_io_tx_interrupt(void) {
     ls_mixrf_replay_cancel_request();
 }
 static void tx_cancel(void) {
+    if (bits_hw.active) { bits_hw_close(); return; }
 #if LAP_HACKRF_TX
     if(hw.hackrf) { ls_hackrf_tx_cancel(); return; }
 #endif
@@ -495,7 +580,7 @@ const ls_lap_io_backend_t *ls_lap_io_backend(void) {
     static const ls_lap_io_backend_t be = {
         modes,     open_rx,  read_rx,  rssi,     close_rx,  tx_start,  tx_poll,
         tx_cancel, nfc_caps, nfc_open, nfc_read, nfc_write, nfc_close, ls_lap_io_channels,
-        step_aside, retune};
+        step_aside, retune, bits_hw_start};
     return &be;
 }
 bool ls_lap_io_sim_command(const char *command) {

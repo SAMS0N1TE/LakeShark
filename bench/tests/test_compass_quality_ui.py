@@ -27,3 +27,27 @@ for state in ("GOOD", "DISTURBED", "UNCALIBRATED"):
         print(f"PASS {state} {orientation}")
 
 
+
+# OPTIONS' clear rows with nothing set say so instead of "... cleared".
+env = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
+for row, word in ((28, "No lock to clear"), (34, "No target to clear"),
+                  (40, "No saved bearings to clear"), (52, "No FIND correction")):
+    grid = subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "6", "-k", "o", "-x",
+                                    f"20:{row},~2,@enter,~2,@esc,~3", "-o", str(out / f"clear-{row}.bmp")],
+                                   env=env, text=True)
+    assert word in grid and "cleared" not in grid, grid
+print("PASS clear rows")
+
+# GO TO waiting for a fix offers GPS (tap or p); with a fix, p is nothing.
+nofix = dict(env, LSSIM_COMPASS_TARGET="43.46,-71.62", LSSIM_RID_NOFIX="1")
+def goto(extra, name, e):
+    return subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "8", *extra, "-o", str(out / name)],
+                                   env=e, text=True).splitlines()
+grid = goto(["-k", "3"], "goto-nofix.bmp", nofix)
+y = next(i for i, l in enumerate(grid) if "GPS: see the fix  p" in l)
+assert any("Waiting for a GPS fix" in l for l in grid)
+assert "GPS" in goto(["-k", "3", "-x", "%d:%d,~3" % (grid[y].index("GPS") - 4, int(grid[y][:4]))], "goto-tap.bmp", nofix)[2]
+assert "GPS" in goto(["-k", "3p"], "goto-p.bmp", nofix)[2]
+fix = dict(env, LSSIM_COMPASS_TARGET="43.46,-71.62")
+assert "COMPASS" in goto(["-k", "3p"], "goto-fix-p.bmp", fix)[2]
+print("PASS GO TO no fix")

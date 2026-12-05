@@ -42,6 +42,8 @@ bool display_ctl_dimmed(void);
    leaves a dark screen dark. Not saved. */
 void display_ctl_set_off(bool off);
 bool display_ctl_off(void);
+/* Brightness writes the panel refused since boot (`display`). LS-1246. */
+unsigned display_ctl_write_failures(void);
 void display_ctl_nudge(void);
 
 /* A power mode's limits over the user's settings, which stay as they were

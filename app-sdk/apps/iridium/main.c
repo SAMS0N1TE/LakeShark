@@ -230,10 +230,24 @@ static void channels_view(int x, int y, int w, int h, bool live)
             lap_put_str(cx, y + 3 + bh, p, ink);
         }
     }
+    /* Nothing counted yet: say so over the empty bars, what SPURS are when
+       there are some, and where the threshold is, rather than a 0 over 0. */
+    if (!most && bh >= 4) {
+        const char *say[3] = { live ? "listening: no slot bursts yet" : "held: no slot bursts counted",
+                               s.e.spurs ? "SPURS: heard, not slot length" : NULL,
+                               "lower THRESHOLD under OPTIONS" };
+        int yy = y + 1 + (bh - 3) / 2;
+        for (int i = 0; i < 3; i++) {
+            if (!say[i]) continue;
+            const int lw = (int)strlen(say[i]);
+            lap_put_str(x + (w > lw ? (w - lw) / 2 : 0), yy++, say[i],
+                        i == 0 ? LAP_UI_TEXT : i == 1 ? TRIAL_A(LAP_MAGENTA) : LAP_UI_DIM);
+        }
+    }
     /* The scale: the busiest channel's count at the top. */
     char m[12];
     snprintf(m, sizeof(m), "%lu", (unsigned long)most);
-    lap_put_str(gx + gw + 2, y + 1, m, most ? LAP_UI_TEXT : LAP_UI_FAINT);
+    if (most) lap_put_str(gx + gw + 2, y + 1, m, LAP_UI_TEXT);
     lap_put_str(gx + gw + 2, y + bh, "0", LAP_UI_FAINT);
     lap_put_str(gx + gw + 2, y + 1 + bh, "now", live ? TRIAL_A(LAP_GREEN | LAP_BRIGHT) : LAP_UI_FAINT);
     if (cw == 3) lap_put_str(gx + gw + 2, y + 3 + bh, "-dBFS", LAP_UI_FAINT);
@@ -413,7 +427,7 @@ static void leave(void)
     stop();                         /* the board would do it anyway */
 }
 
-LAP_APP(.id = "iridium", .name = "IRIDIUM BURSTS", .sub = "satellite bursts", .version = "1.1",
+LAP_APP(.id = "iridium", .name = "IRIDIUM BURSTS", .sub = "satellite bursts", .version = "1.1.1",
         .author = "LakeShark", .icon = LAP_ICON_STAR, .color = LAP_CYAN, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { " [=]o[=]  ", "    |     ", "   / \\    ", "  /   \\   ", "__________", " IRIDIUM  " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

@@ -3,6 +3,7 @@
 #include "../../ls_tui_screen.h"
 #include "board/ls_board_hw.h"
 #include "core/settings.h"
+#include "../../ls_wireless.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -93,7 +94,15 @@ static const char *lr_only(const ls_opt_t *o)
 }
 #if LS_HAS_C6
 static int ble_boot_get(const ls_opt_t *o) { (void)o; return settings_get_ble_at_boot(); }
-static void ble_boot_set(const ls_opt_t *o, int v) { (void)o; settings_set_ble_at_boot(v != 0); }
+/* The phone and Flipper link: its background search and connection. Off
+   saves the C6's BLE receiver; BLE apps still scan on their own. Takes
+   effect now and at every boot. */
+static void ble_boot_set(const ls_opt_t *o, int v)
+{
+    (void)o;
+    settings_set_ble_at_boot(v != 0);
+    ls_wireless_request(v ? LS_WIRELESS_BT_START : LS_WIRELESS_BT_STOP, NULL, NULL);
+}
 static int wifi_boot_get(const ls_opt_t *o) { (void)o; return settings_get_wifi_at_boot(); }
 static void wifi_boot_set(const ls_opt_t *o, int v) { (void)o; settings_set_wifi_at_boot(v != 0); }
 #endif
@@ -104,7 +113,7 @@ static const ls_opt_t RADIO_OPTIONS[] = {
     { .label = "MMCX1 USE", .kind = LS_OPT_TOGGLE,
       .names = MMCX_USE_NAMES, .get = mmcx_use_get, .set = mmcx_use_set },
 #if LS_HAS_C6
-    { .label = "BLE AT BOOT", .kind = LS_OPT_TOGGLE,
+    { .label = "PHONE/FLIPPER LINK", .kind = LS_OPT_TOGGLE,
       .names = WARNING_NAMES, .get = ble_boot_get, .set = ble_boot_set },
     { .label = "WI-FI AT BOOT", .kind = LS_OPT_TOGGLE,
       .names = WARNING_NAMES, .get = wifi_boot_get, .set = wifi_boot_set },
@@ -271,7 +280,7 @@ static void hackrf_set(bool on) { (void)on; sdr_set_endpoint(LS_RADIO_ENDPOINT_H
 static const char *sdr_action(const char *id)
 {
     ls_radio_endpoint_info_t info;
-    if (ls_radio_endpoint_get(id, &info) != LS_RADIO_OK || !info.present) return "unavailable";
+    if (ls_radio_endpoint_get(id, &info) != LS_RADIO_OK || !info.present) return "NOT PLUGGED IN";
     const char *stop = !info.paused && info.leased ? stop_label(info.owner) : NULL;
     return stop ? stop : info.paused ? "ALLOW RX" : "STOP / BLOCK RX";
 }
@@ -457,7 +466,7 @@ static const char *svc_state(void)
 static const char *svc_action(void)
 {
     static char t[24];
-    if (!svc_get()) return "none";
+    if (!svc_get()) return "NOTHING TO STOP";
     snprintf(t, sizeof(t), "STOP %.15s", s_svc.name);
     return t;
 }
@@ -882,20 +891,21 @@ static void draw(tui_surface *sf, tui_rect area)
         draw_one(sf, tui_rect_make(x, y, cw - (ncols > 1), bh), i, bh);
     }
     s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
-    if (s_page_size < N_ROWS) {
-        const int y = area.y + area.h - 5;
+    s_options_hit = tui_rect_make(area.x + 2, area.y + area.h - 4, area.w - 4, 3);
+    /* More radios than fit (a large font): the pages are keys beside
+       OPTIONS, not a line of text a thumb has to hit. The bar is the hit;
+       touch() asks it which key. */
+    ls_btn_t keys[3] = { { "< PREV" }, ls_opt_button(&RADIO_CONTEXT), { "NEXT >" } };
+    const bool paged = s_page_size < N_ROWS;
+    if (paged) {
+        keys[1].value = NULL;   /* "OPTIONS": three keys share the width */
         snprintf(buf, sizeof(buf), "%d/%d",
                  s_page_first / s_page_size + 1, (N_ROWS + s_page_size - 1) / s_page_size);
-        tui_put_str(sf, area, area.x + 2, y, ls_tr("< PREV"), A(TUI_CYAN, TUI_BLACK));
-        tui_put_str(sf, area, area.x + (area.w - (int)strlen(buf)) / 2, y, buf, A(TUI_CYAN, TUI_BLACK));
-        tui_put_str(sf, area, area.x + area.w - 2 - (int)strlen(ls_tr("NEXT >")), y, ls_tr("NEXT >"), A(TUI_CYAN, TUI_BLACK));
-        s_page_prev = tui_rect_make(area.x + 1, y, area.w / 2, 1);
-        s_page_next = tui_rect_make(area.x + 1 + area.w / 2, y, area.w / 2 - 1, 1);
+        tui_put_str(sf, area, area.x + (area.w - (int)strlen(buf)) / 2, area.y + area.h - 5, buf, A(TUI_CYAN, TUI_BLACK));
+        s_page_prev = s_page_next = s_options_hit;
     }
-
-    s_options_hit = tui_rect_make(area.x + 2, area.y + area.h - 4, area.w - 4, 3);
-    const ls_btn_t opt = ls_opt_button(&RADIO_CONTEXT);
-    ls_btn_bar_raised(sf, s_options_hit, &opt, 1, s_sel == N_ROWS ? 0 : -1);
+    ls_btn_bar_raised(sf, s_options_hit, paged ? keys : &keys[1], paged ? 3 : 1,
+                      s_sel == N_ROWS ? paged : -1);
 
 }
 
@@ -952,7 +962,12 @@ static bool touch(int col, int row)
 #endif
     if (col >= s_options_hit.x && col < s_options_hit.x + s_options_hit.w &&
         row >= s_options_hit.y && row < s_options_hit.y + s_options_hit.h) {
-        options_open(); return true;
+        /* Paged: < PREV, OPTIONS, NEXT > share the bar (draw). */
+        const int b = s_page_prev.w > 0 && !ls_tui_compact() ? ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN) : 1;
+        if (b == 0) s_sel = s_page_first >= s_page_size ? s_page_first - s_page_size : 0;
+        else if (b == 2) { if (s_page_first + s_page_size < N_ROWS) s_sel = s_page_first + s_page_size; }
+        else if (b == 1) options_open();
+        return true;
     }
     if (ls_tui_compact()) {
         /* The desk list: the toolbar key or the action column acts, the row selects. */
@@ -974,16 +989,6 @@ static bool touch(int col, int row)
         }
         return true;
     }
-    if (s_page_size > 0 && row == s_page_prev.y && s_page_prev.w > 0) {
-        if (col >= s_page_prev.x && col < s_page_prev.x + s_page_prev.w) {
-            s_sel = s_page_first >= s_page_size ? s_page_first - s_page_size : 0;
-            return true;
-        }
-        if (col >= s_page_next.x && col < s_page_next.x + s_page_next.w) {
-            if (s_page_first + s_page_size < N_ROWS) s_sel = s_page_first + s_page_size;
-            return true;
-        }
-    }
     for (int i = 0; i < s_hit_n && i < N_ROWS; i++) {
         const tui_rect r = s_hit[i];
         if (col >= r.x && col < r.x + r.w &&
@@ -1000,7 +1005,7 @@ static bool touch(int col, int row)
 
 const ls_tui_screen_t ls_scr_radios = {
     .name = "RADIOS",
-    .hint = "TAP to switch  UP DOWN ENTER",
+    .hint = "TAP or ENTER acts  UP/DOWN pick  O options",
     .enter = enter,
     .leave = leave,
     .draw = draw,

@@ -995,7 +995,7 @@ static const uint16_t *step_render(void)
     s_why = (s_st.tiles_drawn || s_st.tiles_under) ? NULL
           : !s_world ? "no tiles here at this zoom"
           : s_waiting ? "loading map tiles"
-          : ls_maptiles_online() ? "no map data here" : "no saved map here: connect Wi-Fi";
+          : ls_maptiles_online() ? "no map data here" : ls_maptiles_offline_why();
     /* Remember a view that worked. See ls_map.h. The view is the one this
        render was for, which the map may have moved on from since. */
     if (s_st.tiles_drawn > 0) {

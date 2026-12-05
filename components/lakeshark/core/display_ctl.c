@@ -7,8 +7,11 @@
 #include "ls_panel.h"
 #include "ls_keypad.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 
 #include <math.h>
+
+static const char *TAG = "display";
 
 #define DIM_APPLIED_PCT  10
 #define RAMP_STEP_PCT    4
@@ -48,15 +51,34 @@ static int perceptual(int slider)
     return pct;
 }
 
+/* LS-1246: the level was recorded as applied before it was written and the
+   write's answer dropped. On the T-Display-P4 the AMOLED's level is a DSI
+   command (0x51); one refused on the wake from screen-off left the policy
+   believing the glass lit while it stayed black, and every later touch saw
+   nothing to do: "left on the waterfall, would not wake, had to power cycle"
+   (LR2021 board, US915 sweep, 10-60 min dark). A refused write now stays
+   owed and the next tick writes it again, and `display` counts them. */
+static unsigned s_write_failures;
+static bool s_write_owed;
+unsigned display_ctl_write_failures(void) { return s_write_failures; }
+
 static void apply_now(int applied)
 {
-    if (applied == s_applied_pct) return;
+    if (applied == s_applied_pct && !s_write_owed) return;
     s_applied_pct = applied;
 #if LS_HAS_COMPACT_UI
-    ls_panel_set_brightness(applied);
+    const esp_err_t e = ls_panel_set_brightness(applied);
 #else
-    bsp_display_brightness_set(applied);
+    const esp_err_t e = bsp_display_brightness_set(applied);
 #endif
+    if (e == ESP_OK) {
+        if (s_write_owed) ESP_LOGW(TAG, "brightness %d%% written at last", applied);
+        s_write_owed = false;
+        return;
+    }
+    if (!s_write_owed) ESP_LOGW(TAG, "brightness %d%% refused (%s): trying again", applied, esp_err_to_name(e));
+    s_write_owed = true;
+    s_write_failures++;
 }
 
 /* One tick of the policy, whichever clock drives it: dim once the
@@ -125,6 +147,8 @@ void display_ctl_tick(void)
     const int64_t now = esp_timer_get_time();
     if (now < s_next_tick_us) return;
     s_next_tick_us = now + (int64_t)TICK_MS * 1000;
+    /* A level the panel refused, dark or lit, is written again (LS-1246). */
+    if (s_write_owed) apply_now(s_applied_pct);
     const int64_t idle_us = now - s_last_input_us;
     dim_policy(idle_us > 0 ? (uint32_t)(idle_us / 1000) : 0u);
 }
@@ -171,6 +195,9 @@ bool display_ctl_dimmed(void) { return s_dimmed; }
 
 void display_ctl_set_off(bool off)
 {
+    /* LS-1246: each change leaves a line, so a log read after "it would not
+       wake" says whether a wake was ever asked for. */
+    if (off != s_off) ESP_LOGW(TAG, "screen %s", off ? "off" : "on");
     s_off = off;
     s_dimmed = false;
     keypad_follow();

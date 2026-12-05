@@ -14,7 +14,8 @@ static lap_radio_info_t radio;
 static unsigned decoder_rate, source_flags;
 static uint32_t last_data, retry, spectrum_at;
 static uint64_t expected, received, last_evidence;
-static bool started, replay_done;
+static bool started;
+#define replay_done rx.ended   /* a replay finished or failed: MODE goes back to live */
 static int16_t iq[2*READ_PAIRS];
 
 static void reset_stream(void)
@@ -91,6 +92,7 @@ void pager_rx_fixture(void)
 {
     close_source();
     rx.replay = true;
+    rx.waiting = false;
     replay_done = rx.automatic = false;
     rx.index = -1;
     rx.hz = 929612500;
@@ -117,7 +119,8 @@ static void open_source(void)
     }
     lap_radio_info_t list[LAP_RADIOS_MAX];
     int n = lap_radio_list(list,LAP_RADIOS_MAX);
-    strcpy(rx.status,"Waiting for an available I/Q radio");
+    strcpy(rx.status,"Waiting for a free I/Q radio");
+    rx.waiting = true;
     for (int k = 0; k < n; ++k) {
         int i = (radio_cursor+k)%n;
         lap_radio_info_t *r = &list[i];
@@ -131,6 +134,7 @@ static void open_source(void)
             rx.gain = cfg.gain_tenths_db;
             rx.rate = cfg.rate_hz;
             rx.error = 0;
+            rx.waiting = false;
             radio_cursor = i+1;
             snprintf(rx.radio,sizeof(rx.radio),"%s",r->name);
             strcpy(rx.status,"Opening receiver");

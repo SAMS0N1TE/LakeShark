@@ -23,6 +23,10 @@
 #include "ls_lora.h"
 #include "sdkconfig.h"
 #include <stdlib.h>
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#include "uat_decode.h"
+#endif
 
 #ifdef CONFIG_ENABLE_TUI
 #include "tui.h"
@@ -198,13 +202,52 @@ static adsb_source_t adsb_choose(void)
         uat.min_hz = uat.max_hz = 978000000;
         uat.sample_rate_hz = UAT_SAMPLE_RATE;
         uat.preferred_endpoint_id = LS_RADIO_ENDPOINT_RTL_USB;
+#if CONFIG_LS_LRB
+        if (lrb_ready()) return ADSB_SRC_LRDUAL;
+#endif
         if (ls_radio_endpoint_available(&uat)) return ADSB_SRC_DUAL;
         return ADSB_SRC_LORA;
     }
     if (s_console_uat) return ADSB_SRC_UAT;
-    return adsb_source_choose(ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_LORA,
-                              adsb_iq_present(), ls_lora_caps());
+    const adsb_source_t base = adsb_source_choose(ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_LORA,
+                                                  adsb_iq_present(), ls_lora_caps());
+#if CONFIG_LS_LRB
+    /* Radio B hears 978 while the socket's chip hears 1090: whenever the
+       chip runs Mode S and radio B is up, both run. */
+    if (base == ADSB_SRC_LORA && lrb_ready()) return ADSB_SRC_LRDUAL;
+#endif
+    return base;
 }
+
+#if CONFIG_LS_LRB
+/* Frames radio B's UAT task queued, decoded here on the receive task: the
+   decoder state belongs to this thread (adsb_source.h). */
+static EXT_RAM_BSS_ATTR lrb_uat_frame_t s_lrb_frame;
+static EXT_RAM_BSS_ATTR uint8_t s_lrb_payload[432];
+
+static void adsb_lrb_drain(int max_frames)
+{
+    for (int i = 0; i < max_frames && lrb_uat_pop(&s_lrb_frame); i++) {
+        uat_fix_t fix = { 0 };
+        int corrected = 0;
+        bool ok;
+        if (s_lrb_frame.uplink) {
+            ok = uat_uplink_decode(s_lrb_frame.data, s_lrb_payload) >= 0;
+            if (ok) uat_weather_uplink(s_lrb_payload, esp_timer_get_time());
+        } else {
+            ok = uat_frame_decode(s_lrb_frame.data, s_lrb_frame.len, &fix, &corrected);
+            if (ok) adsb_decode_on_uat(&fix);
+        }
+        portENTER_CRITICAL(&s_uat_lock);
+        if (!ok) s_uat_stats.bad_frames++;
+        else if (s_lrb_frame.uplink) s_uat_stats.uplink_frames++;
+        else if (fix.type == 0) s_uat_stats.short_frames++;
+        else s_uat_stats.long_frames++;
+        if (ok && corrected > 0) s_uat_stats.corrected++;
+        portEXIT_CRITICAL(&s_uat_lock);
+    }
+}
+#endif
 
 static bool adsb_radio_open(adsb_source_t source)
 {
@@ -270,7 +313,7 @@ static bool adsb_lora_hold(void)
    was chosen), something else asks for the chip, or the chip stops
    answering. Returns with the chip back in standby and the radio handed
    back to the mesh. */
-static void adsb_lora_run(void)
+static void adsb_lora_run(adsb_source_t chosen)
 {
     if (ls_mesh_radio_wanted()) {
         s_status = "radio busy: retrying";
@@ -294,9 +337,22 @@ static void adsb_lora_run(void)
         return;
     }
     adsb_decode_reset_stream();
-    s_source = ADSB_SRC_LORA;
+    s_source = chosen;
     s_status = ls_rsel_saved(LS_RSEL_ADSB) == LS_RSEL_ADSB_DUAL ?
         "1090 LR; dual needs RTL-SDR" : "receiving: lr-chip";
+#if CONFIG_LS_LRB
+    if (chosen == ADSB_SRC_LRDUAL) {
+        if (lrb_uat_start(lrb_uat_air_alternate())) {
+            s_status = "1090 LR + 978 LR-B receiving";
+            portENTER_CRITICAL(&s_uat_lock);
+            memset(&s_uat_stats, 0, sizeof(s_uat_stats));
+            portEXIT_CRITICAL(&s_uat_lock);
+        } else {
+            s_status = "1090 LR; 978 LR-B failed";
+            ESP_LOGW(TAG, "radio B UAT receiver did not start");
+        }
+    }
+#endif
     adsb_chip_diag_mark_start();     /* the rates in `adsb chips` run from here */
     ESP_LOGI(TAG, "source: %s, %.3f MHz gain step %d", adsb_source_name(ADSB_SRC_LORA),
              s_cfg_freq / 1e6, step);
@@ -323,6 +379,9 @@ static void adsb_lora_run(void)
         }
 
         const int n = adsb_modes_pump(&LORA_OPS, &stats, 9);
+#if CONFIG_LS_LRB
+        if (chosen == ADSB_SRC_LRDUAL) adsb_lrb_drain(8);
+#endif
         if (n < 0) {
             if (++failed_in_a_row >= 20) {
                 s_status = "chip stalled: retrying";
@@ -337,7 +396,7 @@ static void adsb_lora_run(void)
         now = esp_timer_get_time();
         if (now >= next_iq_check) {
             next_iq_check = now + 500000;
-            if (adsb_choose() != ADSB_SRC_LORA) {
+            if (adsb_choose() != chosen) {
                 ESP_LOGI(TAG, "IQ receiver attached or chosen, leaving the LoRa chip");
                 break;
             }
@@ -353,6 +412,9 @@ static void adsb_lora_run(void)
 
     (void)LORA_OPS.end();
     ls_mesh_radio_hold_bg(false);
+#if CONFIG_LS_LRB
+    lrb_uat_stop();
+#endif
     s_source = ADSB_SRC_NONE;
 }
 
@@ -403,8 +465,8 @@ static void adsb_rx_task(void *arg)
                receiver and the LoRa socket's chip can do Mode S. With
                neither, the IQ open below keeps retrying, as it always has. */
             adsb_source_t chosen = adsb_choose();
-            if (chosen == ADSB_SRC_LORA) {
-                adsb_lora_run();
+            if (chosen == ADSB_SRC_LORA || chosen == ADSB_SRC_LRDUAL) {
+                adsb_lora_run(chosen);
                 continue;
             }
             if (chosen == ADSB_SRC_DUAL) {

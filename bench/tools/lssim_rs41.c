@@ -18,6 +18,12 @@ void lssim_seed_rs41(void)
         r.alt = 200+30000*sin(i*3.141592653589793/110); r.climb = i < 55 ? 5.2f : -8.1f;
         rs41_store_put(&r,now-(95-i)*1000000LL-1);
     }
+    /* A fourth sonde heard but never placed: status frames, no position. */
+    if (getenv("LSSIM_RS41_NOFIX")) {
+        rs41_report_t r = {.status=true,.position=false,.battery=2.9f,.frame=77};
+        snprintf(r.serial,sizeof(r.serial),"N9999999");
+        rs41_store_put(&r,now-2000000LL);
+    }
     /* An empty list on a running receiver, for the hint it shows. */
     if (getenv("LSSIM_RS41_EMPTY")) rs41_store_clear();
 }

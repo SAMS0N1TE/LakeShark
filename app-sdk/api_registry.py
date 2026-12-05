@@ -23,7 +23,7 @@ def since(entry, sdk):
     for line in before.splitlines():
         if re.match(r'\s*#\s*if', line): guards.append(line)
         elif re.match(r'\s*#\s*endif', line) and guards: guards.pop()
-    for minor in range(10, 0, -1):
+    for minor in range(12, 0, -1):
         if any('LAP_API_2' + str(minor) in g for g in guards): return '2.' + str(minor)
     n = entry['name']
     if entry['header'] == 'lakeshark_ui.h': return '2.1'
@@ -121,6 +121,12 @@ def policy(n):
     if n == 'lap_radio_features' or n.startswith(('lap_lrscan_', 'lap_zb_', 'lap_sweep_')):
         cap = 'LAP_CAP_RADIO_RX'
         status, reason = 'limited', 'Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.'
+    if n.startswith('lap_burst_') or n in ('lap_tx_bits', 'lap_tx_bits_result'):
+        cap = 'LAP_CAP_RADIO_RX' if n.startswith('lap_burst_') else 'LAP_CAP_RADIO_TX'
+        status, reason = 'limited', 'Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md.'
+    if n == 'lap_rx_route':
+        cap = 'LAP_CAP_RADIO_RX'
+        status, reason = 'faked', 'The SIM radio reports the LR2021 chip route (1 MS/s, LO 250 kHz below, one run per open or tune, no losses); LAPSIM_RADIO=hackrf answers unsupported. Board counters come from the LR2021 session. See RADIO_IO.md.'
     if n == 'lap_text_size':
         status, reason = 'real', 'Shared renderer text measurement.'
     if n in ('lap_random', 'lap_millis', 'lap_frame'):

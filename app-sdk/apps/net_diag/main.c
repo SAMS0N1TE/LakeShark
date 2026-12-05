@@ -125,6 +125,10 @@ const char *nd_err(int e) {
     default: return "error";
     }
 }
+bool nd_has_cable(void) {
+    lap_net_info_t e = {.size = sizeof(e), .version = 1};
+    return lap_net_info(LAP_NETIF_ETH, &e) == 0 && e.kind == LAP_NETIF_ETH;
+}
 void nd_ms_text(char *out, size_t cap, int32_t us) {
     if (us < 0) snprintf(out, cap, "*");
     else snprintf(out, cap, us < 10000 ? "%.2f" : us < 100000 ? "%.1f" : "%.0f", us / 1000.0);
@@ -590,11 +594,14 @@ static int draw_info(int y) {
     int er = lap_net_info(LAP_NETIF_ETH, &eth);
     char mac[18];
     snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", net.mac[0], net.mac[1], net.mac[2], net.mac[3], net.mac[4], net.mac[5]);
+    /* Wi-Fi is fitted or not whichever port carries the traffic: on a cable
+       it still says whether it is joined */
     char wifi[64] = "not fitted";
-    if (net.kind == LAP_NETIF_WIFI)
+    if (nd_caps.hardware & LAP_HW_WIFI)
         snprintf(wifi, sizeof(wifi), ws.connected ? "%s  %d dBm  ch %u" : "not joined", ws.ssid, ws.rssi, ws.channel);
+    const char *using = net.kind == LAP_NETIF_ETH ? "Ethernet" : net.kind == LAP_NETIF_WIFI ? "Wi-Fi" : "-";
     struct { const char *k; const char *v; uint8_t h; } rows[] = {
-        {"Wi-Fi", wifi, LAP_GREEN | LAP_BRIGHT}, {"Link", net.link_up ? "up" : "down", net.link_up ? LAP_GREEN | LAP_BRIGHT : LAP_RED | LAP_BRIGHT},
+        {"Using", using, LAP_CYAN | LAP_BRIGHT}, {"Wi-Fi", wifi, LAP_GREEN | LAP_BRIGHT}, {"Link", net.link_up ? "up" : "down", net.link_up ? LAP_GREEN | LAP_BRIGHT : LAP_RED | LAP_BRIGHT},
         {"Address", net.ip[0] ? net.ip : "-", LAP_YELLOW | LAP_BRIGHT}, {"Mask", net.mask[0] ? net.mask : "-", LAP_WHITE},
         {"Gateway", net.gateway[0] ? net.gateway : "-", LAP_CYAN | LAP_BRIGHT}, {"DNS", net.dns[0] ? net.dns : "-", LAP_MAGENTA | LAP_BRIGHT},
         {"MAC", net.kind ? mac : "-", LAP_WHITE},
@@ -620,12 +627,12 @@ static int draw_info(int y) {
         put(X0 + 10, y++, W - X0 * 2 - 10, strcmp(rows[i].v, "-") ? hue(rows[i].h) : LAP_UI_FAINT, "%s", rows[i].v);
     }
     /* the signal on the board's meter */
-    if (net.kind == LAP_NETIF_WIFI && ws.connected) {
+    if ((nd_caps.hardware & LAP_HW_WIFI) && ws.connected) {
         float f = (ws.rssi + 90) / 60.0f;
         f = f < 0 ? 0 : f > 1 ? 1 : f;
         put(X0, y, 10, LAP_UI_DIM, "Signal");
         if (vis(y)) lap_ui_meter(X0 + 10, y, W - X0 * 2 - 18, f, ws.rssi >= -67 ? LAP_UI_LIVE : ws.rssi >= -80 ? LAP_UI_WARN : LAP_UI_ALARM);
-        put(W - X0 - 7, y, 7, hue(LAP_UI_VALUE), "%4d dB", ws.rssi);
+        put(W - X0 - 8, y, 8, hue(LAP_UI_VALUE), "%4d dBm", ws.rssi);
         y++;
     }
     y++;
@@ -771,7 +778,10 @@ static void header(void) {
 }
 static const char *panel_title(char *t, size_t cap) {
     switch (tab) {
-    case T_PULSE: snprintf(t, cap, "PULSE%s", nd_pulse_running() ? "  LIVE" : "  HELD"); break;
+    case T_PULSE:       /* HELD only when PAUSE was pressed; otherwise say what stops the pings */
+        snprintf(t, cap, "PULSE  %s", nd_pulse_paused() ? "HELD" : nd_pulse_running() ? "LIVE" : !net.link_up ? "NO NETWORK"
+                                      : tracing ? "WAITS FOR TRACE" : "STARTING");
+        break;
     case T_PING: snprintf(t, cap, "PING%s", ping_h > 0 ? "  LIVE" : ""); break;
     case T_TRACE:
         if (tracing) snprintf(t, cap, "TRACEROUTE  HOP %d", trace_next - 1);
@@ -883,7 +893,7 @@ static void draw(void) {
     int n = 3;
     switch (tab) {
     case T_PULSE:
-        k[0].label = nd_pulse_running() ? "PAUSE" : "RUN"; k[0].on = nd_pulse_running();
+        k[0].label = nd_pulse_paused() ? "RUN" : "PAUSE"; k[0].on = !nd_pulse_paused();
         k[1].label = "TARGET"; k[1].value = nd_pulse_host;
         break;
     case T_PING: if (ping_h > 0) { k[0].label = "STOP"; k[0].on = true; } break;
@@ -986,6 +996,6 @@ static void leave(void) {
     if (dialog > 0) lap_dialog_cancel(dialog);
 }
 
-LAP_APP(.id = "net_diag", .name = "NET DIAG", .sub = "pulse dns discover", .version = "1.2.1",
+LAP_APP(.id = "net_diag", .name = "NET DIAG", .sub = "pulse dns discover", .version = "1.2.2",
         .author = "LakeShark", .icon = LAP_ICON_CHIP, .color = LAP_GREEN, .flags = LAP_CAP_NETWORK,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

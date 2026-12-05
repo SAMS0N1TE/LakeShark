@@ -183,7 +183,7 @@ static void next_problem(void)
 static int buttons(ls_btn_t *b)
 {
     int n = 0;
-    b[n++] = (ls_btn_t){.label = "T BOOT", .value = S.tab ? "THE LAST" : "THIS ONE", .key = 't'};
+    b[n++] = (ls_btn_t){.label = "T BOOT", .value = S.tab ? "BEFORE" : "THIS ONE", .key = 't'};
     b[n++] = (ls_btn_t){.label = "E NEXT", .value = "ERR/WARN", .key = 'e', .dim = !(S.n_err + S.n_warn)};
     b[n++] = (ls_btn_t){.label = "S SAVE", .value = "TO CARD", .key = 's'};
     if (pc_can_save()) b[n++] = (ls_btn_t){.label = "P SAVE", .value = "TO PC", .key = 'p', .on = S.pc_id != 0};
@@ -262,6 +262,10 @@ static void draw_strip(tui_surface *sf, tui_rect r)
     }
 }
 
+/* The boot before is on the card already, under its own name. */
+#define SEND_HINT (S.tab ? "Send: attach " LS_BOOTLOG_PREV " to a GitHub issue." \
+                         : "Send: SAVE, attach " LS_BOOTLOG_FILE " to a GitHub issue.")
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     /* this boot's log is live: read it again when it grew, at most twice a second */
@@ -302,7 +306,7 @@ static void draw(tui_surface *sf, tui_rect area)
         const tui_rect w = ls_dui_well(sf, tui_rect_make(page.x + 1, page.y, page.w - 2, page.h), NULL);
         body = tui_rect_make(w.x, w.y, w.w - 1, w.h);
         strip = tui_rect_make(w.x + w.w - 1, w.y, 1, w.h);
-        ls_tui_status_set(S.msg[0] ? S.msg : "Send: SAVE, then attach bootlog.txt to an issue", NULL);
+        ls_tui_status_set(S.msg[0] ? S.msg : SEND_HINT, NULL);
     }
     S.body = body;
     S.rows = body.h > 0 ? body.h : 1;
@@ -329,10 +333,13 @@ static void draw(tui_surface *sf, tui_rect area)
             }
             const char *l = S.text + S.line[i];
             if (i == S.hit) tui_fill(sf, tui_rect_make(text.x, text.y + r, text.w, 1), ' ', TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
-            if ((int)strlen(l) > S.col)
+            const int n = (int)strlen(l);
+            if (n > S.col)
                 tui_put_str(sf, text, text.x, text.y + r, l + S.col,
                             i == S.hit ? TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT) : line_attr(S.lvl[i]));
             else if (S.col && *l) tui_put_char(sf, text, text.x, text.y + r, '<', LS_ATTR_FAINT);
+            /* more of it off the right edge: RIGHT slides over */
+            if (n - S.col > text.w) tui_put_char(sf, text, text.x + text.w - 1, text.y + r, '>', LS_ATTR_FAINT);
         }
     }
     draw_strip(sf, strip);
@@ -340,8 +347,7 @@ static void draw(tui_surface *sf, tui_rect area)
     if (desk) { ls_btn_bar_raised_row(sf, bar, btn, nb, -1); return; }
     tui_fill(sf, msg, ' ', LS_ATTR_DIM);
     if (S.msg[0]) ls_safe_line(sf, msg, msg.y, S.msg, S.msg_attr);
-    else ls_safe_line(sf, msg, msg.y, "Send: SAVE, attach bootlog.txt to a GitHub issue.",
-                      TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    else ls_safe_line(sf, msg, msg.y, SEND_HINT, TUI_ATTR(TUI_CYAN, TUI_BLACK));
     ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
 }
 
@@ -387,7 +393,7 @@ static bool touch(int col, int row)
 }
 
 const ls_tui_screen_t ls_scr_bootlog = {
-    .name = "BOOT LOG", .hint = "arrows PgUp PgDn scroll  t this/last boot  e next error  s save",
+    .name = "BOOT LOG", .hint = "arrows PgUp PgDn scroll  t this/before boot  e next error  s save",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
     .diff_switch = true, .wheel = true,
 };

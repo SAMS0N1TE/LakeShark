@@ -771,8 +771,8 @@ LS_CASE(an_lr2021_in_use_elsewhere_says_so_in_the_health_panel)
     no_traffic();
     P25.lora_wait = true;
     draw_decode_now(PORTRAIT);
-    LS_CHECK_MSG(rect_has(PORTRAIT, "IN USE ELSEWHERE"),
-                 "P25 waiting for the LR2021 does not say so");
+    LS_CHECK_MSG(rect_has(PORTRAIT, "IN USE: STOP IT IN RADIOS"),
+                 "P25 waiting for the LR2021 does not say so, or where to stop it");
     LS_CHECK(rect_has(PORTRAIT, "Read errors"));
     LS_CHECK(escaped(PORTRAIT) == 0);
 

@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 /* HF (shortwave) receiver back end: 256 kS/s IQ in, 16 kHz audio out.
- * AM, synchronous AM, USB, LSB and CW, a noise blanker, AGC and a fine
- * clarifier. Used by the FM app's AM mode below 30 MHz and for any sideband
- * or CW listening (fm_hf.h decides when).
+ * AM, synchronous AM, USB, LSB, CW and DSB, a noise blanker, AGC and a fine
+ * clarifier. The receiver's AM family at any frequency runs here (fm_hf.h
+ * decides when): AM, SAM, the sidebands, CW and DSB.
  *
  *   IQ 256k -> [noise blanker] -> mix to the passband centre (NCO)
  *           -> FIR /8 (56 taps) -> 32k -> FIR /2 (24 taps) -> 16k
@@ -54,6 +54,7 @@ typedef enum {
     HF_DEMOD_USB,
     HF_DEMOD_LSB,
     HF_DEMOD_CW,
+    HF_DEMOD_DSB,
     HF_DEMOD_COUNT
 } hf_demod_mode_t;
 
@@ -66,6 +67,8 @@ typedef struct {
     int32_t  tune_hz;      /* where the dial carrier sits in the IQ, from its centre */
     int32_t  rit_hz;       /* clarifier: moves what is heard, not the dial */
     uint32_t cw_pitch_hz;  /* BFO pitch the CW carrier is heard at */
+    bool     cw_lower;     /* CW-L: the BFO below the carrier, so a signal above
+                              the dial falls in pitch rather than rising */
     hf_agc_t agc;
     hf_nb_t  nb;
 } hf_demod_cfg_t;
@@ -130,16 +133,17 @@ float hf_demod_sam_offset_hz(const hf_demod_t *s);
 /* Input samples the blanker has gated since init. */
 uint32_t hf_demod_blanked(const hf_demod_t *s);
 
-/* The width a mode runs: CW 100 Hz..4 kHz, SSB 1..4 kHz, AM 1..10 kHz. */
+/* The width a mode runs: CW 100 Hz..4 kHz, SSB 1..4 kHz, AM/SAM/DSB 1..10 kHz. */
 static inline uint32_t hf_demod_clamp_width(hf_demod_mode_t mode, uint32_t w)
 {
     const uint32_t lo = mode == HF_DEMOD_CW ? 100 : 1000;
-    const uint32_t hi = (mode == HF_DEMOD_AM || mode == HF_DEMOD_SAM) ? 10000 : 4000;
+    const uint32_t hi = (mode == HF_DEMOD_AM || mode == HF_DEMOD_SAM ||
+                         mode == HF_DEMOD_DSB) ? 10000 : 4000;
     return w < lo ? lo : w > hi ? hi : w;
 }
 
 /* The passband, as audio-domain edges relative to the carrier: USB 250 ..
-   250+width, LSB the mirror, CW and AM centred. Inline so a screen can draw
+   250+width, LSB the mirror, CW, AM, SAM and DSB centred. Inline so a screen can draw
    it without linking the DSP. */
 static inline void hf_demod_passband(hf_demod_mode_t mode, uint32_t width_hz,
                                      int32_t *lo_hz, int32_t *hi_hz)

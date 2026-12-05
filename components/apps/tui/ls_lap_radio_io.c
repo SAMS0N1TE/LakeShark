@@ -3,6 +3,9 @@
  * lap_io. The lock protects short copies only, never a bus/file operation.
  * Capture producers try-lock and drop rather than blocking real-time tasks. */
 #include "ls_lap_radio_io.h"
+#include "ls_lap_burst.h"
+#include "bits_mod.h"
+#include "tx_protection.h"
 #include "ls_lap_api.h"
 #include "ls_lap_sys.h"
 #include "ls_lap_features.h"
@@ -47,6 +50,8 @@ static FILE *create_new(const char *path)
 #define Q 8
 #define BLOCK 2048
 #define TX_BYTES 65534
+#define TX_BITS_FORMAT LS_LAP_IO_BITS_FORMAT
+#define BITS_HACKRF_RATE 2000000u
 static LS_LAP_POOL atomic_uint p4_tap_drops_slots[LS_LAP_CONTEXTS];
 #define p4_tap_drops (p4_tap_drops_slots[ls_lap_context_index()])
 
@@ -106,6 +111,10 @@ static bool ptr(const void *p, size_t n) {
 static int grant(unsigned g) {
     return !ls_lap_api_inside() ? LAP_RX_EINVAL : !(ls_lap_granted() & g) ? LAP_RX_EACCES : 0;
 }
+static int burst_save_status_locked(int h, lap_io_status_t *out);
+static bool burst_busy_locked(int radio);
+static bool burst_other_locked(int radio);
+static void burst_end_locked(void);
 static int next_id;
 static int handle(void) {
     if (next_id == INT_MAX)
@@ -170,6 +179,8 @@ static EXT_RAM_BSS_ATTR struct {
     lap_io_status_t status;
     bool cancel;
     unsigned vga; bool amp;
+    lap_bits_config_t bits;
+    lap_bits_result_t bits_result;
 } p4_tx_slots[LS_LAP_CONTEXTS];
 #define p4_tx (p4_tx_slots[ls_lap_context_index()])
 
@@ -248,7 +259,7 @@ int lap_radio_modes(int radio, lap_radio_modes_t *out) {
     if (!LAP_HACKRF_TX) {
         lap_radio_info_t info;
         if (ls_lap_radio_snapshot(radio, &info) >= 0 && info.kind == LAP_RADIO_KIND_HACKRF)
-            m.modes &= ~(LAP_MODE_TX_IQ | LAP_MODE_TX_PACKET | LAP_MODE_TX_EDGES);
+            m.modes &= ~(LAP_MODE_TX_IQ | LAP_MODE_TX_PACKET | LAP_MODE_TX_EDGES | LAP_MODE_TX_BITS);
     }
     if (e >= 0)
         *out = m;
@@ -283,7 +294,7 @@ static int open_rx(int radio, const lap_packet_config_t *cfg, int kind,
     if (ls_lap_rx_socket_busy())
         return LAP_RX_EBUSY;
     lk();
-    if (atomic_load(&p4_physical_tx) || p4_rx.id || p4_tx.status.state == LAP_IO_RUNNING ||
+    if (burst_busy_locked(radio) || atomic_load(&p4_physical_tx) || p4_rx.id || p4_tx.status.state == LAP_IO_RUNNING ||
         p4_tx.status.state == LAP_IO_QUEUED) {
         ul();
         return LAP_RX_EBUSY;
@@ -484,9 +495,11 @@ int lap_io_status(int h, lap_io_status_t *out) {
     if (!ptr(out, sizeof(*out)))
         return LAP_RX_EINVAL;
     lk();
-    int e = valid(h, p4_db.id) ? 0 : LAP_RX_EINVAL;
-    if (!e)
+    int e = 0;
+    if (valid(h, p4_db.id))
         *out = p4_db.status;
+    else
+        e = burst_save_status_locked(h, out);
     ul();
     return e;
 }
@@ -658,7 +671,7 @@ static int tx_request(int radio, const lap_packet_config_t *cfg, int format, con
     if (ls_lap_rx_physical_busy())
         return LAP_RX_EBUSY;
     lk();
-    if (atomic_load(&p4_physical_tx) || p4_rx.id || p4_tx.status.state == LAP_IO_QUEUED ||
+    if (burst_other_locked(radio) || atomic_load(&p4_physical_tx) || p4_rx.id || p4_tx.status.state == LAP_IO_QUEUED ||
         p4_tx.status.state == LAP_IO_RUNNING) {
         ul();
         return LAP_RX_EBUSY;
@@ -703,6 +716,12 @@ int lap_tx_status(int h, lap_io_status_t *out) {
         *out = p4_tx.status;
     ul();
     return e;
+}
+bool ls_lap_tx_cancelled(int h) {
+    lk();
+    bool cancelled = !valid(h, p4_tx.id) || p4_tx.cancel;
+    ul();
+    return cancelled;
 }
 void lap_tx_cancel(int h) {
     if (!ls_lap_api_inside())
@@ -790,6 +809,7 @@ void lap_nfc_close(int h) {}
 #endif
 void ls_lap_io_end(void) {
     lk();
+    burst_end_locked();
     lr_close_locked(&lr_jobs[ls_lap_context_index()]);
     p4_tx.status.state = LAP_IO_CANCELLED;
     p4_db.status.state = LAP_IO_CANCELLED;
@@ -970,6 +990,8 @@ static void make_dirs(const char *path) {
             *c = '/';
         }
 }
+#include "ls_lap_burst212.inc"
+
 /* Worker state never touched by app/capture tasks. */
 static LS_LAP_POOL struct {
     int rx_id, tx_id, rec_id, nfc_id, rx_error;
@@ -989,6 +1011,10 @@ static LS_LAP_POOL struct {
        (back-to-back scans count as one); when the last one let go */
     uint64_t held_since, closed_at, reopen_at;
     bool seeking;
+    bool bits_on_air;
+    unsigned bits_sent;
+    uint64_t bits_again;
+    lap_bits_result_t bits_result;
     uint64_t seek_target;
     FILE *file;
     lap_record_config_t cfg;
@@ -997,6 +1023,8 @@ static LS_LAP_POOL struct {
 #define p4_w (p4_w_slots[ls_lap_context_index()])
 
 static EXT_RAM_BSS_ATTR uint8_t tx_work[TX_BYTES];
+#include "ls_lap_bits212.inc"
+
 static int file_tx(const char *name, const char *id, lap_packet_config_t *cfg, int *format,
                    unsigned *bytes, unsigned *rate) {
     char path[128];
@@ -1233,8 +1261,100 @@ static void scan_listen(const ls_lap_io_backend_t *be, int id, int radio, lap_pa
     }
 }
 
+static int tx_service(const ls_lap_io_backend_t *be) {
+    if (bits_work(be))
+        return p4_w.tx_id;
+    /* TX copies are immutable once queued. The backend retains only tx_work. */
+    lk();
+    int th = p4_tx.id, ts = p4_tx.status.state;
+    bool cancel = p4_tx.cancel;
+    int tr = p4_tx.radio, tf = p4_tx.format;
+    unsigned tn = p4_tx.bytes, rate = p4_tx.rate, vga=p4_tx.vga; bool amp=p4_tx.amp;
+    lap_packet_config_t tc = p4_tx.cfg;
+    char name[33], owner[32];
+    strcpy(name, p4_tx.name);
+    strcpy(owner, p4_app_id);
+    if (th && ts == LAP_IO_QUEUED && !cancel) {
+        memcpy(tx_work, p4_tx.data, tn);
+        p4_tx.status.state = LAP_IO_RUNNING;
+    }
+    ul();
+    if (p4_w.tx_id && (!th || th != p4_w.tx_id || cancel)) {
+        be->tx_cancel();
+        ls_lap_tx_air_end(p4_w.tx_id, now_us());
+        lk();
+        if (valid(th, p4_tx.id)) {
+            p4_tx.status.state = LAP_IO_CANCELLED;
+            p4_tx.status.error = LAP_IO_ECANCELLED;
+        }
+        ul();
+    }
+    if (th && ts == LAP_IO_QUEUED) {
+        int e = cancel ? LAP_IO_ECANCELLED : 0;
+        if (!e && name[0])
+            e = file_tx(name, owner, &tc, &tf, &tn, &rate);
+        lk();
+        bool current = valid(th, p4_tx.id) && !p4_tx.cancel;
+        ul();
+        if (!current)
+            e = LAP_IO_ECANCELLED;
+        if (!e && p4_w.tx_tries >= 250) {
+            be->tx_cancel();
+            e = LAP_RX_EBUSY;
+        }
+        if (!e) {
+            atomic_store(&p4_physical_tx, true);
+            e = be->tx(tr, &tc, tf, tx_work, tn, rate, vga, amp, th, NULL);
+            if (e < 0)
+                atomic_store(&p4_physical_tx, false);
+            if (e == LAP_RX_EAGAIN)
+                p4_w.tx_tries++;
+            else
+                p4_w.tx_tries = 0;
+        }
+        if (!e) {
+            p4_w.tx_id = th;
+#if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
+            uint64_t start = now_us();
+            ls_lap_tx_air_start(tr, th, start);
+            lap_radio_info_t info;
+            if (tf == LAP_RECORD_IQ16 && ls_lap_radio_snapshot(tr, &info) == 0 &&
+                info.kind == LAP_RADIO_KIND_SIM)
+                ls_lap_burst_sim_iq(tr, th, tc.frequency_hz, rate, (const int8_t *)tx_work, tn / 2, start);
+#endif
+        }
+        lk();
+        if (valid(th, p4_tx.id)) {
+            if (p4_tx.cancel)
+                e = LAP_IO_ECANCELLED;
+            p4_tx.status.error = e == LAP_RX_EAGAIN ? 0 : e;
+            p4_tx.status.state = e == LAP_RX_EAGAIN       ? LAP_IO_QUEUED
+                              : e == LAP_IO_ECANCELLED ? LAP_IO_CANCELLED
+                              : e < 0                  ? LAP_IO_FAILED
+                                                       : LAP_IO_RUNNING;
+        }
+        ul();
+    }
+    if (p4_w.tx_id) {
+        int e = be->tx_poll();
+        if (e) {
+            ls_lap_tx_air_end(p4_w.tx_id, now_us());
+            lk();
+            if (valid(p4_w.tx_id, p4_tx.id) && !p4_tx.cancel) {
+                p4_tx.status.state = e < 0 ? LAP_IO_FAILED : LAP_IO_DONE;
+                p4_tx.status.error = e < 0 ? e : 0;
+            }
+            ul();
+            p4_w.tx_id = 0;
+            atomic_store(&p4_physical_tx, false);
+        }
+    }
+    return th;
+}
+
 bool ls_lap_io_service(void) {
     const ls_lap_io_backend_t *be = ls_lap_io_backend();
+    bool burst_pending = burst_work();
     int id, kind, radio;
     lap_packet_config_t cfg;
     lap_scan_config_t sc;
@@ -1594,80 +1714,7 @@ bool ls_lap_io_service(void) {
             ul();
         }
     }
-    /* TX copies are immutable once queued. The backend retains only tx_work. */
-    lk();
-    int th = p4_tx.id, ts = p4_tx.status.state;
-    bool cancel = p4_tx.cancel;
-    int tr = p4_tx.radio, tf = p4_tx.format;
-    unsigned tn = p4_tx.bytes, rate = p4_tx.rate, vga=p4_tx.vga; bool amp=p4_tx.amp;
-    lap_packet_config_t tc = p4_tx.cfg;
-    char name[33], owner[32];
-    strcpy(name, p4_tx.name);
-    strcpy(owner, p4_app_id);
-    if (th && ts == LAP_IO_QUEUED && !cancel) {
-        memcpy(tx_work, p4_tx.data, tn);
-        p4_tx.status.state = LAP_IO_RUNNING;
-    }
-    ul();
-    if (p4_w.tx_id && (!th || th != p4_w.tx_id || cancel)) {
-        be->tx_cancel();
-        lk();
-        if (valid(th, p4_tx.id)) {
-            p4_tx.status.state = LAP_IO_CANCELLED;
-            p4_tx.status.error = LAP_IO_ECANCELLED;
-        }
-        ul();
-    }
-    if (th && ts == LAP_IO_QUEUED) {
-        int e = cancel ? LAP_IO_ECANCELLED : 0;
-        if (!e && name[0])
-            e = file_tx(name, owner, &tc, &tf, &tn, &rate);
-        lk();
-        bool current = valid(th, p4_tx.id) && !p4_tx.cancel;
-        ul();
-        if (!current)
-            e = LAP_IO_ECANCELLED;
-        if (!e && p4_w.tx_tries >= 250) {
-            be->tx_cancel();
-            e = LAP_RX_EBUSY;
-        }
-        if (!e) {
-            atomic_store(&p4_physical_tx, true);
-            e = be->tx(tr, &tc, tf, tx_work, tn, rate, vga, amp);
-            if (e < 0)
-                atomic_store(&p4_physical_tx, false);
-            if (e == LAP_RX_EAGAIN)
-                p4_w.tx_tries++;
-            else
-                p4_w.tx_tries = 0;
-        }
-        if (!e)
-            p4_w.tx_id = th;
-        lk();
-        if (valid(th, p4_tx.id)) {
-            if (p4_tx.cancel)
-                e = LAP_IO_ECANCELLED;
-            p4_tx.status.error = e == LAP_RX_EAGAIN ? 0 : e;
-            p4_tx.status.state = e == LAP_RX_EAGAIN       ? LAP_IO_QUEUED
-                              : e == LAP_IO_ECANCELLED ? LAP_IO_CANCELLED
-                              : e < 0                  ? LAP_IO_FAILED
-                                                       : LAP_IO_RUNNING;
-        }
-        ul();
-    }
-    if (p4_w.tx_id) {
-        int e = be->tx_poll();
-        if (e) {
-            lk();
-            if (valid(p4_w.tx_id, p4_tx.id) && !p4_tx.cancel) {
-                p4_tx.status.state = e < 0 ? LAP_IO_FAILED : LAP_IO_DONE;
-                p4_tx.status.error = e < 0 ? e : 0;
-            }
-            ul();
-            p4_w.tx_id = 0;
-            atomic_store(&p4_physical_tx, false);
-        }
-    }
+    int th = tx_service(be);
     int nh = 0;
 #if LAP_NFC
     /* NFC backend events are copied; no app callback reaches the RF task. */
@@ -1740,7 +1787,7 @@ bool ls_lap_io_service(void) {
         p4_tx.status.state!=LAP_IO_QUEUED && p4_tx.status.state!=LAP_IO_RUNNING)
         ls_lap_resource_claim(LS_LAP_LEASE_PACKET,false);
     ul();
-    return lr_busy || id || rh || th || nh || (dh && ds == LAP_IO_QUEUED) || p4_w.file || p4_w.opened;
+    return burst_pending || lr_busy || id || rh || th || nh || (dh && ds == LAP_IO_QUEUED) || p4_w.file || p4_w.opened;
 }
 
 #include "ls_lap_usage.h"

@@ -5,6 +5,7 @@ right button on a row, the table saved as CSV, and the handheld's own pages
 prints and the file the click leaves on the card."""
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 
@@ -96,6 +97,9 @@ assert csv[1].startswith('A77000,N55EM,3500,-900,120,140,') and ',7700,EMERGENCY
 c = run('page', OPEN + ',@enter,~3')
 assert ' File  View  Window  Help' in c[1]          # the desk's bar, where the app's own was
 assert 'A1B2C3' in c[3] and 'CALLSIGN' in c[4] and 'RX CRC' in c[row_of(c, 'RX CRC')]
+# Only the links that heard it, as ages; never "-1s". The chart carries its ft scale.
+assert re.search(r'1090 \d+s ago', c[row_of(c, 'SOURCE')]) and not has(c, '-1s')
+assert has(c, '33600 ft') and has(c, '34375 ft')
 c = run('pageback', OPEN + ',@enter,~2,@esc,~2')
 assert ' Receiver  View  Aircraft' in c[1]
 c = run('maponly', OPEN + ',+v,~3')
@@ -112,4 +116,19 @@ assert ' Receiver  View  Aircraft' in c[1]
 c = run('narrow', '!adsb,~10', grid='100x34')   # opens maximized at this size (11-20 presets); no ^
 assert 'Maximized 98x28' in c[30]
 assert 'MINI MAP' not in c[4] and has(c, 'THIS ONE') and has(c, 'from here')
+
+# The handheld list, waiting on a radio another app has: the busy line gets a
+# key to RADIOS (tap or x), where that app's STOP is; idle, x does nothing.
+def hand(name, args, **env):
+    e = dict(os.environ, **env)
+    out = subprocess.run([str(sim), 'adsb', '-e', *args, '-d', '-o', str(work / (name + '.bmp'))],
+                         capture_output=True, text=True, check=True, cwd=work, env=e).stdout
+    return {int(l[:4]): l[4:] for l in out.splitlines() if l[:4].strip().isdigit()}
+BUSY = {'LSSIM_ADSB_STATUS': 'radio busy: retrying'}
+c = hand('busy', [], **BUSY)
+y = row_of(c, 'RADIOS: who has it  x')
+assert has(c, 'radio busy: retrying')
+assert 'RADIOS' in hand('busytap', ['-x', '%d:%d,~2' % (c[y].index('RADIOS') + 1, y)], **BUSY)[0]
+assert 'RADIOS' in hand('busyx', ['-k', 'x', '-f', '4'], **BUSY)[0]
+assert 'ADSB' in hand('idlex', ['-k', 'x', '-f', '4'])[0] and not has(hand('idle', []), 'RADIOS:')
 print('ADS-B desk: ok')

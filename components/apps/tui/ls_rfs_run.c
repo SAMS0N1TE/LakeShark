@@ -148,10 +148,12 @@ const char *ls_rfs_src_detail(ls_rfs_src_t s)
     case LS_RFS_SRC_RTL:    return "25 kHz at each channel centre, dB re full scale";
     case LS_RFS_SRC_HACKRF: return "25 kHz at each channel centre, dB re full scale";
     case LS_RFS_SRC_LORA:   return "carrier RSSI on each channel, dBm";
-    case LS_RFS_SRC_SWEEP:  return "RSSI sweep across the plan, loudest bin per channel, dBm";
-    case LS_RFS_SRC_LR_IQ:  return "125 kHz IQ looks, channel power, dB re full scale";
+    /* These three are RADIO picker rows beside their names: about 30
+       columns in portrait, or they are cut mid-word. */
+    case LS_RFS_SRC_SWEEP:  return "RSSI sweep, loudest bin, dBm";
+    case LS_RFS_SRC_LR_IQ:  return "125 kHz IQ power, dBFS";
     case LS_RFS_SRC_CC1101: return "keyboard-board RSSI on each channel, dBm";
-    case LS_RFS_SRC_SIM:    return "pretend transmitters around the simulated walk";
+    case LS_RFS_SRC_SIM:    return "pretend TXs on a pretend walk";
     default:                return "";
     }
 }

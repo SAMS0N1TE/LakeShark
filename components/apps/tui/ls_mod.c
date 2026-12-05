@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "core/ls_base64.h"
 #include "core/ls_fetch.h"
 #include "core/ls_nvs_safe.h"
 #include "esp_attr.h"
@@ -635,8 +636,77 @@ static bool s_touch(int i, int col, int row) {
     return r && screens[i].entered && r->touch ? r->touch(col, row) : false;
 }
 
+/* `mod put <id>`, `mod data <base64>` lines, `mod end`: a module over the
+   console, for a board whose firmware's modules are not on the server (a
+   development build). Only the exact file this firmware lists is kept (its
+   size and SHA-256), the same check a download gets. */
+static struct {
+    int m;
+    uint8_t *buf;
+    uint32_t got;
+} s_put = {.m = -1};
+static void put_drop(void) {
+    heap_caps_free(s_put.buf);
+    s_put.buf = NULL;
+    s_put.m = -1;
+    s_put.got = 0;
+}
+static int put_command(int argc, char **argv) {
+    if (!strcmp(argv[1], "put")) {
+        put_drop();
+        const int m = argc >= 3 ? mod_index(argv[2]) : -1;
+        if (m < 0) { printf("mod: put: unknown module\n"); return 1; }
+        if (mods[m].fetching || mods[m].state == M_LOADED) {
+            printf("mod: put: %s is %s; reboot first\n", argv[2], mods[m].fetching ? "downloading" : "loaded");
+            return 1;
+        }
+        s_put.buf = heap_caps_malloc(LS_MODS[m].size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_put.buf) { printf("mod: put: out of memory\n"); return 1; }
+        s_put.m = m;
+        printf("mod: put %s %u bytes\n", LS_MODS[m].id, (unsigned)LS_MODS[m].size);
+        return 0;
+    }
+    if (s_put.m < 0) { printf("mod: no put in progress\n"); return 1; }
+    const uint32_t size = LS_MODS[s_put.m].size;
+    if (!strcmp(argv[1], "data")) {
+        size_t n = 0;
+        uint8_t chunk[192];
+        if (argc != 3 || !ls_base64_decode(argv[2], chunk, sizeof chunk, &n) || n > size - s_put.got) {
+            printf("mod: data: bad chunk at %u, put dropped\n", (unsigned)s_put.got);
+            put_drop();
+            return 1;
+        }
+        memcpy(s_put.buf + s_put.got, chunk, n);
+        s_put.got += (uint32_t)n;
+        printf("mod: %u\n", (unsigned)s_put.got);
+        return 0;
+    }
+    /* end */
+    const int m = s_put.m;
+    uint8_t sha[32];
+    bool ok = s_put.got == size && mbedtls_sha256(s_put.buf, size, sha, 0) == 0 && !memcmp(sha, LS_MODS[m].sha, 32);
+    if (!ok) {
+        printf("mod: end: %s, nothing written\n", s_put.got != size ? "size differs" : "SHA-256 differs from this firmware's");
+        put_drop();
+        return 1;
+    }
+    ok = write_module(m, s_put.buf, size);
+    if (ok) {
+        mods[m].state = M_STORED;
+        mods[m].fails = 0;
+        mods[m].fetched_bad = false;
+        mods[m].why[0] = 0;
+        stamp_when_complete();
+    }
+    printf("mod: %s %s\n", LS_MODS[m].id, ok ? "stored" : "write failed");
+    put_drop();
+    return ok ? 0 : 1;
+}
+
 int ls_mod_command(int argc, char **argv) {
     static const char *const STATE[] = {"unchecked", "stored", "absent", "loaded", "failed"};
+    if (argc >= 2 && (!strcmp(argv[1], "put") || !strcmp(argv[1], "data") || !strcmp(argv[1], "end")))
+        return put_command(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "load")) {
         const int m = mod_index(argv[2]);
         if (m >= 0 && mods[m].state == M_FAILED)

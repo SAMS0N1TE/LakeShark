@@ -107,6 +107,14 @@ bool rec_watch_start(void)
     rec_decode_ook24(pulse,100,&state.decoded[0]);
     return true;
 }
+/* When capture i was last heard: in this boot or an earlier one, at ms since
+   that boot - for the lists that say "4 min ago" or "earlier boot". */
+void rec_watch_sim_event_heard(int i,bool this_boot,uint64_t ms)
+{
+    if(i<0 || i>=state.count)return;
+    state.event[i].last_boot=this_boot?state.boot_id:state.boot_id+1;
+    state.event[i].last_ms=ms;
+}
 static bool sim_loading,sim_refuse_off;
 /* A stop the runtime refuses: the worker not ready or a request in flight. */
 void rec_watch_sim_refuse_off(bool refuse){sim_refuse_off=refuse;}

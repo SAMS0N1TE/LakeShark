@@ -70,10 +70,17 @@ static volatile int              s_volume = 100;
 static volatile speech_result_t s_sync_result;
 static speech_stats_t    s_stats;
 
+/* A second listener for everything spoken (radio B's FM voice gateway puts
+   it on the air): 16 kHz PCM, called in the speech task, must not block. */
+static void (*volatile s_tap)(const int16_t *pcm16k, int n);
+void speech_set_tap(void (*tap)(const int16_t *pcm16k, int n)) { s_tap = tap; }
+
 static bool speech_sink(const int16_t *pcm, int n, void *ctx)
 {
     speech_job_t *j = (speech_job_t *)ctx;
     if (j->gen != __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE)) { j->stopped = true; return false; }
+    void (*const tap)(const int16_t *, int) = s_tap;
+    if (tap) tap(pcm, n);
 
     /* The speech level is not applied here: audio_out applies it after the
        equalizer, whose leveler would otherwise undo it. */

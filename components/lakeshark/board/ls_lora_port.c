@@ -60,7 +60,11 @@ void ls_lora_port_board(ls_lora_port_t *out)
 #else
     out->irq_dio = LS_LORA_PORT_NONE;
 #endif
+#if defined(CONFIG_LS_LRB) && CONFIG_LS_LRB
+    out->tcxo_code = 3;             /* 2.2 V: the dual-LR build's Ebyte E80 modules */
+#else
     out->tcxo_code = 7;             /* 3.3 V, as the board's module wants */
+#endif
 #ifdef LS_BOARD_LR20XX_RFSW_TABLE
     static const struct { uint8_t dio, config; } rfsw[] = { LS_BOARD_LR20XX_RFSW_TABLE };
     for (size_t i = 0; i < sizeof(rfsw) / sizeof(rfsw[0]) && i < LS_LORA_PORT_RFSW_MAX; i++) {
@@ -540,6 +544,20 @@ const ls_lora_port_t *ls_lora_port(void)
     if (!s_port_read) {
         ls_lora_port_t p;
         if (!ls_lora_port_saved(&p) || !p.header) ls_lora_port_board(&p);
+#if defined(CONFIG_LS_LRB) && CONFIG_LS_LRB && defined(CONFIG_LS_LRA_IRQ) && CONFIG_LS_LRA_IRQ >= 0
+        /* The dual-LR bench: the main module's interrupt DIO wired by the build,
+           not the pin table (no settings write needed) */
+        if (p.irq_gpio < 0) {
+            p.irq_gpio = CONFIG_LS_LRA_IRQ;
+            p.irq_dio = CONFIG_LS_LRA_IRQ_DIO;
+            /* the Nano's table drives DIO8 as an RF switch; on the E80 nothing
+               needs it, and the interrupt DIO must be only that */
+            uint8_t n = 0;
+            for (uint8_t i = 0; i < p.rfsw_n; i++)
+                if (p.rfsw[i].dio != CONFIG_LS_LRA_IRQ_DIO) p.rfsw[n++] = p.rfsw[i];
+            p.rfsw_n = n;
+        }
+#endif
         s_port = p;
         __atomic_store_n(&s_port_read, true, __ATOMIC_RELEASE);
     }

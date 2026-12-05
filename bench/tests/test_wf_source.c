@@ -662,6 +662,8 @@ LS_CASE(am_presets_keep_live_mode_and_publish_the_selected_range)
         LS_EQ_INT(0, g_scan_restarts);
     }
     LS_EQ_STR("26.965-27.405", ls_wf_preset_detail(LS_WF_SRC_FM, 9));
+    /* A NOAA channel is one frequency, not 162.400-162.400. */
+    LS_EQ_STR("162.400 MHz", ls_wf_preset_detail(LS_WF_SRC_FM, 11));
 }
 
 static ls_wf_tune_fn test_tuner;

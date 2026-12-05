@@ -16,6 +16,8 @@ static uint32_t s_hz = 912600000u;
 bool rec_ism_listen(const uint32_t *hz, int n, uint32_t dwell_ms)
 {
     (void)dwell_ms;
+    /* LSSIM_METERS_HELD=1: REC cannot retune, as when another app holds the SDR. */
+    if (hz && n > 0 && getenv("LSSIM_METERS_HELD")) return false;
     if (hz && n > 0) s_hz = hz[0];
     return true;
 }

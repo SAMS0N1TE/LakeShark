@@ -141,6 +141,12 @@ static void mac_text(char out[18], const uint8_t *m) {
     snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 static const char *label(const host_t *h) { return h->name[0] ? h->name : h->ssdp; }
+/* Where to go when there is no network: LINK joins Wi-Fi; a board with a
+   wired port (lap_net_info answers for it) can also take the cable. */
+static bool has_cable(void) {
+    lap_net_info_t e = {.size = sizeof(e), .version = 1};
+    return lap_net_info(LAP_NETIF_ETH, &e) == 0 && e.kind == LAP_NETIF_ETH;
+}
 
 /* ---- hosts ------------------------------------------------------------------- */
 static host_t *host(uint32_t ip, bool add) {
@@ -187,7 +193,7 @@ static void start_scan(void) {
     lap_net_info(LAP_NETIF_ACTIVE, &net);
     uint32_t m;
     if (!net.link_up || !parse_ip(net.ip, &self_ip) || !parse_ip(net.mask, &m)) {
-        say("No network: join Wi-Fi first");
+        say(has_cable() ? "No network: plug in, or join Wi-Fi in LINK (W)" : "No network: join Wi-Fi in LINK (W)");
         return;
     }
     mask = m | 0xFFFFFF00u;                 /* a /24 at most: 254 addresses */
@@ -327,6 +333,12 @@ static void scan_step(void) {
 /* ---- port scan ------------------------------------------------------------------ */
 static void ports_start(host_t *h) {
     for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) lap_tcp_close(conn[i].h), conn[i].h = -1;
+    /* a scan cut short by this one stops where it was: its knocking ports
+       go back to untried, so it never reads "30/30 scanning" for ever */
+    if (target && target != h && target->scanned == 1) {
+        for (int p = 0; p < NPORTS; p++) if (target->port[p] == P_TRYING) target->port[p] = P_NONE;
+        target->scanned = 3;
+    }
     target = h;
     memset(h->port, 0, sizeof(h->port));
     h->scanned = 1;
@@ -447,13 +459,14 @@ static void header(void) {
     }
     put(x, 3, w, LAP_UI_DIM, "%d up  %d named  %d with open ports", found, named, open);
     snprintf(t, sizeof(t), "%d HOSTS", found);
-    int cx = lap_ui_chip(x, 4, scanning ? "SWEEP" : "READY", scanning, LAP_UI_LIVE);
+    int cx = lap_ui_chip(x, 4, scanning ? "SWEEP" : net.link_up ? "READY" : "NO NET", scanning || !net.link_up,
+                         net.link_up ? LAP_UI_LIVE : LAP_UI_ALARM);
     cx = lap_ui_chip(cx, 4, t, found > 0, LAP_UI_VALUE);
     if (target && target->scanned == 1) lap_ui_chip(cx, 4, "PORTS", true, LAP_UI_WARN);
 }
 /* The subnet as a strip, each cell a few addresses: . not asked yet, :
-   asked, o a host, @ the gateway. A cursor walks it: the sweep's place while
-   it runs, a slow patrol after. */
+   asked, o a host, @ the gateway. A cursor marks the sweep's place while it
+   runs; at rest nothing moves (no motion without data). */
 static void subnet_strip(int y) {
     const int x0 = X0 + 6, n = W - X0 - x0;
     put(X0, y, 5, LAP_UI_DIM, "SWEEP");
@@ -470,14 +483,13 @@ static void subnet_strip(int y) {
     }
     uint32_t at = 0;
     if (scanning) at = arp_next + 1 < span ? arp_next : order_n && ping_next ? order[ping_next - 1] - base : arp_next;
-    const int cur = scanning ? (int)((uint64_t)(at ? at - 1 : 0) * (uint64_t)cells / total)
-                             : nhosts ? (int)(now / 250 % (unsigned)cells) : -1;
+    const int cur = scanning ? (int)((uint64_t)(at ? at - 1 : 0) * (uint64_t)cells / total) : -1;
     for (int c = 0; c < cells; c++) {
         const uint32_t lo = 1 + (uint32_t)((uint64_t)c * total / (uint64_t)cells);
         const bool asked = !scanning ? nhosts > 0 : arp_next > lo;
         int16_t ch = st[c] == 3 ? '@' : st[c] == 2 ? 'o' : asked ? ':' : '.';
         uint8_t a = st[c] == 3 ? hue(LAP_UI_VALUE) : st[c] == 2 ? hue(LAP_UI_LIVE) : asked ? hue(LAP_UI_FRAME) : LAP_UI_FAINT;
-        if (c == cur) a = scanning ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : LAP_ATTR(LAP_BLACK, LAP_CYAN);
+        if (c == cur) a = LAP_ATTR(LAP_BLACK, LAP_YELLOW);
         cell(x0 + c, y, ch, a);
     }
 }
@@ -485,7 +497,7 @@ static void progress(int y) {
     char a[64];
     unsigned total = span > 2 ? span - 2 : 0;
     snprintf(a, sizeof(a), "ARP %u/%u  PING %d/%d", (unsigned)(arp_next > total ? total : arp_next - (arp_next > 0)),
-             total, pinged, order_n ? order_n : (int)total - 1);
+             total, pinged, order_n ? order_n : total ? (int)total - 1 : 0);
     put(X0, y, W - X0 * 2, hue(LAP_UI_FRAME), "%s", a);
     char b[48];
     if (caps.hardware & LAP_HW_MDNS) snprintf(b, sizeof(b), "mDNS %d/%d  SSDP %d", mdns_i, NMDNS, ssdp_replies);
@@ -539,7 +551,8 @@ static void draw_list(void) {
         /* nothing yet: a dangling line and a question at its end */
         cell(tx, list_y, '|', hue(LAP_UI_FRAME));
         cell(tx, list_y + 1, now / 400 % 2 ? '?' : ' ', hue(LAP_UI_WARN));
-        put(tx + 3, list_y + 1, W - X0 - tx - 3, LAP_UI_TEXT, net.link_up ? "Tap SCAN to find hosts." : "Join a Wi-Fi network, then SCAN.");
+        put(tx + 3, list_y + 1, W - X0 - tx - 3, LAP_UI_TEXT, "%s", net.link_up ? "Tap SCAN to find hosts."
+            : has_cable() ? "Plug in or join Wi-Fi (LINK), then SCAN." : "Join Wi-Fi in LINK (W), then SCAN.");
         put(tx + 3, list_y + 2, W - X0 - tx - 3, LAP_UI_DIM, "Hosts branch off here as they answer.");
         return;
     }
@@ -611,7 +624,11 @@ static void draw_host(void) {
     y++;
     if (vis(y)) lap_hline(X0, y, W - X0 * 2, '-', hue(LAP_UI_FRAME));
     if (!h->scanned) put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS: tap PORTS ");
-    else put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS %d/%d %s ", h == target ? port_done : NPORTS,
+    else if (h->scanned == 3) {
+        int tried = 0;
+        for (int p = 0; p < NPORTS; p++) tried += h->port[p] != P_NONE;
+        put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS %d/%d stopped: PORTS again ", tried, NPORTS);
+    } else put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS %d/%d %s ", h == target ? port_done : NPORTS,
              NPORTS, h->scanned == 1 ? "scanning" : "done");
     y += 2;
     /* the thirty ports as a row of lamps: . not tried, ? knocking, O open, x closed, - no answer */
@@ -702,12 +719,14 @@ static void draw(void) {
     lap_clear(LAP_ATTR(LAP_WHITE, LAP_BLACK));
     lap_fill(0, 0, W, 1, ' ', LAP_ATTR(LAP_BLACK, LAP_CYAN));
     put(1, 0, W - 2, LAP_ATTR(LAP_BLACK, LAP_CYAN), view ? "LAN SCAN  host" : "LAN SCAN  %d hosts", nhosts);
-    const char *right = scanning ? " SCANNING " : target && target->scanned == 1 ? " PORTS " : " READY ";
-    put(W - (int)strlen(right) - 1, 0, 12, scanning || (target && target->scanned == 1) ? LAP_ATTR(LAP_BLACK, LAP_GREEN) : LAP_ATTR(LAP_BLACK, LAP_WHITE), "%s", right);
+    const char *right = scanning ? " SCANNING " : target && target->scanned == 1 ? " PORTS " : net.link_up ? " READY " : " NO NETWORK ";
+    put(W - (int)strlen(right) - 1, 0, 12, scanning || (target && target->scanned == 1) ? LAP_ATTR(LAP_BLACK, LAP_GREEN)
+        : net.link_up ? LAP_ATTR(LAP_BLACK, LAP_WHITE) : LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_RED), "%s", right);
     if (art) header();
     char title[48], ip[16];
     if (view && sel < nhosts) { ip_text(ip, hosts[sel].ip); snprintf(title, sizeof(title), "HOST %s", ip); }
-    else snprintf(title, sizeof(title), "MAP  %d hosts", alive_n());
+    else snprintf(title, sizeof(title), "MAP  %d hosts%s", alive_n(),     /* which port the sweep went out of */
+                  !net.link_up ? "" : net.kind == LAP_NETIF_ETH ? "  via Ethernet" : net.kind == LAP_NETIF_WIFI ? "  via Wi-Fi" : "");
     lap_ui_bezel(0, py, W, ph, title);
     if (view) draw_host(); else draw_list();
     const int sc = view ? hscroll : scroll, sm = view ? hsmax : smax;
@@ -741,7 +760,9 @@ static void act(char c) {
     } else if (c == 'p' && sel < nhosts) {
         ports_start(&hosts[sel]);
         if (!view) open_host();
-    } else if (c == 'w') save();
+    } else if (c == 'w') {
+        if (nhosts) save(); else say("Nothing to save yet: SCAN first");
+    }
     else if (c == 'h' && sel < nhosts) open_host();
 }
 static bool key(lap_key_t k, char ch) {
@@ -812,6 +833,6 @@ static void leave(void) {
     hosts = NULL; order = NULL;
 }
 
-LAP_APP(.id = "lan_scan", .name = "LAN SCAN", .sub = "hosts + ports", .version = "1.1.0",
+LAP_APP(.id = "lan_scan", .name = "LAN SCAN", .sub = "hosts + ports", .version = "1.1.1",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .flags = LAP_CAP_NETWORK,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

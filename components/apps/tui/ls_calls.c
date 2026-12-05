@@ -830,8 +830,9 @@ static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
     ls_safe_line(sf, r, y + 1,
                  filter ? "Nothing matches this filter" : "No recordings yet",
                  LS_ATTR_DIM);
-    if (ls_tui_compact())
-      y += 3; /* a desk window: the progress bar goes under the words */
+    /* The progress bar goes under the words, not over them: a blank row
+       when there is room, else straight below. */
+    y += y + 3 + 2 <= r.y + r.h ? 3 : 2;
   } else {
     call_name(&e->meta, name, sizeof(name));
     const char *alias = is_p25(&e->meta) ? tg_alias(e->meta.talkgroup) : NULL;

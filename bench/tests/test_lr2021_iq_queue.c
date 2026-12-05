@@ -39,20 +39,22 @@ int main(void)
 {
     lr2021_iq_queue q;uint8_t data[1280];memset(data,0x5a,sizeof(data));
     CHECK(lr2021_iq_queue_init(&q));CHECK(!lr2021_iq_queue_peek(&q));
-    CHECK(!lr2021_iq_queue_push(&q,data,3,0,0));
+    CHECK(!lr2021_iq_queue_push(&q,data,2,0,0));
+    CHECK(!lr2021_iq_queue_push8(&q,data,3,0,0));
     CHECK(!lr2021_iq_queue_push(&q,data,1284,0,0));
     /* Cross unsigned sequence wrap, filling and draining all slots repeatedly. */
     atomic_store(&q.read_index,UINT_MAX-3);atomic_store(&q.write_index,UINT_MAX-3);
     for(unsigned cycle=0;cycle<1000;cycle++) {
-        for(unsigned i=0;i<8;i++) {
+        uint64_t first = (uint64_t)cycle * LR2021_IQ_QUEUE_SLOTS * 320;
+        for(unsigned i=0;i<LR2021_IQ_QUEUE_SLOTS;i++) {
             data[0]=(uint8_t)i;
-            CHECK(lr2021_iq_queue_push(&q,data,1280,(uint64_t)cycle*2560+i*320,cycle));
+            CHECK(lr2021_iq_queue_push(&q,data,1280,first+i*320,cycle));
         }
         CHECK(!lr2021_iq_queue_push(&q,data,4,0,9999));
-        for(unsigned i=0;i<8;i++) {
+        for(unsigned i=0;i<LR2021_IQ_QUEUE_SLOTS;i++) {
             const lr2021_iq_block *b=lr2021_iq_queue_peek(&q);
             CHECK(b && b->bytes==1280 && b->generation==cycle && b->data[0]==i && b->data[1279]==0x5a);
-            CHECK(b->first_pair==(uint64_t)cycle*2560+i*320);
+            CHECK(b->first_pair==first+i*320);
             lr2021_iq_queue_release(&q);
         }
         CHECK(!lr2021_iq_queue_peek(&q));lr2021_iq_queue_release(&q);

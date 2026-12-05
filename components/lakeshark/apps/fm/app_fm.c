@@ -173,14 +173,16 @@ _Static_assert(FM_RTL_RATE == AIS_SAMPLE_RATE, "AIS channel filters require 256 
 _Static_assert(FM_AUDIO_RATE == APRS_SAMPLE_RATE, "APRS needs FM audio at 16 kHz");
 _Static_assert(FM_AUDIO_RATE == SAME_SAMPLE_RATE, "SAME needs FM audio at 16 kHz");
 
-/* HF: AM mode below 30 MHz, and any SSB, CW or SAM, runs hf_demod.c
-   (fm_hf.h). The radio is tuned FM_HF_LO_OFFSET_HZ beside the dial so the
-   dongle's DC spike and the noise close to it fall outside the channel; the
-   demodulator mixes the dial back to 0 Hz. */
+/* The AM family - AM, SAM, USB, LSB, CW, DSB - runs hf_demod.c on an SDR at
+   any frequency (fm_hf.h). The radio is tuned FM_HF_LO_OFFSET_HZ beside the
+   dial so the dongle's DC spike and the noise close to it fall outside the
+   channel; the demodulator mixes the dial back to 0 Hz. */
 #define FM_HF_LO_OFFSET_HZ 20000
 _Static_assert((int)FM_HF_AM == (int)HF_DEMOD_AM && (int)FM_HF_SAM == (int)HF_DEMOD_SAM &&
                (int)FM_HF_USB == (int)HF_DEMOD_USB && (int)FM_HF_LSB == (int)HF_DEMOD_LSB &&
-               (int)FM_HF_CW == (int)HF_DEMOD_CW, "fm_hf and hf_demod number modes alike");
+               (int)FM_HF_CW == (int)HF_DEMOD_CW && (int)FM_HF_DSB == (int)HF_DEMOD_DSB &&
+               (int)FM_HF_DEMOD_COUNT == (int)HF_DEMOD_COUNT,
+               "fm_hf and hf_demod number modes alike");
 _Static_assert(FM_RTL_RATE == HF_IN_RATE && FM_AUDIO_RATE == HF_OUT_RATE,
                "the HF demod runs on the FM rates");
 _Static_assert(HF_OUT_RATE == 16000u, "the HF audio feeds fm_sstv_audio, which takes 16 kHz");
@@ -212,10 +214,92 @@ static void fm_hf_configure(void)
     const hf_demod_cfg_t cfg = {
         .mode = (hf_demod_mode_t)h->demod, .filter_hz = fm_hf_filter_hz(h),
         .tune_hz = s_hf_tune_hz, .rit_hz = h->rit_hz, .cw_pitch_hz = h->pitch_hz,
+        .cw_lower = h->cw_lower != 0,
         .agc = (hf_agc_t)h->agc, .nb = (hf_nb_t)h->nb,
     };
     if (!s_hf_ready) { hf_demod_init(&s_hf); s_hf_ready = true; }
     hf_demod_set(&s_hf, &cfg);
+}
+
+/* The AM family on the LR2021, plain AM aside (fm_lr_demod_am keeps that):
+   SAM, USB, LSB, CW and DSB run the same hf_demod.c as an SDR, in their own
+   PSRAM state on the LR owner task. The chip hands 125k IQ16 with the dial
+   at 0 Hz; a linear interpolator lifts it to hf_demod's 256k. Its images sit
+   62 kHz and more from the dial, far outside hf_demod's first lowpass. The
+   chip's receive LO tunes exactly: the 128-word frequency grid is a
+   transmit-only limit (measured 12-04), so nothing here corrects for it.
+   What does put a sideband off is the crystal - about -0.23 ppm on the LR
+   T-Display, some -211 Hz at 915 MHz - and the clarifier takes that out. */
+static EXT_RAM_BSS_ATTR hf_demod_t s_hf_lr;
+#define FM_LR_HF_CHUNK 64                       /* input pairs per pass   */
+static EXT_RAM_BSS_ATTR float s_hf_lr_iq[2 * (FM_LR_HF_CHUNK * 256 / 125 + 4)];
+static bool     s_hf_lr_ready, s_hf_lr_have;
+static uint32_t s_hf_lr_gen;
+static float    s_hf_lr_i, s_hf_lr_q, s_hf_lr_frac, s_hf_lr_dci, s_hf_lr_dcq;
+
+static bool fm_lr_hf_wanted(void)
+{
+    return FM.mode == FM_MODE_AM && fm_hf_get()->demod != FM_HF_AM;
+}
+
+static void fm_lr_hf_configure(void)
+{
+    const fm_hf_settings_t *h = fm_hf_get();
+    s_hf_lr_gen = fm_hf_generation();
+    const hf_demod_cfg_t cfg = {
+        .mode = (hf_demod_mode_t)h->demod, .filter_hz = fm_hf_filter_hz(h),
+        .tune_hz = 0, .rit_hz = h->rit_hz, .cw_pitch_hz = h->pitch_hz,
+        .cw_lower = h->cw_lower != 0,
+        .agc = (hf_agc_t)h->agc, .nb = (hf_nb_t)h->nb,
+    };
+    if (!s_hf_lr_ready) { hf_demod_init(&s_hf_lr); s_hf_lr_ready = true; }
+    hf_demod_set(&s_hf_lr, &cfg);
+}
+
+static void fm_lr_hf_reset(void)
+{
+    if (s_hf_lr_ready) hf_demod_reset(&s_hf_lr);
+    s_hf_lr_have = false;
+    s_hf_lr_frac = 0.0f;
+}
+
+/* One block of LR IQ16 through hf_demod; returns PCM samples at 16 kHz. */
+static int fm_lr_hf_demod(const uint8_t *data, size_t bytes, bool dc_block,
+                          int16_t *pcm, int capacity)
+{
+    if (!s_hf_lr_ready || fm_hf_generation() != s_hf_lr_gen) fm_lr_hf_configure();
+    const size_t pairs = bytes / 4;
+    const float step = 125000.0f / (float)HF_IN_RATE;
+    int na = 0;
+    for (size_t k = 0; k < pairs;) {
+        const size_t end = k + FM_LR_HF_CHUNK < pairs ? k + FM_LR_HF_CHUNK : pairs;
+        size_t n = 0;
+        for (; k < end; ++k) {
+            const uint8_t *p = data + 4 * k;
+            float ci = (float)(int16_t)(p[0] | (p[1] << 8)) * (1.0f / 32768.0f);
+            float cq = (float)(int16_t)(p[2] | (p[3] << 8)) * (1.0f / 32768.0f);
+            if (dc_block) {
+                /* The narrow path's LO leakage at 0 Hz sits on the dial. */
+                s_hf_lr_dci += (ci - s_hf_lr_dci) * (1.0f / 8192.0f);
+                s_hf_lr_dcq += (cq - s_hf_lr_dcq) * (1.0f / 8192.0f);
+                ci -= s_hf_lr_dci;
+                cq -= s_hf_lr_dcq;
+            }
+            if (!s_hf_lr_have) { s_hf_lr_i = ci; s_hf_lr_q = cq; s_hf_lr_have = true; continue; }
+            while (s_hf_lr_frac < 1.0f) {
+                s_hf_lr_iq[2 * n]     = s_hf_lr_i + s_hf_lr_frac * (ci - s_hf_lr_i);
+                s_hf_lr_iq[2 * n + 1] = s_hf_lr_q + s_hf_lr_frac * (cq - s_hf_lr_q);
+                ++n;
+                s_hf_lr_frac += step;
+            }
+            s_hf_lr_frac -= 1.0f;
+            s_hf_lr_i = ci;
+            s_hf_lr_q = cq;
+        }
+        if (n && na < capacity)
+            na += hf_demod_cf32(&s_hf_lr, s_hf_lr_iq, n, pcm + na, capacity - na);
+    }
+    return na;
 }
 
 
@@ -703,6 +787,7 @@ static int64_t s_lr_stats_us;
 static void fm_lr_reset_chain(void)
 {
     fm_lr_reset(&s_lr_dsp);
+    fm_lr_hf_reset();
     fm_dsp_init(&s_dsp);
     ls_rx_head_reset(&s_head, LS_RX_RESET_GAP);
     FM.squelch_open = false;
@@ -754,7 +839,38 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         fm_lr_reset_chain();
         return;
     }
+    if (fm_lr_hf_wanted()) {
+        /* SAM, SSB, CW, DSB: the HF block of the SDR path, fed from here. */
+        int16_t hpcm[48];
+        const int na = fm_lr_hf_demod(data, bytes, s_lr_dsp.dc_block, hpcm, 48);
+        FM.hf_active = true;
+        FM.hf_level_db = hf_demod_level_dbfs(&s_hf_lr);
+        FM.hf_gain_db = hf_demod_gain_db(&s_hf_lr);
+        FM.hf_sam_hz = hf_demod_sam_offset_hz(&s_hf_lr);
+        FM.hf_blanked = hf_demod_blanked(&s_hf_lr);
+        FM.iq_level = fm_hf_meter(FM.hf_level_db) * 0.1f;
+        FM.squelch_open = FM.squelch_tenths == 0 ||
+                          (FM.iq_level * 1000.0f) >= (float)FM.squelch_tenths;
+        float ss = 0.0f;
+        for (int i = 0; i < na; ++i) ss += (float)hpcm[i] * hpcm[i];
+        FM.audio_level = na > 0 ? sqrtf(ss / na) / 8000.0f : 0.0f;
+        if (FM.squelch_tenths > 0 && FM.squelch_open && na > 0)
+            call_archive_audio(CALL_FM, FM.freq_hz, 0, 0, true, hpcm, (unsigned)na);
+        call_archive_gate(CALL_FM, FM.freq_hz, FM.squelch_open && FM.squelch_tenths > 0);
+        if (na > 0 && digi_sink_wanted())
+            digi_sink_push(hpcm, na, (int)HF_OUT_RATE, FM.freq_hz);
+        if (na > 0 && fm_sstv_wanted()) fm_sstv_audio(hpcm, na);
+        if (na > 0 && FM.squelch_open && scan_engine_audio_open()) {
+            uint32_t before = audio_drops_get();
+            audio_write_mono(hpcm, na);
+            FM.lr_audio_drops += audio_drops_get() - before;
+        }
+        ls_iq_control_set_streaming(&s_radio_control, true, LS_RADIO_OK);
+        ls_iq_control_note_tune_result(&s_radio_control, s_lr_hz, LS_RADIO_OK, s_lr_hz);
+        return;
+    }
     if (mode == FM_MODE_AM) {
+        FM.hf_active = false;
         /* AM voice: envelope, levelled, gated on carrier level like the SDR path. */
         int na = fm_lr_demod_am(&s_lr_dsp, &s_dsp, data, bytes, pcm, 44);
         FM.iq_level = s_dsp.iq_peak;
@@ -802,7 +918,9 @@ static void fm_lr_stop(void) { fm_lr_stop_capture(false); }
 static bool fm_lr_wanted(void)
 {
     const ls_rsel_job_t job = fm_radio_job();
-    return fm_lr_supported(FM.freq_hz, FM.mode) && !fm_hf_wanted(FM.freq_hz) &&
+    /* The whole AM family included: plain AM on fm_lr_demod_am, the rest on
+       hf_demod (fm_lr_hf_demod). Below 104 MHz the LR2021 hears nothing. */
+    return fm_lr_supported(FM.freq_hz, FM.mode) &&
         ls_lora_chip() == LS_LORA_CHIP_LR20XX &&
         (ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
 }
@@ -813,8 +931,12 @@ static void fm_lr_step(void)
     if (s_session) { ls_radio_iq_stop(s_session); ls_radio_release(s_session); s_session = NULL; }
     /* Data modes take the wide filter: a 1200 baud pager at 4.5 kHz deviation
        is about 11 kHz wide, right at the 12.5 kHz filter's edge. */
-    uint32_t channel = (FM.mode == FM_MODE_LISTEN || FM.mode == FM_MODE_AM) &&
-                       FM.lr_channel_hz == 12500 ? 12500 : 25000;
+    uint32_t channel = FM.mode == FM_MODE_LISTEN && FM.lr_channel_hz == 12500 ? 12500 : 25000;
+    /* Plain AM takes its filter as the channel: 6 kHz and under the 12.5k
+       one. The rest of the AM family filters in hf_demod and keeps 25k, so
+       a filter change never restarts the capture. */
+    if (FM.mode == FM_MODE_AM && !fm_lr_hf_wanted())
+        channel = fm_rx_filter_hz(FM_RX_AM) <= 6000 ? 12500 : 25000;
     if (s_lr_session) {
         lr_wf_stats st; lr_wf_get_stats(&st);
         FM.lr_lost_pairs = s_lr_lost + st.lost_pairs;
@@ -974,8 +1096,8 @@ static void fm_rx_run_once(void)
            included. When it stops, the check below puts the HF offset back
            if the dial it left wants one. */
         if (FM.mode == FM_MODE_AM) fm_air_poll(FM.freq_hz);
-        /* A demod change can move AM mode onto or off the HF chain (SSB on
-           2 m, plain AM back on airband): retune so the offset follows. */
+        /* AM mode always wants the HF chain; coming back from the channel
+           scanner, or into AM, retunes so the offset follows. */
         if (FM.mode == FM_MODE_SCAN || fm_air_running()) s_hf_on = false;
         else if (fm_hf_wanted(FM.freq_hz) != s_hf_on)
             ls_iq_control_request_tune(&s_radio_control, FM.freq_hz, false);
@@ -1337,8 +1459,27 @@ void lakeshark_fm_hf_tune(uint32_t hz);
 
 static void fm_hf_changed(void)
 {
-    /* The RIT is not in the word, so nudging it writes nothing. */
-    settings_set_fm_hf(fm_hf_pack(fm_hf_get()));
+    /* The RIT is in neither word, so nudging it writes nothing; each setter
+       skips a word that has not changed. */
+    const fm_hf_settings_t *h = fm_hf_get();
+    settings_set_fm_hf(fm_hf_pack(h));
+    settings_set_fm_rx(fm_hf_pack_rx(h));
+    /* NFM's filter is the LR2021's channel (fm_lr_step). */
+    FM.lr_channel_hz = h->nfm_narrow ? 12500 : 25000;
+}
+
+/* Each family keeps its own squelch, in RAM: NFM's gates on discriminator
+   noise, the AM family's on the dB meter, so one number means two different
+   things. The AM family starts open, which is how HF is listened to. */
+static int s_sql_am = 0, s_sql_fm = 30;
+
+static void fm_squelch_family(int from_mode, int to_mode)
+{
+    const bool from_am = from_mode == FM_MODE_AM, to_am = to_mode == FM_MODE_AM;
+    if (from_am == to_am) return;
+    const int now = s_squelch_req >= 0 ? s_squelch_req : FM.squelch_tenths;
+    if (from_am) s_sql_am = now; else s_sql_fm = now;
+    s_squelch_req = to_am ? s_sql_am : s_sql_fm;
 }
 
 static esp_err_t fm_read_saved_gain(void *ctx)
@@ -1356,7 +1497,16 @@ static void fm_defaults_once(void)
     aprs_options_load();
     ais_options_load();
     fm_hf_settings_t hf = *fm_hf_get();
-    if (fm_hf_unpack(settings_get_fm_hf(0), &hf)) fm_hf_load(&hf);
+    (void)fm_hf_unpack(settings_get_fm_hf(0), &hf);
+    if (!fm_hf_unpack_rx(settings_get_fm_rx(0), &hf)) {
+        /* Never saved: NFM and WFM shared the one FM step. */
+        for (int i = 0; i < FM_RX_STEPS; ++i) {
+            if (fm_rx_step_table(i) != settings_get_fm_step()) continue;
+            hf.step[FM_RX_NFM] = hf.step[FM_RX_WFM] = (uint8_t)(i + 1);
+        }
+    }
+    fm_hf_load(&hf);
+    FM.lr_channel_hz = hf.nfm_narrow ? 12500 : 25000;
     static const fm_hf_hooks_t hf_hooks = { fm_hf_changed, lakeshark_fm_hf_tune };
     fm_hf_install(&hf_hooks);
     fm_bcast_load();
@@ -1384,6 +1534,7 @@ static void fm_defaults_once(void)
         s_mode_freq[FM.mode] = settings_get_freq_mode(&FM_APP, FM.mode, fm_mode_default_freq(FM.mode));
         FM.freq_hz = FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : s_mode_freq[FM.mode];
     }
+    if (FM.mode == FM_MODE_AM) FM.squelch_tenths = s_sql_am;
 }
 
 LS_COLD static void fm_on_enter(void)
@@ -1518,6 +1669,7 @@ LS_COLD void lakeshark_fm_set_mode(int mode)
        that owner here so GUI, console and control-head selection all reach the
        same decoder. LISTEN remains composable with the scanner. */
     if (mode != FM_MODE_LISTEN && scan_engine_active()) scan_engine_stop();
+    fm_squelch_family((int)FM.mode, mode);
     fm_mode_handoff_request(&s_mode_handoff, (fm_mode_t)mode);
     /* With no receiver open nothing takes the request until one is, and the
        screen - and a pager on the LoRa chip, which needs no receiver at all -
@@ -2049,6 +2201,34 @@ void lakeshark_fm_hf_tune(uint32_t hz)
     }
     s_mode_freq[FM_MODE_AM] = hz;
     settings_set_freq_mode(&FM_APP, FM_MODE_AM, hz);
-    s_squelch_req = 0;
     lakeshark_fm_set_mode(FM_MODE_AM);
+}
+
+/* The receiver's mode, from fm_hf.h's one list: NFM and WFM are the LISTEN
+   and WFM modes, the AM family is AM mode with its demod. The frequency stays
+   where it is - a mode is how to listen, not where - so a station heard in
+   AM can be tried in SAM, or a 2 m carrier in USB, without retuning. */
+void lakeshark_fm_set_rx(int rx)
+{
+    if (rx < 0 || rx >= FM_RX_COUNT) return;
+    const int demod = fm_rx_demod(rx);
+    const int mode = rx == FM_RX_NFM ? FM_MODE_LISTEN
+                   : rx == FM_RX_WFM ? FM_MODE_WFM : FM_MODE_AM;
+    if (demod >= 0 && fm_hf_get()->demod != demod) fm_hf_set_demod(demod);
+    if ((int)FM.mode == mode) return;
+    const uint32_t hz = s_frequency_locked ? s_frequency_lock_hz : FM.freq_hz;
+    if (FM.mode != FM_MODE_SCAN && FM.mode != FM_MODE_AIS && hz >= LS_HF_MIN_HZ) {
+        s_mode_freq[mode] = hz;
+        settings_set_freq_mode(&FM_APP, mode, hz);
+    }
+    lakeshark_fm_set_mode(mode);
+}
+
+/* The mode the receiver is in now, -1 for a decoder mode (POCSAG, AIS ...). */
+int lakeshark_fm_rx(void)
+{
+    if (FM.mode == FM_MODE_LISTEN) return FM_RX_NFM;
+    if (FM.mode == FM_MODE_WFM) return FM_RX_WFM;
+    if (FM.mode == FM_MODE_AM) return fm_rx_of_demod(fm_hf_get()->demod);
+    return -1;
 }

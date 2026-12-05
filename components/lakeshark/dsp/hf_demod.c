@@ -112,7 +112,9 @@ LS_COLD static void apply_tuning(hf_demod_t *s)
         center = 0.5f * (float)(lo + hi);
         post = center;
     } else if (c->mode == HF_DEMOD_CW) {
-        post = (float)c->cw_pitch_hz;
+        /* CW-L turns the carrier down by the pitch: the real part is the same
+           tone, but a signal above the dial now falls in pitch. */
+        post = c->cw_lower ? -(float)c->cw_pitch_hz : (float)c->cw_pitch_hz;
     }
     s->pb_center_hz = center;
     /* Mixing down by the dial, the clarifier and the passband centre puts the
@@ -241,6 +243,13 @@ static int16_t demod_one(hf_demod_t *s, float yi, float yq)
         a = zi - s->dc;
         break;
     }
+    case HF_DEMOD_DSB:
+        /* The product detector with the BFO on the carrier: both sidebands
+           fold onto one audio band, and a carrier, if there is one, is the
+           DC the tracker takes off. */
+        s->dc += (yi - s->dc) * s->dc_k;
+        a = yi - s->dc;
+        break;
     default: {
         /* SSB and CW: turn the centred passband back up and take the real
            part. The other sideband was outside the lowpass. */

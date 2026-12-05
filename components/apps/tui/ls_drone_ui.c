@@ -183,7 +183,7 @@ static int header(tui_surface *sf, tui_rect a, int64_t now)
         put(sf, a, tx, a.y + 2, scanning_now(now), INK(TUI_CYAN));
     } else {
         put(sf, a, tx, a.y + 1, ls_tr("receive only, nothing sent"), LS_ATTR_DIM);
-        put(sf, a, tx, a.y + 2, ls_tr("W or OPTIONS to start"), INK(TUI_YELLOW));
+        put(sf, a, tx, a.y + 2, ls_tr("Tap WATCH or W to start"), INK(TUI_YELLOW));
     }
     if (!wide) {
         if (s_count == 1) snprintf(s, sizeof(s), "%s", ls_tr("1 link heard"));
@@ -572,6 +572,8 @@ static void find_page(tui_surface *sf, tui_rect a, int64_t now)
     snprintf(s, sizeof(s), ls_tr("%s  heard %.0fs ago  %u/%u"), conf_word(e->confidence), (now - e->last_us) / 1e6,
              (unsigned)s_pick + 1, (unsigned)s_count);
     put(sf, a, a.x + 2, a.y + 2, s, BRIGHT(hue));
+    /* A tap anywhere here steps to the next link (touch()): say so. */
+    if (s_count > 1) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
     if (e->link_rate_hz) {
         snprintf(s, sizeof(s), "%u Hz  %u channels  %u/100", e->link_rate_hz,e->link_channels,e->link_score);
         put(sf, a, a.x + 2, a.y + 4, s, BRIGHT(hue));

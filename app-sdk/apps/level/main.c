@@ -146,7 +146,9 @@ static void glass(int x, int y, int w, int h, bool live)
     const lap_chip_t left[] = { { "CHANNEL", true, LAP_CYAN }, { "12.5k", true, LAP_CYAN }, { "READ", false, LAP_WHITE },
                                 { rd, true, LAP_YELLOW } };
     const lap_chip_t right[] = { { live ? "LIVE" : s.ran ? "HELD" : "IDLE", live, live ? LAP_GREEN : LAP_WHITE } };
-    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, left, 4, right, 1);
+    /* A narrow column (landscape) leaves out READ 2 ms, which SINCE START
+       says too, so LIVE / HELD / IDLE keeps its place on the right. */
+    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, left, w < 40 ? 2 : 4, right, 1);
 }
 
 /* NOW in big figures, the last second beside it. Six rows. */
@@ -385,7 +387,7 @@ static void leave(void)
     stop();                         /* the board would do it anyway */
 }
 
-LAP_APP(.id = "level", .name = "CARRIER LEVEL", .sub = "signal level", .version = "1.1",
+LAP_APP(.id = "level", .name = "CARRIER LEVEL", .sub = "signal level", .version = "1.1.1",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_GREEN, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "      .   ", "     ##   ", "   ####   ", " ######   ", "__________", " CARRIER  " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

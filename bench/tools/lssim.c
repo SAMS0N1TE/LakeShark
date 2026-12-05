@@ -269,7 +269,7 @@ static const ls_app_t APPS[] = {
       LS_APP_MAIN, &ls_scr_home, NULL, &ls_doc_home },
     { "p25",  "P25",  "trunking",  LS_ICON_TOWER, TUI_GREEN,
       LS_APP_MAIN, &ls_scr_p25, NULL, &ls_doc_p25 },
-    { "fm",   "FM",   "analogue",  LS_ICON_WAVE,  TUI_YELLOW,
+    { "fm",   "RECEIVER", "AM FM SSB CW", LS_ICON_WAVE, TUI_YELLOW,
       LS_APP_MAIN, &ls_scr_fm, NULL, &ls_doc_fm },
     { "adsb", "ADSB", "aircraft",  LS_ICON_PLANE, TUI_MAGENTA,
       LS_APP_MAIN, &ls_scr_adsb, NULL, &ls_doc_adsb },
@@ -917,6 +917,8 @@ static void feed_adsb(void)
         a->good_msg_count = a->msg_count - (int)i;
         a->crc_err_count  = (int)i;
         a->last_seen_us   = now - (int64_t)SEED[i].age_s * 1000000LL;
+        a->sources        = 1;                 /* heard on 1090, like a real track */
+        a->source_seen_us[0] = a->last_seen_us;
         a->pos_ts_us      = a->pos_valid ? a->last_seen_us : 0;
         a->first_seen_us  = a->last_seen_us - 120 * 1000000LL;
         a->altitude_valid = a->velocity_valid = a->heading_valid = a->vert_rate_valid = true;
@@ -2320,6 +2322,13 @@ int main(int argc, char **argv)
     }
     if (route_path && !ls_route_live_load(route_path,false)) {
         fprintf(stderr,"lssim: cannot load route %s\n",route_path);return 1;
+    }
+    /* LSSIM_COMPASS_TARGET=lat,lon: a GO TO target, as SET leaves one. */
+    if (getenv("LSSIM_COMPASS_TARGET")) {
+        extern void ls_compass_set_target(double lat, double lon, const char *name);
+        double lat = 0, lon = 0;
+        if (sscanf(getenv("LSSIM_COMPASS_TARGET"), "%lf,%lf", &lat, &lon) == 2)
+            ls_compass_set_target(lat, lon, "Sim target");
     }
     if (getenv("LSSIM_RS41")) {
         extern void lssim_seed_rs41(void);

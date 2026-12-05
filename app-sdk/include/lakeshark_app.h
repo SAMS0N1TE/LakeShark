@@ -31,8 +31,8 @@
 extern "C" {
 #endif
 
-/* The API an app declares. Firmware with API 2.10 runs every 1.x app (1.0 to
-   1.3) and every 2.0 through 2.10 app; older firmware refuses a
+/* The API an app declares. Firmware with API 2.12 runs every 1.x app (1.0 to
+   1.3) and every 2.0 through 2.12 app; older firmware refuses a
    newer app with a clear message. An app that wants to keep running on 1.3
    firmware (2.18 / 2.19) defines LAP_TARGET_API_1 before including this
    header: it is then built as a 1.3 app and the 2.x calls are not declared.
@@ -46,7 +46,9 @@ extern "C" {
    LAP_TARGET_API_26 builds for 2.6 firmware: the 2.7 calls are not declared.
    LAP_TARGET_API_27 builds for 2.7 firmware: the 2.8 calls are not declared.
    LAP_TARGET_API_28 builds for 2.8 firmware: the 2.9 calls are not declared.
-   LAP_TARGET_API_29 builds for 2.9 firmware. LAP_TARGET_API_210 selects 2.10, the default.
+   LAP_TARGET_API_29 builds for 2.9 firmware: the 2.10 calls are not declared.
+   LAP_TARGET_API_210 builds for 2.10 firmware: the 2.11 call is not declared.
+   LAP_TARGET_API_211 builds for 2.11 firmware: the 2.12 calls are not declared.
    API 2.5 games/assets: include lib/lap_assets.h, lap_game.h, lap_music.h.
    These helpers compile into the app and add no firmware imports. PNG assets
    use caller-owned bounded arenas; SD reads and PCM use existing services. */
@@ -133,7 +135,8 @@ extern "C" {
 #define LAP_API_27 1
 #define LAP_API_28 1
 #define LAP_API_29 1
-#else /* LAP_TARGET_API_210 or the default */
+#elif defined(LAP_TARGET_API_210)
+/* API 2.10: LR2021 multi-channel LoRa scan, 802.15.4 receive, chip RSSI sweep. */
 #define LAP_API_MAJOR 2
 #define LAP_API_MINOR 10
 #define LAP_API_21 1
@@ -146,6 +149,40 @@ extern "C" {
 #define LAP_API_28 1
 #define LAP_API_29 1
 #define LAP_API_210 1
+#elif defined(LAP_TARGET_API_211)
+/* API 2.11: LR2021 frequency correction and transmit grid in
+   lap_radio_info2_t (version 2), LR2021 lap_tx_* apply the transmit
+   offset, lap_rx_route reports the receive route. */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 11
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#else /* LAP_TARGET_API_212 or the default */
+/* API 2.12: triggered burst capture (lap_burst_*), raw-bit transmit
+   (lap_tx_bits), the second LR2021 of a dual-radio board in the radio list. */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 12
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
 #endif
 #define LAP_MAGIC     0x3150414Cu   /* "LAP1" */
 
@@ -690,7 +727,8 @@ enum {
     LAP_RX_ENOMEM = -9,
 };
 #define LAP_GAIN_AUTO (-32768)
-#define LAP_RX_WIDE 1u              /* lap_rx_config_t.flags: LR2021 wide mode (576k front end, 125k out) */
+#define LAP_RX_WIDE 1u              /* lap_rx_config_t.flags: LR2021 wide mode (576k front end, 125k out);
+                                       API 2.11 lap_rx_route says which route actually runs */
 #define LAP_RX_SPECTRUM_ONLY 2u     /* no I/Q queue: only lap_rx_spectrum lines (cheapest at wide rates) */
 typedef struct {
     uint64_t center_hz;
@@ -1337,8 +1375,24 @@ enum { LAP_RX_CTL_BIAS_T, LAP_RX_CTL_PPM, LAP_RX_CTL_AGC, LAP_RX_CTL_OFFSET,
        LAP_RX_CTL_ANTENNA, LAP_RX_CTL_TUNE, LAP_RX_CTL_GAIN, LAP_RX_CTL_RATE,
        LAP_RX_CTLS };
 typedef struct { uint64_t min_hz, max_hz; } lap_radio_range_t;
+/* API 2.11: where lap_radio_info2_t.rx_ppb comes from. */
+enum {
+    LAP_CORR_NONE = 0,          /* no correction is set: rx_ppb is 0 */
+    LAP_CORR_SAVED = 1,         /* the board's saved value (console `lora lrfcorr`: measured on an
+                                   LTE tower with `lora lrcell`, learned from a reference board
+                                   or typed in); higher values are kept for firmware that records which */
+};
+/* API 2.11: lap_radio_info2_t.freq_flags. */
+enum {
+    LAP_FREQ_TX_GRID = 1,       /* transmit carriers sit on a grid of tx_step_hz: packet, FSK, OOK
+                                   and LoRa transmit takes the nearest line, at most tx_step_hz / 2 off */
+    LAP_FREQ_TX_IQ_EXACT = 2,   /* lap_tx_iq and I/Q replay turn the samples by the rest, so
+                                   the carrier lands on the frequency asked */
+    LAP_FREQ_WARMING = 4,       /* booted under 5 minutes ago: the crystal may still be moving
+                                   (an LR2021 read 0.04 ppm lower in its first minutes) */
+};
 typedef struct {
-    uint16_t size, version; /* returned size, version=1 */
+    uint16_t size, version; /* returned size; version 1 (504 bytes) or 2 (API 2.11, 520 bytes) */
     uint32_t controls;      /* 1 << LAP_RX_CTL_*; only actually supported controls */
     char id[32], owner[24];
     uint8_t present, busy, frequency_count, rate_count;
@@ -1347,10 +1401,24 @@ typedef struct {
     lap_radio_range_t rates[LAP_RADIO_RANGES_MAX];
     int16_t gains[LAP_RADIO_GAINS_MAX]; /* tuner steps, tenths dB; not an envelope */
     int32_t values[LAP_RX_CTLS]; /* last successfully applied front-end values */
+    /* Version 2 (API 2.11) appends the frequency correction in force. The
+       board applies it to every receive and transmit tune, so an app always
+       asks for the nominal frequency. Filled for the LR2021; other radios
+       report LAP_CORR_NONE and zeros (a USB SDR's ppm is values[LAP_RX_CTL_PPM]). */
+    int32_t rx_ppb;         /* reference error the receiver measured, parts per billion,
+                               + when the crystal runs fast */
+    int32_t tx_offset_ppb;  /* how far the transmitter runs above that; lap_tx_* asks this much lower */
+    float tx_step_hz;       /* transmit synthesizer step (LR2021: 1e6 / 8192 = 122.07 Hz); 0 continuous */
+    uint8_t correction;     /* LAP_CORR_* */
+    uint8_t freq_flags;     /* LAP_FREQ_* */
+    uint16_t reserved2;
 } lap_radio_info2_t;
 /* Cached worker snapshot, no USB calls on the screen. 0 or LAP_RX_E*.
    Synchronous copied inputs/outputs accept the active callback stack.
-   Call lap_caps first: radio_count/present may be zero on another board. */
+   Call lap_caps first: radio_count/present may be zero on another board.
+   size is sizeof(lap_radio_info2_t). A size of at least 504 but under 520
+   (an app built before API 2.11) gets version 1 and the first 504 bytes;
+   2.11 firmware or newer fills version 2. Check version before reading rx_ppb. */
 int lap_radio_info2(int index, lap_radio_info2_t *out, size_t size);
 enum { LAP_RX_COMMAND_QUEUED=1, LAP_RX_COMMAND_APPLIED, LAP_RX_COMMAND_FAILED };
 typedef struct {
@@ -2239,8 +2307,9 @@ void lap_capture_stop(int capture);
    LAPSIM_SCRIPT netdown=1 takes the link down, dnsfail=1 fails lookups. */
 enum { LAP_IO_ENOTFOUND = -112,     /* the name did not resolve */
        LAP_IO_ENETDOWN = -113 };    /* no interface is up with an address */
-/* Interfaces, for lap_net_info and lap_arp_entry_t. LAP_NETIF_ETH is
-   reserved for USB Ethernet; this firmware has none and reports it absent. */
+/* Interfaces, for lap_net_info and lap_arp_entry_t. LAP_NETIF_ETH is the
+   wired port (the T-Display-P4's RJ45, the Nano's, a USB adapter); a build
+   without one reports it absent. */
 enum { LAP_NETIF_ACTIVE = 0, LAP_NETIF_NONE = 0, LAP_NETIF_WIFI = 1, LAP_NETIF_ETH = 2 };
 /* Reserved capture source for USB Ethernet frames (lap_capture_*). Not
    implemented: nothing starts it yet. */
@@ -2253,8 +2322,8 @@ typedef struct {
     char ip[16], mask[16], gateway[16], dns[16];   /* dotted quads; empty when down */
     uint32_t reserved[2];
 } lap_net_info_t;
-/* iface LAP_NETIF_ACTIVE: the interface holding the default route (Wi-Fi
-   today). 0 and *out filled, LAP_IO_ENOTSUP for an interface this board
+/* iface LAP_NETIF_ACTIVE: the interface holding the default route (the
+   cable when it carries it, else Wi-Fi). 0 and *out filled, LAP_IO_ENOTSUP for an interface this board
    does not have (out->kind NONE), LAP_IO_EINVAL, LAP_IO_EACCES. A snapshot
    the worker refreshes about twice a second. */
 int lap_net_info(int iface, lap_net_info_t *out);
@@ -2461,6 +2530,237 @@ int lap_sweep_start(uint32_t start_hz, uint32_t stop_hz, uint32_t step_hz);
    ELIMIT keeps the result for a larger array. A terminal error consumes it. */
 int lap_sweep_result(int h, float *dbm, unsigned capacity);
 #endif
+/* ---- API 2.11: LR2021 frequency and receive route ----------------------- */
+#if defined(LAP_API_211)
+/* Frequency. lap_radio_info2_t version 2 carries the correction in force
+   (rx_ppb, tx_offset_ppb, correction) and the transmit grid (tx_step_hz,
+   LAP_FREQ_*). On 2.11 firmware an LR2021 transmit from lap_tx_packet,
+   lap_tx_iq or lap_tx_replay is asked for at frequency_hz / (1 + tx_offset_ppb
+   1e-9) on top of rx_ppb, as the board's own FT8 sender does, so it lands on
+   frequency_hz. tx_offset_ppb is 55 once a correction is set and 0 without one.
+   Packet transmit then sits on the nearest grid line; I/Q transmit is exact. */
+
+/* The receive route of an LR2021 session (lap_rx_open on its radio index). */
+enum {
+    LAP_RX_ROUTE_NARROW = 1,    /* the radio's own 125k I/Q */
+    LAP_RX_ROUTE_WIDE,          /* 576k I/Q down-converted to 125k on the board */
+    LAP_RX_ROUTE_CHIP,          /* 1 MS/s mixed by fs/4 and decimated by 8 on the LR2021's own CPU */
+};
+enum {
+    LAP_RX_ROUTE_FILLED = 1,        /* the chip program puts back the input pairs each of its
+                                       FIFO buffer switches loses, so the phase stays continuous */
+    LAP_RX_ROUTE_CHIP_REFUSED = 2,  /* the radio refused the chip program this boot: runs go
+                                       narrow or wide instead */
+};
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    uint8_t route;              /* LAP_RX_ROUTE_*; 0 until the first stream starts */
+    uint8_t flags;              /* LAP_RX_ROUTE_* flags */
+    uint16_t reserved;
+    uint32_t input_rate_hz;     /* what the radio samples before any decimation */
+    int32_t lo_offset_hz;       /* LO minus channel: its DC leak sits this far from the channel */
+    uint32_t runs;              /* wide or chip streams started this session: each tune is one */
+    uint32_t lost_pairs;        /* 125k pairs lost before the app queue since the last open or tune
+                                   (lap_rx_status counts the queue) */
+    uint32_t gaps;              /* breaks in the stream since the last open or tune: each starts a
+                                   LAP_IQ_GAP block */
+    uint32_t overflows;         /* radio FIFO overflows and chip output ring laps */
+} lap_rx_route_t;
+/* A snapshot the I/O worker refreshes each pass. 0 and *out filled;
+   LAP_RX_EAGAIN while the session opens; LAP_RX_EUNSUPPORTED on a radio
+   with no route to report (USB SDRs); LAP_RX_EINVAL for a bad handle or a
+   size under sizeof(lap_rx_route_t). Needs LAP_CAP_RADIO_RX. */
+int lap_rx_route(int h, lap_rx_route_t *out, size_t size);
+#endif /* API 2.11: LR2021 frequency and receive route */
+/* ---- API 2.12: burst capture, raw-bit transmit, a second LR2021 -------- */
+#if defined(LAP_API_212)
+/* A board with two LR2021s (the dual-radio Nano) lists both: "LR2021 A" (the
+   LoRa socket, the one every firmware feature uses) and "LR2021 B". Each is
+   its own index in lap_radio_list, both kind LAP_RADIO_KIND_LR2021. One app
+   may use both at once: a burst capture on one while the other transmits is
+   the point (every replay is checked on air). Single-radio boards keep the
+   plain name "LR2021". Check the bits below per radio, never by name. */
+enum {
+    LAP_RXF_BURST = 32,         /* lap_radio_info_t.features: lap_burst_start works */
+};
+enum {
+    LAP_MODE_TX_BITS = 256u,    /* lap_radio_modes_t.modes: lap_tx_bits works */
+};
+
+/* ---- burst capture ------------------------------------------------------
+   The firmware listens on a radio's raw I/Q, tracks the noise floor, and
+   keeps each burst that rises over it: from pre_ms before the trigger to
+   hang_ms of quiet after it, at most max_ms. Triggering runs on the board
+   at the full rate (LR2021 A streams 576k pairs/s and LR2021 B streams 250k pairs/s), so short bursts are never lost to app polling. Whole bursts wait
+   in PSRAM until the app takes them; samples are signed 8-bit pairs, I then
+   Q, exactly as the radio produced them (a USB SDR's unsigned samples are
+   centred to signed). Needs LAP_CAP_RADIO_RX. One burst session per radio;
+   an app may hold one on each radio. Closing the app stops them.
+
+   SX1262 burst capture reconstructs 100000 signed I/Q pairs per second.
+   Set bandwidth_hz to zero for OOK (RSSI edges), or request a receive
+   filter for FSK packets using the SUB-GHZ bitrate, sync and deviation.
+   FSK deviation must be below 50000 Hz. Status gives the actual RF filter.
+   Reconstructed samples carry LAP_BURST_SYNTHETIC and report gain zero.
+
+   Raw I/Q gain. A burst is always captured at one fixed gain: the radio's own AGC
+   would follow the burst and flatten the envelope that tells OOK from FSK.
+   LAP_GAIN_AUTO ranges between bursts instead: the session starts from the
+   gain the AGC settles on over the floor, a clipped burst lowers it one step
+   for the next, and a burst whose peak stays under -30 dBFS raises it one.
+   Each burst's meta carries the gain it was taken at.
+
+   Own transmit. A lap_tx_* on the radio a burst session listens on pauses
+   the session (state LAP_BURST_PAUSED) and it resumes afterwards with its
+   floor, so a single-radio board can replay and listen again without
+   reopening. Bursts never include the radio's own transmission.
+
+   Two-radio check. With LAP_BURST_ONLY_TX, only bursts that start while a
+   transmit of this app is on the air on ANOTHER radio (from its start to
+   hang_ms after its end) are kept, each tagged with that transmit's handle;
+   anything else (a neighbour's key fob) is counted in `ignored`. Arm the
+   session first, then send. */
+enum {
+    LAP_BURST_OPENING = 0,      /* the radio is being set up */
+    LAP_BURST_LISTENING = 1,    /* floor tracked, trigger armed */
+    LAP_BURST_PAUSED = 2,       /* this app transmits on the same radio */
+    LAP_BURST_DONE = 3,         /* `count` bursts caught, or a file source ended */
+};
+enum {
+    LAP_BURST_ONLY_TX = 1u,     /* config flag: keep only bursts during this app's TX on another radio */
+};
+/* lap_burst_meta_t.flags */
+enum {
+    LAP_BURST_CLIPPED = 1u,     /* samples reached full scale: lower the gain */
+    LAP_BURST_TRUNCATED = 2u,   /* still up at max_ms: the end is missing */
+    LAP_BURST_GAP = 4u,         /* the radio lost samples inside the burst (FIFO overflow) */
+    LAP_BURST_FROM_FILE = 8u,   /* cut from a file source, not live RF */
+    LAP_BURST_SYNTHETIC = 16u,  /* simulated or reconstructed from demodulated edges */
+    LAP_BURST_DURING_TX = 32u,  /* started while this app transmitted on another radio */
+};
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    uint64_t center_hz;         /* nominal; the 2.11 frequency correction applies */
+    uint32_t rate_hz;           /* pairs a second; 0 = the radio's native burst rate */
+    uint32_t bandwidth_hz;      /* RF filter in Hz. Zero selects the default (OOK on SX1262). */
+    int32_t gain_tenths_db;     /* LAP_GAIN_AUTO or a fixed gain (nearest step) */
+    int16_t trigger_tenths_db;  /* over the floor that starts a burst; 0 = 6.0 dB. At most 5.0
+                                   dB on the LR2021: its I/Q is level-scaled, bursts stand 6..7 dB */
+    uint16_t pre_ms;            /* kept ahead of the trigger, 0..50 (0 = 2) */
+    uint16_t hang_ms;           /* quiet that ends a burst, 1..1000 (0 = 12) */
+    uint16_t max_ms;            /* longest burst kept, 1..2000 (0 = 300) */
+    uint32_t min_us;            /* shorter bursts are counted in `ignored`, not kept */
+    uint16_t count;             /* stop after this many kept bursts; 0 = until stopped */
+    uint16_t flags;             /* LAP_BURST_ONLY_TX */
+    char file[33];              /* radio -1 only: app-local LSR2 (I/Q) or .sub file to cut bursts from */
+    uint8_t reserved[3];
+} lap_burst_config_t;
+/* Starts listening on `radio` (an index from lap_radio_list), or cuts bursts
+   from cfg->file with the same trigger when radio is -1 (bursts carry
+   LAP_BURST_FROM_FILE). Returns a handle > 0 at once, or a negative
+   LAP_RX_E* (EBUSY: another session or app holds the radio; EUNSUPPORTED:
+   no LAP_RXF_BURST). Poll lap_burst_status, which reports format or I/O
+   errors from the file worker. */
+int lap_burst_start(int radio, const lap_burst_config_t *cfg);
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    int32_t state;              /* LAP_BURST_* or a negative error */
+    int32_t radio;              /* -1 for a file source */
+    uint64_t center_hz;
+    uint32_t rate_hz, bandwidth_hz;
+    int32_t gain_tenths_db;     /* the gain in use now */
+    int16_t floor_tenths_dbfs;  /* the noise floor the trigger compares against */
+    int16_t level_tenths_dbfs;  /* the latest 1 ms level, for a live meter */
+    uint32_t bursts;            /* kept since start */
+    uint32_t waiting;           /* kept and not yet taken by lap_burst_next */
+    uint32_t dropped;           /* kept but lost: the PSRAM queue was full (newest dropped) */
+    uint32_t ignored;           /* triggered but shorter than min_us, or outside a TX (ONLY_TX) */
+    uint32_t overflows;         /* radio FIFO overflows while listening (bursts then carry GAP) */
+    char why[32];               /* empty, or the reason the state is an error */
+} lap_burst_status_t;
+int lap_burst_status(int h, lap_burst_status_t *out);
+/* Retune or change the gain of a listening session; the floor restarts.
+   0, or a negative error (ERANGE outside the radio). */
+int lap_burst_tune(int h, uint64_t center_hz);
+int lap_burst_gain(int h, int32_t gain_tenths_db);
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    uint32_t seq;               /* 1, 2, ... in the order caught */
+    uint64_t start_us;          /* board time of the first kept sample */
+    uint64_t center_hz;
+    uint32_t rate_hz;
+    uint32_t pairs;             /* length */
+    uint32_t trigger_pair;      /* where the trigger fired (the pre_ms before it is lead-in) */
+    int32_t gain_tenths_db;     /* the fixed gain it was taken at */
+    int16_t floor_tenths_dbfs;  /* floor just before it */
+    int16_t peak_tenths_dbfs;   /* strongest 1 ms inside it */
+    uint32_t flags;             /* LAP_BURST_CLIPPED .. */
+    int32_t tx;                 /* the lap_tx_* handle it overlapped (ONLY_TX or DURING_TX), else 0 */
+} lap_burst_meta_t;
+/* Makes the oldest waiting burst current (releasing the previous current
+   one) and fills *meta. 1 = a burst is current, 0 = none waiting, negative
+   on error. Up to 8 bursts or 2 MiB wait; a full queue drops the newest. */
+int lap_burst_next(int h, lap_burst_meta_t *meta);
+/* Copies pairs [first_pair, first_pair + max_pairs) of the current burst
+   into iq (2 bytes a pair) and returns the pairs copied, 0 past its end,
+   LAP_RX_EAGAIN with no current burst. Read a long burst in pieces. */
+int lap_burst_read(int h, uint32_t first_pair, int8_t *iq, uint32_t max_pairs);
+/* Writes the current burst to an app-local file as LSR2 IQ16 (format 1)
+   with a marker block holding its meta, so lap_replay_open, lap_tx_replay
+   and lap_burst_start(-1, ...) all open it. Returns an I/O job (poll
+   lap_io_status); LAP_IO_E* (existing names are refused). */
+int lap_burst_save(int h, const char *name);
+/* Stops listening and frees every waiting burst; the handle is gone. */
+void lap_burst_stop(int h);
+/* The listening stream's power spectrum, as lap_rx_spectrum: dBFS, low
+   frequency first, `bins` 8..512, about 10 lines a second while listening. */
+int lap_burst_spectrum(int h, float *db, int bins, uint32_t *seq);
+
+/* ---- raw-bit transmit ---------------------------------------------------
+   Sends exactly the given symbols: no preamble, sync word, length, CRC or
+   whitening is added, so an app replays or edits a captured frame bit for
+   bit. Needs LAP_CAP_RADIO_TX; the same hardware protection as lap_tx_*
+   (power, airtime ledger, heat, RX-only port), no band or region gates.
+   Poll lap_tx_status / cancel with lap_tx_cancel, as any transmit. */
+enum {
+    LAP_BITS_FSK = 1,           /* 2-FSK: 1 = frequency + deviation */
+    LAP_BITS_GFSK,              /* 2-FSK through a Gaussian filter (bt_tenths) */
+    LAP_BITS_OOK,               /* on-off keying: 1 = carrier on */
+};
+#define LAP_BITS_MAX 4080       /* bits per send (510 bytes); a backend may allow fewer */
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    uint64_t frequency_hz;      /* nominal centre: FSK sits at +-deviation_hz around it */
+    uint32_t bitrate;           /* symbols a second */
+    uint32_t deviation_hz;      /* FSK/GFSK peak deviation; OOK 0 */
+    uint8_t modulation;         /* LAP_BITS_* */
+    uint8_t bt_tenths;          /* GFSK filter BT x10 (3, 5, 7 or 10; 0 = 5) */
+    int8_t power_dbm;
+    uint8_t port;               /* LAP_PORT_* */
+    uint16_t repeat;            /* sends of the same bits, 1..64 (0 = 1) */
+    uint16_t gap_ms;            /* carrier off between repeats, 0..10000 */
+    uint32_t nbits;             /* 1..LAP_BITS_MAX */
+} lap_bits_config_t;
+/* bits: nbits symbols, most significant bit of bits[0] first. Returns a TX
+   handle > 0 (queued), or a negative LAP_RX_E* / LAP_IO_E* (ESIZE over the
+   backend's limit, ERANGE bitrate or deviation out of reach). */
+int lap_tx_bits(int radio, const lap_bits_config_t *cfg, const uint8_t *bits);
+/* What a raw-bit send actually put on the air, once lap_tx_status is DONE
+   (EAGAIN before). Backends that cannot start a frame bare send lead_bits
+   of 1010... ahead of the app's bits and say so here. */
+enum { LAP_BITS_BY_PACKET = 1, LAP_BITS_BY_IQ = 2 };
+typedef struct {
+    uint16_t size, version;     /* sizeof, 1 */
+    uint8_t backend;            /* LAP_BITS_BY_PACKET (the radio's FSK/OOK engine) or LAP_BITS_BY_IQ */
+    uint8_t reserved;
+    uint16_t lead_bits;         /* alternating bits the backend sent ahead of the app's */
+    int64_t frequency_millihz;  /* the carrier asked of the synthesizer, after correction and grid */
+    uint32_t bitrate_millibaud; /* the symbol rate the hardware runs at */
+    uint32_t airtime_us;        /* charged to the airtime ledger, all repeats */
+    uint64_t start_us, end_us;  /* board time on the air, first and last repeat */
+} lap_bits_result_t;
+int lap_tx_bits_result(int h, lap_bits_result_t *out);
+#endif /* API 2.12: burst capture and raw-bit transmit */
 #ifdef __cplusplus
 }
 #endif

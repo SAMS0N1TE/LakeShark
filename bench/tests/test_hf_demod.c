@@ -167,6 +167,39 @@ LS_CASE(cw_is_heard_at_the_pitch_and_a_neighbour_is_not)
                  "neighbour %.1f vs %.1f", nb, a);
 }
 
+LS_CASE(cw_lower_puts_a_signal_above_the_dial_below_the_pitch)
+{
+    /* 100 Hz above the dial: CW-U hears 800 Hz, CW-L 600 Hz. */
+    const sig_t g = { .f1 = 20100, .a1 = 0.003 };
+    hf_demod_init(&dsp);
+    hf_demod_cfg_t c = cfg_for(HF_DEMOD_CW, 500, HF_AGC_OFF);
+    hf_demod_set(&dsp, &c);
+    int n = run(&g, 1.0);
+    LS_CHECK(tone_amp(pcm, n, 800) > 10 * tone_amp(pcm, n, 600));
+    c.cw_lower = true;
+    hf_demod_set(&dsp, &c);
+    n = run(&g, 1.0);
+    LS_CHECK_MSG(tone_amp(pcm, n, 600) > 100, "CW-L tone %.1f", tone_amp(pcm, n, 600));
+    LS_CHECK(tone_amp(pcm, n, 600) > 10 * tone_amp(pcm, n, 800));
+}
+
+LS_CASE(dsb_folds_both_sidebands_onto_one_tone)
+{
+    /* Suppressed carrier at the dial, a 1 kHz tone on both sides. */
+    const sig_t g = { .f1 = 21000, .a1 = 0.003, .f2 = 19000, .a2 = 0.003 };
+    hf_demod_init(&dsp);
+    hf_demod_cfg_t c = cfg_for(HF_DEMOD_DSB, 6000, HF_AGC_OFF);
+    hf_demod_set(&dsp, &c);
+    const int n = run(&g, 1.0);
+    const double a = tone_amp(pcm, n, 1000);
+    LS_CHECK_MSG(a > 300, "DSB tone %.1f", a);
+    LS_CHECK(a / sqrt(2.0) > 0.95 * rms(pcm, n));
+    int32_t lo, hi;
+    hf_demod_passband(HF_DEMOD_DSB, 6000, &lo, &hi);
+    LS_EQ_INT(-3000, lo);
+    LS_EQ_INT(3000, hi);
+}
+
 LS_CASE(the_clarifier_moves_what_is_heard)
 {
     const sig_t g = { .f1 = 21000, .a1 = 0.02 };

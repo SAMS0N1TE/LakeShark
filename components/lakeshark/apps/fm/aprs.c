@@ -203,7 +203,13 @@ struct aprs_ctx {
     aprs_packet_t packet;
     aprs_callback_t callback;
     void *user;
+    aprs_frame_hook_t hook;
+    void *hook_user;
 };
+void aprs_set_frame_hook(aprs_ctx_t *s, aprs_frame_hook_t hook, void *user)
+{
+    if (s) { s->hook = hook; s->hook_user = user; }
+}
 uint16_t aprs_crc(const uint8_t *p, size_t n)
 {
     /* AX.25 uses reflected CCITT with an initial FFFF; a frame's residue is F0B8. */
@@ -246,6 +252,7 @@ bool aprs_frame(aprs_ctx_t *s, const uint8_t *p, size_t n)
     /* Adjacent phase lanes see the same frame a few samples apart. */
     if (!s->last_valid || hash != s->last_hash || s->samples-s->last_sample > APRS_SAMPLE_RATE/2) {
         s->last_hash = hash; s->last_sample = s->samples; s->last_valid = true;
+        if (s->hook) s->hook(p, n, s->hook_user);
         if (s->callback) s->callback(&s->packet, s->user);
     }
     return true;

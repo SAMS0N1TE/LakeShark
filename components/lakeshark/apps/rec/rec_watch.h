@@ -150,6 +150,10 @@ typedef struct {
     uint16_t preamble_bits, bandwidth_khz;
 } rec_fsk_mod_t;
 
+/* For the owner of a live FSK session. Edges are valid until the next poll. */
+ls_fsk_cfg_t rec_watch_fsk_config(const rec_fsk_mod_t *mod,uint32_t hz,uint32_t bw_hz);
+int rec_watch_fsk_edges(const rec_fsk_mod_t *mod,const int32_t **edges,float *rssi);
+
 /* As rec_watch_observe_from, and additionally stores `mod` with the capture.
    NULL means a source that times edges and has no modulation to record - the
    two entry points above are that case. */

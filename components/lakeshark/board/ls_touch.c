@@ -10,6 +10,11 @@
 extern void ls_touch_frame(const ls_touch_contact_t *,unsigned) __attribute__((weak));
 static bool touch_multi_ready;
 bool ls_touch_multitouch(void) { return touch_multi_ready; }
+/* LS-1246: false from a read is also "nothing new", so a fault is counted
+   where it happens and `display` reports these, not every idle poll. */
+static unsigned s_bus_errors;
+unsigned ls_touch_bus_errors(void) { return s_bus_errors; }
+static inline bool bus_fault(void) { s_bus_errors++; return false; }
 #if defined(LS_BOARD_PANEL_RM69A10)
 #include "ls_profile.h"
 static const ls_panel_desc_t *t_pd;
@@ -74,14 +79,17 @@ static bool gt9895_read(uint16_t *x, uint16_t *y, bool *pressed)
     uint8_t p[18];
     /* Only a zero status is idle; a ready report with no contacts is a
        release and must still pass the full checksum and ack path below. */
-    if (read_reg(gt_data,p,1) != ESP_OK || !p[0]) return false;
-    if (read_reg(gt_data,p,sizeof(p)) != ESP_OK || !p[0] || !checksum(p,8)) return false;
+    if (read_reg(gt_data,p,1) != ESP_OK) return bus_fault();
+    if (!p[0]) return false;
+    if (read_reg(gt_data,p,sizeof(p)) != ESP_OK) return bus_fault();
+    if (!p[0]) return false;
+    if (!checksum(p,8)) return bus_fault();
     unsigned count=p[2]&15;
-    if (count>10) return false;
+    if (count>10) return bus_fault();
     bool down=(p[0]&0x80) && count;
-    if (down && count==1 && !checksum(p+8,10)) return false;
+    if (down && count==1 && !checksum(p+8,10)) return bus_fault();
     uint8_t ack[]={gt_data>>24,gt_data>>16,gt_data>>8,gt_data,0};
-    if (i2c_master_transmit(gt_dev,ack,sizeof(ack),30)!=ESP_OK) return false;
+    if (i2c_master_transmit(gt_dev,ack,sizeof(ack),30)!=ESP_OK) return bus_fault();
     if (down) {
         /* Vendor a47cf73e: raw 1060x2400 maps to native 568x1232. */
         unsigned nx=(uint32_t)le16(p+10)*t_pd->w/1060;
@@ -203,7 +211,7 @@ static bool hi8561_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
     /* count, sequence, gesture, then the first contact: x, y big-endian,
        pressure. All-ones coordinates mark an edge contact, not a point. */
     uint8_t p[8];
-    if (read_eram(s_report, p, sizeof(p)) != ESP_OK || p[0] > MAX_CONTACTS) return false;
+    if (read_eram(s_report, p, sizeof(p)) != ESP_OK || p[0] > MAX_CONTACTS) return bus_fault();
     const uint16_t rx = (uint16_t)p[3] << 8 | p[4], ry = (uint16_t)p[5] << 8 | p[6];
     const bool down = p[0] && !(rx == 0xFFFF && ry == 0xFFFF);
     if (down) {
@@ -307,12 +315,12 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
 {
     if (!s_dev) return false;
     uint8_t status;
-    if (gt_read(s_dev,0x814E,&status,1)!=ESP_OK) return false;
+    if (gt_read(s_dev,0x814E,&status,1)!=ESP_OK) return bus_fault();
     if(status & 0x80) {
         unsigned n=status & 15;
-        if(n>5)return false;
+        if(n>5)return bus_fault();
         uint8_t p[40];
-        if(n && gt_read(s_dev,0x814F,p,n*8)!=ESP_OK)return false;
+        if(n && gt_read(s_dev,0x814F,p,n*8)!=ESP_OK)return bus_fault();
         int w=0,h=0;ls_panel_ws_touch_map_t m={0};
         if(!ls_panel_ws_size(&w,&h) || w<1 || h<1)return false;
         ls_panel_ws_touch_map(&m);
@@ -327,7 +335,7 @@ bool ls_touch_read(uint16_t *x, uint16_t *y, bool *pressed)
             next[i]=(ls_touch_contact_t){q[0]&15,tx,ty};
             for(unsigned j=0;j<i;j++)if(next[j].id==next[i].id)return false;
         }
-        if(gt_write8(0x814E,0)!=ESP_OK)return false;
+        if(gt_write8(0x814E,0)!=ESP_OK)return bus_fault();
         if (ls_touch_frame) ls_touch_frame(next, n);
         s_down = n > 0;
         if(n){s_last_x=next[0].x;s_last_y=next[0].y;}

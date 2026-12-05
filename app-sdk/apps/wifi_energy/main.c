@@ -121,9 +121,20 @@ static const char *problem(void)
 {
     switch (error) {
     case LAP_RX_ENODEV: return "LR2021 unavailable";
-    case LAP_RX_EBUSY: return "Radio in use";
+    case LAP_RX_EBUSY: return "LR2021 in use";
     case LAP_RX_EACCES: return "Radio access denied";
     default: return "Peak scan unavailable";
+    }
+}
+
+/* What gets it going again: a stuck line always says where the way out is. */
+static const char *way_out(void)
+{
+    switch (error) {
+    case LAP_RX_ENODEV: return "Needs the LR2021 (LoRa socket). RETRY looks again.";   /* 50: fits the hand */
+    case LAP_RX_EBUSY: return "RADIOS on the top bar frees it, then RETRY.";
+    case LAP_RX_EACCES: return "Reinstall WIFI ENERGY and allow RADIO RX.";
+    default: return "RETRY tries again.";
     }
 }
 
@@ -165,7 +176,11 @@ static void draw(void)
         /* The shared app waterfall uses a dBFS axis. Our feed is register RSSI. */
         lap_put_str(2, graph_y+1, "dBm ", ATTR(LAP_CYAN));
     }
-    else lap_put_str(1, graph_y, error ? problem() : held ? "Paused" : "Waiting for a complete sweep", LAP_UI_DIM);
+    else if (error) {
+        lap_put_str(1, graph_y, problem(), ATTR(LAP_UI_WARN));
+        lap_put_str(1, graph_y+1, way_out(), LAP_UI_DIM);
+    }
+    else lap_put_str(1, graph_y, held ? "Paused: RESUME scans again" : "Waiting for a complete sweep", LAP_UI_DIM);
     if (detail >= 4) {
         lap_hline(1, detail-2, w-2, '-', LAP_UI_FAINT);
         lap_put_str(1, detail-2, " SELECT CHANNEL ", LAP_UI_DIM);
@@ -235,6 +250,6 @@ static bool touch(int col, int row)
     return false;
 }
 
-LAP_APP(.id="wifi_energy", .name="WIFI ENERGY", .sub="LR channel-center waterfall", .version="1.1.0",
+LAP_APP(.id="wifi_energy", .name="WIFI ENERGY", .sub="LR channel-center waterfall", .version="1.1.1",
         .author="LakeShark", .icon=LAP_ICON_WAVE, .color=LAP_CYAN, .flags=LAP_CAP_RADIO_RX,
         .enter=enter, .leave=close_scan, .draw=draw, .key=key, .touch=touch);

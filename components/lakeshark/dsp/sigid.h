@@ -30,6 +30,9 @@ typedef struct {
     float bw10_hz, bw20_hz, resolution_hz, am_depth, duty, burst_ms, gap_ms;
     float tone_hz[4], spacing_hz, deviation_hz, symbol_hz;
     float sweep_hz_s, audio_fraction, bell_fraction, tone_share;
+    /* Mean power of the on blocks over the off blocks, in dB: keying, not the
+       receiver's own noise crossing the gate (that reads below 6 dB). */
+    float contrast_db;
     uint32_t bursts, lora_bw_hz, phase_flips;
     uint8_t tones, sf;
     bool continuous, band_limited;

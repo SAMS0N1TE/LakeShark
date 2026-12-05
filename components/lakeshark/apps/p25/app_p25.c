@@ -1,5 +1,6 @@
 #include "ls_static_task.h"
 #include "call_archive.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -23,6 +24,7 @@
 #include "event_bus.h"
 #include "settings.h"
 #include "audio_out.h"
+#include "p25_net_voice.h"
 #include "tone.h"
 #include "iq_app_control.h"
 #include "radio_endpoint.h"
@@ -64,6 +66,9 @@
 #include "ls_tmach_ring.h"
 #include "ls_cold.h"
 #include "ls_textpack.h"
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#endif
 
 p25_state_t       P25 = {0};
 EXT_RAM_BSS_ATTR scan_state_t SCAN;   /* 2.2 KB of channel lists: PSRAM, zeroed at boot */
@@ -1406,6 +1411,7 @@ static void dsd_decoder_task(void *arg)
                 }
                 P25.voice_active_until_us = esp_timer_get_time() + 500000LL;
                 p25_voice_peak_note(&P25, s_voice_out, n);
+                p25_net_voice(s_voice_out, n);
                 if (!audio_is_muted()) {
                     if (!p25_p2_enabled()) audio_write_p25_voice(s_voice_out, n);
                     P25.audio_drops = audio_drops_get();
@@ -1429,6 +1435,9 @@ static void dsd_decoder_task(void *arg)
                     sys_log(0, "SYNC %s nac=%04X tg=%d %s",
                             P25.dsd_modulation, P25.dsd_nac,
                             P25.dsd_tg, P25.dsd_fsubtype);
+                    /* The console too: BENCH RX shows radio A's P25 beside the waterfall. */
+                    printf("P25SYNC %.4f %s nac=%04X tg=%d %s\n", s_tune_freq_hz / 1e6,
+                           P25.dsd_modulation, P25.dsd_nac, P25.dsd_tg, P25.dsd_fsubtype);
                     prev_nac = P25.dsd_nac;
                     prev_tg  = P25.dsd_tg;
                     strncpy(prev_subtype, P25.dsd_fsubtype, sizeof(prev_subtype) - 1);
@@ -1893,10 +1902,16 @@ static void p25_rx_task(void *arg)
     atomic_store_explicit(&s_dsd_start, P25_DSD_START_PENDING,
                           memory_order_release);
     /* LR2021 raw IQ keeps its capture on core 0 at the top priority, waking every
-       400 us; there the decoder fell behind and its ring overflowed every ~2 s. */
+       400 us; there the decoder fell behind and its ring overflowed every ~2 s.
+       A second LR2021 (radio B) changes that: its I/Q capture takes 46% of core 1
+       at priority 21, and with P25's demod there the decoder got 20% and dropped
+       a sixth of every call, while core 0 sat 44% idle. */
+    BaseType_t decoder_core = !strcmp(ls_lora_fitted_name(), "LR2021") ? 1 : 0;
+#if CONFIG_LS_LRB
+    if (lrb_ready()) decoder_core = 0;
+#endif
     bool decoder_created = !s_dsd_running && ls_radio_decode_worker_start(
-        dsd_decoder_task, "dsd_decode", 10,
-        !strcmp(ls_lora_fitted_name(), "LR2021") ? 1 : 0);
+        dsd_decoder_task, "dsd_decode", 10, decoder_core);
     if (!decoder_created) {
         atomic_store_explicit(&s_dsd_start, P25_DSD_START_FAILED,
                               memory_order_release);

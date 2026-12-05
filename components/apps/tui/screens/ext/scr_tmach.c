@@ -455,9 +455,12 @@ static int draw_tape(tui_surface *sf, tui_rect a, int y, int rows)
             tui_put_char(sf, a, sx + c0 + i, ay, i < done ? '=' : ':', INK(TUI_YELLOW | (i < done ? TUI_BRIGHT : 0)));
     }
     if (!s_tape_n) {
+        /* Off, a receiver keeps nothing: say what turns it on instead. */
+        const bool off = s_have_st && !s_st.enabled;
         str(sf, a, sx + 2, gy + rows / 2 - 1, gw - 4, "Nothing kept yet.", VALUE);
-        str(sf, a, sx + 2, gy + rows / 2, gw - 4, LS_TEXT(t_scr_tmach_start_fm_p25_sub, "Start FM, P25, SUB-GHZ or FALLS:"), NOTE);
-        str(sf, a, sx + 2, gy + rows / 2 + 1, gw - 4, LS_TEXT(t_scr_tmach_whatever_they_hear_is, "whatever they hear is kept here."), NOTE);
+        str(sf, a, sx + 2, gy + rows / 2, gw - 4, off ? LS_TEXT(t_scr_tmach_off_options_recording_turns, "Off: OPTIONS > RECORDING turns it on")
+                                                      : LS_TEXT(t_scr_tmach_start_fm_p25_sub, "Start FM, P25, SUB-GHZ or FALLS:"), NOTE);
+        if (!off) str(sf, a, sx + 2, gy + rows / 2 + 1, gw - 4, LS_TEXT(t_scr_tmach_whatever_they_hear_is, "whatever they hear is kept here."), NOTE);
     }
     return h;
 }
@@ -543,11 +546,10 @@ static int draw_cards(tui_surface *sf, tui_rect a, int y, int bottom, bool full)
     const int64_t now = esp_timer_get_time();
     s_cards_n = 0;
     if (!s_ev_n) {
-        if (full) {
-            str(sf, a, a.x + 2, y + 1, a.w - 4, "No events yet.", VALUE);
-            str(sf, a, a.x + 2, y + 2, a.w - 4, LS_TEXT(t_scr_tmach_pages_aprs_ais_aircraft, "Pages, APRS, AIS, aircraft, P25 calls, SUB-GHZ"), NOTE);
-            str(sf, a, a.x + 2, y + 3, a.w - 4, LS_TEXT(t_scr_tmach_catches_and_detector_alerts, "catches and DETECTOR alerts all land here."), NOTE);
-        }
+        /* TAPE too: its RECENT rows were blank until the first event. */
+        str(sf, a, a.x + 2, y + 1, a.w - 4, "No events yet.", VALUE);
+        str(sf, a, a.x + 2, y + 2, a.w - 4, LS_TEXT(t_scr_tmach_pages_aprs_ais_aircraft, "Pages, APRS, AIS, aircraft, P25 calls, SUB-GHZ"), NOTE);
+        str(sf, a, a.x + 2, y + 3, a.w - 4, LS_TEXT(t_scr_tmach_catches_and_detector_alerts, "catches and DETECTOR alerts all land here."), NOTE);
         return y;
     }
     char t[48];
@@ -603,7 +605,7 @@ static ls_btn_t big_key(void)
     bool dim = false;
     ls_tm_config_t c;
     ls_tm_config_get(&c);
-    if (!s_have_st || !s_st.enabled) { snprintf(value, sizeof(value), "TIME MACHINE is off"); dim = true; }
+    if (!s_have_st || !s_st.enabled) { snprintf(value, sizeof(value), "off: tap to turn it on"); dim = true; }
     else if (s_st.saving) LS_SNPRINTF(t_scr_tmach_saving_tm_04lu_u, value, sizeof(value), "saving tm%04lu  %u%%", (unsigned long)s_st.saving_no, s_st.save_pct);
     else if (s_st.held_s < 0.5) { snprintf(value, sizeof(value), "nothing kept yet"); dim = true; }
     else LS_SNPRINTF(t_scr_tmach_save_the_last_0f, value, sizeof(value), "save the last %.0f s", s_st.held_s < c.clip_s ? s_st.held_s : (double)c.clip_s);
@@ -873,7 +875,9 @@ static void draw(tui_surface *sf, tui_rect a)
         ls_btn_bar_transport_slot(sf, tui_rect_make(a.x + a.w - kw, a.y + a.h - bh, kw, bh), &key, 1, -1, LS_BTN_SLOT_WATERFALL);
         bottom = a.y + a.h - bh - 1;
     } else {
-        const int bh = ls_btn_raised_height(a, nb), kh = 5;
+        /* TIMELINE's five keys do not fit one row: in tall portrait, two
+           rows of five-row keys, not two of three-row ones run together. */
+        const int bh = nb > 3 && a.h >= 48 ? 10 : ls_btn_raised_height(a, nb), kh = 5;
         ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bh, a.w, bh), b, nb, -1, LS_BTN_SLOT_SCREEN);
         ls_btn_bar_transport_slot(sf, tui_rect_make(a.x, a.y + a.h - bh - kh, a.w, kh), &key, 1, -1, LS_BTN_SLOT_WATERFALL);
         bottom = a.y + a.h - bh - kh - 1;
@@ -906,7 +910,8 @@ static void draw(tui_surface *sf, tui_rect a)
 
 static void what_was_that(void)
 {
-    if (!s_have_st || !s_st.enabled) { flash(LS_TEXT(t_scr_tmach_off_options_recording_turns, "Off: OPTIONS > RECORDING turns it on")); return; }
+    /* Off: the way on, OPTIONS, whose first row is RECORDING. */
+    if (!s_have_st || !s_st.enabled) { ls_opt_open(&OPT); return; }
     if (s_st.saving) { flash(LS_TEXT(t_scr_tmach_still_saving_the_last, "Still saving the last one")); return; }
     if (!ls_tm_what_was_that()) { flash(LS_TEXT(t_scr_tmach_nothing_kept_yet_start, "Nothing kept yet: start a receiver first")); return; }
     flash(LS_TEXT(t_scr_tmach_kept_writing_the_last, "Kept: writing the last seconds to the card"));

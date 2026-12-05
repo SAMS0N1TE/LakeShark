@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum { LS_TX_SOCKET, LS_TX_MIXRF, LS_TX_HACKRF, LS_TX_SIM, LS_TX_RADIOS };
+enum { LS_TX_SOCKET, LS_TX_MIXRF, LS_TX_HACKRF, LS_TX_SIM, LS_TX_LRB, LS_TX_RADIOS };
 /* Errors intentionally match LAP_IO_E*: power,duty,thermal,RX-only.
    Heat (5 s) and duty (10 s a minute) are counted at full power: airtime at
    a lower power is charged at its share of the radio's maximum. */

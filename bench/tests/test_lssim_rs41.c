@@ -114,7 +114,8 @@ LS_CASE(sonde_detail_shows_its_own_keys)
 {
     for (int wide = 0; wide < 2; ++wide) {
         run("experiments","-k h",wide);
-        LS_CHECK(strstr(output,"ENTER detail / ESC back"));
+        /* No keypad in lssim: the list names the taps (keys with LSSIM_KEYPAD). */
+        LS_CHECK(strstr(output,"Tap a flight, tap it again for detail"));
         run("experiments","-k h -x @enter",wide);
         LS_CHECK(strstr(output,"G recover in COMPASS / ESC list"));
         LS_CHECK(!strstr(output,"ENTER detail / G recover"));
@@ -136,6 +137,6 @@ LS_CASE(experiment_touch_pages_and_list_recovery_hint)
     LS_CHECK(strstr(output,"AVIATION PULSES / ")); LS_CHECK(!strstr(output,"Z-WAVE SNIFFER"));
     for (int wide = 0; wide < 2; ++wide) {
         run("experiments","-k h",wide);
-        LS_CHECK(!strstr(output,"G recover")); LS_CHECK(strstr(output,"ENTER detail"));
+        LS_CHECK(!strstr(output,"G recover")); LS_CHECK(strstr(output,"tap it again for detail"));
     }
 }

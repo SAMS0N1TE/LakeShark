@@ -600,9 +600,9 @@ int e4k_tune_freq(struct e4k_state *e4k, uint32_t freq)
     /* actually tune to those parameters */
     rc = e4k_tune_params(e4k, &p);
 
-    /* check PLL lock */
-    rc = e4k_reg_read(e4k, E4K_REG_SYNTH1);
-    if (!(rc & 0x01))
+    /* check PLL lock; a failed read (-1) has bit 0 set, so test it first */
+    const int lock = e4k_reg_read(e4k, E4K_REG_SYNTH1);
+    if (lock < 0 || !(lock & 0x01))
     {
         fprintf(stderr, "[E4K] PLL not locked for %lu Hz!\n", freq);
         return -1;

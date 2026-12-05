@@ -687,6 +687,21 @@ static StaticTask_t s_fsk_tcb;
 static volatile bool s_fsk_run,s_fsk_exited;
 static TaskHandle_t s_fsk_task;
 
+/* The owner of the FSK session consumes these edges before its next poll. */
+int rec_watch_fsk_edges(const rec_fsk_mod_t *mod,const int32_t **edges,float *rssi)
+{
+    static EXT_RAM_BSS_ATTR uint8_t bits[LS_FSK_CAPTURE_BYTES*8+1024+32];
+    static EXT_RAM_BSS_ATTR int32_t raw[LS_FSK_CAPTURE_BYTES*8+1024+32];
+    ls_fsk_capture_t c={.bitrate=mod->bitrate,.sync_word=mod->sync_word,
+                        .preamble_bits=mod->preamble_bits};
+    int n=ls_lora_fsk_poll(c.data,sizeof(c.data),rssi);
+    if(n<=0)return n;
+    c.len=(uint8_t)n;
+    size_t nb=ls_fsk_bitstream(&c,bits,sizeof(bits));
+    *edges=raw;
+    return (int)ls_fsk_raw_data(bits,nb,c.bitrate,raw,sizeof(raw)/sizeof(raw[0]));
+}
+
 /* Its own task, and not a turn in the storage worker's loop.
 
    The worker writes the archive to the card inline, which takes far longer
@@ -696,39 +711,21 @@ static TaskHandle_t s_fsk_task;
 static void fsk_poller(void *arg)
 {
     (void)arg;
-    static EXT_RAM_BSS_ATTR uint8_t bits[LS_FSK_CAPTURE_BYTES*8+1024+32];
-    static EXT_RAM_BSS_ATTR int32_t raw[LS_FSK_CAPTURE_BYTES*8+1024+32];
     int64_t scope_at=esp_timer_get_time();
     rec_scope_reset();rec_scope_set_dbm(true);
     while(s_fsk_run) {
-        uint8_t packet[LS_FSK_CAPTURE_BYTES];
+        const int32_t *raw;
         float rssi=-200.0f;
-        const int n=ls_lora_fsk_poll(packet,sizeof(packet),&rssi);
+        const int n=rec_watch_fsk_edges(&s_fsk,&raw,&rssi);
         /* The chip's RSSI between polls is READ's live trace: a packet
            receiver has no samples of its own to draw. */
         float level;
         const int64_t now=esp_timer_get_time();
         if(ls_lora_rssi_inst(&level)==ESP_OK)rec_scope_level(level,(uint32_t)(now-scope_at));
         scope_at=now;
-        if(n>0) {
-            /* Stored as edge timings like every other source, so the archive,
-               its card format, the preview strip and the .sub export all keep
-               working without knowing this source exists. */
-            ls_fsk_capture_t c;
-            memset(&c,0,sizeof(c));
-            c.freq_hz=rec_get_freq();
-            c.bitrate=s_fsk.bitrate; c.deviation_hz=s_fsk.deviation_hz;
-            c.bandwidth_hz=(uint32_t)s_fsk.bandwidth_khz*1000u;
-            c.sync_word=s_fsk.sync_word; c.preamble_bits=s_fsk.preamble_bits;
-            c.len=(uint8_t)(n>LS_FSK_CAPTURE_BYTES?LS_FSK_CAPTURE_BYTES:n);
-            memcpy(c.data,packet,c.len);
-            const size_t nb=ls_fsk_bitstream(&c,bits,sizeof(bits));
-            const size_t nr=nb?ls_fsk_raw_data(bits,nb,c.bitrate,raw,
-                                sizeof(raw)/sizeof(raw[0])):0;
-            if(nr>=6 && nr<=REC_WATCH_EDGES)
-                rec_watch_submit_mod(REC_SOURCE_SX1262,c.freq_hz,raw,(int)nr,
-                                     (int)rssi,REC_END_GAP,&s_fsk);
-        }
+        if(n>=6)
+            rec_watch_submit_mod(REC_SOURCE_SX1262,rec_get_freq(),raw,n,
+                                 (int)rssi,REC_END_GAP,&s_fsk);
         vTaskDelay(pdMS_TO_TICKS(n>0?1:5));
     }
     s_fsk_exited=true;
@@ -790,6 +787,29 @@ static bool watch_lease_take(void)
     return false;
 }
 
+ls_fsk_cfg_t rec_watch_fsk_config(const rec_fsk_mod_t *mod,uint32_t hz,uint32_t bw_hz)
+{
+    ls_fsk_cfg_t cfg={0};
+    cfg.freq_hz=hz;
+    cfg.bitrate=mod->bitrate;
+    cfg.deviation_hz=mod->deviation_hz;
+    /* Snapped, not passed through: a bandwidth between two rungs of the
+       filter ladder is refused, and the refusal reads as a session that
+       will not start for no reason. */
+    cfg.bandwidth_hz=ls_lora_fsk_bw_snap(bw_hz ? bw_hz : (uint32_t)mod->bandwidth_khz*1000u);
+    if(cfg.bitrate+2u*cfg.deviation_hz>cfg.bandwidth_hz)
+        cfg.bandwidth_hz=ls_lora_fsk_bw_snap(cfg.bitrate+2u*cfg.deviation_hz);
+    cfg.sync_word=mod->sync_word;
+    cfg.preamble_bits=mod->preamble_bits;
+    cfg.payload_bytes=LS_FSK_CAPTURE_BYTES;
+    /* The LR2021 with its preamble detector off misses the sync of a
+       clean packet: an SX1262 frame its I/Q path decoded whole counted
+       only as sync failures. 16 bits, as FIELD and RadioLib use. */
+    if(ls_lora_caps() & LS_LORA_CAP_FSK_DETECT)
+        cfg.preamble_detect_bits=cfg.preamble_bits>=16?16:8;
+    return cfg;
+}
+
 /* Take the radio, configure it, and start listening. The mesh owns the
    SX1262 the rest of the time, so this pauses it - loudly, by failing rather
    than half-starting when the mesh will not let go. */
@@ -799,24 +819,7 @@ static bool fsk_session(bool on)
         if(s_fsk_run)return true;
         s_fsk_error[0]=0;
         if(!watch_lease_take())return false;
-        ls_fsk_cfg_t cfg={0};
-        cfg.freq_hz=rec_get_freq();
-        cfg.bitrate=s_fsk.bitrate;
-        cfg.deviation_hz=s_fsk.deviation_hz;
-        /* Snapped, not passed through: a bandwidth between two rungs of the
-           filter ladder is refused, and the refusal reads as a session that
-           will not start for no reason. */
-        cfg.bandwidth_hz=ls_lora_fsk_bw_snap((uint32_t)s_fsk.bandwidth_khz*1000u);
-        if(cfg.bitrate+2u*cfg.deviation_hz>cfg.bandwidth_hz)
-            cfg.bandwidth_hz=ls_lora_fsk_bw_snap(cfg.bitrate+2u*cfg.deviation_hz);
-        cfg.sync_word=s_fsk.sync_word;
-        cfg.preamble_bits=s_fsk.preamble_bits;
-        cfg.payload_bytes=LS_FSK_CAPTURE_BYTES;
-        /* The LR2021 with its preamble detector off misses the sync of a
-           clean packet: an SX1262 frame its I/Q path decoded whole counted
-           only as sync failures. 16 bits, as FIELD and RadioLib use. */
-        if(ls_lora_caps() & LS_LORA_CAP_FSK_DETECT)
-            cfg.preamble_detect_bits=cfg.preamble_bits>=16?16:8;
+        ls_fsk_cfg_t cfg=rec_watch_fsk_config(&s_fsk,rec_get_freq(),0);
         if(s_scan_busy && !s_catch_armed) {
             watch_lease_drop();return false;
         }

@@ -215,9 +215,16 @@ static esp_err_t write_now_job(void *ctx)
     return err == ESP_OK ? nvs_commit(s_nvs) : err;
 }
 
+static volatile bool s_hold;
+static volatile uint32_t s_hold_dropped;
+void settings_hold_set(bool on) { s_hold = on; }
+bool settings_held(void) { return s_hold; }
+uint32_t settings_hold_dropped(void) { return s_hold_dropped; }
+
 static bool set_put(const char *key, sv_type_t type, uint64_t raw)
 {
     if (!s_nvs_ok || !key || !*key) return false;
+    if (s_hold) { s_hold_dropped++; return true; }
 
     set_write_t w;
     memset(&w, 0, sizeof(w));
@@ -1449,6 +1456,35 @@ void settings_set_fm_hf(uint32_t packed)
     if(s_nvs_ok && s_wq) sput_u32("fm_hf_v1",packed);
 }
 
+/* The receiver's per-mode filters and steps, packed by fm_hf_pack_rx(). Read
+   on first use; written only when the word changes, through the same quiet
+   queue as every other key, so stepping a filter is one write, not one a tap. */
+static uint64_t s_fm_rx;
+static bool s_fm_rx_loaded, s_fm_rx_valid;
+uint64_t settings_get_fm_rx(uint64_t fallback)
+{
+    if (!__atomic_load_n(&s_fm_rx_loaded, __ATOMIC_ACQUIRE) && s_nvs) {
+        uint64_t v = 0;
+        if (nvs_get_u64(s_nvs, "fm_rx_v1", &v) == ESP_OK) {
+            __atomic_store_n(&s_fm_rx, v, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_fm_rx_valid, true, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&s_fm_rx_loaded, true, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&s_fm_rx_valid, __ATOMIC_ACQUIRE)
+        ? __atomic_load_n(&s_fm_rx, __ATOMIC_ACQUIRE) : fallback;
+}
+void settings_set_fm_rx(uint64_t packed)
+{
+    (void)settings_get_fm_rx(0);
+    if (__atomic_load_n(&s_fm_rx_valid, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&s_fm_rx, __ATOMIC_ACQUIRE) == packed) return;
+    __atomic_store_n(&s_fm_rx, packed, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_fm_rx_valid, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_fm_rx_loaded, true, __ATOMIC_RELEASE);
+    if (s_nvs_ok && s_wq) (void)sput_u64("fm_rx_v1", packed);
+}
+
 /* FM broadcast and listening options, packed by fm_bcast.c. */
 static uint32_t s_fm_bcast = UINT32_MAX;
 static bool s_fm_bcast_loaded;
@@ -1751,6 +1787,13 @@ bool settings_peek_ble_at_boot(void)
 bool settings_peek_wifi_at_boot(void)
 {
     return peek_on_by_default("wifiboot");
+}
+
+/* Settings > GPS Off was stored and shown, but the expander bring-up woke
+   the module before settings_init(), so it tracked from every boot. */
+bool settings_peek_gps_on(void)
+{
+    return peek_on_by_default("gps_on");
 }
 
 bool settings_get_ble_at_boot(void)

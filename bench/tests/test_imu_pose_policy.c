@@ -25,3 +25,17 @@ LS_CASE(flat_invalid_and_moving_samples_do_not_rotate)
     s.ax=NAN; LS_CHECK(ls_imu_classify_pose(&s) == LS_IMU_FLAT);
     s.ax=1; s.gy=90; LS_CHECK(ls_imu_classify_pose(&s) == LS_IMU_FLAT);
 }
+LS_CASE(tft_swaps_only_the_landscapes)
+{
+    /* #31: the TFT reads x the other way; portrait and FLAT are untouched. */
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_UP, false) == 0);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_LEFT, false) == 1);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_DOWN, false) == 2);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_RIGHT, false) == 3);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_FLAT, false) == -1);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_UP, true) == 0);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_LEFT, true) == 3);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_DOWN, true) == 2);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_RIGHT, true) == 1);
+    LS_CHECK(ls_imu_pose_quarter(LS_IMU_FLAT, true) == -1);
+}

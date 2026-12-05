@@ -43,14 +43,20 @@ static const char *TAG = "panel";
 
 #define BRIDGE_ADDR 0x45
 
-typedef enum { CTL_NONE, CTL_JD9365, CTL_ILI9881C, CTL_HX8394, CTL_ST7701 } ctl_t;
+/* CTL_MCU: the adapter's MCU sets the panel up itself and no DSI command is
+   sent, as the Pi kernel's panel-waveshare-dsi drives these. */
+typedef enum { CTL_NONE, CTL_JD9365, CTL_ILI9881C, CTL_HX8394, CTL_ST7701, CTL_ST7123, CTL_MCU } ctl_t;
 /* A: the TOUCH-A/B adapters (power 0x95, backlight 0x96 or 0x86).
    C: the rev-3-only DSI LCDs (power 0xC0.., backlight 0xAB inverted).
    RPI: panels that copy the official Raspberry Pi 7" display: an ATtiny at
    0x45 (ID 0xDE or 0xC3 in reg 0x80, power 0x85, backlight PWM 0x86) and a
    TC358762 DSI-to-DPI bridge set up over DSI, one lane, RGB888. Register
-   facts from the Raspberry Pi kernel's panel-raspberrypi-touchscreen. */
-typedef enum { BRIDGE_A, BRIDGE_C, BRIDGE_RPI } bridge_t;
+   facts from the Raspberry Pi kernel's panel-raspberrypi-touchscreen.
+   A_VCC: the A adapter's registers with the panel supply switched on first
+   (0x94 bits 0-1, the high byte of the Pi kernel waveshare-panel-regulator's
+   GPIO word), then IOVCC, AVDD, a reset pulse and the backlight enable in
+   0x95, the order panel-waveshare-dsi-v2 asks for them. */
+typedef enum { BRIDGE_A, BRIDGE_C, BRIDGE_RPI, BRIDGE_A_VCC } bridge_t;
 
 typedef struct {
     const char *name, *label;
@@ -65,6 +71,7 @@ typedef struct {
     ls_panel_ws_touch_map_t touch;
     bool rev3_only;
     uint8_t lanes;                  /* 0: two */
+    uint8_t rgb888;                 /* 24-bit pixels on the link */
 } ws_panel_t;
 
 #define TBL(t) (t), (uint16_t)sizeof(t)
@@ -91,6 +98,13 @@ static const ws_panel_t CATALOG[] = {
     { "4",     "4inch DSI LCD",      480,  800, 1500, 48, 100, 150, 150, 100, 20, 20, CTL_NONE, NOTBL, BRIDGE_C, 0xAB, T_SWY, true },
     { "5d",    "5inch DSI LCD (D)",  720, 1280, 1500, 80, 100, 100, 80, 20, 20, 20, CTL_NONE,   NOTBL, BRIDGE_C, 0xAB, T_180, true },
     { "6.25",  "6.25inch DSI LCD",   720, 1560, 1500, 48, 50,  50, 50, 20, 20, 20, CTL_NONE,    NOTBL, BRIDGE_C, 0xAB, T_180, true },
+    /* Sitronix ST7123 (display and touch in one part; touch at 0x55, not
+       driven yet). Timings from Espressif's esp_lcd_st7123 60 Hz config. */
+    { "6.25a", "6.25-DSI-TOUCH-A (ST7123)", 720, 1560, 1300, 78, 2, 40, 40, 2, 4, 320, CTL_ST7123, TBL(WS_ST7123_625), BRIDGE_A_VCC, 0x96, T_ID, false },
+    /* 6.25inch DSI LCD (B): mode, 2 lanes and RGB888 from the Pi kernel's
+       panel-waveshare-dsi (waveshare,6.25inch-b-panel): 83.333 MHz, h 50/50/50,
+       v 9/9/9, no DSI commands. */
+    { "6.25b", "6.25inch DSI LCD (B)", 720, 1560, 1250, 83, 50, 50, 50, 9, 9, 9, CTL_MCU, NOTBL, BRIDGE_C, 0xAB, T_180, true, 2, 1 },
     { "5c",    "5inch DSI LCD (C)", 1024,  600, 1500, 48, 100, 100, 100, 10, 10, 10, CTL_NONE,  NOTBL, BRIDGE_C, 0xAB, T_180, true },
     { "7c",    "7inch DSI LCD (C)", 1024,  600, 1500, 48, 100, 100, 100, 10, 10, 10, CTL_NONE,  NOTBL, BRIDGE_C, 0xAB, T_180, true },
     { "7.9",   "7.9inch DSI LCD",    400, 1280, 1200, 48, 30,  40, 40, 10, 20, 20, CTL_NONE,    NOTBL, BRIDGE_C, 0xAB, T_180, true },
@@ -151,7 +165,13 @@ typedef struct {
     uint8_t tmap;       /* TMAP_SET | swap | mirror x << 1 | mirror y << 2 */
     uint16_t mbps;      /* lane rate override, 0 = the panel's own */
     uint16_t tcols; uint8_t trows; /* the terminal-only grid, 0 = TERM_COLS x TERM_ROWS */
+    uint32_t wb;        /* white balance r << 16 | g << 8 | b in percent, 0 = off */
 } saved_t;
+
+/* Read by the UI on every cell colour; one word so a change is never half seen. */
+static volatile uint32_t s_wb;
+uint32_t ls_panel_white_balance(void) { return s_wb; }
+void ls_tui_invalidate(void) __attribute__((weak));
 
 static esp_err_t saved_job(void *ctx)
 {
@@ -170,6 +190,8 @@ static esp_err_t saved_job(void *ctx)
         if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
         if (e == ESP_OK) e = s->trows ? nvs_set_u8(h, "trows", s->trows) : nvs_erase_key(h, "trows");
         if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+        if (e == ESP_OK) e = s->wb ? nvs_set_u32(h, "wb", s->wb) : nvs_erase_key(h, "wb");
+        if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
         if (e == ESP_OK) e = nvs_commit(h);
     } else {
         size_t n = sizeof(s->model);
@@ -182,6 +204,7 @@ static esp_err_t saved_job(void *ctx)
         }
         if (s->tcols > TERM_COLS_MAX) s->tcols = 0;
         if (nvs_get_u8(h, "trows", &s->trows) != ESP_OK || s->trows > TERM_ROWS_MAX) s->trows = 0;
+        if (nvs_get_u32(h, "wb", &s->wb) != ESP_OK) s->wb = 0;
     }
     nvs_close(h);
     return e;
@@ -217,6 +240,8 @@ static esp_err_t bridge_write(uint8_t reg, uint8_t value)
     return i2c_master_transmit(s_bridge, b, sizeof(b), 50);
 }
 
+static esp_err_t bridge_read(uint8_t reg, uint8_t *value);
+
 /* The adapter's power-up, as each Waveshare driver sends it before any DSI
    traffic, then the second they wait for the panel to come up. */
 static esp_err_t bridge_power_up(const ws_panel_t *p)
@@ -224,6 +249,28 @@ static esp_err_t bridge_power_up(const ws_panel_t *p)
     static const uint8_t A[][2] = { {0x95, 0x11}, {0x95, 0x17}, {0x96, 0x00}, {0x96, 0xFF} };
     static const uint8_t C[][2] = { {0xC0, 0x01}, {0xC2, 0x01}, {0xAC, 0x01},
                                     {0xAB, 0x00}, {0xAA, 0x01}, {0xAD, 0x01} };
+    if (p->bridge == BRIDGE_A_VCC) {
+        /* {register, value, ms after}: 0x94 is rewritten with each 0x95 step,
+           as the regulator driver writes its whole GPIO word every time. */
+        static const uint8_t V[][3] = {
+            {0x94, 0x03, 0}, {0x95, 0x00, 20},              /* panel VCC */
+            {0x94, 0x03, 0}, {0x95, 0x10, 20},              /* IOVCC */
+            {0x94, 0x03, 0}, {0x95, 0x11, 60},              /* AVDD, reset held */
+            {0x94, 0x03, 0}, {0x95, 0x13, 120},             /* reset released */
+            {0x94, 0x03, 0}, {0x95, 0x17, 0},               /* backlight enable */
+            {0x96, 0x00, 0}, {0x96, 0xFF, 0},
+        };
+        for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) {
+            esp_err_t e = bridge_write(V[i][0], V[i][1]);
+            if (e != ESP_OK) return e;
+            if (V[i][2]) vTaskDelay(pdMS_TO_TICKS(V[i][2]));
+        }
+        uint8_t id = 0, size = 0, ver = 0;
+        if (bridge_read(0x98, &id) == ESP_OK && bridge_read(0x97, &size) == ESP_OK &&
+            bridge_read(0x99, &ver) == ESP_OK)
+            ESP_LOGI(TAG, "0x45 adapter: hw id 0x%02X, size %u, mcu version 0x%02X", id, size, ver);
+        return ESP_OK;
+    }
     const uint8_t (*seq)[2] = p->bridge == BRIDGE_A ? A : C;
     const size_t n = p->bridge == BRIDGE_A ? sizeof(A) / sizeof(A[0]) : sizeof(C) / sizeof(C[0]);
     for (size_t i = 0; i < n; i++) {
@@ -347,7 +394,11 @@ static esp_err_t bridge_brightness(const ws_panel_t *p, unsigned percent)
 {
     if (!s_bridge) return ESP_ERR_INVALID_STATE;
     const uint8_t v = (uint8_t)((percent * 255 + 50) / 100);
-    return bridge_write(p->bl_reg, p->bridge == BRIDGE_C ? (uint8_t)(0xFF - v) : v);
+    if (p->bridge != BRIDGE_C) return bridge_write(p->bl_reg, v);
+    /* C adapters take the level (inverted) and then 0xAA = 1 to apply it,
+       as the Pi kernel's panel-waveshare-dsi writes them every time. */
+    esp_err_t e = bridge_write(p->bl_reg, (uint8_t)(0xFF - v));
+    return e == ESP_OK ? bridge_write(0xAA, 0x01) : e;
 }
 
 /* ---------------------------------------------------------------- panel -- */
@@ -381,8 +432,20 @@ static bool IRAM_ATTR refresh_done(esp_lcd_panel_handle_t panel,
     return false;
 }
 
+/* IDF waits on a full command FIFO with no time limit: a panel that never
+   lets the link drain froze the boot (11-29). Wait here with a limit first,
+   so a wrong panel choice ends in the terminal fallback instead. */
 static esp_err_t tx(uint8_t cmd, const uint8_t *data, size_t n)
 {
+    dsi_host_dev_t *host = MIPI_DSI_LL_GET_HOST(0);
+    const int64_t deadline = esp_timer_get_time() + 200000;
+    while (mipi_dsi_host_ll_gen_is_cmd_fifo_full(host) || (n && mipi_dsi_host_ll_gen_is_write_fifo_full(host))) {
+        if (esp_timer_get_time() > deadline) {
+            ESP_LOGE(TAG, "DSI command 0x%02X: the link does not drain (wrong panel?)", cmd);
+            return ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(1);
+    }
     return esp_lcd_panel_io_tx_param(s_io, cmd, data, n);
 }
 
@@ -413,9 +476,10 @@ static void log_ids(const char *what, uint8_t a, uint8_t b, uint8_t c)
 static esp_err_t controller_init(const ws_panel_t *p)
 {
     static const uint8_t madctl = 0x00, colmod = 0x55;
+    if (p->ctl == CTL_MCU) return ESP_OK;                    /* the MCU did it */
     esp_err_t e = tx(0x01, NULL, 0);                         /* software reset */
     if (e != ESP_OK) return e;
-    vTaskDelay(pdMS_TO_TICKS(p->ctl == CTL_NONE ? 120 : 20));
+    vTaskDelay(pdMS_TO_TICKS(p->ctl == CTL_NONE || p->ctl == CTL_ST7123 ? 120 : 20));
     switch (p->ctl) {
     case CTL_ILI9881C: {
         static const uint8_t page1[] = { 0x98, 0x81, 0x01 }, page0[] = { 0x98, 0x81, 0x00 };
@@ -456,6 +520,13 @@ static esp_err_t controller_init(const ws_panel_t *p)
         if ((e = tx(0x3A, &colmod, 1)) != ESP_OK) return e;
         break;
     }
+    case CTL_MCU:
+        return ESP_OK;
+    case CTL_ST7123:
+        /* No preamble: the table unlocks the vendor pages (0x60 71 23 ..),
+           locks them again and ends with sleep out and display on. The DSI
+           packet type carries the pixel format, as Espressif's driver relies on. */
+        break;
     case CTL_NONE: {
         /* The bridge has set the panel up; it only needs waking. */
         if ((e = tx(0x36, &madctl, 1)) != ESP_OK) return e;
@@ -511,7 +582,7 @@ static esp_err_t bring_up(const ws_panel_t *p, unsigned mbps)
         .dpi_clock_freq_mhz = p->dpi_mhz,
         .in_color_format = LCD_COLOR_FMT_RGB565,
         /* the TC358762 takes 24-bit pixels; the DSI bridge widens them */
-        .out_color_format = rpi ? LCD_COLOR_FMT_RGB888 : LCD_COLOR_FMT_RGB565,
+        .out_color_format = (rpi || p->rgb888) ? LCD_COLOR_FMT_RGB888 : LCD_COLOR_FMT_RGB565,
         .num_fbs = 2,
         .video_timing = {
             .h_size = p->w, .v_size = p->h,
@@ -577,6 +648,7 @@ esp_err_t ls_panel_start(void)
     s_tried = true;
     saved_t sv;
     saved_read(&sv);
+    s_wb = sv.wb;
     const ws_panel_t *p = find_panel(sv.model);
     bool detected = false;
     if (!strcmp(sv.model, "none")) return s_result = ESP_ERR_NOT_FOUND;
@@ -743,6 +815,7 @@ esp_err_t ls_panel_blank(unsigned fade_ms)
     s_blanked = true;
     s_level = 0;
     if (s_model->bridge == BRIDGE_RPI) return e == ESP_OK ? bridge_write(0x85, 0) : e;
+    if (s_model->ctl == CTL_MCU) return e;                  /* its MCU owns the panel */
     if (e == ESP_OK && s_io) e = tx(0x28, NULL, 0);          /* display off */
     return e;
 }
@@ -857,7 +930,7 @@ static int cmd_panel(int argc, char **argv)
         printf("\npanel: touch map swap=%d mirror_x=%d mirror_y=%d%s\n", s_tmap.swap_xy,
                s_tmap.mirror_x, s_tmap.mirror_y, (sv.tmap & TMAP_SET) ? " (saved)" : "");
         if (s_model) ls_panel_diagnostics();
-        puts("usage: panel [status|list|scan|set <name>|none|term <cols>x<rows>|touch <swap> <mx> <my>|touch default|mbps <n|default>|bright <0-100>]");
+        puts("usage: panel [status|list|scan|set <name>|none|term <cols>x<rows>|touch <swap> <mx> <my>|touch default|mbps <n|default>|bright <0-100>|wb <r> <g> <b>]");
         return 0;
     }
     if (!strcmp(argv[1], "list")) { print_list(); return 0; }
@@ -918,6 +991,28 @@ static int cmd_panel(int argc, char **argv)
                e == ESP_OK ? "" : " (save failed)");
         return e == ESP_OK ? 0 : 1;
     }
+    if (!strcmp(argv[1], "wb") && argc >= 2 && argc <= 5) {
+        /* White balance for the UI's colours, percent per channel. Applied
+           live; maps and pictures draw their own pixels and keep theirs. */
+        if (argc == 5) {
+            const int r = atoi(argv[2]), g = atoi(argv[3]), b = atoi(argv[4]);
+            if (r < 20 || r > 100 || g < 20 || g > 100 || b < 20 || b > 100) {
+                puts("panel: wb <r> <g> <b>, each 20-100 percent"); return 1;
+            }
+            sv.wb = (r == 100 && g == 100 && b == 100) ? 0 : ((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b);
+        } else if (argc == 3 && !strcmp(argv[2], "default")) sv.wb = 0;
+        else if (argc != 2) { puts("usage: panel wb [<r> <g> <b> | default]"); return 1; }
+        esp_err_t e = ESP_OK;
+        if (argc > 2) {
+            s_wb = sv.wb;
+            e = saved_write(&sv);
+            if (ls_tui_invalidate) ls_tui_invalidate();
+        }
+        const uint32_t w = sv.wb ? sv.wb : 0x646464;
+        printf("panel: white balance r %u g %u b %u%s\n", (unsigned)(w >> 16 & 0xFF), (unsigned)(w >> 8 & 0xFF),
+               (unsigned)(w & 0xFF), e == ESP_OK ? "" : " (save failed)");
+        return e == ESP_OK ? 0 : 1;
+    }
     if (!strcmp(argv[1], "bright") && argc == 3) {
         esp_err_t e = ls_panel_set_brightness((unsigned)atoi(argv[2]));
         printf("panel: brightness %s\n", esp_err_to_name(e));
@@ -948,7 +1043,7 @@ static int cmd_panel(int argc, char **argv)
                sv.trows ? sv.trows : TERM_ROWS);
         return 0;
     }
-    puts("usage: panel [status|list|scan|set <name>|none|term <cols>x<rows>|touch <swap> <mx> <my>|touch default|mbps <n|default>|bright <0-100>]");
+    puts("usage: panel [status|list|scan|set <name>|none|term <cols>x<rows>|touch <swap> <mx> <my>|touch default|mbps <n|default>|bright <0-100>|wb <r> <g> <b>]");
     return 1;
 }
 

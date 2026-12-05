@@ -279,8 +279,18 @@ void LORA_HOT ls_lora_hw_unlock(void)
 unsigned ls_lora_hw_unguarded(void) { return __atomic_load_n(&s_unguarded, __ATOMIC_RELAXED); }
 
 static bool s_capture_fast;
+/* Burst mode (ls_lora_set_burst_mode): spinning BUSY waits, and packet
+   frames at the capture clock, polled. */
+static volatile bool s_burst_spin;
+static volatile uint32_t s_busy_ticks;
 static uint32_t s_capture_clock_pending;
+#if defined(CONFIG_LS_LRB) && CONFIG_LS_LRB
+/* Dual-LR bench: both modules hang on jumper wires, which fail at 26.67 MHz
+   (lr2021-sdr dual-Ebyte, 12-01: IQ reads came back as INVALID_RESPONSE). */
+static uint32_t s_capture_hz = 16000000u;
+#else
 static uint32_t s_capture_hz = 26666666u;
+#endif
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
 static uint8_t *s_capture_tx, *s_capture_rx;
 #endif
@@ -411,6 +421,12 @@ esp_err_t LORA_HOT ls_lora_hw_transmit(spi_transaction_t *t)
             };
             err = capture_cpu_transmit(&p);
         }
+    } else if (s_burst_spin && !s_capture_fast) {
+        /* Burst mode: the capture clock (already proven on this board's
+           wiring by I/Q captures) and a polled transaction, no interrupt and
+           task wake per frame. A send is a dozen frames plus the FIFO. */
+        t->override_freq_hz = s_capture_hz;
+        err = spi_device_polling_transmit(s_dev, t);
     } else
         err = s_capture_fast ? capture_cpu_transmit(t) : spi_device_transmit(s_dev, t);
 #else
@@ -575,9 +591,48 @@ static bool busy_sleep_wait(int timeout_ms)
     return low || !gpio_get_level(BUSY_PIN);
 }
 
+static TaskHandle_t volatile s_irq_waiter;
+static volatile uint32_t s_irq_edges;
+static int s_irq_isr_gpio = -1;
+static void IRAM_ATTR irq_rise_isr(void *arg)
+{
+    (void)arg;
+    s_irq_edges++;
+    BaseType_t woke = pdFALSE;
+    TaskHandle_t t = s_irq_waiter;
+    if (t) vTaskNotifyGiveFromISR(t, &woke);
+    portYIELD_FROM_ISR(woke);
+}
+esp_err_t ls_lora_hw_irq_wake(bool on)
+{
+    const int g = ls_lora_port()->irq_gpio;
+    if (g < 0) return ESP_ERR_NOT_SUPPORTED;
+    if (on && s_irq_isr_gpio != g) {
+        esp_err_t err = gpio_install_isr_service(0);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+        if (s_irq_isr_gpio >= 0) (void)gpio_isr_handler_remove((gpio_num_t)s_irq_isr_gpio);
+        err = gpio_set_intr_type((gpio_num_t)g, GPIO_INTR_POSEDGE);
+        if (err == ESP_OK) err = gpio_isr_handler_add((gpio_num_t)g, irq_rise_isr, NULL);
+        if (err != ESP_OK) return err;
+        s_irq_isr_gpio = g;
+    }
+    if (s_irq_isr_gpio < 0) return ESP_OK;
+    if (on) {
+        s_irq_waiter = xTaskGetCurrentTaskHandle();
+        gpio_intr_enable((gpio_num_t)s_irq_isr_gpio);
+    } else {
+        gpio_intr_disable((gpio_num_t)s_irq_isr_gpio);
+        s_irq_waiter = NULL;
+    }
+    return ESP_OK;
+}
+uint32_t ls_lora_hw_irq_edges(void) { return s_irq_edges; }
+
 #else
 /* Host builds: no GPIO interrupts; every wait polls. */
 esp_err_t ls_lora_hw_busy_sleep(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t ls_lora_hw_irq_wake(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+uint32_t ls_lora_hw_irq_edges(void) { return 0; }
 static bool busy_sleep_wait(int timeout_ms) { (void)timeout_ms; return true; }
 #endif
 
@@ -585,7 +640,7 @@ static bool busy_sleep_wait(int timeout_ms) { (void)timeout_ms; return true; }
 bool LORA_HOT ls_lora_hw_wait_not_busy(int timeout_ms)
 {
     if (s_busy_sleep && ls_lora_hw_locked_by_me()) return busy_sleep_wait(timeout_ms);
-    if (ls_lora_hw_locked_by_me() && s_capture_fast) {
+    if (ls_lora_hw_locked_by_me() && (s_capture_fast || s_burst_spin)) {
         /* The raw FIFO holds only 512 us at 125 ksample/s. A tick sleep after
          * the normal 256 us spin can overflow it. Keep interrupts enabled and
          * poll within the caller's timeout while the capture owns the bus.
@@ -604,10 +659,18 @@ bool LORA_HOT ls_lora_hw_wait_not_busy(int timeout_ms)
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     while (gpio_get_level(BUSY_PIN)) {
         if (esp_timer_get_time() > deadline) return false;
+        s_busy_ticks++;
         vTaskDelay(1);
     }
     return true;
 }
+
+/* Packet bursts (FLRC file transfer, the dual-LR link test): BUSY waits spin
+   up to their timeout instead of sleeping a tick after 256 us. A send is six
+   commands; each one that outlasts the spin cost a whole 1 ms tick, which
+   held FLRC at 3.8 ms a packet whatever the rate. */
+void ls_lora_set_burst_mode(bool on) { s_burst_spin = on; }
+uint32_t ls_lora_busy_tick_waits(void) { return s_busy_ticks; }
 
 /* The reset pin as the expander reads it back, not as we last wrote it:
    "high", "low", or why it could not be read. */
@@ -1399,6 +1462,8 @@ esp_err_t ls_lora_receive(void) { return ESP_ERR_NOT_SUPPORTED; }
 bool ls_lora_is_receiving(void) { return false; }
 esp_err_t ls_lora_send(const uint8_t *d, size_t l) { (void)d; (void)l; return ESP_ERR_NOT_SUPPORTED; }
 bool ls_lora_send_done(void) { return true; }
+void ls_lora_set_burst_mode(bool on) { (void)on; }
+uint32_t ls_lora_busy_tick_waits(void) { return 0; }
 bool ls_lora_is_transmitting(void) { return false; }
 int ls_lora_poll(uint8_t *b, size_t m, float *r, float *n)
 { (void)b; (void)m; (void)r; (void)n; return 0; }

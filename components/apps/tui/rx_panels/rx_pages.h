@@ -20,7 +20,9 @@ typedef struct {
     int  sel, top;            /* selection, first list row shown           */
     bool open;                /* the full view of the selected page        */
     tui_rect list, back;      /* where the list and BACK landed, for taps  */
-    tui_rect hit[3];          /* UP, OPEN, DOWN                            */
+    tui_rect hit[4];          /* UP, OPEN, DOWN, FULL                      */
+    bool can_full;            /* the caller has more than the list: FULL key */
+    bool full;                /* FULL: the list takes the caller's whole pane */
     int64_t  sel_ts;          /* the selected message, held across arrivals */
     uint32_t sel_addr;
     bool held, missing;
@@ -31,7 +33,8 @@ int  rx_pages_at_row(const rx_pages_t *v, tui_rect r, int row);
 void rx_pages_refind(rx_pages_t *v, const rx_pages_src_t *src);
 void rx_pages_remember(rx_pages_t *v, const rx_pages_src_t *src);
 void rx_pages_move(rx_pages_t *v, const rx_pages_src_t *src, int delta);
-/* The UP / OPEN / DOWN keys at the bottom of area; returns the rows used. */
+/* The UP / OPEN / DOWN keys (and FULL / SPLIT when can_full) at the bottom of
+   area; returns the rows used. */
 int  rx_pages_controls(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tui_rect area);
 void rx_pages_detail(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tui_rect pane);
 /* The list in area, titled; `empty` (may be NULL) is a second line under

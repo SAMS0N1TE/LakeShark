@@ -226,6 +226,11 @@ esp_err_t lr20xx_write(uint16_t op, const uint8_t *args, size_t n);
    `m` data bytes after the two Stat bytes. m is at most 14. */
 esp_err_t lr20xx_read(uint16_t op, const uint8_t *args, size_t n,
                       uint8_t *out, size_t m);
+/* lr20xx_read that also returns the CPU cycle count taken just before the
+   request frame goes out (for GetTimestampValue 0x0217, which counts from
+   the event to that frame's chip-select edge). */
+esp_err_t lr20xx_read_stamped(uint16_t op, const uint8_t *args, size_t n,
+                              uint8_t *out, size_t m, uint32_t *cyc);
 
 /* Stat and IRQ word of the most recent frame, free with every transaction. */
 uint16_t lr20xx_last_stat(void);
@@ -245,6 +250,9 @@ esp_err_t lr20xx_check_last_ok(void);
 esp_err_t lr20xx_probe(lr20xx_info_t *info);
 /* The dispatcher found an LR20xx: remember it and clear any pending IRQ. */
 void      lr20xx_bind(const lr20xx_info_t *info);
+/* What the last bind recorded (GetVersion of the part in the socket); false
+   before any LR20xx was bound. RAM only, no bus traffic. */
+bool      lr20xx_bound_info(lr20xx_info_t *out);
 /* RC, clock/regulator settings and calibration. Holds the radio lock. */
 esp_err_t lr20xx_initialize(void);
 /* Returns -1 for other subcommands. */
@@ -252,6 +260,37 @@ int       lr20xx_clock_command(int argc, char **argv);
 /* The synthesizer frequency for nominal `hz` with a reference `ppb` fast
    (settings_get_lr_fcorr_ppb). Pure; exposed for the host tests. */
 uint32_t  lr20xx_fcorr_hz(uint32_t hz, int32_t ppb);
+/* The same without the rounding to a whole hertz. */
+double    lr20xx_fcorr_exact(uint32_t hz, int32_t ppb);
+
+/* ---- the transmit grid --------------------------------------------------
+   Every LR2021 transmit lands on an absolute grid (HackRF, 12-04): the
+   synthesizer word is Hz x 2^20 / 1e6 (fraction dropped) and in TX its low
+   7 bits are ignored, so the carrier sits on k x 1e6 / 8192 Hz (122.07 Hz
+   steps), up to 122 Hz under the frequency programmed. Receive keeps the
+   fine bits. All in programmed (synthesizer) hertz; pure, host-tested. */
+#define LR20XX_TX_GRID_HZ          (1e6 / 8192.0)
+/* The grid line a transmit programmed at prog_hz goes out on. */
+double    lr20xx_tx_grid_floor_hz(uint32_t prog_hz);
+/* For a carrier wanted at want_hz: the nearest grid line (*line_hz, 61 Hz
+   off at worst) and the frequency to program for it, prog_hz itself when it
+   already floors to that line, else 1..2 Hz above the line so the part's
+   own rounding cannot drop it a step. */
+uint32_t  lr20xx_tx_grid_nearest(uint32_t prog_hz, double want_hz, double *line_hz);
+/* Asked and on-air hertz for a transmit at nominal `hz` with lrfcorr `ppb`:
+   where the plain tune lands (floor) and where a transmit is moved to
+   (nearest). On-air = programmed x (1 + ppb 1e-9). */
+typedef struct {
+    uint32_t asked_hz;        /* nominal */
+    uint32_t prog_hz;         /* the receive tune, rounded */
+    double   floor_hz;        /* on air from the receive tune */
+    double   nearest_hz;      /* on air after the transmit retune */
+    uint32_t tx_prog_hz;      /* what a transmit programs */
+} lr20xx_tx_grid_t;
+void      lr20xx_tx_grid_for(uint32_t hz, int32_t ppb, lr20xx_tx_grid_t *out);
+/* The last transmit this driver keyed (packet, I/Q, lrft8): asked and on-air
+   hertz. False before the first. */
+bool      lr20xx_tx_last(uint32_t *asked_hz, double *on_air_hz);
 
 /* Experimental FW 1.24 source-2 capture. Blocking/task-context only, owns the
    radio lock until recovery finishes. Captures exactly 256 little-endian words
@@ -316,6 +355,8 @@ typedef struct {
     int64_t max_wake_latency_us; /* Actual task resume minus requested alarm deadline. */
     int64_t max_wake_isr_lateness_us; /* Timer callback timestamp minus requested deadline. */
     int64_t max_wake_resume_us; /* Task resume timestamp minus timer callback timestamp. */
+    char max_wake_holder[16];   /* The task running on the timer's core at that worst wake. */
+    uint32_t late_resumes;      /* Resumes more than 250 us after the timer fired. */
     uint32_t max_wake_fifo_level, wakes; /* First poll after each blocking wait. */
     lr20xx_iq_format_t format;
     uint8_t route_bytes[11];
@@ -326,6 +367,13 @@ typedef struct {
        read, a flag check plus publish, the host gain step. */
     int64_t max_level_us, max_read_us, max_publish_us, max_agc_us;
     int64_t max_busy_us; /* longest BUSY wait before a FIFO read (part of read) */
+    /* A live run that drains for LR20XX_LIVE_MAX_UNRESTED_US without sleeping
+       blocks one tick anyway (forced_rests). The longest stretch between rests
+       and the bytes it read tell a starved core (about the byte rate) from a
+       FIFO level that keeps reading high (far past it). */
+    uint32_t forced_rests;
+    int64_t max_unrested_us;
+    uint64_t unrested_bytes;
 } lr20xx_stream_result_t;
 /* Checked bounded session, 1..120000 ms; all routes use the same drain loop.
    Source 2 remains IQ16/125k. Raw routes use FSK and direct SetRx.
@@ -349,6 +397,9 @@ esp_err_t lr20xx_stream_source2_checked(unsigned duration_ms, lr20xx_iq_sink_t s
 #define LR20XX_LIVE_SLEEP_LEVEL 256u
 /* Shortest sleep worth taking on a wide (above 500 kB/s) stream. */
 #define LR20XX_FAST_MIN_SLEEP_US 50u
+/* Above 500 kB/s, what a sleep must leave for: the worst wake seen on the
+   T-Display-P4 (150 us late) and a slow level query (162 us). */
+#define LR20XX_RAW_WAKE_MARGIN_US 320u
 
 /* Checked blocks until the sink rejects a block. Requires extended 1024-byte
    FIFO and a dedicated internal-RAM task; reserves notification index 0.
@@ -431,16 +482,37 @@ typedef struct {
     bool plus;         /* the chip mixes up instead of down: channel at lo_hz - in_rate / 4 */
     bool order3;       /* third-order CIC (sharper; gain dec^3, so shift 3 bits more) */
     bool spin;         /* poll BUSY instead of sleeping on its interrupt (measurement) */
+    uint16_t t;        /* the chip program's FIFO buffer, bytes (64..484); 0 = 448 */
+    /* Input pairs the program puts back at each buffer switch: the FIFO stops
+       when full and loses the pairs that come before the handler restarts it.
+       Unset: at 1 MS/s the program counts each switch's loss on the part's
+       32 MHz count, with 2 as the fallback (12-04); else 0. Set: that many at
+       every switch, no counting. */
+    uint8_t skip;
+    bool skip_set;
+    /* Doorbell (needs the radio's interrupt line): the chip program writes
+       these IRQ bits every bell_every blocks and the host sleeps until the line
+       rises instead of pacing reads on the block period. 0 = off. */
+    uint32_t bell;
+    uint8_t bell_every;
+    bool bell_clear;   /* ClearIrq the bell bits after each wake */
 } lr20xx_chip_ddc_cfg_t;
 /* Radio locked: copy and return. false ends the run. */
 typedef bool (*lr20xx_chip_ddc_sink_t)(void *ctx, const uint8_t *iq8, size_t bytes, uint64_t first_pair);
 typedef struct {
     uint32_t in_rate_hz, out_pairs, laps, lapped_bytes, chip_overruns, chip_busy_max, timeouts;
     uint32_t reads, early, read_us;    /* ring reads, ones that found the block unwritten, their time */
+    uint32_t chip_bufs, chip_maxl, chip_pairs_in, chip_pairs_out;   /* the program's own counts at the end */
+    uint32_t chip_filled, skip;        /* pairs it put back, and how many a switch */
+    uint32_t chip_measured, chip_lost, chip_bad, chip_lost_max, tsh;   /* counted switches, their losses */
+    uint32_t rings, edges, waits, wait_timeouts;   /* doorbell: chip's count, host edges, sleeps, sleeps that timed out */
     esp_err_t error, recovery_error;
 } lr20xx_chip_ddc_result_t;
 esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc_sink_t sink, void *ctx,
                                lr20xx_chip_ddc_result_t *out);
+/* `lora lrchipskip` as the next chip session takes it: -1 auto (counted each
+   switch at 1 MS/s, none at other rates), else that many pairs a switch. */
+int lr20xx_chip_skip_setting(void);
 typedef struct {
     uint32_t sessions, frames, sweeps, points, uploads, upload_fail;
     uint32_t last_chip_us, max_chip_us, last_read_us;
@@ -773,7 +845,10 @@ esp_err_t lr20xx_clear_tx_fifo(void);
 esp_err_t lr20xx_write_tx_fifo(const uint8_t *data, size_t len);
 /* SetTx with no timeout. ESP_ERR_NOT_SUPPORTED, with nothing sent, unless
    lr20xx_tx_allowed() and lr20xx_set_pa_lf() has succeeded since the part was
-   last tuned at or above 1 GHz (Mode S tunes it to 1090 MHz). */
+   last tuned at or above 1 GHz (Mode S tunes it to 1090 MHz). The carrier
+   goes out on the grid line nearest the frequency (lr20xx_tx_grid_nearest):
+   one SetRfFrequency first when the tune floors to another line, and the
+   receive tune again before the next SetRx. */
 esp_err_t lr20xx_set_tx(void);
 
 /* ---- Mode S receive session ------------------------------------------------- *
@@ -890,6 +965,27 @@ esp_err_t lr20xx_iq_send(const uint8_t *data, size_t bytes, uint32_t hz, int dbm
 esp_err_t lr20xx_iq_send_reason(const uint8_t *data, size_t bytes, uint32_t hz, int dbm, const char **reason);
 /* Same bounded send and safety gates, caller-selected sample rate. */
 esp_err_t lr20xx_iq_send_rate_reason(const uint8_t *data, size_t bytes, uint32_t hz, int dbm, uint32_t rate, const char **reason);
+/* Which software limits a transmit gets. SETTING: the operator's TX limits
+   switch decides, as for the console. HARDWARE: none, like a HackRF: any rate
+   1..1M, repeats, duration and magnitude the chip takes, LR20XX_FREQ_MIN_HZ to
+   the LF PA's 960 MHz, -9..22 dBm. MEASURED: the bench-measured envelope
+   (125k-family rates, |IQ| <= 56, -9..10 dBm, 150..960 MHz, <= 0.9 s, 16
+   repeats) whatever the switch says. Every mode keeps the hardware's own
+   protection: LF PA only, ls_tx_protect's power, heat and duty budget. */
+typedef enum { LR20XX_TX_LIMITS_SETTING, LR20XX_TX_LIMITS_HARDWARE, LR20XX_TX_LIMITS_MEASURED } lr20xx_tx_limits_t;
+typedef struct {
+    esp_err_t error, stop_error, recovery_error;
+    const char *reason;           /* static string on a refusal, else NULL */
+    uint8_t tx_flags;             /* FIFO flags byte 1 at the end */
+    uint16_t final_level, min_level, final_errors;
+    uint32_t irq, samples;        /* samples queued to the FIFO */
+    int64_t started_us, elapsed_us, max_poll_gap_us;
+} lr20xx_iq_tx_result_t;
+/* Signed I8/Q8 pairs, played `repeats` times at `rate` on hz through the LF
+   PA (samples x repeats <= 32767, the ROM's count). Blocks for the burst;
+   the caller holds the MeshCore radio. */
+esp_err_t lr20xx_iq_tx(const uint8_t *data, size_t bytes, uint32_t rate, uint32_t repeats,
+                       uint32_t hz, int dbm, lr20xx_tx_limits_t limits, lr20xx_iq_tx_result_t *out);
 
 #ifdef __cplusplus
 }
