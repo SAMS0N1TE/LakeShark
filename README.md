@@ -87,6 +87,9 @@ screen, mouse and keyboard over one USB cable.</p>
   <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
   <img src="docs/screenshots/desktop/focus-map-20261101.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
 </p>
+<p align="center">
+  <img src="docs/screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />
+</p>
 
 <p align="center">
   Run every app in its own window on your PC, or press Ctrl+F11 to give one app the whole screen at twice the frame rate. Write your own apps in Studio, test them in the simulator and put them on the board, or do the same from a terminal with lsdk. The app store installs anything in one click.
@@ -158,9 +161,9 @@ screen, mouse and keyboard over one USB cable.</p>
 </p>
 
 <p align="center">
-<img src="docs/screenshots/tdp4/home-20261025.png" width="32%" alt="HOME" />
-<img src="docs/screenshots/tdp4/motion/music-scan-20261014.gif" width="32%" alt="MUSIC analyzer and waterfall" />
-<img src="docs/screenshots/tdp4/motion/adsb.gif" width="32%" alt="ADS-B" />
+<img src="docs/screenshots/tdp4/motion/dissect-catch-20261205.gif" width="32%" alt="DISSECT catching bursts, then their bits and signal" />
+<img src="docs/screenshots/tdp4/motion/tap-live-20261205.gif" width="32%" alt="TAP listing live WiFi and BLE packets" />
+<img src="docs/screenshots/tdp4/motion/carrier-chase-20261205.gif" width="32%" alt="SUPREME T. flying and firing in chase view" />
 </p>
 
 <details>
@@ -168,6 +171,12 @@ screen, mouse and keyboard over one USB cable.</p>
 <br>
 
 <p align="center">
+<img src="docs/screenshots/tdp4/motion/pinball-play-20261205.gif" width="32%" alt="PINBALL in play" />
+<img src="docs/screenshots/tdp4/motion/rflab-noaa-20261205.gif" width="32%" alt="RF LAB on a NOAA weather channel" />
+<img src="docs/screenshots/tdp4/motion/dice3d-roll-20261205.gif" width="32%" alt="DICE 3D rolling" />
+<img src="docs/screenshots/tdp4/home-20261025.png" width="32%" alt="HOME" />
+<img src="docs/screenshots/tdp4/motion/music-scan-20261014.gif" width="32%" alt="MUSIC analyzer and waterfall" />
+<img src="docs/screenshots/tdp4/motion/adsb.gif" width="32%" alt="ADS-B" />
 <img src="docs/screenshots/tdp4/motion/p25-call-20261022.gif" width="32%" alt="P25 decoding a call" />
 <img src="docs/screenshots/tdp4/motion/music-waterfall-smooth-20261022.gif" width="32%" alt="MUSIC waterfall drawing a picture hidden in a WAV" />
 <img src="docs/screenshots/tdp4/motion/boot-splash-20261022.gif" width="32%" alt="Boot globe and progress line" />
