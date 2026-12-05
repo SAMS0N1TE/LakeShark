@@ -1191,9 +1191,12 @@ static void draw_library(tui_surface *sf, tui_rect r) {
   button(sf, BACK, tui_rect_make(r.x + r.w - 12, r.y, 12, 3), "BACK", false,
          true);
   row_height = r.h >= 40 ? 4 : 3;
-  tui_rect box = tui_rect_make(r.x, r.y + 3, r.w, r.h - 10);
+  /* Portrait has rows to spare under a short list: the page and TONE /
+     SOURCE / RESCAN keys take five rows there, three in landscape. */
+  const int kh = r.h >= 40 ? 5 : 3;
+  tui_rect box = tui_rect_make(r.x, r.y + 3, r.w, r.h - 4 - 2 * kh);
   ls_panel_box(sf, box, " TRACKS ", TUI_CYAN);
-  rows_rect = tui_rect_make(r.x + 1, r.y + 4, r.w - 2, r.h - 12);
+  rows_rect = tui_rect_make(r.x + 1, r.y + 4, r.w - 2, r.h - 6 - 2 * kh);
   visible_rows = rows_rect.h / row_height;
   if (visible_rows < 1)
     visible_rows = 1;
@@ -1244,18 +1247,18 @@ static void draw_library(tui_surface *sf, tui_rect r) {
       tui_put_str(sf, row, tx + 2, ty, "NOW", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     }
   }
-  int y = r.y + r.h - 7, half = r.w / 2;
-  button(sf, PAGEUP, tui_rect_make(r.x, y, half - 1, 3), "PREVIOUS PAGE", false,
+  int y = r.y + r.h - 2 * kh - 1, half = r.w / 2;
+  button(sf, PAGEUP, tui_rect_make(r.x, y, half - 1, kh), "PREVIOUS PAGE", false,
          top > 0);
-  button(sf, PAGEDOWN, tui_rect_make(r.x + half, y, r.w - half, 3), "NEXT PAGE",
+  button(sf, PAGEDOWN, tui_rect_make(r.x + half, y, r.w - half, kh), "NEXT PAGE",
          false, top + visible_rows < count);
   int third = r.w / 3;
-  y += 4;
-  button(sf, TONE, tui_rect_make(r.x, y, third - 1, 3),
+  y += kh + 1;
+  button(sf, TONE, tui_rect_make(r.x, y, third - 1, kh),
          ls_music_warm() ? "TONE WARM" : "TONE FLAT", ls_music_warm(), true);
-  button(sf, SOURCE, tui_rect_make(r.x + third, y, third - 1, 3),
+  button(sf, SOURCE, tui_rect_make(r.x + third, y, third - 1, kh),
          source ? "SOURCE FLASH" : "SOURCE SD", false, true);
-  button(sf, RESCAN, tui_rect_make(r.x + 2 * third, y, r.w - 2 * third, 3),
+  button(sf, RESCAN, tui_rect_make(r.x + 2 * third, y, r.w - 2 * third, kh),
          "RESCAN", false, true);
 }
 /* The tracks around the one playing, in a box between the visual and the

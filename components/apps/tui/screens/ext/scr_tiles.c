@@ -1024,10 +1024,15 @@ static void card_draw(tui_surface *sf,tui_rect body) {
     card_server_draw(sf,body,&y);
     card_row_h=2;
 #if LS_TUI_HAS_COMPACT
-    y=ls_dui_desk()?desk_hero(sf,body,y):hero_draw(sf,body,y);
-#else
-    y=hero_draw(sf,body,y);
+    if(ls_dui_desk()) y=desk_hero(sf,body,y); else
 #endif
+    if(!ls_tui_compact() && body.w>=100 && body.h<40) {
+        /* landscape: the panel on the left and the list beside it; full
+           width, a download left room for one region */
+        const int top=y, hw=body.w/2-1;
+        hero_draw(sf,tui_rect_make(body.x,y,hw,body.h),y);
+        body.x+=hw+2; body.w-=hw+2; y=top;
+    } else y=hero_draw(sf,body,y);
     char text[160];
     if(catalog.sd && !card_listed) snprintf(text,sizeof(text),"ON THIS CARD   checking the region maps...");
     else snprintf(text,sizeof(text),"ON THIS CARD   %d region%s  %d place%s  %d file%s",card_states,card_states==1?"":"s",
@@ -1087,9 +1092,12 @@ static void card_draw(tui_surface *sf,tui_rect body) {
             line(sf,row,ry+1,text,band?bd:(g->status==1?GOOD:LS_ATTR_DIM));
         }
     }
-    if(card_n>card_visible) {
+    if(card_n>card_visible) {      /* a finger pages with the row's halves */
+        const int py=card_area.y+card_area.h;
         snprintf(text,sizeof(text),"%d-%d of %d",card_first+1,card_first+card_visible<card_n?card_first+card_visible:card_n,card_n);
-        tui_put_str(sf,body,body.x+body.w-(int)strlen(text)-1,card_area.y+card_area.h,text,LS_ATTR_DIM);
+        tui_put_str(sf,body,body.x+(body.w-(int)strlen(text))/2,py,text,LS_ATTR_DIM);
+        tui_put_str(sf,body,body.x+1,py,"< PREV",card_first?INK:LS_ATTR_FAINT);
+        tui_put_str(sf,body,body.x+body.w-7,py,"NEXT >",card_first+card_visible<card_n?INK:LS_ATTR_FAINT);
     }
 #if LS_TUI_HAS_COMPACT
 storage_line:
@@ -1135,7 +1143,9 @@ static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 static void draw(tui_surface *sf,tui_rect a) {
     if(ls_place_search_active()) { snprintf(hint,sizeof(hint),"%s",ls_place_search_hint());ls_place_search_draw(sf,a);return; }
     snprintf(hint,sizeof(hint),"%s",page==4?"TAP a state  ARROWS move  ENTER/G get or remove  R refresh  BACK":
-             page==0?"UP/DOWN pick  ENTER manage  A open in MAP  M get maps  S search":"UP/DOWN region  ENTER info  M states  O options  BACK");
+             page==0?"UP/DOWN pick  ENTER manage  A open in MAP  M get maps  S search  O options":
+             page==3?"Y confirm  BACK keep":page==2?transfer.state==1?"BACK cancel (asks first)":"A open in MAP  BACK":
+             page==1?"UP/DOWN scroll  A open in MAP  O options  BACK":"UP/DOWN region  ENTER info  M states  O options  BACK");
     bool copied=ls_tiles_snapshot(&catalog); ls_carto_transfer_snapshot(&transfer);
     if(map_open_done(copied))return;
     ls_carto_active_file(active_file,sizeof(active_file));
@@ -1168,7 +1178,7 @@ static void draw(tui_surface *sf,tui_rect a) {
     if(page==1) { btn[1]=(ls_btn_t){.label="OPEN",.value="SELECTED MAP",.key='a',.dim=!catalog.count || !catalog.region[selected].local_bytes}; btn[2]=(ls_btn_t){.label="OPTIONS",.value="REGION",.key='o'}; nb=3; }
     if(page==2) { nb=1; btn[0].label="BACK";
         if(transfer.state==2) { btn[1]=(ls_btn_t){.label="OPEN",.value="SELECTED MAP",.key='a',.dim=catalog.busy}; nb=2; } }
-    if(page==3) { btn[1]=(ls_btn_t){.label="CONFIRM",.value=confirm==1?"CANCEL":"DELETE",.key='y'}; nb=2; }
+    if(page==3) { btn[0].value=confirm==1?"KEEP GOING":"KEEP IT"; btn[1]=(ls_btn_t){.label="CONFIRM",.value=confirm==1?"CANCEL":"DELETE",.key='y'}; nb=2; }
     int bh=ls_btn_raised_height(a,nb); tui_rect bar=tui_rect_make(a.x+1,a.y+a.h-bh-1,a.w-2,bh);
     tui_rect body=tui_rect_make(a.x+1,a.y+2,a.w-2,a.h-bh-4);
     if(desk) {
@@ -1411,6 +1421,12 @@ static bool touch(int col,int row) {
     if(b>=0) { const char *keys=page==0||page==5?"boasm":page==1?"bao":page==3?"by":page==4?"bgwr":"ba"; if(b<(int)strlen(keys)) key(LS_TK_CHAR,keys[b]); return true; }
     if(page==0 && card_server_row>=0 && row==card_server_row) { card_use_live_server(); return true; }
     if(page==0 && card_update_row>=0 && row==card_update_row) { card_update_all(); return true; }
+    if(page==0 && card_n>card_visible && row==card_area.y+card_area.h && col>=card_area.x) {
+        card_first+=col<card_area.x+card_area.w/2?-card_visible:card_visible;
+        if(card_first>card_n-card_visible) card_first=card_n-card_visible;
+        if(card_first<0) card_first=0;
+        card_sel=card_first; return true;
+    }
     if(page==0 && tui_rect_contains(card_area,col,row)) {
         const int i=card_first+(row-card_area.y)/card_row_h; if(i<card_n) { card_sel=i; card_manage(); } return true;
     }

@@ -48,6 +48,7 @@
 #include "p25_lr_wide.h"
 #include "scan_ctrl.h"
 #include "p25_lr_frontend.h"
+#include "p25_net_voice.h"
 #include "dsp_pipeline.h"
 #include "esp_cpu.h"
 #include "esp_private/esp_clk.h"
@@ -739,9 +740,10 @@ static int p25_lr_command(int argc, char **argv)
     return 0;
 }
 
-/* `p25 lrwide [on|off|follow]`: P25 on the LR2021's wide route. off (the
-   boot state) pins P25's narrow capture; on pins wide for P25's own
-   session; follow takes the shared WIDE I/Q setting. Not saved. Prints each path's
+/* `p25 lrwide [on|off|follow]`: P25 on the LR2021's wide route. off pins
+   P25's narrow capture; on pins wide for P25's own session; follow (the
+   boot state) takes the shared setting, the chip route unless `lora lrwide
+   chip off`. Not saved. Prints each path's
    hops (start or grant to the first block of the new channel). */
 /* p25 follow: what became of the voice grants. One line of follower
    counters, one of outcomes, then the last few grants that were not
@@ -994,6 +996,8 @@ static int cmd_p25(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "lr"))
         return p25_lr_command(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "net"))
+        return p25_net_command(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "lrwide"))
         return p25_lrwide_command(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "follow"))

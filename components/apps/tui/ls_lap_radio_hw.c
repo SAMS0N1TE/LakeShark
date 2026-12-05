@@ -9,7 +9,16 @@
  * job still holds refuses the lease (BUSY), and the LR2021 is taken from
  * MeshCore with the same hold FALLS uses and handed back on close. */
 #if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
+#include "sdkconfig.h"
 #include "ls_lap_radio.h"
+#include "ls_lap_sdr.h"
+#include "ls_lap_burst.h"
+#include "ls_lap_burst_synth.h"
+#include "ls_lap_radio_io.h"
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#endif
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -19,35 +28,48 @@
 #include "lr_wf_session.h"
 #include "ls_field.h"
 #include "ls_lora.h"
+#include "ls_lora_lr20xx.h"
 #include "ls_lap_service.h"
 #include "ls_mixrf.h"
 #include "ls_mesh.h"
 #include "radio_endpoint.h"
 #include "radio_frontend.h"
+#include "settings.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
 #define LR_RATE 125000u              /* narrow and wide both hand over 125k IQ16 */
 #define READ_BYTES 16384u            /* one SDR read: 8192 u8 pairs */
-#define OWNER "lap"
 #define YIELD_US 10000                /* the capture task's longest run without a wait */
 
-typedef enum { K_NONE, K_RTL, K_HACKRF, K_LORA } kind_t;
+typedef enum { K_NONE, K_RTL, K_HACKRF, K_LORA, K_LRB } kind_t;
 static kind_t kinds[LAP_RADIOS_MAX];     /* worker: index -> radio, from the last list */
 static kind_t open_kind;
 
 /* ---- the list ----------------------------------------------------------- */
 
 static int sdr_entry(lap_radio_info_t *r, const char *id, uint8_t kind, const char *name) {
+    /* A busy registry is not a missing radio. Dropping the row shifted every
+       later index, so an app's saved radio (DISSECT on LR2021 A) pointed at
+       another one and its LISTEN restart failed. Wait a moment,
+       then keep the last answer for this row. */
+    static lap_radio_info_t last[2];
+    static bool seen[2];
+    const int k = kind == LAP_RADIO_KIND_HACKRF;
     ls_radio_endpoint_info_t info;
-    if (ls_radio_endpoint_try_get(id, &info) != LS_RADIO_OK) return 0;
+    const ls_radio_err_t got = ls_radio_endpoint_get_within(id, &info, 50);
+    if (got == LS_RADIO_ERR_BUSY && seen[k]) { *r = last[k]; return 1; }
+    if (got != LS_RADIO_OK) { if (got != LS_RADIO_ERR_BUSY) seen[k] = false; return 0; }
     memset(r, 0, sizeof(*r));
     snprintf(r->name, sizeof(r->name), "%s", name);
     r->kind = kind;
     r->features = LAP_RXF_IQ | LAP_RXF_SPECTRUM | LAP_RXF_GAIN | LAP_RXF_RATE;
     r->present = info.present;
-    r->busy = info.leased && strcmp(info.owner, OWNER);
+#if !CONFIG_LS_LR2021_ONLY
+    if (info.present && (info.capabilities & LS_RADIO_RX_IQ_U8)) r->features |= LAP_RXF_BURST;
+#endif
+    r->busy = info.leased && strcmp(info.owner, LS_LAP_SDR_OWNER);
     r->min_hz = info.frequency_range_count ? info.frequency_ranges[0].min_hz : 0;
     r->max_hz = info.frequency_range_count ? info.frequency_ranges[info.frequency_range_count - 1].max_hz : 0;
     r->min_rate = info.sample_rate_range_count ? (uint32_t)info.sample_rate_ranges[0].min_hz : 0;
@@ -56,6 +78,8 @@ static int sdr_entry(lap_radio_info_t *r, const char *id, uint8_t kind, const ch
     r->gain_max = kind == LAP_RADIO_KIND_HACKRF ? 1130 : 496;   /* radio_choice.h's limits */
     if (!r->present) snprintf(r->why, sizeof(r->why), "unplugged");
     else if (r->busy) snprintf(r->why, sizeof(r->why), "in use by %.20s", info.owner);
+    last[k] = *r;
+    seen[k] = true;
     return 1;
 }
 static int hw_list(lap_radio_info_t *out, int max) {
@@ -69,9 +93,15 @@ static int hw_list(lap_radio_info_t *out, int max) {
         const uint32_t caps = ls_lora_fitted_caps();
         r->present = true;
         if (ls_lora_fitted() == LS_LORA_CHIP_LR20XX) {
-            snprintf(r->name, sizeof(r->name), "LR2021");
+            snprintf(r->name, sizeof(r->name),
+#if CONFIG_LS_LRB
+                     "LR2021 A"
+#else
+                     "LR2021"
+#endif
+            );
             r->kind = LAP_RADIO_KIND_LR2021;
-            r->features = LAP_RXF_IQ | LAP_RXF_SPECTRUM | LAP_RXF_WIDE;
+            r->features = LAP_RXF_IQ | LAP_RXF_SPECTRUM | LAP_RXF_WIDE | LAP_RXF_BURST;
             r->min_hz = ls_lora_rx_min_hz(caps);
             r->max_hz = (caps & LS_LORA_CAP_RX_EXT) ? LS_LORA_RX_EXT_MAX_HZ : ls_lora_rx_lf_max_hz(caps);
             r->min_rate = r->max_rate = LR_RATE;
@@ -81,10 +111,26 @@ static int hw_list(lap_radio_info_t *out, int max) {
         } else {
             snprintf(r->name, sizeof(r->name), "%.15s", ls_lora_fitted_name());
             r->kind = LAP_RADIO_KIND_SX1262;
-            snprintf(r->why, sizeof(r->why), "packets only, no I/Q");
+            r->features = LAP_RXF_BURST;
+            r->min_rate = r->max_rate = LS_BURST_SYNTH_RATE_HZ;
+            /* datasheet range, the one the FSK and LoRa drivers accept (lr2021-sdr
+               research/sx1262-range: it locks wider, receives best 360..1080 MHz) */
+            r->min_hz = 150000000u;
+            r->max_hz = 960000000u;
         }
         kinds[n++] = K_LORA;
     }
+#if CONFIG_LS_LRB
+    if (n < max && lrb_ready()) {
+        lap_radio_info_t *r = &out[n];
+        *r = (lap_radio_info_t){ .kind = LAP_RADIO_KIND_LR2021, .present = true,
+            .features = LAP_RXF_BURST, .min_hz = LS_LORA_RX_EXT_MIN_HZ,
+            .max_hz = LS_LORA_RX_EXT_MAX_HZ, .min_rate = 250000, .max_rate = 250000,
+            .gain_max = 456 };
+        snprintf(r->name, sizeof(r->name), "LR2021 B");
+        kinds[n++] = K_LRB;
+    }
+#endif
     ls_mixrf_status_t mix;ls_mixrf_snapshot(&mix);
     if(n<max&&mix.cc){lap_radio_info_t *r=&out[n++];memset(r,0,sizeof(*r));r->kind=LAP_RADIO_KIND_MIXRF;r->present=true;r->busy=mix.cc_owner!=LS_MIXRF_OWNER_NONE;r->min_hz=300000000;r->max_hz=928000000;snprintf(r->name,sizeof(r->name),"MIX-RF CC1101");snprintf(r->why,sizeof(r->why),"edge capture; no I/Q");}
     return n;
@@ -127,25 +173,10 @@ static struct {
     cap_t *cap;                          /* PSRAM; the running task's block */
 } sdr;
 
-static int sdr_err(ls_radio_err_t e) {
-    switch (e) {
-    case LS_RADIO_ERR_BUSY: case LS_RADIO_ERR_EXISTS: return LAP_RX_EBUSY;
-    case LS_RADIO_ERR_UNAVAILABLE: case LS_RADIO_ERR_DISCONNECTED: return LAP_RX_ENODEV;
-    case LS_RADIO_ERR_UNSUPPORTED: return LAP_RX_EUNSUPPORTED;
-    case LS_RADIO_ERR_INVALID: return LAP_RX_ERANGE;
-    case LS_RADIO_ERR_NO_MEMORY: return LAP_RX_ENOMEM;
-    default: return LAP_RX_EIO;
-    }
-}
 /* Capture task: configure (or reconfigure) and start streaming. */
 static ls_radio_err_t sdr_start(cap_t *c, ls_radio_session_t *session, uint64_t center, uint32_t rate, int gain) {
-    ls_radio_iq_config_t want = {
-        .center_hz = center, .sample_rate_hz = rate, .bandwidth_hz = rate,
-        .gain_mode = gain == LAP_GAIN_AUTO ? LS_RADIO_GAIN_AUTO : LS_RADIO_GAIN_MANUAL,
-        .gain_tenths_db = gain == LAP_GAIN_AUTO ? 0 : gain,
-    }, got;
-    ls_radio_err_t e = ls_iq_control_configure(&c->control, session, &want, &got);
-    if (e == LS_RADIO_OK) e = ls_radio_iq_start(session);
+    ls_radio_iq_config_t got;
+    ls_radio_err_t e = ls_lap_sdr_start_stream(&c->control, session, center, rate, rate, gain, &got);
     if (e != LS_RADIO_OK) return e;
     if (atomic_load(&c->stop)) return LS_RADIO_ERR_DISCONNECTED;
     atomic_store(&c->rate, got.sample_rate_hz);
@@ -157,12 +188,8 @@ static ls_radio_err_t sdr_start(cap_t *c, ls_radio_session_t *session, uint64_t 
 static void capture(void *arg) {
     cap_t *const c = arg;
     ls_radio_session_t *session = NULL;
-    const ls_radio_requirements_t req = {
-        .required_caps = LS_RADIO_RX_IQ_U8, .min_hz = c->want.center_hz, .max_hz = c->want.center_hz,
-        .sample_rate_hz = c->want.rate_hz, .iq_format = LS_RADIO_IQ_FORMAT_U8_INTERLEAVED,
-        .preferred_endpoint_id = c->kind == K_RTL ? LS_RADIO_ENDPOINT_RTL_USB : LS_RADIO_ENDPOINT_HACKRF_USB,
-    };
-    ls_radio_err_t e = ls_radio_acquire(OWNER, &req, &session);
+    const char *id = c->kind == K_RTL ? LS_RADIO_ENDPOINT_RTL_USB : LS_RADIO_ENDPOINT_HACKRF_USB;
+    ls_radio_err_t e = ls_lap_sdr_acquire(id, c->want.center_hz, c->want.rate_hz, &session);
     if (e != LS_RADIO_OK) { session = NULL; goto out; }
     ls_iq_control_reset(&c->control);
     ls_iq_control_set_initial(&c->control, c->want.center_hz,
@@ -220,7 +247,7 @@ static void capture(void *arg) {
                 ce = ls_rffe_set(c->kind == K_RTL ? LS_RFFE_RTL : LS_RFFE_HACKRF, (ls_radio_fe_ctl_t)ctl, (int)value);
             } else if (ctl == LAP_RX_CTL_ANTENNA && value == 0) ce = LS_RADIO_OK;
             if (atomic_load(&c->stop)) break;
-            c->command_result = ce == LS_RADIO_OK ? 0 : sdr_err(ce);
+            c->command_result = ce == LS_RADIO_OK ? 0 : ls_lap_sdr_error(ce);
             if (ce == LS_RADIO_OK) ls_lap_rx_mark_token(c->token,center, atomic_load(&c->rate), LAP_IQ_RETUNED | LAP_IQ_GAP);
             /* Keep the legacy effective snapshot in sync with successful tune. */
             if (ctl == LAP_RX_CTL_TUNE && ce == LS_RADIO_OK)
@@ -252,7 +279,7 @@ out:
         ls_radio_iq_stop(session);
         ls_radio_release(session);
     }
-    if (e != LS_RADIO_OK) atomic_store(&c->phase, sdr_err(e));
+    if (e != LS_RADIO_OK) atomic_store(&c->phase, ls_lap_sdr_error(e));
     int running = CAP_RUNNING;
     if (atomic_compare_exchange_strong(&c->state, &running, CAP_DONE))
         vTaskSuspend(NULL);              /* the worker deletes it and frees the block */
@@ -432,7 +459,7 @@ static int hw_info2(int radio, lap_radio_info2_t *out) {
         if (ls_radio_endpoint_get(id, &i) != LS_RADIO_OK) return LAP_RX_ENODEV;
         snprintf(out->id, sizeof(out->id), "%s", id);
         snprintf(out->owner, sizeof(out->owner), "%s", i.owner);
-        out->present = i.present; out->busy = i.leased && strcmp(i.owner, OWNER);
+        out->present = i.present; out->busy = i.leased && strcmp(i.owner, LS_LAP_SDR_OWNER);
         out->controls = i.fe_ctls | (1u<<LAP_RX_CTL_TUNE) | (1u<<LAP_RX_CTL_GAIN) | (1u<<LAP_RX_CTL_RATE) | (1u<<LAP_RX_CTL_ANTENNA);
         out->frequency_count = i.frequency_range_count < LAP_RADIO_RANGES_MAX ? i.frequency_range_count : LAP_RADIO_RANGES_MAX;
         out->rate_count = i.sample_rate_range_count < LAP_RADIO_RANGES_MAX ? i.sample_rate_range_count : LAP_RADIO_RANGES_MAX;
@@ -443,6 +470,16 @@ static int hw_info2(int radio, lap_radio_info2_t *out) {
         for (n=0;n<out->gain_count;n++) out->gains[n] = gains[n];
         for (n=0;n<LS_RADIO_FE_CTLS;n++) if (out->controls & (1u<<n))
             out->values[n] = ls_rffe_value(k == K_RTL ? LS_RFFE_RTL : LS_RFFE_HACKRF,(ls_radio_fe_ctl_t)n);
+        return 0;
+    }
+    if (k == K_LRB) {
+        snprintf(out->id, sizeof(out->id), "lora.b");
+        out->present = true;
+        out->frequency_count = 1;
+        out->frequencies[0] = (lap_radio_range_t){LS_LORA_RX_EXT_MIN_HZ, LS_LORA_RX_EXT_MAX_HZ};
+        out->rate_count = 1;
+        out->rates[0] = (lap_radio_range_t){250000, 250000};
+        ls_lap_lr_freq_fill(out, settings_get_lr_fcorr_ppb(), esp_timer_get_time());
         return 0;
     }
     if (k != K_LORA) return LAP_RX_ENODEV;
@@ -464,6 +501,32 @@ static int hw_info2(int radio, lap_radio_info2_t *out) {
     }
     out->rate_count = 1; out->rates[0] = (lap_radio_range_t){LR_RATE,LR_RATE};
     out->controls = (1u<<LAP_RX_CTL_TUNE) | (1u<<LAP_RX_CTL_ANTENNA);
+    /* API 2.11: the saved `lora lrfcorr` the driver applies to every tune. */
+    ls_lap_lr_freq_fill(out, settings_get_lr_fcorr_ppb(), esp_timer_get_time());
+    return 0;
+}
+/* API 2.11: the LR2021 session's route, from the shared session's own
+   counters (lr_wf_session.h); they clear when lr_open sets the wide mode. */
+static int hw_route(lap_rx_route_t *out) {
+    if (open_kind != K_LORA || !lr.started) return LAP_RX_EUNSUPPORTED;
+    lr_wf_wide_status w;
+    lr_wf_wide_get(&w);
+    lr_wf_stats s;
+    lr_wf_get_stats(&s);
+    if (w.channel_hz)
+        out->route = w.chip ? LAP_RX_ROUTE_CHIP : w.wide ? LAP_RX_ROUTE_WIDE : LAP_RX_ROUTE_NARROW;
+    /* FILLED only while the chip program puts the lost pairs back: auto fills
+       at 1 MS/s only, and `lora lrchipskip 0` turns it off (read as the run
+       started it; a change mid-run shows from the next run). */
+    const int skip = lr20xx_chip_skip_setting();
+    const bool filled = w.chip && (skip < 0 ? w.rate_hz == 1000000u : skip > 0);
+    out->flags = (filled ? LAP_RX_ROUTE_FILLED : 0) | (w.chip_failed ? LAP_RX_ROUTE_CHIP_REFUSED : 0);
+    out->input_rate_hz = w.rate_hz;
+    out->lo_offset_hz = w.channel_hz && w.lo_hz ? (int32_t)((int64_t)w.lo_hz - (int64_t)w.channel_hz) : 0;
+    out->runs = w.runs;
+    out->lost_pairs = s.lost_pairs;
+    out->gaps = s.gaps;
+    out->overflows = w.fifo_overflows;
     return 0;
 }
 static int hw_control(int ctl, int64_t value, ls_lap_rx_actual_t *actual) {
@@ -490,6 +553,8 @@ static int hw_control(int ctl, int64_t value, ls_lap_rx_actual_t *actual) {
     atomic_store(&c->command_state,0);
     return rc;
 }
-static const ls_lap_rx_backend_t HW = {hw_list, hw_open, hw_tune, hw_gain, hw_rate, hw_poll, hw_close, hw_info2, hw_control};
+static const ls_lap_rx_backend_t HW = {hw_list, hw_open, hw_tune, hw_gain, hw_rate, hw_poll, hw_close, hw_info2, hw_control, hw_route};
 const ls_lap_rx_backend_t *ls_lap_rx_default_backend(void) { return &HW; }
+
+#include "ls_lap_burst_hw.inc"
 #endif

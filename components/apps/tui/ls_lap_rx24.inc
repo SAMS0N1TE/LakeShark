@@ -126,18 +126,24 @@ static rx24_t *rx24_handle(int id, bool decoder) {
 }
 static void rx24_refresh(const ls_lap_rx_backend_t *backend, int n) {
     for (int i=0;i<LAP_RADIOS_MAX;i++) {
-        lap_radio_info2_t a = {.size=sizeof(a),.version=1};
+        lap_radio_info2_t a = {.size=sizeof(a),.version=2};
         if (i<n && backend && backend->info2) backend->info2(i,&a);
+        a.size=sizeof(a); a.version=2;   /* API 2.11 tail: zero unless the backend filled it */
         lk(); rx24_radios[i]=a; ulk();
     }
 }
+/* An app built before API 2.11 passes the 504-byte version 1 size and gets
+   exactly that; a full-size buffer gets version 2 with the frequency tail. */
 int lap_radio_info2(int index, lap_radio_info2_t *out, size_t size) {
     if (!ls_lap_api_inside()) return LAP_RX_EINVAL;
     if (!rx_allowed()) return LAP_RX_EACCES;
-    if (!rx24_output(out,size,sizeof(*out))) return LAP_RX_EINVAL;
+    const size_t v1=offsetof(lap_radio_info2_t,rx_ppb), n=size>=sizeof(*out) ? sizeof(*out) : v1;
+    if (!rx24_output(out,size,n)) return LAP_RX_EINVAL;
     lk();
     if (index<0 || index>=atomic_load(&radio_count)) { ulk(); return LAP_RX_ENODEV; }
-    *out=rx24_radios[index]; ulk(); return 0;
+    lap_radio_info2_t a=rx24_radios[index]; ulk();
+    if (n<sizeof(a)) { a.size=(uint16_t)v1; a.version=1; }
+    memcpy(out,&a,n); return 0;
 }
 static bool rx24_range(const lap_radio_range_t *r, unsigned n, uint64_t value) {
     for (unsigned i=0;i<n;i++) if (value>=r[i].min_hz && value<=r[i].max_hz) return true;
@@ -678,6 +684,15 @@ bool ls_lap_rx24_sim_step(const char *command) {
     int value;
     if (sscanf(command,"rxdelay=%d",&value)==1) { ls_lap_rx_sim_delay=value<0 ? 0 : value>1000 ? 1000 : value; return true; }
     if (sscanf(command,"rxresult=%d",&value)==1) { ls_lap_rx_sim_result=value<0 ? value : 0; return true; }
+    /* API 2.11: lrfcorr=PPB[,WARM] sets the SIM radio's saved correction (0: none)
+       and whether it is still warming; the radio list picks it up on its next refresh. */
+    if (sscanf(command,"lrfcorr=%d",&value)==1) {
+        extern int32_t ls_lap_radio_sim_fcorr_ppb; extern bool ls_lap_radio_sim_warming;
+        int warm=0; const char *comma=strchr(command,',');
+        if (comma) warm=atoi(comma+1);
+        ls_lap_radio_sim_fcorr_ppb=value<-100000 ? -100000 : value>100000 ? 100000 : value;
+        ls_lap_radio_sim_warming=warm!=0; atomic_fetch_or(&p4_requests,R_LIST); return true;
+    }
     if (strncmp(command,"decode=",7)) return false;
     queue_t *b=atomic_load(&p4_q); rx24_t *x=b ? b->v24 : NULL;
     if (!x || !x->decoder_run || !x->decoder || atomic_load(&p4_state)!=ST_RUNNING) return true;

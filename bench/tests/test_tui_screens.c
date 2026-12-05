@@ -28,6 +28,7 @@ p25_state_t P25;
 #include "radio/radio_health.h"
 #include "radio/receiver_diagnostics.h"
 #include "apps/fm/fm_state.h"
+#include "apps/fm/fm_hf.h"
 #include "apps/acars/acars_app.h"
 #include "apps/fm/fm_mode_label.h"
 #include "apps/fm/aprs_store.h"
@@ -62,6 +63,14 @@ p25_state_t P25;
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
+#include "core/ls_tz.h"
+#ifdef _WIN32
+#include <io.h>
+#include <share.h>
+#include <fcntl.h>
+#endif
+#include <time.h>
 #include <stdio.h>
 
 /* The board ls_radio_select sees (bench/tools/lssim_rsel.c). */
@@ -442,6 +451,7 @@ int audio_volume_get(void) { return s_audio_vol; }
 static bool s_audio_muted;
 bool audio_is_muted(void) { return s_audio_muted; }
 void audio_toggle_mute(void) { s_audio_muted = !s_audio_muted; }
+void audio_mute_set(bool muted) { s_audio_muted = muted; }
 void audio_volume_set(int v)
 {
     s_audio_vol_calls++;
@@ -787,6 +797,114 @@ LS_CASE(fm_mode_picker_reaches_every_fm_receiver_and_nfm_disables_p25_mixing)
 
 static bool find_text(const char *text, int *col, int *row);
 
+/* THE MODE STRIP: every receiver mode is a key on the VFO face. A tap is
+   that mode on the frequency the dial is on (fm.rx), CW again changes its
+   side, D steps along the strip, and F moves the mode's own filter. */
+static void draw_pane(const ls_tui_screen_t *scr, tui_rect pane);
+static void fm_page_drawn(fm_mode_t mode, int page, tui_rect pane);
+static char s_rx_asked[8];
+static ls_act_status_t fm_test_rx(const ls_args_t *args, ls_val_t *out)
+{
+    int rx = -1;
+    if (!args->v[0].s || !fm_rx_parse(args->v[0].s, FM.freq_hz, &rx, NULL)) return LS_ACT_BADARG;
+    snprintf(s_rx_asked, sizeof(s_rx_asked), "%s", args->v[0].s);
+    if (fm_rx_demod(rx) >= 0) { fm_hf_set_demod(fm_rx_demod(rx)); FM.mode = FM_MODE_AM; }
+    else FM.mode = rx == FM_RX_WFM ? FM_MODE_WFM : FM_MODE_LISTEN;
+    out->kind = LS_VAL_TEXT;
+    out->s = args->v[0].s;
+    return LS_ACT_OK;
+}
+
+/* `word` on row y on its own, not inside another word or "CW-L". */
+static bool row_word(const char *word, int y, int *x)
+{
+    const int n = (int)strlen(word);
+    for (int c = 0; c + n <= s_grid_cols; ++c) {
+        bool hit = true;
+        for (int i = 0; i < n && hit; ++i) hit = (char)g_back[y * W + c + i].ch == word[i];
+        if (!hit) continue;
+        const char b = c > 0 ? (char)g_back[y * W + c - 1].ch : ' ';
+        const char a = (char)g_back[y * W + c + n].ch;
+        const bool word_b = (b >= 'A' && b <= 'Z') || b == '-';
+        const bool word_a = (a >= 'A' && a <= 'Z') || a == '-';
+        if (!word_b && !word_a) { *x = c; return true; }
+    }
+    return false;
+}
+
+/* The strip's row: the one row saying both LSB and DSB. */
+static int strip_row(void)
+{
+    int x;
+    for (int y = 0; y < s_grid_rows; ++y)
+        if (row_word("LSB", y, &x) && row_word("DSB", y, &x)) return y;
+    return -1;
+}
+
+LS_CASE(fm_mode_strip_puts_every_receiver_mode_and_its_filter_on_the_face)
+{
+    ls_action_register("fm.rx", "s", LS_CAP_TUNE, fm_test_rx, "receive mode");
+    static const char *const ORDER[] = { "USB", "LSB", "CW", "DSB", "SAM", "AM", "WFM", "NFM" };
+    for (int o = 0; o < 2; ++o) {
+        seed_fm();
+        FM.freq_hz = 14200000;
+        fm_page_drawn(FM_MODE_LISTEN, 0, PANES[o]);
+        for (unsigned i = 0; i < sizeof(ORDER) / sizeof(ORDER[0]); ++i) {
+            int x = -1;
+            const int y = strip_row();
+            LS_CHECK_MSG(y >= 0, "no mode strip (%s)", o ? "portrait" : "landscape");
+            if (y < 0) return;
+            LS_CHECK_MSG(row_word(ORDER[i], y, &x), "no %s key", ORDER[i]);
+            s_rx_asked[0] = 0;
+            LS_CHECK(ls_scr_fm.touch(x, y));
+            LS_CHECK_MSG(!strcmp(s_rx_asked, ORDER[i]), "%s asked for '%s'", ORDER[i], s_rx_asked);
+            fresh(); draw_pane(&ls_scr_fm, PANES[o]);
+        }
+        LS_EQ_INT(FM.mode, FM_MODE_LISTEN);
+
+        /* CW, then CW again: the lower side, named on its key. */
+        int x = -1, y = strip_row();
+        LS_CHECK(row_word("CW", y, &x));
+        LS_CHECK(ls_scr_fm.touch(x, y));
+        LS_CHECK(!fm_hf_get()->cw_lower);
+        fresh(); draw_pane(&ls_scr_fm, PANES[o]);
+        y = strip_row();
+        LS_CHECK(row_word("CW", y, &x));
+        LS_CHECK(ls_scr_fm.touch(x, y));
+        LS_CHECK(fm_hf_get()->cw_lower);
+        fresh(); draw_pane(&ls_scr_fm, PANES[o]);
+        LS_CHECK(row_word("CW-L", strip_row(), &x));
+        fm_hf_set_cw_lower(false);
+
+        /* D steps along the strip and round. */
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'd'));
+        LS_CHECK(!strcmp(s_rx_asked, "DSB"));
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'd'));
+        LS_CHECK(!strcmp(s_rx_asked, "NFM"));
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'D'));
+        LS_CHECK(!strcmp(s_rx_asked, "DSB"));
+
+        /* USB's own filter: F one narrower and held at the narrowest, f one
+           wider and round. NFM's keeps its own. */
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'D'));
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'D'));
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'D'));
+        LS_CHECK(!strcmp(s_rx_asked, "USB"));
+        const int was = fm_rx_filter_index(FM_RX_USB);
+        const int nfm = fm_rx_filter_index(FM_RX_NFM);
+        for (int k = 0; k < 8; ++k) LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'F'));
+        LS_EQ_INT(fm_rx_filter_index(FM_RX_USB), 0);
+        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'f'));
+        LS_EQ_INT(fm_rx_filter_index(FM_RX_USB), 1);
+        LS_EQ_INT(fm_rx_filter_index(FM_RX_NFM), nfm);
+        fresh(); draw_pane(&ls_scr_fm, PANES[o]);
+        LS_CHECK(find_text("2.1k", &x, &y));
+        fm_rx_set_filter_index(FM_RX_USB, was);
+        fm_hf_set_demod(FM_HF_AM);
+        ls_scr_fm.leave();
+    }
+}
+
 /* RADIO on FM is the same list as everywhere, for the job the receiver is
    doing. A pager put on the LoRa chip runs there - the Labs paging engine at
    this frequency - and a mode the chip cannot run takes it back. */
@@ -1130,7 +1248,7 @@ static void apps_once(void)
           LS_APP_EXTRA, &ls_scr_diag, NULL, &ls_doc_diag },
         { "home", "HOME", "directory", LS_ICON_SHARK, TUI_CYAN,
           LS_APP_MAIN, &ls_scr_home, NULL, &ls_doc_home },
-        { "fm",   "FM",   "analogue", LS_ICON_WAVE,   TUI_YELLOW,
+        { "fm",   "RECEIVER", "AM FM SSB CW", LS_ICON_WAVE, TUI_YELLOW,
           LS_APP_MAIN, &ls_scr_fm, NULL, &ls_doc_fm },
         { "adsb", "ADSB", "aircraft", LS_ICON_PLANE,  TUI_MAGENTA,
           LS_APP_MAIN, &ls_scr_adsb, NULL, &ls_doc_adsb },
@@ -1173,10 +1291,8 @@ LS_CASE(home_touch_opens_an_unselected_app_and_plays_its_splash)
         fresh();
         draw_pane(&ls_scr_home, PANES[p]);
         int xhit = -1, yhit = -1;
-        for (int y = PANES[p].y; y < PANES[p].y + PANES[p].h && xhit < 0; y++)
-            for (int x = PANES[p].x; x < PANES[p].x + PANES[p].w; x++)
-                if (ls_tile_hit(x, y) == 1) { xhit = x; yhit = y; break; }
-        LS_CHECK(xhit >= 0);
+        LS_CHECK(find_text("ADSB", &xhit, &yhit));
+        LS_CHECK(ls_tile_hit(xhit, yhit) > 0);
         LS_CHECK(ls_scr_home.touch(xhit, yhit));
         LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_adsb), ls_tui_screen_current());
         LS_CHECK(ls_anim_active());
@@ -1375,6 +1491,24 @@ static void row_text(int y, char *out, size_t n)
     out[k] = 0;
 }
 
+/* QUICK and the receiver panel can repeat a tile's label. */
+static bool find_tile_text(const char *label, int *x, int *y)
+{
+    char line[W + 1];
+    for (int row = 0; row < H; row++) {
+        row_text(row, line, sizeof(line));
+        for (char *p = strstr(line, label); p; p = strstr(p + 1, label)) {
+            int col = (int)(p - line);
+            if (ls_tile_hit(col, row) >= 0) {
+                *x = col;
+                *y = row;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 LS_CASE(home_landscape_tiles_keep_their_labels)
 {
     apps_once();
@@ -1382,20 +1516,27 @@ LS_CASE(home_landscape_tiles_keep_their_labels)
     fresh();
     draw_pane(&ls_scr_home, PANES[0]);   /* landscape body, 113x24 */
 
-    static const char *const NAMES[] = { "SET", "DIAG", "SUB-GHZ", "FM", "ADSB", "LABS", "NOTES" };
-    static const char GROUP[] = {'s','s','r','r','r','r','f'};
-    for (unsigned i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
-        ls_scr_home.key((ls_tk_t)(LS_TK_F1+(GROUP[i]=='s'?2:GROUP[i]=='f'?1:0)), 0);
+    static const struct {
+        ls_tk_t group;
+        const char *label;
+        bool advanced;
+    } tiles[] = {
+        { LS_TK_F7, "SET", false },      { LS_TK_F7, "DIAG", true },
+        { LS_TK_F2, "SUB-GHZ", false },  { LS_TK_F1, "RECEIVER", false },
+        { LS_TK_F1, "ADSB", false },     { LS_TK_F2, "LORA LABS", false },
+        { LS_TK_F5, "NOTES", false },
+    };
+    for (unsigned i = 0; i < sizeof(tiles) / sizeof(tiles[0]); i++) {
+        ls_scr_home.key(tiles[i].group, 0);
+        if (tiles[i].advanced) {
+            ls_scr_home.key(LS_TK_CHAR, 'a');
+            ls_scr_home.key(LS_TK_ENTER, 0);
+        }
         fresh();
         draw_pane(&ls_scr_home, PANES[0]);
-        bool found = false;
-        char line[W + 1];
-        for (int y = 0; y < H && !found; y++) {
-            row_text(y, line, sizeof(line));
-            if (strstr(line, NAMES[i])) found = true;
-        }
-        LS_CHECK_MSG(found, "%s's tile has no visible name in landscape",
-                     NAMES[i]);
+        int x, y;
+        LS_CHECK_MSG(find_tile_text(tiles[i].label, &x, &y),
+                     "%s's tile has no visible name in landscape", tiles[i].label);
     }
 }
 
@@ -2215,7 +2356,7 @@ LS_CASE(screens_pass_through_the_keys_they_do_not_own)
     for (int s = 0; s < N_SCREENS; s++) {
         if (!SCREENS[s]->key) continue;
         for (unsigned i = 0; i < sizeof(GLOBAL) / sizeof(GLOBAL[0]); i++) {
-            if(SCREENS[s]==&ls_scr_home && GLOBAL[i]>=LS_TK_F1 && GLOBAL[i]<=LS_TK_F6) continue;
+            if(SCREENS[s]==&ls_scr_home && GLOBAL[i]>=LS_TK_F1 && GLOBAL[i]<=LS_TK_F8) continue;
             LS_CHECK_MSG(!SCREENS[s]->key(GLOBAL[i], 0),
                          "%s consumed a global key", SCREENS[s]->name);
         }
@@ -2432,10 +2573,11 @@ LS_CASE(fm_vfo_shows_squelch_and_signal_only_in_the_modes_that_have_them)
     LS_CHECK_MSG(!strncmp(v, "OPEN", 4), "NFM carrier reads '%s'", v);
     LS_CHECK(count_char('^') >= 1);
 
-    /* AM gates on carrier level in tenths of a percent, so 30 is 3.0%. */
+    /* AM runs the HF demodulator at every frequency now, and its squelch
+       opens at a level on the dB meter: 30 is -83 dBFS. */
     fm_page_drawn(FM_MODE_AM, 0, PANES[1]);
     LS_CHECK(stepper_value("SQUELCH", v, 8));
-    LS_CHECK_MSG(!strcmp(v, "3.0%"), "AM squelch reads '%s'", v);
+    LS_CHECK_MSG(!strcmp(v, "-83"), "AM squelch reads '%s'", v);
     LS_CHECK(count_char('^') >= 1);
 
     /* WFM and the decoders have no squelch, and say so, rather than show the
@@ -5308,7 +5450,7 @@ LS_CASE(subghz_read_is_point_run_act)
     subghz_settle(pane);
     LS_EQ_INT(ls_scr_subghz_page(),1);
     LS_CHECK(!find_text("PULSE INSPECTOR",&x,&y));
-    LS_CHECK(find_text("#2 433",&x,&y));
+    LS_CHECK(find_text("#2",&x,&y));                     /* the capture number, at the right of its row */
     LS_CHECK(ls_scr_subghz.touch(x,y));
     subghz_settle(pane);
     LS_EQ_INT(ls_scr_subghz_page(),5);
@@ -6090,7 +6232,7 @@ LS_CASE(subghz_saved_opens_what_was_caught)
     LS_EQ_INT(ls_scr_subghz_page(),3);
     LS_CHECK(find_text("CAUGHT",&x,&y));
     /* One tap opens the one under the finger. */
-    LS_CHECK(find_text("#2  433",&x,&y));
+    LS_CHECK(find_text("#2",&x,&y));                     /* the capture number, at the right of its row */
     LS_CHECK(ls_scr_subghz.touch(x,y));
     subghz_settle(pane);
     LS_EQ_INT(ls_scr_subghz_page(),5);
@@ -6500,7 +6642,7 @@ LS_CASE(subghz_read_draws_a_live_braille_trace_while_listening)
         LS_CHECK_MSG(green>0,"pane %u: the burst is not lit",p);
         LS_CHECK(find_text("SIGNAL",&x,&y));
         /* The list is still there under it. */
-        LS_CHECK(find_text("[RX] #",&x,&y));
+        LS_CHECK(find_text("this boot",&x,&y));
         /* Stopped: no trace. */
         LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
         LS_CHECK(!rec_watch_enabled());
@@ -6775,6 +6917,279 @@ LS_CASE(subghz_saved_file_opens_to_send_rename_delete)
     unlink(to);unlink(path);rmdir(dir);
 }
 
+/* "Recording 915 doesn't show on the list": RECORD RAW said "Recorded ...
+   in SAVED" and its own list stayed as it was until the page was left and
+   opened again. The card is read again once REC's worker has the file
+   written, while the page is still open. */
+LS_CASE(subghz_record_raw_lists_the_recording_without_leaving_the_page)
+{
+    const rec_hub_status_t saved_hub=s_rec;
+    char dir[96],path[200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_landed");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    s_rec_dir=dir;
+    subghz_menu();
+    s_rec.phase=REC_ARMED;s_rec.captures=3;s_rec.freq_hz=915000000u;
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,y;
+    LS_CHECK(find_text("No recordings on the card yet",&x,&y));
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'d'));
+    subghz_draw(SG_PORTRAIT);
+    LS_CHECK(find_text("RECORDING",&x,&y));
+    /* The burst ends; REC's worker is still writing the file. */
+    s_rec.phase=REC_DONE;s_rec.captures=4;
+    s_rec_save_busy=true;
+    subghz_draw(SG_PORTRAIT);
+    LS_CHECK(find_text("Recorded 47 edges",&x,&y));
+    snprintf(path,sizeof(path),"%s/LS_915000_2026-12-02T14-03-22Z.sub",dir);
+    FILE *f=fopen(path,"w");
+    LS_CHECK(f!=NULL);
+    fputs("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 915000000\n"
+          "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+          "RAW_Data: 300 -300 300 -900 900 -300 300 -300 300 -900 900 -300 300 -9000\n",f);
+    fclose(f);
+    subghz_draw(SG_PORTRAIT);
+    s_rec_save_busy=false;
+    ls_shim_time_advance(600000);
+    subghz_settle(SG_PORTRAIT);
+    LS_EQ_INT(ls_scr_subghz_page(),2);                 /* never left RECORD RAW */
+    LS_CHECK_MSG(!find_text("No recordings on the card yet",&x,&y),"the list was not read again");
+    LS_CHECK(find_text("LS_915000",&x,&y));
+    ls_scr_subghz.leave();
+    s_rec=saved_hub;
+    s_rec_dir="/sdcard/rec";
+    unlink(path);rmdir(dir);
+}
+
+/* "The naming here is so annoying to read, it's all garbage and I can't tell
+   what's what": a file row says its frequency and kind first, then when it
+   was written and how big it is - the file name is the second line. LS-1247. */
+/* when: seconds since 1970 UTC, or 0 to leave the file dated now. The board's
+   zone on the bench is UTC, so the row's date reads the same hour. */
+static bool sg_write_sub(const char *path,const char *text,time_t when)
+{
+    FILE *f=fopen(path,"w");
+    if(!f)return false;
+    fputs(text,f);fclose(f);
+    if(!when)return true;
+    struct utimbuf t={when,when};
+    return utime(path,&t)==0;
+}
+/* The same for what READ caught: a row was "[RX] #12 433.9200MHz x3" over a
+   code. It says the frequency and what was heard, how often, on which radio
+   and when, and the capture's number goes to the right. LS-1247. */
+void rec_watch_sim_event_heard(int i,bool this_boot,uint64_t ms);
+LS_CASE(subghz_caught_rows_say_frequency_what_and_when)
+{
+    const int64_t ten_min=600000000;
+    if(esp_timer_get_time()<ten_min)ls_shim_time_advance(ten_min-esp_timer_get_time());
+    const uint64_t now_ms=(uint64_t)esp_timer_get_time()/1000;
+    subghz_home();
+    rec_watch_sim_event_heard(0,true,now_ms-4*60000);
+    rec_watch_sim_event_heard(1,false,now_ms+3600000);  /* a later "ms" from a boot that ran longer */
+    rec_watch_sim_event_heard(2,true,now_ms);
+    subghz_settle(SG_PORTRAIT);
+    int x,y;
+    LS_CHECK_MSG(find_text("433.920 MHz  OOK24 A53C19",&x,&y),"a decoded capture does not say its frequency and code");
+    LS_CHECK(find_text("433.920 MHz  repeating OOK burst",&x,&y));
+    LS_CHECK(find_text("433.920 MHz  repeating FSK burst",&x,&y));
+    LS_CHECK(find_text("heard 20x",&x,&y));
+    LS_CHECK(find_text("this boot, 4 min ago",&x,&y));
+    LS_CHECK(find_text("this boot, just now",&x,&y));
+    LS_CHECK_MSG(find_text("earlier boot",&x,&y),"a capture from before a restart does not say so");
+    LS_CHECK(!find_text("[RX]",&x,&y) && !find_text("[SD]",&x,&y));
+    LS_CHECK(!find_text("MHz x",&x,&y));
+    ls_scr_subghz.leave();
+    subghz_menu();
+    rec_watch_sim_event_heard(0,true,now_ms-4*60000);
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("this boot, 4 min ago",&x,&y));
+    LS_CHECK(find_text("433.920 MHz  OOK24 A53C19",&x,&y));
+    LS_CHECK(!find_text("edges  ",&x,&y));
+    ls_scr_subghz.leave();
+    for(int i=0;i<3;i++)rec_watch_sim_event_heard(i,true,0);
+}
+
+/* On the LR board, recordings made before the board's zone was set carry a
+   card date in UTC, and the row read 7:34p for one made at 2:34p Eastern. A
+   LakeShark name holds the exact UTC time it was made ("..._2026-11-24T19-
+   34-04Z"); the row takes its date from there, and the card's only for a
+   name without one. */
+/* Newest first by when a recording was made - its name's time where it has
+   one, as its row's date is. One made before the zone was set carries a
+   card date hours late and sorted above one made after it, and SEND on
+   RECORD RAW sends the top one. */
+LS_CASE(subghz_files_sort_by_the_time_their_row_shows)
+{
+    char dir[96],stamped[200],garage[200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_order");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    snprintf(stamped,sizeof(stamped),"%s/LS_433920_2026-11-24T19-34-04Z.sub",dir);
+    snprintf(garage,sizeof(garage),"%s/garage.sub",dir);
+    static const char sub[]="Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+                            "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+                            "RAW_Data: 300 -300 300 -900 900 -300 300 -9000\n";
+    LS_CHECK(sg_write_sub(stamped,sub,1795566844));   /* made 19:34, the card says 00:34 the next day */
+    LS_CHECK(sg_write_sub(garage,sub,1795557600));    /* 2026-11-24 22:00 */
+    s_rec_dir=dir;
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,yg,ys;
+    LS_CHECK(find_text("garage.sub",&x,&yg));
+    LS_CHECK(find_text("LS_433920_2026-11-24T19-34-04Z.sub",&x,&ys));
+    LS_CHECK_MSG(yg<ys,"the 19:34 recording is listed above the 22:00 one (rows %d and %d)",ys,yg);
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    unlink(stamped);unlink(garage);rmdir(dir);
+}
+
+#ifdef _WIN32
+/* A header the card would not give up once (the file held open elsewhere,
+   too many files open) is read again next time, not remembered as "no
+   frequency" until the file changes. */
+LS_CASE(subghz_file_header_that_failed_to_read_is_read_again)
+{
+    char dir[96],path[200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_retry");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    snprintf(path,sizeof(path),"%s/garage.sub",dir);
+    LS_CHECK(sg_write_sub(path,"Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+                               "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+                               "RAW_Data: 300 -300 300 -900 900 -300 300 -9000\n",1795557600));
+    const int held=_sopen(path,_O_RDONLY,_SH_DENYRW);
+    LS_CHECK(held>=0);
+    s_rec_dir=dir;
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,y;
+    LS_CHECK(find_text("garage.sub",&x,&y));
+    LS_CHECK(!find_text("433.920 MHz  OOK  garage",&x,&y));   /* could not be read */
+    _close(held);
+    ls_scr_subghz.leave();
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK_MSG(find_text("433.920 MHz  OOK  garage",&x,&y),"a header that failed once is never read again");
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    unlink(path);rmdir(dir);
+}
+#endif
+
+LS_CASE(subghz_file_row_date_comes_from_the_name_stamp)
+{
+    char dir[96],path[200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_stamp");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    snprintf(path,sizeof(path),"%s/lriq_433794_2026-11-24T19-34-04Z.sub",dir);
+    LS_CHECK(sg_write_sub(path,"Filetype: LakeShark SubGhz IQ File\nVersion: 1\nFrequency: 433794342\n"
+                               "Protocol: LR2021_IQ\nSampleRate: 125000\nSamples: 2\nIQ_Data: 0000000000000000\n",
+                          1795566844));   /* the card says 2026-11-25 00:34:04, five hours off */
+    LS_CHECK(ls_tz_is_utc() && !ls_tz_24h());
+    s_rec_dir=dir;
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,y;
+    LS_CHECK(find_text("433.794 MHz  LR2021 I/Q",&x,&y));
+    LS_CHECK_MSG(find_text("Nov 24 7:34p",&x,&y),"the row took the card's date over the name's");
+    LS_CHECK(!find_text("Nov 25",&x,&y));
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    unlink(path);rmdir(dir);
+}
+
+LS_CASE(subghz_file_rows_say_frequency_type_date_and_size)
+{
+    char dir[96],iq[200],garage[200],broken[200],longname[200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_rows");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    snprintf(iq,sizeof(iq),"%s/lriq_2026-11-10T22-33-09Z.sub",dir);
+    snprintf(garage,sizeof(garage),"%s/garage.sub",dir);
+    snprintf(broken,sizeof(broken),"%s/broken.sub",dir);
+    snprintf(longname,sizeof(longname),"%s/a_remote_with_a_very_long_name_given_by_hand.sub",dir);
+    LS_CHECK(sg_write_sub(iq,"Filetype: LakeShark SubGhz IQ File\nVersion: 1\nFrequency: 915000000\n"
+                             "Protocol: LR2021_IQ\nSampleRate: 125000\nSamples: 2\nIQ_Data: 0000000000000000\n",0));
+    LS_CHECK(sg_write_sub(garage,"Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+                                 "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+                                 "RAW_Data: 300 -300 300 -900 900 -300 300 -9000\n",1795529400));   /* 2026-11-24 14:10 */
+    LS_CHECK(sg_write_sub(broken,"Filetype: Flipper SubGhz RAW File\n",315532800));   /* 1980-01-01: FAT with no clock */
+    LS_CHECK(sg_write_sub(longname,"Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+                                   "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n"
+                                   "RAW_Data: 300 -300 300 -900 900 -300 300 -9000\n",1795165500));   /* 2026-11-20 09:05 */
+    LS_CHECK(ls_tz_is_utc() && !ls_tz_24h());
+    s_rec_dir=dir;
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,y;
+    LS_CHECK_MSG(find_text("915.000 MHz  LR2021 I/Q",&x,&y),"the I/Q recording does not say its frequency and kind");
+    LS_CHECK(find_text("433.920 MHz  OOK  garage",&x,&y));
+    LS_CHECK(find_text("Nov 24 2:10p",&x,&y));
+    LS_CHECK(find_text("garage.sub",&x,&y));            /* the file name, on the second line */
+    LS_CHECK(find_text("broken",&x,&y));
+    LS_CHECK_MSG(!find_text("0.000 MHz  ",&x,&y),"a file with no Frequency line shows 0.000 MHz");
+    LS_CHECK_MSG(!find_text("Jan  1",&x,&y) && !find_text("Jan 1 ",&x,&y),"a file written with the clock unset shows a date");
+    LS_CHECK(!find_text("bytes",&x,&y));
+    /* A long name given by hand is cut short of the date, never over it. */
+    LS_CHECK_MSG(find_text("Nov 20 9:05a",&x,&y),"the long name overwrote its date");
+    ls_scr_subghz.leave();
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'3'));
+    subghz_settle(SG_PORTRAIT);
+    LS_CHECK(find_text("915.000 MHz  LR2021 I/Q",&x,&y));
+    LS_CHECK(find_text("433.920 MHz  OOK  garage",&x,&y));
+    LS_CHECK(find_text("Nov 24 2:10p",&x,&y));
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    unlink(iq);unlink(garage);unlink(broken);unlink(longname);rmdir(dir);
+}
+
+/* "Can't scroll on the raw list": RAW's files follow a finger drag, as READ's
+   and SAVED's do - the touchscreen has no arrow keys - and stay where the
+   finger left them. The lift opens nothing. */
+LS_CASE(subghz_raw_file_list_follows_a_drag)
+{
+    char dir[96],p[40][200];
+    ls_test_fixture_dir(dir,sizeof(dir),"ls_sg_drag");
+    ls_test_rmdir(dir);
+    LS_CHECK(ls_test_mkdir(dir)==0);
+    for(int i=0;i<40;i++) {
+        snprintf(p[i],sizeof(p[i]),"%s/drag%02d.sub",dir,i);
+        LS_CHECK(sg_write_sub(p[i],"Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\n"
+                                   "Preset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\nRAW_Data: 300 -300\n",
+                              1795529400+i*60));
+    }
+    s_rec_dir=dir;
+    subghz_menu();
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
+    subghz_settle(SG_PORTRAIT);
+    int x,y,tx,ty;
+    LS_CHECK(find_text("drag39.sub",&x,&y));     /* newest first */
+    LS_CHECK(!find_text("drag00.sub",&x,&y));    /* the oldest is below the end */
+    LS_CHECK(find_text("drag35.sub",&tx,&ty));
+    rec_watch_sim_finger(true,tx,ty,tx,ty);subghz_draw(SG_PORTRAIT);
+    rec_watch_sim_finger(true,tx,ty,tx,ty-20);subghz_draw(SG_PORTRAIT);subghz_draw(SG_PORTRAIT);
+    rec_watch_sim_finger(false,0,0,0,0);subghz_draw(SG_PORTRAIT);subghz_draw(SG_PORTRAIT);
+    LS_CHECK_MSG(!find_text("drag39.sub",&x,&y),"the list did not follow the finger");
+    LS_CHECK(find_text("drag25.sub",&x,&y));
+    LS_CHECK(ls_scr_subghz.touch(tx,ty));subghz_draw(SG_PORTRAIT);
+    LS_CHECK_MSG(find_text("FILES ON THE CARD",&x,&y),"the lift of the drag opened a file");
+    ls_scr_subghz.leave();
+    s_rec_dir="/sdcard/rec";
+    for(int i=0;i<40;i++)unlink(p[i]);
+    rmdir(dir);
+}
+
 LS_CASE(rec_and_subghz_share_sources_and_preserve_rtl_frequency)
 {
     board_full();
@@ -7031,7 +7446,7 @@ LS_CASE(home_function_groups_numeric_launch_and_compass_rotation_policy)
     apps_once();
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
-    LS_CHECK(ls_tui_router_key(LS_TK_F3,0));
+    LS_CHECK(ls_tui_router_key(LS_TK_F5,0));
     fresh();draw_pane(&ls_scr_home,PANES[0]);
     int x,y;LS_CHECK(!find_text("PAGE",&x,&y));
     LS_EQ_INT(ls_btn_hit_slot(PANES[0].x+5,PANES[0].y+PANES[0].h-2,LS_BTN_SLOT_QUICK),-1);
@@ -7041,9 +7456,10 @@ LS_CASE(home_function_groups_numeric_launch_and_compass_rotation_policy)
     LS_CHECK(ls_tui_router_key(LS_TK_RIGHT,0));
     LS_CHECK(ls_tui_router_key(LS_TK_ENTER,0));
     const int by_navigation = ls_tui_screen_current();
+    LS_EQ_INT(by_navigation, ls_tui_screen_index_of(&ls_scr_notes));
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
-    LS_CHECK(ls_tui_router_key(LS_TK_F3,0));
+    LS_CHECK(ls_tui_router_key(LS_TK_F5,0));
     LS_CHECK(ls_tui_router_key(LS_TK_CHAR,'2'));
     LS_EQ_INT(by_navigation,ls_tui_screen_current());
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_labs));
@@ -7066,79 +7482,74 @@ static const ls_app_doc_t k_fixture_doc = {
 LS_CASE(home_folder_folds_children_and_opens_by_key_and_touch)
 {
     apps_once();
-    /* A built-in cannot be unregistered, so LABS stays a folder for every
-       case run after this one. (REC was the folder here, around TIME
-       MACHINE; REC is SUB-GHZ now and TIME MACHINE a tile of its own.) */
-    static const ls_app_t kid={.id="meters",.name="METERS",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc};
-    if(!ls_app_by_id("meters")) ls_app_register(&kid);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
     int x,y;
     for(int p=0;p<2;p++) {
-        ls_scr_home.key(LS_TK_F1,0);
+        ls_scr_home.key(LS_TK_F7,0);
         fresh();draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(find_text("[+1]",&x,&y));
-        LS_CHECK(!find_text("METERS",&x,&y));
-        LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'l'));
+        LS_CHECK(find_tile_text("ADVANCED",&x,&y));
+        LS_CHECK(find_tile_text("[+",&x,&y));
+        LS_CHECK(!find_tile_text("DIAG",&x,&y));
+        LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'a'));
         LS_CHECK(ls_scr_home.key(LS_TK_ENTER,0));
         LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_home),ls_tui_screen_current());
         fresh();draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(find_text("< BACK",&x,&y));
-        LS_CHECK(find_text("METERS",&x,&y));
-        LS_CHECK(ls_scr_home.touch(x,y-2));
-        LS_CHECK(ls_tui_screen_current()!=ls_tui_screen_index_of(&ls_scr_home));
+        LS_CHECK(find_text("SYSTEM / ADVANCED",&x,&y));
+        LS_CHECK(find_tile_text("DIAG",&x,&y));
+        LS_CHECK(ls_scr_home.touch(x,y));
+        LS_EQ_INT(ls_tui_screen_current(),ls_tui_screen_index_of(&ls_scr_diag));
         ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
         ls_anim_cancel();
         fresh();draw_pane(&ls_scr_home,PANES[p]);
         LS_CHECK(find_text("< BACK",&x,&y));
         LS_CHECK(ls_scr_home.touch(x,y));
         fresh();draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(find_text("RADIO",&x,&y));
+        LS_CHECK(find_tile_text("ADVANCED",&x,&y));
+        LS_CHECK(!find_tile_text("DIAG",&x,&y));
+        LS_CHECK(ls_scr_home.key(LS_TK_ESC,0));
+        fresh();draw_pane(&ls_scr_home,PANES[p]);
         LS_CHECK(!find_text("< BACK",&x,&y));
+        LS_CHECK(find_text("ALL APPS",&x,&y));
     }
 }
 
-LS_CASE(home_card_apps_fold_into_the_wifi_bt_kit_from_two_installed)
+LS_CASE(home_places_installed_card_apps_in_their_named_groups_and_folders)
 {
     apps_once();
+    /* Card apps the layout names land where it names them, marked as the
+       card's; a folder with nothing in it stays out of sight until one does. */
     static const ls_app_t card[]={
         {.id="wifi_survey",.name="WIFI SURVEY",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="bughunt",.name="BUGHUNT",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="dice",.name="DICE",.cat=LS_APP_USER,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
     int x,y;
-    /* One kit app on the card: its own tile, no folder, marked as the card's. */
-    ls_app_register(&card[0]); ls_app_register(&card[2]);
+    ls_app_register(&card[0]);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
     ls_scr_home.key(LS_TK_F4,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(find_tile_text("WIFI SURVEY",&x,&y));
+    LS_CHECK(find_tile_text("[SD]",&x,&y));
+    ls_scr_home.key(LS_TK_F3,0);
     fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI SURVEY",&x,&y));
-    LS_CHECK(find_text("[SD]",&x,&y));
-    LS_CHECK(!find_text("WIFI/BT KIT",&x,&y));
-    /* Two: one folder tile in FIELD beside WARDRIVE, the apps inside it; DICE
-       stays in USER. */
+    LS_CHECK(!find_tile_text("BUGHUNT",&x,&y));
     ls_app_register(&card[1]);
     fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(!find_text("WIFI/BT KIT",&x,&y));
+    LS_CHECK(find_tile_text("BUGHUNT",&x,&y));
+    LS_CHECK(!find_tile_text("WIFI SURVEY",&x,&y));
+    ls_scr_home.key(LS_TK_F8,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(!find_tile_text("GAMES",&x,&y));
+    ls_app_register(&card[2]);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(find_tile_text("GAMES",&x,&y));
+    LS_CHECK(!find_tile_text("DICE",&x,&y));
+    ls_scr_home.key(LS_TK_CHAR,'g');
+    ls_scr_home.key(LS_TK_ENTER,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(find_text("USER / GAMES",&x,&y));
     LS_CHECK(find_text("DICE",&x,&y));
-    ls_scr_home.key(LS_TK_F2,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI/BT KIT",&x,&y));
-    LS_CHECK(find_text("[+2]",&x,&y));
-    LS_CHECK(!find_text("DICE",&x,&y));
-    LS_CHECK(!find_text("BUGHUNT",&x,&y));
-    LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'w'));
-    LS_CHECK(ls_scr_home.key(LS_TK_ENTER,0));
-    LS_EQ_INT(ls_tui_screen_index_of(&ls_scr_home),ls_tui_screen_current());
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("< BACK",&x,&y));
-    LS_CHECK(find_text("WIFI SURVEY",&x,&y));
-    LS_CHECK(find_text("BUGHUNT",&x,&y));
-    LS_CHECK(!find_text("DICE",&x,&y));
-    LS_CHECK(ls_scr_home.key(LS_TK_ESC,0));
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("WIFI/BT KIT",&x,&y));
-    LS_CHECK(!find_text("< BACK",&x,&y));
     for(int i=0;i<3;i++) ls_app_unregister(card[i].id);
     ls_scr_home.key(LS_TK_F1,0);
 }
@@ -7146,18 +7557,18 @@ LS_CASE(home_card_apps_fold_into_the_wifi_bt_kit_from_two_installed)
 LS_CASE(home_card_app_sits_in_the_group_it_names)
 {
     apps_once();
-    static const ls_app_t card={.id="rflab",.name="RF LAB",.cat=LS_APP_USER,.screen=&ls_scr_fm,
+    static const ls_app_t card={.id="cardlab",.name="RF LAB",.cat=LS_APP_USER,.screen=&ls_scr_fm,
                                 .doc=&k_fixture_doc,.group=LS_APP_GROUP_FIELD};
     int x,y;
     ls_app_register(&card);
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     ls_anim_cancel();
-    ls_scr_home.key(LS_TK_F4,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(!find_text("RF LAB",&x,&y));
     ls_scr_home.key(LS_TK_F2,0);
-    fresh();draw_pane(&ls_scr_home,PANES[0]);
-    LS_CHECK(find_text("RF LAB",&x,&y));
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(!find_text("RF LAB",&x,&y));
+    ls_scr_home.key(LS_TK_F5,0);
+    fresh();draw_pane(&ls_scr_home,PANES[1]);
+    LS_CHECK(find_tile_text("RF LAB",&x,&y));
     LS_CHECK(find_text("[SD]",&x,&y));
     ls_app_unregister(card.id);
     ls_scr_home.key(LS_TK_F1,0);
@@ -7171,21 +7582,26 @@ LS_CASE(home_later_page_returns_and_sky_landscape_has_referenced_table)
         {.id="page-b",.name="TEST B",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="page-c",.name="TEST C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
     for(int i=0;i<3;i++)ls_app_register(&extra[i]);
+    /* Apps no line names land in SYSTEM > ADVANCED, which then pages. */
     ls_scr_home.key(LS_TK_F1,0);
-    const tui_rect small={1,2,46,33};
+    const tui_rect small={1,2,30,26};
     fresh();draw_pane(&ls_scr_home,small);
-    ls_scr_home.key(LS_TK_F6,0);
+    ls_scr_home.key(LS_TK_F7,0);
+    ls_scr_home.key(LS_TK_CHAR,'a');
+    ls_scr_home.key(LS_TK_ENTER,0);
     fresh();draw_pane(&ls_scr_home,small);
-    int x,y;LS_CHECK(find_text("PAGE 2/",&x,&y));
+    ls_scr_home.key(LS_TK_PGDN,0);
+    fresh();draw_pane(&ls_scr_home,small);
+    int x,y;LS_CHECK(find_text("2 OF",&x,&y));
     /* Whichever app leads page 2; the page is what has to survive. */
     ls_scr_home.key(LS_TK_CHAR,'1');
     LS_CHECK(ls_tui_screen_current()!=ls_tui_screen_index_of(&ls_scr_home));
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     fresh();draw_pane(&ls_scr_home,small);
-    LS_CHECK(find_text("PAGE 2/",&x,&y));
-    ls_scr_home.key(LS_TK_F5,0);
+    LS_CHECK(find_text("2 OF",&x,&y));
+    ls_scr_home.key(LS_TK_F6,0);
     fresh();draw_pane(&ls_scr_home,small);
-    LS_CHECK(find_text("PAGE 1/",&x,&y));
+    LS_CHECK(!find_text("< PAGE",&x,&y));
     int64_t old=esp_timer_get_time();ls_shim_time_set(1000000);
     ls_gps_state_t g={0};g.last_gsv_us=1000000;g.sat_count=1;
     g.sats[0]=(ls_gps_sat_t){.prn=7,.azimuth=90,.elevation=45,.snr=38,.used=true};
@@ -7203,15 +7619,177 @@ LS_CASE(home_portrait_pager_has_large_touch_targets_and_no_function_labels)
     static const ls_app_t extra[]={
         {.id="touch-a",.name="TOUCH A",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
         {.id="touch-b",.name="TOUCH B",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
-        {.id="touch-c",.name="TOUCH C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
-    for(int i=0;i<3;i++)ls_app_register(&extra[i]);
-    ls_scr_home.key(LS_TK_F1,0);fresh();draw_pane(&ls_scr_home,small);
+        {.id="touch-c",.name="TOUCH C",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-d",.name="TOUCH D",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-e",.name="TOUCH E",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc},
+        {.id="touch-f",.name="TOUCH F",.cat=LS_APP_EXTRA,.screen=&ls_scr_fm,.doc=&k_fixture_doc}};
+    for(int i=0;i<6;i++)ls_app_register(&extra[i]);
+    ls_scr_home.key(LS_TK_F7,0);ls_scr_home.key(LS_TK_CHAR,'a');ls_scr_home.key(LS_TK_ENTER,0);
+    fresh();draw_pane(&ls_scr_home,small);
     int x,y;LS_CHECK(!find_text("F1",&x,&y));LS_CHECK(!find_text("F5",&x,&y));
+    LS_CHECK(find_text("PAGE >",&x,&y));
+    /* PAGE > is the last key on the bottom bar, BACK the first. */
     int hits=0,hitx=-1,hity=-1;
     for(int row=small.y;row<small.y+small.h;row++)for(int col=small.x;col<small.x+small.w;col++)
-        if(ls_btn_hit_slot(col,row,LS_BTN_SLOT_QUICK)==2){hits++;hitx=col;hity=row;}
-    LS_CHECK(hits>=40);LS_CHECK(ls_scr_home.touch(hitx,hity));
-    fresh();draw_pane(&ls_scr_home,small);LS_CHECK(find_text("PAGE 2/",&x,&y));
+        if(ls_btn_hit(col,row)==3){hits++;hitx=col;hity=row;}
+    LS_CHECK(hits>=40);LS_CHECK(hity>small.y+small.h/2);LS_CHECK(ls_scr_home.touch(hitx,hity));
+    fresh();draw_pane(&ls_scr_home,small);LS_CHECK(find_text("2 OF",&x,&y));
+}
+
+/* QUICK under the groups: MUTE as shipped, flipped in place, and the app
+   last opened from HOME at its head the next time, by touch or the keys. */
+LS_CASE(home_quick_strip_mutes_and_remembers_the_last_app)
+{
+    apps_once();
+    const int home = ls_tui_screen_index_of(&ls_scr_home);
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+    while (ls_scr_home.key(LS_TK_ESC, 0)) {}
+    int x, y, qx, qy;
+    s_audio_muted = false;
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("QUICK", &qx, &qy));
+    LS_CHECK(find_text("SOUND", &x, &y));
+    LS_CHECK(y > qy);
+    LS_CHECK(ls_scr_home.touch(x, y));
+    LS_CHECK(s_audio_muted);
+    LS_EQ_INT(home, ls_tui_screen_current());
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("MUTED", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y));
+    LS_CHECK(!s_audio_muted);
+
+    ls_scr_home.key(LS_TK_F5, 0);
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("NOTES", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y - 2));
+    const int notes = ls_tui_screen_current();
+    LS_CHECK(notes != home);
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+    while (ls_scr_home.key(LS_TK_ESC, 0)) {}
+    fresh(); draw_pane(&ls_scr_home, PANES[1]);
+    LS_CHECK(find_text("QUICK", &qx, &qy));
+    LS_CHECK(find_text("NOTES", &x, &y));
+    LS_CHECK(y > qy);
+    /* RADIO is in the first column. DOWN from it reaches the first recent app. */
+    LS_CHECK(ls_scr_home.key(LS_TK_CHAR, 'r'));
+    for (int i = 0; i < 4; i++) ls_scr_home.key(LS_TK_DOWN, 0);
+    LS_CHECK(ls_scr_home.key(LS_TK_ENTER, 0));
+    LS_EQ_INT(notes, ls_tui_screen_current());
+    ls_tui_screen_show(home);
+    ls_anim_cancel();
+}
+
+LS_CASE(home_all_apps_shows_group_subtitles_and_escape_returns_to_groups)
+{
+    apps_once();
+    const tui_rect pane = PANES[1];
+    int x = 0, y = 0, sx = 0, sy = 0;
+    ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
+    ls_anim_cancel();
+    ls_scr_home.key(LS_TK_F1, 0);
+    LS_CHECK(ls_scr_home.key(LS_TK_ESC, 0));
+    LS_CHECK(ls_scr_home.key(LS_TK_CHAR, '/'));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(!ls_picker_active());
+    LS_CHECK(find_text("ALL APPS", &x, &y) && y == pane.y);
+    LS_CHECK(find_text("< BACK", &x, &y));
+    LS_CHECK(find_tile_text("ADSB", &x, &y));
+    LS_CHECK(find_tile_text("RADIO", &sx, &sy));
+    LS_EQ_INT(sy, y + 1);
+    LS_EQ_INT(ls_tile_hit(sx, sy), ls_tile_hit(x, y));
+
+    LS_CHECK(ls_scr_home.key(LS_TK_ESC, 0));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_tile_text("RADIO", &x, &y));
+    LS_CHECK(find_tile_text("SIGNALS", &x, &y));
+    LS_CHECK(find_text("FIND", &x, &y));
+    LS_CHECK(!find_text("< BACK", &x, &y));
+}
+
+LS_CASE(home_all_apps_pages_from_the_first_letter_range_to_the_last)
+{
+    apps_once();
+    static char ids[40][8], names[40][8];
+    for (int i = 0; i < 40; i++) {
+        snprintf(ids[i], sizeof(ids[i]), "zz%02d", i);
+        snprintf(names[i], sizeof(names[i]), "ZZ %02d", i);
+        const ls_app_t app = {.id = ids[i], .name = names[i], .cat = LS_APP_USER,
+                              .screen = &ls_scr_fm, .doc = &k_fixture_doc};
+        LS_CHECK(ls_app_register(&app) >= 0);
+    }
+    ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
+    ls_anim_cancel();
+    ls_scr_home.key(LS_TK_F1, 0);
+    LS_CHECK(ls_scr_home.key(LS_TK_ESC, 0));
+    int x = 0, y = 0;
+    const tui_rect pane = PANES[1];
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_text("FIND", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    char count[24];
+    snprintf(count, sizeof(count), "%d APPS", ls_app_count() - 1);  /* HOME excludes itself. */
+    LS_CHECK(find_text(count, &x, &y) && y == pane.y);
+    LS_CHECK(find_text("A - ", &x, &y) && y == pane.y);
+    LS_CHECK(find_tile_text("ADSB", &x, &y));
+    LS_CHECK(!find_tile_text("ZZ 39", &x, &y));
+    LS_CHECK(find_text("1 OF", &x, &y));
+    LS_CHECK(find_text("< PAGE", &x, &y));
+    LS_CHECK(ls_scr_home.touch(x, y));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_text("Z", &x, &y) && y == pane.y);
+    LS_CHECK(find_tile_text("ZZ 39", &x, &y));
+    LS_CHECK(!find_tile_text("ADSB", &x, &y));
+    LS_CHECK(ls_scr_home.key(LS_TK_PGDN, 0));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_tile_text("ADSB", &x, &y));
+    LS_CHECK(ls_scr_home.key(LS_TK_CHAR, '/'));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_tile_text("SIGNALS", &x, &y));
+    for (int i = 0; i < 40; i++) LS_CHECK(ls_app_unregister(ids[i]));
+}
+
+static void toggle_home_receiver(tui_rect pane)
+{
+    int x = 0, y = 0;
+    LS_CHECK(ls_scr_home.key(LS_TK_MENU, 0));
+    fresh(); ls_picker_draw(&g_sf, pane);
+    LS_CHECK(find_text("Receiver panel", &x, &y));
+    LS_CHECK(ls_picker_touch(x, y));
+    ls_opt_close();
+}
+
+LS_CASE(home_receiver_off_keeps_tiles_above_quick_and_quick_above_the_bar)
+{
+    apps_once();
+    const tui_rect pane = PANES[1];
+    int x = 0, y = 0, quick_y = 0, bar_y = 0;
+    ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
+    ls_anim_cancel();
+    ls_scr_home.key(LS_TK_F1, 0);
+    LS_CHECK(ls_scr_home.key(LS_TK_ESC, 0));
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(find_text("ADS-B RATE", &x, &y));
+    toggle_home_receiver(pane);
+    fresh(); draw_pane(&ls_scr_home, pane);
+    LS_CHECK(!find_text("ADS-B RATE", &x, &y));
+    LS_CHECK(find_text("QUICK", &x, &quick_y));
+    LS_CHECK(find_text("FIND", &x, &bar_y));
+
+    int last_tile = -1;
+    for (int row = pane.y; row < quick_y; row++) {
+        for (int col = pane.x; col < pane.x + pane.w; col++) {
+            if (ls_tile_hit(col, row) >= 0) last_tile = row;
+        }
+    }
+    LS_CHECK(last_tile >= pane.y);
+    LS_CHECK(quick_y - last_tile - 1 < 12);
+    /* QUICK's frame ends immediately above the first row of the button. */
+    while (bar_y > pane.y && ls_btn_hit(x, bar_y - 1) >= 0) bar_y--;
+    LS_EQ_INT(bar_y - quick_y, LS_ICON_ROWS + 4);
+    toggle_home_receiver(pane);
 }
 
 static bool keyboard_light=true;
@@ -8220,11 +8798,12 @@ LS_CASE(home_reports_both_receivers_and_labels_adsb_totals)
 LS_CASE(home_user_named_home_launches_and_error_details_are_reachable)
 {
     apps_once();
+    /* USER shows the load error alongside the installed card app named "home". */
     ls_test_userapp_error = "bad.lsapp line 3: expected key=value";
-    ls_scr_home.key(LS_TK_F4,0);
+    ls_scr_home.key(LS_TK_F8,0);
     fresh(); draw_pane(&ls_scr_home,PANES[1]);
     int x,y;
-    LS_CHECK(find_text("SD app rejected",&x,&y));
+    LS_CHECK(find_text("SD app error",&x,&y));
     LS_CHECK(find_text("bad.lsapp line 3",&x,&y));
     LS_CHECK(ls_scr_home.touch(x,y));
     fresh(); draw_pane(&ls_scr_home,PANES[1]);
@@ -8237,20 +8816,25 @@ LS_CASE(home_user_named_home_launches_and_error_details_are_reachable)
     const int screen = ls_app_register(&app);
     LS_CHECK(screen >= 0);
     for (int p = 0; p < 2; p++) {
-        ls_scr_home.key(LS_TK_F4,0);
+        ls_scr_home.key(LS_TK_F8,0);
         fresh(); draw_pane(&ls_scr_home,PANES[p]);
+        LS_CHECK(find_text("USER",&x,&y));
+        LS_CHECK(find_tile_text("home",&x,&y));
         LS_CHECK(find_text("SD app error",&x,&y));
         LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'e'));
         fresh(); draw_pane(&ls_scr_home,PANES[p]);
         LS_CHECK(find_text("expected key=value",&x,&y));
         LS_CHECK(ls_scr_home.touch(x,y));
         fresh(); draw_pane(&ls_scr_home,PANES[p]);
-        LS_CHECK(ls_scr_home.key(LS_TK_CHAR,'1'));
+        LS_CHECK(find_tile_text("home",&x,&y));
+        LS_CHECK(ls_scr_home.touch(x,y));
         LS_EQ_INT(ls_tui_screen_current(),screen);
+        LS_CHECK(ls_app_current() && ls_app_current()->cat == LS_APP_USER);
         ls_anim_cancel();
         ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
     }
     ls_test_userapp_error = NULL;
+    ls_app_unregister(app.id);
     ls_scr_home.key(LS_TK_F1,0);
 }
 

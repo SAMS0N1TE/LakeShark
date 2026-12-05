@@ -36,6 +36,11 @@ bool lr20xx_iq_route_build(lr20xx_iq_route_t kind, uint8_t code, uint32_t source
         *rate = source2_rate; *format = LR20XX_IQ16;
         return true;
     }
+    if (kind == LR20XX_IQ_SOURCE0_250) {
+        *rate = 250000;
+        *format = LR20XX_IQ8;
+        return lr20xx_iq_raw_route(26, *rate, 0, out);
+    }
     if (kind != LR20XX_IQ_SOURCE0_576 && kind != LR20XX_IQ_SOURCE1) return false;
     *rate = kind == LR20XX_IQ_SOURCE0_576 ? 576000 : lr20xx_iq_source1_rate(code);
     *format = LR20XX_IQ8;

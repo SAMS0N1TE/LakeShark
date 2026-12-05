@@ -16,6 +16,7 @@
 #include <stdatomic.h>
 
 #include "esp_attr.h"
+#include "esp_cpu.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
@@ -218,9 +219,18 @@ static esp_err_t write_locked(uint16_t op, const uint8_t *args, size_t n)
     return err;
 }
 
+extern void ls_lap_lr_tx_key(uint64_t us) __attribute__((weak));
+
 esp_err_t lr20xx_write(uint16_t op, const uint8_t *args, size_t n)
 {
-    LOCKED_RET(esp_err_t, write_locked(op, args, n));
+    ls_lora_hw_lock();
+    const bool mark = op == LR20XX_OP_SET_TX && ls_lap_lr_tx_key;
+    const uint64_t us = mark ? esp_timer_get_time() : 0;
+    esp_err_t e = write_locked(op, args, n);
+    if (mark && e == ESP_OK)
+        ls_lap_lr_tx_key(us);
+    ls_lora_hw_unlock();
+    return e;
 }
 
 /* Read answers per opcode, for `lora lrreads`: how many carried CMD_DAT; how
@@ -241,6 +251,10 @@ static read_stat_t *LORA_HOT read_stat_slot(uint16_t op)
     return NULL;
 }
 
+/* Set only by lr20xx_read_stamped, under the lock: the CPU cycle count just
+   before the request frame, whose chip-select edge GetTimestampValue counts to. */
+static uint32_t *s_read_stamp;
+
 static esp_err_t LORA_HOT read_locked(uint16_t op, const uint8_t *args, size_t n,
                              uint8_t *out, size_t m)
 {
@@ -255,6 +269,7 @@ static esp_err_t LORA_HOT read_locked(uint16_t op, const uint8_t *args, size_t n
     buf[0] = (uint8_t)(op >> 8);
     buf[1] = (uint8_t)op;
     if (n) memcpy(&buf[2], args, n);
+    if (s_read_stamp) *s_read_stamp = esp_cpu_get_cycle_count();
     esp_err_t err = frame(buf, 2 + n);
     if (err != ESP_OK) return err;
 
@@ -312,6 +327,20 @@ esp_err_t lr20xx_read(uint16_t op, const uint8_t *args, size_t n,
                       uint8_t *out, size_t m)
 {
     LOCKED_RET(esp_err_t, read_locked(op, args, n, out, m));
+}
+
+static esp_err_t read_stamped_locked(uint16_t op, const uint8_t *args, size_t n,
+                                     uint8_t *out, size_t m, uint32_t *cyc)
+{
+    s_read_stamp = cyc;
+    const esp_err_t e = read_locked(op, args, n, out, m);
+    s_read_stamp = NULL;
+    return e;
+}
+esp_err_t lr20xx_read_stamped(uint16_t op, const uint8_t *args, size_t n,
+                              uint8_t *out, size_t m, uint32_t *cyc)
+{
+    LOCKED_RET(esp_err_t, read_stamped_locked(op, args, n, out, m, cyc));
 }
 
 /* -------------------------------------------------------------- commands -- */
@@ -398,6 +427,12 @@ esp_err_t lr20xx_probe(lr20xx_info_t *info)
     LOCKED_RET(esp_err_t, probe_locked(info));
 }
 
+bool lr20xx_bound_info(lr20xx_info_t *out)
+{
+    if (out) *out = s_info;
+    return s_bound;
+}
+
 void lr20xx_bind(const lr20xx_info_t *info)
 {
     if (info) s_info = *info;
@@ -425,11 +460,103 @@ uint32_t lr20xx_fcorr_hz(uint32_t hz, int32_t ppb)
     return (uint32_t)((num + den / 2) / den);
 }
 
+double lr20xx_fcorr_exact(uint32_t hz, int32_t ppb)
+{
+    if (!ppb || ppb > LS_LR_FCORR_MAX_PPB || ppb < -LS_LR_FCORR_MAX_PPB) return (double)hz;
+    return (double)hz * 1e9 / (1e9 + (double)ppb);
+}
+
+/* The transmit grid (header). word = floor(Hz x 2^20 / 1e6), the carrier
+   floor(word / 128) x 128 words: line k = floor(Hz x 128 / 15625), at
+   k x 15625 / 128 Hz. Measured 12-04 on the T-Display's LR at 915 MHz
+   (asked +60 Hz: +0.3; +90 Hz, the next block: +121.1) and on the Nano's
+   radio B; other bands assumed the same. */
+static uint64_t grid_line_of(uint32_t prog_hz) { return (uint64_t)prog_hz * 128u / 15625u; }
+static double grid_line_hz(uint64_t k) { return (double)k * 15625.0 / 128.0; }
+
+double lr20xx_tx_grid_floor_hz(uint32_t prog_hz) { return grid_line_hz(grid_line_of(prog_hz)); }
+
+uint32_t lr20xx_tx_grid_nearest(uint32_t prog_hz, double want_hz, double *line_hz)
+{
+    const uint64_t k = want_hz > 0 ? (uint64_t)llround(want_hz * 128.0 / 15625.0) : 0;
+    if (line_hz) *line_hz = grid_line_hz(k);
+    if (grid_line_of(prog_hz) == k) return prog_hz;
+    /* 1.008..2 Hz above the line: the word is 1..2 above its multiple of 128
+       whether the part floors or rounds the hertz. */
+    return (uint32_t)(k * 15625u / 128u) + 2u;
+}
+
+void lr20xx_tx_grid_for(uint32_t hz, int32_t ppb, lr20xx_tx_grid_t *out)
+{
+    if (!out) return;
+    const double scale = (ppb && ppb <= LS_LR_FCORR_MAX_PPB && ppb >= -LS_LR_FCORR_MAX_PPB) ? 1.0 + ppb * 1e-9 : 1.0;
+    double line = 0;
+    out->asked_hz = hz;
+    out->prog_hz = lr20xx_fcorr_hz(hz, ppb);
+    out->floor_hz = lr20xx_tx_grid_floor_hz(out->prog_hz) * scale;
+    out->tx_prog_hz = lr20xx_tx_grid_nearest(out->prog_hz, lr20xx_fcorr_exact(hz, ppb), &line);
+    out->nearest_hz = line * scale;
+}
+
+/* What the part holds: the hertz last sent by SetRfFrequency, whether that
+   was a transmit's grid retune (the receive tune is sent again before the
+   next SetRx), and the last transmit keyed, for the readouts. */
+static uint32_t s_prog_hz;
+static bool     s_tx_retuned;
+static uint32_t s_tx_last_asked;
+static double   s_tx_last_air;
+
+bool lr20xx_tx_last(uint32_t *asked_hz, double *on_air_hz)
+{
+    if (asked_hz) *asked_hz = s_tx_last_asked;
+    if (on_air_hz) *on_air_hz = s_tx_last_air;
+    return s_tx_last_asked != 0;
+}
+
 static void put_rf_hz(uint8_t a[4], uint32_t nominal_hz)
 {
     const uint32_t hz = lr20xx_fcorr_hz(nominal_hz, settings_get_lr_fcorr_ppb());
     a[0] = (uint8_t)(hz >> 24); a[1] = (uint8_t)(hz >> 16);
     a[2] = (uint8_t)(hz >> 8);  a[3] = (uint8_t)hz;
+}
+
+/* Lock held, the part tuned (s_rf_hz) and in standby, about to key: the
+   carrier onto the grid line nearest s_rf_hz. *line_prog (if given) gets
+   that line in programmed hertz, for an I/Q stream to rotate the rest off. */
+static esp_err_t tx_grid_tune_locked(double *line_prog)
+{
+    if (!s_rf_hz) return ESP_OK;
+    const int32_t ppb = settings_get_lr_fcorr_ppb();
+    const double want = lr20xx_fcorr_exact(s_rf_hz, ppb);
+    const uint32_t cur = s_prog_hz ? s_prog_hz : lr20xx_fcorr_hz(s_rf_hz, ppb);
+    double line = 0;
+    const uint32_t p = lr20xx_tx_grid_nearest(cur, want, &line);
+    esp_err_t err = ESP_OK;
+    if (p != cur) {
+        const uint8_t a[4] = { (uint8_t)(p >> 24), (uint8_t)(p >> 16), (uint8_t)(p >> 8), (uint8_t)p };
+        err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+        if (err == ESP_OK) { s_prog_hz = p; s_tx_retuned = true; }
+        else line = lr20xx_tx_grid_floor_hz(cur);
+    }
+    if (line_prog) *line_prog = line;
+    s_tx_last_asked = s_rf_hz;
+    s_tx_last_air = line * (lr20xx_fcorr_exact(s_rf_hz, 0) / want);
+    return err;
+}
+
+/* Lock held, in standby: the exact receive tune back after a transmit
+   moved the part to a grid line. */
+static esp_err_t rx_tune_back_locked(void)
+{
+    if (!s_tx_retuned || !s_rf_hz) return ESP_OK;
+    uint8_t a[4];
+    put_rf_hz(a, s_rf_hz);
+    const esp_err_t err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+    if (err == ESP_OK) {
+        s_tx_retuned = false;
+        s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
+    }
+    return err;
 }
 
 /* ---------------------------------------------------- RSSI calibration --
@@ -574,8 +701,13 @@ esp_err_t lr20xx_set_rf_frequency(uint32_t hz)
     if (LS_TX_UNLOCKED_BUILD ? (hz >= LR20XX_HF_PATH_MIN_HZ) != s_pa_hf
                        : (hz >= LR20XX_TX_FREQ_LIMIT_HZ || hz < LR20XX_TX_FREQ_MIN_HZ)) s_pa_lf = false;
     s_rf_hz = 0;
+    s_prog_hz = 0;
+    s_tx_retuned = false;
     const esp_err_t err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
-    if (err == ESP_OK) s_rf_hz = hz;
+    if (err == ESP_OK) {
+        s_rf_hz = hz;
+        s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
+    }
     return err;
 }
 
@@ -650,11 +782,18 @@ esp_err_t lr20xx_calib_fe_hz_checked(uint32_t hz, lr20xx_rx_path_t path)
     return lr20xx_calib_fe_checked(words);
 }
 
+static esp_err_t set_rx_locked(uint32_t timeout)
+{
+    const uint8_t a[3] = { (uint8_t)(timeout >> 16), (uint8_t)(timeout >> 8), (uint8_t)timeout };
+    esp_err_t err = rx_tune_back_locked();
+    if (err == ESP_OK) err = lr20xx_write(LR20XX_OP_SET_RX, a, sizeof(a));
+    return err;
+}
+
 esp_err_t lr20xx_set_rx(uint32_t timeout)
 {
     if (timeout > 0xFFFFFFu) return ESP_ERR_INVALID_ARG;
-    const uint8_t a[3] = { (uint8_t)(timeout >> 16), (uint8_t)(timeout >> 8), (uint8_t)timeout };
-    return lr20xx_write(LR20XX_OP_SET_RX, a, sizeof(a));
+    LOCKED_RET(esp_err_t, set_rx_locked(timeout));
 }
 
 static esp_err_t get_rssi_inst_locked(float *dbm)
@@ -1761,7 +1900,9 @@ static esp_err_t set_tx_locked(void)
         return ESP_ERR_NOT_SUPPORTED;
     }
     const uint8_t a[3] = { 0, 0, 0 };
-    return lr20xx_write(LR20XX_OP_SET_TX, a, sizeof(a));
+    esp_err_t err = tx_grid_tune_locked(NULL);
+    if (err == ESP_OK) err = lr20xx_write(LR20XX_OP_SET_TX, a, sizeof(a));
+    return err;
 }
 
 esp_err_t lr20xx_set_tx(void)
@@ -2807,8 +2948,8 @@ static esp_err_t start_tx(size_t len, int8_t power_dbm, const char *what)
         if (air + air / 4 + 1000 > limit_ms) limit_ms = air + air / 4 + 1000;
     }
     lr.tx_deadline = esp_timer_get_time() + (int64_t)limit_ms * 1000;
-    ESP_LOGI(TAG, "%s: %u bytes at %d dBm, %lu Hz", what, (unsigned)len, (int)power_dbm,
-             (unsigned long)s_rf_hz);
+    ESP_LOGI(TAG, "%s: %u bytes at %d dBm, %lu Hz (on air %.1f, grid %+.1f Hz)", what, (unsigned)len, (int)power_dbm,
+             (unsigned long)s_rf_hz, s_tx_last_air, s_tx_last_air - (double)s_rf_hz);
     return ESP_OK;
 }
 
@@ -3437,6 +3578,10 @@ static esp_err_t lr_ook_send(const uint8_t *chips, size_t len, uint32_t chip_bps
     if ((err = step_lr(lr20xx_set_packet_type_ook(), "SetPacketType")) != ESP_OK) return err;
     if ((err = step_lr(lr20xx_ook_set_modulation(chip_bps, 0, bw.index, 0),
                        "SetOokModulationParams")) != ESP_OK) return err;
+    /* After the modulation, as fsk_program and program_lora do: the
+       workaround (on LDO, the RF frequency sent again) does not survive
+       the switch to the OOK packet type. */
+    if ((err = lr20xx_dcdc_workaround_set()) != ESP_OK) return err;
     /* No preamble and no sync: the chips are the whole signal. */
     if ((err = step_lr(lr20xx_ook_set_packet_fixed(0, (uint16_t)len, 0),
                        "SetOokPacketParams")) != ESP_OK) return err;
@@ -4188,6 +4333,43 @@ static void lr_diagnostics(void)
 }
 
 /* Strict unsigned parsing: reject signs, whitespace, overflow and trailing text. */
+static bool probe_number(const char *s, uint32_t limit, uint32_t *out);
+
+/* `lora lrgain read [n]`: the receive gain the LR2021 is using now, from the
+   lr2021-sdr research (research/agc-readback; on a board, the step matched a
+   forced step for all 13 in LoRa RX). 0xF30154 bits 23:20 are the step in use
+   (1..13) and 19:16 the manual setting (0 = AGC); 0xF3012C bits 26:18 the
+   step's gain value (139 at step 13 down to 16 at step 1, LoRa RX only; under
+   the FSK setup the I/Q routes use it reads otherwise); 0xF301A8 bits 26:18
+   the instantaneous RSSI, dBm = -raw/2. Valid only while receiving. No dB per
+   step has been measured yet, so none is claimed. A running I/Q stream holds
+   the radio for its whole session: then this says so instead of waiting. */
+static int gain_read_command(int argc, char **argv)
+{
+    uint32_t n = 1;
+    if (argc > 4 || (argc == 4 && (!probe_number(argv[3], 50, &n) || !n))) {
+        puts("usage: lora lrgain read [1..50]");
+        return 1;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        if (i) vTaskDelay(pdMS_TO_TICKS(20));
+        if (!ls_lora_hw_try_lock()) { puts("lrgain: an I/Q stream holds the radio; ask again when it stops"); return 1; }
+        uint32_t agc = 0, value = 0, rssi = 0;
+        esp_err_t e = lr20xx_read_reg32(0xF30154u, &agc);
+        if (e == ESP_OK) e = lr20xx_read_reg32(0xF3012Cu, &value);
+        if (e == ESP_OK) e = lr20xx_read_reg32(0xF301A8u, &rssi);
+        const uint16_t stat = lr20xx_last_stat();
+        ls_lora_hw_unlock();
+        if (e != ESP_OK) { printf("lrgain: read failed: %s\n", esp_err_to_name(e)); return 1; }
+        const unsigned step = agc >> 20 & 15u, manual = agc >> 16 & 15u;
+        const unsigned value9 = value >> 18 & 0x1FFu, rssi9 = rssi >> 18 & 0x1FFu;
+        const bool rx = LR20XX_STAT_MODE(stat) == LR20XX_MODE_RX;
+        printf("lrgain: step %u of 13 (%s), gain value %u, RSSI %.1f dBm%s\n", step,
+               manual ? "manual" : "AGC", value9, -(double)rssi9 / 2, rx ? "" : "  (not receiving: not valid)");
+    }
+    return 0;
+}
+
 static bool probe_number(const char *s, uint32_t limit, uint32_t *out)
 {
     if (!s || *s < '0' || *s > '9') return false;
@@ -4456,12 +4638,18 @@ typedef struct {
     TaskHandle_t task;
     volatile int64_t deadline_us;
     volatile int64_t fired_us;
+    /* The task the timer interrupt found running on its core: when the
+       capture task resumes late, who held the core it waits for. */
+    volatile TaskHandle_t held_by;
 } iq_wake_context_t;
 
 static void IRAM_ATTR iq_wake(void *arg)
 {
     iq_wake_context_t *wake = arg;
     wake->fired_us = esp_timer_get_time();
+#ifdef ESP_PLATFORM
+    wake->held_by = xTaskGetCurrentTaskHandleForCore(esp_cpu_get_core_id());
+#endif
     BaseType_t woken = pdFALSE;
     vTaskNotifyGiveFromISR(wake->task, &woken);
     if (woken) esp_timer_isr_dispatch_need_yield();
@@ -4480,6 +4668,10 @@ static void IRAM_ATTR iq_wake(void *arg)
 #define IQAGC_DOWN_US     20000
 #define IQAGC_UP_US       300000
 static int s_iq_gain_mode = LS_IQ_GAIN_AUTO;
+/* The mode for the next I/Q session, for callers that measure a level and
+   need it to hold (lrb gw test pins it while A reads radio B). Returns the
+   mode it replaced. */
+int lr20xx_iq_gain_mode_swap(int mode) { const int was = s_iq_gain_mode; s_iq_gain_mode = mode; return was; }
 static struct {
     int mode;                /* this session's: LS_IQ_GAIN_AUTO, _CHIP or a step */
     int gain;                /* step in force, 0 = chip AGC */
@@ -4631,6 +4823,9 @@ static esp_err_t LORA_HOT iq_read_fifo(uint8_t *frame_data, size_t n)
     return err;
 }
 
+/* Longest a live drain loop runs without blocking before it rests a tick. */
+#define LR20XX_LIVE_MAX_UNRESTED_US 20000
+
 /* lr20xx_stream_live_cancel: read on every poll of a live run. */
 static atomic_bool s_iq_live_cancel;
 void lr20xx_stream_live_cancel(void) { atomic_store(&s_iq_live_cancel, true); }
@@ -4649,6 +4844,8 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
        lr2021-sdr does. */
     const size_t batch = out->format == LR20XX_IQ8 ? 4096u : 1024u;
     bool woke = false;
+    int64_t rested_at = started;
+    uint64_t rested_bytes = 0;
     size_t pending_bytes = *tail_bytes;
     esp_err_t err = ESP_OK;
     int64_t last_data = started;
@@ -4689,8 +4886,15 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                 previous_drain = drained;
                 const uint64_t first_pair = out->bytes / pair_bytes;
                 out->bytes += n;
-                if (out->format == LR20XX_IQ16)
-                    s_iqagc.peak = iqagc_peak(samples, n, s_iqagc.peak);
+                /* IQ16 from source 2 carries 7-bit values: low byte zero, full
+                   scale +-16128 (measured 12-03 on a -9 dBm carrier a few cm
+                   away: every sample at +-63 x 256). Doubled, it meets the
+                   same thresholds as IQ8; without this the AGC never saw a clip
+                   and sat at gain 13 under any signal. */
+                if (out->format == LR20XX_IQ16) {
+                    const int p = iqagc_peak(samples, n, 0) * 2;
+                    if (p > s_iqagc.peak) s_iqagc.peak = p;
+                }
                 else if (s_iqagc.mode == LS_IQ_GAIN_AUTO)
                     s_iqagc.peak = iqagc_peak8(samples, n, s_iqagc.peak);
                 if (checked) {
@@ -4769,11 +4973,30 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                139 ms of samples). Any rate sleeps whenever a quarter of the
                headroom is worth it, never past the headroom. */
             const unsigned quarter_us = headroom_us / 4;
-            if (err == ESP_OK && (residual <= LR20XX_LIVE_SLEEP_LEVEL ||
-                                  quarter_us >= LR20XX_FAST_MIN_SLEEP_US)) {
-                const unsigned sleep_us = residual <= LR20XX_LIVE_SLEEP_LEVEL &&
+            unsigned sleep_us = 0;
+            if (err == ESP_OK && byte_rate > 500000) {
+                /* Past narrow IQ16's 500 kB/s: the raw routes (576k IQ8 is
+                   1.152 MB/s, the 1024-byte FIFO full in 889 us). A quarter
+                   of the headroom let it reach 858 bytes before the next
+                   read, and a wake 150 us late or a 160 us level query then
+                   overflowed it (LR bridge). Sleep only while it
+                   stays under three quarters at the wake even that late;
+                   otherwise drain again at once. At 576k that is still about
+                   190 us of every ~400 us cycle, so the idle task runs. */
+                const unsigned target = capacity * 3 / 4;
+                const int64_t budget = residual < target ?
+                    (int64_t)(target - residual) * 1000000 / byte_rate - LR20XX_RAW_WAKE_MARGIN_US : 0;
+                if (budget >= LR20XX_FAST_MIN_SLEEP_US)
+                    sleep_us = budget < LR20XX_LIVE_WAKE_US ? (unsigned)budget : LR20XX_LIVE_WAKE_US;
+            } else if (err == ESP_OK && (residual <= LR20XX_LIVE_SLEEP_LEVEL ||
+                                         quarter_us >= LR20XX_FAST_MIN_SLEEP_US)) {
+                sleep_us = residual <= LR20XX_LIVE_SLEEP_LEVEL &&
                     byte_rate < 500000 ? LR20XX_LIVE_WAKE_US :
                     quarter_us < LR20XX_LIVE_WAKE_US ? quarter_us : LR20XX_LIVE_WAKE_US;
+                if (!sleep_us) sleep_us = 1;
+            }
+            const int64_t unrested = esp_timer_get_time() - rested_at;
+            if (sleep_us) {
                 wake->deadline_us = esp_timer_get_time() + sleep_us;
                 wake->fired_us = 0;
                 err = esp_timer_start_once(wake_timer, sleep_us ? sleep_us : 1);
@@ -4787,11 +5010,38 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                     if (late > out->max_wake_latency_us) out->max_wake_latency_us = late;
                     if (isr_late > out->max_wake_isr_lateness_us)
                         out->max_wake_isr_lateness_us = isr_late;
-                    if (resume_late > out->max_wake_resume_us)
+                    if (resume_late > out->max_wake_resume_us) {
                         out->max_wake_resume_us = resume_late;
+                        const TaskHandle_t h = wake->held_by;
+                        snprintf(out->max_wake_holder, sizeof(out->max_wake_holder), "%s",
+                                 h ? pcTaskGetName(h) : "?");
+                    }
+                    if (resume_late > 250) out->late_resumes++;
                     out->wakes++;
                     woke = true;
                 }
+            }
+            /* Draining back to back never blocks, and the stream task sits
+               above everything on core 0 but the Wi-Fi link and the timers:
+               once the drains could no longer find headroom to sleep in, the
+               LR board's burst capture ran 10+ minutes without a rest, IDLE0
+               tripped the task watchdog every 5 s, each register dump stalled
+               the panel (blue flashes) and the console never answered
+               (about 24 min after boot). One tick now, even at
+               the price of a FIFO overrun, which the run reports as a gap. */
+            const bool force = !woke && live && err == ESP_OK &&
+                               unrested >= LR20XX_LIVE_MAX_UNRESTED_US;
+            if (woke || force) {
+                if (unrested > out->max_unrested_us) {
+                    out->max_unrested_us = unrested;
+                    out->unrested_bytes = out->bytes - rested_bytes;
+                }
+                if (force) {
+                    out->forced_rests++;
+                    vTaskDelay(1);
+                }
+                rested_at = esp_timer_get_time();
+                rested_bytes = out->bytes;
             }
         }
     }
@@ -4839,8 +5089,13 @@ static esp_err_t probe_program_locked(void)
         uint8_t a[4];
         put_rf_hz(a, hz);
         s_rf_hz = 0;
+        s_prog_hz = 0;
+        s_tx_retuned = false;
         err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
-        if (err == ESP_OK) s_rf_hz = hz;
+        if (err == ESP_OK) {
+            s_rf_hz = hz;
+            s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
+        }
     }
     if (err == ESP_OK) err = lr20xx_set_rx_path(s_probe.path, s_probe.boost);
     if (err == ESP_OK) err = lr20xx_lora_set_modulation(7, s_probe.bw_code, 1, false);
@@ -4867,7 +5122,8 @@ static esp_err_t iq_program_route_locked(const lr20xx_iq_config_t *c)
     if (c->route == LR20XX_IQ_SOURCE2) {
         if (err == ESP_OK) err = step_ok(lr20xx_lora_set_modulation(7, 2, 1, false), "IQ LoRa modulation");
     } else {
-        const uint8_t code = c->route == LR20XX_IQ_SOURCE0_576 ? 0x11 : c->code;
+        const uint8_t code = c->route == LR20XX_IQ_SOURCE0_576 ? 0x11 :
+                             c->route == LR20XX_IQ_SOURCE0_250 ? 26 : c->code;
         const uint8_t mod[9] = {0, 0, 0x27, 0x10, 0, code, 0, 0x13, 0x88};
         if (err == ESP_OK) err = step_ok(lr20xx_write(0x0240, mod, sizeof(mod)), "IQ FSK modulation");
     }
@@ -5324,6 +5580,7 @@ LR_CMD lrroute_command(int argc, char **argv)
     if (ok) {
         if (!strcmp(argv[3], "s2")) c.route = LR20XX_IQ_SOURCE2;
         else if (!strcmp(argv[3], "s0-576")) c.route = LR20XX_IQ_SOURCE0_576;
+        else if (!strcmp(argv[3], "s0-250")) c.route = LR20XX_IQ_SOURCE0_250;
         else {
             c.route = LR20XX_IQ_SOURCE1;
             if (!strcmp(argv[3], "s1-500")) c.code = 0x1A;  /* the radio refuses 0x04 and 0x0B */
@@ -5630,6 +5887,7 @@ LR_CMD lrbleiq_command(int argc, char **argv)
 #include "lr2021_coproc.inc"
 #ifdef ESP_PLATFORM
 #include "lr2021_survey.inc"
+#include "lr2021_ft8tx.inc"
 #endif
 #if LS_TX_UNLOCKED_BUILD   /* bench probes: never in a release image */
 #include "lr2021_lab.inc"
@@ -5669,17 +5927,52 @@ static bool parse_ppm(const char *s, int32_t *ppb)
     return true;
 }
 
+/* One frequency's transmit grid: where a receive tune sits, where a plain
+   tune would transmit (floor) and where this driver transmits (nearest). */
+static void print_tx_grid(uint32_t f, int32_t ppb)
+{
+    lr20xx_tx_grid_t g;
+    lr20xx_tx_grid_for(f, ppb, &g);
+    printf("lora: TX at %.6f MHz goes out at %.1f Hz (%+.1f Hz, the nearest 122.07 Hz grid line; "
+           "a plain tune would give %+.1f Hz); receive stays exact\n",
+           f / 1e6, g.nearest_hz, g.nearest_hz - (double)f, g.floor_hz - (double)f);
+}
+
 static void print_fcorr(int32_t ppb)
 {
     const uint32_t f = lr.cfg_valid ? lr.cfg.freq_hz : 869618000u;
     const int64_t shift = (int64_t)lr20xx_fcorr_hz(f, ppb) - (int64_t)f;
     printf("lora: lrfcorr %+.3f ppm: %.6f MHz is programmed as %.6f MHz (%+lld Hz)\n",
            ppb / 1000.0, f / 1e6, (f + shift) / 1e6, (long long)shift);
+    print_tx_grid(f, ppb);
+}
+
+/* lora lrtxgrid [MHz] - the transmit grid at the LoRa frequency (or MHz), and
+   the last transmit keyed: asked against on air. */
+LR_CMD txgrid_command(int argc, char **argv)
+{
+    uint32_t f = lr.cfg_valid ? lr.cfg.freq_hz : 0;
+    if (argc == 3) {
+        char *end = NULL;
+        const double mhz = strtod(argv[2], &end);
+        f = (end != argv[2] && !*end && mhz >= LR20XX_FREQ_MIN_HZ / 1e6 && mhz <= LR20XX_FREQ_MAX_HZ / 1e6)
+            ? (uint32_t)llround(mhz * 1e6) : 0;
+        if (!f) { puts("usage: lora lrtxgrid [MHz]"); return 1; }
+    } else if (argc != 2) { puts("usage: lora lrtxgrid [MHz]"); return 1; }
+    if (f) print_tx_grid(f, settings_get_lr_fcorr_ppb());
+    uint32_t asked = 0;
+    double air = 0;
+    if (lr20xx_tx_last(&asked, &air))
+        printf("lora: last TX asked %.6f MHz, on air %.6f MHz (%+.1f Hz)\n", asked / 1e6, air / 1e6, air - (double)asked);
+    else puts("lora: no TX since boot");
+    return 0;
 }
 
 /* lora lrfcorr [ppm] - the reference error of this module, saved.
    Positive when the crystal runs fast: the radio then sits that far above
-   the frequency it was told, and the correction sets it lower. */
+   the frequency it was told, and the correction sets it lower. It is the
+   crystal as the receiver sees it (`lora lrcell ... set`, `learn`); the
+   transmit sits ~0.05 ppm above that (12-04), which `lrft8` adds. */
 /* lora lrfcorr learn [secs] - set the correction from the frequency error of
    LoRa packets heard from a reference transmitter (a TCXO board on the same
    settings). Takes the median FEI of good packets heard under the current
@@ -5752,7 +6045,7 @@ LR_CMD fcorr_command(int argc, char **argv)
     }
     int32_t ppb = 0;
     if (argc != 3 || !parse_ppm(argv[2], &ppb)) {
-        printf("usage: lora lrfcorr [ppm | learn [secs]]   (-%d..%d, + when the module transmits above nominal)\n",
+        printf("usage: lora lrfcorr [ppm | learn [secs]]   (-%d..%d, + when the crystal runs fast; `lora lrcell <MHz> cal set` measures it)\n",
                LS_LR_FCORR_MAX_PPB / 1000, LS_LR_FCORR_MAX_PPB / 1000);
         return 1;
     }
@@ -5769,9 +6062,43 @@ LR_CMD fcorr_command(int argc, char **argv)
     return err == ESP_OK ? 0 : 1;
 }
 
-/* lora lrirq [on|off] - the interrupt line gate on LoRa status reads. */
+/* lora lrirq test: CmdError on demand (a write the chip refuses: 0xF2A008,
+   its force-IRQ register) and the line watched for 50 ms. It should rise
+   within microseconds of the frame and fall when the poller, or this, clears
+   the bit (CmdError is in the routed mask). */
+static int irq_line_test(const ls_lora_port_t *p)
+{
+    const gpio_num_t g = (gpio_num_t)p->irq_gpio;
+    const int before = gpio_get_level(g);
+    const int64_t t0 = esp_timer_get_time();
+    const esp_err_t we = lr20xx_write_reg_mask32(0xF2A008u, 0xFFFFFFFFu, 0);
+    const int64_t t1 = esp_timer_get_time();
+    int64_t rise = -1, fall = -1;
+    while (esp_timer_get_time() - t1 < 50000) {
+        const int l = gpio_get_level(g);
+        const int64_t now = esp_timer_get_time();
+        if (l && rise < 0) rise = now - t1;
+        if (!l && rise >= 0) { fall = now - t1; break; }
+    }
+    lr20xx_status_t st = { 0 };
+    const esp_err_t se = lr20xx_get_status(&st);
+    (void)lr20xx_clear_irq(LR20XX_IRQ_CMD_ERROR);
+    const int after = gpio_get_level(g);
+    printf("lora: lrirq test: DIO%d -> GPIO%d: before %d; refused write (%s, %lld us frame); line rose %lld us after it, "
+           "fell %lld us after it (-1: not seen in 50 ms); IRQ word then 0x%08lX (%s); after clearing %d\n",
+           p->irq_dio, p->irq_gpio, before, esp_err_to_name(we), (long long)(t1 - t0), (long long)rise, (long long)fall,
+           (unsigned long)st.irq, esp_err_to_name(se), after);
+    return rise >= 0 && !after ? 0 : 1;
+}
+
+/* lora lrirq [on|off|test] - the interrupt line gate on LoRa status reads. */
 LR_CMD irq_gate_command(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[2], "test")) {
+        const ls_lora_port_t *p = ls_lora_port();
+        if (p->irq_gpio < 0 || p->irq_dio < 0) { puts("lora: lrirq: no interrupt line"); return 1; }
+        return irq_line_test(p);
+    }
     if (argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
         s_irq_gate = !strcmp(argv[2], "on");
         s_irq_reads = s_irq_skips = s_irq_misses = 0;
@@ -5935,6 +6262,7 @@ static int lrrssical_command(int argc, char **argv)
 
 #ifdef ESP_PLATFORM
 #include "lr2021_zb.inc"
+#include "lr2021_cell.inc"
 #endif
 
 int lr20xx_clock_command(int argc, char **argv)
@@ -5967,6 +6295,7 @@ int lr20xx_clock_command(int argc, char **argv)
         return 0;
     }
     if (argc > 1 && !strcmp(argv[1], "lrfcorr")) return fcorr_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "lrtxgrid")) return txgrid_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrrx")) return rxstat_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrirq")) return irq_gate_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrtx-upload")) return lrtx_upload_command(argc, argv);
@@ -5991,6 +6320,7 @@ int lr20xx_clock_command(int argc, char **argv)
 #endif
     if (argc > 1 && !strcmp(argv[1], "lrble")) return lrble_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrgain")) {
+        if (argc >= 3 && !strcmp(argv[2], "read")) return gain_read_command(argc, argv);
         if (argc == 3) {
             uint32_t g = 0;
             if (!strcmp(argv[2], "auto")) s_iq_gain_mode = LS_IQ_GAIN_AUTO;
@@ -6014,7 +6344,12 @@ int lr20xx_clock_command(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "lrchip")) return cop_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrscan")) return lrscan_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrchipddc")) return lrddc_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "lrchipskip")) return lrchipskip_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrcap")) return capture_probe_command(argc);
+#ifdef ESP_PLATFORM
+    if (argc > 1 && !strcmp(argv[1], "lrft8")) return lrft8_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "lrcell")) return lrcell_command(argc, argv);
+#endif
 #if LS_TX_UNLOCKED_BUILD
     if (argc > 1 && !strcmp(argv[1], "lrx")) return lrx_command(argc, argv);
 #endif
@@ -6036,6 +6371,8 @@ static void lr_stop(void)
     s_stat = 0;
     s_irq = 0;
     s_rf_hz = 0;
+    s_prog_hz = 0;
+    s_tx_retuned = false;
     s_pa_lf = false;
     s_agc_forced = false;
     s_reset_seen = false;

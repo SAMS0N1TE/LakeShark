@@ -149,6 +149,10 @@ bool ls_lora_hw_wait_not_busy(int timeout_ms);
    lock holder only; for sessions whose radio answers slowly but which have
    no microsecond deadline of their own (the chip down-converter). */
 esp_err_t ls_lora_hw_busy_sleep(bool on);
+/* The radio's interrupt line (port irq_gpio) as a wake-up: while on, each
+   rising edge counts and gives the calling task a notification. */
+esp_err_t ls_lora_hw_irq_wake(bool on);
+uint32_t  ls_lora_hw_irq_edges(void);
 int  ls_lora_hw_busy_level(void);
 /* A pulse on the part's NRESET and the wait for it to come back up, for a
    backend whose part has stopped taking commands. The part then holds none of

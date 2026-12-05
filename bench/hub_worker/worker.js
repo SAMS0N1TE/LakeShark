@@ -3,6 +3,7 @@
 // locker), Registry (pairing codes, rate limits). Reports and locker files live in two private R2
 // buckets that only this Worker can reach. No IP address is read, stored or logged anywhere.
 import { DurableObject } from "cloudflare:workers";
+import { verifyRequest, verifyBundle, sha256hex, legacyOpen, legacyVersionOk, webOrigin } from "../workers/official_gate.js";
 
 const MB = 1024 * 1024;
 const REPORT_MAX = 512 * 1024;
@@ -41,7 +42,7 @@ function same(a, b) {
 const CORS = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
-  "access-control-allow-headers": "authorization,content-type,x-dev,x-secret,x-note,x-board,x-ver,x-lakeshark-token",
+  "access-control-allow-headers": "authorization,content-type,x-dev,x-secret,x-note,x-board,x-ver,x-lakeshark-token,x-ls-sig,x-ls-ver",
   "access-control-max-age": "86400",
 };
 const NS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -69,6 +70,11 @@ async function readCapped(req, max) {
   return out;
 }
 const ERR = (s, m) => J({ error: m }, s);
+// Official builds only (../workers/official_gate.js). code tells a page this from other 403s;
+// a board shows error (72 characters at most).
+const OFFICIAL = (m) => J({ error: m, code: "official_only" }, 403);
+const BAD_SIG = "build signature not accepted: official builds only";
+const REPORT_ONLY = "reports are for official builds: attach your board's report bundle";
 
 // ---- handles --------------------------------------------------------------------------------
 const ADJ = ["amber", "brave", "calm", "dusty", "eager", "faint", "gentle", "hazy", "icy", "jolly", "keen", "lucky", "misty", "noble", "odd", "proud",
@@ -141,9 +147,11 @@ async function report(req, env, ctx) {
   if (len < 0) return ERR(411, "length required");
   if (len > REPORT_MAX) return ERR(413, "over 512 KB");
   if (len < 2) return ERR(400, "empty");
-  if (!(await rate(env, "rep:" + dev, 5, 3600)) || !(await rate(env, "rep:*", REPORTS_PER_HOUR, 3600))) return ERR(429, "too many reports, try later");
   const body = await req.arrayBuffer();
   if (body.byteLength > REPORT_MAX) return ERR(413, "over 512 KB");
+  const build = await reportBuild(req, env, dev, new Uint8Array(body));
+  if (build.refuse) return OFFICIAL(build.refuse);
+  if (!(await rate(env, "rep:" + dev, 5, 3600)) || !(await rate(env, "rep:*", REPORTS_PER_HOUR, 3600))) return ERR(429, "too many reports, try later");
   let board = (req.headers.get("x-board") || "").slice(0, 32), ver = (req.headers.get("x-ver") || "").slice(0, 32);
   let note = (req.headers.get("x-note") || "").slice(0, 100);
   if (!board || !ver) {
@@ -161,15 +169,49 @@ async function report(req, env, ctx) {
   const dh = (await sha("dev:" + dev)).slice(0, 8);
   await env.REPORTS.put("r/" + id, body, {
     httpMetadata: { contentType: req.headers.get("content-type") || "application/json" },
-    customMetadata: { board, ver, note, dev: dh, ts: String(ts), size: String(body.byteLength) },
+    customMetadata: { board, ver, note, dev: dh, ts: String(ts), size: String(body.byteLength), build: build.kind },
   });
   if (env.NTFY_TOPIC && (await rate(env, "ntfy:*", NTFY_PER_HOUR, 3600, 1, true))) {
-    const line = `report ${id} ${board || "?"} ${ver || "?"} ${(body.byteLength / 1024).toFixed(0)}K${note ? " - " + note.slice(0, 60) : ""}`;
+    const line = `report ${id} ${board || "?"} ${ver || "?"} ${build.kind} ${(body.byteLength / 1024).toFixed(0)}K${note ? " - " + note.slice(0, 60) : ""}`;
     ctx.waitUntil(fetch("https://ntfy.sh/" + encodeURIComponent(env.NTFY_TOPIC), {
       method: "POST", body: line, headers: { Title: "LakeShark report", Tags: "bug" },
     }).catch(() => {}));
   }
   return J({ ok: true, id });
+}
+
+// Who may report: an official build (a signed request, or a signed bundle, also one attached on
+// the website), or while LEGACY_UNSIGNED is on, an official board from before builds signed (a
+// release version no newer than LEGACY_MAX_VERSION, sending no signature at all). { kind } or { refuse }.
+async function reportBuild(req, env, dev, bytes) {
+  const g = await verifyRequest(req, env, { did: dev, bodyHex: bytes.length ? await sha256hex(bytes) : "-" });
+  if (g.state === "bad") return { refuse: BAD_SIG };
+  if (g.state === "signed") return { kind: "official:" + g.kid };
+  const text = new TextDecoder().decode(bytes);
+  let j = null;
+  try { j = JSON.parse(text); } catch {}
+  const att = j && j.attachment && j.attachment.encoding === "text" && typeof j.attachment.data === "string" ? j.attachment.data : null;
+  for (const t of att === null ? [text] : [text, att]) {
+    const b = await verifyBundle(t, env);
+    if (b.state === "bad") return { refuse: BAD_SIG };
+    if (b.state === "signed") return { kind: (t === att ? "official-web:" : "official:") + b.kid };
+  }
+  if (legacyOpen(env)) {
+    if (j && j.v === 1 && !j.from && legacyVersionOk(j.version, env)) return { kind: "legacy" };
+    let a = null;
+    try { a = att === null ? null : JSON.parse(att); } catch {}
+    if (j && j.from && a && a.v === 1 && legacyVersionOk(a.version, env)) return { kind: "legacy-web" };
+  }
+  return { refuse: REPORT_ONLY };
+}
+
+// A board call (the locker as its device, a chat send): signed, or unsigned while LEGACY_UNSIGNED is
+// on. { res } is the refusal; else { signed }.
+async function boardGate(req, env, did, bodyHex, what) {
+  const g = await verifyRequest(req, env, { did, bodyHex });
+  if (g.state === "bad") return { res: OFFICIAL(BAD_SIG) };
+  if (g.state === "signed") return { signed: true };
+  return legacyOpen(env) ? { signed: false } : { res: OFFICIAL(what + " is for official builds") };
 }
 
 async function reportsAdmin(req, env, p, u) {
@@ -213,10 +255,12 @@ async function locker(req, env, p, u) {
   if (sub === "/pair" && req.method === "POST") {
     const a = tokenOf(req);
     if (!a) return ERR(401, "device id and secret required");
+    const gate = await boardGate(req, env, a.lid, "-", "the locker");
+    if (gate.res) return gate.res;
     // Anyone can mint a device id, so new lockers are capped for everyone together.
     if (!(await rate(env, "pair:" + a.lid, PAIR_PER_LID, 3600, 1, true)) || !(await rate(env, "pair:*", PAIR_PER_HOUR, 3600, 1, true)))
       return ERR(429, "too many pairings, try later");
-    const r = await lcall(env, a.lid, "init", { sh: await sha("s:" + a.tok) });
+    const r = await lcall(env, a.lid, "init", { sh: await sha("s:" + a.tok), official: gate.signed });
     if (r.s !== 200) return J(r.j, r.s);
     const c = await (await reg(env).fetch("https://r/code", { method: "POST", body: JSON.stringify({ lid: a.lid, ttl: CODE_TTL }) })).json();
     return J({ code: c.code, expires_in: CODE_TTL, lid: a.lid });
@@ -236,6 +280,14 @@ async function locker(req, env, p, u) {
   const au = await lcall(env, a.lid, "auth", { h: await sha("s:" + a.tok), w: await sha("w:" + a.tok) });
   if (au.s !== 200) return ERR(401, "bad locker token");
   const role = au.j.role; // "dev" | "web"
+  if (role === "dev") {
+    const gate = await boardGate(req, env, a.lid, "-", "the locker");
+    if (gate.res) return gate.res;
+    if (gate.signed && !au.j.official) await lcall(env, a.lid, "official", {});
+  } else if (!legacyOpen(env) && !au.j.official) {
+    // A website session of a locker no official build ever used: closed with the legacy window.
+    return OFFICIAL("the locker is for official builds");
+  }
   if (sub === "/unpair" && req.method === "POST") {
     if (role !== "dev" && !u.searchParams.has("self")) return ERR(403, "device only");
     await lcall(env, a.lid, "revoke", { all: role === "dev", h: await sha("w:" + a.tok) });
@@ -315,6 +367,8 @@ async function chat(req, env, p, u) {
   }
   if (op === "ws") {
     if (req.headers.get("upgrade") !== "websocket") return ERR(426, "websocket required");
+    // Boards never use the socket: it is the website's (WEB_CHAT "0" closes it).
+    if (!((webOrigin(req, env) && env.WEB_CHAT !== "0") || legacyOpen(env))) return OFFICIAL("chat is for official builds");
     const d = u.searchParams.get("did") || "";
     if (!DID.test(d)) return ERR(400, "bad device id");
     return stub.fetch(new Request("https://c/ws?h=" + encodeURIComponent(await handleFor(d)), req));
@@ -329,6 +383,12 @@ async function chat(req, env, p, u) {
     const ct = req.headers.get("content-type") || "";
     const bytes = await readCapped(req, BODY_MAX);
     if (!bytes) return ERR(413, "too long");
+    // An official board signs; the website's page is let in by its origin (WEB_CHAT "0" closes it).
+    const web = webOrigin(req, env) && env.WEB_CHAT !== "0" && !req.headers.get("x-ls-sig");
+    if (!web) {
+      const gate = await boardGate(req, env, d, bytes.length ? await sha256hex(bytes) : "-", "chat");
+      if (gate.res) return gate.res;
+    }
     let raw = new TextDecoder().decode(bytes).slice(0, 2000);
     if (ct.includes("json")) { try { raw = JSON.parse(raw).text; } catch { return ERR(400, "bad json"); } }
     const f = filterText(raw);
@@ -471,14 +531,20 @@ export class Locker extends DurableObject {
       const have = this.get("dev");
       if (have && !same(have, b.sh)) return J({ error: "this locker belongs to another device secret" }, 403);
       if (!have) this.sql.exec("INSERT INTO meta VALUES('dev',?)", b.sh);
+      if (b.official) this.sql.exec("INSERT OR REPLACE INTO meta VALUES('official','1')");
       if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 86400000);
       return J({ ok: true });
     }
     if (op === "auth") {
       const dev = this.get("dev");
-      if (dev && same(dev, b.h)) return J({ role: "dev" });
-      if (this.sql.exec("SELECT 1 FROM webs WHERE h=?", b.w).toArray().length) return J({ role: "web" });
+      const official = this.get("official") === "1";   // an official build has used this locker
+      if (dev && same(dev, b.h)) return J({ role: "dev", official });
+      if (this.sql.exec("SELECT 1 FROM webs WHERE h=?", b.w).toArray().length) return J({ role: "web", official });
       return J({ error: "no" }, 401);
+    }
+    if (op === "official") {
+      this.sql.exec("INSERT OR REPLACE INTO meta VALUES('official','1')");
+      return J({ ok: true });
     }
     if (op === "newweb") {
       const tok = rnd(24);

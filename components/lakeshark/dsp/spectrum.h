@@ -14,7 +14,7 @@ extern "C" {
 #define SPEC_FFT_N   512
 
 /* Context scratch and generated tables belong in PSRAM, one per RX owner. */
-typedef struct {
+typedef struct spectrum {
     float re[SPEC_FFT_N], im[SPEC_FFT_N];
     float tw_re[SPEC_FFT_N / 2], tw_im[SPEC_FFT_N / 2];
     float win[SPEC_FFT_N], acc[SPEC_FFT_N];
@@ -22,6 +22,8 @@ typedef struct {
     bool ready;
 } spectrum_t;
 void spectrum_context_init(spectrum_t *s);
+/* Transform windowed re/im in place using SPEC_FFT_N or half as many bins. */
+void spectrum_context_fft(spectrum_t *s, int n);
 /* re/im must contain one windowed complex frame. */
 void spectrum_context_accum(spectrum_t *s);
 void spectrum_context_reset(spectrum_t *s);

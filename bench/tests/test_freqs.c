@@ -284,6 +284,7 @@ LS_CASE(tune_routes_each_mode_to_an_app)
         { LS_FM_GPS, LS_FR_OPEN, "gps", NULL }, { LS_FM_LTE, LS_FR_OPEN, "cell", NULL },
         { LS_FM_APT, LS_FR_FM, "fm", "wfm" }, { LS_FM_NXDN, LS_FR_FM, "fm", "listen" },
         { LS_FM_LRPT, LS_FR_NONE, NULL, NULL }, { LS_FM_IRIDIUM, LS_FR_NONE, NULL, NULL },
+        { LS_FM_SAM, LS_FR_HF, "fm", "sam" }, { LS_FM_DSB, LS_FR_HF, "fm", "dsb" },
     };
     for (unsigned i = 0; i < sizeof(WANT) / sizeof(WANT[0]); i++) {
         const ls_freq_route_t r = ls_freq_route(WANT[i].mode, 100000000u);
@@ -294,6 +295,9 @@ LS_CASE(tune_routes_each_mode_to_an_app)
         if (r.target == LS_FR_NONE || WANT[i].mode == LS_FM_NXDN || WANT[i].mode == LS_FM_APT) LS_CHECK(r.note != NULL);
     }
     for (int m = 0; m < LS_FM__COUNT; m++) LS_EQ_INT(ls_freq_mode_parse(ls_freq_mode_name(m)), m);
+    /* Synchronous AM and DSB are their own modes now, not AM. */
+    LS_EQ_INT(LS_FM_SAM, ls_freq_mode_parse("am-sync"));
+    LS_EQ_INT(LS_FM_DSB, ls_freq_mode_parse("dsb"));
 }
 
 LS_CASE(builtin_set_reads_clean)

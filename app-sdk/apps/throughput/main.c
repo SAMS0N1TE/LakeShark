@@ -44,6 +44,11 @@ static uint8_t buf[4096];
 static int32_t seq;
 static uint32_t dgrams, fins;
 static struct { bool have; int64_t bytes; int32_t lost, total, outorder; double jitter_ms, secs; } report;
+/* why the last test failed or came back without a report: kept on screen
+   under the graph until the next START (the title note lasts 8 s) */
+static char why[64];
+static bool why_hint;                   /* add the iperf -s line under it */
+static lap_net_info_t net;              /* the active port, read every frame: the header names it */
 
 /* ---- helpers ------------------------------------------------------------------ */
 static void put(int x, int y, int w, uint8_t attr, const char *fmt, ...) {
@@ -103,21 +108,35 @@ static void close_sock(void) {
     if (sock >= 0) { if (mode_udp) lap_udp_close(sock); else lap_tcp_close(sock); }
     sock = -1;
 }
-static void finish(int st, const char *why) {
+static void finish(int st, const char *why_text) {
     close_sock();
     state = st;
     stop_at = lap_millis() < t_end ? lap_millis() : t_end;
     uint32_t ms = t0 ? stop_at - t0 : 0;
+    snprintf(why, sizeof(why), "%s", why_text ? why_text : "");
+    why_hint = st == S_FAIL;
     if (st == S_DONE) say("%s %.1f s  %.2f MB  %.2f Mbit/s", mode_udp ? "UDP" : "TCP", ms / 1000.0, bytes / 1e6, mbit(bytes, ms));
-    else if (why) say("%s", why);
+    else if (why_text) say("%s", why_text);
+}
+/* Where to go when there is no network: LINK joins Wi-Fi; a board with a
+   wired port (lap_net_info answers for it) can also take the cable. */
+static bool has_cable(void) {
+    lap_net_info_t e = {.size = sizeof(e), .version = 1};
+    return lap_net_info(LAP_NETIF_ETH, &e) == 0 && e.kind == LAP_NETIF_ETH;
 }
 static void start(void) {
     if (!server[0]) { say("Set the server first"); return; }
+    if (!net.link_up) {                         /* say so rather than sit in CONNECT */
+        finish(S_FAIL, has_cable() ? "No network: plug in, or join Wi-Fi in LINK (W)" : "No network: join Wi-Fi in LINK (W)");
+        why_hint = false;
+        return;
+    }
     close_sock();
     nsamples = 0; peak = 0; bytes = sample_bytes = total_sent = 0;
     t0 = t_end = stop_at = 0;
     seq = 0; dgrams = fins = 0;
     memset(&report, 0, sizeof(report));
+    why[0] = 0;
     /* iperf2 pattern; for TCP the first 24 bytes are a client header with
        no flags, which any iperf2 server reads as a plain test. */
     for (unsigned i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)('0' + i % 10);
@@ -230,8 +249,7 @@ static void udp_step(uint32_t now) {
             report.jitter_ms = ((int32_t)rd32(h + 32) + (int32_t)rd32(h + 36) / 1e6) * 1000.0;
             finish(S_DONE, NULL);
         } else if (fins >= 10 && now - fin_at > 1000) {
-            finish(S_DONE, NULL);
-            say("No server report (is iperf -s -u running?)");
+            finish(S_DONE, "No server report: is iperf -s -u running?");
         }
     }
 }
@@ -334,10 +352,13 @@ static void header(bool running) {
     /* facts: the two lines a tap changes, then the state */
     const int x = 19, w = W - x - 1;
     const uint8_t v = LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLUE);
-    put(x, 1, w, LAP_UI_DIM, "iperf2 server, port %d", port);
+    /* the label, then the port the test goes out of: Wi-Fi or the cable */
+    put(x, 1, w, LAP_UI_DIM, "iperf2 server");
+    const char *via = !net.link_up ? "no network" : net.kind == LAP_NETIF_ETH ? "via Ethernet" : net.kind == LAP_NETIF_WIFI ? "via Wi-Fi" : "";
+    put(x + 15, 1, w - 15, net.link_up ? hue(LAP_UI_VALUE) : hue(LAP_UI_ALARM), "%s", via);
     lap_fill(x, 2, w, 1, ' ', v);
     if (server[0]) put(x + 1, 2, w - 2, v, "%s:%d", server, port);
-    else put(x + 1, 2, w - 2, v, "(tap to set)");
+    else put(x + 1, 2, w - 2, v, "(tap to set, port %d)", port);
     char opts[48];
     if (mode_udp) snprintf(opts, sizeof(opts), "UDP  %d s  %d Mbit/s", durations[duration_i], rates[rate_i]);
     else snprintf(opts, sizeof(opts), "TCP  %d s", durations[duration_i]);
@@ -359,14 +380,15 @@ static void history(int x, int y, int w, int h, float full) {
     if (nsamples) {
         for (int i = 0; i < nsamples; i++) histf[i] = samples[i] / 1000.0f;
         lap_ui_history(gx, y + 1, gw, gh, histf, nsamples, 0, full, LAP_UI_LIVE);
-    } else {
+    } else {                                    /* no samples: a still floor (no motion without data) */
         for (int c = gx; c < gx + gw; c++) cell(c, y + gh, '_', LAP_UI_FAINT);
-        cell(gx + (int)(now / 120 % (unsigned)gw), y + gh, '^', hue(LAP_UI_FRAME));
+        put(gx + 1, y + gh - 1, gw - 2, LAP_UI_FAINT, "no samples yet");
     }
 }
 static void draw(void) {
     W = lap_cols(); H = lap_rows();
     now = lap_millis();
+    lap_net_info(LAP_NETIF_ACTIVE, &net);
     if (dialog > 0) {
         char t[64];
         int v = 0, r = lap_dialog_poll(dialog, t, sizeof(t), &v);
@@ -440,7 +462,7 @@ static void draw(void) {
     put(x0 + w0 - 7, y++, 7, hue(LAP_UI_VALUE), "%3d s", durations[duration_i]);
     if (mode_udp && dgrams) put(x0, y, w0, LAP_UI_DIM, "%u datagrams of %d bytes", (unsigned)dgrams, DGRAM);
     y++;
-    const int rep = report.have ? (report.outorder ? 4 : 3) : state == S_IDLE ? 2 : 0;
+    const int rep = report.have ? (report.outorder ? 4 : 3) : state == S_IDLE ? 2 : why[0] && !running ? 1 + why_hint : 0;
     int hh = bottom - y - rep - 1;
     if (hh > 20) hh = 20;
     if (hh < 4) hh = 4;
@@ -454,6 +476,9 @@ static void draw(void) {
         put(x0, y++, w0, report.lost ? hue(LAP_UI_WARN) : LAP_UI_TEXT, "lost %d/%d (%.1f%%)  jitter %.3f ms", report.lost,
             report.total, pct, report.jitter_ms);
         if (report.outorder) put(x0, y++, w0, LAP_UI_DIM, "%d out of order", report.outorder);
+    } else if (!running && why[0]) {
+        put(x0, y++, w0, state == S_FAIL ? hue(LAP_UI_ALARM) : hue(LAP_UI_WARN), "%s", why);
+        if (why_hint) put(x0, y++, w0, LAP_UI_DIM, "On a computer: iperf -s   (UDP: iperf -s -u)");
     } else if (!running && state == S_IDLE) {
         put(x0, y++, w0, LAP_UI_DIM, "On a computer: iperf -s   (UDP: iperf -s -u)");
         put(x0, y++, w0, LAP_UI_DIM, "iperf2 only; iperf3 will not answer.");
@@ -479,7 +504,10 @@ static void draw(void) {
 /* ---- input ---------------------------------------------------------------------- */
 static void act(int b) {
     bool running = state == S_CONNECT || state == S_RUN || state == S_FINISH;
-    if (b == 0) { if (running) finish(S_DONE, "Stopped"); else start(); return; }
+    if (b == 0) {                               /* START with no server asks for one */
+        if (running) finish(S_DONE, "Stopped"); else if (server[0]) start(); else act(1);
+        return;
+    }
     if (running) return;
     if (b == 1 && dialog <= 0) {
         char now[72];
@@ -525,6 +553,6 @@ static void leave(void) {
     if (dialog > 0) lap_dialog_cancel(dialog);
 }
 
-LAP_APP(.id = "throughput", .name = "THROUGHPUT", .sub = "iperf2 TCP/UDP", .version = "1.1.0",
+LAP_APP(.id = "throughput", .name = "THROUGHPUT", .sub = "iperf2 TCP/UDP", .version = "1.1.1",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_GREEN, .flags = LAP_CAP_NETWORK,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

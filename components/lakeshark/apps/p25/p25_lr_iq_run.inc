@@ -92,19 +92,21 @@ typedef struct {
     uint64_t expected, received, audio_received;
     int64_t rate_start;
     int64_t fe_us, dsp_us;        /* this second's front end and demod time */
+    uint8_t why;                  /* what broke the run: 1 gap, 2 front end, 3 demod */
+    uint32_t ring_drops;          /* demod samples the full decoder ring could not take */
 } p25_lr_feed_t;
 /* One checked block: front end, release, demodulator, decoder ring. False
    when the run is broken (a gap, a bad block, no room in the ring). */
 static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_block *b,
                          uint32_t generation)
 {
-    if (b->generation != generation || b->first_pair != f->expected) return false;
+    if (b->generation != generation || b->first_pair != f->expected) { f->why = 1; return false; }
     p25_lr_record_feed(b);
     const int64_t t0 = esp_timer_get_time();
     size_t pairs = p25_lr_frontend_process(f->frontend, b->data, b->bytes, f->iq, 640);
     const int64_t t1 = esp_timer_get_time();
     f->fe_us += t1 - t0;
-    if (pairs == SIZE_MAX) return false;
+    if (pairs == SIZE_MAX) { f->why = 2; return false; }
     float peak = 0;
     for (size_t k = 0; k < 2 * pairs; k += 4) {
         float v = fmaxf(fabsf(f->iq[k]), fabsf(f->iq[k + 1]));
@@ -125,12 +127,32 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
                          (uint16_t)s_dsd_state.nac))
         count = dsp_process_float_iq(&s_dsp, f->iq, (int)pairs, f->audio, 1024);
     f->dsp_us += esp_timer_get_time() - t2;
-    if (count < 0 || dsd_ring_available(&s_ring) + count >= DSD_SAMPLE_RING_SIZE) return false;
+    if (count < 0) { f->why = 3; return false; }
+    /* A decoder behind (voice frames cost it more) drops what does not fit,
+       as the SDR path does. Ending the run here instead restarted the capture
+       and reset the decoder mid-call: half a second of voice per restart, and
+       the encryption hold armed again. */
+    uint32_t drops = 0;
     for (int i = 0; i < count; ++i) {
+        int next = (s_ring.write_idx + 1) % DSD_SAMPLE_RING_SIZE;
+        if (next == s_ring.read_idx) { drops += (uint32_t)(count - i); break; }
         s_ring.buf[s_ring.write_idx] = f->audio[i];
-        s_ring.write_idx = (s_ring.write_idx + 1) % DSD_SAMPLE_RING_SIZE;
+        s_ring.write_idx = next;
     }
-    f->audio_received += count;
+    if (drops) {
+        static int64_t logged_us;
+        static uint32_t unlogged;
+        f->ring_drops += drops;
+        unlogged += drops;
+        portENTER_CRITICAL(&s_acquisition_lock);
+        s_acquisition_status.ring_drops += drops;
+        portEXIT_CRITICAL(&s_acquisition_lock);
+        if (t2 - logged_us > 1000000) {
+            ESP_LOGW("LRIQ", "decoder ring full: %lu samples dropped", (unsigned long)unlogged);
+            logged_us = t2; unlogged = 0;
+        }
+    }
+    f->audio_received += count - (int)drops;
     P25.ring_fill = dsd_ring_available(&s_ring);
     P25.lr_iq_good++; P25.lr_iq_sample_rate = 125000;
     ls_iq_control_set_streaming(&s_radio_control, true, LS_RADIO_OK);
@@ -383,7 +405,7 @@ static void p25_lr_iq_run(void)
             if (p25_lr_wide_now()) break;
             const lr2021_iq_block *b = lr2021_iq_queue_peek(&c->queue);
             if (!b) { vTaskDelay(1); continue; }
-            if (b->generation != c->generation || b->first_pair != f.expected) { consumer_bad = true; break; }
+            if (b->generation != c->generation || b->first_pair != f.expected) { f.why = 1; consumer_bad = true; break; }
             lr_spec_feed(b->data, b->bytes, b->first_pair, b->generation,
                          (uint32_t)(esp_timer_get_time() / 1000),
                          atomic_load(&c->queue.write_index) - atomic_load(&c->queue.read_index) <= 1);
@@ -397,7 +419,7 @@ static void p25_lr_iq_run(void)
         lr20xx_stream_result_t *result = &c->result;
         bool bad = consumer_bad || atomic_load(&c->full) || c->error != ESP_OK;
         /* WARN when bad: release builds compile INFO out, and this line names the cause. */
-        if (bad) ESP_LOGW("LRIQ", "bad session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u err=%d",
+        if (bad) ESP_LOGW("LRIQ", "bad session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u why=%u ringdrops=%lu err=%d",
                 (unsigned long)(result->elapsed_us / 1000), (unsigned long)(result->validated_bytes / 1024),
                 (unsigned long)result->max_fifo_level, (unsigned long)result->max_service_gap_us,
                 (unsigned long)result->max_wake_latency_us,
@@ -406,7 +428,8 @@ static void p25_lr_iq_run(void)
                 (unsigned long)result->max_wake_fifo_level,
                 (unsigned long)result->wakes, (unsigned long)result->max_drain_us,
                 (unsigned long)result->worst_drain_spi_bytes, (unsigned long)result->max_drain_spi_bytes,
-                result->fifo_flags, atomic_load(&c->full), consumer_bad, (int)c->error);
+                result->fifo_flags, atomic_load(&c->full), consumer_bad, f.why,
+                (unsigned long)f.ring_drops, (int)c->error);
         else ESP_LOGI("LRIQ", "session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u",
                 (unsigned long)(result->elapsed_us / 1000), (unsigned long)(result->validated_bytes / 1024),
                 (unsigned long)result->max_fifo_level, (unsigned long)result->max_service_gap_us,

@@ -268,3 +268,13 @@ int check_NID(char *bch_code, int *new_nac, char *new_duid, unsigned char parity
     int ec_unused;
     return check_NID_ec(bch_code, new_nac, new_duid, parity, &ec_unused);
 }
+
+void p25_nid_encode(int nac, int duid, char cw[63])
+{
+    int data[BCH_KK], par[BCH_RR];
+    const int v = ((nac & 0xFFF) << 4) | (duid & 0xF);
+    for (int i = 0; i < BCH_KK; i++) data[BCH_KK - 1 - i] = (v >> i) & 1;
+    bch_encode(data, par);
+    for (int i = 0; i < BCH_KK; i++) cw[i] = (char)data[i];
+    for (int i = 0; i < BCH_RR; i++) cw[BCH_KK + i] = (char)par[i];
+}

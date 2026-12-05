@@ -582,10 +582,11 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_radio(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_network(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_system(tui_surface *sf, tui_rect r, uint8_t hue);
+static int wrap(tui_surface *sf, tui_rect box, int x, int y, int w, int rows, const char *t, uint8_t at);
 
 static const set_page_t SET_PAGES[SETP_COUNT] = {
     [SETP_ROOT]    = { "SETTINGS", NULL, TUI_CYAN, LS_ICON_GEAR, QUICK_ITEMS, COUNT(QUICK_ITEMS), NULL },
-    [SETP_DISPLAY] = { "DISPLAY", "theme, dimming, lock", TUI_CYAN, LS_ICON_TERMINAL,
+    [SETP_DISPLAY] = { "DISPLAY", "theme, dim, lock", TUI_CYAN, LS_ICON_TERMINAL,
                        DISPLAY_ITEMS, COUNT(DISPLAY_ITEMS), panel_display, 8 },
     [SETP_SOUND]   = { "SOUND", "boot, voice, alerts", TUI_MAGENTA, LS_ICON_MUSIC,
                        SOUND_ITEMS, COUNT(SOUND_ITEMS), panel_sound, 8 },
@@ -783,7 +784,14 @@ static void line_draw(tui_surface *sf, tui_rect a, const item_t *it, int i, uint
     if (sel) tui_fill(sf, a, ' ', ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_WHITE, TUI_BLUE)));
     tui_put_str(sf, a, a.x + 1, a.y, ls_tr(it->label),
                 sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLUE)) : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    const int lw = 19;
+    int lw = 19;
+    /* a narrow row gives a words value the room a short name leaves, so
+       "Terminal Bay" is not cut to "Terminal B"; a step row keeps
+       the column, so its keys line up */
+    if (a.w < 36 && !it->step) {
+        const int l = (int)strlen(ls_tr(it->label)) + 2;
+        if (l < lw) lw = l;
+    }
     value_draw(sf, a, a.x + lw, a.y, a.w - lw - 1, a.y, a.h, it, i, hue, sel);
 }
 
@@ -799,10 +807,11 @@ static void panel_display(tui_surface *sf, tui_rect r, uint8_t hue)
 {
     const ls_tui_theme_t *t = ls_tui_get_theme();
     tui_put_str(sf, r, r.x, r.y, t && t->name ? t->name : "?", TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    if (t && t->desc && r.h >= 5) tui_put_str(sf, r, r.x, r.y + 1, t->desc, LS_ATTR_DIM);
+    /* the blurb wraps to a second line where the panel has one, not cut */
+    const int dl = t && t->desc && r.h >= 5 ? wrap(sf, r, r.x, r.y + 1, r.w, r.h >= 6 ? 2 : 1, t->desc, LS_ATTR_DIM) : 0;
     /* The theme's sixteen colours: the dim ones over the bright. */
     const int sw = r.w / 8 > 4 ? 4 : r.w / 8;
-    const int sy = r.y + (r.h >= 5 ? 2 : 1);
+    const int sy = r.y + 1 + dl;
     for (int i = 0; i < 16 && sw >= 1; i++)
         for (int k = 0; k < sw; k++)
             tui_put_char(sf, r, r.x + (i % 8) * sw + k, sy + i / 8,
@@ -888,15 +897,19 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue)
         tui_put_str(sf, r, r.x, r.y, ls_tr("no battery gauge on this board"), LS_ATTR_DIM);
     }
     const int y = r.y + (have ? 3 : 1);
+    int wl = 1;
     if (y < r.y + r.h) {
         snprintf(v, sizeof(v), "%s", ls_tr(ls_power_mode_name(ls_power_mode())));
         tui_put_str(sf, r, r.x, y, ls_tr("MODE"), ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
         tui_put_str(sf, r, r.x + 5, y, v, TUI_ATTR(TUI_BLACK, HUE_HI(hue)));
-        tui_put_str(sf, r, r.x + 6 + (int)strlen(v), y, ls_tr(ls_power_mode_what(ls_power_mode())), LS_ATTR_DIM);
+        /* what the mode does, wrapped to a second line rather than cut */
+        const int wx = r.x + 6 + (int)strlen(v);
+        wl = wrap(sf, r, wx, y, r.x + r.w - wx, 2, ls_tr(ls_power_mode_what(ls_power_mode())), LS_ATTR_DIM);
+        if (wl < 1) wl = 1;
     }
-    if (y + 1 < r.y + r.h && ls_power_mode() == LS_PWR_WATCH) {
+    if (y + wl < r.y + r.h && ls_power_mode() == LS_PWR_WATCH) {
         snprintf(v, sizeof(v), ls_tr("dark keeps %s"), ls_tr(ls_power_keep_name(ls_power_keep())));
-        tui_put_str(sf, r, r.x + 5, y + 1, v, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        tui_put_str(sf, r, r.x + 5, y + wl, v, TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
     /* The last hour of current draw, a braille column a minute pair:
        what a mode change actually bought. */
@@ -905,7 +918,7 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue)
     short h[LS_POWER_HISTORY];
     const int n = ls_power_history(h, LS_POWER_HISTORY);
     if (!n) {
-        tui_put_str(sf, r, r.x, gy, ls_tr("CURRENT DRAW  one sample a minute, from the gauge"), LS_ATTR_DIM);
+        wrap(sf, r, r.x, gy, r.w, gh + 1, ls_tr("CURRENT DRAW  one sample a minute, from the gauge"), LS_ATTR_DIM);
         return;
     }
     int peak = 1;
@@ -944,8 +957,11 @@ static void panel_radio(tui_surface *sf, tui_rect r, uint8_t hue)
     loraport_show(v, sizeof(v));
     kv(sf, r, r.x, r.y, ls_tr("PORT"), v, hue);
     if (r.h >= 2) { loramod_show(v, sizeof(v)); kv(sf, r, r.x, r.y + 1, ls_tr("MODULE"), v, hue); }
-    if (r.h >= 4)
-        tui_put_str(sf, r, r.x, r.y + 3, ls_tr("Front ends and the radios: RADIOS > OPTIONS"), LS_ATTR_DIM);
+    /* the way there on a line of its own, never cut or split */
+    if (r.h >= 5) {
+        tui_put_str(sf, r, r.x, r.y + 3, ls_tr("Front ends and the radios:"), LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x, r.y + 4, "RADIOS > OPTIONS", LS_ATTR_DIM);
+    }
 }
 
 static void panel_network(tui_surface *sf, tui_rect r, uint8_t hue)
@@ -1039,6 +1055,11 @@ static void card_draw(tui_surface *sf, tui_rect a, int p, bool sel)
             /* label and value */
             tui_put_str(sf, tui_rect_make(tx, ty + line, 17, 1), tx, ty + line, ls_tr(it->label), ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
             tui_put_str(sf, ln, tx + 18, ty + line, v, va);
+        } else if (!it->on && ascii && (int)(strlen(ls_tr(it->label)) + strlen(v)) + 2 <= tw) {
+            /* narrow, both fit: the name, and the value at the right, so a
+               bare "off" says which setting is off */
+            tui_put_str(sf, ln, tx, ty + line, ls_tr(it->label), ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+            tui_put_str(sf, ln, tx + tw - 1 - (int)strlen(v), ty + line, v, va);
         } else {
             /* narrow: a switch is its name lit green or grey, the rest the value */
             tui_put_str(sf, ln, tx, ty + line, it->on ? ls_tr(it->label) : v, va);
@@ -1258,7 +1279,8 @@ static void draw_compact(tui_surface *sf, tui_rect body, const set_page_t *pg)
             const bool own = !ls_ink_on || !sel;
             if (sel) tui_fill(sf, row, ' ', bar);
             tui_put_str(sf, row, row.x + 1, y, ls_tr(cp->title), own ? TUI_ATTR(HUE_HI(cp->hue), sel ? TUI_BLUE : TUI_BLACK) : bar);
-            tui_put_str(sf, row, row.x + 19, y, ls_tr(cp->what), own ? TUI_ATTR(TUI_WHITE, sel ? TUI_BLUE : TUI_BLACK) : bar);
+            /* the line stops short of the arrow, not under it */
+            tui_put_str(sf, tui_rect_make(row.x, y, row.w - 3, 1), row.x + 19, y, ls_tr(cp->what), own ? TUI_ATTR(TUI_WHITE, sel ? TUI_BLUE : TUI_BLACK) : bar);
             tui_put_char(sf, row, row.x + row.w - 2, y, '>', own ? TUI_ATTR(HUE_HI(cp->hue), sel ? TUI_BLUE : TUI_BLACK) : bar);
             hit_add(row, -1, c + 1);
         }

@@ -49,7 +49,10 @@ static int64_t up_ms(void) { return esp_timer_get_time() / 1000; }
 #endif
 
 #define RATE       12000
-#define RING       (RATE * 8)          /* 8 s of 12 kHz audio            */
+/* 16 s of 12 kHz audio (384 KB PSRAM): the worker reads nothing while it
+   decodes, and one FT8 decode took 8.3 s with the LR2021 receiver running
+   on the T-Display (12-04): an 8 s ring dropped every slot after it. */
+#define RING       (RATE * 16)
 #define SPEC_N     1024                /* activity spectrum, 11.7 Hz bins */
 #define DT_KEEP    32
 
@@ -488,6 +491,36 @@ static void publish(digi_mode_t m, uint32_t slot_utc, int n, uint64_t dial, uint
     log_rows(s_batch, k, dial);
 }
 
+static float s_hold[DIGI_SPEC_CELLS], s_fine_db, s_fine_hz;
+
+static void print_peaks(void)
+{
+    /* the rate the audio really arrives at (DIGI's ring, after its resampler) */
+    static uint32_t last_wr;
+    static int64_t last_us;
+    const uint32_t wr = s_wr;
+    const int64_t now_us = esp_timer_get_time();
+    if (last_us && now_us > last_us)
+        printf("digi: audio in %.0f samples/s over %.1f s (%d expected)\n",
+               (double)(wr - last_wr) * 1e6 / (double)(now_us - last_us), (double)(now_us - last_us) / 1e6, RATE);
+    last_wr = wr;
+    last_us = now_us;
+    const float cell_hz = 3000.0f / DIGI_SPEC_CELLS;
+    printf("digi: strongest tone %.1f Hz, %+.1f dB over the floor (Hann bins of %.1f Hz)\n", (double)s_fine_hz,
+           (double)s_fine_db, (double)RATE / SPEC_N);
+    for (int k = 0; k < 5; ++k) {
+        int best = -1;
+        for (int c = 0; c < DIGI_SPEC_CELLS; ++c)
+            if (s_hold[c] > 0.0f && (best < 0 || s_hold[c] > s_hold[best])) best = c;
+        if (best < 0) break;
+        printf("  %4.0f-%4.0f Hz  %+.1f dB\n", (double)(best * cell_hz), (double)((best + 1) * cell_hz), (double)s_hold[best]);
+        s_hold[best] = -s_hold[best];       /* printed; cleared below */
+    }
+    memset(s_hold, 0, sizeof s_hold);
+    s_fine_db = 0;
+    s_fine_hz = 0;
+}
+
 /* Activity spectrum of the newest audio, for the band view. */
 static void activity(digi_fft_t *fft, digi_cpx *in, digi_cpx *out)
 {
@@ -517,6 +550,28 @@ static void activity(digi_fft_t *fft, digi_cpx *in, digi_cpx *out)
     for (int i = 1; i < DIGI_SPEC_CELLS; ++i)
         for (int j = i; j > 0 && sorted[j] < sorted[j - 1]; --j) { float t = sorted[j]; sorted[j] = sorted[j - 1]; sorted[j - 1] = t; }
     float floor_db = sorted[DIGI_SPEC_CELLS / 3];
+    /* `digi peaks`: where the strongest tones landed since it was last asked
+       (bench: is a known transmitter's tone in the audio, and at what Hz) */
+    for (int c = 0; c < DIGI_SPEC_CELLS; ++c)
+        if (cell[c] - floor_db > s_hold[c]) s_hold[c] = cell[c] - floor_db;
+    {
+        int bm = 1;
+        float pm = 0;
+        const int bmax = (int)(3000.0f / bin_hz);
+        for (int b = 1; b < bmax && b < SPEC_N / 2 - 1; ++b) {
+            const float p = out[b].re * out[b].re + out[b].im * out[b].im;
+            if (p > pm) { pm = p; bm = b; }
+        }
+        const float d = 10.0f * log10f(pm + 1e-20f) - floor_db;
+        if (d > s_fine_db) {
+            const float y0 = log10f(out[bm - 1].re * out[bm - 1].re + out[bm - 1].im * out[bm - 1].im + 1e-20f);
+            const float y1 = log10f(pm + 1e-20f);
+            const float y2 = log10f(out[bm + 1].re * out[bm + 1].re + out[bm + 1].im * out[bm + 1].im + 1e-20f);
+            const float den = y0 - 2.0f * y1 + y2;
+            s_fine_db = d;
+            s_fine_hz = ((float)bm + (den != 0.0f ? 0.5f * (y0 - y2) / den : 0.0f)) * bin_hz;
+        }
+    }
     LOCK();
     for (int c = 0; c < DIGI_SPEC_CELLS; ++c) {
         float v = (cell[c] - floor_db) * 8.0f + 24.0f;
@@ -707,6 +762,10 @@ static void test_task(void *arg)
         sample += CH;
         t_next += 20;
         if (now - t_next > 500) t_next = now;   /* fell behind: catch up, don't burst */
+        /* Behind or not, give CPU 1 back once a block: catching up without a
+           pause starved IDLE1 and the decoder (12-04: task_wdt, then the
+           expander's I2C and the LR2021 timed out). */
+        if (now >= t_next) vTaskDelay(1);
     }
 out:
     digi_free(tx); digi_free(buf); digi_free(pcm);
@@ -943,6 +1002,7 @@ static int cmd_digi(int argc, char **argv)
     if (!strcmp(a, "trim") && argc > 2) { digi_set_time_trim((float)atof(argv[2])); printf("digi: trim %+.2f s\n", s_trim); return 0; }
     if (!strcmp(a, "lag") && argc > 2) { digi_set_gps_lag_ms(atoi(argv[2])); LS_PRINTF(t_digi_engine_digi_gps_lag_d, "digi: gps lag %d ms\n", s_gps_lag); return 0; }
     if (!strcmp(a, "clear")) { digi_clear(); return 0; }
+    if (!strcmp(a, "peaks")) { print_peaks(); return 0; }
 #if CONFIG_LS_DEV_CONSOLE
     if ((!strcmp(a, "selftest") || (!strcmp(a, "wav") && argc > 2))) {
         if (!s_done) s_done = xSemaphoreCreateBinary();

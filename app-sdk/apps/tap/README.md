@@ -2,7 +2,7 @@
 
 A packet analyser for the radios the board can listen on: the list, tree
 and bytes, display filters, colouring rules, statistics and capture files a
-Wireshark user expects, in the hand. Receive only. Version 1.2.3.
+Wireshark user expects, in the hand. Receive only. Version 1.2.4.
 
 | Source | Through | Shows |
 |---|---|---|

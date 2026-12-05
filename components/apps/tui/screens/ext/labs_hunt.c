@@ -560,7 +560,7 @@ void labs_hunt_draw(tui_surface *sf, tui_rect area)
         { s_running ? "STOP" : "START", NULL, 's', s_running, !have_lr(), false },
         { "PLAN", PLANS[s_plan].name, 'p', false, false, false },
         { "CLEAR", NULL, 'c', false, !s_total, false },
-        { "MODE", "HUNT", 'm', false, false, false },
+        { "LABS", "all", 'm', false, false, false },
         { "< PLAN", NULL, ',', false, false, false },
     };
     ls_btn_bar_raised(sf, tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h), b, 5, -1);
@@ -601,3 +601,11 @@ char labs_hunt_touch(int col, int row)
 
 void labs_hunt_enter(void) { s_say[0] = 0; plan_fill(s_plan); if (!have_lr()) snprintf(s_say, sizeof(s_say), "HUNT needs the LR2021 radio"); }
 void labs_hunt_leave(void) { stop_scan(); }
+/* One line for the LABS page: what HUNT has found, or what it would do. */
+void labs_hunt_summary(char *out, size_t n)
+{
+    if (!have_lr()) { snprintf(out, n, "Needs the LR2021 radio"); return; }
+    if (!s_total) { snprintf(out, n, "%s%s", s_running ? "Listening: " : "Plan ", PLANS[s_plan].name); return; }
+    snprintf(out, n, "%lu packet%s, %d sender%s", (unsigned long)s_total, s_total == 1 ? "" : "s",
+             s_nfp, s_nfp == 1 ? "" : "s");
+}

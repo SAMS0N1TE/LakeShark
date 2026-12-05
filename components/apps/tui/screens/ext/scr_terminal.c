@@ -44,7 +44,9 @@ static const struct { const char *cmd, *note; } QUICK[] = {
     { "bootlog", "this boot" },   { "help", "every command" },
 };
 #define QUICK_N ((int)(sizeof(QUICK) / sizeof(QUICK[0])))
-static tui_rect s_quick_hit[QUICK_N];
+/* One more after them, "again": the last command back in the keyboard, so
+   a finger has history too. It opens the keys; OK runs it. */
+static tui_rect s_quick_hit[QUICK_N + 1];
 static int      s_quick_n;
 
 /* ------------------------------------------------------------- the line */
@@ -75,7 +77,7 @@ static void run(const char *text)
     ls_term_out(echo);
     if (!s_runner) s_runner = ls_term_start();
     if (!s_runner) {
-        ls_term_out(LS_TEXT(t_scr_terminal_no_internal_memory_for, "no internal memory for the command runner; close a radio app and try again\n"));
+        ls_term_out(LS_TEXT(t_scr_terminal_no_internal_memory_for, "no internal memory for the command runner; stop a radio in RADIOS and try again\n"));
         return;
     }
     snprintf(s_last, sizeof(s_last), "%s", line);
@@ -238,10 +240,9 @@ static void quick_art(tui_surface *sf, tui_rect r, int x, int y)
 
 /* Drawn into r (the bottom of the scrollback) only while the output above
    leaves room; the hit boxes go with it. */
-static void quick(tui_surface *sf, tui_rect r)
+static void quick(tui_surface *sf, tui_rect r, bool art)
 {
     s_quick_n = 0;
-    const bool art = r.w >= 52;
     const int gx = art ? r.x + 22 : r.x;
     const int gw = r.x + r.w - gx;
     const int cols = gw >= 48 ? 3 : 2;
@@ -252,12 +253,15 @@ static void quick(tui_surface *sf, tui_rect r)
     tui_put_str(sf, r, r.x + 2, r.y, " QUICK ", A(TUI_BLACK, TUI_GREEN));
     tui_put_str(sf, r, r.x + 10, r.y, " tap one to run it ", LS_ATTR_DIM);
     if (art) quick_art(sf, r, r.x, r.y + 1);
-    for (int k = 0; k < QUICK_N; k++) {
+    const int n = QUICK_N + (s_last[0] ? 1 : 0);
+    for (int k = 0; k < n; k++) {
         const int cx = gx + (k % cols) * cw, cy = r.y + 1 + (k / cols) * 2;
         if (cy + 1 >= r.y + r.h) break;
+        const bool again = k == QUICK_N;
         tui_put_str(sf, r, cx, cy, ">", A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, cx + 2, cy, QUICK[k].cmd, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, cx + 2, cy + 1, QUICK[k].note, LS_ATTR_DIM);
+        tui_put_str(sf, r, cx + 2, cy, again ? "again" : QUICK[k].cmd, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, tui_rect_make(cx, cy + 1, cw - 1, 1), cx + 2, cy + 1,
+                    again ? s_last : QUICK[k].note, LS_ATTR_DIM);
         s_quick_hit[k] = tui_rect_make(cx, cy, cw - 1, 2);
         s_quick_n = k + 1;
     }
@@ -359,8 +363,13 @@ static void draw(tui_surface *sf, tui_rect a)
     s_out_hit = out;
     /* Room under the output: the QUICK commands, until output needs it. */
     s_quick_n = 0;
-    if (!busy && !s_back && total + 11 <= out.h) {
-        quick(sf, tui_rect_make(out.x, out.y + out.h - 9, out.w, 9));
+    /* Three columns of keys take seven rows; the art beside them nine. In
+       landscape the keys stay after a few commands, without the art. */
+    const int room = out.h - total;
+    const bool art = out.w >= 52 && room >= 11;
+    const int qh = art || out.w < 48 ? 9 : 8;
+    if (!busy && !s_back && room > qh) {
+        quick(sf, tui_rect_make(out.x, out.y + out.h - qh, out.w, qh), art);
         /* Too narrow for the art beside the keys: above them, when tall. */
         if (out.w < 52 && out.w >= 20 && total + 19 <= out.h)
             quick_art(sf, out, out.x + (out.w - 20) / 2, out.y + out.h - 18);
@@ -393,7 +402,7 @@ static void draw(tui_surface *sf, tui_rect a)
 
     /* the keys are on the hint row already; this line is for news */
     const char *foot = s_note[0] ? s_note
-                     : !s_runner ? "no command runner: not enough internal memory"
+                     : !s_runner ? "low memory: stop a radio in RADIOS"
                      : ls_tui_keyboard_mode() ? ""
                      : "KEYS to type; drag the text to scroll";
     if (desk) ls_tui_status_set(s_note[0] || !s_runner ? foot : "Enter runs a command; 'help' lists them.", NULL);
@@ -454,7 +463,11 @@ static bool touch(int x, int y)
     if (s_out_hit.w > 0 && tui_rect_contains(s_out_hit, x, y)) {
         if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag */
         for (int k = 0; k < s_quick_n; k++)
-            if (tui_rect_contains(s_quick_hit[k], x, y)) { run(QUICK[k].cmd); return true; }
+            if (tui_rect_contains(s_quick_hit[k], x, y)) {
+                if (k < QUICK_N) run(QUICK[k].cmd);
+                else { set_input(s_last); open_keys(); }
+                return true;
+            }
         scroll(y < s_out_hit.y + s_out_hit.h / 2 ? s_page : -s_page);
         return true;
     }

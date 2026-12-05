@@ -48,6 +48,12 @@ class Phase1(unittest.TestCase):
         for name in ('lap_caps','lap_api_version','lap_input_next','lap_text_input','lap_save_read','lap_settings_set'):
             self.assertEqual(by[name]['since'], '2.3')
         self.assertIn('retained',by['lap_sd_read']['pointer_contract'])
+        # Two-digit minors: 2.11 must not read as 2.1, nor 2.10 as 2.11.
+        self.assertEqual(by['lap_radio_features']['since'], '2.10')
+        self.assertEqual(by['lap_rx_route']['since'], '2.11')
+        self.assertEqual(by['lap_rx_route']['capability'], 'LAP_CAP_RADIO_RX')
+        self.assertEqual(by['lap_burst_start']['since'], '2.12')
+        self.assertEqual(by['lap_tx_bits']['since'], '2.12')
 
     def test_generated_files_current(self):
         data=json.loads((SDK/'docs/api.json').read_text())
@@ -66,7 +72,10 @@ class Phase1(unittest.TestCase):
         self.assertTrue(lap.supports_api(2,8))
         self.assertTrue(lap.supports_api(2,9))
         self.assertTrue(lap.supports_api(2,10))
-        self.assertFalse(lap.supports_api(2,11))
+        self.assertTrue(lap.supports_api(2,11))
+        self.assertTrue(lap.supports_api(2,12))
+        self.assertFalse(lap.supports_api(2,13))
+        self.assertEqual(api_registry.version(SDK), (2, 12))
         self.assertTrue(lap.supports_api(1,3))
         self.assertFalse(lap.supports_api(1,4))
 

@@ -300,6 +300,22 @@ uint32_t lakeshark_fm_frequency_lock_hz(void) { return s_fm_frequency_lock_hz; }
 uint32_t lakeshark_fm_get_freq(void) { return FM.freq_hz; }
 uint32_t lakeshark_p25_get_freq(void) { return s_tune_freq_hz; }
 void lakeshark_fm_set_mode(int mode) { FM.mode = (fm_mode_t)mode; }
+/* The receiver's mode list, as app_fm.c maps it: the frequency stays. */
+#include "apps/fm/fm_hf.h"
+void lakeshark_fm_set_rx(int rx)
+{
+    if (rx < 0 || rx >= FM_RX_COUNT) return;
+    if (fm_rx_demod(rx) >= 0) fm_hf_set_demod(fm_rx_demod(rx));
+    FM.mode = rx == FM_RX_NFM ? FM_MODE_LISTEN : rx == FM_RX_WFM ? FM_MODE_WFM : FM_MODE_AM;
+    FM.hf_active = FM.mode == FM_MODE_AM;
+}
+int lakeshark_fm_rx(void)
+{
+    if (FM.mode == FM_MODE_LISTEN) return FM_RX_NFM;
+    if (FM.mode == FM_MODE_WFM) return FM_RX_WFM;
+    if (FM.mode == FM_MODE_AM) return fm_rx_of_demod(fm_hf_get()->demod);
+    return -1;
+}
 /* A band preset sets the range and restarts the sweep. The simulator
    has no sweep to restart, so the range is the whole of what it models - and
    that is the part the FALLS band list actually renders. */
@@ -391,6 +407,8 @@ static ls_gps_state_t s_gps = {
     .bytes = 184320,
     .sentences = 2044,
     .checksum_errors = 0,
+    /* A fix has a first fix: 38 s after the reader started. */
+    .first_fix_us = 38000000,
     /* The satellites themselves, which this fixture never had. */
 
     .sat_count = 14,
@@ -486,7 +504,8 @@ void lssim_seed_hf(const char *demod)
 {
     int d = FM_HF_LSB;
     if (!demod || !fm_hf_demod_parse(demod, 7185000, &d)) d = FM_HF_LSB;
-    static const uint32_t DIAL[] = { 9650000, 9650000, 14230000, 7185000, 10120000 };
+    static const uint32_t DIAL[FM_HF_DEMOD_COUNT] = { 9650000, 9650000, 14230000, 7185000,
+                                                      10120000, 7185000 };
     fm_hf_settings_t h = *fm_hf_get();
     h.demod = (uint8_t)d;
     h.rit_hz = d == FM_HF_CW ? 0 : 120;
@@ -548,7 +567,9 @@ void lssim_seed_state(void)
         hw.lora_caps |= LS_LORA_CAP_FSK_STREAM;
         extern void lssim_rsel_board(const ls_rsel_hw_t *hw);
         lssim_rsel_board(&hw);
-        P25.lora_rx = true;
+        /* "wait": P25 on the LoRa chip while another task has it. */
+        P25.lora_wait = !strcmp(lr, "wait");
+        P25.lora_rx = !P25.lora_wait;
         P25.lr_iq_active = !strcmp(lr, "iq");
         ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
     }

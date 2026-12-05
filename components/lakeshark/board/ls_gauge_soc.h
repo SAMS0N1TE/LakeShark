@@ -72,6 +72,13 @@ typedef enum {
 #define LS_BATT_TAU_S       120    /* smoothing time constant              */
 #define LS_BATT_DROP_S      20     /* at most one point down per this      */
 #define LS_BATT_RISE_S      30     /* at most one point up per this, charging */
+/* On battery the percent only falls, so one low start (a boot under a
+   heavy load, a cell charged while the board was off and read before it
+   settled) held it there for good: a board that had charged all day still
+   said 8 %. When the cell's rest voltage stays this far above the shown
+   percent for this long, the percent follows it up at the charging rate. */
+#define LS_BATT_RECOVER_PTS 10
+#define LS_BATT_RECOVER_S   180
 
 static inline ls_batt_state_t ls_batt_classify(int mv, int ma)
 {
@@ -90,6 +97,7 @@ static inline int ls_batt_instant(int mv, int ma)
 typedef struct {
     float   soc;          /* filtered percent; < 0 before the first sample */
     float   age_s;        /* seconds of samples since the first             */
+    float   high_s;       /* seconds the instant has stood well above, on battery */
     uint8_t state;        /* ls_batt_state_t, settled                        */
     uint8_t pending;      /* the state the last samples asked for            */
     uint8_t pending_n;    /* how many in a row                               */
@@ -99,6 +107,7 @@ static inline void ls_batt_filter_init(ls_batt_filter_t *f)
 {
     f->soc = -1.0f;
     f->age_s = 0.0f;
+    f->high_s = 0.0f;
     f->state = LS_BATT_UNKNOWN;
     f->pending = LS_BATT_UNKNOWN;
     f->pending_n = 0;
@@ -154,6 +163,16 @@ static inline int ls_batt_filter_step(ls_batt_filter_t *f, int mv, int ma, float
     switch ((ls_batt_state_t)f->state) {
     case LS_BATT_DISCHARGING:
     default:
+        {
+            /* Once following it up, keep going until within two points. */
+            const float gap = target - f->soc;
+            const bool on = f->high_s >= (float)LS_BATT_RECOVER_S ? gap > 2.0f : gap >= (float)LS_BATT_RECOVER_PTS;
+            f->high_s = on ? f->high_s + dt_s : 0.0f;
+        }
+        if (f->high_s >= (float)LS_BATT_RECOVER_S) {
+            if (next - f->soc > dt_s / (float)LS_BATT_RISE_S) next = f->soc + dt_s / (float)LS_BATT_RISE_S;
+            break;
+        }
         if (!warm && next > f->soc) next = f->soc;
         if (f->soc - next > dt_s / (float)LS_BATT_DROP_S) next = f->soc - dt_s / (float)LS_BATT_DROP_S;
         break;

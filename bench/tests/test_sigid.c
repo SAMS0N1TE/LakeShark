@@ -169,6 +169,53 @@ static void shifted_advert(const int16_t *base, size_t n)
     free(wide);
 }
 
+/* Receiver noise alone is not a signal. The LR2021's channel filter rolls its
+   noise off toward the edges of a 125 kHz capture (flat to about 15 kHz, 15 dB
+   down at 50 kHz), so it never fills the capture the way white noise does, and
+   its envelope is lumpier. On the board, sigid at 446.0012 and 910.525 MHz with
+   nothing transmitting answered OOK 54. */
+static void receiver_noise(const int16_t *advert_noise, size_t pairs)
+{
+    sigid_result_t r;
+    CHECK(sigid_classify(advert_noise, pairs, RATE, 910525000, NULL, NULL, 0, work, &r));
+    printf("LR2021 noise before the advert -> %s %u/100 (AM depth %.2f, duty %.2f, %lu bursts)\n",
+           r.count ? r.top[0].label : "-", r.count ? r.top[0].confidence : 0,
+           r.features.am_depth, r.features.duty, (unsigned long)r.features.bursts);
+    CHECK(r.modulation == SIGID_NOISE && r.count && r.top[0].modulation == SIGID_NOISE);
+    /* The same shape synthesised: white noise through a 25 kHz low-pass, at the
+       levels lrprobe reads (rms 35 at fixed gain) and the capture path's (770). */
+    static const double levels[] = {35, 770, 6000};
+    static const unsigned seeds[] = {11, 29, 47, 83};
+    enum { TAPS = 31 };
+    double h[TAPS], sum = 0;
+    for (int k = 0; k < TAPS; k++) {
+        double t = k - TAPS/2, a = TAU*25000.0/RATE*t;
+        h[k] = (t ? sin(a)/a : 1) * (0.54 - 0.46*cos(TAU*k/(TAPS-1)));
+        sum += h[k]*h[k];
+    }
+    for (unsigned l = 0; l < sizeof(levels)/sizeof(*levels); l++) {
+        for (unsigned s = 0; s < sizeof(seeds)/sizeof(*seeds); s++) {
+            state = seeds[s];
+            static double wi[PAIRS+TAPS], wq[PAIRS+TAPS];
+            for (unsigned k = 0; k < PAIRS+TAPS; k++) { wi[k] = noise(); wq[k] = noise(); }
+            /* noise() has variance 1/6 per rail */
+            const double gain = levels[l]/sqrt(2*sum/6);
+            for (unsigned k = 0; k < PAIRS; k++) {
+                double x = 0, y = 0;
+                for (int j = 0; j < TAPS; j++) { x += h[j]*wi[k+j]; y += h[j]*wq[k+j]; }
+                iq[2*k] = (int16_t)lrint(x*gain);
+                iq[2*k+1] = (int16_t)lrint(y*gain);
+            }
+            CHECK(sigid_classify(iq, PAIRS, RATE, 446001200, NULL, NULL, 0, work, &r));
+            if (r.modulation != SIGID_NOISE)
+                printf("filtered noise rms %.0f seed %u -> %s (AM depth %.2f, duty %.2f, bw10 %.0f Hz)\n",
+                       levels[l], seeds[s], sigid_class_name(r.modulation), r.features.am_depth,
+                       r.features.duty, r.features.bw10_hz);
+            CHECK(r.modulation == SIGID_NOISE);
+        }
+    }
+}
+
 static void meshcore_advert(void)
 {
     const size_t pairs = RATE*1200/1000, bytes = pairs*4;
@@ -189,6 +236,7 @@ static void meshcore_advert(void)
             sigid_result_t r = {0};
             CHECK(sigid_classify(capture, pairs, RATE, 910525000, NULL, NULL, 0, work, &r));
             shifted_advert(capture, pairs);
+            receiver_noise(capture, 63750);   /* 510 ms, all before the packet */
             const sigid_features_t *f = &r.features;
             printf("MeshCore advert -> %s %u/100, SF%u BW %u Hz, sweep %.0f Hz/s, burst %.2f ms\n",
                    r.top[0].label, r.top[0].confidence, f->sf, (unsigned)f->lora_bw_hz,
@@ -290,6 +338,131 @@ static void pack_tests(void)
     CHECK(sigid_classify(iq,512,RATE,0,NULL,NULL,0,work,&card) && card.modulation == SIGID_NOISE);
 }
 
+/* LoRa through the LR2021's narrow route, whose channel filter is 2 dB down
+   at 25 kHz and 7 dB at 35 kHz (lrprobe, 446 and 910 MHz): it trims a 125 kHz
+   chirp's ends, so the packet read 75 to 100 kHz wide and its envelope dipped
+   once a symbol. That answered FM or OOK; 62.5 kHz fits and always worked. */
+static void filtered_lora(void)
+{
+    enum { TAPS = 9 };
+    static double ri[PAIRS+TAPS], rq[PAIRS+TAPS];
+    double h[TAPS], sum = 0;
+    for (int k = 0; k < TAPS; k++) {
+        double t = k - TAPS/2, a = TAU*34000.0/RATE*t;
+        h[k] = (t ? sin(a)/a : 1) * (0.54 - 0.46*cos(TAU*k/(TAPS-1)));
+        sum += h[k];
+    }
+    static const struct { unsigned bw, sf; } cases[] = {{125000,7}, {125000,10}, {62500,7}, {62500,10}};
+    for (unsigned c = 0; c < sizeof(cases)/sizeof(*cases); c++) {
+        const double bw = cases[c].bw, symbol = (double)(1u << cases[c].sf)/bw;
+        double phase = 0;
+        state = 7 + c;
+        for (unsigned k = 0; k < PAIRS+TAPS; k++) {
+            const double t = (double)k/RATE, a = t > 0.05 && t < 0.25 ? 6000 : 0;
+            phase += TAU*(-bw/2 + bw*fmod(t, symbol)/symbol)/RATE;
+            ri[k] = a*cos(phase) + 400*noise();
+            rq[k] = a*sin(phase) + 400*noise();
+        }
+        for (unsigned k = 0; k < PAIRS; k++) {
+            double x = 0, y = 0;
+            for (int j = 0; j < TAPS; j++) { x += h[j]*ri[k+j]; y += h[j]*rq[k+j]; }
+            iq[2*k] = (int16_t)lrint(x/sum);
+            iq[2*k+1] = (int16_t)lrint(y/sum);
+        }
+        sigid_result_t r;
+        CHECK(sigid_classify(iq, PAIRS, RATE, 915000000, NULL, NULL, 0, work, &r));
+        if (r.modulation != SIGID_LORA || r.features.sf != cases[c].sf || r.features.lora_bw_hz != cases[c].bw)
+            printf("LR-filtered LoRa SF%u/%u -> %s SF%u/%u (bw10 %.0f Hz)\n", cases[c].sf, cases[c].bw,
+                   sigid_class_name(r.modulation), r.features.sf, (unsigned)r.features.lora_bw_hz, r.features.bw10_hz);
+        CHECK(r.modulation == SIGID_LORA && r.features.sf == cases[c].sf && r.features.lora_bw_hz == cases[c].bw);
+    }
+}
+
+/* LR2021 `lora lrprobe 910525 31250 13 -1 auto 190 hex` on the T-Display-P4
+   with nothing transmitting: broadband pulses of 64 to 128 us, about one a
+   millisecond across 902-928 MHz, the board's own noise. 8 dB of on/off
+   contrast at the mesh channel, so it answered OOK 54 there; a keyed carrier
+   is narrow (a 1 kBd OOK fixture is 3 kHz wide at -20 dB), these fill the
+   capture. */
+static int compare_floats(const void *a, const void *b)
+{
+    const float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
+static void board_pulses(void)
+{
+    FILE *file = fopen(SIGID_PULSES, "rb");
+    CHECK(file != NULL);
+    if (!file) return;
+    static int16_t capture[2*23750];
+    unsigned char raw[4];
+    size_t pairs = 0;
+    while (pairs < 23750 && fread(raw, 1, 4, file) == 4) {
+        capture[2*pairs] = (int16_t)(raw[0] | raw[1] << 8);
+        capture[2*pairs+1] = (int16_t)(raw[2] | raw[3] << 8);
+        pairs++;
+    }
+    fclose(file);
+    CHECK(pairs == 23750);
+    sigid_result_t r;
+    CHECK(sigid_classify(capture, pairs, RATE, 910525000, NULL, NULL, 0, work, &r));
+    printf("LR2021 board pulses at 910.525 MHz -> %s (on/off %.1f dB, bw20 %.0f Hz, %lu bursts, longest %.2f ms)\n",
+           sigid_class_name(r.modulation), r.features.contrast_db, r.features.bw20_hz,
+           (unsigned long)r.features.bursts, r.features.burst_ms);
+    CHECK(r.modulation == SIGID_NOISE || r.modulation == SIGID_UNKNOWN);
+    /* The board's own 600 ms listens read 8.2 dB here and 9.6 dB at 920.3 MHz:
+       the same pulses, a little stronger. Raise them 3 dB (each 8-pair block
+       over four times the median block). */
+    static float block[23750/8];
+    const size_t blocks = pairs/8;
+    for (size_t b = 0; b < blocks; b++) {
+        block[b] = 0;
+        for (size_t j = 0; j < 8; j++) {
+            const float i = capture[2*(8*b+j)], q = capture[2*(8*b+j)+1];
+            block[b] += i*i + q*q;
+        }
+    }
+    static float sorted[23750/8];
+    memcpy(sorted, block, blocks*sizeof(*sorted));
+    qsort(sorted, blocks, sizeof(*sorted), compare_floats);
+    const float median = sorted[blocks/2];
+    for (size_t b = 0; b < blocks; b++)
+        if (block[b] > 4*median)
+            for (size_t j = 0; j < 16; j++) capture[16*b+j] = (int16_t)lrint(capture[16*b+j]*1.4125);
+    CHECK(sigid_classify(capture, pairs, RATE, 910525000, NULL, NULL, 0, work, &r));
+    printf("  the same pulses 3 dB stronger -> %s (on/off %.1f dB, bw20 %.0f Hz)\n",
+           sigid_class_name(r.modulation), r.features.contrast_db, r.features.bw20_hz);
+    CHECK(r.modulation == SIGID_NOISE || r.modulation == SIGID_UNKNOWN);
+}
+
+/* On the LR2021's on-chip route (flat noise across the capture), 910.525 MHz
+   with two or three strong spikes and nothing else answered 4FSK 54: the few
+   samples over the gate sat in a few frequency bins, which read as tones with
+   a high share. Tones need enough samples to be tones. */
+static void sparse_spikes(void)
+{
+    for (unsigned seed = 0; seed < 4; seed++) {
+        state = 900 + seed;
+        for (unsigned k = 0; k < 2*PAIRS; k++) iq[k] = (int16_t)(600*noise());
+        for (unsigned b = 0; b < 3; b++) {
+            const unsigned at = 5000 + b*11000 + (random_word() >> 20);
+            const double hz = ((double)(random_word() >> 8)/16777216.0 - 0.5)*RATE;
+            for (unsigned k = 0; k < 12; k++) {
+                iq[2*(at+k)] += (int16_t)(15000*cos(TAU*hz*k/RATE));
+                iq[2*(at+k)+1] += (int16_t)(15000*sin(TAU*hz*k/RATE));
+            }
+        }
+        sigid_result_t r;
+        CHECK(sigid_classify(iq, PAIRS, RATE, 910525000, NULL, NULL, 0, work, &r));
+        if (r.modulation != SIGID_NOISE && r.modulation != SIGID_UNKNOWN)
+            printf("sparse spikes seed %u -> %s (%u tones, share %.2f, duty %.4f, on/off %.1f dB)\n", seed,
+                   sigid_class_name(r.modulation), r.features.tones, r.features.tone_share, r.features.duty,
+                   r.features.contrast_db);
+        CHECK(r.modulation == SIGID_NOISE || r.modulation == SIGID_UNKNOWN);
+    }
+}
+
 static void short_bursts(void)
 {
     signal_t cases[] = {{SIGID_FSK2,4800,0,0,403000000}, {SIGID_WIDE,0,0,0,2480000000u}};
@@ -341,6 +514,9 @@ int main(void)
     pack_tests();
     meshcore_advert();
     short_bursts();
+    filtered_lora();
+    board_pulses();
+    sparse_spikes();
     errors += sigid_radio_tests();
     noisy_captures();
     printf("expected -> first candidate\n");

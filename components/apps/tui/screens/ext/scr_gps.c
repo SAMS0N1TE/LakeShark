@@ -130,8 +130,8 @@ static const ls_opt_t CLEAR_OPT[] = {
 static const ls_opt_ctx_t CLEAR_CTX={.name="CONFIRM CLEAR",.job=-1,.radio=LS_RSEL_NONE,.menu_arrows=true,LS_OPT_ROWS(CLEAR_OPT)};
 static const ls_opt_t GPS_OPT[] = {
     {.label="Export GPX",.kind=LS_OPT_ACTION,.act=storage_action,.why_not=storage_blocked,.show=storage_show},
-    {.label="Minimum movement",.kind=LS_OPT_LEVEL,.num=rule_value,.set_num=rule_set,.lo=0,.hi=1000,.step=1,.unit="metres; 0 disables"},
-    {.label="Maximum gap",.kind=LS_OPT_LEVEL,.arg=1,.num=rule_value,.set_num=rule_set,.lo=0,.hi=3600,.step=1,.unit="seconds; 0 disables"},
+    {.label="Minimum move, metres",.kind=LS_OPT_LEVEL,.num=rule_value,.set_num=rule_set,.lo=0,.hi=1000,.step=1,.unit="metres; 0 disables"},
+    {.label="Maximum gap, seconds",.kind=LS_OPT_LEVEL,.arg=1,.num=rule_value,.set_num=rule_set,.lo=0,.hi=3600,.step=1,.unit="seconds; 0 disables"},
     {.label="Clear saved track",.kind=LS_OPT_MENU,.sub=&CLEAR_CTX,.why_not=storage_blocked},
     {.label="Stop recording / cancel resume",.kind=LS_OPT_ACTION,.arg=2,.act=storage_action,.why_not=storage_busy,.show=storage_show},
     {.label="Reset receiver to factory",.kind=LS_OPT_MENU,.sub=&RESET_CTX},
@@ -486,7 +486,8 @@ static void draw_body(tui_surface *sf, tui_rect area)
         snprintf(health,sizeof(health),"LAST POINT %s",stamp);
     } else LS_SNPUTS(t_scr_gps_last_point_none_saved, health, sizeof(health), "LAST POINT -- / none saved");
     tui_put_str(sf,summary,summary.x+2,summary.y+2,s_busy?"Working on SD card":s_result[0]?s_result:health,LS_ATTR_DIM);
-    s_options_hit=tui_rect_make(summary.x+2,summary.y+3,11,1);
+    /* The whole row opens OPTIONS, not just the eleven cells of its key. */
+    s_options_hit=tui_rect_make(summary.x+2,summary.y+3,summary.w-4,1);
     tui_put_str(sf,summary,s_options_hit.x,s_options_hit.y,"[ OPTIONS ]",A(TUI_CYAN,TUI_BLACK));
     {
         char state[60];state_line(state,sizeof(state),&g);
@@ -631,7 +632,7 @@ static bool touch(int col, int row)
 
 const ls_tui_screen_t ls_scr_gps = {
     .name = "GPS",
-    .hint = "V sky/details  G receiver  M map  Arrows/J/K satellite  O options",
+    .hint = "V sky/details  G receiver  R track  M map  Arrows/J/K satellite  O options",
     .enter = enter,
     .leave = NULL,
     .draw = draw,

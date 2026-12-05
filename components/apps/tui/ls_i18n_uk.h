@@ -230,7 +230,9 @@ static const ls_i18n_pair_t UK[] = {
     { "idle", "очікування" },
 
     /* ---- RADIOS ---------------------------------------------------------- */
-    { "TAP to switch  UP DOWN ENTER", "TAP перемкнути  UP DOWN ENTER" },
+    { "NOT PLUGGED IN", "НЕ ПІДКЛЮЧЕНО" },
+    { "NOTHING TO STOP", "НІЧОГО ЗУПИНЯТИ" },
+    { "TAP or ENTER acts  UP/DOWN pick  O options", "TAP або ENTER діє  UP/DOWN вибір  O опції" },
     { "%d of %d powered", "%d з %d увімкнено" },
     { "ANTENNA", "АНТЕНА" },
     { "fix", "є позиція" },
@@ -284,6 +286,7 @@ static const ls_i18n_pair_t UK[] = {
     { "Antenna: transmit in progress, try again", "Антена: іде передача, спробуйте ще" },
     { "MMCX1 USE", "MMCX1" },
     { "BLE AT BOOT", "BLE ПІД ЧАС ЗАПУСКУ" },
+    { "PHONE/FLIPPER LINK", "ТЕЛЕФОН/FLIPPER" },
     { "WI-FI AT BOOT", "WI-FI ПІД ЧАС ЗАПУСКУ" },
     { "AT BOOT", "ПІД ЧАС ЗАПУСКУ" },
     { "RX ONLY", "ЛИШЕ RX" },
@@ -401,7 +404,7 @@ static const ls_i18n_pair_t UK[] = {
     { "Call archive", "Архів викликів" },
     { "Session edits / SD defaults", "Зміни сесії / типові з SD" },
     { "CLEAR TABLE", "ОЧИСТИТИ ТАБЛИЦЮ" },
-    { "none loaded - ENTER to choose", "не завантажено - ENTER вибрати" },
+    { "none / ENTER chooses", "немає / ENTER вибрати" },
 
     /* ---- ADS-B ----------------------------------------------------------- */
     { "FULL MAP", "ВСЯ КАРТА" },
@@ -526,7 +529,7 @@ static const ls_i18n_pair_t UK[] = {
     { "KEEP WATCHING IN BACKGROUND", "ВАРТА У ФОНІ" },
     { "%d/%d sources  cycle %.1fs", "%d/%d джерел  цикл %.1fс" },
     { "receive only, nothing sent", "лише прийом, нічого не передає" },
-    { "W or OPTIONS to start", "W або ОПЦІЇ для запуску" },
+    { "Tap WATCH or W to start", "ВАРТА або W для запуску" },
     { "waiting for a radio", "чекає на радіо" },
     { "1 link heard", "1 сигнал" },
     { "%d links heard", "сигналів: %d" },
@@ -582,7 +585,7 @@ static const ls_i18n_pair_t UK[] = {
     { "A link heard on WATCH shows here.", "Сигнал з ВАРТИ з'явиться тут." },
     { "%s  heard %.0fs ago  %u/%u", "%s  чутно %.0fс тому  %u/%u" },
     { "Turn slowly; stronger is closer or facing it.", "Повертайтеся повільно: сильніший сигнал ближче." },
-    /* ---- DRONES, list and notice ---------------------------------------- */
+    { "Tap for the next link  [ ] step", "Тап - наступний  [ ] крок" },    /* ---- DRONES, list and notice ---------------------------------------- */
     { "DRONES / ESP32-C6 / %d active", "ДРОНИ / ESP32-C6 / активних: %d" },
     { "BLE %s / expire after 60s", "BLE %s / зникають за 60 с" },
     { "STARTING", "ЗАПУСК" },
@@ -597,6 +600,8 @@ static const ls_i18n_pair_t UK[] = {
     { "GPS bearing / else RSSI rank only", "Азимут за GPS / інакше лише ранг RSSI" },
     { "Listening for Remote ID...", "Слухаю Remote ID..." },
     { "R Receive / O receiver options", "R прийом / O опції приймача" },
+    { "O receiver options", "O опції приймача" },
+    { "Tap here or R to receive / O options", "Тап тут або R - прийом / O опції" },
     { "%lu new Remote ID source%s", "Нові джерела Remote ID: %lu%s" },
     { "DRONE DETAIL / UNVERIFIED", "ДРОН / НЕ ПЕРЕВІРЕНО" },
     { "OPERATOR / SYSTEM", "ОПЕРАТОР / СИСТЕМА" },
@@ -660,7 +665,7 @@ static const ls_i18n_pair_t UK[] = {
     { "NO RECEIVER / CONNECT USB SDR", "НЕМАЄ ПРИЙМАЧА / ПІДКЛЮЧІТЬ USB SDR" },
     { "CHOOSE SCAN / THEN START", "ОБЕРІТЬ СКАН / ПОТІМ ПУСК" },
     { "SAVED CHANNELS / ZONE %d", "ЗБЕРЕЖЕНІ КАНАЛИ / ЗОНА %d" },
-    { "%s IN USE ELSEWHERE", "%s ЗАЙНЯТИЙ ІНШИМ" },
+    { "%s IN USE: STOP IT IN RADIOS", "%s ЗАЙНЯТИЙ: ЗУПИНІТЬ У RADIOS" },
     { "IQ %lu B/s  AUDIO %lu samples/s", "IQ %lu Б/с  АУДІО %lu відл./с" },
     { "SYNC %d   VOICE %d", "СИНХР %d   ГОЛОС %d" },
     { "BCH OK %d   FAIL %d", "BCH OK %d   ЗБІЙ %d" },

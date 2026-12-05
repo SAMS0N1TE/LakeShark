@@ -314,3 +314,88 @@ The PC simulator's SIM radio delivers three LoRa packets and three
 802.15.4 frames per session, one per worker pass. The third has a failed
 CRC or FCS. Sweeps return a repeatable frequency-dependent level.
 `LAPSIM_RADIO=none` exercises the unsupported path.
+
+## API 2.11: LR2021 frequency and receive route
+
+**Frequency.** Pass `sizeof(lap_radio_info2_t)` to `lap_radio_info2`. On
+2.11 firmware the result is version 2 and adds:
+
+* `rx_ppb`: the crystal correction the receiver measured, in parts per
+  billion, positive when the crystal runs fast. `correction` is
+  `LAP_CORR_SAVED` when the board has one (`lora lrfcorr`, measured on an LTE
+  tower with `lora lrcell` or learned from a reference board) and
+  `LAP_CORR_NONE` otherwise.
+* `tx_offset_ppb`: how far the transmitter sits above that crystal. It is
+  55 once a correction is saved (measured +44 and +65 on two boards) and 0
+  without one.
+* `tx_step_hz`: the transmit synthesizer step, 122.07 Hz on the LR2021.
+  `LAP_FREQ_TX_GRID` means packet, FSK, OOK and LoRa transmit goes to the
+  nearest step, at most half a step off. `LAP_FREQ_TX_IQ_EXACT` means
+  `lap_tx_iq` and I/Q replay turn the samples by the rest and land on the
+  frequency asked.
+* `LAP_FREQ_WARMING`: the board booted less than 5 minutes ago. One LR2021
+  read 0.04 ppm lower in its first minutes, so wait before trusting a
+  narrow measurement.
+
+The board applies all of it. Receive tunes include `rx_ppb`. LR2021
+`lap_tx_packet`, `lap_tx_iq` and `lap_tx_replay` also subtract
+`tx_offset_ppb`, as the board's FT8 sender does. Always ask for the nominal
+frequency. An app built for 2.10 or earlier passes the 504-byte size and
+still gets version 1. Other radios report `LAP_CORR_NONE` and zeros.
+
+**Receive route.** `lap_rx_route(h, &r, sizeof r)` describes an open LR2021
+session. It returns `LAP_RX_EAGAIN` while the session opens and
+`LAP_RX_EUNSUPPORTED` on a USB SDR.
+
+* `route`: `LAP_RX_ROUTE_CHIP` by default. The radio samples 1 MS/s and its
+  own CPU mixes by fs/4 and decimates by 8 to 125k, with the LO 250 kHz
+  below the channel (`lo_offset_hz` -250000, or +250000 near the bottom of
+  a band). `LAP_RX_ROUTE_FILLED` says the chip program restores the input
+  pairs lost at each FIFO buffer switch, so a carrier keeps its phase.
+  `LAP_RX_ROUTE_WIDE` (576k down-converted on the board) and
+  `LAP_RX_ROUTE_NARROW` run when the radio refused the chip program
+  (`LAP_RX_ROUTE_CHIP_REFUSED`) or the board's setting turns it off.
+* `lost_pairs` and `gaps` count losses before the app queue since the last
+  open or tune. `overflows` counts radio FIFO overflows and chip ring laps,
+  and `runs` counts streams started, one per tune, both for the whole
+  session. Queue drops stay in `lap_rx_status`.
+
+The simulator's SIM radio reports a saved correction of -249 ppb and the
+chip route with no losses. `LAPSIM_SCRIPT` step `lrfcorr=PPB[,WARM]`
+changes the correction (0 for none) and sets warming. `LAPSIM_RADIO=hackrf`
+answers like a USB SDR.
+
+
+## API 2.12
+
+Use `lap_radio_list` and `lap_radio_modes` to find `LAP_RXF_BURST` and
+`LAP_MODE_TX_BITS`. The dual LR2021 Nano lists `LR2021 A` and, when ready,
+`LR2021 B`. A uses the native 576 kpair/s IQ8 route with a 513 kHz filter.
+B uses 250 kpair/s IQ8 with the 192 kHz filter. B has a burst session only.
+HackRF and RTL-SDR keep their existing receive APIs.
+
+Start a burst session with `lap_burst_start`. Poll its status and drain the
+oldest bursts with `lap_burst_next`. Read IQ8 in chunks with `lap_burst_read`.
+Eight bursts or 2 MiB can wait per session. A full queue drops the newest.
+`lap_burst_save` creates an app-local LSR2 IQ16 file with one burst metadata
+marker. Poll it with `lap_io_status`. Use radio -1 to cut bursts from that
+file or a SUB-GHZ `LR2021_IQ` `.sub` recording. File errors appear in status.
+
+The trigger measures DC-removed power in roughly 1 ms blocks. The receiver
+keeps pre-trigger samples and closes each burst after the requested quiet
+time or the size limit. Gain stays fixed within each burst. The LR2021
+gain uses a nominal 3.8 dB per step relative to its lowest step. AUTO starts
+at the settled AGC step and ranges between bursts. A send pauses a burst
+session on the same radio. `LAP_BURST_ONLY_TX` admits a burst that starts
+during this app's send on another radio or within the hang time after it.
+
+`lap_tx_bits` takes packed MSB-first FSK, GFSK or OOK symbols. LR2021
+FSK/GFSK uses the first 1 to 15 bits as the hardware sync field and up to
+255 payload bytes, with CRC and whitening off. It reports any required
+alternating preamble in `lead_bits`. OOK accepts up to 2040 bits. A partial
+final OOK byte is padded with carrier-off symbols that count toward airtime.
+Primary LR2021 OOK uses ROM 1.24 I/Q playback and its power, sample and
+duration limits. Radio B OOK and LR2021 FSK/GFSK use the packet engine.
+HackRF, when enabled, modulates an IQ8 waveform of
+up to 32767 pairs per repeat. `lap_tx_bits_result` reports the backend,
+carrier, bitrate, and charged airtime for the completed send.

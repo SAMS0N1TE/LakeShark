@@ -50,6 +50,13 @@ void ls_rterm_set_input(void (*key)(int k, char ch), void (*tap)(int col, int ro
    other tasks' output, waiting for the last byte out, and the bit rate. */
 void ls_rterm_set_serial(void (*write)(const char *bytes, size_t n), void (*wait_tx)(void),
                          void (*set_baud)(int baud));
+/* Optional: true when the feed 'term serial' just started writes to a socket
+   (the network console) instead of the UART. Asked once, after set_baud. Such
+   a feed may send every frame the UI draws: the 50 ms cap is the UART's. */
+void ls_rterm_set_serial_socket(bool (*socket)(void));
+/* True in the screen feed's own task (where it ends a serial feed), false in
+   the console task that starts one. */
+bool ls_rterm_is_worker(void);
 
 /* 'term size C R' from a viewer: the UI's way to make its grid C x R (a
    screen that is only a terminal can; real glass keeps its own). True when

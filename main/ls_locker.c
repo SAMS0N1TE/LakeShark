@@ -18,7 +18,8 @@ static EXT_RAM_BSS_ATTR ls_locker_file_t s_files[LS_LOCKER_LIST_MAX];
 static volatile int s_nfiles;
 static char s_code[8];
 static int64_t s_code_until;
-static volatile int s_ready = -1;       /* 1 the locker exists, 0 the hub does not know this board yet */
+static volatile int s_ready = -1;       /* 1 the locker exists, 0 the hub does not know this board yet,
+                                           -2 a community build (ls_official.h): never asked */
 
 bool ls_locker_pair(void) { return hub_submit(HOP_PAIR, "", false); }
 bool ls_locker_list(void) { return hub_submit(HOP_LIST, "", false); }
@@ -49,6 +50,7 @@ bool ls_locker_code(char out[8], uint32_t *left)
 static const char *why(int s, const char *body)
 {
     static char t[72];
+    if (s == HUB_OFFICIAL_ONLY) return "the locker is for official builds";
     if (s == -1) return "no Wi-Fi";
     if (s == -2) return "hub unreachable";
     if (s == -3) return "card or memory error";
@@ -69,6 +71,7 @@ static int do_list(char *buf, uint32_t cap)
     hub_req_t q = { .method = "GET", .path = "/v1/locker/files?fmt=t", .out = buf, .ocap = cap };
     const int s = hub_call(&q, NULL);
     if (s == 401) { s_ready = 0; s_nfiles = 0; }
+    if (s == HUB_OFFICIAL_ONLY) { s_ready = -2; s_nfiles = 0; }
     if (s != 200) return s;
     s_ready = 1;
     int n = 0;

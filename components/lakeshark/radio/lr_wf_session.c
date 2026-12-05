@@ -105,7 +105,13 @@ static inline bool wide_want(void) { return atomic_load(&wide_on) || atomic_load
 #define CHIP_RATE_HZ   1000000u
 #define CHIP_OFFSET_HZ (CHIP_RATE_HZ / 4)
 #define CHIP_DEC       8u
-#define CHIP_SHIFT     6u         /* CIC gain 64: int8 in, int8 out */
+/* CIC2 /8 has gain 64, and source 1 carries 6-bit values under the FSK setup
+   the raw routes use (-32..31, per lr2021-sdr's host SDR notes). Shift 6 left
+   them at -32..31, two bits of the int8 unused: measured I/Q peaked
+   near +-13 and rtl_tcp needed lr_shift 5. Shift 5 doubles that and cannot
+   wrap (+-64). Shift 4 could: the fs/4 mix can turn -32 into +32, and
+   32 * 64 / 16 is 128, unless the chip program saturates, which is unchecked. */
+#define CHIP_SHIFT     5u
 /* Weak: host tests link the session against a fake stream with no chip path. */
 #pragma weak lr20xx_chip_ddc_live
 #pragma weak lr20xx_stream_live_cancel

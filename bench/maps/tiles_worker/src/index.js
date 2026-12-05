@@ -10,6 +10,8 @@
 // read from the archive once. Map data (c) OpenStreetMap contributors, ODbL;
 // tile schema and build by Protomaps (BSD / ODbL produced work).
 
+import { verifyRequest, legacyOpen, webOrigin } from "../../../workers/official_gate.js";
+
 const ATTRIBUTION = "(c) OpenStreetMap contributors, ODbL 1.0. Tiles: Protomaps basemap.";
 const KEEP = ["roads", "water", "boundaries", "places"];
 const MAX_Z = 15;
@@ -266,10 +268,22 @@ async function tile(req, env, ctx, z, x, y, full) {
   return res;
 }
 
+// Tiles are for official LakeShark builds (they sign each request, ../../../workers/official_gate.js)
+// and for the website's own pages (by origin). While LEGACY_UNSIGNED is on, unsigned requests are
+// served too: boards up to 3.3.0 sign nothing, and neither do the host tools.
+async function tileGate(req, env) {
+  const g = await verifyRequest(req, env, { did: "-", bodyHex: "-" });
+  if (g.state === "signed") return null;
+  if (g.state === "none" && (webOrigin(req, env) || legacyOpen(env))) return null;
+  return new Response("map tiles are for official LakeShark builds\n", {
+    status: 403, headers: hdrs({ "Cache-Control": "no-store", "Content-Type": "text/plain" }),
+  });
+}
+
 export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS")
-      return new Response(null, { status: 204, headers: hdrs({ "Access-Control-Allow-Methods": "GET" }) });
+      return new Response(null, { status: 204, headers: hdrs({ "Access-Control-Allow-Methods": "GET", "Access-Control-Allow-Headers": "x-ls-sig,x-ls-ver" }) });
     if (req.method !== "GET" && req.method !== "HEAD")
       return new Response("GET only\n", { status: 405, headers: hdrs() });
     const url = new URL(req.url);
@@ -287,6 +301,8 @@ export default {
       if (!m) return new Response("not found\n", { status: 404, headers: hdrs() });
       const z = +m[1], x = +m[2], y = +m[3], n = Math.pow(2, z);
       if (z > MAX_Z || x >= n || y >= n) return new Response("no such tile\n", { status: 404, headers: hdrs() });
+      const refused = await tileGate(req, env);
+      if (refused) return refused;
       return await tile(req, env, ctx, z, x, y, url.searchParams.get("full") === "1");
     } catch (e) {
       return new Response("tile source unavailable\n", {

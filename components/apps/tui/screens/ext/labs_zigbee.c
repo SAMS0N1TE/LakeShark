@@ -101,7 +101,7 @@ static int s_nfr, s_fr_head;
 static ls_fresh_t s_new;
 static tui_rect s_strip;
 static int s_strip_x0, s_strip_pitch;
-static char s_hint[] = "S SCAN  L LISTEN  < > CHANNEL  C CLEAR  M MODE";
+static char s_hint[] = "S SCAN  L LISTEN  < > CHANNEL  C CLEAR  M LABS";
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static bool have_lr(void) { return ls_lora_chip() == LS_LORA_CHIP_LR20XX; }
@@ -482,7 +482,7 @@ void labs_zb_draw(tui_surface *sf, tui_rect area)
         { "< CH", NULL, ',', false, false, false },
         { "CH >", NULL, '.', false, false, false },
         { "CLEAR", NULL, 'c', false, !s_total, false },
-        { "MODE", "ZIGBEE", 'm', false, false, false },
+        { "LABS", "all", 'm', false, false, false },
     };
     ls_btn_bar_raised(sf, tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h), b, 6, -1);
 }
@@ -536,3 +536,11 @@ void labs_zb_enter(void) { s_say[0] = 0; if (!have_lr()) snprintf(s_say, sizeof(
 /* The receiver holds the LR2021: it ends with the mode, so the mesh and
    other apps get it back. */
 void labs_zb_leave(void) { stop_rx(); }
+/* One line for the LABS page: what ZIGBEE has found, or what it would do. */
+void labs_zb_summary(char *out, size_t n)
+{
+    if (!have_lr()) { snprintf(out, n, "Needs the LR2021 radio"); return; }
+    if (!s_total) { snprintf(out, n, "Channels 11-26, nothing heard yet"); return; }
+    snprintf(out, n, "%d network%s, %lu frame%s", s_nnet, s_nnet == 1 ? "" : "s",
+             (unsigned long)s_total, s_total == 1 ? "" : "s");
+}

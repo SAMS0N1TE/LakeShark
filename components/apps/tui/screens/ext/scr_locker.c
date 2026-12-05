@@ -308,7 +308,7 @@ static void draw_head(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web, i
     tui_put_str(sf, in, in.x, y++, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     const bool on = ls_hub_online();
     const int rd = ls_locker_ready();
-    tui_put_str(sf, in, in.x, y++, !on ? "NO WI-FI" : rd == 1 ? "ONLINE  linked" : rd == 0 ? "ONLINE  not linked" : "ONLINE",
+    tui_put_str(sf, in, in.x, y++, !on ? "NO WI-FI" : rd == 1 ? "ONLINE  linked" : rd == 0 ? "ONLINE  not linked" : rd == -2 ? "OFFICIAL BUILDS ONLY" : "ONLINE",
                 ls_ink_hue(A(!on ? TUI_YELLOW | TUI_BRIGHT : rd == 1 ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW)));
     size_str(a, sizeof(a), dev + web);
     snprintf(t, sizeof(t), "%s of 200 MB", a);
@@ -484,6 +484,7 @@ static void draw_list(tui_surface *sf, tui_rect r)
         }
         if (!ls_hub_online()) ls_panel_notice(sf, r, "NO WI-FI", "Connect Wi-Fi in Settings,", "then come back here.");
         else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", "LINK shows a code to type at", LOCKER_WEB " on a computer.");
+        else if (rd == -2) ls_panel_notice(sf, r, "OFFICIAL BUILDS ONLY", "The locker is for official", "LakeShark builds (terminalbay.com).");
         else if (rd < 0) ls_panel_notice(sf, r, "LOCKER", "Asking terminalbay.com...", "");
         else ls_panel_notice(sf, r, "EMPTY", "UPLOAD puts a file from the card here;", "the website and desktop can too.");
         return;
@@ -677,6 +678,7 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st,
             const int rd = ls_locker_ready();
             if (!ls_hub_online()) ls_dui_empty(sf, in, "No Wi-Fi.", "Connect Wi-Fi in Settings, then come back here.");
             else if (rd == 0) ls_dui_empty(sf, in, "Not linked yet.", "Link shows a code to type at " LOCKER_WEB " on a computer.");
+            else if (rd == -2) ls_dui_empty(sf, in, "The locker is for official builds.", "Flash an official LakeShark build from terminalbay.com.");
             else if (rd < 0) ls_dui_empty(sf, in, "Asking terminalbay.com...", NULL);
             else ls_dui_empty(sf, in, "The locker is empty.", "Upload puts a file from the card here; the website and desktop can too.");
         } else draw_list(sf, tui_rect_make(in.x + 1, in.y, in.w - 2, in.h));

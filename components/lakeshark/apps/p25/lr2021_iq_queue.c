@@ -7,10 +7,10 @@ bool lr2021_iq_queue_init(lr2021_iq_queue *q)
     atomic_init(&q->write_index,0);atomic_init(&q->read_index,0);
     return atomic_is_lock_free(&q->write_index) && atomic_is_lock_free(&q->read_index);
 }
-bool IRAM_ATTR lr2021_iq_queue_push(lr2021_iq_queue *q,const uint8_t *data,size_t bytes,
+static bool IRAM_ATTR queue_push(lr2021_iq_queue *q,const uint8_t *data,size_t bytes,
                          uint64_t first_pair,uint32_t generation)
 {
-    if(!q || !data || !bytes || bytes>LR2021_IQ_BLOCK_BYTES || bytes%4)return false;
+    if(!q || !data || !bytes || bytes>LR2021_IQ_BLOCK_BYTES)return false;
     unsigned w=atomic_load_explicit(&q->write_index,memory_order_relaxed);
     unsigned r=atomic_load_explicit(&q->read_index,memory_order_acquire);
     if(w-r>=LR2021_IQ_QUEUE_SLOTS)return false;
@@ -19,6 +19,16 @@ bool IRAM_ATTR lr2021_iq_queue_push(lr2021_iq_queue *q,const uint8_t *data,size_
     memcpy(b->data,data,bytes);
     atomic_store_explicit(&q->write_index,w+1,memory_order_release);
     return true;
+}
+bool IRAM_ATTR lr2021_iq_queue_push(lr2021_iq_queue *q,const uint8_t *data,size_t bytes,
+                         uint64_t first_pair,uint32_t generation)
+{
+    return bytes % 4 == 0 && queue_push(q, data, bytes, first_pair, generation);
+}
+bool IRAM_ATTR lr2021_iq_queue_push8(lr2021_iq_queue *q, const uint8_t *data, size_t bytes,
+                                    uint64_t first_pair, uint32_t generation)
+{
+    return bytes % 2 == 0 && queue_push(q, data, bytes, first_pair, generation);
 }
 const lr2021_iq_block *lr2021_iq_queue_peek(lr2021_iq_queue *q)
 {

@@ -50,3 +50,31 @@ extern "C" bool imbe_shim_try_decode_88(const uint8_t *imbe88, int16_t *snd160)
     g_voc->decode_4400(snd160, const_cast<uint8_t *>(imbe88));
     return true;
 }
+
+/* Encoder instances, each with its own state (the decoder above is shared). */
+extern "C" void *imbe_shim_encoder_new(void)
+{
+    void *storage = heap_caps_malloc(sizeof(imbe_vocoder_impl), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return storage ? new (storage) imbe_vocoder_impl() : nullptr;
+}
+
+extern "C" void imbe_shim_encoder_free(void *enc)
+{
+    if (!enc) return;
+    static_cast<imbe_vocoder_impl *>(enc)->~imbe_vocoder_impl();
+    heap_caps_free(enc);
+}
+
+extern "C" void imbe_shim_encode_88(void *enc, const int16_t *snd160, uint8_t *imbe88)
+{
+    int16_t pcm[160];
+    std::memcpy(pcm, snd160, sizeof pcm);   /* encode_4400 works in place */
+    static_cast<imbe_vocoder_impl *>(enc)->encode_4400(pcm, imbe88);
+}
+
+/* Decode on an instance from imbe_shim_encoder_new, apart from the shared one. */
+extern "C" void imbe_shim_decode_88_with(void *voc, const uint8_t *imbe88, int16_t *snd160)
+{
+    std::memset(snd160, 0, 160 * sizeof(*snd160));
+    static_cast<imbe_vocoder_impl *>(voc)->decode_4400(snd160, const_cast<uint8_t *>(imbe88));
+}

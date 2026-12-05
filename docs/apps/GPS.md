@@ -42,8 +42,8 @@ OPTIONS holds:
 
 - **Export GPX**: writes the saved track to `/sdcard/lakeshark/track-NN.gpx`
   and shows the point count and file name. Stop recording first.
-- **Minimum movement**: 0 to 1000 metres. 0 turns the distance rule off.
-- **Maximum gap**: 0 to 3600 seconds. 0 turns the time rule off.
+- **Minimum move, metres**: 0 to 1000. 0 turns the distance rule off.
+- **Maximum gap, seconds**: 0 to 3600. 0 turns the time rule off.
 - **Clear saved track**: asks you to confirm. Stop recording first.
 - **Stop recording / cancel resume**: stops recording and stops it starting
   again after a restart.
@@ -57,7 +57,8 @@ seen), the track state (RECORDING, WAIT FIX or STOPPED) with its point count,
 and the time of the last saved point.
 
 **SKY** is a north-up plot of the local sky. The rim is the horizon, the middle
-ring is 45 degrees and the centre is overhead. Each satellite has a letter.
+ring is 45 degrees and the centre is overhead. Each satellite has a letter;
+N, E, S and W are left for the rim.
 Green is used in the fix, amber is seen, cyan is selected. A table lists
 each satellite's ID, azimuth, elevation, signal (C/N0) and whether it is used.
 SELECTED gives the details of one satellite.

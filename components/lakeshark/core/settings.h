@@ -218,6 +218,10 @@ void settings_set_waterfall(uint32_t value);
    checked by fm_hf_unpack); `fallback` when none was saved. */
 uint32_t settings_get_fm_hf(uint32_t fallback);
 void settings_set_fm_hf(uint32_t packed);
+/* The receiver's per-mode filter widths and tuning steps as fm_hf_pack_rx()
+   words them (checked by fm_hf_unpack_rx); `fallback` when none was saved. */
+uint64_t settings_get_fm_rx(uint64_t fallback);
+void settings_set_fm_rx(uint64_t packed);
 /* FM broadcast/listening options as fm_bcast.c packs them; `fallback`
    when none was saved. */
 uint32_t settings_get_fm_bcast(uint32_t fallback);
@@ -290,6 +294,9 @@ void settings_set_update_check(bool daily);
    app asks. Settings > Auto data: packs for where the board is are fetched by
    themselves on Wi-Fi (the default) or only from GET DATA FOR HERE. */
 bool settings_get_gps_on(void);
+/* Same value, readable before settings_init(): the expander sets the GPS
+   wake pin long before that. */
+bool settings_peek_gps_on(void);
 void settings_set_gps_on(bool on);
 bool settings_get_auto_data(void);
 void settings_set_auto_data(bool on);
@@ -406,6 +413,14 @@ void settings_get_pagers(settings_pagers_t *out);
 bool settings_set_pagers(const settings_pagers_t *cfg);
 
 void settings_write_stats(uint32_t *done, uint32_t *dropped, uint32_t *commits);
+
+/* Settings hold (console `nvhold on|off`): while on, nothing is saved - every
+   settings write is dropped as if it had been made, and the mode and volume
+   the board boots with stay what they were. RAM only; a reset ends it. For a
+   remote controller that switches modes and frequencies all day. */
+void settings_hold_set(bool on);
+bool settings_held(void);
+uint32_t settings_hold_dropped(void);
 
 #ifdef __cplusplus
 }

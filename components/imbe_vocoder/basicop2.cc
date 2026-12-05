@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "typedef.h"
+#define LS_BASICOP2_CC   /* the reference operators, out of line (basic_op.h) */
 #include "basic_op.h"
 
 #if (WMOPS)

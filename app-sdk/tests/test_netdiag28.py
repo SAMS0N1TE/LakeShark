@@ -80,7 +80,7 @@ class NetDiag28(unittest.TestCase):
 
     def test_lan_scan_without_network(self):
         text=run('lan_scan','1:udpdrop=1',120,folder=self.dir,hw='sd')     # no Wi-Fi fitted
-        self.assertIn('No network: join Wi-Fi first',text)
+        self.assertIn('No network: join Wi-Fi in LINK (W)',text)
         text=run('net_diag','1:netdown=1;5:key=8',40,folder=self.dir)
         self.assertIn('no network',text)
         self.assertIn('Link      down',text)

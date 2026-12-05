@@ -196,6 +196,60 @@ LS_CASE(frequency_correction_scales_every_programmed_frequency)
     fk_lr_fcorr_ppb = 0;
 }
 
+LS_CASE(a_transmit_goes_out_on_the_nearest_grid_line_and_receive_comes_back_exact)
+{
+    /* The carrier sits on floor(Hz x 128 / 15625) x 15625 / 128 Hz
+       (HackRF): 915.0015 MHz is 36 words into its block, 35 Hz under it;
+       +60 Hz is 99 words in, 95 Hz under, so a transmit goes up a line. */
+    double line = 0;
+    LS_EQ_UINT(lr20xx_tx_grid_nearest(915000000u, 915000000.0, &line), 915000000u);
+    LS_CHECK(fabs(line - 915000000.0) < 1e-6);
+    LS_EQ_UINT(lr20xx_tx_grid_nearest(915001500u, 915001500.0, &line), 915001500u);
+    LS_CHECK(fabs(line - 915001464.84375) < 1e-6);
+    LS_EQ_UINT(lr20xx_tx_grid_nearest(915001560u, 915001560.0, &line), 915001588u);
+    LS_CHECK(fabs(line - 915001586.9140625) < 1e-6);
+    LS_CHECK(fabs(lr20xx_tx_grid_floor_hz(915001560u) - 915001464.84375) < 1e-6);
+    LS_CHECK(fabs(lr20xx_tx_grid_floor_hz(915001590u) - 915001586.9140625) < 1e-6);
+    lr20xx_tx_grid_t g;
+    lr20xx_tx_grid_for(869618000u, 0, &g);
+    LS_EQ_UINT(g.tx_prog_hz, 869618043u);
+    LS_CHECK(fabs(g.floor_hz - 869617919.921875) < 1e-6 && fabs(g.nearest_hz - 869618041.9921875) < 1e-6);
+
+    lr_up();
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    LS_EQ_INT(lr20xx_set_standby(false), ESP_OK);
+    LS_EQ_INT(lr20xx_set_rf_frequency(915001560u), ESP_OK);
+    LS_EQ_INT(lr20xx_set_pa_lf(10), ESP_OK);
+    LS_EQ_INT(lr20xx_set_tx(), ESP_OK);
+    LS_EQ_UINT(fk.tx_freq_hz, 915001588u);
+    uint32_t asked = 0;
+    double air = 0;
+    LS_CHECK(lr20xx_tx_last(&asked, &air));
+    LS_EQ_UINT(asked, 915001560u);
+    LS_CHECK(fabs(air - 915001586.9140625) < 1e-3);
+    /* back to receive: the exact tune first, then SetRx; once only */
+    fk_tx_complete();
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_OK);
+    LS_EQ_UINT(fk.last_freq_hz, 915001560u);
+    LS_EQ_INT(fk.nframes, 2);
+    LS_EQ_INT(lr20xx_set_standby(false), ESP_OK);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_OK);
+    LS_EQ_INT(fk.nframes, 1);
+    /* the lower half of a block already floors to the nearest line: SetTx alone */
+    LS_EQ_INT(lr20xx_set_standby(false), ESP_OK);
+    LS_EQ_INT(lr20xx_set_rf_frequency(915001500u), ESP_OK);
+    LS_EQ_INT(lr20xx_set_pa_lf(10), ESP_OK);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_tx(), ESP_OK);
+    LS_EQ_INT(fk.nframes, 1);
+    LS_EQ_UINT(fk.tx_freq_hz, 915001500u);
+    fk_tx_complete();
+    char *grid[] = { "lora", "lrtxgrid", "915.00156" };
+    LS_EQ_INT(lr20xx_clock_command(3, grid), 0);
+}
+
 LS_CASE(set_rx_path_sends_the_path_then_the_boost)
 {
     lr_up();
@@ -2024,18 +2078,21 @@ LS_CASE(send_fills_the_tx_fifo_then_sets_tx_and_send_done_waits_for_tx_done)
     LS_EQ_INT(ls_lora_send(msg, sizeof(msg)), ESP_OK);
 
     int ix[16];
-    LS_EQ_INT(cmds(ix, 16), 6);
+    LS_EQ_INT(cmds(ix, 16), 7);
     CMD(0, 0x01, 0x28, 0x00);                              /* SetStandby               */
     CMD(1, 0x01, 0x16, 0xFF, 0xFF, 0xFF, 0xFF);            /* ClearIrq                 */
     CMD(2, 0x02, 0x21, 0x00, 0x20, 0x05, 0x02);            /* the payload's own length */
     CMD(3, 0x01, 0x1F);                                    /* ClearTxFifo              */
     CMD(4, 0x00, 0x02, 0xA1, 0xB2, 0xC3, 0xD4, 0xE5);      /* WriteRadioTxFifo, one frame */
-    CMD(5, 0x02, 0x0D, 0x00, 0x00, 0x00);                  /* SetTx, no timeout        */
+    /* 910.525 MHz floors 96 Hz under its grid line: up one line (+26 Hz),
+       programmed at 910525026 Hz */
+    CMD(5, 0x02, 0x00, 0x36, 0x45, 0x82, 0x62);            /* SetRfFrequency, the grid line */
+    CMD(6, 0x02, 0x0D, 0x00, 0x00, 0x00);                  /* SetTx, no timeout        */
     LS_EQ_INT(fk.txfifo_n, 5);
     LS_CHECK(memcmp(fk.txfifo, msg, 5) == 0);
     LS_EQ_UINT(fk.mode, LR20XX_MODE_TX);
     LS_EQ_INT(fk.tx_starts, 1);
-    LS_EQ_UINT(fk.tx_freq_hz, 910525000u);
+    LS_EQ_UINT(fk.tx_freq_hz, 910525026u);
     LS_CHECK(!ls_lora_is_receiving());
 
     /* One at a time, and never more than 255 bytes. */
@@ -2104,7 +2161,7 @@ LS_CASE(nothing_transmits_at_or_above_1_ghz_and_the_hf_pa_is_never_touched)
     cfg.freq_hz = 433920000u;
     LS_EQ_INT(ls_lora_configure(&cfg), ESP_OK);
     LS_EQ_INT(ls_lora_send(msg, 2), ESP_OK);
-    LS_EQ_UINT(fk.tx_freq_hz, 433920000u);
+    LS_EQ_UINT(fk.tx_freq_hz, 433920045u);   /* up to the nearest grid line, +44 Hz */
     fk_tx_complete();
     LS_CHECK(ls_lora_send_done());
 
@@ -2670,7 +2727,7 @@ LS_CASE(mode_s_takes_the_part_from_lora_and_gives_it_back_reprogrammed)
 
     /* And the mesh may transmit again, on the LoRa frequency. */
     LS_EQ_INT(ls_lora_send(msg, 2), ESP_OK);
-    LS_EQ_UINT(fk.tx_freq_hz, 910525000u);
+    LS_EQ_UINT(fk.tx_freq_hz, 910525026u);   /* the nearest grid line */
     LS_EQ_INT(fk.bad_mode, 0);
     no_hf_transmit();
 }
@@ -3834,7 +3891,7 @@ LS_CASE(rec_iq_send_lf_bounds_are_checked_before_spi)
     LS_EQ_INT(fk.nframes,frames);
     wave[0]=20;fk.tx_auto_done=true;
     LS_EQ_INT(ls_lora_iq_send(wave,sizeof(wave),433920000,-9),ESP_OK);
-    LS_EQ_UINT(fk.tx_freq_hz,433920000);
+    LS_EQ_UINT(fk.tx_freq_hz,433920045);   /* the nearest grid line; the I/Q turned -43.95 Hz */
 }
 
 LS_CASE(rec_iq_above_960mhz_remains_receive_only)

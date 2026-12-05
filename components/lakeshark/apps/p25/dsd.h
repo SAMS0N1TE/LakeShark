@@ -37,7 +37,8 @@
 #define SAMPLE_RATE_IN  48000
 #define SAMPLE_RATE_OUT 8000
 
-#define DSD_SAMPLE_RING_SIZE 8192
+/* 340 ms at 48 kHz of room for a decoder that falls behind for a moment. */
+#define DSD_SAMPLE_RING_SIZE 16384
 #define P25_TSDU_DIBIT_COUNT 303
 #define P25_IDEN_TABLE_SIZE 16
 #define P25_NEIGHBOR_TABLE_SIZE 16

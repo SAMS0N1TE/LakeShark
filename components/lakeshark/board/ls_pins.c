@@ -274,6 +274,12 @@ bool ls_pin_check(ls_pin_id_t id, int g, char *why, size_t n)
     if (g < 0 || g > GPIO_MAX) { snprintf(why, n, "GPIO 0-%d", GPIO_MAX); return false; }
     for (int i = 0; OWN[i] >= 0; i++)
         if (OWN[i] == g) { snprintf(why, n, "GPIO%d is the board's own", g); return false; }
+#if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME && CONFIG_IDF_TARGET_ESP32P4
+    /* A boot strap read at every reset: a radio BUSY or any output holding it
+       low turns UART download into SDIO download, and the board can no longer
+       be flashed over USB (11-29, Core2021 BUSY on GPIO36). */
+    if (g == 36) { snprintf(why, n, "GPIO36 is a boot strap: a part driving it low blocks flashing"); return false; }
+#endif
 #if defined(LS_BOARD_VBUS_EN_GPIO)
     if (LS_BOARD_VBUS_EN_GPIO >= 0 && g == LS_BOARD_VBUS_EN_GPIO) {
         snprintf(why, n, "GPIO%d is the USB power switch", g);

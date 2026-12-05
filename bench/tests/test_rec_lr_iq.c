@@ -98,6 +98,13 @@ static uint8_t iq[REC_LR_IQ_BYTES],copy[REC_LR_IQ_BYTES],tx[REC_LR_IQ_BYTES/2];
 static void pair(size_t n,int i,int q)
 {iq[n*4]=(uint8_t)i;iq[n*4+1]=(uint8_t)(i>>8);iq[n*4+2]=(uint8_t)q;iq[n*4+3]=(uint8_t)(q>>8);}
 
+LS_CASE(lriq_file_name_carries_khz)
+{
+    char b[32];
+    iq_file_label(b,sizeof b,915000000);LS_EQ_STR(b,"lriq_915000");
+    iq_file_label(b,sizeof b,433794342);LS_EQ_STR(b,"lriq_433794");
+}
+
 LS_CASE(lriq_file_roundtrip_and_truncation)
 {
     const char *path="test-lriq.sub";unlink(path);

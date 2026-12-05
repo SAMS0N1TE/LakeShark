@@ -646,8 +646,8 @@ static void actions_open(void)
     s_menu_n = 0;
     ls_picker_open(title, actions_done);
     if (sub) {
-        menu_add('F', "SEND TO FLIPPER", LS_TEXT(t_scr_files_copy_where_the_flipper, "Copy where the Flipper app reads"));
-        if (s_view == VIEW_LIST) menu_add('O', LS_TEXT(t_scr_files_open_capture_replay, "OPEN CAPTURE / REPLAY"), LS_TEXT(t_scr_files_load_and_validate_before, "Load and validate before replay"));
+        menu_add('F', "SEND TO FLIPPER", LS_TEXT(t_scr_files_copy_where_the_flipper, "Copy for the Flipper app"));
+        if (s_view == VIEW_LIST) menu_add('O', LS_TEXT(t_scr_files_open_capture_replay, "OPEN CAPTURE / REPLAY"), LS_TEXT(t_scr_files_load_and_validate_before, "Check, then replay"));
         if (s_view == VIEW_SUB && subghz_file_is_iq(&s_sub))
             menu_add('R', "REPLAY", LS_TEXT(t_scr_files_open_in_rec_lr2021, "Open in REC / LR2021 I/Q"));
         else if (s_view == VIEW_SUB && subghz_file_is_cc_fsk(&s_sub))
@@ -669,8 +669,8 @@ static void actions_open(void)
     if (!dir && is_audio(open_name())) {
         menu_add('P', "PLAY", LS_TEXT(t_scr_files_open_it_in_music, "Open it in MUSIC, from here"));
         if (!in_music()) {
-            menu_add('C', "COPY TO MUSIC", LS_TEXT(t_scr_files_a_copy_in_the, "A copy in the MUSIC track list"));
-            menu_add('M', "MOVE TO MUSIC", LS_TEXT(t_scr_files_take_it_out_of, "Take it out of here, into MUSIC"));
+            menu_add('C', "COPY TO MUSIC", LS_TEXT(t_scr_files_a_copy_in_the, "A copy in the MUSIC list"));
+            menu_add('M', "MOVE TO MUSIC", LS_TEXT(t_scr_files_take_it_out_of, "Out of here, into MUSIC"));
         }
     }
     if (!dir && is_map(open_name())) menu_add('A', "OPEN IN MAP", "Show this map in MAP");
@@ -767,7 +767,7 @@ static void more_open(void)
     ls_picker_open("OPTIONS", more_done);
     menu_add('S', "SORT", SORT_NAME_TEXT[s_sort]);
     ls_picker_stepper(0, option_step);
-    menu_add('1', "CAPTURES", LS_TEXT(t_scr_files_rec_recordings_what_the, "REC recordings - what the Flipper reads"));
+    menu_add('1', "CAPTURES", LS_TEXT(t_scr_files_rec_recordings_what_the, "REC recordings, Flipper format"));
     menu_add('2', "SUB-GHZ", LS_TEXT(t_scr_files_watch_exports_and_archives, "Watch exports and archives"));
     menu_add('3', "JOURNAL", LS_TEXT(t_scr_files_field_notes_and_tracks, "Field notes and tracks"));
     menu_add('0', "CARD ROOT", ROOT);

@@ -9,6 +9,9 @@ binding = "CACHE"
 bucket_name = "lakeshark-tiles-cache"
 
 [vars]
+# "0" refuses tile requests with no build signature and no terminalbay.com origin (boards up to 3.3.0
+# and the host tools send none). The keys are the secret BUILD_KEYS (../../workers/official_gate.js).
+LEGACY_UNSIGNED = "1"
 BUILDS_URL = "https://build-metadata.protomaps.dev/builds.json"
 BUILD_BASE = "https://build.protomaps.com/"
 FALLBACK_URL = "https://data.source.coop/protomaps/openstreetmap/v4.pmtiles"

@@ -545,6 +545,51 @@
     "reason": "Host display/power stubs; immersive only with LSSIM_IMMERSIVE=1."
   },
   {
+    "name": "lap_burst_gain",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_next",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_read",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_save",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_spectrum",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_start",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_status",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_stop",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_burst_tune",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
     "name": "lap_caps",
     "status": "limited",
     "reason": "Shared capability query; LAPSIM_HW configures Wi-Fi/BLE/GPS/etc. and LAPSIM_RADIO=none removes SIM radio; no physical hardware."
@@ -1500,6 +1545,11 @@
     "reason": "Shared radio/DSP/typed decoder workers with synthetic SIM I/Q; rxdelay/rxresult/decode fixtures via LAPSIM_SCRIPT, exact range holes and hot unplug; RF timing requires board validation."
   },
   {
+    "name": "lap_rx_route",
+    "status": "faked",
+    "reason": "The SIM radio reports the LR2021 chip route (1 MS/s, LO 250 kHz below, one run per open or tune, no losses); LAPSIM_RADIO=hackrf answers unsupported. Board counters come from the LR2021 session. See RADIO_IO.md."
+  },
+  {
     "name": "lap_rx_spectrum",
     "status": "faked",
     "reason": "Shared radio/DSP/typed decoder workers with synthetic SIM I/Q; rxdelay/rxresult/decode fixtures via LAPSIM_SCRIPT, exact range holes and hot unplug; RF timing requires board validation."
@@ -1803,6 +1853,16 @@
     "name": "lap_touch",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
+  },
+  {
+    "name": "lap_tx_bits",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_tx_bits_result",
+    "status": "limited",
+    "reason": "Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md."
   },
   {
     "name": "lap_tx_cancel",

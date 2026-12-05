@@ -24,6 +24,15 @@ else()
     list(FILTER LS_SRCS EXCLUDE REGEX "/lr_only_stubs\.c$")
 endif()
 
+# Radio B (second LR2021 on SPI3, radio/lrb) and the vendored MIT lr2021_iq
+# library it runs on: only in builds with CONFIG_LS_LRB.
+set(LS_LRB_INCLUDES "")
+if(CONFIG_LS_LRB)
+    list(APPEND LS_LRB_INCLUDES radio/lr2021_iq radio/lrb)
+else()
+    list(FILTER LS_SRCS EXCLUDE REGEX "/radio/(lr2021_iq|lrb)/")
+endif()
+
 # Apps kept in the internal app storage as firmware modules (apps/tui/ls_mod.h).
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ls_modules.cmake)
 ls_modules_filter(LS_SRCS "components/lakeshark/")
@@ -50,6 +59,7 @@ idf_component_register(
         dsp
         rx
         ${LS_APP_INCLUDES}
+        ${LS_LRB_INCLUDES}
         nfc
     REQUIRES
         ls_textpack

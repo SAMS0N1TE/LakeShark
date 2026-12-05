@@ -11,7 +11,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define LS_LAP_MAX_APPS 48
+/* Store and card apps a board carries at once. 3.4.0: 96 (was 48; a board
+   with most of the store installed was at 28 and climbing). */
+#define LS_LAP_MAX_APPS 96
 typedef enum { LS_LAP_IDLE, LS_LAP_LOADING, LS_LAP_RUNNING, LS_LAP_FAILED } ls_lap_state_t;
 typedef struct {
     ls_lap_state_t state;

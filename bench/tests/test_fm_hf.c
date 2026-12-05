@@ -22,13 +22,170 @@ static void fresh(void)
     g_changes = 0;
 }
 
-LS_CASE(am_mode_hands_hf_and_sideband_to_the_hf_chain_only)
+LS_CASE(am_mode_hands_every_demod_to_the_hf_chain_at_any_frequency)
 {
     LS_CHECK(fm_hf_chain(true, 7200000, FM_HF_AM));         /* 41 m broadcast */
     LS_CHECK(fm_hf_chain(true, 29999999, FM_HF_AM));
-    LS_CHECK(!fm_hf_chain(true, 127500000, FM_HF_AM));      /* airband stays */
+    LS_CHECK(fm_hf_chain(true, 127500000, FM_HF_AM));       /* airband: a real filter now */
     LS_CHECK(fm_hf_chain(true, 144300000, FM_HF_USB));      /* 2 m SSB */
+    LS_CHECK(fm_hf_chain(true, 915000000, FM_HF_USB));      /* FT8 on 33 cm */
+    LS_CHECK(fm_hf_chain(true, 446000000, FM_HF_DSB));
     LS_CHECK(!fm_hf_chain(false, 7200000, FM_HF_LSB));      /* not in AM mode */
+}
+
+LS_CASE(one_mode_list_names_and_parses_every_mode)
+{
+    fresh();
+    const char *want[FM_RX_COUNT] = { "NFM", "WFM", "AM", "SAM", "USB", "LSB", "CW", "DSB" };
+    for (int r = 0; r < FM_RX_COUNT; ++r) {
+        LS_EQ_STR(want[r], fm_rx_label(r));
+        int got = -1;
+        LS_CHECK(fm_rx_parse(want[r], 14000000, &got, NULL));
+        LS_EQ_INT(r, got);
+    }
+    LS_EQ_INT(FM_HF_USB, fm_rx_demod(FM_RX_USB));
+    LS_EQ_INT(-1, fm_rx_demod(FM_RX_WFM));
+    LS_EQ_INT(FM_RX_DSB, fm_rx_of_demod(FM_HF_DSB));
+    int rx = -1, lower = -1;
+    LS_CHECK(fm_rx_parse("cw-l", 7030000, &rx, &lower)); LS_EQ_INT(FM_RX_CW, rx); LS_EQ_INT(1, lower);
+    LS_CHECK(fm_rx_parse("CWU", 7030000, &rx, &lower)); LS_EQ_INT(0, lower);
+    lower = 5;
+    LS_CHECK(fm_rx_parse("cw", 7030000, &rx, &lower)); LS_EQ_INT(5, lower);   /* side untouched */
+    LS_CHECK(fm_rx_parse("fm", 0, &rx, NULL)); LS_EQ_INT(FM_RX_NFM, rx);
+    LS_CHECK(fm_rx_parse("am-sync", 0, &rx, NULL)); LS_EQ_INT(FM_RX_SAM, rx);
+    LS_CHECK(fm_rx_parse("ssb", 7100000, &rx, NULL)); LS_EQ_INT(FM_RX_LSB, rx);
+    LS_CHECK(fm_rx_parse("auto", 98100000, &rx, NULL)); LS_EQ_INT(FM_RX_WFM, rx);
+    LS_CHECK(fm_rx_parse("auto", 127500000, &rx, NULL)); LS_EQ_INT(FM_RX_AM, rx);
+    LS_CHECK(fm_rx_parse("auto", 14230000, &rx, NULL)); LS_EQ_INT(FM_RX_USB, rx);
+    LS_CHECK(!fm_rx_parse("p25", 0, &rx, NULL));
+    LS_CHECK(!fm_rx_parse(NULL, 0, &rx, NULL));
+    int d = -1;
+    LS_CHECK(fm_hf_demod_parse("dsb", 0, &d)); LS_EQ_INT(FM_HF_DSB, d);
+    fm_hf_set_cw_lower(true);
+    LS_EQ_STR("CW-L", fm_rx_label_now(FM_RX_CW));
+    LS_EQ_STR("USB", fm_rx_label_now(FM_RX_USB));
+}
+
+LS_CASE(each_mode_keeps_its_own_filter_and_the_ends_hold)
+{
+    fresh();
+    LS_EQ_UINT(8000, fm_rx_filter_hz(FM_RX_AM));
+    LS_EQ_UINT(2800, fm_rx_filter_hz(FM_RX_USB));
+    LS_EQ_UINT(500, fm_rx_filter_hz(FM_RX_CW));
+    LS_EQ_UINT(6000, fm_rx_filter_hz(FM_RX_DSB));
+    LS_EQ_UINT(25000, fm_rx_filter_hz(FM_RX_NFM));
+    LS_EQ_INT(1, fm_rx_filter_count(FM_RX_WFM));
+    char l[12];
+    fm_rx_filter_label(fm_rx_filter_hz(FM_RX_WFM), l, sizeof l); LS_EQ_STR("WIDE", l);
+    fm_rx_filter_label(2400, l, sizeof l); LS_EQ_STR("2.4k", l);
+    fm_rx_filter_label(250, l, sizeof l); LS_EQ_STR("250Hz", l);
+    fm_rx_filter_label(12500, l, sizeof l); LS_EQ_STR("12.5k", l);
+    fm_rx_step_label(6250, l, sizeof l); LS_EQ_STR("6.25k", l);
+    fm_rx_step_label(1000000, l, sizeof l); LS_EQ_STR("1M", l);
+    /* USB narrower twice, CW wider once: neither touches the other. */
+    fm_rx_filter_move(FM_RX_USB, -1); fm_rx_filter_move(FM_RX_USB, -1);
+    LS_EQ_UINT(2100, fm_rx_filter_hz(FM_RX_USB));
+    fm_rx_filter_move(FM_RX_CW, 1);
+    LS_EQ_UINT(800, fm_rx_filter_hz(FM_RX_CW));
+    LS_EQ_UINT(2100, fm_rx_filter_hz(FM_RX_USB));
+    LS_EQ_UINT(2800, fm_rx_filter_hz(FM_RX_LSB));                       /* LSB its own */
+    for (int i = 0; i < 10; ++i) fm_rx_filter_move(FM_RX_USB, -1);
+    LS_EQ_UINT(1800, fm_rx_filter_hz(FM_RX_USB));                       /* held */
+    const int g = g_changes;
+    fm_rx_filter_move(FM_RX_USB, -1);
+    LS_EQ_INT(g, g_changes);                                            /* no write at the end */
+    fm_rx_set_filter_hz(FM_RX_AM, 6200);
+    LS_EQ_UINT(6000, fm_rx_filter_hz(FM_RX_AM));
+    fm_rx_set_filter_index(FM_RX_NFM, 0);
+    LS_EQ_UINT(12500, fm_rx_filter_hz(FM_RX_NFM));
+    /* The demod runs the width of its own mode. */
+    fm_hf_set_demod(FM_HF_CW);
+    LS_EQ_UINT(800, fm_hf_filter_hz(fm_hf_get()));
+    LS_EQ_INT(0, fm_hf_get()->narrow);
+    fm_hf_set_demod(FM_HF_USB);
+    LS_EQ_UINT(1800, fm_hf_filter_hz(fm_hf_get()));
+    LS_EQ_INT(1, fm_hf_get()->narrow);
+}
+
+LS_CASE(each_mode_keeps_its_own_step_with_sensible_automatic_ones)
+{
+    fresh();
+    LS_EQ_UINT(12500, fm_rx_step_at(FM_RX_NFM, 462000000));
+    LS_EQ_UINT(100000, fm_rx_step_at(FM_RX_WFM, 98100000));
+    LS_EQ_UINT(25000, fm_rx_step_at(FM_RX_AM, 127500000));
+    LS_EQ_UINT(10000, fm_rx_step_at(FM_RX_AM, 1000000));                /* MW */
+    LS_EQ_UINT(10000, fm_rx_step_at(FM_RX_AM, 27185000));               /* CB */
+    LS_EQ_UINT(1000, fm_rx_step_at(FM_RX_AM, 14230000));                /* AM in a ham band */
+    LS_EQ_UINT(100, fm_rx_step_at(FM_RX_USB, 14230000));
+    LS_EQ_UINT(100, fm_rx_step_at(FM_RX_USB, 1000000));                 /* not MW's 10k */
+    LS_EQ_UINT(100, fm_rx_step_at(FM_RX_USB, 915000000));
+    LS_EQ_UINT(50, fm_rx_step_at(FM_RX_CW, 7030000));
+    /* Chosen per mode. */
+    fm_rx_set_step(FM_RX_USB, 10);
+    LS_EQ_UINT(10, fm_rx_step_at(FM_RX_USB, 14230000));
+    LS_EQ_UINT(100, fm_rx_step_at(FM_RX_LSB, 7100000));
+    fm_rx_set_step(FM_RX_USB, 7);                                       /* refused */
+    LS_EQ_UINT(10, fm_rx_step_chosen(FM_RX_USB));
+    fm_rx_set_step(FM_RX_USB, 0);                                       /* automatic again */
+    LS_EQ_UINT(0, fm_rx_step_chosen(FM_RX_USB));
+    /* < > walk the table and hold at its ends. */
+    fm_rx_step_move(FM_RX_NFM, 0, 1);
+    LS_EQ_UINT(25000, fm_rx_step_at(FM_RX_NFM, 0));
+    fm_rx_step_move(FM_RX_NFM, 0, -1); fm_rx_step_move(FM_RX_NFM, 0, -1);
+    LS_EQ_UINT(10000, fm_rx_step_at(FM_RX_NFM, 0));
+    for (int i = 0; i < 20; ++i) fm_rx_step_move(FM_RX_CW, 0, -1);
+    LS_EQ_UINT(10, fm_rx_step_at(FM_RX_CW, 0));
+    for (int i = 0; i < 20; ++i) fm_rx_step_move(FM_RX_WFM, 0, 1);
+    LS_EQ_UINT(1000000, fm_rx_step_at(FM_RX_WFM, 0));
+    /* '/' cycles the mode's own short list. */
+    fm_rx_set_step(FM_RX_AM, 0);
+    fm_rx_step_cycle(FM_RX_AM, 127500000);                              /* 25k wraps to 1k */
+    LS_EQ_UINT(1000, fm_rx_step_at(FM_RX_AM, 127500000));
+    fm_rx_step_cycle(FM_RX_AM, 127500000);
+    LS_EQ_UINT(5000, fm_rx_step_at(FM_RX_AM, 127500000));
+    /* The demod's step is what the older calls see. */
+    fm_hf_set_demod(FM_HF_CW);
+    LS_EQ_UINT(10, fm_hf_get()->step_hz);
+    LS_EQ_UINT(10, fm_hf_step_at(7030000));
+}
+
+LS_CASE(the_mode_word_round_trips_and_a_v1_unit_keeps_its_choices)
+{
+    fresh();
+    fm_rx_set_filter_index(FM_RX_USB, 0);
+    fm_rx_set_filter_index(FM_RX_CW, 5);
+    fm_rx_set_filter_index(FM_RX_NFM, 0);
+    fm_hf_set_cw_lower(true);
+    fm_rx_set_step(FM_RX_NFM, 6250);
+    fm_rx_set_step(FM_RX_DSB, 1000000);
+    const fm_hf_settings_t a = *fm_hf_get();
+    fm_hf_settings_t b;
+    memset(&b, 0, sizeof(b));
+    LS_CHECK(fm_hf_unpack_rx(fm_hf_pack_rx(&a), &b));
+    LS_CHECK(!memcmp(a.width, b.width, sizeof(a.width)));
+    LS_CHECK(!memcmp(a.step, b.step, sizeof(a.step)));
+    LS_EQ_INT(1, b.cw_lower);
+    LS_EQ_INT(1, b.nfm_narrow);
+    const fm_hf_settings_t before = b;
+    LS_CHECK(!fm_hf_unpack_rx(0, &b));                                  /* never saved */
+    LS_CHECK(!fm_hf_unpack_rx(fm_hf_pack_rx(&a) | 1u, &b));              /* low byte set */
+    LS_CHECK(!fm_hf_unpack_rx((fm_hf_pack_rx(&a) & ~0xf0000000ull) | 0x20000000ull, &b));
+    LS_CHECK(!fm_hf_unpack_rx(fm_hf_pack_rx(&a) | (7ull << 10), &b));   /* width 7 */
+    LS_CHECK(!memcmp(&before, &b, sizeof(b)));
+    /* A unit that only ever saved the v1 word: narrow and its HF step carry
+       over to every AM-family mode. */
+    const fm_hf_settings_t v1 = { .demod = FM_HF_LSB, .narrow = 1, .agc = 1,
+                                  .pitch_hz = 700, .step_hz = 500 };
+    fm_hf_settings_t c;
+    memset(&c, 0, sizeof(c));
+    LS_CHECK(fm_hf_unpack(fm_hf_pack(&v1), &c));
+    fm_hf_load(&c);
+    LS_EQ_UINT(2400, fm_rx_filter_hz(FM_RX_LSB));
+    LS_EQ_UINT(250, fm_rx_filter_hz(FM_RX_CW));
+    LS_EQ_UINT(6000, fm_rx_filter_hz(FM_RX_AM));
+    LS_EQ_UINT(500, fm_rx_step_at(FM_RX_USB, 14230000));
+    LS_EQ_UINT(12500, fm_rx_step_at(FM_RX_NFM, 462000000));            /* not HF's */
+    LS_EQ_UINT(fm_hf_pack(&v1), fm_hf_pack(fm_hf_get()));              /* v1 word unchanged */
 }
 
 LS_CASE(bands_carry_the_mode_their_users_transmit)

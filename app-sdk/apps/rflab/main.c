@@ -122,12 +122,21 @@ static void open_rx(void)
     close_rx();
     const int i = choose();
     if (i < 0) {
-        snprintf(s.why, sizeof(s.why), s.nradios ? "no radio free for I/Q" : "looking for radios");
+        bool iq = false;
+        for (int k = 0; k < s.nradios; ++k)
+            iq |= s.radios[k].present && (s.radios[k].features & LAP_RXF_IQ);
+        /* an SX1262 board lists its radio, but it gives no I/Q to free */
+        snprintf(s.why, sizeof(s.why), iq ? "No radio free: RADIOS on the top bar frees one"
+                                          : s.nradios ? "No I/Q radio: plug in an RTL-SDR or HackRF"
+                                                      : "No radio: fit the LR2021 or plug in an SDR");
         return;
     }
     const lap_radio_info_t *r = &s.radios[i];
     if (!usable(r)) {
-        snprintf(s.why, sizeof(s.why), "%s: %s", r->name, r->why[0] ? r->why : "busy");
+        if (r->present && r->busy)
+            snprintf(s.why, sizeof(s.why), "%.12s %.22s; RADIOS frees it", r->name, r->why[0] ? r->why : "busy");
+        else
+            snprintf(s.why, sizeof(s.why), "%s: %s", r->name, r->why[0] ? r->why : "busy");
         return;
     }
     if (s.hz < r->min_hz || s.hz > r->max_hz) {
@@ -489,7 +498,8 @@ static void draw_rail(int x, int y, int w)
     static lap_chip_t left[4];
     const lap_chip_t l[] = {
         { r ? r->name : "NO RADIO", r != NULL, LAP_CYAN },
-        { s.hold ? "HELD" : live ? "LIVE" : "OPENING", !s.hold && live, s.hold ? LAP_UI_WARN : LAP_UI_LIVE },
+        { s.hold ? "HELD" : live ? "LIVE" : s.why[0] ? "STOPPED" : "OPENING", !s.hold && live,
+          s.hold ? LAP_UI_WARN : LAP_UI_LIVE },
         { "CARRIER", s.r.carrier, LAP_YELLOW },
         { "CLIP", s.r.clip_pct > 0.1f, LAP_RED },
     };
@@ -499,6 +509,12 @@ static void draw_rail(int x, int y, int w)
     snprintf(t, sizeof(t), "%.6f MHz  %.3f MS/s  RBW %.0f Hz  %d avg%s", s.r_center / 1e6, s.r_rate / 1e6,
              s.r.rbw_hz, s.r.frames, s.hold ? "  HELD" : "");
     lap_put_str(x, y + 1, t, s.hold ? HI(LAP_YELLOW) : LAP_UI_DIM);
+    /* Not measuring after a reading (the radio lost, taken or out of its
+       range): why, and what to do, over the last reading kept below. */
+    if (!s.hold && s.why[0] && !live) {
+        snprintf(t, sizeof(t), "! %s", s.why);
+        lap_put_str(x, y + 2, t, LAP_UI_WARN);
+    }
 }
 
 /* SNR quality by colour: good green, usable amber, poor red. */
@@ -619,8 +635,10 @@ static void draw_notice(int y)
     for (int r = 1; r < sh - 1; ++r)
         for (int k = 1; k < sw - 1; ++k)
             if (k % 5 == 0 || r == sh / 2) lap_put_cell(sx + k, sy + r, k % 5 == 0 && r == sh / 2 ? '+' : k % 5 == 0 ? ':' : '.', LAP_UI_FAINT);
+    /* The screen says the state; why it is not measuring, which is longer
+       than the screen, goes under the instrument in full. */
     char t[48];
-    snprintf(t, sizeof(t), " %.32s ", a);
+    snprintf(t, sizeof(t), " %s ", s.why[0] ? "NOT MEASURING" : a);
     centre(sx + 1, sw - 2, sy + sh / 2 - 1, t, s.why[0] ? LAP_UI_WARN : LAP_UI_TEXT);
     snprintf(t, sizeof(t), " %.4f MHz ", s.hz / 1e6);
     centre(sx + 1, sw - 2, sy + sh / 2 + 1, t, HI(LAP_YELLOW));
@@ -635,7 +653,8 @@ static void draw_notice(int y)
     lap_put_str(fx + 2, sy + 7, live ? "RUN" : "RUN", live ? LAP_UI_LIVE : LAP_UI_FAINT);
     lap_put_str(sx, cy + ch - 2, "IN (@)", A(LAP_CYAN));
     lap_put_str(sx + 8, cy + ch - 2, "I/Q  16384 pairs a reading", LAP_UI_FAINT);
-    centre(0, W, cy + ch + 1, b, A(LAP_CYAN));
+    if (s.why[0]) centre(0, W, cy + ch + 1, s.why, LAP_UI_WARN);
+    centre(0, W, cy + ch + (s.why[0] ? 2 : 1), b, A(LAP_CYAN));
 }
 
 static void draw(void)
@@ -650,7 +669,7 @@ static void draw(void)
         if (n >= 0) s.nradios = n;
     }
     if (!s.hold) {
-        if (s.h <= 0 && s.nradios && !(lap_frame() % 25)) open_rx();
+        if (s.h <= 0 && !(lap_frame() % 25)) open_rx();   /* none fitted says so */
         if (s.h > 0 && s.st.state < 0) {
             snprintf(s.why, sizeof(s.why), "the radio stopped (%d): pick SOURCE", s.st.state);
             close_rx();
@@ -729,7 +748,7 @@ static void leave(void)
     memset(&s, 0, sizeof(s));
 }
 
-LAP_APP(.id = "rflab", .name = "RF LAB", .sub = "measurements", .version = "2.1",
+LAP_APP(.id = "rflab", .name = "RF LAB", .sub = "measurements", .version = "2.1.2",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_YELLOW, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "  .----.  ", " | /\\/\\ | ", " |/    \\| ", " '------' ", "  RF LAB  ", "          " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

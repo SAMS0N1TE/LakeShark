@@ -2,7 +2,8 @@
 /* Bounded, amplitude-preserving LR2021 I/Q playback. Included by the LR20xx
  * board driver so it can share the radio lock and established recovery path. */
 #define LRTX_UPLOAD_MAX_BYTES 16384u
-#define LRTX_MAX_SAMPLES 32767u
+#include "lr20xx_iq_limits.h"
+#define LRTX_MAX_SAMPLES LR20XX_IQ_MAX_PAIRS
 #define LRTX_FIFO_BYTES 1024u
 
 /* The mesh component depends on this board component, so keep the ownership
@@ -11,6 +12,7 @@ extern bool ls_mesh_radio_wanted(void) __attribute__((weak));
 extern bool ls_mesh_radio_held(void) __attribute__((weak));
 extern bool ls_mesh_radio_bg(void) __attribute__((weak));
 extern bool ls_field_owned(void) __attribute__((weak));
+extern bool ls_lap_lr_tx_cancelled(void) __attribute__((weak));
 
 static uint8_t *s_lrtx_data;
 static uint32_t s_lrtx_size, s_lrtx_next, s_lrtx_crc;
@@ -46,6 +48,43 @@ static int lrtx_hex(char c)
     return -1;
 }
 
+/* The transmit grid (ls_lora_lr20xx.h): the carrier goes out on the grid
+   line nearest the frequency, up to 61 Hz off. Every pair is turned by the
+   rest, so the I/Q lands where it was asked. One phasor for the life of the
+   firmware: each playback carries on from the phase the last one ended at
+   (the part's own carrier phase restarts at every key-up regardless). */
+static struct { float pr, pi, sr, si; bool on; } s_lrtx_rot = { 1.0f, 0.0f, 1.0f, 0.0f, false };
+
+static void lrtx_rot_set(double hz, uint32_t rate)
+{
+    const double w = 2.0 * M_PI * hz / (double)rate;
+    s_lrtx_rot.sr = (float)cos(w);
+    s_lrtx_rot.si = (float)sin(w);
+    s_lrtx_rot.on = fabs(hz) >= 0.05;
+}
+
+/* In place, n pairs; the phasor renormalised at the end. */
+static void lrtx_rot_apply(uint8_t *iq, unsigned pairs)
+{
+    if (!s_lrtx_rot.on) return;
+    float pr = s_lrtx_rot.pr, pi = s_lrtx_rot.pi;
+    const float sr = s_lrtx_rot.sr, si = s_lrtx_rot.si;
+    for (unsigned k = 0; k < pairs; k++) {
+        const float a = (float)(int8_t)iq[2 * k], b = (float)(int8_t)iq[2 * k + 1];
+        float x = a * pr - b * pi, y = a * pi + b * pr;
+        x = x > 127.0f ? 127.0f : x < -127.0f ? -127.0f : x;
+        y = y > 127.0f ? 127.0f : y < -127.0f ? -127.0f : y;
+        iq[2 * k] = (uint8_t)(int8_t)lrintf(x);
+        iq[2 * k + 1] = (uint8_t)(int8_t)lrintf(y);
+        const float nr = pr * sr - pi * si;
+        pi = pr * si + pi * sr;
+        pr = nr;
+    }
+    const float m = 1.0f / sqrtf(pr * pr + pi * pi);
+    s_lrtx_rot.pr = pr * m;
+    s_lrtx_rot.pi = pi * m;
+}
+
 static bool lrtx_radio_owned(void)
 {
     return lr.tx_busy || lr.scanning || lr.fsk_active || ms.active ||
@@ -71,6 +110,7 @@ static esp_err_t lrtx_enqueue(const uint8_t *frame, unsigned frame_len,
         count &= ~1u;
         if (!count) return ESP_ERR_INVALID_ARG;
         memcpy(staging, frame + (*queued % frame_len), count);
+        lrtx_rot_apply(staging, count / 2u);
         esp_err_t err = lr20xx_write_tx_fifo(staging, count);
         if (err != ESP_OK) return err;
         /* TX FIFO writes do not need a follow-up command: validate the Stat
@@ -199,26 +239,46 @@ LR_CMD lrtx_upload_command(int argc, char **argv)
     return 1;
 }
 
-static bool lrtx_rate_supported(uint32_t rate)
+/* Software limits off: the operator's TX limits switch for the console
+   paths, always for a HackRF-style caller (LR20XX_TX_LIMITS_HARDWARE), never
+   for one that asked for the measured envelope. */
+static bool lrtx_limits_off(lr20xx_tx_limits_t limits)
 {
-    if (LS_TX_UNLOCKED) return rate >= 1u && rate <= 1000000u;
-    return rate == 4800 || rate == 9600 || rate == 19200 || rate == 38400 ||
-           rate == 76800 || rate == 125000;
+    return limits == LR20XX_TX_LIMITS_HARDWARE || (limits == LR20XX_TX_LIMITS_SETTING && LS_TX_UNLOCKED);
 }
 
-static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
-                            uint32_t repeats, uint32_t hz, int dbm, const char **reason)
+static bool lrtx_rate_ok(uint32_t rate, bool off)
 {
+    if (off) return rate >= 1u && rate <= LR20XX_IQ_MAX_RATE;
+    for (unsigned i = 0; i < LR20XX_IQ_RATE_COUNT; ++i)
+        if (rate == lr20xx_iq_rates[i]) return true;
+    return false;
+}
+
+static bool lrtx_rate_supported(uint32_t rate)
+{
+    return lrtx_rate_ok(rate, lrtx_limits_off(LR20XX_TX_LIMITS_SETTING));
+}
+
+static esp_err_t lrtx_send_ex(const uint8_t *data, uint32_t size, uint32_t rate,
+                              uint32_t repeats, uint32_t hz, int dbm, lr20xx_tx_limits_t limits,
+                              const char **reason, lr20xx_iq_tx_result_t *out)
+{
+    const bool off = lrtx_limits_off(limits);
     const char *why = NULL;
     if (reason) *reason = NULL;
 #define REFUSE(code, message) do { if (reason) *reason = (message); puts("lrtx-send: " message); return (code); } while (0)
-    if (!lrtx_rate_supported(rate)) REFUSE(ESP_ERR_INVALID_ARG, "unsupported sample rate");
-    if (!repeats || repeats>(LS_TX_UNLOCKED ? LRTX_MAX_SAMPLES : 16u)) REFUSE(ESP_ERR_INVALID_ARG, "repeat count outside 1..16");
-    if (LS_TX_UNLOCKED_BUILD ? (hz<LR20XX_FREQ_MIN_HZ || hz>LR20XX_FREQ_MAX_HZ) : (hz<(LS_TX_UNLOCKED ? LR20XX_FREQ_MIN_HZ : 150000000u) || hz>960000000u)) REFUSE(ESP_ERR_INVALID_ARG, "frequency outside LF TX band");
-    if (dbm<-9 || dbm>(LS_TX_UNLOCKED ? LR20XX_TX_POWER_MAX_DBM : 10)) REFUSE(ESP_ERR_INVALID_ARG, "power outside -9..10 dBm");
+    if (!lrtx_rate_ok(rate, off)) REFUSE(ESP_ERR_INVALID_ARG, "unsupported sample rate");
+    if (!repeats || repeats>(off ? LRTX_MAX_SAMPLES : 16u)) REFUSE(ESP_ERR_INVALID_ARG, "repeat count outside 1..16");
+    if (LS_TX_UNLOCKED_BUILD ? (hz<LR20XX_FREQ_MIN_HZ || hz>LR20XX_FREQ_MAX_HZ) : (hz<(off ? LR20XX_FREQ_MIN_HZ : 150000000u) || hz>960000000u)) REFUSE(ESP_ERR_INVALID_ARG, "frequency outside LF TX band");
+    if (dbm<-9 || dbm>(off ? LR20XX_TX_POWER_MAX_DBM : 10)) REFUSE(ESP_ERR_INVALID_ARG, "power outside -9..10 dBm");
     const bool leased = data && ls_mesh_radio_held && ls_mesh_radio_held();
     const uint32_t cancel_generation = __atomic_load_n(&s_lrtx_cancel_generation,
                                                         __ATOMIC_ACQUIRE);
+    /* The LAP may have cancelled during lease/configure, before this snapshot.
+       A later interrupt changes the generation checked through FIFO service. */
+    if (ls_lap_lr_tx_cancelled && ls_lap_lr_tx_cancelled())
+        REFUSE(ESP_ERR_INVALID_STATE, "cancelled before radio setup");
     unsigned total_bytes = 0, sample_count = 0, queued = 0, min_level = LRTX_FIFO_BYTES;
     unsigned refills = 0;
     int64_t duration_us = 0, max_poll_gap = 0, previous_poll = 0;
@@ -264,7 +324,7 @@ static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
     if (err == ESP_OK) {
         const uint64_t samples = (uint64_t)(size / 2u) * repeats;
         duration_us = (int64_t)((samples * 1000000u + rate - 1u) / rate);
-        if (!samples || samples > LRTX_MAX_SAMPLES || duration_us > (LS_TX_UNLOCKED ? 500000000 : 900000))
+        if (!samples || samples > LRTX_MAX_SAMPLES || duration_us > (off ? 500000000 : LR20XX_IQ_LIMIT_US))
             { err = ESP_ERR_INVALID_ARG; why="sample/duration limit exceeded"; }
         else {
             total_bytes = size * repeats;
@@ -273,7 +333,7 @@ static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
     }
     for (uint32_t i=0; err==ESP_OK && i<size; i+=2) {
         int si=(int8_t)data[i], sq=(int8_t)data[i+1];
-        if (!LS_TX_UNLOCKED && si*si+sq*sq>56*56) { err=ESP_ERR_INVALID_ARG; why="I/Q magnitude exceeds 56"; }
+        if (!off && si*si+sq*sq>56*56) { err=ESP_ERR_INVALID_ARG; why="I/Q magnitude exceeds 56"; }
     }
     if (err == ESP_OK) {
         if (ls_mesh_radio_wanted && ls_mesh_radio_wanted() && !leased) why="foreground listener holds the radio";
@@ -312,6 +372,13 @@ static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
     if (err == ESP_OK) err = step_ok(lr20xx_ook_set_modulation(rate, 0,
                                      lr20xx_fsk_rx_bw(100000).index, 0), "TX modulation");
     if (err == ESP_OK) err = lr20xx_dcdc_workaround_set();
+    double grid_hz = 0;   /* asked less the grid line it goes out on, programmed hertz */
+    if (err == ESP_OK) {
+        double line = 0;
+        err = step_ok(tx_grid_tune_locked(&line), "TX grid line");
+        if (err == ESP_OK && line > 0) grid_hz = lr20xx_fcorr_exact(hz, settings_get_lr_fcorr_ppb()) - line;
+        lrtx_rot_set(grid_hz, rate);
+    }
     if (err == ESP_OK) err = step_ok(lr20xx_ook_set_packet_fixed(32, total_bytes, 0), "TX packet");
     if (err == ESP_OK) err = step_ok(lr20xx_ook_set_sync_none(), "TX sync");
     if (err == ESP_OK) err = lr20xx_set_pa_lf(dbm);
@@ -406,7 +473,7 @@ static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
                 irq = status.irq;
                 if (irq & LR20XX_IRQ_TX_DONE) break;
             }
-            if (!(LS_TX_UNLOCKED && rate > 125000u && queued < total_bytes))
+            if (!(off && rate > 125000u && queued < total_bytes))
                 vTaskDelay(pdMS_TO_TICKS(1));
         }
         if (err == ESP_OK) err = lr20xx_read(0x011B, NULL, 0, flags, 2);
@@ -446,14 +513,39 @@ static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
     printf("lrtx-stream: fifo=%u samples=%u bytes=%u queued=%u repeats=%lu refills=%u min_level=%u max_poll_gap_us=%lld\n",
            LRTX_FIFO_BYTES, sample_count, total_bytes, queued, (unsigned long)repeats,
            refills, min_level, (long long)max_poll_gap);
-    printf("lrtx: mode=upload rate=%lu samples=%u bytes=%u queued=%u repeats=%lu hz=%lu dbm=%d elapsed_us=%lld irq=%08lX txflags=%02X txlevel=%u errors=%04X final_errors=%04X phase=%s result=%s stop=%s recovery=%s\n",
+    printf("lrtx: mode=upload rate=%lu samples=%u bytes=%u queued=%u repeats=%lu hz=%lu grid_turn_hz=%+.2f dbm=%d elapsed_us=%lld irq=%08lX txflags=%02X txlevel=%u errors=%04X final_errors=%04X phase=%s result=%s stop=%s recovery=%s\n",
            (unsigned long)rate, sample_count, total_bytes, queued, (unsigned long)repeats,
-           (unsigned long)hz, dbm, (long long)elapsed, (unsigned long)irq, flags[1], tx_level, errors,
+           (unsigned long)hz, grid_hz, dbm, (long long)elapsed, (unsigned long)irq, flags[1], tx_level, errors,
            final_errors, phase, esp_err_to_name(err), esp_err_to_name(stop),
            esp_err_to_name(recovery));
     if (reason && !strcmp(phase,"cancelled")) *reason="transmit cancelled";
+    if (out) {
+        out->stop_error = stop; out->recovery_error = recovery;
+        out->tx_flags = flags[1]; out->final_level = (uint16_t)tx_level;
+        out->min_level = (uint16_t)(min_level > 0xFFFFu ? 0xFFFFu : min_level);
+        out->irq = irq; out->samples = queued / 2u; out->final_errors = final_errors;
+        out->started_us = started_at; out->elapsed_us = elapsed; out->max_poll_gap_us = max_poll_gap;
+    }
 #undef REFUSE
     return err!=ESP_OK?err:stop!=ESP_OK?stop:recovery!=ESP_OK?recovery:final_errors || tx_level?ESP_FAIL:ESP_OK;
+}
+
+static esp_err_t lrtx_send(const uint8_t *data, uint32_t size, uint32_t rate,
+                            uint32_t repeats, uint32_t hz, int dbm, const char **reason)
+{
+    return lrtx_send_ex(data, size, rate, repeats, hz, dbm, LR20XX_TX_LIMITS_SETTING, reason, NULL);
+}
+
+esp_err_t lr20xx_iq_tx(const uint8_t *data, size_t bytes, uint32_t rate, uint32_t repeats,
+                       uint32_t hz, int dbm, lr20xx_tx_limits_t limits, lr20xx_iq_tx_result_t *out)
+{
+    const char *why = NULL;
+    if (out) memset(out, 0, sizeof(*out));
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (!data || !bytes || bytes > LRTX_MAX_SAMPLES * 2u) why = "invalid I/Q buffer";
+    else err = lrtx_send_ex(data, (uint32_t)bytes, rate, repeats, hz, dbm, limits, &why, out);
+    if (out) { out->error = err; out->reason = why; }
+    return err;
 }
 
 esp_err_t lr20xx_iq_send(const uint8_t *data, size_t bytes, uint32_t hz, int dbm)

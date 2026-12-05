@@ -2,6 +2,7 @@
    LakeShark original. Not librtlsdr - see UPSTREAM.md in this
    directory for which files here are third-party and which are ours. */
 #include "hackrf_radio.h"
+#include "../dsp/iq_dc.h"
 #include <math.h>
 #include <string.h>
 #include "ls_cold.h"
@@ -158,12 +159,8 @@ static uint8_t cic_out(ls_hackrf_cic_t *c, int rail)
     }
     /* Bounded by 182 * 256 * factor^3, so back to a signed value is exact. */
     int64_t scaled = ((int64_t)(int32_t)y * c->inv + ((int64_t)1 << 31)) >> 32;
-    if (c->dc_block) {
-        /* |scaled| <= 128 * factor / 2, so Q16 stays inside 32 bits. */
-        int32_t *dc = &c->dc_q16[rail];
-        *dc += (int32_t)((scaled * 65536 - *dc) >> 10);
-        scaled -= (*dc + 32768) >> 16;
-    }
+    if (c->dc_block)
+        scaled = ls_iq_remove_dc((int32_t)scaled, &c->dc_q16[rail]);
     if (c->agc) {
         scaled = (scaled * c->agc_q8) >> 8;
         const int32_t mag = (int32_t)(scaled < 0 ? -scaled : scaled);

@@ -74,7 +74,8 @@ bool ls_locker_pull(void);
 bool ls_locker_unpair(void);
 bool ls_locker_delete(const char *name);
 bool ls_locker_get(const char *name);     /* one file to /sdcard/inbox */
-int  ls_locker_ready(void);               /* 1 locker made, 0 never paired (the hub said 401), -1 not asked yet */
+int  ls_locker_ready(void);               /* 1 locker made, 0 never paired (the hub said 401), -1 not asked yet,
+                                             -2 official builds only (a community build, ls_official.h) */
 
 /* ---- chat ---- */
 #define LS_CHAT_RING 48
