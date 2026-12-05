@@ -343,6 +343,7 @@ esp_err_t ls_lora_hw_capture_set_hz(uint32_t hz)
     return ESP_OK;
 }
 
+static void capture_cs_release(void);
 esp_err_t ls_lora_hw_capture_fast(bool enable)
 {
     if (!ls_lora_hw_locked_by_me()) return ESP_ERR_INVALID_STATE;
@@ -372,6 +373,7 @@ esp_err_t ls_lora_hw_capture_fast(bool enable)
         }
 #endif
     } else if (s_capture_fast) {
+        capture_cs_release();
         spi_device_release_bus(s_dev);
     }
     s_capture_fast = enable;
@@ -386,6 +388,15 @@ bool LORA_HOT ls_lora_hw_capture_active(void) { return s_capture_fast; }
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
 #include "ls_lora_spi_cpu.h"
 #endif
+
+/* A session cut short between the pieces of a frame leaves the host holding
+   CS low; the part then reads the next 2 MHz command as the frame's tail. */
+static void capture_cs_release(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    spi_ll_master_keep_cs(SPI_LL_GET_HW(SPI2_HOST), false);
+#endif
+}
 
 #include "ls_lora_spi_capture.h"
 esp_err_t LORA_HOT ls_lora_hw_capture_frame(uint8_t *io, size_t n)

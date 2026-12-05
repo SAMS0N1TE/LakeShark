@@ -178,6 +178,11 @@ bool settings_set_lr_span(bool on);
    included when it follows. Default on; saved. */
 bool settings_get_lr_chip(void);
 bool settings_set_lr_chip(bool on);
+/* LR2021 I/Q sessions on the 16 MHz bus clock instead of 26.67 MHz. The
+   driver sets it by itself when fast sessions keep being refused (a keyboard
+   on the T-Display's 2x8 header lengthens the radio's bus); saved. */
+bool settings_get_lr_spi_slow(void);
+bool settings_set_lr_spi_slow(bool on);
 /* LR20xx reference frequency correction in parts per billion: the measured
    error of the module's 32 MHz reference, positive when it runs fast. Every
    frequency the driver programs is scaled by 1 / (1 + ppb * 1e-9), so receive

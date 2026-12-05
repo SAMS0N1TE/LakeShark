@@ -5130,6 +5130,25 @@ static esp_err_t iq_program_route_locked(const lr20xx_iq_config_t *c)
     return err;
 }
 
+/* On a T-Display with the keyboard fitted the radio's bus (GPIO 2/3/4) also
+   runs out through the keyboard's 2x8 header, and there commands at the
+   26.67 MHz capture clock come back refused: the first command of every I/Q
+   session, then the stop (issue 34). Commands outside a session run at 2 MHz
+   and are fine. Two refused setup or stop commands at the fast clock move
+   I/Q sessions to 16 MHz for good (saved); 'lora lrspi 26' goes back. */
+#define CAPTURE_HZ_FAST  26666666u
+#define CAPTURE_HZ_SLOW  16000000u
+static unsigned s_fast_refusals;
+static void capture_clock_check_locked(esp_err_t wire_err, uint32_t spi_hz)
+{
+    if (wire_err != ESP_ERR_INVALID_RESPONSE || spi_hz != CAPTURE_HZ_FAST) return;
+    if (++s_fast_refusals < 2) return;
+    if (ls_lora_hw_capture_set_hz(CAPTURE_HZ_SLOW) != ESP_OK) return;
+    const bool saved = settings_set_lr_spi_slow(true);
+    ESP_LOGW(TAG, "I/Q sessions refused at 26.7 MHz %u times: the radio bus runs them at 16 MHz from now on%s",
+             s_fast_refusals, saved ? " (saved; 'lora lrspi 26' goes back)" : "");
+}
+
 static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duration_ms,
         const iq_delivery_t *sink, lr20xx_stream_result_t *out, bool checked, bool live)
 {
@@ -5189,6 +5208,9 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
     out->fifo_capacity = capacity;
     if (live && capacity != 1024) err = ESP_ERR_NOT_SUPPORTED;
     const bool touched = err == ESP_OK;
+    if (err == ESP_OK && settings_get_lr_spi_slow() && ls_lora_hw_capture_hz() != CAPTURE_HZ_SLOW)
+        (void)ls_lora_hw_capture_set_hz(CAPTURE_HZ_SLOW);
+    out->spi_hz = ls_lora_hw_capture_hz();
     if (err == ESP_OK) err = ls_lora_hw_capture_fast(true);
     if (err == ESP_OK) err = step_ok(lr20xx_set_standby(false), "IQ stream standby");
     if (err == ESP_OK && config) err = iq_program_route_locked(config);
@@ -5226,6 +5248,7 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
     if (err == ESP_OK) err = lr20xx_clear_rx_fifo();
     if (err == ESP_OK) err = lr20xx_write(0x0114, clear_flags, 2);
     size_t pending_bytes = 0;
+    const esp_err_t setup_err = err;
     const int64_t acquisition_started = esp_timer_get_time();
     if (err == ESP_OK) err = iq_stream_loop(duration_ms, sink, out, checked,
             live, capacity, data, pending, &pending_bytes, wake_timer, &wake_context);
@@ -5246,8 +5269,19 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
         if (err == ESP_OK && (flags[0] & 0x30u)) err = ESP_ERR_INVALID_RESPONSE;
         if (err == ESP_OK && !out->bytes) err = ESP_ERR_TIMEOUT;
         (void)ls_lora_hw_capture_fast(false);
+        capture_clock_check_locked(setup_err != ESP_OK ? setup_err : stop_err, out->spi_hz);
         s_recovered = false;
         out->recovery_error = recover_locked("IQ stream finished");
+        if (out->recovery_error != ESP_OK && stop_err != ESP_OK) {
+            /* A session that would not stop can leave the part mid-command:
+               reset it again after a pause instead of leaving it for the
+               rate-limited heal, which kept it off until a reboot. */
+            ESP_LOGW(TAG, "IQ stream did not stop and the reset failed (%s): resetting again",
+                     esp_err_to_name(out->recovery_error));
+            vTaskDelay(pdMS_TO_TICKS(50));
+            s_recovered = false;
+            out->recovery_error = recover_locked("IQ stream stop failed");
+        }
         if (out->recovery_error == ESP_OK) {
             lr.rearm = false;
             out->recovery_error = program_lora();
@@ -6280,9 +6314,14 @@ int lr20xx_clock_command(int argc, char **argv)
         if (lr20xx_stream_source2_active() || !ls_lora_hw_try_lock()) {
             puts("lrspi: radio busy"); return 1;
         }
-        esp_err_t err = argc == 3 ? ls_lora_hw_capture_set_hz(!strcmp(argv[2], "16") ?
-            16000000u : 26666666u) : ESP_OK;
-        printf("lrspi: capture_spi_hz=%lu result=%s\n", (unsigned long)ls_lora_hw_capture_hz(), esp_err_to_name(err));
+        const bool slow = argc == 3 && !strcmp(argv[2], "16");
+        esp_err_t err = argc == 3 ? ls_lora_hw_capture_set_hz(slow ? CAPTURE_HZ_SLOW : CAPTURE_HZ_FAST) : ESP_OK;
+        if (argc == 3 && err == ESP_OK) {
+            (void)settings_set_lr_spi_slow(slow);
+            s_fast_refusals = 0;
+        }
+        printf("lrspi: capture_spi_hz=%lu saved=%s refusals=%u result=%s\n", (unsigned long)ls_lora_hw_capture_hz(),
+               settings_get_lr_spi_slow() ? "16" : "26", s_fast_refusals, esp_err_to_name(err));
         ls_lora_hw_unlock();
         return err == ESP_OK ? 0 : 1;
     }

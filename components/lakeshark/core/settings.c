@@ -1310,6 +1310,8 @@ bool settings_set_lr_chip(bool on)
     lr_wf_set_wide_chip(on);
     return true;
 }
+bool settings_get_lr_spi_slow(void) { return __atomic_load_n(&s_lr_iq, __ATOMIC_ACQUIRE) & 8u; }
+bool settings_set_lr_spi_slow(bool on) { return lr_iq_put(8u, on); }
 int32_t settings_get_lr_fcorr_ppb(void)
 {
     lr_peek_before_init();
