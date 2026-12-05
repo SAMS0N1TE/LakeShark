@@ -56,6 +56,9 @@ bool settings_get_lr_tcxo(void) { return fk_lr_tcxo; }
 bool settings_set_lr_tcxo(bool tcxo) { fk_lr_tcxo = tcxo; return true; }
 bool settings_get_lr_dcdc(void) { return fk_lr_dcdc; }
 bool settings_set_lr_dcdc(bool dcdc) { fk_lr_dcdc = dcdc; return true; }
+static bool fk_lr_spi_slow;
+bool settings_get_lr_spi_slow(void) { return fk_lr_spi_slow; }
+bool settings_set_lr_spi_slow(bool on) { fk_lr_spi_slow = on; return true; }
 static int32_t fk_lr_fcorr_ppb;
 int32_t settings_get_lr_fcorr_ppb(void) { return fk_lr_fcorr_ppb; }
 bool settings_set_lr_fcorr_ppb(int32_t ppb)
