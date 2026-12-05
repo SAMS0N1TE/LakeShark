@@ -5,12 +5,7 @@
 <h3 align="center">A radio lab that fits in your hand</h3>
 
 <p align="center">
-  <strong>P25 voice · FM · Aircraft · Pagers · MeshCore · Wardriving · Wi-Fi and Bluetooth tools</strong>
-</p>
-
-<p align="center">
-  Open-source firmware for the <a href="https://lilygo.cc/en-us/products/t-display-p4">LILYGO T-Display P4</a>.<br>
-  Install it from your browser in a minute, then it updates itself over Wi-Fi.
+  Open-source firmware for the ESP32-P4.
 </p>
 
 <p align="center">
@@ -41,10 +36,10 @@
     <tr><th>Hardware</th><th>Use</th><th>Firmware</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LILYGO T-Display P4</strong> (AMOLED, SX1262 or LR2021)</td><td>Handheld</td><td>3.2.1 stable</td></tr>
-    <tr><td><strong>LILYGO T-Display P4 TFT</strong> (SX1262 or LR2021)</td><td>Handheld</td><td>3.2.1 stable</td></tr>
-    <tr><td><strong>LILYGO T-Display P4, LR and NET editions</strong></td><td>Handheld</td><td>3.2.1 stable</td></tr>
-    <tr><td><strong>Waveshare ESP32-P4-NANO-DB</strong> (P4 rev 3, ESP32-C5)</td><td>LakeShark Desktop</td><td>2.22.0 stable</td></tr>
+    <tr><td><strong>LILYGO T-Display P4</strong> (AMOLED, SX1262 or LR2021)</td><td>Handheld</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
+    <tr><td><strong>LILYGO T-Display P4 TFT</strong> (SX1262 or LR2021)</td><td>Handheld</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
+    <tr><td><strong>LILYGO T-Display P4, LR and NET editions</strong></td><td>Handheld</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
+    <tr><td><strong>Waveshare ESP32-P4-NANO-DB</strong> (P4 rev 3, ESP32-C5)</td><td>LakeShark Desktop</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
     <tr><td><strong>Waveshare ESP32-P4-NANO</strong></td><td>Headless (serial, Flipper)</td><td>2.0.2 in the installer, newer from source</td></tr>
     <tr><td><strong>Waveshare Touch-LCD-4.3, Touch-LCD-4B, Smart 86 Box</strong></td><td>Touch screen</td><td>Up to 2.16.4, no longer updated</td></tr>
     <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All current builds</td></tr>
@@ -91,19 +86,22 @@ screen, mouse and keyboard over one USB cable.</p>
 <p align="center">
   <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
   <img src="docs/screenshots/desktop/focus-map-20261101.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
-  
+</p>
+
 <p align="center">
   Run every app in its own window on your PC, or press Ctrl+F11 to give one app the whole screen at twice the frame rate. Write your own apps in Studio, test them in the simulator and put them on the board, or do the same from a terminal with lsdk. The app store installs anything in one click.
 </p>
 
 <p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v2.22.0">Get Desktop 2.22.0</a>
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.3.0">Get Desktop 3.3.0</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
 </p>
 
 <h2 align="center">What's New</h2>
 
+<p align="center"><strong>3.4 test build:</strong> DISSECT takes a radio burst apart, shows its bits and sends it back · RECEIVER with SSB, CW and AM on every radio · HOME groups and folders · exFAT cards · Steadier LR2021 and USB SDR capture</p>
+<p align="center"><strong>3.3:</strong> PARTY TALK walkie-talkie · IDENTIFY names a signal · LORA LABS HUNT and ZIGBEE · DRONES hears ELRS and Crossfire · PAGERS store app</p>
 <p align="center"><strong>3.2:</strong> WARDRIVE logs every radio and knows plate readers, trackers and drones · PARTY shares where you are and what you find over LoRa · Colour icons · Pocket lock in every app · SUB-GHZ opens at once · Crash reports say where · 3.2.1: the Wi-Fi chip updates itself for capture, Bluetooth names in every app</p>
 <p align="center"><strong>3.1:</strong> WARDRIVE replays your drives in 3D over the real map · MAP always opens and draws far out faster · LR2021 hears off-frequency LoRa nodes</p>
 <p align="center"><strong>3.0:</strong> One firmware for every T-Display P4 · FREQS by location · World maps · <a href="https://terminalbay.com/?m=lakeshark-apps">App store</a> on the board · LOCKER and CHAT · Lock screen</p>
@@ -115,10 +113,34 @@ screen, mouse and keyboard over one USB cable.</p>
 </p>
 
 <p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.2.1">3.2.1 release notes</a>
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.3.0">3.3.0 release notes</a>
+  &nbsp;·&nbsp;
+  <a href="https://terminalbay.com/?m=lakeshark">3.4.0 test build</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/releases">All releases</a>
 </p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
+
+<h2 align="center">Coming soon: LakeShark DUAL LR</h2>
+
+<p align="center">
+  <img width="900" alt="LakeShark DUAL LR next to its keyboard module" src="assets/dual-lr-pair-20261205.webp">
+</p>
+
+<p align="center">
+  <strong>Two LR2021 radios in one rugged handheld</strong><br>
+  One radio listens while the other sends. Slide on a keyboard, a grip or a desk stand.
+</p>
+
+<p align="center">
+  <img width="48%" alt="DUAL LR with the keyboard module, running P25" src="assets/dual-lr-front-20261205.webp">
+  <img width="48%" alt="DUAL LR rail modules: keyboard, comfort grip, power grip and desk stand" src="assets/dual-lr-modules-20261205.webp">
+</p>
+
+<p align="center"><sub>Renders of the design in progress. Want one? Tell us on <a href="https://discord.gg/R9sUumpwa">Discord</a>.</sub></p>
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
@@ -167,7 +189,7 @@ screen, mouse and keyboard over one USB cable.</p>
 
 ## Applications
 
-About thirty built in: P25 voice and trunking, FM with pagers, ADS-B, waterfalls, MeshCore, Sub-GHz capture and replay, FT8, wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, compass, GPS and music. More in the [app store](https://terminalbay.com/?m=lakeshark-apps), including community apps. Each one has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS).
+About thirty built in: P25 voice and trunking, FM with pagers, ADS-B, waterfalls, MeshCore, Sub-GHz capture and replay, FT8, wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, compass, GPS and music. More in the [app store](https://terminalbay.com/?m=lakeshark-apps), including DISSECT for taking bursts apart and community apps. Each one has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS).
 
 The [web tools](https://terminalbay.com/?m=lakeshark) make P25 profiles, GPS scan lists, channel memories and map tiles. See also [replay and aircraft details](docs/REPLAY_AND_AIRCRAFT.md).
 
@@ -228,7 +250,7 @@ The [LakeShark-Flipper app](https://github.com/SAMS0N1TE/LakeShark-Flipper) uses
     </tr>
     <tr>
       <td><strong>LR2021 I/Q replay</strong></td>
-      <td>433 MHz captures. OOK replay verified; FSK not yet verified over the air</td>
+      <td>433 and 915 MHz captures from SUB-GHZ and DISSECT. OOK and FSK replay verified over the air</td>
     </tr>
     <tr>
       <td><strong>C6 firmware update</strong></td>
