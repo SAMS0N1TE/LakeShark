@@ -60,6 +60,18 @@
       "board": "ESP32-P4-NANO"
     },
     {
+      "name": "p4-module-devkit",
+      "ram_budget_kb": 250,
+      "ram_growth_kb": 6,
+      "dir": "build_devkit",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/nano_c6.defaults;boards/nano_dsi.defaults;boards/p4_module_devkit.defaults",
+      "enabled": false,
+      "usb_serial": "",
+      "flash_mb": 16,
+      "board": "ESP32-P4-Module-DEV-KIT"
+    },
+    {
       "name": "t-display-p4",
       "ram_budget_kb": 88,
       "ram_growth_kb": 6,

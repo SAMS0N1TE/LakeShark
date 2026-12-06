@@ -41,6 +41,7 @@
     <tr><td><strong>LILYGO T-Display P4, LR and NET editions</strong></td><td>Handheld</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
     <tr><td><strong>Waveshare ESP32-P4-NANO-DB</strong> (P4 rev 3, ESP32-C5)</td><td>LakeShark Desktop</td><td>3.3.0 stable, 3.4.0 test build</td></tr>
     <tr><td><strong>Waveshare ESP32-P4-NANO</strong></td><td>Headless (serial, Flipper)</td><td>2.0.2 in the installer, newer from source</td></tr>
+    <tr><td><strong>Waveshare ESP32-P4-Module-DEV-KIT</strong> (ESP32-C6)</td><td>LakeShark Desktop, headless</td><td>From source. Jumper on HOST, RTL-SDR in the lower USB-A socket next to the Ethernet jack</td></tr>
     <tr><td><strong>Waveshare Touch-LCD-4.3, Touch-LCD-4B, Smart 86 Box</strong></td><td>Touch screen</td><td>Up to 2.16.4, no longer updated</td></tr>
     <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All current builds</td></tr>
     <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All current builds</td></tr>
@@ -313,6 +314,9 @@ idf.py -B build_tdp4_lr -D SDKCONFIG=build_tdp4_lr/sdkconfig -D SDKCONFIG_DEFAUL
 
 # Waveshare P4 headless
 idf.py -B build_nano -D SDKCONFIG=build_nano/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nano_headless_ble.defaults" build
+
+# Waveshare ESP32-P4-Module-DEV-KIT (P4 rev 1.x, ESP32-C6): the Nano desktop image, notes in the defaults file
+idf.py -B build_devkit -D SDKCONFIG=build_devkit/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/nano_c6.defaults;boards/nano_dsi.defaults;boards/p4_module_devkit.defaults" build
 ```
 
 `boards/` holds the target defaults and partition layouts; `main/idf_component.yml` pins dependencies. Host checks: `pwsh -File bench/verify.ps1 -Level host`
