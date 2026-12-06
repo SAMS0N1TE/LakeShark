@@ -143,7 +143,7 @@ screen, mouse and keyboard over one USB cable.</p>
   <img width="48%" alt="DUAL LR rail modules: keyboard, comfort grip, power grip and desk stand" src="assets/dual-lr-modules-20261205.webp">
 </p>
 
-<p align="center"><sub>Renders of the design in progress. Want one? Tell us on <a href="https://discord.gg/R9sUumpwa">Discord</a>.</sub></p>
+<p align="center"><sub>Renders of the design in progress.</a>.</sub></p>
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
