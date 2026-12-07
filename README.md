@@ -134,11 +134,6 @@ screen, mouse and keyboard over one USB cable.</p>
 </p>
 
 <p align="center">
-  <strong>Two LR2021 radios in one rugged handheld</strong><br>
-  One radio listens while the other sends. Slide on a keyboard, a grip or a desk stand.
-</p>
-
-<p align="center">
   <img width="48%" alt="DUAL LR with the keyboard module, running P25" src="assets/dual-lr-front-20261205.webp">
   <img width="48%" alt="DUAL LR rail modules: keyboard, comfort grip, power grip and desk stand" src="assets/dual-lr-modules-20261205.webp">
 </p>
