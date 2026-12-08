@@ -4,6 +4,7 @@
    levels follow. */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_timer.h"
 #include "ls_df_sources.h"
@@ -41,8 +42,8 @@ const char *ls_dfs_name(ls_dfs_t s)
 }
 const char *ls_dfs_unavailable(ls_dfs_t s)
 {
-    if (s == LS_DFS_NFC) return "NFC reaches a few centimetres: hold the board to the tag";
-    if (s == LS_DFS_GPS) return "Satellites are overhead: GPS places each bearing instead";
+    if (s == LS_DFS_NFC) return "Reaches a few cm: hold it to the tag";
+    if (s == LS_DFS_GPS) return "Not a DF radio: GPS places bearings";
     if (s == LS_DFS_HACKRF) return "Plug a HackRF into the USB-A port";
     return NULL;
 }
@@ -101,6 +102,9 @@ void ls_dfs_poll_slot(int k, ls_dfs_status_t *out)
     memcpy(out->freqs, s_slot[k].freq, sizeof(out->freqs));
     snprintf(out->target, sizeof(out->target), "%s",s_slot[k].targeted?s_slot[k].target:"everything heard");
     snprintf(out->status, sizeof(out->status), "Simulated signal");
+    /* LSSIM_DFS_HELD=APP: slot 0's SDR is another app's, as ls_df_sources
+       says it, and slot 0 hears nothing. */
+    if (k == 0 && getenv("LSSIM_DFS_HELD")) snprintf(out->status, sizeof(out->status), "%s has the SDR", getenv("LSSIM_DFS_HELD"));
 }
 void ls_dfs_poll(ls_dfs_status_t *out) { ls_dfs_poll_slot(0, out); }
 
@@ -130,7 +134,7 @@ int ls_dfs_take(ls_dfs_reading_t *out, int max)
     const float facing = lssim_turn_deg() + 72.0f;
     int n = 0;
     for (int k = 0; k < LS_DFS_SLOTS; k++) {
-        if (!s_slot[k].active) continue;
+        if (!s_slot[k].active || (k == 0 && getenv("LSSIM_DFS_HELD"))) continue;
         if((s_slot[k].src==LS_DFS_BLE || s_slot[k].src==LS_DFS_WIFI) && s_slot[k].targeted) {
             static ls_sweep_device_t devices[LS_SWEEP_CAP];
             size_t count=ls_sweep_snapshot(devices,LS_SWEEP_CAP,now);

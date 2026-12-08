@@ -485,12 +485,9 @@ static int big_dbm(tui_surface *sf, tui_rect clip, int x, int y, int dbm, uint8_
 }
 
 static bool s_imperial;
-static void units(void)
-{
-    const uint32_t u = settings_get_rec("wd_units", 2);
-    if (u != 2) s_imperial = u != 0;
-    else s_imperial = st.fix.fix && st.fix.lat > 24 && st.fix.lat < 50 && st.fix.lon > -125 && st.fix.lon < -66;
-}
+/* WARDRIVE's one units choice (and its US/UK guess), held in RAM: this ran
+   every frame and read the setting from flash each time. */
+static void units(void) { s_imperial = wd_units_mph(); }
 
 static void dist_text(char *o, size_t n, float m)
 {

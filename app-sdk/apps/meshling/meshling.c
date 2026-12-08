@@ -942,7 +942,8 @@ static int dex_heard(int x, int y, int w, int last)
     }
     y++;
     if (y < last - 1) {
-        snprintf(t, sizeof(t), "WI-FI, LAST SNIFF: %d", n_aps);
+        if (n_aps) snprintf(t, sizeof(t), "WI-FI, LAST SNIFF: %d", n_aps);
+        else snprintf(t, sizeof(t), "WI-FI: NONE YET, SNIFF LOOKS");
         lap_put_str(x, y++, t, A(HUE_WIFI));
         const int sw = w - 20 > 24 ? 24 : w - 20 < 6 ? 6 : w - 20;
         for (int i = 0; i < n_aps && y <= last; i++, y++) {
@@ -1133,31 +1134,37 @@ static void draw(void)
 
 static bool in(box_t b, int x, int y) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
 
+/* The three keys, the same from a tap or a letter (P, S, D). */
+static void do_ping(void)
+{
+    const uint32_t t = lap_millis();
+    /* A shout onto the mesh: our advert. Other nodes may answer. */
+    if (!mesh_up) say("THE MESH IS OFF: START IT IN MESH", 2200);
+    else if (!tx_armed) say("TURN ON TRANSMIT IN MESH", 2200);
+    else if (lap_mesh_advert()) {
+        ping_until = t + 600;
+        say("PING!", 1200);
+        lap_tone(0, 1, 0, LAP_WAVE_SINE);
+        lap_tone(880, 50, 40, LAP_WAVE_SQUARE);
+        lap_tone(1760, 80, 40, LAP_WAVE_SQUARE);
+        radio_ms = t;
+        gain(1);
+    }
+}
+static void do_sniff(void)
+{
+    if (lap_wifi_scan()) { sniff_until = lap_millis() + 8000; say("SNIFFING THE AIR...", 2500); }
+    else say("WI-FI IS BUSY", 1500);
+    lap_tone(600, 40, 25, LAP_WAVE_NOISE);
+}
+static void do_dex(void) { page = !page; lap_tone(page ? 990 : 660, 30, 30, LAP_WAVE_SQUARE); }
+
 static bool touch(int col, int row)
 {
     const uint32_t t = lap_millis();
-    if (in(b_ping, col, row)) {
-        /* A shout onto the mesh: our advert. Other nodes may answer. */
-        if (!mesh_up) say("THE MESH IS OFF", 1800);
-        else if (!tx_armed) say("TURN ON TRANSMIT IN MESH", 2200);
-        else if (lap_mesh_advert()) {
-            ping_until = t + 600;
-            say("PING!", 1200);
-            lap_tone(0, 1, 0, LAP_WAVE_SINE);
-            lap_tone(880, 50, 40, LAP_WAVE_SQUARE);
-            lap_tone(1760, 80, 40, LAP_WAVE_SQUARE);
-            radio_ms = t;
-            gain(1);
-        }
-        return true;
-    }
-    if (in(b_sniff, col, row)) {
-        if (lap_wifi_scan()) { sniff_until = t + 8000; say("SNIFFING THE AIR...", 2500); }
-        else say("WI-FI IS BUSY", 1500);
-        lap_tone(600, 40, 25, LAP_WAVE_NOISE);
-        return true;
-    }
-    if (in(b_dex, col, row)) { page = !page; lap_tone(page ? 990 : 660, 30, 30, LAP_WAVE_SQUARE); return true; }
+    if (in(b_ping, col, row)) { do_ping(); return true; }
+    if (in(b_sniff, col, row)) { do_sniff(); return true; }
+    if (in(b_dex, col, row)) { do_dex(); return true; }
     const int x = (col - room.x - 1) * 2 + 1, y = (row - room.y - 1) * 3 + 1;
     if (page == 0 && x >= pet_x0 && x < pet_x0 + pet_w && y >= pet_y0 && y < pet_y0 + pet_h) {
         blink_at = t + 200;
@@ -1173,8 +1180,15 @@ static bool touch(int col, int row)
 
 static bool key(lap_key_t k, char ch)
 {
-    (void)ch;
     if (k == LAP_KEY_TAB || k == LAP_KEY_RIGHT || k == LAP_KEY_LEFT) { page = !page; return true; }
+    /* BACK on the DEX goes up to the room; on the room it leaves the app */
+    if (k == LAP_KEY_BACK && page) { do_dex(); return true; }
+    if (k == LAP_KEY_CHAR) {
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+        if (ch == 'p') { do_ping(); return true; }
+        if (ch == 's') { do_sniff(); return true; }
+        if (ch == 'd') { do_dex(); return true; }
+    }
     return false;
 }
 
@@ -1230,7 +1244,7 @@ LAP_ICON_PX(
     "......77f77777......",
     ".........77.........");
 
-LAP_APP(.id = "meshling", .name = "MESHLING", .sub = "radio pet", .version = "1.3",
+LAP_APP(.id = "meshling", .name = "MESHLING", .sub = "radio pet", .version = "1.3.1",
         .author = "LakeShark", .color = LAP_CYAN,
         .icon_art = { "  o    o  ", "   \\  /   ", " .------. ", " | o  o | ", " |  \\/  | ", " '------' " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

@@ -38,6 +38,8 @@ void ls_maptiles_forget(void);
 /* Counts every tile that arrived: a frame drawn before it is stale. */
 uint32_t ls_maptiles_serial(void);
 bool ls_maptiles_online(void);
+/* What to say when ls_maptiles_online() is false: no Wi-Fi, or a community build (ls_official.h). */
+const char *ls_maptiles_offline_why(void);
 
 typedef struct {
     uint32_t files;           /* tiles on the card, once counted        */

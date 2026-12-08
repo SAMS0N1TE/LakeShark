@@ -1257,7 +1257,7 @@ static uint32_t send_packet(uint32_t dest, uint32_t port, const uint8_t *payload
     const uint32_t delay = reply_delay, rid = send_reply, emo = send_emoji;
     const uint8_t hops = (uint8_t)(send_hops >= 0 ? send_hops : ext.hop_limit);
     reply_delay = 0; send_on = 0; send_plain = false; last_pki = false; send_reply = send_emoji = 0; send_hops = -1;
-    if (!cfg.tx_on) { say("TRANSMIT is off: OPTIONS > TRANSMIT"); return 0; }
+    if (!cfg.tx_on) { say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); return 0; }
     if (radio < 0) { say("no LoRa radio"); return 0; }
     if (region_state) { say(region_state == 1 ? "%s is not a band of this radio" : "preset too wide for %s", MT_REGIONS[cfg.region].name); return 0; }
     txq_t *q = txq_free();
@@ -3459,7 +3459,7 @@ static void header(void)
         put(x, y + 2, 3, LAP_UI_DIM, "CH");
         const int bw = hw - 15 > 4 ? hw - 15 : 4;
         lap_ui_bargraph(x + 3, y + 2, bw, 1, cu / 40.0f > 1 ? 1 : cu / 40.0f, -1);
-        put(x + 4 + bw, y + 2, 11, A(cu > 25 ? LAP_UI_WARN : LAP_UI_LIVE), "%3.0f%% tx%.1f", (double)cu, (double)air_util());
+        put(x + 4 + bw, y + 2, 11, A(cu > 25 ? LAP_UI_WARN : LAP_UI_LIVE), air_util() < 10.0f ? "%3.0f%% tx%.1f%%" : "%3.0f%% tx%.0f%%", (double)cu, (double)air_util());
         chips_row(x, y + 3, hw);
         if (region_state) put(x, y + 2, hw, A(LAP_UI_WARN), "%s", region_state == 1 ? "BAND NOT ON THIS RADIO" : "PRESET TOO WIDE FOR BAND");
         return;
@@ -3493,7 +3493,7 @@ static void header(void)
     lap_ui_bargraph(ix + 3, fy + 1, bw, 1, cu / 40.0f > 1 ? 1 : cu / 40.0f, -1);
     const int duty = MT_REGIONS[cfg.region].duty;
     if (duty < 100) put(ix + 4 + bw, fy + 1, 11, A(au > duty * 0.8f ? LAP_UI_WARN : LAP_UI_LIVE), "%3.0f%% %.1f/%d", (double)cu, (double)au, duty);
-    else put(ix + 4 + bw, fy + 1, 11, A(cu > 25 ? LAP_UI_WARN : LAP_UI_LIVE), "%3.0f%% tx%.1f", (double)cu, (double)au);
+    else put(ix + 4 + bw, fy + 1, 11, A(cu > 25 ? LAP_UI_WARN : LAP_UI_LIVE), au < 10.0f ? "%3.0f%% tx%.1f%%" : "%3.0f%% tx%.0f%%", (double)cu, (double)au);
     /* signal of the last packets */
     put(ix, fy + 2, 3, LAP_UI_DIM, "SIG");
     if (hist_n > 1) {
@@ -3748,9 +3748,16 @@ static void tower(int x, int y, int w, int h)
     int ty2 = top + n + 3;
     char f[24];
     snprintf(f, sizeof(f), "%u.%03u MHz", (unsigned)(freq_hz / 1000000u), (unsigned)(freq_hz / 1000u % 1000u));
-    put(x + (w - 30) / 2, ty2++, w, LAP_UI_TEXT, "Listening on %s %s", f, channel_name());
+    /* what the radio is really doing: the title bar's word, said here too */
+    char said[64];
+    uint8_t sa = LAP_UI_TEXT;
+    if (rx_error && rxh <= 0) { snprintf(said, sizeof(said), "Radio busy: RADIOS on the top bar"); sa = A(LAP_YELLOW | LAP_BRIGHT); }
+    else if (scanning()) snprintf(said, sizeof(said), "SCAN has the radio: see SCAN (5)");
+    else snprintf(said, sizeof(said), "Listening on %s %s", f, channel_name());
+    const int sl = (int)strlen(said);
+    put(x + (w > sl ? (w - sl) / 2 : 0), ty2++, w, sa, "%s", said);
     ty2++;
-    put(x + 2, ty2++, w - 4, LAP_UI_DIM, cfg.tx_on ? "SEND talks to everyone on the channel." : "Turn TRANSMIT on (OPTIONS) to talk.");
+    put(x + 2, ty2++, w - 4, LAP_UI_DIM, cfg.tx_on ? "SEND talks to everyone on the channel." : "Turn TRANSMIT on in MORE > OPTIONS to talk.");
     put(x + 2, ty2++, w - 4, LAP_UI_DIM, "QUICK sends a ready phrase, in %s.", quick_lang() == MT_LANG_EN ? "English" : lang_word(quick_lang()));
     put(x + 2, ty2++, w - 4, LAP_UI_DIM, "%s that comes in shows in English too.", xl_count() > 1 ? "What you read in TRANSLATE" : lang_word(xl_first()));
 }
@@ -4238,7 +4245,7 @@ static void draw_wpts(int x, int y, int w, int h)
         static const char *const FLAG[] = { "   |>  ", "   |   ", "  _|_  " };
         for (int i = 0; i < 3; i++) put(x + (w - 7) / 2, y + 2 + i, 7, A(i ? LAP_WHITE : LAP_YELLOW | LAP_BRIGHT), "%s", FLAG[i]);
         put(x + 2, y + 6, w - 4, LAP_UI_TEXT, "No waypoints yet.");
-        put(x + 2, y + 8, w - 4, LAP_UI_DIM, "Waypoints sent on the mesh land here and on MAP.");
+        put(x + 2, y + 8, w - 4, LAP_UI_DIM, "Mesh waypoints land here and on the MAP.");
         put(x + 2, y + 9, w - 4, LAP_UI_DIM, "MORE > DROP A WAYPOINT HERE sends one.");
         return;
     }
@@ -4288,7 +4295,7 @@ static void draw_radar(int x, int y, int w, int h)
         put(x + 1, y + h - 2, w - 2, LAP_UI_DIM, "%d on the map, %d placed by hops", placed, hopped);
     } else {
         put(x + 1, y + h - 3, w - 2, A(LAP_UI_WARN), "No position here: placed by hops");
-        put(x + 1, y + h - 2, w - 2, LAP_UI_DIM, "Needs GPS or OPTIONS > POSITION > FIXED");
+        put(x + 1, y + h - 2, w - 2, LAP_UI_DIM, "Needs GPS or MORE > OPTIONS > POSITION");
     }
     int links = 0;
     for (int i = 0; i < node_n; i++) links += nodes[i].nbr_n;
@@ -4612,7 +4619,7 @@ static void draw_scan(int x, int y, int w, int h)
     if (!scan.log_n) {
         put(x + 2, yy++, w - 4, LAP_UI_TEXT, "Each preset on its default slot, %u s or more.", (unsigned)SCAN_DWELL_S[scan_dwell % 5]);
         put(x + 2, yy++, w - 4, LAP_UI_DIM, "CH is the channel hash: green the default.");
-        put(x + 2, yy++, w - 4, LAP_UI_DIM, "ENTER or a second tap: listen on that row only.");
+        put(x + 2, yy++, w - 4, LAP_UI_DIM, "PIN, ENTER or a 2nd tap: listen on one row.");
         put(x + 2, yy++, w - 4, A(LAP_UI_WARN), "While SCAN runs this node sends nothing.");
     } else {
         put(x + 1, yy++, w - 2, LAP_UI_FAINT, "# FROM TO   HOP CH ID       WHAT");
@@ -5412,13 +5419,13 @@ static void menu_poll(void)
     case MA_OPTIONS: open_options(); break;
     case MA_SHARE: share_open = true; scroll = 0; share_build(); break;
     case MA_IMPORT: open_text(DLG_IMPORT, "CHANNEL LINK (meshtastic.org/e/#...)", "", 767); break;
-    case MA_WPT: if (cfg.tx_on) open_text(DLG_WPT, "WAYPOINT NAME (HERE, FOR A DAY)", "", 30); else say("TRANSMIT is off"); break;
+    case MA_WPT: if (cfg.tx_on) open_text(DLG_WPT, "WAYPOINT NAME (HERE, FOR A DAY)", "", 30); else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break;
     case MA_POS:
         if (!cfg.pos_mode) say("SHARE POSITION is off");
         else if (!send_position(MT_BROADCAST, 0)) say("no GPS fix, no fixed position, or POSITION ON IT is off");
         else say("position queued");
         break;
-    case MA_HELLO: if (cfg.tx_on) { send_nodeinfo(true); say("hello sent: nodes in range answer"); } else say("TRANSMIT is off"); break;
+    case MA_HELLO: if (cfg.tx_on) { send_nodeinfo(true); say("hello sent: nodes in range answer"); } else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break;
     case MA_QUICK: open_quick(); break;
     case MA_XL: ui.xl_auto = !ui.xl_auto; if (ui.xl_auto) xl_fill_req = true; dirty |= SV_UI; break;
     case MA_XL_FROM: from_open(); break;
@@ -5437,18 +5444,18 @@ static void menu_poll(void)
     case MA_IGNORE: if (n) { n->ignored = !n->ignored; nodes_dirty(); say(n->ignored ? "ignoring %s" : "hearing %s again", n->short_name); } break;
     case MA_ASK_POS:
         if (n && cfg.tx_on) { send_on = n->ch; if (send_position_ask(n->num, 0, true)) say("asked %s where it is", n->short_name); }
-        else say("TRANSMIT is off");
+        else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT");
         break;
-    case MA_ASK_INFO: if (n && cfg.tx_on) { send_on = n->ch; send_nodeinfo_to(n->num, true); say("asked %s who it is", n->short_name); } else say("TRANSMIT is off"); break;
+    case MA_ASK_INFO: if (n && cfg.tx_on) { send_on = n->ch; send_nodeinfo_to(n->num, true); say("asked %s who it is", n->short_name); } else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break;
     case MA_ASK_TELE:
         if (n && cfg.tx_on) {
             uint8_t b[4] = { 0x12, 0x00 };                 /* Telemetry { device_metrics {} }, want_response */
             send_on = n->ch;
             if (send_packet(n->num, MT_PORT_TELEMETRY, b, 2, false, true, 0, 0)) say("asked %s for its telemetry", n->short_name);
-        } else say("TRANSMIT is off");
+        } else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT");
         break;
-    case MA_SF: if (n && cfg.tx_on) sf_ask(n->num); else say("TRANSMIT is off"); break;
-    case MA_TRACE: if (n && cfg.tx_on) send_trace(n->num); else say("TRANSMIT is off"); break;
+    case MA_SF: if (n && cfg.tx_on) sf_ask(n->num); else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break;
+    case MA_TRACE: if (n && cfg.tx_on) send_trace(n->num); else say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break;
     case MA_REMOVE: if (n) { say("%s removed", n->short_name); remove_node(n->num); } break;
     default: break;
     }
@@ -5716,8 +5723,11 @@ static void draw(void)
     char sv[24];
     if (un && tab != TAB_CHAT) snprintf(sv, sizeof(sv), "%d/%d  %d NEW", tab + 1, TABS, un);
     else snprintf(sv, sizeof(sv), "%d/%d", tab + 1, TABS);
+    /* something open over the tab: the strip's middle is BACK (touch()), so it says so */
+    if (share_open || langs_open || (tab == TAB_CHAT && (pick_id || conv_list)) || (tab == TAB_NODES && node_open)
+        || (tab == TAB_RADAR && wpt_list)) snprintf(sv, sizeof(sv), "BACK");
     static const char *const TAB_NAME[TABS] = { "CHAT", "NODES", "MESH MAP", "AIR", "SCAN", "TRANSLATE" };
-    const char *label = share_open ? "SHARE" : tab == TAB_NODES && node_open ? "NODE" : tab == TAB_CHAT && conv_list ? "CHATS"
+    const char *label = share_open ? "SHARE" : langs_open ? "LANGUAGES" : tab == TAB_NODES && node_open ? "NODE" : tab == TAB_CHAT && conv_list ? "CHATS"
                       : tab == TAB_RADAR && wpt_list ? "WAYPOINTS" : TAB_NAME[tab];
     strip(sx, ty, sw, tr, label, sv, un && tab != TAB_CHAT);
     /* the panel */
@@ -5823,7 +5833,7 @@ static void act(char c)
         break;
     case 'r':
         if (tab == TAB_CHAT && pick_id) { open_reply(); break; }
-        if (!cfg.tx_on) { say("TRANSMIT is off"); break; }
+        if (!cfg.tx_on) { say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break; }
         if (tab == TAB_NODES && node_open) send_trace(open_num);
         else if (tab == TAB_NODES && node_n) { sort_nodes(); send_trace(nodes[node_order[sel]].num); }
         break;
@@ -5843,7 +5853,7 @@ static void act(char c)
     case 'b': back(); break;
     case 'g': ui.sort = (uint8_t)((ui.sort + 1) % 4); dirty |= SV_UI; scroll = 0; say("nodes by %s", SORT_NAMES[ui.sort]); break;
     case 'n':
-        if (!cfg.tx_on) { say("TRANSMIT is off"); break; }
+        if (!cfg.tx_on) { say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); break; }
         if (tab == TAB_NODES && node_open) { send_nodeinfo_to(open_num, true); say("asked %s who it is", who(open_num)); }
         else { send_nodeinfo(true); say("hello sent: nodes in range answer"); }
         break;
@@ -5943,6 +5953,13 @@ static bool touch(int col, int row)
         if (dragging) return true;
         const int b = lap_ui_key_hit(col, row);
         if (b >= 0 && !keys[b].dim) act(keys[b].key);
+        else if (b < 0 && W > 0) {             /* a dim key (no hit) says why it is off */
+            const int d = col * 4 / W;
+            if (d < 0 || d > 3 || !keys[d].dim) return true;
+            const bool tx = strchr("sqredn", keys[d].key) != NULL;
+            say("%s: %s", keys[d].label, !tx ? "nothing for it yet" : !cfg.tx_on ? "TRANSMIT is off: MORE > OPTIONS > TRANSMIT"
+                : radio < 0 ? "no LoRa radio" : scan_on ? "SCAN is listening: STOP it on SCAN" : "not now");
+        }
         return true;
     }
     if (row >= ty && row < ty + tr && col >= sx && col < sx + sw) {
@@ -6044,7 +6061,7 @@ LAP_ICON_PX("....................", "....................", "...................
             "...aa2..aa.......aa2", "..aa2..aa.........aa", "..aa2..aa.........aa", ".aa2..aa...........a",
             "....................", "....................");
 
-LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.5",
+LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.5.1",
         .author = "LakeShark", .color = LAP_GREEN,
         .icon_art = { "   /\\     ", "  /  \\ ((o", " / /\\ \\/  ", "/_/  \\_/\\_", "  ~ ~ ~ ~ ", "          " },
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_SERVICE,

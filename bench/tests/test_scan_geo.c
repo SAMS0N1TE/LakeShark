@@ -19,7 +19,10 @@ LS_CASE(geographic_filter_handles_range_hysteresis_and_fix_loss)
     scan_geo_update(&s, &c, 1, true, 0, 0, 5000000, 5000000);
     scan_geo_update(&s, &c, 1, false, 50, 50, 6000000, 6000000);
     LS_CHECK(scan_geo_admits(&s,0,30000000));
-    LS_CHECK(!scan_geo_admits(&s,0,36000000));
+    /* A lost fix holds the last area (tunnels) for SCAN_GEO_HOLD_US. */
+    LS_CHECK(scan_geo_admits(&s,0,36000000));
+    LS_CHECK(!scan_geo_ready(&s,36000000));
+    LS_CHECK(!scan_geo_admits(&s,0,5000000+SCAN_GEO_HOLD_US+1));
 }
 LS_CASE(geographic_filter_crosses_dateline_and_rejects_stale_or_invalid_fixes)
 {
@@ -27,11 +30,20 @@ LS_CASE(geographic_filter_crosses_dateline_and_rejects_stale_or_invalid_fixes)
     scan_geo_t s = {0};
     scan_geo_update(&s,c,2,true,0,-179.99,1000000,1000000);
     LS_CHECK(scan_geo_admits(&s,0,1000000));
-    LS_CHECK(!scan_geo_admits(&s,1,1000000));
+    /* No place and no radius: scanned everywhere. */
+    LS_CHECK(scan_geo_admits(&s,1,1000000));
     scan_geo_update(&s,c,2,true,NAN,0,100000000,100000000);
     LS_CHECK(!scan_geo_ready(&s,100000000));
     scan_geo_update(&s,c,2,true,0,0,1000000,100000000);
     LS_CHECK(!scan_geo_ready(&s,100000000));
+}
+LS_CASE(geographic_filter_gives_a_placed_channel_without_radius_the_default_circle)
+{
+    scan_channel_t c[2] = {{.lat_e7=0,.lon_e7=3000000},{.lat_e7=0,.lon_e7=5000000}};
+    scan_geo_t s = {0};
+    scan_geo_update(&s,c,2,true,0,0,1000000,1000000);
+    LS_CHECK(scan_geo_admits(&s,0,1000000));   /* 33 km */
+    LS_CHECK(!scan_geo_admits(&s,1,1000000));  /* 56 km */
 }
 LS_CASE(import_line_validates_before_changing_destination)
 {
@@ -51,7 +63,8 @@ LS_CASE(geographic_filter_handles_large_profile_and_clears_old_tail)
 {
     static scan_channel_t c[SCAN_MAX_CHANNELS];
     scan_geo_t s={0};
-    c[64].radius_m=10000; c[SCAN_MAX_CHANNELS-1].radius_m=10000;
+    for (int i = 0; i < SCAN_MAX_CHANNELS; ++i) c[i].lat_e7 = 800000000; /* far away, default radius */
+    c[64].lat_e7=0; c[64].radius_m=10000; c[SCAN_MAX_CHANNELS-1].lat_e7=0; c[SCAN_MAX_CHANNELS-1].radius_m=10000;
     scan_geo_update(&s,c,SCAN_MAX_CHANNELS,true,0,0,1000000,1000000);
     LS_CHECK(scan_geo_admits(&s,64,1000000));
     LS_CHECK(scan_geo_admits(&s,SCAN_MAX_CHANNELS-1,1000000));

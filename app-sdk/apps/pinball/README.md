@@ -1,4 +1,4 @@
-# PINBALL 2.1
+# PINBALL 2.1.1
 
 Two machines, with the original 2D renderer and two lap3d views. Requires API 1.2 firmware
 (the same engine used by ORBIT and DICE 3D). It is fast on firmware whose

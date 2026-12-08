@@ -259,7 +259,8 @@ int16_t dsd_ring_read_one(dsd_sample_ring_t *r)
     enum { DSD_RING_WAIT_MAX = 256 };
     extern void dsd_yield(void);
     int spins = 0;
-    while (dsd_ring_available(r) == 0) {
+    int16_t val;
+    while (!dsd_ring_pop(r, &val)) {
         if (dsd_abort) return 0;
         if ((spins & 31) == 0 && esp_task_wdt_status(NULL) == ESP_OK) {
             esp_task_wdt_reset();
@@ -269,9 +270,6 @@ int16_t dsd_ring_read_one(dsd_sample_ring_t *r)
         }
         dsd_yield();
     }
-    int16_t val = r->buf[r->read_idx];
-    r->last_aux = r->aux[r->read_idx];
-    r->read_idx = (r->read_idx + 1) % DSD_SAMPLE_RING_SIZE;
     return val;
 }
 

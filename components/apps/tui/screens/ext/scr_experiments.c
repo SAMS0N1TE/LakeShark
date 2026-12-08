@@ -615,7 +615,9 @@ static void draw_sondes(tui_surface *sf, tui_rect a)
     } else {
         sonde_range(range,sizeof(range),&s_sonde,now);
         tui_put_str(sf,in,in.x,in.y,range,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-        LS_SNPRINTF(t_scr_experiments_fix_llds_ago_batt, line,sizeof(line),"FIX %llds ago / BATT %.1f V / #%u",s_sonde.fix_us ? (long long)((now-s_sonde.fix_us)/1000000) : -1,(double)s_sonde.report.battery,s_sonde.report.frame);
+        /* No position yet: say so, not "FIX -1s ago". */
+        if (s_sonde.fix_us) LS_SNPRINTF(t_scr_experiments_fix_llds_ago_batt, line,sizeof(line),"FIX %llds ago / BATT %.1f V / #%u",(long long)((now-s_sonde.fix_us)/1000000),(double)s_sonde.report.battery,s_sonde.report.frame);
+        else snprintf(line,sizeof(line),"NO FIX YET / BATT %.1f V / #%u",(double)s_sonde.report.battery,s_sonde.report.frame);
         tui_put_str(sf,in,in.x,in.y+1,line,LS_ATTR_DIM);
         if (s_sonde.fix_us) LS_SNPRINTF(t_scr_experiments_5f_5f_0f_m, line,sizeof(line),"%.5f %.5f / %.0f m / %+.1f m/s",s_sonde.report.lat,s_sonde.report.lon,s_sonde.report.alt,(double)s_sonde.report.climb);
         else snprintf(line,sizeof(line),"Position pending");
@@ -633,7 +635,9 @@ static void draw_sondes(tui_surface *sf, tui_rect a)
             if ((int)strlen(line)+8 < in.w) tui_put_str(sf,in,in.x+in.w-(int)strlen(line),in.y+in.h-1,line,LS_ATTR_DIM);
         }
     }
-    hint_line(sf, a, s_feedback[0] ? s_feedback : detail ? "G recover in COMPASS / ESC list" : "ENTER detail / ESC back",LS_ATTR_DIM);
+    /* By hand a flight opens on the second tap (touch()): say that, not ENTER. */
+    const char *list_hint = !s_sonde_count ? "" : ls_tui_keyboard_mode() ? "ENTER detail / ESC back" : "Tap a flight, tap it again for detail";
+    hint_line(sf, a, s_feedback[0] ? s_feedback : detail ? "G recover in COMPASS / ESC list" : list_hint,LS_ATTR_DIM);
 }
 
 static void draw_page(tui_surface *sf, tui_rect a, const ls_experiment_t *e)

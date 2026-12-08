@@ -1,5 +1,33 @@
 # LakeShark release notes
 
+## 3.4.0
+
+Update over Wi-Fi from UPDATE, or install `lakeshark-tdp4-3.4.0.zip` with the web flasher on terminalbay.com. One image runs every T-Display-P4: AMOLED or TFT, SX1262 or LR2021. Settings and Wi-Fi are kept.
+
+New:
+
+- HOME in seven groups with folders, a layout you can change, and a QUICK strip.
+- RECEIVER with SSB, CW and AM on every radio.
+- DISSECT in the app store: catch a burst, read its bits, edit a message and send it back.
+- OPTIONS > LISTEN ON edits each job's frequencies. MESH shows its own frequency.
+- WARDRIVE ADS-B runs on any SDR, and WARDRIVE, GPS and FIND follow the miles and mph choice.
+- 433.92 MHz tyre sensors in North America.
+- Antenna AUTO switch.
+- Notes like these pop up on the first boot after an update.
+- LakeShark Node for the LilyGO T-Beam 1W2 (ESP32-S3 with LR2021): a radio the P4 drives over Bluetooth for watch, survey, burst census, wardrive help and GPS, with OLED screens. Firmware source in `node/tbeam1w2`; the NODE app for the P4 is in `app-sdk/apps/tbeam_node`.
+
+Better:
+
+- The LR2021 works with the keyboard attached (issue 34). The keyboard's radios are parked at radio start, and the radio bus steps down to 20 MHz the first time a session misreads through the keyboard header, and remembers it.
+- A radio session that cannot stop resets the LR2021 right away, so the radio comes back without a reboot.
+- GPS set to Off in Settings stays off after a restart (issue 32).
+- P25 on the LR2021: the I/Q goes straight to the 48 kHz demodulator, the receive gain steps itself, and the decoder no longer drops data when its queue fills. P25 keys no longer wait on the decoder.
+- ACARS falls back to the LR2021 when no dongle is plugged in, and the DMR page hears the LR2021.
+- After boot the map's per-state count runs only while its list is open; it used to read the whole card for minutes and slowed P25.
+- DIAG: on USB-C while charging, the usb-a port row no longer says there is no 5 V.
+- Screen rotation is right in both landscape orientations on the TFT.
+- Fixes in PARTY, the picker, SWEEP, LOCKER and SUB-GHZ.
+
 ## 3.2.1
 
 Update over Wi-Fi from UPDATE, or install `lakeshark-tdp4-3.2.1.zip` with the web flasher on terminalbay.com.

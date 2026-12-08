@@ -92,7 +92,7 @@ static void draw_dmr(tui_surface *sf, tui_rect area)
         {.label="HOLD", .value=s_dmr_filter.hold ? hold : "OFF", .key='h', .on=s_dmr_filter.hold != 0},
         ls_rsel_button(LS_RSEL_P25), ls_opt_button(&CTX_DMR),
     };
-    int bar_h = ls_tui_is_wide() ? 3 : 6;
+    int bar_h = ls_tui_is_wide() ? 3 : 10;
     if (bar_h > area.h) bar_h = area.h;
     s_dmr_bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
     tui_rect body = tui_rect_make(area.x, area.y, area.w, area.h - bar_h);
@@ -135,7 +135,7 @@ static void draw_dmr(tui_surface *sf, tui_rect area)
     }
     /* Only the dongle's C4FM path feeds the DMR watcher (app_p25.c); on the
        LR2021's I/Q nothing ever will, however long the receiver runs. */
-    snprintf(line, sizeof(line), "%s / slot unknown %u",
+    snprintf(line, sizeof(line), "%s / %u bursts with no slot",
              have ? "Watching symbols" : P25.lr_iq_active ? "DMR needs an SDR" : "Start C4FM receiver",
              (unsigned)s_dmr_snapshot.unknown_slot);
     ls_safe_line(sf, body, body.y + 15, line, LS_ATTR_DIM);

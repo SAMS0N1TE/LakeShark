@@ -40,6 +40,18 @@ extern Flag Carry;
  |___________________________________________________________________________|
 */
 
+/* LakeShark: every file but basicop2.cc gets the hot operators inline
+   (basic_op_inline.h, bit-exact); basicop2.cc keeps the reference ones. */
+#ifndef LS_BASICOP2_CC
+#include <stdint.h>
+#include "basic_op_inline.h"
+Word32 L_macNs (Word32 L_var3, Word16 var1, Word16 var2);
+Word32 L_msuNs (Word32 L_var3, Word16 var1, Word16 var2);
+Word32 L_add_c (Word32 L_var1, Word32 L_var2);
+Word32 L_sub_c (Word32 L_var1, Word32 L_var2);
+Word32 L_sat (Word32 L_var1);
+Word16 div_s (Word16 var1, Word16 var2);
+#else
 Word16 add (Word16 var1, Word16 var2);    /* Short add,           1   */
 Word16 sub (Word16 var1, Word16 var2);    /* Short sub,           1   */
 Word16 abs_s (Word16 var1);               /* Short abs,           1   */
@@ -80,6 +92,7 @@ Word32 L_abs (Word32 L_var1);            /* Long abs,              3  */
 Word32 L_sat (Word32 L_var1);            /* Long saturation,       4  */
 Word16 norm_s (Word16 var1);             /* Short norm,           15  */
 Word16 div_s (Word16 var1, Word16 var2); /* Short division,       18  */
-Word16 norm_l (Word32 L_var1);           /* Long norm,            30  */   
+Word16 norm_l (Word32 L_var1);           /* Long norm,            30  */
+#endif /* LS_BASICOP2_CC */
 
 

@@ -222,6 +222,15 @@ typedef struct {
     uint32_t p25_lcw_ok_count;
     uint32_t p25_lcw_fec_reject_count;
     bool lr_iq_requested, lr_iq_active;
+    /* The DMR page is up: the LR2021 path feeds the DMR watcher too. Only
+       then, because the watcher costs a seventh of the core that path has
+       (measured: p25_rx 52.7% to 67.1% of core 1) and the SDR path has room. */
+    volatile bool lr_dmr_listen;
+    /* `p25 lr fe old`: keep C4FM on the 240 kHz front end (the one Phase II
+       uses) instead of the direct 125k-to-48k one. Not saved. lr_fe_direct
+       is which one the stream is on now. */
+    volatile bool lr_fe_old;
+    bool lr_fe_direct;
     uint32_t lr_iq_good, lr_iq_bad, lr_iq_gaps, lr_iq_fifo_overruns, lr_iq_sample_rate;
     /* LR hops (start or retune to the first block of the new channel), per
        path: [0] narrow (P25's own capture), [1] wide (the shared session). */

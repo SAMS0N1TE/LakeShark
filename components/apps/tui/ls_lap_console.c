@@ -11,6 +11,8 @@
 #include "ls_app.h"
 #include "ls_lap.h"
 #include "ls_lap_api.h"
+#include "burst_trig.h"
+#include "ls_lap_burst.h"
 #include "ls_lap_radio.h"
 #include "ls_lap_service.h"
 #include "ls_lap_signature.h"
@@ -307,7 +309,7 @@ bool ls_lap_remove(const char *id, bool data, char *why, size_t cap) {
 }
 static int command(int argc, char **argv) {
     xSemaphoreTake(mutex, portMAX_DELAY);
-    char reply[160];
+    char reply[256];
     if (ls_lap_transfer_command(&s.transfer, argc, (const char *const *)argv, now(), reply,
                                 sizeof(reply))) {
         puts(reply);
@@ -331,6 +333,34 @@ static int command(int argc, char **argv) {
                    (unsigned long)v.stats.last_us, (unsigned long)v.stats.worst_us, (unsigned long)v.stats.over);
         }
         puts("APP OK svc end");
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "burst")) {   /* API 2.12: what stops a burst capture on LR2021 A */
+        ls_lap_burst_hw_gates(reply, sizeof(reply));
+        puts(reply);
+        ls_lap_burst_trig_stats(reply, sizeof(reply));
+        puts(reply);
+        goto done;
+    }
+    if (argc == 4 && !strcmp(argv[1], "burst") && !strcmp(argv[2], "flat")) {
+        int v = atoi(argv[3]);
+        if (v < 0 || v > 200) {
+            puts("APP ERR range flat takes 0..200 tenths of a dB (0 = off)");
+            goto done;
+        }
+        burst_trig_flat_tenths = v;
+        printf("APP OK burst flat=%d\n", v);
+        goto done;
+    }
+    if (argc == 4 && !strcmp(argv[1], "burst") && !strcmp(argv[2], "route")) {
+        if (strcmp(argv[3], "250") && strcmp(argv[3], "576") && strcmp(argv[3], "s1")) {
+            puts("APP ERR range route takes 250, 576 or s1");
+            goto done;
+        }
+        ls_lap_burst_a_s1 = argv[3][0] == 's';
+        ls_lap_burst_a_rate = argv[3][0] == '5' ? 576000u : 250000u;
+        printf("APP OK burst route=%s%lu (next LISTEN start)\n", ls_lap_burst_a_s1 ? "s1-" : "s0-",
+               (unsigned long)ls_lap_burst_a_rate);
         goto done;
     }
     if (argc == 3 && !strcmp(argv[1], "stop")) {
@@ -393,7 +423,7 @@ void ls_lap_console_register(void) {
     if (!ls_lap_start_worker())
         return;
     cancel(NULL); /* discard any interrupted transfer on boot */
-    const esp_console_cmd_t mod = {.command = "mod", .help = "Firmware modules: list | load <id> | fetch", .func = ls_mod_command};
+    const esp_console_cmd_t mod = {.command = "mod", .help = "Firmware modules: list | load <id> | fetch | put <id>, data <base64>, end", .func = ls_mod_command};
     esp_console_cmd_register(&mod);
     const esp_console_cmd_t cmd = {
         .command = "app", .help = LS_TXT(con_ls_lap_console_app_help, "Native SD apps: list|put|data|end|rm|info|rx"), .func = command};

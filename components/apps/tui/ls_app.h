@@ -116,7 +116,7 @@ int  ls_app_register(const ls_app_t *app);
 /* How many apps the directory holds: the built-in ones (about 40) and the
    card's (LS_LAP_MAX_APPS). The card's share one screen, so this is not the
    screen table's size (LS_TUI_MAX_SCREENS). */
-#define LS_APP_MAX 96
+#define LS_APP_MAX 160   /* ~43 built-in + 96 card + 8 SD apps, with room */
 
 /* Why a registration was refused. All negative, so `< 0` still means
    refused. */

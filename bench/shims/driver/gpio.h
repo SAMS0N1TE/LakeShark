@@ -36,6 +36,12 @@ typedef enum {
 
 esp_err_t gpio_set_pull_mode(gpio_num_t gpio, gpio_pull_mode_t pull);
 
+/* One pull at a time (ls_lora_hw_set_bus_pulls): nothing to hold on the host. */
+static inline esp_err_t gpio_pullup_en(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
+static inline esp_err_t gpio_pullup_dis(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
+static inline esp_err_t gpio_pulldown_en(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
+static inline esp_err_t gpio_pulldown_dis(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
+
 esp_err_t gpio_config(const gpio_config_t *config);
 esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level);
 int gpio_get_level(gpio_num_t gpio);

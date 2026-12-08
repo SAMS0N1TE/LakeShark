@@ -62,9 +62,10 @@ No socket descriptor is used: apps keep their six TCP and four UDP sockets.
 ESP-IDF's `ping_sock` was not used because it drops ICMP time-exceeded
 messages, which traceroute needs, and it starts a task per session.
 
-`LAP_NETIF_ETH` and `LAP_CAPTURE_ETH` are reserved for USB Ethernet. This
-firmware has no Ethernet interface: `lap_net_info(LAP_NETIF_ETH, ...)`
-returns `LAP_IO_ENOTSUP` with `kind` = `LAP_NETIF_NONE`.
+`lap_net_info(LAP_NETIF_ETH, ...)` reports the wired port (the T-Display-P4's
+RJ45, the Nano's, a USB adapter). A build without one returns `LAP_IO_ENOTSUP`
+with `kind` = `LAP_NETIF_NONE`. `LAP_NETIF_ACTIVE` is the cable when it holds
+the default route, else Wi-Fi. `LAP_CAPTURE_ETH` is still reserved.
 
 ## Simulator
 

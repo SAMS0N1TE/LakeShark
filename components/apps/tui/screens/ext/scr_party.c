@@ -1667,7 +1667,11 @@ static const char *const VIBE_N[PARTY_VIBES] = { "TAP", "DOUBLE", "TRIPLE", "LON
 #define STYLE_N LS_ALERT_NAMES            /* the shared words (ls_alert.h) */
 static const char *const GLYPH_N[] = { "@", "#", "$", "%", "&", "*", "+", "=", "?", "!", "A", "B", "C", "D", "E", "F",
                                         "G", "H", "J", "K", "M", "N", "P", "R", "S", "T", "V", "W", "X", "Y", "Z" };
-static const char *const PRESET_N[] = { "FLOCK + POLICE", "DRONES", "TRACKERS + FOLLOW", "VEHICLES", "SKIMMERS + HACKS", "EVERYTHING" };
+static const char *const PRESET_N[] = { "FLOCK + POLICE", "DRONES", "TRACKERS + FOLLOW", "VEHICLES", "SKIMMERS + HACKS", "EVERYTHING", "CUSTOM" };
+#define PRESETS 6                       /* party_preset_count(); CUSTOM is the row past them */
+/* The set a preset replaced, and whose: CUSTOM on the row brings it back. */
+static uint16_t s_own_send, s_own_recv;
+static const party_prof_t *s_own;
 
 enum { O_PROFILE = 1, O_SHARE, O_RATE, O_VEHICLE, O_MODE, O_AIR, O_FILES, O_NEAR, O_RSSI, O_QUIET, O_POCKET, O_NORTH,
        O_PRESET, O_GLYPH, O_COLOUR, O_QFROM, O_QTO,
@@ -1703,7 +1707,7 @@ static int o_get(const ls_opt_t *o)
     case O_QUIET: return p->quiet;
     case O_POCKET: return p->pocket;
     case O_NORTH: return p->north_up;
-    case O_PRESET: return 0;
+    case O_PRESET: return party_prof_preset_of(p);
     case O_GLYPH: { const char *g = strchr(GLYPHS, p->glyph); return g ? (int)(g - GLYPHS) : 0; }
     case O_COLOUR: { int ci = 0; while (ci < (int)sizeof(COLOURS) - 1 && COLOURS[ci] != p->colour) ci++; return ci; }
     }
@@ -1732,7 +1736,12 @@ static void o_set(const ls_opt_t *o, int v)
     case O_QUIET: p->quiet = (uint8_t)v; break;
     case O_POCKET: p->pocket = (uint8_t)(v & 3); ls_tui_pocket_auto(POCKET_MS[p->pocket]); break;
     case O_NORTH: p->north_up = (uint8_t)v; break;
-    case O_PRESET: party_prof_preset(p, v); say(party_preset_name(v)); break;
+    case O_PRESET:
+        if (party_prof_preset_of(p) == PRESETS) { s_own_send = p->send_mask; s_own_recv = p->recv_mask; s_own = p; }
+        if (v == PRESETS && s_own == p) { p->send_mask = s_own_send; p->recv_mask = s_own_recv; }
+        else party_prof_preset(p, v %= PRESETS);
+        say(PRESET_N[v]);
+        break;
     case O_GLYPH: p->glyph = (uint8_t)GLYPHS[v % (int)(sizeof(GLYPHS) - 1)]; break;
     case O_COLOUR: p->colour = COLOURS[v % (int)sizeof(COLOURS)]; break;
     }
@@ -1878,7 +1887,7 @@ static const ls_opt_t O_ROOT[] = {
     {.label = "GLYPH", .kind = LS_OPT_CYCLE, .arg = O_GLYPH, .names = GLYPH_N, .n = (int)(sizeof(GLYPH_N) / sizeof(GLYPH_N[0])), .get = o_get, .set = o_set},
     {.label = "COLOUR", .kind = LS_OPT_CYCLE, .arg = O_COLOUR, .names = COLOUR_N, .n = 7, .get = o_get, .set = o_set},
     {.label = "MY POSITION", .kind = LS_OPT_MENU, .sub = &C_POS},
-    {.label = "WATCH PRESET", .kind = LS_OPT_CYCLE, .arg = O_PRESET, .names = PRESET_N, .n = 6, .get = o_get, .set = o_set},
+    {.label = "WATCH PRESET", .kind = LS_OPT_CYCLE, .arg = O_PRESET, .names = PRESET_N, .n = PRESETS + 1, .get = o_get, .set = o_set},
     {.label = "SEND FINDS", .kind = LS_OPT_MENU, .sub = &C_SENDS},
     {.label = "RECEIVE", .kind = LS_OPT_MENU, .sub = &C_RECVS},
     {.label = "ALERTS", .kind = LS_OPT_MENU, .sub = &C_STYLES},

@@ -67,9 +67,27 @@ __attribute__((unused)) static FILE *host_tmpfile(void)
 
 
 class CellReviewTest(unittest.TestCase):
+    _preview_built = False
+
+    @classmethod
+    def preview(cls):
+        """Link bench/out/cell/lssim-cell.exe once per run from this tree's sources.
+
+        Relinking it before each render test rewrote an exe the previous test
+        had just run; on Windows a scanner can still hold it, and the 3.4.0
+        gate lost one link that way with no output kept. A failure here now
+        carries cell_preview.py's own output."""
+        if cls._preview_built:
+            return
+        result = subprocess.run([shutil.which('python'), str(ROOT/'bench/tests/cell_preview.py')],
+                                text=True, capture_output=True)
+        if result.returncode:
+            raise AssertionError('cell_preview.py exited %d\n%s' % (
+                result.returncode, (result.stdout + result.stderr)[-4000:]))
+        cls._preview_built = True
+
     def test_rendered_summary_and_band_provenance(self):
-        subprocess.run([shutil.which('python'), str(ROOT/'bench/tests/cell_preview.py')],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.preview()
         out = ROOT/'bench/out/cell'
         exe = out/'lssim-cell.exe'
         def render(name, high=False, history=False, args=()):
@@ -102,8 +120,7 @@ class CellReviewTest(unittest.TestCase):
 
     def test_lte_scan_screen_bands_cells_ppm_and_real_motion(self):
         """The search screen shows what the worker found, and moves only with it."""
-        subprocess.run([shutil.which('python'), str(ROOT/'bench/tests/cell_preview.py')],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.preview()
         out = ROOT/'bench/out/cell'
         exe = out/'lssim-cell.exe'
         def render(name, scan, args=()):
@@ -149,8 +166,7 @@ class CellReviewTest(unittest.TestCase):
 
     def test_survey_chart_floor_b28_overload_and_gain(self):
         """A survey pass draws against its floor; B28, the clip warning and the gain show."""
-        subprocess.run([shutil.which('python'), str(ROOT/'bench/tests/cell_preview.py')],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.preview()
         out = ROOT/'bench/out/cell'
         exe = out/'lssim-cell.exe'
         def render(name, env_extra, args=()):
@@ -179,7 +195,7 @@ class CellReviewTest(unittest.TestCase):
         compared = render('survey-b28hi-compared', {'CELL_SURVEY': '10', 'CELL_COMPARED': '1'}, args=pick(10))
         self.assertIn('- baseline', compared)
         clipped = render('survey-overload', {'CELL_SURVEY': '10', 'CELL_OVERLOAD': '1'}, args=pick(10))
-        self.assertIn('RTL overloaded at 786 MHz - lower gain', clipped)
+        self.assertIn('RTL overloaded at 786 MHz: O, lower RTL GAIN', clipped)   # where the gain is
         gain = render('survey-gain', {'CELL_SURVEY': '9', 'CELL_COMPARED': '1', 'CELL_GAIN_TENTHS': '197'}, args=pick(9))
         self.assertIn('| 19.7 dB', gain)
         self.assertNotIn('29.7 dB', render('survey-b28lo', {'CELL_SURVEY': '9'}, args=pick(9)))
@@ -195,6 +211,27 @@ class CellReviewTest(unittest.TestCase):
             self.assertIn(text, channels)
         page2 = render('high-channels-2', {'CELL_HIGH': '1'}, args=('-k', 'b', '-x', '13:42'))   # PAGE DN
         self.assertIn('785.500 MHz', page2)
+
+    def test_busy_receiver_offers_radios(self):
+        """A pass that failed on a busy RTL says where to free it: RADIOS, by tap or x."""
+        self.preview()
+        out = ROOT/'bench/out/cell'
+        exe = out/'lssim-cell.exe'
+        def render(name, message, args=()):
+            env = {k: v for k, v in os.environ.items() if not k.startswith('CELL_')}
+            if message: env['CELL_MESSAGE'] = message
+            result = subprocess.run([str(exe), 'cell', '-f', '4', '-d', '-o', str(out/(name+'.bmp')), *args],
+                                    env=env, text=True, capture_output=True, check=True)
+            return result.stdout.splitlines()
+        busy = 'Sweep failed: busy; no comparison'
+        rows = render('busy-p', busy)
+        y = next(i for i, l in enumerate(rows) if 'RADIOS: who has the RTL  x' in l)
+        row = int(rows[y][:4]); col = rows[y].index('RADIOS') - 4
+        self.assertIn('RADIOS', render('busy-tap', busy, ('-x', '%d:%d,~2' % (col, row)))[2])
+        self.assertIn('RADIOS', render('busy-x', busy, ('-k', 'x'))[2])
+        self.assertTrue(any('RADIOS: who has the RTL' in l for l in render('busy-l', 'LTE receiver: busy', ('-l',))))
+        self.assertFalse(any('RADIOS:' in l for l in render('idle', None)))
+        self.assertIn('CELL WATCH', render('idle-x', None, ('-k', 'x'))[2])
 
     def test_full_iq_and_sweep_compile(self):
         compiler = shutil.which('gcc') or shutil.which('cc')

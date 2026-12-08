@@ -466,6 +466,11 @@ esp_err_t ls_lora_send(const uint8_t *data, size_t len);
 
 /* True once the in-flight transmit has finished (or timed out). Poll it. */
 bool      ls_lora_send_done(void);
+/* Burst mode: the radio's BUSY waits spin instead of sleeping a scheduler
+   tick (packet senders that care about the gap between packets). Off by
+   default; the caller turns it off again. */
+void      ls_lora_set_burst_mode(bool on);
+uint32_t  ls_lora_busy_tick_waits(void);   /* BUSY waits that slept a tick, since boot */
 
 /* Non-blocking receive. Returns the packet length, 0 when nothing arrived,
    negative on a CRC or header error. `rssi_dbm` and `snr_db` are filled on a

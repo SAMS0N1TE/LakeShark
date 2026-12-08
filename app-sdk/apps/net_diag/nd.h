@@ -42,6 +42,7 @@ void nd_plot(int x, int y, int w, int h, const float *v, int n, float lo, float 
 
 void nd_say(const char *fmt, ...);
 const char *nd_err(int e);
+bool nd_has_cable(void);                /* a wired port answers lap_net_info (not on Wi-Fi-only firmware) */
 void nd_ms_text(char *out, size_t cap, int32_t us);
 bool nd_parse_ip(const char *s, uint32_t *out);
 void nd_ask(int what);                  /* a text dialog for one of the ND_ASK_* targets */
@@ -59,7 +60,8 @@ void nd_pulse_leave(void);
 void nd_pulse_draw(int y);              /* fits itself to the area */
 void nd_pulse_toggle(void);
 void nd_pulse_clear(void);
-bool nd_pulse_running(void);
+bool nd_pulse_running(void);           /* pings out right now */
+bool nd_pulse_paused(void);            /* PAUSE pressed: the key reads RUN */
 int nd_pulse_last_event(uint32_t *at);  /* 0 none, 1 reply, -1 timeout; for the header aerial */
 
 /* DNS RACE (nd_dns.c) */

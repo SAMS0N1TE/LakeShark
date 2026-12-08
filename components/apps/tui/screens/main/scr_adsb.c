@@ -29,6 +29,7 @@
 #include "ls_lora.h"
 #include "apps/adsb/adsb_app.h"
 #include "apps/adsb/adsb_state.h"
+#include "radio/radio_endpoint.h"
 #include "apps/adsb/uat_weather.h"
 #include "core/perf.h"
 #include "core/settings.h"
@@ -65,6 +66,11 @@ typedef struct { int16_t x, y; uint32_t icao; } radar_plot_t;
 EXT_RAM_BSS_ATTR static radar_plot_t s_plot[ADSB_MAX_TRACKED];
 static int s_nplot;
 static tui_rect s_nav[3];
+/* The receiver waiting on a radio another app has: who, and a key to
+   RADIOS, where that app's STOP is (scr_radios.c). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
+void ls_radios_open(void) __attribute__((weak));
+static tui_rect s_radios_key;
 static uint32_t s_row_icao[ADSB_MAX_TRACKED];
 static int s_rows;
 
@@ -115,7 +121,18 @@ static void draw_altitude_trend(tui_surface *sf, tui_rect r,
 
     if (hi - lo < 200) { const int mid = (hi + lo) / 2; lo = mid - 100; hi = mid + 100; }
 
-    const int n = r.w < 32 ? r.w : 32;
+    /* The scale, right of the bars where the 32 reports leave room: without
+       it the chart said "climbing" but never from what to what. */
+    int n = r.w < 32 ? r.w : 32;
+    if (r.w - n < 10 && r.w >= 8 + 10) n = r.w - 10;   /* narrow: make the room */
+    if (r.w - n >= 10 && r.h >= 2) {
+        char t[16];
+        const uint8_t at = TUI_ATTR(TUI_CYAN, TUI_BLACK);
+        snprintf(t, sizeof(t), "%d ft", hi);
+        tui_put_str(sf, r, r.x + n + 1, r.y, t, at);
+        snprintf(t, sizeof(t), "%d ft", lo);
+        tui_put_str(sf, r, r.x + n + 1, r.y + r.h - 1, t, at);
+    }
     const int span = hi - lo;
     for (int x = 0; x < n; x++) {
         /* Oldest to newest, left to right. `head` is where the NEXT sample
@@ -207,11 +224,22 @@ static void draw_detail(tui_surface *sf, tui_rect area,
     int row = 1;
     snprintf(buf, sizeof(buf), "%.8s", a->callsign[0] ? a->callsign : "unknown");
     ls_kv(sf, area, row++, "CALLSIGN", buf, val);
-    LS_SNPRINTF(t_scr_adsb_s_q_u_1090, buf, sizeof(buf), "%s q%u 1090:%llds UAT:%llds",
-        adsb_state_source_label(a, now), a->uat_qualifier,
-        (long long)((a->sources & 1) ? (now - a->source_seen_us[0]) / 1000000 : -1),
-        (long long)((a->sources & 2) ? (now - a->source_seen_us[1]) / 1000000 : -1));
-    ls_kv(sf, area, row++, "SOURCE", buf, val);
+    /* How long ago each link last heard it, and only the links that did:
+       a link that never heard it printed as "-1s", and the UAT address
+       qualifier means nothing on a 1090-only aircraft. */
+    {
+        char m[24] = "", u[28] = "", line[56];
+        if (a->sources & 1)
+            snprintf(m, sizeof(m), "1090 %ds ago", (int)((now - a->source_seen_us[0]) / 1000000));
+        if (a->sources & 2)
+            snprintf(u, sizeof(u), "UAT %ds ago q%u",
+                     (int)((now - a->source_seen_us[1]) / 1000000), (unsigned)a->uat_qualifier);
+        if (m[0] || u[0])
+            snprintf(line, sizeof(line), "%s%s%s", m, m[0] && u[0] ? "  " : "", u);
+        else
+            snprintf(line, sizeof(line), "%s", adsb_state_source_label(a, now));
+        ls_kv(sf, area, row++, "SOURCE", line, val);
+    }
 
     /* Right under the name, because "what is it" is the next
        question. Dim until an identification has said. */
@@ -326,7 +354,7 @@ static bool radar_center(double *lat, double *lon, bool *live)
 static ls_rsel_radio_t adsb_in_use(void)
 {
     if (adsb_active_source() == ADSB_SRC_DUAL) return LS_RSEL_ADSB_DUAL;
-    if (adsb_active_source() == ADSB_SRC_LORA) return LS_RSEL_LORA;
+    if (adsb_active_source() == ADSB_SRC_LORA || adsb_active_source() == ADSB_SRC_LRDUAL) return LS_RSEL_LORA;
     return ls_rsel_sdr_held_by("adsb");
 }
 
@@ -790,13 +818,38 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
         if (s_rows < ADSB_MAX_TRACKED) s_row_icao[s_rows++] = adsb_state_key(a);
         row++;
     }
+    int how_y = list.y + 5;
     if (!active) {
         /* No dongle: say so plainly, with the tap onto the LoRa chip where
            it hears Mode S (the LR2021), instead of the receiver's word. */
         if (!ls_rsel_sdr_missing_draw(sf, list, list.x + 2, list.y + 3, list.w - 4, 2,
-                                      LS_RSEL_ADSB, NULL))
-            tui_put_str(sf, list, list.x + 2, list.y + 3, adsb_receiver_status(),
-                        stale);
+                                      LS_RSEL_ADSB, NULL)) {
+            const char *st = adsb_receiver_status();
+            /* "radio busy: retrying" named nobody and offered nothing: it
+               retried forever while another app kept the dongle. */
+            const bool held = (strstr(st, "busy") && strncmp(st, "decoder", 7)) ||
+                              strstr(st, "requested elsewhere");
+            char who[24] = "";
+            if (held && ls_radios_holder) {
+                static const char *const ids[2] = { LS_RADIO_ENDPOINT_RTL_USB, LS_RADIO_ENDPOINT_HACKRF_USB };
+                for (int i = 0; i < 2 && !who[0]; i++)
+                    if (!ls_radios_holder(ids[i], who, sizeof(who))) who[0] = 0;
+            }
+            if (who[0]) snprintf(buf, sizeof(buf), "%.20s has the radio: waiting", who);
+            else snprintf(buf, sizeof(buf), "%s", st);
+            tui_put_str(sf, list, list.x + 2, list.y + 3, buf,
+                        held ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : stale);
+            if (held && ls_radios_open && list.h >= 16 && list.w >= 34) {
+                char t[40];
+                if (who[0]) snprintf(t, sizeof(t), " RADIOS: STOP %.12s  x ", who);
+                else snprintf(t, sizeof(t), " RADIOS: who has it  x ");
+                const tui_rect b = tui_rect_make(list.x + 2, list.y + 5, (int)strlen(t) + 2, 3);
+                tui_box(sf, b, NULL, TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+                tui_put_str(sf, b, b.x + 1, b.y + 1, t, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+                s_radios_key = b;
+                how_y = list.y + 9;
+            }
+        }
         /* An empty list, with room: what will fill it and how to help. */
         static const char *const HOW[] = {
             "Aircraft show here as heard on 1090 MHz;",
@@ -806,8 +859,8 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
             "as high and as clear of walls as it can go.",
             "F follows the nearest   R picks the radio",
         };
-        for (int i = 0; i < (int)(sizeof(HOW) / sizeof(HOW[0])) && list.y + 5 + i < list.y + list.h - 1; i++)
-            tui_put_str(sf, list, list.x + 2, list.y + 5 + i, ls_tr(HOW[i]),
+        for (int i = 0; i < (int)(sizeof(HOW) / sizeof(HOW[0])) && how_y + i < list.y + list.h - 1; i++)
+            tui_put_str(sf, list, list.x + 2, how_y + i, ls_tr(HOW[i]),
                         i == 5 ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
 
@@ -1122,7 +1175,7 @@ static void draw(tui_surface *sf, tui_rect area)
     traffic_sample(now);
 #if LS_TUI_HAS_COMPACT
     if (desk_layout()) {
-        s_list_rect = s_radar_rect = s_tools = tui_rect_make(0, -1, 0, 0);
+        s_list_rect = s_radar_rect = s_tools = s_radios_key = tui_rect_make(0, -1, 0, 0);
         s_nplot = 0;
         s_rows = 0;
         memset(s_nav, 0, sizeof(s_nav));
@@ -1140,6 +1193,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_rows = 0;
     memset(s_nav, 0, sizeof(s_nav));
     s_tools=tui_rect_make(0,-1,0,0);
+    s_radios_key = tui_rect_make(0, -1, 0, 0);
     if(area.h>=18 && area.w>=24) {
     /* MAP ONLY is V, for view: R is RADIO, as in every app. F is FOLLOW,
        which says beside it what the mini map is following. */
@@ -1251,6 +1305,7 @@ static bool key(ls_tk_t k, char ch)
     if(k==LS_TK_CHAR && (ch=='='||ch=='+'||ch=='-')) {zoom_by(ch=='-'?-1:1);return true;}
     if(k==LS_TK_CHAR && (ch=='f'||ch=='F')) {follow_set(ls_follow_next(follow_mode()));return true;}
     if(k==LS_TK_CHAR && (ch=='r'||ch=='R')) {ls_rsel_open(LS_RSEL_ADSB,radio_chosen);return true;}
+    if(k==LS_TK_CHAR && (ch=='x'||ch=='X') && s_radios_key.w && ls_radios_open) {ls_radios_open();return true;}
     if(k==LS_TK_CHAR && ls_opt_key(&CTX_ADSB,ch)) return true;
     if(k==LS_TK_CHAR && (ch=='v'||ch=='V')) {s_radar_only=!s_radar_only;s_detail=false;return true;}
     if(k==LS_TK_CHAR && (ch=='m'||ch=='M'||ch=='h'||ch=='H')) {
@@ -1336,6 +1391,7 @@ static bool touch(int col, int row)
             return key(i == 0 ? LS_TK_UP : i == 1 ? LS_TK_ENTER : LS_TK_DOWN, 0);
     if (s_detail) return true;
     if (ls_rsel_sdr_missing_touch(col, row, LS_RSEL_ADSB, radio_chosen, NULL)) return true;
+    if (s_radios_key.w && hit(s_radios_key, col, row) && ls_radios_open) { ls_radios_open(); return true; }
 
     if (hit(s_radar_rect, col, row)) {
         int cw = 10, ch = 17;

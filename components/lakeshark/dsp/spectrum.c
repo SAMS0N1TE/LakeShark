@@ -41,9 +41,9 @@ LS_COLD void spectrum_context_init(spectrum_t *s)
     s->ready = true;
 }
 
-static void fft512(spectrum_t *s, float *re, float *im)
+void spectrum_context_fft(spectrum_t *s, int n)
 {
-    const int n = SPEC_FFT_N;
+    float *re = s->re, *im = s->im;
 
     for (int i = 1, j = 0; i < n; i++) {
         int bit = n >> 1;
@@ -58,7 +58,7 @@ static void fft512(spectrum_t *s, float *re, float *im)
 
     for (int len = 2; len <= n; len <<= 1) {
         int half = len >> 1;
-        int step = n / len;
+        int step = SPEC_FFT_N / len;
         for (int i = 0; i < n; i += len) {
             for (int k = 0; k < half; k++) {
                 int   t  = k * step;
@@ -93,7 +93,7 @@ void spectrum_accum(const uint8_t *iq, int len)
 
 void spectrum_context_accum(spectrum_t *s)
 {
-    fft512(s, s->re, s->im);
+    spectrum_context_fft(s, SPEC_FFT_N);
 
     for (int i = 0; i < SPEC_FFT_N; i++)
         s->acc[i] += s->re[i] * s->re[i] + s->im[i] * s->im[i];

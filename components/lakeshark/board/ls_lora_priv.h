@@ -126,6 +126,16 @@ esp_err_t ls_lora_hw_capture_fast(bool enable);
 bool ls_lora_hw_capture_active(void);
 uint32_t ls_lora_hw_capture_hz(void);
 esp_err_t ls_lora_hw_capture_set_hz(uint32_t hz);
+/* One of the I/Q bus clocks (26.67, 20, 16, 13.33, 10, 8 MHz), and the next
+   one down from hz (0 at the bottom or for a clock not on the list). */
+bool ls_lora_hw_capture_hz_valid(uint32_t hz);
+/* Issue 34 diagnostics, RAM only: fast-mode frames by CPU registers or IDF
+   polled transactions; weak pulls on the radio bus pins. */
+void ls_lora_hw_set_fast_cpu(bool on);
+bool ls_lora_hw_fast_cpu(void);
+esp_err_t ls_lora_hw_set_bus_pulls(bool on);
+bool ls_lora_hw_bus_pulls(void);
+uint32_t ls_lora_hw_capture_hz_below(uint32_t hz);
 /* Long FIFO frames by DMA (true) or CPU registers. DMA syncs the cache, and
    esp_cache_msync holds one global mutex for the whole sync: a big display
    framebuffer sync on another task stalled a top-priority capture read for
@@ -149,11 +159,17 @@ bool ls_lora_hw_wait_not_busy(int timeout_ms);
    lock holder only; for sessions whose radio answers slowly but which have
    no microsecond deadline of their own (the chip down-converter). */
 esp_err_t ls_lora_hw_busy_sleep(bool on);
+/* The radio's interrupt line (port irq_gpio) as a wake-up: while on, each
+   rising edge counts and gives the calling task a notification. */
+esp_err_t ls_lora_hw_irq_wake(bool on);
+uint32_t  ls_lora_hw_irq_edges(void);
 int  ls_lora_hw_busy_level(void);
 /* A pulse on the part's NRESET and the wait for it to come back up, for a
    backend whose part has stopped taking commands. The part then holds none of
    what it was told; the backend reprograms it. Takes the lock itself. */
 esp_err_t ls_lora_hw_reset(void);
+esp_err_t ls_lora_hw_reset_long(unsigned low_ms, unsigned settle_ms);
+void ls_lora_hw_bus_snapshot(char *out, size_t n);
 
 /* ---- SX126x backend ------------------------------------------------------ */
 

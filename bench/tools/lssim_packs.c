@@ -60,7 +60,8 @@ void ls_location_get(ls_location_t *out)
     out->fix = out->have = out->state == LS_LOC_FIX;
     here_get(&out->lat, &out->lon);
     out->sats = 9; out->dim = 3; out->quality = 1;
-    snprintf(out->region, sizeof(out->region), "US-FL");
+    const char *rg = getenv("LSSIM_REGION");
+    snprintf(out->region, sizeof(out->region), "%s", rg && *rg ? rg : "US-FL");
 }
 ls_loc_src_t ls_location_here(double *lat, double *lon)
 {

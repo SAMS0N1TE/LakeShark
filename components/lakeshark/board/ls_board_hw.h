@@ -63,6 +63,19 @@ void ls_board_hw_antenna_tx_counts(uint32_t *moved, uint32_t *returned);
    goes wherever it is soldered. */
 bool ls_board_hw_antenna_is_external(void);
 
+/* What is fitted on each port (RADIOS > OPTIONS > ANTENNAS), and AUTO: the
+   switch then follows the frequency the LoRa chip tunes to, picking the port
+   whose antenna suits it. AUTO does nothing until both ports have a type. */
+enum { LS_ANT_NONE, LS_ANT_VHF, LS_ANT_315, LS_ANT_433, LS_ANT_868, LS_ANT_915, LS_ANT_WIDE,
+       LS_ANT_TYPES };
+void ls_board_hw_antenna_set_types(int internal, int mmcx, bool autosw);
+int  ls_board_hw_antenna_type(int port);        /* 0 internal, 1 MMCX1 */
+bool ls_board_hw_antenna_auto(void);
+/* The port AUTO would pick for hz: 0 internal, 1 MMCX1, -1 no opinion. */
+int  ls_board_hw_antenna_pick(uint32_t hz);
+void ls_board_hw_antenna_follow(uint32_t hz);
+void ls_board_hw_antenna_refollow(void);
+
 #ifdef __cplusplus
 }
 #endif

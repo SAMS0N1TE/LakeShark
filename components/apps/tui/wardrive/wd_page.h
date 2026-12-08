@@ -24,6 +24,8 @@ extern const wd_page_t wd_page_hunt, wd_page_radio, wd_page_atlas;
 void wd_hunt_attach(void);
 /* MAP with the whole atlas on it (scr_wardrive.c), from ATLAS's ON MAP. */
 void wd_open_atlas_map(void);
+/* The speed unit WARDRIVE shows (OPTIONS > UNITS, or mph in the US/UK): true mph. */
+bool wd_units_mph(void);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,4 @@
-import os, pathlib, re, shutil, subprocess
+import os, pathlib, re, shutil, subprocess, time
 root=pathlib.Path(__file__).resolve().parents[2]
 out=root/'bench/out/cell'
 out.mkdir(parents=True,exist_ok=True)
@@ -131,6 +131,8 @@ void cell_monitor_init(void){
     if(getenv("CELL_LTE_HISTORY")){survey.lte=true;survey.band=0;cell_count=1;cells[0]=(cell_lte_t){.hz=881500000,.earfcn=2525,.pci=42,.hits=4,.sss=.9f,.rsrp10=CELL_NO_POWER};}
     if(getenv("CELL_LTE_SCAN"))seed_scan(getenv("CELL_LTE_SCAN"));
     if(getenv("CELL_SURVEY"))seed_survey((unsigned)atoi(getenv("CELL_SURVEY")));
+    /* CELL_MESSAGE: the worker's last word, e.g. "Sweep failed: busy; no comparison". */
+    if(getenv("CELL_MESSAGE"))snprintf(survey.message,sizeof(survey.message),"%s",getenv("CELL_MESSAGE"));
 }
 unsigned cell_monitor_cells(cell_lte_t *out,unsigned max){unsigned n=cell_count<max?cell_count:max;memcpy(out,cells,n*sizeof(cells[0]));return n;}
 void cell_monitor_set_full_scan(bool full){survey.gated=!full;}
@@ -191,4 +193,13 @@ flags=re.search(r'^\s*LINK_FLAGS = (.*)$',link_block,re.M)
 flags=flags.group(1).split() if flags else []
 (out/'link.rsp').write_text('\n'.join('"'+x.replace('\\','/')+'"' for x in objects+libs)+'\n-lm\n')
 # from the build directory: its link flags name files relative to it (link.d)
-subprocess.run([linker,*flags,'@'+str(out/'link.rsp'),'-o',str(out/'lssim-cell.exe')],check=True,cwd=str(build))
+# Link to a fresh name and swap it in: on Windows the exe a render just ran can
+# still be held for a moment, and ld cannot replace it in place.
+fresh=out/('lssim-cell.%d.exe'%os.getpid())
+subprocess.run([linker,*flags,'@'+str(out/'link.rsp'),'-o',str(fresh)],check=True,cwd=str(build))
+for attempt in range(20):
+    try:
+        os.replace(fresh,out/'lssim-cell.exe');break
+    except PermissionError:
+        if attempt==19:raise
+        time.sleep(.25)

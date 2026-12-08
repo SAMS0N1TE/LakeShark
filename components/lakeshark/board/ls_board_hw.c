@@ -25,6 +25,9 @@
 #if LS_HAS_IO_EXPANDER
 #include "ls_xl9535.h"
 #endif
+#ifdef LS_BOARD_XL_GPS_WAKE
+#include "settings.h"
+#endif
 
 static const char *TAG = "board_hw";
 
@@ -233,6 +236,76 @@ bool ls_board_hw_antenna_is_external(void)
 #endif
 }
 
+/* ---- what is on each port, and the switch following the tuned frequency ---- */
+
+static uint8_t s_ant_type[2];       /* [0] internal, [1] MMCX1: LS_ANT_* */
+static bool s_ant_auto;
+static uint32_t s_ant_hz;           /* the last frequency a driver tuned to */
+
+static const struct { uint32_t lo, hi, mid; } ANT_BAND[LS_ANT_TYPES] = {
+    [LS_ANT_VHF] = { 130000000u, 180000000u, 155000000u },
+    [LS_ANT_315] = { 300000000u, 330000000u, 315000000u },
+    [LS_ANT_433] = { 400000000u, 470000000u, 433920000u },
+    [LS_ANT_868] = { 850000000u, 880000000u, 868000000u },
+    [LS_ANT_915] = { 880000000u, 960000000u, 915000000u },
+};
+
+/* How well an antenna of type t suits hz: 3 in its band, 2 a wideband one,
+   below 1 by how far (in octaves) hz is from its band, 0 nothing fitted. */
+static float ant_fit(int t, uint32_t hz)
+{
+    if (t <= LS_ANT_NONE || t >= LS_ANT_TYPES) return 0.0f;
+    if (t == LS_ANT_WIDE) return 2.0f;
+    if (hz >= ANT_BAND[t].lo && hz <= ANT_BAND[t].hi) return 3.0f;
+    float r = (float)hz / (float)ANT_BAND[t].mid;
+    if (r < 1.0f) r = 1.0f / r;
+    float oct = 0.0f;
+    while (r >= 2.0f) { r *= 0.5f; oct += 1.0f; }
+    oct += r - 1.0f;
+    const float f = 1.0f - oct * 0.25f;
+    return f > 0.01f ? f : 0.01f;
+}
+
+void ls_board_hw_antenna_set_types(int internal, int mmcx, bool autosw)
+{
+    s_ant_type[0] = (uint8_t)(internal > 0 && internal < LS_ANT_TYPES ? internal : LS_ANT_NONE);
+    s_ant_type[1] = (uint8_t)(mmcx > 0 && mmcx < LS_ANT_TYPES ? mmcx : LS_ANT_NONE);
+    s_ant_auto = autosw;
+}
+int  ls_board_hw_antenna_type(int port) { return s_ant_type[port ? 1 : 0]; }
+bool ls_board_hw_antenna_auto(void) { return s_ant_auto; }
+
+int ls_board_hw_antenna_pick(uint32_t hz)
+{
+    if (!s_ant_auto || hz >= 1500000000u) return -1;
+    if (s_ant_type[0] == LS_ANT_NONE || s_ant_type[1] == LS_ANT_NONE) return -1;
+    const float fi = ant_fit(s_ant_type[0], hz), fe = ant_fit(s_ant_type[1], hz);
+    if (fi == fe) return -1;
+    return fe > fi ? 1 : 0;
+}
+
+/* Called by the LoRa drivers as they retune, before any transmit starts, so
+   it never moves a transmit in flight; one expander write, only on a change. */
+void ls_board_hw_antenna_follow(uint32_t hz)
+{
+    s_ant_hz = hz;
+#ifdef LS_BOARD_XL_RF_SW_VCTL
+    const int p = ls_board_hw_antenna_pick(hz);
+    if (p < 0 || (p != 0) == s_ant_external || s_tx_moved) return;
+    if (ls_xl9535_out(LS_BOARD_XL_RF_SW_VCTL, !p) == ESP_OK) s_ant_external = p != 0;
+#else
+    (void)hz;
+#endif
+}
+
+/* After the types or AUTO change: the port for where the radio is now, through
+   the locked path, so a transmit in flight keeps its route. */
+void ls_board_hw_antenna_refollow(void)
+{
+    const int p = s_ant_hz ? ls_board_hw_antenna_pick(s_ant_hz) : -1;
+    if (p >= 0 && (p != 0) != ls_board_hw_antenna_is_external()) (void)antenna_select(p != 0);
+}
+
 esp_err_t ls_board_hw_touch_reset(void)
 {
 #if LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_TOUCH_RST)
@@ -286,9 +359,11 @@ esp_err_t ls_board_hw_early_init(void)
 #ifdef LS_BOARD_XL_GPS_WAKE
     /* The L76K's WAKE_UP: low is standby. The vendor drives it high as an
        output; left an input, its level is whatever the board's resistors
-       make it. Not fatal: nothing at boot needs the GPS. */
+       make it. Driven as Settings > GPS says: high woke the module on every
+       boot with GPS Off, and nothing put it back. Not fatal: nothing at
+       boot needs the GPS. */
     {
-        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, true);
+        const esp_err_t wake = ls_xl9535_out(LS_BOARD_XL_GPS_WAKE, settings_peek_gps_on());
         if (wake != ESP_OK)
             ESP_LOGW(TAG, "GPS wake: %s", esp_err_to_name(wake));
     }

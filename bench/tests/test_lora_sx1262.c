@@ -579,6 +579,8 @@ bool settings_get_lr_tcxo(void) { return true; }
 bool settings_get_lr_dcdc(void) { return false; }
 int32_t settings_get_lr_fcorr_ppb(void) { return 0; }
 bool settings_set_lr_fcorr_ppb(int32_t ppb) { (void)ppb; return true; }
+uint32_t settings_get_lr_spi_hz(void) { return 0; }
+bool settings_set_lr_spi_hz(uint32_t hz) { (void)hz; return true; }
 /* Where the LoRa radio is wired (ls_lora_port.c): nothing saved unless a test saves it. */
 static uint64_t fk_port_a, fk_port_b;
 static bool fk_port_have;

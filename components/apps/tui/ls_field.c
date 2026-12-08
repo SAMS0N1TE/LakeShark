@@ -319,7 +319,8 @@ static void detected(int64_t now, uint32_t frequency, float rssi, float snr, boo
     s_live.detections[0]=(ls_field_detection_t){now,frequency,rssi,snr,heading,mesh};
     if(s_live.detection_count<LS_FIELD_DETECTIONS)s_live.detection_count++;
     if(isfinite(heading) && isfinite(rssi)) {
-        int bin=(int)(fmodf(heading+360,360)/10);
+        /* Nearest bin: LABS draws bin k at exactly 10k degrees. */
+        int bin=(int)lroundf(fmodf(heading+360,360)/10)%36;
         s_live.bearing[bin]=rssi;
         if(s_live.bearing_count[bin]<UINT16_MAX)s_live.bearing_count[bin]++;
     }
@@ -971,8 +972,12 @@ void ls_field_step(void)
                 ps.frequency = s_live.config.freq_hz;
                 ps.rssi = rssi; ps.snr = snr;
                 ps.radio_valid = ps.signal_valid = true;
-                if (save_packet(&ps, packet, n)) record_packets++;
+                /* The journal task and the UI change these under the lock. */
+                const bool saved = save_packet(&ps, packet, n);
+                lock();
+                if (saved) record_packets++;
                 else { record_errors++; s_record = false; s_live.recording = false; }
+                unlock();
             }
         } else if (n < 0) { s_live.bad++; if (paging_stream) pocsag_seam(s_pocsag); }
     }

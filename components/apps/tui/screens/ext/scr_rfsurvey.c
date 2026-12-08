@@ -563,7 +563,7 @@ static void channel_strip(tui_surface *sf, tui_rect a)
         char scale[24];
         snprintf(scale, sizeof(scale), "%.0f", hi);
         put(sf, a, a.x + a.w - 1 - (int)strlen(scale), a.y + 1, scale, LS_ATTR_FAINT);
-    }
+    } else put(sf, a, a.x + 1, base + 1, "bars rise after a pass; tap a number for its MHz", LS_ATTR_DIM);
     ls_dab_art_end();
 }
 
@@ -691,6 +691,9 @@ static void draw(tui_surface *sf, tui_rect area)
     ls_rfs_view(&s_v);
     const bool wide = ls_tui_is_wide();
     int bar_h = ls_btn_raised_height(area, 5);
+    /* Tall portrait: two rows of five-row keys; three-row ones cut RADIO
+       and BAND's values under a strip with rows to spare. */
+    if (!wide && area.h >= 48) bar_h = 10;
     tui_rect tool = tui_rect_make(0, -1, 0, 0);
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk() && area.h >= 14 && area.w >= 60) { desk_draw(sf, area); return; }

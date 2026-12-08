@@ -91,6 +91,14 @@ static void post(const ls_notice_t *n, bool alert)
 
 void ls_notify_post(const ls_notice_t *n) { post(n, true); }
 void ls_notify_post_quiet(const ls_notice_t *n) { post(n, false); }
+void ls_notify_post_hold(const ls_notice_t *n, int seconds)
+{
+    post(n, true);
+    if (n && seconds > 0) {
+        s_life = seconds * (SHOW_FRAMES / 6);
+        s_ttl = s_life;
+    }
+}
 
 void ls_seen_banner_poll(void);
 #pragma weak ls_seen_banner_poll

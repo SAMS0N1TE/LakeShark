@@ -10,7 +10,11 @@ extern "C" {
 
 typedef enum { LR20XX_IQ16, LR20XX_IQ8 } lr20xx_iq_format_t;
 typedef enum {
-    LR20XX_IQ_SOURCE2, LR20XX_IQ_SOURCE0_576, LR20XX_IQ_SOURCE1
+    LR20XX_IQ_SOURCE2, LR20XX_IQ_SOURCE0_576, LR20XX_IQ_SOURCE1,
+    /* Source 0 through the 192 kHz filter (code 26) at 250 kS/s: the tap
+       LR2021 B's capture uses. s0-576 holds total power steady; this one
+       is the bench check of whether code 26 does not. */
+    LR20XX_IQ_SOURCE0_250
 } lr20xx_iq_route_t;
 
 uint32_t lr20xx_iq_source1_rate(uint8_t code);

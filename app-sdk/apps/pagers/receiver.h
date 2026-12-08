@@ -5,6 +5,8 @@
 #include "decoder.h"
 extern struct pager_receiver {
     bool automatic, holding, replay;
+    bool waiting;   /* no I/Q radio free: every one is busy or absent */
+    bool ended;     /* the replay finished or failed */
     int mode, index, count, peak_db, error, gain, gaps;
     unsigned rate;
     uint32_t hz;

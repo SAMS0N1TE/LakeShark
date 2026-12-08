@@ -52,7 +52,7 @@ static void button(unsigned b) {
         if(!next)selected=first_row>visible?first_row-visible:0;
         return;
     }
-    if(b==0) { if(page)page=0;else opened=false;return; }
+    if(b==0) { if(page==4)page=2;else if(page)page=0;else opened=false;return; }   /* a delete question keeps the place */
     if(page==0) {
         if(b==1) { typing=true;ls_keyboard_open("SEARCH PLACES",query,63,typed); }
         if(b==2) { page=2;selected=0; }
@@ -105,14 +105,14 @@ void ls_place_search_draw(tui_surface *sf,tui_rect a) {
     ls_cells_snapshot(&view);
     if(view.action_done!=notice_done)notice[0]=0;
     if(typing) { const char *s=ls_keyboard_text();if(s && strcmp(s,query))typed(s);typing=ls_keyboard_active(); }
-    ls_panel_box(sf,a,jump?"MAP / SEARCH PLACES":page==2?"TILES / INSTALLED":page==3?"TILES / INFO":page==5?"TILES / DOWNLOAD PROGRESS":"TILES / SEARCH PLACES",TUI_CYAN);
+    ls_panel_box(sf,a,jump?"MAP / SEARCH PLACES":page==2||page==4?"TILES / INSTALLED":page==3?"TILES / INFO":page==5?"TILES / DOWNLOAD PROGRESS":"TILES / SEARCH PLACES",TUI_CYAN);
     const uint8_t ink=TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK);
     ls_btn_t btn[8]={{.label="BACK"},{.label="KEYBOARD",.value="F1"},{.label="INSTALLED",.value="F2"},{.label="SERVER",.value="F3"},{.label="INFO",.value="F4"},{.label="PROGRESS",.value="F5"},{.label="PREV"},{.label="NEXT"}};
     int nb=8;
     if(page==1) { nb=4;btn[1]=(ls_btn_t){.label="DOWNLOAD",.value="F1",.dim=!view.ready};btn[2]=(ls_btn_t){.label="< RADIUS",.dim=view.picked.kind!=3};btn[3]=(ls_btn_t){.label="RADIUS >",.dim=view.picked.kind!=3}; }
     if(page==2) { nb=5;btn[3]=(ls_btn_t){.label="PREV"};btn[4]=(ls_btn_t){.label="NEXT"};btn[1]=(ls_btn_t){.label="UPDATE",.value="F1"};btn[2]=(ls_btn_t){.label="DELETE",.value="F2"}; }
     if(page==3 || page==5)nb=1;
-    if(page==4) { nb=2;btn[1]=(ls_btn_t){.label="CONFIRM DELETE",.value="F1"}; }
+    if(page==4) { nb=2;btn[0].value="KEEP IT";btn[1]=(ls_btn_t){.label="CONFIRM DELETE",.value="F1"}; }
     int bh=ls_btn_raised_height(a,nb);
     tui_rect body=tui_rect_make(a.x+1,a.y+2,a.w-2,a.h-bh-4);
     unsigned count=page==2?view.library_count:view.count;

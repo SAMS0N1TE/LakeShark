@@ -24,6 +24,15 @@ else()
     list(FILTER LS_SRCS EXCLUDE REGEX "/lr_only_stubs\.c$")
 endif()
 
+# Radio B (second LR2021 on SPI3, radio/lrb) and the vendored MIT lr2021_iq
+# library it runs on: only in builds with CONFIG_LS_LRB.
+set(LS_LRB_INCLUDES "")
+if(CONFIG_LS_LRB)
+    list(APPEND LS_LRB_INCLUDES radio/lr2021_iq radio/lrb)
+else()
+    list(FILTER LS_SRCS EXCLUDE REGEX "/radio/(lr2021_iq|lrb)/")
+endif()
+
 # Apps kept in the internal app storage as firmware modules (apps/tui/ls_mod.h).
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/ls_modules.cmake)
 ls_modules_filter(LS_SRCS "components/lakeshark/")
@@ -50,6 +59,7 @@ idf_component_register(
         dsp
         rx
         ${LS_APP_INCLUDES}
+        ${LS_LRB_INCLUDES}
         nfc
     REQUIRES
         ls_textpack
@@ -160,6 +170,10 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
               # the health snapshot published at UI rate. About 7 KB.
               radio/tx_broker.c apps/p25/p25_tsbk.c apps/p25/scan_ctrl.c
               apps/p25/p25_health.c
+              # the LR2021 direct filter: its inner loop is the same 13
+              # instructions at -Os and -O2, the rest designs the table
+              # once. About 240 B.
+              apps/p25/p25_lr_direct.c
               # settings, console commands, NVS and SD stores, retry and
               # policy bookkeeping, the ADS-B demo: run on a command, a key
               # or a timer, never on a sample or a buffer.
@@ -173,7 +187,7 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
               # control and bookkeeping around the receivers (archive, scan
               # and mode control, USB descriptors, tones, speech): -Os saves
               # about 6 KB and none of it touches a sample.
-              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c radio/hackrf_radio.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c apps/p25/p25_lr_frontend.c)
+              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c radio/hackrf_radio.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c)
         list(REMOVE_ITEM LS_HOT_SRCS ${CMAKE_CURRENT_LIST_DIR}/${f})
     endforeach()
     # -mno-save-restore: the component is built with -msave-restore (root

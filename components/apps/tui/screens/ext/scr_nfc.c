@@ -45,10 +45,12 @@ static void draw(tui_surface *sf,tui_rect a){
  for(unsigned b=0;b<card.blocks;b++)if(previous_state[b]!=card.block_state[b]){previous_state[b]=card.block_state[b];block_changed[b]=now;}
  portrait=a.w<90;
  back=tui_rect_make(a.x,a.y+a.h-1,6,1);
- if(portrait && a.h>35){
+ /* Landscape gets the PREV / NEXT / BACK keys too: BACK was a one-row
+    [BACK] tag in the hint line there. */
+ if(!portrait || a.h>35){
   back.w=0;
   ls_btn_t nav[]={{"PREV","PAGE",',',false,!card.blocks||selected_block<page_size},{"NEXT","PAGE",'.',false,!card.blocks||page_first+page_size>=card.blocks},{"BACK","RADIOS",0,false,false}};
-  int nav_h=5;
+  int nav_h=portrait?5:4;
   ls_btn_bar_raised_slot(sf,tui_rect_make(a.x,a.y+a.h-nav_h,a.w,nav_h),nav,3,-1,LS_BTN_SLOT_WATERFALL);
   a.h-=nav_h;
  }
@@ -99,10 +101,10 @@ static void draw(tui_surface *sf,tui_rect a){
      char text[40],ascii[5];int pos=snprintf(text,sizeof(text),"%02X ",row*4);
      for(unsigned col=0;col<4;col++){unsigned b=row*4+col;bool valid=mask&(1u<<b);pos+=snprintf(text+pos,sizeof(text)-pos,valid?"%02X ":"?? ",data[b]);ascii[col]=valid?(data[b]>=32&&data[b]<127?data[b]:'.'):'?';}ascii[4]=0;
      snprintf(line,sizeof(line),"%s %s",text,ascii);
-     tui_put_str(sf,preview,preview.x+2,preview.y+3+row,line,LS_ATTR_DIM);
+     tui_put_str(sf,preview,preview.x+2,preview.y+2+row,line,LS_ATTR_DIM);
     }
-    tui_put_str(sf,preview,preview.x+2,preview.y+8,mask?"Parity + CRC verified":"No verified bytes",LS_ATTR_DIM);
-    tui_put_str(sf,preview,preview.x+2,preview.y+10,"?? = unknown bytes",LS_ATTR_DIM);
+    tui_put_str(sf,preview,preview.x+2,preview.y+7,mask?"Parity + CRC verified":"No verified bytes",LS_ATTR_DIM);
+    tui_put_str(sf,preview,preview.x+2,preview.y+8,"?? = unknown bytes",LS_ATTR_DIM);
    }
   }
  }
@@ -125,5 +127,5 @@ static bool key(ls_tk_t k,char c){
  if(c==','){page_move(-1);return true;}if(c=='.'){page_move(1);return true;}
  const char *p=c?strchr("irxvabsj",c):NULL;if(!p)return false;action(p-"irxvabsj");return true;
 }
-static bool touch(int x,int y){if(back.w && x>=back.x && x<back.x+back.w && y==back.y)return false;int i=ls_btn_hit(x,y);if(i>=0){action(i);return true;}if(portrait){i=ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL);if(i==2)return false;if(i>=0){page_move(i?1:-1);return true;}}if(!detail && x>=cells.x && y>=cells.y && x<cells.x+(int)(columns*cell_width) && y<cells.y+(int)(page_size/columns*cell_height)){unsigned b=page_first+(y-cells.y)/cell_height*columns+(x-cells.x)/cell_width;if(b<card.blocks){selected_block=b;focus=-1;}}return true;}
+static bool touch(int x,int y){if(back.w && x>=back.x && x<back.x+back.w && y==back.y)return false;int i=ls_btn_hit(x,y);if(i>=0){action(i);return true;}if(!back.w){i=ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL);if(i==2)return false;if(i>=0){page_move(i?1:-1);return true;}}if(!detail && x>=cells.x && y>=cells.y && x<cells.x+(int)(columns*cell_width) && y<cells.y+(int)(page_size/columns*cell_height)){unsigned b=page_first+(y-cells.y)/cell_height*columns+(x-cells.x)/cell_width;if(b<card.blocks){selected_block=b;focus=-1;}}return true;}
 const ls_tui_screen_t ls_scr_nfc={.name="NFC",.enter=enter,.draw=draw,.key=key,.touch=touch};

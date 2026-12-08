@@ -182,7 +182,7 @@ LS_CASE(each_job_takes_only_the_radios_that_can_run_it)
     LS_CHECK(ls_rsel_cant(LS_RSEL_LABS, LS_RSEL_SDR_RTL) != NULL);
     /* FIND aims everything but the two that cannot give a bearing. */
     LS_CHECK(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_BLE) == NULL);
-    LS_EQ_STR(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_NFC), "NFC reaches a few centimetres: hold the board to the tag");
+    LS_EQ_STR(ls_rsel_cant(LS_RSEL_FIND, LS_RSEL_NFC), "Reaches a few cm: hold it to the tag");
     LS_CHECK(ls_rsel_cant(LS_RSEL_FIND2, LS_RSEL_GPS) != NULL);
     /* Everything records something and shows something. */
     for (int r = 0; r < LS_RSEL_P25_SPLIT; r++) {
@@ -533,6 +533,13 @@ LS_CASE(a_job_only_a_dongle_can_do_keeps_the_dongle_rows)
     /* The LR2021 tunes the ACARS band itself since its range was measured. */
     fresh(false, false, 2);
     LS_CHECK(ls_rsel_cant(LS_RSEL_ACARS, LS_RSEL_LORA) == NULL);
+    /* And with no dongle plugged it is the radio ACARS falls back to, so
+       FREQS opens a 131 MHz entry instead of asking for an RTL-SDR. */
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_ACARS), LS_RSEL_LORA);
+    fresh(true, false, 2);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_ACARS), LS_RSEL_SDR_RTL);
+    fresh(false, false, 1);
+    LS_CHECK(ls_rsel_effective(LS_RSEL_ACARS) != LS_RSEL_LORA);
 }
 
 LS_CASE(the_fixed_radio_picker_hides_absent_dongles_too)

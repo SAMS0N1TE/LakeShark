@@ -4,6 +4,9 @@
    reset, chip detection). */
 #include "ls_lora.h"
 #include "ls_lora_priv.h"
+#include "ls_board_hw.h"
+/* RADIOS > ANTENNAS AUTO: the switch follows each retune (absent in host builds). */
+#pragma weak ls_board_hw_antenna_follow
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -287,6 +290,7 @@ static esp_err_t configure_lora(const ls_lora_cfg_t *cfg)
     b = PKT_TYPE_LORA;
     if ((err = cmd(OP_SET_PKT_TYPE, &b, 1, NULL, 0)) != ESP_OK) return err;
 
+    if (ls_board_hw_antenna_follow) ls_board_hw_antenna_follow(s_cfg.freq_hz);
     {   /* RF frequency in steps of Fxtal / 2^25, Fxtal = 32 MHz. */
         uint64_t steps = ((uint64_t)s_cfg.freq_hz << 25) / 32000000ull;
         uint8_t tx[5] = { OP_SET_RF_FREQ, (uint8_t)(steps >> 24),
@@ -794,7 +798,9 @@ static esp_err_t scan_tune(uint32_t hz)
     uint8_t tx[5] = { OP_SET_RF_FREQ, (uint8_t)(steps >> 24),
                       (uint8_t)(steps >> 16), (uint8_t)(steps >> 8),
                       (uint8_t)steps };
-    return xfer(tx, NULL, sizeof(tx));
+    const esp_err_t err = xfer(tx, NULL, sizeof(tx));
+    if (err == ESP_OK && ls_board_hw_antenna_follow) ls_board_hw_antenna_follow(hz);
+    return err;
 }
 
 /* LoRa receive moved in place (ls_lora_rx_retune). Standby on the crystal,

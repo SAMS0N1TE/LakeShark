@@ -1,9 +1,10 @@
 #include "p25_lr_frontend.h"
+#include "ls_cold.h"
 #include <math.h>
 #include <string.h>
 
 #define PI 3.14159265358979323846
-bool p25_lr_frontend_init(p25_lr_frontend_t *s, float center_hz, bool filtered)
+LS_COLD bool p25_lr_frontend_init(p25_lr_frontend_t *s, float center_hz, bool filtered)
 {
     if (!s || !isfinite(center_hz) || fabsf(center_hz) > 50000) return false;
     memset(s, 0, sizeof(*s));
@@ -50,9 +51,12 @@ size_t p25_lr_frontend_process(p25_lr_frontend_t *s, const uint8_t *iq,
     if (need == SIZE_MAX || need > capacity_pairs ||
         (bytes && !iq) || (need && !out)) return SIZE_MAX;
     size_t written = 0;
-    /* Decided once a call, not per sample: step is a double, and the P4
-       compares doubles in software. */
-    const bool mix = s->step != 0;
+    /* Decided once a call on the bits of step (+-0 is no mixing): step is a
+       double, the P4 compares doubles in software, and the compiler put
+       `step != 0` back inside the loop, 125,000 calls a second. */
+    uint64_t step_bits;
+    memcpy(&step_bits, &s->step, sizeof(step_bits));
+    const bool mix = (step_bits << 1) != 0;
     /* phase / 48 for every phase the resampler reaches, from the same
        division, so the output is unchanged. */
     static float weight[49];
@@ -69,14 +73,24 @@ size_t p25_lr_frontend_process(p25_lr_frontend_t *s, const uint8_t *iq,
         }
         if (s->filtered) {
             s->history[s->index][0] = i; s->history[s->index][1] = q;
-            v[0] = v[1] = 0;
-            unsigned pos = s->index;
-            for (unsigned t = 0; t < P25_LR_FRONTEND_TAPS; ++t) {
-                v[0] += s->taps[t]*s->history[pos][0];
-                v[1] += s->taps[t]*s->history[pos][1];
-                pos = pos ? pos-1 : P25_LR_FRONTEND_TAPS-1;
+            /* The newest sample back to the oldest, in two straight runs
+               (index down to 0, then the top of the ring down): the same
+               products in the same order as one wrapping walk, so the output
+               is bit for bit the same, without a wrap test on every tap.
+               This filter was most of P25's front end on an LR2021. */
+            const float *tap = s->taps;
+            const float (*h)[2] = s->history;
+            float a0 = 0, a1 = 0;
+            for (int pos = (int)s->index; pos >= 0; --pos, ++tap) {
+                a0 += *tap * h[pos][0];
+                a1 += *tap * h[pos][1];
             }
-            s->index = (s->index+1) % P25_LR_FRONTEND_TAPS;
+            for (int pos = P25_LR_FRONTEND_TAPS - 1; pos > (int)s->index; --pos, ++tap) {
+                a0 += *tap * h[pos][0];
+                a1 += *tap * h[pos][1];
+            }
+            v[0] = a0; v[1] = a1;
+            s->index = s->index + 1 < P25_LR_FRONTEND_TAPS ? s->index + 1 : 0;
         } else { v[0] = i; v[1] = q; }
         if (!s->have_previous) {
             out[2*written] = v[0]; out[2*written+1] = v[1]; written++;

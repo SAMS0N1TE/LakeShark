@@ -50,7 +50,8 @@ static void lssim_maps_split_transactions(void) {
     assert(cells_entry(id,&bytes,sha) && cells_present(id,bytes));
     assert(stat(CELLS_ROOT "cells/8-77-93.detail.ctile",&st));
     assert(!cells_download(6,"cells/8/77/93.detail.ctile","cells/8-77-93.detail.ctile",100,sha));
-    cells_states_dirty=true;cells_states_publish();cells_publish();
+    /* TILES is reading the list: the count runs only then. */
+    cells_states_asked=true;cells_states_dirty=true;cells_states_publish();cells_publish();
     /* detail_on remains field 10; field 11 is the appended outdated count. */
     char expected[256];
     snprintf(expected,sizeof(expected),"CO|Colorado|free|1|%llu|1|0|%llu|%llu|0|0\n",
@@ -67,7 +68,7 @@ static void lssim_maps_split_transactions(void) {
     steps=0;while(cw.queue_loaded && steps++<200) { if(dl.active)cells_download_step();else cells_queue_step(); }
     assert(!cw.queue_loaded && steps<200);
     assert(cells_entry(id+65536,&bytes,sha) && cells_present(id+65536,bytes));
-    cells_states_dirty=true;cells_states_publish();cells_publish();
+    cells_states_asked=true;cells_states_dirty=true;cells_states_publish();cells_publish();
     snprintf(expected,sizeof(expected),"CO|Colorado|free|1|%llu|1|0|%llu|%llu|1|0\n",
         (unsigned long long)cells_states[0].bytes,(unsigned long long)cells_states[0].base_bytes,
         (unsigned long long)cells_states[0].detail_bytes);
@@ -125,8 +126,10 @@ static void lssim_maps_transactions(void) {
     assert(cells_entry(1+77*256+93,&size,sha));assert(cells_present(1+77*256+93,size));
     assert(cells_present(1+77*256+93,size) && carto_host_read_bytes-read_before<32768);
     struct stat file_stat;assert(!stat(CELLS_ROOT "cells/8-77-93.ctile",&file_stat));assert(stat(CELLS_ROOT "cells/index.cci",&file_stat));
-    cells_states_dirty=true;cells_states_publish();cells_publish();
+    /* The count runs for a reader: TILES reads the list, the worker counts, TILES reads again. */
     static char rows[8192];assert(ls_cells_maps_text(0,rows,sizeof(rows)));
+    cells_states_dirty=true;cells_states_publish();cells_publish();
+    assert(ls_cells_maps_text(0,rows,sizeof(rows)));
     assert(strstr(rows,"NH|New Hampshire|free|1|") && strstr(rows,"CO|Colorado|free|1|"));
     assert(strstr(rows,"|1|1|"));float progress;assert(ls_cells_maps_progress(&progress) && progress==1);
     /* A second state owns the same cell. Removal must keep its bytes. */

@@ -1,0 +1,61 @@
+"""MESHTASTIC (store app): quality-of-life checks (lssim). CHAT says what the
+radio is doing, a tap on a dim key says why it is off, hints name MORE >
+OPTIONS, the strip says BACK when its middle goes back, cut hints fit."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+exe = str(Path(sys.argv[1]).resolve())
+bench = Path(__file__).resolve().parents[1]
+out = Path(os.environ.get('LSSIM_TEST_OUT', bench / "build-blocks/meshtastic-qol"))
+out.mkdir(parents=True, exist_ok=True)
+base = {k: v for k, v in os.environ.items() if not k.startswith(("LSSIM_", "LAPSIM"))}
+
+
+def grid(name, script="", *args):
+    return subprocess.check_output([exe, "lap", "-A", "40", "-f", "30", "-d", *args, "-o", str(out / (name + ".bmp"))],
+                                   env={**base, "LAPSIM": "meshtastic", "LAPSIM_SCRIPT": script},
+                                   text=True, cwd=out, stderr=subprocess.DEVNULL)
+
+
+def rows(g):
+    return [line[4:] for line in g.splitlines()[2:] if line[:4].strip().isdigit()]
+
+
+# CHAT's empty page says what the radio does, as the title bar does.
+g = grid("chat")
+assert "Listening on 906.875 MHz" in g and "LISTENING" in g, g
+g = grid("busy", "0:radio=none")
+assert "RADIO BUSY" in g and "Radio busy: RADIOS on the top bar" in g and "Listening on" not in g, g
+g = grid("scan", "10:key=5;12:key=g;14:key=1")
+assert "SCAN has the radio" in g and "Listening on" not in g, g
+print("PASS CHAT says busy / scanning / listening")
+
+# A tap on the dim SEND (TRANSMIT off) says why and where to turn it on.
+r = rows(grid("keys"))
+key_row = next(i for i, line in enumerate(r) if "SEND" in line and "QUICK" in line)
+col = r[key_row].index("SEND") + 1
+g = grid("tap-send", "", "-x", "%d:%d,~2" % (col, key_row))
+assert "SEND: TRANSMIT is off: MORE > OPTIONS > TRANSMIT" in g, g
+assert "Turn TRANSMIT on in MORE > OPTIONS to talk." in g and "(OPTIONS)" not in g, g
+print("PASS a dim key says why")
+
+# The strip's middle reads BACK over an open page, the tab count otherwise.
+g = grid("chats", "10:key=c")
+assert "CHATS" in g and "BACK" in g, g
+g = grid("langs", "10:key=6;11:key=x")
+assert ". LANGUAGES ." in g and "6/6" not in g, g
+g = grid("nodes", "10:key=2")
+assert "2/6" in g, g
+print("PASS the strip says BACK")
+
+# Hints that used to run past the panel edge fit inside it (portrait).
+for name, script, text in (("wpt", "10:key=3;11:key=j", "Mesh waypoints land here and on the MAP."),
+                           ("scanpage", "10:key=5", "PIN, ENTER or a 2nd tap: listen on one row."),
+                           ("map", "10:key=3", "Needs GPS or MORE > OPTIONS > POSITION")):
+    line = next(l for l in rows(grid(name, script)) if text in l)
+    assert line.rstrip().endswith("|") and line.index(text) + len(text) < len(line.rstrip()) - 1, line
+g = grid("tx")
+assert "tx0.0%" in g, g
+print("PASS hints fit, airtime is a percent")

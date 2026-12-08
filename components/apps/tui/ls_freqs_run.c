@@ -16,6 +16,7 @@
 #include "lakeshark_backend.h"
 #include "apps/fm/fm_hf.h"
 #include "ls_haptic.h"
+#include "ls_radio_select.h"
 #ifdef ESP_PLATFORM
 #include "esp_console.h"
 #include "freertos/FreeRTOS.h"
@@ -39,6 +40,40 @@ static const char *app_name(const char *id)
     return a ? a->name : id ? id : "";
 }
 
+int ls_freqs_hears(const ls_freq_t *e, const char **who)
+{
+    static char why[72];
+    const ls_freq_route_t r = ls_freq_route(e->mode, e->hz);
+    ls_rsel_job_t job = LS_RSEL_FM;
+    bool narrow = false;
+    switch (r.target) {
+    case LS_FR_FM:
+        job = e->mode == LS_FM_POCSAG ? LS_RSEL_PAGER : e->mode == LS_FM_ACARS ? LS_RSEL_ACARS : LS_RSEL_FM;
+        narrow = e->mode != LS_FM_WFM && e->mode != LS_FM_APT;
+        break;
+    case LS_FR_HF:
+        narrow = e->mode == LS_FM_AM;
+        break;
+    case LS_FR_P25:
+        job = LS_RSEL_P25;
+        break;
+    default:
+        if (who) *who = NULL;
+        return -1;
+    }
+    const ls_rsel_radio_t got = ls_rsel_hears(job, e->hz, narrow);
+    if (got != LS_RSEL_NONE) {
+        if (who) *who = ls_rsel_name(got);
+        return 1;
+    }
+    /* Said from the chip in the LoRa socket, which every board has. */
+    const char *cant = ls_rsel_absent(LS_RSEL_LORA) ? NULL : ls_rsel_cant(job, LS_RSEL_LORA);
+    if (cant) snprintf(why, sizeof(why), "%s: %s; an RTL-SDR hears it", ls_rsel_name(LS_RSEL_LORA), cant);
+    else snprintf(why, sizeof(why), "no radio here hears it; plug in an RTL-SDR");
+    if (who) *who = why;
+    return 0;
+}
+
 bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
 {
     const ls_freq_route_t r = ls_freq_route(e->mode, e->hz);
@@ -50,6 +85,13 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
     }
     if (!ls_app_by_id(r.app)) {
         snprintf(msg, n, "%s is not in this build", r.app);
+        return false;
+    }
+    /* Before anything moves: a frequency no radio on this board can hear
+       would open the app on silence and look like a dead channel. */
+    const char *who = NULL;
+    if (!ls_freqs_hears(e, &who)) {
+        snprintf(msg, n, "%s %s: %s", ls_freq_mode_name(e->mode), mhz, who);
         return false;
     }
     bool ok = true, opens = true;
@@ -64,6 +106,8 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
         a.v[0].s = r.arg;
         lakeshark_fm_frequency_lock(false);
         ok = ls_action_call("fm.submode", &a, NULL, LS_CAP_TUNE) == LS_ACT_OK;
+        /* The entry's bandwidth picks NFM's channel, 12.5 or 25 kHz. */
+        if (ok && e->mode == LS_FM_NFM && e->bw) fm_rx_set_filter_hz(FM_RX_NFM, e->bw * 100u);
         if (ok && e->mode != LS_FM_AIS) {
             a.v[0].kind = LS_VAL_INT;
             a.v[0].i = (long)e->hz;
@@ -77,6 +121,8 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
         int demod = FM_HF_AM;
         if (e->hz > 1766000000u) { ok = false; why = "FM tunes up to 1766 MHz"; break; }
         fm_hf_demod_parse(r.arg, e->hz, &demod);
+        /* The entry's bandwidth, to the nearest filter the mode has. */
+        if (e->bw) fm_rx_set_filter_hz(fm_rx_of_demod(demod), e->bw * 100u);
         fm_hf_tune(e->hz, demod);
         break;
     }
@@ -99,7 +145,8 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n)
     }
     if (ok && opens) open_app(r.app);
     if (!ok) snprintf(msg, n, "%s refused %s%s%s", app_name(r.app), mhz, why ? ": " : "", why ? why : "");
-    else snprintf(msg, n, "%s %s in %s%s%s", mhz, e->name, app_name(r.app), r.note ? "; " : "", r.note ? r.note : "");
+    else snprintf(msg, n, "%s %s in %s%s%s%s%s", mhz, e->name, app_name(r.app), who ? " on " : "", who ? who : "",
+                  r.note ? "; " : "", r.note ? r.note : "");
     return ok;
 }
 
@@ -324,10 +371,25 @@ int ls_freqs_command(int argc, char **argv)
         puts(msg);
         return ok ? 0 : 1;
     }
-    if (!strcmp(verb, "tune") && argc == 3) {
+    if (!strcmp(verb, "tune") && (argc == 3 || argc == 4)) {
         char *end;
         const long number = strtol(argv[2], &end, 10);
-        if (!strchr(argv[2], '.') && !*end && number > 0) {
+        /* `tune <MHz> <mode>`: that frequency in that mode, library or not
+           (FT8 at 915 MHz on the RTL in USB, say). Nothing goes into the
+           library, but like any tune the radio app keeps the mode and boots
+           into it: `mode <old>` puts the boot mode back. */
+        const int want_mode = argc == 4 ? ls_freq_mode_parse(argv[3]) : -1;
+        if (argc == 4 && want_mode < 0) { printf("freq tune: unknown mode %s\n", argv[3]); return 1; }
+        if (argc == 4 && !strchr(argv[2], '.') && !*end) { puts("freq tune <MHz> <mode> takes a frequency, not an entry number"); return 1; }
+        if (argc == 4) {
+            const double mhz = strtod(argv[2], &end);
+            if (end == argv[2] || mhz < 0.5 || mhz > 6000) { puts("freq tune <MHz> <mode>"); return 1; }
+            memset(&s_req, 0, sizeof(s_req));
+            s_req.hz = (uint32_t)(mhz * 1e6 + 0.5);
+            s_req.mode = (uint8_t)want_mode;
+            s_req.lat_e5 = s_req.lon_e5 = LS_FREQ_NOWHERE;
+            ls_freq_mhz_text(s_req.hz, s_req.name, sizeof(s_req.name));
+        } else if (!strchr(argv[2], '.') && !*end && number > 0) {
             w.want = (int)number;
             walk(LS_FREQS_ALL, &w);
             if (!w.done) { printf("No entry %ld; freq list numbers them\n", number); return 1; }
@@ -356,7 +418,7 @@ int ls_freqs_command(int argc, char **argv)
         return 0;
     }
     LS_PUTS(t_ls_freqs_run_usage, "freq banks | list [text] | save <MHz> <mode> <name...> | import <path> |\n"
-            "     export <bank|all|builtin> <path.csv|path.lscan> | tune <number|MHz>");
+            "     export <bank|all|builtin> <path.csv|path.lscan> | tune <number|MHz> | tune <MHz> <mode>");
     return 1;
 }
 

@@ -29,7 +29,7 @@
 static const char *const MODES[LS_FM__COUNT] = {
     "NFM", "WFM", "AM", "USB", "LSB", "CW", "P25", "DMR", "NXDN", "TETRA", "DSTAR",
     "YSF", "FSK", "OOK", "LORA", "ADSB", "AIS", "APRS", "POCSAG", "ACARS", "VDL2",
-    "APT", "LRPT", "GPS", "IRIDIUM", "LTE",
+    "APT", "LRPT", "GPS", "IRIDIUM", "LTE", "SAM", "DSB",
 };
 
 const char *ls_freq_mode_name(int mode)
@@ -42,8 +42,8 @@ int ls_freq_mode_parse(const char *text)
     /* What CHIRP, gqrx, SDR++ and people typing call the same things. */
     static const struct { const char *alias; uint8_t mode; } ALIAS[] = {
         { "FM", LS_FM_NFM }, { "NBFM", LS_FM_NFM }, { "NARROW FM", LS_FM_NFM },
-        { "WBFM", LS_FM_WFM }, { "NAM", LS_FM_AM }, { "AM-SYNC", LS_FM_AM },
-        { "SAM", LS_FM_AM }, { "DSB", LS_FM_AM }, { "CW-L", LS_FM_CW }, { "CW-U", LS_FM_CW },
+        { "WBFM", LS_FM_WFM }, { "NAM", LS_FM_AM }, { "AM-SYNC", LS_FM_SAM },
+        { "CW-L", LS_FM_CW }, { "CW-U", LS_FM_CW },
         { "NCW", LS_FM_CW }, { "CWR", LS_FM_CW }, { "DV", LS_FM_DSTAR }, { "D-STAR", LS_FM_DSTAR },
         { "DN", LS_FM_YSF }, { "C4FM", LS_FM_YSF }, { "ADS-B", LS_FM_ADSB },
         { "RTTY", LS_FM_FSK }, { "GFSK", LS_FM_FSK }, { "ASK", LS_FM_OOK }, { "VDL", LS_FM_VDL2 },
@@ -421,7 +421,7 @@ static int lscan_line(reader_t *r, char *line, ls_freq_t *e)
 static void sdrpp(const char *p, const char *end, const char *group, ls_freq_sink_t sink,
                   void *ctx, ls_freq_tally_t *t)
 {
-    static const uint8_t SDRPP_MODE[8] = { LS_FM_NFM, LS_FM_WFM, LS_FM_AM, LS_FM_AM,
+    static const uint8_t SDRPP_MODE[8] = { LS_FM_NFM, LS_FM_WFM, LS_FM_AM, LS_FM_DSB,
                                            LS_FM_USB, LS_FM_CW, LS_FM_LSB, LS_FM_NFM };
     enum { DEPTH = 8, KEY = 32 };
     char key[DEPTH][KEY], pending[KEY] = "";
@@ -676,6 +676,8 @@ ls_freq_route_t ls_freq_route(int mode, uint32_t hz)
     case LS_FM_ACARS:  return (ls_freq_route_t){ LS_FR_FM, "fm", "acars", NULL };
     case LS_FM_AIS:    return (ls_freq_route_t){ LS_FR_FM, "fm", "ais", "AIS listens on both channels at once" };
     case LS_FM_AM:     return (ls_freq_route_t){ LS_FR_HF, "fm", "am", NULL };
+    case LS_FM_SAM:    return (ls_freq_route_t){ LS_FR_HF, "fm", "sam", NULL };
+    case LS_FM_DSB:    return (ls_freq_route_t){ LS_FR_HF, "fm", "dsb", NULL };
     case LS_FM_USB:    return (ls_freq_route_t){ LS_FR_HF, "fm", "usb", NULL };
     case LS_FM_LSB:    return (ls_freq_route_t){ LS_FR_HF, "fm", "lsb", NULL };
     case LS_FM_CW:     return (ls_freq_route_t){ LS_FR_HF, "fm", "cw", NULL };

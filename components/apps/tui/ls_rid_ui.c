@@ -202,7 +202,13 @@ static void draw_body(tui_surface *sf,tui_rect a,int64_t now) {
     ls_panel_box(sf,list_area,"HEARD DRONES",TUI_CYAN);
     snprintf(s,sizeof(s),ls_tr("ID / RANGE / RSSI / AGE  [%s]"),ls_tr(SORT[sort])); line(sf,list_area,1,s,LS_ATTR_DIM);
     rows=(list_area.h-3)/3; if(rows<1) rows=1;
-    if(!count) { line(sf,list_area,3,receiver()==LS_RID_RX_LISTENING?"Listening for Remote ID...":receiver_name(),WHITE); line(sf,list_area,5,LS_TEXT(t_ls_rid_ui_r_receive_o_receiver, "R Receive / O receiver options"),LS_ATTR_DIM); return; }
+    if(!count) {
+        const bool on=receiver()==LS_RID_RX_LISTENING;
+        line(sf,list_area,3,on?"Listening for Remote ID...":receiver_name(),WHITE);
+        /* Not listening: a tap here starts it (touch below), as R does. */
+        line(sf,list_area,5,on?"O receiver options":"Tap here or R to receive / O options",on?LS_ATTR_DIM:INK(TUI_YELLOW|TUI_BRIGHT));
+        return;
+    }
     int start=pick/rows*rows;
     for(int i=start;i<count && i<start+rows;i++) {
         ls_rid_drone_t *d=&view[order[i]]; int r=3+(i-start)*3; char range[24];
@@ -234,6 +240,7 @@ bool ls_rid_touch(int x,int y) {
     if(b==1 || b==2) {return ls_rid_key(LS_TK_CHAR,b==1?(receiver()==LS_RID_RX_LISTENING?'[':'r'):']');}
     if(b==3) {ls_opt_open(&CTX);return true;}
     if(!detail && x>=list_area.x && x<list_area.x+list_area.w && y>=list_area.y+3 && y<list_area.y+list_area.h) {
+        if(!count && receiver()!=LS_RID_RX_LISTENING) {receive_start(NULL);return true;}
         int i=pick/rows*rows+(y-list_area.y-3)/3;
         if(i<count) {pick=i;open_detail();} return true;
     }
@@ -241,6 +248,8 @@ bool ls_rid_touch(int x,int y) {
 }
 bool ls_rid_touch_body(int x,int y) {
     if(!detail && x>=list_area.x && x<list_area.x+list_area.w && y>=list_area.y+3 && y<list_area.y+list_area.h) {
+        /* Empty and not listening: the box says "Tap here ... to receive". */
+        if(!count && receiver()!=LS_RID_RX_LISTENING) {receive_start(NULL);return true;}
         int i=pick/rows*rows+(y-list_area.y-3)/3;
         if(i<count) {pick=i;open_detail();} return true;
     }

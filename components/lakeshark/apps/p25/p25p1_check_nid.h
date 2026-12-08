@@ -15,6 +15,9 @@ int check_NID_ec(char* bch_code, int* new_nac, char* new_duid, unsigned char par
  * NAC and DUID (0 to 15). */
 int nid_distance(const char* bch_code, int nac, int duid);
 
+/* The 63-bit BCH codeword of a NID, in the order dsd_frame.c gathers it. */
+void p25_nid_encode(int nac, int duid, char cw[63]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -162,6 +162,10 @@ LS_CASE(signal_detections_require_new_packets_and_have_a_fixed_capacity)
     LS_EQ_UINT(state.detections[0].frequency,910525000);
     LS_CHECK(state.detections[0].observed_us>state.detections[1].observed_us);
     unsigned dots=0;for(int i=0;i<36;i++)dots+=state.bearing_count[i];LS_EQ_UINT(dots,12);
+    /* Bin k is drawn at 10k degrees, so a heading lands in the nearest bin. */
+    LS_CHECK(isfinite(state.detections[0].heading));
+    {const int near=(int)lroundf(fmodf(state.detections[0].heading+360,360)/10)%36;
+     LS_EQ_UINT(state.bearing_count[near],12);}
     mesh_received=0;ls_shim_time_advance(100000);ls_field_step();ls_field_snapshot(&state);
     LS_EQ_UINT(state.detection_count,LS_FIELD_DETECTIONS);
 }

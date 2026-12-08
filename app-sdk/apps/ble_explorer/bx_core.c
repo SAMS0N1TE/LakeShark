@@ -505,7 +505,7 @@ const char *bx_error_text(int32_t e)
     case 0: return "ok";
     case LAP_IO_EIO: return "refused (may need pairing)";
     case LAP_IO_ELIMIT: return "too long";
-    case LAP_IO_EAUTH: return "needs pairing (P pairs)";
+    case LAP_IO_EAUTH: return "needs pairing: PAIR";
     case LAP_IO_ETIMEOUT: return "timed out";
     case LAP_IO_EBUSY: return "busy";
     case LAP_IO_ECLOSED: return "closed";

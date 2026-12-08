@@ -37,6 +37,7 @@ static bool ble_gap_disc_active(void){return active;}
 static bool ble_hid_head_blocked(void){return false;}
 static bool ble_hid_scan_wanted(void){return false;}
 static bool ble_hid_discovery_active(void){return false;}
+static bool display_ctl_off(void){return false;}
 static int ble_gap_conn_active(void){return 0;}
 static int ble_gap_disc_cancel(void){cancels++;active=false;return 0;}
 #define BLE_ERR_REM_USER_CONN_TERM 0
@@ -157,6 +158,7 @@ static bool ble_gap_disc_active(void){return active;}
 static bool ble_hid_head_blocked(void){return false;}
 static bool ble_hid_scan_wanted(void){return false;}
 static bool ble_hid_discovery_active(void){return false;}
+static bool display_ctl_off(void){return false;}
 static int ble_gap_conn_active(void){return 0;}
 static void ble_gap_terminate(int conn,int why){(void)conn;(void)why;if(locked)__builtin_trap();terminates++;s_conn=BLE_HS_CONN_HANDLE_NONE;}
 static void ble_gap_conn_cancel(void){if(locked)__builtin_trap();connect_cancels++;}

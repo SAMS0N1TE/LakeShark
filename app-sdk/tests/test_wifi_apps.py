@@ -623,6 +623,96 @@ class WifiApps(unittest.TestCase):
         self.assertRegex(text, r'\d 24\d\d ')                     # wide channels carry their MHz
         self.assert_labels_readable(self.plot_labels(text), 3, 16)
 
+    # ---- labels fit, stuck states have a way out,
+    # keys say what they did, art moves only with what is heard -------------
+    BOARD_WHY = 'the C6 needs its monitor firmware: SYSTEM'      # the capture layer's own words
+
+    @staticmethod
+    def grid_rows(text):
+        """The -d grid's rows by number, without the numbers (the column ruler above is skipped)."""
+        rows = {int(m.group(1)): m.group(2) for m in re.finditer(r'^ {0,3}(\d{1,3}) (.*)$', text, re.M)}
+        return [rows.get(i, '') for i in range(max(rows) + 1)] if rows else []
+
+    def test_qol_survey_tab_key_fits(self):
+        text, _ = self.run_app('wifi_survey', '5:wifi=4', survey_capture(), frames=40)
+        self.assertIn('| ACCESS PTS', text)
+        self.assertNotIn('ACCESS POIN ', text)
+
+    def test_qol_survey_no_capture_says_why_once(self):
+        text, _ = self.run_app('wifi_survey', '5:wifi=8', survey_capture(), frames=30, LAPSIM_CAPTURE_NO_TRANSPORT='1')
+        self.assertIn('Scan only: the C6 needs its monitor firmware', text)      # the opening note, whole
+        self.assertIn('SYSTEM > UPDATE > C6 RADIO FW > UPDATE', text)
+        self.assertNotIn(self.BOARD_WHY, text)
+        text, _ = self.run_app('wifi_survey', '5:wifi=4;20:key=h', survey_capture(), frames=30, LAPSIM_CAPTURE_NO_TRANSPORT='1')
+        self.assertIn('Scan only: the C6 needs its monitor firmware', text)      # H, failing, fits too
+
+    def test_qol_survey_keys_say_what_they_did(self):
+        text, _ = self.run_app('wifi_survey', '5:wifi=4;20:key=s', survey_capture(), frames=25)
+        self.assertIn('scanning', self.grid_rows(text)[6])
+        text, _ = self.run_app('wifi_survey', '5:wifi=4;20:key=p', survey_capture(), frames=25)
+        self.assertIn('paused', self.grid_rows(text)[6])
+
+    def test_qol_survey_art_still_when_nothing_is_heard(self):
+        def still(script, cap, a, b):
+            ga = [r for r in self.grid_rows(self.run_app('wifi_survey', script, cap, frames=a)[0]) if 'READY' not in r]
+            gb = [r for r in self.grid_rows(self.run_app('wifi_survey', script, cap, frames=b)[0]) if 'READY' not in r]
+            return ga == gb
+        self.assertTrue(still('', None, 60, 67))                  # the radar, the mast: no scans, no frames
+        self.assertTrue(still('5:key=5', None, 60, 67))           # RECORD idle: walker and reels stand
+        self.assertFalse(still('5:key=5', survey_capture(), 40, 47))   # frames arriving: the walker walks
+
+    def test_qol_watch_not_listening_offers_retry(self):
+        text, _ = self.run_app('wifi_watch', '', watch_capture(), frames=40, LAPSIM_CAPTURE_NO_TRANSPORT='1')
+        rows = self.grid_rows(text)
+        self.assertIn('Not listening: the C6 needs its monitor firmware', rows[6])
+        self.assertIn('RETRY to listen', text)
+        self.assertIn('ch -', text)
+        self.assertNotIn('hopping 1 / 6 / 11', text)
+        self.assertNotIn(self.BOARD_WHY, text)
+        self.assertRegex(text, r'\| RETRY \|')
+        self.assertNotIn('PAUSE', text)
+        text, _ = self.run_app('wifi_watch', '120:key=r', watch_capture(), frames=125, LAPSIM_CAPTURE_NO_TRANSPORT='1')
+        self.assertIn('Not listening: the C6 needs its monitor firmware', self.grid_rows(text)[6])   # RETRY says how it went
+
+    def test_qol_watch_keys_say_what_they_did(self):
+        text, _ = self.run_app('wifi_watch', '20:key=l', watch_capture(), frames=25)
+        self.assertIn('log to card off', self.grid_rows(text)[6])
+        text, _ = self.run_app('wifi_watch', '20:key=p', watch_capture(), frames=25)
+        self.assertIn('paused: frames are counted, not judged', self.grid_rows(text)[6])
+
+    def watch_radar_px(self, frames):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow is not installed')
+        with tempfile.TemporaryDirectory(dir=BUILD) as d:
+            env = dict(lsdk.host_env(), LAPSIM='wifi_watch', LAPSIM_SCRIPT='', LAPSIM_CONSENT='grant', LAPSIM_RADIO='none')
+            for k in ('LAPSIM_DLL', 'LSSIM_FRAMES', 'LAPSIM_NFC', 'LAPSIM_HW', 'LSSIM_GRID'):
+                env.pop(k, None)
+            watch_capture().save(Path(d) / 'capture.pcapng')
+            env['LAPSIM_CAPTURE'] = str(Path(d) / 'capture.pcapng')
+            exe = BUILD / ('lssim.exe' if os.name == 'nt' else 'lssim')
+            subprocess.run([str(exe), 'lap', '-A', '40', '-f', str(frames), '-o', 'shot.bmp'], cwd=d, env=env, capture_output=True,
+                           timeout=120, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            with Image.open(Path(d) / 'shot.bmp') as im:
+                return im.crop((30, 135, 170, 245)).tobytes()   # the header's radar (braille: text grids print '#')
+
+    def test_qol_watch_radar_turns_only_with_frames(self):
+        self.assertGreater(len({self.watch_radar_px(f) for f in (40, 60, 80)}), 1)     # frames arriving
+        self.assertEqual(len({self.watch_radar_px(f) for f in (300, 320, 340)}), 1)    # replay over: the air is quiet
+
+    def test_qol_watch_shield_still_when_quiet(self):
+        def shield(frames):
+            rows = self.grid_rows(self.run_app('wifi_watch', '', survey_capture(), frames=frames)[0])   # beacons only: no alerts
+            i = next(k for k, r in enumerate(rows) if '.-------.' in r)
+            return rows[i:i + 5]
+        self.assertEqual(shield(260), shield(267))
+
+    def test_qol_energy_stuck_line_names_the_way_out(self):
+        text, _ = self.run_app('wifi_energy', '', grid='52x70')
+        self.assertIn('LR2021 unavailable', text)
+        self.assertIn('Needs the LR2021 (LoRa socket). RETRY looks again.', text)
+
 
 if __name__ == '__main__':
     unittest.main()

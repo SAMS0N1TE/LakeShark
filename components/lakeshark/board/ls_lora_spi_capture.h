@@ -11,6 +11,14 @@ static esp_err_t IRAM_ATTR capture_fifo_transmit(uint8_t *io, size_t n)
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
     size_t off = 0;
     s_spi_bytes += n;
+    if (!s_fast_cpu) {
+        /* Diagnostic (issue 34): the whole frame as one IDF polled transaction. */
+        spi_transaction_t t = { .length = n * 8, .tx_buffer = io, .rx_buffer = io,
+                                .override_freq_hz = s_capture_hz };
+        esp_err_t err = spi_device_polling_transmit(s_dev, &t);
+        if (err == ESP_OK) s_capture_clock_pending = 0;
+        return err;
+    }
     /* The buffers exist only if DMA was on when the capture began. */
     if (n >= 256 && s_capture_dma && s_capture_tx && s_capture_rx) {
         off = n & ~(size_t)63;

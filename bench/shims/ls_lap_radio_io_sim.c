@@ -2,6 +2,7 @@
 #include "ls_lap_radio_io.h"
 #include "ls_lap_sys.h"
 #include "tx_protection.h"
+#include "ls_lap_burst.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +39,7 @@ static int modes(int radio, lap_radio_modes_t *out) {
     out->modes = sim.modes;
     out->min_power_dbm = -9;
     out->max_power_dbm = 22;
-    if(r.kind==LAP_RADIO_KIND_HACKRF) { out->modes=LAP_MODE_TX_IQ; out->min_power_dbm=0; out->max_power_dbm=15; }
+    if(r.kind==LAP_RADIO_KIND_HACKRF) { out->modes=(sim.modes & LAP_MODE_TX_BITS) | LAP_MODE_TX_IQ; out->min_power_dbm=0; out->max_power_dbm=15; }
     out->max_tx_us = 10000000;
     out->duty_window_ms = 60000;
     out->duty_airtime_ms = 10000;
@@ -143,7 +144,9 @@ static uint64_t now_us(void) {
 }
 #endif
 static int transmit(int radio, const lap_packet_config_t *cfg, int fmt, const void *data,
-                    size_t bytes, uint32_t rate, unsigned vga, bool amp) {
+                    size_t bytes, uint32_t rate, unsigned vga, bool amp, int handle, uint64_t *started_us) {
+    if (started_us) *started_us = now_us();
+    (void)handle;
     lap_radio_modes_t m;
     int e = modes(radio, &m);
     if (e)
@@ -162,17 +165,17 @@ static int transmit(int radio, const lap_packet_config_t *cfg, int fmt, const vo
         else
             us =
                 (uint64_t)(bytes * 8 + cfg->sync_bits + cfg->preamble) * 1000000 / cfg->bitrate + 1;
-    } else if (fmt == LAP_RECORD_IQ16) {
+    } else if (fmt == LAP_RECORD_IQ16 || fmt == LS_LAP_IO_BITS_FORMAT) {
         if (!(m.modes & LAP_MODE_TX_IQ) || !rate)
             return LAP_RX_EUNSUPPORTED;
         if (hackrf) {
             if(rate<2000000||rate>20000000) return LAP_RX_ERANGE;
             if(vga>47||vga>max_vga||(amp&&!amp_allowed)) return LAP_IO_EPOWER;
             if(!bytes||bytes%2||bytes>65534) return LAP_IO_ESIZE;
-            us=(uint64_t)(bytes/2)*1000000/rate+500001;
+            us=((uint64_t)(bytes/2)*1000000 + rate - 1)/rate + (fmt == LS_LAP_IO_BITS_FORMAT ? 0 : 500000);
         } else {
         if (rate != 4800 && rate != 9600 && rate != 19200 && rate != 38400 && rate != 76800 &&
-            rate != 125000)
+            rate != 125000 && !getenv("LAPSIM_DUAL"))
             return LAP_RX_EUNSUPPORTED;
         if (cfg->power_dbm > 10)
             return LAP_IO_EPOWER;
@@ -253,6 +256,7 @@ static int nfc_write(const void *data, size_t len) {
 }
 static void nfc_close(void) { sim.ev_pending = 0; }
 bool ls_lap_io_sim_command(const char *c) {
+    if (ls_lap_burst_sim_step(c)) return true;
     if (!strncmp(c, "iorsti=", 8))
         return false;
     if (!strncmp(c, "ioagain=", 8)) {
@@ -389,17 +393,20 @@ bool ls_lap_io_sim_command(const char *c) {
     }
     return false;
 }
+/* A bench test can record calls at the production worker/backend boundary. */
+const ls_lap_io_backend_t *ls_lap_io_test_backend;
 const ls_lap_io_backend_t *ls_lap_io_backend(void) {
+    if (ls_lap_io_test_backend) return ls_lap_io_test_backend;
     static bool init;
     if (!init) {
         init = true;
-        sim.modes = 255;
+        sim.modes = 255 | LAP_MODE_TX_BITS;
         sim.rssi = -1000;
         sim.nfc = getenv("LAPSIM_NFC") != NULL;
     }
     static const ls_lap_io_backend_t be = {
         modes,     open_rx,  read_rx,  rssi,     close_rx,  transmit,  tx_poll,
         tx_cancel, nfc_caps, nfc_open, nfc_read, nfc_write, nfc_close, ls_lap_io_channels,
-        NULL,      retune};
+        NULL,      retune, NULL};
     return &be;
 }

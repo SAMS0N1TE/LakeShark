@@ -262,7 +262,7 @@ static bool external_ok(const char *p) {
     if (!relative_ok(rel)) return false;
     /* Shared public content only. Other app data, installed code, grants,
        hidden material and unknown top-level firmware directories stay out. */
-    static const char *allowed[]={"recordings","captures","documents","downloads","music","tracks","exports","shared"};
+    static const char *allowed[]={"recordings","captures","subghz","documents","downloads","music","tracks","exports","shared"};
     size_t part=strcspn(rel,"/");
     for (unsigned i=0;i<sizeof(allowed)/sizeof(*allowed);i++)
         if (strlen(allowed[i])==part&&!strncasecmp(rel,allowed[i],part)) return true;

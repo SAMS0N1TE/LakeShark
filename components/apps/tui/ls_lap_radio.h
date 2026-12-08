@@ -63,7 +63,16 @@ typedef struct {
        means pending on capture task, never a successful application. */
     int (*info2)(int radio, lap_radio_info2_t *out);
     int (*control)(int control, int64_t value, ls_lap_rx_actual_t *actual);
+    /* API 2.11: the open session's receive route, on the worker each pass.
+       LAP_RX_EUNSUPPORTED (or NULL) when the radio has none to report. */
+    int (*route)(lap_rx_route_t *out);
 } ls_lap_rx_backend_t;
+/* API 2.11 (ls_lap_lr211.inc), pure: an LR2021's frequency fields of
+   lap_radio_info2_t from the saved correction rx_ppb and the time since boot
+   (negative: unknown), and the frequency a transmit asks the driver for so it
+   lands on hz (the driver adds rx_ppb itself). */
+void ls_lap_lr_freq_fill(lap_radio_info2_t *out, int32_t rx_ppb, int64_t up_us);
+uint64_t ls_lap_lr_tx_hz(uint64_t hz, int32_t rx_ppb);
 /* The board's (ls_lap_radio_hw.c) or the bench's simulator (ls_lap_radio_sim.c). */
 const ls_lap_rx_backend_t *ls_lap_rx_default_backend(void);
 /* Tests replace it; NULL goes back to the default. Not while a session is open. */

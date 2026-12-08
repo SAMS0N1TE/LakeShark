@@ -22,6 +22,7 @@
 #include "esp_timer.h"
 
 #include "apps/fm/fm_state.h"
+#include "apps/fm/fm_hf.h"
 #include "radio/ls_radio_hf.h"
 #include "lakeshark_backend.h"
 #include "p25_state.h"
@@ -338,13 +339,15 @@ static ls_act_status_t a_wf_peak(const ls_args_t *in, ls_val_t *out)
 
 /* ---- tune -------------------------------------------------------------- */
 
-/* AM mode tunes from 500 kHz (HF: direct sampling, the Blog V4's
-   upconverter or the HackRF); every other FM mode keeps the tuner's 24 MHz
-   floor, so NFM is never pointed at a shortwave band by a slip of the keypad.
-   SHORTWAVE and `hf` get to HF from any mode (fm_hf_tune). */
+/* The receiver's own modes - NFM, WFM and the AM family - tune from 500 kHz
+   (HF: direct sampling, the Blog V4's upconverter or the HackRF), as any
+   general receiver does. The decoder modes keep the tuner's 24 MHz floor:
+   nothing they decode lives below it. SHORTWAVE and `hf` get to HF from any
+   mode (fm_hf_tune). */
 static uint32_t fm_floor_hz(void)
 {
-    return FM.mode == FM_MODE_AM ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
+    return FM.mode == FM_MODE_AM || FM.mode == FM_MODE_LISTEN || FM.mode == FM_MODE_WFM
+         ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
 }
 
 static ls_act_status_t a_fm_freq(const ls_args_t *in, ls_val_t *out)
@@ -449,6 +452,20 @@ static ls_act_status_t a_fm_submode(const ls_args_t *in, ls_val_t *out)
         return LS_ACT_OK;
     }
     return LS_ACT_BADARG;
+}
+
+/* The receiver's mode by name, on the frequency it is on: nfm wfm am sam usb
+   lsb ssb cw cw-l cw-u dsb (fm_hf.h's one list). */
+static ls_act_status_t a_fm_rx(const ls_args_t *in, ls_val_t *out)
+{
+    int rx = -1, lower = -1;
+    if (!in->v[0].s || !fm_rx_parse(in->v[0].s, FM.freq_hz, &rx, &lower)) return LS_ACT_BADARG;
+    if (lower >= 0) fm_hf_set_cw_lower(lower != 0);
+    scan_engine_stop();
+    lakeshark_fm_set_rx(rx);
+    out->kind = LS_VAL_TEXT;
+    out->s = fm_rx_label_now(rx);
+    return LS_ACT_OK;
 }
 
 static ls_act_status_t a_fm_gain(const ls_args_t *in, ls_val_t *out)
@@ -604,6 +621,8 @@ void ls_action_register_builtin(void)
                        "tune FM, Hz");
     ls_action_register("fm.submode",     "s", LS_CAP_TUNE, a_fm_submode,
                        LS_TEXT(t_ls_action_builtin_listen_scan_pocsag_acars, "listen|scan|pocsag|acars|flex|wfm|am|same|aprs|ais"));
+    ls_action_register("fm.rx",          "s", LS_CAP_TUNE, a_fm_rx,
+                       "receive mode: nfm wfm am sam usb lsb cw cw-l dsb");
     ls_action_register("p25.freq",       "f", LS_CAP_TUNE, a_p25_freq,
                        "tune P25, MHz");
     ls_action_register("p25.tune",       "",  LS_CAP_TUNE, a_p25_tune,

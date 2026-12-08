@@ -178,6 +178,13 @@ bool settings_set_lr_span(bool on);
    included when it follows. Default on; saved. */
 bool settings_get_lr_chip(void);
 bool settings_set_lr_chip(bool on);
+/* LR2021 I/Q sessions on the 16 MHz bus clock instead of 26.67 MHz. The
+   driver sets it by itself when fast sessions keep being refused (a keyboard
+   on the T-Display's 2x8 header lengthens the radio's bus); saved. */
+/* The LR2021 I/Q bus clock saved by the driver's fallback or 'lora lrspi';
+   0 when never saved. */
+uint32_t settings_get_lr_spi_hz(void);
+bool settings_set_lr_spi_hz(uint32_t hz);
 /* LR20xx reference frequency correction in parts per billion: the measured
    error of the module's 32 MHz reference, positive when it runs fast. Every
    frequency the driver programs is scaled by 1 / (1 + ppb * 1e-9), so receive
@@ -218,6 +225,10 @@ void settings_set_waterfall(uint32_t value);
    checked by fm_hf_unpack); `fallback` when none was saved. */
 uint32_t settings_get_fm_hf(uint32_t fallback);
 void settings_set_fm_hf(uint32_t packed);
+/* The receiver's per-mode filter widths and tuning steps as fm_hf_pack_rx()
+   words them (checked by fm_hf_unpack_rx); `fallback` when none was saved. */
+uint64_t settings_get_fm_rx(uint64_t fallback);
+void settings_set_fm_rx(uint64_t packed);
 /* FM broadcast/listening options as fm_bcast.c packs them; `fallback`
    when none was saved. */
 uint32_t settings_get_fm_bcast(uint32_t fallback);
@@ -259,7 +270,12 @@ void settings_set_alert_vibe(bool en);
 /* REC's own configuration, kept across a reboot (LS-1243). Stored as
    rec_<name>; a missing key reads as the caller's default. */
 uint32_t settings_get_rec(const char *name, uint32_t deflt);
+/* The same read before settings_init, for boot code that runs ahead of it. */
+uint32_t settings_peek_rec(const char *name, uint32_t deflt);
 void     settings_set_rec(const char *name, uint32_t value);
+/* WARDRIVE's UNITS ("wd_units"), cached: 0 metric, 1 miles/mph, 2 not chosen.
+   ls_units_imperial() (ls_tz.h) adds the guess from where the board is. */
+uint32_t settings_units_rec(void);
 
 /* Turn the screen to match the way the board is being held.
 
@@ -290,6 +306,9 @@ void settings_set_update_check(bool daily);
    app asks. Settings > Auto data: packs for where the board is are fetched by
    themselves on Wi-Fi (the default) or only from GET DATA FOR HERE. */
 bool settings_get_gps_on(void);
+/* Same value, readable before settings_init(): the expander sets the GPS
+   wake pin long before that. */
+bool settings_peek_gps_on(void);
 void settings_set_gps_on(bool on);
 bool settings_get_auto_data(void);
 void settings_set_auto_data(bool on);
@@ -406,6 +425,14 @@ void settings_get_pagers(settings_pagers_t *out);
 bool settings_set_pagers(const settings_pagers_t *cfg);
 
 void settings_write_stats(uint32_t *done, uint32_t *dropped, uint32_t *commits);
+
+/* Settings hold (console `nvhold on|off`): while on, nothing is saved - every
+   settings write is dropped as if it had been made, and the mode and volume
+   the board boots with stay what they were. RAM only; a reset ends it. For a
+   remote controller that switches modes and frequencies all day. */
+void settings_hold_set(bool on);
+bool settings_held(void);
+uint32_t settings_hold_dropped(void);
 
 #ifdef __cplusplus
 }

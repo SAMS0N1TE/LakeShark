@@ -27,6 +27,8 @@ bool scan_engine_decoder_handoff(void);
 void scan_engine_set_location(bool enabled);
 bool scan_engine_location(void);
 bool scan_engine_location_ready(void);
+/* A fix within the last 20 minutes: the last area still decides. */
+bool scan_engine_location_held(void);
 void scan_engine_receiver_status(ls_iq_control_status_t *out);
 /**/
 /* True while the engine is driving the tuner fast - scanning OR calibrating.

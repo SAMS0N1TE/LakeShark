@@ -503,3 +503,18 @@ EXPORT("lap_zb_next", lap_zb_next),
 EXPORT("lap_zb_stop", lap_zb_stop),
 EXPORT("lap_sweep_start", lap_sweep_start),
 EXPORT("lap_sweep_result", lap_sweep_result),
+/* API 2.11 LR2021 frequency and receive route */
+EXPORT("lap_rx_route", lap_rx_route),
+
+/* API 2.12 */
+EXPORT("lap_burst_start", lap_burst_start),
+EXPORT("lap_burst_status", lap_burst_status),
+EXPORT("lap_burst_tune", lap_burst_tune),
+EXPORT("lap_burst_gain", lap_burst_gain),
+EXPORT("lap_burst_next", lap_burst_next),
+EXPORT("lap_burst_read", lap_burst_read),
+EXPORT("lap_burst_save", lap_burst_save),
+EXPORT("lap_burst_stop", lap_burst_stop),
+EXPORT("lap_burst_spectrum", lap_burst_spectrum),
+EXPORT("lap_tx_bits", lap_tx_bits),
+EXPORT("lap_tx_bits_result", lap_tx_bits_result),

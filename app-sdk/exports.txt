@@ -503,3 +503,18 @@ lap_zb_next
 lap_zb_stop
 lap_sweep_start
 lap_sweep_result
+# API 2.11 LR2021 frequency and receive route
+lap_rx_route
+
+# API 2.12
+lap_burst_start
+lap_burst_status
+lap_burst_tune
+lap_burst_gain
+lap_burst_next
+lap_burst_read
+lap_burst_save
+lap_burst_stop
+lap_burst_spectrum
+lap_tx_bits
+lap_tx_bits_result

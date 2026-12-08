@@ -807,7 +807,8 @@ static void save_begin(int mode)
     save.mode = mode; save.no = first_no; save.end = next_no;
     save.job = lap_sd_mkdir(DIR);
     save.stage = 1;
-    say(false, "saving %s", save.path);
+    /* the whole name on the title row: the folder goes first when the row is short */
+    say(false, "saving %s", (int)strlen(save.path) + 7 <= W - 2 ? save.path : save.path + sizeof(DIR));
 }
 static void save_step(void)
 {
@@ -833,6 +834,9 @@ static void save_step(void)
         }
         if (!n) {
             say(false, "saved %u packets, %u bytes: %s", (unsigned)save.written, (unsigned)save.bytes, save.path + 8);
+            if ((int)strlen(status) > W - 2)    /* the handheld's row: keep the file name whole */
+                say(false, "saved %u packets to %s", (unsigned)save.written, save.path + sizeof(DIR));
+            if ((int)strlen(status) > W - 2) say(false, "saved %u to %s", (unsigned)save.written, save.path + sizeof(DIR));
             lap_log("saved %u packets %u bytes %s", (unsigned)save.written, (unsigned)save.bytes, save.path);
             save.stage = 0;
             return;
@@ -1363,6 +1367,7 @@ static void list(int y, int h, bool active)
     clip0 = y; clip1 = y + h;
     for (int r = 0; r < R_COUNT && at + 3 < y + h && !filemode; r++) {
         const char *tip = hint(r);
+        if (r == R_BLE && src[r].h <= 0 && tip && src[r].reason != LAP_CAPTURE_BUSY) tip = NULL;   /* which channels it hears means nothing while it hears none */
         if (!src[r].on || (count() ? !tip || (src[r].h > 0 && r != R_WIFI) : src[r].h > 0 && !tip) || (count() && r == R_BLE)) continue;
         at++;
         if (src[r].h <= 0) {
@@ -2393,6 +2398,6 @@ static void leave(void)
     pk = NULL; arena = chunk = marks = sbuf = fbuf = NULL; view = NULL; lines = NULL; stats = NULL; arrive = NULL; fl.ent = NULL;
 }
 
-LAP_APP(.id = "tap", .name = "TAP", .sub = "packet sniffer", .version = "1.2.3", .author = "LakeShark",
+LAP_APP(.id = "tap", .name = "TAP", .sub = "packet sniffer", .version = "1.2.4", .author = "LakeShark",
         .icon = LAP_ICON_WAVE, .color = LAP_CYAN, .flags = LAP_CAP_RADIO_RX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

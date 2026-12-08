@@ -216,7 +216,8 @@ LS_CASE(fixed_places_keep_their_width)
     ls_i18n_load(LS_LANG_UK);
     /* home tiles: fourteen cells inside the frame */
     static const char *const TILES[] = {
-        "HOME", "directory", "trunking", "analogue", "aircraft", "REC", "capture",
+        "HOME", "directory", "trunking", "analogue", "RECEIVER", "AM FM SSB CW",
+        "aircraft", "REC", "capture",
         "DIAG", "health", "TERMINAL", "console", "UPDATE", "firmware", "SET",
         "display", "position", "MAP", "charts", "vector tiles", "TILES",
         "map regions", "FALLS", "spectrum", "MESH", "lora", "meshcore", "RADIOS",

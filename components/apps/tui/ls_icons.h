@@ -68,6 +68,18 @@ typedef enum {
     LS_ICON_PARTY,      /* PARTY: two of us at a fire                      */
     LS_ICON_LOCKER,     /* LOCKER: two doors and a padlock                 */
     LS_ICON_CHAT,       /* CHAT: two speech bubbles, one typing            */
+    /* HOME's groups: each its own picture, none an app's. */
+    LS_ICON_CAT_RADIO,  /* RADIO: a mast radiating both ways               */
+    LS_ICON_CAT_SURVEY, /* SURVEY: rings on the ground, a contact in them  */
+    LS_ICON_CAT_NET,    /* NETWORKS: three nodes and their links           */
+    LS_ICON_CAT_FIELD,  /* FIELD: a pin over the trail walked to it        */
+    LS_ICON_CAT_COMMS,  /* COMMS: two open speech bubbles                  */
+    LS_ICON_CAT_SYSTEM, /* SYSTEM: three faders on their tracks            */
+    LS_ICON_CAT_USER,   /* USER: blocks stacked three high                 */
+    LS_ICON_CAT_SIGNALS,/* SIGNALS: a burst on the scope, its bits under it */
+    /* QUICK's MUTE, as the sound is now. */
+    LS_ICON_SPEAKER,    /* a speaker and its waves                         */
+    LS_ICON_MUTED,      /* the speaker crossed out                         */
     LS_ICON__COUNT
 } ls_icon_t;
 
@@ -84,7 +96,12 @@ void ls_icon_draw(tui_surface *sf, tui_rect clip, int x, int y,
    Returns an icon number ls_icon_draw takes, or `fallback` when the slot is
    out of range or the art is empty. The art is copied. */
 #define LS_ICON_ART_FIRST 64
-#define LS_ICON_ART_MAX   64   /* 0..47 card apps (LS_LAP_MAX_APPS) */
+#ifdef __cplusplus
+static_assert(LS_ICON__COUNT <= LS_ICON_ART_FIRST, "built-in icons run into the card art slots");
+#else
+_Static_assert(LS_ICON__COUNT <= LS_ICON_ART_FIRST, "built-in icons run into the card art slots");
+#endif
+#define LS_ICON_ART_MAX   112  /* 0..95 card apps (LS_LAP_MAX_APPS); icons stay under 256 */
 /* Built-in apps draw colour icons (the enum above), not character art: the
    slots are all the card's. */
 int ls_icon_art(int slot, const char art[LS_ICON_ROWS][LS_ICON_COLS + 1], int fallback);

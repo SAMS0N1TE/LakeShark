@@ -1,9 +1,10 @@
 #include "sdkconfig.h"
 #include "ls_eth.h"
+#include "ls_eth_perf.h"
 #include <stdio.h>
 #include <string.h>
 
-#if CONFIG_LS_NANO_ETH || CONFIG_LS_USB_ETH
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH || CONFIG_LS_USB_ETH
 #include <inttypes.h>
 #include <stdlib.h>
 #include "esp_event.h"
@@ -12,11 +13,19 @@
 #include "lwip/ip4_addr.h"
 #include "nvs.h"
 #include "ls_nvs_safe.h"
-#if CONFIG_LS_NANO_ETH
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH
 #include "esp_attr.h"
 #include "esp_eth.h"
 #include "esp_heap_caps.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "hal/emac_hal.h"
+#if CONFIG_LS_TDP4_ETH
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "ls_board.h"
+#include "ls_xl9535.h"
+#endif
 #else
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -79,8 +88,17 @@ static esp_err_t apply_ip(void)
                  keep[i].ip.type == ESP_IPADDR_TYPE_V4 && keep[i].ip.u_addr.ip4.addr;
     esp_err_t e = esp_netif_dhcpc_stop(s_netif);
     if (e != ESP_OK && e != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) return e;
+    /* A static address with no gateway (a cable straight to a PC) reaches
+       only that link. Above Wi-Fi it took the default route anyway and the
+       board lost the internet while Wi-Fi was up. Below Wi-Fi it is still
+       used for its own subnet. IDF re-picks the default only on an up/down,
+       so bounce a netif that is already up. */
+    const bool bounce = esp_netif_is_netif_up(s_netif);
+    esp_netif_set_route_prio(s_netif, (s_static && !s_ip.gw.addr) ? 50 : 150);
+    if (bounce) esp_netif_action_disconnected(s_netif, NULL, 0, NULL);
     esp_netif_ip_info_t ip = s_static ? s_ip : (esp_netif_ip_info_t){0};
     e = esp_netif_set_ip_info(s_netif, &ip);
+    if (bounce) esp_netif_action_connected(s_netif, NULL, 0, NULL);
     if (e == ESP_OK && !s_static) {
         e = esp_netif_dhcpc_start(s_netif);
         if (e == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED) e = ESP_OK;
@@ -108,7 +126,7 @@ static void got_ip(void *ctx, esp_event_base_t base, int32_t id, void *data)
     if (got->esp_netif == s_netif) ESP_LOGI("eth", "IP " IPSTR, IP2STR(&got->ip_info.ip));
 }
 
-#if CONFIG_LS_NANO_ETH
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH
 /* Waveshare C5 Nano, Peripheral Quick Reference / Ethernet:
  * https://docs.waveshare.com/ESP32-P4-NANO-WIFI6-DB
  * IP101GRI addr 1, reset 51. IDF 5.5's P4 EMAC defaults match the wiring:
@@ -148,10 +166,50 @@ static void heap_mark(unsigned i)
     heap_print(i);
 }
 
+/* The TX DMA ring holds only a few full frames. A full ring returns
+ * ESP_ERR_NO_MEM, and a dropped frame is a lost TCP segment: a stream then
+ * stalls on retransmission timeouts. So wait for the wire instead, for at
+ * most 2 ms. This runs on lwIP's task; that task is what is waiting. */
+#define TX_RETRY_US    20
+#define TX_RETRY_MAX   100
+static uint32_t s_tx_fail, s_tx_waits, s_tx_underflows, s_tx_kicks, s_tx_watch_kicks;
+/* The P4 runs the TX FIFO in threshold mode, so a DMA that falls behind the
+ * wire underflows and suspends until a poll demand, which IDF only issues
+ * after queueing a frame. The retry and a 1 ms watch kick it. */
+static void tx_kick(void)
+{
+    const uint32_t st = emac_ll_get_intr_status(&EMAC_DMA);
+    if (st & EMAC_LL_DMA_TRANSMIT_UNDERFLOW_INTR) {
+        __atomic_fetch_add(&s_tx_underflows, 1, __ATOMIC_RELAXED);
+        emac_ll_clear_corresponding_intr(&EMAC_DMA, EMAC_LL_DMA_TRANSMIT_UNDERFLOW_INTR);
+    }
+    emac_ll_transmit_poll_demand(&EMAC_DMA, 0);
+    __atomic_fetch_add(&s_tx_kicks, 1, __ATOMIC_RELAXED);
+}
+static esp_timer_handle_t s_tx_watch;
+static void tx_watch(void *arg)
+{
+    (void)arg;
+    if (emac_ll_get_intr_status(&EMAC_DMA) & EMAC_LL_DMA_TRANSMIT_UNDERFLOW_INTR) {
+        __atomic_fetch_add(&s_tx_underflows, 1, __ATOMIC_RELAXED);
+        emac_ll_clear_corresponding_intr(&EMAC_DMA, EMAC_LL_DMA_TRANSMIT_UNDERFLOW_INTR);
+        emac_ll_transmit_poll_demand(&EMAC_DMA, 0);
+        __atomic_fetch_add(&s_tx_watch_kicks, 1, __ATOMIC_RELAXED);
+    }
+}
 static esp_err_t counted_tx(esp_eth_mac_t *mac, uint8_t *buf, uint32_t len)
 {
     esp_err_t e = s_transmit(mac, buf, len);
+    if (e == ESP_ERR_NO_MEM) {
+        __atomic_fetch_add(&s_tx_waits, 1, __ATOMIC_RELAXED);
+        for (int i = 0; e == ESP_ERR_NO_MEM && i < TX_RETRY_MAX; i++) {
+            tx_kick();
+            esp_rom_delay_us(TX_RETRY_US);
+            e = s_transmit(mac, buf, len);
+        }
+    }
     if (e == ESP_OK) counted(buf, len, true);
+    else __atomic_fetch_add(&s_tx_fail, 1, __ATOMIC_RELAXED);
     return e;
 }
 static esp_err_t counted_rx(esp_eth_handle_t eth, uint8_t *buf, uint32_t len, void *ctx)
@@ -176,12 +234,22 @@ static esp_err_t enable(bool on)
     if (on) {
         e = apply_ip();
         if (e == ESP_OK) e = esp_eth_start(s_eth);
-    } else e = esp_eth_stop(s_eth);
+        if (e == ESP_OK && s_tx_watch) esp_timer_start_periodic(s_tx_watch, 1000);
+    } else {
+        if (s_tx_watch) esp_timer_stop(s_tx_watch);
+        e = esp_eth_stop(s_eth);
+    }
     if (e == ESP_OK) s_running = on;
     return e;
 }
+/* Set before the EMAC takes its pins: GPIO35 is RMII TXD1 and the BOOT button on
+   both P4 boards, and the button task read the driver's idle-low as a press
+   (it cycled the app mode and saved it). */
+static volatile bool s_claiming;
+
 static esp_err_t init(void)
 {
+    s_claiming = true;
     esp_netif_config_t nc;
     esp_netif_inherent_config_t inherent;
     esp_err_t e = netif_base(&nc, &inherent);
@@ -189,7 +257,18 @@ static esp_err_t init(void)
     eth_mac_config_t mc = ETH_MAC_DEFAULT_CONFIG();
     eth_esp32_emac_config_t emac = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     eth_phy_config_t pc = ETH_PHY_DEFAULT_CONFIG();
+#if CONFIG_LS_TDP4_ETH
+    /* LilyGO T-Display-P4 V1.0: PHY_RSTN is XL9535 IO5, no reset GPIO. */
+    pc.phy_addr = 1; pc.reset_gpio_num = -1;
+    if (!ls_xl9535_ready()) return ESP_ERR_INVALID_STATE;
+    e = ls_xl9535_out(LS_BOARD_XL_ETH_PHY_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (e == ESP_OK) e = ls_xl9535_out(LS_BOARD_XL_ETH_PHY_RST, true);
+    if (e != ESP_OK) return e;
+    vTaskDelay(pdMS_TO_TICKS(50));
+#else
     pc.phy_addr = 1; pc.reset_gpio_num = 51;
+#endif
     heap_mark(0); /* netif/event loop are up; console REPL is already reserved */
     esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac, &mc);
     heap_mark(1); /* retained even on failure, after the driver's cleanup */
@@ -200,6 +279,20 @@ static esp_err_t init(void)
     esp_eth_config_t cfg = ETH_DEFAULT_CONFIG(mac, phy);
     e = esp_eth_driver_install(&cfg, &s_eth);
     if (e != ESP_OK) goto fail;
+#if CONFIG_ETH_SOFT_FLOW_CONTROL
+    /* Advertise pause and send PAUSE frames when the RX ring runs low, so a
+       PC's burst waits instead of being dropped (t_display_p4_eth.defaults).
+       IDF reads the MAC's flag as a bool and the PHY's as a uint32_t. */
+    uint32_t pause = 1;
+    if (esp_eth_ioctl(s_eth, ETH_CMD_S_FLOW_CTRL, &pause) != ESP_OK) ESP_LOGW("eth", "flow control not taken");
+#endif
+    /* Start transmitting after 128 bytes reach the TX FIFO, not 64 (bus
+       contention); 192 and 256 never send a full frame on the P4. */
+    emac_ll_set_transmit_threshold(&EMAC_DMA, EMAC_LL_TRANSMIT_THRESHOLD_CONTROL_128);
+    if (!s_tx_watch) {
+        const esp_timer_create_args_t ta = {.callback = tx_watch, .name = "eth_txw"};
+        if (esp_timer_create(&ta, &s_tx_watch) != ESP_OK) s_tx_watch = NULL;
+    }
     s_netif = esp_netif_new(&nc);
     if (!s_netif) { e = ESP_ERR_NO_MEM; goto fail; }
     glue = esp_eth_new_netif_glue(s_eth);
@@ -231,7 +324,46 @@ static void backend_status(uint8_t mac[6], int *mbps)
         *mbps = speed == ETH_SPEED_100M ? 100 : 10;
     }
 }
-static void backend_details(void) {}
+static void backend_details(void)
+{
+    printf("eth: tx_fail=%" PRIu32 " tx_waits=%" PRIu32 " underflows=%" PRIu32 " kicks=%" PRIu32 " watch_kicks=%" PRIu32 "\n",
+           __atomic_load_n(&s_tx_fail, __ATOMIC_RELAXED), __atomic_load_n(&s_tx_waits, __ATOMIC_RELAXED),
+           __atomic_load_n(&s_tx_underflows, __ATOMIC_RELAXED), __atomic_load_n(&s_tx_kicks, __ATOMIC_RELAXED),
+           __atomic_load_n(&s_tx_watch_kicks, __ATOMIC_RELAXED));
+}
+/* What the link really is: the PHY's registers and what the far end
+   advertised. 802.3 clause 22 layout. */
+static int phy_command(void)
+{
+    if (!s_eth) { puts("eth phy: off - 'eth on' first"); return 1; }
+    uint32_t r[32] = {0};
+    for (uint32_t i = 0; i < 32; i++) {
+        esp_eth_phy_reg_rw_data_t rw = {.reg_addr = i, .reg_value_p = &r[i]};
+        if (esp_eth_ioctl(s_eth, ETH_CMD_READ_PHY_REG, &rw) != ESP_OK) r[i] = 0xFFFFFFFF;
+    }
+    eth_duplex_t duplex = ETH_DUPLEX_HALF; eth_speed_t speed = ETH_SPEED_10M;
+    bool autoneg = false;
+    esp_eth_ioctl(s_eth, ETH_CMD_G_DUPLEX_MODE, &duplex);
+    esp_eth_ioctl(s_eth, ETH_CMD_G_SPEED, &speed);
+    esp_eth_ioctl(s_eth, ETH_CMD_G_AUTONEGO, &autoneg);
+    const uint32_t bmcr = r[0], bmsr = r[1], anar = r[4], anlpar = r[5], aner = r[6];
+    printf("eth phy: id=%04" PRIx32 ":%04" PRIx32 " mac sees %s %s, autoneg %s\n", r[2], r[3],
+           speed == ETH_SPEED_100M ? "100M" : "10M", duplex == ETH_DUPLEX_FULL ? "full" : "half",
+           autoneg ? "on" : "off");
+    printf("eth phy: BMCR=%04" PRIx32 " (%s%s%s) BMSR=%04" PRIx32 " (link %s, autoneg %s%s)\n", bmcr,
+           (bmcr & 0x2000) ? "100M " : "10M ", (bmcr & 0x0100) ? "full" : "half",
+           (bmcr & 0x1000) ? " AN" : "", bmsr, (bmsr & 0x0004) ? "up" : "down",
+           (bmsr & 0x0020) ? "done" : "pending", (bmsr & 0x0002) ? ", jabber" : "");
+    printf("eth phy: we offer   %s%s%s%s%s\n", (anar & 0x100) ? "100FD " : "", (anar & 0x80) ? "100HD " : "",
+           (anar & 0x40) ? "10FD " : "", (anar & 0x20) ? "10HD " : "", (anar & 0x400) ? "pause" : "");
+    printf("eth phy: they offer %s%s%s%s%s%s%s\n", (anlpar & 0x100) ? "100FD " : "", (anlpar & 0x80) ? "100HD " : "",
+           (anlpar & 0x40) ? "10FD " : "", (anlpar & 0x20) ? "10HD " : "", (anlpar & 0x400) ? "pause " : "",
+           (anlpar & 0x800) ? "asym-pause " : "", (aner & 0x1) ? "" : "(not autonegotiating)");
+    printf("eth phy: regs");
+    for (int i = 0; i < 32; i++) printf("%s%02d=%04" PRIx32, (i % 8) ? " " : "\n  ", i, r[i] & 0xFFFF);
+    printf("\n");
+    return 0;
+}
 static int heap_command(void)
 {
     const unsigned count = __atomic_load_n(&s_heap_count, __ATOMIC_ACQUIRE);
@@ -249,7 +381,7 @@ static int heap_command(void)
     if (!count) puts("eth heap: no initialization attempt yet");
     return 0;
 }
-#define ETH_USAGE "eth [heap|on|off|dhcp|static <ip> <mask> <gw>]"
+#define ETH_USAGE "eth [heap|phy|on|off|dhcp|static <ip> <mask> <gw>|perf [secs|off|status]]"
 #define ETH_LATE_INIT_MSG "eth: on from the next boot (not enough free internal RAM right now)"
 static void heap_ready(void) { heap_mark(2); }
 
@@ -422,11 +554,20 @@ static void backend_details(void)
            st.vid, st.pid, st.rx_errors, st.tx_drops);
 }
 static int heap_command(void) { puts("eth heap: Nano EMAC only"); return 1; }
-#define ETH_USAGE "eth [on|off|dhcp|static <ip> <mask> <gw>]"
+static int phy_command(void) { puts("eth phy: EMAC boards only"); return 1; }
+#define ETH_USAGE "eth [on|off|dhcp|static <ip> <mask> <gw>|perf [secs|off|status]]"
 #define ETH_LATE_INIT_MSG "eth: on from the next boot (could not create the interface now)"
 static void heap_ready(void) {}
 #endif
 
+bool ls_eth_holds_pins(void)
+{
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH
+    return s_initialized || s_claiming;
+#else
+    return false;
+#endif
+}
 void ls_eth_start(void)
 {
     nvs_handle_t h;
@@ -449,7 +590,10 @@ void ls_eth_start(void)
 }
 int ls_eth_command(int argc, char **argv)
 {
+    /* Any interface the PC reaches, the cable or not: see ls_eth_perf.h. */
+    if (argc >= 2 && !strcmp(argv[1], "perf")) return ls_eth_perf_command(argc - 1, argv + 1);
     if (argc == 2 && !strcmp(argv[1], "heap")) return heap_command();
+    if (argc == 2 && !strcmp(argv[1], "phy")) return phy_command();
     if (argc == 2 && (!strcmp(argv[1], "on") || !strcmp(argv[1], "off"))) {
         const bool on = !strcmp(argv[1], "on");
         s_enabled = on;
@@ -503,11 +647,12 @@ int ls_eth_command(int argc, char **argv)
     return 0;
 }
 #else
+bool ls_eth_holds_pins(void) { return false; }
 void ls_eth_start(void) {}
 int ls_eth_command(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    puts("eth: requires CONFIG_LS_NANO_ETH or CONFIG_LS_USB_ETH");
+    puts("eth: requires CONFIG_LS_NANO_ETH, CONFIG_LS_TDP4_ETH or CONFIG_LS_USB_ETH");
     return 1;
 }
 void ls_eth_set_l2_tap(ls_eth_tap_fn fn, void *ctx) { (void)fn; (void)ctx; }

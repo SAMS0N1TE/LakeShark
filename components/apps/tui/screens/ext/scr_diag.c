@@ -13,6 +13,7 @@
 #include "../../ls_tui_ui.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_radio_select.h"
+#include "../../ls_usba_port.h"
 #include "esp_attr.h"
 
 #include <stdio.h>
@@ -43,6 +44,9 @@
 #include "ls_textpack.h"
 #include "../../ls_netui.h"
 #include "ls_hub.h"
+
+/* Board profile: absent from the host bench, where the port reads as on. */
+bool ls_profile_usb_host(void) __attribute__((weak));
 
 /* Which number just moved, as opposed to which has ever moved. */
 
@@ -325,11 +329,14 @@ static bool      s_sd_asked;
 static bool      s_sd_busy;
 static uint64_t  s_sd_total, s_sd_free;
 static int64_t   s_sd_us;
+static bool      s_sd_from_mount;   /* the answer is the mount's, not the check's */
 
 static void sd_worker(void *arg)
 {
     (void)arg;
-    s_sd_answer = ls_sdcard_mounted() ? ESP_OK : ls_sdcard_mount();
+    s_sd_from_mount = !ls_sdcard_mounted();
+    s_sd_answer = s_sd_from_mount ? ls_sdcard_mount() : ESP_OK;
+    if (s_sd_answer == ESP_OK) s_sd_from_mount = false;
     if (s_sd_answer == ESP_OK) s_sd_answer = ls_sdcard_check(&s_sd_total, &s_sd_free);
     s_sd_us = esp_timer_get_time();
     __atomic_store_n(&s_sd_busy, false, __ATOMIC_RELEASE);
@@ -1110,9 +1117,15 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
     s_clear_hit = tui_rect_make(0, -1, 0, 0);
     tui_rect cb = tui_rect_make(nb.x + w + 2, b.y, w, 3);
     if (s_detail == D_ERRORS && s_next_hit.h > 0 && cb.x + cb.w <= a.x + a.w - 2) {
-        ls_panel_box(sf, cb, NULL, TUI_CYAN | TUI_BRIGHT);
-        tui_put_str(sf, cb, cb.x + 1, cb.y + 1,
-                    s_clear_armed ? "C CONFIRM" : "C CLEAR", val);
+        /* The same key face as BACK and NEXT beside it; armed, it turns
+           yellow so the second tap reads as the one that clears. */
+        const uint8_t hue = s_clear_armed ? TUI_YELLOW : TUI_CYAN;
+        ls_panel_box(sf, cb, NULL, hue | TUI_BRIGHT);
+        ls_fill_dither(sf, tui_rect_make(cb.x + 1, cb.y + 1, cb.w - 2, cb.h - 2),
+                       LS_DITHER_LIGHT, hue);
+        const char *label = s_clear_armed ? "C CONFIRM" : "C  CLEAR";
+        tui_put_str(sf, cb, cb.x + (cb.w - (int)strlen(label)) / 2, cb.y + 1, label,
+                    s_clear_armed ? val : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         s_clear_hit = cb;
     }
 }
@@ -1445,6 +1458,19 @@ static void draw_list(tui_surface *sf, tui_rect left)
                                             : LS_ATTR_FAINT);
                     }
                 }
+
+                /* The USB-A port's 5 V comes off the USB-C input: the board
+                   has no boost, so on the battery alone a dongle sees
+                   nothing. Said here so a dead port is not taken for a bad
+                   RTL-SDR. Charging current means USB-C is in (ls_usba_port.h). */
+                if (left.y + 29 < left.y + left.h - 1) {
+                    const bool host = !ls_profile_usb_host || ls_profile_usb_host();
+                    const ls_usba_row_t u = ls_usba_row(
+                        host, gz.millivolts, gz.milliamps, s_endpoint.present,
+                        strcmp(sdr_endpoint(), LS_RADIO_ENDPOINT_HACKRF_USB) == 0);
+                    row(sf, left, 29, "usb-a port", u.text,
+                        u.tone == LS_USBA_BAD ? bad : u.tone == LS_USBA_GOOD ? good : dim);
+                }
             }
         } else if (left.h >= 27) {
             tui_rect entry = tui_rect_make(left.x + 2, left.y + 23, left.w - 4, 3);
@@ -1509,7 +1535,16 @@ static void draw_page(tui_surface *sf, tui_rect area)
        and firmware, this screen) and the log and report rows take a click
        as they are, with no box drawn round them. */
     const bool desk = ls_dui_desk();
-    const bool report = s_detail == D_NONE && (desk ? right.h >= 31 : 25 <= right.h - 5);
+    /* A pane two rows short of the full layout (default landscape, 28 rows)
+       still offers SEND REPORT: its box goes straight under "this boot" and
+       the three counters at the foot drop one row, unless the boot's
+       "counted" row needs that line. The keyboard's P alone is no way in
+       for a hand on the glass. */
+    const ls_safe_boot_t *boot0 = ls_safe_boot_result();
+    const bool short_pane = !desk && right.h >= 28 && right.h < 30 &&
+                            !(boot0 && (boot0->faults || boot0->power_events));
+    const int foot = short_pane ? 1 : 0;
+    const bool report = s_detail == D_NONE && (desk ? right.h >= 31 : short_pane || 25 <= right.h - 5);
     if (desk) {
         ls_dui_group(sf, tui_rect_make(right.x, right.y, right.w, 13), "P25 chain");
         if (right.h >= 24) {
@@ -1607,6 +1642,11 @@ static void draw_page(tui_surface *sf, tui_rect area)
             } else {
                 if (s_sd_answer == ESP_ERR_NOT_SUPPORTED)
                     snprintf(buf, sizeof(buf), "no slot, %lu s ago", age);
+                else if (s_sd_answer == ESP_FAIL && s_sd_from_mount)
+                    /* The card answered; FatFs found no FAT32 or exFAT on it.
+                       A mounted card whose check fails is a read fault,
+                       which the line below names. */
+                    snprintf(buf, sizeof(buf), "card not FAT32/exFAT, %lu s ago", age);
                 else
                     LS_SNPRINTF(t_scr_diag_failed_lu_s_ago, buf, sizeof(buf), "failed %lu s ago: %s", age,
                              esp_err_to_name(s_sd_answer));
@@ -1672,11 +1712,12 @@ static void draw_page(tui_surface *sf, tui_rect area)
         }
         /* SEND REPORT: the log above, the board's state, a note, to the team. */
         if (report) {
+            const int ry = short_pane ? 21 : 22;
             const tui_rect rep = desk ? tui_rect_make(right.x + 1, right.y + 23, right.w - 2, 1)
-                                      : tui_rect_make(right.x + 1, right.y + 22, right.w - 2, 3);
+                                      : tui_rect_make(right.x + 1, right.y + ry, right.w - 2, 3);
             const bool crash = ls_report_offer_pending();
             if (!desk) ls_panel_box(sf, rep, NULL, crash ? TUI_YELLOW | TUI_BRIGHT : TUI_MAGENTA | TUI_BRIGHT);
-            row(sf, right, 23, desk ? "report" : "P REPORT", crash ? "a crash is waiting: send it" : desk ? "send this to the team..." : "send this to the team", crash ? bad : val);
+            row(sf, right, desk ? 23 : ry + 1, desk ? "report" : "P REPORT", crash ? "a crash is waiting: send it" : desk ? "send this to the team..." : "send this to the team", crash ? bad : val);
             s_rep_hit = rep;
         } else s_rep_hit = tui_rect_make(0, -1, 0, 0);
     }
@@ -1684,7 +1725,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
     uint32_t us = 0; int cells = 0;
     ls_tui_last_cost(&us, &cells);
     snprintf(buf, sizeof(buf), "%u cells  %u us", (unsigned)cells, (unsigned)us);
-    row(sf, right, right.h - 4, "last frame", buf,
+    row(sf, right, right.h - 4 + foot, "last frame", buf,
         us > 8000 ? bad : us > 4000 ? val : good);
 
     /* Rotations, and what the last rebuild cost. A number that grows with
@@ -1692,7 +1733,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
        stays flat says to look at the receiver instead. */
     LS_SNPRINTF(t_scr_diag_u_turns_last_u, buf, sizeof(buf), "%u turns  last %u ms",
              (unsigned)ls_tui_rebuild_count(), (unsigned)ls_tui_rebuild_ms());
-    row(sf, right, right.h - 5, "rebuild", buf,
+    row(sf, right, right.h - 5 + foot, "rebuild", buf,
         ls_tui_rebuild_ms() > 400 ? bad : ls_tui_rebuild_ms() > 200 ? val : good);
 
     /* Touch, because a tap that does nothing looks exactly like a tap that
@@ -1707,7 +1748,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
     else
         LS_SNPRINTF(t_scr_diag_lu_reads_no_taps, buf, sizeof(buf), "%lu reads  no taps yet",
                  (unsigned long)reads);
-    row(sf, right, right.h - 3, "touch", buf,
+    row(sf, right, right.h - 3 + foot, "touch", buf,
         taps ? good : reads ? val : dim);
 }
 

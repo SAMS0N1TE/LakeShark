@@ -69,3 +69,26 @@ LS_CASE(idle_reads_only_ready_byte_and_reports_keep_checksums_and_ack)
     fail_read = true; LS_CHECK(!ls_touch_read(&x, &y, &down)); fail_read = false;
     LS_CHECK(ls_touch_read(&x, &y, &down)); LS_CHECK(down);
 }
+
+/* LS-1246: an idle poll returns false as a failed one does, so `display`
+   counted nobody touching as failures (15211 on a board left alone). Only a
+   bus error or a report that fails its checksum counts. */
+LS_CASE(only_bus_errors_and_bad_reports_count_as_errors_not_idle)
+{
+    LS_EQ_INT(ls_touch_init(), ESP_OK);
+    uint16_t x = 0, y = 0; bool down = false;
+    report[0] = 0;
+    unsigned before = ls_touch_bus_errors();
+    for (int i = 0; i < 50; ++i) LS_CHECK(!ls_touch_read(&x, &y, &down));
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 0);
+    fail_read = true; LS_CHECK(!ls_touch_read(&x, &y, &down)); fail_read = false;
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 1);
+    report[0] = 0x80; report[2] = 1; sum(report, 8); report[7] ^= 1;
+    LS_CHECK(!ls_touch_read(&x, &y, &down));
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 2);
+    sum(report, 8); sum(report + 8, 10); fail_ack = true;
+    LS_CHECK(!ls_touch_read(&x, &y, &down)); fail_ack = false;
+    LS_EQ_UINT(ls_touch_bus_errors() - before, 3);
+    /* The other case counts reads and acks from zero. */
+    memset(report, 0, sizeof(report)); reads = bytes = acks = 0;
+}

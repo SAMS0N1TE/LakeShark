@@ -14,6 +14,8 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "ls_textpack.h"
+#pragma weak ls_mixrf_park
+extern void ls_mixrf_park(void);
 
 static const char *TAG = "ls_keypad";
 
@@ -219,6 +221,9 @@ esp_err_t ls_keypad_start(void)
     s_held = false;
 
     s_present = true;
+    /* A keyboard plugged in with the radio already up: its T-MixRF parked
+       off the LoRa bus now, not at the next radio start (issue 34). */
+    if (ls_mixrf_park) ls_mixrf_park();
     ESP_LOGI(TAG, "TCA8418 up: %dx%d matrix, SDA %d / SCL %d",
              LS_BOARD_KEYPAD_COLS, LS_BOARD_KEYPAD_ROWS,
              (int)SDA_PIN, (int)SCL_PIN);

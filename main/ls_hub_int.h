@@ -16,7 +16,10 @@ typedef struct {
     const char *outfile;            /* response body to a file, via .part */
 } hub_req_t;
 
-/* On the hub task only. HTTP status, or -1 no network, -2 unreachable, -3 card or memory. */
+/* hub_call in a community build (no build key, see ls_official.h): nothing is sent. */
+#define HUB_OFFICIAL_ONLY (-4)
+/* On the hub task only. HTTP status, or -1 no network, -2 unreachable, -3 card or memory,
+   HUB_OFFICIAL_ONLY. */
 int  hub_call(const hub_req_t *q, uint32_t *got);
 bool hub_json_str(const char *j, const char *key, char *out, size_t n);
 void hub_set(ls_hub_state_t st, const char *what, const char *fmt, ...) __attribute__((format(printf, 3, 4)));

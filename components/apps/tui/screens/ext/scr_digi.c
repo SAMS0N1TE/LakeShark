@@ -404,7 +404,7 @@ static void list(tui_surface *sf, tui_rect r)
     if (!s_v.n) {
         if (s_v.source == DIGI_SRC_NONE)
             notice(sf, r, r.y + r.h / 2 - 2, LS_TEXT(t_scr_digi_waiting_for_ssb_audio, "waiting for SSB audio"),
-                   LS_TEXT(t_scr_digi_tune_hf_to_the, "tune HF to the dial in USB, or tap TEST"), ATTR(TUI_YELLOW | TUI_BRIGHT));
+                   LS_TEXT(t_scr_digi_tune_hf_to_the, "tune HF to the dial in USB, or OPTIONS > TEST"), ATTR(TUI_YELLOW | TUI_BRIGHT));
         else {
             char t[48];
             int left = (s_v.slot_ms - s_v.slot_pos_ms + 999) / 1000;
@@ -713,7 +713,7 @@ static void draw(tui_surface *sf, tui_rect area)
     int bar_h = ls_btn_raised_height(area, 4);
     if (bar_h < 5) bar_h = 5;
     tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
-    tui_rect body = tui_rect_make(area.x, area.y, area.w - (wide ? 8 : 0), area.h - bar_h);
+    tui_rect body = tui_rect_make(area.x, area.y, area.w, area.h - bar_h);
     const digi_band_t *bd = digi_band(s_v.band);
     int gap = 0;
 #if LS_TUI_HAS_COMPACT

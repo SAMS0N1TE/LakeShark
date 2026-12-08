@@ -4,7 +4,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define LR2021_IQ_QUEUE_SLOTS 8u
+/* 256 ms at 125k. 64 ms (32) ran out on the LR T-Display whenever the screen
+   drew: P25's reader sits under it on core 1, and each overflow reset the
+   decoder, 2 to 6 times a second (2026-12-07). Every queue is in PSRAM:
+   164 KB each. */
+#define LR2021_IQ_QUEUE_SLOTS 128u
 #define LR2021_IQ_BLOCK_BYTES 1280u
 typedef struct {
     uint64_t first_pair;
@@ -25,6 +29,9 @@ typedef struct {
 bool lr2021_iq_queue_init(lr2021_iq_queue *q);
 bool lr2021_iq_queue_push(lr2021_iq_queue *q,const uint8_t *data,size_t bytes,
                          uint64_t first_pair,uint32_t generation);
+/* IQ8 has two bytes per pair, including the final partial block. */
+bool lr2021_iq_queue_push8(lr2021_iq_queue *q, const uint8_t *data, size_t bytes,
+                          uint64_t first_pair, uint32_t generation);
 /* peek pointer remains valid until this consumer calls release. */
 const lr2021_iq_block *lr2021_iq_queue_peek(lr2021_iq_queue *q);
 void lr2021_iq_queue_release(lr2021_iq_queue *q);

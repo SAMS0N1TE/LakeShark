@@ -4,6 +4,7 @@
 #include "lr_iq_spectrum.h"
 #include "lr_wf_session.h"
 #include "p25_lr_frontend.h"
+#include "p25_lr_direct.h"
 #include "p25_lr_wide.h"
 #include "p25_lr_iq_record.inc"
 typedef struct {
@@ -57,56 +58,98 @@ static void p25_lr_hop_landed(bool wide)
     if (us > P25.lr_iq_hop_max_us[wide]) P25.lr_iq_hop_max_us[wide] = us;
 }
 
+/* The C4FM demodulator from nothing: no filter history, no AGC, no loops. */
+static void p25_lr_c4fm_begin(void)
+{
+    dsp_init(&s_dsp); dsp_set_mode(&s_dsp, DEMOD_C4FM);
+    dsp_set_gain(&s_dsp, p25_demod_output_gain(DEMOD_C4FM, P25.demod_invert));
+}
 /* The per-generation decoder state both paths start from. */
 static void p25_lr_generation_begin(void)
 {
     p25_decoder_retuned(s_tune_freq_hz);
-    dsp_init(&s_dsp); dsp_set_mode(&s_dsp, DEMOD_C4FM);
-    dsp_set_gain(&s_dsp, p25_demod_output_gain(DEMOD_C4FM, P25.demod_invert));
+    p25_lr_c4fm_begin();
     P25.demod_active = DEMOD_C4FM; P25.demod_auto = false;
 }
 
-/* Phase II switched on or off under a running stream: the Phase I decoder
-   drops what it was assembling, and off puts the C4FM demodulator back
-   (on is p25_p2_rx_float's to set up). */
-static bool s_lr_p2_was;
-static void p25_lr_phase2_switch(void)
-{
-    const bool now = p25_p2_enabled();
-    if (now == s_lr_p2_was) return;
-    s_lr_p2_was = now;
-    s_ring.read_idx = s_ring.write_idx;
-    P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
-                              memory_order_release) + 1;
-    P25.dsd_nac_valid = false;
-    if (!now && s_dsp.phase2) {
-        p25_p2_stop();
-        dsp_init(&s_dsp); dsp_set_mode(&s_dsp, DEMOD_C4FM);
-        dsp_set_gain(&s_dsp, p25_demod_output_gain(DEMOD_C4FM, P25.demod_invert));
-    }
-}
 typedef struct {
     p25_lr_frontend_t *frontend;
+    /* 125k straight to the demodulator's 48k (p25_lr_direct.h), NULL when
+       there was no memory for it; direct_now says which the stream is on. */
+    p25_lr_direct_t *direct;
+    bool direct_now;
     float *iq;
     int16_t *audio;
     uint64_t expected, received, audio_received;
     int64_t rate_start;
     int64_t fe_us, dsp_us;        /* this second's front end and demod time */
+    uint8_t why;                  /* what broke the run: 1 gap, 2 front end, 3 demod */
+    uint32_t ring_drops;          /* demod samples the full decoder ring could not take */
 } p25_lr_feed_t;
+/* A stream starts (first start, retune, hop): both front ends are clean,
+   so the choice between them costs nothing here. The direct one's weights
+   are built from the front end just initialised and the demodulator's
+   low-pass, once for each kind (with the channel filter, without). */
+static LS_COLD void p25_lr_front_begin(p25_lr_feed_t *f)
+{
+    if (f->direct && (f->direct->taps == 0 || f->direct->filtered != f->frontend->filtered))
+        p25_lr_direct_design(f->direct, f->frontend, s_dsp.fir_coeffs);
+    p25_lr_direct_reset(f->direct);
+    f->direct_now = f->direct && f->direct->taps && !P25.lr_fe_old && !p25_p2_enabled();
+    P25.lr_fe_direct = f->direct_now;
+}
+/* Phase II switched on or off under a running stream, or C4FM changed
+   front end (`p25 lr fe`): the Phase I decoder drops what it was
+   assembling, and off puts the C4FM demodulator back (on is
+   p25_p2_rx_float's to set up). A change of front end is the same break,
+   and the front end and the demodulator taking over start clean: neither
+   saw the samples the other took. */
+static bool s_lr_p2_was;
+static LS_COLD void p25_lr_front_change(p25_lr_feed_t *f, bool p2, bool direct)
+{
+    const bool moved = direct != f->direct_now;
+    dsd_ring_flush(&s_ring);
+    P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
+                              memory_order_release) + 1;
+    P25.dsd_nac_valid = false;
+    /* Off: p25_p2_rx_float would stop its decoder on the next block, but
+       the direct path does not go through it. */
+    if (!p2 && s_lr_p2_was) p25_p2_stop();
+    if (moved || (!p2 && s_dsp.phase2)) p25_lr_c4fm_begin();
+    if (moved) {
+        if (direct) p25_lr_direct_reset(f->direct);
+        else p25_lr_frontend_reset(f->frontend);
+    }
+    s_lr_p2_was = p2;
+    P25.lr_fe_direct = f->direct_now = direct;
+}
+/* Which front end takes this block. Phase II's demodulator mixes at 240 kHz,
+   so it keeps the 240 kHz front end; C4FM takes the direct one unless
+   `p25 lr fe old` asked for the other. */
+static bool p25_lr_front_pick(p25_lr_feed_t *f)
+{
+    const bool p2 = p25_p2_enabled();
+    const bool direct = f->direct && f->direct->taps && !P25.lr_fe_old && !p2;
+    if (p2 != s_lr_p2_was || direct != f->direct_now) p25_lr_front_change(f, p2, direct);
+    return direct;
+}
 /* One checked block: front end, release, demodulator, decoder ring. False
    when the run is broken (a gap, a bad block, no room in the ring). */
 static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_block *b,
                          uint32_t generation)
 {
-    if (b->generation != generation || b->first_pair != f->expected) return false;
+    if (b->generation != generation || b->first_pair != f->expected) { f->why = 1; return false; }
     p25_lr_record_feed(b);
+    const bool direct = p25_lr_front_pick(f);
     const int64_t t0 = esp_timer_get_time();
-    size_t pairs = p25_lr_frontend_process(f->frontend, b->data, b->bytes, f->iq, 640);
+    float peak = 0;
+    size_t pairs = direct ? p25_lr_direct_process(f->direct, b->data, b->bytes, f->iq, 640, &peak)
+                          : p25_lr_frontend_process(f->frontend, b->data, b->bytes, f->iq, 640);
     const int64_t t1 = esp_timer_get_time();
     f->fe_us += t1 - t0;
-    if (pairs == SIZE_MAX) return false;
-    float peak = 0;
-    for (size_t k = 0; k < 2 * pairs; k += 4) {
+    if (pairs == SIZE_MAX) { f->why = 2; return false; }
+    /* The direct front end reports the level itself, on the same scale. */
+    if (!direct) for (size_t k = 0; k < 2 * pairs; k += 4) {
         float v = fmaxf(fabsf(f->iq[k]), fabsf(f->iq[k + 1]));
         if (v > peak) peak = v;
     }
@@ -116,21 +159,44 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
     f->received += b->bytes; P25.iq_bytes_total += b->bytes;
     lr2021_iq_queue_release(q);
     const int64_t t2 = esp_timer_get_time();
-    p25_lr_phase2_switch();
     /* Phase II slices and plays its own voice; the Phase I decoder's ring
        gets nothing meanwhile, as on the SDR path. */
     int count = 0;
-    if (!p25_p2_rx_float(&s_dsp, f->iq, (int)pairs, s_radio_freq_hz,
-                         s_dsd_state.p25_tsbk_wacn, s_dsd_state.p25_tsbk_sysid,
-                         (uint16_t)s_dsd_state.nac))
+    if (direct)
+        count = dsp_process_48k_iq(&s_dsp, f->iq, (int)pairs, f->audio, 1024);
+    else if (!p25_p2_rx_float(&s_dsp, f->iq, (int)pairs, s_radio_freq_hz,
+                              s_dsd_state.p25_tsbk_wacn, s_dsd_state.p25_tsbk_sysid,
+                              (uint16_t)s_dsd_state.nac))
         count = dsp_process_float_iq(&s_dsp, f->iq, (int)pairs, f->audio, 1024);
+    /* DMR is 4FSK at this rate too and times its own symbols off the same
+       discriminator output, as on the SDR path. Passive: it steers nothing.
+       While the DMR page is up only (P25.lr_dmr_listen says why). */
+    if (count > 0 && P25.lr_dmr_listen && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2)
+        dmr_watch_samples(f->audio, count);
     f->dsp_us += esp_timer_get_time() - t2;
-    if (count < 0 || dsd_ring_available(&s_ring) + count >= DSD_SAMPLE_RING_SIZE) return false;
+    if (count < 0) { f->why = 3; return false; }
+    /* A decoder behind (voice frames cost it more) drops what does not fit,
+       as the SDR path does. Ending the run here instead restarted the capture
+       and reset the decoder mid-call: half a second of voice per restart, and
+       the encryption hold armed again. */
+    uint32_t drops = 0;
     for (int i = 0; i < count; ++i) {
-        s_ring.buf[s_ring.write_idx] = f->audio[i];
-        s_ring.write_idx = (s_ring.write_idx + 1) % DSD_SAMPLE_RING_SIZE;
+        if (!dsd_ring_push(&s_ring, f->audio[i])) { drops += (uint32_t)(count - i); break; }
     }
-    f->audio_received += count;
+    if (drops) {
+        static int64_t logged_us;
+        static uint32_t unlogged;
+        f->ring_drops += drops;
+        unlogged += drops;
+        portENTER_CRITICAL(&s_acquisition_lock);
+        s_acquisition_status.ring_drops += drops;
+        portEXIT_CRITICAL(&s_acquisition_lock);
+        if (t2 - logged_us > 1000000) {
+            ESP_LOGW("LRIQ", "decoder ring full: %lu samples dropped", (unsigned long)unlogged);
+            logged_us = t2; unlogged = 0;
+        }
+    }
+    f->audio_received += count - (int)drops;
     P25.ring_fill = dsd_ring_available(&s_ring);
     P25.lr_iq_good++; P25.lr_iq_sample_rate = 125000;
     ls_iq_control_set_streaming(&s_radio_control, true, LS_RADIO_OK);
@@ -194,6 +260,7 @@ static void p25_lr_wide_session(p25_lr_wide_sink_t *k, p25_lr_feed_t *f, uint32_
         /* Filtered: the wide stream carries the whole 125k, neighbouring
            channels too; narrow gets the radio's own channel filter. */
         if (!p25_lr_frontend_init(f->frontend, 0, true)) break;
+        p25_lr_front_begin(f);
         f->expected = 0;
         bool bad = false, hop = false, ended = false;
         while (p25_lr_iq_wanted() && p25_lr_wide_now()) {
@@ -289,6 +356,9 @@ static void p25_lr_iq_run(void)
     p25_lr_capture_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     float *iq = heap_caps_malloc(640 * 2 * sizeof(*iq), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t *audio = heap_caps_malloc(1024 * sizeof(*audio), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* 19 KB, most of it the direct front end's weights. Without it the
+       stream runs on the 240 kHz front end, as before. */
+    p25_lr_direct_t *direct = heap_caps_calloc(1, sizeof(*direct), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     /* Wide only: its producer is the session's owner task, already working
        from PSRAM, so its queue lives there and costs no internal RAM. */
     p25_lr_wide_sink_t *wide = NULL;
@@ -336,7 +406,7 @@ static void p25_lr_iq_run(void)
             }
             /* The modem is the session's to set; P25's own setting is stale. */
             configured_hz = 0;
-            p25_lr_feed_t f = {.frontend = &frontend, .iq = iq, .audio = audio,
+            p25_lr_feed_t f = {.frontend = &frontend, .direct = direct, .iq = iq, .audio = audio,
                                .rate_start = esp_timer_get_time()};
             p25_lr_wide_session(wide, &f, &c->generation);
             continue;
@@ -374,8 +444,9 @@ static void p25_lr_iq_run(void)
             continue;
         }
         lr_spec_begin(configured_hz);
-        p25_lr_feed_t f = {.frontend = &frontend, .iq = iq, .audio = audio,
+        p25_lr_feed_t f = {.frontend = &frontend, .direct = direct, .iq = iq, .audio = audio,
                            .rate_start = esp_timer_get_time()};
+        p25_lr_front_begin(&f);
         bool consumer_bad = false, retune = false;
         while (p25_lr_iq_wanted() && !atomic_load_explicit(&c->done, memory_order_acquire)) {
             if (p25_lr_tune_request()) { retune = true; s_lr_hop_t0 = esp_timer_get_time(); break; }
@@ -383,7 +454,7 @@ static void p25_lr_iq_run(void)
             if (p25_lr_wide_now()) break;
             const lr2021_iq_block *b = lr2021_iq_queue_peek(&c->queue);
             if (!b) { vTaskDelay(1); continue; }
-            if (b->generation != c->generation || b->first_pair != f.expected) { consumer_bad = true; break; }
+            if (b->generation != c->generation || b->first_pair != f.expected) { f.why = 1; consumer_bad = true; break; }
             lr_spec_feed(b->data, b->bytes, b->first_pair, b->generation,
                          (uint32_t)(esp_timer_get_time() / 1000),
                          atomic_load(&c->queue.write_index) - atomic_load(&c->queue.read_index) <= 1);
@@ -397,7 +468,7 @@ static void p25_lr_iq_run(void)
         lr20xx_stream_result_t *result = &c->result;
         bool bad = consumer_bad || atomic_load(&c->full) || c->error != ESP_OK;
         /* WARN when bad: release builds compile INFO out, and this line names the cause. */
-        if (bad) ESP_LOGW("LRIQ", "bad session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u err=%d",
+        if (bad) ESP_LOGW("LRIQ", "bad session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u why=%u ringdrops=%lu err=%d",
                 (unsigned long)(result->elapsed_us / 1000), (unsigned long)(result->validated_bytes / 1024),
                 (unsigned long)result->max_fifo_level, (unsigned long)result->max_service_gap_us,
                 (unsigned long)result->max_wake_latency_us,
@@ -406,7 +477,8 @@ static void p25_lr_iq_run(void)
                 (unsigned long)result->max_wake_fifo_level,
                 (unsigned long)result->wakes, (unsigned long)result->max_drain_us,
                 (unsigned long)result->worst_drain_spi_bytes, (unsigned long)result->max_drain_spi_bytes,
-                result->fifo_flags, atomic_load(&c->full), consumer_bad, (int)c->error);
+                result->fifo_flags, atomic_load(&c->full), consumer_bad, f.why,
+                (unsigned long)f.ring_drops, (int)c->error);
         else ESP_LOGI("LRIQ", "session: %lu ms, %lu KiB, maxfifo=%lu gap=%lu us wake_us=%lu isr_late=%lu resume=%lu wakefifo=%lu wakes=%lu drain_us=%lu drain_spi=%lu max_drain_spi=%lu flags=%02x queuefull=%u consumer=%u",
                 (unsigned long)(result->elapsed_us / 1000), (unsigned long)(result->validated_bytes / 1024),
                 (unsigned long)result->max_fifo_level, (unsigned long)result->max_service_gap_us,
@@ -435,7 +507,7 @@ static void p25_lr_iq_run(void)
         } else failures = 0;
     }
     s_dsd_opts.play_unproven = 0;
-    P25.lora_rx = P25.lr_iq_active = false;
+    P25.lora_rx = P25.lr_iq_active = P25.lr_fe_direct = false;
     P25.iq_bytes_sec = P25.audio_samples_sec = 0;
     P25.iq_level = p25_rx_power = 0;
     p25_decoder_retuned(s_tune_freq_hz);
@@ -447,6 +519,7 @@ static void p25_lr_iq_run(void)
         sys_log(4, "LR raw IQ: restoring LoRa configuration failed");
 done:
     heap_caps_free(wide);
+    heap_caps_free(direct);
     heap_caps_free(audio); heap_caps_free(iq); heap_caps_free(c);
     ls_mesh_radio_hold_bg(false);
     if (s_app_active && atomic_load(&s_lr_iq_requested)) vTaskDelay(pdMS_TO_TICKS(1000));

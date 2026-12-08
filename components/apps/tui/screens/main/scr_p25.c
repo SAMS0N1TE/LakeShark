@@ -301,7 +301,7 @@ static void draw_receiver_health(tui_surface *sf, tui_rect r)
         LS_SNPRINTF(t_scr_p25_s_lu_b_s, line, sizeof(line), "%s %lu B/s  RSSI %.0f dBm", ls_rsel_name(LS_RSEL_LORA),
                  (unsigned long)P25.iq_bytes_sec, (double)P25.lora_rssi_dbm);
     else if (P25.lora_wait) {
-        snprintf(line, sizeof(line), ls_tr("%s IN USE ELSEWHERE"), ls_rsel_name(LS_RSEL_LORA));
+        snprintf(line, sizeof(line), ls_tr("%s IN USE: STOP IT IN RADIOS"), ls_rsel_name(LS_RSEL_LORA));
         first = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     } else
         snprintf(line, sizeof(line), ls_tr("IQ %lu B/s  AUDIO %lu samples/s"),
@@ -623,7 +623,7 @@ static void draw_decode(tui_surface *sf, tui_rect area)
         else if (P25.lora_rx && st.receiver_streaming)
             snprintf(buf, sizeof(buf), ls_tr("MANUAL / %s ONLINE"), ls_rsel_name(LS_RSEL_LORA));
         else if (P25.lora_wait && !st.receiver_streaming)
-            snprintf(buf, sizeof(buf), ls_tr("%s IN USE ELSEWHERE"), ls_rsel_name(LS_RSEL_LORA));
+            snprintf(buf, sizeof(buf), ls_tr("%s IN USE: STOP IT IN RADIOS"), ls_rsel_name(LS_RSEL_LORA));
         else snprintf(buf, sizeof(buf), "%s", ls_tr(st.receiver_streaming
                       ? "MANUAL / RECEIVER ONLINE" : "NO USB RECEIVER"));
         if (s_keypad) {
@@ -1189,6 +1189,7 @@ static void enter(void)
 {
     register_p25_actions();
     p25_calls_live_register();
+    P25.lr_dmr_listen = s_page == 5;
     ls_rsel_track(LS_RSEL_P25, p25_in_use);
 #if LS_TUI_HAS_COMPACT
     ls_p25_desk_enter();
@@ -1212,6 +1213,7 @@ static void set_page(int page)
 {
     if (page != PV_WATERFALL) ls_wf_source_release();
     s_page = page;
+    P25.lr_dmr_listen = page == 5;
 }
 
 static tui_rect s_bar;          /* the view tabs                         */
@@ -1311,7 +1313,7 @@ static void deck_fill(void)
     const int g = gain_now();
     snprintf(gain_text, sizeof(gain_text), "%s", g <= 0 ? "AUTO" : state ? state : "-");
     s_deck[P25_CARD_GAIN] = (ls_radio_card_t){
-        .label = "GAIN", .value = gain_text, .frac = (float)g / 500.0f,
+        .label = "GAIN dB", .value = gain_text, .frac = (float)g / 500.0f,
         .hue = TUI_MAGENTA, .live = true, .settable = true };
 
     const bool lit = s_deck_flash_ttl > 0;
@@ -1837,6 +1839,7 @@ static void leave(void)
         deck_set(s_deck_drag.bar, deck_bar_value(s_deck_drag.bar, s_deck_drag.rect,
                                                  s_deck_drag.col));
     ls_calls_leave(); ls_wf_source_release();
+    P25.lr_dmr_listen = false;
 }
 
 static bool key(ls_tk_t k, char ch)
@@ -1867,7 +1870,7 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_CHAR && ch == '6') { set_page(5); return true; }
     if (s_page == 5) {
         if (k == LS_TK_ESC || (k == LS_TK_CHAR && ch == '1')) {
-            s_page = 0; ls_wf_source_release(); return true;
+            set_page(0); return true;
         }
         if (k == LS_TK_CHAR && ls_opt_key(&CTX_DMR, ch)) return true;
         if (k == LS_TK_CHAR && (ch == 's' || ch == 'S')) {

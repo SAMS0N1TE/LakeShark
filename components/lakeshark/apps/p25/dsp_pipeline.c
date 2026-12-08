@@ -1,6 +1,7 @@
 
 
 #include "dsp_pipeline.h"
+#include "ls_cold.h"
 #include <math.h>
 #include <string.h>
 
@@ -17,7 +18,7 @@ static const float lpf_taps[DSP_FIR_TAPS] = {
     -0.00072620f
 };
 
-void dsp_init(dsp_state_t *s)
+LS_COLD void dsp_init(dsp_state_t *s)
 {
     memset(s, 0, sizeof(dsp_state_t));
     for (int i = 0; i < DSP_FIR_TAPS; i++)
@@ -95,7 +96,7 @@ void dsp_init(dsp_state_t *s)
     s->c4fm_dc_avg  = 0.0f;
 }
 
-void dsp_set_mode(dsp_state_t *s, demod_mode_t mode)
+LS_COLD void dsp_set_mode(dsp_state_t *s, demod_mode_t mode)
 {
     s->mode = mode;
     /* C4FM and FSK4_TRACKING share the 48 kHz RRC delay line. Reset it on
@@ -150,7 +151,7 @@ void dsp_set_costas_alpha(dsp_state_t *s, float alpha)
     if (p25_cqpsk_config_valid(&config)) s->cqpsk_afc_alpha = alpha;
 }
 
-void dsp_reset_cqpsk_loops(dsp_state_t *s)
+LS_COLD void dsp_reset_cqpsk_loops(dsp_state_t *s)
 {
     if (!s) return;
     s->g_clock = 0.0f;
@@ -174,7 +175,7 @@ void dsp_reset_cqpsk_loops(dsp_state_t *s)
     s->nco_step_rad = 0.0;
 }
 
-bool dsp_set_cqpsk_loops(dsp_state_t *s,
+LS_COLD bool dsp_set_cqpsk_loops(dsp_state_t *s,
                          const p25_cqpsk_config_t *config)
 {
     if (!s || !p25_cqpsk_config_valid(config)) return false;
@@ -808,6 +809,8 @@ const float nco_sin_lut[256] = {
 /* ── Main entry ── */
 static int process_iq(dsp_state_t *s, const uint8_t *iq_data, const float *float_iq,
                       int n_iq, int16_t *audio_out, int audio_max);
+static int demod_48k(dsp_state_t *s, float si, float sq,
+                     int16_t *audio_out, int n_out, int audio_max);
 
 int dsp_process_iq(dsp_state_t *s, const uint8_t *iq_data, int iq_len,
                    int16_t *audio_out, int audio_max)
@@ -820,6 +823,16 @@ int dsp_process_float_iq(dsp_state_t *s, const float *iq, int pairs,
 {
     if (!s || !iq || !audio_out || pairs < 0 || audio_max < 0) return 0;
     return process_iq(s, NULL, iq, pairs, audio_out, audio_max);
+}
+
+int dsp_process_48k_iq(dsp_state_t *s, const float *iq, int pairs,
+                       int16_t *audio_out, int audio_max)
+{
+    if (!s || !iq || !audio_out || pairs < 0 || audio_max < 0) return 0;
+    int n_out = 0;
+    for (int k = 0; k < pairs; k++)
+        n_out = demod_48k(s, iq[2 * k], iq[2 * k + 1], audio_out, n_out, audio_max);
+    return n_out;
 }
 
 static int process_iq(dsp_state_t *s, const uint8_t *iq_data, const float *float_iq,
@@ -874,109 +887,118 @@ static int process_iq(dsp_state_t *s, const uint8_t *iq_data, const float *float
         /* From here, everything runs at 240 kHz exactly as before */
         float si, sq;
         if (!lpf_decimate(s, ai, aq, &si, &sq)) continue;
+        n_out = demod_48k(s, si, sq, audio_out, n_out, audio_max);
+    }
+    return n_out;
+}
 
-        /* DC BLOCKER: subtract running mean of I and Q before demod/AGC.
-         * The R828D's LO leakage creates a DC spur at tune center that,
-         * if left in place, makes atan2 unstable near the IQ origin and
-         * produces random ±π output that looks like pure noise. IIR with
-         * α=0.001 at 48 kHz post-LPF rate → ~21 ms TC, well above P25 symbol
-         * period so real modulation is untouched. Disable by setting
-         * s->dc_alpha = 0. */
-        if (s->dc_alpha > 0.0f) {
-            s->dc_avg_i += s->dc_alpha * (si - s->dc_avg_i);
-            s->dc_avg_q += s->dc_alpha * (sq - s->dc_avg_q);
-            si -= s->dc_avg_i;
-            sq -= s->dc_avg_q;
-        }
+/* One 48 kHz sample, after the low-pass and /5, through the rest: DC
+   blocker, AGC, the mode's demodulator. Returns the new n_out. Its own
+   function, not inlined: both entries above share it. */
+static __attribute__((noinline)) int demod_48k(dsp_state_t *s, float si, float sq,
+                                               int16_t *audio_out, int n_out, int audio_max)
+{
+    /* DC BLOCKER: subtract running mean of I and Q before demod/AGC.
+     * The R828D's LO leakage creates a DC spur at tune center that,
+     * if left in place, makes atan2 unstable near the IQ origin and
+     * produces random ±π output that looks like pure noise. IIR with
+     * α=0.001 at 48 kHz post-LPF rate → ~21 ms TC, well above P25 symbol
+     * period so real modulation is untouched. Disable by setting
+     * s->dc_alpha = 0. */
+    if (s->dc_alpha > 0.0f) {
+        s->dc_avg_i += s->dc_alpha * (si - s->dc_avg_i);
+        s->dc_avg_q += s->dc_alpha * (sq - s->dc_avg_q);
+        si -= s->dc_avg_i;
+        sq -= s->dc_avg_q;
+    }
 
-        /* AGC normalizes signal level before demod */
-        agc_apply(s, &si, &sq);
+    /* AGC normalizes signal level before demod */
+    agc_apply(s, &si, &sq);
 
-        if (s->mode == DEMOD_C4FM) {
-            if (n_out < audio_max) {
+    if (s->mode == DEMOD_C4FM) {
+        if (n_out < audio_max) {
 
-                int16_t raw = fm_demod(s, si, sq);
-                /* 51-tap RRC matched filter (rrc_sym_taps, excess_bw=0.2,
-                 * 10 sps / 48 kHz) - the correct matched-filter pair for the
-                 * 10-sps path. Was rrc_fsk4_filter (21-tap, designed for 5 sps);
-                 * that became mismatched when we moved 24kHz/5sps -> 48kHz/10sps,
-                 * smearing symbol plateaus and leaving sync stuck at HD~4. */
-                float filt = rrc_filter(s, (float)raw);
-
-                {
-                    extern int dsp_has_signal_lock;
-                    float c4fm_alpha = dsp_has_signal_lock ? 0.00005f : 0.0005f;
-                    s->c4fm_dc_avg += c4fm_alpha * (filt - s->c4fm_dc_avg);
-                }
-                filt -= s->c4fm_dc_avg;
-
-                if (filt >  32767.0f) filt =  32767.0f;
-                if (filt < -32767.0f) filt = -32767.0f;
-                audio_out[n_out++] = (int16_t)filt;
-            }
-        } else if (s->mode == DEMOD_DIFF_4FSK) {
-            if (n_out < audio_max) {
-                audio_out[n_out++] = diff_4fsk_sample(s, si, sq);
-            }
-        } else if (s->mode == DEMOD_FSK4_TRACKING) {
-            float phase_raw = fm_discriminate_linear(s, si, sq);
+            int16_t raw = fm_demod(s, si, sq);
+            /* 51-tap RRC matched filter (rrc_sym_taps, excess_bw=0.2,
+             * 10 sps / 48 kHz) - the correct matched-filter pair for the
+             * 10-sps path. Was rrc_fsk4_filter (21-tap, designed for 5 sps);
+             * that became mismatched when we moved 24kHz/5sps -> 48kHz/10sps,
+             * smearing symbol plateaus and leaving sync stuck at HD~4. */
+            float filt = rrc_filter(s, (float)raw);
 
             {
                 extern int dsp_has_signal_lock;
-                double nco_alpha = dsp_has_signal_lock ? 0.000025 : 0.00025;
-                s->nco_dc_avg += nco_alpha * ((double)phase_raw - s->nco_dc_avg);
+                float c4fm_alpha = dsp_has_signal_lock ? 0.00005f : 0.0005f;
+                s->c4fm_dc_avg += c4fm_alpha * (filt - s->c4fm_dc_avg);
             }
-            double target_step = s->nco_dc_avg / (double)DSP_DECIMATION;
-            /* Preserve the retired path's ~2 ms smoothing time at twice
-             * its discriminator sample rate. */
-            s->nco_step_rad += (float)(0.01 * (target_step - s->nco_step_rad));
-            /* use the 51-tap, beta=0.2 RRC designed for the live
-             * 48 kHz / 10-sps boundary. The retired 21-tap table covered
-             * only the old 24 kHz / 5-sps stream and distorted the timing
-             * detector's view of generated C4FM. */
-            float phase = rrc_filter(s, phase_raw);
+            filt -= s->c4fm_dc_avg;
 
-            float tracker_in = phase * s->fsk4_input_scale;
-            float sym;
-            if (fsk4_track_sample(s, tracker_in, &sym)) {
-                float polarity = (s->demod_gain < 0) ? -1.0f : 1.0f;
-
-                float v = sym * 4000.0f * polarity;
-                if (v >  32767.0f) v =  32767.0f;
-                if (v < -32767.0f) v = -32767.0f;
-                int16_t s16 = (int16_t)v;
-                for (int r = 0; r < DSP_SPS && n_out < audio_max; r++) {
-                    audio_out[n_out++] = s16;
-                }
-            }
-        } else {
-            /* Frequency-locked loop ahead of the CQPSK demodulator. The
-               differential detector's residual AFC corrects a phase step of
-               at most pi/8 a symbol - 375 Hz at Phase II's 6000 baud, 300 Hz
-               at 4800 - and it was the only carrier correction: the public
-               Phase II capture re-modulated as IQ decoded whole at +-300 Hz
-               and not one voice frame at +-400 (test_p25_phase2_iq). An
-               RTL's 1 ppm is 850 Hz at 850 MHz, where Phase II lives. A
-               pi/4-DQPSK signal's instantaneous frequency averages to zero,
-               so its mean here is the carrier offset left after the NCO; the
-               NCO integrates it, and the residual AFC keeps its fine trim. */
-            {
-                const float cr = si * s->cqpsk_fll_prev_i + sq * s->cqpsk_fll_prev_q;
-                const float ci = sq * s->cqpsk_fll_prev_i - si * s->cqpsk_fll_prev_q;
-                s->cqpsk_fll_prev_i = si;
-                s->cqpsk_fll_prev_q = sq;
-                s->cqpsk_fll_avg += CQPSK_FLL_AVG * (atan2f(ci, cr) - s->cqpsk_fll_avg);
-                const float excess = s->cqpsk_fll_avg > CQPSK_FLL_DEADBAND
-                                   ? s->cqpsk_fll_avg - CQPSK_FLL_DEADBAND
-                                   : s->cqpsk_fll_avg < -CQPSK_FLL_DEADBAND
-                                   ? s->cqpsk_fll_avg + CQPSK_FLL_DEADBAND : 0.0f;
-                s->nco_step_rad += CQPSK_FLL_GAIN * excess / DSP_DECIMATION;
-                if (s->nco_step_rad >  CQPSK_FLL_MAX_STEP) s->nco_step_rad =  CQPSK_FLL_MAX_STEP;
-                if (s->nco_step_rad < -CQPSK_FLL_MAX_STEP) s->nco_step_rad = -CQPSK_FLL_MAX_STEP;
-            }
-            int n = cqpsk_sample(s, si, sq, &audio_out[n_out], audio_max - n_out);
-            n_out += n;
+            if (filt >  32767.0f) filt =  32767.0f;
+            if (filt < -32767.0f) filt = -32767.0f;
+            audio_out[n_out++] = (int16_t)filt;
         }
+    } else if (s->mode == DEMOD_DIFF_4FSK) {
+        if (n_out < audio_max) {
+            audio_out[n_out++] = diff_4fsk_sample(s, si, sq);
+        }
+    } else if (s->mode == DEMOD_FSK4_TRACKING) {
+        float phase_raw = fm_discriminate_linear(s, si, sq);
+
+        {
+            extern int dsp_has_signal_lock;
+            double nco_alpha = dsp_has_signal_lock ? 0.000025 : 0.00025;
+            s->nco_dc_avg += nco_alpha * ((double)phase_raw - s->nco_dc_avg);
+        }
+        double target_step = s->nco_dc_avg / (double)DSP_DECIMATION;
+        /* Preserve the retired path's ~2 ms smoothing time at twice
+         * its discriminator sample rate. */
+        s->nco_step_rad += (float)(0.01 * (target_step - s->nco_step_rad));
+        /* use the 51-tap, beta=0.2 RRC designed for the live
+         * 48 kHz / 10-sps boundary. The retired 21-tap table covered
+         * only the old 24 kHz / 5-sps stream and distorted the timing
+         * detector's view of generated C4FM. */
+        float phase = rrc_filter(s, phase_raw);
+
+        float tracker_in = phase * s->fsk4_input_scale;
+        float sym;
+        if (fsk4_track_sample(s, tracker_in, &sym)) {
+            float polarity = (s->demod_gain < 0) ? -1.0f : 1.0f;
+
+            float v = sym * 4000.0f * polarity;
+            if (v >  32767.0f) v =  32767.0f;
+            if (v < -32767.0f) v = -32767.0f;
+            int16_t s16 = (int16_t)v;
+            for (int r = 0; r < DSP_SPS && n_out < audio_max; r++) {
+                audio_out[n_out++] = s16;
+            }
+        }
+    } else {
+        /* Frequency-locked loop ahead of the CQPSK demodulator. The
+           differential detector's residual AFC corrects a phase step of
+           at most pi/8 a symbol - 375 Hz at Phase II's 6000 baud, 300 Hz
+           at 4800 - and it was the only carrier correction: the public
+           Phase II capture re-modulated as IQ decoded whole at +-300 Hz
+           and not one voice frame at +-400 (test_p25_phase2_iq). An
+           RTL's 1 ppm is 850 Hz at 850 MHz, where Phase II lives. A
+           pi/4-DQPSK signal's instantaneous frequency averages to zero,
+           so its mean here is the carrier offset left after the NCO; the
+           NCO integrates it, and the residual AFC keeps its fine trim. */
+        {
+            const float cr = si * s->cqpsk_fll_prev_i + sq * s->cqpsk_fll_prev_q;
+            const float ci = sq * s->cqpsk_fll_prev_i - si * s->cqpsk_fll_prev_q;
+            s->cqpsk_fll_prev_i = si;
+            s->cqpsk_fll_prev_q = sq;
+            s->cqpsk_fll_avg += CQPSK_FLL_AVG * (atan2f(ci, cr) - s->cqpsk_fll_avg);
+            const float excess = s->cqpsk_fll_avg > CQPSK_FLL_DEADBAND
+                               ? s->cqpsk_fll_avg - CQPSK_FLL_DEADBAND
+                               : s->cqpsk_fll_avg < -CQPSK_FLL_DEADBAND
+                               ? s->cqpsk_fll_avg + CQPSK_FLL_DEADBAND : 0.0f;
+            s->nco_step_rad += CQPSK_FLL_GAIN * excess / DSP_DECIMATION;
+            if (s->nco_step_rad >  CQPSK_FLL_MAX_STEP) s->nco_step_rad =  CQPSK_FLL_MAX_STEP;
+            if (s->nco_step_rad < -CQPSK_FLL_MAX_STEP) s->nco_step_rad = -CQPSK_FLL_MAX_STEP;
+        }
+        int n = cqpsk_sample(s, si, sq, &audio_out[n_out], audio_max - n_out);
+        n_out += n;
     }
     return n_out;
 }

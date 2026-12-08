@@ -28,6 +28,7 @@
 #include <math.h>
 #include <stdint.h>
 #include "mbelib.h"
+#include "dsd_ring.h"
 #include "p25p1_heuristics.h"
 #include "p25_acquisition.h"
 
@@ -37,7 +38,7 @@
 #define SAMPLE_RATE_IN  48000
 #define SAMPLE_RATE_OUT 8000
 
-#define DSD_SAMPLE_RING_SIZE 8192
+/* 340 ms at 48 kHz of room for a decoder that falls behind for a moment. */
 #define P25_TSDU_DIBIT_COUNT 303
 #define P25_IDEN_TABLE_SIZE 16
 #define P25_NEIGHBOR_TABLE_SIZE 16
@@ -45,18 +46,6 @@
 
 extern int exitflag;
 
-typedef struct {
-    int16_t buf[DSD_SAMPLE_RING_SIZE];
-    volatile int write_idx;
-    volatile int read_idx;
-    /* Beside each sample, for a source that synthesizes its symbols: how much
-       it doubts the symbol's two bits (P25_OS4_DOUBTS: the low bit's in bits
-       0-1, the high bit's in 2-3), read by getSymbol when
-       dsd_opts.soft_symbols is set. last_aux is the one beside the sample
-       dsd_ring_read_one returned last. */
-    uint8_t aux[DSD_SAMPLE_RING_SIZE];
-    uint8_t last_aux;
-} dsd_sample_ring_t;
 
 typedef struct {
     uint64_t base_hz;

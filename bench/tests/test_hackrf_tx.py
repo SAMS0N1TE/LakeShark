@@ -95,7 +95,9 @@ static void settings_hackrf_tx_limits_set(unsigned vga,bool amp){(void)vga;(void
 """ + state + '\n'.join(body(source, name) for name in (
             'static void tx_complete(', 'void ls_hackrf_tx_cancel(',
             'void ls_hackrf_tx_limits(', 'static int tx_release(',
-            'int ls_hackrf_tx_start(', 'static int tx_step(', 'static void tx_guard_task(void *arg) {', 'int ls_hackrf_tx_poll(')) + r"""
+            # API 2.12 (cc225db70): one tx_start behind the IQ and raw-bit entries.
+            'static int tx_start(', 'int ls_hackrf_tx_start(', 'int ls_hackrf_tx_start_bits(',
+            'static int tx_step(', 'static void tx_guard_task(void *arg) {', 'int ls_hackrf_tx_poll(')) + r"""
 static int test_poll(void){int e=tx_step();if(e)atomic_store(&s_tx_result,e);return ls_hackrf_tx_poll();}
 #define ls_hackrf_tx_poll test_poll
 static int start(void){int8_t iq[256];memset(iq,127,sizeof(iq));return ls_hackrf_tx_start(5800000000ULL,2000000,12,true,0,iq,sizeof(iq));}
@@ -127,7 +129,14 @@ int main(void){
  assert(ls_hackrf_tx_poll()==LAP_IO_EPOWER);ls_hackrf_tx_limits(47,true);
  assert(!start());complete(0,100);assert(ls_hackrf_tx_poll()==LAP_RX_EIO&&mode==0);
  assert(!start());protect_error=LAP_IO_ETHERMAL;assert(!ls_hackrf_tx_poll()&&mode==0);complete(3,0);
- assert(ls_hackrf_tx_poll()==LAP_IO_ETHERMAL);
+ assert(ls_hackrf_tx_poll()==LAP_IO_ETHERMAL);protect_error=0;
+ /* Raw bits are charged their air time only, not the IQ path's extra 500 ms,
+    and run the same guarded USB transfer to completion. */
+ {int8_t iq[256];memset(iq,127,sizeof(iq));
+  assert(!ls_hackrf_tx_start_bits(433920000ULL,2000000,12,true,0,iq,sizeof(iq)));}
+ assert(charged==64&&s_tx_dev==&device&&mode==2&&frequency==433920000ULL);
+ complete(0,256);assert(!ls_hackrf_tx_poll());time_us+=3000;
+ assert(ls_hackrf_tx_poll()==1&&!s_tx_dev&&!lease_state&&mode==0);
  return 0;
 }
 """

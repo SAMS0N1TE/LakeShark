@@ -137,7 +137,7 @@ c = run('star', PICK + f',C{star_x}:{head + 2},~10')
 assert 'Starred CORDOBA GND' in c[44] and c[head + 2][star_x] == '*'
 assert any('CORDOBA GND' in s and ',fav SACO,' in s for s in lines('cordoba.csv'))
 
-# Copy two rows, open MINE, paste; Alt+E is the Edit menu; a double click tunes (FM's window opens).
+# Copy two rows, open MINE, paste; Alt+E is the Edit menu; a double click tunes (FM's window, titled RECEIVER, opens).
 c = run('paste', PICK + f',@down,M1,@down,M4,+c,M0,C{bank_x}:{mine_y},~10,M4,+v,M0,~10')
 assert 'Pasted 2 into mine' in c[44] and '4 of 4' in c[head - 2]
 assert sum('CORDOBA GND' in s or 'CORDOBA APP' in s for s in lines('mine.csv')) == 2
@@ -145,9 +145,9 @@ assert sum('CORDOBA GND' in s for s in lines('cordoba.csv')) == 1
 c = run('alt-menu', OPEN + ',M2,+e,M0')
 assert any('Duplicate' in c[y] and 'Ctrl+D' in c[y] for y in c) and any('Undo delete' in c[y] for y in c)
 c = run('double', PICK + f',C{name_x}:{head + 7},C{name_x}:{head + 7},~5')
-assert any('] ~ FM ' in c[y] for y in c)
+assert any('] ~ RECEIVER ' in c[y] for y in c)
 c = run('single', PICK + f',C{name_x}:{head + 7},=700,C{name_x}:{head + 7},~5')
-assert not any('] ~ FM ' in c[y] for y in c)
+assert not any('] ~ RECEIVER ' in c[y] for y in c)
 
 # The wheel carries the list, not the cursor.
 # At 160x30 and 100x34 the window opens maximized (11-20 size presets), so no ^.

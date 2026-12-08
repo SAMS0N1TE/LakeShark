@@ -1010,8 +1010,8 @@ static int tx_release(void) {
     portENTER_CRITICAL(&s_lifecycle); if(s_tx_dev==dev) s_tx_dev=NULL; portEXIT_CRITICAL(&s_lifecycle);
     return result;
 }
-int ls_hackrf_tx_start(uint64_t hz,uint32_t rate,unsigned vga,bool amp,
-                       int power,const void *iq,size_t bytes) {
+static int tx_start(uint64_t hz,uint32_t rate,unsigned vga,bool amp,
+                    int power,const void *iq,size_t bytes,bool bits) {
     if(hz<1000000||hz>6000000000ULL||rate<2000000||rate>20000000) return LAP_RX_ERANGE;
     if(!iq||!bytes||(bytes&1)||bytes>65534) return LAP_IO_ESIZE;
     if(vga>47||vga>atomic_load(&s_tx_max_vga)||(amp&&!atomic_load(&s_tx_amp_allowed))) return LAP_IO_EPOWER;
@@ -1030,7 +1030,7 @@ int ls_hackrf_tx_start(uint64_t hz,uint32_t rate,unsigned vga,bool amp,
     s_tx.vga=vga;s_tx.amp=amp;s_tx.power=power;
     atomic_store(&s_tx_cancelled,false);atomic_store(&s_tx_done,false);
     s_tx.duration=(uint32_t)(((uint64_t)bytes*500000+rate-1)/rate);
-    int p=ls_tx_protect(LS_TX_HACKRF,power,false,s_tx.duration+500000,esp_timer_get_time());
+    int p=ls_tx_protect(LS_TX_HACKRF,power,false,s_tx.duration+(bits?0:500000),esp_timer_get_time());
     if(p) { s_tx.error=p; return tx_release(); }
     if(usb_host_transfer_alloc(bytes,0,&s_tx.transfer)!=ESP_OK) { s_tx.error=LAP_RX_ENOMEM; return tx_release(); }
     usb_transfer_t *x=s_tx.transfer;
@@ -1067,6 +1067,16 @@ int ls_hackrf_tx_start(uint64_t hz,uint32_t rate,unsigned vga,bool amp,
     if(e!=LS_RADIO_OK) s_tx.error=atomic_load(&s_tx_cancelled)?LAP_IO_ECANCELLED:LAP_RX_EIO;
     atomic_store_explicit(&s_tx_armed,true,memory_order_release);
     return 0;
+}
+int ls_hackrf_tx_start(uint64_t hz, uint32_t rate, unsigned vga, bool amp,
+                       int power, const void *iq, size_t bytes)
+{
+    return tx_start(hz, rate, vga, amp, power, iq, bytes, false);
+}
+int ls_hackrf_tx_start_bits(uint64_t hz, uint32_t rate, unsigned vga, bool amp,
+                            int power, const void *iq, size_t bytes)
+{
+    return tx_start(hz, rate, vga, amp, power, iq, bytes, true);
 }
 static int tx_step(void) {
     hackrf_dev_t *dev=s_tx_dev; if(!dev) return 1;
@@ -1116,5 +1126,10 @@ void ls_hackrf_tx_cancel(void) {}
 void ls_hackrf_tx_limits(unsigned vga, bool amp) { printf("hackrf: TX unsupported in this build\n"); }
 int ls_hackrf_tx_start(uint64_t hz, uint32_t rate, unsigned vga, bool amp,
                        int power, const void *iq, size_t bytes) { return LAP_RX_EUNSUPPORTED; }
+int ls_hackrf_tx_start_bits(uint64_t hz, uint32_t rate, unsigned vga, bool amp,
+                            int power, const void *iq, size_t bytes)
+{
+    return ls_hackrf_tx_start(hz, rate, vga, amp, power, iq, bytes);
+}
 int ls_hackrf_tx_poll(void) { return LAP_RX_EUNSUPPORTED; }
 #endif

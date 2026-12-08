@@ -98,8 +98,14 @@ static bool key(lap_key_t k, char ch)
     if (k == LAP_KEY_TAB || k == LAP_KEY_RIGHT) { change_pane(1); return true; }
     if (k == LAP_KEY_LEFT) { change_pane(-1); return true; }
     if (k == LAP_KEY_UP || k == LAP_KEY_DOWN) { scroll(k == LAP_KEY_UP ? -1 : 1); return true; }
+    if (k == LAP_KEY_ENTER && pane == CHANNELS) {
+        /* the row ENTER means is on screen: the radio's own (>) while the
+           list follows it, the lit top row once the list was scrolled */
+        int i = follow && rx.index >= 0 ? rx.index : top;
+        if (i >= 0 && i < rx.count) pager_rx_manual(pager_plan[i].hz,rx.mode);
+        return true;
+    }
     if (k == LAP_KEY_ENTER && exists(top)) {
-        if (pane == CHANNELS) pager_rx_manual(pager_plan[top].hz,rx.mode);
         if (pane == MESSAGES) detail = !detail;
         return true;
     }
@@ -148,6 +154,10 @@ static void draw_record(const pager_record_t *r, int y, int end, bool expand)
         }
         buf[n] = 0;
         text(y++,buf,LAP_UI_TEXT);
+        if (!expand && n == width && p->text[start+n]) {
+            lap_put_cell(width,y-1,'>',ATTR(LAP_CYAN|LAP_BRIGHT));   /* more: ENTER opens it */
+            break;
+        }
         if (!expand || n < width) break;
     }
 }
@@ -264,10 +274,30 @@ static void draw(void)
     snprintf(s, sizeof(s), "%s %s MHz", rx.replay ? "REPLAY" : rx.automatic ? "AUTO" : "MANUAL", hz);
     lap_put_str(hx, 0, s, ATTR(LAP_CYAN | LAP_BRIGHT));
     lap_put_str(hx, 1, rx.automatic || rx.replay ? "POCSAG + FLEX" : protocols[rx.mode], ATTR(LAP_MAGENTA | LAP_BRIGHT));
-    if (rx.error) snprintf(s, sizeof(s), "%s%s%s (%d)", rx.radio, rx.radio[0] ? ": " : "", rx.status, rx.error);
-    else snprintf(s, sizeof(s), "%s%s%s", rx.radio, rx.radio[0] ? ": " : "", rx.status);
-    lap_put_str(hx, 2, s, rx.error ? ATTR(LAP_RED | LAP_BRIGHT) : rx.holding ? ATTR(LAP_GREEN | LAP_BRIGHT) : LAP_UI_DIM);
-    if (rx.peak_db > -150 && w - hx - 8 > 8) {
+    const uint8_t state = rx.error ? ATTR(LAP_RED | LAP_BRIGHT) : rx.holding ? ATTR(LAP_GREEN | LAP_BRIGHT) : LAP_UI_DIM;
+    bool row3 = false;   /* row 3 carries words, not the level */
+    if (rx.waiting) {
+        /* every I/Q radio is busy or absent: say so, and where to free one */
+        lap_put_str(hx, 2, rx.status, ATTR(LAP_YELLOW | LAP_BRIGHT));
+        lap_put_str(hx, 3, "RADIOS on the top bar frees one", LAP_UI_DIM);
+        row3 = true;
+    } else {
+        if (rx.error) snprintf(s, sizeof(s), "%s%s%s (%d)", rx.radio, rx.radio[0] ? ": " : "", rx.status, rx.error);
+        else snprintf(s, sizeof(s), "%s%s%s", rx.radio, rx.radio[0] ? ": " : "", rx.status);
+        if ((int)strlen(s) > w - hx && rx.radio[0]) {
+            /* too wide for one line: the radio, then what it says */
+            lap_put_str(hx, 2, rx.radio, state);
+            if (rx.error) snprintf(s, sizeof(s), "%s (%d)", rx.status, rx.error);
+            else snprintf(s, sizeof(s), "%s", rx.status);
+            lap_put_str(hx, 3, s, state);
+            row3 = true;
+        } else lap_put_str(hx, 2, s, state);
+        if (rx.replay && rx.ended && !row3) {
+            lap_put_str(hx, 3, "MODE goes back to live", ATTR(LAP_YELLOW));
+            row3 = true;
+        }
+    }
+    if (!row3 && rx.peak_db > -150 && w - hx - 8 > 8) {
         level(hx, 3, w - hx - 8, rx.peak_db);
         snprintf(s, sizeof(s), "%4d dB", rx.peak_db);
         lap_put_str(w - 7, 3, s, LAP_UI_DIM);
@@ -304,7 +334,8 @@ static void draw(void)
             frequency(hz, sizeof(hz), c->hz);
             snprintf(s, sizeof(s), "%c%-10s %6lu  %6lu  %6lu", i == rx.index ? '>' : ' ', hz,
                      (unsigned long)c->visits, (unsigned long)c->holds, (unsigned long)c->pages);
-            text(yy, s, i == rx.index ? ATTR(LAP_GREEN | LAP_BRIGHT) : c->pages ? ATTR(LAP_YELLOW | LAP_BRIGHT) : c->holds ? ATTR(LAP_GREEN) : LAP_UI_DIM);
+            const bool lit = !follow && j == 0;   /* ENTER's row after a scroll */
+            text(yy, s, lit ? LAP_ATTR(LAP_BLACK, LAP_CYAN) : i == rx.index ? ATTR(LAP_GREEN | LAP_BRIGHT) : c->pages ? ATTR(LAP_YELLOW | LAP_BRIGHT) : c->holds ? ATTR(LAP_GREEN) : LAP_UI_DIM);
             /* the visits as a short ladder beside the numbers */
             if (w >= 48) {
                 int lit = 0;
@@ -327,8 +358,12 @@ static void draw(void)
         lap_put_str(1, end - 2, s, ATTR(LAP_YELLOW));
         timeline(1, end - 1, w - 2, now);
     }
-    snprintf(s, sizeof(s), "%s  %d%s  |  I/Q gaps %d", panes[pane], exists(top) ? top + 1 : 0,
-             detail ? "  tap to return" : "", rx.gaps);
+    int total = pane == CHANNELS ? rx.count : pane == MESSAGES ? history_count() : 0;
+    if (pane == CAPCODES) while (total < 4096 && pager_cap_get(total)) ++total;
+    const char *what = pane == CHANNELS ? (follow ? "ENTER holds >" : "ENTER tunes lit")
+                     : pane == MESSAGES ? (detail ? "BACK or tap returns" : exists(top) ? "ENTER opens" : "") : "";
+    snprintf(s, sizeof(s), "%s %d/%d  %s%s I/Q gaps %d", detail ? "Message" : panes[pane],
+             pane == CHANNELS && follow && rx.index >= 0 ? rx.index + 1 : exists(top) ? top + 1 : 0, total, what, what[0] ? "  " : "", rx.gaps);
     if (end > body) text(end, s, ATTR(LAP_CYAN));
     lap_btn_t keys[] = {
         {.label="VIEW",.value=panes[pane],.key='v'},
@@ -350,6 +385,6 @@ static void enter(void)
 }
 static void leave(void) { pager_rx_leave(); pager_log_pump(); }
 
-LAP_APP(.id="pagers",.name="PAGERS",.sub="POCSAG and FLEX paging",.version="1.1.0",
+LAP_APP(.id="pagers",.name="PAGERS",.sub="POCSAG and FLEX paging",.version="1.1.1",
         .author="LakeShark",.icon=LAP_ICON_TOWER,.color=LAP_CYAN,.flags=LAP_CAP_RADIO_RX,
         .enter=enter,.draw=draw,.leave=leave,.key=key,.touch=touch);

@@ -580,7 +580,7 @@ static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_swee
     }
     if(a.y+a.h-y<box_h) {box_h=a.y+a.h-y;ring_rows=0;}
     tui_rect box=tui_rect_make(c->x+(c->w-box_w)/2,y+(a.y+a.h-y-box_h)/2,box_w,box_h);
-    panel(sf,a,box,live?" RECEIVER ":" STOPPED ",NULL,0);
+    panel(sf,a,box,live?" RECEIVER ":st->requested?" STARTING ":" STOPPED ",NULL,0);
     int yy=box.y+2,cx=box.x+box.w/2;
     if(ring_rows) {rings(sf,a,cx,yy,ring_rows*2+3,ring_rows,live);yy+=ring_rows+1;}
     big(sf,a,cx-big_width(word,1)/2,yy,word,1,1,live?VALUE:NOTE);yy+=6;
@@ -910,7 +910,10 @@ static void draw(tui_surface *sf,tui_rect a) {
         ls_tui_status_set(now<note_until?note:st.status[0]?st.status:"Wi-Fi cached / no scan",NULL);
         a.y++;a.h--;
     } else {
-        ls_btn_bar_raised_row(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1);
+        /* portrait: the five keys share the whole width, thumb wide, not
+           each only as wide as its word */
+        if(ls_tui_is_wide()) ls_btn_bar_raised_row(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1);
+        else ls_btn_bar_grid_slot(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1,LS_BTN_SLOT_SCREEN,1,NULL);
         str(sf,a,a.x+1,a.y+a.h-bh-1,a.w-2,now<note_until?note:st.status[0]?st.status:"Wi-Fi cached / no scan",VALUE);a.h-=bh+1;
     }
     ls_gps_state_t gps;ls_gps_get(&gps);bool fix=gps.fix && now-gps.last_fix_us<5000000;
@@ -942,15 +945,21 @@ static void select_next(void) {
     if(!owner_selected && count) ls_sweep_track_id(&view[pick],id,sizeof(id));
     LS_SNPRINTF(t_ls_sweep_ui_s_selected_u_of, note,sizeof(note),"%s selected (%u of %u): VIEW hunts it",id,(owner_selected?count:pick)+1,ranks);
 }
+/* V and F act on the selected device. With none they do H's job first: the
+   top device is selected and the status line says so, or why there is none. */
+static bool picked(void) {
+    if(selected && (count || owner_selected)) return true;
+    select_next();return false;
+}
 static bool key(ls_tk_t k,char c) {
 #if LS_TUI_HAS_COMPACT
     if(ls_df_on(&DESK) && ls_df_key(k,c)) return true;
 #endif
     if(ls_opt_key(&ctx,c)) return true;
     if(c=='m' || c=='M') {ls_sweep_settings_t s;ls_sweep_settings_get(&s);s.alerts_muted=!s.alerts_muted;ls_sweep_settings_set(&s);return true;}
-    if(c=='v' || c=='V') {screen_view=selected && (count || owner_selected)?(screen_view==VIEW_LIST?VIEW_HUNT:VIEW_LIST):VIEW_LIST;ls_sweep_device_t *d=owner_selected?&near_target:count?&view[pick]:NULL;ls_sweep_hunt(screen_view==VIEW_HUNT && d?d->mac:NULL,d?d->radio:0,d?d->address_type:0);return true;}
+    if(c=='v' || c=='V') {screen_view=picked()?(screen_view==VIEW_LIST?VIEW_HUNT:VIEW_LIST):VIEW_LIST;ls_sweep_device_t *d=owner_selected?&near_target:count?&view[pick]:NULL;ls_sweep_hunt(screen_view==VIEW_HUNT && d?d->mac:NULL,d?d->radio:0,d?d->address_type:0);return true;}
     if(c=='b' || c=='B') {slow=!slow;return true;}
-    if(c=='f' || c=='F') {if(selected && (count || owner_selected)) {ls_sweep_device_t *d=owner_selected?&near_target:&view[pick];ls_sweep_find_target(d->mac,d->radio,d->match.label);}return true;}
+    if(c=='f' || c=='F') {if(picked()) {ls_sweep_device_t *d=owner_selected?&near_target:&view[pick];ls_sweep_find_target(d->mac,d->radio,d->match.label);}return true;}
     if(c=='s' || c=='S') {ls_sweep_status_t s;ls_sweep_status(&s,esp_timer_get_time());ls_sweep_start(!s.requested);return true;}
     if(c=='h' || c=='H') {select_next();return true;}
     if(k==LS_TK_ENTER) {choose();return true;}
@@ -980,4 +989,4 @@ static bool touch(int x,int y) {
         else {owner_selected=false;pick=row_device[row];choose();}return true;
     }return false;
 }
-const ls_tui_screen_t ls_scr_sweep={.name="SWEEP",.hint="M Mute  V List/Hunt  B Fast/Slow  F Find  Up/Down select",.draw=draw,.key=key,.touch=touch};
+const ls_tui_screen_t ls_scr_sweep={.name="SWEEP",.hint="S Start/stop  Up/Down H Select  V List/Hunt  F Find  M Mute  B Fast/Slow  O Options",.draw=draw,.key=key,.touch=touch};

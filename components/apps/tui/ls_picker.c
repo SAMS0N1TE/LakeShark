@@ -250,10 +250,14 @@ static uint8_t value_attr(const char *v)
 
 static void draw_row(tui_surface *sf, tui_rect a, int slot, int oi, bool sel)
 {
+    /* A row the TFT camera sits on ends short of it, or starts past it. */
     tui_rect hole;
-    if(s_header && ls_tui_cutout(&hole) && hole.x>a.x+a.w/2 &&
-       a.y<hole.y+hole.h && a.y+a.h>hole.y && a.x+a.w>hole.x)
-        a.w=hole.x-a.x-1;
+    if(ls_tui_cutout(&hole) && a.y<hole.y+hole.h && a.y+a.h>hole.y &&
+       a.x+a.w>hole.x && hole.x+hole.w>a.x) {
+        const int end=a.x+a.w;
+        if(hole.x>a.x+a.w/2) a.w=hole.x-a.x-1;
+        else {a.x=hole.x+hole.w+1;a.w=end-a.x;}
+    }
     const int idx = s_order[oi];
     const uint8_t hue = sel ? (TUI_GREEN | TUI_BRIGHT) : TUI_CYAN;
     const uint8_t text = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
@@ -698,6 +702,8 @@ bool ls_picker_key(ls_tk_t key, char ch)
     case LS_TK_RIGHT: if (level) step(s_cur, 1);  else if(s_navigate) s_navigate(s_order[s_cur],1); else page(1); return true;
     case LS_TK_ENTER: accept();  return true;
     case LS_TK_ESC:   go_back(); return true;
+    case LS_TK_PGUP:  page(-1);  return true;
+    case LS_TK_PGDN:  page(1);   return true;
     case LS_TK_BACKSPACE:
         if (s_flen > 0) { s_filter[--s_flen] = 0; refilter(); }
         else go_back();

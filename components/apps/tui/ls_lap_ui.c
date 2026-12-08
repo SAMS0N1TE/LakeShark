@@ -173,8 +173,12 @@ void ls_lap_ui_draw(tui_surface *sf, tui_rect area, const ls_lap_info_t *app,
             lines(sf, body, y + 6, why, 4, TUI_ATTR(TUI_WHITE, TUI_BLACK));
         }
         const int bh = ls_tui_compact() ? 1 : 4, by = area.y + area.h - bh - 1;
+        /* a permission question is answered with ALLOW; OPEN ANYWAY is only for an unsigned file */
+        const bool asks = app && (((app->manifest.flags & (LAP_CAP_MIC | LS_LAP_GRANT_CAPS)) &&
+                                   !ls_lap_grant_has(app, app->manifest.flags)) ||
+                                  (app->manifest.flags & LAP_CAP_NETWORK));
         ls_btn_t b[2] = {
-            { app && (app->manifest.flags & LAP_CAP_NETWORK) ? "ALLOW & OPEN" : crashed ? "OPEN AGAIN" : "OPEN ANYWAY", "ENTER", '\r', false, false, false },
+            { asks ? "ALLOW & OPEN" : crashed ? "OPEN AGAIN" : "OPEN ANYWAY", "ENTER", '\r', false, false, false },
             { "BACK", "ESC", 0, false, false, false },
         };
         if (ls_tui_compact()) {      /* a desk dialog's buttons: bottom right */

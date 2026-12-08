@@ -54,6 +54,9 @@ void ls_notify_poll(int visible);
 void ls_notify_post(const ls_notice_t *n);
 /* Banner only: the caller supplies its own alert policy. */
 void ls_notify_post_quiet(const ls_notice_t *n);
+/* A banner that stays up about `seconds` (ESC or a tap closes it sooner):
+   for something read once that must not be missed, such as update notes. */
+void ls_notify_post_hold(const ls_notice_t *n, int seconds);
 void ls_notify_dismiss_action(uint32_t item, void (*activate)(uint32_t, int));
 
 /* True while a banner is on screen. */

@@ -46,7 +46,7 @@ typedef enum {
     LS_FM_P25, LS_FM_DMR, LS_FM_NXDN, LS_FM_TETRA, LS_FM_DSTAR, LS_FM_YSF,
     LS_FM_FSK, LS_FM_OOK, LS_FM_LORA, LS_FM_ADSB, LS_FM_AIS, LS_FM_APRS,
     LS_FM_POCSAG, LS_FM_ACARS, LS_FM_VDL2, LS_FM_APT, LS_FM_LRPT, LS_FM_GPS,
-    LS_FM_IRIDIUM, LS_FM_LTE, LS_FM__COUNT
+    LS_FM_IRIDIUM, LS_FM_LTE, LS_FM_SAM, LS_FM_DSB, LS_FM__COUNT
 } ls_fmode_t;
 
 typedef struct {
@@ -244,6 +244,12 @@ void ls_freqs_console_register(void);
 int  ls_freqs_command(int argc, char **argv);
 /* Tune entry `e` in the app its mode belongs to; the sentence in `msg`. */
 bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n);
+/* Whether a radio on this board hears the entry where TUNE sends it:
+   1 yes (*who the radio's name), 0 no (*who why, and what would), -1 the
+   app it goes to picks its own radio (SUB-GHZ, LABS, ADS-B ...). The LR2021
+   hears NFM and AM 104-2740 MHz, the SX1262 no audio at all; WFM, SSB and
+   CW need an RTL-SDR or a HackRF. */
+int ls_freqs_hears(const ls_freq_t *e, const char **who);
 /* Keep `e` in mine.csv and say so in a banner. */
 bool ls_freqs_keep(const ls_freq_t *e, char *msg, size_t n);
 /* Once a frame on the UI task: console requests. */

@@ -88,6 +88,7 @@ void nd_pulse_poll(bool hold) {
 void nd_pulse_toggle(void) { paused = !paused; nd_say(paused ? "Pulse paused" : "Pulse running"); }
 void nd_pulse_clear(void) { probe_clear(&pr[0]); probe_clear(&pr[1]); rssi_n = 0; }
 bool nd_pulse_running(void) { return pr[0].h > 0 || pr[1].h > 0; }
+bool nd_pulse_paused(void) { return paused; }
 int nd_pulse_last_event(uint32_t *at) {
     const probe_t *p = pr[0].ev && (!pr[1].ev || pr[0].ev_ms > pr[1].ev_ms) ? &pr[0] : &pr[1];
     if (!p->ev) return 0;
@@ -149,7 +150,9 @@ static void verdict(char *word, size_t wc, char *line, size_t lc, uint8_t *hue) 
     ms_short(b, sizeof(b), i.avg);
 #define V(w, h, ...) do { snprintf(word, wc, "%s", w); *hue = (h); snprintf(line, lc, __VA_ARGS__); } while (0)
     if (!nd_net.link_up)
-        V("DOWN", LAP_RED, nd_net.kind == LAP_NETIF_WIFI && !nd_ws.connected ? "Wi-Fi not joined" : "No network");
+        V("DOWN", LAP_RED, "%s", nd_has_cable() ? "No network: plug in, or Wi-Fi in LINK"      /* where to fix it */
+                                 : nd_net.kind == LAP_NETIF_WIFI && !nd_ws.connected ? "Wi-Fi not joined: LINK (W) joins"
+                                 : "No network: join Wi-Fi in LINK (W)");
     else if (paused) V("HELD", LAP_BLUE, "Paused: RUN starts the pings again");
     else if (hg == ND_UNKNOWN && hi == ND_UNKNOWN) V("WAIT", LAP_CYAN, "Measuring: a ping a second to each");
     else if (hg == ND_DEAD && hi == ND_DEAD)
@@ -236,7 +239,7 @@ static int chain(int y) {
     trip(&pr[1], a1, gx - 1, y + 1, rx, a2 - 1, LAP_MAGENTA | LAP_BRIGHT);
     char t[24], ms[12];
     if (nd_net.kind == LAP_NETIF_WIFI && nd_ws.connected) snprintf(t, sizeof(t), "wifi %d", nd_ws.rssi);
-    else snprintf(t, sizeof(t), "%s", nd_net.kind == LAP_NETIF_WIFI ? "no wifi" : "link");
+    else snprintf(t, sizeof(t), "%s", nd_net.kind == LAP_NETIF_WIFI ? "no wifi" : nd_net.kind == LAP_NETIF_ETH ? "cable" : "link");
     nd_centre(a1, rx - 1, y, nd_hue(nd_health_hue(hw)), t);
     if (!g.n) snprintf(t, sizeof(t), "%s", pr[0].err ? nd_err(pr[0].err) : nd_net.gateway[0] ? "lan" : "no gateway");
     else if (!g.last_ok) snprintf(t, sizeof(t), "timeout");
@@ -325,8 +328,9 @@ static void trace_stats(int x, int y, int w, const probe_t *p, int k) {
 }
 static void wifi_trace(int x, int y, int w, int gh) {
     if (w < 16 || !nd_vis(y) || !nd_vis(y + gh + 1)) return;
-    char title[32];
+    char title[48];
     if (nd_net.kind == LAP_NETIF_WIFI && nd_ws.connected) snprintf(title, sizeof(title), "WI-FI %d dBm  ch %u", nd_ws.rssi, nd_ws.channel);
+    else if (nd_net.kind == LAP_NETIF_ETH) snprintf(title, sizeof(title), "WI-FI  idle: traffic on Ethernet");
     else snprintf(title, sizeof(title), "WI-FI");
     const uint8_t hue = nd_health_hue(wifi_health());
     lap_box(x, y, w, gh + 2, title, nd_hue(LAP_GREEN));

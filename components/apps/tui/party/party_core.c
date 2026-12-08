@@ -262,6 +262,14 @@ void party_prof_preset(party_prof_t *p, int preset)
     p->send_mask = p->recv_mask = (uint16_t)(PRESET[preset].mask | ALWAYS);
 }
 
+int party_prof_preset_of(const party_prof_t *p)
+{
+    int i = 0;
+    while (i < party_preset_count() &&
+           (p->send_mask != p->recv_mask || p->send_mask != (uint16_t)(PRESET[i].mask | ALWAYS))) i++;
+    return i;
+}
+
 static bool s_prof_pending;     /* party_init_deferred: profiles.bin not taken yet */
 bool party_prof_pending(void) { return C && s_prof_pending; }
 

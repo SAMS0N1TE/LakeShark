@@ -101,7 +101,9 @@ getFrameSync(dsd_opts *opts, dsd_state *state)
     char synctest[25];
     char modulation[8];
     char *synctest_p;
-    char synctest_buf[10240];
+    /* The hunt gives up at 1800 symbols (below), written from offset 10:
+       2 KB holds it. It was 10 KB of a 16 KB decode stack shared with FM. */
+    char synctest_buf[2048];
     int lmin, lmax, lidx;
     int lbuf[24], lbuf2[24];
     int lsum;
@@ -332,7 +334,7 @@ getFrameSync(dsd_opts *opts, dsd_state *state)
             }
         }
 
-        if (synctest_pos < 10200) {
+        if (synctest_pos < (int)sizeof(synctest_buf) - 48) {
             synctest_pos++;
             synctest_p++;
         } else {
@@ -360,7 +362,7 @@ getFrameSync(dsd_opts *opts, dsd_state *state)
 
                     char *src = synctest_p - 23;
 
-                    if (src >= synctest_buf && src + 24 <= synctest_buf + 10240) {
+                    if (src >= synctest_buf && src + 24 <= synctest_buf + sizeof(synctest_buf)) {
                         for (int k = 0; k < 24; k++) win[k] = src[k];
                         win[24] = 0;
                         diag_line("HUNT", "win=[%s] expect=[111113113311333313133333]", win);
@@ -370,7 +372,7 @@ getFrameSync(dsd_opts *opts, dsd_state *state)
                 if (synctest_pos >= 24) {
                     char inv[25];
                     char *src = synctest_p - 23;
-                    if (src >= synctest_buf && src + 24 <= synctest_buf + 10240) {
+                    if (src >= synctest_buf && src + 24 <= synctest_buf + sizeof(synctest_buf)) {
                         for (int k = 0; k < 24; k++) inv[k] = (src[k] == '1') ? '3' : '1';
                         inv[24] = 0;
                         diag_line("HUNT", "inv=[%s] (if == expect, we have polarity flip)", inv);

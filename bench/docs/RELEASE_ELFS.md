@@ -60,8 +60,7 @@ release ELF names nothing the public source does not. `--upload` checks this
 every time: the commit in the image version (`-g<sha12>`) must differ from the
 public tag only under `bench/`, `docs/`, `tools/`, `flipper-app/`, `.github/`,
 `assets/` or in top-level `.md` files. A dirty build (`-dirty`) is refused.
-If the split ever comes back (the 2.x `make_public.py` that dropped
-private paths), the check fails and lists the firmware
+If the public tree ever leaves firmware paths out again, the check fails and lists the firmware
 paths the ELF would reveal, rather than uploading.
 
 ## Decoding

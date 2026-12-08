@@ -175,6 +175,7 @@ static void units_settle(void)
 
 static float speed_shown(float mps) { return s_units ? mps * 2.23694f : mps * 3.6f; }
 static const char *speed_unit(void) { return s_units ? "mph" : "km/h"; }
+bool wd_units_mph(void) { units_settle(); return s_units != 0; }
 static float dist_shown(float m) { return s_units ? m / 1609.344f : m / 1000.0f; }
 static const char *dist_unit(void) { return s_units ? "mi" : "km"; }
 
@@ -350,16 +351,17 @@ static void replay_header(tui_surface *sf, tui_rect a)
 {
     char t[72];
     const int cy = a.y + a.h - 1;
-    static const char cols[] = "LONG     KM FINDS SIZE";
+    units_settle();
+    const char *cols = s_units ? "LONG     MI FINDS SIZE" : "LONG     KM FINDS SIZE";
     if (ls_tui_is_wide()) {
         /* the card sits beside the list: name the columns in words */
-        tui_put_str(sf, a, a.x + 2, cy, "rows: when, length, km, finds, size", LS_ATTR_FAINT);
+        tui_put_str(sf, a, a.x + 2, cy, s_units ? "rows: when, length, miles, finds, size" : "rows: when, length, km, finds, size", LS_ATTR_FAINT);
     } else {
         char zone[12], head[24];
         when_zone(zone, sizeof(zone), s_nlogs > 0 && s_drive[0].start_utc ? s_drive[0].start_utc : 0);
         snprintf(head, sizeof(head), "WHEN (%s)", zone);
         tui_put_str(sf, a, a.x + 2, cy, head, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, a, a.x + a.w - 2 - (int)sizeof(cols) + 1, cy, cols, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(cols), cy, cols, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     }
     const int i = ls_picker_current();
     if (i < 0 || i >= s_nlogs || a.h < 9) return;
@@ -387,7 +389,7 @@ static void replay_header(tui_surface *sf, tui_rect a)
         else snprintf(t, sizeof(t), "%u h %02u min", (unsigned)(d->secs / 3600), (unsigned)(d->secs / 60 % 60));
     }
     char k[24] = "";
-    if (d->km > 0) snprintf(k, sizeof(k), "   %.1f km", (double)d->km);
+    if (d->km > 0) snprintf(k, sizeof(k), "   %.1f %s", (double)dist_shown(d->km * 1000.0f), dist_unit());
     char f[40] = "";
     if (d->finds) snprintf(f, sizeof(f), "   %u found%s", d->finds, d->targets ? "" : "");
     char line[96];
@@ -409,7 +411,7 @@ static void drive_detail(const wd_drive_info_t *d, char *det, size_t n)
     else if (d->secs < 3600) snprintf(len, sizeof(len), "%um", (unsigned)((d->secs + 30) / 60));
     else snprintf(len, sizeof(len), "%uh%02u", (unsigned)(d->secs / 3600), (unsigned)(d->secs / 60 % 60));
     if (d->km <= 0) snprintf(km, sizeof(km), d->summary ? "--" : "..");
-    else snprintf(km, sizeof(km), d->km < 10 ? "%.1f" : "%.0f", (double)d->km);
+    else { const float v = dist_shown(d->km * 1000.0f); snprintf(km, sizeof(km), v < 10 ? "%.1f" : "%.0f", (double)v); }
     if (d->finds) snprintf(fd, sizeof(fd), "%u", d->finds);
     else snprintf(fd, sizeof(fd), d->summary ? "--" : "..");
     if (d->bytes < 1024 * 1024) snprintf(sz, sizeof(sz), "%ldK", (d->bytes + 1023) / 1024);
@@ -777,7 +779,7 @@ static void idle_extras(tui_surface *sf, tui_rect a, int *py)
         else snprintf(t, sizeof(t), " %s", loc.state == LS_LOC_NO_GPS ? "no receiver" : loc.state == LS_LOC_OFF ? "GPS off" : "searching");
         put(sf, a, a.x + 18 + cells, y++, t, a_text());
         if (loc.fix && y <= bottom) {
-            snprintf(t, sizeof(t), "HDOP %.1f  alt %.0f m", (double)loc.hdop, (double)loc.alt_m);
+            snprintf(t, sizeof(t), "HDOP %.1f  alt %.0f %s", (double)loc.hdop, (double)(s_units ? loc.alt_m * 3.28084f : loc.alt_m), s_units ? "ft" : "m");
             put(sf, a, a.x + 18, y++, t, a_dim());
         }
     }
@@ -1005,7 +1007,8 @@ static void segments(tui_surface *sf, tui_rect a, int x, int y, int k, char c, u
 static int speed_block(tui_surface *sf, tui_rect a, int x, int y, bool big)
 {
     char s[8];
-    const bool fix = st.fix.fix && st.fix_ms;
+    /* The GPS's own fix, not the logging gate: FIX on the screen means a speed. */
+    const bool fix = st.fix.fix && st.speed >= 0;
     if (fix) snprintf(s, sizeof(s), "%3.0f", (double)speed_shown(st.speed));
     else snprintf(s, sizeof(s), " --");
     const int k = big ? 4 : 2, gw = k + 4, gh = 2 * k + 1;
@@ -1282,7 +1285,7 @@ static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
         x += (int)strlen(s) + 1;
     }
     /* the speed, live or as the replay drove it */
-    if (st.fix.fix && st.fix_ms && st.speed >= 0) {
+    if (st.fix.fix && st.speed >= 0) {
         snprintf(s, sizeof(s), "%.0f %s", (double)speed_shown(st.speed), speed_unit());
         put(sf, a, x, a.y, s, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, G));
         x += (int)strlen(s) + 2;
@@ -1703,11 +1706,101 @@ static const ls_opt_t RADIOS[] = {
     {.label = "SDR",       .kind = LS_OPT_CYCLE, .arg = 21, .names = PIN_SDR_N, .n = 4, .get = opt_get, .set = opt_set},
 };
 static const ls_opt_ctx_t RADIOS_CTX = {.name = "RADIO JOBS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(RADIOS)};
+
+/* LISTEN ON: what each radio job tunes to, four slots a job, in MHz (0 or
+   blank empties a slot). Every decoder the job has runs on every frequency:
+   rtl_433's on the SDR, the chip's TPMS/sensor/mesh sessions on the LoRa chip.
+   Saved, and used in every region until DEFAULTS. */
+static int listen_region(void)
+{
+    static EXT_RAM_BSS_ATTR wd_radio_state_t v;
+    wd_radio_view(&v);
+    if (v.on) return v.region;
+    return st.fix.fix ? wd_radio_region_of(st.fix.lat, st.fix.lon) : WD_REGION_NA;
+}
+static void listen_save(int j)
+{
+    char k[16];
+    snprintf(k, sizeof(k), "wdf%don", j);
+    settings_set_rec(k, wd_radio_freqs_custom(j) ? 1u : 0u);
+    for (int s = 0; s < WD_FREQ_SLOTS; s++) {
+        snprintf(k, sizeof(k), "wdf%ds%d", j, s);
+        settings_set_rec(k, wd_radio_freqs_custom(j) ? wd_radio_slot_khz(j, 0, s) : 0u);
+    }
+}
+static void listen_load(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    for (int j = 0; j < WD_JOBS; j++) {
+        char k[16];
+        snprintf(k, sizeof(k), "wdf%don", j);
+        if (!settings_get_rec(k, 0)) continue;
+        uint32_t khz[WD_FREQ_SLOTS];
+        for (int s = 0; s < WD_FREQ_SLOTS; s++) {
+            snprintf(k, sizeof(k), "wdf%ds%d", j, s);
+            khz[s] = settings_get_rec(k, 0);
+        }
+        wd_radio_freqs_load(j, khz);
+    }
+}
+static double listen_num(const ls_opt_t *o) { return wd_radio_slot_khz(o->arg / 10, listen_region(), o->arg % 10) / 1000.0; }
+static void listen_set(const ls_opt_t *o, double mhz)
+{
+    const int j = o->arg / 10;
+    const uint32_t khz = mhz > 0 ? (uint32_t)lround(mhz * 1000.0) : 0;
+    wd_radio_set_slot(j, listen_region(), o->arg % 10, khz);
+    listen_save(j);
+}
+static void listen_show(const ls_opt_t *o, char *out, size_t n)
+{
+    const uint32_t khz = wd_radio_slot_khz(o->arg / 10, listen_region(), o->arg % 10);
+    if (khz) snprintf(out, n, "%u.%03u MHz", (unsigned)(khz / 1000), (unsigned)(khz % 1000));
+    else snprintf(out, n, "empty");
+}
+static void listen_reset(const ls_opt_t *o) { wd_radio_freqs_reset(o->arg); listen_save(o->arg); }
+static void listen_reset_show(const ls_opt_t *o, char *out, size_t n)
+{
+    snprintf(out, n, "%s", wd_radio_freqs_custom(o->arg) ? "yours: tap for the region's" : "region's own");
+}
+#define LISTEN_SLOT(j, s, name) {.label = name, .kind = LS_OPT_NUMBER, .arg = (j) * 10 + (s), .num = listen_num, \
+    .set_num = listen_set, .lo = 0, .hi = 3000, .unit = "MHz, 0 empties", .show = listen_show}
+#define LISTEN_JOB(j, n) \
+    static const ls_opt_t LISTEN_##n[] = { \
+        LISTEN_SLOT(j, 0, "FREQUENCY 1"), LISTEN_SLOT(j, 1, "FREQUENCY 2"), \
+        LISTEN_SLOT(j, 2, "FREQUENCY 3"), LISTEN_SLOT(j, 3, "FREQUENCY 4"), \
+        {.label = "DEFAULTS", .kind = LS_OPT_ACTION, .arg = (j), .act = listen_reset, .show = listen_reset_show}, \
+    }; \
+    static const ls_opt_ctx_t LISTEN_##n##_CTX = {.name = #n, .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(LISTEN_##n)};
+LISTEN_JOB(WD_JOB_TPMS, TPMS)
+LISTEN_JOB(WD_JOB_ISM, ISM)
+LISTEN_JOB(WD_JOB_MESH, MESH)
+static void listen_job_show(const ls_opt_t *o, char *out, size_t n)
+{
+    uint32_t khz[WD_FREQ_SLOTS];
+    const int k = wd_radio_job_freqs(o->arg, listen_region(), khz);
+    out[0] = 0;
+    for (int i = 0; i < k; i++) {
+        char f[16];
+        snprintf(f, sizeof(f), "%u.%03u", (unsigned)(khz[i] / 1000), (unsigned)(khz[i] % 1000));
+        for (size_t e = strlen(f); e > 2 && f[e - 1] == '0' && f[e - 2] != '.'; e--) f[e - 1] = 0;
+        snprintf(out + strlen(out), n - strlen(out), "%s%s", i ? " " : "", f);
+    }
+    if (!k) snprintf(out, n, "nothing");
+}
+static const ls_opt_t LISTEN[] = {
+    {.label = "TPMS", .kind = LS_OPT_MENU, .arg = WD_JOB_TPMS, .sub = &LISTEN_TPMS_CTX, .show = listen_job_show},
+    {.label = "ISM",  .kind = LS_OPT_MENU, .arg = WD_JOB_ISM,  .sub = &LISTEN_ISM_CTX,  .show = listen_job_show},
+    {.label = "MESH", .kind = LS_OPT_MENU, .arg = WD_JOB_MESH, .sub = &LISTEN_MESH_CTX, .show = listen_job_show},
+};
+static const ls_opt_ctx_t LISTEN_CTX = {.name = "LISTEN ON", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(LISTEN)};
 static const ls_opt_ctx_t SOURCES_CTX = {.name = "SOURCES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(SOURCES)};
 static const ls_opt_t OPTIONS[] = {
     {.label = "REPLAY A DRIVE",   .kind = LS_OPT_ACTION, .act = act_replay, .why_not = why_replay},
     {.label = "SOURCES",          .kind = LS_OPT_MENU, .sub = &SOURCES_CTX},
     {.label = "RADIO JOBS",       .kind = LS_OPT_MENU, .sub = &RADIOS_CTX},
+    {.label = "LISTEN ON",        .kind = LS_OPT_MENU, .sub = &LISTEN_CTX},
     {.label = "SCAN PACE",        .kind = LS_OPT_CYCLE, .arg = 10, .names = PACE_N, .n = 3, .get = opt_get, .set = opt_set},
     {.label = "UNITS",            .kind = LS_OPT_CYCLE, .arg = 11, .names = UNIT_N, .n = 2, .get = opt_get, .set = opt_set},
     {.label = "ONLY WITH A FIX",  .kind = LS_OPT_TOGGLE, .arg = 12, .get = opt_get, .set = opt_set},
@@ -2248,6 +2341,7 @@ static void enter(void)
     static bool attached;
     if (!attached) { attached = true; ls_lsx_set_store(&WD_LSX); wd_hunt_attach(); }
     ls_location_want();
+    listen_load();
     units_settle();
     sig_refresh();
     const uint32_t pa = settings_get_rec("wd_pocket", 0);

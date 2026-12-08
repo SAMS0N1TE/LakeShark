@@ -12,6 +12,8 @@
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
 #include "soc/soc_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include "ls_board.h"
 #include "ls_textpack.h"
@@ -25,6 +27,31 @@ static const char *TAG = "ls_sdcard";
 
 static sdmmc_card_t *s_card;
 static char          s_name[24];
+
+/* A mount that fails on the filesystem registers its path with the VFS before
+   FatFs reads the card, then closes the path's lock when FatFs finds nothing.
+   A task that opened or stat'ed a file there in between still holds that
+   lock, and closing a held lock asserts: DIAG's SD test died this way on an
+   unreadable card while the map engine looked for tiles (issue 33). So once
+   boot is past, a mount proves the card on a path no other code opens and
+   only then takes the real one. */
+#define LS_SDCARD_PROBE "/sdprobe"
+static bool s_tried; /* the boot mount has run */
+
+/* One mount or unmount at a time: DIAG, FILES and the console all mount. */
+static SemaphoreHandle_t mount_lock(void)
+{
+    static SemaphoreHandle_t s_lock;
+    SemaphoreHandle_t m = __atomic_load_n(&s_lock, __ATOMIC_ACQUIRE);
+    if (m) return m;
+    SemaphoreHandle_t n = xSemaphoreCreateMutex();
+    if (!n) return NULL;
+    SemaphoreHandle_t want = NULL;
+    if (__atomic_compare_exchange_n(&s_lock, &want, n, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return n;
+    vSemaphoreDelete(n); /* another task made it first: use theirs */
+    return want;
+}
 
 /* Raw read-only verification before any application sees the mount. CRC in
  * SDMMC catches bus errors; repeated sector samples catch unstable data. */
@@ -63,20 +90,11 @@ static esp_err_t sdcard_dma_info(int slot, esp_dma_mem_info_t *info)
 static esp_ldo_channel_handle_t s_sd_ldo;
 #endif
 
-esp_err_t ls_sdcard_mount(void)
+/* Mounts the card at `path`: first at *freq_khz (0 = the build's own top
+   speed), then at 20 MHz if that will not init or verify. *freq_khz comes
+   back as the speed of the last try, so a second mount can start there. */
+static esp_err_t mount_at(const char *path, int *freq_khz, sdmmc_card_t **out)
 {
-    if (s_card) return ESP_OK;
-#ifdef LS_BOARD_SDCARD_LDO_CHAN
-    if (!s_sd_ldo) {
-        esp_ldo_channel_config_t ldo = { .chan_id = LS_BOARD_SDCARD_LDO_CHAN, .voltage_mv = 3300 };
-        esp_err_t lerr = esp_ldo_acquire_channel(&ldo, &s_sd_ldo);
-        if (lerr != ESP_OK) {
-            ESP_LOGE(TAG, "SD rail (LDO %d) refused: %s", LS_BOARD_SDCARD_LDO_CHAN, esp_err_to_name(lerr));
-            return lerr;
-        }
-    }
-#endif
-
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     /* The other slot on this board is the ESP32-C6 link, and the
        shared default points at it - which is the whole reason this file
@@ -91,6 +109,7 @@ esp_err_t ls_sdcard_mount(void)
 #ifdef CONFIG_LS_SD_MAX_FREQ_KHZ
     host.max_freq_khz = CONFIG_LS_SD_MAX_FREQ_KHZ;
 #endif
+    if (*freq_khz > 0) host.max_freq_khz = *freq_khz;
 #if SOC_SDMMC_PSRAM_DMA_CAPABLE && CONFIG_SPIRAM && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 4)
     host.get_dma_info = sdcard_dma_info;
 #endif
@@ -122,19 +141,52 @@ esp_err_t ls_sdcard_mount(void)
         .allocation_unit_size = 16 * 1024,
     };
 
-    esp_err_t err = esp_vfs_fat_sdmmc_mount(LS_SDCARD_MOUNT, &host,
-                                         &slot, &mount, &s_card);
-    if(err==ESP_OK) err=verify_card(s_card);
+    sdmmc_card_t *card = NULL;
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(path, &host, &slot, &mount, &card);
+    if(err==ESP_OK) err=verify_card(card);
     if(err!=ESP_OK && host.max_freq_khz>SDMMC_FREQ_DEFAULT) {
         ESP_LOGW(TAG,"SD %d kHz init/verify failed (%s); retrying 20 MHz",
                  host.max_freq_khz,esp_err_to_name(err));
-        if(s_card) { esp_vfs_fat_sdcard_unmount(LS_SDCARD_MOUNT,s_card); s_card=NULL; }
+        if(card) { esp_vfs_fat_sdcard_unmount(path,card); card=NULL; }
         host.max_freq_khz=SDMMC_FREQ_DEFAULT;
-        err=esp_vfs_fat_sdmmc_mount(LS_SDCARD_MOUNT,&host,&slot,&mount,&s_card);
-        if(err==ESP_OK) err=verify_card(s_card);
+        err=esp_vfs_fat_sdmmc_mount(path,&host,&slot,&mount,&card);
+        if(err==ESP_OK) err=verify_card(card);
     }
+    if (err != ESP_OK && card) { esp_vfs_fat_sdcard_unmount(path, card); card = NULL; }
+    *freq_khz = host.max_freq_khz;
+    *out = card;
+    return err;
+}
+
+static esp_err_t mount_locked(void)
+{
+    if (s_card) return ESP_OK;
+#ifdef LS_BOARD_SDCARD_LDO_CHAN
+    if (!s_sd_ldo) {
+        esp_ldo_channel_config_t ldo = { .chan_id = LS_BOARD_SDCARD_LDO_CHAN, .voltage_mv = 3300 };
+        esp_err_t lerr = esp_ldo_acquire_channel(&ldo, &s_sd_ldo);
+        if (lerr != ESP_OK) {
+            ESP_LOGE(TAG, "SD rail (LDO %d) refused: %s", LS_BOARD_SDCARD_LDO_CHAN, esp_err_to_name(lerr));
+            return lerr;
+        }
+    }
+#endif
+
+    int freq = 0;
+    esp_err_t err;
+    if (!s_tried) {
+        /* Boot's own mount, before the tasks that read the card start. */
+        err = mount_at(LS_SDCARD_MOUNT, &freq, &s_card);
+    } else {
+        sdmmc_card_t *probe = NULL;
+        err = mount_at(LS_SDCARD_PROBE, &freq, &probe);
+        if (err == ESP_OK) {
+            esp_vfs_fat_sdcard_unmount(LS_SDCARD_PROBE, probe);
+            err = mount_at(LS_SDCARD_MOUNT, &freq, &s_card);
+        }
+    }
+    s_tried = true;
     if (err != ESP_OK) {
-        if(s_card) esp_vfs_fat_sdcard_unmount(LS_SDCARD_MOUNT,s_card);
         s_card = NULL;
         /* Told apart, because they need different things done about them. */
         if (err == ESP_FAIL)
@@ -148,21 +200,35 @@ esp_err_t ls_sdcard_mount(void)
     }
 
     snprintf(s_name, sizeof(s_name), "%s", s_card->cid.name);
-    ESP_LOGI(TAG, "mounted %s at %s, %llu MB, %d bit",
+    ESP_LOGI(TAG, "mounted %s at %s, %llu MB, %d bit, %d kHz",
              s_name, LS_SDCARD_MOUNT,
              ((uint64_t)s_card->csd.capacity) * s_card->csd.sector_size
                  / (1024 * 1024),
-             slot.width);
+             1 << s_card->log_bus_width, freq);
     sdmmc_card_print_info(stdout,s_card);
     return ESP_OK;
 }
 
+esp_err_t ls_sdcard_mount(void)
+{
+    if (s_card) return ESP_OK;
+    SemaphoreHandle_t lk = mount_lock();
+    if (lk) xSemaphoreTake(lk, portMAX_DELAY);
+    const esp_err_t err = mount_locked();
+    if (lk) xSemaphoreGive(lk);
+    return err;
+}
+
 void ls_sdcard_unmount(void)
 {
-    if (!s_card) return;
-    esp_vfs_fat_sdcard_unmount(LS_SDCARD_MOUNT, s_card);
-    s_card = NULL;
-    s_name[0] = 0;
+    SemaphoreHandle_t lk = mount_lock();
+    if (lk) xSemaphoreTake(lk, portMAX_DELAY);
+    if (s_card) {
+        esp_vfs_fat_sdcard_unmount(LS_SDCARD_MOUNT, s_card);
+        s_card = NULL;
+        s_name[0] = 0;
+    }
+    if (lk) xSemaphoreGive(lk);
 }
 
 bool ls_sdcard_mounted(void) { return s_card != NULL; }

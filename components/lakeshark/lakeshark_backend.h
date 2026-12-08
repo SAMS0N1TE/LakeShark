@@ -37,9 +37,15 @@ int      lakeshark_fm_get_mode(void);
    it is holding, so the readout says why nothing moved. */
 bool     lakeshark_fm_tune(int delta_hz);
 bool     lakeshark_fm_set_freq(uint32_t hz);
-/* HF on `hz` (500 kHz up): AM mode, lock released, squelch open. The demod
-   comes from fm_hf.h; fm_hf_tune() sets it and calls this. */
+/* HF on `hz` (500 kHz up): AM mode, lock released, the AM family's squelch
+   (open until set). The demod comes from fm_hf.h; fm_hf_tune() sets it and
+   calls this. */
 void     lakeshark_fm_hf_tune(uint32_t hz);
+/* The receiver's mode, fm_rx_mode_t (fm_hf.h): NFM WFM AM SAM USB LSB CW
+   DSB, on the frequency it is on now. lakeshark_fm_rx is -1 in a decoder
+   mode (POCSAG, AIS ...). */
+void     lakeshark_fm_set_rx(int rx);
+int      lakeshark_fm_rx(void);
 /* A locked carrier remains authoritative across FM submodes and survives a
    spectrum sweep.  The sweep may retune transiently, but returning to a live
    demodulator restores this exact frequency. */

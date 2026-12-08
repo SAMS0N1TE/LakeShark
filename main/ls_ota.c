@@ -52,6 +52,7 @@
 #include "tui/ls_tui.h"
 #include "tui/ls_app.h"
 #include "tui/ls_notify.h"
+#include "ls_build_notes.h"
 #include "tui/ls_tui_screen.h"
 #include "ls_nvs_safe.h"
 #include "ls_task_reap.h"
@@ -160,6 +161,7 @@ static volatile bool    s_notify;          /* a newer verified build is known: t
 static char             s_announced[48];   /* the last build raised as a pop-up, kept in NVS */
 static char             s_note[LS_NOTIFY_BODY]; /* the pop-up waiting for the UI */
 static volatile bool    s_note_pending;
+static const char      *s_note_title = "UPDATE";  /* "UPDATED": the notes after an install */
 static ls_ota_bg_t      s_sched = { true, -1, -1, -1, 0 };
 static unsigned         s_bg_blockers;     /* what last stopped a due check */
 static int              s_bg_runs;
@@ -222,6 +224,41 @@ static esp_err_t seen_save(void *ctx)
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
+}
+
+/* The notes of the build just written, for its first boot: "nbuild" names it,
+   so a rollback or a USB flash of something else never shows them. */
+static esp_err_t notes_save(void *ctx)
+{
+    const ls_ota_manifest_t *m = ctx;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("ls_ota", NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    e = nvs_set_str(h, "nbuild", m->build);
+    if (e == ESP_OK) e = nvs_set_str(h, "nnotes", m->notes);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}
+
+/* On boot: the notes saved for this very build become the pop-up, once. */
+static void notes_take(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("ls_ota", NVS_READWRITE, &h) != ESP_OK) return;
+    char build[sizeof(((ls_ota_manifest_t *)0)->build)], notes[sizeof(((ls_ota_manifest_t *)0)->notes)];
+    size_t nb = sizeof(build), nn = sizeof(notes);
+    if (nvs_get_str(h, "nbuild", build, &nb) == ESP_OK) {
+        if (!strcmp(build, running_build()) && nvs_get_str(h, "nnotes", notes, &nn) == ESP_OK && notes[0]) {
+            snprintf(s_note, sizeof(s_note), "%s", notes);
+            s_note_title = "UPDATED";
+            __atomic_store_n(&s_note_pending, true, __ATOMIC_RELEASE);
+        }
+        nvs_erase_key(h, "nbuild");
+        nvs_erase_key(h, "nnotes");
+        nvs_commit(h);
+    }
+    nvs_close(h);
 }
 
 /* NULL puts the default back. */
@@ -729,6 +766,7 @@ static void do_install(bool force)
         return;
     }
     if (ls_nvs_run(slot_boot, &j, 0) != ESP_OK) { fail("could not switch slots"); return; }
+    (void)ls_nvs_run(notes_save, &s_man, 3072);     /* the new build shows them once it is up */
     ESP_LOGI(TAG, "%s written to %s; restart in %d s", s_man.build, j.part->label, RESTART_WAIT_S);
     s_restart_now = false;
     s_restart_at_us = esp_timer_get_time() + (int64_t)RESTART_WAIT_S * 1000000;
@@ -855,14 +893,23 @@ static void bg_tick(void *arg)
    opens UPDATE. A system notice, so it is drawn in its own colour. */
 static bool ota_notice(ls_notice_t *out)
 {
+    /* Held until the screen is in use: a six-second banner raised behind the
+       lock screen or under another banner ran out unseen (rc8 on the road). */
+    if (!__atomic_load_n(&s_note_pending, __ATOMIC_ACQUIRE)) return false;
+    if (ls_tui_locked() || ls_tui_pocket_locked() || ls_notify_showing()) return false;
     if (!__atomic_exchange_n(&s_note_pending, false, __ATOMIC_ACQ_REL)) return false;
-    snprintf(out->title, sizeof(out->title), "UPDATE");
+    snprintf(out->title, sizeof(out->title), "%s", s_note_title);
+    s_note_title = "UPDATE";
     snprintf(out->body, sizeof(out->body), "%s", s_note);
     out->hue = TUI_MAGENTA;
     out->accent = TUI_MAGENTA;
     const ls_app_t *a = ls_app_by_id("update");
     out->screen = a && a->screen ? ls_tui_screen_index_of(a->screen) : -1;
-    return true;
+    if (strcmp(out->title, "UPDATED")) return true;
+    /* The notes of the build just installed stay up a minute. */
+    out->steady = true;
+    ls_notify_post_hold(out, 60);
+    return false;
 }
 
 static esp_err_t mark_valid(void *ctx)
@@ -902,10 +949,16 @@ static void valid_timer(void *arg)
 static esp_err_t boot_state(void *ctx)
 {
     url_load(NULL);
+    notes_take();
     esp_ota_img_states_t st;
     const esp_partition_t *run = esp_ota_get_running_partition();
     *(bool *)ctx = run && esp_ota_get_state_partition(run, &st) == ESP_OK
                    && st == ESP_OTA_IMG_PENDING_VERIFY;
+    if (*(bool *)ctx && !s_note_pending && LS_BUILD_NOTES[0]) {
+        snprintf(s_note, sizeof(s_note), "%s", LS_BUILD_NOTES);
+        s_note_title = "UPDATED";
+        __atomic_store_n(&s_note_pending, true, __ATOMIC_RELEASE);
+    }
     /* The build the bootloader last gave up on, so a check can say so
        instead of offering it as if it were new. */
     const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
@@ -1099,6 +1152,14 @@ static void span_text(char *out, size_t cap, int64_t secs)
 static int ota_cmd(int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "";
+    if (!strcmp(sub, "notes")) {
+        /* The pop-up a first boot after an install shows, queued now. */
+        snprintf(s_note, sizeof(s_note), "%s", LS_BUILD_NOTES);
+        s_note_title = "UPDATED";
+        __atomic_store_n(&s_note_pending, true, __ATOMIC_RELEASE);
+        printf("ota: notes queued: %s\n", s_note);
+        return 0;
+    }
     if (!strcmp(sub, "check") || !strcmp(sub, "install")) {
         const bool install = !strcmp(sub, "install");
         const bool force = install && argc > 2 && !strcmp(argv[2], "force");

@@ -52,6 +52,8 @@ typedef struct {
     char status[80];
 } ls_mixrf_status_t;
 bool ls_mixrf_start(void);
+/* Keyboard fitted: the T-MixRF powered and deselected, off the LoRa bus (issue 34). */
+void ls_mixrf_park(void);
 void ls_mixrf_snapshot(ls_mixrf_status_t *out);
 bool ls_mixrf_receive_owned(ls_mixrf_owner_t owner,bool on,uint32_t frequency);
 bool ls_mixrf_scan_owned(ls_mixrf_owner_t owner,bool on);

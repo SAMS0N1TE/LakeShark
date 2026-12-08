@@ -5,6 +5,7 @@
 #include "ls_crash.h"
 #include "ls_errlog.h"
 #include "ls_location.h"
+#include "ls_official.h"
 #include "ls_redact.h"
 #include "ls_safe_mode.h"
 #include "ls_version.h"
@@ -100,6 +101,10 @@ static bool build(bundle_t *b, const char *note)
         if (ls_location_here(&lat, &lon) != LS_LOC_SRC_NONE) raw(b, "\"gps\":{\"lat\":%.2f,\"lon\":%.2f},", lat, lon);
     }
     raw(b, "\"end\":1}");
+    /* An official build signs the bundle itself, so it still counts when a person attaches it to
+       the website's report form. A community build adds nothing. */
+    const size_t signed_n = ls_official_sign_bundle(b->o, b->n, OUT_CAP);
+    if (signed_n) b->n = signed_n;
     return true;
 }
 
@@ -130,6 +135,11 @@ void report_run(const char *note, bool gps)
         const ls_errlog_rec_t *e = ls_errlog_newest();
         if (e) hub_rep_seq_set(e->seq);
         hub_set(LS_HUB_OK, "report", "sent %s", id);
+    } else if (s == HUB_OFFICIAL_ONLY) hub_set(LS_HUB_FAIL, "report", "reports are for official builds");
+    else if (s == 403) {
+        char e[72];
+        if (!hub_json_str(rep, "error", e, sizeof(e))) strcpy(e, "refused: " LS_OFFICIAL_ONLY);
+        hub_set(LS_HUB_FAIL, "report", "%s", e);
     } else if (s == 429) hub_set(LS_HUB_FAIL, "report", "too many reports, try later");
     else if (s == -1) hub_set(LS_HUB_FAIL, "report", "no Wi-Fi");
     else hub_set(LS_HUB_FAIL, "report", "failed (%d)", s);
@@ -172,7 +182,9 @@ void report_console(int argc, char **argv)
         heap_caps_free(o);
     } else if (!strcmp(v, "id")) {
         char id[17];
-        printf("report: device id %s, crash offer %s\n", ls_hub_device_id(id) ? id : "?", ls_report_offer_pending() ? "pending" : "none");
+        printf("report: device id %s, crash offer %s, %s build %s\n", ls_hub_device_id(id) ? id : "?",
+               ls_report_offer_pending() ? "pending" : "none", ls_official_build() ? "official" : "community",
+               ls_official_build() ? ls_official_kid() : "(" LS_OFFICIAL_ONLY " send reports)");
     } else {
         printf("report send [note] | preview [gps] | id\n");
     }
