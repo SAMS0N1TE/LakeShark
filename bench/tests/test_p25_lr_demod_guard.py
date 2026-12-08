@@ -44,7 +44,8 @@ static struct {
 } P25;
 static struct { int preference; demod_mode_t active; } s_demod_control;
 static struct { demod_mode_t mode; } s_dsp;
-static struct { int read_idx, write_idx; } s_ring;
+static int s_ring, ring_flushes;
+static void dsd_ring_flush(int *ring) { (void)ring; ++ring_flushes; }
 static atomic_uint s_decode_tune_generation;
 static int dsp_has_signal_lock, p2_calls, init_calls, settings_calls, select_calls, capture_calls, publishes;
 static void p25_p2_enable(bool on) { (void)on; ++p2_calls; }
@@ -67,7 +68,6 @@ int main(void)
     s_demod_control.preference=DEMOD_CQPSK;
     s_demod_control.active=DEMOD_CQPSK;
     s_dsp.mode=DEMOD_C4FM;
-    s_ring.read_idx=3; s_ring.write_idx=17;
     P25.demod_gain=-9000;
     P25.dsd_has_sync=P25.dsd_nac_valid=true;
     P25.sync_active_until_us=12345;
@@ -82,7 +82,7 @@ int main(void)
     assert(p25_demod_get_active()==DEMOD_C4FM);
     assert(s_dsp.mode==DEMOD_C4FM && P25.demod_gain==-9000);
     assert(!p2_calls && !init_calls && !settings_calls && !select_calls && !capture_calls && !publishes);
-    assert(s_ring.read_idx==3 && atomic_load(&s_decode_tune_generation)==9);
+    assert(!ring_flushes && atomic_load(&s_decode_tune_generation)==9);
     assert(P25.dsd_has_sync && P25.dsd_nac_valid && P25.sync_active_until_us==12345 && dsp_has_signal_lock==1);
     P25.lr_iq_active=false;
     assert(p25_demod_get_active()==DEMOD_CQPSK);
@@ -90,7 +90,7 @@ int main(void)
     assert(p2_calls==1 && init_calls==1 && settings_calls==1 && select_calls==1);
     assert(capture_calls==1 && publishes==1);
     assert(s_dsp.mode==DEMOD_DIFF_4FSK && p25_demod_get_preference()==DEMOD_DIFF_4FSK);
-    assert(s_ring.read_idx==17 && atomic_load(&s_decode_tune_generation)==10);
+    assert(ring_flushes==1 && atomic_load(&s_decode_tune_generation)==10);
     assert(!P25.dsd_has_sync && !P25.dsd_nac_valid && !P25.sync_active_until_us && !dsp_has_signal_lock);
     return 0;
 }

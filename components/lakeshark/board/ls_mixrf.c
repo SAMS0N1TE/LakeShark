@@ -10,6 +10,7 @@
 #include "ls_keypad.h"
 #include "ls_spi.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
@@ -660,7 +661,29 @@ bool ls_mixrf_card_scan(bool on)
     if(ok){want_card=on;if(on)want_nfc=false;}
     portEXIT_CRITICAL(&lock);return ok;
 }
+
+/* Issue 34. With the keyboard fitted, the T-MixRF's CC1101, nRF24 and NFC
+   chips sit on the LoRa radio's SPI lines (GPIO 2/3/4). Until a MIXRF app
+   probed them their power and selects were never set: after the first fast
+   I/Q session MISO read low with nothing selected (12-06 bench, 32/32 with
+   the pull-up on) and the LR2021 could not be read until it went quiet.
+   Powered with every select high (what a probe leaves), the same board ran
+   P25 at 20 MHz with no refusal and recovered from one at 26.67. */
+void ls_mixrf_park(void)
+{
+    if(started || !ls_keypad_present() || ls_lora_port()->header)return;     /* a header module may use 27/36 */
+    const int pins[]={LS_BOARD_MIX_CC_CS,LS_BOARD_MIX_NRF_CS,LS_BOARD_MIX_NFC_CS,LS_BOARD_MIX_NRF_CE};
+    uint64_t mask=0;
+    for(int i=0;i<4;i++){gpio_set_level(pins[i],i<3);mask|=1ULL<<pins[i];}
+    gpio_config_t outputs={.pin_bit_mask=mask,.mode=GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en=GPIO_PULLUP_DISABLE,.pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};
+    if(gpio_config(&outputs)!=ESP_OK)return;
+    for(int i=0;i<4;i++)gpio_set_level(pins[i],i<3);
+    const bool on=ls_keypad_expander_update(2,1,1) && ls_keypad_expander_update(6,1,0);
+    ESP_LOGW("mixrf", "keyboard radios parked (selects high, power %s) for the LoRa bus",on?"on":"not switched");
+}
 #else
+void ls_mixrf_park(void){}
 void ls_mixrf_replay_cancel_request(void){}
 bool ls_mixrf_replay(uint32_t hz,const int32_t *p,size_t n,int dbm){(void)hz;(void)p;(void)n;(void)dbm;return false;}
 bool ls_mixrf_replay_fsk(uint32_t hz,const int32_t *p,size_t n,int dbm,const subghz_cc_fsk_t *mod){(void)hz;(void)p;(void)n;(void)dbm;(void)mod;return false;}

@@ -1,6 +1,6 @@
-# FM
+# RECEIVER
 
-Listen to one analogue channel, decode pagers and data, or sweep a band to see what is transmitting.
+The general receiver: NFM, WFM, AM, SAM, USB, LSB, CW and DSB on any frequency the radio tunes. It also decodes pagers and data, and sweeps a band to see what is transmitting. It was called FM; its id is still `fm`, and its settings and FREQS entries carry over.
 
 | | |
 |---|---|
@@ -11,13 +11,18 @@ Listen to one analogue channel, decode pagers and data, or sweep a band to see w
 
 ## What it does
 
-FM is one receiver with several modes. MODE (E) picks one:
+RECEIVER is one receiver with several modes. The mode strip on the VFO page has a key for each receive mode, and a tap changes mode on the frequency you are on. MODE (E) lists every mode, decoders included:
 
 | Mode | What it does |
 |---|---|
 | NFM | Narrow FM voice, with squelch and optional tone squelch |
 | WFM | Broadcast FM |
-| AM | AM voice, such as airband and CB |
+| AM | AM voice, such as airband, CB and shortwave broadcast |
+| SAM | Synchronous AM: locks to the carrier, steadier on fading shortwave |
+| USB | Upper sideband: ham voice above 10 MHz, FT8 and other digital modes |
+| LSB | Lower sideband: ham voice below 10 MHz |
+| CW | Morse, heard as a tone at the CW pitch. CW again picks the lower side (CW-L) |
+| DSB | Both sidebands through a product detector |
 | POCSAG | Pager decoder, 512, 1200 and 2400 baud |
 | FLEX | Pager decoder |
 | ACARS | Aircraft data messages |
@@ -31,7 +36,18 @@ Calls that pass squelch can be recorded to the SD card and played back in CALLS.
 
 ## Radio
 
-RADIO on R opens the radio picker. FM needs an RTL-SDR or a HackRF in the USB-A port. In POCSAG mode the picker also offers the LoRa chip, which decodes POCSAG by itself. The other modes stay on the SDR.
+RADIO on R opens the radio picker. RECEIVER runs on an RTL-SDR or a HackRF in the USB-A port, at any frequency the radio tunes; on the RTL-SDR below 24 MHz that is direct sampling. On an LR2021 board it also runs on the chip from 104 to 2740 MHz: NFM, AM, SAM, USB, LSB, CW and DSB, but not WFM. The chip tunes exactly; what puts SSB or CW slightly off is its crystal (a fraction of a ppm, about 200 Hz at 915 MHz), so use CLARIFIER to put them exactly on. In POCSAG mode the picker also offers the LoRa chip, which decodes POCSAG by itself.
+
+## Mode, filter and step
+
+Under TUNE on the VFO page:
+
+- The mode strip: NFM WFM AM SAM USB LSB CW DSB. The lit key is the mode in use. D steps to the next mode, shift D to the one before.
+- FILTER: the width in the middle (a tap lists them), < narrower and > wider. F is one wider and wraps round to the narrowest; shift F is one narrower. Each mode keeps its own width. NFM's width (12.5 or 25 kHz) applies on the LR2021; on an SDR it reads FIXED.
+- AGC: FAST, SLOW or OFF for the AM family. G changes it.
+- STEP in TUNE: each mode keeps its own step. / cycles the mode's list: 10 Hz up for SSB and CW, 1 kHz up for AM, 5 kHz up for NFM.
+
+In landscape the strip and FILTER sit beside TUNE.
 
 ## How to use it
 
@@ -56,7 +72,7 @@ The control row:
 | 5 | CALLS | Recorded calls |
 | B | MUTE | Mute on or off |
 
-On the VFO page the quick controls are TUNE (T), VOLUME (+ / -), GAIN (U / J) and SQUELCH (S / A). [ and ] step the frequency: 12.5 kHz in NFM, 100 kHz in WFM, 25 kHz in AM and ACARS, with smaller steps on the CB and 10 m bands. W starts or stops SWEEP.
+On the VFO page the quick controls are TUNE (T), VOLUME (+ / -), GAIN (U / J) and SQUELCH (S / A). [ and ] step the frequency by the mode's step: by default 12.5 kHz in NFM, 100 kHz in WFM, 100 Hz in SSB, 50 Hz in CW, and in AM the band's own step, 5 kHz below 30 MHz or 25 kHz above it. W starts or stops SWEEP.
 
 On VFO and SPECTRUM, Left and Right move the waterfall marker and Space tunes to it. A tap on the waterfall marks a signal.
 
@@ -66,8 +82,8 @@ On a decoded list, Up and Down move through it and Enter opens the selected entr
 
 O opens the settings for the mode in use. BACK goes up one level.
 
-- NFM: TONE (TONE SQUELCH with CTCSS or DCS, SHOW DETECTED), "Call archive", SQUELCH and GAIN.
-- AM: "Call archive", SQUELCH (carrier level) and GAIN.
+- NFM: CHANNEL (12.5 or 25 kHz, LR2021), TONE (TONE SQUELCH with CTCSS or DCS, SHOW DETECTED), "Call archive", SQUELCH and GAIN.
+- AM, SAM, USB, LSB, CW and DSB: DEMOD, FILTER, CLARIFIER, BAND, SQUELCH (a level on the dB meter), GAIN, and AGC / BLANKER (AGC, NOISE BLANKER, CW PITCH, CW SIDE).
 - WFM and FLEX: GAIN.
 - POCSAG: BAUD (AUTO, 512, 1200 or 2400 on an SDR; AUTO, 1200 or 2400 on the LoRa chip), POLARITY on the LoRa chip, and GAIN.
 - ACARS: CHANNEL (131.550, 130.025 or 129.125 MHz) and GAIN.
@@ -87,7 +103,8 @@ GAIN runs from 0 to 49.6 dB on an SDR. 0 is automatic. MAX DISTANCE needs a fres
 ## Tips and limits
 
 - NFM squelch measures noise quieting in percent. It is not a calibrated dBm level.
-- AM squelch is a carrier level in tenths of a percent.
+- AM-family squelch opens at a level on the dB meter: 0 is open, 1 to 100 is -110 to -20 dBFS.
+- The console runs the same receiver: `rx usb`, `rx tune 915.0 usb`, `rx filter 2.4k`, `rx step 100`, `rx agc slow`, `rx cw l`, `rx modes`.
 - WFM and the decoder modes have no squelch, so the squelch reading shows `--`.
 - A manual tune or mode change stops channel scanning.
 - A/B on the scanner panel swaps the active and standby frequencies on one receiver.

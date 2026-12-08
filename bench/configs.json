@@ -12,6 +12,16 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1"
     },
     {
+      "name": "p4-nano-duallr",
+      "dir": "build_nano_duallr",
+      "defaults": "sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/nano_dual_lr.defaults",
+      "enabled": false,
+      "usb_serial": "",
+      "flash_mb": 16,
+      "board": "ESP32-P4-NANO",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1"
+    },
+    {
       "name": "p4-wifi6",
       "dir": "build_wifi6",
       "defaults": "sdkconfig.defaults;boards/wifi6_headless_ble.defaults",
@@ -72,6 +82,16 @@
       "board": "T-Display-P4"
     },
     {
+      "name": "t-display-p4-eth",
+      "dir": "build_tdp4_full_eth",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_eth.defaults",
+      "enabled": true,
+      "usb_serial": "5B91081095",
+      "flash_mb": 16,
+      "board": "T-Display-P4"
+    },
+    {
       "name": "t-display-p4-tft",
       "ram_budget_kb": 88,
       "ram_growth_kb": 6,
@@ -127,6 +147,30 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults",
       "enabled": false,
+      "usb_serial": "5C84301528",
+      "flash_mb": 16,
+      "board": "T-Display-P4"
+    },
+    {
+      "name": "t-display-p4-universal-lr",
+      "ram_budget_kb": 88,
+      "ram_growth_kb": 6,
+      "dir": "build_tdp4_u",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults",
+      "enabled": false,
+      "usb_serial": "5B91081095",
+      "flash_mb": 16,
+      "board": "T-Display-P4"
+    },
+    {
+      "name": "t-display-p4-u-eth",
+      "ram_budget_kb": 88,
+      "ram_growth_kb": 6,
+      "dir": "build_tdp4_u_eth",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults;boards/t_display_p4_eth.defaults",
+      "enabled": true,
       "usb_serial": "5C84301528",
       "flash_mb": 16,
       "board": "T-Display-P4"

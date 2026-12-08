@@ -26,6 +26,15 @@ static int W, H, tab, scroll, smax, clip0, clip1, kr, tr, ox, ty;   /* ox: the p
 static bool desk, paused, logging, dragging;
 static lap_scroll_t drag;
 static uint32_t lost, seen_frames, status_ms;
+/* One step each time frames come in, at most one every 120 ms: the radar's
+   beam and the shield's scan line move with the air, still when it is quiet. */
+static uint32_t beam, beam_seen, beam_ms;
+static void beam_step(void)
+{
+    const uint32_t now = lap_millis();
+    if (paused) beam_seen = seen_frames;                   /* no jump on RESUME */
+    else if (seen_frames != beam_seen && now - beam_ms >= 120u) { beam++; beam_ms = now; beam_seen = seen_frames; }
+}
 static char status[96];
 static bool status_bad;
 
@@ -66,6 +75,20 @@ static void start(void)
         if (r > 0) { h = r; fell_back = attempt == 1; return; }
         if (!(r == LAP_IO_EBUSY && reason == LAP_CAPTURE_LINK_IN_USE)) return;   /* only the link guard has a fallback */
     }
+}
+/* Why there is no capture, short enough for the one-row note of a 52-column hand. */
+static const char *short_why(void)
+{
+    return reason == LAP_CAPTURE_NO_TRANSPORT ? "the C6 needs its monitor firmware" :
+           reason == LAP_CAPTURE_LINK_IN_USE ? "on a network: MORE > ALLOW LINK DROP" :
+           reason == LAP_CAPTURE_BUSY ? "another app is capturing" : why[0] ? why : "capture did not start";
+}
+/* RETRY, while not listening: the capture again, and what came of it. */
+static void retry(void)
+{
+    start();
+    if (h > 0) say(false, "%s", fell_back ? "listening on the network's channel" : "listening");
+    else say(true, "Not listening: %s", short_why());
 }
 static void poll(void)
 {
@@ -422,7 +445,7 @@ static uint8_t alert_attr(const watch_alert_t *a)
 static void shield(int *y, const char *say1)
 {
     static const char *const art[5] = {" .-------. ", "|  .---.  |", "|  | v |  |", " \\ '---' / ", "  '-._.-'  "};
-    const int x = (W - 11) / 2, scan = (int)(lap_millis() / 300u % 4u);
+    const int x = (W - 11) / 2, scan = (int)(beam % 4u);      /* a step per frames heard */
     for (int i = 0; i < 5; i++, (*y)++)
         if (*y >= clip0 && *y < clip1) {
             put(x, *y, 12, LAP_ATTR(LAP_CYAN, LAP_BLACK), "%s", art[i]);
@@ -445,17 +468,18 @@ static void not_listening(int *y)
         return;
     }
     row(y, 1, warn, "NOT LISTENING");
-    wrap(1, y, W - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), why[0] ? why : "Wi-Fi capture did not start");
+    /* the board's own reason only where the tip does not say it already, better */
     if (reason == LAP_CAPTURE_NO_TRANSPORT) {
         wrap(1, y, W - 2, tip, "Wi-Fi capture needs the C6 monitor firmware. The board installs it by itself a minute after it boots on Wi-Fi, or now from:");
         row(y, 3, LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLACK), "SYSTEM > UPDATE > C6 RADIO FW > UPDATE");
     } else if (reason == LAP_CAPTURE_LINK_IN_USE) {
         wrap(1, y, W - 2, tip, "The board is on a Wi-Fi network and hopping would drop it. MORE > ALLOW LINK DROP, or stay on its channel.");
     } else if (reason == LAP_CAPTURE_BUSY) {
-        wrap(1, y, W - 2, tip, "Another app holds the Wi-Fi capture. Close it and choose MORE > RESTART.");
+        wrap(1, y, W - 2, tip, "Another app holds the Wi-Fi capture. Close it, then RETRY.");
     } else if (reason == LAP_CAPTURE_NO_RADIO) {
         wrap(1, y, W - 2, tip, "This board has no Wi-Fi radio, or it is switched off.");
-    }
+    } else wrap(1, y, W - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), why[0] ? why : "Wi-Fi capture did not start");
+    row(y, 1, LAP_ATTR(LAP_BLACK | LAP_BRIGHT, LAP_BLACK), "RETRY (below) starts listening again.");
     (*y)++;
 }
 static void alerts_tab(int y)
@@ -737,7 +761,8 @@ static void header(int hd)
                               a->twin_said || a->changed_said};
     }
     const int aw = 13;
-    art_radar(1, 1, aw, hd, now, h > 0 && !paused ? 2400u : 0u, b, n);
+    /* the beam turns a sixteenth for each step of frames heard, not on a clock */
+    art_radar(1, 1, aw, hd, beam * 150u, h > 0 && !paused ? 2400u : 0u, b, n);
     if (h <= 0) put(1 + aw / 2 - 1, 1 + hd / 2, 3, LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK), " x ");
     const int fx = aw + 3, fw = W - fx - 1;
     if (fw < 12) return;
@@ -758,7 +783,8 @@ static void header(int hd)
     /* the channel being heard, how busy, as a VFD bar */
     uint32_t top = 10;
     for (int c = 1; c < 15; c++) if (ch_peak[c] > top) top = ch_peak[c];
-    put(fx, 4, 6, LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), "ch %-3u", chan);
+    if (chan > 0) put(fx, 4, 6, LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), "ch %-3u", chan);
+    else put(fx, 4, 6, LAP_UI_FAINT, "ch -");                /* no channel yet: not a channel 0 */
     const int c = chan > 0 && chan < 15 ? chan : 0;
     const int bw = fw - 13 > 36 ? 36 : fw - 13;
     if (bw > 4) lap_ui_bargraph(fx + 6, 4, bw, 1, (float)ch_rate[c] / (float)top, (float)ch_peak[c] / (float)top);
@@ -772,7 +798,8 @@ static void header(int hd)
         char when[12];
         clock_of(last, when, sizeof(when), false);
         put(fx, 6, fw, alert_attr(last), "%s %s %s", last->kind < K_COUNT ? kind_glyph[last->kind] : "", when, last->text);
-    } else put(fx, 6, fw, LAP_UI_FAINT, "%s", plan == PLAN_HOP13 ? "hopping 1-13" : plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : "on the link channel");
+    } else if (h <= 0) put(fx, 6, fw, LAP_ATTR(LAP_UI_WARN, LAP_BLACK), "RETRY to listen");   /* not a plan that is not running */
+    else put(fx, 6, fw, LAP_UI_FAINT, "%s", plan == PLAN_HOP13 ? "hopping 1-13" : plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : "on the link channel");
 }
 
 /* ---- OPTIONS: where alerts go ------------------------------------------------------ */
@@ -918,6 +945,16 @@ static void pick_poll(void)
 
 /* ---- MORE ---------------------------------------------------------------------------- */
 enum { M_PAUSE, M_ALERTS, M_HOP, M_DROP, M_LOG, M_TEST, M_CLEAR, M_RESTART, M_CLOSE, M_COUNT };
+/* PAUSE, CHANNELS and LOG TO CARD, from MORE, the keys or the key bar alike: each says what it did. */
+static void toggle_pause(void) { paused = !paused; say(false, "%s", paused ? "paused: frames are counted, not judged" : "watching"); }
+static void toggle_log(void) { logging = !logging; say(false, "%s", logging ? "logging alerts to the card" : "log to card off"); }
+static void next_plan(void)
+{
+    plan = (plan + 1) % 3; start();
+    if (h <= 0) say(true, "Not listening: %s", short_why());
+    else if (fell_back) say(true, "on a network: watching its channel only");
+    else say(false, "%s", plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : plan == PLAN_HOP13 ? "hopping 1-13" : "staying on the link channel");
+}
 static void more(void)
 {
     static const char *items[M_COUNT];
@@ -938,6 +975,7 @@ static void draw(void)
     lap_time(&now);
     w->unix_now = now.unix;
     poll();
+    beam_step();
     log_alerts();
     board_poll();
     quiet = watch_quiet(&prefs, now.hour);
@@ -951,16 +989,11 @@ static void draw(void)
         if (r) {
             choose_h = 0;
             if (r == 1) {
-                if (v == M_PAUSE) { paused = !paused; say(false, "%s", paused ? "paused: frames are counted, not judged" : "watching"); }
+                if (v == M_PAUSE) toggle_pause();
                 else if (v == M_ALERTS) options_open();
-                else if (v == M_HOP) {
-                    plan = (plan + 1) % 3; start();
-                    if (h <= 0) say(true, "Wi-Fi: %s", why);
-                    else if (fell_back) say(true, "on a network: watching its channel only");
-                    else say(false, "%s", plan == PLAN_HOP3 ? "hopping 1 / 6 / 11" : plan == PLAN_HOP13 ? "hopping 1-13" : "staying on the link channel");
-                }
+                else if (v == M_HOP) next_plan();
                 else if (v == M_DROP) { if (drop_link) { drop_link = false; start(); } else if (!confirm_h) confirm_h = lap_confirm("Hopping channels drops the board's Wi-Fi link (LINK, remote screens, network apps). Allow it?"); }
-                else if (v == M_LOG) { logging = !logging; say(false, "%s", logging ? "logging alerts to the card" : "log to card off"); }
+                else if (v == M_LOG) toggle_log();
                 else if (v == M_TEST) test_alert();
                 else if (v == M_CLEAR) { const bool keep = logging; const watch_cfg_t cfg = w->cfg; watch_init(w); w->cfg = cfg; logging = keep; logged = 0; delivered = 0; scroll = 0; say(false, "cleared"); }
                 else if (v == M_RESTART) start();
@@ -1064,8 +1097,10 @@ static void draw(void)
         lap_fill(0, 0, W, 1, ' ', a);
         put(1, 0, W - 2, a, "%s", status);
     }
+    /* not listening, PAUSE has nothing to pause: the third key starts the capture again */
+    const lap_btn_t third = h <= 0 ? (lap_btn_t){"RETRY", NULL, 'r', false, false, false} : (lap_btn_t){paused ? "RESUME" : "PAUSE", NULL, 'p', paused, false, false};
     const lap_btn_t k[4] = {{"UP", NULL, 0, false, false, false}, {"DOWN", NULL, 0, false, false, false},
-                            {paused ? "RESUME" : "PAUSE", NULL, 'p', paused, false, false}, {"MORE", NULL, 'm', false, false, false}};
+                            third, {"MORE", NULL, 'm', false, false, false}};
     lap_ui_keys(0, H - kr, W, kr, k, 4, -1);
 }
 
@@ -1093,10 +1128,11 @@ static bool key(lap_key_t k, char ch)
     default: return false;
     }
     switch (ch >= 'A' && ch <= 'Z' ? ch + 32 : ch) {
-    case ' ': case 'p': paused = !paused; return true;
-    case 'h': plan = (plan + 1) % 3; start(); return true;
-    case 'l': logging = !logging; return true;
+    case ' ': case 'p': toggle_pause(); return true;
+    case 'h': next_plan(); return true;
+    case 'l': toggle_log(); return true;
     case 'm': more(); return true;
+    case 'r': retry(); return true;
     case 'o': options_open(); return true;
     case 't': test_alert(); return true;
     default:
@@ -1111,7 +1147,8 @@ static bool touch(int col, int r)
         const int b = lap_ui_key_hit(col, r);
         if (b == 0) step(-page());
         else if (b == 1) step(page());
-        else if (b == 2) { paused = !paused; say(false, "%s", paused ? "paused: frames are counted, not judged" : "watching"); }
+        else if (b == 2 && h <= 0) retry();
+        else if (b == 2) toggle_pause();
         else if (b == 3) more();
         return true;
     }
@@ -1158,6 +1195,7 @@ static void enter(void)
     paused = drop_link = false;
     logging = true;
     lost = seen_frames = 0;
+    beam = beam_seen = beam_ms = 0;
     status[0] = 0;
     logpath[0] = 0; logn = 0; logjob = -1; logstage = 0; logged = logdrop = logsent = 0;
     choose_h = confirm_h = 0;
@@ -1172,7 +1210,7 @@ static void enter(void)
     pick_wanted = picking = reopen = false; pick_n = 0; marks_x = 1 << 14;
     lap_time(&t_open);
     start();
-    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) say(true, "Wi-Fi capture needs the C6 monitor firmware: SYSTEM > UPDATE > C6");
+    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) say(true, "Not listening: %s", short_why());   /* fits the hand */
 }
 static void leave(void)
 {
@@ -1185,6 +1223,6 @@ static void leave(void)
 /* RADIO_TX is for the LoRa mesh notice only (lap_mesh_send / lap_mesh_dm need
    it); nothing is ever transmitted on Wi-Fi, and nothing on LoRa until the
    owner chooses SEND TO in OPTIONS. */
-LAP_APP(.id = "wifi_watch", .name = "WIFI WATCH", .sub = "Wi-Fi alarms", .version = "1.2.1", .author = "LakeShark",
+LAP_APP(.id = "wifi_watch", .name = "WIFI WATCH", .sub = "Wi-Fi alarms", .version = "1.2.2", .author = "LakeShark",
         .icon = LAP_ICON_WAVE, .color = LAP_RED, .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

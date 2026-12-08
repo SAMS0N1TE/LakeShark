@@ -771,8 +771,8 @@ LS_CASE(an_lr2021_in_use_elsewhere_says_so_in_the_health_panel)
     no_traffic();
     P25.lora_wait = true;
     draw_decode_now(PORTRAIT);
-    LS_CHECK_MSG(rect_has(PORTRAIT, "IN USE ELSEWHERE"),
-                 "P25 waiting for the LR2021 does not say so");
+    LS_CHECK_MSG(rect_has(PORTRAIT, "IN USE: STOP IT IN RADIOS"),
+                 "P25 waiting for the LR2021 does not say so, or where to stop it");
     LS_CHECK(rect_has(PORTRAIT, "Read errors"));
     LS_CHECK(escaped(PORTRAIT) == 0);
 
@@ -1328,7 +1328,10 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
         uint8_t b[33]; dmr_gen_burst(b, sync, 7, 1, &lc);
         dmr_ui_feed(cach[i], 3); dmr_ui_feed(b, 33);
     }
+    /* The LR2021 path feeds the DMR watcher while this page is up, not before. */
+    LS_CHECK(!P25.lr_dmr_listen);
     ls_scr_p25.key(LS_TK_CHAR, '6');
+    LS_CHECK(P25.lr_dmr_listen);
     for (unsigned p = 0; p < 2; ++p) {
         fresh(); draw_pane(&ls_scr_p25, PANES[p]);
         LS_CHECK(rect_has(PANES[p], "SLOT 1"));
@@ -1353,6 +1356,15 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
     LS_CHECK(!rect_has(PANES[0], "BOTH"));
     ls_scr_p25.key(LS_TK_CHAR, 's'); ls_scr_p25.key(LS_TK_CHAR, 's');
     ls_scr_p25.key(LS_TK_CHAR, '1');
+    LS_CHECK(!P25.lr_dmr_listen);
+    /* Leaving the app with the page up stops it, coming back starts it. */
+    ls_scr_p25.key(LS_TK_CHAR, '6');
+    ls_scr_p25.leave();
+    LS_CHECK(!P25.lr_dmr_listen);
+    ls_scr_p25.enter();
+    LS_CHECK(P25.lr_dmr_listen);
+    ls_scr_p25.key(LS_TK_ESC, 0);
+    LS_CHECK(!P25.lr_dmr_listen);
 }
 LS_CASE(dmr_mode_clips_every_small_pane)
 {

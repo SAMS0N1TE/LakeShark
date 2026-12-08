@@ -84,7 +84,8 @@ static const char *const REGION_NAME[WD_REGIONS] = { "N.AMERICA", "EUROPE", "AU/
 
 /* kHz a job listens on, by region; 0 ends a list. */
 static const uint32_t FREQ[WD_JOBS][WD_REGIONS][4] = {
-    { { 315000 }, { 433920 }, { 433920 } },
+    /* North America: 315 for most cars, 433.92 for many newer ones */
+    { { 315000, 433920 }, { 433920 }, { 433920 } },
     { { 433920, 915000 }, { 433920, 868300 }, { 433920, 915000 } },
     { { 1090000 }, { 1090000 }, { 1090000 } },
     { { 906875, 910525 }, { 869525, 869618 }, { 919875, 915800 } },
@@ -109,18 +110,69 @@ const char *wd_radio_job_name(int j) { return j >= 0 && j < WD_JOBS ? JOB_NAME[j
 const char *wd_radio_job_what(int j) { return j >= 0 && j < WD_JOBS ? JOB_WHAT[j] : "nothing"; }
 const char *wd_radio_region_name(int g) { return g >= 0 && g < WD_REGIONS ? REGION_NAME[g] : "?"; }
 
-uint32_t wd_radio_job_khz(int j, int g)
-{
-    if (j < 0 || j >= WD_JOBS || g < 0 || g >= WD_REGIONS) return 0;
-    return FREQ[j][g][0];
-}
+/* The owner's own lists (OPTIONS > LISTEN ON): when a job has one it is used
+   in every region in place of the table. 0 is an empty slot. */
+static uint32_t s_user[WD_JOBS][WD_FREQ_SLOTS];
+static bool s_user_on[WD_JOBS];
+static volatile uint32_t s_freq_gen;   /* counts edits: a radio's sessions are rebuilt */
+uint32_t wd_radio_freqs_gen(void) { return s_freq_gen; }
 
-int wd_radio_job_freqs(int j, int g, uint32_t khz[4])
+int wd_radio_default_freqs(int j, int g, uint32_t khz[WD_FREQ_SLOTS])
 {
     if (j < 0 || j >= WD_JOBS || g < 0 || g >= WD_REGIONS) return 0;
     int n = 0;
     while (n < 4 && FREQ[j][g][n]) { khz[n] = FREQ[j][g][n]; n++; }
     return n;
+}
+
+int wd_radio_job_freqs(int j, int g, uint32_t khz[WD_FREQ_SLOTS])
+{
+    if (j < 0 || j >= WD_JOBS) return 0;
+    if (!s_user_on[j]) return wd_radio_default_freqs(j, g, khz);
+    int n = 0;
+    for (int s = 0; s < WD_FREQ_SLOTS; s++)
+        if (s_user[j][s]) khz[n++] = s_user[j][s];
+    return n;
+}
+
+uint32_t wd_radio_job_khz(int j, int g)
+{
+    uint32_t khz[WD_FREQ_SLOTS];
+    return wd_radio_job_freqs(j, g, khz) ? khz[0] : 0;
+}
+
+bool wd_radio_freqs_custom(int j) { return j >= 0 && j < WD_JOBS && s_user_on[j]; }
+
+uint32_t wd_radio_slot_khz(int j, int g, int slot)
+{
+    if (j < 0 || j >= WD_JOBS || slot < 0 || slot >= WD_FREQ_SLOTS) return 0;
+    if (s_user_on[j]) return s_user[j][slot];
+    uint32_t khz[WD_FREQ_SLOTS];
+    return slot < wd_radio_default_freqs(j, g, khz) ? khz[slot] : 0;
+}
+
+void wd_radio_set_slot(int j, int g, int slot, uint32_t khz)
+{
+    if (j < 0 || j >= WD_JOBS || slot < 0 || slot >= WD_FREQ_SLOTS) return;
+    if (!s_user_on[j]) {            /* the first edit starts from what was in force */
+        for (int s = 0; s < WD_FREQ_SLOTS; s++) s_user[j][s] = wd_radio_slot_khz(j, g, s);
+        s_user_on[j] = true;
+    }
+    s_user[j][slot] = khz; s_freq_gen++;
+}
+
+void wd_radio_freqs_reset(int j)
+{
+    if (j < 0 || j >= WD_JOBS) return;
+    memset(s_user[j], 0, sizeof(s_user[j]));
+    s_user_on[j] = false; s_freq_gen++;
+}
+
+void wd_radio_freqs_load(int j, const uint32_t khz[WD_FREQ_SLOTS])
+{
+    if (j < 0 || j >= WD_JOBS) return;
+    for (int s = 0; s < WD_FREQ_SLOTS; s++) s_user[j][s] = khz[s];
+    s_user_on[j] = true; s_freq_gen++;
 }
 
 int wd_radio_region_of(double lat, double lon)
@@ -409,8 +461,9 @@ bool wd_radio_has(int kind)
         memset(&p, 0, sizeof(p));
         wd_rport_probe(r, &p);
         if (!p.present) continue;
+        const uint8_t could = p.could ? p.could : p.can;      /* the hardware, not this moment's schedule */
         for (int j = 0; j < WD_JOBS; j++)
-            if ((p.can >> j & 1) && job_kind(j) == kind) return true;
+            if ((could >> j & 1) && job_kind(j) == kind) return true;
     }
     return false;
 }

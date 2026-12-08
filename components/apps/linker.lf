@@ -1,0 +1,33 @@
+# LS_APPS_BSS_PSRAM: the TUI's zero-initialised screen state lives in PSRAM.
+# The Nano dual-LR desk image ran out of internal RAM (the DMA pool reserve
+# aborted at boot); this is hundreds of small screen arrays, none touched by
+# DMA or by code that runs with the cache off. Files that declare IRAM, DRAM
+# or DMA attributes, or static task stacks, keep the default placement.
+
+[sections:ls_apps_bss]
+entries:
+    .bss+
+
+[sections:ls_apps_common]
+entries:
+    COMMON
+
+[scheme:ls_apps_extram_bss]
+entries:
+    ls_apps_bss -> extern_ram
+    ls_apps_common -> extern_ram
+
+[mapping:ls_apps_bss_psram]
+archive: libapps.a
+entries:
+    if LS_APPS_BSS_PSRAM = y:
+        * (ls_apps_extram_bss)
+        ls_drone_watch (default)
+        ls_experiments_hw (default)
+        ls_field (default)
+        ls_lap (default)
+        ls_music_backend (default)
+        ls_rterm (default)
+        pager_iq_radio (default)
+    else:
+        * (default)

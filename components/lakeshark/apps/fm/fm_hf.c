@@ -1,6 +1,7 @@
 #include "fm_hf.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 static fm_hf_settings_t s_hf = {
@@ -14,8 +15,46 @@ void fm_hf_install(const fm_hf_hooks_t *hooks) { s_hooks = hooks; }
 const fm_hf_settings_t *fm_hf_get(void) { return &s_hf; }
 uint32_t fm_hf_generation(void) { return s_generation; }
 
+/* ------------------------------------------------------------- filters -- */
+
+/* Each demod's widths, narrowest first, with the one it starts on and the
+   one the v1 word's "narrow" meant. */
+#define N_WIDTHS 6
+typedef struct {
+    uint32_t hz[N_WIDTHS];
+    uint8_t  def, narrow;
+} width_list_t;
+
+static const width_list_t WIDTHS[FM_HF_DEMOD_COUNT] = {
+    [FM_HF_AM]  = { { 3000, 4000, 5000, 6000, 8000, 10000 }, 4, 3 },
+    [FM_HF_SAM] = { { 3000, 4000, 5000, 6000, 8000, 10000 }, 4, 3 },
+    [FM_HF_USB] = { { 1800, 2100, 2400, 2800, 3000, 3600 },  3, 2 },
+    [FM_HF_LSB] = { { 1800, 2100, 2400, 2800, 3000, 3600 },  3, 2 },
+    [FM_HF_CW]  = { {  150,  250,  400,  500,  800, 1200 },  3, 1 },
+    [FM_HF_DSB] = { { 3000, 4000, 5000, 6000, 8000, 10000 }, 3, 1 },
+};
+static const uint32_t NFM_WIDTHS[2] = { 12500, 25000 };
+#define WFM_WIDTH 200000u
+
+static int width_index_of(const fm_hf_settings_t *s, int demod)
+{
+    const uint8_t w = s->width[demod];
+    if (w >= 1 && w <= N_WIDTHS) return w - 1;
+    return s->narrow ? WIDTHS[demod].narrow : WIDTHS[demod].def;
+}
+
+/* The fields the v1 word and older callers read follow the current demod. */
+static void sync_legacy(void)
+{
+    const int d = s_hf.demod < FM_HF_DEMOD_COUNT ? s_hf.demod : FM_HF_AM;
+    const uint8_t w = s_hf.width[d];
+    if (w >= 1 && w <= N_WIDTHS) s_hf.narrow = (uint8_t)(w - 1 < WIDTHS[d].def);
+    s_hf.step_hz = fm_rx_step_chosen(fm_rx_of_demod(d));
+}
+
 static void changed(void)
 {
+    sync_legacy();
     ++s_generation;
     if (s_hooks && s_hooks->changed) s_hooks->changed();
 }
@@ -27,7 +66,102 @@ void fm_hf_set_demod(int demod)
     changed();
 }
 
-void fm_hf_set_narrow(bool narrow) { s_hf.narrow = narrow ? 1 : 0; changed(); }
+void fm_hf_set_narrow(bool narrow)
+{
+    const int d = s_hf.demod;
+    s_hf.width[d] = (uint8_t)(1 + (narrow ? WIDTHS[d].narrow : WIDTHS[d].def));
+    s_hf.narrow = narrow ? 1 : 0;
+    changed();
+}
+
+void fm_hf_set_cw_lower(bool lower)
+{
+    if (s_hf.cw_lower == (lower ? 1 : 0)) return;
+    s_hf.cw_lower = lower ? 1 : 0;
+    changed();
+}
+
+int fm_rx_filter_count(int rx)
+{
+    if (rx == FM_RX_NFM) return 2;
+    if (rx == FM_RX_WFM) return 1;
+    return fm_rx_demod(rx) >= 0 ? N_WIDTHS : 0;
+}
+
+uint32_t fm_rx_filter_at(int rx, int i)
+{
+    if (i < 0 || i >= fm_rx_filter_count(rx)) return 0;
+    if (rx == FM_RX_NFM) return NFM_WIDTHS[i];
+    if (rx == FM_RX_WFM) return WFM_WIDTH;
+    return WIDTHS[fm_rx_demod(rx)].hz[i];
+}
+
+int fm_rx_filter_index(int rx)
+{
+    if (rx == FM_RX_NFM) return s_hf.nfm_narrow ? 0 : 1;
+    const int d = fm_rx_demod(rx);
+    return d >= 0 ? width_index_of(&s_hf, d) : 0;
+}
+
+uint32_t fm_rx_filter_hz(int rx) { return fm_rx_filter_at(rx, fm_rx_filter_index(rx)); }
+
+void fm_rx_set_filter_index(int rx, int i)
+{
+    const int n = fm_rx_filter_count(rx);
+    if (n <= 1) return;
+    if (i < 0) i = 0;
+    if (i >= n) i = n - 1;
+    if (rx == FM_RX_NFM) {
+        const uint8_t narrow = i == 0 ? 1 : 0;
+        if (s_hf.nfm_narrow == narrow) return;
+        s_hf.nfm_narrow = narrow;
+    } else {
+        const int d = fm_rx_demod(rx);
+        if (s_hf.width[d] == (uint8_t)(1 + i)) return;
+        s_hf.width[d] = (uint8_t)(1 + i);
+    }
+    changed();
+}
+
+void fm_rx_filter_move(int rx, int direction)
+{
+    fm_rx_set_filter_index(rx, fm_rx_filter_index(rx) + (direction < 0 ? -1 : 1));
+}
+
+void fm_rx_set_filter_hz(int rx, uint32_t hz)
+{
+    const int n = fm_rx_filter_count(rx);
+    if (!hz || n <= 1) return;
+    int best = 0;
+    uint32_t best_d = UINT32_MAX;
+    for (int i = 0; i < n; ++i) {
+        const uint32_t w = fm_rx_filter_at(rx, i);
+        const uint32_t d = w > hz ? w - hz : hz - w;
+        if (d < best_d) { best = i; best_d = d; }
+    }
+    fm_rx_set_filter_index(rx, best);
+}
+
+/* "10Hz" "2.4k" "6.25k" "12.5k" "1M". */
+static void hz_label(uint32_t hz, char *out, size_t n)
+{
+    if (!out || !n) return;
+    if (hz < 1000u) snprintf(out, n, "%luHz", (unsigned long)hz);
+    else if (hz % 1000000u == 0) snprintf(out, n, "%luM", (unsigned long)(hz / 1000000u));
+    else if (hz % 1000u == 0) snprintf(out, n, "%luk", (unsigned long)(hz / 1000u));
+    else if (hz % 100u == 0) snprintf(out, n, "%lu.%luk", (unsigned long)(hz / 1000u),
+                                      (unsigned long)(hz % 1000u / 100u));
+    else snprintf(out, n, "%lu.%02luk", (unsigned long)(hz / 1000u),
+                  (unsigned long)(hz % 1000u / 10u));
+}
+
+void fm_rx_filter_label(uint32_t hz, char *out, size_t n)
+{
+    if (hz >= 150000u) { if (out && n) snprintf(out, n, "WIDE"); return; }
+    hz_label(hz, out, n);
+}
+
+void fm_rx_step_label(uint32_t hz, char *out, size_t n) { hz_label(hz, out, n); }
 
 void fm_hf_set_agc(int agc)
 {
@@ -65,6 +199,7 @@ void fm_hf_set_pitch(int hz)
     changed();
 }
 
+/* The v1 word's HF raster, and fm_hf_step_next's. */
 static const uint32_t STEPS[] = { 10, 50, 100, 500, 1000, 5000, 9000, 10000 };
 #define N_STEPS ((int)(sizeof(STEPS) / sizeof(STEPS[0])))
 
@@ -74,10 +209,90 @@ static int step_index(uint32_t hz)
     return -1;
 }
 
+/* Every mode's steps come from this one table. */
+static const uint32_t RX_STEPS[FM_RX_STEPS] = {
+    10, 50, 100, 250, 500, 1000, 2500, 5000, 6250, 9000, 10000, 12500,
+    25000, 100000, 1000000,
+};
+
+static int rx_step_index(uint32_t hz)
+{
+    for (int i = 0; i < FM_RX_STEPS; ++i) if (RX_STEPS[i] == hz) return i;
+    return -1;
+}
+
+uint32_t fm_rx_step_table(int i) { return i >= 0 && i < FM_RX_STEPS ? RX_STEPS[i] : 0; }
+
+uint32_t fm_rx_step_chosen(int rx)
+{
+    if (rx < 0 || rx >= FM_RX_COUNT) return 0;
+    const uint8_t v = s_hf.step[rx];
+    return v >= 1 && v <= FM_RX_STEPS ? RX_STEPS[v - 1] : 0;
+}
+
+uint32_t fm_rx_step_at(int rx, uint32_t hz)
+{
+    const uint32_t chosen = fm_rx_step_chosen(rx);
+    if (chosen) return chosen;
+    if (rx == FM_RX_NFM) return 12500;
+    if (rx == FM_RX_WFM) return 100000;
+    const int b = hz < 30000000u ? fm_hf_band_find(hz) : -1;
+    const int bd = b >= 0 ? fm_hf_band(b)->demod : -1;
+    const bool am_band = bd == FM_HF_AM || bd == FM_HF_SAM;
+    switch (rx) {
+    case FM_RX_AM: case FM_RX_SAM:
+        if (am_band) return fm_hf_band(b)->step_hz;
+        if (b >= 0) return 1000;                 /* AM in a ham band */
+        return hz < 30000000u ? 5000 : 25000;
+    case FM_RX_CW:
+        return 50;
+    default:                                     /* USB LSB DSB */
+        return b >= 0 && !am_band && fm_hf_band(b)->step_hz < 1000 ?
+               fm_hf_band(b)->step_hz : 100;
+    }
+}
+
+void fm_rx_set_step(int rx, uint32_t hz)
+{
+    if (rx < 0 || rx >= FM_RX_COUNT) return;
+    const int i = hz ? rx_step_index(hz) : -1;
+    if (hz && i < 0) return;
+    const uint8_t v = (uint8_t)(hz ? i + 1 : 0);
+    if (s_hf.step[rx] == v) return;
+    s_hf.step[rx] = v;
+    changed();
+}
+
+void fm_rx_step_move(int rx, uint32_t hz, int direction)
+{
+    const uint32_t now = fm_rx_step_at(rx, hz);
+    int i = 0;
+    while (i + 1 < FM_RX_STEPS && RX_STEPS[i] < now) ++i;   /* at or above */
+    if (direction < 0) { if (RX_STEPS[i] >= now && i > 0) --i; }
+    else if (RX_STEPS[i] <= now && i + 1 < FM_RX_STEPS) ++i;
+    fm_rx_set_step(rx, RX_STEPS[i]);
+}
+
+void fm_rx_step_cycle(int rx, uint32_t hz)
+{
+    static const uint32_t NFM_L[] = { 5000, 6250, 10000, 12500, 25000, 100000, 0 };
+    static const uint32_t WFM_L[] = { 25000, 100000, 1000000, 0 };
+    static const uint32_t AM_L[]  = { 1000, 5000, 9000, 10000, 25000, 0 };
+    static const uint32_t SSB_L[] = { 10, 50, 100, 500, 1000, 5000, 0 };
+    const uint32_t *l = rx == FM_RX_NFM ? NFM_L : rx == FM_RX_WFM ? WFM_L :
+                        rx == FM_RX_AM || rx == FM_RX_SAM ? AM_L : SSB_L;
+    const uint32_t now = fm_rx_step_at(rx, hz);
+    int i = 0;
+    while (l[i] && l[i] <= now) ++i;
+    fm_rx_set_step(rx, l[i] ? l[i] : l[0]);
+}
+
 void fm_hf_set_step(uint32_t hz)
 {
-    if (hz != 0 && step_index(hz) < 0) return;
-    s_hf.step_hz = hz;
+    if (hz != 0 && rx_step_index(hz) < 0) return;
+    const int rx = fm_rx_of_demod(s_hf.demod);
+    const uint8_t v = (uint8_t)(hz ? rx_step_index(hz) + 1 : 0);
+    s_hf.step[rx] = v;
     changed();
 }
 
@@ -89,14 +304,11 @@ uint32_t fm_hf_step_next(uint32_t hz)
 
 uint32_t fm_hf_filter_hz(const fm_hf_settings_t *s)
 {
-    switch (s->demod) {
-    case FM_HF_USB: case FM_HF_LSB: return s->narrow ? 2400 : 2800;
-    case FM_HF_CW:  return s->narrow ? 250 : 500;
-    default:        return s->narrow ? 6000 : 8000;
-    }
+    const int d = s->demod < FM_HF_DEMOD_COUNT ? s->demod : FM_HF_AM;
+    return WIDTHS[d].hz[width_index_of(s, d)];
 }
 
-static const char *const DEMODS[FM_HF_DEMOD_COUNT] = { "AM", "SAM", "USB", "LSB", "CW" };
+static const char *const DEMODS[FM_HF_DEMOD_COUNT] = { "AM", "SAM", "USB", "LSB", "CW", "DSB" };
 
 const char *fm_hf_demod_label(int demod)
 {
@@ -116,6 +328,50 @@ bool fm_hf_demod_parse(const char *text, uint32_t hz, int *demod)
         if (same_word(text, DEMODS[i])) { *demod = i; return true; }
     if (same_word(text, "ssb")) { *demod = fm_hf_auto_sideband(hz); return true; }
     if (same_word(text, "auto")) { *demod = fm_hf_auto_demod(hz); return true; }
+    return false;
+}
+
+/* ------------------------------------------------- the receiver's modes -- */
+
+static const char *const RX_LABELS[FM_RX_COUNT] = {
+    "NFM", "WFM", "AM", "SAM", "USB", "LSB", "CW", "DSB",
+};
+
+const char *fm_rx_label(int rx) { return rx >= 0 && rx < FM_RX_COUNT ? RX_LABELS[rx] : "?"; }
+
+const char *fm_rx_label_now(int rx)
+{
+    return rx == FM_RX_CW && s_hf.cw_lower ? "CW-L" : fm_rx_label(rx);
+}
+
+bool fm_rx_parse(const char *text, uint32_t hz, int *rx, int *cw_lower)
+{
+    if (!text || !rx) return false;
+    static const struct { const char *w; int8_t rx, lower; } WORDS[] = {
+        { "nfm", FM_RX_NFM, -1 }, { "fm", FM_RX_NFM, -1 }, { "nbfm", FM_RX_NFM, -1 },
+        { "listen", FM_RX_NFM, -1 },
+        { "wfm", FM_RX_WFM, -1 }, { "wbfm", FM_RX_WFM, -1 },
+        { "am", FM_RX_AM, -1 },
+        { "sam", FM_RX_SAM, -1 }, { "am-sync", FM_RX_SAM, -1 }, { "amsync", FM_RX_SAM, -1 },
+        { "usb", FM_RX_USB, -1 }, { "lsb", FM_RX_LSB, -1 },
+        { "cw", FM_RX_CW, -1 }, { "cwu", FM_RX_CW, 0 }, { "cw-u", FM_RX_CW, 0 },
+        { "cwl", FM_RX_CW, 1 }, { "cw-l", FM_RX_CW, 1 }, { "cwr", FM_RX_CW, 1 },
+        { "dsb", FM_RX_DSB, -1 },
+    };
+    for (unsigned i = 0; i < sizeof(WORDS) / sizeof(WORDS[0]); ++i) {
+        if (!same_word(text, WORDS[i].w)) continue;
+        *rx = WORDS[i].rx;
+        if (cw_lower && WORDS[i].lower >= 0) *cw_lower = WORDS[i].lower;
+        return true;
+    }
+    if (same_word(text, "ssb")) { *rx = fm_rx_of_demod(fm_hf_auto_sideband(hz)); return true; }
+    if (same_word(text, "auto")) {
+        if (hz < 30000000u) *rx = fm_rx_of_demod(fm_hf_auto_demod(hz));
+        else if (hz >= 87500000u && hz < 108000000u) *rx = FM_RX_WFM;
+        else if (hz >= 108000000u && hz < 137000000u) *rx = FM_RX_AM;
+        else *rx = FM_RX_NFM;
+        return true;
+    }
     return false;
 }
 
@@ -158,12 +414,63 @@ bool fm_hf_unpack(uint32_t w, fm_hf_settings_t *s)
     s->pitch_hz = (uint16_t)pitch;
     s->step_hz = si ? STEPS[si - 1] : 0;
     s->rit_hz = 0;
+    /* v1 had one narrow choice and one step for all of HF: they seed each
+       demod's own until a v2 word (fm_hf_unpack_rx) says otherwise. */
+    for (int d = 0; d < FM_HF_DEMOD_COUNT; ++d) {
+        s->width[d] = s->narrow ? (uint8_t)(1 + WIDTHS[d].narrow) : 0;
+        s->step[fm_rx_of_demod(d)] = s->step_hz ? (uint8_t)(rx_step_index(s->step_hz) + 1) : 0;
+    }
+    return true;
+}
+
+/* rx v1, low word: [31:28] 1, [27:10] six 3-bit filter choices (demod d at
+   10 + 3d; 0 its default, else 1 + index), [9] CW lower, [8] NFM 12.5 kHz,
+   [7:0] 0. High word: eight 4-bit step choices (mode r at 4r; 0 automatic,
+   else 1 + index into RX_STEPS). */
+#define RX_PACK_V1 1u
+
+uint64_t fm_hf_pack_rx(const fm_hf_settings_t *s)
+{
+    uint32_t lo = RX_PACK_V1 << 28;
+    for (int d = 0; d < FM_HF_DEMOD_COUNT; ++d)
+        lo |= (uint32_t)(s->width[d] <= N_WIDTHS ? s->width[d] : 0) << (10 + 3 * d);
+    lo |= (uint32_t)(s->cw_lower & 1) << 9;
+    lo |= (uint32_t)(s->nfm_narrow & 1) << 8;
+    uint32_t hi = 0;
+    for (int r = 0; r < FM_RX_COUNT; ++r)
+        hi |= (uint32_t)(s->step[r] <= FM_RX_STEPS ? s->step[r] : 0) << (4 * r);
+    return ((uint64_t)hi << 32) | lo;
+}
+
+bool fm_hf_unpack_rx(uint64_t word, fm_hf_settings_t *s)
+{
+    const uint32_t lo = (uint32_t)word, hi = (uint32_t)(word >> 32);
+    if ((lo >> 28) != RX_PACK_V1 || (lo & 0xffu)) return false;
+    uint8_t width[FM_HF_DEMOD_COUNT], step[FM_RX_COUNT];
+    for (int d = 0; d < FM_HF_DEMOD_COUNT; ++d) {
+        width[d] = (uint8_t)((lo >> (10 + 3 * d)) & 7u);
+        if (width[d] > N_WIDTHS) return false;
+    }
+    for (int r = 0; r < FM_RX_COUNT; ++r) {
+        step[r] = (uint8_t)((hi >> (4 * r)) & 15u);
+        if (step[r] > FM_RX_STEPS) return false;
+    }
+    memcpy(s->width, width, sizeof(width));
+    memcpy(s->step, step, sizeof(step));
+    s->cw_lower = (uint8_t)((lo >> 9) & 1u);
+    s->nfm_narrow = (uint8_t)((lo >> 8) & 1u);
     return true;
 }
 
 void fm_hf_load(const fm_hf_settings_t *s)
 {
     s_hf = *s;
+    if (s_hf.demod >= FM_HF_DEMOD_COUNT) s_hf.demod = FM_HF_AM;
+    /* A caller that only filled the older fields still gets what it set. */
+    const int rx = fm_rx_of_demod(s_hf.demod);
+    if (!s_hf.step[rx] && s_hf.step_hz && rx_step_index(s_hf.step_hz) >= 0)
+        s_hf.step[rx] = (uint8_t)(rx_step_index(s_hf.step_hz) + 1);
+    sync_legacy();
     ++s_generation;
 }
 
@@ -252,10 +559,7 @@ int fm_hf_auto_sideband(uint32_t hz)
 
 uint32_t fm_hf_step_at(uint32_t hz)
 {
-    if (s_hf.step_hz) return s_hf.step_hz;
-    const int i = fm_hf_band_find(hz);
-    if (i >= 0) return BANDS[i].step_hz;
-    return s_hf.demod == FM_HF_AM || s_hf.demod == FM_HF_SAM ? 5000 : 100;
+    return fm_rx_step_at(fm_rx_of_demod(s_hf.demod), hz);
 }
 
 void fm_hf_tune(uint32_t hz, int demod)
@@ -271,8 +575,8 @@ bool fm_hf_band_apply(int i)
 {
     const fm_hf_band_t *b = fm_hf_band(i);
     if (!b) return false;
-    /* The band's own step, until one is chosen again. */
-    s_hf.step_hz = 0;
+    /* The band's own step for its mode, until one is chosen again. */
+    s_hf.step[fm_rx_of_demod(b->demod)] = 0;
     fm_hf_tune(b->dial_hz, b->demod);
     return true;
 }

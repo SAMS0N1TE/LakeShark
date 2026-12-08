@@ -1,5 +1,6 @@
 #include "ls_static_task.h"
 #include "call_archive.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -23,6 +24,7 @@
 #include "event_bus.h"
 #include "settings.h"
 #include "audio_out.h"
+#include "p25_net_voice.h"
 #include "tone.h"
 #include "iq_app_control.h"
 #include "radio_endpoint.h"
@@ -64,6 +66,9 @@
 #include "ls_tmach_ring.h"
 #include "ls_cold.h"
 #include "ls_textpack.h"
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#endif
 
 p25_state_t       P25 = {0};
 EXT_RAM_BSS_ATTR scan_state_t SCAN;   /* 2.2 KB of channel lists: PSRAM, zeroed at boot */
@@ -406,7 +411,7 @@ static void p25_apply_cqpsk_request(void)
     P25.cqpsk_carrier_gain = config.carrier_gain;
     if (s_demod_control.active == DEMOD_CQPSK) {
         p25_iq_capture_interrupt(P25_IQ_CAPTURE_CONFIG_CHANGED);
-        s_ring.read_idx = s_ring.write_idx;
+        dsd_ring_flush(&s_ring);
         P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
                                   memory_order_release) + 1;
         P25.dsd_nac_valid = false;
@@ -428,7 +433,7 @@ static void p25_apply_demod_mode(demod_mode_t mode)
         return;
     }
     p25_iq_capture_interrupt(P25_IQ_CAPTURE_CONFIG_CHANGED);
-    s_ring.read_idx = s_ring.write_idx;
+    dsd_ring_flush(&s_ring);
     /* A decoder already inside sync/NID must discard the crossed result and
      * reset itself before consuming a differently sliced sample stream. */
     P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
@@ -1406,6 +1411,7 @@ static void dsd_decoder_task(void *arg)
                 }
                 P25.voice_active_until_us = esp_timer_get_time() + 500000LL;
                 p25_voice_peak_note(&P25, s_voice_out, n);
+                p25_net_voice(s_voice_out, n);
                 if (!audio_is_muted()) {
                     if (!p25_p2_enabled()) audio_write_p25_voice(s_voice_out, n);
                     P25.audio_drops = audio_drops_get();
@@ -1429,6 +1435,9 @@ static void dsd_decoder_task(void *arg)
                     sys_log(0, "SYNC %s nac=%04X tg=%d %s",
                             P25.dsd_modulation, P25.dsd_nac,
                             P25.dsd_tg, P25.dsd_fsubtype);
+                    /* The console too: BENCH RX shows radio A's P25 beside the waterfall. */
+                    printf("P25SYNC %.4f %s nac=%04X tg=%d %s\n", s_tune_freq_hz / 1e6,
+                           P25.dsd_modulation, P25.dsd_nac, P25.dsd_tg, P25.dsd_fsubtype);
                     prev_nac = P25.dsd_nac;
                     prev_tg  = P25.dsd_tg;
                     strncpy(prev_subtype, P25.dsd_fsubtype, sizeof(prev_subtype) - 1);
@@ -1621,7 +1630,7 @@ static void p25_decoder_retuned(uint32_t f)
 {
     s_tune_freq_hz = f;
     p25_spectrum_invalidate();
-    s_ring.write_idx = s_ring.read_idx;
+    dsd_ring_flush(&s_ring);
     P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
                               memory_order_release) + 1;
     P25.dsd_has_sync = false;
@@ -1893,10 +1902,29 @@ static void p25_rx_task(void *arg)
     atomic_store_explicit(&s_dsd_start, P25_DSD_START_PENDING,
                           memory_order_release);
     /* LR2021 raw IQ keeps its capture on core 0 at the top priority, waking every
-       400 us; there the decoder fell behind and its ring overflowed every ~2 s. */
+       400 us; there the decoder fell behind and its ring overflowed every ~2 s.
+       A second LR2021 (radio B) changes that: its I/Q capture takes 46% of core 1
+       at priority 21, and with P25's demod there the decoder got 20% and dropped
+       a sixth of every call, while core 0 sat 44% idle. */
+    /* 2026-12-07, one LR2021 (rc9): with both P25 tasks on core 1 the core
+       had no idle left (p25_rx 45-55%, dsd 12-17%, map worker 10-30%, screen
+       10-30%) and P25's I/Q queue overflowed 2-6 times a second, each one a
+       decoder reset, while core 0 sat 35-40% idle. The decoder goes to core 0
+       on every board now; the front end stays on core 1. */
+    bool lr_single = !strcmp(ls_lora_fitted_name(), "LR2021");
+#if CONFIG_LS_LRB
+    if (lrb_ready()) lr_single = false;
+#endif
+    const BaseType_t decoder_core = 0;
+    const UBaseType_t decoder_prio = 10;
+    /* p25_rx shares core 1 with the screen (ls_tui, priority 4). At 10 it took
+       all of it on an LR2021 and keys waited for its gaps. At the screen's
+       priority (rc7) they time-sliced and keys still lagged. One below the
+       screen, the screen runs the moment it wants to and the front end takes
+       everything it leaves (it sleeps between frames). */
+    if (lr_single) vTaskPrioritySet(NULL, 3);
     bool decoder_created = !s_dsd_running && ls_radio_decode_worker_start(
-        dsd_decoder_task, "dsd_decode", 10,
-        !strcmp(ls_lora_fitted_name(), "LR2021") ? 1 : 0);
+        dsd_decoder_task, "dsd_decode", decoder_prio, decoder_core);
     if (!decoder_created) {
         atomic_store_explicit(&s_dsd_start, P25_DSD_START_FAILED,
                               memory_order_release);
@@ -2258,7 +2286,7 @@ static void p25_rx_task(void *arg)
 
             bool p2_now=p25_p2_enabled();
             if(p2_now!=p2_was_enabled) {
-                s_ring.read_idx=s_ring.write_idx;
+                dsd_ring_flush(&s_ring);
                 P25.channel_generation = atomic_fetch_add_explicit(&s_decode_tune_generation, 1,
                                           memory_order_release) + 1;
                 P25.dsd_nac_valid = false;
@@ -2285,13 +2313,8 @@ static void p25_rx_task(void *arg)
                 dmr_watch_samples(audio_buf, na);
 
             uint32_t ring_drops = 0;
-            for (int i = 0; i < na; i++) {
-                int next = (s_ring.write_idx + 1) % DSD_SAMPLE_RING_SIZE;
-                if (next != s_ring.read_idx) {
-                    s_ring.buf[s_ring.write_idx] = audio_buf[i];
-                    s_ring.write_idx = next;
-                } else ring_drops++;
-            }
+            for (int i = 0; i < na; i++)
+                if (!dsd_ring_push(&s_ring, audio_buf[i])) ring_drops++;
             if (ring_drops) {
                 portENTER_CRITICAL(&s_acquisition_lock);
                 s_acquisition_status.ring_drops += ring_drops;

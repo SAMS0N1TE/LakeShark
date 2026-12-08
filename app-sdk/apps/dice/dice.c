@@ -9,6 +9,7 @@
 #include "lap_canvas.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MAXD 5
@@ -517,6 +518,34 @@ static void pill(box_t b, const char *label, uint8_t fill, uint8_t ink, bool pre
 static int pressed_btn = -1;
 static uint32_t pressed_ms;
 
+/* A line of the readout, centred at y: when it is wider than the readout (the
+   narrow column in landscape) it breaks at the space nearest its middle, and
+   shrinks only if a half is still too wide. Returns the height it took. */
+static int hud_text(const char *s, int y, int sc, uint8_t col)
+{
+    const int room = hud_w;
+    if (lc_text_w(s, sc) <= room) {
+        lc_text(&cv, (hud_w - lc_text_w(s, sc)) / 2, y, s, sc, col);
+        return 5 * sc;
+    }
+    const int n = (int)strlen(s);
+    int cut = -1;
+    for (int i = 0; i < n; i++)
+        if (s[i] == ' ' && (cut < 0 || (2 * i > n ? 2 * i - n : n - 2 * i) < (2 * cut > n ? 2 * cut - n : n - 2 * cut))) cut = i;
+    if (cut < 0 || cut > 23) {
+        while (sc > 1 && lc_text_w(s, sc) > room) sc--;
+        lc_text(&cv, (hud_w - lc_text_w(s, sc)) / 2, y, s, sc, col);
+        return 5 * sc;
+    }
+    char a[24];
+    snprintf(a, sizeof(a), "%.*s", cut, s);
+    const char *b = s + cut + 1;
+    while (sc > 1 && (lc_text_w(a, sc) > room || lc_text_w(b, sc) > room)) sc--;
+    lc_text(&cv, (hud_w - lc_text_w(a, sc)) / 2, y, a, sc, col);
+    lc_text(&cv, (hud_w - lc_text_w(b, sc)) / 2, y + 6 * sc, b, sc, col);
+    return 11 * sc;
+}
+
 static void draw_hud(void)
 {
     lc_fill_rect(&cv, 0, 0, hud_w, hud_h, LC_BLACK);
@@ -529,9 +558,11 @@ static void draw_hud(void)
         int k = (hud_h - top - extra - 2) / 5;
         k = k < 2 ? 2 : k > 7 ? 7 : k;
         snprintf(t, sizeof(t), "%d", total);
+        while (k > 2 && lc_text_w(t, k) > hud_w - 4) k--;
         const int y = top + (hud_h - top - extra - 5 * k) / 2;
         /* A pop: the number lands big and settles to size. */
-        const int kk = k + (age < 100 ? 2 : age < 200 ? 1 : 0);
+        int kk = k + (age < 100 ? 2 : age < 200 ? 1 : 0);
+        while (kk > k && lc_text_w(t, kk) > hud_w - 2) kk--;
         lc_text_outlined(&cv, (hud_w - lc_text_w(t, kk)) / 2, y - (kk - k) * 5 / 2, t, kk, age < 450 ? LC_BR_YELLOW : LC_BR_WHITE, LC_RED);
         /* The faces that made it, small, under the total. */
         char faces[32] = "";
@@ -553,11 +584,20 @@ static void draw_hud(void)
     } else if (rolling) {
         const int n = (int)(now / 120) % 4;
         const char *msg = n == 0 ? "ROLLING" : n == 1 ? "ROLLING." : n == 2 ? "ROLLING.." : "ROLLING...";
-        lc_text(&cv, (hud_w - lc_text_w("ROLLING...", 2)) / 2, top + (hud_h - top) / 2 - 5, msg, 2, LC_BR_CYAN);
+        if (lc_text_w("ROLLING...", 2) <= hud_w)
+            lc_text(&cv, (hud_w - lc_text_w("ROLLING...", 2)) / 2, top + (hud_h - top) / 2 - 5, msg, 2, LC_BR_CYAN);
+        else {
+            /* The narrow column: the word, and the dots counting under it. */
+            hud_text("ROLLING", top + (hud_h - top) / 2 - 11, 2, LC_BR_CYAN);
+            lc_text(&cv, (hud_w - lc_text_w("...", 2)) / 2, top + (hud_h - top) / 2 + 1, "..." + 3 - n, 2, LC_BR_CYAN);
+        }
     } else {
-        const int y = top + (hud_h - top) / 2 - 9;
-        lc_text(&cv, (hud_w - lc_text_w("SHAKE TO ROLL", 2)) / 2, y, "SHAKE TO ROLL", 2, LC_BR_WHITE);
-        lc_text(&cv, (hud_w - lc_text_w("TILT TO SLIDE", 1)) / 2, y + 14, "TILT TO SLIDE", 1, LC_GREY);
+        /* No motion sensor: shaking and tilting do nothing, so say what does. */
+        const char *big = tilt_live ? "SHAKE TO ROLL" : "TAP TO ROLL";
+        const char *small = tilt_live ? "TILT TO SLIDE" : "OR SWIPE THE TRAY";
+        const int y = top + (hud_h - top) / 2 - 9 - (lc_text_w(big, 2) > hud_w ? 6 : 0);
+        const int h = hud_text(big, y, 2, LC_BR_WHITE);
+        hud_text(small, y + h + 4, 1, LC_GREY);
     }
     /* The last few totals down the right. */
     /* Top line: how many dice, the sensor, and the last totals. */
@@ -626,6 +666,21 @@ static void layout(void)
         btn_plus = (box_t){ bar_x + pad, top, w, side };
         btn_roll = (box_t){ bar_x + pad, top + side + gap, w, cv.h - top - pad - 2 * side - 2 * gap };
         btn_minus = (box_t){ bar_x + pad, cv.h - pad - side, w, side };
+        /* The TFT's camera hole sits on this edge in landscape: a key under it
+           stops short of it, the others keep their size. */
+        char ct[32];
+        if (lap_value_text("ui.cutout", ct, sizeof(ct))) {
+            char *p = ct;
+            const int hx = (int)strtol(p, &p, 10); if (*p == ',') p++;
+            const int hy = (int)strtol(p, &p, 10); if (*p == ',') p++;
+            const int hw = (int)strtol(p, &p, 10); if (*p == ',') p++;
+            const int hh = (int)strtol(p, &p, 10);
+            const int x0 = hx * 2 - 2, y0 = hy * 3, y1 = (hy + hh) * 3;
+            box_t *k[3] = { &btn_plus, &btn_roll, &btn_minus };
+            for (int i = 0; hw > 0 && hh > 0 && i < 3; i++)
+                if (k[i]->y < y1 && k[i]->y + k[i]->h > y0 && k[i]->x + k[i]->w > x0 && x0 - k[i]->x >= 16)
+                    k[i]->w = x0 - k[i]->x;
+        }
     } else {
         /* In from the sides and up from the bottom: the glass's corners are round. */
         const int side_pad = 9, bottom = 7, side = (cv.w - 2 * side_pad - 2 * gap) / 4, h = bar_h - 3 - bottom;
@@ -779,7 +834,7 @@ LAP_ICON_PX(
     "ffffffffffff77......",
     ".7777777777.77......");
 
-LAP_APP(.id = "dice", .name = "DICE", .sub = "tilt & roll", .version = "2.1",
+LAP_APP(.id = "dice", .name = "DICE", .sub = "tilt & roll", .version = "2.1.1",
         .author = "LakeShark", .color = LAP_RED,
         .icon_art = { " .----.   ", " |o  o|.-.", " | o  ||o|", " |o  o|'-'", " '----'   ", " SHAKE ME " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

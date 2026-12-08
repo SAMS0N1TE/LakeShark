@@ -105,6 +105,25 @@ static EXT_RAM_BSS_ATTR cell_lte_t s_cells[CELL_MAX_CELLS];
 static SemaphoreHandle_t s_mutex;
 static TaskHandle_t s_task;
 
+/* The first wd_lock can come from the UI task and the worker it just spawned
+   at once (the module's statics start empty on every load). Two plain
+   "if (!s_mutex) create" calls made two mutexes: one task then gave the one
+   the other held, and FreeRTOS asserted in xTaskPriorityDisinherit (report
+   0mx1vl0gj-c6fad5, 3.3.0, opening WARDRIVE). One handle wins here. */
+static portMUX_TYPE s_once_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t mutex_once(SemaphoreHandle_t *slot)
+{
+    if (*slot) return *slot;
+    SemaphoreHandle_t made = xSemaphoreCreateMutex();
+    if (!made) return NULL;
+    portENTER_CRITICAL(&s_once_mux);
+    const bool won = *slot == NULL;
+    if (won) *slot = made;
+    portEXIT_CRITICAL(&s_once_mux);
+    if (!won) vSemaphoreDelete(made);
+    return *slot;
+}
+
 static uint8_t auth_of(unsigned a)
 {
     switch (a) {
@@ -411,8 +430,7 @@ static int64_t s_lock_us;
 
 void wd_lock_at(const char *site)
 {
-    if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
-    if (!s_mutex) return;
+    if (!mutex_once(&s_mutex)) return;
     if (xSemaphoreTake(s_mutex, 0) != pdTRUE) {
         const char *holder = s_lock_site;
         const int64_t t0 = esp_timer_get_time();
@@ -502,6 +520,7 @@ bool wd_feed_hub(char *out, size_t cap, bool *busy)
 #include "../ls_extnodes.h"
 #include "../ls_field.h"
 #include "../ls_radio_select.h"
+#include "settings.h"
 #include "../experiments/lr433_plan.h"
 
 enum { S_OOK, S_FSK, S_LORA };
@@ -528,35 +547,45 @@ typedef struct {
 #define LORA_MT(f)   { S_LORA, f, 0, 250000, 0, 0, 0, 0, 0, 0, 11, 5, 0x2B, WD_MESH_MESHTASTIC }
 #define LORA_MC(f, bw, sf, cr) { S_LORA, f, 0, bw, 0, 0, 0, 0, 0, 0, sf, cr, 0x12, WD_MESH_MESHCORE }
 
-static const sess_t S_TPMS_NA[] = { OOK_TPMS(315000000u), FSK_TPMS(315000000u), FSK_PMV(315000000u) };
-static const sess_t S_TPMS_EU[] = { FSK_TPMS(433920000u), OOK_TPMS(433920000u) };
-static const sess_t S_ISM_NA[]  = { OOK_WX(433920000u), FSK_WX(915000000u) };
-static const sess_t S_ISM_EU[]  = { OOK_WX(433920000u), FSK_WX(868300000u) };
 static const sess_t S_MESH_NA[] = { LORA_MT(906875000u), LORA_MC(910525000u, 62500, 7, 5) };
 static const sess_t S_MESH_EU[] = { LORA_MT(869525000u), LORA_MC(869618000u, 62500, 8, 8) };
 static const sess_t S_MESH_AU[] = { LORA_MT(919875000u), LORA_MC(915800000u, 250000, 10, 5) };
-#define NS(a) ((int)(sizeof(a) / sizeof(a[0])))
 #define SESS_US 12000000LL          /* each session of a job, in turn */
 
-static void sessions(int job, int region, const sess_t **out, int *n)
+#define SESS_MAX 12
+/* A job's sessions, from the frequencies it listens on (wd_radio_job_freqs:
+   the region's table, or the owner's own list): each frequency gets every
+   decoder the job has. Meshes on the region's own frequencies keep their
+   presets; another frequency is tried as Meshtastic LongFast and as MeshCore
+   with the region's MeshCore settings. */
+static int sessions(int job, int region, sess_t *out, int cap)
 {
-    *out = NULL; *n = 0;
-    switch (job) {
-    case WD_JOB_TPMS:
-        if (region == WD_REGION_NA) { *out = S_TPMS_NA; *n = NS(S_TPMS_NA); }
-        else { *out = S_TPMS_EU; *n = NS(S_TPMS_EU); }
-        break;
-    case WD_JOB_ISM:
-        if (region == WD_REGION_EU) { *out = S_ISM_EU; *n = NS(S_ISM_EU); }
-        else { *out = S_ISM_NA; *n = NS(S_ISM_NA); }
-        break;
-    case WD_JOB_MESH:
-        if (region == WD_REGION_EU) { *out = S_MESH_EU; *n = NS(S_MESH_EU); }
-        else if (region == WD_REGION_AU) { *out = S_MESH_AU; *n = NS(S_MESH_AU); }
-        else { *out = S_MESH_NA; *n = NS(S_MESH_NA); }
-        break;
-    default: break;
+    uint32_t khz[WD_FREQ_SLOTS];
+    const int nf = wd_radio_job_freqs(job, region, khz);
+    int n = 0;
+#define PUT(...) do { if (n < cap) out[n++] = (sess_t)__VA_ARGS__; } while (0)
+    if (job == WD_JOB_MESH) {
+        const sess_t *def = region == WD_REGION_EU ? S_MESH_EU : region == WD_REGION_AU ? S_MESH_AU : S_MESH_NA;
+        for (int i = 0; i < nf; i++) {
+            const uint32_t hz = khz[i] * 1000u;
+            bool known = false;
+            for (int d = 0; d < 2; d++) if (def[d].hz == hz) { PUT(def[d]); known = true; }
+            if (known) continue;
+            PUT(LORA_MT(hz));
+            sess_t mc = def[1]; mc.hz = hz; PUT(mc);
+        }
+        return n;
     }
+    for (int i = 0; i < nf; i++) {
+        const uint32_t hz = khz[i] * 1000u;
+        if (job == WD_JOB_TPMS) { PUT(OOK_TPMS(hz)); PUT(FSK_TPMS(hz)); PUT(FSK_PMV(hz)); }
+        else if (job == WD_JOB_ISM) {
+            if (hz < 500000000u) PUT(OOK_WX(hz));        /* 433 sensors are mostly OOK */
+            PUT(FSK_WX(hz));
+        }
+    }
+#undef PUT
+    return n;
 }
 
 static bool sess_ok(const sess_t *s, uint32_t caps)
@@ -678,8 +707,9 @@ static void mode_keep(int r)
 static struct {
     volatile int job, region;       /* wanted (set from any task) */
     int run_job, run_region;        /* what the sessions are for */
-    const sess_t *s;
+    sess_t s[SESS_MAX];             /* built when the job changes (sessions) */
     int n, i;
+    uint32_t gen;                   /* wd_radio_freqs_gen the sessions were built from */
     bool asked, open;
     int64_t sess_end;
     char busy[28];
@@ -794,11 +824,13 @@ static void lora_service(void)
 {
     const int job = L.job, region = L.region;
     const int64_t us = esp_timer_get_time();
-    if (job != L.run_job || region != L.run_region) {
+    if (job != L.run_job || region != L.run_region || L.gen != wd_radio_freqs_gen()) {
+        L.gen = wd_radio_freqs_gen();
         sess_close();
+        L.khz = 0;                          /* the old job's frequency is not this one's */
         L.run_job = job;
         L.run_region = region;
-        sessions(job, region, &L.s, &L.n);
+        L.n = sessions(job, region, L.s, SESS_MAX);
         L.i = 0;
     }
     L.mc = false;
@@ -882,11 +914,35 @@ void wd_rport_start(void)
     L.head = L.tail = 0;
 }
 
+static void adsb_to_sdr(bool on);
+
 void wd_rport_stop(void)
 {
     if (s_ism_sub) { rec_ism_unsubscribe(ism_sink, NULL); s_ism_sub = false; }
     L.job = -1;
     if (M.mode || M.listen) mode_release();
+    adsb_to_sdr(false);
+}
+
+/* The SDR's ADS-B dwell: the board's ADS-B choice points at the SDR while it
+   lasts and goes back to what it was after (the ADS-B receiver mode follows
+   that choice). */
+static struct { bool on; int was; } s_adsb_swap;
+static void adsb_to_sdr(bool on)
+{
+    if (on == s_adsb_swap.on) return;
+    hw_refresh();
+    if (on) {
+        const int sdr = s_hw.rtl ? LS_RSEL_SDR_RTL : LS_RSEL_SDR_HACKRF;
+        if (s_hw.adsb == LS_RSEL_SDR_RTL || s_hw.adsb == LS_RSEL_SDR_HACKRF || s_hw.adsb == LS_RSEL_ADSB_DUAL) return;
+        s_adsb_swap.was = settings_get_radio_choice((int)LS_RSEL_ADSB);
+        ls_rsel_set(LS_RSEL_ADSB, (ls_rsel_radio_t)sdr);
+        s_adsb_swap.on = true;
+    } else {
+        settings_set_radio_choice((int)LS_RSEL_ADSB, s_adsb_swap.was);
+        s_adsb_swap.on = false;
+    }
+    s_hw.at_us = 0;                 /* read the choice again */
 }
 
 void wd_rport_probe(int r, wd_rport_t *o)
@@ -905,6 +961,8 @@ void wd_rport_probe(int r, wd_rport_t *o)
         /* Only with no SDR plugged: the chip's ADS-B takes the receiver mode
            the SDR's TPMS/ISM need, and an idle SDR is worth more than the
            chip's aircraft (the ADS-B table still feeds AIR passively). */
+        o->could = o->can;
+        if (air_lora && (s_hw.caps & LS_LORA_CAP_MODES_RX)) o->could |= 1 << WD_JOB_AIR;
         if (air_lora && !(s_hw.rtl || s_hw.hackrf) && (s_hw.caps & LS_LORA_CAP_MODES_RX) &&
             !(M.user == WD_RJ_SDR && M.job != WD_JOB_AIR))
             o->can |= 1 << WD_JOB_AIR;
@@ -914,14 +972,17 @@ void wd_rport_probe(int r, wd_rport_t *o)
         } else {
             snprintf(o->busy, sizeof(o->busy), "%s", L.busy);
             o->waiting = L.waiting;
-            o->freq_khz = L.khz;
+            o->freq_khz = L.run_job == L.job ? L.khz : 0;   /* not the last job's, before the worker turns */
         }
         return;
     }
     o->present = s_hw.rtl || s_hw.hackrf;
     snprintf(o->name, sizeof(o->name), "%s", s_hw.rtl ? "RTL-SDR" : "HackRF");
-    if (air_sdr) o->can |= 1 << WD_JOB_AIR;
-    if (!(M.user == WD_RJ_LORA && L.job == WD_JOB_AIR)) o->can |= 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM;
+    (void)air_sdr;
+    /* Any SDR hears 1090: its ADS-B job points the board's ADS-B at it for
+       the dwell (adsb_to_sdr), whatever ADS-B was set to. */
+    o->could = 1 << WD_JOB_AIR | 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM;
+    if (!(M.user == WD_RJ_LORA && L.job == WD_JOB_AIR)) o->can = o->could;
     if (M.user == WD_RJ_SDR || M.busy[0]) {
         snprintf(o->busy, sizeof(o->busy), "%s", M.busy);
         o->waiting = M.waiting;
@@ -937,9 +998,9 @@ bool wd_rport_run(int r, int job, int region, char *why, size_t n)
 {
     if (r == WD_RJ_LORA) {
         if (job >= 0 && job != WD_JOB_AIR) {
-            const sess_t *s;
+            sess_t s[SESS_MAX];
             int k, ok = 0;
-            sessions(job, region, &s, &k);
+            k = sessions(job, region, s, SESS_MAX);
             hw_refresh();
             for (int i = 0; i < k; i++) ok += sess_ok(&s[i], s_hw.caps);
             if (!ok) { if (why) snprintf(why, n, "chip has no mode for it"); return false; }
@@ -950,6 +1011,7 @@ bool wd_rport_run(int r, int job, int region, char *why, size_t n)
         else if (M.user == r) { M.user = -1; if (M.mode) mode_release(); }
         return true;
     }
+    adsb_to_sdr(job == WD_JOB_AIR);
     if (job < 0) {
         if ((M.user == r || M.user < 0) && (M.mode || M.listen)) mode_release();
         return true;
@@ -1001,7 +1063,7 @@ int wd_rport_passive(wd_obs_t *out, int cap, uint32_t now)
     /* aircraft, whoever runs ADS-B */
     const adsb_source_t src = adsb_active_source();
     if (src != ADSB_SRC_NONE) {
-        const int radio = src == ADSB_SRC_LORA || src == ADSB_SRC_DUAL ? WD_RADIO_LORA : WD_RADIO_SDR;
+        const int radio = src == ADSB_SRC_LORA || src == ADSB_SRC_DUAL || src == ADSB_SRC_LRDUAL ? WD_RADIO_LORA : WD_RADIO_SDR;
         for (int i = 0; i < ADSB_MAX_TRACKED && n < cap; i++) {
             const adsb_aircraft_t *a = adsb_state_get(i);
             if (!a || !a->active || !a->icao) continue;

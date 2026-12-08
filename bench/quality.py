@@ -324,6 +324,10 @@ def main():
         suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_p25_lr_demod_guard.py"))
         suite.addTests(unittest.defaultTestLoader.discover(
+            str(ROOT / "bench/tests"), pattern="test_p25_lr_dmr_tap.py"))
+        suite.addTests(unittest.defaultTestLoader.discover(
+            str(ROOT / "bench/tests"), pattern="test_p25_lr_front_pick.py"))
+        suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_cell_worker.py"))
         suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_player_shutdown.py"))
@@ -1209,6 +1213,14 @@ class TrackedReferenceTests(unittest.TestCase):
         # LR2021-SDR checkout linked immediately before the commands.
         ('docs/LR2021_IQ_TX.md', 'tools/lr2021_make_p25.py'),
         ('docs/LR2021_IQ_TX.md', 'tools/lr2021_tx_upload.py'),
+        # lr2021_iq is vendored from lr2021-sdr (MIT, LICENSE.lr2021_iq); its
+        # comments name that project's own docs.
+        ('components/lakeshark/radio/lr2021_iq/lr2021_iq.h', 'docs/extended-fifo.md'),
+        ('components/lakeshark/radio/lr2021_iq/lr2021_iq_dev.h', 'docs/protocol.md'),
+        # Radio B code citing Beal's lr2021-re notes by their path in that repo.
+        ('components/lakeshark/radio/lrb/lrb_tbus.c', 'docs/test-bus.md'),
+        ('components/lakeshark/radio/lrb/lrb_fmtx.c', 'docs/pram-pll.md'),
+        ('components/lakeshark/board/lr2021_ft8tx.inc', 'docs/pram-pll.md'),
     }
     # Build output directories: bench/build, bench/build-asan, build_tdp4...
     BUILD_DIR = re.compile(r'(?:^|/)build(?:[-_][\w-]*)?/')
@@ -1227,6 +1239,8 @@ class TrackedReferenceTests(unittest.TestCase):
             'docs/TDP4_RC_CHECKLIST.md still names it',
         'tools/package_lcd43_app.py': 'deleted by the v2.0.0 release; LCD43 docs still name it',
         'bench/HANDOFF_NEXT.md': 'a bench note this tree does not carry',
+        'bench/timesync.py': "the host half of `lrb now` (lrb_console.c); "
+            'a bench script this tree does not carry',
         'bench/build-size.csv': 'what size_gate.ps1 -Record writes, in its usage line',
         'docs/media/LakeShark-divider-dark.png': 'the public README names it; not uploaded yet',
         'docs/media/LakeShark-divider-light.png': 'the public README names it; not uploaded yet',

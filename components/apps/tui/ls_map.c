@@ -651,7 +651,20 @@ void ls_map_follow_fix(bool valid, double lat, double lon, int64_t stamp, int64_
     if (!s_follow || !valid || !isfinite(lat) || !isfinite(lon) ||
         lat < -85 || lat > 85 || lon < -180 || lon > 180 ||
         stamp <= 0 || now < stamp || now - stamp > 10000000 ||
-        stamp == s_follow_stamp || ls_map_render_busy()) return;
+        stamp == s_follow_stamp) return;
+    /* The way the board is going, from the fixes themselves: kept even while a
+       render is busy, so the next recentre knows it. */
+    static double v_lat, v_lon, m_lat, m_lon;
+    static int64_t v_stamp;
+    if (v_stamp && stamp > v_stamp && stamp - v_stamp <= 10000000) {
+        const double dn = (lat - v_lat) * 111320.0, de = (lon - v_lon) * 111320.0 * cos(lat * M_PI / 180.0);
+        if (hypot(dn, de) >= 3.0) {      /* past GPS jitter: a real move */
+            m_lat = lat - v_lat; m_lon = lon - v_lon;
+            v_lat = lat; v_lon = lon; v_stamp = stamp;
+        }
+        if (stamp - v_stamp > 5000000) m_lat = m_lon = 0;   /* standing still */
+    } else { v_lat = lat; v_lon = lon; v_stamp = stamp; m_lat = m_lon = 0; }
+    if (ls_map_render_busy()) return;
     s_follow_stamp = stamp;
     const double world = ldexp(1.0, s_zoom) * s_tile_px;
     double dx = carto_lon_to_norm(lon) - carto_lon_to_norm(s_lon);
@@ -659,9 +672,19 @@ void ls_map_follow_fix(bool valid, double lat, double lon, int64_t stamp, int64_
     if (dx < -0.5) dx += 1;
     const double dy = carto_lat_to_norm(lat) - carto_lat_to_norm(s_lat);
     /* Let the marker move within the central third. Recentring every frame
-       would repeatedly discard unfinished tile work during a drive. */
+       would repeatedly discard unfinished tile work during a drive. Moving, the
+       new centre goes ahead of the marker by most of that third: the road ahead
+       is on screen and the marker crosses the whole third before the next jump. */
     if (s_follow_first || fabs(dx * world) > s_w / 6.0 || fabs(dy * world) > s_h / 6.0) {
-        ls_map_center(lat, lon);
+        double c_lat = lat, c_lon = lon;
+        if (m_lat || m_lon) {
+            const double mx = carto_lon_to_norm(lon) - carto_lon_to_norm(lon - m_lon);
+            const double my = carto_lat_to_norm(lat) - carto_lat_to_norm(lat - m_lat);
+            const double n = hypot(mx, my) * world;              /* pixels for the last move */
+            const double lead = (s_w < s_h ? s_w : s_h) / 7.0;   /* pixels ahead */
+            if (n > 0.5) { c_lat += m_lat * lead / n; c_lon += m_lon * lead / n; }
+        }
+        ls_map_center(c_lat, c_lon);
         s_follow_first = false;
     }
 }
@@ -995,7 +1018,7 @@ static const uint16_t *step_render(void)
     s_why = (s_st.tiles_drawn || s_st.tiles_under) ? NULL
           : !s_world ? "no tiles here at this zoom"
           : s_waiting ? "loading map tiles"
-          : ls_maptiles_online() ? "no map data here" : "no saved map here: connect Wi-Fi";
+          : ls_maptiles_online() ? "no map data here" : ls_maptiles_offline_why();
     /* Remember a view that worked. See ls_map.h. The view is the one this
        render was for, which the map may have moved on from since. */
     if (s_st.tiles_drawn > 0) {

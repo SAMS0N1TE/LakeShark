@@ -99,7 +99,9 @@ static inline bool trial_open(trial_t *t, uint64_t hz, uint32_t want_rate)
     trial_close(t);
     const int i = trial_choose(t);
     if (i < 0) {
-        snprintf(t->why, sizeof(t->why), t->nradios ? "No radio free for I/Q" : "Looking for radios");
+        /* Said with the way out, short enough for the handheld's status line. */
+        snprintf(t->why, sizeof(t->why), t->nradios ? "No radio free: RADIOS on the top bar frees one"
+                                                    : "No radio: fit the LR2021 or plug in an SDR");
         return false;
     }
     const lap_radio_info_t *r = &t->radios[i];
@@ -130,7 +132,7 @@ static inline bool trial_live(trial_t *t)
     if (t->h <= 0) return false;
     if (lap_rx_status(t->h, &t->st) != 0) return false;
     if (t->st.state < 0) {
-        snprintf(t->why, sizeof(t->why), "The radio stopped (%d)", t->st.state);
+        snprintf(t->why, sizeof(t->why), "The radio stopped (%d): START tries again", t->st.state);
         trial_close(t);
         t->on = false;
         return false;

@@ -11,6 +11,7 @@
 #include "ls_radio_select.h"
 #include "ls_lora.h"
 #include "ls_mixrf.h"
+void ls_exp_fake_lora_chip(ls_lora_chip_t chip) __attribute__((weak));   /* bench/shims/ls_exp_fake.c, when linked */
 
 static ls_rsel_hw_t s_board;
 static bool s_board_set, s_board_fixed;
@@ -34,6 +35,7 @@ static void board_default(void)
     if (chip && !strcmp(chip, "lr2021")) {
         s_board.lora_lr20xx = true;
         s_board.lora_name = "LR2021";
+        if (ls_exp_fake_lora_chip) ls_exp_fake_lora_chip(LS_LORA_CHIP_LR20XX);   /* screens that ask the chip (LORA LABS) see it too */
         s_board.lora_caps = LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_OOK_RX |
                             LS_LORA_CAP_MODES_RX | LS_LORA_CAP_WIDE_RX_BW | LS_LORA_CAP_RSSI_INST;
         /* The LR2021 T-Display-P4 as shipped: no dongle, so SUB-GHZ BAND

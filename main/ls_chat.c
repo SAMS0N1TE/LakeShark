@@ -242,7 +242,8 @@ void chat_run(hub_op_t op, const char *arg)
             poll(buf);
         } else {
             char e[48];
-            if (s == -1) strcpy(e, "no Wi-Fi");
+            if (s == HUB_OFFICIAL_ONLY) strcpy(e, "chat is for official builds");
+            else if (s == -1) strcpy(e, "no Wi-Fi");
             else if (s < 0) strcpy(e, "hub unreachable");
             else if (!hub_json_str(r, "error", e, sizeof(e))) snprintf(e, sizeof(e), "not sent (%d)", s);
             hub_set(LS_HUB_FAIL, "chat", "%s", e);
@@ -259,7 +260,7 @@ void chat_run(hub_op_t op, const char *arg)
         if (s_joining) {
             s_joining = false;
             if (s == 200) hub_set(LS_HUB_OK, "chat", "joined #%s", s_chan);
-            else hub_set(LS_HUB_FAIL, "chat", s == -1 ? "no Wi-Fi" : "hub unreachable");
+            else hub_set(LS_HUB_FAIL, "chat", s == HUB_OFFICIAL_ONLY ? "chat is for official builds" : s == -1 ? "no Wi-Fi" : "hub unreachable");
         }
     }
     heap_caps_free(buf);

@@ -88,6 +88,9 @@ typedef struct {
        ack z cells'): for a viewer that draws the board's own glyphs (web/screen.js
        with lsfont.bin). See cells_render for the records. */
     bool cells;
+    /* The serial feed went down the network console (ls_rterm_set_serial_socket),
+       not the UART: no baud to pace it, and TCP holds back a slow viewer. */
+    bool socket;
     visual_view visual;
     uint32_t latency_seq;             /* last completed UI input sequence sent */
     uint32_t input_epoch;             /* excludes snapshots from an old viewer */
@@ -115,6 +118,7 @@ static bool (*s_resize)(int, int, const char *);
 static void (*s_tap)(int, int);
 static void (*s_ser_write)(const char *, size_t);
 static void (*s_ser_wait)(void);
+static bool (*s_ser_socket)(void);
 static void (*s_ser_baud)(int);
 
 /* One encoded serial update, never a backlog. The worker fills it under s_mu,
@@ -272,7 +276,10 @@ void ls_rterm_set_serial(void (*write)(const char *, size_t), void (*wait_tx)(vo
     s_ser_baud = set_baud;
 }
 
+void ls_rterm_set_serial_socket(bool (*socket)(void)) { s_ser_socket = socket; }
+
 bool ls_rterm_active(void) { return s_want; }
+bool ls_rterm_is_worker(void) { return s_task && xTaskGetCurrentTaskHandle() == s_task; }
 
 void ls_rterm_viewer_line(const char *line)
 {
@@ -741,7 +748,10 @@ static void capture_locked(void)
     /* Cells cost the board next to nothing to send: with only cell viewers on,
        every frame the screen draws can go (a 40 ms frame against the 50 ms cap
        sent every other one). */
-    const bool cells_only = !s_net.on && !s_ssh.on && (!s_ser.on || s_ser.cells) && (!s_web.on || s_web.cells);
+    /* So can text down the network console: the 50 ms cap is for 115200 baud,
+       and against a 40 ms UI frame it let every other frame go, 12.5 a second. */
+    const bool cells_only = !s_net.on && !s_ssh.on && (!s_ser.on || s_ser.cells || s_ser.socket) &&
+                            (!s_web.on || s_web.cells);
     /* An update a viewer missed, now that it can take one (see s_owed). */
     const bool can_take =
         !(s_ser.on && s_ser.acks && s_ser.unacked >= TERM_AHEAD && now - s_ser.ack_wait_us < TERM_ACK_US) &&
@@ -1168,7 +1178,11 @@ static size_t cells_render(session_t *s, ls_vt_out_fn out)
 static void render(session_t *s, ls_vt_out_fn out)
 {
     const int64_t now = esp_timer_get_time();
-    if (!s->on || !s->shown || now < s->start_us || !s_now_cols) return;
+    if (!s->on || !s->shown || !s_now_cols) return;
+    /* Still holding off (the PC changing rate): this update is owed, not
+       dropped. Dropped, a quiet screen sent nothing until it next changed,
+       minutes on a home screen over the network console. */
+    if (now < s->start_us) { s_owed = true; return; }
     if (s->acks && s->unacked >= TERM_AHEAD) {
         if (now - s->ack_wait_us < TERM_ACK_US) { s_owed = true; return; }   /* the next one diffs against what it has */
         s->unacked = 0;
@@ -2180,7 +2194,8 @@ static void worker(void *arg)
         }
         /* If the bounded staging buffer ever fills, send none of this delta;
          * repair from a full baseline next time instead of sending half a frame. */
-        if (s_serial_over) { s_serial_n = 0; s_ser.scr.full = true; s_ser.latency_seq = 0; s_ser.unacked = 0; }
+        /* Owed, too: on a still screen nothing else would ask for that baseline. */
+        if (s_serial_over) { s_serial_n = 0; s_ser.scr.full = true; s_ser.latency_seq = 0; s_ser.unacked = 0; s_owed = true; }
         if (!s_want) grid_buffers(0);
         char *tx = s_serial_tx;
         const size_t tx_n = s_serial_n;
@@ -2487,6 +2502,7 @@ int ls_rterm_console(int argc, char **argv)
         s_ser.acks = want_ack;
         s_ser.z = want_z;
         s_ser.cells = want_cells;
+        s_ser.socket = s_ser_socket && s_ser_socket();   /* after s_ser_baud, which claims it */
         s_ser.visual.pixels = s_ser.visual.vectors = false;
         s_ser.cfont = -1;
         s_ser.latency_seq = 0;
@@ -2495,6 +2511,9 @@ int ls_rterm_console(int argc, char **argv)
         s_serial_stop = false;
         s_ser.on = true;
         update_want();
+        /* The first frame now, as the web screen's: a screen that is not
+           changing gives the capture nothing new to send otherwise. */
+        __atomic_store_n(&s_input_new, true, __ATOMIC_RELEASE);
         xSemaphoreGiveRecursive(s_mu);
         return 0;
     }

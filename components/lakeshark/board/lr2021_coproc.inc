@@ -112,7 +112,9 @@ typedef struct { const uint32_t *words; unsigned n; const uint8_t *hello; size_t
 static const uint8_t COP_HELLO_PRAM[2] = {2, 0xAB}, COP_HELLO_SCAN[1] = {2};
 static const cop_image_t COP_PRAM = {lr2021_pram_image, LR2021_PRAM_WORDS, COP_HELLO_PRAM, 2, "LRC1"};
 static const cop_image_t COP_SCAN = {lr2021_scan_image, LR2021_SCAN_WORDS, COP_HELLO_SCAN, 1, "SCN2"};
-static const cop_image_t COP_DDC = {lr2021_ddc_image, LR2021_DDC_WORDS, COP_HELLO_SCAN, 1, "DDC2"};
+/* DDC4 carries the doorbell too (lr2021-chip-programs 3d06664 is in its
+   history): one image, the bell is on when its IRQ bits are non-zero. */
+static const cop_image_t COP_DDC = {lr2021_ddc_image, LR2021_DDC_WORDS, COP_HELLO_SCAN, 1, "DDC4"};
 static const cop_image_t *s_cop_image;
 
 static bool cop_hello_locked(const cop_image_t *img)
@@ -799,6 +801,27 @@ LR_CMD lrscan_command(int argc, char **argv)
 #define COP_DDC_BLK_DATA  252u
 #define COP_DDC_BLK_PAIRS (COP_DDC_BLK_DATA / 2)
 #define COP_DDC_NBLK      16u
+/* -1: the default (lr20xx_chip_ddc_live: counted at 1 MS/s); 0..8: that many,
+   not counted. */
+static atomic_int s_chip_skip_override = -1;
+/* lora lrchipskip [auto|0..8]: the pairs the chip program puts back at each
+   buffer switch, for every chip session until a reboot (RAM only). A number
+   turns the per-switch count off (A/B checks). */
+LR_CMD lrchipskip_command(int argc, char **argv)
+{
+    if (argc > 3) { puts("usage: lora lrchipskip [auto|0..8]"); return 1; }
+    if (argc == 3) {
+        char *end = NULL;
+        const long v = strcmp(argv[2], "auto") ? strtol(argv[2], &end, 0) : -1;
+        if ((end && *end) || v < -1 || v > 8) { puts("usage: lora lrchipskip [auto|0..8]"); return 1; }
+        atomic_store(&s_chip_skip_override, (int)v);
+    }
+    const int v = atomic_load(&s_chip_skip_override);
+    if (v < 0) puts("lrchipskip: auto (1 MS/s: counted each switch, 2 if a count fails; else 0); applies when a chip session starts");
+    else printf("lrchipskip: %d a switch, not counted, until a reboot; applies when a chip session starts\n", v);
+    return 0;
+}
+int lr20xx_chip_skip_setting(void) { return atomic_load(&s_chip_skip_override); }
 /* The live form for the I/Q session: runs until the sink says stop. The
    sink gets decimated int8 pairs in order, first_pair counting output pairs;
    a lapped ring shows as a jump in first_pair, which the session treats as
@@ -808,7 +831,7 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
 {
     lr20xx_chip_ddc_result_t res = {0};
     if (!cfg || !sink || !cfg->dec || cfg->dec > 64 || cfg->shift > 16 || cfg->gain > 13 ||
-        !ls_lora_packet_rx_hz_ok(lr_caps(), cfg->lo_hz)) {
+        (cfg->t && (cfg->t < 64 || cfg->t > 484)) || !ls_lora_packet_rx_hz_ok(lr_caps(), cfg->lo_hz)) {
         if (out) { *out = res; out->error = ESP_ERR_INVALID_ARG; }
         return ESP_ERR_INVALID_ARG;
     }
@@ -818,19 +841,41 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
         return ESP_ERR_INVALID_STATE;
     }
     atomic_store(&s_iq_live_cancel, false);   /* a cancel meant for an earlier run */
+    /* The gain: the caller's, or the I/Q setting as the raw routes take it.
+       The chip's AGC does not keep a strong signal off the 6-bit input's
+       rails (12-08, T-Display: a -9 dBm carrier across the bench came out at
+       full scale, products at -12 dBc), so auto is a fixed step the host
+       moves: 13 with boost 7 to start, down on a peak near full scale (the
+       same carrier settled at step 4, products at -33 dBc). On noise both
+       read the same level. */
+    const int gmode = cfg->lrgain ? s_iq_gain_mode : (int)cfg->gain;
+    const uint8_t gain0 = (uint8_t)(gmode == LS_IQ_GAIN_AUTO ? 13 : gmode);
+    /* The output's full scale: 6-bit input (+-32) times the CIC's gain, shifted. */
+    const uint32_t full = ls_iqagc_chip_full(cfg->dec, cfg->shift, cfg->order3);
     const lr20xx_iq_config_t c = {.route = cfg->code ? LR20XX_IQ_SOURCE1 : LR20XX_IQ_SOURCE0_576,
-                                  .code = cfg->code, .frequency_hz = cfg->lo_hz, .gain = cfg->gain,
+                                  .code = cfg->code, .frequency_hz = cfg->lo_hz, .gain = gain0,
                                   .path = lr20xx_path_for_hz(cfg->lo_hz)};
     uint8_t route[11];
     lr20xx_iq_format_t fmt;
-    const unsigned t = 448;
+    const unsigned t = cfg->t ? cfg->t : 448;
     ls_lora_hw_lock();
     esp_err_t err = cop_state_ok_locked();
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (err == ESP_OK && !lr20xx_iq_route_build(c.route, c.code, 0, route, &res.in_rate_hz, &fmt)) err = ESP_ERR_INVALID_ARG;
+    /* The doorbell needs the interrupt wire; without one it runs as before. */
+    const ls_lora_port_t *port = ls_lora_port();
+    const bool bell = cfg->bell && port->irq_gpio >= 0 && port->irq_dio >= 0;
     if (err == ESP_OK) err = cop_upload_image_locked(&COP_DDC);
+    if (err == ESP_OK && bell) {
+        err = step_ok(lr20xx_set_dio_irq((uint8_t)port->irq_dio, cfg->bell), "ddc bell route");
+        if (err == ESP_OK) (void)lr20xx_clear_irq(cfg->bell);
+        if (err == ESP_OK) err = ls_lora_hw_irq_wake(true);
+    }
+    if (err == ESP_OK) capture_clock_saved_locked();
+    const uint32_t spi_hz = ls_lora_hw_capture_hz();
     if (err == ESP_OK) err = ls_lora_hw_capture_fast(true);
+    const bool fast = err == ESP_OK;
     if (err == ESP_OK) err = iq_program_route_locked(&c);
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, route, 11), "ddc route");
     /* The radio answers ring reads after its own interrupt work: sleep on BUSY, not spin. */
@@ -839,13 +884,46 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
     if (err == ESP_OK) err = step_ok(lr20xx_write(0x0114, clear_flags, 2), "ddc FIFO flags");
     if (err == ESP_OK) err = step_ok(lr20xx_set_rx(0xFFFFFFu), "ddc SetRx");
     /* SetRx can reset the fixed gain on some boards (lr2021-sdr): again after it. */
-    if (err == ESP_OK) err = step_ok(lr20xx_set_agc_gain(cfg->gain), "ddc gain");
+    if (err == ESP_OK) err = step_ok(lr20xx_set_agc_gain(gain0), "ddc gain");
+    /* `lora lrgain` reports this run as it does a raw one. */
+    memset(&s_iqagc, 0, sizeof(s_iqagc));
+    s_iqagc.mode = gmode;
+    if (err == ESP_OK) s_iqagc.gain = gain0;
+    s_iqagc.since_us = s_iqagc.last_change_us = esp_timer_get_time();
+    /* The FIFO stops when full and the pairs that arrive before the program's
+       handler restarts it at the other buffer are lost: 2 at 1 MS/s, at every
+       switch (12-04, T-Display: a carrier at the channel stepped 180 degrees
+       each buffer and came out as two false lines). The program puts them back
+       (DDC3, start byte 11), keeping its mix and decimator on time. The
+       handler's latency varies (3 of 288 switches lost 1 or 3), so at 1 MS/s
+       DDC4 counts each switch's loss on the part's 32 MHz count (start byte
+       12: log2 of the counts a sample, 5), with 2 as the fallback. Other rates
+       are unmeasured: 0 unless asked. `lora lrchipskip` overrides it for
+       every session until a reboot (A/B checks; a number is not counted). */
+    const int ovr = atomic_load(&s_chip_skip_override);
+    const bool fixed = cfg->skip_set || ovr >= 0;
+    res.skip = cfg->skip_set ? cfg->skip : ovr >= 0 ? (uint32_t)ovr : res.in_rate_hz == 1000000u ? 2u : 0u;
+    const uint8_t tsh = !fixed && res.in_rate_hz == 1000000u ? 5u : 0u;
+    /* the count runs only with the timestamp block on (SetTimestampSource
+       slot 0, source 3, as lrft8 does); the program checks that it moves */
+    const uint8_t ts_on = 0x03;
+    if (err == ESP_OK && tsh) err = step_ok(lr20xx_write(0x0216, &ts_on, 1), "ddc timestamp count");
     if (err == ESP_OK) {
-        const uint8_t start[7] = {6, 1, (uint8_t)(t >> 8), (uint8_t)t, cfg->dec, cfg->shift,
-                                  (uint8_t)((cfg->plus ? 1 : 0) | (cfg->order3 ? 2 : 0))};
+        /* DDC4 start: doorbell IRQ bits (4, BE; 0 = no bell) and blocks a
+           ring at bytes 7..11, then skip and tsh. */
+        const uint32_t bell_bits = bell ? cfg->bell : 0;
+        const uint8_t start[14] = {6, 1, (uint8_t)(t >> 8), (uint8_t)t, cfg->dec, cfg->shift,
+                                   (uint8_t)((cfg->plus ? 1 : 0) | (cfg->order3 ? 2 : 0)),
+                                   (uint8_t)(bell_bits >> 24), (uint8_t)(bell_bits >> 16),
+                                   (uint8_t)(bell_bits >> 8), (uint8_t)bell_bits,
+                                   cfg->bell_every ? cfg->bell_every : 1, (uint8_t)res.skip, tsh};
         uint8_t r[48];
         err = cop_call_locked(start, sizeof(start), r, sizeof(r), 20);
     }
+    /* A setup refused at the I/Q clock: the fallback below steps it down. */
+    const esp_err_t setup_err = fast ? err : ESP_OK;
+    uint32_t seen = ls_lora_hw_irq_edges();
+    const uint32_t edges0 = seen;
     /* ddc.bin's ring: 16 blocks of 256 bytes, 252 of output pairs and the
        block's sequence number (1, 2, ...) written last. A block whose number
        is the one expected is complete; one already newer means the ring
@@ -863,6 +941,17 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
            way to stop, runs only when a block arrives. */
         if (atomic_load(&s_iq_live_cancel)) break;
         int64_t now = esp_timer_get_time();
+        if (now < due && bell) {
+            /* Caught up: sleep until the chip rings (the edge count, kept by
+               the ISR, also covers a notification a BUSY sleep swallowed). */
+            if (ls_lora_hw_irq_edges() == seen) {
+                res.waits++;
+                if (!ulTaskNotifyTake(pdTRUE, 2)) res.wait_timeouts++;
+            }
+            seen = ls_lora_hw_irq_edges();
+            due = 0;
+            continue;
+        }
         if (now < due) { vTaskDelay(1); continue; }
         const int64_t r0 = now;
         err = cop_mem_read_locked(COP_DDC_RING + ((blk - 1) & (COP_DDC_NBLK - 1)) * COP_DDC_BLK, buf,
@@ -879,12 +968,22 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
         const uint32_t seq = buf[COP_DDC_BLK_DATA] | (uint32_t)buf[COP_DDC_BLK_DATA + 1] << 8 |
                              (uint32_t)buf[COP_DDC_BLK_DATA + 2] << 16 | (uint32_t)buf[COP_DDC_BLK_DATA + 3] << 24;
         if (seq == blk) {
+            if (s_iqagc.mode == LS_IQ_GAIN_AUTO) {
+                /* The host AGC, on this block's peak against the same
+                   thresholds as the raw routes (IQAGC_CLIP, IQAGC_QUIET). */
+                const int top = ls_iqagc_chip_peak(buf, COP_DDC_BLK_DATA, full);
+                if (top > s_iqagc.peak) s_iqagc.peak = top;
+                iqagc_after_drain(now);
+            }
             more = sink(ctx, buf, COP_DDC_BLK_DATA, first);
             first += COP_DDC_BLK_PAIRS; res.out_pairs += COP_DDC_BLK_PAIRS;
             blk++;
             last_block = now;
-            due += period_us;
-            if (due < now - 8 * period_us) due = now;   /* far behind: read straight on */
+            if (bell) due = now;                        /* drain what is there, then sleep */
+            else {
+                due += period_us;
+                if (due < now - 8 * period_us) due = now;   /* far behind: read straight on */
+            }
         } else if (seq > blk && seq - blk < 0x10000000u) {
             /* Lapped: that slot already holds a newer block. Skip to just past it. */
             res.laps++;
@@ -896,6 +995,11 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
         } else {
             res.early++;                       /* not written yet */
             due = now + period_us / 4;
+            if (bell) {
+                /* a latched line has to fall before the next ring can rise */
+                if (cfg->bell_clear) (void)lr20xx_clear_irq(cfg->bell);
+                due = INT64_MAX;
+            }
             /* A program that writes nothing would spin here for good with
                the radio held (blank FM, then the 11-25 UI freeze). End it:
                the session then takes the ordinary route. */
@@ -904,14 +1008,32 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
     }
     if (touched) {
         const uint8_t st[2] = {6, 2}, stop[2] = {6, 0};
-        uint8_t r[48] = {0};
+        uint8_t r[76] = {0};
         if (cop_call_locked(st, 2, r, sizeof(r), 20) == ESP_OK) {
-            res.chip_overruns = r[8] | (uint32_t)r[9] << 8 | (uint32_t)r[10] << 16 | (uint32_t)r[11] << 24;
-            res.chip_busy_max = r[12] | (uint32_t)r[13] << 8 | (uint32_t)r[14] << 16 | (uint32_t)r[15] << 24;
+#define COP_LE32(o) (r[o] | (uint32_t)r[(o) + 1] << 8 | (uint32_t)r[(o) + 2] << 16 | (uint32_t)r[(o) + 3] << 24)
+            res.chip_bufs = COP_LE32(0);
+            res.chip_maxl = COP_LE32(4);
+            res.chip_overruns = COP_LE32(8);
+            res.chip_busy_max = COP_LE32(12);
+            res.chip_pairs_in = COP_LE32(24);
+            res.chip_pairs_out = COP_LE32(28);
+            res.chip_filled = COP_LE32(52);
+            res.chip_measured = COP_LE32(56);
+            res.chip_lost = COP_LE32(60);
+            res.chip_bad = COP_LE32(64);
+            res.chip_lost_max = COP_LE32(68);
+            res.tsh = COP_LE32(72);
+            if (bell) res.rings = COP_LE32(48);
+#undef COP_LE32
         }
         (void)cop_call_locked(stop, 2, r, sizeof(r), 20);
+        if (bell) {
+            (void)ls_lora_hw_irq_wake(false);
+            res.edges = ls_lora_hw_irq_edges() - edges0;
+        }
         if (slept) (void)ls_lora_hw_busy_sleep(false);
         (void)ls_lora_hw_capture_fast(false);
+        capture_clock_check_locked(setup_err, spi_hz);
     }
     res.error = err;
     if (touched) res.recovery_error = cop_finish_locked(rx, "chip ddc finished");
@@ -924,7 +1046,7 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
 /* lora lrchipddc [MHz 915] [seconds 5] [dec 8] [shift 6] [code 0x19] [order 2|3]:
    lr20xx_chip_ddc_live on its own, with MeshCore held off; reports what reached
    the host, the host's time in reads and a spectrum of 2048 output pairs. */
-typedef struct { int64_t t0, end; uint32_t snap_n, got; uint8_t snap[4096]; } cop_ddc_probe_t;
+typedef struct { int64_t t0, end; uint32_t snap_n, got; uint8_t snap[16384]; } cop_ddc_probe_t;
 /* Both cores' idle run time (FreeRTOS run-time stats, microseconds). */
 static void cop_idle_us(uint32_t idle[2])
 {
@@ -941,7 +1063,7 @@ static bool cop_ddc_probe_sink(void *ctx, const uint8_t *iq8, size_t bytes, uint
     cop_ddc_probe_t *p = ctx;
     const int64_t now = esp_timer_get_time();
     p->got += bytes;
-    /* 2048 pairs from one second in, for the spectrum below. */
+    /* 8192 pairs from one second in: the spectrum below takes the first 2048, dump all. */
     if (now - p->t0 > 1000000 && p->snap_n < sizeof(p->snap)) {
         const uint32_t k = sizeof(p->snap) - p->snap_n < bytes ? sizeof(p->snap) - p->snap_n : bytes;
         memcpy(p->snap + p->snap_n, iq8, k);
@@ -951,15 +1073,35 @@ static bool cop_ddc_probe_sink(void *ctx, const uint8_t *iq8, size_t bytes, uint
 }
 LR_CMD lrddc_command(int argc, char **argv)
 {
+    /* Words anywhere after the command: t=N sets the program's FIFO buffer
+       (bytes), dump prints the 2048 snapshot pairs as hex for a host to read. */
+    unsigned fifo_t = 0, skip = 0;
+    bool dump = false, skip_set = false;
+    char *pos[13];
+    int npos = 0;
+    for (int i = 0; i < argc; i++) {
+        if (i >= 2 && !strncmp(argv[i], "t=", 2)) fifo_t = (unsigned)strtoul(argv[i] + 2, NULL, 0);
+        else if (i >= 2 && !strncmp(argv[i], "skip=", 5)) { skip = (unsigned)strtoul(argv[i] + 5, NULL, 0); skip_set = true; }
+        else if (i >= 2 && !strcmp(argv[i], "dump")) dump = true;
+        else if (npos < 13) pos[npos++] = argv[i];
+    }
+    argc = npos;
+    argv = pos;
     const float mhz = argc > 2 ? strtof(argv[2], NULL) : 915.0f, secs = argc > 3 ? strtof(argv[3], NULL) : 5.0f;
     const unsigned dec = argc > 4 ? (unsigned)strtoul(argv[4], NULL, 0) : 8;
     const unsigned shift = argc > 5 ? (unsigned)strtoul(argv[5], NULL, 0) : 6;
     const unsigned code = argc > 6 ? (unsigned)strtoul(argv[6], NULL, 0) : 0x19;
     const unsigned order = argc > 7 ? (unsigned)strtoul(argv[7], NULL, 0) : 2;
     const bool spin = argc > 8 && strtoul(argv[8], NULL, 0) == 0;   /* sleep 0: poll BUSY */
-    if (argc > 9 || code > 255 || mhz < 150 || mhz > 960 || secs <= 0 || secs > 60 || !dec || dec > 64 ||
-        shift > 16 || (order != 2 && order != 3)) {
-        puts("usage: lora lrchipddc [MHz 915] [seconds 5] [dec 8] [shift 6] [code 0x19 (0 = 576k)] [order 2|3] [sleep 1|0]");
+    /* doorbell: IRQ bits the chip sets (0 = off), blocks per ring, clear after each wake */
+    const uint32_t bellm = argc > 9 ? (uint32_t)strtoul(argv[9], NULL, 0) : 0;
+    const unsigned every = argc > 10 ? (unsigned)strtoul(argv[10], NULL, 0) : 1;
+    const bool bclear = argc > 11 ? strtoul(argv[11], NULL, 0) != 0 : true;
+    if (argc > 12 || code > 255 || mhz < 150 || mhz > 960 || secs <= 0 || secs > 60 || !dec || dec > 64 ||
+        shift > 16 || (order != 2 && order != 3) || (fifo_t && (fifo_t < 64 || fifo_t > 484)) || skip > 8 ||
+        !every || every > 255) {
+        puts("usage: lora lrchipddc [MHz 915] [seconds 5] [dec 8] [shift 6] [code 0x19 (0 = 576k)] [order 2|3] [sleep 1|0]"
+             " [bell IRQ bits, 0 off] [blocks a ring 1] [clear 1|0] [t=64..484] [skip=0..8] [dump]");
         return 1;
     }
     bool held = false;
@@ -979,7 +1121,9 @@ LR_CMD lrddc_command(int argc, char **argv)
     p->end = p->t0 + (int64_t)(secs * 1e6f);
     p->snap_n = p->got = 0;
     const lr20xx_chip_ddc_cfg_t c = {.lo_hz = (uint32_t)(mhz * 1e6f + 0.5f), .code = (uint8_t)code,
-                                     .dec = (uint8_t)dec, .shift = (uint8_t)shift, .order3 = order == 3, .spin = spin};
+                                     .dec = (uint8_t)dec, .shift = (uint8_t)shift, .lrgain = true, .order3 = order == 3, .spin = spin,
+                                     .t = (uint16_t)fifo_t, .skip = (uint8_t)skip, .skip_set = skip_set,
+                                     .bell = bellm, .bell_every = (uint8_t)every, .bell_clear = bclear};
     lr20xx_chip_ddc_result_t r;
     const esp_err_t err = lr20xx_chip_ddc_live(&c, cop_ddc_probe_sink, p, &r);
     const uint32_t us = (uint32_t)(esp_timer_get_time() - p->t0);
@@ -997,7 +1141,33 @@ LR_CMD lrddc_command(int argc, char **argv)
     printf("lrddc: host time in reads %lu us of %lu (%.0f%%), %lu reads, %.0f us a read; result=%s recovery=%s\n",
            (unsigned long)r.read_us, (unsigned long)us, us ? 100.0 * r.read_us / us : 0.0, (unsigned long)r.reads,
            r.reads ? (double)r.read_us / r.reads : 0.0, esp_err_to_name(r.error), esp_err_to_name(r.recovery_error));
-    if (p->snap_n == sizeof(p->snap) && rate) {
+    /* The program's own view: pairs it processed against the time it ran
+       says whether samples go missing before the mix (a FIFO switch). */
+    printf("lrddc: chip t=%u bufs=%lu max bytes at a switch=%lu pairs in=%lu (%.0f/s, %.1f a buffer) out=%lu, "
+           "skip %lu a switch, filled %lu\n",
+           fifo_t ? fifo_t : 448, (unsigned long)r.chip_bufs, (unsigned long)r.chip_maxl,
+           (unsigned long)r.chip_pairs_in, us ? r.chip_pairs_in * 1e6 / us : 0.0,
+           r.chip_bufs ? (double)r.chip_pairs_in / r.chip_bufs : 0.0, (unsigned long)r.chip_pairs_out,
+           (unsigned long)r.skip, (unsigned long)r.chip_filled);
+    printf("lrddc: gain %s, step %d at the end, %lu up, %lu down, %lu refused\n",
+           s_iqagc.mode == LS_IQ_GAIN_AUTO ? "auto" : s_iqagc.mode == LS_IQ_GAIN_CHIP ? "chip AGC" : "fixed",
+           s_iqagc.gain, (unsigned long)s_iqagc.ups, (unsigned long)s_iqagc.downs, (unsigned long)s_iqagc.write_errors);
+    printf("lrddc: counted switches %lu (2^%lu counts a sample), pairs lost %lu (%.3f a switch, most %lu), fallbacks %lu\n",
+           (unsigned long)r.chip_measured, (unsigned long)r.tsh, (unsigned long)r.chip_lost,
+           r.chip_measured ? (double)r.chip_lost / r.chip_measured : 0.0, (unsigned long)r.chip_lost_max,
+           (unsigned long)r.chip_bad);
+    if (dump && p->snap_n == sizeof(p->snap)) {
+        for (unsigned o = 0; o < sizeof(p->snap); o += 64) {
+            printf("lrddc iq %04x ", o);
+            for (unsigned k = 0; k < 64; k++) printf("%02x", p->snap[o + k]);
+            printf("\n");
+        }
+    }
+    if (bellm)
+        printf("lrddc: doorbell %08lX every %u block(s)%s: chip rang %lu, host saw %lu edges, slept %lu times, %lu woke by timeout\n",
+               (unsigned long)bellm, every, bclear ? ", cleared each wake" : "", (unsigned long)r.rings,
+               (unsigned long)r.edges, (unsigned long)r.waits, (unsigned long)r.wait_timeouts);
+    if (p->snap_n >= 4096 && rate) {
         /* Hann-windowed DFT, 256 bins across the output rate, averaged over 8 windows of 256. */
         static EXT_RAM_BSS_ATTR float pw[256], cs[256], sn[256], win[256];
         const double fo = (double)rate / dec;

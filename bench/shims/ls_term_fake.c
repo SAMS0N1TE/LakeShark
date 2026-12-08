@@ -34,10 +34,12 @@ __attribute__((constructor)) static void fake_term_start(void)
     out("unknown command ('help' lists them)\n");
 }
 
-bool ls_term_start(void) { s_on = true; return true; }
+/* LSSIM_TERM_NOMEM=1: the runner cannot start; LSSIM_TERM_BUSY=1: a
+   command is always running. For the screen's stuck states. */
+bool ls_term_start(void) { s_on = !getenv("LSSIM_TERM_NOMEM"); return s_on; }
 void ls_term_stop(void) { s_on = false; }
 bool ls_term_running(void) { return s_on; }
-bool ls_term_busy(void) { return false; }
+bool ls_term_busy(void) { return getenv("LSSIM_TERM_BUSY") != NULL; }
 
 bool ls_term_submit(const char *line)
 {

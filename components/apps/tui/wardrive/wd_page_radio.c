@@ -346,8 +346,9 @@ static void header(tui_surface *sf, tui_rect a, int y)
     if (!V.on) { put(sf, a, x, y, "START the drive to run them", LIT(TUI_YELLOW)); return; }
     snprintf(t, sizeof(t), "%s%s", wd_radio_region_name(V.region), V.region_fix ? "" : "?");
     put(sf, a, x, y, t, LIT(TUI_CYAN)); x += (int)strlen(t) + 2;
-    const int kmh = V.speed >= 0 ? (int)lroundf(V.speed * 3.6f) : -1;
-    if (kmh >= 0) snprintf(t, sizeof(t), "%s %d km/h", MV[V.motion < 4 ? V.motion : 3], kmh);
+    const bool mph = wd_units_mph();
+    const int kmh = V.speed >= 0 ? (int)lroundf(V.speed * (mph ? 2.23694f : 3.6f)) : -1;
+    if (kmh >= 0) snprintf(t, sizeof(t), "%s %d %s", MV[V.motion < 4 ? V.motion : 3], kmh, mph ? "mph" : "km/h");
     else snprintf(t, sizeof(t), "%s", MV[3]);
     put(sf, a, x, y, t, V.motion == WD_MOVE_DRIVE ? LIT(TUI_YELLOW) : TEXT); x += (int)strlen(t) + 2;
     if (V.passive && x + 14 < a.x + a.w) {

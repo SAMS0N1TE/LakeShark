@@ -3316,10 +3316,13 @@ static void cover_update(void)
     if (s_cover_lat > 90) m = 1e9;
     else ls_geo_bearing_range(s_cover_lat, s_cover_lon, lat, lon, &b, &m);
     if (m > LS_GEO_M_PER_MILE) {
+        /* The first outline is no reset: said then, it greeted every
+           first visit and took the key hint's row. */
+        if (s_cover_lat <= 90)
+            say(LS_TEXT(t_scr_map_coverage_reset_fresh_direct, "Coverage reset: fresh direct positions from now"));
         memset(s_cover_nm, 0, sizeof(s_cover_nm));
         s_cover_epoch=now;
         s_cover_lat = lat; s_cover_lon = lon; s_cover_max = 0;
-        say(LS_TEXT(t_scr_map_coverage_reset_fresh_direct, "Coverage reset: fresh direct positions from now"));
     }
     for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
         const adsb_aircraft_t *ac = adsb_state_get(slot);
@@ -4724,7 +4727,7 @@ static void open_options(void) {
     ls_picker_add("Source",SOURCE_WHAT[s_source]);
     ls_picker_add("Guidance","route settings");
     ls_picker_add("Retry saving marks",ls_marks_save_status());
-    ls_picker_add("Reset coverage",LS_TEXT(t_scr_map_fresh_direct_receptions_from, "fresh direct receptions from now"));
+    ls_picker_add("Reset coverage",LS_TEXT(t_scr_map_fresh_direct_receptions_from, "ADS-B outline, from now"));
     ls_picker_add("Markers", LS_TEXT(t_scr_map_select_edit_send, "select / edit / send"));
     ls_picker_add("Lines / routes", "select / send");
     ls_picker_add("Clear all markers", LS_TEXT(t_scr_map_confirm_once_lines_kept, "confirm once; lines kept"));
@@ -5658,9 +5661,10 @@ static void draw(tui_surface *sf, tui_rect area)
             char note[80];
             if (cc && ls_carto_map_short())
                 snprintf(note, sizeof(note), " MAKING ROOM FOR THE MAP (%u)  TAP TO TRY NOW ", s_room_tries);
-            else snprintf(note, sizeof(note), " OUTLINES ONLY: %.60s ", why);
+            /* The way to a map: a tap on the note opens TILES. */
+            else snprintf(note, sizeof(note), " OUTLINES ONLY: %.*s  TILES > ", body.w > 87 ? 60 : body.w > 27 ? body.w - 27 : 0, why);
             tui_put_str(sf, body, body.x + 1, body.y, note, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
-            if (cc && ls_carto_map_short()) s_room_rect = tui_rect_make(body.x + 1, body.y, (int)strlen(note), 1);
+            s_room_rect = tui_rect_make(body.x + 1, body.y, (int)strlen(note), 1);
         }
     } else if (!px && !cc_ok) {
         ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
@@ -6131,7 +6135,11 @@ static bool touch(int col, int row)
         if (t) ls_tui_screen_show(ls_tui_screen_index_of(t->screen));
         return true;
     }
-    if (s_room_rect.h > 0 && in_rect(s_room_rect, col, row)) { make_room(true); return true; }
+    if (s_room_rect.h > 0 && in_rect(s_room_rect, col, row)) {
+        if (cartocore_view() && ls_carto_map_short()) make_room(true);
+        else open_app("tiles");
+        return true;
+    }
     if (s_rf_legend.h > 0 && in_rect(s_rf_legend, col, row)) { ls_rfmap_pick(); return true; }
     if (s_map_cells.h > 0 && row >= s_map_cells.y - s_header_h && row < s_map_cells.y &&
         col >= s_map_cells.x && col < s_map_cells.x + 20) {

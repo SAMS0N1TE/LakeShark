@@ -1013,8 +1013,12 @@ static void draw_air(int x, int y, int w, int h) {
         for (int r = 0; r < 5 && ay + r < y + h; r++)
             for (int k = 0; PLANE[r][k]; k++)
                 if (PLANE[r][k] != ' ') lap_put_cell(ax + k, ay + r, PLANE[r][k], PLANE[r][k] == 'o' ? A(LAP_BLUE) : LAP_UI_FAINT);
-        clip(x + 1, ay + 7, w - 2, "No aircraft. DETECTOR starts no receiver:", LAP_UI_DIM);
-        clip(x + 1, ay + 8, w - 2, "run ADS-B in its own app and they show here.", LAP_UI_FAINT);
+        /* Aircraft are read only while it runs: stopped, RUN is the way. */
+        clip(x + 1, ay + 7, w - 2, s.running ? "No aircraft. DETECTOR starts no receiver:"
+                                             : "STOPPED: RUN lists the aircraft ADS-B hears.",
+             s.running ? LAP_UI_DIM : LAP_UI_WARN);
+        clip(x + 1, ay + 8, w - 2, s.running ? "run ADS-B in its own app and they show here."
+                                             : "ADS-B runs in its own app; DETECTOR starts none.", LAP_UI_FAINT);
         return;
     }
     const bool wide = w >= 60;
@@ -1272,7 +1276,7 @@ static void leave(void) {
     s.ready = false;
 }
 
-LAP_APP(.id = "detector", .name = "DETECTOR", .sub = "rule matches", .version = "3.3",
+LAP_APP(.id = "detector", .name = "DETECTOR", .sub = "rule matches", .version = "3.3.1",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_SERVICE,
         .icon_art = {"  .----.  ", " / .--. \\ ", "| ( () ) |", " \\ '--' / ", "  '----'  ", " DETECTOR "},

@@ -67,3 +67,30 @@ Run host boundaries/round trips with:
 ```text
 python -m unittest discover -s app-sdk/tests -p test_phase1.py
 ```
+
+## Signal analysis
+
+Include `lap_sig.h` to estimate modulation and symbol timing from signed
+8-bit I/Q, slice messages, apply line codings, infer shared packet fields
+and CRCs, or generate continuous-phase FSK and OOK I/Q. The LoRa test
+reports spreading factor and bandwidth. Manual slicing supports four
+levels. OOK zeros at either end of a burst are indistinguishable from
+quiet without extra framing information.
+
+Use 8-byte-aligned caller scratch of `lap_sig_ws_need(pairs)` bytes
+(about 4 bytes per pair plus 80 KiB). Supply separate message, bit and
+optional bit-position arrays. Field detection uses 1 KiB scratch and
+address discovery uses 2.25 KiB. For multi-step coding, size each
+scratch bank for the largest intermediate bit vector. Two steps need
+one bank, and longer chains need two. Checksum positions for a shared
+format describe the first message and need adjusting for variable tails.
+
+The GPL-3 port follows [Universal Radio Hacker](https://github.com/jopohl/urh)
+by Johannes Pohl and contributors. It uses fixed-point discriminators,
+an FFT capped at 4096, a short-quiet-edge fallback, and envelope and
+phase-cluster checks for noisy captures. Low-deviation FSK uses a
+centered phase average. The LoRa check and fractional run fit follow
+LakeShark's `lrb_urh.c`. Field inference handles a single shared format
+with length, sequence and CRC scoring and participant address swaps.
+CRC search tests data starts directly and favors wider checksums before
+shorter ones.

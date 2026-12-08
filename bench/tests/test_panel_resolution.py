@@ -31,10 +31,14 @@ typedef int nvs_handle_t;
 static uint16_t col_value;
 static uint8_t row_value;
 static int col_type=8, commits;
+static uint32_t wb_value;
+static bool wb_stored;
 static int nvs_open(const char *ns,int mode,int *h) { (void)ns;(void)mode;*h=1;return 0; }
 static void nvs_close(int h) { (void)h; }
 static int nvs_commit(int h) { (void)h;commits++;return 0; }
-static int nvs_erase_key(int h,const char *k) { (void)h;(void)k;return 0; }
+static int nvs_erase_key(int h,const char *k) { (void)h;if(!strcmp(k,"wb"))wb_stored=false;return 0; }
+static int nvs_set_u32(int h,const char *k,uint32_t v) { (void)h;if(!strcmp(k,"wb")){wb_value=v;wb_stored=true;}return 0; }
+static int nvs_get_u32(int h,const char *k,uint32_t *v) { (void)h;if(!strcmp(k,"wb") && wb_stored){*v=wb_value;return 0;}return 1; }
 static int nvs_set_str(int h,const char *k,const char *v) { (void)h;(void)k;(void)v;return 0; }
 static int nvs_get_str(int h,const char *k,char *v,size_t *n) { (void)h;(void)k;(void)n;*v=0;return 1; }
 static int nvs_set_u16(int h,const char *k,uint16_t v) { (void)h;if(!strcmp(k,"tcols")){col_value=v;col_type=16;}return 0; }
@@ -63,6 +67,11 @@ int main(void) {
     col_value=200;row_value=60;saved_read(&s);assert(s.tcols==200 && s.trows==60);
     s.tcols=384;s.trows=112;assert(saved_write(&s)==0 && col_type==16);
     saved_read(&s);assert(s.tcols==384 && s.trows==112);
+    // White balance (836d85309) is one u32 beside the grid; off erases it.
+    s.wb=0x5A6450;assert(saved_write(&s)==0 && wb_stored && wb_value==0x5A6450);
+    saved_read(&s);assert(s.wb==0x5A6450 && s.tcols==384 && s.trows==112);
+    s.wb=0;assert(saved_write(&s)==0 && !wb_stored);
+    saved_read(&s);assert(s.wb==0 && s.tcols==384);
     assert(ls_panel_ws_term_resize(360,105,7,13));
     assert(VIRTUAL.w==2520 && VIRTUAL.h==1365 && col_value==360 && row_value==105);
     assert(s_term_wh==((uint32_t)2520<<16|1365));

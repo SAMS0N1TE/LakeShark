@@ -53,6 +53,9 @@ speech_result_t speech_say(const char *text);
 speech_result_t speech_say_async(const char *text);
 /* Stops what is being said and drops anything queued. */
 void speech_cancel(void);
+/* Also hand every spoken chunk (16 kHz PCM) to `tap`, NULL for none. Runs in
+   the speech task: copy and return. */
+void speech_set_tap(void (*tap)(const int16_t *pcm16k, int n));
 
 speech_voice_t speech_voice_get(void);
 void           speech_voice_set(speech_voice_t v);

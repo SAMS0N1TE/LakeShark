@@ -9,10 +9,11 @@
 #define WIDE_YIELD() do { } while (0)
 #endif
 
-/* Off at boot: P25 keeps its own narrow capture, the path heard decoding
-   on the bench. Chip wide does not decode P25 yet; `p25 lrwide follow` or
-   `on` tries it. */
-static atomic_int s_pref = P25_LR_WIDE_OFF;
+/* Follow at boot: the shared session's chip route is on at boot, and on
+   real VHF calls it decoded where the narrow capture heard almost nothing
+   (bench, 5 rounds: 261..363 frames a leg on chip, 0..4 narrow). `p25
+   lrwide off` pins the narrow capture again. */
+static atomic_int s_pref = P25_LR_WIDE_FOLLOW;
 void p25_lr_wide_set_pref(p25_lr_wide_pref_t pref)
 {
     atomic_store(&s_pref, pref <= P25_LR_WIDE_OFF ? (int)pref : (int)P25_LR_WIDE_OFF);
@@ -26,6 +27,10 @@ const char *p25_lr_wide_pref_name(p25_lr_wide_pref_t pref)
 {
     return pref == P25_LR_WIDE_ON ? "on" : pref == P25_LR_WIDE_OFF ? "off" : "follow";
 }
+
+/* Runs ended by a full queue (P25 fell behind), for `p25 lr`. */
+static atomic_uint s_full_runs;
+unsigned p25_lr_wide_full_runs(void) { return atomic_load(&s_full_runs); }
 
 void p25_lr_wide_sink_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
 {
@@ -45,6 +50,7 @@ void p25_lr_wide_sink_consume(void *ctx, const uint8_t *data, size_t bytes, bool
             k->staged += n; data += n; bytes -= n;
             if (k->staged < sizeof(k->stage)) break;
             if (!lr2021_iq_queue_push(&k->queue, k->stage, k->staged, k->pair, k->generation)) {
+                atomic_fetch_add(&s_full_runs, 1);
                 atomic_store(&k->broken, true); k->staged = 0; break;
             }
             k->pair += k->staged / 4; k->staged = 0;

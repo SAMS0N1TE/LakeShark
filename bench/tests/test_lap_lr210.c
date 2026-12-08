@@ -151,6 +151,80 @@ static void sweep_checks(void) {
     assert(lap_sweep_result(h, dbm, 256) == LAP_IO_ECLOSED);
 }
 
+/* API 2.11: the frequency fields, the transmit offset and the receive route. */
+static void lr211_checks(void) {
+    /* lrft8's f / (1 + 0.055e-6), and only once a correction is set. */
+    assert(ls_lap_lr_tx_hz(915000000u, -249) == 914999950u);
+    assert(ls_lap_lr_tx_hz(2450000000ull, 1000) == 2449999865ull);
+    assert(ls_lap_lr_tx_hz(915000000u, 0) == 915000000u);
+    lap_radio_info2_t f;
+    memset(&f, 0xff, sizeof(f));
+    ls_lap_lr_freq_fill(&f, -249, 299999999);
+    assert(f.rx_ppb == -249 && f.tx_offset_ppb == 55 && f.correction == LAP_CORR_SAVED && !f.reserved2);
+    assert(f.tx_step_hz == 122.0703125f);
+    assert(f.freq_flags == (LAP_FREQ_TX_GRID | LAP_FREQ_TX_IQ_EXACT | LAP_FREQ_WARMING));
+    ls_lap_lr_freq_fill(&f, 0, 300000000);
+    assert(!f.rx_ppb && !f.tx_offset_ppb && f.correction == LAP_CORR_NONE);
+    assert(f.freq_flags == (LAP_FREQ_TX_GRID | LAP_FREQ_TX_IQ_EXACT));
+    ls_lap_lr_freq_fill(&f, 5, -1);
+    assert(!(f.freq_flags & LAP_FREQ_WARMING));
+
+    /* The SIM radio, as an app sees it. */
+    end();
+    session(LAP_CAP_RADIO_RX, 5);
+    lap_radio_info2_t info;
+    assert(lap_radio_info2(0, &info, sizeof(info)) == 0 && info.version == 2 && info.size == 520);
+    assert(info.rx_ppb == -249 && info.tx_offset_ppb == 55 && info.correction == LAP_CORR_SAVED);
+    assert(info.tx_step_hz == 122.0703125f && !(info.freq_flags & LAP_FREQ_WARMING));
+    assert(ls_lap_rx24_sim_step("lrfcorr=0,1"));
+    pump();
+    assert(lap_radio_info2(0, &info, sizeof(info)) == 0);
+    assert(!info.rx_ppb && !info.tx_offset_ppb && info.correction == LAP_CORR_NONE);
+    assert(info.freq_flags & LAP_FREQ_WARMING);
+    assert(ls_lap_rx24_sim_step("lrfcorr=-249"));
+    pump();
+    assert(lap_radio_info2(0, &info, sizeof(info)) == 0 && info.rx_ppb == -249);
+
+    lap_rx_route_t route;
+    assert(lap_rx_route(1, &route, sizeof(route)) == LAP_RX_EINVAL);
+    lap_rx_config_t cfg = {915000000u, 0, LAP_GAIN_AUTO, LAP_RX_SPECTRUM_ONLY};
+    int h = lap_rx_open(0, &cfg);
+    assert(h > 0 && lap_rx_route(h, &route, sizeof(route)) == LAP_RX_EAGAIN);
+    pump();
+    assert(lap_rx_state(h) == LAP_RX_RUNNING);
+    assert(lap_rx_route(h, &route, sizeof(route) - 1) == LAP_RX_EINVAL);
+    assert(lap_rx_route(h, (void *)1, sizeof(route)) == LAP_RX_EINVAL);
+    assert(lap_rx_route(h, &route, sizeof(route)) == 0);
+    assert(route.size == sizeof(route) && route.version == 1 && route.route == LAP_RX_ROUTE_CHIP);
+    assert(route.flags == LAP_RX_ROUTE_FILLED && route.input_rate_hz == 1000000 && route.lo_offset_hz == -250000);
+    assert(route.runs == 1 && !route.lost_pairs && !route.gaps && !route.overflows && !route.reserved);
+    assert(lap_rx_tune(h, 915500000u) == 0);
+    pump();
+    assert(lap_rx_route(h, &route, sizeof(route)) == 0 && route.runs == 2);
+    lap_rx_close(h);
+    pump();
+    assert(lap_rx_route(h, &route, sizeof(route)) == LAP_RX_EINVAL);
+
+    /* A USB SDR has no correction or route to report. */
+    extern bool ls_lap_radio_sim_hackrf;
+    ls_lap_radio_sim_hackrf = true;
+    assert(ls_lap_rx24_sim_step("lrfcorr=-249"));   /* asks for a list refresh */
+    pump();
+    assert(lap_radio_info2(0, &info, sizeof(info)) == 0 && info.version == 2);
+    assert(info.correction == LAP_CORR_NONE && !info.rx_ppb && !info.tx_offset_ppb);
+    assert(info.tx_step_hz == 0.0f && !info.freq_flags);
+    h = lap_rx_open(0, &cfg);
+    assert(h > 0);
+    pump();
+    assert(lap_rx_state(h) == LAP_RX_RUNNING);
+    assert(lap_rx_route(h, &route, sizeof(route)) == LAP_RX_EUNSUPPORTED);
+    lap_rx_close(h);
+    pump();
+    ls_lap_radio_sim_hackrf = false;
+    assert(ls_lap_rx24_sim_step("lrfcorr=-249"));
+    pump();
+}
+
 int main(void) {
     ls_lap_api_host_clock = clock_ms;
     access_checks();
@@ -158,7 +232,8 @@ int main(void) {
     owner_checks();
     frame_checks();
     sweep_checks();
+    lr211_checks();
     end();
-    puts("API 2.10 LR2021 receive contracts passed");
+    puts("API 2.10 LR2021 receive and API 2.11 frequency/route contracts passed");
     return 0;
 }

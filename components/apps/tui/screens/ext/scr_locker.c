@@ -24,12 +24,16 @@
 #define QUOTA (200u * 1024u * 1024u)
 #define TTL_D 14
 #define PICK_MAX 40
+#ifndef LOCKER_CARD
+#define LOCKER_CARD "/sdcard"          /* the host bench names a folder */
+#endif
+#define CARD_LEN ((int)sizeof(LOCKER_CARD) - 1)
 
 EXT_RAM_BSS_ATTR static struct {
     int sel, top, rows;
     tui_rect list;
     ls_drag_scroll_t drag;
-    int64_t del_until, next_list;
+    int64_t next_list;
     char del_name[64];
     char dir[160];                          /* the picker's folder */
     char pick[PICK_MAX][64];
@@ -75,7 +79,7 @@ static void refresh_inbox(void)
 static void enter(void)
 {
     if (L.rows < 1) L.rows = 6;
-    if (!L.dir[0]) snprintf(L.dir, sizeof(L.dir), "/sdcard");
+    if (!L.dir[0]) snprintf(L.dir, sizeof(L.dir), LOCKER_CARD);
     if (ls_hub_online()) ls_locker_list();
     L.next_list = esp_timer_get_time() + 15000000;
 }
@@ -90,7 +94,7 @@ static void pick_done(int i)
     char p[224];
     if (!strcmp(L.pick[i], "..")) {
         char *s = strrchr(L.dir, '/');
-        if (s && s != L.dir && strcmp(L.dir, "/sdcard")) *s = 0;
+        if (s && s != L.dir && strcmp(L.dir, LOCKER_CARD)) *s = 0;
         pick_open();
         return;
     }
@@ -104,10 +108,11 @@ static void pick_done(int i)
 static void pick_open(void)
 {
     char title[48], det[40];
-    snprintf(title, sizeof(title), "UPLOAD FROM %.30s", L.dir + (strlen(L.dir) > 7 ? 7 : 0));
-    ls_picker_open(strlen(L.dir) > 7 ? title : "UPLOAD FROM THE CARD", pick_done);
+    snprintf(title, sizeof(title), "UPLOAD FROM %.30s", L.dir + ((int)strlen(L.dir) > CARD_LEN ? CARD_LEN : 0));
+    ls_picker_open((int)strlen(L.dir) > CARD_LEN ? title : "UPLOAD FROM THE CARD", pick_done);
     L.npick = 0;
-    if (strcmp(L.dir, "/sdcard")) {
+    int more = 0;                                      /* past what the list holds */
+    if (strcmp(L.dir, LOCKER_CARD)) {
         snprintf(L.pick[0], sizeof(L.pick[0]), "..");
         L.pick_dir[0] = true;
         ls_picker_add(".. UP", "the folder above");
@@ -117,18 +122,21 @@ static void pick_open(void)
     for (int pass = 0; d && pass < 2; pass++) {        /* folders first, then files */
         rewinddir(d);
         struct dirent *e;
-        while ((e = readdir(d)) && L.npick < PICK_MAX) {
+        while (more < 99 && (e = readdir(d))) {
             if (e->d_name[0] == '.' || strlen(e->d_name) > 63) continue;
             char p[224];
             struct stat st = {0};
             snprintf(p, sizeof(p), "%s/%s", L.dir, e->d_name);
 #ifdef DT_DIR
             const bool dir = e->d_type == DT_DIR;       /* a stat per name is a directory scan each on FAT */
-            if (dir != (pass == 0) || (!dir && stat(p, &st))) continue;
+            if (dir != (pass == 0)) continue;
+            if (L.npick >= PICK_MAX) { more++; continue; }
+            if (!dir && stat(p, &st)) continue;
 #else
             if (stat(p, &st)) continue;
             const bool dir = S_ISDIR(st.st_mode);
             if (dir != (pass == 0)) continue;
+            if (L.npick >= PICK_MAX) { more++; continue; }
 #endif
             if (dir) snprintf(det, sizeof(det), "folder");
             else {
@@ -141,6 +149,7 @@ static void pick_open(void)
         }
     }
     if (d) closedir(d);
+    if (more) { snprintf(det, sizeof(det), "+%d%s more", more, more < 99 ? "" : "+"); ls_picker_add(det, "not listed"); }
     ls_picker_empty_reason(d ? "Nothing in this folder" : "No card, or this folder is gone");
 }
 
@@ -149,6 +158,11 @@ static void pick_open(void)
 static void del_done(int i)
 {
     if (i == 0) ls_locker_delete(L.del_name);
+}
+
+static void unlink_done(int i)
+{
+    if (i == 0) ls_locker_unpair();
 }
 
 static void more_done(int i)
@@ -165,7 +179,12 @@ static void more_done(int i)
         ls_picker_select(1);
         break;
     case 2: ls_locker_list(); break;
-    case 3: ls_locker_unpair(); break;
+    case 3:
+        ls_picker_open("UNLINK COMPUTERS?", unlink_done);
+        ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session");
+        ls_picker_add("CANCEL", "keep them");
+        ls_picker_select(1);
+        break;
     default: break;
     }
 }
@@ -207,11 +226,7 @@ static bool act(char k)
     switch (k) {
     case 'u': if (ls_locker_ready() == 1) pick_open(); return true;
     case 'g': case '\r': if (have) ls_locker_get(f.name); return true;
-    case 'x':
-        if (!have) return true;
-        if (L.del_until > esp_timer_get_time() && !strcmp(L.del_name, f.name)) { L.del_until = 0; ls_locker_delete(f.name); }
-        else { L.del_until = esp_timer_get_time() + 4000000; snprintf(L.del_name, sizeof(L.del_name), "%s", f.name); }
-        return true;
+    case 'x': more_done(1); return true;      /* asks first, as MORE > DELETE */
     case 'l': ls_locker_pair(); return true;
     case 'm': more_open(); return true;
     case 'a': ls_locker_pull(); return true;
@@ -308,7 +323,7 @@ static void draw_head(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web, i
     tui_put_str(sf, in, in.x, y++, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     const bool on = ls_hub_online();
     const int rd = ls_locker_ready();
-    tui_put_str(sf, in, in.x, y++, !on ? "NO WI-FI" : rd == 1 ? "ONLINE  linked" : rd == 0 ? "ONLINE  not linked" : "ONLINE",
+    tui_put_str(sf, in, in.x, y++, !on ? "NO WI-FI" : rd == 1 ? "ONLINE  linked" : rd == 0 ? "ONLINE  not linked" : rd == -2 ? "OFFICIAL BUILDS ONLY" : "ONLINE",
                 ls_ink_hue(A(!on ? TUI_YELLOW | TUI_BRIGHT : rd == 1 ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW)));
     size_str(a, sizeof(a), dev + web);
     snprintf(t, sizeof(t), "%s of 200 MB", a);
@@ -484,6 +499,7 @@ static void draw_list(tui_surface *sf, tui_rect r)
         }
         if (!ls_hub_online()) ls_panel_notice(sf, r, "NO WI-FI", "Connect Wi-Fi in Settings,", "then come back here.");
         else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", "LINK shows a code to type at", LOCKER_WEB " on a computer.");
+        else if (rd == -2) ls_panel_notice(sf, r, "OFFICIAL BUILDS ONLY", "The locker is for official", "LakeShark builds (terminalbay.com).");
         else if (rd < 0) ls_panel_notice(sf, r, "LOCKER", "Asking terminalbay.com...", "");
         else ls_panel_notice(sf, r, "EMPTY", "UPLOAD puts a file from the card here;", "the website and desktop can too.");
         return;
@@ -544,12 +560,8 @@ static void draw_list(tui_surface *sf, tui_rect r)
 /* The hub's word on the last job; `frac` gets the share done while bytes move, else -1. */
 static const char *message(const ls_hub_status_t *st, int64_t now, char *t, size_t n, uint8_t *at, float *frac)
 {
-    ls_locker_file_t f;
+    (void)now;
     *frac = -1.0f;
-    if (picked(&f) && L.del_until > now && !strcmp(L.del_name, f.name)) {
-        *at = ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT));
-        return ls_tui_compact() ? "Click DELETE again: gone from the locker for good." : "Tap DELETE again: gone from the locker for good.";
-    }
     if (is_lock_op(st->what) && st->state == LS_HUB_BUSY && st->total) {
         char a[16], b[16];
         size_str(a, sizeof(a), st->done);
@@ -677,6 +689,7 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st,
             const int rd = ls_locker_ready();
             if (!ls_hub_online()) ls_dui_empty(sf, in, "No Wi-Fi.", "Connect Wi-Fi in Settings, then come back here.");
             else if (rd == 0) ls_dui_empty(sf, in, "Not linked yet.", "Link shows a code to type at " LOCKER_WEB " on a computer.");
+            else if (rd == -2) ls_dui_empty(sf, in, "The locker is for official builds.", "Flash an official LakeShark build from terminalbay.com.");
             else if (rd < 0) ls_dui_empty(sf, in, "Asking terminalbay.com...", NULL);
             else ls_dui_empty(sf, in, "The locker is empty.", "Upload puts a file from the card here; the website and desktop can too.");
         } else draw_list(sf, tui_rect_make(in.x + 1, in.y, in.w - 2, in.h));

@@ -71,6 +71,8 @@ serial*.txt
 !/tools/cell_archive.py
 !/tools/cell_lab.ps1
 !/tools/test_cell_archive.py
+!/tools/eth_perf.py
+!/tools/test_eth_perf.py
 !/tools/gen_cell_font.py
 !/tools/ota_github_assets.py
 !/tools/ls_crash_decode.py
@@ -79,9 +81,13 @@ serial*.txt
 !/tools/p25_profile.example
 !/tools/p25_profile_franklin_nh_to_west_dennis_ma.example
 !/tools/scanlist_nh_ma.lscan
+!/tools/p25_profile_franklin_nh_to_logan.example
+!/tools/scanlist_franklin_logan.lscan
+!/tools/freqs_route_logan.csv
 !/tools/scanlist_cape_cod.lscan
 !/tools/scanlist_all.lscan
 !/tools/sd_put.py
+!/tools/rtl_tcp_check.py
 !/tools/check_board_identity.py
 !/tools/test_check_board_identity.py
 !/tools/check_module_shadow.py
@@ -95,7 +101,6 @@ serial*.txt
 !/tools/p25_capture.py
 !/tools/p25_soak.py
 !/tools/release_preflight.py
-!/tools/make_public_commit.sh
 !/tools/gen_font_mono.py
 !/tools/lakeshark_upgrade.py
 !/tools/package_lcd43_app.py

@@ -128,6 +128,12 @@ float dsp_fsk4_get_fine_freq_hz(const dsp_state_t *s);
  * Retains source precision for LR IQ16 instead of requantizing to U8. */
 int dsp_process_float_iq(dsp_state_t *s, const float *iq, int pairs,
                          int16_t *audio_out, int audio_max);
+/* Interleaved float I/Q at 48 kHz: what the 240 kHz entry holds after its
+ * low-pass and /5, from a front end that delivers that itself
+ * (p25_lr_direct). The 240 kHz stages are skipped, the NCO among them, so
+ * only for a mode that never moves it: C4FM. */
+int dsp_process_48k_iq(dsp_state_t *s, const float *iq, int pairs,
+                       int16_t *audio_out, int audio_max);
 void  dsp_fsk4_clear_fine_freq(dsp_state_t *s);
 void  dsp_fsk4_reset_tracker(dsp_state_t *s);
 

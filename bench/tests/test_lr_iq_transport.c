@@ -57,6 +57,8 @@ static esp_err_t capture_cpu_transmit(spi_transaction_t *t)
     cpu_calls++;
     return wire(t);
 }
+/* The driver's `lora lrcpu` switch (569ae0219): on, the route under test. */
+static bool s_fast_cpu = true;
 #include "ls_lora_spi_capture.h"
 
 LS_CASE(every_fifo_frame_length_preserves_one_cs_and_all_received_bytes)

@@ -147,6 +147,14 @@ static void iq_consume(void *ctx,const uint8_t *data,size_t bytes,bool spare)
     }
 }
 
+/* LS-1247: the recording's name carries its frequency in kHz, as the SDR's
+   LS_<kHz> recordings already do. A bare "lriq" left a 915 MHz recording
+   looking like every 433 MHz one in the list and on the card. */
+static void iq_file_label(char *out,size_t n,uint32_t hz)
+{
+    snprintf(out,n,"lriq_%lu",(unsigned long)(hz/1000u));
+}
+
 static void iq_record(uint32_t hz,char *result,size_t len)
 {
     uint64_t total,free_bytes;
@@ -179,7 +187,8 @@ static void iq_record(uint32_t hz,char *result,size_t len)
     if(!s_iq_triggered || !s_iq_used) {snprintf(result,len,"I/Q: no signal captured");return;}
     char timed[64],base[64],path[192];
     mkdir(rec_dir(),0775);
-    ls_time_render_filename(timed,sizeof(timed),"lriq");
+    iq_file_label(base,sizeof(base),hz);
+    ls_time_render_filename(timed,sizeof(timed),base);
     if(rec_pick_unique_name(rec_dir(),timed,".sub",base,sizeof(base))) {
         snprintf(result,len,"I/Q: no free filename");return;
     }

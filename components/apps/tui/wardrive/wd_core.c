@@ -640,6 +640,8 @@ void wd_fix_note(const wd_fix_t *f, uint32_t now)
     /* a replay feeds points its drive already kept: only the jump check below applies */
     const bool weak = !S.replay && ((isfinite(f->hdop) && f->hdop > WD_HDOP_MAX) || (f->sats > 0 && f->sats < 4));
     S.fix = *f;                             /* the screen shows whatever the GPS says */
+    /* ...and so does the speed: a fix too weak to log by still says how fast. */
+    if (f->speed_mps >= 0) S.speed = f->speed_mps;
     if (weak) { S.fix_weak = true; S.settle = 0; S.fixes_dropped++; return; }
     if (!S.replay && S.settle < SETTLE) {
         float ax = 0, az = 0;

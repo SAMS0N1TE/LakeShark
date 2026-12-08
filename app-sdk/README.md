@@ -1,9 +1,13 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.10**. Exported SDK calls: **413**.
+Current default target: **API 2.12**. Exported SDK calls: **425**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
+
+API 2.12 bursts and raw-bit transmit: [burst queues, file capture, and dual radios](docs/RADIO_IO.md#api-212).
+
+API 2.11 LR2021 frequency: [the crystal correction and TX grid in `lap_radio_info2`, TX that lands on the frequency asked, and the receive route in `lap_rx_route`](docs/RADIO_IO.md#api-211-lr2021-frequency-and-receive-route).
 
 API 2.4 radio I/O: [packet/edge RX, scanning and channel banks, capture/local replay, TX and NFC](docs/RADIO_IO.md).
 

@@ -49,8 +49,19 @@ const char *wd_radio_job_what(int job);     /* "tyre sensors", ... */
 const char *wd_radio_region_name(int region);
 /* Where a job listens in a region, kHz: the first of its frequencies, and
    all of them (at most 4; returns how many). */
+#define WD_FREQ_SLOTS 4
 uint32_t wd_radio_job_khz(int job, int region);
-int wd_radio_job_freqs(int job, int region, uint32_t khz[4]);
+/* The frequencies a job listens on (kHz), the owner's list when there is one. */
+int wd_radio_job_freqs(int job, int region, uint32_t khz[WD_FREQ_SLOTS]);
+int wd_radio_default_freqs(int job, int region, uint32_t khz[WD_FREQ_SLOTS]);
+/* OPTIONS > LISTEN ON: one slot of a job's list (0 empty). The first edit
+   copies the region's list in force; reset goes back to the table. */
+uint32_t wd_radio_slot_khz(int job, int region, int slot);
+void wd_radio_set_slot(int job, int region, int slot, uint32_t khz);
+bool wd_radio_freqs_custom(int job);
+void wd_radio_freqs_reset(int job);
+void wd_radio_freqs_load(int job, const uint32_t khz[WD_FREQ_SLOTS]);
+uint32_t wd_radio_freqs_gen(void);
 /* The region a place is in. */
 int wd_radio_region_of(double lat, double lon);
 
@@ -60,6 +71,7 @@ typedef struct {
     bool present;
     char name[12];          /* "LR2021", "SX1262", "RTL-SDR", "HackRF" */
     uint8_t can;            /* 1 << WD_JOB_* it can run now */
+    uint8_t could;          /* ...and on this hardware at all (0: same as can) */
     char busy[28];          /* "" free, else who has it ("ADS-B", "MESH screen") */
     bool waiting;           /* asked for, not granted yet */
     uint32_t freq_khz;      /* where it is listening, 0 not */

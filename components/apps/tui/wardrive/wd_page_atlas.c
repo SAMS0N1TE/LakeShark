@@ -332,14 +332,16 @@ static void route_plate(tui_surface *sf, tui_rect r, int cur, uint32_t now)
     const double dev = live ? s_in.run_dev : last ? last->ndev : 0;
     const double nw = live ? s_in.run_new : last ? last->nnew : 0;
     const double cells = live ? s_in.run_cells : last ? last->ncells : 0;
-    const double km = live ? s_in.run_m / 1000.0 : last ? last->dist_m / 1000.0 : 0;
+    const bool mi = wd_units_mph();
+    const double per = mi ? 1609.344 : 1000.0;
+    const double km = live ? s_in.run_m / per : last ? last->dist_m / per : 0;
     row_cmp(sf, c, c.x, ty, c.w, "DEVICES", dev, best ? best->ndev : -1, false, live ? V_DEV : -1, now, TUI_CYAN);
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, "NEW HERE", nw, best ? best->nnew : -1, false, live ? V_NEW : -1, now, TUI_YELLOW);
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, "CELLS", cells, best ? best->ncells : -1, false, live ? V_CELLS : -1, now, TUI_WHITE);
     ty += step;
-    row_cmp(sf, c, c.x, ty, c.w, "KM", km, best ? best->dist_m / 1000.0 : -1, true, -1, now, TUI_GREEN);
+    row_cmp(sf, c, c.x, ty, c.w, mi ? "MILES" : "KM", km, best ? best->dist_m / per : -1, true, -1, now, TUI_GREEN);
 }
 
 /* COVERAGE: a thick meter a source, how much of the road has been heard with
@@ -464,7 +466,7 @@ static void lists_plate(tui_surface *sf, tui_rect r)
         const int y = ly + i;
         char tag[8], right[16], line[64], nm[24];
         snprintf(tag, sizeof(tag), "%-5s", wd_kind_short(it->kind));
-        if (s_list == WD_ATLAS_L_MOVED) snprintf(right, sizeof(right), "%.1f km", it->dist_m / 1000.0);
+        if (s_list == WD_ATLAS_L_MOVED) snprintf(right, sizeof(right), wd_units_mph() ? "%.1f mi" : "%.1f km", it->dist_m / (wd_units_mph() ? 1609.344 : 1000.0));
         else if (s_list == WD_ATLAS_L_NEW) snprintf(right, sizeof(right), "%d dBm", it->rssi);
         else snprintf(right, sizeof(right), "%u drives", it->drives);
         put(sf, c, c.x, y, tag, LIT(SRC_HUE[wd_atlas_src(it->kind)]));
@@ -565,7 +567,7 @@ static void header(tui_surface *sf, tui_rect a)
     int x = a.x + ls_plate_tab(sf, a, a.x, a.y, "ATLAS", TUI_CYAN) + 1;
     const struct { unsigned v; const char *w; } F[] = {
         { s_in.devices, "DEV" }, { s_in.runs, "RUNS" }, { (unsigned)s_in.routes, s_in.routes == 1 ? "ROUTE" : "ROUTES" },
-        { s_in.km, "KM" }, { s_in.cells, "CELLS" },
+        { wd_units_mph() ? (unsigned)(s_in.km / 1.609344 + 0.5) : s_in.km, wd_units_mph() ? "MI" : "KM" }, { s_in.cells, "CELLS" },
     };
     for (size_t i = 0; i < sizeof(F) / sizeof(F[0]); i++) {
         snprintf(t, sizeof(t), "%u", F[i].v);

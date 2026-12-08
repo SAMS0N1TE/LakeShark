@@ -198,6 +198,7 @@ void party_prof_delete(int i);
 void party_prof_defaults(party_prof_t *p);
 void party_prof_preset(party_prof_t *p, int preset);   /* WATCH FOR presets, see party_preset_name */
 const char *party_preset_name(int preset);
+int  party_prof_preset_of(const party_prof_t *p);    /* the preset both lists match; the count when none */
 int  party_preset_count(void);
 bool party_prof_save(void);           /* false while pending */
 void party_prof_load(void);           /* read and take, here */

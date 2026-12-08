@@ -32,9 +32,10 @@ const ls_app_doc_t ls_doc_p25 = {
 };
 
 const ls_app_doc_t ls_doc_fm = {
-    .purpose = LS_TXT(doc_fm_purpose, "Listen to one analogue channel - narrow or wide FM, AM, or a "
-               "pager and ACARS decoder - or sweep a band to find what is "
-               "transmitting on it."),
+    .purpose = LS_TXT(doc_fm_purpose, "The general receiver. NFM, WFM, AM, SAM, USB, LSB, CW and DSB "
+               "on any frequency the radio tunes, each with its own filter "
+               "and step; pager, ACARS, SAME, APRS and AIS decoders; or sweep "
+               "a band to find what is transmitting on it."),
     .records = LS_APP_RECORDS_AUTOMATIC,
     .record_note = LS_TXT(doc_fm_record_note, "CALLS recording, enabled by default and configurable, saves "
                    "squelched audio as WAV plus metadata in "

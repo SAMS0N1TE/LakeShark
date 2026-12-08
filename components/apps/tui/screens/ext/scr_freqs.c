@@ -303,6 +303,13 @@ static void detail(tui_surface *sf, tui_rect r)
     for (char *p = text; *p; p++) if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 32);
     tui_put_str(sf, in, in.x, y++, text, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     if (route.note) tui_put_str(sf, in, in.x, y++, route.note, LS_ATTR_DIM);
+    /* Which radio on this board hears it, or why none does. */
+    const char *who = NULL;
+    const int hears = ls_freqs_hears(e, &who);
+    if (hears > 0) {
+        snprintf(text, sizeof(text), "HEARD ON  %s", who);
+        tui_put_str(sf, in, in.x, y++, text, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    } else if (!hears) tui_put_str(sf, in, in.x, y++, who, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
     const char *label[4] = { "tags", "tone", "notes", "bank" };
     const char *value[4] = { e->tags, e->tone, e->notes, ls_freqs_bank(e->bank) };
     for (int i = 0; i < 4 && y < in.y + in.h; i++) {
@@ -363,14 +370,18 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
         snprintf(text, sizeof(text), "%9s", dist);
         tui_put_str(sf, s_list, x0 + 4, y, text, ls_ink_hue(TUI_ATTR(on ? HUE | TUI_BRIGHT : TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
         tui_put_str(sf, name_clip, x0 + 14, y, e->name, ls_ink_hue(TUI_ATTR(ink, TUI_BLACK)));
-        tui_put_str(sf, s_list, mode_x, y, ls_freq_mode_name(e->mode), TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        const bool placed = e->lat_e5 != LS_FREQ_NOWHERE;
+        /* The mode in red when no radio on this board can hear the entry. */
+        tui_put_str(sf, s_list, mode_x, y, ls_freq_mode_name(e->mode),
+                    ls_freqs_hears(e, NULL) ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_RED, TUI_BLACK));
+        /* A distance only with a fix: "no fix" on every row pushed the tags
+           off and said nothing the header does not. */
+        const bool placed = e->lat_e5 != LS_FREQ_NOWHERE && s_fix;
         distance_text(e, dist, sizeof(dist));
         if (wide) {
             /* The tags are in THIS ONE beside the list; a column cut to a
                few letters says nothing. */
             snprintf(text, sizeof(text), "%s", placed ? dist : "");
-            tui_put_str(sf, s_list, mode_x + 8, y, text, placed && s_fix ? ls_ink_hue(TUI_ATTR(HUE, TUI_BLACK)) : LS_ATTR_DIM);
+            tui_put_str(sf, s_list, mode_x + 8, y, text, ls_ink_hue(TUI_ATTR(HUE, TUI_BLACK)));
         } else {
             snprintf(text, sizeof(text), "%s%s%s  %s", e->group, placed ? "  " : "", placed ? dist : "",
                      e->tags[0] ? e->tags : e->notes);
@@ -778,11 +789,18 @@ static void load_scanner(void)
     scan_import_file(path, msg, sizeof(msg));
     say(msg);
 }
+/* SORT lists the four orders: stepping one and closing OPTIONS took two
+   trips to reach NAME from AS LISTED. */
+static void sort_done(int i) { if (i >= 0 && i < LS_FS__COUNT) { s_f.sort = (uint8_t)i; changed(); } }
 static void options_done(int i)
 {
     const ls_freq_t *e = selected();
     switch (i) {
-    case O_SORT: s_f.sort = (uint8_t)((s_f.sort + 1) % LS_FS__COUNT); changed(); break;
+    case O_SORT:
+        ls_picker_open("SORT", sort_done);
+        for (int s = 0; s < LS_FS__COUNT; s++) ls_picker_add(ls_freq_sort_name(s), s == LS_FS_NEAR ? "needs a GPS fix" : "");
+        ls_picker_select(s_f.sort);
+        break;
     case O_RENAME: if (e) ls_keyboard_open("NAME", e->name, LS_FREQ_NAME - 1, rename_done); break;
     case O_MODE:
         if (!e) break;

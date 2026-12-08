@@ -39,6 +39,11 @@ static char report_peers[LS_MESH_MAX_PEERS][17];
 static uint32_t hrf_frequency=739000000,hrf_rate=8000000,hrf_ms=80;
 static bool auto_multi;
 static char control_message[80];
+/* A pass that failed on a receiver another app has: who, and a key to
+   RADIOS, where that app's STOP is (scr_radios.c). */
+bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
+void ls_radios_open(void) __attribute__((weak));
+static tui_rect radios_key;
 static ls_imu_status_policy_t imu_display;
 static const uint32_t hrf_rates[]={8000000,10000000,19200000,20000000};
 static void hrf_choose_frequency(int i){if(i>=0 && i<CELL_HRF_CHANNELS)hrf_frequency=cell_hrf_centers[i];}
@@ -65,7 +70,7 @@ static void report_choose(int i)
     snprintf(control_message,sizeof(control_message),saved?"Report selection saved":"Report changed in RAM; SD save failed");
 }
 static void choose(int i) {if(i>=0 && (unsigned)i<cell_band_count) band=(unsigned)i;}
-static void enter(void) {snprintf(mode_hint,sizeof(mode_hint),"%s",cell_performance_active()?"S auto/stop C once B channel O options (V view H exit)":"S go/stop B band L learn E LTE N cells O options (D load G site T report P rate R radio H home)");opened=true;memset(&imu_display,0,sizeof(imu_display));cell_monitor_init();cell_report_init();ls_tui_radio_want(NULL);ls_gps_start();ls_imu_start();}
+static void enter(void) {snprintf(mode_hint,sizeof(mode_hint),"%s",cell_performance_active()?"S auto/stop C once B channel O options (V view H exit)":"S go/stop B band L learn E LTE N cells O opts R radio D load G site T report P rate H home");opened=true;memset(&imu_display,0,sizeof(imu_display));cell_monitor_init();cell_report_init();ls_tui_radio_want(NULL);ls_gps_start();ls_imu_start();}
 static void leave(void) {opened=false;cell_iq_stop();cell_monitor_wait_stopped();}
 static bool request(int cmd)
 {
@@ -523,7 +528,10 @@ static void draw_chart(tui_surface *sf,tui_rect chart,const cell_status_t *s,boo
     ls_panel_box(sf,chart,lte?"BAND OCCUPANCY / CELLS":"RF POWER / LAST COMPLETE PASS",lte?TUI_MAGENTA:TUI_CYAN);
     tui_rect plot=tui_rect_make(chart.x+2,chart.y+1,chart.w-4,chart.h-4);
     char text[48];
-    draw_plot(sf,plot,s,lte,same);
+    /* The PCIs take the top two rows: bars drawn up into them broke the
+       numbers into fragments ("190?88???302"). */
+    const bool labels=lte && same && plot.h>=5;
+    draw_plot(sf,labels?tui_rect_make(plot.x,plot.y+2,plot.w,plot.h-2):plot,s,lte,same);
     const uint32_t low=cell_bands[band].low,span=cell_bands[band].high-low;
     if(lte && same) {
         /* A cell's PCI above its carrier, staggered so neighbours stay legible. */
@@ -554,12 +562,15 @@ static void draw_chart(tui_surface *sf,tui_rect chart,const cell_status_t *s,boo
     }
     int legend=chart.y+chart.h-2,x=chart.x+2;
     uint8_t green=ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK));
-    if(lte) {
+    /* The key to marks that are there: under "Spectrum appears after a full
+       pass" it explained carriers nobody could see. */
+    const bool marks=same && s->spectrum_count;
+    if(marks && lte) {
         tui_put_str(sf,chart,x,legend,"=",green);tui_put_str(sf,chart,x+1,legend," carrier  ",white);
         tui_put_str(sf,chart,x+11,legend,"+",yellow);tui_put_str(sf,chart,x+12,legend," searched  ",white);
         tui_put_str(sf,chart,x+23,legend,"*",TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK));tui_put_str(sf,chart,x+24,legend," cell",white);
         x+=31;
-    } else {
+    } else if(marks) {
         tui_put_str(sf,chart,x,legend,"=",green);tui_put_str(sf,chart,x+1,legend," carrier",white);x+=11;
         if(same && s->compared){tui_put_str(sf,chart,x,legend,"-",yellow);tui_put_str(sf,chart,x+1,legend," baseline",white);x+=12;}
     }
@@ -582,7 +593,7 @@ static int draw_cells(tui_surface *sf,tui_rect area,int y,int last)
     uint8_t cyan=TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),white=TUI_ATTR(TUI_WHITE,TUI_BLACK);
     uint8_t magenta=TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK),green=ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK));
     table_area=tui_rect_make(area.x,y,area.w,0);
-    tui_put_str(sf,area,area.x+1,y,"MHz      EARFCN PCI  POWER           BW  ANT",LS_ATTR_FAINT);
+    tui_put_str(sf,area,area.x+1,y,"MHz      EARFCN PCI  POWER dBFS      BW  ANT",LS_ATTR_FAINT);
     y++;
     unsigned drawn=0;
     for(unsigned k=0;k<shown_n && y<=last-(k+1<shown_n?1:0);k++,y++,drawn++) {
@@ -701,10 +712,29 @@ static void draw(tui_surface *sf,tui_rect area)
        nor compared, and the next one is no better until the gain comes down.
        It stays up through that next sweep, until a pass comes back clean. */
     if(!control_message[0] && same_setup && status.overload) {
-        LS_SNPRINTF(t_scr_cell_rtl_overloaded_at_lower, text,sizeof(text),"RTL overloaded at %lu MHz - lower gain",
+        LS_SNPRINTF(t_scr_cell_rtl_overloaded_at_lower, text,sizeof(text),"RTL overloaded at %lu MHz: O, lower RTL GAIN",
             (unsigned long)((status.overload_hz+500000)/1000000));
         ls_safe_line(sf,left,y++,text,ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK)));
     } else ls_safe_line(sf,left,y++,control_message[0]?control_message:status.message,yellow);
+    /* "Sweep failed: busy" / "LTE receiver: busy" named nobody and offered
+       nothing: another app had the RTL-SDR. Say who, and the key to RADIOS. */
+    radios_key=tui_rect_make(0,-1,0,0);
+    if(!status.busy && !control_message[0] && strstr(status.message,": busy") && ls_radios_open) {
+        char who[24]="",k[40];
+        if(ls_radios_holder && ls_radios_holder(LS_RADIO_ENDPOINT_RTL_USB,who,sizeof(who)) && strcmp(who,"CELL"))
+            snprintf(k,sizeof(k)," RADIOS: STOP %.12s  x ",who);
+        else snprintf(k,sizeof(k)," RADIOS: who has the RTL  x ");
+        if(!wide && body.h>=46) {
+            /* Portrait has the rows: a thumb-sized key, not a line. */
+            radios_key=tui_rect_make(left.x+1,y,(int)strlen(k)+2,3);
+            tui_box(sf,radios_key,NULL,TUI_ATTR(TUI_YELLOW,TUI_BLACK));
+            tui_put_str(sf,radios_key,left.x+2,y+1,k,TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
+            y+=3;
+        } else {
+            radios_key=tui_rect_make(left.x+1,y,(int)strlen(k),1);
+            tui_put_str(sf,left,left.x+1,y++,k,TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
+        }
+    }
     if(lte) {
         if(status.ppm_known) {
             LS_SNPRINTF(t_scr_cell_dongle_1f_ppm_u, text,sizeof(text),"DONGLE %+.1f ppm / %u cell%s / +-%.1f / %s",(double)status.ppm,status.ppm_cells,
@@ -749,7 +779,8 @@ static void draw(tui_surface *sf,tui_rect area)
         ls_safe_line(sf,wide?right:left,top++,text,cyan);
         LS_SNPRINTF(t_scr_cell_u_passes_u_persistent, text,sizeof(text),"%u passes  /  %u persistent changes  /  %.1fs",status.passes,status.changed,status.elapsed_ms/1000.);
         ls_safe_line(sf,wide?right:left,top++,text,status.changed?yellow:white);
-        ls_safe_line(sf,wide?right:left,top++,LS_TEXT(t_scr_cell_mhz_dbfs_rise_persistent, "MHz        dBFS   rise   persistent"),faint);
+        if(same_setup && status.rows)   /* a header over rows, not over nothing */
+            ls_safe_line(sf,wide?right:left,top++,LS_TEXT(t_scr_cell_mhz_dbfs_rise_persistent, "MHz        dBFS   rise   persistent"),faint);
         for(unsigned i=0;same_setup && i<status.rows && top<=last;i++) {
             char delta[12];if(status.compared)snprintf(delta,sizeof(delta),"%+d",status.row[i].delta);else snprintf(delta,sizeof(delta),"--");
             LS_SNPRINTF(t_scr_cell_9_3f_4d_4s, text,sizeof(text),"%9.3f  %4d   %4s   %s",status.row[i].hz/1e6,status.row[i].power,delta,status.row[i].flagged?"REVIEW":"-");
@@ -760,7 +791,9 @@ static void draw(tui_surface *sf,tui_rect area)
     /* LOAD, SITE, HOME, REPORT, LTE, HIGH RATE and RADIO are OPTIONS rows
        now, and still answer D G H T E P R. */
     ls_btn_t buttons[]={
-        {status.busy?"STOP":"START",lte?"search":"survey",'S',status.busy,false},
+        /* Idle, START is always the power survey (E is the LTE search); it
+           said "search" after an LTE pass and then ran a survey. */
+        {status.busy?"STOP":"START",status.busy && lte?"search":"survey",'S',status.busy,false},
         {"BAND","range",'B',false,status.busy},
         {"LEARN","3 passes",'L',false,status.busy},
         ls_opt_button(&CTX_CELL),
@@ -781,7 +814,7 @@ static void open_cells(void)
         const cell_lte_t *c=&shown[order[k]];
         char label[LS_PICKER_TEXT],detail[LS_PICKER_DETAIL],power[12]="--",width[16]="BW ?";
         snprintf(label,sizeof(label),"%.3f MHz  PCI %u",c->hz/1e6,c->pci);
-        if(c->rsrp10!=CELL_NO_POWER)snprintf(power,sizeof(power),"%.0fdB",c->rsrp10/10.);
+        if(c->rsrp10!=CELL_NO_POWER)snprintf(power,sizeof(power),"%.0f dBFS",c->rsrp10/10.);
         if(c->mib==CELL_MIB_OK)snprintf(width,sizeof(width),"%s %dp",bw_text(c->n_rb),c->ports);
         else if(c->mib==CELL_MIB_FAILED)snprintf(width,sizeof(width),"no MIB");
         snprintf(detail,sizeof(detail),"%u %s %s",c->earfcn,power,width);
@@ -804,6 +837,7 @@ static bool key(ls_tk_t k,char ch)
         return false;
     }
     if(ch=='n'){open_cells();return true;}
+    if(ch=='x' && radios_key.w && ls_radios_open){ls_radios_open();return true;}
     if(ch=='r'){action(9);return true;}
     if(ch=='o'){action(10);return true;}
     const char *p=strchr(KEY_ACT,ch);
@@ -813,6 +847,7 @@ static bool key(ls_tk_t k,char ch)
 static bool touch(int col,int row)
 {
     int i=ls_btn_hit(col,row);
+    if(i<0 && !cell_performance_active() && radios_key.w && tui_rect_contains(radios_key,col,row) && ls_radios_open){ls_radios_open();return true;}
     if(i<0 && !cell_performance_active() && table_area.h && tui_rect_contains(table_area,col,row)){open_cells();return true;}
     if(i<0 || i>=4)return false;
     action(cell_performance_active()?HRF_ACT[i]:BAR_ACT[i]);return true;

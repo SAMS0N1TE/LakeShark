@@ -10,6 +10,15 @@ LS_CASE(source0_has_the_exact_proven_576k_route)
     LS_EQ_UINT(rate, 576000); LS_EQ_INT(format, LR20XX_IQ8);
 }
 
+LS_CASE(source0_250_is_code_26_at_250k_on_source_0)
+{
+    const uint8_t expected[] = {26, 0, 0x03, 0xD0, 0x90, 8, 0, 0, 0, 0, 1};
+    uint8_t route[11]; uint32_t rate; lr20xx_iq_format_t format;
+    LS_CHECK(lr20xx_iq_route_build(LR20XX_IQ_SOURCE0_250, 0, 0, route, &rate, &format));
+    LS_CHECK(memcmp(route, expected, sizeof(route)) == 0);
+    LS_EQ_UINT(rate, 250000); LS_EQ_INT(format, LR20XX_IQ8);
+}
+
 LS_CASE(source1_presets_have_exact_dividers_and_big_endian_routes)
 {
     const uint8_t codes[] = {0x1A, 0x12, 0x21, 0x19};
@@ -77,7 +86,8 @@ LS_CASE(route_helpers_reject_invalid_arguments)
     LS_CHECK(!lr20xx_iq_raw_route(0, 1, 8, route));
     LS_CHECK(!lr20xx_iq_raw_route(0, 0, 0, route));
     LS_CHECK(!lr20xx_iq_raw_route(0, 1, 0, NULL));
-    LS_CHECK(!lr20xx_iq_route_build((lr20xx_iq_route_t)3, 0, 125000, route, &rate, &format));
+    LS_CHECK(!lr20xx_iq_route_build((lr20xx_iq_route_t)(LR20XX_IQ_SOURCE0_250 + 1), 0, 125000,
+                                    route, &rate, &format));
     LS_CHECK(!lr20xx_iq_route_build(LR20XX_IQ_SOURCE2, 0, 576000, route, &rate, &format));
     LS_CHECK(!lr20xx_iq_route_build(LR20XX_IQ_SOURCE2, 0, 125000, NULL, &rate, &format));
     LS_CHECK(!lr20xx_iq_route_build(LR20XX_IQ_SOURCE2, 0, 125000, route, NULL, &format));

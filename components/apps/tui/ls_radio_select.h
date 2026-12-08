@@ -59,6 +59,12 @@ ls_rsel_radio_t ls_rsel_effective(ls_rsel_job_t job);
    already running. */
 ls_rsel_radio_t ls_rsel_resolved(ls_rsel_job_t job);
 
+/* The radio that would hear `hz` for `job` on this board now (for the FM
+   job `narrow` is a mode the LoRa chip's I/Q carries: NFM, AM, pagers), or
+   LS_RSEL_NONE when no fitted radio can. Leaves the FM app's own context
+   as it was. For FREQS, which asks before it hands a frequency over. */
+ls_rsel_radio_t ls_rsel_hears(ls_rsel_job_t job, uint32_t hz, bool narrow);
+
 /* For an app whose own state already says which radio is in use - a slot
    that is running, a capture source - so the button and the list cannot
    disagree with it. While set, ls_rsel_effective returns what it returns,

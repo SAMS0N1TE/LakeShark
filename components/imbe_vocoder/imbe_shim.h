@@ -22,6 +22,13 @@ void imbe_shim_decode_88(const uint8_t *imbe88, int16_t *snd160);
 /* False on invalid input or unavailable PSRAM; output zeroed when non-NULL.
  * Caller must not count/queue failed frames as decoded voice. Retry allowed. */
 bool imbe_shim_try_decode_88(const uint8_t *imbe88, int16_t *snd160);
+/* The encoder: 160 samples at 8 kHz in, 88 bits (u0..u7, MSB first) out. One
+   instance per stream; NULL from _new when PSRAM is short. */
+void *imbe_shim_encoder_new(void);
+void imbe_shim_encoder_free(void *enc);
+void imbe_shim_encode_88(void *enc, const int16_t *snd160, uint8_t *imbe88);
+/* Decode on such an instance (own state, apart from the shared decoder). */
+void imbe_shim_decode_88_with(void *voc, const uint8_t *imbe88, int16_t *snd160);
 
 #ifdef __cplusplus
 }

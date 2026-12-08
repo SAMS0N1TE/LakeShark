@@ -64,7 +64,7 @@ keys.
 
 - START (W) listens; the same key reads STOP while it does.
 - FREQUENCY (F) shows what it is tuned to and how it listens. Tap it for the presets: 315, 433.92, 868.35 and 915 MHz, two VHF business channels, CUSTOM... (type one, 24 to 1766 MHz) and FROM THE LAST SWEEP. Changing frequency while listening just retunes.
-- Each burst becomes a row: [RX] for this boot or [SD] for an earlier one, its number, frequency and repeat count, and under it the decode.
+- Each burst becomes a row. Line 1 is its frequency and what it is (the device, the decoded code, or "repeating OOK burst" when nothing decoded it), with how many times it was heard on the right. Line 2 is the radio and when ("this boot, 4 min ago", or "earlier boot" for one kept from before a restart), with its number on the right.
 - Tap a row (or UP/DOWN and ENTER) to open the capture.
 
 **A capture**
@@ -80,6 +80,7 @@ keys.
 
 - RECORD (D) arms for the next signal over the trigger; the key reads STOP while armed, and the banner shows RECORDING with a one-row level meter and the trigger marked in yellow.
 - When the burst lands it is saved as a `.sub` and appears in the list on this page, newest first. Tap it to open it.
+- A file row says its frequency and kind ("915.000 MHz  LR2021 I/Q", "433.920 MHz  OOK  garage") with the date on the right, and the file name with its size under it. The LR2021's recordings are named `lriq_<kHz>_<time>.sub`.
 - It needs an RTL-SDR, a HackRF or the LR2021 (which keeps up to 262 ms of raw I/Q). With another radio the page says so: SETTINGS > Radio.
 - SETTINGS > Recorder view (V) is REC's full view (LEVEL, RX RATE, ARM) for setting the trigger; BACK returns here.
 
@@ -193,7 +194,7 @@ R stays RADIO, as in every app, so RECORD is D, the key READ RAW had.
 
 - **Menu**: the five items, each with what it is for and, on the right, what it is doing now.
 - **Banner** (READ, and the other pages while their job runs): LOADING, STOPPED, LISTENING, NO RECEIVER, SENDING, LEARNING (with the seconds left), RECORDING, SWEEPING or TUNING, and the frequency, which spins to a new value and lights up after LISTEN HERE. The second line shows time listening, captures and how many were heard, or the detections while a sweep runs.
-- **READ list**: [RX] for this boot or [SD] for an earlier one, the capture number, frequency and repeat count. The second line shows the decode, or REPEAT, RAW? or LIMIT. The frame flashes green when LEARN has set the receiver.
+- **READ list**: the frequency and what was heard (the device, the decoded code, or a repeating, cut-short or unknown burst) with how often it was heard; under it the radio, when (this boot or an earlier one) and the capture number. The frame flashes green when LEARN has set the receiver.
 - **PULSE INSPECTOR** (on a capture): the first 48 edges as HIGH and LOW, with TRUNCATED, OOK24 VERIFIED, REPEAT MATCH or RAW CANDIDATE.
 - **Analyzer chart**: one column per bin, coloured by dB over the noise floor, with a falling peak cap, the red gate line, and the strongest bin at the top. A HIT line flashes when something crosses the gate. Columns rise from the top of the receiver's own noise, so a sensitive receiver whose quiet readings scatter, like the LR2021, reads as calm as a flat one until something transmits.
 - **DETECTIONS**: frequency, dBm, dB over the floor, times seen and how long ago, strongest first.

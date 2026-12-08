@@ -6,6 +6,7 @@
  * decode. Each worker pass makes 40 ms of samples (one lssim frame). */
 #if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
 #include "ls_lap_radio.h"
+#include "ls_lap_burst.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,7 @@ static struct {
     uint64_t center;
     uint32_t rate;
     int gain;
+    uint32_t runs;                       /* API 2.11 route: opens and tunes */
     uint64_t sample;                     /* produced so far */
     uint32_t noise;
     float ph1, ph2;
@@ -49,11 +51,22 @@ static bool keyed(uint64_t ms) {
 bool ls_lap_radio_sim_absent;
 bool ls_lap_radio_sim_hackrf;
 int ls_lap_radio_sim_ook=-1; /* scriptable app-owned A5/payload OOK fixture */
+/* API 2.11: the plain SIM radio stands in for an LR2021 with a saved
+   correction, a T-Display's warm reading (LAPSIM_SCRIPT lrfcorr=PPB[,WARM]). */
+int32_t ls_lap_radio_sim_fcorr_ppb = -249;
+bool ls_lap_radio_sim_warming;
+static bool sim_is_hackrf(void) {
+    return ls_lap_radio_sim_hackrf || (getenv("LAPSIM_RADIO")&&!strcmp(getenv("LAPSIM_RADIO"),"hackrf"));
+}
+static bool sim_dual(void) {
+    const char *value = getenv("LAPSIM_DUAL");
+    return value && !strcmp(value, "1") && !sim_is_hackrf();
+}
 static int sim_list(lap_radio_info_t *out, int max) {
     if (max < 1 || ls_lap_radio_sim_absent) return 0;
     memset(out, 0, sizeof(*out));
 
-    bool hackrf=ls_lap_radio_sim_hackrf || (getenv("LAPSIM_RADIO")&&!strcmp(getenv("LAPSIM_RADIO"),"hackrf"));
+    bool hackrf=sim_is_hackrf();
     snprintf(out->name,sizeof(out->name),"%s",hackrf?"SIM HackRF":"SIM");
     out->kind = hackrf?LAP_RADIO_KIND_HACKRF:LAP_RADIO_KIND_SIM;
     out->features = LAP_RXF_IQ | LAP_RXF_SPECTRUM | LAP_RXF_GAIN | LAP_RXF_RATE;
@@ -64,13 +77,23 @@ static int sim_list(lap_radio_info_t *out, int max) {
     out->max_rate = hackrf?20000000:2400000;
     out->gain_min = 0;
     out->gain_max = 496;
-    return 1;
+    if (!hackrf)
+        out->features |= LAP_RXF_BURST;
+    if (!sim_dual())
+        return 1;
+    snprintf(out->name, sizeof(out->name), "SIM A");
+    if (max == 1)
+        return 1;
+    out[1] = out[0];
+    snprintf(out[1].name, sizeof(out[1].name), "SIM B");
+    return 2;
 }
 static int sim_valid(uint64_t hz) { return (hz>=SIM_MIN_HZ && hz<=1766000000ull) || (hz>=2300000000ull && hz<=SIM_MAX_HZ); }
 static int sim_open(int radio, const lap_rx_config_t *cfg, ls_lap_rx_actual_t *actual) {
-    if (radio != 0 || ls_lap_radio_sim_absent) return LAP_RX_ENODEV;
+    if (radio < 0 || radio >= (sim_dual() ? 2 : 1) || ls_lap_radio_sim_absent) return LAP_RX_ENODEV;
     if (!sim_valid(cfg->center_hz)) return LAP_RX_ERANGE;
     sim.open = true;
+    sim.runs = 1;
     sim.center = cfg->center_hz;
     sim.rate = cfg->rate_hz;
     sim.gain = cfg->gain_tenths_db;
@@ -83,6 +106,7 @@ static int sim_open(int radio, const lap_rx_config_t *cfg, ls_lap_rx_actual_t *a
 static int sim_tune(uint64_t hz, ls_lap_rx_actual_t *actual) {
     if (!sim_valid(hz)) return LAP_RX_ERANGE;
     sim.center = actual->center_hz = hz;
+    sim.runs++;
     ls_lap_rx_mark(hz, 0, LAP_IQ_RETUNED);
     return 0;
 }
@@ -137,16 +161,18 @@ static int sim_poll(ls_lap_rx_actual_t *actual) {
 int ls_lap_rx_sim_delay=2, ls_lap_rx_sim_result;
 static int sim_controls[LAP_RX_CTLS], sim_pending;
 static int sim_info2(int index, lap_radio_info2_t *out) {
-    if (index!=0) return LAP_RX_ENODEV;
-    *out=(lap_radio_info2_t){.size=sizeof(*out),.version=1,.present=!ls_lap_radio_sim_absent,.frequency_count=2,.rate_count=2,.gain_count=7};
-    snprintf(out->id,sizeof(out->id),"sim.sdr");
+    if (index < 0 || index >= (sim_dual() ? 2 : 1)) return LAP_RX_ENODEV;
+    *out=(lap_radio_info2_t){.size=sizeof(*out),.version=2,.present=!ls_lap_radio_sim_absent,.frequency_count=2,.rate_count=2,.gain_count=7};
+    snprintf(out->id,sizeof(out->id),"%s",sim_dual() ? index ? "sim.b" : "sim.a" : "sim.sdr");
     if (sim.open) snprintf(out->owner,sizeof(out->owner),"lap");
     out->frequencies[0]=(lap_radio_range_t){SIM_MIN_HZ,1766000000ull};
     out->frequencies[1]=(lap_radio_range_t){2300000000ull,SIM_MAX_HZ};
     out->rates[0]=(lap_radio_range_t){48000,1024000}; out->rates[1]=(lap_radio_range_t){2000000,2400000};
     static const int16_t gains[]={0,90,140,200,280,370,496}; memcpy(out->gains,gains,sizeof(gains));
     out->controls=((1u<<LAP_RX_CTLS)-1)&~(1u<<LAP_RX_CTL_DIRECT);
-    memcpy(out->values,sim_controls,sizeof(sim_controls)); return 0;
+    memcpy(out->values,sim_controls,sizeof(sim_controls));
+    if (!sim_is_hackrf()) ls_lap_lr_freq_fill(out,ls_lap_radio_sim_fcorr_ppb,ls_lap_radio_sim_warming ? 0 : -1);
+    return 0;
 }
 static int sim_control(int ctl, int64_t value, ls_lap_rx_actual_t *actual) {
     if (!sim_pending) sim_pending=ls_lap_rx_sim_delay+1;
@@ -174,6 +200,33 @@ static int sim_control(int ctl, int64_t value, ls_lap_rx_actual_t *actual) {
     sim_controls[ctl]=(int)value; ls_lap_rx_mark(0,0,LAP_IQ_GAP); return 0;
 }
 static void sim_close(void) { sim.open = false; sim_pending=0; }
-static const ls_lap_rx_backend_t SIM = {sim_list, sim_open, sim_tune, sim_gain, sim_rate, sim_poll, sim_close, sim_info2, sim_control};
+/* API 2.11: the LR2021 chip route as the plain SIM radio reports it: 1 MS/s,
+   LO 250 kHz below the channel, one run per open or tune, nothing lost. */
+static int sim_route(lap_rx_route_t *out) {
+    if (!sim.open || sim_is_hackrf()) return LAP_RX_EUNSUPPORTED;
+    *out=(lap_rx_route_t){.route=LAP_RX_ROUTE_CHIP,.flags=LAP_RX_ROUTE_FILLED,
+                          .input_rate_hz=1000000,.lo_offset_hz=-250000,.runs=sim.runs};
+    return 0;
+}
+static const ls_lap_rx_backend_t SIM = {sim_list, sim_open, sim_tune, sim_gain, sim_rate, sim_poll, sim_close, sim_info2, sim_control, sim_route};
 const ls_lap_rx_backend_t *ls_lap_rx_default_backend(void) { return &SIM; }
+
+bool ls_lap_burst_range(int radio, uint64_t hz)
+{
+    return radio >= 0 && radio < (sim_dual() ? 2 : 1) && sim_valid(hz);
+}
+
+int ls_lap_burst_hw_start(ls_lap_burst_t *b, int radio, const lap_burst_config_t *cfg, int step)
+{
+    (void)b; (void)radio; (void)cfg; (void)step;
+    return LAP_RX_EUNSUPPORTED;
+}
+int ls_lap_burst_hw_poll(int radio, int *step)
+{
+    (void)radio; (void)step;
+    return LAP_RX_EUNSUPPORTED;
+}
+void ls_lap_burst_hw_stop(ls_lap_burst_t *b, int radio) { (void)b; (void)radio; }
+void ls_lap_burst_hw_gates(char *out, size_t cap) { snprintf(out, cap, "APP OK burst sim"); }
+
 #endif

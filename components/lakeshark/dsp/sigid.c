@@ -197,6 +197,10 @@ static float tone_freq(const int16_t *p, unsigned lag, float coarse)
 
 static void find_tones(workspace_t *w, unsigned total, unsigned rate, sigid_features_t *f)
 {
+    /* Tones need enough samples over the gate to be tones: two or three
+       12-sample spikes are 9 groups, and they read as 4FSK at a 0.7 share.
+       32 groups is 128 samples, 1 ms at 125 kHz; a 2.4 ms burst is 75. */
+    if (total < 32) return;
     unsigned used = 0;
     for (unsigned t = 0; t < 4; t++) {
         unsigned best = 0, at = 0;
@@ -231,7 +235,16 @@ static unsigned chirp_width(float spread, unsigned rate, const sigid_features_t 
     uint32_t bw = widths[0];
     for (unsigned k = 1; k < sizeof(widths)/sizeof(*widths); k++)
         if (fabsf(widths[k]-observed) < fabsf(bw-observed)) bw = widths[k];
-    return fabsf(bw-observed) <= bw*0.18f ? bw : 0;
+    if (fabsf(bw-observed) <= bw*0.18f) return bw;
+    /* A receiver filter narrower than the capture trims the ends of a chirp
+       and never widens one: the LR2021's narrow route is 7 dB down at 35 kHz,
+       and a 125 kHz LoRa packet through it reads 75 to 100 kHz wide. Between
+       two widths, the wider; chirp() still has to find a whole SF in the
+       slope. */
+    for (unsigned k = 0; k < sizeof(widths)/sizeof(*widths); k++)
+        if (widths[k] > observed)
+            return widths[k] <= rate && observed >= widths[k]*0.55f ? widths[k] : 0;
+    return 0;
 }
 
 static void chirp(workspace_t *w, unsigned count, unsigned bw, unsigned rate,
@@ -281,13 +294,20 @@ static void burst_chirp(workspace_t *w, const int16_t *iq, unsigned n,
 }
 
 static unsigned envelope(const int16_t *iq, size_t n, float *maximum, size_t *strongest,
-                         workspace_t *w, sigid_features_t *f, float *gate, float *ask_gate)
+                         workspace_t *w, sigid_features_t *f, float *gate, float *ask_gate,
+                         float *kurtosis)
 {
+    double sum = 0, square = 0;
     for (size_t k = 0; k < n; k++) {
         float p = power(iq+2*k);
+        sum += p;
+        square += (double)p*p;
         if (p > *maximum) { *maximum = p; *strongest = k; }
     }
     if (!*maximum) return 0;
+    /* E[p^2]/E[p]^2: 2 for Gaussian noise (the LR2021's, with its impulses,
+       reads 2.8 to 3.2), near 1 for a constant envelope above the noise. */
+    *kurtosis = (float)(square*n/(sum*sum));
     /* Eight-pair integration keeps receiver noise from looking like keying. */
     unsigned blocks = n/8;
     float scale = 127/(*maximum*8);
@@ -404,9 +424,9 @@ bool sigid_classify(const int16_t *iq, size_t n, uint32_t rate, uint64_t center,
     if (ctx) out->context = *ctx;
     if (!out->context.frequency_hz) out->context.frequency_hz = center;
     sigid_features_t *f = &out->features;
-    float peak = 0, gate = 0, ask_gate = 0;
+    float peak = 0, gate = 0, ask_gate = 0, kurtosis = 0;
     size_t strongest = 0;
-    unsigned blocks = envelope(iq, n, &peak, &strongest, w, f, &gate, &ask_gate);
+    unsigned blocks = envelope(iq, n, &peak, &strongest, w, f, &gate, &ask_gate, &kurtosis);
     if (!blocks) {
         out->modulation = SIGID_NOISE;
         sigid_rank(out, SIGID_ENERGY, pack, bytes);
@@ -416,6 +436,7 @@ bool sigid_classify(const int16_t *iq, size_t n, uint32_t rate, uint64_t center,
     bandwidth(&w->fft, iq, n, rate, strongest, f);
 
     unsigned active = 0, run = 0, longest = 0, longest_end = 0, max_gap = 0, gap = 0;
+    double on_power = 0, off_power = 0;
     for (unsigned k = 0; k < blocks; k++) {
         float sum = 0;
         for (int j = 0; j < 8; j++) sum += power(iq+2*(8*k+j));
@@ -423,13 +444,17 @@ bool sigid_classify(const int16_t *iq, size_t n, uint32_t rate, uint64_t center,
             if (!run) { f->bursts++; if (active && gap > max_gap) max_gap = gap; }
             gap = 0;
             active++;
+            on_power += sum;
             if (++run > longest) { longest = run; longest_end = k+1; }
-        } else { run = 0; gap++; }
+        } else { run = 0; gap++; off_power += sum; }
     }
     f->burst_ms = longest*8000.0f/rate;
     f->gap_ms = max_gap*8000.0f/rate;
     f->duty = (float)active/blocks;
     f->continuous = f->duty > 0.985f;
+    /* A silent floor (a synthetic capture, a squelched source) is all contrast. */
+    if (active && active < blocks)
+        f->contrast_db = off_power > 0 ? 10*log10f((float)(on_power/active / (off_power/(blocks-active)))) : 99;
 
     unsigned total = 0, slopes = 0, group = 0, prev_end = 0;
     unsigned every = 1 + (unsigned)n/(16*500);
@@ -490,7 +515,10 @@ bool sigid_classify(const int16_t *iq, size_t n, uint32_t rate, uint64_t center,
     }
     sigid_class_t type = SIGID_UNKNOWN;
     unsigned why = SIGID_ENERGY;
-    bool keyed = f->am_depth > 0.63f && f->duty < 0.97f;
+    /* Keyed: deep, not always on, and the on blocks stand well clear of the
+       off ones. Receiver noise crossing its own gate measured 4.7 to 5.8 dB of
+       contrast on the LR2021; OOK at 10 dB SNR reads 10.4. */
+    bool keyed = f->am_depth > 0.63f && f->duty < 0.97f && f->contrast_db >= 7.8f;
     if (f->sf) { type = SIGID_LORA; why = SIGID_SWEEP; }
     else if (f->band_limited && f->tone_share < 0.45f) {
         type = keyed && f->burst_ms > 0.2f ? SIGID_WIDE : SIGID_NOISE;
@@ -506,9 +534,18 @@ bool sigid_classify(const int16_t *iq, size_t n, uint32_t rate, uint64_t center,
     } else if (f->audio_fraction > 0.58f) {
         type = f->bell_fraction > 0.47f ? SIGID_AFSK : SIGID_FM;
         why = SIGID_AUDIO;
-    } else if (keyed && f->bursts > 2 && !f->band_limited) {
+    } else if (keyed && f->bursts > 2 && !f->band_limited && f->bw20_hz < rate*0.5f) {
+        /* A keyed carrier is narrow: 1 kBd OOK is 3 kHz wide at -20 dB. Short
+           broadband pulses that fill the capture (the T-Display-P4's own, about
+           one a millisecond across 902-928 MHz on the LR2021) are not OOK. */
         type = SIGID_OOK;
         why = SIGID_ENVELOPE;
+    } else if (!keyed && kurtosis >= 1.85f) {
+        /* No keying, no sweep, tones or audio, and an envelope that fluctuates
+           like noise: nothing here rose above the receiver's own floor. A
+           filtered receiver's noise never fills the capture, so band_limited
+           alone does not catch it. */
+        type = SIGID_NOISE;
     }
     if (type == SIGID_FSK2 || type == SIGID_FSK4 || type == SIGID_OOK)
         f->symbol_hz = transition_rate(iq, n, rate, gate, w, type, f);

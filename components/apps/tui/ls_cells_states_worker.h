@@ -7,6 +7,12 @@ typedef struct { char code[3],name[64];bool partial;uint8_t cover[CELLS_BITS];un
 static EXT_RAM_BSS_ATTR cells_state_row cells_states[52];
 static unsigned cells_states_count;
 static bool cells_states_dirty;
+/* Set by a reader of the per-state list (TILES is the one). The count is
+   for that list only, so it runs while somebody reads it: a card with
+   hundreds of cells kept this worker at 29% of the screen's core for
+   minutes after every boot, at the SDIO task's priority (command_lock
+   keeps what the card's lock lent it), above the screen and a decoder. */
+static volatile bool cells_states_asked;
 static EXT_RAM_BSS_ATTR struct {
     bool active;uint32_t generation,published;
     unsigned row,id,installed,detail,outdated;size_t used;int64_t began;
@@ -172,6 +178,9 @@ static void cells_states_publish(void) {
        and while the queue waits. */
     if(cells_receiving())return;
     const int64_t began=esp_timer_get_time();unsigned checked=0;
+    static int64_t wanted_until;
+    if(cells_states_asked) { cells_states_asked=false;wanted_until=began+10000000; }
+    if(began>=wanted_until)return;      /* nobody is looking: it resumes where it stopped */
     if(!cells_states_walk.active) {
         /* Installs coalesce while progress still publishes every download chunk. */
         if(cw.queue_loaded && cells_work.states[0] && began-cells_states_walk.began<3000000)return;
@@ -250,6 +259,7 @@ static void cells_state_command(unsigned action,uint32_t key) {
 }
 bool ls_cells_maps_text(unsigned which,char *out,size_t cap) {
     if(!out || !cap || !cells_take_reader())return false;
+    if(which==0)cells_states_asked=true;
     if(which==4) snprintf(out,cap,"%u",FREE_MAX_ZOOM);
     else if(which==5) snprintf(out,cap,"%d",cells_plus?1:0);
     else snprintf(out,cap,"%s",which==0?cells_pub.states:which==1?cells_pub.progress:which==3?cells_pub.outlines:cells_pub.state);

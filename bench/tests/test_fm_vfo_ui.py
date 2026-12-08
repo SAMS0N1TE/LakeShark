@@ -28,11 +28,18 @@ for tft in (False, True):
         suffix = ('tft-' if tft else 'amoled-') + ('landscape' if wide else 'portrait')
         text, cells = render('vfo-' + suffix, wide)
         title = next(y for y, line in cells.items() if ('TUNE  / STEP' if wide else 'TUNE  STEP') in line)
-        runs = list(re.finditer(r'={8,}', cells[title + 1]))
+        # Landscape TUNE keeps a third of the width with MODE and FILTER on its
+        # right (cf94c4c67): five-cell keys, which still fit the step.
+        tune_end = cells[title].find(' MODE ') if wide else -1
+        if tune_end < 0:
+            tune_end = len(cells[title + 1])
+        min_key = 5 if wide else 8
+        runs = [r for r in re.finditer('={%d,}' % min_key, cells[title + 1]) if r.end() <= tune_end]
         assert len(runs) == 5
+        assert '12.5k' in cells[title + (2 if wide else 3)][runs[0].start():runs[0].end()]
         keys = []
         for run in runs:
-            assert run.end() - run.start() >= 8
+            assert run.end() - run.start() >= min_key
             assert cells[title + (3 if wide else 5)][run.start():run.end()] == run.group()
             # Portrait has three painted interior rows, all of them tappable.
             if not wide:
@@ -43,13 +50,18 @@ for tft in (False, True):
         if not wide:
             assert 'STEP' in cells[title + 2]
             # Lower controls retain filled tap keys too, even on the shorter TFT.
+            # Since the RECEIVER mode strip and filter (cf94c4c67) the cards give
+            # up rows to them: a key may close three rows down instead of five,
+            # but it still closes, and every row inside it is painted.
             for label in ('VOLUME','GAIN dB','SQUELCH'):
                 y = next(y for y,line in cells.items() if label in line)
                 runs_lower = list(re.finditer(r'={8,}',cells[y+1]))
                 assert len(runs_lower) == 2
-                assert all(any(cells[yy][r.start():r.end()] == r.group()
-                               for yy in range(y+5,y+7) if yy in cells)
-                           for r in runs_lower)
+                for r in runs_lower:
+                    bottom = next((yy for yy in range(y+3,y+7)
+                                   if yy in cells and cells[yy][r.start():r.end()] == r.group()), None)
+                    assert bottom is not None, (suffix, label)
+                    assert all(' ' not in cells[yy][r.start():r.end()] for yy in range(y+2,bottom)), (suffix, label)
         assert '100%' in text  # the meter's value must clear the camera hole
         # Derive targets from HEAD paint: bracketed title value and bar left of -/+.
         for label in ('VOLUME', 'GAIN dB', 'SQUELCH'):
@@ -87,7 +99,8 @@ for tft in (False, True):
                 assert '[' + expected[direction] + ']' in stepped_cells[y][vx:vx + 8]
         entry, _ = render('entry-ten-' + suffix, wide, '-k', 't154.785000')
         assert '154.785000' in entry
-        for presses, label in enumerate(('25k','100k','1M','5k','6.25k','10k','12.5k'), 1):
+        # NFM's own / list (7de419f6e): 1M belongs to WFM's list now.
+        for presses, label in enumerate(('25k','100k','5k','6.25k','10k','12.5k'), 1):
             cycle, _ = render('cycle-' + str(presses) + '-' + suffix, wide, '-k', '/' * presses)
             assert 'STEP ' + label in cycle
         changed, _ = render('step-size-' + suffix, wide, '-x', keys[0])

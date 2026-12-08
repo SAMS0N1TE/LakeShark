@@ -263,6 +263,7 @@ static int slot_of(int handle)
 }
 static void connect_dev(const bxdev_t *d)
 {
+    if (!fitted) { say("Bluetooth not fitted on this board"); return; }
     if (!d) { say("No device picked"); return; }
     for (int i = 0; i < BX_MAX_CONN; i++)
         if (conns[i] && conns[i]->handle && !memcmp(conns[i]->addr, d->addr, 6)) { cur = i; tab = T_GATT; say("Already connected"); return; }
@@ -293,7 +294,7 @@ static void connect_dev(const bxdev_t *d)
 static void disconnect_cur(void)
 {
     bx_conn_t *c = conns[cur];
-    if (!c || !c->handle) return;
+    if (!c || !c->handle) { say("Slot %d is not connected", cur + 1); return; }
     lap_ble_disconnect(c->handle);
     c->handle = 0;
     if (c->state == BX_READY || c->state == BX_CONNECTING) c->state = BX_GONE;
@@ -304,7 +305,9 @@ static void drive(bx_conn_t *c)
     const int s = slot_of(c->handle);
     if (s >= 0 && pairing_since[s]) {
         if (lap_millis() - pairing_since[s] < PAIR_WAIT_MS) return;
-        pairing_since[s] = 0;                   /* no answer: walk anyway */
+        pairing_since[s] = 0;                   /* no answer: walk anyway, and say so */
+        pair_text[0] = 0;
+        say("Slot %d: no pairing answer, reading it open", s + 1);
     }
     const bx_op_t op = bx_next(c);
     if (op.kind == BX_OP_NONE) return;
@@ -598,6 +601,7 @@ static void pair_now(int s, bool keep)
 /* CONNECT+PAIR: dial the pick and pair the moment the link is up. */
 static void connect_pair(const bxdev_t *d)
 {
+    if (!fitted) { say("Bluetooth not fitted on this board"); return; }
     if (!d) { say("No device picked"); return; }
     for (int i = 0; i < BX_MAX_CONN; i++)
         if (conns[i] && conns[i]->handle && !memcmp(conns[i]->addr, d->addr, 6)) { cur = i; tab = T_GATT; pair_now(i, true); return; }
@@ -785,6 +789,8 @@ static void dialogs(void)
     (void)c;
     if (r != 1) {
         if (kind == DLG_NAME) say("Not named");
+        if (kind == DLG_PAIR) say("Not paired");
+        if (kind == DLG_RUN) say("Flow not run");
         if (kind == DLG_PASSKEY || kind == DLG_NUMCMP) say("No code given: the pairing will time out");
         return;
     }
@@ -849,7 +855,7 @@ static void save_begin(void)
              c->addr[5], c->addr[4], c->addr[3], c->addr[2], c->addr[1], c->addr[0], t.year, t.month, t.day, t.hour, t.minute, t.second);
     save.job = lap_sd_mkdir("/sdcard/ble_explorer");
     save.stage = 1;
-    say("Saving %s", save.path + 8);
+    say("Saving %s", save.path + 21);   /* the file name whole: the message line is the screen's width */
 }
 static void save_step(void)
 {
@@ -860,7 +866,13 @@ static void save_step(void)
         if (r < 0 && save.stage > 1) { say("Save failed (%d): is there a card?", r); save.stage = 0; return; }
     }
     if (save.done >= save.len) {
-        say("Saved %s (%u bytes)", save.path + 21, (unsigned)save.len);
+        /* the name whole; the size as long as there is room for it */
+        char sz[24];
+        const int nm = 6 + (int)strlen(save.path + 21);
+        snprintf(sz, sizeof(sz), " (%u bytes)", (unsigned)save.len);
+        if (nm + (int)strlen(sz) > W - 2) snprintf(sz, sizeof(sz), " %uB", (unsigned)save.len);
+        if (nm + (int)strlen(sz) > W - 2) sz[0] = 0;
+        say("Saved %s%s", save.path + 21, sz);
         lap_log("saved %s", save.path);
         save.stage = 0;
         free(save.buf);
@@ -890,7 +902,7 @@ static void link_text(const bx_conn_t *c, char *out, size_t cap)
     const char *phy = ci.phy_rx == 2 ? "2M" : ci.phy_rx == 3 ? "coded" : "1M";
     const char *sec = ci.encrypted ? (ci.authenticated ? (ci.bonded ? "locked+checked+kept" : "locked+checked") : ci.bonded ? "locked+kept" : "locked")
                                    : pair_text[0] ? pair_text : "open";
-    snprintf(out, cap, "mtu %u  %s%s  %s", ci.mtu, rs, phy, sec);
+    snprintf(out, cap, "%s  mtu %u  %s%s", sec, ci.mtu, rs, phy);   /* security first: a narrow header keeps it */
 #else
     (void)c;
     snprintf(out, cap, "%s", pair_text);
@@ -1224,7 +1236,8 @@ static void gatt_pane(int x, int y, int wd, int h)
     snprintf(l1, sizeof(l1), "%s %s  %d svc  %d chr  %d dsc%s%s", a, c->addr_type & 1 ? "random" : "public", c->nsvc, c->nchr, c->ndsc,
              c->errors ? "  some refused" : "", c->truncated ? "  TABLE FULL" : "");
     put(x, y + 1, wd, hd, "%s", l1);
-    /* the link (MTU, signal, PHY, security) on the right when it fits */
+    /* the link (security, MTU, signal, PHY) on the right when it fits; short of room, the security word alone */
+    if (lk[0] && wd < (int)strlen(l1) + (int)strlen(lk) + 2) { char *cut = strstr(lk, "  mtu"); if (cut) *cut = 0; }
     if (lk[0] && wd >= (int)strlen(l1) + (int)strlen(lk) + 2)
         put(x + wd - (int)strlen(lk), y + 1, (int)strlen(lk), LAP_ATTR(LAP_MAGENTA | LAP_BRIGHT, LAP_BLACK), "%s", lk);
     build_rows(c);
@@ -1243,7 +1256,7 @@ static void gatt_pane(int x, int y, int wd, int h)
     for (int r = 0; r < glist_h && gtop + r < nrows; r++) row_draw(c, &rows[gtop + r], x, glist_y + r, wd, gtop + r == gsel);
     if (!nrows) {
         put(x + 1, glist_y + 1, wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "%s", c->state == BX_READY ? "Discovering services..." :
-                                                                          c->state == BX_CONNECTING ? "Connecting..." : "No table.");
+                                                                          c->state == BX_CONNECTING ? "Connecting...  X cancels" : "No table: CONNECT again from SCAN");
         if (c->state == BX_READY || c->state == BX_CONNECTING) {
             /* a tree growing a branch at a time while the walk finds its way */
             static const char *const grow[4] = {"+-", "| +-", "| | +-", "`-"};
@@ -1266,11 +1279,11 @@ static void gatt_pane(int x, int y, int wd, int h)
 static void notify_pane(int x, int y, int wd, int h)
 {
     const uint8_t hd = LAP_ATTR(LAP_CYAN, LAP_BLACK);
-    put(x, y, wd, hd, "  TIME  # HANDLE %-20s VALUE", "CHARACTERISTIC");
+    put(x, y, wd, hd, "  TIME # HANDLE %-20s VALUE", "CHARACTERISTIC");
     nlist_y = y + 1;
     nlist_h = h - 1;
     nsmax = nnotes > nlist_h ? nnotes - nlist_h : 0;
-    if (!nnotes) { put(x + 1, y + 2, wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "No notifications yet: pick one in GATT and press N."); return; }
+    if (!nnotes) { put(x + 1, y + 2, wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "None yet: pick a value in GATT, press NOTIFY."); return; }
     if (ntop > nnotes - 1) ntop = nnotes - 1;
     for (int r = 0; r < h - 1 && ntop + r < nnotes; r++) {
         const bx_note_t *n = &notes[(note_head - 1 - ntop - r + 2 * BX_NOTES) % BX_NOTES];
@@ -1347,11 +1360,10 @@ static void flow_list(int x, int y, int wd, int h)
     if (dy < flist_y + flist_h + detail_h && flib->bad)
         put(x, dy++, wd, LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK), "%d bad: %s line %d, %s", flib->bad, flib->err.where, flib->err.line, flib->err.msg);
     if (dy < flist_y + flist_h + detail_h) {
-        char st[48];
+        char st[128];                   /* lap_ids_state already ends with the yours / devices counts */
         const int s = lap_ids_state(st, sizeof(st));
-        char line[128];
-        snprintf(line, sizeof(line), "names: %s, %d yours, %d devices%s", st, lap_ids_user_count(), lap_ids_device_count(),
-                 fload.stage ? ", loading flows" : "");
+        char line[160];
+        snprintf(line, sizeof(line), "names: %s%s", st, fload.stage ? ", loading flows" : "");
         put_wrap(x, dy, wd, flist_y + flist_h + detail_h - dy, LAP_ATTR(s == 2 ? LAP_GREEN : s == 1 ? LAP_YELLOW | LAP_BRIGHT : LAP_BLUE | LAP_BRIGHT, LAP_BLACK), line);
     }
 }
@@ -1799,6 +1811,6 @@ LAP_ICON_PX("....................", "....77777777........", "...7744444477......
             "...77444444773b.....", "....77777777.33b....", "..............33b...", "...............33b..",
             "................33b.", ".................33b");
 
-LAP_APP(.id = "ble_explorer", .name = "BLE EXPLORER", .sub = "scan, GATT and flows", .version = "2.3.0",
+LAP_APP(.id = "ble_explorer", .name = "BLE EXPLORER", .sub = "scan, GATT and flows", .version = "2.3.1",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .enter = enter, .leave = leave,
         .draw = draw, .key = key, .touch = touch);

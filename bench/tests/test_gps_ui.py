@@ -38,7 +38,7 @@ for mode in ((), ("-l",)):
     assert "ANTENNA" in details and "C/N0 best" in details and "FIX TIME" in details
 options = render("options", "-k", "o")
 assert "GPS OPTIONS" in options and "RTL-SDR" not in options
-assert "Export GPX" in options and "Minimum movement" in options
+assert "Export GPX" in options and "Minimum move, metres" in options
 assert "Stop recording / cancel resume" in options
 confirm = render("confirm", "-k", "o", "-x", "@down,@down,@down,@right")
 assert "GPS > CONFIRM CLEAR" in confirm

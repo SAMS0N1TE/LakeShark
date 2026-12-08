@@ -24,9 +24,8 @@ What was happening
       three polls (half a frame from before an overflow);
     - the full-FIFO path: level >= 256 after the whole frames were read.
   In packet modes the LR2021 refuses ClearRxFifo and ClearTxFifo in Rx or
-  Tx. RadioFoundryGateway measured this on ROM 1.24 (that project's
-  LR2021 I/Q spec, finding R3.34). Their packet API goes to standby first, and their mock
-  refuses 0x011E in Rx. Our own rearm_rx comment records the same refusal.
+  Tx (seen on ROM 1.24): go to standby first. Our own rearm_rx comment
+  records the same refusal.
   So the FIFO was never actually flushed on those paths. The torn frame
   stayed, the stale path fired again, and each try raised CmdError again.
 
@@ -57,7 +56,7 @@ The fix
     reporter can say which command it was.
 
 Not changed, worth measuring on a board
-  - RadioFoundry R2.25: on ROM 1.24, SetRx forces gain step 13 (0xDD)
+  - On ROM 1.24, SetRx may force gain step 13 (0xDD)
     whatever was set before. Mode S sets its gain before SetRx (arm_rx), so
     a chosen gain step may be overridden. The raw I/Q path already puts the
     gain back after SetRx. Reading register 0xF30154 bits 23:16 after arm_rx

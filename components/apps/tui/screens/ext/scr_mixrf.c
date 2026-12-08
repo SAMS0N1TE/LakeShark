@@ -108,7 +108,7 @@ static void nfc_mode(int i)
     if(i==2)ok=ls_mixrf_nfc_watch(true);
     radio_chosen(LS_RSEL_NFC);ls_rsel_set(LS_RSEL_MIXRF,LS_RSEL_NFC);
     /* With no keyboard (or a busy reader) the start fails: say so, rather
-       than showing NFC DETECTOR OFF as if it had been asked for. */
+       than showing the NFC OFF banner as if it had been asked for. */
     if(!ok)LS_SNPUTS(t_scr_mixrf_nfc_reader_unavailable_use, feedback, sizeof(feedback), "NFC reader unavailable; use PROBE");
 }
 static void action(int i)
@@ -596,8 +596,10 @@ static void draw(tui_surface *sf,tui_rect a)
     /* Portrait: the keyboard deck under the readout, the chart under it. */
     const bool deck=!wide && !desk && chart.h>=36;
     if(deck)draw_deck(sf,chart,chart.y+10);
-    if(deck && !view_nfc) {
-        const int top=chart.y+11+DECK_H+1,bottom=chart.y+chart.h-5;
+    /* Landscape's chart pane gets the same labelled grid and band plan,
+       and so the same "off: M starts" line, as portrait's under the deck. */
+    if((deck || (wide && !desk)) && !view_nfc) {
+        const int top=deck?chart.y+11+DECK_H+1:chart.y+3,bottom=chart.y+chart.h-5;
         if(view_24)chart_24(sf,chart,top,bottom);
         else chart_energy(sf,chart,top,bottom);
         tui_put_str(sf,chart,chart.x+2,chart.y+chart.h-3,view_24?"2400 MHz <--- activity ---> 2483 MHz":"CC1101 energy; packets not decoded",LS_ATTR_DIM);
@@ -605,7 +607,7 @@ static void draw(tui_surface *sf,tui_rect a)
     } else
     if(view_nfc && chart.h>(wide?13:23)) {
         int top=chart.y+(wide?2:deck?10+DECK_H+1:10),bottom=chart.y+chart.h-5;
-        const char *banner=state.card_present?"((( CARD DETECTED )))":state.card_scanning?"[ MOVE CARD SLOWLY / HOLD 1 SECOND ]":state.nfc_watching?(state.nfc_field?"[ EXTERNAL FIELD PRESENT ]":"[ WAITING FOR READER FIELD ]"):"[ NFC DETECTOR OFF ]";
+        const char *banner=state.card_present?"((( CARD DETECTED )))":state.card_scanning?"[ MOVE CARD SLOWLY / HOLD 1 SECOND ]":state.nfc_watching?(state.nfc_field?"[ EXTERNAL FIELD PRESENT ]":"[ WAITING FOR READER FIELD ]"):"[ NFC OFF: N starts SCAN or FIELD ]";
         tui_put_str(sf,chart,chart.x+2,top,banner,state.card_present?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
         if(!state.nfc_requested){
         tui_put_str(sf,chart,chart.x+2,top+1,LS_TEXT(t_scr_mixrf_rx_level_0_15, "RX level 0 <--------------------> 15"),LS_ATTR_DIM);

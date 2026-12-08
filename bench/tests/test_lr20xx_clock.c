@@ -951,7 +951,9 @@ LS_CASE(rec_iq_sender_accepts_own_lease_and_rejects_competing_owner)
     LS_EQ_INT(fk.nframes,frames);
     s_test_mesh_held=true;fk.tx_auto_done=true;
     LS_EQ_INT(ls_lora_iq_send(wave,sizeof(wave),433920000,-9),ESP_OK);
-    LS_EQ_UINT(fk.tx_freq_hz,433920000);
+    /* The carrier goes to the nearest TX grid line (433920043.9 Hz); the I/Q
+       is turned -43.95 Hz so the signal still lands on 433.92 MHz. */
+    LS_EQ_UINT(fk.tx_freq_hz,433920045);
     s_test_mesh_wanted=s_test_mesh_held=false;
 }
 

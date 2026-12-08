@@ -9,8 +9,8 @@ Every source and header in this directory retains the complete
 "Copyright (C) 2010 mbelib Author" permission notice, which the licence
 requires to appear in all copies. Verified 2026-09-07: no file is missing it.
 
-**Modified.** Compared against the same subset in the sibling OrcSDR project,
-which pins upstream commit `9a04ed5c78176a9965f3d43f7aa1b1f5330e771f`:
+**Modified.** Compared against upstream mbelib at commit
+`9a04ed5c78176a9965f3d43f7aa1b1f5330e771f`:
 
     ecc.c                    identical
     ecc_const.h              identical

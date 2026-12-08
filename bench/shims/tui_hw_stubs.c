@@ -337,7 +337,12 @@ uint32_t settings_get_waterfall(uint32_t fallback) { return fallback; }
 void settings_set_waterfall(uint32_t value) { (void)value; }
 #endif
 
-const char *adsb_receiver_status(void) { return "no receiver: attach radio"; }
+/* LSSIM_ADSB_STATUS: the receiver's word, e.g. "radio busy: retrying". */
+const char *adsb_receiver_status(void)
+{
+    const char *s = getenv("LSSIM_ADSB_STATUS");
+    return s && s[0] ? s : "no receiver: attach radio";
+}
 const char *adsb_active_source_name(void) { return "none"; }
 void adsb_chip_diag_reset(void) { }
 void adsb_chip_diag_snapshot(adsb_chip_diag_t *out) { if (out) memset(out, 0, sizeof(*out)); }

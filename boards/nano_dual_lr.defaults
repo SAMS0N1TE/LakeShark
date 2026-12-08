@@ -1,0 +1,25 @@
+# P4-NANO with two LR2021 boards: the main LoRa driver on SPI2 (`pin set
+# lora.*`), radio B on SPI3 (console `lrb`, AIR's 978 MHz UAT). Layered on
+# sdkconfig.defaults + boards/nano_headless_ble.defaults.
+CONFIG_LS_LRB=y
+CONFIG_LS_LRB_SCLK=21
+CONFIG_LS_LRB_MOSI=22
+CONFIG_LS_LRB_MISO=4
+CONFIG_LS_LRB_CS=20
+CONFIG_LS_LRB_BUSY=5
+CONFIG_LS_LRB_RST=23
+CONFIG_LS_LRB_SPI_HZ=16000000
+# Interrupt lines: each Ebyte board's DIO8 (J2, the row beside MISO)
+# to a P4 GPIO. Radio B (GPIO 20-23 board) -> GPIO 0; main LR (47/48 board) -> GPIO 46.
+CONFIG_LS_LRB_IRQ=0
+CONFIG_LS_LRB_IRQ_DIO=8
+CONFIG_LS_LRA_IRQ=46
+CONFIG_LS_LRA_IRQ_DIO=8
+# Wired Ethernet for `lrb iq ... tcp`: off until `eth on`, so it costs nothing unplugged.
+CONFIG_LS_NANO_ETH=y
+# GPS: GPS TX -> GPIO26, GPS RX <- GPIO25, PPS -> GPIO27 (`pin set gps.rx 26`,
+# `pin set gps.tx 25`). 24-27 are the USB PHY pads; the console is the CH343 on UART0, so the
+# USB-Serial-JTAG pad is switched off to leave GPIO25 a plain pin.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# CONFIG_USJ_ENABLE_USB_SERIAL_JTAG is not set
+CONFIG_LS_LRB_PPS=27

@@ -71,7 +71,10 @@ static bool s_map_layers_valid;
 static uint32_t s_fm_hf;
 static bool s_fm_hf_valid;
 static bool         s_lr_tcxo = true, s_lr_dcdc;
-static unsigned     s_lr_iq;   /* "lr_iq" bits: 1 WIDE I/Q, 2 span view, 4 ON-CHIP off */
+static unsigned     s_lr_iq;   /* "lr_iq" bits: 1 WIDE I/Q, 2 span view, 4 ON-CHIP off, 8 old 16 MHz bus */
+/* "lr_spi_div": the I/Q bus clock as a divider of 80 MHz (3 = 26.67 MHz ..
+   10 = 8 MHz); 0 = never saved, the driver's default. */
+static uint8_t      s_lr_spi_div;
 static int32_t      s_lr_fcorr_ppb;
 static uint64_t     s_lr_port_a, s_lr_port_b;
 static bool         s_lr_port_have;
@@ -215,9 +218,16 @@ static esp_err_t write_now_job(void *ctx)
     return err == ESP_OK ? nvs_commit(s_nvs) : err;
 }
 
+static volatile bool s_hold;
+static volatile uint32_t s_hold_dropped;
+void settings_hold_set(bool on) { s_hold = on; }
+bool settings_held(void) { return s_hold; }
+uint32_t settings_hold_dropped(void) { return s_hold_dropped; }
+
 static bool set_put(const char *key, sv_type_t type, uint64_t raw)
 {
     if (!s_nvs_ok || !key || !*key) return false;
+    if (s_hold) { s_hold_dropped++; return true; }
 
     set_write_t w;
     memset(&w, 0, sizeof(w));
@@ -433,7 +443,11 @@ bool settings_init(void)
     __atomic_store_n(&s_lr_dcdc, lr_dcdc != 0, __ATOMIC_RELEASE);
     uint8_t lr_iq = 0;
     if (nvs_get_u8(s_nvs, "lr_iq", &lr_iq) != ESP_OK) lr_iq = 0;
-    __atomic_store_n(&s_lr_iq, lr_iq & 7u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_lr_iq, lr_iq & 15u, __ATOMIC_RELEASE);
+    uint8_t spi_div = 0;
+    if (nvs_get_u8(s_nvs, "lr_spi_div", &spi_div) != ESP_OK || spi_div < 3 || spi_div > 10)
+        spi_div = (lr_iq & 8u) ? 5 : 0;      /* 3.4.0-rc3 saved 16 MHz as a bit */
+    __atomic_store_n(&s_lr_spi_div, spi_div, __ATOMIC_RELEASE);
     if (lr_iq & 1u) lr_wf_set_wide(true, LR_WF_WIDE_DEFAULT_HZ);
     lr_wf_set_wide_chip(!(lr_iq & 4u));
     int32_t lr_fcorr = 0;
@@ -1303,6 +1317,20 @@ bool settings_set_lr_chip(bool on)
     lr_wf_set_wide_chip(on);
     return true;
 }
+uint32_t settings_get_lr_spi_hz(void)
+{
+    const uint8_t d = __atomic_load_n(&s_lr_spi_div, __ATOMIC_ACQUIRE);
+    return d ? (d == 3 ? 26666666u : d == 6 ? 13333333u : 80000000u / d) : 0;
+}
+bool settings_set_lr_spi_hz(uint32_t hz)
+{
+    const uint8_t d = hz ? (uint8_t)((80000000u + hz / 2) / hz) : 0;
+    if (hz && (d < 3 || d > 10)) return false;
+    if (!s_nvs_ok || !sput_u8("lr_spi_div", d)) return false;
+    __atomic_store_n(&s_lr_spi_div, d, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&s_lr_iq, __ATOMIC_ACQUIRE) & 8u) (void)lr_iq_put(8u, false);
+    return true;
+}
 int32_t settings_get_lr_fcorr_ppb(void)
 {
     lr_peek_before_init();
@@ -1447,6 +1475,35 @@ void settings_set_fm_hf(uint32_t packed)
     __atomic_store_n(&s_fm_hf,packed,__ATOMIC_RELAXED);
     __atomic_store_n(&s_fm_hf_valid,true,__ATOMIC_RELEASE);
     if(s_nvs_ok && s_wq) sput_u32("fm_hf_v1",packed);
+}
+
+/* The receiver's per-mode filters and steps, packed by fm_hf_pack_rx(). Read
+   on first use; written only when the word changes, through the same quiet
+   queue as every other key, so stepping a filter is one write, not one a tap. */
+static uint64_t s_fm_rx;
+static bool s_fm_rx_loaded, s_fm_rx_valid;
+uint64_t settings_get_fm_rx(uint64_t fallback)
+{
+    if (!__atomic_load_n(&s_fm_rx_loaded, __ATOMIC_ACQUIRE) && s_nvs) {
+        uint64_t v = 0;
+        if (nvs_get_u64(s_nvs, "fm_rx_v1", &v) == ESP_OK) {
+            __atomic_store_n(&s_fm_rx, v, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_fm_rx_valid, true, __ATOMIC_RELEASE);
+        }
+        __atomic_store_n(&s_fm_rx_loaded, true, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&s_fm_rx_valid, __ATOMIC_ACQUIRE)
+        ? __atomic_load_n(&s_fm_rx, __ATOMIC_ACQUIRE) : fallback;
+}
+void settings_set_fm_rx(uint64_t packed)
+{
+    (void)settings_get_fm_rx(0);
+    if (__atomic_load_n(&s_fm_rx_valid, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&s_fm_rx, __ATOMIC_ACQUIRE) == packed) return;
+    __atomic_store_n(&s_fm_rx, packed, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_fm_rx_valid, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_fm_rx_loaded, true, __ATOMIC_RELEASE);
+    if (s_nvs_ok && s_wq) (void)sput_u64("fm_rx_v1", packed);
 }
 
 /* FM broadcast and listening options, packed by fm_bcast.c. */
@@ -1596,11 +1653,34 @@ uint32_t settings_get_rec(const char *name, uint32_t deflt)
     return nvs_get_u32(s_nvs, key, &v) == ESP_OK ? v : deflt;
 }
 
+uint32_t settings_peek_rec(const char *name, uint32_t deflt)
+{
+    char key[16];
+    nvs_handle_t h;
+    if (!name || snprintf(key, sizeof(key), "rec_%s", name) >= (int)sizeof(key)) return deflt;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return deflt;
+    uint32_t v = deflt;
+    if (nvs_get_u32(h, key, &v) != ESP_OK) v = deflt;
+    nvs_close(h);
+    return v;
+}
+
+/* Distance and speed units: WARDRIVE's UNITS choice, the only one the board
+   has, kept in RAM so a screen can ask every frame. 0 metric, 1 miles/mph,
+   2 not chosen. */
+static uint8_t s_units_rec = 0xFF;
+uint32_t settings_units_rec(void)
+{
+    if (s_units_rec == 0xFF) s_units_rec = (uint8_t)settings_get_rec("wd_units", 2);
+    return s_units_rec;
+}
+
 void settings_set_rec(const char *name, uint32_t value)
 {
     char key[16];
     if (!name || snprintf(key, sizeof(key), "rec_%s", name) >= (int)sizeof(key)) return;
     (void)sput_u32(key, value);
+    if (!strcmp(name, "wd_units")) s_units_rec = (uint8_t)(value > 2 ? 2 : value);
 }
 
 void settings_get_subghz_fsk(uint32_t *bitrate, uint32_t *deviation_hz,
@@ -1751,6 +1831,13 @@ bool settings_peek_ble_at_boot(void)
 bool settings_peek_wifi_at_boot(void)
 {
     return peek_on_by_default("wifiboot");
+}
+
+/* Settings > GPS Off was stored and shown, but the expander bring-up woke
+   the module before settings_init(), so it tracked from every boot. */
+bool settings_peek_gps_on(void)
+{
+    return peek_on_by_default("gps_on");
 }
 
 bool settings_get_ble_at_boot(void)

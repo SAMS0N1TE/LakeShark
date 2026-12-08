@@ -105,7 +105,13 @@ static inline bool wide_want(void) { return atomic_load(&wide_on) || atomic_load
 #define CHIP_RATE_HZ   1000000u
 #define CHIP_OFFSET_HZ (CHIP_RATE_HZ / 4)
 #define CHIP_DEC       8u
-#define CHIP_SHIFT     6u         /* CIC gain 64: int8 in, int8 out */
+/* CIC2 /8 has gain 64, and source 1 carries 6-bit values under the FSK setup
+   the raw routes use (-32..31, per lr2021-sdr's host SDR notes). Shift 6 left
+   them at -32..31, two bits of the int8 unused: measured I/Q peaked
+   near +-13 and rtl_tcp needed lr_shift 5. Shift 5 doubles that and cannot
+   wrap (+-64). Shift 4 could: the fs/4 mix can turn -32 into +32, and
+   32 * 64 / 16 is 128, unless the chip program saturates, which is unchecked. */
+#define CHIP_SHIFT     5u
 /* Weak: host tests link the session against a fake stream with no chip path. */
 #pragma weak lr20xx_chip_ddc_live
 #pragma weak lr20xx_stream_live_cancel
@@ -144,6 +150,9 @@ static void session_put(session_t *s)
     if (orphan) atomic_fetch_sub(&s_orphans, 1);
 }
 void lr_wf_set_wide_chip(bool on) { atomic_store(&wide_chip, on); if (on) atomic_store(&chip_failed, false); }
+/* The driver moved the I/Q bus to a slower clock: a chip route refused at the
+   old one may start now. */
+void lr_wf_chip_retry(void) { atomic_store(&chip_failed, false); }
 bool lr_wf_wide_chip_on(void) { return atomic_load(&wide_chip); }
 static inline bool chip_usable(void)
 {
@@ -329,7 +338,7 @@ static void capture(void *arg)
     if (s->run_chip) {
         s->chip_n = 0; s->chip_first = 0;
         const lr20xx_chip_ddc_cfg_t cfg = {.lo_hz = s->iq.frequency_hz, .code = CHIP_CODE,
-                                           .dec = CHIP_DEC, .shift = CHIP_SHIFT, .gain = 0,
+                                           .dec = CHIP_DEC, .shift = CHIP_SHIFT, .lrgain = true,
                                            .plus = s->chip_plus};
         s->capture_error = lr20xx_chip_ddc_live(&cfg, collect_chip, s, &s->chip_result);
         if (s->chip_result.laps) atomic_fetch_add(&st.fifo_overflows, s->chip_result.laps);

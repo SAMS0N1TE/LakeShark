@@ -243,9 +243,21 @@ static struct {
 static SemaphoreHandle_t s_io;
 /* Card IO, one at a time: the worker's step, a home-sync delta or apply, a
    reload. Never taken inside itself, and never under wd_lock. */
+static portMUX_TYPE s_io_once = portMUX_INITIALIZER_UNLOCKED;
 static void io_lock(void)
 {
-    if (!s_io) s_io = xSemaphoreCreateMutex();
+    /* Two first callers at once must not each make a mutex (see mutex_once in
+       wd_feed_board.c): one handle wins, the other is deleted. */
+    if (!s_io) {
+        SemaphoreHandle_t made = xSemaphoreCreateMutex();
+        if (made) {
+            portENTER_CRITICAL(&s_io_once);
+            const bool won = s_io == NULL;
+            if (won) s_io = made;
+            portEXIT_CRITICAL(&s_io_once);
+            if (!won) vSemaphoreDelete(made);
+        }
+    }
     if (s_io) xSemaphoreTake(s_io, portMAX_DELAY);
 }
 static void io_unlock(void) { if (s_io) xSemaphoreGive(s_io); }

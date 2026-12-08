@@ -16,6 +16,7 @@
  * again) and only after the backend's close has stopped the producer. */
 #include "ls_lap_radio.h"
 #include "ls_lap_radio_io.h"
+#include "ls_lap_burst.h"
 #include "ls_lap_api.h"
 #include "ls_lap_service.h"
 #include "dsp/spectrum.h"
@@ -286,16 +287,28 @@ bool ls_lap_rx_physical_busy(void) {
     for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(atomic_load(&p4_state_slots[i])!=ST_IDLE && p4_mail_slots[i].radio>=0) return true;
     return false;
 }
+bool ls_lap_rx_radio_busy(int radio) {
+    bool busy = false;
+    lk();
+    for (unsigned i = 0; i < LS_LAP_CONTEXTS; ++i) {
+        int state = atomic_load(&p4_state_slots[i]);
+        if (state >= 0 && state != ST_IDLE && p4_mail_slots[i].radio == radio) {
+            busy = true;
+            break;
+        }
+    }
+    ulk();
+    return busy;
+}
 /* A USB SDR (RTL-SDR, HackRF) runs on its own capture task and bus, so it
    may receive beside a packet or scan session on the socket radio (an app
    such as BUGHUNT's DUAL hunt uses both on one frequency). An I/Q session on
    the socket radio itself (the LR2021) still excludes them. */
-static bool usb_sdr_kind(uint8_t kind) { return kind == LAP_RADIO_KIND_RTL || kind == LAP_RADIO_KIND_HACKRF; }
 bool ls_lap_rx_socket_busy(void) {
     for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) {
         if(atomic_load(&p4_state_slots[i])==ST_IDLE || p4_mail_slots[i].radio<0) continue;
         const int r=p4_mail_slots[i].radio;
-        lk(); const bool usb = r<atomic_load(&radio_count) && usb_sdr_kind(radios[r].kind); ulk();
+        lk(); const bool usb = r<atomic_load(&radio_count) && ls_lap_usb_sdr(radios[r].kind); ulk();
         if(!usb) return true;
     }
     return false;
@@ -312,8 +325,9 @@ int lap_rx_open(int radio, const lap_rx_config_t *cfg) {
     ulk();
     if(radio==-1)r=(lap_radio_info_t){.present=true,.features=LAP_RXF_IQ|LAP_RXF_SPECTRUM,.min_hz=1,.max_hz=UINT64_MAX,.min_rate=1,.max_rate=2400000,.gain_min=INT16_MIN,.gain_max=INT16_MAX};
     else if(radio<0||radio>=n)return LAP_RX_ENODEV;
-    if(radio>=0 && ls_lap_io_radio_busy() && !usb_sdr_kind(r.kind))return LAP_RX_EBUSY;
+    if(radio>=0 && ls_lap_io_radio_busy() && !ls_lap_usb_sdr(r.kind))return LAP_RX_EBUSY;
     if (!r.present) return LAP_RX_ENODEV;
+    if (ls_lap_burst_radio_busy(radio)) return LAP_RX_EBUSY;
     if (!(r.features & LAP_RXF_IQ)) return LAP_RX_EUNSUPPORTED;
     if (r.busy) return LAP_RX_EBUSY;
     if (!c.rate_hz) c.rate_hz = r.min_rate;
@@ -555,11 +569,15 @@ static void fail(int err) {
     p4_worker_radio = -1;
     atomic_store(&p4_state, err);           /* the app still holds the handle; it closes it */
 }
+/* API 2.11 receive route (ls_lap_lr211.inc). */
+static void lr211_route_reset(void);
+static void lr211_route_work(int radio);
 static void open_now(void) {
     lk();
     const int radio = p4_mail.radio;
     const lap_rx_config_t cfg = p4_mail.cfg;
     ulk();
+    lr211_route_reset();
     if(radio>=0 && !ls_lap_resource_claim(LS_LAP_LEASE_IQ,true)) {
         atomic_store(&p4_state,LAP_RX_EBUSY); return;
     }
@@ -635,6 +653,7 @@ bool ls_lap_radio_service(void) {
         queue_t *b = atomic_load(&p4_q);
         if (b) rx24_work(b->v24, &a);
         if (b && p4_spec_wanted) spectrum_work(b);
+        if (atomic_load(&p4_state) == ST_RUNNING) lr211_route_work(p4_mail.radio);
     }
     /* While a radio app is open the worker keeps its busy cadence (20 ms), so
        a dongle plugged in shows up in the list within a second. */
@@ -651,6 +670,8 @@ bool ls_lap_radio_service(void) {
 
 /* Radio RX API 2.4; compiled with this session owner on board and bench. */
 #include "ls_lap_rx24.inc"
+/* API 2.11: LR2021 frequency fields, transmit offset and receive route. */
+#include "ls_lap_lr211.inc"
 
 void ls_lap_rx_mark(uint64_t hz,uint32_t rate,uint32_t flags) {
     unsigned old=ls_lap_producer_select(LS_LAP_LEASE_IQ);

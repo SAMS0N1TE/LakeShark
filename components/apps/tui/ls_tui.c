@@ -94,10 +94,22 @@ static bool s_base_fresh, s_glass_fresh;
 /* Ramp bank: 0 theme, 1 basemap, 2 theme ink on basemap ground. */
 #define RAMP_BANK (s_cell_palette ? 1 : s_cell_bg_palette ? 2 : 0)
 
-static inline uint16_t attr_fg(uint8_t a) { return CELL_PALETTE[TUI_ATTR_FG(a) & 0x0F]; }
+/* Panel white balance (panel wb), r << 16 | g << 8 | b percent; 0 = none.
+   Boards without a runtime panel have no setting. */
+__attribute__((weak)) uint32_t ls_panel_white_balance(void) { return 0; }
+static inline uint16_t wb565(uint16_t c)
+{
+    const uint32_t w = ls_panel_white_balance();
+    if (!w) return c;
+    const uint32_t r = ((c >> 11) & 31) * (w >> 16 & 0xFF) / 100;
+    const uint32_t g = ((c >> 5) & 63) * (w >> 8 & 0xFF) / 100;
+    const uint32_t b = (c & 31) * (w & 0xFF) / 100;
+    return (uint16_t)(r << 11 | g << 5 | b);
+}
+static inline uint16_t attr_fg(uint8_t a) { return wb565(CELL_PALETTE[TUI_ATTR_FG(a) & 0x0F]); }
 static inline uint16_t attr_bg(uint8_t a)
 {
-    return (s_cell_bg_palette ? s_cell_bg_palette : CELL_PALETTE)[TUI_ATTR_BG(a) & 0x0F];
+    return wb565((s_cell_bg_palette ? s_cell_bg_palette : CELL_PALETTE)[TUI_ATTR_BG(a) & 0x0F]);
 }
 
 /* Blend fg over bg in RGB565, no division.

@@ -84,7 +84,7 @@ void dk_store_tick(void)
 
 /* The icons a new board starts with, in their columns. */
 static const struct { uint8_t kind, sys; const char *target, *label; } STOCK[] = {
-    {DKI_APP, 0, "diag", "MY BOARD"}, {DKI_APP, 0, "fm", "FM"}, {DKI_APP, 0, "map", "MAP"},
+    {DKI_APP, 0, "diag", "MY BOARD"}, {DKI_APP, 0, "fm", "RECEIVER"},{DKI_APP, 0, "map", "MAP"},
     {DKI_APP, 0, "p25", "P25"}, {DKI_APP, 0, "adsb", "ADS-B"}, {DKI_APP, 0, "terminal", "TERMINAL"},
     {DKI_APP, 0, "mesh", "MESH CHAT"}, {DKI_APP, 0, "sweep", "SWEEP"}, {DKI_APP, 0, "set", "SETTINGS"},
     {DKI_APP, 0, "files", "SD CARD"}, {DKI_APP, 0, "radios", "RADIOS"}, {DKI_APP, 0, "gps", "GPS"},

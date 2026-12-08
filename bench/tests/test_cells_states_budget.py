@@ -56,10 +56,12 @@ static bool cells_receiving(void) { return false; }
 static unsigned yields;
 static void vTaskDelay(unsigned ticks) { now+=1000*(int64_t)ticks;yields++; }
 ''' + rows + publish + r'''
+/* TILES open: the list is read between the worker's turns. */
+static void asked_publish(void) { cells_states_asked=true;cells_states_publish(); }
 static unsigned finish(unsigned limit) {
     unsigned steps=0;
     do {
-        unsigned before=checked;cells_states_publish();steps++;
+        unsigned before=checked;asked_publish();steps++;
         assert(checked-before<=limit);
     } while((cells_states_walk.active || cells_states_dirty || cells_states_walk.published!=cw.generation) && steps<1000);
     assert(steps<1000);return steps;
@@ -82,30 +84,44 @@ int main(void) {
             r->code,r->name,r->count,(unsigned long long)r->bytes,installed,
             (unsigned long long)r->base_bytes,(unsigned long long)r->detail_bytes,outdated);
     }
-    cost=15000;cells_states_publish();assert(cells_states_walk.active && !cells_work.states[0] && checked<=14);
+    cost=15000;asked_publish();assert(cells_states_walk.active && !cells_work.states[0] && checked<=14);
     assert(finish(14)>9 && !strcmp(cells_work.states,expected));
     /* Every cell read from the card is followed by a tick off it. */
     assert(yields && yields*2==checked);
     /* Chunk progress changes without touching the completed state scan. */
     unsigned before=checked;
     for(unsigned i=0;i<100;i++) {
-        now+=10000;cw.queue_partial=i;cells_work.done=i;cells_work.total=100;cells_states_publish();
+        now+=10000;cw.queue_partial=i;cells_work.done=i;cells_work.total=100;asked_publish();
     }
     assert(checked==before && cells_work.maps_progress==0.99f && strstr(cells_work.progress,"99|100|All states"));
-    now=cells_states_walk.began+3000001;cw.generation++;cells_states_publish();assert(cells_states_walk.active);
+    now=cells_states_walk.began+3000001;cw.generation++;asked_publish();assert(cells_states_walk.active);
     assert(!strcmp(cells_work.states,expected));
     /* A second install invalidates private counts but cannot trigger another immediate scan. */
-    cw.generation++;before=checked;cells_states_publish();assert(!cells_states_walk.active && checked==before);
+    cw.generation++;before=checked;asked_publish();assert(!cells_states_walk.active && checked==before);
     assert(!strcmp(cells_work.states,expected));
     now=cells_states_walk.began+3000001;cost=0;assert(finish(32)>1 && !strcmp(cells_work.states,expected));
     /* On completion, refresh immediately; no throttle or partial publication after errors. */
-    cw.queue_loaded=false;cw.generation++;fail_id=1;before=checked;cells_states_publish();
+    cw.queue_loaded=false;cw.generation++;fail_id=1;before=checked;asked_publish();
     assert(cells_states_dirty && !cells_states_walk.active && checked>before && !strcmp(cells_work.states,expected));
     fail_id=0;assert(finish(32)>1 && !strcmp(cells_work.states,expected));
     /* Metadata replacement during a scan restarts against the new cover. */
-    cells_states_dirty=true;cells_states_publish();assert(cells_states_walk.active);
-    cells_states_count=0;cells_states_dirty=true;cells_states_publish();assert(!cells_work.states[0]);
-    puts("PASS: nine-state counts, 200 ms/16-cell slices, atomic retry, chunk progress, three-second install coalescing");
+    cells_states_dirty=true;asked_publish();assert(cells_states_walk.active);
+    cells_states_count=0;cells_states_dirty=true;asked_publish();assert(!cells_work.states[0]);
+    /* Nobody reads the list (any screen but TILES): the count does not start,
+       however long the worker turns. */
+    cells_states_count=9;cells_states_dirty=true;cw.generation++;now+=10000001;before=checked;
+    for(unsigned i=0;i<500;i++) { now+=10000;cells_states_publish(); }
+    assert(checked==before && !cells_states_walk.active && !cells_work.states[0]);
+    /* A read starts it, and it keeps going for ten seconds after the last one. */
+    asked_publish();assert(cells_states_walk.active && checked>before);
+    before=checked;now+=9000000;cells_states_publish();assert(checked>before);
+    /* Left half done, it waits where it is and goes on from there, not from the start. */
+    const unsigned row=cells_states_walk.row,id=cells_states_walk.id;before=checked;
+    now+=10000001;for(unsigned i=0;i<500;i++) { now+=10000;cells_states_publish(); }
+    assert(checked==before && cells_states_walk.active && cells_states_walk.row==row && cells_states_walk.id==id);
+    asked_publish();assert(cells_states_walk.active?checked>before:1);
+    (void)finish(32);assert(!strcmp(cells_work.states,expected));
+    puts("PASS: nine-state counts, 200 ms/16-cell slices, atomic retry, chunk progress, three-second install coalescing, no count unless the list is read");
 }
 '''
 (out / 'test.c').write_text(code)

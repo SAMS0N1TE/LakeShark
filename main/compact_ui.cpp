@@ -20,6 +20,7 @@
 #include "ls_panel_ws.h"
 #include "tui/ls_rterm.h"
 #include "ls_cast.h"
+#include "ls_netcon.h"
 #include "tui/ls_input_ev.h"
 #if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
 #include "tui/desk/ls_desk.h"
@@ -42,6 +43,8 @@ static inline bool ls_desk_focused(void) { return false; }
 #include "ls_lora.h"
 #include "ls_lora_port.h"
 #include "ls_lora_lr20xx.h"
+/* Only in builds that probe for an LR20xx (ls_lora_lr20xx.c). */
+extern "C" void lr20xx_tx_grid_for(uint32_t hz, int32_t ppb, lr20xx_tx_grid_t *out) __attribute__((weak));
 #include "lr2021_survey.h"
 #include "ls_tx_unlock.h"
 #include "lr_wf_session.h"
@@ -67,6 +70,7 @@ extern "C" {
 #include "ls_gauge.h"
 /* The nine-axis sensor, for auto-rotate. */
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include "ls_safe_mode.h"
 #include "ls_vitals.h"
 /* Whether the wall clock is real yet, for the status row's clock. */
@@ -241,15 +245,39 @@ static const char *const IDLE_B_NAME[IDLE_B_N] = { "desk build", "full-screen ap
                                                    "waterfall source", "touch held", "touch edge" };
 static uint32_t s_idle_busy_n[IDLE_B_N];
 static uint32_t s_idle_busy_last;
+/* LS-1246: a touch controller gone quiet on its bus behind a dark screen
+   looked exactly like nobody touching it. Bus errors and bad reports (not
+   idle polls, which read false too) are timed for `display`, and a run of
+   them past a second is logged once, with how long it lasted. */
+static volatile uint32_t s_touch_run_max_ms;
+static volatile int64_t s_touch_last_ok_us;
 static void touch_task(void *)
 {
     TouchSample sample={};
     bool was=false;
     uint16_t last_x=0,last_y=0;
     int64_t last_ok=0;
+    int64_t run_from=0;
+    bool run_logged=false;
     for(;;) {
         const int64_t now=esp_timer_get_time();
+        const unsigned errors=ls_touch_bus_errors();
         bool ok=ls_touch_read(&sample.x,&sample.y,&sample.pressed);
+        if(ls_touch_bus_errors()==errors) {
+            if(run_from) {
+                const uint32_t ms=(uint32_t)((now-run_from)/1000);
+                if(ms>s_touch_run_max_ms) s_touch_run_max_ms=ms;
+                if(run_logged) ESP_LOGW("touch","bus back after %lu ms of errors",(unsigned long)ms);
+                run_from=0; run_logged=false;
+            }
+            s_touch_last_ok_us=now;
+        } else {
+            if(!run_from) run_from=now;
+            if(!run_logged && now-run_from>1000000) {
+                ESP_LOGW("touch","bus errors for 1 s (screen %s)",display_ctl_off()?"off":"on");
+                run_logged=true;
+            }
+        }
         if(ok) last_ok=now;
         else sample.pressed=was && now-last_ok<=250000;
         sample.received=now;
@@ -532,7 +560,7 @@ static int64_t s_mic_down_us;   /* when MIC went down */
    waterfall is V/H - and `tui key` could only ever send F-keys and arrows.
    So the console, which is the only way to drive this board when the
    detachable keyboard is not attached, could reach none of them. */
-typedef struct { ls_tk_t k; char ch; } tui_inject_t;
+typedef struct { ls_tk_t k; char ch; int64_t at_us; } tui_inject_t;   /* at_us: when it was sent, for `perf` */
 static volatile tui_inject_t s_tui_inject[TUI_INJECT_N];
 static volatile uint8_t s_tui_inject_w = 0;
 static volatile uint8_t s_tui_inject_r = 0;
@@ -1156,6 +1184,7 @@ static bool tui_push_key(ls_tk_t k, char ch)
     if (room) {
         s_tui_inject[s_tui_inject_w].k  = k;
         s_tui_inject[s_tui_inject_w].ch = ch;
+        s_tui_inject[s_tui_inject_w].at_us = esp_timer_get_time();
         s_tui_inject_w = next;
     }
     taskEXIT_CRITICAL(&s_inject_mux);
@@ -1223,16 +1252,25 @@ static bool term_resize(int c, int r, const char *font)
     tui_request_regrid();
     return true;
 }
+/* The screen feed goes back down the console that asked for it: the UART,
+   or the network console (ls_netcon). 'term serial' calls wait and baud in
+   the asking task before the feed starts; the feed's worker calls them again
+   at the end, and that call keeps the choice. */
 static void term_uart_write(const char *b, size_t n)
 {
+    if (ls_netcon_term_write(b, n)) return;
     uart_write_bytes((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, b, n);
 }
 static void term_uart_wait(void)
 {
+    if (!ls_rterm_is_worker()) ls_netcon_term_claim();
+    if (ls_netcon_term_owned()) return;
     uart_wait_tx_done((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, pdMS_TO_TICKS(500));
 }
 static void term_uart_baud(int baud)
 {
+    if (!ls_rterm_is_worker()) ls_netcon_term_claim();
+    if (ls_netcon_term_owned()) return;
     uart_set_baudrate((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, (uint32_t)baud);
 }
 
@@ -1421,6 +1459,14 @@ static void boot_splash_run(void)
     printf("tui: boot splash %lld ms\n", (esp_timer_get_time() - t0) / 1000);
 }
 
+/* `wf cpu MS top` (ls_ctl.c): frames drawn and the longest frame's work since the last call. */
+static volatile uint32_t s_diag_frames;
+static volatile int64_t s_diag_max_us;
+static int64_t s_diag_ph[4];            /* longest input, lap+mod poll, draw, present */
+/* Key to screen: from a key's arrival (sent, or read from the keypad) to the
+   end of the frame that shows it. s_diag_key_at: the oldest one this frame. */
+static int64_t s_diag_key_at, s_diag_key_max_us, s_diag_key_sum_us;
+static uint32_t s_diag_keys;
 static bool tui_session(void)
 {
 
@@ -1538,7 +1584,7 @@ static bool tui_session(void)
               LS_APP_MAIN, &ls_scr_home, nullptr, &ls_doc_home },
             { "p25",  "P25",  "trunking",  LS_ICON_TOWER, TUI_GREEN,
               LS_APP_MAIN, &ls_scr_p25, tui_live_p25, &ls_doc_p25 },
-            { "fm",   "FM",   "analogue",  LS_ICON_WAVE,  TUI_YELLOW,
+            { "fm",   "RECEIVER", "AM FM SSB CW", LS_ICON_WAVE, TUI_YELLOW,
               LS_APP_MAIN, &ls_scr_fm, tui_live_fm, &ls_doc_fm },
             { "adsb", "ADSB", "aircraft",  LS_ICON_PLANE, TUI_MAGENTA,
               LS_APP_MAIN, &ls_scr_adsb, tui_live_adsb, &ls_doc_adsb },
@@ -1943,14 +1989,10 @@ static bool tui_session(void)
             if (s_manual_held && pose != s_manual_pose && pose != LS_IMU_FLAT)
                 s_manual_held = false;
 
-            int want = -1;
-            switch (pose) {
-            case LS_IMU_UP:    want = 0; break;
-            case LS_IMU_LEFT:  want = 1; break;
-            case LS_IMU_DOWN:  want = 2; break;
-            case LS_IMU_RIGHT: want = 3; break;
-            default: break;             /* FLAT: leave it where it is */
-            }
+            /* FLAT: -1, leave it where it is. The TFT glass found at boot
+               swaps the two landscapes (#31); the AMOLED keeps its mapping. */
+            const ls_panel_desc_t *glass = ls_profile_panel();
+            const int want = ls_imu_pose_quarter(pose, glass && glass->kind == LS_PANEL_KIND_HI8561);
             if (!s_manual_held && want >= 0 && want != s_rotation) {
                 /* Turning the board over is using it. */
                 display_ctl_activity();
@@ -1967,6 +2009,7 @@ static bool tui_session(void)
         while (ls_keypad_read(&ev)) {
             /* The hardware FIFO has no timestamps: first software receipt. */
             ls_ui_perf_input(&s_perf, esp_timer_get_time());
+            if (!s_diag_key_at) s_diag_key_at = esp_timer_get_time();
             /* A key on a dark or dimmed screen lights it and does nothing else. */
             const bool was_dark = display_ctl_off() || display_ctl_dimmed();
             display_ctl_activity();
@@ -2125,7 +2168,9 @@ static bool tui_session(void)
         }
 
         while (s_tui_inject_r != s_tui_inject_w) {
-            ls_ui_perf_input(&s_perf, esp_timer_get_time());
+            /* From the send, so `perf` counts the wait for this loop too. */
+            ls_ui_perf_input(&s_perf, (uint64_t)s_tui_inject[s_tui_inject_r].at_us);
+            if (!s_diag_key_at) s_diag_key_at = s_tui_inject[s_tui_inject_r].at_us;
             display_ctl_nudge();
             ls_tk_t k  = s_tui_inject[s_tui_inject_r].k;
             char    ch = s_tui_inject[s_tui_inject_r].ch;
@@ -2179,6 +2224,7 @@ static bool tui_session(void)
         const uint32_t wf_before = ls_wf_full_draw_sequence();
         ls_lap_poll();
         ls_mod_poll();
+        const int64_t ph_polled = esp_timer_get_time();
         tui_draw_frame(sf);
         if (!cell_performance_active() && !s_tui_stop && !tui_desk_on()) {
             const int wanted = ls_tui_font_for_view(s_preferred_font,
@@ -2200,6 +2246,16 @@ static bool tui_session(void)
            frame has gone. Here rather than before the input, so a key's
            result goes out this frame and not after the next sleep. */
         const int64_t ph_capture = esp_timer_get_time();
+        if (ph_draw - ph_start > s_diag_ph[0]) s_diag_ph[0] = ph_draw - ph_start;
+        if (ph_polled - ph_draw > s_diag_ph[1]) s_diag_ph[1] = ph_polled - ph_draw;
+        if (ph_present - ph_polled > s_diag_ph[2]) s_diag_ph[2] = ph_present - ph_polled;
+        if (ph_capture - ph_present > s_diag_ph[3]) s_diag_ph[3] = ph_capture - ph_present;
+        if (s_diag_key_at) {
+            const int64_t k = ph_capture - s_diag_key_at;
+            s_diag_key_at = 0;
+            s_diag_keys++; s_diag_key_sum_us += k;
+            if (k > s_diag_key_max_us) s_diag_key_max_us = k;
+        }
         ls_rterm_capture();
         /* 'tui cast': the frame just presented is whole in the framebuffer. */
         ls_cast_presented(frame_clean);
@@ -2236,8 +2292,14 @@ static bool tui_session(void)
             /* Focused mode (the desk's one-app full rate): a 20 ms period.
                A full-screen app (an immersive game: PINBALL, CARRIER) runs a
                33 ms period, 30 frames a second; the rest keep 40 ms. */
-            const int base_ms = ls_power_frame_ms(LS_DESK_BUILD ? (ls_desk_focused() ? 20 : 40)
-                                                  : ls_tui_screen_is_full() ? 33 : 40);
+            int base_ms = ls_power_frame_ms(LS_DESK_BUILD ? (ls_desk_focused() ? 20 : 40)
+                                            : ls_tui_screen_is_full() ? 33 : 40);
+            /* A dark panel shows nothing: in any power mode, four frames a
+               second keep the screens' state moving at a tenth of the cost,
+               unless someone watches remotely (telnet, cast, a recording). */
+            if (display_ctl_off() && !ls_rterm_active() && !ls_cast_active() && !s_rec_on && !s_rec_busy &&
+                base_ms < 250)
+                base_ms = 250;
             /* Idle: the same frame for a while, nobody touching or watching
                and no source streaming, so the loop slows until something
                changes or input wakes it (ls_tui_idle.h). The draw still runs. */
@@ -2259,6 +2321,8 @@ static bool tui_session(void)
         }
         /* An injected key or tap, or a touch edge, ends the sleep. */
         const int64_t ph_nap = esp_timer_get_time();
+        s_diag_frames++;
+        if (ph_nap - ph_start > s_diag_max_us) s_diag_max_us = ph_nap - ph_start;
         /* With a keypad the nap is cut in 20 ms slices and each asks the part
            whether a key waits (one register read), so drawing can slow down
            and a key still lands within 20 ms. */
@@ -2340,6 +2404,19 @@ static StackType_t s_tui_stack[TUI_STACK_BYTES / sizeof(StackType_t)]
     __attribute__((aligned(16)));
 static StaticTask_t s_tui_tcb;
 static TaskHandle_t s_tui_worker;
+
+extern "C" void ls_tui_frame_diag(uint32_t *frames, uint32_t *max_ms)
+{
+    *frames = s_diag_frames; *max_ms = (uint32_t)(s_diag_max_us / 1000);
+    s_diag_frames = 0; s_diag_max_us = 0;
+    printf("  phases ms: input %ld poll %ld draw %ld present %ld\n", (long)(s_diag_ph[0] / 1000),
+           (long)(s_diag_ph[1] / 1000), (long)(s_diag_ph[2] / 1000), (long)(s_diag_ph[3] / 1000));
+    memset(s_diag_ph, 0, sizeof(s_diag_ph));
+    if (s_diag_keys)
+        printf("  keys %lu, to screen avg %ld max %ld ms\n", (unsigned long)s_diag_keys,
+               (long)(s_diag_key_sum_us / s_diag_keys / 1000), (long)(s_diag_key_max_us / 1000));
+    s_diag_keys = 0; s_diag_key_sum_us = s_diag_key_max_us = 0;
+}
 
 static void tui_task(void *arg)
 {
@@ -2514,7 +2591,7 @@ static bool tui_start_session(void)
             esp_timer_start_periodic(beat_timer, 1000000);
     }
     if (!stall_task) {
-#if CONFIG_LS_NANO_RAM_BUDGET
+#if CONFIG_LS_RAM_BUDGET
         /* Read-only diagnostics, timer/task queries and abort on a fatal
          * stall; no flash/NVS writes. Preserve the full diagnostic stack.
          * Permanent static task: never self-delete this PSRAM stack. */
@@ -3908,6 +3985,12 @@ static int lora_cmd(int argc, char **argv)
                c->freq_hz / 1e6, (unsigned)c->sf, (unsigned long)c->bw_hz,
                (unsigned)c->cr, (int)c->power_dbm, (unsigned)c->sync_word,
                (unsigned long)ls_lora_airtime_ms(16));
+        if (ls_lora_chip() == LS_LORA_CHIP_LR20XX && lr20xx_tx_grid_for) {
+            /* the LR2021 transmits on a 122.07 Hz grid; receive stays exact */
+            lr20xx_tx_grid_t g;
+            lr20xx_tx_grid_for(c->freq_hz, settings_get_lr_fcorr_ppb(), &g);
+            printf("lora: TX on air %.1f Hz (%+.1f Hz, nearest grid line)\n", g.nearest_hz, g.nearest_hz - (double)c->freq_hz);
+        }
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "rx")) {
@@ -4707,6 +4790,11 @@ static int display_cmd(int argc,char **argv)
            (long long)((esp_timer_get_time() - touch_snapshot().received) / 1000));
     printf("autodim=%s%s\n", display_ctl_autodim_enabled() ? "on" : "off",
            display_ctl_dimmed() ? ", dimmed now" : "");
+    /* LS-1246: what a dark screen that will not wake needs answered. */
+    printf("touch: bus_errors=%u longest_error_run_ms=%lu last_clean_read_ms=%lld  brightness: refused=%u\n",
+           ls_touch_bus_errors(), (unsigned long)s_touch_run_max_ms,
+           s_touch_last_ok_us ? (long long)((esp_timer_get_time() - s_touch_last_ok_us) / 1000) : -1LL,
+           display_ctl_write_failures());
     LS_PRINTF(fmt_compact_ui_autorotate_imu_keyboard_pose, "autorotate=%s imu=%s keyboard=%s pose=%d held=%d\n",
            settings_get_auto_rotate()?"on":"off",s_imu_ok?"ready":"unavailable",
            ls_keypad_present()?"present":"absent",(int)ls_imu_pose(),s_manual_held);
@@ -4845,6 +4933,8 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_rterm_set_input(term_key, term_tap);
     ls_rterm_set_resize(term_resize);
     ls_rterm_set_serial(term_uart_write, term_uart_wait, term_uart_baud);
+    ls_rterm_set_serial_socket(ls_netcon_term_owned);
+    ls_netcon_init();
 #if CONFIG_LS_DEV_CONSOLE
     static const esp_console_cmd_t perf={.command="perf",
         .help=LS_TXT(con_compact_ui_perf_help, "TUI/panel performance windows; perf reset clears samples"),

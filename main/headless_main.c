@@ -64,10 +64,13 @@
 #include "ble_link.h"
 #include "ls_wifi.h"
 #include "ls_eth.h"
+#include "ls_lr_tcp.h"
+#include "ls_lr_bridge.h"
 #if CONFIG_LS_BLE_HEAD
 #include "ble_hci_rx_guard.h"
 #endif
 #include "settings.h"
+#include "tui/ls_tui.h"
 #include "ls_panel_ws.h"
 #include "adsb_demo.h"
 #include "tui/ls_map.h"
@@ -110,6 +113,7 @@
 #include "compact_ui.h"
 #include "ls_i2c.h"
 #include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
 #include <math.h>
 /**/
 #include "ls_version.h"
@@ -122,6 +126,9 @@
 #include "tui/ls_df_sources.h"
 #include "ls_textpack.h"
 #include "ls_static_task.h"
+#if CONFIG_LS_LRB
+#include "lrb.h"
+#endif
 
 static const char *TAG = "headless";
 
@@ -227,6 +234,7 @@ static esp_err_t save_volume_job(void *ctx)
 
 static void settings_save_volume(int v)
 {
+    if (settings_held()) return;
     int32_t value = v;
     ls_nvs_run(save_volume_job, &value, 0);
 }
@@ -276,6 +284,7 @@ static esp_err_t save_mode_job(void *ctx)
 static void settings_save_mode(int m)
 {
     if (m < 0 || m >= N_MODES) return;
+    if (settings_held()) return;
     ls_nvs_run(save_mode_job, &m, 0);
 }
 
@@ -461,7 +470,7 @@ static void settings_task(void *arg)
                 if (mode_ms >= 2000) {
                     settings_save_mode(m);
                     mode_saved = m;
-                    ESP_LOGI(TAG, "mode %s saved", s_modes[m].name);
+                    ESP_LOGI(TAG, "mode %s %s", s_modes[m].name, settings_held() ? "not saved (nvhold)" : "saved");
                 }
             }
         }
@@ -546,6 +555,9 @@ static void boot_btn_task(void *arg)
     (void)arg;
     int stable = 1, prev = 1, cnt = 0;
     for (;;) {
+        /* GPIO35 is RMII TXD1 on the T-Display-P4: once the EMAC has it the
+           level is transmit data, not the button. */
+        if (ls_eth_holds_pins()) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
         int lvl = gpio_get_level(BOOT_BTN_GPIO);
         if (lvl == stable) {
             cnt = 0;
@@ -850,6 +862,157 @@ static int cmd_hf(int argc, char **argv)
     return 0;
 }
 
+/* `rx` - the receiver's mode, filter and step: what the RECEIVER screen
+   puts on its face (fm_hf.h's one mode list), headless. One status line
+   with no arguments. */
+static void rx_status(void)
+{
+    const int rx = lakeshark_fm_rx();
+    const uint32_t hz = lakeshark_fm_get_freq();
+    const fm_hf_settings_t *h = fm_hf_get();
+    char f[12] = "-", s[12] = "-";
+    if (rx >= 0) {
+        fm_rx_filter_label(fm_rx_filter_hz(rx), f, sizeof f);
+        fm_rx_step_label(fm_rx_step_at(rx, hz), s, sizeof s);
+    }
+    printf("RX %s %.6f MHz filter=%s step=%s%s agc=%s nb=%s rit=%+d pitch=%u sql=%d %s "
+           "radio=%s lvl=%.1f dBFS\n",
+           rx >= 0 ? fm_rx_label_now(rx) : fm_mode_command_name((fm_mode_t)lakeshark_fm_get_mode()),
+           hz / 1e6, f, s, rx >= 0 && !fm_rx_step_chosen(rx) ? "(auto)" : "",
+           fm_hf_agc_label(h->agc), fm_hf_nb_label(h->nb), h->rit_hz, h->pitch_hz,
+           lakeshark_fm_squelch_get(), FM.squelch_open ? "open" : "mute",
+           FM.lr_iq_active ? "LR2021" : "SDR", FM.hf_active ? FM.hf_level_db : -150.0f);
+}
+
+/* "2400", "2.4k", "12.5k", "1M" -> Hz; 0 for anything else. */
+static uint32_t rx_hz_arg(const char *t)
+{
+    char *end;
+    const double v = strtod(t, &end);
+    if (end == t || v <= 0) return 0;
+    const double mul = *end == 'k' || *end == 'K' ? 1e3 : *end == 'M' || *end == 'm' ? 1e6 : 1.0;
+    return (uint32_t)(v * mul + 0.5);
+}
+
+static int cmd_rx(int argc, char **argv)
+{
+    static const char USAGE[] =
+        "usage: rx [status] | modes | <mode> | mode <m> | tune <MHz> [mode] |\n"
+        "       filter <Hz|2.4k|+|-|wide|narrow> | step <Hz|auto|+|-> | agc fast|slow|off |\n"
+        "       nb off|low|high | rit <Hz|+|-> | pitch <Hz> | cw u|l | sql <0-100>\n"
+        "modes: nfm wfm am sam usb lsb ssb cw cw-l dsb\n";
+    if (argc < 2 || !strcmp(argv[1], "status")) { rx_status(); return 0; }
+    const char *k = argv[1];
+    const uint32_t now_hz = lakeshark_fm_get_freq();
+    int rx = -1, lower = -1;
+    if (!strcmp(k, "modes")) {
+        for (int r = 0; r < FM_RX_COUNT; ++r) {
+            printf("%-4s filters", fm_rx_label(r));
+            for (int i = 0; i < fm_rx_filter_count(r); ++i) {
+                char l[12];
+                fm_rx_filter_label(fm_rx_filter_at(r, i), l, sizeof l);
+                printf(" %s%s", l, i == fm_rx_filter_index(r) ? "*" : "");
+            }
+            char s[12];
+            fm_rx_step_label(fm_rx_step_at(r, now_hz), s, sizeof s);
+            printf("  step %s\n", s);
+        }
+        return 0;
+    }
+    if (fm_rx_parse(k, now_hz, &rx, &lower) ||
+        (!strcmp(k, "mode") && argc >= 3 && fm_rx_parse(argv[2], now_hz, &rx, &lower))) {
+        if (s_mode != FM_IDX) select_mode(FM_IDX);
+        if (lower >= 0) fm_hf_set_cw_lower(lower != 0);
+        scan_engine_stop();
+        lakeshark_fm_set_rx(rx);
+        pa_on();
+        rx_status();
+        return 0;
+    }
+    if (!strcmp(k, "tune") && argc >= 3) {
+        const uint32_t hz = (uint32_t)(atof(argv[2]) * 1e6 + 0.5);
+        if (hz < LS_HF_MIN_HZ || hz > 1766000000u) { printf("rx tune: 0.5 to 1766 MHz\n"); return 0; }
+        rx = lakeshark_fm_rx();
+        if (argc >= 4 && !fm_rx_parse(argv[3], hz, &rx, &lower)) { fputs(USAGE, stdout); return 0; }
+        if (rx < 0) rx = FM_RX_NFM;
+        if (s_mode != FM_IDX) select_mode(FM_IDX);
+        if (lower >= 0) fm_hf_set_cw_lower(lower != 0);
+        scan_engine_stop();
+        lakeshark_fm_frequency_lock(false);
+        /* The frequency first: the mode keeps whatever it is on. */
+        if (!lakeshark_fm_set_freq(hz)) { printf("rx tune: refused\n"); return 0; }
+        if (fm_rx_demod(rx) >= 0) fm_hf_set_rit(0);
+        lakeshark_fm_set_rx(rx);
+        pa_on();
+        rx_status();
+        return 0;
+    }
+    rx = lakeshark_fm_rx();
+    if (!strcmp(k, "filter") && argc >= 3) {
+        if (rx < 0) { printf("rx: a decoder mode has no filter to set; rx <mode> first\n"); return 0; }
+        const char *v = argv[2];
+        if (!strcmp(v, "+")) fm_rx_filter_move(rx, 1);
+        else if (!strcmp(v, "-")) fm_rx_filter_move(rx, -1);
+        else if (!strcasecmp(v, "wide") || !strcasecmp(v, "narrow")) {
+            const bool narrow = !strcasecmp(v, "narrow");
+            if (rx == FM_RX_NFM) fm_rx_set_filter_index(rx, narrow ? 0 : 1);
+            else if (fm_rx_demod(rx) >= 0) fm_hf_set_narrow(narrow);
+        } else if (rx_hz_arg(v)) fm_rx_set_filter_hz(rx, rx_hz_arg(v));
+        else { fputs(USAGE, stdout); return 0; }
+    } else if (!strcmp(k, "step") && argc >= 3) {
+        if (rx < 0) { printf("rx: a decoder mode keeps the FM step; rx <mode> first\n"); return 0; }
+        const char *v = argv[2];
+        if (!strcmp(v, "+")) fm_rx_step_move(rx, now_hz, 1);
+        else if (!strcmp(v, "-")) fm_rx_step_move(rx, now_hz, -1);
+        else if (!strcasecmp(v, "auto")) fm_rx_set_step(rx, 0);
+        else {
+            const uint32_t hz = rx_hz_arg(v);
+            fm_rx_set_step(rx, hz);
+            if (!hz || fm_rx_step_chosen(rx) != hz) {
+                printf("rx step: one of");
+                for (int i = 0; i < FM_RX_STEPS; ++i) {
+                    char l[12];
+                    fm_rx_step_label(fm_rx_step_table(i), l, sizeof l);
+                    printf(" %s", l);
+                }
+                printf(" or auto\n");
+                return 0;
+            }
+        }
+    } else if (!strcmp(k, "agc") && argc >= 3) {
+        fm_hf_set_agc(!strcasecmp(argv[2], "fast") ? 0 : !strcasecmp(argv[2], "off") ? 2 : 1);
+    } else if (!strcmp(k, "nb") && argc >= 3) {
+        fm_hf_set_nb(!strcasecmp(argv[2], "high") ? 2 : !strcasecmp(argv[2], "low") ? 1 : 0);
+    } else if (!strcmp(k, "rit") && argc >= 3) {
+        if (!strcmp(argv[2], "+")) fm_hf_rit_step(1);
+        else if (!strcmp(argv[2], "-")) fm_hf_rit_step(-1);
+        else fm_hf_set_rit(atoi(argv[2]));
+    } else if (!strcmp(k, "pitch") && argc >= 3) {
+        fm_hf_set_pitch(atoi(argv[2]));
+    } else if (!strcmp(k, "cw") && argc >= 3) {
+        fm_hf_set_cw_lower(argv[2][0] == 'l' || argv[2][0] == 'L');
+    } else if (!strcmp(k, "sql") && argc >= 3) {
+        lakeshark_fm_set_squelch(atoi(argv[2]));
+    } else {
+        fputs(USAGE, stdout);
+        return 0;
+    }
+    rx_status();
+    return 0;
+}
+
+/* Bench: a remote controller drives radio A from the console (the BENCH RX
+   page, radio B streaming I/Q beside it). With no radio screen up, the mesh
+   would take the LoRa chip back from any background receiver within seconds,
+   and every mode or frequency change would be saved. On: settings held, the
+   mesh listener stopped, background receivers allowed. Off: the mesh starts
+   again (it does at boot when auto-listen is set), the screen decides again,
+   settings save again; the mode the board boots with is untouched. RAM only. */
+static volatile bool s_bench;
+static bool s_bench_mesh_was_on;
+static uint32_t s_bench_drones;   /* Drone Watch prefs before bench (RAM only while held) */
+static int cmd_bench(int argc, char **argv);    /* below, next to the radio-want bookkeeping */
+
 static int cmd_mode(int argc, char **argv)
 {
     if (argc < 2) { printf("usage: mode p25|adsb|fm|rec|next\n"); return 0; }
@@ -1152,7 +1315,54 @@ void ls_tui_radio_screen(bool radio_app)
     bool readers = survey && screen && !strcmp(screen, "SWEEP");
     ls_sweep_reader_foreground(readers);
     /* Survey screens borrow short slices without selecting a receiver mode. */
-    ls_mesh_radio_bg_allow(radio_app || readers || (survey && screen && !strcmp(screen, "DRONES")));
+    ls_mesh_radio_bg_allow(s_bench || radio_app || readers || (survey && screen && !strcmp(screen, "DRONES")));
+}
+
+static int cmd_bench(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "on") && !s_bench) {
+        settings_hold_set(true);
+        s_bench_mesh_was_on = ls_mesh_running();
+        if (s_bench_mesh_was_on) {
+            lakeshark_radio_park();          /* a receiver holding the chip keeps the mesh from stopping */
+            const esp_err_t e = ls_mesh_stop();
+            if (e != ESP_OK) printf("bench: mesh did not stop: %s\n", esp_err_to_name(e));
+        }
+        /* The mesh leaves the chip parked (in reset), and a parked part reports no chip, so FM and
+           P25 would not pick the LR2021. Bring it back up the way boot does. */
+        if (ls_lora_chip() == LS_LORA_CHIP_NONE) {
+            ls_lora_stop();
+            const esp_err_t e = ls_lora_start();
+            if (e != ESP_OK) printf("bench: radio A did not start: %s\n", esp_err_to_name(e));
+        }
+        /* Nothing else runs beside the two radios: Drone Watch (radio passes
+           and the BLE Remote ID scan), the phone BLE link and the panel. The
+           settings hold keeps the Drone Watch change in RAM. */
+        s_bench_drones = settings_get_drone_watch();
+        if (s_bench_drones & 1u) (void)ls_drone_watch_enable(false);
+        ble_link_stop();
+        ls_tui_set_pixels_off(true);
+        s_bench = true;
+        ls_mesh_radio_bg_allow(true);
+    } else if (argc > 1 && !strcmp(argv[1], "off") && s_bench) {
+        s_bench = false;
+        ls_tui_set_pixels_off(false);
+        if (s_bench_drones & 1u) (void)ls_drone_watch_enable(true);   /* still held: RAM only */
+        (void)ble_link_start();
+        lakeshark_radio_park();
+        s_radio_applied = -2;                /* let the screen's own choice apply again */
+        if (s_bench_mesh_was_on && !ls_mesh_running()) {
+            const esp_err_t e = ls_mesh_start();
+            if (e != ESP_OK) printf("bench: mesh did not start: %s\n", esp_err_to_name(e));
+        }
+        settings_hold_set(false);
+        defer_post(DEFER_RADIO_WANT);
+    }
+    printf("bench: %s, mesh %s, settings %s, drones %s, ble %s, panel %s\n", s_bench ? "on" : "off",
+           ls_mesh_running() ? "running" : "stopped", settings_held() ? "held" : "saved",
+           settings_get_drone_watch() & 1u ? "on" : "off", ble_link_state_name(),
+           ls_tui_pixels_off() ? "off" : "on");
+    return 0;
 }
 
 /* Which receiver mode is claimed, or NULL when the radio is parked. */
@@ -2209,8 +2419,15 @@ static const char *imu_pose_word(ls_imu_pose_t p)
 
     case LS_IMU_UP:    return "portrait          -> rotation 0";
     case LS_IMU_DOWN:  return "portrait inverted -> rotation 2";
-    case LS_IMU_LEFT:  return "landscape         -> rotation 1";
-    case LS_IMU_RIGHT: return "landscape other   -> rotation 3";
+    /* The TFT glass swaps the two landscapes (#31, ls_imu_pose_quarter). */
+    case LS_IMU_LEFT:
+    case LS_IMU_RIGHT: {
+        const ls_panel_desc_t *glass = ls_profile_panel();
+        const bool other = p == LS_IMU_RIGHT;
+        return ls_imu_pose_quarter(p, glass && glass->kind == LS_PANEL_KIND_HI8561) == 1
+            ? (other ? "landscape other   -> rotation 1" : "landscape         -> rotation 1")
+            : (other ? "landscape other   -> rotation 3" : "landscape         -> rotation 3");
+    }
     default:           return "flat - gravity says nothing about rotation";
     }
 }
@@ -2425,7 +2642,31 @@ static int cmd_ant(int argc, char **argv)
     printf("ant: this board has no antenna switch\n");
     return 1;
 #else
-    if (argc == 3 && !strcmp(argv[1], "txuse")) {
+    static const char *const TYPE_WORDS[LS_ANT_TYPES] = { "none", "vhf", "315", "433", "868", "915", "wide" };
+    if ((argc == 4 && !strcmp(argv[1], "type")) || (argc == 3 && !strcmp(argv[1], "auto"))) {
+        int ti = ls_board_hw_antenna_type(0), te = ls_board_hw_antenna_type(1);
+        bool au = ls_board_hw_antenna_auto();
+        if (argc == 3) {
+            if (!strcmp(argv[2], "on")) au = true;
+            else if (!strcmp(argv[2], "off")) au = false;
+            else { puts("usage: ant auto on|off"); return 1; }
+            if (au && (!ti || !te)) { puts("ant: set both antennas first (ant type int|ext NAME)"); return 1; }
+        } else {
+            int t = -1;
+            for (int i = 0; i < LS_ANT_TYPES; i++) if (!strcmp(argv[3], TYPE_WORDS[i])) t = i;
+            const bool in = !strcmp(argv[2], "int"), ex = !strcmp(argv[2], "ext");
+            if (t < 0 || (!in && !ex)) { puts("usage: ant type int|ext none|vhf|315|433|868|915|wide"); return 1; }
+            if (in) ti = t; else te = t;
+            if (!ti || !te) au = false;
+        }
+        settings_set_rec("ant_ti", (uint32_t)ti);
+        settings_set_rec("ant_te", (uint32_t)te);
+        settings_set_rec("ant_au", au ? 1u : 0u);
+        ls_board_hw_antenna_set_types(ti, te, au);
+        if (au) ls_board_hw_antenna_refollow();
+        else if (ls_board_hw_antenna_is_external() != settings_get_antenna_external())
+            (void)ls_board_hw_antenna_external(settings_get_antenna_external());
+    } else if (argc == 3 && !strcmp(argv[1], "txuse")) {
         bool tx;
         if      (!strcmp(argv[2], "rx"))   tx = false;
         else if (!strcmp(argv[2], "rxtx")) tx = true;
@@ -2436,9 +2677,9 @@ static int cmd_ant(int argc, char **argv)
         bool ext;
         if      (!strcmp(argv[1], "ext") || !strcmp(argv[1], "mmcx1")) ext = true;
         else if (!strcmp(argv[1], "int") || !strcmp(argv[1], "internal")) ext = false;
-        else { puts("usage: ant [int|ext|txuse rx|rxtx]"); return 1; }
+        else { puts("usage: ant [int|ext|txuse rx|rxtx|type int|ext NAME|auto on|off]"); return 1; }
         if (argc > 3 || (argc == 3 && (!ext || strcmp(argv[2], "confirm")))) {
-            puts("usage: ant [int|ext|txuse rx|rxtx]"); return 1;
+            puts("usage: ant [int|ext|txuse rx|rxtx|type int|ext NAME|auto on|off]"); return 1;
         }
         const esp_err_t e = ls_board_hw_antenna_external(ext);
         if (e != ESP_OK) {
@@ -2451,6 +2692,8 @@ static int cmd_ant(int argc, char **argv)
     const bool ext = ls_board_hw_antenna_is_external();
     const bool mmcx_tx = ls_board_hw_antenna_mmcx_tx();
     printf("ant: %s\n", ext ? "EXTERNAL - MMCX1" : "internal");
+    printf("ant: types internal=%s MMCX1=%s, auto %s\n", TYPE_WORDS[ls_board_hw_antenna_type(0)],
+           TYPE_WORDS[ls_board_hw_antenna_type(1)], ls_board_hw_antenna_auto() ? "ON" : "off");
     printf("ant: MMCX1 use %s\n", mmcx_tx ? "RX+TX - transmits go out MMCX1"
                                            : "RX ONLY - transmits go out the internal antenna");
     uint32_t moved = 0, returned = 0;
@@ -3306,14 +3549,25 @@ static bool console_start(bool full)
           .func = &ls_rffe_command },
         { .command = "mode",   .help = LS_TXT(con_headless_main_mode_help, "Switch mode"), .hint = LS_TXT(con_headless_main_mode_hint, "p25|adsb|fm|rec|next"),
           .func = &cmd_mode },
+        { .command = "bench",  .help = "Remote bench: radio A for console-driven receivers (mesh paused, nothing saved until off or reset)",
+          .hint = "on|off|status", .func = &cmd_bench },
         { .command = "hf",     .help = LS_TXT(con_headless_main_hf_help, "Shortwave: tune, demod, status (hops into FM, AM mode)"),
           .hint = LS_TXT(con_headless_main_hf_hint, "[<kHz> [am|sam|usb|lsb|cw|ssb]] | bands | band <n> | rit | agc | nb | filter"),
           .func = &cmd_hf },
+        { .command = "rx",     .help = "Receiver: mode (nfm wfm am sam usb lsb cw cw-l dsb), filter, step, agc, nb, rit, pitch, sql (hops into RECEIVER)",
+          .hint = "[<mode>] | tune <MHz> [mode] | filter <Hz|+|-> | step <Hz|auto|+|-> | agc | nb | rit | cw u|l | sql | modes",
+          .func = &cmd_rx },
         { .command = "fm",     .help = LS_TXT(con_headless_main_fm_help, "FM sub-mode (hops into FM)"),
           .hint = LS_TXT(con_headless_main_fm_hint, "listen|scan|pocsag|wfm|am|acars|flex|same|aprs|ais"), .func = &cmd_fm },
         { .command = "wifi", .help = LS_TXT(con_headless_main_wifi_help, "Saved Wi-Fi networks; wifi add \"My Net\" pass"), .func = &cmd_wifi },
-#if CONFIG_LS_NANO_ETH || CONFIG_LS_USB_ETH
-        { .command = "eth", .help = "Wired Ethernet: status, on, off, dhcp, static <ip> <mask> <gw>", .func = &ls_eth_command },
+#if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH || CONFIG_LS_USB_ETH
+        { .command = "eth", .help = "Wired Ethernet: status, phy, heap, on, off, dhcp, static <ip> <mask> <gw>, perf [secs|off|status] (throughput to a PC: tools/eth_perf.py)", .func = &ls_eth_command },
+#endif
+#if CONFIG_LS_LR_TCP
+        { .command = "lrtcp", .help = "rtl_tcp server for the LR2021: on [port] | off | status", .func = &ls_lr_tcp_command },
+#endif
+#if CONFIG_LS_LR_BRIDGE
+        { .command = "lrbridge", .help = "LR BRIDGE, lr2021-sdr bridge server on TCP 51021: on [port] | off | status", .func = &ls_lr_bridge_command },
 #endif
         { .command = "vol",    .help = LS_TXT(con_headless_main_vol_help, "Volume 0-100 (or +n / -n)"), .hint = LS_TXT(con_headless_main_vol_hint, "<n|+n|-n>"),
           .func = &cmd_vol },
@@ -3429,6 +3683,9 @@ static bool console_start(bool full)
            would not pull that object out of the library: the Nano lost it). */
         extern void party_console_register(void);
         party_console_register();
+#if CONFIG_LS_LRB
+        lrb_console_register();
+#endif
 #if defined(LS_BOARD_PANEL_RUNTIME)
         ls_panel_ws_register_console();
 #endif
@@ -3460,6 +3717,8 @@ static void console_retry_start(void)
         ESP_LOGI(TAG, "console ready after main-task memory release");
         ls_lap_reserve_link_memory(false);
         ls_eth_start();
+        ls_lr_tcp_start();
+        ls_lr_bridge_start();
     } else
         ESP_LOGE(TAG, "console retry failed; no further retries this boot");
 }
@@ -3580,6 +3839,11 @@ void app_main(void)
        board whose rails live behind an I2C expander, none of those exist
        until this has run.  A no-op on every board that is hard-powered. */
     ls_board_hw_early_init();
+#if CONFIG_LS_LRB
+    /* Radio B, the second LR2021 on SPI3: after the pins are loaded (its
+       overlap check reads them) and the board rails are up. */
+    (void)lrb_init();
+#endif
     ls_hosted_board_init();
 
     /* Seed the wall clock from the RTC here, right after the expander
@@ -3772,6 +4036,8 @@ void app_main(void)
 #if LS_HAS_RF_SWITCH
     /* Before the radio or the mesh can transmit: a transmit in flight makes
        the switch refuse, and the stored choice was then dropped for the run. */
+    ls_board_hw_antenna_set_types((int)settings_peek_rec("ant_ti", 0), (int)settings_peek_rec("ant_te", 0),
+                                  settings_peek_rec("ant_au", 0) != 0);
     apply_stored_antenna(settings_peek_antenna_external());
 #endif
 #if defined(LS_BOARD_LORA_CS_GPIO)
@@ -3918,7 +4184,7 @@ void app_main(void)
     /* Ethernet's DMA buffers come out of the same internal RAM the REPL needs:
        started before it, it left the console 3.3 KB short and the board deaf.
        So the console goes first, and a deferred console starts it later. */
-    if (console_up) ls_eth_start();
+    if (console_up) { ls_eth_start(); ls_lr_tcp_start(); ls_lr_bridge_start(); }
 #if LS_HAS_COMPACT_UI
     esp_err_t ui_err=compact_ui_start(compact_mode_changed);
     if (ui_err!=ESP_OK) ESP_LOGE(TAG,"compact UI: %s",esp_err_to_name(ui_err));

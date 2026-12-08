@@ -43,6 +43,9 @@ size_t ls_tz_clock_text(char *out, size_t n, int hour, int minute, bool h24);
 int  ls_tz_choice(void);
 void ls_tz_set_choice(int i);
 bool ls_tz_24h(void);
+/* Miles, feet and mph rather than km, m and km/h: WARDRIVE's UNITS, or until it
+   is chosen, whether the board is in the US or the UK. RAM only. */
+bool ls_units_imperial(void);
 void ls_tz_set_24h(bool on);
 
 /* What is in force now: its POSIX string and its name ("US Eastern",

@@ -789,7 +789,9 @@ LS_CASE(sweep_views_mute_and_drawn_touch_bounds_in_both_orientations) {
         LS_CHECK(ls_sweep_settings_set(&s));ls_sweep_start(true);
         tui_rect a=tui_rect_make(0,3,s_cols,s_rows-5);
         tui_fill(&g_sf,tui_surface_rect(&g_sf),' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));ls_scr_sweep.draw(&g_sf,a);
+        /* V with nothing to hunt stays on LIST and says why, for four seconds. */
         LS_CHECK(ls_scr_sweep.key(LS_TK_CHAR,'v'));ls_scr_sweep.draw(&g_sf,a);LS_CHECK(grid_has("LIST /"));
+        LS_CHECK(grid_has("Nothing to select"));ls_shim_time_advance(4000001);
         int64_t now=esp_timer_get_time();
         for(int i=0;i<16;i++) {uint8_t mac[6]={i+1};ls_sweep_match_t m={.category=SW_CAMERA,.label="Axis camera",.vendor="Axis"};ls_sweep_observe(mac,0,0,-40-i,&m,now);}
         ls_scr_sweep.draw(&g_sf,a);LS_CHECK(grid_has("Axis camera"));

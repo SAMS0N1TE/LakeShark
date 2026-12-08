@@ -1,0 +1,100 @@
+LSCAN1
+# LakeShark conventional scan list - Franklin NH to Boston Logan (I-93)
+#
+# Load it over USB:   python tools/sd_put.py tools/scanlist_franklin_logan.lscan /sdcard/scanlist_logan.lscan COMxx
+#                     ch load /sdcard/scanlist_logan.lscan
+#                     ch save franklin-logan
+# then SCAN > OPTIONS > GPS on (or 'scan gps on'). With GPS on, a channel is
+# scanned only while the fix is inside its circle, so the list walks itself
+# from the Lakes Region down to Logan. A lost fix (the I-93 and Ted Williams
+# tunnels) keeps the last area for 20 minutes instead of pausing the scan.
+#
+# 'ch load' REPLACES the whole channel list and stops the scanner.
+#
+# FIELD ORDER   name|freq_hz|MODE|zone|latitude|longitude|radius_km|priority
+# MODE is P25 or NFM. Trunked systems (Manchester, Nashua, Boston Fire,
+# Massport) are in tools/p25_profile_franklin_nh_to_logan.example for the
+# P25 app; airband (AM) is in the FREQS bank, the scanner does not do AM.
+#
+# ZONES
+#     0  NH statewide            4  Massachusetts north / BAPERN
+#     1  Franklin / Lakes Region 5  Boston and Logan
+#     2  Concord / Merrimack Co  6  Weather and marine
+#     3  Southern NH             7  Interop and amateur
+#
+# CONFIDENCE: from published listener references, single source unless the
+# old NH list confirmed it. Franklin PD 154.785 NAC 527 has been decoded on
+# this board. NH State Police and Boston Police are encryption-capable.
+# ---------------------------------------------------------------------------
+
+# --- Zone 0: New Hampshire statewide ---------------------------------------
+NHSP STATE|159315000|P25|0|43.2081|-71.5376|150|1
+NH FIRE STATE|154280000|NFM|0|43.2081|-71.5376|150|0
+NH MED-1|155340000|NFM|0|43.2081|-71.5376|150|0
+NH MED-2|155385000|NFM|0|43.2081|-71.5376|150|0
+NH MED-5|155400000|NFM|0|43.2081|-71.5376|150|0
+
+# --- Zone 1: Franklin and the Lakes Region ---------------------------------
+FRANKLIN PD|154785000|P25|1|43.4406|-71.6498|25|1
+LRMFA F-1 DISP|159900000|NFM|1|43.5279|-71.4703|60|1
+LRMFA F-2 FG|160110000|NFM|1|43.5279|-71.4703|60|0
+NHSP TROOP E|151325000|P25|1|43.8600|-71.2680|80|0
+
+# --- Zone 2: Concord and Merrimack County ----------------------------------
+NHSP TROOP D|156210000|P25|2|43.2081|-71.5376|80|1
+MERR SO WEST|155685000|P25|2|43.2081|-71.5376|60|0
+MERR SO EAST|155700000|P25|2|43.2081|-71.5376|60|0
+MERR SO SIMUL|159090000|P25|2|43.2081|-71.5376|60|0
+CONCORD PD OPS|155625000|P25|2|43.2081|-71.5376|30|0
+CONCORD PD SPC|155820000|P25|2|43.2081|-71.5376|30|0
+CAP AREA FIRE|154355000|NFM|2|43.2081|-71.5376|60|0
+
+# --- Zone 3: Southern New Hampshire ----------------------------------------
+NHSP TROOP B|154935000|P25|3|42.9460|-71.5160|60|1
+
+# --- Zone 4: Massachusetts north and BAPERN --------------------------------
+# BAPERN district channels are analogue; the TAC channels P25.
+BAPERN TAC N|482962500|P25|4|42.5000|-71.1000|80|0
+BAPERN NORTH|470487500|NFM|4|42.4500|-71.0800|35|0
+BAPERN CENTRAL|470987500|NFM|4|42.3600|-71.0600|30|0
+BAPERN NW|482687500|NFM|4|42.4500|-71.2200|30|0
+BAPERN AREA 3|470787500|NFM|4|42.3600|-71.0600|40|0
+BAPERN AREA 4|470562500|NFM|4|42.3600|-71.0600|40|0
+METROFIRE WHITE|483287500|NFM|4|42.3600|-71.0600|35|0
+METROFIRE RED|483312500|NFM|4|42.3600|-71.0600|35|0
+METROFIRE NORTH|482250000|NFM|4|42.4500|-71.0800|35|0
+
+# --- Zone 5: Boston and Logan ----------------------------------------------
+# Boston Fire is conventional UHF and clear; dispatch is priority.
+BFD DISPATCH|483162500|NFM|5|42.3601|-71.0589|25|1
+BFD FG 2|483187500|NFM|5|42.3601|-71.0589|20|0
+BFD FG 3 HAZMAT|483212500|NFM|5|42.3601|-71.0589|20|0
+BFD FG 4|483237500|NFM|5|42.3601|-71.0589|20|0
+BFD E BOSTON|483225000|NFM|5|42.3750|-71.0300|15|0
+BOS EMS DISP|462975000|NFM|5|42.3601|-71.0589|25|1
+BOS EMS TAC-03|462950000|NFM|5|42.3601|-71.0589|20|0
+BOS EMS TAC-05|460550000|P25|5|42.3601|-71.0589|20|0
+BOS INTEROP|460275000|NFM|5|42.3601|-71.0589|20|0
+MBTA TRANSIT PD|470662500|NFM|5|42.3601|-71.0589|25|0
+MBTA TPD 2|483562500|NFM|5|42.3601|-71.0589|25|0
+# Logan: Massport fire/ops simulcast and the fuel and ramp crews.
+LOGAN OPS FIRE|453900000|NFM|5|42.3656|-71.0096|12|1
+LOGAN FUEL|855087500|NFM|5|42.3656|-71.0096|10|0
+LOGAN RAMP|855037500|NFM|5|42.3656|-71.0096|10|0
+
+# --- Zone 6: Weather and marine --------------------------------------------
+# NOAA transmitters handed off down the route. Not priority: they never stop.
+NOAA HOLDERNESS|162550000|NFM|6|43.7300|-71.5900|60|0
+NOAA CONCORD|162400000|NFM|6|43.1800|-71.4600|80|0
+NOAA S NH|162525000|NFM|6|42.9956|-71.4548|60|0
+NOAA DEERFIELD|162450000|NFM|6|43.1400|-71.2100|50|0
+NOAA BOSTON|162475000|NFM|6|42.2122|-71.1144|70|0
+# Boston Harbor runs along the end of the drive.
+MARINE 16|156800000|NFM|6|42.3500|-71.0200|15|1
+MARINE 22A USCG|157100000|NFM|6|42.3500|-71.0200|15|0
+MARINE 13|156650000|NFM|6|42.3500|-71.0200|15|0
+
+# --- Zone 7: Interop and amateur -------------------------------------------
+VCALL10|155752500|NFM|7|42.9000|-71.3500|110|0
+2M CALL|146520000|NFM|7|42.9000|-71.3500|110|0
+70CM CALL|446000000|NFM|7|42.9000|-71.3500|110|0

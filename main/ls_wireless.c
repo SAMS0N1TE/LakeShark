@@ -20,7 +20,7 @@ static bool s_drone_rid;
 /* Keep DRAM: JOIN/FORGET operations reach NVS/storage. Nano's
  * measured 3100 B unused at 6144 permits 4608, retaining 1564 B for the
  * deeper paths. Reserve it across visits rather than allocating late. */
-#if CONFIG_LS_NANO_RAM_BUDGET
+#if CONFIG_LS_RAM_BUDGET
 #define WIRELESS_STACK_BYTES 4608
 #else
 #define WIRELESS_STACK_BYTES 6144

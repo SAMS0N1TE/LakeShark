@@ -32,6 +32,7 @@
 #include "ls_lora.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
+#include "core/ls_tz.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -101,6 +102,13 @@ static tui_rect det_hit;
 /* The frequency behind each drawn detection row, so a tap acts on what was
    on the screen even if the list is re-sorted before the finger lifts. */
 #define DET_ROWS_MAX 32
+/* The FOUND line under the full chart: where each entry sits, for a tap. */
+#define STRIP_MAX 8
+static int strip_n;
+static tui_rect strip_list;
+static EXT_RAM_BSS_ATTR int16_t strip_x0[STRIP_MAX],strip_x1[STRIP_MAX];
+static EXT_RAM_BSS_ATTR uint32_t strip_hz[STRIP_MAX];
+static EXT_RAM_BSS_ATTR int8_t strip_idx[STRIP_MAX];
 static tui_rect det_rows;
 static uint32_t det_row_hz[DET_ROWS_MAX];
 static int det_row_n,det_sel,det_first,det_total;
@@ -539,7 +547,7 @@ static void fsk_value(double value)
 {
     static const double low[]={600,600,5,8,0};
     static const double high[]={300000,200000,467,1024,4294967295.0};
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(fsk_item<0 || fsk_item>4 || !isfinite(value) ||
        value<low[fsk_item] || value>high[fsk_item]) {
         LS_SNPUTS(t_scr_subghz_value_outside_the_displayed, feedback, sizeof(feedback), "Value outside the displayed range");return;
@@ -563,7 +571,7 @@ static void fsk_value(double value)
 }
 static void fsk_done(int i)
 {
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(i==5) {
         const rec_fsk_mod_t d={.bitrate=4800,.deviation_hz=25000,
             .sync_word=0x2DD42DD4u,.preamble_bits=32,.bandwidth_khz=59};
@@ -646,23 +654,23 @@ static const char *disabled_reason(char c)
     switch(c) {
     case 'w': return !s.ready?"Still loading capture history from the card":
                      learning?"LEARN has the radio - L stops it":
-                     !watching && rec_watch_scan_busy()?"Stop SCAN before WATCH":NULL;
-    case 'f': return rec_watch_scan_busy()?"Stop SCAN before retuning":
-                     learning?"Stop LEARN before retuning":NULL;
+                     !watching && rec_watch_scan_busy()?"Stop SCAN before WATCH (N)":NULL;
+    case 'f': return rec_watch_scan_busy()?"Stop SCAN before retuning (N)":
+                     learning?"Stop LEARN before retuning (L)":NULL;
     /* Stopping a sweep must never be refused. Starting one stops WATCH
        itself, once a band is picked: the sweep and the receiver want the
        same radio, and making somebody stop one by hand to start the other
        is the compartment this screen is trying not to be. */
     case 'n': return rec_watch_scan_busy()?NULL:
-                     learning?"Stop LEARN before sweeping":NULL;
-    case 's': return watching?"Stop WATCH before changing capture settings":
-                     rec_watch_scan_busy()?"Stop SCAN before changing capture settings":
-                     learning?"Stop LEARN before changing capture settings":
+                     learning?"Stop LEARN before sweeping (L)":NULL;
+    case 's': return watching?"Stop WATCH before changing capture settings (W)":
+                     rec_watch_scan_busy()?"Stop SCAN before changing capture settings (N)":
+                     learning?"Stop LEARN before changing capture settings (L)":
                      rec_watch_source()==REC_SOURCE_CC1101?
                      "CC1101 capture settings are fixed":
                      NULL;
-    case 'r': return watching?"Stop WATCH before changing source":
-                     learning?"Stop LEARN before changing source":NULL;
+    case 'r': return watching?"Stop WATCH before changing source (W)":
+                     learning?"Stop LEARN before changing source (L)":NULL;
     case 'p': return s.count?NULL:"Nothing captured yet";
     case 'j': return s.count?NULL:"Nothing captured yet";
     case 'e': return !s.count?"Nothing captured yet":
@@ -674,15 +682,15 @@ static const char *disabled_reason(char c)
         if(learning)return NULL;
         snprintf(lora_only,sizeof(lora_only),"LEARN measures on the %s - SETTINGS > Radio",ls_rsel_name(LS_RSEL_LORA));
         return !can_learn()?lora_only:
-               rec_watch_scan_busy()?"Stop SCAN before LEARN":NULL;
+               rec_watch_scan_busy()?"Stop SCAN before LEARN (N)":NULL;
     }
     case 'd': case 'v': {
         EXT_RAM_BSS_ATTR static char rtl_only[48];
         if(rec_mine || (c=='v' && on_band()))return NULL;
         LS_SNPRINTF(t_scr_subghz_record_records_with, rtl_only,sizeof(rtl_only),"RECORD needs the %s or %s",ls_rsel_name(LS_RSEL_SDR_RTL),ls_rsel_name(LS_RSEL_SDR_HACKRF));
         return !can_record()?rtl_only:
-               rec_watch_scan_busy()?"Stop SCAN before RECORD":
-               learning?"Stop LEARN before RECORD":NULL;
+               rec_watch_scan_busy()?"Stop SCAN before RECORD (N)":
+               learning?"Stop LEARN before RECORD (L)":NULL;
     }
     default:  return NULL;
     }
@@ -765,8 +773,8 @@ static void tx_power_step(int d, bool wrap)
 }
 static const char *tx_blocked(void)
 {
-    if (rec_watch_scan_busy()) return "Stop SCAN before sending";
-    if (rec_watch_learn_busy()) return "Stop LEARN before sending";
+    if (rec_watch_scan_busy()) return "Stop SCAN before sending (N)";
+    if (rec_watch_learn_busy()) return "Stop LEARN before sending (L)";
     if (rec_mine) return "Stop RECORD before sending";
     if (rec_watch_iq_status(NULL, 0)) return "Stop I/Q recording first";
     if (tx_busy()) return "Still sending - wait for it to finish";
@@ -1706,11 +1714,33 @@ static void spectrum(tui_surface *sf, tui_rect r)
 
     /* The band edges, on the same row, kept clear of the peak label. */
     snprintf(line, sizeof(line), "%.3f", bins[0].hz / 1e6);
+    const int lo_w = (int)strlen(line);
     tui_put_str(sf, r, r.x, r.y + r.h - 1, line, LS_ATTR_DIM);
     snprintf(line, sizeof(line), "%.3f", bins[n - 1].hz / 1e6);
-    if ((int)strlen(line) + 2 < r.w)
-        tui_put_str(sf, r, r.x + r.w - (int)strlen(line), r.y + r.h - 1, line,
+    const int hi_w = (int)strlen(line);
+    if (hi_w + 2 < r.w)
+        tui_put_str(sf, r, r.x + r.w - hi_w, r.y + r.h - 1, line,
                     LS_ATTR_DIM);
+    /* Between them, a tick under every frequency that has gone off: where
+       the hits were, after the bars have dropped back. The picked one is
+       the dotted line's colour. */
+    if (n > 1) {
+        static EXT_RAM_BSS_ATTR rec_scan_bin_t hit[REC_SCAN_BINS];
+        const int nh = hits_sorted(hit);
+        for (int k = nh - 1; k >= 0; k--) {
+            if (hit[k].hz < bins[0].hz || hit[k].hz > bins[n - 1].hz) continue;
+            int best = 0;
+            for (int i = 1; i < n; i++)
+                if (labs((long)bins[i].hz - (long)hit[k].hz) <
+                    labs((long)bins[best].hz - (long)hit[k].hz)) best = i;
+            const int tx = pr.x + (int)((long)best * pr.w / n) + (pr.w / n) / 2;
+            if (tx <= r.x + lo_w || tx >= r.x + r.w - hi_w - 1) continue;
+            const bool picked = band_mark_hz && hit[k].hz == band_mark_hz;
+            tui_put_char(sf, r, tx, r.y + r.h - 1, '^',
+                         picked ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)
+                                : TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        }
+    }
     /* Two calls rather than one with a chosen format: the branches do not
        take the same arguments, and passing both to whichever won handed the
        int to %f.  The ABI happened to hide it - a double vararg lands in an
@@ -1771,8 +1801,8 @@ static void listen_here(uint32_t hz)
 {
     if (!hz) return;
     if (band_catch || ls_catch_running()) { ls_catch_stop(); band_catch = false; }
-    if (rec_watch_learn_busy()) { snprintf(feedback, sizeof(feedback), "Stop LEARN first"); return; }
-    if (rec_mine) { snprintf(feedback, sizeof(feedback), "Stop RECORD first"); return; }
+    if (rec_watch_learn_busy()) { snprintf(feedback, sizeof(feedback), "Stop LEARN first (L)"); return; }
+    if (rec_mine) { snprintf(feedback, sizeof(feedback), "Stop RECORD first (D)"); return; }
     sweep_hits = false;
     if (rec_watch_scan_busy()) {
         /* The runtime starts WATCH itself when READ's radio is the one that
@@ -1916,12 +1946,15 @@ static int peak_column(void)
     return best;
 }
 
+/* The sweep's bins for the two handlers below: 1.3 KB is too much of the UI
+   task's stack, and only that task comes here. */
+static EXT_RAM_BSS_ATTR rec_scan_bin_t scan_bins[REC_SCAN_BINS];
 static void scan_result_done(int index)
 {
-    rec_scan_bin_t bins[REC_SCAN_BINS];
+    rec_scan_bin_t *const bins=scan_bins;
     const int n=rec_watch_scan_result(bins,REC_SCAN_BINS);
     if(index<0 || index>=n)return;
-    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first");return;}
+    if(rec_watch_enabled()){snprintf(feedback,sizeof(feedback),"Stop WATCH first (W)");return;}
     if(!rec_set_freq(bins[index].hz)) {
         LS_SNPUTS(t_scr_subghz_frequency_refused_by_selected, feedback, sizeof(feedback), "Frequency refused by selected receiver");return;
     }
@@ -1931,7 +1964,7 @@ static void scan_result_done(int index)
 }
 static void scan_results_open(void)
 {
-    rec_scan_bin_t bins[REC_SCAN_BINS];
+    rec_scan_bin_t *const bins=scan_bins;
     const int n=rec_watch_scan_result(bins,REC_SCAN_BINS);
     ls_picker_open("SCAN RESULTS",scan_result_done);
     ls_picker_empty_reason(LS_TEXT(t_scr_subghz_no_sweep_yet_run, "No sweep yet - run SCAN first"));
@@ -2129,7 +2162,7 @@ static void learn_finish(const char *result)
 static void learn_undo(void)
 {
     if(!learn_undo_ok){snprintf(feedback,sizeof(feedback),"Nothing learned to undo");return;}
-    if(rec_watch_learn_busy()){snprintf(feedback,sizeof(feedback),"Stop LEARN first");return;}
+    if(rec_watch_learn_busy()){snprintf(feedback,sizeof(feedback),"Stop LEARN first (L)");return;}
     const bool was_watching=rec_watch_enabled();
     if(was_watching)watch_set(false);
     const bool ok=rec_watch_fsk_set(&learn_undo_fsk);
@@ -2353,7 +2386,12 @@ void ls_scr_subghz_host(void (*radio)(void), void (*files)(void))
 
 /* SAVED: the caught patterns first, then the .sub files on the card. */
 #define SAVED_FILES_MAX 48
-typedef struct { char path[112]; char name[48]; uint32_t size; long mtime; } saved_file_t;
+/* freq_hz, mod and proto come from the file's own header (saved_header);
+   hdr says it was read. mtime is the time the file is listed by (saved_when). */
+typedef struct {
+    char path[112]; char name[48]; uint32_t size; long mtime;
+    uint32_t freq_hz; char mod[6]; char proto[24]; bool hdr;
+} saved_file_t;
 static EXT_RAM_BSS_ATTR saved_file_t saved_file[SAVED_FILES_MAX];
 static int saved_files, saved_sel;
 static bool saved_truncated;
@@ -2384,6 +2422,36 @@ static void saved_keep(saved_list_t *l,const saved_file_t *c)
     int old=0;
     for(int i=1;i<l->n;i++)if(saved_cmp(&l->f[i],&l->f[old])>0)old=i;
     if(saved_cmp(c,&l->f[old])<0)l->f[old]=*c;
+}
+/* LS-1247: when a LakeShark recording was made, from its name: the
+   "_2026-11-24T19-34-04Z" ls_time_render_filename puts there is UTC and
+   exact. The card's date is the board's local time at the write, and a
+   recording made before the zone was set (the LR board's, made in UTC) read
+   five hours late from it - and sorted above newer ones, so SEND on RECORD
+   RAW could send the wrong one. False: the name holds no such time. */
+static bool name_stamp(const char *name,time_t *out)
+{
+    for(const char *p=strchr(name,'_');p;p=strchr(p+1,'_')) {
+        int y,mo,d,h,mi,sec;
+        char z=0;
+        if(sscanf(p+1,"%4d-%2d-%2dT%2d-%2d-%2d%c",&y,&mo,&d,&h,&mi,&sec,&z)!=7 || z!='Z')continue;
+        if(y<2020 || mo<1 || mo>12 || d<1 || d>31 || h>23 || mi>59 || sec>60)continue;
+        /* Days since 1970 (Howard Hinnant's days_from_civil, as ls_tz.c). */
+        const int yy=y-(mo<=2);
+        const long era=yy/400,yoe=yy-era*400;
+        const long doy=(153*(mo+(mo>2?-3:9))+2)/5+d-1;
+        const long days=era*146097+yoe*365+yoe/4-yoe/100+doy-719468;
+        *out=(time_t)days*86400+h*3600+mi*60+sec;
+        return true;
+    }
+    return false;
+}
+/* The time a file is listed, sorted and dated by: its name's, else the
+   card's. Set once per scan, with no read of the file. */
+static void saved_when(saved_file_t *c)
+{
+    time_t t;
+    if(name_stamp(c->name,&t))c->mtime=(long)t;
 }
 /* A path that does not fit could not be opened again; skip it rather than
    list a name that leads nowhere. */
@@ -2423,6 +2491,7 @@ static bool saved_scan_ff(saved_list_t *l,const char *dir)
     while(f_readdir(&d,&fi)==FR_OK && fi.fname[0]) {
         if((fi.fattrib&AM_DIR) || !saved_entry(&c,dir,fi.fname))continue;
         c.size=(uint32_t)fi.fsize;c.mtime=saved_fat_mtime(fi.fdate,fi.ftime);
+        saved_when(&c);
         saved_keep(l,&c);
     }
     f_closedir(&d);
@@ -2444,29 +2513,102 @@ static void saved_scan_dir(saved_list_t *l,const char *dir)
         struct stat st;
         if(stat(c.path,&st)==0){c.size=(uint32_t)st.st_size;c.mtime=(long)st.st_mtime;}
         else {c.size=0;c.mtime=0;}
+        saved_when(&c);
         saved_keep(l,&c);
     }
     closedir(d);
 }
+/* LS-1247: a row says the frequency and kind first, and those are in the
+   file's own header - so a renamed file and a Flipper's file read as well as
+   LakeShark's own, where the name alone would not. Only the lines above the
+   data are read, and at most 12 of them. */
+static void saved_header(saved_file_t *f)
+{
+    f->freq_hz=0;f->mod[0]=0;f->proto[0]=0;
+    FILE *in=fopen(f->path,"r");
+    /* Not read (held open elsewhere, too many files open): hdr stays false
+       and the next scan tries again, rather than remember "no frequency"
+       until the file changes. */
+    f->hdr=in!=NULL;
+    if(!in)return;
+    char line[96];
+    for(int n=0;n<12 && fgets(line,sizeof(line),in);n++) {
+        line[strcspn(line,"\r\n")]=0;
+        if(!strncmp(line,"RAW_Data:",9) || !strncmp(line,"Samples:",8))break;
+        if(!strncmp(line,"Frequency:",10))f->freq_hz=(uint32_t)strtoul(line+10,NULL,10);
+        else if(!strncmp(line,"Preset:",7)) {
+            if(strstr(line,"Ook"))snprintf(f->mod,sizeof(f->mod),"OOK");
+            else if(strstr(line,"FSK"))snprintf(f->mod,sizeof(f->mod),"FSK");
+        } else if(!strncmp(line,"Protocol:",9)) {
+            const char *p=line+9;
+            while(*p==' ')p++;
+            snprintf(f->proto,sizeof(f->proto),"%.23s",p);
+        }
+    }
+    fclose(in);
+}
+/* Each listed file's header, carried over from the list read before when the
+   file is the same one (path, size and date) and its header was read there;
+   otherwise read now, or - read false - left for the scan task. A reload
+   after RENAME, DELETE or a recording opens one file or none, not 48 - the
+   card is shared and a read can wait its turn for seconds. Returns how many
+   were left unread. */
+static int saved_headers(saved_list_t *l,const saved_file_t *known,int kn,bool read)
+{
+    int unread=0;
+    for(int i=0;i<l->n;i++) {
+        saved_file_t *f=&l->f[i];
+        int k=0;
+        while(k<kn && (!known[k].hdr || known[k].mtime!=f->mtime || known[k].size!=f->size ||
+                       strcmp(known[k].path,f->path)))k++;
+        if(k<kn) {
+            f->freq_hz=known[k].freq_hz;
+            memcpy(f->mod,known[k].mod,sizeof(f->mod));
+            memcpy(f->proto,known[k].proto,sizeof(f->proto));
+            f->hdr=true;
+        } else if(read)saved_header(f);
+        else {f->freq_hz=0;f->mod[0]=0;f->proto[0]=0;f->hdr=false;unread++;}
+    }
+    return unread;
+}
 /* Newest first, from where REC saves and where WATCH exports. */
-static void saved_scan_all(saved_list_t *l)
+static int saved_scan_all(saved_list_t *l,const saved_file_t *known,int kn,bool read)
 {
     l->n=0;l->truncated=false;
     const char *rec=rec_dir();
     saved_scan_dir(l,rec);
     if(!rec || strcmp(rec,"/sdcard/subghz"))saved_scan_dir(l,"/sdcard/subghz");
     qsort(l->f,(size_t)l->n,sizeof(l->f[0]),saved_cmp);
+    return saved_headers(l,known,kn,read);
 }
 /* Bumped whenever the screen's list is replaced, so a background scan that
    started before a rename, a delete or a new recording is not taken over
    the list read after it. */
 static unsigned saved_gen;
+/* The list as it was before a scan, for saved_headers to carry over from:
+   one copy for the scan on this task and one for the scan task, so neither
+   reads a copy the other is writing. */
+static EXT_RAM_BSS_ATTR saved_file_t saved_known[SAVED_FILES_MAX],saved_next_known[SAVED_FILES_MAX];
+static int saved_next_kn;
+/* LS-1247: the UI task opens no file for its header. A reload here carries
+   over what the last list knew and leaves the rest to the scan task
+   (saved_owed, taken up in saved_poll) - before the first scan has landed
+   that would be every file on the card. The host has no scan task and reads
+   them in place. */
+#ifdef ESP_PLATFORM
+#define SAVED_UI_READS false
+#else
+#define SAVED_UI_READS true
+#endif
+static bool saved_owed;
 /* Read the card now, on this task: for a key that acts on the list at once
    (SEND the newest recording, RENAME, DELETE, refresh). */
 static void saved_reload(void)
 {
+    const int kn=saved_files;
+    memcpy(saved_known,saved_file,(size_t)kn*sizeof(saved_file[0]));
     saved_list_t l={saved_file,0,false};
-    saved_scan_all(&l);
+    saved_owed=saved_scan_all(&l,saved_known,kn,SAVED_UI_READS)>0;
     saved_files=l.n;saved_truncated=l.truncated;
     saved_gen++;
 }
@@ -2487,7 +2629,7 @@ static bool saved_again;               /* asked again while one was scanning */
 static void saved_scan_task(void *arg)
 {
     (void)arg;
-    saved_scan_all(&saved_next_list);
+    saved_scan_all(&saved_next_list,saved_next_known,saved_next_kn,true);
     atomic_store(&saved_next_state,1);
     vTaskDeleteWithCaps(NULL);
 }
@@ -2497,12 +2639,15 @@ static void saved_refresh(void)
     if(atomic_load(&saved_next_state)!=0){saved_again=true;return;}
 #ifdef ESP_PLATFORM
     saved_next_gen=saved_gen;
+    saved_next_kn=saved_files;
+    memcpy(saved_next_known,saved_file,(size_t)saved_files*sizeof(saved_file[0]));
     atomic_store(&saved_next_state,-1);
     if(xTaskCreatePinnedToCoreWithCaps(saved_scan_task,"sg_files",6144,NULL,2,NULL,tskNO_AFFINITY,
                                        MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS)return;
     atomic_store(&saved_next_state,0);
 #endif
     saved_reload();   /* the host, or no memory for the task: as before */
+    saved_owed=false; /* no task to read them: the rows go without until the next refresh */
 }
 static int player_file=-1;
 static int raw_sel;
@@ -2514,6 +2659,8 @@ static int saved_find(const char *path)
 }
 static void saved_poll(void)
 {
+    /* Headers a reload on this task left unread: the scan task reads them. */
+    if(saved_owed && atomic_load(&saved_next_state)==0){saved_owed=false;saved_refresh();}
     if(atomic_load(&saved_next_state)!=1)return;
     /* The player holds a file of this list open; its page keeps it. */
     if(page==PG_PLAYER)return;
@@ -2536,6 +2683,64 @@ static void saved_poll(void)
     if(saved_again){saved_again=false;saved_refresh();}
 }
 static int saved_total(void){return s.count+saved_files;}
+
+/* One line of a list row: the left text, and the right text against the
+   right edge. The left one is cut a space short of the right one, so a long
+   name never covers a date or a size. */
+static void put_lr(tui_surface *sf,tui_rect r,int y,const char *left,const char *right,uint8_t la,uint8_t ra)
+{
+    const int rn=right?(int)strlen(right):0;
+    int lw=r.w;
+    if(rn && rn+2<=r.w) {
+        tui_put_str(sf,r,r.x+r.w-rn,y,right,ra);
+        lw=r.w-rn-1;
+    }
+    tui_put_str(sf,tui_rect_make(r.x,r.y,lw,r.h),r.x,y,left,la);
+}
+
+/* LS-1247: "the naming here is so annoying to read, it's all garbage and I
+   can't tell what's what". A file row was its raw name over its folder and
+   a byte count. Now line 1 is the frequency and what kind of recording it
+   is, with the date on the right; line 2 is the file name, with the size.
+   A file named by hand keeps that name on line 1. */
+static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_t trn,
+                     char *low,size_t ln,char *low_r,size_t lrn)
+{
+    char stem[48];
+    snprintf(stem,sizeof(stem),"%s",f->name);
+    const size_t sl=strlen(stem);
+    if(sl>4)stem[sl-4]=0;
+    const bool iq=!strcmp(f->proto,"LR2021_IQ");
+    /* A decoded file's protocol says more than its modulation. */
+    const char *how=f->proto[0] && strcmp(f->proto,"RAW") && !iq?f->proto:f->mod;
+    const char *gap=how[0]?" ":"";
+    char kind[80];
+    if(!strncmp(f->name,"lriq_",5))snprintf(kind,sizeof(kind),"LR2021 I/Q");
+    else if(!strncmp(f->name,"LS_",3))snprintf(kind,sizeof(kind),"SDR%s%s",gap,how);
+    else if(!strncmp(f->name,"pattern-",8))snprintf(kind,sizeof(kind),"WATCH%s%s",gap,how);
+    else if(iq)snprintf(kind,sizeof(kind),"LR2021 I/Q  %s",stem);
+    else if(how[0])snprintf(kind,sizeof(kind),"%s  %s",how,stem);
+    else snprintf(kind,sizeof(kind),"%s",stem);
+    if(f->freq_hz)snprintf(top,tn,"%.3f MHz  %s",f->freq_hz/1e6,kind);
+    else snprintf(top,tn,"%s",kind);
+    /* No date for a file written before the clock was set: FAT keeps 1980
+       for it, and "Jan 1 12:00a" would be a date that never happened. */
+    top_r[0]=0;
+    struct tm tm;
+    if(f->mtime>0 && ls_tz_local((time_t)f->mtime,&tm) && tm.tm_year+1900>=2020) {
+        static const char mon[12][4]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+        char clock[8];
+        ls_tz_clock_text(clock,sizeof(clock),tm.tm_hour,tm.tm_min,ls_tz_24h());
+        snprintf(top_r,trn,"%s %d %s",mon[tm.tm_mon%12],tm.tm_mday,clock);
+    }
+    snprintf(low,ln,"%s",f->name);
+    const uint32_t b=f->size;
+    if(b<1024u)snprintf(low_r,lrn,"%lu B",(unsigned long)b);
+    else if(b<10u*1024u)snprintf(low_r,lrn,"%.1f KB",b/1024.);
+    else if(b<1024u*1024u)snprintf(low_r,lrn,"%lu KB",(unsigned long)(b/1024u));
+    else if(b<10u*1024u*1024u)snprintf(low_r,lrn,"%.1f MB",b/1048576.);
+    else snprintf(low_r,lrn,"%lu MB",(unsigned long)(b/1048576u));
+}
 
 /* A .sub from the card, into the player. The buffers are this screen's;
    the player keeps its own bounded preview. */
@@ -2761,6 +2966,21 @@ static void record_toggle(void)
     rec_resume=was_watching;rec_landed_us=0;
     snprintf(feedback,sizeof(feedback),"%s",was_watching?"WATCH off for the recording":"");
 }
+/* LS-1246: "Recording 915 doesn't show on the list": the card was read again only
+   when a page was entered, so the recording RECORD RAW had just announced
+   was missing from its own list until the page was left and opened again.
+   The list is read again once REC's worker has the file on the card - the
+   same wait WATCH's return makes, a moment past the burst and the worker
+   idle. */
+static bool saved_landed;
+static int64_t saved_landed_us;
+static void saved_landed_poll(const rec_hub_status_t *rx)
+{
+    if(!saved_landed || esp_timer_get_time()-saved_landed_us<=RECORD_RESUME_US ||
+       rec_save_busy() || rx->phase==REC_CAPTURING)return;
+    saved_landed=false;
+    saved_refresh();
+}
 /* The burst landed, or something else let go of the slicer. */
 static void record_poll(const rec_hub_status_t *rx)
 {
@@ -2769,17 +2989,25 @@ static void record_poll(const rec_hub_status_t *rx)
        esp_timer_get_time()-rec_landed_us>RECORD_RESUME_US &&
        !rec_save_busy() && rx->phase!=REC_CAPTURING)
         record_resume_now();
+    saved_landed_poll(rx);
     if(!rec_mine)return;
     if(rec_iq) {
         char result[112];
         if(rec_watch_iq_status(result,sizeof(result)))return;
         rec_mine=false;
+        /* LS-1246: only a file on the card is news for SAVED: "no signal captured",
+           a gapped stream or a full card wrote nothing, and used to mark
+           SAVED NEW all the same. */
+        const bool saved=!strncmp(result,"Saved ",6);
         char packet[64];
-        if(rec_watch_iq_packet(packet,sizeof(packet)))
+        if(saved && rec_watch_iq_packet(packet,sizeof(packet)))
             snprintf(feedback,sizeof(feedback),"Recorded: FSK %s - in SAVED",packet);
         else snprintf(feedback,sizeof(feedback),"%s",result[0]?result:"I/Q recording ended");
-        saved_new=true;ls_fresh_bump(&recorded_flash);
-        /* The I/Q recorder has written its file by the time it reports. */
+        if(saved) {
+            saved_new=true;ls_fresh_bump(&recorded_flash);
+            /* The I/Q recorder has written its file by the time it reports. */
+            saved_refresh();
+        }
         if(rec_resume)record_resume_now();
         return;
     }
@@ -2789,6 +3017,7 @@ static void record_poll(const rec_hub_status_t *rx)
         LS_SNPRINTF(t_scr_subghz_recorded_d_edges_at, feedback,sizeof(feedback),"Recorded %d edges at %.4f MHz, in SAVED",
                  rx->edges,rx->freq_hz/1e6);
         saved_new=true;ls_fresh_bump(&recorded_flash);
+        if(rec_get_autosave()){saved_landed=true;saved_landed_us=esp_timer_get_time();}
         if(rec_resume) {
             if(rec_get_autosave())rec_landed_us=esp_timer_get_time();
             else rec_resume=false;          /* in memory only: keep it for SAVE */
@@ -3741,22 +3970,50 @@ static bool air_rx_panel(tui_surface *sf,tui_rect r)
 
 /* ------------------------------------------------------------------ READ */
 
-/* One capture's two lines, as READ and the detail page both show it. */
-static void capture_lines(int k,char *top,size_t tn,char *low,size_t ln,bool *device)
+/* LS-1247: what a capture is, in words. A device rtl_433's decoders know
+   comes first - it is an identity; the rest are timing patterns, and a
+   burst nothing decoded says so plainly instead of "RAW?" or "LIMIT".
+   True for a device. */
+static bool capture_what(int k,char *out,size_t n)
 {
     const rec_watch_event_t *e=&s.event[k];
-    LS_SNPRINTF(t_scr_subghz_s_lu_4fmhz_x, top,tn,"%s #%lu %.4fMHz x%lu",e->last_boot==s.boot_id?"[RX]":"[SD]",(unsigned long)e->id,e->frequency/1e6,(unsigned long)e->count);
+    if(s.ism[k][0]){snprintf(out,n,"%s",s.ism[k]);return true;}
     char what[64];
-    subghz_pwm_format(&s.pwm[k], what, sizeof(what));
-    if(!what[0]) subghz_nrz_format(&s.nrz[k], what, sizeof(what));
-    const char *heard=ls_rsel_name(rec_source_radio((rec_source_t)e->source));
-    /* A device rtl_433's decoders know comes first: it is an identity,
-       the rest are timing patterns. */
-    *device=s.ism[k][0]!=0;
-    if(*device)snprintf(low,ln,"%s %s",heard,s.ism[k]);
-    else if(what[0])snprintf(low,ln,"%s %s / %u repeats",heard,what,s.decoded[k].repeats);
-    else if(s.decoded[k].repeats)LS_SNPRINTF(t_scr_subghz_s_ook24_06lx_u, low,ln,"%s OOK24 %06lX / %u repeats",heard,(unsigned long)s.decoded[k].value,s.decoded[k].repeats);
-    else snprintf(low,ln,"%s %u edges %.1fms",e->end_reason!=REC_END_GAP?"LIMIT":e->count>1?"REPEAT":"RAW?",e->edges,e->span_us/1000.);
+    subghz_pwm_format(&s.pwm[k],what,sizeof(what));
+    if(!what[0])subghz_nrz_format(&s.nrz[k],what,sizeof(what));
+    const char *mod=e->deviation_hz?"FSK":"OOK";
+    if(what[0])snprintf(out,n,"%s",what);
+    else if(s.decoded[k].repeats)snprintf(out,n,"OOK24 %06lX",(unsigned long)s.decoded[k].value);
+    else if(e->count>1)snprintf(out,n,"repeating %s burst",mod);
+    else if(e->end_reason!=REC_END_GAP)snprintf(out,n,"%s burst, cut short",mod);
+    else snprintf(out,n,"unknown %s burst",mod);
+    return false;
+}
+/* LS-1247: one capture's two lines, as READ and SAVED list it. Line 1 is the
+   frequency and what it is, with how often it was heard on the right; line 2
+   the radio and when, with the capture's number on the right. "[RX]" and
+   "[SD]" meant this boot and an earlier one; it says so now. */
+static bool capture_rows(int k,char *top,size_t tn,char *top_r,size_t trn,
+                         char *low,size_t ln,char *low_r,size_t lrn)
+{
+    const rec_watch_event_t *e=&s.event[k];
+    char what[64];
+    const bool device=capture_what(k,what,sizeof(what));
+    snprintf(top,tn,"%.3f MHz  %s",e->frequency/1e6,what);
+    snprintf(top_r,trn,"%s %lux",e->pinned?"PINNED":"heard",(unsigned long)e->count);
+    const char *radio=ls_rsel_name(rec_source_radio((rec_source_t)e->source));
+    /* An earlier boot's milliseconds count from a different start: no age
+       can be told from them. */
+    if(e->last_boot!=s.boot_id)snprintf(low,ln,"%s  earlier boot",radio);
+    else {
+        const uint64_t now=(uint64_t)esp_timer_get_time()/1000;
+        const uint64_t age=now>e->last_ms?(now-e->last_ms)/1000:0;
+        if(age<60)snprintf(low,ln,"%s  this boot, just now",radio);
+        else if(age<3600)snprintf(low,ln,"%s  this boot, %lu min ago",radio,(unsigned long)(age/60));
+        else snprintf(low,ln,"%s  this boot, %lu h ago",radio,(unsigned long)(age/3600));
+    }
+    snprintf(low_r,lrn,"#%lu",(unsigned long)e->id);
+    return device;
 }
 
 /* The receiver as it hears it, scrolling right to left the way a Flipper's
@@ -3895,10 +4152,11 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
         const int y=list.y+i*2;
         if(first+i==pick_pos)ls_fill_dither(sf,tui_rect_make(list.x,y,list.w,2),
                                             sending?LS_DITHER_MEDIUM:LS_DITHER_LIGHT,sending?TUI_YELLOW:TUI_CYAN);
-        char low[110];bool device;
-        capture_lines(k,line,sizeof(line),low,sizeof(low),&device);
-        tui_put_str(sf,list,list.x,y,line,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-        tui_put_str(sf,list,list.x,y+1,low,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
+        char top_r[24],low[64],low_r[16];
+        const bool device=capture_rows(k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+        put_lr(sf,list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
+                                          TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
+        put_lr(sf,list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
     }
     if(notes) {
         tui_rect info=tui_rect_make(body.x+1,body.y+1,body.w-2,body.h-2);
@@ -3907,8 +4165,8 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
         tui_put_str(sf,info,info.x+2,info.y+1,s.storage,LS_ATTR_DIM);
         LS_SNPRINTF(t_scr_subghz_loss_lu_skipped_cc, line,sizeof(line),"Loss: %lu skipped / CC buffer overflows %lu",(unsigned long)s.dropped,(unsigned long)cc->raw_overflows);
         tui_put_str(sf,info,info.x+2,info.y+2,line,LS_ATTR_DIM);
-        tui_put_str(sf,info,info.x+2,info.y+3,"RAW? unverified / REPEAT timing match",LS_ATTR_DIM);
-        tui_put_str(sf,info,info.x+2,info.y+4,"[SD] earlier boot / [RX] this boot",LS_ATTR_DIM);
+        tui_put_str(sf,info,info.x+2,info.y+3,"Unknown burst: heard, not decoded",LS_ATTR_DIM);
+        tui_put_str(sf,info,info.x+2,info.y+4,"Earlier boot: kept from before a restart",LS_ATTR_DIM);
         tui_put_str(sf,info,info.x+2,info.y+5,"Pattern match is not a device identity.",LS_ATTR_DIM);
         if(cc_source) LS_SNPUTS(t_scr_subghz_cc_650khz_ook_40us, line, sizeof(line), "CC: 650kHz OOK / 40us filter / 30ms gap");
         else if(lr_ook()) LS_SNPRINTF(t_scr_subghz_s_ook_from_its, line,sizeof(line),"%s: OOK from its I/Q stream / 30ms gap",source_name());
@@ -3947,6 +4205,10 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
    the level meter at full size are REC's view, on SETTINGS. */
 static tui_rect raw_list;
 static int raw_first;   /* raw_sel is with the saved list */
+/* "Can't scroll on the raw list": the files follow a finger as READ's do; a
+   dragged window stays put until a key moves the pick again. */
+static ls_drag_scroll_t raw_drag;
+static bool raw_free;
 static void draw_raw(tui_surface *sf,tui_rect a)
 {
     const char *no=can_record()?NULL:disabled_reason('d');
@@ -3983,24 +4245,28 @@ static void draw_raw(tui_surface *sf,tui_rect a)
         y+=trace_rows(body.h)+1;
     }
     if(y+3<in.y+in.h) {
-        tui_put_str(sf,in,in.x,y,saved_files?"RECORDINGS ON THE CARD - newest first":"No recordings on the card yet.",
+        tui_put_str(sf,in,in.x,y,saved_files?"FILES ON THE CARD - newest first":"No recordings on the card yet.",
                     saved_files?ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
         y++;
         raw_list=tui_rect_make(in.x,y,in.w,(in.y+in.h-y)/2*2);
         const int rows=raw_list.h/2;
         if(raw_sel>=saved_files)raw_sel=saved_files?saved_files-1:0;
-        if(raw_sel<raw_first)raw_first=raw_sel;
-        if(rows>0 && raw_sel>=raw_first+rows)raw_first=raw_sel-rows+1;
+        if(!raw_free) {
+            if(raw_sel<raw_first)raw_first=raw_sel;
+            if(rows>0 && raw_sel>=raw_first+rows)raw_first=raw_sel-rows+1;
+        }
+        if(rows>0 && saved_files>rows &&
+           ls_drag_scroll(&raw_drag,raw_list,2,&raw_first,saved_files,rows))raw_free=true;
+        if(rows>0 && raw_first>saved_files-rows)raw_first=saved_files-rows;
         if(raw_first<0)raw_first=0;
-        char line[112];
+        char top[112],top_r[24],low[64],low_r[16];
         for(int i=0;i<rows && raw_first+i<saved_files;i++) {
             const saved_file_t *f=&saved_file[raw_first+i];
             const int ry=raw_list.y+i*2;
             if(raw_first+i==raw_sel)ls_fill_dither(sf,tui_rect_make(raw_list.x,ry,raw_list.w,2),LS_DITHER_LIGHT,TUI_CYAN);
-            tui_put_str(sf,raw_list,raw_list.x,ry,f->name,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-            const char *dir=strrchr(f->path,'/');
-            snprintf(line,sizeof(line),"%.*s  %lu bytes",dir?(int)(dir-f->path):0,f->path,(unsigned long)f->size);
-            tui_put_str(sf,raw_list,raw_list.x,ry+1,line,LS_ATTR_DIM);
+            file_row(f,top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            put_lr(sf,raw_list,ry,top,top_r,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
+            put_lr(sf,raw_list,ry+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         }
     }
     hint_line(sf,a,feedback[0]?feedback:saved_files?"Tap a recording to open it":"",
@@ -4021,7 +4287,51 @@ static void draw_raw(tui_surface *sf,tui_rect a)
  * burst in a 2.4 MHz slice and the LoRa chip decodes it - so it is here
  * rather than on a page of its own; while it is in use its slice and bursts
  * take the body, and BACK brings the sweep back. */
-static bool band_both(tui_rect inner) { return inner.w>=90 || inner.h>=30; }
+/* WHAT IT FOUND, ONE LINE UNDER THE CHART.
+
+   The strongest first, as the table lists them, each with how many times it
+   went off. The picked one is lit and is the dotted line on the chart; a
+   tap picks another, a tap on the lit one opens it, and LIST is the whole
+   table. It scrolls to keep the picked one in sight. */
+static void found_strip(tui_surface *sf,tui_rect r)
+{
+    static EXT_RAM_BSS_ATTR rec_scan_bin_t hit[REC_SCAN_BINS];
+    const int n=hits_sorted(hit);
+    if(n<=0 || r.w<24)return;
+    if(det_sel>=n)det_sel=n-1;
+    if(det_sel<0)det_sel=0;
+    band_mark_hz=hit[det_sel].hz;
+    static const char head[]="FOUND",more[]="LIST >";
+    const int x0=r.x+(int)sizeof(head);
+    const int end=r.x+r.w-(int)sizeof(more);   /* a space before LIST */
+    char e[STRIP_MAX][24];
+    int w[STRIP_MAX];
+    const int m=n<STRIP_MAX?n:STRIP_MAX;
+    for(int i=0;i<m;i++) {
+        snprintf(e[i],sizeof(e[i]),"%.4f x%lu",hit[i].hz/1e6,(unsigned long)hit[i].seen);
+        w[i]=(int)strlen(e[i])+1;
+    }
+    /* The first shown is the lowest that still lets the picked one fit. */
+    int first=0;
+    for(;first<det_sel && first<m;first++) {
+        int x=x0;
+        for(int i=first;i<=det_sel && i<m;i++)x+=w[i];
+        if(x<=end)break;
+    }
+    tui_put_str(sf,r,r.x,r.y,head,ls_ink(LS_INK_GOOD,TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)));
+    if(first>0)tui_put_char(sf,r,x0-1,r.y,'<',LS_ATTR_DIM);
+    int x=x0;
+    for(int i=first;i<m && x+w[i]-1<=end;i++) {
+        const bool picked=i==det_sel;
+        tui_put_str(sf,r,x,r.y,e[i],picked?TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT):
+                                            TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK));
+        strip_x0[strip_n]=(int16_t)x;strip_x1[strip_n]=(int16_t)(x+w[i]-1);
+        strip_hz[strip_n]=hit[i].hz;strip_idx[strip_n]=(int8_t)i;strip_n++;
+        x+=w[i];
+    }
+    tui_put_str(sf,r,end+1,r.y,more,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
+    strip_list=tui_rect_make(r.x,r.y,r.w,1);
+}
 static void band_armed(tui_surface *sf,tui_rect body,bool sweeping)
 {
     /* What a hit will do, on the frame's bottom edge: a sweep set to hand
@@ -4091,7 +4401,6 @@ static void draw_band(tui_surface *sf,tui_rect a)
     if(iq_live && (mode!=SCAN_GRAIN_LIVE_IQ || sweeping)){iq_live=false;}
     if(!iq_live)iq_view_stop();
     const int found=rec_watch_scan_result(NULL,0);
-    const bool small=!band_both(tui_rect_make(a.x,a.y,a.w-4,a.h-20));
     chart_drawn=-1;
     ls_btn_t side[3];int ns=0;
     ls_btn_t primary;
@@ -4154,22 +4463,23 @@ static void draw_band(tui_surface *sf,tui_rect a)
         gate_hit=tui_rect_make(0,0,0,0);chart_n=0;
         return;
     }
-    /* Which detection is picked, so the chart can mark it: the list is drawn
-       first for that reason. */
+    /* THE CHART HAS THE WHOLE PANE while it sweeps.
+
+       It was cut to a little over half the height (side by side in
+       landscape) to put the detections table under it, and the jump of a
+       column - the one thing this page is for - shrank with it. The table
+       is a VIEW away (V, the DETECTED chip, LIST on the strip); what it
+       said at a glance is one line under the axis, and every detection is
+       a tick on the axis itself. */
     tui_rect table=inner,chart=tui_rect_make(0,0,0,0);
-    if(sweeping && !small) {
-        if(inner.w>=90) {
-            /* Side by side: the list is its forty-odd columns, the chart
-               the rest. */
-            table=tui_rect_make(inner.x+inner.w-44,inner.y,44,inner.h);
-            chart=tui_rect_make(inner.x,inner.y,inner.w-46,inner.h);
-        } else {
-            const int ch=inner.h*11/20;
-            chart=tui_rect_make(inner.x,inner.y,inner.w,ch);
-            table=tui_rect_make(inner.x,inner.y+ch+1,inner.w,inner.h-ch-1);
+    strip_n=0;strip_list=tui_rect_make(0,0,0,0);
+    if(sweeping && !sweep_hits) {
+        table=tui_rect_make(0,0,0,0);
+        chart=inner;
+        if(found>0 && inner.h>=12) {
+            chart.h--;
+            found_strip(sf,tui_rect_make(inner.x,inner.y+inner.h-1,inner.w,1));
         }
-    } else if(sweeping && !sweep_hits) {
-        chart=inner;table=tui_rect_make(0,0,0,0);
     }
     if(table.w>0) {
         hits_table(sf,table);
@@ -4227,19 +4537,16 @@ static void draw_saved(tui_surface *sf,tui_rect a)
         }
         if(i==saved_sel)ls_fill_dither(sf,tui_rect_make(saved_list.x,y,saved_list.w,2),LS_DITHER_LIGHT,TUI_CYAN);
         if(i<s.count) {
-            const rec_watch_event_t *e=&s.event[i<ord_n?ord[i]:i];
-            LS_SNPRINTF(t_scr_subghz_lu_4f_mhz_x, line,sizeof(line),"#%lu  %.4f MHz  x%lu%s",(unsigned long)e->id,e->frequency/1e6,
-                     (unsigned long)e->count,e->pinned?"  PINNED":"");
-            tui_put_str(sf,saved_list,saved_list.x,y,line,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-            LS_SNPRINTF(t_scr_subghz_s_u_edges_1f, line,sizeof(line),"%s  %u edges  %.1f ms",ls_rsel_name(rec_source_radio((rec_source_t)e->source)),
-                     e->edges,e->span_us/1000.);
-            tui_put_str(sf,saved_list,saved_list.x,y+1,line,LS_ATTR_DIM);
+            char top_r[24],low[64],low_r[16];
+            const bool device=capture_rows(i<ord_n?ord[i]:i,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            put_lr(sf,saved_list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
+                                                     TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
+            put_lr(sf,saved_list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         } else {
-            const saved_file_t *f=&saved_file[i-s.count];
-            tui_put_str(sf,saved_list,saved_list.x,y,f->name,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-            const char *dir=strrchr(f->path,'/');
-            snprintf(line,sizeof(line),"%.*s  %lu bytes",dir?(int)(dir-f->path):0,f->path,(unsigned long)f->size);
-            tui_put_str(sf,saved_list,saved_list.x,y+1,line,LS_ATTR_DIM);
+            char top[112],top_r[24],low[64],low_r[16];
+            file_row(&saved_file[i-s.count],top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            put_lr(sf,saved_list,y,top,top_r,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
+            put_lr(sf,saved_list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         }
         y+=2;
     }
@@ -4284,13 +4591,15 @@ static void draw_detail(tui_surface *sf,tui_rect a)
         ls_panel_notice(sf,body,"CAPTURE","It is no longer in the list","BACK returns");
         return;
     }
-    char title[40],line[110],low[110];bool device;
+    char title[40],line[110],what[64],low[110];
     snprintf(title,sizeof(title),"CAPTURE #%lu",(unsigned long)e->id);
     page_box(sf,body,title,TUI_YELLOW);
     ls_motion_busy(sf,body,s.exporting || sending);
     tx_gauge(sf,body);
     tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-2);
-    capture_lines(selected,line,sizeof(line),low,sizeof(low),&device);
+    /* The identity line: the radio, then what it heard (LS-1247). */
+    const bool device=capture_what(selected,what,sizeof(what));
+    snprintf(low,sizeof(low),"%s  %s",ls_rsel_name(rec_source_radio((rec_source_t)e->source)),what);
     if(ls_dui_desk()) {
         /* A desk window: the frequency on a VFD, the modulation beside it. */
         snprintf(line,sizeof(line),"%.4f MHz",e->frequency/1e6);
@@ -4739,6 +5048,8 @@ void ls_scr_subghz_show(int which)
     if(which==0){player_file=-1;detail_from=PG_SAVED;go(PG_PLAYER);}
     else if(which==1)go(PG_BAND);
     else if(which==2)go(PG_RECORD);
+    else if(which==4)go(PG_READ);       /* HOME's SUB-GHZ folder: READ    */
+    else if(which==5)go(PG_RAW);        /* and RECORD RAW                 */
     else go(PG_SAVED);
 }
 /* From another app: a file FILES opened, or the recorder REC used to show.
@@ -4893,6 +5204,7 @@ static void draw(tui_surface *sf,tui_rect a)
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_WATERFALL);
     bar_n=0;low_key=0;controls_drawn=0;
     det_hit=tui_rect_make(0,0,0,0);det_pager=det_hit;det_row_n=0;det_total=0;
+    strip_list=det_hit;strip_n=0;
     feedback_hit=det_hit;rec_chip_hit=det_hit;
     for(int i=0;i<MENU_N;i++)menu_hit[i]=det_hit;
     /* The threshold strip keeps its place while the spectrum is up, so a
@@ -4919,7 +5231,7 @@ static void draw(tui_surface *sf,tui_rect a)
         snprintf(hint_text,sizeof(hint_text),"T send  E save  Q more  +/- power  ESC back");
         break;
     case PG_PLAYER:
-        snprintf(hint_text,sizeof(hint_text),"T send  N rename  X delete  +/- power  ESC back");
+        snprintf(hint_text,sizeof(hint_text),"T send  < > pulse  N rename  X delete  +/- power  ESC back");
         break;
     default:
         snprintf(hint_text,sizeof(hint_text),"D arm/stop  ESC back");
@@ -5047,8 +5359,8 @@ static bool key(ls_tk_t k,char ch)
         if(k==LS_TK_ENTER){action('t');return true;}
         break;
     case PG_RAW:
-        if(k==LS_TK_UP){if(raw_sel)raw_sel--;return true;}
-        if(k==LS_TK_DOWN){if(raw_sel+1<saved_files)raw_sel++;return true;}
+        if(k==LS_TK_UP){raw_free=false;if(raw_sel)raw_sel--;return true;}
+        if(k==LS_TK_DOWN){raw_free=false;if(raw_sel+1<saved_files)raw_sel++;return true;}
         if(k==LS_TK_ENTER){if(saved_files)file_open(raw_sel);else action('d');return true;}
         break;
     case PG_SAVED:
@@ -5062,8 +5374,10 @@ static bool key(ls_tk_t k,char ch)
             static EXT_RAM_BSS_ATTR rec_scan_bin_t hit[REC_SCAN_BINS];
             const int n=rec_watch_scan_result(hit,REC_SCAN_BINS);
             if(n>0) {
-                /* Where the list is behind VIEW, walking it brings it up. */
-                sweep_hits=true;det_free=false;
+                /* While it sweeps the FOUND line under the chart walks with
+                   it, so the chart stays up; otherwise the list is shown. */
+                if(!rec_watch_scan_busy())sweep_hits=true;
+                det_free=false;
                 if(k==LS_TK_UP && det_sel>0)det_sel--;
                 if(k==LS_TK_DOWN && det_sel+1<n)det_sel++;
                 if(det_sel>=n)det_sel=n-1;
@@ -5142,6 +5456,7 @@ static bool touch(int x,int y)
         return true;
     case PG_RAW:
         if(raw_list.h>0 && tui_rect_contains(raw_list,x,y)) {
+            if(ls_drag_scroll_tap_is_lift(&raw_drag))return true;   /* the end of a drag, not a choice */
             const int i=raw_first+(y-raw_list.y)/2;
             if(i>=0 && i<saved_files){raw_sel=i;file_open(i);}
         }
@@ -5173,6 +5488,18 @@ static bool touch(int x,int y)
         }
         if(det_hit.w>0 && tui_rect_contains(det_hit,x,y)) {
             sweep_hits=!sweep_hits;feedback[0]=0;return true;
+        }
+        /* The FOUND line: a tap picks, a tap on the picked one opens it,
+           anything else on the line is LIST. */
+        if(strip_list.w>0 && tui_rect_contains(strip_list,x,y)) {
+            for(int i=0;i<strip_n;i++)
+                if(x>=strip_x0[i] && x<=strip_x1[i]) {
+                    if(strip_idx[i]==det_sel)detection_open(strip_hz[i]);
+                    else{det_sel=strip_idx[i];det_free=false;}
+                    return true;
+                }
+            sweep_hits=true;det_free=false;feedback[0]=0;
+            return true;
         }
         if(det_row_n && tui_rect_contains(det_rows,x,y)) {
             if(ls_drag_scroll_tap_is_lift(&det_drag))return true;   /* the end of a drag, not a choice */

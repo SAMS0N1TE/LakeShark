@@ -37,6 +37,7 @@
 #include "dsd.h"
 #include "p25_iq_capture.h"
 #include "p25_program.h"
+#include "p25_controls.h"
 #include "../../../main/ls_p25_packs.h"
 #include "rec_state.h"
 #include "cell_iq.h"
@@ -48,6 +49,7 @@
 #include "p25_lr_wide.h"
 #include "scan_ctrl.h"
 #include "p25_lr_frontend.h"
+#include "p25_net_voice.h"
 #include "dsp_pipeline.h"
 #include "esp_cpu.h"
 #include "esp_private/esp_clk.h"
@@ -278,7 +280,7 @@ static int cmd_scan(int argc, char **argv)
     if (argc < 2 || !strcmp(argv[1], "status")) {
         char st[96]; scan_engine_status(st, sizeof(st));
         LS_PRINTF(t_ls_ctl_scan_s_mixed_s, "scan: %s / mixed=%s GPS=%s\n", st, scan_engine_mixed() ? "on" : "off",
-               !scan_engine_location() ? "off" : scan_engine_location_ready() ? "ready" : "waiting");
+               !scan_engine_location() ? "off" : scan_engine_location_ready() ? "ready" : scan_engine_location_held() ? "holding last area" : "waiting");
         scan_journal_status_t log;
         scan_journal_get_status(&log);
         LS_PRINTF(fmt_ls_ctl_scan_log_records_dropped, "scan log: %s records=%lu dropped=%lu errors=%lu bytes=%llu path=%s\n",
@@ -409,6 +411,8 @@ size_t ls_wf_source_status(char *buf, size_t n);
 
 /* `wf` - the LR waterfall's feeds; `wf chip on|off` picks the radio's own FFT
    or the I/Q session for the standalone LR view. */
+#pragma weak ls_tui_frame_diag
+void ls_tui_frame_diag(uint32_t *frames, uint32_t *max_ms);
 static int cmd_wf(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "cpu")) {
@@ -416,6 +420,42 @@ static int cmd_wf(int argc, char **argv)
            time; touches no radio, so it answers while a stream holds it. */
         uint32_t a[2], b[2], ms = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 0) : 3000;
         if (ms < 100 || ms > 60000) ms = 3000;
+        if (argc > 3 && !strcmp(argv[3], "top")) {
+            /* `wf cpu MS top`: the tasks that used the window, busiest first. */
+            const UBaseType_t cap = uxTaskGetNumberOfTasks() + 8;
+            TaskStatus_t *t0 = heap_caps_calloc(cap, sizeof(TaskStatus_t), MALLOC_CAP_SPIRAM);
+            TaskStatus_t *t1 = heap_caps_calloc(cap, sizeof(TaskStatus_t), MALLOC_CAP_SPIRAM);
+            if (!t0 || !t1) { free(t0); free(t1); printf("wf cpu top: no memory\n"); return 1; }
+            uint32_t r0 = 0, r1 = 0;
+            const UBaseType_t n0 = uxTaskGetSystemState(t0, cap, &r0);
+            vTaskDelay(pdMS_TO_TICKS(ms));
+            const UBaseType_t n1 = uxTaskGetSystemState(t1, cap, &r1);
+            const double span = (double)(uint32_t)(r1 - r0);
+            for (int shown = 0; shown < 12; shown++) {
+                int best = -1; uint32_t bu = 0;
+                for (UBaseType_t i = 0; i < n1; i++) {
+                    if (!t1[i].xHandle) continue;
+                    uint32_t before = 0;
+                    for (UBaseType_t j = 0; j < n0; j++)
+                        if (t0[j].xHandle == t1[i].xHandle) { before = t0[j].ulRunTimeCounter; break; }
+                    const uint32_t used = t1[i].ulRunTimeCounter - before;
+                    if (best < 0 || used > bu) { best = (int)i; bu = used; }
+                }
+                if (best < 0 || span <= 0) break;
+                const BaseType_t core = t1[best].xCoreID;
+                printf("  %-16s c%c p%-2u %5.1f%%\n", t1[best].pcTaskName,
+                       core == tskNO_AFFINITY ? '*' : (char)('0' + core),
+                       (unsigned)t1[best].uxCurrentPriority, 100.0 * bu / span);
+                t1[best].xHandle = NULL;
+            }
+            if (ls_tui_frame_diag) {
+                uint32_t fr = 0, mx = 0; ls_tui_frame_diag(&fr, &mx);
+                printf("  screen: %lu frames, longest %lu ms\n", (unsigned long)fr, (unsigned long)mx);
+            }
+            printf("wf cpu top: over %lu ms (100%% = one core)\n", (unsigned long)ms);
+            free(t0); free(t1);
+            return 0;
+        }
         for (BaseType_t c = 0; c < 2; c++) {
             TaskStatus_t info; vTaskGetInfo(xTaskGetIdleTaskHandleForCore(c), &info, pdFALSE, eRunning);
             a[c] = info.ulRunTimeCounter;
@@ -650,6 +690,12 @@ static int p25_profile_command(int argc, char **argv)
         LS_PUTS(msg_ls_ctl_p25profile_refused_a_p25, "P25PROFILE refused: a p25_profile*.txt name in the SD root");
         return 1;
     }
+    /* The load runs in the P25 app's own task: with P25 closed there is
+       nothing to run it, which used to read as "already running". */
+    if (!p25_owner_active()) {
+        LS_PUTS(msg_ls_ctl_p25profile_refused_closed, "P25PROFILE refused: open P25 first ('tui open p25'); the load runs in it");
+        return 1;
+    }
     if (!p25_program_request_card_profile(argv[0])) {
         LS_PUTS(msg_ls_ctl_p25profile_refused_a_load, "P25PROFILE refused: a load is already running");
         return 1;
@@ -715,6 +761,15 @@ static int p25_lr_command(int argc, char **argv)
         return 0;
     }
 #endif
+    /* `p25 lr fe old|new`: C4FM's front end, for an A/B on the board. new
+       (the boot state) is the direct 125k-to-48k filter; old is the 240 kHz
+       chain. Takes effect on the next block; the decoder restarts once.
+       The status below then says which is running (fe) and which is asked
+       for (want): Phase II runs on old whatever is asked. */
+    if (argc == 2 && !strcmp(argv[0], "fe")) {
+        P25.lr_fe_old = !strcmp(argv[1], "old");
+        argc = 0;
+    }
     if (argc && (strcmp(argv[0], "mode") || argc > 2 ||
                  (argc == 2 && strcmp(argv[1], "iq")))) {
         LS_PUTS(msg_ls_ctl_p25_on_lr2021_uses, "P25 on LR2021 uses IQ only; usage: p25 lr [mode [iq] | record ...]");
@@ -733,15 +788,20 @@ static int p25_lr_command(int argc, char **argv)
     printf("P25VOICE peak_max=%u golay[15]=%d golay[2047]=%d\n",
            (unsigned)P25.voice_peak_max, golayMatrix[15], golayMatrix[2047]);
     P25.voice_peak_max = 0;
-    printf("P25LRCPU front_end=%lu.%lu%% demod=%lu.%lu%% of one core\n",
+    printf("P25LRCPU front_end=%lu.%lu%% demod=%lu.%lu%% of one core fe=%s want=%s\n",
            (unsigned long)(P25.lr_fe_permille / 10), (unsigned long)(P25.lr_fe_permille % 10),
-           (unsigned long)(P25.lr_dsp_permille / 10), (unsigned long)(P25.lr_dsp_permille % 10));
+           (unsigned long)(P25.lr_dsp_permille / 10), (unsigned long)(P25.lr_dsp_permille % 10),
+           P25.lr_fe_direct ? "new" : "old", P25.lr_fe_old ? "old" : "new");
+    /* Of the gaps above, the wide runs that ended because P25's queue was full. */
+    extern unsigned p25_lr_wide_full_runs(void) __attribute__((weak));
+    if (p25_lr_wide_full_runs) printf("P25LRGAP queue_full=%u\n", p25_lr_wide_full_runs());
     return 0;
 }
 
-/* `p25 lrwide [on|off|follow]`: P25 on the LR2021's wide route. off (the
-   boot state) pins P25's narrow capture; on pins wide for P25's own
-   session; follow takes the shared WIDE I/Q setting. Not saved. Prints each path's
+/* `p25 lrwide [on|off|follow]`: P25 on the LR2021's wide route. off pins
+   P25's narrow capture; on pins wide for P25's own session; follow (the
+   boot state) takes the shared setting, the chip route unless `lora lrwide
+   chip off`. Not saved. Prints each path's
    hops (start or grant to the first block of the new channel). */
 /* p25 follow: what became of the voice grants. One line of follower
    counters, one of outcomes, then the last few grants that were not
@@ -994,6 +1054,8 @@ static int cmd_p25(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "lr"))
         return p25_lr_command(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "net"))
+        return p25_net_command(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "lrwide"))
         return p25_lrwide_command(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "follow"))

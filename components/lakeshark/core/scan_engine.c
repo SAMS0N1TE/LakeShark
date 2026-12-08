@@ -101,6 +101,7 @@ void scan_engine_set_location(bool enabled) {
 }
 bool scan_engine_location(void) { return s_location; }
 bool scan_engine_location_ready(void) { scan_geo_t copy = geo_snapshot(); return scan_geo_ready(&copy, esp_timer_get_time()); }
+bool scan_engine_location_held(void) { scan_geo_t copy = geo_snapshot(); return scan_geo_held(&copy, esp_timer_get_time()); }
 static void update_location(void)
 {
     int64_t now = esp_timer_get_time();
@@ -886,7 +887,7 @@ static int candidate_count(void) { return candidate_count_if(true); }
 /**/
 static void empty_reason(char *buf, size_t n)
 {
-    if (s_location && !scan_engine_location_ready()) {
+    if (s_location && !scan_engine_location_held()) {
         LS_SNPUTS(t_scan_engine_gps_fix_required_scan, buf, n, "GPS fix required / scan paused"); return;
     }
     if (s_location) { LS_SNPUTS(t_scan_engine_no_enabled_channels_in, buf, n, "no enabled channels in GPS range/zone"); return; }
@@ -1579,7 +1580,7 @@ void scan_engine_status(char *buf, size_t n)
     if (!buf || n == 0) return;
     scan_feedback_input_t input;
     feedback_input(&input);
-    if (s_enabled && s_location && !scan_engine_location_ready() && s_cur < 0) {
+    if (s_enabled && s_location && !scan_engine_location_held() && s_cur < 0) {
         LS_SNPUTS(t_scan_engine_gps_fix_required_paused, buf, n, "GPS fix required / paused"); return;
     }
     scan_feedback_format(&input,

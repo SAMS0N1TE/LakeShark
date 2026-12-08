@@ -44,7 +44,7 @@ static nd_dev_t devs[DEVS];
 static int ndev, order[DEVS];
 static int mdns_i, mdns_h, ssdp_h, ssdp_sent, ssdp_n;
 static uint32_t ssdp_at, scan_t0, scan_ms;
-static bool scanning, visited;
+static bool scanning, visited, cut;    /* cut: STOP ended the scan before it finished */
 static char ssdp_text[1473];        /* one datagram, the largest lap_udp_recv hands over */
 
 /* ---- devices ------------------------------------------------------------ */
@@ -186,6 +186,7 @@ static void start(void) {
     else { nd_say("SSDP: %s", nd_err(ssdp_h)); ssdp_h = 0; }
     scan_t0 = nd_now;
     scanning = true;
+    cut = false;
 }
 void nd_disc_enter(void) {
     ndev = 0;
@@ -195,7 +196,12 @@ void nd_disc_enter(void) {
     scan_ms = 0;
 }
 void nd_disc_leave(void) { stop(); }
-void nd_disc_toggle(void) { if (scanning) stop(); else start(); }
+void nd_disc_toggle(void) {
+    if (!scanning) { start(); return; }
+    stop();
+    cut = true;
+    nd_say("Discover stopped: SCAN asks again");
+}
 void nd_disc_clear(void) { stop(); ndev = 0; }
 bool nd_disc_running(void) { return scanning; }
 int nd_disc_count(void) { return ndev; }
@@ -421,6 +427,7 @@ int nd_disc_draw(int y) {
     else nd_put(X0 + 6, y, A - 6, ssdp_n ? LAP_UI_DIM : LAP_UI_DIM, "%d answer%s to M-SEARCH", ssdp_n, ssdp_n == 1 ? "" : "s");
     y++;
     if (scanning) nd_put(X0, y, A, LAP_UI_DIM, "Listening %us: %d device%s so far", (unsigned)((nd_now - scan_t0) / 1000), ndev, ndev == 1 ? "" : "s");
+    else if (scan_ms && cut) nd_put(X0, y, A, LAP_UI_DIM, "Stopped after %u s: %d device%s", (unsigned)(scan_ms / 1000), ndev, ndev == 1 ? "" : "s");
     else if (scan_ms) nd_put(X0, y, A, LAP_UI_DIM, "%d device%s answered in %u s", ndev, ndev == 1 ? "" : "s", (unsigned)(scan_ms / 1000));
     else nd_put(X0, y, A, LAP_UI_DIM, "SCAN asks the network what is on it");
     y += 2;

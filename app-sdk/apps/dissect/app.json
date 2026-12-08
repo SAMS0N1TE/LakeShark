@@ -1,0 +1,12 @@
+{
+  "category": "radio",
+  "group": "radio",
+  "version": "1.0.1",
+  "description": "Capture radio bursts, measure their modulation and rate, label and edit messages, and hear sends back on a second radio.\nBased on Universal Radio Hacker by Johannes Pohl and Andreas Noack (GPL-3).",
+  "thumb": "apps/media/dissect/thumb-20261205.png",
+  "screens": [
+    "apps/media/dissect/1-20261205.png",
+    "apps/media/dissect/2-20261205.png",
+    "apps/media/dissect/3-20261205.png"
+  ]
+}

@@ -28,8 +28,14 @@ static void discovery_commands(void) {
     assert(lap_radio_info2(0,&info,sizeof(info))==LAP_RX_EACCES); end();
     begin(LAP_CAP_RADIO_RX);
     assert(!lap_radio_info2(0,&info,sizeof(info)));
-    assert(info.version==1 && info.frequency_count==2 && info.frequencies[1].max_hz==6000000000ull && info.gain_count==7);
+    assert(info.version==2 && info.size==sizeof(info) && info.frequency_count==2 && info.frequencies[1].max_hz==6000000000ull && info.gain_count==7);
     assert(lap_radio_info2(0,(void *)1,sizeof(info))==LAP_RX_EINVAL);
+    /* API 2.11: an app built before it passes the 504-byte version 1 size
+       and gets exactly that, the bytes after it untouched. */
+    lap_radio_info2_t old; memset(&old,0xA5,sizeof(old));
+    assert(lap_radio_info2(0,&old,offsetof(lap_radio_info2_t,rx_ppb))==0);
+    assert(old.version==1 && old.size==504 && old.gain_count==7 && old.rx_ppb==(int32_t)0xA5A5A5A5);
+    assert(lap_radio_info2(0,&old,503)==LAP_RX_EINVAL);
     int h=open_sim(5800000000ull,256000);
     assert(lap_rx_control(h,LAP_RX_CTL_TUNE,2000000000)==LAP_RX_ERANGE);
     assert(lap_rx_control(h,LAP_RX_CTL_DIRECT,1)==LAP_RX_EUNSUPPORTED);
@@ -143,10 +149,12 @@ static void real_pager(unsigned rate) {
 #define check_NID_ec rx24_fixture_check_NID_ec
 #define check_NID rx24_fixture_check_NID
 #define nid_distance rx24_fixture_nid_distance
+#define p25_nid_encode rx24_fixture_p25_nid_encode
 #include "p25p1_check_nid.c"
 #undef check_NID_ec
 #undef check_NID
 #undef nid_distance
+#undef p25_nid_encode
 #include "p25_tsbk.h"
 #define LS_EQ_UINT(a,b) assert((a)==(b))
 #include "../fixtures/p25_tsbk_fixture.h"

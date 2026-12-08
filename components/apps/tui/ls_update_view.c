@@ -1086,6 +1086,9 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     get_text("ota.build", offer, sizeof(offer));
     get_text("ota.failed", failed, sizeof(failed));
     get_text("ota.state", state, sizeof(state));
+    /* "join WiFi first" and the like: say where WiFi is joined */
+    if (st == LS_OTA_ST_FAILED && strstr(state, "WiFi") && strlen(state) < sizeof(state) - 16)
+        strcat(state, ": LINK > Wi-Fi");
     s_cta_on = s_hero_on = false;
 
     if (st == LS_OTA_ST_DOWNLOADING) {

@@ -33,6 +33,10 @@ void aprs_reset(aprs_ctx_t *s);
 void aprs_process(aprs_ctx_t *s, const int16_t *pcm, int n);
 /* An AX.25 frame includes its little-endian FCS, but no flags. */
 bool aprs_frame(aprs_ctx_t *s, const uint8_t *frame, size_t n);
+/* The raw frame (FCS included) of each new packet, just before the callback:
+   for gateways that forward it as received. */
+typedef void (*aprs_frame_hook_t)(const uint8_t *frame, size_t n, void *user);
+void aprs_set_frame_hook(aprs_ctx_t *s, aprs_frame_hook_t hook, void *user);
 /* NRZI-decoded HDLC bits, LSB first; useful for transport tests. */
 void aprs_bit(aprs_ctx_t *s, unsigned bit);
 #endif

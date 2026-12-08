@@ -68,6 +68,18 @@ static ls_drag_scroll_t s_ldrag;
 static bool s_lfree;
 static struct { bool held, moved; float lat0, lon0; int64_t lift_us; } s_gd;
 static tui_rect s_zin, s_zout;
+/* No Wi-Fi: the status lines are a key to LINK, where Wi-Fi is joined. */
+static tui_rect s_wkey;
+
+static int link_app(void)
+{
+    for (int i = 0; i < ls_app_count(); i++) {
+        const ls_app_t *a = ls_app_at(i);
+        if (a && !strcmp(a->id, "link")) return i;
+    }
+    return -1;
+}
+static void open_link(void) { const int l = link_app(); if (l >= 0) ls_app_open(l); }
 
 /* ------------------------------------------------------------- the model -- */
 
@@ -122,6 +134,44 @@ static const char *data_for(const char *id)
     if (!strcmp(id, "ble-flows")) return LS_TEXT(t_packs_data_bleflows, "BLE EXPLORER flows");
     if (!strcmp(id, "bughunt-ids")) return LS_TEXT(t_packs_data_bughunt, "BUGHUNT names");
     return LS_TEXT(t_packs_data_any, "app data");
+}
+
+/* What a pack id holds, in words: "lm-us-nh" -> "radio systems". The
+   catalog names packs by kind and place; the place is already on the row. */
+static const char *pack_words(const char *id)
+{
+    static const char *const W[][2] = { { "lm-", "radio systems" }, { "aw-", "air + weather" },
+                                        { "mar-", "marine" }, { "ham-", "ham repeaters" },
+                                        { "bc-", "broadcast" } };
+    for (unsigned i = 0; i < sizeof(W) / sizeof(W[0]); i++)
+        if (!strncmp(id, W[i][0], strlen(W[i][0]))) return W[i][1];
+    return id;
+}
+
+/* A US state's name when the globe has no outlines to name it (no MAP). */
+static const char *us_state(const char *sub)
+{
+    static const char S[] =
+        "ALAlabama|AKAlaska|AZArizona|ARArkansas|CACalifornia|COColorado|CTConnecticut|DEDelaware|"
+        "DCWashington DC|FLFlorida|GAGeorgia|HIHawaii|IDIdaho|ILIllinois|INIndiana|IAIowa|KSKansas|"
+        "KYKentucky|LALouisiana|MEMaine|MDMaryland|MAMassachusetts|MIMichigan|MNMinnesota|"
+        "MSMississippi|MOMissouri|MTMontana|NENebraska|NVNevada|NHNew Hampshire|NJNew Jersey|"
+        "NMNew Mexico|NYNew York|NCNorth Carolina|NDNorth Dakota|OHOhio|OKOklahoma|OROregon|"
+        "PAPennsylvania|RIRhode Island|SCSouth Carolina|SDSouth Dakota|TNTennessee|TXTexas|UTUtah|"
+        "VTVermont|VAVirginia|WAWashington|WVWest Virginia|WIWisconsin|WYWyoming|PRPuerto Rico|"
+        "GUGuam|VIVirgin Islands|ASAmerican Samoa|MPN. Mariana Is.|";
+    static char out[20];
+    for (const char *p = S; *p; ) {
+        const char *bar = strchr(p, '|');
+        if (p[0] == sub[0] && p[1] == sub[1] && !sub[2]) {
+            const int n = (int)(bar - p - 2) < (int)sizeof(out) - 1 ? (int)(bar - p - 2) : (int)sizeof(out) - 1;
+            memcpy(out, p + 2, (size_t)n);
+            out[n] = 0;
+            return out;
+        }
+        p = bar + 1;
+    }
+    return "";
 }
 
 /* "PT" -> "Portuguese". LANGUAGES lists whatever LANG rows the catalog has;
@@ -221,7 +271,7 @@ static void area(void)
 {
     double la, lo;
     if (ls_location_here(&la, &lo) == LS_LOC_SRC_NONE) {
-        snprintf(s_say, sizeof(s_say), "%s", LS_TEXT(t_packs_nofix, "No position yet: wait for a GPS fix or set HOME."));
+        snprintf(s_say, sizeof(s_say), "%s", LS_TEXT(t_packs_nofix, "No position: wait for a GPS fix or set HOME."));
         ls_location_want();
         return;
     }
@@ -293,7 +343,12 @@ static void status(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
         return;
     }
     const char *s = s_say;
-    if (st->state == LS_PACKS_NO_WIFI) { s = LS_TEXT(t_packs_nowifi, "No Wi-Fi: connect Wi-Fi in Settings or copy packs from the desktop"); at = A(BR(TUI_RED), TUI_BLACK); }
+    if (st->state == LS_PACKS_NO_WIFI && link_app() >= 0) {
+        s = " NO WI-FI: JOIN ONE IN LINK  w ";
+        at = A(TUI_BLACK, BR(TUI_YELLOW));
+        s_wkey = tui_rect_make(r.x, r.y, r.w, 2);
+    }
+    else if (st->state == LS_PACKS_NO_WIFI) { s = LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK."); at = A(BR(TUI_RED), TUI_BLACK); }
     else if (st->state == LS_PACKS_FAILED) { s = LS_TEXT(t_packs_failed, "A download failed; it tries again in 10 min"); at = A(BR(TUI_RED), TUI_BLACK); }
     else if (!s[0]) { ls_packs_status_text(t, sizeof(t)); s = t; }
     tui_put_str(sf, r, r.x, r.y + 1, s, at);
@@ -315,6 +370,7 @@ static void row(tui_surface *sf, tui_rect r, int y, int v, bool cur)
     if (head) code[2] = 0;
     if (lang) snprintf(name, sizeof(name), "%s", head ? "" : lang_name(u->sub));
     else if (!data) ls_globe_region(code, name, sizeof(name), NULL, NULL);
+    if (!name[0] && !head && !strcmp(u->cc, "US") && u->sub[0]) snprintf(name, sizeof(name), "%s", us_state(u->sub));
     if (head) {
         int states = 0, on = 0, k = 0;
         for (int i = s_vis[v].u; i < s_nu && !strcmp(s_u[i].cc, u->cc); i++) { states++; on += s_u[i].inst > 0; k |= s_u[i].kinds; }
@@ -343,14 +399,38 @@ static void row(tui_surface *sf, tui_rect r, int y, int v, bool cur)
     if (data) { tui_put_str(sf, r, r.x + ind + 4, y + 1, data_for(one.id), LS_ATTR_FAINT); return; }
     const int got = ls_packs_catalog_regions(s_row, u->first, u->count < 4 ? u->count : 4);
     t[0] = 0;
-    for (int i = 0; i < got; i++) snprintf(t + strlen(t), sizeof(t) - strlen(t), "%s%s", s_row[i].id, s_row[i].installed ? "* " : "  ");
+    for (int i = 0; i < got; i++) {
+        const char *w = lang ? s_row[i].id : pack_words(s_row[i].id);
+        if (i && !lang && !strcmp(w, pack_words(s_row[i - 1].id))) continue;      /* a state's second part */
+        snprintf(t + strlen(t), sizeof(t) - strlen(t), "%s%s%s", i ? ", " : "", w,
+                 s_row[i].installed && u->inst < u->count ? " (on card)" : "");
+    }
     if (u->count > 4) snprintf(t + strlen(t), sizeof(t) - strlen(t), "+%d", u->count - 4);
-    if (lang) snprintf(t + strlen(t), sizeof(t) - strlen(t), "%s", LS_TEXT(t_packs_lang_for, "MESHTASTIC translator"));
+    if (lang) snprintf(t + strlen(t), sizeof(t) - strlen(t), "  %s", LS_TEXT(t_packs_lang_for, "MESHTASTIC translator"));
     tui_put_str(sf, r, r.x + ind + 4, y + 1, t, LS_ATTR_FAINT);
+}
+
+/* The key to the kind letters, in their colours: "P p25  D dmr ...". */
+static void legend(tui_surface *sf, tui_rect r, int y)
+{
+    static const char *const K[7] = { "P25", "DMR", "NXDN", "FM", "AIR", "WX", "MARINE" };
+    int x = r.x;
+    tui_put_str(sf, r, x, y, "KINDS", LS_ATTR_FAINT);
+    x += 6;
+    for (int i = 0; i < 7 && x < r.x + r.w; i++) {
+        tui_put_char(sf, r, x, y, LS_HERE_GLYPH[i], A(LS_HERE_HUE[i], TUI_BLACK));
+        tui_put_str(sf, r, x + 2, y, K[i], LS_ATTR_DIM);
+        x += 2 + (int)strlen(K[i]) + 1;
+        if (i == 3 && r.w < 44) break;      /* narrow: the first four, the busy ones */
+    }
 }
 
 static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
 {
+    if (s_nu && r.h >= 8) {
+        legend(sf, r, r.y);
+        r.y++; r.h--;
+    }
     s_list = r;
     if (!s_nu) {
         int y = r.y + 1;
@@ -359,7 +439,7 @@ static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist3, "Or copy catalog.txt and packs from the desktop"), LS_ATTR_DIM);
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist4, "to /lakeshark/packs on the card."), LS_ATTR_DIM);
         if (st->state == LS_PACKS_NO_WIFI)
-            tui_put_str(sf, r, r.x, y + 1, LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: connect Wi-Fi in Settings."), A(BR(TUI_RED), TUI_BLACK));
+            tui_put_str(sf, r, r.x, y + 1, LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK."), A(BR(TUI_RED), TUI_BLACK));
         return;
     }
     s_per = ls_tui_compact() || r.h < 10 ? 1 : 2;
@@ -386,7 +466,7 @@ static const char *say(const ls_packs_status_t *st, char *t, size_t n)
         ls_packs_status_text(t, n);
         return t;
     }
-    if (st->state == LS_PACKS_NO_WIFI) return LS_TEXT(t_packs_nowifi, "No Wi-Fi: connect Wi-Fi in Settings or copy packs from the desktop");
+    if (st->state == LS_PACKS_NO_WIFI) return LS_TEXT(t_packs_nowifi, "No Wi-Fi: join one in LINK (w), or copy packs from the desktop");
     if (st->state == LS_PACKS_FAILED) return LS_TEXT(t_packs_failed, "A download failed; it tries again in 10 min");
     return s_say;
 }
@@ -498,7 +578,7 @@ static void draw_desk(tui_surface *sf, tui_rect a, const ls_packs_status_t *st, 
     if (!s_nu) {
         s_list = in;
         ls_dui_empty(sf, in, LS_TEXT(t_packs_nolist, "No list of packs on the card yet."),
-                     st->state == LS_PACKS_NO_WIFI ? LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: connect Wi-Fi in Settings.")
+                     st->state == LS_PACKS_NO_WIFI ? LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK.")
                                                    : "Refresh fetches it over Wi-Fi, or copy catalog.txt to /lakeshark/packs.");
         return;
     }
@@ -515,6 +595,7 @@ static void draw(tui_surface *sf, tui_rect a)
         s_inst = st.installed; s_upd = st.updatable;
     }
     visible();
+    s_wkey = tui_rect_make(0, 0, 0, 0);
     /* Open on the region the board is in, its country unfolded. */
     if (s_find_here && s_nu) {
         ls_location_t l;
@@ -528,6 +609,8 @@ static void draw(tui_surface *sf, tui_rect a)
                 if (!s_vis[v].head && !strncmp(u->cc, l.region, 2) && (!u->sub[0] || !strcmp(u->sub, l.region + 3))) { s_cur = v; break; }
             }
             s_first = s_cur - 2;
+            if (s_first < 0) s_first = 0;
+            aim();
         }
     }
     const bool compact = ls_tui_compact(), wide = a.w > a.h * 2 && a.w >= 90;
@@ -609,7 +692,13 @@ static void draw(tui_surface *sf, tui_rect a)
     const int mh = compact ? 1 : 3;
     tui_rect mr = tui_rect_make(left.x, y, left.w, mh);
     ls_btn_bar_raised_slot(sf, mr, mine, 2, -1, LS_BTN_SLOT_QUICK);
-    y += mh + 1;
+    y += mh;
+    if (!compact) {
+        tui_put_str(sf, tui_rect_make(left.x, y, left.w, 1), left.x, y,
+                    LS_TEXT(t_packs_users, "P25, FM and FREQS read these in HERE: near you"), LS_ATTR_DIM);
+        y++;
+    }
+    y += 1;
     if (!wide) right = tui_rect_make(body.x, y, body.w, body.y + body.h - y);
     tui_hline(sf, a, right.x, right.y - 1, right.w, '-', ls_ink(LS_INK_RULE, LS_ATTR_FAINT));
     tree(sf, right, &st);
@@ -693,6 +782,7 @@ static bool key(ls_tk_t k, char ch)
     if (p) { button((int)(p - "ixurb")); return true; }
     if (ch == 'a') { area(); return true; }
     if (ch == 'k') { s_km_i = (s_km_i + 1) % 4; return true; }
+    if (ch == 'w') { open_link(); return true; }
     if (ch == '+' || ch == '=' || ch == '-') { zoom(ch != '-'); return true; }
     return false;
 }
@@ -707,6 +797,7 @@ static bool touch(int col, int row)
         if (r == LS_DUI_NONE) return true;
     }
 #endif
+    if (s_wkey.w && tui_rect_contains(s_wkey, col, row)) { open_link(); return true; }
     int b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
     if (b >= 0) { if (ls_btn_enabled(LS_BTN_SLOT_SCREEN, b)) button(b); return true; }
     b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);

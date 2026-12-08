@@ -1,0 +1,114 @@
+# LakeShark P25 profile - Franklin NH to Boston Logan (I-93)
+# Format version 2: each control line carries the site position, so the P25
+# app moves to the nearest site on the drive by GPS (P25 > PROGRAM: GEO).
+#
+# Copy to /sdcard/p25_profile_logan.txt (tools/sd_put.py) and choose it on
+# the P25 PROGRAM tab, or 'p25 profile p25_profile_logan.txt' at the console.
+# GPS site packs, when installed, take precedence over a profile's GEO:
+# leave them uninstalled (or 'p25 geo off') for this file to steer.
+#
+# ---------------------------------------------------------------------------
+# WHAT IS ON THIS DRIVE
+#
+#   * New Hampshire north of Manchester has no P25 trunk. NH State Police,
+#     Merrimack County and Concord are CONVENTIONAL P25 on VHF: they are in
+#     the scan list (tools/scanlist_franklin_logan.lscan), not here.
+#   * Manchester and Nashua are P25 trunks (Phase 1). Manchester police is
+#     encrypted; fire, DPW and transit are clear.
+#   * Boston: the Boston and Essex County system (SysID 944, NAC 941, Phase 2)
+#     carries Boston Fire in the clear; Boston Police is encrypted.
+#   * Logan: the statewide CoMIRS site 1-035 Logan Airport/Massport (NAC D15)
+#     carries Massport operations, fire and police and State Police Troop F,
+#     mostly clear.
+#   * The State Police SmartZone (Troop A/H dispatch) and the MBTA (EDACS)
+#     are not P25 and cannot be followed.
+#
+# Sources: listener databases, single source unless marked. Voice on the two
+# Phase 2 systems needs Phase 2 follow (an RTL-SDR beside the LR2021 follows
+# voice); control channels are Phase 1 and decode on any radio.
+# ---------------------------------------------------------------------------
+
+version=2
+system=Franklin NH to Boston Logan
+site=I-93 route (GPS followed)
+auto_follow=true
+encrypted_skip=true
+encrypted_skip_ms=30000
+phase2_follow=true
+demod=auto
+
+# --- Manchester NH -- P25 Phase 1 -- WACN BEE00, SysID 8A6, NAC 8A1 --------
+# Verified against two sources. City centre; 25 km covers I-93 and I-293.
+control=859487500|42.9956|-71.4548|25000
+control=858487500|42.9956|-71.4548|25000
+control=858212500|42.9956|-71.4548|25000
+control=857937500|42.9956|-71.4548|25000
+
+# --- Nashua NH -- P25 -- WACN BEE00, SysID 5C6, NAC 5C2 --------------------
+# I-93 passes 14 km east (Londonderry, Windham): nearest site there.
+control=853450000|42.7654|-71.4676|20000
+control=853262500|42.7654|-71.4676|20000
+control=852550000|42.7654|-71.4676|20000
+
+# --- Boston City Simulcast -- SysID 944, NAC 941, Phase 2 ------------------
+# Downtown and the I-93 tunnel. Boston Fire clear, Boston Police encrypted.
+control=858387500|42.3601|-71.0589|20000
+control=858762500|42.3601|-71.0589|20000
+control=859762500|42.3601|-71.0589|20000
+control=859937500|42.3601|-71.0589|20000
+
+# --- CoMIRS 1-035 Logan Airport / Massport -- WACN BEE00, SysID D14, NAC D15
+# Nearest site from the Ted Williams tunnel onward; tight radius so the city
+# site keeps downtown.
+control=857012500|42.3654|-71.0181|8000
+control=857437500|42.3654|-71.0181|8000
+control=858437500|42.3654|-71.0181|8000
+control=859437500|42.3654|-71.0181|8000
+
+# --- Talkgroups (names; all listed as clear unless marked) -----------------
+# Manchester NH
+tg=10001|Manchester Fire Disp|true|9
+tg=10003|Manchester Fire Alt|true|5
+tg=12003|Manchester DPW|true|0
+tg=12053|Manchester Transit|true|0
+tg=11003|Manchester PD (enc)|true|0
+# Nashua NH (2081 is also MSP Troop H South on CoMIRS)
+tg=2049|Nashua Fire Disp|true|9
+tg=2081|Nashua EMS / MSP H-S|true|8
+tg=2101|Nashua Public Safety|true|0
+tg=515|Nashua Interop|true|0
+# Boston Fire (Boston and Essex County system)
+tg=2001|Boston Fire Disp|true|9
+tg=2002|Boston Fire 2|true|5
+tg=2003|Boston Fire 3|true|0
+tg=2004|Boston Fire 4|true|0
+tg=2019|Boston Fire 19|true|0
+tg=1049|BAPERN 1049|true|0
+tg=1050|BAPERN 1050|true|0
+tg=1051|BAPERN 1051|true|0
+tg=2201|Boston PD (enc)|true|0
+# Massport / Logan (CoMIRS)
+tg=3|Massport Ops|true|7
+tg=19|Massport Ops 2|true|0
+tg=21|Massport Ops 3|true|0
+tg=11|Massport Emerg|true|8
+tg=13|Massport Emerg 2|true|0
+tg=23|Massport Emerg 3|true|0
+tg=35|Massport Fire Alert|true|0
+tg=37|Massport Fire|true|8
+tg=39|Massport Fire 2|true|0
+tg=41|Massport Fire 3|true|0
+tg=43|Massport Fire 4|true|0
+tg=53|Massport Fire Wide|true|0
+tg=153|Massport Police|true|7
+tg=155|Massport Police 2|true|0
+tg=157|Massport Police 3|true|0
+tg=291|Logan Fueling|true|0
+tg=257|Aircraft Ops Patch|true|0
+tg=99|Massport Facilities|true|0
+# State Police on CoMIRS
+tg=67|MSP F Logan Patrol|true|6
+tg=69|MSP F Tac 1|true|0
+tg=71|MSP F Tac 2|true|0
+tg=2083|MSP H Tunnels|true|6
+tg=2073|MSP A North Patrol|true|0

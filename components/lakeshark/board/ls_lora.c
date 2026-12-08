@@ -279,8 +279,38 @@ void LORA_HOT ls_lora_hw_unlock(void)
 unsigned ls_lora_hw_unguarded(void) { return __atomic_load_n(&s_unguarded, __ATOMIC_RELAXED); }
 
 static bool s_capture_fast;
+/* Diagnostic switches for issue 34 (keyboard on the T-Display header):
+   fast-mode frames by CPU registers (default) or IDF polled transactions,
+   and the weak pulls on the bus pins (on from the first start). RAM only. */
+static bool s_fast_cpu = true;
+void ls_lora_hw_set_fast_cpu(bool on) { s_fast_cpu = on; }
+bool ls_lora_hw_fast_cpu(void) { return s_fast_cpu; }
+static bool s_bus_pulls;
+esp_err_t ls_lora_hw_set_bus_pulls(bool on)
+{
+    int sclk = -1, mosi = -1, miso = -1;
+    if (!ls_spi_pins(LS_SPI_RADIO, &sclk, &mosi, &miso)) return ESP_ERR_NOT_SUPPORTED;
+    /* Mode 0: the clock idles low; MOSI and MISO idle high. */
+    gpio_pullup_dis((gpio_num_t)sclk);
+    if (on) gpio_pulldown_en((gpio_num_t)sclk); else gpio_pulldown_dis((gpio_num_t)sclk);
+    if (on) gpio_pullup_en((gpio_num_t)mosi); else gpio_pullup_dis((gpio_num_t)mosi);
+    if (on) gpio_pullup_en((gpio_num_t)miso); else gpio_pullup_dis((gpio_num_t)miso);
+    s_bus_pulls = on;
+    return ESP_OK;
+}
+bool ls_lora_hw_bus_pulls(void) { return s_bus_pulls; }
+/* Burst mode (ls_lora_set_burst_mode): spinning BUSY waits, and packet
+   frames at the capture clock, polled. */
+static volatile bool s_burst_spin;
+static volatile uint32_t s_busy_ticks;
 static uint32_t s_capture_clock_pending;
+#if defined(CONFIG_LS_LRB) && CONFIG_LS_LRB
+/* Dual-LR bench: both modules hang on jumper wires, which fail at 26.67 MHz
+   (lr2021-sdr dual-Ebyte, 12-01: IQ reads came back as INVALID_RESPONSE). */
+static uint32_t s_capture_hz = 16000000u;
+#else
 static uint32_t s_capture_hz = 26666666u;
+#endif
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
 static uint8_t *s_capture_tx, *s_capture_rx;
 #endif
@@ -328,11 +358,29 @@ bool ls_lora_hw_capture_dma_ready(void)
 esp_err_t ls_lora_hw_capture_set_hz(uint32_t hz)
 {
     if (!ls_lora_hw_locked_by_me() || s_capture_fast) return ESP_ERR_INVALID_STATE;
-    if (hz != 16000000u && hz != 26666666u) return ESP_ERR_INVALID_ARG;
+    if (!ls_lora_hw_capture_hz_valid(hz)) return ESP_ERR_INVALID_ARG;
     s_capture_hz = hz;
     return ESP_OK;
 }
 
+/* The I/Q bus clocks, fastest first: 80 MHz over 3, 4, 5, 6, 8 and 10. A
+   T-Display with the keyboard fitted runs the bus out through the keyboard's
+   2x8 header, and there the fast ones fail (issue 34). */
+static const uint32_t CAPTURE_LADDER[] = { 26666666u, 20000000u, 16000000u, 13333333u, 10000000u, 8000000u };
+bool ls_lora_hw_capture_hz_valid(uint32_t hz)
+{
+    for (size_t i = 0; i < sizeof(CAPTURE_LADDER) / sizeof(CAPTURE_LADDER[0]); i++)
+        if (CAPTURE_LADDER[i] == hz) return true;
+    return false;
+}
+uint32_t ls_lora_hw_capture_hz_below(uint32_t hz)
+{
+    for (size_t i = 0; i + 1 < sizeof(CAPTURE_LADDER) / sizeof(CAPTURE_LADDER[0]); i++)
+        if (CAPTURE_LADDER[i] == hz) return CAPTURE_LADDER[i + 1];
+    return 0;
+}
+
+static void capture_cs_release(void);
 esp_err_t ls_lora_hw_capture_fast(bool enable)
 {
     if (!ls_lora_hw_locked_by_me()) return ESP_ERR_INVALID_STATE;
@@ -362,6 +410,7 @@ esp_err_t ls_lora_hw_capture_fast(bool enable)
         }
 #endif
     } else if (s_capture_fast) {
+        capture_cs_release();
         spi_device_release_bus(s_dev);
     }
     s_capture_fast = enable;
@@ -376,6 +425,15 @@ bool LORA_HOT ls_lora_hw_capture_active(void) { return s_capture_fast; }
 #if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
 #include "ls_lora_spi_cpu.h"
 #endif
+
+/* A session cut short between the pieces of a frame leaves the host holding
+   CS low; the part then reads the next 2 MHz command as the frame's tail. */
+static void capture_cs_release(void)
+{
+#if defined(ESP_PLATFORM) && CONFIG_IDF_TARGET_ESP32P4
+    spi_ll_master_keep_cs(SPI_LL_GET_HW(SPI2_HOST), false);
+#endif
+}
 
 #include "ls_lora_spi_capture.h"
 esp_err_t LORA_HOT ls_lora_hw_capture_frame(uint8_t *io, size_t n)
@@ -394,7 +452,12 @@ esp_err_t LORA_HOT ls_lora_hw_transmit(spi_transaction_t *t)
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
     t->override_freq_hz = s_capture_clock_pending;
 #if CONFIG_IDF_TARGET_ESP32P4
-    if (s_capture_fast && t->length > 64 * 8 && !(t->length & 7) &&
+    if (s_capture_fast && !s_fast_cpu) {
+        /* Diagnostic (issue 34): the I/Q clock through IDF's own polled
+           transaction instead of the CPU registers. */
+        t->override_freq_hz = s_capture_hz;
+        err = spi_device_polling_transmit(s_dev, t);
+    } else if (s_capture_fast && t->length > 64 * 8 && !(t->length & 7) &&
         !(t->flags & (SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA))) {
         /* Longer than the CPU FIFO: 64-byte pieces with CS held throughout,
            as capture_fifo_transmit does for FIFO frames (a 256-byte
@@ -411,6 +474,12 @@ esp_err_t LORA_HOT ls_lora_hw_transmit(spi_transaction_t *t)
             };
             err = capture_cpu_transmit(&p);
         }
+    } else if (s_burst_spin && !s_capture_fast) {
+        /* Burst mode: the capture clock (already proven on this board's
+           wiring by I/Q captures) and a polled transaction, no interrupt and
+           task wake per frame. A send is a dozen frames plus the FIFO. */
+        t->override_freq_hz = s_capture_hz;
+        err = spi_device_polling_transmit(s_dev, t);
     } else
         err = s_capture_fast ? capture_cpu_transmit(t) : spi_device_transmit(s_dev, t);
 #else
@@ -575,9 +644,48 @@ static bool busy_sleep_wait(int timeout_ms)
     return low || !gpio_get_level(BUSY_PIN);
 }
 
+static TaskHandle_t volatile s_irq_waiter;
+static volatile uint32_t s_irq_edges;
+static int s_irq_isr_gpio = -1;
+static void IRAM_ATTR irq_rise_isr(void *arg)
+{
+    (void)arg;
+    s_irq_edges++;
+    BaseType_t woke = pdFALSE;
+    TaskHandle_t t = s_irq_waiter;
+    if (t) vTaskNotifyGiveFromISR(t, &woke);
+    portYIELD_FROM_ISR(woke);
+}
+esp_err_t ls_lora_hw_irq_wake(bool on)
+{
+    const int g = ls_lora_port()->irq_gpio;
+    if (g < 0) return ESP_ERR_NOT_SUPPORTED;
+    if (on && s_irq_isr_gpio != g) {
+        esp_err_t err = gpio_install_isr_service(0);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+        if (s_irq_isr_gpio >= 0) (void)gpio_isr_handler_remove((gpio_num_t)s_irq_isr_gpio);
+        err = gpio_set_intr_type((gpio_num_t)g, GPIO_INTR_POSEDGE);
+        if (err == ESP_OK) err = gpio_isr_handler_add((gpio_num_t)g, irq_rise_isr, NULL);
+        if (err != ESP_OK) return err;
+        s_irq_isr_gpio = g;
+    }
+    if (s_irq_isr_gpio < 0) return ESP_OK;
+    if (on) {
+        s_irq_waiter = xTaskGetCurrentTaskHandle();
+        gpio_intr_enable((gpio_num_t)s_irq_isr_gpio);
+    } else {
+        gpio_intr_disable((gpio_num_t)s_irq_isr_gpio);
+        s_irq_waiter = NULL;
+    }
+    return ESP_OK;
+}
+uint32_t ls_lora_hw_irq_edges(void) { return s_irq_edges; }
+
 #else
 /* Host builds: no GPIO interrupts; every wait polls. */
 esp_err_t ls_lora_hw_busy_sleep(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t ls_lora_hw_irq_wake(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+uint32_t ls_lora_hw_irq_edges(void) { return 0; }
 static bool busy_sleep_wait(int timeout_ms) { (void)timeout_ms; return true; }
 #endif
 
@@ -585,7 +693,7 @@ static bool busy_sleep_wait(int timeout_ms) { (void)timeout_ms; return true; }
 bool LORA_HOT ls_lora_hw_wait_not_busy(int timeout_ms)
 {
     if (s_busy_sleep && ls_lora_hw_locked_by_me()) return busy_sleep_wait(timeout_ms);
-    if (ls_lora_hw_locked_by_me() && s_capture_fast) {
+    if (ls_lora_hw_locked_by_me() && (s_capture_fast || s_burst_spin)) {
         /* The raw FIFO holds only 512 us at 125 ksample/s. A tick sleep after
          * the normal 256 us spin can overflow it. Keep interrupts enabled and
          * poll within the caller's timeout while the capture owns the bus.
@@ -604,10 +712,18 @@ bool LORA_HOT ls_lora_hw_wait_not_busy(int timeout_ms)
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     while (gpio_get_level(BUSY_PIN)) {
         if (esp_timer_get_time() > deadline) return false;
+        s_busy_ticks++;
         vTaskDelay(1);
     }
     return true;
 }
+
+/* Packet bursts (FLRC file transfer, the dual-LR link test): BUSY waits spin
+   up to their timeout instead of sleeping a tick after 256 us. A send is six
+   commands; each one that outlasts the spin cost a whole 1 ms tick, which
+   held FLRC at 3.8 ms a packet whatever the rate. */
+void ls_lora_set_burst_mode(bool on) { s_burst_spin = on; }
+uint32_t ls_lora_busy_tick_waits(void) { return s_busy_ticks; }
 
 /* The reset pin as the expander reads it back, not as we last wrote it:
    "high", "low", or why it could not be read. */
@@ -658,13 +774,13 @@ static const unsigned START_SETTLE_MS[START_ATTEMPTS] = { 10, 30, 60, 120 };
    NRESET is released can be the low from before it started, so the rise is
    waited for first (a part that never raises it has already finished, as the
    SX126x does) and the fall after it, then `settle_ms` more. The lock is held. */
-static esp_err_t reset_part_locked(unsigned settle_ms)
+static esp_err_t reset_part_held_locked(unsigned low_ms, unsigned settle_ms)
 {
     /* LS-1240: reset is an expander pin; when I2C0 fails (LS-1239) the
        part is never reset and the error below blamed MISO. Keep going, but
        report it. */
     const esp_err_t rst_lo = rst_out(false);
-    vTaskDelay(pdMS_TO_TICKS(2));
+    vTaskDelay(pdMS_TO_TICKS(low_ms ? low_ms : 2));
     const esp_err_t rst_hi = rst_out(true);
     if (rst_lo != ESP_OK || rst_hi != ESP_OK) {
         ESP_LOGE(TAG, "reset not pulsed: expander %s, drive low %s, release %s"
@@ -687,6 +803,7 @@ static esp_err_t reset_part_locked(unsigned settle_ms)
     if (settle_ms) vTaskDelay(pdMS_TO_TICKS(settle_ms));
     return ESP_OK;
 }
+static esp_err_t reset_part_locked(unsigned settle_ms) { return reset_part_held_locked(2, settle_ms); }
 
 /* A reset and the wait for the part to come back, for a backend whose part
    has stopped taking commands. Lock held by the caller or taken here. */
@@ -696,6 +813,32 @@ esp_err_t ls_lora_hw_reset(void)
     const esp_err_t err = reset_part_locked(START_SETTLE_MS[1]);
     ls_lora_hw_unlock();
     return err;
+}
+
+/* Issue 34: a part that did not answer after the short reset, held in reset
+   longer and given longer to start (the 12-05 bench: a second reset ~0.5 s
+   later brought it back). */
+esp_err_t ls_lora_hw_reset_long(unsigned low_ms, unsigned settle_ms)
+{
+    ls_lora_hw_lock();
+    const esp_err_t err = reset_part_held_locked(low_ms, settle_ms);
+    ls_lora_hw_unlock();
+    return err;
+}
+
+/* The bus as the pads see it with nothing selected: what a log needs to tell
+   a stuck line (MISO held low, BUSY high) from a part that will not talk. */
+void ls_lora_hw_bus_snapshot(char *out, size_t n)
+{
+    int sclk = -1, mosi = -1, miso = -1;
+    (void)ls_spi_pins(LS_SPI_RADIO, &sclk, &mosi, &miso);
+    int lo = 0;
+    if (miso >= 0) for (int i = 0; i < 32; i++) { lo += !gpio_get_level((gpio_num_t)miso); esp_rom_delay_us(10); }
+    snprintf(out, n, "MISO low %d/32, SCLK %d, MOSI %d, BUSY %d, CS %d, pulls %s, %s clock",
+             lo, sclk >= 0 ? gpio_get_level((gpio_num_t)sclk) : -1,
+             mosi >= 0 ? gpio_get_level((gpio_num_t)mosi) : -1,
+             gpio_get_level(BUSY_PIN), s_cs_pin >= 0 ? gpio_get_level((gpio_num_t)s_cs_pin) : -1,
+             s_bus_pulls ? "on" : "off", s_capture_fast ? "I/Q" : "slow");
 }
 
 static void note_fitted(void)
@@ -791,6 +934,8 @@ static esp_err_t identify_locked(bool last)
 #endif
 }
 
+#pragma weak ls_mixrf_park
+extern void ls_mixrf_park(void);
 static esp_err_t start_locked(void)
 {
     if (s_present) return ESP_OK;
@@ -879,6 +1024,12 @@ static esp_err_t start_locked(void)
                             2 * 1000 * 1000, 1, &s_dev);
         if (err != ESP_OK) return err;
         capture_dma_reserve();
+        /* Issue 34: the T-Display keyboard header carries this bus. Without
+           weak pulls the I/Q sessions failed with it fitted at every clock;
+           with them, 20 MHz and below pass. */
+        (void)ls_lora_hw_set_bus_pulls(true);
+        /* and the keyboard's own radios on the same lines parked (ls_mixrf.c) */
+        if (ls_mixrf_park) ls_mixrf_park();
     }
 
     /* ls_board_hw parks the radio in reset at boot, deliberately. Releasing
@@ -1399,6 +1550,8 @@ esp_err_t ls_lora_receive(void) { return ESP_ERR_NOT_SUPPORTED; }
 bool ls_lora_is_receiving(void) { return false; }
 esp_err_t ls_lora_send(const uint8_t *d, size_t l) { (void)d; (void)l; return ESP_ERR_NOT_SUPPORTED; }
 bool ls_lora_send_done(void) { return true; }
+void ls_lora_set_burst_mode(bool on) { (void)on; }
+uint32_t ls_lora_busy_tick_waits(void) { return 0; }
 bool ls_lora_is_transmitting(void) { return false; }
 int ls_lora_poll(uint8_t *b, size_t m, float *r, float *n)
 { (void)b; (void)m; (void)r; (void)n; return 0; }

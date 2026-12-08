@@ -45,7 +45,7 @@ static const box_t BOX[] = {
     {"KS",1,-1021,370,-946,400},{"KY",1,-896,365,-819,391},{"LA",1,-940,289,-888,330},{"ME",1,-711,430,-669,475},
     {"MD",1,-795,379,-750,397},{"MA",1,-735,412,-699,429},{"MI",1,-904,417,-824,483},{"MN",1,-972,435,-895,494},
     {"MS",1,-917,302,-881,350},{"MO",1,-958,360,-891,406},{"MT",1,-1161,444,-1040,490},{"NE",1,-1041,400,-953,430},
-    {"NV",1,-1200,350,-1140,420},{"NH",1,-726,427,-706,453},{"NJ",1,-756,389,-739,414},{"NM",1,-1091,313,-1030,370},
+    {"NV",1,-1200,350,-1140,420},{"NH",1,-726,427,-706,453},{"NH",1,-721,427,-706,439},{"NJ",1,-756,389,-739,414},{"NM",1,-1091,313,-1030,370},
     {"NY",1,-798,405,-718,450},{"NC",1,-843,338,-754,366},{"ND",1,-1041,459,-966,490},{"OH",1,-848,384,-805,420},
     {"OK",1,-1030,336,-944,370},{"OR",1,-1246,420,-1165,463},{"PA",1,-805,397,-747,423},{"RI",1,-719,411,-711,420},
     {"SC",1,-834,320,-785,352},{"SD",1,-1041,425,-964,459},{"TN",1,-903,350,-816,367},{"TX",1,-1066,258,-935,365},
@@ -97,7 +97,11 @@ int ls_location_us_states(double lat, double lon, float margin_deg, char out[][3
     const int x = (int)floor(lon * 10), y = (int)floor(lat * 10), m = (int)(margin_deg * 10);
     int n = 0;
     for (int i = 0; i < NBOX && BOX[i].parent == 1 && n < cap; i++)
-        if (in_box(&BOX[i], x, y, m)) { out[n][0] = BOX[i].code[0]; out[n][1] = BOX[i].code[1]; out[n++][2] = 0; }
+        if (in_box(&BOX[i], x, y, m)) {
+            bool dup = false;   /* a state with a second box */
+            for (int j = 0; j < n; j++) dup |= out[j][0] == BOX[i].code[0] && out[j][1] == BOX[i].code[1];
+            if (!dup) { out[n][0] = BOX[i].code[0]; out[n][1] = BOX[i].code[1]; out[n++][2] = 0; }
+        }
     return n;
 }
 
@@ -186,6 +190,9 @@ void ls_location_init(void)
     }
 #if HAS_GPS
     if (settings_get_gps_on()) (void)ls_gps_start();
+    /* Off: standby now, whatever left the module awake before settings were
+       read. A reader already up (a restored track) is left alone. */
+    else if (!ls_gps_running()) ls_gps_stop();
     xTaskCreatePinnedToCoreWithCaps(tick, "ls_loc", 4096, NULL, 2, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
 }

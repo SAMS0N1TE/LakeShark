@@ -245,18 +245,32 @@ static bool hf_on(void)
            fm_hf_chain(FM.mode == FM_MODE_AM, FM.freq_hz, fm_hf_get()->demod);
 }
 
+/* The receiver's mode (fm_hf.h's one list: NFM WFM AM SAM USB LSB CW DSB),
+   or -1 in a decoder mode or a sweep. */
+static int rx_now(void)
+{
+    switch (FM.mode) {
+    case FM_MODE_LISTEN: return FM_RX_NFM;
+    case FM_MODE_WFM:    return FM_RX_WFM;
+    case FM_MODE_AM:     return fm_rx_of_demod(fm_hf_get()->demod);
+    default:             return -1;
+    }
+}
+
+/* Each mode's colour, on the strip, the rail and the filter keys: FM green,
+   AM and SAM yellow, the sidebands magenta, CW cyan, DSB blue. */
+static const uint8_t RX_HUE[FM_RX_COUNT] = {
+    TUI_GREEN, TUI_GREEN, TUI_YELLOW, TUI_YELLOW, TUI_MAGENTA, TUI_MAGENTA, TUI_CYAN, TUI_BLUE,
+};
+
 /* What the MODE key and the rail call the receiver now. */
 static const char *mode_word(void)
 {
-    static char word[12];
     if (scan_engine_seek_direction() < 0) return "SEEK <";
     if (scan_engine_seek_direction() > 0) return "SEEK >";
     if (FM.mode == FM_MODE_SCAN) return "SWEEP";
-    if (hf_on()) {
-        snprintf(word, sizeof(word), "HF %s", fm_hf_demod_label(fm_hf_get()->demod));
-        return word;
-    }
-    return fm_mode_label(FM.mode);
+    const int rx = rx_now();
+    return rx >= 0 ? fm_rx_label_now(rx) : fm_mode_label(FM.mode);
 }
 
 /* The band the dial is in, for the BAND key; "HF" between bands. */
@@ -321,21 +335,71 @@ static bool choose_mode(fm_mode_t mode)
     return true;
 }
 
+/* A demodulator on the frequency the dial is on, the way a receiver's mode
+   switch works: NFM to USB stays where it is. (choose_mode is a mode with a
+   place of its own - WFM goes back to the last broadcast station.) CW again
+   changes its side. */
+static bool choose_rx(int rx)
+{
+    if (rx < 0 || rx >= FM_RX_COUNT) return false;
+    if (rx == FM_RX_CW && rx_now() == FM_RX_CW) {
+        fm_hf_set_cw_lower(!fm_hf_get()->cw_lower);
+        return true;
+    }
+    if (rx == FM_RX_NFM) scan_engine_set_mixed(false);
+    if (s_lora_pager) { s_pager_leaving = true; lora_pager_stop(true); }
+    ls_args_t args = {0};
+    args.n = 1;
+    args.v[0].kind = LS_VAL_TEXT;
+    args.v[0].s = fm_rx_label(rx);
+    ls_val_t result;
+    if (ls_action_call("fm.rx", &args, &result, ls_quick_grant_builtin()) != LS_ACT_OK)
+        return false;
+    s_page = 0;
+    ls_wf_source_release();
+    return true;
+}
+
+/* The D key: the next mode along the strip, round to the first. */
+static void rx_cycle(int direction)
+{
+    const int rx = rx_now();
+    choose_rx(rx < 0 ? FM_RX_NFM : (rx + direction + FM_RX_COUNT) % FM_RX_COUNT);
+}
+
+/* The picker: the modes with a place of their own first, in the order they
+   always had, then the demodulators that stay on this frequency, then the
+   shortwave bands. */
+#define N_RX_ROWS (FM_RX_COUNT - FM_RX_SAM)
 static void mode_picked(int index)
 {
-    if (index >= 0 && index < N_MODES) choose_mode(FM_MODES[index]);
-    else if (index == N_MODES) open_hf_band_picker();
+    if (index >= 0 && index < N_MODES) {
+        /* AM is plain AM: not whichever of the family was last on. */
+        if (FM_MODES[index] == FM_MODE_AM) fm_hf_set_demod(FM_HF_AM);
+        choose_mode(FM_MODES[index]);
+    } else if (index >= N_MODES && index < N_MODES + N_RX_ROWS) {
+        choose_rx(FM_RX_SAM + index - N_MODES);
+    } else if (index == N_MODES + N_RX_ROWS) open_hf_band_picker();
 }
 
 static void open_mode_picker(void)
 {
+    const int rx = rx_now();
     ls_picker_open(FM.mode==FM_MODE_SCAN ? "STOP SWEEP / MODE" : "RECEIVER MODE", mode_picked);
-    for (int i = 0; i < N_MODES; ++i)
+    for (int i = 0; i < N_MODES; ++i) {
+        const bool on = FM_MODES[i] == FM_MODE_LISTEN ? rx == FM_RX_NFM
+                      : FM_MODES[i] == FM_MODE_WFM ? rx == FM_RX_WFM
+                      : FM_MODES[i] == FM_MODE_AM ? rx == FM_RX_AM
+                      : FM.mode == FM_MODES[i];
         ls_picker_add(fm_mode_label(FM_MODES[i]),
-                      FM.mode == FM_MODES[i] && !hf_on() ? "selected"
-                      : FM.mode==FM_MODE_SCAN ? "stops sweep" : "select mode");
+                      on ? "selected" : FM.mode==FM_MODE_SCAN ? "stops sweep" : "select mode");
+    }
+    for (int i = FM_RX_SAM; i < FM_RX_COUNT; ++i)
+        ls_picker_add(i == FM_RX_CW && rx == FM_RX_CW ? fm_rx_label_now(i) : fm_rx_label(i),
+                      i == rx ? (i == FM_RX_CW ? "selected - again for the other side" : "selected")
+                              : "on this frequency");
     /* Last, so every mode keeps its row: HF opens straight onto the bands. */
-    ls_picker_add("SHORTWAVE", hf_on() ? "selected - pick a band" : "HF bands: AM SSB CW");
+    ls_picker_add("SHORTWAVE", "HF bands: AM SSB CW");
 }
 
 static const ls_quick_t QUICK[] = {
@@ -363,7 +427,10 @@ static const ls_quick_t QUICK[] = {
 
 static uint32_t tune_step_hz(void)
 {
-    if (hf_on()) return fm_hf_step_at(FM.freq_hz);
+    /* The receiver's modes each keep a step of their own (fm_rx_step_at);
+       the decoders keep the one shared step they always had. */
+    const int rx = rx_now();
+    if (rx >= 0) return fm_rx_step_at(rx, FM.freq_hz);
     uint32_t chosen = settings_get_fm_step();
     if (chosen) return chosen;
     if (FM.mode == FM_MODE_WFM) return 100000;
@@ -385,7 +452,9 @@ static bool tune_step(int direction)
 {
     scan_engine_stop();
     int64_t hz = (int64_t)FM.freq_hz + direction * (int64_t)tune_step_hz();
-    const int64_t floor_hz = FM.mode == FM_MODE_AM ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
+    /* Every receiver mode tunes down into HF (direct sampling, or the
+       HackRF); the decoders keep the tuner's floor. */
+    const int64_t floor_hz = rx_now() >= 0 ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
     if (hz < floor_hz) hz = floor_hz;
     if (hz > 1766000000) hz = 1766000000;
     ls_args_t args = {0};
@@ -405,8 +474,10 @@ static bool tune_step(int direction)
 
 static void cycle_tune_step(void)
 {
-    /* HF has its own raster, down to 10 Hz for SSB and CW. */
-    if (hf_on()) fm_hf_set_step(fm_hf_step_next(tune_step_hz()));
+    /* Each mode cycles its own short list: 10 Hz up for SSB and CW, 1 kHz
+       up for AM, 5 kHz up for NFM. */
+    const int rx = rx_now();
+    if (rx >= 0) fm_rx_step_cycle(rx, FM.freq_hz);
     else settings_set_fm_step(ls_radio_tune_step_next(tune_step_hz()));
 }
 
@@ -415,7 +486,7 @@ static void seek_tune(int direction)
     if (scan_engine_seek_direction()) { scan_engine_stop(); return; }
     /* Seek uses normal LISTEN and its qualified squelch, as the scanner does. */
     uint32_t lo = FM.lr_iq_active ? 104000000u
-                : FM.mode == FM_MODE_AM ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
+                : rx_now() >= 0 ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
     uint32_t hi = 1766000000u;
     if (FM.scan_stop_hz > FM.scan_start_hz && FM.freq_hz >= FM.scan_start_hz &&
         FM.freq_hz <= FM.scan_stop_hz) {
@@ -1173,6 +1244,7 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
 
     s_pv.list = tui_rect_make(0, -1, 0, 0);
     s_pv.back = tui_rect_make(0, -1, 0, 0);
+    s_pv.can_full = true;
     whole.h -= rx_pages_controls(&s_pv, &FM_PAGES, sf, whole);
 
     /* The full view takes the whole pane. It is one message and it
@@ -1185,9 +1257,10 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
 
     /* The stream takes the top third, the pages the rest. Below about
        fourteen rows there is only room for one of them, and it is the pages:
-       a decoded page is the answer and the tape is the working. */
+       a decoded page is the answer and the tape is the working. FULL (Z)
+       gives the list the whole pane: no tape, no TRAFFIC. */
     tui_rect area = whole;
-    if (whole.h >= 14) {
+    if (!s_pv.full && whole.h >= 14) {
         int th = whole.h / 3;
         if (th < 6)  th = 6;
         if (th > 10) th = 10;
@@ -1210,15 +1283,16 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
     /* Tall enough: the list takes the rows its pages need (and keeps at
        least four of them), TRAFFIC the rest. A full list still leaves
        TRAFFIC its pager and timeline. */
-    if (area.h >= 26 && area.w >= 44) {
+    if (!s_pv.full && area.h >= 26 && area.w >= 44) {
         const int n = page_count();
         int need = 3 + (n ? n : 2) * rx_pages_row_h();
+        /* The list keeps room for four pages before TRAFFIC gets any: the
+           pages are what the screen is for, the pager art is the extra. */
         const int min_list = 3 + 4 * rx_pages_row_h();
-        if (n >= 4 && need < min_list) need = min_list;
+        if (n >= 2 && need < min_list) need = min_list;
         int th = area.h - need;
-        if (th < 14) th = 14;
-        if (th > area.h - 8) th = area.h - 8;
-        if (th >= 12) {
+        if (th > 22) th = 22;
+        if (th >= 14) {
             rx_pages_list(&s_pv, &FM_PAGES, sf, tui_rect_make(area.x, area.y, area.w, area.h - th), box, empty);
             if (!page_count()) draw_free(sf, tui_rect_make(area.x, area.y, area.w, area.h - th));
             draw_traffic(sf, tui_rect_make(area.x, area.y + area.h - th, area.w, th));
@@ -1302,7 +1376,9 @@ static void draw_acars(tui_surface *sf, tui_rect area)
         const acars_msg_out_t *msg = acars_at(index);
         if (!msg) break;
         snprintf(buf, sizeof(buf), "%s %s %s", msg->reg, msg->label, msg->text);
-        tui_put_str(sf, area, area.x + 2, s_pv.list.y + 1 + row * rx_pages_row_h(),
+        /* Inside the box: a long message stops short of its right edge. */
+        tui_put_str(sf, tui_rect_make(area.x + 1, area.y, area.w - 3, area.h), area.x + 2,
+                    s_pv.list.y + 1 + row * rx_pages_row_h(),
                     buf, index == s_pv.sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)) : val);
     }
 }
@@ -1393,6 +1469,13 @@ static int      s_ctl_n;
 #define N_STEP 3
 /* Landscape's TUNE row: the step and seek keys over the cards. */
 #define TUNE_ROWS_WIDE 4
+/* The mode strip and the FILTER keys under TUNE, where the last frame drew
+   them: one key a mode, then narrower / the width / wider, then AGC. */
+static tui_rect s_rx_key[FM_RX_COUNT];
+static tui_rect s_flt_key[3];
+static tui_rect s_agc_key;
+/* Portrait: the strip's three rows and the filter's three. */
+#define RX_STRIP_ROWS 6
 static tui_rect s_quick_rect;
 static tui_rect s_step_box[N_STEP];
 static tui_rect s_step_down[N_STEP], s_step_value[N_STEP], s_step_up[N_STEP];
@@ -1659,7 +1742,7 @@ static const char *freqs_mode(void)
 {
     switch (FM.mode) {
     case FM_MODE_WFM:    return "WFM";
-    case FM_MODE_AM:     return hf_on() ? fm_hf_demod_label(fm_hf_get()->demod) : "AM";
+    case FM_MODE_AM:     return fm_hf_demod_label(fm_hf_get()->demod);   /* AM SAM USB LSB CW DSB */
     case FM_MODE_POCSAG: return "POCSAG";
     case FM_MODE_ACARS:  return "ACARS";
     case FM_MODE_APRS:   return "APRS";
@@ -1688,9 +1771,11 @@ static const ls_opt_t OPT_TONE[] = {
 static const ls_opt_ctx_t CTX_TONE = {
     .name = "TONE", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TONE)
 };
+/* NFM's filter, the same one the strip's FILTER keys move (fm_rx: 12.5 kHz
+   first), so it is remembered and the screen and this row agree. */
 static const char *const LR_CHANNELS[] = { "12.5 kHz", "25 kHz" };
-static int o_lr_channel(const ls_opt_t *o) { (void)o; return FM.lr_channel_hz == 12500 ? 0 : 1; }
-static void o_set_lr_channel(const ls_opt_t *o, int value) { (void)o; FM.lr_channel_hz = value ? 25000 : 12500; }
+static int o_lr_channel(const ls_opt_t *o) { (void)o; return fm_rx_filter_index(FM_RX_NFM); }
+static void o_set_lr_channel(const ls_opt_t *o, int value) { (void)o; fm_rx_set_filter_index(FM_RX_NFM, value); }
 /* SSTV listens on NFM, AM and the HF chain's USB/LSB alike. */
 #define OPT_SSTV { .label = "SSTV PICTURES", .kind = LS_OPT_TOGGLE, .get = fm_sstv_opt_get, \
                    .set = fm_sstv_opt_set }
@@ -1714,11 +1799,19 @@ static const char *hf_only(const ls_opt_t *o)
     (void)o;
     return hf_on() ? NULL : "below 30 MHz, or SSB/CW";
 }
-static const char *const HF_DEMODS[] = { "AM", "SAM", "USB", "LSB", "CW" };
+/* One name a demod, FM_HF_DEMOD_COUNT of them: DEMOD's .n reads this far. */
+static const char *const HF_DEMODS[FM_HF_DEMOD_COUNT] = { "AM", "SAM", "USB", "LSB", "CW", "DSB" };
 static int o_hf_demod(const ls_opt_t *o) { (void)o; return fm_hf_get()->demod; }
 static void o_set_hf_demod(const ls_opt_t *o, int v) { (void)o; fm_hf_set_demod(v); }
-static int o_hf_narrow(const ls_opt_t *o) { (void)o; return fm_hf_get()->narrow; }
-static void o_set_hf_narrow(const ls_opt_t *o, int v) { (void)o; fm_hf_set_narrow(v != 0); }
+/* FILTER: the demod's own list of widths, narrowest first. Every one of the
+   AM family has HF_FILTERS of them (fm_hf.c). */
+#define HF_FILTERS 6
+static int o_hf_filter(const ls_opt_t *o) { (void)o; return fm_rx_filter_index(fm_rx_of_demod(fm_hf_get()->demod)); }
+static void o_set_hf_filter(const ls_opt_t *o, int v)
+{
+    (void)o;
+    fm_rx_set_filter_index(fm_rx_of_demod(fm_hf_get()->demod), v);
+}
 static void o_show_hf_filter(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
@@ -1726,6 +1819,9 @@ static void o_show_hf_filter(const ls_opt_t *o, char *out, size_t n)
     if (w < 1000) snprintf(out, n, "%u Hz", (unsigned)w);
     else snprintf(out, n, "%u.%u kHz", (unsigned)(w / 1000), (unsigned)(w % 1000 / 100));
 }
+static const char *const CW_SIDES[] = { "UPPER", "LOWER" };
+static int o_cw_side(const ls_opt_t *o) { (void)o; return fm_hf_get()->cw_lower ? 1 : 0; }
+static void o_set_cw_side(const ls_opt_t *o, int v) { (void)o; fm_hf_set_cw_lower(v != 0); }
 static const char *const HF_AGCS[] = { "FAST", "SLOW", "OFF" };
 static int o_hf_agc(const ls_opt_t *o) { (void)o; return fm_hf_get()->agc; }
 static void o_set_hf_agc(const ls_opt_t *o, int v) { (void)o; fm_hf_set_agc(v); }
@@ -1760,6 +1856,8 @@ static const ls_opt_t OPT_HF_MORE[] = {
     { .label = "CW PITCH", .kind = LS_OPT_LEVEL, .step = 10, .num = o_hf_pitch,
       .set_num = o_set_hf_pitch, .lo = FM_HF_PITCH_MIN_HZ, .hi = FM_HF_PITCH_MAX_HZ,
       .unit = "Hz the CW carrier is heard at", .why_not = cw_only },
+    { .label = "CW SIDE", .kind = LS_OPT_CYCLE, .names = CW_SIDES, .n = 2,
+      .get = o_cw_side, .set = o_set_cw_side, .why_not = cw_only, .step = 1 },
 };
 static const ls_opt_ctx_t CTX_HF_MORE = {
     .name = "HF", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HF_MORE)
@@ -1786,8 +1884,8 @@ static const ls_opt_t OPT_AM[] = {
 /* HF: what is changed while tuning first, the rest a level down. */
 static const ls_opt_t OPT_HF[] = {
     OPT_HF_DEMOD,
-    { .label = "FILTER", .kind = LS_OPT_TOGGLE, .get = o_hf_narrow, .set = o_set_hf_narrow,
-      .show = o_show_hf_filter, .why_not = hf_only },
+    { .label = "FILTER", .kind = LS_OPT_CYCLE, .n = HF_FILTERS, .get = o_hf_filter,
+      .set = o_set_hf_filter, .show = o_show_hf_filter, .why_not = hf_only, .step = 1 },
     { .label = "CLARIFIER", .kind = LS_OPT_LEVEL, .step = FM_HF_RIT_STEP_HZ,
       .num = o_hf_rit, .set_num = o_set_hf_rit, .show = o_show_hf_rit,
       .lo = -FM_HF_RIT_MAX_HZ, .hi = FM_HF_RIT_MAX_HZ,
@@ -1897,7 +1995,12 @@ static int draw_controls(tui_surface *sf, tui_rect area, bool vfo)
     }
     CTL(CTL_LOCK, {"LOCK", locked, 'k', lakeshark_fm_frequency_locked(), false, false});
     buttons[s_ctl_n] = ls_rsel_button(fm_job()); s_ctl_id[s_ctl_n++] = CTL_RADIO;
-    if (opts) { buttons[s_ctl_n] = ls_opt_button(fm_options()); s_ctl_id[s_ctl_n++] = CTL_OPTIONS; }
+    if (opts) {
+        buttons[s_ctl_n] = ls_opt_button(fm_options());
+        /* Landscape's ten-key row: MODE already names the mode. */
+        if (wide && !vfo) buttons[s_ctl_n].value = NULL;
+        s_ctl_id[s_ctl_n++] = CTL_OPTIONS;
+    }
     CTL(CTL_CALLS, {"CALLS", NULL, '5', false, false, false});
     CTL(CTL_HERE, {"HERE", ls_here_count(&HERE), '7', false, false, false});
     CTL(CTL_MUTE, {"MUTE", audio_is_muted() ? "ON" : "OFF", 'b', audio_is_muted(), false, false});
@@ -2042,7 +2145,7 @@ static void lcd_rail(tui_surface *sf, tui_rect r, int x0, int y, int iw)
     const bool tone = FM.mode == FM_MODE_LISTEN && FM.tone_show &&
                       FM.tone_detected.selection != 0;
     const ls_radio_chip_t left[] = {
-        { mode_word(), true, hf_on() ? TUI_MAGENTA : TUI_YELLOW },
+        { mode_word(), true, rx_now() >= 0 ? RX_HUE[rx_now()] : TUI_YELLOW },
         { radio.value, true, TUI_BLUE }
     };
     const ls_radio_chip_t right[] = {
@@ -2467,6 +2570,222 @@ static void draw_keypad(tui_surface *sf, tui_rect area)
                      s_freq_key, s_freq_action);
 }
 
+/* ===================================================== THE MODE STRIP == */
+
+/* MODE AND FILTER ON THE FACE, NOT IN A MENU.
+
+   A receiver's mode switch is on its front panel: the eight demodulators sit
+   in a row under TUNE, the one in use lit, and a tap changes mode on the
+   frequency the dial is on. Under them the filter - the width in the middle
+   (a tap lists them all), narrower and wider either side, held at the ends -
+   and AGC. A key the radio in use cannot act on is drawn grey, and the
+   width it shows says why ("FIXED": the SDR's NFM channel is one width). */
+
+static bool lr_in_use(void) { return !fm_gain_live(); }
+
+/* NULL where the filter can move. */
+static const char *filter_why_not(int rx)
+{
+    if (rx < 0) return "no filter in this mode";
+    if (fm_rx_filter_count(rx) < 2) return "one width";
+    if (rx == FM_RX_NFM && !lr_in_use()) return "fixed on the SDR";
+    return NULL;
+}
+
+/* AGC is the HF demodulator's: the whole AM family, except plain AM on the
+   LR2021, which runs the chip path's own AM detector. */
+static bool agc_live(int rx)
+{
+    return rx >= FM_RX_AM && !(rx == FM_RX_AM && lr_in_use());
+}
+
+static void filter_step(int direction)
+{
+    const int rx = rx_now();
+    if (!filter_why_not(rx)) fm_rx_filter_move(rx, direction);
+}
+
+/* The F key: one wider, and from the widest back to the narrowest. */
+static void filter_cycle(void)
+{
+    const int rx = rx_now();
+    if (filter_why_not(rx)) return;
+    const int n = fm_rx_filter_count(rx);
+    fm_rx_set_filter_index(rx, (fm_rx_filter_index(rx) + 1) % n);
+}
+
+static void filter_picked(int index)
+{
+    const int rx = rx_now();
+    if (index >= 0 && !filter_why_not(rx)) fm_rx_set_filter_index(rx, index);
+}
+
+static void open_filter_picker(void)
+{
+    const int rx = rx_now();
+    if (filter_why_not(rx)) return;
+    char title[24];
+    snprintf(title, sizeof(title), "%s FILTER", fm_rx_label_now(rx));
+    ls_picker_open(title, filter_picked);
+    const int n = fm_rx_filter_count(rx), cur = fm_rx_filter_index(rx);
+    for (int i = 0; i < n; ++i) {
+        char w[16];
+        fm_rx_filter_label(fm_rx_filter_at(rx, i), w, sizeof(w));
+        ls_picker_add(w, i == cur ? "selected" : i == 0 ? "narrowest" : i == n - 1 ? "widest" : "");
+    }
+}
+
+/* The G key and the AGC key: FAST, SLOW, OFF and round. */
+static void agc_cycle(void)
+{
+    if (agc_live(rx_now())) fm_hf_set_agc((fm_hf_get()->agc + 1) % 3);
+}
+
+static void filter_word(int rx, char *out, size_t n)
+{
+    if (rx < 0) snprintf(out, n, "--");
+    else if (rx == FM_RX_NFM && !lr_in_use()) snprintf(out, n, "FIXED");
+    else fm_rx_filter_label(fm_rx_filter_hz(rx), out, n);
+}
+
+static void agc_word(int rx, char *out, size_t n)
+{
+    if (agc_live(rx)) snprintf(out, n, "AGC %s", fm_hf_agc_label(fm_hf_get()->agc));
+    else snprintf(out, n, "AGC --");
+}
+
+/* A key as draw_key draws it, or, where it cannot act, grey with its words
+   dim: still there to read, plainly not there to press. */
+static void rx_key(tui_surface *sf, tui_rect k, const char *cap, uint8_t hue,
+                   bool on, bool live)
+{
+    draw_key(sf, k, cap, 0, live ? hue : (TUI_BLACK | TUI_BRIGHT), live && on);
+    if (live || ls_tui_compact() || k.w < 3 || k.h < 1) return;
+    cap = ls_tr(cap);
+    const int n = (int)strlen(cap);
+    tui_put_str(sf, k, k.x + (k.w - n) / 2, k.y + (k.h - 1) / 2, cap, LS_ATTR_DIM);
+}
+
+static void draw_rx_modes(tui_surface *sf, tui_rect r)
+{
+    const int rx = rx_now();
+    for (int i = 0; i < FM_RX_COUNT; ++i) {
+        const int x0 = r.x + r.w * i / FM_RX_COUNT, x1 = r.x + r.w * (i + 1) / FM_RX_COUNT;
+        const tui_rect k = tui_rect_make(x0, r.y, x1 - x0 - 1, r.h);
+        s_rx_key[i] = k;
+        draw_key(sf, k, fm_rx_label_now(i), 0, RX_HUE[i], i == rx);
+        /* The mode in use is lit, a lamp across the key's middle row: a
+           heavier field alone did not tell it from its neighbours. */
+        if (i != rx || ls_tui_compact() || k.w < 3 || k.h < 1) continue;
+        const char *cap = ls_tr(fm_rx_label_now(i));
+        const int y = k.y + (k.h - 1) / 2;
+        const uint8_t lit = TUI_ATTR(TUI_BLACK, RX_HUE[i] | TUI_BRIGHT);
+        for (int c = k.x; c < k.x + k.w; ++c) tui_put_char(sf, k, c, y, ' ', lit);
+        tui_put_str(sf, k, k.x + (k.w - (int)strlen(cap)) / 2, y, cap, lit);
+    }
+}
+
+/* < WIDTH > and, where there is room, AGC beside them. */
+static void draw_rx_filter(tui_surface *sf, tui_rect r, bool agc)
+{
+    const int rx = rx_now();
+    const bool live = !filter_why_not(rx);
+    const uint8_t hue = rx >= 0 ? RX_HUE[rx] : TUI_WHITE;
+    const int at = rx >= 0 ? fm_rx_filter_index(rx) : 0;
+    const int n = rx >= 0 ? fm_rx_filter_count(rx) : 0;
+    const int aw = agc ? r.w * 3 / 10 : 0;
+    const int fw = r.w - aw;
+    const int kw = fw >= 30 ? 7 : fw >= 18 ? 5 : 4;
+    s_flt_key[0] = tui_rect_make(r.x, r.y, kw - 1, r.h);
+    s_flt_key[1] = tui_rect_make(r.x + kw, r.y, fw - 2 * kw - 1, r.h);
+    s_flt_key[2] = tui_rect_make(r.x + fw - kw, r.y, kw - 1, r.h);
+    char w[16], cap[32];
+    filter_word(rx, w, sizeof(w));
+    if (s_flt_key[1].w >= (int)strlen(w) + 9) snprintf(cap, sizeof(cap), "FILTER %s", w);
+    else snprintf(cap, sizeof(cap), "%s", w);
+    rx_key(sf, s_flt_key[0], "<", hue, false, live && at > 0);
+    rx_key(sf, s_flt_key[1], cap, hue, false, live);
+    rx_key(sf, s_flt_key[2], ">", hue, false, live && at < n - 1);
+    s_agc_key = tui_rect_make(0, -1, 0, 0);
+    if (aw > 0) {
+        s_agc_key = tui_rect_make(r.x + fw + 1, r.y, aw - 1, r.h);
+        char a[16];
+        agc_word(rx, a, sizeof(a));
+        rx_key(sf, s_agc_key, a, TUI_WHITE, false, agc_live(rx));
+    }
+}
+
+/* Landscape: the strip beside TUNE, a title row over three-row keys. */
+static void draw_rx_wide(tui_surface *sf, tui_rect r)
+{
+    if (r.w < 40 || r.h < 4) return;
+    const int fw = r.w * 3 / 10;
+    const uint8_t title = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    tui_put_str(sf, r, r.x, r.y, ls_tr("MODE  D NEXT"), title);
+    tui_put_str(sf, r, r.x + r.w - fw, r.y, ls_tr("FILTER  F"), title);
+    draw_rx_modes(sf, tui_rect_make(r.x, r.y + 1, r.w - fw - 1, r.h - 1));
+    draw_rx_filter(sf, tui_rect_make(r.x + r.w - fw, r.y + 1, fw, r.h - 1), false);
+}
+
+/* The desk: one row of one-row keys, as its TUNE row is. */
+static void draw_rx_row(tui_surface *sf, tui_rect r)
+{
+    const int rx = rx_now();
+    const bool live = !filter_why_not(rx);
+    const int at = rx >= 0 ? fm_rx_filter_index(rx) : 0;
+    const int n = rx >= 0 ? fm_rx_filter_count(rx) : 0;
+    const uint8_t title = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    int x = r.x;
+    tui_put_str(sf, r, x, r.y, ls_tr("MODE"), title);
+    x += (int)strlen(ls_tr("MODE")) + 1;
+    for (int i = 0; i < FM_RX_COUNT; ++i) {
+        const ls_btn_t b = { .label = fm_rx_label_now(i), .on = i == rx };
+        const int w = ls_key1_draw(sf, r, x, r.y, &b, false);
+        s_rx_key[i] = tui_rect_make(x, r.y, w, 1);
+        x += w + 1;
+    }
+    x += 1;
+    tui_put_str(sf, r, x, r.y, ls_tr("FILTER"), title);
+    x += (int)strlen(ls_tr("FILTER")) + 1;
+    char w[16], a[16];
+    filter_word(rx, w, sizeof(w));
+    agc_word(rx, a, sizeof(a));
+    const ls_btn_t keys[4] = {
+        { .label = "<", .dim = !(live && at > 0) },
+        { .label = w, .dim = !live },
+        { .label = ">", .dim = !(live && at < n - 1) },
+        { .label = a, .dim = !agc_live(rx) },
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (i == 3) x += 1;
+        /* AGC whole or not at all: a small window keeps it in OPTIONS. */
+        if (i == 3 && x + ls_key1_width(&keys[i]) > r.x + r.w) break;
+        const int kw = ls_key1_draw(sf, r, x, r.y, &keys[i], false);
+        const tui_rect k = tui_rect_make(x, r.y, kw, 1);
+        if (i < 3) s_flt_key[i] = k; else s_agc_key = k;
+        x += kw + 1;
+    }
+}
+
+/* A tap on the strip or the filter keys; false off them. */
+static bool rx_touch(int col, int row)
+{
+    for (int i = 0; i < FM_RX_COUNT; ++i)
+        if (tui_rect_contains(s_rx_key[i], col, row)) { choose_rx(i); return true; }
+    if (tui_rect_contains(s_flt_key[0], col, row)) { filter_step(-1); return true; }
+    if (tui_rect_contains(s_flt_key[1], col, row)) { open_filter_picker(); return true; }
+    if (tui_rect_contains(s_flt_key[2], col, row)) { filter_step(1); return true; }
+    if (tui_rect_contains(s_agc_key, col, row)) { agc_cycle(); return true; }
+    return false;
+}
+
+static void rx_strip_forget(void)
+{
+    for (int i = 0; i < FM_RX_COUNT; ++i) s_rx_key[i] = tui_rect_make(0, -1, 0, 0);
+    for (int i = 0; i < 3; ++i) s_flt_key[i] = tui_rect_make(0, -1, 0, 0);
+    s_agc_key = tui_rect_make(0, -1, 0, 0);
+}
+
 static uint32_t tune_frequency(void) { return FM.freq_hz; }
 /* Not EXT_RAM_BSS_ATTR: that section is zeroed at boot and drops the callbacks. */
 static ls_radio_tune_t s_tune = {
@@ -2484,18 +2803,39 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
     memset(s_step_value, 0, sizeof(s_step_value));
     memset(s_step_bar, 0, sizeof(s_step_bar));
     memset(s_tune.keys, 0, sizeof(s_tune.keys));
+    rx_strip_forget();
     if (s_freq_keyboard) { draw_keypad(sf, area); return; }
     /* Five-row keys leave three filled rows between their rules. Shorten
        the lower cards' bar travel to pay for the portrait TUNE enclosure. */
     const bool compact = ls_tui_compact();
     const int tune_h = compact ? 1 : ls_tui_is_wide() ? TUNE_ROWS_WIDE : 7;
-    ls_radio_tune_draw(&s_tune, sf, tui_rect_make(area.x, area.y, area.w, tune_h));
+    tui_rect tune_r = tui_rect_make(area.x, area.y, area.w, tune_h);
+    /* Landscape: MODE and FILTER share TUNE's rows, on its right. TUNE's
+       five keys keep a third of the width, which still fits the step. */
+    if (!compact && ls_tui_is_wide() && area.w >= 90) {
+        tune_r.w = area.w / 3;
+        draw_rx_wide(sf, tui_rect_make(area.x + tune_r.w + 1, area.y,
+                                       area.w - tune_r.w - 1, tune_h));
+    }
+    ls_radio_tune_draw(&s_tune, sf, tune_r);
     /* The row of air under TUNE is the last thing landscape gives the glass
        (see draw): it goes before the cards drop under eight rows. */
     const int air = compact || (ls_tui_is_wide() && area.h < tune_h + 1 + 8) ? 0 : 1;
     area.y += tune_h + air; area.h -= tune_h + air;
     memset(s_freq_key, 0, sizeof(s_freq_key));
     memset(s_freq_action, 0, sizeof(s_freq_action));
+    /* The desk: the strip is a row of its own under TUNE's. */
+    if (compact && area.h >= 2) {
+        draw_rx_row(sf, tui_rect_make(area.x, area.y, area.w, 1));
+        area.y++; area.h--;
+    }
+    /* Portrait: the strip and the filter under TUNE, while what is left
+       still holds the one-line controls; the cards give up the rows. */
+    if (!compact && !ls_tui_is_wide() && area.h - RX_STRIP_ROWS >= 9) {
+        draw_rx_modes(sf, tui_rect_make(area.x + 1, area.y, area.w - 2, 3));
+        draw_rx_filter(sf, tui_rect_make(area.x + 1, area.y + 3, area.w - 2, 3), true);
+        area.y += RX_STRIP_ROWS; area.h -= RX_STRIP_ROWS;
+    }
 
     if (ls_tui_is_wide() || compact) {
         int h = area.h;
@@ -2611,6 +2951,7 @@ static bool step_touch(int col, int row)
        where it went down: the drag already set the value. */
     if (ls_slider_drag_tap_is_lift(&s_step_drag)) return true;
     if (ls_radio_tune_touch(&s_tune, col, row)) return true;
+    if (rx_touch(col, row)) return true;
     for (int i = 0; i < N_STEP; i++) {
         const tui_rect b = s_step_box[i];
         if (b.h <= 0 || row < b.y || row >= b.y + b.h ||
@@ -2853,7 +3194,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
               "E mode  T tune  K lock  N band  W sweep  R radio  0 scanner"):
              "LEFT/RIGHT tune  UP/DOWN controls  M details  R radio",
              ls_opt_count(fm_options()) ? "  O options" : "");
-    if (s_details && s_page == 0) LS_SNPUTS(t_scr_fm_left_right_step_seek, s_hint, sizeof(s_hint), "LEFT/RIGHT step  ,/. seek  / STEP  T freq  O options");
+    if (s_details && s_page == 0) LS_SNPUTS(t_scr_fm_left_right_step_seek, s_hint, sizeof(s_hint), "LEFT/RIGHT step  D mode  F filter  / STEP  ,/. seek");
     if (s_details && s_page == 0 && scan_engine_active())
         LS_SNPUTS(t_scr_fm_n_next_k_skip, s_hint, sizeof(s_hint), "N next K skip H hold/resume X stop ,/. seek / STEP");
     if (FM.lr_iq_active && s_page != 0) LS_SNPRINTF(t_scr_fm_lr_iq_lost_lu_3, s_hint, sizeof(s_hint), "LR IQ lost >=%lu / gaps %lu / audio drops %lu",
@@ -2953,8 +3294,9 @@ static void draw_body(tui_surface *sf, tui_rect area)
         /* Short landscape panes still need the deck: seven glass rows
            suffice when the meter stays in the frequency column. */
         const int lcd_min  = compact ? 5 : wide ? 7 : 12;
-        /* Desk: a tune row and a slider row, or the frequency field. */
-        const int deck_min = compact ? 4 : wide ? 11 : 23;   /* desk: two rows in a group box */
+        /* Desk: a tune row, the mode strip and a slider row, or the
+           frequency field. */
+        const int deck_min = compact ? 5 : wide ? 11 : 23;   /* desk: three rows in a group box */
         int lcd_h = compact ? body.h - deck_min
                   : wide ? (body.h < 19 ? 7 : 8)
                          : (s_freq_keyboard ? 14 : body.h * 7 / 20);
@@ -3146,6 +3488,15 @@ static bool key_in(ls_tk_t k, char ch)
         if (ch == 'v' || ch == 'V') { open_volume_entry(); return true; }
         if (ch == 'q' || ch == 'Q') { open_squelch_entry(); return true; }
         if (ch == 'w' || ch == 'W') { toggle_sweep(); return true; }
+        /* The strip's keys: D the next mode (shift D the one before), F the
+           next filter width round to the narrowest (shift F one narrower),
+           G the AGC. Not on SPECTRUM, whose F G H are the waterfall's. */
+        if (s_page != 2) {
+            if (ch == 'd' || ch == 'D') { rx_cycle(ch == 'd' ? 1 : -1); return true; }
+            if (ch == 'f') { filter_cycle(); return true; }
+            if (ch == 'F') { filter_step(-1); return true; }
+            if (ch == 'g' || ch == 'G') { agc_cycle(); return true; }
+        }
         if (ch == 't' || ch == 'T') {
             if (s_page == 0) {
                 scan_engine_stop(); freq_entry_clear(); s_freq_invalid = false;
@@ -3184,6 +3535,9 @@ static bool key_in(ls_tk_t k, char ch)
         return true;
     case LS_TK_ENTER:
         return s_page == 1 && rx_pages_key(&s_pv, &FM_PAGES, k);
+    case LS_TK_CHAR:
+        if (s_page == 1 && (ch == 'z' || ch == 'Z')) { s_pv.full = !s_pv.full; return true; }
+        return false;
     default: return false;
     }
 }
@@ -3263,6 +3617,9 @@ static void fm_menu_build(int which)
     ls_dui_menu_begin(m);
     if (which == 0) {
         ls_dui_menu_item(m, "Mode...", "E", 'e', 0);
+        ls_dui_menu_item(m, "Next mode", "D", 'd', 0);
+        ls_dui_menu_item(m, "Next filter width", "F", 'f', filter_why_not(rx_now()) ? LS_DUI_OFF : 0);
+        ls_dui_menu_item(m, "AGC fast / slow / off", "G", 'g', agc_live(rx_now()) ? 0 : LS_DUI_OFF);
         ls_dui_menu_item(m, "Band...", "N", 'n', 0);
         ls_dui_menu_item(m, "Radio...", "R", 'r', 0);
         ls_dui_menu_rule(m);
@@ -3396,9 +3753,12 @@ static bool touch(int col, int row)
 }
 
 const ls_tui_screen_t ls_scr_fm = {
-    /* the VFO, the sweep and the pager pages are all this receiver. */
+    /* the VFO, the sweep and the pager pages are all this receiver. The
+       firmware's mode (`radio`), the app's id "fm" and its settings keep the
+       old name; what the user reads is RECEIVER - not RADIO, which is the
+       hardware picker on R. */
     .radio = "FM",
-    .name = "FM",
+    .name = "RECEIVER",
     .hint = s_hint,
     .enter = enter,
     .leave = leave,

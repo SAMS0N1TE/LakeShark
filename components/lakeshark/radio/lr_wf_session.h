@@ -51,6 +51,7 @@ bool lr_wf_wide_on(void);
  * not apply. Gain is the chip's AGC. Off, runs are narrow unless wide is on.
  * A radio that refuses the program drops back to those for the boot. */
 void lr_wf_set_wide_chip(bool on);
+void lr_wf_chip_retry(void);
 bool lr_wf_wide_chip_on(void);
 /* A run of the shared session now would be wide: WIDE I/Q, or chip wide
    that the radio has not refused. What P25 follows. */
