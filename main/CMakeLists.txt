@@ -22,7 +22,7 @@ if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/private_console.cpp)
 endif()
 
 idf_component_register(
-    SRCS headless_main.c compact_ui.cpp sx1262_console.cpp ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_official.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c ls_netcon.c
+    SRCS headless_main.c compact_ui.cpp sx1262_console.cpp ${LS_PRIVATE_SRC} ls_wifi.c ls_wifi_sta_core.c ls_wireless.c ls_sweep_runtime.c ls_ota.c ls_fetch.c ls_packs.c ls_p25_packs.c ls_hub.c ls_official.c ls_report.c ls_locker.c ls_chat.c ls_c6_update.c ls_c6_core.c ls_hosted_promisc.c flipper_link.c flipper_link_telemetry.c flipper_link_aux.c ${LS_BLE_SRC} bsod.c ls_hosted_board.c panic_crumb.c cache_sync_lock.c console_lock.c console_fast.c ls_console_text.c ls_cast.c ls_netcon.c tab5_diag.c
     INCLUDE_DIRS .
     PRIV_REQUIRES ls_textpack console esp_driver_uart esp_driver_gpio esp_timer lakeshark apps meshcore espressif__esp_hosted
                   esp_eth esp_netif lwip esp_driver_jpeg esp_event esp_http_client app_update esp_app_format mbedtls nvs_flash spi_flash bt ${LS_BLE_REQ})
@@ -97,6 +97,16 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wformat -Wno-format-truncation)
 # modules its image is spiffs/ plus apps/<id>.lsm, staged by build_modules.py.
 if(CONFIG_LS_APP_MODULES)
     spiffs_create_partition_image(storage ${CMAKE_BINARY_DIR}/storage_root FLASH_IN_PROJECT DEPENDS ls_modules_gen)
+elseif(CONFIG_LS_C6_IMAGE_IN_STORAGE)
+    # spiffs/ plus the C6 radio firmware, for a C6 that left the factory with
+    # another ESP-Hosted build (ls_c6_update.c reads /spiffs/c6/ls_c6_net.bin).
+    set(ls_storage_dir ${CMAKE_BINARY_DIR}/storage_c6)
+    file(REMOVE_RECURSE ${ls_storage_dir})
+    file(COPY ${CMAKE_CURRENT_LIST_DIR}/../spiffs/ DESTINATION ${ls_storage_dir})
+    file(MAKE_DIRECTORY ${ls_storage_dir}/c6)
+    file(COPY_FILE ${CMAKE_CURRENT_LIST_DIR}/../c6_firmware/net/network_adapter.bin
+         ${ls_storage_dir}/c6/ls_c6_net.bin)
+    spiffs_create_partition_image(storage ${ls_storage_dir} FLASH_IN_PROJECT)
 else()
     spiffs_create_partition_image(storage ../spiffs FLASH_IN_PROJECT)
 endif()

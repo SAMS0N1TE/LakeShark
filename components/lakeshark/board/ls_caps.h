@@ -58,7 +58,7 @@
 
 /* Either kind of pin counts, the same way fixed the RF switch. */
 
-#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST)
+#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST) || defined(LS_BOARD_PIO_TOUCH_RST)
 #define LS_HAS_TOUCH         1
 #else
 #define LS_HAS_TOUCH         0
@@ -94,13 +94,29 @@
 #define LS_HAS_C6            0
 #endif
 
-/* The C6 runs the shipped two-slot ESP-Hosted image and can take an
-   application update over SDIO. Only this profile ships that layout. */
-#if LS_HAS_C6 && defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4 && \
-    defined(CONFIG_LS_C6_LINK) && CONFIG_LS_C6_LINK
+/* The C6 runs a two-slot ESP-Hosted image and can take an application
+   update over SDIO: the T-Display-P4, and boards whose vendor C6 build keeps
+   ESP-Hosted's default two-slot layout (LS_BOARD_C6_OTA). */
+#if LS_HAS_C6 && ((defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4) || \
+    defined(LS_BOARD_C6_OTA)) && defined(CONFIG_LS_C6_LINK) && CONFIG_LS_C6_LINK
 #define LS_HAS_C6_OTA        1
 #else
 #define LS_HAS_C6_OTA        0
+#endif
+
+/* Touch is the board's only input: a missing or silent controller is
+   probed and reopened (main/compact_ui.cpp touch_task). */
+#if defined(LS_BOARD_TOUCH_ONLY)
+#define LS_HAS_TOUCH_RECOVER 1
+#else
+#define LS_HAS_TOUCH_RECOVER 0
+#endif
+
+/* Boot-step marks and a heartbeat on the USB-C console (main/tab5_diag.c). */
+#if defined(LS_BOARD_USB_DIAG)
+#define LS_HAS_USB_DIAG      1
+#else
+#define LS_HAS_USB_DIAG      0
 #endif
 
 /* SDIO bus to the C6 / SD card. */

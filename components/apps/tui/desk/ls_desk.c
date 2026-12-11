@@ -44,7 +44,12 @@ __attribute__((weak)) bool ls_input_latency(int *p50_ms, int *p95_ms)
     return false;
 }
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
+#if defined(ESP_PLATFORM)
+#include "ls_board.h"
+#endif
+#if defined(ESP_PLATFORM) && defined(LS_BOARD_DESK_NAME)
+#define DK_BOARD LS_BOARD_DESK_NAME
+#elif defined(ESP_PLATFORM) && defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
 #define DK_BOARD "ESP32-P4-NANO"
 #elif defined(ESP_PLATFORM)
 #define DK_BOARD "ESP32-P4"

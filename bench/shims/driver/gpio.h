@@ -43,6 +43,7 @@ static inline esp_err_t gpio_pulldown_en(gpio_num_t gpio) { (void)gpio; return E
 static inline esp_err_t gpio_pulldown_dis(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
 
 esp_err_t gpio_config(const gpio_config_t *config);
+esp_err_t gpio_set_direction(gpio_num_t gpio, int mode);
 esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level);
 int gpio_get_level(gpio_num_t gpio);
 

@@ -181,6 +181,9 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if LS_HAS_USB_DIAG
+#include "tab5_diag.h"
+#endif
 
 /* Single writer: the TUI owns the rings. The console's existing command lock
  * serializes requests; release/acquire transfers ownership of the snapshot.
@@ -203,7 +206,11 @@ static void tui_perf_service()
     __atomic_store_n(&s_perf_request, 0, __ATOMIC_RELEASE);
 }
 
-static int s_rotation;
+/* A board can start landscape (the Tab5 is held sideways); a saved turn wins. */
+#ifndef LS_BOARD_DEFAULT_ROTATION
+#define LS_BOARD_DEFAULT_ROTATION 0
+#endif
+static int s_rotation = LS_BOARD_DEFAULT_ROTATION;
 static bool s_touch_ok;
 #define TOUCH_TASK_STACK_BYTES 3072
 /* USB/Wi-Fi startup leaves enough internal RAM in aggregate but not always a
@@ -251,6 +258,11 @@ static uint32_t s_idle_busy_last;
    them past a second is logged once, with how long it lasted. */
 static volatile uint32_t s_touch_run_max_ms;
 static volatile int64_t s_touch_last_ok_us;
+#if LS_HAS_TOUCH_RECOVER
+/* Touch is the board's only input: a controller missing at start is probed
+   again every 2 s, and one that stops answering for 1 s is reopened. */
+#define TOUCH_RECOVER 1
+#endif
 static void touch_task(void *)
 {
     TouchSample sample={};
@@ -259,8 +271,25 @@ static void touch_task(void *)
     int64_t last_ok=0;
     int64_t run_from=0;
     bool run_logged=false;
+#ifdef TOUCH_RECOVER
+    int64_t last_probe=0;
+    unsigned fails=0, reopens=0;
+#endif
     for(;;) {
         const int64_t now=esp_timer_get_time();
+#ifdef TOUCH_RECOVER
+        if(!s_touch_ok) {
+            if(now-last_probe>=2000000) {
+                last_probe=now;
+                if(ls_touch_init()==ESP_OK) {
+                    s_touch_ok=true;
+                    ESP_LOGI("tdp_ui","touch: found at %d s",(int)(now/1000000));
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+#endif
         const unsigned errors=ls_touch_bus_errors();
         bool ok=ls_touch_read(&sample.x,&sample.y,&sample.pressed);
         if(ls_touch_bus_errors()==errors) {
@@ -278,6 +307,18 @@ static void touch_task(void *)
                 run_logged=true;
             }
         }
+#ifdef TOUCH_RECOVER
+        if(ok) fails=0;
+        else if(++fails>=100) {
+            fails=0;
+            if(reopens<1000) reopens++;
+            if(reopens<=5 || reopens%100==0)
+                ESP_LOGW("tdp_ui","touch: no answer for 1 s, reopening (%u)",reopens);
+            ls_touch_close();
+            s_touch_ok=false;
+            last_probe=now;
+        }
+#endif
         if(ok) last_ok=now;
         else sample.pressed=was && now-last_ok<=250000;
         sample.received=now;
@@ -1552,7 +1593,11 @@ static bool tui_session(void)
        edge of perceptible - it fires on every control in the interface, and
        a tick you notice becomes a tick you resent. */
     ls_tui_set_tap_cb([] { ls_haptic_play(LS_HAPTIC_TICK); });
+#ifdef TOUCH_RECOVER
+    ls_tui_touch_set_source(tui_touch_source);   /* touch may come up later */
+#else
     ls_tui_touch_set_source(s_touch_ok ? tui_touch_source : nullptr);
+#endif
     /* Front-end warnings (bias-T on, amp forced) as banners. */
     ls_rffe_ui_init();
 
@@ -2552,9 +2597,15 @@ static void tui_stall_task(void *arg)
     (void)arg;
     uint32_t last_ui = 0, last_timer = 0;
     int ui_still = 0, timer_still = 0;
+#if LS_HAS_USB_DIAG
+    unsigned hb = 0;
+#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         const uint32_t beat = __atomic_load_n(&s_tui_beat, __ATOMIC_RELAXED);
+#if LS_HAS_USB_DIAG
+        if (++hb >= 10) { hb = 0; tab5_diag_beat(beat, ls_tui_screen_name(ls_tui_screen_current())); }
+#endif
         if (!s_tui_task || s_tui_stop || beat != last_ui) { last_ui = beat; ui_still = 0; }
         else ui_still++;
         const uint32_t tb = __atomic_load_n(&s_timer_beat, __ATOMIC_RELAXED);
@@ -2630,7 +2681,7 @@ void compact_ui_splash_early(void)
     if (ls_panel_start() != ESP_OK) return;     /* compact_ui_start tries again */
     nvs_handle_t h;
     if (nvs_open("compact_ui", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t r = 0; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
+        uint8_t r = LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
     }
     ls_panel_set_brightness(0);
     display_ctl_init();                 /* default level until settings load */
@@ -4846,14 +4897,19 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     StackType_t *touch_stack=(StackType_t *)heap_caps_malloc(TOUCH_TASK_STACK_BYTES,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!touch_stack) touch_stack=s_touch_stack;
-    if(s_touch_ok && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
+#ifdef TOUCH_RECOVER
+    const bool touch_task_wanted=true;
+#else
+    const bool touch_task_wanted=s_touch_ok;
+#endif
+    if(touch_task_wanted && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
             TOUCH_TASK_STACK_BYTES, nullptr, 2, touch_stack, &s_touch_tcb, 1)) {
         s_touch_ok=false; e=ESP_ERR_NO_MEM;
     }
     ESP_LOGI("tdp_ui","touch: %s",esp_err_to_name(e));
     nvs_handle_t h;
     if (nvs_open("compact_ui",NVS_READONLY,&h)==ESP_OK) {
-        uint8_t r=0; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
+        uint8_t r=LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
     }
     /* Dark until the TUI has a frame up, and lit on its first present,
        so the boot reads as deliberate. there is no longer an old
