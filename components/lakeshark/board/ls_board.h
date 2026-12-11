@@ -29,9 +29,14 @@
 #elif defined(CONFIG_LS_BOARD_P4_LCD_7B)
 #include "variants/p4_lcd_7b.h"
 #define LS_BOARD_SELECTED 1
-/* Its own update folder. */
+/* Its own update folder per P4 revision: no image runs on both. */
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
 #define LS_BOARD_OTA_DIR   "/p4lcd7b/"
 #define LS_BOARD_OTA_NAME  "ESP32-P4-WIFI6-Touch-LCD-7B"
+#else
+#define LS_BOARD_OTA_DIR   "/p4lcd7bv1/"
+#define LS_BOARD_OTA_NAME  "ESP32-P4-WIFI6-Touch-LCD-7B-V1"
+#endif
 #define LS_BOARD_DESK_NAME "ESP32-P4-WIFI6-Touch-LCD-7B"
 #elif defined(CONFIG_LS_BOARD_M5_TAB5)
 #include "variants/m5_tab5.h"

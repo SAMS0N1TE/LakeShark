@@ -41,6 +41,9 @@
    replaces any other version (ls_c6_update.c). */
 /* Touch is the only input. */
 #define LS_BOARD_TOUCH_ONLY      1
+/* Its own glass: the standard LakeShark shell, never the Desktop one
+   (a panel that fails to start serves the plain terminal). */
+#define LS_BOARD_BUILTIN_PANEL   1
 #define LS_BOARD_C6_OTA          1
 #define LS_BOARD_C6_VENDOR_FW    1
 
