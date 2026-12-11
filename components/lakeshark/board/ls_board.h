@@ -26,6 +26,20 @@
    the T-Display image. Boards without these use their edition's folder. */
 #define LS_BOARD_OTA_DIR   "/p4nano/"
 #define LS_BOARD_OTA_NAME  "ESP32-P4-NANO"
+#elif defined(CONFIG_LS_BOARD_P4_LCD_7B)
+#include "variants/p4_lcd_7b.h"
+#define LS_BOARD_SELECTED 1
+/* Its own update folder. */
+#define LS_BOARD_OTA_DIR   "/p4lcd7b/"
+#define LS_BOARD_OTA_NAME  "ESP32-P4-WIFI6-Touch-LCD-7B"
+#define LS_BOARD_DESK_NAME "ESP32-P4-WIFI6-Touch-LCD-7B"
+#elif defined(CONFIG_LS_BOARD_M5_TAB5)
+#include "variants/m5_tab5.h"
+#define LS_BOARD_SELECTED 1
+/* Its own update folder. */
+#define LS_BOARD_OTA_DIR   "/m5tab5/"
+#define LS_BOARD_OTA_NAME  "M5Stack-Tab5"
+#define LS_BOARD_DESK_NAME "M5Stack Tab5"
 #elif defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
 #include "variants/t_display_p4.h"
 #define LS_BOARD_SELECTED 1

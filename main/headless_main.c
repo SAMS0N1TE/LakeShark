@@ -95,6 +95,7 @@
 #include "ls_board.h"
 #include "ls_profile.h"
 #include "ls_pins.h"
+#include "ls_pio.h"
 #include "ls_vitals.h"
 #include "ls_sdcard.h"
 #include "ls_keypad.h"
@@ -117,6 +118,9 @@
 #include <math.h>
 /**/
 #include "ls_version.h"
+#if LS_HAS_USB_DIAG
+#include "tab5_diag.h"
+#endif
 #include "ls_cpu_busy.h"
 #include "ls_c6_update.h"
 
@@ -3598,6 +3602,10 @@ static bool console_start(bool full)
           .hint = LS_TXT(con_headless_main_c6_hint, "<0|1|up|ver|reset|release|update [path] [force]|status>"), .func = &cmd_c6 },
         { .command = "pin",    .help = "Add-on wiring: GPS, LoRa/LR2021, IMU, Flipper link pins (next boot)",
           .hint = "[set <key> <gpio|none> | imu <addr> | reset]", .func = &ls_pins_cmd },
+#if defined(LS_BOARD_PIO_ADDRS)
+        { .command = "pio",    .help = "Board I/O expanders: show every line, or drive one (bring-up)",
+          .hint = "[<chip> <bit> hi|lo|in|pu]", .func = &ls_pio_cmd },
+#endif
         { .command = "link",   .help = LS_TXT(con_headless_main_link_help, "Flipper serial head control"),
           .hint = LS_TXT(con_headless_main_link_hint, "[on|off|verbose <0|1>|baud <n>|tel <hz>|pins <rx> <tx>]"),
           .func = &cmd_link },
@@ -3706,6 +3714,9 @@ static bool console_start(bool full)
         ESP_LOGE(TAG, "console REPL would not start: %s", esp_err_to_name(serr));
         return false;
     }
+#if LS_HAS_USB_DIAG
+    tab5_diag_console(repl_cfg.prompt, CONSOLE_STACK_BYTES);
+#endif
     return true;
 }
 
@@ -3785,6 +3796,9 @@ void app_main(void)
     ls_link_ctl_register(&s_link_ctl);
     /* First, before anything that can fault. */
     const ls_safe_boot_t *boot = ls_safe_boot_begin();
+#if LS_HAS_USB_DIAG
+    tab5_diag_boot(boot->safe);
+#endif
     panic_crumb_boot();
     ls_trail_boot();
     ls_safe_boot_plan_t plan;
@@ -3838,6 +3852,9 @@ void app_main(void)
     /* Before storage, the codec, USB host or the co-processor: on a
        board whose rails live behind an I2C expander, none of those exist
        until this has run.  A no-op on every board that is hard-powered. */
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("board");
+#endif
     ls_board_hw_early_init();
 #if CONFIG_LS_LRB
     /* Radio B, the second LR2021 on SPI3: after the pins are loaded (its
@@ -3855,6 +3872,9 @@ void app_main(void)
        says the stored value is not a time. */
     ls_rtc_seed_system_time();
 
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("panel");
+#endif
     ls_panel_test_start();
     /* The splash from here on, with its progress line following the stages
        below, instead of a dark screen until compact_ui_start. */
@@ -3973,15 +3993,16 @@ void app_main(void)
         if (e == 0) {
             /**/
             esp_hosted_coprocessor_fwver_t v = { 0 };
+            bool line_skew = false;      /* another ESP-Hosted major.minor */
             if (esp_hosted_get_coprocessor_fwversion(&v) == 0) {
                 snprintf(s_c6_fw, sizeof(s_c6_fw), "%lu.%lu.%lu",
                          (unsigned long)v.major1, (unsigned long)v.minor1,
                          (unsigned long)v.patch1);
                 /* Patch counts: 2.12.9 against 2.12.3 passed this and the
                    transport still framed packets differently. */
-                bool skew = ((uint32_t)ESP_HOSTED_VERSION_MAJOR_1 != v.major1 ||
-                             (uint32_t)ESP_HOSTED_VERSION_MINOR_1 != v.minor1 ||
-                             (uint32_t)ESP_HOSTED_VERSION_PATCH_1 != v.patch1);
+                line_skew = ((uint32_t)ESP_HOSTED_VERSION_MAJOR_1 != v.major1 ||
+                             (uint32_t)ESP_HOSTED_VERSION_MINOR_1 != v.minor1);
+                bool skew = line_skew || (uint32_t)ESP_HOSTED_VERSION_PATCH_1 != v.patch1;
                 ESP_LOGW(TAG, "C6 esp_hosted: host %d.%d.%d, co-processor %s%s",
                          ESP_HOSTED_VERSION_MAJOR_1, ESP_HOSTED_VERSION_MINOR_1,
                          ESP_HOSTED_VERSION_PATCH_1, s_c6_fw,
@@ -3997,6 +4018,14 @@ void app_main(void)
                honoured here rather than by stopping it afterwards, which
                would still have brought the radio up. */
             esp_err_t be = ESP_OK;
+#if defined(LS_BOARD_C6_VENDOR_FW)
+            /* The C6 still runs its vendor build: its Bluetooth transport
+               does not match this host's, and Wi-Fi must not wait on it.
+               The C6 update a minute from now brings both into step. */
+            if (line_skew) {
+                ESP_LOGW(TAG, "BLE waits for the C6 update (co-processor %s); Wi-Fi goes ahead", s_c6_fw);
+            } else
+#endif
             if (settings_peek_ble_at_boot()) {
                 be = ble_link_start();
                 ESP_LOGI(TAG, "BLE control head link: %s", esp_err_to_name(be));
@@ -4042,11 +4071,17 @@ void app_main(void)
 #endif
 #if defined(LS_BOARD_LORA_CS_GPIO)
     /* Reserve radio DMA buffers before USB enumeration consumes transient heap. */
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("lora");
+#endif
     esp_err_t lora_err = ls_lora_start();
     if (lora_err != ESP_OK)
         ESP_LOGW(TAG, "early LoRa initialization: %s", esp_err_to_name(lora_err));
 #endif
     ls_mesh_boot();
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("backend");
+#endif
     lakeshark_backend_start();
     /* The alert switches as stored. The notice path started with both on and
        nothing loaded them, so "Alert sound: off" or "Vibrate: off" in SETTINGS
@@ -4180,12 +4215,18 @@ void app_main(void)
         ESP_LOGI(TAG,"CELL sensors: GPS=%s IMU=%s",
                  esp_err_to_name(ls_gps_start()),esp_err_to_name(ls_imu_start()));
     }
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("console");
+#endif
     const bool console_up = console_start(true);
     /* Ethernet's DMA buffers come out of the same internal RAM the REPL needs:
        started before it, it left the console 3.3 KB short and the board deaf.
        So the console goes first, and a deferred console starts it later. */
     if (console_up) { ls_eth_start(); ls_lr_tcp_start(); ls_lr_bridge_start(); }
 #if LS_HAS_COMPACT_UI
+#if LS_HAS_USB_DIAG
+    tab5_diag_mark("ui");
+#endif
     esp_err_t ui_err=compact_ui_start(compact_mode_changed);
     if (ui_err!=ESP_OK) ESP_LOGE(TAG,"compact UI: %s",esp_err_to_name(ui_err));
 #endif
@@ -4199,6 +4240,9 @@ void app_main(void)
     /* Not healthy yet: the one-shot at LS_SAFE_HEALTHY_MS clears the
        startup fault counter, not the end of app_main. */
     ls_safe_stage(LS_SAFE_STAGE_RUNNING);
+#if LS_HAS_USB_DIAG
+    tab5_diag_running();
+#endif
     ls_safe_healthy_arm();
     if (!console_up && s_defer_q) atomic_store(&s_console_retry, true);
 }

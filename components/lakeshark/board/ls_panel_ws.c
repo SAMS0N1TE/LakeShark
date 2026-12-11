@@ -34,7 +34,17 @@
 #include "hal/mipi_dsi_ll.h"
 #include "nvs.h"
 #include "ls_panel_dsi_id.h"
+#if defined(LS_BOARD_PANEL_M5)
+#include "driver/ledc.h"
+#include "ls_board_hw.h"
+#include "ls_panel_m5_tables.h"
+#elif defined(LS_BOARD_PANEL_WS7B)
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "ls_panel_ws7b_tables.h"
+#else
 #include "ls_panel_ws_tables.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +55,7 @@ static const char *TAG = "panel";
 
 /* CTL_MCU: the adapter's MCU sets the panel up itself and no DSI command is
    sent, as the Pi kernel's panel-waveshare-dsi drives these. */
-typedef enum { CTL_NONE, CTL_JD9365, CTL_ILI9881C, CTL_HX8394, CTL_ST7701, CTL_ST7123, CTL_MCU } ctl_t;
+typedef enum { CTL_NONE, CTL_JD9365, CTL_ILI9881C, CTL_HX8394, CTL_ST7701, CTL_ST7123, CTL_MCU, CTL_M5, CTL_EK79007 } ctl_t;
 /* A: the TOUCH-A/B adapters (power 0x95, backlight 0x96 or 0x86).
    C: the rev-3-only DSI LCDs (power 0xC0.., backlight 0xAB inverted).
    RPI: panels that copy the official Raspberry Pi 7" display: an ATtiny at
@@ -55,8 +65,10 @@ typedef enum { CTL_NONE, CTL_JD9365, CTL_ILI9881C, CTL_HX8394, CTL_ST7701, CTL_S
    A_VCC: the A adapter's registers with the panel supply switched on first
    (0x94 bits 0-1, the high byte of the Pi kernel waveshare-panel-regulator's
    GPIO word), then IOVCC, AVDD, a reset pulse and the backlight enable in
-   0x95, the order panel-waveshare-dsi-v2 asks for them. */
-typedef enum { BRIDGE_A, BRIDGE_C, BRIDGE_RPI, BRIDGE_A_VCC } bridge_t;
+   0x95, the order panel-waveshare-dsi-v2 asks for them.
+   M5: a board's own panel with no adapter and a PWM backlight (the Tab5,
+   reset by its expander; the LCD-7B, reset on a GPIO). */
+typedef enum { BRIDGE_A, BRIDGE_C, BRIDGE_RPI, BRIDGE_A_VCC, BRIDGE_M5 } bridge_t;
 
 typedef struct {
     const char *name, *label;
@@ -83,6 +95,23 @@ typedef struct {
 #define T_SWX  { true,  true,  false }
 #define T_SWY  { true,  false, true  }
 
+#if defined(LS_BOARD_PANEL_M5)
+/* Tab5 panels, 720x1280, 2 lanes, timings from M5Tab5-UserDemo. */
+static const ws_panel_t CATALOG[] = {
+    { "ili9881c", "Tab5 ILI9881C + GT911", 720, 1280, 730, 60, 40, 140, 40,  4, 20,  20, CTL_M5, TBL(M5_ILI9881C), BRIDGE_M5, 0, T_ID, false },
+    { "st7123",   "Tab5 ST7123",           720, 1280, 965, 70,  2,  40, 40,  2,  8, 220, CTL_M5, TBL(M5_ST7123),   BRIDGE_M5, 0, T_ID, false },
+    /* ST7121: 900 Mbps as M5GFX sets for these units alone; the timings are
+       the same as M5GFX's. Touch and display share the chip (TDDI). */
+    { "st7121",   "Tab5 ST7121",           720, 1280, 900, 70,  2,  40, 40, 20, 24, 200, CTL_M5, TBL(M5_ST7121),   BRIDGE_M5, 0, T_ID, false },
+};
+#elif defined(LS_BOARD_PANEL_WS7B)
+/* The LCD-7B's built-in panel: 1000 Mbps x2, 52 MHz, timings from
+   esp_lcd_ek79007's 60 Hz config. The BSP's touch mirror and its 180 degree
+   rotation cancel: raw touch is native. */
+static const ws_panel_t CATALOG[] = {
+    { "ek79007", "7inch 1024x600 EK79007 + GT911", 1024, 600, 1000, 52, 10, 160, 160, 1, 23, 12, CTL_EK79007, TBL(WS7B_EK79007), BRIDGE_M5, 0, T_ID, false },
+};
+#else
 static const ws_panel_t CATALOG[] = {
     { "4a", "4-DSI-TOUCH-A", 480, 800, 500, 30, 12, 42, 42, 8, 2, 60, CTL_ST7701, TBL(WS_ST7701_4A), BRIDGE_A, 0x96, T_ID, false },
     { "10.1a", "10.1-DSI-TOUCH-A",   800, 1280, 1500, 80, 20,  20, 40,  4, 10, 30, CTL_JD9365,   TBL(WS_JD9365_101A), BRIDGE_A, 0x96, T_ID,  false },
@@ -118,6 +147,7 @@ static const ws_panel_t CATALOG[] = {
        mode. The lane rate is a starting point; 'panel mbps' tunes it. */
     { "4.3",   "4.3inch DSI LCD (Pi 7in protocol)", 800, 480, 650, 26, 2, 46, 1, 2, 21, 7, CTL_NONE, NOTBL, BRIDGE_RPI, 0x86, T_ID, false, 1 },
 };
+#endif
 #define N_PANELS (sizeof(CATALOG) / sizeof(CATALOG[0]))
 
 /* No glass at all: only a cell grid, so the TUI runs and its only
@@ -390,8 +420,40 @@ static esp_err_t tc358762_init(void)
     return ESP_OK;
 }
 
+#if defined(LS_BOARD_PANEL_M5) || defined(LS_BOARD_PANEL_WS7B)
+#ifndef LS_BOARD_LCD_BL_INVERT
+#define LS_BOARD_LCD_BL_INVERT 0
+#endif
+/* LEDC on the backlight pin, above hearing (M5GFX runs it at 44.1 kHz). */
+static esp_err_t m5_backlight(unsigned percent)
+{
+    static bool ready;
+    esp_err_t e;
+    if (!ready) {
+        const ledc_timer_config_t t = {
+            .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
+            .timer_num = LEDC_TIMER_2, .freq_hz = 25000, .clk_cfg = LEDC_AUTO_CLK,
+        };
+        if ((e = ledc_timer_config(&t)) != ESP_OK) return e;
+        const ledc_channel_config_t c = {
+            .gpio_num = LS_BOARD_LCD_BL_GPIO, .speed_mode = LEDC_LOW_SPEED_MODE,
+            .channel = LEDC_CHANNEL_2, .timer_sel = LEDC_TIMER_2, .duty = 0,
+            .flags.output_invert = LS_BOARD_LCD_BL_INVERT,
+        };
+        if ((e = ledc_channel_config(&c)) != ESP_OK) return e;
+        ready = true;
+    }
+    const uint32_t duty = (uint32_t)(percent > 100 ? 100 : percent) * 1023u / 100u;
+    if ((e = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2, duty)) != ESP_OK) return e;
+    return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_2);
+}
+#endif
+
 static esp_err_t bridge_brightness(const ws_panel_t *p, unsigned percent)
 {
+#if defined(LS_BOARD_PANEL_M5) || defined(LS_BOARD_PANEL_WS7B)
+    if (p->bridge == BRIDGE_M5) return m5_backlight(percent);
+#endif
     if (!s_bridge) return ESP_ERR_INVALID_STATE;
     const uint8_t v = (uint8_t)((percent * 255 + 50) / 100);
     if (p->bridge != BRIDGE_C) return bridge_write(p->bl_reg, v);
@@ -476,10 +538,17 @@ static void log_ids(const char *what, uint8_t a, uint8_t b, uint8_t c)
 static esp_err_t controller_init(const ws_panel_t *p)
 {
     static const uint8_t madctl = 0x00, colmod = 0x55;
+    esp_err_t e;
     if (p->ctl == CTL_MCU) return ESP_OK;                    /* the MCU did it */
-    esp_err_t e = tx(0x01, NULL, 0);                         /* software reset */
+    if (p->ctl == CTL_M5) {
+        /* Vendor list, then RGB order and 16-bit pixels. */
+        if ((e = send_table(p->table, p->table_len)) != ESP_OK) return e;
+        if ((e = tx(0x36, &madctl, 1)) != ESP_OK) return e;
+        return tx(0x3A, &colmod, 1);
+    }
+    e = tx(0x01, NULL, 0);                                   /* software reset */
     if (e != ESP_OK) return e;
-    vTaskDelay(pdMS_TO_TICKS(p->ctl == CTL_NONE || p->ctl == CTL_ST7123 ? 120 : 20));
+    vTaskDelay(pdMS_TO_TICKS(p->ctl == CTL_NONE || p->ctl == CTL_ST7123 || p->ctl == CTL_EK79007 ? 120 : 20));
     switch (p->ctl) {
     case CTL_ILI9881C: {
         static const uint8_t page1[] = { 0x98, 0x81, 0x01 }, page0[] = { 0x98, 0x81, 0x00 };
@@ -522,6 +591,8 @@ static esp_err_t controller_init(const ws_panel_t *p)
     }
     case CTL_MCU:
         return ESP_OK;
+    case CTL_M5:
+    case CTL_EK79007:              /* its table selects 2 lanes first; no COLMOD, as its driver */
     case CTL_ST7123:
         /* No preamble: the table unlocks the vendor pages (0x60 71 23 ..),
            locks them again and ends with sleep out and display on. The DSI
@@ -552,7 +623,8 @@ static esp_err_t bring_up(const ws_panel_t *p, unsigned mbps)
     if (!mbps) mbps = p->mbps;
     esp_err_t err;
 #define TRY(call) do { err = (call); if (err != ESP_OK) { ESP_LOGE(TAG, "%s: %s failed: %s", p->name, #call, esp_err_to_name(err)); goto fail; } } while (0)
-    if (bridge_open() != ESP_OK) {
+    const bool m5 = p->bridge == BRIDGE_M5;
+    if (!m5 && bridge_open() != ESP_OK) {
         ESP_LOGW(TAG, "%s saved, but nothing answers at 0x%02X: no panel on the DSI connector",
                  p->name, BRIDGE_ADDR);
         return ESP_ERR_NOT_FOUND;
@@ -563,7 +635,20 @@ static esp_err_t bring_up(const ws_panel_t *p, unsigned mbps)
         return ESP_ERR_NOT_SUPPORTED;
     }
 #endif
-    if (rpi) TRY(rpi_power_up());
+    if (m5) TRY(bridge_brightness(p, 0));                    /* PWM up, dark */
+#if defined(LS_BOARD_PANEL_WS7B) && defined(LS_BOARD_LCD_RST_GPIO)
+    if (m5) {
+        /* Held in reset by its pull-down until driven: low 10 ms, high,
+           then 120 ms before the first command. */
+        const gpio_config_t rst = { .pin_bit_mask = 1ULL << LS_BOARD_LCD_RST_GPIO, .mode = GPIO_MODE_OUTPUT };
+        TRY(gpio_config(&rst));
+        gpio_set_level((gpio_num_t)LS_BOARD_LCD_RST_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level((gpio_num_t)LS_BOARD_LCD_RST_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+#endif
+    else if (rpi) TRY(rpi_power_up());
     else TRY(bridge_power_up(p));
     esp_ldo_channel_config_t ldo = { .chan_id = 3, .voltage_mv = 2500 };
     TRY(esp_ldo_acquire_channel(&ldo, &s_ldo));
@@ -597,8 +682,8 @@ static esp_err_t bring_up(const ws_panel_t *p, unsigned mbps)
     /* Dark until the TUI's first frame is up and it sets a level. */
     (void)bridge_brightness(p, 0);
     if (rpi) (void)bridge_write(0x81, 0x04);                 /* PORTA: default orientation */
-    ESP_LOGI(TAG, "%s (Waveshare %s) %ux%u scanning, %u Mbps x%u, %u MHz",
-             p->name, p->label, p->w, p->h, mbps, lanes, p->dpi_mhz);
+    ESP_LOGI(TAG, "%s (%s %s) %ux%u scanning, %u Mbps x%u, %u MHz",
+             p->name, (m5 && p->ctl == CTL_M5) ? "M5Stack" : "Waveshare", p->label, p->w, p->h, mbps, lanes, p->dpi_mhz);
     return ESP_OK;
 fail:
     release_all();
@@ -641,6 +726,36 @@ static esp_err_t virtual_up(void)
     return s_result = ESP_OK;
 }
 
+#if defined(LS_BOARD_PANEL_M5)
+/* Panel from the touch chip: ST at 0x55 (fw 1 ST7121, 3 ST7123), GT911
+   ILI9881C, nothing ILI9881C. */
+static const ws_panel_t *m5_detect(void)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        for (int i = 0; i < 30; i++) {
+            uint8_t fw = 0, addr = 0;
+            char id[5] = {0};
+            uint16_t xr = 0, yr = 0;
+            if (ls_touch_st71xx_fw(&fw) == ESP_OK) {
+                ESP_LOGI(TAG, "Tab5: ST touch firmware %u: %s panel", fw, fw == 1 ? "ST7121" : "ST7123");
+                return find_panel(fw == 1 ? "st7121" : "st7123");
+            }
+            if (ls_touch_gt911_info(&addr, id, &xr, &yr) == ESP_OK) {
+                ESP_LOGI(TAG, "Tab5: GT%s touch at 0x%02X: ILI9881C panel", id, addr);
+                return find_panel("ili9881c");
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (attempt == 0) {
+            ESP_LOGW(TAG, "Tab5: no touch controller answered; resetting it once");
+            (void)ls_board_hw_touch_reset();
+        }
+    }
+    ESP_LOGW(TAG, "Tab5: still no touch answer; trying the ILI9881C. 'panel set st7123' or 'st7121' if the glass stays dark");
+    return find_panel("ili9881c");
+}
+#endif
+
 esp_err_t ls_panel_start(void)
 {
     if (s_frames[s_back]) return ESP_OK;
@@ -653,6 +768,11 @@ esp_err_t ls_panel_start(void)
     bool detected = false;
     if (!strcmp(sv.model, "none")) return s_result = ESP_ERR_NOT_FOUND;
     if (p == &VIRTUAL) return virtual_up();
+#if defined(LS_BOARD_PANEL_M5)
+    if (!p) p = m5_detect();          /* every boot unless one is saved: never stored */
+#elif defined(LS_BOARD_PANEL_WS7B)
+    if (!p) p = find_panel("ek79007");  /* the board's own glass */
+#endif
     if (!p) {
         ESP_LOGI(TAG, "no saved panel: scanning adapter and GT911");
         if (bridge_open() == ESP_OK) {
@@ -880,7 +1000,13 @@ bool ls_panel_ws_touch_map(ls_panel_ws_touch_map_t *out)
 
 static void print_list(void)
 {
+#if defined(LS_BOARD_PANEL_M5)
+    printf("panel: Tab5 panels this build drives (name  size  part):\n");
+#elif defined(LS_BOARD_PANEL_WS7B)
+    printf("panel: LCD-7B panel this build drives (name  size  part):\n");
+#else
     printf("panel: Waveshare DSI panels this build drives (name  size  part):\n");
+#endif
     for (size_t i = 0; i < N_PANELS; i++) {
         const ws_panel_t *p = &CATALOG[i];
         printf("  %-6s %4ux%-4u %s%s\n", p->name, p->w, p->h, p->label,
@@ -893,6 +1019,13 @@ static void print_list(void)
 
 static void print_scan(void)
 {
+#if defined(LS_BOARD_PANEL_M5)
+    uint8_t fw = 0;
+    if (ls_touch_st71xx_fw(&fw) == ESP_OK)
+        printf("panel: ST touch at 0x55, firmware %u: %s\n", fw, fw == 1 ? "st7121" : fw == 3 ? "st7123" : "unknown, st7123 likely");
+    else
+        printf("panel: no ST touch at 0x55\n");
+#endif
     const bool bridge = ls_i2c_probe(LS_I2C_PRIMARY, BRIDGE_ADDR, 30) == ESP_OK;
     printf("panel: adapter at 0x%02X: %s\n", BRIDGE_ADDR, bridge ? "present" : "none");
     uint8_t addr = 0;
@@ -951,7 +1084,7 @@ static int cmd_panel(int argc, char **argv)
         sv.tmap = 0;                                         /* back to the panel's own map */
         esp_err_t e = saved_write(&sv);
         if (e != ESP_OK) { printf("panel: save failed: %s\n", esp_err_to_name(e)); return 1; }
-        printf("panel: saved %s (Waveshare %s, %ux%u) - reboot to use it\n", p->name, p->label, p->w, p->h);
+        printf("panel: saved %s (%s, %ux%u) - reboot to use it\n", p->name, p->label, p->w, p->h);
         return 0;
     }
     if (!strcmp(argv[1], "touch") && (argc == 3 || argc == 5)) {
@@ -969,6 +1102,35 @@ static int cmd_panel(int argc, char **argv)
         printf("panel: touch map %s, in use now\n", e == ESP_OK ? "saved" : esp_err_to_name(e));
         return e == ESP_OK ? 0 : 1;
     }
+#if defined(LS_BOARD_PANEL_M5)
+    if (!strcmp(argv[1], "touchraw") && argc <= 3) {
+        /* Sample the driver's snapshot at 10 Hz. An unchanged seq means
+           the same report is displayed again. */
+        int n = argc == 3 ? atoi(argv[2]) : 20;
+        if (n < 1) n = 1;
+        if (n > 300) n = 300;
+        for (int i = 0; i < n; i++) {
+            ls_st_report_t report;
+            const esp_err_t e = ls_touch_st71xx_snapshot(&report);
+            if (e != ESP_OK) { printf("touchraw: %s\n", esp_err_to_name(e)); return 1; }
+            printf("touchraw %3d: adv=0x%02X max=%u seq=%lu", i, report.adv, report.slots,
+                   (unsigned long)report.seq);
+            for (unsigned k = 0; k < report.slots; k++) {
+                const uint8_t *q = report.records[k];
+                printf("  [%u]%s x=%u y=%u a=%u", k, (q[0] & 0x80) ? "V" : "-",
+                       (unsigned)((q[0] & 0x3F) << 8 | q[1]), (unsigned)(q[2] << 8 | q[3]), q[4]);
+            }
+            printf("\n");
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        ls_touch_stats_t t;
+        ls_touch_stats(&t);
+        printf("touchraw: reads %lu fails %lu events %lu contacts %u at %u,%u resting set aside %lu\n",
+               (unsigned long)t.reads, (unsigned long)t.fails, (unsigned long)t.events, (unsigned)t.contacts,
+               (unsigned)t.raw_x, (unsigned)t.raw_y, (unsigned long)t.rests);
+        return 0;
+    }
+#endif
     if (!strcmp(argv[1], "reg") && (argc == 3 || argc == 4)) {
         /* bench poking of the panel adapter at 0x45: read, or write a byte */
         if (bridge_open() != ESP_OK) { puts("panel: nothing at 0x45"); return 1; }

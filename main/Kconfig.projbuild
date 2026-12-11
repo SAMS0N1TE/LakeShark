@@ -19,7 +19,7 @@ menu "LakeShark"
     config LS_LAP_SERVICES_MAX
         int "Maximum resident native app services"
         range 1 4
-        default 2 if LS_BOARD_P4_NANO
+        default 2 if LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5 || LS_BOARD_P4_LCD_7B
         default 3
         help
             Bounded resident service slots, plus one foreground app. Each slot
@@ -45,6 +45,17 @@ menu "LakeShark"
 
         config LS_BOARD_P4_TOUCH_LCD_43
             bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (32MB)"
+
+        config LS_BOARD_M5_TAB5
+            bool "M5Stack Tab5 (16MB, ESP32-P4 below rev 3)"
+            help
+                M5Stack Tab5. Add-on LoRa, GPS and IMU are set in PINS.
+
+        config LS_BOARD_P4_LCD_7B
+            bool "Waveshare ESP32-P4-WIFI6-Touch-LCD-7B (32MB)"
+            help
+                The NANO's pin map with a built-in 7" 1024x600 EK79007 panel
+                and GT911 touch. Add-on LoRa, GPS and IMU are set in PINS.
 
         config LS_BOARD_T_DISPLAY_P4
             bool "LilyGO T-Display-P4 (16MB)"
@@ -182,7 +193,7 @@ menu "LakeShark"
 
     config LS_PANEL_RUNTIME
         bool "Waveshare DSI panel chosen at runtime ('panel' command)"
-        depends on LS_BOARD_P4_NANO && LAKESHARK_HEADLESS
+        depends on (LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5 || LS_BOARD_P4_LCD_7B) && LAKESHARK_HEADLESS
         default n
         help
             Builds in the TUI and a driver for Waveshare's MIPI-DSI panels on
@@ -201,7 +212,7 @@ menu "LakeShark"
 
     config LS_NANO_RAM_BUDGET
         bool "Nano desktop internal RAM budget"
-        depends on LS_BOARD_P4_NANO && LS_PANEL_RUNTIME && SPIRAM
+        depends on (LS_BOARD_P4_NANO || LS_BOARD_M5_TAB5 || LS_BOARD_P4_LCD_7B) && LS_PANEL_RUNTIME && SPIRAM
         depends on FREERTOS_TASK_CREATE_ALLOW_EXT_MEM && SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
         default n
         help
@@ -441,6 +452,15 @@ menu "LakeShark"
         help
             Every board boots into the radio backend and the console; a board
             with a panel draws the character-grid UI on top of it.
+
+    config LS_C6_IMAGE_IN_STORAGE
+        bool "Carry the C6 radio firmware in the storage partition"
+        depends on LS_C6_LINK && !LS_APP_MODULES
+        default n
+        help
+            Adds c6_firmware/net/network_adapter.bin to the storage image as
+            /spiffs/c6/ls_c6_net.bin, so the C6 update needs neither Wi-Fi
+            nor an SD card. For boards whose C6 ships with vendor firmware.
 
     config LS_C6_LINK
         bool "Bring up the ESP32-C6 co-processor at boot"

@@ -1692,6 +1692,18 @@ target_include_directories(test_gauge_soc PRIVATE ${FW}/components/lakeshark/boa
 ls_add_test(test_tz ${FW}/components/lakeshark/core/ls_tz.c)
 ls_add_test(test_tdp4_power ${FW}/components/lakeshark/board/ls_board_hw.c)
 target_compile_definitions(test_tdp4_power PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+# M5Stack Tab5: board bring-up against a model of its two PI4IOE expanders,
+# and its ST7123 touch. The board itself has never been on this bench.
+set(LS_TAB5_DEFS CONFIG_LS_BOARD_M5_TAB5=1 CONFIG_LS_PANEL_RUNTIME=1
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=12 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=13
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=11 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=10
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=9 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=8)
+ls_add_test(test_m5_tab5_board ${FW}/components/lakeshark/board/ls_board_hw.c
+    ${FW}/components/lakeshark/board/ls_pio.c ${FW}/components/lakeshark/board/ls_pins.c)
+target_compile_definitions(test_m5_tab5_board PRIVATE ${LS_TAB5_DEFS})
+ls_add_test(test_m5_tab5_touch ${FW}/components/lakeshark/board/ls_touch.c)
+target_include_directories(test_m5_tab5_touch PRIVATE shims ${FW}/components/lakeshark/board)
+target_compile_definitions(test_m5_tab5_touch PRIVATE ${LS_TAB5_DEFS})
 ls_add_test(test_cache_wb_policy)
 target_include_directories(test_cache_wb_policy PRIVATE ${FW}/main)
 ls_add_test(test_hosted_board ${FW}/main/ls_hosted_board.c)
@@ -4541,7 +4553,10 @@ foreach(t IN LISTS _pins_targets)
 endforeach()
 
 # The two packs suites share the lf_packs_root scratch folder: never run them at once.
-set_tests_properties(test_fault_packs test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+set_tests_properties(test_fault_packs PROPERTIES RESOURCE_LOCK lf_packs_root)
+if(TEST test_fault_packs_old)
+    set_tests_properties(test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+endif()
 
 foreach(detector IN ITEMS lr_link_detect lr_reader_detect)
     add_executable(test_${detector} tests/test_${detector}.c

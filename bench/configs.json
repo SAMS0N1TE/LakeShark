@@ -222,6 +222,30 @@
       "board": "ESP32-P4-NANO"
     },
     {
+      "name": "m5-tab5",
+      "ram_budget_kb": 250,
+      "ram_growth_kb": 6,
+      "dir": "build_m5_tab5",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/m5_tab5.defaults",
+      "enabled": true,
+      "usb_serial": "",
+      "flash_mb": 16,
+      "board": "M5Stack-Tab5"
+    },
+    {
+      "name": "p4-lcd-7b",
+      "ram_budget_kb": 250,
+      "ram_growth_kb": 6,
+      "dir": "build_p4_lcd_7b",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
+      "defaults": "sdkconfig.defaults;boards/p4_lcd_7b.defaults;boards/p4_rev3.defaults",
+      "enabled": true,
+      "usb_serial": "",
+      "flash_mb": 32,
+      "board": "ESP32-P4-WIFI6-Touch-LCD-7B"
+    },
+    {
       "name": "p4-nano-v3-dsi-c6",
       "ram_budget_kb": 250,
       "ram_growth_kb": 6,
