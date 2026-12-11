@@ -112,6 +112,14 @@
 #define LS_HAS_TOUCH_RECOVER 0
 #endif
 
+/* LakeShark Desktop, the shell for a PC viewer: runtime-panel boards
+   without glass of their own (the Nano). */
+#if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME && !defined(LS_BOARD_BUILTIN_PANEL)
+#define LS_HAS_DESK          1
+#else
+#define LS_HAS_DESK          0
+#endif
+
 /* Boot-step marks and a heartbeat on the USB-C console (main/tab5_diag.c). */
 #if defined(LS_BOARD_USB_DIAG)
 #define LS_HAS_USB_DIAG      1

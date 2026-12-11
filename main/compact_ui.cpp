@@ -22,7 +22,7 @@
 #include "ls_cast.h"
 #include "ls_netcon.h"
 #include "tui/ls_input_ev.h"
-#if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
+#if LS_HAS_DESK
 #include "tui/desk/ls_desk.h"
 #define LS_DESK_BUILD 1
 #else
