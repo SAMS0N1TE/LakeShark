@@ -1,0 +1,66 @@
+name: Discord release post
+
+# Posts each published release to the Discord release channel: stable
+# releases and experimental pre-releases. Drafts and later edits never post.
+# Needs the repo secret DISCORD_RELEASE_WEBHOOK (a Discord channel webhook URL).
+# Run it by hand with a tag to post an older release again, for a test.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to post
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-release-${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_RELEASE_WEBHOOK }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::Repo secret DISCORD_RELEASE_WEBHOOK is not set"
+            exit 1
+          fi
+          if [ "$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)" = "true" ]; then
+            echo "$TAG is a draft, not posting"
+            exit 0
+          fi
+          # Green STABLE card for a full release, orange EXPERIMENTAL card for a
+          # pre-release. Notes are cut at a line end to stay well under the
+          # Discord limit; mentions in the notes never ping anyone.
+          gh release view "$TAG" -R "$REPO" --json name,tagName,url,isPrerelease,body,publishedAt --jq '
+            (if .isPrerelease then {k: "EXPERIMENTAL", c: 16098851} else {k: "STABLE", c: 3066993} end) as $t
+            | ((.body // "") | gsub("\r"; "")) as $b
+            | (if ($b | length) > 1800 then (($b[0:1800] | sub("\n[^\n]*$"; "")) + "\n\n...") else $b end) as $d
+            | {
+                allowed_mentions: {parse: []},
+                embeds: [{
+                  author: {name: $t.k},
+                  title: (.name[0:256]),
+                  url: .url,
+                  color: $t.c,
+                  description: $d,
+                  fields: [
+                    {name: "Tag", value: ("`" + .tagName + "`"), inline: true},
+                    {name: "Install", value: "[Web flasher](https://terminalbay.com/lakeshark)", inline: true},
+                    {name: "Files", value: ("[Release page](" + .url + ")"), inline: true}
+                  ],
+                  timestamp: .publishedAt
+                }]
+              }' > payload.json
+          curl -sS --fail-with-body -o /dev/null -H "Content-Type: application/json" \
+            --data @payload.json "$WEBHOOK?wait=true"
+          echo "Posted $TAG"
