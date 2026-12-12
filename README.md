@@ -107,6 +107,49 @@
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
 
+<h2 align="center">LakeShark Desktop and Studio</h2>
+
+<p align="center"><strong>Run every app in windows on your PC. Write your own in minutes.</strong></p>
+
+<h3 align="center"><a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app →</a></h3>
+
+<p align="center">
+  <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm"><picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop/esp32-p4-nano-paper-20261101.png">
+    <img src="docs/screenshots/desktop/esp32-p4-nano-ink-20261101.png" width="300" alt="Waveshare ESP32-P4-NANO board">
+  </picture></a>
+</p>
+
+<p align="center"><strong>Real hardware, not an emulator (but also an emulator too).</strong> The apps run on a
+<a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its radios and SD card. Your PC is its
+screen, mouse and keyboard over one USB cable.</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop/desk-p25-20261101.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
+  <img src="docs/screenshots/desktop/studio-20261101.png" width="49%" alt="LakeShark Studio with an app running in the simulator" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
+  <img src="docs/screenshots/desktop/focus-map-20261101.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />
+</p>
+
+<p align="center">
+  Run every app in its own window on your PC, or press Ctrl+F11 to give one app the whole screen at twice the frame rate. Write your own apps in Studio, test them in the simulator and put them on the board, or do the same from a terminal with lsdk. The app store installs anything in one click.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.0">Get Desktop 3.5.0</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
+</p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
+
 <h2 align="center">No dongle needed</h2>
 
 <p align="center">On LR2021 boards the LoRa chip is the radio. P25 voice, aircraft, FM and pagers with nothing plugged in, plus live waterfalls, raw I/Q capture and programs that run on the chip's own CPU.</p>
@@ -132,10 +175,6 @@
   <img src="docs/screenshots/tbeam/clock-minute-flip-20261211.gif" width="48%" alt="T-Beam Node CLOCK: GPS time on split flaps" />
   <img src="docs/screenshots/tbeam/pocsag-board-pages-flip-20261211.gif" width="48%" alt="T-Beam Node POCSAG: pages on a flip board" />
 </p>
-<p align="center">
-  <img src="docs/screenshots/desktop/desk-p25-20261101.png" width="48%" alt="P25 in a desktop window, receiver health and signal" />
-  <img src="docs/screenshots/desktop/music-20261101b.gif" width="48%" alt="MUSIC playing on the desktop, meters and waterfall" />
-</p>
 
 <h2 align="center">What's New</h2>
 
@@ -159,6 +198,27 @@
   <a href="https://github.com/SAMS0N1TE/LakeShark/releases/latest">Latest release notes</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/releases">All releases</a>
+</p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
+</p>
+
+<h2 align="center">Coming soon: LakeShark DUAL LR</h2>
+
+<p align="center">
+  <img width="900" alt="LakeShark DUAL LR next to its keyboard module" src="assets/dual-lr-pair-20261205.webp">
+</p>
+
+<p align="center">
+  <img width="48%" alt="DUAL LR with the keyboard module, running P25" src="assets/dual-lr-front-20261205.webp">
+  <img width="48%" alt="DUAL LR rail modules: keyboard, comfort grip, power grip and desk stand" src="assets/dual-lr-modules-20261205.webp">
+</p>
+
+<p align="center"><sub>Renders of the design in progress. <a href="docs/devices/dual-lr.md">More about DUAL LR</a>.</sub></p>
+
+<p align="center">
+  <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
 
 ## Applications
