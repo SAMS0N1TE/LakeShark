@@ -31,8 +31,8 @@
 extern "C" {
 #endif
 
-/* The API an app declares. Firmware with API 2.12 runs every 1.x app (1.0 to
-   1.3) and every 2.0 through 2.12 app; older firmware refuses a
+/* The API an app declares. Firmware with API 2.14 runs every 1.x app (1.0 to
+   1.3) and every 2.0 through 2.14 app; older firmware refuses a
    newer app with a clear message. An app that wants to keep running on 1.3
    firmware (2.18 / 2.19) defines LAP_TARGET_API_1 before including this
    header: it is then built as a 1.3 app and the 2.x calls are not declared.
@@ -49,6 +49,8 @@ extern "C" {
    LAP_TARGET_API_29 builds for 2.9 firmware: the 2.10 calls are not declared.
    LAP_TARGET_API_210 builds for 2.10 firmware: the 2.11 call is not declared.
    LAP_TARGET_API_211 builds for 2.11 firmware: the 2.12 calls are not declared.
+   LAP_TARGET_API_212 builds for 2.12 firmware: the 2.13 calls are not declared.
+   LAP_TARGET_API_213 builds for 2.13 firmware: the 2.14 calls are not declared.
    API 2.5 games/assets: include lib/lap_assets.h, lap_game.h, lap_music.h.
    These helpers compile into the app and add no firmware imports. PNG assets
    use caller-owned bounded arenas; SD reads and PCM use existing services. */
@@ -166,7 +168,7 @@ extern "C" {
 #define LAP_API_29 1
 #define LAP_API_210 1
 #define LAP_API_211 1
-#else /* LAP_TARGET_API_212 or the default */
+#elif defined(LAP_TARGET_API_212)
 /* API 2.12: triggered burst capture (lap_burst_*), raw-bit transmit
    (lap_tx_bits), the second LR2021 of a dual-radio board in the radio list. */
 #define LAP_API_MAJOR 2
@@ -183,6 +185,42 @@ extern "C" {
 #define LAP_API_210 1
 #define LAP_API_211 1
 #define LAP_API_212 1
+#elif defined(LAP_TARGET_API_213)
+/* API 2.13: one node table for every mesh (lap_node_put, lap_nodes). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 13
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#else /* LAP_TARGET_API_214 or the default */
+/* API 2.14: one inbox for every mesh (lap_msg_*) and the shared offline
+   translator (lap_xlate_*). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 14
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
 #endif
 #define LAP_MAGIC     0x3150414Cu   /* "LAP1" */
 
@@ -2761,6 +2799,121 @@ typedef struct {
 } lap_bits_result_t;
 int lap_tx_bits_result(int h, lap_bits_result_t *out);
 #endif /* API 2.12: burst capture and raw-bit transmit */
+
+#if defined(LAP_API_213)
+/* ---- API 2.13: one node table for every mesh ---------------------------- */
+/* MeshCore peers, Meshtastic nodes, LoRaWAN devices and PARTY members in one
+   table (256 kept, saved on the card, aged out after 7 days unless a
+   favourite). An app puts MESHTASTIC and LORAWAN nodes; MESHCORE and PARTY
+   come from the firmware. A put changes only what it carries (a position
+   only with LAP_NODE_POS). heard_unix 0 means heard now; LAP_NODE_SAVED, or
+   a time over a minute old, restores a saved node without marking it heard;
+   LAP_NODE_FORGET removes it. Returns 0 or LAP_RX_EINVAL.
+   lap_nodes copies up to max records, newest first, each `size` bytes apart
+   (sizeof(lap_node_t)); LAP_NODES_POS keeps only nodes with a position. */
+enum { LAP_NET_MESHCORE = 1, LAP_NET_MESHTASTIC = 2, LAP_NET_LORAWAN = 3, LAP_NET_PARTY = 4 };
+enum { LAP_NODE_CLIENT = 1, LAP_NODE_REPEATER = 2, LAP_NODE_ROOM = 3, LAP_NODE_SENSOR = 4,
+       LAP_NODE_TRACKER = 5, LAP_NODE_GATEWAY = 6 };
+enum { LAP_NODE_POS = 1, LAP_NODE_ALT = 2, LAP_NODE_KEY = 4, LAP_NODE_FAV = 8,
+       LAP_NODE_SAVED = 64, LAP_NODE_FORGET = 128 };
+enum { LAP_NODES_POS = 1 };
+#define LAP_NODE_RADIO_BLE_NODE 0x40  /* radio: 0x40 + n, LakeShark Node n over BLE */
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_node_t), 1 */
+    uint8_t net, role, flags, hops;   /* hops 255 unknown */
+    uint64_t id;                /* MeshCore: first 8 key bytes; Meshtastic: node number */
+    uint64_t link_id;           /* read: the same person on link_net, set by the user */
+    uint8_t link_net, radio, reserved[2];   /* radio that heard it, 255 unknown */
+    char name[24];
+    char short_name[8];
+    uint8_t key[8];             /* first 8 bytes of the public key, with LAP_NODE_KEY */
+    uint8_t reserved2[4];
+    double lat, lon;            /* degrees, with LAP_NODE_POS */
+    int32_t alt_m;              /* with LAP_NODE_ALT */
+    uint32_t fix_unix, heard_unix;
+    uint32_t age_s;             /* read: seconds since heard, UINT32_MAX unknown */
+    int16_t rssi_tenths, snr_tenths;   /* INT16_MIN unknown */
+} lap_node_t;
+int lap_node_put(const lap_node_t *node);
+int lap_nodes(lap_node_t *out, int max, size_t size, uint32_t want);
+#endif /* API 2.13: one node table */
+
+#if defined(LAP_API_214)
+/* ---- API 2.14: one inbox and the shared translator ---------------------- */
+/* MESH's CHAT lists every conversation of every mesh in one place. An app
+   puts each line it adds (heard or sent) with lap_msg_put, net
+   LAP_NET_MESHTASTIC or LAP_NET_LORAWAN; a second put with the same id
+   changes only its state. id is the packet id; unix 0 means now. Returns 0
+   (new), 1 (state update or already there) or LAP_RX_EINVAL. lap_msg_seen
+   marks a conversation read (peer 0: channel chan) and returns how many.
+   A reply typed in CHAT for the app's network waits in a small outbox:
+   lap_msg_take hands the oldest one over (1, 0 when none) and tells CHAT
+   the app is there; call it from the poll and the service tick. A text job
+   goes out with the app's own TX setting and is then put as a sent line; a
+   position job is the app's own position packet. A job nobody takes for
+   two minutes fails on screen. */
+enum { LAP_MSG_DM = 1, LAP_MSG_MINE = 2, LAP_MSG_READ = 4 };
+enum { LAP_MSG_IN = 0, LAP_MSG_QUEUED, LAP_MSG_SENDING, LAP_MSG_SENT, LAP_MSG_HEARD, LAP_MSG_ACKED,
+       LAP_MSG_FAILED, LAP_MSG_WAITING };
+enum { LAP_MSG_OUT_TEXT = 1, LAP_MSG_OUT_POS = 2 };
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_msg_t), 1 */
+    uint8_t net, chan, flags, state;
+    uint8_t hops, lang, reserved[2];   /* lang: LAP_LANG_*, 0 unknown */
+    uint32_t id, unix;
+    uint32_t reserved2;
+    uint64_t peer;              /* LAP_MSG_DM: the other end */
+    uint64_t from;              /* who wrote it, 0 unknown */
+    int16_t rssi_tenths, snr_tenths;
+    char name[24];              /* the writer's name */
+    char chan_name[16];
+    char text[200];             /* UTF-8, without a "name: " prefix */
+    uint8_t reserved3[4];
+} lap_msg_t;
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_msg_out_t), 1 */
+    uint8_t net, kind, chan, tx;
+    uint32_t token;
+    uint32_t reserved2;
+    uint64_t peer;              /* 0: channel chan */
+    double lat, lon;            /* LAP_MSG_OUT_POS */
+    char text[200];             /* LAP_MSG_OUT_TEXT */
+} lap_msg_out_t;
+int lap_msg_put(const lap_msg_t *msg);
+int lap_msg_seen(uint8_t net, uint64_t peer, uint8_t chan);
+int lap_msg_take(uint8_t net, lap_msg_out_t *out);
+
+/* The offline translator (Spanish built in; Portuguese, French, German,
+   Italian, Dutch, Polish, Russian and Ukrainian from their card files),
+   one copy for every app and MESH. It is read in from the board's storage
+   the first time it is asked for: until then lap_xlate_ready answers 0 and
+   the other calls answer "nothing" (0, "", LAP_LANG_UNKNOWN); ask again on a
+   later tick. lap_xlate_lang_attach copies the file's bytes, so the caller
+   may free its buffer; the language stays attached for MESH after the app
+   closes, until lap_xlate_lang_detach. langs is a set of LAP_LANG_BIT(l). */
+enum { LAP_LANG_UNKNOWN = 0, LAP_LANG_EN, LAP_LANG_ES, LAP_LANG_PT, LAP_LANG_FR, LAP_LANG_DE, LAP_LANG_IT,
+       LAP_LANG_NL, LAP_LANG_PL, LAP_LANG_RU, LAP_LANG_UK, LAP_LANG_COUNT };
+#define LAP_LANG_FIRST_CARD LAP_LANG_PT
+#define LAP_LANG_BIT(l) (1u << (l))
+#define LAP_XLATE_MIN_CONF 55
+int lap_xlate_ready(void);
+int lap_xlate_detect(const char *utf8, unsigned langs, int *conf);
+int lap_xlate_gist(const char *utf8, unsigned langs, char *out, size_t cap, int *lang);
+int lap_xlate_to_en(int lang, const char *utf8, char *out, size_t cap);
+int lap_xlate_lang_attach(int lang, const void *data, size_t len);
+void lap_xlate_lang_detach(int lang);
+int lap_xlate_lang_ready(int lang);
+int lap_xlate_screen(const char *utf8, int lang, char *out, size_t cap);
+int lap_xlate_needs_screen(const char *utf8);
+int lap_xlate_phrase_count(void);
+const char *lap_xlate_phrase(int i, int lang);
+const char *lap_xlate_phrase_category(int i);
+int lap_xlate_category_count(void);
+const char *lap_xlate_category(int c);
+const char *lap_xlate_lang_code(int lang);
+const char *lap_xlate_lang_name(int lang);
+int lap_xlate_lang_from_code(const char *code);
+#endif /* API 2.14: one inbox and the translator */
 #ifdef __cplusplus
 }
 #endif

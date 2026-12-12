@@ -153,8 +153,8 @@ int node_freqs(const char *text, uint32_t *hz, int max)
 
 const char *node_job_name(int job)
 {
-    static const char *const NAMES[] = { "idle", "watch", "survey", "census" };
-    return job >= 0 && job <= 3 ? NAMES[job] : "?";
+    static const char *const NAMES[] = { "idle", "watch", "survey", "census", "mesh" };
+    return job >= 0 && job <= NODE_JOB_MESH ? NAMES[job] : "?";
 }
 
 /* ---- joining ------------------------------------------------------------- */
@@ -289,7 +289,8 @@ static int job_id(const char *s)
     if (!strncmp(s, "watch", 5)) return NODE_JOB_WATCH;
     if (!strncmp(s, "survey", 6)) return NODE_JOB_SURVEY;
     if (!strncmp(s, "census", 6)) return NODE_JOB_CENSUS;
-    if (s[0] >= '0' && s[0] <= '3' && !s[1]) return s[0] - '0';
+    if (!strncmp(s, "mesh", 4)) return NODE_JOB_MESH;
+    if (s[0] >= '0' && s[0] <= '4' && !s[1]) return s[0] - '0';
     return NODE_JOB_IDLE;
 }
 
@@ -593,6 +594,10 @@ int node_line(node_t *n, const char *line, uint32_t now, const node_pos_t *pos, 
         word(&q, c, sizeof(c));
         if (!strcmp(c, "wd")) { word(&q, c, sizeof(c)); n->wd_on = !strcmp(c, "on"); }
         else if (!strcmp(c, "stop")) n->job_id = NODE_JOB_IDLE;
+        else if (!strcmp(c, "mesh")) {
+            word(&q, c, sizeof(c));
+            if (strcmp(c, "arm") && strcmp(c, "disarm")) n->job_id = NODE_JOB_MESH;
+        }
         else if (job_id(c) != NODE_JOB_IDLE) n->job_id = job_id(c);
         k = NL_OK;
     }

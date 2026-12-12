@@ -55,7 +55,7 @@ static const uint8_t ROUTE_HUE[6] = { TUI_CYAN, TUI_YELLOW, TUI_MAGENTA, TUI_GRE
 static EXT_RAM_BSS_ATTR wd_atlas_cell_t s_rc[MAX_RC];
 static EXT_RAM_BSS_ATTR wd_atlas_cell_t s_run[MAX_RUN];
 static EXT_RAM_BSS_ATTR wd_atlas_item_t s_items[40];
-static wd_atlas_info_t s_in;
+static EXT_RAM_BSS_ATTR wd_atlas_info_t s_in;
 static int s_sel = -1;              /* the route picked; -1 follows the drive */
 static int s_list, s_top;
 static uint32_t s_count_ms;
@@ -65,8 +65,8 @@ static unsigned s_val[V_N];
 static uint32_t s_val_ms[V_N];
 /* touch targets */
 #define CARDS_MAX 8
-static tui_rect s_card[CARDS_MAX], s_tab[WD_ATLAS_LISTS], s_btn_imp, s_btn_cmp, s_btn_map, s_list_r;
-static int s_card_route[CARDS_MAX], s_ncard;
+static EXT_RAM_BSS_ATTR tui_rect s_card[CARDS_MAX], s_tab[WD_ATLAS_LISTS], s_btn_imp, s_btn_cmp, s_btn_map, s_list_r;
+static EXT_RAM_BSS_ATTR int s_card_route[CARDS_MAX], s_ncard;
 
 static void put(tui_surface *sf, tui_rect clip, int x, int y, const char *s, uint8_t at)
 {
@@ -216,7 +216,7 @@ static void picker(tui_surface *sf, tui_rect r, int cur)
    steps), the best bright, this run (live) yellow at the end. */
 static void history(tui_surface *sf, tui_rect c, int x, int y, int w, int rows, int cur, uint8_t hue)
 {
-    static wd_atlas_run_t runs[32];
+    static EXT_RAM_BSS_ATTR wd_atlas_run_t runs[32];
     if (rows < 2 || w < 12) return;
     const bool live = s_in.live && s_in.route == cur;
     const int maxn = (w - 5) / 2 - (live ? 1 : 0);

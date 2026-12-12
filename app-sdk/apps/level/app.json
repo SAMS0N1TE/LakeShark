@@ -1,8 +1,8 @@
 {
   "category": "radio",
   "group": "radio",
-  "version": "1.1.1",
-  "description": "CARRIER LEVEL from EXPERIMENTS: the level of one frequency, a 12.5 kHz channel read every 2 ms on any radio the board has (LR2021, RTL-SDR, HackRF): now in big figures, the board's VFD bargraph holding the last second's peak, the second and the whole run as spans on a -100 to 0 dBFS scale, and a braille history of the level.",
+  "version": "1.2.0",
+  "description": "CARRIER LEVEL from EXPERIMENTS: the level of one frequency, a 12.5 kHz channel read every 2 ms on any radio the board has (LR2021, RTL-SDR, HackRF): now in big figures, the board's VFD bargraph holding the last second's peak, the second and the whole run as spans on a -100 to 0 dBFS scale, and a braille history of the level. New in 1.2: a STATS page with each minute's low, mean and high for the last 90 minutes, a CSV log on the SD card every 1 s to 5 min, an alarm above or below your level with hold-off, averaging, a fixed gain, and settings kept between runs.",
   "thumb": "apps/media/level/thumb-20261029.png",
   "screens": [
     "apps/media/level/1-20261029.png"

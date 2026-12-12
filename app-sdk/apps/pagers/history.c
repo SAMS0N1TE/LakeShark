@@ -46,7 +46,7 @@ void pager_history_add(const pager_page_t *page, uint32_t hz, unsigned flags)
     if (t.synced) snprintf(r->time,sizeof(r->time),"%04d-%02d-%02dT%02d:%02d:%02d",
                            t.year,t.month,t.day,t.hour,t.minute,t.second);
     else snprintf(r->time,sizeof(r->time),"+%lu.%03lus",(unsigned long)(r->ms/1000),(unsigned long)(r->ms%1000));
-    strcpy(r->source, flags & LAP_IQ_SYNTHETIC ? "synthetic" : flags & LAP_IQ_REPLAY ? "replay" : "radio");
+    strcpy(r->source, flags & PAGER_FROM_CHIP ? "lora chip" : flags & LAP_IQ_SYNTHETIC ? "synthetic" : flags & LAP_IQ_REPLAY ? "replay" : "radio");
     unsigned i = 0;
     while (i < cap_count && (caps[i].address != page->address || caps[i].protocol != page->protocol)) ++i;
     if (i == CAPS) { ++cap_over; return; }

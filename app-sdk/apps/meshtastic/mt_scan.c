@@ -62,16 +62,6 @@ uint64_t mt_scan_freq_hz(int region, int preset, int *slot, int *slots)
     return (uint64_t)r->lo_khz * 1000u + bw / 2u + (uint64_t)s * bw;
 }
 
-uint32_t mt_scan_airtime_ms(uint32_t bw_hz, uint8_t sf, uint8_t cr, uint8_t preamble, int len)
-{
-    if (!bw_hz || sf < 5 || sf > 12) return 0;
-    const float tsym = (float)(1u << sf) * 1000.0f / (float)bw_hz;
-    const int de = tsym > 16.0f;                            /* low data rate optimise */
-    int n = (int)ceilf((8.0f * len - 4.0f * sf + 28 + 16) / (4.0f * (sf - 2 * de)));
-    if (n < 0) n = 0;
-    return (uint32_t)((preamble + 4.25f + 8 + n * (float)(cr < 5 ? 5 : cr)) * tsym);
-}
-
 static uint8_t default_hash(const char *name)
 {
     static const uint8_t psk = 1;           /* AQ== */

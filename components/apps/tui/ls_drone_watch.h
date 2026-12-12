@@ -54,6 +54,7 @@ unsigned ls_drone_watch_count(void);
 /* DRONES is on screen: the watch may pause MeshCore to use the LoRa radio.
  * In the background it waits for the mesh instead. */
 void ls_drone_watch_foreground(bool on);
+bool ls_drone_watch_borrows(const char *screen, uint32_t lora_caps);
 /* Callback runs on the RF worker, after the bounded detector queue accepts.
  * Must be nonblocking; entry is call-local. NULL removes it. */
 typedef void (*ls_drone_watch_notice_fn)(uint64_t id, bool approaching, void *ctx);

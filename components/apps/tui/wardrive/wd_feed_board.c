@@ -509,7 +509,7 @@ bool wd_feed_hub(char *out, size_t cap, bool *busy)
 
    What other apps' receivers hear comes in for free: rtl_433 decodes from
    SUB-GHZ WATCH, METERS and REC (rec_ism's sink), the ADS-B table, the
-   MESHTASTIC app's nodes (ls_extnodes) and MeshCore's adverts. */
+   every mesh node in the node table (ls_nodes.h). */
 
 #include "ls_lora.h"
 #include "ls_mesh.h"
@@ -517,7 +517,7 @@ bool wd_feed_hub(char *out, size_t cap, bool *busy)
 #include "rec_watch.h"
 #include "apps/adsb/adsb_state.h"
 #include "apps/adsb/adsb_app.h"
-#include "../ls_extnodes.h"
+#include "ls_nodes.h"
 #include "../ls_field.h"
 #include "../ls_radio_select.h"
 #include "settings.h"
@@ -597,7 +597,7 @@ static bool sess_ok(const sess_t *s, uint32_t caps)
 
 /* ---- what the radios are (cached: ls_rsel_hw keeps static buffers) ---- */
 
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     int64_t at_us;
     bool lora, rtl, hackrf;
     uint32_t caps;
@@ -707,7 +707,6 @@ static void mode_keep(int r)
 static struct {
     volatile int job, region;       /* wanted (set from any task) */
     int run_job, run_region;        /* what the sessions are for */
-    sess_t s[SESS_MAX];             /* built when the job changes (sessions) */
     int n, i;
     uint32_t gen;                   /* wd_radio_freqs_gen the sessions were built from */
     bool asked, open;
@@ -718,6 +717,7 @@ static struct {
 
     volatile int head, tail;
 } L = { .job = -1, .run_job = -1 };
+static EXT_RAM_BSS_ATTR sess_t s_sess[SESS_MAX];
 static EXT_RAM_BSS_ATTR wd_obs_t s_ring[32];   /* what the sessions heard, for the next poll */
 
 static EXT_RAM_BSS_ATTR lr433_work_t s_lr_work;
@@ -735,7 +735,7 @@ static void ring_put(const wd_obs_t *o)
 static void sess_close(void)
 {
     if (!L.open) return;
-    const sess_t *s = &L.s[L.i];
+    const sess_t *s = &s_sess[L.i];
     if (s->kind == S_FSK) ls_lora_fsk_end();
     else if (s->kind == S_OOK) ls_lora_ook_end();
     else ls_lora_park();
@@ -785,21 +785,44 @@ static bool sess_next(int from, int64_t us)
 {
     for (int k = 0; k < L.n; k++) {
         const int i = (from + k) % L.n;
-        if (!sess_ok(&L.s[i], s_hw.caps)) continue;
+        if (!sess_ok(&s_sess[i], s_hw.caps)) continue;
         L.i = i;
-        if (sess_begin(&L.s[i]) == ESP_OK) {
+        if (sess_begin(&s_sess[i]) == ESP_OK) {
             L.open = true;
             L.sess_end = us + SESS_US;
-            L.khz = L.s[i].hz / 1000;
+            L.khz = s_sess[i].hz / 1000;
             return true;
         }
     }
     return false;
 }
 
+static void node_heard(const wd_obs_t *o, const uint8_t *p, int len, float rssi, float snr)
+{
+    const bool mt = o->sub == WD_MESH_MESHTASTIC && o->addr[0] == 'M' && o->addr[1] == 'T';
+    const bool lw = o->sub == WD_MESH_LORAWAN && o->addr[0] == 'L' && o->addr[1] == 'W';
+    if (!mt && !lw) return;
+    ls_node_t r;
+    ls_node_init(&r, mt ? LS_NODE_NET_MESHTASTIC : LS_NODE_NET_LORAWAN,
+                 (uint32_t)o->addr[2] << 24 | (uint32_t)o->addr[3] << 16 | (uint32_t)o->addr[4] << 8 | o->addr[5]);
+    if (lw) {
+        snprintf(r.name, sizeof(r.name), "%s", o->name);
+        r.role = LS_NODE_ROLE_SENSOR;
+    }
+    if (mt && len > 12) {
+        const uint8_t limit = p[12] & 7, start = p[12] >> 5;
+        if (start && start >= limit) r.hops = (uint8_t)(start - limit);
+    }
+    if (rssi > -200 && rssi < 50) r.rssi_tenths = (int16_t)(rssi * 10.0f);
+    if (snr > -100 && snr < 100) r.snr_tenths = (int16_t)(snr * 10.0f);
+    r.via = 0;
+    r.src = LS_NODE_SRC_WARDRIVE;
+    ls_nodes_heard(&r);
+}
+
 static void sess_read(void)
 {
-    const sess_t *s = &L.s[L.i];
+    const sess_t *s = &s_sess[L.i];
     wd_obs_t o;
     for (int k = 0; k < 4; k++) {
         float rssi = NAN, snr = 0;
@@ -809,7 +832,10 @@ static void sess_read(void)
         else n = ls_lora_ook_poll(s_lr_buf, sizeof(s_lr_buf), &rssi);
         if (n <= 0) return;
         if (s->kind == S_LORA) {
-            if (wd_radio_obs_lora(&o, s_lr_buf, n, s->flavour, rssi, s->hz, WD_RADIO_LORA)) ring_put(&o);
+            if (wd_radio_obs_lora(&o, s_lr_buf, n, s->flavour, rssi, s->hz, WD_RADIO_LORA)) {
+                ring_put(&o);
+                node_heard(&o, s_lr_buf, n, rssi, snr);
+            }
             continue;
         }
         const lr433_capture_t cap = { .kind = s->kind == S_FSK ? LR433_IN_FSK : LR433_IN_OOK, .rate = s->rate,
@@ -830,7 +856,7 @@ static void lora_service(void)
         L.khz = 0;                          /* the old job's frequency is not this one's */
         L.run_job = job;
         L.run_region = region;
-        L.n = sessions(job, region, L.s, SESS_MAX);
+        L.n = sessions(job, region, s_sess, SESS_MAX);
         L.i = 0;
     }
     L.mc = false;
@@ -891,12 +917,10 @@ static void ism_sink(const rec_ism_msg_t *m, void *ctx)
     portEXIT_CRITICAL(&s_ism_mux);
 }
 
-static int64_t s_air_seen[ADSB_MAX_TRACKED];
-static uint32_t s_air_icao[ADSB_MAX_TRACKED];
-static int64_t s_ext_seen_us;
-static uint32_t s_mesh_seen, s_mesh_seq, s_passive_ms;
-static EXT_RAM_BSS_ATTR ls_extnode_t s_ext[LS_EXTNODES_MAX];
-static EXT_RAM_BSS_ATTR ls_mesh_peer_t s_peer;
+static EXT_RAM_BSS_ATTR int64_t s_air_seen[ADSB_MAX_TRACKED];
+static EXT_RAM_BSS_ATTR uint32_t s_air_icao[ADSB_MAX_TRACKED];
+static uint32_t s_nodes_seq, s_passive_ms;
+static EXT_RAM_BSS_ATTR ls_node_t s_nodes_buf[32];
 
 void wd_rport_start(void)
 {
@@ -908,9 +932,7 @@ void wd_rport_start(void)
         s_air_seen[i] = a ? a->last_seen_us : 0;
         s_air_icao[i] = a ? a->icao : 0;
     }
-    s_ext_seen_us = esp_timer_get_time();
-    s_mesh_seen = ls_mesh_now();
-    s_mesh_seq = ls_mesh_event_seq();
+    s_nodes_seq = ls_nodes_seq();
     L.head = L.tail = 0;
 }
 
@@ -1079,51 +1101,34 @@ int wd_rport_passive(wd_obs_t *out, int cap, uint32_t now)
             wd_radio_obs_air(&out[n++], &w, radio);
         }
     }
-    /* the MESHTASTIC app's nodes */
-    const int k = ls_extnodes(s_ext, LS_EXTNODES_MAX);
-    int64_t newest = s_ext_seen_us;
+    uint32_t last = s_nodes_seq;
+    const int k = ls_nodes_since(s_nodes_seq, s_nodes_buf, cap - n < 32 ? cap - n : 32, &last);
+    s_nodes_seq = last;
     for (int i = 0; i < k && n < cap; i++) {
-        const ls_extnode_t *e = &s_ext[i];
-        if (e->heard_us <= s_ext_seen_us) continue;
-        if (e->heard_us > newest) newest = e->heard_us;
+        const ls_node_t *e = &s_nodes_buf[i];
+        if (e->src == LS_NODE_SRC_WARDRIVE || e->net == LS_NODE_NET_PARTY) continue;
         wd_obs_t *o = &out[n++];
         memset(o, 0, sizeof(*o));
         o->kind = WD_LORA;
         o->radio = WD_RADIO_LORA;
-        o->sub = WD_MESH_MESHTASTIC;
-        o->addr[0] = 'M'; o->addr[1] = 'T';
-        o->addr[2] = (uint8_t)(e->id >> 24); o->addr[3] = (uint8_t)(e->id >> 16);
-        o->addr[4] = (uint8_t)(e->id >> 8);  o->addr[5] = (uint8_t)e->id;
-        snprintf(o->name, sizeof(o->name), "%s", e->name[0] ? e->name : e->short_name);
-        if (!o->name[0]) snprintf(o->name, sizeof(o->name), "!%08x", (unsigned)e->id);
-        const int lv = e->rssi_tenths / 10;
-        o->rssi = (int8_t)(lv < -127 ? -127 : lv > 0 ? 0 : lv);
-        if (e->has_pos && (e->lat != 0 || e->lon != 0)) { o->own_pos = true; o->lat = e->lat; o->lon = e->lon; }
-    }
-    s_ext_seen_us = newest;
-    /* MeshCore's adverts: walked only after it has had an event */
-    const uint32_t seq = ls_mesh_running() ? ls_mesh_event_seq() : s_mesh_seq;
-    if (seq != s_mesh_seq) {
-        s_mesh_seq = seq;
-        uint32_t top = s_mesh_seen;
-        for (int rank = 0; rank < 8 && n < cap && ls_mesh_peer_at(rank, &s_peer); rank++) {
-            if (s_peer.last_heard <= s_mesh_seen) break;
-            if (s_peer.last_heard > top) top = s_peer.last_heard;
-            wd_obs_t *o = &out[n++];
-            memset(o, 0, sizeof(*o));
-            o->kind = WD_LORA;
-            o->radio = WD_RADIO_LORA;
+        if (e->net == LS_NODE_NET_MESHCORE) {
             o->sub = WD_MESH_MESHCORE;
-            memcpy(o->addr, s_peer.pub_key, 6);
-            snprintf(o->name, sizeof(o->name), "%s", s_peer.name[0] ? s_peer.name : s_peer.id);
-            const float rs = s_peer.rssi;
-            o->rssi = (int8_t)(!(rs > -127) ? -127 : rs > 0 ? 0 : (int)rs);
-            if (s_peer.type == LS_MESH_ROLE_REPEATER || s_peer.type == LS_MESH_ROLE_ROOM) o->tags = WD_T_INFRA;
-            if (s_peer.has_loc && (s_peer.lat_e6 || s_peer.lon_e6)) {
-                o->own_pos = true; o->lat = s_peer.lat_e6 / 1e6; o->lon = s_peer.lon_e6 / 1e6;
-            }
+            memcpy(o->addr, e->key_fp, 6);
+        } else {
+            o->sub = e->net == LS_NODE_NET_LORAWAN ? WD_MESH_LORAWAN : WD_MESH_MESHTASTIC;
+            o->addr[0] = e->net == LS_NODE_NET_LORAWAN ? 'L' : 'M';
+            o->addr[1] = e->net == LS_NODE_NET_LORAWAN ? 'W' : 'T';
+            o->addr[2] = (uint8_t)(e->id >> 24); o->addr[3] = (uint8_t)(e->id >> 16);
+            o->addr[4] = (uint8_t)(e->id >> 8);  o->addr[5] = (uint8_t)e->id;
         }
-        s_mesh_seen = top;
+        if (e->name[0]) snprintf(o->name, sizeof(o->name), "%s", e->name);
+        else if (e->short_name[0]) snprintf(o->name, sizeof(o->name), "%s", e->short_name);
+        else snprintf(o->name, sizeof(o->name), e->net == LS_NODE_NET_MESHCORE ? "%016llX" : "!%08llx",
+                      (unsigned long long)e->id);
+        const int lv = e->rssi_tenths == LS_NODE_SIG_UNKNOWN ? -127 : e->rssi_tenths / 10;
+        o->rssi = (int8_t)(lv < -127 ? -127 : lv > 0 ? 0 : lv);
+        if (e->role == LS_NODE_ROLE_REPEATER || e->role == LS_NODE_ROLE_ROOM) o->tags = WD_T_INFRA;
+        if (e->flags & LS_NODE_F_POS) { o->own_pos = true; o->lat = e->lat_e7 / 1e7; o->lon = e->lon_e7 / 1e7; }
     }
     return n;
 }

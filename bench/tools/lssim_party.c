@@ -74,6 +74,7 @@ bool party_io_fix(party_fix_t *f)
     return f->fix;
 }
 int party_io_batt(void) { return 83; }
+bool party_io_mesh_pos(const char *call, double lat, double lon) { (void)call; (void)lat; (void)lon; return false; }
 bool party_io_vibe(int ms, int strength) { (void)ms; (void)strength; return false; }
 bool party_io_vibe_present(void) { return false; }
 int party_io_local_hour(void) { return 15; }

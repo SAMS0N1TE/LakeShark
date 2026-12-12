@@ -59,3 +59,23 @@ for name, script, text in (("wpt", "10:key=3;11:key=j", "Mesh waypoints land her
 g = grid("tx")
 assert "tx0.0%" in g, g
 print("PASS hints fit, airtime is a percent")
+
+
+# The primary mesh is followed while the app runs: switched to Meshtastic
+# (MESH OPTIONS or the console), it keeps running after it is left; switched
+# back to MeshCore, it lets the radio go, open or in the background.
+def services(script, frames="520"):
+    r = subprocess.run([exe, "lap", "-A", "40", "-f", frames, "-d", "-o", str(out / "svc.bmp")],
+                       env={**base, "LAPSIM": "meshtastic", "LAPSIM_SCRIPT": script},
+                       text=True, cwd=out, capture_output=True)
+    return [ln for ln in r.stderr.splitlines() if ln.startswith(("services count", "service id"))]
+
+got = services("5:services;30:primary=meshtastic;200:services;300:primary=meshcore;500:services")
+assert got == ["services count=0", "services count=1",
+               next(ln for ln in got if ln.startswith("service id=meshtastic shown=1")),
+               "services count=0"], got
+got = services("30:primary=meshtastic;200:hide;500:services")
+assert any(ln.startswith("service id=meshtastic shown=0") for ln in got), got
+got = services("30:primary=meshtastic;200:hide;250:services;300:primary=meshcore;500:services")
+assert sum(ln.startswith("service id=meshtastic") for ln in got) == 1, got
+print("PASS the app follows the primary mesh, shown and in the background")

@@ -184,7 +184,16 @@ esp_err_t sigid_classify_buffer(const int16_t *iq, size_t pairs, unsigned rate,
     char *pack = read_pack("/sdcard/sigid/sigs.txt", &bytes);
     if (!pack) pack = read_pack("/sdcard/lakeshark/packs/sigid.bin", &bytes);
     sigid_context_t ctx = {.frequency_hz = hz, .unix_time = time(NULL)};
+    sigid_site_t *sites = sigid_board_context ? ALLOC(SIGID_SITES_MAX*sizeof(*sites)) : NULL;
+    if (sites) {
+        memset(sites, 0, SIGID_SITES_MAX*sizeof(*sites));
+        ctx.nsites = sigid_board_context(&ctx, sites, SIGID_SITES_MAX);
+        ctx.sites = ctx.nsites ? sites : NULL;
+    }
     bool ok = sigid_classify(iq, pairs, rate, hz, &ctx, pack, bytes, scratch, out);
+    out->context.sites = NULL;
+    out->context.nsites = 0;
+    free(sites);
     free(pack);
     free(scratch);
     return ok ? ESP_OK : ESP_ERR_INVALID_RESPONSE;

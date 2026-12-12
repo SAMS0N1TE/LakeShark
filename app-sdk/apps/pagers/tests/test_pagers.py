@@ -84,6 +84,24 @@ class Decodes(unittest.TestCase):
                         "-lm","-o",str(exe)],check=True)
         subprocess.run([str(exe),str(fixture)],check=True)
 
+    def test_lora_chip_source(self):
+        exe = Path(self.temp.name)/("chip.exe" if os.name == "nt" else "chip")
+        words = [gen.bch(((gen.CAP >> 3) << 2) | 3)]
+        data = []
+        for c in "TABLE READY":
+            data.extend(gen.bits(ord(c), 7)[::-1])
+        data += [0] * (-len(data) % 20)
+        for start in range(0, len(data), 20):
+            words.append(gen.bch((1 << 20) | int("".join(map(str, data[start:start+20])), 2)))
+        words += [0x7A89C197] * (16-len(words))
+        batch = Path(self.temp.name)/"batch.bin"
+        batch.write_bytes(bytes(~b & 255 for w in words for b in w.to_bytes(4, "big")))
+        subprocess.run([os.environ.get("CC","gcc"),"-std=gnu11","-O2","-Werror=frame-larger-than=6144",
+                        "-I",str(APP.parents[1]/"include"),*(str(APP/f) for f in
+                        ("tests/chip.c","channels.c","receiver.c","iq.c","pocsag.c","flex.c")),
+                        "-lm","-o",str(exe)],check=True)
+        subprocess.run([str(exe),str(batch)],check=True)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

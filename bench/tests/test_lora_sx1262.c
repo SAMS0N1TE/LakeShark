@@ -226,6 +226,68 @@ LS_CASE(detector_activity_sx1262_irq_and_no_transmit) {
     activity_irq=4;rssi_status=0xff;LS_EQ_INT(ls_lora_activity(&dbm),-1);
 }
 
+static uint8_t hop_ops[48], hop_mod[5], hop_pkt[7], hop_irq[9], hop_sync[2], hop_stby;
+static int hop_n;
+static uint16_t peek_irq;
+static void respond_hop(const uint8_t *tx, uint8_t *rx, size_t n, void *ctx)
+{
+    respond(tx, rx, n, ctx);
+    const uint8_t op = n ? tx[0] : 0;
+    if (hop_n < 48) hop_ops[hop_n++] = op;
+    if (op == 0x8B && n == 5) memcpy(hop_mod, tx, 5);
+    if (op == 0x8C && n == 7) memcpy(hop_pkt, tx, 7);
+    if (op == 0x08 && n == 9) memcpy(hop_irq, tx, 9);
+    if (op == 0x80 && n >= 2) hop_stby = tx[1];
+    if (op == 0x0D && n == 4 && tx[1] == 0x07 && (tx[2] == 0x40 || tx[2] == 0x41)) hop_sync[tx[2] - 0x40] = tx[3];
+    if (op == 0x12 && n == 4 && rx) { rx[2] = (uint8_t)(peek_irq >> 8); rx[3] = (uint8_t)peek_irq; }
+    if (op == 0x02) peek_irq = 0;
+}
+
+LS_CASE(a_receive_hop_changes_preset_without_calibrating_and_peek_never_clears)
+{
+    bring_up(0x22, 0x14, 0x24);
+    ls_lora_cfg_t mc; ls_lora_cfg_default(&mc);
+    LS_EQ_INT(ls_lora_configure(&mc), ESP_OK);
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    ls_shim_spi_on_transfer(respond_hop, &s_part);
+    hop_n = 0;
+    ls_lora_cfg_t mt = mc;
+    mt.freq_hz = 913125000u; mt.sf = 9; mt.bw_hz = 250000; mt.preamble = 16; mt.sync_word = 0x2B;
+    LS_EQ_INT(ls_lora_rx_hop(&mt), ESP_OK);
+    LS_EQ_INT(hop_stby, 0x01);
+    for (int i = 0; i < hop_n; i++)
+        LS_CHECK(hop_ops[i] != 0x89 && hop_ops[i] != 0x98 && hop_ops[i] != 0x8A && hop_ops[i] != 0x8E);
+    LS_EQ_INT(hop_ops[hop_n - 1], 0x82);
+    LS_EQ_INT(hop_mod[1], 9); LS_EQ_INT(hop_mod[2], 0x05); LS_EQ_INT(hop_mod[3], 1); LS_EQ_INT(hop_mod[4], 0);
+    LS_EQ_INT(hop_pkt[2], 16);
+    LS_EQ_INT(hop_sync[0], 0x24); LS_EQ_INT(hop_sync[1], 0xB4);
+    LS_EQ_INT(((hop_irq[1] << 8) | hop_irq[2]) & 0x14, 0x14);
+    LS_EQ_INT(((hop_irq[3] << 8) | hop_irq[4]) & 0x14, 0);
+    LS_EQ_INT(ls_lora_cfg()->sf, 9);
+    LS_EQ_INT(ls_lora_cfg()->freq_hz, 913125000);
+    LS_EQ_INT(ls_lora_cfg()->power_dbm, mc.power_dbm);
+    LS_CHECK(ls_lora_is_receiving());
+    hop_n = 0; peek_irq = 4;
+    LS_EQ_INT(ls_lora_rx_peek(), LS_LORA_PREAMBLE);
+    peek_irq = 4 | 16 | 2;
+    LS_EQ_INT(ls_lora_rx_peek(), LS_LORA_PREAMBLE | LS_LORA_HEADER | LS_LORA_END);
+    for (int i = 0; i < hop_n; i++) LS_CHECK(hop_ops[i] != 0x02);
+    LS_EQ_INT(peek_irq, 4 | 16 | 2);
+    ls_lora_cfg_t hot = mt; hot.power_dbm = 10;
+    LS_EQ_INT(ls_lora_rx_hop(&hot), ESP_ERR_NOT_SUPPORTED);
+    ls_lora_cfg_t far = mt; far.freq_hz = 868000000u;
+    LS_EQ_INT(ls_lora_rx_hop(&far), ESP_ERR_NOT_SUPPORTED);
+    LS_EQ_INT(ls_lora_rx_hop(NULL), ESP_ERR_INVALID_ARG);
+    LS_EQ_INT(ls_lora_cfg()->sf, 9);
+    LS_EQ_INT(ls_lora_rx_hop(&mc), ESP_OK);
+    LS_EQ_INT(hop_mod[1], 7); LS_EQ_INT(hop_mod[2], 0x03); LS_EQ_INT(hop_pkt[2], 32);
+    LS_EQ_INT(hop_sync[0], 0x14); LS_EQ_INT(hop_sync[1], 0x24);
+    uint8_t b = 1;
+    LS_EQ_INT(ls_lora_send(&b, 1), ESP_OK);
+    LS_EQ_INT(ls_lora_rx_peek(), -1);
+    LS_EQ_INT(ls_lora_rx_hop(&mt), ESP_ERR_INVALID_STATE);
+}
+
 LS_CASE(short_radio_frames_use_inline_dma_and_failures_preserve_the_reply)
 {
     bring_up(0x22, 0x14, 0x24);

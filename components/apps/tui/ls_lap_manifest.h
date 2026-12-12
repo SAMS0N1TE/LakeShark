@@ -12,7 +12,7 @@
 #define LS_LAP_MAX_MEMORY (4u * 1024u * 1024u)
 /* What this firmware runs: every 1.x app up to 1.3, and 2.x up to 2.12. */
 #define LS_LAP_API1_MINOR 3u
-#define LS_LAP_API2_MINOR 12u
+#define LS_LAP_API2_MINOR 14u
 #define LS_LAP_CAPS_API2 (LAP_CAP_NETWORK | LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX)
 #define LS_LAP_CAPS_API26 (LS_LAP_CAPS_API24 | LAP_CAP_HID_DEVICE)
 #define LS_LAP_CAPS_API24 (LS_LAP_CAPS_API21 | LAP_CAP_MIC)

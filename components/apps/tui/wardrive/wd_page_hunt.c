@@ -150,17 +150,17 @@ static void buzz(int c)
 
 static uint32_t real_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
-static uint32_t s_cls_ms[NCLS], s_any_ms, s_poll_ms;
+static EXT_RAM_BSS_ATTR uint32_t s_cls_ms[NCLS], s_any_ms, s_poll_ms;
 static uint16_t s_more[NCLS];
-static ls_notice_t s_note;
+static EXT_RAM_BSS_ATTR ls_notice_t s_note;
 static bool s_note_ready;
-static char s_last[LS_NOTIFY_BODY];         /* the last alert, for the header */
+static EXT_RAM_BSS_ATTR char s_last[LS_NOTIFY_BODY];         /* the last alert, for the header */
 static uint8_t s_last_hue = TUI_RED;
 static int s_last_cls = -1;
 /* the alerts raised, newest last, for the TARGETS page's foot */
 #define LOG_N 8
 typedef struct { uint32_t ms; uint8_t cls, mode; char text[56]; } log_t;
-static log_t s_log[LOG_N];
+static EXT_RAM_BSS_ATTR log_t s_log[LOG_N];
 static int s_log_head, s_log_n;
 
 static int class_of(uint16_t tags, int why)
@@ -295,7 +295,7 @@ typedef struct {
 static EXT_RAM_BSS_ATTR wd_stats_t st;
 static EXT_RAM_BSS_ATTR tgt_t T[TGT_MAX];
 static int nt;
-static grp_t G[NCLS];
+static EXT_RAM_BSS_ATTR grp_t G[NCLS];
 static EXT_RAM_BSS_ATTR wd_veh_t V[WD_VEH_MAX];
 static EXT_RAM_BSS_ATTR tgt_t VM[WD_VEH_MAX][WD_VEH_MEMBERS];
 static int nv, nfollow;
@@ -303,11 +303,11 @@ static uint32_t steps;
 /* the detail's device */
 static bool d_on, d_found;
 static uint8_t d_kind, d_addr[6];
-static tgt_t D;
-static wd_trk_t DT;
-static char d_sig_id[24], d_sig_src[96];
+static EXT_RAM_BSS_ATTR tgt_t D;
+static EXT_RAM_BSS_ATTR wd_trk_t DT;
+static EXT_RAM_BSS_ATTR char d_sig_id[24], d_sig_src[96];
 static uint8_t d_alert;
-static char s_signote[80];
+static EXT_RAM_BSS_ATTR char s_signote[80];
 static int s_nsig;
 
 /* The names a detail shows, collected (wd_names_detail). */
@@ -529,7 +529,7 @@ static bool board_placed(void) { return st.origin && st.fix.fix && st.fix_ms; }
 
 #define SCOPE_W 18
 #define SCOPE_H 9
-static uint8_t cv[SCOPE_H][SCOPE_W], cva[SCOPE_H][SCOPE_W];
+static EXT_RAM_BSS_ATTR uint8_t cv[SCOPE_H][SCOPE_W], cva[SCOPE_H][SCOPE_W];
 
 static void dot(int px, int py, int w, int h, uint8_t at)
 {
@@ -598,7 +598,7 @@ enum { V_GROUPS, V_TARGETS, V_DETAIL };
 static int s_view;
 static int s_gsel, s_tsel, s_ttop, s_vsel, s_vtop, s_asel, s_atop;
 static int s_cls = -1;          /* the tag TARGETS is showing */
-static int s_ord[TGT_MAX], s_nord;
+static EXT_RAM_BSS_ATTR int s_ord[TGT_MAX], s_nord;
 
 /* The alerts raised so far, newest first, from y down to bottom: one row
    each when w has room, else the tag and when over the text. */

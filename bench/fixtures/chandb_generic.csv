@@ -1,0 +1,6 @@
+label,lon,mode,freq,lat
+"Harbor, ""West""",-82.45843,AIS,161.975,27.94752
+Mesh hill,-82.45000,MESHTASTIC,915000000,27.95000
+Broadcast,,WFM,101,
+Outside planet,0,NFM,455.1,91
+Pipe test,,USB,not-a-number,

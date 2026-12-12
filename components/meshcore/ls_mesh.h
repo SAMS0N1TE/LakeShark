@@ -235,6 +235,7 @@ void ls_mesh_radio_bg_allow(bool on);
    Until the next restart only; every boot starts on MeshCore. */
 int       ls_mesh_primary(void);
 esp_err_t ls_mesh_set_primary(int p);
+int       ls_mesh_share_cmd(int argc, char **argv);
 /* RADIOS' STOP and ALLOW. Blocked, the radio is taken from every background
    holder (they see ls_mesh_radio_wanted) and from MeshCore, and no new hold
    is granted; a foreground holder that already has it keeps it until it

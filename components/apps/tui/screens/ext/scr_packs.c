@@ -142,7 +142,7 @@ static const char *pack_words(const char *id)
 {
     static const char *const W[][2] = { { "lm-", "radio systems" }, { "aw-", "air + weather" },
                                         { "mar-", "marine" }, { "ham-", "ham repeaters" },
-                                        { "bc-", "broadcast" } };
+                                        { "bc-", "broadcast" }, { "uls-", "FCC licences" } };
     for (unsigned i = 0; i < sizeof(W) / sizeof(W[0]); i++)
         if (!strncmp(id, W[i][0], strlen(W[i][0]))) return W[i][1];
     return id;
@@ -295,6 +295,7 @@ static void kinds_col(tui_surface *sf, tui_rect c, int x, int y, uint16_t kinds)
     for (int i = 0; i < 7; i++)
         tui_put_char(sf, c, x + i, y, kinds & (1u << i) ? LS_HERE_GLYPH[i] : '.',
                      kinds & (1u << i) ? A(LS_HERE_HUE[i], TUI_BLACK) : LS_ATTR_FAINT);
+    tui_put_char(sf, c, x + 7, y, kinds & LS_PK_LIC ? 'L' : '.', kinds & LS_PK_LIC ? A(BR(TUI_MAGENTA), TUI_BLACK) : LS_ATTR_FAINT);
 }
 
 /* The card without the globe's outlines: a wire globe of its own. */
@@ -406,6 +407,8 @@ static void row(tui_surface *sf, tui_rect r, int y, int v, bool cur)
                  s_row[i].installed && u->inst < u->count ? " (on card)" : "");
     }
     if (u->count > 4) snprintf(t + strlen(t), sizeof(t) - strlen(t), "+%d", u->count - 4);
+    if ((u->kinds & LS_PK_LIC) && !strstr(t, "FCC"))
+        snprintf(t + strlen(t), sizeof(t) - strlen(t), "  %s", LS_TEXT(t_packs_lic_for, "L: FCC licences name heard frequencies"));
     if (lang) snprintf(t + strlen(t), sizeof(t) - strlen(t), "  %s", LS_TEXT(t_packs_lang_for, "MESHTASTIC translator"));
     tui_put_str(sf, r, r.x + ind + 4, y + 1, t, LS_ATTR_FAINT);
 }
@@ -413,12 +416,12 @@ static void row(tui_surface *sf, tui_rect r, int y, int v, bool cur)
 /* The key to the kind letters, in their colours: "P p25  D dmr ...". */
 static void legend(tui_surface *sf, tui_rect r, int y)
 {
-    static const char *const K[7] = { "P25", "DMR", "NXDN", "FM", "AIR", "WX", "MARINE" };
+    static const char *const K[8] = { "P25", "DMR", "NXDN", "FM", "AIR", "WX", "MARINE", "LICENCE" };
     int x = r.x;
     tui_put_str(sf, r, x, y, "KINDS", LS_ATTR_FAINT);
     x += 6;
-    for (int i = 0; i < 7 && x < r.x + r.w; i++) {
-        tui_put_char(sf, r, x, y, LS_HERE_GLYPH[i], A(LS_HERE_HUE[i], TUI_BLACK));
+    for (int i = 0; i < 8 && x < r.x + r.w; i++) {
+        tui_put_char(sf, r, x, y, i < 7 ? LS_HERE_GLYPH[i] : 'L', A(i < 7 ? LS_HERE_HUE[i] : BR(TUI_MAGENTA), TUI_BLACK));
         tui_put_str(sf, r, x + 2, y, K[i], LS_ATTR_DIM);
         x += 2 + (int)strlen(K[i]) + 1;
         if (i == 3 && r.w < 44) break;      /* narrow: the first four, the busy ones */

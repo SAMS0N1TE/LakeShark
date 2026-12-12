@@ -564,6 +564,8 @@ static EXT_RAM_BSS_ATTR ls_rx_head_t s_pager;
 static void         *s_pocsag;      /* the plugin's state, NULL when stopped */
 static int64_t       s_pocsag_last;
 static bool s_pocsag_stream;
+static ls_field_packet_fn s_packet_sink;
+void ls_field_packet_sink(ls_field_packet_fn fn) { s_packet_sink = fn; }
 
 static void pocsag_stop(void)
 {
@@ -672,7 +674,7 @@ static bool configure(void)
         if (s_live.mode == LS_LAB_POCSAG) {
             if (!pocsag_ready((int)fsk.bitrate)) return false;
             s_pocsag_stream = fsk.stream;
-            pocsag_seam(s_pocsag);
+            ls_rx_head_reset(&s_pager, LS_RX_RESET_GAP);
         } else pocsag_stop();
         return ls_lora_fsk_begin(&fsk) == ESP_OK;
     }
@@ -960,6 +962,8 @@ void ls_field_step(void)
             s_live.packet_len = paging_stream ? 0 : n < 64 ? n : 64;
             memcpy(s_live.packet, packet, s_live.packet_len);
             detected(now,s_live.config.freq_hz,rssi,snr,false);
+            const ls_field_packet_fn sink = s_packet_sink;
+            if (sink && !fsk) sink(packet, n, rssi, snr);
             if (s_live.mode == LS_LAB_POCSAG) pocsag_feed(packet, n, now);
             if (paging_stream) s_live.rx += rx_pocsag_frames(s_pocsag) - frames_before;
             /* The whole packet, not the 64 bytes the live view keeps. Its
@@ -979,7 +983,7 @@ void ls_field_step(void)
                 else { record_errors++; s_record = false; s_live.recording = false; }
                 unlock();
             }
-        } else if (n < 0) { s_live.bad++; if (paging_stream) pocsag_seam(s_pocsag); }
+        } else if (n < 0) { s_live.bad++; if (paging_stream) ls_rx_head_reset(&s_pager, LS_RX_RESET_GAP); }
     }
     if ((watching || s_live.recording || s_live.direct || s_live.calibrating) && now >= s_next_sample) {
         s_next_sample = now + (s_live.direct && s_live.mode==LS_LAB_SPECTRUM?20000:100000);

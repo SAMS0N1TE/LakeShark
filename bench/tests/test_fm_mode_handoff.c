@@ -83,3 +83,38 @@ LS_CASE(aprs_handoff_preserves_its_persisted_id)
     LS_EQ_INT(FM_MODE_APRS, fm_mode_handoff_resolve_entry(&h, 9, FM_MODE_LISTEN));
     LS_EQ_INT(FM_MODE_LISTEN, fm_mode_handoff_resolve_entry(&h, 6, FM_MODE_LISTEN));
 }
+
+LS_CASE(an_explicit_tune_follows_the_pending_mode_request_once)
+{
+    fm_mode_handoff_t h = FM_MODE_HANDOFF_INITIALIZER;
+    fm_mode_t mode = FM_MODE_LISTEN;
+    LS_CHECK(!fm_mode_handoff_note_tune(&h, 136975000u, &mode));
+    LS_EQ_UINT(0, fm_mode_handoff_take_tune(&h));
+    fm_mode_handoff_request(&h, FM_MODE_ACARS);
+    LS_CHECK(fm_mode_handoff_note_tune(&h, 136975000u, &mode));
+    LS_EQ_INT(FM_MODE_ACARS, mode);
+    LS_EQ_UINT(136975000u, fm_mode_handoff_take_tune(&h));
+    LS_EQ_UINT(0, fm_mode_handoff_take_tune(&h));
+}
+
+LS_CASE(a_later_mode_request_discards_an_earlier_tune)
+{
+    fm_mode_handoff_t h = FM_MODE_HANDOFF_INITIALIZER;
+    fm_mode_t mode = FM_MODE_LISTEN;
+    fm_mode_handoff_request(&h, FM_MODE_ACARS);
+    LS_CHECK(fm_mode_handoff_note_tune(&h, 136975000u, &mode));
+    fm_mode_handoff_request(&h, FM_MODE_POCSAG);
+    LS_EQ_UINT(0, fm_mode_handoff_take_tune(&h));
+}
+
+LS_CASE(the_scanner_and_zero_hertz_take_no_explicit_tune)
+{
+    fm_mode_handoff_t h = FM_MODE_HANDOFF_INITIALIZER;
+    fm_mode_t mode = FM_MODE_LISTEN;
+    fm_mode_handoff_request(&h, FM_MODE_SCAN);
+    LS_CHECK(!fm_mode_handoff_note_tune(&h, 154785000u, &mode));
+    fm_mode_handoff_request(&h, FM_MODE_ACARS);
+    LS_CHECK(!fm_mode_handoff_note_tune(&h, 0, &mode));
+    LS_EQ_UINT(0, fm_mode_handoff_take_tune(&h));
+}
+

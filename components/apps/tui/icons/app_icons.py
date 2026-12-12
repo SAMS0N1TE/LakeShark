@@ -728,6 +728,40 @@ def chat():                        # CHAT: two speech bubbles, one typing
     return i
 
 
+def rtltcp():
+    i = Ic()
+    i.rect(2, 7, 1, 9, '7'); i.rect(0, 15, 6, 2, '8')
+    i.disc(2.5, 5.5, 1.3, 'f')
+    for x, y in ((5, 4), (6, 5), (6, 6), (5, 7)): i.set(x, y, A)
+    for x, y in ((8, 2), (9, 3), (9, 4), (9, 5), (9, 6), (9, 7), (9, 8), (8, 9)): i.set(x, y, a)
+    i.rect(13, 2, 7, 11, '7'); i.rect(14, 3, 5, 9, '0')
+    for (x0, y0), (x1, y1) in (((14, 9), (15, 5)), ((15, 5), (16, 10)), ((16, 10), (17, 4)), ((17, 4), (18, 8))):
+        i.line(x0, y0, x1, y1, A)
+    i.rect(15, 13, 3, 2, '7'); i.rect(13, 15, 7, 2, '8')
+    return i
+
+
+def lorasniff():                   # LORA SNIFF: LoRa up-chirps over the packet they carry
+    i = Ic()
+    for k in range(4):
+        x0 = k * 5
+        for j in range(5): i.set(x0 + j, 7 - j, A)
+        for y in range(3, 8): i.set(x0 + 4, y, a)
+    i.rect(0, 10, 5, 4, 'b'); i.rect(6, 10, 8, 4, '7'); i.rect(15, 10, 5, 4, 'g')
+    for x in (8, 11): i.rect(x, 10, 1, 4, '8')
+    i.rect(0, 15, 20, 1, '8')
+    return i
+
+
+def zigbee():                      # ZIGBEE: the ring and its Z
+    i = Ic()
+    i.ring(10, 9, 8.8, A, 1.6)
+    i.rect(5, 4, 10, 2, 'f')
+    i.line(14, 5, 5, 12, 'f'); i.line(14, 6, 6, 12, 'f'); i.line(13, 5, 5, 11, 'f')
+    i.rect(5, 12, 10, 2, 'f')
+    return i
+
+
 def cat_radio():                    # RADIO group: a mast radiating both ways
     i = Ic()
     for r, c in ((4, A), (7.5, a)):
@@ -838,7 +872,7 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('DIGI', digi, 2), ('TMACH', tmach, 5), ('RADIO', radio, 3), ('FREQS', freqs, 3),
     ('METER', meter, 3), ('PINS', pins, 2), ('BOOTLOG', bootlog, 3), ('STORE', store, 6),
     ('PACKS', packs, 6), ('WARDRIVE', wardrive, 3), ('PARTY', party, 5), ('LOCKER', locker, 6),
-    ('CHAT', chat, 5),
+    ('CHAT', chat, 5), ('RTLTCP', rtltcp, 3), ('LORASNIFF', lorasniff, 5), ('ZIGBEE', zigbee, 2),
     ('CAT_RADIO', cat_radio, 3), ('CAT_SURVEY', cat_survey, 1), ('CAT_NET', cat_net, 6),
     ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
     ('CAT_USER', cat_user, 4), ('CAT_SIGNALS', cat_signals, 5),

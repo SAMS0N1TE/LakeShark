@@ -1,0 +1,160 @@
+# id|label|frequency MHz|BW Hz|modulation|symbol rates Bd|pattern|ext|source
+# ext: k=v;k=v or - . ms= longest burst ms, gap= longest gap ms, dev= FSK deviation Hz, sp= tone spacing Hz,
+# sf= LoRa spreading factor, lbw= LoRa bandwidth Hz, cc= countries, itu= ITU regions, fam= family, w= prior 0..12.
+# Modulation * is band plan only: it names the band, the measured class is kept.
+pocsag|POCSAG pager|137-174,450-470,929-932|3000-25000|2FSK|512,1200,2400|any|fam=pocsag;dev=3000-5000;w=4|ITU-R M.584 code 1
+pocsag-dapnet|POCSAG ham pager (DAPNET)|439.9875|3000-25000|2FSK|1200|any|fam=pocsag;dev=3000-5000;w=6|DAPNET network frequency
+pocsag-eu|POCSAG pager (Europe)|146-174,169.4-169.8,466-466.3|3000-25000|2FSK|512,1200,2400|any|fam=pocsag;itu=1;w=3|ITU-R M.584 code 1
+flex2|FLEX pager (2-level)|152-159,929-932,931-932|3000-25000|2FSK|1600,3200|any|fam=flex;dev=4000-5200;itu=2,3;w=4|Motorola FLEX, TI SPRA193
+flex4|FLEX pager (4-level)|152-159,929-932|3000-25000|4FSK|1600,3200|any|fam=flex;itu=2,3;w=4|Motorola FLEX, TI SPRA193
+golay|Golay Sequential Code pager|152-159,929-932|3000-25000|2FSK|300,600|any|fam=pager;itu=2|Motorola GSC
+ermes|ERMES pager|169.4125-169.8125|10000-30000|4FSK|3125|any|fam=pager;itu=1|ETSI ETS 300 133
+p25|P25 Phase 1 control channel|136-174,380-512,764-776,794-806,806-824,851-870|4000-15000|4FSK|4800|continuous|fam=p25;dev=1600-2000;itu=2;cc=AU,NZ;w=6|TIA-102.BAAA C4FM
+p25-voice|P25 Phase 1 voice|136-174,380-512,764-776,794-806,806-824,851-870|4000-15000|4FSK|4800|any|fam=p25;dev=1600-2000;itu=2;cc=AU,NZ;w=2|TIA-102.BAAA C4FM
+p25-p2|P25 Phase 2 TDMA|136-174,380-512,764-776,794-806,806-824,851-870|5000-15000|4FSK|6000|any|fam=p25;itu=2;w=2|TIA-102.BBAB H-DQPSK/H-CPM 6000 sym/s
+dmr|DMR radio (TDMA burst)|136-174,400-480,806-824,851-870,896-901,935-940|4000-15000|4FSK|4800|burst|fam=dmr;ms=24-31;dev=1800-2100;w=5|ETSI TS 102 361-1 27.5 ms bursts in 30 ms slots
+dmr-bs|DMR repeater (both slots)|136-174,400-480,806-824,851-870,896-901,935-940|4000-15000|4FSK|4800|continuous|fam=dmr;dev=1800-2100;w=2|ETSI TS 102 361-1 BS continuous transmission
+nxdn|NXDN 6.25 kHz (NXDN48)|136-174,400-520,806-870,896-941|2000-9000|4FSK|2400|any|fam=nxdn;dev=900-1200;w=4|NXDN TS 1-A, 2400 sym/s
+nxdn-96|NXDN 12.5 kHz (NXDN96)|136-174,400-520,806-870,896-941|5000-14000|4FSK|4800|any|fam=nxdn;dev=1800-2600;w=1|NXDN TS 1-A, 4800 sym/s
+dpmr-446|dPMR446 (licence-free digital)|446.1-446.2|2000-9000|4FSK|2400|any|fam=dpmr;dev=900-1200;itu=1;w=8|ETSI TS 102 490 dPMR446 band
+dpmr|dPMR|136-174,400-470|2000-9000|4FSK|2400|any|fam=dpmr;dev=900-1200;itu=1;w=2|ETSI TS 102 658
+tetra|TETRA (band plan)|380-400,410-430,450-470,806-870|12000-30000|*|*|any|fam=tetra;itu=1,3|ETSI EN 300 392-2 pi/4-DQPSK 18 ksym/s
+tetrapol|Tetrapol|380-400,70-87.5|5000-14000|2FSK|8000|any|fam=tetrapol;itu=1|Tetrapol PAS GMSK 8 kbit/s
+edacs|EDACS control channel|136-174,403-512,806-824,851-870,896-941|8000-25000|2FSK|9600|continuous|fam=edacs;itu=2;w=4|Ericsson/GE EDACS 9600 baud control
+smartnet|Motorola SmartNet/SmartZone control|136-174,403-512,806-824,851-870,896-941|5000-16000|2FSK|3600|continuous|fam=smartnet;itu=2;w=5|Motorola Type II 3600 baud control channel
+ltr|LTR trunked or analog FM (800 MHz)|806-824,851-870|4000-22000|FM|*|any|fam=nfm;itu=2|LTR 300 baud subaudible data on FM voice
+mpt1327|MPT1327 trunking control (1200 FFSK)|136-174,400-470|4000-20000|FM,AFSK|*|continuous|fam=mpt1327;itu=1,3;w=4|MPT 1327 1200 bit/s FFSK 1200/1800 Hz
+nfm|Analog FM voice|136-174,400-520|2500-22000|FM|*|any|fam=nfm|ETSI EN 300 086
+nfm-800|Analog FM voice (800/900 MHz)|806-824,851-870,896-941|2500-22000|FM|*|any|fam=nfm;itu=2|47 CFR 90
+vcall10|VCALL10 national VHF calling|155.7525|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+vtac|VTAC national VHF tactical|151.1375,154.4525,158.7375,159.4725|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+ucall40|UCALL40 national UHF calling|453.2125,458.2125|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+utac|UTAC national UHF tactical|453.4625,453.7125,453.8625,458.4625,458.7125,458.8625|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+8call90|8CALL90 national 800 MHz calling|851.0125,806.0125|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+8tac|8TAC national 800 MHz tactical|851.5125,852.0125,852.5125,853.0125,806.5125,807.0125,807.5125,808.0125|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+med|UHF EMS MED channels|463.000-463.175,468.000-468.175|2500-22000|FM|*|any|fam=nfm;cc=US;w=4|47 CFR 90.20 MED channels
+itinerant|Business itinerant (color dot)|151.625,151.955,464.500,464.550,467.7625,467.8125,469.500,469.550|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|47 CFR 90.35 itinerant
+murs|MURS (licence-free VHF)|151.820,151.880,151.940,154.570,154.600|2500-22000|FM|*|any|fam=nfm;cc=US;w=7|47 CFR 95 Subpart J
+frs-gmrs|FRS / GMRS walkie-talkie|462.5500-462.7250,467.5500-467.7250|2500-22000|FM|*|any|fam=nfm;cc=US,CA,MX;w=7|47 CFR 95 Subparts B and E
+pmr446|PMR446 walkie-talkie|446.0-446.2|2500-14000|FM|*|any|fam=nfm;itu=1;w=7|ECC/DEC/(15)05
+uhf-cb|UHF CB (Australia, New Zealand)|476.4125-477.4125|2500-22000|FM|*|any|fam=nfm;cc=AU,NZ;w=7|ACMA LIPD class licence
+lpd433|LPD433 walkie-talkie|433.075-434.775|2500-22000|FM|*|any|fam=nfm;itu=1;w=4|ERC/REC 70-03 annex 1
+cb-27|CB radio 27 MHz (band plan)|26.965-27.405|2000-12000|*|*|any|fam=cb|47 CFR 95 Subpart D
+baby-49|49 MHz baby monitor or cordless|49.82-49.90|2500-22000|FM|*|any|fam=nfm;cc=US;w=4|47 CFR 15.235
+rail-aar|Railroad (AAR channels)|160.215-161.565|2500-22000|FM|*|any|fam=nfm;cc=US,CA,MX;w=7|AAR channel plan
+rail-eot|Railroad end-of-train telemetry|452.9375,457.9375|3000-22000|FM,AFSK|*|burst|fam=rail;cc=US,CA;w=8|AAR S-9152 EOT/HOT
+marine-16|Marine VHF ch 16 distress and calling|156.800|2500-22000|FM|*|any|fam=nfm;w=8|ITU-R M.1084 appendix 18
+marine|Marine VHF voice|156.025-157.425,160.625-162.025|2500-22000|FM|*|any|fam=nfm;w=4|ITU-R M.1084 appendix 18
+dsc|Marine DSC (ch 70)|156.525|3000-22000|FM,AFSK|*|burst|fam=dsc;w=9|ITU-R M.493 1200 baud FSK 1300/2100 Hz
+ais|AIS ship transponder|161.975,162.025|6000-24000|2FSK|9600|burst|fam=ais;ms=20-28;w=8|ITU-R M.1371 GMSK, 26.67 ms slots
+noaa|NOAA Weather Radio|162.400,162.425,162.450,162.475,162.500,162.525,162.550|2500-22000|FM|*|continuous|fam=nfm;itu=2;w=8|NOAA NWR channels
+noaa-same|Weather radio SAME alert header|162.400-162.550|2500-22000|FM,AFSK|*|burst|fam=nfm;itu=2;w=3|47 CFR 11.31 SAME 520.83 bit/s AFSK
+noaa-apt|NOAA weather satellite APT|137.100,137.620,137.9125|20000-60000|FM|*|continuous|fam=wxsat;w=6|NOAA KLM user guide 4.2
+meteor-lrpt|Meteor-M LRPT|137.100,137.900|80000-160000|*|*|continuous|fam=wxsat;w=3|Roscosmos LRPT QPSK 72/80 ksym/s
+aprs|APRS packet radio|144.390|2500-20000|AFSK|1200|burst|fam=aprs;cc=US,CA,MX;w=8|APRS 144.39 MHz North America
+aprs-eu|APRS packet radio (Europe)|144.800|2500-20000|AFSK|1200|burst|fam=aprs;itu=1;w=8|IARU Region 1 APRS
+aprs-ap|APRS packet radio (Asia-Pacific)|144.640,144.660,145.175,144.575|2500-20000|AFSK|1200|burst|fam=aprs;itu=3;w=7|IARU Region 3 APRS frequencies
+aprs-iss|ISS APRS digipeater|145.825|2500-25000|AFSK|1200|burst|fam=aprs;w=7|ARISS
+packet|AX.25 packet (1200 Bell 202)|144-148,420-450,50-54,222-225|2500-20000|AFSK|1200|burst|fam=aprs;w=1|Bell 202 AFSK
+packet-9600|AX.25 packet 9600 (G3RUH)|144-148,420-450,1240-1300|8000-25000|2FSK|9600|burst|fam=packet|G3RUH 9600 baud FSK
+ham-2m-fm|2 m amateur FM voice|144-148|2500-22000|FM|*|any|fam=nfm;itu=2;w=3|ARRL band plan
+ham-2m-fm-r1|2 m amateur FM voice|144-146|2500-22000|FM|*|any|fam=nfm;itu=1,3;w=3|IARU band plans
+ham-2m-call|2 m FM simplex calling|146.520,145.500|2500-22000|FM|*|any|fam=nfm;w=5|ARRL / IARU Region 1 calling frequencies
+ham-70cm-fm|70 cm amateur FM voice|420-450|2500-22000|FM|*|any|fam=nfm;itu=2;w=2|ARRL band plan
+ham-70cm-fm-r1|70 cm amateur FM voice|430-440|2500-22000|FM|*|any|fam=nfm;itu=1,3;w=2|IARU band plans
+ham-220-fm|1.25 m amateur FM voice|222-225|2500-22000|FM|*|any|fam=nfm;itu=2;w=3|ARRL band plan
+ham-6m-fm|6 m amateur FM voice|51-54|2500-22000|FM|*|any|fam=nfm;w=2|ARRL band plan
+cw-beacon|Amateur beacon or CW|50.06-50.08,144.275-144.300,144.400-144.490,432.300-432.400|10-3000|CW,OOK|*|any|fam=cw;w=5|ARRL / IARU beacon sub-bands
+cw-weak|Amateur CW / weak signal|50.0-50.1,144.0-144.1,432.0-432.1|10-3000|CW,OOK|*|any|fam=cw;w=3|ARRL / IARU band plans
+dstar|D-STAR digital voice|144-148,420-450,1240-1300|3000-10000|2FSK|4800|any|fam=dstar;dev=900-1500;w=3|JARL D-STAR GMSK 4800 bit/s
+ysf|Yaesu System Fusion (C4FM)|144-148,420-450|4000-14000|4FSK|4800|any|fam=ysf;w=2|Yaesu C4FM 4800 sym/s
+m17|M17 digital voice|144-148,420-450|4000-14000|4FSK|4800|any|fam=m17;dev=2250-2600;w=3|M17 project spec 4FSK 4800 sym/s
+dmr-ham|DMR amateur|144-148,420-450|4000-15000|4FSK|4800|burst|fam=dmr;ms=24-31;dev=1800-2100;w=3|ETSI TS 102 361-1
+iss-voice|ISS amateur voice|145.800|2500-22000|FM|*|any|fam=nfm;w=6|ARISS
+sat-fm|Amateur satellite FM downlink|435-438,145.8-146.0|2500-25000|FM|*|any|fam=nfm;w=2|IARU satellite sub-bands
+rs41|Vaisala RS41 radiosonde|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;dev=1800-3200;w=5|Vaisala RS41-SG 4800 bit/s GFSK
+rs92|Vaisala RS92 radiosonde|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;w=2|Vaisala RS92 2400 bit/s Manchester
+dfm|Graw DFM radiosonde|400.15-406|4000-18000|2FSK|2500|continuous|fam=sonde;itu=1;w=6|Graw DFM-09/17 2500 baud
+m10|Meteomodem M10/M20 radiosonde|400.15-406|8000-30000|2FSK|9600|continuous|fam=sonde;w=4|Meteomodem 9600 baud FSK
+imet|iMet radiosonde|400.15-406|4000-22000|FM,AFSK|*|continuous|fam=sonde;w=4|InterMet iMet-4 Bell 202 AFSK 1200
+lms6|Lockheed LMS6 radiosonde (403 MHz)|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;cc=US;w=3|LMS6-403 4800 baud
+elt-406|406 MHz distress beacon (ELT/EPIRB/PLB)|406.0-406.1|500-4000|DBPSK|400|burst|fam=sar;ms=400-540;w=10|COSPAS-SARSAT C/S T.001 400 bit/s
+elt-121|121.5 MHz homing beacon (band plan)|121.45-121.55|500-6000|*|*|any|fam=sar;w=4|ICAO Annex 10
+goes-dcs|GOES data collection platform|401.7-402.1|300-3000|DBPSK|300,1200|burst|fam=dcs;w=5|NOAA GOES DCPRS certification standard
+airband|Airband voice (AM, band plan)|118-137|3000-12000|*|*|any|fam=am|ICAO Annex 10
+acars|ACARS (AM MSK, band plan)|129.125,130.025,130.425,130.450,131.125,131.475,131.525,131.550,131.725,131.825,136.700-136.975|3000-12000|*|*|burst|fam=acars;w=4|ARINC 618
+vdl2|VDL Mode 2 (D8PSK, band plan)|136.650,136.700,136.725,136.775,136.800,136.875,136.975|12000-25000|*|*|burst|fam=vdl2;w=4|ICAO Doc 9776
+milair|Military airband UHF (band plan)|225-400|3000-12000|*|*|any|fam=am|NTIA Federal spectrum use
+adsb|ADS-B / Mode S (1090ES)|1090|1000000-4000000|OOK|1000000-2000000|burst|fam=adsb;ms=0.05-0.13;w=10|ICAO Annex 10 vol IV PPM 1 Mbit/s
+modes-int|Mode S / SSR interrogation|1030|1000000-4000000|OOK,DBPSK|1000000-4000000|burst|fam=adsb;w=6|ICAO Annex 10 vol IV
+uat|UAT ADS-B (978 MHz)|978|500000-1500000|2FSK|1041667|burst|fam=adsb;cc=US;w=10|RTCA DO-282 CPFSK 1.041667 Mbit/s
+dme|DME / TACAN pulses (band plan)|960-1215|300000-3000000|OOK,*|*|burst|fam=dme;w=2|ICAO Annex 10
+lorawan-us|LoRaWAN uplink (US915)|902.3-914.9|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-10;lbw=125000;itu=2;w=6|LoRa Alliance RP002 US902-928
+lorawan-us-500|LoRaWAN uplink 500 kHz (US915)|903.0-914.2|400000-550000|LoRa|*|burst|fam=lorawan;sf=8;lbw=500000;itu=2;w=5|LoRa Alliance RP002 US902-928
+lorawan-us-dn|LoRaWAN downlink (US915)|923.3-927.5|400000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=500000;itu=2;w=5|LoRa Alliance RP002 US902-928
+lorawan-eu|LoRaWAN (EU868)|867.1-868.5,869.525|100000-300000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-250000;itu=1;w=6|LoRa Alliance RP002 EU863-870
+lorawan-au|LoRaWAN (AU915 / AS923)|915-928,923.2,923.4|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-500000;itu=3;w=5|LoRa Alliance RP002 AU915-928, AS923
+lorawan|LoRaWAN|433.05-434.79,863-870,902-928|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-500000;w=2|LoRa Alliance RP002
+meshtastic-lf|Meshtastic LongFast (US default)|906.875|200000-300000|LoRa|*|burst|fam=meshtastic;sf=11;lbw=250000;itu=2;w=8|Meshtastic radio settings, LongFast
+meshtastic-mf|Meshtastic MediumFast|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=9;lbw=250000;w=5|Meshtastic radio settings, MediumFast
+meshtastic-ms|Meshtastic MediumSlow|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=10;lbw=250000;w=4|Meshtastic radio settings, MediumSlow
+meshtastic-sf|Meshtastic ShortFast / ShortSlow|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=7-8;lbw=250000;w=3|Meshtastic radio settings, ShortFast
+meshtastic-lm|Meshtastic LongModerate / LongSlow|902-928,869.4-869.65,433.0-434.0|100000-150000|LoRa|*|burst|fam=meshtastic;sf=11-12;lbw=125000;w=3|Meshtastic radio settings, LongModerate
+meshtastic-eu|Meshtastic EU868 LongFast|869.525|200000-300000|LoRa|*|burst|fam=meshtastic;sf=11;lbw=250000;itu=1;w=8|Meshtastic radio settings, EU_868
+meshcore-us|MeshCore (US preset)|910.525|50000-80000|LoRa|*|burst|fam=meshcore;sf=7;lbw=62500;itu=2;w=9|MeshCore US recommended preset
+meshcore-eu|MeshCore (EU/UK narrow preset)|869.618|50000-80000|LoRa|*|burst|fam=meshcore;sf=8;lbw=62500;itu=1;w=9|MeshCore EU/UK narrow preset
+meshcore|MeshCore|433.05-434.79,869.4-869.65,902-928,915-928|50000-300000|LoRa|*|burst|fam=meshcore;sf=7-12;lbw=62500-250000;w=2|MeshCore configurable LoRa mesh
+lora-aprs|LoRa APRS|433.775,439.9125|100000-150000|LoRa|*|burst|fam=aprs;sf=12;lbw=125000;w=9|lora-aprs.info 433.775 MHz SF12 BW125
+elrs-900|ExpressLRS 900 MHz|863-870,902-928|300000-900000|LoRa|*|burst|fam=elrs;sf=5-9;lbw=500000;w=4|ExpressLRS
+elrs-24|ExpressLRS 2.4 GHz|2400-2483.5|700000-1800000|LoRa|*|burst|fam=elrs;sf=5-9;lbw=800000-812500;w=4|ExpressLRS
+sigfox-eu|Sigfox RC1 uplink|868.034-868.226|50-1200|DBPSK|100|any|fam=sigfox;itu=1;w=8|Sigfox RC1 100 baud UNB
+sigfox-us|Sigfox RC2 uplink|902.137-904.663|300-4000|DBPSK|600|any|fam=sigfox;itu=2;w=8|Sigfox RC2 600 baud
+zwave|Z-Wave|868.4-868.45,869.80-869.90,908.38-908.45,915.95-916.05,919.75-921.75,922.0-926.0|10000-250000|2FSK|9600,19200,40000,100000|burst|fam=zwave;w=8|ITU-T G.9959
+wmbus|Wireless M-Bus S mode|868.25-868.35|40000-300000|2FSK|32768|burst|fam=wmbus;itu=1;w=8|EN 13757-4 S1 32.768 kcps
+wmbus-t|Wireless M-Bus T/C mode|868.90-869.00|100000-300000|2FSK|100000|burst|fam=wmbus;itu=1;w=8|EN 13757-4 T1/C1 100 kcps
+atemos|Garmin Atemos dog collar (K5/KT15)|169.4125,169.425,169.4375,169.45,169.4625|3000-8000|2FSK|2500|burst|fam=collar;ms=38-48;dev=1000-1250;itu=1;w=8|garmin-atemos docs/radio.md: 2500 Bd GFSK, 1116 Hz deviation, 41.6 ms burst
+wmbus-n|Wireless M-Bus N mode (169 MHz)|169.4-169.475|5000-25000|2FSK|2400,4800,19200|burst|fam=wmbus;itu=1;w=7|EN 13757-4 N mode
+ert-scm|Itron ERT meter (SCM/IDM)|910-920|20000-250000|OOK|30000-70000|burst|fam=meter;itu=2;w=8|Itron ERT 32.768 kbit/s Manchester
+wisun|Wi-SUN / 802.15.4g FSK|902-928,863-870,920-928|40000-450000|2FSK|50000,100000,150000,200000|burst|fam=wisun;w=4|IEEE 802.15.4g SUN FSK
+sub154|802.15.4 sub-GHz (band plan)|868.0-868.6,902-928|300000-3000000|*|*|burst|fam=ieee154;w=1|IEEE 802.15.4 BPSK/O-QPSK sub-GHz
+sidewalk|Amazon Sidewalk FSK|902-928|60000-250000|2FSK|50000|burst|fam=sidewalk;itu=2;w=3|Amazon Sidewalk protocol specification, 900 MHz FSK
+tpms|TPMS tire sensor (FSK)|314.8-315.2,433.7-434.1|4000-120000|2FSK|4000-20000|burst|fam=tpms;ms=2-20;w=5|Tire pressure sensors (rtl_433 families)
+tpms-ook|TPMS tire sensor (OOK)|314.8-315.2,433.7-434.1|1000-60000|OOK|4000-20000|burst|fam=tpms;w=4|Tire pressure sensors (rtl_433 families)
+key-ook|Car key fob (OOK)|314.8-315.2,433.7-434.1,868-868.6|500-60000|OOK|1000-6000|burst|fam=key;w=4|Rolling-code key fobs (KeeLoq family)
+key-fsk|Car key fob (FSK)|314.8-315.2,433.7-434.1,868-868.6|2000-120000|2FSK|*|burst|fam=key;w=3|Rolling-code key fobs
+garage|Garage or gate remote|300-320,388-392,433.05-434.79|500-60000|OOK|*|burst|fam=remote;w=3|Chamberlain/Genie/Linear 300-390 MHz openers
+weather|Weather sensor (433/868/915 MHz)|433.7-434.1,868-868.6,915-916|500-60000|OOK,2FSK|500-4500,8000-17500|burst|fam=weather;w=4|Acurite/Oregon/LaCrosse protocol families (rtl_433)
+remote|ISM remote control (OOK)|300-320,433.05-434.79,868-869|500-60000|OOK|300-5000|burst|fam=remote;w=3|Generic PWM remotes (rtl_433 generic_remote)
+doorbell|Wireless doorbell|315,433.92,868.3|500-60000|OOK|*|burst|fam=remote;w=2|Wireless chimes (rtl_433 families)
+wireless-mic|Wireless microphone (FM)|470-608,614-616,653-663,823-832,863-865|50000-250000|FM|*|continuous|fam=mic;w=3|47 CFR 74 Subpart H, ETSI EN 300 422
+rc-27|27 MHz RC toy|26.995-27.255|1000-20000|OOK,2FSK|*|burst|fam=rc;w=3|47 CFR 95 Subpart C
+rc-72|72 MHz RC aircraft (US)|72.01-72.99|3000-20000|FM,2FSK|*|continuous|fam=rc;cc=US;w=4|47 CFR 95 Subpart C
+rc-35|35 MHz RC aircraft (EU)|34.995-35.225|3000-20000|FM,2FSK|*|continuous|fam=rc;itu=1;w=4|ERC/REC 70-03 annex 7
+mics|Medical implant (MICS/MedRadio)|401-406|10000-350000|*|*|burst|fam=med;w=1|47 CFR 95 Subpart I
+wmts|Medical telemetry (WMTS)|608-614,1395-1400,1427-1432|10000-1500000|*|*|any|fam=med;cc=US;w=2|47 CFR 95 Subpart H
+dect|DECT cordless phone|1880-1900,1920-1930|700000-1800000|2FSK,wide|1152000|burst|fam=dect;ms=0.3-0.5;w=6|ETSI EN 300 175 GFSK 1.152 Mbit/s
+dect-band|DECT cordless phone (band plan)|1880-1900,1920-1930|700000-1800000|*|*|burst|fam=dect;w=3|ETSI EN 300 175
+gsm-850|GSM 850 downlink|869-894|120000-300000|2FSK,*|270833|any|fam=gsm;itu=2;w=3|3GPP TS 45.005 GMSK 270.833 ksym/s
+gsm-900|GSM 900 downlink|925-960|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1,3;w=3|3GPP TS 45.005
+gsm-1800|GSM 1800 downlink|1805-1880|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1,3;w=3|3GPP TS 45.005
+gsm-1900|GSM/PCS 1900 downlink|1930-1990|120000-300000|2FSK,*|270833|any|fam=gsm;itu=2;w=3|3GPP TS 45.005
+gsm-r|GSM-R railway downlink|921-925|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1;w=4|ETSI EN 301 515
+lte-low|LTE / 5G downlink (600-960 MHz)|617-652,729-756,758-803,869-894,925-960|1000000-20000000|wide|*|continuous|fam=cell;w=3|3GPP TS 36.101 operating bands
+lte-mid|LTE / 5G downlink (1.4-2.7 GHz)|1452-1496,1805-1880,1930-1995,2110-2200,2300-2400,2496-2690|1000000-20000000|wide|*|continuous|fam=cell;w=3|3GPP TS 36.101 operating bands
+lte-up|LTE / 5G uplink (phones)|663-698,699-716,777-787,788-798,814-849,880-915,1710-1785,1850-1915|200000-20000000|wide|*|burst|fam=cell;w=2|3GPP TS 36.101 operating bands
+tetra-ps|TETRA public safety (band plan)|380-400|15000-30000|*|*|continuous|fam=tetra;itu=1;w=4|ETSI EN 300 392-2
+iridium|Iridium satellite (band plan)|1616-1626.5|20000-50000|*|*|burst|fam=iridium;ms=7-9;w=6|Iridium L-band 8.28 ms bursts
+inmarsat|Inmarsat L-band (STD-C, Aero)|1525-1559|300-25000|DBPSK,*|600,1200,10500|continuous|fam=inmarsat;w=5|Inmarsat SDM
+goes-hrit|GOES HRIT/EMWIN|1694.1|500000-1500000|*|*|continuous|fam=wxsat;w=5|NOAA GOES-R HRIT
+hrpt|Weather satellite HRPT (band plan)|1698.0,1702.5,1707.0|1000000-4000000|*|*|continuous|fam=wxsat;w=3|NOAA KLM user guide
+gnss|GNSS (band plan)|1164-1215,1559-1610|1000000-20000000|*|*|continuous|fam=gnss;w=1|GPS/Galileo/GLONASS/BeiDou signal plans
+fm-bc|FM broadcast|87.5-108|60000-300000|FM|*|continuous|fam=wfm;w=8|ITU-R BS.450
+fm-bc-jp|FM broadcast (Japan)|76-95|60000-300000|FM|*|continuous|fam=wfm;cc=JP;w=8|MIC Japan
+dab|DAB digital radio|174-240|1000000-2000000|wide,*|*|continuous|fam=dab;itu=1,3;w=6|ETSI EN 300 401 1.536 MHz OFDM
+dvb-t|Digital TV (DVB-T/ATSC/ISDB-T)|174-230,470-694,470-608|3000000-9000000|wide,*|*|continuous|fam=tv;w=4|ETSI EN 300 744, ATSC A/53
+am-bc|AM broadcast (band plan)|0.53-1.71|3000-20000|*|*|continuous|fam=am|ITU-R BS.560
+sw-bc|Shortwave broadcast (band plan)|5.9-6.2,7.2-7.45,9.4-9.9,11.6-12.1,13.57-13.87,15.1-15.8,17.48-17.9|3000-20000|*|*|continuous|fam=am;w=1|ITU Radio Regulations Article 5
+ism-24|2.4 GHz ISM (band plan)|2400-2483.5|50000-40000000|*|*|any|fam=ism24|ITU Radio Regulations 5.150
+nrf24|nRF24 / Enhanced ShockBurst|2400-2525|700000-3000000|2FSK,wide|1000000,2000000|burst|fam=esb;ms=0.05-1;w=3|Nordic nRF24L01+ GFSK 1/2 Mbit/s
+ant|ANT / ANT+ sensor|2457|700000-2000000|2FSK,wide|1000000|burst|fam=ant;w=5|ANT+ 2457 MHz public channel
+bt-classic|Bluetooth BR/EDR (hopping)|2402-2480|700000-2000000|2FSK,wide|1000000|burst|fam=bt;ms=0.2-3;w=2|Bluetooth Core spec GFSK 1 Msym/s

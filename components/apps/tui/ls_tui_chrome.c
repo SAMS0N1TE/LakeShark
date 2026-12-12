@@ -3,6 +3,7 @@
 #include "ls_tui_screen.h"
 #include "ls_i18n.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define GAP 2   /* columns between two neighbouring fields */
@@ -430,4 +431,26 @@ void ls_tui_split(tui_rect area, tui_rect *first, tui_rect *second)
         if (second) *second = tui_rect_make(area.x, area.y + half,
                                             area.w, area.h - half);
     }
+}
+
+void ls_tui_status_brand(const char *tx, int unread, int width,
+                         char *warn, size_t warn_cap,
+                         char *badge, size_t badge_cap)
+{
+    if (warn_cap) warn[0] = 0;
+    if (badge_cap) badge[0] = 0;
+    if (!warn_cap || !badge_cap) return;
+    if (unread > 99) unread = 99;
+    const bool has_tx = tx && tx[0];
+    if (!has_tx && unread <= 0) return;
+    if (!has_tx) { snprintf(badge, badge_cap, "%d MSG", unread); return; }
+    if (unread <= 0) { snprintf(warn, warn_cap, "%s", tx); return; }
+    snprintf(warn, warn_cap, "%s", !strncmp(tx, "MESH ", 5) && tx[5] ? tx + 5 : tx);
+    const int room = width - (int)strlen(warn) - 1;
+    static const char *const fmt[] = { "%d MSG", "%dMSG", "%d" };
+    for (int i = 0; i < 3; i++) {
+        snprintf(badge, badge_cap, fmt[i], unread);
+        if ((int)strlen(badge) <= room) return;
+    }
+    if (room < 1) badge[0] = 0;
 }

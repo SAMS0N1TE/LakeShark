@@ -131,10 +131,10 @@ LS_CASE(experiment_touch_pages_and_list_recovery_hint)
     run("experiments","-k b",true);
     LS_CHECK(strstr(output,"AVIATION")); LS_CHECK(strstr(output,"Z-WAVE"));
     LS_CHECK(!strstr(output,"(13)"));
-    run("experiments","-k b -x 84:21",true);
+    run("experiments","-k b -x 106:21",true);
     LS_CHECK(strstr(output,"Z-WAVE SNIFFER / TRYING")); LS_CHECK(!strstr(output,"RADIOSONDE"));
-    run("experiments","-k b -x 84:21,@esc,9:11",true);
-    LS_CHECK(strstr(output,"AVIATION PULSES / ")); LS_CHECK(!strstr(output,"Z-WAVE SNIFFER"));
+    run("experiments","-k b -x 106:21,@esc,9:11",true);
+    LS_CHECK(strstr(output,"DOG COLLARS / ")); LS_CHECK(!strstr(output,"Z-WAVE SNIFFER"));
     for (int wide = 0; wide < 2; ++wide) {
         run("experiments","-k h",wide);
         LS_CHECK(!strstr(output,"G recover")); LS_CHECK(strstr(output,"tap it again for detail"));

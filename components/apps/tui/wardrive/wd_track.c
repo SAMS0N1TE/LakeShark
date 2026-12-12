@@ -38,7 +38,7 @@ static int nveh;
 static uint16_t veh_next;
 static uint32_t step, step_odo_n;   /* steps taken; the odometer's step count when step was last moved */
 static uint32_t group_ms;
-static wd_alert_t al[ALERTS];
+static EXT_RAM_BSS_ATTR wd_alert_t al[ALERTS];
 static int al_head, al_n;
 static uint32_t hits, hit_ms;
 

@@ -62,6 +62,7 @@ typedef struct {
     uint8_t min_rssi;              /* PARTY_RSSI_*: send only finds this strong */
     uint8_t pocket;                /* auto pocket lock: 0 off, 30 s, 1 min, 2 min */
     uint8_t north_up;              /* radar: 1 north up, 0 heading up when there is a compass */
+    uint8_t also_mesh;
 } party_prof_t;
 
 typedef struct {

@@ -5,6 +5,7 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_freqs.h"
+#include "../../ls_freqs_learned.h"
 #include "../../ls_here.h"
 #include "../../ls_picker.h"
 #include "../../ls_drag_scroll.h"
@@ -286,6 +287,24 @@ static void filters(tui_surface *sf, tui_rect r)
     ls_btn_bar_rows_slot(sf, r, b, 5, -1, LS_BTN_SLOT_QUICK, 1);
 }
 
+static uint32_t s_lic_hz;
+static char s_lic[72];
+
+static const char *licence_of(const ls_freq_t *e)
+{
+    if (e->hz != s_lic_hz) {
+        ls_uls_hit_t h;
+        char who[32], note[24];
+        s_lic_hz = e->hz;
+        s_lic[0] = 0;
+        if (ls_packs_licensees(e->hz, 1500, 120.0f, &h, 1) > 0) {
+            ls_uls_words(&h, who, sizeof(who), note, sizeof(note));
+            snprintf(s_lic, sizeof(s_lic), "LIC   %s %s %.0f km%s", note, who, (double)h.km, h.others ? " +" : "");
+        }
+    }
+    return s_lic;
+}
+
 /* Landscape's spare column: everything about the entry under the cursor
    that the row has no room for, and where TUNE will take it. */
 static void detail(tui_surface *sf, tui_rect r)
@@ -310,6 +329,7 @@ static void detail(tui_surface *sf, tui_rect r)
         snprintf(text, sizeof(text), "HEARD ON  %s", who);
         tui_put_str(sf, in, in.x, y++, text, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
     } else if (!hears) tui_put_str(sf, in, in.x, y++, who, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    if (licence_of(e)[0]) tui_put_str(sf, in, in.x, y++, s_lic, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     const char *label[4] = { "tags", "tone", "notes", "bank" };
     const char *value[4] = { e->tags, e->tone, e->notes, ls_freqs_bank(e->bank) };
     for (int i = 0; i < 4 && y < in.y + in.h; i++) {
@@ -933,6 +953,7 @@ static void enter(void)
     button_focus = -1;
     button_slot = 0;
     s_armed = -1;
+    if (ls_freqs_learned_write(false) > 0 && !strcasecmp(ls_freqs_bank(ls_freqs_which()), "learned")) ls_freqs_load(ls_freqs_which());
     ls_freqs_scan();
     if (!s_restored) { s_restored = true; restore_view(); }
     else if (ls_freqs_is_dirty() || !ls_freqs_count()) ls_freqs_load(ls_freqs_which());

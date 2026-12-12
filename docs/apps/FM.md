@@ -86,7 +86,7 @@ O opens the settings for the mode in use. BACK goes up one level.
 - AM, SAM, USB, LSB, CW and DSB: DEMOD, FILTER, CLARIFIER, BAND, SQUELCH (a level on the dB meter), GAIN, and AGC / BLANKER (AGC, NOISE BLANKER, CW PITCH, CW SIDE).
 - WFM and FLEX: GAIN.
 - POCSAG: BAUD (AUTO, 512, 1200 or 2400 on an SDR; AUTO, 1200 or 2400 on the LoRa chip), POLARITY on the LoRa chip, and GAIN.
-- ACARS: CHANNEL (131.550, 130.025 or 129.125 MHz) and GAIN.
+- ACARS: CHANNEL (131.550, 130.025, 129.125, or the VDL2 channels 136.975, 136.725 and 136.775 MHz) and GAIN. On a VDL2 channel the decoder reads the RTL-SDR's I/Q for D8PSK and the same message list fills; aircraft positions go to MAP.
 - SAME: MY LOCATIONS (up to six FIPS codes), ONLY MY LOCATIONS, INCLUDE TESTS and LOG TO SD.
 - APRS: FREQUENCY (US 144.390, EU 144.800 or a custom frequency), KEEP STATIONS, MAX DISTANCE, SHOW MESSAGES and SHOW ON MAP.
 - AIS: VESSELS (KEEP VESSELS, MAX DISTANCE) and DISPLAY (SHOW NAMES, SHOW ON MAP).

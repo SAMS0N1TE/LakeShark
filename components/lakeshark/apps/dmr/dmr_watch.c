@@ -6,6 +6,7 @@
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
+#include "p25_state.h"
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 #define LOCK() portENTER_CRITICAL(&s_lock)
 #define UNLOCK() portEXIT_CRITICAL(&s_lock)
@@ -189,15 +190,32 @@ static void call_extra(unsigned slot, const uint8_t lc9[DMR_LC_BYTES], int64_t n
     if (call->active) call->last_us = now;
 }
 
+void ls_chandb_board_dmr(uint32_t hz, unsigned cc, uint32_t tg) __attribute__((weak));
+
+static void learned(unsigned cc, uint32_t tg)
+{
+#ifdef ESP_PLATFORM
+    ls_iq_control_status_t rx;
+    p25_get_receiver_status(&rx);
+    if (ls_chandb_board_dmr && rx.effective_center_known && rx.tune_state != LS_IQ_RESULT_PENDING &&
+        rx.tune_state != LS_IQ_RESULT_FAILED)
+        ls_chandb_board_dmr((uint32_t)rx.effective_center_hz, cc, tg);
+#else
+    (void)cc;
+    (void)tg;
+#endif
+}
+
 static void apply_lc(unsigned slot, const uint8_t lc9[DMR_LC_BYTES], uint8_t cc,
                      bool terminator, bool embedded, bool corrected, int64_t now)
 {
-    if (!slot) return;
     uint8_t b12[12];
     memset(b12, 0, sizeof(b12));
     memcpy(b12, lc9, DMR_LC_BYTES);
     dmr_lc_t lc;
     dmr_lc_parse(b12, &lc);
+    learned(cc, lc.flco == DMR_FLCO_GROUP_VOICE ? lc.destination : 0);
+    if (!slot) return;
     if (lc.flco == DMR_FLCO_GROUP_VOICE || lc.flco == DMR_FLCO_UNIT_VOICE)
         call_identity(slot, &lc, cc, terminator, embedded, corrected, now);
     else
@@ -267,7 +285,10 @@ static void on_voice_embedded(const dmr_burst_frame_t *f, bool inverted,
     uint8_t lc9[DMR_LC_BYTES];
     const int r = dmr_emb_asm_feed(&fly->emb, lcss, dmr_burst_embedded(f->burst), lc9);
     if (r < 0) { if (mine) { s_state.emb_lc_fail++; s_gen++; } return; }
-    if (r == 0) return;
+    if (r == 0) {
+        if (mine) learned(cc, 0);
+        return;
+    }
     s_state.emb_lc_ok++;
     set_polarity(inverted);
     apply_lc(slot, lc9, cc, false, true, false, now);
@@ -327,7 +348,10 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
     if (dmr_burst_slot_type(f->burst, &cc, &dt) < 0) return;
     if (mine) { s_state.slot_type_ok++; s_state.colour_code = cc; }
     if (dt != DMR_DT_VOICE_LC_HEADER && dt != DMR_DT_TERMINATOR_LC &&
-        dt != DMR_DT_CSBK && dt != DMR_DT_DATA_HEADER) return;
+        dt != DMR_DT_CSBK && dt != DMR_DT_DATA_HEADER) {
+        if (known && mine) learned(cc, 0);
+        return;
+    }
 
     uint8_t coded[DMR_BPTC_BITS / 8 + 1];
     uint8_t data[12];
@@ -339,6 +363,7 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
         dmr_csbk_t c;
         if (!dmr_csbk_decode(data, &c)) return;
         confirm(f, inverted);
+        learned(cc, c.has_addresses && c.preamble_group ? c.target : 0);
         s_state.csbk_ok++;
         s_state.csbk = c;
         s_state.have_csbk = true;
@@ -352,6 +377,7 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
         dmr_data_header_t h;
         if (!dmr_data_header_decode(data, &h)) return;
         confirm(f, inverted);
+        learned(cc, h.group ? h.destination : 0);
         s_state.data_hdr_ok++;
         s_state.data_hdr = h;
         s_state.have_data_hdr = true;

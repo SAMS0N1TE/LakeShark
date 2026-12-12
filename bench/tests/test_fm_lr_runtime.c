@@ -6,8 +6,12 @@ static bool endpoint_available,calls_busy,scanner_active;
 static unsigned actual_retunes;
 static bool inject_tune_start,inject_gain_start,injected_start_result;
 const app_t *app_current(void){return NULL;}
-void settings_set_freq_mode(const app_t *a,int mode,uint32_t hz){(void)a;(void)mode;(void)hz;}
+static int saved_mode=-1;static uint32_t saved_hz;
+void settings_set_freq_mode(const app_t *a,int mode,uint32_t hz){(void)a;saved_mode=mode;saved_hz=hz;}
 void settings_set_gain(const app_t *a,int gain){(void)a;(void)gain;}
+void settings_set_fm_mode(uint32_t mode){(void)mode;}
+void scan_engine_stop(void){}
+uint32_t aprs_frequency(void){return 144390000u;}
 int scan_engine_get_zone(void)
 {if(inject_tune_start){inject_tune_start=false;injected_start_result=fm_rx_plan_start();}return 0;}
 int scan_channels_count(void){return 0;}
@@ -353,4 +357,329 @@ LS_CASE(manual_marker_lock_survives_an_asynchronous_sweep_exit)
     lakeshark_fm_frequency_lock(true);
     LS_EQ_UINT(lakeshark_fm_frequency_lock_hz(),156000000);
     lakeshark_fm_frequency_lock(false); FM.mode=FM_MODE_LISTEN;
+}
+
+#include "sstv.h"
+extern void (*fm_sstv_host_tap)(const int16_t *pcm, int n);
+static sstv_t s_sstv_rx;
+static uint8_t s_sstv_img[320 * 240 * 3];
+static int s_sstv_rows, s_sstv_begun, s_sstv_ended;
+static bool s_sstv_complete;
+static void sstv_on_begin(void *u, const sstv_mode_t *m) { (void)u; (void)m; s_sstv_begun++; s_sstv_rows = 0; }
+static void sstv_on_row(void *u, int y, const uint8_t *rgb, int w)
+{
+    (void)u;
+    if (y >= 0 && y < 240 && w == 320) memcpy(s_sstv_img + (size_t)y * 320 * 3, rgb, 320 * 3);
+    s_sstv_rows++;
+}
+static void sstv_on_end(void *u, bool complete, int rows) { (void)u; (void)rows; s_sstv_ended++; s_sstv_complete = complete; }
+static void sstv_tap(const int16_t *pcm, int n)
+{
+    static const int16_t quiet[64];
+    if (pcm) { sstv_push(&s_sstv_rx, pcm, n); return; }
+    while (n > 0) { const int k = n > 64 ? 64 : n; sstv_push(&s_sstv_rx, quiet, k); n -= k; }
+}
+static const uint8_t SSTV_BARS[8][3] = { {255,255,255}, {255,255,0}, {0,255,255}, {0,255,0},
+                                         {255,0,255}, {255,0,0}, {0,0,255}, {0,0,0} };
+static void sstv_card(int x, int y, uint8_t rgb[3])
+{
+    const int bar = x * 8 / 320;
+    const float k = 1.0f - 0.5f * (float)y / 240.0f;
+    for (int c = 0; c < 3; ++c) rgb[c] = (uint8_t)(SSTV_BARS[bar][c] * k + 0.5f);
+}
+static int sstv_clampi(float v) { return v < 0 ? 0 : v > 255 ? 255 : (int)(v + 0.5f); }
+typedef struct {
+    double aph, rph, t_ms;
+    long emitted, blocks;
+    int npairs, drop_every, drop_burst;
+    uint8_t blk[1024];
+} lr_sstv_tx_t;
+static void lr_sstv_tone(lr_sstv_tx_t *t, double hz, double ms)
+{
+    const double two_pi = 6.283185307179586;
+    t->t_ms += ms;
+    const long until = llround(t->t_ms * 125.0);
+    for (; t->emitted < until; ++t->emitted) {
+        t->aph += two_pi * hz / 125000.0;
+        if (t->aph > two_pi) t->aph -= two_pi;
+        t->rph += two_pi * 3000.0 * (hz > 0 ? sin(t->aph) : 0.0) / 125000.0;
+        if (t->rph > two_pi) t->rph -= two_pi;
+        if (t->rph < -two_pi) t->rph += two_pi;
+        const int16_t re = (int16_t)lrint(12000.0 * cos(t->rph)), im = (int16_t)lrint(12000.0 * sin(t->rph));
+        uint8_t *p = t->blk + 4 * t->npairs;
+        p[0] = (uint8_t)re; p[1] = (uint8_t)((uint16_t)re >> 8);
+        p[2] = (uint8_t)im; p[3] = (uint8_t)((uint16_t)im >> 8);
+        if (++t->npairs == 256) {
+            const bool spare = !t->drop_every || (t->blocks % t->drop_every) >= t->drop_burst;
+            fm_lr_consume(NULL, t->blk, sizeof(t->blk), spare);
+            t->blocks++;
+            t->npairs = 0;
+        }
+    }
+}
+static void lr_sstv_scan(lr_sstv_tx_t *t, double ms, int y, int what)
+{
+    const double px = ms / 320.0;
+    for (int x = 0; x < 320; ++x) {
+        uint8_t rgb[3];
+        sstv_card(x, y, rgb);
+        const float Y = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2];
+        const float U = 128.0f + (rgb[2] - Y) / 1.772f, V = 128.0f + (rgb[0] - Y) / 1.402f;
+        const int v = what == SSTV_SEG_Y ? sstv_clampi(Y) : what == SSTV_SEG_RY ? sstv_clampi(V) : sstv_clampi(U);
+        lr_sstv_tone(t, 1500.0 + v * 800.0 / 255.0, px);
+    }
+}
+static double lr_sstv_send(int drop_every, int drop_burst)
+{
+    const sstv_mode_t *m = sstv_mode_by_vis(8);
+    const sstv_sink_t sink = { sstv_on_begin, sstv_on_row, sstv_on_end, NULL };
+    sstv_init(&s_sstv_rx, &sink);
+    memset(s_sstv_img, 0, sizeof(s_sstv_img));
+    s_sstv_rows = s_sstv_begun = s_sstv_ended = 0; s_sstv_complete = false;
+    memset(&FM, 0, sizeof(FM));
+    FM.mode = FM_MODE_LISTEN; FM.freq_hz = 433500000;
+    s_lr_channel = 25000; s_lr_hz = FM.freq_hz;
+    fm_lr_init(&s_lr_dsp, s_lr_channel);
+    fm_head_sync(true);
+    fm_lr_reset_chain();
+    fm_sstv_host_tap = sstv_tap;
+    static lr_sstv_tx_t t;
+    memset(&t, 0, sizeof(t));
+    t.drop_every = drop_every; t.drop_burst = drop_burst;
+    lr_sstv_tone(&t, 0, 1000);
+    lr_sstv_tone(&t, 1500, 700);
+    lr_sstv_tone(&t, 1900, 300); lr_sstv_tone(&t, 1200, 10); lr_sstv_tone(&t, 1900, 300);
+    lr_sstv_tone(&t, 1200, 30);
+    int ones = 0;
+    for (int i = 0; i < 7; ++i) { const int b = (m->vis >> i) & 1; ones += b; lr_sstv_tone(&t, b ? 1100 : 1300, 30); }
+    lr_sstv_tone(&t, (ones & 1) ? 1100 : 1300, 30);
+    lr_sstv_tone(&t, 1200, 30);
+    for (int line = 0; line < m->lines; ++line) {
+        const bool odd = line & 1;
+        lr_sstv_tone(&t, 1200, 9.0);
+        lr_sstv_tone(&t, 1500, 3.0);
+        lr_sstv_scan(&t, 88.0, line, SSTV_SEG_Y);
+        lr_sstv_tone(&t, odd ? 2300 : 1500, 4.5);
+        lr_sstv_tone(&t, 1500, 1.5);
+        lr_sstv_scan(&t, 44.0, line, odd ? SSTV_SEG_BY : SSTV_SEG_RY);
+    }
+    lr_sstv_tone(&t, 1500, 300);
+    lr_sstv_tone(&t, 0, 1000);
+    fm_sstv_host_tap = NULL;
+    double err = 0;
+    long n = 0;
+    for (int y = 2; y < 238; ++y)
+        for (int x = 0; x < 320; ++x) {
+            const int edge = (x * 8) % 320;
+            if (edge < 8 || 320 - edge < 8) continue;
+            uint8_t want[3];
+            sstv_card(x, y, want);
+            const uint8_t *got = s_sstv_img + (size_t)y * 320 * 3 + x * 3;
+            for (int c = 0; c < 3; ++c) { err += abs((int)got[c] - (int)want[c]); n++; }
+        }
+    return n ? err / n : 999;
+}
+
+LS_CASE(lr_sstv_robot36_whole_picture_through_the_lr_path)
+{
+    const double err = lr_sstv_send(0, 0);
+    ls_note("ROBOT 36 over LR, no late blocks: rows %d begun %d ended %d complete %d err %.1f drops %lu",
+            s_sstv_rows, s_sstv_begun, s_sstv_ended, s_sstv_complete, err, (unsigned long)FM.lr_audio_drops);
+    LS_EQ_INT(1, s_sstv_begun);
+    LS_CHECK(s_sstv_ended == 1 && s_sstv_complete);
+    LS_EQ_INT(240, s_sstv_rows);
+    LS_CHECK_MSG(err < 16.0, "mean error %.1f", err);
+}
+
+LS_CASE(lr_sstv_robot36_survives_late_blocks)
+{
+    const double err = lr_sstv_send(1000, 8);
+    ls_note("ROBOT 36 over LR, 8 late blocks every 1000: rows %d begun %d ended %d complete %d err %.1f drops %lu",
+            s_sstv_rows, s_sstv_begun, s_sstv_ended, s_sstv_complete, err, (unsigned long)FM.lr_audio_drops);
+    LS_EQ_INT(1, s_sstv_begun);
+    LS_CHECK(s_sstv_ended == 1 && s_sstv_complete);
+    LS_EQ_INT(240, s_sstv_rows);
+    LS_CHECK_MSG(err < 16.0, "mean error %.1f", err);
+    LS_EQ_UINT(0, FM.lr_audio_drops);
+}
+
+static int s_sstv_tap_samples;
+static void sstv_count_tap(const int16_t *pcm, int n) { (void)pcm; s_sstv_tap_samples += n; }
+
+static void lr_late_setup(fm_mode_t mode)
+{
+    memset(&FM, 0, sizeof(FM));
+    FM.mode = mode; FM.freq_hz = 433500000;
+    s_lr_channel = 25000; s_lr_hz = FM.freq_hz;
+    fm_lr_init(&s_lr_dsp, s_lr_channel);
+    fm_head_sync(true);
+    fm_lr_reset_chain();
+    s_lr_late_run = 0;
+    s_sstv_tap_samples = 0;
+}
+
+LS_CASE(lr_late_blocks_drop_past_the_cap_and_without_sstv)
+{
+    uint8_t iq[1024];
+    for (int i = 0; i < 256; i++) {
+        const int16_t re = (int16_t)(8000 * cos(i * 0.3)), im = (int16_t)(8000 * sin(i * 0.3));
+        iq[4*i] = (uint8_t)re; iq[4*i+1] = (uint8_t)((uint16_t)re >> 8);
+        iq[4*i+2] = (uint8_t)im; iq[4*i+3] = (uint8_t)((uint16_t)im >> 8);
+    }
+    lr_late_setup(FM_MODE_LISTEN);
+    fm_sstv_host_tap = sstv_count_tap;
+    for (int b = 0; b < 100; b++) fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(100 - FM_LR_LATE_KEEP, FM.lr_audio_drops);
+    LS_CHECK(s_sstv_tap_samples > FM_LR_LATE_KEEP * 30);
+    fm_lr_consume(NULL, iq, sizeof(iq), true);
+    fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(100 - FM_LR_LATE_KEEP, FM.lr_audio_drops);
+    fm_sstv_host_tap = NULL;
+    lr_late_setup(FM_MODE_LISTEN);
+    fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(1, FM.lr_audio_drops);
+    lr_late_setup(FM_MODE_AM);
+    fm_sstv_host_tap = sstv_count_tap;
+    fm_lr_consume(NULL, iq, sizeof(iq), true);
+    const int before = s_sstv_tap_samples;
+    fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(0, FM.lr_audio_drops);
+    LS_CHECK(s_sstv_tap_samples > before);
+    fm_sstv_host_tap = NULL;
+    lr_late_setup(FM_MODE_AM);
+    fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(1, FM.lr_audio_drops);
+    FM.mode = FM_MODE_LISTEN;
+}
+
+extern unsigned rx_host_blocks, rx_host_gaps;
+
+static unsigned lr_data_run(fm_mode_t mode, int late_every, int late_burst, int blocks)
+{
+    static uint8_t iq[1024];
+    for (int i = 0; i < 256; i++) {
+        const int16_t re = (int16_t)(8000 * cos(i * 0.3)), im = (int16_t)(8000 * sin(i * 0.3));
+        iq[4*i] = (uint8_t)re; iq[4*i+1] = (uint8_t)((uint16_t)re >> 8);
+        iq[4*i+2] = (uint8_t)im; iq[4*i+3] = (uint8_t)((uint16_t)im >> 8);
+    }
+    lr_late_setup(mode);
+    rx_host_blocks = rx_host_gaps = 0;
+    for (int b = 0; b < blocks; b++)
+        fm_lr_consume(NULL, iq, sizeof(iq), !late_every || b % late_every >= late_burst);
+    return rx_host_blocks;
+}
+
+LS_CASE(lr_late_blocks_reach_every_data_decoder)
+{
+    static const fm_mode_t modes[] = { FM_MODE_POCSAG, FM_MODE_FLEX, FM_MODE_ACARS,
+                                       FM_MODE_APRS, FM_MODE_SAME, FM_MODE_AIS };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        const unsigned clean = lr_data_run(modes[i], 0, 0, 400);
+        const unsigned late = lr_data_run(modes[i], 50, 12, 400);
+        ls_note("mode %d: fed %u clean, %u with 12 late blocks every 50, drops %lu, gap resets %u",
+                (int)modes[i], clean, late, (unsigned long)FM.lr_audio_drops, rx_host_gaps);
+        LS_EQ_UINT(clean, late);
+        LS_EQ_UINT(0, FM.lr_audio_drops);
+        LS_EQ_UINT(0, rx_host_gaps);
+        if (modes[i] != FM_MODE_AIS) LS_CHECK(clean >= 400);
+    }
+    FM.mode = FM_MODE_LISTEN;
+}
+
+LS_CASE(lr_late_data_blocks_drop_past_the_cap)
+{
+    const unsigned fed = lr_data_run(FM_MODE_POCSAG, 1000, 100, 100);
+    LS_EQ_UINT(100 - FM_LR_LATE_KEEP, FM.lr_audio_drops);
+    LS_CHECK(rx_host_gaps >= 1);
+    const unsigned gaps = rx_host_gaps;
+    static uint8_t iq[1024];
+    fm_lr_consume(NULL, iq, sizeof(iq), true);
+    fm_lr_consume(NULL, iq, sizeof(iq), false);
+    LS_EQ_UINT(100 - FM_LR_LATE_KEEP, FM.lr_audio_drops);
+    LS_EQ_UINT(gaps, rx_host_gaps);
+    LS_CHECK(rx_host_blocks > fed);
+    lr_data_run(FM_MODE_LISTEN, 1000, 1, 1);
+    LS_EQ_UINT(1, FM.lr_audio_drops);
+    FM.mode = FM_MODE_LISTEN;
+}
+
+static void explicit_tune_reset(void)
+{
+    s_mode_handoff=(fm_mode_handoff_t)FM_MODE_HANDOFF_INITIALIZER;
+    s_frequency_locked=false; s_scan_tune_hz=0; saved_mode=-1; saved_hz=0;
+    FM.mode=FM_MODE_LISTEN; FM.freq_hz=162550000;
+    s_mode_freq[FM_MODE_LISTEN]=162550000; s_mode_freq[FM_MODE_ACARS]=131550000;
+}
+
+LS_CASE(explicit_tune_after_a_mode_request_wins_on_a_live_receiver)
+{
+    explicit_tune_reset();
+    s_session=(ls_radio_session_t *)&endpoint;
+    lakeshark_fm_set_mode(FM_MODE_ACARS);
+    LS_CHECK(lakeshark_fm_set_freq(136975000));
+    LS_EQ_INT(FM_MODE_LISTEN,FM.mode);
+    LS_EQ_UINT(162550000,s_mode_freq[FM_MODE_LISTEN]);
+    LS_EQ_UINT(136975000,s_mode_freq[FM_MODE_ACARS]);
+    LS_EQ_INT(FM_MODE_ACARS,saved_mode); LS_EQ_UINT(136975000,saved_hz);
+    fm_mode_t requested=FM_MODE_LISTEN;
+    LS_CHECK(fm_mode_handoff_take(&s_mode_handoff,&requested));
+    LS_EQ_INT(FM_MODE_ACARS,requested);
+    const uint32_t ex=fm_mode_handoff_take_tune(&s_mode_handoff);
+    LS_EQ_UINT(136975000,ex);
+    FM.mode=FM_MODE_ACARS;
+    LS_EQ_UINT(136975000,fm_mode_landing_freq(ex,0));
+    LS_EQ_UINT(0,fm_mode_handoff_take_tune(&s_mode_handoff));
+    s_session=NULL; FM.mode=FM_MODE_LISTEN;
+}
+
+LS_CASE(explicit_tune_after_a_mode_request_wins_before_the_receiver_opens)
+{
+    explicit_tune_reset();
+    s_session=NULL; s_lr_session=NULL;
+    lakeshark_fm_set_mode(FM_MODE_ACARS);
+    LS_EQ_INT(FM_MODE_ACARS,FM.mode);
+    LS_EQ_UINT(131550000,FM.freq_hz);
+    LS_CHECK(lakeshark_fm_set_freq(136725000));
+    LS_EQ_UINT(136725000,FM.freq_hz);
+    LS_EQ_UINT(162550000,s_mode_freq[FM_MODE_LISTEN]);
+    LS_EQ_UINT(136725000,s_mode_freq[FM_MODE_ACARS]);
+    fm_mode_t entry=fm_mode_handoff_resolve_entry(&s_mode_handoff,FM_MODE_LISTEN,FM_MODE_LISTEN);
+    LS_EQ_INT(FM_MODE_ACARS,entry);
+    LS_EQ_UINT(136725000,fm_mode_handoff_take_tune(&s_mode_handoff));
+    FM.mode=FM_MODE_LISTEN;
+}
+
+LS_CASE(a_plain_tune_still_belongs_to_the_current_mode)
+{
+    explicit_tune_reset();
+    s_session=NULL; s_lr_session=NULL;
+    LS_CHECK(lakeshark_fm_set_freq(162400000));
+    LS_EQ_UINT(162400000,s_mode_freq[FM_MODE_LISTEN]);
+    LS_EQ_UINT(131550000,s_mode_freq[FM_MODE_ACARS]);
+    LS_EQ_INT(FM_MODE_LISTEN,saved_mode);
+    LS_EQ_UINT(0,fm_mode_handoff_take_tune(&s_mode_handoff));
+}
+
+LS_CASE(a_new_mode_request_drops_a_stale_explicit_tune)
+{
+    explicit_tune_reset();
+    s_session=(ls_radio_session_t *)&endpoint;
+    lakeshark_fm_set_mode(FM_MODE_ACARS);
+    LS_CHECK(lakeshark_fm_set_freq(136975000));
+    lakeshark_fm_set_mode(FM_MODE_POCSAG);
+    LS_EQ_UINT(0,fm_mode_handoff_take_tune(&s_mode_handoff));
+    s_session=NULL; FM.mode=FM_MODE_LISTEN;
+}
+
+LS_CASE(a_locked_carrier_and_the_fixed_channel_modes_still_decide_the_landing)
+{
+    explicit_tune_reset();
+    FM.mode=FM_MODE_ACARS; s_frequency_locked=true; s_frequency_lock_hz=136975000;
+    LS_EQ_UINT(136975000,fm_mode_landing_freq(136975000,0));
+    s_frequency_locked=false;
+    FM.mode=FM_MODE_AIS;
+    LS_EQ_UINT(AIS_CENTER_HZ,fm_mode_landing_freq(136975000,0));
+    FM.mode=FM_MODE_ACARS; s_mode_freq[FM_MODE_ACARS]=0;
+    LS_EQ_UINT(FM_FREQ_ACARS,fm_mode_landing_freq(0,0));
+    FM.mode=FM_MODE_LISTEN;
 }

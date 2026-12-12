@@ -56,6 +56,8 @@ static int s_acquisition_lock, s_radio_control;
 static uint32_t s_radio_freq_hz;
 static bool phase2_takes_it, direct_now;
 static int demod_gives, dmr_calls, dmr_count, old_blocks, direct_blocks, phase2_asked, demod_48k;
+static int nxdn_calls, nxdn_count;
+static const int16_t *nxdn_from;
 static const int16_t *dmr_from;
 static int64_t esp_timer_get_time(void) { static int64_t t; return t += 100; }
 static void p25_lr_record_feed(const lr2021_iq_block *b) { (void)b; }
@@ -73,6 +75,7 @@ static int dsp_process_float_iq(void *dsp, const float *iq, int pairs, int16_t *
 static int dsp_process_48k_iq(void *dsp, const float *iq, int pairs, int16_t *audio, int cap)
 { (void)dsp; (void)iq; (void)pairs; (void)cap; demod_48k++; for (int i = 0; i < demod_gives; i++) audio[i] = (int16_t)(i + 1); return demod_gives; }
 static void dmr_watch_samples(const int16_t *samples, int count) { dmr_calls++; dmr_count = count; dmr_from = samples; }
+static void nxdn_samples(const int16_t *samples, int count) { nxdn_calls++; nxdn_count = count; nxdn_from = samples; }
 static int dsd_ring_available(void *r) { (void)r; return 0; }
 static void ls_iq_control_set_streaming(void *c, bool on, int why) { (void)c; (void)on; (void)why; }
 '''
@@ -83,7 +86,10 @@ static bool one(p25_lr_feed_t *f, lr2021_iq_queue *q)
     static uint8_t data[2560];
     const lr2021_iq_block b = {.generation = 7, .first_pair = f->expected, .data = data, .bytes = sizeof(data)};
     dmr_calls = 0; dmr_count = 0; dmr_from = 0;
-    return p25_lr_block(f, q, &b, 7);
+    nxdn_calls = 0; nxdn_count = 0; nxdn_from = 0;
+    const bool ok = p25_lr_block(f, q, &b, 7);
+    assert(nxdn_calls == dmr_calls && nxdn_count == dmr_count && nxdn_from == dmr_from);
+    return ok;
 }
 int main(void)
 {

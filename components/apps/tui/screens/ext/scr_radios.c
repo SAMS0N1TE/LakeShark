@@ -36,6 +36,7 @@
 
 /* Presence and activity come from the endpoint that owns each USB radio. */
 #include "radio_endpoint.h"
+#include "ls_radios.h"
 
 #if LS_HAS_LORA
 #include "ls_mesh.h"
@@ -499,6 +500,39 @@ static const char *ant_action(void)
    with the one thing the owner may want to do to it. */
 static ls_lap_service_info_t s_svc;
 static bool svc_get(void) { return ls_lap_services(&s_svc, 1) > 0; }
+static EXT_RAM_BSS_ATTR ls_lap_service_info_t s_node_svcs[LS_LAP_CONTEXTS];
+bool ls_radio_remote_up(int n, char *name, size_t len)
+{
+    const int k = n == 0 ? ls_lap_services(s_node_svcs, LS_LAP_CONTEXTS) : 0;
+    for (int i = 0; i < k; i++)
+        if (s_node_svcs[i].running && !strcmp(s_node_svcs[i].id, LS_RADIO_REMOTE_NODE_ID)) {
+            if (name && len) snprintf(name, len, "%s", s_node_svcs[i].name);
+            return true;
+        }
+    if (name && len) name[0] = '\0';
+    return false;
+}
+
+#if LS_HAS_LORA && LS_LORA_RADIOS > 1
+static radio_state_t lorab_read(void)
+{
+    ls_radio_info_t ri;
+    ls_radio_info(ls_radio_at(1), &ri);
+    return !ri.present ? RS_ABSENT : ri.receiving || ri.transmitting ? RS_BUSY : RS_ON;
+}
+static const char *lorab_state(void)
+{
+    static char t[32];
+    ls_radio_info_t ri;
+    ls_radio_info(ls_radio_at(1), &ri);
+    snprintf(t, sizeof(t), "%s %s", ri.chip, ri.mode);
+    return t;
+}
+static const char *lorab_action(void) { return "USED BY AIR"; }
+#define LORA_ROW_NAME "LORA A"
+#else
+#define LORA_ROW_NAME "LORA"
+#endif
 static radio_state_t svc_read(void) { return svc_get() ? RS_BUSY : RS_ABSENT; }
 static void svc_set(bool on) { (void)on; if(svc_get()) ls_lap_service_request_stop(s_svc.id); }
 static const char *svc_state(void)
@@ -536,8 +570,12 @@ static const radio_row_t ROWS[] = {
     { "RTL-SDR", "STOP turns off the app using it", rtl_read, rtl_set, rtl_state, rtl_action },
     { "HackRF", "STOP turns off the app using it", hackrf_read, hackrf_set, hackrf_state, hackrf_action },
 #if LS_HAS_LORA
-    { "LORA", "MeshCore from boot; STOP turns off the app using it",
+    { LORA_ROW_NAME, "MeshCore from boot; STOP turns off the app using it",
       mesh_read, mesh_set, mesh_state, mesh_action },
+#if LS_LORA_RADIOS > 1
+    { "LORA B", "second LR2021: UAT for AIR, no mesh yet",
+      lorab_read, NULL, lorab_state, lorab_action },
+#endif
 #endif
     { "GPS",  "keeps a receiver fed to hold a fix",
       gps_read, gps_set, gps_state },
@@ -627,7 +665,19 @@ static bool row_detail(int i, char *what, size_t n)
         snprintf(what, n, "%s / %s", socket.owner, socket.mode);
         return true;
     }
+#if LS_LORA_RADIOS > 1
+    if (ROWS[i].read == lorab_read) {
+        ls_radio_info_t ri;
+        ls_radio_info(ls_radio_at(1), &ri);
+        snprintf(what, n, "%s / %s", ri.owner, ri.mode);
+        return true;
+    }
 #endif
+#endif
+    if (ROWS[i].set == svc_set && svc_get() && !strcmp(s_svc.id, LS_RADIO_REMOTE_NODE_ID)) {
+        snprintf(what, n, ls_tr("LoRa radio over BLE, via 0x%02X"), (unsigned)LS_RADIO_VIA_REMOTE);
+        return true;
+    }
     if (ROWS[i].set == svc_set && svc_get()) {
         snprintf(what, n, ls_tr("every %lu ms, %lu ticks, worst %lu us"),
                  (unsigned long)s_svc.period_ms, (unsigned long)s_svc.stats.ticks,

@@ -75,11 +75,12 @@ void ais_store_clear(void) { lock(); count = 0; last_heard = 0; unlock(); }
 int64_t ais_store_last_heard(void) { lock(); int64_t v = last_heard; unlock(); return v; }
 void ais_store_receive(const ais_vessel_t *p, void *user)
 {
-    (void)user;
     if (!p || !p->mmsi) return;
     int64_t now = esp_timer_get_time();
     ls_decoded_t ev = { .kind = LS_DECODED_AIS, .address = p->mmsi, .at_us = now,
                         .has_pos = (p->fields & AIS_POSITION) && p->position, .lat = p->lat, .lon = p->lon };
+    uint32_t center = user ? *(const uint32_t *)user : 0;
+    if (center > 25000 && p->channel <= 1) ev.freq_hz = p->channel ? center + 25000 : center - 25000;
     snprintf(ev.from, sizeof(ev.from), "%s", p->name);
     ls_decoded_publish(&ev);
     lock(); last_heard = now; prune(now);

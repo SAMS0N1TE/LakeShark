@@ -171,8 +171,10 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
     /* DMR is 4FSK at this rate too and times its own symbols off the same
        discriminator output, as on the SDR path. Passive: it steers nothing.
        While the DMR page is up only (P25.lr_dmr_listen says why). */
-    if (count > 0 && P25.lr_dmr_listen && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2)
+    if (count > 0 && P25.lr_dmr_listen && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2) {
         dmr_watch_samples(f->audio, count);
+        nxdn_samples(f->audio, count);
+    }
     f->dsp_us += esp_timer_get_time() - t2;
     if (count < 0) { f->why = 3; return false; }
     /* A decoder behind (voice frames cost it more) drops what does not fit,

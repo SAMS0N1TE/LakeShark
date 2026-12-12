@@ -26,6 +26,12 @@ static bool s_was_on;
 /* The file being written, a few rows a block, bottom row first (BMP). */
 static FILE *s_file;
 static int s_file_row;
+static int s_save_w, s_save_h;
+static bool s_save_complete;
+static char s_save_mode[12];
+static bool s_save_req, s_save_abort, s_saving;
+static char s_saved[48];
+static uint32_t s_saved_gen, s_saved_seen;
 static EXT_RAM_BSS_ATTR uint8_t s_line[SSTV_MAX_W * 3 + 4];
 
 #define MAX_H 496
@@ -49,14 +55,20 @@ static void publish(void)
     s_pub.syncs_found = st.syncs_found;
     s_pub.syncs_missed = st.syncs_missed;
     s_pub.images = st.images;
-    s_pub.saving = s_file != NULL;
+    s_pub.saving = __atomic_load_n(&s_saving, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_save_req, __ATOMIC_ACQUIRE);
+    const uint32_t gen = __atomic_load_n(&s_saved_gen, __ATOMIC_ACQUIRE);
+    if (gen != s_saved_seen) {
+        s_saved_seen = gen;
+        snprintf(s_pub.saved, sizeof(s_pub.saved), "%s", s_saved);
+    }
     fm_sstv_publish(&s_pub);
 }
 
 static void on_begin(void *u, const sstv_mode_t *m)
 {
     (void)u;
-    if (s_file) { fclose(s_file); s_file = NULL; }
+    if (__atomic_load_n(&s_save_req, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_saving, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&s_save_abort, true, __ATOMIC_RELEASE);
     s_w = m->width;
     s_h = sstv_height(m);
     if (s_h > MAX_H) s_h = MAX_H;
@@ -80,51 +92,63 @@ static void on_row(void *u, int y, const uint8_t *rgb, int w)
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 
-/* A picture ends: open its file and write the header; rows follow, a few
-   a block, from fm_sstv_audio. A part picture is kept too, named so. */
 static void on_end(void *u, bool complete, int rows)
 {
     (void)u;
     ESP_LOGI(TAG, "%s %s, %d rows", s_mode, complete ? "complete" : "cut short", rows);
     if (!s_pix || rows < 16) { publish(); return; }
+    s_save_w = s_w;
+    s_save_h = s_rows;
+    s_save_complete = complete;
+    snprintf(s_save_mode, sizeof(s_save_mode), "%s", s_mode);
+    __atomic_store_n(&s_save_req, true, __ATOMIC_RELEASE);
+    publish();
+}
+
+static void save_open(void)
+{
     mkdir("/sdcard/sstv", 0775);
     char base[40], path[96];
     ls_time_render_filename(base, sizeof(base), "SSTV");
     char tag[12];
-    snprintf(tag, sizeof(tag), "%s", s_mode);
+    snprintf(tag, sizeof(tag), "%s", s_save_mode);
     for (char *c = tag; *c; ++c) if (*c == ' ') *c = '_';
-    LS_SNPRINTF(t_fm_sstv_sdcard_sstv_s_s, path, sizeof(path), "/sdcard/sstv/%s_%s%s.bmp", base, tag, complete ? "" : "_part");
+    LS_SNPRINTF(t_fm_sstv_sdcard_sstv_s_s, path, sizeof(path), "/sdcard/sstv/%s_%s%s.bmp", base, tag, s_save_complete ? "" : "_part");
     s_file = fopen(path, "wb");
-    if (!s_file) { ESP_LOGW(TAG, "no card for %s (%d)", path, errno); publish(); return; }
-    const int h = s_rows, stride = (s_w * 3 + 3) & ~3;
+    if (!s_file) {
+        ESP_LOGW(TAG, "no card for %s (%d)", path, errno);
+        __atomic_store_n(&s_saving, false, __ATOMIC_RELEASE);
+        return;
+    }
+    const int h = s_save_h, stride = (s_save_w * 3 + 3) & ~3;
     uint8_t hd[54] = { 'B', 'M' };
     put32(hd + 2, 54u + (uint32_t)stride * h);
     put32(hd + 10, 54);
     put32(hd + 14, 40);
-    put32(hd + 18, (uint32_t)s_w);
+    put32(hd + 18, (uint32_t)s_save_w);
     put32(hd + 22, (uint32_t)h);
     hd[26] = 1; hd[28] = 24;
     put32(hd + 34, (uint32_t)stride * h);
     fwrite(hd, 1, sizeof(hd), s_file);
     s_file_row = h - 1;
-    snprintf(s_pub.saved, sizeof(s_pub.saved), "%s", path + 8);
-    publish();
+    snprintf(s_saved, sizeof(s_saved), "%s", path + 8);
+    __atomic_add_fetch(&s_saved_gen, 1, __ATOMIC_ACQ_REL);
 }
 
 static void write_some(int n)
 {
-    const int stride = (s_w * 3 + 3) & ~3;
+    const int stride = (s_save_w * 3 + 3) & ~3;
     while (s_file && n-- > 0) {
         if (s_file_row < 0) {
             fclose(s_file);
             s_file = NULL;
-            ESP_LOGI(TAG, "saved /sdcard/%s", s_pub.saved);
-            publish();
+            __atomic_store_n(&s_saving, false, __ATOMIC_RELEASE);
+            ESP_LOGI(TAG, "saved /sdcard/%s", s_saved);
             return;
         }
-        const uint16_t *row = s_pix + (size_t)s_file_row * s_w;
+        const uint16_t *row = s_pix + (size_t)s_file_row * s_save_w;
         memset(s_line, 0, (size_t)stride);
-        for (int x = 0; x < s_w; ++x) {
+        for (int x = 0; x < s_save_w; ++x) {
             const uint16_t p = row[x];
             s_line[3 * x]     = (uint8_t)((p & 0x1F) << 3);
             s_line[3 * x + 1] = (uint8_t)(((p >> 5) & 0x3F) << 2);
@@ -133,6 +157,7 @@ static void write_some(int n)
         if (fwrite(s_line, 1, (size_t)stride, s_file) != (size_t)stride) {
             fclose(s_file);
             s_file = NULL;
+            __atomic_store_n(&s_saving, false, __ATOMIC_RELEASE);
             ESP_LOGW(TAG, "card write failed");
             return;
         }
@@ -164,6 +189,16 @@ void fm_sstv_reset(void)
 
 void fm_sstv_service(void)
 {
+    if (__atomic_exchange_n(&s_save_abort, false, __ATOMIC_ACQ_REL)) {
+        if (s_file) { fclose(s_file); s_file = NULL; }
+        __atomic_store_n(&s_save_req, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_saving, false, __ATOMIC_RELEASE);
+    }
+    if (!s_file && __atomic_load_n(&s_save_req, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_saving, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_save_req, false, __ATOMIC_RELEASE);
+        save_open();
+    }
     if (s_file) write_some(16);
 }
 
@@ -172,7 +207,6 @@ void fm_sstv_audio(const int16_t *pcm, int n)
     const bool on = fm_sstv_wanted();
     if (!on) {
         if (s_was_on) { s_was_on = false; fm_sstv_reset(); publish(); }
-        write_some(8);
         return;
     }
     if (!ensure()) return;
@@ -186,6 +220,5 @@ void fm_sstv_audio(const int16_t *pcm, int n)
             n -= k;
         }
     }
-    write_some(8);
     if (++s_tick >= 4) { s_tick = 0; publish(); }
 }

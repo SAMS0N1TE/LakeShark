@@ -158,6 +158,14 @@
 #define LS_HAS_LORA          0
 #endif
 
+#if LS_HAS_LORA && defined(CONFIG_LS_LRB) && CONFIG_LS_LRB
+#define LS_LORA_RADIOS       2
+#elif LS_HAS_LORA
+#define LS_LORA_RADIOS       1
+#else
+#define LS_LORA_RADIOS       0
+#endif
+
 /* The LoRa driver needs a select, a busy line and a way to reset the part:
    an expander line (T-Display-P4) or a plain GPIO (a module on a header). */
 #if defined(LS_BOARD_LORA_CS_GPIO) && defined(LS_BOARD_LORA_BUSY_GPIO) && \

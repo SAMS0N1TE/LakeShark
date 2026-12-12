@@ -1,0 +1,11 @@
+Location,Name,Frequency,Duplex,Offset,Tone,rToneFreq,cToneFreq,DtcsCode,DtcsPolarity,Mode,TStep,Skip,Comment
+1,Club North,146.940000,-,0.600000,Tone,100.0,100.0,023,NN,FM,5.00,,"North ridge, weekly net"
+2,Town Works,453.412500,+,5.000000,,88.5,88.5,023,NN,DMR,12.50,,Municipal repeater
+3,Tower,118.700000,,0.000000,,88.5,88.5,023,NN,AM,25.00,,Tower
+4,Weather,162.550000,,0.000000,,88.5,88.5,023,NN,NFM,5.00,,Weather broadcast
+5,Community FM,91.700000,,0.000000,,88.5,88.5,023,NN,WFM,100.00,,Community station
+6,Unassigned,TBD,,0.000000,,88.5,88.5,023,NN,FM,5.00,,Pending assignment
+7,County Dispatch,851.012500,,0.000000,,88.5,88.5,023,NN,P25,12.50,,County system
+8,Fusion,444.600000,+,5.000000,,88.5,88.5,023,NN,DN,12.50,,Digital voice
+9,"Club, east",145.110000,-,0.600000,,88.5,88.5,023,NN,DV,5.00,,East site
+10,Evening Net,7.205000,,0.000000,,88.5,88.5,023,NN,LSB,1.00,,Evening net

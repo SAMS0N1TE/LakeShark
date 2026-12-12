@@ -40,6 +40,7 @@
 #include "p25_qual.h"
 #include "p25_demod_control.h"
 #include "../dmr/dmr_watch.h"
+#include "../nxdn/nxdn_app.h"
 #include "grant_follower.h"
 #include "ls_det_signal.h"
 #pragma weak ls_seen_signal
@@ -63,6 +64,7 @@
 #include "p25_lr_iq.h"
 #include "rtl-sdr.h"
 #include "ls_decoded.h"
+void ls_chandb_board_p25(uint32_t hz, int nac, int wacn, int sysid, int rfss, int site) __attribute__((weak));
 #include "ls_tmach_ring.h"
 #include "ls_cold.h"
 #include "ls_textpack.h"
@@ -1257,6 +1259,8 @@ static void dsd_decoder_task(void *arg)
                observer can tell a talkgroup this frame validated from one left
                over in state by an earlier frame. */
             uint32_t observed_lcw_before = s_dsd_state.p25_lcw_ok_count;
+            uint32_t net_before = s_dsd_state.p25_net_generation;
+            uint32_t rfss_before = s_dsd_state.p25_rfss_generation;
             processFrame(&s_dsd_opts, &s_dsd_state);
             same_tune = p25_acquisition_accept_frame(&acquisition,
                 atomic_load_explicit(&s_decode_tune_generation, memory_order_acquire));
@@ -1265,6 +1269,17 @@ static void dsd_decoder_task(void *arg)
             /* only after the acquisition epoch accepts the frame, and
                with tune_status captured BEFORE decoding - a retune that landed
                mid-frame must not relabel the previous channel's observations. */
+            if (ls_chandb_board_p25 && s_dsd_state.p25_frame_valid && s_dsd_state.p25_frame_tsbks &&
+                tune_status.effective_center_known) {
+                uint32_t hz = (uint32_t)tune_status.effective_center_hz;
+                int nac = s_dsd_state.nac;
+                if (s_dsd_state.p25_net_valid && s_dsd_state.p25_net_generation != net_before)
+                    ls_chandb_board_p25(hz, nac, s_dsd_state.p25_tsbk_wacn,
+                                        s_dsd_state.p25_tsbk_sysid, -1, -1);
+                if (s_dsd_state.p25_rfss_valid && s_dsd_state.p25_rfss_generation != rfss_before)
+                    ls_chandb_board_p25(hz, nac, -1, s_dsd_state.p25_rfss_sysid,
+                                        s_dsd_state.p25_rfss_id, s_dsd_state.p25_rfss_site_id);
+            }
             p25_tg_observed_frame(&s_dsd_state, observed_lcw_before,
                 tune_status.effective_center_known ? tune_status.effective_center_hz : 0,
                 (uint32_t)(esp_timer_get_time() / 1000LL));
@@ -2309,8 +2324,10 @@ static void p25_rx_task(void *arg)
             audio_bucket += na;
             /* DMR is 4FSK at this rate too; it times its own symbols off the
                same discriminator output. Passive: it steers nothing. */
-            if (na > 0 && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2)
+            if (na > 0 && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2) {
                 dmr_watch_samples(audio_buf, na);
+                nxdn_samples(audio_buf, na);
+            }
 
             uint32_t ring_drops = 0;
             for (int i = 0; i < na; i++)
@@ -2736,4 +2753,10 @@ LS_COLD int p25_app_register(void)
     atomic_store(&s_lr_iq_requested, true);
     P25.lr_iq_requested = true;
     return app_register(&P25_APP);
+}
+
+__attribute__((weak)) void ls_chandb_board_nxdn(unsigned ran, uint32_t tg)
+{
+    (void)ran;
+    (void)tg;
 }

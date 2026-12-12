@@ -52,7 +52,9 @@ const ls_app_doc_t ls_doc_adsb = {
     .purpose = LS_TXT(doc_adsb_purpose, "Aircraft heard directly off 1090 MHz, as a list and as a "
                "mini map that follows them: all in view, the selected one, "
                "or the one nearest you."),
-    .records = LS_APP_RECORDS_NOTHING,
+    .records = LS_APP_RECORDS_MANUAL,
+    .record_note = LS_TXT(doc_adsb_record_note, "FLIGHT LOG (L) keeps every aircraft heard while ADS-B is open, "
+                   "with its altitude range and closest pass; SAVE writes it as CSV to /sdcard/adsb"),
     .gps     = LS_APP_GPS_NAVIGATES,
     .gps_note = LS_TXT(doc_adsb_gps_note, "SET HOME remembers GPS, decimal coordinates or the map center. "
                 "The offline mini map rests on saved home, or a fresh GPS fix "
@@ -63,8 +65,10 @@ const ls_app_doc_t ls_doc_adsb = {
 const ls_app_doc_t ls_doc_falls = {
     .purpose = LS_TXT(doc_falls_purpose, "A waterfall over whichever receiver is selected: what the "
                "band looked like over the last minute, not just now."),
-    .records = LS_APP_RECORDS_NOTHING,
-    .gps     = LS_APP_GPS_UNUSED,
+    .records = LS_APP_RECORDS_MANUAL,
+    .record_note = LS_TXT(doc_falls_record_note, "X or MARKER TO FREQS keeps the marker frequency in FREQS mine.csv"),
+    .gps     = LS_APP_GPS_STAMPS,
+    .gps_note = LS_TXT(doc_falls_gps_note, "a kept frequency carries the fix, so FREQS can list it near here"),
 };
 
 const ls_app_doc_t ls_doc_cell = {
@@ -106,6 +110,32 @@ const ls_app_doc_t ls_doc_labs = {
     .gps      = LS_APP_GPS_STAMPS,
     .gps_note = LS_TXT(doc_labs_gps_note, "attached to a kept observation; the plot itself is magnetic "
                 "heading, which is the compass and not the receiver"),
+};
+
+const ls_app_doc_t ls_doc_lorasniff = {
+    .purpose = LS_TXT(doc_lorasniff_purpose, "Watch LoRa traffic: Meshtastic, MeshCore and LoRaWAN by "
+               "plan, every packet named by its header, one opened whole "
+               "with its fields and payload. The LR2021 hears the whole "
+               "plan at once, the SX1262 one channel."),
+    .records     = LS_APP_RECORDS_MANUAL,
+    .record_note = LS_TXT(doc_lorasniff_record_note, "with SAVE on, every packet as a CSV row and a LoRaTap PCAP "
+                   "for Wireshark in /sdcard/lakeshark/lora"),
+    .gps      = LS_APP_GPS_STAMPS,
+    .gps_note = LS_TXT(doc_lorasniff_gps_note, "each saved packet's CSV row carries the fix the board had "
+                "when it came in"),
+};
+
+const ls_app_doc_t ls_doc_zigbee = {
+    .purpose = LS_TXT(doc_zigbee_purpose, "Zigbee and 802.15.4 on the LR2021: scan channels 11 to 26, "
+               "listen on one, and see each network's PAN, devices, "
+               "frames and signal."),
+    .records     = LS_APP_RECORDS_MANUAL,
+    .record_note = LS_TXT(doc_zigbee_record_note, "SAVE writes the networks and devices as CSV in "
+                   "/sdcard/lakeshark/zigbee; every session's frames also go to "
+                   "a zbNNNNNN.pcap on the card"),
+    .gps      = LS_APP_GPS_STAMPS,
+    .gps_note = LS_TXT(doc_zigbee_gps_note, "each network is saved with where its strongest frame was "
+                "heard"),
 };
 
 const ls_app_doc_t ls_doc_experiments = {
@@ -393,7 +423,7 @@ const ls_app_doc_t ls_doc_digi = {
     .records = LS_APP_RECORDS_AUTOMATIC,
     .record_note = LS_TXT(doc_digi_record_note, "Each decode is appended to /sdcard/lakeshark/digi/YYYYMMDD.csv: UTC, mode, "
                    "dial, audio offset, SNR, DT, message, call, grid, distance and bearing. "
-                   "LOG TO SD in OPTIONS turns it off."),
+                   "LOG TO SD in OPTIONS turns it off. EXPORT ADIF saves the stations heard as SWL records."),
     .gps = LS_APP_GPS_NAVIGATES,
     .gps_note = LS_TXT(doc_digi_gps_note, "GPS time slots the decoder; your fix gives distance and bearing to each "
                 "station's grid square. Your position is not logged."),
@@ -405,11 +435,14 @@ const ls_app_doc_t ls_doc_drones = {
                "FPV video with a HackRF, and BLE Remote ID. Nothing is sent or "
                "decoded; each link is a strength and a trend, and only Remote ID "
                "is a confirmed identity. RSSI ranks strength, not distance."),
-    .records = LS_APP_RECORDS_NOTHING,
+    .records = LS_APP_RECORDS_MANUAL,
+    .record_note = LS_TXT(doc_drones_record_note, "CONTACT LOG (5) keeps every link after it fades, and alerts heard with "
+                   "DRONES closed; SAVE writes it as CSV to /sdcard/lakeshark/drones"),
     .gps = LS_APP_GPS_NAVIGATES,
     .gps_note = LS_TXT(doc_drones_gps_note, "Your GPS fix provides distance and true bearing to a reported "
                 "drone position. Without both fixes, radar placement is "
-                "illustrative RSSI ranking. Entries expire after 60 seconds."),
+                "illustrative RSSI ranking. Entries expire after 60 seconds. "
+                "A saved contact carries your fix at its strongest."),
 };
 
 const ls_app_doc_t ls_doc_sweep = {
@@ -464,6 +497,12 @@ const ls_app_doc_t ls_doc_chat = {
     .gps_note = "Picks the country and area rooms; the position itself is never sent.",
 };
 
+const ls_app_doc_t ls_doc_rtltcp = {
+    .purpose = "Network SDR: SDR++ or GQRX reads the RTL-SDR or the LR2021 over rtl_tcp. Off until started.",
+    .records = LS_APP_RECORDS_NOTHING,
+    .gps     = LS_APP_GPS_UNUSED,
+};
+
 const ls_app_doc_row_t ls_app_docs_all[] = {
     { "tmach", &ls_doc_tmach },
     { "meters", &ls_doc_meters },
@@ -478,6 +517,8 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "cell",    &ls_doc_cell    },
     { "mesh",    &ls_doc_mesh    },
     { "labs",    &ls_doc_labs    },
+    { "lorasniff", &ls_doc_lorasniff },
+    { "zigbee",  &ls_doc_zigbee  },
     { "experiments", &ls_doc_experiments },
     { "journal", &ls_doc_journal },
     { "notes",   &ls_doc_notes   },
@@ -499,6 +540,7 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "store",   &ls_doc_store   },
     { "locker",  &ls_doc_locker  },
     { "chat",    &ls_doc_chat    },
+    { "rtltcp",  &ls_doc_rtltcp  },
     { "map",     &ls_doc_map     },
     { "tiles",   &ls_doc_tiles   },
     { "gps",     &ls_doc_gps     },

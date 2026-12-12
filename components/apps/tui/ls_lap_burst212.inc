@@ -65,7 +65,8 @@ typedef struct {
     uint32_t written;
 } burst_save_t;
 
-static EXT_RAM_BSS_ATTR ls_lap_burst_t bursts[LS_LAP_CONTEXTS][LAP_RADIOS_MAX + 1];
+typedef ls_lap_burst_t burst_row_t[LAP_RADIOS_MAX + 1];
+static burst_row_t *bursts;
 /* The most recently opened socket session, for the app burst console. */
 static ls_lap_burst_t *sx_session;
 
@@ -117,7 +118,7 @@ bool ls_lap_radio_b(const lap_radio_info_t *info)
 
 static bool burst_busy_except_locked(int radio, unsigned except)
 {
-    if (radio < 0 || radio >= LAP_RADIOS_MAX)
+    if (!bursts || radio < 0 || radio >= LAP_RADIOS_MAX)
         return false;
     for (unsigned i = 0; i < LS_LAP_CONTEXTS; ++i) {
         ls_lap_burst_t *b = &bursts[i][radio];
@@ -353,7 +354,7 @@ bool ls_lap_burst_push(ls_lap_burst_t *b, const int8_t *iq, size_t pairs, uint64
 
 void ls_lap_burst_trig_stats(char *out, size_t cap)
 {
-    for (unsigned c = 0; c < LS_LAP_CONTEXTS; ++c)
+    for (unsigned c = 0; bursts && c < LS_LAP_CONTEXTS; ++c)
         for (unsigned r = 0; r <= LAP_RADIOS_MAX; ++r) {
             burst_trig_t *t = &bursts[c][r].trig;
             if (!bursts[c][r].live || !t->spectral)
@@ -382,7 +383,7 @@ void ls_lap_burst_gap(ls_lap_burst_t *b)
 
 static ls_lap_burst_t *burst_find(int h)
 {
-    for (unsigned n = 0; h > 0 && n <= LAP_RADIOS_MAX; ++n)
+    for (unsigned n = 0; bursts && h > 0 && n <= LAP_RADIOS_MAX; ++n)
         if (burst_slots[n].id == h && !atomic_load(&burst_slots[n].stop))
             return &burst_slots[n];
     return NULL;
@@ -453,6 +454,15 @@ int lap_burst_start(int radio, const lap_burst_config_t *cfg)
         }
     }
     lk();
+    if (!bursts) {
+        burst_row_t *t = BURST_ALLOC(LS_LAP_CONTEXTS * sizeof(*t));
+        if (!t) {
+            ul();
+            return LAP_RX_ENOMEM;
+        }
+        memset(t, 0, LS_LAP_CONTEXTS * sizeof(*t));
+        __atomic_store_n(&bursts, t, __ATOMIC_RELEASE);
+    }
     ls_lap_burst_t *b = &burst_slots[index];
     if (b->id || burst_busy_locked(radio) || burst_io_busy_locked(radio)) {
         ul();
@@ -992,7 +1002,7 @@ static void burst_sim_noise(ls_lap_burst_t *b, uint32_t pairs, uint64_t us);
 static bool burst_work(void)
 {
     bool pending = false;
-    for (unsigned n = 0; n <= LAP_RADIOS_MAX; ++n) {
+    for (unsigned n = 0; bursts && n <= LAP_RADIOS_MAX; ++n) {
         ls_lap_burst_t *b = &burst_slots[n];
         lk();
         int id = b->id, state = b->status.state, radio = b->status.radio;
@@ -1140,7 +1150,7 @@ static void burst_sim_bits(int radio, int tx, const lap_bits_config_t *cfg,
 {
     unsigned from = tx ? ls_lap_context_index() : 0;
     unsigned to = tx ? from + 1 : LS_LAP_CONTEXTS;
-    for (unsigned i = from; i < to; ++i)
+    for (unsigned i = from; bursts && i < to; ++i)
       for (unsigned n = 0; n < LAP_RADIOS_MAX; ++n) {
         ls_lap_burst_t *b = &bursts[i][n];
         if (!burst_sim_accept(b, radio, cfg->frequency_hz))
@@ -1176,7 +1186,7 @@ void ls_lap_burst_sim_bits(int radio, int tx, const lap_bits_config_t *cfg,
 void ls_lap_burst_sim_iq(int radio, int tx, uint64_t hz, uint32_t rate,
                          const int8_t *iq, size_t pairs, uint64_t us)
 {
-    for (unsigned n = 0; n < LAP_RADIOS_MAX; ++n) {
+    for (unsigned n = 0; bursts && n < LAP_RADIOS_MAX; ++n) {
         ls_lap_burst_t *b = &burst_slots[n];
         if (!burst_sim_accept(b, radio, hz))
             continue;
@@ -1247,7 +1257,7 @@ static int burst_save_status_locked(int h, lap_io_status_t *out)
 
 static void burst_end_locked(void)
 {
-    for (unsigned n = 0; n <= LAP_RADIOS_MAX; ++n)
+    for (unsigned n = 0; bursts && n <= LAP_RADIOS_MAX; ++n)
         if (burst_slots[n].id)
             atomic_store(&burst_slots[n].stop, true);
     burst_save.id = 0;

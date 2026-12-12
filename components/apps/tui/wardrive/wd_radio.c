@@ -112,7 +112,7 @@ const char *wd_radio_region_name(int g) { return g >= 0 && g < WD_REGIONS ? REGI
 
 /* The owner's own lists (OPTIONS > LISTEN ON): when a job has one it is used
    in every region in place of the table. 0 is an empty slot. */
-static uint32_t s_user[WD_JOBS][WD_FREQ_SLOTS];
+static EXT_RAM_BSS_ATTR uint32_t s_user[WD_JOBS][WD_FREQ_SLOTS];
 static bool s_user_on[WD_JOBS];
 static volatile uint32_t s_freq_gen;   /* counts edits: a radio's sessions are rebuilt */
 uint32_t wd_radio_freqs_gen(void) { return s_freq_gen; }

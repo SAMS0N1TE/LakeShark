@@ -14,6 +14,8 @@
 #include "soc/soc_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 #include "ls_board.h"
 #include "ls_textpack.h"
@@ -90,6 +92,75 @@ static esp_err_t sdcard_dma_info(int slot, esp_dma_mem_info_t *info)
 static esp_ldo_channel_handle_t s_sd_ldo;
 #endif
 
+/* Background card commands run on their own task, sd_txn.
+
+   The card shares the SDMMC host with the ESP32-C6 link, and IDF serialises
+   both slots with one mutex. The C6 reader (sdio_read, priority 23) waits on
+   it whenever a card command is in flight, so the task sending the command
+   inherits 23, and FreeRTOS drops an inherited priority only once the task
+   holds no mutex at all. A card reader holding anything else (carto-idle
+   holds its command lock for a whole step, an fread its FILE lock) stayed at
+   23 after the command and did its parsing above the UI. On an LR2021
+   board with ~95 map cells, carto-idle took 62-90% of core 1 at p23 for 8 s
+   after HOME appeared, frames ran up to 850 ms and an app opened in that
+   window took 590 ms to present, half drawn on the glass meanwhile.
+
+   A task below the UI hands its command to sd_txn, which holds nothing else,
+   so the boost ends with the command; the caller waits on a binary
+   semaphore, which lends no priority. sd_txn runs at the caller's current
+   priority. The UI and everything above it keep
+   calling the host directly: no handoff cost where latency matters. */
+#define SD_TXN_BELOW 4   /* ls_tui's priority (compact_ui.cpp) */
+static TaskHandle_t      s_txn_task;
+static SemaphoreHandle_t s_txn_one, s_txn_go, s_txn_done;
+static int               s_txn_slot;
+static sdmmc_command_t  *s_txn_cmd;
+static esp_err_t         s_txn_err;
+
+static void sd_txn(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xSemaphoreTake(s_txn_go, portMAX_DELAY);
+        s_txn_err = sdmmc_host_do_transaction(s_txn_slot, s_txn_cmd);
+        xSemaphoreGive(s_txn_done);
+    }
+}
+
+static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
+{
+    if (!s_txn_task) return sdmmc_host_do_transaction(slot, cmd);
+    /* Base priority: a background task lent the UI's priority still holds
+       whatever made the UI wait, and must not pick up 23 on top. */
+    TaskStatus_t me;
+    vTaskGetInfo(NULL, &me, pdFALSE, eRunning);
+    if (me.uxBasePriority >= SD_TXN_BELOW) return sdmmc_host_do_transaction(slot, cmd);
+    xSemaphoreTake(s_txn_one, portMAX_DELAY);
+    s_txn_slot = slot;
+    s_txn_cmd = cmd;
+    vTaskPrioritySet(s_txn_task, uxTaskPriorityGet(NULL));
+    xSemaphoreGive(s_txn_go);
+    xSemaphoreTake(s_txn_done, portMAX_DELAY);
+    const esp_err_t err = s_txn_err;
+    xSemaphoreGive(s_txn_one);
+    return err;
+}
+
+static void sd_txn_start(void)
+{
+    const UBaseType_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (s_txn_task) return;
+    if (!s_txn_one) s_txn_one = xSemaphoreCreateMutexWithCaps(caps);
+    if (!s_txn_go) s_txn_go = xSemaphoreCreateBinaryWithCaps(caps);
+    if (!s_txn_done) s_txn_done = xSemaphoreCreateBinaryWithCaps(caps);
+    if (s_txn_one && s_txn_go && s_txn_done &&
+        xTaskCreatePinnedToCoreWithCaps(sd_txn, "sd_txn", 4096, NULL, 1, &s_txn_task,
+                                        tskNO_AFFINITY, caps) == pdPASS)
+        return;
+    s_txn_task = NULL;
+    ESP_LOGW(TAG, "sd_txn unavailable; card commands run on the caller");
+}
+
 /* Mounts the card at `path`: first at *freq_khz (0 = the build's own top
    speed), then at 20 MHz if that will not init or verify. *freq_khz comes
    back as the speed of the last try, so a second mount can start there. */
@@ -106,6 +177,8 @@ static esp_err_t mount_at(const char *path, int *freq_khz, sdmmc_card_t **out)
     host.flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
     host.deinit_p = sdmmc_host_deinit_slot;
     host.flags &= ~SDMMC_HOST_FLAG_DDR; /* 3.3 V SDR, never UHS/DDR */
+    sd_txn_start();
+    host.do_transaction = sd_do_transaction;
 #ifdef CONFIG_LS_SD_MAX_FREQ_KHZ
     host.max_freq_khz = CONFIG_LS_SD_MAX_FREQ_KHZ;
 #endif

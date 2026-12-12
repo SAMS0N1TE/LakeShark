@@ -25,6 +25,7 @@
 #include "ls_textpack.h"
 #include "ls_lora.h"
 #include "ls_sigid_live.h"
+#include "../../ls_freqs.h"
 
 /* The SDRs and the LoRa chip draw a spectrum; the other radios use honest
    passive data views until their spectrum adapters are available. */
@@ -187,7 +188,7 @@ static void id_draw(tui_surface *sf, tui_rect body)
 {
     if (s_id == ID_IDLE) { s_id_card = tui_rect_make(0, 0, 0, 0); return; }
     char t[96];
-    const int w = body.w < 58 ? body.w : 58, h = s_id == ID_DONE ? 9 : 4;
+    const int w = body.w < 58 ? body.w : 58, h = s_id == ID_DONE ? 10 : 4;
     const tui_rect r = tui_rect_make(body.x + (body.w - w) / 2, body.y + 1, w, h);
     s_id_card = r;
     tui_fill(sf, r, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
@@ -219,13 +220,21 @@ static void id_draw(tui_surface *sf, tui_rect body)
             tui_put_char(sf, in, in.x + 28 + k, in.y + (int)i, k < lit ? '=' : '.', k < lit ? TUI_ATTR(i == 0 ? hue | TUI_BRIGHT : hue, TUI_BLACK) : LS_ATTR_DIM);
     }
     if (!res->count) tui_put_str(sf, in, in.x + 9, in.y, "nothing I know", LS_ATTR_DIM);
+    if (res->count && res->top[0].who[0]) {
+        snprintf(t, sizeof(t), "> %s", res->top[0].who);
+        tui_put_str(sf, in, in.x + 1, in.y + 3, t, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    }
+    if (res->count && res->top[0].why[0]) {
+        snprintf(t, sizeof(t), "why: %s", res->top[0].why);
+        tui_put_str(sf, in, in.x + 1, in.y + 4, t, TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+    }
     /* what it measured */
     const sigid_features_t *f = &res->features;
     int n = snprintf(t, sizeof(t), "BW %.1fk", f->bw20_hz / 1000.0);
     if (f->sf) n += snprintf(t + n, sizeof(t) - n, "  SF%u/%.1fk", f->sf, f->lora_bw_hz / 1000.0);
     if (f->symbol_hz > 0) n += snprintf(t + n, sizeof(t) - n, "  %.0f Bd", (double)f->symbol_hz);
     if (f->tones > 1) n += snprintf(t + n, sizeof(t) - n, "  %u tones %.1fk apart", f->tones, f->spacing_hz / 1000.0);
-    tui_put_str(sf, in, in.x + 1, in.y + 4, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, in, in.x + 1, in.y + 5, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     /* Noise is an answer about the 600 ms, not the band: a mesh packet comes
        and goes, so say when to try again rather than count noise bursts. */
     if (res->modulation == SIGID_NOISE)
@@ -233,9 +242,10 @@ static void id_draw(tui_surface *sf, tui_rect body)
     else
         snprintf(t, sizeof(t), "%s  %lu burst%s  longest %.0f ms  duty %.0f%%", f->continuous ? "continuous" : "bursty",
                  (unsigned long)f->bursts, f->bursts == 1 ? "" : "s", (double)f->burst_ms, (double)(f->duty * 100.0f));
-    tui_put_str(sf, in, in.x + 1, in.y + 5, t, LS_ATTR_DIM);
-    snprintf(t, sizeof(t), "%s pack, %u signatures  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows);
     tui_put_str(sf, in, in.x + 1, in.y + 6, t, LS_ATTR_DIM);
+    snprintf(t, sizeof(t), "%s pack, %u signatures%s%s  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows,
+             res->context.cc[0] ? ", " : "", res->context.cc);
+    tui_put_str(sf, in, in.x + 1, in.y + 7, t, LS_ATTR_DIM);
 }
 
 static void enter(void)
@@ -322,6 +332,7 @@ static char     s_flash[64];
 /* Frames, not milliseconds - the same shape scr_mesh uses, and a screen that
    only exists while it is being drawn has no business reading a clock. */
 static int      s_flash_ttl;
+static void flash(const char *s) { snprintf(s_flash, sizeof(s_flash), "%s", s); s_flash_ttl = 90; }
 
 /* What each source IS, as opposed to what it is called. */
 static const char *source_detail(ls_wf_src_t src)
@@ -432,7 +443,59 @@ static int button_count(void) { return base_count() + (id_button() ? 1 : 0); }
 
 /* The waterfall's display settings, while a spectrum is what is shown; a
    data view has none. */
-static const ls_opt_ctx_t *falls_options(void) { return s_data < 0 ? ls_wf_options() : NULL; }
+static void keep_marker(void)
+{
+    const uint32_t hz = ls_wf_marker_hz();
+    if (!hz) { flash("No marker: tap the waterfall first"); return; }
+    ls_freq_t e;
+    memset(&e, 0, sizeof(e));
+    e.hz = hz;
+    const int m = ls_freq_mode_parse(mode_face());
+    e.mode = (uint8_t)(m >= 0 ? m : LS_FM_NFM);
+    e.lat_e5 = e.lon_e5 = LS_FREQ_NOWHERE;
+    ls_gps_get(&s_gps);
+    if (s_gps.fix) {
+        e.lat_e5 = (int32_t)lround(s_gps.lat_deg * 1e5);
+        e.lon_e5 = (int32_t)lround(s_gps.lon_deg * 1e5);
+        e.radius_km = 25;
+    }
+    char mhz[16], msg[96];
+    ls_freq_mhz_text(hz, mhz, sizeof(mhz));
+    snprintf(e.name, sizeof(e.name), "FALLS %s", mhz);
+    snprintf(e.group, sizeof(e.group), "MINE");
+    snprintf(e.tags, sizeof(e.tags), "falls");
+    ls_freqs_keep(&e, msg, sizeof(msg));
+    flash(msg);
+}
+
+static void o_keep(const ls_opt_t *o) { (void)o; keep_marker(); }
+static const char *o_keep_why(const ls_opt_t *o) { (void)o; return ls_wf_marker_hz() ? NULL : "no marker: tap the waterfall first"; }
+static void o_keep_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    const uint32_t hz = ls_wf_marker_hz();
+    char mhz[16];
+    if (hz) { ls_freq_mhz_text(hz, mhz, sizeof(mhz)); snprintf(out, n, "%s MHz", mhz); }
+    else snprintf(out, n, "no marker");
+}
+static ls_opt_t s_opt[2];
+static ls_opt_ctx_t s_ctx;
+
+static const ls_opt_ctx_t *falls_options(void)
+{
+    if (s_data >= 0) return NULL;
+    const ls_opt_ctx_t *display = ls_wf_options();
+    if (!display) return NULL;
+    if (!s_ctx.name) {
+        s_opt[0] = (ls_opt_t){.label = "MARKER TO FREQS", .kind = LS_OPT_ACTION, .act = o_keep, .show = o_keep_show, .why_not = o_keep_why};
+        s_opt[1] = (ls_opt_t){.label = "DISPLAY", .kind = LS_OPT_MENU, .sub = display};
+        s_ctx = *display;
+        s_ctx.name = "FALLS";
+        s_ctx.opt = s_opt;
+        s_ctx.n = 2;
+    }
+    return &s_ctx;
+}
 
 /* The buttons that apply, and OPTIONS after them when there is one. */
 static int bar_count(void) { return button_count() + (ls_opt_count(falls_options()) ? 1 : 0); }
@@ -592,8 +655,8 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 #endif
     snprintf(s_hint, sizeof(s_hint), "%s", s_data >= 0 ?
              (data_sources[s_data].field == LS_FIELD_NONE ? "R radio  J next sat  K prev sat" : "R radio") :
-             ls_wf_source_get() == LS_WF_SRC_FM ? "R radio  E mode  T tune  N band  W sweep  O options" :
-             sdr_view() ? "R radio  E mode  N band  O options" : "R radio  N band  O options");
+             ls_wf_source_get() == LS_WF_SRC_FM ? "R radio  E mode  T tune  N band  W sweep  X keep  O options" :
+             sdr_view() ? "R radio  E mode  N band  X keep  O options" : "R radio  N band  X keep  O options");
     id_task();
     if (s_data < 0 && !(s_id == ID_RUN && s_id_direct)) ls_wf_source_pump();
     if (s_id == ID_DONE || s_id == ID_FAIL) {
@@ -675,6 +738,7 @@ static bool key(ls_tk_t k, char ch)
         return true;
     }
     if (k == LS_TK_CHAR && s_data < 0 && (ch == 'i' || ch == 'I')) { identify(); return true; }
+    if (k == LS_TK_CHAR && s_data < 0 && (ch == 'x' || ch == 'X')) { keep_marker(); return true; }
     if (k == LS_TK_ESC && (s_id == ID_DONE || s_id == ID_FAIL)) { s_id = ID_IDLE; return true; }
     if (k == LS_TK_CHAR && sdr_view() && (ch == 'e' || ch == 'E')) { open_mode_picker(); return true; }
     if (k == LS_TK_CHAR && s_data<0 && ls_wf_source_get() == LS_WF_SRC_FM) {

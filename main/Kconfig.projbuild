@@ -266,15 +266,6 @@ menu "LakeShark"
             button: while the EMAC holds it the button does nothing.
             Off until 'eth on'.
 
-    config LS_LR_TCP
-        bool "rtl_tcp server for the LR2021"
-        default y if LS_TDP4_ETH
-        default n
-        help
-            'lrtcp on' serves the LR2021's I/Q as rtl_tcp on port 1234 over
-            whichever network is up (wired or Wi-Fi). 125 kHz of RF, resampled
-            to the rate the client asks for. Receive only, no authentication.
-
     config LS_LR_BRIDGE
         bool "lr2021-sdr bridge server for the LR2021 (LR BRIDGE)"
         default y if LS_TDP4_ETH

@@ -83,11 +83,11 @@ void aprs_store_clear(void) { lock(); count = 0; last_heard = 0; unlock(); }
 int64_t aprs_store_last_heard(void) { lock(); int64_t v = last_heard; unlock(); return v; }
 void aprs_store_receive(const aprs_packet_t *p, void *user)
 {
-    (void)user;
     if (!p) return;
     int64_t now = esp_timer_get_time();
     /* Every packet as heard, before this table's own filters. */
     ls_decoded_t ev = { .kind = LS_DECODED_APRS, .has_pos = p->position, .lat = p->lat, .lon = p->lon, .at_us = now };
+    if (user) ev.freq_hz = *(const uint32_t *)user;
     snprintf(ev.from, sizeof(ev.from), "%s", p->name[0] ? p->name : p->call);
     snprintf(ev.text, sizeof(ev.text), "%s", p->text);
     ls_decoded_publish(&ev);

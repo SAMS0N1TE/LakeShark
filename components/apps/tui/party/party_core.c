@@ -1,4 +1,5 @@
 /* PARTY's state and its service pass (party_core.h). */
+#include "ls_nodes.h"
 #include "party_core.h"
 #include "party_voice.h"
 
@@ -7,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_attr.h"
 #include "party_io.h"
 #include "../wardrive/wd_core.h"
 #include "../tuilib/tui_core.h"
@@ -351,7 +353,7 @@ void party_prof_take(const party_prof_file_t *in)
 void party_prof_load(void)
 {
     if (!C) return;
-    static party_prof_file_t f;     /* six profiles: kept off the caller's stack */
+    static EXT_RAM_BSS_ATTR party_prof_file_t f;     /* six profiles: kept off the caller's stack */
     party_prof_read(&f);
     party_prof_take(&f);
 }
@@ -423,8 +425,9 @@ static bool send_pos(void)
     party_pos_t m;
     memset(&m, 0, sizeof(m));
     const bool rough = P.prof.share == PARTY_SHARE_ROUGH;
-    m.lat_e7 = party_deg_e7(rough ? party_rough(P.lat, 0.01) : P.lat);
-    m.lon_e7 = party_deg_e7(rough ? party_rough(P.lon, 0.01) : P.lon);
+    const double lat = rough ? party_rough(P.lat, 0.01) : P.lat, lon = rough ? party_rough(P.lon, 0.01) : P.lon;
+    m.lat_e7 = party_deg_e7(lat);
+    m.lon_e7 = party_deg_e7(lon);
     m.acc_m = rough ? 800 : (uint16_t)(P.acc_m > 0 ? (P.acc_m > 65000 ? 65000 : P.acc_m) : 0);
     const float sp = rough || P.speed < 0 ? 0 : P.speed;
     m.speed_half = (uint8_t)(sp * 2 > 254 ? 255 : sp * 2 + 0.5f);
@@ -437,6 +440,7 @@ static bool send_pos(void)
                         (!rough && P.course >= 0 ? PARTY_POS_COURSE : 0) | (!rough && P.heading >= 0 ? PARTY_POS_HEADING : 0));
     party_hdr_t h = hdr(PARTY_ALL);
     if (!send(party_enc_pos(C->buf, sizeof(C->buf), &h, &m), PARTY_ALL, false, 0)) return false;
+    if (P.prof.also_mesh && P.prof.share != PARTY_SHARE_OFF) party_io_mesh_pos(P.prof.call, lat, lon);
     P.pos_tx_ms = party_io_ms();
     P.pos_tx_lat = P.lat; P.pos_tx_lon = P.lon;
     return true;
@@ -462,6 +466,22 @@ static void send_ping(int slot, bool repeat)
 }
 
 /* ------------------------------------------------------------ members */
+
+static void member_node(const party_member_t *mm, int32_t lat_e7, int32_t lon_e7)
+{
+    if (!mm->call[0]) return;
+    ls_node_t r;
+    ls_node_init(&r, LS_NODE_NET_PARTY, ls_node_id_from_name(mm->call));
+    snprintf(r.name, sizeof(r.name), "%s", mm->call);
+    r.lat_e7 = lat_e7;
+    r.lon_e7 = lon_e7;
+    r.flags |= LS_NODE_F_POS;
+    r.role = LS_NODE_ROLE_CLIENT;
+    r.rssi_tenths = (int16_t)(mm->rssi * 10);
+    r.snr_tenths = (int16_t)(mm->snr * 10);
+    r.src = LS_NODE_SRC_PARTY;
+    ls_nodes_heard(&r);
+}
 
 static party_member_t *member(uint8_t id, bool make)
 {
@@ -1074,6 +1094,7 @@ static void on_rx(const party_rx_t *rx, uint32_t now)
         mm->pflags = m.pos.flags;
         mm->pos_ms = now;
         if ((mm->pflags & PARTY_POS_HELP) && !help_was) party_vibe_play(P.prof.vibe[PARTY_C_HELP]);
+        member_node(mm, m.pos.lat_e7, m.pos.lon_e7);
         break;
     }
     case PARTY_PING: on_ping(mm, &m.ping, now); break;

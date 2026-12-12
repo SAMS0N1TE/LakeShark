@@ -518,3 +518,29 @@ lap_burst_stop
 lap_burst_spectrum
 lap_tx_bits
 lap_tx_bits_result
+
+# API 2.13 one node table
+lap_node_put
+lap_nodes
+
+# API 2.14 one inbox and the shared translator
+lap_msg_put
+lap_msg_seen
+lap_msg_take
+lap_xlate_ready
+lap_xlate_detect
+lap_xlate_gist
+lap_xlate_to_en
+lap_xlate_lang_attach
+lap_xlate_lang_detach
+lap_xlate_lang_ready
+lap_xlate_screen
+lap_xlate_needs_screen
+lap_xlate_phrase_count
+lap_xlate_phrase
+lap_xlate_phrase_category
+lap_xlate_category_count
+lap_xlate_category
+lap_xlate_lang_code
+lap_xlate_lang_name
+lap_xlate_lang_from_code

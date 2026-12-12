@@ -1,6 +1,7 @@
 # PAGERS
 
-PAGERS listens to a board I/Q receiver and saves decoded pages to
+PAGERS listens to a board I/Q receiver, or to the LoRa chip when no I/Q
+radio is free, and saves decoded pages to
 `/sdcard/pagers/messages.jsonl`. It needs the SDK radio receive capability.
 The card package contains the channel plan, signal processing and decoders.
 
@@ -25,6 +26,15 @@ sample rate or local I/Q replay. A fixed-rate receiver keeps its hardware
 rate. AUTO tries all supported decoders. The LR2021 uses its native rate,
 USB receivers with wide sample streams use the SDK's decimated channel, and
 the demodulator follows the sample rate reported on each block.
+
+**LoRa chip.** With no free I/Q radio, AUTO receives POCSAG on the board's
+SX1262 or LR2021 FSK receiver instead: the chip matches the POCSAG sync word
+and hands over each 16-codeword batch, which the same decoder reads. AUTO
+runs 1200 baud; MANUAL can pick 512 (LR2021 only), 1200 or 2400. FLEX needs
+an I/Q radio. Polarity BOTH spends half of each visit on the inverted sync
+word, so inverted systems are found too. OPTIONS > Receiver pins the I/Q
+radio or the chip. The source, polarity and MANUAL frequency and mode are
+kept between runs. Pages from the chip are logged with source `lora chip`.
 
 **VIEW** cycles through the channel activity table, newest-first pages and
 capcode counts. **PREV** and **NEXT** page through a list. Tap a message to

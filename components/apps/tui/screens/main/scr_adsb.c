@@ -7,9 +7,16 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_i18n.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+static struct tm *gmtime_r(const time_t *t, struct tm *m) { return gmtime_s(m, t) ? NULL : m; }
+#endif
 
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -37,6 +44,8 @@
 #include "ls_textpack.h"
 #include "../../ls_drag_scroll.h"
 #include "scr_adsb_desk.h"
+#include "../../ls_input_ev.h"
+#include "../../ls_tui_touch.h"
 
 static bool s_radar_only;
 static tui_rect s_tools;
@@ -351,6 +360,183 @@ static bool radar_center(double *lat, double *lon, bool *live)
 
 /* The receiver feeding the decoder: the LoRa chip's Mode S session, the
    dongle the receiver holds, or - before either is running - the choice. */
+#ifndef LS_ADSB_LOG_DIR
+#define LS_ADSB_LOG_DIR "/sdcard/adsb"
+#endif
+#define FL_N 96
+typedef struct {
+    uint32_t icao;
+    char callsign[9];
+    uint8_t tc, ca;
+    int64_t first_us, last_us;
+    int alt_lo, alt_hi, msgs;
+    float near_nm, near_brg;
+    bool alt, placed;
+} flight_t;
+static EXT_RAM_BSS_ATTR flight_t s_fl[FL_N];
+static int s_fl_n, s_fl_top;
+static bool s_log;
+static char s_fl_say[64];
+static int64_t s_fl_said_us, s_fl_last_us;
+
+static void fl_say(const char *s) { snprintf(s_fl_say, sizeof(s_fl_say), "%s", s); s_fl_said_us = esp_timer_get_time(); }
+
+static void flights_sample(int64_t now)
+{
+    if (now >= s_fl_last_us && now - s_fl_last_us < 500000) return;
+    s_fl_last_us = now;
+    double hl = 0, ho = 0;
+    const bool here = radar_center(&hl, &ho, NULL);
+    for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
+        const adsb_aircraft_t *a = adsb_state_get(slot);
+        if (!a || !a->active || a->good_msg_count < 2) continue;
+        flight_t *f = NULL;
+        for (int i = 0; i < s_fl_n && !f; i++) if (s_fl[i].icao == a->icao) f = &s_fl[i];
+        if (!f) {
+            if (s_fl_n < FL_N) f = &s_fl[s_fl_n++];
+            else {
+                f = &s_fl[0];
+                for (int i = 1; i < s_fl_n; i++) if (s_fl[i].last_us < f->last_us) f = &s_fl[i];
+            }
+            memset(f, 0, sizeof(*f));
+            f->icao = a->icao;
+            f->first_us = a->first_seen_us;
+            f->near_nm = -1.0f;
+        }
+        if (a->last_seen_us > f->last_us) f->last_us = a->last_seen_us;
+        if (a->callsign[0] && a->callsign[0] != ' ') memcpy(f->callsign, a->callsign, 8);
+        if (a->emitter_tc) { f->tc = a->emitter_tc; f->ca = a->emitter_ca; }
+        if (a->msg_count > f->msgs) f->msgs = a->msg_count;
+        if (a->altitude_valid) {
+            if (!f->alt || a->altitude < f->alt_lo) f->alt_lo = a->altitude;
+            if (!f->alt || a->altitude > f->alt_hi) f->alt_hi = a->altitude;
+            f->alt = true;
+        }
+        if (here && a->pos_valid) {
+            double brg = 0, nm = 0;
+            bearing_range_nm(hl, ho, a->lat, a->lon, &brg, &nm);
+            if (f->near_nm < 0 || nm < f->near_nm) { f->near_nm = (float)nm; f->near_brg = (float)brg; }
+            f->placed = true;
+        }
+    }
+}
+
+static void fl_when(char *out, size_t n, int64_t us, int64_t now)
+{
+    const time_t t = time(NULL);
+    struct tm tm;
+    if (t > 1600000000) {
+        const time_t at = t - (time_t)((now - us) / 1000000);
+        if (gmtime_r(&at, &tm)) { strftime(out, n, "%H:%M:%SZ", &tm); return; }
+    }
+    snprintf(out, n, "-%lds", (long)((now - us) / 1000000));
+}
+
+static void fl_order(int *order)
+{
+    for (int i = 0; i < s_fl_n; i++) order[i] = i;
+    for (int i = 1; i < s_fl_n; i++) {
+        const int v = order[i];
+        int j = i;
+        while (j > 0 && s_fl[order[j - 1]].last_us < s_fl[v].last_us) { order[j] = order[j - 1]; j--; }
+        order[j] = v;
+    }
+}
+
+static void flights_save(void)
+{
+    if (!s_fl_n) { fl_say("No flights to save yet"); return; }
+#ifdef _WIN32
+    _mkdir(LS_ADSB_LOG_DIR);
+#else
+    mkdir(LS_ADSB_LOG_DIR, 0775);
+#endif
+    const int64_t now = esp_timer_get_time();
+    const time_t t = time(NULL);
+    struct tm tm;
+    char name[40], path[96];
+    if (t > 1600000000 && gmtime_r(&t, &tm)) strftime(name, sizeof(name), "flights-%Y%m%d-%H%M%S.csv", &tm);
+    else snprintf(name, sizeof(name), "flights-up%lld.csv", (long long)(now / 1000000));
+    snprintf(path, sizeof(path), LS_ADSB_LOG_DIR "/%s", name);
+    FILE *f = fopen(path, "w");
+    if (!f) { fl_say(errno == ENOENT ? "SAVE needs the SD card" : "The card would not take the file"); return; }
+    fputs("icao,callsign,first,last,seconds,alt_low_ft,alt_high_ft,closest_nm,bearing,messages,category\n", f);
+    int order[FL_N];
+    fl_order(order);
+    for (int k = 0; k < s_fl_n; k++) {
+        const flight_t *x = &s_fl[order[k]];
+        char a[16], b[16], cat[8] = "";
+        fl_when(a, sizeof(a), x->first_us, now);
+        fl_when(b, sizeof(b), x->last_us, now);
+        if (x->tc) snprintf(cat, sizeof(cat), "%c%d", 'A' + (4 - x->tc), x->ca);
+        fprintf(f, "%06lX,%s,%s,%s,%lld,", (unsigned long)x->icao, x->callsign, a, b, (long long)((x->last_us - x->first_us) / 1000000));
+        if (x->alt) fprintf(f, "%d,%d,", x->alt_lo, x->alt_hi);
+        else fputs(",,", f);
+        if (x->placed) fprintf(f, "%.1f,%.0f,", (double)x->near_nm, (double)x->near_brg);
+        else fputs(",,", f);
+        fprintf(f, "%d,%s\n", x->msgs, cat);
+    }
+    const bool ok = !ferror(f);
+    if (fclose(f) || !ok) { fl_say("SD write failed"); return; }
+    snprintf(s_fl_say, sizeof(s_fl_say), "%d flights to %s", s_fl_n, name);
+    s_fl_said_us = esp_timer_get_time();
+}
+
+static void draw_flights(tui_surface *sf, tui_rect area, int64_t now)
+{
+    char t[96];
+    snprintf(t, sizeof(t), "FLIGHT LOG %d / L back", s_fl_n);
+    ls_panel_box(sf, area, t, TUI_YELLOW);
+    const tui_rect in = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
+    if (in.w < 20 || in.h < 3) return;
+    if (!s_fl_n) {
+        tui_put_str(sf, in, in.x + 1, in.y + 1, ls_tr("No flights yet."), TUI_ATTR(TUI_GREEN, TUI_BLACK));
+        tui_put_str(sf, in, in.x + 1, in.y + 2, ls_tr("Every aircraft heard while ADS-B is open"), LS_ATTR_DIM);
+        tui_put_str(sf, in, in.x + 1, in.y + 3, ls_tr("stays here after it leaves the list."), LS_ATTR_DIM);
+        tui_put_str(sf, in, in.x + 3, in.y + 5, "        __|__", TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        tui_put_str(sf, in, in.x + 3, in.y + 6, " --------(_)--------", TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        tui_put_str(sf, in, in.x + 3, in.y + 7, "          ' '", TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        return;
+    }
+    const bool wide = in.w >= 50;
+    tui_put_str(sf, in, in.x, in.y, wide ? " LAST      ICAO   CALL     FT LOW-HIGH  NEAR  SECS" :
+                                         " LAST      CALL       FT HIGH  NEAR", LS_ATTR_FAINT);
+    int order[FL_N];
+    fl_order(order);
+    const int rows = in.h - 2;
+    if (s_fl_top > s_fl_n - rows) s_fl_top = s_fl_n - rows;
+    if (s_fl_top < 0) s_fl_top = 0;
+    int y = in.y + 1;
+    for (int k = s_fl_top; k < s_fl_n && y < in.y + in.h - 1; k++, y++) {
+        const flight_t *x = &s_fl[order[k]];
+        bool live = false;
+        for (int s = 0; s < ADSB_MAX_TRACKED && !live; s++) {
+            const adsb_aircraft_t *a = adsb_state_get(s);
+            live = a && a->active && a->icao == x->icao;
+        }
+        char when[16], call[10], alt[24], near[12];
+        fl_when(when, sizeof(when), x->last_us, now);
+        snprintf(call, sizeof(call), "%s", x->callsign[0] ? x->callsign : "-");
+        if (!x->alt) snprintf(alt, sizeof(alt), "-");
+        else if (wide) snprintf(alt, sizeof(alt), "%d-%d", x->alt_lo, x->alt_hi);
+        else snprintf(alt, sizeof(alt), "%d", x->alt_hi);
+        if (x->placed) snprintf(near, sizeof(near), "%.0fnm", (double)x->near_nm);
+        else snprintf(near, sizeof(near), "-");
+        if (wide)
+            snprintf(t, sizeof(t), "%c%-9.9s %06lX %-8.8s %-11.11s %5s %5lld", live ? '*' : ' ', when, (unsigned long)x->icao,
+                     call, alt, near, (long long)((x->last_us - x->first_us) / 1000000));
+        else
+            snprintf(t, sizeof(t), "%c%-9.9s %-9s %7s %5s", live ? '*' : ' ', when, call, alt, near);
+        const uint8_t hue = !x->alt ? TUI_WHITE : x->alt_hi < 10000 ? TUI_GREEN : x->alt_hi < 25000 ? TUI_YELLOW : TUI_CYAN;
+        tui_put_str(sf, in, in.x, y, t, TUI_ATTR(live ? (hue | TUI_BRIGHT) : hue, TUI_BLACK));
+    }
+    if (s_fl_say[0] && now - s_fl_said_us < 5000000)
+        snprintf(t, sizeof(t), " %.60s ", s_fl_say);
+    else
+        snprintf(t, sizeof(t), " * live  S save  C clear  UP DOWN scroll ");
+    tui_put_str(sf, in, in.x + 1, in.y + in.h - 1, t, s_fl_say[0] && now - s_fl_said_us < 5000000 ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+}
+
 static ls_rsel_radio_t adsb_in_use(void)
 {
     if (adsb_active_source() == ADSB_SRC_DUAL) return LS_RSEL_ADSB_DUAL;
@@ -1107,12 +1293,21 @@ static const ls_opt_t OPT_WEATHER[] = {
 static const ls_opt_ctx_t CTX_WEATHER = { .name = "FIS-B WEATHER", .job = -1,
     .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_WEATHER) };
 
+static void o_flights(const ls_opt_t *o)
+{
+    s_log = true; s_detail = s_weather = false;
+    if (o->arg) flights_save();
+}
+static void o_flights_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%d kept", s_fl_n); }
+
 static const ls_opt_t OPT_TOP[] = {
     { .label = "RECEIVER", .kind = LS_OPT_MENU, .sub = &CTX_RX },
     { .label = "VOICE", .kind = LS_OPT_MENU, .sub = &ls_voice_ctx_adsb },
     { .label = "DISPLAY", .kind = LS_OPT_MENU, .sub = &CTX_DISPLAY },
     { .label = "QUALITY", .kind = LS_OPT_MENU, .sub = &CTX_QUALITY },
     { .label = "FIS-B WEATHER", .kind = LS_OPT_MENU, .sub = &CTX_WEATHER },
+    { .label = "FLIGHT LOG", .kind = LS_OPT_ACTION, .act = o_flights, .show = o_flights_show },
+    { .label = "SAVE FLIGHTS", .kind = LS_OPT_ACTION, .arg = 1, .act = o_flights, .show = o_flights_show },
 };
 static const ls_opt_ctx_t CTX_ADSB = { .name = "ADS-B", .job = LS_RSEL_ADSB, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TOP) };
 
@@ -1161,7 +1356,7 @@ static void draw_weather(tui_surface *sf, tui_rect area, int64_t now)
    except while one of the handheld's own pages is up. */
 static bool desk_layout(void)
 {
-    return ls_tui_compact() && !ls_adsb_desk_classic() && !s_detail && !s_weather && !s_radar_only;
+    return ls_tui_compact() && !ls_adsb_desk_classic() && !s_detail && !s_weather && !s_radar_only && !s_log;
 }
 #endif
 
@@ -1173,6 +1368,7 @@ static void draw(tui_surface *sf, tui_rect area)
     if (s_detail && !sel) s_detail = false;
 
     traffic_sample(now);
+    flights_sample(now);
 #if LS_TUI_HAS_COMPACT
     if (desk_layout()) {
         s_list_rect = s_radar_rect = s_tools = s_radios_key = tui_rect_make(0, -1, 0, 0);
@@ -1248,6 +1444,7 @@ static void draw(tui_surface *sf, tui_rect area)
         area.h -= nav_h;
     }
 
+    if (s_log) { draw_flights(sf, area, now); return; }
     if (s_weather) { draw_weather(sf, area, now); return; }
     if (s_detail && sel) { draw_detail(sf, area, sel, now); return; }
 
@@ -1295,6 +1492,14 @@ static void draw(tui_surface *sf, tui_rect area)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (k == LS_TK_CHAR && (ch == 'l' || ch == 'L') && !(ls_tui_input_mods() & LS_IMOD_CTRL)) { s_log = !s_log; s_detail = s_weather = false; return true; }
+    if (s_log) {
+        if (k == LS_TK_CHAR && (ch == 's' || ch == 'S')) { flights_save(); return true; }
+        if (k == LS_TK_CHAR && (ch == 'c' || ch == 'C')) { s_fl_n = 0; s_fl_top = 0; fl_say("Flight log cleared"); return true; }
+        if (k == LS_TK_UP) { s_fl_top -= s_fl_top > 0; return true; }
+        if (k == LS_TK_DOWN) { s_fl_top++; return true; }
+        if (k == LS_TK_ESC || k == LS_TK_ENTER) { s_log = false; return true; }
+    }
 #if LS_TUI_HAS_COMPACT
     if (desk_layout()) { if (ls_adsb_desk_key(k, ch)) return true; }
     else if (ls_tui_compact() && ls_adsb_desk_classic_key(k, ch)) return true;
@@ -1473,13 +1678,13 @@ void ls_scr_adsb_map_at(double lat, double lon)
     ls_map_center(lat, lon);
 }
 #endif
-static void leave(void) { s_detail = s_weather = false; ls_map_preview_leave(); }
+static void leave(void) { s_detail = s_weather = s_log = false; ls_map_preview_leave(); }
 
 const ls_tui_screen_t ls_scr_adsb = {
     /* an aircraft list with no receiver behind it is an empty table. */
     .radio = "ADS-B",
     .name = "ADSB",
-    .hint = "UP/DOWN aircraft  ENTER details  F follow  R radio  O options  ESC back",
+    .hint = "UP/DOWN aircraft  ENTER details  F follow  L flight log  R radio  O options  ESC back",
     .enter = enter,
     .leave = leave,
     .draw = draw,

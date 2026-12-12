@@ -157,7 +157,7 @@ static void store_packet(const aprs_packet_t *p, void *user)
 {
     sess_t *s = user;
     if (!s->store) return;              /* the bench test's own packets stay out of the station list */
-    aprs_store_receive(p, NULL);
+    aprs_store_receive(p, &s->hz);
     s->stored++;
 }
 

@@ -11,6 +11,8 @@ bool ls_scr_map_receive(const ls_mesh_msg_t *m,ls_notice_t *n) {
 }
 int ls_tui_screen_index_of(const ls_tui_screen_t *s) { (void)s;return 5; }
 void audio_events_mesh_message(const char *text,bool direct) { (void)text;(void)direct; }
+void ls_inbox_mesh_poll(void) { }
+void ls_bridge_tick(void) { }
 LS_CASE(mesh_notice_feeds_every_live_part_once_and_ignores_own_text) {
     ls_notice_t n={0};s_told_init=false;count=1;messages[0].id=10;seq=1;
     LS_CHECK(!ls_scr_mesh_notice(&n));LS_EQ_INT(received,0);

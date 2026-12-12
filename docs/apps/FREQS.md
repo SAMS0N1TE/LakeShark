@@ -64,7 +64,8 @@ Open **HOME > RADIO > FREQS**.
 | ADSB, GPS, LTE | ADS-B, GPS, CELL WATCH (each picks its own frequency) |
 | NXDN, TETRA, DSTAR, YSF | FM NFM, so the channel can be heard; no decoder |
 | APT | FM WFM, to hear the pass; no APT decoder |
-| LRPT, VDL2, IRIDIUM | Nowhere: FREQS says what is missing |
+| VDL2 | FM ACARS: on 136.6 to 137.0 MHz the ACARS app reads the RTL I/Q for VDL2 and fills the same list; positions go to MAP |
+| LRPT, IRIDIUM | Nowhere: FREQS says what is missing |
 
 The TUNE key names the app before it is pressed, and says NOT HERE when there
 is none. A receiver that refuses a frequency says so on the bottom line.

@@ -22,6 +22,15 @@ static std::recursive_mutex mesh_test_mutex;
 #define portEXIT_CRITICAL(mux) mesh_test_mutex.unlock()
 #include "../../components/meshcore/ls_mesh.cpp"
 #undef mkdir
+extern "C" void ls_radios_test_lock(void) { mesh_test_mutex.lock(); }
+extern "C" void ls_radios_test_unlock(void) { mesh_test_mutex.unlock(); }
+static ls_radio_t *R0() { return ls_radio_main(); }
+static unsigned bg_count()
+{
+    ls_radio_holders_t fg, bg;
+    ls_radio_holders_copy(R0(), &fg, &bg);
+    return bg.count;
+}
 
 
 extern "C" UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) { return 8192; }
@@ -101,7 +110,7 @@ extern void mesh_fake_reset(void);
 
 static void reset_port()
 {
-    s_task = nullptr; s_stop = false; s_radio_hold = s_radio_held = false;
+    s_task = nullptr; s_stop = false; ls_radios_reset();
     mesh_objects_free();
     if (s_msglog_buf) { heap_caps_free(s_msglog_buf); s_msglog_buf = nullptr; }
     memset(s_delivery, 0, sizeof(s_delivery));
@@ -256,7 +265,7 @@ LS_CASE(receive_failure_is_reported_and_held_sends_are_refused)
     reset_port(); mesh_fake_rx_error = ESP_FAIL;
     LS_EQ_INT(ls_mesh_start(), ESP_FAIL); LS_CHECK(s_rx_fault); LS_CHECK(!s_mesh);
     mesh_fake_rx_error = 0; LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
-    s_radio_hold = true; ls_mesh_set_tx(true);
+    ls_radio_block(R0(), true); ls_mesh_set_tx(true);
     LS_EQ_INT(ls_mesh_send_text_on(0, "held draft"), ESP_ERR_INVALID_STATE);
     LS_EQ_INT(ls_mesh_advertise(), ESP_ERR_INVALID_STATE);
     LS_EQ_INT(ls_mesh_radio_default(), ESP_ERR_INVALID_STATE);
@@ -264,9 +273,9 @@ LS_CASE(receive_failure_is_reported_and_held_sends_are_refused)
     LS_CHECK(!ls_mesh_queue_dm("0123456789ABCDEF", "held"));
     ls_mesh_stats_t stats; ls_mesh_get_stats(&stats);
     LS_CHECK(stats.held && !stats.receiving);
-    s_radio_hold = false; s_radio_held = true;
+    ls_radio_block(R0(), false); ls_radio_paused(R0(), true);
     LS_EQ_INT(ls_mesh_stop(), ESP_ERR_INVALID_STATE);
-    s_radio_held = false; s_on_air = true;
+    ls_radio_paused(R0(), false); s_on_air = true;
     LS_EQ_INT(ls_mesh_radio_default(), ESP_ERR_INVALID_STATE);
     s_on_air = false; LS_EQ_INT(mesh_receive(), ESP_OK);
     ls_mesh_get_stats(&stats); LS_CHECK(stats.receiving && !stats.rx_fault);
@@ -420,6 +429,53 @@ LS_CASE(hashtag_channel_key_comes_from_the_name)
     reset_port();
 }
 
+LS_CASE(old_mesh_calls_act_on_the_socket_radio_handle)
+{
+    reset_port();
+    s_auto_listen = false;
+    ls_radio_t *const r = R0();
+    LS_CHECK(r != NULL);
+    LS_EQ_INT(ls_mesh_primary(), 0);
+    LS_EQ_INT(ls_radio_job(r), LS_RADIO_JOB_MESHCORE);
+    LS_CHECK(ls_radio_for_job(LS_RADIO_JOB_MESHCORE) == r);
+    LS_EQ_INT(ls_mesh_set_primary(1), ESP_OK);
+    LS_EQ_INT(ls_mesh_primary(), 1);
+    LS_EQ_INT(ls_radio_job(r), LS_RADIO_JOB_MESHTASTIC);
+#ifdef LS_MESH_TEST_DUAL
+    LS_CHECK(ls_radio_for_job(LS_RADIO_JOB_MESHCORE) == ls_radio_at(1));
+    LS_CHECK(!ls_mesh_running());
+#else
+    LS_CHECK(ls_radio_for_job(LS_RADIO_JOB_MESHCORE) == NULL);
+#endif
+    LS_EQ_INT(ls_mesh_set_primary(0), ESP_OK);
+    LS_EQ_INT(ls_mesh_primary(), 0);
+    LS_CHECK(ls_radio_for_job(LS_RADIO_JOB_MESHCORE) == r);
+
+    ls_mesh_socket_t s;
+    ls_mesh_socket_get(&s);
+    LS_EQ_STR(s.chip, ls_lora_chip_name());
+    LS_EQ_STR(s.owner, "none");
+    LS_CHECK(!s.held && !s.blocked && !s.armed);
+    LS_CHECK(ls_mesh_radio_hold(true));
+    LS_CHECK(ls_radio_claimed(r) && ls_radio_held_fg(r));
+    LS_CHECK(ls_mesh_radio_held());
+    ls_mesh_socket_get(&s);
+    LS_CHECK(s.held);
+    LS_EQ_STR(s.owner, "host");
+    LS_CHECK(ls_mesh_radio_hold(false));
+    LS_CHECK(!ls_radio_claimed(r));
+    ls_mesh_radio_block(true);
+    LS_CHECK(ls_radio_blocked(r) && ls_mesh_radio_blocked());
+    ls_mesh_socket_get(&s);
+    LS_CHECK(s.blocked);
+    ls_mesh_radio_block(false);
+    LS_CHECK(!ls_radio_blocked(r));
+    owner_here();
+    ls_mesh_socket_get(&s);
+    LS_EQ_STR(s.owner, "MeshCore");
+    reset_port();
+}
+
 /* One long-lived task standing in for the app radio worker: a host thread is
    a FreeRTOS task here (xTaskGetCurrentTaskHandle is per thread). */
 struct svc_task {
@@ -444,7 +500,6 @@ struct svc_task {
 LS_CASE(app_service_hold_steps_aside_for_every_radio_app)
 {
     reset_port();
-    memset(&s_svc_holders, 0, sizeof(s_svc_holders)); s_hold_svc = false;
     svc_task svc;
     /* MESHTASTIC in the background takes the idle chip. */
     LS_CHECK(svc.run(1));
@@ -460,7 +515,7 @@ LS_CASE(app_service_hold_steps_aside_for_every_radio_app)
     LS_CHECK(svc.run(2));
     LS_CHECK(ls_mesh_radio_hold_bg(true));
     LS_CHECK(!svc.run(1));
-    LS_CHECK(!s_hold_svc);
+    LS_CHECK(!ls_radio_svc_holds(R0()));
     /* P25 leaves: the service takes it back by itself. */
     LS_CHECK(ls_mesh_radio_hold_bg(false));
     LS_CHECK(!ls_mesh_radio_svc_yield());
@@ -477,7 +532,7 @@ LS_CASE(app_service_hold_steps_aside_for_every_radio_app)
     ls_mesh_radio_block(false);
     LS_CHECK(svc.run(1));
     LS_CHECK(svc.run(2));
-    LS_CHECK(!s_radio_hold);
+    LS_CHECK(!ls_radio_claimed(R0()));
     reset_port();
 }
 
@@ -506,12 +561,7 @@ struct bg_task {
 static void reset_leases()
 {
     reset_port();
-    memset(&s_fg_holders, 0, sizeof(s_fg_holders));
-    memset(&s_bg_holders, 0, sizeof(s_bg_holders));
-    memset(&s_svc_holders, 0, sizeof(s_svc_holders));
-    memset(&s_bg_claims, 0, sizeof(s_bg_claims));
-    s_radio_blocked = false; s_front_want = false; s_bg_allowed = true; s_tx_want_until = 0;
-    radio_hold_update();
+    ls_radios_reset();
     ls_shim_time_set(1000000);
 }
 
@@ -538,7 +588,7 @@ LS_CASE(newest_background_claimant_takes_the_chip_from_the_one_left_listening)
         LS_CHECK(!p25.wanted());
         LS_CHECK(p25.hold(true));
     }
-    LS_EQ_UINT(s_bg_holders.count, 1);
+    LS_EQ_UINT(bg_count(), 1);
     /* P25 closes: FM listens again. */
     LS_CHECK(p25.hold(false));
     LS_CHECK(!fm.wanted());
@@ -547,11 +597,11 @@ LS_CASE(newest_background_claimant_takes_the_chip_from_the_one_left_listening)
     ls_mesh_radio_front(true);
     LS_CHECK(fm.wanted());
     LS_CHECK(!fm.hold(true));
-    LS_CHECK(!s_radio_hold);
+    LS_CHECK(!ls_radio_claimed(R0()));
     ls_mesh_radio_front(false);
     LS_CHECK(fm.hold(true));
     LS_CHECK(fm.hold(false));
-    LS_CHECK(!s_radio_hold);
+    LS_CHECK(!ls_radio_claimed(R0()));
     reset_leases();
 }
 
@@ -565,35 +615,35 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
         /* It may only be slow: FM waits its turn at first. */
         ls_shim_time_advance(1000000);
         LS_CHECK(!fm.hold(true));
-        LS_EQ_UINT(s_bg_holders.count, 2);
-        ls_shim_time_advance(RADIO_BG_QUIET_US);
+        LS_EQ_UINT(bg_count(), 2);
+        ls_shim_time_advance(LS_RADIO_BG_QUIET_US);
         LS_CHECK(fm.hold(true));
-        LS_EQ_UINT(s_bg_holders.count, 1);
+        LS_EQ_UINT(bg_count(), 1);
         LS_CHECK(fm.hold(false));
-        LS_CHECK(!s_radio_hold);
+        LS_CHECK(!ls_radio_claimed(R0()));
     }
     reset_leases();
     {
         /* The same, met by a foreground owner (LoRa Labs, SUB-GHZ). */
         bg_task gone;
         LS_CHECK(gone.hold(true));
-        ls_shim_time_advance(RADIO_BG_QUIET_US + 1);
+        ls_shim_time_advance(LS_RADIO_BG_QUIET_US + 1);
         LS_CHECK(ls_mesh_radio_hold(true));
         LS_CHECK(ls_mesh_radio_held());
         LS_CHECK(ls_mesh_radio_hold(false));
-        LS_CHECK(!s_radio_hold);
+        LS_CHECK(!ls_radio_claimed(R0()));
     }
     reset_leases();
     {
         /* And by MeshCore: its loop drops the lease once it wants the radio. */
         bg_task gone;
         LS_CHECK(gone.hold(true));
-        ls_shim_time_advance(RADIO_BG_QUIET_US + 1);
-        portENTER_CRITICAL(&s_hold_lock); bg_reap(esp_timer_get_time()); portEXIT_CRITICAL(&s_hold_lock);
-        LS_CHECK(s_radio_hold);              /* a radio app is on screen, nobody asks */
+        ls_shim_time_advance(LS_RADIO_BG_QUIET_US + 1);
+        ls_radio_reap(R0());
+        LS_CHECK(ls_radio_claimed(R0()));              /* a radio app is on screen, nobody asks */
         ls_mesh_radio_front(true);
-        portENTER_CRITICAL(&s_hold_lock); bg_reap(esp_timer_get_time()); portEXIT_CRITICAL(&s_hold_lock);
-        LS_CHECK(!s_radio_hold);
+        ls_radio_reap(R0());
+        LS_CHECK(!ls_radio_claimed(R0()));
         ls_mesh_radio_front(false);
     }
     reset_leases();
@@ -605,7 +655,7 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
         LS_CHECK(p25.hold(true));
         ls_shim_time_advance(1000000);
         LS_CHECK(!fm.hold(true));
-        ls_shim_time_advance(RADIO_BG_QUIET_US);
+        ls_shim_time_advance(LS_RADIO_BG_QUIET_US);
         LS_CHECK(fm.hold(true));
         LS_CHECK(p25.wanted());
         LS_CHECK(!fm.wanted());
@@ -619,13 +669,13 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
             LS_CHECK(!fm.wanted());
             LS_CHECK(fm.hold(true));
         }
-        LS_EQ_UINT(s_bg_holders.count, 1);
+        LS_EQ_UINT(bg_count(), 1);
         /* The owner leaves: the dropped holder is an ordinary one again. */
         LS_CHECK(fm.hold(false));
         LS_CHECK(!p25.wanted());
         LS_CHECK(p25.hold(true));
         LS_CHECK(p25.hold(false));
-        LS_CHECK(!s_radio_hold);
+        LS_CHECK(!ls_radio_claimed(R0()));
     }
     reset_leases();
     {
@@ -633,14 +683,14 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
            after the mesh has stopped asking, then free to ask again. */
         bg_task adsb;
         LS_CHECK(adsb.hold(true));
-        ls_shim_time_advance(RADIO_BG_QUIET_US + 1);
+        ls_shim_time_advance(LS_RADIO_BG_QUIET_US + 1);
         ls_mesh_radio_front(true);
-        portENTER_CRITICAL(&s_hold_lock); bg_reap(esp_timer_get_time()); portEXIT_CRITICAL(&s_hold_lock);
+        ls_radio_reap(R0());
         ls_mesh_radio_front(false);
-        LS_CHECK(!s_radio_hold);
+        LS_CHECK(!ls_radio_claimed(R0()));
         LS_CHECK(adsb.wanted());
         LS_CHECK(!adsb.hold(true));
-        LS_CHECK(!s_radio_hold);
+        LS_CHECK(!ls_radio_claimed(R0()));
         LS_CHECK(adsb.hold(false));
         LS_CHECK(!adsb.wanted());
         LS_CHECK(adsb.hold(true));
@@ -667,7 +717,7 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
         LS_CHECK(p25.hold(true));
         for (int i = 0; i < 100; i++) { ls_shim_time_advance(1000000); LS_CHECK(!p25.wanted()); }
         LS_CHECK(!ls_mesh_radio_hold(true));
-        LS_CHECK(s_hold_bg);
+        LS_CHECK(ls_radio_bg(R0()));
         LS_CHECK(p25.wanted());
         LS_CHECK(p25.hold(false));
         LS_CHECK(ls_mesh_radio_held());
@@ -675,3 +725,249 @@ LS_CASE(abandoned_background_lease_does_not_hold_the_chip)
     }
     reset_leases();
 }
+
+extern int mesh_fake_peek, mesh_fake_hops, mesh_fake_hop_error, mesh_fake_frame_len;
+extern uint8_t mesh_fake_frame[64];
+extern ls_lora_cfg_t mesh_fake_sent_cfg;
+static void share_reset()
+{
+    if (s_share) heap_caps_free(s_share);
+    s_share = nullptr;
+    s_share_req = -1;
+}
+static int share_cmd(const char *a, const char *b = nullptr)
+{
+    char *v[3] = { (char *)a, (char *)b, nullptr };
+    return ls_mesh_share_cmd(b ? 2 : 1, v);
+}
+static void share_start()
+{
+    reset_port(); share_reset(); ls_shim_time_set(1000000);
+    LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
+    LS_EQ_INT(share_cmd("on"), 0);
+    share_service();
+}
+static void share_to(uint8_t slot)
+{
+    for (int i = 0; i < 4 && s_share->s.slot != slot; i++) {
+        ls_shim_time_advance(s_share->s.plan.dwell_us[s_share->s.slot]);
+        share_service();
+    }
+    LS_EQ_INT(s_share->s.slot, slot);
+}
+
+LS_CASE(time_share_is_off_at_boot_and_needs_a_running_mesh)
+{
+    reset_port(); share_reset();
+    LS_CHECK(!share_on());
+    LS_EQ_INT(share_cmd("on"), 1);
+    LS_CHECK(s_share != nullptr);
+    LS_EQ_INT(s_share_req, -1);
+    LS_EQ_INT(share_cmd("preset", "NoSuch"), 1);
+    LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
+    mesh_fake_peek = -1;
+    LS_EQ_INT(share_cmd("on"), 1);
+    mesh_fake_peek = 0;
+    LS_EQ_INT(share_cmd("on"), 0);
+    LS_EQ_INT(s_share_req, LS_TSHARE_ON);
+    LS_CHECK(!share_on());
+    share_service();
+    LS_CHECK(share_on());
+    LS_EQ_INT(mesh_fake_hops, 1);
+    LS_CHECK(share_is_mc(ls_lora_cfg()));
+    LS_EQ_INT(mesh_wait_ticks(), 1);
+    stop_port();
+    LS_CHECK(!share_on());
+    reset_port(); share_reset();
+}
+
+LS_CASE(time_share_alternates_presets_and_keeps_meshtastic_frames_out_of_meshcore)
+{
+    share_start();
+    const ls_lora_cfg_t mc = *ls_lora_cfg();
+    share_to(LS_TSHARE_MT);
+    LS_EQ_INT(ls_lora_cfg()->freq_hz, 913125000);
+    LS_EQ_INT(ls_lora_cfg()->sf, 9);
+    LS_EQ_INT(ls_lora_cfg()->sync_word, 0x2B);
+    LS_EQ_INT(ls_lora_cfg()->power_dbm, mc.power_dbm);
+    mesh_fake_peek = LS_LORA_PREAMBLE;
+    ls_shim_time_advance(s_share->s.plan.dwell_us[LS_TSHARE_MT] + 1000);
+    share_service();
+    LS_EQ_INT(s_share->s.slot, LS_TSHARE_MT);
+    LS_CHECK(s_radio->isReceiving());
+    const uint8_t f[24] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x7E, 0x80, 0xE7, 0xC3, 77, 0, 0, 0,
+                            (uint8_t)((3 << 5) | 2), 8, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+    memcpy(mesh_fake_frame, f, sizeof(f)); mesh_fake_frame_len = sizeof(f); mesh_fake_packet = sizeof(f);
+    mesh_fake_peek = LS_LORA_END;
+    share_service();
+    LS_EQ_INT(s_share->s.st[LS_TSHARE_MT].frames, 1);
+    LS_EQ_INT(s_share->log.uniq[LS_TSHARE_MT], 1);
+    LS_EQ_INT(s_share->log.who[0].from, 0xC3E7807Eu);
+    ls_node_t node;
+    LS_CHECK(ls_nodes_get(LS_NODE_NET_MESHTASTIC, 0xC3E7807Eu, &node));
+    LS_EQ_INT(node.hops, 1);
+    LS_CHECK(!s_radio->isReceiving());
+    uint8_t buf[64];
+    LS_EQ_INT(s_radio->recvRaw(buf, sizeof(buf)), 0);
+    LS_EQ_UINT(s_radio->rx(), 0);
+    mesh_fake_peek = 0; mesh_fake_frame_len = 0;
+    share_to(LS_TSHARE_MC);
+    LS_CHECK(share_is_mc(ls_lora_cfg()));
+    mesh_fake_packet = 1; mesh_fake_peek = LS_LORA_END;
+    share_service();
+    LS_EQ_INT(s_radio->recvRaw(buf, sizeof(buf)), 1);
+    LS_EQ_INT(buf[0], 0x5a);
+    LS_EQ_UINT(s_radio->rx(), 1);
+    LS_EQ_INT(s_radio->recvRaw(buf, sizeof(buf)), 0);
+    LS_EQ_INT(share_cmd("off"), 0);
+    share_service();
+    LS_CHECK(!share_on());
+    LS_CHECK(share_is_mc(ls_lora_cfg()));
+    stop_port(); reset_port(); share_reset();
+}
+
+extern int mesh_fake_hop_us;
+LS_CASE(the_plan_follows_the_measured_hop_after_64_hops)
+{
+    mesh_fake_hop_us = 7000;
+    share_start();
+    const ls_tshare_plan_t first = s_share->s.plan;
+    for (int i = 0; i < 70; i++) share_to(s_share->s.slot == LS_TSHARE_MC ? LS_TSHARE_MT : LS_TSHARE_MC);
+    mesh_fake_hop_us = 0;
+    ls_lora_cfg_t mt = s_mesh_lora_cfg;
+    LS_CHECK(ls_tshare_mt_preset("MediumFast", &mt));
+    ls_tshare_plan_t want;
+    ls_tshare_plan(&s_mesh_lora_cfg, &mt, 7000, s_share->detect, &want);
+    LS_CHECK(want.expect_pm[LS_TSHARE_MT] < first.expect_pm[LS_TSHARE_MT]);
+    LS_EQ_INT(s_share->s.plan.expect_pm[LS_TSHARE_MT], want.expect_pm[LS_TSHARE_MT]);
+    LS_EQ_INT(s_share->s.plan.dwell_us[LS_TSHARE_MC], want.dwell_us[LS_TSHARE_MC]);
+    stop_port(); reset_port(); share_reset();
+}
+
+LS_CASE(turning_the_share_off_from_the_meshtastic_slot_lands_on_meshcore)
+{
+    share_start();
+    share_to(LS_TSHARE_MT);
+    LS_EQ_INT(s_share->s.slot, LS_TSHARE_MT);
+    LS_EQ_INT(share_cmd("off"), 0);
+    share_service();
+    LS_CHECK(!share_on());
+    LS_EQ_INT(s_share->s.slot, LS_TSHARE_MC);
+    LS_CHECK(share_is_mc(ls_lora_cfg()));
+    stop_port(); reset_port(); share_reset();
+}
+
+LS_CASE(a_send_during_the_meshtastic_slot_goes_out_on_the_meshcore_preset)
+{
+    share_start();
+    share_to(LS_TSHARE_MT);
+    const uint8_t pkt[4] = { 1, 2, 3, 4 };
+    LS_CHECK(!s_radio->startSendRaw(pkt, sizeof(pkt)));
+    LS_EQ_INT(s_share->s.slot, LS_TSHARE_MT);
+    s_radio->setTxEnabled(true);
+    memset(&mesh_fake_sent_cfg, 0, sizeof(mesh_fake_sent_cfg));
+    LS_CHECK(s_radio->startSendRaw(pkt, sizeof(pkt)));
+    LS_CHECK(share_is_mc(&mesh_fake_sent_cfg));
+    LS_EQ_INT(s_share->s.slot, LS_TSHARE_MC);
+    const int hops = mesh_fake_hops;
+    share_service();
+    LS_EQ_INT(mesh_fake_hops, hops);
+    s_on_air = false;
+    s_radio->setTxEnabled(false);
+    stop_port(); reset_port(); share_reset();
+}
+
+LS_CASE(the_share_log_counts_meshcore_frames_with_the_share_off)
+{
+    reset_port(); share_reset(); ls_shim_time_set(1000000);
+    LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
+    LS_EQ_INT(share_cmd("clear"), 0);
+    uint8_t a[40] = { (uint8_t)((4 << 2) | 1), 0, 0xAA, 0xBB, 0xCC, 0xDD };
+    memcpy(mesh_fake_frame, a, sizeof(a)); mesh_fake_frame_len = sizeof(a);
+    uint8_t buf[64];
+    for (int i = 0; i < 2; i++) {
+        mesh_fake_packet = sizeof(a);
+        ls_shim_time_advance(100000);
+        LS_EQ_INT(s_radio->recvRaw(buf, sizeof(buf)), (int)sizeof(a));
+    }
+    LS_CHECK(!share_on());
+    LS_EQ_INT(s_share->log.uniq[LS_TSHARE_MC], 1);
+    LS_EQ_INT(s_share->log.dup[LS_TSHARE_MC], 1);
+    LS_EQ_INT(s_share->log.who[0].from, 0xDDCCBBAAu);
+    stop_port(); reset_port(); share_reset();
+}
+
+#ifdef LS_MESH_TEST_DUAL
+extern "C" {
+extern bool t_b_present;
+extern int t_b_configs, t_b_receives, t_b_sends, t_b_parks;
+extern ls_lora_cfg_t t_b_cfg;
+extern const ls_radio_lora_t lrb_mesh_ops;
+void t_b_reset(void);
+}
+static ls_radio_t *RB() { return ls_radio_at(1); }
+
+LS_CASE(meshtastic_on_radio_a_moves_meshcore_to_radio_b_and_back)
+{
+    reset_port(); share_reset(); t_b_reset(); ls_shim_time_set(1000000);
+    LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
+    LS_CHECK(mesh_radio() == R0());
+    LS_CHECK(ls_radio_lora(RB()) == &lrb_mesh_ops);
+    const ls_lora_cfg_t mc = *ls_lora_cfg();
+    s_radio->setTxEnabled(true);
+    ls_shim_task_set_state(eSuspended);
+    LS_EQ_INT(ls_mesh_set_primary(1), ESP_OK);
+    owner_here();
+    LS_CHECK(ls_mesh_running());
+    LS_CHECK(mesh_radio() == RB());
+    LS_CHECK(ML() == &lrb_mesh_ops);
+    LS_EQ_INT(ls_radio_job(R0()), LS_RADIO_JOB_MESHTASTIC);
+    LS_EQ_INT(ls_radio_job(RB()), LS_RADIO_JOB_MESHCORE);
+    LS_EQ_UINT(t_b_cfg.freq_hz, mc.freq_hz);
+    LS_EQ_INT(t_b_cfg.sf, mc.sf);
+    LS_EQ_INT(t_b_cfg.sync_word, mc.sync_word);
+    LS_EQ_INT(t_b_cfg.preamble, mc.preamble);
+    LS_CHECK(t_b_receives > 0);
+    LS_CHECK(!ls_mesh_tx_enabled());
+    ls_radio_info_t info;
+    ls_radio_info(RB(), &info);
+    LS_EQ_STR(info.chip, "LR2021");
+    LS_EQ_INT(info.job, LS_RADIO_JOB_MESHCORE);
+    const uint8_t pkt[4] = { 1, 2, 3, 4 };
+    memset(&mesh_fake_sent_cfg, 0, sizeof(mesh_fake_sent_cfg));
+    LS_CHECK(!s_radio->startSendRaw(pkt, sizeof(pkt)));
+    s_radio->setTxEnabled(true);
+    LS_CHECK(s_radio->startSendRaw(pkt, sizeof(pkt)));
+    LS_EQ_INT(t_b_sends, 1);
+    LS_EQ_UINT(mesh_fake_sent_cfg.freq_hz, 0);
+    LS_EQ_INT(share_cmd("on"), 1);
+    s_on_air = false;
+    ls_shim_task_set_state(eSuspended);
+    LS_EQ_INT(ls_mesh_set_primary(0), ESP_OK);
+    owner_here();
+    LS_CHECK(ls_mesh_running());
+    LS_CHECK(mesh_radio() == R0());
+    LS_EQ_INT(ls_radio_job(RB()), LS_RADIO_JOB_NONE);
+    LS_CHECK(t_b_parks > 0);
+    LS_CHECK(!lrb_mesh_ops.is_receiving());
+    LS_CHECK(!ls_mesh_tx_enabled());
+    stop_port(); reset_port(); t_b_reset();
+}
+
+LS_CASE(without_radio_b_meshtastic_still_stops_meshcore)
+{
+    reset_port(); share_reset(); t_b_reset(); ls_shim_time_set(1000000);
+    t_b_present = false;
+    LS_EQ_INT(ls_mesh_start(), ESP_OK); owner_here();
+    ls_shim_task_set_state(eSuspended);
+    LS_EQ_INT(ls_mesh_set_primary(1), ESP_OK);
+    LS_CHECK(!ls_mesh_running());
+    LS_EQ_INT(ls_radio_job(R0()), LS_RADIO_JOB_MESHTASTIC);
+    LS_EQ_INT(t_b_configs, 0);
+    LS_EQ_INT(ls_mesh_set_primary(0), ESP_OK);
+    owner_here();
+    LS_CHECK(ls_mesh_running());
+    LS_CHECK(mesh_radio() == R0());
+    stop_port(); reset_port(); t_b_reset();
+}
+#endif

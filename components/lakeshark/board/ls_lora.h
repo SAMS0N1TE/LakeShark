@@ -486,6 +486,8 @@ int       ls_lora_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
  * Latched IRQ observations are lower bounds, not decoded/identified drones. */
 enum { LS_LORA_PREAMBLE=1, LS_LORA_HEADER=2, LS_LORA_END=4 };
 int ls_lora_activity(float *rssi_dbm); /* flags, 0 quiet, -1 bus/session failure */
+int ls_lora_rx_peek(void);
+esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *cfg);
 /* Instantaneous channel RSSI while receiving, for a noise floor estimate. */
 esp_err_t ls_lora_rssi_inst(float *dbm);
 

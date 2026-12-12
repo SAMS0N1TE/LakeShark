@@ -28,6 +28,7 @@ typedef struct {
 uint32_t party_io_ms(void);
 bool party_io_fix(party_fix_t *f);
 int  party_io_batt(void);                  /* percent, -1 unknown */
+bool party_io_mesh_pos(const char *call, double lat, double lon);
 bool party_io_vibe(int ms, int strength);  /* false: no motor, or switched off */
 bool party_io_vibe_present(void);
 int  party_io_local_hour(void);            /* 0..23, -1 when the clock is not set */

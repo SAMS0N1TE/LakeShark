@@ -12,6 +12,10 @@
 
 #define A(fg, bg) TUI_ATTR((fg), (bg))
 
+extern int ls_inbox_unread(void) __attribute__((weak));
+extern void ls_inbox_read_all(void) __attribute__((weak));
+static int s_total;
+
 #define DIM_FG LS_DIM_FG
 
 /* Six seconds at 25 frames a second. Long enough to read a short message
@@ -68,7 +72,7 @@ static void post(const ls_notice_t *n, bool alert)
     s_now = *n;
     s_life = (n->steady && (int)strlen(n->body) > s_line) ? 2 * SHOW_FRAMES : SHOW_FRAMES;
     s_ttl = s_life;
-    if (!n->accent) {
+    if (!n->accent && !n->inbox) {
         if (s_unread < 999) s_unread++;
         s_unread_screen = n->screen;
     }
@@ -122,6 +126,11 @@ void ls_notify_poll(int visible)
         s_unread = 0;
         ls_tui_invalidate();
     }
+    const int total = ls_notify_unread();
+    if (total != s_total) {
+        s_total = total;
+        ls_tui_invalidate();
+    }
 
     for (int i = 0; i < s_probes; i++) {
         ls_notice_t n;
@@ -135,12 +144,17 @@ void ls_notify_poll(int visible)
 }
 
 bool ls_notify_showing(void) { return s_ttl > 0; }
-int  ls_notify_unread(void)  { return s_unread; }
+int ls_notify_unread(void)
+{
+    const int n = s_unread + (ls_inbox_unread ? ls_inbox_unread() : 0);
+    return n > 999 ? 999 : n;
+}
 
 void ls_notify_clear(void)
 {
     if (s_unread || s_ttl) ls_tui_invalidate();
     s_unread = 0;
+    if (ls_inbox_read_all) ls_inbox_read_all();
     s_ttl = 0;
 }
 

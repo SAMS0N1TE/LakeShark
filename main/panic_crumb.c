@@ -17,6 +17,7 @@
 #include "esp_memory_utils.h"
 #include "esp_private/cache_utils.h"
 #include "esp_private/panic_internal.h"
+#include "esp_rom_crc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "riscv/rvruntime-frames.h"
@@ -90,10 +91,47 @@ typedef struct {
     /* abort()/assert text: an mcause 2 at panic_abort is all the PCs say
        (lap_io, 2026-11-15). */
     char why[64];
+    /* The code in internal RAM checked against its boot copy (text_check):
+       0 not checked, 1 intact, 2 changed at text_at. */
+    uint32_t text, text_at;
 } crumb_t;
 
 /* Not CRUMB_MAGIC: a record laid out by an older build reads as none. */
-#define CRUMB_REC_MAGIC 0x4C534333u
+#define CRUMB_REC_MAGIC 0x4C534334u
+
+/* The code in internal RAM, one CRC32 per 4 KB taken at boot. A 3.4.0
+   crash report died on an assert inside tlsf_malloc that
+   no heap contents can reach: 1 << n is always a power of two, so either
+   the SDIO task's registers or the instructions there had changed. PMP
+   stops the CPU writing this code, not a DMA or a flipped bit. At a panic
+   the blocks are summed again, so the next report says which it was. */
+#define TEXT_BLOCK 4096u
+#define TEXT_BLOCKS 32
+extern int _iram_start, _iram_end;
+static uint32_t s_text_crc[TEXT_BLOCKS];
+static uint32_t s_text_blocks;
+
+static uint32_t IRAM_ATTR text_block_crc(uint32_t i)
+{
+    const uintptr_t start = (uintptr_t)&_iram_start, end = (uintptr_t)&_iram_end;
+    const uintptr_t a = start + i * TEXT_BLOCK;
+    const uint32_t len = end - a > TEXT_BLOCK ? TEXT_BLOCK : (uint32_t)(end - a);
+    return esp_rom_crc32_le(0, (const uint8_t *)a, len);
+}
+
+static void IRAM_ATTR text_check(crumb_t *c)
+{
+    c->text = 0;
+    c->text_at = 0;
+    if (!s_text_blocks) return;
+    c->text = 1;
+    for (uint32_t i = 0; i < s_text_blocks; i++)
+        if (text_block_crc(i) != s_text_crc[i]) {
+            c->text = 2;
+            c->text_at = (uint32_t)(uintptr_t)&_iram_start + i * TEXT_BLOCK;
+            return;
+        }
+}
 
 RTC_NOINIT_ATTR static crumb_t s_crumb[2];
 EXT_RAM_BSS_ATTR static crumb_t s_last[2];   /* read at boot and by the console only */
@@ -135,6 +173,7 @@ static void IRAM_ATTR note(void *frame, uint32_t how)
         const TaskHandle_t h = xTaskGetCurrentTaskHandleForCore(other);
         copy_text(c->other_task, sizeof(c->other_task), h && esp_ptr_internal(h) ? pcTaskGetName(h) : NULL);
         copy_text(c->why, sizeof(c->why), g_panic_abort ? g_panic_abort_details : NULL);
+        text_check(c);
     }
 }
 
@@ -176,6 +215,8 @@ static void print_last(void)
                (unsigned long)c->mcause, (unsigned long)c->mepc, (unsigned long)c->mtval,
                (unsigned long)c->ra, (unsigned long)c->sp, (unsigned long)c->entries);
         if (c->why[0]) printf("core%d abort: %.*s\n", core, (int)sizeof(c->why), c->why);
+        if (c->text == 1) printf("core%d code in internal RAM: intact\n", core);
+        else if (c->text == 2) printf("core%d code in internal RAM: CHANGED in the 4 KB at 0x%08lx\n", core, (unsigned long)c->text_at);
         if (c->other_pc)
             printf("core%d saw core%d at pc=0x%08lx sp=0x%08lx in '%.*s'\n", core, !core,
                    (unsigned long)c->other_pc, (unsigned long)c->other_sp,
@@ -205,6 +246,13 @@ bool panic_crumb_text(char *out, size_t n)
         /* The record keeps 256 bytes: the abort text is cut to fit the ticks line. */
         if (c->why[0]) {
             k += (size_t)snprintf(out + k, n - k, "abort: %.48s\n", c->why);
+            if (k >= n) return any;
+        }
+        /* Before the other core's line and the ticks: when the record is
+           full those are cut, and this one decides heap versus code. */
+        if (c->text) {
+            if (c->text == 1) k += (size_t)snprintf(out + k, n - k, "text ok\n");
+            else k += (size_t)snprintf(out + k, n - k, "text CHANGED %08lx\n", (unsigned long)c->text_at);
             if (k >= n) return any;
         }
         /* only when the other core never reached the handler: the hung one */
@@ -272,6 +320,11 @@ void panic_crumb_boot(void)
         ESP_LOGW("crumb", "ticks: %s", line);
     for (int core = 0; core < 2; core++)
         esp_register_freertos_tick_hook_for_cpu(tick_note, core);
+    /* about 3 ms for 92 KB */
+    const uint32_t len = (uint32_t)((uintptr_t)&_iram_end - (uintptr_t)&_iram_start);
+    const uint32_t blocks = (len + TEXT_BLOCK - 1) / TEXT_BLOCK;
+    for (uint32_t i = 0; i < blocks && i < TEXT_BLOCKS; i++) s_text_crc[i] = text_block_crc(i);
+    s_text_blocks = blocks < TEXT_BLOCKS ? blocks : TEXT_BLOCKS;
 }
 
 void panic_crumb_register_command(void)

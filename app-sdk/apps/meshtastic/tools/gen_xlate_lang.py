@@ -8,7 +8,7 @@ Two outputs:
                         rules cannot make, and the hand tables. They go on the
                         card as /sdcard/meshtastic/lang/<code>.bin (see
                         README.md); the app reads them with its SD API.
-  ../mt_xlate_langs.h   built into the app: a small detection profile for
+  components/apps/tui/xlate/mt_xlate_langs.h   built into the firmware translator: a small detection profile for
                         every language (so a German line is not read as
                         Spanish when German is off) and the phrasebooks.
 
@@ -972,7 +972,7 @@ def cmd_builtin(a):
     text.append('static const char XLB_POOL[%d] =\n%s;' % (len(bpool) + 1, cstr(bytes(bpool))))
     text.append(arr('XLB_BOOK', 'uint16_t', boffs, 14))
     assert len(pool) < 65536 and len(bpool) < 65536 and len(cpool) < 65536
-    out = os.path.join(HERE, '..', 'mt_xlate_langs.h')
+    out = os.path.join(HERE, '..', '..', '..', '..', 'components', 'apps', 'tui', 'xlate', 'mt_xlate_langs.h')
     open(out, 'w', encoding='ascii', newline='\n').write('\n'.join(text) + '\n')
     print('%s: %d + %d Cyrillic detection words, %d phrases, %d + %d + %d bytes of strings' % (
         os.path.relpath(out), len(words), len(cwords), len(boffs), len(pool), len(cpool), len(bpool)),

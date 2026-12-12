@@ -12,7 +12,7 @@
       verb ending, do-support, tense, progressive, going to, have to, can,
       adjective before noun, object pronouns after the verb, there is/are,
       questions turned round.
-   The data is mt_xlate_es_en.h (tools/gen_xlate.py). No malloc: everything
+   The data is mt_xlate_es_en.h (app-sdk/apps/meshtastic/tools/gen_xlate.py). No malloc: everything
    lives in the static buffers below, so one caller at a time. */
 #include "mt_xlate.h"
 #include "mt_xlate_int.h"
@@ -156,7 +156,7 @@ typedef struct {
     char key[XL_KEY];
 } xl_tok;
 
-static xl_tok tk[XL_MAXTOK];
+EXT_RAM_BSS_ATTR static xl_tok tk[XL_MAXTOK];
 static int ntk;
 static const char *src;
 static int all_upper;           /* the whole input is in capitals */
@@ -665,7 +665,7 @@ typedef struct {
     xl_verb vb;
 } xl_item;
 
-static xl_item it[XL_MAXTOK];
+EXT_RAM_BSS_ATTR static xl_item it[XL_MAXTOK];
 static int nit;
 
 static int tok_clause_end(int t)
@@ -809,9 +809,9 @@ static void build_items(void)
 typedef struct { uint16_t off; uint8_t len, fl; } xl_chunk;
 enum { CF_GLUE = 1, CF_PASS = 2, CF_SENT = 4, CF_CAPSRC = 8, CF_GLUER = 16, CF_NL = 32 };
 
-static char arena[XL_ARENA];
+EXT_RAM_BSS_ATTR static char arena[XL_ARENA];
 static int narena;
-static xl_chunk ch[XL_CHUNKS];
+EXT_RAM_BSS_ATTR static xl_chunk ch[XL_CHUNKS];
 static int nch;
 
 static int emit_n(const char *s, int n, int fl)
@@ -1010,7 +1010,7 @@ typedef struct {
     int more;                   /* a comparison is open: que = than */
 } xl_state;
 
-static xl_state st;
+EXT_RAM_BSS_ATTR static xl_state st;
 static int sent_q;              /* the sentence is a question (1) or an exclamation (2) */
 static int no_to;               /* the caller already wrote "to" (or what to, without) */
 static int keep_a;              /* "a" before a noun stands for a dropped clitic: say "to" */
@@ -1019,7 +1019,7 @@ static int q_done;              /* the question's verb was turned round already 
 static int last_imper;          /* the last verb was a command (doblá ... y seguí) */
 static int rel_subj;            /* the clause is "que" after a noun: that noun is the subject */
 static int last_person;         /* person of the sentence's last verb (dijo que venía) */
-static char compl_buf[48];
+EXT_RAM_BSS_ATTR static char compl_buf[48];
 
 static int lemma_is(int v, const char *inf) { return v >= 0 && streq(lx_key(v), inf); }
 

@@ -7,9 +7,17 @@
    decoded, every new line lit for a moment when it lands. Nothing moves
    while nothing is heard: no audio leaves the spectrum flat and the list
    still. Settings live in one OPTIONS tree; the runtime is digi_engine. */
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+#define localtime_r(t, m) (localtime_s((m), (t)) ? NULL : (m))
+#define gmtime_r(t, m) (gmtime_s((m), (t)) ? NULL : (m))
+#endif
 #include "../../ls_app.h"
 #include "../../ls_deskui.h"
 #include "../../ls_drag_scroll.h"
@@ -48,6 +56,102 @@ static int s_scroll;
 static ls_drag_scroll_t s_drag;   /* a finger carrying the decode list */
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
+static uint32_t s_sel_seq;
+static bool s_station;
+static int s_last_drawn = -1;
+static int16_t s_row_of_y[160];
+static char s_note[64];
+static int64_t s_note_us;
+
+#ifndef LS_DIGI_ROOT
+#define LS_DIGI_ROOT "/sdcard/lakeshark"
+#endif
+
+static void note(const char *s) { snprintf(s_note, sizeof(s_note), "%s", s); s_note_us = now_us(); }
+
+static int sel_index(void)
+{
+    if (!s_sel_seq) return -1;
+    for (int i = 0; i < s_v.n; ++i) if (s_v.row[i].seq == s_sel_seq) return i;
+    return -1;
+}
+
+static void sel_move(int by)
+{
+    if (!s_v.n) return;
+    int i = sel_index();
+    i = i < 0 ? s_scroll : i + by;
+    if (i < 0) i = 0;
+    if (i >= s_v.n) i = s_v.n - 1;
+    s_sel_seq = s_v.row[i].seq;
+    if (i < s_scroll) s_scroll = i;
+    if (s_last_drawn >= 0 && i > s_last_drawn) s_scroll += i - s_last_drawn;
+}
+
+static void adif_add(char *rec, size_t cap, int *k, const char *name, const char *value)
+{
+    if (*k < 0 || (size_t)*k >= cap) return;
+    const int n = snprintf(rec + *k, cap - (size_t)*k, "<%s:%u>%s ", name, (unsigned)strlen(value), value);
+    *k = n < 0 ? -1 : *k + n;
+}
+
+static void export_adif(void)
+{
+    int calls = 0;
+    for (int i = 0; i < s_v.n; ++i) if (s_v.row[i].call[0]) ++calls;
+    if (!calls) { note("No call heard yet to export"); return; }
+#ifdef _WIN32
+    _mkdir(LS_DIGI_ROOT); _mkdir(LS_DIGI_ROOT "/digi");
+#else
+    mkdir(LS_DIGI_ROOT, 0775); mkdir(LS_DIGI_ROOT "/digi", 0775);
+#endif
+    char name[40], path[96];
+    const time_t now = time(NULL);
+    struct tm tm_buf;
+    const struct tm *tm = now > 1600000000 ? gmtime_r(&now, &tm_buf) : NULL;
+    if (tm) strftime(name, sizeof(name), "heard-%Y%m%d-%H%M%S.adi", tm);
+    else snprintf(name, sizeof(name), "heard-up%lu.adi", (unsigned long)(now_us() / 1000000));
+    snprintf(path, sizeof(path), LS_DIGI_ROOT "/digi/%s", name);
+    FILE *f = fopen(path, "w");
+    if (!f) { note(errno == ENOENT ? "EXPORT needs the SD card" : "The card would not take the file"); return; }
+    fputs("LakeShark DIGI: stations heard, receive only\n<ADIF_VER:5>3.1.4 <PROGRAMID:9>LakeShark <EOH>\n", f);
+    const char *band = s_v.band >= 0 && s_v.band < DIGI_BAND_COUNT ? digi_band_names[s_v.band] : "";
+    for (int i = s_v.n - 1; i >= 0; --i) {
+        const digi_row_t *d = &s_v.row[i];
+        if (!d->call[0]) continue;
+        char rec[320], v[48];
+        int k = 0;
+        adif_add(rec, sizeof(rec), &k, "CALL", d->call);
+        if (d->grid[0]) adif_add(rec, sizeof(rec), &k, "GRIDSQUARE", d->grid);
+        if (d->mode == DIGI_MODE_FT4) {
+            adif_add(rec, sizeof(rec), &k, "MODE", "MFSK");
+            adif_add(rec, sizeof(rec), &k, "SUBMODE", "FT4");
+        } else adif_add(rec, sizeof(rec), &k, "MODE", digi_mode_name(d->mode));
+        const uint64_t dial = digi_band_dial(s_v.band, d->mode);
+        if (dial) {
+            snprintf(v, sizeof(v), "%.6f", ((double)dial + (double)d->freq) / 1e6);
+            adif_add(rec, sizeof(rec), &k, "FREQ", v);
+        }
+        if (band[0]) adif_add(rec, sizeof(rec), &k, "BAND", band);
+        const time_t at = (time_t)d->slot_utc;
+        const struct tm *t = d->slot_utc > 1600000000u ? gmtime_r(&at, &tm_buf) : NULL;
+        if (t) {
+            strftime(v, sizeof(v), "%Y%m%d", t);
+            adif_add(rec, sizeof(rec), &k, "QSO_DATE", v);
+            strftime(v, sizeof(v), "%H%M%S", t);
+            adif_add(rec, sizeof(rec), &k, "TIME_ON", v);
+        }
+        snprintf(v, sizeof(v), "%d", d->snr);
+        adif_add(rec, sizeof(rec), &k, "RST_RCVD", v);
+        adif_add(rec, sizeof(rec), &k, "SWL", "Y");
+        adif_add(rec, sizeof(rec), &k, "COMMENT", d->text);
+        if (k > 0 && k < (int)sizeof(rec)) fprintf(f, "%s<EOR>\n", rec);
+    }
+    const bool ok = !ferror(f);
+    if (fclose(f) || !ok) { note("SD write failed"); return; }
+    snprintf(s_note, sizeof(s_note), "%d heard to %s", calls, name);
+    s_note_us = now_us();
+}
 
 /* How long ago a decode landed (the engine stamps it on the same clock). */
 static int land_age_ms(const digi_row_t *d)
@@ -69,7 +173,7 @@ static void note_arrivals(void)
 
 /* ---- OPTIONS -------------------------------------------------------------------- */
 
-enum { O_MODE, O_BAND, O_TEST, O_LOG, O_TRIM, O_LAG, O_APPLY, O_CLEAR };
+enum { O_MODE, O_BAND, O_TEST, O_LOG, O_TRIM, O_LAG, O_APPLY, O_CLEAR, O_ADIF };
 static const char *const MODE_NAMES[] = {"FT8", "FT4", "WSPR"};
 static const char *const ONOFF[] = {"OFF", "ON"};
 
@@ -100,7 +204,8 @@ static void o_set_num(const ls_opt_t *o, double v)
 }
 static void o_act(const ls_opt_t *o)
 {
-    if (o->arg == O_CLEAR) { digi_clear(); s_scroll = 0; }
+    if (o->arg == O_CLEAR) { digi_clear(); s_scroll = 0; s_sel_seq = 0; s_station = false; }
+    if (o->arg == O_ADIF) export_adif();
     /* Move the clock by the median DT, so the decodes centre on zero. */
     if (o->arg == O_APPLY && s_v.clock_off_n >= 3) digi_set_time_trim(digi_time_trim() - s_v.clock_off_s);
 }
@@ -109,7 +214,7 @@ static void o_show(const ls_opt_t *o, char *out, size_t n)
     if (o->arg == O_APPLY) {
         if (s_v.clock_off_n >= 3) snprintf(out, n, "dT %+.2f s", (double)s_v.clock_off_s);
         else snprintf(out, n, "need 3 decodes");
-    } else if (o->arg == O_CLEAR) snprintf(out, n, "%u heard", (unsigned)s_v.total);
+    } else if (o->arg == O_CLEAR || o->arg == O_ADIF) snprintf(out, n, "%u heard", (unsigned)s_v.total);
 }
 static const char *o_apply_why(const ls_opt_t *o)
 {
@@ -134,6 +239,7 @@ static const ls_opt_t OPT_DIGI[] = {
     {.label = "TEST SIGNAL", .kind = LS_OPT_TOGGLE, .arg = O_TEST, .names = ONOFF, .get = o_get, .set = o_set},
     {.label = "LOG TO SD", .kind = LS_OPT_TOGGLE, .arg = O_LOG, .names = ONOFF, .get = o_get, .set = o_set},
     {.label = "TIME", .kind = LS_OPT_MENU, .sub = &CTX_TIME},
+    {.label = "EXPORT ADIF", .kind = LS_OPT_ACTION, .arg = O_ADIF, .act = o_act, .show = o_show},
     {.label = "CLEAR LIST", .kind = LS_OPT_ACTION, .arg = O_CLEAR, .act = o_act, .show = o_show},
 };
 static const ls_opt_ctx_t CTX_DIGI = {.name = "DIGI", .job = -1, .radio = LS_RSEL_NONE,
@@ -141,7 +247,7 @@ static const ls_opt_ctx_t CTX_DIGI = {.name = "DIGI", .job = -1, .radio = LS_RSE
 
 /* ---- actions -------------------------------------------------------------------- */
 
-enum { A_RUN, A_BAND, A_MODE, A_TEST, A_OPT, A_UP, A_DOWN };
+enum { A_RUN, A_BAND, A_MODE, A_TEST, A_OPT, A_UP, A_DOWN, A_BACK, A_NEWER, A_OLDER, A_ADIF };
 
 static void act(int a)
 {
@@ -156,12 +262,18 @@ static void act(int a)
     case A_OPT: ls_opt_open(&CTX_DIGI); break;
     case A_UP: if (s_scroll > 0) s_scroll -= s_scroll > 3 ? 3 : s_scroll; break;
     case A_DOWN: if (s_scroll < s_v.n - 1) s_scroll += 3; break;
+    case A_BACK: s_station = false; break;
+    case A_NEWER: sel_move(-1); break;
+    case A_OLDER: sel_move(1); break;
+    case A_ADIF: export_adif(); break;
     }
 }
 
 static void enter(void)
 {
     s_scroll = 0;
+    s_sel_seq = 0;
+    s_station = false;
     /* Opening the app is asking what is being heard: start listening. */
     if (!digi_running()) digi_start();
 }
@@ -423,6 +535,8 @@ static void list(tui_surface *sf, tui_rect r)
     if (s_scroll > s_v.n - 1) s_scroll = s_v.n - 1;
     if (s_scroll < 0) s_scroll = 0;
     uint32_t prev_slot = s_scroll ? s_v.row[s_scroll - 1].slot_utc : 0;
+    for (int k = 0; k < (int)(sizeof(s_row_of_y) / sizeof(s_row_of_y[0])); ++k) s_row_of_y[k] = -1;
+    s_last_drawn = -1;
     for (int i = s_scroll; i < s_v.n && y < y_end; ++i) {
         const digi_row_t *d = &s_v.row[i];
         if (d->slot_utc != prev_slot) {
@@ -451,18 +565,26 @@ static void list(tui_surface *sf, tui_rect r)
         char num[24];
         snprintf(num, sizeof(num), wide ? "%3d %+5.1f %5.0f " : "%3d %+4.1f %4.0f ", d->snr, (double)d->dt, (double)d->freq);
         uint8_t row_ink = d->cq ? ATTR(TUI_GREEN | TUI_BRIGHT) : ATTR(TUI_WHITE);
+        const bool picked = d->seq == s_sel_seq;
+        if (picked && !fresh) {
+            row_ink = TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT);
+            tui_fill(sf, tui_rect_make(x, y, w, 1), ' ', row_ink);
+            tui_put_char(sf, r, x - 1, y, '>', ATTR(TUI_CYAN | TUI_BRIGHT));
+        }
         if (fresh) {
             /* Just landed: the row is lit, then settles to its colours. */
             row_ink = age < LAND_MS / 2 ? TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT) : ATTR(TUI_YELLOW | TUI_BRIGHT);
             tui_fill(sf, tui_rect_make(x, y, w, 1), ' ', row_ink);
             tui_put_char(sf, r, x - 1, y, '>', ATTR(TUI_YELLOW | TUI_BRIGHT));
         }
-        tui_put_str(sf, r, x, y, num, fresh ? row_ink : ATTR(snr_ink(d->snr)));
+        tui_put_str(sf, r, x, y, num, fresh || picked ? row_ink : ATTR(snr_ink(d->snr)));
         int nx = x + (int)strlen(num);
         char msg[48];
         snprintf(msg, sizeof(msg), "%-*.*s", msg_w, msg_w, d->text);
         tui_put_str(sf, r, nx, y, msg, row_ink);
-        tui_put_str(sf, r, nx + msg_w + 1, y, dist, fresh ? row_ink : d->has_pos ? ATTR(TUI_YELLOW) : LS_ATTR_FAINT);
+        tui_put_str(sf, r, nx + msg_w + 1, y, dist, fresh || picked ? row_ink : d->has_pos ? ATTR(TUI_YELLOW) : LS_ATTR_FAINT);
+        if (y >= 0 && y < (int)(sizeof(s_row_of_y) / sizeof(s_row_of_y[0]))) s_row_of_y[y] = (int16_t)i;
+        s_last_drawn = i;
         ++y;
     }
     if (s_scroll) {
@@ -679,6 +801,102 @@ static void activity(tui_surface *sf, tui_rect r)
     }
 }
 
+static void rose(tui_surface *sf, tui_rect r, int cx, int cy, const digi_row_t *d)
+{
+    static const signed char DX[8] = {0, 2, 2, 2, 0, -2, -2, -2}, DY[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+    static const char ARM[8] = {'|', '/', '-', '\\', '|', '/', '-', '\\'};
+    const int b = d->has_pos ? ((int)lroundf(d->bearing / 45.0f)) & 7 : -1;
+    for (int k = 0; k < 8; ++k)
+        tui_put_char(sf, r, cx + DX[k], cy + DY[k], ARM[k], k == b ? ATTR(TUI_YELLOW | TUI_BRIGHT) : ATTR(TUI_BLUE));
+    if (b >= 0) tui_put_char(sf, r, cx + DX[b] * 2, cy + DY[b] * 2, '*', ATTR(TUI_YELLOW | TUI_BRIGHT));
+    tui_put_char(sf, r, cx, cy - 2, 'N', ATTR(TUI_WHITE | TUI_BRIGHT));
+    tui_put_char(sf, r, cx + 5, cy, 'E', LS_ATTR_FAINT);
+    tui_put_char(sf, r, cx, cy + 2, 'S', LS_ATTR_FAINT);
+    tui_put_char(sf, r, cx - 5, cy, 'W', LS_ATTR_FAINT);
+    tui_put_char(sf, r, cx, cy, b >= 0 ? 'o' : '?', ATTR(TUI_GREEN | TUI_BRIGHT));
+}
+
+static void kv(tui_surface *sf, tui_rect r, int x, int y, const char *k, const char *v, uint8_t ink)
+{
+    tui_put_str(sf, r, x, y, k, LS_ATTR_FAINT);
+    tui_put_str(sf, r, x + 7, y, v, ink);
+}
+
+static void station(tui_surface *sf, tui_rect r)
+{
+    const int at = sel_index();
+    if (at < 0) { s_station = false; list(sf, r); return; }
+    const digi_row_t *d = &s_v.row[at], *g = d;
+    for (int i = 0; i < s_v.n && !g->grid[0] && d->call[0]; ++i)
+        if (s_v.row[i].grid[0] && !strcmp(s_v.row[i].call, d->call)) g = &s_v.row[i];
+    char t[64];
+    snprintf(t, sizeof(t), "STATION %s", d->call[0] ? d->call : "?");
+    ls_panel_box(sf, r, t, TUI_CYAN);
+    const int ax = r.x + 2, y_end = r.y + r.h - 1;
+    int y = r.y + 1;
+    const bool art = r.w >= 40 && r.h >= 12;
+    const int x = art ? ax + 13 : ax;
+    if (art) rose(sf, r, ax + 5, r.y + 4, g);
+    char v[48];
+    if (g->grid[0]) {
+        snprintf(v, sizeof(v), "%s", g->grid);
+        kv(sf, r, x, y++, "GRID", v, ATTR(TUI_YELLOW | TUI_BRIGHT));
+    } else kv(sf, r, x, y++, "GRID", "not sent", LS_ATTR_FAINT);
+    if (g->has_pos) {
+        static const char *const C8[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        snprintf(v, sizeof(v), "%.0f km  %s %03.0f", (double)g->km, C8[((int)lroundf(g->bearing / 45.0f)) & 7], (double)g->bearing);
+        kv(sf, r, x, y++, "RANGE", v, ATTR(TUI_YELLOW | TUI_BRIGHT));
+    } else kv(sf, r, x, y++, "RANGE", g->grid[0] ? "needs a GPS fix" : "no grid", LS_ATTR_FAINT);
+    snprintf(v, sizeof(v), "%s  %+d dB  %+.1f s", digi_mode_name(d->mode), d->snr, (double)d->dt);
+    kv(sf, r, x, y++, "SIGNAL", v, ATTR(snr_ink(d->snr)));
+    const uint64_t dial = digi_band_dial(s_v.band, d->mode);
+    if (dial) snprintf(v, sizeof(v), "%.3f MHz +%.0f Hz", (double)dial / 1e6, (double)d->freq);
+    else snprintf(v, sizeof(v), "+%.0f Hz audio", (double)d->freq);
+    kv(sf, r, x, y++, "FREQ", v, ATTR(TUI_WHITE));
+    char clk[16];
+    fmt_clock(clk, sizeof(clk), (int64_t)d->slot_utc * 1000);
+    snprintf(v, sizeof(v), "%s%s%s", clk, d->cq ? "  calling CQ" : "", d->to_me ? "  to you" : "");
+    kv(sf, r, x, y++, "SLOT", v, ATTR(d->cq ? (TUI_GREEN | TUI_BRIGHT) : TUI_WHITE));
+    if (art && y < r.y + 7) y = r.y + 7;
+    if (y_end - y < 3) {
+        if (y < y_end) {
+            const int room = r.w - (x - r.x) - 9;
+            snprintf(v, sizeof(v), "%.*s", room > 40 ? 40 : room > 0 ? room : 0, d->text);
+            kv(sf, r, x, y++, "TEXT", v, ATTR(TUI_GREEN | TUI_BRIGHT));
+        }
+    } else {
+        ++y;
+        tui_put_str(sf, r, ax, y++, "MESSAGE", LS_ATTR_FAINT);
+        snprintf(v, sizeof(v), "%.*s", r.w - 6 > 40 ? 40 : r.w - 6, d->text);
+        tui_put_str(sf, r, ax + 2, y++, v, ATTR(TUI_GREEN | TUI_BRIGHT));
+    }
+    int heard = 0, best = -99;
+    for (int i = 0; i < s_v.n; ++i)
+        if (d->call[0] && !strcmp(s_v.row[i].call, d->call)) { ++heard; if (s_v.row[i].snr > best) best = s_v.row[i].snr; }
+    ++y;
+    if (y < y_end && d->call[0]) {
+        snprintf(v, sizeof(v), "HEARD %d in the list, best %+d dB", heard, best);
+        tui_put_str(sf, r, ax, y++, v, ATTR(TUI_CYAN | TUI_BRIGHT));
+    }
+    for (int i = 0; i < s_v.n && y < y_end && d->call[0]; ++i) {
+        const digi_row_t *e = &s_v.row[i];
+        if (strcmp(e->call, d->call)) continue;
+        fmt_clock(clk, sizeof(clk), (int64_t)e->slot_utc * 1000);
+        snprintf(v, sizeof(v), "%c%s %+3d %.*s", i == at ? '>' : ' ', clk, e->snr, r.w - 22 > 24 ? 24 : (r.w - 22 > 4 ? r.w - 22 : 4), e->text);
+        tui_put_str(sf, r, ax, y++, v, i == at ? ATTR(TUI_YELLOW | TUI_BRIGHT) : ATTR(TUI_WHITE));
+    }
+    snprintf(t, sizeof(t), " %d of %d ", at + 1, s_v.n);
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y + r.h - 1, t, ATTR(TUI_CYAN | TUI_BRIGHT));
+}
+
+static void note_line(tui_surface *sf, tui_rect r)
+{
+    if (!s_note[0] || now_us() - s_note_us > 5000000) return;
+    char t[72];
+    snprintf(t, sizeof(t), " %.*s ", r.w - 6 > 66 ? 66 : (r.w - 6 > 0 ? r.w - 6 : 0), s_note);
+    tui_put_str(sf, r, r.x + 2, r.y + r.h - 1, t, ATTR(TUI_YELLOW | TUI_BRIGHT));
+}
+
 static tui_rect s_list_r;
 static bool key(ls_tk_t k, char ch);
 #if LS_TUI_HAS_COMPACT
@@ -780,7 +998,9 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     DIGI_ART(h, head(sf, h));
     if (show_band) DIGI_ART(b, band(sf, b));
-    list(sf, l);
+    if (s_station) station(sf, l);
+    else list(sf, l);
+    note_line(sf, l);
     s_list_r = l;
 #if LS_TUI_HAS_COMPACT
     if (desk) { ls_df_end(sf); return; }
@@ -794,18 +1014,40 @@ static void draw(tui_surface *sf, tui_rect area)
         ls_opt_button(&CTX_DIGI),
     };
     if (digi_test_source()) btn[3].value = "TEST ON";
+    if (s_station) {
+        btn[0] = (ls_btn_t){.label = "BACK", .value = "LIST", .key = 'b'};
+        btn[1] = (ls_btn_t){.label = "NEWER", .value = "<", .key = ','};
+        btn[2] = (ls_btn_t){.label = "OLDER", .value = ">", .key = '.'};
+        btn[3] = (ls_btn_t){.label = "ADIF", .value = "SAVE", .key = 'a'};
+    }
     ls_btn_bar_raised_row(sf, bar, btn, 4, -1);
 }
 /* The bar's keys, in its order. */
 static const int BAR_ACT[4] = { A_RUN, A_BAND, A_MODE, A_OPT };
+static const int STATION_ACT[4] = { A_BACK, A_NEWER, A_OLDER, A_ADIF };
 
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_key(k, ch)) return true;
 #endif
-    if (k == LS_TK_UP || k == LS_TK_WHEEL_UP) { act(A_UP); return true; }
-    if (k == LS_TK_DOWN || k == LS_TK_WHEEL_DOWN) { act(A_DOWN); return true; }
+    if (s_station) {
+        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE || (k == LS_TK_CHAR && (ch == 'b' || ch == 'B'))) { act(A_BACK); return true; }
+        if (k == LS_TK_UP || k == LS_TK_LEFT || (k == LS_TK_CHAR && ch == ',')) { act(A_NEWER); return true; }
+        if (k == LS_TK_DOWN || k == LS_TK_RIGHT || (k == LS_TK_CHAR && ch == '.')) { act(A_OLDER); return true; }
+        if (k == LS_TK_CHAR && (ch == 'a' || ch == 'A')) { act(A_ADIF); return true; }
+        if (k == LS_TK_CHAR && ls_opt_key(&CTX_DIGI, ch)) return true;
+        return k == LS_TK_ENTER;
+    }
+    if (k == LS_TK_WHEEL_UP) { act(A_UP); return true; }
+    if (k == LS_TK_WHEEL_DOWN) { act(A_DOWN); return true; }
+    if (k == LS_TK_UP) { if (s_v.n) act(A_NEWER); else act(A_UP); return true; }
+    if (k == LS_TK_DOWN) { if (s_v.n) act(A_OLDER); else act(A_DOWN); return true; }
+    if (k == LS_TK_ENTER) {
+        if (sel_index() < 0) sel_move(0);
+        else s_station = true;
+        return s_v.n > 0;
+    }
     if (k != LS_TK_CHAR) return false;
     if (ls_opt_key(&CTX_DIGI, ch)) return true;
     switch (ch) {
@@ -814,6 +1056,7 @@ static bool key(ls_tk_t k, char ch)
     case 'B': digi_set_band((digi_band_index() + digi_band_count() - 1) % digi_band_count()); return true;
     case 'm': case 'M': act(A_MODE); return true;
     case 't': case 'T': act(A_TEST); return true;
+    case 'a': case 'A': act(A_ADIF); return true;
     }
     return false;
 }
@@ -827,10 +1070,16 @@ static bool touch(int col, int row)
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK)) i = -1;     /* no handheld bar in a desk window */
 #endif
-    if (i >= 0 && i < 4) { act(BAR_ACT[i]); return true; }
-    /* The decode list scrolls by its top and bottom thirds. */
+    if (i >= 0 && i < 4) { act(s_station ? STATION_ACT[i] : BAR_ACT[i]); return true; }
+    if (s_station) return tui_rect_contains(s_list_r, col, row);
     if (tui_rect_contains(s_list_r, col, row) && s_v.n) {
-        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag */
+        if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;
+        const int hit = row >= 0 && row < (int)(sizeof(s_row_of_y) / sizeof(s_row_of_y[0])) ? s_row_of_y[row] : -1;
+        if (hit >= 0 && hit < s_v.n) {
+            if (s_v.row[hit].seq == s_sel_seq) s_station = true;
+            else s_sel_seq = s_v.row[hit].seq;
+            return true;
+        }
         if (row < s_list_r.y + s_list_r.h / 3) { act(A_UP); return true; }
         if (row >= s_list_r.y + s_list_r.h * 2 / 3) { act(A_DOWN); return true; }
     }
@@ -839,7 +1088,7 @@ static bool touch(int col, int row)
 
 const ls_tui_screen_t ls_scr_digi = {
     .name = "DIGI",
-    .hint = "s Start/Stop  b Band  m Mode  t Test  o Options  Up/Down, drag or tap list ends to scroll",
+    .hint = "s Start/Stop  b Band  m Mode  Up/Down pick  Enter station  a ADIF  o Options",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };
 

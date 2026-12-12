@@ -279,6 +279,7 @@ static void process_block(flex_ctx_t *c)
     ESP_LOGI(TAG, "flex page RIC=%lu type=%c '%s'",
              (unsigned long)pg.address, pg.type, pg.text);
     ls_decoded_t ev = { .kind = LS_DECODED_PAGE, .address = pg.address, .at_us = esp_timer_get_time() };
+    if (c->out) ev.freq_hz = c->out->freq_hz;
     snprintf(ev.from, sizeof(ev.from), "FLEX");
     snprintf(ev.text, sizeof(ev.text), "%s", pg.text);
     ls_decoded_publish(&ev);
@@ -320,7 +321,7 @@ void flex_set_mode(flex_ctx_t *c, ls_flex_mode_t mode)
     c->bits_per_sym = (MODE_LEVELS[mode] == 4) ? 2 : 1;
 }
 
-void flex_reset(flex_ctx_t *c)
+void flex_seam(flex_ctx_t *c)
 {
     c->acc = 0.0f; c->thr = 0.0f; c->prev_slice = 0;
     /* lvl_est is a peak tracker on the per-symbol integrator scale.  Start
@@ -330,6 +331,11 @@ void flex_reset(flex_ctx_t *c)
        not use this field. */
     c->sum = 0.0f; c->lvl_est = 1.0f;
     reset_hunt(c);
+}
+
+void flex_reset(flex_ctx_t *c)
+{
+    flex_seam(c);
     c->near_min = 32; c->n_near = 0;
     c->detected_mode = c->mode;
     c->n_frames = 0; c->n_pages = 0; c->n_cwerr = 0;

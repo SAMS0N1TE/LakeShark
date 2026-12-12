@@ -3,10 +3,10 @@
    network, no malloc; static buffers only, so call it from one task at a time.
 
    Spanish is built in (mt_xlate.c, data mt_xlate_es_en.h from
-   tools/gen_xlate.py). Portuguese, French, German, Italian, Dutch, Polish,
+   app-sdk/apps/meshtastic/tools/gen_xlate.py). Portuguese, French, German, Italian, Dutch, Polish,
    Russian and Ukrainian are read
    by mt_xlate_lang.c from a data file each (lang/<code>.bin, made by
-   tools/gen_xlate_lang.py), which the caller loads (from the card) and hands
+   app-sdk/apps/meshtastic/tools/gen_xlate_lang.py), which the caller loads (from the card) and hands
    over with mt_xlate_lang_attach(). Detection and the phrasebooks of every
    language are built in, so they work without the files. See README.md for
    the sources. The English side (verb forms, plurals, negation) is shared. */

@@ -1,0 +1,502 @@
+#sigid 2
+# LakeShark signal identification pack (DATA pack id sigid, /sdcard/lakeshark/packs/sigid.bin).
+# id|label|frequency MHz|BW Hz|modulation|symbol rates Bd|pattern|ext|source
+# Rows from rtl_433 (https://github.com/merbanan/rtl_433, GPL-2.0-or-later) carry its file name.
+# Other rows are facts from the public specifications and regulations named in their last field.
+pocsag|POCSAG pager|137-174,450-470,929-932|3000-25000|2FSK|512,1200,2400|any|fam=pocsag;dev=3000-5000;w=4|ITU-R M.584 code 1
+flex2|FLEX pager (2-level)|152-159,929-932,931-932|3000-25000|2FSK|1600,3200|any|fam=flex;dev=4000-5200;itu=2,3;w=4|Motorola FLEX, TI SPRA193
+flex4|FLEX pager (4-level)|152-159,929-932|3000-25000|4FSK|1600,3200|any|fam=flex;itu=2,3;w=4|Motorola FLEX, TI SPRA193
+p25|P25 Phase 1 control channel|136-174,380-512,764-776,794-806,806-824,851-870|4000-15000|4FSK|4800|continuous|fam=p25;dev=1600-2000;itu=2;cc=AU,NZ;w=6|TIA-102.BAAA C4FM
+dmr|DMR radio (TDMA burst)|136-174,400-480,806-824,851-870,896-901,935-940|4000-15000|4FSK|4800|burst|fam=dmr;ms=24-31;dev=1800-2100;w=5|ETSI TS 102 361-1 27.5 ms bursts in 30 ms slots
+nxdn|NXDN 6.25 kHz (NXDN48)|136-174,400-520,806-870,896-941|2000-9000|4FSK|2400|any|fam=nxdn;dev=900-1200;w=4|NXDN TS 1-A, 2400 sym/s
+nfm|Analog FM voice|136-174,400-520|2500-22000|FM|*|any|fam=nfm|ETSI EN 300 086
+noaa|NOAA Weather Radio|162.400,162.425,162.450,162.475,162.500,162.525,162.550|2500-22000|FM|*|continuous|fam=nfm;itu=2;w=8|NOAA NWR channels
+aprs|APRS packet radio|144.390|2500-20000|AFSK|1200|burst|fam=aprs;cc=US,CA,MX;w=8|APRS 144.39 MHz North America
+ais|AIS ship transponder|161.975,162.025|6000-24000|2FSK|9600|burst|fam=ais;ms=20-28;w=8|ITU-R M.1371 GMSK, 26.67 ms slots
+lorawan|LoRaWAN|433.05-434.79,863-870,902-928|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-500000;w=2|LoRa Alliance RP002
+meshtastic|Meshtastic|433.05-434.79,869.4-869.65,902-928,2400-2483.5|140000-1625000|LoRa|*|burst|Regional presets https://meshtastic.org/docs/overview/radio-settings/
+meshcore|MeshCore|433.05-434.79,869.4-869.65,902-928,915-928|50000-300000|LoRa|*|burst|fam=meshcore;sf=7-12;lbw=62500-250000;w=2|MeshCore configurable LoRa mesh
+elrs|ExpressLRS (LoRa modes)|863-870,902-928,2400-2483.5|350000-1800000|LoRa|*|burst|Hopping link https://www.expresslrs.org/quick-start/transmitters/lua-howto/
+sigfox-eu|Sigfox RC1 uplink|868.034-868.226|50-1200|DBPSK|100|any|fam=sigfox;itu=1;w=8|Sigfox RC1 100 baud UNB
+sigfox-us|Sigfox RC2 uplink|902.137-904.663|300-4000|DBPSK|600|any|fam=sigfox;itu=2;w=8|Sigfox RC2 600 baud
+zwave|Z-Wave|868.4-868.45,869.80-869.90,908.38-908.45,915.95-916.05,919.75-921.75,922.0-926.0|10000-250000|2FSK|9600,19200,40000,100000|burst|fam=zwave;w=8|ITU-T G.9959
+wmbus|Wireless M-Bus S mode|868.25-868.35|40000-300000|2FSK|32768|burst|fam=wmbus;itu=1;w=8|EN 13757-4 S1 32.768 kcps
+tpms|TPMS tire sensor (FSK)|314.8-315.2,433.7-434.1|4000-120000|2FSK|4000-20000|burst|fam=tpms;ms=2-20;w=5|Tire pressure sensors (rtl_433 families)
+tpms-ook|TPMS tire sensor (OOK)|314.8-315.2,433.7-434.1|1000-60000|OOK|4000-20000|burst|fam=tpms;w=4|Tire pressure sensors (rtl_433 families)
+key-ook|Car key fob (OOK)|314.8-315.2,433.7-434.1,868-868.6|500-60000|OOK|1000-6000|burst|fam=key;w=4|Rolling-code key fobs (KeeLoq family)
+key-fsk|Car key fob (FSK)|314.8-315.2,433.7-434.1,868-868.6|2000-120000|2FSK|*|burst|fam=key;w=3|Rolling-code key fobs
+weather|Weather sensor (433/868/915 MHz)|433.7-434.1,868-868.6,915-916|500-60000|OOK,2FSK|500-4500,8000-17500|burst|fam=weather;w=4|Acurite/Oregon/LaCrosse protocol families (rtl_433)
+remote|ISM remote control (OOK)|300-320,433.05-434.79,868-869|500-60000|OOK|300-5000|burst|fam=remote;w=3|Generic PWM remotes (rtl_433 generic_remote)
+rs41|Vaisala RS41 radiosonde|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;dev=1800-3200;w=5|Vaisala RS41-SG 4800 bit/s GFSK
+ieee154|802.15.4 (Zigbee/Thread possible)|2405,2410,2415,2420,2425,2430,2435,2440,2445,2450,2455,2460,2465,2470,2475,2480|1500000-3000000|802.15.4|62500|burst|O-QPSK DSSS at 2 Mchip/s https://docs.silabs.com/zigbee/latest/zigbee-fundamentals/01-overview
+ble-adv|BLE primary advertising (energy only)|2402,2426,2480|700000-2000000|wide|*|burst|Bluetooth Core primary channels https://www.bluetooth.com/wp-content/uploads/2023/03/bluetooth-le-regulatory-aspects-document.pdf
+wifi|2.4 GHz Wi-Fi (energy only)|2401-2483|16000000-42000000|wide|*|burst|IEEE 802.11 https://grouper.ieee.org/groups/802/11/main.html
+pocsag-dapnet|POCSAG ham pager (DAPNET)|439.9875|3000-25000|2FSK|1200|any|fam=pocsag;dev=3000-5000;w=6|DAPNET network frequency
+pocsag-eu|POCSAG pager (Europe)|146-174,169.4-169.8,466-466.3|3000-25000|2FSK|512,1200,2400|any|fam=pocsag;itu=1;w=3|ITU-R M.584 code 1
+golay|Golay Sequential Code pager|152-159,929-932|3000-25000|2FSK|300,600|any|fam=pager;itu=2|Motorola GSC
+ermes|ERMES pager|169.4125-169.8125|10000-30000|4FSK|3125|any|fam=pager;itu=1|ETSI ETS 300 133
+p25-voice|P25 Phase 1 voice|136-174,380-512,764-776,794-806,806-824,851-870|4000-15000|4FSK|4800|any|fam=p25;dev=1600-2000;itu=2;cc=AU,NZ;w=2|TIA-102.BAAA C4FM
+p25-p2|P25 Phase 2 TDMA|136-174,380-512,764-776,794-806,806-824,851-870|5000-15000|4FSK|6000|any|fam=p25;itu=2;w=2|TIA-102.BBAB H-DQPSK/H-CPM 6000 sym/s
+dmr-bs|DMR repeater (both slots)|136-174,400-480,806-824,851-870,896-901,935-940|4000-15000|4FSK|4800|continuous|fam=dmr;dev=1800-2100;w=2|ETSI TS 102 361-1 BS continuous transmission
+nxdn-96|NXDN 12.5 kHz (NXDN96)|136-174,400-520,806-870,896-941|5000-14000|4FSK|4800|any|fam=nxdn;dev=1800-2600;w=1|NXDN TS 1-A, 4800 sym/s
+dpmr-446|dPMR446 (licence-free digital)|446.1-446.2|2000-9000|4FSK|2400|any|fam=dpmr;dev=900-1200;itu=1;w=8|ETSI TS 102 490 dPMR446 band
+dpmr|dPMR|136-174,400-470|2000-9000|4FSK|2400|any|fam=dpmr;dev=900-1200;itu=1;w=2|ETSI TS 102 658
+tetra|TETRA (band plan)|380-400,410-430,450-470,806-870|12000-30000|*|*|any|fam=tetra;itu=1,3|ETSI EN 300 392-2 pi/4-DQPSK 18 ksym/s
+tetrapol|Tetrapol|380-400,70-87.5|5000-14000|2FSK|8000|any|fam=tetrapol;itu=1|Tetrapol PAS GMSK 8 kbit/s
+edacs|EDACS control channel|136-174,403-512,806-824,851-870,896-941|8000-25000|2FSK|9600|continuous|fam=edacs;itu=2;w=4|Ericsson/GE EDACS 9600 baud control
+smartnet|Motorola SmartNet/SmartZone control|136-174,403-512,806-824,851-870,896-941|5000-16000|2FSK|3600|continuous|fam=smartnet;itu=2;w=5|Motorola Type II 3600 baud control channel
+ltr|LTR trunked or analog FM (800 MHz)|806-824,851-870|4000-22000|FM|*|any|fam=nfm;itu=2|LTR 300 baud subaudible data on FM voice
+mpt1327|MPT1327 trunking control (1200 FFSK)|136-174,400-470|4000-20000|FM,AFSK|*|continuous|fam=mpt1327;itu=1,3;w=4|MPT 1327 1200 bit/s FFSK 1200/1800 Hz
+nfm-800|Analog FM voice (800/900 MHz)|806-824,851-870,896-941|2500-22000|FM|*|any|fam=nfm;itu=2|47 CFR 90
+vcall10|VCALL10 national VHF calling|155.7525|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+vtac|VTAC national VHF tactical|151.1375,154.4525,158.7375,159.4725|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+ucall40|UCALL40 national UHF calling|453.2125,458.2125|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+utac|UTAC national UHF tactical|453.4625,453.7125,453.8625,458.4625,458.7125,458.8625|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+8call90|8CALL90 national 800 MHz calling|851.0125,806.0125|2500-22000|FM|*|any|fam=nfm;cc=US;w=6|NIFOG (DHS SAFECOM)
+8tac|8TAC national 800 MHz tactical|851.5125,852.0125,852.5125,853.0125,806.5125,807.0125,807.5125,808.0125|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|NIFOG (DHS SAFECOM)
+med|UHF EMS MED channels|463.000-463.175,468.000-468.175|2500-22000|FM|*|any|fam=nfm;cc=US;w=4|47 CFR 90.20 MED channels
+itinerant|Business itinerant (color dot)|151.625,151.955,464.500,464.550,467.7625,467.8125,469.500,469.550|2500-22000|FM|*|any|fam=nfm;cc=US;w=5|47 CFR 90.35 itinerant
+murs|MURS (licence-free VHF)|151.820,151.880,151.940,154.570,154.600|2500-22000|FM|*|any|fam=nfm;cc=US;w=7|47 CFR 95 Subpart J
+frs-gmrs|FRS / GMRS walkie-talkie|462.5500-462.7250,467.5500-467.7250|2500-22000|FM|*|any|fam=nfm;cc=US,CA,MX;w=7|47 CFR 95 Subparts B and E
+pmr446|PMR446 walkie-talkie|446.0-446.2|2500-14000|FM|*|any|fam=nfm;itu=1;w=7|ECC/DEC/(15)05
+uhf-cb|UHF CB (Australia, New Zealand)|476.4125-477.4125|2500-22000|FM|*|any|fam=nfm;cc=AU,NZ;w=7|ACMA LIPD class licence
+lpd433|LPD433 walkie-talkie|433.075-434.775|2500-22000|FM|*|any|fam=nfm;itu=1;w=4|ERC/REC 70-03 annex 1
+cb-27|CB radio 27 MHz (band plan)|26.965-27.405|2000-12000|*|*|any|fam=cb|47 CFR 95 Subpart D
+baby-49|49 MHz baby monitor or cordless|49.82-49.90|2500-22000|FM|*|any|fam=nfm;cc=US;w=4|47 CFR 15.235
+rail-aar|Railroad (AAR channels)|160.215-161.565|2500-22000|FM|*|any|fam=nfm;cc=US,CA,MX;w=7|AAR channel plan
+rail-eot|Railroad end-of-train telemetry|452.9375,457.9375|3000-22000|FM,AFSK|*|burst|fam=rail;cc=US,CA;w=8|AAR S-9152 EOT/HOT
+marine-16|Marine VHF ch 16 distress and calling|156.800|2500-22000|FM|*|any|fam=nfm;w=8|ITU-R M.1084 appendix 18
+marine|Marine VHF voice|156.025-157.425,160.625-162.025|2500-22000|FM|*|any|fam=nfm;w=4|ITU-R M.1084 appendix 18
+dsc|Marine DSC (ch 70)|156.525|3000-22000|FM,AFSK|*|burst|fam=dsc;w=9|ITU-R M.493 1200 baud FSK 1300/2100 Hz
+noaa-same|Weather radio SAME alert header|162.400-162.550|2500-22000|FM,AFSK|*|burst|fam=nfm;itu=2;w=3|47 CFR 11.31 SAME 520.83 bit/s AFSK
+noaa-apt|NOAA weather satellite APT|137.100,137.620,137.9125|20000-60000|FM|*|continuous|fam=wxsat;w=6|NOAA KLM user guide 4.2
+meteor-lrpt|Meteor-M LRPT|137.100,137.900|80000-160000|*|*|continuous|fam=wxsat;w=3|Roscosmos LRPT QPSK 72/80 ksym/s
+aprs-eu|APRS packet radio (Europe)|144.800|2500-20000|AFSK|1200|burst|fam=aprs;itu=1;w=8|IARU Region 1 APRS
+aprs-ap|APRS packet radio (Asia-Pacific)|144.640,144.660,145.175,144.575|2500-20000|AFSK|1200|burst|fam=aprs;itu=3;w=7|IARU Region 3 APRS frequencies
+aprs-iss|ISS APRS digipeater|145.825|2500-25000|AFSK|1200|burst|fam=aprs;w=7|ARISS
+packet|AX.25 packet (1200 Bell 202)|144-148,420-450,50-54,222-225|2500-20000|AFSK|1200|burst|fam=aprs;w=1|Bell 202 AFSK
+packet-9600|AX.25 packet 9600 (G3RUH)|144-148,420-450,1240-1300|8000-25000|2FSK|9600|burst|fam=packet|G3RUH 9600 baud FSK
+ham-2m-fm|2 m amateur FM voice|144-148|2500-22000|FM|*|any|fam=nfm;itu=2;w=3|ARRL band plan
+ham-2m-fm-r1|2 m amateur FM voice|144-146|2500-22000|FM|*|any|fam=nfm;itu=1,3;w=3|IARU band plans
+ham-2m-call|2 m FM simplex calling|146.520,145.500|2500-22000|FM|*|any|fam=nfm;w=5|ARRL / IARU Region 1 calling frequencies
+ham-70cm-fm|70 cm amateur FM voice|420-450|2500-22000|FM|*|any|fam=nfm;itu=2;w=2|ARRL band plan
+ham-70cm-fm-r1|70 cm amateur FM voice|430-440|2500-22000|FM|*|any|fam=nfm;itu=1,3;w=2|IARU band plans
+ham-220-fm|1.25 m amateur FM voice|222-225|2500-22000|FM|*|any|fam=nfm;itu=2;w=3|ARRL band plan
+ham-6m-fm|6 m amateur FM voice|51-54|2500-22000|FM|*|any|fam=nfm;w=2|ARRL band plan
+cw-beacon|Amateur beacon or CW|50.06-50.08,144.275-144.300,144.400-144.490,432.300-432.400|10-3000|CW,OOK|*|any|fam=cw;w=5|ARRL / IARU beacon sub-bands
+cw-weak|Amateur CW / weak signal|50.0-50.1,144.0-144.1,432.0-432.1|10-3000|CW,OOK|*|any|fam=cw;w=3|ARRL / IARU band plans
+dstar|D-STAR digital voice|144-148,420-450,1240-1300|3000-10000|2FSK|4800|any|fam=dstar;dev=900-1500;w=3|JARL D-STAR GMSK 4800 bit/s
+ysf|Yaesu System Fusion (C4FM)|144-148,420-450|4000-14000|4FSK|4800|any|fam=ysf;w=2|Yaesu C4FM 4800 sym/s
+m17|M17 digital voice|144-148,420-450|4000-14000|4FSK|4800|any|fam=m17;dev=2250-2600;w=3|M17 project spec 4FSK 4800 sym/s
+dmr-ham|DMR amateur|144-148,420-450|4000-15000|4FSK|4800|burst|fam=dmr;ms=24-31;dev=1800-2100;w=3|ETSI TS 102 361-1
+iss-voice|ISS amateur voice|145.800|2500-22000|FM|*|any|fam=nfm;w=6|ARISS
+sat-fm|Amateur satellite FM downlink|435-438,145.8-146.0|2500-25000|FM|*|any|fam=nfm;w=2|IARU satellite sub-bands
+rs92|Vaisala RS92 radiosonde|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;w=2|Vaisala RS92 2400 bit/s Manchester
+dfm|Graw DFM radiosonde|400.15-406|4000-18000|2FSK|2500|continuous|fam=sonde;itu=1;w=6|Graw DFM-09/17 2500 baud
+m10|Meteomodem M10/M20 radiosonde|400.15-406|8000-30000|2FSK|9600|continuous|fam=sonde;w=4|Meteomodem 9600 baud FSK
+imet|iMet radiosonde|400.15-406|4000-22000|FM,AFSK|*|continuous|fam=sonde;w=4|InterMet iMet-4 Bell 202 AFSK 1200
+lms6|Lockheed LMS6 radiosonde (403 MHz)|400.15-406|4000-18000|2FSK|4800|continuous|fam=sonde;cc=US;w=3|LMS6-403 4800 baud
+elt-406|406 MHz distress beacon (ELT/EPIRB/PLB)|406.0-406.1|500-4000|DBPSK|400|burst|fam=sar;ms=400-540;w=10|COSPAS-SARSAT C/S T.001 400 bit/s
+elt-121|121.5 MHz homing beacon (band plan)|121.45-121.55|500-6000|*|*|any|fam=sar;w=4|ICAO Annex 10
+goes-dcs|GOES data collection platform|401.7-402.1|300-3000|DBPSK|300,1200|burst|fam=dcs;w=5|NOAA GOES DCPRS certification standard
+airband|Airband voice (AM, band plan)|118-137|3000-12000|*|*|any|fam=am|ICAO Annex 10
+acars|ACARS (AM MSK, band plan)|129.125,130.025,130.425,130.450,131.125,131.475,131.525,131.550,131.725,131.825,136.700-136.975|3000-12000|*|*|burst|fam=acars;w=4|ARINC 618
+vdl2|VDL Mode 2 (D8PSK, band plan)|136.650,136.700,136.725,136.775,136.800,136.875,136.975|12000-25000|*|*|burst|fam=vdl2;w=4|ICAO Doc 9776
+milair|Military airband UHF (band plan)|225-400|3000-12000|*|*|any|fam=am|NTIA Federal spectrum use
+adsb|ADS-B / Mode S (1090ES)|1090|1000000-4000000|OOK|1000000-2000000|burst|fam=adsb;ms=0.05-0.13;w=10|ICAO Annex 10 vol IV PPM 1 Mbit/s
+modes-int|Mode S / SSR interrogation|1030|1000000-4000000|OOK,DBPSK|1000000-4000000|burst|fam=adsb;w=6|ICAO Annex 10 vol IV
+uat|UAT ADS-B (978 MHz)|978|500000-1500000|2FSK|1041667|burst|fam=adsb;cc=US;w=10|RTCA DO-282 CPFSK 1.041667 Mbit/s
+dme|DME / TACAN pulses (band plan)|960-1215|300000-3000000|OOK,*|*|burst|fam=dme;w=2|ICAO Annex 10
+lorawan-us|LoRaWAN uplink (US915)|902.3-914.9|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-10;lbw=125000;itu=2;w=6|LoRa Alliance RP002 US902-928
+lorawan-us-500|LoRaWAN uplink 500 kHz (US915)|903.0-914.2|400000-550000|LoRa|*|burst|fam=lorawan;sf=8;lbw=500000;itu=2;w=5|LoRa Alliance RP002 US902-928
+lorawan-us-dn|LoRaWAN downlink (US915)|923.3-927.5|400000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=500000;itu=2;w=5|LoRa Alliance RP002 US902-928
+lorawan-eu|LoRaWAN (EU868)|867.1-868.5,869.525|100000-300000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-250000;itu=1;w=6|LoRa Alliance RP002 EU863-870
+lorawan-au|LoRaWAN (AU915 / AS923)|915-928,923.2,923.4|100000-550000|LoRa|*|burst|fam=lorawan;sf=7-12;lbw=125000-500000;itu=3;w=5|LoRa Alliance RP002 AU915-928, AS923
+meshtastic-lf|Meshtastic LongFast (US default)|906.875|200000-300000|LoRa|*|burst|fam=meshtastic;sf=11;lbw=250000;itu=2;w=8|Meshtastic radio settings, LongFast
+meshtastic-mf|Meshtastic MediumFast|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=9;lbw=250000;w=5|Meshtastic radio settings, MediumFast
+meshtastic-ms|Meshtastic MediumSlow|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=10;lbw=250000;w=4|Meshtastic radio settings, MediumSlow
+meshtastic-sf|Meshtastic ShortFast / ShortSlow|902-928,869.4-869.65,433.0-434.0|200000-300000|LoRa|*|burst|fam=meshtastic;sf=7-8;lbw=250000;w=3|Meshtastic radio settings, ShortFast
+meshtastic-lm|Meshtastic LongModerate / LongSlow|902-928,869.4-869.65,433.0-434.0|100000-150000|LoRa|*|burst|fam=meshtastic;sf=11-12;lbw=125000;w=3|Meshtastic radio settings, LongModerate
+meshtastic-eu|Meshtastic EU868 LongFast|869.525|200000-300000|LoRa|*|burst|fam=meshtastic;sf=11;lbw=250000;itu=1;w=8|Meshtastic radio settings, EU_868
+meshcore-us|MeshCore (US preset)|910.525|50000-80000|LoRa|*|burst|fam=meshcore;sf=7;lbw=62500;itu=2;w=9|MeshCore US recommended preset
+meshcore-eu|MeshCore (EU/UK narrow preset)|869.618|50000-80000|LoRa|*|burst|fam=meshcore;sf=8;lbw=62500;itu=1;w=9|MeshCore EU/UK narrow preset
+lora-aprs|LoRa APRS|433.775,439.9125|100000-150000|LoRa|*|burst|fam=aprs;sf=12;lbw=125000;w=9|lora-aprs.info 433.775 MHz SF12 BW125
+elrs-900|ExpressLRS 900 MHz|863-870,902-928|300000-900000|LoRa|*|burst|fam=elrs;sf=5-9;lbw=500000;w=4|ExpressLRS
+elrs-24|ExpressLRS 2.4 GHz|2400-2483.5|700000-1800000|LoRa|*|burst|fam=elrs;sf=5-9;lbw=800000-812500;w=4|ExpressLRS
+wmbus-t|Wireless M-Bus T/C mode|868.90-869.00|100000-300000|2FSK|100000|burst|fam=wmbus;itu=1;w=8|EN 13757-4 T1/C1 100 kcps
+atemos|Garmin Atemos dog collar (K5/KT15)|169.4125,169.425,169.4375,169.45,169.4625|3000-8000|2FSK|2500|burst|fam=collar;ms=38-48;dev=1000-1250;itu=1;w=8|garmin-atemos docs/radio.md: 2500 Bd GFSK, 1116 Hz deviation, 41.6 ms burst
+wmbus-n|Wireless M-Bus N mode (169 MHz)|169.4-169.475|5000-25000|2FSK|2400,4800,19200|burst|fam=wmbus;itu=1;w=7|EN 13757-4 N mode
+ert-scm|Itron ERT meter (SCM/IDM)|910-920|20000-250000|OOK|30000-70000|burst|fam=meter;itu=2;w=8|Itron ERT 32.768 kbit/s Manchester
+wisun|Wi-SUN / 802.15.4g FSK|902-928,863-870,920-928|40000-450000|2FSK|50000,100000,150000,200000|burst|fam=wisun;w=4|IEEE 802.15.4g SUN FSK
+sub154|802.15.4 sub-GHz (band plan)|868.0-868.6,902-928|300000-3000000|*|*|burst|fam=ieee154;w=1|IEEE 802.15.4 BPSK/O-QPSK sub-GHz
+sidewalk|Amazon Sidewalk FSK|902-928|60000-250000|2FSK|50000|burst|fam=sidewalk;itu=2;w=3|Amazon Sidewalk protocol specification, 900 MHz FSK
+garage|Garage or gate remote|300-320,388-392,433.05-434.79|500-60000|OOK|*|burst|fam=remote;w=3|Chamberlain/Genie/Linear 300-390 MHz openers
+doorbell|Wireless doorbell|315,433.92,868.3|500-60000|OOK|*|burst|fam=remote;w=2|Wireless chimes (rtl_433 families)
+wireless-mic|Wireless microphone (FM)|470-608,614-616,653-663,823-832,863-865|50000-250000|FM|*|continuous|fam=mic;w=3|47 CFR 74 Subpart H, ETSI EN 300 422
+rc-27|27 MHz RC toy|26.995-27.255|1000-20000|OOK,2FSK|*|burst|fam=rc;w=3|47 CFR 95 Subpart C
+rc-72|72 MHz RC aircraft (US)|72.01-72.99|3000-20000|FM,2FSK|*|continuous|fam=rc;cc=US;w=4|47 CFR 95 Subpart C
+rc-35|35 MHz RC aircraft (EU)|34.995-35.225|3000-20000|FM,2FSK|*|continuous|fam=rc;itu=1;w=4|ERC/REC 70-03 annex 7
+mics|Medical implant (MICS/MedRadio)|401-406|10000-350000|*|*|burst|fam=med;w=1|47 CFR 95 Subpart I
+wmts|Medical telemetry (WMTS)|608-614,1395-1400,1427-1432|10000-1500000|*|*|any|fam=med;cc=US;w=2|47 CFR 95 Subpart H
+dect|DECT cordless phone|1880-1900,1920-1930|700000-1800000|2FSK,wide|1152000|burst|fam=dect;ms=0.3-0.5;w=6|ETSI EN 300 175 GFSK 1.152 Mbit/s
+dect-band|DECT cordless phone (band plan)|1880-1900,1920-1930|700000-1800000|*|*|burst|fam=dect;w=3|ETSI EN 300 175
+gsm-850|GSM 850 downlink|869-894|120000-300000|2FSK,*|270833|any|fam=gsm;itu=2;w=3|3GPP TS 45.005 GMSK 270.833 ksym/s
+gsm-900|GSM 900 downlink|925-960|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1,3;w=3|3GPP TS 45.005
+gsm-1800|GSM 1800 downlink|1805-1880|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1,3;w=3|3GPP TS 45.005
+gsm-1900|GSM/PCS 1900 downlink|1930-1990|120000-300000|2FSK,*|270833|any|fam=gsm;itu=2;w=3|3GPP TS 45.005
+gsm-r|GSM-R railway downlink|921-925|120000-300000|2FSK,*|270833|any|fam=gsm;itu=1;w=4|ETSI EN 301 515
+lte-low|LTE / 5G downlink (600-960 MHz)|617-652,729-756,758-803,869-894,925-960|1000000-20000000|wide|*|continuous|fam=cell;w=3|3GPP TS 36.101 operating bands
+lte-mid|LTE / 5G downlink (1.4-2.7 GHz)|1452-1496,1805-1880,1930-1995,2110-2200,2300-2400,2496-2690|1000000-20000000|wide|*|continuous|fam=cell;w=3|3GPP TS 36.101 operating bands
+lte-up|LTE / 5G uplink (phones)|663-698,699-716,777-787,788-798,814-849,880-915,1710-1785,1850-1915|200000-20000000|wide|*|burst|fam=cell;w=2|3GPP TS 36.101 operating bands
+tetra-ps|TETRA public safety (band plan)|380-400|15000-30000|*|*|continuous|fam=tetra;itu=1;w=4|ETSI EN 300 392-2
+iridium|Iridium satellite (band plan)|1616-1626.5|20000-50000|*|*|burst|fam=iridium;ms=7-9;w=6|Iridium L-band 8.28 ms bursts
+inmarsat|Inmarsat L-band (STD-C, Aero)|1525-1559|300-25000|DBPSK,*|600,1200,10500|continuous|fam=inmarsat;w=5|Inmarsat SDM
+goes-hrit|GOES HRIT/EMWIN|1694.1|500000-1500000|*|*|continuous|fam=wxsat;w=5|NOAA GOES-R HRIT
+hrpt|Weather satellite HRPT (band plan)|1698.0,1702.5,1707.0|1000000-4000000|*|*|continuous|fam=wxsat;w=3|NOAA KLM user guide
+gnss|GNSS (band plan)|1164-1215,1559-1610|1000000-20000000|*|*|continuous|fam=gnss;w=1|GPS/Galileo/GLONASS/BeiDou signal plans
+fm-bc|FM broadcast|87.5-108|60000-300000|FM|*|continuous|fam=wfm;w=8|ITU-R BS.450
+fm-bc-jp|FM broadcast (Japan)|76-95|60000-300000|FM|*|continuous|fam=wfm;cc=JP;w=8|MIC Japan
+dab|DAB digital radio|174-240|1000000-2000000|wide,*|*|continuous|fam=dab;itu=1,3;w=6|ETSI EN 300 401 1.536 MHz OFDM
+dvb-t|Digital TV (DVB-T/ATSC/ISDB-T)|174-230,470-694,470-608|3000000-9000000|wide,*|*|continuous|fam=tv;w=4|ETSI EN 300 744, ATSC A/53
+am-bc|AM broadcast (band plan)|0.53-1.71|3000-20000|*|*|continuous|fam=am|ITU-R BS.560
+sw-bc|Shortwave broadcast (band plan)|5.9-6.2,7.2-7.45,9.4-9.9,11.6-12.1,13.57-13.87,15.1-15.8,17.48-17.9|3000-20000|*|*|continuous|fam=am;w=1|ITU Radio Regulations Article 5
+ism-24|2.4 GHz ISM (band plan)|2400-2483.5|50000-40000000|*|*|any|fam=ism24|ITU Radio Regulations 5.150
+nrf24|nRF24 / Enhanced ShockBurst|2400-2525|700000-3000000|2FSK,wide|1000000,2000000|burst|fam=esb;ms=0.05-1;w=3|Nordic nRF24L01+ GFSK 1/2 Mbit/s
+ant|ANT / ANT+ sensor|2457|700000-2000000|2FSK,wide|1000000|burst|fam=ant;w=5|ANT+ 2457 MHz public channel
+bt-classic|Bluetooth BR/EDR (hopping)|2402-2480|700000-2000000|2FSK,wide|1000000|burst|fam=bt;ms=0.2-3;w=2|Bluetooth Core spec GFSK 1 Msym/s
+weather-abmt|Amazon Basics Meat Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1818|burst|fam=ism|rtl_433 src/devices/abmt.c (GPL-2.0-or-later)
+weather-acurite-rain-896|Acurite 896 Rain Gauge|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+weather-acurite-th|Acurite 609TXC Temperature and Humidity Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+weather-acurite-txr|Acurite 592TXR temp/humidity|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1592-4545|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+ism-acurite-986|Acurite 986 Refrigerator / Freezer Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|714-1923|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+ism-acurite-985|Acurite/Chaney 985 Refrigerator / Freezer Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|602-1799|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+weather-acurite-606|Acurite 606TX / Technoline TX960 Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+ism-acurite-00275rm|Acurite 00275rm|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1534-4310|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+weather-acurite-590tx|Acurite 590TX Temperature with optional Humidity|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/acurite.c (GPL-2.0-or-later)
+weather-acurite-01185m|Acurite Grill/Meat Thermometer 01185M|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|344-1190|burst|fam=ism|rtl_433 src/devices/acurite_01185m.c (GPL-2.0-or-later)
+weather-alectov1|AlectoV1 Weather Sensor (Alecto WS3500 WS4500 Ventus W155/W044 |300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/alecto.c (GPL-2.0-or-later)
+remote-alps-fwb1u545-car-remote|Alps FWB1U545 Car Remote|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1000-2000|burst|fam=ism|rtl_433 src/devices/alps_fwb1u545.c (GPL-2.0-or-later)
+weather-ambient-weather|Ambient Weather F007TH|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1000-2000|burst|fam=ism|rtl_433 src/devices/ambient_weather.c (GPL-2.0-or-later)
+weather-ambientweather-tx8300|Ambient Weather TX-8300 Temperature/Humidity Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/ambientweather_tx8300.c (GPL-2.0-or-later)
+weather-ambientweather-wh31e|Ambient Weather WH31E Thermo-Hygrometer Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17857|burst|fam=ism|rtl_433 src/devices/ambientweather_wh31e.c (GPL-2.0-or-later)
+ism-apator-metra-eitn30|Apator Metra E-ITN 30 heat cost allocator|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|40000|burst|fam=ism|rtl_433 src/devices/apator_metra_eitn30.c (GPL-2.0-or-later)
+meter-apator-metra-erm30|Apator Metra E-RM 30 water meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|40000|burst|fam=ism|rtl_433 src/devices/apator_metra_erm30.c (GPL-2.0-or-later)
+meter-arad-ms-meter|Arad/Master Meter Dialog3G water utility meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|59524-119048|burst|fam=ism|rtl_433 src/devices/arad_ms_meter.c (GPL-2.0-or-later)
+weather-archos-tbh|TBH weather sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|4717|burst|fam=ism|rtl_433 src/devices/archos_tbh.c (GPL-2.0-or-later)
+ism-arexx-ml|Arexx Multilogger IP-HA90|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2404-4808|burst|fam=ism|rtl_433 src/devices/arexx_ml.c (GPL-2.0-or-later)
+remote-astrostart-2000|Astrostart 2000 Car Remote (-f 372.4M)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1174-3067|burst|fam=ism|rtl_433 src/devices/astrostart_2000.c (GPL-2.0-or-later)
+weather-atech-ws308|Atech-WS308 temperature sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|546|burst|fam=ism|rtl_433 src/devices/atech_ws308.c (GPL-2.0-or-later)
+remote-audiovox-pro-oe3b|Audiovox PRO-OE3B Car Remote (-f 303.4M)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|746-2247|burst|fam=ism|rtl_433 src/devices/audiovox_pro_oe3b.c (GPL-2.0-or-later)
+weather-auriol-aft77b2|Auriol AFT 77 B2 temperature sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|704-2000|burst|fam=ism|rtl_433 src/devices/auriol_aft77b2.c (GPL-2.0-or-later)
+weather-auriol-afw2a1|Auriol AFW2A1 temperature/humidity sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|473-1736|burst|fam=ism|rtl_433 src/devices/auriol_afw2a1.c (GPL-2.0-or-later)
+weather-auriol-ahfl|Auriol AHFL temperature/humidity sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|160-476|burst|fam=ism|rtl_433 src/devices/auriol_ahfl.c (GPL-2.0-or-later)
+ism-auriol-hg02832|Auriol HG02832|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1157-3968|burst|fam=ism|rtl_433 src/devices/auriol_hg02832.c (GPL-2.0-or-later)
+weather-auriol-hg04641a|Auriol HG04641A temperature station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|338-1020|burst|fam=ism|rtl_433 src/devices/auriol_hg04641a.c (GPL-2.0-or-later)
+meter-orion-endpoint|Orion Endpoint from Badger Meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/badger_orion_endpoint.c (GPL-2.0-or-later)
+meter-orion-endpoint-2020|Orion Endpoint from Badger Meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|200000|burst|fam=ism|rtl_433 src/devices/badger_orion_endpoint.c (GPL-2.0-or-later)
+meter-badger-orion|Badger ORION water meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/badger_water.c (GPL-2.0-or-later)
+weather-baldr-hcs528arf|Baldr HCS528ARF Pool Thermometer sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|3125|burst|fam=ism|rtl_433 src/devices/baldr_hcs528arf.c (GPL-2.0-or-later)
+weather-baldr-therm|Baldr E0666TH Thermo-Hygrometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/baldr_therm.c (GPL-2.0-or-later)
+meter-baylan-um1|Baylan water meter with UM-1 RF module (-f 868M -s 1M)|868-869|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/baylan_um1.c (GPL-2.0-or-later)
+meter-blueline|BlueLine Innovations Power Cost Monitor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|667-2000|burst|fam=ism|rtl_433 src/devices/blueline.c (GPL-2.0-or-later)
+ism-blyss|Blyss DC5-UK-WH|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/blyss.c (GPL-2.0-or-later)
+ism-bm5|bm5-v2 12V Battery Monitor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1111-4444|burst|fam=ism|rtl_433 src/devices/bm5.c (GPL-2.0-or-later)
+weather-bresser-3ch|Bresser Thermo-/Hygro-Sensor 3CH|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1333-4000|burst|fam=ism|rtl_433 src/devices/bresser_3ch.c (GPL-2.0-or-later)
+weather-bresser-5in1|Bresser Weather Center 5-in-1|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8065|burst|fam=ism|rtl_433 src/devices/bresser_5in1.c (GPL-2.0-or-later)
+weather-bresser-6in1|Bresser Weather Center 6-in-1|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8065|burst|fam=ism|rtl_433 src/devices/bresser_6in1.c (GPL-2.0-or-later)
+weather-bresser-7in1|Bresser Weather Center 7-in-1|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8065|burst|fam=ism|rtl_433 src/devices/bresser_7in1.c (GPL-2.0-or-later)
+weather-bresser-garden|Bresser SmartHome Garden soil moisture and water timer valve (B|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20000|burst|fam=ism|rtl_433 src/devices/bresser_garden.c (GPL-2.0-or-later)
+ism-bresser-leakage|Bresser water leakage|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8065|burst|fam=ism|rtl_433 src/devices/bresser_leakage.c (GPL-2.0-or-later)
+weather-bresser-lightning|Bresser lightning|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8065|burst|fam=ism|rtl_433 src/devices/bresser_lightning.c (GPL-2.0-or-later)
+weather-bresser-st1005h|Bresser Thermo-/Hygro-Sensor Explore Scientific ST1005H|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|143-400|burst|fam=ism|rtl_433 src/devices/bresser_st1005h.c (GPL-2.0-or-later)
+weather-burnhardbbq|Burnhard BBQ thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1381-4167|burst|fam=ism|rtl_433 src/devices/burnhardbbq.c (GPL-2.0-or-later)
+weather-calibeur-rf104|Calibeur RF-104 Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1316|burst|fam=ism|rtl_433 src/devices/calibeur.c (GPL-2.0-or-later)
+ism-cardin|Cardin S466-TX2|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|469-1370|burst|fam=ism|rtl_433 src/devices/cardin.c (GPL-2.0-or-later)
+alarm-cavius|Cavius smoke|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|4854|burst|fam=ism|rtl_433 src/devices/cavius.c (GPL-2.0-or-later)
+alarm-cavius-door|Cavius Door/Window sensor (-f 868.7M)|868-869|8000-250000|2FSK|2410|burst|fam=ism|rtl_433 src/devices/cavius.c (GPL-2.0-or-later)
+ism-celsia-czc1|Celsia CZC1 Thermostat|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|820|burst|fam=ism|rtl_433 src/devices/celsia_czc1.c (GPL-2.0-or-later)
+alarm-chamberlain-cwpirc|Chamberlain CWPIRC PIR Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|40000|burst|fam=ism|rtl_433 src/devices/chamberlain_cwpirc.c (GPL-2.0-or-later)
+remote-chrysler-car-remote|Chrysler Car Remote (-f 315.1M -s 920k)|300-320|800-200000|OOK|952-2857|burst|fam=ism|rtl_433 src/devices/chrysler_car_remote.c (GPL-2.0-or-later)
+meter-cmr113|Clipsal CMR113 Cent-a-meter power meter|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|687-2083|burst|fam=ism|rtl_433 src/devices/cmr113.c (GPL-2.0-or-later)
+alarm-code-alarm-frdpc2000-car|Code Alarm FRDPC2002 Car Remote|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|909-1818|burst|fam=ism|rtl_433 src/devices/code_alarm_car_remote.c (GPL-2.0-or-later)
+weather-companion-wtr001|Companion WTR001 Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|342-1366|burst|fam=ism|rtl_433 src/devices/companion_wtr001.c (GPL-2.0-or-later)
+remote-compustar-1wg3r|Compustar 1WG3R Car Remote|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|561-1412|burst|fam=ism|rtl_433 src/devices/compustar_1wg3r.c (GPL-2.0-or-later)
+remote-continental-car-remote|Continental KR5V2X Car Remote (-f 313.8M -s 1024k)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|5000-10000|burst|fam=ism|rtl_433 src/devices/continental_car_remote.c (GPL-2.0-or-later)
+key-honda-keyfob|Honda Keyfob KR5V2X/1X (-f 433.6M -s 1024k)|433.05-434.79|8000-250000|2FSK|8333-16667|burst|fam=ism|rtl_433 src/devices/continental_car_remote.c (GPL-2.0-or-later)
+ism-cotech-36-7959|Cotech 36-7959|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1000-2000|burst|fam=ism|rtl_433 src/devices/cotech_36_7959.c (GPL-2.0-or-later)
+ism-ctt-life-power-hybrid|Cellular Tracking Technologies LifeTag/PowerTag/HybridTag|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|25000|burst|fam=ism|rtl_433 src/devices/ctt_life_power_hybrid.c (GPL-2.0-or-later)
+weather-current-cost|CurrentCost Current Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|4000|burst|fam=ism|rtl_433 src/devices/current_cost.c (GPL-2.0-or-later)
+ism-danfoss-cfr|Danfoss CFR Thermostat|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/danfoss.c (GPL-2.0-or-later)
+ism-deltadore-x3d|DeltaDore X3D devices|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|40000|burst|fam=ism|rtl_433 src/devices/deltadore_x3d.c (GPL-2.0-or-later)
+weather-digitech-xc0324|Digitech XC-0324 / AmbientWeather FT005TH temp/hum sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|658-1923|burst|fam=ism|rtl_433 src/devices/digitech_xc0324.c (GPL-2.0-or-later)
+remote-directv|DirecTV RC66RX Remote Control|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1667|burst|fam=ism|rtl_433 src/devices/directv.c (GPL-2.0-or-later)
+alarm-dsc-security|DSC Security Contact|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2000|burst|fam=ism|rtl_433 src/devices/dsc.c (GPL-2.0-or-later)
+alarm-dsc-security-ws4945|DSC Security Contact (WS4945)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|933|burst|fam=ism|rtl_433 src/devices/dsc.c (GPL-2.0-or-later)
+remote-eberle-instat868r1|Eberle Instat 868r1 floor heating thermostat remote|868-869|8000-250000|2FSK|2500|burst|fam=ism|rtl_433 src/devices/eberle_instat868r1.c (GPL-2.0-or-later)
+ism-ec3k|Voltcraft EnergyCount 3000 (ec3k)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20000|burst|fam=ism|rtl_433 src/devices/ec3k.c (GPL-2.0-or-later)
+remote-ecodhome|EcoDHOME Smart Socket and MCEE Solar monitor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|4000|burst|fam=ism|rtl_433 src/devices/ecodhome.c (GPL-2.0-or-later)
+ism-ecoeye|Eco-Eye solar PV/grid current monitor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|5000|burst|fam=ism|rtl_433 src/devices/ecoeye.c (GPL-2.0-or-later)
+ism-ecowitt|Ecowitt Wireless Outdoor Thermometer WH53/WH0280/WH0281A|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|505-2000|burst|fam=ism|rtl_433 src/devices/ecowitt.c (GPL-2.0-or-later)
+meter-efergy-e2-classic|Efergy e2 classic|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|5000-15625|burst|fam=ism|rtl_433 src/devices/efergy_e2_classic.c (GPL-2.0-or-later)
+meter-efergy-optical|Efergy Optical|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|5000-15625|burst|fam=ism|rtl_433 src/devices/efergy_optical.c (GPL-2.0-or-later)
+weather-eurochron-efth800|Eurochron EFTH-800 temperature and humidity sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1333-4000|burst|fam=ism|rtl_433 src/devices/efth800.c (GPL-2.0-or-later)
+remote-elero|Elero bidirectional blinds/awning remote (Silent Gliss and othe|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|76923|burst|fam=ism|rtl_433 src/devices/elero.c (GPL-2.0-or-later)
+ism-elsner-solexa|Elsner Solexa 230V|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|45455-90909|burst|fam=ism|rtl_433 src/devices/elsner_solexa.c (GPL-2.0-or-later)
+meter-elster-power-meter|Elster/Honeywell R2S/REXU power meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17857-35714|burst|fam=ism|rtl_433 src/devices/elster_power_meter.c (GPL-2.0-or-later)
+meter-elster-power-meter2|Elster/Honeywell R2S/REXU power meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|142857|burst|fam=ism|rtl_433 src/devices/elster_power_meter.c (GPL-2.0-or-later)
+ism-emax|Emax W6|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|11111|burst|fam=ism|rtl_433 src/devices/emax.c (GPL-2.0-or-later)
+ism-emos-e6016|EMOS E6016 weatherstation with DCF77|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|929-3571|burst|fam=ism|rtl_433 src/devices/emos_e6016.c (GPL-2.0-or-later)
+weather-emos-e6016-rain|EMOS E6016 rain gauge|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|909-3333|burst|fam=ism|rtl_433 src/devices/emos_e6016_rain.c (GPL-2.0-or-later)
+weather-en2058|EN2058 four probe temperature sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/en2058.c (GPL-2.0-or-later)
+meter-ert-idm|ERT Interval Data Message (IDM)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|16667-33333|burst|fam=ism|rtl_433 src/devices/ert_idm.c (GPL-2.0-or-later)
+meter-ert-netidm|ERT Interval Data Message (IDM) for Net Meters|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|16667-33333|burst|fam=ism|rtl_433 src/devices/ert_idm.c (GPL-2.0-or-later)
+meter-ert-scm|ERT Standard Consumption Message (SCM)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|16667-33333|burst|fam=ism|rtl_433 src/devices/ert_scm.c (GPL-2.0-or-later)
+meter-esic-emt7110|ESIC EMT7110 power meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/esic_emt7110.c (GPL-2.0-or-later)
+ism-esperanza-ews|Esperanza EWS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/esperanza_ews.c (GPL-2.0-or-later)
+weather-esun-en2053|Esun EN2053 two-channel BBQ thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|331-977|burst|fam=ism|rtl_433 src/devices/esun_en2053.c (GPL-2.0-or-later)
+ism-fineoffset-wh2|Fine Offset Electronics|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/fineoffset.c (GPL-2.0-or-later)
+ism-fineoffset-wh25|Fine Offset Electronics|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset.c (GPL-2.0-or-later)
+ism-fineoffset-wh51|Fine Offset Electronics/Ecowitt WH51|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset.c (GPL-2.0-or-later)
+ism-fineoffset-wh0530|Fine Offset Electronics|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|504-1984|burst|fam=ism|rtl_433 src/devices/fineoffset.c (GPL-2.0-or-later)
+weather-fineoffset-wh1050|Fine Offset WH1050 Weather Station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|484-1838|burst|fam=ism|rtl_433 src/devices/fineoffset_wh1050.c (GPL-2.0-or-later)
+weather-tfa-303151|TFA 30.3151 Weather Station|300-320|8000-250000|2FSK|16667|burst|fam=ism|rtl_433 src/devices/fineoffset_wh1050.c (GPL-2.0-or-later)
+weather-fineoffset-wh1080|Fine Offset Electronics WH1080/WH3080 Weather Station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|484-1838|burst|fam=ism|rtl_433 src/devices/fineoffset_wh1080.c (GPL-2.0-or-later)
+weather-fineoffset-wh1080-fsk|Fine Offset Electronics WH1080/WH3080 Weather Station (FSK)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wh1080.c (GPL-2.0-or-later)
+weather-fineoffset-wh31l|Ambient Weather WH31L (FineOffset WH57) Lightning-Strike sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17857|burst|fam=ism|rtl_433 src/devices/fineoffset_wh31l.c (GPL-2.0-or-later)
+weather-fineoffset-wh43|Fine Offset Electronics WH43 air quality sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wh43.c (GPL-2.0-or-later)
+weather-fineoffset-wh45|Fine Offset Electronics WH45 air quality sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wh45.c (GPL-2.0-or-later)
+weather-fineoffset-wh46|Fine Offset Electronics WH46 air quality sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wh46.c (GPL-2.0-or-later)
+weather-fineoffset-wh52|Fine Offset Electronics / Ecowitt WH52 Soil Moisture/Temperatur|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wh52.c (GPL-2.0-or-later)
+alarm-fineoffset-wh55|Fine Offset / Ecowitt WH55 water leak sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|16667|burst|fam=ism|rtl_433 src/devices/fineoffset_wh55.c (GPL-2.0-or-later)
+ism-fineoffset-wn34|Fine Offset Electronics WN34S/L/D|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_wn34.c (GPL-2.0-or-later)
+weather-fineoffset-ws80|Fine Offset Electronics WS80 weather station|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_ws80.c (GPL-2.0-or-later)
+weather-fineoffset-ws85|Fine Offset Electronics WS85 weather station|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_ws85.c (GPL-2.0-or-later)
+weather-fineoffset-ws90|Fine Offset Electronics WS90 weather station|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/fineoffset_ws90.c (GPL-2.0-or-later)
+weather-florabest|Florabest FB-TH-1 BBQ Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/florabest.c (GPL-2.0-or-later)
+ism-flowis|Flowis flow meters|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/flowis.c (GPL-2.0-or-later)
+weather-forever-young-rth11|Forever Young RTH11 temperature and humidity sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2404|burst|fam=ism|rtl_433 src/devices/forever_young_rth11.c (GPL-2.0-or-later)
+remote-fsl-scoreboard|FSL Cricket Scoreboard Controller|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1894|burst|fam=ism|rtl_433 src/devices/fsl_scoreboard.c (GPL-2.0-or-later)
+weather-ft004b|FT-004-B Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|171-511|burst|fam=ism|rtl_433 src/devices/ft004b.c (GPL-2.0-or-later)
+ism-funkbus-remote|Funkbus / Instafunk (Berker|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|667-2000|burst|fam=ism|rtl_433 src/devices/funkbus.c (GPL-2.0-or-later)
+alarm-gangqi|GangQi alarm system remotes|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|588-2000|burst|fam=ism|rtl_433 src/devices/gangqi.c (GPL-2.0-or-later)
+weather-gasmate-ba1008|Gasmate BA1008 meat thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|454-1866|burst|fam=ism|rtl_433 src/devices/gasmate_ba1008.c (GPL-2.0-or-later)
+ism-ge-coloreffects|GE Color Effects|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/ge_coloreffects.c (GPL-2.0-or-later)
+weather-geevon-tx16|Geevon TX16-3 outdoor sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1333-4000|burst|fam=ism|rtl_433 src/devices/geevon.c (GPL-2.0-or-later)
+weather-geevon-tx19|Geevon TX19-1 outdoor sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1333-4000|burst|fam=ism|rtl_433 src/devices/geevon_tx19.c (GPL-2.0-or-later)
+alarm-generic-motion|Generic wireless motion sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|409-1126|burst|fam=ism|rtl_433 src/devices/generic_motion.c (GPL-2.0-or-later)
+remote-generic-remote|Generic Remote SC226x EV1527|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|535-2155|burst|fam=ism|rtl_433 src/devices/generic_remote.c (GPL-2.0-or-later)
+weather-generic-temperature-sen|Generic temperature sensor 1|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/generic_temperature_sensor.c (GPL-2.0-or-later)
+meter-geo-minim|GEO minim+ energy monitor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|41667|burst|fam=ism|rtl_433 src/devices/geo_minim.c (GPL-2.0-or-later)
+remote-gm-car-remote|GM ABO1502T Car Remote (-f 314.9M)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1250-3333|burst|fam=ism|rtl_433 src/devices/gm_car_remote.c (GPL-2.0-or-later)
+alarm-govee|Govee Water Leak Detector H5054|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|725-2273|burst|fam=ism|rtl_433 src/devices/govee.c (GPL-2.0-or-later)
+alarm-govee-h5054|Govee Water Leak Detector H5054|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|725-2273|burst|fam=ism|rtl_433 src/devices/govee.c (GPL-2.0-or-later)
+alarm-govee-h5059|Govee Water Leak Detector H5059|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/govee_h5059.c (GPL-2.0-or-later)
+ism-govee-h5112|Govee H5112 Dual-Probe Thermometer|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/govee_h5112.c (GPL-2.0-or-later)
+weather-govee-h5310|Govee Pool/Spa Thermometer H5310|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/govee_h5310.c (GPL-2.0-or-later)
+meter-gridstream96|Landis & Gyr Gridstream Power Meters 9.6k|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/gridstream.c (GPL-2.0-or-later)
+meter-gridstream192|Landis & Gyr Gridstream Power Meters 19.2k|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/gridstream.c (GPL-2.0-or-later)
+meter-gridstream384|Landis & Gyr Gridstream Power Meters 38.4k|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|45455|burst|fam=ism|rtl_433 src/devices/gridstream.c (GPL-2.0-or-later)
+ism-grill-thermometer|RF-T0912 Grill Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1012-3968|burst|fam=ism|rtl_433 src/devices/grill_thermometer.c (GPL-2.0-or-later)
+ism-gt-tmbbq05|Globaltronics QUIGG GT-TMBBQ-05|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/gt_tmbbq05.c (GPL-2.0-or-later)
+weather-gt-wt-02|Globaltronics GT-WT-02 Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|133-400|burst|fam=ism|rtl_433 src/devices/gt_wt_02.c (GPL-2.0-or-later)
+weather-gt-wt-03|Globaltronics GT-WT-03 Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1135-3906|burst|fam=ism|rtl_433 src/devices/gt_wt_03.c (GPL-2.0-or-later)
+key-hcs200|Microchip HCS200/HCS300 KeeLoq Hopping Encoder based remotes|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|876-2703|burst|fam=ism|rtl_433 src/devices/hcs200.c (GPL-2.0-or-later)
+key-hcs200-fsk|Microchip HCS200/HCS300 KeeLoq Hopping Encoder based remotes (F|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|876-2703|burst|fam=ism|rtl_433 src/devices/hcs200.c (GPL-2.0-or-later)
+key-hcs361-txwak-0-bsel-0|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|833-2500|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs361-txwak-0-bsel-1|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs361-txwak-1-bsel-0|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs361-txwak-1-bsel-1|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|3333-10000|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs361-vpwm-1-bsel-0|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|833-2500|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs361-vpwm-1-bsel-1|Microchip HCS361 KeeLoq Hopping Encoder based remotes (-f 315.1|300-320|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/hcs361.c (GPL-2.0-or-later)
+key-hcs362-pwm|Microchip HCS362 KeeLoq PWM|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/hcs362.c (GPL-2.0-or-later)
+key-hcs362-mc|Microchip HCS362 KeeLoq MC|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4673|burst|fam=ism|rtl_433 src/devices/hcs362.c (GPL-2.0-or-later)
+weather-hideki-ts04|HIDEKI TS04 Temperature|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|641-1923|burst|fam=ism|rtl_433 src/devices/hideki.c (GPL-2.0-or-later)
+weather-holman-ws5029pcm|AOK Weather Station rebrand Holman Industries iWeather WS5029|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/holman_ws5029.c (GPL-2.0-or-later)
+weather-holman-ws5029pwm|Holman Industries iWeather WS5029 weather station (older PWM)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|683-2049|burst|fam=ism|rtl_433 src/devices/holman_ws5029.c (GPL-2.0-or-later)
+weather-holman-ws5029pwm-ook|Holman Industries iWeather WS5029 weather station (older PWM|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|683-2049|burst|fam=ism|rtl_433 src/devices/holman_ws5029.c (GPL-2.0-or-later)
+ism-homelead-hg9901|Homelead HG9901 (Geevon|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|602-2315|burst|fam=ism|rtl_433 src/devices/homelead_hg9901.c (GPL-2.0-or-later)
+alarm-honeywell|Honeywell Door/Window Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|7353|burst|fam=ism|rtl_433 src/devices/honeywell.c (GPL-2.0-or-later)
+ism-honeywell-cm921|Honeywell CM921 Wireless Programmable Room Thermostat|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/honeywell_cm921.c (GPL-2.0-or-later)
+ism-honeywell-wdb|Honeywell ActivLink|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1942-5714|burst|fam=ism|rtl_433 src/devices/honeywell_wdb.c (GPL-2.0-or-later)
+ism-honeywell-wdb-fsk|Honeywell ActivLink|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2083-6250|burst|fam=ism|rtl_433 src/devices/honeywell_wdb.c (GPL-2.0-or-later)
+remote-ht680|HT680 Remote control|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1250-5000|burst|fam=ism|rtl_433 src/devices/ht680.c (GPL-2.0-or-later)
+ism-ibis-beacon|IBIS beacon|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|16667-33333|burst|fam=ism|rtl_433 src/devices/ibis_beacon.c (GPL-2.0-or-later)
+meter-ikea-sparsnas|IKEA Sparsnas Energy Meter Monitor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|37037|burst|fam=ism|rtl_433 src/devices/ikea_sparsnas.c (GPL-2.0-or-later)
+ism-infactory|inFactory|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/infactory.c (GPL-2.0-or-later)
+weather-inkbird-ith20r|Inkbird ITH-20R temperature humidity sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/inkbird_ith20r.c (GPL-2.0-or-later)
+ism-insteon|Insteon|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9091|burst|fam=ism|rtl_433 src/devices/insteon.c (GPL-2.0-or-later)
+alarm-interlogix|Interlogix GE UTC Security Devices|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2732-8197|burst|fam=ism|rtl_433 src/devices/interlogix.c (GPL-2.0-or-later)
+alarm-jasco|Jasco/GE Choice Alert Security Devices|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4000|burst|fam=ism|rtl_433 src/devices/jasco.c (GPL-2.0-or-later)
+weather-kedsum|Kedsum Temperature & Humidity Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/kedsum.c (GPL-2.0-or-later)
+alarm-kerui|Kerui PIR / Contact Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|725-2381|burst|fam=ism|rtl_433 src/devices/kerui.c (GPL-2.0-or-later)
+weather-lacrossetx|LaCrosse TX Temperature / Humidity Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|513-1818|burst|fam=ism|rtl_433 src/devices/lacrosse.c (GPL-2.0-or-later)
+weather-lacrosse-breezepro|LaCrosse Technology View LTV-WSDTH01 Breeze Pro Wind Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9346|burst|fam=ism|rtl_433 src/devices/lacrosse_breezepro.c (GPL-2.0-or-later)
+ism-lacrosse-r1|LaCrosse Technology View LTV-R1|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/lacrosse_r1.c (GPL-2.0-or-later)
+weather-lacrosse-th3|LaCrosse Technology View LTV-TH Thermo/Hygro Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/lacrosse_th3.c (GPL-2.0-or-later)
+ism-lacrosse-tx141x|LaCrosse TX141-Bv2|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1600-4808|burst|fam=ism|rtl_433 src/devices/lacrosse_tx141x.c (GPL-2.0-or-later)
+ism-lacrosse-tx22uit|LaCrosse Technology TX22U-IT|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8621|burst|fam=ism|rtl_433 src/devices/lacrosse_tx22uit.c (GPL-2.0-or-later)
+ism-lacrosse-tx22uit-ook|LaCrosse Technology TX22U-IT (OOK)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|8333|burst|fam=ism|rtl_433 src/devices/lacrosse_tx22uit.c (GPL-2.0-or-later)
+ism-lacrosse-tx31u|LaCrosse TX31U-IT|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8621|burst|fam=ism|rtl_433 src/devices/lacrosse_tx31u.c (GPL-2.0-or-later)
+weather-lacrosse-tx34|LaCrosse TX34-IT rain gauge|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/lacrosse_tx34.c (GPL-2.0-or-later)
+ism-lacrosse-tx29|LaCrosse TX29IT|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|18182|burst|fam=ism|rtl_433 src/devices/lacrosse_tx35.c (GPL-2.0-or-later)
+ism-lacrosse-tx35|LaCrosse TX35DTH-IT|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9524|burst|fam=ism|rtl_433 src/devices/lacrosse_tx35.c (GPL-2.0-or-later)
+weather-lacrosse-wr1|LaCrosse Technology View LTV-WR1 Multi Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/lacrosse_wr1.c (GPL-2.0-or-later)
+weather-lacrosse-ws6868-tx232th|LaCrosse WS6868 TX232TH-LCD temperature/humidity sensor|868-869|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/lacrosse_ws6868.c (GPL-2.0-or-later)
+weather-lacrosse-ws6868-tx231rw|LaCrosse WS6868 TX231RW wind/rain sensor|868-869|8000-250000|2FSK|17241|burst|fam=ism|rtl_433 src/devices/lacrosse_ws6868.c (GPL-2.0-or-later)
+weather-lacrosse-ws7000|LaCrosse/ELV/Conrad WS7000/WS2500 weather sensors|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|833-2500|burst|fam=ism|rtl_433 src/devices/lacrosse_ws7000.c (GPL-2.0-or-later)
+weather-lacrossews|LaCrosse WS-2310 / WS-3600 Weather Station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|546-2717|burst|fam=ism|rtl_433 src/devices/lacrossews.c (GPL-2.0-or-later)
+ism-m-bus-mode-c-t|Wireless M-Bus|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/m_bus.c (GPL-2.0-or-later)
+ism-m-bus-mode-c-t-downlink|Wireless M-Bus|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|32768|burst|fam=ism|rtl_433 src/devices/m_bus.c (GPL-2.0-or-later)
+ism-m-bus-mode-s|Wireless M-Bus|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|32768|burst|fam=ism|rtl_433 src/devices/m_bus.c (GPL-2.0-or-later)
+meter-radian|RADIAN/RADIAN0 meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2404|burst|fam=ism|rtl_433 src/devices/m_bus.c (GPL-2.0-or-later)
+remote-malibu-surfband|Malibu Boats Surf Band remote|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1200|burst|fam=ism|rtl_433 src/devices/malibu_surfband.c (GPL-2.0-or-later)
+ism-marlec-solar|Marlec Solar iBoost+ sensors|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|50000|burst|fam=ism|rtl_433 src/devices/marlec_solar.c (GPL-2.0-or-later)
+remote-martec-mplcd|Martec MPLCD Ceiling Fan Remote|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1064-3425|burst|fam=ism|rtl_433 src/devices/martec_mplcd.c (GPL-2.0-or-later)
+ism-maverick-et73|Maverick ET73|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|323-952|burst|fam=ism|rtl_433 src/devices/maverick_et73.c (GPL-2.0-or-later)
+weather-maverick-et73x|Maverick ET-732/733 BBQ Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2174-4348|burst|fam=ism|rtl_433 src/devices/maverick_et73x.c (GPL-2.0-or-later)
+weather-maverick-xr30|Maverick XR-30 BBQ Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2778|burst|fam=ism|rtl_433 src/devices/maverick_xr30.c (GPL-2.0-or-later)
+weather-maverick-xr50|Maverick XR-50 BBQ Sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9346|burst|fam=ism|rtl_433 src/devices/maverick_xr50.c (GPL-2.0-or-later)
+remote-mcpower-kinetic|McPower Kinetic battery-less wall switch|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/mcpower_kinetic.c (GPL-2.0-or-later)
+remote-six-sc-two-car-remote|MIC 6SC2 Car Remote (-f 315.1M)|300-320|800-200000|OOK|2000-4000|burst|fam=ism|rtl_433 src/devices/mic6sc2_car_remote.c (GPL-2.0-or-later)
+weather-missil-ml0757|Missil ML0757 weather station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|342-1026|burst|fam=ism|rtl_433 src/devices/missil_ml0757.c (GPL-2.0-or-later)
+meter-mueller-hotrod|Mueller Hot Rod water meter|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/mueller_hotrod.c (GPL-2.0-or-later)
+ism-neptune-r900|Neptune R900 flow meters|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|33333|burst|fam=ism|rtl_433 src/devices/neptune_r900.c (GPL-2.0-or-later)
+weather-netatmo-thw|NetAtmo temp/hum and wind sensors|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|117647|burst|fam=ism|rtl_433 src/devices/netatmo_thw.c (GPL-2.0-or-later)
+ism-nexa|Nexa|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|637-3704|burst|fam=ism|rtl_433 src/devices/nexa.c (GPL-2.0-or-later)
+ism-nexus|Nexus|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/nexus.c (GPL-2.0-or-later)
+ism-nexus-sauna|Nexus|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/nexus.c (GPL-2.0-or-later)
+ism-norgo|Norgo NGE101|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|686-2058|burst|fam=ism|rtl_433 src/devices/norgo.c (GPL-2.0-or-later)
+ism-oil-smart|Oil Ultrasonic SMART FSK|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2000|burst|fam=ism|rtl_433 src/devices/oil_smart.c (GPL-2.0-or-later)
+ism-oil-standard|Oil Ultrasonic STANDARD FSK|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2000|burst|fam=ism|rtl_433 src/devices/oil_standard.c (GPL-2.0-or-later)
+ism-oil-standard-ask|Oil Ultrasonic STANDARD ASK|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2000|burst|fam=ism|rtl_433 src/devices/oil_standard.c (GPL-2.0-or-later)
+ism-oil-watchman|Watchman Sonic / Apollo Ultrasonic / Beckett Rocket oil tank mo|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1000|burst|fam=ism|rtl_433 src/devices/oil_watchman.c (GPL-2.0-or-later)
+ism-oil-watchman-advanced|Watchman Sonic Advanced / Plus|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2000|burst|fam=ism|rtl_433 src/devices/oil_watchman_advanced.c (GPL-2.0-or-later)
+alarm-olympia-9571|Olympia Protect 9571 alarm system sensors|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2732|burst|fam=ism|rtl_433 src/devices/olympia_9571.c (GPL-2.0-or-later)
+ism-omni|Custom Omni Multisensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/omni.c (GPL-2.0-or-later)
+key-opel-mokka|Opel Mokka Car Key|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|5000-10000|burst|fam=ism|rtl_433 src/devices/opel_mokka.c (GPL-2.0-or-later)
+weather-opus-xt300|Opus/Imagintronix XT300 Soil Moisture|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|678-1838|burst|fam=ism|rtl_433 src/devices/opus_xt300.c (GPL-2.0-or-later)
+weather-oregon-scientific|Oregon Scientific Weather Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1136-2273|burst|fam=ism|rtl_433 src/devices/oregon_scientific.c (GPL-2.0-or-later)
+weather-oregon-scientific-wmr50|Oregon Scientific WMR500 weather station|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/oregon_scientific_wmr500.c (GPL-2.0-or-later)
+ism-oria-wa150km|Oria WA150KM freezer and fridge thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2041|burst|fam=ism|rtl_433 src/devices/oria_wa150km.c (GPL-2.0-or-later)
+alarm-paradox-magellan|Paradox Magellan security sensors|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1667-5000|burst|fam=ism|rtl_433 src/devices/paradox_magellan.c (GPL-2.0-or-later)
+weather-philips-aj3650|Philips outdoor temperature sensor (type AJ3650)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|125-500|burst|fam=ism|rtl_433 src/devices/philips_aj3650.c (GPL-2.0-or-later)
+weather-philips-aj7010|Philips outdoor temperature sensor (type AJ7010)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|125-500|burst|fam=ism|rtl_433 src/devices/philips_aj7010.c (GPL-2.0-or-later)
+meter-power-smart|Power Smart blind remotes|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4444|burst|fam=ism|rtl_433 src/devices/power_smart.c (GPL-2.0-or-later)
+remote-proflame2|SmartFire Proflame 2 remote control|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2398|burst|fam=ism|rtl_433 src/devices/proflame2.c (GPL-2.0-or-later)
+remote-proove|Proove / Nexa / KlikAanKlikUit Wireless Switch|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|637-3704|burst|fam=ism|rtl_433 src/devices/proove.c (GPL-2.0-or-later)
+ism-quhwa|Quhwa|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|699-2778|burst|fam=ism|rtl_433 src/devices/quhwa.c (GPL-2.0-or-later)
+ism-radiohead-ask|Radiohead ASK|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2000|burst|fam=ism|rtl_433 src/devices/radiohead_ask.c (GPL-2.0-or-later)
+weather-sensible-living|Sensible Living Mini-Plant Moisture Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1000|burst|fam=ism|rtl_433 src/devices/radiohead_ask.c (GPL-2.0-or-later)
+weather-rainpoint|RainPoint soil temperature and moisture sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2000|burst|fam=ism|rtl_433 src/devices/rainpoint.c (GPL-2.0-or-later)
+weather-rainpoint-hcs012arf|RainPoint HCS012ARF Rain Gauge sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|3125|burst|fam=ism|rtl_433 src/devices/rainpoint_hcs012arf.c (GPL-2.0-or-later)
+remote-regency-fan|Regency Ceiling Fan Remote (-f 303.75M to 303.96M)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|643-1724|burst|fam=ism|rtl_433 src/devices/regency_fan.c (GPL-2.0-or-later)
+meter-revolt-nc5462|Revolt NC-5642 Energy Meter|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1923-5000|burst|fam=ism|rtl_433 src/devices/revolt_nc5462.c (GPL-2.0-or-later)
+meter-revolt-zx7717|Revolt ZX-7717 power meter|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1613-3226|burst|fam=ism|rtl_433 src/devices/revolt_zx7717.c (GPL-2.0-or-later)
+ism-rfm69-lowpowerlab-moteino|RFM69 LowPowerLab Moteino board (-s 1000k)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|55556|burst|fam=ism|rtl_433 src/devices/rfm69_lowpowerlab_moteino.c (GPL-2.0-or-later)
+ism-rfxmeter|RfxMeter|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/rfxmeter.c (GPL-2.0-or-later)
+ism-risco-agility|Risco 2 Way Agility protocol|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|5714|burst|fam=ism|rtl_433 src/devices/risco_agility.c (GPL-2.0-or-later)
+remote-rojaflex|RojaFlex shutter and remote devices|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/rojaflex.c (GPL-2.0-or-later)
+ism-rosstech-dcu706|Rosstech Digital Control Unit DCU-706/Sundance/Jacuzzi|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|5000|burst|fam=ism|rtl_433 src/devices/rosstech_dcu706.c (GPL-2.0-or-later)
+ism-rubicson|Rubicson|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/rubicson.c (GPL-2.0-or-later)
+ism-rubicson-48659|Rubicson 48659 Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|352-1064|burst|fam=ism|rtl_433 src/devices/rubicson_48659.c (GPL-2.0-or-later)
+weather-rubicson-pool-48942|Rubicson Pool Thermometer 48942|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1316-3571|burst|fam=ism|rtl_433 src/devices/rubicson_pool_48942.c (GPL-2.0-or-later)
+ism-s3318p|Conrad S3318P|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|175-526|burst|fam=ism|rtl_433 src/devices/s3318p.c (GPL-2.0-or-later)
+ism-sainlogic-sa8|Sainlogic SA8|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|5000|burst|fam=ism|rtl_433 src/devices/sainlogic_sa8.c (GPL-2.0-or-later)
+weather-schou-72543-rain|Schou 72543 Day Rain Gauge|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|274-1029|burst|fam=ism|rtl_433 src/devices/schou_72543_rain.c (GPL-2.0-or-later)
+tpms-schraeder|Schrader TPMS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4167-8333|burst|fam=ism|rtl_433 src/devices/schraeder.c (GPL-2.0-or-later)
+tpms-schrader-eg53ma4|Schrader TPMS EG53MA4|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4065-8130|burst|fam=ism|rtl_433 src/devices/schraeder.c (GPL-2.0-or-later)
+tpms-schrader-smd3ma4|Schrader TPMS SMD3MA4 (Subaru)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|8333|burst|fam=ism|rtl_433 src/devices/schraeder.c (GPL-2.0-or-later)
+tpms-schrader-nis315g3|Schrader TPMS MRXNIS315G3|300-320|800-200000|OOK|8333|burst|fam=ism|rtl_433 src/devices/schraeder.c (GPL-2.0-or-later)
+tpms-schrader-mrxbc5a4|Schrader TPMS MRXBC5A4 (BMW)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4065-8130|burst|fam=ism|rtl_433 src/devices/schraeder.c (GPL-2.0-or-later)
+ism-scmplus|Standard Consumption Message Plus (SCMplus)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|16667-33333|burst|fam=ism|rtl_433 src/devices/scmplus.c (GPL-2.0-or-later)
+key-secplus-v1|Security+ (Keyfob)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|2000|burst|fam=ism|rtl_433 src/devices/secplus_v1.c (GPL-2.0-or-later)
+key-secplus-v2|Security+ 2.0 (Keyfob)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4000|burst|fam=ism|rtl_433 src/devices/secplus_v2.c (GPL-2.0-or-later)
+weather-sharp-spc775|Sharp SPC775 weather station|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|1538-4444|burst|fam=ism|rtl_433 src/devices/sharp_spc775.c (GPL-2.0-or-later)
+weather-shenzhen-wale-wl-th6r|Shenzhen Wale WL-TH6R Temperature & Humidity Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1031-2740|burst|fam=ism|rtl_433 src/devices/shenzhen_wale_wl_th6r.c (GPL-2.0-or-later)
+remote-siemens-5wy72xx-car-remo|Siemens 5WY72XX Car Remote (-f 315.1M)|300-320|800-200000|OOK|2273-4545|burst|fam=ism|rtl_433 src/devices/siemens_5wy72xx.c (GPL-2.0-or-later)
+ism-silver-spring-mesh|Silver Spring Networks mesh endpoint (-s 1600k)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|100000|burst|fam=ism|rtl_433 src/devices/silver_spring_mesh.c (GPL-2.0-or-later)
+remote-silvercrest|Silvercrest Remote Control|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|992-3788|burst|fam=ism|rtl_433 src/devices/silvercrest.c (GPL-2.0-or-later)
+alarm-ss-sensor|SimpliSafe Home Security System (May require disabling automati|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|667-2000|burst|fam=ism|rtl_433 src/devices/simplisafe.c (GPL-2.0-or-later)
+alarm-simplisafe-gen3|SimpliSafe Gen 3 Home Security System|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|4808|burst|fam=ism|rtl_433 src/devices/simplisafe_gen3.c (GPL-2.0-or-later)
+ism-solight-te44|Solight TE44/TE66|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|344-1029|burst|fam=ism|rtl_433 src/devices/solight_te44.c (GPL-2.0-or-later)
+ism-somfy-iohc|Somfy io-homecontrol|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/somfy_iohc.c (GPL-2.0-or-later)
+ism-somfy-rts|Somfy RTS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1656|burst|fam=ism|rtl_433 src/devices/somfy_rts.c (GPL-2.0-or-later)
+weather-springfield|Springfield Temperature and Soil Moisture|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/springfield.c (GPL-2.0-or-later)
+weather-srsmith-pool-srs-2c-tx|SRSmith Pool Light Remote Control SRS-2C-TX (-f 915M)|902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/srsmith_pool_srs_2c_tx.c (GPL-2.0-or-later)
+tpms-steelmate|Steelmate TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000-20000|burst|fam=ism|rtl_433 src/devices/steelmate.c (GPL-2.0-or-later)
+weather-telldus-ft0385r|Telldus weather station FT0385R sensors|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1000-2000|burst|fam=ism|rtl_433 src/devices/telldus_ft0385r.c (GPL-2.0-or-later)
+weather-tfa-14-1504-v2|TFA Dostmann 14.1504.V2 Radio-controlled grill and meat thermom|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2778|burst|fam=ism|rtl_433 src/devices/tfa_14_1504_v2.c (GPL-2.0-or-later)
+weather-tfa-303196|TFA Dostmann 30.3196 T/H outdoor sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|2041-4082|burst|fam=ism|rtl_433 src/devices/tfa_30_3196.c (GPL-2.0-or-later)
+weather-tfa-30-3221|TFA Dostmann 30.3221.02 T/H Outdoor Sensor (also 30.3249.02)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1399-4255|burst|fam=ism|rtl_433 src/devices/tfa_30_3221.c (GPL-2.0-or-later)
+ism-tfa-30-390x|TFA Dostmann 30.390X T/H sensors series|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|16393|burst|fam=ism|rtl_433 src/devices/tfa_30_390x.c (GPL-2.0-or-later)
+weather-tfa-drop-303233|TFA Drop Rain Gauge 30.3233.01|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1307-3922|burst|fam=ism|rtl_433 src/devices/tfa_drop_30.3233.c (GPL-2.0-or-later)
+weather-tfa-marbella|TFA Marbella Pool Thermometer|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9524|burst|fam=ism|rtl_433 src/devices/tfa_marbella.c (GPL-2.0-or-later)
+weather-tfa-pool-thermometer|TFA pool temperature sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|152-500|burst|fam=ism|rtl_433 src/devices/tfa_pool_thermometer.c (GPL-2.0-or-later)
+ism-tfa-twin-plus-303049|TFA-Twin-Plus-30.3049|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/tfa_twin_plus_30.3049.c (GPL-2.0-or-later)
+ism-thermopro-tp11|Thermopro TP11 Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/thermopro_tp11.c (GPL-2.0-or-later)
+ism-thermopro-tp12|ThermoPro TP08/TP12/TP20 thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|500-2000|burst|fam=ism|rtl_433 src/devices/thermopro_tp12.c (GPL-2.0-or-later)
+ism-thermopro-tp211b|ThermoPro TP211B Thermometer|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9524|burst|fam=ism|rtl_433 src/devices/thermopro_tp211b.c (GPL-2.0-or-later)
+weather-thermopro-tp28b|ThermoPro TP28b Super Long Range Wireless Meat Thermometer for |300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9524|burst|fam=ism|rtl_433 src/devices/thermopro_tp28b.c (GPL-2.0-or-later)
+weather-thermopro-tp828b|ThermoPro Meat Thermometers|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9804|burst|fam=ism|rtl_433 src/devices/thermopro_tp82xb.c (GPL-2.0-or-later)
+weather-thermopro-tp829b|ThermoPro Meat Thermometers|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9804|burst|fam=ism|rtl_433 src/devices/thermopro_tp82xb.c (GPL-2.0-or-later)
+weather-thermopro-tp86xb|ThermoPro TempSpike XR TP862b / TP863b Wireless Dual-Probe Meat|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615|burst|fam=ism|rtl_433 src/devices/thermopro_tp86xb.c (GPL-2.0-or-later)
+ism-thermopro-tx7b|ThermoPro TX-7B Outdoor Thermometer Hygrometer|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9259|burst|fam=ism|rtl_433 src/devices/thermopro_tx7b.c (GPL-2.0-or-later)
+weather-thermor|Thermor DG950 weather station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|360-1471|burst|fam=ism|rtl_433 src/devices/thermor.c (GPL-2.0-or-later)
+weather-thermor-a6n-132tx|Thermor A6N 132TX temperature sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/thermor_a6n_132tx.c (GPL-2.0-or-later)
+tpms-tpms-abarth124|Abarth 124 Spider and Shenzhen EGQ Q85 TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_abarth124.c (GPL-2.0-or-later)
+tpms-tpms-airpuxem|Airpuxem TPMS TYH11_EU6_ZQ|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_airpuxem.c (GPL-2.0-or-later)
+tpms-tpms-ave|AVE TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/tpms_ave.c (GPL-2.0-or-later)
+tpms-tpms-bmw|BMW Gen4-Gen5 TPMS and Audi TPMS Pressure Alert|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|40000|burst|fam=ism|rtl_433 src/devices/tpms_bmw.c (GPL-2.0-or-later)
+tpms-tpms-bmwg3|BMW Gen2 and Gen3 TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_bmw_g3.c (GPL-2.0-or-later)
+tpms-tpms-citroen|Citroen TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_citroen.c (GPL-2.0-or-later)
+ism-tpms-eezrv|EezTire E618|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|20000|burst|fam=ism|rtl_433 src/devices/tpms_eezrv.c (GPL-2.0-or-later)
+tpms-tpms-elantra2012|Elantra2012 TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20408|burst|fam=ism|rtl_433 src/devices/tpms_elantra2012.c (GPL-2.0-or-later)
+tpms-tpms-ford|Ford TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_ford.c (GPL-2.0-or-later)
+tpms-tmps-gear-hive|Gear Hive TPMS sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4167-8333|burst|fam=ism|rtl_433 src/devices/tpms_gear_hive.c (GPL-2.0-or-later)
+tpms-tpms-gm|GM-Aftermarket TPMS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4167-8333|burst|fam=ism|rtl_433 src/devices/tpms_gm.c (GPL-2.0-or-later)
+tpms-tpms-honda|Honda (TRW PPA-GF33) TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20000|burst|fam=ism|rtl_433 src/devices/tpms_honda.c (GPL-2.0-or-later)
+tpms-tpms-hyundai-vdo|Hyundai TPMS (VDO)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_hyundai_vdo.c (GPL-2.0-or-later)
+tpms-tpms-imars-t240|iMars T240 TPMS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|20000|burst|fam=ism|rtl_433 src/devices/tpms_imars_t240.c (GPL-2.0-or-later)
+tpms-tpms-jansite-solar|Jansite TPMS Model Solar|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19608|burst|fam=ism|rtl_433 src/devices/tpms_jansite_solar.c (GPL-2.0-or-later)
+tpms-tpms-jansite-ty468|Jansite TPMS TY-468-eu2 / KKMOON TPMS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|20000|burst|fam=ism|rtl_433 src/devices/tpms_jansite_ty468.c (GPL-2.0-or-later)
+tpms-tpms-jansite-ty588|Jansite TPMS TY588-EU2|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19608|burst|fam=ism|rtl_433 src/devices/tpms_jansite_ty588.c (GPL-2.0-or-later)
+tpms-tpms-kia|Kia TPMS (-s 1000k)|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20000|burst|fam=ism|rtl_433 src/devices/tpms_kia.c (GPL-2.0-or-later)
+tpms-tpms-mercedes-benz|Mercedes Benz Sprinter 4500 TPMS sensor|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|20000-40000|burst|fam=ism|rtl_433 src/devices/tpms_mercedes_benz.c (GPL-2.0-or-later)
+tpms-tpms-nissan|Nissan TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|8333|burst|fam=ism|rtl_433 src/devices/tpms_nissan.c (GPL-2.0-or-later)
+tpms-tpms-pmv107j|PMV-107J (Toyota) TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|10000|burst|fam=ism|rtl_433 src/devices/tpms_pmv107j.c (GPL-2.0-or-later)
+tpms-tpms-porsche|Porsche Boxster/Cayman TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_porsche.c (GPL-2.0-or-later)
+tpms-tpms-renault|Renault TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_renault.c (GPL-2.0-or-later)
+tpms-tpms-renault-0435r|Renault 0435R TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_renault_0435r.c (GPL-2.0-or-later)
+tpms-tpms-schrader-motorcycle|Schrader Motorcycle TPMS sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|4098-8197|burst|fam=ism|rtl_433 src/devices/tpms_schrader_motorcycle.c (GPL-2.0-or-later)
+tpms-tpms-sefis-m3|Sefis M3 / Careud / Sykik SRTP300 TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_sefis_m3.c (GPL-2.0-or-later)
+tpms-tpms-smartire|SmarTire TPMS sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|5988|burst|fam=ism|rtl_433 src/devices/tpms_smartire.c (GPL-2.0-or-later)
+tpms-tpms-toyota|Toyota TPMS|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_toyota.c (GPL-2.0-or-later)
+ism-tpms-truck|Unbranded SolarTPMS for trucks|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|19231|burst|fam=ism|rtl_433 src/devices/tpms_truck.c (GPL-2.0-or-later)
+tpms-tpms-trw-ook|TRW TPMS OOK OEM and Clone models|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|9615-19231|burst|fam=ism|rtl_433 src/devices/tpms_trw.c (GPL-2.0-or-later)
+tpms-tpms-trw-fsk|TRW TPMS FSK OEM and Clone models|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|9615-19231|burst|fam=ism|rtl_433 src/devices/tpms_trw.c (GPL-2.0-or-later)
+tpms-tpms-tyreguard400|TyreGuard 400 TPMS|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|5000-10000|burst|fam=ism|rtl_433 src/devices/tpms_tyreguard400.c (GPL-2.0-or-later)
+remote-tr-502msv|TR-502MSV remote smart socket controller|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|467-1351|burst|fam=ism|rtl_433 src/devices/tr_502msv.c (GPL-2.0-or-later)
+meter-ts-ft002|TS-FT002 Wireless Ultrasonic Tank Liquid Level Meter With Tempe|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|708-2155|burst|fam=ism|rtl_433 src/devices/ts_ft002.c (GPL-2.0-or-later)
+weather-ttx201|Emos TTX201 Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|980-1961|burst|fam=ism|rtl_433 src/devices/ttx201.c (GPL-2.0-or-later)
+weather-typhur-sync-gold|Typhur Sync Gold meat thermometer probe|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|76923|burst|fam=ism|rtl_433 src/devices/typhur_sync_gold.c (GPL-2.0-or-later)
+remote-universalfanctrl|Universal (Reverseable) 24V Fan Controller|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|988-3906|burst|fam=ism|rtl_433 src/devices/universalfanctrl.c (GPL-2.0-or-later)
+ism-vaillant-vrt340f|Vaillant calorMatic VRT340f Central Heating Control|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|403-1196|burst|fam=ism|rtl_433 src/devices/vaillant_vrt340f.c (GPL-2.0-or-later)
+ism-vauno-en8822c|Vauno EN8822C|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|167-500|burst|fam=ism|rtl_433 src/devices/vauno_en8822c.c (GPL-2.0-or-later)
+weather-vevor-7in1|Vevor Wireless Weather Station 7-in-1|300-320,433.05-434.79,868-869,902-928|8000-250000|2FSK|11494|burst|fam=ism|rtl_433 src/devices/vevor_7in1.c (GPL-2.0-or-later)
+ism-visonic-powercode|Visonic powercode|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|833-2500|burst|fam=ism|rtl_433 src/devices/visonic_powercode.c (GPL-2.0-or-later)
+alarm-vivint|Vivint Door/Window Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|3333-6667|burst|fam=ism|rtl_433 src/devices/vivint.c (GPL-2.0-or-later)
+weather-wallarge-cltx001|WallarGe CLTX001 Outdoor Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1333-4000|burst|fam=ism|rtl_433 src/devices/wallarge_cltx001.c (GPL-2.0-or-later)
+ism-watchman-plus|Kingspan/Watchman Plus (Niveau) oil tank monitor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|135-303|burst|fam=ism|rtl_433 src/devices/watchman_plus.c (GPL-2.0-or-later)
+ism-watts-thermostat|Watts WFHT-RF Thermostat|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1163-3846|burst|fam=ism|rtl_433 src/devices/watts_thermostat.c (GPL-2.0-or-later)
+ism-watts-vision|Watts Vision thermostat (-f 868.3M)|868-869|8000-250000|2FSK|38462|burst|fam=ism|rtl_433 src/devices/watts_vision.c (GPL-2.0-or-later)
+ism-watts-wfht-rf|Watts WFHT-RF / WFHC-MASTERH&C-RF underfloor heating thermostat|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|1087-2174|burst|fam=ism|rtl_433 src/devices/watts_wfht_rf.c (GPL-2.0-or-later)
+remote-waveman|Waveman Switch Transmitter|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|704-2801|burst|fam=ism|rtl_433 src/devices/waveman.c (GPL-2.0-or-later)
+weather-wec2103|WEC-2103 temperature/humidity sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|175-526|burst|fam=ism|rtl_433 src/devices/wec2103.c (GPL-2.0-or-later)
+weather-wg-pb12v1|WG-PB12V1 Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|490-1773|burst|fam=ism|rtl_433 src/devices/wg_pb12v1.c (GPL-2.0-or-later)
+weather-ws2032|WS2032 weather station|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|667-2000|burst|fam=ism|rtl_433 src/devices/ws2032.c (GPL-2.0-or-later)
+weather-wssensor|Hyundai WS SENZOR Remote Temperature Sensor|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|333-1000|burst|fam=ism|rtl_433 src/devices/wssensor.c (GPL-2.0-or-later)
+weather-wt1024|WT0124 Pool Thermometer|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|395-1471|burst|fam=ism|rtl_433 src/devices/wt0124.c (GPL-2.0-or-later)
+ism-wt450|WT450|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|342-1025|burst|fam=ism|rtl_433 src/devices/wt450.c (GPL-2.0-or-later)
+ism-x10-rf|X10 RF|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|445-1779|burst|fam=ism|rtl_433 src/devices/x10_rf.c (GPL-2.0-or-later)
+alarm-x10-sec|X10 Security|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|445-1779|burst|fam=ism|rtl_433 src/devices/x10_sec.c (GPL-2.0-or-later)
+alarm-yale-hsa|Yale HSA (Home Security Alarm)|300-320,433.05-434.79,868-869,902-928|800-200000|OOK|433-1176|burst|fam=ism|rtl_433 src/devices/yale_hsa.c (GPL-2.0-or-later)

@@ -888,7 +888,7 @@ LS_COLD void ls_hackrf_print_status(void)
            (unsigned long)s_stats.raw_bytes);
     LS_PRINTF(t_hackrf_dev_app_side_mean_square, "app side:   mean_square %lu  agc x%ld.%02ld  env %ld  (%lu bytes, %lu reads)\n",
            (unsigned long)s_stats.out_ms, (long)(dev->cic.agc_q8 / 256),
-           (long)(dev->cic.agc_q8 % 256 * 100 / 256), (long)dev->cic.agc_env,
+           (long)(dev->cic.agc_q8 % 256 * 100 / 256), (long)(dev->cic.agc_env >> 8),
            (unsigned long)s_stats.out_bytes, (unsigned long)s_stats.reads);
 }
 

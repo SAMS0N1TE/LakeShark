@@ -184,6 +184,45 @@ LS_CASE(pocsag_flex_and_voice_together_keep_the_audio_whole)
     ls_rx_head_detach_all(&H);
 }
 
+#include "flex_gen.h"
+static void flex_feed(ls_rx_head_t *h, const float *buf, size_t n)
+{
+    for (size_t i = 0; i < n; i += 1024) {
+        const ls_rx_block_t b = { .input = LS_RX_DISC, .data = buf + i,
+            .n = (uint32_t)(n - i < 1024 ? n - i : 1024), .rate_hz = FM_DEMOD_RATE };
+        ls_rx_head_feed(h, &b);
+    }
+}
+
+LS_CASE(a_gap_keeps_the_flex_page_count_and_a_clear_drops_it)
+{
+    char why[64];
+    static ls_rx_head_t h;
+    static float buf[40000], quiet[1024];
+    memset(&FM, 0, sizeof(FM));
+    const ls_rx_stream_t s = { .center_hz = 929612500, .front = LS_RX_FRONT_NFM, .inputs = LS_RX_DISC };
+    ls_rx_head_init(&h, &s);
+    LS_CHECK(ls_rx_head_attach(&h, &rx_flex, why, sizeof(why)) >= 0);
+    flex_tx_cfg_t cfg;
+    flex_tx_defaults(&cfg);
+    const size_t n = flex_tx_page(&cfg, 0x1F00A, FLEX_MSG_NUMERIC, "5551234", buf, 40000);
+    flex_feed(&h, buf, n);
+    LS_EQ_UINT(FM.flex_pages, 1);
+    const uint32_t frames = FM.flex_frames;
+    LS_CHECK(frames >= 1);
+    ls_rx_head_reset(&h, LS_RX_RESET_GAP);
+    flex_feed(&h, quiet, 1024);
+    LS_EQ_UINT(FM.flex_pages, 1);
+    LS_EQ_UINT(FM.flex_frames, frames);
+    flex_feed(&h, buf, n);
+    LS_EQ_UINT(FM.flex_pages, 2);
+    ls_rx_head_reset(&h, LS_RX_RESET_USER);
+    LS_EQ_UINT(FM.flex_pages, 0);
+    flex_feed(&h, quiet, 1024);
+    LS_EQ_UINT(FM.flex_pages, 0);
+    ls_rx_head_detach_all(&h);
+}
+
 /* Every built-in plugin carries its contract: ABI, names, a doc a person can
    act on, the calls the head makes, and no internal RAM. */
 LS_CASE(every_built_in_plugin_says_what_it_is)

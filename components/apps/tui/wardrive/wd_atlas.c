@@ -218,14 +218,13 @@ static struct {
     unsigned ndev, nnew, nreg, nmoved, nmissing;
     unsigned gain_src[WD_AS_N];
     int route_guess;
-    wd_atlas_item_t newr[32];
     int new_head, new_n;
-    wd_atlas_item_t movr[16];
     int mov_head, mov_n;
 } L = { .route_guess = -1 };
+static EXT_RAM_BSS_ATTR wd_atlas_item_t s_newr[32], s_movr[16];
 
 enum { KS_IDLE, KS_IDX, KS_LOG };
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     bool ready;
     int state;
     double lat0, lon0;
@@ -463,7 +462,7 @@ static int unframe(const uint8_t *b, size_t avail, rec_t *r)
 static bool rec_valid(const rec_t *r)
 {
     if (r->len < 6) return false;
-    static union { m_run_t a; m_cells_t b; m_dev_t c; } u;
+    static EXT_RAM_BSS_ATTR union { m_run_t a; m_cells_t b; m_dev_t c; } u;
     switch (r->type) {
     case R_RUN: return dec_run(r, &u.a);
     case R_CELLS: return dec_cells(r, &u.b);
@@ -888,7 +887,7 @@ static void fold(const rec_t *r, bool *changed)
         break;
     }
     case R_CELLS: {
-        static m_cells_t m;
+        static EXT_RAM_BSS_ATTR m_cells_t m;
         if (!dec_cells(r, &m)) return;
         run_t *u = run_add(m.origin, m.no);
         if (m.ri + 1 > u->rec_next) u->rec_next = (uint16_t)(m.ri + 1);
@@ -967,7 +966,7 @@ static bool state_write(void)
     apath(p, sizeof(p), "state.tmp");
     FILE *f = fopen(p, "wb");
     if (!f) return false;
-    static state_hdr_t h;
+    static EXT_RAM_BSS_ATTR state_hdr_t h;
     memset(&h, 0, sizeof(h));
     memcpy(h.magic, "WDAS", 4);
     h.ver = 1; h.seq = A.seq; h.log_off = (uint32_t)A.log_end; h.id = A.id;
@@ -1026,7 +1025,7 @@ static bool state_read(void)
 {
     FILE *f = open_either("state.bin", "state.tmp");
     if (!f) return false;
-    static state_hdr_t h;
+    static EXT_RAM_BSS_ATTR state_hdr_t h;
     bool ok = fread(&h, sizeof(h), 1, f) == 1 && !memcmp(h.magic, "WDAS", 4) && h.ver == 1 &&
               h.nruns <= RUN_CAP && h.nroutes <= ROUTE_CAP && h.ncells <= CELL_CAP;
     if (ok) {
@@ -1066,7 +1065,7 @@ static void dev_hdr_read(void)
     memset(A.dev_kind, 0, sizeof(A.dev_kind));
     FILE *f = open_either("dev.idx", "dev.tmp");
     if (!f) return;
-    static dev_hdr_t h;
+    static EXT_RAM_BSS_ATTR dev_hdr_t h;
     if (fread(&h, sizeof(h), 1, f) == 1 && !memcmp(h.magic, "WDIX", 4) && h.ver == 1 &&
         crc32(&h, offsetof(dev_hdr_t, crc), 0) == h.crc) {
         A.dev_seq = h.seq; A.dev_off = (long)h.log_off; A.dev_count = h.count;
@@ -1126,7 +1125,7 @@ static bool id_load(void)
 static void replay_from(long off, uint32_t after)
 {
     lrd_t r;
-    static rec_t rec;
+    static EXT_RAM_BSS_ATTR rec_t rec;
     A.log_end = off;
     if (!lrd_open(&r, BUF_LOAD, off)) return;
     long at = off;
@@ -1211,7 +1210,7 @@ static void load(uint32_t now)
         if (have_state && A.dev_seq < s0) {
             /* DEV records between the device index and the snapshot */
             lrd_t r;
-            static rec_t rec;
+            static EXT_RAM_BSS_ATTR rec_t rec;
             if (lrd_open(&r, BUF_LOAD, A.dev_off)) {
                 for (long at; lrd_next(&r, &rec, &at) == 1 && rec.seq <= s0;)
                     if (rec.type == R_DEV && rec.seq > A.dev_seq) A.tail_dev++;
@@ -1311,7 +1310,7 @@ static void tag(int idx, wd_dev_t *e)
         /* never heard here before, where the set covers and the road was driven */
         e->tags |= WD_T_NEWHERE;
         L.nnew++;
-        ring_push(L.newr, 32, &L.new_head, &L.new_n, e, 0, 0);
+        ring_push(s_newr, 32, &L.new_head, &L.new_n, e, 0, 0);
     }
     bit_set(CHECKED, idx);
 }
@@ -1334,7 +1333,7 @@ void wd_atlas_note(int idx, wd_dev_t *e, bool added, uint32_t now)
     if (d < MOVED_M) return;
     k->flags |= K_MOVED;
     L.nmoved++;
-    ring_push(L.movr, 16, &L.mov_head, &L.mov_n, e, k->drives, (uint16_t)(d > 65000 ? 65000 : d));
+    ring_push(s_movr, 16, &L.mov_head, &L.mov_n, e, k->drives, (uint16_t)(d > 65000 ? 65000 : d));
 }
 
 /* ------------------------------------------------------------ the live run */
@@ -1522,7 +1521,7 @@ static void live_step(uint32_t now)
         if (!L.have_cell || cx != L.ccx || cy != L.ccy) {
             if (ensure_run(&snap, now)) {
                 const uint8_t mask = src_mask(&snap);
-                static m_cells_t m;
+                static EXT_RAM_BSS_ATTR m_cells_t m;
                 m.origin = L.origin; m.no = L.no;
                 wd_lock();
                 const run_t *u = run_find(L.origin, L.no);
@@ -1580,7 +1579,7 @@ static void known_finish(void)
         if (k) seen_mark(k);
     }
     for (int j = 0; j < L.mov_n; j++) {
-        known_t *k = known_find(L.movr[j].kind, L.movr[j].addr);
+        known_t *k = known_find(s_movr[j].kind, s_movr[j].addr);
         if (k) k->flags |= K_MOVED;
     }
     wd_unlock();
@@ -1647,7 +1646,7 @@ static void known_step(uint32_t now)
         char p[160];
         apath(p, sizeof(p), "dev.idx");
         K.idx = fopen(p, "rb");
-        static dev_hdr_t h;
+        static EXT_RAM_BSS_ATTR dev_hdr_t h;
         K.idx_left = 0;
         if (K.idx && fread(&h, sizeof(h), 1, K.idx) == 1 && !memcmp(h.magic, "WDIX", 4) && h.seq == A.dev_seq) K.idx_left = h.count;
         K.state = KS_IDX;
@@ -1678,8 +1677,8 @@ static void known_step(uint32_t now)
         return;
     }
     /* KS_LOG: the device records the index has not folded yet, but not this run's */
-    static rec_t rec;
-    static m_dev_t m;
+    static EXT_RAM_BSS_ATTR rec_t rec;
+    static EXT_RAM_BSS_ATTR m_dev_t m;
     for (int i = 0; i < 2000; i++) {
         long at;
         if (lrd_next(&K.rd, &rec, &at) != 1) { known_finish(); return; }
@@ -1810,7 +1809,7 @@ static int pend_cmp(const void *a, const void *b)
 /* ------------------------------------------------------------ compaction */
 
 enum { C_GATHER, C_MERGE };
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     int stage;
     lrd_t rd;
     long g_off;
@@ -1873,8 +1872,8 @@ static void out_put(const adev_t *d, uint32_t now_utc)
 static void compact_step(void)
 {
     if (CP.stage == C_GATHER) {
-        static rec_t rec;
-        static m_dev_t m;
+        static EXT_RAM_BSS_ATTR rec_t rec;
+        static EXT_RAM_BSS_ATTR m_dev_t m;
         for (int i = 0; i < 3000; i++) {
             long at;
             const int k = lrd_next(&CP.rd, &rec, &at);
@@ -1902,7 +1901,7 @@ static void compact_step(void)
         char p[160];
         apath(p, sizeof(p), "dev.idx");
         CP.in = fopen(p, "rb");
-        static dev_hdr_t h;
+        static EXT_RAM_BSS_ATTR dev_hdr_t h;
         CP.in_left = 0;
         /* only the index this pass starts from: one left from before a rebuild would count twice */
         if (CP.in && fread(&h, sizeof(h), 1, CP.in) == 1 && !memcmp(h.magic, "WDIX", 4) && h.seq == A.dev_seq &&
@@ -1936,7 +1935,7 @@ static void compact_step(void)
     }
     A.job_pct = 40 + (npend ? 60 * CP.pi / npend : 60);
     if (CP.have_cur || CP.in_left || CP.pi < npend) return;
-    static dev_hdr_t h;
+    static EXT_RAM_BSS_ATTR dev_hdr_t h;
     memset(&h, 0, sizeof(h));
     memcpy(h.magic, "WDIX", 4);
     h.ver = 1; h.count = CP.out_n; h.seq = CP.g_seq; h.log_off = (uint32_t)CP.g_off;
@@ -1975,7 +1974,7 @@ static void compact_step(void)
 
 #define IMP_MAX 128
 #define IMP_NAME 28
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     char (*names)[IMP_NAME];
     int n, at, stage;
     FILE *f;
@@ -2161,7 +2160,7 @@ static void imp_end_stem(void)
     acc_t *a = IM.acc && IM.acc->runh == IM.runh ? IM.acc : NULL;
     int i = 0;
     while (a && i < a->n) {
-        static m_cells_t m;
+        static EXT_RAM_BSS_ATTR m_cells_t m;
         m.origin = IM.origin; m.no = IM.no;
         wd_lock();
         const run_t *u = run_find(IM.origin, IM.no);
@@ -2214,7 +2213,7 @@ static bool import_start(void)
 
 static void import_step(void)
 {
-    static char line[640];
+    static EXT_RAM_BSS_ATTR char line[640];
     if (IM.stage == I_GPX || IM.stage == I_CSV) {
         for (int k = 0; k < 2000; k++) {
             if (!fgets(line, sizeof(line), IM.f)) {
@@ -2286,7 +2285,7 @@ static void import_step(void)
    log holds that the index has not folded yet. The screen reads the copy
    only once it is whole (P.ready), and never while the worker writes it. */
 #define PIN_SLICE 512               /* index devices a pass (45 KB) */
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     wd_atlas_pin_t *pin, *next;     /* the copy MAP draws; the one being read */
     int n, cap, nn;
     bool ready, want;
@@ -2360,7 +2359,7 @@ static void pins_step(void)
         char p[160];
         apath(p, sizeof(p), "dev.idx");
         P.idx = fopen(p, "rb");
-        static dev_hdr_t h;
+        static EXT_RAM_BSS_ATTR dev_hdr_t h;
         P.idx_left = 0;
         if (P.idx && fread(&h, sizeof(h), 1, P.idx) == 1 && !memcmp(h.magic, "WDIX", 4) && h.seq == A.dev_seq) P.idx_left = h.count;
         P.stage = 1;
@@ -2384,8 +2383,8 @@ static void pins_step(void)
     }
     /* the log's devices after the index: a device the index has too may get
        a second dot where it was heard since, which is where it was */
-    static rec_t rec;
-    static m_dev_t m;
+    static EXT_RAM_BSS_ATTR rec_t rec;
+    static EXT_RAM_BSS_ATTR m_dev_t m;
     for (int i = 0; i < 2000; i++) {
         long at;
         if (lrd_next(&P.rd, &rec, &at) != 1) { pins_finish(); return; }
@@ -2492,8 +2491,8 @@ static long log_find(uint32_t since)
     apath(p, sizeof(p), "log.bin");
     FILE *f = fopen(p, "rb");
     if (!f) return LOG_HDR;
-    static uint8_t b[1024];
-    static rec_t r;
+    static EXT_RAM_BSS_ATTR uint8_t b[1024];
+    static EXT_RAM_BSS_ATTR rec_t r;
     while (hi - lo > 1024) {
         const long mid = lo + (hi - lo) / 2;
         long o = -1;
@@ -2523,7 +2522,7 @@ size_t wd_atlas_delta(uint32_t since, uint8_t *out, size_t cap, uint32_t *next)
     out[0] = 'W'; out[1] = 'A'; out[2] = 1; out[3] = 0;
     size_t n = 4;
     uint32_t last = since;
-    static rec_t rec;
+    static EXT_RAM_BSS_ATTR rec_t rec;
     for (long at; lrd_next(&r, &rec, &at) == 1;) {
         if (rec.seq <= since) continue;
         if (n + rec.size > cap) break;
@@ -2542,7 +2541,7 @@ size_t wd_atlas_delta(uint32_t since, uint8_t *out, size_t cap, uint32_t *next)
 int wd_atlas_apply(const uint8_t *buf, size_t len, uint32_t origin)
 {
     if (!buf || len < 4 || buf[0] != 'W' || buf[1] != 'A' || buf[2] != 1) return -1;
-    static rec_t r;
+    static EXT_RAM_BSS_ATTR rec_t r;
     for (size_t off = 4; off < len;) {
         const int k = unframe(buf + off, len - off, &r);
         if (k <= 0 || !rec_valid(&r)) return -1;
@@ -2729,7 +2728,7 @@ int wd_atlas_list(int which, wd_atlas_item_t *out, int cap)
     wd_lock();
     if (A.state == WD_ATLAS_READY) {
         if (which == WD_ATLAS_L_NEW || which == WD_ATLAS_L_MOVED) {
-            const wd_atlas_item_t *ring = which == WD_ATLAS_L_NEW ? L.newr : L.movr;
+            const wd_atlas_item_t *ring = which == WD_ATLAS_L_NEW ? s_newr : s_movr;
             const int rc = which == WD_ATLAS_L_NEW ? 32 : 16;
             const int head = which == WD_ATLAS_L_NEW ? L.new_head : L.mov_head, cnt = which == WD_ATLAS_L_NEW ? L.new_n : L.mov_n;
             for (int k = 0; k < cnt && n < cap; k++) out[n++] = ring[(head - 1 - k + 2 * rc) % rc];

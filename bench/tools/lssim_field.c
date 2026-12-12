@@ -161,3 +161,11 @@ void ls_field_compass_snapshot(ls_field_sample_t *out, ls_imu_sample_t *raw)
     ls_field_sample_snapshot(out); if (raw) *raw = out->imu;
 }
 void ls_field_compass_reference(float ut, float dip) { (void)ut; (void)dip; }
+static ls_field_packet_fn s_packet_sink;
+void ls_field_packet_sink(ls_field_packet_fn fn) { s_packet_sink = fn; }
+bool lssim_field_packet(const uint8_t *data, int len, float rssi, float snr)
+{
+    if (!s_packet_sink) return false;
+    s_packet_sink(data, len, rssi, snr);
+    return true;
+}

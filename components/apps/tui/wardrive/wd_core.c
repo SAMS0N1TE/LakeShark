@@ -375,7 +375,7 @@ bool wd_drive_info(const char *stem, wd_drive_info_t *o)
 /* One old drive's summary, read a slice at a time: its log's distinct
    addresses (a 64 K-bit sketch), then its track's times, length and start;
    kept in drive.txt when done. */
-static struct {
+static EXT_RAM_BSS_ATTR struct {
     char stem[WD_STEM];
     int phase;                  /* 0 open log, 1 log, 2 open track, 3 track, 4 write */
     FILE *f;

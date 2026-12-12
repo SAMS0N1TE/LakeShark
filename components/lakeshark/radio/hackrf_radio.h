@@ -84,7 +84,7 @@ typedef struct {
        by an eighth at a time every 256 output samples. */
     bool    agc;
     int32_t agc_q8;       /* 256 is x1 */
-    int32_t agc_env;      /* the output's recent peak */
+    int32_t agc_env;      /* the output's recent peak, Q8 (256 is one step) */
     unsigned agc_count;
     /* With no room to shift (factor 2) the radio's carrier leak lands on the
        centre, louder than most signals, and the AGC sized the byte for it:
