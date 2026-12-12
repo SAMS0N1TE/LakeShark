@@ -42,7 +42,7 @@
     </td>
     <td width="50%" valign="top">
       <a href="docs/devices/t-beam-1w2-node.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
-      <br><strong>LILYGO T-Beam 1W2, LakeShark Node</strong> · New
+      <br><strong>LILYGO T-Beam 1W2, LakeShark Node</strong> · Experimental
       <br>1 W radio node with OLED, GPS and apps on the SD card. Works on its own or with a T-Display-P4.
       <br><sub>LR2021, ESP32-S3</sub>
       <br><a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode">Flash in browser</a> · <a href="docs/devices/t-beam-1w2-node.md">Details</a>
@@ -139,9 +139,8 @@
 
 <h2 align="center">What's New</h2>
 
-<!-- VERSION_TBD: replace HIGHLIGHTS_TBD with the stable release bullets. -->
-<p align="center"><strong>VERSION_TBD:</strong> HIGHLIGHTS_TBD</p>
-<p align="center"><strong>New device:</strong> <a href="docs/devices/t-beam-1w2-node.md">LakeShark Node</a> on the LILYGO T-Beam 1W2 · Apps on the SD card that open instantly · Split-flap CLOCK, GPS sky, LORA SNIFF, SWEEP and POCSAG</p>
+<p align="center"><strong>3.5:</strong> One inbox for MeshCore and Meshtastic · One node table on MAP · BRIDGE between the two meshes · RTL_TCP network SDR · VDL2 in ACARS and NXDN · WHAT IS THAT shows its reasons</p>
+<p align="center"><strong>New device, experimental:</strong> <a href="docs/devices/t-beam-1w2-node.md">LakeShark Node 0.11.0</a> on the LILYGO T-Beam 1W2 · Apps on the SD card that open instantly · Split-flap CLOCK, GPS sky, LORA SNIFF, SWEEP and POCSAG</p>
 <p align="center"><strong>3.4:</strong> DISSECT takes a radio burst apart, shows its bits and sends it back · RECEIVER with SSB, CW and AM on every radio · HOME groups and folders · exFAT cards · Steadier LR2021 and USB SDR capture</p>
 
 <details>
