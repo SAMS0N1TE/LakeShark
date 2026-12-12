@@ -20,6 +20,18 @@
   <a href="../../README.md">Back to LakeShark</a>
 </p>
 
+## Editions
+
+<table align="center">
+  <thead>
+    <tr><th>Board</th><th>Screen</th><th>Status</th><th>Install</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="waveshare-lcd-7b.md"><strong>Touch-LCD-7B</strong></a></td><td>7" 1024 x 600 touch</td><td>Test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7b">P4 v3.x</a> · <a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7bv1">P4 v1.x</a></td></tr>
+    <tr><td><a href="waveshare-lcd-4-3.md"><strong>Touch-LCD-4.3, 4B, Smart 86 Box</strong></a></td><td>4.3" 480 x 800 touch</td><td>Legacy, 2.16.4</td><td><a href="https://terminalbay.com/?m=lakeshark&board=lcd43">Flash</a></td></tr>
+  </tbody>
+</table>
+
 ## Firmware
 
 <table align="center">

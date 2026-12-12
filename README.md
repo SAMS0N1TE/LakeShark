@@ -31,28 +31,17 @@
     <td width="50%" valign="top">
       <a href="docs/devices/t-display-p4.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4"></picture></a>
       <br><strong>LILYGO T-Display-P4</strong> · Stable
-      <br>4.1" AMOLED handheld with touch, GPS, motion sensing and an optional MIX-RF keyboard.
+      <br><strong>AMOLED or TFT screen · LR and NET editions</strong>
+      <br>Handheld with touch, GPS, motion sensing and an optional MIX-RF keyboard.
       <br><sub>LR2021 or SX1262</sub>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4">Flash in browser</a> · <a href="docs/devices/t-display-p4.md">Details</a>
+      <br>Standard, 4.1" AMOLED: <a href="https://terminalbay.com/?m=lakeshark&board=tdp4">Flash</a>
+      <br>Standard, 540 x 1168 TFT: <a href="https://terminalbay.com/?m=lakeshark&board=tdp4tft">Flash</a>
+      <br>LR, the whole image for the LR2021: <a href="https://terminalbay.com/?m=lakeshark&board=tdp4lr">Flash</a>
+      <br>NET, adds Wi-Fi, Bluetooth and Ethernet: <a href="https://terminalbay.com/?m=lakeshark&board=tdp4net">Flash</a>
+      <br><a href="docs/devices/t-display-p4.md">Details</a>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/devices/t-display-p4.md#tft"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4 TFT"></picture></a>
-      <br><strong>LILYGO T-Display-P4 TFT</strong> · Stable
-      <br>The same handheld with the 540 x 1168 TFT. Same install, screen found at boot.
-      <br><sub>LR2021 or SX1262</sub>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4tft">Flash in browser</a> · <a href="docs/devices/t-display-p4.md#tft">Details</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/devices/t-display-p4.md#lr-and-net-editions"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LakeShark LR and NET editions"></picture></a>
-      <br><strong>T-Display-P4 LR and NET editions</strong> · Stable
-      <br>LR gives the whole image to the LR2021. NET adds Wi-Fi, Bluetooth and Ethernet.
-      <br><sub>LR2021 (LR), LR2021 or SX1262 (NET)</sub>
-      <br>Flash: <a href="https://terminalbay.com/?m=lakeshark&board=tdp4lr">LR</a> · <a href="https://terminalbay.com/?m=lakeshark&board=tdp4net">NET</a> · <a href="docs/devices/t-display-p4.md#lr-and-net-editions">Details</a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/devices/t-beam-1w2-node.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam1w2-paper-20261211.png"><img src="docs/screenshots/devices/tbeam1w2-ink-20261211.png" width="100%" alt="LILYGO T-Beam 1W2"></picture></a>
+      <a href="docs/devices/t-beam-1w2-node.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
       <br><strong>LILYGO T-Beam 1W2, LakeShark Node</strong> · New
       <br>1 W radio node with OLED, GPS and apps on the SD card. Works on its own or with a T-Display-P4.
       <br><sub>LR2021, ESP32-S3</sub>
@@ -61,18 +50,22 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/devices/p4-nano-desktop.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/nano-paper-20261211.png"><img src="docs/screenshots/devices/nano-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4-NANO-DB"></picture></a>
-      <br><strong>Waveshare ESP32-P4-NANO-DB, LakeShark Desktop</strong> · Stable
-      <br>Your PC is the screen: every app in its own window over one USB cable.
-      <br><sub>ESP32-C5, USB SDR</sub>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=nanodesk">Flash in browser</a> · <a href="docs/devices/p4-nano-desktop.md">Details</a>
+      <a href="docs/devices/p4-nano-desktop.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/nano-paper-20261211.png"><img src="docs/screenshots/devices/nano-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4-NANO"></picture></a>
+      <br><strong>Waveshare ESP32-P4-NANO</strong>
+      <br><strong>Desktop and headless editions</strong>
+      <br><sub>ESP32-C5 on the NANO-DB, USB SDR</sub>
+      <br><a href="docs/devices/p4-nano-desktop.md">LakeShark Desktop</a> (NANO-DB) · Stable: your PC is the screen, every app in its own window over one USB cable. <a href="https://terminalbay.com/?m=lakeshark&board=nanodesk">Flash</a>
+      <br><a href="docs/devices/p4-nano-headless.md">Headless</a> · Experimental: drive it from a serial console, the remote terminal or a Flipper Zero. <a href="https://terminalbay.com/?m=lakeshark&board=nano">Flash</a>
+      <br><a href="docs/devices/p4-nano-desktop.md">Details</a>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/devices/p4-nano-headless.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/nano-paper-20261211.png"><img src="docs/screenshots/devices/nano-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4-NANO"></picture></a>
-      <br><strong>Waveshare ESP32-P4-NANO, headless</strong> · Experimental
-      <br>The receivers without a screen. Drive it from a serial console, the remote terminal or a Flipper Zero.
-      <br><sub>USB SDR</sub>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=nano">Flash in browser</a> · <a href="docs/devices/p4-nano-headless.md">Details</a>
+      <a href="docs/devices/waveshare-lcd-7b.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/lcd-paper-20261211.png"><img src="docs/screenshots/devices/lcd-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4 touch screens"></picture></a>
+      <br><strong>Waveshare ESP32-P4 touch screens</strong>
+      <br><strong>7" Touch-LCD-7B · 4.3" Touch-LCD-4.3, 4B and Smart 86 Box</strong>
+      <br><sub>ESP32-C6, USB SDR</sub>
+      <br><a href="docs/devices/waveshare-lcd-7b.md">Touch-LCD-7B</a> · Test build: 1024 x 600 touch. Flash <a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7b">P4 v3.x</a> · <a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7bv1">P4 v1.x</a>
+      <br><a href="docs/devices/waveshare-lcd-4-3.md">Touch-LCD-4.3, 4B, Smart 86 Box</a> · Legacy: firmware 2.16.4 stays in the installer. <a href="https://terminalbay.com/?m=lakeshark&board=lcd43">Flash</a>
+      <br><a href="docs/devices/waveshare-lcd-7b.md">Details</a>
     </td>
   </tr>
   <tr>
@@ -89,22 +82,6 @@
       <br>5" 720 x 1280 touch tablet, with Wi-Fi and pins for add-ons.
       <br><sub>ESP32-C6, USB SDR</sub>
       <br><a href="https://terminalbay.com/?m=lakeshark&board=tab5">Flash in browser</a> · <a href="docs/devices/m5stack-tab5.md">Details</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/devices/waveshare-lcd-7b.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/lcd-paper-20261211.png"><img src="docs/screenshots/devices/lcd-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-7B"></picture></a>
-      <br><strong>Waveshare Touch-LCD-7B</strong> · Test build
-      <br>7" 1024 x 600 touch screen. One image for P4 v3.x chips, one for v1.x.
-      <br><sub>ESP32-C6, USB SDR</sub>
-      <br>Flash: <a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7b">P4 v3.x</a> · <a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7bv1">P4 v1.x</a> · <a href="docs/devices/waveshare-lcd-7b.md">Details</a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/devices/waveshare-lcd-4-3.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/lcd-paper-20261211.png"><img src="docs/screenshots/devices/lcd-ink-20261211.png" width="100%" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3"></picture></a>
-      <br><strong>Waveshare Touch-LCD-4.3, 4B, Smart 86 Box</strong> · Legacy
-      <br>Firmware 2.16.4 stays in the installer for these touch screens.
-      <br><sub>ESP32-C6, USB SDR</sub>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=lcd43">Flash in browser</a> · <a href="docs/devices/waveshare-lcd-4-3.md">Details</a>
     </td>
   </tr>
 </table>

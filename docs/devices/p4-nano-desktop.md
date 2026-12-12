@@ -19,6 +19,18 @@
   <a href="../../README.md">Back to LakeShark</a>
 </p>
 
+## Editions
+
+<table align="center">
+  <thead>
+    <tr><th>Edition</th><th>Board</th><th>What it is</th><th>Status</th><th>Install</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><a href="p4-nano-desktop.md"><strong>LakeShark Desktop</strong></a></td><td>ESP32-P4-NANO-DB</td><td>Your PC is the screen, every app in its own window</td><td>Stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=nanodesk">Flash</a></td></tr>
+    <tr><td><a href="p4-nano-headless.md"><strong>Headless</strong></a></td><td>ESP32-P4-NANO</td><td>Serial console, remote terminal or Flipper Zero</td><td>Experimental</td><td><a href="https://terminalbay.com/?m=lakeshark&board=nano">Flash</a></td></tr>
+  </tbody>
+</table>
+
 <p align="center"><strong>Real hardware, not an emulator (but also an emulator too).</strong> The apps run on a
 <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its radios and SD card. Your PC is its
 screen, mouse and keyboard over one USB cable.</p>

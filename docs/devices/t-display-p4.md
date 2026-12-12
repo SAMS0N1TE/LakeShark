@@ -19,17 +19,17 @@
   <a href="../../README.md">Back to LakeShark</a>
 </p>
 
-## Firmware
+## Editions
 
 <table align="center">
   <thead>
-    <tr><th>Board</th><th>Image</th><th>Firmware</th><th>Install</th></tr>
+    <tr><th>Edition</th><th>What it is</th><th>Radios</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>T-Display-P4</strong> (AMOLED, SX1262 or LR2021)</td><td>Universal</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4">Flash</a></td></tr>
-    <tr><td><strong>T-Display-P4 TFT</strong> (SX1262 or LR2021)</td><td>Universal</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4tft">Flash</a></td></tr>
-    <tr><td><strong>LakeShark LR</strong> (LR2021 only)</td><td>LR edition</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4lr">Flash</a></td></tr>
-    <tr><td><strong>LakeShark NET</strong> (AMOLED)</td><td>NET edition</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4net">Flash</a></td></tr>
+    <tr><td><strong>Standard, AMOLED</strong></td><td>4.1" AMOLED handheld, universal image</td><td>LR2021 or SX1262</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4">Flash</a></td></tr>
+    <tr><td><strong>Standard, TFT</strong></td><td>540 x 1168 TFT, same image, <a href="#tft">screen found at boot</a></td><td>LR2021 or SX1262</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4tft">Flash</a></td></tr>
+    <tr><td><strong>LR</strong></td><td>The whole image for the LR2021</td><td>LR2021</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4lr">Flash</a></td></tr>
+    <tr><td><strong>NET</strong></td><td>Adds Wi-Fi, Bluetooth and Ethernet, AMOLED board</td><td>LR2021 or SX1262</td><td>VERSION_TBD stable</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tdp4net">Flash</a></td></tr>
   </tbody>
 </table>
 
