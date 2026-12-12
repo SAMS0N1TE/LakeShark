@@ -206,3 +206,30 @@ LS_CASE(the_agc_fills_the_byte_for_a_weak_carrier_and_backs_off_a_strong_one)
         LS_CHECK_MSG(clipped == 0, "amplitude %d clipped %d samples", amp, clipped);
     }
 }
+
+LS_CASE(the_agc_comes_back_up_after_a_loud_burst_ends)
+{
+    /* A burst 100 steps tall drives the gain to its floor; the weak
+       carrier after it (one step) must be lifted back into the byte. The
+       envelope used to be whole steps, where env >> 10 is 0: it never fell
+       below the burst's peak and the gain stayed at x0.12 for good. */
+    enum { N = 400000, BURST = 40000 };
+    static uint8_t in[2 * N], out[2 * N];
+    const double in_rate = 2048000;
+    for (int n = 0; n < N; ++n) {
+        const double amp = n < BURST ? 100.0 : 1.0;
+        const double p = 2 * M_PI * -512000.0 * n / in_rate + 2 * M_PI * 3000.0 * n / in_rate;
+        in[2 * n]     = (uint8_t)(int8_t)lround(amp * cos(p));
+        in[2 * n + 1] = (uint8_t)(int8_t)lround(amp * sin(p));
+    }
+    ls_hackrf_cic_t c;
+    ls_hackrf_cic_start(&c, 8, 0);
+    const size_t m = ls_hackrf_cic_run(&c, in, sizeof(in), out);
+    int peak = 0;
+    for (size_t k = m - m / 4; k < m; ++k) {
+        const int v = out[k] - 128;
+        if ((v < 0 ? -v : v) > peak) peak = v < 0 ? -v : v;
+    }
+    LS_CHECK_MSG(peak >= 28, "after the burst a one-step carrier peaks at %d (agc x%.2f)",
+                 peak, c.agc_q8 / 256.0);
+}

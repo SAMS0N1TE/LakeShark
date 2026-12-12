@@ -53,7 +53,7 @@ enum {
     NL_CA_ON, NL_CA_OFF, NL_WS, NL_SV, NL_SP, NL_XT, NL_FB, NL_OTHER, NL_BAD
 };
 /* Jobs, as the scan response numbers them. */
-enum { NODE_JOB_IDLE = 0, NODE_JOB_WATCH, NODE_JOB_SURVEY, NODE_JOB_CENSUS };
+enum { NODE_JOB_IDLE = 0, NODE_JOB_WATCH, NODE_JOB_SURVEY, NODE_JOB_CENSUS, NODE_JOB_MESH };
 
 typedef struct {
     uint32_t hz;

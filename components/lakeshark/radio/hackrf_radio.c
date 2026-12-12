@@ -163,9 +163,13 @@ static uint8_t cic_out(ls_hackrf_cic_t *c, int rail)
         scaled = ls_iq_remove_dc((int32_t)scaled, &c->dc_q16[rail]);
     if (c->agc) {
         scaled = (scaled * c->agc_q8) >> 8;
-        const int32_t mag = (int32_t)(scaled < 0 ? -scaled : scaled);
+        /* Q8, so the decay reaches the small peaks the thresholds are
+           about: in whole steps env >> 10 is 0 below 1024, the envelope
+           never fell, and one loud burst held the gain at its floor. */
+        const int64_t mag = scaled < 0 ? -scaled : scaled;
+        const int32_t mag_q8 = (int32_t)((mag > 0x7FFFFF ? 0x7FFFFF : mag) << 8);
         c->agc_env -= c->agc_env >> 10;
-        if (mag > c->agc_env) c->agc_env = mag;
+        if (mag_q8 > c->agc_env) c->agc_env = mag_q8;
     }
     const int64_t v = scaled < -128 ? -128 : scaled > 127 ? 127 : scaled;
     return (uint8_t)(v + 128);
@@ -177,8 +181,8 @@ static void agc_step(ls_hackrf_cic_t *c)
 {
     if (++c->agc_count < 256) return;
     c->agc_count = 0;
-    if (c->agc_env > 96) c->agc_q8 = c->agc_q8 * 7 / 8;
-    else if (c->agc_env < 32) c->agc_q8 = c->agc_q8 * 9 / 8 + 1;
+    if (c->agc_env > (96 << 8)) c->agc_q8 = c->agc_q8 * 7 / 8;
+    else if (c->agc_env < (32 << 8)) c->agc_q8 = c->agc_q8 * 9 / 8 + 1;
     if (c->agc_q8 < 32) c->agc_q8 = 32;
     if (c->agc_q8 > AGC_MAX_Q8) c->agc_q8 = AGC_MAX_Q8;
 }

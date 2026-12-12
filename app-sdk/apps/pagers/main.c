@@ -32,6 +32,12 @@ static void set_hz(double mhz)
 static void set_protocol(int index) { pager_rx_manual(rx.hz,index+1); }
 static void set_gain(double value) { if (value >= 0 && value <= 113) pager_rx_set_gain((int)(value*10+0.5)); }
 static void set_rate(double value) { if (value >= 32 && value <= 20000) pager_rx_set_rate((unsigned)(value*1000+0.5)); }
+static const char *const sources[] = {"Auto","I/Q radio","LoRa chip"};
+static const char *const source_notes[] = {"I/Q radio first, else the LoRa chip","RTL-SDR, HackRF or LR2021 I/Q","POCSAG on the SX1262 or LR2021"};
+static const char *const polarities[] = {"Both","Normal","Inverted"};
+static const char *const polarity_notes[] = {"try each in turn","as most systems send","for inverted systems"};
+static void set_source(int i) { pager_rx_set_source(i); }
+static void set_polarity(int i) { pager_rx_set_polarity(i); }
 static void settings_choice(int i)
 {
     switch (i) {
@@ -46,6 +52,18 @@ static void settings_choice(int i)
     case 3: pager_rx_set_gain(LAP_GAIN_AUTO); break;
     case 4: lap_numpad_open("Receive sample rate","kS/s",rx.rate/1000.0,set_rate); break;
     case 5: pager_rx_fixture(); break;
+    case 6:
+        if (lap_picker_open("Receiver",set_source)) {
+            for (int s = 0; s < 3; ++s) lap_picker_add(sources[s],source_notes[s]);
+            lap_picker_select(rx.source);
+        }
+        break;
+    case 7:
+        if (lap_picker_open("LoRa chip polarity",set_polarity)) {
+            for (int s = 0; s < 3; ++s) lap_picker_add(polarities[s],polarity_notes[s]);
+            lap_picker_select(rx.polarity);
+        }
+        break;
     }
 }
 static void settings(void)
@@ -57,6 +75,8 @@ static void settings(void)
     lap_picker_add("Automatic gain","");
     lap_picker_add("Receive sample rate","kS/s");
     lap_picker_add("Replay I/Q","fixture.lsr");
+    lap_picker_add("Receiver",sources[rx.source]);
+    lap_picker_add("LoRa chip polarity",polarities[rx.polarity]);
 }
 
 static void change_pane(int delta)
@@ -273,7 +293,7 @@ static void draw(void)
     frequency(hz, sizeof(hz), rx.hz);
     snprintf(s, sizeof(s), "%s %s MHz", rx.replay ? "REPLAY" : rx.automatic ? "AUTO" : "MANUAL", hz);
     lap_put_str(hx, 0, s, ATTR(LAP_CYAN | LAP_BRIGHT));
-    lap_put_str(hx, 1, rx.automatic || rx.replay ? "POCSAG + FLEX" : protocols[rx.mode], ATTR(LAP_MAGENTA | LAP_BRIGHT));
+    lap_put_str(hx, 1, rx.chip ? (rx.automatic ? "POCSAG 1200, LoRa chip" : protocols[rx.mode]) : rx.automatic || rx.replay ? "POCSAG + FLEX" : protocols[rx.mode], ATTR(LAP_MAGENTA | LAP_BRIGHT));
     const uint8_t state = rx.error ? ATTR(LAP_RED | LAP_BRIGHT) : rx.holding ? ATTR(LAP_GREEN | LAP_BRIGHT) : LAP_UI_DIM;
     bool row3 = false;   /* row 3 carries words, not the level */
     if (rx.waiting) {
@@ -385,6 +405,6 @@ static void enter(void)
 }
 static void leave(void) { pager_rx_leave(); pager_log_pump(); }
 
-LAP_APP(.id="pagers",.name="PAGERS",.sub="POCSAG and FLEX paging",.version="1.1.1",
+LAP_APP(.id="pagers",.name="PAGERS",.sub="POCSAG and FLEX paging",.version="1.2.0",
         .author="LakeShark",.icon=LAP_ICON_TOWER,.color=LAP_CYAN,.flags=LAP_CAP_RADIO_RX,
         .enter=enter,.draw=draw,.leave=leave,.key=key,.touch=touch);

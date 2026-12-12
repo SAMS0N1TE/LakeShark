@@ -27,6 +27,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include "ls_uls.h"
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -59,7 +60,9 @@ extern "C" {
    the LANG rows, before the countries. */
 #define LS_PK_DATA 0x400u
 #define LS_PACK_DATA_CC "@D"
-#define LS_PK_RAW (LS_PK_LANG | LS_PK_DATA)    /* kinds whose pack is a .bin */
+#define LS_PK_LIC 0x800u
+#define LS_PK_PLACELESS (LS_PK_LANG | LS_PK_DATA)
+#define LS_PK_RAW (LS_PK_LANG | LS_PK_DATA | LS_PK_LIC)    /* kinds whose pack is a .bin */
 const char *ls_pack_kind_name(unsigned index);
 
 typedef enum {
@@ -143,6 +146,7 @@ void ls_packs_scan(uint16_t kinds, float within_km, ls_packs_scan_fn fn, void *c
 int ls_packs_freqs(const ls_pack_sys_t *sys, ls_pack_freq_t *out, int cap);
 /* One value out of sys->extra ("grp", "lic", ...). False when absent. */
 bool ls_pack_extra(const ls_pack_sys_t *sys, const char *key, char *out, size_t cap);
+int ls_packs_licensees(uint64_t hz, uint32_t tol_hz, float max_km, ls_uls_hit_t *out, int cap);
 
 /* Boot: the location service, the pack task, the loc.key / packs.state values
    and loc.tap / packs.here actions. Then the `fetch` and `packs` console verbs. */

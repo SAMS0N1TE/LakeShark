@@ -5,8 +5,9 @@
 #include <stdint.h>
 
 
-bool fm_sstv_wanted(void) { return false; }
-void fm_sstv_audio(const int16_t *pcm, int n) { (void)pcm; (void)n; }
+void (*fm_sstv_host_tap)(const int16_t *pcm, int n);
+bool fm_sstv_wanted(void) { return fm_sstv_host_tap != 0; }
+void fm_sstv_audio(const int16_t *pcm, int n) { if (fm_sstv_host_tap) fm_sstv_host_tap(pcm, n); }
 void fm_wx_audio(void *dsp, int demod_samples, const int16_t *pcm, int n)
 {
     (void)dsp; (void)demod_samples; (void)pcm; (void)n;

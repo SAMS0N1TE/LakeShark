@@ -178,8 +178,9 @@ esp_err_t ls_sigid_confirm(sigid_result_t *out, unsigned ms)
 void ls_sigid_print(const sigid_result_t *r, unsigned ms)
 {
     const sigid_features_t *f = &r->features;
-    printf("%.6f MHz %u ms %s, %s pack (%u rows)\n", r->center_hz/1e6, ms, sigid_class_name(r->modulation),
-           r->custom_pack ? "card" : "built-in", r->pack_rows);
+    printf("%.6f MHz %u ms %s, %s pack (%u rows, %u skipped)%s%s\n", r->center_hz/1e6, ms, sigid_class_name(r->modulation),
+           r->custom_pack ? "card" : "built-in", r->pack_rows, r->pack_skipped, r->context.cc[0] ? ", country " : "",
+           r->context.cc);
     printf("BW -10/-20 dB %.0f/%.0f Hz (%.0f Hz bins%s), AM depth %.2f, on/off %.1f dB, duty %.2f, %s\n",
            f->bw10_hz, f->bw20_hz, f->resolution_hz, f->band_limited ? ", slice limited" : "",
            f->am_depth, f->contrast_db, f->duty, f->continuous ? "continuous" : "bursty");
@@ -188,12 +189,15 @@ void ls_sigid_print(const sigid_result_t *r, unsigned ms)
     printf(" Hz, spacing %.0f Hz, deviation %.0f Hz, rate %.1f Bd\n", f->spacing_hz, f->deviation_hz, f->symbol_hz);
     printf("sweep %.0f Hz/s SF%u BW %lu Hz, audio %.2f Bell %.2f, phase flips %lu\n",
            f->sweep_hz_s, f->sf, (unsigned long)f->lora_bw_hz, f->audio_fraction, f->bell_fraction, (unsigned long)f->phase_flips);
-    static const char *const tags[] = {"envelope","tones","sweep","audio","phase","frequency","width","clock","pattern","energy","native"};
+    static const char *const tags[] = {"envelope","tones","sweep","audio","phase","frequency","width","clock","pattern","energy","native",
+                                       "timing","region","licensed","learned","shift"};
     for (unsigned j = 0; j < r->count; j++) {
         printf("%u. %s %u/100", j+1, r->top[j].label, r->top[j].confidence);
         for (unsigned k = 0; k < sizeof(tags)/sizeof(*tags); k++)
             if (r->top[j].evidence & (1u << k)) printf(" %s", tags[k]);
         putchar('\n');
+        if (r->top[j].why[0]) printf("   why: %s\n", r->top[j].why);
+        if (r->top[j].who[0]) printf("   who: %s\n", r->top[j].who);
     }
 }
 

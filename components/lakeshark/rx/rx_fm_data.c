@@ -1,5 +1,6 @@
 /* See rx_fm_data.h. The decoding is apps/fm and apps/acars, unchanged. */
 #include "rx_fm_data.h"
+#include "ls_rx_head.h"
 #include "fm_state.h"
 #include "flex.h"
 #include "aprs.h"
@@ -14,6 +15,7 @@
 #include "fm_lifecycle.h"
 #include "esp_heap_caps.h"
 #include <string.h>
+#include <stdio.h>
 
 #define PSRAM_CALLOC(sz) heap_caps_calloc(1, (sz), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
@@ -50,7 +52,10 @@ static void *flex_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *wh
 static void flex_reset_fn(void *st, ls_rx_reset_t why)
 {
     rx_flex_t *f = st;
-    for (int i = 0; i < 4; i++) flex_reset(f->c[i]);
+    for (int i = 0; i < 4; i++) {
+        if (why >= LS_RX_RESET_RATE) flex_reset(f->c[i]);
+        else flex_seam(f->c[i]);
+    }
     if (why == LS_RX_RESET_USER) flex_counts_clear();
 }
 
@@ -95,8 +100,8 @@ const ls_rx_plugin_t rx_flex = {
 
 static void *aprs_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *why, size_t n)
 {
-    (void)h; (void)s; (void)why; (void)n;
-    return aprs_create(aprs_store_receive, NULL);
+    (void)s; (void)why; (void)n;
+    return aprs_create(aprs_store_receive, &h->stream.center_hz);
 }
 static void aprs_detach_fn(void *st) { aprs_destroy(st); }
 static void aprs_reset_fn(void *st, ls_rx_reset_t why) { (void)why; aprs_reset(st); }
@@ -144,8 +149,8 @@ const ls_rx_plugin_t rx_same = {
 
 static void *ais_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *why, size_t n)
 {
-    (void)h; (void)s; (void)why; (void)n;
-    return ais_create(ais_store_receive, NULL);
+    (void)s; (void)why; (void)n;
+    return ais_create(ais_store_receive, &h->stream.center_hz);
 }
 static void ais_detach_fn(void *st) { ais_destroy(st); }
 static void ais_reset_fn(void *st, ls_rx_reset_t why) { (void)why; ais_reset(st); }
@@ -170,6 +175,7 @@ const ls_rx_plugin_t rx_ais = {
 typedef struct {
     acars_ctx_t *c;
     acars_rs_t   rs;
+    ls_rx_head_t *head;
     float        pcm[700];   /* 1100 * 3/5 = 660, and the resampler's slack */
 } rx_acars_t;
 
@@ -182,9 +188,10 @@ static void acars_detach_fn(void *st)
 
 static void *acars_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *why, size_t n)
 {
-    (void)h; (void)s; (void)why; (void)n;
+    (void)s; (void)why; (void)n;
     rx_acars_t *a = PSRAM_CALLOC(sizeof(*a));
     if (!a) return NULL;
+    a->head = h;
     if (!(a->c = acars_create(acars_app_state_mut()))) { heap_caps_free(a); return NULL; }
     acars_rs_init(&a->rs);
     return a;
@@ -205,7 +212,19 @@ static void acars_process_fn(void *st, const ls_rx_block_t *b)
     rx_acars_t *a = st;
     if (!fm_lifecycle_acars_enter()) return;
     const int na = acars_rs_5to3(&a->rs, b->data, (int)b->n, a->pcm, 700);
-    if (na > 0) acars_process(a->c, a->pcm, na);
+    if (na > 0) {
+        uint32_t before = acars_n_pages(a->c);
+        acars_process(a->c, a->pcm, na);
+        if (acars_n_pages(a->c) != before) {
+            const acars_state_t *log = acars_app_state();
+            const acars_msg_out_t *m = &log->msgs[(log->msg_head + ACARS_MSG_LOG_MAX - 1) % ACARS_MSG_LOG_MAX];
+            ls_decoded_t d = { .kind = LS_DECODED_ACARS, .at_us = m->ts_us,
+                               .freq_hz = a->head->stream.center_hz };
+            snprintf(d.from, sizeof(d.from), "%s", m->reg);
+            snprintf(d.text, sizeof(d.text), "%.*s", (int)sizeof(d.text) - 1, m->text);
+            ls_rx_emit(a->head, &d);
+        }
+    }
     fm_lifecycle_acars_leave();
 }
 

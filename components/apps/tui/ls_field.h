@@ -174,6 +174,9 @@ bool ls_field_entry(int newest_index, ls_journal_entry_t *out);
 typedef bool (*ls_field_provider_t)(ls_field_sample_t *out);
 bool ls_field_provider(ls_field_source_t source, ls_field_provider_t provider);
 
+typedef void (*ls_field_packet_fn)(const uint8_t *data, int len, float rssi, float snr);
+void ls_field_packet_sink(ls_field_packet_fn fn);
+
 #ifdef LS_FIELD_TEST
 void ls_field_step(void);
 void ls_field_test_reset(const char *directory);

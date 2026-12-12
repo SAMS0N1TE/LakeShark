@@ -1,7 +1,7 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.12**. Exported SDK calls: **425**.
+Current default target: **API 2.14**. Exported SDK calls: **447**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
 
@@ -52,10 +52,10 @@ Every `.c` file in the folder is compiled into the app. The examples:
 |---|---|
 | `apps/dice` | 3D in dots the way COMPASS draws, the motion sensor (tilt and shake), physics, tones and haptics |
 | `apps/tcp_probe` | API 1.3 asynchronous outbound TCP using the joined LINK network |
-| `apps/spectre` | API 2.1: a spectrum analyser on any radio (RTL-SDR, HackRF, LR2021) on the board's own controls: braille peak-hold trace, the shared waterfall, RADIO list, TUNE keypad, layered OPTIONS |
-| `apps/sentry` | API 2.1: a background service: watches a channel for a carrier after you leave it, posts a notice and puts each up and down on the board's timeline |
+| `apps/spectre` | API 2.1: a spectrum analyser on any radio (RTL-SDR, HackRF, LR2021) on the board's own controls: braille peak-hold trace, the shared waterfall, marker and delta marker, a PEAKS page that tracks the strongest signals, trace and peak CSV to the card, layered OPTIONS |
+| `apps/sentry` | API 2.1: a background service: watches a channel for a carrier after you leave it, posts a notice, puts each up and down on the board's timeline, keeps an EVENTS log with today's counts by hour and writes each carrier to a CSV on the card |
 | `apps/detector` | API 2.2: DETECTOR, rules over what the board's watchers see (`lap_seen_*`), aircraft and the mesh, with banner, sound, speech, vibration, mesh and SD log sinks, in the background |
-| `apps/morse` | API 2.0: a decoder of your own: reads I/Q, keys on the envelope, decodes Morse, plays a sidetone |
+| `apps/morse` | API 2.0: a decoder of your own: reads I/Q, keys on the envelope, decodes Morse, plays a sidetone, keeps each message in a HISTORY page and a CSV on the card |
 
 ## Your first app in 5 minutes
 
@@ -473,7 +473,7 @@ static void leave(void)
   `LAP_SERVICES_MAX`). When it stops with the screen closed, `stopped` is
   called, then everything is freed and given back as when an app closes.
 
-`apps/sentry` is a whole one in about four hundred lines.
+`apps/sentry` is a whole one, with its event log in `sentry_log.c`.
 
 ## Emitting decodes (API 2.1)
 

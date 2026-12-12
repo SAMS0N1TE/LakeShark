@@ -57,6 +57,7 @@ static int s_carto_audit_bad,s_carto_low_masked;
 #include "esp_attr.h"
 #include "ls_mesh.h"
 #include "../../ls_extnodes.h"
+#include "ls_nodes.h"
 #include "ls_gps.h"
 #include "apps/fm/aprs_store.h"
 #include "apps/fm/ais_store.h"
@@ -3056,75 +3057,134 @@ static void node_symbol(int cx, int cy, uint8_t type, uint8_t attr, uint8_t prio
 
 static bool s_node_compact[LS_MESH_MAX_PEERS];
 
-/* Read once a frame, before anything that asks about a node: the card and
-   FOLLOW want them even with the layer off. */
-/* Nodes of other meshes (the MESHTASTIC app), drawn in green beside them. */
-static EXT_RAM_BSS_ATTR ls_extnode_t s_ext[LS_EXTNODES_MAX];
-static int s_next;
+static EXT_RAM_BSS_ATTR ls_node_t s_mapn[LS_NODES_MAX];
+static EXT_RAM_BSS_ATTR ls_extnode_t s_marks[LS_EXTNODES_MAX];
+static EXT_RAM_BSS_ATTR uint64_t s_live_ids[LS_MESH_MAX_PEERS];
+static int s_nmapn, s_nmarks;
+static uint32_t s_mapn_rev = UINT32_MAX;
 
 static void nodes_prepare(void)
 {
     s_npeers = ls_mesh_peers(s_map_peers, LS_MESH_MAX_PEERS);
     if (s_npeers < 0) s_npeers = 0;
-    s_next = ls_extnodes(s_ext, LS_EXTNODES_MAX);
+    for (int i = 0; i < s_npeers; i++) s_live_ids[i] = ls_node_id_from_hex(s_map_peers[i].id);
+    const uint32_t rev = ls_nodes_rev();
+    if (rev != s_mapn_rev) {
+        s_mapn_rev = rev;
+        s_nmapn = ls_nodes_copy(s_mapn, LS_NODES_MAX, LS_NODE_F_POS);
+    }
+    s_nmarks = ls_extmarks(s_marks, LS_EXTNODES_MAX);
 }
 
-static uint32_t ext_age(const ls_extnode_t *n)
+static bool mapn_live(const ls_node_t *n)
+{
+    if (n->net != LS_NODE_NET_MESHCORE) return false;
+    for (int i = 0; i < s_npeers; i++)
+        if (s_live_ids[i] == n->id && s_map_peers[i].has_loc) return true;
+    return false;
+}
+
+static uint8_t net_colour(uint8_t net)
+{
+    switch (net) {
+    case LS_NODE_NET_MESHCORE: return TUI_MAGENTA;
+    case LS_NODE_NET_LORAWAN: return TUI_YELLOW;
+    case LS_NODE_NET_PARTY: return TUI_CYAN;
+    default: return TUI_GREEN;
+    }
+}
+
+static uint8_t ext_hue(uint8_t colour, uint32_t age)
+{
+    return age < 300 ? (colour | TUI_BRIGHT) : age < 1800 ? colour : LS_DIM_FG;
+}
+
+static uint32_t mark_age(const ls_extnode_t *n)
 {
     const int64_t d = esp_timer_get_time() - n->heard_us;
     return d > 0 ? (uint32_t)(d / 1000000) : 0;
 }
 
-static uint8_t ext_hue(uint32_t age)
+static void ext_dot(tui_rect a, int pw, int ph, bool have_rx, int rdx, int rdy,
+                    double lat, double lon, uint8_t colour, uint8_t role, uint32_t age)
 {
-    return age < 300 ? (TUI_GREEN | TUI_BRIGHT) : age < 1800 ? TUI_GREEN : LS_DIM_FG;
+    double fx, fy;
+    if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return;
+    int dx, dy;
+    px_dot(fx, fy, &dx, &dy);
+    if (layer(L_LINKS) && have_rx && age < 600)
+        ls_ink_line(rdx, rdy, dx, dy, TUI_ATTR(colour, TUI_BLACK), 1, 1);
+    if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) return;
+    if (age < 60) ping_ring(dx, dy, TUI_ATTR(colour, TUI_BLACK), 2000);
+    const bool compact = ls_map_zoom() < 10 || crowded_at(dx, dy);
+    node_symbol(dx, dy, role, TUI_ATTR(ext_hue(colour, age), TUI_BLACK), 6, compact ? 0.75 : 1.0);
+    claim_dots(dx, dy, compact ? 2 : 3, a.w, a.h);
 }
 
 static void ext_canvas(tui_rect a, int pw, int ph, bool have_rx, int rdx, int rdy)
 {
-    for (int i = 0; i < s_next; i++) {
-        const ls_extnode_t *n = &s_ext[i];
-        if (!n->has_pos) continue;
-        double fx, fy;
-        if (!frame_px(n->lat, n->lon, pw, ph, &fx, &fy)) continue;
-        int dx, dy;
-        px_dot(fx, fy, &dx, &dy);
-        const uint32_t age = ext_age(n);
-        if (layer(L_LINKS) && have_rx && age < 600)
-            ls_ink_line(rdx, rdy, dx, dy, TUI_ATTR(TUI_GREEN, TUI_BLACK), 1, 1);
-        if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) continue;
-        if (age < 60) ping_ring(dx, dy, TUI_ATTR(TUI_GREEN, TUI_BLACK), 2000);
-        const bool compact = ls_map_zoom() < 10 || crowded_at(dx, dy);
-        node_symbol(dx, dy, 0, TUI_ATTR(ext_hue(age), TUI_BLACK), 6, compact ? 0.75 : 1.0);
-        claim_dots(dx, dy, compact ? 2 : 3, a.w, a.h);
+    for (int i = 0; i < s_nmarks; i++) {
+        const ls_extnode_t *n = &s_marks[i];
+        if (n->has_pos) ext_dot(a, pw, ph, have_rx, rdx, rdy, n->lat, n->lon, TUI_GREEN, 0, mark_age(n));
     }
+    for (int i = 0; i < s_nmapn; i++) {
+        const ls_node_t *n = &s_mapn[i];
+        if (mapn_live(n)) continue;
+        const uint8_t role = n->role <= LS_NODE_ROLE_SENSOR ? n->role : 0;
+        ext_dot(a, pw, ph, have_rx, rdx, rdy, n->lat_e7 / 1e7, n->lon_e7 / 1e7, net_colour(n->net), role,
+                ls_nodes_age_s(n));
+    }
+}
+
+static void ext_label(tui_surface *sf, tui_rect a, int pw, int ph, double lat, double lon,
+                      const char *l1, const char *l2, const char *key, uint8_t attr)
+{
+    double fx, fy;
+    if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return;
+    if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) return;
+    int dx, dy;
+    px_dot(fx, fy, &dx, &dy);
+    place_label_key(sf, a, dx / 2, dy / 3, 3, l1, layer(L_BLOCKS) ? l2 : NULL, attr, false,
+                    map_object_key(2, map_label_key(key, 0)), MAP_LABEL_RIGHT);
 }
 
 static void ext_text(tui_surface *sf, tui_rect a, int pw, int ph)
 {
-    for (int i = 0; i < s_next; i++) {
-        const ls_extnode_t *n = &s_ext[i];
+    char l1[26], l2[40], ago[12], key[24];
+    for (int i = 0; i < s_nmarks; i++) {
+        const ls_extnode_t *n = &s_marks[i];
         if (!n->has_pos) continue;
-        double fx, fy;
-        if (!frame_px(n->lat, n->lon, pw, ph, &fx, &fy)) continue;
-        if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) continue;
-        int dx, dy;
-        px_dot(fx, fy, &dx, &dy);
-        const uint32_t age = ext_age(n);
-        char l1[26], l2[24], ago[12], key[16];
         snprintf(l1, sizeof(l1), "%.12s", n->name[0] ? n->name : n->short_name);
-        age_words(ago, sizeof(ago), age);
-        snprintf(l2, sizeof(l2), "MT %s %ddB", ago, n->rssi_tenths / 10);
-        snprintf(key, sizeof(key), "mt%08lx", (unsigned long)n->id);
-        place_label_key(sf, a, dx / 2, dy / 3, 3, l1, layer(L_BLOCKS) ? l2 : NULL,
-                        TUI_ATTR(ext_hue(age), TUI_BLACK), false,
-                        map_object_key(2, map_label_key(key, 0)), MAP_LABEL_RIGHT);
+        snprintf(l2, sizeof(l2), "%s", n->src);
+        snprintf(key, sizeof(key), "wp%08lx", (unsigned long)n->id);
+        ext_label(sf, a, pw, ph, n->lat, n->lon, l1, l2, key, TUI_ATTR(ext_hue(TUI_GREEN, mark_age(n)), TUI_BLACK));
+    }
+    for (int i = 0; i < s_nmapn; i++) {
+        const ls_node_t *n = &s_mapn[i];
+        if (mapn_live(n)) continue;
+        const uint32_t age = ls_nodes_age_s(n);
+        if (n->name[0]) snprintf(l1, sizeof(l1), "%.12s", n->name);
+        else if (n->short_name[0]) snprintf(l1, sizeof(l1), "%.8s", n->short_name);
+        else snprintf(l1, sizeof(l1), "%08lX", (unsigned long)(n->id >> (n->net == LS_NODE_NET_MESHCORE ? 32 : 0)));
+        int k = snprintf(l2, sizeof(l2), "%s", ls_node_net_tag(n->net));
+        if (age != UINT32_MAX) {
+            age_words(ago, sizeof(ago), age);
+            k += snprintf(l2 + k, sizeof(l2) - (size_t)k, " %s", ago);
+        } else k += snprintf(l2 + k, sizeof(l2) - (size_t)k, " saved");
+        if (n->rssi_tenths != LS_NODE_SIG_UNKNOWN && n->seq)
+            k += snprintf(l2 + k, sizeof(l2) - (size_t)k, " %ddB", n->rssi_tenths / 10);
+        if (n->link_net && k < (int)sizeof(l2))
+            snprintf(l2 + k, sizeof(l2) - (size_t)k, " =%s", ls_node_net_tag(n->link_net));
+        if (n->net == LS_NODE_NET_MESHCORE) snprintf(key, sizeof(key), "%016llX", (unsigned long long)n->id);
+        else snprintf(key, sizeof(key), "%s%016llx", ls_node_net_tag(n->net), (unsigned long long)n->id);
+        ext_label(sf, a, pw, ph, n->lat_e7 / 1e7, n->lon_e7 / 1e7, l1, l2, key,
+                  TUI_ATTR(ext_hue(net_colour(n->net), age), TUI_BLACK));
     }
 }
 
 static void nodes_canvas(tui_rect a, int pw, int ph)
 {
-    if (!layer(L_MESH) || (s_npeers <= 0 && s_next <= 0)) return;
+    if (!layer(L_MESH) || (s_npeers <= 0 && s_nmapn <= 0 && s_nmarks <= 0)) return;
 
     double rlat = 0, rlon = 0;
     const bool have_rx = receiver_at(&rlat, &rlon, NULL);
@@ -3881,6 +3941,26 @@ static ls_act_status_t a_map_find(const ls_args_t *in, ls_val_t *out)
         if(p.last_heard) snprintf(detail, sizeof(detail), "%.20s  %.11s ago", rng, ago);
         else snprintf(detail,sizeof(detail),"%.24s saved contact",rng);
         goto_add(HIT_NODE, 0, p.lat_e6 / 1e6, p.lon_e6 / 1e6, p.id, label, detail);
+    }
+    s_mapn_rev = ls_nodes_rev();
+    s_nmapn = ls_nodes_copy(s_mapn, LS_NODES_MAX, LS_NODE_F_POS);
+    for (int i = 0, shown = 0; i < s_nmapn && shown < 12; i++) {
+        const ls_node_t *nd = &s_mapn[i];
+        if (mapn_live(nd)) continue;
+        shown++;
+        if (nd->name[0] || nd->short_name[0])
+            snprintf(label, sizeof(label), "%s %.20s", ls_node_net_tag(nd->net),
+                     nd->name[0] ? nd->name : nd->short_name);
+        else
+            snprintf(label, sizeof(label), "%s %08lX", ls_node_net_tag(nd->net), (unsigned long)(nd->id & 0xFFFFFFFFu));
+        const double la = nd->lat_e7 / 1e7, lo = nd->lon_e7 / 1e7;
+        range_words(rng, sizeof(rng), rlat, rlon, la, lo);
+        const uint32_t s = ls_nodes_age_s(nd);
+        char ago[12];
+        age_words(ago, sizeof(ago), s);
+        if (s != UINT32_MAX) snprintf(detail, sizeof(detail), "%.20s  %.11s ago", rng, ago);
+        else snprintf(detail, sizeof(detail), "%.24s saved", rng);
+        goto_add(0, 0, la, lo, NULL, label, detail);
     }
     for (int i = 0; i < ls_marks_count(); i++) {
         const ls_mark_t *mk = ls_marks_at(i);

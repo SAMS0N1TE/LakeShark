@@ -1682,19 +1682,19 @@ static const char *o_polarity_why(const ls_opt_t *o)
     return ls_lora_chip() == LS_LORA_CHIP_LR20XX ? "the I/Q decoder takes both" : NULL;
 }
 
-/* ACARS: the three North American channels. */
-static const char *const ACARS_CH[] = { "131.550", "130.025", "129.125" };
-static const uint32_t ACARS_HZ[] = { 131550000u, 130025000u, 129125000u };
+static const char *const ACARS_CH[] = { "131.550", "130.025", "129.125", "136.975", "136.725", "136.775" };
+static const uint32_t ACARS_HZ[] = { 131550000u, 130025000u, 129125000u, 136975000u, 136725000u, 136775000u };
+#define ACARS_N ((int)(sizeof(ACARS_HZ) / sizeof(ACARS_HZ[0])))
 static int o_acars(const ls_opt_t *o)
 {
     (void)o;
-    for (int i = 0; i < 3; i++) if (FM.freq_hz == ACARS_HZ[i]) return i;
+    for (int i = 0; i < ACARS_N; i++) if (FM.freq_hz == ACARS_HZ[i]) return i;
     return -1;
 }
 static void o_set_acars(const ls_opt_t *o, int i)
 {
     (void)o;
-    if (i < 0 || i >= 3) return;
+    if (i < 0 || i >= ACARS_N) return;
     ls_args_t args = {.n = 1}; ls_val_t out;
     args.v[0].kind = LS_VAL_INT; args.v[0].i = (int32_t)ACARS_HZ[i];
     /* The keypad's order: release, tune, hold the new carrier. */
@@ -1921,7 +1921,7 @@ static const ls_opt_t OPT_POCSAG[] = {
     OPT_FREQS_SAVE,
 };
 static const ls_opt_t OPT_ACARS[] = {
-    { .label = "CHANNEL", .kind = LS_OPT_CYCLE, .names = ACARS_CH, .n = 3,
+    { .label = "CHANNEL", .kind = LS_OPT_CYCLE, .names = ACARS_CH, .n = 6,
       .get = o_acars, .set = o_set_acars, .show = o_show_acars },
     OPT_GAIN,
     LS_RFFE_MENUS,

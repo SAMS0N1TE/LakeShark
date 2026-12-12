@@ -312,6 +312,26 @@ void pager_poc_reset(float rate, pager_sink_fn sink, void *user)
     }
 }
 
+bool pager_poc_batch(const uint8_t *bytes, int n, int baud, bool inverted)
+{
+    for (int i = 0; i < 3; ++i) {
+        if (bauds[i] != baud) continue;
+        struct pocsag_ctx *c = &lanes[i];
+        c->active = false;
+        c->st = ST_BATCH;
+        c->invert = inverted;
+        c->cw = 0; c->cw_bits = 0; c->cw_idx = 0;
+        for (int b = 0; b < n * 8; ++b) handle_bit(c, (bytes[b >> 3] >> (7 - (b & 7))) & 1);
+        return c->active;
+    }
+    return false;
+}
+
+void pager_poc_flush(void)
+{
+    for (int i = 0; i < 3; ++i) flush_message(&lanes[i]);
+}
+
 bool pager_poc_feed(const float *audio, int n, int mode)
 {
     bool active = false;

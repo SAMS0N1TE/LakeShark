@@ -2,7 +2,7 @@
    language a chat line is in. Written for this app.
 
    One reader for the five, driven by each language's data file
-   (lang/<code>.bin from tools/gen_xlate_lang.py), in passes over a batch:
+   (lang/<code>.bin from app-sdk/apps/meshtastic/tools/gen_xlate_lang.py), in passes over a batch:
    1. tokens: words folded (lower case, accents off, German umlauts as ae oe
       ue), elisions split (l', j', dell'), hyphens split (es-tu, chama-se),
       chat spellings expanded (vc, slt, cmq), laughter, long vowels;
@@ -36,9 +36,6 @@
 
 /* ------------------------------------------------------------ languages */
 
-static const char *const CODE[MT_LANG_COUNT] = { "", "en", "es", "pt", "fr", "de", "it", "nl", "pl", "ru", "uk" };
-static const char *const NAME[MT_LANG_COUNT] = { "", "ENGLISH", "SPANISH", "PORTUGUESE", "FRENCH", "GERMAN",
-                                                  "ITALIAN", "DUTCH", "POLISH", "RUSSIAN", "UKRAINIAN" };
 /* how a language's clause is built: German and Dutch put verbs at the end;
    Romance puts adjectives after the noun; the rest before it */
 #define GERMANIC(l) ((l) == MT_LANG_DE || (l) == MT_LANG_NL)
@@ -46,16 +43,6 @@ static const char *const NAME[MT_LANG_COUNT] = { "", "ENGLISH", "SPANISH", "PORT
 #define SLAVIC(l)   ((l) == MT_LANG_PL || (l) == MT_LANG_RU || (l) == MT_LANG_UK)
 #define CYRL(l)     ((l) == MT_LANG_RU || (l) == MT_LANG_UK)
 
-const char *mt_lang_code(mt_lang_t l) { return (l > 0 && l < MT_LANG_COUNT) ? CODE[l] : ""; }
-const char *mt_lang_name(mt_lang_t l) { return (l > 0 && l < MT_LANG_COUNT) ? NAME[l] : ""; }
-mt_lang_t mt_lang_from_code(const char *c)
-{
-    int l;
-    if (!c) return MT_LANG_UNKNOWN;
-    for (l = 1; l < MT_LANG_COUNT; l++)
-        if (!strcmp(c, CODE[l])) return (mt_lang_t)l;
-    return MT_LANG_UNKNOWN;
-}
 
 /* ----------------------------------------------------------- card data */
 
@@ -96,9 +83,9 @@ typedef struct {
     int nlex, nexc, nrule, nfunc, nabbr, nverb;
 } xd_t;
 
-static xd_t D[MT_LANG_COUNT];
+EXT_RAM_BSS_ATTR static xd_t D[MT_LANG_COUNT];
 #define MAXRULE 1536
-static uint8_t RLAST[MT_LANG_COUNT - MT_LANG_FIRST_CARD][MAXRULE];   /* each rule's last letter, 0 for none: a quick skip */
+EXT_RAM_BSS_ATTR static uint8_t RLAST[MT_LANG_COUNT - MT_LANG_FIRST_CARD][MAXRULE];   /* each rule's last letter, 0 for none: a quick skip */
 static const xd_t *X;           /* the language being read */
 static int XL;
 
@@ -145,7 +132,7 @@ int mt_xlate_lang_attach(mt_lang_t lang, const void *data, size_t len)
         char code[5];
         memcpy(code, &h[1], 4);
         code[4] = 0;
-        if (strcmp(code, CODE[lang])) return -3;
+        if (strcmp(code, mt_lang_code(lang))) return -3;
     }
     memset(&d, 0, sizeof d);
     d.npool = h[3];
@@ -441,7 +428,7 @@ typedef struct {
     char key[LK];
 } lt_t;
 
-static lt_t tk[LMAXT];
+EXT_RAM_BSS_ATTR static lt_t tk[LMAXT];
 static int ntk;
 static const char *src;
 static int all_upper;
@@ -818,7 +805,7 @@ typedef struct {
     rd_t rd[3];
 } li_t;
 
-static li_t it[LMAXT];
+EXT_RAM_BSS_ATTR static li_t it[LMAXT];
 static int nit;
 
 static const rd_t *RD(int i) { return (i >= 0 && i < nit && it[i].kind == IT_WORD && it[i].nrd) ? &it[i].rd[it[i].sel] : 0; }
@@ -1043,9 +1030,9 @@ static void choose(void)
 
 typedef struct { uint16_t off; uint8_t len, fl; } lc_t;
 enum { CF_GLUE = 1, CF_PASS = 2 };
-static char arena[LARENA];
+EXT_RAM_BSS_ATTR static char arena[LARENA];
 static int narena;
-static lc_t ch[LCH];
+EXT_RAM_BSS_ATTR static lc_t ch[LCH];
 static int nch;
 
 static int emitn(const char *s, int n, int fl)
@@ -1111,7 +1098,7 @@ static void fix_article(int c)
 
 /* ------------------------------------------------------------- the writer */
 
-static struct {
+EXT_RAM_BSS_ATTR static struct {
     const char *subj;           /* subject pronoun waiting for its verb */
     int subj_a;                 /* its English person (1 I, 2 you, 3 he, 4 we, 5 you, 6 they) */
     int np, np_a, np_ch;        /* a noun phrase that may be the next verb's subject; its first chunk */
@@ -1673,7 +1660,7 @@ static int vp(int i, int end)
 static int verb_ahead(int i, int end)
 {
     int k;
-    for (k = i + 1; k < end; k++) {
+    for (k = i < 0 ? 0 : i + 1; k < end; k++) {
         const rd_t *r = RD(k);
         if (it[k].done) continue;
         if (r && r->pos == LP_V && (is_fin(r->tense) || r->tense == T_INF)) return k;

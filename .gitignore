@@ -64,6 +64,7 @@ serial*.txt
 !/tools/observation_catalog.py
 !/docs/OBSERVATION_CATALOG.md
 !/docs/RECEIVER_TRIALS.md
+!/docs/CAPABILITIES.md
 !/tools/carto_catalog.py
 !/tools/carto_push.py
 !/tools/cell_console.py

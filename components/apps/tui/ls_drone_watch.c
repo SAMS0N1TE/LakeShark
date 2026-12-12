@@ -381,6 +381,18 @@ static EXT_RAM_BSS_ATTR ls_rid_drone_t rid[LS_RID_MAX];
 static volatile bool on_screen;
 static bool waiting;   /* hold_bg refused once; stays registered so the mesh can hand over */
 void ls_drone_watch_foreground(bool on) {on_screen=on;ls_dronelink_may_pause_mesh(on);}
+bool ls_drone_watch_borrows(const char *screen,uint32_t lora_caps) {
+    return screen && !strcmp(screen,"DRONES") &&
+           (lora_caps&(LS_LORA_CAP_LORA|LS_LORA_CAP_RSSI_INST|LS_LORA_CAP_CHIP_PROGRAMS));
+}
+static bool hf_source(unsigned s) {return s==LS_DW_ELRS24 || s==LS_DW_WIDE24;}
+static bool fits(unsigned s,uint32_t caps) {
+    if(s==LS_DW_HOPPER900)return caps&LS_LORA_CAP_RSSI_INST;
+    if(hf_source(s))return (caps&LS_LORA_CAP_RSSI_INST) && (caps&LS_LORA_CAP_BAND_1G5_2G5) &&
+                           ls_lora_rx_range_ok(caps,2400000000u,2483500000u);
+    return true;
+}
+static const char *unfit(unsigned s) {return hf_source(s)?"LR2021 HF RSSI input unavailable":"RSSI_INST unavailable";}
 static void release(void) {
     if(scan) {ls_lora_scan_end();scan=false;}
     if(packet) {ls_lora_configure(&saved);if(saved_rx)ls_lora_receive();packet=false;}
@@ -529,12 +541,18 @@ void ls_drone_watch_step(int64_t now) {
         if(resumed>now) now=resumed;
         unsigned previous=turn;
         unsigned next=turn==LS_DW_SOURCES?0:(turn+1)%5;
-        for(unsigned i=0;i<5;i++,next=(next+1)%5)if(enabled(next) || (next==LS_DW_ELRS900 && old))break;
+        const uint32_t have=ls_lora_caps();
+        for(unsigned i=0;i<5;i++,next=(next+1)%5) {
+            if(!enabled(next) && !(next==LS_DW_ELRS900 && old))continue;
+            if(fits(next,have))break;
+            state(next,false,unfit(next));
+        }
         turn=next;turn_at=now;
         if(previous==LS_DW_SOURCES || turn<=previous) {lock();view.cycle_ms=cycle_at?(uint32_t)((now-cycle_at)/1000):0;unlock();cycle_at=now;}
     }
     if(!enabled(turn) && !(turn==LS_DW_ELRS900 && old)) {state(turn,false,"disabled");return;}
     if(turn==LS_DW_ANALOG58) {sdr_step(now);return;}
+    if(!fits(turn,ls_lora_caps())) {release();state(turn,false,unfit(turn));return;}
     if(ls_mesh_radio_wanted() || (!on_screen && ls_mesh_running()) ||
        (!held && !waiting && ls_mesh_radio_bg() && turn!=LS_DW_ELRS900)) {
         release();state(turn,false,on_screen?"another app holds the radio":"waiting for MeshCore (open DRONES to scan now)");return;
@@ -545,6 +563,8 @@ void ls_drone_watch_step(int64_t now) {
             state(turn,false,"LR2021 CAD firmware unsupported");return;
         }
         if(now>=legacy_poll_at) {ls_dronelink_tick(true,now);legacy_poll_at=now+125000;}
+        const uint32_t hz=ls_dronelink_hz();
+        if(hz)cursor(LS_DW_ELRS900,hz-250000u,hz+250000u,now);
         state(turn,ls_dronelink_pending(),ls_dronelink_status());return;
     }
     uint32_t caps=ls_lora_caps();

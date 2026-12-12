@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build ../mt_xlate_es_en.h, the data of the MESHTASTIC app's offline
+"""Build components/apps/tui/xlate/mt_xlate_es_en.h, the data of the shared offline
 Spanish -> English translator (mt_xlate.c).
 
 Nothing is downloaded here. Fetch the sources into a scratch folder outside
@@ -404,7 +404,7 @@ def main():
     ap.add_argument('--freq', required=True)
     ap.add_argument('--freq-en', required=True)
     ap.add_argument('--data', default=os.path.join(HERE, 'xlate_es_en.txt'))
-    ap.add_argument('--out', default=os.path.join(HERE, '..', 'mt_xlate_es_en.h'))
+    ap.add_argument('--out', default=os.path.join(HERE, '..', '..', '..', '..', 'components', 'apps', 'tui', 'xlate', 'mt_xlate_es_en.h'))
     ap.add_argument('--cache', help='JSON cache of the extracted dump (made if missing)')
     ap.add_argument('--lemmas', type=int, default=6500, help='Wiktionary lemmas to keep (by frequency)')
     ap.add_argument('--en-words', type=int, default=1200, help='English words for language detection')

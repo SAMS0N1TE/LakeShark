@@ -6,6 +6,7 @@
 
 void ls_exp_register_builtin(void)
 {
+    EXP(exp_atemos);
     EXP(exp_aviation);
     EXP(exp_dfm17);
     EXP(exp_loramon);

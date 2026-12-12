@@ -35,7 +35,7 @@
 #define CATALOG     PDIR "/catalog.txt"
 #define VERIFIED    PDIR "/verified.idx"     /* "id bytes date" of every pack whose sha matched the signed catalog */
 #define BASE        "https://data.terminalbay.com/v1/"
-#define HERE_MAX    16
+#define HERE_MAX    32
 #define MARGIN_DEG  0.45f                   /* 50 km */
 #define WIDE_W      60.0f                   /* a box wider than this (or WIDE_H tall) counts only when it holds the point */
 #define WIDE_H      45.0f
@@ -104,6 +104,7 @@ static uint16_t kind_bit(const char *s, size_t n)
     const int i = kind_of(s, n);
     if (i >= 0) return (uint16_t)(1u << i);
     if (n == 4 && !strncmp(s, "LANG", 4)) return LS_PK_LANG;
+    if (n == 3 && !strncmp(s, "LIC", 3)) return LS_PK_LIC;
     return n == 4 && !strncmp(s, "DATA", 4) ? (uint16_t)LS_PK_DATA : 0;
 }
 
@@ -292,7 +293,7 @@ static int cat_load(void)
            DATA is alone too, never mixed with a kind of system. */
         bool ok = idn && !v[0][idn] && idn < sizeof(h->id) && strlen(v[4]) == 64 && strlen(v[6]) == 8 && !strcmp(want, v[5]) &&
                   (h->kinds == LS_PK_LANG) == is_lang(v[0]) && (!is_lang(v[0]) || idn > 5) &&
-                  (!(h->kinds & LS_PK_RAW) || h->kinds == LS_PK_LANG || h->kinds == LS_PK_DATA);
+                  (!(h->kinds & LS_PK_RAW) || h->kinds == LS_PK_LANG || h->kinds == LS_PK_DATA || h->kinds == LS_PK_LIC);
         for (int i = 0; ok && i < 32; i++) {
             unsigned byte;
             char two[3] = { v[4][i * 2], v[4][i * 2 + 1], 0 };
@@ -349,7 +350,7 @@ static int choose(double lat, double lon)
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < nc && n < HERE_MAX; i++) {
             /* a language or app data has no place: installed or not, never "here" */
-            if (!(c[i].flags & F_INST) || (c[i].kinds & LS_PK_RAW) || !box_hit(c[i].box, lat, lon, pass ? MARGIN_DEG : 0)) continue;
+            if (!(c[i].flags & F_INST) || (c[i].kinds & LS_PK_PLACELESS) || !box_hit(c[i].box, lat, lon, pass ? MARGIN_DEG : 0)) continue;
             bool dup = false;
             for (int j = 0; j < n; j++) dup = dup || !strcmp(s_here[j].id, c[i].id);
             if (dup) continue;
@@ -432,7 +433,7 @@ void ls_packs_scan(uint16_t kinds, float within_km, ls_packs_scan_fn fn, void *c
     for (int p = 0; s && line && p < s_nhere; p++) {
         const here_t *h = &s_here[p];
         char path[80];
-        if (!(h->kinds & kinds)) continue;
+        if (!(h->kinds & kinds & LS_PK_ALL)) continue;
         pack_path(h->id, h->kinds, path, sizeof(path));
         FILE *f = fopen(path, "r");
         if (!f) continue;
@@ -537,6 +538,27 @@ int ls_packs_freqs(const ls_pack_sys_t *sys, ls_pack_freq_t *out, int cap)
         }
     }
     fclose(f);
+    return n;
+}
+
+int ls_packs_licensees(uint64_t hz, uint32_t tol_hz, float max_km, ls_uls_hit_t *out, int cap)
+{
+    double lat, lon;
+    int n = 0;
+    if (!out || cap <= 0 || ls_location_here(&lat, &lon) == LS_LOC_SRC_NONE) return 0;
+    for (int p = 0; p < s_nhere; p++) {
+        char path[80];
+        ls_uls_hit_t t[3];
+        if (!(s_here[p].kinds & LS_PK_LIC)) continue;
+        pack_path(s_here[p].id, LS_PK_LIC, path, sizeof(path));
+        const int got = ls_uls_find(path, hz, tol_hz, lat, lon, max_km, t, cap < 3 ? cap : 3);
+        for (int i = 0; i < got; i++) {
+            int k = n < cap ? n++ : cap;
+            for (; k > 0 && out[k - 1].km > t[i].km; k--)
+                if (k < cap) out[k] = out[k - 1];
+            if (k < cap) out[k] = t[i];
+        }
+    }
     return n;
 }
 

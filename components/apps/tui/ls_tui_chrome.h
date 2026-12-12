@@ -4,6 +4,7 @@
 #define LS_TUI_CHROME_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "tuilib/tui_core.h"
 
 #ifdef __cplusplus
@@ -60,6 +61,15 @@ ls_tui_status_layout_t ls_tui_status_layout_split(int x0, int g0, int g1,
    spare column goes to the gap. Writes x and w per tab (w includes both
    borders). False, and nothing written, when a tab would be under 5 wide. */
 bool ls_tui_tab_split(int cols, int ntab, int g0, int g1, int *x, int *w);
+
+/* The wordmark's cells on the status row carry the mesh TX warning and the
+   unread badge. Alone, each takes the whole slot ("MESH ARM", "2 MSG").
+   Together the warning drops its "MESH " and the badge follows it after a
+   space, shortened to "2MSG" or "2" when the slot is narrow, so neither
+   hides the other. Empty strings mean "draw nothing there". */
+void ls_tui_status_brand(const char *tx, int unread, int width,
+                         char *warn, size_t warn_cap,
+                         char *badge, size_t badge_cap);
 
 /* Keep a grid's ink off the cells a hole covers. On a side edge, a border
    line through the hole bends inward around it, one cell clear, and text in

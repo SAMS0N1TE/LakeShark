@@ -1224,6 +1224,9 @@ int ls_lora_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
 
 int ls_lora_activity(float *dbm)
 { LOCKED_RET(int, s_present && s_ops->activity ? s_ops->activity(dbm) : -1); }
+int ls_lora_rx_peek(void) { LOCKED_RET(int, s_present && s_ops->rx_peek ? s_ops->rx_peek() : -1); }
+esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *cfg)
+{ LOCKED_RET(esp_err_t, !cfg ? ESP_ERR_INVALID_ARG : s_present && s_ops->rx_hop ? s_ops->rx_hop(cfg) : ESP_ERR_NOT_SUPPORTED); }
 esp_err_t ls_lora_rssi_inst(float *dbm) { LOCKED_RET(esp_err_t, s_ops->rssi_inst(dbm)); }
 uint32_t ls_lora_airtime_ms(int len) { return s_ops->airtime_ms(len); }
 
@@ -1556,6 +1559,8 @@ bool ls_lora_is_transmitting(void) { return false; }
 int ls_lora_poll(uint8_t *b, size_t m, float *r, float *n)
 { (void)b; (void)m; (void)r; (void)n; return 0; }
 int ls_lora_activity(float *d) { (void)d; return -1; }
+int ls_lora_rx_peek(void) { return -1; }
+esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *c) { (void)c; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t ls_lora_rssi_inst(float *d) { (void)d; return ESP_ERR_NOT_SUPPORTED; }
 uint32_t ls_lora_airtime_ms(int len) { (void)len; return 0; }
 

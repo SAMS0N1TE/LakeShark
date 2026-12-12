@@ -16,12 +16,27 @@ typedef enum {
 enum {
     SIGID_ENVELOPE = 1, SIGID_TONES = 2, SIGID_SWEEP = 4, SIGID_AUDIO = 8,
     SIGID_PHASE = 16, SIGID_BAND = 32, SIGID_WIDTH = 64, SIGID_CLOCK = 128,
-    SIGID_PATTERN = 256, SIGID_ENERGY = 512, SIGID_NATIVE = 1024
+    SIGID_PATTERN = 256, SIGID_ENERGY = 512, SIGID_NATIVE = 1024,
+    SIGID_TIMING = 2048, SIGID_REGION = 4096, SIGID_LICENSED = 8192, SIGID_LEARNED = 16384,
+    SIGID_SHIFT = 32768
 };
 
 typedef struct {
+    uint64_t hz;
+    float km;
+    char mode[8];
+    char name[32];
+    char note[24];
+    uint8_t learned;
+} sigid_site_t;
+
+#define SIGID_CONTEXT_CC 1
+typedef struct {
     uint64_t frequency_hz; /* Optional known channel, zero uses capture centre. */
     int64_t unix_time;     /* Capture timestamp, zero if unknown. */
+    char cc[3];
+    const sigid_site_t *sites;
+    unsigned nsites;
 } sigid_context_t;
 
 typedef struct {
@@ -42,6 +57,8 @@ typedef struct {
     char id[32], label[64];
     sigid_class_t modulation;
     unsigned confidence, evidence; /* Heuristic 0..100 and SIGID_* flags. */
+    char why[96];
+    char who[48];
 } sigid_candidate_t;
 
 typedef struct {
@@ -51,11 +68,12 @@ typedef struct {
     sigid_features_t features;
     sigid_class_t modulation; /* I/Q decision. Native evidence updates top[]. */
     sigid_candidate_t top[3];
-    unsigned count, pack_rows;
+    unsigned count, pack_rows, pack_skipped;
     bool custom_pack;
 } sigid_result_t;
 
-#define SIGID_PACK_MAX 65536
+#define SIGID_PACK_MAX 262144
+unsigned sigid_itu_region(const char *cc);
 /* Supply malloc-aligned scratch of this size. Each concurrent caller owns its own. */
 size_t sigid_workspace_bytes(void);
 const char *sigid_class_name(sigid_class_t modulation);

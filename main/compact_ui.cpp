@@ -73,6 +73,7 @@ extern "C" {
 #include "ls_imu_pose_policy.h"
 #include "ls_safe_mode.h"
 #include "ls_vitals.h"
+#include "ls_nodes.h"
 /* Whether the wall clock is real yet, for the status row's clock. */
 #include "ls_time.h"
 #include "ls_tz.h"
@@ -101,9 +102,13 @@ extern "C" void ls_music_service(int64_t now_us);
 extern "C" void ls_freqs_console_register(void);
 /* LSX, the LakeShark link: home base and field unit sync (ls_lsx_svc.h). */
 extern "C" void ls_lsx_console_register(void);
+extern "C" void ls_nodes_console_register(void);
+extern "C" void ls_inbox_console_register(void);
+extern "C" void ls_bridge_console_register(void);
 /* WARDRIVE (a module): its session runs on after the app is left. */
 extern "C" bool ls_wardrive_running(void);
 extern "C" bool ls_party_running(void);
+extern "C" bool ls_rtltcp_running(void);
 extern "C" void ls_rterm_picture_tx(uint32_t *bytes, uint32_t *lines, uint32_t *captures) __attribute__((weak));
 extern "C" void ls_carto_boot_reads_done(void) __attribute__((weak));
 extern "C" bool cell_report_transport_known(const char *peer)
@@ -159,6 +164,7 @@ extern "C" int cell_report_transport_state(const char *peer,const char *text)
 /* No LVGL shell headers: see compact_ui_start. */
 extern "C" {
 #include "ls_sdcard.h"
+#include "ls_chandb_board.h"
 #include "cell_performance.h"
 #include "settings.h"
 #include "display_ctl.h"
@@ -1560,7 +1566,7 @@ static bool tui_session(void)
                                  ls_scr_adsb, ls_scr_falls, ls_scr_mesh,
                                  ls_scr_rec, ls_scr_diag, ls_scr_settings,
                                  ls_scr_map, ls_scr_tiles, ls_scr_gps, ls_scr_radios, ls_scr_wireless,
-                                 ls_scr_labs, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
+                                 ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
                                  ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_rfsurvey, ls_scr_fox,
                                  ls_scr_files, ls_scr_experiments, ls_scr_terminal,
                                  ls_scr_update, ls_scr_tmach, ls_scr_meters, ls_scr_freqs;
@@ -1601,6 +1607,12 @@ static bool tui_session(void)
 
             { "labs", "LORA LABS", "experiments", LS_ICON_LABS, TUI_CYAN,
               LS_APP_EXTRA, &ls_scr_labs, nullptr, &ls_doc_labs },
+            { "lorasniff", "LORA SNIFF", "packets", LS_ICON_LORASNIFF, TUI_MAGENTA,
+              LS_APP_EXTRA, &ls_scr_lorasniff, nullptr, &ls_doc_lorasniff },
+#if LS_HAS_LORA_LR20XX_PROBE
+            { "zigbee", "ZIGBEE", "802.15.4", LS_ICON_ZIGBEE, TUI_GREEN,
+              LS_APP_EXTRA, &ls_scr_zigbee, nullptr, &ls_doc_zigbee },
+#endif
             { "experiments", "EXPERIMENTS", "RF trials", LS_ICON_EXPERIMENT, TUI_MAGENTA,
               LS_APP_EXTRA, &ls_scr_experiments, tui_live_exp, &ls_doc_experiments },
             { "notes", "NOTES", "field notes", LS_ICON_JOURNAL, TUI_GREEN,
@@ -1747,6 +1759,13 @@ static bool tui_session(void)
                 LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party };
             const int rc = ls_app_register(&party);
             if (rc < 0) ESP_LOGE("tdp_ui", "could not register app party: %s", ls_app_register_why(rc));
+        }
+        if (!cell_performance_active()) {
+            extern const ls_tui_screen_t ls_scr_rtltcp;
+            const ls_app_t rtltcp = { "rtltcp", "RTL_TCP", "network SDR",
+                LS_ICON_RTLTCP, TUI_CYAN,
+                LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp };
+            ls_app_register(&rtltcp);
         }
 
         {
@@ -1914,6 +1933,7 @@ static bool tui_session(void)
         }
 
         ls_vitals_tick(esp_timer_get_time());
+        ls_nodes_tick(esp_timer_get_time());
 
         /* The auto-dim clock; it gates itself to five ticks a second. */
         display_ctl_tick();
@@ -2864,6 +2884,7 @@ static int sd_cmd(int argc, char **argv)
 
     if (argc >= 2 && !strcmp(argv[1], "mount")) {
         const esp_err_t e = ls_sdcard_mount();
+        if (e == ESP_OK) ls_chandb_board_start();
         printf("sd: %s\n", esp_err_to_name(e));
         return e == ESP_OK ? 0 : 1;
     }
@@ -4230,13 +4251,18 @@ static int rtc_cmd(int argc, char **argv)
 
 static int mesh_cmd(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "share")) return ls_mesh_share_cmd(argc - 2, argv + 2);
     if (argc >= 2 && !strcmp(argv[1], "primary")) {
+        bool opening = false;
         if (argc >= 3) {
             const int p = !strcmp(argv[2], "meshtastic") ? 1 : !strcmp(argv[2], "meshcore") ? 0 : -1;
             if (p < 0) { printf("mesh: primary meshcore|meshtastic\n"); return 1; }
             if (ls_mesh_set_primary(p) != ESP_OK) { printf("mesh: could not switch\n"); return 1; }
+            for (int i = 0; p && s_tui_task && ls_app_at(i); i++)
+                if (ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, "meshtastic")) { s_tui_open_req = i; opening = true; break; }
         }
-        printf("mesh: primary %s\n", ls_mesh_primary() ? "MESHTASTIC (until restart; open its app)" : "MESHCORE");
+        printf("mesh: primary %s\n", !ls_mesh_primary() ? "MESHCORE"
+               : opening ? "MESHTASTIC (until restart; opening MESHTASTIC)" : "MESHTASTIC (until restart; open its app)");
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "start")) {
@@ -4907,6 +4933,9 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_power_console_register();
     ls_freqs_console_register();
     ls_lsx_console_register();
+    ls_nodes_console_register();
+    ls_inbox_console_register();
+    ls_bridge_console_register();
     static const esp_console_cmd_t cmd={.command="display",.help=LS_TXT(con_compact_ui_display_help, "Display: rotate | 0 | 90 | 180 | 270 | on | off | brightness 5..100 | timeout 5..240 | autodim on|off"),.hint=nullptr,.func=display_cmd,.argtable=nullptr};
     esp_console_cmd_register(&cmd);
 

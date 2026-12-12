@@ -41,6 +41,17 @@ def main():
             return 1
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         sys.stdout.write(r.stdout + r.stderr)
+        if r.returncode:
+            return r.returncode
+        exe = Path(tmp) / ("test_node_mesh.exe" if os.name == "nt" else "test_node_mesh")
+        args = [cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Wshadow", "-Wconversion", "-Wno-sign-conversion",
+                "-Werror", "-I" + str(APP), str(APP / "node_mesh.c"), str(HERE / "test_node_mesh.c"), "-lm", "-o", str(exe)]
+        r = subprocess.run(args, capture_output=True, text=True)
+        if r.returncode:
+            sys.stdout.write(r.stdout + r.stderr)
+            return 1
+        r = subprocess.run([str(exe)], capture_output=True, text=True)
+        sys.stdout.write(r.stdout + r.stderr)
         return r.returncode
 
 

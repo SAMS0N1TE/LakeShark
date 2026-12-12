@@ -23,7 +23,7 @@ def since(entry, sdk):
     for line in before.splitlines():
         if re.match(r'\s*#\s*if', line): guards.append(line)
         elif re.match(r'\s*#\s*endif', line) and guards: guards.pop()
-    for minor in range(12, 0, -1):
+    for minor in range(14, 0, -1):
         if any('LAP_API_2' + str(minor) in g for g in guards): return '2.' + str(minor)
     n = entry['name']
     if entry['header'] == 'lakeshark_ui.h': return '2.1'

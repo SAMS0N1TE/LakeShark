@@ -90,22 +90,19 @@ LS_CASE(app_ids_are_unique_and_lower_case)
     }
 }
 
-/* The apps below are the ones a reader is most likely to assume record
-   something, because their whole subject is an observation. They do not. The
-   assertions exist so that the day one of them starts recording, this test
-   fails and the contract is updated in the same commit - rather than the
-   overlay quietly telling an operator that an app keeps nothing while it fills
-   the card. */
-LS_CASE(the_receivers_that_keep_nothing_are_pinned_as_keeping_nothing)
+LS_CASE(the_logs_kept_on_request_name_where_they_go)
 {
-    static const char *const silent[] = { "adsb", "falls" };
-    for (unsigned i = 0; i < sizeof(silent) / sizeof(silent[0]); i++) {
+    static const struct { const char *id, *where; } kept[] = {
+        { "adsb", "/sdcard/adsb" }, { "drones", "/sdcard/lakeshark/drones" }, { "falls", "mine.csv" },
+    };
+    for (unsigned i = 0; i < sizeof(kept) / sizeof(kept[0]); i++) {
         const ls_app_doc_t *d = NULL;
         for (int j = 0; j < ls_app_docs_count; j++)
-            if (!strcmp(ls_app_docs_all[j].id, silent[i]))
+            if (!strcmp(ls_app_docs_all[j].id, kept[i].id))
                 d = ls_app_docs_all[j].doc;
-        LS_CHECK_MSG(d != NULL, silent[i]);
-        LS_CHECK_MSG(d->records == LS_APP_RECORDS_NOTHING, silent[i]);
+        LS_CHECK_MSG(d != NULL, kept[i].id);
+        LS_CHECK_MSG(d->records == LS_APP_RECORDS_MANUAL, kept[i].id);
+        LS_CHECK_MSG(d->record_note && strstr(d->record_note, kept[i].where), kept[i].id);
     }
 }
 

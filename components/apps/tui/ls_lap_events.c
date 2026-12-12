@@ -22,17 +22,13 @@
 #include <string.h>
 #if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
 #include "esp_attr.h"
-#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "core/event_bus.h"
 #include "ls_action.h"
-#include "ls_mesh.h"
 #include "ls_notify.h"
-#define BIG_ALLOC(n) heap_caps_calloc(1, (n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define DEVICE 1
 static int64_t now_us(void) { return esp_timer_get_time(); }
 #else
-#define BIG_ALLOC(n) calloc(1, (n))
 #define DEVICE 0
 int (*ls_lap_host_action)(const char *, const char *, char *, size_t, uint32_t);
 uint32_t (*ls_lap_events_host_clock)(void);    /* ms; the bench's, when it has one */
@@ -70,9 +66,6 @@ static LS_LAP_POOL uint32_t p4_lost_slots[LS_LAP_CONTEXTS], p4_delivered_slots[L
          /* screen task */
 static LS_LAP_POOL atomic_uint p4_mesh_wanted_slots[LS_LAP_CONTEXTS];
 #define p4_mesh_wanted (p4_mesh_wanted_slots[ls_lap_context_index()])
-          /* the worker polls MeshCore while set */
-static LS_LAP_POOL atomic_bool p4_mesh_prime_slots[LS_LAP_CONTEXTS];
-#define p4_mesh_prime (p4_mesh_prime_slots[ls_lap_context_index()])
 
 static LS_LAP_POOL char p4_app_name_slots[LS_LAP_CONTEXTS][16], p4_app_id_slots[LS_LAP_CONTEXTS][32];
 #define p4_app_id (p4_app_id_slots[ls_lap_context_index()])
@@ -122,7 +115,6 @@ int lap_event_subscribe(uint32_t m) {
     } else if (p4_reader >= 0) {
         ls_decoded_kinds(p4_reader, m);
     }
-    if ((m & LAP_EV_MESH) && !atomic_load(&p4_mesh_wanted)) atomic_store(&p4_mesh_prime, true);
     atomic_store(&p4_mesh_wanted, m & LAP_EV_MESH);
     return 0;
 }
@@ -224,31 +216,7 @@ int lap_seen_next(lap_seen_t *out) {
 }
 uint32_t lap_seen_dropped(void) { return ls_lap_api_inside() && p4_api22 ? ls_seen_dropped() : 0; }
 
-/* Worker: MeshCore's log, polled while an app listens for it. */
-bool ls_lap_events_service(void) {
-    if (!atomic_load(&p4_mesh_wanted)) return false;
-#if DEVICE
-    static uint32_t seen_seq, last_id;
-    static ls_mesh_msg_t *log;
-    if (!log && !(log = BIG_ALLOC(sizeof(ls_mesh_msg_t) * LS_MESH_MAX_MSGS))) return false;
-    const bool prime = atomic_exchange(&p4_mesh_prime, false);
-    const uint32_t seq = ls_mesh_msg_seq();
-    if (seq == seen_seq && !prime) return true;
-    seen_seq = seq;
-    const int n = ls_mesh_messages(log, LS_MESH_MAX_MSGS);
-    uint32_t newest = last_id;
-    for (int i = 0; i < n; i++) {
-        if ((int32_t)(log[i].id - newest) > 0) newest = log[i].id;
-        if (prime || log[i].mine || (int32_t)(log[i].id - last_id) <= 0) continue;
-        ls_decoded_t d = {.kind = LS_DECODED_MESH, .at_us = now_us()};
-        snprintf(d.from, sizeof(d.from), "%s", log[i].sender);
-        snprintf(d.text, sizeof(d.text), "%s", log[i].text);
-        ls_decoded_publish(&d);
-    }
-    last_id = newest;
-#endif
-    return true;
-}
+bool ls_lap_events_service(void) { return false; }
 
 /* ---- actions ------------------------------------------------------------ */
 

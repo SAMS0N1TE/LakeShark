@@ -49,6 +49,12 @@ target_link_libraries(test_sigid PRIVATE m)
 include(${FW}/cmake/ls_sigid_pack.cmake)
 ls_sigid_pack(test_sigid)
 add_test(NAME test_sigid COMMAND test_sigid)
+add_executable(test_sigid_eval tests/test_sigid_eval.c ${FW}/components/lakeshark/dsp/sigid.c
+    ${FW}/components/lakeshark/dsp/sigid_pack.c ${FW}/components/lakeshark/dsp/spectrum.c)
+target_include_directories(test_sigid_eval PRIVATE shims ${FW}/components/lakeshark/core ${FW}/components/lakeshark/dsp)
+target_link_libraries(test_sigid_eval PRIVATE m)
+ls_sigid_pack(test_sigid_eval)
+add_test(NAME test_sigid_eval COMMAND test_sigid_eval ${FW}/data/sigid/sigid_pack.txt 90)
 # LS_TEXT/LS_TXT (components/ls_textpack): on the host they are the literal itself.
 include_directories(${FW}/components/ls_textpack/include)
 
@@ -70,6 +76,10 @@ set(DMR_CORE_SRCS
 set(DMR_WATCH_SRCS
     ${DMR_CORE_SRCS}
     ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c)
+set(NXDN_VIEW_SRCS
+    ${APP}/nxdn/nxdn_fec.c ${APP}/nxdn/nxdn_l3.c ${APP}/nxdn/nxdn_rx.c
+    ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_app.c
+    ${FW}/components/apps/tui/ls_nxdn_view.c ${FW}/bench/shims/nxdn_voice_none.c)
 # LOCKER's card on the host is ./locker_card (tests/test_locker_qol_ui.py fills it).
 set_source_files_properties(${FW}/components/apps/tui/screens/ext/scr_locker.c
     PROPERTIES COMPILE_DEFINITIONS LOCKER_CARD="locker_card")
@@ -97,6 +107,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/bench/shims/ls_drone_watch_fake.c
     ${FW}/bench/shims/ls_music_view_fake.c
     ${DMR_WATCH_SRCS}
+    ${NXDN_VIEW_SRCS}
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_audio_view.c
     ${FW}/components/apps/tui/ls_audio_layers.c
@@ -126,6 +137,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/ls_update_view.c
     ${FW}/components/apps/tui/ls_here.c
     ${FW}/bench/tools/lssim_packs.c
+    ${FW}/components/lakeshark/core/ls_uls.c
     ${FW}/components/apps/tui/ls_c6_view.c
     ${FW}/components/apps/tui/ls_skyplot.c
     ${FW}/components/apps/tui/ls_skyview.c
@@ -176,6 +188,8 @@ set(LS_EXP_SRCS
     ${FW}/components/apps/tui/experiments/rs41_stream.c
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/experiments/exp_dfm17.c
+    ${FW}/components/apps/tui/experiments/exp_atemos.c
+    ${FW}/components/apps/tui/experiments/atemos_decode.c
     ${FW}/components/apps/tui/experiments/dfm_decode.c
     ${FW}/components/apps/tui/experiments/exp_p25site.c
     ${FW}/components/apps/tui/experiments/p25_sitefind.c
@@ -263,6 +277,7 @@ endif()
 
 include_directories(
     ${APP}/dmr
+    ${APP}/nxdn
     ${FW}/components/lakeshark/audio
     ${CMAKE_CURRENT_SOURCE_DIR}/shims
     ${CMAKE_CURRENT_SOURCE_DIR}/harness
@@ -451,6 +466,8 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
     ${LS_EXP_SRCS}
+    ${FW}/components/apps/tui/ls_extnodes.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
     ${FW}/bench/shims/ls_exp_fake.c
     ${FW}/bench/shims/ls_scan_fake.c
     shims/lap_service_none.c
@@ -532,8 +549,11 @@ target_include_directories(test_tui_screens PRIVATE
 
 ls_add_test(test_experiments
     ${LS_EXP_SRCS}
-    ${FW}/components/apps/tui/ls_geo.c)
-target_include_directories(test_experiments PRIVATE ${LS_TUI_APP_INCLUDES})
+    ${FW}/components/apps/tui/ls_geo.c
+    ${FW}/components/apps/tui/ls_extnodes.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
+    ${FW}/bench/shims/ls_location_none_fake.c)
+target_include_directories(test_experiments PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/core)
 
 ls_add_test(test_exp_dfm17
     ${FW}/components/apps/tui/experiments/dfm_decode.c
@@ -586,32 +606,45 @@ target_include_directories(test_bughunt_window PRIVATE ${FW}/app-sdk/apps/bughun
 
 ls_add_test(test_carrier_app ${FW}/app-sdk/apps/level/meter.c)
 target_include_directories(test_carrier_app PRIVATE ${FW}/app-sdk/apps/level)
+ls_add_test(test_morse_app ${FW}/app-sdk/apps/morse/morse_core.c)
+target_include_directories(test_morse_app PRIVATE ${FW}/app-sdk/apps/morse)
+ls_add_test(test_sentry_app ${FW}/app-sdk/apps/sentry/sentry_log.c)
+target_include_directories(test_sentry_app PRIVATE ${FW}/app-sdk/apps/sentry)
+ls_add_test(test_spectre_app ${FW}/app-sdk/apps/spectre/sp_core.c)
+target_include_directories(test_spectre_app PRIVATE ${FW}/app-sdk/apps/spectre)
 ls_add_test(test_iridium_app ${FW}/app-sdk/apps/iridium/irid.c)
 target_include_directories(test_iridium_app PRIVATE ${FW}/app-sdk/apps/iridium)
-# MESHTASTIC (app-sdk/apps/meshtastic): its offline Spanish -> English
+# The shared offline translator (components/apps/tui/xlate, used by MESH and MESHTASTIC): Spanish -> English
 # translator and language detection, with the generated lexicon.
-ls_add_test(test_mt_xlate ${FW}/app-sdk/apps/meshtastic/mt_xlate.c ${FW}/app-sdk/apps/meshtastic/mt_xlate_lang.c)
-target_include_directories(test_mt_xlate PRIVATE ${FW}/app-sdk/apps/meshtastic)
+set(LS_XLATE_SRCS ${FW}/components/apps/tui/xlate/mt_xlate.c ${FW}/components/apps/tui/xlate/mt_xlate_lang.c ${FW}/components/apps/tui/xlate/mt_xlate_names.c)
+add_library(ls_xlate_obj OBJECT ${LS_XLATE_SRCS} ${FW}/components/apps/tui/xlate/mt_xlate_api.c ${FW}/components/apps/tui/ls_xlate.c)
+target_include_directories(ls_xlate_obj PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_mt_xlate ${LS_XLATE_SRCS})
+target_include_directories(test_mt_xlate PRIVATE ${FW}/components/apps/tui/xlate)
 # The other languages (pt fr de it nl), read from the card files in lang/.
-ls_add_test(test_mt_xlate_lang ${FW}/app-sdk/apps/meshtastic/mt_xlate.c ${FW}/app-sdk/apps/meshtastic/mt_xlate_lang.c)
-target_include_directories(test_mt_xlate_lang PRIVATE ${FW}/app-sdk/apps/meshtastic)
+ls_add_test(test_mt_xlate_lang ${LS_XLATE_SRCS})
+target_include_directories(test_mt_xlate_lang PRIVATE ${FW}/components/apps/tui/xlate)
 target_compile_definitions(test_mt_xlate_lang PRIVATE MT_LANG_DIR="${FW}/app-sdk/apps/meshtastic/lang")
 # Its protocol messages (waypoints, neighbour info, store and forward, the
 # channel-set link, replies and reactions) against the protobuf field numbers.
 ls_add_test(test_mt_proto ${FW}/app-sdk/apps/meshtastic/mt_proto.c ${FW}/app-sdk/apps/meshtastic/mt_aes.c
-    ${FW}/app-sdk/apps/meshtastic/mt_pki.c)
+    ${FW}/app-sdk/apps/meshtastic/mt_pki.c ${FW}/app-sdk/apps/meshtastic/mt_region.c)
 target_include_directories(test_mt_proto PRIVATE ${FW}/app-sdk/apps/meshtastic)
 # SCAN: the preset table, default slots, dwell scheduler and stats table.
 ls_add_test(test_mt_scan ${FW}/app-sdk/apps/meshtastic/mt_scan.c ${FW}/app-sdk/apps/meshtastic/mt_proto.c
-    ${FW}/app-sdk/apps/meshtastic/mt_aes.c ${FW}/app-sdk/apps/meshtastic/mt_pki.c)
+    ${FW}/app-sdk/apps/meshtastic/mt_aes.c ${FW}/app-sdk/apps/meshtastic/mt_pki.c
+    ${FW}/app-sdk/apps/meshtastic/mt_region.c)
 target_include_directories(test_mt_scan PRIVATE ${FW}/app-sdk/apps/meshtastic)
 
 ls_add_test(test_exp_lr433
     ${LS_EXP_SRCS}
     ${FW}/components/apps/tui/ls_geo.c
     ${FW}/bench/shims/ls_scan_fake.c
-    ${FW}/bench/shims/ls_exp_others_fake.c)
-target_include_directories(test_exp_lr433 PRIVATE ${LS_TUI_APP_INCLUDES})
+    ${FW}/bench/shims/ls_exp_others_fake.c
+    ${FW}/components/apps/tui/ls_extnodes.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
+    ${FW}/bench/shims/ls_location_none_fake.c)
+target_include_directories(test_exp_lr433 PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/core)
 
 # ISM: lr433's decoders behind an SDR front end (rec_ism.c).
 ls_add_test(test_rec_ism ${APP}/rec/rec_ism.c ${APP}/rec/rec_fsk.c
@@ -1036,6 +1069,7 @@ add_executable(lssim
     ${FW}/components/apps/tui/party/party_wd.c
     ${FW}/components/apps/tui/party/party_link_loop.c
     tools/lssim_party.c tools/lssim_party_audio.c
+    ${FW}/components/apps/tui/screens/ext/scr_rtltcp.c tools/lssim_rtltcp.c
     ${FW}/components/apps/tui/ls_map.c ${FW}/components/apps/tui/ls_maptiles.c
     ${FW}/components/apps/tui/ls_map_ink.c
     ${FW}/components/apps/tui/ls_map_marks.c
@@ -1044,8 +1078,13 @@ add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_falls.c
     ${FW}/components/apps/tui/ls_wf_source.c
     ${FW}/components/apps/tui/screens/ext/scr_mesh.c
+    ${FW}/components/apps/tui/ls_inbox_mesh.c
     ${FW}/components/apps/tui/screens/ext/scr_radios.c
     tools/lssim_mesh.c
+    ${FW}/components/apps/tui/bridge/ls_bridge.c
+    ${FW}/components/apps/tui/bridge/ls_bridge_region.c
+    ${FW}/components/apps/tui/bridge/ls_bridge_glue.c
+    ${FW}/components/apps/tui/bridge/ls_bridge_menu.c
     ${FW}/components/meshcore/ls_mesh_inspect.c
     ${PMT}/upstream/zeromesh_pmtiles.c
     ${CARTO}/src/carto.c
@@ -1074,6 +1113,7 @@ target_include_directories(lssim PRIVATE
     ${CARTO}/src
     ${FW}/components/apps/tui
     ${FW}/components/apps/tui/tuilib
+    ${FW}/components/apps/tui/rtltcp
     ${FW}/components/lakeshark
     ${FW}/components/lakeshark/board
     ${FW}/components/lakeshark/core
@@ -1106,7 +1146,7 @@ target_sources(lssim PRIVATE ${FW}/components/lakeshark/core/ls_time.c
     ${FW}/components/lakeshark/dsp/lr_iq_spectrum.c
     ${FW}/components/lakeshark/dsp/ls_floor.c
     ${FW}/components/lakeshark/dsp/spectrum.c)
-target_compile_definitions(lssim PRIVATE LS_TIME_HOST=1)
+target_compile_definitions(lssim PRIVATE LS_TIME_HOST=1 LS_DIGI_ROOT="sdcard/lakeshark" LS_DRONES_ROOT="sdcard/lakeshark" LS_ADSB_LOG_DIR="sdcard/adsb")
 target_link_libraries(lssim m music_decode_host)
 target_sources(lssim PRIVATE tools/lssim_music_layers.c)
 # The desktop shell (components/apps/tui/desk): 'lssim desk'.
@@ -1448,6 +1488,25 @@ target_include_directories(test_gps_storage PRIVATE
     ${FW}/components/lakeshark/core
     ${FW}/components/lakeshark/board)
 
+ls_add_test(test_ls_nodes ${FW}/components/lakeshark/core/ls_nodes.c ${FW}/components/apps/tui/ls_extnodes.c
+    ${FW}/components/apps/tui/ls_lap_nodes.c)
+target_include_directories(test_ls_nodes PRIVATE ${FW}/components/lakeshark/core ${FW}/components/apps/tui)
+
+# BRIDGE: pairing, tags, the loop guard, the rate and region duty limits.
+ls_add_test(test_ls_bridge ${FW}/components/apps/tui/bridge/ls_bridge.c ${FW}/components/apps/tui/bridge/ls_bridge_region.c)
+target_include_directories(test_ls_bridge PRIVATE ${FW}/components/apps/tui/bridge)
+# BRIDGE glue: the real inbox in, fakes for MeshCore and the MESHTASTIC app.
+ls_add_test(test_ls_bridge_run ${FW}/components/apps/tui/bridge/ls_bridge.c ${FW}/components/apps/tui/bridge/ls_bridge_region.c
+    ${FW}/components/apps/tui/bridge/ls_bridge_glue.c ${FW}/components/apps/tui/ls_inbox.c ${FW}/components/lakeshark/core/ls_nodes.c)
+target_sources(test_ls_bridge_run PRIVATE $<TARGET_OBJECTS:ls_xlate_obj>)
+target_include_directories(test_ls_bridge_run PRIVATE ${FW}/components/apps/tui/bridge ${FW}/components/lakeshark/core
+    ${FW}/components/apps/tui ${FW}/components/meshcore ${FW}/components/lakeshark/board)
+target_compile_definitions(test_ls_bridge_run PRIVATE MT_LANG_DIR="${FW}/app-sdk/apps/meshtastic/lang")
+ls_add_test(test_ls_inbox ${FW}/components/apps/tui/ls_inbox.c ${FW}/components/lakeshark/core/ls_nodes.c)
+target_sources(test_ls_inbox PRIVATE $<TARGET_OBJECTS:ls_xlate_obj>)
+target_include_directories(test_ls_inbox PRIVATE ${FW}/components/lakeshark/core ${FW}/components/apps/tui)
+target_compile_definitions(test_ls_inbox PRIVATE MT_LANG_DIR="${FW}/app-sdk/apps/meshtastic/lang")
+
 ls_add_test(test_rlog ${FW}/components/lakeshark/core/ls_rlog.c)
 # The 7200-point wrap test checks ordering; fault tests cover durable completion.
 if(WIN32)
@@ -1489,16 +1548,18 @@ add_test(NAME test_party_proto COMMAND test_party_proto)
 # PARTY's core over the loopback link: roster, pings, merges, filters, own finds, files to the card.
 add_executable(test_party_core tests/test_party_core.c tools/lssim_party_audio.c ${FW}/components/apps/tui/party/party_core.c
     ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_codec.c
-    ${FW}/components/apps/tui/party/party_proto.c ${FW}/components/apps/tui/party/party_link_loop.c)
-target_include_directories(test_party_core PRIVATE ${FW}/components/apps/tui)
+    ${FW}/components/apps/tui/party/party_proto.c ${FW}/components/apps/tui/party/party_link_loop.c
+    ${FW}/components/lakeshark/core/ls_nodes.c)
+target_include_directories(test_party_core PRIVATE ${FW}/components/apps/tui ${FW}/components/lakeshark/core)
 target_link_libraries(test_party_core PRIVATE m)
 add_test(NAME test_party_core COMMAND test_party_core)
 
 add_executable(test_party_voice tests/test_party_voice.c tools/lssim_party.c tools/lssim_party_audio.c
     ${FW}/components/apps/tui/party/party_core.c ${FW}/components/apps/tui/party/party_proto.c
     ${FW}/components/apps/tui/party/party_link_loop.c ${FW}/components/apps/tui/party/party_codec.c
-    ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_voice_console.c)
-target_include_directories(test_party_voice PRIVATE shims ${FW}/components/apps/tui)
+    ${FW}/components/apps/tui/party/party_voice.c ${FW}/components/apps/tui/party/party_voice_console.c
+    ${FW}/components/lakeshark/core/ls_nodes.c)
+target_include_directories(test_party_voice PRIVATE shims ${FW}/components/apps/tui ${FW}/components/lakeshark/core)
 target_link_libraries(test_party_voice PRIVATE m)
 add_test(NAME test_party_voice COMMAND test_party_voice)
 
@@ -2053,6 +2114,17 @@ ls_add_test(test_dmr_over_iq ${DMR_IQ_SRCS})
 target_include_directories(test_dmr_over_iq PRIVATE ${APP}/dmr ${APP}/p25)
 ls_add_test(test_dmr_sweep ${DMR_IQ_SRCS})
 target_include_directories(test_dmr_sweep PRIVATE ${APP}/dmr ${APP}/p25)
+set(NXDN_SRCS ${APP}/nxdn/nxdn_fec.c ${APP}/nxdn/nxdn_l3.c ${APP}/nxdn/nxdn_rx.c)
+ls_add_test(test_nxdn_fec ${NXDN_SRCS} fixtures/nxdn_gen.c)
+target_include_directories(test_nxdn_fec PRIVATE ${APP}/nxdn)
+ls_add_test(test_nxdn_over_iq ${NXDN_SRCS}
+    ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_voice.c ${APP}/nxdn/nxdn_vcw.c
+    ${APP}/p25/dsp_pipeline.c ${APP}/p25/dsd_filters.c
+    ${APP}/p25/p25_cqpsk_controls.c ${APP}/p25/p25_demod_control.c
+    fixtures/nxdn_gen.c fixtures/nxdn_ambe_fx.cpp)
+target_include_directories(test_nxdn_over_iq PRIVATE ${APP}/nxdn ${APP}/dmr ${APP}/p25 ${P2}/upstream)
+target_link_libraries(test_nxdn_over_iq p25_phase2_host)
+set_target_properties(test_nxdn_over_iq PROPERTIES LINKER_LANGUAGE CXX)
 ls_add_test(test_wifi_sta ${FW}/main/ls_wifi_sta_core.c)
 ls_add_test(test_ble_hci_rx_guard ${FW}/main/ble_hci_rx_guard.c
     shims/hci_rx_fake.c)
@@ -2101,6 +2173,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_map_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_mesh_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mesh_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_bridge_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bridge_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_mixrf_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mixrf_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_music_qol_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2472,7 +2546,7 @@ ls_add_test(test_field shims/pocsag_rest_fake.c
     ${FW}/components/apps/tui/ls_field.c ${FW}/components/apps/tui/ls_compass.c ${FW}/components/apps/tui/ls_compass_learn.c ${FW}/components/apps/tui/ls_notes.c)
 ls_add_test(test_labs_limits)
 target_include_directories(test_labs_limits PRIVATE ${LS_TUI_APP_INCLUDES}
-    ${FW}/components/lakeshark ${FW}/components/meshcore)
+    ${FW}/components/lakeshark ${FW}/components/lakeshark/radio ${FW}/components/meshcore)
 ls_add_test(test_labs_numbers)
 target_include_directories(test_labs_numbers PRIVATE ${LS_TUI_APP_INCLUDES}
     ${FW}/components/lakeshark ${FW}/components/meshcore)
@@ -2586,6 +2660,15 @@ ls_add_test(test_freqs_desk
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
 target_include_directories(test_freqs_desk PRIVATE ${FW}/bench/shims ${FW}/components/apps/tui
     ${FW}/components/apps/tui/tuilib ${FW}/components/lakeshark/core)
+ls_add_test(test_freqs_learned
+    ${FW}/components/apps/tui/ls_freqs_learned.c
+    ${FW}/components/apps/tui/ls_freqs.c
+    ${FW}/components/lakeshark/core/ls_chandb.c
+    ${FW}/components/lakeshark/core/scan_import.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+target_include_directories(test_freqs_learned PRIVATE ${FW}/bench/shims ${FW}/components/apps/tui
+    ${FW}/components/apps/tui/tuilib ${FW}/components/lakeshark/core)
+target_link_libraries(test_freqs_learned Threads::Threads)
 ls_add_test(test_scan_list_nh_ma
     ${FW}/components/lakeshark/core/scan_import.c
     ${FW}/components/lakeshark/core/scan_geo.c)
@@ -2627,6 +2710,7 @@ ls_add_fault_test(test_fault_fetch ${FW}/main/ls_fetch.c)
 ls_fault_unit_flags(${FW}/main/ls_fetch.c)
 ls_add_fault_test(test_fault_packs ${FW}/main/ls_fetch.c)
 ls_fault_unit_flags(${FW}/bench/tests/test_fault_packs.c)
+target_compile_definitions(test_fault_packs PRIVATE ULS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/uls_fixture.lsul")
 # The same cases over ls_packs.c as it was before LANG catalog rows (the last
 # such commit), so a catalog with LANG rows is known to leave those builds alone.
 execute_process(COMMAND git -C ${FW} show ba4bd79c7:main/ls_packs.c
@@ -2640,7 +2724,8 @@ if(LS_PACKS_OLD_RC EQUAL 0)
         xTaskCreatePinnedToCoreWithCaps=lf_t_create xTaskNotifyGive=lf_t_give
         ulTaskNotifyTake=lf_t_take vTaskDelay=lf_t_delay
         heap_caps_get_free_size=lf_heap_free_size
-        LS_PACKS_OLD_SRC="${CMAKE_CURRENT_BINARY_DIR}/ls_packs_before_lang.c")
+        LS_PACKS_OLD_SRC="${CMAKE_CURRENT_BINARY_DIR}/ls_packs_before_lang.c"
+        ULS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/uls_fixture.lsul")
     add_test(NAME test_fault_packs_old COMMAND test_fault_packs_old)
 endif()
 target_include_directories(test_scan_engine PRIVATE
@@ -3157,12 +3242,16 @@ if(LS_SANITIZE)
     set_source_files_properties(${MESH_HOST_ED} PROPERTIES COMPILE_OPTIONS "-fno-sanitize=shift")
 endif()
 add_executable(test_mesh_backend tests/test_mesh_backend.cpp tests/mesh_backend_fakes.cpp
+    tests/radios_host.c
     ${FW}/components/meshcore/upstream/src/Dispatcher.cpp
     ${FW}/components/meshcore/upstream/src/Mesh.cpp
     ${FW}/components/meshcore/upstream/src/Packet.cpp
     ${FW}/components/meshcore/upstream/src/Identity.cpp
     ${FW}/components/meshcore/upstream/src/helpers/AdvertDataHelpers.cpp
     ${FW}/components/meshcore/ls_mesh_inspect.c
+    ${FW}/components/meshcore/ls_tshare.c ${FW}/components/lakeshark/radio/tx_policy.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
+    ${FW}/components/lakeshark/core/ls_decoded.c
     ${MESH_HOST_ED})
 target_link_libraries(test_mesh_backend ls_harness m)
 target_include_directories(test_mesh_backend BEFORE PRIVATE
@@ -3175,18 +3264,73 @@ target_compile_definitions(test_mesh_backend PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P
 target_compile_options(test_mesh_backend PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(test_mesh_backend PRIVATE -Wl,--gc-sections)
 add_test(NAME test_mesh_backend COMMAND test_mesh_backend)
-
-# Nothing keeps the LoRa chip from the app on screen: every SUB-GHZ activity
-# on the chip, left for every other app that wants it (production runtime and
-# production lease).
-add_executable(test_radio_release tests/test_radio_release.c tests/radio_release/lease.cpp
-    tests/mesh_backend_fakes.cpp
+add_executable(test_mesh_backend2 tests/test_mesh_backend.cpp tests/mesh_backend_fakes.cpp
+    tests/radios_host.c tests/mesh_dual_fakes.c
     ${FW}/components/meshcore/upstream/src/Dispatcher.cpp
     ${FW}/components/meshcore/upstream/src/Mesh.cpp
     ${FW}/components/meshcore/upstream/src/Packet.cpp
     ${FW}/components/meshcore/upstream/src/Identity.cpp
     ${FW}/components/meshcore/upstream/src/helpers/AdvertDataHelpers.cpp
     ${FW}/components/meshcore/ls_mesh_inspect.c
+    ${FW}/components/meshcore/ls_tshare.c ${FW}/components/lakeshark/radio/tx_policy.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
+    ${FW}/components/lakeshark/core/ls_decoded.c
+    ${MESH_HOST_ED})
+target_link_libraries(test_mesh_backend2 ls_harness m)
+target_include_directories(test_mesh_backend2 BEFORE PRIVATE
+    ${FW}/bench/shims/mesh ${FW}/bench/shims
+    ${FW}/components/meshcore/compat ${FW}/components/meshcore/upstream/src
+    ${FW}/components/meshcore/upstream/ed25519 ${FW}/components/meshcore
+    ${FW}/components/lakeshark ${FW}/components/lakeshark/core
+    ${FW}/components/lakeshark/board ${FW}/components/lakeshark/radio
+    ${FW}/components/lakeshark/radio/lrb ${FW}/components/lakeshark/radio/lr2021_iq)
+target_compile_definitions(test_mesh_backend2 PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1
+    LS_RADIOS_LOCAL=2 LS_RADIOS_LRB=1 LS_MESH_TEST_DUAL=1)
+target_compile_options(test_mesh_backend2 PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(test_mesh_backend2 PRIVATE -Wl,--gc-sections)
+add_test(NAME test_mesh_backend2 COMMAND test_mesh_backend2)
+
+ls_add_test(test_lrb_mesh
+    ${FW}/components/lakeshark/radio/lrb/lrb_mesh.c
+    ${FW}/components/lakeshark/radio/tx_policy.c
+    ${FW}/components/lakeshark/board/ls_lora.c
+    ${FW}/components/lakeshark/board/ls_lora_port.c
+    ${FW}/components/lakeshark/board/ls_lora_sx126x.c
+    ${FW}/components/lakeshark/board/ls_lora_lr20xx.c
+    ${FW}/components/lakeshark/board/ls_spi.c)
+target_include_directories(test_lrb_mesh PRIVATE
+    ${FW}/components/lakeshark/radio/lrb ${FW}/components/lakeshark/radio/lr2021_iq
+    ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/board ${FW}/components/lakeshark
+    ${FW}/bench/shims)
+target_compile_definitions(test_lrb_mesh PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+
+ls_add_test(test_tshare ${FW}/components/meshcore/ls_tshare.c ${FW}/components/lakeshark/radio/tx_policy.c)
+target_include_directories(test_tshare PRIVATE ${FW}/components/meshcore
+    ${FW}/components/lakeshark/board ${FW}/components/lakeshark ${FW}/components/lakeshark/radio)
+
+ls_add_test(test_radios_lease tests/radios_remote_fake.c)
+target_include_directories(test_radios_lease PRIVATE ${FW}/components/lakeshark/radio
+    ${FW}/components/lakeshark/board ${FW}/components/lakeshark)
+add_executable(test_radios_lease1 tests/test_radios_lease.c tests/radios_remote_fake.c)
+target_link_libraries(test_radios_lease1 ls_harness m)
+target_include_directories(test_radios_lease1 PRIVATE ${FW}/components/lakeshark/radio
+    ${FW}/components/lakeshark/board ${FW}/components/lakeshark)
+target_compile_definitions(test_radios_lease1 PRIVATE LS_RADIOS_LOCAL=1)
+add_test(NAME test_radios_lease1 COMMAND test_radios_lease1)
+
+# Nothing keeps the LoRa chip from the app on screen: every SUB-GHZ activity
+# on the chip, left for every other app that wants it (production runtime and
+# production lease).
+add_executable(test_radio_release tests/test_radio_release.c tests/radio_release/lease.cpp
+    tests/mesh_backend_fakes.cpp tests/radio_release/radios.c
+    ${FW}/components/meshcore/upstream/src/Dispatcher.cpp
+    ${FW}/components/meshcore/upstream/src/Mesh.cpp
+    ${FW}/components/meshcore/upstream/src/Packet.cpp
+    ${FW}/components/meshcore/upstream/src/Identity.cpp
+    ${FW}/components/meshcore/upstream/src/helpers/AdvertDataHelpers.cpp
+    ${FW}/components/meshcore/ls_mesh_inspect.c
+    ${FW}/components/meshcore/ls_tshare.c ${FW}/components/lakeshark/radio/tx_policy.c
+    ${FW}/components/lakeshark/core/ls_nodes.c
     ${MESH_HOST_ED}
     ${APP}/rec/rec_lr_iq.c ${APP}/rec/rec_sidecar.c
     ${APP}/subghz/subghz_file.c
@@ -3349,7 +3493,7 @@ target_include_directories(fm_lr_backend_compile PRIVATE
     ${APP}/acars ${FW}/components/acars ${FW}/components/meshcore ${APP}/digi)
 
 ls_add_test(test_fm_lr_runtime ${APP}/fm/fm_lr_dsp.c ${APP}/fm/fm_dsp.c
-    ${APP}/fm/fm_tone.c shims/digi_sink_stub.c
+    ${APP}/fm/fm_tone.c ${APP}/fm/fm_mode_handoff.c shims/digi_sink_stub.c
     ${FW}/components/lakeshark/rx/ls_rx_head.c ${FW}/components/lakeshark/core/ls_decoded.c
     ${FW}/components/lakeshark/rx/ls_rx_front.c ${FW}/components/lakeshark/rx/rx_voice.c
     shims/rx_fm_plugins_host.c shims/lr_wf_session_off.c)
@@ -3376,8 +3520,13 @@ ls_add_test(test_rx_multi ${RX_CORE_SRCS} ${RX}/rx_pocsag.c ${RX}/rx_voice.c ${A
     ${APP}/fm/fm_tone.c ${RX}/rx_fm_data.c ${APP}/fm/flex.c ${APP}/fm/aprs.c ${APP}/fm/aprs_store.c
     ${APP}/fm/same.c ${APP}/fm/same_store.c ${APP}/fm/ais.c ${APP}/fm/ais_store.c
     ${APP}/acars/acars.c ${APP}/acars/acars_msk.c ${APP}/acars/acars_resample.c ${APP}/acars/acars_app.c
-    ${APP}/fm/fm_lifecycle.c)
+    ${APP}/fm/fm_lifecycle.c fixtures/flex_gen.c)
 target_include_directories(test_rx_multi PRIVATE ${RX_INCLUDES} fixtures ${APP}/acars)
+ls_add_test(test_rx_vdl2 ${FW}/bench/fixtures/vdl2_gen.c ${RX_CORE_SRCS} ${RX}/rx_vdl2.c
+    ${APP}/vdl2/vdl2.c ${APP}/vdl2/vdl2_burst.c ${APP}/vdl2/vdl2_avlc.c ${APP}/vdl2/vdl2_rs.c
+    ${APP}/acars/acars_app.c ${APP}/adsb/adsb_state.c ${APP}/fm/fm_lifecycle.c)
+target_include_directories(test_rx_vdl2 PRIVATE ${RX_INCLUDES} ${FW}/bench/fixtures ${APP}/vdl2 ${APP}/acars ${APP}/adsb)
+
 # Existing pager adapter now taps checked IQ; link that dependency on host too.
 target_sources(test_pager_iq_radio PRIVATE
     ${FW}/components/lakeshark/dsp/lr_iq_spectrum.c
@@ -3511,6 +3660,10 @@ ls_add_test(test_acars_am_chain
     ${APP}/fm/fm_dsp.c ${APP}/fm/fm_lr_dsp.c)
 target_include_directories(test_acars_am_chain PRIVATE
     ${FW}/bench/fixtures ${APP}/acars ${APP}/fm ${FW}/components/lakeshark)
+ls_add_test(test_vdl2 ${FW}/bench/fixtures/vdl2_gen.c
+    ${APP}/vdl2/vdl2.c ${APP}/vdl2/vdl2_burst.c ${APP}/vdl2/vdl2_avlc.c ${APP}/vdl2/vdl2_rs.c)
+target_include_directories(test_vdl2 PRIVATE ${FW}/bench/fixtures ${APP}/vdl2)
+
 ls_add_test(test_acars ${FW}/bench/fixtures/acars_gen.c
     ${APP}/acars/acars.c ${APP}/acars/acars_msk.c)
 target_include_directories(test_acars PRIVATE ${FW}/bench/fixtures ${APP}/acars)
@@ -3537,6 +3690,8 @@ set(LS_FREQS_SRCS
     ${FW}/components/apps/tui/ls_freqs_desk.c
     ${FW}/components/apps/tui/ls_deskui.c
     ${FW}/components/apps/tui/ls_freqs_run.c
+    ${FW}/components/apps/tui/ls_freqs_learned.c
+    ${FW}/components/lakeshark/core/ls_chandb.c
     ${FW}/components/lakeshark/core/scan_import.c
     shims/freqs_scan_import_fake.c)
 target_sources(lssim PRIVATE ${LS_FREQS_SRCS})
@@ -4150,6 +4305,16 @@ foreach(t IN LISTS lap2_targets)
     if(NOT "${lap2_sources}" MATCHES "ls_extnodes\\.c")
       list(APPEND lap2_add ${LAP_TUI}/ls_extnodes.c)
     endif()
+    if(NOT "${lap2_sources}" MATCHES "ls_lap_nodes\\.c")
+      list(APPEND lap2_add ${LAP_TUI}/ls_lap_nodes.c)
+    endif()
+    if(NOT "${lap2_sources}" MATCHES "core/ls_nodes\\.c")
+      list(APPEND lap2_add ${FW}/components/lakeshark/core/ls_nodes.c)
+    endif()
+    if(NOT "${lap2_sources}" MATCHES "ls_inbox\\.c")
+      list(APPEND lap2_add ${LAP_TUI}/ls_inbox.c)
+    endif()
+    list(APPEND lap2_add ${LAP_TUI}/ls_lap_inbox.c $<TARGET_OBJECTS:ls_xlate_obj>)
     # API 2.7: raw capture; the host side replays a pcapng.
     list(APPEND lap2_add ${LAP_TUI}/ls_lap_capture.c)
     # API 2.1: services and the board's controls. lssim draws them with the
@@ -4240,12 +4405,15 @@ target_sources(lssim PRIVATE ${FM_BCAST_UI_SRCS} tools/lssim_bcast.c
 ls_add_test(test_air_scan ${APP}/fm/air_scan.c)
 ls_add_test(test_sstv ${APP}/sstv/sstv.c)
 target_include_directories(test_sstv PRIVATE ${APP}/sstv)
+ls_add_test(test_rtltcp ${FW}/components/apps/tui/rtltcp/rtltcp_core.c)
+target_include_directories(test_rtltcp PRIVATE ${FW}/components/apps/tui/rtltcp)
+target_compile_definitions(test_rtltcp PRIVATE RTLTCP_ADVERT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16")
 ls_add_test(test_fm_bcast ${APP}/fm/fm_bcast.c ${FW}/components/lakeshark/dsp/rds.c)
 target_include_directories(test_fm_bcast PRIVATE ${FW}/components/lakeshark/core)
 # app_fm.c on the host: the broadcast extras it calls on the LR path.
 target_sources(test_fm_lr_runtime PRIVATE shims/fm_bcast_glue_stub.c
-    ${APP}/fm/fm_hf.c ${FW}/components/lakeshark/dsp/hf_demod.c)
-target_include_directories(test_fm_lr_runtime PRIVATE ${FW}/components/lakeshark/dsp)
+    ${APP}/fm/fm_hf.c ${FW}/components/lakeshark/dsp/hf_demod.c ${APP}/sstv/sstv.c)
+target_include_directories(test_fm_lr_runtime PRIVATE ${FW}/components/lakeshark/dsp ${APP}/sstv)
 
 # Text packs (components/ls_textpack) as the T-Display builds them: the generator
 # over the firmware sources (and test_ls_textpack.c's own ids), CartoCore's zstd
@@ -4612,3 +4780,25 @@ set_target_properties(test_lap_sig PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF)
 target_compile_options(test_lap_sig PRIVATE -Wall -Wextra -Werror -Wdouble-promotion)
 target_link_libraries(test_lap_sig PRIVATE $<$<NOT:$<BOOL:${WIN32}>>:m>)
 add_test(NAME test_lap_sig COMMAND test_lap_sig)
+
+ls_add_test(test_atemos)
+ls_add_test(test_ls_uls)
+target_include_directories(test_ls_uls PRIVATE ${FW}/components/lakeshark/core)
+target_compile_definitions(test_ls_uls PRIVATE ULS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/uls_fixture.lsul")
+
+add_executable(test_ls_chandb tests/test_ls_chandb.c ${FW}/components/lakeshark/core/ls_chandb.c)
+target_include_directories(test_ls_chandb PRIVATE ${FW}/components/lakeshark/core)
+target_compile_definitions(test_ls_chandb PRIVATE
+    CHANDB_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
+    CHANDB_TEST_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_ls_chandb.bin")
+target_link_libraries(test_ls_chandb PRIVATE Threads::Threads $<$<NOT:$<BOOL:${WIN32}>>:m>)
+add_test(NAME test_ls_chandb COMMAND test_ls_chandb)
+
+ls_add_test(test_ls_chandb_board ${FW}/main/ls_chandb_board.c ${FW}/main/ls_chandb_console.c
+    ${FW}/components/lakeshark/core/ls_chandb.c ${FW}/components/lakeshark/core/ls_decoded.c
+    ${FW}/components/lakeshark/core/scan_channels.c)
+target_include_directories(test_ls_chandb_board BEFORE PRIVATE ${FW}/bench/shims/scan_store
+    ${FW}/bench/shims ${FW}/main)
+target_compile_definitions(test_ls_chandb_board PRIVATE
+    LS_CHANDB_CARD_ROOT="${CMAKE_CURRENT_BINARY_DIR}"
+    LS_CHANDB_PATH="${CMAKE_CURRENT_BINARY_DIR}/test_ls_chandb_board.bin")

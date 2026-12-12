@@ -40,8 +40,6 @@ uint32_t mt_scan_bw_hz(int region, int preset);
 /* The default channel's frequency for a preset; slot is 1-based. 0 when the
    preset does not fit the band. */
 uint64_t mt_scan_freq_hz(int region, int preset, int *slot, int *slots);
-/* Time on air of one packet of len bytes (explicit header, CRC on). */
-uint32_t mt_scan_airtime_ms(uint32_t bw_hz, uint8_t sf, uint8_t cr, uint8_t preamble, int len);
 
 typedef struct {
     uint8_t preset;             /* index into MT_SCAN_PRESETS */

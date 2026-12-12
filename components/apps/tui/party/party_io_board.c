@@ -3,7 +3,9 @@
    and a worker task, and ls_notify for banners. */
 #include "party_io.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -16,6 +18,10 @@
 #include "sdkconfig.h"
 
 #include "ls_gauge.h"
+#include "../ls_inbox.h"
+#include "../ls_map_share.h"
+#include "ls_mesh.h"
+#include "ls_nodes.h"
 #include "ls_haptic.h"
 #include "ls_imu.h"
 #include "ls_location.h"
@@ -43,6 +49,43 @@ bool party_io_fix(party_fix_t *f)
     const float h = ls_imu_heading();
     f->heading_deg = h >= 0 && h <= 360 ? h : -1;
     return f->fix;
+}
+
+static struct {
+    bool sent;
+    uint32_t at;
+    double lat, lon;
+} s_mesh_last;
+
+bool party_io_mesh_pos(const char *call, double lat, double lon)
+{
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat == 0 && lon == 0)) return false;
+    const uint32_t now = party_io_ms();
+    const double dy = (lat - s_mesh_last.lat) * 111320.0;
+    const double dx = (lon - s_mesh_last.lon) * 111320.0 * cos(lat * 0.017453292519943295);
+    if (s_mesh_last.sent && now - s_mesh_last.at < 300000u && dx * dx + dy * dy < 500.0 * 500.0) return false;
+    bool any = false;
+    if (ls_mesh_running() && ls_mesh_tx_enabled()) {
+        ls_share_item_t it;
+        memset(&it, 0, sizeof(it));
+        it.id = ls_mesh_now() ^ 0x5A5A0000u;
+        snprintf(it.name, sizeof(it.name), "%s", call && call[0] ? call : "PARTY");
+        it.n = 1;
+        it.lat[0] = lat;
+        it.lon[0] = lon;
+        char text[LS_SHARE_TEXT + 1];
+        any = ls_share_encode(&it, 1, text, sizeof(text)) && ls_mesh_send_text_on(ls_mesh_channel_active(), text) == ESP_OK;
+    }
+    if (ls_inbox_live(LS_NODE_NET_MESHTASTIC) &&
+        ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_POS, 0, 0, "", lat, lon))
+        any = true;
+    if (any) {
+        s_mesh_last.sent = true;
+        s_mesh_last.at = now;
+        s_mesh_last.lat = lat;
+        s_mesh_last.lon = lon;
+    }
+    return any;
 }
 
 int party_io_batt(void)

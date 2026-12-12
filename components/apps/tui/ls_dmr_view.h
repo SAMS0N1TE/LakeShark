@@ -78,7 +78,7 @@ static void dmr_hold(void)
     }
 }
 
-static void draw_dmr(tui_surface *sf, tui_rect area)
+static tui_rect dmr_page(tui_surface *sf, tui_rect area)
 {
     memset(&s_dmr_snapshot, 0, sizeof(s_dmr_snapshot));
     bool have = dmr_watch_get(&s_dmr_snapshot);
@@ -90,7 +90,7 @@ static void draw_dmr(tui_surface *sf, tui_rect area)
     ls_btn_t buttons[] = {
         {.label="P25", .key='1'}, {.label="SLOT", .value=dmr_slots[s_dmr_filter.slot], .key='s'},
         {.label="HOLD", .value=s_dmr_filter.hold ? hold : "OFF", .key='h', .on=s_dmr_filter.hold != 0},
-        ls_rsel_button(LS_RSEL_P25), ls_opt_button(&CTX_DMR),
+        ls_rsel_button(LS_RSEL_P25), ls_opt_button(&CTX_DMR), {.label="NXDN", .key='n'},
     };
     int bar_h = ls_tui_is_wide() ? 3 : 10;
     if (bar_h > area.h) bar_h = area.h;
@@ -101,7 +101,7 @@ static void draw_dmr(tui_surface *sf, tui_rect area)
         s_dmr_bar = tui_rect_make(area.x, area.y, area.w, 1);
         body = tui_rect_make(area.x, area.y + 1, area.w, area.h - 1);
     }
-    ls_btn_bar_raised_slot(sf, s_dmr_bar, buttons, 5, -1, LS_BTN_SLOT_QUICK);
+    ls_btn_bar_raised_slot(sf, s_dmr_bar, buttons, 6, -1, LS_BTN_SLOT_QUICK);
     ls_safe_line(sf, body, body.y, "DMR TIER II / RECEIVE ONLY", cyan);
     ls_safe_line(sf, body, body.y + 1, "Voice unavailable / AMBE+2 required", LS_ATTR_DIM);
     unsigned selected = dmr_listen_select(&s_dmr_filter, &s_dmr_snapshot, now);
@@ -139,10 +139,20 @@ static void draw_dmr(tui_surface *sf, tui_rect area)
              have ? "Watching symbols" : P25.lr_iq_active ? "DMR needs an SDR" : "Start C4FM receiver",
              (unsigned)s_dmr_snapshot.unknown_slot);
     ls_safe_line(sf, body, body.y + 15, line, LS_ATTR_DIM);
-    if (body.h > 19) {
+    return tui_rect_make(body.x, body.y + 17, body.w, body.h > 19 ? body.h - 17 : 0);
+}
+
+static __attribute__((noinline)) void draw_dmr(tui_surface *sf, tui_rect area)
+{
+    tui_rect wf;
+    if (!(s_nxdn & 1) || !nxdn_view_draw(sf, area, s_hint, sizeof(s_hint), !(s_nxdn & 2), &wf)) {
+        s_nxdn &= 2;
+        wf = dmr_page(sf, area);
+    }
+    if (wf.h > 0) {
         ls_wf_source_select(LS_WF_SRC_P25);
         ls_wf_source_pump();
-        ls_wf_draw_mini(sf, tui_rect_make(body.x, body.y + 17, body.w, body.h - 17));
+        ls_wf_draw_mini(sf, wf);
     } else ls_wf_source_release();
 }
 #endif

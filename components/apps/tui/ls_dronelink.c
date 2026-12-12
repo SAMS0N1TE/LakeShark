@@ -34,6 +34,9 @@ const char *ls_dronelink_status(void) {
     return names[load_state()];
 }
 bool ls_dronelink_pending(void) {return load_state()==1;}
+static uint32_t channel_hz(unsigned ch) {
+    return ch<40?903500000u+ch*600000u:865275000u+(uint32_t)((uint64_t)(ch-40)*4300000u/12u);
+}
 static bool waiting;            /* hold_bg refused once; still registered */
 static volatile bool may_pause; /* DRONES on screen: MeshCore may be paused */
 void ls_dronelink_may_pause_mesh(bool on) {may_pause=on;}
@@ -46,8 +49,7 @@ static void release(void) {
 }
 static bool tune(void) {
     ls_lora_cfg_t cfg={0};
-    cfg.freq_hz=channel<40?903500000u+channel*600000u:
-        865275000u+(uint32_t)((uint64_t)(channel-40)*4300000u/12u);
+    cfg.freq_hz=channel_hz(channel);
     static const uint8_t sf[]={6,6,7,8,9};
     cfg.sf=sf[profile];cfg.bw_hz=500000;cfg.cr=profile==1?8:7;cfg.preamble=cfg.sf<8?8:10;
     cfg.implicit_rx_bytes=profile==1?13:8;
@@ -55,6 +57,7 @@ static bool tune(void) {
     cfg.cal_min_mhz=channel<40?902:863;cfg.cal_max_mhz=channel<40?928:870;
     return ls_lora_configure(&cfg)==ESP_OK && ls_lora_receive()==ESP_OK;
 }
+uint32_t ls_dronelink_hz(void) {return held?channel_hz(channel):0;}
 void ls_dronelink_suspend(void) {
     if(held || waiting) {resume=held;release();retry_at=0;status(0);}
 }

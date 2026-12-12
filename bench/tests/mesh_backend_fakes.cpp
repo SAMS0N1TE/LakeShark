@@ -17,6 +17,8 @@ extern "C" {
 int mesh_fake_rx_error;
 unsigned mesh_fake_polls;
 int mesh_fake_packet;
+uint8_t mesh_fake_frame[64];
+int mesh_fake_frame_len;
 bool mesh_fake_send_done = true;
 int mesh_fake_send_error;
 static bool receiving;
@@ -51,12 +53,15 @@ const ls_lora_cfg_t *ls_lora_cfg(void) { return &config; }
 esp_err_t ls_lora_receive(void) { receiving = !mesh_fake_rx_error; return mesh_fake_rx_error; }
 bool ls_lora_is_receiving(void) { return receiving; }
 esp_err_t ls_lora_park(void) { receiving = false; return ESP_OK; }
-esp_err_t ls_lora_send(const uint8_t *, size_t) { receiving = false; return mesh_fake_send_error; }
+ls_lora_cfg_t mesh_fake_sent_cfg;
+esp_err_t ls_lora_send(const uint8_t *, size_t) { mesh_fake_sent_cfg = config; receiving = false; return mesh_fake_send_error; }
 bool ls_lora_send_done(void) { return mesh_fake_send_done; }
 int ls_lora_poll(uint8_t *out, size_t size, float *, float *) {
     ++mesh_fake_polls;
     if (mesh_fake_packet && size) {
-        out[0] = 0x5a; int result = mesh_fake_packet; mesh_fake_packet = 0; return result;
+        out[0] = 0x5a; int result = mesh_fake_packet; mesh_fake_packet = 0;
+        if (mesh_fake_frame_len > 0) memcpy(out, mesh_fake_frame, (size_t)mesh_fake_frame_len < size ? (size_t)mesh_fake_frame_len : size);
+        return result;
     }
     return 0;
 }
@@ -69,6 +74,16 @@ bool ls_lora_is_transmitting(void) { return false; }
 bool ls_lora_modes_active(void) { return false; }
 bool ls_lora_ook_active(void) { return false; }
 bool ls_lora_scanning(void) { return false; }
+int mesh_fake_peek;
+int mesh_fake_hops;
+int mesh_fake_hop_error;
+int ls_lora_rx_peek(void) { return receiving ? mesh_fake_peek : -1; }
+int mesh_fake_hop_us;
+extern "C" void ls_shim_time_advance(int64_t us);
+esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *c) {
+    ++mesh_fake_hops; ls_shim_time_advance(mesh_fake_hop_us); if (mesh_fake_hop_error) return mesh_fake_hop_error;
+    config = *c; receiving = true; return ESP_OK;
+}
 void ls_gps_get(ls_gps_state_t *out) { memset(out, 0, sizeof(*out)); }
 bool ls_gauge_get(ls_gauge_t *) { return false; }
 float ls_track_distance_m(int32_t, int32_t, int32_t, int32_t) { return 0; }
@@ -134,4 +149,5 @@ void mesh_fake_reset(void)
 {
     settings.clear(); logs.clear(); receiving = false;
     mesh_fake_rx_error = mesh_fake_send_error = 0; mesh_fake_send_done = true;
+    mesh_fake_peek = mesh_fake_hops = mesh_fake_hop_error = mesh_fake_frame_len = 0;
 }

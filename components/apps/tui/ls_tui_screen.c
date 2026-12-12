@@ -549,24 +549,25 @@ static void draw_status(tui_surface *sf, int cols)
     if (l.right_x >= 0) tui_put_str(sf, all, l.right_x, 0, s_status_right, bar);
 
     const char *mesh_tx = ls_scr_mesh_tx_status ? ls_tr(ls_scr_mesh_tx_status()) : NULL;
-    if (mesh_tx && l.brand_x >= 0) {
-        tui_fill(sf, tui_rect_make(l.brand_x, 0, BRAND_LEN, 1), ' ', bar);
-        tui_put_str(sf, all, l.brand_x, 0, mesh_tx, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
-    }
 
     /* The unread count, and it outlives the banner. */
 
     const int unread = ls_notify_unread();
-    if (unread > 0 && !mesh_tx && l.brand_x >= 0) {
-        char badge[12];
-        snprintf(badge, sizeof(badge), ls_tr("%d MSG"), unread > 99 ? 99 : unread);
-        for (int i = 0; i < BRAND_LEN; i++)
-            tui_put_char(sf, all, l.brand_x + i, 0, ' ', bar);
-
-        const bool inv = ls_notify_badge_inverted();
-        tui_put_str(sf, all, l.brand_x, 0, badge,
-                    inv ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)
-                        : TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    char warn[16], badge[16];
+    ls_tui_status_brand(mesh_tx, unread, BRAND_LEN, warn, sizeof(warn), badge, sizeof(badge));
+    if ((warn[0] || badge[0]) && l.brand_x >= 0) {
+        tui_fill(sf, tui_rect_make(l.brand_x, 0, BRAND_LEN, 1), ' ', bar);
+        int x = l.brand_x;
+        if (warn[0]) {
+            tui_put_str(sf, all, x, 0, warn, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
+            x += (int)strlen(warn) + 1;
+        }
+        if (badge[0]) {
+            const bool inv = ls_notify_badge_inverted();
+            tui_put_str(sf, all, x, 0, badge,
+                        inv ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)
+                            : TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+        }
     }
 
     if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),cols>6?cols-6:0,0,"MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));

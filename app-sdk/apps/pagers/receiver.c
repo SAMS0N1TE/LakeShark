@@ -15,6 +15,9 @@ static unsigned decoder_rate, source_flags;
 static uint32_t last_data, retry, spectrum_at;
 static uint64_t expected, received, last_evidence;
 static bool started;
+static int packet;
+static uint32_t chip_open_ms, chip_last;
+enum { CHIP_SYNC = 0x7CD215D8u, CHIP_DEVIATION = 4500, CHIP_BANDWIDTH = 11700, CHIP_BYTES = 64 };
 #define replay_done rx.ended   /* a replay finished or failed: MODE goes back to live */
 static int16_t iq[2*READ_PAIRS];
 
@@ -33,8 +36,18 @@ static void close_source(void)
     if (replay > 0) lap_replay_close(replay);
     if (channel > 0) lap_rx_channel_close(channel);
     if (session > 0) lap_rx_close(session);
-    replay = channel = session = 0;
+    if (packet > 0) lap_packet_close(packet);
+    replay = channel = session = packet = 0;
+    rx.chip = false;
     reset_stream();
+}
+
+typedef struct { uint8_t version, source, polarity, mode, automatic, pad[3]; uint32_t hz; } saved_t;
+
+static void save_settings(void)
+{
+    const saved_t s = { 1, (uint8_t)rx.source, (uint8_t)rx.polarity, (uint8_t)rx.mode, rx.automatic, {0}, rx.hz };
+    lap_settings_set("pagers", &s, sizeof(s));
 }
 
 void pager_rx_enter(void)
@@ -45,7 +58,16 @@ void pager_rx_enter(void)
     rx.mode = PAGER_1200;
     rx.hz = pager_plan[0].hz;
     rx.gain = LAP_GAIN_AUTO;
-    session = channel = replay = radio_cursor = 0;
+    saved_t s;
+    if (lap_settings_get("pagers", &s, sizeof(s)) == (int)sizeof(s) && s.version == 1) {
+        if (s.source <= PAGER_SRC_CHIP) rx.source = s.source;
+        if (s.polarity <= PAGER_POL_INVERTED) rx.polarity = s.polarity;
+        if (s.mode >= PAGER_512 && s.mode <= PAGER_6400_4) rx.mode = s.mode;
+        rx.automatic = s.automatic != 0;
+        if (!rx.automatic && s.hz) { rx.hz = s.hz; rx.index = pager_plan_find(s.hz); }
+    }
+    rx.inverted = rx.polarity == PAGER_POL_INVERTED;
+    session = channel = replay = radio_cursor = packet = 0;
     replay_done = false;
     retry = 0;
     reset_stream();
@@ -69,6 +91,12 @@ static void set_frequency(uint32_t hz)
     rx.index = pager_plan_find(hz);
     rx.hz = hz;
     reset_stream();
+    if (packet > 0) {
+        lap_packet_close(packet);
+        packet = 0;
+        rx.chip = false;
+        retry = lap_millis();
+    }
     if (session > 0) {
         int e = lap_rx_tune(session,hz);
         if (e < 0) fault(e,"Tune failed");
@@ -80,12 +108,31 @@ void pager_rx_manual(uint32_t hz, int mode)
     rx.automatic = false;
     rx.mode = mode;
     set_frequency(hz);
+    save_settings();
 }
 
 void pager_rx_auto(void)
 {
     rx.automatic = true;
     set_frequency(pager_plan[rx.index < 0 ? 0 : rx.index].hz);
+    save_settings();
+}
+
+void pager_rx_set_source(int source)
+{
+    rx.source = source < PAGER_SRC_AUTO || source > PAGER_SRC_CHIP ? PAGER_SRC_AUTO : source;
+    if (!rx.replay) close_source();
+    rx.error = 0;
+    retry = lap_millis();
+    save_settings();
+}
+
+void pager_rx_set_polarity(int polarity)
+{
+    rx.polarity = polarity < PAGER_POL_BOTH || polarity > PAGER_POL_INVERTED ? PAGER_POL_BOTH : polarity;
+    rx.inverted = rx.polarity == PAGER_POL_INVERTED;
+    if (packet > 0) { close_source(); retry = lap_millis(); }
+    save_settings();
 }
 
 void pager_rx_fixture(void)
@@ -109,6 +156,86 @@ static void page(void *unused, const pager_page_t *p)
     if (rx.index >= 0) ++pager_plan[rx.index].pages;
 }
 
+static unsigned chip_baud(void)
+{
+    if (rx.automatic) return 1200;
+    return rx.mode == PAGER_512 ? 512 : rx.mode == PAGER_2400 ? 2400 : 1200;
+}
+
+static bool open_chip(const lap_radio_info_t *list, int n)
+{
+    if (!rx.automatic && rx.mode >= PAGER_1600_2) {
+        strcpy(rx.status,"FLEX needs an I/Q radio");
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        const lap_radio_info_t *r = &list[i];
+        lap_radio_modes_t m;
+        if (!r->present || lap_radio_modes(i,&m) < 0 || !(m.modes & LAP_MODE_FSK)) continue;
+        if (r->max_hz && (rx.hz < r->min_hz || rx.hz > r->max_hz)) continue;
+        const lap_packet_config_t c = {.size=sizeof(c),.version=1,.frequency_hz=rx.hz,.bitrate=chip_baud(),
+            .bandwidth_hz=CHIP_BANDWIDTH,.deviation_hz=CHIP_DEVIATION,
+            .sync_word=rx.inverted ? ~(uint32_t)CHIP_SYNC : (uint32_t)CHIP_SYNC,.preamble=32,
+            .modulation=LAP_MOD_FSK,.sync_bits=32,.payload_bytes=CHIP_BYTES};
+        const int h = lap_packet_open(i,&c);
+        if (h <= 0) { rx.error = h; continue; }
+        packet = h;
+        radio = *r;
+        rx.chip = true;
+        rx.waiting = false;
+        rx.error = 0;
+        rx.rate = 0;
+        snprintf(rx.radio,sizeof(rx.radio),"%s",r->name);
+        snprintf(rx.status,sizeof(rx.status),"LoRa chip, POCSAG %u%s",chip_baud(),rx.inverted ? " inv" : "");
+        source_flags = PAGER_FROM_CHIP;
+        pager_poc_reset(1.0f,page,NULL);
+        decoder_rate = chip_baud();
+        started = true;
+        if (rx.index >= 0) ++pager_plan[rx.index].visits;
+        chip_open_ms = chip_last = lap_millis();
+        return true;
+    }
+    return false;
+}
+
+static void chip_tick(uint32_t now)
+{
+    uint8_t b[LAP_PACKET_MAX];
+    bool heard = false;
+    for (int k = 0; k < 8; ++k) {
+        lap_packet_meta_t m = {.size=sizeof(m),.version=1};
+        const int n = lap_packet_read(packet,b,sizeof(b),&m);
+        if (n == 0 || n == LAP_RX_EAGAIN) break;
+        if (n < 0) { fault(n,"LoRa chip read failed"); return; }
+        if (m.rssi_tenths_dbm != INT16_MIN) rx.peak_db = m.rssi_tenths_dbm/10;
+        received += (uint64_t)n;
+        pager_poc_batch(b,n,(int)chip_baud(),rx.inverted);
+        heard = true;
+    }
+    if (heard) {
+        if (!rx.holding && rx.index >= 0) ++pager_plan[rx.index].holds;
+        rx.holding = true;
+        chip_last = now;
+    } else if (rx.holding && now-chip_last > HANG_MS) {
+        pager_poc_flush();
+        rx.holding = false;
+    }
+    snprintf(rx.status,sizeof(rx.status),"%s on the LoRa chip%s",rx.holding ? "Pager activity" : "Listening",rx.inverted ? ", inv" : "");
+    if (rx.holding) return;
+    const uint32_t open = now-chip_open_ms;
+    const uint32_t flip = rx.automatic ? PROBE_MS/2 : 4000;
+    if (rx.polarity == PAGER_POL_BOTH && open >= flip && (!rx.automatic || !rx.inverted)) {
+        rx.inverted = !rx.inverted;
+        close_source();
+        retry = now;
+        return;
+    }
+    if (rx.automatic && open >= (rx.polarity == PAGER_POL_BOTH ? PROBE_MS/2 : PROBE_MS)) {
+        if (rx.polarity == PAGER_POL_BOTH) rx.inverted = false;
+        set_frequency(pager_plan[(rx.index+1)%rx.count].hz);
+    }
+}
+
 static void open_source(void)
 {
     lap_rx_config_t cfg = {.center_hz=rx.hz,.gain_tenths_db=LAP_GAIN_AUTO,.rate_hz=125000};
@@ -119,9 +246,9 @@ static void open_source(void)
     }
     lap_radio_info_t list[LAP_RADIOS_MAX];
     int n = lap_radio_list(list,LAP_RADIOS_MAX);
-    strcpy(rx.status,"Waiting for a free I/Q radio");
+    strcpy(rx.status,rx.source == PAGER_SRC_CHIP ? "Waiting for the LoRa chip" : "Waiting for a free I/Q radio");
     rx.waiting = true;
-    for (int k = 0; k < n; ++k) {
+    for (int k = 0; rx.source != PAGER_SRC_CHIP && k < n; ++k) {
         int i = (radio_cursor+k)%n;
         lap_radio_info_t *r = &list[i];
         if (!r->present || r->busy || !(r->features & LAP_RXF_IQ) || rx.hz < r->min_hz || rx.hz > r->max_hz) continue;
@@ -138,11 +265,14 @@ static void open_source(void)
             radio_cursor = i+1;
             snprintf(rx.radio,sizeof(rx.radio),"%s",r->name);
             strcpy(rx.status,"Opening receiver");
+            source_flags = 0;
             last_data = lap_millis();
             return;
         }
         rx.error = session;
     }
+    if (rx.source != PAGER_SRC_IQ && !open_chip(list,n) && rx.source == PAGER_SRC_AUTO && !rx.error)
+        strcpy(rx.status,"No free I/Q radio or LoRa chip");
 }
 
 void pager_rx_set_gain(int gain)
@@ -235,6 +365,7 @@ void pager_rx_tick(void)
 {
     uint32_t now = lap_millis();
     if (replay_done) return;
+    if (packet > 0) { chip_tick(now); return; }
     if (session <= 0) {
         if ((int32_t)(now-retry) >= 0) {
             retry = now+250;

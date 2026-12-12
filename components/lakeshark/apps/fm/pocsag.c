@@ -227,6 +227,8 @@ static void flush_message(pocsag_ctx_t *c)
              (unsigned long)pg.address, pg.function, pg.type, pg.text);
     if (!c->quiet) {
         ls_decoded_t ev = { .kind = LS_DECODED_PAGE, .address = pg.address, .at_us = esp_timer_get_time() };
+        if (c->sink == pocsag_page_to_fm && c->sink_user)
+            ev.freq_hz = ((const fm_state_t *)c->sink_user)->freq_hz;
         snprintf(ev.from, sizeof(ev.from), "POCSAG");
         snprintf(ev.text, sizeof(ev.text), "%s", pg.text);
         ls_decoded_publish(&ev);

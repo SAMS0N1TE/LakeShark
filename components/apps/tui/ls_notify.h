@@ -35,6 +35,7 @@ typedef struct {
     bool haptic_only;              /* vibrate without speaker output */
     bool steady;                   /* event banner: no decorative motion (slide, pulse, light); stays up longer if its body scrolls */
     bool notify_visible;           /* alert even while its source is open */
+    bool inbox;                    /* a message the inbox already counts (ls_inbox.h) */
     /* Firmware-owned actionable app notices; never app code pointers. */
     char actions[2][16];
     void (*activate)(uint32_t item, int action); /* -1 body, 0/1 action */

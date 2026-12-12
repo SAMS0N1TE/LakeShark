@@ -228,6 +228,37 @@ LS_CASE(worker_unsupported_parameters_fallback_and_missing_hardware_status) {
     reset();pref&=~(4u<<LS_DW_ELRS900);caps=LS_LORA_CAP_LORA;ls_drone_watch_step(10000000);
     LS_CHECK(ls_drone_watch_status(&st));LS_CHECK(!st.running[LS_DW_ELRS24] && strstr(st.reason[LS_DW_ELRS24],"unavailable"));
 }
+LS_CASE(drones_borrows_the_mesh_radio_on_any_lora_chip) {
+    const uint32_t sx=LS_LORA_CAP_LORA|LS_LORA_CAP_FSK|LS_LORA_CAP_RSSI_INST;
+    LS_CHECK(ls_drone_watch_borrows("DRONES",sx));
+    LS_CHECK(ls_drone_watch_borrows("DRONES",sx|LS_LORA_CAP_BAND_1G5_2G5|LS_LORA_CAP_CHIP_PROGRAMS));
+    LS_CHECK(!ls_drone_watch_borrows("MESH",sx));
+    LS_CHECK(!ls_drone_watch_borrows(NULL,sx));
+    LS_CHECK(!ls_drone_watch_borrows("DRONES",0));
+}
+LS_CASE(sx1262_on_screen_scans_900_and_skips_the_2g4_slices) {
+    reset();caps=LS_LORA_CAP_LORA|LS_LORA_CAP_FSK|LS_LORA_CAP_RSSI_INST;mesh=true;
+    ls_drone_watch_foreground(true);
+    const int64_t t0=600000000;
+    ls_drone_watch_status_t st;ls_dw_cursor_t cur[LS_DW_SOURCES];
+    ls_drone_watch_step(t0);
+    LS_CHECK(ls_drone_watch_status(&st) && turn==LS_DW_ELRS900 && st.running[LS_DW_ELRS900] && lease);
+    ls_drone_watch_cursor(cur);
+    LS_CHECK(cur[LS_DW_ELRS900].us==t0 && cur[LS_DW_ELRS900].lo_mhz==903 && cur[LS_DW_ELRS900].hi_mhz==903);
+    ls_drone_watch_step(t0+2000000);
+    LS_CHECK(ls_drone_watch_status(&st) && turn==LS_DW_HOPPER900 && st.running[LS_DW_HOPPER900] && scan);
+    LS_CHECK(!st.running[LS_DW_ELRS24] && strstr(st.reason[LS_DW_ELRS24],"unavailable"));
+    ls_drone_watch_step(t0+4000000);
+    LS_CHECK(ls_drone_watch_status(&st) && turn==LS_DW_ANALOG58 && strstr(st.reason[LS_DW_WIDE24],"unavailable"));
+    ls_drone_watch_step(t0+6000000);
+    LS_CHECK(turn==LS_DW_ELRS900);
+    ls_drone_watch_step(t0+8000000);LS_CHECK(turn==LS_DW_HOPPER900);
+    foreground=true;ls_drone_watch_step(t0+8005000);
+    LS_CHECK(ls_drone_watch_status(&st) && !lease && !st.running[LS_DW_HOPPER900] &&
+             !strcmp(st.reason[LS_DW_HOPPER900],"another app holds the radio") &&
+             strstr(st.reason[LS_DW_ELRS24],"unavailable"));
+    ls_drone_watch_foreground(false);
+}
 LS_CASE(hackrf_fake_capture_and_disconnect_release) {
     reset();pref=0x10003u|(4u<<LS_DW_ANALOG58);
     for(unsigned i=0;i<4;i++)ls_drone_watch_step(10000000+i*10000);

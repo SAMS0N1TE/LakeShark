@@ -7,7 +7,7 @@
                "components/apps/tui/screens/ext/scr_labs.c",
                "components/apps/tui/screens/ext/labs_hunt.c",
                "components/apps/tui/screens/ext/labs_zigbee.c"],
-      "screens": ["ls_scr_compass", "ls_scr_labs"],
+      "screens": ["ls_scr_compass", "ls_scr_labs", "ls_scr_lorasniff", "ls_scr_zigbee"],
       "syms": ["ls_scr_compass_console", "ls_scr_labs_tune_marker", "ls_sweep_find_target"]
     },
     {
@@ -19,8 +19,10 @@
                "components/apps/tui/ls_experiments_hw.c",
                "components/apps/tui/ls_meters.c",
                "components/apps/tui/ls_meters_rt.c",
+               "components/apps/tui/experiments/atemos_decode.c",
                "components/apps/tui/experiments/aviation_decode.c",
                "components/apps/tui/experiments/dfm_decode.c",
+               "components/apps/tui/experiments/exp_atemos.c",
                "components/apps/tui/experiments/exp_aviation.c",
                "components/apps/tui/experiments/exp_dfm17.c",
                "components/apps/tui/experiments/exp_loramon.c",
@@ -60,6 +62,22 @@
       "syms": ["digi_console_command", "digi_running", "digi_sink_wanted", "digi_sink_push"]
     },
     {
+      "id": "nxdn",
+      "srcs": ["components/apps/tui/ls_nxdn_view.c",
+               "components/lakeshark/apps/nxdn/nxdn_app.c",
+               "components/lakeshark/apps/nxdn/nxdn_voice.c",
+               "components/lakeshark/apps/nxdn/nxdn_vcw.c",
+               "components/lakeshark/apps/nxdn/nxdn_mbe.c",
+               "components/lakeshark/apps/nxdn/nxdn_watch.c",
+               "components/lakeshark/apps/nxdn/nxdn_rx.c",
+               "components/lakeshark/apps/nxdn/nxdn_fec.c",
+               "components/lakeshark/apps/nxdn/nxdn_l3.c",
+               "components/lakeshark/apps/nxdn/nxdn_symsync.c"],
+      "syms": ["nxdn_samples", "nxdn_view_draw"],
+      "opt": "-O2",
+      "cflags": ["-fsingle-precision-constant"]
+    },
+    {
       "id": "tiles",
       "if": "LS_BOARD_T_DISPLAY_P4",
       "srcs": ["components/apps/tui/screens/ext/scr_tiles.c"],
@@ -73,8 +91,9 @@
     },
     {
       "id": "drones",
-      "srcs": ["components/apps/tui/ls_drone_ui.c"],
-      "screens": ["ls_scr_drones"]
+      "srcs": ["components/apps/tui/ls_drone_ui.c", "components/apps/tui/ls_rid_ui.c"],
+      "screens": ["ls_scr_drones"],
+      "syms": ["ls_rid_notice"]
     },
     {
       "id": "field",
@@ -140,10 +159,72 @@
       "preload": true
     },
     {
+      "id": "xlate",
+      "srcs": ["components/apps/tui/xlate/mt_xlate.c",
+               "components/apps/tui/xlate/mt_xlate_lang.c",
+               "components/apps/tui/xlate/mt_xlate_api.c", "components/apps/tui/ls_inbox_console.c"],
+      "syms":["mt_xlate_api", "ls_inbox_console_command"]
+    },
+    {
+      "id": "bridge",
+      "srcs": ["components/apps/tui/bridge/ls_bridge.c",
+               "components/apps/tui/bridge/ls_bridge_region.c",
+               "components/apps/tui/bridge/ls_bridge_glue.c",
+               "components/apps/tui/bridge/ls_bridge_menu.c"],
+      "syms":["ls_bridge_console", "ls_bridge_tick", "ls_bridge_status", "ls_bridge_arm", "ls_bridge_pair",
+              "ls_bridge_options"]
+    },
+    {
+      "id": "locker",
+      "srcs": ["components/apps/tui/screens/ext/scr_locker.c"],
+      "screens": ["ls_scr_locker"]
+    },
+    {
+      "id": "rtltcp",
+      "srcs": ["components/apps/tui/screens/ext/scr_rtltcp.c",
+               "components/apps/tui/rtltcp/rtltcp_core.c",
+               "components/apps/tui/rtltcp/rtltcp_server.c"],
+      "screens": ["ls_scr_rtltcp"],
+      "syms": ["ls_rtltcp_running", "rtltcp_console_command"]
+    },
+    {
       "id": "tools",
       "srcs": ["components/apps/tui/screens/ext/scr_mixrf.c",
                "components/apps/tui/screens/ext/scr_bootlog.c"],
       "screens": ["ls_scr_mixrf", "ls_scr_bootlog"]
+    },
+    {
+      "id": "notes",
+      "srcs": ["components/apps/tui/screens/ext/scr_notes.c"],
+      "screens": ["ls_scr_notes"]
+    },
+    {
+      "id": "freqs",
+      "srcs": ["components/apps/tui/screens/ext/scr_freqs.c",
+               "components/apps/tui/screens/ext/scr_freqs_desk.c"],
+      "screens": ["ls_scr_freqs"]
+    },
+    {
+      "id": "packs",
+      "srcs": ["components/apps/tui/screens/ext/scr_packs.c",
+               "components/apps/tui/screens/ext/scr_store.c"],
+      "screens": ["ls_scr_packs", "ls_scr_store"],
+      "syms": ["ls_store_focus"]
+    },
+    {
+      "id": "falls",
+      "srcs": ["components/apps/tui/screens/ext/scr_falls.c"],
+      "screens": ["ls_scr_falls"]
+    },
+    {
+      "id": "vdl2",
+      "srcs": ["components/lakeshark/apps/vdl2/vdl2.c",
+               "components/lakeshark/apps/vdl2/vdl2_burst.c",
+               "components/lakeshark/apps/vdl2/vdl2_avlc.c",
+               "components/lakeshark/apps/vdl2/vdl2_rs.c"],
+      "syms": ["vdl2_size", "vdl2_init", "vdl2_set_rate", "vdl2_reset", "vdl2_feed_u8",
+               "vdl2_feed_s16", "vdl2_stats", "vdl2_in_burst"],
+      "opt": "-O2"
     }
   ]
 }

@@ -57,6 +57,7 @@ static struct pocsag_ctx fake_pocsag;
 static fm_state_t *fake_pocsag_state;
 static unsigned pocsag_creates, pocsag_destroys, pocsag_batches;
 static uint32_t pocsag_pages_seen;
+static unsigned pocsag_seams, pocsag_foreign_seams;
 static bool last_contiguous;
 pocsag_ctx_t *pocsag_create(fm_state_t *out, int baud)
 {
@@ -139,6 +140,7 @@ static void reset(void)
     extra_caps = 0;
     fsk_on=fsk_refuse=false; fsk_begins=fsk_ends=0; fsk_inbound_len=0;
     pocsag_creates=pocsag_destroys=pocsag_batches=0; pocsag_pages_seen=0;
+    pocsag_seams=pocsag_foreign_seams=0;
     remove("field-test/compass-solo0.cal"); remove("field-test/compass-solo1.cal");
     remove("field-test/compass-kbd0.cal");remove("field-test/compass-kbd1.cal");
     held=scan=fail_config=absent=bg=false; held_ready=receiving=tx_done=true; configurations=sends=polls=0;
@@ -691,13 +693,18 @@ LS_CASE(a_noisy_calibration_is_refused_and_the_saved_one_kept)
     LS_NEAR(state.sample.heading,180,.01);
 }
 
-void pocsag_seam(pocsag_ctx_t *c) { (void)c; }
+void pocsag_seam(pocsag_ctx_t *c)
+{ if (c == (pocsag_ctx_t *)&fake_pocsag) pocsag_seams++; else pocsag_foreign_seams++; }
 uint32_t pocsag_n_frames(const pocsag_ctx_t *c) { return c ? pocsag_batches : 0; }
 void pocsag_process_bits(pocsag_ctx_t *c, const uint8_t *data, size_t n)
 { pocsag_process_batch(c, data, (int)n, false, false); }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
 int ls_lora_fsk_stream_read(uint8_t *buf, size_t max, bool *restarted)
-{ float rssi; *restarted = false; return ls_lora_fsk_poll(buf, max, &rssi); }
+{
+    float rssi; *restarted = false;
+    if (fsk_inbound_len < 0) { fsk_inbound_len = 0; return -1; }
+    return ls_lora_fsk_poll(buf, max, &rssi);
+}
 
 LS_CASE(lr2021_labs_pocsag_uses_native_stream_and_detector)
 {
@@ -715,6 +722,26 @@ LS_CASE(lr2021_labs_pocsag_uses_native_stream_and_detector)
     LS_CHECK(!fsk_cfg.stream); LS_CHECK(!fsk_cfg.stream_sync_prefix);
     LS_CHECK(ls_field_mode(LS_LAB_PACKETS)); ls_field_step();
     LS_CHECK(!fsk_on); extra_caps = 0;
+}
+
+LS_CASE(pocsag_restarts_reach_the_decoder_not_the_plugin_state)
+{
+    reset();
+    LS_CHECK(ls_field_direct(true)); ls_field_step();
+    LS_CHECK(ls_field_mode(LS_LAB_POCSAG)); ls_field_step();
+    LS_CHECK(pocsag_seams >= 1); LS_EQ_UINT(pocsag_foreign_seams, 0);
+    ls_field_snapshot(&state); ls_fsk_cfg_t cfg = state.fsk; cfg.bitrate = 2400;
+    LS_CHECK(ls_field_configure_fsk(&cfg)); ls_field_step();
+    LS_EQ_UINT(pocsag_foreign_seams, 0);
+    LS_CHECK(ls_field_mode(LS_LAB_PACKETS)); ls_field_step();
+    extra_caps = LS_LORA_CAP_FSK_STREAM | LS_LORA_CAP_FSK_DETECT;
+    LS_CHECK(ls_field_mode(LS_LAB_POCSAG)); ls_field_step();
+    const unsigned before = pocsag_seams;
+    fsk_inbound_len = -1; ls_shim_time_advance(100000); ls_field_step();
+    ls_field_snapshot(&state);
+    LS_CHECK(state.bad >= 1); LS_CHECK(pocsag_seams > before);
+    LS_EQ_UINT(pocsag_foreign_seams, 0);
+    LS_CHECK(ls_field_mode(LS_LAB_PACKETS)); ls_field_step(); extra_caps = 0;
 }
 
 LS_CASE(labs_recording_selects_its_source_and_rejects_foreign_recording)

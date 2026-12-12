@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-extern const ls_rx_plugin_t rx_flex, rx_aprs, rx_same, rx_ais, rx_acars;
+extern const ls_rx_plugin_t rx_flex, rx_aprs, rx_same, rx_ais, rx_acars, rx_vdl2;
 
 /* Where rx_same's alerts go from its next attach: same_store_receive unless
    the owner names another (FM's weather speaker, fm_wx_on_same, stores the

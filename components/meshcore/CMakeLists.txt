@@ -3,6 +3,7 @@
 set(MESH_SRCS
     ls_mesh.cpp
     ls_mesh_inspect.c
+    ls_tshare.c
     ls_ed25519_base.c
     upstream/src/Dispatcher.cpp
     upstream/src/Identity.cpp
@@ -30,7 +31,7 @@ idf_component_register(
 )
 
 set(MESH_UPSTREAM_SRCS ${MESH_SRCS})
-list(REMOVE_ITEM MESH_UPSTREAM_SRCS ls_mesh.cpp ls_mesh_inspect.c ls_ed25519_base.c)
+list(REMOVE_ITEM MESH_UPSTREAM_SRCS ls_mesh.cpp ls_mesh_inspect.c ls_ed25519_base.c ls_tshare.c)
 set_source_files_properties(${MESH_UPSTREAM_SRCS} PROPERTIES COMPILE_OPTIONS "-w")
 
 # ls_ed25519_base.c builds the base-point table at run time and provides

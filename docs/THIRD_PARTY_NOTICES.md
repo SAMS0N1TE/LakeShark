@@ -7,9 +7,11 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | RTL-SDR and tuner drivers | `components/lakeshark/radio/COPYRIGHT.librtlsdr` and per-file headers | GPL-2.0-or-later |
 | IMBE vocoder | `components/imbe_vocoder/COPYRIGHT` and per-file headers | GPL-3.0-or-later |
 | Experimental Phase II decoder | `components/p25_phase2/README.md`, `COPYING` and per-file headers; OP25 by Max H. Parke, Graham J. Norbury and contributors | GPL-3.0-or-later, with retained mbelib ISC notices |
+| NXDN decoder and test transmitter (parts of OP25 `nxdn.cc`, `nxdn_const.h`, `nxdn_tx_sb_impl.cc`, `p25p2_vf.cc` by Max H. Parke KA1RBI) | `components/lakeshark/apps/nxdn/NXDN.md` and `bench/fixtures/nxdn_gen.c` header | GPL-3.0-or-later |
 | mbelib | `components/mbelib/COPYRIGHT` | ISC-style permission notice |
 | DSD core and helpers | P25 source headers and `components/lakeshark/apps/p25/UPSTREAM.md` | ISC-style DSD permission notice and additional per-file helper notices |
 | Mode S decoder | `components/lakeshark/apps/adsb/LICENSE.libmodes` and source headers | BSD-2-Clause, libmodes by Thomas Watson, derived from dump1090 by Salvatore Sanfilippo |
+| VDL2 decoder (D8PSK burst sync, header check, block interleave, HDLC and AVLC and XID layouts: dumpvdl2 by Tomasz Lemiech; ACARS message layout: libacars by Tomasz Lemiech) | `components/lakeshark/apps/vdl2/UPSTREAM.md` | dumpvdl2 GPL-3.0-or-later, libacars MIT; the code is a port of the published layouts and constants, written for this firmware |
 | Classic NFC cipher helpers | `components/lakeshark/nfc/nfc_classic.c` header and `LICENSE` | GPL-3.0-or-later; adapted from Flipper Zero firmware Crypto1 helpers |
 | MeshCore and ed25519 | `components/meshcore/` notices and upstream notices | Preserve each component's license |
 | libcarto, PMTiles and TUI library | Notices within their component directories | Preserve each component's license |
@@ -22,5 +24,7 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | T-Display-P4 panel and touch sequences (RM69A10, HI8561, GT9895, HI8561 touch) | `components/lakeshark/board/ls_panel.c` and `ls_touch.c` headers | GPL-3.0; adapted from LILYGO_L cpp_bus_driver |
 | Espressif and Waveshare components | Their component license files and source headers | Primarily Apache-2.0; retain nested notices |
 | Audio player and file iterator | Their component notices and source headers | Apache-2.0 |
+| Garmin Atemos collar protocol (garmin-atemos by spicemank: checksum, field layout and coordinate residues, ported from `atemos/protocol.py` at 6d12372) | `components/apps/tui/experiments/LICENSE.garmin-atemos` | MIT |
+| Signal identification pack, ISM device timings (rtl_433 by Benjamin Larsson and contributors, `src/devices/*.c` `r_device` tables) | `data/sigid/rtl433.txt` rows name their source file; generator `data/sigid/rtl433_rows.py` | GPL-2.0-or-later; files without an or-later grant are left out |
 
 See the component license files and source headers for complete terms. Firmware packages include third-party notices and corresponding source information.

@@ -80,7 +80,7 @@ static int s_filter, s_sort, s_sel, s_top, s_rows_shown;
 static int s_sel_dev = -1;           /* the device the selection is on, kept across re-sorts */
 static ls_drag_scroll_t s_drag;
 static tui_rect s_bar;               /* the list's scroll bar */
-static char s_say[64];               /* a one-line answer to the last key (MAP with nothing to show) */
+static EXT_RAM_BSS_ATTR char s_say[64];               /* a one-line answer to the last key (MAP with nothing to show) */
 static uint32_t s_say_ms;
 static tui_rect s_replay_chip, s_rp_bar, s_rp_btn[4], s_show_chip;
 /* The 3D page's keys: a D-pad (tilt up/down, turn left/right, FOLLOW in the
@@ -109,7 +109,7 @@ static EXT_RAM_BSS_ATTR uint16_t s_order[WD_CAP];
 static int s_norder;
 static uint32_t s_order_ms, s_step_ms;
 static bool s_perf;
-static tui_rect s_3d, s_list, s_chip[F_N + 1];
+static EXT_RAM_BSS_ATTR tui_rect s_3d, s_list, s_chip[F_N + 1];
 static EXT_RAM_BSS_ATTR wd_stats_t st;                       /* this frame's copy */
 static EXT_RAM_BSS_ATTR wd_drop_t drops[WD_DROPS];
 static int ndrops;
@@ -297,7 +297,7 @@ static void replay_bar(float frac, uint32_t r)
     wd_replay_seek(s_cf_frac, r);
 }
 
-static char s_logs[WD_REPLAY_LIST][WD_REPLAY_NAME];
+static EXT_RAM_BSS_ATTR char s_logs[WD_REPLAY_LIST][WD_REPLAY_NAME];
 static int s_nlogs;
 static void page(int p);
 static void replay_picked(int i)
@@ -316,7 +316,7 @@ static void replay_picked(int i)
 /* The drives as a table: when (local time, in the zone SET > Time zone
    has, with its daylight time on the day), how long, how far, how many
    finds, how big. Newest first, as the stems sort. */
-static wd_drive_info_t s_drive[WD_REPLAY_LIST];
+static EXT_RAM_BSS_ATTR wd_drive_info_t s_drive[WD_REPLAY_LIST];
 
 /* "TUE NOV 24  8:57 PM", or "TUE NOV 24 20:57" on a 24 h clock: the time
    always from column 11. */
@@ -708,8 +708,8 @@ static void car_art(tui_surface *sf, tui_rect a, int x, int y, unsigned arcs, bo
    The page keeps the last count until the new one lands. */
 typedef struct { int logs, tracks; uint32_t stop_ms; bool known; char newest[28]; } card_count_t;
 enum { SCAN_IDLE, SCAN_RUNNING, SCAN_DONE };
-static card_count_t s_card;         /* what the page shows */
-static card_count_t s_card_next;    /* the job's while SCAN_RUNNING, the screen's after */
+static EXT_RAM_BSS_ATTR card_count_t s_card;         /* what the page shows */
+static EXT_RAM_BSS_ATTR card_count_t s_card_next;    /* the job's while SCAN_RUNNING, the screen's after */
 static int s_scan = SCAN_IDLE;
 static uint32_t s_scan_stop;        /* the drive end the running count is for */
 static bool s_card_stale;           /* count again (the screen was opened) */
@@ -724,7 +724,7 @@ static void card_scan_job(void)
     /* drives, each in its folder (old loose ones moved in); the newest by when */
     (void)wd_drives_tidy();
     const int64_t t1 = esp_timer_get_time();
-    static char stems[WD_REPLAY_LIST][WD_STEM];
+    static EXT_RAM_BSS_ATTR char stems[WD_REPLAY_LIST][WD_STEM];
     const int n = wd_drives(stems, WD_REPLAY_LIST);
     const int64_t t2 = esp_timer_get_time();
     c->logs = n;
@@ -1316,7 +1316,7 @@ static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
            seconds; after that, and whenever there is a scene to look at, the
            note and the REPLAY key live on the top row so nothing sits on the
            view. The middle is only used when the view is empty. */
-        static char err_seen[48];
+        static EXT_RAM_BSS_ATTR char err_seen[48];
         static uint32_t err_ms;
         const char *err = wd_replay_error();
         if (!err || !*err) err_seen[0] = 0;
@@ -1892,7 +1892,7 @@ static void seek_bar(tui_surface *sf, tui_rect *ap, const wd_replay_info_t *rip)
 /* wdperf: a frame over 40 ms (one at 25 fps; once a second at most) logs
    where it went, so a stall like the launch freeze names itself. */
 #define WDPERF_SLOW_US 40000
-static int64_t s_pt[4];         /* marks inside a frame; 0 when it returned before them */
+static EXT_RAM_BSS_ATTR int64_t s_pt[4];         /* marks inside a frame; 0 when it returned before them */
 static void perf_mark(int i) { s_pt[i] = esp_timer_get_time(); }
 static unsigned perf_ms(int64_t a, int64_t b) { return a && b ? (unsigned)((b - a) / 1000) : 0; }
 

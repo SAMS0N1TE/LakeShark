@@ -34,12 +34,12 @@ const char LS_HL_DEFAULT_TEXT[] =
     " fm\n radio\n p25\n adsb\n digi\n pagers\n iridium\n wmbus\n meters\n freqs\n scanner_db\n"
     "= SIGNALS|Catch + replay|@cat_signals|#green\n"
     " falls\n spectre\n sweep\n burst\n level\n dissect\n subghz\n tmach\n"
-    " labs\n mixrf\n rflab\n experiments\n nfc_tags\n"
+    " lorasniff\n labs\n mixrf\n rflab\n experiments\n nfc_tags\n"
     "= SURVEY|Detect, locate|@cat_survey|#red\n"
     " detector\n drones\n cell\n bughunt\n fox\n rfsurvey\n"
     "= NETWORKS|Wi-Fi BLE LAN|@cat_net|#cyan\n"
     " wardrive\n wifi_survey\n wifi_watch\n wifi_energy\n tap\n"
-    " ble_explorer\n ble_beacon\n gatt_sensor\n lan_scan\n net_diag\n throughput\n packet_io\n"
+    " ble_explorer\n zigbee\n ble_beacon\n gatt_sensor\n lan_scan\n net_diag\n throughput\n packet_io\n rtltcp\n"
     "= FIELD|Map + navigate|@cat_field|#green\n"
     " map\n gps\n compass\n gps_sky\n notes\n track_viewer\n tiles\n map3d\n"
     "= COMMS|Mesh + chat|@cat_comms|#magenta\n"
@@ -74,7 +74,7 @@ static const char *const ICON_NAMES[LS_ICON__COUNT] = {
     [LS_ICON_RADIO] = "radio", [LS_ICON_FREQS] = "freqs", [LS_ICON_METER] = "meter",
     [LS_ICON_PINS] = "pins", [LS_ICON_BOOTLOG] = "bootlog", [LS_ICON_STORE] = "store",
     [LS_ICON_PACKS] = "packs", [LS_ICON_WARDRIVE] = "wardrive", [LS_ICON_PARTY] = "party",
-    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat",
+    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat", [LS_ICON_RTLTCP] = "rtltcp", [LS_ICON_LORASNIFF] = "lorasniff", [LS_ICON_ZIGBEE] = "zigbee",
     [LS_ICON_CAT_RADIO] = "cat_radio", [LS_ICON_CAT_SURVEY] = "cat_survey",
     [LS_ICON_CAT_NET] = "cat_net", [LS_ICON_CAT_FIELD] = "cat_field",
     [LS_ICON_CAT_COMMS] = "cat_comms", [LS_ICON_CAT_SYSTEM] = "cat_system",

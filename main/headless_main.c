@@ -64,7 +64,6 @@
 #include "ble_link.h"
 #include "ls_wifi.h"
 #include "ls_eth.h"
-#include "ls_lr_tcp.h"
 #include "ls_lr_bridge.h"
 #if CONFIG_LS_BLE_HEAD
 #include "ble_hci_rx_guard.h"
@@ -105,6 +104,7 @@
 #include "ls_rtc.h"
 #include "ls_gps.h"
 #include "ls_track_log.h"
+#include "ls_chandb_board.h"
 #include "ls_mesh.h"
 #include "ls_audio_hw.h"
 #include "ls_haptic.h"
@@ -1230,6 +1230,7 @@ static void defer_task(void *arg)
 
         radio_reconcile();
         ls_bootlog_tick();
+        ls_chandb_board_tick();
         if (atomic_exchange(&s_console_retry, false)) {
             /* app_main's 8 KB internal stack is still live at the first
                attempt. Let it return and idle reclaim it before retrying.
@@ -1315,7 +1316,7 @@ void ls_tui_radio_screen(bool radio_app)
     bool readers = survey && screen && !strcmp(screen, "SWEEP");
     ls_sweep_reader_foreground(readers);
     /* Survey screens borrow short slices without selecting a receiver mode. */
-    ls_mesh_radio_bg_allow(s_bench || radio_app || readers || (survey && screen && !strcmp(screen, "DRONES")));
+    ls_mesh_radio_bg_allow(s_bench || radio_app || readers || ls_drone_watch_borrows(screen, ls_lora_caps()));
 }
 
 static int cmd_bench(int argc, char **argv)
@@ -3511,6 +3512,7 @@ static bool console_start(bool full)
        immutable descriptors in flash instead; normal boot subsequently has
        to initialize the complete compact UI on this same task. */
     static const esp_console_cmd_t cmds[] = {
+        { .command="chandb", .help="Learned channels: list, near, save, import, scan, clear", .func=ls_chandb_command },
 #if CONFIG_LS_DEV_CONSOLE
         { .command="observations", .help=LS_TXT(con_headless_main_observations_help, "Read-only bounded JSONL receipt: scanner log, detector, CALLS, FM delivered IQ; no RF coverage claim"), .hint=LS_TXT(con_headless_main_observations_hint, "[json]"), .func=ls_observation_command },
 #endif
@@ -3562,9 +3564,6 @@ static bool console_start(bool full)
         { .command = "wifi", .help = LS_TXT(con_headless_main_wifi_help, "Saved Wi-Fi networks; wifi add \"My Net\" pass"), .func = &cmd_wifi },
 #if CONFIG_LS_NANO_ETH || CONFIG_LS_TDP4_ETH || CONFIG_LS_USB_ETH
         { .command = "eth", .help = "Wired Ethernet: status, phy, heap, on, off, dhcp, static <ip> <mask> <gw>, perf [secs|off|status] (throughput to a PC: tools/eth_perf.py)", .func = &ls_eth_command },
-#endif
-#if CONFIG_LS_LR_TCP
-        { .command = "lrtcp", .help = "rtl_tcp server for the LR2021: on [port] | off | status", .func = &ls_lr_tcp_command },
 #endif
 #if CONFIG_LS_LR_BRIDGE
         { .command = "lrbridge", .help = "LR BRIDGE, lr2021-sdr bridge server on TCP 51021: on [port] | off | status", .func = &ls_lr_bridge_command },
@@ -3683,6 +3682,8 @@ static bool console_start(bool full)
            would not pull that object out of the library: the Nano lost it). */
         extern void party_console_register(void);
         party_console_register();
+        extern void rtltcp_console_register(void);
+        rtltcp_console_register();
 #if CONFIG_LS_LRB
         lrb_console_register();
 #endif
@@ -3717,7 +3718,6 @@ static void console_retry_start(void)
         ESP_LOGI(TAG, "console ready after main-task memory release");
         ls_lap_reserve_link_memory(false);
         ls_eth_start();
-        ls_lr_tcp_start();
         ls_lr_bridge_start();
     } else
         ESP_LOGE(TAG, "console retry failed; no further retries this boot");
@@ -3904,6 +3904,7 @@ void app_main(void)
             ls_bootlog_save(LS_BOOTLOG_DIR);
 
             const int pts = ls_track_attach();
+            ls_chandb_board_start();
             if (pts > 0)
                 ESP_LOGI(TAG, "track log on the card holds %d point(s)", pts);
         } else {
@@ -4184,7 +4185,7 @@ void app_main(void)
     /* Ethernet's DMA buffers come out of the same internal RAM the REPL needs:
        started before it, it left the console 3.3 KB short and the board deaf.
        So the console goes first, and a deferred console starts it later. */
-    if (console_up) { ls_eth_start(); ls_lr_tcp_start(); ls_lr_bridge_start(); }
+    if (console_up) { ls_eth_start(); ls_lr_bridge_start(); }
 #if LS_HAS_COMPACT_UI
     esp_err_t ui_err=compact_ui_start(compact_mode_changed);
     if (ui_err!=ESP_OK) ESP_LOGE(TAG,"compact UI: %s",esp_err_to_name(ui_err));

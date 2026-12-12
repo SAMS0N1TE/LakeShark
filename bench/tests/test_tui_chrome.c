@@ -714,3 +714,34 @@ LS_CASE(a_hole_over_a_picture_or_a_top_bar_only_loses_ink)
     LS_CHECK(!strncmp(got + 17, "    ", 4));
     LS_EQ_INT(TUI_ATTR(TUI_BLACK, TUI_CYAN), sf->back[18].attr);
 }
+
+LS_CASE(the_unread_badge_and_the_mesh_tx_warning_share_the_wordmark)
+{
+    char w[16], b[16];
+    ls_tui_status_brand(NULL, 0, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("", w); LS_EQ_STR("", b);
+    ls_tui_status_brand("MESH ARM", 0, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("MESH ARM", w); LS_EQ_STR("", b);
+    ls_tui_status_brand(NULL, 2, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("", w); LS_EQ_STR("2 MSG", b);
+    ls_tui_status_brand(NULL, 250, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("99 MSG", b);
+
+    ls_tui_status_brand("MESH ARM", 2, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("ARM", w); LS_EQ_STR("2 MSG", b);
+    ls_tui_status_brand("MESH ARM", 42, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("ARM", w); LS_EQ_STR("42MSG", b);
+    ls_tui_status_brand("MESH TX", 42, 12, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("TX", w); LS_EQ_STR("42 MSG", b);
+    ls_tui_status_brand("MESH ARM", 42, 6, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("ARM", w); LS_EQ_STR("42", b);
+    ls_tui_status_brand("SENDEN", 3, 9, w, sizeof(w), b, sizeof(b));
+    LS_EQ_STR("SENDEN", w); LS_EQ_STR("3", b);
+
+    for (int width = 6; width <= 12; width++)
+        for (int n = 1; n <= 120; n++) {
+            ls_tui_status_brand("MESH ARM", n, width, w, sizeof(w), b, sizeof(b));
+            LS_CHECK(w[0] && b[0]);
+            LS_CHECK((int)(strlen(w) + 1 + strlen(b)) <= width);
+        }
+}

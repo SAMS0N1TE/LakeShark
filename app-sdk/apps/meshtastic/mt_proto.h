@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "mt_region.h"
 
 #define MT_BROADCAST     0xFFFFFFFFu
 #define MT_HEADER_LEN    16
@@ -39,16 +40,10 @@ enum { MT_REBC_ALL = 0, MT_REBC_ALL_SKIP_DECODING, MT_REBC_LOCAL_ONLY, MT_REBC_K
 const char *mt_role_name(uint32_t role);        /* "CLIENT_MUTE", or "ROLE n" */
 const char *mt_hw_name(uint32_t model);         /* HardwareModel (mesh.proto), NULL when unknown */
 
-/* One region as Meshtastic defines it: band, duty cycle (% of an hour, 100 =
-   none), power limit, wide = 2.4 GHz LoRa (bandwidths x3.25), and its
-   RegionCode. The array keeps the order older versions of this app saved. */
-typedef struct { const char *name; uint32_t lo_khz, hi_khz; uint8_t duty, power_dbm, wide, code; } mt_region_t;
 /* A modem preset: its display name (the channel name when a channel has
    none), bandwidth, SF, CR and ModemPreset value. */
 typedef struct { const char *name; uint32_t bw_hz; uint8_t sf, cr, code; } mt_preset_t;
 
-extern const mt_region_t MT_REGIONS[];
-extern const int MT_REGION_COUNT;
 extern const mt_preset_t MT_PRESETS[];
 extern const int MT_PRESET_COUNT;
 int mt_region_by_code(uint32_t code);           /* index into MT_REGIONS, -1 */

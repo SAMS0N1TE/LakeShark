@@ -24,6 +24,8 @@ bool pager_decoder_iq(const int16_t *iq, int pairs);
 int pager_check_codeword(uint32_t *cw);
 void pager_poc_reset(float rate, pager_sink_fn sink, void *user);
 bool pager_poc_feed(const float *audio, int n, int mode);
+bool pager_poc_batch(const uint8_t *bytes, int n, int baud, bool inverted);
+void pager_poc_flush(void);
 void pager_flex_reset(float rate, pager_sink_fn sink, void *user);
 bool pager_flex_feed(const float *audio, int n, int mode);
 #endif

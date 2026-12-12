@@ -223,6 +223,24 @@ static esp_err_t set_packet_params(uint8_t payload_len)
     return xfer(tx, NULL, sizeof(tx));
 }
 
+static esp_err_t lora_mod_sync(void)
+{
+    /* Modulation. LDRO goes on when a symbol runs past ~16 ms, which is
+       the datasheet's condition; without it the receiver loses lock on
+       the slow spreading factors as the crystal drifts. */
+    const uint32_t bw = s_cfg.bw_hz;
+    const uint32_t sym_ms = bw ? ((1u << s_cfg.sf) * 1000u) / bw : 0;
+    uint8_t tx[5] = { OP_SET_MOD_PARAMS, s_cfg.sf, bw_code(bw), (uint8_t)(s_cfg.cr - 4), (uint8_t)(sym_ms >= 16) };
+    esp_err_t err = xfer(tx, NULL, sizeof(tx));
+    if (err == ESP_OK) err = set_packet_params(255);
+    if (err != ESP_OK) return err;
+    /* The sync word lives in a register, not a command. 0x12 private
+       becomes 0x1424 - the low nibbles are fixed at 4. */
+    write_reg(REG_LORA_SYNCWORD,     (uint8_t)((s_cfg.sync_word & 0xF0) | 0x04));
+    write_reg(REG_LORA_SYNCWORD + 1, (uint8_t)(((s_cfg.sync_word & 0x0F) << 4) | 0x04));
+    return ESP_OK;
+}
+
 static esp_err_t configure_lora(const ls_lora_cfg_t *cfg)
 {
     if (!ls_lora_present()) {
@@ -319,24 +337,7 @@ static esp_err_t configure_lora(const ls_lora_cfg_t *cfg)
     write_reg(REG_OCP, 0x38);       /* 140 mA, the SX1262 high-power figure */
     write_reg(REG_RX_GAIN, 0x96);   /* boosted receive gain */
 
-    {   /* Modulation. LDRO goes on when a symbol runs past ~16 ms, which is
-           the datasheet's condition; without it the receiver loses lock on
-           the slow spreading factors as the crystal drifts. */
-        uint32_t bw = s_cfg.bw_hz;
-        uint32_t sym_ms = bw ? ((1u << s_cfg.sf) * 1000u) / bw : 0;
-        uint8_t ldro = sym_ms >= 16 ? 1 : 0;
-        uint8_t tx[5] = { OP_SET_MOD_PARAMS, s_cfg.sf, bw_code(bw),
-                          (uint8_t)(s_cfg.cr - 4), ldro };
-        if ((err = xfer(tx, NULL, sizeof(tx))) != ESP_OK) return err;
-    }
-
-    if ((err = set_packet_params(255)) != ESP_OK) return err;
-
-    {   /* The sync word lives in a register, not a command. 0x12 private
-           becomes 0x1424 - the low nibbles are fixed at 4. */
-        write_reg(REG_LORA_SYNCWORD,     (uint8_t)((s_cfg.sync_word & 0xF0) | 0x04));
-        write_reg(REG_LORA_SYNCWORD + 1, (uint8_t)(((s_cfg.sync_word & 0x0F) << 4) | 0x04));
-    }
+    if ((err = lora_mod_sync()) != ESP_OK) return err;
 
     {   /* Buffer bases: transmit at 0, receive at 0. */
         uint8_t tx[3] = { OP_SET_BUF_BASE, 0x00, 0x00 };
@@ -827,6 +828,50 @@ static esp_err_t sx_rx_retune(uint32_t hz)
     if (err == ESP_OK) s_cfg.freq_hz = hz;
     if (err == ESP_OK) err = sx_receive();
     return err;
+}
+
+static int sx_rx_peek(void)
+{
+    if (!s_cfg_valid || !s_rx_mode || s_fsk_active || s_scanning || s_tx_busy) return -1;
+    uint16_t irq = 0;
+    if (get_irq(&irq) != ESP_OK) return -1;
+    int f = ((irq & 4) ? LS_LORA_PREAMBLE : 0) | ((irq & 16) ? LS_LORA_HEADER : 0);
+    if (irq & (IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_HEADER_ERR | IRQ_TIMEOUT)) f |= LS_LORA_END;
+    return f;
+}
+
+static esp_err_t sx_rx_hop(const ls_lora_cfg_t *c)
+{
+    if (!s_cfg_valid || s_fsk_active || s_scanning || s_tx_busy || s_probe_active || s_cw_active)
+        return ESP_ERR_INVALID_STATE;
+    const uint32_t mhz = c->freq_hz / 1000000u;
+    if (c->sf < 5 || c->sf > 12 || c->cr < 5 || c->cr > 8 || !c->bw_hz || c->implicit_rx_bytes ||
+        s_cfg.implicit_rx_bytes || c->power_dbm != s_cfg.power_dbm || mhz < s_cfg.cal_min_mhz ||
+        mhz >= s_cfg.cal_max_mhz)
+        return ESP_ERR_NOT_SUPPORTED;
+    uint8_t b = STANDBY_XOSC;
+    esp_err_t err = cmd(OP_SET_STANDBY, &b, 1, NULL, 0);
+    s_rx_mode = false;
+    s_cfg_valid = false;
+    if (err != ESP_OK) return err;
+    s_cfg.freq_hz = c->freq_hz;
+    s_cfg.sf = c->sf;
+    s_cfg.bw_hz = bw_hz_of(bw_code(c->bw_hz));
+    s_cfg.cr = c->cr;
+    s_cfg.preamble = c->preamble;
+    s_cfg.sync_word = c->sync_word;
+    s_cfg.crc_on = c->crc_on;
+    s_cfg.invert_iq = c->invert_iq;
+    const uint16_t dio = IRQ_TX_DONE | IRQ_RX_DONE | IRQ_CRC_ERR | IRQ_HEADER_ERR | IRQ_TIMEOUT;
+    const uint16_t all = dio | 4 | 16;
+    uint8_t irq[9] = { OP_SET_DIO_IRQ, (uint8_t)(all >> 8), (uint8_t)all, (uint8_t)(dio >> 8), (uint8_t)dio,
+                       0, 0, 0, 0 };
+    err = scan_tune(c->freq_hz);
+    if (err == ESP_OK) err = lora_mod_sync();
+    if (err == ESP_OK) err = xfer(irq, NULL, sizeof(irq));
+    if (err != ESP_OK) return err;
+    s_cfg_valid = true;
+    return sx_receive();
 }
 
 static ls_lora_scan_prof_t s_prof;
@@ -1368,6 +1413,8 @@ const ls_lora_ops_t ls_lora_sx126x_ops = {
     .activity = sx_activity,
     .rssi_inst = sx_rssi_inst,
     .rx_retune = sx_rx_retune,
+    .rx_peek = sx_rx_peek,
+    .rx_hop = sx_rx_hop,
     .airtime_ms = sx_airtime_ms,
     .fsk_begin = sx_fsk_begin,
     .fsk_poll = sx_fsk_poll,

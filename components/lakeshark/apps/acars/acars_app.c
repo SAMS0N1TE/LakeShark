@@ -53,6 +53,15 @@ void acars_app_inject(const char *reg, const char *label, const char *text)
     s_state.n_delivered++;
 }
 
+void acars_app_post(const acars_msg_out_t *msg)
+{
+    if (!msg) return;
+    s_state.msgs[s_state.msg_head] = *msg;
+    s_state.msg_head = (s_state.msg_head + 1) % ACARS_MSG_LOG_MAX;
+    if (s_state.msg_count < ACARS_MSG_LOG_MAX) s_state.msg_count++;
+    s_state.n_delivered++;
+}
+
 size_t acars_flight_from_text(const char *text, char *out, size_t cap)
 {
     if (!out || cap == 0) return 0;

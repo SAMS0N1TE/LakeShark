@@ -65,11 +65,8 @@ static bool s_touch(int i, int col, int row);
     static bool __attribute__((unused)) ls_mod_s##n##_touch(int c, int r) { return s_touch(n, c, r); }
 #include "ls_mod_table.inc"
 
-typedef struct {
-    const char *name;
-    uintptr_t addr;
-} export_t;
-extern const export_t ls_mod_exports[];
+extern const uintptr_t ls_mod_exports[];
+extern const char ls_mod_names[];
 extern const uint32_t ls_mod_exports_count;
 
 enum { M_UNKNOWN, M_STORED, M_ABSENT, M_LOADED, M_FAILED };
@@ -92,15 +89,14 @@ static char s_missing[48];
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static uintptr_t resolve(const char *name) {
-    int lo = 0, hi = (int)ls_mod_exports_count - 1;
-    while (lo <= hi) {
-        const int mid = (lo + hi) / 2, c = strcmp(name, ls_mod_exports[mid].name);
+    const char *n = ls_mod_names;
+    for (uint32_t i = 0; i < ls_mod_exports_count; i++) {
+        const int c = strcmp(name, n);
         if (!c)
-            return ls_mod_exports[mid].addr;
+            return ls_mod_exports[i];
         if (c < 0)
-            hi = mid - 1;
-        else
-            lo = mid + 1;
+            break;
+        n += strlen(n) + 1;
     }
     /* No snprintf here: this runs on the small relocation stack (COMPASS ran it dry). */
     strncpy(s_missing, name, sizeof(s_missing) - 1);

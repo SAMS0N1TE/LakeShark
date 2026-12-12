@@ -38,3 +38,16 @@ g = grid("nodes-land", "-l", "-K", "right")
 row = next(ln for ln in g.splitlines() if "NORTHFIELD" in ln)
 assert "61 adverts" in row and " x61" not in row, row
 print("PASS landscape node rows say adverts")
+
+# The top bar: an armed MeshCore and unread lines share the wordmark's
+# cells, so the red warning never hides the count.
+def top(*env):
+    e = dict(base, **{k: "1" for k in env})
+    g = subprocess.check_output([exe, "home", "-d", "-f", "6", "-o", str(out / "top.bmp")],
+                                env=e, text=True)
+    return next(ln for ln in g.splitlines() if ln.lstrip().startswith("0 "))
+assert "MESH ARM" in top("LSSIM_MESH_TX") and "MSG" not in top("LSSIM_MESH_TX")
+row = top("LSSIM_MESH_TX", "LSSIM_INBOX")
+assert "ARM 3 MSG" in row, row
+assert "3 MSG" in top("LSSIM_INBOX") and "ARM" not in top("LSSIM_INBOX")
+print("PASS the unread count shows beside MESH ARM")

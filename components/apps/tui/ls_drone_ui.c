@@ -24,11 +24,19 @@
 #include <stdio.h>
 #include <string.h>
 #include "ls_textpack.h"
+#include "ls_gps.h"
+#include <errno.h>
+#include <sys/stat.h>
+#include <time.h>
+#ifdef _WIN32
+#include <direct.h>
+static struct tm *gmtime_r(const time_t *t, struct tm *m) { return gmtime_s(m, t) ? NULL : m; }
+#endif
 
 #define INK(c)  ls_ink_hue(TUI_ATTR((c), TUI_BLACK))
 #define BRIGHT(c) INK((c) | TUI_BRIGHT)
 
-enum { PG_WATCH, PG_BANDS, PG_RID, PG_FIND, PG_N };
+enum { PG_WATCH, PG_BANDS, PG_RID, PG_FIND, PG_LOG, PG_N };
 
 /* PSRAM .bss is zeroed at boot: no initializers on these. */
 static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_view[LS_DW_ENTRIES];
@@ -44,6 +52,141 @@ static unsigned s_rotor;            /* advances once per real measurement */
 static bool s_session_on;           /* watch switched on by opening the app */
 static bool s_background;           /* keep it on after leaving */
 static tui_rect s_list;
+
+static const char *label(ls_dw_source_t s);
+static const char *conf_word(ls_dw_confidence_t c);
+
+#ifndef LS_DRONES_ROOT
+#define LS_DRONES_ROOT "/sdcard/lakeshark"
+#endif
+#define LOG_N 48
+#define HEARD_Q 8
+typedef struct {
+    uint64_t id, centre_hz;
+    int64_t first_us, last_us;
+    ls_dw_source_t source;
+    ls_dw_confidence_t conf;
+    unsigned band_mhz;
+    float peak;
+    bool calibrated, placed;
+    double lat, lon;
+    char channel[16], identity[24];
+} contact_t;
+static EXT_RAM_BSS_ATTR contact_t s_log[LOG_N];
+static int s_log_n, s_log_top;
+static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_heard[HEARD_Q];
+static EXT_RAM_BSS_ATTR ls_gps_state_t s_heard_gps, s_ui_gps;
+static double s_heard_at[HEARD_Q][2];
+static bool s_heard_fix[HEARD_Q];
+static volatile uint32_t s_q_head, s_q_tail;
+static bool s_q_busy;
+static bool s_hooked;
+static char s_said[64];
+static int64_t s_said_us;
+
+static void heard(uint64_t id, bool approaching, void *ctx)
+{
+    (void)approaching; (void)ctx;
+    if (__atomic_test_and_set(&s_q_busy, __ATOMIC_ACQUIRE)) return;
+    const uint32_t h = __atomic_load_n(&s_q_head, __ATOMIC_RELAXED);
+    if (h - __atomic_load_n(&s_q_tail, __ATOMIC_ACQUIRE) < HEARD_Q && ls_drone_watch_read(id, &s_heard[h % HEARD_Q])) {
+        ls_gps_get(&s_heard_gps);
+        s_heard_fix[h % HEARD_Q] = s_heard_gps.fix;
+        s_heard_at[h % HEARD_Q][0] = s_heard_gps.lat_deg;
+        s_heard_at[h % HEARD_Q][1] = s_heard_gps.lon_deg;
+        __atomic_store_n(&s_q_head, h + 1, __ATOMIC_RELEASE);
+    }
+    __atomic_clear(&s_q_busy, __ATOMIC_RELEASE);
+}
+
+static void log_merge(const ls_drone_watch_entry_t *e, bool fix, double lat, double lon)
+{
+    contact_t *c = NULL;
+    for (int i = 0; i < s_log_n && !c; i++) if (s_log[i].id == e->id) c = &s_log[i];
+    if (!c) {
+        if (s_log_n < LOG_N) c = &s_log[s_log_n++];
+        else {
+            c = &s_log[0];
+            for (int i = 1; i < s_log_n; i++) if (s_log[i].last_us < c->last_us) c = &s_log[i];
+        }
+        memset(c, 0, sizeof(*c));
+        c->id = e->id;
+        c->first_us = e->first_us;
+        c->peak = -999.0f;
+    }
+    c->source = e->source;
+    c->centre_hz = e->centre_hz;
+    c->band_mhz = e->band_mhz;
+    c->calibrated = e->calibrated;
+    if (e->last_us > c->last_us) c->last_us = e->last_us;
+    if (e->first_us && e->first_us < c->first_us) c->first_us = e->first_us;
+    if (e->confidence > c->conf) c->conf = e->confidence;
+    snprintf(c->channel, sizeof(c->channel), "%s", e->channel);
+    if (e->identity[0]) snprintf(c->identity, sizeof(c->identity), "%.23s", e->identity);
+    if (e->peak_dbm > c->peak) {
+        c->peak = e->peak_dbm;
+        if (fix) { c->placed = true; c->lat = lat; c->lon = lon; }
+    }
+}
+
+static void log_take(int64_t now)
+{
+    uint32_t t = __atomic_load_n(&s_q_tail, __ATOMIC_RELAXED);
+    const uint32_t h = __atomic_load_n(&s_q_head, __ATOMIC_ACQUIRE);
+    for (; t != h; t++)
+        log_merge(&s_heard[t % HEARD_Q], s_heard_fix[t % HEARD_Q], s_heard_at[t % HEARD_Q][0], s_heard_at[t % HEARD_Q][1]);
+    __atomic_store_n(&s_q_tail, t, __ATOMIC_RELEASE);
+    static int64_t gps_us;
+    if (!gps_us || now - gps_us > 1000000) { ls_gps_get(&s_ui_gps); gps_us = now; }
+}
+
+static void said(const char *s) { snprintf(s_said, sizeof(s_said), "%s", s); s_said_us = esp_timer_get_time(); }
+
+static void wall(char *out, size_t n, int64_t us, int64_t now)
+{
+    const time_t t = time(NULL);
+    struct tm tm;
+    if (t > 1600000000) {
+        const time_t at = t - (time_t)((now - us) / 1000000);
+        if (gmtime_r(&at, &tm)) { strftime(out, n, "%H:%M:%SZ", &tm); return; }
+    }
+    snprintf(out, n, "-%lds", (long)((now - us) / 1000000));
+}
+
+static void log_save(void)
+{
+    if (!s_log_n) { said("Nothing in the log to save"); return; }
+#ifdef _WIN32
+    _mkdir(LS_DRONES_ROOT); _mkdir(LS_DRONES_ROOT "/drones");
+#else
+    mkdir(LS_DRONES_ROOT, 0775); mkdir(LS_DRONES_ROOT "/drones", 0775);
+#endif
+    const int64_t now = esp_timer_get_time();
+    const time_t t = time(NULL);
+    struct tm tm;
+    char name[40], path[96];
+    if (t > 1600000000 && gmtime_r(&t, &tm)) strftime(name, sizeof(name), "contacts-%Y%m%d-%H%M%S.csv", &tm);
+    else snprintf(name, sizeof(name), "contacts-up%lld.csv", (long long)(now / 1000000));
+    snprintf(path, sizeof(path), LS_DRONES_ROOT "/drones/%s", name);
+    FILE *f = fopen(path, "w");
+    if (!f) { said(errno == ENOENT ? "SAVE needs the SD card" : "The card would not take the file"); return; }
+    fputs("first,last,seconds,source,channel,band_mhz,centre_hz,peak,unit,confidence,identity,lat,lon\n", f);
+    for (int i = 0; i < s_log_n; i++) {
+        const contact_t *c = &s_log[i];
+        char a[24], b[24];
+        wall(a, sizeof(a), c->first_us, now);
+        wall(b, sizeof(b), c->last_us, now);
+        fprintf(f, "%s,%s,%lld,%s,%s,%u,%llu,%.1f,%s,%s,%s,", a, b, (long long)((c->last_us - c->first_us) / 1000000),
+                label(c->source), c->channel, c->band_mhz, (unsigned long long)c->centre_hz, (double)c->peak,
+                c->calibrated ? "dBm" : "dB", conf_word(c->conf), c->identity);
+        if (c->placed) fprintf(f, "%.6f,%.6f\n", c->lat, c->lon);
+        else fputs(",\n", f);
+    }
+    const bool ok = !ferror(f);
+    if (fclose(f) || !ok) { said("SD write failed"); return; }
+    snprintf(s_said, sizeof(s_said), "%d contacts to %s", s_log_n, name);
+    s_said_us = esp_timer_get_time();
+}
 
 static const char *label(ls_dw_source_t s)
 {
@@ -101,6 +244,9 @@ static void refresh(int64_t now)
     s_pick = 0;
     for (int i = 0; i < s_count; i++) if (s_view[s_order[i]].id == s_pick_id) { s_pick = i; break; }
     if (s_count) s_pick_id = s_view[s_order[s_pick]].id;
+    log_take(now);
+    for (int i = 0; i < s_count; i++)
+        log_merge(&s_view[i], s_ui_gps.fix, s_ui_gps.lat_deg, s_ui_gps.lon_deg);
 }
 
 static const ls_drone_watch_entry_t *picked(void)
@@ -605,8 +751,76 @@ static void find_page(tui_surface *sf, tui_rect a, int64_t now)
     put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr("Turn slowly; stronger is closer or facing it."), LS_ATTR_DIM);
 }
 
+static void log_page(tui_surface *sf, tui_rect a, int64_t now)
+{
+    char t[96];
+    snprintf(t, sizeof(t), "CONTACT LOG %d", s_log_n);
+    ls_panel_box(sf, a, t, TUI_YELLOW);
+    int y = a.y + 1;
+    const int y_end = a.y + a.h - 1;
+    if (!s_log_n) {
+        put(sf, a, a.x + 2, y + 1, ls_tr("No contacts yet."), BRIGHT(TUI_GREEN));
+        put(sf, a, a.x + 2, y + 2, ls_tr("Every link WATCH hears is kept here after it fades,"), LS_ATTR_DIM);
+        put(sf, a, a.x + 2, y + 3, ls_tr("and alerts heard with DRONES closed land here too."), LS_ATTR_DIM);
+        put(sf, a, a.x + 2, y + 5, "   .---------.", INK(TUI_YELLOW));
+        put(sf, a, a.x + 2, y + 6, "   | - - - - |", INK(TUI_YELLOW));
+        put(sf, a, a.x + 2, y + 7, "   | - - - - |", INK(TUI_YELLOW));
+        put(sf, a, a.x + 2, y + 8, "   '---------'", INK(TUI_YELLOW));
+        return;
+    }
+    const bool wide = a.w >= 60, mid = a.w >= 48;
+    snprintf(t, sizeof(t), wide ? " LAST       SRC       CHANNEL          PEAK   SECS  CONF" :
+             mid ? " LAST      SRC       CHANNEL / ID  PEAK  SECS" : " LAST      SRC    PEAK  SECS");
+    put(sf, a, a.x + 1, y++, t, LS_ATTR_FAINT);
+    int order[LOG_N];
+    for (int i = 0; i < s_log_n; i++) order[i] = i;
+    for (int i = 1; i < s_log_n; i++) {
+        const int v = order[i];
+        int j = i;
+        while (j > 0 && s_log[order[j - 1]].last_us < s_log[v].last_us) { order[j] = order[j - 1]; j--; }
+        order[j] = v;
+    }
+    const int rows = y_end - y;
+    if (s_log_top > s_log_n - rows) s_log_top = s_log_n - rows;
+    if (s_log_top < 0) s_log_top = 0;
+    for (int k = s_log_top; k < s_log_n && y < y_end; k++) {
+        const contact_t *c = &s_log[order[k]];
+        bool live = false;
+        for (int i = 0; i < s_count && !live; i++) live = s_view[i].id == c->id;
+        char when[16];
+        wall(when, sizeof(when), c->last_us, now);
+        const long secs = (long)((c->last_us - c->first_us) / 1000000);
+        if (wide)
+            snprintf(t, sizeof(t), "%c%-10s %-9.9s %-15.15s %5.0f %6ld  %s", live ? '*' : ' ', when, label(c->source),
+                     c->identity[0] ? c->identity : c->channel, (double)c->peak, secs, conf_word(c->conf));
+        else if (mid)
+            snprintf(t, sizeof(t), "%c%-9.9s %-9.9s %-12.12s %5.0f %5ld", live ? '*' : ' ', when, label(c->source),
+                     c->identity[0] ? c->identity : c->channel, (double)c->peak, secs);
+        else
+            snprintf(t, sizeof(t), "%c%-9.9s %-6.6s %4.0f %5ld", live ? '*' : ' ', when, label(c->source), (double)c->peak, secs);
+        put(sf, a, a.x + 1, y++, t, live ? BRIGHT(conf_hue(c->conf)) : INK(TUI_WHITE));
+    }
+    if (s_said[0] && now - s_said_us < 5000000) {
+        snprintf(t, sizeof(t), " %.*s ", a.w - 6 > 60 ? 60 : (a.w - 6 > 0 ? a.w - 6 : 0), s_said);
+        put(sf, a, a.x + 2, y_end, t, BRIGHT(TUI_YELLOW));
+    } else {
+        snprintf(t, sizeof(t), " * live  S save  C clear  [ ] scroll ");
+        put(sf, a, a.x + 2, y_end, t, LS_ATTR_DIM);
+    }
+}
+
 /* ----------------------------------------------------------- options */
 
+static void opt_act(const ls_opt_t *o)
+{
+    if (o->arg == 102) s_page = PG_LOG;
+    if (o->arg == 103) { s_page = PG_LOG; log_save(); }
+}
+static void opt_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    snprintf(out, n, "%d kept", s_log_n);
+}
 static int opt_get(const ls_opt_t *o)
 {
     if (o->arg == 100) return s_background;
@@ -637,6 +851,8 @@ static const ls_opt_t OPTIONS[] = {
     {.label = "KEEP WATCHING IN BACKGROUND", .kind = LS_OPT_TOGGLE, .arg = 100, .get = opt_get, .set = opt_set},
     {.label = "ALERTS",  .kind = LS_OPT_TOGGLE, .arg = 101, .get = opt_get, .set = opt_set},
     {.label = "SOURCES", .kind = LS_OPT_MENU, .sub = &SOURCES_CTX},
+    {.label = "CONTACT LOG", .kind = LS_OPT_ACTION, .arg = 102, .act = opt_act, .show = opt_show},
+    {.label = "SAVE CONTACTS", .kind = LS_OPT_ACTION, .arg = 103, .act = opt_act, .show = opt_show},
 };
 static const ls_opt_ctx_t CTX = {.name = "DRONES", .job = -1, .radio = LS_RSEL_NONE, .back_to_screen = true, LS_OPT_ROWS(OPTIONS)};
 
@@ -666,6 +882,7 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
         ls_dui_menu_item(m, "Bands", "2", LS_DAB_CH('2'), s_page == PG_BANDS ? LS_DUI_CHECK : 0);
         ls_dui_menu_item(m, "Remote ID", "3", LS_DAB_CH('3'), s_page == PG_RID ? LS_DUI_CHECK : 0);
         ls_dui_menu_item(m, "Find a link", "4", LS_DAB_CH('4'), s_page == PG_FIND ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(m, "Contact log", "5", LS_DAB_CH('5'), s_page == PG_LOG ? LS_DUI_CHECK : 0);
         ls_dui_menu_rule(m);
         ls_dui_menu_item(m, "Previous link", "[", LS_DAB_CH('['), s_count && s_page != PG_RID ? 0 : LS_DUI_OFF);
         ls_dui_menu_item(m, "Next link", "]", LS_DAB_CH(']'), s_count && s_page != PG_RID ? 0 : LS_DUI_OFF);
@@ -713,6 +930,7 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
     case PG_BANDS: bands_page(sf, body, now); break;
     case PG_RID:   ls_rid_draw_body(sf, body); break;
     case PG_FIND:  find_page(sf, body, now); break;
+    case PG_LOG:   log_page(sf, body, now); break;
     default:       watch_page(sf, body, now); break;
     }
     ls_tui_status_set(s_count ? (s_count == 1 ? "1 drone link heard" : "Drone links heard, closest first") :
@@ -752,6 +970,7 @@ static void draw(tui_surface *sf, tui_rect a)
     case PG_BANDS: bands_page(sf, body, now); break;
     case PG_RID:   ls_rid_draw_body(sf, body); break;
     case PG_FIND:  find_page(sf, body, now); break;
+    case PG_LOG:   log_page(sf, body, now); break;
     default:       watch_page(sf, body, now); break;
     }
 }
@@ -787,7 +1006,15 @@ static bool key(ls_tk_t k, char ch)
     if (ch == '2') { s_page = PG_BANDS; return true; }
     if (ch == '3') { s_page = PG_RID; return true; }
     if (ch == '4') { s_page = PG_FIND; return true; }
+    if (ch == '5') { s_page = PG_LOG; return true; }
     if (s_page == PG_RID) return ls_rid_key(k, ch);
+    if (s_page == PG_LOG) {
+        if (ch == 's' || ch == 'S') { log_save(); return true; }
+        if (ch == 'c' || ch == 'C') { s_log_n = 0; s_log_top = 0; said("Log cleared"); return true; }
+        if (k == LS_TK_UP || ch == '[') { s_log_top -= s_log_top > 0; return true; }
+        if (k == LS_TK_DOWN || ch == ']') { s_log_top++; return true; }
+        return false;
+    }
     if (k == LS_TK_UP || ch == '[') { select_step(-1); return true; }
     if (k == LS_TK_DOWN || ch == ']') { select_step(1); return true; }
     if (k == LS_TK_ENTER && s_count) { s_page = PG_FIND; return true; }
@@ -824,6 +1051,7 @@ static bool touch(int x, int y)
 static void enter(void)
 {
     s_refreshed = 0;
+    if (!s_hooked) { ls_drone_watch_notice_hook(heard, NULL); s_hooked = true; }
     ls_drone_watch_foreground(true);   /* on screen: may pause MeshCore to scan */
     (void)ls_drone_watch_status(&s_status);
     /* Already on when the app opens means it was left watching: the stored
@@ -851,6 +1079,6 @@ static void leave(void)
 
 const ls_tui_screen_t ls_scr_drones = {
     .name = "DRONES",
-    .hint = "W watch  2 bands  3 Remote ID  4 find  [ ] select  O options",
+    .hint = "W watch  2 bands  3 Remote ID  4 find  5 log  [ ] select  O options",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };

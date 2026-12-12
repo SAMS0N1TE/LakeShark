@@ -21,22 +21,19 @@ static std::recursive_mutex rr_mutex;
 #undef mkdir
 
 extern "C" UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t) { return 8192; }
+extern "C" void ls_radios_test_lock(void) { rr_mutex.lock(); }
+extern "C" void ls_radios_test_unlock(void) { rr_mutex.unlock(); }
 
 /* No MeshCore task: a paused mesh is one somebody holds the radio from. */
 extern "C" void rr_lease_reset(void)
 {
     s_task = nullptr;
-    memset(&s_fg_holders, 0, sizeof(s_fg_holders));
-    memset(&s_bg_holders, 0, sizeof(s_bg_holders));
-    memset(&s_svc_holders, 0, sizeof(s_svc_holders));
-    memset(&s_bg_claims, 0, sizeof(s_bg_claims));
-    s_radio_blocked = false; s_front_want = false; s_bg_allowed = true; s_tx_want_until = 0;
-    radio_hold_update();
+    ls_radios_reset();
 }
-extern "C" bool rr_mesh_paused(void) { return s_radio_hold; }
+extern "C" bool rr_mesh_paused(void) { return ls_radio_claimed(ls_radio_main()); }
 /* MeshCore has just sent (an advert, a DM and its retries): it wants the
    chip for MESH_TX_WANT_US. */
-extern "C" void rr_mesh_sent(void) { s_tx_want_until = esp_timer_get_time() + MESH_TX_WANT_US; }
+extern "C" void rr_mesh_sent(void) { ls_radio_want_for(ls_radio_main(), MESH_TX_WANT_US); }
 static bool rr_in(const ls_radio_holders_t *h, uintptr_t task)
 {
     for (unsigned i = 0; i < h->count; i++) if (h->task[i] == task) return true;
@@ -45,10 +42,15 @@ static bool rr_in(const ls_radio_holders_t *h, uintptr_t task)
 /* 1 foreground, 2 background, 0 neither. */
 extern "C" int rr_lease_of(uintptr_t task)
 {
-    return rr_in(&s_fg_holders, task) ? 1 : rr_in(&s_bg_holders, task) ? 2 : 0;
+    ls_radio_holders_t fg, bg;
+    ls_radio_holders_copy(ls_radio_main(), &fg, &bg);
+    return rr_in(&fg, task) ? 1 : rr_in(&bg, task) ? 2 : 0;
 }
 extern "C" void rr_lease_describe(char *out, size_t len)
 {
-    snprintf(out, len, "fg=%u bg=%u paused=%d front=%d bg_allowed=%d", s_fg_holders.count,
-             s_bg_holders.count, (int)s_radio_hold, (int)s_front_want, (int)s_bg_allowed);
+    ls_radio_t *r = ls_radio_main();
+    ls_radio_holders_t fg, bg;
+    ls_radio_holders_copy(r, &fg, &bg);
+    snprintf(out, len, "fg=%u bg=%u paused=%d front=%d bg_allowed=%d", fg.count, bg.count,
+             (int)ls_radio_claimed(r), (int)ls_radio_front_wanted(r), (int)ls_radio_bg_allowed(r));
 }

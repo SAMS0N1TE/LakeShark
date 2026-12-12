@@ -3,6 +3,12 @@
    detection across all of them). Not for the app. */
 #pragma once
 #include "mt_xlate.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 
 /* English verb forms of the first word of a gloss ("take care of": take). */
 enum { MTX_BASE, MTX_S, MTX_PAST, MTX_PP, MTX_ING };

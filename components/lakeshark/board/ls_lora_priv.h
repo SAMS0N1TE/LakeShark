@@ -55,6 +55,8 @@ typedef struct {
     esp_err_t (*fsk_retune)(uint32_t freq_hz);
     /* The same for LoRa receive (ls_lora_rx_retune); NULL where it cannot. */
     esp_err_t (*rx_retune)(uint32_t freq_hz);
+    int       (*rx_peek)(void);
+    esp_err_t (*rx_hop)(const ls_lora_cfg_t *cfg);
     /* NULL where the part has no stream sessions: the dispatcher answers -1. */
     int       (*fsk_stream_read)(uint8_t *buf, size_t size, bool *restarted);
     esp_err_t (*scan_begin)(uint32_t min_hz, uint32_t max_hz);

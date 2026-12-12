@@ -34,6 +34,7 @@
 #include "ls_lap_radio.h"
 #include "ls_lap_radio_io.h"
 #include "ls_lap_service.h"
+#include "ls_mesh.h"
 #include "ls_lap_net.h"
 #include "ls_lap_kit.h"
 #include "ls_tui_screen.h"
@@ -285,6 +286,7 @@ static void step(const char *c)
         return;
     }
     if(!strncmp(c,"service_stop=",13)) { ls_lap_service_request_stop(c+13); return; }
+    if(!strncmp(c,"primary=",8)) { ls_mesh_set_primary(!strcmp(c+8,"meshtastic")); return; }
     if (ls_lap_system_script(c)) return;
     if (ls_lap_sensors_script(c)) return;
     if (ls_lap_rx24_sim_step(c)) return;

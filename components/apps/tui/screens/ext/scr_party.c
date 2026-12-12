@@ -45,7 +45,7 @@ enum { PG_ROSTER, PG_RADAR, PG_PINGS, PG_FILES, PG_TALK, PG_COUNT };
 static int s_page = PG_RADAR;
 static int s_wiz = -1;                 /* guided setup step, -1 off */
 static int s_range = -1;               /* RANGES index, -1 automatic */
-static char s_say[72];
+static EXT_RAM_BSS_ATTR char s_say[72];
 static uint32_t s_say_ms;
 static int s_top;                      /* first row of a list page */
 static EXT_RAM_BSS_ATTR party_t s_snap;
@@ -78,7 +78,7 @@ static void say(const char *t) { snprintf(s_say, sizeof(s_say), "%s", t); s_say_
 
 enum { T_NONE, T_PROF, T_MEMBER, T_PING, T_SHARE, T_WIZ, T_RADAR, T_LOBBY, T_PTT };
 typedef struct { tui_rect r; uint8_t kind; int arg; } hit_t;
-static hit_t s_hit[40];
+static EXT_RAM_BSS_ATTR hit_t s_hit[40];
 static int s_nhit;
 static tui_rect s_radar;               /* the radar's cells, for a tap */
 static float s_radar_range, s_radar_rot;
@@ -725,8 +725,8 @@ static void page_pings(tui_surface *sf, tui_rect a, uint32_t now)
 /* ------------------------------------------------------------ files */
 
 #define SHARE_MAX 12
-static char s_share[SHARE_MAX][PARTY_FNAME_MAX + 1];
-static uint32_t s_share_size[SHARE_MAX];
+static EXT_RAM_BSS_ATTR char s_share[SHARE_MAX][PARTY_FNAME_MAX + 1];
+static EXT_RAM_BSS_ATTR uint32_t s_share_size[SHARE_MAX];
 static int s_nshare;
 static uint32_t s_share_ms;
 
@@ -761,7 +761,7 @@ static void kb(char *o, size_t n, uint32_t bytes) { snprintf(o, n, "%.1f KB", by
 static tui_rect s_ptt;                 /* the big key's cells, last frame */
 static bool s_ptt_hold, s_ptt_latch, s_ptt_stop_lift, s_ptt_on;
 static uint32_t s_ptt_t0, s_ptt_swallow;
-static uint8_t s_lvl[120];             /* levels, newest last; bit 7: heard, else sent */
+static EXT_RAM_BSS_ATTR uint8_t s_lvl[120];             /* levels, newest last; bit 7: heard, else sent */
 static uint32_t s_lvl_ms;
 
 static void talk_start(void)
@@ -879,7 +879,7 @@ static const party_member_t *member_by_id(int id)
 /* The talks of this party, newest first: followed every frame from the
    voice state, whatever page is up, so a talk heard on RADAR is listed. */
 #define TALKS 8
-static struct { char call[PARTY_CALL_MAX + 1]; uint8_t glyph, colour; bool mine; uint32_t at, ms; } s_talks[TALKS];
+static EXT_RAM_BSS_ATTR struct { char call[PARTY_CALL_MAX + 1]; uint8_t glyph, colour; bool mine; uint32_t at, ms; } s_talks[TALKS];
 static int s_ntalks, s_talk_state, s_talk_who;
 static uint32_t s_talk_t0;
 static void talk_track(uint32_t now)
@@ -1541,7 +1541,7 @@ static void page_wiz(tui_surface *sf, tui_rect a, bool wide)
         static const char *const SUB[6] = { "LPR POL BWC", "UAS", "TAG FOL", "CAR POL FOL", "SKM HAK WRB", "ALL 16" };
         int nb = 0;
         for (int i = 0; i < 6 && i < party_preset_count(); i++) {
-            static char lab[6][18];
+            static EXT_RAM_BSS_ATTR char lab[6][18];
             snprintf(lab[i], sizeof(lab[i]), "%s", party_preset_name(i));
             char *pl = strchr(lab[i], ' ');
             if (pl && i != 0) *pl = 0;
@@ -1674,7 +1674,7 @@ static uint16_t s_own_send, s_own_recv;
 static const party_prof_t *s_own;
 
 enum { O_PROFILE = 1, O_SHARE, O_RATE, O_VEHICLE, O_MODE, O_AIR, O_FILES, O_NEAR, O_RSSI, O_QUIET, O_POCKET, O_NORTH,
-       O_PRESET, O_GLYPH, O_COLOUR, O_QFROM, O_QTO,
+       O_PRESET, O_GLYPH, O_COLOUR, O_QFROM, O_QTO, O_MESH,
        O_SEND = 100, O_RECV = 200, O_STYLE = 300, O_VIBE = 400 };
 enum { X_PARTY = 1, X_CODE, X_CALL, X_NAME, X_KW = 10 };
 
@@ -1707,6 +1707,7 @@ static int o_get(const ls_opt_t *o)
     case O_QUIET: return p->quiet;
     case O_POCKET: return p->pocket;
     case O_NORTH: return p->north_up;
+    case O_MESH: return p->also_mesh;
     case O_PRESET: return party_prof_preset_of(p);
     case O_GLYPH: { const char *g = strchr(GLYPHS, p->glyph); return g ? (int)(g - GLYPHS) : 0; }
     case O_COLOUR: { int ci = 0; while (ci < (int)sizeof(COLOURS) - 1 && COLOURS[ci] != p->colour) ci++; return ci; }
@@ -1736,6 +1737,7 @@ static void o_set(const ls_opt_t *o, int v)
     case O_QUIET: p->quiet = (uint8_t)v; break;
     case O_POCKET: p->pocket = (uint8_t)(v & 3); ls_tui_pocket_auto(POCKET_MS[p->pocket]); break;
     case O_NORTH: p->north_up = (uint8_t)v; break;
+    case O_MESH: p->also_mesh = (uint8_t)v; break;
     case O_PRESET:
         if (party_prof_preset_of(p) == PRESETS) { s_own_send = p->send_mask; s_own_recv = p->recv_mask; s_own = p; }
         if (v == PRESETS && s_own == p) { p->send_mask = s_own_send; p->recv_mask = s_own_recv; }
@@ -1854,6 +1856,7 @@ static const ls_opt_t O_RADIO[] = {
     {.label = "MODE", .kind = LS_OPT_CYCLE, .arg = O_MODE, .names = MODE_N, .n = 3, .get = o_get, .set = o_set},
     {.label = "MAX AIRTIME", .kind = LS_OPT_CYCLE, .arg = O_AIR, .names = AIR_N, .n = 4, .get = o_get, .set = o_set},
     {.label = "TAKE FILES", .kind = LS_OPT_TOGGLE, .arg = O_FILES, .get = o_get, .set = o_set},
+    {.label = "ALSO ON MESH", .kind = LS_OPT_TOGGLE, .arg = O_MESH, .get = o_get, .set = o_set},
 };
 static const ls_opt_ctx_t C_SENDS = {.name = "SEND FINDS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_SENDS)};
 static const ls_opt_ctx_t C_RECVS = {.name = "RECEIVE", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_RECVS)};
@@ -1933,7 +1936,7 @@ static void open_mark(void)
     ls_picker_note("Pings everyone with where you are now.");
 }
 
-static int s_find_map[PARTY_MEMBERS + PARTY_PINGS + 1];
+static EXT_RAM_BSS_ATTR int s_find_map[PARTY_MEMBERS + PARTY_PINGS + 1];
 static void on_find(int i)
 {
     if (i < 0) return;

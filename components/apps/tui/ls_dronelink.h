@@ -10,4 +10,5 @@ bool ls_dronelink_pending(void);
 /* DRONES on screen: may pause MeshCore for the LoRa radio. */
 void ls_dronelink_may_pause_mesh(bool on);
 const char *ls_dronelink_status(void);
+uint32_t ls_dronelink_hz(void);
 #endif

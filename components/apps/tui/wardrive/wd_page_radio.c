@@ -47,7 +47,7 @@ static int s_sel;
 static uint16_t s_seen_hits[WD_RJ_N];
 static uint32_t s_lamp_ms[WD_RJ_N];
 typedef struct { tui_rect r; int8_t radio, job; } hit_t;      /* job -1: AUTO */
-static hit_t s_hit[2 * (WD_JOBS + 1)];
+static EXT_RAM_BSS_ATTR hit_t s_hit[2 * (WD_JOBS + 1)];
 static int s_nhit;
 
 static uint8_t job_hue(int j)

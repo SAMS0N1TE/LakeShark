@@ -3,6 +3,8 @@
 #include "ls_tx_unlock.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "ls_decoded.h"
+void ls_decoded_tap(const ls_decoded_t *d) __attribute__((weak));
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -299,6 +301,11 @@ static int read_rx(void *data, int cap, lap_packet_meta_t *m) {
     }
     if (!n)
         return 0;
+    if (hw.mod == LAP_MOD_LORA && ls_decoded_tap) {
+        ls_decoded_t d = { .kind = LS_DECODED_LORA, .freq_hz = hw.cfg.frequency_hz,
+                           .at_us = esp_timer_get_time() };
+        ls_decoded_tap(&d);
+    }
     m->dropped = hw.drops;
     if (hw.drops)
         m->flags |= LAP_DATA_GAP;

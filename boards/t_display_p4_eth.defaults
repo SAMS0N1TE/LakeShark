@@ -2,7 +2,6 @@
 # t_display_p4.defaults. The full edition, so an LR2021 board keeps the USB
 # host and its RTL-SDR as well.
 CONFIG_LS_TDP4_ETH=y
-CONFIG_LS_LR_TCP=y
 CONFIG_LS_LR_BRIDGE=y
 # The native-app 3D renderer does not fit beside the EMAC driver in the
 # 4.5 MB slot; apps that import l3_* are refused by the loader.

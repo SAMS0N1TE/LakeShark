@@ -311,6 +311,12 @@ static EXT_RAM_BSS_ATTR ls_rx_front_t s_front;
 static int s_head_mode = -1;
 static volatile bool s_head_lr;      /* the head is fed from the LR2021 */
 static volatile bool s_head_redo;    /* the preset's plugin set changed */
+static bool s_head_vdl2;
+
+static inline bool fm_vdl2_channel(uint32_t hz)
+{
+    return hz >= 136600000u && hz <= 137000000u;
+}
 static bool s_head_gate;             /* the voice's squelch, for the recorder */
 
 /* Calls are recorded from NFM listening only, while no plan holds them. */
@@ -350,7 +356,7 @@ static const ls_rx_plugin_t *fm_head_data(int mode)
     case FM_MODE_APRS:   return &rx_aprs;
     case FM_MODE_SAME:   return &rx_same;
     case FM_MODE_AIS:    return &rx_ais;
-    case FM_MODE_ACARS:  return &rx_acars;
+    case FM_MODE_ACARS:  return fm_vdl2_channel(FM.freq_hz) ? &rx_vdl2 : &rx_acars;
     default:             return NULL;
     }
 }
@@ -361,7 +367,8 @@ LS_COLD static bool fm_head_preset(int mode)
     ls_rx_head_detach_all(&s_head);
     /* ACARS rides the AM envelope; AIS reads the SDR's own I/Q. */
     const ls_rx_stream_t s = { .center_hz = FM.freq_hz,
-        .front = mode == FM_MODE_ACARS ? LS_RX_FRONT_AM : mode == FM_MODE_AIS ? LS_RX_FRONT_NONE
+        .front = mode == FM_MODE_ACARS && !fm_vdl2_channel(FM.freq_hz) ? LS_RX_FRONT_AM
+               : mode == FM_MODE_ACARS || mode == FM_MODE_AIS ? LS_RX_FRONT_NONE
                                        : LS_RX_FRONT_NFM,
         .inputs = LS_RX_IQ_U8 | LS_RX_IQ_S16 | LS_RX_DISC | LS_RX_ENV | LS_RX_PCM16 };
     ls_rx_head_init(&s_head, &s);
@@ -369,6 +376,7 @@ LS_COLD static bool fm_head_preset(int mode)
     ls_rx_front_init(&s_front, &s_dsp, &s_lr_dsp);
     ls_rx_front_bind(&s_front, &s_head);
     s_head_mode = mode;
+    s_head_vdl2 = mode == FM_MODE_ACARS && fm_vdl2_channel(FM.freq_hz);
     s_head_redo = false;
     char why[48];
     if (mode == FM_MODE_LISTEN || (mode == FM_MODE_POCSAG && FM.pager_voice)) {
@@ -430,7 +438,8 @@ static inline bool fm_head_mode(int mode)
 /* The head follows the mode and the path feeding it (the voice's cap). */
 static void fm_head_sync(bool lr)
 {
-    if (s_head_mode != (int)FM.mode || s_head_lr != lr || s_head_redo) {
+    if (s_head_mode != (int)FM.mode || s_head_lr != lr || s_head_redo ||
+        (FM.mode == FM_MODE_ACARS && fm_vdl2_channel(FM.freq_hz) != s_head_vdl2)) {
         s_head_lr = lr;
         fm_head_preset(FM.mode);
     }
@@ -507,6 +516,14 @@ static uint32_t fm_mode_default_freq(fm_mode_t m)
         case FM_MODE_ACARS:  return FM_FREQ_ACARS;
         default:             return FM_FREQ_POCSAG;
     }
+}
+
+static uint32_t fm_mode_landing_freq(uint32_t explicit_hz, uint32_t scan_tune)
+{
+    if (explicit_hz && FM.mode != FM_MODE_SCAN) s_mode_freq[FM.mode] = explicit_hz;
+    const uint32_t f = s_frequency_locked ? s_frequency_lock_hz
+                                          : (FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : scan_tune ? scan_tune : s_mode_freq[FM.mode]);
+    return FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : f >= LS_HF_MIN_HZ ? f : fm_mode_default_freq(FM.mode);
 }
 
 static void fm_load_tone(uint32_t hz)
@@ -797,6 +814,14 @@ static void fm_lr_reset_chain(void)
    stream end says which, and narrow gets the DC blocker for the LO leakage
    it carries at 0 Hz (fm_lr_dsp.h). */
 static bool s_lr_dc_pending;
+#define FM_LR_LATE_KEEP 64
+static int s_lr_late_run;
+static bool fm_lr_keeps_late(int mode, bool spare)
+{
+    if (spare) { s_lr_late_run = 0; return true; }
+    return (fm_head_data(mode) || fm_sstv_wanted() || digi_sink_wanted()) &&
+           ++s_lr_late_run <= FM_LR_LATE_KEEP;
+}
 static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
 {
     (void)ctx;
@@ -820,7 +845,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         /* The receive task sets the preset before a capture starts; this
            only catches a caller that feeds without one. */
         if (s_head_mode != mode) { s_head_lr = true; fm_head_preset(mode); }
-        if (!ls_rx_head_admit(&s_head, spare)) {
+        if (!ls_rx_head_admit(&s_head, fm_lr_keeps_late(mode, spare))) {
             FM.lr_audio_drops++;
             fm_lr_reset_chain();
             return;
@@ -834,7 +859,7 @@ static void fm_lr_consume(void *ctx, const uint8_t *data, size_t bytes, bool spa
         ls_iq_control_note_tune_result(&s_radio_control, s_lr_hz, LS_RADIO_OK, s_lr_hz);
         return;
     }
-    if (!spare) {
+    if (!fm_lr_keeps_late(mode, spare)) {
         FM.lr_audio_drops++;
         fm_lr_reset_chain();
         return;
@@ -1019,8 +1044,9 @@ static void fm_rx_run_once(void)
             if (requested_mode != FM_MODE_SAME) fm_wx_stop();
             call_archive_end(CALL_FM, false);
             int m = (int)requested_mode;
+            const uint32_t explicit_hz = fm_mode_handoff_take_tune(&s_mode_handoff);
 
-            if (FM.mode != FM_MODE_SCAN) s_mode_freq[FM.mode] = FM.freq_hz;
+            if (FM.mode != FM_MODE_SCAN && !explicit_hz) s_mode_freq[FM.mode] = FM.freq_hz;
             const uint32_t scan_tune = FM.mode == FM_MODE_SCAN ? s_scan_tune_hz : 0;
             s_scan_tune_hz = 0;
             const ls_rsel_job_t previous_job = fm_radio_job();
@@ -1041,9 +1067,7 @@ static void fm_rx_run_once(void)
             if (FM.mode == FM_MODE_SCAN) {
                 scan_begin(true);
             } else {
-                uint32_t f = s_frequency_locked ? s_frequency_lock_hz
-                                                : (FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : scan_tune ? scan_tune : s_mode_freq[FM.mode]);
-                FM.freq_hz = FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : (f >= LS_HF_MIN_HZ) ? f : fm_mode_default_freq(FM.mode);
+                FM.freq_hz = fm_mode_landing_freq(explicit_hz, scan_tune);
                 fm_apply_freq(FM.freq_hz);
             }
             s_head_lr = false;
@@ -1064,7 +1088,7 @@ static void fm_rx_run_once(void)
         }
         /* A changed plugin set (the pager's voice) restarts the capture. */
         if (s_head_redo) { fm_lr_stop(); s_head_mode = -1; }
-        if (fm_lr_wanted()) { fm_lr_step(); continue; }
+        if (fm_lr_wanted()) { fm_lr_step(); fm_sstv_service(); continue; }
         fm_lr_stop();
         if (!s_session) {
             /* Bounded for io; see radio_open_retry.c. Holding costs
@@ -1244,11 +1268,11 @@ static void fm_rx_run_once(void)
         } else if (fm_head_mode(FM.mode)) {
             fm_head_sync(false);
             ls_rx_front_u8(&s_front, &s_head, iq, FM_IQ_BLOCK_BYTES, esp_timer_get_time());
-            FM.iq_level = FM.mode == FM_MODE_AIS ? fm_iq_rms(iq, FM_IQ_BLOCK_BYTES)
+            FM.iq_level = FM.mode == FM_MODE_AIS || s_head_vdl2 ? fm_iq_rms(iq, FM_IQ_BLOCK_BYTES)
                         : ls_rx_head_has_audio(&s_head) ? s_dsp.iq_block_peak : s_dsp.iq_peak;
             FM.audio_level = s_front.rms;
             fm_head_noise();
-            if (FM.mode == FM_MODE_AIS) FM.squelch_open = false;
+            if (FM.mode == FM_MODE_AIS || s_head_vdl2) FM.squelch_open = false;
             fm_head_taps(FM.mode);
         } else if (FM.mode == FM_MODE_AM) {
             FM.hf_active = false;
@@ -1351,7 +1375,7 @@ static void fm_rx_run_once(void)
                 const acars_state_t *as = acars_app_state();
                 ESP_LOGI(TAG, "ACARS %.4f %s msgs=%lu bad=%lu sync=%lu iq=%d%%",
                     FM.freq_hz / 1e6,
-                    fm_head_synced(&rx_acars) ? "SYNC" : "hunt",
+                    fm_head_synced(s_head_vdl2 ? &rx_vdl2 : &rx_acars) ? "SYNC" : "hunt",
                     (unsigned long)as->n_delivered,
                     (unsigned long)as->n_bad_crc,
                     (unsigned long)as->n_synced,
@@ -1413,6 +1437,7 @@ static void fm_destroy_acars(void *user)
     /* Admission is closed and drained (fm_lifecycle_stop): the plugin's
        ACARS context goes with it. */
     ls_rx_head_detach(&s_head, &rx_acars);
+    ls_rx_head_detach(&s_head, &rx_vdl2);
 }
 
 static void fm_reset_audio(void *user)
@@ -1571,6 +1596,7 @@ LS_COLD static void fm_on_enter(void)
        frequency. With no request, retaining FM.mode preserves manual entry. */
     FM.mode = fm_mode_handoff_resolve_entry(&s_mode_handoff, FM.mode,
                                              FM_MODE_LISTEN);
+    const uint32_t entry_explicit_hz = fm_mode_handoff_take_tune(&s_mode_handoff);
 
     fm_dsp_init(&s_dsp);
     FM.tone_detected = (fm_tone_result_t){0};
@@ -1589,6 +1615,10 @@ LS_COLD static void fm_on_enter(void)
     if (FM.mode != FM_MODE_SCAN)
         FM.freq_hz = settings_get_freq_mode(cur, FM.mode,
                                              fm_mode_default_freq(FM.mode));
+    if (entry_explicit_hz && FM.mode != FM_MODE_SCAN) {
+        s_mode_freq[FM.mode] = entry_explicit_hz;
+        FM.freq_hz = entry_explicit_hz;
+    }
     if (FM.mode == FM_MODE_APRS) FM.freq_hz = aprs_frequency();
     if (FM.mode == FM_MODE_AIS) FM.freq_hz = AIS_CENTER_HZ;
     fm_load_tone(FM.freq_hz);
@@ -1681,8 +1711,7 @@ LS_COLD void lakeshark_fm_set_mode(int mode)
         s_scan_tune_hz = 0;
         FM.mode = (fm_mode_t)mode;
         settings_set_fm_mode((uint32_t)FM.mode);
-        const uint32_t f = s_frequency_locked ? s_frequency_lock_hz : (FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : FM.mode == FM_MODE_APRS ? aprs_frequency() : scan_tune ? scan_tune : s_mode_freq[FM.mode]);
-        FM.freq_hz = FM.mode == FM_MODE_AIS ? AIS_CENTER_HZ : f >= LS_HF_MIN_HZ ? f : fm_mode_default_freq(FM.mode);
+        FM.freq_hz = fm_mode_landing_freq(0, scan_tune);
     }
     fm_rx_plan_publish_end();
 }
@@ -1728,9 +1757,15 @@ LS_COLD bool lakeshark_fm_set_freq(uint32_t hz)
     fm_load_tone(hz);
     FM.freq_hz = hz;
     ls_iq_control_request_tune(&s_radio_control, hz, false);
+    const app_t *a = &FM_APP;   /* FM's own settings, whichever app holds the radio now */
+    fm_mode_t pending_mode;
+    if (fm_mode_handoff_note_tune(&s_mode_handoff, hz, &pending_mode)) {
+        s_mode_freq[pending_mode] = hz;
+        if (a) settings_set_freq_mode(a, pending_mode, hz);
+        fm_rx_plan_publish_end();return true;
+    }
     if (FM.mode != FM_MODE_SCAN) s_mode_freq[FM.mode] = hz;
     else s_scan_tune_hz = hz;
-    const app_t *a = &FM_APP;   /* FM's own settings, whichever app holds the radio now */
     if (a) settings_set_freq_mode(a, FM.mode, hz);
     fm_rx_plan_publish_end();return true;
 }

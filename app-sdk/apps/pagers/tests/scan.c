@@ -64,6 +64,12 @@ void lap_rx_channel_close(int c) { assert(0); }
 int lap_replay_open(const char *s) { return -6; }
 int lap_replay_status(int h,lap_record_status_t *s) { return -6; }
 void lap_replay_close(int h) { assert(0); }
+int lap_radio_modes(int r,lap_radio_modes_t *m) { (void)r; (void)m; return -6; }
+int lap_packet_open(int r,const lap_packet_config_t *c) { assert(0); return -6; }
+int lap_packet_read(int h,void *d,size_t n,lap_packet_meta_t *m) { assert(0); return -6; }
+void lap_packet_close(int h) { assert(0); }
+int lap_settings_get(const char *k,void *d,size_t n) { return -6; }
+int lap_settings_set(const char *k,const void *d,size_t n) { return 0; }
 
 int main(int argc,char **argv)
 {

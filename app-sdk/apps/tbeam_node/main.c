@@ -14,17 +14,18 @@
  * board ask for a bigger MTU (API 2.9), so a notification carries up to
  * mtu - 3 bytes; node_rx joins them into lines.
  *
- * Screens: LINK, WATCH, SURVEY, WARDRIVE, CENSUS, MIRROR (1-6, TAB, VIEW).
+ * Screens: LINK, WATCH, SURVEY, WARDRIVE, CENSUS, MIRROR, MESH (1-7, TAB, VIEW).
  * Carriers keying up and down (CA) and trackers (DT) go on the board's
  * timeline with lap_emit. A background service keeps the link and the
  * timeline going after the screen closes (OPTIONS > LINK > KEEP LINK).
  *
- * Keys: 1-6/TAB views, v VIEW list, o OPTIONS, f frequencies, w start,
+ * Keys: 1-7/TAB views, v VIEW list, o OPTIONS, f frequencies, w start,
  * x stop, h clear, s shot/rescan, c connect, r reconnect, d unlink,
  * p ping, t status, n note/next, a alert, LEFT/RIGHT survey cursor. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
 #include "node.h"
+#include "node_mesh.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +34,8 @@
 #define A(fg) LAP_ATTR((fg), LAP_BLACK)
 #define DEVS 10
 #define QMAX 10
-#define QW 112
+#define QW 240
+#define PUBQ 8
 #define EMQ 16
 #define STALE_MS 15000u
 #define SETUP_MS 10000u        /* a discovery step with no answer */
@@ -66,12 +68,18 @@ LAP_ICON_PX("....................",
             "..3.3.3.3.3.3.3.3...",
             "....................");
 
-enum { V_LINK, V_WATCH, V_SURVEY, V_WARD, V_CENSUS, V_MIRROR, V_COUNT };
-static const char *const VIEW_NAME[V_COUNT] = { "LINK", "WATCH", "SURVEY", "WARDRIVE", "CENSUS", "MIRROR" };
-static const char *const VIEW_SHORT[V_COUNT] = { "LNK", "WCH", "SRV", "WRD", "CEN", "MIR" };
+enum { V_LINK, V_WATCH, V_SURVEY, V_WARD, V_CENSUS, V_MIRROR, V_MESH, V_COUNT };
+static const char *const VIEW_NAME[V_COUNT] = { "LINK", "WATCH", "SURVEY", "WARDRIVE", "CENSUS", "MIRROR", "MESH" };
+static const char *const VIEW_SHORT[V_COUNT] = { "LNK", "WCH", "SRV", "WRD", "CEN", "MIR", "MSH" };
 static const char *const VIEW_ABOUT[V_COUNT] = {
     "node, status, events", "channel activity, key-ups", "peak-hold spectrum",
-    "Wi-Fi, BLE, trackers", "burst carriers", "the node's OLED" };
+    "Wi-Fi, BLE, trackers", "burst carriers", "the node's OLED", "Meshtastic and MeshCore heard" };
+
+static const char *const MESH_TAG[] = { "LF", "MF", "SF", "LS", "MS", "SS", "LM", "MC" };
+static const char *const MESH_UP[] = { "LONG FAST", "MEDIUM FAST", "SHORT FAST", "LONG SLOW", "MEDIUM SLOW",
+                                       "SHORT SLOW", "LONG MODERATE", "MESHCORE" };
+#define MESH_PRESETS 8
+static const char *const TX_APPS[] = { "meshtastic" };
 
 /* Link states. */
 enum { L_SCAN, L_CONNECTING, L_SVC, L_CHR, L_DSC, L_SUB, L_READY };
@@ -147,7 +155,7 @@ static struct {
     int ky, kh, nkeys;
     lap_btn_t keys[6];
     char kval[6][16];
-    lap_chip_t left[4], right[2];
+    lap_chip_t left[5], right[2];
     char chip[6][16];
     char msg[96];
     uint32_t msg_at;
@@ -158,6 +166,15 @@ static struct {
     int tabs_y, tabs_x[V_COUNT + 1];
     lap_service_t svc;
     lap_opt_list_t options;
+
+    nm_t m;
+    nm_rx_t mrx;
+    nm_join_t tj;
+    int m_preset, m_dbm;
+    bool ipc_on;
+    uint32_t m_put, m_refused, pub_sent, pub_lost;
+    struct { uint8_t topic, len; uint8_t d[NM_IPC_DATA]; } pq[PUBQ];
+    int pqh, pqn;
 } s;
 
 static uint8_t evbuf[LAP_GATT_VALUE_MAX];   /* more than 20 bytes: the board asks for a bigger MTU */
@@ -382,6 +399,16 @@ static void link_reset(void)
     s.rssi = 127;
     queue_clear();
     node_rx_reset(&s.rx);
+    s.m.armed = false;
+    s.m.asm_on = false;
+    s.tj.on = false;
+    for (int i = 0; i < NM_SENDS; i++) {
+        nm_send_t *d = &s.m.sends[i];
+        if (d->state == NM_TX_WAIT || d->state == NM_TX_QUEUED) {
+            d->state = NM_TX_FAIL;
+            snprintf(d->why, sizeof(d->why), "link");
+        }
+    }
 }
 
 static void connect_to(const uint8_t addr[6], uint8_t type, const char *name)
@@ -552,11 +579,156 @@ static void ble_event(const lap_ble_event_t *e, const uint8_t *data, uint32_t no
     }
 }
 
+static void pub_push(uint8_t topic, const uint8_t *d, int len)
+{
+    if (len <= 0 || len > NM_IPC_DATA) return;
+    if (s.pqn >= PUBQ) { s.pub_lost++; s.pqh = (s.pqh + 1) % PUBQ; s.pqn--; }
+    const int at = (s.pqh + s.pqn) % PUBQ;
+    s.pq[at].topic = topic;
+    s.pq[at].len = (uint8_t)len;
+    memcpy(s.pq[at].d, d, (size_t)len);
+    s.pqn++;
+}
+
+static void pub_drain(void)
+{
+    while (s.pqn) {
+        const int r = lap_ipc_publish(s.pq[s.pqh].topic ? NM_IPC_TXR_TOPIC : NM_IPC_RX_TOPIC,
+                                      s.pq[s.pqh].topic ? NM_IPC_TXR_TYPE : NM_IPC_RX_TYPE, s.pq[s.pqh].d, s.pq[s.pqh].len);
+        if (r == LAP_SYS_ELIMIT) return;
+        if (r >= 0) s.pub_sent++;
+        else s.pub_lost++;
+        s.pqh = (s.pqh + 1) % PUBQ;
+        s.pqn--;
+    }
+}
+
+static void tx_result(uint8_t state, uint16_t ref, uint16_t seq, int8_t dbm, uint32_t ms, const char *why)
+{
+    nm_txr_t r;
+    memset(&r, 0, sizeof(r));
+    r.state = state;
+    r.ref = ref;
+    r.seq = seq;
+    r.dbm = dbm;
+    r.ms = ms;
+    snprintf(r.why, sizeof(r.why), "%s", why ? why : "");
+    uint8_t b[32];
+    pub_push(1, b, nm_txr_pack(&r, b));
+}
+
+static void mesh_frame(const nm_rx_t *r)
+{
+    nm_frame_t f;
+    if (nm_decode(r->net, r->b, r->len, &f)) {
+        nm_heard_add(&s.m, &f, r->rssi_t, r->snr_t, lap_millis());
+        if (f.net == NM_NET_MESHTASTIC && f.from != 0xFFFFFFFFu) {
+            lap_node_t d;
+            memset(&d, 0, sizeof(d));
+            d.size = sizeof(d);
+            d.version = 1;
+            d.net = LAP_NET_MESHTASTIC;
+            d.id = f.from;
+            d.hops = f.hops;
+            d.radio = LAP_NODE_RADIO_BLE_NODE;
+            d.rssi_tenths = r->rssi_t;
+            d.snr_tenths = r->snr_t;
+            if (!lap_node_put(&d)) s.m_put++;
+        }
+    }
+    const int parts = (r->len + NM_IPC_CHUNK - 1) / NM_IPC_CHUNK;
+    for (int k = 1; k <= parts; k++) {
+        const nm_ipc_head_t h = { r->net, (uint8_t)k, (uint8_t)parts, r->seq, r->len, r->hz, r->rssi_t, r->snr_t };
+        uint8_t b[NM_IPC_DATA];
+        pub_push(0, b, nm_ipc_pack(&h, r->b, b));
+    }
+}
+
+static void mesh_send(const uint8_t *b, size_t n, uint8_t net, uint16_t ref)
+{
+    static char tl[QMAX][QW];
+    const char *why = NULL;
+    int parts = 0;
+    if (!linked()) why = "nolink";
+    else if (!s.m.armed) why = s.m.latched ? "hot" : "disarmed";
+    else if (s.n->job_id != NODE_JOB_MESH || s.m.net == NM_NET_NONE) why = "nojob";
+    else if (net != s.m.net) why = "net";
+    else {
+        int limit = s.mtu - 4;
+        if (limit > QW - 1) limit = QW - 1;
+        parts = nm_tx_lines(s.m.tx_seq, b, n, (size_t)(limit > 0 ? limit : 0), tl[0], QW, QMAX - s.qn);
+        if (parts <= 0) why = s.qn ? "busy" : "size";
+    }
+    if (why) {
+        s.m_refused++;
+        tx_result(NM_TX_FAIL, ref, 0, 0, 0, why);
+        return;
+    }
+    nm_send_begin(&s.m, (uint16_t)n, ref, lap_millis());
+    for (int i = 0; i < parts; i++) send_cmd("%s", tl[i]);
+}
+
+static bool tx_allowed(const char *app)
+{
+    for (size_t i = 0; i < sizeof(TX_APPS) / sizeof(TX_APPS[0]); i++)
+        if (!strcmp(app, TX_APPS[i])) return true;
+    return false;
+}
+
+static void mesh_arm(bool on);
+
+static void mesh_pump(void)
+{
+    if (s.m.armed && !lap_screen_open()) mesh_arm(false);
+    lap_ipc_message_t msg;
+    for (int i = 0; s.ipc_on && i < 4 && lap_ipc_next(&msg) == 1; i++) {
+        if (strcmp(msg.topic, NM_IPC_TX_TOPIC) || msg.type != NM_IPC_TX_TYPE) continue;
+        nm_ipc_head_t h;
+        const uint8_t *chunk;
+        size_t cl;
+        if (!nm_ipc_unpack(msg.data, msg.data_len, &h, &chunk, &cl)) { s.m_refused++; tx_result(NM_TX_FAIL, 0, 0, 0, 0, "format"); continue; }
+        if (!tx_allowed(msg.sender)) { s.m_refused++; tx_result(NM_TX_FAIL, h.seq, 0, 0, 0, "not allowed"); continue; }
+        const int j = nm_join(&s.tj, &h, chunk, cl);
+        if (j == NM_J_BAD) { s.m_refused++; tx_result(NM_TX_FAIL, h.seq, 0, 0, 0, "parts"); }
+        else if (j == NM_J_DONE) mesh_send(s.tj.b, s.tj.len, s.tj.net, s.tj.seq);
+    }
+    for (int i = 0; i < NM_SENDS; i++) {
+        nm_send_t *d = &s.m.sends[i];
+        if (d->state <= NM_TX_WAIT || d->state == d->told) continue;
+        d->told = d->state;
+        tx_result(d->state, d->ref, d->seq, d->dbm, d->ms, d->why);
+        if (d->state == NM_TX_FAIL) say(true, "mesh send %u failed: %s", (unsigned)d->seq, d->why);
+    }
+    pub_drain();
+}
+
+static void mesh_arm(bool on)
+{
+    if (on) send_cmd("mesh arm %d", s.m_dbm);
+    else {
+        if (linked()) send_cmd("mesh disarm");
+        s.m.armed = false;
+    }
+}
+
+static void mesh_start(void)
+{
+    if (send_cmd("mesh %s", MESH_TAG[s.m_preset % MESH_PRESETS])) say(false, "mesh: listening on %s", MESH_UP[s.m_preset % MESH_PRESETS]);
+}
+
 /* ---- what the node said ------------------------------------------------------------- */
 
 static void on_line(const char *line, void *ctx)
 {
     (void)ctx;
+    if (line[0] == 'M' && (line[1] == 'R' || line[1] == 'D') && line[2] == ' ') {
+        if (nm_line(&s.m, line, &s.mrx) == NM_L_FRAME) mesh_frame(&s.mrx);
+        return;
+    }
+    const int mk = nm_line(&s.m, line, NULL);
+    if (mk == NM_L_STAT) say(false, "node %s", line + 3);
+    else if (mk == NM_L_GATE && !strncmp(line, "MX disarm", 9)) say(true, "mesh TX off: %s", s.m.why);
+    else if (mk == NM_L_GATE && !strncmp(line, "MX latch", 8)) say(true, "mesh TX off: PA hot, latched");
     node_ev_t ev;
     node_t *n = s.n;
     const uint32_t now = lap_millis();
@@ -647,6 +819,7 @@ static void pump(void)
     }
     if (s.link >= L_SVC && s.link <= L_SUB) setup_step(now);
     if ((s.link == L_CONNECTING || s.busy) && now - s.busy_at > SETUP_MS) link_down("the node did not answer", true);
+    mesh_pump();
     if (linked()) {
         if (s.writing && now - s.busy_at > WRITE_MS) write_done(LAP_IO_ETIMEOUT, now);
         drive_queue(now);
@@ -675,6 +848,8 @@ static void svc_tick(void)
 
 static void teardown(void)
 {
+    if (s.ipc_on) lap_ipc_unsubscribe(NM_IPC_TX_TOPIC);
+    s.ipc_on = false;
     if (s.conn) lap_ble_disconnect(s.conn);
     s.conn = 0;
     scan_stop();
@@ -825,7 +1000,8 @@ enum {
     O_W_CHANS, O_W_THR, O_W_BW, O_W_START,
     O_S_LO, O_S_HI, O_S_K, O_S_START, O_S_CLEAR,
     O_D_WD, O_D_ALERT, O_D_CHIRP, O_D_CLEAR,
-    O_C_FREQ, O_C_K, O_C_THR, O_C_START, O_C_CLEAR
+    O_C_FREQ, O_C_K, O_C_THR, O_C_START, O_C_CLEAR,
+    O_M_PRESET, O_M_DBM, O_M_START, O_M_ARM, O_M_STAT, O_M_DIAG, O_M_CLEAR
 };
 static double opt_get(int id)
 {
@@ -844,6 +1020,9 @@ static double opt_get(int id)
     case O_C_FREQ: return (double)(s.c_hz / 1000u) / 1000.0;
     case O_C_K: return s.c_k;
     case O_C_THR: return s.c_thr;
+    case O_M_PRESET: return s.m_preset;
+    case O_M_DBM: return s.m_dbm;
+    case O_M_ARM: return s.m.armed;
     default: return 0;
     }
 }
@@ -881,6 +1060,16 @@ static void opt_set(int id, double v)
     case O_C_THR: s.c_thr = (int)v; break;
     case O_C_START: start_census(); break;
     case O_C_CLEAR: if (s.n) node_census_clear(s.n, s.n->census_hz); break;
+    case O_M_PRESET: s.m_preset = (int)v % MESH_PRESETS; break;
+    case O_M_DBM:
+        s.m_dbm = (int)v < -9 ? -9 : (int)v > 22 ? 22 : (int)v;
+        if (s.m.armed) send_cmd("mesh arm %d", s.m_dbm);
+        break;
+    case O_M_START: mesh_start(); break;
+    case O_M_ARM: mesh_arm(v > 0.5); break;
+    case O_M_STAT: send_cmd("mesh tx"); break;
+    case O_M_DIAG: send_cmd("mesh stat"); break;
+    case O_M_CLEAR: nm_clear(&s.m); break;
     default: break;
     }
 }
@@ -927,17 +1116,29 @@ static const lap_opt_t CENSUS_ROWS[] = {
     { .label = "CLEAR BURSTS", .kind = LAP_OPT_ACTION, .id = O_C_CLEAR },
 };
 static const lap_opt_list_t CENSUS_L = { "CENSUS", CENSUS_ROWS, 5, NULL, NULL };
+static const lap_opt_t MESH_ROWS[] = {
+    { .label = "PRESET", .kind = LAP_OPT_CYCLE, .id = O_M_PRESET, .names = MESH_UP, .n = MESH_PRESETS },
+    { .label = "TX POWER", .kind = LAP_OPT_LEVEL, .id = O_M_DBM, .lo = -9, .hi = 22, .step = 1, .unit = "dBm" },
+    { .label = "START MESH", .kind = LAP_OPT_ACTION, .id = O_M_START },
+    { .label = "TX ARMED", .kind = LAP_OPT_TOGGLE, .id = O_M_ARM },
+    { .label = "TX STATUS", .kind = LAP_OPT_ACTION, .id = O_M_STAT },
+    { .label = "RX STATS", .kind = LAP_OPT_ACTION, .id = O_M_DIAG },
+    { .label = "CLEAR HEARD", .kind = LAP_OPT_ACTION, .id = O_M_CLEAR },
+    { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
+};
+static const lap_opt_list_t MESH_L = { "MESH", MESH_ROWS, 8, NULL, NULL };
 static const lap_opt_t ROOT_ROWS[] = {
     { .label = "LINK", .kind = LAP_OPT_MENU, .sub = &LINK_L },
     { .label = "WATCH", .kind = LAP_OPT_MENU, .sub = &WATCH_L },
     { .label = "SURVEY", .kind = LAP_OPT_MENU, .sub = &SURVEY_L },
     { .label = "WARDRIVE", .kind = LAP_OPT_MENU, .sub = &WARD_L },
     { .label = "CENSUS", .kind = LAP_OPT_MENU, .sub = &CENSUS_L },
+    { .label = "MESH", .kind = LAP_OPT_MENU, .sub = &MESH_L },
     { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
 };
 static void open_options(void)
 {
-    s.options = (lap_opt_list_t){ "NODE", ROOT_ROWS, 6, opt_get, opt_set };
+    s.options = (lap_opt_list_t){ "NODE", ROOT_ROWS, 7, opt_get, opt_set };
     lap_options_open(&s.options);
 }
 
@@ -953,11 +1154,12 @@ static const char *const ART[V_COUNT + 1][3] = {
     { "  ____   ", " /|_||\\_ ", " '-o--o' " },      /* WARDRIVE: the car */
     { " . :. '  ", " ':. .:  ", "  .: '.  " },      /* CENSUS: a scatter */
     { ".------. ", "|[::::]| ", "'------' " },      /* MIRROR: the OLED */
+    { " o---o   ", "  \\ / \\  ", "   o---o " },
     { "  .-.    ", " ( * ))) ", "  '-'    " },      /* finding */
 };
 static const uint8_t ART_HUE[V_COUNT + 1] = {
     LAP_CYAN | LAP_BRIGHT, LAP_YELLOW | LAP_BRIGHT, LAP_GREEN | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT,
-    LAP_BLUE | LAP_BRIGHT, LAP_WHITE | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT };
+    LAP_BLUE | LAP_BRIGHT, LAP_WHITE | LAP_BRIGHT, LAP_RED | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT };
 
 static void draw_header(int art)
 {
@@ -985,13 +1187,14 @@ static void draw_header(int art)
     s.left[1] = (lap_chip_t){ s.chip[1], linked() && n->job_id != NODE_JOB_IDLE, LAP_UI_VALUE };
     s.left[2] = (lap_chip_t){ "WD", linked() && n->wd_on, LAP_MAGENTA };
     s.left[3] = (lap_chip_t){ "TRK", n->ntrk > 0, LAP_UI_ALARM };
+    s.left[4] = (lap_chip_t){ s.m.armed ? "TX ARMED" : "TX", linked() && s.m.armed, LAP_UI_ALARM };
     s.right[0] = (lap_chip_t){ s.chip[2], n->bat_v > 0, LAP_CYAN };
     s.right[1] = (lap_chip_t){ s.chip[3], linked() && s.rssi != 127, LAP_GREEN };
-    lap_ui_rail(10, 1, W - 10, s.left, 4, s.right, W >= 60 ? 2 : 1);
+    lap_ui_rail(10, 1, W - 10, s.left, 5, s.right, W >= 60 ? 2 : 1);
     /* the views, 1-6 */
     s.tabs_y = 2;
     int x = 10;
-    const bool longn = W - 10 >= 52;
+    const bool longn = W - 10 >= 58;
     for (int i = 0; i < V_COUNT; i++) {
         s.tabs_x[i] = x;
         char t[16];
@@ -1015,7 +1218,8 @@ static void draw_status(void)
     }
     static const char *const HINT[V_COUNT] = {
         "p ping  t status  n note  d unlink", "f channels  w start  x stop", "f range  w start  < > cursor  h clear",
-        "w wardrive on/off  h clear  a alert", "f frequency  w start  x stop  h clear", "s takes a shot of the OLED  n next screen" };
+        "w wardrive on/off  h clear  a alert", "f frequency  w start  x stop  h clear", "s takes a shot of the OLED  n next screen",
+        "f preset  w start  a arm TX  x stop  h clear" };
     put_clip(1, y, W - 1, linked() ? HINT[s.view] : "c connect  s rescan  r reconnect  a auto", LAP_UI_DIM);
 }
 
@@ -1075,6 +1279,15 @@ static void draw_keys(void)
             key_set(k++, "START", NULL, 'w', n->job_id == NODE_JOB_CENSUS, false);
             key_set(k++, "STOP", NULL, 'x', false, !busy);
             key_set(k++, "CLEAR", NULL, 'h', false, false);
+            break;
+        }
+        case V_MESH: {
+            char v[12];
+            snprintf(v, sizeof(v), "%d dBm", s.m_dbm);
+            key_set(k++, "PRESET", MESH_TAG[s.m_preset % MESH_PRESETS], 'f', false, false);
+            key_set(k++, "START", NULL, 'w', n->job_id == NODE_JOB_MESH, false);
+            key_set(k++, s.m.armed ? "DISARM" : "ARM TX", v, 'a', s.m.armed, false);
+            key_set(k++, "STOP", NULL, 'x', false, !busy);
             break;
         }
         default:
@@ -1148,8 +1361,8 @@ static void draw_find(int y0, int y1)
         if (W - 34 >= 8) lap_ui_meter(33, y, W - 34 > 30 ? 30 : W - 34, ((float)d->rssi + 100.0f) / 60.0f, stale ? LAP_BLUE : LAP_GREEN | LAP_BRIGHT);
         int x = 3;
         if (d->status) {
-            static const char *const JOBS[] = { "idle", "WATCH", "SURVEY", "CENSUS" };
-            x = put_kv(x, y + 1, "job", d->job < 4 ? JOBS[d->job] : "?", A(LAP_UI_VALUE));
+            static const char *const JOBS[] = { "idle", "WATCH", "SURVEY", "CENSUS", "MESH" };
+            x = put_kv(x, y + 1, "job", d->job < 5 ? JOBS[d->job] : "?", A(LAP_UI_VALUE));
             x = put_kv(x, y + 1, "wd", d->wd ? "on" : "off", A(d->wd ? LAP_MAGENTA | LAP_BRIGHT : LAP_WHITE));
             if (d->batt) snprintf(t, sizeof(t), "%d.%02d V", d->batt * 5 / 100, d->batt * 5 % 100);
             else snprintf(t, sizeof(t), "USB");
@@ -1617,6 +1830,88 @@ static void draw_census(int y0, int y1)
     }
 }
 
+static void draw_mesh(int y0, int y1)
+{
+    const int W = lap_cols();
+    const nm_t *m = &s.m;
+    const node_t *n = s.n;
+    const uint32_t now = lap_millis();
+    char t[80], u[16], v[16];
+    int y = y0, x;
+    lap_box(0, y, W, 5, " MESH JOB ", A(LAP_GREEN | LAP_BRIGHT));
+    if (n->job_id == NODE_JOB_MESH && m->preset[0]) {
+        x = put_kv(2, y + 1, "preset", m->preset, A(LAP_GREEN | LAP_BRIGHT));
+        node_fmt_mhz(u, sizeof(u), m->hz);
+        put_kv(x, y + 1, "MHz", u, A(LAP_CYAN | LAP_BRIGHT));
+        if (m->sf) snprintf(t, sizeof(t), "sf%u  bw %u kHz  cr 4/%u  sync %02X  pre %u", m->sf, m->bw_khz, m->cr, m->sync, m->pre);
+        else snprintf(t, sizeof(t), "not a LoRa mesh preset");
+        put_clip(2, y + 2, W - 4, t, LAP_UI_TEXT);
+    } else {
+        snprintf(t, sizeof(t), "not listening: w starts %s", MESH_UP[s.m_preset % MESH_PRESETS]);
+        put_clip(2, y + 1, W - 4, t, LAP_UI_DIM);
+    }
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->frames);
+    x = put_kv(2, y + 3, "frames", u, A(LAP_UI_VALUE));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->mt);
+    x = put_kv(x, y + 3, "MT", u, A(LAP_GREEN | LAP_BRIGHT));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->mc);
+    x = put_kv(x, y + 3, "MC", u, A(LAP_MAGENTA | LAP_BRIGHT));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->dropped);
+    x = put_kv(x, y + 3, "bad", u, A(m->dropped ? LAP_YELLOW | LAP_BRIGHT : LAP_WHITE));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)s.m_put);
+    if (x + 12 < W) x = put_kv(x, y + 3, "nodes", u, A(LAP_CYAN));
+    snprintf(u, sizeof(u), "%lu/%lu", (unsigned long)s.pub_sent, (unsigned long)s.pub_lost);
+    if (x + 14 < W) put_kv(x, y + 3, "apps", u, LAP_UI_TEXT);
+    y += 5;
+
+    lap_box(0, y, W, 4, " TX GATE ", A(m->armed ? LAP_RED | LAP_BRIGHT : LAP_GREEN));
+    if (m->armed) lap_put_str(2, y + 1, " ARMED ", LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_RED));
+    else lap_put_str(2, y + 1, m->latched ? " LATCHED " : " SAFE ", LAP_ATTR(LAP_BLACK, m->latched ? LAP_YELLOW | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT));
+    x = 12;
+    snprintf(u, sizeof(u), "%d", m->armed ? m->dbm : s.m_dbm);
+    x = put_kv(x, y + 1, "dBm", u, A(LAP_YELLOW | LAP_BRIGHT));
+    if (m->pa_dc != NM_SIG_UNKNOWN) snprintf(u, sizeof(u), "%s C", f1(v, sizeof(v), m->pa_dc / 10.0f));
+    else snprintf(u, sizeof(u), "-");
+    x = put_kv(x, y + 1, "PA", u, A(m->pa_dc > 600 ? LAP_RED | LAP_BRIGHT : LAP_YELLOW));
+    if (m->armed && x + 10 < W) put_kv(x, y + 1, "by", m->by, LAP_UI_TEXT);
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->sent);
+    x = put_kv(2, y + 2, "sent", u, A(LAP_GREEN | LAP_BRIGHT));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)m->failed);
+    x = put_kv(x, y + 2, "fail", u, A(m->failed ? LAP_RED | LAP_BRIGHT : LAP_WHITE));
+    snprintf(u, sizeof(u), "%lu", (unsigned long)(s.m_refused + m->refused));
+    x = put_kv(x, y + 2, "refused", u, LAP_UI_TEXT);
+    if (!m->armed && m->why[0] && x + 8 < W) put_kv(x, y + 2, "off", m->why, A(LAP_YELLOW));
+    else if (x + 8 < W) put_clip(x, y + 2, W - x - 2, "from MESHTASTIC only", LAP_UI_FAINT);
+    y += 4;
+
+    const int rows = y1 - y - 2;
+    if (rows < 1) return;
+    snprintf(t, sizeof(t), " HEARD %d ", m->nheard);
+    lap_box(0, y, W, rows + 2, t, A(LAP_BLUE | LAP_BRIGHT));
+    if (!m->nheard) {
+        put_clip(2, y + 1, W - 4, n->job_id == NODE_JOB_MESH ? "nothing heard yet" : "start a mesh job to listen", LAP_UI_FAINT);
+        return;
+    }
+    for (int i = 0; i < rows && i < m->nheard; i++) {
+        const nm_heard_t *h = &m->heard[i];
+        const int yy = y + 1 + i;
+        const bool mc = h->net == NM_NET_MESHCORE;
+        lap_put_str(2, yy, mc ? "MC" : "MT", A(mc ? LAP_MAGENTA | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT));
+        if (mc) snprintf(u, sizeof(u), "%08lx", (unsigned long)(h->id >> 32));
+        else snprintf(u, sizeof(u), "!%08lx", (unsigned long)h->id);
+        lap_put_str(5, yy, u, A(LAP_CYAN));
+        char a[12], b[12], hop[8];
+        if (h->hops != NM_HOPS_UNKNOWN) snprintf(hop, sizeof(hop), "%u", h->hops);
+        else snprintf(hop, sizeof(hop), "?");
+        const int c = snprintf(t, sizeof(t), "h%s %sdBm %sdB", hop, f1(a, sizeof(a), h->rssi_t / 10.0f), f1(b, sizeof(b), h->snr_t / 10.0f));
+        if (W >= 70) snprintf(t + c, sizeof(t) - (size_t)c, " x%lu %lus", (unsigned long)h->count, (unsigned long)((now - h->at) / 1000u));
+        else snprintf(t + c, sizeof(t) - (size_t)c, " %lus", (unsigned long)((now - h->at) / 1000u));
+        const int tw = (int)strlen(t), sx = W - 2 - tw;
+        if (sx > 16) put_clip(15, yy, sx - 16, h->name[0] ? h->name : "-", h->name[0] ? LAP_UI_TEXT : LAP_UI_FAINT);
+        put_clip(sx > 15 ? sx : 15, yy, W - 2 - (sx > 15 ? sx : 15), t, LAP_UI_DIM);
+    }
+}
+
 /* ---- MIRROR ------------------------------------------------------------------------------------- */
 
 static bool px(const node_t *n, int x, int y) { return (n->fb[y >> 3][x] >> (y & 7)) & 1; }
@@ -1701,6 +1996,7 @@ static void draw(void)
         case V_SURVEY: draw_survey(y0, y1); break;
         case V_WARD: draw_ward(y0, y1); break;
         case V_CENSUS: draw_census(y0, y1); break;
+        case V_MESH: draw_mesh(y0, y1); break;
         default: draw_mirror(y0, y1); break;
         }
     draw_status();
@@ -1732,7 +2028,7 @@ static bool key(lap_key_t k, char ch)
     if (k == LAP_KEY_LEFT) { s.view = (s.view + V_COUNT - 1) % V_COUNT; return true; }
     if (k == LAP_KEY_RIGHT) { s.view = (s.view + 1) % V_COUNT; return true; }
     if (k != LAP_KEY_CHAR) return false;
-    if (ch >= '1' && ch <= '6') { s.view = ch - '1'; return true; }
+    if (ch >= '1' && ch < '1' + V_COUNT) { s.view = ch - '1'; return true; }
     switch (ch) {
     case 'v': choose_view(); return true;
     case 'x': send_cmd("stop"); return true;
@@ -1763,6 +2059,12 @@ static bool key(lap_key_t k, char ch)
         if (ch == 'f') { lap_numpad_open("CENSUS", "MHz", (double)(s.c_hz / 1000u) / 1000.0, census_typed); return true; }
         if (ch == 'w') { start_census(); return true; }
         if (ch == 'h') { node_census_clear(s.n, s.n->census_hz); return true; }
+        break;
+    case V_MESH:
+        if (ch == 'f') { s.m_preset = (s.m_preset + 1) % MESH_PRESETS; return true; }
+        if (ch == 'w') { mesh_start(); return true; }
+        if (ch == 'a') { mesh_arm(!s.m.armed); return true; }
+        if (ch == 'h') { nm_clear(&s.m); return true; }
         break;
     default:
         if (ch == 's') { take_shot(); return true; }
@@ -1827,6 +2129,9 @@ static void enter(void)
     s.c_k = 2;
     s.c_thr = 10;
     s.cursor = NODE_SV_COLS / 2;
+    nm_init(&s.m);
+    s.m_dbm = -9;
+    s.ipc_on = lap_ipc_subscribe(NM_IPC_TX_TOPIC) == 0;
     link_reset();
     lap_caps_t caps;
     memset(&caps, 0, sizeof(caps));
@@ -1842,11 +2147,12 @@ static void leave(void)
 {
     if (s.dlg >= 0) lap_dialog_cancel(s.dlg);
     s.dlg = -1;
+    if (s.m.armed) mesh_arm(false);
     if (lap_service_running()) { scan_stop(); return; }    /* the link stays; the list waits */
     teardown();
 }
 
-LAP_APP(.id = "tbeam_node", .name = "NODE", .sub = "T-Beam LR2021 node", .version = "1.0",
+LAP_APP(.id = "tbeam_node", .name = "NODE", .sub = "T-Beam LR2021 node", .version = "1.1",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_SERVICE,
         .icon_art = { "   .--.   ", "  ( () )) ", "  _|__|_  ", " |.::::.| ", " |______| ", "  NODE    " },

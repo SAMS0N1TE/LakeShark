@@ -28,9 +28,13 @@ static struct {
 } s_reader[LS_DECODED_READERS];
 static volatile int s_readers;
 
+void ls_decoded_tap(const ls_decoded_t *d) __attribute__((weak));
+
 void ls_decoded_publish(const ls_decoded_t *d)
 {
-    if (!d || !s_readers || !s_ring) return;
+    if (!d) return;
+    if (ls_decoded_tap) ls_decoded_tap(d);
+    if (!s_readers || !s_ring) return;
     LOCK();
     s_ring[s_head % LS_DECODED_RING] = *d;
     s_head++;

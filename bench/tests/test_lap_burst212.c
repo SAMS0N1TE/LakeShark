@@ -4,6 +4,7 @@
 #undef main
 #include "ls_lap_radio_io.h"
 #include "burst_trig.h"
+#include "ls_lap_burst.h"
 #include "bits_mod.h"
 #include <math.h>
 
@@ -484,7 +485,18 @@ static void lr_routes(void) {
     ls_lap_io_test_backend = NULL;
 }
 
+static void idle_before_first_start(void) {
+    char line[160] = "";
+    ls_lap_burst_trig_stats(line, sizeof(line));
+    assert(strstr(line, "trig none"));
+    assert(!ls_lap_burst_radio_busy(0) && !ls_lap_burst_radio_busy(LAP_RADIOS_MAX - 1));
+    int8_t iq[8] = {0};
+    ls_lap_burst_sim_iq(0, 0, 915000000, 250000, iq, 4, 0);
+    assert(ls_lap_burst_sim_step("burst=fsk,915,1000,5000,A5C3"));
+}
+
 int main(void) {
+    idle_before_first_start();
     trigger();
     normalized_trigger();
     modulator();

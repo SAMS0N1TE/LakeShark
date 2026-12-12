@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #define SIM_PDIR "build/lssim_sdcard/lakeshark/packs"
 #define SIM_CAT  640
@@ -331,6 +332,30 @@ int ls_packs_freqs(const ls_pack_sys_t *sys, ls_pack_freq_t *out, int cap)
         snprintf(q->label, sizeof(q->label), "%s", v[5] ? v[5] : "");
     }
     fclose(f);
+    return n;
+}
+
+int ls_packs_licensees(uint64_t hz, uint32_t tol_hz, float max_km, ls_uls_hit_t *out, int cap)
+{
+    double lat, lon;
+    int n = 0;
+    if (!out || cap <= 0 || ls_location_here(&lat, &lon) == LS_LOC_SRC_NONE) return 0;
+    DIR *d = opendir(SIM_PDIR);
+    for (struct dirent *e; d && (e = readdir(d));) {
+        const size_t len = strlen(e->d_name);
+        if (strncmp(e->d_name, "uls-", 4) || len < 5 || strcmp(e->d_name + len - 4, ".bin")) continue;
+        char path[300];
+        ls_uls_hit_t t[3];
+        snprintf(path, sizeof(path), SIM_PDIR "/%s", e->d_name);
+        const int got = ls_uls_find(path, hz, tol_hz, lat, lon, max_km, t, cap < 3 ? cap : 3);
+        for (int i = 0; i < got; i++) {
+            int k = n < cap ? n++ : cap;
+            for (; k > 0 && out[k - 1].km > t[i].km; k--)
+                if (k < cap) out[k] = out[k - 1];
+            if (k < cap) out[k] = t[i];
+        }
+    }
+    if (d) closedir(d);
     return n;
 }
 

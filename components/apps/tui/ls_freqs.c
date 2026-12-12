@@ -693,7 +693,7 @@ ls_freq_route_t ls_freq_route(int mode, uint32_t hz)
     case LS_FM_LTE:    return (ls_freq_route_t){ LS_FR_OPEN, "cell", NULL, "CELL WATCH picks its band in BAND" };
     case LS_FM_APT:    return (ls_freq_route_t){ LS_FR_FM, "fm", "wfm", "no APT decoder; WFM lets you hear the pass" };
     case LS_FM_LRPT:   return (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, "no LRPT decoder on this unit" };
-    case LS_FM_VDL2:   return (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, "no VDL2 decoder; ACARS is the one it has" };
+    case LS_FM_VDL2:   return (ls_freq_route_t){ LS_FR_FM, "fm", "acars", NULL };
     case LS_FM_IRIDIUM:return (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, "IRIDIUM is an SD app: HOME > USER" };
     default:           return (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, "unknown mode" };
     }

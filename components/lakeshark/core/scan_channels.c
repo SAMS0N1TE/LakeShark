@@ -141,7 +141,7 @@ bool scan_channels_replace(const scan_channel_t *channels, int count)
         const scan_channel_t *c = &channels[i];
         if (!memchr(c->name, 0, sizeof(c->name)) || !c->name[0] ||
             c->freq_hz < 1000000 || c->freq_hz > 2000000000 ||
-            c->mode > SCAN_MODE_NFM || c->zone >= SCAN_MAX_ZONES ||
+            c->mode > SCAN_MODE_WFM || c->zone >= SCAN_MAX_ZONES ||
             c->lat_e7 < -900000000 || c->lat_e7 > 900000000 ||
             c->lon_e7 < -1800000000 || c->lon_e7 > 1800000000 || c->radius_m > 500000)
             return false;

@@ -60,6 +60,10 @@ extern const ls_tui_screen_t ls_scr_meters;
 #include "ls_map.h"
 #include "ls_map_marks.h"
 #include "ls_extnodes.h"
+#include "ls_nodes.h"
+#include "ls_inbox.h"
+#include "ls_inbox_mesh.h"
+#include "bridge/ls_bridge_run.h"
 #include <math.h>
 #include "ls_notes.h"
 #include "ls_experiments.h"
@@ -233,7 +237,7 @@ static void dump_grid(FILE *f)
 extern const ls_tui_screen_t ls_scr_home, ls_scr_p25, ls_scr_fm, ls_scr_adsb,
                              ls_scr_rec, ls_scr_diag, ls_scr_settings,
                              ls_scr_gps, ls_scr_map, ls_scr_falls,
-                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf,
+                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf,
                              ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_experiments,
                              ls_scr_terminal, ls_scr_update, ls_scr_packs, ls_scr_tiles, ls_scr_rfsurvey, ls_scr_fox,
                              ls_scr_bootlog, ls_scr_store, ls_scr_locker, ls_scr_chat;
@@ -254,6 +258,8 @@ extern const ls_tui_screen_t ls_scr_wardrive;
 bool ls_wardrive_running(void);
 extern const ls_tui_screen_t ls_scr_party;
 bool ls_party_running(void);
+extern const ls_tui_screen_t ls_scr_rtltcp;
+bool ls_rtltcp_running(void);
 #include "ls_freqs.h"
 /* The two design previews exist only in the simulator, so they carry a
    simulator doc rather than one of the real ones. */
@@ -308,6 +314,8 @@ static const ls_app_t APPS[] = {
     { "radios", "RADIOS", "power",  LS_ICON_POWER, TUI_RED,
       LS_APP_EXTRA, &ls_scr_radios, NULL, &ls_doc_radios },
     { "labs", "LORA LABS", "experiments", LS_ICON_LABS, TUI_CYAN, LS_APP_EXTRA, &ls_scr_labs, NULL, &ls_doc_labs },
+    { "lorasniff", "LORA SNIFF", "packets", LS_ICON_MESH, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_lorasniff, NULL, &ls_doc_lorasniff },
+    { "zigbee", "ZIGBEE", "802.15.4", LS_ICON_WIRELESS, TUI_GREEN, LS_APP_EXTRA, &ls_scr_zigbee, NULL, &ls_doc_zigbee },
     { "experiments", "EXPERIMENTS", "LR2021 and friends", LS_ICON_EXPERIMENT, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_experiments, NULL, &ls_doc_experiments },
     { "journal", "JOURNAL", "field notes", LS_ICON_JOURNAL, TUI_GREEN, LS_APP_EXTRA, &ls_scr_journal, NULL, &ls_doc_journal },
     { "notes", "NOTES", "field notes", LS_ICON_JOURNAL, TUI_GREEN, LS_APP_EXTRA, &ls_scr_notes, NULL, &ls_doc_notes },
@@ -328,6 +336,8 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_wardrive, ls_wardrive_running, &ls_doc_wardrive, NULL, 0, 88, 0 },   /* its toolbar spelled out */
     { "party", "PARTY", "sync finds + map", LS_ICON_PARTY, TUI_MAGENTA,
       LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party },
+    { "rtltcp", "RTL_TCP", "network SDR", LS_ICON_RTLTCP, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp },
     { "meters", "METERS", "utility meters", LS_ICON_METER, TUI_YELLOW,
       LS_APP_EXTRA, &ls_scr_meters, NULL, &ls_doc_meters },
     { "sweep", "SWEEP", "passive nearby signals", LS_ICON_SWEEP, TUI_GREEN,
@@ -524,6 +534,103 @@ static void feed_waterfall(void)
 #define LSSIM_PMTILES "fixtures/carto/franklin_z12.pmtiles"
 #endif
 
+static void seed_node(uint8_t net, uint64_t id, const char *name, const char *sn, double dlat, double dlon,
+                      int rssi, int snr, uint8_t role, uint8_t hops)
+{
+    double lat0, lon0;
+    ls_map_get_center(&lat0, &lon0);
+    ls_node_t n;
+    ls_node_init(&n, net, id);
+    snprintf(n.name, sizeof(n.name), "%s", name);
+    snprintf(n.short_name, sizeof(n.short_name), "%s", sn);
+    n.lat_e7 = (int32_t)lround((lat0 + dlat) * 1e7);
+    n.lon_e7 = (int32_t)lround((lon0 + dlon) * 1e7);
+    n.flags |= LS_NODE_F_POS;
+    n.rssi_tenths = (int16_t)(rssi * 10);
+    n.snr_tenths = (int16_t)(snr * 10);
+    n.role = role;
+    n.hops = hops;
+    n.via = 0;
+    n.src = LS_NODE_SRC_MESH;
+    ls_nodes_heard(&n);
+}
+
+static void seed_nodes(void)
+{
+    seed_node(LS_NODE_NET_MESHCORE, 0x8F3A11C2D4E5F607ull, "Ridge Repeater", "", 0.011, -0.013, -97, 6, LS_NODE_ROLE_REPEATER, 0);
+    seed_node(LS_NODE_NET_MESHCORE, 0x1B2C3D4E5F607182ull, "Ana", "", -0.006, 0.008, -84, 9, LS_NODE_ROLE_CLIENT, 1);
+    seed_node(LS_NODE_NET_MESHTASTIC, 0xA1B2C3D4ull, "Ana handheld", "ANA", -0.0075, 0.0105, -88, 7, LS_NODE_ROLE_CLIENT, 0);
+    seed_node(LS_NODE_NET_MESHTASTIC, 0x433B9F10ull, "Lake Base", "LAKE", 0.005, 0.016, -101, -2, LS_NODE_ROLE_REPEATER, 2);
+    seed_node(LS_NODE_NET_PARTY, ls_node_id_from_name("BEN"), "BEN", "", 0.002, -0.005, -79, 10, LS_NODE_ROLE_CLIENT, 0);
+    ls_nodes_link(LS_NODE_NET_MESHCORE, 0x1B2C3D4E5F607182ull, LS_NODE_NET_MESHTASTIC, 0xA1B2C3D4ull);
+}
+
+static void seed_line(uint8_t net, uint64_t peer, uint8_t chan, const char *chan_name, const char *name,
+                      const char *text, uint32_t ago, uint8_t flags, uint8_t state)
+{
+    static uint32_t id = 900;
+    ls_inbox_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.net = net;
+    m.peer = peer;
+    m.from = (flags & LS_INBOX_MINE) ? 0 : peer;
+    m.chan = chan;
+    m.flags = flags;
+    m.state = state;
+    m.id = ++id;
+    m.unix = ls_mesh_now() - ago;
+    snprintf(m.name, sizeof(m.name), "%s", name);
+    snprintf(m.chan_name, sizeof(m.chan_name), "%s", chan_name);
+    snprintf(m.text, sizeof(m.text), "%s", text);
+    ls_inbox_put(&m);
+}
+
+static void seed_inbox(void)
+{
+    seed_nodes();
+    ls_inbox_mesh_poll();
+    seed_line(LS_NODE_NET_MESHCORE, 0x1B2C3D4E5F607182ull, 0, "", "Ana", "at the north ramp, bring the spare battery",
+              600, LS_INBOX_DM | LS_INBOX_SEEN, LS_INBOX_IN);
+    seed_line(LS_NODE_NET_MESHTASTIC, 0xA1B2C3D4ull, 0, "", "ANA", "estoy en la plaza", 240, LS_INBOX_DM, LS_INBOX_IN);
+    seed_line(LS_NODE_NET_MESHTASTIC, 0xA1B2C3D4ull, 0, "", "TBAY", "on my way, 10 minutes", 200,
+              LS_INBOX_DM | LS_INBOX_MINE | LS_INBOX_SEEN, LS_INBOX_ACKED);
+    seed_line(LS_NODE_NET_MESHTASTIC, 0x433B9F10ull, 0, "LongFast", "LAKE", "hay mucho viento en el lago hoy", 90, 0,
+              LS_INBOX_IN);
+    seed_line(LS_NODE_NET_MESHTASTIC, 0x433B9F10ull, 0, "LongFast", "LAKE", "relay is back up on the hill", 30, 0,
+              LS_INBOX_IN);
+}
+
+static uint32_t bridge_clock(void) { return 50000u; }
+static void seed_bridge(void)
+{
+    ls_inbox_out_t o;
+    ls_inbox_clock(bridge_clock);
+    ls_mesh_set_tx(true);
+    ls_inbox_tx_note(LS_NODE_NET_MESHTASTIC, true);
+    ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o);
+    ls_bridge_pair(0, 0, true);
+    const char *why = ls_bridge_arm(true);
+    if (why) { fprintf(stderr, "bridge: %s\n", why); return; }
+    static const struct { uint8_t net; const char *name, *text; } L[] = {
+        { LS_NODE_NET_MESHTASTIC, "LAKE", "anyone on the MeshCore side?" },
+        { LS_NODE_NET_MESHCORE, "Ana", "yes, reading you through the bridge" },
+        { LS_NODE_NET_MESHTASTIC, "BRB", "[MC Ana] yes, reading you through the bridge" },
+    };
+    for (int i = 0; i < 3; i++) {
+        ls_inbox_msg_t m;
+        memset(&m, 0, sizeof(m));
+        m.net = L[i].net;
+        m.id = 7000u + (uint32_t)i;
+        m.unix = ls_inbox_now() - 3u + (uint32_t)i;
+        snprintf(m.chan_name, sizeof(m.chan_name), "%s", m.net == LS_NODE_NET_MESHCORE ? "PUBLIC" : "LongFast");
+        snprintf(m.name, sizeof(m.name), "%s", L[i].name);
+        snprintf(m.text, sizeof(m.text), "%s", L[i].text);
+        ls_inbox_put(&m);
+    }
+    ls_bridge_tick();
+    while (ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o)) fprintf(stderr, "bridge to MT ch %u: %s\n", o.chan, o.text);
+}
+
 /* LSSIM_MAP_STRESS=N: MAP with every store full around the view, then N
    frames of zooming through every level, panning, style and layer changes.
    Run under the sanitizer build; a clean exit prints "map stress: ok". */
@@ -581,9 +688,9 @@ static void map_stress(int frames)
         aprs_parse(call, "APRS", (const uint8_t *)pkt, strlen(pkt), &p);
         aprs_store_receive(&p, NULL);
     }
-    for (int i = 0; i < LS_EXTNODES_MAX + 6; i++) {
+    for (int i = 0; i < LS_NODES_MAX + 6; i++) {
         ls_extnode_t n; memset(&n, 0, sizeof(n));
-        memcpy(n.src, "MT", 3); n.id = 0x1000u + (unsigned)i;
+        memcpy(n.src, i & 1 ? "MC" : "MT", 3); n.id = 0x1000u + (unsigned)i;
         snprintf(n.name, sizeof(n.name), "Stress node %d", i); snprintf(n.short_name, sizeof(n.short_name), "S%03d", i);
         n.lat = lat0 + JIT(0.2); n.lon = lon0 + JIT(0.2); n.heard_us = now; n.has_pos = true;
         ls_extnode_put(&n);
@@ -2031,6 +2138,7 @@ int main(int argc, char **argv)
     if (!strcmp(want, "wardrive")) { void lssim_wardrive_seed(void); lssim_wardrive_seed(); }
     /* PARTY: six minutes of a party with three others (LSSIM_PARTY=new|lobby: none). */
     if (!strcmp(want, "party")) { void lssim_party_seed(void); lssim_party_seed(); }
+    if (!strcmp(want, "rtltcp")) { void lssim_rtltcp_seed(const char *mode); lssim_rtltcp_seed(getenv("LSSIM_RTLTCP")); }
     /* LSSIM_LANG=uk draws the interface in Ukrainian, as Settings > Device
        > Language does on the board. */
     if (getenv("LSSIM_LANG") && !strcmp(getenv("LSSIM_LANG"), "uk")) ls_i18n_load(LS_LANG_UK);
@@ -2370,6 +2478,10 @@ int main(int argc, char **argv)
         } else if (!strcmp(want, "lockset")) ls_lock_pin_edit();
         else ls_tui_set_locked(true);
     }
+    if(!strcmp(want,"map") && getenv("LSSIM_MAP_NODES")) seed_nodes();
+    if(getenv("LSSIM_INBOX")) seed_inbox();
+    if(getenv("LSSIM_BRIDGE")) seed_bridge();
+    if(getenv("LSSIM_MESH_TX")) ls_mesh_set_tx(true);
     if(!strcmp(want,"map") && getenv("LSSIM_MAP_RECEIVED")) {
         ls_mesh_msg_t msg={.direct=true};ls_notice_t notice={0};
         snprintf(msg.peer,sizeof(msg.peer),"1234567890abcdef");

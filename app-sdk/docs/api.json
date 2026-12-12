@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "api_version": "2.12",
+  "api_version": "2.14",
   "calls": [
     {
       "name": "l3_apply",
@@ -3603,6 +3603,51 @@
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
     },
     {
+      "name": "lap_msg_put",
+      "kind": "function",
+      "signature": "int lap_msg_put(const lap_msg_t *msg)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_msg_seen",
+      "kind": "function",
+      "signature": "int lap_msg_seen(uint8_t net, uint64_t peer, uint8_t chan)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_msg_take",
+      "kind": "function",
+      "signature": "int lap_msg_take(uint8_t net, lap_msg_out_t *out)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
       "name": "lap_navigation_close",
       "kind": "function",
       "signature": "void lap_navigation_close(int handle)",
@@ -3733,6 +3778,36 @@
       "simulator": {
         "status": "limited",
         "reason": "Shared bounded radio-I/O queues, framed SD files and replay; scripted synthetic radio/NFC backend, no RF. See RADIO_IO.md."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_node_put",
+      "kind": "function",
+      "signature": "int lap_node_put(const lap_node_t *node)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.13. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.13",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_nodes",
+      "kind": "function",
+      "signature": "int lap_nodes(lap_node_t *out, int max, size_t size, uint32_t want)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.13. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.13",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
       },
       "exported": true,
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
@@ -6313,6 +6388,261 @@
       "simulator": {
         "status": "limited",
         "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_category",
+      "kind": "function",
+      "signature": "const char *lap_xlate_category(int c)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_category_count",
+      "kind": "function",
+      "signature": "int lap_xlate_category_count(void)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_detect",
+      "kind": "function",
+      "signature": "int lap_xlate_detect(const char *utf8, unsigned langs, int *conf)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_gist",
+      "kind": "function",
+      "signature": "int lap_xlate_gist(const char *utf8, unsigned langs, char *out, size_t cap, int *lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_attach",
+      "kind": "function",
+      "signature": "int lap_xlate_lang_attach(int lang, const void *data, size_t len)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_code",
+      "kind": "function",
+      "signature": "const char *lap_xlate_lang_code(int lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_detach",
+      "kind": "function",
+      "signature": "void lap_xlate_lang_detach(int lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_from_code",
+      "kind": "function",
+      "signature": "int lap_xlate_lang_from_code(const char *code)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_name",
+      "kind": "function",
+      "signature": "const char *lap_xlate_lang_name(int lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_lang_ready",
+      "kind": "function",
+      "signature": "int lap_xlate_lang_ready(int lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_needs_screen",
+      "kind": "function",
+      "signature": "int lap_xlate_needs_screen(const char *utf8)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_phrase",
+      "kind": "function",
+      "signature": "const char *lap_xlate_phrase(int i, int lang)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_phrase_category",
+      "kind": "function",
+      "signature": "const char *lap_xlate_phrase_category(int i)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_phrase_count",
+      "kind": "function",
+      "signature": "int lap_xlate_phrase_count(void)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_ready",
+      "kind": "function",
+      "signature": "int lap_xlate_ready(void)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_screen",
+      "kind": "function",
+      "signature": "int lap_xlate_screen(const char *utf8, int lang, char *out, size_t cap)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_xlate_to_en",
+      "kind": "function",
+      "signature": "int lap_xlate_to_en(int lang, const char *utf8, char *out, size_t cap)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "real",
+        "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
       },
       "exported": true,
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."

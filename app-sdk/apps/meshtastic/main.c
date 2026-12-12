@@ -24,7 +24,7 @@
 #include "mt_pki.h"
 #include "mt_proto.h"
 #include "mt_scan.h"
-#include "mt_xlate.h"
+#include "mt_lang.h"
 #include "qrcodegen.h"
 #include <math.h>
 #include <stdarg.h>
@@ -270,6 +270,8 @@ typedef struct {
     uint8_t lang;           /* mt_lang_t, as detected */
     uint8_t view;           /* 0 the screen's choice, 1 as sent, 2 both */
     uint8_t via_sf;         /* came back from a store-and-forward router */
+    uint8_t box;            /* the state MESH's inbox has, plus one; 0 not put yet */
+    uint32_t box_id;        /* the id the inbox knows it by (a resend changes id) */
     char text[TEXT_MAX + 1];
     char tr[TR_MAX + 1];    /* English, when it came in Spanish */
 } msg_t;
@@ -512,6 +514,8 @@ static void lang_pump(void)
             s->got += (uint32_t)r;
             if (s->got >= s->size) {
                 if (mt_xlate_lang_attach((mt_lang_t)l, s->buf, s->size) == 0) {
+                    free(s->buf);                       /* the board keeps its own copy */
+                    s->buf = NULL;
                     s->state = LS_READY;
                     xl_fill_req = true;                 /* what came in meanwhile */
                     lap_log("translator: %s ready (%u bytes, %s)", mt_lang_code((mt_lang_t)l), (unsigned)s->size, path);
@@ -943,18 +947,37 @@ static uint8_t hue_of(uint32_t num)
     return H[(num ^ (num >> 11) ^ (num >> 23)) % sizeof(H)];
 }
 
-/* Every node on the board's MAP (drawn when it has a position). */
-static void publish(const node_t *n)
+static uint8_t role_class(const node_t *n)
 {
-    lap_map_node_t m;
-    memset(&m, 0, sizeof(m));
-    m.size = sizeof(m); m.version = 1; m.id = n->num;
-    snprintf(m.name, sizeof(m.name), "%s", n->long_name[0] ? n->long_name : n->short_name);
-    snprintf(m.short_name, sizeof(m.short_name), "%s", n->short_name);
-    m.has_pos = n->has_pos; m.lat = n->lat; m.lon = n->lon;
-    m.rssi_tenths = n->rssi; m.snr_tenths = n->snr; m.hops = n->hops;
-    lap_map_node(&m);
+    if (!n->named) return 0;
+    switch (n->role) {
+    case MT_ROLE_ROUTER: case 3: case MT_ROLE_REPEATER: case MT_ROLE_ROUTER_LATE: return LAP_NODE_REPEATER;
+    case MT_ROLE_TRACKER: case MT_ROLE_TAK_TRACKER: return LAP_NODE_TRACKER;
+    case MT_ROLE_SENSOR: return LAP_NODE_SENSOR;
+    default: return LAP_NODE_CLIENT;
+    }
 }
+
+static void node_put(const node_t *n, uint8_t how)
+{
+    lap_node_t m;
+    memset(&m, 0, sizeof(m));
+    m.size = sizeof(m); m.version = 1;
+    m.net = LAP_NET_MESHTASTIC; m.id = n->num;
+    m.role = role_class(n); m.hops = n->hops; m.radio = 0;
+    m.flags = how | (n->has_pos ? LAP_NODE_POS : 0) | (n->has_key ? LAP_NODE_KEY : 0);
+    snprintf(m.name, sizeof(m.name), "%.23s", n->long_name[0] ? n->long_name : n->short_name);
+    snprintf(m.short_name, sizeof(m.short_name), "%s", n->short_name);
+    if (n->has_key) memcpy(m.key, n->pubkey, sizeof(m.key));
+    m.lat = n->lat; m.lon = n->lon;
+    const bool saved = (how & LAP_NODE_SAVED) != 0;
+    m.rssi_tenths = saved ? INT16_MIN : n->rssi;
+    m.snr_tenths = saved ? INT16_MIN : n->snr;
+    m.heard_unix = saved ? n->heard_unix : 0;
+    lap_node_put(&m);
+}
+
+static void publish(const node_t *n) { node_put(n, 0); }
 
 /* The node list as saved: 84 bytes a node, 48 nodes inside one 4 KB save
    ("nodes3"; 1.2 saved 76 bytes a node as "nodes2", read once). */
@@ -1016,7 +1039,7 @@ static void nodes_load(void)
             node_t *n = &nodes[node_n++];
             node_from(n, r->num, r->lat, r->lon, r->flags, r->battery, r->hops, r->ch, r->short_name, r->long_name, r->pubkey);
             n->heard_unix = r->heard; n->hw = r->hw; n->role = r->role;
-            publish(n);
+            node_put(n, LAP_NODE_SAVED);
         }
         return;
     }
@@ -1025,7 +1048,7 @@ static void nodes_load(void)
         const rec2_t *r = &recs.r2[i];
         node_t *n = &nodes[node_n++];
         node_from(n, r->num, r->lat, r->lon, r->flags & 15, r->battery, r->hops, r->ch, r->short_name, r->long_name, r->pubkey);
-        publish(n);
+        node_put(n, LAP_NODE_SAVED);
     }
 }
 static void nodes_dirty(void) { dirty |= SV_NODES; nodes_saved_ms = lap_millis(); }
@@ -2194,9 +2217,99 @@ static void xl_service(void)
     }
 }
 
+/* ---- MESH's inbox (API 2.14) ------------------------------------------- */
+static uint8_t box_state(const msg_t *m)
+{
+    if (!m->mine) return LAP_MSG_IN;
+    switch (m->state) {
+    case ST_SENT: return LAP_MSG_SENT;
+    case ST_RELAYED: return LAP_MSG_HEARD;
+    case ST_DELIVERED: return LAP_MSG_ACKED;
+    case ST_FAILED: return LAP_MSG_FAILED;
+    default: return LAP_MSG_QUEUED;
+    }
+}
+static void box_put(msg_t *m)
+{
+    lap_msg_t b;
+    memset(&b, 0, sizeof(b));
+    b.size = sizeof(b);
+    b.version = 1;
+    b.net = LAP_NET_MESHTASTIC;
+    b.state = box_state(m);
+    if (!m->box_id) m->box_id = m->id ? m->id : lap_random() | 1u;
+    b.id = m->box_id;
+    b.chan = m->ch;
+    b.hops = m->hops;
+    b.lang = m->lang;
+    b.from = m->from;
+    b.rssi_tenths = m->rssi;
+    b.snr_tenths = m->snr;
+    if (m->to != MT_BROADCAST) {
+        b.flags |= LAP_MSG_DM;
+        b.peer = m->mine ? m->to : m->from;
+    }
+    if (m->mine) b.flags |= LAP_MSG_MINE;
+    if (!m->mine && lap_screen_open() && tab == TAB_CHAT && !conv_list && !share_open && conv_shows(m))
+        b.flags |= LAP_MSG_READ;
+    snprintf(b.name, sizeof(b.name), "%s", who(m->from));
+    if (m->to == MT_BROADCAST) snprintf(b.chan_name, sizeof(b.chan_name), "%s", ch_name(m->ch));
+    snprintf(b.text, sizeof(b.text), "%s", m->text);
+    if (lap_msg_put(&b) >= 0) m->box = (uint8_t)(b.state + 1);
+}
+static void box_sync(void)
+{
+    for (int k = msg_n - 1; k >= 0; k--) {
+        msg_t *m = &msgs[(msg_head - 1 - k + MAX_MSGS * 2) % MAX_MSGS];
+        if (m->text[0] && m->box != box_state(m) + 1) box_put(m);
+    }
+}
+static void box_seen(int kind, int c, uint32_t node)
+{
+    if (kind == CONV_DM) { lap_msg_seen(LAP_NET_MESHTASTIC, node, 0); return; }
+    for (int i = 0; i < NCH; i++)
+        if (kind == CONV_ALL || i == c) lap_msg_seen(LAP_NET_MESHTASTIC, 0, (uint8_t)i);
+    if (kind == CONV_ALL)
+        for (int i = 0; i < node_n; i++)
+            if (nodes[i].unread) lap_msg_seen(LAP_NET_MESHTASTIC, nodes[i].num, 0);
+}
+/* A reply typed in MESH's CHAT for this network: sent here, with this app's
+   TX setting. One a poll. */
+static void box_take(void)
+{
+    lap_msg_out_t o;
+    memset(&o, 0, sizeof(o));
+    o.size = sizeof(o);
+    o.tx = cfg.tx_on && rxh > 0 ? 1 : 0;
+    if (lap_msg_take(LAP_NET_MESHTASTIC, &o) != 1) return;
+    if (o.kind == LAP_MSG_OUT_POS) { send_position(MT_BROADCAST, 0); return; }
+    const int before = msg_head;
+    if (o.kind == LAP_MSG_OUT_TEXT && o.text[0])
+        send_text_on(o.peer ? (uint32_t)o.peer : MT_BROADCAST, o.chan < NCH ? o.chan : 0, o.text, 0);
+    if (msg_head != before || !o.text[0]) return;
+    lap_msg_t b;
+    memset(&b, 0, sizeof(b));
+    b.size = sizeof(b);
+    b.version = 1;
+    b.net = LAP_NET_MESHTASTIC;
+    b.flags = LAP_MSG_MINE | (o.peer ? LAP_MSG_DM : 0);
+    b.state = LAP_MSG_FAILED;
+    b.id = o.token;
+    b.peer = o.peer;
+    b.chan = o.chan;
+    snprintf(b.name, sizeof(b.name), "%s", who(cfg.node));
+    snprintf(b.text, sizeof(b.text), "%s", o.text);
+    lap_msg_put(&b);
+    say("MESH reply not sent: %s", cfg.tx_on ? "radio busy" : "TX is off");
+}
+
 static void poll(void)
 {
     static uint32_t gps_ms;
+    static bool xl_up;
+    const bool up = lap_xlate_ready() == 1;
+    if (up && !xl_up) xl_fill_req = true;
+    xl_up = up;
     xl_service();
     if (lap_millis() - gps_ms > 1000) { gps_ms = lap_millis(); gps_update(); }
     save_pump();
@@ -2250,11 +2363,18 @@ static void poll(void)
     }
     if (scan_on) scan_service();
     tx_service();
+    box_take();
+    box_sync();
     if (lap_millis() - nodes_saved_ms > 300000u && node_n) nodes_dirty();
 }
 
 /* ---- background service ------------------------------------------------ */
-static void tick(void) { poll(); }
+static void follow_primary(uint32_t now);
+static void tick(void)
+{
+    poll();
+    follow_primary(lap_millis());
+}
 static void stopped(void)
 {
     rx_close(); nodes_dirty(); save_pump(); loaded = false; svc_on = false;
@@ -2274,6 +2394,14 @@ static void service_update(void)
         lap_service_stop();
         svc_on = false;
     }
+}
+static void follow_primary(uint32_t now)
+{
+    static uint32_t last;
+    if (last && now - last < 3000) return;
+    last = now ? now : 1;
+    primary = read_primary();
+    if (want_background() != lap_service_running()) service_update();
 }
 
 /* ---- OPTIONS ----------------------------------------------------------- */
@@ -3778,8 +3906,10 @@ static const char *conv_title(void)
     else snprintf(t, sizeof(t), "ALL");
     return t;
 }
+static void box_seen(int kind, int c, uint32_t node);
 static void conv_read(void)
 {
+    if (unread) box_seen(conv_kind, conv_ch, conv_node);
     if (conv_kind == CONV_ALL) { memset(unread_ch, 0, sizeof(unread_ch)); for (int i = 0; i < node_n; i++) nodes[i].unread = 0; }
     else if (conv_kind == CONV_CH) unread_ch[conv_ch] = 0;
     else { node_t *n = node_get(conv_node, false); if (n) n->unread = 0; }
@@ -5397,8 +5527,7 @@ static void remove_node(uint32_t num)
     const int i = find_node(num);
     if (i < 0) return;
     node_t *n = &nodes[i];
-    n->has_pos = false;
-    publish(n);                                        /* off the board's MAP */
+    node_put(n, LAP_NODE_FORGET);
     shared_forget(num);
     memmove(&nodes[i], &nodes[i + 1], sizeof(node_t) * (size_t)(node_n - i - 1));
     node_n--;
@@ -5431,11 +5560,11 @@ static void menu_poll(void)
     case MA_XL_FROM: from_open(); break;
     case MA_XL_MORE: more_langs(); break;
     case MA_MOTION: ui.anim = !ui.anim; dirty |= SV_UI; break;
-    case MA_CLEAR: msg_n = msg_head = 0; scroll = 0; memset(reacts, 0, sizeof(reacts)); memset(unread_ch, 0, sizeof(unread_ch));
+    case MA_CLEAR: box_seen(CONV_ALL, 0, 0); msg_n = msg_head = 0; scroll = 0; memset(reacts, 0, sizeof(reacts)); memset(unread_ch, 0, sizeof(unread_ch));
         for (int i = 0; i < node_n; i++) nodes[i].unread = 0;
         unread = 0; say("chat cleared"); break;
     case MA_CLEAR_NODES:
-        for (int i = 0; i < node_n; i++) { nodes[i].has_pos = false; publish(&nodes[i]); }
+        for (int i = 0; i < node_n; i++) node_put(&nodes[i], LAP_NODE_FORGET);
         node_n = 0; air_n = air_head = 0; hist_n = 0; memset(shared, 0, sizeof(shared)); node_open = false;
         dirty |= SV_NODES; say("node list cleared"); break;
     case MA_CLOSE: lap_exit(); break;
@@ -5670,13 +5799,7 @@ static void draw(void)
     now_ms = lap_millis();
     if (radio < 0 && !(lap_frame() % 25)) { find_radio(); rx_open(); }
     if (!lap_service_running()) poll();   /* the tick does it while a service runs */
-    /* A refused start (an old copy still stopping, say) is tried again. */
-    static uint32_t svc_try;
-    if (want_background() && !lap_service_running() && now_ms - svc_try > 3000) {
-        svc_try = now_ms;
-        primary = read_primary();
-        service_update();
-    }
+    follow_primary(now_ms);
     handle_dialog();
     menu_poll();
     /* FROM back once the card has said (from_ms is newer than now_ms) */
@@ -6061,7 +6184,7 @@ LAP_ICON_PX("....................", "....................", "...................
             "...aa2..aa.......aa2", "..aa2..aa.........aa", "..aa2..aa.........aa", ".aa2..aa...........a",
             "....................", "....................");
 
-LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.5.1",
+LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.8",
         .author = "LakeShark", .color = LAP_GREEN,
         .icon_art = { "   /\\     ", "  /  \\ ((o", " / /\\ \\/  ", "/_/  \\_/\\_", "  ~ ~ ~ ~ ", "          " },
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_SERVICE,

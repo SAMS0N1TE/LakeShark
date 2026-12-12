@@ -194,7 +194,7 @@ static long l_size[2];              /* the GPX's and the CSV's bytes */
 static int stage;
 static FILE *lf;
 static long l_read, l_total;
-static char l_dir[96], l_stem[WD_REPLAY_NAME];
+static EXT_RAM_BSS_ATTR char l_dir[96], l_stem[WD_REPLAY_NAME];
 static unsigned l_k;                /* track points read (a clock for a track without one) */
 static int c_tc;                    /* the track point the rows have reached */
 static uint32_t c_last;
@@ -399,7 +399,7 @@ static bool restart_session(void)
     return ok;
 }
 
-static char l_why[64];
+static EXT_RAM_BSS_ATTR char l_why[64];
 
 static void load_fail(const char *why)
 {
@@ -463,7 +463,7 @@ static int64_t now_us(void)
    responsive) or a cap, whichever first. */
 static void load_step(uint32_t real)
 {
-    static char line[LINE];
+    static EXT_RAM_BSS_ATTR char line[LINE];
     if (!l_slices++) l_t0 = real;
     const int64_t until = now_us() + 30000;
     for (int n = 0; n < SLICE_LINES * 8 && (n < 16 || now_us() < until); n++) {

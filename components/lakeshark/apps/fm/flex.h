@@ -25,6 +25,7 @@ flex_ctx_t *flex_create(fm_state_t *out, ls_flex_mode_t mode);
 void        flex_destroy(flex_ctx_t *c);
 void        flex_set_mode(flex_ctx_t *c, ls_flex_mode_t mode);
 void        flex_reset(flex_ctx_t *c);
+void        flex_seam(flex_ctx_t *c);
 
 void        flex_process(flex_ctx_t *c, const float *demod, int n);
 

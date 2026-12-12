@@ -1205,6 +1205,12 @@ class TrackedReferenceTests(unittest.TestCase):
     # from the embedded snapshot (see its provenance). Scope exceptions to
     # the naming file so LakeShark references to the same paths remain checked.
     UPSTREAM_ONLY = {
+        # garmin-atemos's own protocol notes, quoted in the signature rows.
+        ('data/sigid/curated.txt', 'docs/radio.md'),
+        ('data/sigid/sigid_pack.txt', 'docs/radio.md'),
+        # The ULS test writes its fixture when run; the reference stops at the '-' of LICENSE.garmin-atemos.
+        ('data/uls/test_uls_lic.py', 'bench/fixtures/uls_fixture.bin'),
+        ('docs/THIRD_PARTY_NOTICES.md', 'components/apps/tui/experiments/LICENSE.garmin'),
         ('components/cartocore/upstream/include/cartocore/places.h', 'docs/places.md'),
         ('components/cartocore/upstream/src/media/tables.h', 'tools/media_tables.py'),
         ('components/cartocore/upstream/src/places/fold_table.h', 'tools/places/fold.py'),

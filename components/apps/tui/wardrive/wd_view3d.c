@@ -545,7 +545,7 @@ typedef struct { float x, z; uint16_t n, k[WD_KINDS]; uint16_t open; } agg_t;
 static EXT_RAM_BSS_ATTR agg_t s_agg[AGG_N * AGG_N];
 typedef struct { int16_t sx, sy; uint16_t n, open; uint8_t kind; } agg_lab_t;
 #define AGG_LABELS 10
-static agg_lab_t s_agg_lab[AGG_LABELS];
+static EXT_RAM_BSS_ATTR agg_lab_t s_agg_lab[AGG_LABELS];
 static int s_nagg_lab;
 static bool s_agg_on;
 

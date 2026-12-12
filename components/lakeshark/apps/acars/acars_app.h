@@ -34,6 +34,8 @@ void acars_app_clear(void);
    be NULL; missing fields are left blank. */
 void acars_app_inject(const char *reg, const char *label, const char *text);
 
+void acars_app_post(const acars_msg_out_t *msg);
+
 size_t acars_flight_from_text(const char *text, char *out, size_t cap);
 
 #ifdef __cplusplus

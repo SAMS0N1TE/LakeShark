@@ -30,6 +30,14 @@ bool party_io_fix(party_fix_t *f)
     return s_fix;
 }
 int party_io_batt(void) { return 50; }
+static int s_mesh;
+static double s_mesh_lat;
+bool party_io_mesh_pos(const char *call, double lat, double lon)
+{
+    (void)lon;
+    if (call && !strcmp(call, "ME")) { s_mesh++; s_mesh_lat = lat; }
+    return true;
+}
 bool party_io_vibe(int ms, int strength) { (void)ms; (void)strength; s_buzz++; return true; }
 bool party_io_vibe_present(void) { return true; }
 int party_io_local_hour(void) { return 12; }
@@ -361,6 +369,22 @@ int main(void)
     drain(0, NULL, NULL);
     party_stop();
     CHECK(!party_running());
+    CHECK(s_mesh == 0);
+
+    pr = party_prof(party_prof_cur());
+    pr->also_mesh = 1;
+    pr->share = PARTY_SHARE_ROUGH;
+    CHECK(party_start());
+    run(200000);
+    CHECK(s_mesh >= 1 && s_mesh_lat != 43.0 && s_mesh_lat > 42.98 && s_mesh_lat < 43.02);
+    pr->share = PARTY_SHARE_EXACT;
+    party_stop();
+    CHECK(party_start());
+    run(200000);
+    CHECK(s_mesh_lat == 43.0);
+    drain(0, NULL, NULL);
+    party_stop();
+    pr->also_mesh = 0;
 
     /* saved, read back as the screen's job reads it, taken in unchanged */
     CHECK(party_prof_save());

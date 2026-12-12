@@ -15,6 +15,7 @@
 #include LS_PACKS_OLD_SRC
 #else
 #include "../../main/ls_packs.c"
+#include "../../components/lakeshark/core/ls_uls.c"
 #endif
 
 /* ---- seams ---- */
@@ -898,5 +899,106 @@ LS_CASE(packs_data_and_lang_refresh_on_wifi_when_the_catalog_is_newer)
     LS_EQ_INT(st.updatable, 0);
     const int k = cat_find("ble-ids");
     LS_CHECK(k >= 0 && !strcmp(s_cat[s_cl][k].idate, "20261201"));
+}
+#endif
+
+#ifdef ULS_FIXTURE
+static uint8_t g_lic[2048];
+static size_t g_lic_n;
+
+static void lic_line(char *out, size_t cap, const char *id, const char *kinds, const char *ext)
+{
+    uint8_t h[32];
+    char x[65];
+    mbedtls_sha256(g_lic, g_lic_n, h, 0);
+    hex(h, x);
+    snprintf(out, cap, "pack %s %s %s %u %s packs/%s%s 20261211\n", id, kinds, BOX_ORL, (unsigned)g_lic_n, x, id, ext);
+}
+
+LS_CASE(packs_lic_rows_are_placed_and_looked_up_by_frequency)
+{
+    char a[400], l[400], all[3000] = "";
+    fresh();
+    FILE *f = fopen(ULS_FIXTURE, "rb");
+    g_lic_n = f ? fread(g_lic, 1, sizeof(g_lic), f) : 0;
+    if (f) fclose(f);
+    LS_CHECK(g_lic_n > 64 && g_lic_n < sizeof(g_lic));
+    cat_line(a, sizeof(a), "lm-us-fl", "P25,AIR", BOX_ORL, GOOD_BODY, "20260101");
+    strcat(all, a);
+    lic_line(l, sizeof(l), "uls-us-fl", "LIC", ".bin");
+    strcat(all, l);
+    static const char *const bad[][3] = {
+        { "uls-us-x1", "LIC", ".txt" },
+        { "uls-us-x2", "LIC,P25", ".bin" },
+        { "uls-us-x3", "LIC,DATA", ".bin" },
+        { "uls-us-x4", "P25,LIC", ".txt" },
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        lic_line(l, sizeof(l), bad[i][0], bad[i][1], bad[i][2]);
+        strcat(all, l);
+    }
+    put("/sdcard/lakeshark/packs/lm-us-fl.txt", GOOD_BODY, strlen(GOOD_BODY));
+    put("/sdcard/lakeshark/packs/uls-us-fl.bin", g_lic, g_lic_n);
+    const int n = load_with(all, true);
+#ifdef LS_PACKS_OLD_SRC
+    int good = 0;
+    for (int i = 0; i < n; i++) {
+        good += !strcmp(s_cat[s_cl][i].id, "lm-us-fl");
+        LS_CHECK(strcmp(s_cat[s_cl][i].id, "uls-us-fl"));
+        LS_CHECK(strcmp(s_cat[s_cl][i].id, "uls-us-x2"));
+    }
+    LS_EQ_INT(good, 1);
+#else
+    LS_EQ_INT(n, 2);
+    LS_EQ_INT(s_ninst, 2);
+    const int k = cat_find("uls-us-fl");
+    LS_CHECK(k >= 0 && s_cat[s_cl][k].kinds == LS_PK_LIC && !(s_cat[s_cl][k].kinds & LS_PK_ALL));
+    ls_pack_region_t r[4];
+    const int nr = ls_packs_catalog_regions(r, 0, 4);
+    int seen = 0;
+    for (int i = 0; i < nr; i++)
+        if (!strcmp(r[i].id, "uls-us-fl")) { seen++; LS_EQ_STR(r[i].cc, "US"); LS_EQ_STR(r[i].sub, "FL"); LS_CHECK(r[i].installed); }
+    LS_EQ_INT(seen, 1);
+    s_lat = 28.54; s_lon = -81.38;
+    s_nhere = choose(s_lat, s_lon);
+    LS_EQ_INT(s_nhere, 2);
+    ls_uls_hit_t h[3];
+    LS_EQ_INT(ls_packs_licensees(851012500, 1500, 120.0f, h, 3), 1);
+    LS_EQ_STR(h[0].call, "WQAA001");
+    LS_EQ_INT(ls_packs_licensees(464500000, 1500, 120.0f, h, 3), 2);
+    LS_CHECK(h[0].km <= h[1].km);
+    LS_EQ_INT(ls_packs_licensees(462562500, 1500, 120.0f, h, 3), 0);
+    s_seen = 0;
+    ls_packs_scan(0xffff, 1e9f, count_cb, NULL);
+    LS_EQ_INT(s_seen, 2);
+    s_have_pos = false;
+    LS_EQ_INT(ls_packs_licensees(851012500, 1500, 120.0f, h, 3), 0);
+    s_have_pos = true;
+    s_nhere = choose(48.85, 2.35);
+    LS_EQ_INT(s_nhere, 0);
+    LS_EQ_INT(ls_packs_licensees(851012500, 1500, 120.0f, h, 3), 0);
+#endif
+}
+#endif
+
+#ifndef LS_PACKS_OLD_SRC
+LS_CASE(packs_here_holds_thirty_overlapping_packs)
+{
+    static char all[30 * 200];
+    static char ids[30][16];
+    char a[400];
+    all[0] = 0;
+    fresh();
+    for (int i = 0; i < 30; i++) {
+        snprintf(ids[i], sizeof(ids[i]), "lm-us-t%02d", i);
+        cat_line(a, sizeof(a), ids[i], "P25", BOX_ORL, GOOD_BODY, "20260101");
+        strcat(all, a);
+        char path[96];
+        snprintf(path, sizeof(path), "/sdcard/lakeshark/packs/%s.txt", ids[i]);
+        put(path, GOOD_BODY, strlen(GOOD_BODY));
+    }
+    LS_EQ_INT(load_with(all, true), 30);
+    LS_EQ_INT(choose(s_lat, s_lon), 30);
+    LS_EQ_INT(choose(48.85, 2.35), 0);
 }
 #endif

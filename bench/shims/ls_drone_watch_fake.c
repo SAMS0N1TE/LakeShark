@@ -69,3 +69,22 @@ bool ls_drone_watch_source_enable(ls_dw_source_t s, bool on)
     return true;
 }
 void ls_drone_watch_foreground(bool on) { (void)on; }
+static ls_drone_watch_notice_fn s_notice;
+static void *s_notice_ctx;
+void ls_drone_watch_notice_hook(ls_drone_watch_notice_fn fn, void *ctx) { s_notice = fn; s_notice_ctx = ctx; }
+bool ls_drone_watch_fake_notice(uint64_t id)
+{
+    if (!s_notice) return false;
+    s_notice(id, false, s_notice_ctx);
+    return true;
+}
+bool ls_drone_watch_read(uint64_t id, ls_drone_watch_entry_t *out)
+{
+    ls_drone_watch_entry_t all[LS_DW_ENTRIES];
+    const bool was = s_on;
+    s_on = true;
+    const unsigned n = ls_drone_watch_fake_entries(all, LS_DW_ENTRIES);
+    s_on = was;
+    for (unsigned i = 0; i < n; i++) if (all[i].id == id) { *out = all[i]; return true; }
+    return false;
+}

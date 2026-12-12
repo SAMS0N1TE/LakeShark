@@ -9,9 +9,9 @@
  * grows: egg, hatchling, sprout, and the full meshling. Stroke it with a
  * finger. It sleeps at night by the board's clock.
  *
- * Uses API 1.1: the mesh, Wi-Fi and BLE reads, lap_mesh_advert, lap_time,
+ * Uses API 2.13: lap_nodes for the board's one node table (MeshCore and
+ * Meshtastic), the mesh, Wi-Fi and BLE reads, lap_mesh_advert, lap_time,
  * lap_touch, lap_tone, lap_haptic; it lives in its own file pet.bin. */
-#define LAP_TARGET_API_1   /* built as API 1.3: runs on 2.18 / 2.19 firmware too */
 #include "lakeshark_app.h"
 #include "lap_canvas.h"
 #include <math.h>
@@ -174,7 +174,9 @@ static char bubble[64];
 static uint32_t bubble_until;
 
 static int page;                       /* 0 the room, 1 the dex */
-static lap_mesh_node_t nodes[12];
+#define NODES_READ 16
+#define NODE_FRESH_S 900u
+static lap_node_t nodes[NODES_READ];
 static lap_wifi_ap_t aps[16];
 static lap_ble_dev_t devs[24];
 static int n_aps;
@@ -222,6 +224,36 @@ static void cheer(float j) { pet.core.joy = fminf(100, pet.core.joy + j); }
 
 /* ---- the radios ----------------------------------------------------------- */
 
+static const char *node_label(const lap_node_t *n, char *buf, size_t cap)
+{
+    if (n->name[0]) return n->name;
+    if (n->short_name[0]) return n->short_name;
+    if (n->net == LAP_NET_MESHCORE) snprintf(buf, cap, "%016llX", (unsigned long long)n->id);
+    else snprintf(buf, cap, "!%08llx", (unsigned long long)n->id);
+    return buf;
+}
+
+static uint32_t node_hash(const lap_node_t *n)
+{
+    char h[24];
+    if (n->net == LAP_NET_MESHCORE) {
+        snprintf(h, sizeof(h), "%016llX", (unsigned long long)n->id);
+        return fnv(h, 16);
+    }
+    snprintf(h, sizeof(h), "MT!%08llx", (unsigned long long)n->id);
+    return fnv(h, strlen(h));
+}
+
+static int read_nodes(void)
+{
+    const int got = lap_nodes(nodes, NODES_READ, sizeof(nodes[0]), 0);
+    int k = 0;
+    for (int i = 0; i < got; i++)
+        if ((nodes[i].net == LAP_NET_MESHCORE || nodes[i].net == LAP_NET_MESHTASTIC) && nodes[i].age_s < NODE_FRESH_S)
+            nodes[k++] = nodes[i];
+    return k;
+}
+
 static void listen(void)
 {
     const uint32_t now = lap_millis();
@@ -239,14 +271,15 @@ static void listen(void)
             lap_tone(1760, 15, 12, LAP_WAVE_SINE);
         }
         last_rx = me.rx_packets;
-        mesh_nodes = lap_mesh_nodes(nodes, 12);
+    }
+    mesh_nodes = read_nodes();
+    {
         int fresh = 0, first = -1;
         for (int i = 0; i < mesh_nodes; i++)
-            if (meet(pet.core.nodes, &pet.core.n_nodes, SEEN_NODES, fnv(nodes[i].id, 16))) { fresh++; if (first < 0) first = i; }
+            if (meet(pet.core.nodes, &pet.core.n_nodes, SEEN_NODES, node_hash(&nodes[i]))) { fresh++; if (first < 0) first = i; }
         if (fresh) {
-            /* One notice for the lot, however many arrived together. */
-            char t[48];
-            if (fresh == 1) snprintf(t, sizeof(t), "NEW NODE: %s", nodes[first].name[0] ? nodes[first].name : nodes[first].id);
+            char t[48], idb[20];
+            if (fresh == 1) snprintf(t, sizeof(t), "NEW NODE: %s", node_label(&nodes[first], idb, sizeof(idb)));
             else snprintf(t, sizeof(t), "MET %d NEW NODES", fresh);
             say(t, 3000);
             diet_add(DIET_MESH, 25u * (uint32_t)fresh);
@@ -258,6 +291,8 @@ static void listen(void)
             static uint32_t buzzed;
             if (!buzzed || now - buzzed > 30000) { buzzed = now ? now : 1; lap_haptic(LAP_HAPTIC_TICK); }
         }
+    }
+    if (mesh_up) {
         const uint32_t seq = lap_mesh_seq();
         if (seq != msg_seq) {
             msg_seq = seq;
@@ -931,13 +966,21 @@ static int dex_stats(int x, int y, int w)
 static int dex_heard(int x, int y, int w, int last)
 {
     char t[80];
-    lap_put_str(x, y++, mesh_up ? "HEARD ON THE MESH" : "THE MESH IS OFF: START IT IN MESH", mesh_up ? A(HUE_MESH) : A(LAP_WHITE));
+    const bool heard = mesh_up || mesh_nodes;
+    lap_put_str(x, y++, heard ? "HEARD ON THE MESH" : "THE MESH IS OFF: START IT IN MESH", heard ? A(HUE_MESH) : A(LAP_WHITE));
     const int nw = w - 22 > 16 ? 16 : w - 22 < 6 ? 6 : w - 22;
     for (int i = 0; i < mesh_nodes && y < last - 3; i++, y++) {
-        snprintf(t, sizeof(t), "%-*.*s", nw, nw, nodes[i].name[0] ? nodes[i].name : nodes[i].id);
-        lap_put_str(x, y, t, A(LAP_GREEN));
-        ticks(x + nw + 1, y, nodes[i].rssi, HUE_MESH);
-        snprintf(t, sizeof(t), "%4.0f %4lus", (double)nodes[i].rssi, (unsigned long)nodes[i].heard_s);
+        const lap_node_t *n = &nodes[i];
+        const bool mc = n->net == LAP_NET_MESHCORE;
+        char idb[20];
+        lap_put_str(x, y, mc ? "MC" : "MT", mc ? A(HUE_MESH) : A(LAP_GREEN | LAP_BRIGHT));
+        snprintf(t, sizeof(t), "%-*.*s", nw - 3, nw - 3, node_label(n, idb, sizeof(idb)));
+        lap_put_str(x + 3, y, t, A(LAP_GREEN));
+        const bool sig = n->rssi_tenths != INT16_MIN;
+        const float rssi = sig ? n->rssi_tenths / 10.0f : -120.0f;
+        if (sig) ticks(x + nw + 1, y, rssi, HUE_MESH);
+        if (sig) snprintf(t, sizeof(t), "%4.0f %4lus", (double)rssi, (unsigned long)n->age_s);
+        else snprintf(t, sizeof(t), "   - %4lus", (unsigned long)n->age_s);
         lap_put_str(x + nw + 8, y, t, A(LAP_WHITE));
     }
     y++;
@@ -1244,7 +1287,7 @@ LAP_ICON_PX(
     "......77f77777......",
     ".........77.........");
 
-LAP_APP(.id = "meshling", .name = "MESHLING", .sub = "radio pet", .version = "1.3.1",
+LAP_APP(.id = "meshling", .name = "MESHLING", .sub = "radio pet", .version = "1.4",
         .author = "LakeShark", .color = LAP_CYAN,
         .icon_art = { "  o    o  ", "   \\  /   ", " .------. ", " | o  o | ", " |  \\/  | ", " '------' " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

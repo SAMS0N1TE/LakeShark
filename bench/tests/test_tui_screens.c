@@ -587,13 +587,13 @@ const ls_tui_screen_t ls_scr_gps = { .name = "GPS", .draw=rec_gps_draw, .key=rec
 extern const ls_tui_screen_t ls_scr_falls, ls_scr_settings, ls_scr_diag, ls_scr_rec,
                              ls_scr_home, ls_scr_fm, ls_scr_adsb, ls_scr_labs, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf,
                              ls_scr_notes, ls_scr_compass, ls_scr_experiments, ls_scr_terminal,
-                             ls_scr_update;
+                             ls_scr_update, ls_scr_lorasniff, ls_scr_zigbee;
 
 static const ls_tui_screen_t *const SCREENS[] = {
     &ls_scr_settings, &ls_scr_diag, &ls_scr_rec, &ls_scr_home,
     &ls_scr_fm, &ls_scr_adsb, &ls_scr_labs, &ls_scr_journal, &ls_scr_subghz, &ls_scr_mixrf,
     &ls_scr_notes, &ls_scr_compass, &ls_scr_experiments, &ls_scr_terminal,
-    &ls_scr_update,
+    &ls_scr_update, &ls_scr_lorasniff, &ls_scr_zigbee,
 };
 
 LS_CASE(terminal_down_preserves_live_draft_and_history_restores_it)
@@ -1490,6 +1490,118 @@ LS_CASE(calibration_guide_stays_inside_portrait_landscape_and_split_panes)
         LS_CHECK_MSG(escaped(PANES[p])==0,"calibration step %d escaped %dx%d",step,PANES[p].w,PANES[p].h);
         ls_scr_labs.leave();
     }
+}
+
+static bool grid_has(const char *needle)
+{
+    int c, r;
+    return find_text(needle, &c, &r);
+}
+
+LS_CASE(lora_sniff_lists_names_and_opens_a_packet_on_the_sx1262)
+{
+    extern bool lssim_field_packet(const uint8_t *data, int len, float rssi, float snr);
+    for (int p = 0; p < N_PANES; p++) {
+        ls_scr_lorasniff.enter();
+        uint8_t mt[24] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0x56, 0x34, 0x12, 1, 2, 3, 4, 0x63, 0x08, 0, 0 };
+        LS_CHECK(lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
+        const bool big = PANES[p].w >= 24 && PANES[p].h >= 14;
+        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff list escaped %dx%d", PANES[p].w, PANES[p].h);
+        LS_CHECK_MSG(!big || grid_has("!12345678"), "sniff list names no Meshtastic sender on %dx%d", PANES[p].w, PANES[p].h);
+        LS_CHECK(ls_scr_lorasniff.key(LS_TK_ENTER, 0));
+        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff detail escaped %dx%d", PANES[p].w, PANES[p].h);
+        LS_CHECK_MSG(!big || (grid_has("FROM") && grid_has("everyone")), "sniff detail lacks its fields on %dx%d", PANES[p].w, PANES[p].h);
+        LS_CHECK(ls_scr_lorasniff.key(LS_TK_ESC, 0));
+        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        LS_CHECK_MSG(!big || grid_has("nothing passes the filter"), "LORAWAN filter still shows a Meshtastic packet on %dx%d", PANES[p].w, PANES[p].h);
+        for (int i = 0; i < 3; i++) ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        ls_scr_lorasniff.leave();
+        LS_CHECK(!lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
+    }
+}
+
+LS_CASE(zigbee_alone_says_it_needs_the_lr2021_and_stays_inside)
+{
+    for (int p = 0; p < N_PANES; p++) {
+        ls_scr_zigbee.enter();
+        fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
+        LS_CHECK_MSG(escaped(PANES[p]) == 0, "zigbee escaped %dx%d", PANES[p].w, PANES[p].h);
+        LS_CHECK_MSG(PANES[p].w < 24 || PANES[p].h < 14 || grid_has("LR2021"), "zigbee does not say what it needs on %dx%d", PANES[p].w, PANES[p].h);
+        ls_scr_zigbee.key(LS_TK_ENTER, 0);
+        ls_scr_zigbee.key(LS_TK_CHAR, 'w');
+        fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
+        LS_CHECK(escaped(PANES[p]) == 0);
+        ls_scr_zigbee.leave();
+    }
+}
+
+LS_CASE(drones_log_keeps_links_after_they_fade_and_takes_alerts_while_closed)
+{
+    extern const ls_tui_screen_t ls_scr_drones;
+    extern bool ls_drone_watch_fake_notice(uint64_t id);
+    extern bool ls_drone_watch_enable(bool on);
+    const tui_rect p = tui_rect_make(0, 0, 52, 70);
+    ls_scr_drones.enter();
+    ls_shim_time_advance(300000);
+    fresh(); draw_pane(&ls_scr_drones, p);
+    LS_CHECK(ls_scr_drones.key(LS_TK_CHAR, '5'));
+    fresh(); draw_pane(&ls_scr_drones, p);
+    LS_CHECK_MSG(grid_has("CONTACT LOG 4"), "the log does not hold the four links heard");
+    LS_CHECK(escaped(p) == 0);
+    ls_drone_watch_enable(false);
+    ls_shim_time_advance(300000);
+    fresh(); draw_pane(&ls_scr_drones, p);
+    LS_CHECK_MSG(grid_has("CONTACT LOG 4"), "links left the log when they faded");
+    LS_CHECK(ls_scr_drones.key(LS_TK_CHAR, 'c'));
+    fresh(); draw_pane(&ls_scr_drones, p);
+    LS_CHECK(grid_has("No contacts yet."));
+    ls_scr_drones.leave();
+    LS_CHECK(ls_drone_watch_fake_notice(103));
+    ls_scr_drones.enter();
+    ls_drone_watch_enable(false);
+    ls_shim_time_advance(300000);
+    fresh(); draw_pane(&ls_scr_drones, p);
+    LS_CHECK_MSG(grid_has("CONTACT LOG 1"), "an alert heard while closed did not reach the log");
+    ls_scr_drones.key(LS_TK_CHAR, 'c');
+    ls_scr_drones.key(LS_TK_CHAR, '1');
+    ls_scr_drones.leave();
+}
+
+LS_CASE(adsb_flight_log_keeps_aircraft_after_they_leave_the_list)
+{
+    seed_adsb();
+    for (int s = 0; s < 6; s++) {
+        adsb_aircraft_t *a = (adsb_aircraft_t *)adsb_state_get(s);
+        a->last_seen_us = esp_timer_get_time();
+        a->altitude = 31000 + s * 100;
+        a->altitude_valid = true;
+    }
+    snprintf(((adsb_aircraft_t *)adsb_state_get(0))->callsign, 9, "AAL1234 ");
+    const tui_rect p = tui_rect_make(0, 0, 52, 70);
+    ls_scr_adsb.enter();
+    ls_shim_time_advance(600000);
+    fresh(); draw_pane(&ls_scr_adsb, p);
+    LS_CHECK(ls_scr_adsb.key(LS_TK_CHAR, 'l'));
+    fresh(); draw_pane(&ls_scr_adsb, p);
+    LS_CHECK_MSG(grid_has("FLIGHT LOG 6"), "the flight log does not hold the six aircraft heard");
+    LS_CHECK_MSG(grid_has("AAL1234"), "the flight log lost the callsign");
+    LS_CHECK(escaped(p) == 0);
+    adsb_state_init();
+    ls_shim_time_advance(600000);
+    fresh(); draw_pane(&ls_scr_adsb, p);
+    LS_CHECK_MSG(grid_has("FLIGHT LOG 6"), "aircraft left the flight log when they aged out");
+    LS_CHECK(ls_scr_adsb.key(LS_TK_CHAR, 'c'));
+    fresh(); draw_pane(&ls_scr_adsb, p);
+    LS_CHECK(grid_has("No flights yet."));
+    LS_CHECK(ls_scr_adsb.key(LS_TK_CHAR, 'l'));
+    fresh(); draw_pane(&ls_scr_adsb, p);
+    LS_CHECK(!grid_has("FLIGHT LOG"));
+    ls_scr_adsb.leave();
 }
 
 /* One row of the grid as a string, so an assertion can name what should be on

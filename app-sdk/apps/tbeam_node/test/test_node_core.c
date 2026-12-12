@@ -66,6 +66,15 @@ static void test_hi_st(void)
     CHECK(line("PONG 98765", &ev) == NL_PONG && N.pong_ms == 98765);
     CHECK(line("OK survey 450 470", &ev) == NL_OK && N.job_id == NODE_JOB_SURVEY);
     CHECK(line("JOB survey done", &ev) == NL_JOB && N.job_id == NODE_JOB_IDLE);
+    CHECK(line("OK mesh MediumFast 913.1250 sf9 bw250 cr5 sync=2B pre=16", &ev) == NL_OK && N.job_id == NODE_JOB_MESH);
+    CHECK(!strcmp(node_job_name(N.job_id), "mesh"));
+    CHECK(line("OK stop", &ev) == NL_OK && N.job_id == NODE_JOB_IDLE);
+    CHECK(line("OK mesh arm -9 pa=40.0 by=link", &ev) == NL_OK && N.job_id == NODE_JOB_IDLE);
+    CHECK(line("OK mesh disarm", &ev) == NL_OK && N.job_id == NODE_JOB_IDLE);
+    CHECK(line("ST up=5 job=mesh wd=0 bat=4.00 pa=40.0 heap=1 psram=1 gps=0,0 ev=1", &ev) == NL_ST && N.job_id == NODE_JOB_MESH);
+    CHECK(line("OK mesh arm 5 pa=40.0 by=link", &ev) == NL_OK && N.job_id == NODE_JOB_MESH);
+    CHECK(line("OK mtx 3 40", &ev) == NL_OK && N.job_id == NODE_JOB_MESH);
+    CHECK(line("JOB mesh done", &ev) == NL_JOB && N.job_id == NODE_JOB_IDLE);
     CHECK(line("OK wd on", &ev) == NL_OK && N.wd_on);
     CHECK(line("ER survey span crosses the LF/HF split", &ev) == NL_ER && !strcmp(N.last_er, "survey span crosses the LF/HF split"));
     CHECK(line("XX something new", &ev) == NL_OTHER);
