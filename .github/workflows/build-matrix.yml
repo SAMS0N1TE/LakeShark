@@ -20,6 +20,9 @@ jobs:
           - name: p4-nano-nobt
             idf_version: v5.4.3
             defaults: boards/nano_headless_nobt.defaults
+          - name: p4-module-devkit
+            idf_version: v5.5.4
+            defaults: boards/nano_headless_ble.defaults;boards/nano_c6.defaults;boards/nano_dsi.defaults;boards/p4_module_devkit.defaults
           - name: t-display-p4
             idf_version: v5.5.4
             defaults: boards/t_display_p4.defaults

@@ -1,0 +1,38 @@
+# Waveshare ESP32-P4-Module-DEV-KIT: the ESP32-P4-Module (ESP32-P4NRW32X,
+# ESP32-C6, 16 MB flash) on a Raspberry-Pi-sized carrier. Layer it last:
+#   sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/nano_c6.defaults;
+#   boards/nano_dsi.defaults;boards/p4_module_devkit.defaults
+#
+# It runs the NANO profile. From Waveshare's carrier schematic
+# (ESP32-P4-Module-DEV-KIT.pdf, 2025-03-24) and module schematic (V1.1),
+# every pin LakeShark uses matches the NANO:
+#   TF card 43/44/39-42, LDO channel 4, power switch GPIO45
+#   ES8311 at 0x18 on SDA7/SCL8, I2S 13/12/10/9/11, NS4150B enable GPIO53
+#   C6 on SDIO 18/19/14-17, CHIP_PU GPIO54
+#   IP101GRI: RMII as the IDF P4 defaults, MDC31 MDIO52, reset GPIO51,
+#     50 MHz REF_CLK from the PHY into GPIO50
+#   CH343P on UART0 (GPIO37/38), BOOT on GPIO35
+# Waveshare ships one BSP (esp32_p4_platform) and one firmware for both
+# boards. The board in hand is P4 rev v1.3, so no p4_rev3.defaults; a rev 3
+# board would add it as the NANO-DB does.
+#
+# Differences, none of which needs a pin here:
+# - Four USB-A sockets in two stacks. An FSUSB42 switch sends the P4's
+#   high-speed port to ONE socket wired straight to the P4 (jumper on HOST)
+#   or to a CH334F hub feeding the other three (jumper on DEVICE).
+#   LakeShark's USB host expects the dongle alone on the root port and is
+#   built without hub support: use HOST and the direct socket, which is the
+#   LOWER socket of the stack next to the RJ45 jack (rightmost, bottom, with
+#   the ports facing away from you). Verified 2026-12-06 with an RTL-SDR
+#   Blog V3: it streamed there, and in a hub socket the boot log read
+#   "nothing attached to the host port".
+# - The onboard microphone is analog into the ES8311 ADC. There is no ES7210,
+#   which the Waveshare-BSP capture path needs, so the mic stays off as on the
+#   NANO (LS_BOARD_NO_MIC).
+# - A second USB-C on GPIO24/25 is the P4's USB Serial/JTAG: it flashes, but
+#   the LakeShark console is on the CH343 port.
+# - A 2x20 Pi-style header instead of the NANO's two 2x13.
+#
+# USB-A VBUS: the DIO7003 load switch has EN pulled to 5V (R25; R26 NC), with
+# no GPIO on it. GPIO46, the older NANO's switch, is a free header pin here.
+CONFIG_LS_VBUS_EN_GPIO=-1
