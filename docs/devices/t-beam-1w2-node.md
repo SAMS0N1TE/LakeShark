@@ -7,7 +7,8 @@
 
 <p align="center">
   <strong>ESP32-S3 · LR2021 · 1 W PA · 1.3" OLED · GPS · SD card · 16 MB flash</strong><br>
-  A pocket radio node with its own menus and apps on the SD card. Use it on its own, or pair it with a T-Display-P4 over Bluetooth.
+  A pocket radio node with its own menus and apps on the SD card. Use it on its own, or pair it with a T-Display-P4 over Bluetooth.<br>
+  Experimental: included with LakeShark 3.5.0, not field-tested yet.
 </p>
 
 <p align="center">
@@ -25,8 +26,8 @@
     <tr><th>Board</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LILYGO T-Beam 1W2</strong> (ESP32-S3 + LR2021)</td><td>LakeShark Node NODE_VERSION_TBD</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode">Flash</a></td></tr>
-    <tr><td><strong>SD card apps</strong></td><td>Apps bundle NODE_VERSION_TBD</td><td>Copy its <code>apps</code> folder to the card</td></tr>
+    <tr><td><strong>LILYGO T-Beam 1W2</strong> (ESP32-S3 + LR2021)</td><td>LakeShark Node 0.11.0 (experimental)</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode">Flash</a></td></tr>
+    <tr><td><strong>SD card apps</strong></td><td>Apps bundle 0.11.0</td><td><a href="https://terminalbay.com/fw/lakeshark-node-tbeam1w2-0.11.0/lakeshark-node-apps-0.11.0.zip">Download</a>, then copy its <code>apps</code> folder to the card</td></tr>
   </tbody>
 </table>
 
@@ -99,8 +100,7 @@ Apps live on the card, not in the firmware. They load once at boot and stay load
 ## Build and write apps
 
 - Firmware: its own ESP-IDF 5.5.4 project in [`node/tbeam1w2`](../../node/tbeam1w2). The link protocol is in [PROTOCOL.md](../../node/tbeam1w2/PROTOCOL.md).
-- Native apps: C against the node SDK, built to one `.elf` file with `sdk/napp.py`, and sent over USB or copied to `/apps` on the card. See [SDK.md](../../node/tbeam1w2/SDK.md).
-- Text apps: a `.nap` file of rows, each a list of node commands with waits, loops and stick prompts. See [APPS.md](../../node/tbeam1w2/APPS.md).
-- Optional stick and keys: [JOYSTICK.md](../../node/tbeam1w2/JOYSTICK.md).
+- Native apps: C against the node SDK, built to one `.elf` file with `sdk/napp.py`, and sent over USB or copied to `/apps` on the card.
+- Text apps: a `.nap` file of rows, each a list of node commands with waits, loops and stick prompts.
 
 SD apps load with Espressif's [elf_loader](https://github.com/espressif/esp-iot-solution/tree/master/components/elf_loader) (Apache-2.0).
