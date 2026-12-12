@@ -8,6 +8,7 @@
 #include "ls_fetch.h"
 #include <sys/stat.h>
 #include "ble_link.h"
+#include "ls_flash_task.h"
 #include "ls_task_reap.h"
 #include "tui/ls_action.h"
 #include "tui/ls_value.h"
@@ -38,6 +39,18 @@
 /* The image the firmware carries in its own storage partition
    (CONFIG_LS_C6_IMAGE_IN_STORAGE), used when the card holds none. */
 #define C6_STORAGE_PATH "/spiffs/c6/ls_c6_net.bin"
+/* SPIFFS turns the flash cache off for reads and writes. Use cache-safe DRAM
+   on boards whose file workers can read or remove the storage copy. */
+static BaseType_t create_file_worker(TaskFunction_t fn, const char *name, uint32_t stack_bytes,
+                                     UBaseType_t priority)
+{
+#if CONFIG_LS_C6_IMAGE_IN_STORAGE
+    return ls_flash_task_create(fn, name, stack_bytes, NULL, priority, NULL, tskNO_AFFINITY);
+#else
+    return xTaskCreateWithCaps(fn, name, stack_bytes, NULL, priority, NULL,
+                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+}
 
 static bool s_busy, s_latched, s_auto, s_restart_after;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -303,9 +316,8 @@ static ls_act_status_t start(const char *path, bool force, bool probe, bool rest
     ls_c6_result_t r = {.stage = LS_C6_VALIDATE};
     snprintf(r.message, sizeof(r.message), "Reading SD image; validating before C6 writes");
     report(NULL, &r);
-    if (xTaskCreateWithCaps(worker, "c6_update", 6144, NULL, 3, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        preflight_failure("Cannot allocate PSRAM worker");
+    if (create_file_worker(worker, "c6_update", 6144, 3) != pdPASS) {
+        preflight_failure("Cannot allocate the C6 update worker");
         ls_ota_c6_release();
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return LS_ACT_FAILED;
@@ -470,8 +482,7 @@ static ls_act_status_t auto_start(void)
 #else
     if (s_busy || s_auto || __atomic_load_n(&s_latched, __ATOMIC_ACQUIRE)) return LS_ACT_BUSY;
     s_auto = true;
-    if (xTaskCreateWithCaps(auto_worker, "c6_auto", 12288, NULL, 3, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    if (create_file_worker(auto_worker, "c6_auto", 12288, 3) != pdPASS) {
         s_auto = false;
         return LS_ACT_FAILED;
     }
@@ -560,8 +571,7 @@ out:
 static void boot_check_start(void)
 {
     ls_notify_add_probe(c6_notice);
-    if (xTaskCreateWithCaps(boot_worker, "c6_boot", 6144, NULL, 2, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+    if (create_file_worker(boot_worker, "c6_boot", 6144, 2) != pdPASS)
         ESP_LOGW("c6", "boot check: no memory for its task");
 }
 #endif
