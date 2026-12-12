@@ -1,0 +1,36 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../screenshots/devices/lcd-paper-20261211.png">
+    <img src="../screenshots/devices/lcd-ink-20261211.png" width="400" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3">
+  </picture>
+</p>
+
+<h1 align="center">Waveshare Touch-LCD-4.3, Touch-LCD-4B, Smart 86 Box</h1>
+
+<p align="center">
+  <strong>4.3" 480 x 800 touch · ESP32-P4 · 32 MB flash</strong><br>
+  The first LakeShark touch screens. Firmware 2.16.4 stays in the installer.
+</p>
+
+<p align="center">
+  <strong><a href="https://terminalbay.com/?m=lakeshark&board=lcd43">Flash in browser</a></strong>
+  &nbsp;·&nbsp;
+  <a href="https://terminalbay.com/?m=wiki#lcd43/LCD43_FIRST_FLASH">First flash guide</a>
+  &nbsp;·&nbsp;
+  <a href="../../README.md">Back to LakeShark</a>
+</p>
+
+## Firmware
+
+<table align="center">
+  <thead>
+    <tr><th>Board</th><th>Use</th><th>Firmware</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Waveshare Touch-LCD-4.3, Touch-LCD-4B, Smart 86 Box</strong></td><td>Touch screen</td><td>Up to 2.16.4, no longer updated</td></tr>
+  </tbody>
+</table>
+
+New features go to the boards on the [main page](../../README.md#supported-devices). For a large touch screen, see the [Touch-LCD-7B](waveshare-lcd-7b.md).
+
+- [Quick start](../LCD43_QUICKSTART.md) · [First flash](../LCD43_FIRST_FLASH.md) · [Release notes](../LCD43_RELEASE_NOTES.md) · [Troubleshooting](../LCD43_TROUBLESHOOTING.md)

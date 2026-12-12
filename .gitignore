@@ -58,6 +58,7 @@ serial*.txt
 !/docs/DRONES.md
 !/docs/REPLAY_AND_AIRCRAFT.md
 !/docs/screenshots/
+!/docs/devices/
 !/docs/apps/
 /tools/*
 !/tools/freqs/
