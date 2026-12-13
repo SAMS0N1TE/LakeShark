@@ -2429,7 +2429,11 @@ static esp_err_t recalibrate_front_end(unsigned attempt)
         const lr20xx_rx_path_t path = lr20xx_path_for_hz(ms.freq_hz);
         const uint16_t w = lr20xx_calib_fe_word(ms.freq_hz, path);
         const uint16_t words[3] = { w, (uint16_t)(w + 1), (uint16_t)(w > 1 ? w - 1 : w) };
-        err = step_ok(lr20xx_calib_fe(words), "CalibFE");
+        err = lr20xx_calib_fe(words);
+        /* BUSY covers all three calibrations. Give them three command
+           budgets before the normal GetStatus check. */
+        if (err == ESP_OK && !ls_lora_hw_wait_not_busy(60)) err = ESP_ERR_TIMEOUT;
+        err = step_ok(err, "CalibFE");
         if (err == ESP_OK) err = step_ok(lr20xx_set_rf_frequency(ms.freq_hz), "SetRfFrequency");
         if (err == ESP_OK) err = step_ok(lr20xx_set_rx_path(path, (uint8_t)ms.boost), "SetRxPath");
     }

@@ -180,6 +180,7 @@ bool rec_active(void);
 void rec_arm(void);
 /**/
 void rec_arm_request(void);
+void rec_arm_capture_card(void);
 void rec_disarm(void);
 
 /**/

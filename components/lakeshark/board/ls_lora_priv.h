@@ -45,6 +45,7 @@ typedef struct {
     esp_err_t (*ook_send)(const uint8_t *chips, size_t len, uint32_t chip_bps);
     /* An unmodulated carrier until cw_end; NULL where there is none. The
        dispatcher has checked band and power (ls_lora_cw_allowed). */
+    esp_err_t (*ook_edges)(uint32_t hz, int dbm, const int32_t *edges, size_t count);
     esp_err_t (*cw_begin)(uint32_t hz, int dbm);
     esp_err_t (*cw_end)(void);
     esp_err_t (*fsk_receive)(void);

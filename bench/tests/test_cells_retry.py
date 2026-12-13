@@ -7,12 +7,17 @@ root = Path(__file__).resolve().parents[2]
 out = Path(sys.argv[2]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 (out / 'maps/cells').mkdir(parents=True, exist_ok=True)
+(out / 'maps/world/cells').mkdir(parents=True, exist_ok=True)
 source = (root / 'components/apps/tui/ls_cells_worker.h').read_text()
 header = (root / 'components/apps/tui/ls_cells.h').read_text()
 types = header[header.index('#define LS_CELLS_HITS'):header.index('#if LS_CARTOCORE_AVAILABLE')]
 public = source[source.index('static EXT_RAM_BSS_ATTR struct {'):source.index('static EXT_RAM_BSS_ATTR struct {\n    cc_places')]
 progress = source[source.index('static EXT_RAM_BSS_ATTR uint8_t cells_credited'):source.index('static uint32_t cells_u32(')]
 metadata = source[source.index('static void cells_metadata_activate('):source.index('/* Transport-neutral')]
+service = (root / 'components/apps/tui/ls_cells_world_service.h').read_text()
+jobs = service[service.index('typedef struct {'):service.index('} ls_cells_world_jobs;') + len('} ls_cells_world_jobs;')]
+fetch_start = source.index('static bool cells_world_fetch(')
+world_fetch = source[fetch_start:source.index('\n}', fetch_start) + 2]
 transfer = source[source.index('/* Failure records survive'):source.index('static void cells_config_save(')]
 dispatch = source[source.index('static void cells_step('):source.index('static void cells_service(')]
 
@@ -37,6 +42,7 @@ code = r'''
 #include "ls_carto_digest.h"
 #define EXT_RAM_BSS_ATTR
 #define CELLS_ROOT "maps/"
+#define CELLS_WORLD "world/"
 #define CELLS_BITS 8192
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
@@ -63,7 +69,7 @@ typedef struct { int event_id;const char *header_key,*header_value; } esp_http_c
 #define esp_crt_bundle_attach NULL
 typedef struct {
     const char *url;int timeout_ms;void *crt_bundle_attach;int buffer_size,buffer_size_tx;
-    esp_err_t (*event_handler)(esp_http_client_event_t *);bool keep_alive_enable;
+    esp_err_t (*event_handler)(esp_http_client_event_t *);bool keep_alive_enable;const char *user_agent;
 } esp_http_client_config_t;
 static esp_err_t (*on_header)(esp_http_client_event_t *);
 static void *esp_http_client_init(const esp_http_client_config_t *cfg) { on_header=cfg->event_handler;return (void*)1; }
@@ -84,26 +90,26 @@ static bool esp_http_client_is_complete_data_received(void *h) { (void)h;return 
 static void esp_http_client_close(void *h) { (void)h; }
 static void esp_http_client_cleanup(void *h) { (void)h; }
 static const char *esp_err_to_name(int e) { (void)e;return "timeout"; }
-''' + types + public + r'''
+''' + types + jobs + public + r'''
 static struct {
     char server[256],path[256],queue_name[64];
     uint8_t queued[CELLS_BITS],scratch[CELLS_BITS],buf[65536];
     uint64_t queue_total,queue_done,queue_partial;unsigned queue_key,next_cell,serial,picked,radius,hint_attempts;
     uint32_t progress_revision;
-    bool initialized,queue_loaded,catalog_refresh,states_refresh,preview_active,query_pending,base_open,direct,progress_loaded;
+    bool initialized,queue_loaded,base_only,catalog_refresh,states_refresh,preview_active,query_pending,base_open,direct,progress_loaded;
     int catalog;struct { char iso2[3]; } shard;
     int64_t queue_wait_until,catalog_auto_at;
 } cw;
 ''' + progress + r'''
 static struct { bool active;int64_t last_us; } upload;
 static struct { uint32_t bytes;uint8_t sha[32]; } cells_outlines;
-static bool cells_outlines_pending;
+static bool cells_outlines_pending, world_refresh_wanted, cells_want_world;
 static char cells_token[1];
 static void cells_message(const char *s) { snprintf(cells_work.message,sizeof(cells_work.message),"%s",s); }
 static FILE *cells_fopen(const char *p,const char *m) { return fopen(p,m); }
 static bool cells_safe_asset(const char *s) { (void)s;return true; }
 static bool cells_id_allowed(uint32_t id) { (void)id;return true; }
-static bool cells_parts(uint32_t id,uint32_t *bytes,uint32_t *count) { (void)id;*bytes=part_bytes;*count=2;return true; }
+static bool cells_parts_in(bool world,uint32_t id,uint32_t *bytes,uint32_t *count) { (void)world;(void)id;*bytes=part_bytes;*count=2;return true; }
 static bool cells_matches(const char *p,uint64_t n,const uint8_t *s) { (void)p;(void)n;(void)s;return false; }
 static bool cells_hash(const char *p,const uint8_t *s,uint64_t n) { (void)p;(void)s;(void)n;return hash_ok; }
 static bool cells_asset_valid(const char *p,const char *r) { (void)p;(void)r;return format_ok; }
@@ -120,14 +126,16 @@ static void cells_queue_step(void) {}
 static void cells_config_save(void) {}
 static bool cells_url_valid(const char *s) { (void)s;return true; }
 static bool cells_catalog(void) { return true; }
+static bool world_catalog(void) { return true; }
 static bool cells_states_parse(const char *p,bool a) { (void)p;(void)a;return true; }
 static bool cells_outlines_needed(void) { return cells_outlines.bytes!=0; }
 static bool cells_attach(const char *s) { (void)s;return true; }
 static bool cells_delete(uint32_t k) { (void)k;return true; }
 static void cells_state_command(unsigned a,uint32_t k) { (void)a;(void)k; }
-static bool cells_record(uint32_t k,const char *n,const uint8_t *b,bool q) { (void)k;(void)n;(void)b;(void)q;return true; }
-static bool cells_record_read(const char *p,uint8_t *b,char *n,bool *q) { (void)p;(void)b;*n=0;*q=true;return true; }
-''' + metadata + dispatch + r'''
+static bool cells_record_flags(uint32_t k,const char *n,const uint8_t *b,unsigned flags) { (void)k;(void)n;(void)b;(void)flags;return true; }
+static bool cells_record(uint32_t k,const char *n,const uint8_t *b,bool q) { return cells_record_flags(k,n,b,q?CELLS_QUEUED:0); }
+static bool cells_record_read_flags(const char *p,uint8_t *b,char *n,bool *q,bool *base) { (void)p;(void)b;*n=0;*q=true;*base=false;return true; }
+''' + world_fetch + metadata + dispatch + r'''
 static const char *asset="cells/states.json";
 static bool start(void) { return cells_download(7,asset,asset,0,NULL); }
 static void reset(void) {

@@ -32,6 +32,7 @@ void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
     if (ch) *ch = 17;
 }
 void ls_tui_invalidate(void) { }
+void ls_tui_pointer_overlay(int col, int row) { (void)col; (void)row; }
 int ls_tui_corner_pad(int row) { (void)row; return 0; }
 bool ls_tui_cutout(tui_rect *cells) { if (cells) *cells = tui_rect_make(0, 0, 0, 0); return false; }
 static const ls_tui_theme_t *s_active;

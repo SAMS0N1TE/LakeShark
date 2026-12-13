@@ -264,6 +264,28 @@ LS_CASE(a_receiver_asks_for_the_dongle_the_picker_shows)
     LS_CHECK(ls_rsel_sdr_endpoint(LS_RSEL_FM) == NULL);
 }
 
+/* An app's saved gain is per radio: the RTL keeps the key it always had,
+   the HackRF has its own (an RTL's 3.6 dB made the HackRF deaf at 6 dB). */
+LS_CASE(saved_gains_are_kept_per_radio)
+{
+    fresh(true, true, 1);
+    LS_EQ_STR(ls_rsel_gain_field("P25"), "gain");           /* the RTL first */
+    ls_rsel_set(LS_RSEL_P25, LS_RSEL_SDR_HACKRF);
+    LS_EQ_STR(ls_rsel_gain_field("P25"), "gainh");
+    LS_EQ_STR(ls_rsel_gain_field("ADS-B"), "gain");
+    board(false, true, 1);                                  /* HackRF only */
+    LS_EQ_STR(ls_rsel_gain_field("ADS-B"), "gainh");
+    LS_EQ_STR(ls_rsel_gain_field("REC"), "gainh");
+    LS_EQ_STR(ls_rsel_gain_field("FM"), "gainh");
+    LS_EQ_STR(ls_rsel_gain_field("MUSIC"), "gain");         /* not a receiver */
+    LS_EQ_STR(ls_rsel_gain_field(NULL), "gain");
+    board(true, false, 1);                                  /* RTL only: as before */
+    LS_EQ_STR(ls_rsel_gain_field("P25"), "gain");
+    LS_EQ_STR(ls_rsel_gain_field("FM"), "gain");
+    board(false, false, 1);
+    LS_EQ_STR(ls_rsel_gain_field("P25"), "gain");
+}
+
 static ls_rsel_radio_t journal_in_use(void) { return LS_RSEL_BLE; }
 static ls_rsel_radio_t nothing_in_use(void) { return LS_RSEL_NONE; }
 

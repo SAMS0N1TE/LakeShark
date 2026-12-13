@@ -37,9 +37,11 @@ OPEN = '!journal,^,~10'
 
 # The window: menus, a toolbar, the table, the entry being read, the CSV's status.
 c = run('open', OPEN)
-assert ' Journal  View  Entry' in c[1] and '14 entries' in c[1]
-assert '| New |' in c[2] and '| Record off |' in c[2] and 'Find [' in c[2] and '| Save as text |' in c[2]   # raised buttons (11-25)
-assert '[New]' not in c[2] and c[3][c[2].index('| New |'):].startswith('-------')   # their shadow on the row under them
+menu = row_of(c, ' Journal  View  Entry')
+toolbar = menu + 1
+assert '14 entries' in c[menu]
+assert '| New |' in c[toolbar] and '| Record off |' in c[toolbar] and 'Find [' in c[toolbar] and '| Save as text |' in c[toolbar]
+assert '[New]' not in c[toolbar] and c[toolbar + 1][c[toolbar].index('| New |'):].startswith('-------')
 top = row_of(c, 'ENTRIES 14 of 14')
 assert 'Ridge trail / north overlook' in c[top] and 'on the card' in c[top]
 head = top + 1
@@ -87,16 +89,16 @@ assert 'Mesh reception returned near the overlook.' in text and '910.5250 MHz' i
 
 # The handheld's pages: V is the live attachments and Esc comes back; Ctrl+L is its layout.
 c = run('sensors', OPEN + ',+v,~3')
-assert has(c, 'LIVE ATTACHMENTS') and ' Journal  View  Entry' not in c[1]
+assert has(c, 'LIVE ATTACHMENTS') and not has(c, ' Journal  View  Entry')
 c = run('sensors2', OPEN + ',+v,~2,@esc,~2')
-assert ' Journal  View  Entry' in c[1]
+assert has(c, ' Journal  View  Entry')
 c = run('classic', OPEN + ',M4,+l,M0,~3')
-assert ' Journal  View  Entry' not in c[1] and has(c, 'RECORD')
+assert not has(c, ' Journal  View  Entry') and has(c, 'KEPT') and has(c, 'CSV STOPPED')
 c = run('classic2', OPEN + ',M4,+l,+l,M0,~3')
-assert ' Journal  View  Entry' in c[1]
+assert has(c, ' Journal  View  Entry')
 
 # Record from the toolbar is the handheld's own request.
-c = run('record', OPEN + ',C%d:2,~3' % c[2].index('Record'))
+c = run('record', OPEN + ',C%d:%d,~3' % (c[toolbar].index('Record'), toolbar))
 assert has(c, 'Queued; SD result appears below') or has(c, 'Record on') or has(c, 'Record ON') or has(c, 'Request not accepted')
 
 # A narrower window puts the entry under the table.

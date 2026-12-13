@@ -76,6 +76,8 @@ def policy(n):
         status, reason = 'limited', 'Shared durable-data/cache worker over host files; FAT power-loss behavior and SD timing need board tests.'
     elif n in ('lap_text_input', 'lap_confirm', 'lap_choose', 'lap_dialog_poll', 'lap_dialog_cancel'):
         status, reason = 'limited', 'Shared modal validation/completion/cancel; LAPSIM_SCRIPT dialogtext/dialogpick/dialogcancel supplies answers; trusted device UI still needs board validation.'
+    elif n.startswith('lap_pin_'):
+        status, reason = 'limited', 'The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).'
     elif n.startswith(('lap_input', 'lap_key_', 'lap_pointer', 'lap_system_', 'lap_text_')):
         status, reason = 'limited', 'Shared held-key/state/event queue fed by host keys/mouse and LAPSIM_SCRIPT key edges, buttons, wheel, focus and resize; host geometry/timing differ.'
     if n.startswith(('lap_http_', 'lap_udp_', 'lap_mdns_', 'lap_operation_', 'lap_time_sync')) or n in ('lap_time_status', 'lap_wifi_status', 'lap_wifi_scan_start', 'lap_wifi_scan_result', 'lap_wifi_connect', 'lap_wifi_disconnect', 'lap_wifi_ap_request'):
@@ -127,6 +129,8 @@ def policy(n):
     if n == 'lap_rx_route':
         cap = 'LAP_CAP_RADIO_RX'
         status, reason = 'faked', 'The SIM radio reports the LR2021 chip route (1 MS/s, LO 250 kHz below, one run per open or tune, no losses); LAPSIM_RADIO=hackrf answers unsupported. Board counters come from the LR2021 session. See RADIO_IO.md.'
+    if n.startswith('lap_bearing_') or n == 'lap_motion_state':
+        status, reason = 'limited', 'Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.'
     if n == 'lap_text_size':
         status, reason = 'real', 'Shared renderer text measurement.'
     if n in ('lap_random', 'lap_millis', 'lap_frame'):

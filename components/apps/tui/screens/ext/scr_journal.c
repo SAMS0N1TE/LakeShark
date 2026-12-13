@@ -24,7 +24,7 @@ EXT_RAM_BSS_ATTR static ls_journal_entry_t s_entry;
 static char s_title[48], s_feedback[80];
 static uint32_t s_edit_id;
 static int s_selected, s_scroll;
-static bool s_detail, s_sensors, s_rec_source;
+static bool s_detail, s_sensors, s_rec_source, s_in_notes;
 void ls_scr_journal_rec_view(void) { s_rec_source=true; s_sensors=true; }
 static tui_rect s_list;
 static bool s_touch_nav;
@@ -101,7 +101,7 @@ static void action(int i)
         ls_keyboard_open("EDIT NOTE", s_entry.text, LS_JOURNAL_TEXT - 1, save_text);
     } else if (i == 5 && ls_field_entry(s_selected, &s_entry) && s_entry.sample.gps_valid) {
         ls_map_center(s_entry.sample.lat, s_entry.sample.lon);
-        for (int k = 0; k < ls_app_count(); k++) { const ls_app_t *app = ls_app_at(k); if (app->id && !strcmp(app->id, "map")) { ls_app_open(k); break; } }
+        ls_app_open_id("map");
     }
 }
 static void sensors(tui_surface *sf, tui_rect a, const ls_field_sample_t *p)
@@ -195,10 +195,11 @@ static void draw(tui_surface *sf, tui_rect a)
     ls_btn_t buttons[] = {{"NEW", "NOTE", 'n', false, false}, ls_rsel_button(LS_RSEL_JOURNAL),
         {"RECORD", s.recording ? "ON" : "OFF", 'c', s.recording, false}, {"SENSORS", s_detail ? "ENTRY" : "LIVE", 'v', s_sensors, false},
         {"EDIT", NULL, 'e', false, !s.journal_count}, {"MAP", "ENTRY", 'g', false, !s.journal_count}};
-    const int bar_h = ls_btn_raised_height(a, 6);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 6, button_focus);
+    const int bar_h = s_in_notes ? 0 : ls_btn_raised_height(a, 6);
+    if (!s_in_notes)
+        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 6, button_focus);
     tui_rect panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 3);
-    ls_panel_box(sf, panel, s_sensors ? (s_detail ? "ENTRY ATTACHMENTS" : "LIVE ATTACHMENTS") : "JOURNAL", s.recording ? TUI_GREEN : TUI_CYAN);
+    ls_panel_box(sf, panel, s_sensors ? (s_detail ? "ENTRY ATTACHMENTS" : "LIVE ATTACHMENTS") : s_in_notes ? "KEPT" : "JOURNAL", s.recording ? TUI_GREEN : TUI_CYAN);
     ls_motion_busy(sf,panel,s.recording);
     if (!s_sensors && !s_detail) {
         /* A rail of chips over the list: what is recording, what is
@@ -278,13 +279,23 @@ static void draw(tui_surface *sf, tui_rect a)
     ls_safe_line(sf,a,a.y+a.h-2,status,LS_ATTR_DIM);
     ls_safe_line(sf, a, a.y + a.h - 1, s_feedback[0] ? s_feedback : ls_tui_keyboard_mode()?"ENTER read  ARROWS browse  BS back":s.storage, LS_ATTR_DIM);
 }
-static void enter(void) { button_focus=-1;button_slot=0; ls_field_start(); ls_field_watch(true); s_detail = s_sensors = false; s_scroll = 0;
+static void enter(void) { button_focus=-1;button_slot=0; ls_field_start(); ls_field_watch(true); s_detail = false; s_sensors = s_rec_source; s_scroll = 0;
                           ls_field_snapshot(&s); ls_rsel_track(LS_RSEL_JOURNAL, attached);
 #if LS_TUI_HAS_COMPACT
                           ls_journal_desk_enter();
 #endif
                           }
-static void leave(void) { s_rec_source=false; ls_field_watch(false); }
+void ls_notes_kept_enter(void)
+{
+    enter();
+    s_in_notes = true;
+}
+
+static void leave(void)
+{
+    s_rec_source = s_in_notes = false;
+    ls_field_watch(false);
+}
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
@@ -296,16 +307,25 @@ static bool key(ls_tk_t k, char ch)
     }
 #endif
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-    if(k==LS_TK_LEFT || k==LS_TK_RIGHT || k==LS_TK_TAB)return ls_btn_navigate(k,&button_slot,&button_focus,false);
+    if (!s_in_notes && (k == LS_TK_LEFT || k == LS_TK_RIGHT || k == LS_TK_TAB))
+        return ls_btn_navigate(k, &button_slot, &button_focus, false);
     if(k==LS_TK_ENTER && button_focus>=0){if(ls_btn_enabled(0,button_focus))action(button_focus);return true;}
     if(k==LS_TK_UP || k==LS_TK_DOWN || k==LS_TK_BACKSPACE)button_focus=-1;
     if((k==LS_TK_UP || k==LS_TK_DOWN) && !s_detail)s_free=false;
-    if (k == LS_TK_BACKSPACE) { s_detail = s_sensors = false; return true; }
+    if (k == LS_TK_BACKSPACE) {
+        if (!s_detail && !s_sensors && s_in_notes) return false;
+        s_detail = s_sensors = false;
+        return true;
+    }
     if (k == LS_TK_UP) { if (s_detail) { if (s_scroll) s_scroll--; } else if (s_selected) s_selected--; return true; }
     if (k == LS_TK_DOWN) { if (s_detail) { if (s_scroll < s_scroll_max) s_scroll++; } else if (s_selected + 1 < s.journal_count) s_selected++; return true; }
     if (k == LS_TK_ENTER) { s_detail = true; s_sensors = false; s_scroll = 0; return true; }
     if (k != LS_TK_CHAR) return false;
-    const char *p = strchr("nrcveg", ch); if (!p) return false; action((int)(p - "nrcveg")); return true;
+    static const char shortcuts[] = "nrcveg";
+    const char *p = ch ? strchr(shortcuts, ch) : NULL;
+    if (!p) return false;
+    action((int)(p - shortcuts));
+    return true;
 }
 static bool touch(int col, int row)
 {
@@ -313,7 +333,10 @@ static bool touch(int col, int row)
     if (desk_layout()) return ls_journal_desk_touch(col, row);
 #endif
     if(s_touch_nav){int i=ls_btn_hit_slot(col,row,LS_BTN_SLOT_WATERFALL);if(i>=0)return key(i==0?LS_TK_UP:i==1?LS_TK_DOWN:LS_TK_BACKSPACE,0);}
-    int button = ls_btn_hit(col, row); if (button >= 0) { action(button); return true; }
+    if (!s_in_notes) {
+        const int button = ls_btn_hit(col, row);
+        if (button >= 0) { action(button); return true; }
+    }
     if (s_detail) { if(s_touch_nav || ls_drag_scroll_tap_is_lift(&s_text_drag))return true; if(s_sensors)s_sensors=false;else s_detail=false; return true; }
     if (s_sensors || col < s_list.x || col >= s_list.x + s_list.w || row < s_list.y || row >= s_list.y + s_list.h) return true;
     if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
@@ -322,4 +345,34 @@ static bool touch(int col, int row)
     if (index < s.journal_count) { if (index == s_selected) { s_detail = true; s_scroll = 0; } s_selected = index; }
     return true;
 }
+#ifdef ESP_PLATFORM
+static void return_kept(void) { ls_app_open_id("journal"); }
+#endif
+
+static void kept_option(int i)
+{
+    if (i < 6) { action(i); return; }
+#if LS_TUI_HAS_COMPACT
+    if (ls_tui_compact()) { ls_journal_desk_export(); return; }
+#endif
+    const char *path = "/sdcard/journal/notes.md";
+#ifdef ESP_PLATFORM
+    extern bool ls_scr_files_show_path(const char *, void (*)(void));
+    if (ls_scr_files_show_path(path, return_kept)) return;
+#endif
+    snprintf(s_feedback, sizeof(s_feedback), "Markdown export: %s", path);
+}
+
+void ls_notes_kept_options(void)
+{
+    ls_picker_open("KEPT ACTIONS", kept_option);
+    ls_picker_add("NEW OBSERVATION", "Title and note");
+    ls_picker_add("RADIO", "Attach live readings");
+    ls_picker_add("RECORD", s.recording ? "ON" : "OFF");
+    ls_picker_add("SENSORS", s_sensors ? "ON" : "OFF");
+    ls_picker_add("EDIT", "Selected observation");
+    ls_picker_add("MAP", "Selected position");
+    ls_picker_add("EXPORT", "Kept observations");
+}
+
 const ls_tui_screen_t ls_scr_journal = {.name="JOURNAL", .hint="N new  R radio  C record  V sensors", .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch};

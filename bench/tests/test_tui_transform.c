@@ -220,6 +220,41 @@ static int pixels_of_rect(tui_rect cells, uint16_t want, bool count_equal)
     return n;
 }
 
+LS_CASE(pointer_diffs_only_its_cells_and_restores_the_frame)
+{
+    uint16_t *baseline = malloc(sizeof(g_fb));
+    LS_CHECK(baseline != NULL);
+    if (!baseline) return;
+    for (int landscape = 0; landscape < 2; landscape++) {
+        LS_CHECK(ls_tui_begin(landscape ? 1232 : 568, landscape ? 568 : 1232));
+        ls_tui_set_rotation_cw(true);
+        fill_whole_grid('#');
+        ls_tui_present();
+        memcpy(baseline, g_fb, sizeof(g_fb));
+
+        ls_tui_pointer_overlay(4, 5);
+        LS_EQ_INT(4, ls_tui_present());
+        LS_CHECK(pixels_of_rect(tui_rect_make(4, 5, 2, 1), 0xffe0, true) > 0);
+        LS_CHECK(pixels_of_rect(tui_rect_make(4, 6, 2, 1), 0xffe0, true) > 0);
+        LS_EQ_INT(0, ls_tui_present());
+
+        ls_tui_pointer_overlay(10, 7);
+        LS_EQ_INT(8, ls_tui_present());
+        ls_tui_pointer_overlay(-1, -1);
+        LS_EQ_INT(4, ls_tui_present());
+        LS_EQ_INT(0, memcmp(baseline, g_fb, sizeof(g_fb)));
+
+        /* The shifted title band has a few pixels between its two cells. */
+        ls_tui_pointer_overlay(9, 0);
+        LS_EQ_INT(4, ls_tui_present());
+        ls_tui_pointer_overlay(-1, -1);
+        LS_EQ_INT(4, ls_tui_present());
+        LS_EQ_INT(0, memcmp(baseline, g_fb, sizeof(g_fb)));
+        ls_tui_end();
+    }
+    free(baseline);
+}
+
 static void run_reserve_case(int screen_w, int screen_h, bool cw)
 {
     LS_CHECK(ls_tui_begin(screen_w, screen_h));

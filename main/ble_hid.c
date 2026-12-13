@@ -7,6 +7,7 @@ extern void ls_lap_peripheral_host_pump(void);
 #include "ble_hid_report.h"
 #include "ble_link.h"
 #include "esp_attr.h"
+#include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +26,9 @@ extern void ls_lap_peripheral_host_pump(void);
 
 _Static_assert(sizeof(hid_device_t)==104 && offsetof(hid_device_t,buttons)==71 &&
                offsetof(hid_device_t,interval)==76, "devices_v1 NVS layout");
+static const char *const TAG = "ble_hid";
+static bool s_keyboard_observer;
+#define HID_CANDIDATE_LIFETIME_US 30000000u
 enum { SERVICES = 4, CHARS = 32, EVENTS = 64, COMMANDS = 12, WATCH = 64 };
 typedef struct {
     uint16_t start, end, map, mode, info, control, raw_offset, raw_len;
@@ -83,6 +87,7 @@ typedef struct {
     size_t npublished;
     unsigned reconnect_cursor;
     uint32_t version, scan_generation, next_generation, event_seq, next_op, forget_all_op, scan_op;
+    uint32_t passkey_op, passkey;
     uint64_t scan_until;
     bool initialized, synced, exclusive, watch;
     command_t commands[COMMANDS];
@@ -154,10 +159,21 @@ static void event(peer_t *p, uint32_t op, uint32_t id, unsigned kind, unsigned e
                      .error = error,
                      .passkey = passkey};
     portENTER_CRITICAL(&mux);
-    if (kind == HID_EV_PASSKEY_EXPIRED && p)
+    if (kind == HID_EV_PASSKEY_DISPLAY) {
+        s.passkey_op = op;
+        s.passkey = passkey;
+    }
+    if (kind == HID_EV_PASSKEY_EXPIRED && p) {
+        if (s.passkey_op == op) {
+            s.passkey_op = 0;
+            s.passkey = 0;
+        }
         for (unsigned i = 0; i < EVENTS; i++)
-            if (s.events[i].generation == p->generation)
+            if (s.events[i].generation == p->generation && s.events[i].kind == HID_EV_PASSKEY_DISPLAY) {
                 s.events[i].passkey = 0;
+                s.events[i].kind = HID_EV_PASSKEY_EXPIRED;
+            }
+    }
     e.sequence = ++s.event_seq;
     s.events[(e.sequence - 1) % EVENTS] = e;
     if (e.sequence > EVENTS)
@@ -291,8 +307,11 @@ static void publish(void)
         peer_t *p = &s.peers[i];
         if (p->view.id && saved_id(p->view.id) < 0)
             for (size_t j = 0; j < n; j++)
-                if (s.published[j].id == p->view.id)
+                if (s.published[j].id == p->view.id) {
+                    const uint64_t last_seen = s.published[j].last_seen_us;
                     s.published[j] = p->view;
+                    s.published[j].last_seen_us = last_seen;
+                }
     }
     for (size_t i = 0; i < n; i++)
         s.published[i].version = s.version + 1;
@@ -783,6 +802,7 @@ static void secured(peer_t *p)
     if (!d.sec_state.encrypted)
         return;
     if (p->pairing && !p->just_works && !d.sec_state.authenticated) {
+        ESP_LOGW(TAG, "pair op=%lu: peer did not establish authenticated encryption", (unsigned long)p->op);
         fail(p, HID_AUTHENTICATION_FAILED);
         return;
     }
@@ -870,11 +890,18 @@ static int hid_gap(struct ble_gap_event *e, void *arg)
             ble_hs_cfg.sm_mitm = !p->just_works;
             ble_hs_cfg.sm_sc = 1;
         }
-        if (ble_gap_security_initiate(p->conn))
-            fail(p, HID_AUTHENTICATION_FAILED);
+        {
+            const int rc = ble_gap_security_initiate(p->conn);
+            if (rc) {
+                ESP_LOGW(TAG, "security start op=%lu status=0x%x", (unsigned long)p->op, (unsigned)rc);
+                fail(p, HID_AUTHENTICATION_FAILED);
+            }
+        }
         return 0;
     case BLE_GAP_EVENT_PASSKEY_ACTION:
         if (!p->pairing || e->passkey.params.action != BLE_SM_IOACT_DISP) {
+            ESP_LOGW(TAG, "unexpected passkey action op=%lu action=%u", (unsigned long)p->op,
+                     (unsigned)e->passkey.params.action);
             fail(p, HID_AUTHENTICATION_FAILED);
             return 0;
         }
@@ -884,29 +911,37 @@ static int hid_gap(struct ble_gap_event *e, void *arg)
                 random = esp_random();
             } while (random >= 4294000000u);
             struct ble_sm_io io = {.action = BLE_SM_IOACT_DISP, .passkey = random % 1000000u};
-            if (ble_sm_inject_io(p->conn, &io))
+            const int rc = ble_sm_inject_io(p->conn, &io);
+            if (rc) {
+                ESP_LOGW(TAG, "passkey display op=%lu status=0x%x", (unsigned long)p->op, (unsigned)rc);
                 fail(p, HID_AUTHENTICATION_FAILED);
-            else
+            } else
                 event(p, p->op, 0, HID_EV_PASSKEY_DISPLAY, HID_OK, io.passkey);
             return 0;
         }
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (p->closing)
             return 0;
-        if (e->enc_change.status)
+        if (e->enc_change.status) {
+            ESP_LOGW(TAG, "encryption change op=%lu status=0x%x", (unsigned long)p->op,
+                     (unsigned)e->enc_change.status);
             fail(p, p->view.error == HID_BOND_STORE_FULL ? HID_BOND_STORE_FULL
                                                          : HID_AUTHENTICATION_FAILED);
-        else
+        } else
             secured(p);
         return 0;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         /* Replacing a rejected key always requires an explicit pair operation. */
+        ESP_LOGW(TAG, "peer requested repeat pairing op=%lu", (unsigned long)p->op);
         fail(p, HID_AUTHENTICATION_FAILED);
         return BLE_GAP_REPEAT_PAIRING_IGNORE;
     case BLE_GAP_EVENT_DISCONNECT:
         if (e->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL) ||
-            e->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING))
+            e->disconnect.reason == BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING)) {
+            ESP_LOGW(TAG, "security disconnect op=%lu reason=0x%x", (unsigned long)p->op,
+                     (unsigned)e->disconnect.reason);
             fail(p, HID_AUTHENTICATION_FAILED);
+        }
         if (p->pairing && !p->security_done)
             ble_gap_unpair(&e->disconnect.conn.peer_id_addr);
         release(p);
@@ -1078,7 +1113,6 @@ static void execute(command_t c)
     case CMD_SCAN:
         s.scan_op = c.op;
         s.scan_generation++;
-        memset(s.candidates, 0, sizeof(s.candidates));
         s.scan_until = now() + (uint64_t)c.arg * 1000000;
         break;
     case CMD_STOP:
@@ -1097,7 +1131,7 @@ static void execute(command_t c)
             event(NULL, c.op, c.id, HID_EV_ERROR, HID_BOND_STORE_FULL, 0);
             return;
         }
-        if (!v || (!v->connectable && si < 0)) {
+        if (!v || (si < 0 && (!v->connectable || now() - v->last_seen_us > HID_CANDIDATE_LIFETIME_US))) {
             event(NULL, c.op, c.id, HID_EV_ERROR, HID_NOT_FOUND, 0);
             return;
         }
@@ -1387,9 +1421,9 @@ void ble_hid_reset(void)
     for (unsigned i = 0; i < HID_CONNECTIONS; i++) {
         peer_t *p = &s.peers[i];
         release(p);
+        finish_security(p);
         p->conn = BLE_HS_CONN_HANDLE_NONE;
         p->generation = ++s.next_generation;
-        p->pairing = false;
         p->closing = false;
         p->deadline = 0;
         state(p, HID_BACKOFF, HID_RADIO_UNAVAILABLE);
@@ -1411,7 +1445,7 @@ bool ble_hid_head_blocked(void)
 }
 bool ble_hid_scan_wanted(void)
 {
-    if (s.scan_until > now())
+    if (ble_hid_discovery_active())
         return true;
     for (unsigned i = 0; i < HID_BONDS; i++)
         if (s.saved[i].view.id && s.saved[i].view.reconnect && !s.saved[i].blocked) {
@@ -1423,7 +1457,7 @@ bool ble_hid_scan_wanted(void)
 }
 bool ble_hid_discovery_active(void)
 {
-    return s.scan_until > now();
+    return s.scan_until > now() || __atomic_load_n(&s_keyboard_observer, __ATOMIC_ACQUIRE);
 }
 void ble_hid_advert(const void *disc)
 {
@@ -1466,7 +1500,9 @@ void ble_hid_advert(const void *disc)
     }
     /* Retain unnamed packets during explicit discovery so scan responses can
      * add the HID hint or name to the same address/type candidate. */
-    if (!v && s.scan_until > now())
+    const bool discovering = ble_hid_discovery_active();
+    const uint64_t seen = now();
+    if (!v && discovering)
         for (unsigned i = 0; i < HID_CANDIDATES; i++)
             if (!s.candidates[i].id) {
                 v = &s.candidates[i];
@@ -1475,12 +1511,12 @@ void ble_hid_advert(const void *disc)
                 set_address(v, &a->addr);
                 break;
             }
-    if (!v && (hint || name[0]) && s.scan_until > now()) {
-        /* A busy room must not let unnamed, non-HID adverts monopolize the
-         * discovery cache. Reused slots receive a fresh generation ID. */
+    if (!v && discovering && (hint || name[0])) {
+        /* Recycle background traffic and stale HID devices before fresh HID. */
         unsigned oldest = HID_CANDIDATES;
         for (unsigned i = 0; i < HID_CANDIDATES; i++)
-            if (!s.candidates[i].advertised_hid &&
+            if ((!s.candidates[i].advertised_hid ||
+                 seen - s.candidates[i].last_seen_us > HID_CANDIDATE_LIFETIME_US) &&
                 (oldest == HID_CANDIDATES ||
                  s.candidates[i].last_seen_us < s.candidates[oldest].last_seen_us))
                 oldest = i;
@@ -1493,7 +1529,10 @@ void ble_hid_advert(const void *disc)
         }
     }
     if (v) {
-        v->last_seen_us = now();
+        const bool was_hid = v->advertised_hid;
+        const bool was_connectable = v->connectable;
+        const bool new_name = name[0] && strcmp(v->name, name);
+        v->last_seen_us = seen;
         v->rssi = a->rssi;
         v->advertised_hid |= hint;
         if (appearance)
@@ -1505,7 +1544,7 @@ void ble_hid_advert(const void *disc)
                              a->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
             v->directed = a->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
         }
-        if (hint || name[0])
+        if (v->advertised_hid && (!was_hid || new_name || was_connectable != v->connectable))
             event(NULL, 0, v->id, HID_EV_DISCOVERY, HID_OK, 0);
     }
     if (s.exclusive || s.forget_all_op)
@@ -1554,7 +1593,14 @@ uint32_t hid_scan_start(unsigned seconds)
 {
     if (ble_link_hid_observer(true) != ESP_OK)
         return 0;
-    return submit(CMD_SCAN, 0, seconds ? seconds > 120 ? 120 : seconds : 15);
+    return submit(CMD_SCAN, 0, seconds ? seconds > 1200 ? 1200 : seconds : 15);
+}
+void hid_keyboard_observe(bool enabled)
+{
+    if (__atomic_exchange_n(&s_keyboard_observer, enabled, __ATOMIC_ACQ_REL) == enabled)
+        return;
+    if (enabled)
+        ble_link_hid_observer(true);
 }
 uint32_t hid_scan_stop(void)
 {
@@ -1607,6 +1653,25 @@ static size_t list(hid_device_t *out, size_t cap, uint32_t *version, bool bonds)
     portEXIT_CRITICAL(&mux);
     return n;
 }
+size_t hid_list_desktop_devices(hid_device_t *out, size_t capacity)
+{
+    const uint64_t t = now();
+    size_t n = 0;
+    portENTER_CRITICAL(&mux);
+    for (size_t i = 0; i < s.npublished && n < capacity; i++) {
+        const hid_device_t *v = &s.published[i];
+        const bool keyboard_hint = v->appearance == 0x03c1 ||
+            (v->advertised_hid && (!v->appearance || v->appearance == 0x03c0));
+        const bool mouse_hint = v->appearance == 0x03c2;
+        if (v->saved ? v->keyboard || v->mouse :
+            (keyboard_hint || mouse_hint) && !v->directed && !v->identity_id && v->connectable &&
+            (v->state == HID_DISCONNECTED || v->state == HID_NEEDS_PAIRING || v->state == HID_UNSUPPORTED) &&
+            t - v->last_seen_us <= HID_CANDIDATE_LIFETIME_US)
+            out[n++] = *v;
+    }
+    portEXIT_CRITICAL(&mux);
+    return n;
+}
 size_t hid_list_devices(hid_device_t *out, size_t cap, uint32_t *v)
 {
     return list(out, cap, v, false);
@@ -1643,6 +1708,14 @@ void hid_get_input_state(hid_input_state_t *out)
 uint32_t hid_release_input(void)
 {
     return submit(CMD_RELEASE_INPUT, 0, 0);
+}
+uint32_t hid_pairing_passkey(uint32_t *passkey)
+{
+    portENTER_CRITICAL(&mux);
+    const uint32_t operation = s.passkey_op;
+    *passkey = s.passkey;
+    portEXIT_CRITICAL(&mux);
+    return operation;
 }
 bool hid_events_next(uint32_t *cursor, hid_event_t *out)
 {
@@ -1763,7 +1836,7 @@ int ble_hid_console(int argc, char **argv)
         hid_stats_t st;
         hid_get_stats(&st);
         printf("hid reports=%lu malformed=%lu input_drops=%lu overwritten_events=%lu "
-               "reconnects=%lu max_decode_us=%lu PSRAM=%u internal_control=%u connections=%u\n",
+               "reconnects=%lu max_decode_us=%lu PSRAM=%u internal_control=%u max_connections=%u\n",
                (unsigned long)st.reports, (unsigned long)st.malformed,
                (unsigned long)st.queue_drops, (unsigned long)st.event_drops,
                (unsigned long)st.reconnects, (unsigned long)st.decode_max_us,

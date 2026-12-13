@@ -188,10 +188,13 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
               # control and bookkeeping around the receivers (archive, scan
               # and mode control, USB descriptors, tones, speech): -Os saves
               # about 6 KB and none of it touches a sample.
-              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c radio/hackrf_radio.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c
+              audio/call_archive.c audio/notification_tone.c audio/audio_events.c audio/plane_audio.c audio/speech.c audio/call_recorder.c audio/mesh_phrase.c radio/usb_net_desc.c radio/usb_host.c radio/iq_coverage.c apps/fm/air_scan.c apps/fm/fm_air.c apps/fm/fm_wx.c apps/fm/fm_bcast.c apps/adsb/app_adsb.c apps/adsb/adsb_state.c apps/acars/acars_app.c apps/p25/scanner.c apps/p25/p25_qual.c apps/p25/p25_voice_hold.c
               dsp/sigid.c dsp/sigid_pack.c dsp/sigid_channel.c apps/fm/fm_hf.c audio/tone.c apps/p25/grant_follower.c)
         list(REMOVE_ITEM LS_HOT_SRCS ${CMAKE_CURRENT_LIST_DIR}/${f})
     endforeach()
+    # radio/hackrf_radio.c stays here at -O2: besides the vendor-request
+    # packing it holds the HackRF's decimator, which runs on every sample a
+    # sub-2 MSPS app takes from it (4 MB/s in, AIS, POCSAG, P25).
     # -mno-save-restore: the component is built with -msave-restore (root
     # CMakeLists.txt); the hot files keep inline prologues.
     set_source_files_properties(${LS_HOT_SRCS} PROPERTIES COMPILE_OPTIONS "-O2;-mno-save-restore")

@@ -32,10 +32,12 @@ for direct in (False, True):
 
 worker = (root / 'components/apps/tui/ls_cells_worker.h').read_text()
 reader = (root / 'components/apps/tui/ls_cartocore.c').read_text()
+lookup = worker[worker.index('/* One catalog row by id:'):worker.index('/* Header: CCMAPS1')]
 entry = worker[worker.index('static bool cells_entry_checked('):worker.index('/* CCMAPS2 has')]
 matches = worker[worker.index('static bool cells_cached_digest('):worker.index('/* Failure records survive')]
 present = worker[worker.index('static void cells_name('):worker.index('#include "ls_cells_states_worker.h"')]
 opening = reader[reader.index('static int cell_open('):reader.index('static double centre_lat=')]
+opening = opening.replace('/sdcard/maps/', 'maps/')
 u32 = worker[worker.index('static uint32_t cells_u32('):worker.index('\n', worker.index('static uint32_t cells_u32('))]
 code = r'''
 #include <assert.h>
@@ -58,11 +60,14 @@ code = r'''
 #include "ls_carto_sd_io.h"
 #include "ls_carto_block_cache.h"
 #define CELLS_ROOT "maps/"
+#define CELLS_WORLD "world/"
 #define LS_SNPRINTF(tag,...) snprintf(__VA_ARGS__)
 #define heap_caps_malloc(n,caps) malloc(n)
 static struct {
     bool initialized,direct;int catalog;uint32_t entries,stride,index_size;uint8_t index_sha[32];
 } cw;
+static struct { uint64_t bytes; uint32_t entries; } wcat;
+static bool cells_overview_world;
 static bool cells_direct_active(void) { return cw.direct; }
 static bool allow_hash,change_mtime;
 static unsigned hashes;
@@ -79,10 +84,11 @@ typedef struct { char path[128]; } sd_source;
 typedef struct { int fd;uint64_t size;sd_source *owner;ls_carto_block_cache blocks; } sd_cell_file;
 static size_t source_handles_live,source_handles_hw;
 /* The worker reads catalog rows from PSRAM when it can; this test reads the card. */
-static bool cells_catalog_read(uint64_t off,void *dst,size_t n) {
+static bool cells_cat_read(bool world,uint64_t off,void *dst,size_t n) {
+    assert(!world);
     return carto_sd_read_at(cw.catalog,128+(uint64_t)cw.entries*cw.stride,off,dst,n,NULL,0);
 }
-''' + u32 + entry + present + matches + opening + r'''
+''' + u32 + lookup + entry + present + matches + opening + r'''
 static void opened(sd_source *owner,uint32_t id) {
     void *handle=NULL;uint64_t bytes=0;
     assert(cell_open(owner,id,&handle,&bytes)==1 && bytes==64);

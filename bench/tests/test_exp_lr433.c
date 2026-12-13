@@ -476,46 +476,27 @@ LS_CASE(the_newest_device_is_first_and_noise_counts_against_its_session)
     LS_EQ_INT(run_console("exp lr433 stop"), 0);
 }
 
-LS_CASE(a_meter_and_sensors_on_their_own_bands)
+LS_CASE(weather_sensors_on_their_own_bands)
 {
     const ls_experiment_t *e = lr433();
     clean(e);
-    LS_EQ_INT(run_console("exp lr433 start ert"), 0);
-    LS_EQ_UINT(s_ocfg.freq_hz, 912600000u);
-    LS_EQ_UINT(s_ocfg.bitrate, 32768);
-    LS_EQ_UINT(s_ocfg.pattern, 0x2999);
-    LS_EQ_INT(s_ocfg.pattern_bits, 14);
-    arrive(vec("idm/IDM/g002_912.6M_2359.3k"), -55.0f);
-    ls_exp_service();
-    /* One session: no dwell, it stays. */
-    ls_shim_time_advance(120 * 1000000LL);
-    ls_exp_service();
-    LS_EQ_INT(s_ook_begins, 1);
     char l[24][LS_EXP_LINE];
-    int n = read_lines(e, l, 24);
-    dump(l, n);
-    LS_CHECK(has_line(l, n, "ERT-IDM", "11278109"));
-    LS_CHECK(has_line(l, n, "339972", NULL));
-    LS_CHECK(has_line(l, n, "PLAN [ert]", NULL));
-
     LS_EQ_INT(run_console("exp lr433 start 433"), 0);
     LS_EQ_UINT(s_ocfg.freq_hz, 433920000u);
     LS_EQ_UINT(s_ocfg.bitrate, 16000);
     arrive(vec("acurite/Acurite_592TXR/acurite-592txr-003"), -72.0f);
     ls_exp_service();
-    n = read_lines(e, l, 24);
+    int n = read_lines(e, l, 24);
     dump(l, n);
     LS_CHECK(has_line(l, n, "Acu-Tower", "12053 C"));
     LS_CHECK(has_line(l, n, "80.1F 74%", NULL));
-    /* The meter heard before is still there, below the newer sensor. */
-    LS_CHECK(has_line(l, n, "11278109", NULL));
-
     LS_EQ_INT(run_console("exp lr433 start 915"), 0);
     LS_EQ_INT(s_fcfg.payload_bytes, 112);
     arrive(vec("ecowitt/WH31B/g006_915M_250k"), -80.0f);
     ls_exp_service();
     n = read_lines(e, l, 24);
     LS_CHECK(has_line(l, n, "WH31E", "92 3"));
+    LS_CHECK(has_line(l, n, "Acu-Tower", "12053 C"));
     LS_EQ_INT(run_console("exp lr433 stop"), 0);
 }
 
@@ -527,11 +508,13 @@ LS_CASE(the_console_takes_a_band_and_a_dwell_and_says_what_it_wants)
     LS_CHECK(run_console("exp lr433 start 315 1") != 0);
     LS_CHECK(run_console("exp lr433 start 315 601") != 0);
     LS_CHECK(run_console("exp lr433 start 315 10 x") != 0);
+    LS_CHECK(run_console("exp lr433 start ert 10 910.5") != 0);
+    LS_CHECK(run_console("exp lr433 start ert 10 914.7") != 0);
     LS_CHECK(ls_exp_running() != e);
     LS_EQ_INT(run_console("exp lr433 start all 2"), 0);
     char l[24][LS_EXP_LINE];
     const int n = read_lines(e, l, 24);
-    LS_CHECK(has_line(l, n, "PLAN [315o] 315f 315p 433o 433f 915f ert", NULL));
+    LS_CHECK(has_line(l, n, "PLAN [315o] 315f 315p 433o 433f 915f", NULL));
     LS_CHECK(has_line(l, n, "TPMS send about once a minute", NULL));
     LS_EQ_INT(run_console("exp lr433 stop"), 0);
 }

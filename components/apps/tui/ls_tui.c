@@ -884,6 +884,70 @@ static void blit_glass(uint16_t *fb, int native_w, int col, int row,
     }
 }
 
+/* The desktop cursor is a transparent sprite over four cells. The outline's
+   upper-left pixel is the tip, in the cell that receives the input. */
+static const char s_pointer_mask[24][17] = {
+    "##",
+    "#+#",
+    "#++#",
+    "#+++#",
+    "#++++#",
+    "#+++++#",
+    "#++++++#",
+    "#+++++++#",
+    "#++++++++#",
+    "#+++++++++#",
+    "#++++++++++#",
+    "#+++++++++++#",
+    "#++++++++++++#",
+    "#+++++++######",
+    "#+++++++#",
+    "#+++##+++#",
+    "#++# #+++#",
+    "#+#   #+++#",
+    "##    #+++#",
+    "       #+++#",
+    "       #+++#",
+    "        #+#",
+    "        ##",
+    "        #",
+};
+static tui_rect s_pointer_next, s_pointer_front;
+
+void ls_tui_pointer_overlay(int col, int row)
+{
+    const bool visible = col >= 0 && col < s_cols && row >= 0 && row < s_rows;
+    s_pointer_next = tui_rect_make(col, row, visible ? 2 : 0, 2);
+}
+
+static int pointer_gap_after(int row)
+{
+    if (row == 0) return -bar_row_offset(0);
+    return row == s_rows - 2 ? bar_row_offset(s_rows - 1) : 0;
+}
+
+static void blit_pointer(uint16_t *fb, int native_w, int col, int row, int first_y, int last_y)
+{
+    const int x0 = s_ox + col * s_cw;
+    const int y0 = s_oy + row * s_ch + bar_row_offset(row);
+    const int sx = (col - s_pointer_next.x) * 8;
+    const int sy = (row - s_pointer_next.y) * 12;
+    const int height = s_ch + (sy ? 0 : pointer_gap_after(row));
+    for (int y = first_y; y < last_y && y0 + y < s_screen_h; y++) {
+        const char *mask = s_pointer_mask[sy + y * 12 / height];
+        const int inset = first_y ? ls_tui_row_inset(y0 + y, s_screen_h, s_corner_r) : 0;
+        for (int x = 0; x < s_cw && x0 + x < s_screen_w; x++) {
+            const char mark = mask[sx + x * 8 / s_cw];
+            if (mark != '#' && mark != '+') continue;
+            const int px = x0 + x, py = y0 + y;
+            if (px < inset || px >= s_screen_w - inset) continue;
+            const uint32_t i = s_landscape ? landscape_index(px, py, native_w)
+                                           : (uint32_t)py * native_w + px;
+            fb[i] = mark == '+' ? 0xffe0 : 0;
+        }
+    }
+}
+
 static void blit_cell(uint16_t *fb, int native_w, int native_h,
                       int col, int row, const tui_cell *cell, bool glass)
 {
@@ -1063,8 +1127,9 @@ static void paint_margin(uint16_t *fb, int native_w)
 static uint32_t s_bar_sig[2] = { UINT32_MAX, UINT32_MAX };
 static bool     s_bar_row_drawn[2];
 
-static void paint_bar_ends(uint16_t *fb,int native_w)
+static unsigned paint_bar_ends(uint16_t *fb,int native_w)
 {
+    unsigned painted = 0;
     for(int end=0;end<2;end++) {
         /* The status bar is drawn in both postures. The hint bar is not -
            portrait has no hint row, and its last row belongs to whatever
@@ -1088,6 +1153,7 @@ static void paint_bar_ends(uint16_t *fb,int native_w)
         const uint32_t sig=((uint32_t)color<<16)|((uint32_t)is_bar<<15)|
                            ((uint32_t)(pad&0x7F)<<8)|(uint32_t)(s_corner_r&0xFF);
         if(sig==s_bar_sig[end] && !s_bar_row_drawn[end]) continue;
+        painted |= 1u << end;
         s_bar_sig[end]=sig;
         s_bar_row_drawn[end]=false;
         const int band_top=s_oy+row*s_ch, band_bottom=s_oy+(row+1)*s_ch;
@@ -1110,6 +1176,45 @@ static void paint_bar_ends(uint16_t *fb,int native_w)
                 /* Outside the grid entirely, so the bar takes the lot. */
                 fill_logical(fb,native_w,inset,y,s_screen_w-2*inset,1,color);
             }
+        }
+    }
+    return painted;
+}
+
+static inline bool reserved_cell(int col, int row);
+
+/* The first and last text bands can leave a strip between two cells. Extend
+   the pointer through that strip and restore only its old columns on moves. */
+static void paint_pointer_gaps(uint16_t *fb, int native_w, unsigned painted)
+{
+    for (unsigned end = 0; end < 2; end++) {
+        const int row = end ? s_rows - 2 : 0;
+        if (s_rows < 2 || (end && (!s_landscape || row == 0))) continue;
+        const bool was = s_pointer_front.w && s_pointer_front.y == row;
+        const bool now = s_pointer_next.w && s_pointer_next.y == row;
+        if (!was && !now) continue;
+        const bool moved = was != now || s_pointer_front.x != s_pointer_next.x;
+        const bool bar_painted = (painted & (1u << end)) != 0;
+        const int gap = pointer_gap_after(row);
+        if ((!moved && !bar_painted) || gap <= 0) continue;
+        const int y = s_oy + row * s_ch + bar_row_offset(row) + s_ch;
+        if (was && moved && !bar_painted) {
+            const int x = s_ox + s_pointer_front.x * s_cw;
+            const int cols = s_cols - s_pointer_front.x;
+            const int w = (cols < 2 ? cols : 2) * s_cw;
+            for (int py = y; py < y + gap; py++) {
+                const int inset = ls_tui_row_inset(py, s_screen_h, s_corner_r);
+                const int left = x < inset ? inset : x;
+                const int right = x + w > s_screen_w - inset ? s_screen_w - inset : x + w;
+                fill_logical(fb, native_w, left, py, right - left, 1, (uint16_t)(s_bar_sig[end] >> 16));
+            }
+        }
+        if (now) {
+            for (int col = s_pointer_next.x; col < s_cols && col < s_pointer_next.x + 2; col++)
+                if (!reserved_cell(col, row)) {
+                    blit_pointer(fb, native_w, col, row, s_ch, s_ch + gap);
+                    dirty_logical(s_ox + col * s_cw, y, s_cw, gap);
+                }
         }
     }
 }
@@ -1193,6 +1298,7 @@ LS_COLD bool ls_tui_begin(int screen_w, int screen_h)
 
 LS_COLD void ls_tui_end(void)
 {
+    s_pointer_next = s_pointer_front = (tui_rect){0};
     /* The marks first: begin calls this after the grid size has already
        changed, and clearing them at the new size would overrun the old. */
     free(s_glass_back);  s_glass_back = NULL;
@@ -1500,6 +1606,8 @@ static bool image_can_shift(void)
 {
     if (!s_image_ring || !s_image || (!s_image_dx && !s_image_dy) || (s_image_dx && s_image_dy)) return false;
     const tui_rect r = s_image_rect;
+    const tui_rect pointer = tui_rect_intersect(r, s_pointer_front);
+    if (pointer.w > 0 && pointer.h > 0) return false;
     if (!s_image_shown || s_image_shown_src != s_image || s_image_shown_w != s_image_w ||
         s_image_shown_h != s_image_h || memcmp(&s_image_shown_rect, &r, sizeof(r))) return false;
     if (s_image_w != r.w * s_cw || s_image_h != r.h * s_ch) return false;
@@ -1684,7 +1792,11 @@ int ls_tui_present(void)
            weigh draws nothing: one compare instead of the per-cell tests,
            which cost ~2.5 ms a present on a still Nano screen. */
         const size_t r0 = (size_t)row * s_cols;
-        if (!s_image_dirty && !s_base_dirty && !margin &&
+        const bool pointer_row = s_pointer_next.w && row >= s_pointer_next.y && row < s_pointer_next.y + s_pointer_next.h;
+        const bool old_pointer_row = s_pointer_front.w && row >= s_pointer_front.y && row < s_pointer_front.y + s_pointer_front.h;
+        const bool pointer_moved = pointer_row != old_pointer_row ||
+            (pointer_row && (s_pointer_next.x != s_pointer_front.x || s_pointer_next.y != s_pointer_front.y));
+        if (!pointer_moved && !s_image_dirty && !s_base_dirty && !margin &&
             !memcmp(&s_back[r0], &s_front[r0], (size_t)s_cols * sizeof(tui_cell)) &&
             (!s_base_rec || row < s_base_rect.y || row >= s_base_rect.y + s_base_rect.h) &&
             bits_clear(s_glass_back, r0, s_cols) && bits_clear(s_glass_front, r0, s_cols) &&
@@ -1700,15 +1812,21 @@ int ls_tui_present(void)
             /* s_base_front: drawn with any basemap colour, ink or ground, so a
                cell redraws when it moves onto or off the basemap's palette. */
             const bool tinted = base || on_base;
-            if (s_back[i].ch == s_front[i].ch &&
+            const bool pointer_here = pointer_row && col >= s_pointer_next.x && col < s_pointer_next.x + s_pointer_next.w;
+            const bool old_pointer_here = old_pointer_row && col >= s_pointer_front.x && col < s_pointer_front.x + s_pointer_front.w;
+            const bool clean = s_back[i].ch == s_front[i].ch &&
                 s_back[i].attr == s_front[i].attr &&
                 glass == glass_bit(s_glass_front, i) &&
                 tinted == glass_bit(s_base_front,i) && !(s_base_dirty && tinted) &&
                 !(s_image_dirty && (glass || (s_back[i].ch < 0x100 && (uint8_t)s_back[i].ch == (uint8_t)LS_TUI_IMAGE_CELL)) &&
-                  image_changed(col, row))) continue;
+                  image_changed(col, row));
+            if (clean && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
             s_cell_palette=base?s_base_palette:NULL;
             s_cell_bg_palette=on_base?s_base_palette:NULL;
-            if (!s_pixels_off) blit_cell(fb.pixels, fb.width, fb.height, col, row, &s_back[i], glass);
+            if (!s_pixels_off) {
+                blit_cell(fb.pixels, fb.width, fb.height, col, row, &s_back[i], glass);
+                if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
+            }
             s_cell_palette=NULL;
             s_cell_bg_palette=NULL;
             /* Once the ring was shown, only a changed cell inside it can
@@ -1727,10 +1845,12 @@ int ls_tui_present(void)
             if (!s_pixels_off)
                 dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row),
                               s_cw, s_ch);
-            if (row == 0) s_bar_row_drawn[0] = true;
-            if (row == s_rows - 1) s_bar_row_drawn[1] = true;
-            s_front[i] = s_back[i];
-            front_row_changed(row);
+            if (!clean) {
+                if (row == 0) s_bar_row_drawn[0] = true;
+                if (row == s_rows - 1) s_bar_row_drawn[1] = true;
+                s_front[i] = s_back[i];
+                front_row_changed(row);
+            }
             chg_cell(row, col);
             drawn++;
         }
@@ -1765,8 +1885,10 @@ int ls_tui_present(void)
     s_base_dirty = false;
     if ((drawn || margin) && !s_pixels_off) {
         if (margin) s_bar_sig[0] = s_bar_sig[1] = UINT32_MAX;
-        paint_bar_ends(fb.pixels,fb.width);
+        const unsigned painted = paint_bar_ends(fb.pixels,fb.width);
+        paint_pointer_gaps(fb.pixels, fb.width, painted);
     }
+    s_pointer_front = s_pointer_next;
     if (s_dirty_hi >= s_dirty_lo) {
         const int64_t ts = esp_timer_get_time();
         if (s_dirty_lo < 0 || s_dirty_hi >= 2048) {

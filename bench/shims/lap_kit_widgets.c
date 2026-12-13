@@ -47,6 +47,11 @@ void ls_dui_art_end(void) {}
 void ls_btn_bar_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot) {
     ls_btn_bar_raised_slot(sf, bar, btn, n, focus, slot);
 }
+void ls_btn_bar_grid_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot,
+                          int rows, const uint8_t *hues) {
+    (void)rows; (void)hues;
+    ls_btn_bar_raised_slot(sf, bar, btn, n, focus, slot);
+}
 
 static const ls_opt_ctx_t *opt_open;
 void ls_opt_open(const ls_opt_ctx_t *ctx) { opt_open = ctx; lap_kit_seen.opt = ctx; }

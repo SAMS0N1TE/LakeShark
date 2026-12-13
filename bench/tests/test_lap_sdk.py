@@ -83,6 +83,20 @@ class NativeSDK(unittest.TestCase):
                 with self.assertRaises(ValueError):lap.Elf(b)
             self.assertEqual(subprocess.run([str(INSPECT),str(path)],capture_output=True).returncode==0,valid)
 
+    def test_pin_roles_from_app_json(self):
+        # app.json "pins" becomes the .lap_pins section the board reads when the app opens.
+        f=lap.build(ROOT/'app-sdk/apps/pin_kit',BUILD/'pin_kit.lap')
+        e=lap.Elf(f.read_bytes())
+        self.assertEqual(e.manifest['pins'],['led1','btn1','buzzer','adc1','i2c2.sda','i2c2.scl'])
+        self.assertEqual(subprocess.run([str(INSPECT),str(f)],capture_output=True).returncode,0)
+        self.assertEqual(lap.Elf(self.data).manifest['pins'],[])
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d)/'app.json').write_text('{"pins": ["led1", "gpio26"]}')
+            with self.assertRaisesRegex(ValueError,'pins'):
+                lap.pins_source(d,[])
+            (Path(d)/'app.json').write_text('{"pins": ["led1", "led1", "btn1"]}')
+            self.assertIn('LAP_PINS("led1 btn1")',lap.pins_source(d,[]))
+
     def test_signing(self):
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.hazmat.primitives import hashes,serialization

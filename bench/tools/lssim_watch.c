@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 static rec_watch_status_t state;
+static int32_t sim_pulses[REC_WATCH_SLOTS][100];
 static ls_mixrf_status_t mix;
 static rec_source_t source;
 /* LSSIM_SUBGHZ_SRC=lora or cc1101 starts READ on that receiver, so a shot of
@@ -72,21 +73,58 @@ void rec_watch_sim_air(const rec_air_t *v)
     sim_air[v->tx?1:0]=*v;
     sim_air[v->tx?1:0].seq=++sim_air_seq;
 }
+/* Drive the existing AIR source on the simulator clock. The packet is
+   the CC1101 fixture frame used by the screen tests. Raw uses the recorded
+   edges that the fixture selected for replay. */
+static void sim_air_frame(bool tx,bool packet,int index,int dbm)
+{
+    static rec_air_t v;
+    memset(&v,0,sizeof(v));
+    v.tx=tx;v.dbm=(int8_t)dbm;v.start_us=esp_timer_get_time();
+    v.freq_hz=state.event[index].frequency;
+    v.repeat=v.repeats=1;
+    if(packet) {
+        static const uint8_t body[]={0x04,0x04,0x00,0x01,0xD0,0x71};
+        v.kind=REC_AIR_PACKET;v.freq_hz=433794342;
+        v.baud=2400;v.dev_hz=20000;v.pre_bits=32;v.sync_bits=32;v.sync=0xD391D391;
+        v.crc=true;v.length_byte=true;v.nbytes=sizeof(body);
+        memcpy(v.bytes,body,sizeof(body));
+        v.dur_us=(32u+32u+8u*sizeof(body))*1000000u/2400u;
+    } else {
+        v.kind=state.event[index].deviation_hz?REC_AIR_FSK:REC_AIR_OOK;
+        v.nedges=(uint16_t)state.event[index].edges;
+        v.pulses=v.nedges;
+        v.shortest_us=UINT32_MAX;
+        for(unsigned i=0;i<v.nedges;i++) {
+            const int32_t edge=sim_pulses[index][i];
+            const uint32_t width=(uint32_t)(edge<0?-edge:edge);
+            v.edge[i]=edge;v.dur_us+=width;
+            if(width<v.shortest_us)v.shortest_us=width;
+            if(width>v.longest_us)v.longest_us=width;
+        }
+        if(tx && v.kind==REC_AIR_OOK)rec_air_ook24_repeats(&v,v.edge,v.nedges);
+    }
+    if(tx)v.active_us=v.dur_us;
+    else v.start_us=0;
+    rec_watch_sim_air(&v);
+}
+
 bool rec_watch_start(void)
 {
     state.ready=true;
     strcpy(state.storage,"SIMULATED archive; 2 files, < 520 KiB");
     state.count=3;
-    for(int i=0;i<3;i++)state.event[i]=(rec_watch_event_t){.id=i+1,.frequency=433920000,.count=20+i,.edges=24,.span_us=8400};
+    for(int i=0;i<3;i++)state.event[i]=(rec_watch_event_t){.id=i+1,.frequency=433920000,.count=20+i,.edges=24,.span_us=9600};
     /* LSSIM_SUBGHZ_FILL: every capture slot used and a long detection
        list, for the lists that have to scroll. */
     if(getenv("LSSIM_SUBGHZ_FILL")) {
         state.count=REC_WATCH_SLOTS;
         for(int i=3;i<REC_WATCH_SLOTS;i++)
-            state.event[i]=(rec_watch_event_t){.id=i+1,.frequency=433000000+i*25000,.count=1+i,.edges=24,.span_us=8400,.order=(uint32_t)i};
+            state.event[i]=(rec_watch_event_t){.id=i+1,.frequency=433000000+i*25000,.count=1+i,.edges=24,.span_us=9600,.order=(uint32_t)i};
         rec_watch_sim_hits(32);
     }
-    for(int i=0;i<3;i++)for(int j=0;j<24;j++)state.preview[i][j]=(j%2?-1:1)*(j%3?300:600);
+    for(int i=0;i<state.count;i++)for(int j=0;j<24;j++)
+        sim_pulses[i][j]=state.preview[i][j]=(j%2?-1:1)*(j%3?300:600);
     int32_t pulse[100];
     for(int frame=0;frame<2;frame++) {
         int base=frame*50;pulse[base]=300;pulse[base+1]=-9300;
@@ -103,8 +141,21 @@ bool rec_watch_start(void)
     state.event[2].source=REC_SOURCE_SX1262;
     state.event[2].bitrate=2400;
     state.event[2].deviation_hz=18500;
+    if(getenv("LSSIM_SUBGHZ_CARD")) {
+        rec_watch_event_t *e=&state.event[2];
+        e->edges=61;e->bitrate=4800;e->deviation_hz=20000;e->peak=-78;
+        for(int j=0;j<e->edges;j++) {
+            const int us=j%11==0?1250:j%5==0?416:208;
+            sim_pulses[2][j]=(j%2?-1:1)*us;
+        }
+        e->span_us=(uint32_t)subghz_span_us(sim_pulses[2],e->edges);
+        memcpy(state.preview[2],sim_pulses[2],sizeof(state.preview[2]));
+    }
+    memcpy(sim_pulses[0],pulse,sizeof(pulse));
     memcpy(state.preview[0],pulse,sizeof(state.preview[0]));
     rec_decode_ook24(pulse,100,&state.decoded[0]);
+    const char *air=getenv("LSSIM_SUBGHZ_AIR");
+    if(air && !strcmp(air,"rx"))sim_air_frame(false,true,0,0);
     return true;
 }
 /* When capture i was last heard: in this boot or an earlier one, at ms since
@@ -136,9 +187,30 @@ void rec_watch_screen_front(bool on){(void)on;}
    screen has to say anything about. The power is kept so a test can check
    that the screen sent what the operator picked rather than a constant. */
 static int sim_replay_dbm = -128;
+static int64_t sim_air_end;
+static const char *sim_air_result;
+
+static void sim_air_send(int index,int dbm)
+{
+    const char *air=getenv("LSSIM_SUBGHZ_AIR");
+    if(!air || !strcmp(air,"rx"))return;
+    if(!strcmp(air,"failure")) {
+        sim_air_result="Replay timed out; check radio connection";
+        sim_air_end=esp_timer_get_time()+20000;
+        return;
+    }
+    sim_air_frame(true,!strcmp(air,"packet"),index,dbm);
+    sim_air_result="Sent simulator capture";
+    sim_air_end=sim_air[1].start_us+sim_air[1].dur_us;
+}
 int  rec_watch_sim_replay_dbm(void){return sim_replay_dbm;}
 bool rec_watch_request_replay(uint32_t id,int dbm)
-{(void)id;if(state.enabled)return false;sim_replay_dbm=dbm;return true;}
+{
+    if(state.enabled)return false;
+    sim_replay_dbm=dbm;
+    if(id>0 && id<=(uint32_t)state.count)sim_air_send((int)id-1,dbm);
+    return true;
+}
 /* The FSK settings are plain state, so the bench keeps them for real - the
    screen reads them back to draw the setup list. */
 static rec_fsk_mod_t sim_fsk={4800,25000,0x2DD42DD4u,32,59};
@@ -276,6 +348,11 @@ static void sim_scope(void)
     static int64_t at;
     const int64_t now=esp_timer_get_time();
     if(!state.enabled){at=now;return;}
+    if (getenv("LSSIM_SUBGHZ_ARRIVAL") && !state.received) {
+        state.received++;
+        state.event[0].last_ms=(uint64_t)now/1000;
+        state.event[0].last_boot=state.boot_id;
+    }
     if(now-at>2000000)at=now-2000000;
     rec_scope_set_dbm(true);
     while(now-at>=4000) {
@@ -290,6 +367,16 @@ static void sim_scope(void)
     }
 }
 void rec_watch_snapshot(rec_watch_status_t *out){sim_scope();if(out)*out=state;}
+void rec_watch_snapshot_all(rec_watch_status_t *out){rec_watch_snapshot(out);}
+int rec_watch_pulses(uint32_t id,int32_t *out)
+{
+    for(int i=0;i<state.count;i++)if(state.event[i].id==id) {
+        const int n=state.event[i].edges;
+        memcpy(out,sim_pulses[i],(size_t)n*sizeof(*out));
+        return n;
+    }
+    return 0;
+}
 bool rec_watch_request_pin(uint32_t id,bool pin)
 {for(int i=0;i<state.count;i++)if(state.event[i].id==id){state.event[i].pinned=pin;return true;}return false;}
 bool rec_watch_alert_target(const char *peer)
@@ -340,10 +427,19 @@ bool rec_watch_request_replay_file(const char *path,int dbm)
 {
     if(!path || !path[0] || file_replay_busy || state.enabled)return false;
     file_replay_busy=true;file_replay_count++;file_replay_dbm=dbm;
+    sim_air_send(0,dbm);
     snprintf(file_replay_result,sizeof(file_replay_result),"Replay queued");return true;
 }
 bool rec_watch_replay_status(char *out,size_t len)
-{if(out && len)snprintf(out,len,"%s",file_replay_result);return file_replay_busy;}
+{
+    if(sim_air_end && esp_timer_get_time()>=sim_air_end) {
+        file_replay_busy=false;
+        sim_air_end=0;
+        snprintf(file_replay_result,sizeof(file_replay_result),"%s",sim_air_result);
+    }
+    if(out && len)snprintf(out,len,"%s",file_replay_result);
+    return file_replay_busy || sim_air_end!=0;
+}
 void rec_watch_sim_file_done(const char *result)
 {file_replay_busy=false;snprintf(file_replay_result,sizeof(file_replay_result),"%s",result);}
 int rec_watch_sim_file_count(void){return file_replay_count;}
@@ -388,3 +484,6 @@ void rec_watch_iq_stop(void){if(sim_iq_busy){sim_iq_busy=false;snprintf(sim_iq_r
 bool rec_watch_iq_status(char *out,size_t len){if(out && len)snprintf(out,len,"%s",sim_iq_result);return sim_iq_busy;}
 void rec_watch_sim_iq_done(const char *result){sim_iq_busy=false;snprintf(sim_iq_result,sizeof(sim_iq_result),"%s",result);}
 bool rec_watch_iq_packet(char *out,size_t len){if(out && len)out[0]=0;return false;}
+
+bool rec_watch_request_named_export(uint32_t id,const char *name)
+{(void)name;return rec_watch_request_export(id);}

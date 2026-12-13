@@ -1,3 +1,4 @@
+#include "ls_board.h"
 /* Capture level and receiver-rate history.
    Use the nonblocking hub status; probe storage only on entry.
    Keep line charts so steady rates do not fill the plot. */
@@ -28,6 +29,12 @@
 #include "core/ls_time.h"
 #include "core/ls_track_log.h"
 #include "ls_textpack.h"
+#include "ls_tx_unlock.h"
+
+/* The recorder and replay UI share the T-Display app slot with SUB-GHZ. */
+#if defined(ESP_PLATFORM) && LS_UI_SIZE_OPTIMIZED && __GNUC__ >= 12
+#pragma GCC optimize ("Oz")
+#endif
 
 extern const ls_tui_screen_t ls_scr_subghz;
 extern const ls_tui_screen_t ls_scr_rec;
@@ -560,50 +567,34 @@ static bool touch(int col, int row)
 }
 
 /* File replay is a workspace, not a picker that sends on selection. */
-#define REPLAY_PREVIEW 128
 static EXT_RAM_BSS_ATTR struct {
     subghz_file_t file;
-    int32_t edges[REPLAY_PREVIEW];
+    int32_t edges[LS_TX_UNLOCKED_BUILD ? 65536 : 8192];
     char path[160];
-    char result[112];
-    uint64_t preview_us;
     int n, selected, power;
     bool loaded, waiting;
-    int64_t started, finished;
 } player;
 static bool rec_child_active;
-static tui_rect replay_trace;
-static ls_fresh_t replay_flash;
 /* Whether a CC1101 sends the loaded file, as replay_file decides: OOK goes
    to an LR2021 when no CC1101 answers, and an FSK file with a CC1101 preset
    (what REC writes for an SX1262 or LR2021 capture) to the LoRa chip. The
    power steps are that radio's: the CC1101's -10 dBm is outside the LoRa
    chips' -9..+22, which refused every send of such a file. */
-static bool player_on_cc(void)
+bool ls_rec_player_on_cc(void)
 {
     ls_mixrf_status_t mix;ls_mixrf_snapshot(&mix);
-    if(subghz_file_is_ook(&player.file))return mix.cc || ls_lora_chip()!=LS_LORA_CHIP_LR20XX;
-    return subghz_file_is_cc_fsk(&player.file) && (mix.cc || !subghz_file_is_fsk(&player.file));
+    return mix.cc && (subghz_file_is_ook(&player.file) || subghz_file_is_cc_fsk(&player.file));
 }
-static int replay_dbm(void) {return subghz_tx_step_dbm(player.power,player_on_cc());}
+static int replay_dbm(void) {return subghz_tx_step_dbm(player.power,ls_rec_player_on_cc());}
 static void replay_poll(void)
 {
-    if(!player.waiting)return;
-    char result[112];
-    if(rec_watch_replay_status(result,sizeof(result)))return;
-    player.waiting=false;player.finished=esp_timer_get_time();
-    snprintf(player.result,sizeof(player.result),"%s",result[0]?result:"Replay ended without a result");
-    ls_fresh_bump(&replay_flash);
+    if(player.waiting && !rec_watch_replay_status(NULL,0))player.waiting=false;
 }
 static void replay_play(void)
 {
     replay_poll();
     if(!player.loaded || player.waiting)return;
-    if(!rec_watch_request_replay_file(player.path,replay_dbm())) {
-        snprintf(player.result,sizeof(player.result),"%s",rec_watch_error()[0]?rec_watch_error():"Recorder loading; retry when ready");return;
-    }
-    player.waiting=true;player.started=esp_timer_get_time();player.finished=0;
-    LS_SNPUTS(t_scr_rec_queued_waiting_for_radio, player.result, sizeof(player.result), "Queued - waiting for radio worker");
+    player.waiting=rec_watch_request_replay_file(player.path,replay_dbm());
 }
 /* Weak: builds without FILES still link, and simply have nowhere to go. */
 void ls_scr_files_return_to(int screen) __attribute__((weak));
@@ -625,130 +616,6 @@ static int replay_control(int i)
     else if(i==3 && !player.waiting)return 2;
     return 1;
 }
-static bool player_embedded;
-/* SUB-GHZ's file page carries SEND, RENAME and DELETE on its own bar and
-   draws the player under it without the player's. */
-static bool player_bare;
-void ls_rec_player_bare(bool bare){player_bare=bare;}
-static void replay_draw(tui_surface *sf,tui_rect a)
-{
-    replay_poll();replay_trace=tui_rect_make(0,0,0,0);
-    if(!player.loaded) {
-        ls_panel_notice(sf,a,"REPLAY",player_embedded?"SAVED > pick a file":"FILES > capture > ACTIONS > REPLAY",
-                        LS_TEXT(t_scr_rec_load_a_file_then, "Load a file, then press PLAY ONCE"));return;
-    }
-    char power[24];snprintf(power,sizeof(power),"%+d dBm",replay_dbm());
-    ls_btn_t controls[]={
-        {player.waiting?"BUSY":"PLAY ONCE",player.waiting?"WAIT":"TRANSMIT",'p',player.waiting,player.waiting},
-        {"POWER-",power,'-',false,player.waiting || player.power==0},
-        {"POWER+",power,'+',false,player.waiting || player.power==SUBGHZ_TX_STEPS-1},
-        {player_embedded?"OTHER":"BROWSE",player_embedded?"FILE":"FILES",'o',false,player.waiting}};
-    if(!player_bare) {
-        int h=ls_tui_is_wide()?5:10;
-        if(a.h<h+12)h=5;
-        tui_rect bar=tui_rect_make(a.x,a.y,a.w,h);
-        if(!ls_tui_is_wide() && bar.w>38){bar.x+=(bar.w-38)/2;bar.w=38;}
-        ls_btn_bar_raised_slot(sf,bar,controls,4,-1,LS_BTN_SLOT_WATERFALL);
-        a.y+=h;a.h-=h;
-    }
-    const bool ook=subghz_file_is_ook(&player.file);
-    char title[40];
-    /* The radio that will send it, as replay_file picks. */
-    const bool on_cc=player_on_cc();
-    if(subghz_file_is_iq(&player.file)) snprintf(title,sizeof(title),"REPLAY / LR2021 I/Q");
-    else snprintf(title,sizeof(title),"REPLAY / %s %s",on_cc?"CC1101":ls_rsel_name(LS_RSEL_LORA),ook?"OOK":"FSK");
-    if(ls_dui_desk())ls_dui_group(sf,a,title); else
-    ls_panel_box(sf,a,title,TUI_CYAN);
-    ls_motion_busy(sf,a,player.waiting);
-    const uint8_t ink=TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK);
-    const char *name=strrchr(player.path,'/');name=name?name+1:player.path;
-    char text[112];
-    tui_put_str(sf,a,a.x+2,a.y+1,name,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-    LS_SNPRINTF(t_scr_rec_4f_mhz_s_0f, text,sizeof(text),"%.4f MHz  |  %s  |  %+.0f dBm nominal",player.file.freq_hz/1e6,subghz_file_is_iq(&player.file)?"I/Q 125 kS/s":ook?"RAW OOK":"RAW FSK",(double)replay_dbm());
-    if(ls_dui_desk()){
-        /* A desk window: the frequency on a VFD, the rest after it. */
-        char mhz[24];snprintf(mhz,sizeof(mhz),"%.4f MHz",player.file.freq_hz/1e6);
-        const int vw=(int)strlen(mhz)+2;
-        ls_dui_vfd(sf,tui_rect_make(a.x+2,a.y+2,vw,1),mhz,LS_DUI_VFD_CYAN|LS_DUI_VFD_SMALL);
-        const char *rest=strchr(text,'|');
-        if(rest)tui_put_str(sf,a,a.x+3+vw,a.y+2,rest,ls_ink(LS_INK_TEXT,ink));
-    } else
-    tui_put_str(sf,a,a.x+2,a.y+2,text,ink);
-    if(subghz_file_is_iq(&player.file))LS_SNPRINTF(t_scr_rec_2f_ms_lu_i, text,sizeof(text),"%.2f ms | %lu I/Q pairs | auto replay rate",player.file.span_us/1000.,(unsigned long)player.file.iq_samples);
-    else LS_SNPRINTF(t_scr_rec_2f_ms_d_edges, text,sizeof(text),"%.2f ms  |  %d edges  |  one transmission",player.file.span_us/1000.,player.file.edges);
-    tui_put_str(sf,a,a.x+2,a.y+3,text,LS_ATTR_DIM);
-    if(a.h>=15 && player.n && player.preview_us) {
-        replay_trace=tui_rect_make(a.x+3,a.y+6,a.w-6,a.h-12);
-        if(replay_trace.h>12)replay_trace.h=12;
-        LS_DF_ART_BEGIN(sf,replay_trace);   /* the trace on glass, in its own inks */
-        tui_put_str(sf,a,a.x+2,a.y+5,LS_TEXT(t_scr_rec_stored_pulses_high_low, "STORED PULSES: HIGH / LOW"),ink);
-        /* This sweep indicates worker activity, not measured RF position.
-           Pulse geometry stays fixed while the palette and cursor move. */
-        const int sweep_ms=350;
-        const int trail=replay_trace.w/6>4?replay_trace.w/6:4;
-        int head=-1;
-        const int64_t now=esp_timer_get_time();
-        if(player.waiting || player.finished) {
-            int64_t elapsed=(now-player.started)/1000;
-            if(elapsed<0)elapsed=0;
-            /* Completion keeps this cycle's position, then lets the same
-               blue trail leave the right edge. Never restart a green pass. */
-            int64_t position=elapsed%sweep_ms;
-            if(!player.waiting) {
-                int64_t at_finish=(player.finished-player.started)/1000;
-                if(at_finish<0)at_finish=0;
-                position=at_finish%sweep_ms+(now-player.finished)/1000;
-            }
-            if(position>=0 && position*replay_trace.w/sweep_ms<replay_trace.w+trail)
-                head=(int)(position*replay_trace.w/sweep_ms);
-        }
-        uint64_t sum=0;int edge=0,prev=-1,head_y=replay_trace.y;
-        for(int x=0;x<replay_trace.w;x++) {
-            uint64_t t=(uint64_t)x*player.preview_us/replay_trace.w;
-            while(edge<player.n-1 && sum+(uint64_t)(player.edges[edge]<0?-(int64_t)player.edges[edge]:player.edges[edge])<=t) {
-                sum+=player.edges[edge]<0?-(int64_t)player.edges[edge]:player.edges[edge];edge++;
-            }
-            int y=player.edges[edge]>0?replay_trace.y:replay_trace.y+replay_trace.h-1;
-            uint8_t fg=edge==player.selected?(TUI_YELLOW|TUI_BRIGHT):TUI_GREEN;
-            int distance=head-x;
-            if(head>=0 && distance>=0 && distance<=trail) {
-                fg=distance<trail/3?(TUI_CYAN|TUI_BRIGHT):distance<2*trail/3?(TUI_BLUE|TUI_BRIGHT):TUI_BLUE;
-                if(distance==0)fg=TUI_WHITE|TUI_BRIGHT;
-            }
-            if(x==head)head_y=y;
-            uint8_t color=ls_ink_hue(TUI_ATTR(fg,TUI_BLACK));
-            if(prev>=0 && prev!=y)for(int k=replay_trace.y;k<replay_trace.y+replay_trace.h;k++)tui_put_char(sf,a,replay_trace.x+x,k,'|',color);
-            tui_put_char(sf,a,replay_trace.x+x,y,'-',color);prev=y;
-        }
-        if(head>=0 && head<replay_trace.w) {
-            uint8_t glow_ink=TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK);
-            for(int y=replay_trace.y;y<replay_trace.y+replay_trace.h;y++)
-                tui_put_char(sf,a,replay_trace.x+head,y,y==head_y?'+':':',glow_ink);
-        }
-        LS_DF_ART_END();
-        LS_SNPRINTF(t_scr_rec_0_2f_ms_first, text,sizeof(text),"0 -> %.2f ms  (first %d/%d edges)",player.preview_us/1000.,player.n,player.file.edges);
-        tui_put_str(sf,a,a.x+2,replay_trace.y+replay_trace.h,text,LS_ATTR_DIM);
-        int32_t v=player.edges[player.selected];
-        LS_SNPRINTF(t_scr_rec_tap_trace_d_s, text,sizeof(text),"Tap trace: #%d %s %lu us",player.selected+1,v>0?"HIGH":"LOW",(unsigned long)(v<0?-(int64_t)v:v));
-        if(ls_dui_desk() && !strncmp(text,"Tap trace:",10)){memmove(text+6,text+9,strlen(text+9)+1);memcpy(text,"Picked",6);}
-        tui_put_str(sf,a,a.x+2,replay_trace.y+replay_trace.h+1,text,ink);
-    }
-    if(player.waiting)LS_SNPRINTF(t_scr_rec_c_working_1fs_one, text,sizeof(text),"%c Working %.1fs - one bounded send",ls_motion_pip(true),(esp_timer_get_time()-player.started)/1e6);
-    else snprintf(text,sizeof(text),"%s",player.result[0]?player.result:player_bare?"READY - SEND transmits it once":"READY - press PLAY ONCE to transmit");
-    uint8_t level=ls_fresh_level(&replay_flash,1500);
-    uint8_t result_color=player.waiting || !player.result[0]?TUI_CYAN:
-                         !strncmp(player.result,"Sent",4)?TUI_GREEN:TUI_RED;
-    tui_put_str(sf,a,a.x+2,a.y+a.h-3,text,ls_fresh_attr(level,TUI_WHITE,result_color,TUI_BLACK));
-    const char *hint=player.waiting?"White line = activity, not RF progress":"Yellow = selected pulse; LEFT/RIGHT moves it";
-    if(subghz_file_is_iq(&player.file)) {
-        unsigned long rate=0;const char *at=strstr(player.result,"rate=");
-        if(strstr(player.result,"path=OOK-regen"))hint="OOK rebuilt from edges";
-        else if(at && sscanf(at,"rate=%lu",&rate)==1) {
-            LS_SNPRINTF(t_scr_rec_i_q_at_lu, text,sizeof(text),"I/Q at %lu S/s; carrier centered, gaps zeroed",rate);hint=text;
-        } else hint="OOK from edges or I/Q at auto rate";
-    }
-    tui_put_str(sf,a,a.x+2,a.y+a.h-2,hint,LS_ATTR_DIM);
-}
 /* 0 not handled, 1 handled, 2 the operator wants another file. */
 static int replay_key_result(ls_tk_t k,char c)
 {
@@ -757,18 +624,9 @@ static int replay_key_result(ls_tk_t k,char c)
     if(c=='+' || c=='=')return replay_control(2);
     if(c=='o'||c=='O')return replay_control(3);
     if(k==LS_TK_LEFT && player.selected>0){player.selected--;return 1;}
-    if(k==LS_TK_RIGHT && player.selected+1<player.n){player.selected++;return 1;}
+    const int n=ls_tui_is_wide() && player.n>128?128:player.n;
+    if(k==LS_TK_RIGHT && player.selected+1<n){player.selected++;return 1;}
     return 0;
-}
-static int replay_touch_result(int x,int y)
-{
-    int b=ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL);
-    if(b>=0)return replay_control(b);
-    if(tui_rect_contains(replay_trace,x,y) && player.preview_us) {
-        uint64_t t=(uint64_t)(x-replay_trace.x)*player.preview_us/replay_trace.w,sum=0;
-        for(int i=0;i<player.n;i++) {sum+=player.edges[i]<0?-(int64_t)player.edges[i]:player.edges[i];if(sum>t){player.selected=i;break;}}
-    }
-    return 1;
 }
 static bool recorder_csv(void) { return recorder_mesh || metadata(recorder_radio); }
 static const ls_tui_screen_t *recorder_child(void) { return recorder_csv() ? &ls_scr_journal : gps_view ? &ls_scr_gps : &ls_scr_subghz; }
@@ -838,6 +696,10 @@ static void recorder_sources(void)
 static int pending_page=-1;
 extern void ls_scr_subghz_host(void (*radio)(void), void (*files)(void));
 extern void ls_scr_subghz_show(int which);
+static void recorder_host(void)
+{
+    if(!recorder_csv() && !gps_view)ls_scr_subghz_host(recorder_sources,replay_browse);
+}
 static void recorder_enter(void)
 {
     /* Where it was left, across a reboot too; a capture radio then follows
@@ -852,7 +714,7 @@ static void recorder_enter(void)
     ls_rsel_track(LS_RSEL_REC,recorder_in_use);
     /* SUB-GHZ is REC's capture face: one RADIO (this app's list, with GPS
        and mesh metadata on it) and FILES on its own bar. */
-    ls_scr_subghz_host(recorder_sources,replay_browse);
+    recorder_host();
     replay_poll();
     rec_child_active=true;
     const ls_tui_screen_t *c=recorder_child();
@@ -873,12 +735,12 @@ bool ls_rec_player_load(const char *path,const subghz_file_t *f,const int32_t *e
     if(player.waiting || !path || strlen(path)>=sizeof(player.path) || !f || !edges ||
        (!subghz_file_is_ook(f) && !subghz_file_is_cc_fsk(f) && !subghz_file_is_fsk(f) && !subghz_file_is_iq(f)))return false;
     snprintf(player.path,sizeof(player.path),"%s",path);player.file=*f;
-    player.n=f->edges<REPLAY_PREVIEW?f->edges:REPLAY_PREVIEW;
-    player.preview_us=0;player.selected=0;player.power=0;player.result[0]=0;player.finished=0;
-    for(int n=0;n<player.n;n++){player.edges[n]=edges[n];player.preview_us+=edges[n]<0?-(int64_t)edges[n]:edges[n];}
+    player.n=f->edges;
+    player.selected=0;player.power=0;
+    memcpy(player.edges,edges,(size_t)player.n*sizeof(*edges));
     if(subghz_file_is_iq(f))player.file.span_us=(uint64_t)f->iq_samples*8;
     player.loaded=true;
-    ls_fresh_bump(&replay_flash);return true;
+    return true;
 }
 /* A file picked in FILES opens in the player, in SUB-GHZ. REC is no longer
    an app of its own (it hosted SUB-GHZ for the capture radios); the player
@@ -889,13 +751,19 @@ bool ls_scr_rec_replay_file(const char *path,const subghz_file_t *f,const int32_
     if(!ls_rec_player_load(path,f,edges))return false;
     return ls_scr_subghz_open(0);
 }
-void ls_rec_player_draw(tui_surface *sf,tui_rect a){player_embedded=true;replay_draw(sf,a);}
+int ls_rec_player_view(const subghz_file_t **file,const int32_t **edges,int *n,int *pick)
+{
+    *file=&player.file;*edges=player.edges;*n=player.n;*pick=player.selected;
+    return replay_dbm();
+}
+void ls_rec_player_select(int pick){player.selected=pick;}
 int  ls_rec_player_key(ls_tk_t k,char c){return replay_key_result(k,c);}
-int  ls_rec_player_touch(int x,int y){return replay_touch_result(x,y);}
 bool ls_rec_player_busy(void){replay_poll();return player.waiting;}
 void ls_rec_player_set_power(int step){if(!player.waiting && step>=0 && step<SUBGHZ_TX_STEPS)player.power=step;}
 int  ls_rec_player_power(void){return player.power;}
 bool ls_rec_player_play(void){replay_play();return player.waiting;}
+const char *ls_rec_player_path(void){return player.path;}
+void ls_rec_player_rename(const char *path){snprintf(player.path,sizeof(player.path),"%s",path);}
 
 /* The capture radios draw SUB-GHZ's own face, bar and tabs included. GPS
    and the metadata recorders keep their screens under one filled row: the
@@ -904,7 +772,7 @@ bool ls_rec_player_play(void){replay_play();return player.waiting;}
 static tui_rect files_key;
 static void recorder_draw(tui_surface *sf,tui_rect a) {
     source_bar=files_key=tui_rect_make(0,0,0,0);
-    ls_scr_subghz_host(recorder_sources,replay_browse);
+    recorder_host();
     if(a.w<24 || a.h<12) { ls_panel_notice(sf,a,NULL,"Enlarge pane",""); return; }
     if(!recorder_csv() && !gps_view) {
         recorder_child()->draw(sf,a);
@@ -930,7 +798,7 @@ static void recorder_draw(tui_surface *sf,tui_rect a) {
     }
 }
 static bool recorder_key(ls_tk_t k,char c) {
-    ls_scr_subghz_host(recorder_sources,replay_browse);
+    recorder_host();
     /* R is RADIO here as everywhere, and U opens it too. The GPS track this
        view embeds is R on its own screen; here it is T. */
     if(k==LS_TK_CHAR && (c=='r'||c=='R'||c=='u'||c=='U')){recorder_sources();return true;}
@@ -939,7 +807,7 @@ static bool recorder_key(ls_tk_t k,char c) {
     return recorder_child()->key(k,c);
 }
 static bool recorder_touch(int x,int y) {
-    ls_scr_subghz_host(recorder_sources,replay_browse);
+    recorder_host();
     if(tui_rect_contains(source_bar,x,y)){recorder_sources();return true;}
     if(tui_rect_contains(files_key,x,y)){replay_browse();return true;}
     return recorder_child()->touch(x,y);

@@ -320,6 +320,22 @@ typedef struct {
 #define LAP_GROUP(g) \
     LAP_GROUP_ATTR const lap_group_t lap_group = { { 'L', 'G', 'P', '1' }, (g), { 0, 0, 0 } }
 
+/* The pin-map roles the app needs (see lap_pin_get), space separated:
+   LAP_PINS("i2c2.sda i2c2.scl"). Optional, and app.json's "pins" writes it
+   for you (lap.py). When the app opens, the board names the roles that are
+   not mapped and points at PINS; the app still opens. */
+typedef struct {
+    char magic[4];                          /* "LPN1" */
+    char roles[60];                         /* NUL padded */
+} lap_pins_t;
+#if defined(__riscv)
+#define LAP_PINS_ATTR __attribute__((section(".lap_pins"), used, retain, aligned(4)))
+#elif !defined(LAP_PINS_ATTR)
+#define LAP_PINS_ATTR static __attribute__((used))
+#endif
+#define LAP_PINS(list) \
+    LAP_PINS_ATTR const lap_pins_t lap_pins = { { 'L', 'P', 'N', '1' }, list }
+
 /* The app's descriptor. The loader reads the fields up to icon_art straight
    from the file, before any code runs, to put the tile on HOME. */
 typedef struct {
@@ -2913,7 +2929,116 @@ const char *lap_xlate_category(int c);
 const char *lap_xlate_lang_code(int lang);
 const char *lap_xlate_lang_name(int lang);
 int lap_xlate_lang_from_code(const char *code);
+
+/* The bearing map FOX HUNT and DRONES FIND use: turn on the spot while a
+   receiver hears something and each level is filed under the heading it was
+   heard at (72 bins of 5 degrees); the strongest direction is the answer,
+   fitted over the whole turn, with a confidence 0..100. The board judges its
+   own heading first: no compass, no calibration, a bent field or an
+   edge-on hold keep a level out (head_state below OK), and on USB without
+   the compass learner it is ROUGH and the confidence pays for it. A level
+   heard while walking is a change of place, not of direction: with
+   LAP_BEARING_WEIGH it moves HOTTER / COLDER only. A direction not heard for
+   45 s is forgotten; a held map (lap_bearing_hold) takes and forgets
+   nothing. Up to 4 maps an app, freed when it closes. Draw it yourself from
+   lap_bearing_bins and lap_bearing_fix: nothing is drawn for you. */
+enum { LAP_BEARING_PEAK = 0, LAP_BEARING_NULL = 1 };   /* NULL: body shadow, the quietest way is behind you */
+enum { LAP_BEARING_WEIGH = 1 };
+enum { LAP_HEAD_NONE = 0, LAP_HEAD_NOCAL, LAP_HEAD_BENT, LAP_HEAD_ROUGH, LAP_HEAD_OK, LAP_HEAD_SIM };
+enum { LAP_MOVE_STILL = 0, LAP_MOVE_TURNING, LAP_MOVE_WALKING };
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_bearing_fix_t), 1 */
+    uint8_t valid, ambiguous, held, why_out;  /* why_out: last level 0 filed, 1 heading, 2 walking, 3 held */
+    int16_t confidence, trend, coverage, reserved; /* trend +1 hotter, -1 colder */
+    float bearing, spread, alt;  /* degrees (true when the board knows declination); alt: a second lobe, NAN none */
+    float contrast, heat;        /* strongest minus weakest direction; how much hotter now, dB */
+    float level, floor, top;     /* the latest level; the weakest and strongest direction, NAN none */
+    float fresh;                 /* 1 just filed .. 0 as old as the map keeps */
+    uint32_t samples, kept_out;
+} lap_bearing_fix_t;
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_motion_state_t), 1 */
+    uint8_t head_state, motion, reserved[2];   /* LAP_HEAD_*, LAP_MOVE_* */
+    float heading, sigma;        /* degrees, true when known; -1 none */
+    float pitch, roll;           /* top raised +, right edge down + */
+    uint16_t flips, shakes;      /* gesture counters: face down for 0.7 s, a firm shake */
+    char why[16];                /* what is wrong with the heading, "" when OK */
+} lap_motion_state_t;
+int lap_bearing_open(void);     /* a handle > 0, LAP_RX_EBUSY (4 open) or LAP_RX_ENOMEM */
+void lap_bearing_close(int map);
+void lap_bearing_clear(int map);
+/* heading_deg < 0: the board's own, judged now. 1 filed, 0 kept out, < 0 error. */
+int lap_bearing_add(int map, float level_db, float heading_deg, uint32_t flags);
+void lap_bearing_hold(int map, bool held);
+int lap_bearing_fix(int map, int method, lap_bearing_fix_t *out);
+/* Up to 72 levels, bin i is i * 5 degrees, NAN unheard: what that direction
+   typically hears (the median of its latest reads). Returns how many. */
+int lap_bearing_bins(int map, float *out, int n);
+int lap_motion_state(lap_motion_state_t *out);   /* 0, or LAP_RX_ENODEV without a sensor */
 #endif /* API 2.14: one inbox and the translator */
+#if defined(LAP_API_214)
+/* ---- the user pin map: header GPIOs by role -------------------------------
+   The user wires add-ons to the board's free header pins and says where in
+   the PINS app (saved on the card as /sdcard/lakeshark/pins.txt, one "role
+   gpio" line each). An app asks by role and never hard-codes a GPIO, so one
+   app runs on every board and every wiring:
+
+     i2c2.sda i2c2.scl      an I2C bus (the board's own I2C pins may be used:
+                            the bus is then shared)
+     uart.rx uart.tx        a UART (an extra GPS, a sensor), from the board's
+                            side: uart.rx is where the part's TX lands
+     spi.cs spi.irq spi.busy spi.rst
+                            an extra radio on the board's radio SPI bus
+     btn1..btn4             buttons (inputs)       led1 led2    outputs
+     buzzer pwm1 pwm2       PWM: tones, dimming, servos
+     adc1 adc2              analog inputs (GPIO 16-23 and 49-54 only)
+
+   List the roles the app needs in app.json, "pins": ["i2c2.sda", ...]; lap.py
+   writes them into the app (LAP_PINS) and the board says which are not
+   mapped when the app opens. A pin the app set up is put back when it
+   closes. These calls are new since API 2.14 firmware: a board without them
+   refuses to load an app that uses them, naming the call.
+
+   lap_pin_get answers the GPIO, or -1 when the role is not mapped (or not a
+   role). The others answer 0 or a value, or a LAP_PIN_E* code. PWM duty is
+   0..65535 of the period; hz 0 stops it. All PWM roles share two timers:
+   two frequencies at once at most. lap_pin_adc answers millivolts (about
+   +-5 %), or LAP_PIN_ENOTSUP on an image without the ADC driver (the
+   T-Display-P4 universal image). I2C and UART calls take a handle from their
+   open. On the board's own I2C bus a read needs a write first; an empty
+   transfer probes the address. I2C on other pins is clocked by the CPU
+   (about 100 kHz). lap_pin_uart_read never waits: it answers what has
+   arrived, 0 when nothing has. */
+#define LAP_PIN_ENOMAP    (-1)  /* the role is not mapped, or not a role */
+#define LAP_PIN_EINVAL    (-2)  /* bad argument, or the pin cannot do that */
+#define LAP_PIN_EBUSY     (-3)  /* another app holds the pins, or no port free */
+#define LAP_PIN_EIO       (-4)  /* the hardware said no (no ACK, driver) */
+#define LAP_PIN_ENOTSUP   (-5)  /* not on this board or in the simulator */
+enum { LAP_PIN_INPUT = 0, LAP_PIN_PULLUP, LAP_PIN_PULLDOWN, LAP_PIN_OUTPUT, LAP_PIN_OPEN_DRAIN };
+int lap_pin_get(const char *role);
+int lap_pin_mode(const char *role, int mode);
+int lap_pin_write(const char *role, int level);
+int lap_pin_read(const char *role);
+int lap_pin_pwm(const char *role, uint32_t hz, uint16_t duty);
+int lap_pin_adc(const char *role);
+int lap_pin_i2c_open(const char *bus, uint32_t hz);
+int lap_pin_i2c_xfer(int h, uint8_t addr, const void *tx, size_t tx_len, void *rx, size_t rx_len);
+int lap_pin_i2c_close(int h);
+int lap_pin_uart_open(const char *port, uint32_t baud);
+int lap_pin_uart_write(int h, const void *data, size_t len);
+int lap_pin_uart_read(int h, void *buf, size_t cap);
+int lap_pin_uart_close(int h);
+/* Helpers that compile into the app. */
+static inline bool lap_pin_mapped(const char *role) { return lap_pin_get(role) >= 0; }
+/* A hobby servo: 50 Hz, pulse in microseconds (500..2500 typical). */
+static inline int lap_pin_servo(const char *role, unsigned us)
+{ return lap_pin_pwm(role, 50, (uint16_t)(us >= 20000u ? 65535u : us * 65535u / 20000u)); }
+/* A square wave on a passive buzzer; hz 0 is quiet. */
+static inline int lap_pin_tone(const char *role, uint32_t hz) { return lap_pin_pwm(role, hz, hz ? 32768u : 0u); }
+/* A button to ground: 1 while pressed (sets the pull-up on first use). */
+static inline int lap_pin_pressed(const char *role)
+{ int v = lap_pin_read(role); if (v < 0) return v; return v == 0; }
+#endif /* user pin map */
 #ifdef __cplusplus
 }
 #endif

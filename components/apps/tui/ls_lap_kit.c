@@ -40,8 +40,8 @@
 #endif
 
 #define TEXT 24                          /* a label or a value as the board shows it */
-#define OPT_LISTS 6
-#define OPT_ROWS 48
+#define OPT_LISTS 10
+#define OPT_ROWS 64
 #define OPT_NAMES 8
 #define VFO_SLOTS 4
 
@@ -305,7 +305,10 @@ void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int f
         p4_k.btn[i] = (ls_btn_t){p4_k.btn_text[i][0], b.value ? p4_k.btn_text[i][1] : NULL,
                               b.key >= 32 && b.key < 127 ? b.key : 0, b.on, b.dim, b.badge};
     }
-    ls_btn_bar_raised_slot(sf, r, p4_k.btn, n, focus >= 0 && focus < n ? focus : -1, LS_BTN_SLOT_SCREEN);
+    if (focus == LAP_KEYS_FILL)
+        ls_btn_bar_grid_slot(sf, r, p4_k.btn, n, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
+    else
+        ls_btn_bar_raised_slot(sf, r, p4_k.btn, n, focus >= 0 && focus < n ? focus : -1, LS_BTN_SLOT_SCREEN);
 }
 int lap_ui_key_hit(int col, int row) {
     if (!ls_lap_api_inside()) return -1;
@@ -420,7 +423,7 @@ static int add_list(opt_tree_t *t, const lap_opt_list_t *l, double (*pget)(int),
         }
     }
     t->ctx[c] = (ls_opt_ctx_t){.name = t->title[c], .job = -1, .radio = LS_RSEL_NONE, .opt = &t->rows[first],
-                               .n = L.n, .covers_screen = true};
+                               .n = L.n, .covers_screen = true, .fixed_rows = true, .back_to_screen = true};
     return c;
 }
 static void options_free(void) {

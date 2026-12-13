@@ -446,7 +446,7 @@ menu "LakeShark"
         bool "Web screen (the board's screen in a browser over WiFi)"
         default y
         help
-            'term web on' serves a page on port 80 with the screen and its keys
+            'term web on' serves the screen and keys on port 8081 on Nano, port 80 otherwise
             (about 80 KB of page, scripts and icons). Off, the USB screen feed and
             telnet still work; the T-Display builds turn it off for app space.
 

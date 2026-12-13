@@ -1,6 +1,7 @@
 #include "ls_lap_context.h"
 #include "ls_lap_net_audio.h"
 #include "ls_lap_ble_peripheral.h"
+#include "ls_input_ev.h"
 #include <stddef.h>
 #include <stdlib.h>
 static atomic_flag lock = ATOMIC_FLAG_INIT;
@@ -33,8 +34,55 @@ static EXT_RAM_BSS_ATTR struct {
     } events[16];
     unsigned eh, et;
     uint32_t started, last_ad, notify_at;
+    uint16_t mouse_cmd, mouse_evt;
+    bool mouse_enabled, mouse_held;
+    uint32_t mouse_at;
 } p4_b_slots[LS_LAP_CONTEXTS];
 #define p4_b (p4_b_slots[ls_lap_context_index()])
+
+static const uint8_t NODE_EVT[] = {0x68,0x53,0x65,0x6b,0x61,0x4c,0,0x80,0x45,0x44,0x4f,0x4e,3,0,0x73,0x6c};
+static const char NODE_MOUSE_ON[] = "pad p4mouse 1";
+
+static void mouse_cancel(void)
+{
+    if (!p4_b.mouse_held) return;
+    const ls_input_ev_t event = {.kind = LS_IEV_NODE_MOUSE, .source = LS_ISRC_BLE, .button = 1};
+    ls_input_post(&event);
+    p4_b.mouse_held = false;
+}
+
+static unsigned hex_nibble(uint8_t ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    return ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : 16;
+}
+
+/* NODE v1 mouse reports are one complete notification at any ATT MTU. */
+static bool mouse_notification(const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    if (len < 3 || memcmp(p, "PM ", 3)) return false;
+    if (len != 20 || p[19] != '\n') return true;
+    uint32_t time = 0, motion = 0;
+    for (unsigned i = 3; i < 19; i++) {
+        const unsigned digit = hex_nibble(p[i]);
+        if (digit > 15) return true;
+        if (i < 11) time = (time << 4) | digit;
+        else motion = (motion << 4) | digit;
+    }
+    const unsigned x = motion >> 20, y = (motion >> 8) & 0xfff;
+    const unsigned buttons = (motion >> 4) & 0xf, wheel = motion & 0xf;
+    if (buttons > 3) return true;
+    const ls_input_ev_t event = {
+        .kind = LS_IEV_NODE_MOUSE, .source = LS_ISRC_BLE, .seq = time, .buttons = buttons,
+        .axes = {(int)x - (x & 0x800 ? 4096 : 0), (int)y - (y & 0x800 ? 4096 : 0)},
+        .wheel = (int)wheel - (wheel & 8 ? 16 : 0),
+    };
+    p4_b.mouse_held = buttons != 0;
+    p4_b.mouse_at = ls_lap_av_now();
+    ls_input_post(&event);
+    return true;
+}
 
 static LS_LAP_POOL atomic_uint p4_lost_slots[LS_LAP_CONTEXTS];
 #define p4_lost (p4_lost_slots[ls_lap_context_index()])
@@ -189,6 +237,10 @@ static int command_ex(int connection, int kind, uint16_t attribute, uint16_t end
             p4_b.command.value = value;
             if (n)
                 memcpy(p4_b.command.data, data, n);
+            if (attribute == p4_b.mouse_cmd && p4_b.mouse_evt &&
+                (kind == LS_BLE_CMD_WRITE_CMD || kind == LS_BLE_CMD_WRITE) &&
+                n == sizeof(NODE_MOUSE_ON) - 1 && !memcmp(data, NODE_MOUSE_ON, n))
+                p4_b.mouse_enabled = true;
             p4_b.command_ready = true;
             p4_b.started = ls_lap_av_now();
             if (answer)
@@ -226,6 +278,8 @@ int lap_ble_connect(const uint8_t addr[6], uint8_t type) {
         bool wide = p4_b.wide && p4_b.wide_epoch == atomic_load(&ls_lap_av_epoch);
         p4_b.epoch = atomic_load(&ls_lap_av_epoch);
         p4_b.connected = p4_b.pairing = p4_b.info_valid = false;
+        p4_b.mouse_cmd = p4_b.mouse_evt = 0;
+        p4_b.mouse_enabled = p4_b.mouse_held = false;
         p4_b.timeout_ms = 12000;
         set_command(LS_BLE_CMD_CONNECT, r, 0, 0, 0);
         p4_b.command.addr_type = type;
@@ -374,8 +428,25 @@ static void ble_event(const lap_ble_event_t *event, const void *data, size_t n) 
             p4_b.pending = false;
         }
         if (event->kind == LAP_BLE_DISCONNECTED) {
+            mouse_cancel();
+            p4_b.mouse_enabled = false;
             p4_b.connected = false;
             p4_b.pending = p4_b.pairing = p4_b.info_valid = false;
+        }
+        if (event->kind == LAP_GATT_CHARACTERISTIC && event->uuid.length == sizeof(NODE_EVT)) {
+            uint8_t uuid[sizeof(NODE_EVT)];
+            memcpy(uuid, event->uuid.bytes, sizeof(uuid));
+            const uint8_t kind = uuid[12];
+            uuid[12] = NODE_EVT[12];
+            if (!memcmp(uuid, NODE_EVT, sizeof(uuid))) {
+                if (kind == 2) p4_b.mouse_cmd = event->attribute;
+                if (kind == 3) p4_b.mouse_evt = event->attribute;
+            }
+        }
+        if (p4_b.mouse_enabled && event->kind == LAP_GATT_NOTIFY && event->attribute == p4_b.mouse_evt &&
+            mouse_notification(data, n)) {
+            av_give(&lock);
+            return;
         }
         if (event->kind == LAP_GATT_COMPLETE || event->kind == LAP_GATT_WRITTEN ||
             event->kind == LAP_GATT_VALUE)
@@ -665,6 +736,8 @@ bool ls_lap_ble_service(void) {
         p4_b.ah = p4_b.at = 0;
     }
     if (p4_b.connection && (stale || atomic_load(&p4_canceled_conn) == p4_b.connection)) {
+        mouse_cancel();
+        p4_b.mouse_enabled = false;
         /* Disconnect is retained until the host takes it, before lease release. */
         set_command(LS_BLE_CMD_CLOSE, p4_b.connection, 0, 0, 0);
         p4_b.command_ready = true;
@@ -674,6 +747,7 @@ bool ls_lap_ble_service(void) {
         p4_b.pending = p4_b.connected = p4_b.pairing = p4_b.info_valid = false;
         p4_b.eh = p4_b.et = 0;
     }
+    if (p4_b.mouse_held && ls_lap_av_now() - p4_b.mouse_at > 1000) mouse_cancel();
     bool want = p4_b.scan || p4_b.connection || p4_b.closing || p4_b.command_ready;
     bool change = want != p4_b.lease;
     if(!want && !ls_lap_peripheral_reserved()) ls_lap_resource_claim(LS_LAP_LEASE_BLE,false);

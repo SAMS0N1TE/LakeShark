@@ -80,9 +80,12 @@
     {
       "id": "tiles",
       "if": "LS_BOARD_T_DISPLAY_P4",
-      "srcs": ["components/apps/tui/screens/ext/scr_tiles.c"],
+      "srcs": ["components/apps/tui/screens/ext/scr_tiles.c",
+               "components/apps/tui/ls_tiles_backend.c",
+               "components/apps/tui/ls_cells_world.c"],
       "screens": ["ls_scr_tiles"],
-      "syms": ["ls_tiles_search_globe"]
+      "init": "ls_cells_world_init",
+      "syms": ["ls_tiles_search_globe", "ls_tiles_snapshot", "ls_tiles_expected", "ls_tiles_diagnostics"]
     },
     {
       "id": "sweep",
@@ -90,15 +93,24 @@
       "screens": ["ls_scr_sweep"]
     },
     {
+      "id": "subghz",
+      "srcs": ["components/apps/tui/screens/ext/scr_subghz.c"],
+      "screens": ["ls_scr_subghz"],
+      "syms": ["ls_scr_subghz_open", "ls_scr_subghz_listen", "ls_scr_subghz_choose_source",
+               "ls_scr_subghz_host", "ls_scr_subghz_show"]
+    },
+    {
       "id": "drones",
-      "srcs": ["components/apps/tui/ls_drone_ui.c", "components/apps/tui/ls_rid_ui.c"],
+      "srcs": ["components/apps/tui/ls_drone_ui.c", "components/apps/tui/ls_rid_ui.c",
+               "components/apps/tui/ls_bearing_view.c"],
       "screens": ["ls_scr_drones"],
       "syms": ["ls_rid_notice"]
     },
     {
       "id": "field",
       "srcs": ["components/apps/tui/screens/ext/scr_fox.c",
-               "components/apps/tui/screens/ext/scr_rfsurvey.c"],
+               "components/apps/tui/screens/ext/scr_rfsurvey.c",
+               "components/apps/tui/ls_bearing_view.c"],
       "screens": ["ls_scr_fox", "ls_scr_rfsurvey"]
     },
     {
@@ -108,7 +120,8 @@
     },
     {
       "id": "files",
-      "srcs": ["components/apps/tui/screens/ext/scr_files.c"],
+      "srcs": ["components/apps/tui/screens/ext/scr_files.c",
+               "components/apps/tui/screens/ext/scr_locker.c"],
       "screens": ["ls_scr_files"],
       "syms": ["ls_scr_files_show_path"]
     },
@@ -175,11 +188,6 @@
               "ls_bridge_options"]
     },
     {
-      "id": "locker",
-      "srcs": ["components/apps/tui/screens/ext/scr_locker.c"],
-      "screens": ["ls_scr_locker"]
-    },
-    {
       "id": "rtltcp",
       "srcs": ["components/apps/tui/screens/ext/scr_rtltcp.c",
                "components/apps/tui/rtltcp/rtltcp_core.c",
@@ -194,9 +202,24 @@
       "screens": ["ls_scr_mixrf", "ls_scr_bootlog"]
     },
     {
+      "id": "pins",
+      "srcs": ["components/apps/tui/screens/ext/scr_upins.c",
+               "components/apps/tui/ls_lap_pins.c",
+               "components/lakeshark/board/ls_upin.c"],
+      "screens": ["ls_scr_upins"],
+      "init": "ls_lap_pins_boot",
+      "syms": ["lap_pin_get", "lap_pin_mode", "lap_pin_write", "lap_pin_read", "lap_pin_pwm", "lap_pin_adc",
+               "lap_pin_i2c_open", "lap_pin_i2c_xfer", "lap_pin_i2c_close",
+               "lap_pin_uart_open", "lap_pin_uart_write", "lap_pin_uart_read", "lap_pin_uart_close",
+               "ls_upin_get", "ls_lap_pins_end", "ls_lap_pins_note"]
+    },
+    {
       "id": "notes",
-      "srcs": ["components/apps/tui/screens/ext/scr_notes.c"],
-      "screens": ["ls_scr_notes"]
+      "srcs": ["components/apps/tui/screens/ext/scr_notes.c",
+               "components/apps/tui/screens/ext/scr_journal.c",
+               "components/apps/tui/screens/ext/scr_journal_desk.c"],
+      "screens": ["ls_scr_notes", "ls_scr_journal"],
+      "syms": ["ls_scr_journal_rec_view"]
     },
     {
       "id": "freqs",

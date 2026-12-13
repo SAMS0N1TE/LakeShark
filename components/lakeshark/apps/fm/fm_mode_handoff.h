@@ -25,6 +25,9 @@ bool fm_mode_handoff_take(fm_mode_handoff_t *handoff, fm_mode_t *mode);
 
 bool fm_mode_handoff_note_tune(fm_mode_handoff_t *handoff, uint32_t hz, fm_mode_t *mode);
 uint32_t fm_mode_handoff_take_tune(fm_mode_handoff_t *handoff);
+/* The mode the receiver is about to be in: a pending request, or `current`. */
+fm_mode_t fm_mode_handoff_landing_mode(const fm_mode_handoff_t *handoff,
+                                       fm_mode_t current);
 
 /* A pending explicit request wins entry.  Without one, retain the last mode
    used by normal manual FM entry; use fallback only if that state is invalid. */

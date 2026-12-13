@@ -116,6 +116,10 @@ static void build(dk_menu_t *m)
         if (it) snprintf(it->text, sizeof(it->text), "The card, recordings, notes");
         it = add(m, "Settings", MI_SUB, A_SUBMENU, M_SETTINGS);
         if (it) snprintf(it->text, sizeof(it->text), "Control Panel, display, themes");
+        it = add(m, "Bluetooth Keyboard", MI_ITEM, A_KEYBOARD, 0);
+        if (it) snprintf(it->text, sizeof(it->text), "Pair a keyboard or mouse");
+        it = add(m, "Phone Trackpad", MI_ITEM, A_PHONE, 0);
+        if (it) snprintf(it->text, sizeof(it->text), "Open the local Wi-Fi QR");
         it = add(m, "Find", MI_SUB, A_SUBMENU, M_FIND);
         if (it) snprintf(it->text, sizeof(it->text), "An app, a signal, a place");
         it = add(m, "Help", MI_ITEM, A_ABOUT, 0);
@@ -551,12 +555,26 @@ static char accel_of(const dk_item_t *it)
 /* Rows: the Start menu's are two cells high (the label, and what the row is
    for under it), its separators one; every other menu's are one. */
 static bool tall(const dk_menu_t *m) { return m->stripe; }
-static int row_h(const dk_menu_t *m, int i) { return tall(m) && m->it[i].kind != MI_SEP ? 2 : 1; }
+static int row_h(const dk_menu_t *m, int i)
+{
+    return m->page_rows || (m->it[i].kind != MI_SEP && (tall(m) || dk_touch_layout())) ? 2 : 1;
+}
 static int row_y(const dk_menu_t *m, int i)
 {
     int y = m->y + 1;
-    for (int k = 0; k < i && k < m->n; k++) y += row_h(m, k);
+    for (int k = m->page_first; k < i && k < m->n; k++) y += row_h(m, k);
     return y;
+}
+
+static int page_end(const dk_menu_t *m)
+{
+    const int end = m->page_first + m->page_rows;
+    return m->page_rows && end < m->n ? end : m->n;
+}
+
+static void show_menu_row(dk_menu_t *m, int row)
+{
+    if (m->page_rows && row >= 0) m->page_first = row / m->page_rows * m->page_rows;
 }
 
 static void place(dk_menu_t *m, int x, int y)
@@ -578,9 +596,15 @@ static void place(dk_menu_t *m, int x, int y)
     if (tall(m)) m->w += 2;                       /* the Start menu: its icons' column */
     m->h = row_y(m, m->n) - m->y + 1;
     const tui_rect work = dk_work();
+    if (dk_touch_layout() && m->h > work.h && work.h >= 8) {
+        m->page_rows = (work.h - 4) / 2;
+        m->h = 2 * m->page_rows + 4;
+    }
+    if (m->w > work.w) m->w = work.w;
     if (x + m->w > work.x + work.w) x = work.x + work.w - m->w;
     /* down to the row the taskbar's top line is drawn in: a menu meets the bar */
-    if (y + m->h > work.y + work.h + 1) y = work.y + work.h + 1 - m->h;
+    const int bottom = work.y + work.h + (dk_touch_layout() ? 0 : 1);
+    if (y + m->h > bottom) y = bottom - m->h;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     m->x = x;
@@ -685,7 +709,20 @@ static void draw_one(tui_surface *sf, const dk_menu_t *m)
     }
     dk_frame(sf, all, r, true);
     const int iw = m->x + m->w - 1 - ix;
-    for (int i = 0; i < m->n; i++) {
+    if (m->page_rows) {
+        const int key_y = m->y + m->h - 3, half = iw / 2;
+        const tui_rect prev = tui_rect_make(ix, key_y, half, 2);
+        const tui_rect next = tui_rect_make(ix + half, key_y, iw - half, 2);
+        if (m->page_first) {
+            dk_fill(sf, prev, dk_attr(R_KEY));
+            dk_text(sf, prev, prev.x + 1, key_y, "< PREV", dk_attr(R_KEY));
+        }
+        if (page_end(m) < m->n) {
+            dk_fill(sf, next, dk_attr(R_KEY));
+            dk_text(sf, next, next.x + 1, key_y, "NEXT >", dk_attr(R_KEY));
+        }
+    }
+    for (int i = m->page_first; i < page_end(m); i++) {
         const dk_item_t *it = &m->it[i];
         const int y = row_y(m, i);
         if (tall(m) && it->kind != MI_SEP) {
@@ -704,6 +741,8 @@ static void draw_one(tui_surface *sf, const dk_menu_t *m)
             case M_FIND:     cp = '?';             hue = TUI_CYAN; break;
             case -A_ABOUT:   cp = 'i';             hue = TUI_GREEN; break;
             case -A_RUN:     cp = '>';             hue = TUI_BLUE; break;
+            case -A_KEYBOARD: cp = '#';             hue = TUI_CYAN; break;
+            case -A_PHONE:    cp = LS_SHAPE_SQUARE; hue = TUI_MAGENTA; break;
             case -A_LOCK:    cp = LS_SHAPE_SQUARE; hue = TUI_YELLOW; break;
             case -A_KICK:    cp = LS_SHAPE_TIMES;  hue = TUI_RED; break;
             case -A_SHUTDOWN: cp = LS_SHAPE_DOT;   hue = TUI_RED; break;
@@ -755,7 +794,8 @@ static void draw_one(tui_surface *sf, const dk_menu_t *m)
         const bool sel = i == m->sel;
         const uint8_t face = sel ? dk_attr(R_SELECT) : it->off ? MENU_ON(R_DISABLED) : mf;
         if (sel) dk_fill(sf, tui_rect_make(ix, y, iw, 1), face);
-        const tui_rect row = tui_rect_make(ix, y, iw, 1);
+        const tui_rect row = tui_rect_make(ix, y, iw, row_h(m, i));
+        if (sel && row.h > 1) dk_fill(sf, row, face);
         if (it->kind == MI_CHECK && it->on) ls_box_put(sf, row, ix + 1, y, LS_SHAPE_CHECK, face);
         else if (it->kind == MI_RADIO && it->on) ls_box_put(sf, row, ix + 1, y, LS_SHAPE_DOT, face);
         else if (it->lamp)
@@ -848,7 +888,7 @@ static void step(dk_menu_t *m, int d)
     int s = m->sel;
     for (int k = 0; k < m->n; k++) {
         s = s < 0 ? (d > 0 ? 0 : m->n - 1) : (s + d + m->n) % m->n;
-        if (pickable(&m->it[s])) { m->sel = s; return; }
+        if (pickable(&m->it[s])) { m->sel = s; show_menu_row(m, s); return; }
     }
 }
 
@@ -888,8 +928,11 @@ bool dk_menu_key(ls_tk_t k, char ch)
             if (first < 0) first = i;
             if (next < 0 && i > m->sel) next = i;
         }
-        if (hits == 1) { m->sel = first; activate(level, first); }
-        else if (hits > 1) m->sel = next >= 0 ? next : first;      /* Enter then does it */
+        if (hits == 1) { m->sel = first; show_menu_row(m, first); activate(level, first); }
+        else if (hits > 1) {
+            m->sel = next >= 0 ? next : first;                    /* Enter then does it */
+            show_menu_row(m, m->sel);
+        }
         else if (s_m[0].id == M_START && ch > 32 && ch < 127) {
             /* no row starts with it: the letter begins a search in Run */
             dk_menu_close_all();
@@ -909,7 +952,7 @@ static int hit(int col, int row, int *out_row)
         const dk_menu_t *m = &s_m[l];
         if (!tui_rect_contains(tui_rect_make(m->x, m->y, m->w, m->h), col, row)) continue;
         int r = -1;
-        for (int i = 0; i < m->n; i++) {
+        for (int i = m->page_first; i < page_end(m); i++) {
             const int y = row_y(m, i);
             if (row >= y && row < y + row_h(m, i)) { r = i; break; }
         }
@@ -928,6 +971,7 @@ bool dk_menu_pointer(const ls_input_ev_t *ev)
     const int level = hit(ev->col, ev->row, &row);
     switch (ev->kind) {
     case LS_IEV_PTR_MOVE: {
+        if (ev->source == LS_ISRC_TOUCH) return level >= 0;
         /* Windows 98's way: a submenu opens after the pointer rests on its
            row a moment, and one that is open stays open while the pointer
            travels toward it, even across other rows; only resting on
@@ -961,6 +1005,20 @@ bool dk_menu_pointer(const ls_input_ev_t *ev)
         if (level < 0) {
             dk_menu_close_all();
             return true;              /* the click that closes a menu does nothing else */
+        }
+        dk_menu_t *m = &s_m[level];
+        if (m->page_rows && ev->row >= m->y + m->h - 3 && ev->row < m->y + m->h - 1) {
+            const int left = m->x + (m->stripe ? 3 : 1);
+            if (ev->col > left && ev->col < m->x + m->w - 1) {
+                const bool prev = ev->col < left + (m->x + m->w - 1 - left) / 2;
+                if (prev && m->page_first) m->page_first -= m->page_rows;
+                if (!prev && page_end(m) < m->n) m->page_first += m->page_rows;
+                m->sel = -1;
+                s_n = level + 1;
+                s_down_level = -1;
+                s_pend_level = -1;
+                return true;
+            }
         }
         if (row >= 0 && ev->button == LS_IBTN_RIGHT && s_m[level].it[row].act == A_OPEN_APP &&
             s_m[level].it[row].arg >= 0 && s_m[level].id != M_PIN) {

@@ -24,6 +24,8 @@
 #include "ls_lap.h"
 #include "ls_task_reap.h"
 #include "ls_tui_screen.h"
+#include "ls_tui_ui.h"
+#include "ls_mod_config.h"
 #include "mbedtls/sha256.h"
 
 #define MOD_DIR_INTERNAL "/spiffs/apps"
@@ -577,6 +579,14 @@ static void say(tui_surface *sf, tui_rect area, int row, const char *text, uint8
     const int n = (int)strlen(text);
     tui_put_str(sf, area, area.x + (area.w > n ? (area.w - n) / 2 : 0), area.y + area.h / 2 + row, text, attr);
 }
+#ifdef LS_MOD_HAS_TILES
+static tui_rect tiles_back;
+static bool tiles_unavailable(int i) {
+    const unsigned m = LS_MOD_SCREENS[i].mod;
+    return LS_MOD_SCREENS[i].proxy == &ls_scr_tiles &&
+           (mods[m].state == M_ABSENT || mods[m].state == M_FAILED);
+}
+#endif
 static void s_enter(int i) {
     screens[i].shown = true;
     screens[i].asked = false;
@@ -634,6 +644,16 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
     }
     screens[i].asked = true;
     const uint8_t hi = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), lo = TUI_ATTR(TUI_WHITE, TUI_BLACK);
+#ifdef LS_MOD_HAS_TILES
+    if (tiles_unavailable(i)) {
+        say(sf, area, -2, "TILES module missing", hi);
+        say(sf, area, 0, "Install from STORE or reflash storage", lo);
+        tiles_back = tui_rect_make(area.x, area.y + area.h - 3, area.w, 3);
+        const ls_btn_t back = {.label = "BACK", .key = 'b'};
+        ls_btn_bar_grid_slot(sf, tiles_back, &back, 1, -1, LS_BTN_SLOT_WATERFALL, 1, NULL);
+        return;
+    }
+#endif
     char line[64];
     const char *name = LS_MOD_SCREENS[i].proxy->name;
     if (mods[m].state == M_FAILED) {
@@ -661,10 +681,22 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
 }
 static bool s_key(int i, ls_tk_t k, char ch) {
     const ls_tui_screen_t *r = real(i);
+#ifdef LS_MOD_HAS_TILES
+    if (tiles_unavailable(i) && (ch == 'b' || ch == 'B')) {
+        ls_tui_screen_show(0);
+        return true;
+    }
+#endif
     return r && screens[i].entered && r->key ? r->key(k, ch) : false;
 }
 static bool s_touch(int i, int col, int row) {
     const ls_tui_screen_t *r = real(i);
+#ifdef LS_MOD_HAS_TILES
+    if (tiles_unavailable(i) && tui_rect_contains(tiles_back, col, row)) {
+        ls_tui_screen_show(0);
+        return true;
+    }
+#endif
     return r && screens[i].entered && r->touch ? r->touch(col, row) : false;
 }
 

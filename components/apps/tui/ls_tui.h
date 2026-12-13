@@ -26,6 +26,9 @@ tui_surface *ls_tui_surface(void);
 /* Grid size in cells, and the cell size in pixels. */
 void ls_tui_geometry(int *cols, int *rows, int *cell_w, int *cell_h);
 
+/* Draw the desktop pointer over the current frame at this cell. */
+void ls_tui_pointer_overlay(int col, int row);
+
 /* Diff back against front, blit the cells that differ, copy back to front.
    Returns the number of cells actually redrawn, which is the number that
    matters: it is what separates this from a full repaint. */

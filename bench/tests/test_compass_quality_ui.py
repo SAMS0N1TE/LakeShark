@@ -30,8 +30,8 @@ for state in ("GOOD", "DISTURBED", "UNCALIBRATED"):
 
 # OPTIONS' clear rows with nothing set say so instead of "... cleared".
 env = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
-for row, word in ((28, "No lock to clear"), (34, "No target to clear"),
-                  (40, "No saved bearings to clear"), (52, "No FIND correction")):
+for row, word in ((24, "No lock to clear"), (29, "No target to clear"),
+                  (34, "No saved bearings to clear"), (44, "No FIND correction")):
     grid = subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "6", "-k", "o", "-x",
                                     f"20:{row},~2,@enter,~2,@esc,~3", "-o", str(out / f"clear-{row}.bmp")],
                                    env=env, text=True)

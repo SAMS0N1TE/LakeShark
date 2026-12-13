@@ -16,6 +16,7 @@
 #include "../../ls_usba_port.h"
 #include "esp_attr.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -42,6 +43,8 @@
 #include "board/ls_gauge.h"
 #include "ls_mesh.h"
 #include "ls_textpack.h"
+#include "../../ls_app.h"
+#include "../../ls_picker.h"
 #include "../../ls_netui.h"
 #include "ls_hub.h"
 
@@ -124,6 +127,18 @@ static void row(tui_surface *sf, tui_rect a, int y, const char *label,
     tui_put_str(sf, inside, a.x + 15, a.y + y, value, attr);
 }
 
+__attribute__((format(printf, 6, 7)))
+static void rowf(tui_surface *sf, tui_rect area, int y, const char *label,
+                 uint8_t attr, const char *format, ...)
+{
+    char value[48];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(value, sizeof(value), format, args);
+    va_end(args);
+    row(sf, area, y, label, value, attr);
+}
+
 /* A count is green at zero and red once it moves. Nothing in this file is a
    rate: these are all "has this ever gone wrong", and the answer wants to be
    visible from across a bench. */
@@ -131,6 +146,27 @@ static uint8_t count_attr(uint32_t n)
 {
     return n ? ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK))
              : ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+}
+
+static int radio_health_rows(tui_surface *sf, tui_rect area, int y,
+                             const radio_health_snapshot_t *rh, bool full)
+{
+    const uint8_t val = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t bad = ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t dim = TUI_ATTR(TUI_WHITE, TUI_BLACK);
+    const char *state = radio_health_state_name(rh->state);
+    row(sf, area, y++, "endpoint", rh->endpoint_id[0] ? rh->endpoint_id : "?", val);
+    row(sf, area, y++, "state", state ? state : "?", rh->state == RH_OK ? good :
+        (rh->state == RH_FAILED || rh->state == RH_STALLED) ? bad : val);
+    rowf(sf, area, y++, "throughput", rh->bytes_per_second ? good : dim,
+         "%u B/s", (unsigned)rh->bytes_per_second);
+    if (full) {
+        rowf(sf, area, y++, "stalled", rh->stall_s ? bad : good, "%d s", rh->stall_s);
+        rowf(sf, area, y++, "recoveries", count_attr(rh->recoveries), "%u", (unsigned)rh->recoveries);
+        rowf(sf, area, y++, "attach", dim, "%u up / %u down", (unsigned)rh->attaches, (unsigned)rh->detaches);
+    }
+    return y;
 }
 
 /* A row's own history, drawn to the right of its number. */
@@ -356,9 +392,21 @@ static void check_sd(void)
     }
 }
 
+extern const ls_tui_screen_t ls_scr_bootlog;
+static bool s_boot_log, s_page_nav;
 static void dk_enter(void);
+
+static void boot_log_set(bool on)
+{
+    if (s_boot_log == on) return;
+    if (on) ls_scr_bootlog.enter();
+    else ls_scr_bootlog.leave();
+    s_boot_log = on;
+}
+
+static void diag_leave(void) { boot_log_set(false); }
 /* The hint row: DIAG's keys, or the report sheet's while it is up. */
-#define DIAG_HINT "TAP A BLOCK for detail  E M A R  L errors  P report  T alerts  S card  ESC back"
+#define DIAG_HINT "TAP A BLOCK for detail  E M A R  L errors  P report  J boot log  K options"
 EXT_RAM_BSS_ATTR static char s_hint[96];
 static void hint_follow(void)
 {
@@ -602,23 +650,7 @@ static void detail_endpoint(tui_surface *sf, tui_rect a, uint8_t val,
         row(sf, a, y++, "record", "unavailable", dim);
         row(sf, a, y++, "meaning", LS_TEXT(t_scr_diag_health_has_not_been, "health has not been sampled"), dim);
     } else {
-        row(sf, a, y++, "endpoint",
-            rh.endpoint_id[0] ? rh.endpoint_id : "?", val);
-        const char *sn = radio_health_state_name(rh.state);
-        row(sf, a, y++, "state", sn ? sn : "?",
-            rh.state == RH_OK ? good
-            : (rh.state == RH_FAILED || rh.state == RH_STALLED) ? bad : val);
-        snprintf(buf, sizeof(buf), "%u B/s", (unsigned)rh.bytes_per_second);
-        row(sf, a, y++, "throughput", buf, rh.bytes_per_second ? good : dim);
-        if (a.h >= 36) {
-            snprintf(buf, sizeof(buf), "%d s", rh.stall_s);
-            row(sf, a, y++, "stalled", buf, rh.stall_s ? bad : good);
-            snprintf(buf, sizeof(buf), "%u", (unsigned)rh.recoveries);
-            row(sf, a, y++, "recoveries", buf, count_attr(rh.recoveries));
-            snprintf(buf, sizeof(buf), "%u up / %u down",
-                     (unsigned)rh.attaches, (unsigned)rh.detaches);
-            row(sf, a, y++, "attach", buf, dim);
-        }
+        y = radio_health_rows(sf, a, y, &rh, a.h >= 36);
     }
 
     /* Who has it. A parked receiver and a receiver another app is using look
@@ -758,35 +790,28 @@ static void detail_alerts(tui_surface *sf, tui_rect a, uint8_t val,
     if (!s_hw_read) {
         row(sf, a, 2, "driver", s_hw_busy ? "busy; not measured" : "no answer on the bus", dim);
     } else {
-        snprintf(buf, sizeof(buf), "%.2f ohms", (double)s_hw.lra_ohms);
-        row(sf, a, 2, "coil", buf,
-            s_hw.lra_ohms < 1.0f ? bad : s_hw.lra_ohms > 60.0f ? val : good);
+        rowf(sf, a, 2, "coil", s_hw.lra_ohms < 1.0f ? bad : s_hw.lra_ohms > 60.0f ? val : good,
+             "%.2f ohms", (double)s_hw.lra_ohms);
         /* The two ends of the same question, on adjacent rows on purpose. */
         snprintf(buf, sizeof(buf), "%.1f Hz", (double)s_hw.f0_hz);
         row(sf, a, 3, "tracked", s_hw.f0_hz > 0.0f ? buf : "nothing yet",
             s_hw.f0_hz > 0.0f ? val : dim);
 #ifdef LS_BOARD_HAPTIC_F0_HZ
-        snprintf(buf, sizeof(buf), "%d Hz", LS_BOARD_HAPTIC_F0_HZ);
-        row(sf, a, 4, "header says", buf, dim);
+        rowf(sf, a, 4, "header says", dim, "%d Hz", LS_BOARD_HAPTIC_F0_HZ);
 #endif
-        snprintf(buf, sizeof(buf), "%.2f V", (double)s_hw.vdd_v);
-        row(sf, a, 5, "supply", buf, val);
+        rowf(sf, a, 5, "supply", val, "%.2f V", (double)s_hw.vdd_v);
 
         if (s_hw.over_current || s_hw.over_temp || s_hw.under_voltage) {
-            snprintf(buf, sizeof(buf), "%s%s%s",
-                     s_hw.over_current ? "over-current " : "",
-                     s_hw.over_temp ? "over-temp " : "",
-                     s_hw.under_voltage ? "under-volt" : "");
-            row(sf, a, 6, "fault", buf, bad);
+            rowf(sf, a, 6, "fault", bad,
+                 "%s%s%s", s_hw.over_current ? "over-current " : "", s_hw.over_temp ? "over-temp " : "", s_hw.under_voltage ? "under-volt" : "");
         } else {
             row(sf, a, 6, "fault", "none latched", good);
         }
     }
 
     if (s_hw_read) {
-        snprintf(buf, sizeof(buf), "%lu s ago%s", (unsigned long)
-                 ((esp_timer_get_time() - s_hw_us) / 1000000), s_hw_busy ? " (busy)" : "");
-        row(sf, a, 7, "measured", buf, dim);
+        rowf(sf, a, 7, "measured", dim,
+             "%lu s ago%s", (unsigned long) ((esp_timer_get_time() - s_hw_us) / 1000000), s_hw_busy ? " (busy)" : "");
     }
     group(sf, a, 8, "WHAT AN ALERT DOES");
     row(sf, a, 9, "sound", ls_notify_ring() ? "on" : "off",
@@ -822,9 +847,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
         row(sf, a, 2, "accel g", buf,
             (g > 0.85f && g < 1.15f) ? good : val);
 
-        snprintf(buf, sizeof(buf), "%+.1f %+.1f %+.1f", (double)s_imu.gx,
-                 (double)s_imu.gy, (double)s_imu.gz);
-        row(sf, a, 3, "gyro dps", buf, val);
+        rowf(sf, a, 3, "gyro dps", val,
+             "%+.1f %+.1f %+.1f", (double)s_imu.gx, (double)s_imu.gy, (double)s_imu.gz);
 
         if (s_imu.mag_valid) {
             const float m = sqrtf(s_imu.mx * s_imu.mx + s_imu.my * s_imu.my +
@@ -838,9 +862,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
                 (m > 20.0f && m < 80.0f) ? good : val);
             const float heading = ls_imu_magnetic_heading(s_imu.mx, s_imu.my);
             if (isfinite(heading)) {
-                snprintf(buf, sizeof(buf), "%.0f deg   %.1f C",
-                         (double)heading, (double)s_imu.temp_c);
-                row(sf, a, 5, "heading", buf, val);
+                rowf(sf, a, 5, "heading", val,
+                     "%.0f deg   %.1f C", (double)heading, (double)s_imu.temp_c);
             } else row(sf, a, 5, "heading", "unavailable", dim);
         } else {
             row(sf, a, 4, "mag uT", LS_TEXT(t_scr_diag_the_magnetometer_did_not, "the magnetometer did not answer"), bad);
@@ -848,9 +871,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
     }
 
     if (s_imu_ok) {
-        snprintf(buf, sizeof(buf), "%lu s ago", (unsigned long)
-                 ((esp_timer_get_time() - s_imu_us) / 1000000));
-        row(sf, a, 6, "sample", buf, dim);
+        rowf(sf, a, 6, "sample", dim,
+             "%lu s ago", (unsigned long) ((esp_timer_get_time() - s_imu_us) / 1000000));
     }
     group(sf, a, 7, "GPS L76K");
     {
@@ -893,9 +915,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
            during a setup); a hot or sagging part shows here first. */
         lr20xx_health_t ch;
         if (lr20xx_chip_health(&ch)) {
-            snprintf(buf, sizeof(buf), "%s  chip %.1f C %.2f V", owner, ch.temp_c10 / 10.0,
-                     ch.vbat_mv / 1000.0);
-            row(sf, a, 12, "owner", buf, val);
+            rowf(sf, a, 12, "owner", val,
+                 "%s  chip %.1f C %.2f V", owner, ch.temp_c10 / 10.0, ch.vbat_mv / 1000.0);
         } else {
             row(sf, a, 12, "owner", owner, val);
         }
@@ -915,9 +936,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
                 row(sf, a, 15, "note", LS_TEXT(t_scr_diag_silent_is_also_what, "silent is also what a wrong SF gives"),
                     dim);
             else {
-                snprintf(buf, sizeof(buf), "%.0f dBm  %.1f dB",
-                         (double)ms.last_rssi, (double)ms.last_snr);
-                row(sf, a, 15, "last heard", buf, val);
+                rowf(sf, a, 15, "last heard", val,
+                     "%.0f dBm  %.1f dB", (double)ms.last_rssi, (double)ms.last_snr);
             }
 
             LS_SNPRINTF(t_scr_diag_lu_ms_used_lu, buf, sizeof(buf), "%lu ms used  %lu ms left",
@@ -934,9 +954,8 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
         if (!ls_gauge_get(&gz) || !gz.millivolts) {
             row(sf, a, 18, "gauge", "no reading", dim);
         } else {
-            snprintf(buf, sizeof(buf), "%.2f V  %d mA", gz.millivolts / 1000.0,
-                     (int)gz.milliamps);
-            row(sf, a, 18, "pack", buf, gz.milliamps ? val : dim);
+            rowf(sf, a, 18, "pack", gz.milliamps ? val : dim,
+                 "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
 
             LS_SNPRINTF(t_scr_diag_u_gauge_u_1f, buf, sizeof(buf), "%u %%  (gauge %u %%)  %.1f C",
                      (unsigned)gz.percent, (unsigned)gz.learned_percent,
@@ -1033,8 +1052,7 @@ static void detail_errors(tui_surface *sf, tui_rect a, uint8_t val,
         row(sf, a, 2, "record", LS_TEXT(t_scr_diag_unreadable_another_build_s, "unreadable (another build's?)"), bad);
         return;
     }
-    snprintf(buf, sizeof(buf), "#%lu", (unsigned long)s_err_rec.seq);
-    row(sf, a, 2, "number", buf, val);
+    rowf(sf, a, 2, "number", val, "#%lu", (unsigned long)s_err_rec.seq);
     ls_errlog_when(&s_err_rec, buf, sizeof(buf));
     row(sf, a, 3, "when", buf, s_err_rec.wall > 0 ? val : dim);
     row(sf, a, 4, "why", s_err_rec.reason, bad);
@@ -1180,27 +1198,7 @@ static void draw_list(tui_surface *sf, tui_rect left)
         else
             row(sf, left, 2, "endpoint", "none attached", dim);
     } else {
-        row(sf, left, 2, "endpoint", rh.endpoint_id[0] ? rh.endpoint_id : "?", val);
-
-        const char *sn = radio_health_state_name(rh.state);
-        row(sf, left, 3, "state", sn ? sn : "?",
-            rh.state == RH_OK ? good
-            : (rh.state == RH_FAILED || rh.state == RH_STALLED) ? bad : val);
-
-        snprintf(buf, sizeof(buf), "%u B/s", (unsigned)rh.bytes_per_second);
-        row(sf, left, 4, "throughput", buf,
-            rh.bytes_per_second ? good : dim);
-
-        snprintf(buf, sizeof(buf), "%d s", rh.stall_s);
-        row(sf, left, 5, "stalled", buf,
-            rh.stall_s ? bad : good);
-
-        snprintf(buf, sizeof(buf), "%u", (unsigned)rh.recoveries);
-        row(sf, left, 6, "recoveries", buf, count_attr(rh.recoveries));
-
-        snprintf(buf, sizeof(buf), "%u up / %u down",
-                 (unsigned)rh.attaches, (unsigned)rh.detaches);
-        row(sf, left, 7, "attach", buf, dim);
+        radio_health_rows(sf, left, 2, &rh, true);
     }
 
     /* ---- memory --------------------------------------------------------
@@ -1294,9 +1292,8 @@ static void draw_list(tui_surface *sf, tui_rect left)
     } else if (!s_hw_read) {
         row(sf, left, 15, "haptic", "up, not measured", val);
     } else {
-        snprintf(buf, sizeof(buf), "%.1f ohm coil", (double)s_hw.lra_ohms);
-        row(sf, left, 15, "haptic", buf,
-            s_hw.lra_ohms < 1.0f ? bad : good);
+        rowf(sf, left, 15, "haptic", s_hw.lra_ohms < 1.0f ? bad : good,
+             "%.1f ohm coil", (double)s_hw.lra_ohms);
 
         if (s_hw.f0_hz > 0.0f)
             snprintf(buf, sizeof(buf), "%.1f Hz  %.2f V",
@@ -1306,11 +1303,8 @@ static void draw_list(tui_surface *sf, tui_rect left)
         row(sf, left, 16, "motor", buf, val);
 
         if (s_hw.over_current || s_hw.over_temp || s_hw.under_voltage) {
-            snprintf(buf, sizeof(buf), "%s%s%s",
-                     s_hw.over_current  ? "over-current " : "",
-                     s_hw.over_temp     ? "over-temp " : "",
-                     s_hw.under_voltage ? "under-volt" : "");
-            row(sf, left, 17, "fault", buf, bad);
+            rowf(sf, left, 17, "fault", bad,
+                 "%s%s%s", s_hw.over_current  ? "over-current " : "", s_hw.over_temp     ? "over-temp " : "", s_hw.under_voltage ? "under-volt" : "");
         }
     }
 
@@ -1331,7 +1325,9 @@ static void draw_list(tui_surface *sf, tui_rect left)
                                    : (room < 24 ? room : 24);
 
         tui_rect b = tui_rect_make(left.x + 2, left.y + 20, w, 3);
-        if (ls_tui_compact() && left.y + 22 <= left.y + left.h) {
+        if (!desk && left.h < 27) {
+            s_test_hit.h = s_sd_hit.h = 0;    /* both actions are in OPTIONS */
+        } else if (ls_tui_compact() && left.y + 22 <= left.y + left.h) {
             /* Desk: two one-row keys on the middle row of the same band. */
             const ls_btn_t t = { .label = "TEST ALERT", .key = 't' }, sd = { .label = "CHECK SD", .key = 's' };
             const int y = left.y + 21;
@@ -1398,12 +1394,8 @@ static void draw_list(tui_surface *sf, tui_rect left)
                 } else {
                     /* Three states and not two, the same distinction
                        ls_gps.h was built around: silent, talking, fixed. */
-                    snprintf(buf, sizeof(buf), "%s  %u/%u sats",
-                             g.fix ? "fix" : g.alive ? "searching" : "silent",
-                             (unsigned)g.sats_used,
-                             (unsigned)g.sats_visible);
-                    row(sf, left, 25, "gps l76k", buf,
-                        g.fix ? good : g.alive ? val : bad);
+                    rowf(sf, left, 25, "gps l76k", g.fix ? good : g.alive ? val : bad,
+                         "%s  %u/%u sats", g.fix ? "fix" : g.alive ? "searching" : "silent", (unsigned)g.sats_used, (unsigned)g.sats_visible);
                 }
             }
 
@@ -1431,11 +1423,8 @@ static void draw_list(tui_surface *sf, tui_rect left)
                              gz.millivolts / 1000.0);
                     row(sf, left, 27, "battery", buf, dim);
                 } else {
-                    snprintf(buf, sizeof(buf), "%.2f V  %d mA",
-                             gz.millivolts / 1000.0, (int)gz.milliamps);
-                    row(sf, left, 27, "battery", buf,
-                        gz.millivolts < 3400 ? bad
-                        : gz.millivolts < 3700 ? val : good);
+                    rowf(sf, left, 27, "battery", gz.millivolts < 3400 ? bad : gz.millivolts < 3700 ? val : good,
+                         "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
 
                     const int pct = gz.percent;
                     /* The bar is the block's sixth row and only
@@ -1472,11 +1461,13 @@ static void draw_list(tui_surface *sf, tui_rect left)
                         u.tone == LS_USBA_BAD ? bad : u.tone == LS_USBA_GOOD ? good : dim);
                 }
             }
-        } else if (left.h >= 27) {
-            tui_rect entry = tui_rect_make(left.x + 2, left.y + 23, left.w - 4, 3);
+        } else if (left.h >= 23) {
+            const int y = left.h - 4;
+            tui_rect entry = tui_rect_make(left.x + 2, left.y + y, left.w - 4, 3);
             ls_panel_box(sf, entry, NULL, TUI_CYAN | TUI_BRIGHT);
             tui_put_str(sf, entry, entry.x + 2, entry.y + 1, "R  SENSORS", val);
             s_band[D_SENSORS] = entry;
+            if (y == 19) s_band[D_ALERTS].h = 5;
         }
     }
 
@@ -1543,7 +1534,8 @@ static void draw_page(tui_surface *sf, tui_rect area)
     const ls_safe_boot_t *boot0 = ls_safe_boot_result();
     const bool short_pane = !desk && right.h >= 28 && right.h < 30 &&
                             !(boot0 && (boot0->faults || boot0->power_events));
-    const int foot = short_pane ? 1 : 0;
+    /* In 24 rows the log ends where the counters would otherwise start. */
+    const int foot = short_pane || (!desk && right.h == 24) ? 1 : 0;
     const bool report = s_detail == D_NONE && (desk ? right.h >= 31 : short_pane || 25 <= right.h - 5);
     if (desk) {
         ls_dui_group(sf, tui_rect_make(right.x, right.y, right.w, 13), "P25 chain");
@@ -1567,20 +1559,16 @@ static void draw_page(tui_surface *sf, tui_rect area)
         const uint8_t pv = live ? val : dim;
         const uint8_t pg = live ? good : dim;
         const uint8_t pb = live ? bad : dim;
-        snprintf(buf, sizeof(buf), "%s, %lu s ago",
-                 running ? (live ? "running" : "stalled") : "stopped",
-                 (unsigned long)(age / 1000));
-        row(sf, right, 1, "capture", buf, live ? good : running ? bad : dim);
+        rowf(sf, right, 1, "capture", live ? good : running ? bad : dim,
+             "%s, %lu s ago", running ? (live ? "running" : "stalled") : "stopped", (unsigned long)(age / 1000));
         row(sf, right, 2, "demod",
             ph.effective_demod[0] ? ph.effective_demod : "?", pv);
 
-        snprintf(buf, sizeof(buf), "%u ok / %u bad",
-                 (unsigned)ph.nid_valid, (unsigned)ph.nid_invalid);
-        row(sf, right, 3, "nid", buf, ph.nid_invalid ? pv : pg);
+        rowf(sf, right, 3, "nid", ph.nid_invalid ? pv : pg,
+             "%u ok / %u bad", (unsigned)ph.nid_valid, (unsigned)ph.nid_invalid);
 
-        snprintf(buf, sizeof(buf), "%u ok / %u bad",
-                 (unsigned)ph.tsbk_valid, (unsigned)ph.tsbk_invalid);
-        row(sf, right, 4, "tsbk", buf, ph.tsbk_invalid ? pv : pg);
+        rowf(sf, right, 4, "tsbk", ph.tsbk_invalid ? pv : pg,
+             "%u ok / %u bad", (unsigned)ph.tsbk_valid, (unsigned)ph.tsbk_invalid);
 
         snprintf(buf, sizeof(buf), "%u / %u", (unsigned)ph.ring_fill,
                  (unsigned)ph.ring_size);
@@ -1589,37 +1577,29 @@ static void draw_page(tui_surface *sf, tui_rect area)
         row(sf, right, 5, "ring", buf,
             (ph.ring_size && ph.ring_fill * 4 > ph.ring_size * 3) ? pb : pg);
 
-        snprintf(buf, sizeof(buf), "%u", (unsigned)ph.usb_read_errors);
-        row(sf, right, 6, "usb errors", buf, live ? count_attr(ph.usb_read_errors) : dim);
+        rowf(sf, right, 6, "usb errors", live ? count_attr(ph.usb_read_errors) : dim,
+             "%u", (unsigned)ph.usb_read_errors);
 
         human_bytes(b2, sizeof(b2), ph.usb_dropped_bytes);
         row(sf, right, 7, "usb dropped", b2,
             live ? count_attr((uint32_t)ph.usb_dropped_bytes) : dim);
 
-        snprintf(buf, sizeof(buf), "%u drop / %u under",
-                 (unsigned)ph.audio_drops, (unsigned)ph.audio_underruns);
-        row(sf, right, 8, "audio", buf,
-            live ? count_attr(ph.audio_drops + ph.audio_underruns) : dim);
+        rowf(sf, right, 8, "audio", live ? count_attr(ph.audio_drops + ph.audio_underruns) : dim,
+             "%u drop / %u under", (unsigned)ph.audio_drops, (unsigned)ph.audio_underruns);
 
         if (ph.rf_level_permille) {
-            snprintf(buf, sizeof(buf), "%u.%u %%",
-                     (unsigned)(ph.rf_level_permille / 10),
-                     (unsigned)(ph.rf_level_permille % 10));
-            row(sf, right, 9, "rf level", buf, pv);
+            rowf(sf, right, 9, "rf level", pv,
+                 "%u.%u %%", (unsigned)(ph.rf_level_permille / 10), (unsigned)(ph.rf_level_permille % 10));
         }
 
         if (ph.cpu_valid) {
-            snprintf(buf, sizeof(buf), "%u %% / %u %%",
-                     (unsigned)ph.cpu_core0_pct, (unsigned)ph.cpu_core1_pct);
-            row(sf, right, 10, "cpu 0/1", buf,
-                (ph.cpu_core0_pct > 90 || ph.cpu_core1_pct > 90) ? pb : pg);
+            rowf(sf, right, 10, "cpu 0/1", (ph.cpu_core0_pct > 90 || ph.cpu_core1_pct > 90) ? pb : pg,
+                 "%u %% / %u %%", (unsigned)ph.cpu_core0_pct, (unsigned)ph.cpu_core1_pct);
         }
 
         if (ph.unhandled_total) {
-            snprintf(buf, sizeof(buf), "%u in %u kinds",
-                     (unsigned)ph.unhandled_total,
-                     (unsigned)ph.unhandled_distinct);
-            row(sf, right, 11, "unhandled", buf, pv);
+            rowf(sf, right, 11, "unhandled", pv,
+                 "%u in %u kinds", (unsigned)ph.unhandled_total, (unsigned)ph.unhandled_distinct);
         }
     }
 
@@ -1657,10 +1637,8 @@ static void draw_page(tui_surface *sf, tui_rect area)
         {
             ls_version_info_t v;
             ls_version_get(&v);
-            snprintf(buf, sizeof(buf), "%s%s", v.version ? v.version : "?",
-                     ls_version_is_dirty(v.version) ? "  DIRTY" : "");
-            row(sf, right, 15, "firmware", buf,
-                ls_version_is_dirty(v.version) ? val : good);
+            rowf(sf, right, 15, "firmware", ls_version_is_dirty(v.version) ? val : good,
+                 "%s%s", v.version ? v.version : "?", ls_version_is_dirty(v.version) ? "  DIRTY" : "");
             row(sf, right, 16, "board", v.board ? v.board : "?", dim);
         }
 
@@ -1724,9 +1702,8 @@ static void draw_page(tui_surface *sf, tui_rect area)
 
     uint32_t us = 0; int cells = 0;
     ls_tui_last_cost(&us, &cells);
-    snprintf(buf, sizeof(buf), "%u cells  %u us", (unsigned)cells, (unsigned)us);
-    row(sf, right, right.h - 4 + foot, "last frame", buf,
-        us > 8000 ? bad : us > 4000 ? val : good);
+    rowf(sf, right, right.h - 4 + foot, "last frame", us > 8000 ? bad : us > 4000 ? val : good,
+         "%u cells  %u us", (unsigned)cells, (unsigned)us);
 
     /* Rotations, and what the last rebuild cost. A number that grows with
        every turn says the teardown is leaving something behind; one that
@@ -1764,7 +1741,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
 #define DK_HUE   TUI_CYAN
 #define DK_NAV_W 26
 #define DK_NMENUS 2
-enum { DC_TEST = 1, DC_SD, DC_ERR_NEXT, DC_ERR_CLEAR, DC_REPORT, DC_SECTION = 16 };
+enum { DC_TEST = 1, DC_SD, DC_ERR_NEXT, DC_ERR_CLEAR, DC_REPORT, DC_BOOT_LOG, DC_SECTION = 16 };
 static const char *const DK_MENUS[DK_NMENUS] = {"Tools", "View"};
 static const struct { uint8_t d; char key; const char *name; } DK_SECTION[] = {
     {D_NONE, 'O', "Overview"},          {D_ENDPOINT, 'E', "Endpoint"},
@@ -1811,6 +1788,7 @@ static void dk_tools(void)
     ls_dui_menu_item(&s_dk_menu, "Test alert", "T", DC_TEST, 0);
     ls_dui_menu_item(&s_dk_menu, "Check the SD card", "S", DC_SD, 0);
     ls_dui_menu_item(&s_dk_menu, "Send a report...", "P", DC_REPORT, 0);
+    ls_dui_menu_item(&s_dk_menu, "Boot log", "J", DC_BOOT_LOG, 0);
     ls_dui_menu_rule(&s_dk_menu);
     ls_dui_menu_item(&s_dk_menu, "Next error record", "N", DC_ERR_NEXT, log);
     ls_dui_menu_item(&s_dk_menu, s_clear_armed ? "Clear the error log: confirm" : "Clear the error log...", "C",
@@ -1848,6 +1826,7 @@ static void dk_result(int r)
     else if (r == DC_REPORT) ls_report_sheet_open();
     else if (r == DC_ERR_NEXT) err_step(1);
     else if (r == DC_ERR_CLEAR) err_clear();
+    else if (r == DC_BOOT_LOG) boot_log_set(true);
     else if (r >= DC_SECTION) dk_go(r - DC_SECTION);
 }
 
@@ -1953,12 +1932,59 @@ static tui_rect dk_draw(tui_surface *sf, tui_rect area)
 static void dk_enter(void) {}
 #endif
 
+static void diag_options_open(void);
+
+static void diag_options_done(int i)
+{
+    if (i < 4) {
+        boot_log_set(false);
+        page_key(LS_TK_CHAR, "tslp"[i]);
+        return;
+    }
+    if (!s_boot_log) { boot_log_set(true); return; }
+    if (ls_scr_bootlog.key(LS_TK_CHAR, 'o')) ls_picker_back(diag_options_open);
+}
+
+static void diag_options_open(void)
+{
+    ls_picker_open("OPTIONS", diag_options_done);
+    ls_picker_add("TEST ALERT", NULL);
+    ls_picker_add("CHECK SD", NULL);
+    ls_picker_add("ERROR LOG", NULL);
+    ls_picker_add("SEND REPORT", NULL);
+    ls_picker_add("BOOT LOG", s_boot_log ? "Choose boot or save" : "Open page");
+    if (s_boot_log) ls_picker_select(4);
+}
+
+static bool diag_nav(char ch)
+{
+    if (ch == 'j' || ch == 'J') { boot_log_set(!s_boot_log); return true; }
+    if (ch != 'k' && ch != 'K') return false;
+    diag_options_open();
+    return true;
+}
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     hint_follow();
+    if (ls_app_take_page(LS_APP_PAGE_BOOT_LOG)) boot_log_set(true);
     if (ls_report_sheet_active()) { ls_report_sheet_draw(sf, area); return; }
+    const ls_btn_t pages[] = {
+        {s_boot_log ? "DIAG" : "BOOT LOG", NULL, 'j', false, false},
+        {.label = "OPTIONS", .key = 'k'},
+    };
+    s_page_nav = s_boot_log || s_detail == D_NONE;
 #if LS_TUI_HAS_COMPACT
-    s_dk_on =ls_tui_compact() && area.w >= 78 && area.h >= 20;
+    s_dk_on = !s_boot_log && ls_tui_compact() && area.w >= 78 && area.h >= 20;
+    if (s_dk_on) s_page_nav = false;
+#endif
+    if (s_page_nav) area = ls_btn_page_bar(sf, area, pages);
+    if (s_boot_log) {
+        snprintf(s_hint, sizeof(s_hint), "J diagnostics  K options  T choose boot  E next warning");
+        ls_scr_bootlog.draw(sf, area);
+        return;
+    }
+#if LS_TUI_HAS_COMPACT
     if (s_dk_on) {
         ls_dui_context_claim(dk_context);
         draw_page(sf, dk_draw(sf, area));
@@ -1973,6 +1999,12 @@ static void draw(tui_surface *sf, tui_rect area)
 static bool on_key(ls_tk_t key, char ch)
 {
     if (ls_report_sheet_active()) return ls_report_sheet_key(key, ch);
+    if (key == LS_TK_CHAR && !(ls_tui_input_mods() & (LS_IMOD_CTRL | LS_IMOD_ALT)) &&
+        diag_nav(ch)) return true;
+    if (s_boot_log) {
+        if (key == LS_TK_ESC || key == LS_TK_BACKSPACE) { boot_log_set(false); return true; }
+        return ls_scr_bootlog.key(key, ch);
+    }
 #if LS_TUI_HAS_COMPACT
     if (s_dk_on && dk_key(key, ch)) return true;
 #endif
@@ -1982,6 +2014,11 @@ static bool on_key(ls_tk_t key, char ch)
 static bool on_touch(int col, int row)
 {
     if (ls_report_sheet_active()) return ls_report_sheet_touch(col, row);
+    if (s_page_nav) {
+        const int hit = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
+        if (hit >= 0) return diag_nav(hit == 0 ? 'j' : 'k');
+    }
+    if (s_boot_log) { ls_scr_bootlog.touch(col, row); return true; }
 #if LS_TUI_HAS_COMPACT
     if (s_dk_on && dk_touch(col, row)) return true;
 #endif
@@ -1996,8 +2033,9 @@ const ls_tui_screen_t ls_scr_diag = {
        claim. The highlight is the one that means now. */
     .hint = s_hint,
     .enter = on_enter,
-    .leave = NULL,
+    .leave = diag_leave,
     .draw = draw,
     .key = on_key,
     .touch = on_touch,
+    .wheel = true,
 };

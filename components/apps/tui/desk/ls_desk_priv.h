@@ -217,7 +217,7 @@ int  dk_menubar_x(int x, const char *const *names, int i);
 enum { DK_APP = 1, DK_SHELL = 2 };
 enum { DK_SHELL_ABOUT = 1, DK_SHELL_DISPLAY = 2, DK_SHELL_SHUTDOWN = 3, DK_SHELL_STUDIO = 4,
        DK_SHELL_PROMPT, DK_SHELL_MSG, DK_SHELL_PICK, DK_SHELL_FOLDER, DK_SHELL_BIN, DK_SHELL_TASKS,
-       DK_SHELL_CPL, DK_SHELL_ITEM, DK_SHELL_HOME };
+       DK_SHELL_CPL, DK_SHELL_ITEM, DK_SHELL_HOME, DK_SHELL_KEYBOARD, DK_SHELL_PHONE };
 
 typedef struct dk_win {
     bool used;
@@ -296,7 +296,16 @@ enum {
     A_HOMEBASE,             /* the Home Base window (ls_desk_home.c) */
     /* additive (shell): a size preset for a window; arg is id * 4 + DK_SIZE_* (3: maximized) */
     A_WIN_PRESET,
+    A_KEYBOARD, A_PHONE,
 };
+
+bool dk_touch_layout(void);
+void dk_keyboard_open(bool scan);
+void dk_keyboard_poll(bool active);
+void dk_keyboard_draw(tui_surface *sf, tui_rect client, tui_rect clip);
+bool dk_keyboard_tap(tui_rect client, int col, int row);
+bool dk_keyboard_swipe(tui_rect client, int col, int row);
+bool dk_keyboard_key(tui_rect client, ls_tk_t key, char ch);
 /* What the folder, bin and task windows' menus ask of them (dk_dialogs_cmd). */
 enum { DKC_FOLD_OPEN = 1, DKC_FOLD_UP, DKC_FOLD_SHORTCUT, DKC_FOLD_REFRESH, DKC_BIN_RESTORE, DKC_BIN_DELETE,
        DKC_BIN_EMPTY, DKC_TASK_SWITCH, DKC_TASK_END };
@@ -332,6 +341,7 @@ typedef struct {
     int x, y, w, h;
     int sel;
     int n;
+    int page_first, page_rows;
     bool stripe;
     bool up;                /* opened upward (from the taskbar): unfolds from its foot */
     int64_t t0;             /* when it opened, for the unfold */
@@ -498,6 +508,7 @@ void dk_store_flush(void);
 /* ------------------------------------------------------------ gadgets -- */
 
 void dk_gadgets_draw(tui_surface *sf, tui_rect work);
+tui_rect dk_gadgets_area(tui_rect work);
 bool dk_gadgets_hit(int col, int row);
 bool dk_gadgets_click(int col, int row);         /* opens the app behind it */
 
@@ -505,7 +516,8 @@ bool dk_gadgets_click(int col, int row);         /* opens the app behind it */
 
 int  dk_open_app_win(const ls_app_t *a);         /* ls_desk.c's open_app */
 bool dk_net_viewer(void);                        /* a browser or network terminal is watching */
-bool dk_click_double(void);                      /* the click now being handled was a double-click */
+bool dk_click_double(void);
+bool dk_click_touch(void);                      /* the click now being handled was a double-click */
 bool dk_pressed(tui_rect r);                     /* the left button is held on r, and went down on it */
 bool dk_pointer_cell(int *col, int *row);        /* where the pointer is; false while it drags a window or an icon */
 /* The applets, in the panel's order (ls_desk_cplsys.c's table). */
@@ -526,6 +538,7 @@ void dk_cpl_open(int applet);                    /* -1: the panel itself */
 void dk_dialogs_draw(tui_surface *sf, dk_win_t *w, tui_rect c, tui_rect clip);
 bool dk_dialogs_tap(dk_win_t *w, tui_rect c, int col, int row);
 bool dk_dialogs_key(dk_win_t *w, ls_tk_t k, char ch);
+bool dk_dialogs_swipe(const dk_win_t *w, tui_rect c, int col, int row);
 void dk_dialogs_closed(dk_win_t *w);             /* its window went away */
 void dk_sheet_closed(void);                      /* the sheet's window is going: its title key is Cancel */
 /* A drag that began on a row of the folder window: its name while it is
@@ -535,6 +548,9 @@ void dk_folder_drop(int col, int row);
 void dk_cpl_draw(tui_surface *sf, tui_rect c, tui_rect clip);
 bool dk_cpl_tap(dk_win_t *w, tui_rect c, int col, int row);
 bool dk_cpl_key(dk_win_t *w, ls_tk_t k, char ch);
+bool dk_cpl_swipe(int col, int row);
+bool dk_sheet_swipe(int col, int row);
+void dk_sheet_scroll(int rows);
 /* A scrolling list, shared by the shell's windows. */
 typedef struct { const char *text, *right; uint8_t hue; int glyph; } dk_row_t;
 void dk_list_draw(tui_surface *sf, tui_rect clip, tui_rect r, int n, int top, int sel,

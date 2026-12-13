@@ -55,7 +55,12 @@ extern bool ls_desk_grid_hold(int *cols, int *rows) __attribute__((weak));   /* 
 #define TERM_ACK_US    5000000        /* an answer this late was lost: stop waiting for it */
 #define AUTH_US        60000000
 #define NVS_NS         "lsterm"
+/* The Nano starts the SD file browser on port 80 when Wi-Fi joins. */
+#if CONFIG_LS_PANEL_RUNTIME
+#define WEB_PORT       8081
+#else
 #define WEB_PORT       80
+#endif
 #define WEB_CONNS      3              /* the socket and two requests; the rest wait their turn */
 #define WEB_RX         2048           /* a request's head: a phone's is under 1 KB */
 #define WEB_HEAD_US    5000000        /* a connection that has not asked by now never will */
@@ -2340,7 +2345,9 @@ void ls_rterm_status(ls_rterm_status_t *o)
     o->serial_on = s_ser.on;
     o->serial_z = s_ser.z;
     o->web_on = s_web_enabled;
+#if CONFIG_LS_RTERM_WEB
     o->web_port = WEB_PORT;
+#endif
     o->web_client = s_web.on;
     o->web_ip = s_web_ip;
     o->web_named = s_mdns >= 0;
@@ -2356,6 +2363,16 @@ bool ls_rterm_net_set(bool on)
     }
     s_net_enabled = on;
     return save_safe();
+}
+
+bool ls_rterm_phone_url(char *url, size_t cap)
+{
+    if (!s_web_enabled || !url || !cap) return false;
+    esp_netif_t *nif = network_netif();
+    esp_netif_ip_info_t ip;
+    if (!nif || esp_netif_get_ip_info(nif, &ip) != ESP_OK || !ip.ip.addr) return false;
+    const int n = snprintf(url, cap, "http://" IPSTR ":%d/?pad=1", IP2STR(&ip.ip), WEB_PORT);
+    return n > 0 && (size_t)n < cap;
 }
 
 bool ls_rterm_web_set(bool on)
@@ -2575,8 +2592,8 @@ int ls_rterm_console(int argc, char **argv)
             esp_netif_ip_info_t ip = {0};
             esp_netif_t *nif = network_netif();
             if (nif) esp_netif_get_ip_info(nif, &ip);
-            printf("term: web screen on, http://" LS_RTERM_WEB_NAME ".local/ or http://" IPSTR "/ password %s "
-                   "(not encrypted: use it on your own network)\n", IP2STR(&ip.ip), s_pass);
+            printf("term: web screen on, http://" LS_RTERM_WEB_NAME ".local:%d/ or http://" IPSTR ":%d/ password %s "
+                   "(not encrypted: use it on your own network)\n", WEB_PORT, IP2STR(&ip.ip), WEB_PORT, s_pass);
             return 0;
         }
         if (!strcmp(what, "off")) {

@@ -1,3 +1,4 @@
+#include "ls_board.h"
 /* FILES: what is on the card, and what can be done with it.
 
    A directory list first. A .sub opens as a capture - where it sits in the
@@ -17,6 +18,7 @@
 #include "../../ls_app.h"
 #include "../../ls_cartocore_map.h"
 #include "ls_hub.h"
+#include "scr_locker.h"
 #include "rec_state.h"
 #include "rec_watch.h"
 #include "rec_file_open.h"
@@ -38,7 +40,14 @@
 #include <unistd.h>
 #include "ls_textpack.h"
 
+/* FILES also opens the replay card and shares the T-Display app slot. */
+#if defined(ESP_PLATFORM) && LS_UI_SIZE_OPTIMIZED && __GNUC__ >= 12
+#pragma GCC optimize ("Oz")
+#endif
+
+#ifndef ROOT
 #define ROOT "/sdcard"
+#endif
 #define MAX_ENTRIES 256
 #define MAX_EDGES (LS_TX_UNLOCKED_BUILD ? 65536 : 8192)
 #define TEXT_MAX 8192
@@ -78,6 +87,17 @@ static ls_drag_scroll_t s_drag, s_text_drag;
 
 typedef enum { VIEW_LIST, VIEW_SUB, VIEW_TEXT } view_t;
 static view_t s_view;
+
+static void more_open(void);
+typedef enum { FILE_BROWSE, FILE_SEND, FILE_RECEIVE } file_page_t;
+static file_page_t s_page;
+static void set_page(file_page_t page)
+{
+    if (page == s_page) return;
+    s_page = page;
+    button_focus = -1;
+    if (page != FILE_BROWSE) ls_locker_page_enter(page == FILE_SEND, more_open);
+}
 static EXT_RAM_BSS_ATTR char s_open_path[PATH_MAX_LEN];
 static char s_decode[64];
 
@@ -247,7 +267,11 @@ static void date_text(time_t t, char *out, size_t len)
 {
     if (t < 946684800) { snprintf(out, len, "no date"); return; }
     struct tm tm;
+#ifdef _WIN32
+    gmtime_s(&tm, &t);
+#else
     gmtime_r(&t, &tm);
+#endif
     strftime(out, len, "%Y-%m-%d %H:%M", &tm);
 }
 
@@ -421,7 +445,11 @@ static bool music_dir_ready(void)
 {
     struct stat st;
     if (stat(MUSIC_DIR, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+#ifdef _WIN32
+    if (mkdir(MUSIC_DIR) == 0) return true;
+#else
     if (mkdir(MUSIC_DIR, 0777) == 0) return true;
+#endif
     snprintf(s_feedback, sizeof(s_feedback), "Could not make %s", MUSIC_DIR);
     return false;
 }
@@ -589,7 +617,7 @@ static void info_open(void)
     ls_picker_add("FOLDER", s_path);
 }
 
-static char s_menu[8];
+static char s_menu[12];
 static int s_menu_n;
 static void actions_open(void);
 static void more_open(void);
@@ -648,17 +676,9 @@ static void actions_open(void)
     if (sub) {
         menu_add('F', "SEND TO FLIPPER", LS_TEXT(t_scr_files_copy_where_the_flipper, "Copy for the Flipper app"));
         if (s_view == VIEW_LIST) menu_add('O', LS_TEXT(t_scr_files_open_capture_replay, "OPEN CAPTURE / REPLAY"), LS_TEXT(t_scr_files_load_and_validate_before, "Check, then replay"));
-        if (s_view == VIEW_SUB && subghz_file_is_iq(&s_sub))
-            menu_add('R', "REPLAY", LS_TEXT(t_scr_files_open_in_rec_lr2021, "Open in REC / LR2021 I/Q"));
-        else if (s_view == VIEW_SUB && subghz_file_is_cc_fsk(&s_sub))
-            menu_add('R', "REPLAY", LS_TEXT(t_scr_files_open_in_record_cc1101, "Open in RECORD / CC1101 FSK"));
-        else if (s_view == VIEW_SUB && subghz_file_is_fsk(&s_sub)) {
-            char where[40];
-            snprintf(where, sizeof(where), "Open in RECORD / %s", ls_rsel_name(LS_RSEL_LORA));
-            menu_add('R', "REPLAY", where);
-        }
-        else if (s_view == VIEW_SUB && subghz_file_is_ook(&s_sub))
-            menu_add('R', "REPLAY", LS_TEXT(t_scr_files_open_in_record_cc1101_2, "Open in RECORD / CC1101"));
+        if (s_view == VIEW_SUB && (subghz_file_is_iq(&s_sub) || subghz_file_is_fsk(&s_sub) ||
+                                   subghz_file_is_cc_fsk(&s_sub) || subghz_file_is_ook(&s_sub)))
+            menu_add('R', "OPEN CAPTURE / REPLAY", "SUB-GHZ capture card");
         else if (s_view == VIEW_SUB) {
             const char *why = subghz_tx_refusal(s_sub.freq_hz, 0,
                 (size_t)s_sub.edges_total, s_sub.span_us);
@@ -723,6 +743,12 @@ static void more_done(int i)
 {
     if (i < 0 || i >= s_menu_n) return;
     const char id = s_menu[i];
+    if (id == 'L') {
+        if (s_page == FILE_BROWSE) set_page(FILE_RECEIVE);
+        ls_locker_page_options();
+        return;
+    }
+    if (id != 'C') set_page(FILE_BROWSE);
     if (id == 'S') { sort_open(); ls_picker_back(more_open); return; }   /* BACK to OPTIONS only when it came from there */
     if (id >= '0' && id <= '4') { goto_path(GOTO_PATH[id - '0']); return; }
     if (id == 'F') {
@@ -775,6 +801,8 @@ static void more_open(void)
     ls_picker_stepper(s_menu_n - 1, option_step);
     menu_add('R', "REFRESH", LS_TEXT(t_scr_files_read_the_folder_again, "Read the folder again"));
     menu_add('C', "CARD SPACE", "How full it is");
+    menu_add('L', "LOCKER", "Link, refresh, or delete");
+    if (s_page != FILE_BROWSE) ls_picker_select(s_menu_n - 1);
 }
 
 static void action(char c)
@@ -784,7 +812,7 @@ static void action(char c)
     case 'u': go_up(); break;
     case 'o': if (s_view == VIEW_LIST) open_selected(); break;
     case 'a': actions_open(); break;
-    case 's': sort_open(); break;
+    case 's': more_open(); ls_picker_select(0); break;
     case 'm': more_open(); break;
     default: break;
     }
@@ -828,11 +856,10 @@ static void job_step(void)
                 t->dir = S_ISDIR(st.st_mode);
                 t->size = (uint32_t)st.st_size;
                 t->mtime = st.st_mtime;
-            } else {
-                t->dir = e->d_type == DT_DIR;
-                t->size = 0;
-                t->mtime = 0;
             }
+#ifdef DT_DIR
+            else t->dir = e->d_type == DT_DIR;
+#endif
             if (!passes_filter(t)) continue;
             /* Retain the first page of the active order across the whole folder,
                including entries encountered after the storage limit. */
@@ -1149,6 +1176,18 @@ static void draw(tui_surface *sf, tui_rect a)
         job_step();
         return;
     }
+    if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
+    if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
+        const ls_btn_t pages[] = {
+            {s_page == FILE_BROWSE ? "SEND" : "BROWSE", NULL, 'b', false, false},
+            {s_page == FILE_RECEIVE ? "SEND" : "RECEIVE", NULL, 'i', false, false},
+        };
+        a = ls_btn_page_bar(sf, a, pages);
+    }
+    if (s_page != FILE_BROWSE) {
+        ls_locker_page_draw(sf, a);
+        return;
+    }
     if (a.h < 14 || a.w < 24) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
@@ -1206,7 +1245,8 @@ static void enter(void)
     button_slot = 0;
     s_feedback[0] = 0;
     s_view = VIEW_LIST;
-    load_dir();
+    if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
+    else { set_page(FILE_BROWSE); load_dir(); }
 }
 
 static void page(int dir)
@@ -1232,6 +1272,24 @@ static void page(int dir)
     if (s_selected >= s_count) s_selected = s_count ? s_count - 1 : 0;
 }
 
+static bool page_key(char ch)
+{
+    switch (ch) {
+    case 'b':
+        if (s_page == FILE_BROWSE) set_page(FILE_SEND);
+        else { set_page(FILE_BROWSE); reload_keep(selected_name()); }
+        return true;
+    case 'i':
+        set_page(s_page == FILE_RECEIVE ? FILE_SEND : FILE_RECEIVE);
+        return true;
+    case 'u':
+        if (s_page != FILE_RECEIVE) return false;
+        set_page(FILE_SEND);
+        return ls_locker_page_key(LS_TK_CHAR, ch);
+    default: return false;
+    }
+}
+
 static bool key(ls_tk_t k, char ch)
 {
     if (s_job != JOB_NONE) {
@@ -1239,6 +1297,13 @@ static bool key(ls_tk_t k, char ch)
         return true;
     }
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
+        if (k == LS_TK_CHAR && page_key(ch)) return true;
+    }
+    if (s_page != FILE_BROWSE) {
+        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) return page_key('b');
+        return ls_locker_page_key(k, ch);
+    }
     if (k == LS_TK_LEFT || k == LS_TK_RIGHT || k == LS_TK_TAB)
         return ls_btn_navigate(k, &button_slot, &button_focus, false);
     if (k == LS_TK_ENTER && button_focus >= 0) {
@@ -1247,13 +1312,13 @@ static bool key(ls_tk_t k, char ch)
     }
     if (k == LS_TK_UP || k == LS_TK_DOWN || k == LS_TK_BACKSPACE) button_focus = -1;
     if (k == LS_TK_BACKSPACE || k == LS_TK_ESC) return go_up();
-    if (k == LS_TK_UP) {
+    if (k == LS_TK_UP || k == LS_TK_WHEEL_UP) {
         if (s_view == VIEW_LIST) { s_free = false; if (s_selected) s_selected--; }
         else if (s_view == VIEW_TEXT && !s_scroll) page(-1);
         else if (s_scroll) s_scroll--;
         return true;
     }
-    if (k == LS_TK_DOWN) {
+    if (k == LS_TK_DOWN || k == LS_TK_WHEEL_DOWN) {
         if (s_view == VIEW_LIST) { s_free = false; if (s_selected + 1 < s_count) s_selected++; }
         else if (s_view == VIEW_TEXT && s_scroll >= s_scroll_max) page(1);
         else if (s_scroll < s_scroll_max) s_scroll++;
@@ -1268,6 +1333,11 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (s_job != JOB_NONE) { job_cancel(); snprintf(s_feedback, sizeof(s_feedback), "Cancelled"); return true; }
+    if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
+        const int hit = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
+        if (hit >= 0) return page_key(hit == 0 ? 'b' : 'i');
+    }
+    if (s_page != FILE_BROWSE) return ls_locker_page_touch(col, row);
     if (s_touch_nav) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (i == 0) { page(-1); return true; }
@@ -1294,7 +1364,7 @@ static bool touch(int col, int row)
 static void leave(void) { job_cancel(); s_return_to = -1; s_on_return=NULL; }
 
 const ls_tui_screen_t ls_scr_files = {
-    .name = "FILES", .hint = "ENTER open  BS up  A actions  S sort  M options",
+    .name = "FILES", .hint = "B browse/send  I receive/send  M options", .wheel = true,
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch};
 
 bool ls_scr_files_show_path(const char *path,void (*on_return)(void)) {
@@ -1302,6 +1372,7 @@ bool ls_scr_files_show_path(const char *path,void (*on_return)(void)) {
     if(!slash || (size_t)(slash-path)>=sizeof(s_path))return false;
     for(int i=0;i<ls_tui_screen_count();i++)if(!strcmp(ls_tui_screen_name(i),"FILES")) {
         int from=ls_tui_screen_current();s_depth=0;s_view=VIEW_LIST;
+        set_page(FILE_BROWSE);
         snprintf(s_path,sizeof(s_path),"%.*s",(int)(slash-path),path);
         ls_tui_screen_show(i);s_return_to=from;s_on_return=on_return;reload_keep(slash+1);return true;
     }

@@ -4,6 +4,7 @@
 #include "cartocore/places.h"
 #include "mbedtls/sha256.h"
 #include "ls_cells_json.h"
+#include "ls_cells_world_service.h"
 #include <time.h>
 #include <errno.h>
 static FILE *cells_fopen(const char *path,const char *mode) {
@@ -14,13 +15,12 @@ static void cells_pause(int64_t *since) {
     /* command_lock can retain SDIO's inherited priority; leave a whole idle tick. */
     vTaskDelay(2);*since=esp_timer_get_time();
 }
-#define CELLS_ROOT "/sdcard/maps/"
-#define CELLS_BITS 8192
 static EXT_RAM_BSS_ATTR struct {
     char query[64],url[256];unsigned serial,pick,radius,action;uint32_t key;
 } cells_mail,cells_request;
 static EXT_RAM_BSS_ATTR ls_cells_view cells_pub,cells_work;
 static bool cells_plus,cells_plus_work;
+enum { CELLS_QUEUED=1, CELLS_BASE_ONLY=2 };
 #define CELLS_ACTIONS 4
 typedef struct { unsigned action;uint32_t key;char name[64];uint8_t cover[CELLS_BITS]; } cells_command;
 static EXT_RAM_BSS_ATTR cells_command cells_actions[CELLS_ACTIONS],cells_command_work,cells_preview_mail;
@@ -28,6 +28,10 @@ static unsigned cells_action_head,cells_action_count;
 static atomic_flag cells_guard=ATOMIC_FLAG_INIT;
 static bool cells_take(void) { return !atomic_flag_test_and_set(&cells_guard); }
 static void cells_give(void) { atomic_flag_clear(&cells_guard); }
+static _Atomic(const ls_cells_world_jobs *) cells_world_jobs;
+void ls_cells_world_attach(const ls_cells_world_jobs *jobs) {
+    atomic_store(&cells_world_jobs,jobs);
+}
 /* Readers wait out a publish (a struct copy, microseconds) instead of
    failing. A failed read reached TILES as "no state list": the US map lost
    its colours for one frame every time the worker published, which is the
@@ -74,7 +78,7 @@ static EXT_RAM_BSS_ATTR struct {
     uint8_t buf[65536] __attribute__((aligned(128)));
     char server[256],country[3],credit[160],queue_name[64];
     uint32_t selected_key,queue_key,next_cell,serial,generation;
-    uint64_t queue_total,queue_done,queue_partial;bool progress_loaded,want_detail;
+    uint64_t queue_total,queue_done,queue_partial;bool progress_loaded,want_detail,base_only;
     uint32_t progress_revision;
     unsigned picked,radius,hint_attempts;bool initialized,base_open,query_pending,queue_loaded,catalog_refresh,states_refresh,preview_active;
     int catalog;bool direct;uint32_t stride,entries,index_size,base_size;uint8_t index_sha[32],base_sha[32];
@@ -82,17 +86,29 @@ static EXT_RAM_BSS_ATTR struct {
     int64_t queue_wait_until,catalog_auto_at;      /* a stopped queue sleeps; a stale catalog refreshes once */
     char path[256],temp[272],backup[280];
 } cw;
-static EXT_RAM_BSS_ATTR uint8_t cells_credited[2*CELLS_BITS];
+static EXT_RAM_BSS_ATTR uint8_t cells_credited[2*CELLS_BITS],cells_detail_needed[CELLS_BITS];
+static bool cells_credit_has(unsigned at) {
+    return cells_credited[at/8]&(1u<<(at&7));
+}
 static void cells_progress_reset(void) {
     cw.progress_loaded=false;cw.progress_revision++;
     cw.queue_total=cw.queue_done=cw.queue_partial=0;cells_work.maps_progress=0;
+    cells_work.queue_cells=cells_work.verified_cells=0;
+    cells_work.received=0;
 }
 static void cells_progress_credit(unsigned at,uint32_t size) {
-    if(cw.progress_loaded && at<131072 && !(cells_credited[at/8]&(1u<<(at&7)))) {
+    if(cw.progress_loaded && at<131072 && !cells_credit_has(at)) {
+        unsigned cell=at&65535;
+        const bool detail=cells_detail_needed[cell/8]&(1u<<(cell&7));
         cells_credited[at/8]|=(uint8_t)(1u<<(at&7));cw.queue_done+=size;
+        if(cells_credit_has(cell) && (!detail || cells_credit_has(cell+65536)))cells_work.verified_cells++;
     }
 }
 static uint32_t cells_u32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+/* The world server has its own catalog and cells under maps/world/. */
+static EXT_RAM_BSS_ATTR struct { int fd;uint8_t *mem;uint64_t bytes;uint32_t entries; } wcat;
+static bool cells_want_world;   /* the next cells_download() is from the world server */
+static bool world_refresh_wanted;  /* fetch the world catalog and list */
 static void cells_put32(uint8_t *p,uint32_t v) { for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i)); }
 static uint32_t cells_crc(const void *data,size_t n) {
     const uint8_t *p=data;uint32_t c=~0u;while(n--) { c^=*p++;for(unsigned k=0;k<8;k++)c=(c>>1)^(0xedb88320u&-(c&1)); }return ~c;
@@ -101,6 +117,8 @@ static void cells_message(const char *s) { snprintf(cells_work.message,sizeof(ce
 static void cells_publish(void) {
     cells_work.generation=cw.generation;cells_work.queued=cw.queue_loaded;
     snprintf(cells_work.queue_name,sizeof(cells_work.queue_name),"%s",cw.queue_loaded?cw.queue_name:"");
+    cells_work.queue_key=cw.queue_loaded?cw.queue_key:0;
+    cells_work.queue_base_only=cw.queue_loaded && cw.base_only;
     while(!cells_take()) vTaskDelay(2);
     cells_pub=cells_work;cells_plus=cells_plus_work;
     if(!cw.progress_loaded)cells_pub.maps_progress=0;
@@ -121,6 +139,10 @@ static bool cells_file(unsigned slot,const char *relative) {
     cw.files[slot].fd=fd;cw.files[slot].size=st.st_size;return true;
 }
 static bool cells_safe_asset(const char *s) {
+    if(!strncmp(s,CELLS_WORLD,6)) {
+        s+=6;
+        if(!strcmp(s,"cells/regions.json") || !strcmp(s,"build.json") || !strcmp(s,"build-pod.json"))return true;
+    }
     if(!strcmp(s,"cells/states.json") || !strcmp(s,"cells/index.cci") || !strcmp(s,"cells/catalog.ccm") || !strcmp(s,"cells/overview.ctile") ||
        !strcmp(s,"places/places_base.ccpl") || !strcmp(s,"outlines.lso")) return true;
     unsigned x,y;int n=0;
@@ -170,15 +192,19 @@ static void cells_catalog_close(void) {
 /* Catalog rows from PSRAM when it fits there. A state count looks up every
    cell of all 52 states twice; from the card each lookup was a dozen reads,
    about 30 ms a cell, and a count took over a minute of carto-idle. */
-static bool cells_catalog_read(uint64_t offset,void *dst,size_t n) {
-    if(cw.catalog_mem) {
-        if(offset>cw.catalog_bytes || n>cw.catalog_bytes-offset)return false;
-        memcpy(dst,cw.catalog_mem+offset,n);return true;
+static bool cells_cat_read(bool world,uint64_t offset,void *dst,size_t n) {
+    uint8_t *mem=world?wcat.mem:cw.catalog_mem;uint64_t bytes=world?wcat.bytes:cw.catalog_bytes;
+    if(mem) {
+        if(offset>bytes || n>bytes-offset)return false;
+        memcpy(dst,mem+offset,n);return true;
     }
-    return carto_sd_read_at(cw.catalog,cw.catalog_bytes,offset,dst,n,NULL,0);
+    return carto_sd_read_at(world?wcat.fd:cw.catalog,bytes,offset,dst,n,NULL,0);
 }
+#define cells_catalog_read(o,d,n) cells_cat_read(false,o,d,n)
+static void world_catalog_close(void);
 static bool cells_install(const char *part,const char *path) {
     if(!strcmp(path,CELLS_ROOT "cells/catalog.ccm"))cells_catalog_close();
+    if(!strcmp(path,CELLS_ROOT CELLS_WORLD "cells/catalog.ccm"))world_catalog_close();
     if(strstr(path,"/places/")) {
         if(!strcmp(path,CELLS_ROOT "places/places_base.ccpl")) {
             for(unsigned i=0;i<4;i++) { if(cw.files[i].fd>=0)close(cw.files[i].fd);cw.files[i].fd=-1; }
@@ -201,14 +227,50 @@ static bool cells_install(const char *part,const char *path) {
     if(exists)unlink(cw.backup);
     return true;
 }
+static bool cells_asset_valid(const char *,const char *);
+static void world_catalog_close(void) {
+    if(wcat.bytes && wcat.fd>=0)close(wcat.fd);
+    heap_caps_free(wcat.mem);wcat.mem=NULL;wcat.bytes=0;wcat.entries=0;wcat.fd=-1;
+}
+/* The world catalog: CCMAPS2 only, rows checked like the US one. */
+static bool world_catalog(void) {
+    world_catalog_close();
+    const char *path=CELLS_ROOT CELLS_WORLD "cells/catalog.ccm";
+    if(!cells_asset_valid(path,CELLS_WORLD "cells/catalog.ccm"))return false;
+    int fd=open(path,O_RDONLY);struct stat st;uint8_t h[128];
+    if(fd<0)return false;
+    if(fstat(fd,&st) || !carto_sd_read_at(fd,st.st_size,0,h,128,NULL,0) || memcmp(h,"CCMAPS2",8) ||
+       cells_u32(h+8)>131073 || (uint64_t)st.st_size!=128+(uint64_t)cells_u32(h+8)*48) { close(fd);return false; }
+    /* Filled before it is published: MAP's reader may look a cell up meanwhile. */
+    uint8_t *mem=st.st_size<=4*1024*1024?heap_caps_malloc((size_t)st.st_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    if(mem && !carto_sd_read_at(fd,st.st_size,0,mem,(size_t)st.st_size,NULL,0)) { heap_caps_free(mem);mem=NULL; }
+    wcat.fd=fd;wcat.mem=mem;wcat.entries=cells_u32(h+8);wcat.bytes=(uint64_t)st.st_size;
+    if(cw.queue_loaded && LS_WORLD_KEY(cw.queue_key)) { cells_progress_reset();cw.next_cell=0; }
+    return true;
+}
+/* One catalog row by id: US (CCMAPS1 or 2) or world (always CCMAPS2). */
+static bool cells_row(bool world,uint32_t id,uint8_t row[48],bool *error) {
+    if(world?!wcat.bytes:cw.catalog<0) { if(error)*error=true;return false; }
+    const unsigned stride=world?48:cw.stride;uint32_t lo=0,hi=world?wcat.entries:cw.entries;
+    while(lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2;
+        if(!cells_cat_read(world,128+(uint64_t)mid*stride,row,stride)) { if(error)*error=true;return false; }
+        uint32_t key=cells_u32(row);if(key<id)lo=mid+1;else if(key>id)hi=mid;else return true;
+    }
+    return false;
+}
+static bool cells_find(bool world,uint32_t id,uint32_t *size,uint8_t sha[32],bool *error) {
+    uint8_t r[48];if(!cells_row(world,id,r,error))return false;
+    *size=cells_u32(r+4);memcpy(sha,r+8,32);return true;
+}
 /* Header: CCMAPS1\0, count, index size/hash, base size/hash, edition, padding.
  * Sorted 40-byte entries: cell id (0 overview), size, SHA256. Bounded paging. */
-static bool cells_asset_valid(const char *,const char *);
 static bool cells_direct_active(void) {
     FILE *f=cells_fopen(CELLS_ROOT "cells/catalog.ccm","rb");if(!f)return false;char magic[8];bool ok=fread(magic,1,8,f)==8 && !memcmp(magic,"CCMAPS2",8);fclose(f);return ok;
 }
 static bool cells_catalog(void) {
-    cells_progress_reset();cw.next_cell=0; /* Every catalog replacement revalidates queued ownership. */
+    /* Catalog replacement revalidates queued ownership in its own domain. */
+    if(!cw.queue_loaded || !LS_WORLD_KEY(cw.queue_key)) { cells_progress_reset();cw.next_cell=0; }
     cells_catalog_close();
     if(!cells_asset_valid(CELLS_ROOT "cells/catalog.ccm","cells/catalog.ccm"))return false;
     cw.catalog=open(CELLS_ROOT "cells/catalog.ccm",O_RDONLY);struct stat st;
@@ -238,31 +300,26 @@ static bool cells_catalog(void) {
 bad:cells_catalog_close();cells_message("Invalid cells catalog");return false;
 }
 static bool cells_entry_checked(uint32_t id,uint32_t *size,uint8_t sha[32],bool *error) {
-    if(cw.catalog<0) { if(error)*error=true;return false; }
-    uint32_t lo=0,hi=cw.entries;uint8_t r[40];
-    while(lo<hi) {
-        uint32_t mid=lo+(hi-lo)/2;
-        if(!cells_catalog_read(128+(uint64_t)mid*cw.stride,r,40)) { if(error)*error=true;return false; }
-        uint32_t key=cells_u32(r);if(key<id)lo=mid+1;else if(key>id)hi=mid;else { *size=cells_u32(r+4);memcpy(sha,r+8,32);return true; }
-    }
-    return false;
+    return cells_find(false,id,size,sha,error);
 }
 static bool cells_entry(uint32_t id,uint32_t *size,uint8_t sha[32]) {
     return cells_entry_checked(id,size,sha,NULL);
 }
+static bool world_entry(uint32_t id,uint32_t *size,uint8_t sha[32]) { return cells_find(true,id,size,sha,NULL); }
+/* Either server lists it: MAP reads any cell one of the two catalogs names. */
+static bool cells_listed_any(uint32_t id) { uint32_t size;uint8_t sha[32];return cells_entry(id,&size,sha) || world_entry(id,&size,sha); }
+/* Each catalog has its own z0-7 overview; MAP opens one, picked when its
+   cells source opens: the world's where the view is in a cell only the world
+   lists, or when the card has no US overview. Crossing between the two
+   reopens the source (cells_service). */
+static bool cells_overview_listed(void) { uint32_t s;uint8_t h[32];return cells_overview_world?world_entry(0,&s,h):cells_entry(0,&s,h); }
 /* CCMAPS2 has fixed 48-byte rows regardless of part count. uint32_t counts
  * support large cells without a per-part array; joined .part checkpoints resume
  * at any host part, restarting only that part if HTTP Range is refused. */
-static bool cells_parts(uint32_t id,uint32_t *part,uint32_t *count) {
-    *part=0;*count=1;if(!cw.direct)return true;
-    uint32_t lo=0,hi=cw.entries;uint8_t row[48];
-    while(lo<hi) {
-        uint32_t mid=lo+(hi-lo)/2;
-        if(!cells_catalog_read(128+(uint64_t)mid*48,row,48))return false;
-        uint32_t key=cells_u32(row);if(key<id)lo=mid+1;else if(key>id)hi=mid;else {
-            *part=cells_u32(row+40);*count=cells_u32(row+44);return true;
-        }
-    }return false;
+static bool cells_parts_in(bool world,uint32_t id,uint32_t *part,uint32_t *count) {
+    *part=0;*count=1;if(!world && !cw.direct)return true;
+    uint8_t row[48];if(!cells_row(world,id,row,NULL))return false;
+    *part=cells_u32(row+40);*count=cells_u32(row+44);return true;
 }
 static void cells_name(uint32_t id,char *out,size_t n,bool remote) {
     if(!id)snprintf(out,n,"cells/overview.ctile");
@@ -270,56 +327,76 @@ static void cells_name(uint32_t id,char *out,size_t n,bool remote) {
 }
 static bool cells_matches(const char *,uint64_t,const uint8_t[32]);
 static bool cells_matches_checked(const char *,uint64_t,const uint8_t[32],bool *);
+static void cells_local(bool world,uint32_t id,char *out,size_t n) {
+    unsigned off=world?6:0;
+    if(n<=off)return;
+    if(world)memcpy(out,CELLS_WORLD,off);
+    cells_name(id,out+off,n-off,false);
+}
+static bool cells_present_in(bool world,uint32_t id) {
+    char name[64],path[96];cells_local(world,id,name,sizeof(name));snprintf(path,sizeof(path),CELLS_ROOT "%s",name);
+    uint8_t sha[32];uint32_t size;
+    return cells_find(world,id,&size,sha,NULL) && cells_matches(path,size,sha);
+}
 static bool cells_present(uint32_t id,uint32_t size) {
-    char name[64],path[96];cells_name(id,name,sizeof(name),false);snprintf(path,sizeof(path),CELLS_ROOT "%s",name);
-    uint8_t sha[32];uint32_t expected;
-    return cells_entry(id,&expected,sha) && expected==size && cells_matches(path,size,sha);
+    (void)size;return cells_present_in(false,id);
 }
 #include "ls_cells_states_worker.h"
 /* Persistent per-place bitsets are also the ownership/refcount source of truth.
  * Queued places own their cells, so deleting another place cannot break resume. */
-static bool cells_record(uint32_t key,const char *name,const uint8_t *bits,bool queued) {
-    uint8_t h[80]={0};memcpy(h,"CCPLACE2",8);cells_put32(h+8,queued);cells_put32(h+12,cells_crc(bits,CELLS_BITS));
-    snprintf((char*)h+16,64,"%s",name);
+static bool cells_record_flags(uint32_t key,const char *name,const uint8_t *bits,unsigned flags) {
+    uint8_t h[80]={0};memcpy(h,"CCPLACE2",8);cells_put32(h+8,flags&CELLS_QUEUED);cells_put32(h+12,cells_crc(bits,CELLS_BITS));
+    const bool base_only=(flags&CELLS_BASE_ONLY)!=0;
+    snprintf((char*)h+16,base_only?63:64,"%s",name);
+    /* The mode fits after the terminating NUL. Old readers can still open the record. */
+    if(base_only)h[79]=1;
     snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "installed/%08lx.ccpi",(unsigned long)key);
     snprintf(cw.temp,sizeof(cw.temp),"%s.part",cw.path);FILE *f=cells_fopen(cw.temp,"wb");if(!f)return false;
     bool ok=fwrite(h,1,80,f)==80 && fwrite(bits,1,CELLS_BITS,f)==CELLS_BITS && !fflush(f);if(fclose(f))ok=false;
     return ok && cells_install(cw.temp,cw.path);
 }
-static bool cells_record_read(const char *path,uint8_t *bits,char *name,bool *queued) {
+static bool cells_record(uint32_t key,const char *name,const uint8_t *bits,bool queued) {
+    return cells_record_flags(key,name,bits,queued?CELLS_QUEUED:0);
+}
+static bool cells_record_read_flags(const char *path,uint8_t *bits,char *name,bool *queued,bool *base_only) {
     FILE *f=cells_fopen(path,"rb");if(!f)return false;uint8_t h[80];
     bool ok=fread(h,1,80,f)==80 && fread(bits,1,CELLS_BITS,f)==CELLS_BITS && fgetc(f)==EOF && !ferror(f);
-    fclose(f);if(!ok || memcmp(h,"CCPLACE2",8) || cells_u32(h+8)>1 || !memchr(h+16,0,64) || cells_crc(bits,CELLS_BITS)!=cells_u32(h+12))return false;
-    memcpy(name,h+16,64);*queued=cells_u32(h+8)!=0;return true;
+    fclose(f);if(!ok || memcmp(h,"CCPLACE2",8) || cells_u32(h+8)>CELLS_QUEUED || !memchr(h+16,0,64) || cells_crc(bits,CELLS_BITS)!=cells_u32(h+12))return false;
+    memcpy(name,h+16,64);*queued=(cells_u32(h+8)&CELLS_QUEUED)!=0;
+    if(base_only)*base_only=h[79]==1 && memchr(h+16,0,63)!=NULL;
+    return true;
+}
+static bool cells_record_read(const char *path,uint8_t *bits,char *name,bool *queued) {
+    return cells_record_read_flags(path,bits,name,queued,NULL);
 }
 static void cells_library(void) {
     (void)cells_token_load(); /* keeps maps.plus current for the STATES page */
     static EXT_RAM_BSS_ATTR struct {
         char library[LS_CELLS_PLACES][64],name[64];uint32_t keys[LS_CELLS_PLACES],key;
-        uint8_t cover[CELLS_BITS];unsigned count;bool queued;
+        uint8_t cover[CELLS_BITS];unsigned count;bool queued,base_only;
     } next;
     DIR *d=opendir(CELLS_ROOT "installed");if(!d)return;struct dirent *e;
     next.count=0;next.queued=false;bool ok=true;int64_t since=esp_timer_get_time();
     for(;;) {
         cells_pause(&since);
         errno=0;e=readdir(d);if(!e) { if(errno)ok=false;break; }
-        unsigned key;int n=0;bool queued;char name[64];
+        unsigned key;int n=0;bool queued,base_only;char name[64];
         if(sscanf(e->d_name,"%8x.ccpi%n",&key,&n)!=1 || !n || e->d_name[n])continue;
         snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "installed/%s",e->d_name);
-        if(!cells_record_read(cw.path,cw.scratch,name,&queued)) { ok=false;break; }
+        if(!cells_record_read_flags(cw.path,cw.scratch,name,&queued,&base_only)) { ok=false;break; }
         if(next.count<LS_CELLS_PLACES) {
             unsigned at=next.count++;next.keys[at]=key;
             snprintf(next.library[at],64,"%s%s",queued?"[queued] ":"",name);
         }
         if(queued && !cw.queue_loaded && !next.queued) {
-            memcpy(next.cover,cw.scratch,CELLS_BITS);next.key=key;memcpy(next.name,name,64);next.queued=true;
+            memcpy(next.cover,cw.scratch,CELLS_BITS);next.key=key;memcpy(next.name,name,64);next.queued=true;next.base_only=base_only;
         }
     }
     if(closedir(d))ok=false;
     if(!ok)return;
     memcpy(cells_work.library,next.library,sizeof(next.library));memcpy(cells_work.keys,next.keys,sizeof(next.keys));cells_work.library_count=next.count;
     if(next.queued) {
-        memcpy(cw.queued,next.cover,CELLS_BITS);cw.queue_key=next.key;memcpy(cw.queue_name,next.name,64);cw.queue_loaded=true;cw.next_cell=0;cells_progress_reset();
+        memcpy(cw.queued,next.cover,CELLS_BITS);cw.queue_key=next.key;cw.base_only=next.base_only;memcpy(cw.queue_name,next.name,64);cw.queue_loaded=true;cw.next_cell=0;cells_progress_reset();
         double sx=0,sy=0,rows=0,count=0,pi=3.14159265358979323846;
         for(unsigned id=0;id<65536;id++)if(cw.queued[id/8]&(1u<<(id&7))) {
             double angle=((id/256+.5)/256.0*2-1)*pi;sx+=cos(angle);sy+=sin(angle);rows+=id%256+.5;count++;
@@ -340,6 +417,9 @@ static bool cells_delete(uint32_t key) {
         cells_pause(&since);
         if(!strstr(e->d_name,".ccpi"))continue;
         snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "installed/%s",e->d_name);
+        unsigned other;int end=0;
+        if(sscanf(e->d_name,"%8x.ccpi%n",&other,&end)!=1 || !end || e->d_name[end])continue;
+        if(LS_WORLD_KEY(other)!=LS_WORLD_KEY(key))continue;
         if(cells_record_read(cw.path,cw.scratch,name,&queued))for(unsigned i=0;i<CELLS_BITS;i++)owned[i]|=cw.scratch[i];
         else valid=false;
     }closedir(d); }
@@ -348,7 +428,7 @@ static bool cells_delete(uint32_t key) {
     for(unsigned id=0;id<65536;id++)if((cw.cover[id/8]&(1u<<(id&7))) && !(owned[id/8]&(1u<<(id&7)))) {
         cells_pause(&since);
         for(unsigned layer=0;layer<2;layer++) {
-            char relative[64];cells_name(id+1+layer*65536,relative,sizeof(relative),false);
+            char relative[64];cells_local(LS_WORLD_KEY(key),id+1+layer*65536,relative,sizeof(relative));
             snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "%s",relative);unlink(cw.path);
             snprintf(cw.temp,sizeof(cw.temp),"%s.part",cw.path);unlink(cw.temp);
             snprintf(cw.temp,sizeof(cw.temp),"%s.part.meta",cw.path);unlink(cw.temp);
@@ -371,7 +451,13 @@ static int cells_asset_read(void *ctx,uint64_t off,void *dst,size_t n) {
 static bool cells_asset_valid_checked(const char *path,const char *relative,bool (*check)(void *),void *ctx) {
     cells_reader r={.fd=open(path,O_RDONLY),.check=check,.check_ctx=ctx,.yielded=esp_timer_get_time()};struct stat st;if(r.fd<0)return false;
     bool ok=!fstat(r.fd,&st);r.size=ok?st.st_size:0;
-    if(ok && !strcmp(relative,"cells/states.json"))ok=cells_states_parse(path,false);
+    if(!strncmp(relative,CELLS_WORLD,6))relative+=6;
+    if(ok && !strcmp(relative,"cells/regions.json")) {
+        const ls_cells_world_jobs *jobs=atomic_load(&cells_world_jobs);
+        ok=jobs && jobs->manifest_valid(path);
+    }
+    else if(ok && (!strcmp(relative,"build.json") || !strcmp(relative,"build-pod.json")))ok=r.size>2 && r.size<=1024*1024;
+    else if(ok && !strcmp(relative,"cells/states.json"))ok=cells_states_parse(path,false);
     else if(ok && !strcmp(relative,"outlines.lso")) {
         uint8_t h[20];ok=r.size>=20 && cells_asset_read(&r,0,h,sizeof(h)) && !memcmp(h,"LSOUT1\0\0",8);
         if(ok)ok=r.size==20+(uint64_t)cells_u32(h+8)*58+(uint64_t)cells_u32(h+12)*8+(uint64_t)cells_u32(h+16)*4;
@@ -381,12 +467,16 @@ static bool cells_asset_valid_checked(const char *path,const char *relative,bool
         uint8_t h[128];ok=r.size>=128 && cells_asset_read(&r,0,h,128) && (!memcmp(h,"CCMAPS1",8) || !memcmp(h,"CCMAPS2",8));
         uint32_t count=ok?cells_u32(h+8):0,prior=0;bool direct=ok && !memcmp(h,"CCMAPS2",8);unsigned stride=direct?48:40;
         ok=ok && count && count<=131073 && r.size==128+(uint64_t)count*stride && (direct?cells_u32(h+12)==0:cells_u32(h+12)>=64) && cells_u32(h+48)>=128;
-        for(uint32_t i=0;ok && i<count;i++) {
-            uint8_t row[48]={0};ok=cells_asset_read(&r,128+(uint64_t)i*stride,row,stride);
-            uint32_t id=cells_u32(row);ok=ok && id<=131072 && (!i || id>prior) && cells_u32(row+4)>=64;
-            if(direct) { uint32_t part=cells_u32(row+40),n=cells_u32(row+44),bytes=cells_u32(row+4);
-                ok=ok && ((part==0 && n==1 && bytes<=24u*1024u*1024u) || (part>0 && part<24u*1024u*1024u && n==1+(bytes-1)/part)); }
-            prior=id;
+        for(uint32_t i=0;ok && i<count;) {
+            unsigned rows=count-i>128?128:count-i;
+            ok=cells_asset_read(&r,128+(uint64_t)i*stride,cw.buf,rows*stride);
+            for(unsigned j=0;ok && j<rows;j++,i++) {
+                const uint8_t *row=cw.buf+j*stride;
+                uint32_t id=cells_u32(row);ok=id<=131072 && (!i || id>prior) && cells_u32(row+4)>=64;
+                if(direct) { uint32_t part=cells_u32(row+40),n=cells_u32(row+44),bytes=cells_u32(row+4);
+                    ok=ok && ((part==0 && n==1 && bytes<=24u*1024u*1024u) || (part>0 && part<24u*1024u*1024u && n==1+(bytes-1)/part)); }
+                prior=id;
+            }
         }
     } else if(ok) {
         cc_cellset *set=heap_caps_calloc(1,sizeof(*set),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -440,7 +530,7 @@ static bool cells_matches(const char *path,uint64_t size,const uint8_t sha[32]) 
 static bool cells_file_current(uint32_t id,const char *path) {
     if(!cw.initialized || cw.catalog<0)return !cells_direct_active(); /* locally copied indexed legacy set */
     if((!cw.direct && !cells_matches(CELLS_ROOT "cells/index.cci",cw.index_size,cw.index_sha)))return false;
-    uint32_t size;uint8_t sha[32];if(!cells_entry(id,&size,sha))return false;
+    uint32_t size;uint8_t sha[32];if(!cells_entry(id,&size,sha) && !(cw.direct && world_entry(id,&size,sha)))return false;
     if(cw.direct) { struct stat st;return !stat(path,&st) && S_ISREG(st.st_mode) && st.st_size>=64; }
     return cells_matches(path,size,sha);
 }
@@ -449,7 +539,7 @@ static bool cells_file_current(uint32_t id,const char *path) {
    name is a walk of the folder: 20 to 145 ms measured on the LR2021 board,
    and it was done twice for every cell opened. */
 static bool cells_file_listed(uint32_t id,const char *path) {
-    if(cw.initialized && cw.catalog>=0 && cw.direct) { uint32_t size;uint8_t sha[32];return cells_entry(id,&size,sha); }
+    if(cw.initialized && (cw.direct || wcat.bytes))return id?cells_listed_any(id):cells_overview_listed();
     return cells_file_current(id,path);
 }
 /* Failure records survive dl's per-attempt reset, including joined .pN parts.
@@ -530,7 +620,10 @@ static EXT_RAM_BSS_ATTR struct {
 #ifndef LS_CARTOCORE_HOST
     esp_http_client_handle_t http;
 #endif
-    uint32_t cell_id;
+    uint32_t cell_id;bool world;
+#ifdef LS_CARTOCORE_HOST
+    size_t host_chunk;
+#endif
 } dl;
 #ifndef LS_CARTOCORE_HOST
 static esp_err_t cells_http_event(esp_http_client_event_t *event) {
@@ -579,7 +672,7 @@ static void cells_download_failed(const char *why,int status,bool permanent) {
     const int64_t failed_at=esp_timer_get_time();
     const bool stale=permanent && (dl.kind==5 || dl.kind==6) &&
         (!cw.catalog_auto_at || failed_at-cw.catalog_auto_at>1800000000LL);
-    if(stale) { cw.catalog_auto_at=failed_at;cw.catalog_refresh=true;permanent=false; }
+    if(stale) { cw.catalog_auto_at=failed_at;if(dl.world)world_refresh_wanted=true;else cw.catalog_refresh=true;permanent=false; }
     cells_retry *r=cells_retry_find(dl.relative);
     if(!r) {
         r=heap_caps_calloc(1,sizeof(*r),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -615,13 +708,20 @@ static void cells_download_http_fail(int status) {
     cells_download_failed("HTTP rejected download; partial retained",status,status>=400 && status<500 && status!=408 && status!=429);
 }
 #endif
+static const char *cells_world_server(void) {
+#ifdef LS_CARTOCORE_HOST
+    const char *s=getenv("LSSIM_WORLD_SERVER");if(s)return s;
+#endif
+    return "https://maps.terminalbay.com/";
+}
 static bool cells_download(unsigned kind,const char *remote,const char *relative,uint64_t size,const uint8_t *sha) {
+    const bool world=cells_want_world;cells_want_world=false;
     if(dl.active || !cells_safe_asset(relative) || !cells_retry_ready(relative))return false;
     uint32_t asset_id=0;
     if(kind==6) { unsigned x,y;if(sscanf(remote,"cells/8/%u/%u.ctile",&x,&y)!=2 || x>255 || y>255)return false;asset_id=1+x*256+y+(strstr(remote,".detail.ctile")?65536:0);
         if(!cells_id_allowed(asset_id)) { cells_message("LakeShark Plus token required");return false; } }
-    memset(&dl,0,sizeof(dl));dl.kind=kind;dl.size=size;dl.segment_end=size;dl.cell_id=asset_id;
-    if((kind==5 || kind==6) && !cells_parts(asset_id,&dl.part_bytes,&dl.part_count))return false;
+    memset(&dl,0,sizeof(dl));dl.kind=kind;dl.size=size;dl.segment_end=size;dl.cell_id=asset_id;dl.world=world;
+    if((kind==5 || kind==6) && !cells_parts_in(world,asset_id,&dl.part_bytes,&dl.part_count))return false;
     snprintf(dl.relative,sizeof(dl.relative),"%s",relative);snprintf(dl.remote,sizeof(dl.remote),"%s",remote);
     snprintf(dl.path,sizeof(dl.path),CELLS_ROOT "%s",relative);snprintf(dl.part,sizeof(dl.part),"%s.part",dl.path);
     snprintf(dl.meta,sizeof(dl.meta),"%s.meta",dl.part);if(sha)memcpy(dl.sha,sha,32);
@@ -644,7 +744,8 @@ static bool cells_download(unsigned kind,const char *remote,const char *relative
         local_offset=dl.offset-dl.segment_start;
         snprintf(dl.remote,sizeof(dl.remote),"%s.p%u",remote,part);
     }
-    snprintf(dl.url,sizeof(dl.url),"%s%s%s",cw.server,cw.server[strlen(cw.server)-1]=='/'?"":"/",dl.remote);
+    const char *server=world?cells_world_server():cw.server;
+    snprintf(dl.url,sizeof(dl.url),"%s%s%s",server,server[strlen(server)-1]=='/'?"":"/",dl.remote);
 #ifdef LS_CARTOCORE_HOST
     if(strncmp(dl.url,"file://",7)) { cells_download_fail("Host server must use file://");return false; }
     dl.in=cells_fopen(dl.url+7,"rb");if(!dl.in || fseek(dl.in,(long)local_offset,SEEK_SET)) { cells_download_fail("Server file unavailable; will retry");return false; }
@@ -654,7 +755,7 @@ static bool cells_download(unsigned kind,const char *remote,const char *relative
     /* 16 KB reads (PSRAM, as carto fetch has): 1 KB ones walked TLS and the
        parser 64 times for each 64 KB the worker asked for. */
     esp_http_client_config_t cfg={.url=dl.url,.timeout_ms=4000,.crt_bundle_attach=esp_crt_bundle_attach,
-        .buffer_size=16384,.buffer_size_tx=1024,.event_handler=cells_http_event,.keep_alive_enable=true};
+        .buffer_size=16384,.buffer_size_tx=1024,.event_handler=cells_http_event,.keep_alive_enable=true,.user_agent="esp-idf/5.5"};
     bool reused=cells_conn && esp_timer_get_time()-cells_conn_at<10000000 && esp_http_client_set_url(cells_conn,dl.url)==ESP_OK;
     if(reused) { dl.http=cells_conn;cells_conn=NULL; }
     else { cells_conn_drop();dl.http=esp_http_client_init(&cfg); }
@@ -687,6 +788,10 @@ static bool cells_download(unsigned kind,const char *remote,const char *relative
     } else if(status!=200) { cells_download_http_fail(status);return false; }
     if(size && length>0 && (uint64_t)length!=dl.segment_end-dl.offset) { cells_download_failed("Size mismatch; old asset retained",0,true);return false; }
 #endif
+#ifdef LS_CARTOCORE_HOST
+    const char *chunk=kind==6?getenv("LSSIM_MAPS_CELL_CHUNK"):NULL;
+    dl.host_chunk=chunk?(size_t)strtoul(chunk,NULL,10):0;
+#endif
     dl.active=true;cells_work.downloading=true;cells_work.done=dl.offset;cells_work.total=size;
     cells_message("Downloading; safe to leave TILES");return true;
 }
@@ -701,6 +806,7 @@ static unsigned cells_download_step(void) {
     int got=0;
     if(wanted) {
 #ifdef LS_CARTOCORE_HOST
+        if(dl.host_chunk && wanted>dl.host_chunk)wanted=dl.host_chunk;
         got=(int)fread(cw.buf,1,wanted,dl.in);if(!got && ferror(dl.in))got=-1;
 #else
         got=esp_http_client_read(dl.http,(char*)cw.buf,(int)wanted);
@@ -715,8 +821,9 @@ static unsigned cells_download_step(void) {
         cells_download_failed(complete?"Size mismatch; old asset retained":"Interrupted; partial retained for resume",0,complete);return 0;
     }
     if(got && fwrite(cw.buf,1,(size_t)got,dl.out)!=(size_t)got) { cells_download_fail("SD write failed; partial retained");return 0; }
-    dl.offset+=(unsigned)got;if(dl.kind==6)cw.queue_partial=dl.offset;cells_work.done=dl.offset;cells_work.total=dl.size;
-    if(!dl.size && dl.offset>(dl.kind==1?8u:1u)*1024u*1024u) { cells_download_failed("Metadata exceeds size limit",0,true);return 0; }
+    dl.offset+=(unsigned)got;
+    if(dl.kind==6) { cw.queue_partial=dl.offset;cells_work.received+=(unsigned)got; }cells_work.done=dl.offset;cells_work.total=dl.size;
+    if(!dl.size && dl.offset>(dl.kind==1 || dl.kind>=9?16u:1u)*1024u*1024u) { cells_download_failed("Metadata exceeds size limit",0,true);return 0; }
     if(dl.part_bytes && dl.offset==dl.segment_end && dl.offset<dl.size) {
         bool saved=!fflush(dl.out);cells_conn_park();cells_download_close();dl.active=false;
         if(!saved)cells_download_fail("SD write failed; partial retained");
@@ -729,7 +836,7 @@ static unsigned cells_download_step(void) {
     ok=ok && cells_asset_valid(dl.part,dl.relative);
     if(!ok) { unlink(dl.part);cells_download_failed("SHA256 / format check failed; old asset retained",0,true);return 0; }
     if(!cells_install(dl.part,dl.path)) { cells_download_fail("Atomic install failed; partial retained");return 0; }
-    unlink(dl.meta);dl.active=false;cells_work.downloading=false;cells_retry_reset(dl.relative);
+    unlink(dl.meta);dl.active=false;cells_work.downloading=dl.kind==6 && cw.queue_loaded;cells_retry_reset(dl.relative);
     if(dl.kind==6) { cells_progress_credit(dl.cell_id-1,(uint32_t)dl.size);cw.queue_partial=0; }
     /* Rename preserves the verified bytes; bind their digest to the installed file. */
     if(dl.size) {
@@ -767,9 +874,14 @@ static void cells_init(void) {
     if(cw.initialized)return;
     struct stat mounted;if(stat("/sdcard/maps",&mounted)) { mkdir("/sdcard/maps",0777);if(stat("/sdcard/maps",&mounted))return; }
     cw.initialized=true;cw.catalog=-1;cw.radius=25;
+#if !LS_TILES_MODULE_BUILD
+    ls_cells_world_init();
+#endif
     for(unsigned i=0;i<4;i++)cw.files[i].fd=-1;
     snprintf(cw.server,sizeof(cw.server),"https://cartocore-maps.pages.dev/");
     mkdir(CELLS_ROOT,0777);mkdir(CELLS_ROOT "cells",0777);mkdir(CELLS_ROOT "places",0777);mkdir(CELLS_ROOT "installed",0777);
+    mkdir(CELLS_ROOT CELLS_WORLD,0777);mkdir(CELLS_ROOT CELLS_WORLD "cells",0777);cells_recover(CELLS_ROOT CELLS_WORLD "cells");
+    wcat.fd=-1;
     cells_recover(CELLS_ROOT "cells");cells_recover(CELLS_ROOT "places");cells_recover(CELLS_ROOT "installed");cells_recover(CELLS_ROOT);
     uint8_t config[264];FILE *f=cells_fopen(CELLS_ROOT "cells.settings","rb");
     if(f) { if(fread(config,1,sizeof(config),f)==sizeof(config) && memchr(config,0,256) &&
@@ -783,7 +895,11 @@ static void cells_init(void) {
     snprintf(cells_work.server,sizeof(cells_work.server),"%s",cw.server);cells_work.radius=25;
     snprintf(cells_work.outlines,sizeof(cells_work.outlines),"missing");cells_catalog();if(!cells_states_parse(CELLS_ROOT "cells/states.json",true) && cw.direct)cw.catalog_refresh=true;cells_library();if(!cells_work.message[0])cells_message(cw.catalog>=0?"Maps ready":"Refresh maps to load states");cells_states_publish();cells_publish();
 }
-static bool cells_direct_ready(void) { cells_init();return cw.initialized && cells_catalog() && cw.direct; }
+static bool cells_direct_ready(void) {
+    cells_init();if(!cw.initialized)return false;
+    if(!wcat.bytes)(void)world_catalog();
+    return (cells_catalog() && cw.direct) || wcat.bytes;
+}
 static bool cells_attach(const char *iso) {
     if(cc_places_shard_attached(&cw.places,iso))return true;
     unsigned slot=1;for(;slot<4;slot++)if(cw.files[slot].fd<0)break;
@@ -865,6 +981,59 @@ static void cells_preview(void) {
         }
     }
 }
+static bool cells_overview_both;static int64_t cells_overview_at;
+static int cells_domain(double lat,double lon) {
+    const double pi=3.14159265358979323846;
+    if(lat>85.05 || lat<-85.05 || lon<-180.0 || lon>=180.0)return -1;
+    unsigned x=(unsigned)floor((lon+180.0)/360.0*256.0),y=(unsigned)floor((1.0-asinh(tan(lat*pi/180.0))/pi)/2.0*256.0);
+    uint32_t s;uint8_t h[32];
+    if(x>255 || y>255)return -1;
+    return cells_entry(1+x*256+y,&s,h)?0:world_entry(1+x*256+y,&s,h)?1:-1;
+}
+static void cells_overview_pick(void) {
+    struct stat st;uint32_t s;uint8_t h[32];
+    const bool us=cells_entry(0,&s,h) && !stat(CELLS_ROOT "cells/overview.ctile",&st);
+    const bool w=world_entry(0,&s,h) && !stat(CELLS_ROOT CELLS_WORLD "cells/overview.ctile",&st);
+    cells_overview_both=us && w;cells_overview_at=esp_timer_get_time();
+    cells_overview_world=w && (!us || cells_domain(centre_lat,centre_lon)==1);
+}
+static bool cells_world_enqueue(unsigned kind,const char *code,uint32_t flags) {
+    if(!cells_take())return false;
+    if(cells_action_count==CELLS_ACTIONS) { cells_give();return false; }
+    cells_command *q=&cells_actions[(cells_action_head+cells_action_count)%CELLS_ACTIONS];
+    q->action=kind;q->key=flags;
+    snprintf(q->name,sizeof(q->name),"%s",code);
+    cells_action_count++;cells_give();return true;
+}
+static const uint8_t *cells_state_cover(const char *code) {
+    for(unsigned i=0;i<cells_states_count;i++)
+        if(!strcmp(cells_states[i].code,code))return cells_states[i].cover;
+    return NULL;
+}
+static unsigned cells_generation(void) { return cw.generation; }
+static bool cells_world_queue(uint32_t key,const char *name,const uint8_t *cover,bool base_only) {
+    if(!cells_record_flags(key,name,cover,CELLS_QUEUED|(base_only?CELLS_BASE_ONLY:0)))return false;
+    if(cw.queue_loaded && cw.queue_key==key) {
+        memcpy(cw.queued,cover,CELLS_BITS);cw.base_only=base_only;cw.next_cell=0;cells_progress_reset();
+    }
+    cells_library();return true;
+}
+static void cells_world_prepare(void) { if(!wcat.bytes)(void)world_catalog(); }
+static bool cells_world_fetch(unsigned kind,const char *path) {
+    if(dl.active)return true;
+    char local[48];snprintf(local,sizeof(local),CELLS_WORLD "%s",path);
+    cells_want_world=true;
+    return cells_download(kind,path,local,0,NULL);
+}
+const ls_cells_world_service ls_cells_world_io={
+    .take=cells_take,.take_reader=cells_take_reader,.give=cells_give,
+    .enqueue=cells_world_enqueue,.find=cells_find,.matches=cells_matches,
+    .present=cells_present_in,.local=cells_local,.pause=cells_pause,
+    .state_cover=cells_state_cover,.generation=cells_generation,.receiving=cells_receiving,
+    .entitled=cells_token_load,.message=cells_message,.record_read=cells_record_read,
+    .queue=cells_world_queue,.remove=cells_delete,.prepare=cells_world_prepare,.fetch=cells_world_fetch,
+};
+
 /* A queue that cannot start its next file sleeps until that file's retry
    time (or a TILES command, or a new catalog) instead of reading the catalog
    and the card again every 10 ms: 37 ms of SD work a tick, a quarter of
@@ -878,12 +1047,17 @@ static void cells_queue_step(void) {
     if(!cw.queue_loaded)return;
     if(esp_timer_get_time()<cw.queue_wait_until) { cells_work.downloading=false;return; }
     bool state_queue=(cw.queue_key&0xffff0000u)==0x53540000u;
-    bool want_detail=cells_token_load();
+    const bool wq=LS_WORLD_KEY(cw.queue_key);
+    bool want_detail=cells_token_load() && !cw.base_only;
     if(want_detail!=cw.want_detail) { cw.want_detail=want_detail;cw.next_cell=0;cells_progress_reset(); }
     if(state_queue && !cells_states_count) { cw.catalog_refresh=true;cells_message("State metadata required before resuming");return; }
     cells_work.downloading=true;
-    if(cw.catalog<0) { if(!cells_download(1,"cells/catalog.ccm","cells/catalog.ccm",0,NULL)) { cells_queue_wait("cells/catalog.ccm",1000000); } return; }
-    if((!cw.direct && !cells_matches(CELLS_ROOT "cells/index.cci",cw.index_size,cw.index_sha))) {
+    if(wq && !wcat.bytes) {
+        cells_world_prepare();
+        if(!wcat.bytes) { world_refresh_wanted=true;cells_message("Loading the world catalog");cells_queue_wait(NULL,2000000);return; }
+    }
+    if(!wq && cw.catalog<0) { if(!cells_download(1,"cells/catalog.ccm","cells/catalog.ccm",0,NULL)) { cells_queue_wait("cells/catalog.ccm",1000000); } return; }
+    if(!wq && (!cw.direct && !cells_matches(CELLS_ROOT "cells/index.cci",cw.index_size,cw.index_sha))) {
         if(!cells_download(4,"cells/index.cci","cells/index.cci",cw.index_size,cw.index_sha)) { cells_queue_wait("cells/index.cci",1000000); } return;
     }
     uint32_t size;uint8_t sha[32];
@@ -893,22 +1067,31 @@ static void cells_queue_step(void) {
            over when the queue, its detail level or the catalog changes. */
         static unsigned walk_at;static uint32_t walk_revision;
         static uint64_t walk_total,walk_done;
+        static unsigned walk_files,walk_verified;
         const unsigned walk_end=cw.want_detail?131072u:65536u;
         if(!walk_at || walk_revision!=cw.progress_revision) {
-            walk_at=0;walk_revision=cw.progress_revision;walk_total=walk_done=0;
+            walk_at=0;walk_revision=cw.progress_revision;walk_total=walk_done=0;walk_files=walk_verified=0;
             memset(cells_credited,0,sizeof(cells_credited));
+            memset(cells_detail_needed,0,sizeof(cells_detail_needed));
         }
         cells_message("Checking queued maps");
         const int64_t walk_began=esp_timer_get_time();
         for(;walk_at<walk_end;walk_at++)if(cw.queued[(walk_at%65536)/8]&(1u<<(walk_at&7))) {
             /* Credit cached digests here; the walk below hashes unknown cells. */
             bool error=false;
-            if(cells_entry_checked(walk_at+1,&size,sha,&error)) { struct stat st;char name[64],path[96];bool known;
-                cells_name(walk_at+1,name,sizeof(name),false);snprintf(path,sizeof(path),CELLS_ROOT "%s",name);
+            if(cells_find(wq,walk_at+1,&size,sha,&error)) { struct stat st;char name[64],path[96];bool known;
+                cells_local(wq,walk_at+1,name,sizeof(name));snprintf(path,sizeof(path),CELLS_ROOT "%s",name);
                 walk_total+=size;
-                if(!stat(path,&st) && st.st_size==(off_t)size && cells_cached_digest(path,&st,sha,&known,NULL)) {
-                    walk_done+=size;cells_credited[walk_at/8]|=(uint8_t)(1u<<(walk_at&7));
-                }
+                const unsigned cell=walk_at&65535;
+                const uint8_t bit=1u<<(cell&7);
+                const bool extra=walk_at>=65536;
+                const bool have=!stat(path,&st) && st.st_size==(off_t)size &&
+                    cells_cached_digest(path,&st,sha,&known,NULL);
+                if(extra) {
+                    cells_detail_needed[cell/8]|=bit;
+                    if(!have && cells_credit_has(cell))walk_verified--;
+                } else { walk_files++;walk_verified+=have; }
+                if(have) { walk_done+=size;cells_credited[walk_at/8]|=bit; }
             } else if(error || walk_at<65536) {
                 walk_at=0;
                 if(error)cells_message("Cannot count queued maps; retrying");
@@ -918,37 +1101,42 @@ static void cells_queue_step(void) {
             if(esp_timer_get_time()-walk_began>200000 && walk_at+1<walk_end) { walk_at++;return; }
         }
         walk_at=0;cw.queue_total=walk_total;cw.queue_done=walk_done;cw.queue_partial=0;cw.progress_loaded=true;
+        cells_work.queue_cells=walk_files;cells_work.verified_cells=walk_verified;
     }
-    if(!cells_entry(0,&size,sha)) { cells_message("Catalog has no overview");cells_queue_wait(NULL,5000000);return; }
-    if(!cells_present(0,size)) { if(!cells_download(5,"cells/overview.ctile","cells/overview.ctile",size,sha)) { cells_queue_wait("cells/overview.ctile",1000000); } return; }
+    if(!cells_find(wq,0,&size,sha,NULL)) { cells_message("Catalog has no overview");cells_queue_wait(NULL,5000000);return; }
+    {   /* each server's own overview: z0-7 of its part of the world */
+        const char *overview=wq?CELLS_WORLD "cells/overview.ctile":"cells/overview.ctile";
+        snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "%s",overview);
+        if(!cells_matches(cw.path,size,sha)) { cells_want_world=wq;if(!cells_download(5,"cells/overview.ctile",overview,size,sha)) { cells_queue_wait(overview,1000000); } return; }
+    }
     const int64_t began=esp_timer_get_time();
     while(cw.next_cell<(cw.want_detail?131072u:65536u)) {
         unsigned at=cw.next_cell;
         if(!(cw.queued[(at%65536)/8]&(1u<<(at&7)))) { cw.next_cell++;continue; }
-        if(at>=65536 && !cells_entry(at+1,&size,sha)) { cw.next_cell++;continue; }
-        if(!cells_entry(at+1,&size,sha)) { cells_work.downloading=false;cells_message("Blocked: queued cell absent from catalog");cells_queue_wait(NULL,5000000);return; }
-        if(cells_present(at+1,size)) {
+        if(at>=65536 && !cells_find(wq,at+1,&size,sha,NULL)) { cw.next_cell++;continue; }
+        if(!cells_find(wq,at+1,&size,sha,NULL)) { cells_work.downloading=false;cells_message("Blocked: queued cell absent from catalog");cells_queue_wait(NULL,5000000);return; }
+        if(cells_present_in(wq,at+1)) {
             cells_progress_credit(at,size);cw.queue_partial=0;
             /* A cell not hashed since the last catalog can take seconds; after
                200 ms the walk resumes next turn so MAP gets the worker. */
             cw.next_cell++;if(esp_timer_get_time()-began>200000)return;continue;
         }
-        char remote[64],local[64];cells_name(at+1,remote,sizeof(remote),true);cells_name(at+1,local,sizeof(local),false);
-        cw.next_cell=at;if(!cells_download(6,remote,local,size,sha)) { cells_queue_wait(local,1000000); } return;
+        char remote[64],local[64];cells_name(at+1,remote,sizeof(remote),true);cells_local(wq,at+1,local,sizeof(local));
+        cw.next_cell=at;cells_want_world=wq;if(!cells_download(6,remote,local,size,sha)) { cells_queue_wait(local,1000000); } return;
     }
     /* Recheck the entire ownership set before making the completion durable. */
     int64_t since=esp_timer_get_time();
     for(unsigned at=0;at<(cw.want_detail?131072u:65536u);at++)if(cw.queued[(at%65536)/8]&(1u<<(at&7))) {
         cells_pause(&since);
-        if(at>=65536 && !cells_entry(at+1,&size,sha))continue;
-        if(!cells_entry(at+1,&size,sha) || !cells_present(at+1,size)) { cw.next_cell=at;cells_work.downloading=false;cells_message("Blocked: queued cells need revalidation");cells_queue_wait(NULL,5000000);return; }
+        if(at>=65536 && !cells_find(wq,at+1,&size,sha,NULL))continue;
+        if(!cells_find(wq,at+1,&size,sha,NULL) || !cells_present_in(wq,at+1)) { cw.next_cell=at;cells_work.downloading=false;cells_message("Blocked: queued cells need revalidation");cells_queue_wait(NULL,5000000);return; }
     }
-    if(!cells_record(cw.queue_key,cw.queue_name,cw.queued,false)) { cells_message("Cannot save place installation");return; }
+    if(!cells_record_flags(cw.queue_key,cw.queue_name,cw.queued,cw.base_only?CELLS_BASE_ONLY:0)) { cells_message("Cannot save place installation");return; }
     cw.queue_loaded=false;cells_work.downloading=false;cells_library();
     if(!sd_map || !sd_map->set)select_map("cells");
     cells_states_publish();
-    snprintf(saved.path,sizeof(saved.path),CELLS_ROOT "cells/%s",cw.direct?"catalog.ccm":"index.cci");save_view();
-    cells_message(state_queue?"State installed":"Place installed");if(cw.preview_active)cells_preview();
+    snprintf(saved.path,sizeof(saved.path),CELLS_ROOT "%scells/%s",wq?CELLS_WORLD:"",wq || cw.direct?"catalog.ccm":"index.cci");save_view();
+    cells_message(state_queue || wq?"Region installed":"Place installed");if(cw.preview_active)cells_preview();
 }
 
 static void cells_metadata_activate(const char *relative) {
@@ -1039,30 +1227,33 @@ static void cells_step(void) {
     cells_conn_expire();
     if(upload.active && esp_timer_get_time()-upload.last_us>60000000)upload.active=false;
     if(!cw.initialized || upload.active)return;
+    const ls_cells_world_jobs *jobs=atomic_load(&cells_world_jobs);
     bool command=false;
     if(cells_take()) {
         cells_request=cells_mail;
-        if(cells_action_count && !((cells_actions[cells_action_head].action==2 || cells_actions[cells_action_head].action==8) && dl.active)) { cells_command_work=cells_actions[cells_action_head];cells_action_head=(cells_action_head+1)%CELLS_ACTIONS;cells_action_count--;command=true; }
+        if(cells_action_count && !((cells_actions[cells_action_head].action==2 || cells_actions[cells_action_head].action==8 || cells_actions[cells_action_head].action==11) && dl.active)) { cells_command_work=cells_actions[cells_action_head];cells_action_head=(cells_action_head+1)%CELLS_ACTIONS;cells_action_count--;command=true; }
         cells_give();
     }
     if(command) {
         cells_command *q=&cells_command_work;
-        if(q->action==1 || q->action==3 || q->action==4 || q->action==7)cells_retry_reset(NULL);
+        if(q->action==1 || q->action==3 || q->action==4 || q->action==7 || q->action==10 || q->action==12)cells_retry_reset(NULL);
         if(q->action==1) {
             bool known=false;for(unsigned i=0;i<cells_work.library_count;i++)if(cells_work.keys[i]==q->key)known=true;
             if(!known && cells_work.library_count>=LS_CELLS_PLACES)cells_message("32 places limit; delete a place first");
             else if(cells_record(q->key,q->name,q->cover,true)) {
-                if(cw.queue_loaded && cw.queue_key==q->key) { memcpy(cw.queued,q->cover,CELLS_BITS);memcpy(cw.queue_name,q->name,64);cw.next_cell=0;cells_progress_reset(); }
+                if(cw.queue_loaded && cw.queue_key==q->key) { memcpy(cw.queued,q->cover,CELLS_BITS);memcpy(cw.queue_name,q->name,64);cw.base_only=false;cw.next_cell=0;cells_progress_reset(); }
                 cells_library();cells_message("Queued; safe to leave TILES");
             }
             else cells_message("Cannot save download queue; retry");
         } else if(q->action==2) { cells_work.ready=false;cw.preview_active=false;if(!dl.active) { if(!cells_delete(q->key))cells_message("Delete failed; retry"); }else cells_message("Wait for the current cell before deleting"); }
         else if(q->action==3) {
-            char name[64];bool queued;snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "installed/%08lx.ccpi",(unsigned long)q->key);
-            if(!cells_record_read(cw.path,cw.scratch,name,&queued) || !cells_record(q->key,name,cw.scratch,true))cells_message("Cannot save update queue; retry");
+            char name[64];bool queued,base_only;snprintf(cw.path,sizeof(cw.path),CELLS_ROOT "installed/%08lx.ccpi",(unsigned long)q->key);
+            if(!cells_record_read_flags(cw.path,cw.scratch,name,&queued,&base_only) ||
+               !cells_record_flags(q->key,name,cw.scratch,CELLS_QUEUED|(base_only?CELLS_BASE_ONLY:0)))cells_message("Cannot save update queue; retry");
             else { cells_library();cw.catalog_refresh=true; }
         } else if(q->action==4) { cw.catalog_refresh=true;cells_message("Refreshing map catalog"); }
         else if(q->action==7 || q->action==8)cells_state_command(q->action,q->key);
+        else if(q->action>=9 && jobs)jobs->command(q->action,q->name,q->key);
         cells_work.action_done++;cells_publish();return; /* Publish the acknowledgement before consuming queries. */
     }
     if(cells_request.serial!=cw.serial) {
@@ -1083,12 +1274,19 @@ static void cells_step(void) {
         /* Keep reading for up to 100 ms of a turn while the file streams:
            one 64 KB read a turn left the link idle between turns. */
         unsigned done;const int64_t turn=esp_timer_get_time();
-        do done=cells_download_step();
+        do {
+            done=cells_download_step();
+#ifdef LS_CARTOCORE_HOST
+            if(dl.host_chunk)break; /* Allow the simulator to capture the real transfer between chunks. */
+#endif
+        }
         while(!done && dl.active && dl.out && esp_timer_get_time()-turn<100000);
         if(done==1) { cw.catalog_refresh=false;cells_retry_reset(NULL);cells_catalog();if(cw.direct) { cw.states_refresh=true;cells_download(7,"cells/states.json","cells/states.json",0,NULL); }if(cw.preview_active)cells_preview(); }
         if(done==7 || done==8)cells_metadata_activate(dl.relative);
         if(done==2) { cw.base_open=false;cw.query_pending=true; }
-        if(done==3) { cells_attach(cw.shard.iso2);if(cw.preview_active)cells_preview();else cw.query_pending=true; }
+        if(done==3) { cells_attach(cw.shard.iso2);if(cw.preview_active)cells_preview();else if(cells_work.query[0])cw.query_pending=true; }
+        if(done==9) { world_refresh_wanted=false;(void)world_catalog(); }
+        if(done>=9 && jobs)jobs->downloaded(done);
     } else if(cw.catalog_refresh)cells_download(1,"cells/catalog.ccm","cells/catalog.ccm",0,NULL);
     else if(cw.states_refresh)cells_download(7,"cells/states.json","cells/states.json",0,NULL);
     else if(cells_outlines_pending && cells_retry_ready("outlines.lso")) {
@@ -1101,12 +1299,19 @@ static void cells_step(void) {
     }
     else if(cw.query_pending)cells_search();
     else if(cw.preview_active && cw.catalog<0)cells_preview();
+    else if(world_refresh_wanted && cells_retry_ready(CELLS_WORLD "cells/catalog.ccm"))
+        (void)cells_world_fetch(9,"cells/catalog.ccm");
     else if(cw.queue_loaded)cells_queue_step();
+    if(jobs)jobs->step();
     cells_states_publish();cells_publish();
 }
 static void cells_service(void) {
     if(xSemaphoreTake(command_lock,0)!=pdTRUE)return;
     cells_step();
+    if(cells_overview_both && sd_map && sd_map->set && !source_refreshing && esp_timer_get_time()-cells_overview_at>2000000) {
+        const int d=cells_domain(centre_lat,centre_lon);cells_overview_at=esp_timer_get_time();
+        if(d>=0 && d!=(int)cells_overview_world)(void)cells_release_source();
+    }
     if(source_refreshing && atomic_load(&view_active) && !atomic_load(&dismiss_pending)) {
         if(!select_map_mode("cells",false))show(saved.z);
     }

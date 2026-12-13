@@ -3,6 +3,7 @@
 #include "adsb_app.h"
 #include "tui/ls_sweep_ui.h"
 #include "tui/ls_sweep_app.h"
+#include "tui/ls_lap_pins.h"
 #include "tui/ls_rid_ui.h"
 #include "tui/ls_drone_watch.h"
 #include "digi_engine.h"
@@ -291,13 +292,15 @@ static void touch_task(void *)
         else {sample.x=last_x;sample.y=last_y;}
         bool queued=false;
         portENTER_CRITICAL(&s_touch_lock);
+        const bool moved = sample.pressed && was &&
+                           (sample.x != s_touch.x || sample.y != s_touch.y);
         s_touch=sample;
         if(sample.pressed!=was && s_edge_head-s_edge_tail<TOUCH_EDGES) {
             s_edge[s_edge_head++%TOUCH_EDGES]=sample;
             queued=true;
         }
         portEXIT_CRITICAL(&s_touch_lock);
-        if(queued && s_tui_wake) xSemaphoreGive(s_tui_wake);
+        if ((queued || moved) && s_tui_wake) xSemaphoreGive(s_tui_wake);
         was=sample.pressed;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -1236,6 +1239,15 @@ static inline bool tui_desk_on(void)
     return false;
 #endif
 }
+static bool tui_pelican_panel(void)
+{
+#if LS_DESK_BUILD && defined(LS_BOARD_PANEL_RUNTIME)
+    const char *panel = ls_panel_ws_name();
+    return panel && !strcmp(panel, "6.25b");
+#else
+    return false;
+#endif
+}
 static void term_key(int k, char ch) { tui_push_key((ls_tk_t)k, ch); }
 static void term_tap(int c, int r) { tui_push_tap(c, r); }
 /* A viewer's window size: a terminal-only screen takes it as its grid. */
@@ -1416,7 +1428,7 @@ void compact_ui_boot_progress(int pct, const char *label)
 
 static void boot_splash_run(void)
 {
-    ls_tui_set_font_index(ls_tui_font_for_view(load_font_index(),
+    ls_tui_set_font_index(tui_pelican_panel() ? 2 : ls_tui_font_for_view(load_font_index(),
                           ls_tui_screen_name(ls_tui_screen_current()), false));
     /* The glass that answered at boot: its camera hole and corner radius. */
     if (const ls_panel_desc_t *glass = ls_profile_panel()) {
@@ -1473,9 +1485,15 @@ static int64_t s_diag_ph[4];            /* longest input, lap+mod poll, draw, pr
    end of the frame that shows it. s_diag_key_at: the oldest one this frame. */
 static int64_t s_diag_key_at, s_diag_key_max_us, s_diag_key_sum_us;
 static uint32_t s_diag_keys;
+#if LS_DESK_BUILD
+static bool s_desk_default_done;
+#endif
 static bool tui_session(void)
 {
-
+    const bool pelican = tui_pelican_panel();
+#if LS_DESK_BUILD
+    ls_desk_set_touch_layout(pelican);
+#endif
     /* The compass draws its dial on this screen, so it takes its heading
        from the edge that is up on it (portrait top or a landscape side). */
     ls_tui_set_orientation_listener(ls_compass_set_view_up);
@@ -1484,7 +1502,12 @@ static bool tui_session(void)
     if(!cell_performance_active() && !s_tui_rebuilding) {
         ls_tui_set_font_index(load_font_index());
         s_preferred_font = ls_tui_font_index();
-        ls_tui_set_font_index(ls_tui_font_for_view(s_preferred_font,
+#if LS_DESK_BUILD
+        const bool large_desk = pelican && (!s_desk_default_done || tui_desk_on());
+#else
+        const bool large_desk = false;
+#endif
+        ls_tui_set_font_index(large_desk ? 2 : ls_tui_font_for_view(s_preferred_font,
                              ls_tui_screen_name(ls_tui_screen_current()), false));
     }
     else if(!s_tui_rebuilding){ls_tui_set_font_index(2);ls_tui_set_daylight(true);ls_tui_set_crisp_text(false);}
@@ -1566,7 +1589,7 @@ static bool tui_session(void)
                                  ls_scr_adsb, ls_scr_falls, ls_scr_mesh,
                                  ls_scr_rec, ls_scr_diag, ls_scr_settings,
                                  ls_scr_map, ls_scr_tiles, ls_scr_gps, ls_scr_radios, ls_scr_wireless,
-                                 ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
+                                 ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_subghz, ls_scr_mixrf, ls_scr_cell,
                                  ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_rfsurvey, ls_scr_fox,
                                  ls_scr_files, ls_scr_experiments, ls_scr_terminal,
                                  ls_scr_update, ls_scr_tmach, ls_scr_meters, ls_scr_freqs;
@@ -1699,27 +1722,18 @@ static bool tui_session(void)
             const int rc = ls_app_register(&meters);
             if (rc < 0) ESP_LOGE("tdp_ui", "could not register app meters: %s", ls_app_register_why(rc));
         }
-        /* PINS: add-on wiring (boards with runtime pins: the Nano). Its
-           tile is a pin header and its jumper wires. */
-#if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
+        /* PINS: the user pin map on every board (add-ons by role, pins.txt),
+           and on boards with runtime pins (the Nano) the board's own add-on
+           wiring as its first page. Its tile is a pin header and its jumper
+           wires. */
         if (!cell_performance_active()) {
-            extern const ls_tui_screen_t ls_scr_pins;
-            const ls_app_t pins = { "pins", "PINS", "add-on wiring",
+            extern const ls_tui_screen_t ls_scr_upins;
+            const ls_tui_screen_t *pins_screen = &ls_scr_upins;
+            const ls_app_t pins = { "pins", "PINS", "add-ons by role",
                 LS_ICON_PINS, TUI_GREEN,
-                LS_APP_EXTRA, &ls_scr_pins, nullptr, &ls_doc_pins };
+                LS_APP_EXTRA, pins_screen, nullptr, &ls_doc_pins };
             const int rc = ls_app_register(&pins);
             if (rc < 0) ESP_LOGE("tdp_ui", "could not register app pins: %s", ls_app_register_why(rc));
-        }
-#endif
-        /* BOOT LOG: this boot's log and the one before, to read and send.
-           Its own tile, a page of lines with one flagged. */
-        if (!cell_performance_active()) {
-            extern const ls_tui_screen_t ls_scr_bootlog;
-            const ls_app_t bootlog = { "bootlog", "BOOT LOG", "startup log",
-                LS_ICON_BOOTLOG, TUI_YELLOW,
-                LS_APP_EXTRA, &ls_scr_bootlog, nullptr, &ls_doc_bootlog };
-            const int rc = ls_app_register(&bootlog);
-            if (rc < 0) ESP_LOGE("tdp_ui", "could not register app bootlog: %s", ls_app_register_why(rc));
         }
         /* STORE: signed apps from terminalbay.com. Its tile is a crate. */
         if (!cell_performance_active()) {
@@ -1729,7 +1743,7 @@ static bool tui_session(void)
                 LS_APP_EXTRA, &ls_scr_store, nullptr, &ls_doc_store };
             const int rc = ls_app_register(&store);
             if (rc < 0) ESP_LOGE("tdp_ui", "could not register app store: %s", ls_app_register_why(rc));
-            ls_netui_register();            /* LOCKER, CHAT and the after-crash report offer */
+            ls_netui_register();            /* CHAT and the after-crash report offer */
         }
         /* PACKS: the frequency data packs on the card. A globe over a list. */
         if (!cell_performance_active()) {
@@ -1807,6 +1821,7 @@ static bool tui_session(void)
         if (!cell_performance_active()) ls_lap_scan_internal();
         const int user = cell_performance_active()?0:ls_userapp_load_dir("/sdcard/apps");
         if (user) printf("tui: %d user app(s) from /sdcard/apps\n", user);
+        ls_lap_pins_boot();             /* the user pin map, /sdcard/lakeshark/pins.txt */
         if (ls_userapp_last_error())
             printf("tui: user app rejected - %s\n", ls_userapp_last_error());
         /* The boot reads of the card are done: the map worker's scans may start. */
@@ -1834,11 +1849,10 @@ static bool tui_session(void)
 #if LS_DESK_BUILD
     /* The desk is on by default where the screen is the PC's: the virtual
        'term' panel. Once per boot; 'desk off' sticks across regrids. */
-    static bool s_desk_default_done;
     if (!s_desk_default_done) {
         s_desk_default_done = true;
         const char *pn = ls_panel_ws_name();
-        if (pn && !strcmp(pn, "term")) ls_desk_set_enabled(true);
+        if (pelican || (pn && !strcmp(pn, "term"))) ls_desk_set_enabled(true);
     }
 #endif
     if (rebuilt) {
@@ -2231,6 +2245,12 @@ static bool tui_session(void)
 
         /* Known dense instruments change grid before their first draw. Full
            waterfalls embedded in FM/P25 are detected by the draw below. */
+        if (pelican && !s_tui_stop && tui_desk_on() && ls_tui_font_index() != 2) {
+            s_context_regrid = true;
+            ls_tui_set_font_index(2);
+            tui_request_regrid();
+            continue;
+        }
         if (!cell_performance_active() && !s_tui_stop && !tui_desk_on() && ls_tui_font_index() != 0 &&
             ls_tui_font_for_view(s_preferred_font,
                 ls_tui_screen_name(ls_tui_screen_current()), false) == 0) {
@@ -3078,10 +3098,12 @@ static int tui_cmd(int argc, char **argv)
        way its tile does, so a script needs no tile positions. */
     if (argc == 3 && !strcmp(argv[1], "open")) {
         if (!s_tui_task) { printf("tui: not running\n"); return 1; }
+        const ls_app_t *app = ls_app_by_id(argv[2]);
         int found = -1;
-        for (int i = 0; ls_app_at(i); i++)
-            if (ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, argv[2])) { found = i; break; }
+        for (int i = 0; app && i < ls_app_count(); i++)
+            if (ls_app_at(i) == app) { found = i; break; }
         if (found < 0) { printf("tui: no app '%s'\n", argv[2]); return 1; }
+        ls_app_request_alias(argv[2]);
         s_tui_open_req = found;
         for (int i = 0; i < 50 && s_tui_open_req >= 0; i++) vTaskDelay(pdMS_TO_TICKS(20));
         printf(s_tui_open_req < 0 ? "tui: opened %s\n" : "tui: %s queued\n", argv[2]);
@@ -4964,12 +4986,11 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_rterm_set_serial(term_uart_write, term_uart_wait, term_uart_baud);
     ls_rterm_set_serial_socket(ls_netcon_term_owned);
     ls_netcon_init();
-#if CONFIG_LS_DEV_CONSOLE
+    // The compact UI already records these samples for its console report.
     static const esp_console_cmd_t perf={.command="perf",
         .help=LS_TXT(con_compact_ui_perf_help, "TUI/panel performance windows; perf reset clears samples"),
         .hint=nullptr,.func=perf_cmd,.argtable=nullptr};
     esp_console_cmd_register(&perf);
-#endif
     static const esp_console_cmd_t sd={.command="sd",
         .help=LS_TXT(con_compact_ui_sd_help, "SD card: 'sd' states, 'sd mount' retries, 'sd ls [dir]' lists, 'sd cat FILE' prints a text file, 'sd get FILE' sends any file as base64, 'sd rm PATH' and 'sd mkdir PATH', "
               "'sd put [dir/]<name> [base64]' writes (no payload truncates)"),

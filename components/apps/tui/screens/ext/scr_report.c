@@ -354,15 +354,11 @@ static bool netui_probe(ls_notice_t *out) { (void)out; ls_netui_tick(); return f
 
 void ls_netui_register(void)
 {
-    extern const ls_tui_screen_t ls_scr_locker, ls_scr_chat;
+    extern const ls_tui_screen_t ls_scr_chat;
     extern const char *ls_chat_tile_line(void);
-    static ls_app_t apps[2];
-    apps[0] = (ls_app_t){ .id = "locker", .name = "LOCKER", .sub = "files", .hue = TUI_CYAN, .cat = LS_APP_EXTRA,
-                          .icon = LS_ICON_LOCKER,
-                          .screen = &ls_scr_locker, .doc = &ls_doc_locker };
-    apps[1] = (ls_app_t){ .id = "chat", .name = "CHAT", .sub = ls_chat_tile_line(), .hue = TUI_MAGENTA, .cat = LS_APP_EXTRA,
-                          .icon = LS_ICON_CHAT,
-                          .screen = &ls_scr_chat, .doc = &ls_doc_chat };
-    for (int i = 0; i < 2; i++) ls_app_register(&apps[i]);
+    const ls_app_t app = { .id = "chat", .name = "CHAT", .sub = ls_chat_tile_line(),
+        .hue = TUI_MAGENTA, .cat = LS_APP_EXTRA, .icon = LS_ICON_CHAT,
+        .screen = &ls_scr_chat, .doc = &ls_doc_chat };
+    ls_app_register(&app);
     ls_notify_add_probe(netui_probe);
 }

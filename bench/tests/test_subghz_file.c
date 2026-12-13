@@ -113,7 +113,7 @@ LS_CASE(ook_replay_requires_complete_known_raw_modulation)
     feed(&f,text,e,4);LS_CHECK(!subghz_file_is_ook(&f));
     feed(&f,text,e,8);strcpy(f.preset,"FuriHalSubGhzPresetCustom");LS_CHECK(!subghz_file_is_ook(&f));
     feed(&f,text,e,8);strcpy(f.protocol,"Princeton");LS_CHECK(!subghz_file_is_ook(&f));
-    feed(&f,text,e,8);f.freq_hz=500000000;LS_CHECK(!subghz_file_is_ook(&f));
+    feed(&f,text,e,8);f.freq_hz=500000000;LS_CHECK(subghz_file_is_ook(&f));
     feed(&f,text,e,8);f.edges=f.edges_total=4097;LS_CHECK(!subghz_file_is_ook(&f));
     feed(&f,text,e,8);f.span_us=10000001;LS_CHECK(!subghz_file_is_ook(&f));
     feed(&f,text,e,8);subghz_file_line(&f,"RAW_Data: 2147483648 junk",e,8);
@@ -176,7 +176,7 @@ LS_CASE(cc1101_fsk_custom_preserves_sampler_deviation_offset_and_raw)
     LS_EQ_INT(f.cc_fsk.mdmcfg4,0x67); LS_EQ_INT(f.cc_fsk.mdmcfg3,0x83);
     LS_EQ_INT(f.cc_fsk.deviatn,0x34); LS_EQ_INT(f.cc_fsk.freqoff,2);
     LS_EQ_INT(e[0],417); LS_EQ_INT(e[5],-1251);
-    f.freq_hz=500000000; LS_CHECK(!subghz_file_is_cc_fsk(&f));
+    f.freq_hz=500000000; LS_CHECK(subghz_file_is_cc_fsk(&f));
     f.freq_hz=433420000; f.span_us=10000001; LS_CHECK(!subghz_file_is_cc_fsk(&f));
     f.span_us=3753; f.edges_total++; LS_CHECK(!subghz_file_is_cc_fsk(&f));
 }
@@ -222,6 +222,33 @@ LS_CASE(is_fsk_rejects_a_declared_module_other_than_cc1101)
     feed(&f,no_module,e,8);
     LS_CHECK(!f.custom_module[0]);
     LS_CHECK(subghz_file_is_fsk(&f));
+}
+
+LS_CASE(stock_and_custom_fsk_extract_radio_timing_without_comments)
+{
+    int32_t edges[8];
+    subghz_file_t f;
+    uint32_t baud, dev;
+    feed(&f,fsk_raw,edges,8);
+    subghz_file_line(&f,"Preset: FuriHalSubGhzPreset2FSKDev238Async",edges,8);
+    LS_CHECK(subghz_file_is_fsk(&f));
+    LS_CHECK(subghz_file_fsk_params(&f,&baud,&dev));
+    LS_EQ_UINT(baud,4798);
+    LS_EQ_UINT(dev,2380);
+    subghz_file_line(&f,"Preset: FuriHalSubGhzPresetCustom",edges,8);
+    subghz_file_line(&f,"Custom_preset_module: CC1101",edges,8);
+    subghz_file_line(&f,fsk_custom,edges,8);
+    LS_CHECK(subghz_file_fsk_params(&f,&baud,&dev));
+    LS_EQ_UINT(baud,4798);
+    LS_EQ_UINT(dev,19043);
+    subghz_file_line(&f,"# 4800 baud, 25000 Hz deviation",edges,8);
+    LS_CHECK(subghz_file_fsk_params(&f,&baud,&dev));
+    LS_EQ_UINT(baud,4800);
+    LS_EQ_UINT(dev,25000);
+    subghz_file_line(&f,"# -5 baud, 4294967296 Hz deviation",edges,8);
+    LS_CHECK(subghz_file_fsk_params(&f,&baud,&dev));
+    LS_EQ_UINT(baud,4800);
+    LS_EQ_UINT(dev,25000);
 }
 
 LS_CASE(cc1101_fsk_refuses_malformed_or_other_modulation_presets)
@@ -321,7 +348,7 @@ static const char *FSK_433 =
     "Protocol: RAW\n"
     "RAW_Data: 208 -208 208 -208 208 -416\n";
 
-LS_CASE(an_fsk_file_on_marine_channel_16_is_refused)
+LS_CASE(valid_fsk_is_accepted_at_156_8_mhz)
 {
     static const char *T =
         "Filetype: Flipper SubGhz RAW File\n"
@@ -333,14 +360,13 @@ LS_CASE(an_fsk_file_on_marine_channel_16_is_refused)
     int32_t e[16]; subghz_file_t f;
     feed(&f, T, e, 16);
     LS_CHECK(f.bitrate == 4800 && f.deviation_hz == 25000);
-    LS_CHECK_MSG(!subghz_file_is_fsk(&f),
-                 "156.8 MHz is the marine distress channel, not a replay band");
+    LS_CHECK(subghz_file_is_fsk(&f));
     LS_CHECK(!subghz_file_is_ook(&f) && !subghz_file_is_cc_fsk(&f));
     LS_CHECK(subghz_tx_refusal(f.freq_hz, -9, (size_t)f.edges_total,
-                               f.span_us) != NULL);
+                               f.span_us) == NULL);
 }
 
-LS_CASE(fsk_files_outside_every_replay_band_are_refused)
+LS_CASE(fsk_files_outside_the_old_replay_bands_are_accepted)
 {
     static const uint32_t out[] = {
         150000000u, 299999999u, 348000001u, 386999999u,
@@ -349,8 +375,8 @@ LS_CASE(fsk_files_outside_every_replay_band_are_refused)
     for (size_t i = 0; i < sizeof(out) / sizeof(out[0]); i++) {
         feed(&f, FSK_433, e, 16);
         f.freq_hz = out[i];
-        LS_CHECK_MSG(!subghz_file_is_fsk(&f), "an FSK file out of band");
-        LS_CHECK(subghz_tx_refusal(out[i], 0, 6, 1456) != NULL);
+        LS_CHECK_MSG(subghz_file_is_fsk(&f), "FSK file at %lu Hz", (unsigned long)out[i]);
+        LS_CHECK(subghz_tx_refusal(out[i], 0, 6, 1456) == NULL);
     }
 }
 
@@ -460,4 +486,12 @@ LS_CASE(shared_app_scratch_accepts_1024_raw_edges_on_one_line)
     remove(path);
     LS_CHECK(!f.invalid);LS_EQ_INT(f.edges,1024);
     LS_EQ_UINT(f.span_us,307200);LS_CHECK(subghz_file_is_ook(&f));
+}
+
+LS_CASE(packet_file_policy_does_not_apply_a_cc1101_band_table)
+{
+    LS_CHECK(!subghz_tx_radio_refusal(500000000,0));
+    LS_CHECK(!subghz_tx_refusal(500000000,0,6,1800));
+    LS_CHECK(subghz_tx_radio_refusal(500000000,30));
+    LS_CHECK(subghz_tx_radio_refusal(0,0));
 }

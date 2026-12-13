@@ -16,11 +16,13 @@ struct.pack_into('<I', h, 48, 128)
 source = (root / 'components/apps/tui/ls_cells_worker.h').read_text()
 header = (root / 'components/apps/tui/ls_cells.h').read_text()
 types = header[header.index('#define LS_CELLS_HITS'):header.index('#if LS_CARTOCORE_AVAILABLE')]
+service = (root / 'components/apps/tui/ls_cells_world_service.h').read_text()
+types += service[service.index('typedef struct {'):service.index('} ls_cells_world_jobs;') + len('} ls_cells_world_jobs;')]
 public = source[source.index('static EXT_RAM_BSS_ATTR struct {'):source.index('static EXT_RAM_BSS_ATTR struct {\n    cc_places')]
 progress = source[source.index('static EXT_RAM_BSS_ATTR uint8_t cells_credited'):source.index('static uint32_t cells_u32(')]
 queue = source[source.index('static void cells_queue_step('):source.index('static void cells_metadata_activate(')]
 catalog = source[source.index('static bool cells_catalog('):source.index('static bool cells_entry_checked(')]
-pause = source[source.index('static void cells_pause('):source.index('#define CELLS_ROOT')]
+pause = source[source.index('static void cells_pause('):source.index('static EXT_RAM_BSS_ATTR struct {')]
 dispatch = source[source.index('static void cells_step('):source.index('    if(cells_request.serial!=cw.serial)')]+ '\n}\n'
 code = r'''
 #include <assert.h>
@@ -37,9 +39,10 @@ code = r'''
 #define EXT_RAM_BSS_ATTR
 #define CELLS_BITS 8192
 #define CELLS_ROOT "maps/"
+#define CELLS_WORLD "world/"
 ''' + types + public + r'''
 static struct {
-    bool queue_loaded,initialized,preview_active,catalog_refresh,direct,progress_loaded,want_detail;
+    bool queue_loaded,initialized,preview_active,catalog_refresh,direct,progress_loaded,want_detail,base_only;
     uint32_t next_cell,queue_key,selected_key,index_size,base_size,entries,stride,progress_revision;
     uint64_t queue_total,queue_done,queue_partial;
     int catalog;
@@ -50,6 +53,9 @@ static struct {
 ''' + progress + r'''
 static struct { bool active;int64_t last_us; } upload;
 static struct { bool active; } dl;
+static struct { uint64_t bytes; } wcat;
+static bool world_refresh_wanted,cells_want_world;
+static void cells_world_prepare(void) {}
 static struct { char path[128]; } saved;
 static struct { bool set; } *sd_map;
 static unsigned records,deletes,downloads;
@@ -61,21 +67,27 @@ static bool cells_matches(const char *p,uint64_t size,const uint8_t *sha) { (voi
 static bool cells_entry(uint32_t id,uint32_t *size,uint8_t *sha) {
     *size=64;memset(sha,0,32);return !(missing && id==1);
 }
-static bool cells_entry_checked(uint32_t id,uint32_t *size,uint8_t *sha,bool *error) {
-    (void)error;return cells_entry(id,size,sha);
+static bool cells_find(bool world,uint32_t id,uint32_t *size,uint8_t *sha,bool *error) {
+    (void)error;assert(!world);return cells_entry(id,size,sha);
 }
 static bool cells_cached_digest(const char *path,const struct stat *st,const uint8_t sha[32],bool *known,bool *error) {
     (void)path;(void)st;(void)sha;(void)error;*known=false;return false;
 }
-static bool cells_present(uint32_t id,uint32_t size) {
-    (void)size;return id==0 || (present && !(change_prior && id==1));
+static bool cells_present_in(bool world,uint32_t id) {
+    assert(!world);return id==0 || (present && !(change_prior && id==1));
 }
 static void cells_name(uint32_t id,char *out,size_t n,bool remote) { (void)remote;snprintf(out,n,"%u",id); }
+static void cells_local(bool world,uint32_t id,char *out,size_t n) {
+    assert(!world);cells_name(id,out,n,false);
+}
 static bool cells_download(unsigned kind,const char *remote,const char *local,uint64_t size,const uint8_t *sha) {
-    (void)kind;(void)remote;(void)local;(void)size;(void)sha;downloads++;return true;
+    (void)kind;(void)remote;(void)local;(void)size;(void)sha;assert(!cells_want_world);downloads++;return true;
+}
+static bool cells_record_flags(uint32_t key,const char *name,const uint8_t *bits,unsigned flags) {
+    (void)name;(void)flags;records++;recorded_key=key;memcpy(recorded,bits,CELLS_BITS);return save_ok;
 }
 static bool cells_record(uint32_t key,const char *name,const uint8_t *bits,bool queued) {
-    (void)name;(void)queued;records++;recorded_key=key;memcpy(recorded,bits,CELLS_BITS);return save_ok;
+    return cells_record_flags(key,name,bits,queued?CELLS_QUEUED:0);
 }
 static void cells_library(void) {}
 static void select_map(const char *s) { (void)s; }
@@ -88,8 +100,8 @@ static unsigned sleeps;
 static void vTaskDelay(unsigned ticks) { assert(ticks>=2);sleeps++; }
 ''' + pause + r'''
 static bool cells_delete(uint32_t key) { (void)key;deletes++;return true; }
-static bool cells_record_read(const char *path,uint8_t *bits,char *name,bool *queued) {
-    (void)path;bits[0]=2;strcpy(name,"Update");*queued=false;return true;
+static bool cells_record_read_flags(const char *path,uint8_t *bits,char *name,bool *queued,bool *base_only) {
+    (void)path;bits[0]=2;strcpy(name,"Update");*queued=false;*base_only=false;return true;
 }
 static void cells_publish(void) { cells_pub=cells_work;cells_plus=cells_plus_work; }
 /* State downloads (ls_cells_states_worker.h) are outside this test's scope. */

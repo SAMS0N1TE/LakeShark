@@ -1,3 +1,4 @@
+#include "ls_board.h"
 /* Shared CartoCore source, console overlay and MAP rendering. */
 #include "ls_braille.h"
 #ifdef LS_CARTOCORE_HOST
@@ -63,6 +64,7 @@ static int64_t carto_wall_us(void) { return esp_timer_get_time(); }
 LS_COLD_BEGIN
 #include "ls_carto_digest.h"
 #include "ls_cartocore_select.h"
+#include "ls_mod.h"
 LS_COLD_END
 #include "cartocore/cellset.h"
 #include "ls_textpack.h"
@@ -156,14 +158,22 @@ static bool cells_file_current(uint32_t,const char *);
 static bool cells_file_listed(uint32_t,const char *);
 static bool cells_direct_active(void);
 static bool cells_direct_ready(void);
+static void cells_overview_pick(void);
+static bool cells_overview_world;
 static int cell_open(void *ctx,uint32_t id,void **handle,uint64_t *bytes) {
     sd_source *owner=ctx;char path[256];
-    const char *slash=strrchr(owner->path,'/');if(!slash) return -1;
-    int prefix=(int)(slash-owner->path);
-    if(id) LS_SNPRINTF(t_ls_cartocore_s_8_u_u, path,sizeof(path),"%.*s/8-%u-%u%s.ctile",prefix,owner->path,((id-1)%65536)/256,(id-1)%256,id>65536?".detail":"");
-    else snprintf(path,sizeof(path),"%.*s/overview.ctile",prefix,owner->path);
+    const char *folder=cells_overview_world?"world/":"";
+    const char *suffix=id>65536?".detail":"";
+    const unsigned x=id?((id-1)%65536)/256:0,y=id?(id-1)%256:0;
+    if(id)snprintf(path,sizeof(path),"/sdcard/maps/%scells/8-%u-%u%s.ctile",folder,x,y,suffix);
+    else snprintf(path,sizeof(path),"/sdcard/maps/%scells/overview.ctile",folder);
     if(!cells_file_listed(id,path))return 0;
-    int fd=open(path,O_RDONLY);if(fd<0) return errno==ENOENT?0:-1;
+    int fd=open(path,O_RDONLY);
+    if(fd<0 && id && errno==ENOENT) {
+        snprintf(path,sizeof(path),"/sdcard/maps/%scells/8-%u-%u%s.ctile",*folder?"":"world/",x,y,suffix);
+        fd=open(path,O_RDONLY);
+    }
+    if(fd<0)return errno==ENOENT?0:-1;
     struct stat st;if(fstat(fd,&st)) { close(fd);return -1; }
     if(!S_ISREG(st.st_mode) || st.st_size<64) { close(fd);return 0; }
     sd_cell_file *f=heap_caps_malloc(sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -633,7 +643,7 @@ static int select_source(const char *path) { return select_map(path); }
 static bool cells_cover(double lat,double lon) {
     struct stat st;
     if(lat>85.05 || lat<-85.05 || lon<-180.0 || lon>=180.0) return false;
-    if(stat("/sdcard/maps/cells/catalog.ccm",&st) && stat("/sdcard/maps/cells/index.cci",&st)) return false;
+    if(stat("/sdcard/maps/cells/catalog.ccm",&st) && stat("/sdcard/maps/cells/index.cci",&st) && stat("/sdcard/maps/world/cells/catalog.ccm",&st)) return false;
     const double pi=3.14159265358979323846;
     unsigned x=(unsigned)floor((lon+180.0)/360.0*256.0);
     unsigned y=(unsigned)floor((1.0-asinh(tan(lat*pi/180.0))/pi)/2.0*256.0);
@@ -730,7 +740,7 @@ static int select_map_locked(const char *requested,bool persist)
     /* Compatibility alias: the former embedded fixture is now an SD asset. */
     if(requested && !strcmp(requested,"embedded")) requested="/sdcard/maps/franklin_mini.ctile";
 #endif
-    if(requested && (!strcmp(requested,"cells") || !strcmp(requested,"/sdcard/maps/cells"))) { requested=cells_direct_active()?"/sdcard/maps/cells/catalog.ccm":"/sdcard/maps/cells/index.cci"; }
+    if(requested && (!strcmp(requested,"cells") || !strcmp(requested,"/sdcard/maps/cells"))) { struct stat st;requested=cells_direct_active()?"/sdcard/maps/cells/catalog.ccm":!stat("/sdcard/maps/world/cells/catalog.ccm",&st)?"/sdcard/maps/world/cells/catalog.ccm":"/sdcard/maps/cells/index.cci"; }
     if (!requested || strcmp(requested,"embedded")) {
         if (!requested) { if (map_directory(path,sizeof(path))) return 1; }
         else {
@@ -741,7 +751,7 @@ static int select_map_locked(const char *requested,bool persist)
             if (n<0 || (size_t)n>=sizeof(path)) { LS_PUTS(t_ls_cartocore_carto_path_too_long, "carto: path too long"); return 1; }
         }
         if (strncmp(path,"/sdcard/",8) || strstr(path,"/../") ||
-            (!ctile_name(path) && strcmp(path,"/sdcard/maps/cells/index.cci") && strcmp(path,"/sdcard/maps/cells/catalog.ccm"))) { LS_PUTS(msg_ls_cartocore_carto_expected_an_sd, "carto: expected an SD .ctile path or cells"); return 1; }
+            (!ctile_name(path) && strcmp(path,"/sdcard/maps/cells/index.cci") && strcmp(path,"/sdcard/maps/cells/catalog.ccm") && strcmp(path,"/sdcard/maps/world/cells/catalog.ccm"))) { LS_PUTS(msg_ls_cartocore_carto_expected_an_sd, "carto: expected an SD .ctile path or cells"); return 1; }
         int fd=open(path,O_RDONLY); struct stat st;
         if (fd<0) { printf("carto: %s: %s\n",path,strerror(errno)); return 1; }
         if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<64 || (uint64_t)st.st_size>LONG_MAX) {
@@ -765,9 +775,10 @@ static int select_map_locked(const char *requested,bool persist)
         }
         LS_PRINTF(t_ls_cartocore_carto_sd_read_s, "carto SD: read() %s chunk=%zu\n",next->bounce?"internal DMA -> PSRAM":"PSRAM",next->bounce?next->bounce_capacity:0);
         snprintf(next->path,sizeof(next->path),"%s",path);
-        bool direct=!strcmp(path,"/sdcard/maps/cells/catalog.ccm");
+        bool direct=!strcmp(path,"/sdcard/maps/cells/catalog.ccm") || !strcmp(path,"/sdcard/maps/world/cells/catalog.ccm");
         bool cells=direct || !strcmp(path,"/sdcard/maps/cells/index.cci");
         if(direct && !cells_direct_ready()) { close_sd(next);return 1; }
+        if(direct) cells_overview_pick(); else cells_overview_world=false;
         uint8_t header_bytes[64];if(!sd_read(next,0,header_bytes,64)) { close_sd(next);return 1; }
         bool v7=direct || header_bytes[8]==7;
         size_t dirbytes=cells?4096:256u*1024u,stagingbytes=v7?1:192u*1024u;
@@ -892,7 +903,7 @@ static int prepare_source(double lat,double lon,unsigned z) {
     if(carto_file_covering(MAP_DIR,lat,lon,z,covering,sizeof(covering)) && !select_map_mode(covering,false)) return 0;
     if(saved.path[0] && !select_map_mode(saved.path,false)) return 0;
     struct stat st;
-    if((!stat("/sdcard/maps/cells/index.cci",&st) || !stat("/sdcard/maps/cells/catalog.ccm",&st)) && !select_map("cells")) return 0;
+    if((!stat("/sdcard/maps/cells/index.cci",&st) || !stat("/sdcard/maps/cells/catalog.ccm",&st) || !stat("/sdcard/maps/world/cells/catalog.ccm",&st)) && !select_map("cells")) return 0;
     char path[256];
     if(carto_choose_file(MAP_DIR,lat,lon,path,sizeof(path)) && !select_map(path)) return 0;
     cc_ctile map;
@@ -1349,6 +1360,19 @@ typedef struct {
     bool display,defaults; SemaphoreHandle_t done;
 } job;
 #include "ls_carto_sdbench.h"
+static bool cells_upload_ready(const char *asset)
+{
+#if LS_TILES_MODULE_BUILD
+    if (!strcmp(asset,CELLS_WORLD "cells/regions.json") && !atomic_load(&cells_world_jobs)) {
+        /* An explicit world manifest upload needs the same parser as TILES. */
+        (void)ls_mod_sym("tiles","ls_tiles_snapshot",true);
+        return atomic_load(&cells_world_jobs)!=NULL;
+    }
+#else
+    (void)asset;
+#endif
+    return true;
+}
 static void worker(void *arg)
 {
     job *j=arg;
@@ -1449,6 +1473,7 @@ static esp_err_t recv_asset(httpd_req_t *req,recv_job *j,const char *name) {
     if(!cells_safe_asset(name) || !req->content_len || req->content_len>j->limit ||
        httpd_req_get_hdr_value_str(req,"X-Carto-SHA256",sha,sizeof(sha))!=ESP_OK)
         return recv_reject(req,HTTPD_400_BAD_REQUEST,LS_TEXT(t_ls_cartocore_invalid_asset_or_missing, "Invalid asset or missing SHA256"));
+    if(!cells_upload_ready(name))return recv_reject(req,HTTPD_500_INTERNAL_SERVER_ERROR,"TILES module missing");
     if(esp_timer_get_time()>=j->deadline || atomic_load(&j->done))return recv_reject(req,HTTPD_408_REQ_TIMEOUT,"Receiver expired");
     if(xSemaphoreTake(command_lock,pdMS_TO_TICKS(1500))!=pdTRUE)return recv_reject(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Map worker busy");
     if(upload.active) { xSemaphoreGive(command_lock);return recv_reject(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Asset writer busy"); }
@@ -1763,7 +1788,9 @@ int ls_cartocore_command(int argc, char **argv)
     if (argc>=2 && !strcmp(argv[1],"recv")) return recv_start(argc,argv);
     if (argc>=2 && !strcmp(argv[1],"fetch")) return fetch_start_expected(argc,argv,NULL,0);
     job j={.z=saved.z,.n=50,.mode=CC_QUADRANT,.edges=CC_EDGES_CRISP};
-    if(argc>=2 && !strcmp(argv[1],"upload")) { j.operation=6;j.argc=argc;j.argv=argv;
+    if(argc>=2 && !strcmp(argv[1],"upload")) {
+        if(argc==6 && !strcmp(argv[2],"begin") && !cells_upload_ready(argv[3])) { puts("TILES module missing"); return 1; }
+        j.operation=6;j.argc=argc;j.argv=argv;
     } else if (argc==2 && !strcmp(argv[1],"hide")) {
         ls_cartocore_dismiss(); j.operation=5;
 #if CONFIG_LS_DEV_CONSOLE
@@ -1954,6 +1981,7 @@ void lssim_cartocore_pump(void) {
         if(getenv("LSSIM_CARTO_BOUNDARY_TEST")) lssim_carto_boundary_test();
         if(getenv("LSSIM_CELLS_TEST"))lssim_cells_transactions();
         if(getenv("LSSIM_MAPS_TEST"))lssim_maps_transactions();
+        if(getenv("LSSIM_WORLD_TEST"))lssim_maps_world_transactions();
         if(getenv("LSSIM_OUTLINES_TEST"))lssim_outlines_transactions();
         if(getenv("LSSIM_CARTO_NO_MAP_TEST")) {
             cc_ctile map;

@@ -9,7 +9,10 @@
 #define TAPS 81
 #define RAW_BITS 1024
 typedef struct {
-    float i[TAPS], q[TAPS], prev_i, prev_q, dc, phase;
+    /* The filter's delay lines, each sample written twice (at and
+       at + TAPS) so the TAPS newest always sit in one run from i + at:
+       the filter walks it straight, with no wrap to work out per tap. */
+    float i[2*TAPS], q[2*TAPS], prev_i, prev_q, dc, phase;
     unsigned at, decimate;
     bool sign, sampled, previous, framed;
     uint8_t shift, raw[RAW_BITS], bytes[RAW_BITS/8];
@@ -155,6 +158,9 @@ LS_COLD ais_ctx_t *ais_create(ais_receive_fn receive, void *user)
         ctx->fir[i] = sinc*(0.54f-0.46f*cosf(2*M_PI*i/(TAPS-1))); sum += ctx->fir[i];
     }
     for (int i = 0; i < TAPS; ++i) ctx->fir[i] /= sum;
+    /* Exactly symmetric (cosf leaves the two halves a rounding apart), so
+       ais_process can fold the window and multiply each pair once. */
+    for (int i = 0; i < TAPS/2; ++i) ctx->fir[TAPS-1-i] = ctx->fir[i];
     ais_reset(ctx); return ctx;
 }
 void ais_destroy(ais_ctx_t *ctx) { free(ctx); }
@@ -186,15 +192,21 @@ void ais_process(ais_ctx_t *ctx, const uint8_t *iq, size_t bytes)
         for (unsigned ch = 0; ch < 2; ++ch) {
             channel_t *c = &ctx->channel[ch];
             float sine = ch ? -ctx->sine : ctx->sine;
-            c->i[c->at] = i*ctx->cosine-q*sine;
-            c->q[c->at] = i*sine+q*ctx->cosine;
-            c->at = (c->at+1)%TAPS;
+            const float mi = i*ctx->cosine-q*sine, mq = i*sine+q*ctx->cosine;
+            c->i[c->at] = c->i[c->at+TAPS] = mi;
+            c->q[c->at] = c->q[c->at+TAPS] = mq;
+            if (++c->at == TAPS) c->at = 0;
             if (++c->decimate == 4) {
-                c->decimate = 0; float fi = 0, fq = 0;
-                unsigned at = c->at;
-                for (int k = 0; k < TAPS; ++k) {
-                    fi += ctx->fir[k]*c->i[at]; fq += ctx->fir[k]*c->q[at];
-                    at = (at+1)%TAPS;
+                /* Oldest to newest in one run, and the filter is
+                   symmetric, so each pair of taps is one multiply. The
+                   ring walk with a modulo per tap took most of AIS's time,
+                   and on a decimating HackRF AIS fell behind the stream. */
+                c->decimate = 0;
+                const float *xi = c->i + c->at, *xq = c->q + c->at;
+                float fi = ctx->fir[TAPS/2]*xi[TAPS/2], fq = ctx->fir[TAPS/2]*xq[TAPS/2];
+                for (int k = 0; k < TAPS/2; ++k) {
+                    fi += ctx->fir[k]*(xi[k]+xi[TAPS-1-k]);
+                    fq += ctx->fir[k]*(xq[k]+xq[TAPS-1-k]);
                 }
                 discriminator(ctx, ch, fi, fq);
             }

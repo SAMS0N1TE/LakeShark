@@ -1,10 +1,6 @@
 /* Reading a Flipper .sub file back: its header, and its RAW edges.
 
-   What this board writes and what a Flipper writes are the same format, so
-   one reader serves both. The FSK parameters the SX1262 needs to send a
-   capture again are not part of the format; this board records them in a
-   comment line. CC1101 RAW FSK replay reads the stock or custom preset and
-   needs no private comments or packet reconstruction. */
+   RAW 2-FSK modem parameters come from a CC1101 preset or REC comments. */
 #ifndef SUBGHZ_FILE_H
 #define SUBGHZ_FILE_H
 
@@ -39,7 +35,7 @@ typedef struct {
     uint16_t preamble_bits;
 
     subghz_cc_fsk_t cc_fsk;
-    bool cc_fsk_valid;
+    bool cc_fsk_valid, cc_custom;
     char custom_module[16];
 
     int      edges;          /* stored in the caller's buffer */
@@ -60,17 +56,16 @@ void subghz_file_line(subghz_file_t *f, const char *line,
 /* True when the file carries what the SX1262 needs to send it again. */
 bool subghz_file_is_iq(const subghz_file_t *f);
 const char *subghz_tx_radio_refusal(uint32_t hz, int dbm);
+bool subghz_file_fsk_params(const subghz_file_t *f, uint32_t *baud, uint32_t *dev);
 bool subghz_file_is_fsk(const subghz_file_t *f);
 bool subghz_file_is_ook(const subghz_file_t *f);
 /* Stock 2FSKDev238/476Async or a complete CC1101 custom 2-FSK preset. */
 bool subghz_file_is_cc_fsk(const subghz_file_t *f);
 
-/* The one transmit rule every replay passes before a radio is keyed, on the
-   CC1101 and the LoRa chip alike: a CC1101 sub-GHz band (300-348, 387-464,
-   779-928 MHz), -10 to +10 dBm, 6 to 4096 edges and at most 10 s on air.
-   There is no band carve-out, as on a HackRF. NULL when allowed,
-   otherwise the reason in a few words for the screen. A file carries no
-   power, so the file checks above pass 0 dBm and the sender checks its own. */
+/* Replay admission checks power, edge count and airtime. The selected radio
+   checks whether it can tune the requested frequency. Returns NULL when
+   allowed or a short refusal reason for the screen. File format checks pass
+   0 dBm here because .sub files carry timing and modulation data. */
 const char *subghz_tx_refusal(uint32_t freq_hz, int dbm, size_t edges,
                               uint64_t span_us);
 #include "ls_tx_unlock.h"

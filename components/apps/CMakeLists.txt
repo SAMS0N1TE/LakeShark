@@ -11,7 +11,7 @@ else()
 endif()
 
 if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_PANEL_RUNTIME)   # TILES and CartoCore: the T-Display and a Nano with the TUI
-    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_cartocore.c$")
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(ls_cartocore|ls_cells_world)\\.c$")
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/scr_tiles.c$")
 endif()
 
@@ -37,6 +37,10 @@ ls_modules_filter(APPS_C_SRCS "components/apps/")
 set(LS_FONT_PACKED ls_font_mono_11.c ls_font_mono_13.c ls_font_mono_14.c ls_font_mono_16.c ls_font_mono_24.c ls_font_cyr.c)
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND (CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_PANEL_RUNTIME))
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_font_(mono_11|mono_13|mono_14|mono_16|mono_24|cyr)\\.c$")
+endif()
+
+if(CONFIG_LS_PANEL_RUNTIME)
+    list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/apps/meshtastic/qrcodegen.c)
 endif()
 
 # The pure half of app-sdk/lib/lap_ids (file format, UUIDs, name lines): the

@@ -8,6 +8,8 @@ set(LS_MODULES_JSON ${CMAKE_CURRENT_LIST_DIR}/../components/apps/modules/modules
 function(ls_modules_list out_var)
     set(result "")
     if(CONFIG_LS_APP_MODULES)
+        # A source moved into or out of a module changes the component lists.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${LS_MODULES_JSON})
         file(READ ${LS_MODULES_JSON} j)
         string(JSON n LENGTH "${j}" modules)
         math(EXPR last "${n} - 1")

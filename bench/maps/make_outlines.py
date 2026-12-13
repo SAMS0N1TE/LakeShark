@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""World country outlines + US state outlines for the TILES globe (LSOUT1).
+"""World countries and admin-1 outlines for the TILES globe (LSOUT1).
 
 Input: Natural Earth 1:10m admin-0 and admin-1 GeoJSON (public domain).
 Output: one little-endian file the board reads into PSRAM:
@@ -14,12 +14,13 @@ Output: one little-endian file the board reads into PSRAM:
 Rings are simplified (Douglas-Peucker in degrees) and tiny islands dropped,
 so the whole world plus the states stays around a few hundred KB.
 
-usage: make_outlines.py ADMIN0.geojson ADMIN1.geojson OUT.lso
+US states are always included. Pass --regions with a world cells/regions.json
+to include its admin-1 codes, or --admin1-country to include a whole country.
 """
+import argparse
 import json
 import math
 import struct
-import sys
 
 COUNTRY_TOL, STATE_TOL = 0.08, 0.02      # degrees
 COUNTRY_MIN_AREA, STATE_MIN_AREA = 0.05, 0.004  # square degrees
@@ -85,10 +86,21 @@ def q(v):
 
 
 def main():
-    a0, a1, out = sys.argv[1:4]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('admin0')
+    parser.add_argument('admin1')
+    parser.add_argument('out')
+    parser.add_argument('--regions', help='world cells/regions.json')
+    parser.add_argument('--admin1-country', action='append', default=[])
+    args = parser.parse_args()
+    countries = {'US', *args.admin1_country}
+    wanted = set()
+    if args.regions:
+        with open(args.regions, encoding='utf-8') as f:
+            wanted.update(json.load(f)['regions'])
     regions = []  # (code, level, name, rings)
 
-    for f in json.load(open(a0, encoding='utf-8'))['features']:
+    for f in json.load(open(args.admin0, encoding='utf-8'))['features']:
         p = f['properties']
         iso = p.get('ISO_A2_EH') or p.get('ISO_A2') or ''
         if len(iso) != 2 or iso == '-9':
@@ -105,12 +117,14 @@ def main():
             if iso == 'PR':  # Puerto Rico is also one of the map's "states"
                 regions.append(('US-PR', 1, 'Puerto Rico', rings))
 
-    for f in json.load(open(a1, encoding='utf-8'))['features']:
+    for f in json.load(open(args.admin1, encoding='utf-8'))['features']:
         p = f['properties']
-        if p.get('iso_a2') != 'US':
-            continue
         code = p.get('iso_3166_2') or ''
-        if not code.startswith('US-'):
+        if not 4 <= len(code) <= 7 or code[2] != '-':
+            continue
+        if code.startswith('US-') and p.get('iso_a2') != 'US':
+            continue
+        if code not in wanted and code[:2] not in countries:
             continue
         rings = []
         for r in rings_of(f['geometry']):
@@ -133,7 +147,7 @@ def main():
             points.extend((q(x), q(y)) for x, y in r)
         reg_rows.append((code, level, name, (q(min(xs)), q(min(ys)), q(max(xs)), q(max(ys))), first, len(rings)))
 
-    with open(out, 'wb') as o:
+    with open(args.out, 'wb') as o:
         o.write(struct.pack('<8sIII', b'LSOUT1\0\0', len(reg_rows), len(ring_rows), len(points)))
         for code, level, name, bb, first, n in reg_rows:
             o.write(struct.pack('<8sBB4hIHH32s', code.encode()[:8], level, 0, *bb, first, n, 0,

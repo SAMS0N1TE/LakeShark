@@ -17,10 +17,10 @@ def grid(name, *args):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True, cwd=bench)
 
 
-# The player says LEFT/RIGHT moves the selected pulse, and it does.
+# The player advertises pulse navigation and LEFT/RIGHT selects individual runs.
 for land in ([], ["-l"]):
     g = grid("player" + ("-land" if land else ""), *land)
-    assert "Yellow = selected pulse; LEFT/RIGHT moves it" in g, g
+    assert "< > pulse" in g, g
     assert "#1 HIGH" in g, g
     assert "#3 HIGH" in grid("player-right", *land, "-K", "right,right")
 print("PASS the player names the keys that move the pulse")

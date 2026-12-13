@@ -9,6 +9,35 @@ Code: `components/lakeshark/core/ls_nodes.h/.c` (core, because
 `components/apps`). Console: `components/apps/tui/ls_nodes_console.c`.
 Host test: `bench/tests/test_ls_nodes.c`.
 
+## T-Beam NODE app
+
+`app-sdk/apps/tbeam_node` builds the card-installable `tbeam_node.lap`.
+Its BLE model owns the T-Beam's job history and leaves the persistent mesh
+table above to the core. Build with `python app-sdk/lsdk.py build app-sdk/apps/tbeam_node`.
+
+- **WATCH** starts with `wd watch` and stops with `wd off`. It shows class
+  counts, ten minutes of alert history, best RSSI, sightings and first/last
+  times. New `WA` alerts queue through the board's per-app alert cooldown,
+  including while the NODE background link is running.
+  **CARRIER WATCH** still shows the frequency watch job and its `CA` events.
+- **PAGERS** and **METERS** start with `pagers` and `meters`. METERS defaults
+  to 912.600 MHz, with SCAN METERS under OPTIONS. Both stop with `stop`.
+  Meter rows are keyed by protocol and ID and show deltas between valid readings.
+  Pager rows show capcode, rate, length and P4 receive time below the rate split
+  and pages-per-minute graph. Protocol 0.14 to 0.15 `PG` omits function and time,
+  so the function cell is `--`. Times use the P4's clock when synced and show
+  relative age otherwise. The app handles pager metadata only.
+- **SUB-GHZ** starts capture with `census` and shows the node's `SG heard`
+  decodes and `XT` bursts around 433.92 MHz. Use SUB-GHZ in OPTIONS for capture frequency, save, list and
+  replay. Arm replay before selecting a saved file or a RAM clip. Replay sends
+  one repeat at the node's default arm power. STOP ends the radio job. The
+  node owns the replay gate and reports status and progress on `SG`.
+- VIEW reaches all pages. The keyboard shortcuts are `8` for WATCH, `9` for
+  PAGERS, `0` for METERS, `g` for SUB-GHZ, `w` to start, `x` to stop and `o`
+  for OPTIONS. Swipe the live rows vertically or use Up/Down and Page Up/Down.
+
+Parser regression tests run with `python app-sdk/apps/tbeam_node/test/run_tests.py`.
+
 ## Record
 
 `ls_node_t`, 104 bytes, fixed-width fields, the same bytes in RAM and on the

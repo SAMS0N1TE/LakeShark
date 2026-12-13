@@ -59,9 +59,10 @@ static bool number_before(const char *line, const char *word, unsigned long *out
     while (p > line && p[-1] == ' ') p--;
     const char *end = p;
     while (p > line && p[-1] >= '0' && p[-1] <= '9') p--;
-    if (p == end) return false;
+    if (p == end || (p > line && (p[-1] == '-' || p[-1] == '.'))) return false;
+    errno = 0;
     *out = strtoul(p, NULL, 10);
-    return true;
+    return !errno && *out <= UINT32_MAX;
 }
 
 /* Both comment layouts this board has written:
@@ -73,7 +74,7 @@ static void comment(subghz_file_t *f, const char *line)
     unsigned long v;
     if (number_before(line, "baud", &v)) f->bitrate = (uint32_t)v;
     if (number_before(line, "Hz deviation", &v)) f->deviation_hz = (uint32_t)v;
-    if (number_before(line, "-bit preamble", &v)) f->preamble_bits = (uint16_t)v;
+    if (number_before(line, "-bit preamble", &v) && v <= UINT16_MAX) f->preamble_bits = (uint16_t)v;
     const char *s = strstr(line, "sync ");
     if (s) f->sync_word = (uint32_t)strtoul(s + 5, NULL, 16);
 }
@@ -87,6 +88,7 @@ static void custom_preset(subghz_file_t *f, const char *p)
     bool seen[47]={0};
     size_t n=0, i=0;
     f->cc_fsk_valid=false;
+    f->cc_custom=true;
     while (*p) {
         while (isspace((unsigned char)*p)) p++;
         if (!*p) break;
@@ -127,12 +129,13 @@ void subghz_file_line(subghz_file_t *f, const char *line,
         f->freq_hz=(uint32_t)hz;
     } else if (!strncmp(line, "Preset:", 7)) {
         copy_value(f->preset, sizeof(f->preset), line + 7);
-        f->cc_fsk_valid=false;
+        if (!f->cc_custom || strcmp(f->preset,"FuriHalSubGhzPresetCustom")) f->cc_fsk_valid=false;
         if (!strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev238Async") ||
             !strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev476Async")) {
             f->cc_fsk=(subghz_cc_fsk_t){0x67,0x83,
                 strstr(f->preset,"Dev238")?0x04:0x47,0};
             f->cc_fsk_valid=true;
+            f->cc_custom=false;
         }
     } else if (!strncmp(line, "Custom_preset_module:", 21)) {
         copy_value(f->custom_module,sizeof(f->custom_module),line+21);
@@ -183,12 +186,8 @@ void subghz_file_line(subghz_file_t *f, const char *line,
 
 const char *subghz_tx_radio_refusal(uint32_t freq_hz, int dbm)
 {
-    if (LS_TX_UNLOCKED) return freq_hz ? NULL : "no frequency";
-    if (!((freq_hz>=300000000 && freq_hz<=348000000) ||
-          (freq_hz>=387000000 && freq_hz<=464000000) ||
-          (freq_hz>=779000000 && freq_hz<=928000000)))
-        return "outside CC1101 tuning ranges";
-    if (dbm < -10 || dbm > 10) return "power outside -10 to +10 dBm";
+    if (!freq_hz) return "no frequency";
+    if (!LS_TX_UNLOCKED && (dbm < -10 || dbm > 10)) return "TX power out of range";
     return NULL;
 }
 
@@ -196,9 +195,9 @@ const char *subghz_tx_refusal(uint32_t freq_hz, int dbm, size_t edges, uint64_t 
 {
     const char *why=subghz_tx_radio_refusal(freq_hz,dbm);
     if(why)return why;
-    if (LS_TX_UNLOCKED) return edges < 2 ? "fewer than 2 edges" : NULL;
-    if (edges < 6 || edges > 4096) return "not 6-4096 edges";
-    if (span_us > 10000000) return "longer than 10 s";
+    if (edges < (LS_TX_UNLOCKED ? 2 : 6)) return "too few edges";
+    if (!LS_TX_UNLOCKED && edges > 4096) return "too many edges";
+    if (!LS_TX_UNLOCKED && span_us > 10000000u) return "longer than 10 s";
     return NULL;
 }
 
@@ -236,19 +235,35 @@ static bool file_in_policy(const subghz_file_t *f)
         !subghz_tx_refusal(f->freq_hz, 0, (size_t)f->edges_total, f->span_us);
 }
 
+bool subghz_file_fsk_params(const subghz_file_t *f, uint32_t *baud, uint32_t *dev)
+{
+    if (!f || f->invalid) return false;
+    const bool custom = !strcmp(f->preset,"FuriHalSubGhzPresetCustom");
+    const bool cc = f->cc_fsk_valid && (!custom || !strcmp(f->custom_module,"CC1101"));
+    if (custom) {
+        if (f->custom_module[0] && !cc) return false;
+    } else if (!cc || (strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev238Async") &&
+                       strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev476Async"))) return false;
+
+    uint32_t b = f->bitrate, d = f->deviation_hz;
+    if (cc) {
+        /* CC1101 MDMCFG4.DRATE_E, MDMCFG3.DRATE_M and DEVIATN, 26 MHz crystal. */
+        const subghz_cc_fsk_t *r = &f->cc_fsk;
+        if (!b) b = (uint32_t)(((26000000ull * (256u + r->mdmcfg3) <<
+                              (r->mdmcfg4 & 15u)) + (1u << 27)) >> 28);
+        if (!d) d = (uint32_t)((26000000ull * (8u + (r->deviatn & 7u)) *
+                    (1u << ((r->deviatn >> 4) & 7u)) + (1u << 16)) >> 17);
+    }
+    if (!b || !d) return false;
+    if (baud) *baud = b;
+    if (dev) *dev = d;
+    return true;
+}
+
 bool subghz_file_is_fsk(const subghz_file_t *f)
 {
-    /* A declared custom module must be the one whose registers were parsed
-       (CC1101); an unrecognized module must not fall back to this generic
-       SX1262 path just because its bytes happened to parse as CC1101-valid.
-       An OOK preset with FSK comments is not sent as FSK. */
-    return f && !f->invalid && f->filetype_ok && file_in_policy(f) &&
-        !strcmp(f->protocol,"RAW") &&
-        (!strcmp(f->preset,"FuriHalSubGhzPresetCustom") ||
-         !strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev238Async") ||
-         !strcmp(f->preset,"FuriHalSubGhzPreset2FSKDev476Async")) &&
-        (!f->custom_module[0] || (f->cc_fsk_valid && !strcmp(f->custom_module,"CC1101"))) &&
-        f->bitrate && f->deviation_hz;
+    return subghz_file_fsk_params(f, NULL, NULL) && f->filetype_ok &&
+        !strcmp(f->protocol,"RAW") && file_in_policy(f);
 }
 
 bool subghz_file_is_cc_fsk(const subghz_file_t *f)

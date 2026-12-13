@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -81,6 +82,7 @@ static volatile rec_phase_t s_phase = REC_IDLE;
 static uint32_t s_freq_hz = REC_DEFAULT_FREQ;
 static int      s_gain    = REC_DEFAULT_GAIN;
 static uint32_t s_captures = 0;
+static atomic_bool s_capture_card;
 static char     s_last_file[64] = "";
 static uint32_t s_capture_uptime_s;
 
@@ -227,6 +229,11 @@ static void rec_finish(int reason)
         ESP_LOGI(TAG, "packet: %s", s_cap_packet);
     }
 
+    if (atomic_exchange(&s_capture_card,false)) {
+        const rec_fsk_mod_t mod = {.bitrate=s_cap_bitrate,.deviation_hz=s_cap_dev_hz};
+        rec_watch_submit_card(s_cap_freq_hz,s_edge,s_edges,s_capture_peak,reason,
+                              s_cap_bitrate ? &mod : NULL);
+    }
     s_phase = REC_DONE;
     s_captures++;
     if (rec_watch_enabled() && rec_watch_source() == REC_SOURCE_RTL) {
@@ -360,9 +367,11 @@ static void slice_block(const uint8_t *iq, int len)
 
     /**/
     s_mag_now = blk_peak;
-    /* SUB-GHZ's live trace, a column per block's loudest sample. */
-    rec_scope_set_dbm(false);
-    rec_scope_level(20.0f * log10f((float)(blk_peak > 0 ? blk_peak : 1)), samples_to_us((uint32_t)(len / 2)));
+    /* An attached SDR can still stream while SUB-GHZ is monitoring LoRa. */
+    if (rec_watch_source() == REC_SOURCE_RTL) {
+        rec_scope_set_dbm(false);
+        rec_scope_level(20.0f * log10f((float)(blk_peak > 0 ? blk_peak : 1)), samples_to_us((uint32_t)(len / 2)));
+    }
 
     if (s_phase == REC_CAPTURING && blk_peak > s_capture_peak) {
         s_capture_peak = blk_peak;
@@ -920,8 +929,14 @@ void rec_arm_request(void)
     s_arm_pending = true;
 }
 
+void rec_arm_capture_card(void)
+{
+    atomic_store(&s_capture_card,true);
+    rec_arm_request();
+}
 void rec_disarm(void)
 {
+    atomic_store(&s_capture_card,false);
     rec_watch_enable(false);
     s_arm_pending = false;
     s_phase = REC_IDLE;

@@ -230,7 +230,7 @@ bool ls_lap_system_activate(int id, int action) {
 #if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
         if (ls_desk_enabled()) return ls_desk_open_app(launch.owner)>=0;
 #endif
-        for (int j=0;j<ls_app_count();j++) if (ls_app_at(j)==app) { ls_app_open(j); return true; }
+        if (ls_app_open_id(launch.owner)) return true;
         launch.pending=false; return false;
 #else
         return true;

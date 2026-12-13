@@ -31,11 +31,12 @@ typedef enum {
     LS_IEV_FOCUS_LOST, LS_IEV_FOCUS_GAINED, LS_IEV_PAUSE, LS_IEV_RESUME, LS_IEV_RESIZE,
     LS_IEV_DEVICE_CONNECTED, LS_IEV_DEVICE_DISCONNECTED, LS_IEV_GAMEPAD,
     LS_IEV_CONTACT_DOWN, LS_IEV_CONTACT_MOVE, LS_IEV_CONTACT_UP,
+    LS_IEV_NODE_MOUSE,   /* internal relative mouse report, expanded on the desk UI task */
 } ls_iev_kind_t;
 
 enum { LS_IBTN_LEFT = 0, LS_IBTN_MIDDLE = 1, LS_IBTN_RIGHT = 2 };
 enum { LS_IMOD_SHIFT = 1, LS_IMOD_ALT = 2, LS_IMOD_CTRL = 4, LS_IMOD_META = 8 };
-enum { LS_ISRC_TERM = 0, LS_ISRC_BLE = 1, LS_ISRC_LOCAL = 2 };
+enum { LS_ISRC_TERM = 0, LS_ISRC_BLE = 1, LS_ISRC_LOCAL = 2, LS_ISRC_TOUCH = 3 };
 
 typedef struct {
     uint8_t  kind;        /* ls_iev_kind_t */

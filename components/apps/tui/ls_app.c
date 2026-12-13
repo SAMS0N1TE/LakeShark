@@ -1,7 +1,9 @@
 /* See ls_app.h. The directory over the screen router. */
 #include "ls_app.h"
 
+#include <stdatomic.h>
 #include <string.h>
+#include <strings.h>
 #include "esp_attr.h"
 
 #include "ls_anim.h"
@@ -101,9 +103,55 @@ const ls_app_t *ls_app_at(int index)
     return (index >= 0 && index < s_count) ? &s_app[index] : NULL;
 }
 
+static const struct { const char *old, *app, *name; } ALIASES[] = {
+    [LS_APP_PAGE_KEPT - 1] = {"journal", "notes", "Journal"},
+    [LS_APP_PAGE_BOOT_LOG - 1] = {"bootlog", "diag", "Boot Log"},
+    [LS_APP_PAGE_RECEIVE - 1] = {"locker", "files", "Locker"},
+};
+static atomic_uint s_alias_pages;
+
+static unsigned alias_index(const char *id)
+{
+    if (id) for (unsigned i = 0; i < sizeof(ALIASES) / sizeof(ALIASES[0]); i++)
+        if (!strcmp(id, ALIASES[i].old)) return i + 1;
+    return 0;
+}
+
+const char *ls_app_canonical_id(const char *id)
+{
+    const unsigned alias = alias_index(id);
+    return alias ? ALIASES[alias - 1].app : id;
+}
+
+void ls_app_request_alias(const char *id)
+{
+    const unsigned alias = alias_index(id);
+    if (alias) atomic_fetch_or(&s_alias_pages, 1u << alias);
+}
+
+bool ls_app_take_page(ls_app_page_t page)
+{
+    const unsigned mask = 1u << page;
+    if (!(atomic_load_explicit(&s_alias_pages, memory_order_relaxed) & mask)) return false;
+    return (atomic_fetch_and(&s_alias_pages, ~mask) & mask) != 0;
+}
+
+const char *ls_app_search_alias(const ls_app_t *app, const char *query)
+{
+    if (!app || !app->id) return NULL;
+    const size_t len = query ? strlen(query) : 0;
+    for (unsigned i = 0; i < sizeof(ALIASES) / sizeof(ALIASES[0]); i++) {
+        if (strcmp(app->id, ALIASES[i].app)) continue;
+        if (!len || !strncasecmp(ALIASES[i].old, query, len) || !strncasecmp(ALIASES[i].name, query, len))
+            return ALIASES[i].old;
+    }
+    return NULL;
+}
+
 const ls_app_t *ls_app_by_id(const char *id)
 {
     if (!id) return NULL;
+    id = ls_app_canonical_id(id);
     for (int i = 0; i < s_count; i++)
         if (s_app[i].id && strcmp(s_app[i].id, id) == 0) return &s_app[i];
     return NULL;
@@ -138,4 +186,13 @@ void ls_app_open(int index)
     if (s_app[index].select) s_app[index].select(s_app[index].id);
     ls_anim_start(s_app[index].icon, s_app[index].name, s_app[index].hue);
     ls_tui_screen_show(s_screen_index[index]);
+}
+
+bool ls_app_open_id(const char *id)
+{
+    const ls_app_t *app = ls_app_by_id(id);
+    if (!app) return false;
+    ls_app_request_alias(id);
+    ls_app_open((int)(app - s_app));
+    return true;
 }

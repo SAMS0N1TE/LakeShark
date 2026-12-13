@@ -15,7 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NODE_LINE_MAX 256       /* the node sends lines up to 240 bytes */
+#define NODE_LINE_MAX 421       /* up to 420 bytes plus NUL */
+#define NODE_PAGE_TEXT 256
 #define NODE_LOG 32
 #define NODE_LOG_W 96
 #define NODE_WATCH_MAX 6
@@ -50,10 +51,56 @@ void node_rx_feed(node_rx_t *rx, const uint8_t *data, size_t len, node_line_fn f
 
 enum {
     NL_NONE = 0, NL_HI, NL_PONG, NL_ST, NL_OK, NL_ER, NL_JOB, NL_WF, NL_BL, NL_DT, NL_GP,
-    NL_CA_ON, NL_CA_OFF, NL_WS, NL_SV, NL_SP, NL_XT, NL_FB, NL_OTHER, NL_BAD
+    NL_CA_ON, NL_CA_OFF, NL_WS, NL_SV, NL_SP, NL_XT, NL_FB, NL_OTHER, NL_BAD,
+    NL_WA, NL_PG, NL_EM, NL_SG
 };
 /* Jobs, as the scan response numbers them. */
-enum { NODE_JOB_IDLE = 0, NODE_JOB_WATCH, NODE_JOB_SURVEY, NODE_JOB_CENSUS, NODE_JOB_MESH };
+enum { NODE_JOB_IDLE = 0, NODE_JOB_WATCH, NODE_JOB_SURVEY, NODE_JOB_CENSUS, NODE_JOB_MESH,
+       NODE_JOB_APP, NODE_JOB_REPLAY, NODE_JOB_PAGERS, NODE_JOB_METERS };
+
+enum { NODE_WD_OFF, NODE_WD_UNKNOWN, NODE_WD_WATCH };
+enum { NODE_WA_FLOCK, NODE_WA_POLICE, NODE_WA_TRACKER, NODE_WA_OTHER, NODE_WA_CLASSES };
+enum { NODE_PAGES = 16, NODE_METERS = 24, NODE_CAPTURES = 24, NODE_SUB_FILES = 24, NODE_ALERTS = 16 };
+enum { NODE_MINUTES = 10, NODE_METER_DELTAS = 12 };
+
+typedef struct {
+    struct { uint32_t at_ms, hits; } bin[NODE_MINUTES];
+} node_history_t;
+void node_history_read(const node_history_t *h, uint32_t now, float out[NODE_MINUTES]);
+
+typedef struct {
+    uint32_t capcode, at_ms, len, hz, heard_ms, utc_date, utc_s;
+    uint16_t rate;
+    uint8_t function;
+    bool has_meta;
+    char kind, text[NODE_PAGE_TEXT];
+} node_page_t;
+
+typedef struct {
+    char type[5], id[20], consumption[21], per_hour[28];
+    uint32_t heard_ms, at_ms, value;
+    uint32_t delta[NODE_METER_DELTAS];   /* oldest first, within one counter run */
+    uint8_t ndelta;
+    bool valid;
+} node_meter_t;
+
+typedef struct {
+    uint32_t id, hz, baud, deviation, edges;
+    char mod[4], protocol[24], value[128];
+} node_capture_t;
+
+typedef struct {
+    char file[33], protocol[24];
+    uint32_t hz, edges;
+} node_sub_file_t;
+
+typedef struct {
+    uint32_t first, last, count, first_at, last_at;
+    uint8_t addr[6], category;
+    int16_t best;
+    bool wifi, hint;
+    char signature[32], pos[32];
+} node_alert_t;
 
 typedef struct {
     uint32_t hz;
@@ -117,15 +164,17 @@ typedef struct {
 typedef struct {
     /* HI */
     bool have_hi;
-    char name[24], fw[24], mac[24], radio[12], lr[12], caps[64];
+    char name[24], fw[24], mac[24], radio[12], lr[12], caps[192];
     char spi_khz[12], session_khz[12];
     /* ST: kept as the node wrote them, numbers parsed where they are */
     bool have_st;
-    uint32_t st_at;             /* app ms */
+    uint32_t st_at, st_uptime_s; /* P4 receipt and node uptime at ST */
+    bool st_has_uptime;
     char up[16], job[12], wd[6], bat[12], pa[12], heap[12], psram[12], gps[16], ev[12];
     float bat_v, pa_c;          /* < -999 when unknown */
     int job_id;                 /* NODE_JOB_*, from ST, JOB and our own commands */
     bool wd_on;
+    int wd_mode;                /* ST reports the scanner, OK wd watch reports its mode */
     uint32_t pong_ms, pong_at;
     char last_ok[48], last_er[64];
 
@@ -167,6 +216,21 @@ typedef struct {
     uint32_t census_hz;
     node_xt_t xt[NODE_XT]; int xt_head, xt_n;
     uint32_t xt_total;
+
+    /* Live rows in most-recent-first order, scoped to the linked node. */
+    node_page_t pages[NODE_PAGES]; int pages_n;
+    node_meter_t meters[NODE_METERS]; int meters_n;
+    node_capture_t captures[NODE_CAPTURES]; int captures_n;
+    node_sub_file_t files[NODE_SUB_FILES]; int files_n;
+    node_alert_t alerts[NODE_ALERTS]; int alerts_n;
+    uint32_t alert_classes[NODE_WA_CLASSES], page_rates[3];
+    node_history_t alert_history, page_history, decode_history, activity_433;
+    struct {
+        bool known, armed, hot, sending;
+        int dbm;
+        uint32_t done, total;
+        char result[24];
+    } replay;
 
     /* MIRROR: the OLED, 8 pages of 128 columns, bit 0 the top row */
     uint8_t fb[8][128];
@@ -218,8 +282,11 @@ int node_freqs(const char *text, uint32_t *hz, int max);
 bool node_num(const char *s, double *out);
 /* MHz with the trailing zeros trimmed: 851012500 -> "851.0125". */
 void node_fmt_mhz(char *out, size_t cap, uint32_t hz);
+/* Stamped P4 tick to local HH:MM:SS, or relative age if local_s is -1. */
+void node_fmt_heard(char *out, size_t cap, int local_s, uint32_t now, uint32_t at);
 /* "aa:bb:cc:dd:ee:ff" (or no separators) to bytes in written order. */
 bool node_mac(const char *s, uint8_t out[6]);
 const char *node_job_name(int job);
+const char *node_alert_name(int category);
 
 #endif

@@ -107,6 +107,8 @@ bool subghz_pwm_decode(const int32_t *p, int n, subghz_pwm_t *out) { (void)p; (v
 bool subghz_nrz_decode(const int32_t *p, int n, subghz_nrz_t *out) { (void)p; (void)n; (void)out; return false; }
 void ls_decoded_publish(const ls_decoded_t *d) { (void)d; }
 esp_err_t ls_lora_ook_send(const uint8_t *c, size_t n, uint32_t bps) { (void)c; (void)n; (void)bps; return ESP_OK; }
+esp_err_t ls_lora_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t n)
+{ (void)hz; (void)dbm; (void)edges; (void)n; return ESP_OK; }
 esp_err_t ls_lora_fsk_send(const uint8_t *d, size_t n) { (void)d; (void)n; return ESP_OK; }
 size_t rec_ook_packet(rec_ook_packet_t *st, const int32_t *e, size_t n, uint8_t *out, size_t cap, uint32_t *gap)
 { (void)st; (void)e; (void)n; (void)out; (void)cap; (void)gap; return 0; }
@@ -114,9 +116,9 @@ bool rec_watch_restore(const char *dir, rec_watch_catalog_t *c) { (void)dir; (vo
 bool rec_watch_store_pumped(const char *dir, const rec_watch_catalog_t *c, uint64_t free_bytes,
                             void (*pump)(void *), void *context)
 { (void)dir; (void)c; (void)free_bytes; (void)pump; (void)context; return true; }
-bool rec_watch_export(const char *dir, const rec_watch_catalog_t *c, uint32_t id, uint64_t free_bytes,
-                      char *result, size_t len)
-{ (void)dir; (void)c; (void)id; (void)free_bytes; snprintf(result, len, "-"); return true; }
+bool rec_watch_export_named(const char *dir, const rec_watch_catalog_t *c, uint32_t id,
+                            const char *name, uint64_t free_bytes, char *result, size_t len)
+{ (void)dir; (void)c; (void)id; (void)name; (void)free_bytes; snprintf(result, len, "-"); return true; }
 const char *rec_dir(void) { return "/sdcard/lakeshark/rec"; }
 int rec_pick_unique_name(const char *dir, const char *base, const char *ext, char *out, size_t len)
 { (void)dir; (void)ext; snprintf(out, len, "%s", base); return 0; }

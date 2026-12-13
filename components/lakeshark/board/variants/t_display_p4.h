@@ -302,6 +302,14 @@
      vendor keyboard_expansion gpio::sy7200a::kEn = ext 1x4P1 IO47 */
 #define LS_BOARD_KEYPAD_BL_GPIO      47
 
+/* The GPIOs a user can reach for the pin map (PINS, /sdcard/lakeshark/pins.txt):
+   the 2x8 header's even row and the keyboard's two 1x4 sockets. 36 is a boot
+   strap and 45-48 are the keyboard's, so the map shows them blocked. */
+#define LS_BOARD_UPIN_HEADER 25, 26, 27, 32, 33, 36, 53, 54, 45, 46, 47, 48
+/* PINS draws the list as these connectors, in order: name, pins. The 2x8's
+   order along the row is the list's, not measured on the board. */
+#define LS_BOARD_UPIN_PARTS { "CON1 2x8 HEADER", 8 }, { "KEYBOARD 1x4 P2", 2 }, { "KEYBOARD 1x4 P1", 2 }
+
 /* #define LS_BOARD_CC1101_CS_GPIO   36 */
 /* #define LS_BOARD_CC1101_GDO0_GPIO 25 */
 /* #define LS_BOARD_CC1101_GDO2_GPIO 33 */

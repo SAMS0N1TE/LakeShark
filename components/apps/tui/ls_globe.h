@@ -1,5 +1,5 @@
 /* The globe: world countries and US states as outlines on an orthographic
-   globe, drawn with the map's sextant dot canvas, with a cell fill per
+   globe, drawn with the map's dot canvas, with a fill per
    region that the caller chooses (what is installed, what is selected).
 
    The outlines come from /sdcard/maps/outlines.lso (LSOUT1, written by
@@ -39,14 +39,15 @@ void ls_globe_view(float *lat, float *lon, float *zoom);
    cells: the place under the finger follows it, at once (no easing). */
 void ls_globe_drag(float lat0, float lon0, int dcol, int drow);
 
-/* The fill for a state, by code ("US-NH"): a TUI colour, or 0 for none.
-   `level` 1 asks about US states; countries are outline only. */
+/* The fill by ISO code ("US", "US-NH"): a TUI colour, or 0 for none. */
 typedef uint8_t (*ls_globe_fill_fn)(const char *code, void *ctx);
+typedef enum { LS_GLOBE_PACKS, LS_GLOBE_WORLD, LS_GLOBE_DETAIL } ls_globe_mode;
 
-/* Draw into `area`. `selected` (a code or NULL) is outlined bright. Call
-   ls_globe_refill() when the fills' answers change (a download landed). */
+/* TILES supplies a continent hue for each country. Detail mode shades
+   neighboring countries and highlights a selected country or region.
+   PACKS supplies a colour for installed regions. */
 void ls_globe_draw(tui_surface *sf, tui_rect area, ls_globe_fill_fn fill, void *ctx,
-                   const char *selected);
+                   const char *selected, ls_globe_mode mode);
 void ls_globe_refill(void);
 /* True while the view is still easing toward its target. */
 bool ls_globe_moving(void);
@@ -54,6 +55,7 @@ bool ls_globe_moving(void);
 /* What is under a cell of the last draw: 1 and the state's code, 0 and the
    country's code, or -1 (sea, space). lat/lon may be NULL. */
 int  ls_globe_hit(int col, int row, char code[8], float *lat, float *lon);
+bool ls_globe_at(double lat, double lon, unsigned level, char code[8]);
 /* A region's name and centre by code; false when unknown. */
 bool ls_globe_region(const char *code, char *name, int name_cap, float *lat, float *lon);
 

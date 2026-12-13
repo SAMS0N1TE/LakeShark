@@ -17,6 +17,8 @@ static bool s_open;
 static const ls_picker_form_t *s_form;     /* ls_picker_form: the owner's own desk form */
 void ls_picker_form(const ls_picker_form_t *form) { s_form = form; }
 static void (*s_header)(tui_surface *, tui_rect);
+static bool s_fixed_rows;
+void ls_picker_fixed_rows(void) { s_fixed_rows = true; }
 void ls_picker_header(void (*draw)(tui_surface *, tui_rect)) {s_header=draw;}
 static void (*s_preview)(tui_surface *, tui_rect);
 void ls_picker_preview(void (*draw)(tui_surface *, tui_rect)) { s_preview = draw; }
@@ -108,6 +110,7 @@ void ls_picker_open(const char *title, ls_picker_done_t on_done)
     s_preview = NULL;
     s_on_back = NULL;
     s_header = NULL;
+    s_fixed_rows = false;
     s_on_step = NULL;
     s_navigate = NULL;
     memset(s_stepper, 0, sizeof(s_stepper));
@@ -596,7 +599,7 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
                         s_flen > 0 ? "BKSP clears the filter" : NULL);
     } else {
         int step = s_header ? 6 : ROW_STEP;
-        if (s_shown < nvis) {
+        if (!s_fixed_rows && s_shown < nvis) {
             step = (body.h - 1) / s_shown;
             if (step > 8) step = 8;
             if (step < (s_header?6:ROW_STEP)) step = s_header?6:ROW_STEP;

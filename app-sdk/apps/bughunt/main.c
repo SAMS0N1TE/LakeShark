@@ -40,7 +40,8 @@ typedef struct {
        steps 20 dB as you close in; rx LORA, SDR or DUAL; sdr_dir the SDR has
        the directional antenna (else the LoRa radio has); watch_min how long a
        WATCH tag may go unheard; kind_off kinds that never alert */
-    uint8_t dmode, autorange, rx, sdr_dir, watch_min, spare;
+    uint8_t dmode, autorange, rx, sdr_dir, watch_min;
+    uint8_t motion;                     /* 1.4: MO_* bits, zero is the defaults (was spare, always 0) */
     uint16_t kind_off;
     /* 1.3: the SDR on a frequency HUNT. sdr_gain 0 AUTO or a step of the
        radio's range (SDR_GAINS); sdr_span 0 WIDE, 1 NARROW (a quarter) */
@@ -191,6 +192,17 @@ static uint32_t tick_next, tick_ms;
 static bool hunt_scan;                  /* HUNT on a one-frequency version 2 scan */
 static float heading = -1;
 static bool have_compass;
+/* The turn goes in the board's bearing map (lap_bearing_*, the one FOX
+   HUNT and DRONES FIND use): the board judges its own heading first, keeps
+   levels out while walking, and the map can be held. dir2 is the fallback
+   when no map opens. */
+enum { MO_NO_WEIGH = 1, MO_NO_FLIP = 2, MO_SHAKE = 4 };
+static int brg;
+static lap_motion_state_t mst;
+static bool mst_ok, dheld, gseen_ok;
+static uint16_t gseen[2];
+static int dconf;
+static int16_t dv[BH_DIR2], dv_lo, dv_hi;
 #define HHIST 64
 static float hhist[HHIST];
 static int hhist_n;
@@ -806,6 +818,54 @@ static void range_reset(void)
     bh_range_init(&rng, hunt_floor, rf ? 600 : 700, !cfg.autorange ? 0 : rf ? 3 : tgt.target == BH_T_WIFI ? 1 : 0);
 }
 
+static void dir_reset(void)
+{
+    bh_dir2_reset(&dir2);
+    if (brg <= 0) brg = lap_bearing_open();
+    if (brg > 0) { lap_bearing_clear(brg); lap_bearing_hold(brg, false); }
+    dheld = false;
+}
+static void dir_add(int tenths)
+{
+    if (brg > 0) { (void)lap_bearing_add(brg, (float)tenths / 10.0f, -1.0f, cfg.motion & MO_NO_WEIGH ? 0 : LAP_BEARING_WEIGH); return; }
+    if (heading >= 0) bh_dir2_add(&dir2, heading, tenths);
+}
+/* The dial's ten-degree levels (tenths of a dB) and their range. */
+static void dir_view(void)
+{
+    if (brg <= 0) {
+        for (int b = 0; b < BH_DIR2; b++) dv[b] = (int16_t)bh_dir2_bin(&dir2, b);
+        dv_lo = dir2.lo; dv_hi = dir2.hi;
+        return;
+    }
+    float f[72];
+    const int n = lap_bearing_bins(brg, f, 72);
+    int lo = 32767, hi = -32767;
+    for (int b = 0; b < BH_DIR2; b++) {
+        const float a = 2 * b < n ? f[2 * b] : NAN, c = 2 * b + 1 < n ? f[2 * b + 1] : NAN;
+        const float v = isfinite(a) && isfinite(c) ? (a + c) / 2 : isfinite(a) ? a : c;
+        dv[b] = isfinite(v) ? (int16_t)rnd(v * 10.0f) : (int16_t)BH_HNONE;
+        if (dv[b] != BH_HNONE) { if (dv[b] < lo) lo = dv[b]; if (dv[b] > hi) hi = dv[b]; }
+    }
+    dv_lo = (int16_t)(lo > hi ? 0 : lo); dv_hi = (int16_t)(lo > hi ? 0 : hi);
+}
+static bh_dir_fix_t dir_fix(void)
+{
+    if (brg <= 0) { dconf = -1; return bh_dir2_fix(&dir2, cfg.dmode); }
+    bh_dir_fix_t o = { -1, 0, 0, 0, 0 };
+    lap_bearing_fix_t f = { 0 };
+    dconf = 0;
+    if (lap_bearing_fix(brg, cfg.dmode == BH_DM_BODY ? LAP_BEARING_NULL : LAP_BEARING_PEAK, &f) != 0) return o;
+    o.covered = f.coverage * BH_DIR2 / 360;
+    if (!f.valid) return o;
+    o.bearing = (rnd(f.bearing) + 360) % 360;
+    o.contrast = rnd(f.contrast * 10.0f);
+    o.width = rnd(2.0f * f.spread);
+    o.quality = f.confidence >= 70 ? 3 : f.confidence >= 40 ? 2 : 1;
+    dconf = f.confidence;
+    return o;
+}
+
 /* One reading. src 0: the LoRa radio, Bluetooth or Wi-Fi; 1: the SDR. */
 static void hunt_level_src(int src, int tenths)
 {
@@ -820,7 +880,7 @@ static void hunt_level_src(int src, int tenths)
         /* the SDR's quiet level is known now: the meter and the bursts start
            from it. After a gain change the old readings are another scale:
            the level, its history and the dial start again too. */
-        if (sdr_rebase) { bh_lvl_init(&lv, lvl_window()); hhist_n = 0; bh_dir2_reset(&dir2); }
+        if (sdr_rebase) { bh_lvl_init(&lv, lvl_window()); hhist_n = 0; dir_reset(); }
         hunt_floor = sdr_floor_t();
         range_reset();
         bursts.thr = (int16_t)(hunt_floor + 100);
@@ -831,10 +891,10 @@ static void hunt_level_src(int src, int tenths)
     if (hhist_n == HHIST) { memmove(hhist, hhist + 1, sizeof(hhist[0]) * (HHIST - 1)); hhist_n--; }
     hhist[hhist_n++] = (float)tenths / 10.0f;
     if (tgt.target == BH_T_FREQ) bh_bursts_add(&bursts, tenths, heading >= 0 ? (int)heading : -1, now_ms);
-    if (heading >= 0) {
+    {
         /* DUAL turns on the difference, so the transmitter's own level drops out */
         const int pt = dual_on() ? bh_pair_point(&pair, now_ms) : BH_HNONE;
-        bh_dir2_add(&dir2, heading, pt != BH_HNONE ? pt - 1000 : tenths);
+        dir_add(pt != BH_HNONE ? pt - 1000 : tenths);
     }
 }
 static void hunt_level(int tenths) { hunt_level_src(0, tenths); }
@@ -982,7 +1042,7 @@ static void hunt_begin(const bh_find_t *f, int from)
     bh_pair_init(&pair, 400);
     hhist_n = 0;
     tick_next = 0;
-    bh_dir2_reset(&dir2);
+    dir_reset();
     hunt_floor = tgt.target == BH_T_FREQ ? ref_or(-1080) : -1000;
     if (tgt.target == BH_T_FREQ) { rf_stop(); hunt_rf_open(); }
     else if (!wifi_h && !ble_cap && !ble_scan) sources_start();
@@ -1075,6 +1135,20 @@ static void hunt_poll(void)
     const bool mo = lap_motion(&m);
     if (mo) have_compass = true;
     heading = mo && m.heading >= 0 ? m.heading : -1;
+    /* The board's own judgement of its heading: one it cannot trust (on
+       USB without the learner, a bent field, held edge-on) draws no arrow. */
+    mst_ok = lap_motion_state(&mst) == 0;
+    if (mst_ok) {
+        heading = mst.head_state >= LAP_HEAD_ROUGH && mst.heading >= 0 ? mst.heading : -1;
+        if (!gseen_ok) { gseen[0] = mst.flips; gseen[1] = mst.shakes; gseen_ok = true; }
+        const bool g = (!(cfg.motion & MO_NO_FLIP) && mst.flips != gseen[0]) || ((cfg.motion & MO_SHAKE) && mst.shakes != gseen[1]);
+        gseen[0] = mst.flips; gseen[1] = mst.shakes;
+        if (g && hunting && brg > 0) {
+            dheld = !dheld;
+            lap_bearing_hold(brg, dheld);
+            say(dheld ? "Dial HELD: face down again to go on" : "Dial going on");
+        }
+    }
     if (hunt_scan && rf_h > 0) {
         lap_packet_meta_t pm;
         while (lap_scan_next(rf_h, &pm) > 0)
@@ -1791,12 +1865,13 @@ static void dial(int x, int y, int dc, int dr, const bh_dir_fix_t *fx, float hd)
     if (R > (cy - 1.0f) * cv.ax) R = (cy - 1.0f) * cv.ax;
     if (R < 6) return;
     const float face = hd >= 0 ? hd : 0;
-    const int lo = dir2.lo, hi = dir2.hi;
+    dir_view();
+    const int lo = dv_lo, hi = dv_hi;
     const int n = (int)(R * 7.0f);
     for (int i = 0; i < n; i++) {
         const float sa = 360.0f * (float)i / (float)n;          /* clockwise from the top */
         const int b = ((int)((face + sa) / 10.0f + 0.5f)) % BH_DIR2;
-        const int v = bh_dir2_bin(&dir2, b);
+        const int v = dv[b];
         const float a = sa * 0.0174533f;
         const float px2 = cx + R * sinf(a), py2 = cy - R * cosf(a) / cv.ax;
         if (v == BH_HNONE) {
@@ -1834,7 +1909,9 @@ static void dial(int x, int y, int dc, int dr, const bh_dir_fix_t *fx, float hd)
         row = row < y ? y : row > y + dr - 1 ? y + dr - 1 : row;
         cell(col, row, (int16_t)L[k][0], A(k == 0 ? (LAP_RED | LAP_BRIGHT) : LAP_CYAN));
     }
-    if (hd < 0) put(x + 1, y + dr - 1, dc - 2, LAP_UI_FAINT, "north up");
+    if (hd < 0 && mst_ok && mst.why[0]) put(x + 1, y + dr - 1, dc - 2, A(LAP_YELLOW | LAP_BRIGHT), "%s: no arrow", mst.why);
+    else if (hd < 0) put(x + 1, y + dr - 1, dc - 2, LAP_UI_FAINT, "north up");
+    if (dheld) put(x + dc - 7, y, 6, A(LAP_MAGENTA | LAP_BRIGHT), " HELD ");
 }
 
 /* The strip under the gauge: a tag's last two minutes; a frequency's
@@ -2212,7 +2289,7 @@ static void draw_hunt(int x, int y, int w, int hgt)
     }
     /* the dial: under it in portrait, beside it in landscape */
     if (!dcw) { dx = x; dyy = yy; drh = y + hgt - yy; dcw = 0; }
-    const bh_dir_fix_t fx = bh_dir2_fix(&dir2, cfg.dmode);
+    const bh_dir_fix_t fx = dir_fix();
     const int dial_room0 = full_w - (dx - x) - 20;      /* the words beside it take 20 */
     int rows;
     {
@@ -2253,6 +2330,7 @@ static void draw_hunt(int x, int y, int w, int hgt)
         else put(tx, ty2++, tw, qa, "TURN %s %d deg", t > 0 ? "RIGHT" : "LEFT", t > 0 ? t : -t);
         put(tx, ty2++, tw, qa, "%s %+.1f dB", fx.quality >= 3 ? "SHARP" : fx.quality == 2 ? "BROAD" : "UNCLEAR", (double)fx.contrast / 10.0);
         put(tx, ty2++, tw, A(LAP_RED | LAP_BRIGHT), "it is %3d %s", fx.bearing, compass_word(fx.bearing));
+        if (dconf >= 0) put(tx, ty2++, tw, qa, "sure %d%%", dconf);
     } else if (fx.covered >= BH_DIR2 * 2 / 3) {
         put(tx, ty2++, tw, A(LAP_WHITE), "NO CLEAR WAY");
         put(tx, ty2++, tw, LAP_UI_DIM, "all round alike");
@@ -2263,13 +2341,16 @@ static void draw_hunt(int x, int y, int w, int hgt)
         ty2++;
     }
     if (heading >= 0) put(tx, ty2++, tw, LAP_UI_TEXT, "face %3d %s", (int)heading, compass_word((int)heading));
+    if (mst_ok && (mst.why[0] || mst.motion == LAP_MOVE_WALKING))
+        put(tx, ty2++, tw, A(mst.head_state >= LAP_HEAD_ROUGH ? LAP_YELLOW : LAP_RED), "%s%s", mst.why,
+            mst.motion == LAP_MOVE_WALKING && !(cfg.motion & MO_NO_WEIGH) ? (mst.why[0] ? ", walking" : "walking: not filed") : "");
     {
         /* how much of the circle is done: a dot per 30 degrees */
         const int cov = fx.covered * 100 / BH_DIR2;
         const int k = put(tx, ty2, tw, LAP_UI_DIM, "ring %3d%% ", cov);
         for (int i = 0; i < 12 && k + i < tw; i++) {
             int seen = 0;
-            for (int b = i * 3; b < i * 3 + 3; b++) seen += dir2.val[b] != BH_HNONE;
+            for (int b = i * 3; b < i * 3 + 3; b++) seen += dv[b] != BH_HNONE;
             cell(tx + k + i, ty2, seen ? '*' : '.', A(seen ? (LAP_GREEN | LAP_BRIGHT) : LAP_BLUE));
         }
         ty2++;
@@ -2361,7 +2442,7 @@ enum {
     MA_TONE, MA_DMODE, MA_RANGE, MA_CAL, MA_FREQ,
     MA_RX, MA_SDRDIR, MA_FOUND,
     MA_SDRGAIN, MA_SDRSPAN, MA_TUNE, MA_HSOUND,
-    MA_WINDOW,
+    MA_WINDOW, MA_MWALK, MA_MFLIP, MA_MSHAKE,
     MA_KIND0,                           /* + index into KINDS */
 };
 static const struct { uint8_t cls; const char *name; } KINDS[] = {
@@ -2426,6 +2507,9 @@ static void menu_open(int level)
         mrow(MA_HSOUND, "SOUND: %s", cfg.sound ? "ON" : "OFF");
         mrow(MA_TONE, "HUNT SOUND: %s", TONE_NAMES[cfg.tone]);
         mrow(MA_CAL, "CAL: TAG IS 1 M AWAY NOW");
+        mrow(MA_MWALK, "SKIP WHILE WALKING: %s", cfg.motion & MO_NO_WEIGH ? "OFF" : "ON");
+        mrow(MA_MFLIP, "HOLD ON FACE DOWN: %s", cfg.motion & MO_NO_FLIP ? "OFF" : "ON");
+        mrow(MA_MSHAKE, "HOLD ON SHAKE: %s", cfg.motion & MO_SHAKE ? "ON" : "OFF");
         if (sdr_hunt()) mrow(MA_TUNE, "TUNE, SNAP, GAIN (SDR)...");
         break;
     case MT_RX:
@@ -2664,6 +2748,9 @@ static void dialogs(void)
     case MA_DMODE: cfg.dmode = cfg.dmode == BH_DM_BODY ? BH_DM_PEAK : BH_DM_BODY; break;
     case MA_RANGE: cfg.autorange = !cfg.autorange; if (hunting) range_reset(); break;
     case MA_CAL: hunt_cal(); break;
+    case MA_MWALK: cfg.motion ^= MO_NO_WEIGH; break;
+    case MA_MFLIP: cfg.motion ^= MO_NO_FLIP; break;
+    case MA_MSHAKE: cfg.motion ^= MO_SHAKE; break;
     case MA_FREQ: freq_pick(); cfg_save(); return;
     case MA_RX:
         cfg.rx = (uint8_t)((cfg.rx + 1) % 3);
@@ -2714,7 +2801,7 @@ static void enter(void)
     rf_h = ble_cap = ble_scan = wifi_h = 0;
     nf = sel = 0;
     dlg = 0;
-    bh_dir2_reset(&dir2);
+    dir_reset();
     if (h) bh_init(h, BH_ROOM, cfg.region, has24, 240000, lap_millis());
     sources_start();                         /* BT and Wi-Fi run from the start: the tag watch listens from now */
 }
@@ -2887,7 +2974,7 @@ static void act(char c)
     case 't': cfg.sound = !cfg.sound; if (!cfg.sound) lap_tone_stop(); cfg_save(); break;
     case 'h': if (tab == TAB_TAGS) hunt_tag(bhw_pick()); else hunt_start(sel); break;
     case 'n': if (nf) { sel = (sel + 1) % nf; sel_moved = true; } break;
-    case 'd': bh_dir2_reset(&dir2); lv.peak = BH_HNONE; say("dial cleared: turn round again"); break;
+    case 'd': dir_reset(); lv.peak = BH_HNONE; say("dial cleared: turn round again"); break;
     case 'b': cfg.dmode = cfg.dmode == BH_DM_BODY ? BH_DM_PEAK : BH_DM_BODY; cfg_save();
               say(cfg.dmode == BH_DM_BODY ? "BODY: board on your chest, the quiet way is your back to it" : "PEAK: the loud way is toward it"); break;
     case 'e':

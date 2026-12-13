@@ -224,6 +224,7 @@ typedef struct {
        power_dbm, poll/send/receive/end. bitrate, deviation_hz and
        bandwidth_hz are not used; the code sets both. No hardware CRC. */
     uint8_t flrc;
+    bool raw_fsk_tx;          /* TX-only 2-FSK: data already contains the framing. */
     uint8_t flrc_cr;          /* LS_LORA_FLRC_CR_*: 0 is 1/2 */
 } ls_fsk_cfg_t;
 
@@ -299,6 +300,9 @@ esp_err_t ls_lora_fsk_send(const uint8_t *data, size_t len);
    the power): `chips` MSB first, one bit per chip at `chip_bps`, 1 is
    carrier. LR20xx only; completion is ls_lora_send_done(). */
 esp_err_t ls_lora_ook_send(const uint8_t *chips, size_t len, uint32_t chip_bps);
+
+/* Blocking SX1262 envelope replay. Signed run durations are in microseconds. */
+esp_err_t ls_lora_ook_edges(uint32_t hz, int dbm, const int32_t *edges, size_t count);
 
 /* A plain unmodulated carrier, the Doppler radar's light. Low power in an ISM
    band only: 902-928 MHz or 433.05-434.79 MHz, LS_LORA_CW_MIN_DBM to

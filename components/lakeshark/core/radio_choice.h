@@ -76,6 +76,14 @@ const char *ls_rsel_sdr_endpoint(ls_rsel_job_t job);
 #define LS_RSEL_GAIN_MAX_HACKRF 1130
 int ls_rsel_gain_max(ls_rsel_job_t job);
 
+/* Saved app gains are per radio. The RTL-SDR keeps the app's own "gain"
+   (as it always has); the HackRF gets "gainh", because a number set for an
+   RTL means nothing on it (P25 saved at 3.6 dB gave the HackRF 6 dB, deaf).
+   With no HackRF gain saved yet an app starts it at its default. This names
+   the field for app `app_name` on the radio its job would get now: "gainh"
+   when that is the HackRF, else "gain". FM's job follows its mode. */
+const char *ls_rsel_gain_field(const char *app_name);
+
 #ifdef __cplusplus
 }
 #endif

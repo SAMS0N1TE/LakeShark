@@ -6,7 +6,7 @@
    grew. All of this screen's state is in PSRAM. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
-#include "../../ls_deskui.h"
+#include "../../ls_picker.h"
 #include "../../ls_drag_scroll.h"
 #include "../../desk/ls_desk_host.h"
 
@@ -33,7 +33,6 @@ EXT_RAM_BSS_ATTR static struct {
     uint8_t msg_attr;
     ls_drag_scroll_t drag;
     tui_rect body;
-    int tab_x[2], tab_w[2], tab_y;
     uint16_t line[LINES_MAX];
     char lvl[LINES_MAX];
     char text[LS_BOOTLOG_TEXT_MAX + 1];
@@ -180,20 +179,39 @@ static void next_problem(void)
     say("No errors or warnings in this log.", TUI_GREEN | TUI_BRIGHT);
 }
 
-static int buttons(ls_btn_t *b)
+static void log_option(int i)
 {
-    int n = 0;
-    b[n++] = (ls_btn_t){.label = "T BOOT", .value = S.tab ? "BEFORE" : "THIS ONE", .key = 't'};
-    b[n++] = (ls_btn_t){.label = "E NEXT", .value = "ERR/WARN", .key = 'e', .dim = !(S.n_err + S.n_warn)};
-    b[n++] = (ls_btn_t){.label = "S SAVE", .value = "TO CARD", .key = 's'};
-    if (pc_can_save()) b[n++] = (ls_btn_t){.label = "P SAVE", .value = "TO PC", .key = 'p', .on = S.pc_id != 0};
-    return n;
+    switch (i) {
+    case 0: set_tab(!S.tab); break;
+    case 1: next_problem(); break;
+    case 2: save_card(); break;
+    case 3: if (pc_can_save()) save_pc(); break;
+    }
+}
+
+static void log_step(int i, int dir)
+{
+    set_tab(dir > 0);
+    ls_picker_set_detail(i, S.tab ? "BEFORE" : "THIS ONE");
+}
+
+static void log_options(void)
+{
+    ls_picker_open("BOOT LOG", log_option);
+    ls_picker_add("BOOT", S.tab ? "BEFORE" : "THIS ONE");
+    ls_picker_stepper(0, log_step);
+    ls_picker_add("NEXT WARNING", "Error or warning");
+    ls_picker_add("SAVE TO CARD", NULL);
+    if (pc_can_save()) ls_picker_add("SAVE TO PC", NULL);
 }
 
 static bool act(char key)
 {
     switch (key) {
+    case 'o': log_options(); return true;
     case 't': set_tab(!S.tab); return true;
+    case 'b': set_tab(1); return true;
+    case 'c': set_tab(0); return true;
     case 'e': next_problem(); return true;
     case 's': save_card(); return true;
     case 'p': if (pc_can_save()) save_pc(); return true;
@@ -221,7 +239,6 @@ static void draw_head(tui_surface *sf, tui_rect r)
     static const char *const NAME[2] = {" THIS BOOT ", " THE BOOT BEFORE "};
     tui_fill(sf, r, ' ', LS_ATTR_DIM);
     int x = r.x;
-    S.tab_y = r.y;
     for (int t = 0; t < 2; t++) {
         const bool sel = t == S.tab;
         tui_put_char(sf, r, x, r.y, sel ? '[' : ' ', TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
@@ -229,7 +246,6 @@ static void draw_head(tui_surface *sf, tui_rect r)
                     sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)) : TUI_ATTR(TUI_CYAN, TUI_BLACK));
         const int w = (int)strlen(NAME[t]) + 2;
         tui_put_char(sf, r, x + w - 1, r.y, sel ? ']' : ' ', TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        S.tab_x[t] = x; S.tab_w[t] = w;
         x += w;
     }
     char t[48];
@@ -280,40 +296,21 @@ static void draw(tui_surface *sf, tui_rect area)
         }
     }
 
-    ls_btn_t btn[4];
-    const int nb = buttons(btn);
-    const bool desk = ls_tui_compact();
-    const int bar_h = ls_btn_raised_height(area, nb);
-    tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
+    const ls_btn_t boots[] = {
+        {.label = "THIS ONE", .key = 'c', .on = S.tab == 0},
+        {.label = "BEFORE", .key = 'b', .on = S.tab == 1},
+    };
+    const tui_rect bar = tui_rect_make(area.x, area.y + area.h - 3, area.w, 3);
     const tui_rect msg = tui_rect_make(area.x, bar.y - 1, area.w, 1);
     const tui_rect head = tui_rect_make(area.x, area.y, area.w, 1);
-    tui_rect body = tui_rect_make(area.x, area.y + 1, area.w - 1, area.h - bar_h - 2);
-    tui_rect strip = tui_rect_make(area.x + area.w - 1, body.y, 1, body.h);
-    if (desk) {
-        /* A desk window: the keys on the toolbar, the two boots as tabs
-           over a page with the log in a white well, the word in the status bar. */
-        tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
-        bar = tui_rect_make(area.x, area.y, area.w, 1);
-        static const char *const NAME[2] = {"This boot", "The boot before"};
-        int16_t tx[2], tw[2];
-        const tui_rect tabs = tui_rect_make(area.x, area.y + 1, area.w, area.h - 1);
-        const tui_rect page = ls_dui_tabs(sf, tabs, NAME, 2, S.tab, tx, tw);
-        S.tab_y = tabs.y + 1;
-        for (int t = 0; t < 2; t++) { S.tab_x[t] = tx[t]; S.tab_w[t] = tw[t]; }
-        char t[64];
-        const int k = snprintf(t, sizeof(t), "E %d  W %d  %d line%s", S.n_err, S.n_warn, S.n, S.n == 1 ? "" : "s");
-        tui_put_str(sf, tabs, tabs.x + tabs.w - k - 1, tabs.y + 1, t, S.n_err ? line_attr('E') : ls_ink(LS_INK_TEXT, LS_ATTR_DIM));
-        const tui_rect w = ls_dui_well(sf, tui_rect_make(page.x + 1, page.y, page.w - 2, page.h), NULL);
-        body = tui_rect_make(w.x, w.y, w.w - 1, w.h);
-        strip = tui_rect_make(w.x + w.w - 1, w.y, 1, w.h);
-        ls_tui_status_set(S.msg[0] ? S.msg : SEND_HINT, NULL);
-    }
+    const tui_rect body = tui_rect_make(area.x, area.y + 1, area.w - 1, area.h - 5);
+    const tui_rect strip = tui_rect_make(area.x + area.w - 1, body.y, 1, body.h);
     S.body = body;
     S.rows = body.h > 0 ? body.h : 1;
     ls_drag_scroll(&S.drag, body, 1, &S.top, S.n, S.rows);
     clamp();
 
-    if (!desk) draw_head(sf, head);
+    draw_head(sf, head);
     tui_fill(sf, body, ' ', TUI_DEFAULT_ATTR);
     if (!S.n) {
         if (S.tab)
@@ -344,11 +341,10 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     draw_strip(sf, strip);
 
-    if (desk) { ls_btn_bar_raised_row(sf, bar, btn, nb, -1); return; }
     tui_fill(sf, msg, ' ', LS_ATTR_DIM);
     if (S.msg[0]) ls_safe_line(sf, msg, msg.y, S.msg, S.msg_attr);
     else ls_safe_line(sf, msg, msg.y, SEND_HINT, TUI_ATTR(TUI_CYAN, TUI_BLACK));
-    ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
+    ls_btn_bar_grid_slot(sf, bar, boots, 2, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
 }
 
 /* --------------------------------------------------------------- input -- */
@@ -382,18 +378,13 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (ls_drag_scroll_tap_is_lift(&S.drag)) return true;
-    ls_btn_t btn[4];
-    const int nb = buttons(btn);
-    const int b = ls_btn_hit(col, row);
-    if (b >= 0 && b < nb) return act(btn[b].key);
-    if (row == S.tab_y)
-        for (int t = 0; t < 2; t++)
-            if (col >= S.tab_x[t] && col < S.tab_x[t] + S.tab_w[t]) { set_tab(t); return true; }
-    return false;
+    const int button = ls_btn_hit(col, row);
+    if (button < 0 || button > 1) return false;
+    set_tab(button);
+    return true;
 }
 
 const ls_tui_screen_t ls_scr_bootlog = {
-    .name = "BOOT LOG", .hint = "arrows PgUp PgDn scroll  t this/before boot  e next error  s save",
+    .name = "BOOT LOG",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
-    .diff_switch = true, .wheel = true,
 };

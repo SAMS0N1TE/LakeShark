@@ -5,6 +5,7 @@
    readings in at the cursor. The notes are Markdown files; see ls_notes.h. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_input_ev.h"
 #include "../../ls_deskui.h"
 #include "../../ls_notes.h"
 #include "../../ls_note_blocks.h"
@@ -30,7 +31,20 @@
 #include <sys/stat.h>
 #include "ls_textpack.h"
 
+extern const ls_tui_screen_t ls_scr_journal;
+void ls_notes_kept_enter(void);
+void ls_notes_kept_options(void);
+
 typedef enum { V_LIST, V_READ, V_EDIT, V_MAP } view_t;
+static bool s_kept;
+
+static void kept_set(bool on)
+{
+    if (s_kept == on) return;
+    if (on) ls_notes_kept_enter();
+    else { ls_scr_journal.leave(); ls_field_watch(true); }
+    s_kept = on;
+}
 
 #define AUTOSAVE_US 20000000LL
 #define MAP_ROWS    14
@@ -120,14 +134,6 @@ static bool fresh_place(double *lat, double *lon)
     if (!p.gps_valid) return false;
     *lat = p.lat; *lon = p.lon;
     return true;
-}
-
-static void open_app(const char *id)
-{
-    for (int k = 0; k < ls_app_count(); k++) {
-        const ls_app_t *app = ls_app_at(k);
-        if (app->id && !strcmp(app->id, id)) { ls_app_open(k); return; }
-    }
 }
 
 /* -------------------------------------------------------------- saving -- */
@@ -707,7 +713,7 @@ static void draw_map(tui_surface *sf, tui_rect a)
 /* The key row names this view's keys: the list's N and F type letters in
    the editor, and F1 there goes HOME from the list. */
 static const char *const HINT[] = {
-    "N new  F find  ENTER open  C compass",
+    "N new  F find  ENTER open  J kept  M options",
     "E edit  M map  G go to  T trash  SPACE next item  ESC list",
     "F1 insert  F2 save  F5 F6 page  ESC done",
     "Arrows pan  - + zoom  S save picture  H here  ESC back"};
@@ -715,9 +721,23 @@ static EXT_RAM_BSS_ATTR char s_hint[64];
 static void draw(tui_surface *sf, tui_rect a)
 {
     poll_saves();
+    if (ls_app_take_page(LS_APP_PAGE_KEPT)) kept_set(true);
+    if (s_kept || s_view == V_LIST) {
+        const ls_btn_t pages[] = {
+            {s_kept ? "NOTES" : "KEPT", NULL, 'j', false, false},
+            {"OPTIONS", NULL, 'm', false, false},
+        };
+        a = ls_btn_page_bar(sf, a, pages);
+    }
+    if (s_kept) {
+        snprintf(s_hint, sizeof(s_hint), "J notes  M options  ENTER read");
+        ls_scr_journal.draw(sf, a);
+        return;
+    }
     {   /* each view has its own buttons: a focus left on the last view's BACK made ENTER dead here */
         static int drawn = -1;
-        if ((int)s_view != drawn) { button_focus = -1; drawn = (int)s_view; snprintf(s_hint, sizeof(s_hint), "%s", HINT[s_view]); }
+        if ((int)s_view != drawn) { button_focus = -1; drawn = (int)s_view; }
+        snprintf(s_hint, sizeof(s_hint), "%s", HINT[s_view]);
     }
     if (a.h < 16 || a.w < 30) {
         ls_panel_box(sf, a, NULL, TUI_CYAN);
@@ -765,7 +785,7 @@ static void list_action(int i)
         if (s_filter[0]) { s_filter[0] = 0; s_sel = s_first = 0; s_free = false; }
         else ls_keyboard_open("FIND BY TITLE", "", sizeof(s_filter) - 1, filter_done);
     } else if (i == 2) { int idx = visible_index(s_sel); if (idx >= 0) open_note(idx); }
-    else if (i == 3) open_app("compass");
+    else if (i == 3) ls_app_open_id("compass");
 }
 
 static void read_action(int i)
@@ -773,10 +793,10 @@ static void read_action(int i)
     if (s_trash_ticket) { say(LS_TEXT(t_scr_notes_moving_note_please_wait, "Moving note; please wait")); return; }
     s_feedback[0] = 0;
     if (i == 0) edit_note();
-    else if (i == 1 && s_info.has_place && can_replace()) { ls_map_center(s_info.lat, s_info.lon); open_app("map"); }
+    else if (i == 1 && s_info.has_place && can_replace()) { ls_map_center(s_info.lat, s_info.lon); ls_app_open_id("map"); }
     else if (i == 2 && s_info.has_place && can_replace()) {
         ls_compass_set_target(s_info.lat, s_info.lon, s_info.title);
-        open_app("compass");
+        ls_app_open_id("compass");
     } else if (i == 3 && can_replace()) {
         const int64_t now = esp_timer_get_time();
         if (s_trash_armed_us && now - s_trash_armed_us < 4000000) {
@@ -839,8 +859,42 @@ static bool edit_key(ls_tk_t k, char ch)
     return true;
 }
 
+static void options_open(void);
+
+static void options_done(int i)
+{
+    if (i == 0) { list_action(3); return; }
+    kept_set(true);
+    ls_notes_kept_options();
+    ls_picker_back(options_open);
+}
+
+static void options_open(void)
+{
+    ls_picker_open("OPTIONS", options_done);
+    ls_picker_add("COMPASS", "Open the compass");
+    ls_picker_add("KEPT ACTIONS", "Record, edit, export");
+    if (s_kept) ls_picker_select(1);
+}
+
+static bool page_key(char ch)
+{
+    if (ch == 'j' || ch == 'J') { kept_set(!s_kept); button_focus = -1; return true; }
+    if (ch == 'm' || ch == 'M') { options_open(); return true; }
+    return false;
+}
+
 static bool key(ls_tk_t k, char ch)
 {
+    if (s_kept && ls_scr_journal.key(k, ch)) return true;
+    if (s_kept || s_view == V_LIST) {
+        if (k == LS_TK_CHAR && !(ls_tui_input_mods() & (LS_IMOD_CTRL | LS_IMOD_ALT)) &&
+            page_key(ch)) return true;
+    }
+    if (s_kept) {
+        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { kept_set(false); return true; }
+        return false;
+    }
 #if LS_TUI_HAS_COMPACT
     if (s_desk) {
         const int r = ls_dui_keys_key(&s_dkeys, k, ch);
@@ -911,6 +965,11 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (s_kept || s_view == V_LIST) {
+        const int hit = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
+        if (hit >= 0) return page_key(hit == 0 ? 'j' : 'm');
+    }
+    if (s_kept) return ls_scr_journal.touch(col, row);
 #if LS_TUI_HAS_COMPACT
     if (s_desk) {
         const int r = ls_dui_keys_tap(&s_dkeys, col, row);
@@ -989,6 +1048,7 @@ static void enter(void)
 
 static void leave(void)
 {
+    kept_set(false);
     if (s_tb.dirty || s_view == V_EDIT || s_view == V_MAP) save_now();
     ls_map_preview_leave();
     ls_field_watch(false);

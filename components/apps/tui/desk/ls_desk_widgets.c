@@ -718,7 +718,6 @@ int dk_label(tui_surface *sf, tui_rect clip, int x, int y, const char *s, uint8_
 void dk_pushbtn(tui_surface *sf, tui_rect clip, tui_rect r, const char *label, unsigned state)
 {
     if (r.w < 4) return;
-    r.h = 1;
     const bool dis = (state & DK_BS_DISABLED) != 0;
     const bool down = !dis && ((state & DK_BS_PRESSED) || dk_pressed(r));
     const bool hov = !dis && ((state & DK_BS_HOVER) || dk_hover(r));
@@ -736,6 +735,10 @@ void dk_pushbtn(tui_surface *sf, tui_rect clip, tui_rect r, const char *label, u
     const bool lit = down || (state & (DK_BS_FOCUS | DK_BS_ON));
     const uint8_t face = lit ? dk_attr(R_SELECT) : hov ? dk_attr(R_TASKHOVER) : dk_attr(R_KEY);
     dk_fill(sf, row, face);
+    for (int y = r.y + 1; y < r.y + r.h; y++) {
+        ls_box_put(sf, row, r.x, y, LS_EDGE_L, on_bg(face, down ? R_SHADOW : R_HILITE));
+        ls_box_put(sf, row, r.x + r.w - 1, y, LS_EDGE_R, on_bg(face, down ? R_HILITE : R_SHADOW));
+    }
     if (state & DK_BS_DEFAULT) {
         ls_box_put(sf, row, r.x, r.y, LS_BOX_DBL_V, face);
         ls_box_put(sf, row, r.x + r.w - 1, r.y, LS_BOX_DBL_V, face);

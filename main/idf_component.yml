@@ -12,3 +12,5 @@ dependencies:
   # SSH for the network terminal (ls_rterm_ssh.c): libssh 0.12 on the
   # IDF's own mbedTLS. LGPL-2.1, which GPLv3 code may use.
   david-cermak/libssh: "==0.12.2"
+  # Keep the socket dependency at the version in the source tree.
+  espressif/sock_utils: "==0.3.0"

@@ -334,14 +334,17 @@ static int recent_list(const ls_app_t **out, int max)
             const ls_app_t *a = ls_app_by_id(s_recent[i]);
             if (!a || !a->name || a->screen == &ls_scr_home) continue;
             const bool live = a->live && a->live();
-            if (live == (pass == 0)) out[n++] = a;
+            if (live != (pass == 0)) continue;
+            int j = 0;
+            while (j < n && out[j] != a) j++;
+            if (j == n) out[n++] = a;
         }
     return n;
 }
 
 static bool quick_pinned(const ls_app_t *a)
 {
-    for (int i = 0; a && a->id && i < QUICK_SLOTS; i++) if (!strcmp(s_quick[i], a->id)) return true;
+    for (int i = 0; a && a->id && i < QUICK_SLOTS; i++) if (ls_app_by_id(s_quick[i]) == a) return true;
     return false;
 }
 
@@ -431,7 +434,8 @@ static void place_refresh(void)
         s_place[i] = -1;
         s_named[i] = false;
         if (!a || !a->id || a->screen == &ls_scr_home) continue;
-        const int node = ls_hl_find_app(&s_hl, a->id);
+        int node = ls_hl_find_app(&s_hl, a->id);
+        if (node < 0) node = ls_hl_find_app(&s_hl, ls_app_search_alias(a, NULL));
         if (node >= 0) { s_node_app[node] = (int16_t)i; s_named[i] = true; }
         int c = node >= 0 ? s_hl.node[node].parent : card_group(a);
         if (c < 0) c = ls_hl_drop(&s_hl, a->cat == LS_APP_USER ? LS_HL_DROP_USER : LS_HL_DROP_BUILTIN);
@@ -609,9 +613,16 @@ static void open_ent(int i)
         int arg = 0;
         const ls_app_t *a = link_app(e->node, &arg);
         if (a && a->id && !strcmp(a->id, "subghz") && ls_scr_subghz_open && ls_scr_subghz_open(arg)) { recent_note(a->id); return; }
-        if (a) open_app(a);
+        if (a) {
+            char id[LS_HL_REF];
+            snprintf(id, sizeof(id), "%s", s_hl.node[e->node].ref);
+            char *colon = strchr(id, ':');
+            if (colon) { *colon = 0; ls_app_request_alias(id); }
+            open_app(a);
+        }
         return;
     }
+    if (e->node >= 0) ls_app_request_alias(s_hl.node[e->node].ref);
     open_app(e->app);
 }
 
@@ -1534,6 +1545,7 @@ static void quick_use(int i)
     if (s_edit) { s_rfocus = -1; quick_slot_open(e.slot, false); return; }
     if (e.kind == Q_MUTE) { if (mute_here()) audio_mute_set(!audio_is_muted()); return; }
     s_rfocus = -1;
+    if (e.pinned) ls_app_request_alias(s_quick[e.slot]);
     open_app(e.app);
 }
 

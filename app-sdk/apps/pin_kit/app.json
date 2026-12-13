@@ -1,0 +1,7 @@
+{
+  "category": "tools",
+  "group": "system",
+  "version": "1.1.0",
+  "pins": ["led1", "btn1", "buzzer", "adc1", "i2c2.sda", "i2c2.scl"],
+  "description": "PIN KIT: the user pin map from an app. Reads each role it needs by name (lap_pin_get), so it runs on any board and any wiring set in PINS: an LED that follows a button, a buzzer that beeps on a press, an ADC in millivolts and an I2C scan. A role not mapped is said, not guessed."
+}

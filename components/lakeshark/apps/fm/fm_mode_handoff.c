@@ -22,6 +22,14 @@ bool fm_mode_handoff_note_tune(fm_mode_handoff_t *handoff, uint32_t hz, fm_mode_
     return true;
 }
 
+fm_mode_t fm_mode_handoff_landing_mode(const fm_mode_handoff_t *handoff,
+                                       fm_mode_t current)
+{
+    if (!handoff) return current;
+    const int pending = __atomic_load_n(&handoff->pending_mode, __ATOMIC_ACQUIRE);
+    return mode_valid(pending) ? (fm_mode_t)pending : current;
+}
+
 uint32_t fm_mode_handoff_take_tune(fm_mode_handoff_t *handoff)
 {
     if (!handoff) return 0;

@@ -1,5 +1,6 @@
 #include "ls_tx_unlock.h"
 #include "ls_lora_port.h"
+#include "ls_upin.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -438,7 +439,16 @@ bool ls_lora_port_toggle(char *why, size_t n)
     /* With no module pins saved, header mode would drive the socket's own
        lines: the onboard radio under another name, which is what a header
        module's owner saw instead of their module (issue 11). */
-    if (p.header && ls_lora_port_on_socket(&p)) {
+    if (p.header && ls_lora_port_on_socket(&p) && ls_upin_get(LS_UP_SPI_CS) >= 0 &&
+        ls_upin_get(LS_UP_SPI_BUSY) >= 0 && ls_upin_get(LS_UP_SPI_RST) >= 0) {
+        /* the user pin map (PINS) says where an extra radio's lines are */
+        ls_lora_port_board(&p);
+        p.header = true;
+        p.cs = (int8_t)ls_upin_get(LS_UP_SPI_CS);
+        p.busy = (int8_t)ls_upin_get(LS_UP_SPI_BUSY);
+        p.rst = (int8_t)ls_upin_get(LS_UP_SPI_RST);
+        p.irq_gpio = (int8_t)ls_upin_get(LS_UP_SPI_IRQ);
+    } else if (p.header && ls_lora_port_on_socket(&p)) {
 #ifdef LS_BOARD_LORA_CON1_CS
         /* the board's own module on its CON1 header, the usual way one is
            wired, so the Settings row alone sets it up */

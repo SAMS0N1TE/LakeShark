@@ -1289,6 +1289,7 @@ function connect() {
     if (/^(console )?term: caps /.test(m)) {
       const caps = m.split(/\s+/);
       if (live) { desktopInput = caps.includes('ev1'); inputV2 = caps.includes('ev2'); }
+      showPad();
       if (caps.includes('desk1')) hostHello();
       visualCaps = { pixels: caps.includes('pix1'), vectors: caps.includes('vec1') };
       requestVisuals();
@@ -1391,6 +1392,7 @@ function end() {
   if (latencyStatus) latencyStatus.textContent = '';
   clearInterval(live.ping);
   live = null;
+  showPad();
 }
 
 // ------------------------------------------------------------------ input
@@ -1456,6 +1458,7 @@ function inputEvent(e) {
   lastMoveAt = e.kind === 2 ? now : -Infinity;
 }
 function releaseInput() {
+  resetPad();
   if (desktopInput && live) inputEvent({ kind: 6 });
   pressedKeys.clear(); lastPointerCell = null; lastClicks.clear(); touchIds.clear(); desktopPads.clear();
 }
@@ -1576,6 +1579,122 @@ function desktopPointer(e, kind) {
   }
   inputEvent({ ...p, kind, button, buttons: inputButtons(e.buttons), mods: inputMods(e), clicks });
 }
+
+// Relative phone gestures share the authenticated desktop input session.
+const trackpad = $('trackpad'), padMode = $('padmode'), padKeys = $('padkeys');
+const padHold = $('padhold');
+const padContacts = new Map();
+let padWanted = new URLSearchParams(location.search).get('pad') === '1';
+let padX, padY, padTravel, padWheel, padSince, padMulti, padHeld = false;
+let padTap;
+
+function padPoint(dx = 0, dy = 0) {
+  const [cols, rows] = grid(), cw = cm?.cw || CELL_W, ch = cm?.ch || CELL_H;
+  padX = Math.max(0, Math.min(cols * cw - 1, (padX ?? cols * cw / 2) + dx));
+  padY = Math.max(0, Math.min(rows * ch - 1, (padY ?? rows * ch / 2) + dy));
+  return { px: Math.floor(padX), py: Math.floor(padY),
+    col: Math.floor(padX / cw), row: Math.floor(padY / ch) };
+}
+
+function padButton(button, down, clicks = 1) {
+  inputEvent({ ...padPoint(), kind: down ? 3 : 4, button,
+    buttons: (padHeld ? 1 : 0) | (down ? 1 << button : 0), clicks });
+}
+
+function padClick(button) {
+  const p = padPoint(), now = performance.now();
+  const double = button === 0 && padTap && now - padTap.at < 400 &&
+    p.col === padTap.col && p.row === padTap.row;
+  padTap = button === 0 && !double ? { ...p, at: now } : undefined;
+  padButton(button, true, double ? 2 : 1);
+  padButton(button, false);
+}
+
+function resetPad() {
+  if (padHeld) { padHeld = false; padButton(0, false); }
+  padHold.setAttribute('aria-pressed', 'false');
+  padHold.textContent = 'HOLD TO DRAG';
+  padContacts.clear();
+  padTap = undefined;
+}
+
+function showPad() {
+  const available = live && desktopInput;
+  const active = available && padWanted;
+  if (!active) resetPad();
+  padMode.hidden = !available;
+  trackpad.hidden = padKeys.hidden = !active;
+  canvas.style.visibility = active ? 'hidden' : '';
+  $('bar').hidden = active;
+  padMode.textContent = active ? 'SHOW SCREEN' : 'TRACKPAD';
+  padMode.setAttribute('aria-pressed', String(active));
+}
+
+padMode.addEventListener('click', () => { padWanted = !padWanted; showPad(); });
+function togglePadHold() {
+  padHeld = !padHeld;
+  padHold.setAttribute('aria-pressed', String(padHeld));
+  padHold.textContent = padHeld ? 'RELEASE DRAG' : 'HOLD TO DRAG';
+  padButton(0, padHeld);
+}
+padHold.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  padHold.setPointerCapture(e.pointerId);
+});
+padHold.addEventListener('pointerup', e => {
+  if (e.button !== 0 || !padHold.hasPointerCapture(e.pointerId)) return;
+  const r = padHold.getBoundingClientRect();
+  if (e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom)
+    togglePadHold();
+});
+// Keyboard and assistive activation have no preceding pointer press.
+padHold.addEventListener('click', e => { if (!e.detail && !e.pointerType) togglePadHold(); });
+
+$('padright').addEventListener('click', () => { if (!padHeld) padClick(2); });
+$('padkeyboard').addEventListener('click', () => $('kbd').click());
+$('padescape').addEventListener('click', () => key('Escape'));
+
+trackpad.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !live) return;
+  e.preventDefault();
+  trackpad.setPointerCapture(e.pointerId);
+  if (!padContacts.size) {
+    padSince = performance.now(); padTravel = padWheel = 0; padMulti = false;
+  }
+  padContacts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (padContacts.size > 1) padMulti = true;
+});
+
+trackpad.addEventListener('pointermove', e => {
+  const p = padContacts.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  padTravel += Math.abs(dx) + Math.abs(dy);
+  if (padContacts.size === 2) {
+    padWheel += dy / 2;
+    const steps = Math.trunc(padWheel / 24);
+    if (steps) {
+      padWheel -= steps * 24;
+      inputEvent({ ...padPoint(), kind: 5, wheel: -steps, buttons: padHeld ? 1 : 0 });
+    }
+  } else if (padContacts.size === 1 && !padMulti && (dx || dy)) {
+    const gain = Math.min(4, 1.65 + Math.hypot(dx, dy) / 12);
+    inputEvent({ ...padPoint(dx * gain, dy * gain), kind: 2, buttons: padHeld ? 1 : 0 });
+  }
+});
+
+trackpad.addEventListener('pointerup', e => {
+  if (!padContacts.delete(e.pointerId)) return;
+  if (!padContacts.size && !padMulti && !padHeld && padTravel < 9 &&
+      performance.now() - padSince < 450) padClick(0);
+});
+for (const event of ['pointercancel', 'lostpointercapture']) {
+  trackpad.addEventListener(event, e => { if (padContacts.has(e.pointerId)) resetPad(); });
+}
+trackpad.addEventListener('contextmenu', e => e.preventDefault());
+
 
 function send(bytes) {
   if (!live) return;

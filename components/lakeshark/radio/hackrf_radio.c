@@ -220,11 +220,15 @@ size_t ls_hackrf_cic_run(ls_hackrf_cic_t *c, const uint8_t *in, size_t bytes,
     uint32_t a0 = c->integ[0][0], a1 = c->integ[0][1], a2 = c->integ[0][2];
     uint32_t b0 = c->integ[1][0], b1 = c->integ[1][1], b2 = c->integ[1][2];
     unsigned phase = c->phase;
-    for (; i + 1 < bytes; i += 2) {
+    /* Whole output periods first: the inner loop runs `factor` pairs from
+       the period's start with no phase test, then one output. A read that
+       starts or ends mid-period goes through the per-pair loop below. */
+    while (phase != 0 && i + 1 < bytes) {
         const int32_t iv = (int8_t)in[i], qv = (int8_t)in[i + 1];
         const int32_t co = cs[phase], si = sn[phase];
         a0 += (uint32_t)(iv * co - qv * si); a1 += a0; a2 += a1;
         b0 += (uint32_t)(iv * si + qv * co); b1 += b0; b2 += b1;
+        i += 2;
         if (++phase == factor) {
             phase = 0;
             c->integ[0][2] = a2;
@@ -233,6 +237,28 @@ size_t ls_hackrf_cic_run(ls_hackrf_cic_t *c, const uint8_t *in, size_t bytes,
             out[written++] = cic_out(c, 1);
             if (c->agc) agc_step(c);
         }
+    }
+    const size_t period = 2 * (size_t)factor;
+    for (; i + period <= bytes; i += period) {
+        const uint8_t *p = in + i;
+        for (unsigned j = 0; j < factor; ++j) {
+            const int32_t iv = (int8_t)p[2 * j], qv = (int8_t)p[2 * j + 1];
+            const int32_t co = cs[j], si = sn[j];
+            a0 += (uint32_t)(iv * co - qv * si); a1 += a0; a2 += a1;
+            b0 += (uint32_t)(iv * si + qv * co); b1 += b0; b2 += b1;
+        }
+        c->integ[0][2] = a2;
+        c->integ[1][2] = b2;
+        out[written++] = cic_out(c, 0);
+        out[written++] = cic_out(c, 1);
+        if (c->agc) agc_step(c);
+    }
+    for (; i + 1 < bytes; i += 2) {
+        const int32_t iv = (int8_t)in[i], qv = (int8_t)in[i + 1];
+        const int32_t co = cs[phase], si = sn[phase];
+        a0 += (uint32_t)(iv * co - qv * si); a1 += a0; a2 += a1;
+        b0 += (uint32_t)(iv * si + qv * co); b1 += b0; b2 += b1;
+        ++phase;
     }
     c->integ[0][0] = a0; c->integ[0][1] = a1; c->integ[0][2] = a2;
     c->integ[1][0] = b0; c->integ[1][1] = b1; c->integ[1][2] = b2;
