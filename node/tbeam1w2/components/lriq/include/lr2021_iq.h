@@ -96,7 +96,7 @@ int lr2021_iq_stream(const lr2021_iq_hal *, unsigned duration_ms,
  * Unlike the legacy sink contract, false rejects this block and stops; only
  * blocks accepted with true contribute to validated_bytes.
  * Synchronous, holds the radio lock throughout. The adapter must meet the
- * selected FIFO service deadline. Board results are in lr2021-sdr's extended FIFO notes. */
+ * selected FIFO service deadline. See docs/extended-fifo.md for board results. */
 int lr2021_iq_stream_checked(const lr2021_iq_hal *, unsigned duration_ms,
                             lr2021_iq_sink, void *, lr2021_iq_result *);
 /* Explicit FIFO selection: 256 (legacy) or nominal 1024 bytes. Extended mode

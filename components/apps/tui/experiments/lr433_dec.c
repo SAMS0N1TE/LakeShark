@@ -385,6 +385,8 @@ static int schrader_cb(ctx_t *c, bitbuf_t *bb)
     int found = 0;
     for (unsigned r = 0; r < bb->num_rows; r++) {
         if (bb->bits_per_row[r] < 68 || bb->bits_per_row[r] > 72) continue;
+        /* Sync 0x7 and preamble 0xF are fixed. Noise can pass the CRC alone. */
+        if (bb->bb[r][0] != 0x7f) continue;
         uint8_t b[8];
         extract_bytes(bb->bb[r], 4, b, 64);
         if (b[7] != lr433_crc8(b, 7, 0x07, 0xf0)) continue;
@@ -1299,6 +1301,8 @@ static void ert_scm(ctx_t *c, const long_row_t *data)
     const uint32_t id = ((uint32_t)(b[2] & 0x06) << 23) | ((uint32_t)b[7] << 16) | (b[8] << 8) | b[9];
     snprintf(m->id, sizeof(m->id), "%lu", (unsigned long)id);
     m->consumption = ((int64_t)b[4] << 16) | (b[5] << 8) | b[6];
+    m->ert = (lr433_ert_t){.valid = true, .type = (b[3] >> 2) & 15,
+                          .physical = b[3] >> 6, .encoder = b[3] & 3};
     msg_done(c);
 }
 
@@ -1314,6 +1318,7 @@ static void ert_scmplus(ctx_t *c, const long_row_t *row)
     snprintf(m->id, sizeof(m->id), "%lu",
              (unsigned long)(((uint32_t)b[4] << 24) | ((uint32_t)b[5] << 16) | (b[6] << 8) | b[7]));
     m->consumption = (int64_t)(((uint32_t)b[8] << 24) | ((uint32_t)b[9] << 16) | (b[10] << 8) | b[11]);
+    m->ert = (lr433_ert_t){.valid = true, .type = b[3], .tamper = (uint16_t)(b[12] << 8 | b[13])};
     msg_done(c);
 }
 
@@ -1328,7 +1333,32 @@ static void ert_idm(ctx_t *c, const long_row_t *row)
     lr433_msg_t *m = msg_new(c, LR433_P_ERT_IDM, "IDM");
     snprintf(m->id, sizeof(m->id), "%lu",
              (unsigned long)(((uint32_t)b[7] << 24) | ((uint32_t)b[8] << 16) | (b[9] << 8) | b[10]));
-    m->consumption = (int64_t)(((uint32_t)b[27] << 24) | ((uint32_t)b[28] << 16) | (b[29] << 8) | b[30]);
+    lr433_ert_t *e = &m->ert;
+    e->valid = true;
+    e->type = b[6];
+    e->version = b[5];
+    e->interval_count = b[11];
+    e->program = b[12];
+    e->tx_offset = (uint16_t)(b[84] << 8 | b[85]);
+    const bool net = e->type == 24;  /* type 24 uses the net-meter layout */
+    if(net) {
+        e->delivered = (uint32_t)b[23] << 16 | b[24] << 8 | b[25];
+        e->generated = (uint32_t)b[26] << 16 | b[27] << 8 | b[28];
+        m->consumption = (uint32_t)b[32] << 24 | (uint32_t)b[33] << 16 | b[34] << 8 | b[35];
+    } else {
+        memcpy(e->tamper_counts, b + 13, sizeof(e->tamper_counts));
+        e->async_count = (uint16_t)(b[19] << 8 | b[20]);
+        memcpy(e->outages, b + 21, sizeof(e->outages));
+        m->consumption = (uint32_t)b[27] << 24 | (uint32_t)b[28] << 16 | b[29] << 8 | b[30];
+    }
+    unsigned bit = (net ? 36 : 31) * 8;
+    e->num_intervals = net ? 27 : LR433_ERT_INTERVALS;
+    for(unsigned i = 0; i < e->num_intervals; i++) {
+        unsigned v = 0;
+        for(unsigned j = 0; j < (net ? 14u : 9u); j++, bit++)
+            v = v << 1 | bit_at(b, bit);
+        e->intervals[i] = (uint16_t)v;
+    }
     msg_done(c);
 }
 
@@ -1348,6 +1378,22 @@ static void ert_decode(const lr433_capture_t *cap, ctx_t *c)
     ert_scm(c, &scm);
     ert_scmplus(c, &rest);
     ert_idm(c, &rest);
+}
+
+bool lr433_decode_ert_frame(lr433_proto_t proto, const uint8_t *data, unsigned bits, lr433_msg_t *out)
+{
+    long_row_t row = {0};
+    if(bits > sizeof(row.b) * 8 || bits % 8) return false;
+    row.bits = (uint16_t)bits;
+    memcpy(row.b, data, bits / 8);
+    ctx_t c = {.out = out, .max = 1};
+    switch(proto) {
+    case LR433_P_ERT_SCM: ert_scm(&c, &row); break;
+    case LR433_P_ERT_SCMPLUS: ert_scmplus(&c, &row); break;
+    case LR433_P_ERT_IDM: ert_idm(&c, &row); break;
+    default: break;
+    }
+    return c.n != 0;
 }
 
 /* ---------------------------------------------------------------- entry -- */

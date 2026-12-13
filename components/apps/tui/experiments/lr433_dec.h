@@ -71,6 +71,18 @@ typedef struct {
     int bits;
 } lr433_capture_t;
 
+#define LR433_ERT_INTERVALS 47
+typedef struct {
+    bool valid;
+    uint8_t type, physical, encoder;
+    uint16_t tamper;
+    uint8_t version, interval_count, program, num_intervals;
+    uint8_t tamper_counts[6], outages[6];
+    uint16_t async_count, tx_offset;
+    uint32_t delivered, generated;
+    uint16_t intervals[LR433_ERT_INTERVALS];  /* newest first */
+} lr433_ert_t;
+
 /* One decoded message. */
 typedef struct {
     uint8_t proto;            /* lr433_proto_t                              */
@@ -83,6 +95,7 @@ typedef struct {
     float humidity;           /* %RH; NAN when not sent                     */
     float rain_mm, wind_ms;    /* accumulated rain and average wind; NAN     */
     int64_t consumption;      /* meter reading in the meter's units; -1     */
+    lr433_ert_t ert;
 } lr433_msg_t;
 
 /* The work space: pulse widths and bit rows for one capture. */
@@ -112,6 +125,10 @@ typedef struct {
 /* Decode one capture. Writes up to `max` distinct messages; returns how
    many. A message heard twice in one capture (devices repeat) is one. */
 int lr433_decode(const lr433_capture_t *cap, lr433_work_t *w, lr433_msg_t *out, int max);
+
+/* One frame from a software Manchester slicer, aligned at the SCM preamble
+   or the SCM+/IDM 0x16A3 sync word. */
+bool lr433_decode_ert_frame(lr433_proto_t proto, const uint8_t *data, unsigned bits, lr433_msg_t *out);
 
 /* rtl_433's name for the protocol family, and a label of at most 9
    characters for a table column. */

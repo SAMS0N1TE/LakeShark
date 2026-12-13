@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 /* Finite I/Q burst through ROM 1.24 command 0x0293, selector 0, after OOK
- * setup (lr2021-sdr's TX discovery and playback notes). Signed interleaved I8,Q8.
+ * setup (docs/tx-discovery.md, docs/tx-playback.md). Signed interleaved I8,Q8.
  * Only hardware limits apply: at most 32767 samples per run including
  * repetitions (the ROM stores a 16-bit byte count for 2 x N), 1..255
  * repetitions, 1..1000000 samples/s, 100..2740 MHz (the receive synthesizer

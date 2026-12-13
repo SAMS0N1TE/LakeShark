@@ -38,6 +38,7 @@ typedef struct {
     uint32_t heard, hz;
     float rssi;                      /* NAN when the radio does not say    */
     uint8_t head, count;             /* hist ring                          */
+    lr433_ert_t ert;
     lsm_point_t hist[LSM_HIST];
 } lsm_meter_t;
 

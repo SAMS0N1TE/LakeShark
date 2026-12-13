@@ -1,0 +1,6 @@
+# Survey the ISM bands one after another.
+name BANDS
+info walk the ISM bands
+row 433 BAND = survey 433.05 434.79
+row 315 BAND = survey 314 316
+row WALK = survey 433.05 434.79; wait 20; survey 314 316; wait 20; survey 344 346; wait 20; loop

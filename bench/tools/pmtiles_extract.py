@@ -274,7 +274,7 @@ def build_leaves(entries):
     return leaves
 
 
-def write_archive(path, tiles, min_zoom, max_zoom, bbox):
+def write_archive(path, tiles, min_zoom, max_zoom, bbox, metadata=b"{}"):
     """tiles: list of (tile_id, blob), sorted by tile_id, already uncompressed."""
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
 
@@ -321,8 +321,6 @@ def write_archive(path, tiles, min_zoom, max_zoom, bbox):
             "root directory is %d bytes, over the reader's %d - "
             "extract a smaller area or a lower max zoom"
             % (len(root), MAX_ROOT_BYTES))
-
-    metadata = b"{}"
 
     root_offset = HEADER_LEN
     metadata_offset = root_offset + len(root)

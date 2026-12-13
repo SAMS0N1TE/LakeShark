@@ -1,0 +1,9 @@
+# The stick picks the number. `ask` opens the dial on the node's screen:
+# lean or circle the stick (or X / B), A / Y pick the digit, OK goes on,
+# MENU ends the row. {FREQ} and {THRESH} are the dial's values.
+name TUNE
+info stick picks the frequency
+row CENSUS = ask FREQ; census {FREQ} thr={THRESH}
+row WATCH = ask FREQ; watch {FREQ}; note WATCH {FREQ}
+row GMRS = dial FREQ 462.5625; ask FREQ; watch {FREQ}
+row THRESH = ask THRESH; census {FREQ} thr={THRESH}

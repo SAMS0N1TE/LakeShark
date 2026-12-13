@@ -173,6 +173,14 @@ static int status_ok(const uint8_t *b)
     return s && !(s&0xF008) && ((s>>9)&7)>=2 && ((s>>9)&7)<=3 &&
         ((s>>4)&7)<=2 && (s&7)<=6 ? 0 : LR2021_IQ_DATA;
 }
+/* the last command whose status failed: op << 16 | status word */
+uint32_t lr2021_iq_bad_status;
+static int noted(uint16_t op, const uint8_t *s)
+{
+    const int e=status_ok(s);
+    if(e)lr2021_iq_bad_status=(uint32_t)op<<16 | ((unsigned)s[0]<<8 | s[1]);
+    return e;
+}
 static int write_cmd(void *ctx, uint16_t op, const uint8_t *a, size_t n)
 {
     lr2021_iq_dev *d=ctx;
@@ -183,7 +191,7 @@ static int write_cmd(void *ctx, uint16_t op, const uint8_t *a, size_t n)
     if(e)return e;
     uint8_t s[6]={1,0}; /* GetStatus reports the previous command's status */
     e=frame(d,s,sizeof(s));
-    return e?e:status_ok(s);
+    return e?e:noted(op,s);
 }
 static int read_args(lr2021_iq_dev *d, uint16_t op, const uint8_t *a, size_t n, uint8_t *out, size_t m)
 {
@@ -194,7 +202,7 @@ static int read_args(lr2021_iq_dev *d, uint16_t op, const uint8_t *a, size_t n, 
     if(e)return e;
     memset(b,0,m+2);
     e=frame(d,b,m+2);
-    if(!e)e=status_ok(b);
+    if(!e)e=noted(op,b);
     if(!e)memcpy(out,b+2,m);
     return e;
 }
