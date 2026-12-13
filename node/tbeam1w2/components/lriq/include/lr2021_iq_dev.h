@@ -78,7 +78,7 @@ typedef struct {
 } lr2021_iq_dev;
 
 /* Nominal source-2 complex pairs/s = 4 x LoRa bandwidth for the four measured
- * rows of the lr2021-sdr protocol document; 0 for anything else. */
+ * rows of docs/protocol.md; 0 for anything else. */
 unsigned lr2021_iq_rate(uint32_t bandwidth_hz);
 uint32_t lr2021_iq_bandwidth(unsigned rate);
 /* Converter input rate selected by an FSK RX filter code: 2.6 x the filter

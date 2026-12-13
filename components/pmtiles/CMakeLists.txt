@@ -17,6 +17,10 @@ idf_component_register(
         "compat"
 )
 
+if(CMAKE_PROJECT_NAME STREQUAL "lakeshark_node_tbeam1w2")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PMTILES_NODE)
+endif()
+
 # Size build: every MAP tile is read and inflated here, so it keeps -O2.
 if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
     target_compile_options(${COMPONENT_LIB} PRIVATE -O2)

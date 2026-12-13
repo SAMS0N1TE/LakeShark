@@ -1,0 +1,7 @@
+# Key fobs, garage remotes, door bells: a census on each band.
+name FOBS
+info fobs, remotes, bells
+row 433.92 = census 433.92
+row 315.00 = census 315
+row 345.00 = census 345
+row HUNT 433+315 = census 433.92; wait 30; census 315; wait 30; loop

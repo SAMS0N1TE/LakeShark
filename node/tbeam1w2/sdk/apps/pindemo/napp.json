@@ -1,0 +1,1 @@
+{"pins": ["led", "button", "buzzer", "i2c_sda", "i2c_scl"]}

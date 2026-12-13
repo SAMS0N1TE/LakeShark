@@ -1,0 +1,6 @@
+# FRS / GMRS: watch six channels at a time for key-ups.
+name GMRS
+info FRS and GMRS key-ups
+row CH 1-6 = watch 462.5625,462.5875,462.6125,462.6375,462.6625,462.6875
+row CH 15-20 = watch 462.5500,462.5750,462.6000,462.6250,462.6500,462.6750
+row SWEEP = watch 462.5625,462.5875,462.6125,462.6375,462.6625,462.6875; wait 20; watch 462.5500,462.5750,462.6000,462.6250,462.6500,462.6750; wait 20; loop

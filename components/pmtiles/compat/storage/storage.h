@@ -34,6 +34,9 @@ static inline bool storage_file_open(File *f, const char *path,
     if (!f || !path) return false;
     FILE *fp = fopen(path, "rb");
     if (!fp) return false;
+#ifdef PMTILES_NODE
+    setvbuf(fp, NULL, _IONBF, 0);
+#endif
     *(FILE **)f = fp;
     return true;
 }
