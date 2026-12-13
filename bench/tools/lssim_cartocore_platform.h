@@ -116,8 +116,8 @@ static const char *carto_host_path(const char *path) {
 }
 #define CARTO_IO_ASSERT() do { if(!carto_host_worker) { fputs("CartoCore file API on tui thread\n",stderr);exit(86); } } while(0)
 static FILE *carto_fopen(const char *p,const char *m) { CARTO_IO_ASSERT();return fopen(carto_host_path(p),m); }
-static DIR *carto_opendir(const char *p) { CARTO_IO_ASSERT();return opendir(carto_host_path(p)); }
-static int carto_stat(const char *p,struct stat *st) { CARTO_IO_ASSERT();return stat(carto_host_path(p),st); }
+DIR *carto_opendir(const char *p) { CARTO_IO_ASSERT();return opendir(carto_host_path(p)); }
+int carto_stat(const char *p,struct stat *st) { CARTO_IO_ASSERT();return stat(carto_host_path(p),st); }
 static int carto_unlink(const char *p) { CARTO_IO_ASSERT();return unlink(carto_host_path(p)); }
 static int carto_rename(const char *a,const char *b) { CARTO_IO_ASSERT();return rename(carto_host_path(a),carto_host_path(b)); }
 /* LSSIM_CARTO_STRESS: a card that fails. Of a thousand opens or reads, this
@@ -129,13 +129,13 @@ static unsigned carto_host_fault(void) {
     if(carto_host_fault_seed%1000u>=carto_host_fault_rate) return 0;
     carto_host_faults++;return 1u+(carto_host_fault_seed>>10)%3u;
 }
-static int carto_open(const char *p,int flags) {
+int carto_open(const char *p,int flags) {
     CARTO_IO_ASSERT();
     if(carto_host_fault()) { errno=EIO;return -1; }
     return open(carto_host_path(p),flags|O_BINARY);
 }
 static uint64_t carto_host_read_bytes;
-static ssize_t carto_read(int fd,void *p,size_t n) {
+ssize_t carto_read(int fd,void *p,size_t n) {
     CARTO_IO_ASSERT();
     const unsigned fault=carto_host_fault();
     if(fault==1) { errno=EIO;return -1; }
@@ -153,7 +153,7 @@ static int64_t carto_wall_us(void) {
 #endif
     return (int64_t)ts.tv_sec*1000000+ts.tv_nsec/1000;
 }
-static int carto_close(int fd) { CARTO_IO_ASSERT();return close(fd); }
+int carto_close(int fd) { CARTO_IO_ASSERT();return close(fd); }
 static size_t carto_fread(void *p,size_t s,size_t n,FILE *f) { CARTO_IO_ASSERT();return fread(p,s,n,f); }
 static int carto_fclose(FILE *f) { CARTO_IO_ASSERT();return fclose(f); }
 static long carto_lseek(int fd,long o,int w) { CARTO_IO_ASSERT();return lseek(fd,o,w); }
@@ -165,13 +165,9 @@ static int carto_fstat(int fd,struct stat *s) { CARTO_IO_ASSERT();return fstat(f
 static int carto_mkdir(const char *p,int mode) { (void)mode;CARTO_IO_ASSERT();return _mkdir(carto_host_path(p)); }
 #define mkdir(p,m) carto_mkdir(p,m)
 #define fopen carto_fopen
-#define opendir carto_opendir
-#define stat(p,s) carto_stat(p,s)
+#include "lssim_carto_card.h"
 #define unlink carto_unlink
 #define rename carto_rename
-#define open carto_open
-#define read carto_read
-#define close carto_close
 /* Strict NVS context: only the dispatcher callback may touch flash. */
 typedef int nvs_handle_t;
 typedef int esp_err_t;

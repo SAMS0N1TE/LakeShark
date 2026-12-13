@@ -480,7 +480,7 @@ static void globe_in(tui_surface *sf, tui_rect r)
     if (ls_globe_load(OUTLINES) == LS_GLOBE_READY || ls_globe_has_shapes()) {
         char code[8] = "";
         if (s_cur < s_nvis && !s_vis[s_cur].head) code_of(&s_u[s_vis[s_cur].u], code);
-        ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL);
+        ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL, LS_GLOBE_PACKS);
     } else wire_globe(sf, s_globe);
 }
 
@@ -677,7 +677,7 @@ static void draw(tui_surface *sf, tui_rect a)
         if (ls_globe_load(OUTLINES) == LS_GLOBE_READY || ls_globe_has_shapes()) {
             char code[8] = "";
             if (s_cur < s_nvis && !s_vis[s_cur].head) code_of(&s_u[s_vis[s_cur].u], code);
-            ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL);
+            ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL, LS_GLOBE_PACKS);
             if (s_zin.w) {
                 const uint8_t kc = ls_ink(LS_INK_KEY, A(TUI_BLACK, TUI_WHITE));
                 tui_put_str(sf, s_globe, zx, s_globe.y, "  +  ", kc);

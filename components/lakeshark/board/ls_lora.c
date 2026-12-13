@@ -1247,8 +1247,10 @@ static uint64_t fsk_tx_us(size_t len)
 {
     if (tx_fsk_cfg.flrc)
         return (uint64_t)ls_lora_flrc_airtime_us(tx_fsk_cfg.flrc, tx_fsk_cfg.flrc_cr, tx_fsk_cfg.preamble_bits, len) + 1;
-    return ((uint64_t)len * 8 + (tx_fsk_cfg.preamble_bits ? tx_fsk_cfg.preamble_bits : 32) +
-            (tx_fsk_cfg.sync_bits ? tx_fsk_cfg.sync_bits : 32)) * 1000000 /
+    unsigned framing = tx_fsk_cfg.raw_fsk_tx ? 0 :
+        (tx_fsk_cfg.preamble_bits ? tx_fsk_cfg.preamble_bits : 32) +
+        (tx_fsk_cfg.sync_bits ? tx_fsk_cfg.sync_bits : 32);
+    return ((uint64_t)len * 8 + framing) * 1000000 /
            (tx_fsk_cfg.bitrate ? tx_fsk_cfg.bitrate : 1) + 1;
 }
 int ls_lora_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
@@ -1266,6 +1268,31 @@ esp_err_t ls_lora_ook_send(const uint8_t *chips, size_t len, uint32_t chip_bps)
     if(!s_ops->ook_send)return ESP_ERR_NOT_SUPPORTED;
     TX_ROUTED(s_ops->ook_send(chips,len,chip_bps),
         tx_duration((uint64_t)len*8*1000000/chip_bps+1),tx_fsk_cfg.power_dbm);
+}
+esp_err_t ls_lora_ook_edges(uint32_t hz, int dbm, const int32_t *edges, size_t count)
+{
+    if (!edges || count < 2 || hz < 150000000u || hz > 960000000u)
+        return ESP_ERR_INVALID_ARG;
+    uint64_t span = 0, on = 0;
+    for (size_t i = 0; i < count; i++) {
+        const int64_t v = edges[i];
+        if (!v || (i && (v > 0) == (edges[i-1] > 0))) return ESP_ERR_INVALID_ARG;
+        span += v > 0 ? v : -v;
+        if (v > 0) on += v;
+    }
+    /* This synchronous path holds the hardware lock for the whole envelope. */
+    if (span > 10000000u) return ESP_ERR_INVALID_SIZE;
+    ls_lora_hw_lock();
+    tx_route_settle();
+    esp_err_t e = !s_ops->ook_edges ? ESP_ERR_NOT_SUPPORTED :
+        ls_tx_protect(LS_TX_SOCKET,dbm,false,tx_duration(on),esp_timer_get_time()) ?
+        ESP_ERR_INVALID_STATE : ls_board_hw_antenna_tx_begin();
+    if (e == ESP_OK) {
+        e = s_ops->ook_edges(hz,dbm,edges,count);
+        tx_route_settle();
+    }
+    ls_lora_hw_unlock();
+    return e;
 }
 bool ls_lora_cw_allowed(uint32_t hz, int dbm)
 {
@@ -1571,6 +1598,8 @@ int ls_lora_fsk_poll(uint8_t *b, size_t n, float *r)
 { (void)b; (void)n; (void)r; return -1; }
 esp_err_t ls_lora_fsk_send(const uint8_t *d, size_t l)
 { (void)d; (void)l; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t ls_lora_ook_edges(uint32_t hz,int dbm,const int32_t *e,size_t n)
+{ (void)hz;(void)dbm;(void)e;(void)n;return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t ls_lora_ook_send(const uint8_t *c, size_t l, uint32_t r)
 { (void)c; (void)l; (void)r; return ESP_ERR_NOT_SUPPORTED; }
 bool ls_lora_cw_allowed(uint32_t hz, int dbm) { (void)hz; (void)dbm; return false; }

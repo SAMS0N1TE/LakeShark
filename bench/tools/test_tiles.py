@@ -10,8 +10,9 @@ import struct
 from PIL import Image
 
 ROOT=Path(__file__).resolve().parents[2]
-ENGINE=Path(os.getenv("CARTOCORE_DIR",ROOT.parent/"CartoCore-wip"))
-OUT=ROOT/'bench/out/tiles'
+ENGINE=Path(os.getenv("CARTOCORE_DIR",ROOT/"components/cartocore/upstream"))
+ENGINE_LIB=Path(os.getenv("CARTOCORE_LIBRARY",ROOT/"bench/build/libcartocore_host.a"))
+OUT=Path(os.getenv('LSSIM_TEST_OUT',ROOT/'bench/out/tiles'))
 OUT.mkdir(parents=True,exist_ok=True)
 BUILD=ROOT/'bench/build/tiles'
 BUILD.mkdir(parents=True,exist_ok=True)
@@ -55,6 +56,7 @@ bad_catalogs=[{'regions':[{**row,'file':'../escape.ctile'}]}, {'regions':[{**row
 checks='assert(!parse(&d,\"[[[[[[[[[0]]]]]]]]]\")); assert(!parse(&d,\"[] trailing\"));\n'+'\n'.join(f'assert(!parse(&d,{cstring(b)})); assert(d.count==4);' for b in bad_catalogs)
 harness=f'''
 #include "ls_tiles.h"
+#include "ls_textpack.h"
 #include "cartocore/ctile.h"
 #include "mbedtls/sha256.h"
 #include "cJSON.h"
@@ -158,10 +160,10 @@ int main(void) {{
     assert(fread(body,1,{len(blob)},input)=={len(blob)}); fclose(input);
     stream_digest stream; char hex[65]; assert(stream_begin(&stream));
     assert(stream_update(&stream,body,7)); assert(stream_update(&stream,body+7,{len(blob)}-7));
-    assert(verify_transfer(&stream,"{row['sha256']}",{len(blob)},{len(blob)},now_us+100000,hex));
+    assert(verify_transfer(&stream,"{row['sha256']}",{len(blob)},{len(blob)},now_us+100000,hex,pmtiles_name(path)));
     assert(!strcmp(hex,"{row['sha256']}")); mbedtls_sha256_free(&stream.ctx);
     assert(stream_begin(&stream)); assert(stream_update(&stream,body,{len(blob)}));
-    assert(!verify_transfer(&stream,"{'0'*64}",{len(blob)},{len(blob)},now_us+100000,hex));
+    assert(!verify_transfer(&stream,"{'0'*64}",{len(blob)},{len(blob)},now_us+100000,hex,pmtiles_name(path)));
     mbedtls_sha256_free(&stream.ctx); free(body);
     capacity_failed=true; scan(&d); assert(d.sd && d.maps=={len(blob)*2+100} && d.last_error==ESP_FAIL);
     capacity_failed=false;
@@ -175,7 +177,8 @@ exe=BUILD/'test_tiles.exe'
 subprocess.run([gcc,'-std=gnu11','-O2','-Wall','-Wextra','-Werror',
                '-DMBEDTLS_CONFIG_FILE="tiles_mbedtls_config.h"',
                '-I',str(ENGINE/'include'),'-I',str(BUILD),'-I',str(ROOT/'components/apps/tui'),'-I',str(mbed/'include'),'-I',str(cjson),
-               str(BUILD/'test_tiles.c'),str(ENGINE/'build/libcartocore.a'),str(cjson/'cJSON.c'),str(mbed/'library/sha256.c'),
+               '-I',str(ROOT/'components/ls_textpack/include'),
+               str(BUILD/'test_tiles.c'),str(ENGINE_LIB),str(cjson/'cJSON.c'),str(mbed/'library/sha256.c'),
                str(mbed/'library/platform_util.c'),str(mbed/'library/platform.c'),'-lm','-o',str(exe)],check=True)
 subprocess.run([str(exe)],check=True)
 
@@ -197,15 +200,15 @@ for orientation in ('portrait','landscape'):
         text=render(state,orientation,expected='TILES /')
         if state=='receive': assert 'Code: 0123456789abcdef0123456789abcdef' in text
 render('list','landscape',extra=('-g',str(ROOT/'bench/fixtures/route.gpx')),expected='TILES /',name='tracks')
-render('list',extra=('-x','10:14,~4'),expected='TILES / REGION INFO',name='touch')
+render('list',extra=('-x','10:24,~4'),expected='TILES / REGION INFO',name='touch')
 render('external-fetch',expected='TILES / TRANSFER',name='console-fetch')
 render('external-receive','landscape',expected='TILES / RECEIVE',name='console-receive')
-render('list',extra=('-K','down,enter'),expected='Cape Cod',name='keyboard-info')
-render('list',extra=('-x','10:14'),expected='Cape Cod',name='touch-info')
+render('list',extra=('-x','+o,@enter,~3,@down,@enter'),expected='Cape Cod',name='keyboard-info')
+render('list',extra=('-x','10:26'),expected='Coastal Maine',name='touch-info')
 render('download35',extra=('-k','b'),expected='Cancel this transfer?',name='cancel-confirm')
 render('download35',extra=('-k','by'),expected='Cancelled; partial retained',name='cancelled')
 render('list',extra=('-k','o'),expected='TILES OPTIONS',name='options')
-render('list',extra=('-k','o','-x','@enter'),expected='REGION',name='region-options')
+render('list',extra=('-x','+o,@down,@enter'),expected='OPEN SELECTED MAP',name='region-options')
 render('info','landscape',extra=('-F','2','-K','down,down,down,down,down,down'),expected='SHA256',name='large-font-info')
 render('download35','landscape',extra=('-T','500','-A','80'),name='performance')
 print('PASS: keyboard, touch, OPTIONS, cancellation, portrait/landscape screenshots')

@@ -35,6 +35,8 @@ extern void ls_gps_get(ls_gps_state_t *out) __attribute__((weak));
 extern int  ls_notify_unread(void) __attribute__((weak));
 extern void ls_rterm_kick(void) __attribute__((weak));
 extern void ls_rterm_web_kick(void) __attribute__((weak));
+extern uint32_t hid_pairing_passkey(uint32_t *passkey) __attribute__((weak));
+extern uint32_t hid_cancel(uint32_t operation) __attribute__((weak));
 
 /* The desktop input side owns the latency meter; until it is linked, there
    is no figure and the tray shows none. */
@@ -62,10 +64,21 @@ EXT_RAM_BSS_ATTR static ls_gps_state_t s_gps;
 static int s_z[DK_WIN_SLOTS], s_nz;
 static int s_next_id = 1;
 static bool s_on, s_full, s_focus;
+static bool s_touch_layout;
+void ls_desk_set_touch_layout(bool enabled) { s_touch_layout = enabled; }
+bool dk_touch_layout(void) { return s_touch_layout; }
+static int title_height(void) { return s_touch_layout ? 2 : 1; }
+static int title_key_width(void) { return s_touch_layout ? 4 : 3; }
+static bool small_desk(int cols, int rows)
+{
+    return !s_touch_layout && (cols < DESK_MIN_COLS || rows < DESK_MIN_ROWS);
+}
 static bool s_res_pending;                /* the desk came on: its saved resolution at the next frame */
 static int64_t s_focus_banner_us;
 static int s_cols, s_rows;              /* the grid as last drawn */
 static int s_last_front = -1;
+static uint32_t s_pairing_op;
+static tui_rect s_pairing_cancel;
 static int s_icon_sel = -1;
 /* Several icons selected at once (Ctrl+click, Shift+click, a rubber band
    over the ground, Ctrl+A): a bit each. It holds only while the icon with
@@ -80,7 +93,8 @@ static uint32_t icon_mask(void)
 }
 static tui_rect band_rect(void);
 EXT_RAM_BSS_ATTR static int16_t s_grp_dx[32], s_grp_dy[32];   /* a group in hand: each icon's offset from the pointer */
-static int s_ptr_col = 10, s_ptr_row = 10;
+static int s_ptr_col = -1, s_ptr_row = -1;
+static int64_t s_pointer_until;
 static int s_drag, s_drag_win, s_drag_dx, s_drag_dy, s_drag_key, s_down_col, s_down_row;
 static bool s_drag_moved, s_down_was_front;
 static int s_native_capture = -1;
@@ -92,12 +106,14 @@ static tui_rect s_outline;
 static int64_t s_last_down_us = -1;
 static int s_last_down_col = -1, s_last_down_row = -1;
 static bool s_attached, s_synth_down;
+static int s_swipe_win = -1, s_swipe_y;
 static int s_synth_col, s_synth_row;
 static int s_synth_px, s_synth_py;
 EXT_RAM_BSS_ATTR static int s_lat[16];
 static int s_lat_n, s_lat_last = -1;
 static int64_t s_lat_us;
 static bool s_pressed_start;
+static bool s_click_touch;
 static bool s_click_dbl;                  /* the press being handled was a double-click */
 /* The items themselves are ls_desk_items.c's. */
 static int s_drag_icon = -1;
@@ -115,6 +131,7 @@ static int s_sw_n, s_sw_at;
 static int64_t s_sw_us;
 
 bool dk_click_double(void) { return s_click_dbl; }
+bool dk_click_touch(void) { return s_touch_layout && s_click_touch; }
 static const char *s_last_radio;          /* the receiver the tray can resume */
 
 /* A push button under a held press draws pressed, until the pointer leaves it. */
@@ -213,7 +230,7 @@ void dk_win_rects(const dk_win_t *w, tui_rect *outer, tui_rect *client)
     if (outer) *outer = o;
     if (client) {
         /* maximized keeps its frame too: both side lines, the status bar, the foot */
-        *client = tui_rect_make(o.x + 1, o.y + 1, o.w - 2, o.h - 3);
+        *client = tui_rect_make(o.x + 1, o.y + title_height(), o.w - 2, o.h - 2 - title_height());
         if (has_bar(w) && client->h > 4) { client->y++; client->h--; }
     }
 }
@@ -528,7 +545,7 @@ static void native_cancel(void) {
 static void native_input(const dk_win_t *w, const ls_input_ev_t *ev) {
     if (!native_window(w) || !ls_lap_input_event) return;
     tui_rect c = {0};
-    if (!s_full && s_cols >= DESK_MIN_COLS && s_rows >= DESK_MIN_ROWS) dk_win_rects(w, NULL, &c);
+    if (!s_full && !small_desk(s_cols, s_rows)) dk_win_rects(w, NULL, &c);
     const bool contact=ev->kind>=LS_IEV_CONTACT_DOWN && ev->kind<=LS_IEV_CONTACT_UP;
     if(contact && ev->kind==LS_IEV_CONTACT_DOWN && c.w && !tui_rect_contains(c,ev->col,ev->row))return;
     const bool pointer = ev->kind >= LS_IEV_PTR_MOVE && ev->kind <= LS_IEV_WHEEL;
@@ -591,7 +608,7 @@ static void place_new(dk_win_t *w, int cw, int ch)
     int n = 0;
     for (int i = 0; i < DK_WIN_SLOTS; i++) if (s_w[i].used && &s_w[i] != w) n++;
     w->w = cw + 2;
-    w->h = ch + 3 + (has_bar(w) ? 1 : 0);
+    w->h = ch + 2 + title_height() + (has_bar(w) ? 1 : 0);
     if (w->kind == DK_APP) {
         /* the smallest preset the app works at; maximized when none fits */
         const int p = size_wanted(w);
@@ -669,7 +686,9 @@ int ls_desk_open_app(const char *id)
 {
     if (id && !strcmp(id, "studio")) return dk_open_studio();     /* desk open studio */
     if (id && !strcmp(id, "homebase")) return dk_open_home();     /* desk open homebase */
-    return id ? open_app(ls_app_by_id(id)) : -1;
+    const int window = open_app(ls_app_by_id(id));
+    if (window >= 0) ls_app_request_alias(id);
+    return window;
 }
 
 int dk_open_shell(int shell, const char *title, int cw, int ch)
@@ -715,6 +734,7 @@ bool ls_desk_shell_open(const char *name, int arg)
     else if (!strcmp(name, "tasks")) dk_tasks_open();
     else if (!strcmp(name, "bin")) dk_bin_open();
     else if (!strcmp(name, "folder")) dk_folder_open(NULL, -1, -1);
+    else if (!strcmp(name, "keyboard")) dk_keyboard_open(true);
     else return false;
     return true;
 }
@@ -896,8 +916,8 @@ static const char *const GROUP_NAMES[5] = {"Radio", "Field", "System", "User app
 static const char *const GROUP_IDS[3][16] = {
     {"p25", "fm", "adsb", "falls", "mesh", "subghz", "digi", "labs", "experiments", "mixrf", "meters",
      "tmach", "radio", NULL},
-    {"map", "tiles", "gps", "compass", "fox", "rfsurvey", "notes", "journal", "sweep", "drones", "cell", NULL},
-    {"set", "pins", "link", "radios", "update", "store", "locker", "chat", "diag", "bootlog", "terminal", "files", "music", NULL},
+    {"map", "tiles", "gps", "compass", "fox", "rfsurvey", "notes", "sweep", "drones", "cell", NULL},
+    {"set", "pins", "link", "radios", "update", "store", "chat", "diag", "terminal", "files", "music", NULL},
 };
 
 const char *dk_group_name(int g) { return g >= 0 && g < 5 ? GROUP_NAMES[g] : ""; }
@@ -980,6 +1000,8 @@ void dk_do(int act, int arg)
         break;
     case A_WIN_RESTORE: ls_desk_restore(arg); break;
     case A_WIN_MIN: ls_desk_minimize(arg); break;
+    case A_KEYBOARD: dk_keyboard_open(true); break;
+    case A_PHONE: dk_open_shell(DK_SHELL_PHONE, "PHONE TRACKPAD", 42, 21); break;
     case A_WIN_MAX: ls_desk_maximize(arg); break;
     case A_WIN_CLOSE: ls_desk_close(arg); break;
     case A_WIN_FULL: ls_desk_raise(arg); ls_desk_fullscreen(true); break;
@@ -1255,16 +1277,16 @@ static void draw_switcher(tui_surface *sf)
 
 static void draw_desktop_cells(tui_surface *sf);
 
-/* The ground, icons and wordmark cost ~4.5 ms a frame on the Nano and change
+/* The desktop ground and icons cost ~4.5 ms a frame on the Nano and change
    only with what is in this key: drawn once, then copied. */
 static void draw_desktop(tui_surface *sf)
 {
     static struct {
-        int w, rows, sel, anim, p50, p95;
+        int w, rows, sel, anim;
         uint32_t wall;
         dk_prefs_t prefs;
         const void *theme;
-        bool day, lat;
+        bool day;
         uint8_t desk, text, select;
         tui_rect work;
         uint32_t items;
@@ -1278,7 +1300,6 @@ static void draw_desktop(tui_surface *sf)
     memset(&now, 0, sizeof(now));
     now.w = sf->w; now.rows = s_rows; now.sel = s_icon_sel; now.mask = icon_mask();
     now.anim = s_icon_sel >= 0 ? dk_anim_icon_progress(s_icon_sel) : 0;
-    now.lat = ls_input_latency(&now.p50, &now.p95);
     now.wall = dk_wall_current(); now.prefs = *dk_prefs();
     now.theme = ls_tui_get_theme(); now.day = ls_tui_daylight();
     now.desk = dk_attr(R_DESK); now.text = dk_attr(R_DESK_TEXT); now.select = dk_attr(R_SELECT);
@@ -1305,28 +1326,20 @@ static void draw_desktop_cells(tui_surface *sf)
     const tui_rect work = dk_work();
     dk_wall_draw(sf, tui_rect_make(0, 0, s_cols, s_rows - 1));
     dk_items_draw(sf, work, s_icon_sel, icon_mask(), s_drag == DRAG_NONE ? s_icon_hover : -1);
-    /* The wordmark, and what the link is doing; only facts. */
-    char line[96];
-    snprintf(line, sizeof(line), " LakeShark Desktop - %s - %dx%d cells ", DK_BOARD, s_cols, s_rows);
-    const int n = dk_text_len(line);
-    dk_text(sf, work, work.w - n - 1, work.h - 2, line, dk_attr(R_DESK_TEXT));
-    int p50 = 0, p95 = 0;
-    if (ls_input_latency(&p50, &p95)) {
-        snprintf(line, sizeof(line), " Round trip to the board: %d ms (95%%: %d ms) ", p50, p95);
-        dk_text(sf, work, work.w - dk_text_len(line) - 1, work.h - 1, line, dk_attr(R_DESK_TEXT));
-    }
+
 }
 
 /* ------------------------------------------------------------- windows -- */
 
 static void title_keys(const dk_win_t *w, tui_rect o, int *kmin, int *kmax, int *kclose)
 {
-    *kclose = o.x + o.w - 3;
+    const int kw = title_key_width();
+    *kclose = o.x + o.w - kw;
     /* a dialog of fixed size has no maximize key */
     const bool fixed = w->kind == DK_SHELL && (w->shell == DK_SHELL_ABOUT || w->shell == DK_SHELL_MSG ||
                                                w->shell == DK_SHELL_PROMPT || w->shell == DK_SHELL_ITEM);
-    *kmax = !fixed ? o.x + o.w - 6 : -1;
-    *kmin = *kmax >= 0 ? o.x + o.w - 9 : o.x + o.w - 6;
+    *kmax = !fixed ? *kclose - kw : -1;
+    *kmin = (*kmax >= 0 ? *kmax : *kclose) - kw;
 }
 
 /* An app window's size key, left of minimize: its preset's letter, the
@@ -1335,21 +1348,22 @@ static int title_size_key(const dk_win_t *w, tui_rect o)
 {
     int kmin, kmax, kclose;
     title_keys(w, o, &kmin, &kmax, &kclose);
-    return w->kind == DK_APP && kmin - 4 > o.x + 12 ? kmin - 4 : -1;
+    return !s_touch_layout && w->kind == DK_APP && kmin - 4 > o.x + 12 ? kmin - 4 : -1;
 }
 static int title_key_at(const dk_win_t *w, tui_rect o, int col)
 {
     int kmin, kmax, kclose;
     title_keys(w, o, &kmin, &kmax, &kclose);
     const int ks = title_size_key(w, o);
-    return col >= kclose && col <= kclose + 2 ? KEY_CLOSE : kmax >= 0 && col >= kmax && col <= kmax + 2 ? KEY_MAX
-         : col >= kmin && col <= kmin + 2 ? KEY_MIN : ks >= 0 && col >= ks && col <= ks + 2 ? KEY_SIZE : 0;
+    const int kw = title_key_width();
+    return col >= kclose && col < kclose + kw ? KEY_CLOSE : kmax >= 0 && col >= kmax && col < kmax + kw ? KEY_MAX
+         : col >= kmin && col < kmin + kw ? KEY_MIN : ks >= 0 && col >= ks && col < ks + kw ? KEY_SIZE : 0;
 }
 /* The grip: the window's bottom right corner cell exactly, on an app window
    while it is not maximized. A click there steps the size presets. */
 static bool on_grip(const dk_win_t *w, tui_rect o, int col, int row)
 {
-    return w->kind == DK_APP && w->state != LS_DESK_WIN_MAX && col == o.x + o.w - 1 && row == o.y + o.h - 1;
+    return !s_touch_layout && w->kind == DK_APP && w->state != LS_DESK_WIN_MAX && col == o.x + o.w - 1 && row == o.y + o.h - 1;
 }
 
 /* Each app's mark in its title, in its hue. */
@@ -1386,6 +1400,7 @@ static void title_key(tui_surface *sf, tui_rect clip, const dk_win_t *w, int x, 
     if (pressed || flash < 1000) cap = dk_attr(R_SELECT);
     else if (hover) cap = esp_timer_get_time() - s_hover_us < 120000 && dk_prefs()->anim ? dk_attr(R_SELECT) : dk_attr(R_TASKHOVER);
     const uint8_t glyph = key == KEY_CLOSE && !pressed && flash >= 1000 && !hover ? (uint8_t)((cap & 0xF0) | (dk_attr(R_CLOSE) & 0x0F)) : cap;
+    if (s_touch_layout) dk_fill(sf, tui_rect_intersect(clip, tui_rect_make(x, y, title_key_width(), title_height())), cap);
     tui_put_char(sf, clip, x, y, '[', cap);
     if (cp < 0x80) tui_put_char(sf, clip, x + 1 + (pressed ? 0 : 0), y, (char)cp, glyph);
     else ls_box_put(sf, clip, x + 1, y, cp, glyph);
@@ -1394,7 +1409,7 @@ static void title_key(tui_surface *sf, tui_rect clip, const dk_win_t *w, int x, 
 
 static const char *status_text(const dk_win_t *w, bool front, char *buf, size_t cap)
 {
-    if (w->kind == DK_SHELL) return front ? "ready" : "";
+    if (w->kind == DK_SHELL) return front && w->shell != DK_SHELL_KEYBOARD && w->shell != DK_SHELL_PHONE ? "ready" : "";
     if (front) {
         const char *hint = w->app && w->app->screen ? w->app->screen->hint : NULL;
         return hint && hint[0] ? hint : "running";
@@ -1489,7 +1504,7 @@ static void draw_window(tui_surface *sf, dk_win_t *w, bool front)
     const bool max = w->state == LS_DESK_WIN_MAX;
     /* Title bar: one band. */
     const uint8_t ta = dk_attr(front ? R_TITLE_ON : R_TITLE_OFF);
-    dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x, o.y, o.w, 1), work), ta);
+    dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x, o.y, o.w, title_height()), work), ta);
     /* A back window's keys sit quietly in its band: no white caps, no red
        cross floating beside the front window. */
     const uint8_t quiet = (uint8_t)((ta & 0xF0) | (TUI_ATTR_FG(ta)));
@@ -1527,10 +1542,10 @@ static void draw_window(tui_surface *sf, dk_win_t *w, bool front)
     const int sy = o.y + o.h - 2;
     {
         const uint8_t face = dk_attr(R_FACE);
-        dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x, o.y + 1, 1, o.h - 1), clip), face);
-        dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x + o.w - 1, o.y + 1, 1, o.h - 1), clip), face);
+        dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x, o.y + title_height(), 1, o.h - title_height()), clip), face);
+        dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x + o.w - 1, o.y + title_height(), 1, o.h - title_height()), clip), face);
         dk_fill(sf, tui_rect_intersect(tui_rect_make(o.x, o.y + o.h - 1, o.w, 1), clip), face);
-        for (int i = 1; i < o.h - 1; i++) {
+        for (int i = title_height(); i < o.h - 1; i++) {
             dk_edge_put(sf, clip, o.x, o.y + i, LS_EDGE_L, R_HILITE);
             dk_edge_put(sf, clip, o.x + o.w - 1, o.y + i, LS_EDGE_R, R_SHADOW);
         }
@@ -1765,7 +1780,7 @@ static void draw_start(tui_surface *sf)
     const bool down = s_pressed_start || (dk_menu_depth() && dk_menu_at(0)->id == M_START);
     const bool hover = !down && hovering(0, TB_START_W);
     const uint8_t face = down ? dk_attr(R_SELECT) : hover ? dk_attr(R_TASKHOVER) : dk_attr(R_TASKKEY);
-    dk_fill(sf, tui_rect_make(0, y, TB_START_W, 1), face);
+    dk_fill(sf, tui_rect_make(0, y - (s_touch_layout ? 1 : 0), TB_START_W, s_touch_layout ? 2 : 1), face);
     key_sides(sf, 0, TB_START_W, down);
     /* The fin, and the word with its accelerator; a pressed key's label
        moves one cell right, into the spare cell kept for it. */
@@ -1796,7 +1811,7 @@ static void draw_button(tui_surface *sf, dk_win_t *w, int x, int bw, bool front)
     const bool hover = !front && hovering(x, bw);
     const uint8_t face = front ? dk_attr(R_SELECT) : hover ? dk_attr(R_TASKHOVER)
                        : min ? dk_attr(R_FACE) : dk_attr(R_TASKKEY);
-    dk_fill(sf, tui_rect_make(x, y, bw, 1), face);
+    dk_fill(sf, tui_rect_make(x, y - (s_touch_layout ? 1 : 0), bw, s_touch_layout ? 2 : 1), face);
     key_sides(sf, x, bw, front);
     const tui_rect inner = tui_rect_make(x + 1, y, bw - 2, 1);
     int cx = x + 1 + (front ? 1 : 0);
@@ -1854,7 +1869,7 @@ static void draw_tray(tui_surface *sf)
     const int w = tw + 2;                                   /* its two sides */
     s_tray_x = s_cols - w;
     /* Sunken: solid out to its sides, left SHADOW, right HILITE. */
-    dk_fill(sf, tui_rect_make(s_tray_x, y, w, 1), dk_attr(R_TRAY));
+    dk_fill(sf, tui_rect_make(s_tray_x, y - (s_touch_layout ? 1 : 0), w, s_touch_layout ? 2 : 1), dk_attr(R_TRAY));
     dk_edge_put(sf, all, s_tray_x, y, LS_EDGE_L, R_SHADOW);
     dk_edge_put(sf, all, s_cols - 1, y, LS_EDGE_R, R_HILITE);
     int tx = s_tray_x + 1;
@@ -1974,11 +1989,58 @@ static bool covered(int zi)
     return false;
 }
 
+static void draw_pairing(tui_surface *sf, uint32_t passkey)
+{
+    const tui_rect screen = tui_surface_rect(sf);
+    const int width = sf->w < 46 ? sf->w : 46;
+    const tui_rect box = tui_rect_make((sf->w - width) / 2, (sf->h - 20) / 2, width, 20);
+    char code[7];
+    snprintf(code, sizeof(code), "%06u", (unsigned)passkey);
+
+    tui_frame_begin(sf);
+    tui_fill(sf, screen, ' ', TUI_DEFAULT_ATTR);
+    ls_panel_box(sf, box, "BLUETOOTH KEYBOARD", TUI_CYAN);
+    tui_put_str(sf, box, box.x + (box.w - 19) / 2, box.y + 2,
+                ".-[::]::::[::]:::-.", dk_attr(R_MESH));
+    const tui_rect glass = ls_dui_glass(sf, tui_rect_make(box.x + 2, box.y + 4, box.w - 4, 7));
+    const int digit_width = glass.w >= 37 ? 5 : 4;
+    const int start = glass.x + (glass.w - (6 * digit_width + 7)) / 2;
+    const uint8_t lit = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK);
+    for (int i = 0; i < 6; i++)
+        ls_dui_seg(sf, glass, start + i * (digit_width + 1) + (i >= 3 ? 2 : 0),
+                   glass.y, digit_width, 5, code[i], lit, 0);
+    tui_put_str(sf, box, box.x + (box.w - 25) / 2, box.y + 12,
+                "Type this on the keyboard", TUI_DEFAULT_ATTR);
+    tui_put_str(sf, box, box.x + (box.w - 16) / 2, box.y + 13,
+                "then press Enter", TUI_DEFAULT_ATTR);
+    s_pairing_cancel = tui_rect_make(box.x + 2, box.y + 15, box.w - 4, 4);
+    const ls_btn_t cancel = {.label = "CANCEL [C]"};
+    const uint8_t hue = TUI_CYAN;
+    const bool compact = ls_tui_compact();
+    ls_tui_set_compact(false);
+    ls_btn_bar_grid_slot(sf, s_pairing_cancel, &cancel, 1, 0, LS_BTN_SLOT_SCREEN, 1, &hue);
+    ls_tui_set_compact(compact);
+}
+
 void ls_desk_draw(tui_surface *sf)
 {
     if (!sf) return;
+    ls_tui_pointer_overlay(-1, -1);
     apply_console();
+    dk_keyboard_poll(s_on && !ls_tui_locked());
     if (!s_on || ls_tui_locked()) { ls_tui_router_draw(sf); return; }
+    uint32_t passkey;
+    const uint32_t pairing = hid_pairing_passkey ? hid_pairing_passkey(&passkey) : 0;
+    if (pairing) {
+        if (s_pairing_op != pairing) {
+            cancel_client_finger();
+            s_drag = DRAG_NONE;
+        }
+        s_pairing_op = pairing;
+        draw_pairing(sf, passkey);
+        return;
+    }
+    s_pairing_op = 0;
     {   /* a switch an app asked for (STORE's card): here it is that app's window */
         const int later = ls_tui_screen_take_later();
         for (int i = 0; later >= 0 && i < ls_app_count(); i++) {
@@ -1993,6 +2055,11 @@ void ls_desk_draw(tui_surface *sf)
         if (ls_desk_res_get(&c, &r) && (c != sf->w || r != sf->h) && ls_rterm_request_grid) ls_rterm_request_grid(c, r);
     }
     if (sf->w != s_cols || sf->h != s_rows) relayout(sf->w, sf->h);
+    if (s_pointer_until && esp_timer_get_time() >= s_pointer_until && s_drag == DRAG_NONE) {
+        s_pointer_until = 0;
+        s_ptr_col = s_ptr_row = s_icon_hover = -1;
+        s_hover_win = -1;
+    }
     palette_follow();
     dk_roles_sync();
     poll_finger();
@@ -2021,7 +2088,7 @@ void ls_desk_draw(tui_surface *sf)
         s_lat_last = p50;
     }
 
-    const bool small = sf->w < DESK_MIN_COLS || sf->h < DESK_MIN_ROWS;
+    const bool small = small_desk(sf->w, sf->h);
     if ((s_full || small) && front && front->kind == DK_APP) {
         /* The app gets every cell, as it would without the desk. */
         dk_compat_select(front);
@@ -2064,7 +2131,7 @@ void ls_desk_draw(tui_surface *sf)
     }
     t1 = dc_now(); dc_add(DC_BACK, t1 - t0 - front_us); dc_add(DC_FRONT, front_us); t0 = t1;
     tui_rect keep = tui_rect_make(0, 0, 0, 0);
-    if (front && front->kind == DK_APP) dk_win_rects(front, NULL, &keep);
+    if (front && (front->kind == DK_APP || front->shell == DK_SHELL_PHONE)) dk_win_rects(front, NULL, &keep);
     dk_wall_after_windows(sf, tui_rect_make(0, 0, s_cols, s_rows - 1), keep);
     t1 = dc_now(); dc_add(DC_AFTER, t1 - t0); t0 = t1;
     if (s_drag == DRAG_MOVE && s_drag_moved && !dk_prefs()->live_drag)
@@ -2092,9 +2159,11 @@ void ls_desk_draw(tui_surface *sf)
     dimmed(sf);
     dk_menu_draw(sf);
     draw_switcher(sf);
-    draw_tip(sf);
+    if (!s_touch_layout) draw_tip(sf);
     viewer_watch();
     if (dk_anim_splash_on()) dk_anim_draw(sf);
+    else if (s_touch_layout && (s_pointer_until > now || (s_pointer_until && s_drag != DRAG_NONE)))
+        ls_tui_pointer_overlay(s_ptr_col, s_ptr_row);
     dc_add(DC_REST, dc_now() - t0);
     if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),sf->w>6?sf->w-6:0,0,"MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));
 }
@@ -2147,7 +2216,7 @@ static void hover_at(int col, int row)
     if (f) {
         tui_rect o;
         dk_win_rects(f, &o, NULL);
-        if (row == o.y) {
+        if (row >= o.y && row < o.y + title_height()) {
             key = title_key_at(f, o, col);
             if (key) win = f->id;
         }
@@ -2394,13 +2463,13 @@ static tui_rect band_rect(void)
     return tui_rect_make(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
-static void title_press(dk_win_t *w, tui_rect o, int col, bool dbl)
+static void title_press(dk_win_t *w, tui_rect o, int col, int row, bool dbl)
 {
     int kmin, kmax, kclose;
     title_keys(w, o, &kmin, &kmax, &kclose);
-    if (col >= o.x && col <= o.x + 2) {
+    if (col >= o.x && col < o.x + title_key_width()) {
         if (dbl) ls_desk_close(w->id);
-        else dk_menu_open(M_WINDOW, w->id, o.x, o.y + 1);
+        else dk_menu_open(M_WINDOW, w->id, o.x, o.y + title_height());
         return;
     }
     const int key = title_key_at(w, o, col);
@@ -2417,7 +2486,7 @@ static void title_press(dk_win_t *w, tui_rect o, int col, bool dbl)
     s_drag = DRAG_MOVE;
     s_drag_win = w->id;
     s_drag_dx = col - o.x;
-    s_drag_dy = 0;
+    s_drag_dy = row - o.y;
     s_outline = o;
 }
 
@@ -2434,7 +2503,10 @@ static void tray_click(int item, int button)
     case TR_LINK: if (button == LS_IBTN_RIGHT) dk_cpl_open(DK_CPL_NETWORK); break;
     case TR_RX:    dk_menu_open(M_RX, 0, x, y); break;
     case TR_MESH:  dk_menu_open(M_MESH, 0, x, y); break;
-    case TR_BT:    dk_menu_open(M_BT, 0, x, y); break;
+    case TR_BT:
+        if (s_touch_layout && button == LS_IBTN_LEFT) dk_keyboard_open(true);
+        else dk_menu_open(M_BT, 0, x, y);
+        break;
     case TR_GPS:   dk_menu_open(M_GPS, 0, x, y); break;
     default: break;
     }
@@ -2461,7 +2533,7 @@ static void client_finger(const ls_input_ev_t *ev, bool down)
 {
     dk_win_t *w = dk_win(s_drag_win);
     if (!w || w->kind != DK_APP || w != dk_front_win()) return;
-    if (s_full || s_cols < DESK_MIN_COLS || s_rows < DESK_MIN_ROWS) {
+    if (s_full || small_desk(s_cols, s_rows)) {
         ls_tui_touch_client(ev->col, ev->row, ev->px, ev->py, down);
         return;
     }
@@ -2593,6 +2665,8 @@ static bool desk_pointer(const ls_input_ev_t *ev)
                     for (int i = 0; i < dk_items_count() && i < 32; i++) if (m & icon_bit(i)) dk_items_dropped(i);
                 }
             }
+            if (!s_drag_moved && s_touch_layout && ev->source == LS_ISRC_TOUCH && s_drag_icon >= 0)
+                dk_items_open(s_drag_icon);
             s_drag_icon = -1;
             s_drag_moved = false;
             return true;
@@ -2616,7 +2690,7 @@ static bool desk_pointer(const ls_input_ev_t *ev)
         } else if (drag == DRAG_KEY && w) {
             tui_rect o;
             dk_win_rects(w, &o, NULL);
-            const int at = row != o.y ? 0 : title_key_at(w, o, col);
+            const int at = row < o.y || row >= o.y + title_height() ? 0 : title_key_at(w, o, col);
             if (at == s_drag_key) {
                 dk_anim_key(w->id, at);
                 if (at == KEY_CLOSE) ls_desk_close(w->id);
@@ -2660,6 +2734,7 @@ static bool desk_pointer(const ls_input_ev_t *ev)
                      ((ev->clicks >= 2 && dbl_us >= 400000) ||
                       (col == s_last_down_col && row == s_last_down_row && s_last_down_us >= 0 && now - s_last_down_us < dbl_us));
     s_click_dbl = dbl;
+    s_click_touch = ev->source == LS_ISRC_TOUCH;
     s_last_down_us = dbl ? -1 : now;
     s_last_down_col = col;
     s_last_down_row = row;
@@ -2669,11 +2744,12 @@ static bool desk_pointer(const ls_input_ev_t *ev)
 
     /* The taskbar's Start closes its own menu; any other press outside a
        menu closes it and does nothing else. */
-    if (row == bar && col < TB_START_W && ev->button == LS_IBTN_LEFT) { s_pressed_start = true; toggle_start(); return true; }
+    const bool taskbar = row == bar || (s_touch_layout && row == bar - 1);
+    if (taskbar && col < TB_START_W && ev->button == LS_IBTN_LEFT) { s_pressed_start = true; toggle_start(); return true; }
     if (dk_menu_depth()) return dk_menu_pointer(ev);
 
-    if (row == bar && col >= s_tray_x) { tray_click(tray_hit(col), ev->button); return true; }
-    if (row == bar) {
+    if (taskbar && col >= s_tray_x) { tray_click(tray_hit(col), ev->button); return true; }
+    if (taskbar) {
         const int id = task_hit(col);
         dk_win_t *w = dk_win(id);
         if (!w) {
@@ -2704,7 +2780,7 @@ static bool desk_pointer(const ls_input_ev_t *ev)
         }
         if (ev->button != LS_IBTN_LEFT) return true;
         if (ic < 0 && dk_gadgets_click(col, row)) { s_icon_sel = -1; return true; }
-        if (ic >= 0 && dbl) dk_items_open(ic);
+        if (ic >= 0 && dbl && !(s_touch_layout && ev->source == LS_ISRC_TOUCH)) dk_items_open(ic);
         else if (ic >= 0 && (ev->mods & LS_IMOD_CTRL)) {
             /* Ctrl+click: this one joins the selection, or leaves it */
             uint32_t m = icon_mask() ^ icon_bit(ic);
@@ -2762,7 +2838,7 @@ static bool desk_pointer(const ls_input_ev_t *ev)
         return true;
     }
     if (ev->button != LS_IBTN_LEFT) return true;
-    if (row == o.y) { title_press(w, o, col, dbl); return true; }
+    if (row < o.y + title_height()) { title_press(w, o, col, row, dbl); return true; }
     /* No edge or corner drags a size: the grip on the corner cell steps the
        presets (Small, Medium, Large), and nothing else does anything. */
     if (on_grip(w, o, col, row)) { set_size(w, size_next(w)); return true; }
@@ -2793,8 +2869,85 @@ static bool desk_pointer(const ls_input_ev_t *ev)
 
 bool ls_desk_active(void) { return s_on; }
 
+static bool s_node_mouse_trace;
+static struct {
+    int x, y, col, row, cw, ch;
+    uint8_t buttons;
+    uint32_t left_at;
+    int left_col, left_row;
+    bool left_pending;
+} s_node_mouse;
+
+static bool desk_node_mouse(const ls_input_ev_t *report)
+{
+    if (report->button || !s_on || ls_tui_locked()) {
+        if (s_node_mouse.buttons && s_on && !ls_tui_locked()) {
+            const ls_input_ev_t cancel = {.source = LS_ISRC_BLE, .kind = LS_IEV_RELEASE_ALL};
+            ls_desk_input(&cancel);
+        }
+        s_node_mouse.buttons = 0;
+        s_node_mouse.left_pending = false;
+        return true;
+    }
+    int cw, ch;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    if (cw <= 0 || ch <= 0 || s_cols <= 0 || s_rows <= 0) return true;
+
+    /* Keep fractional-cell movement even when the normal cursor hides. */
+    if (cw != s_node_mouse.cw || ch != s_node_mouse.ch ||
+        (s_ptr_col >= 0 && (s_ptr_col != s_node_mouse.col || s_ptr_row != s_node_mouse.row))) {
+        s_node_mouse.x = (s_ptr_col >= 0 ? s_ptr_col : s_cols / 2) * cw + cw / 2;
+        s_node_mouse.y = (s_ptr_row >= 0 ? s_ptr_row : s_rows / 2) * ch + ch / 2;
+        s_node_mouse.cw = cw;
+        s_node_mouse.ch = ch;
+    }
+    const int x = s_node_mouse.x + report->axes[0], y = s_node_mouse.y + report->axes[1];
+    const int w = s_cols * cw, h = s_rows * ch;
+    s_node_mouse.x = x < 0 ? 0 : x >= w ? w - 1 : x;
+    s_node_mouse.y = y < 0 ? 0 : y >= h ? h - 1 : y;
+    s_node_mouse.col = s_node_mouse.x / cw;
+    s_node_mouse.row = s_node_mouse.y / ch;
+    const uint8_t buttons = (report->buttons & 1) | ((report->buttons & 2) << 1);
+    ls_input_ev_t event = {
+        .kind = LS_IEV_PTR_MOVE, .source = LS_ISRC_BLE, .buttons = s_node_mouse.buttons,
+        .col = s_node_mouse.col, .row = s_node_mouse.row,
+        .px = s_node_mouse.x, .py = s_node_mouse.y,
+    };
+    if (report->axes[0] || report->axes[1]) ls_desk_input(&event);
+    for (int b = LS_IBTN_LEFT; b <= LS_IBTN_RIGHT; b++) {
+        const uint8_t bit = 1u << b;
+        if (!((buttons ^ event.buttons) & bit)) continue;
+        event.buttons ^= bit;
+        event.button = b;
+        event.kind = buttons & bit ? LS_IEV_PTR_DOWN : LS_IEV_PTR_UP;
+        event.clicks = 1;
+        if (b == LS_IBTN_LEFT && event.kind == LS_IEV_PTR_DOWN) {
+            if (s_node_mouse.left_pending && report->seq - s_node_mouse.left_at <= (uint32_t)dk_shell_dbl_ms() &&
+                s_node_mouse.left_col == event.col && s_node_mouse.left_row == event.row)
+                event.clicks = 2;
+            s_node_mouse.left_pending = event.clicks == 1;
+            s_node_mouse.left_at = report->seq;
+            s_node_mouse.left_col = event.col;
+            s_node_mouse.left_row = event.row;
+        }
+        ls_desk_input(&event);
+    }
+    s_node_mouse.buttons = buttons;
+    if (report->wheel) {
+        event.kind = LS_IEV_WHEEL;
+        event.wheel = report->wheel;
+        ls_desk_input(&event);
+    }
+    if (__atomic_load_n(&s_node_mouse_trace, __ATOMIC_RELAXED))
+        printf("desk mouse node=%lu at=%llu col=%d row=%d dx=%d dy=%d buttons=%u wheel=%d\n",
+               (unsigned long)report->seq, (unsigned long long)(esp_timer_get_time() / 1000),
+               event.col, event.row, report->axes[0], report->axes[1], (unsigned)report->buttons, report->wheel);
+    return true;
+}
+
 bool ls_desk_input(const ls_input_ev_t *ev)
 {
+    if (ev && ev->kind == LS_IEV_NODE_MOUSE) return desk_node_mouse(ev);
     if (!s_on || !ev) return false;
     if (ls_tui_locked()) {
         if (!s_native_locked) native_life(dk_front_win(), false);
@@ -2813,23 +2966,37 @@ bool ls_desk_input(const ls_input_ev_t *ev)
         }
     }
     if (ev->kind == LS_IEV_RELEASE_ALL) {
+        s_node_mouse.buttons = 0;
+        s_node_mouse.left_pending = false;
         ls_tui_touch_client_clear();
         s_drag = DRAG_NONE;
         s_pressed_start = false;
+        return true;
+    }
+    if (s_pairing_op) {
+        const bool key = ev->kind == LS_IEV_KEY_DOWN &&
+                         (ev->key == LS_TK_ESC || ev->ch == 'c' || ev->ch == 'C');
+        const bool tap = ev->kind == LS_IEV_PTR_UP && ev->button == LS_IBTN_LEFT &&
+                         tui_rect_contains(s_pairing_cancel, ev->col, ev->row);
+        if ((key || tap) && hid_cancel) hid_cancel(s_pairing_op);
         return true;
     }
     if (dk_anim_splash_on() && (ev->kind == LS_IEV_KEY_DOWN || ev->kind == LS_IEV_PTR_DOWN)) {
         dk_anim_splash_end();                     /* the welcome gets out of the way */
         return true;
     }
-    if (ev->kind == LS_IEV_PTR_MOVE || ev->kind == LS_IEV_PTR_DOWN) hover_at(ev->col, ev->row);
+    if (ev->kind >= LS_IEV_PTR_MOVE && ev->kind <= LS_IEV_WHEEL) {
+        if (s_touch_layout)
+            s_pointer_until = ev->source == LS_ISRC_TOUCH ? 0 : esp_timer_get_time() + 3000000;
+        if (ev->kind == LS_IEV_PTR_MOVE || ev->kind == LS_IEV_PTR_DOWN) hover_at(ev->col, ev->row);
+    }
     const dk_win_t *sd = dk_win_shell(DK_SHELL_SHUTDOWN);
     if (sd && ev->kind == LS_IEV_PTR_DOWN) {
         tui_rect o;
         dk_win_rects(sd, &o, NULL);
         if (!tui_rect_contains(o, ev->col, ev->row)) return true;     /* modal: the rest is dimmed */
     }
-    const bool small = s_cols < DESK_MIN_COLS || s_rows < DESK_MIN_ROWS;
+    const bool small = small_desk(s_cols, s_rows);
     dk_win_t *front = dk_front_win();
     if (front && !dk_menu_depth()) native_input(front, ev);
     if ((s_full || small) && front && front->kind == DK_APP) {
@@ -2895,7 +3062,8 @@ static bool hook_key(ls_tk_t k, char ch)
 static bool hook_touch(int col, int row)
 {
     if (!s_on || ls_tui_locked()) return ls_tui_router_touch_direct(col, row);
-    ls_input_ev_t e = {.kind = LS_IEV_PTR_DOWN, .source = LS_ISRC_TERM, .button = LS_IBTN_LEFT,
+    if (s_touch_layout && (s_synth_down || s_swipe_win >= 0)) return true; /* this gesture already started a drag */
+    ls_input_ev_t e = {.kind = LS_IEV_PTR_DOWN, .source = s_touch_layout ? LS_ISRC_TOUCH : LS_ISRC_TERM, .button = LS_IBTN_LEFT,
                        .buttons = 1, .clicks = 1, .col = (int16_t)col, .row = (int16_t)row};
     ls_desk_input(&e);
     e.kind = LS_IEV_PTR_UP;
@@ -2907,16 +3075,50 @@ static bool hook_touch(int col, int row)
 /* Poll the original grid finger, never the app's translated finger. Feeding
    client coordinates back here subtracts the window origin on every draw.
    A press that moved is a drag; one that did not becomes a tap by itself. */
+static bool start_scroll(int col, int row, int y)
+{
+    dk_win_t *w = dk_front_win();
+    if (!w || w->kind != DK_SHELL || dk_menu_depth() || win_at(col, row) != w) return false;
+    tui_rect c;
+    dk_win_rects(w, NULL, &c);
+    const bool list = w->shell == DK_SHELL_CPL ? dk_cpl_swipe(col, row) :
+                      w->shell == DK_SHELL_DISPLAY ? dk_sheet_swipe(col, row) :
+                      w->shell == DK_SHELL_KEYBOARD ? dk_keyboard_swipe(c, col, row) :
+                      dk_dialogs_swipe(w, c, col, row);
+    if (!list) return false;
+    s_swipe_win = w->id;
+    s_swipe_y = y;
+    return true;
+}
+
+static void scroll_finger(int y)
+{
+    dk_win_t *w = dk_win(s_swipe_win);
+    if (!w) return;
+    const int rows = (s_swipe_y - y) / 26;
+    s_swipe_y -= rows * 26;
+    if (w->shell == DK_SHELL_DISPLAY) dk_sheet_scroll(rows);
+    else for (int i = 0; i < abs(rows); i++)
+        dk_shell_key(w, rows > 0 ? LS_TK_WHEEL_DOWN : LS_TK_WHEEL_UP, 0);
+}
+
 static void poll_finger(void)
 {
     if (!s_attached) return;
     int sc, sr, c, r;
     const bool held = ls_tui_touch_input_held(&sc, &sr, &c, &r);
-    ls_input_ev_t e = {.source = LS_ISRC_TERM, .button = LS_IBTN_LEFT, .clicks = 1};
+    ls_input_ev_t e = {.source = s_touch_layout ? LS_ISRC_TOUCH : LS_ISRC_TERM, .button = LS_IBTN_LEFT, .clicks = 1};
     if (held) {
-        if (!s_synth_down && (c != sc || r != sr)) {
-            int x0=0,y0=0;
-            ls_tui_touch_input_px(NULL,NULL,&x0,&y0,NULL);
+        int x = 0, y = 0, x0 = 0, y0 = 0;
+        ls_tui_touch_input_px(&x, &y, &x0, &y0, NULL);
+        /* Match the glass tap slop before treating a short movement as a drag. */
+        const bool moved = s_touch_layout ? abs(x - x0) > 32 || abs(y - y0) > 32 : c != sc || r != sr;
+        if (s_swipe_win >= 0 || (s_touch_layout && !s_synth_down && moved &&
+                                abs(y - y0) > abs(x - x0) && start_scroll(sc, sr, y0))) {
+            scroll_finger(y);
+            return;
+        }
+        if (!s_synth_down && moved) {
             e.px=(int16_t)x0; e.py=(int16_t)y0;
             e.kind = LS_IEV_PTR_DOWN; e.buttons = 1; e.col = (int16_t)sc; e.row = (int16_t)sr;
             ls_desk_input(&e);
@@ -2924,14 +3126,14 @@ static void poll_finger(void)
             s_synth_col = sc; s_synth_row = sr;
         }
         if (s_synth_down) {
-            int x=0,y=0;
-            ls_tui_touch_input_px(&x,&y,NULL,NULL,NULL);
             e.px=(int16_t)x; e.py=(int16_t)y;
             e.kind = LS_IEV_PTR_MOVE; e.buttons = 1; e.col = (int16_t)c; e.row = (int16_t)r;
             ls_desk_input(&e);
             s_synth_col = c; s_synth_row = r;
             s_synth_px = x; s_synth_py = y;
         }
+    } else if (s_swipe_win >= 0) {
+        s_swipe_win = -1;
     } else if (s_synth_down) {
         e.px=(int16_t)s_synth_px; e.py=(int16_t)s_synth_py;
         e.kind = LS_IEV_PTR_UP; e.buttons = 0; e.col = (int16_t)s_synth_col; e.row = (int16_t)s_synth_row;
@@ -2944,6 +3146,7 @@ void ls_desk_attach(bool on)
 {
     s_attached = on;
     s_synth_down = false;
+    s_swipe_win = -1;
     if (on) ls_tui_router_set_hooks(hook_key, hook_touch);
     else ls_tui_router_set_hooks(NULL, NULL);
 }
@@ -3107,6 +3310,13 @@ static void apply_console(void)
 
 int ls_desk_console(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "mouse")) {
+        if (argc == 3)
+            __atomic_store_n(&s_node_mouse_trace, !strcmp(argv[2], "trace"), __ATOMIC_RELAXED);
+        printf("desk mouse at=%llu trace=%s\n", (unsigned long long)(esp_timer_get_time() / 1000),
+               __atomic_load_n(&s_node_mouse_trace, __ATOMIC_RELAXED) ? "on" : "off");
+        return 0;
+    }
     if (argc < 2) {
         printf("desk: %s, theme %s, %d window%s, %d PSRAM block%s\n", s_on ? "on" : "off",
                ls_desk_theme_name(ls_desk_theme()), s_nz, s_nz == 1 ? "" : "s",

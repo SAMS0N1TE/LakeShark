@@ -29,9 +29,7 @@ bool ls_scr_subghz_listen(uint32_t hz, const char *mode);
 
 static bool open_app(const char *id)
 {
-    for (int i = 0; i < ls_app_count(); i++)
-        if (!strcmp(ls_app_at(i)->id, id)) { ls_app_open(i); return true; }
-    return false;
+    return ls_app_open_id(id);
 }
 
 static const char *app_name(const char *id)

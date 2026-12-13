@@ -113,6 +113,7 @@ struct ls_opt_ctx_s {
        Inherited by submenus. Zero preserves per-frame refresh for other apps. */
     unsigned refresh_ms;
     bool covers_screen;
+    bool fixed_rows;       /* use standard-height filled rows in short lists */
     /* Optional adaptive instrument header, inherited by submenus. */
     void (*draw_header)(tui_surface *, tui_rect);
     /* Optional picker context art, inherited by submenus. */

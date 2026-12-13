@@ -366,7 +366,9 @@ static ls_act_status_t a_fm_freq_hz(const ls_args_t *in, ls_val_t *out)
     const int32_t hz = in->v[0].i;
     if (hz < (int32_t)fm_floor_hz() || hz > 1766000000) return LS_ACT_BADARG;
     scan_engine_stop();
-    lakeshark_fm_set_freq((uint32_t)hz);
+    /* A refused tune (a lock elsewhere, AIS's fixed centre) is a failure:
+       answered OK, FREQS went on to lock the carrier it had not reached. */
+    if (!lakeshark_fm_set_freq((uint32_t)hz)) return LS_ACT_FAILED;
     out->kind = LS_VAL_INT;
     out->i = hz;
     return LS_ACT_OK;

@@ -19,7 +19,7 @@
      The client is asked its window size (telnet NAWS, else where the
      cursor stops); one smaller than the grid, a phone's, gets the part
      that fits and a bar under it to move about (ls_vt_screen_view).
-   - Web: 'term web on' serves a page on port 80 (web/screen.html) that
+   - Web: 'term web on' serves web/screen.html (port 8081 on Nano, 80 otherwise) that
      shows the screen in a phone's or a PC's browser and sends taps and
      keys back, over a WebSocket carrying the USB screen's own frames and
      words ('term web ack z', 'term ack', 'term in <hex>'). The same
@@ -100,7 +100,7 @@ typedef struct {
     bool web_on;                /* the web screen is switched on */
     bool web_client;            /* a browser is watching it */
     uint32_t web_ip;            /* that browser's address, network byte order */
-    int web_port;
+    int web_port;               /* 0 when the firmware has no browser screen */
     bool web_named;             /* answering as LS_RTERM_WEB_NAME.local */
     char pass[24];
     /* SSH, ls_rterm_ssh.c */
@@ -117,6 +117,7 @@ bool ls_rterm_net_set(bool on);             /* on makes a password when there is
 bool ls_rterm_password_set(const char *p);  /* 6-23 characters; NULL makes a fresh one */
 void ls_rterm_kick(void);                   /* drop the connected clients, telnet and SSH */
 bool ls_rterm_web_set(bool on);             /* the web screen; on makes a password when there is none */
+bool ls_rterm_phone_url(char *url, size_t cap);  /* current web screen on the board network */
 void ls_rterm_web_kick(void);               /* drop the browsers signed in to it */
 
 /* SSH. Encrypted, and a client with a key on the list needs no password:

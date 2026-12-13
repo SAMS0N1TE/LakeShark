@@ -26,6 +26,7 @@
 #include "../../ls_compass_live.h"
 #include "../../ls_df.h"
 #include "../../ls_df_fit.h"
+#include "../../ls_bearing.h"
 #include "../../ls_df_sources.h"
 #include "../../ls_field.h"
 #include "../../ls_fox.h"
@@ -56,7 +57,20 @@
 #define AGE_US (45 * 1000000LL)          /* a turn older than this is another place */
 #define HHIST 48
 
-EXT_RAM_BSS_ATTR static ls_df_sweep_t s_sw;
+/* The turn is the shared bearing map's (ls_bearing.h): a level goes in only
+   under a heading the board can trust, not while walking unless asked, and
+   not while held. */
+EXT_RAM_BSS_ATTR static ls_brg_map_t s_bm;
+#define s_sw (s_bm.sw)
+EXT_RAM_BSS_ATTR static ls_brg_live_t s_live;
+static uint16_t s_gest_seen[2];
+/* MOTION options, kept as how each differs from its default so a zeroed
+   boot reads the defaults: walking kept out, face down holds, a shake does
+   not, the bubble on. */
+enum { MO_WEIGH = 1, MO_FLIP = 2, MO_SHAKE = 4, MO_BUBBLE = 8 };
+#define MO_DEFAULT (MO_WEIGH | MO_FLIP | MO_BUBBLE)
+static unsigned s_mo_flip;
+static bool mo(unsigned bit) { return ((MO_DEFAULT ^ s_mo_flip) & bit) != 0; }
 static ls_df_fit_t s_fit;
 static ls_df_estimate_t s_est;
 static ls_dfs_t s_src = SIM_SOURCE;
@@ -71,7 +85,7 @@ static int64_t s_say_us;
 static ls_fresh_t s_kept, s_heard;
 static uint32_t s_reads;
 static tui_rect s_scope;
-static char s_hint[96] = "R RADIO  T TUNE  K TAKE  M MAP  O OPTIONS";
+static char s_hint[96] = "R RADIO  T TUNE  K TAKE  H HOLD  M MAP  O OPTIONS";
 EXT_RAM_BSS_ATTR static struct { int64_t us; float h; } s_hh[HHIST];
 static int s_hh_n, s_hh_at;
 
@@ -102,18 +116,36 @@ static float heading_at(int64_t us)
         const int64_t d = s_hh[i].us > us ? s_hh[i].us - us : us - s_hh[i].us;
         if (d < gap) { gap = d; best = s_hh[i].h; }
     }
-    return best;
+    /* No trusted heading within half a second of the read: none. */
+    return s_hh_n && gap > 500000 ? NAN : best;
 }
 
 static void read_heading(int64_t now)
 {
+    /* The heading as the bearing map judges it. One it cannot use (tilted,
+       uncalibrated, a bent field) is none: before, the last good one stayed
+       and every level after it was filed under where the board had been. */
+    ls_brg_live(&s_live);
+    if (ls_brg_gesture(&s_live, s_gest_seen, mo(MO_FLIP), mo(MO_SHAKE))) {
+        ls_brg_hold(&s_bm, !s_bm.frozen);
+        say(s_bm.frozen ? "Turn HELD: face down or H again to go on" : "Turn going on");
+    }
+    if (!LS_BRG_HEAD_USABLE(s_live.head.state) || !isfinite(s_live.head.deg)) { s_heading = NAN; return; }
     ls_compass_reading_t r;
     ls_compass_live(&r);
-    if (!r.valid || r.low_confidence) return;
     s_true = r.true_valid;
-    const float h = r.true_valid ? r.true_deg : r.magnetic;
+    const float h = s_live.head.deg;
     s_heading = isfinite(s_heading) ? ls_compass_ease(s_heading, h, 0.5f) : h;
     heading_note(now, s_heading);
+}
+
+/* One level into the turn, under heading h. */
+static void file(float h, float level, int64_t us)
+{
+    ls_brg_head_t head = s_live.head;
+    head.deg = h;
+    if (!isfinite(h)) head.state = LS_BRG_HEAD_NONE;
+    (void)ls_brg_add(&s_bm, &head, s_live.motion, mo(MO_WEIGH), level, us);
 }
 
 /* --------------------------------------------------------------- source -- */
@@ -135,7 +167,7 @@ static void listen(void)
     s_on = true;
 }
 
-static void forget_turn(void) { ls_df_clear(&s_sw); memset(&s_fit, 0, sizeof(s_fit)); memset(&s_est, 0, sizeof(s_est)); }
+static void forget_turn(void) { ls_brg_clear(&s_bm); ls_brg_hold(&s_bm, false); memset(&s_fit, 0, sizeof(s_fit)); memset(&s_est, 0, sizeof(s_est)); }
 
 static void radio_done(ls_rsel_radio_t r)
 {
@@ -223,6 +255,15 @@ static void act_sim(const ls_opt_t *o)
 static void show_sim(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", ls_rfsim_mode() == LS_RFSIM_OFF ? "off" : ls_rfsim_mode() == LS_RFSIM_WALK ? "walking" : "standing"); }
 static void show_file(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", ls_fox_file()[0] ? ls_fox_file() : "none yet"); }
 
+static int get_mo(const ls_opt_t *o) { return mo((unsigned)o->arg); }
+static void set_mo(const ls_opt_t *o, int v) { if (mo((unsigned)o->arg) != !!v) s_mo_flip ^= (unsigned)o->arg; }
+static const ls_opt_t O_MOTION[] = {
+    { .label = "SKIP WHILE WALKING", .kind = LS_OPT_TOGGLE, .arg = MO_WEIGH, .get = get_mo, .set = set_mo },
+    { .label = "HOLD ON FACE DOWN", .kind = LS_OPT_TOGGLE, .arg = MO_FLIP, .get = get_mo, .set = set_mo },
+    { .label = "HOLD ON SHAKE", .kind = LS_OPT_TOGGLE, .arg = MO_SHAKE, .get = get_mo, .set = set_mo },
+    { .label = "LEVEL BUBBLE", .kind = LS_OPT_TOGGLE, .arg = MO_BUBBLE, .get = get_mo, .set = set_mo },
+};
+static const ls_opt_ctx_t C_MOTION = { .name = "MOTION", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_MOTION) };
 static const ls_opt_t O_TURN[] = {
     { .label = "AIM BY", .kind = LS_OPT_CYCLE, .names = METHODS, .n = 3, .get = get_method, .set = set_method, .step = 1 },
     { .label = "FORGET THIS TURN", .kind = LS_OPT_ACTION, .act = act_forget },
@@ -240,6 +281,7 @@ static const ls_opt_ctx_t C_HUNT = { .name = "HUNT", .job = -1, .radio = LS_RSEL
 static const ls_opt_t O_ROOT[] = {
     { .label = "TURN", .kind = LS_OPT_MENU, .sub = &C_TURN },
     { .label = "HUNT", .kind = LS_OPT_MENU, .sub = &C_HUNT },
+    { .label = "MOTION", .kind = LS_OPT_MENU, .sub = &C_MOTION },
 };
 static const ls_opt_ctx_t C_ROOT = { .name = "FOX HUNT", .back_to_screen = true, .preview = options_preview, .job = -1,
                                      .radio = LS_RSEL_NONE, LS_OPT_ROWS(O_ROOT) };
@@ -260,7 +302,7 @@ static void feed(int64_t now)
         }
         s_level = ls_rfsim_fox_level(lat, lon, s_heading, now);
         s_level_us = now; s_reads++;
-        ls_df_add(&s_sw, s_heading, s_level, now);
+        file(s_heading, s_level, now);
         return;
     }
     ls_dfs_poll_slot(0, &s_st);
@@ -270,15 +312,14 @@ static void feed(int64_t now)
     const int n = ls_dfs_take(rd, 32);
     for (int i = 0; i < n; i++) {
         if (rd[i].slot != 0 || !isfinite(rd[i].level)) continue;
-        const float h = heading_at(rd[i].us);
-        if (isfinite(h)) ls_df_add(&s_sw, h, rd[i].level, rd[i].us);
+        file(isfinite(s_heading) ? heading_at(rd[i].us) : NAN, rd[i].level, rd[i].us);
         s_level = rd[i].level; s_level_us = rd[i].us; s_reads++;
     }
 }
 
 static void estimate(int64_t now)
 {
-    ls_df_age(&s_sw, now, AGE_US);
+    if (!s_bm.frozen) ls_df_age(&s_sw, now, AGE_US);     /* held: nothing ages */
     const ls_df_method_t m = (ls_df_method_t)s_method;
     if (!ls_df_fit(&s_sw, m == LS_DF_PEAK ? LS_DF_FIT : m, NULL, &s_fit)) memset(&s_fit, 0, sizeof(s_fit));
     if (!ls_df_estimate(&s_sw, m == LS_DF_FIT ? LS_DF_PEAK : m, &s_est)) memset(&s_est, 0, sizeof(s_est));
@@ -306,7 +347,12 @@ static void header(tui_surface *sf, tui_rect a, const ls_fox_hunt_t *h)
     double lat, lon; uint16_t fl;
     const bool where = ls_rf_where(&lat, &lon, &fl, NULL);
     x = ls_radio_chip(sf, a, x, a.y + 1, !where ? "NO FIX" : fl & LS_RF_WHERE_SIM ? "SIM POS" : "GPS FIX", true, where ? TUI_GREEN : TUI_YELLOW);
-    x = ls_radio_chip(sf, a, x, a.y + 1, s_true ? "TRUE N" : "MAG N", isfinite(s_heading), TUI_CYAN);
+    /* The heading's state: what is wrong with it, in the colour of how bad. */
+    const ls_brg_head_t *hd = &s_live.head;
+    if (hd->state == LS_BRG_HEAD_OK) x = ls_radio_chip(sf, a, x, a.y + 1, s_true ? "TRUE N" : "MAG N", true, TUI_CYAN);
+    else x = ls_radio_chip(sf, a, x, a.y + 1, hd->why && hd->why[0] ? hd->why : "NO HEADING", true,
+                           hd->state == LS_BRG_HEAD_SIM ? TUI_MAGENTA : LS_BRG_HEAD_USABLE(hd->state) ? TUI_YELLOW : TUI_RED);
+    if (s_bm.frozen) x = ls_radio_chip(sf, a, x, a.y + 1, "HELD", true, TUI_MAGENTA);
     char t[24];
     snprintf(t, sizeof(t), "%d BRG", h->n);
     ls_radio_chip(sf, a, x, a.y + 1, t, h->n > 0, TUI_YELLOW);
@@ -402,7 +448,19 @@ static void scope_body(tui_surface *sf, tui_rect a)
     /* Where the board points: moves only with the compass. */
     if (isfinite(s_heading)) {
         int x, y; polar(cx, cy, R * 0.92f, k, s_heading, &x, &y);
-        ls_ink_line(cx, cy, x, y, WHITE, 8, 0);
+        const bool rough = s_live.head.state == LS_BRG_HEAD_ROUGH;
+        ls_ink_line(cx, cy, x, y, rough ? YELLOW : s_live.head.state == LS_BRG_HEAD_SIM ? MAGENTA : WHITE, 8, rough ? 3 : 0);
+    }
+    /* The level bubble: off the middle by the tilt, a ring's radius at 30
+       degrees; green under 5, yellow under 15. */
+    const bool bubble = mo(MO_BUBBLE) && s_live.imu;
+    if (bubble) {
+        const float r0 = R * 0.16f > 3 ? R * 0.16f : 3;
+        const float tx = fmaxf(-1, fminf(1, s_live.roll / 30.0f)), ty = fmaxf(-1, fminf(1, s_live.pitch / 30.0f));
+        const float tilt = sqrtf(s_live.roll * s_live.roll + s_live.pitch * s_live.pitch);
+        ls_ink_ellipse(cx, cy, (int)r0, (int)(r0 * k), LS_ATTR_DIM, 2, -2);
+        const int bx = cx - (int)lrintf(tx * r0), by = cy - (int)lrintf(ty * r0 * k);
+        ls_ink_ellipse(bx, by, 1, 1, tilt < 5 ? GREEN : tilt < 15 ? YELLOW : RED, 9, 0);
     }
     /* A bearing kept: one ring out from the centre. */
     const uint8_t kept = ls_fresh_level(&s_kept, 900);
@@ -419,7 +477,13 @@ static void scope_body(tui_surface *sf, tui_rect a)
         int x, y; polar(cx, cy, R + 4, k, c * 90.0f, &x, &y);
         put(sf, in, in.x + x / 2, in.y + y / 4, CARD[c], c ? LS_ATTR_DIM : RED);
     }
-    put(sf, in, in.x + cx / 2, in.y + cy / 4, "o", WHITE);
+    if (!bubble) put(sf, in, in.x + cx / 2, in.y + cy / 4, "o", WHITE);
+    if (!LS_BRG_HEAD_USABLE(s_live.head.state)) {
+        char t[32];
+        snprintf(t, sizeof(t), " %s: NO ARROW ", s_live.head.why && s_live.head.why[0] ? s_live.head.why : "NO HEADING");
+        put(sf, in, in.x + (in.w - (int)strlen(t)) / 2, in.y + in.h - 2, t,   /* clear of N on top */
+            TUI_ATTR(TUI_BLACK, (s_live.head.state == LS_BRG_HEAD_BENT ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT));
+    }
     if (isfinite(brg)) {
         char t[16]; snprintf(t, sizeof(t), "%03.0f", fmodf(brg + 360, 360));
         int x, y; polar(cx, cy, R * 0.62f, k, brg + (brg > 90 && brg < 270 ? -14 : 14), &x, &y);
@@ -457,7 +521,15 @@ static void readout(tui_surface *sf, tui_rect a, const ls_fox_hunt_t *h)
     y++;
     LS_SNPRINTF(t_scr_fox_turned_3d_of_360, t, sizeof(t), "TURNED %3d of 360  DEPTH %4.1f dB  %s", covered(), s_fit.valid ? s_fit.depth : s_est.contrast, METHODS[s_method]);
     put(sf, a, a.x, y++, t, CYAN);
-    y++;
+    {
+        /* Walking toward it: HOTTER or COLDER, the heading and the motion. */
+        float heat = 0;
+        const int tr = ls_brg_trend(&s_bm, esp_timer_get_time(), &heat);
+        const char *why = s_bm.why_out == 2 ? "  walking: not filed" : s_bm.why_out == 1 && s_bm.kept_out ? "  no heading: not filed" : "";
+        snprintf(t, sizeof(t), "%s %+4.1f dB  %s%s", tr > 0 ? "HOTTER" : tr < 0 ? "COLDER" : "SAME  ", heat,
+                 ls_brg_motion_name(s_live.motion), s_bm.frozen ? "  HELD" : why);
+        put(sf, a, a.x, y++, t, tr > 0 ? RED : tr < 0 ? CYAN : LS_ATTR_DIM);
+    }
     ls_fox_fix_t fix;
     double lat, lon; uint16_t fl;
     if (ls_fox_fix_now(&fix)) {
@@ -626,7 +698,11 @@ static void draw(tui_surface *sf, tui_rect area)
         if (area.w - sw - tw - 5 >= 16)
             hunt_plan(sf, tui_rect_make(area.x + sw + tw + 3, body_y + 1, area.w - sw - tw - 5, body_h - 2), &h);
     } else {
-        const int rh = body_h * 2 / 5 < 10 ? 10 : body_h * 2 / 5;
+        /* READOUT as tall as its lines: two borders, five rows of level,
+           turn, trend and fix, the bearings kept, the status line. The
+           rows it does not need go to the scope. */
+        const int cap = body_h * 2 / 5 < 8 ? 8 : body_h * 2 / 5;
+        const int rh = 8 + h.n > cap ? cap : 8 + h.n;
         scope(sf, tui_rect_make(area.x, body_y, area.w, body_h - rh));
         ls_panel_box(sf, tui_rect_make(area.x, body_y + body_h - rh, area.w, rh), "READOUT", TUI_RED);
         readout(sf, tui_rect_make(area.x + 2, body_y + body_h - rh + 1, area.w - 4, rh - 2), &h);
@@ -670,6 +746,7 @@ static bool key(ls_tk_t k, char ch)
     case 'k': case ' ': take(); return true;
     case 'm': open_map(); return true;
     case 'f': forget_turn(); return true;
+    case 'h': ls_brg_hold(&s_bm, !s_bm.frozen); say(s_bm.frozen ? "Turn HELD: H again to go on" : "Turn going on"); return true;
     case 'x': if (!s_radios_key.w) return false; ls_radios_open(); return true;
     default: return ls_opt_key(&C_ROOT, ch);
     }
@@ -688,8 +765,7 @@ static bool touch(int col, int row)
 
 static void enter(void)
 {
-    ls_field_start();
-    ls_field_watch(true);
+    ls_brg_live_begin();
     if (!s_src_chosen) {
         /* The receiver COMPASS FIND would use, else the pretend fox. */
         const ls_rsel_radio_t r = ls_rsel_effective(LS_RSEL_FIND);
@@ -707,7 +783,7 @@ static void leave(void)
 {
     if (s_on && s_src != SIM_SOURCE) ls_dfs_stop_slot(0);
     s_on = false;
-    ls_field_watch(false);
+    ls_brg_live_end();
 }
 
 const ls_tui_screen_t ls_scr_fox = {

@@ -56,11 +56,12 @@ typedef struct {
     bool badge;                 /* something new inside */
 } lap_btn_t;
 #define LAP_KEYS_MAX 12
+#define LAP_KEYS_FILL (-2)      /* use the full row width with no focused key */
 /* The rows a bar of n keys wants at the bottom of this app's area, the way
    the board sizes its own (taller in portrait, one row per 10 columns). */
 int  lap_ui_keys_rows(int n);
 /* Draw n keys (up to LAP_KEYS_MAX) in x, y, w, h; focus is the key the
-   keyboard is on, -1 for none. */
+   keyboard is on, -1 for none, or LAP_KEYS_FILL for an evenly filled row. */
 void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int focus);
 /* Which key of the last lap_ui_keys a tap at col, row landed on, or -1 (a
    dim key is a miss). Which key has letter ch, or -1. */

@@ -17,7 +17,7 @@ Outputs are rewritten only when they change, so an unchanged tree relinks
 nothing.  Run by the build (components/apps/CMakeLists.txt); by hand:
   python build_modules.py --project . --build build_tdp4
 """
-import argparse, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys
+import argparse, ctypes, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -102,6 +102,24 @@ def enabled(mod, cfg):
     return (not need or need in cfg) and (not veto or veto not in cfg)
 
 
+def split_command(command):
+    if os.name != 'nt':
+        return shlex.split(command)
+    # IDF's Windows commands contain both path separators and escaped quotes
+    # in definitions such as MBEDTLS_CONFIG_FILE. Preserve both as argv.
+    count = ctypes.c_int()
+    parse = ctypes.windll.shell32.CommandLineToArgvW
+    parse.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    parse.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    argv = parse(command, ctypes.byref(count))
+    if not argv:
+        raise OSError('cannot parse the Windows compiler command')
+    try:
+        return argv[:count.value]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+
 def ref_flags(build):
     db = json.loads((Path(build) / 'compile_commands.json').read_text(errors='replace'))
     by_file = {norm(e['file']).lower(): e for e in db}
@@ -110,7 +128,7 @@ def ref_flags(build):
         ent = next((e for f, e in by_file.items() if f.endswith(ref.lower())), None)
         if not ent:
             raise SystemExit('modules: %s is not in compile_commands.json' % ref)
-        args = shlex.split(ent['command'].replace('\\', '/'), posix=True)
+        args = ent.get('arguments') or split_command(ent['command'])
         keep, skip = [], False
         for a in args[1:]:
             if skip:
@@ -121,10 +139,8 @@ def ref_flags(build):
                 continue
             if a in ('-c', '-MD', '-MMD', '-MP') or a.startswith('-flto') or a.startswith('-fdiagnostics-color'):
                 continue
-            if a.endswith(ref) or a.endswith('.c.obj') or a in ('-msave-restore', '-gdwarf-4', '-ggdb'):
+            if norm(a).endswith(ref) or a.endswith('.c.obj') or a in ('-msave-restore', '-gdwarf-4', '-ggdb'):
                 continue
-            if a.startswith('-D'):      # quotes in a definition survive the round trip
-                a = a.replace('"', '\\"') if '\\"' not in a else a
             keep.append(a)
         out[prefix] = (args[0], keep, ent['directory'])
     return out

@@ -264,24 +264,22 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
 static void iq_replay(const char *path,int dbm,char *result,size_t len)
 {
     uint32_t hz;size_t bytes;
+    fsk_pkt_rf_t rf={0};
+    size_t n=0;
     if(s_replay_clean && rec_lr_iq_load(path,&hz,s_iq_data,sizeof(s_iq_data),&bytes)) {
         replay_stage("Decoding the recording");
-        fsk_pkt_rf_t rf={0};
-        const size_t n=fsk_pkt_iq16_edges((const int16_t *)s_iq_data,bytes/4,REC_LR_IQ_RATE,s_iq_pkt_edges,IQ_PKT_EDGES,&rf);
+        n=fsk_pkt_iq16_edges((const int16_t *)s_iq_data,bytes/4,REC_LR_IQ_RATE,s_iq_pkt_edges,IQ_PKT_EDGES,&rf);
         const int found=n?clean_fsk_packets(s_iq_pkts,fsk_pkt_from_edges(s_iq_pkt_edges,n,s_iq_pkts,4)):0;
-        /* Not a packet: the I/Q goes out as recorded, and the screen draws
-           the tones the discriminator found in it. */
-        if(!found && n) {
-            replay_stage("Sending the I/Q recording");
-            air_edges(true,REC_AIR_FSK,hz,dbm,(uint32_t)(rf.deviation_hz+0.5f),s_iq_pkt_edges,(int)n,"I/Q recording");
-        }
         if(found>0) {
             const char *slash=strrchr(path,'/');
             send_fsk_packets(slash?slash+1:path,hz,(uint32_t)(rf.deviation_hz+0.5f),s_iq_pkts,found,dbm,result,len);
             return;
         }
     }
+    replay_stage("Sending the I/Q recording");
     iq_replay_rate(path,dbm,REC_LR_IQ_TX_RATE,result,len);
+    if(n && !strncmp(result,"Sent",4))
+        air_edges(true,REC_AIR_FSK,hz,dbm,(uint32_t)(rf.deviation_hz+0.5f),s_iq_pkt_edges,(int)n,-1);
 }
 
 /* Runs on the REC worker, never the UI/console command task. Yield each line

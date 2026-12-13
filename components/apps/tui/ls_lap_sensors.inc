@@ -602,6 +602,7 @@ void ls_lap_sensors_begin(void) {
 #endif
 }
 void ls_lap_sensors_end(void) {
+  ls_lap_bearing_end();
   p4_gps_lease = 0;
   p4_motion_fields = 0;
   atomic_store(&p4_gps_wanted, false);

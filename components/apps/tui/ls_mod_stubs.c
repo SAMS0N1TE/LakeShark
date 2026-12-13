@@ -31,6 +31,36 @@
     })
 #define MOD_ABSENT(name) printf("%s: its app is not on the board yet (see 'mod')\n", name)
 
+#ifdef LS_MOD_HAS_SUBGHZ
+#include "ls_radio_select.h"
+extern const ls_tui_screen_t ls_scr_subghz;
+bool ls_scr_subghz_open(int page) {
+    bool (*f)(int) = MOD_FN("subghz", ls_scr_subghz_open, true);
+    if (f) return f(page);
+    /* Show the proxy's load/fetch status if the module is missing. */
+    const int i = ls_tui_screen_index_of(&ls_scr_subghz);
+    if (i < 0) return false;
+    ls_tui_screen_show(i);
+    return true;
+}
+bool ls_scr_subghz_listen(uint32_t hz, const char *mode) {
+    bool (*f)(uint32_t, const char *) = MOD_FN("subghz", ls_scr_subghz_listen, true);
+    return f && f(hz, mode);
+}
+bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio) {
+    bool (*f)(ls_rsel_radio_t) = MOD_FN("subghz", ls_scr_subghz_choose_source, true);
+    return f && f(radio);
+}
+void ls_scr_subghz_host(void (*radio)(void), void (*files)(void)) {
+    void (*f)(void (*)(void), void (*)(void)) = MOD_FN("subghz", ls_scr_subghz_host, radio != NULL);
+    if (f) f(radio, files);
+}
+void ls_scr_subghz_show(int page) {
+    void (*f)(int) = MOD_FN("subghz", ls_scr_subghz_show, true);
+    if (f) f(page);
+}
+#endif
+
 #ifdef LS_MOD_HAS_COMPASS
 bool ls_scr_compass_console(int argc, char **argv) {
     bool (*f)(int, char **) = MOD_FN("compass", ls_scr_compass_console, true);
@@ -51,6 +81,48 @@ bool ls_sweep_find_target(const uint8_t *mac, uint8_t radio, const char *label) 
     bool (*f)(const uint8_t *, uint8_t, const char *) = MOD_FN("compass", ls_sweep_find_target, true);
     return f && f(mac, radio, label);
 }
+#endif
+
+#ifdef LS_MOD_HAS_PINS
+/* The user pin map (PINS, lap_pin_*). An app's call or the LoRa port's header
+   switch brings the module in, which reads pins.txt (its init); closing an app
+   that never used a pin, or a boot, does not. */
+#include "../../../app-sdk/include/lakeshark_app.h"
+#include "ls_lap_pins.h"
+#define PIN_FN(sym) MOD_FN("pins", sym, true)
+void ls_lap_pins_boot(void) {} /* the module's init reads the map when it loads */
+int ls_upin_get(int role) {
+    int (*f)(int) = PIN_FN(ls_upin_get);
+    return f ? f(role) : LS_UPIN_NONE;
+}
+void ls_lap_pins_end(void) {
+    void (*f)(void) = MOD_FN("pins", ls_lap_pins_end, false);
+    if (f) f();
+}
+void ls_lap_pins_note(const char *roles, char *out, size_t n) {
+    void (*f)(const char *, char *, size_t) = PIN_FN(ls_lap_pins_note);
+    out[0] = 0;
+    if (f) f(roles, out, n);
+    else if (roles[0]) snprintf(out, n, "PINS is not on the board yet: the pin map cannot be read.");
+}
+#define PIN_CALL(sym, ret, params, args)                     \
+    ret sym params {                                         \
+        ret(*f) params = PIN_FN(sym);                        \
+        return f ? f args : LAP_PIN_ENOTSUP;                 \
+    }
+PIN_CALL(lap_pin_get, int, (const char *role), (role))
+PIN_CALL(lap_pin_mode, int, (const char *role, int mode), (role, mode))
+PIN_CALL(lap_pin_write, int, (const char *role, int level), (role, level))
+PIN_CALL(lap_pin_read, int, (const char *role), (role))
+PIN_CALL(lap_pin_pwm, int, (const char *role, uint32_t hz, uint16_t duty), (role, hz, duty))
+PIN_CALL(lap_pin_adc, int, (const char *role), (role))
+PIN_CALL(lap_pin_i2c_open, int, (const char *bus, uint32_t hz), (bus, hz))
+PIN_CALL(lap_pin_i2c_xfer, int, (int h, uint8_t addr, const void *tx, size_t tn, void *rx, size_t rn), (h, addr, tx, tn, rx, rn))
+PIN_CALL(lap_pin_i2c_close, int, (int h), (h))
+PIN_CALL(lap_pin_uart_open, int, (const char *port, uint32_t baud), (port, baud))
+PIN_CALL(lap_pin_uart_write, int, (int h, const void *data, size_t len), (h, data, len))
+PIN_CALL(lap_pin_uart_read, int, (int h, void *buf, size_t cap), (h, buf, cap))
+PIN_CALL(lap_pin_uart_close, int, (int h), (h))
 #endif
 
 #ifdef LS_MOD_HAS_EXPERIMENTS
@@ -135,6 +207,26 @@ bool nxdn_view_draw(tui_surface *sf, tui_rect area, char *hint, size_t cap, bool
 #endif
 
 #ifdef LS_MOD_HAS_TILES
+#include "ls_tiles.h"
+/* MAP coverage and laptop receive only inspect a catalog already opened by
+   TILES. Polling or receiving a file does not load the screen module. */
+bool ls_tiles_snapshot(ls_tiles_catalog *out) {
+    bool (*f)(ls_tiles_catalog *) = ls_mod_sym("tiles", "ls_tiles_snapshot", false);
+    if (f) return f(out);
+    out->count = 0;
+    out->busy = false;
+    return true;
+}
+void ls_tiles_expected(const char *file, char sha[65], uint64_t *bytes) {
+    void (*f)(const char *, char *, uint64_t *) = ls_mod_sym("tiles", "ls_tiles_expected", false);
+    if (f) f(file, sha, bytes);
+    else { sha[0] = 0; *bytes = 0; }
+}
+void ls_tiles_diagnostics(void) {
+    void (*f)(void) = MOD_FN("tiles", ls_tiles_diagnostics, true);
+    if (f) f();
+    else MOD_ABSENT("TILES");
+}
 /* MAP's place search draws the TILES globe behind its progress. */
 void ls_tiles_search_globe(tui_surface *sf, tui_rect a, float progress, double lat, double lon) {
     void (*f)(tui_surface *, tui_rect, float, double, double) = MOD_FN("tiles", ls_tiles_search_globe, true);
@@ -147,6 +239,13 @@ void ls_tiles_search_globe(tui_surface *sf, tui_rect a, float progress, double l
 /* cell.* values and actions exist once CELL WATCH has been opened: the
    module's init publishes them. */
 void ls_cell_publish(void) {}
+#endif
+
+#ifdef LS_MOD_HAS_NOTES
+void ls_scr_journal_rec_view(void) {
+    void (*view)(void) = MOD_FN("notes", ls_scr_journal_rec_view, true);
+    if (view) view();
+}
 #endif
 
 #ifdef LS_MOD_HAS_FILES

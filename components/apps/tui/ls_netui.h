@@ -1,5 +1,5 @@
 /* The hub's screens (core/ls_hub.h does the network): the SEND REPORT sheet that DIAG and SETTINGS
-   draw over themselves, the LOCKER and CHAT apps, and the offer to send a report after a crash. */
+   draw over themselves, the FILES transfer pages and CHAT, and the offer to send a report after a crash. */
 #ifndef LS_NETUI_H
 #define LS_NETUI_H
 
@@ -21,7 +21,7 @@ bool ls_report_sheet_touch(int col, int row);
 /* The sheet's keys, for the host screen's hint row while it is up. */
 #define LS_REPORT_SHEET_HINT "S send  N note  G place  X close  ESC back"
 
-/* LOCKER and CHAT on HOME (SYSTEM), and the after-crash notice. Once, from the UI setup. */
+/* CHAT on HOME and the after-crash notice. Once, from the UI setup. */
 void ls_netui_register(void);
 /* Called once a frame from the notice poll: the crash offer, a sent report's id, CHAT's tile line. */
 void ls_netui_tick(void);

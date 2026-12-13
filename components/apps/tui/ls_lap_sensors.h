@@ -2,6 +2,7 @@
 #include "ls_lap_sys.h"
 void ls_lap_sensors_begin(void);
 void ls_lap_sensors_end(void);
+void ls_lap_bearing_end(void);   /* ls_lap_bearing.inc: the app's bearing maps go */
 bool ls_lap_sensors_service(void);
 uint32_t ls_lap_input_hardware(void);
 bool ls_lap_sensors_script(const char *command);

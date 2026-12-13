@@ -303,6 +303,35 @@ LS_CASE(a_url_saved_by_another_edition_moves_to_this_editions_folder)
     LS_EQ_STR(small, "keep");
 }
 
+LS_CASE(saved_dev_moves_to_the_current_editions_stable_channel_once)
+{
+    const char *const dirs[] = LS_OTA_DIRS;
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        char dev[96], stable[96];
+        snprintf(dev, sizeof(dev), "https://%s%sdev.txt", LS_OTA_HOST_PRIMARY, dirs[i]);
+        snprintf(stable, sizeof(stable), "https://%s%sstable.txt", LS_OTA_HOST_PRIMARY, dirs[i]);
+
+        const char *move = ls_ota_stable_migration(dev, false, stable);
+        LS_CHECK(move != NULL);
+        LS_EQ_STR(move, stable);
+        LS_CHECK(!ls_ota_stable_migration(stable, false, stable));
+        LS_CHECK(!ls_ota_stable_migration(dev, true, stable));
+        LS_EQ_STR(ls_ota_stable_migration("https://lakeshark-ota.pages.dev/tdp4/dev.txt?x=1#y",
+                                          false, stable), stable);
+    }
+}
+
+LS_CASE(stable_move_leaves_missing_and_other_manifest_urls_alone)
+{
+    const char *stable = "https://ota.terminalbay.com/tdp4u/stable.txt";
+    LS_CHECK(!ls_ota_stable_migration(NULL, false, stable));
+    LS_CHECK(!ls_ota_stable_migration("https://example.com/dev.txt/test.txt", false, stable));
+    LS_CHECK(!ls_ota_stable_migration("https://example.com/test.txt?url=/dev.txt", false, stable));
+    LS_CHECK(!ls_ota_stable_migration("https://example.com/dev.txt.bak", false, stable));
+    LS_CHECK(!ls_ota_stable_migration("https://example.com/dev", false, stable));
+    LS_CHECK(!ls_ota_stable_migration("http://example.com/dev.txt", false, stable));
+}
+
 LS_CASE(github_is_the_third_place_with_the_path_flattened)
 {
     char out[160];

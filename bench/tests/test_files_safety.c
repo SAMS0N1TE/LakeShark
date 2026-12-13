@@ -3,9 +3,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
-#ifdef _WIN32
-#define gmtime_r(t, out) (gmtime_s(out, t) == 0 ? (out) : NULL)
-#endif
 #include "dirent.h"
 #include "rec_file_open.h"
 
@@ -15,9 +12,9 @@ static FILE *test_open_new(const char *path);
 static int test_unlink(const char *path);
 static int test_ferror(FILE *file);
 static int test_rename(const char *from, const char *to);
-static int test_mkdir(const char *path, int mode);
+static int test_mkdir(const char *path);
 #define stat(path, st) test_stat(path, st)
-#define mkdir test_mkdir
+#define mkdir(path, ...) test_mkdir(path)
 #define fopen test_fopen
 #define rec_file_open_new test_open_new
 #define unlink test_unlink
@@ -85,7 +82,7 @@ const char *rec_dir(void) { return ROOT "/rec"; }
 static char renamed_to[512], played[512];
 static int mkdirs;
 static int test_rename(const char *from, const char *to) { rename_calls++; snprintf(renamed_to, sizeof(renamed_to), "%s", to); return 0; }
-static int test_mkdir(const char *path, int mode) { (void)path; (void)mode; mkdirs++; return 0; }
+static int test_mkdir(const char *path) { (void)path; mkdirs++; return 0; }
 bool ls_media_supported_extension(const char *name) { const char *d = strrchr(name, '.'); return d && !strcasecmp(d, ".wav"); }
 bool ls_scr_music_play_file(const char *path) { snprintf(played, sizeof(played), "%s", path); return true; }
 bool ls_sdcard_mounted(void) { return true; }
@@ -94,6 +91,13 @@ esp_err_t esp_vfs_fat_info(const char *p, uint64_t *t, uint64_t *f) { return ESP
 int ls_tui_corner_pad(int row) { return 0; }
 bool ls_tui_keyboard_mode(void) { return false; }
 bool ls_scr_rec_replay_file(const char *p, const subghz_file_t *f, const int32_t *e) { return false; }
+/* Browser tests isolate the transfer page and directory router. */
+void ls_locker_page_enter(bool send, void (*options)(void)) { (void)send; (void)options; }
+void ls_locker_page_options(void) {}
+void ls_locker_page_draw(tui_surface *sf, tui_rect area) { (void)sf; (void)area; }
+bool ls_locker_page_key(ls_tk_t key, char ch) { (void)key; (void)ch; return false; }
+bool ls_locker_page_touch(int col, int row) { (void)col; (void)row; return false; }
+bool ls_app_take_page(ls_app_page_t page) { (void)page; return false; }
 static int shown_screen,returned;
 void ls_tui_screen_show(int id) {shown_screen=id; if (id == 1) enter();}
 int ls_tui_screen_current(void){return 0;}
@@ -382,8 +386,10 @@ LS_CASE(case_rename_and_depth_limit) {
     s_depth = DEPTH_MAX; open_selected(); LS_EQ_STR(s_path, ROOT); LS_EQ_INT(s_depth, DEPTH_MAX);
 }
 LS_CASE(options_child_back_and_steppers) {
-    reset(); more_open(); LS_EQ_INT(s_menu_n, 8); option_step(0, 1); LS_EQ_INT(s_sort, SORT_OLDEST);
-    more_done(5); LS_CHECK(picker_parent == more_open); picker_parent(); LS_EQ_INT(s_menu_n, 8);
+    reset(); more_open(); LS_EQ_INT(s_menu_n, 9); LS_EQ_INT(s_menu[8], 'L');
+    option_step(0, 1); LS_EQ_INT(s_sort, SORT_OLDEST);
+    more_done(5); LS_CHECK(picker_parent == more_open); picker_parent();
+    LS_EQ_INT(s_menu_n, 9); LS_EQ_INT(s_menu[8], 'L');
 }
 LS_CASE(wav_plays_copies_and_moves_to_music) {
     reset(); strcpy(s_path, ROOT "/lakeshark/calls/20261007");

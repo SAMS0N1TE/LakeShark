@@ -402,6 +402,27 @@ static void page_bar(tui_surface *sf, tui_rect r, const ls_btn_t *b, int n, int 
     ls_btn_bar_raised(sf, s_tool.h > 0 ? s_tool : r, b, n, focus);
 }
 
+/* A level on the DIAL page, one row of characters: the bubble across by
+   the roll and up a step by the pitch, green flat, yellow under 15 degrees,
+   red past it (a compass tilted that far reads its heading poorly). */
+static bool s_level_off;
+static int o_level_get(const ls_opt_t *o) { (void)o; return !s_level_off; }
+static void o_level_set(const ls_opt_t *o, int v) { (void)o; s_level_off = !v; }
+static void level_line(tui_surface *sf, tui_rect a, int y)
+{
+    if (s_level_off || a.w < 24 || !isfinite(s_r.roll) || !isfinite(s_r.pitch)) return;
+    static char t[48];
+    const int w = 13, mid = w / 2;
+    int at = mid + (int)lrintf(fmaxf(-1, fminf(1, s_r.roll / 20.0f)) * mid);
+    char bar[16];
+    for (int i = 0; i < w; i++) bar[i] = i == mid ? '|' : '-';
+    bar[w] = 0;
+    bar[at] = s_r.pitch > 3 ? '^' : s_r.pitch < -3 ? 'v' : 'o';
+    snprintf(t, sizeof(t), "LEVEL (%s) %4.1f", bar, s_r.tilt);
+    const uint8_t hue = s_r.tilt < 5 ? TUI_GREEN : s_r.tilt < 15 ? TUI_YELLOW : TUI_RED;
+    tui_put_str(sf, a, a.x + 1, y, t, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
+}
+
 __attribute__((noinline)) static void draw_dial(tui_surface *sf, tui_rect body)
 {
     ls_compass_scene_t sc; scene(&sc, false);
@@ -419,6 +440,7 @@ __attribute__((noinline)) static void draw_dial(tui_surface *sf, tui_rect body)
     tui_rect art = art_and_side(tui_rect_make(body.x, body.y, body.w, body.h - bar_h), &side, 15);
     ls_compass_art_draw(sf, art, &sc);
     readout(sf, side, side.y + 1);
+    level_line(sf, side, side.y + 6);         /* the free row under the number */
     info_lines(sf, side, side.y + 7, side.h - 7);
     page_bar(sf, tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), buttons, 3, button_focus);
 }
@@ -1876,7 +1898,8 @@ static const char *o_second_why(const ls_opt_t *o)
     MORE_ROW("Clear the lock", M_LOCK), MORE_ROW("Clear the target", M_TARGET), \
     MORE_ROW("Clear saved bearings", M_BEARINGS), \
     { .label = "Calibrate FIND", .kind = LS_OPT_ACTION, .arg = M_DFCAL, .act = o_more, .show = o_more_show, .leaves = true }, \
-    MORE_ROW("Clear FIND correction", M_DFCLEAR)
+    MORE_ROW("Clear FIND correction", M_DFCLEAR), \
+    { .label = "Level on the dial", .kind = LS_OPT_TOGGLE, .get = o_level_get, .set = o_level_set }
 static const ls_opt_t OPT_COMPASS[] = { COMPASS_ROWS, { .label="Route", .kind=LS_OPT_MENU, .sub=&LS_ROUTE_OPTIONS } };
 static const ls_opt_t OPT_FIND[] = {
     FIND_OPT("Hold each peak", O_HOLD), FIND_OPT("Then let it fall", O_DECAY),

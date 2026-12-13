@@ -15,15 +15,16 @@ bool ls_scr_rec_replay_file(const char *path,const subghz_file_t *file,const int
    when the operator asked for another file - the host decides what that
    means. */
 bool ls_rec_player_load(const char *path,const subghz_file_t *file,const int32_t *edges);
-void ls_rec_player_draw(tui_surface *sf,tui_rect area);
-/* Draw the player without its own PLAY/POWER bar: the host carries the keys. */
-void ls_rec_player_bare(bool bare);
+int ls_rec_player_view(const subghz_file_t **file,const int32_t **edges,int *n,int *pick);
+void ls_rec_player_select(int pick);
+bool ls_rec_player_on_cc(void);
 int  ls_rec_player_key(ls_tk_t k,char c);
-int  ls_rec_player_touch(int x,int y);
 bool ls_rec_player_busy(void);
 void ls_rec_player_set_power(int step);
 int  ls_rec_player_power(void);
 bool ls_rec_player_play(void);
+const char *ls_rec_player_path(void);
+void ls_rec_player_rename(const char *path);
 
 /* SUB-GHZ's capture source, chosen from REC's RADIO list: the RTL-SDR, the
    CC1101 or the LoRa chip, each back on its own frequency. False when WATCH

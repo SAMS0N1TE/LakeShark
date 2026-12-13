@@ -446,15 +446,21 @@ static ls_radio_err_t hackrf_iq_read(void *ctx, void *dst, size_t bytes,
             continue;
         }
         if (esp_libusb_stream_dropped() != dev->dropped_at_start) {
-            /* The app fell behind and samples were lost. Say so once, as
-               an error, so it knows the stream has a gap; then take the
-               stream up again from here. Refusing every read after one
-               overflow left a receiver dead for good. */
+            /* The app fell behind and the ring filled: what it holds now is
+               the stretch before a gap, the oldest samples there are. Count
+               the gap, drop those and go on from the newest, as the RTL
+               does, with no error. An error here made FM release and reopen
+               the radio on every overflow (AIS, about four a second), and
+               RF SURVEY, which takes a capture now and then and lets the
+               ring fill in between, close it on nearly every capture. The
+               gap stays visible: 'hackrf' counts it and the transport
+               evidence carries the rejected and flushed bytes. */
             dev->dropped_at_start = esp_libusb_stream_dropped();
+            esp_libusb_stream_reset();
             if (dev->decim > 1) ls_hackrf_cic_start(&dev->cic, dev->decim, dev->cic.agc_q8);
             if (s_stats.overflows++ == 0)
-                ESP_LOGW(TAG, "IQ ring overflow: the app is reading too slowly; a gap is reported");
-            return LS_RADIO_ERR_IO;
+                ESP_LOGW(TAG, "IQ ring overflow: the app read too slowly; skipped to the newest samples");
+            continue;
         }
         if (decimating) {
             /* Too few samples for one output is not a timeout: read on. */

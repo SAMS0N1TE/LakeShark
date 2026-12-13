@@ -8,7 +8,7 @@ out = Path(sys.argv[2]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 (out / 'cell').write_bytes(b'x' * (3 * 32768 + 17))
 source = (root / 'components/apps/tui/ls_cells_worker.h').read_text()
-pause = source[source.index('static void cells_pause('):source.index('#define CELLS_ROOT')]
+pause = source[source.index('static void cells_pause('):source.index('static EXT_RAM_BSS_ATTR struct {')]
 digest = source[source.index('static bool cells_digest('):source.index('static bool cells_hash(')]
 code = r'''
 #include <assert.h>

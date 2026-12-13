@@ -91,7 +91,7 @@ static void lssim_maps_transactions(void) {
     assert(!cells_asset_valid(CELLS_ROOT "cells/bad.ccm","cells/catalog.ccm"));unlink(CELLS_ROOT "cells/bad.ccm");
     cells_jtoken small_tokens[8];const char *invalid[]={"{", "[1,]", "{\"a\":01}", "{\"a\":1e}", "[[[[[[[[[0]]]]]]]]]"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++) { cells_jparser parser={.s=invalid[i],.n=strlen(invalid[i]),.t=small_tokens,.cap=8};assert(!cells_jparse(&parser)); }
-    uint32_t part,count;assert(cells_parts(1+77*256+93,&part,&count));assert(part==2u*1024u*1024u && count==26);
+    uint32_t part,count;assert(cells_parts_in(false,1+77*256+93,&part,&count));assert(part==2u*1024u*1024u && count==26);
     uint32_t size;uint8_t sha[32];assert(cells_entry(1+77*256+93,&size,sha));
     assert(!cells_entry(65536,&size,sha));
     putenv("LSSIM_MAPS_TOKEN=");assert(ls_cells_state_action(false,"CO"));cells_step();
@@ -164,4 +164,72 @@ static void lssim_maps_transactions(void) {
     assert(strstr(cells_work.message,"SHA256"));assert(!cells_present(1+77*256+93,size));
     assert(stat(CELLS_ROOT "cells/8-77-93.ctile.part",&file_stat));
     puts("PASS: CCMAPS2 catalog, states parse, zoom entitlement, resumable ordered part joining, whole SHA rejection, shared removal, no-index map open");
+}
+
+/* Exercise the real v2 catalog, status feeds, and region queue on file://. */
+static void lssim_world_view(const ls_cells_world_jobs *jobs,ls_world_view *view,const char *preview) {
+    unsigned serial=0;
+    (void)ls_cells_world(view,&serial);
+    ls_cells_region_preview("",false);
+    for(unsigned i=0;i<100;i++) {
+        jobs->step();
+        if(!dl.active)continue;
+        unsigned done=cells_download_step();
+        if(done==9)assert(world_catalog());
+        if(done>=9)jobs->downloaded(done);
+    }
+    ls_cells_region_preview(preview,false);
+    jobs->step();
+    assert(ls_cells_world(view,&serial));
+}
+static void lssim_maps_world_transactions(void) {
+    cells_init();
+    assert(world_catalog());
+    const ls_cells_world_jobs *jobs=atomic_load(&cells_world_jobs);
+    static ls_world_view view;
+    assert(jobs);
+    jobs->command(9,"LU",0);
+    lssim_world_view(jobs,&view,"LU-G");
+    assert(view.indexed && view.regions==2);
+    assert(ls_world_has(view.published,"LU") && ls_world_has(view.published,"BR"));
+    assert(!ls_world_has(view.published,"CA"));
+    assert(!strcmp(view.region[0].name,"Grevenmacher"));
+    assert(view.region[0].cells==1 && view.region[0].partial==1);
+    assert(!view.region[0].have && !view.region[0].outdated);
+    assert(ls_world_has(view.building,"CA") && !ls_world_has(view.building,"DE"));
+    assert(!jobs->manifest_valid(CELLS_ROOT "bad-world.json"));
+    jobs->command(10,"LU-NO",0);
+    assert(!cw.queue_loaded);
+    jobs->command(10,"LU-G",CELLS_REGION_BASE_ONLY);
+    assert(cw.queue_loaded && cw.base_only && LS_WORLD_KEY(cw.queue_key) && !strcmp(cw.queue_name,"LU-G Grevenmacher"));
+    cw.queue_loaded=false;cw.base_only=false;cells_library();
+    assert(cw.queue_loaded && cw.base_only);
+    assert(view.grid.w==1 && view.grid.h==1 && view.grid.grid[0][0]==LS_CELL_MISSING);
+    /* A reboot can find a saved queue before the screen module is available. */
+    ls_cells_world_attach(NULL);
+    world_catalog_close();
+    unsigned steps=0;
+    bool verified=false;
+    while(cw.queue_loaded && steps++<100) {
+        cells_step();
+        verified|=cells_work.queue_cells==1 && cells_work.verified_cells==1;
+    }
+    assert(!cw.queue_loaded && steps<100 && verified);
+    ls_cells_world_attach(jobs);
+    assert(cells_present_in(true,1+77*256+93));
+    assert(!cells_present_in(false,1+77*256+93));
+    assert(!cells_present_in(true,65537+77*256+93));
+    jobs->command(9,"LU",0);
+    lssim_world_view(jobs,&view,"LU-G");
+    assert(view.grid.grid[0][0]==LS_CELL_HAVE);
+    assert(view.region[0].have==1 && view.region[0].owned);
+    FILE *f=cells_fopen(CELLS_ROOT CELLS_WORLD "cells/8-77-93.ctile","ab");
+    assert(f && fputc(0,f)!=EOF && !fclose(f));
+    jobs->command(9,"LU",0);
+    lssim_world_view(jobs,&view,"LU-G");
+    assert(!view.region[0].have && view.region[0].outdated==1);
+    assert(view.grid.grid[0][0]==LS_CELL_OLD);
+    jobs->command(11,"LU-G",0);
+    assert(!cells_present_in(true,1+77*256+93));
+    puts("PASS: world manifest, build status, region queue, verified install, update and removal");
 }

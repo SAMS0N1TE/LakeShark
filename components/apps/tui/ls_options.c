@@ -94,7 +94,7 @@ void ls_opt_value(const ls_opt_t *o, char *out, size_t n)
     case LS_OPT_LEVEL: {
         const double v = o->num ? o->num(o) : 0;
         if (v == (double)(long)v) snprintf(out, n, "%ld", (long)v);
-        else snprintf(out, n, "%.1f", v);
+        else snprintf(out, n, o->step > 0 && o->step < 0.01 ? "%.3f" : "%.1f", v);
         break;
     }
     case LS_OPT_MENU:
@@ -151,6 +151,7 @@ static void fill(const ls_opt_ctx_t *ctx)
     const ls_opt_ctx_t *root=s_depth?s_up[0]:ctx;
     ls_picker_header(root->draw_header);
     ls_picker_preview(ctx->preview ? ctx->preview : root->preview);
+    if (ctx->fixed_rows) ls_picker_fixed_rows();
     if (s_depth > 0 || ctx->back_to_screen || s_root_back) ls_picker_back(go_up);
     s_ctx = ctx;
     s_values_us = esp_timer_get_time();

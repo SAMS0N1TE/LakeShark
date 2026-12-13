@@ -21,6 +21,9 @@
 extern "C" {
 #endif
 
+/* Use the local panel's finger-sized desktop chrome. */
+void ls_desk_set_touch_layout(bool enabled);
+
 enum { LS_DESK_THEME_BAY95 = 0, LS_DESK_THEME_CLASSIC95 = 1, LS_DESK_THEME_HIGH_CONTRAST,
        LS_DESK_THEME_TEAL, LS_DESK_THEME_AMBER, LS_DESK_THEME_NIGHT, LS_DESK_THEME_PHOSPHOR,
        LS_DESK_THEME_ICE, LS_DESK_THEME_SYNTH, LS_DESK_THEME_ARCADE, LS_DESK_THEME_VFD, LS_DESK_THEME_COUNT };

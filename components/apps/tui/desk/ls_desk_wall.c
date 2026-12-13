@@ -293,7 +293,9 @@ void dk_wall_draw(tui_surface *sf, tui_rect a)
         return;
     }
     pattern(sf, a, pat);
-    if (s_cur == WP_LOGO) logo(sf, a);
+    /* The touch layout lets icons occupy and move through the whole desktop.
+       Keep the fin and wordmark in About, where they remain legible. */
+    if (s_cur == WP_LOGO && !dk_touch_layout()) logo(sf, a);
     else if (s_cur == WP_SKY) sky(sf, a);
 }
 

@@ -54,3 +54,17 @@ bool rec_decode_ook24(const int32_t *p, int n, rec_ook24_t *out) {
   }
   return out->repeats >= 2;
 }
+
+/* Only number repeats when the decoder accounts for the entire burst.
+   Unrecognized pulses and gaps can still be replayed as one RAW burst. */
+void rec_air_ook24_repeats(rec_air_t *air,const int32_t *pulse,int edges)
+{
+    rec_ook24_t decoded;
+    if(edges%50 || !rec_decode_ook24(pulse,edges,&decoded) || decoded.repeats!=edges/50)return;
+    uint32_t elapsed=0;
+    for(int i=0;i<edges;i++) {
+        if(i%50==0)air->repeat_starts[i/50]=elapsed;
+        elapsed+=(uint32_t)(pulse[i]<0?-(int64_t)pulse[i]:pulse[i]);
+    }
+    air->repeats=decoded.repeats;
+}

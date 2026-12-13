@@ -24,6 +24,7 @@
  * p ping, t status, n note/next, a alert, LEFT/RIGHT survey cursor. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_scroll.h"
 #include "node.h"
 #include "node_mesh.h"
 #include <stdarg.h>
@@ -37,6 +38,7 @@
 #define QW 240
 #define PUBQ 8
 #define EMQ 16
+#define ALERTQ 32
 #define STALE_MS 15000u
 #define SETUP_MS 10000u        /* a discovery step with no answer */
 #define WRITE_MS 3000u         /* a write with no WRITTEN */
@@ -68,12 +70,16 @@ LAP_ICON_PX("....................",
             "..3.3.3.3.3.3.3.3...",
             "....................");
 
-enum { V_LINK, V_WATCH, V_SURVEY, V_WARD, V_CENSUS, V_MIRROR, V_MESH, V_COUNT };
-static const char *const VIEW_NAME[V_COUNT] = { "LINK", "WATCH", "SURVEY", "WARDRIVE", "CENSUS", "MIRROR", "MESH" };
-static const char *const VIEW_SHORT[V_COUNT] = { "LNK", "WCH", "SRV", "WRD", "CEN", "MIR", "MSH" };
+enum { V_LINK, V_WATCH, V_SURVEY, V_WARD, V_CENSUS, V_MIRROR, V_MESH,
+       V_WA, V_PAGERS, V_METERS, V_SUB, V_COUNT };
+static const char *const VIEW_NAME[V_COUNT] = {
+    "LINK", "CARRIER WATCH", "SURVEY", "WARDRIVE", "CENSUS", "MIRROR", "MESH",
+    "WATCH", "PAGERS", "METERS", "SUB-GHZ" };
+static const char *const VIEW_SHORT[] = { "LNK", "WCH", "SRV", "WRD", "CEN", "MIR", "MSH" };
 static const char *const VIEW_ABOUT[V_COUNT] = {
     "node, status, events", "channel activity, key-ups", "peak-hold spectrum",
-    "Wi-Fi, BLE, trackers", "burst carriers", "the node's OLED", "Meshtastic and MeshCore heard" };
+    "Wi-Fi, BLE, trackers", "burst carriers", "the node's OLED", "Meshtastic and MeshCore heard",
+    "WARDRIVE category alerts", "POCSAG metadata", "ERT consumption", "captures and replay" };
 
 static const char *const MESH_TAG[] = { "LF", "MF", "SF", "LS", "MS", "SS", "LM", "MC" };
 static const char *const MESH_UP[] = { "LONG FAST", "MEDIUM FAST", "SHORT FAST", "LONG SLOW", "MEDIUM SLOW",
@@ -135,6 +141,9 @@ static struct {
     lap_decoded_t emq[EMQ];
     int emh, emn;
     uint32_t emitted, emit_lost;
+    node_alert_t aq[ALERTQ];
+    unsigned alert_head, alert_count;
+    uint32_t alert_at, ble_dropped;
 
     /* position */
     int gps_lease;
@@ -145,13 +154,16 @@ static struct {
 
     /* settings */
     bool auto_rc, keep_bg, trk_alert, trk_chirp;
+    bool mouse_ready;
+    uint32_t mouse_request_at;
     int w_thr, w_bw, s_k, c_k, c_thr, oled;
     uint32_t wlist[NODE_WATCH_MAX];
     int wn;
     uint32_t s_lo, s_hi, c_hz;
 
     /* the screen */
-    int view, cursor;
+    int view, cursor, live_top, live_max, live_row_height;
+    lap_scroll_t live_drag;
     int ky, kh, nkeys;
     lap_btn_t keys[6];
     char kval[6][16];
@@ -163,9 +175,12 @@ static struct {
     int dlg, dlg_kind, pad_next;
     uint32_t shot_at;
     int list_y, list_rows;
-    int tabs_y, tabs_x[V_COUNT + 1];
+    int tabs_y, tabs_x[V_WA + 1];
+    uint32_t picker_ids[NODE_CAPTURES];
+    char picker_files[NODE_SUB_FILES][33];
+    int picker_count;
+    bool picker_play;
     lap_service_t svc;
-    lap_opt_list_t options;
 
     nm_t m;
     nm_rx_t mrx;
@@ -390,6 +405,8 @@ static void link_reset(void)
     s.conn = 0;
     s.link = L_SCAN;
     s.issued = s.busy = false;
+    s.mouse_ready = false;
+    s.mouse_request_at = 0;
     s.svc_start = s.svc_end = s.cmd_h = s.cmd_props = s.evt_h = s.evt_end = s.cccd = 0;
     s.ndecl = 0;
 #if NODE_SIM_FALLBACK
@@ -415,10 +432,23 @@ static void connect_to(const uint8_t addr[6], uint8_t type, const char *name)
 {
     if (!s.fitted) { say(true, "Bluetooth is not fitted on this board"); return; }
     if (s.conn) lap_ble_disconnect(s.conn);
+    if (!s.have_peer || s.peer_type != type || memcmp(s.peer, addr, sizeof(s.peer))) {
+        node_init(s.n);
+        s.live_top = s.live_max = 0;
+        lap_scroll_stop(&s.live_drag);
+    }
+    s.n->have_hi = s.n->have_st = false;
+    s.n->st_has_uptime = false;
+    s.n->job_id = NODE_JOB_IDLE;
+    s.n->wd_mode = NODE_WD_OFF;
+    s.n->wd_on = false;
+    s.n->captures_n = s.n->files_n = 0;       /* RAM IDs can be reused after the node reboots */
+    memset(&s.n->replay, 0, sizeof(s.n->replay));
     link_reset();
-    memcpy(s.peer, addr, 6);
+    if (addr != s.peer) memcpy(s.peer, addr, sizeof(s.peer));
     s.peer_type = type;
-    snprintf(s.peer_name, sizeof(s.peer_name), "%s", name && name[0] ? name : "LS-NODE");
+    if (name != s.peer_name)
+        snprintf(s.peer_name, sizeof(s.peer_name), "%s", name && name[0] ? name : "LS-NODE");
     s.have_peer = true;
     scan_stop();                                        /* one radio: no scanning while linking */
     const int h = lap_ble_connect(addr, type);
@@ -486,6 +516,7 @@ static void became_ready(uint32_t now)
     if (!lap_ble_conn_info(s.conn, &ci)) { s.mtu = ci.mtu; s.rssi = ci.rssi; }
     say(false, "linked to %s, MTU %d", s.peer_name, s.mtu);
     send_cmd("stat");
+    if (s.view == V_SUB) send_cmd("sub stat");
     if (s.keep_bg) start_service();
 }
 
@@ -561,7 +592,7 @@ static void ble_event(const lap_ble_event_t *e, const uint8_t *data, uint32_t no
         if (s.link == L_DSC && uuid16(&e->uuid) == 0x2902 && e->attribute > s.evt_h && !s.cccd) s.cccd = e->attribute;
         break;
     case LAP_GATT_NOTIFY:
-        if (linked() && e->attribute == s.evt_h && !e->error) {
+        if ((linked() || (s.link == L_SUB && s.issued)) && e->attribute == s.evt_h && !e->error) {
             size_t n = e->payload_size < sizeof(evbuf) ? e->payload_size : sizeof(evbuf);
             node_rx_feed(&s.rx, data, n, on_line, NULL);
         }
@@ -718,6 +749,31 @@ static void mesh_start(void)
 
 /* ---- what the node said ------------------------------------------------------------- */
 
+static void alert_text(const node_alert_t *w, char *out, size_t cap)
+{
+    char addr[20];
+    fmt_addr(addr, sizeof(addr), w->addr, false);
+    snprintf(out, cap, "%s%s %s %d dBm", w->hint ? "Unverified: " : "", w->signature, addr, w->best);
+}
+
+static void alert_drain(uint32_t now)
+{
+    if (!s.alert_count || (s.alert_at && (int32_t)(now - s.alert_at) < 0)) return;
+    const node_alert_t *w = &s.aq[s.alert_head];
+    const char *title = node_alert_name(w->category);
+    alert_text(w, line_buf, sizeof(line_buf));
+    /* lap_alert returns false during its per-app cooldown. Keep the event
+       queued so it can still ring and be listed in the notification history. */
+    if (!lap_alert(title, line_buf, LAP_ALERT_WARN)) {
+        s.alert_at = now + 250u;
+        return;
+    }
+    lap_log("WATCH alert posted %s %s", title, line_buf);
+    s.alert_head = (s.alert_head + 1) % ALERTQ;
+    s.alert_count--;
+    s.alert_at = now + 5000u;
+}
+
 static void on_line(const char *line, void *ctx)
 {
     (void)ctx;
@@ -735,6 +791,17 @@ static void on_line(const char *line, void *ctx)
     const int k = node_line(n, line, now, &s.pos, &ev);
     char mhz[16], a[12], b[12];
     switch (k) {
+    case NL_WA: {
+        const node_alert_t *w = &n->alerts[0];
+        if (!ev.fresh) break;
+        alert_text(w, line_buf, sizeof(line_buf));
+        if (s.alert_count < ALERTQ) {
+            s.aq[(s.alert_head + s.alert_count) % ALERTQ] = *w;
+            s.alert_count++;
+        } else lap_log("WATCH alert queue full: %s", line_buf);
+        emit_text(LAP_EV_DETECT, 0, "NODE WATCH", line_buf);
+        break;
+    }
     case NL_CA_ON:
     case NL_CA_OFF: {
         uint32_t hz = 0;
@@ -768,12 +835,13 @@ static void on_line(const char *line, void *ctx)
         break;
     }
     case NL_HI:
-        snprintf(s.peer_name, sizeof(s.peer_name), "%s", n->name[0] ? n->name : s.peer_name);
+        if (n->name[0]) snprintf(s.peer_name, sizeof(s.peer_name), "%s", n->name);
         break;
     case NL_ER:
         say(true, "node: %s", n->last_er);
         break;
     case NL_OK:
+        if (!strcmp(n->last_ok, "pad p4mouse 1")) s.mouse_ready = true;
         say(false, "node: OK %s", n->last_ok);
         break;
     case NL_FB:
@@ -815,12 +883,19 @@ static void pump(void)
         const int got = lap_ble_event_next(&e, evbuf, sizeof(evbuf));
         if (got != 1) break;
         if (!s.conn || e.connection != s.conn) continue;
+        if (s.ble_dropped != e.dropped) {
+            s.ble_dropped = e.dropped;
+            lap_log("BLE queue drops: %lu", (unsigned long)e.dropped);
+        }
         ble_event(&e, evbuf, now);
     }
     if (s.link >= L_SVC && s.link <= L_SUB) setup_step(now);
     if ((s.link == L_CONNECTING || s.busy) && now - s.busy_at > SETUP_MS) link_down("the node did not answer", true);
     mesh_pump();
     if (linked()) {
+        if (!s.mouse_ready && (!s.mouse_request_at || now - s.mouse_request_at >= 3000) &&
+            s.n->have_hi && strstr(s.n->caps, "mouse1") && send_cmd("pad p4mouse 1"))
+            s.mouse_request_at = now ? now : 1;
         if (s.writing && now - s.busy_at > WRITE_MS) write_done(LAP_IO_ETIMEOUT, now);
         drive_queue(now);
         if (now - s.info_at >= 1000u) {
@@ -835,6 +910,7 @@ static void pump(void)
     }
     where(now);
     emit_drain();
+    alert_drain(now);
     static lap_event_t seen;                    /* we subscribe so the board keeps the timeline; nothing to read */
     for (int i = 0; i < 8 && lap_event_next(&seen) == 1; i++) {}
 }
@@ -843,7 +919,7 @@ static void svc_tick(void)
 {
     pump();
     /* closed and nothing to keep: let the board unload the app */
-    if (!lap_screen_open() && s.link == L_SCAN && !s.reconnect_at) lap_service_stop();
+    if (!lap_screen_open() && s.link == L_SCAN && !s.reconnect_at && !s.alert_count) lap_service_stop();
 }
 
 static void teardown(void)
@@ -864,7 +940,7 @@ static void svc_stopped(void) { teardown(); }
 static void start_service(void)
 {
     if (lap_service_running()) return;
-    s.svc = (lap_service_t){ svc_tick, svc_stopped, 100 };
+    s.svc = (lap_service_t){ svc_tick, svc_stopped, 50 };  /* drain BLE during concurrent survey traffic */
     if (lap_service_start(&s.svc) != LAP_SVC_OK) say(true, "background not allowed: the link ends when NODE closes");
 }
 
@@ -978,12 +1054,84 @@ static void census_typed(double mhz)
     s.c_hz = (uint32_t)(mhz * 1e6 + 0.5);
     start_census();
 }
-static void view_picked(int index) { if (index >= 0 && index < V_COUNT) s.view = index; }
+static void open_options(void);
+
+static void set_view(int view)
+{
+    if (view == s.view) return;
+    s.view = view;
+    s.live_top = s.live_max = 0;
+    lap_scroll_stop(&s.live_drag);
+    if (view == V_SUB) send_cmd("sub stat");
+}
+
+static void view_picked(int index)
+{
+    if (index >= 0 && index < V_COUNT) set_view(index);
+    else if (index == V_COUNT) open_options();
+}
 static void choose_view(void)
 {
     if (!lap_picker_open("VIEW", view_picked)) return;
     for (int i = 0; i < V_COUNT; i++) lap_picker_add(VIEW_NAME[i], VIEW_ABOUT[i]);
+    if (s.view >= V_WA) lap_picker_add("OPTIONS", "link settings and job actions");
     lap_picker_select(s.view);
+}
+
+static bool replay_ready(void)
+{
+    if (s.n->replay.armed && !s.n->replay.sending) return true;
+    say(true, s.n->replay.sending ? "replay in progress; use STOP" : "arm replay TX in OPTIONS first");
+    return false;
+}
+
+static void capture_picked(int index)
+{
+    if (!linked() || index < 0 || index >= s.picker_count) return;
+    if (s.picker_play && !replay_ready()) return;
+    send_cmd(s.picker_play ? "sub play %lu" : "sub save %lu", (unsigned long)s.picker_ids[index]);
+}
+
+static void choose_capture(bool play)
+{
+    if (!s.n->captures_n) { say(true, "no captures; start SUB-GHZ and wait for a decode"); return; }
+    if (play && !replay_ready()) return;
+    lap_options_close();
+    if (!lap_picker_open(play ? "PLAY CAPTURE" : "SAVE CAPTURE", capture_picked)) return;
+    s.picker_play = play;
+    s.picker_count = s.n->captures_n;
+    for (int i = 0; i < s.picker_count; i++) {
+        const node_capture_t *r = &s.n->captures[i];
+        char label[48], mhz[16], detail[36];
+        s.picker_ids[i] = r->id;
+        node_fmt_mhz(mhz, sizeof(mhz), r->hz);
+        snprintf(label, sizeof(label), "#%lu %s", (unsigned long)r->id, r->protocol);
+        snprintf(detail, sizeof(detail), "%s MHz", mhz);
+        lap_picker_add(label, detail);
+    }
+}
+
+static void file_picked(int index)
+{
+    if (linked() && index >= 0 && index < s.picker_count && replay_ready())
+        send_cmd("sub replay %s", s.picker_files[index]);
+}
+
+static void choose_file(void)
+{
+    if (!s.n->files_n) { say(true, "no saved files; use LIST SAVED in OPTIONS"); return; }
+    if (!replay_ready()) return;
+    lap_options_close();
+    if (!lap_picker_open("REPLAY FILE", file_picked)) return;
+    s.picker_count = s.n->files_n;
+    for (int i = 0; i < s.picker_count; i++) {
+        const node_sub_file_t *r = &s.n->files[i];
+        char mhz[16], detail[44];
+        memcpy(s.picker_files[i], r->file, sizeof(r->file));
+        node_fmt_mhz(mhz, sizeof(mhz), r->hz);
+        snprintf(detail, sizeof(detail), "%s MHz %s", mhz, r->protocol);
+        lap_picker_add(r->file, detail);
+    }
 }
 static void pads(void)
 {
@@ -1001,7 +1149,8 @@ enum {
     O_S_LO, O_S_HI, O_S_K, O_S_START, O_S_CLEAR,
     O_D_WD, O_D_ALERT, O_D_CHIRP, O_D_CLEAR,
     O_C_FREQ, O_C_K, O_C_THR, O_C_START, O_C_CLEAR,
-    O_M_PRESET, O_M_DBM, O_M_START, O_M_ARM, O_M_STAT, O_M_DIAG, O_M_CLEAR
+    O_M_PRESET, O_M_DBM, O_M_START, O_M_ARM, O_M_STAT, O_M_DIAG, O_M_CLEAR,
+    O_SUB_SAVE, O_SUB_LIST, O_SUB_PLAY, O_SUB_REPLAY, O_SUB_ARM, O_SUB_STAT, O_METERS_SCAN
 };
 static double opt_get(int id)
 {
@@ -1023,6 +1172,7 @@ static double opt_get(int id)
     case O_M_PRESET: return s.m_preset;
     case O_M_DBM: return s.m_dbm;
     case O_M_ARM: return s.m.armed;
+    case O_SUB_ARM: return s.n && s.n->replay.armed;
     default: return 0;
     }
 }
@@ -1070,6 +1220,13 @@ static void opt_set(int id, double v)
     case O_M_STAT: send_cmd("mesh tx"); break;
     case O_M_DIAG: send_cmd("mesh stat"); break;
     case O_M_CLEAR: nm_clear(&s.m); break;
+    case O_SUB_SAVE: if (linked()) choose_capture(false); else say(true, "link a node before saving"); break;
+    case O_SUB_LIST: if (send_cmd("sub list")) s.n->files_n = 0; break;
+    case O_SUB_PLAY: if (linked()) choose_capture(true); else say(true, "link a node before playing"); break;
+    case O_SUB_REPLAY: if (linked()) choose_file(); else say(true, "link a node before replaying"); break;
+    case O_SUB_ARM: send_cmd(v > 0.5 ? "sub arm" : "sub disarm"); break;
+    case O_SUB_STAT: send_cmd("sub stat"); break;
+    case O_METERS_SCAN: if (send_cmd("meters scan")) set_view(V_METERS); break;
     default: break;
     }
 }
@@ -1127,19 +1284,36 @@ static const lap_opt_t MESH_ROWS[] = {
     { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
 };
 static const lap_opt_list_t MESH_L = { "MESH", MESH_ROWS, 8, NULL, NULL };
-static const lap_opt_t ROOT_ROWS[] = {
-    { .label = "LINK", .kind = LAP_OPT_MENU, .sub = &LINK_L },
-    { .label = "WATCH", .kind = LAP_OPT_MENU, .sub = &WATCH_L },
-    { .label = "SURVEY", .kind = LAP_OPT_MENU, .sub = &SURVEY_L },
-    { .label = "WARDRIVE", .kind = LAP_OPT_MENU, .sub = &WARD_L },
-    { .label = "CENSUS", .kind = LAP_OPT_MENU, .sub = &CENSUS_L },
-    { .label = "MESH", .kind = LAP_OPT_MENU, .sub = &MESH_L },
+static const lap_opt_t SUB_ROWS[] = {
+    { .label = "CAPTURE FREQ", .kind = LAP_OPT_LEVEL, .id = O_C_FREQ, .lo = 150, .hi = 1100, .step = 0.001, .unit = "MHz" },
+    { .label = "SAVE CAPTURE", .kind = LAP_OPT_ACTION, .id = O_SUB_SAVE },
+    { .label = "LIST SAVED", .kind = LAP_OPT_ACTION, .id = O_SUB_LIST },
+    { .label = "ARM REPLAY TX", .kind = LAP_OPT_TOGGLE, .id = O_SUB_ARM },
+    { .label = "PLAY CAPTURE", .kind = LAP_OPT_ACTION, .id = O_SUB_PLAY },
+    { .label = "REPLAY FILE", .kind = LAP_OPT_ACTION, .id = O_SUB_REPLAY },
+    { .label = "REPLAY STATUS", .kind = LAP_OPT_ACTION, .id = O_SUB_STAT },
+};
+static const lap_opt_list_t SUB_L = { "SUB-GHZ", SUB_ROWS, sizeof(SUB_ROWS) / sizeof(*SUB_ROWS), NULL, NULL };
+static const lap_opt_t METERS_ROWS[] = {
+    { .label = "SCAN METERS", .kind = LAP_OPT_ACTION, .id = O_METERS_SCAN },
     { .label = "STOP JOB", .kind = LAP_OPT_ACTION, .id = O_STOP },
 };
+static const lap_opt_list_t METERS_L = { "METERS", METERS_ROWS, sizeof(METERS_ROWS) / sizeof(*METERS_ROWS), NULL, NULL };
+
 static void open_options(void)
 {
-    s.options = (lap_opt_list_t){ "NODE", ROOT_ROWS, 7, opt_get, opt_set };
-    lap_options_open(&s.options);
+    static const lap_opt_t rows[] = {
+        { .label = "LINK", .kind = LAP_OPT_MENU, .sub = &LINK_L },
+        { .label = "CARRIER WATCH", .kind = LAP_OPT_MENU, .sub = &WATCH_L },
+        { .label = "SURVEY", .kind = LAP_OPT_MENU, .sub = &SURVEY_L },
+        { .label = "WARDRIVE", .kind = LAP_OPT_MENU, .sub = &WARD_L },
+        { .label = "CENSUS", .kind = LAP_OPT_MENU, .sub = &CENSUS_L },
+        { .label = "MESH", .kind = LAP_OPT_MENU, .sub = &MESH_L },
+        { .label = "METERS", .kind = LAP_OPT_MENU, .sub = &METERS_L },
+        { .label = "SUB-GHZ", .kind = LAP_OPT_MENU, .sub = &SUB_L },
+    };
+    static const lap_opt_list_t root = { "NODE", rows, sizeof(rows) / sizeof(*rows), opt_get, opt_set };
+    lap_options_open(&root);
 }
 
 static const uint8_t BIT[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };   /* braille dots */
@@ -1155,21 +1329,32 @@ static const char *const ART[V_COUNT + 1][3] = {
     { " . :. '  ", " ':. .:  ", "  .: '.  " },      /* CENSUS: a scatter */
     { ".------. ", "|[::::]| ", "'------' " },      /* MIRROR: the OLED */
     { " o---o   ", "  \\ / \\  ", "   o---o " },
+    { " .-----+ ", " |< ! >| ", " +-----' " },      /* category watch */
+    { " .-----. ", " |[  ]*| ", " '-----' " },      /* pager */
+    { " .-----. ", " | 0/8 | ", " '-----' " },      /* counter */
+    { "    __   ", " __|  |_ ", "         " },     /* capture edges */
     { "  .-.    ", " ( * ))) ", "  '-'    " },      /* finding */
 };
 static const uint8_t ART_HUE[V_COUNT + 1] = {
     LAP_CYAN | LAP_BRIGHT, LAP_YELLOW | LAP_BRIGHT, LAP_GREEN | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT,
-    LAP_BLUE | LAP_BRIGHT, LAP_WHITE | LAP_BRIGHT, LAP_RED | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT };
+    LAP_BLUE | LAP_BRIGHT, LAP_WHITE | LAP_BRIGHT, LAP_RED | LAP_BRIGHT,
+    LAP_YELLOW | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT, LAP_GREEN | LAP_BRIGHT,
+    LAP_MAGENTA | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT };
 
 static void draw_header(int art)
 {
     const int W = lap_cols();
-    for (int r = 0; r < 3; r++) lap_put_str(0, r, ART[art][r], A(r == 1 ? ART_HUE[art] : (ART_HUE[art] & 7)));
+    const bool live = art >= V_WA && art < V_COUNT;
+    for (int r = 0; r < 3; r++) {
+        const uint8_t color = r == 1 ? ART_HUE[art] : (ART_HUE[art] & 7);
+        lap_put_str(0, r, ART[art][r], live ? LAP_ATTR(color, LAP_BLUE) : A(color));
+    }
     lap_put_str(10, 0, "NODE", A(LAP_GREEN | LAP_BRIGHT));
     lap_put_str(15, 0, art < V_COUNT ? VIEW_NAME[art] : "FIND", LAP_UI_TEXT);
     if (s.have_peer) {
         const int len = (int)strlen(s.peer_name);
-        if (W - len - 1 > 25) lap_put_str(W - len - 1, 0, s.peer_name, A(LAP_CYAN));
+        if (W - len - 1 > 16 + (int)strlen(art < V_COUNT ? VIEW_NAME[art] : "FIND"))
+            lap_put_str(W - len - 1, 0, s.peer_name, A(LAP_CYAN));
     }
     /* the rail: what is true now */
     static const char *const LSTATE[] = { "SCAN", "CONNECT", "SERVICES", "CHARS", "CCCD", "SUBSCRIBE", "LINKED" };
@@ -1185,25 +1370,26 @@ static void draw_header(int art)
     else snprintf(s.chip[3], sizeof(s.chip[3]), "RSSI");
     s.left[0] = (lap_chip_t){ s.chip[0], true, linked() ? LAP_UI_LIVE : s.link ? LAP_UI_WARN : LAP_CYAN };
     s.left[1] = (lap_chip_t){ s.chip[1], linked() && n->job_id != NODE_JOB_IDLE, LAP_UI_VALUE };
-    s.left[2] = (lap_chip_t){ "WD", linked() && n->wd_on, LAP_MAGENTA };
+    s.left[2] = (lap_chip_t){ n->wd_mode == NODE_WD_WATCH ? "WD WATCH" : "WD", linked() && n->wd_on, LAP_MAGENTA };
     s.left[3] = (lap_chip_t){ "TRK", n->ntrk > 0, LAP_UI_ALARM };
-    s.left[4] = (lap_chip_t){ s.m.armed ? "TX ARMED" : "TX", linked() && s.m.armed, LAP_UI_ALARM };
+    const bool armed = s.m.armed || n->replay.armed;
+    s.left[4] = (lap_chip_t){ armed ? "TX ARMED" : "TX", linked() && armed, LAP_UI_ALARM };
     s.right[0] = (lap_chip_t){ s.chip[2], n->bat_v > 0, LAP_CYAN };
     s.right[1] = (lap_chip_t){ s.chip[3], linked() && s.rssi != 127, LAP_GREEN };
     lap_ui_rail(10, 1, W - 10, s.left, 5, s.right, W >= 60 ? 2 : 1);
-    /* the views, 1-6 */
-    s.tabs_y = 2;
+    /* Keep the original tabs in their row. The new pages use the large VIEW key. */
+    s.tabs_y = live ? -1 : 2;
     int x = 10;
-    const bool longn = W - 10 >= 58;
-    for (int i = 0; i < V_COUNT; i++) {
+    const bool longn = W - 10 >= 64;
+    for (int i = 0; !live && i < V_WA; i++) {
         s.tabs_x[i] = x;
         char t[16];
-        snprintf(t, sizeof(t), "%d%s", i + 1, longn ? VIEW_NAME[i] : VIEW_SHORT[i]);
+        snprintf(t, sizeof(t), "%d%s", i + 1, longn && i != V_WATCH ? VIEW_NAME[i] : VIEW_SHORT[i]);
         const bool on = linked() && i == s.view;
         lap_put_str(x, 2, t, on ? LAP_ATTR(LAP_BLACK, LAP_CYAN | LAP_BRIGHT) : linked() ? LAP_UI_DIM : LAP_UI_FAINT);
         x += (int)strlen(t) + 1;
     }
-    s.tabs_x[V_COUNT] = x;
+    s.tabs_x[V_WA] = x;
     lap_hline(0, 3, W, '-', LAP_UI_FAINT);
 }
 
@@ -1219,7 +1405,9 @@ static void draw_status(void)
     static const char *const HINT[V_COUNT] = {
         "p ping  t status  n note  d unlink", "f channels  w start  x stop", "f range  w start  < > cursor  h clear",
         "w wardrive on/off  h clear  a alert", "f frequency  w start  x stop  h clear", "s takes a shot of the OLED  n next screen",
-        "f preset  w start  a arm TX  x stop  h clear" };
+        "f preset  w start  a arm TX  x stop  h clear",
+        "v view  w start  x stop", "v view  w start  x stop", "v view  w start  x stop",
+        "v view  o options  w capture  x stop" };
     put_clip(1, y, W - 1, linked() ? HINT[s.view] : "c connect  s rescan  r reconnect  a auto", LAP_UI_DIM);
 }
 
@@ -1227,6 +1415,18 @@ static void key_set(int i, const char *label, const char *value, char k, bool on
 {
     if (value) { snprintf(s.kval[i], sizeof(s.kval[i]), "%s", value); value = s.kval[i]; }
     s.keys[i] = (lap_btn_t){ label, value, k, on, dim, false };
+}
+
+static bool live_running(void)
+{
+    const node_t *n = s.n;
+    switch (s.view) {
+    case V_WA: return n->wd_mode == NODE_WD_WATCH;
+    case V_PAGERS: return n->job_id == NODE_JOB_PAGERS;
+    case V_METERS: return n->job_id == NODE_JOB_METERS;
+    case V_SUB: return n->job_id == NODE_JOB_CENSUS || n->job_id == NODE_JOB_REPLAY || n->replay.sending;
+    default: return false;
+    }
 }
 
 static void draw_keys(void)
@@ -1242,6 +1442,12 @@ static void draw_keys(void)
     } else {
         key_set(k++, "VIEW", VIEW_NAME[s.view], 'v', false, false);
         switch (s.view) {
+        case V_WA: case V_PAGERS: case V_METERS: case V_SUB: {
+            const bool running = live_running();
+            key_set(k++, running ? "STOP" : s.view == V_SUB ? "CAPTURE" : "START", NULL,
+                    running ? 'x' : 'w', running, false);
+            break;
+        }
         case V_LINK:
             key_set(k++, "PING", NULL, 'p', false, false);
             key_set(k++, "STATUS", NULL, 't', false, false);
@@ -1296,9 +1502,9 @@ static void draw_keys(void)
             break;
         }
     }
-    key_set(k++, "OPTIONS", NULL, 'o', false, false);
+    if (!linked() || s.view < V_WA) key_set(k++, "OPTIONS", NULL, 'o', false, false);
     s.nkeys = k;
-    lap_ui_keys(0, s.ky, lap_cols(), s.kh, s.keys, k, -1);
+    lap_ui_keys(0, s.ky, lap_cols(), s.kh, s.keys, k, linked() && s.view >= V_WA ? LAP_KEYS_FILL : -1);
 }
 
 static int put_kv(int x, int y, const char *k, const char *v, uint8_t vattr)
@@ -1361,8 +1567,7 @@ static void draw_find(int y0, int y1)
         if (W - 34 >= 8) lap_ui_meter(33, y, W - 34 > 30 ? 30 : W - 34, ((float)d->rssi + 100.0f) / 60.0f, stale ? LAP_BLUE : LAP_GREEN | LAP_BRIGHT);
         int x = 3;
         if (d->status) {
-            static const char *const JOBS[] = { "idle", "WATCH", "SURVEY", "CENSUS", "MESH" };
-            x = put_kv(x, y + 1, "job", d->job < 5 ? JOBS[d->job] : "?", A(LAP_UI_VALUE));
+            x = put_kv(x, y + 1, "job", node_job_name(d->job), A(LAP_UI_VALUE));
             x = put_kv(x, y + 1, "wd", d->wd ? "on" : "off", A(d->wd ? LAP_MAGENTA | LAP_BRIGHT : LAP_WHITE));
             if (d->batt) snprintf(t, sizeof(t), "%d.%02d V", d->batt * 5 / 100, d->batt * 5 % 100);
             else snprintf(t, sizeof(t), "USB");
@@ -1976,6 +2181,353 @@ static void draw_mirror(int y0, int y1)
 
 /* ---- the frame ---------------------------------------------------------------------------------- */
 
+static const uint8_t ALERT_HUE[NODE_WA_CLASSES] = {
+    LAP_YELLOW | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT, LAP_RED | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT
+};
+
+static void live_art(int y, int h)
+{
+    static const char *const art[][9] = {
+        { "      .        ", "    (   )      ", "  (   |   )    ", "     /|\\       ", "    / | \\      ",
+          "   /--+--\\     ", "  /   |   \\    ", " '----+----'   ", "     ===       " },
+        { "           /   ", "   .------'-.  ", "   |.------.|  ", "   ||  >_  ||  ", "   |'------'|  ",
+          "   | o o  * |  ", "   |::::::::|  ", "   '--------'  ", "     ======    " },
+        { "     _____     ", "   .'     '.   ", "  / .-^- .  \\  ", " | / /    \\  | ",
+          " |  [0|0|0]  | ", " |  ._____.  | ", "  \\         /  ", "   '.___.'     ", "    || ||      " },
+        { "        /|     ", "   /\\  / |     ", "  /  \\/  |     ", "  |  /\\  |     ", "  | /  \\ |     ",
+          "  |/    \\|     ", "        /\\     ", "       /  \\    ", "    --'----'-- " },
+    };
+    const int view = s.view - V_WA;
+    const int top = y + (h - 9) / 2;
+    const uint8_t hue = ART_HUE[s.view];
+    lap_box(1, top - 1, 17, 11, NULL, A(hue));
+    for (int i = 0; i < 9; i++) {
+        const uint8_t ink = i == 3 || i == 5 ? LAP_WHITE | LAP_BRIGHT : hue;
+        lap_hline(2, top + i, 15, '.', LAP_ATTR(LAP_CYAN, LAP_BLUE));
+        for (int j = 0; art[view][i][j] && j < 15; j++) {
+            const char ch = art[view][i][j];
+            if (ch != ' ') lap_put_cell(2 + j, top + i, ch, LAP_ATTR(ink, LAP_BLUE));
+        }
+    }
+}
+
+static void count_bar(int x, int y, int w, const char *label, uint32_t count, uint32_t max, uint8_t hue)
+{
+    char value[16];
+    snprintf(value, sizeof(value), "%lu", (unsigned long)count);
+    const int nx = x + w - (int)strlen(value);
+    put_clip(x, y, 8, label, A(hue));
+    lap_ui_meter(x + 9, y, nx - x - 11, max ? (float)count / (float)max : 0, hue);
+    lap_put_str(nx, y, value, LAP_UI_TEXT);
+}
+
+/* Shared braille strips draw rates; the line view joins measured bins and
+   gives exact readings a point. A zero-only window stays on the baseline. */
+static void live_plot(int x, int y, int w, int h, const char *title, const float *v,
+                      int count, uint8_t hue, bool braille, bool minutes)
+{
+    if (w < 16 || h < 4) return;
+    float peak = 0;
+    for (int i = 0; i < count; i++) if (v[i] > peak) peak = v[i];
+    char scale[16];
+    snprintf(scale, sizeof(scale), "%lu", peak >= 4294967296.0f ? (unsigned long)UINT32_MAX : (unsigned long)peak);
+    const int scale_x = x + w - (int)strlen(scale);
+    put_clip(x, y, scale_x - x - 1, title, A(hue));
+    lap_put_str(scale_x, y, scale, LAP_UI_TEXT);
+    const int top = y + 1, base = y + h - 2;
+    const int span = w - 1;
+    const int inner_h = base - top;
+    if (braille && peak > 0) {
+        float samples[256];
+        const int dots = w * 2 < 256 ? w * 2 : 256;
+        for (int i = 0; i < dots; i++) samples[i] = v[i * count / dots];
+        lap_ui_history(x, top, w, base - top, samples, dots, 0, peak, hue);
+        for (int bin = 0; bin < count; bin++) {
+            if (v[bin] > 0) continue;
+            const int tick = x + w * bin / count;
+            for (int row = top; row < base; row += 2)
+                lap_put_cell(tick, row, '.', A(LAP_BLUE | LAP_BRIGHT));
+        }
+    } else {
+        for (int row = 1; row < 4; row++)
+            if (inner_h >= 8) lap_hline(x, top + inner_h * row / 4, w, '.', A(LAP_BLUE));
+        for (int i = 0; i < count; i++) {
+            const int tick = count > 1 ? x + span * i / (count - 1) : x + span;
+            for (int row = top; row < base; row += 2)
+                lap_put_cell(tick, row, '.', A(LAP_BLUE | LAP_BRIGHT));
+        }
+    }
+    lap_hline(x, base, w, '-', LAP_UI_FAINT);
+    if (!braille && count > 0) {
+        int px = x, py = base;
+        for (int i = 0; i < count; i++) {
+            const int tx = count > 1 ? x + span * i / (count - 1) : x + span;
+            const int ty = base - (peak ? (int)(v[i] * (float)inner_h / peak + 0.5f) : 0);
+            if (i > 0 && peak > 0) {
+                lap_hline(px + 1, py, tx - px - 1, '-', A(hue));
+                const int a = py < ty ? py : ty, b = py > ty ? py : ty;
+                for (int row = a; row <= b; row++) lap_put_cell(tx, row, '|', A(hue));
+            }
+            if (peak || !minutes) lap_put_cell(tx, ty, 'o', A(hue));
+            px = tx;
+            py = ty;
+        }
+    }
+    lap_put_str(x, base + 1, minutes ? "-9 MIN" : "OLDER", LAP_UI_DIM);
+    lap_put_str(x + w - (minutes ? 3 : 6), base + 1, minutes ? "NOW" : "LATEST", LAP_UI_DIM);
+}
+
+static void live_summary(int y, int h, int cols, uint32_t now)
+{
+    const node_t *n = s.n;
+    const bool stack = h >= 24 && cols >= 43 && cols < 70;
+    const int panel = 11;
+    int x = 2;
+    if (h >= panel && cols >= 43) { live_art(y, stack ? panel : h); x = 20; }
+    const int w = cols - x - 2;
+    const int graph_x = stack ? 2 : x;
+    const int graph_w = cols - graph_x - 2;
+    float values[NODE_METER_DELTAS] = {0};
+    switch (s.view) {
+    case V_WA: {
+        static const char *const label[] = { "FLOCK", "POLICE", "TRACKERS", "OTHER" };
+        uint32_t high = 0;
+        for (int i = 0; i < NODE_WA_CLASSES; i++) if (n->alert_classes[i] > high) high = n->alert_classes[i];
+        for (int i = 0; i < NODE_WA_CLASSES && h >= 7; i++)
+            count_bar(x, y + (stack ? 2 + 2 * i : i), w, label[i], n->alert_classes[i], high, ALERT_HUE[i]);
+        node_history_read(&n->alert_history, now, values);
+        const int start = stack ? panel + 1 : 5;
+        live_plot(graph_x, y + start, graph_w, h - start, "HEARD / MIN",
+                  values, NODE_MINUTES, LAP_YELLOW | LAP_BRIGHT, false, true);
+        break;
+    }
+    case V_PAGERS: {
+        const int start = stack ? panel + 1 : 0;
+        node_history_read(&n->page_history, now, values);
+        live_plot(graph_x, y + start, graph_w, h - start - (stack ? 0 : 3), "PAGES / MIN",
+                  values, NODE_MINUTES, LAP_CYAN | LAP_BRIGHT, true, true);
+        static const char *const rate[] = { "512", "1200", "2400" };
+        const uint8_t color[] = { LAP_GREEN | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT };
+        char label[24];
+        if (stack) lap_put_str(x, y + 1, "RATE (bps) / PAGES", LAP_UI_DIM);
+        for (int i = 0; i < 3; i++) {
+            snprintf(label, sizeof(label), "%s  %lu", rate[i], (unsigned long)n->page_rates[i]);
+            if (stack) put_clip(x, y + 3 + 2 * i, w, label, LAP_ATTR(LAP_BLACK, color[i]));
+            else put_clip(x + i * w / 3, y + h - 1, w / 3 - 1, label, LAP_ATTR(LAP_BLACK, color[i]));
+        }
+        break;
+    }
+    case V_METERS: {
+        const node_meter_t *meter = NULL;
+        for (int i = 0; i < n->meters_n && !meter; i++)
+            if (n->meters[i].ndelta) meter = &n->meters[i];
+        char title[44];
+        if (meter) {
+            snprintf(title, sizeof(title), "DELTA / %s %s", meter->type, meter->id);
+            for (int i = 0; i < meter->ndelta; i++) values[i] = (float)meter->delta[i];
+        } else snprintf(title, sizeof(title), "CONSUMPTION DELTA");
+        if (stack) {
+            char detail[32];
+            snprintf(detail, sizeof(detail), "%d METERS HEARD", n->meters_n);
+            lap_put_str(x, y + 2, detail, A(LAP_CYAN | LAP_BRIGHT));
+            if (meter) {
+                snprintf(detail, sizeof(detail), "%u INTERVALS", meter->ndelta);
+                lap_put_str(x, y + 4, detail, LAP_UI_TEXT);
+                snprintf(detail, sizeof(detail), "LATEST DELTA %lu", (unsigned long)meter->delta[meter->ndelta - 1]);
+                lap_put_str(x, y + 6, detail, A(LAP_GREEN | LAP_BRIGHT));
+            }
+        }
+        const int start = stack ? panel + 1 : 0;
+        live_plot(graph_x, y + start, graph_w, h - start, title,
+                  values, meter ? meter->ndelta : 0, LAP_GREEN | LAP_BRIGHT, false, false);
+        if (!meter) put_clip(graph_x, y + (h + start) / 2, graph_w, "Needs two valid readings", LAP_UI_DIM);
+        break;
+    }
+    case V_SUB: {
+        const int strip = stack ? panel : h >= 17 ? h / 3 : 5;
+        node_history_read(&n->decode_history, now, values);
+        live_plot(x, y, w, strip, "DECODER HITS / MIN", values, NODE_MINUTES, LAP_MAGENTA | LAP_BRIGHT, true, true);
+        node_history_read(&n->activity_433, now, values);
+        live_plot(graph_x, y + strip + 1, graph_w, h - strip - 1, "433.92 MHz / BURSTS PER MIN",
+                  values, NODE_MINUTES, LAP_CYAN | LAP_BRIGHT, false, true);
+        break;
+    }
+    }
+}
+
+static void draw_live(int y0, int y1)
+{
+    const node_t *n = s.n;
+    const int width = lap_cols();
+    const bool running = live_running();
+    const char *caption = "";
+    const char *empty = "";
+    int count = 0;
+    char status[80];
+    switch (s.view) {
+    case V_WA:
+        caption = "WARDRIVE / CATEGORY ALERTS";
+        count = n->alerts_n;
+        empty = running ? "Waiting for a qualifying alert." : "Use START to enable category watch.";
+        snprintf(status, sizeof(status), "%s", running ? "WATCH ON / RADIO JOB INDEPENDENT" :
+                 n->wd_on ? "SCANNER ON / WATCH MODE UNREPORTED" : "WATCH OFF");
+        break;
+    case V_PAGERS:
+        caption = "POCSAG / US PRIORITY CHANNELS";
+        count = n->pages_n;
+        empty = running ? "Waiting for a pager decode." : "Use START to listen for pages.";
+        snprintf(status, sizeof(status), "%s", running ? "LISTENING" : "IDLE");
+        break;
+    case V_METERS:
+        caption = "ERT / SCM, SCM+, IDM";
+        count = n->meters_n;
+        empty = running ? "Waiting for a meter read." : "Use START for 912.600 MHz.";
+        snprintf(status, sizeof(status), "%s / NATIVE UNITS", running ? "LISTENING" : "IDLE");
+        break;
+    case V_SUB: {
+        caption = "SUB-GHZ / DECODED CAPTURES";
+        count = n->captures_n;
+        empty = running ? "Waiting for a keyed burst." : "Use CAPTURE to start the node census.";
+        char mhz[16];
+        node_fmt_mhz(mhz, sizeof(mhz), n->census_hz ? n->census_hz : s.c_hz);
+        if (n->replay.sending || n->replay.result[0])
+            snprintf(status, sizeof(status), "REPLAY %s %lu/%lu / %s", n->replay.result,
+                     (unsigned long)n->replay.done, (unsigned long)n->replay.total, n->replay.armed ? "ARMED" : "TX OFF");
+        else
+            snprintf(status, sizeof(status), "%s MHz / %s / %d SAVED", mhz,
+                     n->replay.hot ? "PA HOT" : n->replay.armed ? "TX ARMED" : n->replay.known ? "TX OFF" : "TX ?", n->files_n);
+        break;
+    }
+    default: return;
+    }
+
+    put_clip(1, y0, width - 2, caption, LAP_ATTR(LAP_BLACK, ART_HUE[s.view]));
+    put_clip(1, y0 + 1, width - 2, status, A(running ? LAP_GREEN | LAP_BRIGHT : LAP_UI_VALUE));
+    const int available = y1 - y0 + 1;
+    const bool wide = width >= 82;
+    const int list_x = wide ? width / 2 + 1 : 1;
+    const int list_w = width - list_x - 1;
+    int row_height = 4;
+    if (s.view == V_PAGERS && list_w > 1) {
+        int longest = 0;
+        for (int i = 0; i < count; i++) {
+            const int len = (int)strlen(n->pages[i].text);
+            if (len > longest) longest = len;
+        }
+        const int lines = (longest + list_w - 2) / (list_w - 1);
+        if (lines > 1) row_height += lines - 1;
+    }
+    s.live_row_height = row_height;
+    int list_slots = (available - 16) / row_height;
+    if (list_slots > count) list_slots = count;
+    if (list_slots < 1) list_slots = 1;
+    const int first = wide ? y0 + 3 : y1 + 1 - list_slots * row_height;
+    const uint32_t now = lap_millis();
+    if (wide) {
+        live_summary(y0 + 3, available - 4, list_x - 1, now);
+        for (int y = first; y <= y1; y++) lap_put_cell(list_x - 1, y, '|', LAP_UI_FAINT);
+    } else if (first - y0 >= 12) live_summary(y0 + 3, first - y0 - 5, width, now);
+    lap_hline(list_x, first - 1, list_w, '-', LAP_UI_FAINT);
+    const int visible = (y1 - first + 1) / row_height;
+    s.list_rows = visible;
+    s.live_max = count > visible && visible > 0 ? (count - visible) * row_height : 0;
+    lap_scroll_follow(&s.live_drag, &s.live_top, s.live_max, first, y1);
+    if (s.live_top > s.live_max) s.live_top = s.live_max;
+    const int offset = s.live_top / row_height;
+    if (!count) {
+        put_clip(list_x, first, list_w, empty, LAP_UI_TEXT);
+        return;
+    }
+    if (s.live_max && width > 30) {
+        char range[36];
+        snprintf(range, sizeof(range), "%d-%d/%d", offset + 1, offset + visible, count);
+        lap_put_str(width - (int)strlen(range) - 1, first - 1, range, LAP_ATTR(LAP_BLACK, LAP_CYAN));
+    }
+    lap_time_t clock = {0};
+    lap_time(&clock);
+    const int local_s = clock.synced ? clock.hour * 3600 + clock.minute * 60 + clock.second : -1;
+    for (int i = offset, y = first; i < count && y + 2 < y1; i++, y += row_height) {
+        char title[64], detail[112], tail[128];
+        uint8_t color = ART_HUE[s.view];
+        switch (s.view) {
+        case V_WA: {
+            const node_alert_t *r = &n->alerts[i];
+            char addr[20];
+            fmt_addr(addr, sizeof(addr), r->addr, false);
+            color = ALERT_HUE[r->category];
+            snprintf(title, sizeof(title), "%s  %d dBm  x%lu%s", node_alert_name(r->category), r->best,
+                     (unsigned long)r->count, r->hint ? "  UNVERIFIED" : "");
+            snprintf(detail, sizeof(detail), "%s %s  %s", r->wifi ? "Wi-Fi" : "BLE", addr, r->signature);
+            char first_time[20], last_time[20];
+            node_fmt_heard(first_time, sizeof(first_time), local_s, now, r->first_at);
+            node_fmt_heard(last_time, sizeof(last_time), local_s, now, r->last_at);
+            snprintf(tail, sizeof(tail), "FIRST %s  LAST %s", first_time, last_time);
+            break;
+        }
+        case V_PAGERS: {
+            const node_page_t *r = &n->pages[i];
+            snprintf(title, sizeof(title), "Capcode %lu  /  %u bps", (unsigned long)r->capcode, r->rate);
+            if (r->has_meta) {
+                char freq[16];
+                node_fmt_mhz(freq, sizeof(freq), r->hz);
+                snprintf(detail, sizeof(detail), "F%u / %s MHz / %lu ch", r->function, freq, (unsigned long)r->len);
+            } else snprintf(detail, sizeof(detail), "Func --  /  %lu characters", (unsigned long)r->len);
+            char at[20];
+            if (r->utc_date) {
+                const unsigned sec = (unsigned)r->utc_s;
+                snprintf(at, sizeof(at), "%02u:%02u:%02u UTC", sec / 3600, sec / 60 % 60, sec % 60);
+            } else node_fmt_heard(at, sizeof(at), local_s, now, r->at_ms);
+            const char *kind = r->kind == 'A' ? "ALPHA" : r->kind == 'N' ? "NUMERIC" :
+                               r->kind == 'T' ? "TONE" : r->kind == '?' ? "UNCERTAIN" : "";
+            snprintf(tail, sizeof(tail), "RECEIVED %s  %s", at, kind);
+            put_clip(list_x, y, list_w, title, LAP_ATTR(LAP_BLACK, color));
+            put_clip(list_x + 1, y + 1, list_w - 1, detail, LAP_UI_DIM);
+            put_clip(list_x + 1, y + 2, list_w - 1, tail, A(LAP_CYAN | LAP_BRIGHT));
+            const char *msg = r->kind == 'T' ? "(tone)" : r->text;
+            if (!*msg) msg = r->kind ? "(empty)" : "Text unavailable";
+            for (int line = y + 3; *msg && line <= y1; line++) {
+                for (int x = list_x + 1; x < list_x + list_w && *msg; x++, msg++) {
+                    const unsigned char ch = (unsigned char)*msg;
+                    lap_put_cell(x, line, ch >= 32 && ch < 127 ? ch : ' ', LAP_UI_TEXT);
+                }
+            }
+            continue;
+        }
+        case V_METERS: {
+            const node_meter_t *r = &n->meters[i];
+            snprintf(title, sizeof(title), "%s  /  ID %s", r->type, r->id);
+            snprintf(detail, sizeof(detail), "Consumption %s", r->consumption);
+            char at[20];
+            node_fmt_heard(at, sizeof(at), local_s, now, r->at_ms);
+            snprintf(tail, sizeof(tail), "Use/h %s  /  %s", r->per_hour, at);
+            if (r->ndelta && list_w >= 39) {
+                float values[NODE_METER_DELTAS], peak = 4;
+                for (int j = 0; j < r->ndelta; j++) {
+                    values[j] = 1.0f + (float)r->delta[j];
+                    if (values[j] > peak) peak = values[j];
+                }
+                lap_put_str(width - 20, y + 1, "DELTA", LAP_UI_DIM);
+                lap_ui_history(width - 8, y + 1, 6, 1, values, r->ndelta, 0, peak, color);
+            }
+            break;
+        }
+        default: {
+            const node_capture_t *r = &n->captures[i];
+            char mhz[16];
+            node_fmt_mhz(mhz, sizeof(mhz), r->hz);
+            snprintf(title, sizeof(title), "%s  /  #%lu  /  %s MHz", r->protocol, (unsigned long)r->id, mhz);
+            snprintf(detail, sizeof(detail), "%s  %lu Bd  dev %lu Hz  %lu edges", r->mod,
+                     (unsigned long)r->baud, (unsigned long)r->deviation, (unsigned long)r->edges);
+            snprintf(tail, sizeof(tail), "%s", r->value);
+            break;
+        }
+        }
+        put_clip(list_x, y, list_w, title, LAP_ATTR(LAP_BLACK, color));
+        put_clip(list_x + 1, y + 1, list_w - 1, detail, LAP_UI_TEXT);
+        put_clip(list_x + 1, y + 2, list_w - 1, tail, A(LAP_CYAN | LAP_BRIGHT));
+    }
+}
+
 static void draw(void)
 {
     lap_clear(LAP_UI_DIM);
@@ -1985,7 +2537,7 @@ static void draw(void)
     pads();
     if (!s.ready || !s.n) return;
     const int H = lap_rows();
-    s.kh = lap_ui_keys_rows(linked() ? 6 : 5);
+    s.kh = lap_ui_keys_rows(linked() ? s.view >= V_WA ? 2 : 6 : 5);
     s.ky = H - s.kh;
     const int y0 = 4, y1 = s.ky - 1;
     draw_header(linked() ? s.view : V_COUNT);
@@ -1997,6 +2549,7 @@ static void draw(void)
         case V_WARD: draw_ward(y0, y1); break;
         case V_CENSUS: draw_census(y0, y1); break;
         case V_MESH: draw_mesh(y0, y1); break;
+        case V_WA: case V_PAGERS: case V_METERS: case V_SUB: draw_live(y0, y1); break;
         default: draw_mirror(y0, y1); break;
         }
     draw_status();
@@ -2022,22 +2575,50 @@ static bool key(lap_key_t k, char ch)
         default: return false;
         }
     }
-    if (k == LAP_KEY_TAB) { s.view = (s.view + 1) % V_COUNT; return true; }
+    if (k == LAP_KEY_TAB) { set_view((s.view + 1) % V_COUNT); return true; }
     if (s.view == V_SURVEY && (k == LAP_KEY_LEFT || (k == LAP_KEY_CHAR && ch == ','))) { if (s.cursor > 0) s.cursor--; return true; }
     if (s.view == V_SURVEY && (k == LAP_KEY_RIGHT || (k == LAP_KEY_CHAR && ch == '.'))) { if (s.cursor < NODE_SV_COLS - 1) s.cursor++; return true; }
-    if (k == LAP_KEY_LEFT) { s.view = (s.view + V_COUNT - 1) % V_COUNT; return true; }
-    if (k == LAP_KEY_RIGHT) { s.view = (s.view + 1) % V_COUNT; return true; }
+    if (k == LAP_KEY_LEFT) { set_view((s.view + V_COUNT - 1) % V_COUNT); return true; }
+    if (k == LAP_KEY_RIGHT) { set_view((s.view + 1) % V_COUNT); return true; }
+    if (s.view >= V_WA && (k == LAP_KEY_UP || k == LAP_KEY_DOWN || k == LAP_KEY_PGUP || k == LAP_KEY_PGDN)) {
+        const int row = s.live_row_height > 0 ? s.live_row_height : 4;
+        const int delta = k == LAP_KEY_PGUP || k == LAP_KEY_PGDN ? s.list_rows * row : row;
+        s.live_top += k == LAP_KEY_UP || k == LAP_KEY_PGUP ? -delta : delta;
+        if (s.live_top < 0) s.live_top = 0;
+        if (s.live_top > s.live_max) s.live_top = s.live_max;
+        return true;
+    }
     if (k != LAP_KEY_CHAR) return false;
-    if (ch >= '1' && ch < '1' + V_COUNT) { s.view = ch - '1'; return true; }
+    if (ch >= '1' && ch <= '9') { set_view(ch - '1'); return true; }
+    if (ch == '0') { set_view(V_METERS); return true; }
+    if (ch == 'g') { set_view(V_SUB); return true; }
     switch (ch) {
     case 'v': choose_view(); return true;
-    case 'x': send_cmd("stop"); return true;
+    case 'x': send_cmd(s.view == V_WA ? "wd off" : "stop"); return true;
     case 'd': unlink_now(); return true;
     case 'p': send_cmd("ping"); return true;
     case 't': send_cmd("stat"); return true;
     default: break;
     }
     switch (s.view) {
+    case V_WA:
+        if (ch == 'w') { send_cmd("wd watch"); return true; }
+        break;
+    case V_PAGERS:
+        if (ch == 'w') { send_cmd("pagers"); return true; }
+        break;
+    case V_METERS:
+        if (ch == 'w') { send_cmd("meters"); return true; }
+        break;
+    case V_SUB:
+        if (ch == 'w') {
+            char mhz[16];
+            node_fmt_mhz(mhz, sizeof(mhz), s.c_hz);
+            if (send_cmd("census %s ksps=%d thr=%d", mhz, RATE_K[s.c_k], s.c_thr))
+                node_census_clear(s.n, s.c_hz);
+            return true;
+        }
+        break;
     case V_LINK:
         if (ch == 'n') { open_note(); return true; }
         break;
@@ -2085,8 +2666,8 @@ static bool touch(int col, int row)
     }
     if (row >= s.ky) return true;
     if (linked() && row == s.tabs_y) {
-        for (int i = 0; i < V_COUNT; i++)
-            if (col >= s.tabs_x[i] && col < s.tabs_x[i + 1]) { s.view = i; return true; }
+        for (int i = 0; i < V_WA; i++)
+            if (col >= s.tabs_x[i] && col < s.tabs_x[i + 1]) { set_view(i); return true; }
     }
     if (!linked() && s.list_rows && row >= s.list_y && row < s.list_y + s.list_rows * 3) {
         const int i = (row - s.list_y) / 3;
@@ -2148,11 +2729,12 @@ static void leave(void)
     if (s.dlg >= 0) lap_dialog_cancel(s.dlg);
     s.dlg = -1;
     if (s.m.armed) mesh_arm(false);
+    if (s.n && s.n->replay.armed) send_cmd("sub disarm");
     if (lap_service_running()) { scan_stop(); return; }    /* the link stays; the list waits */
     teardown();
 }
 
-LAP_APP(.id = "tbeam_node", .name = "NODE", .sub = "T-Beam LR2021 node", .version = "1.1",
+LAP_APP(.id = "tbeam_node", .name = "NODE", .sub = "T-Beam LR2021 node", .version = "1.3",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_SERVICE,
         .icon_art = { "   .--.   ", "  ( () )) ", "  _|__|_  ", " |.::::.| ", " |______| ", "  NODE    " },

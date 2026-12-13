@@ -7,6 +7,7 @@
 #include <stdio.h>
 
 #include "esp_timer.h"
+#include "esp_err.h"
 #include "ls_theme.h"
 #include "ls_radio_select.h"
 #include "ls_lora.h"
@@ -908,4 +909,10 @@ void lssim_tick_p25_calls(uint32_t frame)
     const uint8_t v = PHRASE[(frame / 2) % sizeof(PHRASE)];
     P25.voice_peak = (uint16_t)(v * v * 380u);
     P25.voice_active_until_us = now + 500000;
+}
+
+esp_err_t esp_vfs_fat_info(const char *path, uint64_t *total, uint64_t *free_bytes)
+{
+    (void)path; (void)total; (void)free_bytes;
+    return ESP_FAIL;
 }

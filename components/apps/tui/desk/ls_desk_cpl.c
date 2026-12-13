@@ -170,8 +170,9 @@ void dk_cpl_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     /* the bar: which view, how many */
     int x = c.x + 1 + dk_text(sf, clip, c.x + 1, c.y, "View:", dk_attr(R_FACE)) + 1;
     static const char *const VIEW[2] = {"&Icons", "&Details"};
+    const int view_h = dk_touch_layout() ? 2 : 1;
     for (int v = 0; v < 2; v++) {
-        s_r_view[v] = tui_rect_make(x, c.y, dk_label_len(VIEW[v]) + 4, 1);
+        s_r_view[v] = tui_rect_make(x, c.y, dk_label_len(VIEW[v]) + 4, view_h);
         dk_pushbtn(sf, clip, s_r_view[v], VIEW[v], (s_view == v ? DK_BS_ON : 0) | (s_focus == FOC_ICONS + v ? DK_BS_FOCUS | DK_BS_DEFAULT : 0));
         x += s_r_view[v].w + 1;
     }
@@ -179,10 +180,10 @@ void dk_cpl_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     snprintf(line, sizeof(line), "%d items", s_n);
     dk_text(sf, clip, c.x + c.w - 1 - dk_text_len(line), c.y, line, dk_attr(R_FACE));
     /* the list: a sunken view on the well's ground, as a folder window's is */
-    s_r_list = tui_rect_make(c.x + 1, c.y + 2, c.w - 2, c.h - 4);
+    s_r_list = tui_rect_make(c.x + 1, c.y + view_h + 1, c.w - 2, c.h - view_h - 3);
     if (s_r_list.h < 1) return;
     dk_fill(sf, tui_rect_intersect(clip, s_r_list), dk_attr(R_WELL));
-    dk_sunken(sf, clip, tui_rect_make(c.x, c.y + 1, c.w, c.h - 2));
+    dk_sunken(sf, clip, tui_rect_make(c.x, c.y + view_h, c.w, c.h - view_h - 1));
     s_cols = s_view == VIEW_ICONS && s_r_list.w / ICON_W > 0 ? s_r_list.w / ICON_W : 1;
     if (s_cols > s_n) s_cols = s_n;
     s_fit = s_view == VIEW_ICONS ? (s_r_list.h + 1) / ICON_H : s_r_list.h - 1;
@@ -209,16 +210,17 @@ void dk_cpl_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     const int fy = c.y + c.h - 1;
     const dk_cpl_applet_t *a = dk_cpl_at(s_sel);
     /* the foot: a status bar of two sunken panes */
-    static const char HINT[] = "Double-click or Enter opens";
+    const char *hint = dk_touch_layout() ? "Tap an applet to open" : "Double-click or Enter opens";
+    const int hint_w = dk_text_len(hint) + 1;
     {
-        const char *const pane[2] = {NULL, HINT};
-        const int pw[2] = {0, (int)sizeof(HINT) + 2};
-        dk_status_panes(sf, clip, tui_rect_make(c.x, fy, c.w, 1), pane, pw, c.w > (int)sizeof(HINT) + 30 ? 2 : 1);
+        const char *const pane[2] = {NULL, hint};
+        const int pw[2] = {0, hint_w + 2};
+        dk_status_panes(sf, clip, tui_rect_make(c.x, fy, c.w, 1), pane, pw, c.w > hint_w + 30 ? 2 : 1);
     }
     ls_box_put(sf, clip, c.x + 2, fy, LS_SHAPE_DOT, dk_art(a->hue));
     int fx = c.x + 4 + dk_text(sf, clip, c.x + 4, fy, a->name, dk_attr(R_STRONG));
     snprintf(line, sizeof(line), ": %s", a->what);
-    const tui_rect p0 = tui_rect_intersect(clip, tui_rect_make(c.x + 1, fy, c.w - (c.w > (int)sizeof(HINT) + 30 ? (int)sizeof(HINT) + 5 : 2), 1));
+    const tui_rect p0 = tui_rect_intersect(clip, tui_rect_make(c.x + 1, fy, c.w - (c.w > hint_w + 30 ? hint_w + 5 : 2), 1));
     fx += dk_text(sf, p0, fx, fy, line, dk_attr(R_FACE));
 }
 
@@ -269,6 +271,11 @@ bool dk_cpl_key(dk_win_t *w, ls_tk_t k, char ch)
     return true;
 }
 
+bool dk_cpl_swipe(int col, int row)
+{
+    return rows_total() > s_fit && tui_rect_contains(s_r_list, col, row);
+}
+
 bool dk_cpl_tap(dk_win_t *w, tui_rect c, int col, int row)
 {
     (void)w; (void)c;
@@ -299,6 +306,6 @@ bool dk_cpl_tap(dk_win_t *w, tui_rect c, int col, int row)
     if (hit < 0) return true;
     s_focus = FOC_LIST;
     s_sel = hit;
-    if (dk_click_double()) open_sel();
+    if (dk_click_touch() || dk_click_double()) open_sel();
     return true;
 }

@@ -4,6 +4,7 @@
 #include "ls_lap_net.h"
 #include "ls_value.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,6 +270,44 @@ int main(void) {
         assert(lap_touch(&tc) && tc.down && tc.x == 30 && tc.y0 == 12 && tc.held_ms == 80);
         assert(lap_swipe() == LAP_SWIPE_LEFT && lap_swipe() == LAP_SWIPE_NONE);
         checks++;
+        /* The bearing map: a turn under the host's heading finds the strong
+           way; no heading or a held map files nothing; four maps an app. */
+        {
+            h->motion = true;
+            const int bm = lap_bearing_open();
+            assert(bm > 0);
+            lap_bearing_fix_t *bf = ls_lap_calloc(1, sizeof(*bf));
+            float *bins = ls_lap_calloc(72, sizeof(float));
+            lap_motion_state_t *st = ls_lap_calloc(1, sizeof(*st));
+            for (int d = 0; d < 360; d += 3) {
+                h->m.heading = h->m.true_heading = (float)d;
+                const float lvl = -80.0f + 20.0f * cosf(((float)d - 120.0f) * 0.0174533f);
+                assert(lap_bearing_add(bm, lvl, -1.0f, 0) == 1);
+            }
+            assert(lap_bearing_fix(bm, LAP_BEARING_PEAK, bf) == 0 && bf->size == sizeof(*bf) && bf->valid);
+            assert(fabsf(bf->bearing - 120.0f) < 8.0f && bf->confidence >= 50 && bf->coverage >= 330 && bf->samples == 120);
+            assert(lap_bearing_bins(bm, bins, 72) == 72 && isfinite(bins[24]) && bins[24] > bins[60]);
+            assert(lap_bearing_add(bm, -70.0f, 400.0f, 0) == 1);      /* an app's own heading is taken as given */
+            h->m.heading = h->m.true_heading = -1;
+            assert(lap_bearing_add(bm, -70.0f, -1.0f, 0) == 0);       /* none: kept out */
+            assert(lap_motion_state(st) == 0 && st->head_state == LAP_HEAD_NONE && st->heading == -1 && st->why[0]);
+            h->m.heading = h->m.true_heading = 33;
+            assert(lap_motion_state(st) == 0 && st->head_state == LAP_HEAD_OK && st->heading == 33);
+            lap_bearing_hold(bm, true);
+            assert(lap_bearing_add(bm, -70.0f, -1.0f, 0) == 0);
+            assert(lap_bearing_fix(bm, LAP_BEARING_PEAK, bf) == 0 && bf->held && bf->why_out == 3);
+            assert(lap_bearing_add(bm, -70.0f, -1.0f, 3) == LAP_RX_EINVAL && lap_bearing_fix(bm, 7, bf) == LAP_RX_EINVAL);
+            const int b2 = lap_bearing_open(), b3 = lap_bearing_open(), b4 = lap_bearing_open();
+            assert(b2 > 0 && b3 > 0 && b4 > 0 && lap_bearing_open() == LAP_RX_EBUSY);
+            lap_bearing_close(b2);
+            assert(lap_bearing_open() == b2);
+            lap_bearing_close(bm);
+            assert(lap_bearing_fix(bm, LAP_BEARING_PEAK, bf) == LAP_RX_EINVAL);
+            h->motion = false;
+            assert(lap_motion_state(st) == LAP_RX_ENODEV);
+            ls_lap_free(bf); ls_lap_free(bins); ls_lap_free(st);
+            checks++;
+        }
         /* The card: paths, then a write, a read back, a list and a remove, as jobs. */
         MAKE_DIR("lap-sd");
         assert(lap_sd_size("/etc/passwd") == LAP_SD_EINVAL && lap_sd_remove("lap-sd") == LAP_SD_EINVAL && lap_sd_mkdir("lap-sd/") == LAP_SD_EINVAL);

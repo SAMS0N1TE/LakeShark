@@ -36,6 +36,9 @@ typedef struct {
 
 #define LS_BTN_SLOT_QUICK      2
 
+/* Two half-width page or OPTIONS keys. The child draws below the bar. */
+tui_rect ls_btn_page_bar(tui_surface *sf, tui_rect area, const ls_btn_t keys[2]);
+
 /* Fill `bar` with n buttons, wrapping onto as many rows as its height allows.
    `focus` is the keyboard-focused index, -1 for none. */
 void ls_btn_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,

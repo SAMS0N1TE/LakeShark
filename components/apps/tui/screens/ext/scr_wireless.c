@@ -263,6 +263,7 @@ static void remote_act(char ch)
         } else LS_SNPUTS(t_scr_wireless_could_not_save_the_2, s_note, sizeof(s_note), "Could not save the password");
         break;
     case 'm':
+        if (!st.web_port) break;
         if (!ls_rterm_web_set(!st.web_on)) LS_SNPUTS(t_scr_wireless_could_not_save_the, s_note, sizeof(s_note), "Could not save the setting");
         else if (!st.web_on) s_show_pass = true;
         break;
@@ -354,7 +355,11 @@ static void remote_panels(tui_surface *sf, tui_rect area, const ls_rterm_status_
     tui_rect web = tui_rect_make(left.x, y, left.w, 6);
     if (web.y + web.h > left.y + left.h) return;
     ls_panel_box(sf, web, "WEB SCREEN", st->web_on ? TUI_GREEN : TUI_CYAN);
-    if (!st->web_on) {
+    const bool web_built = st->web_port != 0;
+    if (!web_built) {
+        line(sf, web, 1, "Unavailable in this build", LS_ATTR_DIM);
+        line(sf, web, 2, "Use NETWORK TERMINAL or USB SCREEN", WHITE);
+    } else if (!st->web_on) {
         line(sf, web, 1, "OFF", LS_ATTR_DIM);
         line(sf, web, 2, LS_TEXT(t_scr_wireless_the_screen_in_a, "The screen in a browser: real touch, no app"), WHITE);
     } else if (!s_view.wifi_connected) {
@@ -378,7 +383,8 @@ static void remote_panels(tui_surface *sf, tui_rect area, const ls_rterm_status_
         else snprintf(text, sizeof(text), "Nobody watching");
         line(sf, web, 3, text, st->web_client ? CYAN : LS_ATTR_DIM);
     }
-    line(sf, web, 4, LS_TEXT(t_scr_wireless_the_terminal_s_password, "The terminal's password, asked once"), LS_ATTR_DIM);
+    if (web_built)
+        line(sf, web, 4, LS_TEXT(t_scr_wireless_the_terminal_s_password, "The terminal's password, asked once"), LS_ATTR_DIM);
     y += web.h;
 
     tui_rect box = tui_rect_make(left.x, y, left.w, 6);
@@ -479,16 +485,21 @@ static void remote_panels(tui_surface *sf, tui_rect area, const ls_rterm_status_
         "The bar on the last row moves the view",
         "Hide the keyboard with its own key",
     };
-    const bool by_web = st->web_on || !st->net_on;
+    const bool by_web = web_built && (st->web_on || !st->net_on);
     const char *const *steps = by_web ? web_steps : telnet_steps;
     ls_panel_box(sf, help, by_web ? "PHONE SETUP / SAFARI" : "PHONE SETUP / TERMIUS", TUI_MAGENTA);
     for (int i = 0; i < 6 && i + 1 < help.h - 2; i++) {
-        snprintf(text, sizeof(text), "%d %s", i + 1, steps[i]);
+        const char *step = steps[i];
+        if (!by_web && !ssh_built) {
+            if (i == 1) step = "Choose Telnet, port 2323";
+            if (i == 2) step = "Use the terminal password";
+        }
+        snprintf(text, sizeof(text), "%d %s", i + 1, step);
         line(sf, help, i + 1, text, i == (by_web ? 1 : 2) ? INK(TUI_YELLOW | TUI_BRIGHT) : WHITE);
     }
     if (help.h >= 9)
-        line(sf, help, 7, by_web ? "PC: the same address in any browser" : "PC: ssh <address>, or telnet <address> 2323",
-             LS_ATTR_DIM);
+        line(sf, help, 7, by_web ? "PC: the same address in any browser" :
+             ssh_built ? "PC: ssh <address>, or telnet <address> 2323" : "PC: telnet <address> 2323", LS_ATTR_DIM);
 }
 
 static void act(char ch)
@@ -930,7 +941,8 @@ static void draw(tui_surface *sf, tui_rect area)
     int n = 0;
     char selected_ap[12] = "", found[12] = "";
     if (s_tab == TAB_REMOTE) {
-        bar[n++] = (ls_btn_t){"WEB", st.web_on ? "ON" : "OFF", 'm', st.web_on, false};
+        if (st.web_port)
+            bar[n++] = (ls_btn_t){"WEB", st.web_on ? "ON" : "OFF", 'm', st.web_on, false};
         bar[n++] = (ls_btn_t){"TERMINAL", st.net_on ? "ON" : "OFF", 't', st.net_on, false};
         bar[n++] = (ls_btn_t){"SSH", st.ssh_on ? "ON" : "OFF", 's', st.ssh_on, !st.ssh_port};   /* dim when not built */
         bar[n++] = ls_opt_button(&REMOTE_CTX);

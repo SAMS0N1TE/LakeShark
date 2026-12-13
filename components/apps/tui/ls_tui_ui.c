@@ -587,6 +587,10 @@ static int s_force_rows;
 /* A key grid lays its rows out full width and fits the corners after (grid_fit_corners). */
 static bool s_grid_fit;
 static const uint8_t *s_btn_hues;
+#if defined(ESP_PLATFORM) && defined(CONFIG_COMPILER_OPTIMIZATION_SIZE)
+/* Key layout is independent of the hot cell and glyph rendering paths. */
+__attribute__((optimize("Os")))
+#endif
 static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
                         int focus, int slot, bool raised, bool stretch, bool single_row)
 {
@@ -1952,4 +1956,20 @@ void ls_dui_vfd(tui_surface *sf, tui_rect r, const char *text, int flags)
             x += 1;
         }
     }
+}
+
+#if defined(ESP_PLATFORM) && defined(CONFIG_COMPILER_OPTIMIZATION_SIZE)
+__attribute__((optimize("Os")))
+#endif
+tui_rect ls_btn_page_bar(tui_surface *sf, tui_rect area, const ls_btn_t keys[2])
+{
+    /* Two face rows inside the handheld key frame. */
+    const int height = ls_dui_desk() ? 1 : 4;
+    if (area.h < height) {
+        s_btn_n[LS_BTN_SLOT_QUICK] = 0;
+        return area;
+    }
+    const tui_rect bar = tui_rect_make(area.x, area.y, area.w, height);
+    ls_btn_bar_grid_slot(sf, bar, keys, 2, -1, LS_BTN_SLOT_QUICK, 1, NULL);
+    return tui_rect_make(area.x, area.y + bar.h, area.w, area.h - bar.h);
 }

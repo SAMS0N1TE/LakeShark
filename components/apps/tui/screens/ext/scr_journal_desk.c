@@ -235,8 +235,11 @@ static void copy(const char *text)
 }
 
 /* Every entry shown, in the order shown, as a text file a PC reads. */
-static void export_text(void)
+void ls_journal_desk_export(void)
 {
+    ls_field_snapshot(&s_st);
+    rebuild(true);
+    if (!s_n) { say("No observations to export"); return; }
     char path[160], line[120];
     const char *dir = s_dir[0] ? s_dir : "/sdcard/journal";
     make_dir(dir);
@@ -283,7 +286,7 @@ static void run(int cmd)
     case C_EDIT: if (r) ls_scr_journal_action(4); else say("Choose an entry first"); break;
     case C_MAP: if (r && r->gps) ls_scr_journal_action(5); else say("That entry has no position"); break;
     case C_FIND: s_find_focus = true; s_find.caret = s_find.len; break;
-    case C_EXPORT: export_text(); break;
+    case C_EXPORT: ls_journal_desk_export(); break;
     case C_CLASSIC: s_classic = true; s_menu.pop.open = false; break;
     case C_PANE_READ: s_show_read = !s_show_read; break;
     case C_COPY_TITLE: if (r) copy(r->title); break;

@@ -445,6 +445,41 @@
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
   },
   {
+    "name": "lap_bearing_add",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_bins",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_clear",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_close",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_fix",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_hold",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
+    "name": "lap_bearing_open",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
     "name": "lap_big_char",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
@@ -1190,6 +1225,11 @@
     "reason": "Shared focused input queue, bounded GPS lease/motion delivery/navigation snapshots; LAPSIM_SCRIPT device/gamepad/contact/gpsfix/satellite/motionquality fixtures and host track/place files. BLE HID, controller IDs, UART and sensor accuracy require board tests. See INPUT_SENSORS.md."
   },
   {
+    "name": "lap_motion_state",
+    "status": "limited",
+    "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+  },
+  {
     "name": "lap_motion_status",
     "status": "limited",
     "reason": "Shared focused input queue, bounded GPS lease/motion delivery/navigation snapshots; LAPSIM_SCRIPT device/gamepad/contact/gpsfix/satellite/motionquality fixtures and host track/place files. BLE HID, controller IDs, UART and sensor accuracy require board tests. See INPUT_SENSORS.md."
@@ -1353,6 +1393,71 @@
     "name": "lap_picker_select",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_pin_adc",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_get",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_i2c_close",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_i2c_open",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_i2c_xfer",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_mode",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_pwm",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_read",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_uart_close",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_uart_open",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_uart_read",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_uart_write",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+  },
+  {
+    "name": "lap_pin_write",
+    "status": "limited",
+    "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
   },
   {
     "name": "lap_ping_next",

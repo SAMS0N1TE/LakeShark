@@ -39,6 +39,22 @@ int ls_rsel_gain_max(ls_rsel_job_t job)
                                                            : LS_RSEL_GAIN_MAX_RTL;
 }
 
+/* FM's job for the mode it is in (app_fm.c); absent where FM is not built. */
+int lakeshark_fm_radio_job(void) __attribute__((weak));
+
+const char *ls_rsel_gain_field(const char *app_name)
+{
+    if (!app_name) return "gain";
+    int job = -1;
+    if (!strcmp(app_name, "P25")) job = LS_RSEL_P25;
+    else if (!strcmp(app_name, "ADS-B")) job = LS_RSEL_ADSB;
+    else if (!strcmp(app_name, "REC")) job = LS_RSEL_SUBGHZ_READ;
+    else if (!strcmp(app_name, "FM")) job = lakeshark_fm_radio_job ? lakeshark_fm_radio_job() : LS_RSEL_FM;
+    if (job < 0 || job >= LS_RSEL_JOBS) return "gain";
+    const char *id = ls_rsel_sdr_endpoint((ls_rsel_job_t)job);
+    return id && !strcmp(id, LS_RADIO_ENDPOINT_HACKRF_USB) ? "gainh" : "gain";
+}
+
 const char *ls_rsel_sdr_endpoint(ls_rsel_job_t job)
 {
     const ls_rsel_radio_t r = ls_rsel_saved(job);

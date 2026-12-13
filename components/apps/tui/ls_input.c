@@ -49,7 +49,7 @@ uint32_t ls_input_begin_session(void)
 
 bool ls_input_post(const ls_input_ev_t *ev)
 {
-    if (!ev || ev->kind > LS_IEV_CONTACT_UP) return false;
+    if (!ev || ev->kind > LS_IEV_NODE_MOUSE) return false;
     LOCK();
     /* A pointer moving with no button held says only where it is now: one
        still waiting for the UI is replaced by the next. The page sends 60 a
@@ -146,6 +146,12 @@ unsigned ls_input_drain(void)
             memset(&e, 0, sizeof(e)); e.kind = LS_IEV_RELEASE_ALL; s_reset = false;
         } else { UNLOCK(); break; }
         UNLOCK();
+        if (e.kind == LS_IEV_NODE_MOUSE) {
+            /* Relative NODE input has no action in a standard shell. */
+            ls_desk_input(&e);
+            n++;
+            continue;
+        }
         if(e.native_pixels) {
             int gx,gy,c,r;
             if(!ls_tui_pixel_to_grid(e.px,e.py,&gx,&gy)) { n++; continue; }

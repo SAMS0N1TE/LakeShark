@@ -1,3 +1,5 @@
+#include "subghz_card.h"
+#include "rec_sidecar.h"
 #include "ls_board.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_scan_look.h"
@@ -19,6 +21,7 @@
 #include "../../ls_waterfall.h"
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "lr_wf_session.h"
 #endif
 #include "../../ls_wf_source.h"
 #include "../../ls_tui_touch.h"
@@ -52,11 +55,21 @@
 #include "../../ls_keyboard.h"
 #include "ls_textpack.h"
 
+/* The T-Display app slot is tight. This translation unit draws and routes
+   input for the UI. The radio timing and playback workers build separately. */
+#if defined(ESP_PLATFORM) && LS_UI_SIZE_OPTIMIZED && __GNUC__ >= 12
+#pragma GCC optimize ("Oz", "no-inline-functions-called-once")
+#endif
+
 static int button_focus=-1, button_slot;
 /* Defined below, beside the other source helpers, but the banner draws
    above them. */
 static bool source_takes_the_mesh(void);
 static bool hit_flash_on(void);
+static void raw_monitor_stop(void);
+static uint8_t signal_ink(uint8_t hue);
+static int signal_badge(tui_surface *sf,tui_rect r,int x,int y,const char *label,uint8_t hue);
+static void frequency_hero(tui_surface *sf,tui_rect r,uint32_t hz);
 static EXT_RAM_BSS_ATTR rec_watch_status_t s;
 static int selected;
 static char feedback[80], peers[LS_MESH_MAX_PEERS][17];
@@ -79,8 +92,12 @@ static void hint_line(tui_surface *sf, tui_rect a, const char *text, uint8_t att
     ls_safe_line(sf, a, a.y + a.h - 1, text, attr);
 }
 static tui_rect list;
+static int read_row_h,saved_row_h,raw_row_h;
 static bool touch_nav;
 static tui_rect pulse_hit;
+static struct {
+    int page, first, columns, count, cursor;
+} pulse_window;
 /* The two halves of the threshold control on the right edge of the
    spectrum. Set while drawing, tested on touch - the spectrum is not a
    button bar, so it carries its own hit rects. */
@@ -111,7 +128,7 @@ static EXT_RAM_BSS_ATTR uint32_t strip_hz[STRIP_MAX];
 static EXT_RAM_BSS_ATTR int8_t strip_idx[STRIP_MAX];
 static tui_rect det_rows;
 static uint32_t det_row_hz[DET_ROWS_MAX];
-static int det_row_n,det_sel,det_first,det_total;
+static int det_row_n,det_sel,det_first,det_total,det_row_h;
 static tui_rect det_pager;
 /* A finger dragged on a list moves its window by itself and leaves the
    selection where it was; a key or a tap that moves the selection puts the
@@ -224,6 +241,10 @@ static bool learn_resume;      /* WATCH was on when LEARN took the radio    */
 static int64_t learn_since;
 static bool rec_mine;          /* RECORD is armed from here                 */
 static bool rec_iq;            /* ...on the LR2021's I/Q, not REC's slicer  */
+static subghz_card_t card;
+static uint64_t last_raw_ms;
+static char last_raw[160], capture_name[41];
+static uint32_t named_capture;
 static uint32_t rec_caps0;     /* REC's capture count when it was armed     */
 /* LISTEN HERE asked while a sweep held the radio: the frequency it is
    handing READ, until the sweep lets go. */
@@ -504,6 +525,7 @@ static const double bands[]={315.000,433.920,868.350,915.000,152.600,154.785};
 static bool watch_set(bool on);
 static void tune(double mhz)
 {
+    raw_monitor_stop();
     if(rec_watch_source()==REC_SOURCE_CC1101 && !((mhz>=300 && mhz<=348)||(mhz>=387 && mhz<=464)||(mhz>=779 && mhz<=928))) {
         LS_SNPUTS(t_scr_subghz_cc1101_300_348_387, feedback, sizeof(feedback), "CC1101: 300-348 / 387-464 / 779-928 MHz");return;
     }
@@ -689,6 +711,7 @@ static const char *disabled_reason(char c)
         if(rec_mine || (c=='v' && on_band()))return NULL;
         LS_SNPRINTF(t_scr_subghz_record_records_with, rtl_only,sizeof(rtl_only),"RECORD needs the %s or %s",ls_rsel_name(LS_RSEL_SDR_RTL),ls_rsel_name(LS_RSEL_SDR_HACKRF));
         return !can_record()?rtl_only:
+               c=='d' && !s.ready?"Still loading capture history from the card":
                rec_watch_scan_busy()?"Stop SCAN before RECORD (N)":
                learning?"Stop LEARN before RECORD (L)":NULL;
     }
@@ -704,6 +727,7 @@ static void iq_view_stop(void)
 { if (s_iq_view) { ls_wf_source_release(); s_iq_view = false; } }
 
 static void action(char c);
+static bool go_back(void);
 
 /* A picker returns the index it was added at, and these lists are built
    conditionally - a capture that cannot be replayed has no REPLAY row - so
@@ -787,17 +811,20 @@ static void tx_finish(void)
     if (tx_resume && !rec_watch_enabled()) watch_set(true);
 }
 static char tx_result[160];
-static int64_t tx_result_us;
+static bool air_mode,air_tx_open,air_rx_open,air_visible;
 static bool tx_sent_ok(void) { return !strncmp(tx_result, "Sent", 4); }
+static char pending_file[160];
 static void tx_pump(void)
 {
     if (tx_pend_kind) {
         const bool queued = tx_pend_kind == 1 ? rec_watch_request_replay(tx_pend_id, tx_pend_dbm)
-                                              : ls_rec_player_play();
+                                              : tx_pend_kind == 2 ? ls_rec_player_play() :
+                                                rec_watch_request_replay_file(pending_file,tx_pend_dbm);
         if (queued) { tx_pend_kind = 0; tx_waiting = true; }
         else if (esp_timer_get_time() > tx_pend_until) {
             tx_pend_kind = 0;
-            snprintf(feedback, sizeof(feedback), "Radio busy - press SEND again");
+            snprintf(tx_result,sizeof(tx_result),"Radio busy - press SEND again");
+            snprintf(feedback,sizeof(feedback),"%s",tx_result);
             tx_finish();
         }
         return;
@@ -808,7 +835,6 @@ static void tx_pump(void)
            line used to stay on "Sending..." and the panel said "sent" from
            the clock whatever happened. */
         rec_watch_replay_status(tx_result, sizeof(tx_result));
-        tx_result_us = esp_timer_get_time();
         if (tx_result[0]) snprintf(feedback, sizeof(feedback), "%.*s", (int)sizeof(feedback) - 1, tx_result);
         tx_finish();
     }
@@ -819,13 +845,17 @@ static bool tx_take_radio(void)
     const char *no = tx_blocked();
     if (no) { snprintf(feedback, sizeof(feedback), "%s", no); return false; }
     tx_result[0] = 0;
-    tx_result_us = 0;
+    air_tx_open = air_mode;
     {   /* What is on the air from here on is this press's. */
         static EXT_RAM_BSS_ATTR rec_air_t was;
         air_tx_press = rec_watch_air(true, &was) ? was.seq : 0;
     }
     if (rec_watch_enabled()) {
-        if (!watch_set(false)) { snprintf(feedback, sizeof(feedback), "Could not pause WATCH to send"); return false; }
+        if (!watch_set(false)) {
+            snprintf(tx_result,sizeof(tx_result),"Could not pause WATCH to send");
+            snprintf(feedback,sizeof(feedback),"%s",tx_result);
+            return false;
+        }
         tx_paused_watch = true;
     }
     tx_pend_until = esp_timer_get_time() + 3000000;
@@ -834,11 +864,6 @@ static bool tx_take_radio(void)
 static void tx_capture(const rec_watch_event_t *e)
 {
     if (!e) { LS_SNPUTS(t_scr_subghz_nothing_captured_yet, feedback, sizeof(feedback), "Nothing captured yet"); return; }
-    if (e->bitrate && !(rec_source_can_replay((rec_source_t)e->source) || ls_lora_chip()==LS_LORA_CHIP_LR20XX)) {
-        snprintf(feedback, sizeof(feedback), "%s cannot transmit this capture",
-                 ls_rsel_name(rec_source_radio((rec_source_t)e->source)));
-        return;
-    }
     if (!tx_take_radio()) return;
     tx_pend_kind = 1;
     tx_pend_id = e->id;
@@ -869,7 +894,7 @@ static void replay_power_open(void)
         "Bench test, a few feet",
         "Same room",
         "Normal range",
-        LS_TX_UNLOCKED ? "Unlocked" : "Maximum - check your licence",
+        "Power limit",
         "Unlocked",
         "Unlocked",
         "Chip maximum, unlocked"
@@ -892,12 +917,6 @@ static void capture_menu_done(int index)
     const rec_watch_event_t *e = picked();
     if (!e) return;
     switch (menu_id[index]) {
-    case 'R': tx_capture(e); break;
-    case 'Q': replay_power_open(); break;
-    case 'S':
-        if (!rec_watch_request_export(e->id))
-            LS_SNPUTS(t_scr_subghz_export_busy_or_capture, feedback, sizeof(feedback), "Export busy or capture unavailable");
-        break;
     case 'P':
         if (!rec_watch_request_pin(e->id,!e->pinned))
             snprintf(feedback,sizeof(feedback),"Pin request busy");
@@ -924,107 +943,21 @@ static void capture_menu_done(int index)
    thing seen so far, so the display uses its whole height whether the band
    is dead quiet or full. A fixed dBm range would spend most of its height
    on nothing. */
-/* How the sweep is drawn. The palettes and the grain names are the
-   waterfall's, deliberately - two spectra in one firmware that disagree
-   about what yellow means is worse than either choice. ls_wf_level_colour is
-   shared; the glyph ramps are short enough to mirror. */
-/* Loaded on the first draw and saved on every change. -1 means not yet
-   read; settings is not up when these statics are initialised. */
-static int scan_look=-1;     /* 0 = dB bands, else palette scan_look-1 */
-/* Bars or a text ramp, nothing else. There was a SHADE grain of dither
-   blocks; a column of them read as a mottled slab, not a level, and the
-   owner said so. It is gone, and a board that had it stored gets BARS. */
-static int scan_grain=-1;    /* 0 bars (eighth-block tops), 1 ascii, 2 waterfall */
-/* How many dB above the floor the top of the display means. Wide enough
-   that noise stays down in the grass and a signal has somewhere to go. */
-#define SCAN_WINDOW_DB 45.0f
-#define SCAN_LOOKS (1 + LS_WF_PAL__COUNT)
-#define SCAN_GRAINS 4
-#define SCAN_GRAIN_ASCII 1
-#define SCAN_GRAIN_WATERFALL 2
-/* The LR2021's own I/Q, live, 125 kHz around READ's frequency. It is a
-   chart type like the others, so the name on the screen is the thing drawn:
-   it used to appear by itself on BAND whatever CHART said. */
-#define SCAN_GRAIN_LIVE_IQ 3
-#define SCAN_GRAIN_LIVE_IQ_STORED 4
-/* Stored as 3: the old SHADE/ASCII/BARS setting used 0, 1 and 2, and a
-   board that had BARS stored must not come up as a waterfall. */
-#define SCAN_GRAIN_WATERFALL_STORED 3
 static const char *const SCAN_LOOK_NAME[SCAN_LOOKS] =
     {"dB BANDS","HEAT","ICE","PHOSPHOR","NEON"};
 static const char *const SCAN_GRAIN_NAME[SCAN_GRAINS] =
     {"BARS","ASCII","WATERFALL","LIVE I/Q"};
 
-static void scan_look_load(void)
-{
-    if(scan_look<0) scan_look=settings_get_subghz_colour();
-    /* The stored value once counted SHADE 0, ASCII 1, BARS 2. */
-    if(scan_grain<0) {
-        const int st=settings_get_subghz_style();
-        scan_grain=st==SCAN_GRAIN_ASCII?SCAN_GRAIN_ASCII:st==SCAN_GRAIN_WATERFALL_STORED?SCAN_GRAIN_WATERFALL:
-                   st==SCAN_GRAIN_LIVE_IQ_STORED?SCAN_GRAIN_LIVE_IQ:0;
-    }
-    if(scan_look>=SCAN_LOOKS) scan_look=0;
-}
-
-/* Colour IS the reading, not decoration: each band is a real number of dB
-   above the measured noise floor, and the legend on screen says which. A
-   palette chosen to look busy would make a quiet band look like a find. */
-static uint8_t scan_hue(float over_floor)
-{
-    if (over_floor < rec_watch_scan_threshold())
-        return over_floor >= 4.0f ? TUI_BLUE : TUI_CYAN;
-    if (over_floor >= 40.0f) return TUI_RED;       /* very close, or strong */
-    if (over_floor >= 25.0f) return TUI_YELLOW;    /* comfortably readable  */
-    if (over_floor >= rec_watch_scan_threshold()) return TUI_GREEN;   /* a detection */
-    if (over_floor >= 4.0f)  return TUI_BLUE;      /* something, under the gate */
-    return TUI_CYAN;                               /* noise */
-}
-
-/* Sixteen levels, which is what the shared palettes are indexed by. */
-static int scan_level(float over_floor, float span)
-{
-    int l = (int)(over_floor / (span < 1.0f ? 1.0f : span) * 15.0f + 0.5f);
-    if (l < 0) l = 0;
-    if (l > 15) l = 15;
-    return l;
-}
-static uint8_t scan_colour(float over_floor, float span)
-{
-    if (!scan_look) return scan_hue(over_floor);
-    return ls_wf_level_colour(scan_look - 1, scan_level(over_floor, span), false);
-}
-/* `eighths` is how much of the top cell is filled, 1..8, and only the BARS
-   grain can express it - which is the point of having it. */
-static char scan_glyph(int level, int eighths)
-{
-    if (scan_grain == SCAN_GRAIN_ASCII) {
-        static const char RAMP[] = " .:-=+*#%@";
-        int i = level * 10 / 16;
-        if (i < 0) i = 0;
-        if (i > 9) i = 9;
-        return RAMP[i];
-    }
-    if (eighths > 0) return LS_TUI_TRACE(eighths > 8 ? 8 : eighths);
-    return LS_TUI_TRACE(8);
-}
-
-/* The same look, for the other plots that want to read like this one. */
-void ls_scan_look_load(void) { scan_look_load(); }
-uint8_t ls_scan_colour(float over, float span) { return scan_colour(over, span); }
-int ls_scan_level(float over, float span) { return scan_level(over, span); }
-char ls_scan_glyph(int level, int eighths) { return scan_glyph(level, eighths); }
-
 static void tx_gauge(tui_surface *sf, tui_rect box)
 {
     if (ls_dui_desk()) {
-        /* A desk window: not on the well's frame; the status bar says it. */
+        /* A desk window shows power in its status bar. */
         snprintf(s_status_note, sizeof(s_status_note), LS_TX_UNLOCKED ? "Unlocked TX %+d dBm%s" : "TX %+d dBm%s",
                  tx_face_dbm(), tx_busy() ? ", sending" : "");
         return;
     }
     if (box.w < 30 + (LS_TX_UNLOCKED ? 18 : 0) || box.h < 3) return;
-    scan_look_load();
+    ls_scan_look_load();
     char t[24];
     snprintf(t, sizeof(t), LS_TX_UNLOCKED ? " UNLOCKED TX %+d dBm " : " TX %+d dBm ", tx_face_dbm());
     const int tw = (int)strlen(t);
@@ -1037,8 +970,8 @@ static void tx_gauge(tui_surface *sf, tui_rect box)
     for (int j = 0; j < TX_STEPS; j++) {
         const float over = 10.0f + 36.0f * j / (TX_STEPS - 1);
         const bool lit = j <= tx_step;
-        const char g = lit ? scan_glyph(12, 2 + 2 * j) : LS_TUI_TRACE(1);
-        const uint8_t at = lit ? ls_ink_hue(TUI_ATTR(scan_colour(over, SCAN_WINDOW_DB) | TUI_BRIGHT, TUI_BLACK))
+        const char g = lit ? ls_scan_glyph(12, 2 + 2 * j) : LS_TUI_TRACE(1);
+        const uint8_t at = lit ? ls_ink_hue(TUI_ATTR(ls_scan_colour(over, LS_SCAN_WINDOW_DB) | TUI_BRIGHT, TUI_BLACK))
                                : LS_ATTR_DIM;
         tui_put_char(sf, box, x + tw + j * 2, y, g, at);
         tui_put_char(sf, box, x + tw + j * 2 + 1, y, g, at);
@@ -1122,18 +1055,19 @@ static void hits_table(tui_surface *sf, tui_rect r)
     tui_put_str(sf, r, r.x, r.y + 1, line, LS_ATTR_DIM);
 
     const int64_t now = esp_timer_get_time();
-    const int rows = r.h - 3;
+    det_row_h=r.h>=26 && r.w<r.h*2?3:2;
+    const bool paging=n>(r.h-3)/det_row_h;
+    const int rows=(r.h-(paging?5:3))/det_row_h;
     det_total=n;
     if(det_sel>=n)det_sel=n-1;
     if(det_sel<0)det_sel=0;
     if(!det_free)det_first=rows>0?det_sel/rows*rows:0;
     if(rows>0 && n>rows &&
-       ls_drag_scroll(&det_drag,tui_rect_make(r.x,r.y+2,r.w,rows),1,&det_first,
+       ls_drag_scroll(&det_drag,tui_rect_make(r.x,r.y+2,r.w,rows*det_row_h),det_row_h,&det_first,
                       drag_span(&det_drag,det_first,n,rows),rows))det_free=true;
     if(det_first>=n)det_first=n-1;
     if(det_first<0)det_first=0;
-    det_pager=tui_rect_make(r.x,r.y+r.h-1,r.w,1);
-    det_rows = tui_rect_make(r.x, r.y + 2, r.w, rows < n ? rows : n);
+    det_rows=tui_rect_make(r.x,r.y+2,r.w,(rows<n-det_first?rows:n-det_first)*det_row_h);
     det_row_n = 0;
     for (int i = det_first; i < n && i < det_first+rows; i++) {
         if (det_row_n < DET_ROWS_MAX) det_row_hz[det_row_n++] = hit[i].hz;
@@ -1149,14 +1083,16 @@ static void hits_table(tui_surface *sf, tui_rect r)
                  hit[i].hz / 1e6, (double)hit[i].dbm, (double)over,
                  (unsigned long)hit[i].seen, age);
         /* The strongest is what a glance should land on. */
-        tui_put_str(sf, r, r.x, r.y + 2 + i-det_first, line,
+        const int y=det_rows.y+(i-det_first)*det_row_h;
+        if(i==det_sel)ls_fill_dither(sf,tui_rect_make(r.x,y,r.w,det_row_h),LS_DITHER_LIGHT,TUI_CYAN);
+        tui_put_str(sf, r, r.x, y, line,
                     i == det_sel ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK))
                            : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     }
-    if(n>rows) {
-        tui_put_str(sf,r,r.x,r.y+r.h-1,"< PREV",LS_ATTR_DIM);
-        tui_put_str(sf,r,r.x+r.w-6,r.y+r.h-1,"NEXT >",LS_ATTR_DIM);
-        tui_put_str(sf,r,r.x+8,r.y+r.h-1,"UP/DOWN, ENTER",LS_ATTR_DIM);
+    if(paging) {
+        const ls_btn_t keys[]={{"PREV","<",'<',false,false},{"NEXT",">",'>',false,false}};
+        det_pager=tui_rect_make(r.x,r.y+r.h-3,r.w,3);
+        ls_btn_bar_grid_slot(sf,det_pager,keys,2,-1,LS_BTN_SLOT_QUICK,1,NULL);
     } else tui_put_str(sf,r,r.x,r.y+r.h-1,"UP/DOWN select, ENTER or tap to act",LS_ATTR_DIM);
 }
 
@@ -1307,7 +1243,7 @@ static void waterfall_free(void)
 static void waterfall_colours(float span, float noise_db, float gate_db)
 {
     ls_pwf_stop_t pal[8], out[16];
-    const int np = ls_wf_smooth_stops(scan_look ? scan_look - 1 : 0, pal);
+    const int np = ls_wf_smooth_stops(ls_scan_palette ? ls_scan_palette - 1 : 0, pal);
     /* Codes are half-dB over the floor; the ground is the noise top, the
        top stop the top of the window, as the columns have them. */
     const float lo = noise_db * 2.0f, hi = span * 2.0f > lo + 8.0f ? span * 2.0f : lo + 8.0f;
@@ -1356,7 +1292,7 @@ static void waterfall(tui_surface *sf, tui_rect cells, int n, float span, float 
                 const float over = row[i];
                 if (over < noise_db) continue;
                 tui_put_char(sf, cells, cells.x + x, cells.y + y, LS_TUI_BLOCK_FULL,
-                             TUI_ATTR(scan_colour(over, span) | (over >= gate_db ? TUI_BRIGHT : 0), TUI_BLACK));
+                             TUI_ATTR(ls_scan_colour(over, span) | (over >= gate_db ? TUI_BRIGHT : 0), TUI_BLACK));
             }
         }
         return;
@@ -1418,7 +1354,7 @@ static void waterfall(tui_surface *sf, tui_rect cells, int n, float span, float 
 static void spectrum(tui_surface *sf, tui_rect r)
 {
     ls_ink_keep(r);              /* a scope stays on black in any scheme */
-    scan_look_load();
+    ls_scan_look_load();
     gate_follow_drag();
     static EXT_RAM_BSS_ATTR rec_scan_bin_t bins[REC_SCAN_BINS];
     const int n = rec_watch_scan_live(bins, REC_SCAN_BINS);
@@ -1447,7 +1383,7 @@ static void spectrum(tui_surface *sf, tui_rect r)
        so the track can be tapped higher than either: a window that ended
        at the peak left nowhere on it to put a cut-off above a strong
        local transmitter. */
-    float top = SCAN_WINDOW_DB;
+    float top = LS_SCAN_WINDOW_DB;
     if (n && bins[peak_i].dbm - bins[peak_i].floor + 6.0f > top) top = bins[peak_i].dbm - bins[peak_i].floor + 6.0f;
     if (rec_watch_scan_threshold() + 6.0f > top)
         top = rec_watch_scan_threshold() + 6.0f;
@@ -1472,9 +1408,9 @@ static void spectrum(tui_surface *sf, tui_rect r)
         tui_put_str(sf, r, r.x, r.y, line[0] ? line : "Sweeping",
                     TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     }
-    if (scan_look && r.h >= 8) {
-        snprintf(line, sizeof(line), "%s / %s", SCAN_LOOK_NAME[scan_look],
-                 SCAN_GRAIN_NAME[scan_grain]);
+    if (ls_scan_palette && r.h >= 8) {
+        snprintf(line, sizeof(line), "%s / %s", SCAN_LOOK_NAME[ls_scan_palette],
+                 SCAN_GRAIN_NAME[ls_scan_grain]);
         if ((int)strlen(line) + 2 < r.w)
             tui_put_str(sf, r, r.x, r.y + r.h - 2, line, LS_ATTR_DIM);
     }
@@ -1574,7 +1510,7 @@ static void spectrum(tui_surface *sf, tui_rect r)
         chart_dbm[i] = bins[i].dbm;
     }
     wf_push(bins, n, floor_dbm);
-    const bool falls = scan_grain == SCAN_GRAIN_WATERFALL;
+    const bool falls = ls_scan_grain == SCAN_GRAIN_WATERFALL;
     if (falls) {
         /* Below the header row, which keeps the peak's reading in text. */
         int mark_bin = -1;
@@ -1611,8 +1547,8 @@ static void spectrum(tui_surface *sf, tui_rect r)
         if (hv > 1) hv = 1;
         const int hh = (int)(hv * rows + 0.5f);
 
-        const uint8_t hue = scan_colour(over, span);
-        const int level = scan_level(over, span);
+        const uint8_t hue = ls_scan_colour(over, span);
+        const int level = ls_scan_level(over, span);
         const bool strong = over >= gate_db;
 
         for (int y = 0; y < rows; y++) {
@@ -1620,11 +1556,11 @@ static void spectrum(tui_surface *sf, tui_rect r)
             char g;
             uint8_t attr;
             if (from_bottom < h - 1) {
-                g = scan_glyph(level, 8);
+                g = ls_scan_glyph(level, 8);
                 attr = TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK);
             } else if (from_bottom < h) {
                 const int part = he - from_bottom * 8;
-                g = scan_glyph(level, part < 1 ? 1 : part);
+                g = ls_scan_glyph(level, part < 1 ? 1 : part);
                 attr = TUI_ATTR(hue | (strong ? TUI_BRIGHT : 0), TUI_BLACK);
             }
             /* The decaying peak, as a cap above the live column. This is what
@@ -1632,8 +1568,8 @@ static void spectrum(tui_surface *sf, tui_rect r)
                which at 60 ms a press is most of them. */
             else if (from_bottom == hh - 1 && hh > h) {
                 const float ho = bins[i].hold - bins[i].floor;
-                g = scan_glyph(scan_level(ho, span), 1);
-                attr = TUI_ATTR(scan_colour(ho, span) | TUI_BRIGHT, TUI_BLACK);
+                g = ls_scan_glyph(ls_scan_level(ho, span), 1);
+                attr = TUI_ATTR(ls_scan_colour(ho, span) | TUI_BRIGHT, TUI_BLACK);
             } else if (from_bottom == 0) {
                 /* The floor: one thin line, the same in every column. The
                    old quarter-shade row was a mottled strip across the
@@ -1761,7 +1697,7 @@ static void spectrum(tui_surface *sf, tui_rect r)
     /* What the colours mean, in dB over that floor. Only for the banded
        look: a continuous palette is a ramp, not five named steps, and
        labelling it with five would be a lie about what it shows. */
-    if (!scan_look && r.h >= 8 && r.w >= 44) {
+    if (!ls_scan_palette && r.h >= 8 && r.w >= 44) {
         const struct { const char *t; float d; } KEY[] = {
             {"noise", 0}, {"+4", 4}, {"gate", rec_watch_scan_threshold()},
             {"+25", 25}, {"+40", 40}
@@ -1771,7 +1707,7 @@ static void spectrum(tui_surface *sf, tui_rect r)
             const int w = (int)strlen(KEY[i].t) + 2;
             if (x + w >= r.x + r.w) break;
             tui_put_char(sf, r, x, r.y + r.h - 3, LS_TUI_BLOCK_FULL,
-                         TUI_ATTR(scan_hue(KEY[i].d) | TUI_BRIGHT, TUI_BLACK));
+                         TUI_ATTR(ls_scan_hue(KEY[i].d) | TUI_BRIGHT, TUI_BLACK));
             tui_put_str(sf, r, x + 1, r.y + r.h - 3, KEY[i].t, LS_ATTR_DIM);
             x += w;
         }
@@ -1780,6 +1716,7 @@ static void spectrum(tui_surface *sf, tui_rect r)
 
 /* Defined with the pages. */
 static void go_read(void);
+static void scan_result_list(void);
 static bool band_catch;
 /* Set when this screen asked the sweep to stop. A sweep that ends without
    being asked, with ON DETECTION LISTEN set and the receiver tuned to the
@@ -2008,6 +1945,18 @@ static int scan_next=-1;
 /* The band START sweeps: 433 MHz until another is picked, then that one. */
 static int analyzer_band=2;
 static void expert_save(void);
+static void scan_limits(int index,uint32_t *min,uint32_t *max)
+{
+    uint32_t lo=SCAN_AT[index].lo,hi=SCAN_AT[index].hi;
+    if(!lo && hi<=1) {
+        const uint32_t f=rec_get_freq();
+        /* Tight for the watch case, a megahertz either side to hunt. */
+        const uint32_t half=hi?1000000u:150000u;
+        lo=f>half?f-half:150000000u;
+        hi=f+half;
+    }
+    *min=lo;*max=hi;
+}
 static void scan_start(int index)
 {
     iq_view_stop();
@@ -2021,15 +1970,9 @@ static void scan_start(int index)
     scan_next=-1;
     iq_live=false;
     if(analyzer_band!=index){analyzer_band=index;expert_save();}
-    uint32_t lo=SCAN_AT[index].lo,hi=SCAN_AT[index].hi;
+    uint32_t lo,hi;
+    scan_limits(index,&lo,&hi);
     const int bins=SCAN_AT[index].bins;
-    if(!lo && hi<=1) {
-        const uint32_t f=rec_get_freq();
-        /* Tight for the watch case, a megahertz either side to hunt. */
-        const uint32_t half=hi?1000000u:150000u;
-        lo=f>half?f-half:150000000u;
-        hi=f+half;
-    }
     /* Ten seconds, because a transmitter that only speaks when somebody
        presses a button is absent from any shorter look. */
     /* 0 seconds: keep sweeping until it is stopped. Nothing is written down
@@ -2186,7 +2129,7 @@ static void learn_undo(void)
 static void style_done(int index)
 {
     if (index < 0 || index >= SCAN_GRAINS) return;
-    scan_grain = index;
+    ls_scan_grain = index;
     settings_set_subghz_style(index == SCAN_GRAIN_WATERFALL ? SCAN_GRAIN_WATERFALL_STORED :
                               index == SCAN_GRAIN_LIVE_IQ ? SCAN_GRAIN_LIVE_IQ_STORED : index);
     if (index != SCAN_GRAIN_LIVE_IQ) iq_live = false;
@@ -2203,12 +2146,12 @@ static void style_open(void)
     ls_picker_open("ANALYZER CHART", style_done);
     for (int i = 0; i < SCAN_GRAINS; i++)
         ls_picker_add(SCAN_GRAIN_NAME[i],
-                      i == scan_grain ? "in use" : WHY[i]);
+                      i == ls_scan_grain ? "in use" : WHY[i]);
 }
 static void colour_done(int index)
 {
     if (index < 0 || index >= SCAN_LOOKS) return;
-    scan_look = index;
+    ls_scan_palette = index;
     settings_set_subghz_colour(index);
     snprintf(feedback, sizeof(feedback), "Colour: %s", SCAN_LOOK_NAME[index]);
 }
@@ -2224,7 +2167,7 @@ static void colour_open(void)
     ls_picker_open("SPECTRUM COLOUR", colour_done);
     for (int i = 0; i < SCAN_LOOKS; i++)
         ls_picker_add(SCAN_LOOK_NAME[i],
-                      i == scan_look ? "in use" : WHY[i]);
+                      i == ls_scan_palette ? "in use" : WHY[i]);
 }
 
 /* The third is LISTEN HERE done for you on the first hit: the sweep stops,
@@ -2281,6 +2224,7 @@ bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio)
             rec_watch_enabled()?"WATCH":rec_watch_scan_busy()?"SCAN":rec_watch_learn_busy()?"LEARN":rec_mine?"RECORD":"replay");
         return false;
     }
+    raw_monitor_stop();
     source_frequency[now]=rec_get_freq();
     rec_disarm();
     if(rec_watch_select_source(want)) {
@@ -2303,7 +2247,7 @@ static void tune_menu_done(int index)
     if(index<0 || index>=menu_n)return;
     const char id=menu_id[index];
     if(id=='T'){ls_numpad_open("WATCH FREQUENCY","MHz",rec_get_freq()/1e6,tune);return;}
-    if(id=='V'){scan_results_open();return;}
+    if(id=='V'){scan_result_list();return;}
     if(id>='0' && id<'0'+(int)(sizeof(bands)/sizeof(bands[0])))tune(bands[id-'0']);
 }
 static void tune_open(void)
@@ -2321,8 +2265,7 @@ static void tune_open(void)
         menu_add((char)('0'+j),label,WHAT[j]);
     }
     menu_add('T',"CUSTOM...","Type a frequency, 24 - 1766 MHz");
-    if(rec_watch_scan_result(NULL,0)>0)
-        menu_add('V',"FROM THE LAST SWEEP",LS_TEXT(t_scr_subghz_tune_to_a_peak, "Tune to a peak it found"));
+    if(rec_watch_scan_result(NULL,0)>0)menu_add('V',"FROM THE LAST SWEEP",NULL);
 }
 
 /* A MENU, AND ONE JOB A PAGE.
@@ -2353,6 +2296,7 @@ typedef enum {
 static sg_page_t page;
 /* Where a capture or a file was opened from, which is where BACK returns. */
 static sg_page_t detail_from=PG_READ;
+static int card_return=-1;
 static char hint_text[96];
 /* What each button on the page does, set while drawing, so a tap and ENTER
    on a focused button act on what was on the screen. The top row is slot 0;
@@ -2371,7 +2315,12 @@ static int menu_sel;
 static bool menu_cursor;
 static void expert_load(void);
 static bool iq_can(void);
-static void go_read(void) { go(PG_READ); }
+static void go_read(void)
+{
+    go(PG_READ);
+    if (rec_watch_enabled() || listen_pending) subghz_card_arm(&card,s.received);
+}
+static void scan_result_list(void) { go(PG_BAND);sweep_hits=true; }
 static bool on_band(void) { return page == PG_BAND; }
 /* A recording landed since SAVED was last opened: a mark on its item. */
 static bool saved_new;
@@ -2407,16 +2356,18 @@ static int saved_cmp(const void *a,const void *b)
 {
     const saved_file_t *x=a,*y=b;
     if(x->mtime!=y->mtime)return x->mtime<y->mtime?1:-1;
-    return strcmp(y->name,x->name);
+    return strcmp(y->path,x->path);
 }
 /* One list of files, filled by a scan: the screen's own (saved_file), or the
    one the background scan builds (saved_next) and the screen takes whole. */
-typedef struct { saved_file_t *f; int n; bool truncated; } saved_list_t;
+typedef struct { saved_file_t *f; int n; bool truncated; saved_file_t after; } saved_list_t;
+static saved_file_t saved_after;
 static void saved_keep(saved_list_t *l,const saved_file_t *c)
 {
     /* Full: the newest 48 across every folder, not the first 48 the card
        happens to return. Stopping at the first 48 hid a whole folder, and
        the file just copied on with it. */
+    if(l->after.path[0] && saved_cmp(c,&l->after)<=0)return;
     if(l->n<SAVED_FILES_MAX){l->f[l->n++]=*c;return;}
     l->truncated=true;
     int old=0;
@@ -2607,7 +2558,7 @@ static void saved_reload(void)
 {
     const int kn=saved_files;
     memcpy(saved_known,saved_file,(size_t)kn*sizeof(saved_file[0]));
-    saved_list_t l={saved_file,0,false};
+    saved_list_t l={.f=saved_file,.after=saved_after};
     saved_owed=saved_scan_all(&l,saved_known,kn,SAVED_UI_READS)>0;
     saved_files=l.n;saved_truncated=l.truncated;
     saved_gen++;
@@ -2621,7 +2572,7 @@ static void saved_reload(void)
    as ls_globe's loader) and the screen takes the finished list in
    saved_poll() at the top of a frame. */
 static EXT_RAM_BSS_ATTR saved_file_t saved_next[SAVED_FILES_MAX];
-static saved_list_t saved_next_list={saved_next,0,false};
+static saved_list_t saved_next_list={.f=saved_next};
 static unsigned saved_next_gen;
 static _Atomic int saved_next_state;   /* 0 idle, -1 scanning, 1 ready */
 static bool saved_again;               /* asked again while one was scanning */
@@ -2639,6 +2590,7 @@ static void saved_refresh(void)
     if(atomic_load(&saved_next_state)!=0){saved_again=true;return;}
 #ifdef ESP_PLATFORM
     saved_next_gen=saved_gen;
+    saved_next_list.after=saved_after;
     saved_next_kn=saved_files;
     memcpy(saved_next_known,saved_file,(size_t)saved_files*sizeof(saved_file[0]));
     atomic_store(&saved_next_state,-1);
@@ -2649,7 +2601,6 @@ static void saved_refresh(void)
     saved_reload();   /* the host, or no memory for the task: as before */
     saved_owed=false; /* no task to read them: the rows go without until the next refresh */
 }
-static int player_file=-1;
 static int raw_sel;
 /* Indexes into the list follow the file they pointed at, not the slot. */
 static int saved_find(const char *path)
@@ -2665,19 +2616,16 @@ static void saved_poll(void)
     /* The player holds a file of this list open; its page keeps it. */
     if(page==PG_PLAYER)return;
     if(saved_next_gen==saved_gen) {
-        char sel_path[sizeof(saved_file[0].path)]="",raw_path[sizeof(sel_path)]="",player_path[sizeof(sel_path)]="";
+        char sel_path[sizeof(saved_file[0].path)]="",raw_path[sizeof(sel_path)]="";
         if(saved_sel>=s.count && saved_sel-s.count<saved_files)
             snprintf(sel_path,sizeof(sel_path),"%s",saved_file[saved_sel-s.count].path);
         if(raw_sel>=0 && raw_sel<saved_files)snprintf(raw_path,sizeof(raw_path),"%s",saved_file[raw_sel].path);
-        if(player_file>=0 && player_file<saved_files)
-            snprintf(player_path,sizeof(player_path),"%s",saved_file[player_file].path);
         memcpy(saved_file,saved_next,(size_t)saved_next_list.n*sizeof(saved_file[0]));
         saved_files=saved_next_list.n;saved_truncated=saved_next_list.truncated;
         saved_gen++;
         int i;
         if(sel_path[0] && (i=saved_find(sel_path))>=0)saved_sel=s.count+i;
         if(raw_path[0] && (i=saved_find(raw_path))>=0)raw_sel=i;
-        if(player_path[0])player_file=saved_find(player_path);
     }
     atomic_store(&saved_next_state,0);
     if(saved_again){saved_again=false;saved_refresh();}
@@ -2698,11 +2646,35 @@ static void put_lr(tui_surface *sf,tui_rect r,int y,const char *left,const char 
     tui_put_str(sf,tui_rect_make(r.x,r.y,lw,r.h),r.x,y,left,la);
 }
 
+static tui_rect signal_row(tui_surface *sf,tui_rect r,int y,const char *mod,bool picked)
+{
+    const uint8_t hue=!strcmp(mod,"OOK")?TUI_GREEN:!strcmp(mod,"2-FSK")?TUI_MAGENTA:TUI_BLUE;
+    const char *glyph=!strcmp(mod,"OOK")?"_|-":!strcmp(mod,"2-FSK")?"~^~":"...";
+    tui_put_char(sf,r,r.x,y,picked?'>':' ',signal_ink(TUI_CYAN));
+    tui_put_str(sf,r,r.x+2,y,glyph,signal_ink(hue));
+    const int x=signal_badge(sf,r,r.x+6,y,mod,hue);
+    return tui_rect_make(x,r.y,r.x+r.w-x,r.h);
+}
+
 /* LS-1247: "the naming here is so annoying to read, it's all garbage and I
    can't tell what's what". A file row was its raw name over its folder and
    a byte count. Now line 1 is the frequency and what kind of recording it
    is, with the date on the right; line 2 is the file name, with the size.
    A file named by hand keeps that name on line 1. */
+static void saved_date(const saved_file_t *f,char *out,size_t len)
+{
+    /* No date for a file written before the clock was set: FAT keeps 1980
+       for it, and "Jan 1 12:00a" would be a date that never happened. */
+    out[0]=0;
+    struct tm tm;
+    if(f->mtime>0 && ls_tz_local((time_t)f->mtime,&tm) && tm.tm_year+1900>=2020) {
+        static const char mon[12][4]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+        char clock[8];
+        ls_tz_clock_text(clock,sizeof(clock),tm.tm_hour,tm.tm_min,ls_tz_24h());
+        snprintf(out,len,"%s %d %s",mon[tm.tm_mon%12],tm.tm_mday,clock);
+    }
+}
+
 static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_t trn,
                      char *low,size_t ln,char *low_r,size_t lrn)
 {
@@ -2723,16 +2695,7 @@ static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_
     else snprintf(kind,sizeof(kind),"%s",stem);
     if(f->freq_hz)snprintf(top,tn,"%.3f MHz  %s",f->freq_hz/1e6,kind);
     else snprintf(top,tn,"%s",kind);
-    /* No date for a file written before the clock was set: FAT keeps 1980
-       for it, and "Jan 1 12:00a" would be a date that never happened. */
-    top_r[0]=0;
-    struct tm tm;
-    if(f->mtime>0 && ls_tz_local((time_t)f->mtime,&tm) && tm.tm_year+1900>=2020) {
-        static const char mon[12][4]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
-        char clock[8];
-        ls_tz_clock_text(clock,sizeof(clock),tm.tm_hour,tm.tm_min,ls_tz_24h());
-        snprintf(top_r,trn,"%s %d %s",mon[tm.tm_mon%12],tm.tm_mday,clock);
-    }
+    saved_date(f,top_r,trn);
     snprintf(low,ln,"%s",f->name);
     const uint32_t b=f->size;
     if(b<1024u)snprintf(low_r,lrn,"%lu B",(unsigned long)b);
@@ -2748,15 +2711,9 @@ static void file_row(const saved_file_t *f,char *top,size_t tn,char *top_r,size_
 static EXT_RAM_BSS_ATTR subghz_file_t player_sub;
 static EXT_RAM_BSS_ATTR int32_t player_edges[PLAYER_EDGES];
 static EXT_RAM_BSS_ATTR char player_line[SUBGHZ_FILE_LINE_BYTES];
-static bool saved_load(int i)
+static bool load_player(const char *path)
 {
-    if(i<0 || i>=saved_files)return false;
-    if(!subghz_file_load(saved_file[i].path,&player_sub,player_edges,PLAYER_EDGES,
-                         player_line,sizeof(player_line))) {
-        snprintf(feedback,sizeof(feedback),"Could not read %s",saved_file[i].name);
-        return false;
-    }
-    if(!ls_rec_player_load(saved_file[i].path,&player_sub,player_edges)) {
+    if(!ls_rec_player_load(path,&player_sub,player_edges)) {
         const char *why=subghz_tx_refusal(player_sub.freq_hz,0,
             (size_t)player_sub.edges_total,player_sub.span_us);
         if(why && !ls_rec_player_busy()) {
@@ -2772,19 +2729,105 @@ static bool saved_load(int i)
     ls_rec_player_set_power(tx_step);
     return true;
 }
-/* Which file the player holds, for RENAME and DELETE: player_file, above. */
-static void file_open(int i)
+/* Card identity is a capture ID or a full file path, independent of row order. */
+static int capture_index(uint32_t id)
 {
-    if(!saved_load(i))return;
-    player_file=i;
-    if(page!=PG_PLAYER)detail_from=page==PG_RAW?PG_RAW:PG_SAVED;
-    go(PG_PLAYER);
+    for (int i=0;i<s.count;i++) if (s.event[i].id==id) return i;
+    return -1;
+}
+static uint32_t newest_capture(void)
+{
+    const rec_watch_event_t *last=NULL;
+    for (int i=0;i<s.count;i++) {
+        const rec_watch_event_t *e=&s.event[i];
+        if (!last || (e->last_boot==s.boot_id && last->last_boot!=s.boot_id) ||
+            (e->last_boot==last->last_boot && e->last_ms>=last->last_ms)) last=e;
+    }
+    return last?last->id:0;
+}
+static void show_capture(uint32_t id,sg_page_t from)
+{
+    if (capture_index(id)<0) {
+        snprintf(feedback,sizeof(feedback),"Capture is no longer in the archive");
+        return;
+    }
+    air_tx_open=false;
+    subghz_card_open(&card,id);
+    pulse_selected=0;
+    card_return=-1;
+    pick_id=id;
+    detail_from=from;
+    go(PG_DETAIL);
 }
 static void capture_open(void)
 {
-    if(!s.count){LS_SNPUTS(t_scr_subghz_nothing_captured_yet, feedback, sizeof(feedback), "Nothing captured yet");return;}
-    if(page!=PG_DETAIL)detail_from=page==PG_SAVED?PG_SAVED:PG_READ;
-    go(PG_DETAIL);
+    if (!s.count) {
+        LS_SNPUTS(t_scr_subghz_nothing_captured_yet, feedback, sizeof(feedback), "Nothing captured yet");
+        return;
+    }
+    show_capture(picked()->id,page==PG_SAVED?PG_SAVED:PG_READ);
+}
+static void file_show_loaded(const char *path,sg_page_t from)
+{
+    if (!load_player(path)) return;
+    air_tx_open=false;
+    subghz_card_open(&card,0);
+    card_return=-1;
+    detail_from=from;
+    go(PG_PLAYER);
+}
+
+#ifdef ESP_PLATFORM
+static atomic_int file_load_state;
+static char file_load_path[160];
+static sg_page_t file_load_from,file_load_page;
+static void file_load_task(void *arg)
+{
+    (void)arg;
+    const bool ok=subghz_file_load(file_load_path,&player_sub,player_edges,PLAYER_EDGES,
+                                   player_line,sizeof(player_line));
+    atomic_store(&file_load_state,ok?1:2);
+    vTaskDeleteWithCaps(NULL);
+}
+#endif
+
+static void file_show(const char *path,sg_page_t from)
+{
+#ifdef ESP_PLATFORM
+    if (atomic_load(&file_load_state)) return;
+    snprintf(file_load_path,sizeof(file_load_path),"%s",path);
+    file_load_page=page;file_load_from=from;
+    atomic_store(&file_load_state,-1);
+    if (xTaskCreatePinnedToCoreWithCaps(file_load_task,"sg_card",6144,NULL,2,NULL,
+            tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS) {
+        snprintf(feedback,sizeof(feedback),"Opening capture...");
+        return;
+    }
+    atomic_store(&file_load_state,0);
+#else
+    if (subghz_file_load(path,&player_sub,player_edges,PLAYER_EDGES,player_line,sizeof(player_line))) {
+        file_show_loaded(path,from);
+        return;
+    }
+#endif
+    snprintf(feedback,sizeof(feedback),"Could not open capture");
+}
+
+static void file_load_poll(void)
+{
+#ifdef ESP_PLATFORM
+    const int status=atomic_load(&file_load_state);
+    if (status<=0) return;
+    atomic_store(&file_load_state,0);
+    if (page!=file_load_page) return;
+    if (status==1) file_show_loaded(file_load_path,file_load_from);
+    else snprintf(feedback,sizeof(feedback),"Could not read capture");
+#endif
+}
+
+static void file_open(int i)
+{
+    if (i>=0 && i<saved_files) file_show(saved_file[i].path,page==PG_RAW?PG_RAW:PG_SAVED);
 }
 static void saved_open(void)
 {
@@ -2793,64 +2836,94 @@ static void saved_open(void)
 }
 static void tx_file(int i)
 {
-    const char *no=tx_blocked();
-    if(no){snprintf(feedback,sizeof(feedback),"%s",no);return;}
-    file_open(i);
-    if(page==PG_PLAYER)tx_player();
+    if (i<0 || i>=saved_files || !tx_take_radio()) return;
+    snprintf(pending_file,sizeof(pending_file),"%s",saved_file[i].path);
+    ls_mixrf_status_t mix;ls_mixrf_snapshot(&mix);
+    tx_pend_dbm=tx_dbm(mix.cc && strcmp(saved_file[i].proto,"LR2021_IQ")?REC_SOURCE_CC1101:REC_SOURCE_SX1262);
+    tx_pend_kind=3;
+    snprintf(feedback,sizeof(feedback),"Sending %.48s...",saved_file[i].name);
+    tx_pump();
 }
-/* RENAME and DELETE, for a file on the card. A capture in the archive has
-   neither: the runtime evicts what is not pinned. */
 static void file_renamed(const char *text)
 {
-    if(player_file<0 || player_file>=saved_files || !text)return;
-    char name[48];int n=0;
-    for(const char *c=text;*c && n<40;c++)
-        if((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') || *c=='-' || *c=='_')name[n++]=*c;
-        else if(*c==' ')name[n++]='_';
+    if (!text) return;
+    char name[41];int n=0;
+    for (const char *c=text;*c && n<40;c++)
+        if ((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') || *c=='-' || *c=='_')
+            name[n++]=*c;
+        else if (*c==' ') name[n++]='_';
     name[n]=0;
-    if(!n){snprintf(feedback,sizeof(feedback),"A name needs letters or digits");return;}
-    const saved_file_t *f=&saved_file[player_file];
-    char to[112];
-    const char *slash=strrchr(f->path,'/');
-    const int dir=slash?(int)(slash-f->path):0;
-    if(dir+1+n+4>=(int)sizeof(to)){snprintf(feedback,sizeof(feedback),"That name is too long");return;}
-    snprintf(to,sizeof(to),"%.*s/%s.sub",dir,f->path,name);
+    if (!n) {snprintf(feedback,sizeof(feedback),"A name needs letters or digits");return;}
+    if (page==PG_DETAIL) {
+        named_capture=card.capture;
+        snprintf(capture_name,sizeof(capture_name),"%s",name);
+        return;
+    }
+    const char *from=ls_rec_player_path();
+    const char *slash=strrchr(from,'/');
+    if (!slash) return;
+    char to[160];
+    if (snprintf(to,sizeof(to),"%.*s/%s.sub",(int)(slash-from),from,name)>=(int)sizeof(to)) {
+        snprintf(feedback,sizeof(feedback),"That name is too long");
+        return;
+    }
+    if (!strcmp(to,from)) return;
     struct stat st;
-    if(!strcmp(to,f->path))return;
-    if(stat(to,&st)==0){snprintf(feedback,sizeof(feedback),"%s.sub already exists",name);return;}
-    if(rename(f->path,to)!=0){snprintf(feedback,sizeof(feedback),"Could not rename the file");return;}
-    saved_reload();
-    player_file=-1;
-    for(int i=0;i<saved_files;i++)if(!strcmp(saved_file[i].path,to))player_file=i;
-    if(player_file>=0 && saved_load(player_file))snprintf(feedback,sizeof(feedback),"Renamed to %s.sub",name);
-    else go(detail_from);
+    const size_t old_len=strlen(from), new_len=strlen(to);
+    char old_meta[176],new_meta[176];
+    snprintf(old_meta,sizeof(old_meta),"%.*s%s",(int)old_len-4,from,REC_SIDECAR_EXT);
+    snprintf(new_meta,sizeof(new_meta),"%.*s%s",(int)new_len-4,to,REC_SIDECAR_EXT);
+    const bool sidecar=stat(old_meta,&st)==0;
+    if (stat(to,&st)==0 || (sidecar && (stat(new_meta,&st)==0 || rename(old_meta,new_meta)!=0))) {
+        snprintf(feedback,sizeof(feedback),"Could not rename to %s.sub",name);
+        return;
+    }
+    if (rename(from,to)!=0) {
+        if (sidecar) (void)rename(new_meta,old_meta);
+        snprintf(feedback,sizeof(feedback),"Could not rename to %s.sub",name);
+        return;
+    }
+    if (!strcmp(from,last_raw)) snprintf(last_raw,sizeof(last_raw),"%s",to);
+    ls_rec_player_rename(to);
+    saved_gen++;
+    saved_refresh();
+    snprintf(feedback,sizeof(feedback),"Renamed to %s.sub",name);
 }
 static void file_rename_open(void)
 {
-    if(player_file<0 || player_file>=saved_files)return;
-    if(tx_busy()){snprintf(feedback,sizeof(feedback),"Wait for the send to finish");return;}
-    char base[48];
-    snprintf(base,sizeof(base),"%s",saved_file[player_file].name);
-    const size_t n=strlen(base);
-    if(n>4)base[n-4]=0;
+    if (tx_busy()) {snprintf(feedback,sizeof(feedback),"Wait for the send to finish");return;}
+    char base[48]="";
+    if (page==PG_DETAIL) {
+        if (capture_index(card.capture)<0) return;
+        if (named_capture==card.capture) snprintf(base,sizeof(base),"%s",capture_name);
+    } else {
+        const char *path=ls_rec_player_path();
+        const char *slash=strrchr(path,'/');
+        snprintf(base,sizeof(base),"%s",slash?slash+1:path);
+        const size_t n=strlen(base);
+        if (n>4) base[n-4]=0;
+    }
     ls_keyboard_open("RENAME",base,40,file_renamed);
 }
 static void file_delete_done(int index)
 {
-    if(index!=0 || player_file<0 || player_file>=saved_files)return;
-    char name[48];snprintf(name,sizeof(name),"%s",saved_file[player_file].name);
-    const bool ok=unlink(saved_file[player_file].path)==0;
-    player_file=-1;
-    go(detail_from);
-    saved_reload();
+    if (index!=0) return;
+    const char *path=ls_rec_player_path();
+    const char *slash=strrchr(path,'/');
+    char name[48];snprintf(name,sizeof(name),"%s",slash?slash+1:path);
+    const bool ok=unlink(path)==0;
+    if (ok && !strcmp(last_raw,path)) last_raw[0]=0;
+    card.info=false;
+    (void)go_back();
+    saved_refresh();
     snprintf(feedback,sizeof(feedback),ok?"Deleted %s":"Could not delete %s",name);
 }
 static void file_delete_open(void)
 {
-    if(player_file<0 || player_file>=saved_files)return;
+    if(!ls_rec_player_path()[0])return;
     if(tx_busy()){snprintf(feedback,sizeof(feedback),"Wait for the send to finish");return;}
     ls_picker_open("DELETE THIS FILE?",file_delete_done);
-    ls_picker_add("DELETE",saved_file[player_file].name);
+    ls_picker_add("DELETE",NULL);
     ls_picker_add("KEEP IT","Go back");
     ls_picker_select(1);
 }
@@ -2858,10 +2931,11 @@ static void tx_here(void)
 {
     switch(page) {
     case PG_PLAYER: tx_player(); break;
-    case PG_DETAIL:
-        if(!s.count){snprintf(feedback,sizeof(feedback),"Nothing captured yet");break;}
-        tx_capture(picked());
+    case PG_DETAIL: {
+        const int i=capture_index(card.capture);
+        tx_capture(i>=0?&s.event[i]:NULL);
         break;
+    }
     case PG_SAVED:
         if(!saved_total()){snprintf(feedback,sizeof(feedback),"Nothing saved yet");break;}
         if(saved_sel<s.count){pick_at(saved_sel);tx_capture(picked());}
@@ -2911,7 +2985,7 @@ static bool watch_set(bool on)
 static bool rec_seen_armed;
 static int64_t rec_since;
 static bool rec_resume;          /* WATCH was on when RECORD took the slicer */
-static int64_t rec_landed_us;    /* the burst landed; WATCH waits on the write */
+static int64_t rec_landed_us;
 #define RECORD_RESUME_US 500000
 static void record_resume_now(void)
 {
@@ -2939,7 +3013,7 @@ static void record_toggle(void)
     if(rec_mine) {
         if(rec_iq)rec_watch_iq_stop();
         else rec_disarm();
-        rec_mine=false;
+        rec_mine=false;card.waiting=false;
         snprintf(feedback,sizeof(feedback),"RECORD stopped");
         if(rec_resume)record_resume_now();
         return;
@@ -2961,7 +3035,14 @@ static void record_toggle(void)
             if(was_watching){watch_set(true);watch_mine=false;}
             return;
         }
-    } else rec_arm_request();
+    } else {
+        subghz_card_arm(&card,s.received);
+#ifdef ESP_PLATFORM
+        rec_arm_capture_card();
+#else
+        rec_arm_request();
+#endif
+    }
     record_adopt(iq);
     rec_resume=was_watching;rec_landed_us=0;
     snprintf(feedback,sizeof(feedback),"%s",was_watching?"WATCH off for the recording":"");
@@ -2984,10 +3065,8 @@ static void saved_landed_poll(const rec_hub_status_t *rx)
 /* The burst landed, or something else let go of the slicer. */
 static void record_poll(const rec_hub_status_t *rx)
 {
-    /* The file is written: WATCH back, as it was before RECORD. */
-    if(!rec_mine && rec_resume && rec_landed_us &&
-       esp_timer_get_time()-rec_landed_us>RECORD_RESUME_US &&
-       !rec_save_busy() && rx->phase!=REC_CAPTURING)
+    if (rec_resume && rec_landed_us &&
+        esp_timer_get_time()-rec_landed_us>RECORD_RESUME_US && !rec_save_busy())
         record_resume_now();
     saved_landed_poll(rx);
     if(!rec_mine)return;
@@ -2999,6 +3078,14 @@ static void record_poll(const rec_hub_status_t *rx)
            a gapped stream or a full card wrote nothing, and used to mark
            SAVED NEW all the same. */
         const bool saved=!strncmp(result,"Saved ",6);
+        if (saved) {
+            last_raw[0]=0;
+            const char *end=strstr(result+6," (I/Q");
+            if (end) {
+                snprintf(last_raw,sizeof(last_raw),"%.*s",(int)(end-result-6),result+6);
+                last_raw_ms=(uint64_t)esp_timer_get_time()/1000;
+            }
+        }
         char packet[64];
         if(saved && rec_watch_iq_packet(packet,sizeof(packet)))
             snprintf(feedback,sizeof(feedback),"Recorded: FSK %s - in SAVED",packet);
@@ -3007,8 +3094,9 @@ static void record_poll(const rec_hub_status_t *rx)
             saved_new=true;ls_fresh_bump(&recorded_flash);
             /* The I/Q recorder has written its file by the time it reports. */
             saved_refresh();
+            if (last_raw[0]) file_show(last_raw,page);
         }
-        if(rec_resume)record_resume_now();
+        if (rec_resume) record_resume_now();
         return;
     }
     if(rx->phase==REC_ARMED || rx->phase==REC_CAPTURING)rec_seen_armed=true;
@@ -3017,17 +3105,18 @@ static void record_poll(const rec_hub_status_t *rx)
         LS_SNPRINTF(t_scr_subghz_recorded_d_edges_at, feedback,sizeof(feedback),"Recorded %d edges at %.4f MHz, in SAVED",
                  rx->edges,rx->freq_hz/1e6);
         saved_new=true;ls_fresh_bump(&recorded_flash);
-        if(rec_get_autosave()){saved_landed=true;saved_landed_us=esp_timer_get_time();}
-        if(rec_resume) {
-            if(rec_get_autosave())rec_landed_us=esp_timer_get_time();
-            else rec_resume=false;          /* in memory only: keep it for SAVE */
-        }
+        if(rec_get_autosave()){
+            saved_landed=true;saved_landed_us=esp_timer_get_time();
+            if (rec_resume) rec_landed_us=saved_landed_us;
+        } else rec_resume=false;
     } else if(rx->phase==REC_IDLE && rec_seen_armed) {
+        card.waiting=false;
         /* Disarmed from somewhere else: REC's own STOP, or a source change. */
         rec_mine=false;
         if(rec_resume)record_resume_now();
     } else if(!rec_seen_armed && esp_timer_get_time()-rec_since>RECORD_ARM_US) {
         rec_mine=false;
+        card.waiting=false;
         snprintf(feedback,sizeof(feedback),"RECORD: the receiver never armed");
         if(rec_resume)record_resume_now();
     }
@@ -3038,16 +3127,17 @@ static const ls_opt_ctx_t *subghz_options(void);
 static void action(char c)
 {
     iq_view_stop();
+    if(page==PG_RAW)raw_monitor_stop();
     feedback[0]=0;
     feedback_undo=false;
     /* Say why, then stop. Every branch below also guards itself, so this is
        about telling the operator rather than about safety. */
     {
-        const char *no=disabled_reason(c);
+        const char *no=c=='e' && page==PG_PLAYER?NULL:disabled_reason(c);
         if(no){snprintf(feedback,sizeof(feedback),"%s",no);return;}
     }
     if(c=='b') {
-        go(page_parent(page));
+        (void)go_back();
     } else if(c=='w') {
         /* PAUSED reads STOP: READ is off for a send or LEARN and set to come
            back by itself. Pressing it means off - it used to read "not
@@ -3061,12 +3151,12 @@ static void action(char c)
         bool on=!rec_watch_enabled();
         /* The key's STOP does not wait for the radio to come free. */
         if(!on && rec_watch_stop_nowait()) {
-            rec_disarm();watch_mine=false;tx_paused_watch=false;
+            rec_disarm();watch_mine=false;tx_paused_watch=false;card.waiting=false;
         } else if(!on) {
             const char *why=rec_watch_error();snprintf(feedback,sizeof(feedback),"%s",why && *why?why:"Could not stop - try again");
         } else if(watch_set(on)) {
             tx_paused_watch=false;
-            if(on && page!=PG_READ)go(PG_READ);
+            if(on) {if(page!=PG_READ)go(PG_READ);subghz_card_arm(&card,s.received);}
         } else {
             rec_watch_snapshot(&s);
             /* The receiver that refused knows why; ask it before falling back
@@ -3083,6 +3173,17 @@ static void action(char c)
         }
     } else if(c=='c') {
         capture_open();
+    } else if(c=='6') {
+        rec_watch_snapshot_all(&s);
+        const uint32_t id=newest_capture();
+        const int i=capture_index(id);
+        const bool raw_newer=last_raw[0] &&
+            (i<0 || s.event[i].last_boot!=s.boot_id || last_raw_ms>=s.event[i].last_ms);
+        if (raw_newer) file_show(last_raw,PG_MENU);
+        else if (id) show_capture(id,PG_MENU);
+        else snprintf(feedback,sizeof(feedback),"Nothing captured yet");
+    } else if(c=='I') {
+        card.info=!card.info;
     } else if(c=='q') {
         const rec_watch_event_t *e=s.count?picked():NULL;
         if(!e){LS_SNPUTS(t_scr_subghz_nothing_captured_yet, feedback, sizeof(feedback), "Nothing captured yet");return;}
@@ -3090,14 +3191,10 @@ static void action(char c)
         snprintf(title,sizeof(title),"CAPTURE #%lu",(unsigned long)e->id);
         menu_n=0;
         ls_picker_open(title,capture_menu_done);
-        /* Offered only when it can actually be done. A capture from a
-           receiver that cannot transmit, or one with no modulation recorded,
-           has nothing to send it under. */
-        if(!e->bitrate || (rec_source_can_replay((rec_source_t)e->source) || ls_lora_chip()==LS_LORA_CHIP_LR20XX)) {
-            menu_add('Q',"SEND AT...",LS_TEXT(t_scr_subghz_send_it_again_pick, "Send it again - pick the power"));
-        }
         menu_add('P',e->pinned?"UNPIN":"PIN",e->pinned?"Allow eviction":"Keep it");
         menu_add('J',"JOURNAL",LS_TEXT(t_scr_subghz_mark_with_gps_and, "Mark with GPS and time"));
+    } else if(c=='Q') {
+        replay_power_open();
     } else if(c=='t') {
         tx_here();
     } else if(c=='+') {
@@ -3112,11 +3209,13 @@ static void action(char c)
            go of it must never be a menu away. */
         if(page!=PG_BAND)go(PG_BAND);
         if(band_catch){action('x');return;}
-        scan_look_load();
+        ls_scan_look_load();
         if(rec_watch_scan_busy()){sweep_stop();snprintf(feedback,sizeof(feedback),"Stopping sweep...");}
         else if(iq_live){iq_live=false;iq_view_stop();snprintf(feedback,sizeof(feedback),"Stopped");}
-        else if(scan_grain==SCAN_GRAIN_LIVE_IQ && iq_can()){iq_live=true;}
+        else if(ls_scan_grain==SCAN_GRAIN_LIVE_IQ && iq_can()){iq_live=true;}
         else scan_start(analyzer_band);
+    } else if(c=='L') {
+        scan_results_open();
     } else if(c=='W') {
         scan_open();
     } else if(c=='T') {
@@ -3127,9 +3226,9 @@ static void action(char c)
     } else if(c=='V') {
         sweep_hits=!sweep_hits;
     } else if(c=='Y') {
-        scan_look_load();style_open();
+        ls_scan_look_load();style_open();
     } else if(c=='K') {
-        scan_look_load();colour_open();
+        ls_scan_look_load();colour_open();
     } else if(c=='l') {
         /* LEARN runs on READ, whichever page asked for it: the banner there
            is what counts it down. */
@@ -3158,14 +3257,22 @@ static void action(char c)
         else go(PG_RECORD);
     } else if(c=='u') {
         /* CHART on BAND: this moment as bars, or the last passes as a fall. */
-        scan_look_load();
-        style_done(scan_grain==SCAN_GRAIN_WATERFALL?0:SCAN_GRAIN_WATERFALL);
+        ls_scan_look_load();
+        style_done(ls_scan_grain==SCAN_GRAIN_WATERFALL?0:SCAN_GRAIN_WATERFALL);
     } else if(c=='N') {
         file_rename_open();
     } else if(c=='X') {
         file_delete_open();
     } else if(c=='O') {
         saved_open();
+    } else if(c=='[' || c==']') {
+        if (atomic_load(&saved_next_state) || (c==']' && (!saved_truncated || !saved_files))) return;
+        if (c=='[') saved_after.path[0]=0;
+        else saved_after=saved_file[saved_files-1];
+        saved_sel=saved_after.path[0]?s.count:0;
+        saved_first=saved_sel;saved_free=false;
+        saved_gen++;
+        saved_refresh();
     } else if(c=='U') {
         saved_reload();
         LS_SNPRINTF(t_scr_subghz_d_file_s_on, feedback,sizeof(feedback),"%d file%s on the card",saved_files,saved_files==1?"":"s");
@@ -3182,8 +3289,11 @@ static void action(char c)
             snprintf(peers[j],sizeof(peers[j]),"%s",peer.id);
             ls_picker_add(peer.name[0]?peer.name:peer.id,LS_TEXT(t_scr_subghz_new_patterns_max_one, "New patterns; max one/min; Mesh TX must be armed"));
         }
+    } else if(c=='e' && page==PG_PLAYER) {
+        snprintf(feedback,sizeof(feedback),"Already saved as a .sub file");
     } else if(c=='e' && selected<s.count) {
-        if(!rec_watch_request_export(s.event[selected].id)) LS_SNPUTS(t_scr_subghz_export_busy_or_pattern, feedback, sizeof(feedback), "Export busy or pattern unavailable");
+        const uint32_t id=s.event[selected].id;
+        if(!rec_watch_request_named_export(id,named_capture==id?capture_name:NULL)) LS_SNPUTS(t_scr_subghz_export_busy_or_pattern, feedback, sizeof(feedback), "Export busy or pattern unavailable");
     } else if(c=='j' && selected<s.count) {
         const rec_watch_event_t *e=&s.event[selected];
         char title[48],text[480];
@@ -3248,7 +3358,8 @@ static void action(char c)
    LR2021 held behind a menu. A hand-off (LISTEN HERE, FREQS) starts the
    receiver for the page it is going to, which keeps it. */
 static bool read_group(sg_page_t p) { return p==PG_READ || (p==PG_DETAIL && detail_from==PG_READ); }
-static bool raw_group(sg_page_t p) { return p==PG_RAW || p==PG_RECORD || (p==PG_PLAYER && detail_from==PG_RAW); }
+static bool raw_group(sg_page_t p) { return p==PG_RAW || p==PG_RECORD ||
+    ((p==PG_PLAYER || p==PG_DETAIL) && (detail_from==PG_RAW || detail_from==PG_RECORD)); }
 static void read_stop(void)
 {
     if(learn_mine && rec_watch_learn_busy())rec_watch_scan_stop();
@@ -3259,6 +3370,7 @@ static void read_stop(void)
 }
 static void raw_stop(void)
 {
+    raw_monitor_stop();
     if(rec_mine) {
         if(rec_iq)rec_watch_iq_stop();
         else rec_disarm();
@@ -3285,14 +3397,21 @@ static sg_page_t page_parent(sg_page_t p)
 static void go(sg_page_t p)
 {
     if(p!=page) {
+        air_tx_open=false;
+        air_rx_open=p==PG_READ;
         if(page==PG_BAND)band_stop();
+        if(page==PG_RAW)raw_monitor_stop();
+        if(p==PG_MENU || p==PG_SAVED)card.waiting=false;
         if(raw_group(page) && !raw_group(p))raw_stop();
         if(read_group(page) && !read_group(p) && !(page==PG_READ && p==PG_DETAIL))read_stop();
         feedback[0]=0;feedback_undo=false;
     }
     button_focus=-1;button_slot=0;
-    if(p==PG_SAVED && page!=PG_PLAYER && page!=PG_DETAIL){saved_refresh();saved_sel=0;saved_free=false;saved_new=false;}
-    if(p==PG_RAW && page!=PG_PLAYER)saved_refresh();
+    if(p==PG_SAVED && page!=PG_PLAYER && page!=PG_DETAIL) {
+        saved_after.path[0]=0;saved_gen++;
+        saved_refresh();saved_sel=0;saved_free=false;saved_new=false;
+    }
+    if(p==PG_RAW && page!=PG_PLAYER){saved_after.path[0]=0;saved_gen++;saved_refresh();}
     if(p==PG_RECORD)ls_rec_tools_enter();
     page=p;
     if(p==PG_BAND && !rec_watch_scan_busy() && s.scan_result[0])
@@ -3364,6 +3483,7 @@ static void enter(void)
    the LoRa chip in the foreground and kept it from every other app. */
 static void leave(void)
 {
+    air_tx_open=air_rx_open=air_visible=false;
     band_stop();waterfall_free();
     raw_stop();
     read_stop();
@@ -3371,70 +3491,6 @@ static void leave(void)
     listen_in=0;listen_in_since=0;
     rec_watch_screen_left();
     ls_field_watch(false);
-}
-
-static void waveform(tui_surface *sf,tui_rect a)
-{
-    if(ls_dui_desk()) {
-        /* A desk window: the trace is a scope, on black glass under its caption. */
-        ls_dui_glass(sf,a);
-        tui_put_str(sf,tui_rect_make(a.x+1,a.y,a.w-2,1),a.x+1,a.y,"Pulse inspector",ls_ink(LS_INK_TEXT,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK)));
-    } else
-    ls_panel_box(sf,a,"PULSE INSPECTOR",TUI_CYAN);
-    pulse_hit=tui_rect_make(0,0,0,0);pulse_total=0;
-    if(selected>=s.count || a.h<9)return;
-    const rec_watch_event_t *e=&s.event[selected];
-    int n=e->edges;if(n>48)n=48;
-    uint32_t low=UINT32_MAX,high=0;
-    for(int i=0;i<n;i++) {
-        uint32_t d=s.preview[selected][i]<0?-(int64_t)s.preview[selected][i]:s.preview[selected][i];
-        pulse_total+=d;if(d<low)low=d;if(d>high)high=d;
-    }
-    if(!pulse_total)return;
-    if(pulse_selected>=n)pulse_selected=0;
-    char text[110];
-    snprintf(text,sizeof(text),"%s #%lu / %s",ls_rsel_name(rec_source_radio((rec_source_t)e->source)),(unsigned long)e->id,
-       s.ism[selected][0]?s.ism[selected]:
-       e->end_reason==REC_END_SPAN || e->end_reason==REC_END_EDGES?"TRUNCATED":s.decoded[selected].repeats?"OOK24 VERIFIED":e->count>1?"REPEAT MATCH":"RAW CANDIDATE");
-    tui_put_str(sf,a,a.x+2,a.y+1,text,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-    int w=a.w-10;if(w<2)return;
-    pulse_hit=tui_rect_make(a.x+7,a.y+2,w,4);
-    tui_put_str(sf,a,a.x+1,a.y+2,"HIGH",LS_ATTR_DIM);
-    tui_put_str(sf,a,a.x+1,a.y+4,"LOW",LS_ATTR_DIM);
-    uint64_t end=0;int edge=0,previous=-1,previous_edge=0;
-    for(int x=0;x<w;x++) {
-        uint64_t t=(uint64_t)x*pulse_total/w;
-        while(edge<n-1 && end+(uint64_t)(s.preview[selected][edge]<0?-(int64_t)s.preview[selected][edge]:s.preview[selected][edge])<=t) {
-            end+=s.preview[selected][edge]<0?-(int64_t)s.preview[selected][edge]:s.preview[selected][edge];edge++;
-        }
-        int y=a.y+(s.preview[selected][edge]>0?2:4);
-        uint8_t color=ls_ink_hue(TUI_ATTR((edge==pulse_selected?TUI_YELLOW:TUI_GREEN)|TUI_BRIGHT,TUI_BLACK));
-        if(previous>=0 && (previous!=y || edge!=previous_edge)) {
-            tui_put_char(sf,a,pulse_hit.x+x,a.y+2,'+',color);
-            tui_put_char(sf,a,pulse_hit.x+x,a.y+3,'|',color);
-            tui_put_char(sf,a,pulse_hit.x+x,a.y+4,'+',color);
-        } else tui_put_char(sf,a,pulse_hit.x+x,y,'-',color);
-        previous=y;previous_edge=edge;
-    }
-    LS_SNPRINTF(t_scr_subghz_0_2f_ms_first, text,sizeof(text),"0 -> %.2f ms | first %d/%u edges",pulse_total/1000.,n,e->edges);
-    tui_put_str(sf,a,a.x+2,a.y+6,text,LS_ATTR_DIM);
-    LS_SNPRINTF(t_scr_subghz_tap_trace_d_s, text,sizeof(text),"Tap trace: #%d %s %lu us",pulse_selected+1,s.preview[selected][pulse_selected]>0?"HIGH":"LOW",(unsigned long)(s.preview[selected][pulse_selected]<0?-(int64_t)s.preview[selected][pulse_selected]:s.preview[selected][pulse_selected]));
-    if(ls_tui_compact() && !strncmp(text,"Tap trace:",10)){memmove(text+6,text+9,strlen(text+9)+1);memcpy(text,"Picked",6);}   /* a desk window: no fingers */
-    tui_put_str(sf,a,a.x+2,a.y+7,text,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-    if(a.h>10) {
-        LS_SNPRINTF(t_scr_subghz_range_lu_lu_us, text,sizeof(text),"Range %lu..%lu us / %s",(unsigned long)low,(unsigned long)high,e->end_reason==REC_END_GAP?"GAP end":"LIMIT end");
-        tui_put_str(sf,a,a.x+2,a.y+8,text,LS_ATTR_DIM);
-    }
-    if(a.h>12)tui_put_str(sf,a,a.x+2,a.y+10,"| = transition(s) within one time cell",LS_ATTR_DIM);
-    if(a.h>11 && s.decoded[selected].repeats) {
-        /* What it is, where that is known, rather than the payload alone. */
-        char what[64];
-        subghz_pwm_format(&s.pwm[selected], what, sizeof(what));
-        if(!what[0]) subghz_nrz_format(&s.nrz[selected], what, sizeof(what));
-        if(what[0]) LS_SNPRINTF(t_scr_subghz_s_u_frames_u, text,sizeof(text),"%s / %u frames / %u us unit",what,s.decoded[selected].repeats,s.decoded[selected].unit_us);
-        else LS_SNPRINTF(t_scr_subghz_ook24_06lx_u_frames, text,sizeof(text),"OOK24 %06lX / %u frames / %u us unit",(unsigned long)s.decoded[selected].value,s.decoded[selected].repeats,s.decoded[selected].unit_us);
-        tui_put_str(sf,a,a.x+2,a.y+9,text,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-    }
 }
 
 /* ------------------------------------------------------------ the chrome */
@@ -3459,9 +3515,13 @@ static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_
     for(int i=0;i<ns && m<5;i++)row[m++]=side[i];
     controls_drawn=ns+(primary?1:0);
     const bool wide=a->w>a->h*2;
-    const bool below=primary && !wide && a->h>=30 && !ls_tui_compact();
-    if(primary && !below)row[m++]=*primary;
-    int h=wide?(ls_btn_compact_fits(tui_rect_make(a->x,a->y,a->w,3),row,m)?3:4):5;
+    const bool hero=primary && (page==PG_DETAIL || page==PG_PLAYER || page==PG_RAW);
+    const bool beside=hero && a->w>=68 && (wide || ls_tui_compact());
+    const bool below=primary && !wide && !beside && a->h>=30 && !ls_tui_compact();
+    if(primary && !below && !beside)row[m++]=*primary;
+    const int main_w=beside?a->w*7/10:a->w;
+    const int grid_rows=!wide && !ls_tui_compact() && a->h>=37 && m>2?(m+1)/2:0;
+    int h=grid_rows?4*grid_rows:wide?(ls_btn_compact_fits(tui_rect_make(a->x,a->y,main_w,3),row,m)?3:4):5;
     if(h>a->h-6)h=a->h>9?3:0;
     if(ls_tui_compact())h=1;
     low_key=0;
@@ -3469,8 +3529,18 @@ static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_
         /* Stretched: three keys share the row, they are not three small
            keys in the middle of it. */
         /* BACK by itself is a key at the corner, not a bar across the page. */
-        const int bw=m==1?(a->w/3>16?a->w/3:16):a->w;
-        ls_btn_bar_transport(sf,tui_rect_make(a->x,a->y,bw<a->w?bw:a->w,h),row,m,button_slot==0?button_focus:-1);
+        const int bw=m==1?(main_w/2>16?main_w/2:16):main_w;
+        const tui_rect bar=tui_rect_make(a->x,a->y,bw<main_w?bw:main_w,h);
+        const int focus=button_slot==LS_BTN_SLOT_SCREEN?button_focus:-1;
+        if(grid_rows)ls_btn_bar_grid_slot(sf,bar,row,m,focus,LS_BTN_SLOT_SCREEN,grid_rows,NULL);
+        else ls_btn_bar_transport(sf,bar,row,m,focus);
+        if(beside) {
+            const tui_rect key=tui_rect_make(a->x+main_w,a->y,a->w-main_w,h);
+            const int focus=button_slot==LS_BTN_SLOT_WATERFALL?button_focus:-1;
+            const uint8_t hue=page==PG_RAW?TUI_RED:TUI_GREEN;
+            ls_btn_bar_grid_slot(sf,key,primary,1,focus,LS_BTN_SLOT_WATERFALL,1,&hue);
+            low_key=primary->key;
+        }
         bar_n=m<(int)sizeof(bar_keys)?m:(int)sizeof(bar_keys);
         for(int i=0;i<bar_n;i++)bar_keys[i]=row[i].key;
         a->y+=h;a->h-=h;
@@ -3478,8 +3548,12 @@ static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_
     }
     if(below) {
         const int ph=a->h>=44?7:5;
-        ls_btn_bar_transport_slot(sf,tui_rect_make(a->x,a->y+a->h-ph,a->w,ph),primary,1,
-                                  button_slot==LS_BTN_SLOT_WATERFALL?button_focus:-1,LS_BTN_SLOT_WATERFALL);
+        const tui_rect key=tui_rect_make(a->x,a->y+a->h-ph,a->w,ph);
+        const int focus=button_slot==LS_BTN_SLOT_WATERFALL?button_focus:-1;
+        if(hero) {
+            const uint8_t hue=page==PG_RAW?TUI_RED:TUI_GREEN;
+            ls_btn_bar_grid_slot(sf,key,primary,1,focus,LS_BTN_SLOT_WATERFALL,1,&hue);
+        } else ls_btn_bar_transport_slot(sf,key,primary,1,focus,LS_BTN_SLOT_WATERFALL);
         low_key=primary->key;
         a->h-=ph;
     }
@@ -3515,15 +3589,16 @@ static ls_btn_t freq_key(void)
 
 /* ------------------------------------------------------------------ MENU */
 
-#define MENU_N 5
+#define MENU_N 6
 /* Each place as SET draws its cards: its own colour, its own picture, what
    it is for, and how it stands now. */
 static const struct { const char *name,*what,*brief; sg_page_t to; uint8_t hue; int icon; } MENU[MENU_N]={
     {"READ","Decode a remote it knows","Decode remotes",PG_READ,TUI_GREEN,LS_ICON_SUBGHZ},
-    {"RECORD RAW","Record any signal, replay it","Record anything",PG_RAW,TUI_RED,LS_ICON_RECORD},
+    {"RECORD RAW","Capture one burst","Capture one burst",PG_RAW,TUI_RED,LS_ICON_RECORD},
     {"SAVED","Captures and .sub files","Captures, .sub",PG_SAVED,TUI_YELLOW,LS_ICON_FILES},
     {"FREQUENCY ANALYZER","Find a remote's frequency","Find the frequency",PG_BAND,TUI_MAGENTA,LS_ICON_SWEEP},
     {"SETTINGS","Radio, TX power, expert","Radio, TX, expert",PG_MENU,TUI_BLUE,LS_ICON_GEAR},
+    {"LAST CAPTURE","Open its capture card","Open capture",PG_DETAIL,TUI_CYAN,LS_ICON_SUBGHZ},
 };
 static tui_rect menu_hit[MENU_N];
 static const ls_opt_ctx_t *subghz_options(void);
@@ -3531,7 +3606,8 @@ static void menu_open(int i)
 {
     if(i<0 || i>=MENU_N)return;
     menu_sel=i;
-    if(MENU[i].to==PG_MENU)ls_opt_open(subghz_options());
+    if(i==5)action('6');
+    else if(MENU[i].to==PG_MENU)action('o');
     else go(MENU[i].to);
 }
 /* The card's lines under its name: how this place stands right now. */
@@ -3546,9 +3622,8 @@ static int menu_facts(int i,char out[3][64],bool brief)
         snprintf(out[1],64,brief?"%s":"on %s",radio);
         return 2;
     case 1:
-        snprintf(out[0],64,brief?"next burst > .sub":"next burst becomes a .sub");
-        if(brief)snprintf(out[1],64,"%d on the card",saved_files);
-        else snprintf(out[1],64,saved_files==1?"1 recording on the card":"%d recordings on the card",saved_files);
+        snprintf(out[0],64,"Next burst to .sub");
+        snprintf(out[1],64,saved_files==1?"1 recording":"%d recordings",saved_files);
         return 2;
     case 2:
         snprintf(out[0],64,s.count==1?"1 capture":"%d captures",s.count);
@@ -3558,6 +3633,9 @@ static int menu_facts(int i,char out[3][64],bool brief)
         snprintf(out[0],64,brief?"around %.3f":"sweeps around %.3f MHz",rec_get_freq()/1e6);
         snprintf(out[1],64,brief?"finds go to READ":"then hands the find to READ");
         return 2;
+    case 5:
+        snprintf(out[0],64,"%s",last_raw[0] || s.count?"Ready":"Nothing captured yet");
+        return 1;
     default:
         snprintf(out[0],64,brief?"%s":"radio  %s",radio);
         snprintf(out[1],64,brief?"TX %s":"TX power  %s",TX_STEP_NAME(tx_step));
@@ -3577,8 +3655,7 @@ static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on
     tui_put_str(sf,r,r.x+1,r.y,line,ls_ink(LS_INK_CAPTION,TUI_ATTR(TUI_BLACK,hi)));
     if(r.h>=3)tui_put_char(sf,r,r.x+r.w-2,r.y+r.h/2,'>',ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
     const tui_rect in=tui_rect_make(r.x+1,r.y+1,r.w-3,r.h-2);
-    if(focus)ls_fill_dither(sf,in,LS_DITHER_LIGHT,hue);
-    else if(on)ls_fill_dither(sf,in,LS_DITHER_LIGHT,TUI_GREEN);
+    ls_fill_dither(sf,in,focus?LS_DITHER_MEDIUM:LS_DITHER_LIGHT,on?TUI_GREEN:hue);
     if(state && state[0]) {
         snprintf(line,sizeof(line)," %s ",state);
         const int x=r.x+r.w-1-(int)strlen(line);
@@ -3595,15 +3672,20 @@ static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on
     }
     if(tw<6 || th<1)return;
     char facts[3][64];
-    const bool brief=tw<(int)strlen(MENU[i].what)+1;
-    const int nf=menu_facts(i,facts,brief);
+    bool brief=tw<(int)strlen(MENU[i].what);
+    int nf=menu_facts(i,facts,brief);
+    for(int k=0;k<nf && !brief;k++)brief=(int)strlen(facts[k])>tw;
+    if(brief)nf=menu_facts(i,facts,true);
     /* The text block is centred on the picture, as it is on SET's cards. */
     const int lines=1+nf<th?1+nf:th;
     int y=ty+(th-lines)/2;
     const tui_rect clip=tui_rect_make(tx,ty,tw,th);
-    tui_put_str(sf,clip,tx,y++,brief?MENU[i].brief:MENU[i].what,LS_ATTR_DIM);
-    for(int k=0;k<nf && y<ty+th;k++)
-        tui_put_str(sf,clip,tx,y++,facts[k],k==0?TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK):ls_ink_hue(TUI_ATTR(hue,TUI_BLACK)));
+    const char *desc=brief?MENU[i].brief:MENU[i].what;
+    if((int)strlen(desc)<=tw)tui_put_str(sf,clip,tx,y++,desc,LS_ATTR_DIM);
+    for(int k=0;k<nf && y<ty+th;k++) {
+        if((int)strlen(facts[k])<=tw)
+            tui_put_str(sf,clip,tx,y++,facts[k],k==0?TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK):ls_ink_hue(TUI_ATTR(hue,TUI_BLACK)));
+    }
 }
 #if LS_TUI_HAS_COMPACT
 /* The menu in a desk window: the five places as the rows of a list in a
@@ -3645,7 +3727,7 @@ static void draw_menu_desk(tui_surface *sf,tui_rect a)
         if(state[i])tui_put_str(sf,in,sx,y,state[i],band?band:ls_ink(LS_INK_GOOD,TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)));
     }
     controls_drawn=0;
-    ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 5",NULL);
+    ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 6",NULL);
 }
 #endif
 static void draw_menu(tui_surface *sf,tui_rect a)
@@ -3683,288 +3765,230 @@ static void draw_menu(tui_surface *sf,tui_rect a)
         menu_item(sf,menu_hit[i],i,state[i],on[i],i==menu_sel && menu_cursor);
     }
     controls_drawn=0;
-    if(ls_tui_compact()) ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 5",NULL);   /* desk: the status bar */
-    else ls_safe_line(sf,a,a.y+a.h-1,feedback[0]?feedback:"Tap one, or press 1 to 5",LS_ATTR_DIM);
+    if(ls_tui_compact()) ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 6",NULL);   /* desk: the status bar */
+    else ls_safe_line(sf,a,a.y+a.h-1,feedback[0]?feedback:"Tap one, or press 1 to 6",LS_ATTR_DIM);
 }
 
 /* ------------------------------------------------------------ ON THE AIR */
 
-/* THE PACKET AS IT GOES OUT, OR AS IT CAME IN.
-
-   What SEND is putting on the air (or READ just heard), drawn from the
-   thing itself (rec_watch_air): a proven packet as its fields - preamble,
-   sync word, length, data, CRC, each in its own colour - with the bar
-   filling field by field at the packet's real airtime, and the last bits
-   under it as the two tones they are sent on. A burst that is not a packet
-   is its edges, the same trace, coloured along its length. Nothing here is
-   decoration: every block is a bit or a microsecond that went out. */
+/* AIR renders the replay worker's snapshot. Unsent columns stay dim;
+   completed SEND and READ snapshots are frozen until dismissed. */
 enum { AIR_PRE, AIR_SYNC, AIR_LEN, AIR_DATA, AIR_CRC };
 static const uint8_t AIR_HUE[]={TUI_YELLOW,TUI_MAGENTA,TUI_BLUE,TUI_GREEN,TUI_CYAN};
 static const char *const AIR_NAME[]={"PRE","SYNC","LEN","DATA","CRC"};
 static const uint8_t AIR_RAINBOW[]={TUI_RED,TUI_YELLOW,TUI_GREEN,TUI_CYAN,TUI_BLUE,TUI_MAGENTA};
-static uint32_t air_bits(const rec_air_t *v)
-{
-    return (uint32_t)v->pre_bits+v->sync_bits+8u*v->nbytes;
-}
-static int air_field(const rec_air_t *v,uint32_t b)
+static EXT_RAM_BSS_ATTR rec_air_t air_view;
+
+static unsigned air_field(const rec_air_t *v,unsigned b)
 {
     if(b<v->pre_bits)return AIR_PRE;
     b-=v->pre_bits;
     if(b<v->sync_bits)return AIR_SYNC;
-    const uint32_t k=(b-v->sync_bits)/8u;
-    if(v->crc && v->nbytes>=2 && k+2>=v->nbytes)return AIR_CRC;
-    if(v->length_byte && k==0)return AIR_LEN;
-    return AIR_DATA;
+    const unsigned k=(b-v->sync_bits)/8u;
+    if(v->crc && k+2>=v->nbytes)return AIR_CRC;
+    return v->length_byte && !k?AIR_LEN:AIR_DATA;
 }
-static int air_bit(const rec_air_t *v,uint32_t b)
+
+static bool air_bit(const rec_air_t *v,unsigned b)
 {
-    if(b<v->pre_bits)return !(b&1u);                 /* 1010..., as 0xAA */
+    if(b<v->pre_bits)return !(b&1u);
     b-=v->pre_bits;
-    if(b<v->sync_bits)return (int)((v->sync>>(31u-b))&1u);
+    if(b<v->sync_bits)return (v->sync>>(31u-b))&1u;
     b-=v->sync_bits;
-    const uint32_t k=b/8u;
-    if(k>=v->nbytes)return 0;
-    return (v->bytes[k]>>(7u-(b%8u)))&1;
+    return (v->bytes[b/8u]>>(7u-b%8u))&1u;
 }
-/* The level of an edge burst `t` us in: +1 upper tone / carrier, -1 lower
-   tone / off, 0 past its end. */
-static int air_level(const rec_air_t *v,uint64_t t)
+
+static void air_chip(tui_surface *sf,tui_rect r,int x,int y,const char *text,uint8_t hue)
 {
-    uint64_t at=0;
-    for(int i=0;i<v->nedges;i++) {
-        const int32_t e=v->edge[i];
-        at+=(uint64_t)(e<0?-(int64_t)e:e);
-        if(t<at)return e>0?1:-1;
-    }
-    return 0;
+    tui_put_str(sf,r,x,y,text,TUI_ATTR(TUI_BLACK,hue|TUI_BRIGHT));
 }
-static uint32_t air_unit_us(const rec_air_t *v)
+
+/* Field headings and bytes are aligned in columns. More payload bytes wrap
+   below DATA, so a narrow screen can still show the complete packet. */
+static int air_fields(tui_surface *sf,tui_rect r,int y,const rec_air_t *v)
 {
-    uint32_t u=UINT32_MAX;
-    for(int i=0;i<v->nedges && i<96;i++) {
-        const uint32_t d=(uint32_t)(v->edge[i]<0?-(int64_t)v->edge[i]:v->edge[i]);
-        if(d>=8 && d<u)u=d;
-    }
-    if(u==UINT32_MAX)u=100;
-    if(u<20)u=20;
-    if(u>5000)u=5000;
-    return u;
-}
-/* Draws into `r`; `prep` is the stage text while nothing is on the air yet. */
-static void air_ribbon(tui_surface *sf,tui_rect r,const rec_air_t *v,int64_t now,const char *prep)
-{
-    if(r.w<24 || r.h<3)return;
-    tui_fill(sf,r,' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));
-    char line[120];
-    const bool tx=v?v->tx:true;
-    const uint8_t head=tx?TUI_RED:TUI_GREEN;
-    int y=r.y;
-    if(prep || !v) {
-        /* Before the first bit: say what it is doing, and keep moving. */
-        static const char SPIN[]="|/-\\";
-        snprintf(line,sizeof(line)," TX  %c  %s",SPIN[(now/150000)%4],prep&&*prep?prep:"Preparing");
-        tui_put_str(sf,r,r.x,y,line,TUI_ATTR(TUI_BLACK,head|TUI_BRIGHT));
-        if(r.h>=3) {
-            const int cells=r.w;
-            const int lit=(int)((now/60000)%(cells*2));
-            for(int x=0;x<cells;x++) {
-                const int d=lit>=cells?2*cells-lit:lit;
-                const int k=x-d<0?d-x:x-d;
-                tui_put_char(sf,r,r.x+x,y+2,k<2?LS_TUI_SHADE_75:k<5?LS_TUI_SHADE_50:LS_TUI_SHADE_25,
-                             TUI_ATTR(AIR_RAINBOW[(x/3)%6]|(k<5?TUI_BRIGHT:0),TUI_BLACK));
-            }
+    const unsigned crc=v->crc && v->nbytes>=2?2:0;
+    const unsigned len=v->length_byte && v->nbytes>crc?1:0;
+    const unsigned data=v->nbytes-crc-len;
+    const unsigned count[]={v->pre_bits/8u,v->sync_bits/8u,len,data,crc};
+    int w[]={7,10,7,r.w-33,9};
+    const unsigned bits[]={v->pre_bits,v->sync_bits,8*len,8*data,8*crc};
+    const unsigned total=v->pre_bits+v->sync_bits+8u*v->nbytes;
+    if(total) {
+        int aligned[5],last=0;
+        unsigned at=0;
+        bool fit=true;
+        for(unsigned f=0;f<5;f++) {
+            at+=bits[f];
+            const int end=(int)(at*(unsigned)r.w/total);
+            aligned[f]=end-last;
+            if(aligned[f]<(f==AIR_DATA?8:w[f]))fit=false;
+            last=end;
         }
-        return;
+        if(fit)memcpy(w,aligned,sizeof(w));
     }
+    char text[112];
+    int x=r.x;
+    for(unsigned f=0;f<5;f++) {
+        snprintf(text,sizeof(text),"%s %uB",AIR_NAME[f],count[f]);
+        air_chip(sf,r,x,y,text,AIR_HUE[f]);
+        x+=w[f];
+    }
+    snprintf(text,sizeof(text),"%s",v->pre_bits?"AA...":"--");
+    air_chip(sf,r,r.x,y+1,text,AIR_HUE[AIR_PRE]);
+    if(v->sync_bits)
+        snprintf(text,sizeof(text),"%0*lX",(v->sync_bits+3)/4,(unsigned long)(v->sync>>(32-v->sync_bits)));
+    else snprintf(text,sizeof(text),"--");
+    air_chip(sf,r,r.x+w[AIR_PRE],y+1,text,AIR_HUE[AIR_SYNC]);
+    if(len)snprintf(text,sizeof(text),"%02X",v->bytes[0]);
+    else snprintf(text,sizeof(text),"--");
+    air_chip(sf,r,r.x+w[AIR_PRE]+w[AIR_SYNC],y+1,text,AIR_HUE[AIR_LEN]);
+    if(crc)snprintf(text,sizeof(text),"%02X%02X %s",v->bytes[v->nbytes-2],v->bytes[v->nbytes-1],v->crc_bad?"BAD":"OK");
+    else snprintf(text,sizeof(text),"--");
+    air_chip(sf,r,r.x+r.w-w[AIR_CRC],y+1,text,v->crc_bad?TUI_RED:AIR_HUE[AIR_CRC]);
+
+    const int dx=r.x+w[AIR_PRE]+w[AIR_SYNC]+w[AIR_LEN];
+    if(!data)air_chip(sf,r,dx,y+1,"--",AIR_HUE[AIR_DATA]);
+    for(unsigned k=0;k<data && y+1<r.y+r.h-1;) {
+        const int start=y==r.y?dx:r.x;
+        const int room=y==r.y?w[AIR_DATA]-1:r.w;
+        unsigned take=(unsigned)(room+1)/3;
+        if(take>data-k)take=data-k;
+        if(!take){y++;continue;}
+        if(take>sizeof(text)/3)take=sizeof(text)/3;
+        for(unsigned i=0;i<take;i++)
+            snprintf(text+3*i,sizeof(text)-3*i,"%02X%s",v->bytes[len+k+i],i+1<take?" ":"");
+        air_chip(sf,r,start,y+1,text,AIR_HUE[AIR_DATA]);
+        k+=take;
+        if(k<data)y++;
+    }
+    return y+2;
+}
+
+static uint32_t air_elapsed(const rec_air_t *v,bool settled)
+{
+    const int64_t age=esp_timer_get_time()-v->start_us;
+    const uint32_t active=age>=v->active_us?v->active_us:age>0?(uint32_t)age:0;
+    const uint64_t played=(uint64_t)v->played_us+active;
+    return settled || played>=v->dur_us?v->dur_us:(uint32_t)played;
+}
+
+static unsigned air_repeat(const rec_air_t *v,uint32_t elapsed)
+{
+    if(v->kind!=REC_AIR_OOK)return v->repeat?v->repeat:1;
+    unsigned i=1;
+    while(i<v->repeats && i<sizeof(v->repeat_starts)/sizeof(v->repeat_starts[0]) &&
+          elapsed>=v->repeat_starts[i])i++;
+    return i;
+}
+
+static void air_ribbon(tui_surface *sf,tui_rect r,const rec_air_t *v,uint32_t elapsed,unsigned repeat)
+{
+    char line[112],right[48];
     const bool packet=v->kind==REC_AIR_PACKET && v->baud;
     const uint32_t dur=v->dur_us?v->dur_us:1;
-    int64_t el=now-v->start_us;
-    if(el<0)el=0;
-    const bool done=el>=(int64_t)dur;
-    const double f=done?1.0:(double)el/(double)dur;
+    const uint32_t units=packet?v->pre_bits+v->sync_bits+8u*v->nbytes:dur;
+    const int cursor=(int)((uint64_t)elapsed*(r.w-1)/dur);
+    snprintf(line,sizeof(line)," %s %.4f MHz ",v->tx?"TX":"RX",v->freq_hz/1e6);
+    air_chip(sf,r,r.x,r.y,line,v->tx?TUI_RED:TUI_GREEN);
+    if(v->tx)snprintf(right,sizeof(right)," %d dBm  %u/%u ",v->dbm,repeat,v->repeats?v->repeats:1);
+    else snprintf(right,sizeof(right)," %s ",packet?"PACKET":v->kind==REC_AIR_OOK?"OOK":"2-FSK");
+    air_chip(sf,r,r.x+r.w-(int)strlen(right),r.y,right,TUI_CYAN);
 
-    /* Header: where, how hard, how fast. */
-    char pw[12]="";
-    if(tx)snprintf(pw,sizeof(pw),"  %+d dBm",(int)v->dbm);
-    if(packet)
-        snprintf(line,sizeof(line)," %s %.4f MHz%s  %lu bd  +/-%.0f kHz ",tx?"TX":"RX",v->freq_hz/1e6,pw,
-                 (unsigned long)v->baud,v->dev_hz/1000.0);
-    else
-        snprintf(line,sizeof(line)," %s %.4f MHz%s  %s  %.1f ms ",tx?"TX":"RX",v->freq_hz/1e6,pw,
-                 v->kind==REC_AIR_OOK?"OOK":"2-FSK",dur/1000.0);
-    tui_put_str(sf,r,r.x,y,line,TUI_ATTR(TUI_BLACK,head|TUI_BRIGHT));
-    if(v->what[0] && (int)(strlen(line)+strlen(v->what)+2)<=r.w)
-        tui_put_str(sf,r,r.x+r.w-(int)strlen(v->what),y,v->what,TUI_ATTR(head|TUI_BRIGHT,TUI_BLACK));
-    y++;
-    const int left=r.y+r.h-y;
-    const bool roomy=left>=8;
+    int y=r.y+2;
+    if(packet)snprintf(line,sizeof(line),"%lu bd / +/-%.1f kHz / %.2f ms",
+                       (unsigned long)v->baud,v->dev_hz/1000.,dur/1000.);
+    else snprintf(line,sizeof(line),"%s / %lu pulses / %.2f ms",v->kind==REC_AIR_OOK?"OOK":"2-FSK",
+                  (unsigned long)(v->pulses?v->pulses:v->nedges),dur/1000.);
+    air_chip(sf,r,r.x,y++,line,TUI_CYAN);
+    if(!packet) {
+        snprintf(line,sizeof(line),"Shortest %lu us / longest %lu us",
+                 (unsigned long)v->shortest_us,(unsigned long)v->longest_us);
+        air_chip(sf,r,r.x,y++,line,TUI_MAGENTA);
+    }
+    if(r.h>=15) {
+        snprintf(line,sizeof(line),"%s / %s",packet?"1":"HIGH",packet?"0":"LOW");
+        put_lr(sf,r,y++,line,NULL,signal_ink(TUI_CYAN),LS_ATTR_DIM);
+    }
 
-    /* The fields, named and in hex, each in its colour. */
-    if(packet && left>=6) {
-        int x=r.x+1;
-        const int fend=r.x+r.w-1;
-        struct { int f; char hex[48]; } seg[5];int ns=0;
-        seg[ns].f=AIR_PRE;{int nb=v->pre_bits/8;snprintf(seg[ns].hex,sizeof(seg[ns].hex),nb>4?"AAAAAAAA+":"%.*s",nb>4?0:nb*2,"AAAAAAAA");}ns++;
-        seg[ns].f=AIR_SYNC;
-        if(v->sync_bits==32)snprintf(seg[ns].hex,sizeof(seg[ns].hex),"%04lX %04lX",(unsigned long)(v->sync>>16),(unsigned long)(v->sync&0xFFFFu));
-        else snprintf(seg[ns].hex,sizeof(seg[ns].hex),"%0*lX",v->sync_bits/4,(unsigned long)(v->sync>>(32u-v->sync_bits)));
-        ns++;
-        int k0=0,k1=v->nbytes-(v->crc&&v->nbytes>=2?2:0);
-        if(v->length_byte && v->nbytes>0){seg[ns].f=AIR_LEN;snprintf(seg[ns].hex,sizeof(seg[ns].hex),"%02X",v->bytes[0]);ns++;k0=1;}
-        seg[ns].f=AIR_DATA;seg[ns].hex[0]=0;
-        for(int k=k0;k<k1 && (int)strlen(seg[ns].hex)+3<(int)sizeof(seg[ns].hex);k++) {
-            const size_t u=strlen(seg[ns].hex);
-            snprintf(seg[ns].hex+u,sizeof(seg[ns].hex)-u,"%02X",v->bytes[k]);
-        }
-        if(seg[ns].hex[0])ns++;
-        if(v->crc && v->nbytes>=2){seg[ns].f=AIR_CRC;snprintf(seg[ns].hex,sizeof(seg[ns].hex),"%02X%02X",v->bytes[v->nbytes-2],v->bytes[v->nbytes-1]);ns++;}
-        for(int i=0;i<ns && x<fend;i++) {
-            const int w=(int)strlen(seg[i].hex)+2;
-            int room=fend-x;
-            if(room<5)break;
-            if(w>room) {   /* data that does not fit ends in '+' */
-                seg[i].hex[room-3>0?room-3:0]='+';seg[i].hex[room-2>0?room-2:0]=0;
+    const int field_rows=packet?2+(v->nbytes*3+r.w-1)/r.w:0;
+    const int plot_h=r.h-(y-r.y)-field_rows-3;
+    if(plot_h>=3)y++;
+    const int lane_h=plot_h>=7?(plot_h-1)/2:plot_h>=4?2:1;
+    const int plot=y;
+    const int axis=plot+2*lane_h+1;
+    tui_rect glass=tui_rect_make(r.x,plot,r.w,2*lane_h+1);
+    ls_fill_dither(sf,glass,LS_DITHER_LIGHT,TUI_BLUE);
+    unsigned edge=0;
+    uint64_t edge_end=0;
+    for(int x=0;x<r.w;x++) {
+        const uint64_t t=(uint64_t)x*dur/r.w;
+        const unsigned bit=(unsigned)((uint64_t)x*units/r.w);
+        const bool active=t<elapsed;
+        const uint8_t hue=packet?AIR_HUE[air_field(v,bit)]:AIR_RAINBOW[x*6/r.w];
+        const uint8_t ink=TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK);
+        tui_put_char(sf,r,r.x+x,plot+lane_h,active?LS_TUI_SHADE_75:'.',active?ink:LS_ATTR_DIM);
+        if(!active)continue;
+        bool high;
+        if(packet)high=air_bit(v,bit);
+        else if(v->sampled)high=v->edge[(uint64_t)t*v->nedges/dur]>0;
+        else {
+            while(edge<v->nedges && t>=edge_end) {
+                const int32_t e=v->edge[edge++];
+                edge_end+=e<0?-(int64_t)e:e;
             }
-            const uint8_t hue=AIR_HUE[seg[i].f];
-            /* Lit once the cursor has reached it. */
-            uint32_t b0=0;for(uint32_t b=0;b<air_bits(v);b++)if(air_field(v,b)==seg[i].f){b0=b;break;}
-            const bool lit=f*air_bits(v)>=b0;
-            tui_put_str(sf,r,x,y,AIR_NAME[seg[i].f],TUI_ATTR(hue|(lit?TUI_BRIGHT:0),TUI_BLACK));
-            snprintf(line,sizeof(line),"[%s]",seg[i].hex);
-            tui_put_str(sf,r,x,y+1,line,lit?TUI_ATTR(TUI_BLACK,hue|TUI_BRIGHT):TUI_ATTR(hue,TUI_BLACK));
-            x+=(int)strlen(line);
+            high=edge && v->edge[edge-1]>0;
         }
-        y+=2;
+        const int row=high?plot:plot+lane_h+1;
+        for(int i=0;i<lane_h;i++)tui_put_char(sf,r,r.x+x,row+i,LS_TUI_SHADE_75,ink);
     }
+    for(int i=0;i<r.w;i++)tui_put_char(sf,r,r.x+i,axis,'-',LS_ATTR_DIM);
+    air_chip(sf,r,r.x+cursor,axis,"^",TUI_YELLOW);
+    snprintf(right,sizeof(right),"%.2f ms",dur/1000.);
+    snprintf(line,sizeof(line),"%.2f",dur/2000.);
+    put_lr(sf,r,axis+1,"0 ms",right,signal_ink(TUI_CYAN),signal_ink(TUI_CYAN));
+    air_chip(sf,r,r.x+(r.w-(int)strlen(line))/2,axis+1,line,TUI_CYAN);
 
-    /* The bar: the whole packet, filled at its airtime, field by field. */
-    if(y<r.y+r.h) {
-        const uint32_t T=packet?air_bits(v):0;
-        for(int x=0;x<r.w;x++) {
-            const double c0=(double)x/r.w,c1=(double)(x+1)/r.w;
-            uint8_t hue=packet?AIR_HUE[air_field(v,(uint32_t)(c0*T))]:AIR_RAINBOW[(x*6)/r.w];
-            if(!packet && v->kind==REC_AIR_OOK && air_level(v,(uint64_t)(c0*dur))<0)hue=TUI_BLUE;
-            const bool full=f>=c1,part=f>c0;
-            tui_put_char(sf,r,r.x+x,y,full?LS_TUI_SHADE_75:part?LS_TUI_SHADE_50:LS_TUI_SHADE_25,
-                         TUI_ATTR(hue|(full||part?TUI_BRIGHT:0),TUI_BLACK));
-        }
-        y++;
-    }
-    /* Where it is up to. */
-    if(y<r.y+r.h && (roomy || left>=5)) {
-        const int cx=r.x+(int)(f*(r.w-1));
-        if(done)snprintf(line,sizeof(line),"%s %.1f ms",tx?"sent":"heard",dur/1000.0);
-        else snprintf(line,sizeof(line),"%.1f / %.1f ms",el/1000.0,dur/1000.0);
-        tui_put_char(sf,r,cx,y,'^',TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-        const int lx=cx+2+(int)strlen(line)<=r.x+r.w?cx+2:cx-1-(int)strlen(line);
-        if(lx>=r.x)tui_put_str(sf,r,lx,y,line,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-        y++;
-    }
-    if(roomy && y<r.y+r.h)y++;
+    if(packet)air_fields(sf,tui_rect_make(r.x,axis+2,r.w,r.y+r.h-axis-2),axis+2,v);
+}
 
-    /* The tones: the last stretch sent, newest at the right, two bits (or
-       two time steps) a cell. Upper tone on top, lower below. */
-    if(y+2<r.y+r.h+0 && r.w>=16) {
-        const int lab=6,cw=r.w-lab;
-        char hi[8],lo[8];
-        if(v->kind==REC_AIR_OOK){snprintf(hi,sizeof(hi),"ON");snprintf(lo,sizeof(lo),"OFF");}
-        else {snprintf(hi,sizeof(hi),"+%.0fk",v->dev_hz/1000.0);snprintf(lo,sizeof(lo),"-%.0fk",v->dev_hz/1000.0);}
-        tui_put_str(sf,r,r.x,y,hi,LS_ATTR_DIM);
-        tui_put_str(sf,r,r.x+1,y+1,"0",LS_ATTR_DIM);
-        tui_put_str(sf,r,r.x,y+2,lo,LS_ATTR_DIM);
-        for(int c=0;c<cw;c++) {
-            int lv[2]={0,0};uint8_t hue=TUI_WHITE;
-            for(int h=0;h<2;h++) {
-                if(packet) {
-                    const double T=air_bits(v);
-                    const int64_t cur=(int64_t)(f*T);
-                    const int64_t b=cur-2*(int64_t)cw+2*c+h;
-                    if(b<0 || b>=cur)continue;
-                    lv[h]=air_bit(v,(uint32_t)b)?1:-1;
-                    if(h==0)hue=AIR_HUE[air_field(v,(uint32_t)b)];
-                } else {
-                    const uint32_t u=air_unit_us(v);
-                    const int64_t now_t=(int64_t)(f*dur);
-                    const int64_t t=now_t-(int64_t)(2*cw-2*c-h)*u;
-                    if(t<0)continue;
-                    lv[h]=air_level(v,(uint64_t)t);
-                    if(h==0)hue=AIR_RAINBOW[(int)((t/(int64_t)u/4)%6)];
-                }
-            }
-            const uint8_t at=TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK);
-            if(v->kind==REC_AIR_OOK) {
-                /* Carrier on is a column of light the full height. */
-                const char g=LS_TUI_QUAD(lv[0]>0,lv[1]>0,lv[0]>0,lv[1]>0);
-                if(lv[0]>0||lv[1]>0)for(int k=0;k<3;k++)tui_put_char(sf,r,r.x+lab+c,y+k,g,at);
-                else tui_put_char(sf,r,r.x+lab+c,y+1,'.',LS_ATTR_DIM);
-            } else {
-                if(lv[0]>0||lv[1]>0)tui_put_char(sf,r,r.x+lab+c,y,LS_TUI_QUAD(lv[0]>0,lv[1]>0,lv[0]>0,lv[1]>0),at);
-                tui_put_char(sf,r,r.x+lab+c,y+1,lv[0]||lv[1]?'-':'.',LS_ATTR_DIM);
-                if(lv[0]<0||lv[1]<0)tui_put_char(sf,r,r.x+lab+c,y+2,LS_TUI_QUAD(lv[0]<0,lv[1]<0,lv[0]<0,lv[1]<0),at);
-            }
+/* The acknowledgement comes from the worker, never from the progress clock. */
+static bool air_panel(tui_surface *sf,tui_rect body,bool tx)
+{
+    if(!air_mode || (tx?!air_tx_open:!air_rx_open) || body.w<38 || body.h<13)return false;
+    const bool have=rec_watch_air(tx,&air_view) && (!tx || air_view.seq!=air_tx_press);
+    const bool pending=tx && tx_busy();
+    const bool failed=tx && !pending && !tx_sent_ok();
+    if(!tx && !have)return false;
+    air_visible=true;
+    page_box(sf,body,failed?"NOT SENT":"ON THE AIR",failed?TUI_RED:tx?TUI_MAGENTA:TUI_CYAN);
+    tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-5);
+    char line[160];
+    const uint32_t elapsed=have?air_elapsed(&air_view,!pending):0;
+    const unsigned repeat=have?air_repeat(&air_view,elapsed):0;
+    if(have && !failed)air_ribbon(sf,in,&air_view,elapsed,repeat);
+    if(failed) {
+        const char *reason=tx_result[0]?tx_result:"Send failed";
+        for(int y=in.y;*reason && y<in.y+in.h;y++) {
+            snprintf(line,sizeof(line),"%.*s",in.w,reason);
+            air_chip(sf,in,in.x,y,line,TUI_RED);
+            reason+=strlen(line);
         }
+    } else if(pending && !have) {
+        rec_watch_replay_status(line,sizeof(line));
+        air_chip(sf,in,in.x,in.y,tx_pend_kind || !line[0]?"Waiting for the radio":line,TUI_YELLOW);
     }
-}
-/* What SEND is doing, for the pages that send: the air view once the first
-   bit is out, the stage before that, nothing once it has been over a while. */
-static EXT_RAM_BSS_ATTR rec_air_t air_tx_v,air_rx_v;
-#define AIR_LINGER_US 2500000
-/* The send's answer on the panel's last line: green SENT or red NOT SENT. */
-static void air_result_line(tui_surface *sf,tui_rect in)
-{
-    if(!tx_result[0] || in.h<1)return;
-    char line[180];
-    const bool ok=tx_sent_ok();
-    snprintf(line,sizeof(line)," %s %s",ok?"SENT ":"NOT SENT ",ok?tx_result+4+(tx_result[4]==' '):tx_result);
-    tui_fill(sf,tui_rect_make(in.x,in.y+in.h-1,in.w,1),' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));
-    tui_put_str(sf,in,in.x,in.y+in.h-1,line,TUI_ATTR(TUI_BLACK,(ok?TUI_GREEN:TUI_RED)|TUI_BRIGHT));
-}
-static bool air_tx_panel(tui_surface *sf,tui_rect r)
-{
-    const int64_t now=esp_timer_get_time();
-    const bool have=rec_watch_air(true,&air_tx_v);
-    const bool fresh=have && air_tx_v.seq!=air_tx_press;
-    const bool busy=tx_busy();
-    const bool answered=!busy && tx_result_us && now<tx_result_us+AIR_LINGER_US;
-    if(!busy && !answered && !(fresh && now<air_tx_v.start_us+(int64_t)air_tx_v.dur_us+AIR_LINGER_US))return false;
-    if(r.w<26 || r.h<5)return false;
-    if(answered && !tx_sent_ok()) {
-        /* Nothing went out: no ribbon, no "sent", the reason in red. */
-        ls_panel_box(sf,r,"NOT SENT",TUI_RED);
-        const tui_rect in=tui_rect_make(r.x+1,r.y+1,r.w-2,r.h-2);
-        tui_fill(sf,in,' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));
-        tui_put_str(sf,in,in.x,in.y,"  x  nothing was transmitted",TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK));
-        char cut[64];
-        const char *t=tx_result;
-        for(int row=2;row<in.h && *t;row++) {
-            int n=(int)strlen(t);
-            if(n>in.w-4)n=in.w-4;
-            snprintf(cut,sizeof(cut),"%.*s",n,t);
-            tui_put_str(sf,in,in.x+2,in.y+row,cut,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-            t+=n;
-        }
-        return true;
+    if(!failed) {
+        if(!tx)snprintf(line,sizeof(line),"READ / LAST HEARD");
+        else if(pending && have)snprintf(line,sizeof(line),"REPEAT %u/%u",repeat,air_view.repeats);
+        else if(pending)snprintf(line,sizeof(line),"PREPARING");
+        else if(have)snprintf(line,sizeof(line),"SENT x%u at %d dBm",repeat,air_view.dbm);
+        else snprintf(line,sizeof(line),"%s",tx_result);
+        air_chip(sf,body,in.x,body.y+body.h-4,line,pending?TUI_YELLOW:TUI_GREEN);
     }
-    ls_panel_box(sf,r,"ON THE AIR",TUI_RED);
-    const tui_rect in=tui_rect_make(r.x+1,r.y+1,r.w-2,r.h-2);
-    if(!fresh) {
-        char stage[112]="";
-        rec_watch_replay_status(stage,sizeof(stage));
-        if(!strcmp(stage,"Replay queued"))snprintf(stage,sizeof(stage),"Waiting for the radio");
-        air_ribbon(sf,in,NULL,now,stage);
-    } else air_ribbon(sf,in,&air_tx_v,now,NULL);
-    if(answered)air_result_line(sf,in);
-    return true;
-}
-/* What READ just heard: for a few seconds after it lands, while listening. */
-#define AIR_RX_SHOW_US 6000000
-static bool air_rx_panel(tui_surface *sf,tui_rect r)
-{
-    const int64_t now=esp_timer_get_time();
-    if(!rec_watch_air(false,&air_rx_v))return false;
-    if(now>air_rx_v.start_us+(int64_t)air_rx_v.dur_us+AIR_RX_SHOW_US)return false;
-    if(r.w<26 || r.h<4)return false;
-    air_ribbon(sf,r,&air_rx_v,now,NULL);
+    const ls_btn_t dismiss={"DISMISS","SPACE",' ',false,false};
+    ls_btn_bar_grid_slot(sf,tui_rect_make(in.x,body.y+body.h-3,in.w,2),
+                         &dismiss,1,-1,LS_BTN_SLOT_QUICK,1,NULL);
     return true;
 }
 
@@ -4025,7 +4049,7 @@ static bool capture_rows(int k,char *top,size_t tn,char *top_r,size_t trn,
    not running) draws the flat line and says so. */
 #define TRACE_FULL_DB 60
 #define TRACE_WINDOW  250   /* columns across the trace: 1 s at 4 ms */
-static void live_trace(tui_surface *sf,tui_rect r,bool running)
+static void live_trace(tui_surface *sf,tui_rect r,bool running,bool raw)
 {
     if(r.w<8 || r.h<2)return;
     const bool live=running && rec_scope_age_ms()<500;
@@ -4039,7 +4063,7 @@ static void live_trace(tui_surface *sf,tui_rect r,bool running)
                                     rec_scope_floor_db()+over,rec_scope_floor_db());
         else snprintf(label,sizeof(label),"%s  +%.0f dB over the floor",hot_now?"SIGNAL":"LIVE  ",over);
     } else snprintf(label,sizeof(label),running?"LIVE  no trace from this radio":"LIVE  stopped");
-    tui_put_str(sf,r,r.x,r.y,label,hot_now?TUI_ATTR(TUI_BLACK,TUI_GREEN|TUI_BRIGHT):LS_ATTR_DIM);
+    tui_put_str(sf,r,r.x,r.y,raw?"LAST SECOND":label,hot_now?signal_ink(TUI_GREEN):LS_ATTR_DIM);
     const tui_rect g=tui_rect_make(r.x,r.y+1,r.w,r.h-1);
     /* Braille: two dots across and four down a cell, so a remote's bursts
        draw as a fine dotted waveform rather than a block. */
@@ -4063,7 +4087,7 @@ static void live_trace(tui_surface *sf,tui_rect r,bool running)
             h[sub]=v<0?0:1+v*(dots_h-1)/TRACE_FULL_DB;
             if(h[sub]>dots_h)h[sub]=dots_h;
             /* Not running: the flat line the Flipper shows before START. */
-            if(!n)h[sub]=1;
+            if(!n && !raw)h[sub]=1;
         }
         const uint8_t attr=hot?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                            live?TUI_ATTR(TUI_CYAN,TUI_BLACK):LS_ATTR_DIM;
@@ -4077,11 +4101,14 @@ static void live_trace(tui_surface *sf,tui_rect r,bool running)
                 }
             }
             if(bits)ls_braille_put(sf,g,g.x+cx,g.y+row,(int16_t)(0x2800+bits),attr);
+            else if(raw && row==g.h/2)tui_put_char(sf,g,g.x+cx,g.y+row,cx%8==0?'+':'.',LS_ATTR_DIM);
             else tui_put_char(sf,g,g.x+cx,g.y+row,' ',attr);
         }
     }
 }
 /* How tall the trace is on a page this tall, its label row included. */
+static int list_row_height(tui_rect body){return body.h>=29 && body.w<body.h*2?4:2;}
+
 static int trace_rows(int body_h){ return body_h>=40?7:body_h>=24?5:4; }
 
 static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
@@ -4094,22 +4121,28 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
     /* The key reads PAUSED for as long as something that will hand the
        receiver back holds the radio: a send, LEARN, or an app the LoRa chip is lent to. */
     const bool paused=tx_paused_watch || (learning && learn_resume) || (s.enabled && rec_watch_lent());
-    const ls_btn_t side[2]={freq_key(),settings_key(NULL)};
+    ls_btn_t side[]={freq_key(),{"RAW","D",'d',false,false},settings_key(NULL)};
+    if(a.w<75 && a.w<=a.h*2)side[0].value="TUNE";
     const ls_btn_t primary=learning?(ls_btn_t){"STOP","LEARNING",'l',true,false}:
         (ls_btn_t){s.enabled || paused?"STOP":"START",paused?"PAUSED":s.enabled?"LISTENING":"LISTEN",'w',
                    s.enabled || paused,disabled_reason('w')!=NULL};
-    page_keys(sf,&a,"MENU",side,2,&primary,true);
+    page_keys(sf,&a,"MENU",side,3,&primary,true);
     tui_rect body=tui_rect_make(a.x,a.y,a.w,a.h-1);
     page_body=body;
     tui_rect content=tui_rect_make(body.x+1,body.y+1,body.w-2,body.h-2);
     char panel_title[48];
     snprintf(panel_title,sizeof(panel_title),"READ / %s %s",source_name(),mod_name());
+    if(!notes && air_panel(sf,body,false)){list.h=0;return;}
     /* The frame flashes green when LEARN has just set the receiver: the
        change is to the whole of READ, not to one number on it. */
     const uint8_t learned=ls_fresh_level(&learned_flash,1500);
     page_box(sf,body,panel_title,learned>=128?TUI_GREEN:TUI_CYAN);
     ls_motion_busy(sf,body,s.exporting || sending || (s.enabled && rx->receiver_streaming));
     char line[110];
+    snprintf(line,sizeof(line),"%.3f MHz %s",rec_get_freq()/1e6,read_mode());
+    const int at=body.x+body.w-(int)strlen(line)-3;
+    if(at>body.x+2+(int)strlen(panel_title))
+        tui_put_str(sf,body,at,body.y,line,signal_ink(TUI_CYAN));
     if(cc_source && cc->raw_overflows) {
         snprintf(line,sizeof(line),"CC buffer overflows %lu",(unsigned long)cc->raw_overflows);
         tui_put_str(sf,content,body.x+2,body.y+1,line,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
@@ -4120,14 +4153,15 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
     if((s.enabled || paused) && !notes) {
         trace_h=trace_rows(body.h);
         const tui_rect tr=tui_rect_make(body.x+2,body.y+1,body.w-4,trace_h);
-        LS_DF_ART(sf,tr,if(!air_rx_panel(sf,tr))live_trace(sf,tr,s.enabled && !paused));   /* the trace on its own glass */
+        LS_DF_ART(sf,tr,live_trace(sf,tr,s.enabled && !paused,false));   /* the trace on its own glass */
         trace_h++;
     }
     list=tui_rect_make(body.x+2,body.y+2+trace_h,body.w-4,body.h-4-trace_h);
-    list.h=list.h/2*2;
-    int rows=list.h/2;if(rows<1)rows=1;
+    read_row_h=list_row_height(body);
+    list.h=list.h/read_row_h*read_row_h;
+    int rows=list.h/read_row_h;if(rows<1)rows=1;
     if(!read_free)read_first=pick_pos/rows*rows;
-    if(ord_n>rows && ls_drag_scroll(&read_drag,list,2,&read_first,
+    if(ord_n>rows && ls_drag_scroll(&read_drag,list,read_row_h,&read_first,
                                     drag_span(&read_drag,read_first,ord_n,rows),rows))read_free=true;
     if(read_first>=ord_n)read_first=ord_n-1;
     if(read_first<0)read_first=0;
@@ -4149,14 +4183,16 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
     }
     for(int i=0;i<rows && first+i<ord_n;i++) {
         const int k=ord[first+i];
-        const int y=list.y+i*2;
-        if(first+i==pick_pos)ls_fill_dither(sf,tui_rect_make(list.x,y,list.w,2),
+        const int y=list.y+i*read_row_h;
+        if(first+i==pick_pos)ls_fill_dither(sf,tui_rect_make(list.x,y,list.w,read_row_h),
                                             sending?LS_DITHER_MEDIUM:LS_DITHER_LIGHT,sending?TUI_YELLOW:TUI_CYAN);
+        else if(read_row_h>2)tui_put_str(sf,list,list.x,y+read_row_h-1,"-----------------------------------------------",LS_ATTR_DIM);
         char top_r[24],low[64],low_r[16];
         const bool device=capture_rows(k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+        const tui_rect row=signal_row(sf,list,y+1,s.event[k].deviation_hz?"2-FSK":"OOK",first+i==pick_pos);
         put_lr(sf,list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                                           TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
-        put_lr(sf,list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
+        put_lr(sf,row,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
     }
     if(notes) {
         tui_rect info=tui_rect_make(body.x+1,body.y+1,body.w-2,body.h-2);
@@ -4209,61 +4245,136 @@ static int raw_first;   /* raw_sel is with the saved list */
    dragged window stays put until a key moves the pick again. */
 static ls_drag_scroll_t raw_drag;
 static bool raw_free;
+#ifdef ESP_PLATFORM
+static bool raw_lease,raw_monitor;
+static int64_t raw_retry;
+
+static void raw_level(void *ctx,const uint8_t *data,size_t bytes,bool spare)
+{
+    (void)ctx;(void)spare;
+    if(!data){rec_scope_reset();return;}
+    rec_scope_set_dbm(false);
+    rec_scope_iq16(data,bytes,8);
+}
+
+static void raw_monitor_stop(void)
+{
+    if(raw_monitor)lr_wf_stop_if(raw_level,NULL);
+    if(raw_lease)ls_mesh_radio_hold(false);
+    raw_monitor=raw_lease=false;
+    raw_retry=0;
+}
+
+static bool raw_monitor_live(void)
+{
+    if(ls_picker_active() || ls_numpad_active())return false;
+    if(rec_mine || s.enabled || rec_watch_source()==REC_SOURCE_RTL)return true;
+    if(tx_busy() || rec_watch_iq_status(NULL,0) || rec_watch_scan_busy() || rec_watch_learn_busy()) {
+        raw_monitor_stop();
+        return false;
+    }
+    if(raw_monitor) {
+        lr_wf_stats status;
+        lr_wf_get_stats(&status);
+        if(!status.done)return true;
+        raw_monitor_stop();
+        raw_retry=esp_timer_get_time()+1000000;
+        return false;
+    }
+    if(esp_timer_get_time()<raw_retry || !ls_lora_rx_range_ok(ls_lora_caps(),rec_get_freq(),rec_get_freq()))return false;
+    raw_lease=true;
+    if(!ls_mesh_radio_hold(true))return false;
+    rec_scope_reset();
+    if(lr_wf_start_consumer(rec_get_freq(),raw_level,NULL)==ESP_OK)raw_monitor=true;
+    else {
+        raw_monitor_stop();
+        raw_retry=esp_timer_get_time()+1000000;
+    }
+    return false;
+}
+#else
+static void raw_monitor_stop(void) {}
+static bool raw_monitor_live(void) { return true; }
+#endif
+
 static void draw_raw(tui_surface *sf,tui_rect a)
 {
     const char *no=can_record()?NULL:disabled_reason('d');
-    const ls_btn_t side[2]={freq_key(),settings_key(NULL)};
+    const ls_btn_t side[]={freq_key(),{"READ","W",'w',false,false},settings_key(NULL)};
     const ls_btn_t primary={rec_mine?"STOP":"RECORD",rec_mine?"ARMED":"NEXT BURST",'d',rec_mine,
                             !rec_mine && disabled_reason('d')!=NULL};
-    /* The banner while the tape is armed: its level against the trigger. */
-    page_keys(sf,&a,"MENU",side,2,&primary,rec_mine);
+    page_keys(sf,&a,"MENU",side,3,&primary,rec_mine);
     tui_rect body=tui_rect_make(a.x,a.y,a.w,a.h-1);
     page_body=body;
-    char title[48];
+    char title[48],label[48],trigger[40];
     snprintf(title,sizeof(title),"RECORD RAW / %s",source_name());
     const uint8_t recorded=ls_fresh_level(&recorded_flash,1500);
     page_box(sf,body,title,recorded>=128?TUI_GREEN:rec_mine?TUI_RED:TUI_CYAN);
-    ls_motion_busy(sf,body,rec_mine);
     tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-2);
     raw_list=tui_rect_make(0,0,0,0);
-    int y=in.y+1;
+    const int hh=in.h>=17?5:in.h>=10?3:1;
+    frequency_hero(sf,tui_rect_make(in.x,in.y,in.w,hh),rec_get_freq());
+    int y=in.y+hh;
     if(no) {
-        tui_put_str(sf,in,in.x,y,no,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-        tui_put_str(sf,in,in.x,y+1,"SETTINGS > Radio picks one that can.",LS_ATTR_DIM);
-    } else if(rec_mine) {
-        tui_put_str(sf,in,in.x,y,"Armed - press the remote now.",ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK)));
-        tui_put_str(sf,in,in.x,y+1,"The next burst is saved as a .sub file.",LS_ATTR_DIM);
+        tui_put_str(sf,in,in.x,y++,no,signal_ink(TUI_YELLOW));
+        tui_put_str(sf,in,in.x,y++,"SETTINGS > Radio",LS_ATTR_DIM);
     } else {
-        tui_put_str(sf,in,in.x,y,"Press RECORD, then press the remote.",TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-        tui_put_str(sf,in,in.x,y+1,"The next burst is saved as a .sub file.",LS_ATTR_DIM);
-    }
-    y+=3;
-    /* Armed, the trace shows what the recorder is waiting on: the burst it
-       keeps is the green block that goes by. */
-    if(rec_mine && y+trace_rows(body.h)+4<in.y+in.h) {
-        live_trace(sf,tui_rect_make(in.x,y,in.w,trace_rows(body.h)),true);
-        y+=trace_rows(body.h)+1;
+        const bool lr=rec_watch_source()==REC_SOURCE_SX1262;
+        const bool live=raw_monitor_live() && rec_scope_age_ms()<500 &&
+                        (lr || (bar_rx->receiver_streaming && bar_rx->freq_hz==rec_get_freq()));
+        const uint8_t cyan=signal_ink(TUI_CYAN),yellow=signal_ink(TUI_YELLOW);
+        const float over=live?rec_scope_now_db():0;
+        if(!live)snprintf(label,sizeof(label),"RX LEVEL  /  WAITING FOR SAMPLES");
+        else if(rec_scope_dbm())snprintf(label,sizeof(label),"RSSI  %.0f dBm",rec_scope_floor_db()+over);
+        else snprintf(label,sizeof(label),"RX LEVEL  +%.0f dB over floor",over);
+        if(lr)snprintf(trigger,sizeof(trigger),"TRIGGER  +10 dB");
+        else if(live && bar_rx->mag_thresh>0)snprintf(trigger,sizeof(trigger),"TRIGGER  %d",bar_rx->mag_thresh);
+        else snprintf(trigger,sizeof(trigger),"TRIGGER  %s",rec_get_thresh()>0?"FIXED":"AUTO");
+        const bool one_line=strlen(label)+strlen(trigger)+3<=(size_t)in.w;
+        put_lr(sf,in,y++,label,one_line?trigger:NULL,cyan,yellow);
+        if(!one_line)tui_put_str(sf,in,in.x,y++,trigger,yellow);
+        if(!lr && live && bar_rx->mag_thresh>0)level_meter(sf,in,in.x,y++,in.w,bar_rx);
+        else {
+            const int mark=in.w/6;
+            const int fill=(int)(over*in.w/60);
+            for(int x=0;x<in.w;x++)
+                tui_put_char(sf,in,in.x+x,y,x==mark && lr?'|':x<fill?'=':'.',x==mark && lr?yellow:x<fill?cyan:LS_ATTR_DIM);
+            y++;
+        }
+        const int left=in.y+in.h-y;
+        if(left>=4) {
+            const int h=saved_files?trace_rows(body.h):in.h>=26?10:in.h>=15?6:3;
+            const int history=h<left-2?h:left-2;
+            const tui_rect trace=tui_rect_make(in.x,y,in.w,history);
+            LS_DF_ART(sf,trace,live_trace(sf,trace,live,true));
+            y+=history;
+            put_lr(sf,in,y++,"LEVEL HISTORY","NOW",LS_ATTR_DIM,cyan);
+        }
+        if(y<in.y+in.h)
+            tui_put_str(sf,in,in.x,y++,rec_mine?"Armed - press the remote.":"Press RECORD, then press the remote.",
+                        signal_ink(rec_mine?TUI_RED:TUI_WHITE));
     }
     if(y+3<in.y+in.h) {
         tui_put_str(sf,in,in.x,y,saved_files?"FILES ON THE CARD - newest first":"No recordings on the card yet.",
                     saved_files?ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
         y++;
-        raw_list=tui_rect_make(in.x,y,in.w,(in.y+in.h-y)/2*2);
-        const int rows=raw_list.h/2;
+        raw_row_h=list_row_height(body);
+        raw_list=tui_rect_make(in.x,y,in.w,(in.y+in.h-y)/raw_row_h*raw_row_h);
+        const int rows=raw_list.h/raw_row_h;
         if(raw_sel>=saved_files)raw_sel=saved_files?saved_files-1:0;
         if(!raw_free) {
             if(raw_sel<raw_first)raw_first=raw_sel;
             if(rows>0 && raw_sel>=raw_first+rows)raw_first=raw_sel-rows+1;
         }
         if(rows>0 && saved_files>rows &&
-           ls_drag_scroll(&raw_drag,raw_list,2,&raw_first,saved_files,rows))raw_free=true;
+           ls_drag_scroll(&raw_drag,raw_list,raw_row_h,&raw_first,saved_files,rows))raw_free=true;
         if(rows>0 && raw_first>saved_files-rows)raw_first=saved_files-rows;
         if(raw_first<0)raw_first=0;
         char top[112],top_r[24],low[64],low_r[16];
         for(int i=0;i<rows && raw_first+i<saved_files;i++) {
             const saved_file_t *f=&saved_file[raw_first+i];
-            const int ry=raw_list.y+i*2;
-            if(raw_first+i==raw_sel)ls_fill_dither(sf,tui_rect_make(raw_list.x,ry,raw_list.w,2),LS_DITHER_LIGHT,TUI_CYAN);
+            const int ry=raw_list.y+i*raw_row_h;
+            if(raw_first+i==raw_sel)ls_fill_dither(sf,tui_rect_make(raw_list.x,ry,raw_list.w,raw_row_h),LS_DITHER_LIGHT,TUI_CYAN);
             file_row(f,top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
             put_lr(sf,raw_list,ry,top,top_r,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
             put_lr(sf,raw_list,ry+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
@@ -4366,8 +4477,8 @@ static bool iq_can(void)
    I/Q is not to be had. The title and the drawing both ask this. */
 static int chart_mode(void)
 {
-    scan_look_load();
-    return scan_grain==SCAN_GRAIN_LIVE_IQ && !iq_can()?0:scan_grain;
+    ls_scan_look_load();
+    return ls_scan_grain==SCAN_GRAIN_LIVE_IQ && !iq_can()?0:ls_scan_grain;
 }
 /* What the last frame actually drew: a SCAN_GRAIN_*, or -1 for no chart. */
 static int chart_drawn=-1;
@@ -4386,13 +4497,53 @@ static void analyzer_chart(tui_surface *sf,tui_rect r)
         ls_wf_draw_mini(sf,r);
     } else {
         /* spectrum() reads the grain itself; it draws the one named. */
-        const int chosen=scan_grain;
-        scan_grain=mode;
+        const int chosen=ls_scan_grain;
+        ls_scan_grain=mode;
         spectrum(sf,r);
-        scan_grain=chosen;
+        ls_scan_grain=chosen;
     }
     chart_drawn=mode;
 }
+static void analyzer_idle(tui_surface *sf,tui_rect r)
+{
+    static const char *const steps[]={"1  Start sweep","2  Press remote","3  Pick the peak","   LISTEN HERE"};
+    const bool side=r.w>=62;
+    const int axis_w=side?r.w-22:r.w;
+    const int h=r.h-(side?0:5);
+    if(h<4 || axis_w<20)return;
+    tui_rect plot=tui_rect_make(r.x,r.y,axis_w,h);
+    uint32_t lo,hi;
+    scan_limits(analyzer_band,&lo,&hi);
+    if(chart_mode()==SCAN_GRAIN_LIVE_IQ){lo=rec_get_freq()-62500;hi=rec_get_freq()+62500;}
+    char first[20],last[20];
+    snprintf(first,sizeof(first),"%.3f",lo/1e6);
+    snprintf(last,sizeof(last),"%.3f MHz",hi/1e6);
+    const uint8_t ink=signal_ink(TUI_CYAN);
+    const int start=plot.x+5,end=plot.x+plot.w-1,base=plot.y+h-2;
+    tui_put_str(sf,plot,plot.x,plot.y,"dB",ink);
+    for(int y=plot.y+1;y<=base;y++) {
+        bool rule=false;
+        const int ticks=h>=7?4:1;
+        for(int i=0;i<=ticks;i++) {
+            if(y!=base-i*(h-3)/ticks)continue;
+            char label[8];
+            snprintf(label,sizeof(label),"+%d",60*i/ticks);
+            tui_put_str(sf,plot,plot.x,y,label,LS_ATTR_DIM);
+            rule=true;
+        }
+        for(int x=start;x<=end;x++) {
+            const bool tick=(x-start)%(1+(end-start)/8)==0 || x==end;
+            if(y==base || rule || tick)
+                tui_put_char(sf,plot,x,y,y==base?(tick?'+':'-'):tick?':':'.',y==base?ink:LS_ATTR_DIM);
+        }
+    }
+    put_lr(sf,plot,base+1,first,last,ink,ink);
+    const int sx=side?r.x+axis_w+3:r.x;
+    const int sy=side?r.y+(h-4)/2:r.y+h+1;
+    for(int j=0;j<4;j++)
+        tui_put_str(sf,r,sx,sy+j,steps[j],signal_ink(j==3?TUI_GREEN:TUI_YELLOW));
+}
+
 static void draw_band(tui_surface *sf,tui_rect a)
 {
     const bool sweeping=rec_watch_scan_busy();
@@ -4450,15 +4601,7 @@ static void draw_band(tui_surface *sf,tui_rect a)
     if(sweeping)hit_flash_poll();
     const bool listing=found>0 || sweeping;
     if(!listing) {
-        tui_rect w=tui_rect_make(body.x+2,body.y+2,body.w-4,body.h-4);
-        tui_put_str(sf,w,w.x,w.y,"Find the frequency of a remote:",TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-        tui_put_str(sf,w,w.x,w.y+2,"1. Press START",LS_ATTR_DIM);
-        tui_put_str(sf,w,w.x,w.y+3,"2. Hold the remote's button",LS_ATTR_DIM);
-        tui_put_str(sf,w,w.x,w.y+4,ls_dui_desk()?"3. Click the peak, then LISTEN HERE":"3. Tap the peak, then LISTEN HERE",ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)));
-        char where[64];
-        LS_SNPRINTF(t_scr_subghz_sweeps_on_the_s, where,sizeof(where),"Sweeps on the %s; mesh pauses meanwhile.",ls_rsel_name(LS_RSEL_LORA));
-        tui_put_str(sf,w,w.x,w.y+6,where,LS_ATTR_DIM);
-        tui_put_str(sf,w,w.x,w.y+7,ls_dui_desk()?"Not on this band? BAND picks another.":"Not on this band? Tap BAND.",LS_ATTR_DIM);
+        analyzer_idle(sf,tui_rect_make(inner.x,inner.y+1,inner.w,inner.h-1));
         hint_line(sf,a,feedback[0]?feedback:"",LS_ATTR_DIM);
         gate_hit=tui_rect_make(0,0,0,0);chart_n=0;
         return;
@@ -4499,13 +4642,16 @@ static void draw_saved(tui_surface *sf,tui_rect a)
 {
     const int total=saved_total();
     if(saved_sel>=total)saved_sel=total?total-1:0;
-    const bool on_file=saved_sel>=s.count;
-    ls_btn_t side[2];int ns=0;
+    ls_btn_t side[4];int ns=0;
+    if(saved_after.path[0])side[ns++]=(ls_btn_t){"NEWEST","[",'[',false,false};
+    if(saved_truncated)side[ns++]=(ls_btn_t){"OLDER","]",']',false,false};
     if(host_files)side[ns++]=(ls_btn_t){"FILES","BROWSE",'g',false,false};
     side[ns++]=settings_key(TX_STEP_NAME(tx_step));
-    page_keys(sf,&a,"MENU",side,ns,NULL,false);
+    const ls_btn_t send={"SEND","T",'t',false,!total || tx_busy()};
+    page_keys(sf,&a,"MENU",side,ns,&send,false);
     tui_rect body=tui_rect_make(a.x,a.y,a.w,a.h-1);
     page_body=body;
+    if(air_panel(sf,body,true)){saved_list.h=0;return;}
     page_box(sf,body,"SAVED",TUI_YELLOW);
     saved_list=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-2);
     char line[112];
@@ -4516,10 +4662,11 @@ static void draw_saved(tui_surface *sf,tui_rect a)
         hint_line(sf,a,feedback[0]?feedback:"",LS_ATTR_DIM);
         return;
     }
-    /* Two lines a row, a heading where the kind changes. */
-    const int rows=saved_list.h/2>0?saved_list.h/2:1;
+    /* A heading where the kind changes, with room for a thumb on each row. */
+    saved_row_h=list_row_height(body);
+    const int rows=saved_list.h/saved_row_h;
     const int nvis=rows>1?rows-1:1;
-    if(total>nvis && ls_drag_scroll(&saved_drag,saved_list,2,&saved_first,total,nvis))saved_free=true;
+    if(total>nvis && ls_drag_scroll(&saved_drag,saved_list,saved_row_h,&saved_first,total,nvis))saved_free=true;
     if(!saved_free) {
         if(saved_sel<saved_first)saved_first=saved_sel;
         if(saved_sel>=saved_first+nvis)saved_first=saved_sel-nvis+1;
@@ -4527,31 +4674,35 @@ static void draw_saved(tui_surface *sf,tui_rect a)
     if(saved_first>total-nvis)saved_first=total-nvis;
     if(saved_first<0)saved_first=0;
     int y=saved_list.y;
-    for(int i=saved_first;i<total && y+1<saved_list.y+saved_list.h;i++) {
+    for(int i=saved_first;i<total && y+saved_row_h<=saved_list.y+saved_list.h;i++) {
         if(i==saved_first || i==s.count) {
             const char *head=i<s.count?"CAUGHT - this boot and the archive":
-                             saved_truncated?"FILES ON THE CARD - newest 48":"FILES ON THE CARD";
+                             saved_after.path[0]?"OLDER FILES":"FILES ON THE CARD";
             tui_put_str(sf,saved_list,saved_list.x,y,head,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
             y++;
-            if(y+1>=saved_list.y+saved_list.h)break;
+            if(y+saved_row_h>saved_list.y+saved_list.h)break;
         }
-        if(i==saved_sel)ls_fill_dither(sf,tui_rect_make(saved_list.x,y,saved_list.w,2),LS_DITHER_LIGHT,TUI_CYAN);
+        if(i==saved_sel)ls_fill_dither(sf,tui_rect_make(saved_list.x,y,saved_list.w,saved_row_h),LS_DITHER_LIGHT,TUI_CYAN);
         if(i<s.count) {
             char top_r[24],low[64],low_r[16];
-            const bool device=capture_rows(i<ord_n?ord[i]:i,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            const int k=i<ord_n?ord[i]:i;
+            const bool device=capture_rows(k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            const tui_rect row=signal_row(sf,saved_list,y+1,s.event[k].deviation_hz?"2-FSK":"OOK",i==saved_sel);
             put_lr(sf,saved_list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                                                      TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
-            put_lr(sf,saved_list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
+            put_lr(sf,row,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         } else {
             char top[112],top_r[24],low[64],low_r[16];
-            file_row(&saved_file[i-s.count],top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            const saved_file_t *f=&saved_file[i-s.count];
+            file_row(f,top,sizeof(top),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            const char *mod=!strcmp(f->mod,"FSK")?"2-FSK":f->mod[0]?f->mod:!strcmp(f->proto,"LR2021_IQ")?"I/Q":"SUB";
+            const tui_rect row=signal_row(sf,saved_list,y+1,mod,i==saved_sel);
             put_lr(sf,saved_list,y,top,top_r,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
-            put_lr(sf,saved_list,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
+            put_lr(sf,row,y+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         }
-        y+=2;
+        y+=saved_row_h;
     }
-    hint_line(sf,a,feedback[0]?feedback:
-                 on_file?"Tap a file: SEND, RENAME, DELETE":"Tap a capture: SEND, SAVE",LS_ATTR_DIM);
+    hint_line(sf,a,feedback[0]?feedback:"T send  ENTER open",LS_ATTR_DIM);
 }
 
 /* Which entry a tap in the list landed on, by redrawing the same walk. */
@@ -4559,107 +4710,351 @@ static int saved_hit(int y)
 {
     const int total=saved_total();
     int row=saved_list.y;
-    for(int i=saved_first;i<total && row+1<saved_list.y+saved_list.h;i++) {
-        if(i==saved_first || i==s.count){row++;if(row+1>=saved_list.y+saved_list.h)break;}
-        if(y==row || y==row+1)return i;
-        row+=2;
+    for(int i=saved_first;i<total && row+saved_row_h<=saved_list.y+saved_list.h;i++) {
+        if(i==saved_first || i==s.count){row++;if(row+saved_row_h>saved_list.y+saved_list.h)break;}
+        if(y>=row && y<row+saved_row_h)return i;
+        row+=saved_row_h;
     }
     return -1;
 }
 
 /* ---------------------------------------------------------------- DETAIL */
 
-/* One capture, opened: what it is, its pulses, and what a Flipper offers
-   for it - SEND and SAVE - with the rest behind MORE. */
 static bool inspector=true;
+
+static uint8_t signal_ink(uint8_t hue)
+{
+    return ls_ink_hue(TUI_ATTR(hue|TUI_BRIGHT,TUI_BLACK));
+}
+
+static int signal_badge(tui_surface *sf,tui_rect r,int x,int y,const char *label,uint8_t hue)
+{
+    char text[72];
+    snprintf(text,sizeof(text),"[ %s ]",label);
+    air_chip(sf,r,x,y,text,hue);
+    return x+(int)strlen(text)+2;
+}
+
+static void frequency_hero(tui_surface *sf,tui_rect r,uint32_t hz)
+{
+    char mhz[24];
+    snprintf(mhz,sizeof(mhz),r.w>=45?"%.4f MHz":"%.3f MHz",hz/1e6);
+    ls_dui_vfd(sf,r,mhz,LS_DUI_VFD_CYAN);
+}
+
+static uint64_t pulse_us(int32_t edge) { return edge<0?-(int64_t)edge:edge; }
+
+/* Each cell covers elapsed time. A stroke is a transition, and a colon
+   marks several transitions in a column too coarse to resolve them. */
+static void card_trace(tui_surface *sf,tui_rect r,const int32_t *edges,int n,int total,int pick)
+{
+    const uint64_t span=subghz_span_us(edges,n);
+    if(!span || r.h<5 || r.w<12) {
+        tui_put_str(sf,r,r.x,r.y,"No stored pulse edges",LS_ATTR_DIM);
+        return;
+    }
+    const uint8_t high=signal_ink(TUI_GREEN),low=signal_ink(TUI_CYAN),selected_ink=signal_ink(TUI_YELLOW);
+    char line[72];
+    snprintf(line,sizeof(line),n<total?"PULSE TRACE  /  FIRST %d OF %d":"PULSE TRACE",n,total);
+    put_lr(sf,r,r.y,line,"HIGH +  LOW -",selected_ink,LS_ATTR_DIM);
+    pulse_hit=tui_rect_make(r.x,r.y+1,r.w,r.h>=6?3:2);
+    pulse_total=span;
+    const int top=pulse_hit.y,bottom=top+pulse_hit.h-1;
+    uint64_t end=pulse_us(edges[0]);
+    int edge=0;
+    for(int x=0;x<r.w;x++) {
+        const uint64_t until=(uint64_t)(x+1)*span/r.w;
+        const int before=edge;
+        int crossed=0;
+        while(edge+1<n && end<until) {
+            crossed+=(edges[edge]>0)!=(edges[edge+1]>0);
+            end+=pulse_us(edges[++edge]);
+        }
+        const int col=r.x+x;
+        const bool marked=pick>=before && pick<=edge;
+        if(crossed==1) {
+            tui_put_char(sf,r,col,top,'+',high);
+            if(bottom>top+1)tui_put_char(sf,r,col,top+1,'|',marked?selected_ink:LS_ATTR_DIM);
+            tui_put_char(sf,r,col,bottom,'+',low);
+        } else {
+            if(crossed>1 && bottom>top+1)tui_put_char(sf,r,col,top+1,':',marked?selected_ink:LS_ATTR_DIM);
+            if(edges[edge]>0)tui_put_char(sf,r,col,top,'-',marked?selected_ink:high);
+            else tui_put_char(sf,r,col,bottom,'-',marked?selected_ink:low);
+        }
+        tui_put_char(sf,r,col,bottom+1,x==0 || x==r.w/2 || x==r.w-1?'+':'.',LS_ATTR_DIM);
+    }
+    snprintf(line,sizeof(line),"%.2f ms",span/1000.);
+    put_lr(sf,r,bottom+2,"0 ms",line,LS_ATTR_DIM,LS_ATTR_DIM);
+    if(pick>=0 && bottom+3<r.y+r.h) {
+        snprintf(line,sizeof(line),"#%d %s %lu us",pick+1,edges[pick]>0?"HIGH":"LOW",(unsigned long)pulse_us(edges[pick]));
+        tui_put_str(sf,r,r.x,bottom+3,line,selected_ink);
+    }
+}
+
+static int pulse_time_pick(int x,const int32_t *edges,int n)
+{
+    const uint64_t t=(uint64_t)(x-pulse_hit.x)*pulse_total/pulse_hit.w;
+    uint64_t end=0;
+    for(int i=0;i<n;i++) {
+        end+=pulse_us(edges[i]);
+        if(end>t)return i;
+    }
+    return 0;
+}
+
+typedef struct {
+    const char *mod,*identity,*preset,*radio,*time,*path;
+    uint32_t hz,baud,dev,sync,heard,samples;
+    uint64_t span;
+    const int32_t *pulse;
+    int edges,preview,pick,rssi;
+} signal_card_t;
+
+static bool card_wrap(tui_rect r) { return !ls_tui_is_wide() && r.h>=28 && r.w>=32; }
+
+/* Portrait is indexed by pulse so even widths below a display cell stay
+   visible. The inspector reports the real time for the selected pulse. */
+enum { PULSE_LANE_ROWS=5 };
+static void card_wrap_trace(tui_surface *sf,tui_rect r,const signal_card_t *v)
+{
+    const int n=v->preview;
+    if(!n){card_trace(sf,r,v->pulse,0,v->edges,-1);return;}
+    const int cols=r.w/4;
+    if(n>(r.h-3)/PULSE_LANE_ROWS*cols) {
+        const ls_btn_t keys[]={{"PREV","<",'<',false,false},{"NEXT",">",'>',false,false}};
+        r.h-=3;
+        ls_btn_bar_grid_slot(sf,tui_rect_make(r.x,r.y+r.h,r.w,3),keys,2,-1,LS_BTN_SLOT_QUICK,1,NULL);
+    }
+    const int per_page=(r.h-3)/PULSE_LANE_ROWS*cols;
+    const int first=v->pick/per_page*per_page;
+    const int end=first+per_page<n?first+per_page:n;
+    pulse_window.columns=cols;
+    pulse_window.first=first;
+    pulse_window.page=per_page;
+    pulse_window.count=n;
+    pulse_window.cursor=v->pick;
+    const uint8_t gold=signal_ink(TUI_YELLOW),high=signal_ink(TUI_GREEN),low=signal_ink(TUI_CYAN);
+    char line[40];
+    snprintf(line,sizeof(line),"< %d-%d / %d >",first+1,end,v->edges);
+    put_lr(sf,r,r.y,"PULSE TRACE",line,gold,LS_ATTR_DIM);
+    const int pick=v->heard && !inspector?-1:v->pick;
+    if(pick>=0) {
+        snprintf(line,sizeof(line),"#%d %s %lu us",pick+1,v->pulse[pick]>0?"HIGH":"LOW",(unsigned long)pulse_us(v->pulse[pick]));
+        tui_put_str(sf,r,r.x,r.y+1,line,gold);
+    }
+    pulse_hit=tui_rect_make(r.x,r.y+3,cols*4,((end-first+cols-1)/cols)*PULSE_LANE_ROWS);
+    for(int i=first;i<end;i++) {
+        const int col=(i-first)%cols;
+        const int x=r.x+col*4,y=pulse_hit.y+(i-first)/cols*PULSE_LANE_ROWS;
+        const bool up=v->pulse[i]>0;
+        if(!col) {
+            snprintf(line,sizeof(line),"#%d",i+1);
+            tui_put_str(sf,r,r.x,y+3,line,LS_ATTR_DIM);
+        } else if(up!=(v->pulse[i-1]>0)) {
+            tui_put_char(sf,r,x,y+1,'|',LS_ATTR_DIM);
+            tui_put_char(sf,r,x,y+(up?2:0),'+',LS_ATTR_DIM);
+        }
+        const uint32_t us=(uint32_t)pulse_us(v->pulse[i]);
+        tui_put_str(sf,r,x,y+(up?0:2),us<250?"+-..":us<500?"+--.":"+---",i==pick?gold:up?high:low);
+    }
+}
+
+static void pulse_turn(int direction)
+{
+    const int step=pulse_window.count>pulse_window.page?pulse_window.page:1;
+    int pick=pulse_window.cursor+direction*step;
+    if(pick<0)pick=0;
+    if(pick>=pulse_window.count)pick=pulse_window.count-1;
+    pulse_window.cursor=pick;
+    if(page==PG_PLAYER)ls_rec_player_select(pick);
+    else pulse_selected=pick;
+}
+
+static int pulse_pick(int x,int y,const int32_t *edges,int n)
+{
+    if(!pulse_window.page)return pulse_time_pick(x,edges,n);
+    const int pick=pulse_window.first+(y-pulse_hit.y)/PULSE_LANE_ROWS*pulse_window.columns+(x-pulse_hit.x)/4;
+    return pick<pulse_window.count?pick:pulse_window.count-1;
+}
+
+static void card_facts(tui_surface *sf,tui_rect r,const signal_card_t *v)
+{
+    char baud[16]="--",dev[16]="--",sync[12]="--",edges[16],span[24];
+    if(v->baud)snprintf(baud,sizeof(baud),"%lu baud",(unsigned long)v->baud);
+    if(v->dev)snprintf(dev,sizeof(dev),"%lu Hz",(unsigned long)v->dev);
+    if(v->sync)snprintf(sync,sizeof(sync),"%08lX",(unsigned long)v->sync);
+    snprintf(edges,sizeof(edges),"%d",v->edges);
+    snprintf(span,sizeof(span),"%.2f ms",v->span/1000.);
+    const char *const labels[]={"PRESET","BAUD","DEVIATION","SYNC","EDGES","LENGTH","SOURCE RADIO","TIME","FILE PATH"};
+    const char *const values[]={v->preset,baud,dev,sync,edges,span,v->radio,v->time,v->path};
+    const int column=14;
+    int y=r.y;
+    const int width=r.w-column;
+    if(width<1)return;
+    const int stride=r.h>=27?2:1;
+    for(int i=0;i<9;i++) {
+        air_chip(sf,r,r.x,y,labels[i],TUI_CYAN);
+        tui_put_char(sf,r,r.x+column-2,y,'|',LS_ATTR_DIM);
+        const char *value=values[i];
+        for(;;) {
+            tui_put_str(sf,r,r.x+column,y,value,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
+            if((int)strlen(value)<=width || y>=r.y+r.h-(9-i))break;
+            y++;
+            value+=width;
+        }
+        y+=stride;
+    }
+}
+
+static void draw_signal_card(tui_surface *sf,tui_rect in,const signal_card_t *v)
+{
+    const bool wrap=card_wrap(in);
+    const int hh=in.h>=17?5:in.h>=9?3:1;
+    const int headroom=!wrap && in.h>=32?in.h/8:0;
+    frequency_hero(sf,tui_rect_make(in.x,in.y+headroom,in.w,hh),v->hz);
+    int y=in.y+headroom+hh;
+    const uint8_t hue=!strcmp(v->mod,"2-FSK")?TUI_MAGENTA:!strcmp(v->mod,"OOK")?TUI_GREEN:TUI_BLUE;
+    const int x=signal_badge(sf,in,in.x,y,v->mod,hue);
+    if(v->identity[0]) {
+        const int room=in.x+in.w-x-4;
+        char identity[64];
+        snprintf(identity,sizeof(identity),"%.*s",room>0?room:0,v->identity);
+        if(identity[0])signal_badge(sf,in,x,y,identity,TUI_YELLOW);
+    }
+    if(in.w>=82 && v->radio[0] && strcmp(v->radio,"--")) {
+        const int w=(int)strlen(v->radio)+4;
+        signal_badge(sf,in,in.x+in.w-w,y,v->radio,TUI_CYAN);
+    }
+    const int plot_y=wrap?y+5:in.h>=32?in.y+in.h*9/16:y+2;
+    const int stat_rows=in.w>=72 || !v->baud?1:2;
+    const int stats_y=wrap?y+1:in.y+in.h-stat_rows-1;
+    tui_rect trace=tui_rect_make(in.x,plot_y,in.w,(wrap?in.y+in.h:stats_y)-plot_y-1);
+    if(trace.h<5) {
+        trace.y=y+1;
+        trace.h=in.y+in.h-trace.y;
+    }
+    LS_DF_ART(sf,trace, {
+        ls_fill_dither(sf,trace,LS_DITHER_LIGHT,TUI_BLUE);
+        if(wrap)card_wrap_trace(sf,trace,v);
+        else card_trace(sf,trace,v->pulse,v->preview,v->edges,v->pick);
+    });
+    if(!wrap && stats_y<trace.y+5)return;
+    y=stats_y;
+    if(!wrap)for(int col=0;col<in.w;col++)tui_put_char(sf,in,in.x+col,y-1,'-',LS_ATTR_DIM);
+    char line[90],rate[40]="";
+    if(v->samples)snprintf(line,sizeof(line),"%lu I/Q pairs  |  %.2f ms",(unsigned long)v->samples,v->span/1000.);
+    else if(v->heard)snprintf(line,sizeof(line),"%d edges  |  %.2f ms  |  heard x%lu",v->edges,v->span/1000.,(unsigned long)v->heard);
+    else snprintf(line,sizeof(line),"%d edges  |  %.2f ms",v->edges,v->span/1000.);
+    if(v->baud)snprintf(rate,sizeof(rate),"%lu bd  /  %lu Hz dev",(unsigned long)v->baud,(unsigned long)v->dev);
+    put_lr(sf,in,y++,line,!wrap && stat_rows==1?rate:NULL,signal_ink(TUI_CYAN),signal_ink(TUI_MAGENTA));
+    if(wrap || stat_rows==2)tui_put_str(sf,in,in.x,y++,rate,signal_ink(TUI_MAGENTA));
+    if(wrap) {
+        snprintf(line,sizeof(line),"SOURCE  %s",v->radio);
+        rate[0]=0;
+        if(v->rssi<0)snprintf(rate,sizeof(rate),"RSSI %d dBm",v->rssi);
+        put_lr(sf,in,y,line,rate,signal_ink(TUI_CYAN),LS_ATTR_DIM);
+    }
+}
+
 static void draw_detail(tui_surface *sf,tui_rect a)
 {
-    const rec_watch_event_t *e=s.count?picked():NULL;
+    const int slot=capture_index(card.capture);
+    const rec_watch_event_t *e=slot<0?NULL:&s.event[slot];
+    if(e){selected=slot;pick_id=e->id;}
     const bool sending=tx_busy();
-    char txv[16];snprintf(txv,sizeof(txv),"%+d dBm",tx_face_dbm());
-    const bool can_send=e && (!e->bitrate || (rec_source_can_replay((rec_source_t)e->source) || ls_lora_chip()==LS_LORA_CHIP_LR20XX));
-    const ls_btn_t side[3]={
+    char txv[16];
+    snprintf(txv,sizeof(txv),"%+d dBm",tx_face_dbm());
+    const ls_btn_t side[]={
         {"SAVE",".SUB",'e',false,!e || s.exporting},
-        {"MORE",e && e->pinned?"PINNED":"PIN...",'q',false,!e},
-        settings_key(LS_TX_UNLOCKED?"TX UNLOCKED":"TX")};
-    const ls_btn_t primary={"SEND",sending?"BUSY":txv,'t',sending,!can_send || (!sending && tx_blocked()!=NULL)};
-    page_keys(sf,&a,detail_from==PG_SAVED?"SAVED":"READ",side,3,&primary,false);
+        {"RENAME","N",'N',false,!e || sending},
+        {"INFO","I",'I',false,!e}};
+    const ls_btn_t info[]={
+        {e && e->pinned?"UNPIN":"PIN","P",'p',false,!e},
+        {"JOURNAL","J",'j',false,!e},
+        {"POWER",txv,'Q',false,sending}};
+    const ls_btn_t send={"SEND",sending?"BUSY":txv,'t',sending,!e || (!sending && tx_blocked()!=NULL)};
+    page_keys(sf,&a,card.info?"CAPTURE":detail_from==PG_SAVED?"SAVED":detail_from==PG_MENU?"MENU":detail_from==PG_READ?"READ":"RECORD RAW",
+              card.info?info:side,3,card.info?NULL:&send,false);
     tui_rect body=tui_rect_make(a.x,a.y,a.w,a.h-1);
     page_body=body;
-    pulse_hit=tui_rect_make(0,0,0,0);pulse_total=0;
+    if(!card.info && air_panel(sf,body,true))return;
     if(!e) {
         ls_panel_notice(sf,body,"CAPTURE","It is no longer in the list","BACK returns");
         return;
     }
-    char title[40],line[110],what[64],low[110];
-    snprintf(title,sizeof(title),"CAPTURE #%lu",(unsigned long)e->id);
-    page_box(sf,body,title,TUI_YELLOW);
-    ls_motion_busy(sf,body,s.exporting || sending);
-    tx_gauge(sf,body);
-    tui_rect in=tui_rect_make(body.x+2,body.y+1,body.w-4,body.h-2);
-    /* The identity line: the radio, then what it heard (LS-1247). */
-    const bool device=capture_what(selected,what,sizeof(what));
-    snprintf(low,sizeof(low),"%s  %s",ls_rsel_name(rec_source_radio((rec_source_t)e->source)),what);
-    if(ls_dui_desk()) {
-        /* A desk window: the frequency on a VFD, the modulation beside it. */
-        snprintf(line,sizeof(line),"%.4f MHz",e->frequency/1e6);
-        const int vw=(int)strlen(line)+2;
-        ls_dui_vfd(sf,tui_rect_make(in.x,in.y+1,vw,1),line,LS_DUI_VFD_CYAN|LS_DUI_VFD_SMALL);
-        tui_put_str(sf,in,in.x+vw+2,in.y+1,e->deviation_hz?"2-FSK":"OOK",ls_ink(LS_INK_STRONG,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK)));
-    } else {
-    snprintf(line,sizeof(line),"%.4f MHz   %s",e->frequency/1e6,e->deviation_hz?"2-FSK":"OOK");
-    tui_put_str(sf,in,in.x,in.y+1,line,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
-    }
-    tui_put_str(sf,in,in.x,in.y+2,low,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-    snprintf(line,sizeof(line),"%u edges  %.1f ms  heard x%lu%s",e->edges,e->span_us/1000.,(unsigned long)e->count,
-             e->pinned?"  PINNED":"");
-    tui_put_str(sf,in,in.x,in.y+3,line,LS_ATTR_DIM);
-    if(!can_send && in.h>6) {
-        snprintf(line,sizeof(line),"%s cannot transmit this one",ls_rsel_name(rec_source_radio((rec_source_t)e->source)));
-        tui_put_str(sf,in,in.x,in.y+4,line,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-    }
-    {
-        tui_rect wr=tui_rect_make(0,0,0,0);
-        if(body.w>90 && body.h>=11)wr=tui_rect_make(body.x+body.w/2,body.y+1,body.w-body.w/2-1,body.h-2);
-        else if(body.h>=16) {
-            int h=body.h-8;if(h>14)h=14;
-            wr=tui_rect_make(body.x+1,body.y+6,body.w-2,h);
-        }
-        /* Sending, the inspector gives way to what is going out. */
-        if(wr.w && !air_tx_panel(sf,wr) && inspector && (body.w>90 || body.h>=20))LS_DF_ART(sf,wr,waveform(sf,wr));   /* the inspector is a scope: its own glass */
-    }
-    hint_line(sf,a,feedback[0]?feedback:s.export_status[0]?s.export_status:
-                 can_send?"SEND transmits it once":"SAVE keeps it as a .sub file",LS_ATTR_DIM);
+    char title[56],what[64],when[32];
+    snprintf(title,sizeof(title),card.info?"CAPTURE INFO  /  #%lu":"CAPTURE #%lu",(unsigned long)e->id);
+    if(!card.info && named_capture==e->id)snprintf(title,sizeof(title),"%s",capture_name);
+    page_box(sf,body,title,card.info?TUI_CYAN:TUI_YELLOW);
+    capture_what(slot,what,sizeof(what));
+    snprintf(when,sizeof(when),"Boot %lu / %.2f s",(unsigned long)e->last_boot,e->last_ms/1000.);
+    const tui_rect in=tui_rect_make(body.x+2,body.y+2,body.w-4,body.h-3);
+    const bool wrap=!card.info && card_wrap(in);
+    static EXT_RAM_BSS_ATTR int32_t widths[REC_WATCH_EDGES];
+    int n=e->edges<48?e->edges:48;
+    if(wrap)n=rec_watch_pulses(e->id,widths);
+    if(pulse_selected>=n)pulse_selected=0;
+    const signal_card_t v={
+        .mod=e->deviation_hz?"2-FSK":"OOK",.identity=what,.preset=e->deviation_hz?"2-FSK capture":"OOK pulse timings",
+        .radio=ls_rsel_name(rec_source_radio((rec_source_t)e->source)),.time=when,.path="Capture library",
+        .hz=e->frequency,.baud=e->bitrate,.dev=e->deviation_hz,.sync=e->sync_word,.heard=e->count,
+        .span=n>0 && wrap && n!=e->edges?subghz_span_us(widths,n):e->span_us,
+        .pulse=wrap?widths:s.preview[slot],.edges=wrap && n>0?n:e->edges,.preview=n,
+        .pick=wrap || inspector?pulse_selected:-1,.rssi=e->peak};
+    if(card.info)card_facts(sf,in,&v);
+    else draw_signal_card(sf,in,&v);
+    hint_line(sf,a,feedback[0]?feedback:s.export_status,LS_ATTR_DIM);
 }
 
-/* ---------------------------------------------------------------- PLAYER */
-
-/* One file from the card, opened: the player's own picture of it, under the
-   three things a Flipper offers for a saved file. */
 static void draw_player(tui_surface *sf,tui_rect a)
 {
     tx_step=ls_rec_player_power();
     const bool sending=tx_busy();
-    const bool mine=player_file>=0 && player_file<saved_files;
-    char txv[16];snprintf(txv,sizeof(txv),"%s",TX_STEP_NAME(tx_step));
-    const ls_btn_t side[3]={
-        {"RENAME","FILE",'N',false,!mine || sending},
-        {"DELETE","FILE",'X',false,!mine || sending},
-        settings_key(LS_TX_UNLOCKED?"TX UNLOCKED":"TX")};
-    const ls_btn_t primary={"SEND",sending?"BUSY":txv,'t',sending,!sending && tx_blocked()!=NULL};
-    page_keys(sf,&a,detail_from==PG_RAW?"RECORD":"SAVED",side,3,&primary,false);
-    page_body=a;
-    if(a.h>12) {
-        hint_line(sf,a,feedback[0]?feedback:mine?saved_file[player_file].name:"",LS_ATTR_DIM);
-        a.h--;
+    const char *path=ls_rec_player_path();
+    const char *name=strrchr(path,'/');
+    const char *backslash=strrchr(path,'\\');
+    if(backslash && (!name || backslash>name))name=backslash;
+    name=name?name+1:path;
+    const subghz_file_t *file;
+    const int32_t *edges;
+    int n,pick;
+    const int dbm=ls_rec_player_view(&file,&edges,&n,&pick);
+    const char *sender=ls_rec_player_on_cc()?"CC1101":ls_rsel_name(LS_RSEL_LORA);
+    const int saved=saved_find(path);
+    char power[16],title[180],when[24]="";
+    if(saved>=0 && card.info)saved_date(&saved_file[saved],when,sizeof(when));
+    snprintf(power,sizeof(power),"%+d dBm",dbm);
+    const ls_btn_t side[]={{"SAVED",NULL,'e',true,false},{"RENAME","N",'N',false,sending},{"INFO","I",'I',false,false}};
+    const ls_btn_t info[]={{"DELETE","X",'X',false,sending},settings_key("TX")};
+    const ls_btn_t send={"SEND",sending?"BUSY":power,'t',sending,!sending && tx_blocked()!=NULL};
+    page_keys(sf,&a,card.info?"REPLAY":card_return>=0?"FILES":detail_from==PG_MENU?"MENU":detail_from==PG_SAVED?"SAVED":"RECORD RAW",
+              card.info?info:side,card.info?2:3,card.info?NULL:&send,false);
+    tui_rect body=tui_rect_make(a.x,a.y,a.w,a.h-1);
+    page_body=body;
+    if(!card.info && air_panel(sf,body,true))return;
+    snprintf(title,sizeof(title),card.info?"FILE INFO":"REPLAY / %s",name);
+    page_box(sf,body,title,TUI_CYAN);
+    uint32_t baud=0,dev=0;
+    subghz_file_fsk_params(file,&baud,&dev);
+    const bool iq=subghz_file_is_iq(file);
+    const tui_rect in=tui_rect_make(body.x+2,body.y+2,body.w-4,body.h-3);
+    if(!card_wrap(in) && n>128) {
+        n=128;
+        if(pick>=n)ls_rec_player_select(pick=n-1);
     }
-    ls_rec_player_bare(true);
-    ls_rec_player_draw(sf,a);
-    ls_rec_player_bare(false);
-    if(a.h>=9) {
-        int h=a.h-2;if(h>14)h=14;
-        (void)air_tx_panel(sf,tui_rect_make(a.x+1,a.y+a.h-h,a.w-2,h));
+    const signal_card_t v={
+        .mod=iq?"I/Q":subghz_file_is_ook(file)?"OOK":"2-FSK",.identity=file->protocol,
+        .preset=file->preset[0]?file->preset:"--",.radio=iq?"LR2021":"--",.time=when[0]?when:"--",.path=path,
+        .hz=file->freq_hz,.baud=baud,.dev=dev,.sync=file->sync_word,.span=file->span_us,
+        .samples=file->iq_samples,.pulse=edges,.edges=file->edges_total,.preview=n,.pick=n && pick<n?pick:-1};
+    if(card.info)card_facts(sf,in,&v);
+    else {
+        draw_signal_card(sf,in,&v);
+        char route[40];
+        snprintf(route,sizeof(route),"TX RADIO  %s",sender);
+        put_lr(sf,in,in.y+in.h-1,"",route,LS_ATTR_DIM,signal_ink(TUI_CYAN));
     }
+    hint_line(sf,a,feedback[0]?feedback:card.info?"":"< > pulse",LS_ATTR_DIM);
 }
 
 /* ---------------------------------------------------------- RECORDER VIEW */
@@ -4709,12 +5104,13 @@ static void expert_load(void)
     const int band=(int)((v>>7)&15u);
     if(band>0 && band<=SCAN_AT_N)analyzer_band=band-1;
     rec_watch_set_replay_clean((v>>11)&1u);
+    air_mode=(v>>12)&1u;
 }
 static void expert_save(void)
 {
     const unsigned v=((unsigned)tx_step&7u)|(inspector?0u:8u)|(tx_resume?0u:16u)|
                      (((unsigned)learn_window&3u)<<5)|(((unsigned)(analyzer_band+1)&15u)<<7)|
-                     (rec_watch_replay_clean()?1u<<11:0u);
+                     (rec_watch_replay_clean()?1u<<11:0u)|(air_mode?1u<<12:0u);
     if((int)v!=settings_get_subghz_expert())settings_set_subghz_expert((int)v);
 }
 #define SETTING_ROWS 9
@@ -4733,8 +5129,8 @@ static void settings_value(int row,char *out,size_t len)
     case 3: snprintf(out,len,"%.0f dB over floor",(double)rec_watch_scan_threshold()); break;
     case 4: snprintf(out,len,"%s",ON_HIT_NAME[(int)rec_watch_scan_on_hit_get()]); break;
     case 5: snprintf(out,len,"%s",s.alerts?"mesh DM on":"off"); break;
-    case 6: scan_look_load();snprintf(out,len,"%s",SCAN_GRAIN_NAME[scan_grain]); break;
-    case 7: scan_look_load();snprintf(out,len,"%s",SCAN_LOOK_NAME[scan_look]); break;
+    case 6: ls_scan_look_load();snprintf(out,len,"%s",SCAN_GRAIN_NAME[ls_scan_grain]); break;
+    case 7: ls_scan_look_load();snprintf(out,len,"%s",SCAN_LOOK_NAME[ls_scan_palette]); break;
     default: snprintf(out,len,"%s",notes?"shown":"hidden"); break;
     }
 }
@@ -4800,10 +5196,7 @@ static const char *o_mod_why(const ls_opt_t *o)
     if(rec_mine)return "Stop RECORD first";
     return NULL;
 }
-/* TX limits: PROTECTED keeps the power steps to +10 dBm and the CC1101's
-   bands; UNLOCKED is the lab build's set (+22 dBm on the LoRa chip, no duty
-   budget), chosen here and kept across a reboot. The hardware's own
-   ceilings stay either way. */
+/* The lower TX ceiling and full hardware power are saved across reboot. */
 static void tx_opt_refresh(void);
 static const char *const TXLIM_NAMES[]={"PROTECTED","UNLOCKED"};
 static int o_txlim(const ls_opt_t *o){(void)o;return LS_TX_UNLOCKED?1:0;}
@@ -4851,6 +5244,10 @@ static const char *const RESUME_NAMES[]={"STAY STOPPED","KEEP LISTENING"};
 static int o_resume(const ls_opt_t *o){(void)o;return tx_resume?1:0;}
 static void o_resume_set(const ls_opt_t *o,int v){(void)o;tx_resume=v!=0;expert_save();}
 /* LR2021 SEND of a 2-FSK recording: as heard, or the decoded packets clean. */
+static const char *const TX_VIEW_NAMES[]={"TRACE","AIR"};
+static int o_tx_view(const ls_opt_t *o){(void)o;return air_mode;}
+static void o_tx_view_set(const ls_opt_t *o,int v){(void)o;air_mode=v!=0;expert_save();}
+
 static const char *const RCLEAN_NAMES[]={"AS RECORDED","CLEAN PACKET"};
 static int o_rclean(const ls_opt_t *o){(void)o;return rec_watch_replay_clean()?1:0;}
 static void o_rclean_set(const ls_opt_t *o,int v){(void)o;if(tx_busy())return;rec_watch_set_replay_clean(v!=0);expert_save();}
@@ -4927,6 +5324,7 @@ static const ls_opt_t OPT_SUBGHZ[]={
      .set=o_resume_set},
     {.label="Replay 2-FSK",.kind=LS_OPT_CYCLE,.names=RCLEAN_NAMES,.n=2,.get=o_rclean,
      .set=o_rclean_set,.why_not=o_rclean_why},
+    {.label="TX view",.kind=LS_OPT_CYCLE,.names=TX_VIEW_NAMES,.n=2,.get=o_tx_view,.set=o_tx_view_set,.step=1},
     /* READ: how it listens, and LEARN, which sets that from a transmitter. */
     {.label="Modulation",.kind=LS_OPT_CYCLE,.names=MOD_SDR_NAMES,.n=2,.get=o_mod,
      .set=o_mod_set,.why_not=o_mod_why},
@@ -4969,6 +5367,7 @@ static const uint8_t OPT_PAGES[]={
     OP_RAW|OP_SEND,                  /* TX limits        */
     OP_SEND,                         /* After a send     */
     OP_SEND,                         /* Replay 2-FSK     */
+    OP_READ|OP_RAW|OP_SEND,           /* TX view          */
     OP_READ|OP_RAW,                  /* Modulation       */
     OP_READ|OP_RAW,                  /* Capture setup    */
     OP_READ,OP_READ,OP_READ,OP_READ, /* LEARN rows       */
@@ -5045,7 +5444,7 @@ int ls_scr_subghz_option_row(const char *label)
    from outside: 1 was CATCH's tab, which is the analyzer's now. */
 void ls_scr_subghz_show(int which)
 {
-    if(which==0){player_file=-1;detail_from=PG_SAVED;go(PG_PLAYER);}
+    if(which==0){air_tx_open=false;subghz_card_open(&card,0);detail_from=PG_SAVED;go(PG_PLAYER);}
     else if(which==1)go(PG_BAND);
     else if(which==2)go(PG_RECORD);
     else if(which==4)go(PG_READ);       /* HOME's SUB-GHZ folder: READ    */
@@ -5059,7 +5458,9 @@ bool ls_scr_subghz_open(int which)
 {
     const int i=ls_tui_screen_index_of(&ls_scr_subghz);
     if(i<0)return false;
-    if(ls_tui_screen_current()==i){ls_scr_subghz_show(which);return true;}
+    const int from=ls_tui_screen_current();
+    if (which==0) card_return=from>=0 && !strcmp(ls_tui_screen_name(from),"FILES")?from:-1;
+    if(from==i){ls_scr_subghz_show(which);return true;}
     open_pending=which;
     ls_tui_screen_show(i);
     return true;
@@ -5108,6 +5509,7 @@ static const ls_df_app_t DESK={DESK_MENUS,2,desk_fill,key,desk_cmd,TUI_GREEN};
 #endif
 static void draw(tui_surface *sf,tui_rect a)
 {
+    air_visible=false;
     if(a.w<24 || a.h<17) {ls_panel_notice(sf,a,NULL,"Enlarge the pane","");return;}
     if(ls_tui_compact()) ls_tui_status_set("",NULL);   /* a page that has words for it says them below */
     s_status_note[0]=0;   /* this frame says it again if it still holds */
@@ -5115,8 +5517,10 @@ static void draw(tui_surface *sf,tui_rect a)
     const bool desk=ls_dui_desk() && a.w>=60;
     if(desk)a=ls_df_begin(sf,a,&DESK,false);
 #endif
-    rec_watch_snapshot(&s);
+    if (page==PG_READ || page==PG_RAW || page==PG_RECORD) rec_watch_snapshot(&s);
+    else rec_watch_snapshot_all(&s);
     saved_poll();
+    file_load_poll();
     static uint32_t scan_generation,learn_generation;
     static bool was_sweeping;
     const bool sweeping=rec_watch_scan_busy();
@@ -5171,7 +5575,7 @@ static void draw(tui_surface *sf,tui_rect a)
         if(!rec_watch_enabled())watch_set(true);
         watch_mine=rec_watch_enabled();
         source_frequency[rec_watch_source()]=hz;
-        if(page==PG_BAND)go(PG_READ);
+        if(page==PG_BAND)go_read();
         ls_fresh_bump(&handoff);
         snprintf(feedback,sizeof(feedback),"Caught %.4f MHz on the first hit - listening",hz/1e6);
     }
@@ -5198,11 +5602,22 @@ static void draw(tui_surface *sf,tui_rect a)
        session has started, so on this source enabled is listening. */
     if(rec_watch_source()==REC_SOURCE_SX1262){rx.freq_hz=rec_get_freq();rx.receiver_streaming=s.enabled;}
     record_poll(&rx);
+    if (card.waiting && !rec_mine && s.received!=card.seen &&
+        (page==PG_READ || page==PG_RAW || page==PG_RECORD)) {
+        const uint32_t id=newest_capture();
+        if (subghz_card_arrived(&card,s.received,id)) {
+            if(page==PG_READ && air_mode && rec_watch_air(false,NULL))air_rx_open=true;
+            else show_capture(id,page);
+        }
+    }
     /* Both of this screen's bars start the frame empty, so a key from the
        page before cannot answer a tap on this one. */
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_SCREEN);
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_WATERFALL);
+    ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_QUICK);
     bar_n=0;low_key=0;controls_drawn=0;
+    pulse_hit=tui_rect_make(0,0,0,0);
+    pulse_window.page=0;
     det_hit=tui_rect_make(0,0,0,0);det_pager=det_hit;det_row_n=0;det_total=0;
     strip_list=det_hit;strip_n=0;
     feedback_hit=det_hit;rec_chip_hit=det_hit;
@@ -5213,25 +5628,25 @@ static void draw(tui_surface *sf,tui_rect a)
     if(page!=PG_BAND){chart_n=0;chart_drawn=-1;}
     switch(page) {
     case PG_MENU:
-        snprintf(hint_text,sizeof(hint_text),"1 read  2 record raw  3 saved  4 analyzer  5 settings%s",host_files?"  G files":"");
+        snprintf(hint_text,sizeof(hint_text),"1 read  2 record raw  3 saved  4 analyzer  5 settings  6 last%s",host_files?"  G files":"");
         break;
     case PG_READ:
-        snprintf(hint_text,sizeof(hint_text),"W start/stop  F frequency  ENTER open  ESC menu  O settings");
+        snprintf(hint_text,sizeof(hint_text),"W listen  D read raw  F frequency  ENTER open  ESC back");
         break;
     case PG_RAW:
-        snprintf(hint_text,sizeof(hint_text),"D record/stop  F frequency  ENTER open  ESC menu  O settings");
+        snprintf(hint_text,sizeof(hint_text),"D record/stop  W read  F frequency  ENTER open  ESC back");
         break;
     case PG_BAND:
         snprintf(hint_text,sizeof(hint_text),"N start/stop  W band  ENTER listen here  ESC menu  O settings");
         break;
     case PG_SAVED:
-        snprintf(hint_text,sizeof(hint_text),"ENTER open%s  ESC menu  O settings",host_files?"  G files":"");
+        snprintf(hint_text,sizeof(hint_text),"T send  ENTER open%s  ESC back",host_files?"  G files":"");
         break;
     case PG_DETAIL:
-        snprintf(hint_text,sizeof(hint_text),"T send  E save  Q more  +/- power  ESC back");
+        snprintf(hint_text,sizeof(hint_text),"T send  E save  N rename  I info  ESC back");
         break;
     case PG_PLAYER:
-        snprintf(hint_text,sizeof(hint_text),"T send  < > pulse  N rename  X delete  +/- power  ESC back");
+        snprintf(hint_text,sizeof(hint_text),"T send  < > pulse  N rename  I info  ESC back");
         break;
     default:
         snprintf(hint_text,sizeof(hint_text),"D arm/stop  ESC back");
@@ -5252,7 +5667,7 @@ static void draw(tui_surface *sf,tui_rect a)
     /* A page change sweeps a shaded column across the new body, so the
        change is seen whichever way it came - a tap, a key, LISTEN HERE -
        without a word of the new page being covered while it reads. */
-    if(page!=PG_MENU && page_body.w>4 && page_body.h>2)
+    if(!air_visible && page!=PG_MENU && page_body.w>4 && page_body.h>2)
         ls_radio_glass_wipe_behind(&glass,sf,page_body,page_body.y+1,page_body.y+page_body.h-1,(int)page);
 #if LS_TUI_HAS_COMPACT
     if(desk)ls_df_end(sf);
@@ -5270,6 +5685,13 @@ static bool back_key(ls_tk_t k,char ch)
 static bool go_back(void)
 {
     if(page==PG_MENU)return false;
+    if((page==PG_DETAIL || page==PG_PLAYER) && card.info){card.info=false;button_focus=-1;return true;}
+    if (page==PG_PLAYER && card_return>=0) {
+        const int to=card_return;
+        card_return=-1;
+        ls_tui_screen_show(to);
+        return true;
+    }
 #if !LS_LR_EDITION_BUILD
     if(page==PG_BAND && band_catch){ls_catch_stop();band_catch=false;feedback[0]=0;return true;}
 #endif
@@ -5300,6 +5722,13 @@ static void band_enter(void)
     else action('n');
 }
 
+static void det_page(bool next)
+{
+    det_free=false;
+    if(next)det_sel=det_first+det_row_n<det_total?det_first+det_row_n:det_total-1;
+    else det_sel=det_first>0?det_first-1:0;
+}
+
 static bool key(ls_tk_t k,char ch)
 {
 #if LS_TUI_HAS_COMPACT
@@ -5311,7 +5740,18 @@ static bool key(ls_tk_t k,char ch)
         menu_open(ch-'1');
         return true;
     }
+    if(air_visible && k!=LS_TK_NONE) {
+        if(page==PG_READ)air_rx_open=false;
+        else air_tx_open=false;
+        air_visible=false;
+        if(!back_key(k,ch) && !(k==LS_TK_CHAR && ch=='t' && page!=PG_READ))return true;
+    }
     if(back_key(k,ch))return go_back();
+    if(pulse_window.page && k==LS_TK_CHAR && (ch=='<' || ch=='>') && !card.info &&
+       (page==PG_DETAIL || page==PG_PLAYER)) {
+        pulse_turn(ch=='<'?-1:1);
+        return true;
+    }
     if(page==PG_MENU) {
         const bool wide_grid=menu_hit[1].y==menu_hit[0].y && menu_hit[1].w>0;
         int cols=1;
@@ -5327,7 +5767,7 @@ static bool key(ls_tk_t k,char ch)
     }
     /* The player owns LEFT/RIGHT and +/- : they walk the pulses and set the
        power. ENTER and P send, through SEND so the receiver is paused. */
-    if(page==PG_PLAYER && k!=LS_TK_TAB) {
+    if(page==PG_PLAYER && k!=LS_TK_TAB && !(k==LS_TK_ENTER && button_focus>=0)) {
         if(k==LS_TK_ENTER || (k==LS_TK_CHAR && ch=='p')){action('t');return true;}
         if(!(k==LS_TK_CHAR && ch=='o')) {
             const int r=ls_rec_player_key(k,ch);
@@ -5354,8 +5794,6 @@ static bool key(ls_tk_t k,char ch)
         if(k==LS_TK_ENTER){if(s.count)action('c');else action('w');return true;}
         break;
     case PG_DETAIL:
-        if(k==LS_TK_UP){pick_move(-1);return true;}
-        if(k==LS_TK_DOWN){pick_move(1);return true;}
         if(k==LS_TK_ENTER){action('t');return true;}
         break;
     case PG_RAW:
@@ -5369,6 +5807,7 @@ static bool key(ls_tk_t k,char ch)
         if(k==LS_TK_ENTER){action('O');return true;}
         break;
     case PG_BAND:
+        if(det_pager.w>0 && k==LS_TK_CHAR && (ch=='<' || ch=='>')){det_page(ch=='>');return true;}
         if(band_catch && (k==LS_TK_UP || k==LS_TK_DOWN))return ls_catch_key(k,0);
         if(k==LS_TK_UP || k==LS_TK_DOWN) {
             static EXT_RAM_BSS_ATTR rec_scan_bin_t hit[REC_SCAN_BINS];
@@ -5400,7 +5839,7 @@ static bool key(ls_tk_t k,char ch)
         if(b>='A' && b<='Z')b+='a'-'A';
         if(b==ch){action(bar_keys[i]);return true;}
     }
-    if(page==PG_READ || page==PG_DETAIL) {
+    if(page==PG_READ) {
         if(ch==','){pick_move(-1);return true;}
         if(ch=='.'){pick_move(1);return true;}
     }
@@ -5415,6 +5854,9 @@ static bool key(ls_tk_t k,char ch)
        from anywhere, and take the screen to their page; Z undoes a LEARN; V
        is the recorder's full view; X is CATCH. R stays RADIO, as in every
        app - REC answers R itself before this screen sees it. */
+    if(page==PG_BAND && ch=='['){action('L');return true;}
+    if(page==PG_DETAIL && ch=='q'){action('Q');return true;}
+    if(page==PG_PLAYER && ch=='x'){action('X');return true;}
     if(!strchr("fswncmopejadirlgtzvqu",ch) && !(ch=='x' && !LS_LR_EDITION))return false;
     action(ch);return true;
 }
@@ -5430,6 +5872,12 @@ static bool touch(int x,int y)
             if(menu_hit[i].w>0 && tui_rect_contains(menu_hit[i],x,y)){menu_open(i);return true;}
         return true;
     }
+    const bool dismiss=air_visible;
+    if(dismiss) {
+        if(page==PG_READ)air_rx_open=false;
+        else air_tx_open=false;
+        air_visible=false;
+    }
     {
         const int i=ls_btn_hit(x,y);
         if(i>=0 && i<bar_n) {
@@ -5439,16 +5887,25 @@ static bool touch(int x,int y)
         }
         if(low_key && ls_btn_hit_slot(x,y,LS_BTN_SLOT_WATERFALL)==0){action(low_key);return true;}
     }
+    if(dismiss)return true;
+    if(pulse_window.page) {
+        const int step=ls_btn_hit_slot(x,y,LS_BTN_SLOT_QUICK);
+        if(step>=0){pulse_turn(step?1:-1);return true;}
+    }
     /* The banner's chips: the detections counter leads to the analyzer, the
        recorder's chip to its full view. */
     if(rec_chip_hit.w>0 && tui_rect_contains(rec_chip_hit,x,y)){go(PG_RECORD);return true;}
     if(page!=PG_BAND && det_hit.w>0 && tui_rect_contains(det_hit,x,y)){go(PG_BAND);return true;}
     switch(page) {
-    case PG_PLAYER: {
-        const int r=ls_rec_player_touch(x,y);
-        if(r==2)go(page_parent(page));
+    case PG_PLAYER:
+        if(pulse_hit.w>0 && tui_rect_contains(pulse_hit,x,y)) {
+            const subghz_file_t *file;
+            const int32_t *edges;
+            int n,pick;
+            ls_rec_player_view(&file,&edges,&n,&pick);
+            ls_rec_player_select(pulse_pick(x,y,edges,n<128?n:128));
+        }
         return true;
-    }
     case PG_RECORD:
         /* ARM goes through RECORD, so the banner knows. */
         if(can_record() && ls_rec_tools_button_hit(x,y)){action('d');return true;}
@@ -5457,7 +5914,7 @@ static bool touch(int x,int y)
     case PG_RAW:
         if(raw_list.h>0 && tui_rect_contains(raw_list,x,y)) {
             if(ls_drag_scroll_tap_is_lift(&raw_drag))return true;   /* the end of a drag, not a choice */
-            const int i=raw_first+(y-raw_list.y)/2;
+            const int i=raw_first+(y-raw_list.y)/raw_row_h;
             if(i>=0 && i<saved_files){raw_sel=i;file_open(i);}
         }
         return true;
@@ -5481,9 +5938,7 @@ static bool touch(int x,int y)
         }
 #endif
         if(det_pager.w>0 && det_total>det_row_n && tui_rect_contains(det_pager,x,y)) {
-            det_free=false;
-            if(x<det_pager.x+det_pager.w/2)det_sel=det_first>0?det_first-1:0;
-            else det_sel=det_first+det_row_n<det_total?det_first+det_row_n:det_total-1;
+            det_page(x>=det_pager.x+det_pager.w/2);
             return true;
         }
         if(det_hit.w>0 && tui_rect_contains(det_hit,x,y)) {
@@ -5503,7 +5958,7 @@ static bool touch(int x,int y)
         }
         if(det_row_n && tui_rect_contains(det_rows,x,y)) {
             if(ls_drag_scroll_tap_is_lift(&det_drag))return true;   /* the end of a drag, not a choice */
-            const int i=y-det_rows.y;
+            const int i=(y-det_rows.y)/det_row_h;
             if(i>=0 && i<det_row_n){det_sel=det_first+i;det_free=false;detection_open(det_row_hz[i]);}
             return true;
         }
@@ -5521,17 +5976,16 @@ static bool touch(int x,int y)
         if(chart_n && tui_rect_contains(chart_hit,x,y)){peak_open(chart_column(x));return true;}
         return true;
     case PG_DETAIL:
-        if(pulse_total && pulse_hit.w>0 && tui_rect_contains(pulse_hit,x,y) && selected<s.count) {
-            uint64_t t=(uint64_t)(x-pulse_hit.x)*pulse_total/pulse_hit.w,sum=0;
-            int n=s.event[selected].edges;if(n>48)n=48;
-            for(int j=0;j<n;j++) {sum+=s.preview[selected][j]<0?-(int64_t)s.preview[selected][j]:s.preview[selected][j];if(sum>t){pulse_selected=j;break;}}
+        if(pulse_hit.w>0 && tui_rect_contains(pulse_hit,x,y) && selected<s.count) {
+            const int n=s.event[selected].edges;
+            pulse_selected=pulse_pick(x,y,s.preview[selected],n<48?n:48);
         }
         return true;
     case PG_READ: {
         if(feedback_hit.w>0 && tui_rect_contains(feedback_hit,x,y)){action('z');return true;}
         if(!notes && x>=list.x && x<list.x+list.w && y>=list.y && y<list.y+list.h) {
             if(ls_drag_scroll_tap_is_lift(&read_drag))return true;   /* the end of a drag, not a choice */
-            const int n=read_first+(y-list.y)/2;
+            const int n=read_first+(y-list.y)/read_row_h;
             /* A tap opens the capture: SEND and SAVE are on its page. */
             if(n<ord_n){pick_at(n);action('c');}
         }

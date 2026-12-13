@@ -18,6 +18,7 @@ bool ls_journal_desk_key(ls_tk_t k, char ch);
 bool ls_journal_desk_touch(int col, int row);
 bool ls_journal_desk_classic(void);
 bool ls_journal_desk_classic_key(ls_tk_t k, char ch);
+void ls_journal_desk_export(void);
 void ls_journal_desk_export_dir(const char *dir);
 
 /* scr_journal.c */

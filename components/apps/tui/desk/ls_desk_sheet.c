@@ -622,7 +622,7 @@ void dk_sheet_draw(tui_surface *sf, tui_rect c, tui_rect clip)
     s_r_client = c;
     if (!s_dirty && s_sh->load) s_sh->load();
     refresh(s_tab);
-    const int bh = 1, bw = 12;
+    const int bh = dk_touch_layout() ? 2 : 1, bw = 12;
     const int bottom = c.y + c.h - bh - 1;
     tabs(sf, c, clip);
     for (int y = c.y + 3; y < bottom; y++) {
@@ -809,6 +809,16 @@ bool dk_sheet_key(ls_tk_t k, char ch)
     default: break;
     }
     return true;
+}
+
+bool dk_sheet_swipe(int col, int row)
+{
+    return !s_dd.open && s_total > s_bodyh && tui_rect_contains(s_r_body, col, row);
+}
+
+void dk_sheet_scroll(int rows)
+{
+    s_scroll += rows;
 }
 
 bool dk_sheet_tap(tui_rect c, int col, int row)

@@ -29,7 +29,13 @@ static uint8_t hue_on_face(uint8_t hue) { return dk_hue(hue); }
    high, as wide as a mouse wants. Tab walks them (focus 0 is the window's
    list or field, 1.. the buttons left to right), Alt+letter presses one. */
 #define BTN_W 12
-static tui_rect btn(tui_rect c, int from_right) { return tui_rect_make(c.x + c.w - 1 - (BTN_W + 1) * (from_right + 1), c.y + c.h - 2, BTN_W, 1); }
+static tui_rect btn(tui_rect c, int from_right, int count)
+{
+    const int h = dk_touch_layout() ? 2 : 1;
+    const int fit = (c.w - 2) / (count ? count : 1) - 1;
+    const int w = dk_touch_layout() && fit < BTN_W ? fit : BTN_W;
+    return tui_rect_make(c.x + c.w - 1 - (w + 1) * (from_right + 1), c.y + c.h - 1 - h, w, h);
+}
 
 enum { BC_CLOSE = 1, BC_OK, BC_PICK_ADD, BC_FOLD_OPEN, BC_FOLD_UP, BC_FOLD_DESK, BC_BIN_RESTORE, BC_BIN_DELETE,
        BC_BIN_EMPTY, BC_TASK_SWITCH, BC_TASK_END, BC_ITEM_RENAME, BC_ITEM_OPEN };
@@ -51,7 +57,7 @@ static void draw_buttons(tui_surface *sf, dk_win_t *w, tui_rect c, tui_rect clip
     const int f = *focus_of(w);
     const bool front = w == dk_front_win();
     for (int i = 0; i < n; i++) {
-        const tui_rect r = btn(c, n - 1 - i);
+        const tui_rect r = btn(c, n - 1 - i, n);
         /* the ring's button is the one Enter presses; with the ring on the list, the default one */
         const bool ring = front && f == i + 1, dflt = f > 0 && f <= n ? ring : i == def;
         dk_pushbtn(sf, clip, r, b[i].label, (dflt ? DK_BS_DEFAULT : 0) | (ring ? DK_BS_FOCUS : 0) |
@@ -66,7 +72,7 @@ static bool tap_buttons(dk_win_t *w, tui_rect c, int col, int row)
     int def = -1;
     const int n = buttons(w, b, &def);
     for (int i = 0; i < n; i++)
-        if (tui_rect_contains(btn(c, n - 1 - i), col, row)) { if (can(b[i].cmd)) do_btn(w, b[i].cmd); return true; }
+        if (tui_rect_contains(btn(c, n - 1 - i, n), col, row)) { if (can(b[i].cmd)) do_btn(w, b[i].cmd); return true; }
     return false;
 }
 
@@ -276,7 +282,7 @@ static const struct { const char *word, *name; } RUN_SHELL[] = {
 };
 #define RUN_SHELLS ((int)(sizeof(RUN_SHELL) / sizeof(RUN_SHELL[0])))
 #define RUN_MAX 9
-typedef struct { const ls_app_t *app; int shell; } run_hit_t;      /* neither: the console row */
+typedef struct { const ls_app_t *app; const char *alias; int shell; } run_hit_t;      /* neither: the console row */
 
 static bool holds(const char *hay, const char *needle)
 {
@@ -296,9 +302,10 @@ static int run_hits(run_hit_t *out)
             const ls_app_t *a = ls_app_at(i);
             if (!a || !a->screen || !a->id || !strcmp(a->id, "home") || strstr(a->id, "-design")) continue;
             const size_t len = strlen(s_p.text);
-            const bool starts = (a->name && !strncasecmp(a->name, s_p.text, len)) || !strncasecmp(a->id, s_p.text, len);
+            const char *alias = ls_app_search_alias(a, s_p.text);
+            const bool starts = alias || (a->name && !strncasecmp(a->name, s_p.text, len)) || !strncasecmp(a->id, s_p.text, len);
             const bool has = holds(a->name, s_p.text) || holds(a->id, s_p.text);
-            if (pass == 0 ? starts : has && !starts) out[n++] = (run_hit_t){.app = a, .shell = -1};
+            if (pass == 0 ? starts : has && !starts) out[n++] = (run_hit_t){.app = a, .alias = alias, .shell = -1};
         }
     for (int i = 0; i < RUN_SHELLS && n < RUN_MAX - 1; i++)
         if (holds(RUN_SHELL[i].word, s_p.text) || holds(RUN_SHELL[i].name, s_p.text)) out[n++] = (run_hit_t){.shell = i};
@@ -328,7 +335,7 @@ static void run_row(int i, dk_row_t *o, void *ctx)
     EXT_RAM_BSS_ATTR static char line[56];
     if (h->app) {
         o->text = h->app->name ? h->app->name : h->app->id;
-        o->right = h->app->id;
+        o->right = h->alias ? h->alias : h->app->id;
         o->hue = h->app->hue;
         o->glyph = LS_SHAPE_DOT;
     } else if (h->shell >= 0) {
@@ -380,7 +387,7 @@ static void run_go(void)
     char line[sizeof(s_p.text)];
     snprintf(line, sizeof(line), "%s", s_p.text);
     close_shell(DK_SHELL_PROMPT);
-    if (h.app) { dk_open_app_win(h.app); return; }
+    if (h.app) { ls_desk_open_app(h.alias ? h.alias : h.app->id); return; }
     switch (h.shell) {
     case 0: dk_cpl_open(-1); break;
     case 1: dk_tasks_open(); break;
@@ -1039,6 +1046,20 @@ bool dk_dialogs_tap(dk_win_t *w, tui_rect c, int col, int row)
         return true;
     default: return true;
     }
+}
+
+bool dk_dialogs_swipe(const dk_win_t *w, tui_rect c, int col, int row)
+{
+    tui_rect list;
+    int n;
+    switch (w->shell) {
+    case DK_SHELL_PICK: list = pick_list(c); n = s_pick.n; break;
+    case DK_SHELL_FOLDER: list = fold_list(c); n = s_f.n; break;
+    case DK_SHELL_BIN: list = bin_list(c); n = s_bin.n; break;
+    case DK_SHELL_TASKS: list = tasks_list(c); n = s_t.n; break;
+    default: return false;
+    }
+    return n > dk_listview_rows(list) && tui_rect_contains(dk_inner(list), col, row);
 }
 
 bool dk_dialogs_key(dk_win_t *w, ls_tk_t k, char ch)

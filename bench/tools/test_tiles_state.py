@@ -9,7 +9,7 @@ out.mkdir(parents=True, exist_ok=True)
 source = (root / 'components/apps/tui/ls_tiles_backend.c').read_text()
 worker = source[source.index('static void work('):source.index('static bool queue(')]
 queue = source[source.index('static bool queue('):source.index('void ls_tiles_diagnostics(')]
-init = source[source.index('static void ensure_lock('):source.index('static bool safe_name(')]
+init = source[source.index('static bool ensure_lock('):source.index('static bool safe_name(')]
 code = r"""
 #include "ls_tiles.h"
 #include <assert.h>
@@ -20,11 +20,7 @@ code = r"""
 #include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
-typedef int StaticSemaphore_t;
-typedef int portMUX_TYPE;
 typedef int *SemaphoreHandle_t;
-#define portENTER_CRITICAL(m) ((void)(m))
-#define portEXIT_CRITICAL(m) ((void)(m))
 #define pdTRUE 1
 #define pdPASS 1
 #define portMAX_DELAY 100
@@ -49,12 +45,12 @@ enum { S_IDLE,S_LOCK,S_MOUNT,S_CAPACITY,S_FOPEN,S_FREAD,S_FCLOSE,
        S_HTTP_OPEN,S_HTTP_HEADERS,S_HTTP_READ,S_HTTP_CLOSE,S_HTTP_CLEANUP,
        S_FWRITE,S_UNLINK,S_RENAME,S_TRANSFER,S_REGISTER,S_FETCH,S_COMMAND,
        S_DELAY,S_PUBLISH,S_ALLOC,S_LOG,S_WIFI };
-static SemaphoreHandle_t lock;
-static StaticSemaphore_t lock_storage;
-static portMUX_TYPE init_mux;
-static bool contended, alloc_fail, task_fail;
+static _Atomic(SemaphoreHandle_t) lock;
+static int lock_storage;
+static bool lock_fail, contended, alloc_fail, task_fail;
 static int created, cleared;
-static SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *s) { return s; }
+static SemaphoreHandle_t xSemaphoreCreateMutex(void) { return lock_fail?NULL:&lock_storage; }
+static void vSemaphoreDelete(SemaphoreHandle_t s) { assert(s); }
 static int xSemaphoreTake(SemaphoreHandle_t s,int ticks) {
     assert(s); return (!contended || ticks==portMAX_DELAY)?pdTRUE:0;
 }
@@ -103,6 +99,9 @@ static void complete(void) {
 }
 int main(void) {
     ls_tiles_catalog snapshot={0};
+    lock_fail=true;
+    assert(!ls_tiles_refresh(true) && !ls_tiles_snapshot(&snapshot) && !atomic_load(&busy));
+    lock_fail=false;
     /* Snapshot before first queue creates the lock and reports idle. */
     assert(ls_tiles_snapshot(&snapshot) && !snapshot.busy && lock);
     alloc_fail=true;

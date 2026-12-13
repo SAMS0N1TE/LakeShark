@@ -82,6 +82,9 @@ typedef struct {
 #if CONFIG_LS_BLE_HEAD
 uint32_t hid_scan_start(unsigned seconds);
 uint32_t hid_scan_stop(void);
+/* Desktop discovery and explicit console scans have independent lifetimes. */
+void hid_keyboard_observe(bool enabled);
+size_t hid_list_desktop_devices(hid_device_t *out, size_t capacity);
 uint32_t hid_pair(uint32_t candidate, bool mouse_just_works);
 uint32_t hid_cancel(uint32_t operation);
 uint32_t hid_connect(uint32_t device);
@@ -99,6 +102,8 @@ uint32_t hid_release_input(void); /* focus loss: cancel repeats and release BLE 
 /* Independent subscriptions: keep a cursor per consumer, initially zero.
  * Sequence gaps indicate overflow; recover by requesting a fresh snapshot. */
 bool hid_events_next(uint32_t *cursor, hid_event_t *out);
+/* Current display-only pairing challenge. The operation is zero when absent. */
+uint32_t hid_pairing_passkey(uint32_t *passkey);
 int ble_hid_console(int argc, char **argv);
 int ble_hid_input_console(int argc, char **argv);
 /* Shared-stack hooks. Only these internal hooks run on NimBLE's task. */

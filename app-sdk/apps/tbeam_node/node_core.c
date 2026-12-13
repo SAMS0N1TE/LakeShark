@@ -11,6 +11,13 @@ const uint8_t NODE_UUID_SERVICE[16] = NODE_UUID_LE(0x01);
 const uint8_t NODE_UUID_CMD[16] = NODE_UUID_LE(0x02);
 const uint8_t NODE_UUID_EVT[16] = NODE_UUID_LE(0x03);
 
+static const char *const JOB_NAMES[] = {
+    "idle", "watch", "survey", "census", "mesh", "app", "replay", "pagers", "meters"
+};
+static const char *const ALERT_NAMES[] = { "FLOCK", "POLICE", "TRACKER FOLLOWING", "OTHER" };
+static const char *const ALERT_TOKENS[] = { "flock", "police", "tracker-follow" };
+static bool uint_field(const char *s, uint32_t *out);
+
 /* ---- small text helpers -------------------------------------------------- */
 
 static bool is_space(char c) { return c == ' ' || c == '\t'; }
@@ -136,6 +143,17 @@ void node_fmt_mhz(char *out, size_t cap, uint32_t hz)
     snprintf(out, cap, "%lu.%s", (unsigned long)(hz / 1000000u), frac);
 }
 
+void node_fmt_heard(char *out, size_t cap, int local_s, uint32_t now, uint32_t at)
+{
+    const uint32_t age = (now - at) / 1000u;
+    if (local_s < 0) {
+        snprintf(out, cap, "%lus ago", (unsigned long)age);
+        return;
+    }
+    const unsigned then = ((unsigned)local_s + 86400u - age % 86400u) % 86400u;
+    snprintf(out, cap, "%02u:%02u:%02u", then / 3600u, then / 60u % 60u, then % 60u);
+}
+
 int node_freqs(const char *text, uint32_t *hz, int max)
 {
     int n = 0;
@@ -153,8 +171,7 @@ int node_freqs(const char *text, uint32_t *hz, int max)
 
 const char *node_job_name(int job)
 {
-    static const char *const NAMES[] = { "idle", "watch", "survey", "census", "mesh" };
-    return job >= 0 && job <= NODE_JOB_MESH ? NAMES[job] : "?";
+    return job >= NODE_JOB_IDLE && job <= NODE_JOB_METERS ? JOB_NAMES[job] : "?";
 }
 
 /* ---- joining ------------------------------------------------------------- */
@@ -286,11 +303,11 @@ static void parse_hi(node_t *n, const char *line)
 
 static int job_id(const char *s)
 {
-    if (!strncmp(s, "watch", 5)) return NODE_JOB_WATCH;
-    if (!strncmp(s, "survey", 6)) return NODE_JOB_SURVEY;
-    if (!strncmp(s, "census", 6)) return NODE_JOB_CENSUS;
-    if (!strncmp(s, "mesh", 4)) return NODE_JOB_MESH;
-    if (s[0] >= '0' && s[0] <= '4' && !s[1]) return s[0] - '0';
+    if (s[0] >= '0' && s[0] <= '0' + NODE_JOB_METERS && !s[1]) return s[0] - '0';
+    for (int i = NODE_JOB_WATCH; i <= NODE_JOB_METERS; i++) {
+        size_t len = strlen(JOB_NAMES[i]);
+        if (!strncmp(s, JOB_NAMES[i], len) && (!s[len] || s[len] == ':')) return i;
+    }
     return NODE_JOB_IDLE;
 }
 
@@ -299,6 +316,7 @@ static void parse_st(node_t *n, const char *line, uint32_t now)
     n->have_st = true;
     n->st_at = now;
     kv(line, "up", n->up, sizeof(n->up));
+    n->st_has_uptime = uint_field(n->up, &n->st_uptime_s);
     kv(line, "job", n->job, sizeof(n->job));
     kv(line, "wd", n->wd, sizeof(n->wd));
     kv(line, "bat", n->bat, sizeof(n->bat));
@@ -309,6 +327,8 @@ static void parse_st(node_t *n, const char *line, uint32_t now)
     kv(line, "ev", n->ev, sizeof(n->ev));
     n->job_id = job_id(n->job);
     n->wd_on = n->wd[0] == '1' || !strcmp(n->wd, "on");
+    if (!n->wd_on) n->wd_mode = NODE_WD_OFF;
+    else if (n->wd_mode == NODE_WD_OFF) n->wd_mode = NODE_WD_UNKNOWN;
     double v;
     n->bat_v = node_num(n->bat, &v) ? (float)(v > 100.0 ? v / 1000.0 : v) : -1000.0f;   /* mV or V */
     n->pa_c = node_num(n->pa, &v) ? (float)v : -1000.0f;
@@ -571,6 +591,332 @@ static int parse_dt(node_t *n, const char *line, uint32_t now, const node_pos_t 
     return NL_DT;
 }
 
+static bool uint_field(const char *s, uint32_t *out)
+{
+    uint32_t value = 0;
+    if (!*s) return false;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return false;
+        const uint32_t digit = (uint32_t)(*s - '0');
+        if (value > (UINT32_MAX - digit) / 10u) return false;
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return true;
+}
+
+static bool next_uint(const char **p, uint32_t *out)
+{
+    char text[12];
+    return word(p, text, sizeof(text)) && uint_field(text, out);
+}
+
+static bool keyed_uint(const char *p, const char *key, uint32_t *out)
+{
+    char text[12];
+    return kv(p, key, text, sizeof(text)) && uint_field(text, out);
+}
+
+static bool signed_field(const char *s, int *out)
+{
+    bool neg = *s == '-';
+    uint32_t value;
+    if (!uint_field(s + neg, &value) || value > 32767u) return false;
+    *out = neg ? -(int)value : (int)value;
+    return true;
+}
+
+/* Move the updated row to the front, evicting the oldest when full. */
+static void recent_put(void *rows, size_t size, int *count, int cap, int index, const void *row)
+{
+    if (index == *count) {
+        if (*count < cap) (*count)++;
+        else index--;
+    }
+    memmove((char *)rows + size, rows, size * (size_t)index);
+    memcpy(rows, row, size);
+}
+
+const char *node_alert_name(int category)
+{
+    return ALERT_NAMES[category >= NODE_WA_FLOCK && category < NODE_WA_CLASSES ? category : NODE_WA_OTHER];
+}
+
+#define MINUTE_MS 60000u
+
+static void history_hit(node_history_t *h, uint32_t at, uint32_t now)
+{
+    const uint32_t age = now - at, into_minute = now % MINUTE_MS;
+    if (age >= NODE_MINUTES * MINUTE_MS) return;
+    const uint32_t back = (age + MINUTE_MS - 1 - into_minute) / MINUTE_MS;
+    if (back >= NODE_MINUTES) return;
+    const uint32_t start = now - into_minute - back * MINUTE_MS;
+    int oldest = 0;
+    for (int i = 0; i < NODE_MINUTES; i++) {
+        if (h->bin[i].hits && h->bin[i].at_ms == start) {
+            h->bin[i].hits++;
+            return;
+        }
+        if (!h->bin[i].hits ||
+            (h->bin[oldest].hits && now - h->bin[i].at_ms > now - h->bin[oldest].at_ms))
+            oldest = i;
+    }
+    h->bin[oldest].at_ms = start;
+    h->bin[oldest].hits = 1;
+}
+
+void node_history_read(const node_history_t *h, uint32_t now, float out[NODE_MINUTES])
+{
+    memset(out, 0, sizeof(*out) * NODE_MINUTES);
+    const uint32_t minute = now - now % MINUTE_MS;
+    for (int i = 0; i < NODE_MINUTES; i++) {
+        const uint32_t age = (minute - h->bin[i].at_ms) / MINUTE_MS;
+        if (age < NODE_MINUTES && h->bin[i].hits)
+            out[NODE_MINUTES - 1 - age] = (float)h->bin[i].hits;
+    }
+}
+
+/* ST's uptime is rounded to seconds. Use it only while fresh, and use the
+   receipt when the event is ahead of that estimate or belongs to another boot. */
+static uint32_t node_at(const node_t *n, uint32_t now, uint32_t uptime_ms, uint32_t limit)
+{
+    if (!n->st_has_uptime || now - n->st_at > 45000u) return now;
+    const uint32_t expected = n->st_uptime_s * 1000u + (now - n->st_at);
+    const int32_t age = (int32_t)(expected - uptime_ms);
+    return age > 0 && (uint32_t)age <= limit ? now - (uint32_t)age : now;
+}
+
+static int parse_wa(node_t *n, const char *p, uint32_t now, node_ev_t *ev)
+{
+    node_alert_t row = {0};
+    char category[20], radio[8], addr[20], text[24];
+    int best;
+    if (!word(&p, category, sizeof(category)) || !word(&p, radio, sizeof(radio)) ||
+        !word(&p, addr, sizeof(addr)) || !node_mac(addr, row.addr) ||
+        !word(&p, row.signature, sizeof(row.signature)) ||
+        !keyed_uint(p, "first", &row.first) || !keyed_uint(p, "last", &row.last) ||
+        row.last < row.first || !keyed_uint(p, "n", &row.count) ||
+        !kv(p, "best", text, sizeof(text)) || !signed_field(text, &best))
+        return NL_BAD;
+    while (row.category < NODE_WA_OTHER && strcmp(category, ALERT_TOKENS[row.category])) row.category++;
+    row.wifi = !strcmp(radio, "wifi");
+    if (!row.wifi && strcmp(radio, "ble")) return NL_BAD;
+    row.best = (int16_t)best;
+    row.hint = kv(p, "hint", text, sizeof(text)) && !strcmp(text, "unverified");
+    kv(p, "pos", row.pos, sizeof(row.pos));
+    int i = 0;
+    for (; i < n->alerts_n; i++) {
+        const node_alert_t *old = &n->alerts[i];
+        if (old->category == row.category && old->wifi == row.wifi && !memcmp(old->addr, row.addr, sizeof(row.addr))) break;
+    }
+    ev->fresh = i == n->alerts_n || n->alerts[i].first != row.first || n->alerts[i].last != row.last;
+    if (ev->fresh) {
+        const uint32_t span = row.last - row.first;
+        row.last_at = node_at(n, now, row.last * 1000u, INT32_MAX);
+        row.first_at = row.last_at - (span > INT32_MAX / 1000u ? INT32_MAX : span * 1000u);
+        n->alert_classes[row.category]++;
+        history_hit(&n->alert_history, row.last_at, now);
+    } else {
+        row.first_at = n->alerts[i].first_at;
+        row.last_at = n->alerts[i].last_at;
+    }
+    recent_put(n->alerts, sizeof(row), &n->alerts_n, NODE_ALERTS, i, &row);
+    n->wd_on = true;
+    n->wd_mode = NODE_WD_WATCH;
+    return NL_WA;
+}
+
+static int base64_digit(char ch)
+{
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+    if (ch == '+') return 62;
+    if (ch == '/') return 63;
+    return -1;
+}
+
+static bool page_payload(const char *p, node_page_t *row)
+{
+    while (is_space(*p)) p++;
+    row->kind = *p;
+    if (!*p || !strchr("TAN?", *p) || !is_space(p[1])) return false;
+    p++;
+    while (is_space(*p)) p++;
+    const size_t size = strlen(p);
+    const size_t want = row->len < NODE_PAGE_TEXT ? row->len : NODE_PAGE_TEXT - 1;
+    if (!strcmp(p, "-")) return !want;
+    if (!want || row->kind == 'T' || size != (want + 2) / 3 * 4) return false;
+
+    size_t n = 0;
+    for (size_t i = 0; i < size; i += 4) {
+        unsigned chunk = 0;
+        const size_t bytes = want - n < 3 ? want - n : 3;
+        for (size_t j = 0; j < 4; j++) {
+            const int digit = base64_digit(p[i + j]);
+            if (j <= bytes ? digit < 0 : p[i + j] != '=') return false;
+            chunk = chunk << 6 | (unsigned)(j <= bytes ? digit : 0);
+        }
+        for (size_t j = 0; j < bytes; j++) {
+            const unsigned ch = chunk >> (16 - 8 * j) & 255u;
+            if (!ch || ch > 127) return false;
+            row->text[n++] = (char)ch;
+        }
+    }
+    return true;
+}
+
+static int parse_pg(node_t *n, const char *p, uint32_t now)
+{
+    node_page_t row = { .at_ms = now };
+    uint32_t rate, func;
+    if (!next_uint(&p, &row.capcode) || row.capcode > 2097151u || !next_uint(&p, &rate) ||
+        (rate != 512 && rate != 1200 && rate != 2400) || !next_uint(&p, &row.len))
+        return NL_BAD;
+    row.rate = (uint16_t)rate;
+    while (is_space(*p)) p++;
+    if (*p) {
+        if (!next_uint(&p, &row.hz) || !next_uint(&p, &func) || func > 3 ||
+            !next_uint(&p, &row.heard_ms) || !next_uint(&p, &row.utc_date) ||
+            !next_uint(&p, &row.utc_s) || row.utc_s >= 86400u) return NL_BAD;
+        row.has_meta = true;
+        row.function = (uint8_t)func;
+        while (is_space(*p)) p++;
+        if (*p && !page_payload(p, &row)) return NL_BAD;
+    }
+    n->page_rates[rate == 512 ? 0 : rate == 1200 ? 1 : 2]++;
+    history_hit(&n->page_history, now, now);
+    recent_put(n->pages, sizeof(row), &n->pages_n, NODE_PAGES, n->pages_n, &row);
+    return NL_PG;
+}
+
+static int parse_em(node_t *n, const char *p, uint32_t now)
+{
+    node_meter_t row = {0};
+    if (!word(&p, row.type, sizeof(row.type)) ||
+        (strcmp(row.type, "SCM") && strcmp(row.type, "SCM+") && strcmp(row.type, "IDM")) ||
+        !word(&p, row.id, sizeof(row.id)) || !word(&p, row.consumption, sizeof(row.consumption)) ||
+        !next_uint(&p, &row.heard_ms) || !word(&p, row.per_hour, sizeof(row.per_hour))) return NL_BAD;
+    /* lr433_dec assembles a 24-bit SCM counter and 32-bit SCM+/IDM
+       counters, big-endian. The wire line already contains decimal. */
+    const uint32_t all_ones = !strcmp(row.type, "SCM") ? 0xffffffu : UINT32_MAX;
+    row.valid = uint_field(row.consumption, &row.value) && row.value < all_ones;
+    if (!row.valid) {
+        copy(row.consumption, sizeof(row.consumption), "--");
+        copy(row.per_hour, sizeof(row.per_hour), "--");
+    } else if (!strcmp(row.per_hour, "-")) copy(row.per_hour, sizeof(row.per_hour), "--");
+    row.at_ms = node_at(n, now, row.heard_ms, 45000u);
+    int i = 0;
+    for (; i < n->meters_n; i++)
+        if (!strcmp(n->meters[i].type, row.type) && !strcmp(n->meters[i].id, row.id)) break;
+    if (i < n->meters_n) {
+        const node_meter_t *old = &n->meters[i];
+        /* Ignore replayed samples, and start a fresh series on reset or
+           across invalid readings. A genuine unchanged reading adds zero. */
+        if (row.heard_ms == old->heard_ms && row.valid == old->valid && row.value == old->value)
+            return NL_EM;
+        if (row.valid && old->valid && (int32_t)(row.heard_ms - old->heard_ms) > 0 && row.value >= old->value) {
+            const int start = old->ndelta == NODE_METER_DELTAS;
+            row.ndelta = (uint8_t)(old->ndelta - start);
+            memcpy(row.delta, old->delta + start, row.ndelta * sizeof(row.delta[0]));
+            row.delta[row.ndelta++] = row.value - old->value;
+        }
+    }
+    recent_put(n->meters, sizeof(row), &n->meters_n, NODE_METERS, i, &row);
+    return NL_EM;
+}
+
+static bool replay_progress(char *text, uint32_t *done, uint32_t *total)
+{
+    char *slash = strchr(text, '/');
+    if (!slash) return false;
+    *slash = 0;
+    return uint_field(text, done) && uint_field(slash + 1, total) && *done <= *total && *total <= 8;
+}
+
+static bool sub_filename(const char *file)
+{
+    const char *p = file;
+    while (*p && strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-", *p)) p++;
+    return p > file && !strcmp(p, ".sub");
+}
+
+static int parse_sg(node_t *n, const char *p, uint32_t now)
+{
+    char op[12];
+    if (!word(&p, op, sizeof(op))) return NL_BAD;
+    if (!strcmp(op, "heard")) {
+        node_capture_t row;
+        if (!next_uint(&p, &row.id) || !row.id || !next_uint(&p, &row.hz) || !word(&p, row.mod, sizeof(row.mod)) ||
+            (strcmp(row.mod, "ook") && strcmp(row.mod, "fsk")) || !next_uint(&p, &row.baud) ||
+            !next_uint(&p, &row.deviation) || !next_uint(&p, &row.edges) ||
+            !word(&p, row.protocol, sizeof(row.protocol)) || !*rest(p)) return NL_BAD;
+        copy(row.value, sizeof(row.value), rest(p));
+        if (strcmp(row.protocol, "OOK") && strcmp(row.protocol, "2-FSK"))
+            history_hit(&n->decode_history, now, now);
+        int i = 0;
+        for (; i < n->captures_n; i++) if (n->captures[i].id == row.id) break;
+        recent_put(n->captures, sizeof(row), &n->captures_n, NODE_CAPTURES, i, &row);
+    } else if (!strcmp(op, "file") || !strcmp(op, "saved")) {
+        node_sub_file_t row;
+        uint32_t id;
+        char file[34];
+        if ((!strcmp(op, "saved") && !next_uint(&p, &id)) || !word(&p, file, sizeof(file)) ||
+            strlen(file) >= sizeof(row.file) || !sub_filename(file) || !next_uint(&p, &row.hz) ||
+            !word(&p, row.protocol, sizeof(row.protocol)) || !next_uint(&p, &row.edges)) return NL_BAD;
+        copy(row.file, sizeof(row.file), file);
+        int i = 0;
+        for (; i < n->files_n; i++) if (!strcmp(n->files[i].file, row.file)) break;
+        recent_put(n->files, sizeof(row), &n->files_n, NODE_SUB_FILES, i, &row);
+    } else if (!strcmp(op, "stat")) {
+        uint32_t armed, hot, sending, done, total;
+        int dbm;
+        char text[24];
+        if (!keyed_uint(p, "armed", &armed) || !keyed_uint(p, "hot", &hot) ||
+            !kv(p, "dbm", text, sizeof(text)) || !signed_field(text, &dbm) ||
+            !keyed_uint(p, "sending", &sending) || !kv(p, "repeat", text, sizeof(text)) ||
+            !replay_progress(text, &done, &total)) return NL_BAD;
+        n->replay.known = true;
+        n->replay.armed = armed != 0;
+        n->replay.hot = hot != 0;
+        n->replay.dbm = dbm;
+        n->replay.sending = sending != 0;
+        n->replay.done = done;
+        n->replay.total = total;
+    } else if (!strcmp(op, "latch")) {
+        n->replay.known = n->replay.hot = true;
+        n->replay.armed = false;
+    } else if (!strcmp(op, "disarm") && !strcmp(rest(p), "link")) {
+        n->replay.known = true;
+        n->replay.armed = false;
+    } else if (!strcmp(op, "tx")) {
+        char result[24], text[24];
+        uint32_t done = 0, total;
+        if (!word(&p, result, sizeof(result))) return NL_BAD;
+        if (!strcmp(result, "start")) {
+            if (!next_uint(&p, &total) || !total || total > 8) return NL_BAD;
+        } else {
+            if (!strcmp(result, "radio")) {
+                if (!word(&p, text, sizeof(text)) || strcmp(text, "error")) return NL_BAD;
+                copy(result, sizeof(result), "radio error");
+            }
+            if (strcmp(result, "repeat") && strcmp(result, "done") && strcmp(result, "stopped") &&
+                strcmp(result, "hot") && strcmp(result, "disarmed") && strcmp(result, "nopa") &&
+                strcmp(result, "radio error")) return NL_OTHER;
+            if (!word(&p, text, sizeof(text)) || !replay_progress(text, &done, &total)) return NL_BAD;
+        }
+        n->replay.sending = !strcmp(result, "start") || !strcmp(result, "repeat");
+        if (n->replay.sending) n->job_id = NODE_JOB_REPLAY;
+        else if (n->job_id == NODE_JOB_REPLAY) n->job_id = NODE_JOB_IDLE;
+        if (!strcmp(result, "hot") || !strcmp(result, "disarmed")) n->replay.armed = false;
+        if (!strcmp(result, "hot")) n->replay.hot = true;
+        n->replay.done = done;
+        n->replay.total = total;
+        copy(n->replay.result, sizeof(n->replay.result), result);
+    } else return NL_OTHER;
+    return NL_SG;
+}
+
 int node_line(node_t *n, const char *line, uint32_t now, const node_pos_t *pos, node_ev_t *ev)
 {
     node_ev_t dummy;
@@ -583,6 +929,8 @@ int node_line(node_t *n, const char *line, uint32_t now, const node_pos_t *pos, 
     char tag[8];
     const char *p = line;
     word(&p, tag, sizeof(tag));
+    /* Ignore text replies from the older on-demand pager protocol. */
+    if (!strcmp(tag, "PGT")) return ev->kind = NL_NONE;
     int k = NL_OTHER;
     if (!strcmp(tag, "HI")) { parse_hi(n, line); k = NL_HI; }
     else if (!strcmp(tag, "PONG")) { n->pong_ms = (uint32_t)numl(p, 0); n->pong_at = now; k = NL_PONG; }
@@ -592,18 +940,44 @@ int node_line(node_t *n, const char *line, uint32_t now, const node_pos_t *pos, 
         char c[12];
         const char *q = p;
         word(&q, c, sizeof(c));
-        if (!strcmp(c, "wd")) { word(&q, c, sizeof(c)); n->wd_on = !strcmp(c, "on"); }
+        if (!strcmp(c, "wd")) {
+            word(&q, c, sizeof(c));
+            if (!strcmp(c, "off")) { n->wd_on = false; n->wd_mode = NODE_WD_OFF; }
+            else if (!strcmp(c, "watch")) { n->wd_on = true; n->wd_mode = NODE_WD_WATCH; }
+            else if (!strcmp(c, "on")) {
+                n->wd_on = true;
+                if (n->wd_mode == NODE_WD_OFF) n->wd_mode = NODE_WD_UNKNOWN;
+            }
+        }
         else if (!strcmp(c, "stop")) n->job_id = NODE_JOB_IDLE;
+        else if (!strcmp(c, "sub")) {
+            word(&q, c, sizeof(c));
+            if (!strcmp(c, "arm")) {
+                char dbm[12];
+                if (word(&q, dbm, sizeof(dbm)) && signed_field(dbm, &n->replay.dbm)) {
+                    n->replay.known = n->replay.armed = true;
+                    n->replay.hot = false;
+                }
+            } else if (!strcmp(c, "disarm")) {
+                n->replay.known = true;
+                n->replay.armed = false;
+            }
+        }
         else if (!strcmp(c, "mesh")) {
             word(&q, c, sizeof(c));
             if (strcmp(c, "arm") && strcmp(c, "disarm")) n->job_id = NODE_JOB_MESH;
         }
-        else if (job_id(c) != NODE_JOB_IDLE) n->job_id = job_id(c);
+        else if (!strcmp(c, "pagers") || !strcmp(c, "meters")) {
+            const int job = job_id(c);
+            if (word(&q, c, sizeof(c)) && !strcmp(c, "start")) n->job_id = job;
+        } else if (job_id(c) > NODE_JOB_IDLE && job_id(c) <= NODE_JOB_MESH) n->job_id = job_id(c);
         k = NL_OK;
     }
     else if (!strcmp(tag, "ER")) { copy(n->last_er, sizeof(n->last_er), rest(p)); k = NL_ER; }
     else if (!strcmp(tag, "JOB")) {                 /* JOB <name> done: the radio job ended */
-        if (strstr(p, "done")) n->job_id = NODE_JOB_IDLE;
+        char name[12], verb[8];
+        if (word(&p, name, sizeof(name)) && word(&p, verb, sizeof(verb)) &&
+            !strcmp(verb, "done") && job_id(name) == n->job_id) n->job_id = NODE_JOB_IDLE;
         k = NL_JOB;
     }
     else if (!strcmp(tag, "WF")) k = parse_wf(n, line, pos, ev);
@@ -614,10 +988,20 @@ int node_line(node_t *n, const char *line, uint32_t now, const node_pos_t *pos, 
     else if (!strcmp(tag, "WS")) { parse_ws(n, line); k = NL_WS; }
     else if (!strcmp(tag, "SV")) { parse_sv(n, line); k = NL_SV; }
     else if (!strcmp(tag, "SP")) { parse_sp(n, line); k = NL_SP; }
-    else if (!strcmp(tag, "XT")) k = parse_xt(n, line) ? NL_XT : NL_BAD;
+    else if (!strcmp(tag, "XT")) {
+        k = parse_xt(n, line) ? NL_XT : NL_BAD;
+        const uint32_t hz = n->xt[n->xt_head].abs_hz;
+        if (k == NL_XT && hz >= 433820000u && hz <= 434020000u)
+            history_hit(&n->activity_433, now, now);
+    }
+    else if (!strcmp(tag, "WA")) k = parse_wa(n, p, now, ev);
+    else if (!strcmp(tag, "PG")) k = parse_pg(n, p, now);
+    else if (!strcmp(tag, "EM")) k = parse_em(n, p, now);
+    else if (!strcmp(tag, "SG")) k = parse_sg(n, p, now);
     else if (!strcmp(tag, "FB")) { parse_fb(n, line); k = NL_FB; }
     if (k == NL_BAD) n->bad++;
-    if (k != NL_FB && k != NL_SV && k != NL_WS && k != NL_WF && k != NL_BL && k != NL_XT && k != NL_SP)
+    if (k != NL_FB && k != NL_SV && k != NL_WS && k != NL_WF && k != NL_BL &&
+        k != NL_XT && k != NL_SP && k != NL_PG && k != NL_EM)
         log_line(n, line, k, now);
     return ev->kind = k;
 }

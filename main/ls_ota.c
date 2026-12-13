@@ -116,9 +116,6 @@ static const char *TAG = "ota";
 #define BOARD_NAME    "T-Display-P4"
 #endif
 #define DEFAULT_URL   "https://" LS_OTA_HOST_PRIMARY OTA_DIR "stable.txt"
-/* Development builds keep the board on the dev channel: saved, so a trip to
-   the public stable build (which has no channel picker) can come back here
-   from stable's own UPDATE page. */
 #define DEV_URL       "https://" LS_OTA_HOST_PRIMARY OTA_DIR "dev.txt"
 /* The default until 2026-10: a board that saved it keeps the default, not the URL. */
 #define OLD_DEFAULT_URL "https://" LS_OTA_HOST_FALLBACK OTA_DIR "stable.txt"
@@ -149,11 +146,10 @@ static char             s_reason[48];
 static ls_ota_manifest_t s_man;            /* from the last good check */
 static ls_ota_verdict_t s_verdict;
 static bool             s_nothing;         /* the last check found no manifest on the server */
-static char             s_url[200] = DEV_URL;
+static char             s_url[200] = DEFAULT_URL;
 /* CHANNEL on the UPDATE page: the next check and install read the public
    stable channel once, and may go to an older build. The saved URL stays. */
 static volatile bool    s_stable_once;
-static esp_err_t url_save(void *ctx);
 static char             s_failed[32];      /* the build that last rolled back, or "" */
 static unsigned         s_stack_left;      /* the last job's unused stack, for sizing */
 static volatile bool    s_bg;              /* a background check is running: silent, state untouched */
@@ -189,19 +185,17 @@ static void fail(const char *why)
 
 /* ---------------------------------------------------------------- the URL */
 
-static esp_err_t url_load(void *ctx)
+enum { STABLE_MOVE_PENDING = 1, STABLE_MOVE_DONE };
+#define STABLE_MOVE_KEY "stable351"
+
+static bool url_load(void)
 {
-    (void)ctx;
     nvs_handle_t h;
+    if (nvs_open("ls_ota", NVS_READWRITE, &h) != ESP_OK) return false;
     char buf[sizeof(s_url)];
     size_t n = sizeof(buf);
-    if (nvs_open("ls_ota", NVS_READONLY, &h) != ESP_OK) {
-        url_save((void *)DEV_URL);          /* first boot of a dev build: keep it on dev */
-        return ESP_OK;
-    }
-    bool saved = false;
-    if (nvs_get_str(h, "url", buf, &n) == ESP_OK && !strncmp(buf, "https://", 8)) {
-        saved = true;
+    const bool saved = nvs_get_str(h, "url", buf, &n) == ESP_OK && !strncmp(buf, "https://", 8);
+    if (saved) {
         char moved[sizeof(s_url)];
         if (ls_ota_url_to_edition(buf, OTA_DIR, moved, sizeof(moved)))
             snprintf(buf, sizeof(buf), "%s", moved);
@@ -209,9 +203,23 @@ static esp_err_t url_load(void *ctx)
     }
     n = sizeof(s_announced);
     if (nvs_get_str(h, "seen", s_announced, &n) != ESP_OK) s_announced[0] = 0;
+
+    uint8_t state = 0;
+    esp_err_t e = nvs_get_u8(h, STABLE_MOVE_KEY, &state);
+    const char *stable = ls_ota_stable_migration(saved ? buf : NULL, state == STABLE_MOVE_DONE, DEFAULT_URL);
+    bool moved = false;
+    if ((e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND)
+            && (stable || (state == STABLE_MOVE_PENDING && saved && !strcmp(buf, DEFAULT_URL)))) {
+        /* A reboot between the URL and flag writes can finish the move. */
+        e = nvs_set_u8(h, STABLE_MOVE_KEY, STABLE_MOVE_PENDING);
+        if (e == ESP_OK && stable) e = nvs_set_str(h, "url", stable);
+        if (e == ESP_OK) e = nvs_set_u8(h, STABLE_MOVE_KEY, STABLE_MOVE_DONE);
+        if (e == ESP_OK) e = nvs_commit(h);
+        moved = e == ESP_OK;
+        if (moved) snprintf(s_url, sizeof(s_url), "%s", DEFAULT_URL);
+    }
     nvs_close(h);
-    if (!saved) url_save((void *)DEV_URL);
-    return ESP_OK;
+    return moved;
 }
 
 /* The build last raised as a pop-up, so a reboot does not raise it again. */
@@ -268,8 +276,12 @@ static esp_err_t url_save(void *ctx)
     nvs_handle_t h;
     esp_err_t e = nvs_open("ls_ota", NVS_READWRITE, &h);
     if (e != ESP_OK) return e;
-    e = u ? nvs_set_str(h, "url", u) : nvs_erase_key(h, "url");
-    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    /* An explicit channel choice on this firmware supersedes the boot move. */
+    e = nvs_set_u8(h, STABLE_MOVE_KEY, STABLE_MOVE_DONE);
+    if (e == ESP_OK) {
+        e = u ? nvs_set_str(h, "url", u) : nvs_erase_key(h, "url");
+        if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
+    }
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
     return e;
@@ -948,14 +960,15 @@ static void valid_timer(void *arg)
 
 static esp_err_t boot_state(void *ctx)
 {
-    url_load(NULL);
+    const bool moved = url_load();
     notes_take();
     esp_ota_img_states_t st;
     const esp_partition_t *run = esp_ota_get_running_partition();
     *(bool *)ctx = run && esp_ota_get_state_partition(run, &st) == ESP_OK
                    && st == ESP_OTA_IMG_PENDING_VERIFY;
-    if (*(bool *)ctx && !s_note_pending && LS_BUILD_NOTES[0]) {
-        snprintf(s_note, sizeof(s_note), "%s", LS_BUILD_NOTES);
+    if (moved || (*(bool *)ctx && !s_note_pending && LS_BUILD_NOTES[0])) {
+        snprintf(s_note, sizeof(s_note), "%s",
+                 moved ? "Now on stable. To go back, run ota url dev in the USB console." : LS_BUILD_NOTES);
         s_note_title = "UPDATED";
         __atomic_store_n(&s_note_pending, true, __ATOMIC_RELEASE);
     }
@@ -1189,16 +1202,17 @@ static int ota_cmd(int argc, char **argv)
                 LS_FPUTS(msg_ls_ota_ota_busy_change_the, "ota: busy; change the manifest when the job is done\n", stdout);
                 return 1;
             }
-            const bool def = !strcmp(argv[2], "default") || !strcmp(argv[2], OLD_DEFAULT_URL);
-            if (!def && strncmp(argv[2], "https://", 8)) {
+            const char *url = !strcmp(argv[2], "dev") ? DEV_URL : argv[2];
+            const bool def = !strcmp(url, "default") || !strcmp(url, OLD_DEFAULT_URL);
+            if (!def && strncmp(url, "https://", 8)) {
                 printf("ota: the manifest must be on https\n");
                 return 1;
             }
-            if (ls_nvs_run(url_save, def ? NULL : argv[2], 3072) != ESP_OK) {
+            if (ls_nvs_run(url_save, def ? NULL : (void *)url, 3072) != ESP_OK) {
                 printf("ota: could not save\n");
                 return 1;
             }
-            snprintf(s_url, sizeof(s_url), "%s", def ? DEFAULT_URL : argv[2]);
+            snprintf(s_url, sizeof(s_url), "%s", def ? DEFAULT_URL : url);
             s_stable_once = false;
             s_state = LS_OTA_ST_IDLE;
         }
@@ -1266,8 +1280,8 @@ void ls_ota_console_register(void)
     static const esp_console_cmd_t c = {
         .command = "ota",
         .help = LS_TXT(con_ls_ota_ota_help, "Updates over WiFi: 'ota' states, 'ota check', 'ota install [force]', "
-                "'ota restart', 'ota url [URL|default]', 'ota valid'"),
-        .hint = LS_TXT(con_ls_ota_ota_hint, "[check|install [force]|restart|url [URL|default]|valid]"),
+                "'ota restart', 'ota url [URL|default|dev]', 'ota valid'"),
+        .hint = LS_TXT(con_ls_ota_ota_hint, "[check|install [force]|restart|url [URL|default|dev]|valid]"),
         .func = ota_cmd,
         .argtable = NULL,
     };

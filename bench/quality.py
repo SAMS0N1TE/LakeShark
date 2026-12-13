@@ -918,7 +918,9 @@ class ReleaseSurfaceTests(unittest.TestCase):
                 if target is None:
                     continue
                 with self.subTest(document=path.name, link=link):
-                    self.assertTrue((path.parent / target).is_file())
+                    destination = path.parent / target
+                    self.assertTrue(destination.is_file() or
+                                    (destination / 'CMakeLists.txt').is_file())
 
     def test_document_links_distinguish_uri_schemes_from_local_paths(self):
         for link in ('mailto:maintainer@example.com', 'tel:+15555550123',

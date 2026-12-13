@@ -23,6 +23,18 @@
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; }
   canvas { display: block; touch-action: none; image-rendering: pixelated; }
+  #trackpad { position: absolute; inset: 8px; display: grid; place-content: center; gap: 6px;
+    text-align: center; background: #10131a; border: 1px solid var(--hot); touch-action: none; }
+  #trackpad[hidden], #padkeys[hidden], #bar[hidden] { display: none; }
+  #trackpad strong { color: var(--hot); }
+  #trackpad span { color: var(--ink); }
+  #padkeys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; }
+  #padkeys button, #padmode { min-height: 50px; padding: 6px; border: 1px solid var(--line);
+    background: #10131a; color: var(--ink); font: inherit; touch-action: manipulation; }
+  #padkeys button[aria-pressed="true"], #padmode[aria-pressed="true"] {
+    background: var(--hot); color: #000; }
+  #padmode { width: calc(100% - 16px); margin: 0 8px 8px; }
+  #padmode[hidden] { display: none; }
   #bar { display: flex; gap: 4px; padding: 4px; border-top: 1px solid var(--line); }
   #bar button { flex: 1; min-width: 0; height: 40px; background: #0d0f12; color: var(--ink); border: 1px solid var(--line);
     border-radius: 6px; font: inherit; font-size: 14px; touch-action: manipulation; padding: 0; }
@@ -63,6 +75,11 @@
 <body>
 <div id="stage">
   <canvas id="screen"></canvas>
+  <div id="trackpad" hidden>
+    <strong>+-- TRACKPAD --+</strong>
+    <span>Slide to move · Tap to click</span>
+    <span>Slide two fingers to scroll</span>
+  </div>
   <div id="note">
     <h1>LAKESHARK</h1>
     <p id="say">Connecting to the board...</p>
@@ -75,6 +92,13 @@
   </div>
   <aside id="panel" hidden aria-label="Board settings"></aside>
 </div>
+<div id="padkeys" hidden>
+  <button id="padright">RIGHT CLICK</button>
+  <button id="padhold" aria-pressed="false">HOLD TO DRAG</button>
+  <button id="padkeyboard">KEYBOARD</button>
+  <button id="padescape">ESC</button>
+</div>
+<button id="padmode" aria-pressed="false" hidden>TRACKPAD</button>
 <div id="bar">
   <button data-key="Escape" aria-label="Escape">ESC</button>
   <button data-key="ArrowLeft" aria-label="Left">&#9664;</button>

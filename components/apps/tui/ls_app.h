@@ -135,6 +135,16 @@ int  ls_app_count(void);
 const ls_app_t *ls_app_at(int index);
 const ls_app_t *ls_app_by_id(const char *id);
 
+/* Legacy IDs resolve to their registered app. Launch by ID to open the
+   corresponding page, or request it before a desk/deferred launch. */
+const char *ls_app_canonical_id(const char *id);
+bool ls_app_open_id(const char *id);
+void ls_app_request_alias(const char *id);
+typedef enum { LS_APP_PAGE_KEPT = 1, LS_APP_PAGE_BOOT_LOG, LS_APP_PAGE_RECEIVE } ls_app_page_t;
+bool ls_app_take_page(ls_app_page_t page);
+/* NULL query returns the legacy ID for layouts saved on older firmware. */
+const char *ls_app_search_alias(const ls_app_t *app, const char *query);
+
 /* Directory order: MAIN first in registration order, then EXTRA, then USER.
    `out` receives indices into ls_app_at(). Returns how many were written. */
 int  ls_app_list(ls_app_cat_t cat, const ls_app_t **out, int cap);

@@ -6,7 +6,7 @@
    A round robin over a small plan, each session held for the dwell time: an
    OOK session samples the on/off waveform several times a pulse, an FSK
    session samples mark and space four times a chip, and the ERT session
-   reads the meters' Manchester chips at their own rate. Every device heard
+   slices Manchester chips from I/Q while hopping across the meter band. Every device heard
    goes in a table, newest first, with the ID it carries (rtl_433 shows the
    same), its readings, the level it came in at, how often and how long ago.
    A burst that keyed the receiver and decoded as nothing is counted against
@@ -95,7 +95,7 @@ static const plan_t PLAN[] = {
     { "915f", "915 FSK", "Ambient/Ecowitt WH31, WH24/65", BAND_915, LR433_IN_FSK,
       915000000u, LR433_P_FSK_WX },
     { "ert", "ERT", "Itron meters: SCM, SCM+, IDM", BAND_ERT, LR433_IN_ERT,
-      912600000u, 32768, 2222222, 0, 0x2999, 14, 0x2665, 14, 252 },
+      912600000u, 0, 0, 0, 0, 0, 0, 0, 0 },
     { "433p", "433 PKT", "FSK packets: CC1101, RFM69, Si443x", BAND_433, KIND_IQ,
       433920000u, 0, 0, 0, 0, 0, 0, 0, 0 },
     { "915p", "915 PKT", "FSK packets: CC1101, RFM69, Si443x", BAND_915, KIND_IQ,
@@ -128,6 +128,7 @@ static volatile int s_dwell_s = 10;
 static volatile int s_agc;
 /* Every session tunes this far off its catalogue frequency. */
 static volatile int32_t s_offset_hz;
+static volatile bool s_ert_fixed;
 #define OFFSET_MAX_KHZ 2000
 
 static uint32_t tuned_hz(const plan_t *p) { return (uint32_t)((int64_t)p->freq_hz + s_offset_hz); }
@@ -169,6 +170,7 @@ typedef struct {
 /* What the readout shows, written by the worker under s_lock. */
 typedef struct {
     int cur;                       /* the plan entry running, -1 none       */
+    uint32_t ert_hz, ert_dwells;
     int64_t since_us;              /* when it began                         */
     bool on[N_PLAN];               /* in the running plan                   */
     bool refused[N_PLAN];          /* the chip would not start it last time */
@@ -306,7 +308,7 @@ static void take_packet(int i, const fsk_pkt_t *pk, float rssi, int64_t now)
         heard_t *d = &s_view.devs[k];
         if (d->used && d->proto == PROTO_PACKET && !strcmp(d->id, m.id))
             snprintf(d->packet, sizeof(d->packet), "%lu %s", (unsigned long)(pk->baud_std ? pk->baud_std : pk->baud),
-                     pk->crc_kind == FSK_CRC_NONE ? "noCRC" : "CRC ok");
+                     pk->crc_kind == FSK_CRC_NONE ? "-" : "CRC");
     }
     portEXIT_CRITICAL(&s_lock);
 }
@@ -328,7 +330,10 @@ static void take_nothing(int i, float rssi, int64_t now)
    the quietest millisecond of its first 20, keeps 10 ms before it, and
    stops 30 ms after the burst ends or when the buffer is full. */
 static EXT_RAM_BSS_ATTR int16_t s_iq_ring[2 * IQ_PRE];
-static atomic_bool s_iq_full;
+static atomic_bool s_iq_full, s_ert_retuning;
+static unsigned s_ert_channel, s_ert_skip;
+static uint32_t s_ert_hz;
+enum { ERT_CHANNELS = 101, ERT_DWELL_PAIRS = IQ_RATE * 70 / 1000, ERT_SETTLE_PAIRS = IQ_RATE / 1000 };
 static size_t s_iq_used, s_ring_at, s_ring_n;
 static unsigned s_warm, s_rise, s_quiet;
 static double s_floor, s_power;
@@ -387,6 +392,38 @@ static void iq_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
     }
 }
 
+/* Each dwell is contiguous. The stream sends a discontinuity before its
+   next channel. A completed buffer belongs to the experiment worker. */
+static void ert_consume(void *ctx, const uint8_t *data, size_t bytes, bool spare)
+{
+    (void)ctx; (void)spare;
+    if (!data) {
+        if (atomic_load(&s_ert_retuning) || !atomic_load(&s_iq_full)) {
+            s_iq_used = 0;
+            s_ert_skip = ERT_SETTLE_PAIRS;
+            atomic_store(&s_iq_full, false);
+            atomic_store(&s_ert_retuning, false);
+        }
+        return;
+    }
+    if (atomic_load(&s_iq_full)) return;
+    size_t pairs = bytes / 4;
+    const size_t skip = pairs < s_ert_skip ? pairs : s_ert_skip;
+    data += skip * 4;
+    pairs -= skip;
+    s_ert_skip -= skip;
+    if (pairs > ERT_DWELL_PAIRS - s_iq_used) pairs = ERT_DWELL_PAIRS - s_iq_used;
+    memcpy(s_iq + 2 * s_iq_used, data, pairs * 4);
+    s_iq_used += pairs;
+    if (s_iq_used == ERT_DWELL_PAIRS) atomic_store(&s_iq_full, true);
+}
+
+static uint32_t ert_hz(const plan_t *p)
+{
+    if (s_ert_fixed) return tuned_hz(p);
+    return (uint32_t)(910000000 + (int32_t)s_ert_channel * 100000 + s_offset_hz);
+}
+
 static esp_err_t iq_begin(const plan_t *p)
 {
     if (!s_held) {
@@ -396,17 +433,26 @@ static esp_err_t iq_begin(const plan_t *p)
         s_held = true;
     }
     iq_reset();
-    const esp_err_t err = lr_wf_start_consumer(tuned_hz(p), iq_consume, NULL);
+    const bool ert = p->kind == LR433_IN_ERT;
+    uint32_t hz = tuned_hz(p);
+    if (ert) {
+        atomic_store(&s_ert_retuning, false);
+        s_ert_skip = ERT_SETTLE_PAIRS;
+        hz = s_ert_hz = ert_hz(p);
+        portENTER_CRITICAL(&s_lock);
+        s_view.ert_hz = hz;
+        portEXIT_CRITICAL(&s_lock);
+    }
+    const esp_err_t err = lr_wf_start_consumer(hz, ert ? ert_consume : iq_consume, NULL);
     s_iq_on = err == ESP_OK;
     if (!s_iq_on) { ls_mesh_radio_hold(false); s_held = false; }
     return err;
 }
 
-static void iq_end(void)
+static void iq_end(bool ert)
 {
     if (s_iq_on) {
-        lr_wf_stats st;
-        lr_wf_stop_stats(&st);
+        lr_wf_stop_if(ert ? ert_consume : iq_consume, NULL);
         s_iq_on = false;
     }
     if (s_held) { ls_mesh_radio_hold(false); s_held = false; }
@@ -430,10 +476,52 @@ static void iq_poll(int i, int64_t now)
     iq_reset();
     s_iq_on = lr_wf_start_consumer(tuned_hz(&PLAN[i]), iq_consume, NULL) == ESP_OK;
 }
+typedef struct {
+    int plan;
+    int64_t now;
+} ert_hit_t;
+
+static void ert_heard(void *arg, const lr433_msg_t *msg)
+{
+    const ert_hit_t *h = arg;
+    const rec_ism_msg_t pub = { .m = *msg, .hz = s_ert_hz, .rssi = NAN, .source = REC_SOURCE_SX1262 };
+    rec_ism_publish(&pub, h->now);
+    portENTER_CRITICAL(&s_lock);
+    s_view.caps[h->plan]++;
+    s_view.decoded[h->plan]++;
+    note_msg(&s_view, msg, NAN, h->plan, h->now);
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static bool ert_poll(int i, int64_t now)
+{
+    lr_wf_stats st;
+    lr_wf_get_stats(&st);
+    if (st.done) return false;
+    if (atomic_load(&s_ert_retuning) || !atomic_load(&s_iq_full)) return true;
+
+    ert_hit_t hit = { .plan = i, .now = now };
+    meter_iq_decode((const uint8_t *)s_iq, s_iq_used, IQ_RATE, ert_heard, &hit);
+    s_ert_channel = (s_ert_channel + 37) % ERT_CHANNELS;
+    const uint32_t hz = ert_hz(&PLAN[i]);
+    portENTER_CRITICAL(&s_lock);
+    s_view.ert_dwells++;
+    s_view.ert_hz = hz;
+    portEXIT_CRITICAL(&s_lock);
+    if (hz == s_ert_hz) {
+        s_iq_used = 0;
+        atomic_store(&s_iq_full, false);
+        return true;
+    }
+    s_ert_hz = hz;
+    atomic_store(&s_ert_retuning, true);
+    return lr_wf_retune(hz) == ESP_OK;
+}
 #else
 static esp_err_t iq_begin(const plan_t *p) { (void)p; return ESP_ERR_NOT_SUPPORTED; }
-static void iq_end(void) {}
+static void iq_end(bool ert) { (void)ert; }
 static void iq_poll(int i, int64_t now) { (void)i; (void)now; }
+static bool ert_poll(int i, int64_t now) { (void)i; (void)now; return false; }
 #endif
 
 /* ------------------------------------------------------------- sessions -- */
@@ -441,7 +529,7 @@ static void iq_poll(int i, int64_t now) { (void)i; (void)now; }
 static esp_err_t session_begin(int i)
 {
     const plan_t *p = &PLAN[i];
-    if (p->kind == KIND_IQ) return iq_begin(p);
+    if (p->kind == KIND_IQ || p->kind == LR433_IN_ERT) return iq_begin(p);
     if (p->kind == LR433_IN_FSK) {
         const ls_fsk_cfg_t cfg = {
             .freq_hz = tuned_hz(p),
@@ -471,7 +559,7 @@ static esp_err_t session_begin(int i)
 static void session_end(int i)
 {
     if (i < 0) return;
-    if (PLAN[i].kind == KIND_IQ) iq_end();
+    if (PLAN[i].kind == KIND_IQ || PLAN[i].kind == LR433_IN_ERT) iq_end(PLAN[i].kind == LR433_IN_ERT);
     else if (PLAN[i].kind == LR433_IN_FSK) ls_lora_fsk_end();
     else ls_lora_ook_end();
 }
@@ -513,14 +601,15 @@ static bool lr433_start(char *why, size_t n)
     const int sel = s_sel;
     s_n_on = 0;
     for (int i = 0; i < N_PLAN; i++) {
-        const bool can = PLAN[i].kind == KIND_IQ      ? iq_capable(caps)
+        const bool can = PLAN[i].kind == KIND_IQ || PLAN[i].kind == LR433_IN_ERT ? iq_capable(caps)
                        : PLAN[i].kind == LR433_IN_FSK ? (caps & LS_LORA_CAP_FSK) != 0
                                                       : (caps & LS_LORA_CAP_MODES_RX) != 0;
         s_on[i] = can && sel_has(sel, &PLAN[i]);
         if (s_on[i]) s_n_on++;
     }
     if (!s_n_on) {
-        LS_SNPRINTF(t_exp_lr433_this_chip_has_no, why, n, "This chip has no OOK or FSK receiver for %s", SEL_NAMES[sel]);
+        if (sel == SEL_ERT) snprintf(why, n, "ERT needs the LR2021 I/Q receiver");
+        else LS_SNPRINTF(t_exp_lr433_this_chip_has_no, why, n, "This chip has no OOK or FSK receiver for %s", SEL_NAMES[sel]);
         return false;
     }
     portENTER_CRITICAL(&s_lock);
@@ -559,7 +648,21 @@ static void lr433_poll(void)
         return;
     }
     float rssi = NAN;
-    if (PLAN[s_cur].kind == KIND_IQ) {
+    if (PLAN[s_cur].kind == LR433_IN_ERT) {
+        if (!ert_poll(s_cur, now)) {
+            session_end(s_cur);
+            if (s_n_on > 1) advance(s_cur, now);
+            else {
+                s_cur = -1;
+                s_retry_at = now + RETRY_US;
+                portENTER_CRITICAL(&s_lock);
+                s_view.cur = -1;
+                snprintf(s_view.fail, sizeof(s_view.fail), "ERT I/Q ended; retrying");
+                portEXIT_CRITICAL(&s_lock);
+            }
+            return;
+        }
+    } else if (PLAN[s_cur].kind == KIND_IQ) {
         iq_poll(s_cur, now);
     } else {
         const int n = PLAN[s_cur].kind == LR433_IN_FSK ? ls_lora_fsk_poll(s_buf, sizeof(s_buf), &rssi)
@@ -602,7 +705,11 @@ static void fmt_reading(char *out, size_t n, const heard_t *d, bool metric)
 {
     char t[12];
     out[0] = 0;
-    if (d->proto == PROTO_PACKET) { snprintf(out, n, "%s", d->packet); return; }
+    if (d->proto == PROTO_PACKET) {
+        if (isnan(d->rssi)) snprintf(out, n, "%s", d->packet);
+        else snprintf(out, n, "%s %.0fdB", d->packet, (double)d->rssi);
+        return;
+    }
     switch (lr433_proto_class(d->proto)) {
     case LR433_TPMS: {
         lr433_msg_t key = { .proto = d->proto, .channel = d->channel };
@@ -654,7 +761,7 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
     int cur;
     int64_t since;
     bool on[N_PLAN], refused[N_PLAN];
-    uint32_t caps = 0, decoded = 0;
+    uint32_t caps = 0, decoded = 0, ert_hz, ert_dwells;
     unk_t unk[N_PLAN];
     char fail[48];
     uint8_t order[MAX_DEVS];
@@ -662,6 +769,8 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
     portENTER_CRITICAL(&s_lock);
     cur = s_view.cur;
     since = s_view.since_us;
+    ert_hz = s_view.ert_hz;
+    ert_dwells = s_view.ert_dwells;
     for (int i = 0; i < N_PLAN; i++) {
         on[i] = s_view.on[i];
         refused[i] = s_view.refused[i];
@@ -697,12 +806,16 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
                 const int64_t rem = since + (int64_t)s_dwell_s * 1000000 - now;
                 snprintf(left, sizeof(left), " %lds", (long)(rem > 0 ? (rem + 999999) / 1000000 : 0));
             }
-            LS_SNPRINTF(t_exp_lr433_now_8s_4f_mhz, out[n++], LS_EXP_LINE, "NOW  %-8s %.4f MHz%s", PLAN[cur].name, tuned_hz(&PLAN[cur]) / 1e6, left);
+            LS_SNPRINTF(t_exp_lr433_now_8s_4f_mhz, out[n++], LS_EXP_LINE, "NOW  %-8s %.4f MHz%s", PLAN[cur].name, (PLAN[cur].kind == LR433_IN_ERT ? ert_hz : tuned_hz(&PLAN[cur])) / 1e6, left);
         } else {
             snprintf(out[n++], LS_EXP_LINE, "NOW  -- %.40s", fail[0] ? fail : "not listening");
         }
     }
-    if (n < max && cur >= 0) snprintf(out[n++], LS_EXP_LINE, "     %s", PLAN[cur].what);
+    if (n < max && cur >= 0) {
+        if (PLAN[cur].kind == LR433_IN_ERT)
+            snprintf(out[n++], LS_EXP_LINE, "     %lu ERT I/Q dwells", (unsigned long)ert_dwells);
+        else snprintf(out[n++], LS_EXP_LINE, "     %s", PLAN[cur].what);
+    }
     if (n < max) {
         char line[LS_EXP_LINE] = "PLAN";
         for (int i = 0; i < N_PLAN; i++) {
@@ -722,7 +835,7 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
     int nunk = 0;
     for (int i = 0; i < N_PLAN; i++) if (unk[i].bursts) nunk++;
     const int unk_lines = nunk ? nunk + 1 : 0;
-    const bool tpms_note = ndev == 0;
+    const bool tpms_note = ndev == 0 && s_sel != SEL_ERT;
     const int tail = unk_lines + (tpms_note ? 1 : 0);
 
     if (ndev && n < max - tail)
@@ -737,9 +850,7 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
         fmt_id(id, sizeof(id), &d);
         fmt_reading(rd, sizeof(rd), &d, metric);
         fmt_ago(ago, sizeof(ago), now - d.last_us);
-        if (isnan(d.rssi)) snprintf(lvl, sizeof(lvl), "--");
-        /* a packet's level is dB over the floor (I/Q is uncalibrated) */
-        else if (d.proto == PROTO_PACKET) snprintf(lvl, sizeof(lvl), "+%.0f", (double)d.rssi);
+        if (isnan(d.rssi) || d.proto == PROTO_PACKET) snprintf(lvl, sizeof(lvl), "--");
         else snprintf(lvl, sizeof(lvl), "%.0f", (double)d.rssi);
         LS_SNPRINTF(t_exp_lr433_9_9s_9_9s, out[n++], LS_EXP_LINE, "%-9.9s %-9.9s %-15.15s %4.4s %3lu %3.3s",
                  d.proto == PROTO_PACKET ? "FSK-PKT" : lr433_proto_label(d.proto),
@@ -754,8 +865,9 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
         else snprintf(last, sizeof(last), "%.0f", (double)unk[i].last);
         if (isnan(unk[i].max)) snprintf(top, sizeof(top), "--");
         else snprintf(top, sizeof(top), "%.0f", (double)unk[i].max);
-        LS_SNPRINTF(t_exp_lr433_8_8s_5lu_last, out[n++], LS_EXP_LINE, "%-8.8s %5lu  last %4.4s max %4.4s dBm %4.4s", PLAN[i].name,
-                 (unsigned long)(unk[i].bursts > 99999 ? 99999 : unk[i].bursts), last, top, ago);
+        snprintf(out[n++], LS_EXP_LINE, "%-8.8s %5lu  last %4.4s max %4.4s %s %4.4s", PLAN[i].name,
+                 (unsigned long)(unk[i].bursts > 99999 ? 99999 : unk[i].bursts), last, top,
+                 PLAN[i].kind == KIND_IQ ? "dB" : "dBm", ago);
     }
     if (tpms_note && n < max)
         LS_SNPUTS(t_exp_lr433_tpms_send_about_once, out[n++], LS_EXP_LINE, "TPMS send about once a minute while driving");
@@ -787,7 +899,7 @@ static bool lr433_configure(int argc, char **argv, char *why, size_t n)
         for (int i = 0; ok && i < N_PLAN && !first; i++) if (sel_has(sel, &PLAN[i])) first = &PLAN[i];
         const double off = ok && first ? mhz * 1e6 - first->freq_hz : 1e12;
         ok = ok && off >= -OFFSET_MAX_KHZ * 1000.0 && off <= OFFSET_MAX_KHZ * 1000.0;
-        offset = (int32_t)llround(off);
+        if (ok) offset = (int32_t)llround(off);
     }
     if (!ok) {
         LS_SNPRINTF(t_exp_lr433_all_315_433_915, why, n, "all|315|433|915|ert [dwell %d-%d s] [centre MHz]", DWELL_MIN, DWELL_MAX);
@@ -795,7 +907,8 @@ static bool lr433_configure(int argc, char **argv, char *why, size_t n)
     }
     s_sel = sel;
     s_dwell_s = dwell;
-    s_offset_hz = offset;
+    s_ert_fixed = sel == SEL_ERT && argc == 3;
+    s_offset_hz = argc < 3 && sel == SEL_ERT ? 0 : offset;
     return true;
 }
 
@@ -806,6 +919,7 @@ static void o_set_sel(const ls_opt_t *o, int v)
 {
     (void)o;
     s_sel = (v >= 0 && v < SEL_COUNT) ? v : SEL_ALL;
+    s_ert_fixed = false;
     if (ls_exp_running() == &exp_lr433) ls_exp_start(&exp_lr433);
 }
 
@@ -838,6 +952,7 @@ static void o_clear(const ls_opt_t *o)
     memset(s_view.unk, 0, sizeof(s_view.unk));
     memset(s_view.caps, 0, sizeof(s_view.caps));
     memset(s_view.decoded, 0, sizeof(s_view.decoded));
+    s_view.ert_dwells = 0;
     portEXIT_CRITICAL(&s_lock);
 }
 static void o_show_clear(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "devices and counts"); }

@@ -28,20 +28,20 @@ def grid(name, *args, **env):
 
 many = {"LSSIM_CARTO_DIR": str(sd)}
 
-# Landscape: the download panel sits beside the list, which shows every region.
+# Landscape: the idle maps panel sits beside the card list.
 g = grid("land", "-l")
-assert "DOWNLOADING" in g and "Coastal Maine" in g and " of 5" not in g, g
-row = next(ln for ln in g.splitlines() if "DOWNLOADING" in ln)
+assert "MAPS READY" in g and "Coastal Maine" in g and " of 5" not in g, g
+row = next(ln for ln in g.splitlines() if "MAPS READY" in ln)
 assert "ON THIS CARD" in row, row
-print("PASS landscape lists every region beside the download panel")
+print("PASS landscape lists every region beside the maps panel")
 
 # A longer list pages with PREV and NEXT taps.
 g = grid("many-land", "-l", **many)
-assert "< PREV" in g and "1-7 of 17" in g and "NEXT >" in g, g
-g = grid("many-next-land", "-l", "-x", "110:20", **many)
-assert "8-14 of 17" in g and "Place 04" in g, g
-g = grid("many-next", "-x", "45:57", **many)
-assert "of 17" in g and "Coastal Maine" in g, g
+assert "< PREV" in g and "1-5 of 17" in g and "NEXT >" in g, g
+g = grid("many-next-land", "-l", "-x", "110:16", **many)
+assert "6-10 of 17" in g and "Place 04" in g, g
+g = grid("many-next", "-x", "44:50", **many)
+assert "2-17 of 17" in g and "Coastal Maine" in g, g
 print("PASS ON THIS CARD pages by touch")
 
 # Each page's key row names its own keys; BACK on a question says what it keeps.

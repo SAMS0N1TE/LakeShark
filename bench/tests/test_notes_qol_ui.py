@@ -46,3 +46,13 @@ for land in ([], ["-l"]):
     g = grid("edit" + ("-land" if land else ""), *land, "-K", "enter", "-k", "e")
     assert "/16383 bytes" in g, g
 print("PASS the editor's size count says bytes")
+
+# The old ID and the new page key should select the same kept observations.
+for land in ([], ["-l"]):
+    env = dict(base, LSSIM_JOURNAL="3")
+    for app, keys in (("notes", ["-k", "j"]), ("journal", [])):
+        g = subprocess.check_output([exe, app, "-d", *land, *keys,
+                                     "-o", str(out / "kept.bmp")],
+                                    env=env, text=True, cwd=bench)
+        assert "Ridge trail" in g and "CSV STOPPED" in g, g
+print("PASS NOTES and the journal alias both open KEPT")

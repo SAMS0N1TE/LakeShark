@@ -3,9 +3,8 @@
    the 200 MB); LINK shows a 6-digit code big enough to read across a desk, counting down from the
    real clock; the list says which way each file went, its size, age and days left. Uploads come
    from the card through a folder picker; downloads land in /sdcard/inbox. Network: core/ls_hub.h. */
-#include "../../ls_tui_screen.h"
+#include "scr_locker.h"
 #include "../../ls_tui_ui.h"
-#include "../../ls_deskui.h"
 #include "../../ls_drag_scroll.h"
 #include "../../ls_picker.h"
 #include "../../ls_glyph.h"
@@ -40,14 +39,22 @@ EXT_RAM_BSS_ATTR static struct {
     bool pick_dir[PICK_MAX];
     int npick;
     char inbox_have[LS_LOCKER_LIST_MAX];    /* 1: already in /sdcard/inbox at that size */
-    char btn_v[2][12];
 } L;
 
 #define A(fg) TUI_ATTR((fg), TUI_BLACK)
 
-static int count(void) { return ls_locker_count(); }
+static bool s_send;
+static void (*s_options)(void);
+static int s_rows[LS_LOCKER_LIST_MAX], s_count;
 
-static bool picked(ls_locker_file_t *f) { return ls_locker_file(L.sel, f); }
+static int count(void) { return s_count; }
+
+static bool page_file(int i, ls_locker_file_t *f)
+{
+    return i >= 0 && i < s_count && ls_locker_file(s_rows[i], f) && f->from_web != s_send;
+}
+
+static bool picked(ls_locker_file_t *f) { return page_file(L.sel, f); }
 
 static bool is_lock_op(const char *w)
 {
@@ -65,7 +72,7 @@ static void size_str(char *o, size_t n, uint32_t b)
 
 static void refresh_inbox(void)
 {
-    for (int i = 0; i < count() && i < LS_LOCKER_LIST_MAX; i++) {
+    for (int i = 0; i < ls_locker_count() && i < LS_LOCKER_LIST_MAX; i++) {
         ls_locker_file_t f;
         char p[96];
         struct stat st;
@@ -76,8 +83,12 @@ static void refresh_inbox(void)
     }
 }
 
-static void enter(void)
+void ls_locker_page_enter(bool send, void (*options)(void))
 {
+    s_options = options;
+    if (s_send != send) { L.sel = L.top = 0; s_count = 0; }
+    s_send = send;
+    L.list.h = 0;
     if (L.rows < 1) L.rows = 6;
     if (!L.dir[0]) snprintf(L.dir, sizeof(L.dir), LOCKER_CARD);
     if (ls_hub_online()) ls_locker_list();
@@ -155,6 +166,8 @@ static void pick_open(void)
 
 /* -------------------------------------------------------------- more -- */
 
+static void more_open(void);
+
 static void del_done(int i)
 {
     if (i == 0) ls_locker_delete(L.del_name);
@@ -174,6 +187,7 @@ static void more_done(int i)
         if (!picked(&f)) break;
         snprintf(L.del_name, sizeof(L.del_name), "%s", f.name);
         ls_picker_open("DELETE FROM THE LOCKER?", del_done);
+        ls_picker_back(more_open);
         ls_picker_add("DELETE", f.name);
         ls_picker_add("CANCEL", "keep it");
         ls_picker_select(1);
@@ -181,10 +195,12 @@ static void more_done(int i)
     case 2: ls_locker_list(); break;
     case 3:
         ls_picker_open("UNLINK COMPUTERS?", unlink_done);
+        ls_picker_back(more_open);
         ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session");
         ls_picker_add("CANCEL", "keep them");
         ls_picker_select(1);
         break;
+    case 4: ls_locker_pair(); break;
     default: break;
     }
 }
@@ -194,29 +210,27 @@ static void more_open(void)
     ls_locker_file_t f;
     const bool have = picked(&f);
     ls_picker_open("LOCKER", more_done);
+    ls_picker_back(s_options);
     ls_picker_add("GET ALL NEW", "website files -> /sdcard/inbox");
     ls_picker_add("DELETE", have ? f.name : "pick a file first");
     ls_picker_add("REFRESH", "ask terminalbay.com again");
     ls_picker_add("UNLINK COMPUTERS", "end every website/desktop session");
+    ls_picker_add("LINK COMPUTER", "Get a pairing code");
 }
 
 /* ------------------------------------------------------------ action -- */
 
-static int buttons(ls_btn_t *b)
+void ls_locker_page_options(void) { more_open(); }
+
+static void buttons(ls_btn_t b[2])
 {
-    ls_locker_file_t f;
-    const bool have = picked(&f), ready = ls_locker_ready() == 1;
-    uint32_t left = 0;
-    char code[8];
-    const bool live = ls_locker_code(code, &left);
-    snprintf(L.btn_v[0], sizeof(L.btn_v[0]), "%lu:%02lu", (unsigned long)(left / 60), (unsigned long)(left % 60));
-    int n = 0;
-    b[n++] = (ls_btn_t){.label = "U UPLOAD", .value = "CARD", .key = 'u', .dim = !ready};
-    b[n++] = (ls_btn_t){.label = "G GET", .value = have && L.sel < LS_LOCKER_LIST_MAX && L.inbox_have[L.sel] ? "AGAIN" : "INBOX",
-                        .key = 'g', .dim = !have};
-    b[n++] = (ls_btn_t){.label = "L LINK", .value = live ? L.btn_v[0] : "CODE", .key = 'l', .on = live, .badge = ls_locker_ready() == 0};
-    b[n++] = (ls_btn_t){.label = "M MORE", .value = "...", .key = 'm'};
-    return n;
+    ls_locker_file_t file;
+    const bool have = picked(&file);
+    b[0] = s_send
+        ? (ls_btn_t){.label = "UPLOAD", .value = "CARD", .key = 'u', .dim = ls_locker_ready() != 1}
+        : (ls_btn_t){.label = "GET", .value = have && L.inbox_have[s_rows[L.sel]] ? "AGAIN" : "INBOX",
+                     .key = 'g', .dim = !have};
+    b[1] = (ls_btn_t){.label = "OPTIONS", .key = 'm', .badge = ls_locker_ready() == 0};
 }
 
 static bool act(char k)
@@ -228,7 +242,7 @@ static bool act(char k)
     case 'g': case '\r': if (have) ls_locker_get(f.name); return true;
     case 'x': more_done(1); return true;      /* asks first, as MORE > DELETE */
     case 'l': ls_locker_pair(); return true;
-    case 'm': more_open(); return true;
+    case 'm': s_options(); return true;
     case 'a': ls_locker_pull(); return true;
     case 'r': ls_locker_list(); return true;
     default: return false;
@@ -292,11 +306,6 @@ static int draw_code(tui_surface *sf, tui_rect r, const char *code, uint32_t lef
     tui_put_str(sf, in, in.x + 19, in.y, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     tui_put_str(sf, in, in.x, in.y + 1, "and type this code:", LS_ATTR_DIM);
     const int dw = 7, w = 6 * dw + 1, x0 = in.x + (in.w - w) / 2;
-    if (ls_tui_compact()) {     /* a desk window: the code on a VFD */
-        char v[8];
-        snprintf(v, sizeof(v), "%.3s %.3s", code, strlen(code) > 3 ? code + 3 : "");
-        ls_dui_vfd(sf, tui_rect_make(in.x, in.y + 2, in.w, 7), v, LS_DUI_VFD_AMBER);
-    } else
     for (int i = 0; i < 6 && code[i]; i++)
         big_digit(sf, in, x0 + i * dw + (i >= 3 ? 2 : 0), in.y + 3, code[i], ls_ink(LS_INK_STRONG, A(TUI_YELLOW | TUI_BRIGHT)));
     /* a fuse that burns down with the real seconds left */
@@ -319,7 +328,7 @@ static void draw_head(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web, i
     const tui_rect in = tui_rect_make(r.x + (art ? 21 : 0), r.y, r.w - (art ? 21 : 0), r.h);
     char t[48], a[16], b[16];
     int y = in.y;
-    tui_put_str(sf, in, in.x, y++, "FILE LOCKER", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
+    tui_put_str(sf, in, in.x, y++, s_send ? "SEND / FILE LOCKER" : "RECEIVE / FILE LOCKER", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
     tui_put_str(sf, in, in.x, y++, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     const bool on = ls_hub_online();
     const int rd = ls_locker_ready();
@@ -383,7 +392,7 @@ static void crate(tui_surface *sf, tui_rect c, int x, int y, int w, const char *
    file's crate is white. 14 rows. */
 static void draw_rack(tui_surface *sf, tui_rect r)
 {
-    const int n = count();
+    const int n = ls_locker_count();
     /* the rack's frame, ASCII like the doors above it */
     tui_put_char(sf, r, r.x, r.y, '.', LS_ATTR_DIM);
     tui_hline(sf, r, r.x + 1, r.y, r.w - 2, '-', LS_ATTR_DIM);
@@ -432,9 +441,9 @@ static void draw_rack(tui_surface *sf, tui_rect r)
                 break;
             }
             const int dl = TTL_D - (int)(f.age_s / 86400);
-            const uint8_t edge = i == L.sel ? A(TUI_WHITE | TUI_BRIGHT)
+            const uint8_t edge = L.sel < count() && i == s_rows[L.sel] ? A(TUI_WHITE | TUI_BRIGHT)
                                : f.age_s < 6 * 3600 ? A(hue | TUI_BRIGHT) : f.age_s < 3 * 86400 ? A(hue) : LS_ATTR_DIM;
-            const uint8_t face = dl <= 2 ? A(TUI_YELLOW | TUI_BRIGHT) : i == L.sel ? A(hue | TUI_BRIGHT) : A(TUI_WHITE);
+            const uint8_t face = dl <= 2 ? A(TUI_YELLOW | TUI_BRIGHT) : L.sel < count() && i == s_rows[L.sel] ? A(hue | TUI_BRIGHT) : A(TUI_WHITE);
             crate(sf, r, x, y + 1, w, lab, edge, face);
             x += w + 2;
             left--;
@@ -463,7 +472,7 @@ static void draw_days(tui_surface *sf, tui_rect r)
     char used[64] = {0};
     for (int i = 0; i < n; i++) {
         ls_locker_file_t f;
-        if (!ls_locker_file(i, &f)) continue;
+        if (!page_file(i, &f)) continue;
         const uint32_t ttl = TTL_D * 86400u;
         const int col = (int)((uint64_t)(f.age_s < ttl ? f.age_s : ttl) * (uint64_t)(tw - 1) / ttl);
         if (col >= (int)sizeof(used)) continue;
@@ -489,7 +498,7 @@ static void draw_list(tui_surface *sf, tui_rect r)
     if (L.sel >= L.top + L.rows) L.top = L.sel - L.rows + 1;
     if (L.top > n - L.rows) L.top = n - L.rows;
     if (L.top < 0) L.top = 0;
-    const bool art = !ls_tui_compact() && r.w >= 40;
+    const bool art = r.w >= 40;
     if (!n) {
         const int rd = ls_locker_ready();
         if (art && r.h >= 26) {             /* the empty rack over the word on why */
@@ -498,17 +507,18 @@ static void draw_list(tui_surface *sf, tui_rect r)
             r.h -= 15;
         }
         if (!ls_hub_online()) ls_panel_notice(sf, r, "NO WI-FI", "Connect Wi-Fi in Settings,", "then come back here.");
-        else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", "LINK shows a code to type at", LOCKER_WEB " on a computer.");
+        else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", "OPTIONS > LINK shows a code at", LOCKER_WEB " on a computer.");
         else if (rd == -2) ls_panel_notice(sf, r, "OFFICIAL BUILDS ONLY", "The locker is for official", "LakeShark builds (terminalbay.com).");
         else if (rd < 0) ls_panel_notice(sf, r, "LOCKER", "Asking terminalbay.com...", "");
-        else ls_panel_notice(sf, r, "EMPTY", "UPLOAD puts a file from the card here;", "the website and desktop can too.");
+        else if (s_send) ls_panel_notice(sf, r, "NOTHING SENT", "UPLOAD sends a file from the card.", "");
+        else ls_panel_notice(sf, r, "NOTHING RECEIVED", "Add files at " LOCKER_WEB, "then GET to save them in the inbox.");
         return;
     }
     const int rw = r.w - (n > L.rows ? 2 : 0);
     for (int k = 0; k < L.rows && L.top + k < n; k++) {
         const int i = L.top + k;
         ls_locker_file_t f;
-        if (!ls_locker_file(i, &f)) break;
+        if (!page_file(i, &f)) break;
         const bool on = i == L.sel;
         const int y = r.y + k * 2;
         const tui_rect row = tui_rect_make(r.x, y, rw, 1);
@@ -524,19 +534,19 @@ static void draw_list(tui_surface *sf, tui_rect r)
         const int dl = TTL_D - (int)(f.age_s / 86400);
         snprintf(t, sizeof(t), "%s  %s ago", f.from_web ? "from web" : "from board", age[0] == ' ' ? age + 1 : age);
         tui_put_str(sf, l2, r.x + 2, y + 1, t, LS_ATTR_DIM);
-        const bool have = i < LS_LOCKER_LIST_MAX && L.inbox_have[i];
+        const bool have = L.inbox_have[s_rows[i]];
         if (f.from_web || have) snprintf(t, sizeof(t), "%s", have ? "in inbox" : "NEW");
         else snprintf(t, sizeof(t), "%dd left", dl < 0 ? 0 : dl);
         tui_put_str(sf, l2, r.x + rw - (int)strlen(t), y + 1, t,
                     have ? ls_ink_hue(A(TUI_GREEN)) : f.from_web ? ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)) : LS_ATTR_FAINT);
     }
     char code[8];
-    if (r.h - n * 2 >= 7 && !ls_locker_code(code, NULL) && !(ls_tui_compact() && r.w >= 90)) {   /* room under a short list: how the other end works */
+    if (r.h - n * 2 >= 7 && !ls_locker_code(code, NULL)) {   /* room under a short list: how the other end works */
         const int y = r.y + r.h - 4;
         tui_hline(sf, r, r.x + 2, y - 1, r.w - 4, '.', LS_ATTR_FAINT);
         tui_put_str(sf, r, r.x + 2, y, "On a computer: " LOCKER_WEB, A(TUI_CYAN));
-        tui_put_str(sf, r, r.x + 2, y + 1, "LINK here, type the code there, drop files", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x + 2, y + 2, "in; GET brings them to /sdcard/inbox.", LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 2, y + 1, "OPTIONS > LINK gives you a code to type.", LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 2, y + 2, "GET saves files to /sdcard/inbox.", LS_ATTR_DIM);
     }
     /* Under a short list: the rack, then the days ruler, in what room is left. */
     const int room = r.h - n * 2 - (r.h - n * 2 >= 7 && !ls_locker_code(code, NULL) ? 6 : 1);
@@ -585,118 +595,7 @@ static const char *message(const ls_hub_status_t *st, int64_t now, char *t, size
    the other end works (or the link code on a VFD while one is live) beside
    them, the files in a white well; the hub's word in the window's status
    bar, a bar under the list while bytes move. MORE's picker is the menus. */
-#if LS_TUI_HAS_COMPACT
-enum { LC_UNLINK = 1000, LC_DELETE };
-static EXT_RAM_BSS_ATTR ls_dui_appbar_t s_dbar;
-static EXT_RAM_BSS_ATTR ls_dui_hits_t s_dhits;
-static bool s_desk;
-
-static void desk_menu(ls_dui_menu_t *m, int which)
-{
-    ls_locker_file_t f;
-    const bool have = picked(&f), ready = ls_locker_ready() == 1;
-    if (which == 0) {
-        ls_dui_menu_item(m, "Upload a card file...", "U", 'u', ready ? 0 : LS_DUI_OFF);
-        ls_dui_menu_item(m, "Get to the inbox", "G", 'g', have ? 0 : LS_DUI_OFF);
-        ls_dui_menu_item(m, "Get all new", "A", 'a', 0);
-        ls_dui_menu_rule(m);
-        ls_dui_menu_item(m, "Delete from the locker...", "X", LC_DELETE, have ? 0 : LS_DUI_OFF);
-        ls_dui_menu_rule(m);
-        ls_dui_menu_item(m, "Refresh", "R", 'r', 0);
-    } else {
-        ls_dui_menu_item(m, "Link a computer (code)", "L", 'l', 0);
-        ls_dui_menu_item(m, "Unlink every computer", NULL, LC_UNLINK, 0);
-    }
-}
-
-static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st, int64_t now, const ls_btn_t *btn, int nb,
-                      uint32_t dev, uint32_t web, int ndev, int nweb)
-{
-    (void)btn; (void)nb;
-    s_desk = true;
-    s_dhits.n = 0;
-    tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
-    static const char *const TITLES[] = {"File", "Link"};
-    ls_dui_appbar_draw(sf, tui_rect_make(area.x, area.y, area.w, 1), &s_dbar, TITLES, 2, TUI_CYAN, desk_menu);
-    char code[8], t[96], a[16], b[16];
-    uint32_t left = 0;
-    const bool linking = ls_locker_code(code, &left);
-    {
-        ls_locker_file_t f;
-        const bool have = picked(&f), ready = ls_locker_ready() == 1;
-        const tui_rect tb = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, 1);
-        char lk[24];
-        if (linking) snprintf(lk, sizeof(lk), "&Link %lu:%02lu", (unsigned long)(left / 60), (unsigned long)(left % 60));
-        else snprintf(lk, sizeof(lk), "&Link code");
-        int x = tb.x;
-        x += ls_dui_tbtn(sf, tb, x, "&Upload...", 'u', LS_DUI_B_BASE | (ready ? 0 : LS_DUI_B_OFF), &s_dhits);
-        x += ls_dui_tbtn(sf, tb, x, "&Get", 'g', LS_DUI_B_BASE | (have ? 0 : LS_DUI_B_OFF), &s_dhits);
-        x += ls_dui_tbtn(sf, tb, x, "Get &all new", 'a', LS_DUI_B_BASE, &s_dhits);
-        x += ls_dui_tsep(sf, tb, x);
-        x += ls_dui_tbtn(sf, tb, x, lk, 'l', LS_DUI_B_BASE | (linking ? LS_DUI_B_ON : 0), &s_dhits);
-        x += ls_dui_tsep(sf, tb, x);
-        x += ls_dui_tbtn(sf, tb, x, "&Refresh", 'r', LS_DUI_B_BASE, &s_dhits);
-    }
-    tui_rect body = tui_rect_make(area.x + 1, area.y + 3, area.w - 2, area.h - 4);
-    const bool wide = body.w >= 80;
-    const int hh = linking ? 12 : 6;
-    if (body.h >= 16) {
-        const int hw = wide ? body.w / 2 : body.w;
-        if (!linking || wide) {
-            const tui_rect g = ls_dui_group(sf, tui_rect_make(body.x, body.y, hw, 6), "Locker");
-            const int lw = 12;
-            const bool on = ls_hub_online();
-            const int rd = ls_locker_ready();
-            ls_dui_prop(sf, g, g.x + 1, g.y, lw, "Status", !on ? "no Wi-Fi" : rd == 1 ? "online, linked" : rd == 0 ? "online, not linked" : "online",
-                        g.w - lw - 2, ls_ink_hue(A(!on ? TUI_YELLOW : rd == 1 ? TUI_GREEN : TUI_YELLOW)));
-            size_str(a, sizeof(a), dev + web);
-            snprintf(t, sizeof(t), "%s of 200 MB", a);
-            tui_put_str(sf, g, g.x + 1 + lw - 6, g.y + 1, "Used:", ls_ink(LS_INK_TEXT, A(TUI_WHITE)));
-            ls_dui_progress(sf, g, g.x + 1 + lw, g.y + 1, g.w - lw - 2, (int)((uint64_t)(dev + web) * 1000 / QUOTA), t);
-            size_str(a, sizeof(a), dev);
-            size_str(b, sizeof(b), web);
-            snprintf(t, sizeof(t), "%d file%s, %s", ndev, ndev == 1 ? "" : "s", a);
-            ls_dui_prop(sf, g, g.x + 1, g.y + 2, lw, "From board", t, g.w - lw - 2, ls_ink(LS_INK_TEXT, A(TUI_CYAN)));
-            snprintf(t, sizeof(t), "%d file%s, %s", nweb, nweb == 1 ? "" : "s", b);
-            ls_dui_prop(sf, g, g.x + 1, g.y + 3, lw, "From web", t, g.w - lw - 2, ls_ink(LS_INK_TEXT, A(TUI_MAGENTA)));
-        }
-        if (linking) {
-            draw_code(sf, tui_rect_make(wide ? body.x + hw + 1 : body.x, body.y, wide ? body.w - hw - 1 : body.w, 12), code, left);
-        } else if (wide) {      /* how the other end works */
-            const tui_rect g = ls_dui_group(sf, tui_rect_make(body.x + hw + 1, body.y, body.w - hw - 1, 6), "On a computer");
-            tui_put_str(sf, g, g.x + 1, g.y, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
-            tui_put_str(sf, g, g.x + 1, g.y + 1, "Link here, type the code there,", ls_ink(LS_INK_TEXT, A(TUI_WHITE)));
-            tui_put_str(sf, g, g.x + 1, g.y + 2, "drop files in; Get brings them to the inbox.", ls_ink(LS_INK_TEXT, A(TUI_WHITE)));
-            tui_put_str(sf, g, g.x + 1, g.y + 3, "Files stay 14 days.", ls_ink(LS_INK_DIM, LS_ATTR_DIM));
-        }
-        const int used = linking && wide ? 12 : linking ? 12 : 6;
-        body.y += used + 0;
-        body.h -= used;
-        (void)hh;
-    }
-    float frac;
-    uint8_t at;
-    const char *m = message(st, now, t, sizeof(t), &at, &frac);
-    ls_tui_status_set(m, NULL);
-    if (frac >= 0.0f && body.h > 4) {
-        ls_dui_progress(sf, body, body.x, body.y + body.h - 1, body.w, (int)(frac * 1000.0f), NULL);
-        body.h -= 2;
-    }
-    if (body.h > 3) {
-        const tui_rect in = ls_dui_well(sf, body, "Files");
-        if (!count()) {
-            L.list = in;
-            const int rd = ls_locker_ready();
-            if (!ls_hub_online()) ls_dui_empty(sf, in, "No Wi-Fi.", "Connect Wi-Fi in Settings, then come back here.");
-            else if (rd == 0) ls_dui_empty(sf, in, "Not linked yet.", "Link shows a code to type at " LOCKER_WEB " on a computer.");
-            else if (rd == -2) ls_dui_empty(sf, in, "The locker is for official builds.", "Flash an official LakeShark build from terminalbay.com.");
-            else if (rd < 0) ls_dui_empty(sf, in, "Asking terminalbay.com...", NULL);
-            else ls_dui_empty(sf, in, "The locker is empty.", "Upload puts a file from the card here; the website and desktop can too.");
-        } else draw_list(sf, tui_rect_make(in.x + 1, in.y, in.w - 2, in.h));
-    }
-}
-#endif /* LS_TUI_HAS_COMPACT */
-static void draw(tui_surface *sf, tui_rect area)
+void ls_locker_page_draw(tui_surface *sf, tui_rect area)
 {
     ls_hub_status_t st;
     ls_hub_status(&st);
@@ -709,22 +608,16 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     uint32_t dev = 0, web = 0;
     int ndev = 0, nweb = 0;
-    for (int i = 0; i < count(); i++) {
+    s_count = 0;
+    for (int i = 0; i < ls_locker_count() && i < LS_LOCKER_LIST_MAX; i++) {
         ls_locker_file_t f;
         if (!ls_locker_file(i, &f)) continue;
         if (f.from_web) { web += f.size; nweb++; } else { dev += f.size; ndev++; }
+        if (f.from_web != s_send) s_rows[s_count++] = i;
     }
-    ls_btn_t btn[4];
-    const int nb = buttons(btn);
-#if LS_TUI_HAS_COMPACT
-    s_desk = false;
-    if (ls_tui_compact()) {
-        draw_desk(sf, area, &st, now, btn, nb, dev, web, ndev, nweb);
-        ls_dui_appbar_popup(sf, area, &s_dbar);
-        return;
-    }
-#endif
-    const int bar_h = ls_btn_raised_height(area, nb);
+    ls_btn_t btn[2];
+    buttons(btn);
+    const int bar_h = ls_tui_compact() ? 1 : 3;
     const tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
     const tui_rect msg = tui_rect_make(area.x, bar.y - 2, area.w, 2);
     const bool wide = area.w >= 96;
@@ -742,6 +635,7 @@ static void draw(tui_surface *sf, tui_rect area)
         else if (head_h < 13) { body.y = area.y + 13; body.h = msg.y - body.y; }
     }
     tui_hline(sf, area, area.x, body.y - 1 >= area.y ? body.y - 1 : area.y, area.w, '-', ls_ink(LS_INK_RULE, LS_ATTR_FAINT));
+    L.list.h = 0;
     if (body.h > 1) draw_list(sf, body);
 
     /* the hub's word on the last job, with the bytes while one runs */
@@ -752,29 +646,13 @@ static void draw(tui_surface *sf, tui_rect area)
     const char *m = message(&st, now, t, sizeof(t), &mat, &frac);
     ls_safe_line(sf, msg, msg.y, m, mat);
     if (frac >= 0.0f) ls_meter_ascii(sf, msg, msg.x + 1, msg.y + 1, msg.w - 2, frac, TUI_GREEN);
-    ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
+    ls_btn_bar_grid_slot(sf, bar, btn, 2, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
 }
 
 /* --------------------------------------------------------------- input -- */
 
-#if LS_TUI_HAS_COMPACT
-static bool desk_run(int c)
+bool ls_locker_page_key(ls_tk_t k, char ch)
 {
-    if (c == LC_UNLINK) { more_done(3); return true; }
-    if (c == LC_DELETE) { more_done(1); return true; }
-    return act((char)c);
-}
-#endif
-
-static bool key(ls_tk_t k, char ch)
-{
-#if LS_TUI_HAS_COMPACT
-    if (s_desk) {
-        const int r = ls_dui_appbar_key(&s_dbar, k, ch);
-        if (r >= 0) return desk_run(r);
-        if (r == LS_DUI_NONE) return true;
-    }
-#endif
     switch (k) {
     case LS_TK_UP:         L.sel--; break;
     case LS_TK_DOWN:       L.sel++; break;
@@ -791,21 +669,12 @@ static bool key(ls_tk_t k, char ch)
     return true;
 }
 
-static bool touch(int col, int row)
+bool ls_locker_page_touch(int col, int row)
 {
     if (ls_drag_scroll_tap_is_lift(&L.drag)) return true;
-#if LS_TUI_HAS_COMPACT
-    if (s_desk) {
-        int r = ls_dui_appbar_tap(&s_dbar, col, row);
-        if (r == LS_DUI_PASS) r = ls_dui_hits_at(&s_dhits, col, row);
-        if (r >= 0) return desk_run(r);
-        if (r == LS_DUI_NONE) return true;
-    }
-#endif
-    ls_btn_t btn[4];
-    const int nb = buttons(btn);
     const int b = ls_btn_hit(col, row);
-    if (b >= 0 && b < nb) return act(btn[b].key);
+    if (b == 0) return act(s_send ? 'u' : 'g');
+    if (b == 1) return act('m');
     if (tui_rect_contains(L.list, col, row)) {
         const int k = L.top + (row - L.list.y) / 2;
         if (k < count()) L.sel = k;
@@ -813,8 +682,3 @@ static bool touch(int col, int row)
     }
     return false;
 }
-
-const ls_tui_screen_t ls_scr_locker = {
-    .name = "LOCKER", .hint = "up/down pick  u upload  g get  x delete  l link code  a get all new  r refresh  m more",
-    .enter = enter, .draw = draw, .key = key, .touch = touch, .diff_switch = true, .wheel = true,
-};

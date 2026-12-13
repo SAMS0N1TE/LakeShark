@@ -615,8 +615,8 @@ static esp_err_t sx_fsk_begin(const ls_fsk_cfg_t *cfg)
     setup.cal_min_mhz = (uint16_t)((cfg->freq_hz / 4000000u) * 4);
     setup.cal_max_mhz = setup.cal_min_mhz + 4;
     setup.power_dbm = cfg->power_dbm;
-    s_fsk_preamble_bits = cfg->preamble_bits ? cfg->preamble_bits : 32;
-    s_fsk_sync_bits = cfg->sync_bits ? cfg->sync_bits : 32;
+    s_fsk_preamble_bits = cfg->raw_fsk_tx ? 0 : cfg->preamble_bits ? cfg->preamble_bits : 32;
+    s_fsk_sync_bits = cfg->raw_fsk_tx ? 0 : cfg->sync_bits ? cfg->sync_bits : 32;
     s_fsk_active = true;
     esp_err_t err = configure_lora(&setup);
     if (err != ESP_OK) goto fail;
@@ -636,10 +636,12 @@ static esp_err_t sx_fsk_begin(const ls_fsk_cfg_t *cfg)
         if (err != ESP_OK) goto fail;
     }
     if ((err = clear_irq(0xffff)) != ESP_OK) goto fail;
-    uint8_t rx[] = {OP_SET_RX, 0xff, 0xff, 0xff};
-    if ((err = xfer(rx, NULL, sizeof(rx))) != ESP_OK) goto fail;
+    if (!cfg->raw_fsk_tx) {
+        uint8_t rx[] = {OP_SET_RX, 0xff, 0xff, 0xff};
+        if ((err = xfer(rx, NULL, sizeof(rx))) != ESP_OK) goto fail;
+    }
     s_fsk_bytes = cfg->payload_bytes;
-    s_rx_mode = true;
+    s_rx_mode = !cfg->raw_fsk_tx;
     return ESP_OK;
 fail:
     {
@@ -1109,7 +1111,7 @@ static esp_err_t sx_cw_end(void)
     return err;
 }
 
-static esp_err_t sx_cw_begin(uint32_t hz, int dbm)
+static esp_err_t sx_cw_setup(uint32_t hz, int dbm)
 {
     if (s_fsk_active || s_scanning || s_tx_busy || s_probe_active || s_cw_active)
         return ESP_ERR_INVALID_STATE;
@@ -1126,15 +1128,41 @@ static esp_err_t sx_cw_begin(uint32_t hz, int dbm)
     esp_err_t err = configure_lora(&c);
     s_cfg_valid = false;
     s_rx_mode = s_rearm = false;
-    if (err == ESP_OK) err = cmd(OP_SET_TX_CW, NULL, 0, NULL, 0);
-    if (err != ESP_OK) {
-        s_cw_active = true;          /* so the end below restores */
-        (void)sx_cw_end();
-        return err;
-    }
     s_cw_active = true;
-    ESP_LOGI(TAG, "tone on: %.4f MHz %+d dBm", hz / 1e6, dbm);
-    return ESP_OK;
+    if (err != ESP_OK) (void)sx_cw_end();
+    return err;
+}
+
+static esp_err_t sx_cw_begin(uint32_t hz, int dbm)
+{
+    esp_err_t err = sx_cw_setup(hz, dbm);
+    if (err != ESP_OK) return err;
+    err = cmd(OP_SET_TX_CW, NULL, 0, NULL, 0);
+    if (err != ESP_OK) (void)sx_cw_end();
+    return err;
+}
+
+static esp_err_t sx_ook_edges(uint32_t hz,int dbm,const int32_t *edges,size_t count)
+{
+    esp_err_t err = sx_cw_setup(hz, dbm);
+    if (err != ESP_OK) return err;
+    const uint8_t standby = STANDBY_XOSC;
+    err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
+    int64_t until = esp_timer_get_time();
+    for (size_t i = 0; i < count && err == ESP_OK; i++) {
+        const int32_t us = edges[i];
+        if (us > 0) err = cmd(OP_SET_TX_CW, NULL, 0, NULL, 0);
+        else if (i) err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
+        until += us > 0 ? us : -(int64_t)us;
+        if (err != ESP_OK) break;
+        /* Keep scheduled edge times across SPI calls. Yield on long runs. */
+        while (until - esp_timer_get_time() > 2 * portTICK_PERIOD_MS * 1000)
+            vTaskDelay(1);
+        const int64_t left=until-esp_timer_get_time();
+        if (left>0) esp_rom_delay_us((uint32_t)left);
+    }
+    const esp_err_t stopped = sx_cw_end();
+    return err == ESP_OK ? stopped : err;
 }
 
 static void sx_stop(void)
@@ -1419,6 +1447,7 @@ const ls_lora_ops_t ls_lora_sx126x_ops = {
     .fsk_begin = sx_fsk_begin,
     .fsk_poll = sx_fsk_poll,
     .fsk_send = sx_fsk_send,
+    .ook_edges = sx_ook_edges,
     .cw_begin = sx_cw_begin,
     .cw_end = sx_cw_end,
     .fsk_receive = sx_fsk_receive,

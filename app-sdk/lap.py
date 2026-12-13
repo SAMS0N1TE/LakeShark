@@ -34,6 +34,26 @@ def group_source(directory, sources):
     if any('LAP_GROUP(' in Path(s).read_text(encoding='utf-8', errors='replace') for s in sources): return None
     return '#include "lakeshark_app.h"\nLAP_GROUP(LAP_GROUP_%s);\n' % group.upper()
 
+# The pin-map roles an app may list in app.json "pins" (firmware ls_upin.c).
+PIN_ROLES = ('i2c2.sda', 'i2c2.scl', 'uart.rx', 'uart.tx', 'spi.cs', 'spi.irq', 'spi.busy', 'spi.rst',
+             'btn1', 'btn2', 'btn3', 'btn4', 'buzzer', 'led1', 'led2', 'pwm1', 'pwm2', 'adc1', 'adc2')
+
+
+def pins_source(directory, sources):
+    """app.json's "pins" (the roles the app needs) as a LAP_PINS line to
+    compile in, unless the source already says LAP_PINS. None when nothing."""
+    meta = Path(directory) / 'app.json'
+    if not meta.is_file(): return None
+    pins = json.loads(meta.read_text(encoding='utf-8')).get('pins')
+    if not pins: return None
+    if not isinstance(pins, list) or any(p not in PIN_ROLES for p in pins):
+        raise ValueError('app.json pins: a list of ' + ', '.join(PIN_ROLES))
+    text = ' '.join(dict.fromkeys(pins))
+    if len(text) > 59: raise ValueError('app.json pins: at most 59 characters of role names')
+    if any('LAP_PINS(' in Path(s).read_text(encoding='utf-8', errors='replace') for s in sources): return None
+    return '#include "lakeshark_app.h"\nLAP_PINS("%s");\n' % text
+
+
 def supports_api(major, minor):
     current_major, current_minor = sdk_api_version(ROOT)
     return (major == 1 and 0 <= minor <= 3) or (major == current_major and 0 <= minor <= current_minor)
@@ -126,6 +146,13 @@ class Elf:
             g=d[s[4]:s[4]+8] if s[1]==1 and s[5]==8 else b''
             if g[:4]==b'LGP1' and 1<=g[4]<=len(GROUPS): group=GROUPS[g[4]-1]
         self.manifest['group']=group
+        # LAP_PINS: the pin-map roles the app needs, [] when it lists none.
+        pins=[]
+        if '.lap_pins' in self.names:
+            s=self.sections[self.names.index('.lap_pins')]
+            g=d[s[4]:s[4]+64] if s[1]==1 and s[5]==64 else b''
+            if g[:4]==b'LPN1': pins=g[4:].split(b'\0')[0].decode('ascii','replace').split()
+        self.manifest['pins']=pins
         # LAP_ICON_PX: the colour icon as 18 rows of 20 ('0'-'9', 'a'-'f' a colour, '.' clear), read as the
         # board reads it (ls_lap_icon_read); [] without one, or when a row holds anything else.
         icon_px=[]
@@ -208,13 +235,13 @@ def build(directory,output=None,log=None):
     directory=Path(directory).resolve(); cc=compiler()
     sources=project_sources(directory)
     if not sources: raise ValueError('no .c files in '+str(directory))
-    grouping=group_source(directory,sources)
+    grouping=''.join(t for t in (group_source(directory,sources),pins_source(directory,sources)) if t) or None
     sources += sorted((ROOT/'lib').glob('*.c'))
     output=Path(output) if output else directory/(directory.name+'.lap')
     output.parent.mkdir(parents=True,exist_ok=True)
     fd,temp_name=tempfile.mkstemp(prefix=output.name+'.',suffix='.build',dir=output.parent)
     os.close(fd);temporary=Path(temp_name)
-    if grouping:   # app.json's "group", compiled in as the .lap_group section
+    if grouping:   # app.json's "group" and "pins", compiled in as the .lap_group and .lap_pins sections
         fd,group_name=tempfile.mkstemp(prefix=output.name+'.group.',suffix='.c',dir=output.parent)
         with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(grouping)
         sources.append(Path(group_name))

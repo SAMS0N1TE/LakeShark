@@ -4,6 +4,7 @@
 #include "ble_hid.h"
 #include "tui/ls_rid.h"
 #include "tui/ls_drone_watch.h"
+#include "tui/ls_bearing.h"
 #include "tui/ls_sweep_app.h"
 #include "tui/ls_observation_export.h"
 #include "tui/ls_rx_plan_console.h"
@@ -3534,6 +3535,9 @@ static bool console_start(bool full)
 #endif
         { .command="rid", .help=LS_TXT(con_headless_main_rid_help, "Passive Remote ID: list | detail N | clear"), .func=ls_rid_command },
         { .command="drones", .help=LS_TXT(con_headless_main_drones_help, "Drone Watch: list | on|off | src elrs900|elrs24|hopper900|wide24|analog58|rid on|off"), .func=ls_drone_watch_command },
+#if CONFIG_LS_DEV_CONSOLE
+        { .command="brg", .help=LS_TXT(con_headless_main_brg_help, "Bearing map heading feed: brg | head DEG [S] | turn DPS [S] [FROM] | off"), .func=ls_brg_command },
+#endif
 #if CONFIG_LS_DEV_CONSOLE
         { .command="cellperf", .help=LS_TXT(con_headless_main_cellperf_help, "HackRF focused session; on/off restarts, ordinary reset returns to normal"), .func=cell_performance_command },
 #endif

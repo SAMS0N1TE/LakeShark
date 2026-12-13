@@ -17,6 +17,7 @@
 #include "ls_desk_appbar.h"
 #include "ls_compass_art.h"
 #include "ls_braille.h"
+#include "ls_bearing_view.h"
 #include "ls_i18n.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -77,6 +78,26 @@ static int s_log_n, s_log_top;
 static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_heard[HEARD_Q];
 static EXT_RAM_BSS_ATTR ls_gps_state_t s_heard_gps, s_ui_gps;
 static double s_heard_at[HEARD_Q][2];
+
+/* FIND's bearing map (ls_bearing.h): the picked link's levels filed under
+   the heading the board pointed at when each was heard. A new link starts a
+   new map. The blips are the levels filed, where they were heard. */
+#define HITS 16
+typedef struct { float deg, dbm; int64_t us; } hit_t;
+static EXT_RAM_BSS_ATTR ls_brg_map_t s_brg;
+static EXT_RAM_BSS_ATTR hit_t s_hits[HITS];
+static EXT_RAM_BSS_ATTR ls_brg_live_t s_live;
+static int s_hit_n, s_hit_next;
+static uint64_t s_brg_id;
+static int64_t s_brg_last;
+static uint16_t s_brg_seen[2];
+/* FIND's switches, kept as how each differs from its default so a zeroed
+   boot reads the defaults: the map on, north up, the bubble on, walking
+   kept out, face down holds, a shake does not. */
+enum { FO_MAP = 1, FO_UP = 2, FO_BUBBLE = 4, FO_WEIGH = 8, FO_FLIP = 16, FO_SHAKE = 32 };
+#define FO_DEFAULT (FO_MAP | FO_BUBBLE | FO_WEIGH | FO_FLIP)
+static unsigned s_find_flip;
+static bool fo(unsigned bit) { return ((FO_DEFAULT ^ s_find_flip) & bit) != 0; }
 static bool s_heard_fix[HEARD_Q];
 static volatile uint32_t s_q_head, s_q_tail;
 static bool s_q_busy;
@@ -700,36 +721,12 @@ static void cover_box(tui_surface *sf, tui_rect r, int64_t now)
     }
 }
 
-static void find_page(tui_surface *sf, tui_rect a, int64_t now)
+/* The tower: one row per 8 dB from -110, lit to the current level. */
+static void tower(tui_surface *sf, tui_rect a, const ls_drone_watch_entry_t *e, uint8_t hue, int64_t now)
 {
-    const ls_drone_watch_entry_t *e = picked();
-    ls_panel_box(sf, a, LS_TEXT(t_ls_drone_ui_find_walk_toward_the, "FIND / WALK TOWARD THE STRONGEST"), TUI_MAGENTA);
-    if (!e) {
-        put(sf, a, a.x + 2, a.y + 2, ls_tr("Nothing to find yet."), BRIGHT(TUI_GREEN));
-        put(sf, a, a.x + 2, a.y + 3, ls_tr("A link heard on WATCH shows here."), LS_ATTR_DIM);
-        return;
-    }
+    (void)now;
     char s[96], t[40];
     uint8_t tink;
-    const uint8_t hue = conf_hue(e->confidence);
-    if (e->link_rate_hz) snprintf(s, sizeof(s), "%s  %u MHz", e->channel,e->band_mhz);
-    else snprintf(s, sizeof(s), "%s  %s", label(e->source), e->channel[0] ? e->channel : "");
-    put(sf, a, a.x + 2, a.y + 1, s, BRIGHT(TUI_CYAN));
-    snprintf(s, sizeof(s), ls_tr("%s  heard %.0fs ago  %u/%u"), conf_word(e->confidence), (now - e->last_us) / 1e6,
-             (unsigned)s_pick + 1, (unsigned)s_count);
-    put(sf, a, a.x + 2, a.y + 2, s, BRIGHT(hue));
-    /* A tap anywhere here steps to the next link (touch()): say so. */
-    if (s_count > 1) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
-    if (e->link_rate_hz) {
-        snprintf(s, sizeof(s), "%u Hz  %u channels  %u/100", e->link_rate_hz,e->link_channels,e->link_score);
-        put(sf, a, a.x + 2, a.y + 4, s, BRIGHT(hue));
-        snprintf(s, sizeof(s), "%.3f MHz  %u channel hits", e->centre_hz/1e6,e->channel_hits);
-        put(sf, a, a.x + 2, a.y + 5, s, LS_ATTR_DIM);
-        snprintf(s, sizeof(s), "%u%% of intervals fit cadence", e->cadence_percent);
-        put(sf, a, a.x + 2, a.y + 6, s, LS_ATTR_DIM);
-        return;
-    }
-    /* The tower: one row per 8 dB from -110, lit to the current level. */
     const int rows = a.h - 14 > 16 ? 16 : a.h - 14;
     float v = (e->rssi_dbm + 110.0f) / 80.0f;
     if (v < 0) v = 0;
@@ -749,6 +746,95 @@ static void find_page(tui_surface *sf, tui_rect a, int64_t now)
     put(sf, a, a.x + 3, a.y + 6 + rows, t, tink);
     spark(sf, tui_rect_make(a.x + 2, a.y + 8 + rows, a.w - 4, 2), e, hue);
     put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr("Turn slowly; stronger is closer or facing it."), LS_ATTR_DIM);
+}
+
+static void brg_feed(const ls_drone_watch_entry_t *e, int64_t now)
+{
+    if (e->id != s_brg_id) {
+        s_brg_id = e->id;
+        ls_brg_clear(&s_brg);
+        ls_brg_hold(&s_brg, false);
+        s_hit_n = s_hit_next = 0;
+        s_brg_last = 0;
+    }
+    if (e->last_us == s_brg_last) return;
+    s_brg_last = e->last_us;
+    /* A level from before the board last turned belongs to another heading. */
+    if (now - e->last_us > 1500000) return;
+    if (!ls_brg_add(&s_brg, &s_live.head, s_live.motion, fo(FO_WEIGH), e->rssi_dbm, now)) return;
+    s_hits[s_hit_next] = (hit_t){ s_live.head.deg, e->rssi_dbm, now };
+    s_hit_next = (s_hit_next + 1) % HITS;
+    if (s_hit_n < HITS) s_hit_n++;
+}
+
+/* The bearing map in place of the tower: turn slowly on the spot and the
+   strongest way shows as a lobe and a line, with how sure it is; walk and
+   HOTTER / COLDER says which way the level goes. */
+static void find_map(tui_surface *sf, tui_rect a, int top, const ls_drone_watch_entry_t *e, uint8_t hue, int64_t now)
+{
+    ls_brg_live(&s_live);
+    if (ls_brg_gesture(&s_live, s_brg_seen, fo(FO_FLIP), fo(FO_SHAKE))) ls_brg_hold(&s_brg, !s_brg.frozen);
+    brg_feed(e, now);
+    ls_brg_fix_t f;
+    ls_brg_fix(&s_brg, LS_BRG_PEAK, now, 0, &f);
+    ls_compass_blip_t bl[HITS];
+    int nb = 0;
+    const float span = f.top - f.floor > 6 ? f.top - f.floor : 6;
+    for (int i = 0; i < s_hit_n; i++) {
+        const hit_t *h = &s_hits[i];
+        const float age = (float)(now - h->us) / (float)LS_BRG_AGE_US;
+        if (age >= 1 || !isfinite(h->deg)) continue;
+        bl[nb++] = (ls_compass_blip_t){ h->deg, isfinite(f.floor) ? (h->dbm - f.floor) / span : 0.5f, age };
+    }
+    const tui_rect sc = tui_rect_make(a.x + 2, top, a.w - 4, a.y + a.h - 8 - top);
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) ls_dab_art_strip(sf, sc);
+    else
+#endif
+    ls_ink_keep(sc);
+    const ls_brg_view_t v = { &s_brg, &f, &s_live.head, s_live.pitch, s_live.roll, fo(FO_BUBBLE), fo(FO_UP),
+                              s_brg.frozen, bl, nb, now };
+    ls_brg_draw(sf, sc, &v);
+    ls_dab_art_end();
+    const int y = a.y + a.h - 8;
+    ls_brg_readout(sf, a, a.x + 2, y, a.w - 4, &f, &s_live, e->calibrated ? "dBm" : "dB");
+    spark(sf, tui_rect_make(a.x + 2, y + 3, a.w - 4, 2), e, hue);
+    put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr(s_brg.frozen ? "HELD: H or face down again to go on" : "Turn slowly once round  H hold  C clear"),
+        s_brg.frozen ? BRIGHT(TUI_MAGENTA) : LS_ATTR_DIM);
+}
+
+static void find_page(tui_surface *sf, tui_rect a, int64_t now)
+{
+    const ls_drone_watch_entry_t *e = picked();
+    ls_panel_box(sf, a, LS_TEXT(t_ls_drone_ui_find_walk_toward_the, "FIND / WALK TOWARD THE STRONGEST"), TUI_MAGENTA);
+    if (!e) {
+        put(sf, a, a.x + 2, a.y + 2, ls_tr("Nothing to find yet."), BRIGHT(TUI_GREEN));
+        put(sf, a, a.x + 2, a.y + 3, ls_tr("A link heard on WATCH shows here."), LS_ATTR_DIM);
+        return;
+    }
+    char s[96];
+    const uint8_t hue = conf_hue(e->confidence);
+    if (e->link_rate_hz) snprintf(s, sizeof(s), "%s  %u MHz", e->channel,e->band_mhz);
+    else snprintf(s, sizeof(s), "%s  %s", label(e->source), e->channel[0] ? e->channel : "");
+    put(sf, a, a.x + 2, a.y + 1, s, BRIGHT(TUI_CYAN));
+    snprintf(s, sizeof(s), ls_tr("%s  heard %.0fs ago  %u/%u"), conf_word(e->confidence), (now - e->last_us) / 1e6,
+             (unsigned)s_pick + 1, (unsigned)s_count);
+    put(sf, a, a.x + 2, a.y + 2, s, BRIGHT(hue));
+    /* A tap anywhere here steps to the next link (touch()): say so. */
+    if (s_count > 1) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
+    if (e->link_rate_hz) {
+        snprintf(s, sizeof(s), "%u Hz  %u channels  %u/100", e->link_rate_hz,e->link_channels,e->link_score);
+        put(sf, a, a.x + 2, a.y + 4, s, BRIGHT(hue));
+        snprintf(s, sizeof(s), "%.3f MHz  %u channel hits", e->centre_hz/1e6,e->channel_hits);
+        put(sf, a, a.x + 2, a.y + 5, s, LS_ATTR_DIM);
+        snprintf(s, sizeof(s), "%u%% of intervals fit cadence", e->cadence_percent);
+        put(sf, a, a.x + 2, a.y + 6, s, LS_ATTR_DIM);
+        /* a link with a cadence has a level too: the map under its numbers */
+        if (fo(FO_MAP) && a.h >= 26 && a.w >= 30) find_map(sf, a, a.y + 7, e, hue, now);
+        return;
+    }
+    if (!fo(FO_MAP) || a.h < 22 || a.w < 30) { tower(sf, a, e, hue, now); return; }
+    find_map(sf, a, a.y + 3, e, hue, now);
 }
 
 static void log_page(tui_surface *sf, tui_rect a, int64_t now)
@@ -815,6 +901,7 @@ static void opt_act(const ls_opt_t *o)
 {
     if (o->arg == 102) s_page = PG_LOG;
     if (o->arg == 103) { s_page = PG_LOG; log_save(); }
+    if (o->arg == 104) { ls_brg_clear(&s_brg); ls_brg_hold(&s_brg, false); s_hit_n = s_hit_next = 0; s_page = PG_FIND; }
 }
 static void opt_show(const ls_opt_t *o, char *out, size_t n)
 {
@@ -823,12 +910,14 @@ static void opt_show(const ls_opt_t *o, char *out, size_t n)
 }
 static int opt_get(const ls_opt_t *o)
 {
+    if (o->arg >= 200) return fo(1u << (o->arg - 200));
     if (o->arg == 100) return s_background;
     if (o->arg == 101) return s_status.alerts;
     return (s_status.sources >> o->arg) & 1;
 }
 static void opt_set(const ls_opt_t *o, int v)
 {
+    if (o->arg >= 200) { if (fo(1u << (o->arg - 200)) != !!v) s_find_flip ^= 1u << (o->arg - 200); return; }
     if (o->arg == 100) {
         s_background = v;
         if (v) { (void)ls_drone_watch_enable(true); s_session_on = false; }
@@ -846,11 +935,23 @@ static const ls_opt_t SOURCES[] = {
     {.label = "5.8 ANALOG FPV", .kind = LS_OPT_TOGGLE, .arg = LS_DW_ANALOG58,  .get = opt_get, .set = opt_set},
     {.label = "REMOTE ID",      .kind = LS_OPT_TOGGLE, .arg = LS_DW_RID,       .get = opt_get, .set = opt_set},
 };
+/* FIND: the bearing map and what the motion sensor does for it. */
+static const ls_opt_t FIND_OPTS[] = {
+    {.label = "BEARING MAP",       .kind = LS_OPT_TOGGLE, .arg = 200, .get = opt_get, .set = opt_set},
+    {.label = "HEADING UP",        .kind = LS_OPT_TOGGLE, .arg = 201, .get = opt_get, .set = opt_set},
+    {.label = "LEVEL BUBBLE",      .kind = LS_OPT_TOGGLE, .arg = 202, .get = opt_get, .set = opt_set},
+    {.label = "SKIP WHILE WALKING",.kind = LS_OPT_TOGGLE, .arg = 203, .get = opt_get, .set = opt_set},
+    {.label = "HOLD ON FACE DOWN", .kind = LS_OPT_TOGGLE, .arg = 204, .get = opt_get, .set = opt_set},
+    {.label = "HOLD ON SHAKE",     .kind = LS_OPT_TOGGLE, .arg = 205, .get = opt_get, .set = opt_set},
+    {.label = "CLEAR MAP",         .kind = LS_OPT_ACTION, .arg = 104, .act = opt_act},
+};
+static const ls_opt_ctx_t FIND_CTX = {.name = "FIND", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(FIND_OPTS)};
 static const ls_opt_ctx_t SOURCES_CTX = {.name = "SOURCES", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(SOURCES)};
 static const ls_opt_t OPTIONS[] = {
     {.label = "KEEP WATCHING IN BACKGROUND", .kind = LS_OPT_TOGGLE, .arg = 100, .get = opt_get, .set = opt_set},
     {.label = "ALERTS",  .kind = LS_OPT_TOGGLE, .arg = 101, .get = opt_get, .set = opt_set},
     {.label = "SOURCES", .kind = LS_OPT_MENU, .sub = &SOURCES_CTX},
+    {.label = "FIND", .kind = LS_OPT_MENU, .sub = &FIND_CTX},
     {.label = "CONTACT LOG", .kind = LS_OPT_ACTION, .arg = 102, .act = opt_act, .show = opt_show},
     {.label = "SAVE CONTACTS", .kind = LS_OPT_ACTION, .arg = 103, .act = opt_act, .show = opt_show},
 };
@@ -1015,6 +1116,8 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_DOWN || ch == ']') { s_log_top++; return true; }
         return false;
     }
+    if (s_page == PG_FIND && (ch == 'h' || ch == 'H')) { ls_brg_hold(&s_brg, !s_brg.frozen); return true; }
+    if (s_page == PG_FIND && (ch == 'c' || ch == 'C')) { ls_brg_clear(&s_brg); ls_brg_hold(&s_brg, false); s_hit_n = s_hit_next = 0; return true; }
     if (k == LS_TK_UP || ch == '[') { select_step(-1); return true; }
     if (k == LS_TK_DOWN || ch == ']') { select_step(1); return true; }
     if (k == LS_TK_ENTER && s_count) { s_page = PG_FIND; return true; }
@@ -1051,6 +1154,7 @@ static bool touch(int x, int y)
 static void enter(void)
 {
     s_refreshed = 0;
+    ls_brg_live_begin();
     if (!s_hooked) { ls_drone_watch_notice_hook(heard, NULL); s_hooked = true; }
     ls_drone_watch_foreground(true);   /* on screen: may pause MeshCore to scan */
     (void)ls_drone_watch_status(&s_status);
@@ -1068,6 +1172,7 @@ __attribute__((weak)) bool ls_desk_app_open(const char *id) { (void)id; return f
 static void leave(void)
 {
     ls_rid_leave();
+    ls_brg_live_end();
     ls_drone_watch_foreground(false);
 #if LS_TUI_HAS_COMPACT
     /* A desk window behind another is still open: the watch goes on feeding
@@ -1079,6 +1184,6 @@ static void leave(void)
 
 const ls_tui_screen_t ls_scr_drones = {
     .name = "DRONES",
-    .hint = "W watch  2 bands  3 Remote ID  4 find  5 log  [ ] select  O options",
+    .hint = "W watch  2 bands  3 Remote ID  4 find  5 log  [ ] select  H hold  O options",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };

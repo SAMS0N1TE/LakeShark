@@ -683,3 +683,46 @@ LS_CASE(a_locked_carrier_and_the_fixed_channel_modes_still_decide_the_landing)
     LS_EQ_UINT(FM_FREQ_ACARS,fm_mode_landing_freq(0,0));
     FM.mode=FM_MODE_LISTEN;
 }
+
+/* FREQS tunes "136.975 acars" from AIS as mode, then carrier, then lock,
+   all before the receive task leaves AIS. The carrier was refused as "not
+   AIS's centre", the lock took 162.000 and ACARS landed there. */
+LS_CASE(a_tune_from_ais_into_another_mode_lands_on_the_new_carrier)
+{
+    explicit_tune_reset();
+    FM.mode=FM_MODE_AIS; FM.freq_hz=AIS_CENTER_HZ;
+    s_session=(ls_radio_session_t *)&endpoint;
+    lakeshark_fm_frequency_lock(false);
+    lakeshark_fm_set_mode(FM_MODE_ACARS);
+    LS_CHECK(lakeshark_fm_set_freq(136975000));
+    lakeshark_fm_frequency_lock(true);
+    LS_EQ_UINT(136975000,lakeshark_fm_frequency_lock_hz());
+    fm_mode_t requested=FM_MODE_LISTEN;
+    LS_CHECK(fm_mode_handoff_take(&s_mode_handoff,&requested));
+    LS_EQ_INT(FM_MODE_ACARS,requested);
+    const uint32_t ex=fm_mode_handoff_take_tune(&s_mode_handoff);
+    FM.mode=FM_MODE_ACARS;
+    LS_EQ_UINT(136975000,fm_mode_landing_freq(ex,0));
+    /* In AIS with nothing pending, AIS still keeps its one centre. */
+    explicit_tune_reset();
+    FM.mode=FM_MODE_AIS; FM.freq_hz=AIS_CENTER_HZ;
+    LS_CHECK(!lakeshark_fm_set_freq(136975000));
+    LS_EQ_UINT(AIS_CENTER_HZ,FM.freq_hz);
+    /* A request into AIS refuses another carrier before it lands. */
+    explicit_tune_reset();
+    lakeshark_fm_set_mode(FM_MODE_AIS);
+    LS_CHECK(!lakeshark_fm_set_freq(136975000));
+    s_session=NULL; s_frequency_locked=false; FM.mode=FM_MODE_LISTEN;
+}
+
+/* `rx` prints the HF level only while the HF chain runs: a data mode after
+   an SSB session must not keep the last SSB reading. */
+LS_CASE(the_hf_level_goes_off_when_another_chain_takes_the_blocks)
+{
+    lr_data_run(FM_MODE_POCSAG, 0, 0, 1);
+    FM.hf_active=true; FM.hf_level_db=-49.6f;
+    static uint8_t iq[1024];
+    for (int b = 0; b < 4; b++) fm_lr_consume(NULL, iq, sizeof(iq), true);
+    LS_CHECK(!FM.hf_active);
+    FM.mode=FM_MODE_LISTEN;
+}

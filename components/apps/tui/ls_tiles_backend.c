@@ -33,9 +33,7 @@
 #define BASE "https://cartocore-maps.pages.dev/"
 /* ~24 KB of region metadata belongs in PSRAM, not the internal/DMA heap. */
 static EXT_RAM_BSS_ATTR ls_tiles_catalog data;
-static StaticSemaphore_t lock_storage;
-static portMUX_TYPE init_mux=portMUX_INITIALIZER_UNLOCKED;
-static SemaphoreHandle_t lock;
+static _Atomic(SemaphoreHandle_t) lock;
 static atomic_bool busy;
 /* Independent of the catalog mutex: diagnostics must survive a stuck worker.
  * The critical section only copies trace metadata, never performs I/O. */
@@ -86,10 +84,13 @@ extern int ls_cartocore_command(int argc,char **argv);
 extern int ls_cartocore_fetch(const char *,const char *,const char *,uint64_t);
 extern void ls_cartocore_register_command(void);
 
-static void ensure_lock(void) {
-    portENTER_CRITICAL(&init_mux);
-    if(!lock) lock=xSemaphoreCreateMutexStatic(&lock_storage);
-    portEXIT_CRITICAL(&init_mux);
+static bool ensure_lock(void) {
+    if(atomic_load(&lock))return true;
+    /* FreeRTOS allocates the mutex in internal RAM. Module statics are PSRAM. */
+    SemaphoreHandle_t created=xSemaphoreCreateMutex(),expected=NULL;
+    if(!created)return atomic_load(&lock)!=NULL;
+    if(!atomic_compare_exchange_strong(&lock,&expected,created))vSemaphoreDelete(created);
+    return true;
 }
 static void error(ls_tiles_catalog *d,int code,const char *message) {
     d->last_error=code;
@@ -352,7 +353,7 @@ done:
     free(q); stage(S_IDLE,"idle",""); atomic_store(&busy,false); vTaskDeleteWithCaps(NULL);
 }
 static bool queue(int action,bool online,const ls_tile_region *r) {
-    ensure_lock();
+    if(!ensure_lock())return false;
     if(atomic_exchange(&busy,true)) return false;
     if(action==2) { xSemaphoreTake(lock,portMAX_DELAY);data.open_state=1;xSemaphoreGive(lock); }
     if(action==0 || action==1 || action==4) {
@@ -368,7 +369,7 @@ static bool queue(int action,bool online,const ls_tile_region *r) {
 bool ls_tiles_refresh(bool online) { return queue(-1,online,NULL); }
 bool ls_tiles_action(int action,const ls_tile_region *r) { return queue(action,false,r); }
 bool ls_tiles_snapshot(ls_tiles_catalog *out) {
-    ensure_lock();
+    if(!ensure_lock())return false;
     /* Contention must never preserve a stale busy=true. */
     bool copied=xSemaphoreTake(lock,pdMS_TO_TICKS(10))==pdTRUE;
     if(copied) { *out=data; xSemaphoreGive(lock); }
@@ -377,7 +378,7 @@ bool ls_tiles_snapshot(ls_tiles_catalog *out) {
     return copied;
 }
 void ls_tiles_diagnostics(void) {
-    ensure_lock();
+    if(!ensure_lock()) { puts("TILES catalog mutex unavailable");return; }
     char label[40],file[272]; int64_t since; unsigned id;
     portENTER_CRITICAL(&stage_mux);
     id=atomic_load_explicit(&stage_id,memory_order_relaxed); since=stage_us;

@@ -196,16 +196,24 @@ static void system_gadget(tui_surface *sf, tui_rect work, int *y)
     dk_text(sf, in, in.x, in.y + 1, line, dk_attr(R_DESK_TEXT));
 }
 
+static tui_rect layout_gadgets(tui_surface *sf, tui_rect work)
+{
+    const int mask = dk_shell_gadgets();
+    if (!mask || work.w < 100) return tui_rect_make(0, 0, 0, 0);
+    int y = work.y + 1;
+    if (mask & DKG_CLOCK) { if (sf) clock_gadget(sf, work, &y); else y += 6; }
+    if ((mask & DKG_RADIO) && y + 5 < work.h - 3) { if (sf) radio_gadget(sf, work, &y); else y += 6; }
+    if ((mask & DKG_MESH) && y + 4 < work.h - 3) { if (sf) mesh_gadget(sf, work, &y); else y += 5; }
+    if ((mask & DKG_SYSTEM) && y + 4 < work.h - 3) { if (sf) system_gadget(sf, work, &y); else y += 5; }
+    return tui_rect_make(work.x + work.w - GW - 1, work.y + 1, GW, y - work.y - 1);
+}
+
+tui_rect dk_gadgets_area(tui_rect work) { return layout_gadgets(NULL, work); }
+
 void dk_gadgets_draw(tui_surface *sf, tui_rect work)
 {
     s_hits = 0;
-    const int mask = dk_shell_gadgets();
-    if (!mask || work.w < 100) return;                  /* a small grid keeps its room for windows */
-    int y = work.y + 1;
-    if (mask & DKG_CLOCK) clock_gadget(sf, work, &y);
-    if ((mask & DKG_RADIO) && y + 5 < work.h - 3) radio_gadget(sf, work, &y);
-    if ((mask & DKG_MESH) && y + 4 < work.h - 3) mesh_gadget(sf, work, &y);
-    if ((mask & DKG_SYSTEM) && y + 4 < work.h - 3) system_gadget(sf, work, &y);
+    layout_gadgets(sf, work);
 }
 
 static int which_at(int col, int row)

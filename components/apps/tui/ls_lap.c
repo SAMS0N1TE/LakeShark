@@ -9,6 +9,8 @@
 #include "ls_lap_service.h"
 #include "ls_lap_system.h"
 #include "ls_lap_kit.h"
+#include "ls_lap_pins.h"
+#include "ls_notify.h"
 #include <stdio.h>
 #include <string.h>
 #include "ls_textpack.h"
@@ -67,6 +69,9 @@ EXT_RAM_BSS_ATTR static struct {
     tui_rect area;
 } residents[LS_LAP_CONTEXTS];
 EXT_RAM_BSS_ATTR static struct { ls_lap_info_t apps[LS_LAP_MAX_APPS]; int count; } catalog;
+/* load() (worker): the app's LAP_PINS roles the pin map does not have, for
+   the notice the UI task posts once the app is on screen. */
+static char s_pins_note[112];
 #define lap_state residents[ls_lap_context_index()]
 static unsigned foreground_slot;
 static atomic_int operations[LS_LAP_CONTEXTS];
@@ -753,6 +758,12 @@ static bool load(void) {
         LS_SNPUTS(t_ls_lap_app_manifest_changed_since, lap_state.work_error, sizeof(lap_state.work_error), "app manifest changed since scan");
         goto done;
     }
+    {
+        char roles[sizeof(((lap_pins_t *)0)->roles) + 1];
+        const ls_lap_reader_t er = {memory_read, (void *)data, elf_size};
+        s_pins_note[0] = 0;
+        if (ls_lap_pins_read(&er, roles)) ls_lap_pins_note(roles, s_pins_note, sizeof(s_pins_note));
+    }
     link_lock();
     elf_set_symbol_resolver(ls_lap_resolve);
     const int link_rc = esp_elf_init(&lap_state.elf) ? -1 : relocate_internal(&lap_state.elf, data, lap_state.work_error,
@@ -1086,6 +1097,15 @@ static void poll_selected(void) {
         }
         lap_state.status.state = LS_LAP_RUNNING;
         lap_state.entered = true;
+        if (s_pins_note[0]) {
+            ls_notice_t n = {.hue = TUI_YELLOW, .accent = TUI_YELLOW, .steady = true, .quiet = true, .screen = -1};
+            snprintf(n.title, sizeof(n.title), "%.15s PINS", lap_state.app->name);
+            snprintf(n.body, sizeof(n.body), "%s", s_pins_note);
+            const ls_app_t *pins = ls_app_by_id("pins");
+            if (pins && pins->screen) n.screen = ls_tui_screen_index_of(pins->screen);
+            ls_notify_post_hold(&n, 8);
+            s_pins_note[0] = 0;
+        }
         s_entered_ms = (uint32_t)(esp_timer_get_time() / 1000);
         static const char *const RADIOS[] = {"FM", "P25", "ADS-B", "REC"};
         if (memchr(lap_state.app->radio, 0, sizeof(lap_state.app->radio)))

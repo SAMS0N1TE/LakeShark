@@ -5,11 +5,13 @@
 #include <string.h>
 
 static uint8_t s_ring[REC_SCOPE_N];
-static atomic_uint s_head;          /* columns written, ever            */
+static atomic_uint s_head;          /* columns written in this stream */
 static int64_t s_last_us;
 /* The bucket being filled. */
 static float    s_peak_db = -1000.0f;
 static uint32_t s_us;
+static int32_t s_iq_peak;
+static uint32_t s_iq_count;
 /* The floor, followed down quickly and up slowly, so a burst does not
    become the floor and a quieter band is found again within a second. */
 static float s_floor = 0.0f;
@@ -55,23 +57,24 @@ void rec_scope_iq16(const uint8_t *iq, size_t bytes, uint32_t us_per_sample)
 {
     if (!iq || !us_per_sample) return;
     const uint32_t per = REC_SCOPE_BUCKET_US / us_per_sample;
-    static int32_t peak;
-    static uint32_t n;
     for (size_t i = 0; i + 3 < bytes; i += 4) {
         const int16_t si = (int16_t)(iq[i] | (iq[i + 1] << 8));
         const int16_t sq = (int16_t)(iq[i + 2] | (iq[i + 3] << 8));
         const int32_t mag = (si < 0 ? -(int32_t)si : si) + (sq < 0 ? -(int32_t)sq : sq);
-        if (mag > peak) peak = mag;
-        if (++n >= per) {
+        if (mag > s_iq_peak) s_iq_peak = mag;
+        if (++s_iq_count >= per) {
             /* log once a bucket, not once a sample */
-            push(20.0f * log10f((float)(peak > 0 ? peak : 1)));
-            peak = 0; n = 0;
+            push(20.0f * log10f((float)(s_iq_peak > 0 ? s_iq_peak : 1)));
+            s_iq_peak = 0; s_iq_count = 0;
         }
     }
 }
 
 void rec_scope_reset(void)
 {
+    atomic_store_explicit(&s_head, 0, memory_order_release);
+    s_last_us = 0;
+    s_iq_peak = 0; s_iq_count = 0;
     s_floor_set = false;
     s_peak_db = -1000.0f;
     s_us = 0;

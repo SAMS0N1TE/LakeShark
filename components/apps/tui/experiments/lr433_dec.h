@@ -113,6 +113,10 @@ typedef struct {
    many. A message heard twice in one capture (devices repeat) is one. */
 int lr433_decode(const lr433_capture_t *cap, lr433_work_t *w, lr433_msg_t *out, int max);
 
+/* One contiguous IQ16 LE dwell at 125 or 500 kS/s. */
+typedef void (*meter_iq_hit_fn)(void *, const lr433_msg_t *);
+unsigned meter_iq_decode(const uint8_t *iq, size_t pairs, unsigned rate, meter_iq_hit_fn hit, void *arg);
+
 /* rtl_433's name for the protocol family, and a label of at most 9
    characters for a table column. */
 const char *lr433_proto_name(int proto);

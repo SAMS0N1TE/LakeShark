@@ -1,5 +1,5 @@
 /* State metadata and entitlement policy. Included on the serialized cells worker. */
-static bool cells_record(uint32_t,const char *,const uint8_t *,bool);
+static bool cells_record_flags(uint32_t,const char *,const uint8_t *,unsigned);
 static bool cells_delete(uint32_t);
 static void cells_library(void);
 static bool cells_receiving(void);
@@ -238,9 +238,10 @@ static void cells_state_command(unsigned action,uint32_t key) {
     char st[3]={(char)(key>>8),(char)key,0};cells_state_row *r=NULL;
     for(unsigned i=0;i<cells_states_count;i++)if(!strcmp(st,cells_states[i].code))r=cells_states+i;
     if(!r) { cw.catalog_refresh=true;cells_message("State metadata unavailable; refresh then retry");return; }
-    key=0x53540000u|key;
+    const bool base_only=(key&CELLS_REGION_BASE_ONLY)!=0;
+    key=0x53540000u|(key&0xffffu);
     if(action==8) { if(!cells_delete(key))cells_message("State removal failed; retry");else cells_message("State removed; shared cells retained");cells_states_dirty=true;return; }
-    bool detail=cells_token_load();uint64_t needed=0;int64_t since=esp_timer_get_time();
+    bool detail=cells_token_load() && !base_only;uint64_t needed=0;int64_t since=esp_timer_get_time();
     for(unsigned id=0;id<65536;id++)if(r->cover[id/8]&(1u<<(id&7))) {
         cells_pause(&since);
         uint32_t bytes;uint8_t sha[32];if(!cells_entry(id+1,&bytes,sha)) { cells_message("State maps are not available yet");return; }
@@ -253,8 +254,8 @@ static void cells_state_command(unsigned action,uint32_t key) {
 #else
     (void)needed;
 #endif
-    if(!cells_record(key,r->code,r->cover,true)) { cells_message("Cannot save state queue");return; }
-    if(cw.queue_loaded && cw.queue_key==key) { memcpy(cw.queued,r->cover,CELLS_BITS);cw.next_cell=0;cells_progress_reset(); }
+    if(!cells_record_flags(key,r->code,r->cover,CELLS_QUEUED|(base_only?CELLS_BASE_ONLY:0))) { cells_message("Cannot save state queue");return; }
+    if(cw.queue_loaded && cw.queue_key==key) { memcpy(cw.queued,r->cover,CELLS_BITS);cw.base_only=base_only;cw.next_cell=0;cells_progress_reset(); }
     cells_library();cells_message("State queued; safe to leave");
 }
 bool ls_cells_maps_text(unsigned which,char *out,size_t cap) {

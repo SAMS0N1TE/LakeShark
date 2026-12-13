@@ -173,6 +173,8 @@ bool rec_watch_store_pumped(const char *dir, const rec_watch_catalog_t *c,
 
 bool rec_watch_restore(const char *dir, rec_watch_catalog_t *c);
 /* Manual export only. Existing output is never overwritten. */
+bool rec_watch_export_named(const char *dir,const rec_watch_catalog_t *c,uint32_t id,
+                            const char *name,uint64_t free_bytes,char *result,size_t len);
 bool rec_watch_export(const char *dir, const rec_watch_catalog_t *c, uint32_t id,
                       uint64_t free_bytes, char *result, size_t result_size);
 
@@ -235,21 +237,27 @@ typedef struct {
     uint8_t  kind;
     bool     tx;
     bool     crc;           /* packet: its last two bytes are the CRC       */
+    bool     crc_bad;       /* a known CRC failed verification             */
     bool     length_byte;   /* packet: its first byte counts the rest       */
     int8_t   dbm;
     uint32_t freq_hz, baud, dev_hz;
     int64_t  start_us;
     uint32_t dur_us;
+    uint32_t played_us, active_us; /* completed prefix, current timed segment */
+    uint16_t repeat, repeats; /* one complete raw burst, or a numbered packet */
+    uint32_t repeat_starts[REC_WATCH_EDGES/50]; /* exact boundaries for proven OOK24 */
     uint16_t pre_bits;
     uint8_t  sync_bits;
     uint32_t sync;          /* top sync_bits, first bit sent in the top     */
     uint8_t  nbytes;
     uint8_t  bytes[REC_AIR_BYTES];
     uint16_t nedges;
+    bool     sampled;       /* long burst: uniform samples over dur_us      */
+    uint32_t pulses, shortest_us, longest_us;
     int32_t  edge[REC_AIR_EDGES];
-    char     what[40];
 } rec_air_t;
 bool rec_watch_air(bool tx, rec_air_t *out);
+void rec_air_ook24_repeats(rec_air_t *air,const int32_t *pulse,int edges);
 /* STOP without waiting for the radio to be released (the READ key). */
 bool rec_watch_stop_nowait(void);
 bool rec_watch_lr_raw(void);
@@ -260,6 +268,9 @@ void rec_watch_set_replay_clean(bool clean);
 bool rec_watch_replay_clean(void);
 bool rec_watch_enabled(void);
 void rec_watch_snapshot(rec_watch_status_t *out);
+void rec_watch_snapshot_all(rec_watch_status_t *out);
+/* Copy the signed widths of the matching capture into REC_WATCH_EDGES cells. */
+int rec_watch_pulses(uint32_t id, int32_t *out);
 /* The copy rec_watch_snapshot makes while it holds the lock, on its own so it
    can be tested: the runtime that calls it needs FreeRTOS and never reaches
    the bench. Copies the scalars and the first `count` entries of the
@@ -298,6 +309,9 @@ void rec_watch_fsk_get(rec_fsk_mod_t *out);
 bool rec_watch_fsk_set(const rec_fsk_mod_t *in);
 bool rec_watch_request_pin(uint32_t id, bool pin);
 bool rec_watch_request_export(uint32_t id);
+bool rec_watch_request_named_export(uint32_t id,const char *name);
+void rec_watch_submit_card(uint32_t hz,const int32_t *pulse,int edges,int peak,int reason,
+                           const rec_fsk_mod_t *mod);
 
 /* Put a capture back on air at `dbm`. Only a source that can transmit and a
    capture that recorded how it was modulated - anything else is a frame with

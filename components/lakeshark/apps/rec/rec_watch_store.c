@@ -66,8 +66,8 @@ static uint32_t crc_step(uint32_t crc, const uint8_t *b, size_t n)
     return crc;
 }
 
-bool rec_watch_export(const char *dir, const rec_watch_catalog_t *c, uint32_t id,
-                      uint64_t free_bytes, char *result, size_t result_size)
+bool rec_watch_export_named(const char *dir,const rec_watch_catalog_t *c,uint32_t id,
+                            const char *base,uint64_t free_bytes,char *result,size_t result_size)
 {
     if (!result || !result_size) return false;
     LS_SNPUTS(t_rec_watch_store_export_failed_invalid_pattern, result, result_size, "Export failed: invalid pattern");
@@ -95,7 +95,8 @@ bool rec_watch_export(const char *dir, const rec_watch_catalog_t *c, uint32_t id
         return false;
     }
     char path[256],name[64];
-    LS_SNPRINTF(t_rec_watch_store_pattern_016llx_lu_sub, name,sizeof(name),"pattern-%016llx-%lu.sub",(unsigned long long)c->archive_id,(unsigned long)id);
+    if (base && *base) snprintf(name,sizeof(name),"%s.sub",base);
+    else LS_SNPRINTF(t_rec_watch_store_pattern_016llx_lu_sub, name,sizeof(name),"pattern-%016llx-%lu.sub",(unsigned long long)c->archive_id,(unsigned long)id);
     if(snprintf(path,sizeof(path),"%s/%s",dir,name)>=(int)sizeof(path)) return false;
     int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0664);
     if(fd<0) {LS_SNPUTS(t_rec_watch_store_export_refused_file_exists, result, result_size, "Export refused: file exists or SD unavailable");return false;}
@@ -128,6 +129,12 @@ bool rec_watch_export(const char *dir, const rec_watch_catalog_t *c, uint32_t id
     else LS_SNPUTS(t_rec_watch_store_export_failed_sd_write, result, result_size, "Export failed: SD write error");
     return ok;
 }
+bool rec_watch_export(const char *dir,const rec_watch_catalog_t *c,uint32_t id,
+                      uint64_t free_bytes,char *result,size_t len)
+{
+    return rec_watch_export_named(dir,c,id,NULL,free_bytes,result,len);
+}
+
 /* Two fixed-size generations. A failed write leaves the other intact.
    The private binary format is versioned and CRC checked, not a .sub file. */
 typedef struct { uint32_t magic, version, bytes, crc; uint64_t sequence, archive_id; } header_t;

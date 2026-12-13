@@ -35,7 +35,7 @@ static void test_join(void)
     CHECK(ngot == 1 && !strcmp(got[0], "HI node=tbeam1w2 name=LS-NODE-1A2B fw=0.3 radio=ok"));
     feed(&rx, "34\r\nST up=5\n\n");            /* CRLF, an empty line */
     CHECK(ngot == 3 && !strcmp(got[1], "PONG 1234") && !strcmp(got[2], "ST up=5"));
-    char big[400];
+    char big[NODE_LINE_MAX + 2];
     memset(big, 'x', sizeof(big) - 2);
     big[sizeof(big) - 2] = '\n';
     big[sizeof(big) - 1] = 0;
@@ -43,14 +43,14 @@ static void test_join(void)
     CHECK(ngot == 3 && rx.overflows == 1);
     feed(&rx, "OK stop\n");
     CHECK(ngot == 4 && !strcmp(got[3], "OK stop"));
-    /* a 240-byte line in mtu-3 pieces of 20 */
-    char l240[242];
-    memset(l240, 'a', 240);
-    memcpy(l240, "WF ", 3);
-    l240[240] = '\n';
-    l240[241] = 0;
-    for (int i = 0; i < 241; i += 20) node_rx_feed(&rx, (const uint8_t *)l240 + i, i + 20 <= 241 ? 20 : 241 - i, take, NULL);
-    CHECK(ngot == 5 && strlen(got[4]) == 240);
+    /* A maximum length event in MTU-3 pieces of 20. */
+    char max_line[NODE_LINE_MAX + 1];
+    memset(max_line, 'a', NODE_LINE_MAX - 1);
+    max_line[NODE_LINE_MAX - 1] = '\n';
+    max_line[NODE_LINE_MAX] = 0;
+    for (int i = 0; i < NODE_LINE_MAX; i += 20)
+        node_rx_feed(&rx, (const uint8_t *)max_line + i, i + 20 <= NODE_LINE_MAX ? 20 : NODE_LINE_MAX - i, take, NULL);
+    CHECK(ngot == 5 && strlen(got[4]) == NODE_LINE_MAX - 1);
 }
 
 static void test_hi_st(void)
@@ -189,6 +189,98 @@ static void test_advert(void)
     const uint8_t broken[] = { 30, 9, 'L', 'S' };
     node_advert(broken, sizeof(broken), &a);
     CHECK(!a.node);
+
+    uint8_t job_rsp[] = { 8, 0xFF, 0xFF, 0xFF, 'L', 'S', 0, 1, 0 };
+    const char *const names[] = { "app", "replay", "pagers", "meters" };
+    for (int i = NODE_JOB_APP; i <= NODE_JOB_METERS; i++) {
+        job_rsp[6] = (uint8_t)i;
+        node_advert(job_rsp, sizeof(job_rsp), &a);
+        CHECK(a.node && a.has_status && a.job == i && !strcmp(node_job_name(a.job), names[i - NODE_JOB_APP]));
+    }
+}
+
+static void test_new_jobs(void)
+{
+    node_init(&N);
+    node_ev_t ev;
+    CHECK(line("ST up=91 job=app wd=1 bat=4.15", &ev) == NL_ST && N.job_id == NODE_JOB_APP);
+    CHECK(N.wd_mode == NODE_WD_UNKNOWN);
+    CHECK(line("OK wd watch", &ev) == NL_OK && N.wd_mode == NODE_WD_WATCH && N.wd_on);
+    /* T-Beam 0.15 bench WATCH and SUB-GHZ recordings, plus protocol-shaped metadata below. */
+    const char *wa = "WA flock ble 11:b1:bb:3f:0d:ea flock-penguin first=35 last=35 n=1 best=-51";
+    CHECK(line(wa, &ev) == NL_WA && ev.fresh);
+    CHECK(line(wa, &ev) == NL_WA && !ev.fresh && N.alerts_n == 1);
+    CHECK(N.alerts[0].category == NODE_WA_FLOCK && N.alerts[0].first == 35 && N.alerts[0].last == 35);
+    CHECK(N.alerts[0].count == 1 && N.alerts[0].best == -51);
+    CHECK(N.alert_classes[NODE_WA_FLOCK] == 1);
+    CHECK(line("WA police ble 1e:e3:0a:c5:e9:3e axon first=38 last=38 n=1 best=-54", &ev) == NL_WA);
+    CHECK(N.alerts_n == 2 && N.alerts[0].category == NODE_WA_POLICE);
+    CHECK(line("WA tracker-follow wifi 11:22:33:44:55:66 test first=1 last=901 n=40 best=-58 hint=unverified pos=26.00,-81.00", &ev) == NL_WA);
+    CHECK(N.alerts[0].hint && N.alerts[0].wifi && !strcmp(N.alerts[0].pos, "26.00,-81.00"));
+    CHECK(N.alerts[0].last_at - N.alerts[0].first_at == 900000u);
+    CHECK(line("WA vehicle-repeat wifi 11:22:33:44:55:66 plate first=24 last=62 n=3 best=-51", &ev) == NL_WA);
+    CHECK(ev.fresh && N.alert_classes[NODE_WA_OTHER] == 1);
+    float history[NODE_MINUTES];
+    node_history_read(&N.alert_history, 1000, history);
+    CHECK(history[NODE_MINUTES - 1] + history[NODE_MINUTES - 2] == 4);
+    node_history_read(&N.alert_history, 601000, history);
+    CHECK(history[NODE_MINUTES - 1] == 0 && history[0] == 0);
+    char stamp[20];
+    node_fmt_heard(stamp, sizeof(stamp), 2, 5000, 0);
+    CHECK(!strcmp(stamp, "23:59:57"));
+    node_fmt_heard(stamp, sizeof(stamp), -1, 2000, UINT32_MAX - 2999);
+    CHECK(!strcmp(stamp, "5s ago"));
+    CHECK(line("OK pagers start", &ev) == NL_OK && N.job_id == NODE_JOB_PAGERS && N.wd_on);
+    CHECK(node_line(&N, "PG 1234567 1200 18", 3456, NULL, &ev) == NL_PG);
+    CHECK(N.pages_n == 1 && N.pages[0].capcode == 1234567 && N.pages[0].at_ms == 3456 && N.pages[0].len == 18);
+    CHECK(N.page_rates[0] == 0 && N.page_rates[1] == 1 && N.page_rates[2] == 0);
+    CHECK(line("PG 2097152 1200 18", &ev) == NL_BAD && N.pages_n == 1);
+    int logs = N.log_n;
+    CHECK(line("PGT 1234567 1200 1 41", &ev) == NL_NONE && N.log_n == logs);
+    CHECK(line("PG 1234567 1200 6 152600000 3 1200 20240229 900 A VGVzdA0K", &ev) == NL_PG);
+    CHECK(N.pages[0].kind == 'A' && N.pages[0].function == 3 && N.pages[0].hz == 152600000 &&
+          N.pages[0].utc_s == 900 && !strcmp(N.pages[0].text, "Test\r\n") && N.log_n == logs);
+    CHECK(line("PG 1234567 1200 5 152600000 0 1200 0 0 N ODE0MjE=", &ev) == NL_PG);
+    CHECK(N.pages[0].kind == 'N' && !strcmp(N.pages[0].text, "81421"));
+    CHECK(line("PG 1234567 1200 0 152600000 0 1200 0 0 T -", &ev) == NL_PG && N.pages[0].kind == 'T');
+    CHECK(line("PG 1234567 1200 2 152600000 0 1200 0 0 N QQ==", &ev) == NL_BAD);
+    for (uint32_t i = 0; i <= NODE_PAGES; i++) CHECK(node_line(&N, "PG 5 512 0", i, NULL, NULL) == NL_PG);
+    CHECK(N.pages_n == NODE_PAGES && N.pages[0].at_ms == NODE_PAGES && N.pages[NODE_PAGES - 1].at_ms == 1);
+    CHECK(line("OK meters scm=1 scmplus=2 idm=3", &ev) == NL_OK && N.job_id == NODE_JOB_PAGERS);
+    CHECK(line("OK meters start", &ev) == NL_OK && N.job_id == NODE_JOB_METERS);
+    CHECK(line("JOB pagers done", &ev) == NL_JOB && N.job_id == NODE_JOB_METERS);
+    CHECK(line("EM SCM 12345 72394 46000 -", &ev) == NL_EM);
+    CHECK(line("EM SCM 12345 72398 112000 218.18", &ev) == NL_EM && N.meters_n == 1);
+    CHECK(!strcmp(N.meters[0].consumption, "72398") && !strcmp(N.meters[0].per_hour, "218.18"));
+    CHECK(N.meters[0].ndelta == 1 && N.meters[0].delta[0] == 4);
+    CHECK(line("EM SCM 12345 72398 112000 218.18", &ev) == NL_EM && N.meters[0].ndelta == 1);
+    CHECK(line("EM SCM 12345 16777215 123000 4321", &ev) == NL_EM);
+    CHECK(!strcmp(N.meters[0].consumption, "--") && !strcmp(N.meters[0].per_hour, "--") && !N.meters[0].ndelta);
+    CHECK(line("EM SCM 12345 1 124000 -", &ev) == NL_EM && !N.meters[0].ndelta);
+    CHECK(line("EM SCM+ 12345 826091 112001 -", &ev) == NL_EM && N.meters_n == 2);
+    CHECK(line("EM IDM 00123456 1099511627775 4294967295 -", &ev) == NL_EM);
+    CHECK(!strcmp(N.meters[0].id, "00123456") && N.meters[0].heard_ms == UINT32_MAX);
+    CHECK(!strcmp(N.meters[0].consumption, "--"));
+    CHECK(line("EM SCM+ 12345 4294967295 115000 -", &ev) == NL_EM && !N.meters[0].valid);
+    CHECK(line("EM SCM+ 12345 4294967294 116000 -", &ev) == NL_EM && N.meters[0].valid);
+    CHECK(line("SG heard 54 433961769 ook 4897 0 358 Acu-Tower 4.9C", &ev) == NL_SG);
+    CHECK(line("SG heard 54 433961769 ook 4897 0 360 Acu-Tower ch=1 5.0C", &ev) == NL_SG && N.captures_n == 1);
+    CHECK(!strcmp(N.captures[0].value, "ch=1 5.0C") && N.captures[0].edges == 360);
+    CHECK(line("SG heard 53 433911000 ook 5000 0 356 OOK -", &ev) == NL_SG);
+    node_history_read(&N.decode_history, 1000, history);
+    CHECK(history[NODE_MINUTES - 1] == 2);
+    CHECK(line("SG saved 54 00000001-Acu-Tower.sub 433961769 Acu-Tower 358", &ev) == NL_SG);
+    CHECK(line("SG file 00000001-Acu-Tower.sub 433961769 Acu-Tower 358", &ev) == NL_SG && N.files_n == 1);
+    CHECK(line("SG file ../escape.sub 433961769 Acu-Tower 358", &ev) == NL_BAD && N.files_n == 1);
+    CHECK(line("SG stat armed=1 hot=0 dbm=-9 sending=0 repeat=3/3", &ev) == NL_SG && N.replay.armed && N.replay.dbm == -9);
+    CHECK(line("SG tx start 3 id=0 hz=433961769 dbm=-9", &ev) == NL_SG && N.job_id == NODE_JOB_REPLAY && N.replay.sending);
+    CHECK(line("SG tx repeat 1/3 us=133159", &ev) == NL_SG && N.replay.done == 1 && N.replay.total == 3);
+    CHECK(line("SG tx done 3/3", &ev) == NL_SG && N.job_id == NODE_JOB_IDLE && !N.replay.sending);
+    CHECK(line("SG tx radio error 1/3", &ev) == NL_SG && !strcmp(N.replay.result, "radio error"));
+    CHECK(line("SG tx future 1/3", &ev) == NL_OTHER && !strcmp(N.replay.result, "radio error"));
+    CHECK(line("SG stat armed=0 hot=0 dbm=-9 sending=0 repeat=3/3", &ev) == NL_SG && !N.replay.armed);
+    CHECK(line("OK wd off", &ev) == NL_OK && N.wd_mode == NODE_WD_OFF && !N.wd_on);
+    CHECK(line("XX future event", &ev) == NL_OTHER && N.alerts_n == 4 && N.captures_n == 2);
 }
 
 static void test_helpers(void)
@@ -223,6 +315,7 @@ int main(void)
     test_census_fb();
     test_advert();
     test_helpers();
+    test_new_jobs();
     printf("%d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

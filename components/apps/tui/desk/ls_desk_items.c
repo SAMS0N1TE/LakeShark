@@ -260,6 +260,52 @@ static tui_rect moved_rect(const dk_icon_t *it)
     return tui_rect_make(x < 0 ? 0 : x, y < 0 ? 0 : y, DK_ICON_W, DK_ICON_H);
 }
 
+/* Keep saved positions that fit the glass and pack displaced icons into
+   free slots. Rotation and regridding leave the saved coordinates intact. */
+static tui_rect touch_icon_rect(int index)
+{
+    static tui_rect placed[DK_ICON_MAX], last_work, last_gadgets;
+    static uint32_t serial;
+    const tui_rect work = dk_work();
+    const tui_rect gadgets = dk_gadgets_area(work);
+    if (serial == s_serial && work.w == last_work.w && work.h == last_work.h && gadgets.h == last_gadgets.h)
+        return placed[index];
+    serial = s_serial;
+    last_work = work;
+    last_gadgets = gadgets;
+    memset(placed, 0, sizeof(placed));
+    const int count = dk_items_count();
+    const int slots = per_col(work) * ((work.w - 1) / 13);
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < count; i++) {
+            if (placed[i].w) continue;
+            const dk_icon_t *it = dk_items_at(i);
+            if (pass == 0 && !(it->flags & DKI_F_MOVED)) continue;
+            for (int k = 0; k < (pass == 0 ? 1 : slots); k++) {
+                const tui_rect r = pass == 0 ? tui_rect_make(it->x, it->y, DK_ICON_W, DK_ICON_H) : slot_rect(k);
+                if (r.x < 0 || r.y < 0 || r.x + r.w > work.w || r.y + r.h > work.h) continue;
+                const tui_rect panel_overlap = tui_rect_intersect(r, gadgets);
+                if (panel_overlap.w > 0 && panel_overlap.h > 0) continue;
+                bool free = true;
+                for (int j = 0; j < count && free; j++) {
+                    const tui_rect overlap = tui_rect_intersect(r, placed[j]);
+                    free = overlap.w <= 0 || overlap.h <= 0;
+                }
+                if (free) { placed[i] = r; break; }
+            }
+        }
+    for (int i = 0; i < count; i++)
+        if (!placed[i].w) {
+            memset(placed, 0, sizeof(placed));
+            for (int j = 0, k = 0; j < count && k < slots; k++) {
+                const tui_rect r = slot_rect(k), overlap = tui_rect_intersect(r, gadgets);
+                if (overlap.w <= 0 || overlap.h <= 0) placed[j++] = r;
+            }
+            break;
+        }
+    return placed[index];
+}
+
 /* A slot an icon the user placed sits on (an old saved spot can land on a
    new default one): the icon that owned it moves to a slot past all of them. */
 static bool slot_covered(tui_rect s)
@@ -275,6 +321,7 @@ static bool slot_covered(tui_rect s)
 
 tui_rect dk_items_rect(int i)
 {
+    if (dk_touch_layout() && i >= 0 && i < DK_ICON_MAX) return touch_icon_rect(i);
     tui_rect r = slot_rect(i);
     const dk_icon_t *it = dk_items_at(i);
     if (it && !(it->flags & DKI_F_MOVED) && slot_covered(r)) {
@@ -498,7 +545,7 @@ void dk_items_open(int i)
     const dk_icon_t *it = dk_items_at(i);
     if (!it) return;
     switch (it->kind) {
-    case DKI_APP: dk_open_app_win(item_app(it)); break;
+    case DKI_APP: ls_desk_open_app(it->target); break;
     case DKI_FOLDER: dk_folder_open(it->target, -1, -1); break;
     case DKI_FILE: {
         char path[96];

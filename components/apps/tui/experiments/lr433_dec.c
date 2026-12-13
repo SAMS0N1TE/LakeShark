@@ -1350,6 +1350,23 @@ static void ert_decode(const lr433_capture_t *cap, ctx_t *c)
     ert_idm(c, &rest);
 }
 
+static bool decode_ert_frame(lr433_proto_t proto, const uint8_t *data, unsigned bits, lr433_msg_t *out)
+{
+    long_row_t row;
+    row.bits = (uint16_t)bits;
+    memcpy(row.b, data, bits / 8);
+    ctx_t c = {.out = out, .max = 1};
+    switch(proto) {
+    case LR433_P_ERT_SCM: ert_scm(&c, &row); break;
+    case LR433_P_ERT_SCMPLUS: ert_scmplus(&c, &row); break;
+    case LR433_P_ERT_IDM: ert_idm(&c, &row); break;
+    default: break;
+    }
+    return c.n != 0;
+}
+
+#include "meter_iq.inc"
+
 /* ---------------------------------------------------------------- entry -- */
 
 int lr433_decode(const lr433_capture_t *cap, lr433_work_t *w, lr433_msg_t *out, int max)

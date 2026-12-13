@@ -1338,6 +1338,111 @@
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
     },
     {
+      "name": "lap_bearing_add",
+      "kind": "function",
+      "signature": "int lap_bearing_add(int map, float level_db, float heading_deg, uint32_t flags)",
+      "doc": "heading_deg < 0: the board's own, judged now. 1 filed, 0 kept out, < 0 error. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_bins",
+      "kind": "function",
+      "signature": "int lap_bearing_bins(int map, float *out, int n)",
+      "doc": "Up to 72 levels, bin i is i * 5 degrees, NAN unheard: what that direction typically hears (the median of its latest reads). Returns how many. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_clear",
+      "kind": "function",
+      "signature": "void lap_bearing_clear(int map)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_close",
+      "kind": "function",
+      "signature": "void lap_bearing_close(int map)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_fix",
+      "kind": "function",
+      "signature": "int lap_bearing_fix(int map, int method, lap_bearing_fix_t *out)",
+      "doc": "heading_deg < 0: the board's own, judged now. 1 filed, 0 kept out, < 0 error. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_hold",
+      "kind": "function",
+      "signature": "void lap_bearing_hold(int map, bool held)",
+      "doc": "heading_deg < 0: the board's own, judged now. 1 filed, 0 kept out, < 0 error. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_bearing_open",
+      "kind": "function",
+      "signature": "int lap_bearing_open(void)",
+      "doc": "a handle > 0, LAP_RX_EBUSY (4 open) or LAP_RX_ENOMEM Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
       "name": "lap_big_char",
       "kind": "function",
       "signature": "bool lap_big_char(int x, int y, char c, uint8_t attr)",
@@ -3573,6 +3678,21 @@
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
     },
     {
+      "name": "lap_motion_state",
+      "kind": "function",
+      "signature": "int lap_motion_state(lap_motion_state_t *out)",
+      "doc": "0, or LAP_RX_ENODEV without a sensor Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
       "name": "lap_motion_status",
       "kind": "function",
       "signature": "int lap_motion_status(lap_motion_status_t *out)",
@@ -4063,6 +4183,201 @@
       "simulator": {
         "status": "real",
         "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_adc",
+      "kind": "function",
+      "signature": "int lap_pin_adc(const char *role)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_get",
+      "kind": "function",
+      "signature": "int lap_pin_get(const char *role)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_i2c_close",
+      "kind": "function",
+      "signature": "int lap_pin_i2c_close(int h)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_i2c_open",
+      "kind": "function",
+      "signature": "int lap_pin_i2c_open(const char *bus, uint32_t hz)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_i2c_xfer",
+      "kind": "function",
+      "signature": "int lap_pin_i2c_xfer(int h, uint8_t addr, const void *tx, size_t tx_len, void *rx, size_t rx_len)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_mode",
+      "kind": "function",
+      "signature": "int lap_pin_mode(const char *role, int mode)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_pwm",
+      "kind": "function",
+      "signature": "int lap_pin_pwm(const char *role, uint32_t hz, uint16_t duty)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_read",
+      "kind": "function",
+      "signature": "int lap_pin_read(const char *role)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_uart_close",
+      "kind": "function",
+      "signature": "int lap_pin_uart_close(int h)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_uart_open",
+      "kind": "function",
+      "signature": "int lap_pin_uart_open(const char *port, uint32_t baud)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_uart_read",
+      "kind": "function",
+      "signature": "int lap_pin_uart_read(int h, void *buf, size_t cap)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_uart_write",
+      "kind": "function",
+      "signature": "int lap_pin_uart_write(int h, const void *data, size_t len)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
+      },
+      "exported": true,
+      "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
+    },
+    {
+      "name": "lap_pin_write",
+      "kind": "function",
+      "signature": "int lap_pin_write(const char *role, int level)",
+      "doc": " Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.14. Capability: none. Simulator: limited \u2014 The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP).",
+      "header": "lakeshark_app.h",
+      "since": "2.14",
+      "capability": null,
+      "simulator": {
+        "status": "limited",
+        "reason": "The real map from sdcard/lakeshark/pins.txt beside lssim; GPIO levels written read back, the ADC reads 1650 mV, no I2C or UART (LAP_PIN_ENOTSUP)."
       },
       "exported": true,
       "pointer_contract": "Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer."
@@ -5991,7 +6306,7 @@
       "name": "lap_ui_keys",
       "kind": "function",
       "signature": "void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int focus)",
-      "doc": "Draw n keys (up to LAP_KEYS_MAX) in x, y, w, h; focus is the key the keyboard is on, -1 for none. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.1. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
+      "doc": "Draw n keys (up to LAP_KEYS_MAX) in x, y, w, h; focus is the key the keyboard is on, -1 for none, or LAP_KEYS_FILL for an evenly filled row. Pointer contract: Synchronous input/output buffers may use the active callback stack; runtime retains no caller data buffer. Since API 2.1. Capability: none. Simulator: real \u2014 Shared app runtime and host renderer; target ABI/timing still require board validation.",
       "header": "lakeshark_ui.h",
       "since": "2.1",
       "capability": null,

@@ -45,6 +45,43 @@ extern const ls_tui_screen_t ls_scr_meters;
 #include "ls_vt.h"
 #include "ls_box.h"
 #include "desk/ls_desk.h"
+#include "ble_hid.h"
+
+/* Feed a keyboard advertisement into the production desktop view. */
+size_t hid_list_desktop_devices(hid_device_t *out, size_t capacity)
+{
+    const char *name = getenv("LSSIM_HID_KEYBOARD");
+    const char *mouse = getenv("LSSIM_HID_MOUSE");
+    size_t n = 0;
+    if (name && n < capacity) {
+        out[n] = (hid_device_t){.id = 1, .appearance = 0x03c1, .connectable = true, .rssi = -62};
+        snprintf(out[n].name, sizeof(out[n].name), "%s", name);
+        n++;
+    }
+    if (mouse && n < capacity) {
+        out[n] = (hid_device_t){.id = 2, .appearance = 0x03c2, .connectable = true, .rssi = -74};
+        snprintf(out[n].name, sizeof(out[n].name), "%s", mouse);
+        n++;
+    }
+    return n;
+}
+
+bool ls_rterm_phone_url(char *url, size_t cap)
+{
+    if (!getenv("LSSIM_PHONE_QR")) return false;
+    snprintf(url, cap, "http://192.168.4.1:8081/?pad=1");
+    return true;
+}
+
+/* An injected display event exercises the same desktop drawing code as the board. */
+uint32_t hid_pairing_passkey(uint32_t *passkey)
+{
+    const char *sample = getenv("LSSIM_HID_PASSKEY");
+    if (!sample || strlen(sample) != 6 || strspn(sample, "0123456789") != 6) return 0;
+    *passkey = (uint32_t)strtoul(sample, NULL, 10);
+    return 1;
+}
+
 #include "ls_app.h"
 #include "ls_app_docs.h"
 #include "ls_notify.h"
@@ -237,10 +274,10 @@ static void dump_grid(FILE *f)
 extern const ls_tui_screen_t ls_scr_home, ls_scr_p25, ls_scr_fm, ls_scr_adsb,
                              ls_scr_rec, ls_scr_diag, ls_scr_settings,
                              ls_scr_gps, ls_scr_map, ls_scr_falls,
-                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_journal, ls_scr_subghz, ls_scr_mixrf,
+                             ls_scr_mesh, ls_scr_radios, ls_scr_labs, ls_scr_lorasniff, ls_scr_zigbee, ls_scr_subghz, ls_scr_mixrf, ls_scr_upins,
                              ls_scr_notes, ls_scr_compass, ls_scr_music, ls_scr_experiments,
                              ls_scr_terminal, ls_scr_update, ls_scr_packs, ls_scr_tiles, ls_scr_rfsurvey, ls_scr_fox,
-                             ls_scr_bootlog, ls_scr_store, ls_scr_locker, ls_scr_chat;
+                             ls_scr_store, ls_scr_files, ls_scr_chat;
 extern const ls_app_doc_t ls_doc_tiles;
 extern const ls_tui_screen_t ls_scr_digi;
 extern const ls_app_doc_t ls_doc_digi;
@@ -285,12 +322,10 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_diag, NULL, &ls_doc_diag },
     { "terminal", "TERMINAL", "console", LS_ICON_TERMINAL, TUI_GREEN,
       LS_APP_EXTRA, &ls_scr_terminal, NULL, &ls_doc_terminal },
-    { "bootlog", "BOOT LOG", "startup log", LS_ICON_BOOTLOG, TUI_YELLOW,
-      LS_APP_EXTRA, &ls_scr_bootlog, NULL, &ls_doc_bootlog },
     { "store", "STORE", "apps", LS_ICON_STORE, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_store, NULL, &ls_doc_store },
-    { "locker", "LOCKER", "files", LS_ICON_LOCKER, TUI_CYAN,
-      LS_APP_EXTRA, &ls_scr_locker, NULL, &ls_doc_locker },
+    { "files", "FILES", "the SD card", LS_ICON_FILES, TUI_YELLOW,
+      LS_APP_EXTRA, &ls_scr_files, NULL, &ls_doc_files },
     { "chat", "CHAT", "talk", LS_ICON_CHAT, TUI_MAGENTA,
       LS_APP_EXTRA, &ls_scr_chat, NULL, &ls_doc_chat },
     { "update", "UPDATE", "firmware", LS_ICON_UPDATE, TUI_CYAN,
@@ -317,7 +352,6 @@ static const ls_app_t APPS[] = {
     { "lorasniff", "LORA SNIFF", "packets", LS_ICON_MESH, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_lorasniff, NULL, &ls_doc_lorasniff },
     { "zigbee", "ZIGBEE", "802.15.4", LS_ICON_WIRELESS, TUI_GREEN, LS_APP_EXTRA, &ls_scr_zigbee, NULL, &ls_doc_zigbee },
     { "experiments", "EXPERIMENTS", "LR2021 and friends", LS_ICON_EXPERIMENT, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_experiments, NULL, &ls_doc_experiments },
-    { "journal", "JOURNAL", "field notes", LS_ICON_JOURNAL, TUI_GREEN, LS_APP_EXTRA, &ls_scr_journal, NULL, &ls_doc_journal },
     { "notes", "NOTES", "field notes", LS_ICON_JOURNAL, TUI_GREEN, LS_APP_EXTRA, &ls_scr_notes, NULL, &ls_doc_notes },
     { "compass", "COMPASS", "bearings", LS_ICON_COMPASS, TUI_YELLOW, LS_APP_EXTRA, &ls_scr_compass, NULL, &ls_doc_compass },
     { "rfsurvey", "RF SURVEY", "heat map", LS_ICON_HEAT, TUI_MAGENTA, LS_APP_EXTRA, &ls_scr_rfsurvey, NULL, &ls_doc_rfsurvey },
@@ -325,6 +359,7 @@ static const ls_app_t APPS[] = {
     { "subghz", "SUB-GHZ", "rec + replay", LS_ICON_SUBGHZ, TUI_GREEN, LS_APP_EXTRA, &ls_scr_subghz, NULL, &ls_doc_subghz },
     { "music", "MUSIC", "player", LS_ICON_MUSIC, TUI_CYAN, LS_APP_EXTRA, &ls_scr_music, NULL, &ls_doc_music },
     { "mixrf", "MIX-RF", "keyboard radios", LS_ICON_CHIP, TUI_CYAN, LS_APP_EXTRA, &ls_scr_mixrf, NULL, &ls_doc_mixrf },
+    { "pins", "PINS", "add-ons by role", LS_ICON_PINS, TUI_GREEN, LS_APP_EXTRA, &ls_scr_upins, NULL, &ls_doc_pins },
     { "p25-design", "P25 DESIGN", "preview", LS_ICON_TOWER, TUI_CYAN, LS_APP_EXTRA, &lssim_p25_preview, NULL, &sim_preview_doc },
     { "fm-design", "FM DESIGN", "preview", LS_ICON_WAVE, TUI_CYAN, LS_APP_EXTRA, &lssim_fm_preview, NULL, &sim_preview_doc },
     { "link", "LINK", "wireless", LS_ICON_WIRELESS, TUI_CYAN,
@@ -1646,6 +1681,7 @@ static void time_frames(int n, bool moving)
 
 static int app_by_id(const char *id)
 {
+    id = ls_app_canonical_id(id);
     for (int i = 0; i < N_APPS; i++)
         if (strcmp(APPS[i].id, id) == 0) return i;
     return -1;
@@ -2086,7 +2122,8 @@ int main(int argc, char **argv)
     if ((timed > 0 || term || feed) && !s_step_us) ls_shim_time_live(1);
     else           ls_shim_time_set(120000000);
 
-    ls_tui_set_font_index(ls_tui_font_for_view(font, APPS[idx].screen->name, false));
+    const bool desk_touch = desk && getenv("LSSIM_DESK_TOUCH");
+    ls_tui_set_font_index(desk_touch ? 2 : ls_tui_font_for_view(font, APPS[idx].screen->name, false));
 
     /* The grid the board has, either way round. */
     if (s_tft) {
@@ -2094,6 +2131,11 @@ int main(int argc, char **argv)
         NATIVE_H = LS_BOARD_LCD_V_RES;
         CORNER_R = LS_BOARD_LCD_CORNER_R;
         ls_tui_set_cutout(LS_PANEL_CUTOUT_CX, LS_PANEL_CUTOUT_CY, LS_PANEL_CUTOUT_R);
+    }
+    if (desk_touch) {
+        NATIVE_W = 720;
+        NATIVE_H = 1560;
+        CORNER_R = 0;
     }
     /* LSSIM_GRID=160x45: a grid like a Nano's terminal panel ('panel term',
        40-384 x 12-112), for a desktop window. */
@@ -2447,6 +2489,7 @@ int main(int argc, char **argv)
         }
     }
     lssim_cartocore_pump();
+    ls_app_request_alias(want);
     ls_tui_screen_show(ls_tui_screen_index_of(APPS[idx].screen));
     /* LSSIM_BATT=<pct>[c|u|f]: a battery gauge, discharging, or charging,
        on USB idle, or on USB full. LSSIM_CLOCK=<text>: the status clock. */
@@ -2518,6 +2561,7 @@ int main(int argc, char **argv)
             settings_set_desk_wallpaper((uint32_t)atoi(getenv("LSSIM_DESK_WALL")));
         }
         ls_desk_set_enabled(true);
+        ls_desk_set_touch_layout(desk_touch);
         /* LSSIM_DESK_THEME=classic, or a scheme number (0 Bay 95 .. 5 Night). */
         if (getenv("LSSIM_DESK_THEME")) {
             const char *t = getenv("LSSIM_DESK_THEME");

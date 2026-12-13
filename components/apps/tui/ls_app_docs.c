@@ -80,7 +80,7 @@ const ls_app_doc_t ls_doc_cell = {
     /* Named exactly, because it is the one app that keeps a lot and none of
        it reaches the JOURNAL screen or notes.md. */
     .record_note = LS_TXT(doc_cell_record_note, "detections to its own /sdcard/cell/lte.jsonl, which the "
-                   "JOURNAL screen does not show"),
+                   "NOTES KEPT page does not show"),
     .gps      = LS_APP_GPS_STAMPS,
     .gps_note = LS_TXT(doc_cell_gps_note, "a capture carries the fix it was taken at, and a transmitted "
                 "report carries one only when the fix is under five seconds "
@@ -148,20 +148,6 @@ const ls_app_doc_t ls_doc_experiments = {
                 "home, or from a fresh GPS fix when home is unset."),
 };
 
-const ls_app_doc_t ls_doc_journal = {
-    .purpose = LS_TXT(doc_journal_purpose, "The field notebook. Notes you write, and the observations "
-               "other apps kept, each with the sensor snapshot taken at the "
-               "time. Exports to notes.md on the card."),
-    .records     = LS_APP_RECORDS_MANUAL,
-    .record_note = LS_TXT(doc_journal_record_note, "a title and up to 767 characters of text, plus the time, "
-                   "position, motion and radio readings as they were when it "
-                   "was kept"),
-    .gps      = LS_APP_GPS_STAMPS,
-    .gps_note = LS_TXT(doc_journal_gps_note, "every entry carries the fix the board had, or records that "
-                "it had none - a position more than a moment stale is dropped "
-                "rather than attached"),
-};
-
 const ls_app_doc_t ls_doc_freqs = {
     .purpose = LS_TXT(doc_freqs_purpose, "One list of the frequencies worth knowing, for every app: find one "
                "by band, group, name or how near it is, and TUNE hands it to the app that "
@@ -178,16 +164,14 @@ const ls_app_doc_t ls_doc_freqs = {
 };
 
 const ls_app_doc_t ls_doc_notes = {
-    .purpose = LS_TXT(doc_notes_purpose, "A field notebook: write notes with a real cursor, and insert "
-               "the time, a GPS fix, the heading, a map picture or what a "
-               "radio is hearing right where you are typing."),
+    .purpose = LS_TXT(doc_notes_purpose, "Write Markdown notes with live readings, or open KEPT to read "
+               "observations and sensor snapshots saved by other apps."),
     .records     = LS_APP_RECORDS_MANUAL,
-    .record_note = LS_TXT(doc_notes_record_note, "each note as a Markdown file in /sdcard/notes, with map "
-                   "pictures saved beside it as PNG; trash moves them to "
-                   "notes/trash and deletes nothing"),
+    .record_note = LS_TXT(doc_notes_record_note, "Markdown and map pictures in /sdcard/notes. KEPT uses /sdcard/journal "
+                   "and exports its observations there as notes.md"),
     .gps      = LS_APP_GPS_STAMPS,
-    .gps_note = LS_TXT(doc_notes_gps_note, "a GPS line is written only from a fix under three seconds "
-                "old, and says there was no fix otherwise"),
+    .gps_note = LS_TXT(doc_notes_gps_note, "notes insert a fresh fix or report no fix; KEPT shows the position "
+                "captured with each observation when available"),
 };
 
 const ls_app_doc_t ls_doc_compass = {
@@ -246,7 +230,8 @@ const ls_app_doc_t ls_doc_rec = {
 const ls_app_doc_t ls_doc_files = {
     .purpose = LS_TXT(doc_files_purpose, "What is on the card. Open a .sub capture to see its pulses, "
                "send it to a Flipper or open REPLAY in RECORD; read text files; delete "
-               "what is no longer wanted."),
+               "what is no longer wanted."
+               " SEND uploads card files and RECEIVE saves locker downloads to /sdcard/inbox."),
     .records = LS_APP_RECORDS_NOTHING,
     .gps     = LS_APP_GPS_UNUSED,
 };
@@ -284,7 +269,8 @@ const ls_app_doc_t ls_doc_diag = {
                "SD card, the health of every radio including the GPS "
                "receiver's own wire counters, and the error log: each crash, "
                "watchdog or brownout, saved at the next boot with the last "
-               "error lines before it."),
+               "error lines before it."
+               " BOOT LOG reads the current and previous startup logs."),
     .records = LS_APP_RECORDS_NOTHING,
     .gps     = LS_APP_GPS_UNUSED,
 };
@@ -324,9 +310,9 @@ const ls_app_doc_t ls_doc_settings = {
 };
 
 const ls_app_doc_t ls_doc_pins = {
-    .purpose = "Where the add-on parts are wired: GPS, a LoRa or LR2021 module, "
-               "a nine-axis IMU and the Flipper link. Pick a line, step or type "
-               "its GPIO, save, and reboot to apply.",
+    .purpose = "Which header pin each add-on role is on (I2C, UART, SPI, buttons, "
+               "LEDs, PWM, ADC), for apps that ask by role. Pins the board uses say "
+               "why. Saved to /sdcard/lakeshark/pins.txt; T tests the selected pin.",
     .records = LS_APP_RECORDS_NOTHING,
     .gps     = LS_APP_GPS_UNUSED,
 };
@@ -356,14 +342,6 @@ const ls_app_doc_t ls_doc_party = {
     .record_note = "Profiles in /sdcard/party/profiles.bin; files members send land in /sdcard/party.",
     .gps     = LS_APP_GPS_NAVIGATES,
     .gps_note = "Your position goes to the party as you choose: exact, a 1 km square, or not at all.",
-};
-
-const ls_app_doc_t ls_doc_bootlog = {
-    .purpose = "Everything this boot logged from its first line, and the boot "
-               "before, with errors in red and warnings in yellow. Save it to "
-               "the card or the PC and attach bootlog.txt to a GitHub issue.",
-    .records = LS_APP_RECORDS_NOTHING,
-    .gps     = LS_APP_GPS_UNUSED,
 };
 
 const ls_app_doc_t ls_doc_tiles = {
@@ -482,13 +460,6 @@ const ls_app_doc_t ls_doc_meters = {
     .gps = LS_APP_GPS_UNUSED,
 };
 
-const ls_app_doc_t ls_doc_locker = {
-    .purpose = "Files between this board and a computer over Wi-Fi: link with a 6-digit code at "
-               "terminalbay.com/locker, upload from the card, download to /sdcard/inbox. Files stay 14 days.",
-    .records = LS_APP_RECORDS_NOTHING,
-    .gps     = LS_APP_GPS_UNUSED,
-};
-
 const ls_app_doc_t ls_doc_chat = {
     .purpose = "Anonymous text chat with everyone: #global, your country and your area. "
                "The relay shows no address; handles are made by the server.",
@@ -520,7 +491,6 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "lorasniff", &ls_doc_lorasniff },
     { "zigbee",  &ls_doc_zigbee  },
     { "experiments", &ls_doc_experiments },
-    { "journal", &ls_doc_journal },
     { "notes",   &ls_doc_notes   },
     { "freqs",   &ls_doc_freqs   },
     { "compass", &ls_doc_compass },
@@ -536,9 +506,7 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "packs",   &ls_doc_packs    },
     { "set",     &ls_doc_settings},
     { "pins",    &ls_doc_pins    },
-    { "bootlog", &ls_doc_bootlog },
     { "store",   &ls_doc_store   },
-    { "locker",  &ls_doc_locker  },
     { "chat",    &ls_doc_chat    },
     { "rtltcp",  &ls_doc_rtltcp  },
     { "map",     &ls_doc_map     },

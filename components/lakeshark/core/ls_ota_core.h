@@ -160,6 +160,8 @@ bool ls_ota_github_url(const char *url, char *out, size_t cap);
    which finds its radio and panel at boot. */
 #define LS_OTA_DIRS { "/tdp4/", "/tdp4lr/", "/tdp4tft/", "/tdp4net/", "/tdp4u/", "/p4nano/" }
 bool ls_ota_url_to_edition(const char *url, const char *dir, char *out, size_t cap);
+/* The edition's stable URL if a saved HTTPS dev.txt URL still needs moving. */
+const char *ls_ota_stable_migration(const char *url, bool done, const char *stable_url);
 
 /* ------------------------------------------------- the background check
 

@@ -161,6 +161,15 @@ bool ls_ota_url_to_edition(const char *url, const char *dir, char *out, size_t c
     return false;
 }
 
+const char *ls_ota_stable_migration(const char *url, bool done, const char *stable_url)
+{
+    if (done || !url || strncmp(url, "https://", 8)) return NULL;
+    const size_t len = strcspn(url, "?#");
+    const size_t suffix = sizeof("/dev.txt") - 1;
+    return len > 8 + suffix && !memcmp(url + len - suffix, "/dev.txt", suffix)
+           ? stable_url : NULL;
+}
+
 bool ls_ota_verify_any(size_t nkeys, ls_ota_key_fn verify, void *ctx)
 {
     for (size_t i = 0; verify && i < nkeys; i++)
