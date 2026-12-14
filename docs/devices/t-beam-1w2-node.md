@@ -8,7 +8,7 @@
 <p align="center">
   <strong>ESP32-S3 · LR2021 · 1 W PA · 1.3" OLED · GPS · SD card · 16 MB flash</strong><br>
   A pocket radio node with its own menus and apps on the SD card. Use it on its own, or pair it with a T-Display-P4 over Bluetooth.<br>
-  Experimental: included with LakeShark 3.5.0, not field-tested yet.
+  Experimental: Node 0.17.1 test build, not field-tested yet.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
     <tr><th>Board</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LILYGO T-Beam 1W2</strong> (ESP32-S3 + LR2021)</td><td>LakeShark Node 0.11.0 (experimental)</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode">Flash</a></td></tr>
+    <tr><td><strong>LILYGO T-Beam 1W2</strong> (ESP32-S3 + LR2021)</td><td>LakeShark Node 0.17.1 (experimental)</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode">Flash</a></td></tr>
     <tr><td><strong>SD card apps</strong></td><td>Apps bundle 0.11.0</td><td><a href="https://terminalbay.com/fw/lakeshark-node-tbeam1w2-0.11.0/lakeshark-node-apps-0.11.0.zip">Download</a>, then copy its <code>apps</code> folder to the card</td></tr>
   </tbody>
 </table>

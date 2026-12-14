@@ -27,7 +27,7 @@
     <tr><th>Board</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>M5Stack Tab5</strong></td><td>3.4.1-rc1 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tab5">Flash</a></td></tr>
+    <tr><td><strong>M5Stack Tab5</strong></td><td>3.4.1-rc3 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=tab5">Flash</a></td></tr>
   </tbody>
 </table>
 
