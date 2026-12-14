@@ -58,7 +58,7 @@ screen, mouse and keyboard over one USB cable.</p>
     <tr><th>Board</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>Waveshare ESP32-P4-NANO-DB</strong> (P4 rev 3, ESP32-C5)</td><td>3.3.0 stable, 3.4.0 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=nanodesk">Stable</a> · <a href="https://terminalbay.com/?m=lakeshark&board=nanoexp">Test build</a></td></tr>
+    <tr><td><strong>Waveshare ESP32-P4-NANO-DB</strong> (P4 rev 3, ESP32-C5)</td><td>3.5.0 stable, 3.4.0-rc2 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=nanodesk">Stable</a> · <a href="https://terminalbay.com/?m=lakeshark&board=nanoexp">Test build</a></td></tr>
   </tbody>
 </table>
 
@@ -66,7 +66,7 @@ screen, mouse and keyboard over one USB cable.</p>
 - Plug in by the USB-C port (CH343).
 
 <p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.3.0">Get Desktop 3.3.0</a>
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.0">Get Desktop 3.5.0</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
 </p>

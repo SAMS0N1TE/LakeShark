@@ -39,8 +39,8 @@
     <tr><th>Board</th><th>Firmware</th><th>Install</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>Touch-LCD-7B</strong>, P4 v3.x</td><td>3.4.1-rc2 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7b">Flash</a></td></tr>
-    <tr><td><strong>Touch-LCD-7B</strong>, P4 v1.x</td><td>3.4.1-rc2 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7bv1">Flash</a></td></tr>
+    <tr><td><strong>Touch-LCD-7B</strong>, P4 v3.x</td><td>3.4.1-rc3 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7b">Flash</a></td></tr>
+    <tr><td><strong>Touch-LCD-7B</strong>, P4 v1.x</td><td>3.4.1-rc3 test build</td><td><a href="https://terminalbay.com/?m=lakeshark&board=p4lcd7bv1">Flash</a></td></tr>
   </tbody>
 </table>
 
