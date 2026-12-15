@@ -2615,7 +2615,13 @@ static void tui_stall_task(void *arg)
         if (timer_due)
             esp_rom_printf("E tui: esp_timer stalled: no timer callback for %d s\n", timer_still);
         tui_stall_dump();
-        if (ui_still >= TUI_STALL_ABORT_S || timer_still >= TUI_STALL_ABORT_S) abort();
+        if (ui_still >= TUI_STALL_ABORT_S || timer_still >= TUI_STALL_ABORT_S) {
+            /* Keep the reason after the task dump in the bounded RTC tail. */
+            char why[64];
+            snprintf(why, sizeof(why), "stall: ui_still=%d timer_still=%d", ui_still, timer_still);
+            ls_errlog_note(why);
+            abort();
+        }
     }
 }
 

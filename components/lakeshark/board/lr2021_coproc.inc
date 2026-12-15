@@ -23,6 +23,7 @@ typedef struct {
     uint32_t sessions, frames, sweeps, points, uploads, upload_fail;
     uint32_t input_retries, input_recovered;
     uint32_t last_chip_us, max_chip_us, last_read_us;
+    int64_t last_call_us;  /* immediately before issuing the entry-9 call */
     esp_err_t last_error;
 } cop_stats_t;
 static cop_stats_t s_cop;
@@ -264,7 +265,10 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
         err = cop_call_locked(p, 3, r, 4, 50);
         const int64_t t1 = esp_timer_get_time();
         if (err != ESP_OK) break;
-        if (!r[1]) {
+        /* Entry 9 returns the completed segment count and the capture
+           pointer in bytes. Reject mismatches before reading the bins. */
+        if (r[0] != 0 || r[1] != cfg->nseg ||
+            (((unsigned)r[2] << 8) | r[3]) < 512u * cfg->nseg) {
             stage = "fft-segments";
             returned_segments = ((int)r[0] << 8) | r[1];
             capture_pointer = ((int)r[2] << 8) | r[3];
@@ -279,6 +283,7 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
         if (err != ESP_OK) break;
         res.frames++;
         s_cop.frames++;
+        s_cop.last_call_us = t0;
         s_cop.last_chip_us = (uint32_t)(t1 - t0);
         if (s_cop.last_chip_us > s_cop.max_chip_us) s_cop.max_chip_us = s_cop.last_chip_us;
         s_cop.last_read_us = (uint32_t)(esp_timer_get_time() - t1);
@@ -1233,7 +1238,8 @@ static bool cop_probe_sink(void *ctx, const uint8_t *db, uint32_t chip_us)
 /* A bounded observation: retain the FFT codes, then print after recovery.
    The timestamp is the P4 callback arrival following the SPI bin read. */
 typedef struct {
-    int64_t arrival_us;
+    int64_t arrival_us, call_us;
+    uint32_t chip_us;
     uint8_t bins[256];
 } cop_frame_t;
 
@@ -1245,7 +1251,6 @@ typedef struct {
 
 static bool cop_capture_sink(void *ctx, const uint8_t *bins, uint32_t chip_us)
 {
-    (void)chip_us;
     cop_capture_t *capture = ctx;
     const int64_t now = esp_timer_get_time();
     if (!capture->count) capture->first_us = now;
@@ -1253,6 +1258,8 @@ static bool cop_capture_sink(void *ctx, const uint8_t *bins, uint32_t chip_us)
     if (capture->frames) {
         cop_frame_t *frame = &capture->frames[capture->count];
         frame->arrival_us = now;
+        frame->call_us = s_cop.last_call_us;
+        frame->chip_us = chip_us;
         memcpy(frame->bins, bins, sizeof(frame->bins));
     }
     capture->count++;
@@ -1263,10 +1270,11 @@ static int cop_frames_command(int argc, char **argv)
 {
     uint32_t hz, count, segments;
     const bool span = !strcmp(argv[2], "span");
+    const bool timed = !strcmp(argv[2], "timed");
     if (argc != 6 || !probe_number(argv[3], LR20XX_FREQ_MAX_HZ, &hz) || hz < LR20XX_FREQ_MIN_HZ ||
         !probe_number(argv[4], 128, &count) || !count ||
         !probe_number(argv[5], 4, &segments) || !segments) {
-        puts("usage: lora lrchip <frames|span> <Hz> <1..128 frames> <1..4 segments>");
+        puts("usage: lora lrchip <frames|span|timed> <Hz> <1..128 frames> <1..4 segments>");
         return 1;
     }
     cop_capture_t capture = {.capacity = count};
@@ -1287,6 +1295,11 @@ static int cop_frames_command(int argc, char **argv)
     static const char digits[] = "0123456789abcdef";
     for (unsigned i = 0; i < capture.count; i++) {
         const cop_frame_t *frame = &capture.frames[i];
+        /* Both timestamps are on the P4. Neither is an ADC sample clock. */
+        if (timed)
+            printf("lrchip timing: %u call_us=%lld chip_us=%lu arrival_us=%lld\n",
+                   i, (long long)frame->call_us, (unsigned long)frame->chip_us,
+                   (long long)frame->arrival_us);
         for (unsigned part = 0; part < 4; part++) {
             char hex[129];
             for (unsigned j = 0; j < 64; j++) {
@@ -1328,7 +1341,8 @@ LR_CMD cop_command(int argc, char **argv)
         printf(" result=%s recovery=%s\n", esp_err_to_name(f.error), esp_err_to_name(f.recovery));
         return 0;
     }
-    if (argc >= 3 && (!strcmp(argv[2], "frames") || !strcmp(argv[2], "span")))
+    if (argc >= 3 && (!strcmp(argv[2], "frames") || !strcmp(argv[2], "span") ||
+                      !strcmp(argv[2], "timed")))
         return cop_frames_command(argc, argv);
     if (argc >= 3 && !strcmp(argv[2], "cpu")) {
         /* Both cores' busy share over a window, from the idle tasks' run time. */
