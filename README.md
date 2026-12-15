@@ -17,7 +17,8 @@
   &nbsp;·&nbsp;
   <strong><a href="https://discord.gg/R9sUumpwa">Discord</a></strong>
 </p>
-
+<p align="center">
+  <strong><a href="https://github.com/SAMS0N1TE/esp32p4-xash3d">Try Half-Life Gold source on your ESP32-P4!</a></strong>
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
