@@ -1,0 +1,79 @@
+--- a/tools/install_tdisplay.py
++++ b/tools/install_tdisplay.py
+@@ -67,12 +67,32 @@
+     return data
+
+
++# Match the complete sector and the tested launcher together. An unknown
++# layout must fail before setup even tries to locate its OTA metadata.
++def layout(header):
++    if len(header) != 0x7000:
++        raise ValueError("Incomplete boot header.")
++    digest = sha(header[0x6000:])
++    boot = sha(header[:0x6000])
++    if digest == TABLE and boot in BOOT:
++        return SLOT, SIZE, 0xd20000, HOME_SIZE, HOME
++    if (digest == "bc0bb728c29ce417d54be009a015b15e6366e07b1246fa63716dc20285e85c01"
++            and boot == "45d9e1442a658ea0527cc5c6fce9f19cb37869becf730c1d2f1585ae11fa5092"):
++        return (0x5d0000, 0x5c0000, 0xfa0000, 4671680,
++                "5599087488447b7165d727b660e5e00f03960275393ac08ffc1e1d6f009af50d")
++    raise ValueError("Unsupported partition table or bootloader. Use a verified LakeShark launcher.")
++
++
+ def check_home(header, ota, home):
+     if len(ota) != 8192:
+         raise ValueError("Incomplete OTA state.")
+-    if sha(header[:0x6000]) not in BOOT or sha(header[0x6000:]) != TABLE:
+-        raise ValueError("Unsupported bootloader or partition layout. Use the tested LakeShark AMOLED build.")
+-    if sha(home) != HOME:
++    slot, _, _, size, expected = layout(header)
++    matches = sha(home) == expected
++    # The earlier expanded release has the same partition map. Allow only its
++    # exact image, excluding flash padding after its appended image digest.
++    if slot == 0x5d0000 and not matches:
++        matches = sha(home[:4659808]) == "198ffa85fbc461f2040ed7c63e656a21382a69d2808ab36ebaa725c43a0dd2b7"
++    if not matches:
+         raise ValueError("This board needs the supported LakeShark Half-Life launcher build.")
+     seq, state, crc = struct.unpack_from("<I20xII", ota)
+     second = ota[4096:4128]
+@@ -101,22 +121,23 @@
+                 raise ValueError("Unexpected flash capacity.")
+             progress("Checking bootloader, partition table and LakeShark launcher")
+             header = esp.read_flash(0x2000, 0x7000)
+-            ota = esp.read_flash(0xd20000, 0x2000)
++            slot, capacity, ota_address, home_size, _ = layout(header)
++            ota = esp.read_flash(ota_address, 0x2000)
+             def read_region(offset, size, label):
+                 def report(done, total, address):
+                     progress(f"{label}   {100 * done // total}%")
+                 return esp.read_flash(offset, size, progress_fn=report)
+
+-            home = read_region(0x10000, HOME_SIZE, "Checking LakeShark")
++            home = read_region(0x10000, home_size, "Checking LakeShark")
+             check_home(header, ota, home)
+             if check_only:
+                 return "Compatible board and launcher."
+             progress("Backing up the previous game slot on this PC")
+-            old = read_region(SLOT, SIZE, "Backing up game slot")
+-            if len(old) != SIZE or esp.flash_md5sum(SLOT, SIZE) != hashlib.md5(old).hexdigest():
++            old = read_region(slot, capacity, "Backing up game slot")
++            if len(old) != capacity or esp.flash_md5sum(slot, capacity) != hashlib.md5(old).hexdigest():
+                 raise IOError("Could not verify the existing slot.")
+             # Do not silently overwrite another app or a user's recovery image.
+-            if old != b"\xff" * SIZE and old[80:112].rstrip(b"\0") != PROJECT:
++            if old != b"\xff" * capacity and old[80:112].rstrip(b"\0") != PROJECT:
+                 raise ValueError("Another image occupies the game slot. No changes made.")
+             folder = Path(os.environ["LOCALAPPDATA"]) / "LakeShark" / "Backups"
+             folder.mkdir(parents=True, exist_ok=True)
+@@ -128,9 +149,9 @@
+                 raise IOError("Could not verify the local backup.")
+             if old[:len(image)] != image:
+                 progress("Writing the game slot. Keep USB connected.")
+-                esptool.write_flash(esp, [(SLOT, image)], no_progress=True)
++                esptool.write_flash(esp, [(slot, image)], no_progress=True)
+                 progress("Verifying the installed game")
+-                if read_region(SLOT, len(image), "Verifying game") != image:
++                if read_region(slot, len(image), "Verifying game") != image:
+                     raise IOError("Game verification failed. Retry before launching the game.")
+             return "Verified. Open Half-Life in LakeShark and choose Play."
+         finally:

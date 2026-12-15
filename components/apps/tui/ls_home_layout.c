@@ -51,7 +51,7 @@ const char LS_HL_DEFAULT_TEXT[] =
     "= USER|Games + yours|@cat_user|#blue|!user\n"
     " music\n reminder\n"
     " + GAMES|Play\n"
-    "  carrier\n  pinball\n  fishnoid\n  dice\n  dice3d\n  meshling\n  board_gamepad\n"
+    "  modules\n  halflife\n  native_slot\n  carrier\n  pinball\n  fishnoid\n  dice\n  dice3d\n  meshling\n  board_gamepad\n"
     " + DEV & TEST|SDK samples|!dev\n"
     "  example\n  custom_decoder\n  decoder-viewer\n  desktop_export\n  hackrf_signal\n"
     "  tcp_probe\n  service_logger\n  service_notifier\n  lora_hunt_demo\n  topic_reader\n"

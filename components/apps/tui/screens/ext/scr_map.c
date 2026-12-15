@@ -171,6 +171,19 @@ static bool cartocore_view(void);
 /* Drawn as lines: the line look, and Detailed where the card has no
    detailed map and the world line map stands in for it. */
 static bool look_lines(void) { return s_look == LOOK_LINES || (s_look == LOOK_DETAILED && !cartocore_view()); }
+/* Zoomed out past z8, where the card's maps hold detail (cells and region
+   files start there), MAP draws the world's outlines on the blue graticule
+   and nothing else; the card's engine stays idle. It used to draw the card's
+   dotted overview and paint the outlines over every frame that was not ready
+   yet, so each zoom or pan flipped between the two (12-14), and a region
+   file's own lowest zoom pulled a zoom out back to z8. ONLINE world tiles and
+   a .pmtiles file opened by hand still draw at every zoom. */
+#define MAP_DETAIL_Z 8
+static bool outline_zoom(void)
+{
+    return s_force_view < 0 && s_source != SRC_ONLINE && !(s_use_archive && ls_map_archive()) &&
+           ls_map_zoom() < MAP_DETAIL_Z;
+}
 static void palette_load(void);
 static uint32_t style_bits(void);
 
@@ -612,9 +625,13 @@ static bool map_flat(tui_surface *sf, tui_rect body, bool opening)
         tui_put_str(sf, body, body.x, y, b, TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
         return true;
     }
-    tui_put_str(sf, body, body.x, y, " NO TILES HERE ", TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
-    tui_put_str(sf, body, body.x + 16, y, " ON CARD ", TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT));
-    tui_put_str(sf, body, body.x + 26, y, " PART ", TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    /* Zoomed out the outlines are the map, not a stand-in for a missing one:
+       only the key to the colours, and the card's maps return at z8. */
+    const int k = outline_zoom() ? 0 : 16;
+    if (k) tui_put_str(sf, body, body.x, y, " NO TILES HERE ", TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
+    tui_put_str(sf, body, body.x + k, y, " ON CARD ", TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT));
+    tui_put_str(sf, body, body.x + k + 10, y, " PART ", TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    if (outline_zoom()) return true;
     /* how far, and which way, to the nearest map on the card */
     if (cartocore_view()) { near_chip(sf, body, y - 1); return true; }
     char code[8]; float nla, nlo; bool inside = false;
@@ -4354,6 +4371,8 @@ static tui_rect s_detail_rect;
 static void engine_update(void)
 {
     style_load();
+    /* the outlines alone: no engine to choose until the view is back in */
+    if (outline_zoom()) { s_card_covers = false; s_detail_missing = false; return; }
     map_view_t want;
     /* Why the engine changes, for 'carto frames': L look, S source, C what
        the card covers, F forced, A an archive or anything else. */
@@ -5609,7 +5628,17 @@ static void draw(tui_surface *sf, tui_rect area)
     ls_map_set_tile_px(cartocore_view()?256:256 * SUB_X / (cw > 0 ? cw : 10));
     ls_map_set_thin(look_lines());
     bool cc_ready=true;
-    if(cartocore_view()) {
+    const bool outline=outline_zoom();
+    static bool outline_was;
+    if(outline) {
+        /* The engine is let go once and asked again at z8; the view keeps
+           world-sized limits so nothing pulls the zoom back in. */
+        if(!outline_was && cartocore_view()) ls_carto_map_leave();
+        ls_map_external_view(body.w*SUB_X,body.h*sub_y());
+        /* external_view closed any archive or world source: open it again
+           at z8, as after the CartoCore view */
+        s_have_archive=false;s_opened=false;
+    } else if(cartocore_view()) {
         ls_map_external_view(body.w*SUB_X,body.h*sub_y());
         s_have_archive=false;s_opened=false;s_file_error=NULL;cells_free();
         double lat,lon;ls_map_get_center(&lat,&lon);unsigned z=ls_map_zoom();
@@ -5619,6 +5648,7 @@ static void draw(tui_surface *sf, tui_rect area)
         if(!s_opened) { rescan();s_opened=true; }
         ls_map_begin(body.w*SUB_X,body.h*sub_y());
     }
+    outline_was=outline;
     mc_mark(MC_PREP);
 
     nodes_prepare();
@@ -5631,12 +5661,16 @@ static void draw(tui_surface *sf, tui_rect area)
        has not been started why it is not drawable. */
     int pw = 0, ph = 0;
     const bool cc=cartocore_view();
-    const uint16_t *px = cc?NULL:ls_map_render(&pw, &ph);
+    const uint16_t *px = cc || outline?NULL:ls_map_render(&pw, &ph);
     bool cc_ok=false;
 #ifdef LS_MAP_AUDIT
     s_carto_audit_count=0;s_carto_audit_bad=0;s_carto_low_masked=0;
 #endif
-    if(cc && cc_picture()) {
+    if(outline) {
+        /* the frame the markers are placed in is the view itself */
+        pw=body.w*SUB_X; ph=body.h*sub_y();
+        ls_tui_reserve(tui_rect_make(0,0,0,0));
+    } else if(cc && cc_picture()) {
         double lat,lon; ls_map_get_center(&lat,&lon);
         pw=body.w*SUB_X; ph=body.h*sub_y();
         ls_tui_reserve(tui_rect_make(0,0,0,0));
@@ -5652,7 +5686,7 @@ static void draw(tui_surface *sf, tui_rect area)
         view_dot(lat,lon,ls_map_zoom());
         cc_ok=ls_carto_map_draw(sf,body,lat,lon,ls_map_zoom(),s_view==MAP_VIEW_CC_BRAILLE,layer(L_PLACES) && !layer(L_NOLABEL));
     }
-    const char *why = cc?(cc_ok?NULL:ls_carto_map_status()):ls_map_status();
+    const char *why = outline?NULL:cc?(cc_ok?NULL:ls_carto_map_status()):ls_map_status();
     if (cc && ls_carto_map_short()) make_room(false);
     else if (cc && cc_ok) s_room_tries = 0;
     s_room_rect = tui_rect_make(0, -1, 0, 0);
@@ -5722,10 +5756,10 @@ static void draw(tui_surface *sf, tui_rect area)
     s_rf_legend = tui_rect_make(0, -1, 0, 0);
     /* No frame, or a frame with nothing in it: the outlines, with the pan
        pad, instead of a notice that leaves nowhere to go. */
-    const bool flat_ok = cc || s_view == MAP_VIEW_FIELD;
+    const bool flat_ok = outline || cc || s_view == MAP_VIEW_FIELD;
     bool noted = false;                 /* the map's top row carries a notice */
-    const bool opening = cc ? why && !strncmp(why, "opening", 7) : ls_map_render_busy();
-    if (flat_ok && ((!px && !cc_ok) || (why && !ls_map_render_busy())) && map_flat(sf, body, opening)) {
+    const bool opening = outline ? false : cc ? why && !strncmp(why, "opening", 7) : ls_map_render_busy();
+    if (!outline && flat_ok && ((!px && !cc_ok) || (why && !ls_map_render_busy())) && map_flat(sf, body, opening)) {
         ls_ink_keep(body);               /* the map stays on its own ground in a desk window */
         ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
         ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
@@ -5746,7 +5780,7 @@ static void draw(tui_surface *sf, tui_rect area)
             tui_put_str(sf, body, body.x + 1, body.y, note, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
             s_room_rect = tui_rect_make(body.x + 1, body.y, (int)strlen(note), 1);
         }
-    } else if (!px && !cc_ok) {
+    } else if (!outline && !px && !cc_ok) {
         ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
         draw_placeholder(sf, body, why ? why : "the map has not been started");
         if (s_mf_on) mf_shown(sf, body, pw, ph, cc, 0, true, px);
@@ -5760,7 +5794,7 @@ static void draw(tui_surface *sf, tui_rect area)
         if (s_mf_on) mf_shown(sf, body, pw, ph, cc, 0, true, px);
         s_pad_rect = tui_rect_make(0, -1, 0, 0);
         s_card_rect = tui_rect_make(0, -1, 0, 0);
-    } else if(!cc || cc_picture() || ls_carto_map_fresh() || cc_moved) {
+    } else if(outline || !cc || cc_picture() || ls_carto_map_fresh() || cc_moved) {
         /* cc_moved: the last text frame moved to this view (held_moved) is a
            map the markers and names belong on, not a frame to skip them in. */
         /* In a desk window the map, and the rings, names and symbols over it,
@@ -5769,16 +5803,23 @@ static void draw(tui_surface *sf, tui_rect area)
         ls_ink_keep(body);
         s_pad_rect = s_controls_hidden ? tui_rect_make(0, -1, 0, 0) : pad_rect_for(body);
         s_card_rect = card_rect_for(body);
-        if(!cc) draw_cells(sf, body, px, pw, ph);
-        if(cc_picture()) {
-            picture_present(sf, body, pw, ph);
+        if(outline) {
+            /* zoomed out: the outlines are the map, with everything over them */
+            ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
             ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
-        } else ls_tui_basemap(sf,body,cc?s_cc_colours:s_map_colours);
-        if(cc_picture() && s_pic_view && pw == s_pic_w && ph == s_pic_h) {
+            if(map_flat(sf, body, false)) s_mf_fill = body.w * body.h;
+        } else {
+            if(!cc) draw_cells(sf, body, px, pw, ph);
+            if(cc_picture()) {
+                picture_present(sf, body, pw, ph);
+                ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
+            } else ls_tui_basemap(sf,body,cc?s_cc_colours:s_map_colours);
+        }
+        if(!outline && cc_picture() && s_pic_view && pw == s_pic_w && ph == s_pic_h) {
             double reach[4], vlat, vlon; mf_reach(s_pic_warp, pw, ph, reach); ls_map_get_center(&vlat, &vlon);
             const bool fresh = s_pic_have && s_pic_z == (unsigned)ls_map_zoom() && s_pic_lat == vlat && s_pic_lon == vlon;
             flat_under(sf, body, pw, ph, s_pic_view, s_pic_shown, reach, fresh);
-        } else if(s_view == MAP_VIEW_FIELD && s_field_pixels && s_field_valid && pw == s_field_w && ph == s_field_h) {
+        } else if(!outline && s_view == MAP_VIEW_FIELD && s_field_pixels && s_field_valid && pw == s_field_w && ph == s_field_h) {
             /* A first render still filling in reaches nothing it can vouch for. */
             double reach[4] = { 0, 1, 0, 1 };
             const bool unfinished = ls_map_render_unfinished() > 0;
@@ -5835,7 +5876,7 @@ static void draw(tui_surface *sf, tui_rect area)
         edges_text(sf, body, pw, ph);
         map_sticky_end(s_live_history);
         mc_mark(MC_LIVE);
-        if(cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_carto_labels(sf,body);
+        if(!outline && cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_carto_labels(sf,body);
         /* The view could not be drawn and an older picture stands in for it:
            say so, where it used to sit frozen with nothing on the screen. */
         if(cc && cc_ok && !ls_carto_map_fresh() && ls_carto_map_failed())
@@ -5844,7 +5885,7 @@ static void draw(tui_surface *sf, tui_rect area)
         if(cc && !cc_picture() && cc_ok && ls_map_zoom()>7) near_chip(sf,body,body.y+body.h-1);
         mc_mark(MC_CLABELS);
         rings_canvas(sf, body, pw, ph, true);
-        if (!cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_labels(sf, body, SUB_X, sub_y(), s_pad_rect);
+        if (!outline && !cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_labels(sf, body, SUB_X, sub_y(), s_pad_rect);
         draw_card(sf, s_card_rect);
         s_rf_legend = ls_rfmap_legend(sf, body, !layer(L_RF_HIDE) && ls_rfmap_has_heat(),
                                       !layer(L_FOX_HIDE) && ls_rfmap_has_fox());
@@ -5857,7 +5898,7 @@ static void draw(tui_surface *sf, tui_rect area)
     }
 
     /* World tiles: who the map is by, or how many tiles are still coming. */
-    if (!cc && ls_map_world() && body.h > 6 && body.w > 34) {
+    if (!outline && !cc && ls_map_world() && body.h > 6 && body.w > 34) {
         ls_map_stats_t ms;
         ls_map_stats(&ms);
         char w[40];

@@ -31,7 +31,7 @@ typedef struct {
     uint32_t cells,have,outdated,detail_cells,partial;
     uint64_t base,detail;
     uint32_t built,need;
-    bool ready,owned,resumable;
+    bool ready,owned,resumable,queued; /* queued: a download waits on the card */
 } ls_world_row;
 typedef struct {
     uint16_t built,need,position,eta_tenths; /* ETA is one plus the estimate, zero if absent */

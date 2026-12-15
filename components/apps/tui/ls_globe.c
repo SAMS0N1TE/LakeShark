@@ -37,13 +37,14 @@
 typedef struct {
     char     code[8], name[32];
     uint8_t  level, ink, shade;
+    bool     sampled;        /* has land samples (itself or, a country, its states) */
     uint16_t country;       /* parent index + 1, or own index + 1 */
     int16_t  bb[4];          /* west south east north, deg*100 */
     uint32_t ring0;
     uint16_t nring;
     float    clat, clon;     /* centre: mean of its points, longitude as an angle */
 } region_t;
-typedef struct { uint32_t p0, n; } ring_t;
+typedef struct { uint32_t p0, n; int16_t bb[4]; } ring_t;   /* bb: west south east north */
 typedef struct { float sl, cl, sx, cx; } trig_t;   /* sin/cos lat, sin/cos lon */
 
 typedef struct {
@@ -84,6 +85,7 @@ static struct {
     size_t capacity;
     int w, h, rows, selected;
     float lat, lon, zoom;
+    bool exact;
 } s_cover;
 static void fill_forget(void);
 
@@ -123,6 +125,21 @@ static bool parse(const uint8_t *d, size_t n, bundle_t *b)
         if (b->ring[i].p0 + b->ring[i].n > np) return false;
     }
     memcpy(b->pt, p, np * 4);
+    /* Each ring's box: a point outside it gets no crossings from the ring
+       (or an even number, which leaves the parity alone), so in_region
+       skips islands and holes far from the point. */
+    for (uint32_t i = 0; i < ng; i++) {
+        ring_t *g = &b->ring[i];
+        int16_t bb[4] = { INT16_MAX, INT16_MAX, INT16_MIN, INT16_MIN };
+        for (uint32_t j = 0; j < g->n; j++) {
+            const int16_t x = b->pt[2 * (g->p0 + j)], y = b->pt[2 * (g->p0 + j) + 1];
+            if (x < bb[0]) bb[0] = x;
+            if (y < bb[1]) bb[1] = y;
+            if (x > bb[2]) bb[2] = x;
+            if (y > bb[3]) bb[3] = y;
+        }
+        memcpy(g->bb, bb, sizeof(bb));
+    }
     for (uint32_t i = 0; i < nr; i++) {
         /* Alaska's box runs -180..180 across the date line: average the
            longitude as an angle, not as a number. */
@@ -192,6 +209,8 @@ static void build_land(bundle_t *b)
                             b->reg[r->country - 1].code[1] == 'U' &&
                             x * LAND_STEP - 18000 + LAND_STEP / 2 >= 5900 + (lat - 5500) / 5) id |= EAST_ASIA;
                         row[x] = id;
+                        b->reg[i].sampled = true;
+                        b->reg[r->country - 1].sampled = true;
                     }
                 }
             }
@@ -456,6 +475,7 @@ static bool in_region(const region_t *r, float lat, float lon)
     bool in = false;
     for (uint32_t k = 0; k < r->nring; k++) {
         const ring_t *g = &s_b.ring[r->ring0 + k];
+        if (qx < g->bb[0] || qy < g->bb[1] || qx > g->bb[2] || qy > g->bb[3]) continue;
         const int16_t *p = &s_b.pt[2 * g->p0];
         for (uint32_t i = 0, j = g->n - 1; i < g->n; j = i++) {
             const int xi = p[2 * i], yi = p[2 * i + 1], xj = p[2 * j], yj = p[2 * j + 1];
@@ -484,7 +504,51 @@ static void draw_ring(const ring_t *g, uint8_t attr, uint8_t prio)
     }
 }
 
-static unsigned coverage_sample(const center_t *c, float x, float y, int selected)
+static unsigned land_sample(int row, int col)
+{
+    if (row < 0) row = 0;
+    if (row >= LAND_H) row = LAND_H - 1;
+    if (col < 0) col += LAND_W;
+    if (col >= LAND_W) col -= LAND_W;
+    return s_b.land[row * LAND_W + col];
+}
+
+/* A close view, exactly: the polygons decide only where the four land
+   samples around the dot disagree. Every dot tested against every
+   country's outline took over 200 ms a frame entering a country, and
+   the view redid it on each frame of the zoom. */
+static unsigned exact_sample(float lat, float lon, int selected)
+{
+    const float fy = (lat + 90.0f) * 2.0f - 0.5f, fx = (lon + 180.0f) * 2.0f - 0.5f;
+    const int y0 = (int)floorf(fy), x0 = (int)floorf(fx);
+    const unsigned s[4] = { land_sample(y0, x0), land_sample(y0, x0 + 1),
+                            land_sample(y0 + 1, x0), land_sample(y0 + 1, x0 + 1) };
+    const bool same = s[0] == s[1] && s[0] == s[2] && s[0] == s[3];
+    if (selected > 0) {
+        const region_t *r = &s_b.reg[selected - 1];
+        /* Inside a sampled selection the samples agree on it; a selection
+           too small for any sample is tested wherever its box reaches. */
+        if (!same || !r->sampled) {
+            if (in_region(r, lat, lon)) return (unsigned)selected;
+        }
+    }
+    if (same) return s[0];
+    unsigned tried[4];
+    int n = 0;
+    for (int k = 0; k < 4; k++) {
+        const unsigned id = s[k] & ~EAST_ASIA;
+        if (!id) continue;
+        const unsigned country = s_b.reg[id - 1].country;
+        bool seen = false;
+        for (int j = 0; j < n; j++) seen |= tried[j] == country;
+        if (seen || !country) continue;
+        tried[n++] = country;
+        if (in_region(&s_b.reg[country - 1], lat, lon)) return s[k];
+    }
+    return 0;
+}
+
+static unsigned coverage_sample(const center_t *c, float x, float y, int selected, bool exact)
 {
     const float z2 = 1.0f - x * x - y * y;
     if (z2 < 0.0f) return 0;
@@ -494,12 +558,13 @@ static unsigned coverage_sample(const center_t *c, float x, float y, int selecte
     float lon = s_lon + atan2f(x, z * c->cl0 - y * c->sl0) * (180.0f / (float)M_PI);
     if (lon >= 180.0f) lon -= 360.0f;
     if (lon < -180.0f) lon += 360.0f;
-    if (s_b.land && s_zoom < 2.6f) {
+    if (s_b.land && !exact) {
         int row = (int)((lat + 90.0f) * 2.0f);
         if (row >= LAND_H) row = LAND_H - 1;
         int col = (int)((lon + 180.0f) * 2.0f);
         return s_b.land[row * LAND_W + (col < LAND_W ? col : 0)];
     }
+    if (s_b.land) return exact_sample(lat, lon, selected);
     if (selected > 0 && in_region(&s_b.reg[selected - 1], lat, lon)) return (unsigned)selected;
     return (unsigned)(find_region(lat, lon, 0) + 1);
 }
@@ -515,24 +580,27 @@ static void sample_coverage(tui_rect a, const center_t *c, int selected)
         s_cover.capacity = need;
         s_cover.h = 0;
     }
+    /* Close views are exact only once the globe is still: while it eases
+       or is dragged, every frame draws the whole view from the samples. */
+    const bool exact = !s_b.land || (s_zoom >= 2.6f && !ls_globe_moving());
     const bool changed = s_cover.w != a.w || s_cover.h != a.h || s_cover.selected != selected;
     const bool moved = s_cover.lat != s_lat || s_cover.lon != s_lon || s_cover.zoom != s_zoom;
-    if (changed || moved) {
+    if (changed || moved || s_cover.exact != exact) {
         if (changed) memset(s_cover.dot, 0, need * sizeof(*s_cover.dot));
         s_cover.w = a.w; s_cover.h = a.h; s_cover.selected = selected;
         s_cover.lat = s_lat; s_cover.lon = s_lon; s_cover.zoom = s_zoom;
-        s_cover.rows = 0;
+        s_cover.rows = 0; s_cover.exact = exact;
     }
     const int w = a.w * 2, h = a.h * 4;
-    /* Draw the complete low-zoom view on each drag step. Close views can
-       refill a few rows per frame against the exact polygons. */
-    const int budget = s_b.land && s_zoom < 2.6f ? h : FILL_ROWS * 2;
     const float dx = 1.0f / s_R, dy = 0.75f / (s_R * DOT_ASPECT);
-    for (int n = 0; n < budget && s_cover.rows < h; n++, s_cover.rows++) {
+    /* Sampled views draw whole; exact rows go on for 8 ms a frame. */
+    const int64_t until = esp_timer_get_time() + 8000;
+    for (; s_cover.rows < h; s_cover.rows++) {
+        if (exact && s_cover.rows && (s_cover.rows & 3) == 0 && esp_timer_get_time() > until) break;
         uint16_t *row = s_cover.dot + s_cover.rows * w;
         const float y = (h * 0.5f - s_cover.rows - 0.5f) * dy;
         for (int col = 0; col < w; col++)
-            row[col] = (uint16_t)coverage_sample(c, (col + 0.5f - s_cx) * dx, y, selected);
+            row[col] = (uint16_t)coverage_sample(c, (col + 0.5f - s_cx) * dx, y, selected, exact);
     }
 }
 

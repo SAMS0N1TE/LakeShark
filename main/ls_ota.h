@@ -12,6 +12,9 @@ extern "C" {
    freshly installed build. Once, beside the other built-in values. */
 void ls_ota_publish(void);
 
+/* Called only on boards with native guest support. */
+void ls_ota_register_game(void);
+
 /* Shared TLS trust, deadline and OTA-host fallback for signed data downloads.
  * A token is only sent to these hosts; token-bearing redirects are refused.
  * The worker owns closing and cleaning up the returned client. */

@@ -118,7 +118,7 @@ static bool world_is(unsigned d,const char *key) { return !strcmp(wj.key[d],key)
 static bool world_entry(uint32_t id,uint32_t *size,uint8_t sha[32]) {
     return ls_cells_world_io.find(true,id,size,sha,NULL);
 }
-static uint32_t world_key(const char *code,bool create) {
+static uint32_t world_key_queued(const char *code,bool create,bool *was_queued) {
     uint32_t h=2166136261u;
     for(const char *p=code;*p;p++)h=(h^(uint8_t)*p)*16777619u;
     uint32_t free_key=0;
@@ -129,10 +129,14 @@ static uint32_t world_key(const char *code,bool create) {
         char path[64];
         snprintf(path,sizeof(path),CELLS_ROOT "installed/%08lx.ccpi",(unsigned long)key);
         if(stat(path,&st)) { if(errno==ENOENT && !free_key)free_key=key;continue; }
-        if(ls_cells_world_io.record_read(path,world_record_cover,name,&queued) && !strncmp(name,code,n) && name[n]==' ')return key;
+        if(ls_cells_world_io.record_read(path,world_record_cover,name,&queued) && !strncmp(name,code,n) && name[n]==' ') {
+            if(was_queued)*was_queued=queued;
+            return key;
+        }
     }
     return create?free_key:0;
 }
+static uint32_t world_key(const char *code,bool create) { return world_key_queued(code,create,NULL); }
 /* Inventory starts at zero, with the names found on the card marked below.
    Cache one size/SHA check per layer per cell even when regions overlap. */
 enum { W_FILE=1,W_DETAIL_FILE=2,W_CHECKED=4,W_HAVE=8,W_DETAIL=16,W_OLD=32,W_NEEDS_DETAIL=64,W_RESUME=128 };
@@ -208,7 +212,9 @@ static void world_close(unsigned d) {
         memcpy(world_want,world_cover,sizeof(world_cover));
         wj.matched=r->ready;
     } else if(world_work.regions<LS_WORLD_ROWS) {
-        r->owned=r->have==r->cells && world_key(r->code,false)!=0;
+        bool queued=false;
+        const uint32_t key=world_key_queued(r->code,false,&queued);
+        r->owned=r->have==r->cells && key!=0;r->queued=key && queued;
         world_work.region[world_work.regions++]=*r;
     } else wj.error=true;
 }
@@ -347,14 +353,14 @@ static void world_list(void) {
     world_status();
     world.generation=ls_cells_world_io.generation();world.scanned_at=esp_timer_get_time();world.dirty=true;
 }
-static void world_get(const char *code,bool base_only) {
-    if(!world_scan(WORLD_JSON,code,false) || !wj.matched) { ls_cells_world_io.message("Region still building or unavailable");return; }
+static bool world_get(const char *code,bool base_only) {
+    if(!world_scan(WORLD_JSON,code,false) || !wj.matched) { ls_cells_world_io.message("Region still building or unavailable");return false; }
     bool detail=ls_cells_world_io.entitled() && !base_only;
     uint64_t needed=0;int64_t since=esp_timer_get_time();
     for(unsigned id=0;id<65536;id++)if(world_want[id/8]&(1u<<(id&7))) {
         ls_cells_world_io.pause(&since);
         uint32_t bytes;uint8_t sha[32];
-        if(!world_entry(id+1,&bytes,sha)) { ls_cells_world_io.message("Region catalog incomplete; refresh");return; }
+        if(!world_entry(id+1,&bytes,sha)) { ls_cells_world_io.message("Region catalog incomplete; refresh");return false; }
         if(!(world_inventory[id]&W_HAVE))needed+=bytes;
         if(detail && world_entry(id+65537,&bytes,sha) && !(world_inventory[id]&W_DETAIL))needed+=bytes;
     }
@@ -362,16 +368,17 @@ static void world_get(const char *code,bool base_only) {
     uint64_t total=0,free=0;ls_sdcard_size(&total,&free);
     uint32_t bytes;uint8_t sha[32];char path[96]=CELLS_ROOT CELLS_WORLD "cells/overview.ctile";
     if(world_entry(0,&bytes,sha) && !ls_cells_world_io.matches(path,bytes,sha))needed+=bytes;
-    if(needed>free) { ls_cells_world_io.message("Not enough SD space; remove maps first");return; }
+    if(needed>free) { ls_cells_world_io.message("Not enough SD space; remove maps first");return false; }
 #else
     (void)needed;
 #endif
     char name[64];snprintf(name,sizeof(name),"%s %s",code,wj.row.name);
     const uint32_t key=world_key(code,true);
     if(!key || !ls_cells_world_io.queue(key,name,world_want,base_only)) {
-        ls_cells_world_io.message("Cannot save download queue; retry");return;
+        ls_cells_world_io.message("Cannot save download queue; retry");return false;
     }
     ls_cells_world_io.message("Queued; safe to leave TILES");
+    return true;
 }
 enum { WORLD_CATALOG=9,WORLD_MANIFEST,WORLD_POD,WORLD_PC };
 static const char *const world_paths[]={"cells/catalog.ccm","cells/regions.json","build-pod.json","build.json"};
@@ -581,16 +588,47 @@ bool ls_cells_world(ls_world_view *out,unsigned *seen) {
     if(fresh) { memcpy(out,&world_pub,sizeof(*out));*seen=world_pub.serial; }
     ls_cells_world_io.give();return fresh;
 }
+/* Every built region of a country that the card lacks, each queued as its
+   own region so the rows read ON CARD one by one and remove one by one. */
+static void world_get_country(const char *cc,bool base_only) {
+    if(strncmp(world.country,cc,2) || !world_work.regions) {
+        snprintf(world.country,sizeof(world.country),"%.2s",cc);
+        world_list();
+    }
+    static EXT_RAM_BSS_ATTR char codes[LS_WORLD_ROWS][8];
+    unsigned n=0,waiting=0;
+    for(unsigned i=0;i<world_work.regions && i<LS_WORLD_ROWS;i++) {
+        const ls_world_row *r=&world_work.region[i];
+        if(!r->ready) { waiting++;continue; }
+        if(!r->cells || (r->owned && !r->outdated))continue;
+        memcpy(codes[n++],r->code,sizeof(codes[0]));
+    }
+    unsigned queued=0;char text[96];
+    for(unsigned i=0;i<n;i++) {
+        snprintf(text,sizeof(text),"Queuing %u of %u regions",i+1,n);
+        ls_cells_world_io.message(text);
+        if(world_get(codes[i],base_only))queued++;
+        else break;   /* its own message says why: space, catalog, queue */
+    }
+    if(!n)snprintf(text,sizeof(text),waiting?"Nothing to get yet: %u regions still building":"Whole country is on the card",waiting);
+    else if(queued<n)return;
+    else if(waiting)snprintf(text,sizeof(text),"%u regions queued; %u still building",queued,waiting);
+    else snprintf(text,sizeof(text),"%u regions queued; safe to leave TILES",queued);
+    ls_cells_world_io.message(text);
+    world_list();
+}
 static bool world_action(unsigned what,const char *code,uint32_t flags) {
-    if(what>3 || !code)return false;
+    if(what>4 || !code)return false;
     if(what<3 && (!world_code(code) || (what==0)==(code[2]!=0)))return false;
+    if(what==4 && (!world_code(code) || code[2]))return false;
     return ls_cells_world_io.enqueue(9+what,code,flags);
 }
 static void world_command(unsigned kind,const char *code,uint32_t flags) {
     if(kind==9) {
         snprintf(world.country,sizeof(world.country),"%.2s",code);
         world_list();
-    } else if(kind==10)world_get(code,(flags&CELLS_REGION_BASE_ONLY)!=0);
+    } else if(kind==10)(void)world_get(code,(flags&CELLS_REGION_BASE_ONLY)!=0);
+    else if(kind==13)world_get_country(code,(flags&CELLS_REGION_BASE_ONLY)!=0);
     else if(kind==12) {
         if(world.stage!=WORLD_MANIFEST)world_refresh(esp_timer_get_time());
     } else {

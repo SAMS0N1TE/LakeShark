@@ -30,6 +30,15 @@
 #define LS_UI_SIZE_OPTIMIZED 0
 #endif
 
+/* Native guests share the second application slot with rollback updates.
+   The launcher also checks the panel and partition map at runtime. */
+#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4 && \
+    defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#define LS_HAS_NATIVE_GUESTS 1
+#else
+#define LS_HAS_NATIVE_GUESTS 0
+#endif
+
 /* On the small-slot build the world catalog lives in the TILES module. */
 #if LS_UI_SIZE_OPTIMIZED && defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES
 #define LS_TILES_MODULE_BUILD 1

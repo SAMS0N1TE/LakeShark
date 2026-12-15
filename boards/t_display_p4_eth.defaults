@@ -3,8 +3,7 @@
 # host and its RTL-SDR as well.
 CONFIG_LS_TDP4_ETH=y
 CONFIG_LS_LR_BRIDGE=y
-# The native-app 3D renderer does not fit beside the EMAC driver in the
-# 4.5 MB slot; apps that import l3_* are refused by the loader.
+# The expanded layout has room for both EMAC and the native 3D renderer.
 CONFIG_LS_LAP_3D=y
 
 # One full frame per EMAC DMA buffer. With 512 B buffers a frame spans three

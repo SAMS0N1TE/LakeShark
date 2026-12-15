@@ -129,8 +129,11 @@ static unsigned cells_lo;
 static size_t have_boxes;
 static void have_scan(void) {
     memset(have_cells,0,sizeof(have_cells));have_boxes=0;
-    DIR *d=opendir("/sdcard/maps/cells");struct dirent *e;
-    if(d) {
+    /* US states and world regions: both folders' cells are drawn. */
+    static const char *const dirs[2]={"/sdcard/maps/cells","/sdcard/maps/world/cells"};
+    for(unsigned k=0;k<2;k++) {
+        DIR *d=opendir(dirs[k]);struct dirent *e;
+        if(!d) continue;
         while((e=readdir(d))) {
             unsigned x,y;int end=0;
             if(sscanf(e->d_name,"8-%u-%u.ctile%n",&x,&y,&end)!=2 || !end || e->d_name[end] || x>=256 || y>=256) continue;
@@ -138,7 +141,7 @@ static void have_scan(void) {
                an older download left on the card must not send MAP's view to
                an engine that draws nothing there (decided here from the list,
                never from a frame that is still rendering). */
-            char path[64];snprintf(path,sizeof(path),"/sdcard/maps/cells/%.40s",e->d_name);
+            char path[80];snprintf(path,sizeof(path),"%s/%.40s",dirs[k],e->d_name);
             if(cells_file_listed(1u+x*256u+y,path)) have_cells[(x*256u+y)/8u]|=(uint8_t)(1u<<((x*256u+y)%8u));
         }
         closedir(d);
@@ -195,6 +198,7 @@ static atomic_uint have_scan_serial;
 void ls_carto_map_scan_request(void) { atomic_store(&have_scan_wanted,true); }
 unsigned ls_carto_map_scan_serial(void) { return atomic_load(&have_scan_serial); }
 static void map_scan_files(void) {
+    cells_lists_load(); /* before the locks: the first read of a catalog takes a moment */
     xSemaphoreTake(file_lock,portMAX_DELAY);xSemaphoreTake(view_lock,portMAX_DELAY);
     map_file_count=0;
     struct stat cst; /* downloaded states first: TILES > STATES */

@@ -37,6 +37,12 @@ if ($version -eq 'v5.5.4') {
                   'Publish ownership before setup', 'A setup failure has no received data')
         Patch='esp-idf-v5.5.4-spi-dma-cleanup.patch'
         Name='SPI DMA allocation failure cleanup and small transfer alignment' }
+    # An ISR-dispatch timer (the LR2021 I/Q wake) firing next to a task-dispatch
+    # deadline left every task-dispatched esp_timer stopped. Espressif 1a3818087.
+    $patches += @{ File='components/esp_timer/src/esp_timer.c'
+        Markers=@('esp_timer_impl_claim_due_alarms')
+        Patch='esp-idf-v5.5.4-esp-timer-dispatch.patch'
+        Name='esp_timer task dispatch stall fix' }
 }
 
 foreach($p in $patches){

@@ -900,6 +900,19 @@ static bool cells_direct_ready(void) {
     if(!wcat.bytes)(void)world_catalog();
     return (cells_catalog() && cw.direct) || wcat.bytes;
 }
+/* MAP asks whether a downloaded cell lies under a view before any cells
+   source is open. The world catalog loads only with a cells source, so a MAP
+   that started on another map file never counted world cells: over the UK
+   it stayed on a US map at every zoom. Read both catalogs first, once a boot
+   (a refresh reloads them itself). */
+static void cells_lists_load(void) {
+    static bool tried;
+    if(tried && cw.initialized)return;
+    cells_init();if(!cw.initialized)return;
+    tried=true;
+    struct stat st;
+    if(!wcat.bytes && !stat(CELLS_ROOT CELLS_WORLD "cells/catalog.ccm",&st))(void)world_catalog();
+}
 static bool cells_attach(const char *iso) {
     if(cc_places_shard_attached(&cw.places,iso))return true;
     unsigned slot=1;for(;slot<4;slot++)if(cw.files[slot].fd<0)break;
@@ -995,7 +1008,10 @@ static void cells_overview_pick(void) {
     const bool us=cells_entry(0,&s,h) && !stat(CELLS_ROOT "cells/overview.ctile",&st);
     const bool w=world_entry(0,&s,h) && !stat(CELLS_ROOT CELLS_WORLD "cells/overview.ctile",&st);
     cells_overview_both=us && w;cells_overview_at=esp_timer_get_time();
-    cells_overview_world=w && (!us || cells_domain(centre_lat,centre_lon)==1);
+    /* The view being opened, not the last one drawn; over the sea (no cell
+       either side lists) the overview in use stays. */
+    const int d=pick_lat<900?cells_domain(pick_lat,pick_lon):cells_domain(centre_lat,centre_lon);
+    cells_overview_world=w && (!us || d==1 || (d<0 && cells_overview_world));
 }
 static bool cells_world_enqueue(unsigned kind,const char *code,uint32_t flags) {
     if(!cells_take())return false;

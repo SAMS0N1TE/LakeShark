@@ -118,7 +118,7 @@ static const ls_board_profile_t BOARD = {
     .flash_mb = LS_BOARD_FLASH_MB,
 #endif
 #if defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
-    .app_slot_bytes = 0x480000,
+    .app_slot_bytes = 0x5c0000, /* Build target. OTA checks the actual partition. */
 #endif
     .radios = 0
 #if LS_HAS_LORA && LS_HAS_SX126X

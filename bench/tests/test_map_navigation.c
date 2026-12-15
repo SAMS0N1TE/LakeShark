@@ -109,6 +109,26 @@ LS_CASE(wheel_direction_and_pointer_anchor_work_for_every_view)
     ls_tui_pointer_set(-1,-1);
 }
 
+/* Zoomed out MAP is the outlines alone, every frame, whatever the card holds;
+   z8 hands it back to the card. ONLINE tiles and a forced view keep drawing. */
+LS_CASE(zoomed_out_is_the_outline_view_and_z8_the_card)
+{
+    cell_w=10;cell_h=17;
+    const map_source_t was_source=s_source;const int was_force=s_force_view;
+    s_force_view=-1;s_source=SRC_AUTO;
+    for(int view=0;view<MAP_VIEW__COUNT;view++) {
+        prepare(view,115,20);
+        for(int z=0;z<=14;z++) {
+            ls_map_zoom_by(z-ls_map_zoom());LS_EQ_INT(z,ls_map_zoom());
+            LS_CHECK(outline_zoom()==(z<MAP_DETAIL_Z));
+        }
+    }
+    s_source=SRC_LOCAL;ls_map_zoom_by(3-ls_map_zoom());LS_CHECK(outline_zoom());
+    s_source=SRC_ONLINE;LS_CHECK(!outline_zoom());
+    s_source=SRC_AUTO;s_force_view=MAP_VIEW_FIELD;LS_CHECK(!outline_zoom());
+    s_source=was_source;s_force_view=was_force;
+}
+
 LS_CASE(release_applies_the_last_pixels_once_even_between_frames)
 {
     cell_w=10;cell_h=17;

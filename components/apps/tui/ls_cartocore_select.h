@@ -16,6 +16,12 @@ static double carto_bbox_degrees(const uint8_t *p) {
 }
 static bool carto_bounds(const uint8_t *h,double *w,double *s,double *e,double *n) {
     *w=carto_bbox_degrees(h+12);*s=carto_bbox_degrees(h+16);*e=carto_bbox_degrees(h+20);*n=carto_bbox_degrees(h+24);
+    /* A whole-world map's edge stored at 1e-7 degrees rounds to 85.0511288,
+       past the Mercator limit: clamp small overshoots (the world overview). */
+    if(*w< -180 && *w> -180.001) *w=-180;
+    if(*e>180 && *e<180.001) *e=180;
+    if(*s< -85.05112878 && *s> -85.0512) *s=-85.05112878;
+    if(*n>85.05112878 && *n<85.0512) *n=85.05112878;
     return *w<=*e && *s<=*n && *w>=-180 && *e<=180 && *s>=-85.05112878 && *n<=85.05112878;
 }
 static bool carto_choose_file(const char *dir,double lat,double lon,char *out,size_t cap) {
