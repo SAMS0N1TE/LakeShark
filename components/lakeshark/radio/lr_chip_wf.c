@@ -10,9 +10,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
-/* A full-scale int8 tone reads about 84 dB on the chip (127 x 128 window
-   gain); that is 0 dBFS here, the scale lr_iq_spectrum's rows use. */
-#define CHIP_DB_FULL_SCALE 84.0f
+/* Entry 9 sums segment powers. A bin-centred int8 tone with peak 127
+   has coherent Hann gain 128, an extra 128 from Q15 >> 8, and -20 dB
+   in the half-dB encoder. 20*log10(127*128*128) - 20 = 106.36447. */
+#define CHIP_WF_SEGMENTS 2u
+#define CHIP_DB_FULL_SCALE 106.36447f
 
 typedef struct {
     atomic_bool stop, done;
@@ -43,7 +45,7 @@ static void publish(session_t *s, uint32_t now_ms)
     if (atomic_flag_test_and_set_explicit(&s_mailbox, memory_order_acquire)) return;
     for (unsigned k = 0; k < 256; k++) {
         /* FFT order to low frequency first. */
-        const float p = s->acc[(k + 128) & 255] / (float)s->n;
+        const float p = s->acc[(k + 128) & 255] / ((float)s->n * CHIP_WF_SEGMENTS);
         const float dbfs = 10.0f * log10f(p > 1e-3f ? p : 1e-3f) - CHIP_DB_FULL_SCALE;
         const float v = (dbfs + 100.0f) / 100.0f;
         s_box.bins[k] = v < 0 ? 0 : v > 1 ? 1 : v;
@@ -88,7 +90,7 @@ static void owner(void *arg)
         s->row_t0 = esp_timer_get_time();
         atomic_store(&s_center, s->hz);
         /* Two segments a frame: about 5 ms on the chip, ~20 frames a row. */
-        const lr20xx_chip_spec_cfg_t cfg = {.hz = s->hz, .bw_hz = 62500, .nseg = 2, .gain = 0};
+        const lr20xx_chip_spec_cfg_t cfg = {.hz = s->hz, .bw_hz = 62500, .nseg = CHIP_WF_SEGMENTS, .gain = 0};
         lr20xx_chip_result_t r;
         err = lr20xx_chip_spectrum(&cfg, sink, s, &r);
     }

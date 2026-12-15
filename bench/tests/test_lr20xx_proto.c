@@ -632,6 +632,118 @@ static int last_op_frame(uint16_t op)
         if (!fk.frames[i].read2 && ((fk.frames[i].b[0] << 8) | fk.frames[i].b[1]) == op) return i;
     return -1;
 }
+#include "esp_timer.h"
+static void rssi_case_start(void)
+{
+    lr_up();
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    rssi_cal_hold(false);
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    fk.nframes = 0;
+}
+
+static void rssi_expect_table(int mask, int first_gain)
+{
+    const int i = last_op_frame(0x0205);
+    LS_CHECK(i >= 0);
+    if (i < 0) return;
+    LS_EQ_INT(fk.frames[i].b[2], mask);
+    LS_EQ_INT((int)fk.frames[i].full, mask == 3 ? 165 : 84);
+    LS_EQ_INT((int16_t)((fk.frames[i].b[3] << 8) | fk.frames[i].b[4]), first_gain);
+}
+LS_CASE(rssi_fault_a_rejected_hold_must_not_disable_following)
+{
+    rssi_case_start();
+    char *v[] = { "lora", "lrrssical", "490" };
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(lr20xx_clock_command(3, v), 1);
+    fk.fail_op = 0; fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    rssi_expect_table(3, -31);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(909000000), ESP_OK);
+    LS_EQ_INT(count_op(0x0205), 0);
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    rssi_expect_table(1, -48);
+    rssi_cal_hold(false);
+}
+LS_CASE(rssi_fault_auto_rejection_restores_previous_selection)
+{
+    rssi_case_start();
+    rssi_cal_hold(true);
+    char *v[] = { "lora", "lrrssical", "auto" };
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(lr20xx_clock_command(3, v), 1);
+    fk.fail_op = 0; fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    rssi_expect_table(3, -32);
+    rssi_cal_hold(false);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    rssi_expect_table(1, -31);
+}
+LS_CASE(rssi_fault_initialize_recovers_at_next_tune)
+{
+    lr_up();
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    LS_CHECK(count_op(0x0205) > 0);
+    fk.fail_op = 0; fk.nframes = 0;
+    ls_shim_time_advance(1100000);
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    rssi_expect_table(3, -48);
+    rssi_cal_hold(false);
+}
+LS_CASE(rssi_fault_return_to_previous_band_reasserts_unknown_table)
+{
+    rssi_case_start();
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    LS_EQ_INT(count_op(0x0205), 1);
+    fk.fail_op = 0; fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    rssi_expect_table(1, -48);
+}
+LS_CASE(rssi_fault_backoff_limits_a_repeated_failure)
+{
+    rssi_case_start();
+    fk.fail_op = 0x0205;
+    for (unsigned i = 0; i < 22; ++i)
+        LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    LS_EQ_INT(count_op(0x0205), 2);
+    fk.fail_op = 0; fk.nframes = 0;
+    ls_shim_time_advance(1100000);
+    LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    rssi_expect_table(1, -31);
+}
+
+LS_CASE(rssi_fault_a_failed_replacement_restores_the_held_table)
+{
+    rssi_case_start();
+    rssi_cal_hold(true);
+    char *v[] = { "lora", "lrrssical", "490" };
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(lr20xx_clock_command(3, v), 1);
+    fk.fail_op = 0; fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(2400000000u), ESP_OK);
+    rssi_expect_table(3, -32);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    LS_EQ_INT(count_op(0x0205), 0);
+    rssi_cal_hold(false);
+}
+LS_CASE(rssi_fault_lf_only_does_not_retry_on_a_high_band_tune)
+{
+    rssi_case_start();
+    fk.fail_op = 0x0205;
+    LS_EQ_INT(lr20xx_set_rf_frequency(907000000), ESP_OK);
+    fk.fail_op = 0; fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(2400000000u), ESP_OK);
+    LS_EQ_INT(count_op(0x0205), 0);
+    LS_EQ_INT(lr20xx_set_rf_frequency(434000000), ESP_OK);
+    rssi_expect_table(1, -48);
+}
+
 LS_CASE(rssi_calibration_goes_out_at_init_and_follows_the_lf_band)
 {
     fk_install(FK_LR);

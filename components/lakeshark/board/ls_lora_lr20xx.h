@@ -267,8 +267,9 @@ double    lr20xx_fcorr_exact(uint32_t hz, int32_t ppb);
    Every LR2021 transmit lands on an absolute grid (HackRF, 12-04): the
    synthesizer word is Hz x 2^20 / 1e6 (fraction dropped) and in TX its low
    7 bits are ignored, so the carrier sits on k x 1e6 / 8192 Hz (122.07 Hz
-   steps), up to 122 Hz under the frequency programmed. Receive keeps the
-   fine bits. All in programmed (synthesizer) hertz; pure, host-tested. */
+   steps), up to 122 Hz under the frequency programmed. Only use
+   this model for TX. The on-chip FFT can show receive steps of similar size
+   at a different offset. All in programmed (synthesizer) hertz. */
 #define LR20XX_TX_GRID_HZ          (1e6 / 8192.0)
 /* The grid line a transmit programmed at prog_hz goes out on. */
 double    lr20xx_tx_grid_floor_hz(uint32_t prog_hz);
@@ -374,6 +375,12 @@ typedef struct {
     uint32_t forced_rests;
     int64_t max_unrested_us;
     uint64_t unrested_bytes;
+    /* Terminal interval is separate from max_drain_gap_us, which requires
+       a completed read. With no reads it covers the entire loop. */
+    int64_t tail_since_drain_us;
+    int64_t max_post_poll_us; /* Across the post-drain level check and budget. */
+    int64_t full_check_us; /* Elapsed around the level check reporting full. */
+    uint8_t full_check;    /* 0 none, 1 initial poll, 2 post-drain check. */
 } lr20xx_stream_result_t;
 /* Checked bounded session, 1..120000 ms; all routes use the same drain loop.
    Source 2 remains IQ16/125k. Raw routes use FSK and direct SetRx.
@@ -428,7 +435,7 @@ void lr20xx_stream_live_cancel(void);
  * with the reset and LoRa reprogram the I/Q stream ends with. ROM 1.24 only. */
 typedef struct {
     uint32_t hz, bw_hz;      /* bw 31250 or 62500: the spectrum spans 4 x bw */
-    uint8_t nseg;            /* 256-sample segments averaged on the chip, 1..4 */
+    uint8_t nseg;            /* 256-sample segments summed in power, 1..4 */
     uint8_t gain;            /* 0 = the chip's AGC, 1..13 fixed */
 } lr20xx_chip_spec_cfg_t;
 /* One frame: 256 half-dB bytes in FFT order (bin 0 = DC, 128..255 negative).

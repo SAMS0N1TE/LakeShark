@@ -226,9 +226,9 @@ static void fm_hf_configure(void)
    PSRAM state on the LR owner task. The chip hands 125k IQ16 with the dial
    at 0 Hz; a linear interpolator lifts it to hf_demod's 256k. Its images sit
    62 kHz and more from the dial, far outside hf_demod's first lowpass. The
-   chip's receive LO tunes exactly: the 128-word frequency grid is a
-   transmit-only limit (measured 12-04), so nothing here corrects for it.
-   What does put a sideband off is the crystal - about -0.23 ppm on the LR
+   125k IQ16 path uses the receive tune directly (measured 12-04).
+   The TX grid and the 250k on-chip FFT are separate measurements.
+   Another source of sideband offset is the crystal - about -0.23 ppm on the LR
    T-Display, some -211 Hz at 915 MHz - and the clarifier takes that out. */
 static EXT_RAM_BSS_ATTR hf_demod_t s_hf_lr;
 #define FM_LR_HF_CHUNK 64                       /* input pairs per pass   */

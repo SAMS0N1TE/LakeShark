@@ -619,6 +619,10 @@ static const rssi_cal_step_t RSSI_CAL_HF_2G4[RSSI_CAL_STEPS] = {
 static int s_rssi_cal_lf = RSSI_CAL_NONE;   /* the 10 MHz step the part holds   */
 static const rssi_cal_step_t *s_rssi_cal_hold;   /* 'lora lrrssical 490|868' */
 static esp_err_t s_rssi_cal_err = ESP_OK;
+/* After a failed status read the table on the chip is unknown. Keep the
+   last accepted selection and restore it on the next applicable tune. */
+static uint8_t s_rssi_cal_pending;    /* LF 1, LF and HF 3 */
+static int64_t s_rssi_cal_retry_us;
 static rssi_cal_step_t s_rssi_cal_est[RSSI_CAL_STEPS];
 /* The last LF frequency asked for: a reset forgets s_rf_hz, and the part
    comes back up for the band it is about to be tuned to. */
@@ -681,6 +685,8 @@ static esp_err_t rssi_cal_send(const rssi_cal_step_t *lf, const rssi_cal_step_t 
         if (err == ESP_OK) err = lr20xx_check_last_ok();
     }
     ls_lora_hw_unlock();
+    s_rssi_cal_pending = err == ESP_OK ? 0 : (hf ? 3 : 1);
+    s_rssi_cal_retry_us = 0;
     s_rssi_cal_err = err;
     if (err == ESP_OK && lf) s_rssi_cal_lf = s_rssi_cal_hold ? RSSI_CAL_NONE : rssi_cal_bucket(s_rssi_cal_hz);
     if (err != ESP_OK) ESP_LOGW(TAG, "RSSI calibration not taken: %s", esp_err_to_name(err));
@@ -691,8 +697,19 @@ static esp_err_t rssi_cal_send(const rssi_cal_step_t *lf, const rssi_cal_step_t 
    step is taken from hz, which s_rf_hz becomes once the retune lands. */
 static void rssi_cal_follow(uint32_t hz)
 {
-    if (hz >= LR20XX_HF_PATH_MIN_HZ) return;
-    s_rssi_cal_hz = hz;
+    const bool low = hz < LR20XX_HF_PATH_MIN_HZ;
+    if (low) s_rssi_cal_hz = hz;
+    if (s_rssi_cal_pending) {
+        if (!low && s_rssi_cal_pending == 1) return;
+        if (esp_timer_get_time() < s_rssi_cal_retry_us) return;
+        const rssi_cal_step_t *lf = s_rssi_cal_hold ? s_rssi_cal_hold :
+            rssi_cal_lf_est(rssi_cal_bucket(s_rssi_cal_hz));
+        const rssi_cal_step_t *hf = s_rssi_cal_pending == 3 ? RSSI_CAL_HF_2G4 : NULL;
+        if (rssi_cal_send(lf, hf) != ESP_OK)
+            s_rssi_cal_retry_us = esp_timer_get_time() + 1000000;
+        return;
+    }
+    if (!low) return;
     if (s_rssi_cal_hold || s_rssi_cal_lf == RSSI_CAL_NONE) return;
     const int b = rssi_cal_bucket(hz);
     if (b == s_rssi_cal_lf) return;
@@ -944,10 +961,13 @@ static struct { int16_t temp_c10; uint16_t vbat_mv; int64_t at_us; uint32_t read
 static volatile uint32_t s_health_seq;
 static int64_t s_health_try_us;
 
-/* Semtech's driver clears the measurement unit state after each reading. */
-static void health_meas_clear(void)
+/* Only accessed under the radio lock. Retry a failed measurement reset
+   before the next scheduled sample, even when the first read failed. */
+static bool s_health_needs_clear;
+static bool health_meas_clear(void)
 {
-    (void)lr20xx_write_reg_mask32(0xF40500u, 0x3u << 8, 0);
+    s_health_needs_clear = lr20xx_write_reg_mask32(0xF40500u, 0x3u << 8, 0) != ESP_OK;
+    return !s_health_needs_clear;
 }
 
 static void health_read_locked(void)
@@ -958,11 +978,14 @@ static void health_read_locked(void)
     const unsigned fail_run = s_fail_run;
     uint8_t t[2] = {0}, v[2] = {0};
     const uint8_t a_t = (1u << 3) | 3u, a_v = (1u << 3) | 3u;   /* unit format, 11 bits, Vbe */
-    esp_err_t err = read_locked(LR20XX_OP_GET_TEMP, &a_t, 1, t, 2);
-    health_meas_clear();                 /* after any attempt: it may have measured */
-    if (err == ESP_OK) {
-        err = read_locked(LR20XX_OP_GET_VBAT, &a_v, 1, v, 2);
-        health_meas_clear();
+    esp_err_t err = ESP_FAIL;
+    if (!s_health_needs_clear || health_meas_clear()) {
+        err = read_locked(LR20XX_OP_GET_TEMP, &a_t, 1, t, 2);
+        if (!health_meas_clear()) err = ESP_FAIL;
+        if (err == ESP_OK) {
+            err = read_locked(LR20XX_OP_GET_VBAT, &a_v, 1, v, 2);
+            if (!health_meas_clear()) err = ESP_FAIL;
+        }
     }
     /* A part that will not answer a measurement is not a wedged radio: the
        reading is skipped, and the refusals do not count toward a reset. */
@@ -1031,6 +1054,7 @@ static esp_err_t initialize_locked(void)
     /* A reset forgot the tables; the part reports RSSI on its own until they
        are back. Not a reason to fail the bring-up. */
     s_rssi_cal_lf = RSSI_CAL_NONE;
+    s_rssi_cal_pending = 0;
     if (err == ESP_OK)
         (void)rssi_cal_send(s_rssi_cal_hold ? s_rssi_cal_hold : rssi_cal_lf_est(rssi_cal_bucket(s_rssi_cal_hz)),
                             RSSI_CAL_HF_2G4);
@@ -4882,7 +4906,11 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
         woke = false;
         if (level > out->max_fifo_level) out->max_fifo_level = level;
         /* Full is conservatively treated as loss even before reading flags. */
-        if (err == ESP_OK && level >= capacity) err = ESP_ERR_INVALID_SIZE;
+        if (err == ESP_OK && level >= capacity) {
+            out->full_check = 1;
+            out->full_check_us = level_us;
+            err = ESP_ERR_INVALID_SIZE;
+        }
         size_t remaining = level - level % pair_bytes;
         /* Drain the observed backlog without another two-frame level query
            between chunks. Every SPI read stays within the transport buffer. */
@@ -4976,7 +5004,12 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
             err = get_rx_fifo_level_locked(&residual);
             out->polls++;
             if (residual > out->max_fifo_level) out->max_fifo_level = residual;
-            if (err == ESP_OK && residual >= capacity) err = ESP_ERR_INVALID_SIZE;
+            if (err == ESP_OK && residual >= capacity) {
+                out->full_check = 2;
+                /* Includes work after the drain timestamp. Time only this failure. */
+                out->full_check_us = esp_timer_get_time() - (now + drain_us);
+                err = ESP_ERR_INVALID_SIZE;
+            }
             const unsigned byte_rate = out->sample_rate_hz * pair_bytes;
             const unsigned headroom_us = err == ESP_OK ?
                 (unsigned)((capacity - residual) * 1000000ull / byte_rate) : 0;
@@ -5009,7 +5042,11 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
                     quarter_us < LR20XX_LIVE_WAKE_US ? quarter_us : LR20XX_LIVE_WAKE_US;
                 if (!sleep_us) sleep_us = 1;
             }
-            const int64_t unrested = esp_timer_get_time() - rested_at;
+            const int64_t post_checked = esp_timer_get_time();
+            const int64_t post_poll_us = post_checked - (now + drain_us);
+            if (post_poll_us > out->max_post_poll_us)
+                out->max_post_poll_us = post_poll_us;
+            const int64_t unrested = post_checked - rested_at;
             if (sleep_us) {
                 wake->deadline_us = esp_timer_get_time() + sleep_us;
                 wake->fired_us = 0;
@@ -5060,6 +5097,7 @@ static esp_err_t LORA_HOT iq_stream_loop(unsigned duration_ms, const iq_delivery
         }
     }
     out->elapsed_us = esp_timer_get_time() - started;
+    out->tail_since_drain_us = out->elapsed_us - (previous_drain - started);
     *tail_bytes = pending_bytes;
     return err;
 }
@@ -5700,7 +5738,22 @@ LR_CMD lrroute_command(int argc, char **argv)
            (long long)r.first_fifo_error_us, (unsigned long)r.max_fifo_level,
            (long long)r.max_drain_gap_us, (unsigned long)r.spi_hz, r.fifo_flags,
            esp_err_to_name(err), esp_err_to_name(r.recovery_error));
-    if (r.format == LR20XX_IQ8 && tail.bytes) {
+    /* A plausible spectrum from a partial tail can hide a failed acquisition.
+       Report timing after capture, outside the FIFO service loop. */
+    const bool valid = err == ESP_OK && r.recovery_error == ESP_OK &&
+                       r.overflows == 0 && r.underflows == 0;
+    if (!valid) {
+        printf("lrroute: spectrum withheld, poll_gap_us=%lld isr_late_us=%lld resume_us=%lld\n",
+               (long long)r.max_service_gap_us, (long long)r.max_wake_isr_lateness_us,
+               (long long)r.max_wake_resume_us);
+        printf("lrroute: tail_since_drain_us=%lld full_check=%u full_check_us=%lld "
+               "poll_us=%lld post_poll_us=%lld read_us=%lld publish_us=%lld agc_us=%lld\n",
+               (long long)r.tail_since_drain_us, (unsigned)r.full_check,
+               (long long)r.full_check_us, (long long)r.max_level_us,
+               (long long)r.max_post_poll_us, (long long)r.max_read_us,
+               (long long)r.max_publish_us,
+               (long long)r.max_agc_us);
+    } else if (r.format == LR20XX_IQ8 && tail.bytes) {
         int16_t *expanded = malloc(tail.bytes * 2);
         if (expanded) {
             lr20xx_iq_expand8(tail.data, expanded, tail.bytes / 2);
@@ -5709,7 +5762,7 @@ LR_CMD lrroute_command(int argc, char **argv)
         } else puts("lrroute: no FFT expansion memory");
     } else if (tail.bytes) probe_report(tail.data, tail.bytes, r.sample_rate_hz);
     heap_caps_free(tail.data);
-    return err == ESP_OK ? 0 : 1;
+    return valid ? 0 : 1;
 }
 
 LR_CMD lrprobe_command(int argc, char **argv)
@@ -6002,7 +6055,7 @@ static void print_tx_grid(uint32_t f, int32_t ppb)
     lr20xx_tx_grid_t g;
     lr20xx_tx_grid_for(f, ppb, &g);
     printf("lora: TX at %.6f MHz goes out at %.1f Hz (%+.1f Hz, the nearest 122.07 Hz grid line; "
-           "a plain tune would give %+.1f Hz); receive stays exact\n",
+           "a plain tune would give %+.1f Hz); RX accuracy depends on the capture mode\n",
            f / 1e6, g.nearest_hz, g.nearest_hz - (double)f, g.floor_hz - (double)f);
 }
 
@@ -6308,12 +6361,20 @@ static int lrrssical_command(int argc, char **argv)
         const bool fixed = strcmp(argv[2], "auto") != 0;
         const rssi_cal_step_t *lf = !fixed ? rssi_cal_lf_est(rssi_cal_bucket(s_rssi_cal_hz)) :
                                     !strcmp(argv[2], "490") ? RSSI_CAL_LF_490 : RSSI_CAL_LF_868_915;
-        s_rssi_cal_hold = fixed ? lf : NULL;   /* held: rssi_cal_follow leaves it alone */
         const esp_err_t err = rssi_cal_send(lf, RSSI_CAL_HF_2G4);
+        if (err == ESP_OK) {
+            s_rssi_cal_hold = fixed ? lf : NULL;
+            s_rssi_cal_lf = fixed ? RSSI_CAL_NONE : rssi_cal_bucket(s_rssi_cal_hz);
+        }
         printf("lrrssical: %s, sent: %s\n", argv[2], esp_err_to_name(err));
         return err == ESP_OK ? 0 : 1;
     }
     if (argc != 2) { puts("usage: lora lrrssical [auto|490|868]"); return 1; }
+    if (s_rssi_cal_pending) {
+        printf("lrrssical: table unconfirmed, retry pending, last send %s\n",
+               esp_err_to_name(s_rssi_cal_err));
+        return 0;
+    }
     const int top = RSSI_CAL_STEPS - 1;
     const rssi_cal_step_t *now = s_rssi_cal_hold ? s_rssi_cal_hold :
         s_rssi_cal_lf == RSSI_CAL_NONE ? NULL : rssi_cal_lf_est(s_rssi_cal_lf);
@@ -6338,7 +6399,12 @@ int lr20xx_clock_command(int argc, char **argv)
 #ifdef ESP_PLATFORM
     if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
 #endif
-    if (argc > 1 && !strcmp(argv[1], "lrrssical")) return lrrssical_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "lrrssical")) {
+        ls_lora_hw_lock();
+        const int rc = lrrssical_command(argc, argv);
+        ls_lora_hw_unlock();
+        return rc;
+    }
     if (argc > 1 && !strcmp(argv[1], "lrroute")) return lrroute_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrreads")) return lrreads_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrspi")) {
