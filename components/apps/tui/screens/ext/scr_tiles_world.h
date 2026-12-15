@@ -80,13 +80,18 @@ static bool picker_selected(ls_world_row *r) {
     for(int i=0;picker_region(i,r);i++)if(!strcmp(r->code,picker_code))return true;
     return false;
 }
-static bool picker_queued(const ls_world_row *r) {
+static bool picker_current(const ls_world_row *r) {
     size_t n=strlen(r->code);
     return picker_cells.queued && !strncmp(picker_cells.queue_name,r->code,n) &&
         (picker_cells.queue_name[n]==' ' || !picker_cells.queue_name[n]);
 }
+/* The region downloading now, or one waiting behind it on the card. */
+static bool picker_queued(const ls_world_row *r) { return picker_current(r) || (r->queued && !picker_us()); }
+static const char *picker_queue_label(const ls_world_row *r) {
+    return picker_current(r) && picker_cells.downloading?"DOWNLOADING":"QUEUED";
+}
 static const char *picker_region_status(const ls_world_row *r) {
-    if(picker_queued(r))return picker_cells.downloading?"DOWNLOADING":"QUEUED";
+    if(picker_queued(r))return picker_queue_label(r);
     if(!r->ready)return r->need?"BUILDING":"PENDING";
     if(r->outdated)return "UPDATE";
     if(r->cells && r->have==r->cells)return r->detail && r->detail_cells==r->cells?"MAPS + DETAIL":"ON CARD";
@@ -226,10 +231,10 @@ static void picker_map(const ls_world_row *r) {
     if(app)ls_tui_screen_show(ls_tui_screen_index_of(app->screen));
 }
 static bool picker_detail_on(const ls_world_row *r) {
-    return us_plus && r->detail && !(picker_queued(r)?picker_cells.queue_base_only:picker_no_detail);
+    return us_plus && r->detail && !(picker_current(r)?picker_cells.queue_base_only:picker_no_detail);
 }
 static const char *picker_get_label(const ls_world_row *r) {
-    if(picker_queued(r))return picker_cells.downloading?"DOWNLOADING":"QUEUED";
+    if(picker_queued(r))return picker_queue_label(r);
     if(r->outdated)return "UPDATE";
     if(r->have<r->cells || (picker_detail_on(r) && r->detail_cells<r->cells))return "GET MAPS";
     return r->owned?"REMOVE":"GET MAPS";
@@ -246,6 +251,28 @@ static void picker_get(void) {
     bool sent=remove?(picker_us()?ls_cells_state_action(true,r.code):ls_cells_world_action(2,r.code)):
         ls_cells_region_get(r.code,picker_us(),picker_detail_on(&r));
     snprintf(picker_notice,sizeof(picker_notice),"%s",!sent?"Worker busy. Try again.":remove?"Removal requested.":"Download requested.");
+    picker_poll_at=0;
+}
+/* The regions of the open country a GET COUNTRY would fetch, and their size. */
+static unsigned picker_country_missing(uint64_t *bytes) {
+    unsigned n=0;uint64_t sum=0;ls_world_row r;
+    if(picker_us())return 0;
+    for(int i=0;picker_region(i,&r);i++) {
+        if(!r.ready || !r.cells || (r.owned && !r.outdated) || picker_queued(&r))continue;
+        n++;sum+=r.base+(us_plus?r.detail:0);
+    }
+    if(bytes)*bytes=sum;
+    return n;
+}
+static void picker_get_country(void) {
+    if(picker_page!=PICK_REGION || picker_country<0)return;
+    if(picker_us()) { snprintf(picker_notice,sizeof(picker_notice),"Pick US states one at a time.");return; }
+    if(!picker_country_missing(NULL)) {
+        snprintf(picker_notice,sizeof(picker_notice),"Nothing to get: country on card or building.");return;
+    }
+    picker_action_seen=picker_cells.action_done;
+    const bool sent=ls_cells_world_action(4,countries[picker_country].code);
+    snprintf(picker_notice,sizeof(picker_notice),"%s",sent?"Queuing the whole country...":"Worker busy. Try again.");
     picker_poll_at=0;
 }
 static void picker_page_by(int delta) {
@@ -288,6 +315,7 @@ static bool picker_key(ls_tk_t k,char ch) {
     case 'r': picker_refresh();break;
     case '/': picker_find=false;picker_aim=true;picker_query[0]=0;picker_reset_list();break;
     case 'g': if(picker_page==PICK_DOWNLOAD)picker_get();break;
+    case 'c': if(picker_page==PICK_REGION)picker_get_country();else return false;break;
     case 'd': if(picker_page==PICK_DOWNLOAD) {
         ls_world_row r;
         if(picker_selected(&r) && r.detail && !picker_queued(&r)) {
@@ -551,12 +579,12 @@ static void picker_download(tui_surface *sf,tui_rect body,bool wide,const ls_wor
     ls_radio_chip(sf,body,body.x,body.y,title,true,TUI_CYAN);
     const char *status=picker_region_status(r);
     ls_radio_chip(sf,body,body.x,body.y+1,status,true,picker_region_hue(r));
-    const bool queued=picker_queued(r),detail=picker_detail_on(r);
+    const bool queued=picker_queued(r),current=picker_current(r),detail=picker_detail_on(r);
     buttons[1]=(ls_btn_t){.label=picker_remove?"REMOVE AGAIN":picker_get_label(r),.key='g',.dim=!r->ready || queued};
     buttons[2]=(ls_btn_t){.label="PLUS DETAIL",.value=detail?"ON":r->detail && !us_plus?"OFF / LOCKED":"OFF",
         .key='d',.on=detail,.dim=(!r->detail || queued)};
     buttons[3]=(ls_btn_t){.label="OPEN IN MAP",.key='a',.dim=!r->cells};
-    if(queued && !picker_cells.downloading && strncmp(picker_cells.message,"Installed",9))
+    if(current && !picker_cells.downloading && strncmp(picker_cells.message,"Installed",9))
         buttons[1]=(ls_btn_t){.label="REFRESH",.key='r'};
     if(!r->cells) {
         if(r->need) {
@@ -586,7 +614,9 @@ static void picker_download(tui_surface *sf,tui_rect body,bool wide,const ls_wor
     if(free_known && need>grid->free)
         line(sf,stats,y+4,"CARD FREE AFTER   NOT ENOUGH SPACE",TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
     else picker_size(sf,stats,y+4,"CARD FREE AFTER",free_known?grid->free-need:0,free_known,TUI_CYAN|TUI_BRIGHT);
-    if(queued) {
+    if(queued && !current) {
+        line(sf,stats,y+6,"Waiting behind the download in progress.",INK);
+    } else if(queued) {
         if(!picker_rate_at || picker_cells.received<picker_rate_bytes) {
             picker_rate_at=now;picker_rate_bytes=picker_cells.received;picker_rate=0;
         } else if(now-picker_rate_at>=950000) {
@@ -631,7 +661,9 @@ static void picker_draw(tui_surface *sf,tui_rect a) {
     const bool detail=picker_page==PICK_DOWNLOAD;
     const bool planned=picker_page==PICK_REGION && picker_availability(countries[picker_country].code)==PICK_PLANNED;
     snprintf(hint,sizeof(hint),"%s",picker_find && picker_page==PICK_COUNTRY?"TYPE a country  ENTER pick  ESC back":
-        detail?"G get maps  D Plus detail  A open in MAP  B back":"ARROWS pick  ENTER select  [ ] page  B back");
+        detail?"G get maps  D Plus detail  A open in MAP  B back":
+        picker_page==PICK_REGION && !picker_us()?"ARROWS pick  ENTER select  C whole country  B back":
+        "ARROWS pick  ENTER select  [ ] page  B back");
     ls_panel_box(sf,a,"TILES / GET MAPS",TUI_CYAN);
     const int kh=a.h>40?5:3,bar_h=kh*(detail?2:1);
     tui_rect body=tui_rect_make(a.x+2,a.y+2,a.w-4,a.h-bar_h-4);
@@ -683,6 +715,16 @@ static void picker_draw(tui_surface *sf,tui_rect a) {
         ls_world_row r;
         while(picker_region(picker_count,&r))picker_count++;
         picker_country_build(sf,body,&y);
+        if(!picker_us()) {
+            static char size[24];uint64_t bytes=0;
+            const unsigned missing=picker_country_missing(&bytes);
+            bool waiting=false;ls_world_row q;
+            for(int i=0;!missing && picker_region(i,&q);i++)waiting|=picker_queued(&q);
+            if(!missing)snprintf(size,sizeof(size),"%s",waiting?"QUEUED":picker_count?"ON CARD":"--");
+            else if(bytes>=1000000000)snprintf(size,sizeof(size),"%u / %.2f GB",missing,bytes/1e9);
+            else snprintf(size,sizeof(size),"%u / %.0f MB",missing,bytes/1e6);
+            buttons[n++]=(ls_btn_t){.label="GET COUNTRY",.value=size,.key='c',.dim=!missing};
+        }
     } else picker_download(sf,body,wide,have_region?&region:NULL,buttons,now);
 
     if(!detail) {
@@ -695,7 +737,12 @@ static void picker_draw(tui_surface *sf,tui_rect a) {
             line(sf,body,y++,source,LS_ATTR_DIM);
         } else if(picker_view.source==LS_WORLD_CHECKING)
             line(sf,body,y++,picker_view.indexed?"Checking for live maps...":"Loading world catalog...",LS_ATTR_DIM);
-        if(picker_notice[0])line(sf,body,y++,picker_notice,LS_ATTR_DIM);
+        if(picker_notice[0]) {
+            /* A country request answers in the worker's words as it goes. */
+            const bool worker=picker_page==PICK_REGION && picker_cells.action_done!=picker_action_seen &&
+                picker_cells.message[0];
+            line(sf,body,y++,worker?picker_cells.message:picker_notice,LS_ATTR_DIM);
+        }
         int bottom=body.y+body.h;
         picker_visible=(bottom-y)/picker_row_h;
         if(picker_count>picker_visible)picker_visible=(bottom-y-kh)/picker_row_h;

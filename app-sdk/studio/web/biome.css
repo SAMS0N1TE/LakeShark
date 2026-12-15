@@ -1,0 +1,23 @@
+
+/* Biome is a dock pane. All interface colours come from the active desk scheme. */
+.panel[data-panel="biome"] { container-type:inline-size; }
+.bm-main { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(244px,1fr); gap:1.6ch; }
+@container (max-width: 560px) { .bm-main { grid-template-columns:minmax(0,1fr); gap:0 } }
+.bm-display { display:grid; place-items:center; background:var(--k); border:2px solid;
+  border-color:var(--lo) var(--hi) var(--hi) var(--lo); margin:4px 0; }
+.bm-display canvas { display:block; image-rendering:pixelated; width:100%; }
+.bm-display.tall canvas { width:min(100%,155px); }
+.bm-display:fullscreen { border:0; }
+.bm-display:fullscreen canvas { width:min(100vw,207.69vh); }
+.bm-display.tall:fullscreen canvas { width:min(100vw,48.14vh); }
+.bm-caption,.bm-line,.bm-slider { display:flex; gap:1ch; align-items:center; flex-wrap:wrap; margin:5px 0; }
+.bm-caption { color:var(--strong); justify-content:space-between; border-bottom:1px solid var(--lo); padding-bottom:3px; }
+.bm-slider { display:grid; grid-template-columns:12ch minmax(35px,1fr) 3ch; }
+.bm-slider input { min-width:0; width:100%; accent-color:var(--sel-bg); }
+.bm-slider output { text-align:right; color:var(--strong); }
+.panel[data-panel="biome"] input[type=color] { padding:0; width:3ch; height:var(--cell); cursor:pointer; }
+.bm-grid { display:grid; grid-template-columns:repeat(2, 3ch); gap:1px; }
+.bm-grid button.key { height:calc(var(--cell) + 4px); padding:0; }
+.bm-legend { font-size:12px; line-height:15px; }
+.panel[data-panel="biome"] p { margin:6px 0; }
+#bm-state,#bm-message { color:var(--info); }

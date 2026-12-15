@@ -158,6 +158,7 @@ static bool cells_file_current(uint32_t,const char *);
 static bool cells_file_listed(uint32_t,const char *);
 static bool cells_direct_active(void);
 static bool cells_direct_ready(void);
+static void cells_lists_load(void);
 static void cells_overview_pick(void);
 static bool cells_overview_world;
 static int cell_open(void *ctx,uint32_t id,void **handle,uint64_t *bytes) {
@@ -186,6 +187,10 @@ static int cell_open(void *ctx,uint32_t id,void **handle,uint64_t *bytes) {
     return 1;
 }
 static double centre_lat=43.4445, centre_lon=-71.6473;
+/* The view a source is being opened for: the overview pick reads it, since
+   centre_lat still holds the last view drawn (usually home) until the open
+   publishes. 999: none. */
+static double pick_lat=999, pick_lon;
 static int cell_open_timed(void *ctx,uint32_t id,void **handle,uint64_t *bytes) {
     const int64_t t=esp_timer_get_time();
     int result=cell_open(ctx,id,handle,bytes);
@@ -643,6 +648,7 @@ static int select_source(const char *path) { return select_map(path); }
 static bool cells_cover(double lat,double lon) {
     struct stat st;
     if(lat>85.05 || lat<-85.05 || lon<-180.0 || lon>=180.0) return false;
+    cells_lists_load();
     if(stat("/sdcard/maps/cells/catalog.ccm",&st) && stat("/sdcard/maps/cells/index.cci",&st) && stat("/sdcard/maps/world/cells/catalog.ccm",&st)) return false;
     const double pi=3.14159265358979323846;
     unsigned x=(unsigned)floor((lon+180.0)/360.0*256.0);
@@ -652,9 +658,14 @@ static bool cells_cover(double lat,double lon) {
     /* The file alone is not enough: a cell left from an older download that
        the active catalog does not list is never read, and claiming the view
        for it leaves only the national overview on screen. */
-    return !stat(path,&st) && cells_file_current(1u+x*256u+y,path);
+    if(!stat(path,&st) && cells_file_current(1u+x*256u+y,path)) return true;
+    /* World regions keep their cells in world/cells: MAP draws them too. */
+    snprintf(path,sizeof(path),"/sdcard/maps/world/cells/8-%u-%u.ctile",x,y);
+    return !stat(path,&st) && cells_file_listed(1u+x*256u+y,path);
 }
-static bool source_is_cells(void) { return sd_map && strstr(sd_map->path,"/sdcard/maps/cells/"); }
+static bool source_is_cells(void) {
+    return sd_map && (strstr(sd_map->path,"/sdcard/maps/cells/") || strstr(sd_map->path,"/sdcard/maps/world/cells/"));
+}
 /* For the console's 'map covers': 2 a downloaded cell draws (lat,lon), 1 the
    map file named in out does, 0 nothing on the card, -1 busy. Asks the card. */
 int ls_carto_covers(double lat,double lon,char *out,size_t cap) {
@@ -810,6 +821,13 @@ static int select_map_locked(const char *requested,bool persist)
         const uint8_t *header=next->map.source->header;
         double minlon=bbox_degrees(header+12),minlat=bbox_degrees(header+16);
         double maxlon=bbox_degrees(header+20),maxlat=bbox_degrees(header+24);
+        /* The world overview spans the whole Mercator square, and its edge
+           stored at 1e-7 degrees rounds to 85.0511288, past the limit: it was
+           refused, so MAP never opened world maps. Small overshoots clamp. */
+        if(minlon< -180 && minlon> -180.001) minlon=-180;
+        if(maxlon>180 && maxlon<180.001) maxlon=180;
+        if(minlat< -85.05112878 && minlat> -85.0512) minlat=-85.05112878;
+        if(maxlat>85.05112878 && maxlat<85.0512) maxlat=85.05112878;
         if (minlon>maxlon || minlat>maxlat || minlon< -180 || maxlon>180 || minlat< -85.05112878 || maxlat>85.05112878) {
             close_sd(next); LS_PUTS(msg_ls_cartocore_carto_invalid_geographic_bbox, "carto: invalid geographic bbox; active map retained"); return 1;
         }
@@ -895,9 +913,16 @@ static int select_map(const char *requested) { return select_map_mode(requested,
    file that covers it at this zoom, then the last map used, then the
    downloaded states' overview (the whole country, main roads and rivers
    only), then any map file. */
+static int prepare_source_at(double,double,unsigned);
 static int prepare_source(double lat,double lon,unsigned z) {
     (void)recover_maps();
     if(sd_map) return 0;
+    pick_lat=lat;pick_lon=lon;
+    const int result=prepare_source_at(lat,lon,z);
+    pick_lat=999;
+    return result;
+}
+static int prepare_source_at(double lat,double lon,unsigned z) {
     if(cells_cover(lat,lon) && !select_map_mode("cells",false)) return 0;
     char covering[256];
     if(carto_file_covering(MAP_DIR,lat,lon,z,covering,sizeof(covering)) && !select_map_mode(covering,false)) return 0;

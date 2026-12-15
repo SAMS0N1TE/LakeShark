@@ -67,6 +67,13 @@ foreach ($c in $configs) {
     if (-not (Test-Path $bin)) { Write-Host "  SKIP  $($c.name): no $($c.dir)/lakeshark.bin" -ForegroundColor Yellow; continue }
     $n = (Get-Item $bin).Length
     $limit, $table = Get-AppSlot $c
+    # Boards in the field keep the table they were installed with (0x480000
+    # slots) and update over Wi-Fi, which cannot move partitions. An image
+    # that only fits the expanded table strands every one of them.
+    if ($table -eq 'partitions_16m_ota.csv' -and $limit -gt 0x480000) {
+        $limit = 0x480000
+        $table += ', original 0x480000 slot'
+    }
     $free = $limit - $n
     $line = '{0,-22} {1,9} bytes  0x{2:x6}  free {3,7}  ({4})' -f $c.name, $n, $n, $free, $table
     $ok = $free -ge 0

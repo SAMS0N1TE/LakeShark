@@ -61,6 +61,7 @@ serial*.txt
 !/docs/devices/
 !/docs/apps/
 /tools/*
+!/tools/tdp4_slots.py
 !/tools/freqs/
 !/tools/observation_catalog.py
 !/docs/OBSERVATION_CATALOG.md

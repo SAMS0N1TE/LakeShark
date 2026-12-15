@@ -4,7 +4,74 @@ Use the LilyGO T-Display-P4 with the 4.1-inch RM69A10 AMOLED, 568 x 1232 resolut
 
 Both radio variants, SX1262 and LR2021, use this image and build. The firmware identifies the chip at start.
 
-The easiest install is the browser installer at [terminalbay.com](https://terminalbay.com/?m=lakeshark&board=tdp4) in Chrome or Edge. It also updates a board by USB at any time.
+The expanded layout gives each app 5.75 MiB. The web installer is for fresh installs. Existing boards need the data-preserving USB utility. An ordinary Wi-Fi update cannot move partitions.
+
+## Keep existing files and settings
+
+Use the matching ZIP with Python 3.11+ and esptool 4.12.0 on a trusted PC. Close any serial console. Start at Home, connect P4U, extract the ZIP and open a terminal in it. Replace COM3 with the board port. From source, use tools/tdp4_slots.py and pass --build build_tdp4_u. These commands support the universal image on a revision 1.x, unencrypted 16 MiB T-Display-P4. Finish pending trials first.
+
+    python -m pip install esptool==4.12.0
+    python tdp4_slots.py status --port COM3
+    python tdp4_slots.py migrate --port COM3
+
+If a migrate or update is cut off, write the saved backup back with restore. If a module ever keeps booting instead of LakeShark, home clears the boot records so the board starts LakeShark in slot 1:
+
+    python tdp4_slots.py restore --port COM3 --image "%USERPROFILE%\Documents\LakeShark-Slots\private\flash-<sha256>.bin"
+    python tdp4_slots.py home --port COM3
+
+Use migrate once on the legacy two-slot board. For later expanded USB upgrades use update. The utility verifies the full device, makes a private backup under Documents/LakeShark-Slots/private, retains the bootloader, settings and PHY, copies SPIFFS and the crash partition, stages the known good firmware for rollback and switches the partition table last. Keep power connected until verification and the reboot finish. These backups contain credentials. Protect them. After an interruption use the backup from this device for USB recovery. Never flash the table by itself.
+
+## On-device library
+
+Open **User → Games → Modules** on the LR. The slot 2 panel shows the resident module above the files in portrait and to their left in landscape. Select a file in **SD /modules** to review its project name, build, size and the first 12 hexadecimal digits of its SHA-256 checksum.
+
+### Everyday use
+
+| Action | Result |
+| --- | --- |
+| Open | Restart into the resident module. The guest must leave its trial pending so a reset returns to LakeShark. |
+| Save | Make a verified SD copy while keeping the resident in flash. Repeating Save checks the existing copy. |
+| Unpin | Allow a swap or park. The resident stays installed. |
+| Pin | Lock the resident again. The choice persists across restarts. |
+| Load + Pin | Check the selected file, archive and verify the outgoing module, and install the selected one. Launch remains a separate action. |
+| Park | Save the resident to SD, verify the copy, then invalidate its flash header to free slot 2. It does not securely erase flash. |
+| Rescan | Refresh the card list. Use it after changing the card or if Home has just finished a firmware trial. |
+
+**To switch modules**, unpin the current one, tap the new file and choose **Load + Pin**. To switch back, repeat with the archived file. To keep the same module available for frequent use, leave it pinned and use Open. Repeated launches do not reinstall it.
+
+The arrows point toward SD while the library backs up your old module. They reverse when the LR reads a replacement. During flash writes the row of # marks fills from left to right. Wait for **Installed and pinned** before opening it. You can always cancel a review before installation begins.
+
+If the screen says **Reserved**, wait for LakeShark to finish its startup checks and press **Rescan**. If **Load + Pin** is missing because the current module is pinned, choose **Cancel**, then **Unpin** in the slot panel. **Park** has a separate confirmation. You only need Park when you want the slot empty.
+
+### What belongs on the card
+
+Place trusted, uncompressed ESP32-P4 native guest images in the **/modules** folder at the root of a mounted card. Save creates this directory if needed. Use simple filenames of up to 95 printable ASCII characters ending in .bin. The library shows up to 64 files. Regular SDK .lap apps stay in /apps. Game files, settings and saves stay in their existing folders.
+
+The library checks chip family, chip revision, project ID, image boundaries, ESP checksum and SHA-256 digest. It rereads the chosen file after confirmation. If the original archive is missing, the library writes a temporary file, syncs it, checks its contents, renames it and verifies the final copy. Keep power and the card connected through completion. A bad or unwritable archive stops the swap. A damaged archive with the same name must be moved aside before saving a new copy.
+
+A digest detects corruption. It cannot establish who wrote a module. Native firmware runs with full access to the board and card. Only install trusted code. The original T-Display Half-Life engine is recognized by project name. Community projects use lsmod_ followed by 1 to 15 lowercase letters, digits or underscores, target the same hardware and leave the trial unconfirmed. Never use full-device, merged flash or bootloader images as guests.
+
+**For module authors** build with PSRAM enabled, including startup initialization, even for a tiny diagnostic. This LR uses hex PSRAM at 200 MHz. A guest built without PSRAM can disable its controller clocks and crash the next warm boot into LakeShark. Use the example sdkconfig.defaults in the source kit. Test the return to Home on the target hardware before distributing a module. The file check cannot verify this runtime behavior.
+
+### Recovery and updates
+
+The library operates on the expanded T-Display AMOLED layout when LakeShark is confirmed in ota_0. It refuses to replace a system recovery image, unknown application or a pending trial. It keeps ordinary Wi-Fi updates from using an occupied guest slot, including an unpinned one. Park first to free the slot.
+
+A normal system update can move LakeShark into slot 2. Use the matching USB updater to return to a confirmed slot 1 if needed. While a module occupies slot 2 there is no second LakeShark recovery image. Keep your private USB backup. The library does not move partitions, alter the bootloader or schedule a guest boot during a swap.
+
+An interrupted write may leave slot 2 empty. After returning to Home, reload a verified SD copy through Modules. The writer invalidates the old image header first and writes the replacement header sector last. A readback mismatch invalidates that header again. Keeping a module pinned protects it against routine replacement. It is not an access control mechanism for untrusted code.
+
+## USB module library
+
+LakeShark occupies ota_0. One native image can occupy ota_1. A trusted guest runs as a trial and must leave it unconfirmed so a reset returns to LakeShark. Guest firmware has full device access. Use ordinary .lap apps on SD whenever possible. Native guests need an ESP32-P4 image, matching chip revision and hardware, an ESP-IDF project name of lsmod_ and 1 to 15 lower-case letters, digits or underscores, and an appended SHA-256 digest. The existing lakeshark_hl_tdp4 image is also recognized. The native tile is for the AMOLED panel. Game data and saves stay on SD.
+
+    python tdp4_slots.py list
+    python tdp4_slots.py pin --port COM3 --image module.bin
+    python tdp4_slots.py park --port COM3 --replace HASH_PREFIX
+
+Pin keeps the image resident and prevents Wi-Fi updates from reusing its slot. To swap, pin a new trusted image with --replace and the current 12-character digest prefix from status. The previous module is verified and archived under Documents/LakeShark-Slots/modules. Park frees the slot for OTA. The PC retains the archive. With a guest resident there is no second LakeShark recovery image. For a USB update the utility temporarily parks the guest, verifies a fallback and boots a trial. After ota_0 is confirmed, pin the archived module again with the displayed replacement prefix. The library and private backup directory can be relocated together via --library.
+
+The old game setup and old firmware bundles expect different offsets. Do not use them after migration. Use a matching slot-aware installer. Avoid generic full flashes on a populated board.
 
 ## Build
 
@@ -26,7 +93,7 @@ The Wi-Fi and Bluetooth configuration wants ESP-Hosted 2.12.9 firmware on the C6
 
 With the display facing up and USB-C ports toward you, connect the right-hand port beside the power switch, marked P4U. It appears as a CH343 serial device.
 
-For a complete installation built from source:
+For a fresh installation built from source only, which overwrites internal files and boot records, use
 
 ```sh
 idf.py -B build_tdp4 -D SDKCONFIG=build_tdp4/sdkconfig -p YOUR_PORT flash
@@ -39,15 +106,16 @@ The P4 images use these offsets:
 | `bootloader/bootloader.bin` | `0x2000` |
 | `partition_table/partition-table.bin` | `0x8000` |
 | `lakeshark.bin` | `0x10000` |
-| `storage.bin` | `0x910000` |
+| `storage.bin` | `0xb90000` |
+| `ota_data_initial.bin` | `0xfa0000` |
 
 Use the generated `build_tdp4/flasher_args.json` for the complete installation, including OTA data initialization. Back up existing data before a full installation. Do not use a fixed application offset for later updates: the running app can be in either of two slots.
 
 ## Updates over WiFi
 
-From 2.8 or earlier, install the current release once with the web flasher or USB. This installs the two-slot layout added in 2.9.0. A full install rewrites internal storage; settings and saved Wi-Fi are kept. Back up files first.
+Single-slot firmware from 2.8 or earlier needs a separate full backup and conversion. The migration tool rejects that layout.
 
-After that, open HOME > SYSTEM > UPDATE, or keep using the web flasher over USB. Connect to Wi-Fi in LINK, then choose CHECK and INSTALL when a newer build is available. Updates are signed. If the new build fails to start, the board returns to the previous build. SET > DEVICE > Check for updates selects Daily or Off. Daily checks show a NEW tag on SYSTEM and UPDATE.
+With slot 2 free, open HOME > SYSTEM > UPDATE. For an occupied module slot use the USB utility above. Connect to Wi-Fi in LINK, then choose CHECK and INSTALL when a newer build is available. Updates are signed. If the new build fails to start, the board returns to the previous build. SET > DEVICE > Check for updates selects Daily or Off. Daily checks show a NEW tag on SYSTEM and UPDATE.
 
 See [Updates and calls](TDP4_UPDATES_AND_CALLS.md) for the update steps and SD call archive.
 

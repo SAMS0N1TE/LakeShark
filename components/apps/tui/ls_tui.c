@@ -634,6 +634,12 @@ static bool image_changed(int col, int row)
     return false;
 }
 
+/* Standalone panel tools can link the rasterizer without a screen router.
+   Snapshot the layout once per present, including for dirty rectangles,
+   pointer gaps and hit testing of the frame currently on the glass. */
+extern bool ls_tui_screen_is_full(void) __attribute__((weak));
+static bool s_full_grid, s_edge_image;
+
 /* THE BAR ROWS SIT IN A TALLER BAND THAN THEY ARE.
 
    paint_bar_ends floods the margin outside the grid with the bar's colour so
@@ -650,6 +656,7 @@ static bool image_changed(int col, int row)
    under the text the first time. */
 static int bar_row_offset(int row)
 {
+    if (s_full_grid) return 0;
     /* Top bar: the band is 0 .. s_oy + s_ch, so a centred cell starts at
        s_oy / 2 instead of s_oy. */
     if (row == 0) return -(s_oy / 2);
@@ -1129,6 +1136,8 @@ static bool     s_bar_row_drawn[2];
 
 static unsigned paint_bar_ends(uint16_t *fb,int native_w)
 {
+    /* An immersive app owns every row, even if its cells use bar colours. */
+    if (s_full_grid) return 0;
     unsigned painted = 0;
     for(int end=0;end<2;end++) {
         /* The status bar is drawn in both postures. The hint bar is not -
@@ -1298,6 +1307,7 @@ LS_COLD bool ls_tui_begin(int screen_w, int screen_h)
 
 LS_COLD void ls_tui_end(void)
 {
+    s_edge_image = false;
     s_pointer_next = s_pointer_front = (tui_rect){0};
     /* The marks first: begin calls this after the grid size has already
        changed, and clearing them at the new size would overrun the old. */
@@ -1761,6 +1771,73 @@ void ls_tui_changes_print(void)
     }
 }
 
+/* Text uses an inset rectangle. A single immersive picture owns the
+   physical glass instead. Keep mixed layouts, overlays and panning maps
+   in their original cell coordinate system. */
+static bool edge_image_eligible(void)
+{
+    if (!s_full_grid || !s_image || s_image_pan || s_reserved.w || s_pointer_next.w ||
+        s_image_rect.x || s_image_rect.y || s_image_rect.w != s_cols || s_image_rect.h != s_rows)
+        return false;
+    for (int i = 0; i < s_cols * s_rows; i++)
+        if (s_back[i].ch >= 0x100 || (uint8_t)s_back[i].ch != (uint8_t)LS_TUI_IMAGE_CELL)
+            return false;
+    return true;
+}
+
+/* Tiles fit in the CPU cache even when reading a rotated source. Resolve
+   each nearest-neighbour sample once, then use contiguous writes for all
+   destination rows that share it. The rounded edge is clipped per row. */
+static void paint_edge_image(uint16_t *fb, int stride)
+{
+    const int nw = s_landscape ? s_screen_h : s_screen_w;
+    const int nh = s_landscape ? s_screen_w : s_screen_h;
+    const int src_w = s_image_w, src_h = s_image_h;
+    const bool turn = s_landscape, cw = s_cw_rotation;
+    const int radius = s_corner_r;
+    const int across = turn ? src_h : src_w, down = turn ? src_w : src_h;
+    const int x0 = turn ? s_image_y0 : s_image_x0, y0 = turn ? s_image_x0 : s_image_y0;
+    const uint32_t step = turn ? src_w : 1;
+    const uint16_t *image = s_image;
+    for (int left = 0; left < nw; left += 128) {
+        uint32_t offset[128];
+        uint16_t line[128] __attribute__((aligned(4)));
+        const int width = nw-left < 128 ? nw-left : 128;
+        for (int i = 0; i < width; ++i) {
+            int u = turn && !cw ? nw-1-left-i : left+i;
+            offset[i] = (uint32_t)(((int64_t)u * across / nw + x0) % across) * step;
+        }
+        int last = -1;
+        for (int y = 0; y < nh; ++y) {
+            const int v = turn && cw ? nh-1-y : y;
+            const int sy = ((int64_t)v * down / nh + y0) % down;
+            if (last != sy) {
+                const uint16_t *src = image + (turn ? sy : sy * src_w);
+                int i = 0;
+                for (; i+3 < width; i += 4) {
+                    line[i] = src[offset[i]];
+                    line[i+1] = src[offset[i+1]];
+                    line[i+2] = src[offset[i+2]];
+                    line[i+3] = src[offset[i+3]];
+                }
+                for (; i < width; ++i) line[i] = src[offset[i]];
+                last = sy;
+            }
+            uint16_t *dst = fb + (size_t)y * stride + left;
+            if ((y >= radius && y < nh-radius) || (left >= radius && left+width <= nw-radius)) {
+                memcpy(dst, line, (size_t)width * 2);
+            } else {
+                int inset = ls_tui_row_inset(y, nh, radius);
+                if (inset > nw/2) inset = nw/2;
+                for (int i = 0; i < width; ++i)
+                    dst[i] = left+i < inset || left+i >= nw-inset ? 0 : line[i];
+            }
+        }
+    }
+    s_image_copy_bytes += (uint32_t)nw * nh * sizeof(uint16_t);
+    dirty_logical(0, 0, s_screen_w, s_screen_h);
+}
+
 int ls_tui_present(void)
 {
     if (!s_back || !s_front) return 0;
@@ -1771,6 +1848,18 @@ int ls_tui_present(void)
     s_image_copy_bytes = s_present_flush_bytes = 0;
     uint32_t sync_us = 0;
     const uint32_t ramps0 = s_prof_ramps;
+    const bool full = ls_tui_screen_is_full && ls_tui_screen_is_full();
+    if (s_full_grid != full) {
+        s_full_grid = full;
+        /* Clear old bar extensions and invalidate cached cells on both edges
+           of a mode change, even when the underlying cell data is identical. */
+        s_look_dirty = true;
+    }
+    const bool edge = edge_image_eligible();
+    if (edge != s_edge_image) {
+        s_edge_image = edge;
+        s_look_dirty = true;
+    }
     /* A theme or Daylight change lands here, where the palette, the
        ramp, every cell and the margin outside the grid change together. */
     bool margin = false;
@@ -1781,7 +1870,7 @@ int ls_tui_present(void)
             margin = true;
         }
     }
-    s_image_shifted = !s_pixels_off && !margin && s_image_dirty && image_can_shift();
+    s_image_shifted = !edge && !s_pixels_off && !margin && s_image_dirty && image_can_shift();
     if (s_image_shifted) { image_shift(fb.pixels, fb.width); s_total_shifts++; }
     int drawn = 0;
     s_cur_cells = s_cur_nrows = 0; s_cur_last_row = -1;
@@ -1823,7 +1912,7 @@ int ls_tui_present(void)
             if (clean && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
             s_cell_palette=base?s_base_palette:NULL;
             s_cell_bg_palette=on_base?s_base_palette:NULL;
-            if (!s_pixels_off) {
+            if (!edge && !s_pixels_off) {
                 blit_cell(fb.pixels, fb.width, fb.height, col, row, &s_back[i], glass);
                 if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
             }
@@ -1842,7 +1931,7 @@ int ls_tui_present(void)
             }
             glass_set(s_base_front,i,tinted);
             glass_set(s_glass_front, i, glass);
-            if (!s_pixels_off)
+            if (!edge && !s_pixels_off)
                 dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row),
                               s_cw, s_ch);
             if (!clean) {
@@ -1855,6 +1944,8 @@ int ls_tui_present(void)
             drawn++;
         }
     }
+    if (edge && !s_pixels_off && (drawn || margin || s_image_dirty))
+        paint_edge_image(fb.pixels, fb.width);
     if (s_image_dirty && s_image_previous && s_image) {
         memcpy(s_image_previous, s_image, (size_t)s_image_w * s_image_h * sizeof(uint16_t));
         s_image_previous_valid = true;
@@ -1952,6 +2043,11 @@ bool ls_tui_pixel_to_cell(int native_x, int native_y, int *col, int *row)
         lx = native_y;
         ly = s_screen_h - 1 - native_x;
     }
+    if (s_edge_image) {
+        if (col) *col = lx * s_cols / s_screen_w;
+        if (row) *row = ly * s_rows / s_screen_h;
+        return true;
+    }
     lx -= s_ox;
     if (lx < 0) return false;
     int c = lx / s_cw;
@@ -1969,9 +2065,9 @@ bool ls_tui_pixel_to_cell(int native_x, int native_y, int *col, int *row)
     int top_text, top_end;
     bar_text_span(0, &top_text, &top_end);
     const int bottom_start = s_oy + (s_rows - 1) * s_ch + bar_row_offset(s_rows - 1);
-    if (ly < s_oy + s_ch) {
+    if (!s_full_grid && ly < s_oy + s_ch) {
         r = 0;
-    } else if (s_landscape && ly >= bottom_start) {
+    } else if (!s_full_grid && s_landscape && ly >= bottom_start) {
         r = s_rows - 1;
     } else {
         const int gy = ly - s_oy;
@@ -1999,8 +2095,8 @@ bool ls_tui_pixel_to_grid(int native_x, int native_y, int *gx, int *gy)
         lx = native_y;
         ly = s_screen_h - 1 - native_x;
     }
-    if (gx) *gx = lx - s_ox;
-    if (gy) *gy = ly - s_oy;
+    if (gx) *gx = s_edge_image ? lx * s_cols * s_cw / s_screen_w : lx - s_ox;
+    if (gy) *gy = s_edge_image ? ly * s_rows * s_ch / s_screen_h : ly - s_oy;
     return true;
 }
 

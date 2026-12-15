@@ -689,7 +689,9 @@ static bool bar_pixel(int x,int y,int *which)
     const bool wide=ls_tui_is_wide();
     /* Logical coordinates: the panel is rotated in the wide posture. */
     const int sw=wide?NATIVE_H:NATIVE_W, sh=wide?NATIVE_W:NATIVE_H;
-    const int lx=wide?NATIVE_H-1-y:x,   ly=wide?x:y;
+    const bool cw_turn = ls_tui_native_turn() >= 0;
+    const int lx = !wide ? x : cw_turn ? NATIVE_H-1-y : y;
+    const int ly = !wide ? y : cw_turn ? x : NATIVE_W-1-x;
     const int ox=(sw-cols*cw)/2, oy=(sh-rows*ch)/2;
     const int radius=ls_tui_corner_radius();
 
@@ -933,6 +935,61 @@ LS_CASE(the_blitter_keeps_the_chosen_theme_under_daylight)
 
     ls_tui_set_daylight(false);
     ls_tui_set_theme(ls_tui_theme_at(0));
+}
+
+/* Immersive pictures own the first and last rows, including pixels that
+   normally separate a centered status or hint label from the next row. */
+LS_CASE(immersive_image_uses_contiguous_rows_in_both_postures)
+{
+    for (int posture = 0; posture < 3; ++posture) {
+        const bool wide = posture != 0, cw_turn = posture != 2;
+        ls_tui_set_rotation_cw(cw_turn);
+        const int sw = wide ? NATIVE_H : NATIVE_W;
+        const int sh = wide ? NATIVE_W : NATIVE_H;
+        ls_tui_set_daylight(false);
+        LS_CHECK(ls_tui_begin(sw, sh));
+        register_once();
+        ls_tui_screen_show(2);
+        frame(3);
+        check_bar_ends();
+
+        int cols, rows, cw, ch;
+        ls_tui_geometry(&cols, &rows, &cw, &ch);
+        tui_surface *sf = ls_tui_surface();
+        tui_rect all = tui_surface_rect(sf);
+        uint16_t pixels[256 * 3];
+        LS_CHECK(rows <= 256);
+        ls_tui_screen_set_full(true);
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int r = 0; r < rows * 3; ++r) pixels[r] = (uint16_t)(0x1234 + r + pass);
+            tui_fill(sf, all, LS_TUI_IMAGE_CELL, 0);
+            if (pass) ls_tui_image_ring(all, pixels, 3, rows, 1, 1, -1, -1, 1 + pass);
+            else ls_tui_image(all, pixels, 3, rows, 1 + pass);
+            ls_tui_present();
+            int wrong = 0;
+            for (int y = 0; y < sh; ++y) for (int x = 0; x < sw; ++x) {
+                const int u = !wide ? x : cw_turn ? y : sh - 1 - y;
+                const int v = !wide ? y : cw_turn ? sw - 1 - x : x;
+                const int inset = ls_tui_row_inset(v, NATIVE_H, ls_tui_corner_radius());
+                const int sx = (x*3/sw + pass) % 3, sy = (y*rows/sh + pass) % rows;
+                const uint16_t want = u < inset || u >= NATIVE_W-inset ? 0 : pixels[sy*3+sx];
+                wrong += g_fb[(size_t)v * NATIVE_W + u] != want;
+            }
+            int tx, ty;
+            LS_CHECK(ls_tui_pixel_to_cell(0, NATIVE_H / 2, &tx, &ty));
+            LS_CHECK(wide ? ty == (cw_turn ? 0 : rows-1) : tx == 0);
+            int gx, gy;
+            LS_CHECK(ls_tui_pixel_to_grid(0, NATIVE_H / 2, &gx, &gy));
+            LS_CHECK(wide ? gy == (cw_turn ? 0 : rows*ch-1) : gx == 0);
+            LS_CHECK_MSG(wrong == 0, "posture=%d pass=%d mismatched pixels=%d", posture, pass, wrong);
+        }
+        ls_tui_image(tui_rect_make(0,0,0,0), NULL, 0, 0, 0);
+        ls_tui_screen_set_full(false);
+        frame(3);
+        check_bar_ends();
+        ls_tui_end();
+    }
+    ls_tui_set_rotation_cw(true);
 }
 
 LS_CASE(pixel_map_updates_only_changed_cells_and_text_covers_it)

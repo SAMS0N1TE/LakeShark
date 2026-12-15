@@ -231,7 +231,7 @@ function nodeByKey(key, n = LAYOUT.root, parent = null) {
   return null;
 }
 const HOME = { explorer: 'outline', outline: 'explorer', search: 'outline', problems: 'output', output: 'problems', simlog: 'problems',
-  boardlog: 'problems', terminal: 'problems', run: 'docs', docs: 'run', ai: 'run', publish: 'run', editor: null };
+  boardlog: 'problems', terminal: 'problems', run: 'docs', docs: 'run', ai: 'run', publish: 'run', biome: 'editor', editor: null };
 function showPanel(id) {
   if (!allPanels().includes(id)) {
     const near = HOME[id] && findTabsWith(HOME[id]);
@@ -512,7 +512,7 @@ const MENUS = {
     C('edit.find'), C('edit.replace'), C('edit.gotoLine'), C('view.search'), null, C('edit.comment'), C('edit.format'), C('edit.selectNext'), C('edit.gotoDef'), null, C('file.undoDelete')],
   Build: () => [C('build.build'), C('build.run'), C('build.stop'), null, ['Get the board compiler...', '', () => getCompiler()], ['Get the simulator compiler...', '', () => getCompiler(null, true)], null, C('build.nextProblem'), C('build.copyLog'), C('build.copyProblems')],
   Board: () => [C('board.install'), C('board.open'), null, C('board.log'), ['Connect to the console', '', () => setTail(true), { check: !!S.tailing }]],
-  Sim: () => [C('sim.restart'), C('sim.rotate'), ['Board without a radio', '', () => run('sim.noRadio'), { check: !!noRadio }], C('sim.shot'), C('sim.popout')],
+  Sim: () => [C('sim.biome'), null, C('sim.restart'), C('sim.rotate'), ['Board without a radio', '', () => run('sim.noRadio'), { check: !!noRadio }], C('sim.shot'), C('sim.popout')],
   View: () => [C('view.palette'), ['Layout', '', null, { sub: layoutSub }], ['Panels', '', null, { sub: panelsSub }], null, C('view.split'), C('view.problems'),
     C('view.terminal'), C('view.search', 'Search in the project'), null,
     ['Scheme', '', null, { sub: () => SCHEMES.map(([k, n]) => [n, '', () => { SET.scheme = k; applySettings(); }, { check: SET.scheme === k }]) }],
@@ -1210,6 +1210,7 @@ async function showAsset(pn, b) {
 
 let startShown = false;
 const TEMPLATE_ART = {
+  biome: '   .   (o)   .    sun\n (o)  . |   (o)  .\n  |\\   /|    |/  BLE\n ~~~~~~~~~~~~~~~~~~',
   blank: '   /|     HELLO 3\n  / |    [===|=>--]\n /__|__  [HELLO h]\n~~~~~~~~ [OPTIONS o]',
   radio: ' 433.920 MHz  RX SPEC\n .:|:.:|||:. spectrum\n ##+##%##+#  waterfall\n [RADIO][TUNE][OPTIONS]',
   dots: ' .-----------.\n |   (@)     | tilt\n |      .    | swipe\n \'-----------\'',
@@ -2035,6 +2036,7 @@ async function pollBoard() {
 // ================================================================== the panels themselves
 
 function makePanels() {
+  makeBiomePanel();
   panel('explorer', 'Explorer', `<div class="bar"><input id="tree-q" type="search" placeholder="filter files" spellcheck="false" style="flex:1;min-width:0"></div>` +
     `<div class="scroll"><div id="tree" class="tree" tabindex="0"></div></div>` +
     `<div class="bar"><button class="key tiny" data-cmd="file.newFile">+ file</button><button class="key tiny" data-cmd="file.newFolder">+ folder</button>` +
@@ -2181,6 +2183,7 @@ function wire() {
 }
 
 function defineCommands() {
+  cmd('sim.biome', 'RF Biome scene editor', '', () => showPanel('biome'));
   cmd('app.new', 'New app', '', newAppDialog);
   cmd('app.openFolder', 'Open folder', 'Ctrl+O', openFolder);
   cmd('app.back', 'Back to the previous app', 'Ctrl+Alt+ArrowLeft', backProject);
@@ -2257,4 +2260,5 @@ function defineCommands() {
   if (S.sim.running) loadSim();
   const want = new URLSearchParams(location.search).get('show');
   if (want === 'start') showStart();
+  if (want === 'biome') showPanel('biome');
 })();

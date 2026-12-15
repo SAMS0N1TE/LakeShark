@@ -10,11 +10,11 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # TLS in PSRAM. One HTTPS session wants more internal RAM than the board has
 # free once the radios are up.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
-# No SSH: libssh is ~230 KB and the 4.5 MB OTA app slot cannot spare it.
+# No SSH: libssh is ~230 KB and the original 4.5 MiB OTA slot was tight.
 # Telnet and the web screen still serve the network terminal.
 # CONFIG_LS_SSH is not set
 
-# Bench-only console verbs cost about 40 KB of the 4.5 MB app slot.
+# Bench-only console verbs cost about 40 KB of each OTA app slot.
 # CONFIG_LS_DEV_CONSOLE is not set
 
 CONFIG_LS_VBUS_EN_GPIO=-1
@@ -56,7 +56,7 @@ CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
 # SDK peripheral roles are lower priority than receive/decoder, network and
-# audio/input services on the 4.5 MiB OTA board. Keep BLE central/observer.
+# audio/input services on the original board profile. Keep BLE central/observer.
 # CONFIG_LS_LAP_BLE_ADVERTISER is not set
 # CONFIG_LS_LAP_GATT_SERVER is not set
 # CONFIG_LS_LAP_HID_DEVICE is not set
@@ -122,7 +122,7 @@ CONFIG_FATFS_FS_LOCK=24
 CONFIG_LWIP_TCP_WND_DEFAULT=32768
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=24
 
-# Release size: silent asserts and WARN logs free about 160 KB of the 0x480000
+# Release size: silent asserts and WARN logs free about 160 KB of the 0x5c0000
 # app slot. boards/debug.defaults puts both back (config t-display-p4-debug).
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y

@@ -77,6 +77,7 @@ export PATH="$PATH:$PWD/app-sdk"      # sh
    | `radio` | big rolling frequency, spectrum and the shared waterfall on any radio; RADIO, TUNE, OPTIONS |
    | `dots` | a picture in dots: a lit ball that rolls as the board tilts and flies when you swipe |
    | `3d` | the 3D engine: a lit, shadowed scene you walk round with a finger |
+   | `biome` | an immersive RF screensaver with editable particles and live BLE and mesh inputs |
    | `service` | a background service that watches the decoded timeline and posts a notice |
 
 2. **Build it.** `cd demo` then `lsdk build`: `build/demo.lap`. Mistakes come
@@ -98,6 +99,14 @@ export PATH="$PATH:$PWD/app-sdk"      # sh
 **LakeShark Studio** is all of that in a browser: `lsdk studio` opens
 http://127.0.0.1:8790/. What it does that an editor alone cannot:
 
+- **Sim > RF Biome scene editor** opens a dockable preview. Choose a scene,
+  vary the simulated radio input and edit the particle rules. Apply updates
+  the preview. New scene app creates a project with that scene embedded in
+  biome_scene.h. Save to app writes changes and Read from app restores them.
+  Use F7 to build and F8 to install. Tap the board to exit. H toggles the meter.
+  Use Export and Import to share a 32-byte .bm file. The preview uses the
+  template renderer bundled with Studio. After changing the template, rebuild
+  that asset with python app-sdk/tools/build_biome.py and Zig 0.14.1.
 - **The board beside the code.** Run (F5) shows the app drawn by the
   board's own screen code, fed by the firmware's own UI in the simulator;
   tilt, swipe, feed it pages and packets, or take its radio away to see what

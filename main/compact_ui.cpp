@@ -1743,6 +1743,9 @@ static bool tui_session(void)
                 LS_APP_EXTRA, &ls_scr_store, nullptr, &ls_doc_store };
             const int rc = ls_app_register(&store);
             if (rc < 0) ESP_LOGE("tdp_ui", "could not register app store: %s", ls_app_register_why(rc));
+#if LS_HAS_NATIVE_GUESTS
+            ls_ota_register_game();
+#endif
             ls_netui_register();            /* CHAT and the after-crash report offer */
         }
         /* PACKS: the frequency data packs on the card. A globe over a list. */

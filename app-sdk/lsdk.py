@@ -53,9 +53,10 @@ TEMPLATE_INFO = {
     "radio": ("Spectrum and waterfall on any radio, with RADIO, TUNE and OPTIONS", "radio"),
     "dots": ("A picture in dots: a ball rolling with the motion sensor", "games"),
     "3d": ("The 3D engine: a lit scene you walk round with a finger", "games"),
+    "biome": ("RF screensaver with editable particle rules and a live BLE response", "radio"),
     "service": ("A background service watching the decoded timeline", "radio"),
 }
-TEMPLATE_SUB = {"arcade2d": "sprites tiles and music", "flight3d": "fly a loaded mesh", "blank": "my first app", "radio": "spectrum on any radio", "dots": "a ball that rolls",
+TEMPLATE_SUB = {"biome": "RF screensaver", "arcade2d": "sprites tiles and music", "flight3d": "fly a loaded mesh", "blank": "my first app", "radio": "spectrum on any radio", "dots": "a ball that rolls",
                 "3d": "a lit 3d scene", "service": "watches the decodes"}      # LAP_APP .sub: 31 at most
 ID_RE = re.compile(r"^[a-z0-9_.-]{1,31}$")
 
@@ -359,6 +360,9 @@ def sim_env(app, script=None, no_radio=False):
     if getattr(sys, "frozen", False):
         env["LAPSIM_DLL"] = str((Path(app) / "build" / "app.dll").resolve())
     env["LAPSIM"] = Path(app).name
+    # Biome apps own the whole glass, just as in the scene editor.
+    if (Path(app) / "biome_scene.h").is_file():
+        env.setdefault("LSSIM_IMMERSIVE", "1")
     if script:
         env["LAPSIM_SCRIPT"] = script
     if no_radio:                                       # a board with no radio, as a Nano without an SDR

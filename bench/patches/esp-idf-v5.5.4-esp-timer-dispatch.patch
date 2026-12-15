@@ -1,0 +1,160 @@
+Backport of Espressif esp-idf 1a3818087 (esp-idf issue 18808): the esp_timer task
+dispatch alarm could be cleared when an ISR dispatch alarm fired close to it, so
+task-dispatched timers never ran again.
+
+--- a/components/esp_timer/private_include/esp_timer_impl.h
++++ b/components/esp_timer/private_include/esp_timer_impl.h
+@@ -142,9 +142,18 @@
+
+ #if CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+ /**
+- * @brief Set the next alarm if there is such an alarm in the cached array.
++ * @brief Check which alarm slots have fired and disarm them.
+  *
+- * @note Available only when CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD is enabled.
++ * For each dispatch method (TASK and ISR), checks if the cached alarm deadline
++ * has expired. If so, clears the deadline (resets to UINT64_MAX) and sets the
++ * corresponding bit in the returned mask. After processing both slots,
++ * reprograms the hardware alarm to the earliest remaining cached deadline.
++ *
++ * Must be called only from ISR context.
++ *
++ * @return Bitmask of the dispatch methods whose alarm was due:
++ *         bit 0 set means the TASK-dispatch alarm fired,
++ *         bit 1 set means the ISR-dispatch alarm fired.
+  */
+-void esp_timer_impl_try_to_set_next_alarm(void);
++uint32_t esp_timer_impl_claim_due_alarms(void);
+ #endif
+--- a/components/esp_timer/src/esp_timer_impl_common.c
++++ b/components/esp_timer/src/esp_timer_impl_common.c
+@@ -38,29 +38,28 @@
+ }
+
+ #ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+-void ESP_TIMER_IRAM_ATTR esp_timer_impl_try_to_set_next_alarm(void)
++/* Reprogram the hardware alarm to the nearest pending deadline,
++ * i.e. MIN(timestamp_id[0], timestamp_id[1]). The timestamp_id[] cache is not modified.
++ * Must be called with s_time_update_lock held. */
++static inline void ESP_TIMER_IRAM_ATTR esp_timer_impl_rearm_alarm(void)
++{
++    esp_timer_impl_set_alarm_id(timestamp_id[ESP_TIMER_TASK], ESP_TIMER_TASK);
++}
++
++uint32_t ESP_TIMER_IRAM_ATTR esp_timer_impl_claim_due_alarms(void)
+ {
+     portENTER_CRITICAL_ISR(&s_time_update_lock);
+-    unsigned now_alarm_idx;  // ISR is called due to this current alarm
+-    unsigned next_alarm_idx; // The following alarm after now_alarm_idx
+-    if (timestamp_id[0] < timestamp_id[1]) {
+-        now_alarm_idx = 0;
+-        next_alarm_idx = 1;
+-    } else {
+-        now_alarm_idx = 1;
+-        next_alarm_idx = 0;
++    uint64_t now = esp_timer_impl_get_time();
++    uint32_t due_mask = 0;
++    for (unsigned alarm_id = 0; alarm_id < sizeof(timestamp_id) / sizeof(timestamp_id[0]); ++alarm_id) {
++        if (timestamp_id[alarm_id] <= now) {
++            due_mask |= 1U << alarm_id;
++            timestamp_id[alarm_id] = UINT64_MAX;
++        }
+     }
+-
+-    if (timestamp_id[next_alarm_idx] != UINT64_MAX) {
+-        // The following alarm is valid and can be used.
+-        // Remove the current alarm from consideration.
+-        esp_timer_impl_set_alarm_id(UINT64_MAX, now_alarm_idx);
+-    } else {
+-        // There is no the following alarm.
+-        // Remove the current alarm from consideration as well.
+-        timestamp_id[now_alarm_idx] = UINT64_MAX;
+-    }
++    esp_timer_impl_rearm_alarm();
+     portEXIT_CRITICAL_ISR(&s_time_update_lock);
++    return due_mask;
+ }
+ #endif
+
+--- a/components/esp_timer/src/esp_timer.c
++++ b/components/esp_timer/src/esp_timer.c
+@@ -384,13 +384,12 @@
+ }
+
+ #ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+-static ESP_TIMER_IRAM_ATTR bool timer_process_alarm(esp_timer_dispatch_t dispatch_method)
++static ESP_TIMER_IRAM_ATTR void timer_process_alarm(esp_timer_dispatch_t dispatch_method)
+ #else
+-static bool timer_process_alarm(esp_timer_dispatch_t dispatch_method)
+-#endif
+-{
+-    timer_list_lock(dispatch_method);
+-    bool processed = false;
++static void timer_process_alarm(esp_timer_dispatch_t dispatch_method)
++#endif
++{
++    timer_list_lock(dispatch_method);
+     esp_timer_handle_t it;
+     while (1) {
+         it = LIST_FIRST(&s_timers[dispatch_method]);
+@@ -400,7 +399,6 @@
+             break;
+         }
+         ESP_COMPILER_DIAGNOSTIC_POP("-Wanalyzer-use-after-free")
+-        processed = true;
+         LIST_REMOVE(it, list_entry);
+         if (it->event_id == EVENT_ID_DELETE_TIMER) {
+             // It is handled only by ESP_TIMER_TASK (see esp_timer_delete()).
+@@ -440,17 +438,9 @@
+ #endif
+         }
+     } // while(1)
+-    if (it) {
+-        if (dispatch_method == ESP_TIMER_TASK || (dispatch_method != ESP_TIMER_TASK && processed == true)) {
+-            esp_timer_impl_set_alarm_id(it->alarm, dispatch_method);
+-        }
+-    } else {
+-        if (processed) {
+-            esp_timer_impl_set_alarm_id(UINT64_MAX, dispatch_method);
+-        }
+-    }
+-    timer_list_unlock(dispatch_method);
+-    return processed;
++    uint64_t next_alarm = (it != NULL) ? it->alarm : UINT64_MAX;
++    esp_timer_impl_set_alarm_id(next_alarm, dispatch_method);
++    timer_list_unlock(dispatch_method);
+ }
+
+ static void timer_task(void* arg)
+@@ -473,19 +463,24 @@
+ static void ESP_TIMER_IRAM_ATTR timer_alarm_handler(void* arg)
+ {
+     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+-    bool isr_timers_processed = false;
+
+ #ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+-    esp_timer_impl_try_to_set_next_alarm();
+-    // process timers with ISR dispatch method
+-    isr_timers_processed = timer_process_alarm(ESP_TIMER_ISR);
++    uint32_t due_alarm_mask = esp_timer_impl_claim_due_alarms();
++
++    if (due_alarm_mask & (1U << ESP_TIMER_ISR)) {
++        timer_process_alarm(ESP_TIMER_ISR);
++    }
++
+     xHigherPriorityTaskWoken = s_isr_dispatch_need_yield;
+     s_isr_dispatch_need_yield = pdFALSE;
+-#endif
+-
+-    if (isr_timers_processed == false) {
++
++    if (due_alarm_mask & (1U << ESP_TIMER_TASK)) {
+         vTaskNotifyGiveFromISR(s_timer_task, &xHigherPriorityTaskWoken);
+     }
++#else
++    vTaskNotifyGiveFromISR(s_timer_task, &xHigherPriorityTaskWoken);
++#endif
++
+     if (xHigherPriorityTaskWoken == pdTRUE) {
+         portYIELD_FROM_ISR();
+     }

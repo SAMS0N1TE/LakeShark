@@ -5,6 +5,7 @@ param(
     [string] $Port,
     [switch] $List,
     [switch] $AppOnly,
+    [switch] $FreshInstall,
     [switch] $EraseCoredump,
     [switch] $Force
 )
@@ -88,6 +89,13 @@ Write-Host ""
 # update boots the second slot, so it kept running the old firmware and the
 # flash looked like it had done nothing. erase-otadata sends the next boot to
 # the slot just written; settings (NVS) are not touched.
+# A traditional app-flash uses the new table's OTA offset even on an
+# older board. Refuse it before opening the serial port.
+if (Select-String -Quiet -Path $sdk -Pattern '^CONFIG_PARTITION_TABLE_FILENAME="boards/partitions_16m_ota.csv"') {
+    if ($AppOnly -or -not $FreshInstall) {
+        throw "T-Display: use tools/tdp4_slots.py migrate or update --port $Port --build $($c.dir). Only a clean install may use -FreshInstall. It overwrites internal files."
+    }
+}
 $flashAction = if ($AppOnly) { 'app-flash erase-otadata' } else { 'flash' }
 
 $idfExport = if ($c.idf_export) { $c.idf_export } else { $cfg.idf_export }
