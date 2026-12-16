@@ -336,6 +336,24 @@ typedef struct {
 #define LAP_PINS(list) \
     LAP_PINS_ATTR const lap_pins_t lap_pins = { { 'L', 'P', 'N', '1' }, list }
 
+/* The app is a screensaver: LAP_SCREENSAVER(). Optional. SETTINGS > DISPLAY
+   then offers it under Screensaver, and the board opens it from HOME once
+   nobody has touched it for the time set there. It runs as any app does:
+   ask for lap_immersive and lap_keep_awake, and call lap_exit on a touch or
+   a key. When the screen-off time comes the board closes it and goes dark.
+   A board that predates it ignores it. */
+typedef struct {
+    char magic[4];                          /* "LSV1" */
+    uint8_t version, pad[3];                /* 1 */
+} lap_saver_t;
+#if defined(__riscv)
+#define LAP_SAVER_ATTR __attribute__((section(".lap_saver"), used, retain, aligned(4)))
+#elif !defined(LAP_SAVER_ATTR)
+#define LAP_SAVER_ATTR static __attribute__((used))
+#endif
+#define LAP_SCREENSAVER() \
+    LAP_SAVER_ATTR const lap_saver_t lap_saver = { { 'L', 'S', 'V', '1' }, 1, { 0, 0, 0 } }
+
 /* The app's descriptor. The loader reads the fields up to icon_art straight
    from the file, before any code runs, to put the tile on HOME. */
 typedef struct {

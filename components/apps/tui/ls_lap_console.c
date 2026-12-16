@@ -113,6 +113,7 @@ static bool install_locked(const char *src, const char *dest, size_t size, const
         const ls_lap_reader_t er = {memory_read, bytes, elf_size};
         s.candidate.has_icon_px = ls_lap_icon_read(&er, s.candidate.icon_px);
         s.candidate.group = ls_lap_group_read(&er);
+        s.candidate.saver = ls_lap_saver_read(&er);
     }
     snprintf(s.candidate.path, sizeof(s.candidate.path), "%s", dest);
     lease = ls_lap_maintenance_begin(s.candidate.manifest.id);

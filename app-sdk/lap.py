@@ -153,6 +153,13 @@ class Elf:
             g=d[s[4]:s[4]+64] if s[1]==1 and s[5]==64 else b''
             if g[:4]==b'LPN1': pins=g[4:].split(b'\0')[0].decode('ascii','replace').split()
         self.manifest['pins']=pins
+        # LAP_SCREENSAVER: offered under SETTINGS > DISPLAY > Screensaver.
+        saver=False
+        if '.lap_saver' in self.names:
+            s=self.sections[self.names.index('.lap_saver')]
+            g=d[s[4]:s[4]+8] if s[1]==1 and s[5]==8 else b''
+            saver=g[:4]==b'LSV1' and g[4]>=1
+        self.manifest['screensaver']=saver
         # LAP_ICON_PX: the colour icon as 18 rows of 20 ('0'-'9', 'a'-'f' a colour, '.' clear), read as the
         # board reads it (ls_lap_icon_read); [] without one, or when a row holds anything else.
         icon_px=[]

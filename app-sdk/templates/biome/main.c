@@ -67,6 +67,8 @@ static bool key(lap_key_t k,char c){
     return false;
 }
 static bool touch(int x,int y){(void)x;(void)y;lap_exit();return true;}
+/* SETTINGS > DISPLAY > Screensaver offers it, and HOME opens it when idle. */
+LAP_SCREENSAVER();
 LAP_APP(.id="@ID@",.name="@NAME@",.sub="@SUB@",.version="1.0",
         .author="@AUTHOR@",.color=LAP_CYAN,
         .icon_art={"     .    ","  . (O)   ","   /\\  /\\ ","  /  \\/  \\"," ~~~~~~~~ ","   ~~~~   "},

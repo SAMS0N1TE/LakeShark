@@ -61,6 +61,9 @@ int  display_ctl_off_after(void);
 /* Whether the screen goes dark by itself: a power mode's off time, or the
    user's screen-off after auto-dim. Off on the Nano out of the box. */
 bool display_ctl_off_armed(void);
+/* Idle seconds before the screen goes dark by itself, the sooner of the
+   power mode's off time and auto-dim's dim plus screen off; 0 never. */
+int  display_ctl_dark_after_s(void);
 /* Seconds since the last touch, key or turn of the board (0 on the boards
    where LVGL keeps the clock). */
 unsigned display_ctl_idle_s(void);

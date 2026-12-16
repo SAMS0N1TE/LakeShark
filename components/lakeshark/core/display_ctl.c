@@ -167,6 +167,17 @@ unsigned display_ctl_idle_s(void) { return 0; }
 
 bool display_ctl_off_armed(void) { return s_pwr_off_s > 0 || (s_autodim && s_off_after_s > 0); }
 
+int display_ctl_dark_after_s(void)
+{
+    /* dim_policy's two dark times, whichever comes first. */
+    int dim_s = s_autodim ? s_timeout_s : s_pwr_dim_s;
+    if (s_pwr_dim_s > 0 && s_pwr_dim_s < dim_s) dim_s = s_pwr_dim_s;
+    int dark = s_pwr_off_s > 0 ? s_pwr_off_s : 0;
+    if (s_autodim && s_off_after_s > 0 && (!dark || dim_s + s_off_after_s < dark))
+        dark = dim_s + s_off_after_s;
+    return dark;
+}
+
 void display_ctl_init(void)
 {
     s_user_pct  = settings_get_brightness();

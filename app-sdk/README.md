@@ -104,6 +104,8 @@ http://127.0.0.1:8790/. What it does that an editor alone cannot:
   the preview. New scene app creates a project with that scene embedded in
   biome_scene.h. Save to app writes changes and Read from app restores them.
   Use F7 to build and F8 to install. Tap the board to exit. H toggles the meter.
+  The app says LAP_SCREENSAVER(), so on the board SETTINGS > DISPLAY >
+  Screensaver offers it: pick it there, set Saver after, and Preview opens it.
   Use Export and Import to share a 32-byte .bm file. The preview uses the
   template renderer bundled with Studio. After changing the template, rebuild
   that asset with python app-sdk/tools/build_biome.py and Zig 0.14.1.

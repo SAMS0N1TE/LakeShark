@@ -31,6 +31,7 @@ typedef struct {
     uint8_t sha256[32];
     bool has_icon_px;                       /* LAP_ICON_PX: colour dots, 0xFF clear */
     uint8_t group;                          /* LAP_GROUP: the HOME tab, 0 undeclared */
+    bool saver;                             /* LAP_SCREENSAVER: offered as the screensaver */
     uint8_t icon_px[LAP_PX_H][LAP_PX_W];
 } ls_lap_info_t;
 int ls_lap_scan_file(const char *path); /* boot scan, no execution */

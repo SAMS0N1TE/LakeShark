@@ -7,7 +7,7 @@ typedef uint8_t U;
 typedef uint16_t Ink;
 #define N (216*104)
 static Ink fb[N], colors[4];
-static U grid[N/4], scratch[N/4], petals[24];
+static U grid[N/4], scratch[N/4], petals[24], bloom[24];
 static int fish_x[24],fish_linger[24];
 static int w,h,gw,gh,t,pulse,level;
 static uint32_t rng,sky_rng;
@@ -81,7 +81,7 @@ void reset(int portrait,int scene){
         U *p=active.rgb+3*i;
         colors[i+1]=ink((p[0]<<16)|(p[1]<<8)|p[2]);
     }
-    for(int i=0;i<24;i++){petals[i]=0;fish_x[i]=-8-i*3;fish_linger[i]=0;} rng=active.skin==0&&sky_rng?sky_rng:157315u;t=0;pulse=0;level=0;
+    for(int i=0;i<24;i++){petals[i]=bloom[i]=0;fish_x[i]=-8-i*3;fish_linger[i]=0;} rng=active.skin==0&&sky_rng?sky_rng:157315u;t=0;pulse=0;level=0;
     for(int i=0;i<N/4;i++)grid[i]=0;
 }
 /* Match 2x2 patterns in place, at most one rewrite per original anchor.
@@ -351,7 +351,7 @@ static void blossom(int x,int y,int n,int size){
     const unsigned deep[]={0xe17046,0xdb426b,0xe8bc5b,0xf3624e,0xd766ad};
     int k=n%5;
     Ink a=ink(bright[k]),b=ink(deep[k]);
-    if(size<3){disk(x,y,1,b);dot(x,y-1,a);return;}
+    if(size<2){disk(x,y,1,b);dot(x,y-1,a);return;}
     for(int i=0;i<5;i++){
         int u=x+wave(51*i+n*13)*size/62;
         int v=y+wave(51*i+64+n*13)*size/66;
@@ -472,8 +472,14 @@ static void garden(int strength){
             line(x-1,y,2,stem);dot(x+1,y,leaflit);
             if(j%12==5&&j<n-3)leaf(x,y,j%24==5?-1:1,5+(i+j)%5,leafdark,leaflit);
         }
-        if(i<dots_count)petals[i]=min(10,petals[i]+1); else if(petals[i])petals[i]--;
-        if(petals[i])blossom(x,h-n,i,rise>65?min(1+petals[i]/3,i%3==0?4:3):2);
+        /* A bloom stays open until its device has been missing for about
+           three seconds, so a scan that misses it does not shut it, and it
+           grows and folds with its vine instead of snapping at one height. */
+        if(i<dots_count)petals[i]=75; else if(petals[i])petals[i]--;
+        int want=petals[i]?rise:0;
+        bloom[i]=bloom[i]<want?min(want,bloom[i]+4):max(want,bloom[i]-4);
+        int size=(bloom[i]*(i%3==0?4:3)+50)/100;
+        if(size)blossom(x,h-n,i,size);
         else leaf(x,h-n+2,i%2?1:-1,5,leafdark,leaflit);
     }
     for(int i=0;i<50+level/2;i++){
