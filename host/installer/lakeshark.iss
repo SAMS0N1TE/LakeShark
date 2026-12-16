@@ -1,4 +1,4 @@
-#define AppVersion "2.22.0"
+#define AppVersion "3.5.3"
 
 [Setup]
 AppId={{A5C91551-8E2E-48F2-AC5E-1D24866D8681}
@@ -6,7 +6,7 @@ AppName=LakeShark
 AppVersion={#AppVersion}
 AppVerName=LakeShark {#AppVersion}
 AppPublisher=Terminal Bay
-VersionInfoVersion=2.22.0.0
+VersionInfoVersion=3.5.3.0
 DefaultDirName={localappdata}\Programs\LakeShark
 DefaultGroupName=LakeShark
 PrivilegesRequired=lowest
