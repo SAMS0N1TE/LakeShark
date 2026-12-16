@@ -31,7 +31,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4"></picture></a>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.5.2 stable
+      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.5.3 stable
     </td>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
@@ -152,6 +152,7 @@ screen, mouse and keyboard over one USB cable.</p>
 
 <h2 align="center">What's New</h2>
 
+<p align="center"><strong>3.5.3:</strong> Screensavers in SETTINGS &gt; DISPLAY, with a start time and a preview · RF Biome blooms grow and fold smoothly with their vines · RF Biome apps from Studio work as screensavers</p>
 <p align="center"><strong>3.5.1:</strong> Clearer reception for meters, 433 and 315 MHz devices and pager text · Steadier HackRF in AIS and RF SURVEY · NODE 1.3 shows live jobs and WATCH alerts · PINS and BLE Explorer · Quicker SUB-GHZ, COMPASS, FOX HUNT and DRONES · TILES browses the globe</p>
 <p align="center"><strong>3.5:</strong> One inbox for MeshCore and Meshtastic · One node table on MAP · BRIDGE between the two meshes · RTL_TCP network SDR · VDL2 in ACARS and NXDN · WHAT IS THAT shows its reasons</p>
 <p align="center"><strong>New device, experimental:</strong> <a href="docs/devices/t-beam-1w2-node.md">LakeShark Node</a> on the LILYGO T-Beam 1W2 · Apps on the SD card that open instantly · Split-flap CLOCK, GPS sky, LORA SNIFF, SWEEP and POCSAG</p>
