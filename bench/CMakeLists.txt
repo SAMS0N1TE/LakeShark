@@ -504,6 +504,7 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/ls_notes.c
     ${FW}/components/apps/tui/ls_note_blocks.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
+    ${FW}/components/apps/tui/ls_saver.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
     ${FW}/components/apps/tui/screens/ext/scr_update.c
@@ -1057,6 +1058,7 @@ add_executable(lssim
     ${FW}/components/lakeshark/core/ls_safe_mode.c
     ${FW}/components/lakeshark/board/ls_haptic.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
+    ${FW}/components/apps/tui/ls_saver.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
     ${FW}/components/apps/tui/screens/ext/scr_update.c
@@ -1690,6 +1692,7 @@ ls_add_test(test_tui_render_dump
     ${FW}/components/apps/tui/screens/main/scr_home.c
     ${FW}/components/apps/tui/ls_home_layout.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
+    ${FW}/components/apps/tui/ls_saver.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
     ${FW}/components/apps/tui/screens/ext/scr_update.c

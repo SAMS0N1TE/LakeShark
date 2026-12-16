@@ -41,6 +41,7 @@
 #include "../../ls_slider_drag.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_lock.h"
+#include "../../ls_saver.h"
 #include "../../ls_netui.h"
 #include "ls_hub.h"
 
@@ -496,6 +497,9 @@ static const item_t DISPLAY_ITEMS[] = {
     { .label = "Auto dim",  .show = dim_show,   .next = dim_next, .on = dim_on },
     { .label = "Dim after", .show = dimt_show,  .next = dimt_next, .step = dimt_step, .pct = dimt_pct },
     { .label = "Screen off", .show = ls_lock_off_show, .next = ls_lock_off_next, .step = ls_lock_off_step },
+    { .label = "Screensaver", .show = ls_saver_show, .next = ls_saver_next, .step = ls_saver_step },
+    { .label = "Saver after", .show = ls_saver_after_show, .next = ls_saver_after_next, .step = ls_saver_after_step, .hidden = ls_saver_none },
+    { .label = "Preview",     .show = ls_saver_preview_show, .next = ls_saver_preview, .hidden = ls_saver_none, .go = true },
     { .label = "Lock PIN",   .show = ls_lock_pin_show, .next = ls_lock_pin_edit, .go = true },
     { .label = "Lock when",  .show = ls_lock_when_show, .next = ls_lock_when_next, .step = ls_lock_when_step, .hidden = no_pin },
     { .label = "Remove PIN", .show = rmpin_show, .next = ls_lock_pin_remove, .hidden = no_pin, .warn = true },
@@ -1137,6 +1141,9 @@ static const struct { const char *label, *what; } HELP[] = {
     { "Font", "Cell font: bigger reads easier, smaller fits more." },
     { "Auto dim", "Dims the panel when nothing has been touched for a while." },
     { "Dim after", "How long before Auto dim turns the panel down." },
+    { "Screensaver", "An installed screensaver app that opens on HOME when nothing has been touched. A touch closes it." },
+    { "Saver after", "How long HOME sits untouched before the screensaver opens. Screen off still turns the panel dark." },
+    { "Preview", "Opens the chosen screensaver now. A touch brings you back here." },
     { "Boot sound", "What plays when the board starts." },
     { "Voice", "Spoken callouts from the radio apps." },
     { "Alert sound", "A sound for alerts that need attention." },

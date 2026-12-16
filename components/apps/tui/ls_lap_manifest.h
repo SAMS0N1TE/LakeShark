@@ -48,6 +48,9 @@ bool ls_lap_icon_read(const ls_lap_reader_t *r, uint8_t out[LAP_PX_H][LAP_PX_W])
 /* The optional .lap_group section (LAP_GROUP): LAP_GROUP_*, or 0 when the
    app has none or it is malformed. */
 uint8_t ls_lap_group_read(const ls_lap_reader_t *r);
+/* The optional .lap_saver section (LAP_SCREENSAVER): true when the app
+   says it is a screensaver. */
+bool ls_lap_saver_read(const ls_lap_reader_t *r);
 /* The optional .lap_pins section (LAP_PINS): the pin-map roles the app
    needs, space separated, into out (61 bytes); false without one. */
 bool ls_lap_pins_read(const ls_lap_reader_t *r, char out[sizeof(((lap_pins_t *)0)->roles) + 1]);

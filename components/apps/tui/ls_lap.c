@@ -315,6 +315,7 @@ static bool read_info(const char *path, ls_lap_info_t *a, bool verify, char *why
         goto done;
     a->has_icon_px = ls_lap_icon_read(&er, a->icon_px);
     a->group = ls_lap_group_read(&er);
+    a->saver = ls_lap_saver_read(&er);
     a->size = r.size;
     a->signature_present = present;
     a->signature_checked = verify;

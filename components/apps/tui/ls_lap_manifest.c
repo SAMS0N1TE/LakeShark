@@ -247,6 +247,10 @@ uint8_t ls_lap_group_read(const ls_lap_reader_t *r) {
     return section_read(r, ".lap_group", &g, sizeof(g), "LGP1") && g.group <= LAP_GROUP_USER
                ? g.group : 0;
 }
+bool ls_lap_saver_read(const ls_lap_reader_t *r) {
+    lap_saver_t s;
+    return section_read(r, ".lap_saver", &s, sizeof(s), "LSV1") && s.version >= 1;
+}
 bool ls_lap_pins_read(const ls_lap_reader_t *r, char out[sizeof(((lap_pins_t *)0)->roles) + 1]) {
     lap_pins_t p;
     out[0] = 0;

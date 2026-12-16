@@ -1023,6 +1023,30 @@ void settings_set_screen_off(int seconds)
     if (!s_nvs_ok) return;
     sput_u32("scr_off", (uint32_t)(seconds < 0 ? 0 : seconds > 600 ? 600 : seconds));
 }
+uint32_t settings_get_saver(void)
+{
+    uint32_t v = 0;
+    if (!s_nvs_ok || nvs_get_u32(s_nvs, "saver", &v) != ESP_OK) return 0;
+    return v;
+}
+void settings_set_saver(uint32_t id_hash)
+{
+    if (!s_nvs_ok) return;
+    sput_u32("saver", id_hash);
+}
+#define SAVER_AFTER_DEFAULT 300
+int settings_get_saver_after(void)
+{
+    uint32_t v = 0;
+    if (!s_nvs_ok || nvs_get_u32(s_nvs, "saver_s", &v) != ESP_OK || v < 15 || v > 3600)
+        return SAVER_AFTER_DEFAULT;
+    return (int)v;
+}
+void settings_set_saver_after(int seconds)
+{
+    if (!s_nvs_ok) return;
+    sput_u32("saver_s", (uint32_t)(seconds < 15 ? 15 : seconds > 3600 ? 3600 : seconds));
+}
 /* The screen lock: its options, and a salted hash of the PIN - never the
    PIN itself (ls_lock.c). hash 0 is no PIN. */
 /* "lk_rec" is the whole record in one NVS entry, which NVS replaces in one

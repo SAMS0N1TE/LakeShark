@@ -170,6 +170,7 @@ extern "C" {
 #include "settings.h"
 #include "display_ctl.h"
 #include "tui/ls_power.h"
+#include "tui/ls_saver.h"
 #include "ls_log_line.h"
 #include "ls_nvs_safe.h"
 #include "app_registry.h"
@@ -1970,6 +1971,8 @@ static bool tui_session(void)
         }
         /* WATCH parks and restores around the dark (ls_power.h). */
         ls_power_tick();
+        /* The screensaver: opens from an idle HOME, ends at the dark. */
+        ls_saver_tick();
         /* FREQS: a save's banner, a console tune. */
         ls_freqs_tick();
         /* MUSIC/CALLS: finish a close that had to wait, so the speaker is
@@ -4962,6 +4965,7 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_lap_console_register();
     ls_store_console_register();
     ls_power_console_register();
+    ls_saver_console_register();
     ls_freqs_console_register();
     ls_lsx_console_register();
     ls_nodes_console_register();

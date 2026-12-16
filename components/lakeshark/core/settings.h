@@ -84,6 +84,12 @@ int  settings_get_autodim_timeout(void);
 void settings_set_autodim_timeout(int seconds);
 int  settings_get_screen_off(void);
 void settings_set_screen_off(int seconds);
+/* The screensaver (ls_saver.c): the chosen app as a hash of its id, 0 for
+   none, and the idle seconds on HOME before it opens. */
+uint32_t settings_get_saver(void);
+void     settings_set_saver(uint32_t id_hash);
+int      settings_get_saver_after(void);
+void     settings_set_saver_after(int seconds);
 /* The screen lock's record (ls_lock.c): one blob, so the length, salt and
    hash can never be half written. set writes it through to flash before it
    returns and says whether it stuck. */
