@@ -472,7 +472,9 @@ static bool save_io(const char *path)
         remove(path);
         ok = rename(tmp, path) == 0;
     }
+    lock();
     if (ok && rev == s_rev) s_dirty = false;
+    unlock();
     return ok;
 }
 
@@ -575,8 +577,14 @@ void ls_nodes_tick(int64_t now_us)
         s_aged_us = now_us;
         ls_nodes_age(LS_NODES_MAX_AGE_S);
     }
-    if (s_dirty && now_us - s_dirty_us >= SAVE_DELAY_US && !ls_nodes_save(LS_NODES_PATH))
+    lock();
+    const bool due = s_dirty && now_us - s_dirty_us >= SAVE_DELAY_US;
+    unlock();
+    if (due && !ls_nodes_save(LS_NODES_PATH)) {
+        lock();
         s_dirty_us = now_us;
+        unlock();
+    }
 }
 
 static const char *const NET_TAG[LS_NODE_NETS] = { "--", "MC", "MT", "LW", "PT" };

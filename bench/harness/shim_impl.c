@@ -114,7 +114,10 @@ static int64_t host_us(void)
     LARGE_INTEGER f, c;
     if (!QueryPerformanceFrequency(&f) || f.QuadPart == 0) return 0;
     QueryPerformanceCounter(&c);
-    return (int64_t)((c.QuadPart * 1000000LL) / f.QuadPart);
+    /* Whole seconds first: counter * 1e6 overflows int64 after 10.7 days of
+       uptime at 10 MHz, which the sanitizer build traps as undefined. */
+    return (int64_t)(c.QuadPart / f.QuadPart) * 1000000LL
+         + (int64_t)((c.QuadPart % f.QuadPart) * 1000000LL / f.QuadPart);
 }
 #else
 #include <time.h>

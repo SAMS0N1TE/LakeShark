@@ -19,6 +19,10 @@ esp_err_t ls_sdcard_mount(void);
 void      ls_sdcard_unmount(void);
 
 bool ls_sdcard_mounted(void);
+/* Restart once without mounting the card (release checks of the no-card
+   paths); a reset or power cycle mounts it again. */
+void ls_sdcard_nocard_restart(void);
+bool ls_sdcard_nocard(void);
 
 /* Capacity and free space in bytes, both zero when nothing is mounted.
    Cheap enough to call from a diagnostics screen, not from a frame. */

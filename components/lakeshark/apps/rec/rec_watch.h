@@ -260,6 +260,14 @@ bool rec_watch_air(bool tx, rec_air_t *out);
 void rec_air_ook24_repeats(rec_air_t *air,const int32_t *pulse,int edges);
 /* STOP without waiting for the radio to be released (the READ key). */
 bool rec_watch_stop_nowait(void);
+/* LoRa WATCH only. Stop, tune and restart as one worker job. A STOP
+   while it is pending cancels the restart. */
+bool rec_watch_retune_nowait(uint32_t hz);
+/* A STOP from rec_watch_stop_nowait that the worker has not finished yet:
+   SEND and SCAN queue behind it instead of waiting on the UI task. */
+bool rec_watch_stopping(void);
+/* RECORD RAW's level preview. Zero releases it. True once streaming. */
+bool rec_watch_raw_monitor(uint32_t hz);
 bool rec_watch_lr_raw(void);
 bool rec_watch_set_lr_raw(bool raw);
 /* LR2021 SEND of a 2-FSK recording: false (the default) sends it as heard;

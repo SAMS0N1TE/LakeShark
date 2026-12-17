@@ -1129,6 +1129,75 @@ class TaskWithCapsTests(unittest.TestCase):
         self.assertEqual(bad, [], 'created WithCaps but deleted with vTaskDelete')
 
 
+class FlashStackTests(unittest.TestCase):
+    """A task that can read internal flash needs its stack in DRAM.
+
+    Without a card, captures go to SPIFFS on internal flash. Reading it turns
+    the flash cache off, and IDF asserts unless the running stack is in DRAM.
+    3.5.3 started the SUB-GHZ file list on a PSRAM stack and panicked every
+    board without a card as the app opened. A file that reaches SPIFFS and
+    starts a PSRAM-stack task must also pick a DRAM stack for the flash case.
+    """
+
+    SPIRAM_TASK = re.compile(r'xTaskCreate\w*WithCaps\s*\([^;]*MALLOC_CAP_SPIRAM', re.S)
+    REACHES_FLASH = re.compile(r'\brec_dir\s*\(|BSP_SPIFFS_MOUNT_POINT|"/spiffs')
+
+    # Read and checked: their PSRAM-stack tasks never touch flash themselves.
+    REVIEWED = {
+        'components/apps/tui/ls_mod.c': 'every SPIFFS read and write goes through ls_nvs_run',
+        'components/apps/tui/ls_music_backend.c': 'music_out only drives I2S',
+        'components/apps/tui/ls_store.c': 'the store worker reads and writes the card only',
+        'main/ls_wifi.c': 'wifi_deferred stores through ls_nvs_run; captures are served by httpd',
+    }
+
+    def _offenders(self, sources):
+        reviewed = {str(Path(k)) for k in self.REVIEWED}
+        return sorted(path for path, text in sources.items()
+                      if self.SPIRAM_TASK.search(text) and self.REACHES_FLASH.search(text)
+                      and 'ls_flash_task_create' not in text and str(Path(path)) not in reviewed)
+
+    def test_checker_catches_a_psram_task_beside_spiffs(self):
+        bad = {'x.c': 'void go(void) { scan(rec_dir()); xTaskCreatePinnedToCoreWithCaps(w,"w",6144,\n'
+                      '    NULL,2,NULL,0,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT); }\n'}
+        self.assertEqual(self._offenders(bad), ['x.c'])
+        good = dict(bad)
+        good['x.c'] += 'void go2(void) { ls_flash_task_create(w,"w",6144,NULL,2,NULL,0); }\n'
+        self.assertEqual(self._offenders(good), [])
+
+    def test_spiffs_readers_have_a_dram_stack(self):
+        sources = {}
+        for top in ('main', 'components'):
+            for path in (ROOT / top).rglob('*'):
+                if path.suffix in ('.c', '.cpp'):
+                    sources[str(path.relative_to(ROOT))] = path.read_bytes().decode('latin-1')
+        self.assertIn(str(Path('components/apps/tui/screens/ext/scr_subghz.c')), sources)
+        self.assertEqual(self._offenders(sources), [], 'PSRAM-stack task beside SPIFFS with no DRAM-stack path')
+
+
+class SubFileLoadTests(unittest.TestCase):
+    """The shared .sub loader never reads internal flash from an unsafe stack.
+
+    3.5.4's candidate panicked on SEND of a saved capture on a board without a
+    card: the WATCH worker (PSRAM stack) loaded the file from SPIFFS and asserted
+    in cache_utils.c. The loader refuses that case, and the worker loads files
+    off the card through ls_nvs_run.
+    """
+
+    def test_loader_refuses_internal_flash_on_an_unsafe_stack(self):
+        text = (ROOT / 'components/lakeshark/apps/subghz/subghz_file.c').read_text(encoding='latin-1')
+        body = text[text.index('bool subghz_file_load('):]
+        body = body[:body.index('fopen(')]
+        self.assertIn('ls_nvs_stack_is_flash_safe()', body)
+
+    def test_watch_replay_loads_off_card_files_on_a_dram_stack(self):
+        text = (ROOT / 'components/lakeshark/apps/rec/rec_watch_runtime.c').read_text(encoding='latin-1')
+        self.assertIn('EXT_RAM_BSS_ATTR StackType_t s_worker_stack', text)
+        replay = text[text.index('static void replay_file('):]
+        replay = replay[:replay.index('\n}\n')]
+        self.assertNotIn('subghz_file_load(', replay)
+        self.assertIn('ls_nvs_run(replay_load_job', text)
+
+
 class BootPreferenceTests(unittest.TestCase):
     """A preference read before settings_init() reads its default.
 
@@ -1254,6 +1323,7 @@ class TrackedReferenceTests(unittest.TestCase):
         'docs/media/LakeShark-divider-light.png': 'the public README names it; not uploaded yet',
         'bench/HARDWARE_2026-09-09.md': 'a bench note this tree does not carry',
         'bench/NFC.md': 'a bench note this tree does not carry',
+        'components/esp_timer/src/esp_timer.c': 'the ESP-IDF source bench/patch-idf.ps1 patches; it is in the IDF tree',
         'bench/P25_ACCEPTANCE.md': 'a bench note this tree does not carry',
         'bench/P25_LCD_MEMORY_HEADROOM.md': 'a bench note this tree does not carry',
         'bench/PLAN_INSTRUMENT.md': 'a bench note this tree does not carry',

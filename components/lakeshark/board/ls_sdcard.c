@@ -11,6 +11,8 @@
 #include "driver/sdmmc_host.h"
 #include "esp_heap_caps.h"
 #include "esp_idf_version.h"
+#include "esp_attr.h"
+#include "esp_system.h"
 #include "soc/soc_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -39,6 +41,24 @@ static char          s_name[24];
    only then takes the real one. */
 #define LS_SDCARD_PROBE "/sdprobe"
 static bool s_tried; /* the boot mount has run */
+
+/* `sd nocard`: one software restart that leaves the card alone, so a release
+   check can walk the no-card paths (3.5.3 panicked opening SUB-GHZ on a board
+   without a card, and no bench board was ever booted without one). Kept in
+   RTC memory and honoured only after a software restart, for that whole boot:
+   the reset button or a power cycle brings the card back. */
+#define NOCARD_MAGIC 0x5D0FFCA2u
+static RTC_NOINIT_ATTR uint32_t s_nocard_magic;
+static int8_t s_nocard = -1;   /* -1 not decided yet, 0 normal boot, 1 test boot */
+
+static bool nocard_boot(void)
+{
+    if (s_nocard < 0) {
+        s_nocard = s_nocard_magic == NOCARD_MAGIC && esp_reset_reason() == ESP_RST_SW;
+        s_nocard_magic = 0;
+    }
+    return s_nocard > 0;
+}
 
 /* One mount or unmount at a time: DIAG, FILES and the console all mount. */
 static SemaphoreHandle_t mount_lock(void)
@@ -231,9 +251,48 @@ static esp_err_t mount_at(const char *path, int *freq_khz, sdmmc_card_t **out)
     return err;
 }
 
+/* The first mount at boot lands straight on the real path; later ones prove
+   the card on the probe path first (see s_tried). */
+static esp_err_t mount_once(int *freq)
+{
+    if (!s_tried)
+        /* Boot's own mount, before the tasks that read the card start. */
+        return mount_at(LS_SDCARD_MOUNT, freq, &s_card);
+    sdmmc_card_t *probe = NULL;
+    esp_err_t err = mount_at(LS_SDCARD_PROBE, freq, &probe);
+    if (err == ESP_OK) {
+        esp_vfs_fat_sdcard_unmount(LS_SDCARD_PROBE, probe);
+        err = mount_at(LS_SDCARD_MOUNT, freq, &s_card);
+    }
+    return err;
+}
+
+#ifdef LS_BOARD_XL_SD_PWR_EN
+#include "ls_xl9535.h"
+/* The card's rail (SD_PWEN, active low) is switched on at power-up and never
+   again. A warm restart - a panic, an update - leaves the card powered in
+   whatever state it was in, and a card that then will not answer the init
+   sequence stays that way until the battery comes out: the board runs as
+   if it had no card, and captures go to internal flash. Off long enough to
+   discharge, then on, is a real power-on reset for it. */
+static bool power_cycle_card(void)
+{
+    if (ls_xl9535_out(LS_BOARD_XL_SD_PWR_EN, true) != ESP_OK) return false;
+    vTaskDelay(pdMS_TO_TICKS(300));
+    if (ls_xl9535_out(LS_BOARD_XL_SD_PWR_EN, false) != ESP_OK) return false;
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return true;
+}
+#endif
+
 static esp_err_t mount_locked(void)
 {
     if (s_card) return ESP_OK;
+    if (nocard_boot()) {
+        s_tried = true;
+        ESP_LOGW(TAG, "test boot without the card (sd nocard); reset to use it again");
+        return ESP_ERR_NOT_FOUND;
+    }
 #ifdef LS_BOARD_SDCARD_LDO_CHAN
     if (!s_sd_ldo) {
         esp_ldo_channel_config_t ldo = { .chan_id = LS_BOARD_SDCARD_LDO_CHAN, .voltage_mv = 3300 };
@@ -246,18 +305,18 @@ static esp_err_t mount_locked(void)
 #endif
 
     int freq = 0;
-    esp_err_t err;
-    if (!s_tried) {
-        /* Boot's own mount, before the tasks that read the card start. */
-        err = mount_at(LS_SDCARD_MOUNT, &freq, &s_card);
-    } else {
-        sdmmc_card_t *probe = NULL;
-        err = mount_at(LS_SDCARD_PROBE, &freq, &probe);
-        if (err == ESP_OK) {
-            esp_vfs_fat_sdcard_unmount(LS_SDCARD_PROBE, probe);
-            err = mount_at(LS_SDCARD_MOUNT, &freq, &s_card);
-        }
+    esp_err_t err = mount_once(&freq);
+#ifdef LS_BOARD_XL_SD_PWR_EN
+    /* ESP_FAIL is a card that answered and has no filesystem: power will not
+       change that. Anything else may be a card that is there and stuck. With
+       no card at all this costs about 0.4 s. */
+    if (err != ESP_OK && err != ESP_FAIL && err != ESP_ERR_NO_MEM && power_cycle_card()) {
+        ESP_LOGW(TAG, "SD did not answer (%s); power-cycled the card, trying again",
+                 esp_err_to_name(err));
+        freq = 0;
+        err = mount_once(&freq);
     }
+#endif
     s_tried = true;
     if (err != ESP_OK) {
         s_card = NULL;
@@ -305,6 +364,14 @@ void ls_sdcard_unmount(void)
 }
 
 bool ls_sdcard_mounted(void) { return s_card != NULL; }
+
+void ls_sdcard_nocard_restart(void)
+{
+    s_nocard_magic = NOCARD_MAGIC;
+    esp_restart();
+}
+
+bool ls_sdcard_nocard(void) { return nocard_boot(); }
 
 const char *ls_sdcard_name(void) { return s_card ? s_name : NULL; }
 
@@ -371,6 +438,8 @@ bool ls_sdcard_ff_path(const char *path, char *out, size_t n)
 esp_err_t ls_sdcard_mount(void) { return ESP_ERR_NOT_SUPPORTED; }
 void ls_sdcard_unmount(void) { }
 bool ls_sdcard_mounted(void) { return false; }
+void ls_sdcard_nocard_restart(void) { }
+bool ls_sdcard_nocard(void) { return false; }
 const char *ls_sdcard_name(void) { return NULL; }
 bool ls_sdcard_size(uint64_t *total, uint64_t *free_bytes)
 {

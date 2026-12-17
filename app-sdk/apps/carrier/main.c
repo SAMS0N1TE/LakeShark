@@ -643,7 +643,7 @@ LAP_ICON_PX("..f.................",
             ".....33......33.....",
             "...f................",
             "................f...");
-LAP_APP(.id = "carrier", .name = "SUPREME T.", .sub = "Supreme Treacherous", .version = "0.9.1",
+LAP_APP(.id = "carrier", .name = "SUPREME T.", .sub = "Supreme Treacherous", .version = "0.9.2",
         .author = "LakeShark", .icon = LAP_ICON_PLANE, .color = LAP_YELLOW, .radio = LAP_RADIO_ADSB,
         .icon_art = { "    /\\    ", " .-/  \\-. ", "<==[()]==>", " '-\\__/-' ", "  *    *  ", "SUPREME T." },
         .enter = enter, .leave = leave, .draw = draw, .touch = touch, .key = key);

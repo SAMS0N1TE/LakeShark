@@ -225,6 +225,14 @@ void rec_watch_set_replay_clean(bool clean) { sim_replay_clean = clean; }
 bool rec_watch_replay_clean(void) { return sim_replay_clean; }
 bool rec_watch_lr_raw(void){return sim_lr_raw;}
 bool rec_watch_stop_nowait(void){return rec_watch_enable(false);}
+bool rec_watch_retune_nowait(uint32_t hz)
+{
+    if(!rec_watch_enabled() || !rec_watch_enable(false))return false;
+    const bool ok=rec_set_freq(hz);
+    return rec_watch_enable(true) && ok;
+}
+/* The sim stops at once: nothing is ever still stopping. */
+bool rec_watch_stopping(void){return false;}
 bool rec_watch_set_lr_raw(bool raw){if(state.enabled)return false;sim_lr_raw=raw;return true;}
 /* No radio to sweep, but the sweep is a state machine as far as the screen
    is concerned - busy or not, with or without findings - and every control

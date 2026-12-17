@@ -607,17 +607,25 @@ static bool near_chip(tui_surface *sf, tui_rect body, int y)
     return true;
 }
 
+/* 'carto trace': a part of the MAP frame's picture step long enough to be seen */
+static void sub_mark(const char *what, int64_t since)
+{
+    const int64_t u = esp_timer_get_time() - since;
+    if (u > 15000) ls_map_trace(what, (int32_t)(u / 1000), 0);
+}
 /* opening: the map is still loading its first frame, so the outlines stand in
    for it and nothing claims the card has no tiles here. */
 static bool map_flat(tui_surface *sf, tui_rect body, bool opening)
 {
     double lat, lon, ppx, ppy; ls_map_get_center(&lat, &lon); flat_scale(&ppx, &ppy);
+    int64_t tf = esp_timer_get_time();
     /* Shifted outlines while it pans; a zoom with nothing to shift draws in
        full, except while the map is still opening: the first frame of MAP
        held the UI 400 ms for outlines the picture replaces a moment later.
        "opening map" stands in until the view has been still 250 ms. */
     if (!ls_globe_flat_lazy(sf, body, lat, lon, ls_map_zoom(), ppx, ppy, !opening, ls_maps_region_fill, NULL) &&
         (opening || !ls_globe_flat(sf, body, lat, lon, ls_map_zoom(), ppx, ppy, ls_maps_region_fill, NULL))) return false;
+    sub_mark("flat outlines", tf); tf = esp_timer_get_time();
     const int y = body.y + body.h - 1;
     if (opening) {
         static const char SPIN[4] = { '|', '/', '-', '\\' };
@@ -635,7 +643,9 @@ static bool map_flat(tui_surface *sf, tui_rect body, bool opening)
     /* how far, and which way, to the nearest map on the card */
     if (cartocore_view()) { near_chip(sf, body, y - 1); return true; }
     char code[8]; float nla, nlo; bool inside = false;
-    if (ls_globe_nearest(lat, lon, ls_maps_region_fill, NULL, code, &nla, &nlo, &inside) && inside) {
+    const bool near_ok = ls_globe_nearest(lat, lon, ls_maps_region_fill, NULL, code, &nla, &nlo, &inside);
+    sub_mark("flat nearest", tf);
+    if (near_ok && inside) {
         /* in a region on the card, on a part of it the card has no tiles for */
         char b[48]; snprintf(b, sizeof(b), " %s: NOT DOWNLOADED HERE ", strncmp(code, "US-", 3) ? code : code + 3);
         tui_put_str(sf, body, body.x, y - 1, b, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
@@ -1248,12 +1258,17 @@ static void draw_cells(tui_surface *sf, tui_rect a,
             s_field_w = pw; s_field_h = ph; s_field_valid = false;
         }
         if (s_field_pixels && (!s_field_valid || s_field_serial != serial || s_field_pal != pal_i)) {
+            const int64_t t0 = esp_timer_get_time();
             field_paint(pal, px, s_field_pixels, pw, ph);
+            sub_mark("field paint", t0);
             s_field_serial = serial; s_field_valid = true; s_field_pal = pal_i;
         }
         const uint32_t key = serial ^ ((uint32_t)pal_i << 24);
+        int64_t t1 = esp_timer_get_time();
         const uint16_t *show = s_field_pixels ? world_view(s_field_pixels, pw, ph, key, carto_rgb565(pal->ground)) : px;
+        sub_mark("field world", t1); t1 = esp_timer_get_time();
         ls_tui_image(a, show, pw, ph, s_wv_on ? 0x5EED0000u ^ s_wv_shown : key);
+        sub_mark("field image", t1);
         for (int y = a.y; y < a.y + a.h; y++)
             for (int x = a.x; x < a.x + a.w; x++)
                 tui_put_char(sf, a, x, y, LS_TUI_IMAGE_CELL, 0);
@@ -1585,6 +1600,7 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
        A failed text frame still gets the outlines (map_flat). */
     if (!pix) return;
     const uint16_t ground = cartocore_view() ? s_pic_built_ground : carto_rgb565(palette()->ground);
+    int64_t tu = esp_timer_get_time();
     if (s_under_shown != serial || s_under_w != body.w || s_under_h != body.h) {
         s_under_n = 0;
         for (int r = 0; r < body.h; r++)
@@ -1599,6 +1615,7 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
             }
         s_under_shown = serial; s_under_w = body.w; s_under_h = body.h;
     }
+    sub_mark("under scan", tu); tu = esp_timer_get_time();
     const bool all = fresh && s_under_n == n;
     /* Zoomed out over the downloaded states the picture is the national
        overview, whose bare ground is land between its roads and rivers: there
@@ -1614,8 +1631,9 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
         if (pix == s_pic_view && (ls_carto_map_picture_covered() || s_card_covers)) return;
         double lat, lon; ls_map_get_center(&lat, &lon);
         char code[8]; float la, lo; bool inside = false;
-        if (ls_globe_nearest(lat, lon, ls_maps_region_fill, NULL, code, &la, &lo, &inside) && inside &&
-            ls_maps_region_fill(code, NULL) == TUI_GREEN) return;
+        const bool got = ls_globe_nearest(lat, lon, ls_maps_region_fill, NULL, code, &la, &lo, &inside);
+        sub_mark("under nearest", tu);
+        if (got && inside && ls_maps_region_fill(code, NULL) == TUI_GREEN) return;
     }
     for (int r = 0; r < body.h; r++) memcpy(&s_under_keep[r * body.w], &sf->back[(body.y + r) * sf->w + body.x], (size_t)body.w * sizeof(tui_cell));
     if (all) { if (map_flat(sf, body, false)) { s_mf_fill = n; return; } }
@@ -5815,6 +5833,8 @@ static void draw(tui_surface *sf, tui_rect area)
                 ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
             } else ls_tui_basemap(sf,body,cc?s_cc_colours:s_map_colours);
         }
+        int64_t t_under = esp_timer_get_time();
+        sub_mark("cells+picture", s_mc_t);
         if(!outline && cc_picture() && s_pic_view && pw == s_pic_w && ph == s_pic_h) {
             double reach[4], vlat, vlon; mf_reach(s_pic_warp, pw, ph, reach); ls_map_get_center(&vlat, &vlon);
             const bool fresh = s_pic_have && s_pic_z == (unsigned)ls_map_zoom() && s_pic_lat == vlat && s_pic_lon == vlon;
@@ -5829,9 +5849,11 @@ static void draw(tui_surface *sf, tui_rect area)
                        s_wv_on ? 0x5EED0000u ^ s_wv_shown : s_field_serial ^ 0x80000000u ^ ((uint32_t)s_field_pal << 20),
                        reach, !s_wv_on && !unfinished);
         }
+        sub_mark("flat under", t_under); t_under = esp_timer_get_time();
         if (s_mf_on)
             mf_shown(sf, body, pw, ph, cc, cc_picture() ? s_pic_shown : cc ? ls_carto_map_frame_serial() ^ (uint32_t)cc_moved << 31
                      : s_wv_on ? 0x5EED0000u ^ s_wv_shown : ls_map_render_serial(), false, px);
+        sub_mark("mf shown", t_under);
         mc_mark(MC_PICTURE);
         overlay_reset(body, s_pad_rect, s_card_rect);
 

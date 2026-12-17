@@ -934,12 +934,16 @@ void rec_arm_capture_card(void)
     atomic_store(&s_capture_card,true);
     rec_arm_request();
 }
-void rec_disarm(void)
+void rec_disarm_only(void)
 {
     atomic_store(&s_capture_card,false);
-    rec_watch_enable(false);
     s_arm_pending = false;
     s_phase = REC_IDLE;
+}
+void rec_disarm(void)
+{
+    rec_watch_enable(false);
+    rec_disarm_only();
 }
 
 /**/

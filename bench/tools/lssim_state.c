@@ -221,6 +221,7 @@ bool rec_active(void) { return s_rec_armed; }
 void rec_arm(void) { s_rec_armed = true; }
 void rec_arm_request(void) { s_rec_armed = true; }
 void rec_disarm(void) { s_rec_armed = false; }
+void rec_disarm_only(void) { s_rec_armed = false; }
 
 /* ------------------------------------------------------------- radios -- */
 

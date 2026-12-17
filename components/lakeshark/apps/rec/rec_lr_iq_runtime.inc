@@ -63,13 +63,26 @@ bool rec_watch_iq_status(char *out,size_t len)
     return busy;
 }
 
+/* I/Q recordings are only ever made on the card (iq_record), and the
+   worker's PSRAM stack must not read internal flash: on the board, paths
+   off the card are refused. The host tests replay local files. */
+#ifdef ESP_PLATFORM
+static bool iq_on_card(const char *path) { return path && !strncmp(path,"/sdcard/",8); }
+#else
+static bool iq_on_card(const char *path) { return path != NULL; }
+#endif
+
 static bool iq_request(int mode,const char *path,uint32_t hz,int dbm,uint32_t rate)
 {
     if(mode!=1 && mode!=3 && mode!=4 && (!ls_lora_rx_range_ok(ls_lora_caps(),hz,hz) || ls_lora_chip()!=LS_LORA_CHIP_LR20XX))return false;
     if(path && strlen(path)>=sizeof(s_iq_path))return false;
+    if(path && !iq_on_card(path))return false;
     if(!rec_watch_start())return false;
     portENTER_CRITICAL(&s_lock);
-    bool ok=!s_iq_busy && !s_watch_waiting && !s_status.enabled && !s_scan_busy && !s_scan_min &&
+    /* D from READ queues the page's STOP and then RECORD in the same
+       key handler. The worker releases WATCH before taking the recording. */
+    const bool after_stop=!mode && s_watch_detached && !s_retune_hz;
+    bool ok=!s_iq_busy && (!s_watch_waiting || after_stop) && !s_status.enabled && !s_scan_busy && !s_scan_min &&
         !s_learn_busy && !s_learn_secs && !s_replay_busy && !s_replay_id && !s_replay_path[0];
     if(ok) {
         s_iq_busy=true;s_iq_pending=true;s_iq_hz=hz;s_iq_mode=mode;s_iq_dbm=dbm;s_iq_rate=rate;
@@ -78,6 +91,7 @@ static bool iq_request(int mode,const char *path,uint32_t hz,int dbm,uint32_t ra
         snprintf(s_iq_result,sizeof(s_iq_result),mode?"I/Q diagnostic queued":"Armed: transmit within 30 s; captures 262 ms");
     }
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok;
 }
 
@@ -263,6 +277,7 @@ static void iq_replay_rate(const char *path,int dbm,uint32_t rate,char *result,s
    it bit-exact. Anything else is the I/Q, as recorded. */
 static void iq_replay(const char *path,int dbm,char *result,size_t len)
 {
+    if(!iq_on_card(path)){snprintf(result,len,"I/Q: recordings play from the SD card");return;}
     uint32_t hz;size_t bytes;
     fsk_pkt_rf_t rf={0};
     size_t n=0;

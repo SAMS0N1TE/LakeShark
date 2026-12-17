@@ -12,6 +12,8 @@ enum { C_DEEP, C_SEA, C_LAND, C_HILL, C_ICE, C_ROCK, C_LAVA, C_RUST, C_GA, C_GB,
 enum { F_CITY = 0x40, F_CLOUD = 0x80 };
 static uint8_t surf[5][6 * PC * PC];
 static int kinds[5];
+static uint32_t seeds[5];
+static int baked[5];            /* rows of the six faces done, of 6 * PC */
 #define BLOCKS 160              /* a 2x2 block per two dot columns, up to a 320-dot view */
 typedef struct { float view, diff, spec; uint8_t texel; bool cloud; int row; } block;
 static block blk[BLOCKS];
@@ -74,57 +76,95 @@ static inline int cube_index(l3_vec n) {
     return face * PC * PC + iv * PC + iu;
 }
 
-static void bake(int slot, int kind, uint32_t seed) {
+/* Rows r0..r1 of a world's six faces (row f * PC + v). */
+static void bake_rows(int slot, int r0, int r1) {
+    const int kind = kinds[slot];
+    const uint32_t seed = seeds[slot];
     uint8_t *s = surf[slot];
     int bands = 5 + (int)(seed % 4);
-    for (int f = 0; f < 6; f++)
-        for (int v = 0; v < PC; v++)
-            for (int u = 0; u < PC; u++) {
-                l3_vec n = face_dir(f, u, v);
-                float h = fbm3(seed, n, 2.2f);
-                int c, shade = (int)(fbm3(seed ^ 0x55, n, 6) * 4) & 3, flags = 0;
-                switch (kind) {
-                case 0:     /* living world */
-                    c = h < .44f ? C_DEEP : h < .5f ? C_SEA : h < .58f ? C_LAND : h < .64f ? C_HILL : C_ROCK;
-                    if (fabsf(n.y) > .86f - (h - .5f) * .3f) c = C_ICE;
-                    if ((c == C_LAND || c == C_HILL) && (cg_hash(seed + (uint32_t)(f * 1000 + v * 40 + u)) & 7) == 0)
-                        flags |= F_CITY;
-                    if (fbm3(seed ^ 0xC10D, n, 3.4f) > .58f) flags |= F_CLOUD;
-                    break;
-                case 1:     /* desert */
-                    c = h < .42f ? C_RUST : h < .62f ? C_HILL : C_ROCK;
-                    break;
-                case 2:     /* ice */
-                    c = h < .45f ? C_SEA : C_ICE;
-                    if (fbm3(seed ^ 0xC10D, n, 3) > .62f) flags |= F_CLOUD;
-                    break;
-                case 3:     /* lava: black crust, glowing seams */
-                    c = fabsf(h - .5f) < .025f ? C_LAVA : h > .62f ? C_RUST : C_ROCK;
-                    break;
-                case 4:     /* barren, cratered */
-                    c = h < .4f ? C_ROCK : h > .66f ? C_ICE : C_ROCK;
-                    shade = (int)(h * 6) & 3;
-                    break;
-                default: {  /* gas giant: bands that wobble, a storm */
-                    float lat = n.y + (h - .5f) * .35f;
-                    int b = (int)floorf((lat + 1) * bands * .5f);
-                    static const uint8_t order[4] = {C_GA, C_GC, C_GB, C_GD};
-                    c = order[(b + (int)(seed >> 4)) & (seed & 1 ? 3 : 1)];
-                    l3_vec spot = l3_norm(l3v(.7f, -.35f, .6f));
-                    if (l3_dot(n, spot) > .96f) c = C_GB;
-                    shade = (int)(fbm3(seed ^ 0x77, l3v(n.x * .4f, n.y * 3, n.z * .4f), 3) * 4) & 3;
-                    break;
-                }
-                }
-                s[f * PC * PC + v * PC + u] = (uint8_t)((c & 15) | (flags & 0xC0) | ((shade & 3) << 4));
+    for (int r = r0; r < r1 && r < 6 * PC; r++) {
+        const int f = r / PC, v = r % PC;
+        for (int u = 0; u < PC; u++) {
+            l3_vec n = face_dir(f, u, v);
+            float h = fbm3(seed, n, 2.2f);
+            int c, shade = (int)(fbm3(seed ^ 0x55, n, 6) * 4) & 3, flags = 0;
+            switch (kind) {
+            case 0:     /* living world */
+                c = h < .44f ? C_DEEP : h < .5f ? C_SEA : h < .58f ? C_LAND : h < .64f ? C_HILL : C_ROCK;
+                if (fabsf(n.y) > .86f - (h - .5f) * .3f) c = C_ICE;
+                if ((c == C_LAND || c == C_HILL) && (cg_hash(seed + (uint32_t)(f * 1000 + v * 40 + u)) & 7) == 0)
+                    flags |= F_CITY;
+                if (fbm3(seed ^ 0xC10D, n, 3.4f) > .58f) flags |= F_CLOUD;
+                break;
+            case 1:     /* desert */
+                c = h < .42f ? C_RUST : h < .62f ? C_HILL : C_ROCK;
+                break;
+            case 2:     /* ice */
+                c = h < .45f ? C_SEA : C_ICE;
+                if (fbm3(seed ^ 0xC10D, n, 3) > .62f) flags |= F_CLOUD;
+                break;
+            case 3:     /* lava: black crust, glowing seams */
+                c = fabsf(h - .5f) < .025f ? C_LAVA : h > .62f ? C_RUST : C_ROCK;
+                break;
+            case 4:     /* barren, cratered */
+                c = h < .4f ? C_ROCK : h > .66f ? C_ICE : C_ROCK;
+                shade = (int)(h * 6) & 3;
+                break;
+            default: {  /* gas giant: bands that wobble, a storm */
+                float lat = n.y + (h - .5f) * .35f;
+                int b = (int)floorf((lat + 1) * bands * .5f);
+                static const uint8_t order[4] = {C_GA, C_GC, C_GB, C_GD};
+                c = order[(b + (int)(seed >> 4)) & (seed & 1 ? 3 : 1)];
+                l3_vec spot = l3_norm(l3v(.7f, -.35f, .6f));
+                if (l3_dot(n, spot) > .96f) c = C_GB;
+                shade = (int)(fbm3(seed ^ 0x77, l3v(n.x * .4f, n.y * 3, n.z * .4f), 3) * 4) & 3;
+                break;
             }
+            }
+            s[f * PC * PC + v * PC + u] = (uint8_t)((c & 15) | (flags & 0xC0) | ((shade & 3) << 4));
+        }
+    }
 }
 
+/* A world before its surface is in: its main colour, a middle shade. */
+static uint8_t base_texel(int kind) {
+    static const uint8_t base[6] = {C_SEA, C_RUST, C_ICE, C_ROCK, C_ROCK, C_GA};
+    return (uint8_t)(base[kind >= 0 && kind < 5 ? kind : 5] | (1 << 4));
+}
+
+/* A new system's worlds were all baked on its first frame: five surfaces of
+   fractal noise, 213 ms of one frame on the P4. They are baked a few rows a
+   frame instead, the nearest world first; each shows its main colour until
+   its rows are in. */
 void ui_planets_reset(void) {
     const game_contents *o = &cg->v.contents;
-    for (int i = 0; i < o->planet_count && i < 5; i++) {
+    for (int i = 0; i < 5; i++) {
+        baked[i] = 6 * PC;
+        if (i >= o->planet_count) continue;
         kinds[i] = render_planet_kind(i);
-        bake(i, kinds[i], o->planets[i].seed);
+        seeds[i] = o->planets[i].seed;
+        memset(surf[i], base_texel(kinds[i]), sizeof surf[i]);
+        baked[i] = 0;
+    }
+}
+
+#define BAKE_MS 4
+static void bake_some(void) {
+    const game_view *v = game_state();
+    const game_contents *o = &v->contents;
+    const uint32_t t0 = lap_millis();
+    for (;;) {
+        int best = -1;
+        float near = 0;
+        for (int i = 0; i < o->planet_count && i < 5; i++) {
+            if (baked[i] >= 6 * PC) continue;
+            const float d = cg_len(l3_sub(o->planets[i].position, v->player.position)) - o->planets[i].radius;
+            if (best < 0 || d < near) { best = i; near = d; }
+        }
+        if (best < 0) return;
+        bake_rows(best, baked[best], baked[best] + 4);
+        baked[best] += 4;
+        if (lap_millis() - t0 >= BAKE_MS) return;
     }
 }
 
@@ -136,6 +176,7 @@ static inline float hash01(int x, int y) {
 
 /* Repaint the dots each planet covers. */
 void ui_planets_paint(void) {
+    bake_some();
     const game_view *v = game_state();
     const game_player *p = &v->player;
     const game_contents *o = &v->contents;

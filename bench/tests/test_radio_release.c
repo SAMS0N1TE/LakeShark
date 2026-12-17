@@ -29,10 +29,10 @@ uint32_t esp_random(void);
 #define vTaskDelete rr_delete_task
 #define vTaskSuspend rr_suspend_task
 #define eTaskGetState rr_task_state
-#define xQueueReceive rr_queue_receive
+#define xSemaphoreTake rr_semaphore_take
 #include "../../components/lakeshark/apps/rec/rec_watch_runtime.c"
-#undef xQueueReceive
-BaseType_t xQueueReceive(QueueHandle_t queue, void *item, TickType_t ticks);
+#undef xSemaphoreTake
+BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t ticks);
 
 /* Not in the runtime before the fix; the case runs either way. */
 extern bool rec_watch_lent(void) __attribute__((weak));
@@ -58,12 +58,20 @@ TaskHandle_t rr_current_task(void) { return (TaskHandle_t)rr_task; }
 static ls_lora_chip_t chip = LS_LORA_CHIP_LR20XX;
 static bool lr_fsk;
 static int lr_streams;
+static lr_wf_consumer_t stream_consumer;
+static void *stream_context;
 static uint32_t frequency = 433920000u;
 ls_lora_chip_t ls_lora_chip(void) { return chip; }
 bool lr20xx_stream_source2_active(void) { return false; }
 esp_err_t lr_wf_start_consumer(uint32_t hz, lr_wf_consumer_t consume, void *ctx)
-{ (void)hz; (void)consume; (void)ctx; lr_streams++; return ESP_OK; }
-void lr_wf_stop(void) {}
+{ (void)hz; stream_consumer=consume; stream_context=ctx; lr_streams++; return ESP_OK; }
+void lr_wf_stop(void) { stream_consumer=NULL; }
+bool lr_wf_stop_if(lr_wf_consumer_t consume,void *ctx)
+{
+    if(stream_consumer!=consume || stream_context!=ctx)return false;
+    lr_wf_stop();
+    return true;
+}
 void lr_wf_get_stats(lr_wf_stats *out) { memset(out, 0, sizeof(*out)); }
 void lr_wf_stop_stats(lr_wf_stats *out) { memset(out, 0, sizeof(*out)); }
 uint32_t rec_get_freq(void) { return frequency; }
@@ -248,14 +256,15 @@ void rr_delay(TickType_t ticks)
     }
     if (!s_fsk_run) s_fsk_exited = true;
 }
-BaseType_t rr_queue_receive(QueueHandle_t q, void *item, TickType_t ticks)
+BaseType_t rr_semaphore_take(SemaphoreHandle_t sem, TickType_t ticks)
 {
-    if (q == s_pending && ticks) {
+    if (sem == s_wake && ticks) {
         ls_shim_time_advance((int64_t)ticks * 1000);
         others();
         if (rr_out && --rr_turns <= 0) longjmp(*rr_out, 1);
+        ticks=0;
     }
-    return xQueueReceive(q, item, 0);
+    return xSemaphoreTake(sem, ticks);
 }
 TaskHandle_t rr_create_task(TaskFunction_t task, const char *name, uint32_t depth, void *arg,
                             UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb, BaseType_t core)
@@ -287,6 +296,7 @@ static void setup(const activity_t *a, const other_t *to)
         s_catalog = calloc(1, sizeof(*s_catalog));
         s_checkpoint = malloc(sizeof(*s_checkpoint));
         static capture_t pool[2];
+        s_wake=xSemaphoreCreateBinaryStatic(&s_wake_storage);
         s_free = xQueueCreate(2, sizeof(capture_t *)); s_pending = xQueueCreate(2, sizeof(capture_t *));
         for (int i = 0; i < 2; i++) { capture_t *p = &pool[i]; xQueueSend(s_free, &p, 0); }
     }
@@ -294,6 +304,8 @@ static void setup(const activity_t *a, const other_t *to)
     s_scan_busy = s_learn_busy = s_scan_stop_req = s_catch_armed = false;
     s_scan_min = s_learn_secs = 0; s_scan_n = 0; s_scan_live_n = 0;
     s_watch_pending = s_watch_waiting = s_watch_taken = false;
+    s_watch_detached=false;s_retune_hz=0;
+    s_raw_lease=false;s_raw_want=s_raw_live=0;s_raw_retry=0;stream_consumer=NULL;
     s_source = s_scan_source = REC_SOURCE_SX1262;
     s_replay_busy = false; s_replay_id = 0; s_replay_path[0] = 0;
     s_iq_busy = s_iq_pending = false; atomic_store(&s_iq_stop, false);
@@ -329,6 +341,37 @@ static void verdict(bool ok, const char *what)
     char lease[96]; rr_lease_describe(lease, sizeof(lease));
     printf("  FAIL %-28s -> %-20s %s [%s]\n", act->name, app->name, what, lease);
     failures++;
+}
+
+LS_CASE(raw_preview_and_retune_release_on_the_worker)
+{
+    setup(&ACTS[0],NULL);
+    rec_watch_screen_front(true);
+    LS_CHECK(!rec_watch_raw_monitor(frequency));
+    worker_turns(2);
+    LS_CHECK(rec_watch_raw_monitor(frequency));
+    LS_CHECK(stream_consumer==raw_level);
+    LS_EQ_INT(rr_lease_of(T_WORKER),1);
+    LS_EQ_INT(rr_lease_of(T_UI),0);
+    rec_watch_screen_left();
+    worker_turns(2);
+    LS_CHECK(!stream_consumer);
+    LS_EQ_INT(rr_lease_of(T_WORKER),0);
+
+    rec_watch_screen_front(true);
+    LS_CHECK(rec_watch_enable(true));
+    LS_CHECK(rec_watch_retune_nowait(915000000));
+    LS_EQ_UINT(frequency,433920000);
+    worker_turns(2);
+    LS_EQ_UINT(frequency,915000000);
+    LS_CHECK(rec_watch_enabled() && !rec_watch_stopping());
+    LS_CHECK(rec_watch_retune_nowait(433920000));
+    LS_CHECK(rec_watch_stop_nowait());
+    worker_turns(2);
+    LS_CHECK(!rec_watch_enabled() && !rec_watch_stopping());
+    LS_EQ_UINT(frequency,915000000);
+    LS_EQ_INT(rr_lease_of(T_WORKER),0);
+    rec_watch_screen_left();
 }
 
 LS_CASE(every_lora_activity_gives_the_chip_to_the_next_app_and_the_mesh)

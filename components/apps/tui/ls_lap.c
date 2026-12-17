@@ -329,6 +329,16 @@ done:
     heap_caps_free(mem);
     return ok;
 }
+static bool crashed_last(const ls_lap_info_t *a) {
+    const char *crashed = ls_trail_last_native();
+    return crashed && !strcmp(crashed, a->manifest.id);
+}
+/* Ask before opening: it stopped the board last time, or it has no LakeShark
+   signature and OPEN ANYWAY was never given for this install (id, version
+   and size, kept with the radio grants). */
+static bool must_confirm(const ls_lap_info_t *a) {
+    return crashed_last(a) || (!a->signature_present && !ls_lap_grant_has(a, LS_LAP_GRANT_UNSIGNED));
+}
 bool ls_lap_inspect_file(const char *path, ls_lap_info_t *out, char *why, size_t cap) {
     return out && read_info(path, out, true, why, cap);
 }
@@ -343,8 +353,7 @@ int ls_lap_scan_file(const char *path) {
     }
     if (!read_info(path, a, false, lap_state.error, sizeof(lap_state.error)))
         goto done;
-    const char *crashed = ls_trail_last_native();
-    a->needs_confirmation = (crashed && !strcmp(crashed, a->manifest.id)) || !a->signature_present;
+    a->needs_confirmation = must_confirm(a);
     if (a->needs_confirmation)
         LS_SNPRINTF(t_ls_lap_15s_stopped_the_board, lap_state.crash, sizeof(lap_state.crash), "%.15s stopped the board", a->manifest.name);
     const ls_lap_info_t *other = ls_lap_by_id(a->manifest.id);
@@ -372,8 +381,7 @@ static int refresh_file(const char *path) {
         return -1;
     int rc = -1;
     if (read_info(path, a, false, lap_state.error, sizeof(lap_state.error))) {
-        const char *crashed = ls_trail_last_native();
-        a->needs_confirmation = (crashed && !strcmp(crashed, a->manifest.id)) || !a->signature_present;
+        a->needs_confirmation = must_confirm(a);
         const ls_lap_info_t *other = ls_lap_by_id(a->manifest.id);
         if (other && other->installed && !strcmp(other->path, path))
             rc = register_info(a);
@@ -967,13 +975,29 @@ bool ls_lap_confirm(const char *id) {
     for (int i = 0; i < catalog.count; i++)
         if (id && !strcmp(id, catalog.apps[i].manifest.id)) {
             catalog.apps[i].needs_confirmation = false;
-            ls_lap_grant_set(&catalog.apps[i], catalog.apps[i].manifest.flags);
+            ls_lap_grant_set(&catalog.apps[i], (uint8_t)(catalog.apps[i].manifest.flags |
+                             (catalog.apps[i].signature_present ? 0 : LS_LAP_GRANT_UNSIGNED)));
             if (lap_state.visible && lap_state.desired == i && lap_state.status.needs_confirmation) {
                 lap_state.status.state = LS_LAP_IDLE;
                 lap_state.status.needs_confirmation = false;
             }
             return true;
         }
+    return false;
+}
+/* The screensaver opens with nobody there to answer a question. A saver that
+   would ask is not opened, except the first time the chosen one opens: picking
+   it in SETTINGS was the yes, kept for that install only. A different file
+   under the same id, a crash last time, or network access still ask. */
+bool ls_lap_unattended_ok(const char *id) {
+    for (int i = 0; id && i < catalog.count; i++) {
+        ls_lap_info_t *a = &catalog.apps[i];
+        if (strcmp(id, a->manifest.id)) continue;
+        if (!a->installed || crashed_last(a) || (a->manifest.flags & LAP_CAP_NETWORK)) return false;
+        if (!a->needs_confirmation && ls_lap_grant_has(a, a->manifest.flags)) return true;
+        if (ls_lap_grant_known(id)) return false;
+        return ls_lap_confirm(id);
+    }
     return false;
 }
 static void poll_selected(void) {
@@ -1317,6 +1341,10 @@ bool ls_lap_confirm(const char *id) {
     return false;
 }
 bool ls_lap_is_open(const char *id) {
+    (void)id;
+    return false;
+}
+bool ls_lap_unattended_ok(const char *id) {
     (void)id;
     return false;
 }
