@@ -404,6 +404,7 @@ bool rec_active(void) { return s_rec_armed; }
 void rec_arm(void) { s_rec_armed = true; }
 void rec_arm_request(void) { s_rec_armed = true; }
 void rec_disarm(void) { s_rec_armed = false; }
+void rec_disarm_only(void) { s_rec_armed = false; }
 
 /* FM's state is one global struct. adsb_state.c is linked for real, since it
    needs nothing but esp_timer, and is seeded with actual aircraft through its
@@ -5405,6 +5406,34 @@ LS_CASE(subghz_leaving_during_learn_stops_it_and_the_receiver_stays_off)
     ls_scr_subghz.leave();
     LS_CHECK(!rec_watch_learn_busy());LS_CHECK(!rec_watch_enabled());
     rec_watch_sim_learn_pending(false);rec_watch_select_source(REC_SOURCE_RTL);
+}
+
+LS_CASE(subghz_frequency_picker_keeps_read_listening_until_back)
+{
+    const rec_source_t source=rec_watch_source();
+    const ls_lora_chip_t chip=ls_lora_chip();
+    ls_exp_fake_lora_chip(LS_LORA_CHIP_LR20XX);
+    rec_watch_enable(false);rec_watch_select_source(REC_SOURCE_SX1262);
+    const uint32_t old=rec_get_freq();
+    ls_scr_subghz.enter();
+    tui_rect pane={1,2,46,63};
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'1'));
+    subghz_draw(pane);
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
+    LS_CHECK(rec_watch_enabled());
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'f'));
+    LS_CHECK(ls_picker_active());
+    ls_picker_select(3);
+    LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
+    subghz_draw(pane);
+    LS_EQ_UINT(rec_get_freq(),915000000u);
+    LS_CHECK(rec_watch_enabled());
+    LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'b'));
+    LS_CHECK(!rec_watch_enabled());
+    ls_scr_subghz.leave();
+    rec_set_freq(old);
+    rec_watch_select_source(source);
+    ls_exp_fake_lora_chip(chip);
 }
 
 /* An I/Q RECORD the runtime refuses arms nothing, leaves a WATCH that was

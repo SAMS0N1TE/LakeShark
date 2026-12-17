@@ -106,7 +106,7 @@ interrupts off. Nothing calls in from an ISR.
 
 ## On the card
 
-`/sdcard/lakeshark/nodes.bin`, written by the TUI loop's `ls_nodes_tick`:
+`nodes_io` calls `ls_nodes_tick` once a second and writes `/sdcard/lakeshark/nodes.bin`.
 
 ```
 0  u32 magic "LSN1"

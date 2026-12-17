@@ -201,6 +201,10 @@ uint32_t ls_tui_max_cost_take(void);
 void ls_tui_peak_cost(uint32_t *us, int *cells, uint32_t *sync_us, uint32_t *ramps);
 
 void ls_tui_dump(void);
+/* Copy between frames. The console prints the copy and frees it. */
+typedef struct ls_tui_shot ls_tui_shot_t;
+ls_tui_shot_t *ls_tui_shot_copy(void);
+void ls_tui_shot_print(const ls_tui_shot_t *shot);
 void ls_tui_remote_geometry(void);
 
 /* ---------------------------------------------------- borrowed pixels -- */

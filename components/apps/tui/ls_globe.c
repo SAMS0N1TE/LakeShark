@@ -293,9 +293,11 @@ static void shade_countries(bundle_t *b)
 static const char *TAG = "globe";
 static int64_t s_retry_us;
 
+static void merc_table(void);
 static void load_work(void)
 {
     (void)atomic_load_explicit(&s_next_ready, memory_order_acquire);
+    merc_table();
     struct stat st;
     if (stat(s_path, &st) != 0) { atomic_store_explicit(&s_next_ready, 3, memory_order_release); return; }
     if (s_check_shapes && st.st_size == s_check_size) { atomic_store_explicit(&s_next_ready, 4, memory_order_release); return; }
@@ -483,6 +485,33 @@ static bool in_region(const region_t *r, float lat, float lon)
                 qx < (float)(xj - xi) * (qy - yi) / (float)(yj - yi) + xi) in = !in;
         }
     }
+    return in;
+}
+
+/* in_region for a whole row of points at one latitude: the edges crossing
+   it, found once, as the x at which each crosses (in_region's own
+   arithmetic). A point at qx is inside when an odd number lie right of it.
+   Returns the count, or -1 when there are more than cap. */
+static int row_crossings(const region_t *r, int16_t qy, float *xs, int cap)
+{
+    int n = 0;
+    for (uint32_t k = 0; k < r->nring; k++) {
+        const ring_t *g = &s_b.ring[r->ring0 + k];
+        if (qy < g->bb[1] || qy > g->bb[3]) continue;
+        const int16_t *p = &s_b.pt[2 * g->p0];
+        for (uint32_t i = 0, j = g->n - 1; i < g->n; j = i++) {
+            const int xi = p[2 * i], yi = p[2 * i + 1], xj = p[2 * j], yj = p[2 * j + 1];
+            if ((yi > qy) == (yj > qy)) continue;
+            if (n >= cap) return -1;
+            xs[n++] = (float)(xj - xi) * (qy - yi) / (float)(yj - yi) + xi;
+        }
+    }
+    return n;
+}
+static bool row_inside(const float *xs, int n, int16_t qx)
+{
+    bool in = false;
+    for (int i = 0; i < n; i++) if (qx < xs[i]) in = !in;
     return in;
 }
 
@@ -837,6 +866,21 @@ static double flat_merc(double lat)
     const double r = lat * M_PI / 180.0;
     return 0.5 - log(tan(M_PI / 4 + r / 2)) / (2 * M_PI);
 }
+/* merc(lat) - 0.5 for every hundredth of a degree from -90 to 90. The
+   outline points are stored in hundredths, so the flat view looks their y up
+   instead of working log(tan()) out per point in software doubles: at z8
+   that was 458 ms of a MAP frame. Built once by the loader, off the UI. */
+#define MERC_N 18001
+static float *s_merc;
+static void merc_table(void)
+{
+    if (__atomic_load_n(&s_merc, __ATOMIC_ACQUIRE)) return;
+    float *t = heap_caps_malloc(MERC_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!t) return;
+    for (int i = 0; i < MERC_N; i++) t[i] = (float)(flat_merc((i - 9000) * 0.01) - 0.5);
+    __atomic_store_n(&s_merc, t, __ATOMIC_RELEASE);
+}
+
 /* World pixels to dots, relative to the view's centre, longitude wrapped to
    the copy of the world nearest it. */
 typedef struct { double cwx, cwy, world, sx, sy; int wd, hd; } flat_view_t;
@@ -848,6 +892,29 @@ static void flat_xy(const flat_view_t *v, double lat, double lon, double *x, dou
     *x = (wx - v->cwx) / v->sx + v->wd / 2.0;
     *y = (flat_merc(lat) * v->world - v->cwy) / v->sy + v->hd / 2.0;
 }
+/* flat_xy for a stored point (hundredths of a degree), in floats through
+   the table: the same place to well under a dot below z16. */
+typedef struct { const float *m; float cl, cm, kx, ky, ox, oy; } flat_fast_t;
+static void flat_fast(const flat_view_t *v, flat_fast_t *f)
+{
+    f->m = __atomic_load_n(&s_merc, __ATOMIC_ACQUIRE);
+    f->cl = (float)((v->cwx / v->world * 360.0 - 180.0) * 100.0);
+    f->cm = (float)(v->cwy / v->world - 0.5);
+    f->kx = (float)(v->world / 36000.0 / v->sx);
+    f->ky = (float)(v->world / v->sy);
+    f->ox = (float)(v->wd / 2.0);
+    f->oy = (float)(v->hd / 2.0);
+}
+static void flat_xy100(const flat_view_t *v, const flat_fast_t *f, int lat100, int lon100, double *x, double *y)
+{
+    if (!f->m) { flat_xy(v, lat100 * 0.01, lon100 * 0.01, x, y); return; }
+    if (lat100 > 9000) lat100 = 9000; else if (lat100 < -9000) lat100 = -9000;
+    float d = (float)lon100 - f->cl;
+    if (d > 18000.f) d -= 36000.f; else if (d < -18000.f) d += 36000.f;
+    *x = d * f->kx + f->ox;
+    *y = (f->m[lat100 + 9000] - f->cm) * f->ky + f->oy;
+}
+
 static double flat_step(unsigned z)
 {
     return z <= 1 ? 30 : z <= 3 ? 15 : z <= 4 ? 10 : z <= 5 ? 5 : z <= 6 ? 2 : z <= 8 ? 1 : z <= 10 ? 0.5 :
@@ -880,6 +947,7 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
     const int16_t vw = (int16_t)(lo0 < -180 ? -18000 : lo0 * 100), ve = (int16_t)(lo1 > 180 ? 18000 : lo1 * 100);
     const int16_t vs = (int16_t)(la0 * 100), vn = (int16_t)(la1 * 100);
     const bool wraps = lo0 < -180 || lo1 > 180;
+    flat_fast_t ff; flat_fast(v, &ff);
     for (int level = 0; level <= 1; level++)
         for (uint32_t i = 0; i < s_b.nreg; i++) {
             const region_t *r = &s_b.reg[i];
@@ -891,9 +959,11 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
             const uint8_t prio = f ? 4 : (uint8_t)(2 + level);
             for (uint32_t k = 0; k < r->nring; k++) {
                 const ring_t *g = &s_b.ring[r->ring0 + k];
+                /* a ring wholly outside the view has no line in it */
+                if (g->bb[3] < vs || g->bb[1] > vn || (!wraps && (g->bb[2] < vw || g->bb[0] > ve))) continue;
                 int px = 0, py = 0; bool have = false;
                 for (uint32_t j = 0; j < g->n; j++) {
-                    double x, y; flat_xy(v, s_b.pt[2 * (g->p0 + j) + 1] * 0.01, s_b.pt[2 * (g->p0 + j)] * 0.01, &x, &y);
+                    double x, y; flat_xy100(v, &ff, s_b.pt[2 * (g->p0 + j) + 1], s_b.pt[2 * (g->p0 + j)], &x, &y);
                     const int ix = (int)x, iy = (int)y;
                     if (have && abs(ix - px) > v->wd) { have = false; }   /* across the date line */
                     if (have && (ix != px || iy != py)) ls_ink_line(px, py, ix, iy, at, prio, 0);
@@ -907,16 +977,28 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
                 flat_xy(v, r->bb[3] * 0.01, r->bb[0] * 0.01, &x0, &y0); flat_xy(v, r->bb[1] * 0.01, r->bb[2] * 0.01, &x1, &y1);
                 const int c0 = (int)x0 / 2 < 0 ? 0 : (int)x0 / 2, c1 = (int)x1 / 2 >= a.w ? a.w - 1 : (int)x1 / 2;
                 const int r0 = (int)y0 / 4 < 0 ? 0 : (int)y0 / 4, r1 = (int)y1 / 4 >= a.h ? a.h - 1 : (int)y1 / 4;
-                for (int row = r0; row <= r1 && (r1 - r0) * (c1 - c0) < 4000; row++)
+                /* Every dot of a row is at one latitude: the region's edges
+                   are crossed once a row, not once a dot. Per dot, a whole
+                   state under a z8 view cost most of a 465 ms frame. */
+                static float xs[512];
+                for (int row = r0; row <= r1 && (r1 - r0) * (c1 - c0) < 4000; row++) {
+                    if (row % 2) continue;
+                    const double my = (v->cwy + ((row * 4 + 2) - v->hd / 2.0) * v->sy) / v->world;
+                    const float la = (float)(atan(sinh((0.5 - my) * 2 * M_PI)) * 180.0 / M_PI);
+                    const int16_t qy = (int16_t)lrintf(la * 100);
+                    if (qy < r->bb[1] || qy > r->bb[3]) continue;
+                    const int nx = row_crossings(r, qy, xs, (int)(sizeof xs / sizeof xs[0]));
                     for (int col = c0; col <= c1; col++) {
-                        if (row % 2 || (col + row) % 3) continue;
+                        if ((col + row) % 3) continue;
                         const double wx = v->cwx + ((col * 2 + 1) - v->wd / 2.0) * v->sx;
-                        const double my = (v->cwy + ((row * 4 + 2) - v->hd / 2.0) * v->sy) / v->world;
-                        const float la = (float)(atan(sinh((0.5 - my) * 2 * M_PI)) * 180.0 / M_PI);
                         float lo = (float)(wx / v->world * 360.0 - 180.0);
                         if (lo < -180) lo += 360; else if (lo > 180) lo -= 360;
-                        if (in_region(r, la, lo)) ls_ink_dot(col * 2, row * 4 + 2, TUI_ATTR(f, TUI_BLACK), 1);
+                        const int16_t qx = (int16_t)lrintf(lo * 100);
+                        const bool in = nx < 0 ? in_region(r, la, lo)
+                                      : qx >= r->bb[0] && qx <= r->bb[2] && row_inside(xs, nx, qx);
+                        if (in) ls_ink_dot(col * 2, row * 4 + 2, TUI_ATTR(f, TUI_BLACK), 1);
                     }
+                }
             }
         }
     ls_ink_flush(sf, tui_rect_make(0, -1, 0, 0));
@@ -925,12 +1007,12 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
         const region_t *r = &s_b.reg[i];
         const uint8_t f = fill && r->level == 1 ? fill(r->code, ctx) : 0;
         double x0, y0, x1, y1;
-        flat_xy(v, r->bb[3] * 0.01, r->bb[0] * 0.01, &x0, &y0); flat_xy(v, r->bb[1] * 0.01, r->bb[2] * 0.01, &x1, &y1);
+        flat_xy100(v, &ff, r->bb[3], r->bb[0], &x0, &y0); flat_xy100(v, &ff, r->bb[1], r->bb[2], &x1, &y1);
         const double wcells = (x1 - x0) / 2;
         const char *name = f ? (strncmp(r->code, "US-", 3) ? r->code : r->code + 3) : r->name;
         const int len = (int)strlen(name);
         if (!f && (r->level != 0 || wcells < len + 4 || r->bb[2] - r->bb[0] > 30000)) continue;
-        double cx, cy; flat_xy(v, r->clat, r->clon, &cx, &cy);
+        double cx, cy; flat_xy100(v, &ff, (int)lrintf(r->clat * 100), (int)lrintf(r->clon * 100), &cx, &cy);
         const int col = a.x + (int)cx / 2 - len / 2, row = a.y + (int)cy / 4;
         if (row < a.y || row >= a.y + a.h || col < a.x || col + len > a.x + a.w) continue;
         tui_put_str(sf, a, col, row, name, f ? TUI_ATTR(TUI_BLACK, f | TUI_BRIGHT) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
@@ -975,7 +1057,10 @@ bool ls_globe_flat(tui_surface *sf, tui_rect a, double lat, double lon, unsigned
         const double world = 256.0 * ldexp(1.0, (int)z);
         const flat_view_t v = { (lon + 180.0) / 360.0 * world, flat_merc(lat) * world, world,
                                 ppx / 2.0, ppy / 4.0, a.w * 2, a.h * 4 };
+        const int64_t t0 = esp_timer_get_time();
         flat_render(sf, a, &v, z, fill, ctx);
+        const int64_t ms = (esp_timer_get_time() - t0) / 1000;
+        if (ms >= 50) ESP_LOGW(TAG, "outlines took %lld ms at z%u", (long long)ms, z);
         for (int r = 0; r < a.h; r++) memcpy(&s_flat[r * a.w], &sf->back[(a.y + r) * sf->w + a.x], (size_t)a.w * sizeof(tui_cell));
         s_flat_lat = lat; s_flat_lon = lon; s_flat_z = z; s_flat_ppx = ppx; s_flat_ppy = ppy; s_flat_gen = s_gen;
     } else

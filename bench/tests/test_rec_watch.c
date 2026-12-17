@@ -186,6 +186,63 @@ LS_CASE(two_generations_recover_after_a_torn_write_and_keep_a_fixed_footprint)
     unlink(a);unlink(b);ls_test_rmdir(dir);
 }
 
+/* The restore reads the body straight into the catalog in large pieces. A
+   newest generation with a good header and one bad byte far into the body,
+   or cut short, must not leave any of itself behind: the older one loads. */
+LS_CASE(a_damaged_body_in_the_newest_generation_falls_back_cleanly)
+{
+    char dir[160];ls_test_fixture_dir(dir,sizeof(dir),"rec-watch-body");
+    ls_test_mkdir(dir);
+    char a[200],b[200];snprintf(a,sizeof(a),"%s/watch0.bin",dir);snprintf(b,sizeof(b),"%s/watch1.bin",dir);
+    unlink(a);unlink(b);
+    memset(&catalog,0,sizeof(catalog));observe(433920000,1,NULL);
+    LS_CHECK(rec_watch_store(dir,&catalog,64*1024*1024));
+    observe(433920000,2,NULL);
+    LS_CHECK(rec_watch_store(dir,&catalog,64*1024*1024));
+    struct stat sa,sb;LS_EQ_INT(stat(a,&sa),0);LS_EQ_INT(stat(b,&sb),0);
+    LS_CHECK(rec_watch_restore(dir,&restored));LS_EQ_UINT(restored.record[0].event.count,2);
+    /* Which file is newest is the archive's business; damage both orders. */
+    for(int which=0;which<2;which++) {
+        const char *victim=which?b:a;
+        static uint8_t keep[600*1024];
+        FILE *f=fopen(victim,"rb");LS_CHECK(f!=NULL);if(!f)break;
+        const size_t n=fread(keep,1,sizeof(keep),f);fclose(f);
+        LS_CHECK(n>200*1024);
+        /* One flipped byte 150 KB in, well past the first 32 KB piece. */
+        keep[150*1024]^=0x40;
+        f=fopen(victim,"wb");LS_CHECK(f!=NULL);if(!f)break;
+        fwrite(keep,1,n,f);fclose(f);
+        LS_CHECK(rec_watch_restore(dir,&restored));
+        LS_CHECK(restored.record[0].event.count==1 || restored.record[0].event.count==2);
+        LS_EQ_UINT(restored.archive_id,catalog.archive_id);
+        /* Cut short by 100 bytes. */
+        f=fopen(victim,"wb");LS_CHECK(f!=NULL);if(!f)break;
+        keep[150*1024]^=0x40;
+        fwrite(keep,1,n-100,f);fclose(f);
+        LS_CHECK(rec_watch_restore(dir,&restored));
+        LS_CHECK(restored.record[0].event.count==1 || restored.record[0].event.count==2);
+        LS_EQ_UINT(restored.archive_id,catalog.archive_id);
+        /* Put it back whole for the next order. */
+        f=fopen(victim,"wb");LS_CHECK(f!=NULL);if(!f)break;
+        fwrite(keep,1,n,f);fclose(f);
+    }
+    /* Both damaged: nothing loads, and nothing half-loaded is left. */
+    for(int which=0;which<2;which++) {
+        const char *victim=which?b:a;
+        static uint8_t keep2[600*1024];
+        FILE *f=fopen(victim,"rb");LS_CHECK(f!=NULL);if(!f)break;
+        const size_t n=fread(keep2,1,sizeof(keep2),f);fclose(f);
+        keep2[150*1024]^=0x40;
+        f=fopen(victim,"wb");LS_CHECK(f!=NULL);if(!f)break;
+        fwrite(keep2,1,n,f);fclose(f);
+    }
+    memset(&restored,0xA5,sizeof(restored));
+    LS_CHECK(!rec_watch_restore(dir,&restored));
+    static const rec_watch_catalog_t zero;
+    LS_CHECK(memcmp(&restored,&zero,sizeof(zero))==0);
+    unlink(a);unlink(b);ls_test_rmdir(dir);
+}
+
 LS_CASE(two_invalid_generations_are_preserved_and_a_clean_archive_starts)
 {
     char dir[160];ls_test_fixture_dir(dir,sizeof(dir),"rec-watch-bad");

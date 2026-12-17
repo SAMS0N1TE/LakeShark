@@ -71,20 +71,25 @@ extern const uintptr_t ls_mod_exports[];
 extern const char ls_mod_names[];
 extern const uint32_t ls_mod_exports_count;
 
-enum { M_UNKNOWN, M_STORED, M_ABSENT, M_LOADED, M_FAILED };
+/* M_LINKED: read and linked off the UI task, its init not run yet. Nothing
+   calls into it until load() runs the init and makes it M_LOADED. */
+enum { M_UNKNOWN, M_STORED, M_ABSENT, M_LOADED, M_FAILED, M_LINKED };
 static struct {
     uint8_t state;
     bool fetching, fetched_bad, bg;     /* bg: the fetch waits for a quiet moment (nobody asked) */
     uint8_t fails;
     int fetch_id;
     uint32_t next_try_ms;
+    volatile uint8_t phase;             /* a load under way: LOAD_WAIT, LOAD_READ, LOAD_LINK */
     const ls_mod_desc_t *desc;
     esp_elf_t elf;
     char *fetch_buf;
     char why[48];
 } mods[LS_MOD_COUNT ? LS_MOD_COUNT : 1];
+enum { LOAD_IDLE, LOAD_WAIT, LOAD_READ, LOAD_LINK };
 static struct {
     bool shown, entered, asked;
+    int64_t asked_us;   /* when LOADING was first shown: the open's whole wait, for the log */
 } screens[LS_MOD_SCREEN_COUNT ? LS_MOD_SCREEN_COUNT : 1];
 static char s_missing[48];
 
@@ -203,7 +208,7 @@ static bool write_module(int m, uint8_t *data, uint32_t size) {
    length is taken as stored; after an update it is not, and each file is
    hashed once (ls_mod_poll, one a second) so a stale one is fetched again
    before anybody opens its app. */
-static int8_t s_stamp = -1;     /* -1 not read, 0 other firmware, 1 ours */
+static atomic_schar s_stamp = -1;     /* -1 not read, 0 other firmware, 1 ours */
 static esp_err_t stamp_job(void *ctx) {
     const bool write_it = ctx != NULL;
     char text[sizeof(LS_MOD_STAMP)] = {0};
@@ -237,6 +242,7 @@ static void probe(int m) {
    the UI task that was a 150-700 ms frame every second for the first 15-20 s
    after boot (touch answered late until it ended). */
 static atomic_bool s_probing;
+static void stamp_when_complete(void);
 static void probe_task(void *arg) {
     (void)arg;
     for (int m = 0; m < LS_MOD_COUNT; m++) {
@@ -245,6 +251,9 @@ static void probe_task(void *arg) {
         probe(m);
         vTaskDelay(pdMS_TO_TICKS(50));
     }
+    /* The modules.ok write can take 123 ms on SPIFFS. Finish the pass
+       here, off the screen, including when only the stamp was left. */
+    stamp_when_complete();
     atomic_store(&s_probing, false);
 #if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
     ls_task_retire_self();
@@ -268,30 +277,51 @@ static void stamp_when_complete(void) {
     if (s_stamp != 0)
         return;
     for (int m = 0; m < LS_MOD_COUNT; m++)
-        if (mods[m].state != M_STORED && mods[m].state != M_LOADED)
+        if (mods[m].state != M_STORED && mods[m].state != M_LOADED && mods[m].state != M_LINKED)
             return;
     if (ls_nvs_run(stamp_job, (void *)1, 0) == ESP_OK)
         s_stamp = 1;
 }
 
-static bool load_locked(int m);
+static bool load_locked(int m, bool finish);
 static int64_t s_wait_us;   /* how long the last load waited for another task's load */
-/* The UI task (a screen) and the console task (a verb) may ask at once. */
-static bool load(int m) {
+/* The UI task (a screen), the console task (a verb) and the open task may
+   ask at once. finish false stops at M_LINKED: the caller is not the task
+   that should run the module's init. */
+static bool load_ex(int m, bool finish) {
     static atomic_flag busy = ATOMIC_FLAG_INIT;
-    if (mods[m].state == M_LOADED)
+    const uint8_t st = __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE);
+    if (st == M_LOADED || (st == M_LINKED && !finish))
         return true;
+    mods[m].phase = LOAD_WAIT;
     const int64_t w0 = esp_timer_get_time();
     while (atomic_flag_test_and_set(&busy))
         vTaskDelay(1);
     s_wait_us = esp_timer_get_time() - w0;
-    const bool ok = load_locked(m);
+    const bool ok = load_locked(m, finish);
+    mods[m].phase = LOAD_IDLE;
     atomic_flag_clear(&busy);
     return ok;
 }
-static bool load_locked(int m) {
+static bool load(int m) { return load_ex(m, true); }
+/* The init, once, on the task that finishes the load. */
+static void load_finish(int m) {
+    const ls_mod_desc_t *d = mods[m].desc;
+    const int64_t t0 = esp_timer_get_time();
+    if (d->init)
+        d->init();
+    __atomic_store_n(&mods[m].state, (uint8_t)M_LOADED, __ATOMIC_RELEASE);
+    if (d->init)
+        ESP_LOGW("mod", "%s init %u ms", LS_MODS[m].id, (unsigned)((esp_timer_get_time() - t0) / 1000));
+}
+static bool load_locked(int m, bool finish) {
     if (mods[m].state == M_LOADED)
         return true;
+    if (mods[m].state == M_LINKED) {
+        if (finish)
+            load_finish(m);
+        return true;
+    }
     /* A probe before the first ls_mod_poll pass reaches this module can hash
        the whole image (after an update), so it is timed apart from the read. */
     const int64_t tp = esp_timer_get_time();
@@ -308,7 +338,9 @@ static bool load_locked(int m) {
         mods[m].state = M_FAILED;
         return false;
     }
+    mods[m].phase = LOAD_READ;
     ls_nvs_run(read_job, &j, 0);
+    mods[m].phase = LOAD_LINK;
     if (!j.ok) {   /* wrong bytes under the right name: treat as absent and fetch */
         heap_caps_free(j.data);
         mods[m].state = M_ABSENT;
@@ -341,10 +373,12 @@ static bool load_locked(int m) {
     }
     mods[m].why[0] = 0;
     mods[m].desc = d;
-    mods[m].state = M_LOADED;
     const int64_t t2 = esp_timer_get_time();
-    if (d->init)
-        d->init();
+    if (finish) {
+        mods[m].state = M_LINKED;
+        load_finish(m);
+    } else
+        __atomic_store_n(&mods[m].state, (uint8_t)M_LINKED, __ATOMIC_RELEASE);
     const int64_t t3 = esp_timer_get_time();
     ESP_LOGW("mod", "%s loaded: %u bytes, wait %u ms, probe %u ms, read %u ms, link %u ms, init %u ms, link stack %u B left",
              info->id, (unsigned)info->size, (unsigned)(s_wait_us / 1000), (unsigned)((t0 - tp) / 1000),
@@ -362,7 +396,7 @@ static int mod_index(const char *id) {
 }
 bool ls_mod_loaded(const char *id) {
     const int m = mod_index(id);
-    return m >= 0 && mods[m].state == M_LOADED;
+    return m >= 0 && __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) == M_LOADED;
 }
 void *ls_mod_sym(const char *id, const char *name, bool do_load) {
     const int m = mod_index(id);
@@ -377,7 +411,7 @@ void *ls_mod_sym(const char *id, const char *name, bool do_load) {
 
 static const ls_tui_screen_t *real(int i) {
     const ls_mod_screen_info_t *s = &LS_MOD_SCREENS[i];
-    const ls_mod_desc_t *d = mods[s->mod].state == M_LOADED ? mods[s->mod].desc : NULL;
+    const ls_mod_desc_t *d = __atomic_load_n(&mods[s->mod].state, __ATOMIC_ACQUIRE) == M_LOADED ? mods[s->mod].desc : NULL;
     return d && s->ordinal < d->nscreens ? d->screens[s->ordinal] : NULL;
 }
 /* A module asks where "its" screen is registered: that is the proxy. */
@@ -544,8 +578,8 @@ void ls_mod_poll(void) {
     /* One module a second: the first pass looks at what is stored, later
        passes fetch what is not, one download at a time. */
     const int m = turn++ % LS_MOD_COUNT;
-    if (m == 0)
-        stamp_when_complete();
+    if (m == 0 && s_stamp == 0)
+        probe_start();
     if (mods[m].state == M_UNKNOWN)
         probe_start();
     else if (mods[m].state == M_ABSENT && !mods[m].fetching && (int32_t)(t - mods[m].next_try_ms) >= 0) {
@@ -587,6 +621,47 @@ static bool tiles_unavailable(int i) {
            (mods[m].state == M_ABSENT || mods[m].state == M_FAILED);
 }
 #endif
+/* ---- opening an app whose module is not loaded
+   The read and link ran on the UI task in the frame after LOADING: SUB-GHZ
+   froze the screen 484 ms on an idle board and 6.3 s just after an update,
+   its read queued on the flash worker behind the hash of every stored
+   module (perf, 2026-12-16). They run on this task now; the screen keeps
+   drawing LOADING with what the load is doing, and the UI task runs the
+   module's init and enters it once it is linked. One open at a time. */
+static atomic_int s_opening = -1;
+static void open_task(void *arg) {
+    const int m = (int)(intptr_t)arg;
+    (void)load_ex(m, false);
+    /* A probe that could not read leaves it unchecked: say so rather than
+       start the task again every frame. */
+    if (__atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) == M_UNKNOWN) {
+        snprintf(mods[m].why, sizeof(mods[m].why), "storage could not be read");
+        __atomic_store_n(&mods[m].state, (uint8_t)M_FAILED, __ATOMIC_RELEASE);
+    }
+    atomic_store(&s_opening, -1);
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    ls_task_retire_self();
+#else
+    vTaskDelete(NULL);
+#endif
+}
+/* true: loading on the task (this one or, first, another). false: no task. */
+static bool open_start(int m) {
+    int idle = -1;
+    if (!atomic_compare_exchange_strong(&s_opening, &idle, m))
+        return true;
+#if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+    const BaseType_t ok = xTaskCreateWithCaps(open_task, "mod_open", 6144, (void *)(intptr_t)m, 3, NULL,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    const BaseType_t ok = xTaskCreate(open_task, "mod_open", 6144, (void *)(intptr_t)m, 3, NULL);
+#endif
+    if (ok != pdPASS) {
+        atomic_store(&s_opening, -1);
+        return false;
+    }
+    return true;
+}
 static void s_enter(int i) {
     screens[i].shown = true;
     screens[i].asked = false;
@@ -616,14 +691,26 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
     /* The frame that loads also enters and draws: the UI task holds all
        three, so the whole frame is logged (wdperf: WARDRIVE launch stall). */
     int64_t f0 = 0, f1 = 0, f2 = 0;
-    if (!r && screens[i].asked && mods[m].state != M_FAILED) {
-        /* The frame before this one said LOADING; now do it. */
-        f0 = esp_timer_get_time();
-        if (load(m))
-            r = real(i);
-        else if (mods[m].state == M_ABSENT && !mods[m].fetched_bad)
-            fetch_for_user(m);
-        f1 = esp_timer_get_time();
+    if (!r && screens[i].asked && mods[m].state != M_FAILED && atomic_load(&s_opening) != m) {
+        const uint8_t st = __atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE);
+        if (st == M_LINKED) {
+            /* Linked on the open task: the init and the enter are ours. */
+            f0 = esp_timer_get_time();
+            if (load(m))
+                r = real(i);
+            f1 = esp_timer_get_time();
+        } else if (st == M_ABSENT) {
+            if (!mods[m].fetched_bad)
+                fetch_for_user(m);
+        } else if (!open_start(m)) {
+            /* No task: in this frame, as before. */
+            f0 = esp_timer_get_time();
+            if (load(m))
+                r = real(i);
+            else if (mods[m].state == M_ABSENT && !mods[m].fetched_bad)
+                fetch_for_user(m);
+            f1 = esp_timer_get_time();
+        }
     }
     if (r) {
         if (!screens[i].entered) {
@@ -635,13 +722,17 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
             f2 = esp_timer_get_time();
         r->draw(sf, area);
         if (f0)
-            ESP_LOGW("mod", "%s first frame: load %u ms, enter %u ms, draw %u ms", LS_MOD_SCREENS[i].proxy->name,
+            ESP_LOGW("mod", "%s first frame: open %u ms, this frame load %u ms, enter %u ms, draw %u ms",
+                     LS_MOD_SCREENS[i].proxy->name,
+                     (unsigned)(screens[i].asked_us ? (f0 - screens[i].asked_us) / 1000 : 0),
                      (unsigned)((f1 - f0) / 1000), (unsigned)((f2 - f1) / 1000),
                      (unsigned)((esp_timer_get_time() - f2) / 1000));
         if (LS_MOD_SCREENS[i].hint && r->hint)
             snprintf(LS_MOD_SCREENS[i].hint, LS_MOD_HINT_MAX, "%s", r->hint);
         return;
     }
+    if (!screens[i].asked)
+        screens[i].asked_us = esp_timer_get_time();
     screens[i].asked = true;
     const uint8_t hi = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), lo = TUI_ATTR(TUI_WHITE, TUI_BLACK);
 #ifdef LS_MOD_HAS_TILES
@@ -677,6 +768,15 @@ static void s_draw(int i, tui_surface *sf, tui_rect area) {
     } else {
         snprintf(line, sizeof(line), "LOADING %s", name);
         say(sf, area, 0, line, hi);
+        /* What the open task is doing, as it does it. */
+        const uint8_t ph = mods[m].phase;
+        if (ph == LOAD_WAIT)
+            say(sf, area, 2, "waiting for storage", lo);
+        else if (ph == LOAD_READ) {
+            snprintf(line, sizeof(line), "reading %u KB", (unsigned)((LS_MODS[m].size + 1023u) / 1024u));
+            say(sf, area, 2, line, lo);
+        } else if (ph == LOAD_LINK)
+            say(sf, area, 2, "linking", lo);
     }
 }
 static bool s_key(int i, ls_tk_t k, char ch) {
@@ -720,7 +820,7 @@ static int put_command(int argc, char **argv) {
         put_drop();
         const int m = argc >= 3 ? mod_index(argv[2]) : -1;
         if (m < 0) { printf("mod: put: unknown module\n"); return 1; }
-        if (mods[m].fetching || mods[m].state == M_LOADED) {
+        if (mods[m].fetching || mods[m].state == M_LOADED || mods[m].state == M_LINKED) {
             printf("mod: put: %s is %s; reboot first\n", argv[2], mods[m].fetching ? "downloading" : "loaded");
             return 1;
         }
@@ -768,7 +868,7 @@ static int put_command(int argc, char **argv) {
 }
 
 int ls_mod_command(int argc, char **argv) {
-    static const char *const STATE[] = {"unchecked", "stored", "absent", "loaded", "failed"};
+    static const char *const STATE[] = {"unchecked", "stored", "absent", "loaded", "failed", "linked"};
     if (argc >= 2 && (!strcmp(argv[1], "put") || !strcmp(argv[1], "data") || !strcmp(argv[1], "end")))
         return put_command(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "load")) {

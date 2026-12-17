@@ -124,6 +124,21 @@ static bool open_saver(int how)
 {
     const char *id = chosen_id();
     if (!id) return false;
+#ifdef ESP_PLATFORM
+    /* Never open onto a question nobody is there to answer. A preview is
+       opened anyway: the owner is at the screen and can answer it. */
+    if (!ls_lap_unattended_ok(id)) {
+        static uint32_t told;
+        if (told != s_hash) {
+            told = s_hash;
+            printf("saver: %s would ask first; open it once from HOME\n", id);
+        }
+        if (how == RUN_IDLE) {
+            s_closed_us = now_us();     /* a full wait before the next try */
+            return false;
+        }
+    }
+#endif
     const int cur = ls_tui_screen_current();
     snprintf(s_id, sizeof(s_id), "%s", id);
     if (!ls_app_open_id(id)) { s_id[0] = 0; return false; }

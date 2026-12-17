@@ -56,6 +56,8 @@ const ls_lap_status_t *ls_lap_status(void);
 const char *ls_lap_last_crash(void);
 /* Explicit UI confirmation; the UI supplies its own tap/ask screen. */
 bool ls_lap_confirm(const char *id);
+/* Screen task. True when the app opens now without a question (see ls_lap.c). */
+bool ls_lap_unattended_ok(const char *id);
 bool ls_lap_is_open(const char *id);
 unsigned ls_lap_stack_unused(void); /* zero means not measured yet */
 void ls_lap_poll(void);             /* TUI task, before router draw, also after leaving */

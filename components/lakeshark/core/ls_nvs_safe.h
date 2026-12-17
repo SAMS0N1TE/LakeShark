@@ -3,6 +3,7 @@
 /* run NVS work from a task whose stack is definitely in internal RAM. */
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -23,6 +24,12 @@ esp_err_t ls_nvs_init(void);
 /* Runs fn(ctx) on a cache-safe DRAM-stack task and waits for it. */
 
 esp_err_t ls_nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes);
+
+/* The time one task spends in ls_nvs_run and ls_nvs_call, its turn and the
+ * work, summed until taken. The UI task reads it per frame: a frame held by
+ * a settings write or a SPIFFS read says so. */
+void ls_nvs_time_task(void *task);
+uint32_t ls_nvs_time_take_us(void);
 
 /* True when the calling task's stack is in DRAM, the only region IDF accepts
  * with the flash cache off (PSRAM and P4 TCM stacks assert). */

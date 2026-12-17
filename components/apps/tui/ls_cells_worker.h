@@ -12,7 +12,7 @@ static FILE *cells_fopen(const char *path,const char *mode) {
 }
 static void cells_pause(int64_t *since) {
     if(esp_timer_get_time()-*since<20000)return;
-    /* command_lock can retain SDIO's inherited priority; leave a whole idle tick. */
+    /* Leave a whole idle tick for the watchdog during a long scan. */
     vTaskDelay(2);*since=esp_timer_get_time();
 }
 static EXT_RAM_BSS_ATTR struct {

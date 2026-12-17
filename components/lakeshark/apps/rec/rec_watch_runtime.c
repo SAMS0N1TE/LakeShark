@@ -35,6 +35,14 @@
 #include "ls_decoded.h"
 #include "ls_tmach_ring.h"
 #include "ls_textpack.h"
+#include "ls_nvs_safe.h"
+
+/* The worker's stack is in PSRAM (s_worker_stack). Without a card, saved
+   captures live on SPIFFS, on internal flash, and reading internal flash
+   from a PSRAM stack asserts in IDF (cache_utils.c): 3.5.3 panicked that
+   way opening SUB-GHZ. Card paths are read here; anything else goes
+   through the DRAM-stack worker (ls_nvs_run). */
+static bool rec_path_on_card(const char *path) { return path && !strncmp(path,"/sdcard/",8); }
 
 typedef struct {
     rec_source_t source;
@@ -48,6 +56,14 @@ typedef struct {
 } capture_t;
 static rec_watch_catalog_t *s_catalog, *s_checkpoint;
 static SemaphoreHandle_t s_pulse_lock;
+/* Given with every request and every capture: the worker answers at once.
+   It used to look between 100 ms waits on the capture queue, so each wait
+   the screen makes on it (WATCH, RECORD, a retune) began with up to 100 ms
+   of nothing. A semaphore of its own, not a task notification: the radio
+   drivers the worker calls wait on those. */
+static SemaphoreHandle_t s_wake;
+static StaticSemaphore_t s_wake_storage;
+static void worker_wake(void){ if(s_wake)xSemaphoreGive(s_wake); }
 static StaticSemaphore_t s_pulse_lock_storage;
 static QueueHandle_t s_free, s_pending;
 static char s_export_name[41];
@@ -85,6 +101,10 @@ static bool s_watch_pending, s_watch_waiting, s_watch_on, s_watch_result;
 static bool s_watch_taken;
 /* An OFF the caller did not wait for: the worker ends the waiting itself. */
 static bool s_watch_detached;
+static uint32_t s_retune_hz; /* detached OFF followed by a restart */
+/* Where a WATCH start or stop spent its time, for the worker's slow-request
+   line: the screen waits on a start, and RECORD and SEND on a stop. */
+static int64_t s_took_stream_us, s_took_lease_us;
 static bool rec_watch_enable_owned(bool on);
 static volatile bool s_scan_busy;
 static rec_source_t s_scan_source;
@@ -186,7 +206,7 @@ static uint32_t source_received[REC_SOURCE_COUNT],source_dropped[REC_SOURCE_COUN
 static const char *DIR="/sdcard/subghz";
 #define REC_WATCH_STACK_WORDS (6144 / sizeof(StackType_t))
 #define WORKER_PRIORITY 1
-#define ARCHIVE_IO_PRIORITY 5
+#define ARCHIVE_IO_PRIORITY 3
 static EXT_RAM_BSS_ATTR StackType_t s_worker_stack[REC_WATCH_STACK_WORDS];
 static StaticTask_t s_worker_tcb;
 
@@ -330,8 +350,11 @@ static void consume_capture(capture_t *cap, capture_flow_t *flow)
 }
 /* Called between sector operations; bounded by the existing two-buffer pool.
    The checkpoint image is frozen in PSRAM, so live observations stay writable. */
+static void serve_watch_request(void);
+static const char *volatile s_worker_doing = "starting";   /* for the busy log */
 static void pump_capture(void *context)
 {
+    if(s_worker_doing && !strcmp(s_worker_doing,"checkpoint"))serve_watch_request();
     capture_t *cap=NULL;
     if(xQueueReceive(s_pending,&cap,0)==pdTRUE)
         consume_capture(cap,(capture_flow_t *)context);
@@ -480,6 +503,112 @@ static void air_heard(const capture_t *cap)
 
 #include "rec_lr_iq_runtime.inc"
 
+/* Keep the preview, its callback and both ends of its foreground lease
+   here. The screen can be unloaded while the LR2021 is still restoring
+   the radio (about 107 ms). Only the worker touches the session. */
+static uint32_t s_raw_want, s_raw_live;
+static bool s_raw_lease;
+static int64_t s_raw_retry;
+
+bool rec_watch_raw_monitor(uint32_t hz)
+{
+    portENTER_CRITICAL(&s_lock);
+    const bool changed=s_raw_want!=hz;
+    s_raw_want=hz;
+    const bool live=hz && s_raw_live==hz;
+    portEXIT_CRITICAL(&s_lock);
+    if(changed)worker_wake();
+    return live;
+}
+static void raw_level(void *ctx,const uint8_t *data,size_t bytes,bool spare)
+{
+    (void)ctx;(void)spare;
+    if(!data){rec_scope_reset();return;}
+    rec_scope_set_dbm(false);
+    rec_scope_iq16(data,bytes,8);
+}
+static void raw_drop(void)
+{
+    if(!s_raw_lease)return;
+    portENTER_CRITICAL(&s_lock);
+    const bool live=s_raw_live!=0;
+    s_raw_live=0;
+    portEXIT_CRITICAL(&s_lock);
+    if(live)lr_wf_stop_if(raw_level,NULL);
+    ls_mesh_radio_hold(false);
+    s_raw_lease=false;
+}
+static void raw_service(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    const bool busy=s_status.enabled || s_watch_waiting || s_iq_busy || s_scan_busy ||
+        s_learn_busy || s_replay_busy || s_replay_id || s_replay_path[0];
+    const uint32_t hz=busy?0:s_raw_want;
+    portEXIT_CRITICAL(&s_lock);
+    if(!hz){raw_drop();s_raw_retry=0;return;}
+    if(s_raw_live && s_raw_live!=hz)raw_drop();
+    if(s_raw_live) {
+        lr_wf_stats status;
+        lr_wf_get_stats(&status);
+        if(!status.done)return;
+        raw_drop();
+        s_raw_retry=esp_timer_get_time()+1000000;
+        return;
+    }
+    if(esp_timer_get_time()<s_raw_retry || !ls_lora_rx_range_ok(ls_lora_caps(),hz,hz))return;
+    s_raw_lease=true;
+    if(!ls_mesh_radio_hold(true))return;
+    rec_scope_reset();
+    if(lr_wf_start_consumer(hz,raw_level,NULL)==ESP_OK) {
+        portENTER_CRITICAL(&s_lock);s_raw_live=hz;portEXIT_CRITICAL(&s_lock);
+    } else {
+        raw_drop();
+        s_raw_retry=esp_timer_get_time()+1000000;
+    }
+}
+
+/* A WATCH start or stop the screen is waiting on. Answered from the loop and
+   from inside an archive checkpoint (pump_capture): a checkpoint on a busy
+   card outlasted the screen's 1.5 s wait, which froze READ for the whole
+   wait and then said "Radio busy". Starting or stopping a receive session
+   touches no file, so it can run between the checkpoint's writes. */
+static void serve_watch_request(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool watch_pending=s_watch_pending,watch_on=s_watch_on;
+    if(watch_pending)s_watch_taken=true;
+    portEXIT_CRITICAL(&s_lock);
+    if(watch_pending) {
+        raw_drop();
+        s_took_stream_us=s_took_lease_us=0;
+        const int64_t w0=esp_timer_get_time();
+        bool ok=rec_watch_enable_owned(watch_on);
+        const int64_t w_ms=(esp_timer_get_time()-w0)/1000;
+        if(w_ms>=100)
+            ESP_LOGW("subghz_io","WATCH %s took %lld ms (stream %lld, lease %lld)",watch_on?"start":"stop",
+                     (long long)w_ms,(long long)(s_took_stream_us/1000),(long long)(s_took_lease_us/1000));
+        /* No checkpoint between the OFF and ON. On a busy card that
+           gap was longer than the caller's entire 1.5 s deadline. */
+        portENTER_CRITICAL(&s_lock);
+        const uint32_t tune=s_retune_hz;
+        if(tune && ok) {
+            portEXIT_CRITICAL(&s_lock);
+            ok=rec_set_freq(tune) && rec_watch_enable_owned(true);
+            portENTER_CRITICAL(&s_lock);
+            if(!s_retune_hz && ok) {
+                /* STOP or a page exit raced the restart. Keep admission
+                   closed until this worker has released the lease. */
+                portEXIT_CRITICAL(&s_lock);
+                ok=rec_watch_enable_owned(false);
+                portENTER_CRITICAL(&s_lock);
+            }
+        }
+        s_retune_hz=0;
+        s_watch_result=ok;s_watch_pending=false;s_watch_taken=false;
+        if(s_watch_detached){s_watch_detached=false;s_watch_waiting=false;}
+        portEXIT_CRITICAL(&s_lock);
+    }
+}
 static void worker(void *arg)
 {
     (void)arg;
@@ -488,7 +617,10 @@ static void worker(void *arg)
        after boot other tasks are reading the card, and FAT hands its lock
        to the highest waiter: at priority 1 the restore took 64-72 s on the
        T-Display-P4, a second a read, and WATCH could not start until it
-       was done. At 5 it takes about 4 s. It blocks on the card nearly all
+       was done. Stay above carto-idle (1) but below ls_tui (4). At 5 a
+       card read bypassed sd_txn, inherited 23 from SDIO and passed it
+       to carto-idle through FAT, preempting a whole screen paint.
+       It blocks on the card nearly all
        of that time; its own work (copy and CRC) is about 60 ms, and it
        gives the core up for a tick between reads (rec_watch_store.c). Only
        the restore: checkpoints stay at the worker's priority. */
@@ -507,25 +639,27 @@ static void worker(void *arg)
     capture_flow_t flow={0};
     bool was_enabled=false;
     for(;;) {
-        portENTER_CRITICAL(&s_lock);
-        bool watch_pending=s_watch_pending,watch_on=s_watch_on;
-        if(watch_pending)s_watch_taken=true;
-        portEXIT_CRITICAL(&s_lock);
-        if(watch_pending) {
-            bool ok=rec_watch_enable_owned(watch_on);
-            portENTER_CRITICAL(&s_lock);
-            s_watch_result=ok;s_watch_pending=false;s_watch_taken=false;
-            if(s_watch_detached){s_watch_detached=false;s_watch_waiting=false;}
-            portEXIT_CRITICAL(&s_lock);
-        }
+        serve_watch_request();
         sync_cc_watch();
         watch_lend();
+        raw_service();
         capture_t *cap=NULL;
-        if(xQueueReceive(s_pending,&cap,pdMS_TO_TICKS(100))==pdTRUE) {
-            consume_capture(cap,&flow);
+        bool got;
+        if(s_wake) {
+            got=xQueueReceive(s_pending,&cap,0)==pdTRUE;
+            if(!got) {
+                (void)xSemaphoreTake(s_wake,pdMS_TO_TICKS(100));
+                got=xQueueReceive(s_pending,&cap,0)==pdTRUE;
+            }
+        } else {
+            /* Not started (the host tests drive the worker by hand): the
+               capture queue's own wait, which is where they take turns. */
+            got=xQueueReceive(s_pending,&cap,pdMS_TO_TICKS(100))==pdTRUE;
         }
+        if(got)consume_capture(cap,&flow);
         portENTER_CRITICAL(&s_lock);
-        bool iq_pending=s_iq_pending;s_iq_pending=false;
+        bool iq_pending=s_iq_pending && !s_watch_pending;
+        if(iq_pending)s_iq_pending=false;
         uint32_t iq_hz=s_iq_hz;
         uint32_t pin=s_pin_id;bool value=s_pin_value;s_pin_id=0;
         uint32_t export_id=s_export_id;s_export_id=0;
@@ -540,6 +674,7 @@ static void worker(void *arg)
         uint32_t learn_secs=s_learn_secs,learn_hz=s_learn_hz;s_learn_secs=0;
         bool enabled=s_status.enabled;
         portEXIT_CRITICAL(&s_lock);
+        if(iq_pending || learn_secs || scan_min || replay_id || replay_path[0])raw_drop();
         if(iq_pending) {
             char result[sizeof(s_iq_result)];
             if(s_iq_mode)iq_diagnostic(result,sizeof(result));
@@ -607,7 +742,7 @@ static void worker(void *arg)
         uint64_t now=(uint64_t)esp_timer_get_time()/1000;
         /* Starting after a long idle must not spend the first received burst
            writing the previous archive while the two capture buffers fill. */
-        if(enabled && !was_enabled)checkpoint=now;
+        if(enabled!=was_enabled)checkpoint=now;
         was_enabled=enabled;
         if(s_catalog->sequence!=saved && now-checkpoint >= (enabled?30000:3000)) {
             checkpoint=now;
@@ -620,7 +755,9 @@ static void worker(void *arg)
                    work every 30 s, and at ARCHIVE_IO_PRIORITY it kept core 0
                    busy enough that its idle task missed the 5 s watchdog
                    (68 times in an hour of WATCH on the LR2021). */
+                s_worker_doing="checkpoint";
                 ok=rec_watch_store_pumped(DIR,s_checkpoint,free_bytes,pump_capture,&flow);
+                s_worker_doing="jobs";
             }
             if(ok)saved=s_checkpoint->sequence;
             portENTER_CRITICAL(&s_lock);
@@ -654,6 +791,7 @@ bool rec_watch_start(void)
     }
     s_catalog=heap_caps_calloc(1,sizeof(*s_catalog),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     s_pulse_lock=xSemaphoreCreateMutexStatic(&s_pulse_lock_storage);
+    if(!s_wake)s_wake=xSemaphoreCreateBinaryStatic(&s_wake_storage);
     s_checkpoint=heap_caps_malloc(sizeof(*s_checkpoint),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     capture_t *pool=heap_caps_calloc(2,sizeof(*pool),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     s_free=xQueueCreate(2,sizeof(capture_t*));s_pending=xQueueCreate(2,sizeof(capture_t*));
@@ -795,8 +933,10 @@ static volatile bool s_watch_front, s_watch_fg;
 void rec_watch_screen_front(bool on){ s_watch_front=on; }
 static void watch_lease_drop(void)
 {
+    const int64_t t0=esp_timer_get_time();
     if(s_watch_fg){ls_mesh_radio_hold(false);s_watch_fg=false;}
     else ls_mesh_radio_hold_bg(false);
+    s_took_lease_us+=esp_timer_get_time()-t0;
 }
 /* Why the chip could not be had, in words the screen can show. */
 static void watch_lease_refused(void)
@@ -807,7 +947,7 @@ static void watch_lease_refused(void)
         snprintf(s_fsk_error,sizeof(s_fsk_error),"%s busy: %s - try START again",ls_lora_chip_name(),
                  ls_mesh_running()?"MeshCore is sending":"another app has it");
 }
-static bool watch_lease_take(void)
+static bool watch_lease_wait(void)
 {
     const bool front=s_watch_front;
     /* MeshCore can be part way through a send; three seconds covers its
@@ -829,6 +969,13 @@ static bool watch_lease_take(void)
     }
     watch_lease_refused();
     return false;
+}
+static bool watch_lease_take(void)
+{
+    const int64_t t0=esp_timer_get_time();
+    const bool held=watch_lease_wait();
+    s_took_lease_us+=esp_timer_get_time()-t0;
+    return held;
 }
 
 ls_fsk_cfg_t rec_watch_fsk_config(const rec_fsk_mod_t *mod,uint32_t hz,uint32_t bw_hz)
@@ -893,10 +1040,12 @@ static bool fsk_session(bool on)
     }
     if(!s_fsk_run)return true;
     s_fsk_run=false;
+    const int64_t t0=esp_timer_get_time();
     /* Let the poller see the flag and leave before the radio moves under it. */
     while(!s_fsk_exited || eTaskGetState(s_fsk_task)!=eSuspended)vTaskDelay(pdMS_TO_TICKS(1));
     vTaskDelete(s_fsk_task);s_fsk_task=NULL;
     ls_lora_fsk_end();
+    s_took_stream_us+=esp_timer_get_time()-t0;
     watch_lease_drop();
     return true;
 }
@@ -975,7 +1124,9 @@ static bool lr_ook_session(bool on)
         return true;
     }
     if(!s_lr_run)return true;
+    const int64_t t0=esp_timer_get_time();
     lr_wf_stop();
+    s_took_stream_us+=esp_timer_get_time()-t0;
     s_lr_run=false;
     watch_lease_drop();
     return true;
@@ -1280,7 +1431,9 @@ static bool lr_fsk_iq_session(bool on)
         return true;
     }
     if(!s_lrf_run)return true;
+    const int64_t t0=esp_timer_get_time();
     lr_wf_stop();
+    s_took_stream_us+=esp_timer_get_time()-t0;
     s_lrf_run=false;
     watch_lease_drop();
     return true;
@@ -1306,6 +1459,7 @@ bool rec_watch_lent(void){ return s_watch_lent; }
    other app for up to three minutes. WATCH carries on, lending the chip. */
 void rec_watch_screen_left(void)
 {
+    rec_watch_raw_monitor(0);
     s_watch_front=false;
     portENTER_CRITICAL(&s_lock);
     const bool sweep=s_scan_busy || s_scan_min || s_learn_busy || s_learn_secs;
@@ -1387,10 +1541,12 @@ bool rec_watch_enable(bool on)
         return rec_watch_enable_owned(on);
     portENTER_CRITICAL(&s_lock);
     const bool stopping=s_watch_waiting && s_watch_detached;
+    if(stopping && !on)s_retune_hz=0;
     bool ok=s_status.ready && !s_watch_waiting &&
         (!on || (!s_scan_busy && !s_learn_busy && !s_iq_busy && !s_replay_busy && !s_replay_id && !s_replay_path[0]));
     if(ok){s_watch_on=on;s_watch_waiting=true;s_watch_pending=true;}
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     if(!ok) {
         if(stopping && !on) {
             /* A STOP from the READ key is already taking the radio down. An
@@ -1423,6 +1579,8 @@ bool rec_watch_enable(bool on)
             else s_status.enabled=false;
             s_watch_waiting=false;
             portEXIT_CRITICAL(&s_lock);
+            ESP_LOGW("subghz_io","WATCH %s not taken in 1.5 s: worker in %s",on?"start":"stop",
+                     s_worker_doing?s_worker_doing:"?");
             if(on)LS_SNPUTS(t_rec_watch_runtime_radio_busy_try_again, s_fsk_error, sizeof(s_fsk_error), "Radio busy - try again");
             return !on;
         }
@@ -1447,6 +1605,7 @@ bool rec_watch_stop_nowait(void)
         return rec_watch_enable(false);
     portENTER_CRITICAL(&s_lock);
     if(s_watch_waiting && s_watch_detached && !s_watch_on) {   /* already stopping */
+        s_retune_hz=0;
         s_status.enabled=false;
         portEXIT_CRITICAL(&s_lock);
         return true;
@@ -1457,7 +1616,28 @@ bool rec_watch_stop_nowait(void)
         s_watch_detached=true;s_status.enabled=false;
     }
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok ? true : rec_watch_enable(false);
+}
+bool rec_watch_retune_nowait(uint32_t hz)
+{
+    if(!rec_watch_frequency_ok(REC_SOURCE_SX1262,false,ls_lora_caps(),hz))return false;
+    portENTER_CRITICAL(&s_lock);
+    const bool ok=s_source==REC_SOURCE_SX1262 && s_status.enabled && !s_watch_waiting;
+    if(ok) {
+        s_watch_on=false;s_watch_waiting=true;s_watch_pending=true;
+        s_watch_detached=true;s_status.enabled=false;s_retune_hz=hz;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
+    return ok;
+}
+bool rec_watch_stopping(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    const bool stopping=s_watch_waiting && s_watch_detached;
+    portEXIT_CRITICAL(&s_lock);
+    return stopping;
 }
 /* Synchronize a stopped hardware request before reporting or using WATCH state. */
 static void sync_cc_watch(void)
@@ -1547,6 +1727,7 @@ static void submit_mod(rec_source_t source,uint32_t hz,const int32_t *pulse,int 
     if(mod)cap->mod=*mod; else memset(&cap->mod,0,sizeof(cap->mod));
     memcpy(cap->pulse,pulse,(size_t)edges*sizeof(*pulse));
     xQueueSend(s_pending,&cap,0);
+    worker_wake();
 }
 void rec_watch_submit_mod(rec_source_t source,uint32_t hz,const int32_t *pulse,int edges,
                           int peak,int reason,const rec_fsk_mod_t *mod)
@@ -1583,6 +1764,7 @@ bool rec_watch_request_replay(uint32_t id,int dbm)
         snprintf(s_replay_result,sizeof(s_replay_result),"Replay queued");
         snprintf(s_status.export_status,sizeof(s_status.export_status),"Replay queued");}
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok;
 }
 
@@ -2051,13 +2233,31 @@ static void replay_ook(const char *what,uint32_t hz,const int32_t *edges,int n,
     else snprintf(result,len,"OOK send failed (%s)",esp_err_to_name(e));
 }
 
+typedef struct {
+    const char *path; subghz_file_t *f; int32_t *edges; int cap; char *line; size_t line_len; bool ok;
+} replay_load_t;
+
+static esp_err_t replay_load_job(void *ctx)
+{
+    replay_load_t *j=ctx;
+    j->ok=subghz_file_load(j->path,j->f,j->edges,j->cap,j->line,j->line_len);
+    return ESP_OK;
+}
+
+static bool replay_load(const char *path,subghz_file_t *f,int32_t *edges,int cap,char *line,size_t line_len)
+{
+    if(rec_path_on_card(path))return subghz_file_load(path,f,edges,cap,line,line_len);
+    replay_load_t j={path,f,edges,cap,line,line_len,false};
+    return ls_nvs_run(replay_load_job,&j,0)==ESP_OK && j.ok;
+}
+
 static void replay_file(const char *path,int dbm,char *result,size_t len)
 {
     replay_stage("Reading the file");
     static EXT_RAM_BSS_ATTR int32_t edges[LS_TX_UNLOCKED_BUILD?65536:REC_WATCH_EDGES];
     static EXT_RAM_BSS_ATTR char line[SUBGHZ_FILE_LINE_BYTES];
     static EXT_RAM_BSS_ATTR subghz_file_t f;
-    if (!subghz_file_load(path,&f,edges,sizeof(edges)/sizeof(edges[0]),line,sizeof(line))) {
+    if (!replay_load(path,&f,edges,sizeof(edges)/sizeof(edges[0]),line,sizeof(line))) {
         LS_SNPUTS(t_rec_watch_runtime_replay_not_a_readable, result,len,"Replay: not a readable .sub file");
         return;
     }
@@ -2106,6 +2306,7 @@ bool rec_watch_request_replay_file(const char *path,int dbm)
         s_status.enabled?"Stop WATCH before replay":s_scan_busy?"Stop SCAN before replay":
         s_learn_busy?"Stop LEARN before replay":"Wait for the current radio operation");
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok;
 }
 const char *rec_watch_last_result(void){ return s_status.export_status; }
@@ -2124,6 +2325,7 @@ bool rec_watch_request_scan(uint32_t min_hz,uint32_t max_hz,uint32_t seconds,
     if(ok){s_scan_stop_req=false;s_catch_armed=false;s_scan_busy=true;
         s_scan_source=s_source;s_scan_min=min_hz;s_scan_max=max_hz;s_scan_secs=seconds;s_scan_bins=bins;}
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok;
 }
 bool rec_watch_scan_busy(void){ return s_scan_busy; }
@@ -2359,6 +2561,7 @@ bool rec_watch_request_learn(uint32_t seconds)
     if(ok){s_scan_stop_req=false;s_catch_armed=false;s_learn_busy=true;s_learn_rewatch=false;
         s_learn_secs=seconds;s_learn_hz=rec_get_freq();}
     portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
     return ok;
 }
 bool rec_watch_learn_busy(void){ return s_learn_busy; }
@@ -2693,7 +2896,9 @@ bool rec_watch_request_pin(uint32_t id,bool pin)
     portENTER_CRITICAL(&s_lock);
     bool ok=id && !s_pin_id && s_status.ready;
     if(ok){s_pin_id=id;s_pin_value=pin;}
-    portEXIT_CRITICAL(&s_lock);return ok;
+    portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
+    return ok;
 }
 bool rec_watch_alert_target(const char *peer)
 {
@@ -2719,7 +2924,9 @@ bool rec_watch_request_named_export(uint32_t id,const char *name)
         snprintf(s_export_name,sizeof(s_export_name),"%s",name?name:"");
         LS_SNPUTS(t_rec_watch_runtime_export_queued_saving_selected, s_status.export_status, sizeof(s_status.export_status), "Export queued; saving selected pattern");
     }
-    portEXIT_CRITICAL(&s_lock);return ok;
+    portEXIT_CRITICAL(&s_lock);
+    if(ok)worker_wake();
+    return ok;
 }
 
 bool rec_watch_request_export(uint32_t id)

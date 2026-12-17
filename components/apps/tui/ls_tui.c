@@ -2119,25 +2119,46 @@ static char printable(int16_t ch)
     return '?';
 }
 
-LS_COLD void ls_tui_dump(void)
-{
-    if (!s_back) { printf("tui: no grid\n"); return; }
+struct ls_tui_shot {
+    int cols, rows;
+    const char *font;
+    bool landscape;
+    tui_cell cells[];
+};
 
-    LS_PRINTF(t_ls_tui_tui_dx_d_cells, "tui: %dx%d cells, %s, %s\n", s_cols, s_rows,
-           s_font ? s_font->name : "?",
-           s_landscape ? "landscape" : "portrait");
+LS_COLD ls_tui_shot_t *ls_tui_shot_copy(void)
+{
+    if (!s_back) return NULL;
+    const size_t bytes = (size_t)s_cols * s_rows * sizeof(tui_cell);
+    ls_tui_shot_t *shot = heap_caps_malloc(sizeof(*shot) + bytes, MALLOC_CAP_SPIRAM);
+    if (shot) {
+        shot->cols = s_cols;
+        shot->rows = s_rows;
+        shot->font = s_font ? s_font->name : "?";
+        shot->landscape = s_landscape;
+        memcpy(shot->cells, s_back, bytes);
+    }
+    return shot;
+}
+
+static LS_COLD void dump_grid(const tui_cell *cells, int cols, int rows, const char *font, bool landscape)
+{
+    if (!cells) { printf("tui: no grid\n"); return; }
+
+    LS_PRINTF(t_ls_tui_tui_dx_d_cells, "tui: %dx%d cells, %s, %s\n", cols, rows,
+           font, landscape ? "landscape" : "portrait");
 
     /* A column ruler every ten, so a cell named by the touch diagnostics can
        be found here without counting across. */
     printf("     ");
-    for (int x = 0; x < s_cols; x++)
+    for (int x = 0; x < cols; x++)
         putchar(x % 10 ? ' ' : (char)('0' + (x / 10) % 10));
     putchar('\n');
 
-    for (int y = 0; y < s_rows; y++) {
+    for (int y = 0; y < rows; y++) {
         printf("%3d  ", y);
-        for (int x = 0; x < s_cols; x++) {
-            const int16_t ch = s_back[(size_t)y * s_cols + x].ch;
+        for (int x = 0; x < cols; x++) {
+            const int16_t ch = cells[(size_t)y * cols + x].ch;
             /* A Cyrillic letter as the UTF-8 it is, two bytes, one column. */
             const uint32_t cp = tui_cyr_slot_codepoint(tui_cyr_slot(ch));
             if (cp) { putchar(0xC0 | (int)(cp >> 6)); putchar(0x80 | (int)(cp & 0x3F)); }
@@ -2145,6 +2166,16 @@ LS_COLD void ls_tui_dump(void)
         }
         putchar('\n');
     }
+}
+
+LS_COLD void ls_tui_dump(void)
+{
+    dump_grid(s_back, s_cols, s_rows, s_font ? s_font->name : "?", s_landscape);
+}
+
+LS_COLD void ls_tui_shot_print(const ls_tui_shot_t *shot)
+{
+    dump_grid(shot->cells, shot->cols, shot->rows, shot->font, shot->landscape);
 }
 
 uint32_t ls_tui_max_cost_take(void)

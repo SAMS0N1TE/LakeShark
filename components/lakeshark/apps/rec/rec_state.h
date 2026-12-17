@@ -182,6 +182,9 @@ void rec_arm(void);
 void rec_arm_request(void);
 void rec_arm_capture_card(void);
 void rec_disarm(void);
+/* RECORD's arm dropped, WATCH left alone: for a caller that has already
+   queued WATCH's stop with rec_watch_stop_nowait and must not wait on it. */
+void rec_disarm_only(void);
 
 /**/
 uint32_t rec_bytes_sec(void);

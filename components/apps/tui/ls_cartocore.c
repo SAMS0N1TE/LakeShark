@@ -1890,8 +1890,13 @@ void ls_cartocore_register_command(void)
     if (view_lock) return; /* console-start retries must not leak a mutex */
     view_lock=xSemaphoreCreateMutex();
     if (!view_lock) { LS_PUTS(t_ls_cartocore_carto_view_mutex_unavailable, "carto: view mutex unavailable"); return; }
-    command_lock=xSemaphoreCreateMutex();
+    /* cells_service holds this across a whole catalog pass. A card or
+       filesystem mutex can lend carto-idle a higher priority; FreeRTOS
+       keeps it until the last mutex is released. Serialize commands
+       without keeping that boost across all the lookups in a pass. */
+    command_lock=xSemaphoreCreateBinary();
     if (!command_lock) { vSemaphoreDelete(view_lock); view_lock=NULL; LS_PUTS(t_ls_cartocore_carto_command_mutex_unavailable, "carto: command mutex unavailable"); return; }
+    xSemaphoreGive(command_lock);
     file_lock=xSemaphoreCreateMutex();
     if(!file_lock) { vSemaphoreDelete(command_lock); command_lock=NULL; vSemaphoreDelete(view_lock); view_lock=NULL; return; }
     TaskHandle_t idle=NULL;

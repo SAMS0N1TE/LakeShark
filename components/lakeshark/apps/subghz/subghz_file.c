@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include "ls_textpack.h"
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#include "ls_nvs_safe.h"
+#endif
 
 bool subghz_file_save(const char *path,const subghz_file_t *f,const int32_t *edges,int count,const char *preset_lines)
 {
@@ -321,6 +325,15 @@ bool subghz_file_load(const char *path, subghz_file_t *f, int32_t *edges,
 {
     subghz_file_begin(f);
     if (!path || !f || !line || line_len < 16) return false;
+#ifdef ESP_PLATFORM
+    /* Off the card is internal flash (SPIFFS), and reading it from a PSRAM
+       stack asserts in IDF. Refuse with a log line rather than panic; callers
+       that read SPIFFS run this on a DRAM stack (ls_nvs_run). */
+    if (strncmp(path, "/sdcard/", 8) && !ls_nvs_stack_is_flash_safe()) {
+        ESP_LOGE("subghz_file", "refused %s: internal flash from a PSRAM stack", path);
+        return false;
+    }
+#endif
     FILE *fp = fopen(path, "r");
     if (!fp) return false;
     while (fgets(line, (int)line_len, fp)) {

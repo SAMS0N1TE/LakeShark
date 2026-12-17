@@ -458,6 +458,17 @@ static void grants(void) {
     CHECK(f && fgets(line, sizeof(line), f) && !strcmp(line, "spectre\t1.0\t4000\t2\n"));
     fclose(f);
     remove(path);
+    /* OPEN ANYWAY on an unsigned file is kept the same way, for that file only. */
+    CHECK(!ls_lap_grant_has(&a, LS_LAP_GRANT_UNSIGNED));
+    CHECK(ls_lap_grant_known("spectre") && !ls_lap_grant_known("other") && !ls_lap_grant_known(NULL));
+    ls_lap_grant_set(&a, LS_LAP_GRANT_UNSIGNED);
+    CHECK(ls_lap_grant_has(&a, LS_LAP_GRANT_UNSIGNED) && ls_lap_grant_has(&a, LAP_CAP_RADIO_RX));
+    CHECK(!ls_lap_grant_has(&b, LS_LAP_GRANT_UNSIGNED));                /* another file */
+    CHECK(ls_lap_grants_save(path));
+    f = fopen(path, "r");
+    CHECK(f && fgets(line, sizeof(line), f) && !strcmp(line, "spectre\t1.0\t4000\t130\n"));
+    fclose(f);
+    remove(path);
 }
 
 int main(int argc, char **argv) {

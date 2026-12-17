@@ -21,7 +21,6 @@
 #include "../../ls_waterfall.h"
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
-#include "lr_wf_session.h"
 #endif
 #include "../../ls_wf_source.h"
 #include "../../ls_tui_touch.h"
@@ -51,6 +50,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
+#include "ls_flash_task.h"
 #endif
 #include "../../ls_keyboard.h"
 #include "ls_textpack.h"
@@ -249,6 +249,7 @@ static uint32_t rec_caps0;     /* REC's capture count when it was armed     */
 /* LISTEN HERE asked while a sweep held the radio: the frequency it is
    handing READ, until the sweep lets go. */
 static uint32_t listen_pending;
+static uint32_t retune_pending;
 /* The frequency changed under READ - a hand-off from BAND - so the figures
    spin to it and stay lit for a moment, the way FM's dial does on a retune. */
 static ls_fresh_t handoff;
@@ -309,7 +310,7 @@ static void state_banner(tui_surface *sf, tui_rect r,
     const bool sending = tx_busy();
     const bool learning = rec_watch_learn_busy();
     const bool recording = rec_mine;
-    const bool tuning = listen_pending != 0;
+    const bool tuning = listen_pending || retune_pending;
     /* A sweep has the radio while READ is off: it said STOPPED under a
        SCAN button reading STOP. */
     const bool sweeping = rec_watch_scan_busy();
@@ -454,7 +455,7 @@ static void state_banner(tui_surface *sf, tui_rect r,
         return;
     }
     if (tuning) {
-        snprintf(line, sizeof(line), "Handing %.4f MHz to READ", listen_pending / 1e6);
+        snprintf(line, sizeof(line), "Handing %.4f MHz to READ", (retune_pending?retune_pending:listen_pending) / 1e6);
         tui_put_str(sf, r, r.x + 1, r.y + 1, line,
                     ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
         return;
@@ -523,6 +524,14 @@ static bool source_takes_the_mesh(void)
 /* The four a remote is nearly always on, first; then the two VHF ones. */
 static const double bands[]={315.000,433.920,868.350,915.000,152.600,154.785};
 static bool watch_set(bool on);
+static bool retune_watch(uint32_t hz)
+{
+    if(!rec_watch_retune_nowait(hz))return false;
+    rec_disarm_only();
+    retune_pending=hz;
+    watch_mine=true;
+    return true;
+}
 static void tune(double mhz)
 {
     raw_monitor_stop();
@@ -533,9 +542,14 @@ static void tune(double mhz)
     /* A new frequency while listening is not a reason to refuse: the
        receiver is stopped, retuned and started again, as a Flipper does. */
     const bool was=rec_watch_enabled();
+    const uint32_t hz=(uint32_t)(mhz*1e6+.5);
+    if(was && rec_watch_source()==REC_SOURCE_SX1262) {
+        if(!retune_watch(hz))snprintf(feedback,sizeof(feedback),"Receiver busy or frequency outside range");
+        return;
+    }
     if(was && !watch_set(false)) {snprintf(feedback,sizeof(feedback),"Could not stop the receiver to retune");return;}
-    rec_disarm();
-    if(!rec_set_freq((uint32_t)(mhz*1e6+.5)))
+    rec_disarm_only();
+    if(!rec_set_freq(hz))
         LS_SNPUTS(t_scr_subghz_frequency_refused_by_selected, feedback, sizeof(feedback), "Frequency refused by selected receiver");
     else source_frequency[rec_watch_source()]=rec_get_freq();
     if(was && !watch_set(true))snprintf(feedback,sizeof(feedback),"Tuned; the receiver would not restart");
@@ -764,6 +778,12 @@ static int tx_pend_dbm;
 static int64_t tx_pend_until;
 static bool tx_paused_watch, tx_waiting;
 static bool watch_set(bool on);
+/* WATCH off for a SEND or a SCAN, without waiting on the radio. On the SX1262
+   the worker takes the receiver down behind this; SEND and SCAN wait for it
+   in the frame tick (tx_pump, scan_next), so the screen keeps drawing. A
+   synchronous stop held the UI for up to 1.5 s, longer while the worker was
+   still storing what it had just heard. */
+static bool watch_release(void);
 
 static int tx_dbm(uint8_t source)
 {
@@ -851,14 +871,15 @@ static bool tx_take_radio(void)
         air_tx_press = rec_watch_air(true, &was) ? was.seq : 0;
     }
     if (rec_watch_enabled()) {
-        if (!watch_set(false)) {
+        if (!watch_release()) {
             snprintf(tx_result,sizeof(tx_result),"Could not pause WATCH to send");
             snprintf(feedback,sizeof(feedback),"%s",tx_result);
             return false;
         }
         tx_paused_watch = true;
     }
-    tx_pend_until = esp_timer_get_time() + 3000000;
+    /* Long enough for the worker to finish storing a capture and let go. */
+    tx_pend_until = esp_timer_get_time() + 6000000;
     return true;
 }
 static void tx_capture(const rec_watch_event_t *e)
@@ -1751,6 +1772,11 @@ static void listen_here(uint32_t hz)
         source_frequency[rec_watch_source()] = hz;
         listen_pending = hz;
         scan_stop_asked = true;
+    } else if (rec_watch_enabled() && rec_get_freq()!=hz && rec_watch_source()==REC_SOURCE_SX1262) {
+        if(!retune_watch(hz)) {
+            snprintf(feedback,sizeof(feedback),"Receiver busy or frequency outside range");
+            return;
+        }
     } else {
         if (rec_watch_enabled() && rec_get_freq() != hz && !watch_set(false)) {
             LS_SNPUTS(t_scr_subghz_stop_watch_before_retuning, feedback, sizeof(feedback), "Stop WATCH before retuning");
@@ -1957,6 +1983,9 @@ static void scan_limits(int index,uint32_t *min,uint32_t *max)
     }
     *min=lo;*max=hi;
 }
+/* WATCH was let go for this sweep: it comes back if the sweep is refused. */
+static bool scan_took_watch;
+static int64_t scan_wait_until;
 static void scan_start(int index)
 {
     iq_view_stop();
@@ -1967,7 +1996,27 @@ static void scan_start(int index)
         snprintf(feedback,sizeof(feedback),"Changing to %s...",SCAN_AT[index].name);
         return;
     }
+    if(rec_watch_enabled()) {
+        if(!watch_release()) {snprintf(feedback,sizeof(feedback),"Could not stop WATCH to scan");return;}
+        scan_took_watch=true;
+        scan_wait_until=esp_timer_get_time()+6000000;
+    }
+    if(rec_watch_stopping()) {
+        /* The frame tick starts the sweep once the receiver is down. */
+        if(!scan_wait_until)scan_wait_until=esp_timer_get_time()+6000000;
+        if(esp_timer_get_time()<scan_wait_until) {
+            scan_next=index;
+            snprintf(feedback,sizeof(feedback),"Stopping WATCH...");
+            return;
+        }
+        scan_next=-1;scan_wait_until=0;
+        snprintf(feedback,sizeof(feedback),"Radio busy - press SCAN again");
+        if(scan_took_watch && !rec_watch_enabled())watch_set(true);
+        scan_took_watch=false;
+        return;
+    }
     scan_next=-1;
+    scan_wait_until=0;
     iq_live=false;
     if(analyzer_band!=index){analyzer_band=index;expert_save();}
     uint32_t lo,hi;
@@ -1981,8 +2030,8 @@ static void scan_start(int index)
     /* The sweep and WATCH want the same radio, and CATCH the LoRa chip as
        well, so picking a band lets go of whichever was running - the band
        was the answer to "stop it?". */
-    const bool was_watching=rec_watch_enabled();
-    if(was_watching)watch_set(false);
+    const bool was_watching=scan_took_watch;
+    scan_took_watch=false;
     if(band_catch || ls_catch_running()){ls_catch_stop();}
     band_catch=false;
     /* WATCH is the usual reason and the only one the operator can act on,
@@ -2318,7 +2367,7 @@ static bool iq_can(void);
 static void go_read(void)
 {
     go(PG_READ);
-    if (rec_watch_enabled() || listen_pending) subghz_card_arm(&card,s.received);
+    if (rec_watch_enabled() || listen_pending || retune_pending) subghz_card_arm(&card,s.received);
 }
 static void scan_result_list(void) { go(PG_BAND);sweep_hits=true; }
 static bool on_band(void) { return page == PG_BAND; }
@@ -2584,6 +2633,21 @@ static void saved_scan_task(void *arg)
     atomic_store(&saved_next_state,1);
     vTaskDeleteWithCaps(NULL);
 }
+/* Captures live on the card, or on internal flash (SPIFFS) when the board
+   has no card. Reading internal flash turns the flash cache off, and IDF
+   then asserts unless the running stack is in DRAM: a PSRAM stack here
+   panicked every board without a card as SUB-GHZ opened. Card-only work
+   keeps its stack in PSRAM; anything else takes a DRAM one. */
+static bool sg_on_card(const char *path)
+{
+    return path && !strncmp(path,"/sdcard/",8);
+}
+static BaseType_t sg_file_task(TaskFunction_t fn,const char *name,bool card)
+{
+    if(card)return xTaskCreatePinnedToCoreWithCaps(fn,name,6144,NULL,2,NULL,tskNO_AFFINITY,
+                                                   MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    return ls_flash_task_create(fn,name,6144,NULL,2,NULL,tskNO_AFFINITY);
+}
 #endif
 static void saved_refresh(void)
 {
@@ -2594,8 +2658,7 @@ static void saved_refresh(void)
     saved_next_kn=saved_files;
     memcpy(saved_next_known,saved_file,(size_t)saved_files*sizeof(saved_file[0]));
     atomic_store(&saved_next_state,-1);
-    if(xTaskCreatePinnedToCoreWithCaps(saved_scan_task,"sg_files",6144,NULL,2,NULL,tskNO_AFFINITY,
-                                       MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS)return;
+    if(sg_file_task(saved_scan_task,"sg_files",sg_on_card(rec_dir()))==pdPASS)return;
     atomic_store(&saved_next_state,0);
 #endif
     saved_reload();   /* the host, or no memory for the task: as before */
@@ -2798,8 +2861,7 @@ static void file_show(const char *path,sg_page_t from)
     snprintf(file_load_path,sizeof(file_load_path),"%s",path);
     file_load_page=page;file_load_from=from;
     atomic_store(&file_load_state,-1);
-    if (xTaskCreatePinnedToCoreWithCaps(file_load_task,"sg_card",6144,NULL,2,NULL,
-            tskNO_AFFINITY,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)==pdPASS) {
+    if (sg_file_task(file_load_task,"sg_card",sg_on_card(file_load_path))==pdPASS) {
         snprintf(feedback,sizeof(feedback),"Opening capture...");
         return;
     }
@@ -2955,11 +3017,20 @@ static void tx_here(void)
         break;
     }
 }
+static bool watch_release(void)
+{
+    if(!rec_watch_stop_nowait())return false;
+    /* Not rec_disarm: it stops WATCH again and waits up to 1.5 s for the
+       stop just queued, which froze the screen on every STOP. */
+    rec_disarm_only();
+    watch_mine=false;
+    return true;
+}
 static bool watch_set(bool on)
 {
     if(!rec_watch_enable(on))return false;
     if(on && rec_watch_source()==REC_SOURCE_RTL){ls_tui_radio_want("REC");rec_arm_request();}
-    else if(!on)rec_disarm();
+    else if(!on)rec_disarm_only();
     watch_mine=on;
     return true;
 }
@@ -3124,12 +3195,28 @@ static void record_poll(const rec_hub_status_t *rx)
 
 static const ls_opt_ctx_t *subghz_options(void);
 
+/* Keys that change what is shown, not what the radio does. Every other key
+   lets go of the LIVE I/Q stream first; these used to as well, so a power
+   step or a notes toggle restarted the stream and the chart went blank for
+   a moment on each press. */
+static bool key_keeps_iq(char c)
+{
+    return c && strchr("+-iImoTHL", c);
+}
 static void action(char c)
 {
-    iq_view_stop();
+    if(!key_keeps_iq(c))iq_view_stop();
     if(page==PG_RAW)raw_monitor_stop();
     feedback[0]=0;
     feedback_undo=false;
+    if(retune_pending && c=='w') {
+        watch_release();retune_pending=0;card.waiting=false;
+        return;
+    }
+    if(retune_pending && c!='b') {
+        snprintf(feedback,sizeof(feedback),"Retuning - W stops it");
+        return;
+    }
     /* Say why, then stop. Every branch below also guards itself, so this is
        about telling the operator rather than about safety. */
     {
@@ -3151,7 +3238,7 @@ static void action(char c)
         bool on=!rec_watch_enabled();
         /* The key's STOP does not wait for the radio to come free. */
         if(!on && rec_watch_stop_nowait()) {
-            rec_disarm();watch_mine=false;tx_paused_watch=false;card.waiting=false;
+            rec_disarm_only();watch_mine=false;tx_paused_watch=false;card.waiting=false;
         } else if(!on) {
             const char *why=rec_watch_error();snprintf(feedback,sizeof(feedback),"%s",why && *why?why:"Could not stop - try again");
         } else if(watch_set(on)) {
@@ -3364,7 +3451,8 @@ static void read_stop(void)
 {
     if(learn_mine && rec_watch_learn_busy())rec_watch_scan_stop();
     learn_mine=false;learn_resume=false;learn_since=0;
-    if(watch_mine && rec_watch_enabled())watch_set(false);
+    if(retune_pending || (watch_mine && rec_watch_enabled()))watch_release();
+    retune_pending=0;
     watch_mine=false;tx_paused_watch=false;
     listen_pending=0;
 }
@@ -3385,7 +3473,7 @@ static void band_stop(void)
     iq_live=false;iq_view_stop();
     if(ls_catch_running())ls_catch_stop();
     band_catch=false;
-    scan_next=-1;zoom_next=0;
+    scan_next=-1;zoom_next=0;scan_took_watch=false;scan_wait_until=0;
     /* A sweep being handed to READ is already stopping, to a frequency. */
     if(scan_mine && rec_watch_scan_busy() && !listen_pending && !rec_watch_learn_busy())sweep_stop();
     scan_mine=false;
@@ -4246,23 +4334,9 @@ static int raw_first;   /* raw_sel is with the saved list */
 static ls_drag_scroll_t raw_drag;
 static bool raw_free;
 #ifdef ESP_PLATFORM
-static bool raw_lease,raw_monitor;
-static int64_t raw_retry;
-
-static void raw_level(void *ctx,const uint8_t *data,size_t bytes,bool spare)
-{
-    (void)ctx;(void)spare;
-    if(!data){rec_scope_reset();return;}
-    rec_scope_set_dbm(false);
-    rec_scope_iq16(data,bytes,8);
-}
-
 static void raw_monitor_stop(void)
 {
-    if(raw_monitor)lr_wf_stop_if(raw_level,NULL);
-    if(raw_lease)ls_mesh_radio_hold(false);
-    raw_monitor=raw_lease=false;
-    raw_retry=0;
+    rec_watch_raw_monitor(0);
 }
 
 static bool raw_monitor_live(void)
@@ -4273,24 +4347,7 @@ static bool raw_monitor_live(void)
         raw_monitor_stop();
         return false;
     }
-    if(raw_monitor) {
-        lr_wf_stats status;
-        lr_wf_get_stats(&status);
-        if(!status.done)return true;
-        raw_monitor_stop();
-        raw_retry=esp_timer_get_time()+1000000;
-        return false;
-    }
-    if(esp_timer_get_time()<raw_retry || !ls_lora_rx_range_ok(ls_lora_caps(),rec_get_freq(),rec_get_freq()))return false;
-    raw_lease=true;
-    if(!ls_mesh_radio_hold(true))return false;
-    rec_scope_reset();
-    if(lr_wf_start_consumer(rec_get_freq(),raw_level,NULL)==ESP_OK)raw_monitor=true;
-    else {
-        raw_monitor_stop();
-        raw_retry=esp_timer_get_time()+1000000;
-    }
-    return false;
+    return rec_watch_raw_monitor(rec_get_freq());
 }
 #else
 static void raw_monitor_stop(void) {}
@@ -5519,6 +5576,12 @@ static void draw(tui_surface *sf,tui_rect a)
 #endif
     if (page==PG_READ || page==PG_RAW || page==PG_RECORD) rec_watch_snapshot(&s);
     else rec_watch_snapshot_all(&s);
+    if(retune_pending && !rec_watch_stopping()) {
+        retune_pending=0;
+        source_frequency[rec_watch_source()]=rec_get_freq();
+        watch_mine=rec_watch_enabled();
+        if(!watch_mine)snprintf(feedback,sizeof(feedback),"Receiver stopped - W to retry");
+    }
     saved_poll();
     file_load_poll();
     static uint32_t scan_generation,learn_generation;
@@ -5582,7 +5645,8 @@ static void draw(tui_surface *sf,tui_rect a)
     /* A band, or a zoom, picked mid-sweep, now that the old sweep has let
        go - after the hand-off test above, which a new sweep's start would
        otherwise read as a sweep that stopped by itself. */
-    if(scan_next>=0 && !sweeping)scan_start(scan_next);
+    if(scan_next>=0 && !sweeping && (!rec_watch_stopping() || esp_timer_get_time()>=scan_wait_until))
+        scan_start(scan_next);
     else if(zoom_next && !sweeping)zoom_start(zoom_next);
     was_sweeping=sweeping;
     /* What was handed over this frame is in the banner this frame, not the

@@ -6,6 +6,8 @@
 #include "ls_gauge.h"
 #include "ls_wifi.h"
 #include "ls_fetch.h"
+#include "ls_sdcard.h"
+#include "esp_app_desc.h"
 #include <sys/stat.h>
 #include "ble_link.h"
 #include "ls_task_reap.h"
@@ -45,6 +47,10 @@ static bool s_force;
 static unsigned s_boots, s_before_activate;
 static esp_event_handler_instance_t s_event;
 static bool s_reconnected;
+/* An image already downloaded and checked, in PSRAM: the worker reads it
+   instead of a file and frees it. Boards without a card update this way. */
+static uint8_t *s_mem;
+static size_t s_mem_len;
 static int s_reconnect_error;
 
 static void report(void *ctx, const ls_c6_result_t *r)
@@ -177,11 +183,18 @@ static void worker(void *arg)
         snprintf(r.message, sizeof(r.message), e ? "C6 version unavailable; inspecting SD" : "C6 version read; inspecting SD");
         report(NULL, &r);
     }
-    FILE *file = fopen(s_path, "rb");
+    FILE *file = NULL;
+    long length = 0;
+    if (s_mem) {
+        data = s_mem; length = (long)s_mem_len;
+        s_mem = NULL; s_mem_len = 0;
+        goto have_image;
+    }
+    file = fopen(s_path, "rb");
     if (!file) { preflight_failure("Cannot open SD image"); goto done; }
     setvbuf(file, NULL, _IONBF, 0);
     if (fseek(file, 0, SEEK_END)) { preflight_failure("Cannot seek SD image"); goto done; }
-    long length = ftell(file);
+    length = ftell(file);
     if (length < 24 || length > LS_C6_SLOT_SIZE) {
         preflight_failure("Invalid size or image exceeds 0x1e0000 slot"); goto done;
     }
@@ -197,6 +210,7 @@ static void worker(void *arg)
     }
     if (fgetc(file) != EOF || ferror(file)) { preflight_failure("SD image changed/read failed"); goto done; }
     fclose(file); file = NULL;
+have_image:
     if (s_probe) {
         /* Read-only preflight shares the immutable SD snapshot and validator.
          * No stop/begin/write/end/activate callback is reachable here. */
@@ -241,11 +255,14 @@ done:
     ls_task_retire_self();
 }
 
-/* `restart`: reboot the board after a good write, so Wi-Fi and BLE return. */
-static ls_act_status_t start(const char *path, bool force, bool probe, bool restart)
+/* `restart`: reboot the board after a good write, so Wi-Fi and BLE return.
+   `mem`: an image already checked against its manifest, in PSRAM; on
+   LS_ACT_OK the worker owns it, otherwise the caller still does. */
+static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_len,
+                                   bool force, bool probe, bool restart)
 {
 #if !LS_HAS_C6_OTA
-    (void)path; (void)force; (void)probe; (void)restart;
+    (void)path; (void)mem; (void)mem_len; (void)force; (void)probe; (void)restart;
     preflight_failure("C6 OTA requires provisioned T-Display-P4");
     return LS_ACT_UNAVAILABLE;
 #else
@@ -256,13 +273,17 @@ static ls_act_status_t start(const char *path, bool force, bool probe, bool rest
         return LS_ACT_BUSY;
     }
     if (probe) { portENTER_CRITICAL(&s_mux); s_image[0] = 0; portEXIT_CRITICAL(&s_mux); }
-    if (!path || !*path) path = LS_C6_DEFAULT_PATH;
-    if (strlen(path) >= sizeof(s_path) || strncmp(path, "/sdcard/", 8) || strstr(path, "/../")) {
-        preflight_failure("Use a /sdcard/ path under 192 bytes, without ..");
-        __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
-        return LS_ACT_BADARG;
+    if (mem) {
+        s_path[0] = 0;
+    } else {
+        if (!path || !*path) path = LS_C6_DEFAULT_PATH;
+        if (strlen(path) >= sizeof(s_path) || strncmp(path, "/sdcard/", 8) || strstr(path, "/../")) {
+            preflight_failure("Use a /sdcard/ path under 192 bytes, without ..");
+            __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
+            return LS_ACT_BADARG;
+        }
+        snprintf(s_path, sizeof(s_path), "%s", path);
     }
-    snprintf(s_path, sizeof(s_path), "%s", path);
     if (!ls_ota_c6_acquire()) {
         preflight_failure("P4 updater busy or P4 image still on trial");
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
@@ -272,10 +293,13 @@ static ls_act_status_t start(const char *path, bool force, bool probe, bool rest
     s_probe = probe;
     s_restart_after = restart;
     ls_c6_result_t r = {.stage = LS_C6_VALIDATE};
-    snprintf(r.message, sizeof(r.message), "Reading SD image; validating before C6 writes");
+    snprintf(r.message, sizeof(r.message), "%s", mem ? "Validating the downloaded image before C6 writes"
+                                                     : "Reading SD image; validating before C6 writes");
     report(NULL, &r);
+    s_mem = mem; s_mem_len = mem_len;
     if (xTaskCreateWithCaps(worker, "c6_update", 6144, NULL, 3, NULL,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        s_mem = NULL; s_mem_len = 0;
         preflight_failure("Cannot allocate PSRAM worker");
         ls_ota_c6_release();
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
@@ -284,12 +308,18 @@ static ls_act_status_t start(const char *path, bool force, bool probe, bool rest
     return LS_ACT_OK;
 #endif
 }
+static ls_act_status_t start(const char *path, bool force, bool probe, bool restart)
+{
+    return start_image(path, NULL, 0, force, probe, restart);
+}
 
 /* ---- Automatic update: no cable, no manual SD copy ------------------------
-   Image from the card if one is there, else downloaded (Wi-Fi) to the card
-   from the signed manifest at data.terminalbay.com/c6/. The whole file is
-   on the card, sha256-checked against the signed manifest, before the first
-   byte goes to the C6; the install itself is start() above, unchanged.
+   Image from the card if one is there, else downloaded (Wi-Fi) from the
+   signed manifest at data.terminalbay.com/c6/: to the card when there is
+   one, to PSRAM when there is not (a board without a card could never
+   update: the download had nowhere to go). Either way the whole image is
+   sha256-checked against the signed manifest before the first byte goes to
+   the C6; the install itself is start_image() above.
    The image is ESP-Hosted 2.12.9 with LakeShark's Wi-Fi monitor forwarder
    (c6_firmware/net), so a C6 already on the stock 2.12.9 still counts as
    out of date: it answers no forwarder ping, and WATCH and TAP need one. */
@@ -357,11 +387,16 @@ static const char *manifest_field(const char *m, const char *key, char *out, siz
     return NULL;
 }
 
+#if LS_HAS_C6_OTA
+static bool s_from_boot;            /* this automatic run was the boot check's */
+static void count_boot_try(void);
+#endif
 static void auto_worker(void *arg)
 {
     (void)arg;
     char run[32] = "", target[32] = "", num[16], sha[80];
     char *man = NULL;
+    uint8_t *img = NULL;    /* no card: the downloaded image, in PSRAM */
     uint32_t size = 0;
     uint8_t digest[32];
     bool force = false;
@@ -396,7 +431,19 @@ static void auto_worker(void *arg)
         if (plain_version(run)) { auto_say(LS_C6_IDLE, 0, 0, "C6 radio firmware is newer than the bundled image; left alone"); goto out; }
         force = true; /* factory or unnumbered build: the bundled image replaces it */
     }
-    if (!have_sd) {
+    if (!have_sd && !ls_sdcard_mounted()) {
+        img = heap_caps_malloc((size_t)size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!img) { auto_say(LS_C6_FAILED, 0, 0, "Not enough memory to download the C6 image. Nothing changed."); goto out; }
+        ls_fetch_req_t q = {.url = C6_BIN_URL, .buf = (char *)img, .cap = size + 1, .bytes = size,
+                            .max_bytes = size, .sha256 = digest, .timeout_s = 300, .progress = dl_progress};
+        ls_fetch_result_t fr = ls_fetch_run(&q, NULL, NULL);
+        if (fr != LS_FETCH_OK) {
+            char m[96];
+            snprintf(m, sizeof(m), "Download failed: %s. Nothing changed; try again.", ls_fetch_result_text(fr));
+            auto_say(LS_C6_FAILED, 0, 0, m);
+            goto out;
+        }
+    } else if (!have_sd) {
         ls_fetch_req_t q = {.url = C6_BIN_URL, .dest = LS_C6_DEFAULT_PATH, .bytes = size, .sha256 = digest,
                             .timeout_s = 300, .flags = LS_FETCH_RESUME, .progress = dl_progress};
         ls_fetch_result_t fr = ls_fetch_run(&q, NULL, NULL);
@@ -407,12 +454,23 @@ static void auto_worker(void *arg)
             goto out;
         }
     }
-    /* Image is whole and verified on the card. Hand over to the normal install. */
-    ls_act_status_t rc = start(LS_C6_DEFAULT_PATH, force, false, true);
-    if (rc != LS_ACT_OK) {
-        auto_say(LS_C6_FAILED, 0, 0, "Install did not start (busy or battery). Image kept on the SD card.");
+    /* Image is whole and verified, on the card or in PSRAM. Hand over to the install. */
+    ls_act_status_t rc = img ? start_image(NULL, img, size, force, false, true)
+                             : start(LS_C6_DEFAULT_PATH, force, false, true);
+    if (rc == LS_ACT_OK) {
+        img = NULL;                 /* the worker owns it now */
+#if LS_HAS_C6_OTA
+        if (__atomic_exchange_n(&s_from_boot, false, __ATOMIC_ACQ_REL)) count_boot_try();
+#endif
+    } else {
+        auto_say(LS_C6_FAILED, 0, 0, img ? "Install did not start (busy or battery). Nothing changed."
+                                         : "Install did not start (busy or battery). Image kept on the SD card.");
     }
 out:
+#if LS_HAS_C6_OTA
+    __atomic_store_n(&s_from_boot, false, __ATOMIC_RELEASE);
+#endif
+    free(img);
     free(man);
     s_auto = false;
     ls_task_retire_self();
@@ -442,16 +500,25 @@ static ls_act_status_t auto_action(const ls_args_t *in, ls_val_t *out)
 /* ---- At boot the C6 checks itself -----------------------------------------
    A minute after boot, a C6 that does not answer the forwarder ping (factory
    firmware, or the stock 2.12.9) gets the automatic update above, after a
-   banner. At most C6_AUTO_TRIES installs per board (NVS ls_c6/auto_n,
-   cleared once the forwarder answers), so a C6 that will not take the image
-   is not rewritten at every boot. Offline with no image on the card, it
-   waits for Wi-Fi and counts nothing. */
+   banner. At most C6_AUTO_TRIES installs per board and firmware (NVS
+   ls_c6/auto_n and auto_fw, cleared once the forwarder answers), so a C6
+   that will not take the image is not rewritten at every boot. Only an
+   install that started counts: a failed download used to count, so a board
+   with no card spent both tries on downloads with nowhere to go and never
+   tried again. A new P4 firmware starts the count over. */
 #if LS_HAS_C6_OTA
 #define C6_BOOT_DELAY_S  60
 #define C6_ONLINE_WAIT_S 900
 #define C6_AUTO_TRIES    2
 static volatile bool s_note_pending;
 typedef struct { int8_t tries; bool write; } tries_io_t;
+/* The running P4 firmware, as a number the count is kept against. */
+static uint32_t fw_stamp(void)
+{
+    uint32_t h = 2166136261u;
+    for (const char *v = esp_app_get_description()->version; *v; ++v) h = (h ^ (uint8_t)*v) * 16777619u;
+    return h;
+}
 static esp_err_t tries_nvs(void *ctx)
 {
     tries_io_t *t = ctx;
@@ -460,10 +527,23 @@ static esp_err_t tries_nvs(void *ctx)
     if (e != ESP_OK) { if (!t->write) t->tries = 0; return t->write ? e : ESP_OK; }
     if (t->write) {
         e = nvs_set_i8(h, "auto_n", t->tries);
+        if (e == ESP_OK) e = nvs_set_u32(h, "auto_fw", fw_stamp());
         if (e == ESP_OK) e = nvs_commit(h);
-    } else if (nvs_get_i8(h, "auto_n", &t->tries) != ESP_OK) t->tries = 0;
+    } else {
+        uint32_t fw = 0;
+        if (nvs_get_i8(h, "auto_n", &t->tries) != ESP_OK ||
+            nvs_get_u32(h, "auto_fw", &fw) != ESP_OK || fw != fw_stamp()) t->tries = 0;
+    }
     nvs_close(h);
     return e;
+}
+static void count_boot_try(void)
+{
+    tries_io_t t = {0};
+    ls_nvs_run(tries_nvs, &t, 3072);
+    t.tries++;
+    t.write = true;
+    ls_nvs_run(tries_nvs, &t, 3072);
 }
 static bool c6_notice(ls_notice_t *out)
 {
@@ -479,6 +559,17 @@ static bool c6_notice(ls_notice_t *out)
     out->screen = a && a->screen ? ls_tui_screen_index_of(a->screen) : -1;
     return true;
 }
+/* One ping can go unanswered while the C6 is busy (joining Wi-Fi at boot):
+   on the bench a C6 that has the forwarder was taken for stock and its
+   update started. Ask a few times before deciding it has none. */
+static bool forwarder_answers(void)
+{
+    for (int i = 0; i < 5; i++) {
+        if (ls_hosted_promisc_present()) return true;
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+    return false;
+}
 static void boot_worker(void *arg)
 {
     (void)arg;
@@ -487,7 +578,7 @@ static void boot_worker(void *arg)
     if (version(NULL, run)) { ESP_LOGW("c6", "boot check: C6 version unreadable; left alone"); goto out; }
     tries_io_t t = {0};
     ls_nvs_run(tries_nvs, &t, 3072);
-    if (ls_hosted_promisc_present()) {
+    if (forwarder_answers()) {
         if (t.tries) { t.tries = 0; t.write = true; ls_nvs_run(tries_nvs, &t, 3072); }
         goto out;
     }
@@ -500,11 +591,16 @@ static void boot_worker(void *arg)
         if (s >= C6_ONLINE_WAIT_S) goto out;
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
+    /* Online now, and the C6 has settled: ask again before writing it. */
+    if (forwarder_answers()) goto out;
     ESP_LOGW("c6", "boot check: C6 %s has no monitor forwarder; updating it (try %d of %d)", run, t.tries + 1, C6_AUTO_TRIES);
     __atomic_store_n(&s_note_pending, true, __ATOMIC_RELEASE);
     vTaskDelay(pdMS_TO_TICKS(6000));            /* the banner first */
-    if (auto_start() == LS_ACT_OK) { t.tries++; t.write = true; ls_nvs_run(tries_nvs, &t, 3072); }
-    else ESP_LOGW("c6", "boot check: update did not start (busy); next boot tries again");
+    __atomic_store_n(&s_from_boot, true, __ATOMIC_RELEASE);  /* auto_worker counts it once the install starts */
+    if (auto_start() != LS_ACT_OK) {
+        __atomic_store_n(&s_from_boot, false, __ATOMIC_RELEASE);
+        ESP_LOGW("c6", "boot check: update did not start (busy); next boot tries again");
+    }
 out:
     ls_task_retire_self();
 }

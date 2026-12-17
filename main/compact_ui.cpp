@@ -198,12 +198,71 @@ static EXT_RAM_BSS_ATTR ls_ui_perf_snapshot_t s_perf_snapshot;
 static EXT_RAM_BSS_ATTR char s_perf_screen[64];
 static unsigned s_perf_request; /* 0 idle, 1 snapshot, 2 reset + snapshot */
 
+/* Frames that took longer than a tenth of a second, with the phase that held
+ * them and the screen they were on. Each frame is timed whole, keys and taps
+ * included: a key handler waiting on a radio used to fall outside the timed
+ * part, so `perf` read clean while an app froze in front of you. */
+#define TUI_SLOW_US 100000
+#define TUI_SLOW_LOG_US 250000
+#define TUI_SLOW_N 8
+/* Split input where it can wait. Keep just the longest interval, with
+ * literal names so an unloaded app can never leave a dangling pointer. */
+struct TuiInputCost {
+    int64_t last;
+    int64_t us;
+    const char *step;
+    void mark(const char *name, int64_t now = esp_timer_get_time())
+    {
+        if (now - last > us) { us = now - last; step = name; }
+        last = now;
+    }
+};
+struct TuiSlow {
+    uint32_t at_ms, ms, flash_ms, step_ms;
+    uint8_t phase;
+    char screen[14];
+    const char *step;
+};
+static const char *const TUI_PHASE[4] = { "input", "poll", "draw", "present" };
+static EXT_RAM_BSS_ATTR TuiSlow s_slow[TUI_SLOW_N], s_slow_snap[TUI_SLOW_N];
+static unsigned s_slow_count, s_slow_snap_count;
+static int64_t s_slow_logged_us;
+/* flash_us: of the frame, the time spent in the flash worker's queue and
+ * work (ls_nvs_time_take_us): a slow frame that was waiting on storage. */
+static void tui_slow_frame(int64_t start, int64_t draw, int64_t polled, int64_t present, int64_t end,
+                           uint32_t flash_us, const TuiInputCost &input)
+{
+    if (end - start < TUI_SLOW_US) return;
+    const int64_t part[4] = { draw - start, polled - draw, present - polled, end - present };
+    uint8_t phase = 0;
+    for (uint8_t i = 1; i < 4; i++) if (part[i] > part[phase]) phase = i;
+    TuiSlow &e = s_slow[s_slow_count % TUI_SLOW_N];
+    e.at_ms = (uint32_t)(end / 1000);
+    e.ms = (uint32_t)((end - start) / 1000);
+    e.phase = phase;
+    e.flash_ms = flash_us / 1000;
+    e.step = phase ? TUI_PHASE[phase] : input.step;
+    e.step_ms = (uint32_t)((phase ? part[phase] : input.us) / 1000);
+    const char *name = ls_tui_screen_name(ls_tui_screen_current());
+    snprintf(e.screen, sizeof(e.screen), "%s", name ? name : "none");
+    for (char *c = e.screen; *c; ++c) if ((unsigned char)*c <= ' ' || *c == '=') *c = '_';
+    s_slow_count++;
+    /* Long enough to feel: say so in the log, once a second at most. */
+    if (end - start >= TUI_SLOW_LOG_US && end - s_slow_logged_us >= 1000000) {
+        s_slow_logged_us = end;
+        ESP_LOGW("tui", "slow frame: %lu ms in %s (%s, storage %lu ms, %s %lu ms)", (unsigned long)e.ms,
+                 e.screen, TUI_PHASE[phase], (unsigned long)e.flash_ms, e.step, (unsigned long)e.step_ms);
+    }
+}
+
 static void tui_perf_service()
 {
     const unsigned request = __atomic_load_n(&s_perf_request, __ATOMIC_ACQUIRE);
     if (!request) return;
-    if (request == 2) ls_ui_perf_reset(&s_perf);
     ls_ui_perf_snapshot(&s_perf, esp_timer_get_time(), &s_perf_snapshot);
+    s_slow_snap_count = s_slow_count;
+    memcpy(s_slow_snap, s_slow, sizeof(s_slow));
+    if (request == 2) { ls_ui_perf_reset(&s_perf); s_slow_count = 0; }
     const char *name = ls_tui_screen_name(ls_tui_screen_current());
     snprintf(s_perf_screen, sizeof(s_perf_screen), "%s", name ? name : "none");
     for (char *c = s_perf_screen; *c; ++c)
@@ -577,9 +636,11 @@ static volatile uint8_t s_tui_inject_r = 0;
 
 /* A tap, from the console, at a named cell. */
 
-/* A screenshot taken from the console raced the task drawing it. */
-
-static volatile bool s_tui_shot_req = false;
+/* Only the copy belongs on the UI task. Printing 52 x 70 cells on the
+   console takes 360 ms. The console can time out even during the copy. */
+enum { SHOT_IDLE, SHOT_WANTED, SHOT_COPYING, SHOT_READY };
+static unsigned s_tui_shot_req;
+static ls_tui_shot_t *s_tui_shot;
 
 /*'tui png': the pixels, copied between frames for the same reason
    the text dump is taken there. The console task allocates the snapshot and
@@ -1938,8 +1999,10 @@ static bool tui_session(void)
     s_ph_core_frames[0] = s_ph_core_frames[1] = 0;
     while (!s_tui_stop) {
         tui_perf_service();
+        (void)ls_nvs_time_take_us();    /* this frame's storage time starts here */
         /* The frame's start, for the phase split. */
         const int64_t ph_start = esp_timer_get_time();
+        TuiInputCost input{ph_start, 0, "input"};
         {
             const int64_t now = ph_start;
             if (s_loop_last_us) {
@@ -1951,10 +2014,11 @@ static bool tui_session(void)
         }
 
         ls_vitals_tick(esp_timer_get_time());
-        ls_nodes_tick(esp_timer_get_time());
+        input.mark("vitals");
 
         /* The auto-dim clock; it gates itself to five ticks a second. */
         display_ctl_tick();
+        input.mark("display");
         /* The screen went dark: a PIN set to lock then locks now, so the
            tap that lights it again lands on the lock page. */
         /* Where it never goes dark by itself (the Nano: no auto-dim, no
@@ -1969,15 +2033,20 @@ static bool tui_session(void)
             if (due && !s_was_due) ls_lock_dark();
             s_was_due = due;
         }
+        input.mark("lock");
         /* WATCH parks and restores around the dark (ls_power.h). */
         ls_power_tick();
+        input.mark("power");
         /* The screensaver: opens from an idle HOME, ends at the dark. */
         ls_saver_tick();
+        input.mark("saver");
         /* FREQS: a save's banner, a console tune. */
         ls_freqs_tick();
+        input.mark("freqs");
         /* MUSIC/CALLS: finish a close that had to wait, so the speaker is
            not held after the screen that asked for it has gone. */
         ls_music_service(esp_timer_get_time());
+        input.mark("music");
 
         /* Attachment selects landscape once, including a keyboard present at
            boot. Keep this state across session rebuilds so turning the board
@@ -1998,6 +2067,7 @@ static bool tui_session(void)
             }
         }
 
+        input.mark("keypad");
         /* TURN THE SCREEN TO MATCH THE HAND HOLDING IT. */
 
         if (!s_tui_stop && s_imu_ok && settings_get_auto_rotate() && !ls_field_calibrating() && !ls_tui_screen_holds_rotation()) {
@@ -2041,6 +2111,7 @@ static bool tui_session(void)
             }
         }
 
+        input.mark("imu");
         if (s_tui_lock_req >= 0) {
             ls_tui_set_locked(s_tui_lock_req != 0);
             s_tui_lock_req = -1;
@@ -2090,20 +2161,31 @@ static bool tui_session(void)
         }
         /* Touch is polled beside the keyboard and lands in the same router,
            so a screen cannot tell which drove it. */
+        input.mark("keys");
         ls_tui_touch_t tap;
         for (int i = 0; i < TOUCH_EDGES; i++) {
             if (ls_tui_touch_poll(&tap)) ls_tui_router_touch(tap.col, tap.row);
             if (!touch_edge_pending()) break;
         }
 
+        input.mark("touch");
         if (s_tui_open_req >= 0) {
             ls_app_open(s_tui_open_req);
             s_tui_open_req = -1;
+            input.mark("open");
         }
         /* Between frames, where the grid is one whole frame. */
-        if (s_tui_shot_req) {
-            ls_tui_dump();
-            s_tui_shot_req = false;
+        if (__atomic_load_n(&s_tui_shot_req, __ATOMIC_ACQUIRE) == SHOT_WANTED) {
+            unsigned state = SHOT_WANTED;
+            if (__atomic_compare_exchange_n(&s_tui_shot_req, &state, SHOT_COPYING, false,
+                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                s_tui_shot = ls_tui_shot_copy();
+                state = SHOT_COPYING;
+                if (!__atomic_compare_exchange_n(&s_tui_shot_req, &state, SHOT_READY, false,
+                                                 __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+                    free(s_tui_shot); /* console gave up */
+            }
+            input.mark("shot");
         }
         /* The last presented frame is on the glass whole here. */
         if (s_tui_png_req) {
@@ -2127,6 +2209,7 @@ static bool tui_session(void)
                 if (borrowed) ls_panel_ws_term_pixels(nullptr, 0, 0);
             }
             s_tui_png_req = false;
+            input.mark("png");
         }
         /* 'tui rec': the grid as it is on the glass, when the sender is free. */
         if (s_rec_on) {
@@ -2183,6 +2266,7 @@ static bool tui_session(void)
             }
         }
 
+        input.mark("recorder");
         const int screen = __atomic_exchange_n(&s_tui_screen_req, -1, __ATOMIC_ACQ_REL);
         if (screen >= 0) ls_tui_screen_show(screen);
         const int mode = __atomic_exchange_n(&s_tui_mode_req, -1, __ATOMIC_ACQ_REL);
@@ -2196,6 +2280,7 @@ static bool tui_session(void)
             }
         }
 
+        input.mark("screen");
         /* Injected taps go through the same router entry as real ones, so a
            console tap and a thumb cannot disagree about what a cell does. */
         while (s_tui_tap_r != s_tui_tap_w) {
@@ -2205,6 +2290,7 @@ static bool tui_session(void)
             const int r = s_tui_tap[s_tui_tap_r].row;
             s_tui_tap_r = (uint8_t)((s_tui_tap_r + 1) % TUI_INJECT_N);
             ls_tui_router_touch(c, r);
+            input.mark("tap");
         }
 
         while (s_tui_inject_r != s_tui_inject_w) {
@@ -2216,9 +2302,11 @@ static bool tui_session(void)
             char    ch = s_tui_inject[s_tui_inject_r].ch;
             s_tui_inject_r = (uint8_t)((s_tui_inject_r + 1) % TUI_INJECT_N);
             ls_tui_router_key(k, ch);
+            input.mark("key");
         }
 
         if (ls_input_drain()) display_ctl_nudge();
+        input.mark("drain");
 
         /* One status update per frame, from where the truth lives - the router does not go looking for it. */
 
@@ -2266,6 +2354,7 @@ static bool tui_session(void)
             continue;
         }
         const int64_t ph_draw = esp_timer_get_time();
+        input.mark("status", ph_draw);
         s_ph_input_us = ph_avg(s_ph_input_us, ph_draw - ph_start);
         const uint32_t wf_before = ls_wf_full_draw_sequence();
         ls_lap_poll();
@@ -2311,7 +2400,8 @@ static bool tui_session(void)
         if (ph_draw - ph_start > 40000) ls_map_trace("slow input", (int32_t)((ph_draw - ph_start) / 1000), 0);
         if (ph_present - ph_draw > 40000) ls_map_trace("slow draw", (int32_t)((ph_present - ph_draw) / 1000), ls_tui_screen_current());
         if (ph_sleep - ph_present > 40000) ls_map_trace("slow present", (int32_t)((ph_sleep - ph_present) / 1000), 0);
-        ls_ui_perf_frame(&s_perf, ph_draw, ph_sleep);
+        ls_ui_perf_frame(&s_perf, ph_start, ph_sleep);
+        tui_slow_frame(ph_start, ph_draw, ph_polled, ph_present, ph_sleep, ls_nvs_time_take_us(), input);
         s_ph_present_us = ph_avg(s_ph_present_us, ph_sleep - ph_present);
         s_ph_core_frames[esp_cpu_get_core_id() ? 1 : 0]++;
         __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);
@@ -2464,9 +2554,21 @@ extern "C" void ls_tui_frame_diag(uint32_t *frames, uint32_t *max_ms)
     s_diag_keys = 0; s_diag_key_sum_us = s_diag_key_max_us = 0;
 }
 
+/* Loading and checkpointing the node directory both wait on the card.
+   A 60 s checkpoint took 464 ms on the P4. Keep the one tick owner across
+   regrids, with the same load/retry and save timers as before. */
+static void nodes_io(void *)
+{
+    for (;;) {
+        ls_nodes_tick(esp_timer_get_time());
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 static void tui_task(void *arg)
 {
     (void)arg;
+    ls_nvs_time_task(xTaskGetCurrentTaskHandle());
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         tui_perf_service();
@@ -2474,6 +2576,10 @@ static void tui_task(void *arg)
            been reached, and the first session follows straight on. */
         if (s_boot_splash_wanted && !s_boot_splash_shown) boot_splash_run();
         if (!s_tui_task) continue; /* A perf request can wake a stopped UI. */
+        static TaskHandle_t nodes;
+        if (!nodes && xTaskCreateWithCaps(nodes_io, "nodes_io", 4096, nullptr, 1, &nodes,
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+            ESP_LOGW("tui", "node directory worker unavailable");
         while (tui_session()) {}
         s_tui_task = nullptr;
         tui_perf_service();
@@ -2517,6 +2623,21 @@ static int perf_cmd(int argc, char **argv)
            s_perf_snapshot.fps_x10 / 10.0, p50 / 10.0, p95 / 10.0, max / 10.0,
            elapsed > 0 ? refreshes * 1000000.0 / elapsed : 0.0, input / 10.0,
            (unsigned long)s_perf_snapshot.late_frames, s_perf_screen);
+    /* The slow frames of this window, worst first in the summary line. */
+    const unsigned n = s_slow_snap_count < TUI_SLOW_N ? s_slow_snap_count : TUI_SLOW_N;
+    unsigned worst = 0;
+    for (unsigned i = 1; i < n; i++) if (s_slow_snap[i].ms > s_slow_snap[worst].ms) worst = i;
+    if (!n) printf("slow_frames=0\n");
+    else printf("slow_frames=%u worst_ms=%lu worst_phase=%s worst_screen=%s\n", s_slow_snap_count,
+                (unsigned long)s_slow_snap[worst].ms, TUI_PHASE[s_slow_snap[worst].phase & 3],
+                s_slow_snap[worst].screen);
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    for (unsigned k = 0; k < n; k++) {
+        const TuiSlow &e = s_slow_snap[(s_slow_snap_count - n + k) % TUI_SLOW_N];
+        printf("slow %6.1f s ago %5lu ms %-7s %-13s storage %lu ms  %s %lu ms\n", (now_ms - e.at_ms) / 1000.0,
+               (unsigned long)e.ms, TUI_PHASE[e.phase & 3], e.screen, (unsigned long)e.flash_ms,
+               e.step, (unsigned long)e.step_ms);
+    }
     return 0;
 }
 
@@ -2846,6 +2967,13 @@ static int sd_get(const char *path)
 
 static int sd_cmd(int argc, char **argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "nocard")) {
+        printf("sd: restarting without the card; reset or power off to use it again\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        ls_sdcard_nocard_restart();
+        return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "put")) return sd_put(argc, argv);
     if (argc >= 3 && (!strcmp(argv[1], "get") || !strcmp(argv[1], "rm") || !strcmp(argv[1], "mkdir"))) {
         char path[280];
@@ -2921,6 +3049,7 @@ static int sd_cmd(int argc, char **argv)
         return e == ESP_OK ? 0 : 1;
     }
 
+    if (ls_sdcard_nocard()) printf("sd: TEST BOOT WITHOUT THE CARD (sd nocard); reset to use it again\n");
     ls_sdcard_diagnostics();
     return 0;
 }
@@ -3419,14 +3548,16 @@ static int tui_cmd(int argc, char **argv)
 
         if (!s_tui_task) { ls_tui_dump(); return 0; }
 
-        s_tui_shot_req = true;
-        for (int i = 0; i < 100 && s_tui_shot_req; i++)
+        __atomic_store_n(&s_tui_shot_req, SHOT_WANTED, __ATOMIC_RELEASE);
+        for (int i = 0; i < 100 && __atomic_load_n(&s_tui_shot_req, __ATOMIC_ACQUIRE) != SHOT_READY; i++)
             vTaskDelay(pdMS_TO_TICKS(20));
-        if (s_tui_shot_req) {
-            s_tui_shot_req = false;
+        if (__atomic_exchange_n(&s_tui_shot_req, SHOT_IDLE, __ATOMIC_ACQ_REL) != SHOT_READY) {
             fputs(LS_TEXT(msg_compact_ui_tui_the_screen_task, "tui: the screen task did not answer - is it wedged?\n"), stdout);
             return 1;
         }
+        if (!s_tui_shot) { printf("tui: could not copy grid\n"); return 1; }
+        ls_tui_shot_print(s_tui_shot);
+        free(s_tui_shot);
         return 0;
     }
     /* The glass, as a PNG. See ls_tui_png.h. Framed by a begin and an
@@ -5006,7 +5137,7 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     esp_console_cmd_register(&perf);
     static const esp_console_cmd_t sd={.command="sd",
         .help=LS_TXT(con_compact_ui_sd_help, "SD card: 'sd' states, 'sd mount' retries, 'sd ls [dir]' lists, 'sd cat FILE' prints a text file, 'sd get FILE' sends any file as base64, 'sd rm PATH' and 'sd mkdir PATH', "
-              "'sd put [dir/]<name> [base64]' writes (no payload truncates)"),
+              "'sd put [dir/]<name> [base64]' writes (no payload truncates), 'sd nocard' restarts once as if no card were in"),
         .hint=nullptr,.func=sd_cmd,.argtable=nullptr};
     esp_console_cmd_register(&sd);
     static const esp_console_cmd_t mixrf={.command="mixrf",.help=LS_TXT(con_compact_ui_mixrf_help, "Keyboard radios: probe, status, cc/scan/nfc on/off, stop"),

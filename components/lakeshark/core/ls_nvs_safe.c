@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
+#include "esp_timer.h"
 #include "ls_flash_task.h"
 
 static const char *TAG = "ls_nvs";
@@ -46,7 +47,42 @@ esp_err_t ls_nvs_init(void)
     return ESP_OK;
 }
 
+/* The timed task's own counters: written and taken by that task only. A
+   DRAM-stack task (the UI's) runs its jobs inline in ls_nvs_run, so both
+   ways in are timed, and the outer one alone when they nest. */
+static void *volatile s_timed_task;
+static uint32_t s_timed_us;
+static bool s_timed_in;
+void ls_nvs_time_task(void *task) { s_timed_task = task; }
+uint32_t ls_nvs_time_take_us(void)
+{
+    const uint32_t us = s_timed_us;
+    s_timed_us = 0;
+    return us;
+}
+static bool timed_begin(int64_t *t0)
+{
+    if (!s_timed_task || s_timed_in || xTaskGetCurrentTaskHandle() != (TaskHandle_t)s_timed_task)
+        return false;
+    s_timed_in = true;
+    *t0 = esp_timer_get_time();
+    return true;
+}
+static void timed_end(int64_t t0)
+{
+    s_timed_us += (uint32_t)(esp_timer_get_time() - t0);
+    s_timed_in = false;
+}
+static esp_err_t nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes);
 esp_err_t ls_nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
+{
+    int64_t t0;
+    if (!timed_begin(&t0)) return nvs_call(fn, ctx, stack_bytes);
+    const esp_err_t err = nvs_call(fn, ctx, stack_bytes);
+    timed_end(t0);
+    return err;
+}
+static esp_err_t nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
 {
     if (!fn) return ESP_ERR_INVALID_ARG;
     if (!s_worker_lock) {
@@ -56,6 +92,11 @@ esp_err_t ls_nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
     if (stack_bytes == 0) stack_bytes = LS_NVS_WORKER_STACK_BYTES;
     if (stack_bytes > sizeof(s_worker_stack)) return ESP_ERR_INVALID_SIZE;
 
+    /* Background probes use this stack for file reads too. At priority
+       5 a wait on FAT lent carto-idle that priority over ls_tui (4).
+       Stay below the UI and on sd_txn's background path (ls_sdcard.c).
+       Check before taking the lock, which can itself lend priority. */
+    const UBaseType_t priority = uxTaskPriorityGet(NULL) < 4 ? 3 : 5;
     if (xSemaphoreTake(s_worker_lock, portMAX_DELAY) != pdTRUE)
         return ESP_ERR_INVALID_STATE;
 
@@ -76,7 +117,7 @@ esp_err_t ls_nvs_call(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
        not TCM. The complete statically reserved stack range is checked by
        ls_flash_task_create_static before every dispatch. */
     TaskHandle_t worker = ls_flash_task_create_static(
-        ls_nvs_worker, "ls_nvs", stack_bytes, &j, 5, s_worker_stack,
+        ls_nvs_worker, "ls_nvs", stack_bytes, &j, priority, s_worker_stack,
         &s_worker_tcb, tskNO_AFFINITY);
     if (!worker) {
         vSemaphoreDelete(j.done);
@@ -107,6 +148,9 @@ bool __attribute__((noinline)) ls_nvs_stack_is_flash_safe(void)
 esp_err_t ls_nvs_run(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
 {
     if (!fn) return ESP_ERR_INVALID_ARG;
-    if (ls_nvs_stack_is_flash_safe()) return fn(ctx);
-    return ls_nvs_call(fn, ctx, stack_bytes);
+    int64_t t0;
+    const bool timed = timed_begin(&t0);
+    const esp_err_t err = ls_nvs_stack_is_flash_safe() ? fn(ctx) : nvs_call(fn, ctx, stack_bytes);
+    if (timed) timed_end(t0);
+    return err;
 }

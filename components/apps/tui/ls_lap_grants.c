@@ -28,15 +28,21 @@ static bool same(const grant_t *g, const ls_lap_info_t *a) {
            g->size == (uint32_t)a->size;
 }
 bool ls_lap_grant_has(const ls_lap_info_t *a, uint8_t caps) {
-    caps &= LS_LAP_GRANT_CAPS;
+    caps &= LS_LAP_GRANT_BITS;
     if (!a || !caps) return true;
     const int n = atomic_load(&count);
     for (int i = 0; i < n; i++)
         if (same(&table[i], a)) return (table[i].caps & caps) == caps;
     return false;
 }
+bool ls_lap_grant_known(const char *id) {
+    const int n = atomic_load(&count);
+    for (int i = 0; id && i < n; i++)
+        if (!strcmp(table[i].id, id)) return true;
+    return false;
+}
 void ls_lap_grant_set(const ls_lap_info_t *a, uint8_t caps) {
-    caps &= LS_LAP_GRANT_CAPS;
+    caps &= LS_LAP_GRANT_BITS;
     if (!a || !caps) return;
     int n = atomic_load(&count), slot = -1;
     for (int i = 0; i < n && slot < 0; i++)
@@ -73,7 +79,7 @@ void ls_lap_grants_load(const char *path) {
         snprintf(g->id, sizeof(g->id), "%.31s", id);
         snprintf(g->version, sizeof(g->version), "%.15s", ver);
         g->size = (uint32_t)strtoul(size, NULL, 10);
-        g->caps = (uint8_t)(strtoul(caps, NULL, 10) & LS_LAP_GRANT_CAPS);
+        g->caps = (uint8_t)(strtoul(caps, NULL, 10) & LS_LAP_GRANT_BITS);
         if (g->caps) n++;
     }
     fclose(f);
