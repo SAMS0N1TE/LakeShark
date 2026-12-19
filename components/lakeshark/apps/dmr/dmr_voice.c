@@ -17,9 +17,14 @@
 /* Above this the channel is too rough for the result to be speech. The
    vocoder keeps the estimate itself (0.95 decay, 0.001064 a bit error),
    and 0.096 is where DSD and OP25 both stop. */
-#define ER_MUTE     0.096f
-#define MAX_REPEATS 3
+#define MAX_REPEATS 3          /* erasures repeated before the slot goes quiet */
 #define AGC_FRAMES  25          /* half a second of peaks decides the gain */
+
+/* Shared by both slots: BP is a channel setting, not a per-call one. */
+static unsigned s_bp_key;
+
+void dmr_voice_set_bp_key(unsigned key) { s_bp_key = key & 0xFFu; }
+unsigned dmr_voice_bp_key(void) { return s_bp_key; }
 
 typedef struct {
     ls_p2_mbe_parms cur, prev, enhanced;
@@ -123,8 +128,8 @@ bool dmr_voice_decode(unsigned slot, const uint8_t frame[DMR_AMBE_BYTES],
     if (!v || !frame || !pcm) { if (pcm) silence(pcm); return false; }
 
     int b[9];
-    const int n = ambe_vcw_decode(frame, b, &v->errs.E0, &v->errs.E1);
-    v->er = 0.95f * v->er + 0.001064f * (float)n;
+    const int n = ambe_vcw_decode_bp(frame, b, &v->errs.E0, &v->errs.E1, s_bp_key);
+    v->er = 0.95f * v->er + 0.001064f * (float)n;   /* shown, no longer gates */
 
     if (!synthesise) {
         /* The frame counted towards the error estimate - it is still a
@@ -134,13 +139,19 @@ bool dmr_voice_decode(unsigned slot, const uint8_t frame[DMR_AMBE_BYTES],
         return false;
     }
 
-    if (v->er > ER_MUTE) { silence(pcm); v->have_good = false; return false; }
-
-    /* 1 is an erasure (the vocoder folds in its own view of E0 and E1),
-       3 a tone frame, which this path does not synthesise. */
+    /* No running-error slot mute. dsd-fme does not have one on the DMR voice
+       path - it counts errors for the stats and synthesises every frame - and
+       the one here was carried over from the NXDN code, where it silenced a
+       whole slot on a rough patch that the per-frame handling would have
+       carried through. The caller asked for every frame it can get, true or
+       false; the only gate left is the vocoder's own erasure handling. */
     const int rc = ls_p2_mbe_dequantizeAmbe2250Parms(&v->cur, &v->prev, &v->errs, b);
-    if (rc == 1) return dmr_voice_conceal(slot, pcm);
-    if (rc != 0) { silence(pcm); return false; }
+
+    /* 1 is an erasure, 3 a tone frame: in both the parameters were not
+       trusted, so the vocoder repeats the last good ones rather than
+       synthesise noise - up to three times, then silence, which is what
+       mbelib's own process function does. A clean frame resets the run. */
+    if (rc != 0) return dmr_voice_conceal(slot, pcm);
 
     v->repeats = 0;
     v->have_good = true;

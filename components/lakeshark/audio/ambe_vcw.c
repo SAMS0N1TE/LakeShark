@@ -1,6 +1,9 @@
 #include "ambe_vcw.h"
 
+#include "ambe_bp.h"
+
 #include <stdbool.h>
+#include <stdint.h>
 
 #if defined(ESP_PLATFORM)
 #include "esp_attr.h"
@@ -60,7 +63,8 @@ static uint32_t golay23(uint32_t cw, int *errs)
     return ((cw ^ e) >> 11) & 0xFFFu;
 }
 
-static int decode_words(const uint32_t c[4], int b[9], int *e0, int *e1)
+static int decode_words(const uint32_t c[4], int b[9], int *e0, int *e1,
+                        unsigned bp_key)
 {
     int u[4];
 
@@ -81,6 +85,26 @@ static int decode_words(const uint32_t c[4], int b[9], int *e0, int *e1)
     u[2] = (int)c[2];
     u[3] = (int)c[3];
 
+    /* DMR Basic Privacy: the transmitter XORed a fixed pattern onto the
+       49-bit payload before FEC, so undoing it here - after FEC decode,
+       before the parameters are read - is where it belongs. The 49 bits are
+       u0:u1:u2:u3 MSB first (12+12+11+14), the same layout OP25 packs a
+       codeword in; dsd-fme's keystream maps to v ^= (k << 1). Nothing is
+       decrypted: BP is a keyless scramble and key 0 is a no-op. */
+    if (bp_key) {
+        uint64_t k = AMBE_BPK[bp_key & 0xFF];
+        k = ((k & 0xFF0Full) << 32) | (k << 16) | k;      /* 48-bit keystream */
+        uint64_t v = ((uint64_t)(u[0] & 0x0FFF) << 37)
+                   | ((uint64_t)(u[1] & 0x0FFF) << 25)
+                   | ((uint64_t)(u[2] & 0x07FF) << 14)
+                   | ((uint64_t)(u[3] & 0x3FFF));
+        v ^= (k << 1);                                    /* ambe_d[0..47]    */
+        u[0] = (int)((v >> 37) & 0x0FFF);
+        u[1] = (int)((v >> 25) & 0x0FFF);
+        u[2] = (int)((v >> 14) & 0x07FF);
+        u[3] = (int)( v        & 0x3FFF);
+    }
+
     /* u0..u3 to the nine quantiser indices. b0 is the fundamental, b1 the
        voicing decisions, b2 the gain and b3..b8 the PRBA and higher-order
        coefficients; each borrows its low bits from u3. */
@@ -100,23 +124,30 @@ static int decode_words(const uint32_t c[4], int b[9], int *e0, int *e1)
 int ambe_vcw_decode(const uint8_t bits[AMBE_VCW_BYTES], int b[9],
                     int *e0, int *e1)
 {
+    return ambe_vcw_decode_bp(bits, b, e0, e1, 0u);
+}
+
+int ambe_vcw_decode_bp(const uint8_t bits[AMBE_VCW_BYTES], int b[9],
+                       int *e0, int *e1, unsigned bp_key)
+{
     if (!s_ready) build();
     uint32_t c[4] = {0, 0, 0, 0};
     for (unsigned k = 0; k < AMBE_VCW_BITS; k++) {
         const uint32_t bit = (bits[k >> 3] >> (7u - (k & 7u))) & 1u;
         c[MAP[k] >> 5] |= bit << (MAP[k] & 31);
     }
-    return decode_words(c, b, e0, e1);
+    return decode_words(c, b, e0, e1, bp_key);
 }
 
 int ambe_vcw_decode_dibits(const uint8_t dibits[AMBE_VCW_DIBITS], int b[9],
                            int *e0, int *e1)
 {
+    const unsigned bp_key = 0u;
     if (!s_ready) build();
     uint32_t c[4] = {0, 0, 0, 0};
     for (unsigned k = 0; k < AMBE_VCW_BITS; k++) {
         const uint32_t bit = (dibits[k >> 1] >> ((k & 1u) ? 0u : 1u)) & 1u;
         c[MAP[k] >> 5] |= bit << (MAP[k] & 31);
     }
-    return decode_words(c, b, e0, e1);
+    return decode_words(c, b, e0, e1, bp_key);
 }

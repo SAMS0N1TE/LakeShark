@@ -52,6 +52,13 @@ bool dmr_voice_conceal(unsigned slot, int16_t pcm[DMR_PCM_SAMPLES]);
  * about 0.0 on a clean signal, and above 0.096 the audio is muted. */
 float dmr_voice_error_rate(unsigned slot);
 
+/* DMR Basic Privacy key the voice path descrambles with, 0..255. 0 is off
+ * and the default. BP is a fixed keyless scramble, not encryption - this
+ * only reverses an obfuscation a handset reverses too. Applies to both
+ * slots. */
+void     dmr_voice_set_bp_key(unsigned key);
+unsigned dmr_voice_bp_key(void);
+
 #ifdef __cplusplus
 }
 #endif

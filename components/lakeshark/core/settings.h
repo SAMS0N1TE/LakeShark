@@ -375,6 +375,10 @@ bool     settings_get_p25_auto_follow(void);
 bool     settings_set_p25_auto_follow(bool enabled);
 bool     settings_get_p25_skip_encrypted(void);
 bool     settings_set_p25_skip_encrypted(bool enabled);
+
+/* DMR Basic Privacy key, 0..255; 0 is off. */
+uint8_t  settings_get_dmr_bp_key(void);
+bool     settings_set_dmr_bp_key(uint8_t key);
 /* Phase II grant following: off until switched on, then kept across restarts. */
 bool     settings_get_p25_phase2_follow(void);
 bool     settings_set_p25_phase2_follow(bool enabled);

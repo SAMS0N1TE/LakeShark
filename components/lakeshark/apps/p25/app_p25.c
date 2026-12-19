@@ -40,6 +40,7 @@
 #include "p25_qual.h"
 #include "p25_demod_control.h"
 #include "../dmr/dmr_app.h"
+#include "../dmr/dmr_voice.h"
 #include "../dmr/dmr_watch.h"
 #include "../nxdn/nxdn_app.h"
 #include "grant_follower.h"
@@ -2452,6 +2453,7 @@ static void p25_rx_task(void *arg)
 LS_COLD static void p25_on_enter(void)
 {
     call_archive_init();
+    dmr_voice_set_bp_key(settings_get_dmr_bp_key());
     portENTER_CRITICAL(&s_acquisition_lock);
     memset(&s_acquisition_status, 0, sizeof(s_acquisition_status));
     portEXIT_CRITICAL(&s_acquisition_lock);

@@ -40,6 +40,11 @@ extern "C" {
 int ambe_vcw_decode(const uint8_t bits[AMBE_VCW_BYTES], int b[9],
                     int *e0, int *e1);
 
+/* The same, descrambling DMR Basic Privacy with key 1..255 first (0 = off).
+ * BP is a fixed keyless scramble, not encryption; see ambe_bp.h. */
+int ambe_vcw_decode_bp(const uint8_t bits[AMBE_VCW_BYTES], int b[9],
+                       int *e0, int *e1, unsigned bp_key);
+
 /* The same, from 36 dibits - one symbol per byte, the two bits in the low
  * end, most significant first - which is how the NXDN path holds them. */
 int ambe_vcw_decode_dibits(const uint8_t dibits[AMBE_VCW_DIBITS], int b[9],

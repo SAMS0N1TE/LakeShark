@@ -3,6 +3,7 @@
 #include "call_archive.h"
 #include "dmr_app.h"
 #include "dmr_listen.h"
+#include "dmr_voice.h"
 #include "ls_motion.h"
 
 static dmr_listen_t s_dmr_filter = {.colour_code = -1};
@@ -14,10 +15,11 @@ static void dmr_slot_set(const ls_opt_t *o, double v)
 { (void)o; if (v >= 0 && v <= 2) s_dmr_filter.slot = (unsigned)v; }
 static void dmr_slot_show(const ls_opt_t *o, char *out, size_t n)
 { (void)o; snprintf(out, n, "%s", dmr_slots[s_dmr_filter.slot]); }
-/* MUTED is the default and the promise. NOISE hands the keystreamed bits
-   to the vocoder, which makes a rasp of them - audible proof that a channel
-   is busy and encrypted, and nothing more. Nothing is decrypted, and the
-   archive still refuses the call. */
+/* MUTED is the default and the promise. The other setting hands the
+   encrypted-flagged payload to the vocoder: with no key, or the wrong one,
+   that is noise; with a matching Basic Privacy key set below it is the
+   actual speech, descrambled. Hence NOISE/DECODED - which of the two you
+   get depends on the key. The archive still refuses the call either way. */
 static const char *dmr_cls(dmr_sync_class_t c)
 {
     switch (c) {
@@ -29,11 +31,19 @@ static const char *dmr_cls(dmr_sync_class_t c)
     }
 }
 
-static const char *const dmr_enc_names[] = {"MUTED", "NOISE"};
+static const char *const dmr_enc_names[] = {"MUTED", "NOISE/DECODED"};
 static int dmr_enc_get(const ls_opt_t *o)
 { (void)o; return s_dmr_filter.hear_encrypted ? 1 : 0; }
 static void dmr_enc_set(const ls_opt_t *o, int v)
 { (void)o; s_dmr_filter.hear_encrypted = v != 0; }
+/* DMR Basic Privacy key, 0..255. BP is a fixed scramble, not encryption; key
+   0 is off. Reversing it is what a handset does, not key recovery. */
+static double dmr_bp_get(const ls_opt_t *o) { (void)o; return (double)dmr_voice_bp_key(); }
+static void dmr_bp_set(const ls_opt_t *o, double v)
+{ (void)o; if (v >= 0 && v <= 255) { dmr_voice_set_bp_key((unsigned)v);
+                                     settings_set_dmr_bp_key((uint8_t)v); } }
+static void dmr_bp_show(const ls_opt_t *o, char *out, size_t n)
+{ (void)o; unsigned k = dmr_voice_bp_key(); if (k) snprintf(out, n, "KEY %u", k); else snprintf(out, n, "OFF"); }
 static double dmr_cc_get(const ls_opt_t *o) { (void)o; return s_dmr_filter.colour_code; }
 static void dmr_cc_set(const ls_opt_t *o, double v)
 { (void)o; if (v >= -1 && v <= 15) s_dmr_filter.colour_code = (int)v; }
@@ -76,6 +86,9 @@ static const ls_opt_t OPT_DMR[] = {
     {.label = "Receive filters", .kind = LS_OPT_MENU, .sub = &CTX_DMR_FILTER},
     {.label = "Encrypted audio", .kind = LS_OPT_TOGGLE, .names = dmr_enc_names,
      .get = dmr_enc_get, .set = dmr_enc_set},
+    {.label = "Basic Privacy key", .kind = LS_OPT_LEVEL, .num = dmr_bp_get,
+     .set_num = dmr_bp_set, .lo = 0, .hi = 255, .step = 1,
+     .unit = "0 OFF / 1..255", .show = dmr_bp_show},
     {.label = "Record calls", .kind = LS_OPT_TOGGLE,
      .get = dmr_record_get, .set = dmr_record_set},
     LS_CALLS_MENU,
@@ -148,7 +161,7 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
         snprintf(line, sizeof(line), "CC %u  %s  %s", c->colour_code,
                  live ? "LIVE" : "ENDED",
                  !c->encrypted ? "CLEAR"
-                 : s_dmr_filter.hear_encrypted ? "ENCRYPTED / NOISE"
+                 : s_dmr_filter.hear_encrypted ? "ENCRYPTED / PLAY"
                                                : "ENCRYPTED / MUTED");
         ls_safe_line(sf, pane, pane.y + 1, line, c->encrypted ? yellow : cyan);
         snprintf(line, sizeof(line), "%s %u", c->lc.flco == 0 ? "TG" : "DST",
@@ -200,7 +213,8 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
        bits never got that far. EMB is the same question for the embedded LC
        that voice bursts B-F carry, which is the other way a call can be
        identified. */
-    snprintf(line, sizeof(line), "VB %lu  BPTC %lu/%lu  EMB %lu/%lu  CSBK %lu  HDR %lu",
+    snprintf(line, sizeof(line), "BP %u  VB %lu  BPTC %lu/%lu  EMB %lu/%lu  CSBK %lu  HDR %lu",
+             dmr_voice_bp_key(),
              (unsigned long)s_dmr_snapshot.voice_bursts,
              (unsigned long)s_dmr_snapshot.bptc_ok,
              (unsigned long)s_dmr_snapshot.bptc_fail,

@@ -659,6 +659,19 @@ bool settings_set_p25_skip_encrypted(bool enabled)
     return sput_u8("p25_skipenc", enabled ? 1u : 0u);
 }
 
+uint8_t settings_get_dmr_bp_key(void)
+{
+    if (!s_nvs_ok) return 0;
+    uint8_t v = 0;
+    if (nvs_get_u8(s_nvs, "dmr_bpkey", &v) != ESP_OK) return 0;
+    return v;
+}
+
+bool settings_set_dmr_bp_key(uint8_t key)
+{
+    return sput_u8("dmr_bpkey", key);
+}
+
 bool settings_get_p25_phase2_follow(void)
 {
     if (!s_nvs_ok) return false;

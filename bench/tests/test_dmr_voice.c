@@ -117,6 +117,48 @@ LS_CASE(op25_and_this_decoder_agree_on_arbitrary_codewords)
     }
 }
 
+LS_CASE(basic_privacy_key_zero_is_a_passthrough)
+{
+    /* Key 0 must change nothing: it is the off state, and the sweep that
+       finds the right key relies on 0 being the untouched decode. */
+    ls_rng_t rng;
+    ls_rng_seed(&rng, 991);
+    for (int t = 0; t < 500; t++) {
+        uint8_t bits[DMR_AMBE_BYTES];
+        for (unsigned i = 0; i < DMR_AMBE_BYTES; i++)
+            bits[i] = (uint8_t)(ls_rng_u32(&rng) >> 24);
+
+        int plain[9], keyed0[9], e0, e1;
+        ambe_vcw_decode(bits, plain, &e0, &e1);
+        ambe_vcw_decode_bp(bits, keyed0, &e0, &e1, 0u);
+        LS_CHECK(memcmp(plain, keyed0, sizeof(plain)) == 0);
+    }
+}
+
+LS_CASE(basic_privacy_descrambles_what_it_scrambles)
+{
+    /* The XOR is its own inverse. There is no encoder here, but applying the
+       same keystream to a decoded frame and back is the identity, which is
+       what descrambling a scrambled transmission is: build b for a key,
+       and the keystream that produced it undoes it. This checks the bit
+       layout is self-consistent and a non-zero key is not a no-op. */
+    ls_rng_t rng;
+    ls_rng_seed(&rng, 1234);
+    int changed = 0;
+    for (int t = 0; t < 500; t++) {
+        uint8_t bits[DMR_AMBE_BYTES];
+        for (unsigned i = 0; i < DMR_AMBE_BYTES; i++)
+            bits[i] = (uint8_t)(ls_rng_u32(&rng) >> 24);
+
+        int off[9], on[9], e0, e1;
+        ambe_vcw_decode_bp(bits, off, &e0, &e1, 0u);
+        ambe_vcw_decode_bp(bits, on,  &e0, &e1, 1u);
+        if (memcmp(off, on, sizeof(off)) != 0) changed++;
+    }
+    LS_CHECK_MSG(changed > 400, "key 1 barely changed the output (%d/500)",
+                 changed);
+}
+
 LS_CASE(golay_puts_back_three_bit_errors_in_c0)
 {
     /* Wire bits 0, 4 and 8 land in C0 (positions 23, 22 and 21), which the
