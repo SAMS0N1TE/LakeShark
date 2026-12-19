@@ -1,5 +1,7 @@
 #ifndef LS_DMR_VIEW_H
 #define LS_DMR_VIEW_H
+#include "call_archive.h"
+#include "dmr_app.h"
 #include "dmr_listen.h"
 #include "ls_motion.h"
 
@@ -12,8 +14,26 @@ static void dmr_slot_set(const ls_opt_t *o, double v)
 { (void)o; if (v >= 0 && v <= 2) s_dmr_filter.slot = (unsigned)v; }
 static void dmr_slot_show(const ls_opt_t *o, char *out, size_t n)
 { (void)o; snprintf(out, n, "%s", dmr_slots[s_dmr_filter.slot]); }
-static void dmr_mute_show(const ls_opt_t *o, char *out, size_t n)
-{ (void)o; snprintf(out, n, "ON / ALWAYS"); }
+/* MUTED is the default and the promise. NOISE hands the keystreamed bits
+   to the vocoder, which makes a rasp of them - audible proof that a channel
+   is busy and encrypted, and nothing more. Nothing is decrypted, and the
+   archive still refuses the call. */
+static const char *dmr_cls(dmr_sync_class_t c)
+{
+    switch (c) {
+    case DMR_SYNC_BS_VOICE: return "BSV";
+    case DMR_SYNC_BS_DATA:  return "BSD";
+    case DMR_SYNC_MS_VOICE: return "MSV";
+    case DMR_SYNC_MS_DATA:  return "MSD";
+    default:                return "-";
+    }
+}
+
+static const char *const dmr_enc_names[] = {"MUTED", "NOISE"};
+static int dmr_enc_get(const ls_opt_t *o)
+{ (void)o; return s_dmr_filter.hear_encrypted ? 1 : 0; }
+static void dmr_enc_set(const ls_opt_t *o, int v)
+{ (void)o; s_dmr_filter.hear_encrypted = v != 0; }
 static double dmr_cc_get(const ls_opt_t *o) { (void)o; return s_dmr_filter.colour_code; }
 static void dmr_cc_set(const ls_opt_t *o, double v)
 { (void)o; if (v >= -1 && v <= 15) s_dmr_filter.colour_code = (int)v; }
@@ -34,12 +54,12 @@ static void dmr_allow_set(const ls_opt_t *o, const char *text)
         ls_notify_post_quiet(&note);
     }
 }
-static const char *dmr_mute_reason(const ls_opt_t *o)
-{ (void)o; return "Encrypted voice is always muted"; }
-static const char *dmr_record_reason(const ls_opt_t *o)
-{ (void)o; return "Voice codec required for PCM recording"; }
-static void dmr_record_show(const ls_opt_t *o, char *out, size_t n)
-{ (void)o; snprintf(out, n, "UNAVAILABLE"); }
+/* Its own switch, not P25's: the two receivers share a radio but not a
+   reason to be archived together. */
+static int dmr_record_get(const ls_opt_t *o)
+{ (void)o; return call_archive_option(CALL_OPT_DMR) ? 1 : 0; }
+static void dmr_record_set(const ls_opt_t *o, int v)
+{ (void)o; call_archive_set_option(CALL_OPT_DMR, v ? 1 : 0); }
 static const ls_opt_t OPT_DMR_FILTER[] = {
     {.label = "Slot", .kind = LS_OPT_LEVEL, .num = dmr_slot_get,
      .set_num = dmr_slot_set, .lo = 0, .hi = 2, .step = 1,
@@ -54,10 +74,10 @@ static const ls_opt_ctx_t CTX_DMR_FILTER = {
     .name = "FILTER", .job = LS_RSEL_P25, LS_OPT_ROWS(OPT_DMR_FILTER)};
 static const ls_opt_t OPT_DMR[] = {
     {.label = "Receive filters", .kind = LS_OPT_MENU, .sub = &CTX_DMR_FILTER},
-    {.label = "Mute encrypted", .kind = LS_OPT_ACTION, .show = dmr_mute_show,
-     .why_not = dmr_mute_reason},
-    {.label = "Record calls", .kind = LS_OPT_ACTION, .show = dmr_record_show,
-     .why_not = dmr_record_reason},
+    {.label = "Encrypted audio", .kind = LS_OPT_TOGGLE, .names = dmr_enc_names,
+     .get = dmr_enc_get, .set = dmr_enc_set},
+    {.label = "Record calls", .kind = LS_OPT_TOGGLE,
+     .get = dmr_record_get, .set = dmr_record_set},
     LS_CALLS_MENU,
 };
 static const ls_opt_ctx_t CTX_DMR = {
@@ -90,6 +110,7 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
     ls_btn_t buttons[] = {
         {.label="P25", .key='1'}, {.label="SLOT", .value=dmr_slots[s_dmr_filter.slot], .key='s'},
         {.label="HOLD", .value=s_dmr_filter.hold ? hold : "OFF", .key='h', .on=s_dmr_filter.hold != 0},
+        {.label="VOICE", .value=dmr_app_voice() ? "ON" : "OFF", .key='v', .on=dmr_app_voice()},
         ls_rsel_button(LS_RSEL_P25), ls_opt_button(&CTX_DMR), {.label="NXDN", .key='n'},
     };
     int bar_h = ls_tui_is_wide() ? 3 : 10;
@@ -101,9 +122,16 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
         s_dmr_bar = tui_rect_make(area.x, area.y, area.w, 1);
         body = tui_rect_make(area.x, area.y + 1, area.w, area.h - 1);
     }
-    ls_btn_bar_raised_slot(sf, s_dmr_bar, buttons, 6, -1, LS_BTN_SLOT_QUICK);
+    ls_btn_bar_raised_slot(sf, s_dmr_bar, buttons, 7, -1, LS_BTN_SLOT_QUICK);
     ls_safe_line(sf, body, body.y, "DMR TIER II / RECEIVE ONLY", cyan);
-    ls_safe_line(sf, body, body.y + 1, "Voice unavailable / AMBE+2 required", LS_ATTR_DIM);
+    /* The audio path selects its slot with the filter shown here, so hand
+       the page's copy down before reading back what it chose. */
+    *dmr_app_filter() = s_dmr_filter;
+    const unsigned on_air = dmr_app_slot();
+    snprintf(line, sizeof(line), "AMBE+2 voice %s%s",
+             dmr_app_voice() ? "ON" : "OFF / press V",
+             on_air == 1 ? "  SLOT 1" : on_air == 2 ? "  SLOT 2" : "");
+    ls_safe_line(sf, body, body.y + 1, line, LS_ATTR_DIM);
     unsigned selected = dmr_listen_select(&s_dmr_filter, &s_dmr_snapshot, now);
     for (unsigned i = 0; i < 2; ++i) {
         const dmr_call_t *c = &s_dmr_snapshot.call[i];
@@ -118,7 +146,10 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
             continue;
         }
         snprintf(line, sizeof(line), "CC %u  %s  %s", c->colour_code,
-                 live ? "LIVE" : "ENDED", c->encrypted ? "ENCRYPTED / MUTED" : "CLEAR");
+                 live ? "LIVE" : "ENDED",
+                 !c->encrypted ? "CLEAR"
+                 : s_dmr_filter.hear_encrypted ? "ENCRYPTED / NOISE"
+                                               : "ENCRYPTED / MUTED");
         ls_safe_line(sf, pane, pane.y + 1, line, c->encrypted ? yellow : cyan);
         snprintf(line, sizeof(line), "%s %u", c->lc.flco == 0 ? "TG" : "DST",
                  (unsigned)c->lc.destination);
@@ -133,13 +164,52 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
                  dmr_listen_matches(&s_dmr_filter, i + 1, c) ? "MATCH" : "FILTERED");
         ls_safe_line(sf, pane, pane.y + 4, line, LS_ATTR_DIM);
     }
-    /* Only the dongle's C4FM path feeds the DMR watcher (app_p25.c); on the
-       LR2021's I/Q nothing ever will, however long the receiver runs. */
+    /* Both receivers feed the watcher: the dongle's C4FM path from the P25
+       receive loop (app_p25.c), and the LR2021's from p25_lr_iq_run.inc -
+       the latter only while this page is up, which is what P25.lr_dmr_listen
+       carries. Neither steers anything. */
     snprintf(line, sizeof(line), "%s / %u bursts with no slot",
-             have ? "Watching symbols" : P25.lr_iq_active ? "DMR needs an SDR" : "Start C4FM receiver",
+             have ? "Watching symbols" : "Start C4FM receiver",
              (unsigned)s_dmr_snapshot.unknown_slot);
     ls_safe_line(sf, body, body.y + 15, line, LS_ATTR_DIM);
-    return tui_rect_make(body.x, body.y + 17, body.w, body.h > 19 ? body.h - 17 : 0);
+
+    /* Where the chain stops. SYM rising says samples are arriving now, not
+       that they once did; BRST is sync actually matching; ST and LC are how
+       far past it a burst gets. A live SYM with BRST stuck at zero means the
+       slicer is seeing something the sync hunt cannot recognise, which is a
+       different fault from hearing nothing at all. */
+    /* EYE first: it is the one number that says whether the slicer is
+       looking at four levels or at noise, and everything below it is only
+       worth reading once the eye is open. */
+    snprintf(line, sizeof(line), "EYE %+d/%+d  SYM %luk  BRST %lu",
+             (int)s_dmr_snapshot.sync_hi, (int)s_dmr_snapshot.sync_lo,
+             (unsigned long)(s_dmr_snapshot.symbols / 1000u),
+             (unsigned long)s_dmr_snapshot.bursts);
+    ls_safe_line(sf, body, body.y + 16, line, LS_ATTR_DIM);
+    snprintf(line, sizeof(line), "ST %lu  LC %lu  %s e%u  POL %s",
+             (unsigned long)s_dmr_snapshot.slot_type_ok,
+             (unsigned long)s_dmr_snapshot.lc_ok,
+             dmr_cls(s_dmr_snapshot.last_class),
+             (unsigned)s_dmr_snapshot.last_sync_errors,
+             s_dmr_snapshot.polarity < 0 ? "?"
+             : s_dmr_snapshot.inverted ? "INV" : "NRM");
+    ls_safe_line(sf, body, body.y + 17, line, LS_ATTR_DIM);
+    /* Where a checked block dies. BPTC ok with LC still zero says the block
+       decoded and its contents failed parity - a protected or absent LC,
+       which no amount of signal will fix. BPTC fail with ok at zero says the
+       bits never got that far. EMB is the same question for the embedded LC
+       that voice bursts B-F carry, which is the other way a call can be
+       identified. */
+    snprintf(line, sizeof(line), "VB %lu  BPTC %lu/%lu  EMB %lu/%lu  CSBK %lu  HDR %lu",
+             (unsigned long)s_dmr_snapshot.voice_bursts,
+             (unsigned long)s_dmr_snapshot.bptc_ok,
+             (unsigned long)s_dmr_snapshot.bptc_fail,
+             (unsigned long)s_dmr_snapshot.emb_lc_ok,
+             (unsigned long)s_dmr_snapshot.emb_lc_fail,
+             (unsigned long)s_dmr_snapshot.csbk_ok,
+             (unsigned long)s_dmr_snapshot.data_hdr_ok);
+    ls_safe_line(sf, body, body.y + 18, line, LS_ATTR_DIM);
+    return tui_rect_make(body.x, body.y + 19, body.w, body.h > 21 ? body.h - 19 : 0);
 }
 
 static __attribute__((noinline)) void draw_dmr(tui_surface *sf, tui_rect area)

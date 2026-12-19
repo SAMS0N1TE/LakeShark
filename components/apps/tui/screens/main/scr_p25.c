@@ -1880,6 +1880,10 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_CHAR && (ch == '+' || ch == '-'))
             return ls_quick_key(ch, quick(), quick_count(), ls_quick_grant_builtin(), NULL);
         if (s_nxdn & 1) return false;
+        if (k == LS_TK_CHAR && (ch == 'v' || ch == 'V')) {
+            dmr_app_set_voice(!dmr_app_voice());
+            return true;
+        }
         if (k == LS_TK_CHAR && ls_opt_key(&CTX_DMR, ch)) return true;
         if (k == LS_TK_CHAR && (ch == 's' || ch == 'S')) {
             s_dmr_filter.slot = (s_dmr_filter.slot + 1) % 3; return true;
@@ -1950,10 +1954,10 @@ static bool touch(int col, int row)
     if (ls_calls_active()) return ls_calls_touch(col, row);
     if (s_page == 5) {
         int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
-        static const char keys[] = {'1', 's', 'h', 'r', 'o', 'n'};
+        static const char keys[] = {'1', 's', 'h', 'v', 'r', 'o', 'n'};
         static const char nkeys[] = {'1', 'n', 'v', 'r'};
         if (s_nxdn & 1) return i >= 0 && i < 4 && key(LS_TK_CHAR, nkeys[i]);
-        if (i >= 0 && i < 6) return key(LS_TK_CHAR, keys[i]);
+        if (i >= 0 && i < 7) return key(LS_TK_CHAR, keys[i]);
         return false;
     }
     /* First: it shares a row band with the tabs in portrait and with the

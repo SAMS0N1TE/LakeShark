@@ -75,7 +75,13 @@ set(DMR_CORE_SRCS
     ${APP}/dmr/dmr_csbk.c ${APP}/dmr/dmr_emb.c ${APP}/dmr/dmr_symsync.c)
 set(DMR_WATCH_SRCS
     ${DMR_CORE_SRCS}
-    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c)
+    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c
+    ${FW}/bench/shims/dmr_voice_none.c)
+# The same, with the real AMBE+2 vocoder behind it.
+set(DMR_WATCH_VOICE_SRCS
+    ${DMR_CORE_SRCS}
+    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c
+    ${APP}/dmr/dmr_voice.c ${FW}/components/lakeshark/audio/ambe_vcw.c)
 set(NXDN_VIEW_SRCS
     ${APP}/nxdn/nxdn_fec.c ${APP}/nxdn/nxdn_l3.c ${APP}/nxdn/nxdn_rx.c
     ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_app.c
@@ -113,6 +119,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/bench/shims/ls_drone_watch_fake.c
     ${FW}/bench/shims/ls_music_view_fake.c
     ${DMR_WATCH_SRCS}
+    ${APP}/dmr/dmr_app.c          # the DMR view's voice switch, slot choice and archive feed
     ${NXDN_VIEW_SRCS}
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_audio_view.c
@@ -2127,6 +2134,11 @@ ls_add_test(test_dmr_framer
     ${APP}/dmr/dmr_burst.c
     ${APP}/dmr/dmr_framer.c)
 ls_add_test(test_dmr_watch ${DMR_WATCH_SRCS})
+ls_add_test(test_dmr_voice ${DMR_WATCH_VOICE_SRCS}
+    fixtures/dmr_gen.c fixtures/nxdn_ambe_fx.cpp)
+target_include_directories(test_dmr_voice PRIVATE ${P2}/upstream)
+target_link_libraries(test_dmr_voice p25_phase2_host)
+set_target_properties(test_dmr_voice PROPERTIES LINKER_LANGUAGE CXX)
 ls_add_test(test_dmr_fec ${DMR_CORE_SRCS})
 ls_add_test(test_dmr_calls ${DMR_WATCH_SRCS})
 ls_add_test(test_subghz_nrz ${APP}/subghz/subghz_nrz.c)
@@ -2162,6 +2174,7 @@ ls_add_test(test_nxdn_fec ${NXDN_SRCS} fixtures/nxdn_gen.c)
 target_include_directories(test_nxdn_fec PRIVATE ${APP}/nxdn)
 ls_add_test(test_nxdn_over_iq ${NXDN_SRCS}
     ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_voice.c ${APP}/nxdn/nxdn_vcw.c
+    ${FW}/components/lakeshark/audio/ambe_vcw.c
     ${APP}/p25/dsp_pipeline.c ${APP}/p25/dsd_filters.c
     ${APP}/p25/p25_cqpsk_controls.c ${APP}/p25/p25_demod_control.c
     fixtures/nxdn_gen.c fixtures/nxdn_ambe_fx.cpp)

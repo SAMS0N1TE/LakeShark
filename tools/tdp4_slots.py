@@ -164,6 +164,62 @@ def occupied(data):
     return data[:1] == b'\xe9'
 
 
+def trusted_fallback(esp, library):
+    """The fallback slot, shown to be bootable without pulling 5.75 MiB over
+    the wire every time.
+
+    The device hashes the slot itself (flash_md5sum costs no transfer). A
+    digest this machine has already validated is taken on trust; anything
+    else is read once, checked as a real LakeShark image, and remembered.
+    So the first fast update after the slot changes pays for the read and
+    the ones after it do not."""
+    note = library/'private'/'fallback.md5'
+    digest = esp.flash_md5sum(SLOT, SIZE)
+    if note.exists() and note.read_text().strip() == digest:
+        return digest
+    print('Validating the fallback slot once (it changed since last time)...', flush=True)
+    data = read(esp, SLOT, SIZE)
+    require(occupied(data), 'Fallback slot is empty. Use the full update.')
+    name, body = image(data)
+    require(name == 'lakeshark' and b'T-Display-P4' in body,
+            'Fallback slot does not hold LakeShark. Use the full update.')
+    note.parent.mkdir(exist_ok=True, parents=True)
+    note.write_text(digest)
+    return digest
+
+
+def fast_update(esp, library, fw):
+    """Home and the boot records only: the development loop.
+
+    The full update reads all 16 MiB to write a verified backup and to diff
+    what it is about to change. That read is most of the wall clock and none
+    of the writing. This reads 8 KB of boot records, leans on the device's
+    own digests for everything else, and writes one slot.
+
+    What it gives up, said plainly: no backup is taken, and the fallback
+    slot is left a generation behind instead of being refreshed to the image
+    that just proved itself. The fallback is still a LakeShark that boots,
+    which is all a fallback owes - but after a run of fast updates it is an
+    older one, so a trial that fails lands further back than it would have.
+    Take a full update when that matters."""
+    seq = confirmed(read(esp, OTA, 8192))
+    require(seq % 2, 'Fast update expects the confirmed image in Home. Finish the '
+                     'trial first, or use the full update.')
+    require(image(fw, True)[0] == 'lakeshark' and b'lsmod_' in fw
+            and b'T-Display-P4-U' in fw, 'Unsupported replacement firmware')
+    trusted_fallback(esp, library)
+
+    fallback_seq = seq + seq % 2
+    # The order migrate() uses, and for its reason: the record that sends the
+    # next boot to the fallback goes down first, so the long Home write always
+    # has a bootable LakeShark behind it. Home's trial record goes last.
+    program(esp, OTA+4096, selector(fallback_seq, 2))
+    program(esp, HOME, fw.ljust(SIZE, BLANK))
+    program(esp, OTA, selector(fallback_seq+1, 0))
+    print('Home written and verified. No backup taken; the fallback slot is '
+          'untouched and one build older.', flush=True)
+
+
 def migrate(esp, old, new):
     require(check_device(esp, 0, old), 'Device changed since backup. Take a fresh snapshot.')
     # Preserve the existing bootloader, settings and PHY bytes. The verified
@@ -262,6 +318,11 @@ def main():
     p.add_argument('--image', type=Path, help='Trusted module to pin')
     p.add_argument('--replace', help='12-digit SHA256 prefix of the current occupant')
     p.add_argument('--build', type=Path, default=Path(__file__).resolve().parent)
+    p.add_argument('--baud', type=int, default=921600,
+                   help='serial speed once the stub is up; drop to 460800 if the cable is marginal')
+    p.add_argument('--fast', action='store_true',
+                   help='update: write Home and the boot records only. No backup, and the '
+                        'fallback slot is left as it is')
     a = p.parse_args()
     if a.action == 'list':
         for f in sorted((a.library/'modules').glob('*.bin')):
@@ -269,6 +330,7 @@ def main():
         return
     if not a.port:
         p.error('--port required')
+    require(not a.fast or a.action == 'update', '--fast is only for update')
     if a.action in ('migrate', 'update') and not (a.build/'lakeshark.bin').is_file():
         p.error('Run from the extracted release or provide the matching --build folder')
     if a.action in ('pin', 'restore') and not a.image:
@@ -277,7 +339,7 @@ def main():
     if a.action == 'pin':
         require(guest(image(dest, True)[0]), 'Unsupported module')
     print('Keep USB connected. Full flash backups can take several minutes.', flush=True)
-    esp = connect(a.port, 460800)
+    esp = connect(a.port, a.baud)
     safe_to_reset = True
     try:
         if a.action == 'restore':
@@ -334,6 +396,11 @@ def main():
             partitions = table_file.read_bytes()
             fw = (a.build/'lakeshark.bin').read_bytes()
             require(table(partitions) == CURRENT, 'Unexpected target layout')
+            if a.fast:
+                safe_to_reset = False
+                fast_update(esp, a.library, fw)
+                safe_to_reset = True
+                return
             before = read(esp, 0, FLASH)
             backup = saved(a.library/'private'/('flash-'+sha(before)+'.bin'), before)
             print('Verified backup', backup, flush=True)

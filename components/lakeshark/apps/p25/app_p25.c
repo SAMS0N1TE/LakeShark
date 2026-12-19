@@ -39,6 +39,7 @@
 #include "diag.h"
 #include "p25_qual.h"
 #include "p25_demod_control.h"
+#include "../dmr/dmr_app.h"
 #include "../dmr/dmr_watch.h"
 #include "../nxdn/nxdn_app.h"
 #include "grant_follower.h"
@@ -2326,6 +2327,7 @@ static void p25_rx_task(void *arg)
                same discriminator output. Passive: it steers nothing. */
             if (na > 0 && s_dsp.mode == DEMOD_C4FM && !s_dsp.phase2) {
                 dmr_watch_samples(audio_buf, na);
+                dmr_app_tick();
                 nxdn_samples(audio_buf, na);
             }
 

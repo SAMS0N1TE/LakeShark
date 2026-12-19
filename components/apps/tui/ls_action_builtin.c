@@ -356,7 +356,7 @@ static ls_act_status_t a_fm_freq(const ls_args_t *in, ls_val_t *out)
 
     if (mhz < fm_floor_hz() / 1e6f || mhz > 1766.0f) return LS_ACT_BADARG;
     scan_engine_stop();
-    lakeshark_fm_set_freq((uint32_t)(mhz * 1e6f + 0.5f));
+    lakeshark_fm_set_freq((uint32_t)((double)mhz * 1e6 + 0.5));
     out->kind = LS_VAL_FLOAT; out->f = mhz;
     return LS_ACT_OK;
 }
@@ -379,7 +379,11 @@ static ls_act_status_t a_p25_freq(const ls_args_t *in, ls_val_t *out)
     float mhz = in->v[0].kind == LS_VAL_INT ? (float)in->v[0].i : in->v[0].f;
     if (mhz < 24.0f || mhz > 1766.0f) return LS_ACT_BADARG;
     scan_engine_stop();
-    lakeshark_p25_set_freq((uint32_t)(mhz * 1e6f + 0.5f));
+    /* In double: `mhz * 1e6f` is a float32 product, and float32 steps by 32
+       at 435 MHz and 128 at 1.7 GHz, so the Hz it lands on is quantised
+       before it is even rounded. The argument is still a float and carries
+       its own error, but this removes the larger of the two. */
+    lakeshark_p25_set_freq((uint32_t)((double)mhz * 1e6 + 0.5));
     out->kind = LS_VAL_FLOAT; out->f = mhz;
     return LS_ACT_OK;
 }

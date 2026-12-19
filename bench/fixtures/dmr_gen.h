@@ -35,6 +35,13 @@ void dmr_gen_data_burst(uint8_t out_burst[33], const uint8_t sync_pattern[6],
 void dmr_gen_voice_burst(uint8_t out_burst[33], const uint8_t *sync_pattern,
                          uint16_t emb, uint32_t fragment, unsigned fill);
 
+/* The same, with the payload spelled out: three AMBE+2 codewords of 72
+   bits each, packed MSB first, laid down where a voice burst carries them
+   (0..71, 72..107 + 156..191, 192..263). */
+void dmr_gen_voice_burst_ambe(uint8_t out_burst[33], const uint8_t *sync_pattern,
+                              uint16_t emb, uint32_t fragment,
+                              uint8_t frames[3][9]);
+
 #ifdef __cplusplus
 }
 #endif
