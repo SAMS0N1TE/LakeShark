@@ -48,6 +48,7 @@ typedef struct {
     dmr_emb_asm_t emb;
     uint8_t       emb_clean;               /* EMBs in a row that decoded     */
     uint8_t       emb_cc;                  /* and the colour code they gave  */
+    uint8_t       emb_miss;                /* EMBs in a row that did not      */
 } flywheel_t;
 
 static EXT_RAM_BSS_ATTR dmr_watch_t   s_state;
@@ -353,6 +354,16 @@ static void on_voice_embedded(const dmr_burst_frame_t *f, bool inverted,
        leaving them uncounted hides the very numbers that would settle it.
        Synthesising asks something stricter - which reading is the real
        signal - because the wrong one is noise and there is one speaker. */
+    if (e < 0) {
+        if (++fly->emb_miss >= 2) {
+            fly->on = false;
+            dmr_emb_asm_reset(&fly->emb);
+            return;
+        }
+    } else {
+        fly->emb_miss = 0;
+    }
+
     const bool known = s_state.polarity >= 0;
     const bool mine = !known || s_state.polarity == (inverted ? 1 : 0);
     const bool settled = known && s_state.polarity == (inverted ? 1 : 0);
@@ -426,6 +437,7 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
         fly->lo = s_last_lo;
         fly->d  = s_last_d;
         fly->emb_clean = 0;
+        fly->emb_miss = 0;
         dmr_emb_asm_reset(&fly->emb);
         s_state.voice_us[slot - 1] = now;
         dmr_call_t *call = &s_state.call[slot - 1];
@@ -433,8 +445,15 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
         voice_out(f, slot, false);
         return;
     }
-    /* Anything with a data sync in a slot ends that slot's superframe. */
+    /* Anything with a data sync in a slot ends that slot's superframe. A
+       data or IDLE burst means that slot is not carrying voice now, so the
+       voice mark is cleared too: otherwise the activity fallback keeps the
+       slot selected for a second and a half after the talking stops, and
+       the gap plays as clicks instead of the silence dsd-fme gives on IDLE.
+       Voice never interleaves a data sync - superframes run back to back -
+       so this only fires at a real voice-to-idle edge. */
     if (fly) fly->on = false;
+    if (slot) s_state.voice_us[slot - 1] = 0;
 
     uint8_t cc = 0, dt = 0;
     if (dmr_burst_slot_type(f->burst, &cc, &dt) < 0) return;

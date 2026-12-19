@@ -213,8 +213,10 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
        bits never got that far. EMB is the same question for the embedded LC
        that voice bursts B-F carry, which is the other way a call can be
        identified. */
-    snprintf(line, sizeof(line), "BP %u  VB %lu  BPTC %lu/%lu  EMB %lu/%lu  CSBK %lu  HDR %lu",
+    snprintf(line, sizeof(line), "BP %u  ENC %s  SEL %u  VB %lu  BPTC %lu/%lu  EMB %lu/%lu  C%lu H%lu",
              dmr_voice_bp_key(),
+             s_dmr_filter.hear_encrypted ? "on" : "off",
+             dmr_app_slot(),
              (unsigned long)s_dmr_snapshot.voice_bursts,
              (unsigned long)s_dmr_snapshot.bptc_ok,
              (unsigned long)s_dmr_snapshot.bptc_fail,
