@@ -107,6 +107,21 @@ void dmr_gen_voice_burst(uint8_t out_burst[33], const uint8_t *sync_pattern,
     }
 }
 
+void dmr_gen_voice_burst_ambe(uint8_t out_burst[33], const uint8_t *sync_pattern,
+                              uint16_t emb, uint32_t fragment,
+                              uint8_t frames[3][9])
+{
+    dmr_gen_voice_burst(out_burst, sync_pattern, emb, fragment, 0);
+    for (unsigned i = 0; i < 72; i++)
+        wr_bit(out_burst, i, rd_bit(frames[0], i));
+    for (unsigned i = 0; i < 36; i++) {
+        wr_bit(out_burst, 72u + i,  rd_bit(frames[1], i));
+        wr_bit(out_burst, 156u + i, rd_bit(frames[1], 36u + i));
+    }
+    for (unsigned i = 0; i < 72; i++)
+        wr_bit(out_burst, 192u + i, rd_bit(frames[2], i));
+}
+
 void dmr_gen_data_burst(uint8_t out_burst[33], const uint8_t sync_pattern[6],
                         uint8_t colour_code, uint8_t data_type,
                         const uint8_t block[12])

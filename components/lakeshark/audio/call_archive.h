@@ -1,9 +1,11 @@
 #ifndef CALL_ARCHIVE_H
 #define CALL_ARCHIVE_H
 #include "call_store.h"
-typedef enum { CALL_P25, CALL_FM, CALL_P25_P2, CALL_INPUTS } call_input_t;
+typedef enum { CALL_P25, CALL_FM, CALL_P25_P2, CALL_DMR, CALL_INPUTS } call_input_t;
+/* Appended, never reordered: the stored keys are "opt<index>". */
 typedef enum { CALL_OPT_P25, CALL_OPT_FM, CALL_OPT_MIN_MS, CALL_OPT_DAYS,
-               CALL_OPT_FILTER, CALL_OPT_UTC_QUARTERS, CALL_OPTIONS } call_option_t;
+               CALL_OPT_FILTER, CALL_OPT_UTC_QUARTERS, CALL_OPT_DMR,
+               CALL_OPTIONS } call_option_t;
 typedef struct {
     uint64_t total, free, archive;
     bool valid, paused;
