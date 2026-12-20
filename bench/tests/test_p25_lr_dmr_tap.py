@@ -76,6 +76,10 @@ static int dsp_process_48k_iq(void *dsp, const float *iq, int pairs, int16_t *au
 { (void)dsp; (void)iq; (void)pairs; (void)cap; demod_48k++; for (int i = 0; i < demod_gives; i++) audio[i] = (int16_t)(i + 1); return demod_gives; }
 static void dmr_watch_samples(const int16_t *samples, int count) { dmr_calls++; dmr_count = count; dmr_from = samples; }
 static void nxdn_samples(const int16_t *samples, int count) { nxdn_calls++; nxdn_count = count; nxdn_from = samples; }
+/* dmr_app picks the slot and ages a call out; it has to run on blocks that
+   feed the watcher nothing too, or a recording outlives the page. */
+static int app_ticks;
+static void dmr_app_tick(void) { app_ticks++; }
 static int dsd_ring_available(void *r) { (void)r; return 0; }
 static void ls_iq_control_set_streaming(void *c, bool on, int why) { (void)c; (void)on; (void)why; }
 '''
@@ -86,9 +90,10 @@ static bool one(p25_lr_feed_t *f, lr2021_iq_queue *q)
     static uint8_t data[2560];
     const lr2021_iq_block b = {.generation = 7, .first_pair = f->expected, .data = data, .bytes = sizeof(data)};
     dmr_calls = 0; dmr_count = 0; dmr_from = 0;
-    nxdn_calls = 0; nxdn_count = 0; nxdn_from = 0;
+    nxdn_calls = 0; nxdn_count = 0; nxdn_from = 0; app_ticks = 0;
     const bool ok = p25_lr_block(f, q, &b, 7);
     assert(nxdn_calls == dmr_calls && nxdn_count == dmr_count && nxdn_from == dmr_from);
+    assert(app_ticks == 1);
     return ok;
 }
 int main(void)
@@ -147,8 +152,8 @@ int main(void)
     s_dsp.mode = DEMOD_C4FM; f.expected += 5;
     static uint8_t data[2560];
     const lr2021_iq_block late = {.generation = 7, .first_pair = 0, .data = data, .bytes = sizeof(data)};
-    dmr_calls = 0;
-    assert(!p25_lr_block(&f, &q, &late, 7) && f.why == 1 && !dmr_calls);
+    dmr_calls = 0; app_ticks = 0;
+    assert(!p25_lr_block(&f, &q, &late, 7) && f.why == 1 && !dmr_calls && !app_ticks);
     return 0;
 }
 '''

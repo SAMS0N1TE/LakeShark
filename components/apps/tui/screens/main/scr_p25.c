@@ -1664,7 +1664,8 @@ static void draw(tui_surface *sf, tui_rect area)
     /* Desk: the talkgroup view says its counts in the window's status bar;
        any other view leaves it to the live line (the frequency). */
     if (s_page == 5) {
-        LS_SNPUTS(t_scr_p25_s_slot_h_hold, s_hint, sizeof(s_hint), "S slot  H hold  O options  1 P25  R radio");
+        if (s_dmr_radio) LS_SNPUTS(t_scr_p25_radio_look_hint, s_hint, sizeof(s_hint), "S slot  H hold  V voice  I invert  +/- volume  W page");
+        else LS_SNPUTS(t_scr_p25_s_slot_h_hold, s_hint, sizeof(s_hint), "S slot  H hold  O options  1 P25  R radio");
         draw_dmr(sf, area);
         return;
     }
@@ -1880,11 +1881,17 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_CHAR && (ch == '+' || ch == '-'))
             return ls_quick_key(ch, quick(), quick_count(), ls_quick_grant_builtin(), NULL);
         if (s_nxdn & 1) return false;
+        if (k == LS_TK_CHAR && (ch == 'v' || ch == 'V')) {
+            dmr_app_set_voice(!dmr_app_voice());
+            return true;
+        }
         if (k == LS_TK_CHAR && ls_opt_key(&CTX_DMR, ch)) return true;
         if (k == LS_TK_CHAR && (ch == 's' || ch == 'S')) {
             s_dmr_filter.slot = (s_dmr_filter.slot + 1) % 3; return true;
         }
         if (k == LS_TK_CHAR && (ch == 'h' || ch == 'H')) { dmr_hold(); return true; }
+        if (k == LS_TK_CHAR && (ch == 'w' || ch == 'W')) { s_dmr_radio = !s_dmr_radio; return true; }
+        if (s_dmr_radio && k == LS_TK_CHAR && (ch == 'i' || ch == 'I')) { s_wk_invert = !s_wk_invert; return true; }
         return false;
     }
     /* R is RADIO on every page, except inside the scanner's lists, where
@@ -1950,10 +1957,11 @@ static bool touch(int col, int row)
     if (ls_calls_active()) return ls_calls_touch(col, row);
     if (s_page == 5) {
         int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
-        static const char keys[] = {'1', 's', 'h', 'r', 'o', 'n'};
+        static const char keys[] = {'1', 's', 'h', 'v', 'r', 'o', 'n'};
         static const char nkeys[] = {'1', 'n', 'v', 'r'};
         if (s_nxdn & 1) return i >= 0 && i < 4 && key(LS_TK_CHAR, nkeys[i]);
-        if (i >= 0 && i < 6) return key(LS_TK_CHAR, keys[i]);
+        if (s_wk_shown) return dmr_radio_touch(col, row, key);
+        if (i >= 0 && i < 7) return key(LS_TK_CHAR, keys[i]);
         return false;
     }
     /* First: it shares a row band with the tabs in portrait and with the

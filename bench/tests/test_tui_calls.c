@@ -3,6 +3,7 @@
 #include "call_archive.h"
 #include "ls_picker.h"
 #include <stdlib.h>
+#include <string.h>
 #include "ls_music_backend.h"
 #include "ls_media_widgets.h"
 
@@ -109,16 +110,29 @@ LS_CASE(portrait_landscape_and_compact_touch_controls)
 {
     exercise(40, 65); exercise(52, 70); exercise(100, 26); exercise(65, 20);
 }
+/* Rows by label: a row added to the menu must not turn a level into a
+   text row under a test that calls its set_num. */
+static const ls_opt_t *calls_opt(const char *label)
+{
+    for (int i = 0; i < ls_calls_options.n; i++)
+        if (!strcmp(ls_calls_options.opt[i].label, label)) return &ls_calls_options.opt[i];
+    LS_CHECK_MSG(false, "no CALLS option \"%s\"", label);
+    return NULL;
+}
 LS_CASE(options_use_shared_toggles_and_both_way_levels)
 {
-    const ls_opt_t *o = ls_calls_options.opt;
     LS_CHECK(ls_calls_options.back_to_screen);
-    LS_EQ_INT(o[7].kind,LS_OPT_LEVEL);o[7].set_num(&o[7],-4);LS_NEAR(o[7].num(&o[7]),-4,0.001);o[7].set_num(&o[7],0);
-    LS_EQ_INT(o[1].kind, LS_OPT_TOGGLE); LS_EQ_INT(o[2].kind, LS_OPT_TOGGLE);
-    LS_EQ_INT(o[3].kind, LS_OPT_LEVEL); LS_EQ_INT(o[4].kind, LS_OPT_LEVEL);
-    LS_CHECK(o[3].step > 0 && o[4].step > 0);
-    o[3].set_num(&o[3], 1000); LS_EQ_INT(o[3].num(&o[3]), 1000);
-    o[3].set_num(&o[3], 900); LS_EQ_INT(o[3].num(&o[3]), 900);
+    const ls_opt_t *utc = calls_opt("Local UTC offset"), *p25 = calls_opt("Record P25"),
+                   *fm = calls_opt("Record FM"), *dmr = calls_opt("Record DMR"),
+                   *min = calls_opt("Minimum call (ms)"), *days = calls_opt("Keep newest days");
+    if (!utc || !p25 || !fm || !dmr || !min || !days) return;
+    LS_EQ_INT(utc->kind,LS_OPT_LEVEL);utc->set_num(utc,-4);LS_NEAR(utc->num(utc),-4,0.001);utc->set_num(utc,0);
+    LS_EQ_INT(p25->kind, LS_OPT_TOGGLE); LS_EQ_INT(fm->kind, LS_OPT_TOGGLE);
+    LS_EQ_INT(dmr->kind, LS_OPT_TOGGLE); LS_EQ_INT((int)dmr->arg, (int)CALL_OPT_DMR);
+    LS_EQ_INT(min->kind, LS_OPT_LEVEL); LS_EQ_INT(days->kind, LS_OPT_LEVEL);
+    LS_CHECK(min->step > 0 && days->step > 0);
+    min->set_num(min, 1000); LS_EQ_INT(min->num(min), 1000);
+    min->set_num(min, 900); LS_EQ_INT(min->num(min), 900);
 }
 LS_CASE(empty_archive_cannot_delete_a_stale_selection)
 {
@@ -228,9 +242,10 @@ LS_CASE(shared_bounded_sort_columns_and_viewport) {
 LS_CASE(local_offset_is_explicit_and_applies_to_dates) {
     tui_cell back[52*70],front[52*70];tui_surface sf;wide=false;mixed=false;
     tui_surface_setup(&sf,back,front,52,70);ls_calls_open("P25");
-    ls_calls_options.opt[7].set_num(&ls_calls_options.opt[7],-4);paint_calls(&sf,52,70);
+    const ls_opt_t *utc=calls_opt("Local UTC offset");if(!utc){ls_calls_leave();return;}
+    utc->set_num(utc,-4);paint_calls(&sf,52,70);
     int x,y;LS_CHECK(locate(back,52,70,"2026-10-07 08:00:00 local",&x,&y));
-    ls_calls_options.opt[7].set_num(&ls_calls_options.opt[7],5.75);paint_calls(&sf,52,70);
+    utc->set_num(utc,5.75);paint_calls(&sf,52,70);
     LS_CHECK(locate(back,52,70,"2026-10-07 17:45:00 local",&x,&y));
-    ls_calls_options.opt[7].set_num(&ls_calls_options.opt[7],0);ls_calls_leave();
+    utc->set_num(utc,0);ls_calls_leave();
 }

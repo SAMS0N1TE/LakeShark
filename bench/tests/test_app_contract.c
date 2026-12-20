@@ -143,6 +143,14 @@ LS_CASE(everything_that_keeps_an_observation_carries_a_position)
             LS_CHECK(strstr(r->doc->record_note,"No raw MAC or location") != NULL);
             continue;
         }
+        /* LAKE TV keeps, on request, the picture and the stream it was
+           shown: media, not an observation, and never where it was. */
+        if (!strcmp(r->id,"tv")) {
+            LS_CHECK(r->doc->gps == LS_APP_GPS_UNUSED);
+            LS_CHECK(strstr(r->doc->record_note,"/sdcard/tv") != NULL);
+            LS_CHECK(strstr(r->doc->record_note,"no location") != NULL);
+            continue;
+        }
         LS_CHECK_MSG(r->doc->gps != LS_APP_GPS_UNUSED, r->id);
     }
 }

@@ -99,6 +99,11 @@ bool settings_set_lock(uint32_t cfg, uint32_t salt, uint64_t hash);
 uint32_t settings_get_lock_fails(void);
 bool settings_set_lock_fails(uint32_t n);
 
+/* LAKE TV (LS_HAS_LAKE_TV builds): packed options and a manual frequency
+   (0 = band centre). */
+bool settings_get_tv(uint32_t *a, uint32_t *b, uint32_t *freq_hz);
+void settings_set_tv(uint32_t a, uint32_t b, uint32_t freq_hz);
+
 /* SETTINGS > POWER: the mode and what WATCH keeps running (ls_power.h). */
 int  settings_get_power_mode(void);
 void settings_set_power_mode(int mode);
@@ -375,6 +380,10 @@ bool     settings_get_p25_auto_follow(void);
 bool     settings_set_p25_auto_follow(bool enabled);
 bool     settings_get_p25_skip_encrypted(void);
 bool     settings_set_p25_skip_encrypted(bool enabled);
+
+/* DMR Basic Privacy key, 0..255; 0 is off. */
+uint8_t  settings_get_dmr_bp_key(void);
+bool     settings_set_dmr_bp_key(uint8_t key);
 /* Phase II grant following: off until switched on, then kept across restarts. */
 bool     settings_get_p25_phase2_follow(void);
 bool     settings_set_p25_phase2_follow(bool enabled);

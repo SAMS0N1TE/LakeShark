@@ -24,6 +24,8 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | T-Display-P4 panel and touch sequences (RM69A10, HI8561, GT9895, HI8561 touch) | `components/lakeshark/board/ls_panel.c` and `ls_touch.c` headers | GPL-3.0; adapted from LILYGO_L cpp_bus_driver |
 | Espressif and Waveshare components | Their component license files and source headers | Primarily Apache-2.0; retain nested notices |
 | Audio player and file iterator | Their component notices and source headers | Apache-2.0 |
+| H.264 decoder for LAKE TV (tinyH264, prebuilt in Espressif esp_h264 1.0.4) | `components/lakeshark/tinyh264/README.md`; the license ships in firmware packages as `licenses/LICENSE.tinyh264` | Apache-2.0 |
+| Opus decoder for LAKE TV studio soundtracks (libopus 1.5.2, prebuilt decoder only) | `components/lakeshark/opus/README.md`; the license ships in firmware packages as `licenses/LICENSE.opus` | BSD-3-Clause |
 | Garmin Atemos collar protocol (garmin-atemos by spicemank: checksum, field layout and coordinate residues, ported from `atemos/protocol.py` at 6d12372) | `components/apps/tui/experiments/LICENSE.garmin-atemos` | MIT |
 | Signal identification pack, ISM device timings (rtl_433 by Benjamin Larsson and contributors, `src/devices/*.c` `r_device` tables) | `data/sigid/rtl433.txt` rows name their source file; generator `data/sigid/rtl433_rows.py` | GPL-2.0-or-later; files without an or-later grant are left out |
 

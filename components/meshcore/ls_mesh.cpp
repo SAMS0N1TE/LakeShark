@@ -2164,7 +2164,9 @@ static void mesh_task(void *arg)
             msglog_service();
             peerlog_service();
             mesh_stats_publish();
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
+            /* A call wakes it at once; the logs settle at 10 a second. At 100
+               a second it took 5% of core 0 under LAKE TV. */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
             continue;
         }
         ls_radio_paused(mr, false);

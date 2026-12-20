@@ -546,7 +546,22 @@ static bool boot_scan_allowed(void) {
 #ifdef LS_CARTOCORE_HOST
     return true;
 #else
+#if LS_HAS_LAKE_TV
+    /* Let the user open live TV after HOME: hold off starting the bulk
+       catalog and state scan while it plays (and for the first 11.5 s).
+       A scan or transfer already under way is never suspended, and MAP's
+       foreground requests still go through map_service first. */
+    extern bool tv_playout_busy(void);
+    static bool began;
+    if(began) return true;
+    const int64_t now=esp_timer_get_time();
+    if(!atomic_load(&boot_reads_done)&&now<=60000000) return false;
+    if(!atomic_load(&view_active)&&!cells_receiving()&&(now<11500000||tv_playout_busy())) return false;
+    began=true;
+    return true;
+#else
     return atomic_load(&boot_reads_done) || esp_timer_get_time()>60000000;
+#endif
 #endif
 }
 static void cache_step(void) {

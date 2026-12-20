@@ -860,6 +860,29 @@ def muted():                        # QUICK's MUTE, sound off: the speaker cross
     return i
 
 
+def tv():                           # LAKE TV: a 90s set, rabbit ears, colour bars on
+    return art([                   # the glass, a power LED and the two knobs
+        "....................",
+        "...AA..........AA...",
+        "...AA..........AA...",
+        ".....7........7.....",
+        "......7.7777.7......",
+        ".......777777.......",
+        ".888888888888888888.",
+        "88888888888888888988",
+        "888fbbeeggdd98888888",
+        "88ffbbeeggdd9988AA88",
+        "88ffbbeeggdd9988AA88",
+        "88ffbbeeggdd99888888",
+        "88ffbbeeggdd9988aa88",
+        "88ffbbeeggdd9988aa88",
+        "888fbbeeggdd98888888",
+        "88888888888888888888",
+        ".888888888888888888.",
+        "..88............88..",
+    ])
+
+
 ICONS = [  # (enum name, function, sample hue for the preview)
     ('SHARK', shark, 6), ('TOWER', tower, 2), ('WAVE', wave, 3), ('PLANE', plane, 5),
     ('RECORD', record, 1), ('FALLS', falls, 4), ('MAP', map_, 2), ('FILES', files, 3),
@@ -876,7 +899,7 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('CAT_RADIO', cat_radio, 3), ('CAT_SURVEY', cat_survey, 1), ('CAT_NET', cat_net, 6),
     ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
     ('CAT_USER', cat_user, 4), ('CAT_SIGNALS', cat_signals, 5),
-    ('SPEAKER', speaker, 2), ('MUTED', muted, 1),
+    ('SPEAKER', speaker, 2), ('MUTED', muted, 1), ('TV', tv, 6),
 ]
 
 

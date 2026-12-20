@@ -659,6 +659,19 @@ bool settings_set_p25_skip_encrypted(bool enabled)
     return sput_u8("p25_skipenc", enabled ? 1u : 0u);
 }
 
+uint8_t settings_get_dmr_bp_key(void)
+{
+    if (!s_nvs_ok) return 0;
+    uint8_t v = 0;
+    if (nvs_get_u8(s_nvs, "dmr_bpkey", &v) != ESP_OK) return 0;
+    return v;
+}
+
+bool settings_set_dmr_bp_key(uint8_t key)
+{
+    return sput_u8("dmr_bpkey", key);
+}
+
 bool settings_get_p25_phase2_follow(void)
 {
     if (!s_nvs_ok) return false;
@@ -1478,6 +1491,25 @@ void settings_set_compass_options(int options)
     if (!s_nvs_ok || options < 0 || options > 3) return;
     sput_u8("compass_opt", (uint8_t)options);
 }
+#if LS_HAS_LAKE_TV
+/* LAKE TV: two words of packed options (scr_tv.c owns the layout) and a
+   manual frequency, 0 for the band centre. False when never saved. */
+bool settings_get_tv(uint32_t *a, uint32_t *b, uint32_t *freq_hz)
+{
+    *a = *b = *freq_hz = 0;
+    if (!s_nvs_ok) return false;
+    const bool ok = nvs_get_u32(s_nvs, "tv_opt_a", a) == ESP_OK && nvs_get_u32(s_nvs, "tv_opt_b", b) == ESP_OK;
+    if (nvs_get_u32(s_nvs, "tv_freq", freq_hz) != ESP_OK) *freq_hz = 0;
+    return ok;
+}
+void settings_set_tv(uint32_t a, uint32_t b, uint32_t freq_hz)
+{
+    if (!s_nvs_ok) return;
+    sput_u32("tv_opt_a", a);
+    sput_u32("tv_opt_b", b);
+    sput_u32("tv_freq", freq_hz);
+}
+#endif
 /* MAP: which overlay layers are shown, as bits; `fallback` when unset. */
 uint32_t settings_get_waterfall(uint32_t fallback)
 {

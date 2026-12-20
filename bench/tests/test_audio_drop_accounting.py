@@ -35,6 +35,9 @@ static int ls_audio_hw_write(void *p,size_t bytes,size_t *written,unsigned timeo
  (void)p;(void)timeout;++writes;*written=codec_error?0:bytes;return codec_error;
 }
 static void vTaskDelay(int ticks){if(ticks!=5)__builtin_abort();++delays;}
+/* `audio grab` taps every buffer the player sends (3.6.0); none running here. */
+static int grabs;
+static void grab_feed(const void *buf,size_t bytes){(void)buf;(void)bytes;++grabs;}
 ''' + body(source, 'void audio_write_mono(') + '\n' + body(
             source, 'static void __attribute__((noinline)) player_write(') + r'''
 int main(void){
@@ -58,9 +61,9 @@ int main(void){
  CHECK(s_audio_drops==3 && sends==3 && lock_gives==3);
  /* The consumer counts a codec error exactly once and retains its backoff. */
  codec_error=-1;player_write(pcm,sizeof(pcm));
- CHECK(s_audio_drops==4 && writes==1 && delays==1);
+ CHECK(s_audio_drops==4 && writes==1 && delays==1 && grabs==1);
  codec_error=ESP_OK;player_write(pcm,sizeof(pcm));
- CHECK(s_audio_drops==4 && writes==2 && delays==1);
+ CHECK(s_audio_drops==4 && writes==2 && delays==1 && grabs==2);
  return 0;
 }
 '''

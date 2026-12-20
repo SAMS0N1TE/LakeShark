@@ -52,7 +52,10 @@ function Invoke-HostBench {
         }
     }
 
-    $conf = & cmake -G Ninja -S $bench -B $buildDir "-DLS_SANITIZE=$sanFlag" 2>&1
+    # The build type is pinned empty: a Release or RelWithDebInfo cache left
+    # in the directory defines NDEBUG, which turns every assert() in the
+    # host tests into nothing, so they pass without checking anything.
+    $conf = & cmake -G Ninja -S $bench -B $buildDir "-DLS_SANITIZE=$sanFlag" "-DCMAKE_BUILD_TYPE=" 2>&1
     if ($LASTEXITCODE -ne 0) {
         $script:failures += "cmake configure failed`n$($conf -join "`n")"
         return

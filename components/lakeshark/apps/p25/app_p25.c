@@ -39,6 +39,8 @@
 #include "diag.h"
 #include "p25_qual.h"
 #include "p25_demod_control.h"
+#include "../dmr/dmr_app.h"
+#include "../dmr/dmr_voice.h"
 #include "../dmr/dmr_watch.h"
 #include "../nxdn/nxdn_app.h"
 #include "grant_follower.h"
@@ -2328,6 +2330,9 @@ static void p25_rx_task(void *arg)
                 dmr_watch_samples(audio_buf, na);
                 nxdn_samples(audio_buf, na);
             }
+            /* Every pass, fed or not: a pass with no DMR samples is what
+               ages a call out and closes its recording. */
+            dmr_app_tick();
 
             uint32_t ring_drops = 0;
             for (int i = 0; i < na; i++)
@@ -2438,6 +2443,8 @@ static void p25_rx_task(void *arg)
                               : terminal_radio_error);
 
     for (int i = 0; i < 300 && s_dsd_running; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    /* This task is the DMR archive input's only writer: close it here. */
+    dmr_app_stop();
     heap_caps_free(s_iq_buf);
     s_iq_buf = NULL;
     p25_p2_stop();
@@ -2450,6 +2457,7 @@ static void p25_rx_task(void *arg)
 LS_COLD static void p25_on_enter(void)
 {
     call_archive_init();
+    dmr_voice_set_bp_key(settings_get_dmr_bp_key());
     portENTER_CRITICAL(&s_acquisition_lock);
     memset(&s_acquisition_status, 0, sizeof(s_acquisition_status));
     portEXIT_CRITICAL(&s_acquisition_lock);

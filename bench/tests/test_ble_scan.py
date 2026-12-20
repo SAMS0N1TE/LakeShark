@@ -14,6 +14,7 @@ class BleScanTest(unittest.TestCase):
 #define BLE_HS_ENOTSUP 55
 static bool s_scan_coded,s_ext_rejected;
 static bool s_c6_inhibit;
+static volatile bool s_quiet;
 static uint64_t s_le_features;
 #include "BLE_SCAN_HEADER"
 struct ble_gap_event {int type;};
@@ -84,6 +85,11 @@ int main(void){
  s_ext_rejected=false;s_le_features=0x1000;active=false;start_scan();pump();CHECK(active && !s_scan_coded && ext_starts==2);
  s_le_features=0x1800;s_conn=BLE_HS_CONN_HANDLE_NONE;s_state=BLE_LINK_SCANNING;
  start_scan();pump();CHECK(active && s_scan_coded && ext_starts==3);
+ /* LAKE TV plays (ble_link_quiet): the head search stops, a passive scan
+    stays only while an observer wants one, and quiet off searches again. */
+ s_quiet=true;s_adverts.listener_count=0;start_scan();pump();CHECK(!active && !s_scanning);
+ s_adverts.listener_count=3;start_scan();pump();CHECK(active && ext_starts==4);
+ s_quiet=false;start_scan();pump();CHECK(active && s_scan_coded && ext_starts==5);
  return 0;
 }
 '''
@@ -127,6 +133,7 @@ int main(void){
 #define BLE_HS_ENOTSUP 55
 static bool s_scan_coded,s_ext_rejected;
 static bool s_c6_inhibit;
+static volatile bool s_quiet;
 static uint64_t s_le_features;
 #include "BLE_SCAN_HEADER"
 #include "BLE_CORE_HEADER"

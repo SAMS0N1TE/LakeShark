@@ -301,6 +301,21 @@ int dmr_burst_slot_type(const uint8_t burst_bits[DMR_BURST_BITS / 8],
 void dmr_burst_extract_bptc(const uint8_t burst_bits[DMR_BURST_BITS / 8],
                             uint8_t out_bits[DMR_BPTC_BITS / 8 + 1]);
 
+/* ------------------------------------------------------------- voice ---
+ * A voice burst spends its 216 payload bits on three AMBE+2 codewords of
+ * 72, and its middle 48 on the sync (burst A) or EMB and an embedded LC
+ * fragment (B-F). So the first codeword is burst bits 0..71, the third is
+ * 192..263, and the second is split by the middle field: 72..107 followed
+ * by 156..191.
+ *
+ * Only the layout lives here. What the 72 bits mean is audio/ambe_vcw.h,
+ * which DMR, NXDN and P25 Phase 2 share. */
+#define DMR_VOICE_FRAMES 3u
+#define DMR_AMBE_BYTES   9u        /* 72 bits, packed MSB first */
+
+void dmr_burst_extract_voice(const uint8_t burst_bits[DMR_BURST_BITS / 8],
+                             uint8_t frames[DMR_VOICE_FRAMES][DMR_AMBE_BYTES]);
+
 int dmr_slot_type_decode(const uint8_t in[3],
                          uint8_t *cc_out,
                          uint8_t *dt_out);

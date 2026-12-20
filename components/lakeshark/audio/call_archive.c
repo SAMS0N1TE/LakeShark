@@ -32,7 +32,7 @@ static char group_text[192], deletion[CALL_PATH_MAX];
 #endif
 static call_writer_t *writers;
 static call_entry_t *recent, *scanning;
-static atomic_int options[CALL_OPTIONS] = {1, 1, 500, 30, 0};
+static atomic_int options[CALL_OPTIONS] = {1, 1, 500, 30, 0, 0, 1};
 static atomic_uint groups[CALL_TGS], group_count, group_generation, peak, errors;
 #ifdef ESP_PLATFORM
 static EXT_RAM_BSS_ATTR char protection[CALL_PATH_MAX];
@@ -135,7 +135,11 @@ LS_COLD bool call_archive_set_talkgroups(const char *text)
 }
 static bool permitted(call_input_t input, uint32_t tg)
 {
-    if (!call_archive_option(input == CALL_FM ? CALL_OPT_FM : CALL_OPT_P25)) return false;
+    const call_option_t gate = input == CALL_FM ? CALL_OPT_FM
+                             : input == CALL_DMR ? CALL_OPT_DMR : CALL_OPT_P25;
+    if (!call_archive_option(gate)) return false;
+    /* The talkgroup filter is numeric and DMR's destinations are too, so it
+       covers both; FM has no talkgroup to match. */
     if (input == CALL_FM || !call_archive_option(CALL_OPT_FILTER)) return true;
     unsigned generation = atomic_load(&group_generation);
     if (generation & 1) return false;

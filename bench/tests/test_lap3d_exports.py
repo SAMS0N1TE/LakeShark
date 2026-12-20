@@ -1,5 +1,6 @@
 """Check every non-inline lap3d declaration reaches the grouped ELF ABI."""
 from pathlib import Path
+import json
 import re
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +17,16 @@ class Lap3dExports(unittest.TestCase):
         self.assertEqual(exports, [name for name, _ in table])
         self.assertEqual(functions, {name for name in exports if name.startswith('l3_')})
         self.assertTrue(all(dict(table)[name] == name for name in functions))
+    def test_module_has_every_export(self):
+        """The T-Display keeps lap3d as a firmware module: an app's l3_ import is looked up in
+        its syms (ls_lap_resolve), so a name missing there is a missing symbol on the board."""
+        spec = json.loads((ROOT/'components/apps/modules/modules.json').read_text())
+        mod = next(m for m in spec['modules'] if m['id'] == 'lap3d')
+        exports = [line.strip() for line in (ROOT/'app-sdk/exports.txt').read_text().splitlines()
+                   if line.strip() and not line.lstrip().startswith('#')]
+        self.assertEqual(sorted(mod['syms']), sorted(n for n in exports if n.startswith('l3_')))
+        sources = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/'components/apps/tui/lap3d').glob('*.c'))
+        self.assertEqual(sorted(mod['srcs']), sources)
     def test_api_version(self):
         minor = re.search(r'LAP_API_MINOR\s+(\d+)\b', (ROOT/'app-sdk/include/lakeshark_app.h').read_text())
         self.assertIsNotNone(minor)

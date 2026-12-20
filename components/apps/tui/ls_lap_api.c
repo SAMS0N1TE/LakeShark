@@ -68,6 +68,16 @@
 #define DEALLOC(p) free(p)
 #define RESIZE(p, n) realloc((p), (n))
 #endif
+#if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST) && defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES && \
+    __has_include("ls_mod_config.h")
+#include "ls_mod_config.h"
+#ifdef LS_MOD_HAS_LAP3D
+/* 3D (lap3d) is a firmware module, modules.json "lap3d": the export table
+   leaves its names out and ls_lap_resolve takes them from the module. */
+#include "ls_mod.h"
+#define LS_LAP3D_MODULE 1
+#endif
+#endif
 typedef union block block;
 union block {
     struct {
@@ -1417,6 +1427,16 @@ uintptr_t ls_lap_resolve(const char *name) {
         else
             lo = mid + 1;
     }
+#ifdef LS_LAP3D_MODULE
+    /* The first app that imports 3D loads the module, here at its preflight
+       (ls_lap.c load(), before the link takes the loader's lock); the link
+       that follows finds it loaded. */
+    if (!strncmp(name, "l3_", 3)) {
+        void *fn = ls_mod_sym("lap3d", name, true);
+        if (fn)
+            return (uintptr_t)fn;
+    }
+#endif
     if (!runtime_state.missing[0])
         snprintf(runtime_state.missing, sizeof(runtime_state.missing), "needs %.88s", name);
     return 0;

@@ -75,6 +75,21 @@ static void the_owner_tree_is_where_it_was_drawn(void)
         if (L.node[i].kind == LS_HL_APP) CHECK(ls_hl_find_app(&L, L.node[i].ref) == i);
 }
 
+/* LAKE TV is something you watch come in off the air: SIGNALS, not
+   NETWORKS where RTL_TCP sits, and with a picture of its own. */
+static void lake_tv_sits_in_signals(void)
+{
+    ls_hl_default(&L);
+    const int signals = group(&L, "SIGNALS");
+    CHECK(child(&L, signals, "tv") >= 0);
+    const int tv = ls_hl_find_app(&L, "tv");
+    CHECK(tv >= 0 && L.node[tv].parent == signals);
+    CHECK(child(&L, group(&L, "NETWORKS"), "tv") < 0);
+    CHECK(ls_hl_icon_by_name("tv") == LS_ICON_TV);
+    CHECK(ls_hl_icon_by_name("tv") != LS_ICON_RTLTCP);
+    CHECK(!strcmp(ls_hl_icon_name(LS_ICON_TV), "tv"));
+}
+
 /* LS-1244: what an app does is behind its own tile. The shipped tree points
    at no app's pages; a link stays something an owner can write. */
 static void links_carry_their_place(void)
@@ -287,6 +302,7 @@ int main(void)
 {
     the_default_has_the_eight_groups_in_order();
     the_owner_tree_is_where_it_was_drawn();
+    lake_tv_sits_in_signals();
     links_carry_their_place();
     drops_point_at_their_folders();
     text_round_trips();

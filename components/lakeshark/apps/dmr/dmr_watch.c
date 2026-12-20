@@ -1,5 +1,7 @@
 #include "dmr_watch.h"
 
+#include "dmr_voice.h"
+
 #include <math.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -18,6 +20,37 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 #include "esp_attr.h"
 #include "esp_timer.h"
 static int64_t now_us(void) { return esp_timer_get_time(); }
+
+/* The vocoder runs inside the receive loop, and that loop sits at priority
+   10 on core 1 wherever P25 keeps it there (RTL-SDR, HackRF, a second
+   LR2021): above the screen (ls_tui, 4) and touch (5) on the same core. A
+   frame of AMBE+2 synthesis is milliseconds of float work, fifty times a
+   second, and the screen must never wait behind it. So each frame is
+   synthesised at 3, one below the screen - where the single-LR2021
+   receiver runs all the time - and the sample work around it keeps the
+   loop's own priority. Nothing here holds a lock across the drop. */
+#ifdef ESP_PLATFORM
+#include "freertos/task.h"
+#define VOICE_PRIO 3u
+typedef UBaseType_t voice_prio_t;
+#define VOICE_PRIO_KEEP ((voice_prio_t)0)
+static voice_prio_t voice_prio_lower(void)
+{
+    const UBaseType_t p = uxTaskPriorityGet(NULL);
+    if (p <= VOICE_PRIO) return VOICE_PRIO_KEEP;
+    vTaskPrioritySet(NULL, VOICE_PRIO);
+    return p;
+}
+static void voice_prio_restore(voice_prio_t p)
+{
+    if (p != VOICE_PRIO_KEEP) vTaskPrioritySet(NULL, p);
+}
+#else
+typedef unsigned voice_prio_t;
+#define VOICE_PRIO_KEEP 0u
+static voice_prio_t voice_prio_lower(void) { return VOICE_PRIO_KEEP; }
+static void voice_prio_restore(voice_prio_t p) { (void)p; }
+#endif
 
 /* Data types (ETSI TS 102 361-1 Table 9.4) this reads past the Slot
    Type: 1 is the voice LC header, 2 the terminator with LC, 3 a CSBK and 6
@@ -44,6 +77,9 @@ typedef struct {
     uint8_t       index;                   /* 1..5: voice burst B..F         */
     float         hi, lo, d;               /* what burst A's sync measured   */
     dmr_emb_asm_t emb;
+    uint8_t       emb_clean;               /* EMBs in a row that decoded     */
+    uint8_t       emb_cc;                  /* and the colour code they gave  */
+    uint8_t       emb_miss;                /* EMBs in a row that did not      */
 } flywheel_t;
 
 static EXT_RAM_BSS_ATTR dmr_watch_t   s_state;
@@ -69,6 +105,15 @@ static float         s_rho[2][2];         /* [shape][last, the one before]  */
 static float         s_last_d;            /* last sync's grid off the loop    */
 static float         s_last_hi, s_last_lo; /* and its +3 and -3 levels      */
 static uint32_t      s_sym_n;             /* symbols out of s_sync          */
+/* The slicer's levels, for the diagnostic line only. Written by the decode
+   task, read by the UI without the lock: each is one aligned 32-bit load,
+   and a reading half a block old tells the same story. */
+static float         s_pub_hi, s_pub_lo;
+
+static dmr_voice_fn  s_voice_fn;
+static void         *s_voice_ctx;
+static uint8_t       s_listen_slot;       /* 0 none, else 1 or 2            */
+static bool          s_hear_encrypted;    /* synthesise encrypted as noise  */
 
 unsigned dmr_cach_slot(const uint8_t cach[3])
 {
@@ -104,6 +149,9 @@ void dmr_watch_reset(void)
     s_sym_n = 0;
     memset(s_rho, 0, sizeof(s_rho));
     s_last_d = s_last_hi = s_last_lo = 0.0f;
+    s_pub_hi = s_pub_lo = 0.0f;
+    dmr_voice_reset(1);
+    dmr_voice_reset(2);
     atomic_store(&s_symbols, 0);
     atomic_store(&s_samples_fed, false);
     LOCK();
@@ -133,6 +181,7 @@ static void call_expire(int64_t now)
             c->active = false;
             c->end_us = c->last_us;
             c->end_reason = DMR_END_TIMEOUT;
+            dmr_voice_reset(i + 1u);
             s_gen++;
         }
     }
@@ -162,6 +211,7 @@ static void call_identity(unsigned slot, const dmr_lc_t *lc, uint8_t cc,
         call->start_us = now;
         call->late_entry = embedded;
         call->corrected = corrected;
+        dmr_voice_reset(slot);
     } else if (!corrected) {
         call->corrected = false;
     }
@@ -264,22 +314,113 @@ static unsigned burst_slot(const dmr_burst_frame_t *f, uint32_t end_bit)
     return 1;
 }
 
+/* The three AMBE+2 codewords of a voice burst, synthesised and handed to
+   the sink. Only the selected slot is decoded.
+
+   `pi` is the EMB privacy bit of this burst, where there was a readable
+   EMB. Burst A has none, so until the call's LC arrives - 60 ms at worst,
+   or a whole superframe on a late entry - encryption can only be seen in
+   the LC the slot already holds. Keystreamed AMBE+2 synthesises as noise,
+   which is unpleasant but is also how a listener knows what they found.
+
+   Clear is a claim the link control has to make: an active call whose LC
+   was read and does not say encrypted. Voice with no call behind it - a
+   late entry before its LC, or a system that encrypts the LC itself - is
+   not clear, and neither is it the call that ended on this slot before,
+   whose LC is still sitting in the slot. The recorder keys on this. */
+static void voice_out(const dmr_burst_frame_t *f, unsigned slot, bool pi)
+{
+    if (!s_voice_fn || !slot || slot != s_listen_slot) return;
+
+    const dmr_call_t *call = &s_state.call[slot - 1u];
+    const bool named = call->active && call->have_lc;
+    const bool clear = named && !pi && !call->encrypted;
+    const dmr_voice_info_t info = {
+        .slot      = slot,
+        .talkgroup = named ? call->lc.destination : 0u,
+        .source    = named ? call->lc.source : 0u,
+        .group     = named && call->group,
+        .named     = named,
+        .clear     = clear,
+    };
+    /* `clear` stays what it is - the recorder reads it - and only the
+       vocoder is told to run anyway. */
+    const bool synthesise = clear || s_hear_encrypted;
+
+    uint8_t frames[DMR_VOICE_FRAMES][DMR_AMBE_BYTES];
+    dmr_burst_extract_voice(f->burst, frames);
+
+    for (unsigned i = 0; i < DMR_VOICE_FRAMES; i++) {
+        int16_t pcm[DMR_PCM_SAMPLES];
+        const voice_prio_t prio = synthesise ? voice_prio_lower() : VOICE_PRIO_KEEP;
+        dmr_voice_decode(slot, frames[i], synthesise, pcm);
+        voice_prio_restore(prio);
+        s_voice_fn(&info, pcm, (int)DMR_PCM_SAMPLES, s_voice_ctx);
+    }
+}
+
 /* One voice burst B-F, found by counting from burst A. */
 static void on_voice_embedded(const dmr_burst_frame_t *f, bool inverted,
                               unsigned slot, flywheel_t *fly, int64_t now)
 {
-    const bool mine = s_state.polarity == (inverted ? 1 : 0);
     uint8_t cc = 0, lcss = 0;
     bool pi = false;
     /* QR(16,7,6) corrects two, but at two a random word passes one time in
        four. The LCSS sequence is only worth following on a near-clean EMB. */
     const int e = dmr_emb_decode(dmr_burst_emb(f->burst), &cc, &pi, &lcss);
+
+    /* Polarity without a checksum.
+       Normally a checked block settles which reading is the real signal. On
+       a system that encrypts its link control nothing ever checks out, so
+       that never happens and the voice is never played - the receiver sits
+       there hearing a channel it will not open. DSD does not have this
+       problem because it runs one polarity, the one its operator set; this
+       runs both, so it has to work out for itself which to believe.
+       EMB is the evidence to hand: sixteen bits under QR(16,7,6), taken only
+       at one error or none, carrying a colour code that does not move within
+       a call. Four of those in a row from the same reading is not something
+       the wrong polarity produces. */
+    if (e >= 0 && e <= 1) {
+        if (fly->emb_clean && cc == fly->emb_cc && fly->emb_clean < 255)
+            fly->emb_clean++;
+        else { fly->emb_clean = 1; fly->emb_cc = cc; }
+        if (s_state.polarity < 0 && fly->emb_clean >= 4) set_polarity(inverted);
+    } else {
+        fly->emb_clean = 0;
+    }
+
+    /* Two questions, and they are not the same one. Counting asks whether
+       this reading is worth believing yet: before the polarity is settled
+       neither reading is ruled out, exactly as on_burst() has it, and
+       leaving them uncounted hides the very numbers that would settle it.
+       Synthesising asks something stricter - which reading is the real
+       signal - because the wrong one is noise and there is one speaker. */
+    if (e < 0) {
+        if (++fly->emb_miss >= 2) {
+            fly->on = false;
+            dmr_emb_asm_reset(&fly->emb);
+            return;
+        }
+    } else {
+        fly->emb_miss = 0;
+    }
+
+    const bool known = s_state.polarity >= 0;
+    const bool mine = !known || s_state.polarity == (inverted ? 1 : 0);
+    const bool settled = known && s_state.polarity == (inverted ? 1 : 0);
     if (mine) {
         s_state.voice_bursts++;
+        s_state.voice_us[slot - 1] = now;
         dmr_call_t *call = &s_state.call[slot - 1];
         if (call->active) { call->last_us = now; call->voice_bursts++; }
         s_gen++;
     }
+    /* Before the EMB gets a say: the payload sits either side of it, so a
+       burst whose middle is unreadable still carries its three codewords.
+       Only the settled reading is played: with the polarity still open both
+       readings arrive, and one of them is noise. */
+    if (settled) voice_out(f, slot, e >= 0 && pi);
+
     if (e < 0 || e > 1) { dmr_emb_asm_reset(&fly->emb); return; }
 
     uint8_t lc9[DMR_LC_BYTES];
@@ -336,13 +477,26 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
         fly->hi = s_last_hi;
         fly->lo = s_last_lo;
         fly->d  = s_last_d;
+        fly->emb_clean = 0;
+        fly->emb_miss = 0;
         dmr_emb_asm_reset(&fly->emb);
+        s_state.voice_us[slot - 1] = now;
         dmr_call_t *call = &s_state.call[slot - 1];
         if (call->active) { call->last_us = now; call->voice_bursts++; }
+        /* As for B-F: only a proven reading is played. Before one is, the
+           inverted reading of every data burst arrives as a voice sync. */
+        if (known) voice_out(f, slot, false);
         return;
     }
-    /* Anything with a data sync in a slot ends that slot's superframe. */
+    /* Anything with a data sync in a slot ends that slot's superframe. A
+       data or IDLE burst means that slot is not carrying voice now, so the
+       voice mark is cleared too: otherwise the activity fallback keeps the
+       slot selected for a second and a half after the talking stops, and
+       the gap plays as clicks instead of the silence dsd-fme gives on IDLE.
+       Voice never interleaves a data sync - superframes run back to back -
+       so this only fires at a real voice-to-idle edge. */
     if (fly) fly->on = false;
+    if (slot) s_state.voice_us[slot - 1] = 0;
 
     uint8_t cc = 0, dt = 0;
     if (dmr_burst_slot_type(f->burst, &cc, &dt) < 0) return;
@@ -684,6 +838,8 @@ void dmr_watch_samples(const int16_t *samples, int count)
         feed(sym.value, sym.center, sym.umid, sym.lmid, false);
         soft_sync();
     }
+    s_pub_hi = s_sync.hi;
+    s_pub_lo = s_sync.lo;
     publish();
 }
 
@@ -694,5 +850,35 @@ bool dmr_watch_get(dmr_watch_t *out)
     *out = s_published;
     UNLOCK();
     out->symbols = atomic_load(&s_symbols);
+    out->sync_hi = s_pub_hi;
+    out->sync_lo = s_pub_lo;
     return true;
+}
+
+void dmr_watch_set_voice(dmr_voice_fn fn, void *ctx)
+{
+    s_voice_fn = fn;
+    s_voice_ctx = ctx;
+}
+
+void dmr_watch_listen_slot(unsigned slot)
+{
+    if (slot > 2u) slot = 0u;
+    if (slot == s_listen_slot) return;
+    s_listen_slot = (uint8_t)slot;
+    if (slot) dmr_voice_reset(slot);
+}
+
+unsigned dmr_watch_listening_slot(void)
+{
+    return s_listen_slot;
+}
+
+void dmr_watch_hear_encrypted(bool on)
+{
+    if (on == s_hear_encrypted) return;
+    s_hear_encrypted = on;
+    /* The vocoder has been fed silence or noise up to now; either way its
+       history says nothing about what follows. */
+    if (s_listen_slot) dmr_voice_reset(s_listen_slot);
 }

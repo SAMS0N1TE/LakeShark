@@ -1,5 +1,6 @@
-/* Streaming format bridge. Vendor revisions and read-only table patches
-   are recorded in NOTICE.md. No decoder runs on a screen callback. */
+/* Streaming format bridge. WAV is read here; MP3, FLAC and Ogg Vorbis are
+   ls_decode_codecs.c (vendor revisions and read-only table patches are
+   recorded in NOTICE.md). No decoder runs on a screen callback. */
 #include "ls_decode.h"
 #include "../audio_wav.h"
 #include <limits.h>
@@ -16,46 +17,12 @@
 static void *codec_malloc(size_t n) {
   return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
-#if LS_AUDIO_COMPRESSED
-static void *codec_realloc(void *p, size_t n) {
-  return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-}
-#endif
 static void codec_free(void *p) { heap_caps_free(p); }
 #else
 static void *codec_malloc(size_t n) { return malloc(n); }
-#if LS_AUDIO_COMPRESSED
-static void *codec_realloc(void *p, size_t n) { return realloc(p, n); }
-#endif
 static void codec_free(void *p) { free(p); }
 #endif
-/* Redirect every vendor heap allocation. Vorbis additionally uses a bounded
-   arena, including frame scratch, instead of alloca on an internal stack. */
-#if LS_AUDIO_COMPRESSED
-#define malloc codec_malloc
-#define realloc codec_realloc
-#define free codec_free
-#define MINIMP3_IMPLEMENTATION
-#define MINIMP3_NO_SIMD
-#define MINIMP3_NO_STDIO
-#define MINIMP3_SCAN_LIMIT (256 * 1024)
-#include "vendor/minimp3_ex.h"
-#define DR_FLAC_IMPLEMENTATION
-#define DR_FLAC_NO_SIMD
-#define DR_FLAC_NO_STDIO
-/* Size: forced inlining of the Rice decoder costs 25 KB of flash. */
-#define DR_FLAC_NO_FORCED_INLINE
-#include "vendor/dr_flac.h"
-#define STB_VORBIS_NO_PUSHDATA_API
-#define get_bits stb_vorbis_get_bits
-#include "vendor/stb_vorbis.c"
-#undef get_bits
-#undef malloc
-#undef realloc
-#undef free
-#endif
 
-enum { F_WAV, F_MP3, F_FLAC, F_VORBIS };
 struct ls_decode {
   FILE *file;
   unsigned kind, rate, channels;
@@ -63,37 +30,11 @@ struct ls_decode {
   bool failed;
   wav_instance wav;
 #if LS_AUDIO_COMPRESSED
-  mp3dec_ex_t *mp3;
-  mp3dec_io_t io;
-  drflac *flac;
-  stb_vorbis *vorbis;
-  void *arena;
+  const ls_decode_codecs_t *codecs;
+  void *codec;
 #endif
   char *file_buffer;
 };
-#if LS_AUDIO_COMPRESSED
-static size_t mp3_read(void *out, size_t n, void *ctx) {
-  return fread(out, 1, n, ctx);
-}
-static int mp3_seek(uint64_t at, void *ctx) {
-  return at > LONG_MAX ? -1 : fseek(ctx, (long)at, SEEK_SET);
-}
-static size_t flac_read(void *ctx, void *out, size_t n) {
-  return fread(out, 1, n, ctx);
-}
-static drflac_bool32 flac_seek(void *ctx, int offset,
-                               drflac_seek_origin origin) {
-  int whence = origin == DRFLAC_SEEK_SET   ? SEEK_SET
-               : origin == DRFLAC_SEEK_END ? SEEK_END
-                                           : SEEK_CUR;
-  return fseek(ctx, offset, whence) == 0;
-}
-static drflac_bool32 flac_tell(void *ctx, drflac_int64 *at) {
-  long n = ftell(ctx);
-  *at = n;
-  return n >= 0;
-}
-#endif
 ls_decode *ls_decode_open(FILE *file) {
   if (!file)
     return NULL;
@@ -112,7 +53,7 @@ ls_decode *ls_decode_open(FILE *file) {
   if (n < 12)
     goto fail;
   if (!memcmp(magic, "RIFF", 4)) {
-    d->kind = F_WAV;
+    d->kind = LS_DECODE_WAV;
     if (!is_wav(file, &d->wav))
       goto fail;
     d->rate = d->wav.header.SampleRate;
@@ -120,43 +61,11 @@ ls_decode *ls_decode_open(FILE *file) {
     d->frames = d->wav.data_bytes / d->wav.header.BlockAlign;
   }
 #if LS_AUDIO_COMPRESSED
-  else if (!memcmp(magic, "fLaC", 4)) {
-    d->kind = F_FLAC;
-    d->flac = drflac_open(flac_read, flac_seek, flac_tell, file, NULL);
-    if (!d->flac)
+  else if ((d->codecs = ls_decode_codecs()) != NULL) {
+    d->codec = d->codecs->open(file, magic, &d->kind, &d->rate, &d->channels,
+                               &d->frames);
+    if (!d->codec)
       goto fail;
-    d->rate = d->flac->sampleRate;
-    d->channels = d->flac->channels;
-    d->frames = d->flac->totalPCMFrameCount;
-  } else if (!memcmp(magic, "OggS", 4)) {
-    d->kind = F_VORBIS;
-    d->arena = codec_malloc(768 * 1024);
-    if (!d->arena)
-      goto fail;
-    stb_vorbis_alloc arena = {d->arena, 768 * 1024};
-    int error = 0;
-    d->vorbis = stb_vorbis_open_file(file, 0, &error, &arena);
-    if (!d->vorbis)
-      goto fail;
-    stb_vorbis_info info = stb_vorbis_get_info(d->vorbis);
-    d->rate = info.sample_rate;
-    d->channels = info.channels;
-    d->frames = stb_vorbis_stream_length_in_samples(d->vorbis);
-  } else if (!memcmp(magic, "ID3", 3) ||
-             (magic[0] == 255 && (magic[1] & 224) == 224)) {
-    d->kind = F_MP3;
-    d->mp3 = codec_malloc(sizeof(*d->mp3));
-    if (!d->mp3)
-      goto fail;
-    memset(d->mp3, 0, sizeof(*d->mp3));
-    d->io = (mp3dec_io_t){mp3_read, file, mp3_seek, file};
-    if (mp3dec_ex_open_cb(d->mp3, &d->io, MP3D_SEEK_TO_SAMPLE))
-      goto fail;
-    d->rate = d->mp3->info.hz;
-    d->channels = d->mp3->info.channels;
-    if (!d->channels)
-      goto fail;
-    d->frames = d->mp3->samples / d->channels;
   }
 #endif
   else
@@ -173,15 +82,8 @@ void ls_decode_close(ls_decode *d) {
   if (!d)
     return;
 #if LS_AUDIO_COMPRESSED
-  if (d->mp3) {
-    mp3dec_ex_close(d->mp3);
-    codec_free(d->mp3);
-  }
-  if (d->flac)
-    drflac_close(d->flac);
-  if (d->vorbis)
-    stb_vorbis_close(d->vorbis);
-  codec_free(d->arena);
+  if (d->codec)
+    d->codecs->close(d->codec);
 #endif
   if (d->file_buffer) {
     setvbuf(d->file, NULL, _IONBF, 0);
@@ -205,25 +107,14 @@ size_t ls_decode_read(ls_decode *d, int16_t *pcm, size_t count) {
   if (count > d->frames - d->position)
     count = (size_t)(d->frames - d->position);
   size_t got = 0;
-  switch (d->kind) {
-  case F_WAV:
+  if (d->kind == LS_DECODE_WAV) {
     got = fread(pcm, d->channels * sizeof(*pcm), count, d->file);
     d->failed = got < count;
-    break;
-#if LS_AUDIO_COMPRESSED
-  case F_MP3:
-    got = mp3dec_ex_read(d->mp3, pcm, count * d->channels) / d->channels;
-    d->failed = d->mp3->last_error != 0;
-    break;
-  case F_FLAC:
-    got = (size_t)drflac_read_pcm_frames_s16(d->flac, count, pcm);
-    break;
-  case F_VORBIS:
-    got = (size_t)stb_vorbis_get_samples_short_interleaved(
-        d->vorbis, d->channels, pcm, (int)(count * d->channels));
-    break;
-#endif
   }
+#if LS_AUDIO_COMPRESSED
+  else if (d->codec)
+    got = d->codecs->read(d->codec, pcm, count, d->channels, &d->failed);
+#endif
   if (!got && d->position < d->frames)
     d->failed = true;
   d->position += got;
@@ -240,24 +131,14 @@ bool ls_decode_seek(ls_decode *d, uint64_t frame) {
     d->failed = false;
     return true;
   }
-  switch (d->kind) {
-  case F_WAV: {
+  if (d->kind == LS_DECODE_WAV) {
     uint64_t at = (uint64_t)d->wav.data_offset + frame * d->channels * 2;
     ok = at <= LONG_MAX && fseek(d->file, (long)at, SEEK_SET) == 0;
-    break;
   }
 #if LS_AUDIO_COMPRESSED
-  case F_MP3:
-    ok = mp3dec_ex_seek(d->mp3, frame * d->channels) == 0;
-    break;
-  case F_FLAC:
-    ok = drflac_seek_to_pcm_frame(d->flac, frame) != 0;
-    break;
-  case F_VORBIS:
-    ok = frame <= UINT_MAX && stb_vorbis_seek(d->vorbis, (unsigned)frame) != 0;
-    break;
+  else if (d->codec)
+    ok = d->codecs->seek(d->codec, frame, d->channels);
 #endif
-  }
   if (ok) {
     d->position = frame;
     d->failed = false;

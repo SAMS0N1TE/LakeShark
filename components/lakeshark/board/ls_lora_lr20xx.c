@@ -1148,6 +1148,13 @@ static bool LORA_HOT read_stat_ok(void);
 
 #define FIFO_READ_MAX 257   /* the 259-byte packet buffer less the two Stat bytes */
 
+#if LS_HAS_LAKE_TV
+/* LAKE TV's receive session sets this while it holds the bus at the fast
+   capture clock: shorter FIFO reads there keep FLRC reception from
+   stalling. 0 leaves every other session as it was. */
+static size_t s_rx_chunk;
+#endif
+
 static esp_err_t LORA_HOT read_rx_fifo_locked(uint8_t *dst, size_t n)
 {
     uint8_t *pkt = ls_lora_hw_pkt();
@@ -1155,7 +1162,10 @@ static esp_err_t LORA_HOT read_rx_fifo_locked(uint8_t *dst, size_t n)
     if (!dst || n == 0 || n > FIFO_READ_MAX) return ESP_ERR_INVALID_ARG;
     /* Two opcode/status bytes leave 62 payload bytes in the CPU SPI FIFO.
        Keep caller/sink block sizes and continuity accounting unchanged. */
-    const size_t max_payload = ls_lora_hw_capture_active() ? 62u : FIFO_READ_MAX;
+    size_t max_payload = ls_lora_hw_capture_active() ? 62u : FIFO_READ_MAX;
+#if LS_HAS_LAKE_TV
+    if (s_rx_chunk) max_payload = s_rx_chunk;
+#endif
     while (n) {
         const size_t part = n > max_payload ? max_payload : n;
         if (!ls_lora_hw_wait_not_busy(20)) {
@@ -3401,6 +3411,19 @@ static esp_err_t fsk_program(void)
 /* An FLRC session's own checks: the LR2021 (not the LR2022/LR2012), a code
    from Table 18-1, a fixed payload, a whole 32-bit sync word, a band the
    transmitter can use. None of the GFSK filter rules apply. */
+/* LAKE TV's 2.4 GHz channel: only its own receive session (the station's
+   sync word and the session's PA setting) is let past the sub-GHz limit. */
+static bool flrc_tv_band(const ls_fsk_cfg_t *cfg)
+{
+#if LS_HAS_LAKE_TV
+    return cfg->freq_hz >= 2402000000u && cfg->freq_hz <= 2481500000u &&
+           cfg->sync_word == 0x5ac3e19du && cfg->power_dbm == -9;
+#else
+    (void)cfg;
+    return false;
+#endif
+}
+
 static bool flrc_cfg_ok(const ls_fsk_cfg_t *cfg)
 {
     return s_info.lr2021 && cfg->flrc >= 1 && cfg->flrc <= 8 && cfg->flrc_cr <= 3 &&
@@ -3408,7 +3431,7 @@ static bool flrc_cfg_ok(const ls_fsk_cfg_t *cfg)
            (!cfg->sync_bits || cfg->sync_bits == 32) && !cfg->preamble_detect_bits && !cfg->rx_boost_step &&
            !cfg->pulse_shape && cfg->rx_gain_step <= LR20XX_MODES_GAIN_MAX &&
            (!cfg->preamble_bits || cfg->preamble_bits >= 4) &&
-           cfg->freq_hz >= 150000000u && cfg->freq_hz <= LS_LORA_RX_NARROW_MAX_HZ &&
+           (flrc_tv_band(cfg) || (cfg->freq_hz >= 150000000u && cfg->freq_hz <= LS_LORA_RX_NARROW_MAX_HZ)) &&
            cfg->power_dbm >= LR20XX_TX_POWER_MIN_DBM && cfg->power_dbm <= LR20XX_TX_POWER_MAX_DBM;
 }
 
@@ -6392,12 +6415,18 @@ static int lrrssical_command(int argc, char **argv)
 #ifdef ESP_PLATFORM
 #include "lr2021_zb.inc"
 #include "lr2021_cell.inc"
+#if LS_HAS_LAKE_TV
+#include "lr2021_tv.inc"
+#endif
 #endif
 
 int lr20xx_clock_command(int argc, char **argv)
 {
 #ifdef ESP_PLATFORM
     if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
+#if LS_HAS_LAKE_TV
+    if (argc > 1 && !strcmp(argv[1], "tv")) return tv_console(argc, argv);
+#endif
 #endif
     if (argc > 1 && !strcmp(argv[1], "lrrssical")) {
         ls_lora_hw_lock();

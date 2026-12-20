@@ -20,6 +20,22 @@ const char *ls_decode_kind(const ls_decode *d);
 size_t ls_decode_read(ls_decode *d,int16_t *pcm,size_t frames);
 bool ls_decode_seek(ls_decode *d,uint64_t frame);
 bool ls_decode_failed(const ls_decode *d);
+
+/* MP3, FLAC and Ogg Vorbis (ls_decode_codecs.c). Only MUSIC plays them, so
+   where MUSIC is a firmware module they are built into it and this is NULL
+   until it has been opened; a WAV never needs them. open: magic is the
+   file's first 12 bytes, NULL when it is none of these or will not open.
+   read: frames, *failed set on a decoder error. */
+enum { LS_DECODE_WAV, LS_DECODE_MP3, LS_DECODE_FLAC, LS_DECODE_VORBIS };
+typedef struct {
+  void *(*open)(FILE *file, const unsigned char magic[12], unsigned *kind,
+                unsigned *rate, unsigned *channels, uint64_t *frames);
+  void (*close)(void *codec);
+  size_t (*read)(void *codec, int16_t *pcm, size_t frames, unsigned channels,
+                 bool *failed);
+  bool (*seek)(void *codec, uint64_t frame, unsigned channels);
+} ls_decode_codecs_t;
+const ls_decode_codecs_t *ls_decode_codecs(void);
 #ifdef __cplusplus
 }
 #endif

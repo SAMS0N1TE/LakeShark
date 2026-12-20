@@ -474,6 +474,14 @@ const ls_app_doc_t ls_doc_rtltcp = {
     .gps     = LS_APP_GPS_UNUSED,
 };
 
+const ls_app_doc_t ls_doc_tv = {
+    .purpose = "LAKE TV: watch the FLRC television channel a T-Beam 1W2 transmits. Receive only.",
+    .records = LS_APP_RECORDS_MANUAL,
+    .record_note = "SNAP saves the picture as a JPEG and RECORD the received stream, both in "
+                   "/sdcard/tv and only when asked; no location.",
+    .gps     = LS_APP_GPS_UNUSED,
+};
+
 const ls_app_doc_row_t ls_app_docs_all[] = {
     { "tmach", &ls_doc_tmach },
     { "meters", &ls_doc_meters },
@@ -509,6 +517,7 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "store",   &ls_doc_store   },
     { "chat",    &ls_doc_chat    },
     { "rtltcp",  &ls_doc_rtltcp  },
+    { "tv",      &ls_doc_tv      },
     { "map",     &ls_doc_map     },
     { "tiles",   &ls_doc_tiles   },
     { "gps",     &ls_doc_gps     },

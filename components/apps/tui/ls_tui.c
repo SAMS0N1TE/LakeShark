@@ -16,6 +16,7 @@
 #include "ls_theme.h"
 
 #include "ls_panel.h"
+#include "ls_board.h"
 #include "ls_cold.h"
 #include "ls_textpack.h"
 
@@ -500,6 +501,20 @@ bool ls_tui_image_ring_state(uint32_t *epoch,uint32_t *columns,uint32_t *rows)
     return s_image_ring && s_image && s_image_w>0 && s_image_h>0;
 }
 
+/* LAKE TV: continuous video changes every frame. Skip the comparison copy
+   and recompute only source coordinates when dimensions change. Only
+   ls_tui_tv_video() sets it, and only a LAKE TV firmware has that (the
+   simulator draws the screen without the receiver's picture path). */
+#if LS_HAS_LAKE_TV && defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_IDF_TARGET_ESP32P4
+#define LS_TUI_TV_VIDEO 1
+#else
+#define LS_TUI_TV_VIDEO 0
+#endif
+static bool s_tv_video, s_tv_prefilled;
+#if LS_TUI_TV_VIDEO
+void ls_tui_tv_video(bool on) { s_tv_video = on; }
+#endif
+
 static void image_set(tui_rect cells, const uint16_t *src, int w, int h,
                       uint32_t serial, bool ring)
 {
@@ -515,7 +530,7 @@ static void image_set(tui_rect cells, const uint16_t *src, int w, int h,
         heap_caps_free(s_image_previous);
         s_image_previous = NULL;
         s_image_previous_valid = false;
-        if (src && w > 0 && h > 0 && (size_t)w * h <= 256u * 1024u)
+        if (!s_tv_video && src && w > 0 && h > 0 && (size_t)w * h <= 256u * 1024u)
             s_image_previous = heap_caps_malloc((size_t)w * h * sizeof(uint16_t),
                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
@@ -620,7 +635,7 @@ static bool image_changed(int col, int row)
         /* image_shift also copied the exact new pixel band. */
         return false;
     }
-    if (s_image_ring || !s_image_previous_valid || !image_cell(col, row)) return true;
+    if (s_tv_video || s_image_ring || !s_image_previous_valid || !image_cell(col, row)) return true;
     const int x = col - s_image_rect.x, y = row - s_image_rect.y;
     const int x0 = x * s_image_w / s_image_rect.w;
     const int x1 = ((x + 1) * s_image_w + s_image_rect.w - 1) / s_image_rect.w;
@@ -683,6 +698,35 @@ static void blit_image_cell(uint16_t *fb, int native_w, int col, int row,
                             int x0, int y0)
 {
     s_image_copy_bytes += (uint32_t)s_cw * s_ch * sizeof(uint16_t);
+    if (s_tv_prefilled) return;
+#if LS_TUI_TV_VIDEO
+    if (s_tv_video && s_landscape && !s_image_ring && !s_image_x0 && !s_image_y0 &&
+        x0 + s_cw <= s_screen_w && y0 + s_ch <= s_screen_h) {
+        /* Only the TV path in landscape. Coordinates are the same nearest
+           source sample as the general cell painter. */
+        const int iw = s_image_rect.w * s_cw, ih = s_image_rect.h * s_ch;
+        static uint32_t *map;
+        static int sw, sh, dw, dh;
+        if (!map) map = heap_caps_malloc(2 * 1280 * sizeof(*map), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (map && iw <= 1280 && ih <= 1280 && iw > 0 && ih > 0) {
+            if (iw != dw || ih != dh || sw != s_image_w || sh != s_image_h) {
+                dw = iw; dh = ih; sw = s_image_w; sh = s_image_h;
+                for (int i = 0; i < iw; i++) map[i] = i * sw / iw;
+                for (int i = 0; i < ih; i++) map[1280 + i] = (i * sh / ih) * sw;
+            }
+            const uint32_t *xx = map + (col - s_image_rect.x) * s_cw;
+            const uint32_t *yy = map + 1280 + (row - s_image_rect.y) * s_ch;
+            uint16_t *run = fb + landscape_index(x0, y0, native_w);
+            const int dx = s_cw_rotation ? -native_w : native_w;
+            for (int x = 0; x < s_cw; x++, run += dx) {
+                const uint16_t *src = s_image + xx[x];
+                if (s_cw_rotation) for (int y = 0; y < s_ch; y++) run[y] = src[yy[y]];
+                else for (int y = 0; y < s_ch; y++) run[-y] = src[yy[y]];
+            }
+            return;
+        }
+    }
+#endif
     /* Full-image paints used the scaled sampler even when source pixels
        already matched the panel. The same divides/modulos were repeated for
        every cell of RF/audio waterfalls and native map images. Keep exact
@@ -1838,6 +1882,69 @@ static void paint_edge_image(uint16_t *fb, int stride)
     dirty_logical(0, 0, s_screen_w, s_screen_h);
 }
 
+#if LS_TUI_TV_VIDEO
+/* LAKE TV in landscape: copy whole native scanline spans of the turned
+   picture. The regular overlay and dirty-cell accounting stay, glass and
+   the pointer included. */
+extern const uint16_t *tv_turned_picture(const uint16_t *src, int turn);
+extern void tv_bulk_hit(int w, int h);
+static void tv_raster(ls_panel_fb_t fb, const uint16_t *src, bool edge)
+{
+    s_tv_prefilled = false;
+    if (!s_tv_video || !s_landscape || !s_image || s_image_ring ||
+        edge || s_pixels_off || s_image_x0 || s_image_y0) return;
+    const tui_rect r = s_image_rect;
+    const int w = r.w * s_cw, h = r.h * s_ch;
+    const int x = s_ox + r.x * s_cw, y = s_oy + r.y * s_ch + bar_row_offset(r.y);
+    if (!(w > 0 && h > 0 && h <= 324 && h >= 300 && x >= 0 && y >= 0 && x + w <= s_screen_w &&
+          y + h <= s_screen_h && r.x >= 0 && r.y > 0 && r.x + r.w <= s_cols && r.y + r.h < s_rows)) return;
+    const uint16_t *pic = tv_turned_picture(src, ls_tui_native_turn());
+    if (!pic) return;
+    for (int j = r.y; j < r.y + r.h; j++)
+        for (int i = r.x; i < r.x + r.w; i++) {
+            const size_t k = (size_t)j * s_cols + i;
+            if (reserved_cell(i, j) || (!glass_live(i, j, k) && s_back[k].ch != (uint8_t)LS_TUI_IMAGE_CELL))
+                return;
+        }
+    for (int i = 0; i < w; i++) {
+        const int sx = i * 576 / w;
+        uint16_t *dst = fb.pixels + landscape_run(x + i, y, h, fb.width);
+        const uint16_t *col = pic + 324 * (s_cw_rotation ? 575 - sx : sx);
+        if (h >= 323) memcpy(dst, col + (s_cw_rotation ? 0 : 324 - h), h * 2);
+        else for (int j = 0; j < h; j++) {
+            const int k = j * 324 / h;
+            dst[s_cw_rotation ? j : h - 1 - j] = col[s_cw_rotation ? k : 323 - k];
+        }
+    }
+    tv_bulk_hit(w, h);
+    s_tv_prefilled = true;
+}
+
+/* Between full UI draws, refresh only a complete TV picture, with the same
+   image placement and glass renderer as a full redraw. Nothing is deferred
+   when keys or touch wake the UI, or outside the picture view. */
+bool ls_tui_video_step(const uint16_t *src)
+{
+    if (!s_tv_video || s_look_dirty || s_image_dirty || s_pointer_next.w ||
+        !s_image || s_edge_image || !s_landscape || s_pixels_off) return false;
+    ls_panel_fb_t fb;
+    if (!ls_panel_fb(&fb) || !fb.pixels) return false;
+    tv_raster(fb, src, false);
+    if (!s_tv_prefilled) return false;
+    const tui_rect r = s_image_rect;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++) {
+            const size_t k = (size_t)y * s_cols + x;
+            if (glass_live(x, y, k)) blit_cell(fb.pixels, fb.width, fb.height, x, y, &s_back[k], true);
+        }
+    s_tv_prefilled = false;
+    const int x0 = s_ox + r.x * s_cw, w = r.w * s_cw;
+    const int start = s_cw_rotation ? s_screen_w - x0 - w : x0;
+    ls_panel_fb_present_rows(start, start + w);
+    return true;
+}
+#endif
+
 int ls_tui_present(void)
 {
     if (!s_back || !s_front) return 0;
@@ -1870,6 +1977,10 @@ int ls_tui_present(void)
             margin = true;
         }
     }
+    s_tv_prefilled = false;
+#if LS_TUI_TV_VIDEO
+    if (s_image_dirty) tv_raster(fb, s_image, edge);
+#endif
     s_image_shifted = !edge && !s_pixels_off && !margin && s_image_dirty && image_can_shift();
     if (s_image_shifted) { image_shift(fb.pixels, fb.width); s_total_shifts++; }
     int drawn = 0;
@@ -1946,7 +2057,7 @@ int ls_tui_present(void)
     }
     if (edge && !s_pixels_off && (drawn || margin || s_image_dirty))
         paint_edge_image(fb.pixels, fb.width);
-    if (s_image_dirty && s_image_previous && s_image) {
+    if (s_image_dirty && s_image_previous && s_image && !s_tv_video) {
         memcpy(s_image_previous, s_image, (size_t)s_image_w * s_image_h * sizeof(uint16_t));
         s_image_previous_valid = true;
     }
@@ -1972,6 +2083,7 @@ int ls_tui_present(void)
     } else if (!s_image_ring) s_image_shown = false;
     s_image_dx = s_image_dy = 0;
     s_image_shifted = false;
+    s_tv_prefilled = false;
     s_image_dirty = false;
     s_base_dirty = false;
     if ((drawn || margin) && !s_pixels_off) {

@@ -74,6 +74,11 @@ typedef struct {
 
     dmr_tracker_t    tracker;
     dmr_call_t       call[2];
+    /* When a voice burst last landed in each slot, whether or not anything
+       ever said whose it was. A call object needs link control; this does
+       not, and on a system that encrypts its LC it is the only evidence
+       that a slot is carrying speech at all. */
+    int64_t          voice_us[2];
     uint32_t         unknown_slot;
 
     /* Checked blocks other than an exact full LC. None of these alone says
@@ -85,6 +90,12 @@ typedef struct {
     uint32_t         csbk_ok;
     uint32_t         data_hdr_ok;
     uint32_t         voice_bursts;  /* B-F found by counting from a sync   */
+
+    /* What the slicer thinks the outer symbols sit at. Wide and roughly
+       symmetric about zero is an open eye; both near zero, or near each
+       other, is noise being sliced as if it were signal. Zero on the
+       symbol path, which brings its own thresholds. */
+    float            sync_hi, sync_lo;
 
     int8_t           polarity;      /* -1 unknown, 0 normal, 1 inverted    */
     bool             from_samples;  /* timing recovered here, not by P25   */
@@ -119,6 +130,53 @@ void dmr_watch_samples(const int16_t *samples, int count);
 
 /* A copy of the published state. Returns false if nothing has been fed. */
 bool dmr_watch_get(dmr_watch_t *out);
+
+/* ------------------------------------------------------------- voice ---
+ * Decoded speech leaves here as 20 ms frames of 8 kHz mono, in the order
+ * they were sent: three to a burst, so a slot delivers 60 ms of audio in
+ * the 30 ms its burst occupies. A frame is always handed over, silence
+ * included, so the sink is never starved mid-call.
+ *
+ * Nothing is synthesised until a slot is selected: the vocoder is the
+ * expensive part of this app, and two conversations cannot be listened to
+ * at once. Selection is the caller's policy (dmr_listen.h computes it);
+ * this only carries it out. */
+/* What a frame carries besides the audio: enough for a sink to label a
+ * recording without going back to the call state for every 20 ms. The
+ * identity is 0 until the call's link control arrives, which on a late
+ * entry is up to a superframe in. */
+typedef struct {
+    unsigned slot;              /* 1 or 2                                 */
+    uint32_t talkgroup;         /* LC destination, or 0                   */
+    uint32_t source;            /* LC source radio ID, or 0               */
+    bool     group;             /* FLCO 0: a talkgroup, not a unit call   */
+    /* An active call whose link control was read: the identity above is
+       this call's. False on a late entry before its LC, on a system that
+       encrypts the LC, and after the call has timed out. */
+    bool     named;
+    /* True only for an active call whose link control was read and does
+       not say encrypted, in a burst whose EMB does not either. False -
+       encrypted, or nothing has named the call - is silence unless the
+       noise switch is on, and the recorder refuses it either way. */
+    bool     clear;
+} dmr_voice_info_t;
+
+typedef void (*dmr_voice_fn)(const dmr_voice_info_t *info, const int16_t *pcm,
+                             int n, void *ctx);
+
+void dmr_watch_set_voice(dmr_voice_fn fn, void *ctx);
+
+/* 1 or 2 to listen to that slot, 0 for neither. Switching resets the new
+ * slot's vocoder, so it does not start inside the last call's spectrum. */
+void dmr_watch_listen_slot(unsigned slot);
+unsigned dmr_watch_listening_slot(void);
+
+/* Synthesise an encrypted call instead of writing silence for it. The
+ * result is noise, not speech, and `clear` in the info stays false so a
+ * recorder still refuses it. Nothing here decrypts anything: the keystream
+ * is untouched and the vocoder is given the bits as they arrived. Off by
+ * default; dmr_listen.h's hear_encrypted has to let the slot through too. */
+void dmr_watch_hear_encrypted(bool on);
 
 /* What the counters add up to. Only link control counts: an exact full LC
  * (24 bits of RS parity under a data-type mask) on its own, or two weaker

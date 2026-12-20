@@ -41,7 +41,7 @@ EXPORT("fminf", fminf),
 EXPORT("fmodf", fmodf),
 EXPORT("free", ls_lap_free),
 EXPORT("hypotf", hypotf),
-#if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST) || CONFIG_LS_LAP_3D
+#if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST) || (CONFIG_LS_LAP_3D && !defined(LS_LAP3D_MODULE))
     EXPORT("l3_apply", l3_apply),
     EXPORT("l3_begin", l3_begin),
     EXPORT("l3_box", l3_box),

@@ -1,5 +1,5 @@
 {
-  "_comment": "Built-in apps kept in the internal app storage as firmware modules (tui/ls_mod.h). srcs leave the firmware image when CONFIG_LS_APP_MODULES is on; screens keep their symbol as a proxy; syms are what the firmware still calls by name (stubs in tui/ls_mod_stubs.c); init runs once when the module is loaded. Optional: if / unless (a CONFIG_ name without the prefix), opt (-O2), cflags, preload (true: read and linked in the background once HOME is idle after boot, so the first open does not wait; code only, so a module with init may not preload).",
+  "_comment": "Built-in apps kept in the internal app storage as firmware modules (tui/ls_mod.h). srcs leave the firmware image when CONFIG_LS_APP_MODULES is on; screens keep their symbol as a proxy; syms are what the firmware still calls by name (stubs in tui/ls_mod_stubs.c); init runs once when the module is loaded. Optional: if / unless (a CONFIG_ name without the prefix), opt (-O2), src_opt ({source: flag}, one source's own opt, e.g. a renderer kept at -O2), cflags, preload (true: read and linked in the background once HOME is idle after boot, so the first open does not wait; code only, so a module with init may not preload), blobs (prebuilt archives that are not -fPIC: id, lib, keep = the entry points; carried as a relocatable image, see modules/blob_link.py).",
   "modules": [
     {
       "id": "compass",
@@ -127,9 +127,13 @@
     },
     {
       "id": "music",
-      "srcs": ["components/apps/tui/screens/ext/scr_music.c"],
+      "srcs": ["components/apps/tui/screens/ext/scr_music.c",
+               "components/apps/tui/ls_audio_layers.c",
+               "components/apps/tui/ls_music_options.c",
+               "components/chmorgan__esp-audio-player/codecs/ls_decode_codecs.c"],
       "screens": ["ls_scr_music"],
-      "syms": ["ls_scr_music_play_file"]
+      "syms": ["ls_scr_music_play_file", "ls_decode_codecs"],
+      "src_opt": {"components/apps/tui/ls_audio_layers.c": "-O2"}
     },
     {
       "id": "cell",
@@ -247,6 +251,49 @@
                "components/lakeshark/apps/vdl2/vdl2_rs.c"],
       "syms": ["vdl2_size", "vdl2_init", "vdl2_set_rate", "vdl2_reset", "vdl2_feed_u8",
                "vdl2_feed_s16", "vdl2_stats", "vdl2_in_burst"],
+      "opt": "-O2"
+    },
+    {
+      "id": "tv",
+      "if": "LS_BOARD_T_DISPLAY_P4",
+      "srcs": ["components/apps/tui/screens/ext/scr_tv.c",
+               "components/lakeshark/board/tv_decode.c"],
+      "screens": ["ls_scr_tv"],
+      "syms": ["tv_console", "tv_service", "tv_menu_ms", "tv_refresh_video", "tv_panel_presented",
+               "tv_wait_ms", "tv_turned_picture", "tv_bulk_hit"],
+      "blobs": [{"id": "tv_h264", "lib": "components/lakeshark/tinyh264/libtinyh264.a",
+                 "keep": ["h264bsdAlloc", "h264bsdDecode", "h264bsdShutdown", "h264bsdFree"]},
+                {"id": "tv_opus", "lib": "components/lakeshark/opus/libopus_dec.a",
+                 "keep": ["opus_decoder_create", "opus_decode", "opus_decoder_ctl", "opus_decoder_destroy"]}]
+    },
+    {
+      "_comment": "The native apps' 3D renderer. Store apps reach it by name: ls_lap_resolve (ls_lap_api.c) loads it for the first app that imports an l3_ name. syms are every l3_ export (bench/tests/test_lap3d_exports.py).",
+      "id": "lap3d",
+      "if": "LS_LAP_3D",
+      "srcs": ["components/apps/tui/lap3d/l3_bins.c",
+               "components/apps/tui/lap3d/l3_flat.c",
+               "components/apps/tui/lap3d/l3_frame.c",
+               "components/apps/tui/lap3d/l3_generators.c",
+               "components/apps/tui/lap3d/l3_geometry.c",
+               "components/apps/tui/lap3d/l3_math.c",
+               "components/apps/tui/lap3d/l3_mesh.c",
+               "components/apps/tui/lap3d/l3_raster.c",
+               "components/apps/tui/lap3d/l3_resolve.c",
+               "components/apps/tui/lap3d/l3_scene.c",
+               "components/apps/tui/lap3d/l3_worker.c",
+               "components/apps/tui/lap3d/l3_world.c"],
+      "syms": ["l3_apply", "l3_begin", "l3_box", "l3_camera", "l3_camera_look", "l3_camera_orbit",
+               "l3_camera_ortho", "l3_camera_up", "l3_capsule", "l3_clip", "l3_cone", "l3_create",
+               "l3_cylinder", "l3_depth", "l3_destroy", "l3_disc", "l3_dots", "l3_draw_mesh",
+               "l3_ellipsoid", "l3_end", "l3_flags", "l3_floor", "l3_fog", "l3_identity", "l3_label",
+               "l3_lamp", "l3_line", "l3_material", "l3_material_texture", "l3_mesh_extrude",
+               "l3_mesh_free", "l3_mesh_heightmap", "l3_mesh_icosphere", "l3_mesh_lathe",
+               "l3_mesh_prisms", "l3_mesh_text", "l3_mul", "l3_norm", "l3_outline", "l3_particles",
+               "l3_pick", "l3_point", "l3_pose", "l3_project", "l3_quad", "l3_quat_axis",
+               "l3_quat_euler", "l3_quat_mul", "l3_quat_rotate", "l3_quat_slerp", "l3_quat_spin",
+               "l3_ray", "l3_raycast", "l3_rbox", "l3_reserve", "l3_resize", "l3_shadows", "l3_show",
+               "l3_size", "l3_sky", "l3_sphere", "l3_sprite", "l3_stats", "l3_sun", "l3_tag",
+               "l3_terrain", "l3_texture", "l3_texture_dot", "l3_torus", "l3_walls"],
       "opt": "-O2"
     }
   ]

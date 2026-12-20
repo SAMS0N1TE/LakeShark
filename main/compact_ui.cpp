@@ -18,6 +18,24 @@
 #include "ls_errlog.h"
 #if LS_HAS_COMPACT_UI
 #include "ls_panel.h"
+#if LS_HAS_LAKE_TV
+/* LAKE TV (board/lr2021_tv.inc, scr_tv.c): the receiver runs on this loop
+   while it plays, and its picture can be refreshed between full frames. */
+extern "C" bool tv_service(void);
+extern "C" unsigned tv_menu_ms(void);
+extern "C" bool tv_refresh_video(uint32_t);
+extern "C" void ls_tui_tv_video(bool);
+extern "C" void tv_panel_presented(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+extern "C" int tv_wait_ms(int);
+extern "C" bool ls_tv_running(void);
+#else
+static inline bool tv_service(void) { return false; }
+static inline unsigned tv_menu_ms(void) { return 0; }
+static inline bool tv_refresh_video(uint32_t) { return false; }
+static inline void ls_tui_tv_video(bool) {}
+static inline void tv_panel_presented(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) {}
+static inline int tv_wait_ms(int ms) { return ms; }
+#endif
 #include "ls_panel_ws.h"
 #include "tui/ls_rterm.h"
 #include "ls_cast.h"
@@ -169,6 +187,7 @@ extern "C" {
 #include "cell_performance.h"
 #include "settings.h"
 #include "display_ctl.h"
+#include "touch_lat.h"
 #include "tui/ls_power.h"
 #include "tui/ls_saver.h"
 #include "ls_log_line.h"
@@ -281,7 +300,7 @@ static RTC_NOINIT_ATTR StackType_t
     s_touch_stack[TOUCH_TASK_STACK_BYTES / sizeof(StackType_t)]
     __attribute__((aligned(16)));
 static StaticTask_t s_touch_tcb;
-struct TouchSample { uint16_t x,y; bool pressed; int64_t received; };
+struct TouchSample { uint16_t x,y; bool pressed; int64_t received; bool probe; };
 static TouchSample s_touch={};
 static portMUX_TYPE s_touch_lock=portMUX_INITIALIZER_UNLOCKED;
 static TouchSample touch_snapshot()
@@ -318,6 +337,13 @@ static uint32_t s_idle_busy_last;
    them past a second is logged once, with how long it lasted. */
 static volatile uint32_t s_touch_run_max_ms;
 static volatile int64_t s_touch_last_ok_us;
+/* `touch` and the gate's per-app sweep: the sampler's gaps between reads, and
+   probes from a marked edge to the end of the frame that took it (touch_lat.h).
+   Under s_touch_lock. s_probe_taken is when the UI took a probe, 0 when none
+   waits for its frame to end; s_probe_done counts answered probes. */
+static touch_lat_t s_tlat;
+static int64_t s_probe_taken_from;
+static volatile uint32_t s_probe_done;
 static void touch_task(void *)
 {
     TouchSample sample={};
@@ -326,8 +352,16 @@ static void touch_task(void *)
     int64_t last_ok=0;
     int64_t run_from=0;
     bool run_logged=false;
+    int64_t last_read=0;
     for(;;) {
         const int64_t now=esp_timer_get_time();
+        if(last_read){
+            const int64_t gap=now-last_read;
+            portENTER_CRITICAL(&s_touch_lock);
+            touch_lat_gap(&s_tlat,gap>0xFFFFFFFFll?0xFFFFFFFFu:(uint32_t)gap);
+            portEXIT_CRITICAL(&s_touch_lock);
+        }
+        last_read=now;
         const unsigned errors=ls_touch_bus_errors();
         bool ok=ls_touch_read(&sample.x,&sample.y,&sample.pressed);
         if(ls_touch_bus_errors()==errors) {
@@ -348,6 +382,7 @@ static void touch_task(void *)
         if(ok) last_ok=now;
         else sample.pressed=was && now-last_ok<=250000;
         sample.received=now;
+        sample.probe=false;
         if(sample.pressed){last_x=sample.x;last_y=sample.y;}
         else {sample.x=last_x;sample.y=last_y;}
         bool queued=false;
@@ -382,6 +417,13 @@ static bool tui_touch_source(int *x, int *y, bool *pressed)
     edge = s_edge_head != s_edge_tail;
     if (edge) sample = s_edge[s_edge_tail++ % TOUCH_EDGES];
     else sample = s_touch;
+    /* A probe from `touch probe`: taken here like a real tap, then answered
+       when this frame ends; it changes nothing on the screen. */
+    if (edge && sample.probe) {
+        if (!s_probe_taken_from) s_probe_taken_from = sample.received;
+        sample = s_touch;
+        edge = false;
+    }
     portEXIT_CRITICAL(&s_touch_lock);
     static TouchSample previous = {};
     if (edge || (sample.pressed &&
@@ -1846,6 +1888,16 @@ static bool tui_session(void)
                 LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp };
             ls_app_register(&rtltcp);
         }
+#if LS_HAS_LAKE_TV
+        if (!cell_performance_active()) {
+            extern const ls_tui_screen_t ls_scr_tv;
+            const ls_app_t tv = { "tv", "LAKE TV", "FLRC television",
+                LS_ICON_TV, TUI_CYAN,
+                LS_APP_EXTRA, &ls_scr_tv, ls_tv_running, &ls_doc_tv };
+            const int rc = ls_app_register(&tv);
+            if (rc < 0) ESP_LOGE("tdp_ui", "could not register app tv: %s", ls_app_register_why(rc));
+        }
+#endif
 
         {
             static const char *const TABS[] = { "home", "mesh", "radios", "set" };
@@ -1997,7 +2049,27 @@ static bool tui_session(void)
     s_ph_input_us = s_ph_imu_us = s_ph_draw_us = s_ph_present_us = 0;
     s_ph_sleep_us = 0;
     s_ph_core_frames[0] = s_ph_core_frames[1] = 0;
+    int64_t tv_ui_time = 0;     /* LAKE TV: start of the last full frame */
+    bool tv_input = false;      /* LAKE TV: input woke the last video wait */
     while (!s_tui_stop) {
+        /* LAKE TV playing: drain the receiver, keep the screen awake and,
+           within tv_menu_ms() of a full frame and with no input waiting,
+           refresh only the picture and skip the rest of the frame. */
+        const int64_t tv_before = esp_timer_get_time();
+        const bool tv_active = tv_service();
+        ls_tui_tv_video(tv_active);
+        if (tv_active && !display_ctl_off()) display_ctl_activity();
+        if (tv_active && !tv_input && tv_ui_time &&
+            tv_before - tv_ui_time < 1000 * (int64_t)tv_menu_ms() && !display_ctl_off() && !ls_power_dark() &&
+            !touch_edge_pending() && !(ls_keypad_present() && ls_keypad_pending()) &&
+            tv_refresh_video((uint32_t)(esp_timer_get_time() - tv_before))) {
+            const int ms = tv_wait_ms(14);
+            if (s_tui_wake) tv_input = xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(ms)) == pdTRUE;
+            else vTaskDelay(pdMS_TO_TICKS(ms));
+            continue;
+        }
+        tv_input = false;
+        tv_ui_time = 0;
         tui_perf_service();
         (void)ls_nvs_time_take_us();    /* this frame's storage time starts here */
         /* The frame's start, for the phase split. */
@@ -2376,7 +2448,18 @@ static bool tui_session(void)
         s_ph_draw_us = ph_avg(s_ph_draw_us, ph_present - ph_draw);
         /* A dark WATCH panel shows nothing: the frame is not sent to it. */
         bool frame_clean = false;
-        if (!ls_power_dark()) { ls_tui_present(); frame_clean = ls_tui_present_clean(); }
+        if (!ls_power_dark()) {
+            ls_tui_present();
+            frame_clean = ls_tui_present_clean();
+            if (tv_active && !display_ctl_off()) {
+                uint32_t serial = 0;
+                if (ls_tui_image_now(nullptr, nullptr, nullptr, nullptr, &serial)) {
+                    tv_panel_presented(serial, (uint32_t)(ph_start - tv_before), (uint32_t)(ph_draw - ph_start),
+                                       (uint32_t)(ph_present - ph_draw), (uint32_t)(esp_timer_get_time() - ph_present));
+                    tv_ui_time = ph_start;
+                }
+            }
+        }
         /* A remote terminal watching: the grid just presented, when its last
            frame has gone. Here rather than before the input, so a key's
            result goes out this frame and not after the next sleep. */
@@ -2401,6 +2484,17 @@ static bool tui_session(void)
         if (ph_present - ph_draw > 40000) ls_map_trace("slow draw", (int32_t)((ph_present - ph_draw) / 1000), ls_tui_screen_current());
         if (ph_sleep - ph_present > 40000) ls_map_trace("slow present", (int32_t)((ph_sleep - ph_present) / 1000), 0);
         ls_ui_perf_frame(&s_perf, ph_start, ph_sleep);
+        {   /* a probe this frame took is answered now its frame is on the glass */
+            portENTER_CRITICAL(&s_touch_lock);
+            const int64_t from = s_probe_taken_from;
+            if (from) {
+                const int64_t us = ph_sleep - from;
+                touch_lat_probe(&s_tlat, us <= 0 ? 0u : us > 0xFFFFFFFFll ? 0xFFFFFFFFu : (uint32_t)us);
+                s_probe_taken_from = 0;
+                s_probe_done++;
+            }
+            portEXIT_CRITICAL(&s_touch_lock);
+        }
         tui_slow_frame(ph_start, ph_draw, ph_polled, ph_present, ph_sleep, ls_nvs_time_take_us(), input);
         s_ph_present_us = ph_avg(s_ph_present_us, ph_sleep - ph_present);
         s_ph_core_frames[esp_cpu_get_core_id() ? 1 : 0]++;
@@ -2455,6 +2549,7 @@ static bool tui_session(void)
             const int floor_ms = ls_tui_screen_is_full() ? 4 : 15;
             if (sleep_ms < floor_ms) sleep_ms = floor_ms;
         }
+        if (tv_active) sleep_ms = tv_wait_ms(sleep_ms);   /* paced to the next picture */
         /* An injected key or tap, or a touch edge, ends the sleep. */
         const int64_t ph_nap = esp_timer_get_time();
         s_diag_frames++;
@@ -2466,10 +2561,10 @@ static bool tui_session(void)
         for (int left = sleep_ms; left > 0;) {
             const int slice = kp && left > 20 ? 20 : left;
             if (s_tui_wake) {
-                if (xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(slice)) == pdTRUE) { ls_idle_wake(&s_idle); break; }
+                if (xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(slice)) == pdTRUE) { tv_input = true; ls_idle_wake(&s_idle); break; }
             } else vTaskDelay(pdMS_TO_TICKS(slice));
             left -= slice;
-            if (kp && ls_keypad_pending()) { ls_idle_wake(&s_idle); break; }
+            if (kp && ls_keypad_pending()) { tv_input = true; ls_idle_wake(&s_idle); break; }
         }
         if (esp_timer_get_time() - ph_nap > (int64_t)sleep_ms * 1000 + 30000)   /* woke late: another task had the core */
             ls_map_trace("late wake", (int32_t)((esp_timer_get_time() - ph_nap) / 1000), sleep_ms);
@@ -3091,6 +3186,54 @@ static int audio_cmd(int argc, char **argv)
         static EXT_RAM_BSS_ATTR int16_t zeros[1600];   /* copied into the ring, not DMA'd */
         for (int i = 0; i < 10; i++) audio_write_mono(zeros, 1600);
         printf("audio: 1 s of silence queued\n");
+        return 0;
+    }
+    /* audio grab [ms] [dump]: what the codec is sent, after the equalizer and
+       with the silence of any gap, at 16 kHz. The codec volume comes later, so
+       this reads the same at any volume. With dump, the samples follow as
+       base64 for the host (gate/audio_grab.py). */
+    if (!strcmp(argv[1], "grab")) {
+        int ms = argc >= 3 ? atoi(argv[2]) : 3000;
+        if (ms < 100) ms = 100;
+        if (ms > 8000) ms = 8000;
+        const uint32_t want = (uint32_t)ms * 16;
+        int16_t *buf = (int16_t *)heap_caps_malloc(want * 2, MALLOC_CAP_SPIRAM);
+        if (!buf) { printf("audio: grab: no memory\n"); return 0; }
+        const uint32_t n = audio_out_grab(buf, want, ms + 3000);
+        uint32_t peak = 0, clipped = 0, zero = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const int v = buf[i], a = v < 0 ? -v : v;
+            if ((uint32_t)a > peak) peak = (uint32_t)a;
+            if (a >= 32767) clipped++;
+            if (!v) zero++;
+        }
+        printf("GRAB n=%lu rate=16000 peak=%lu clipped=%lu zero=%lu\n", (unsigned long)n,
+               (unsigned long)peak, (unsigned long)clipped, (unsigned long)zero);
+        if (argc >= 4 && !strcmp(argv[3], "dump")) {
+            static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const uint8_t *p = (const uint8_t *)buf;
+            const uint32_t bytes = n * 2;
+            char line[80];
+            for (uint32_t at = 0; at < bytes; at += 57) {
+                int k = 0;
+                for (uint32_t j = at; j < at + 57 && j < bytes; j += 3) {
+                    const uint32_t left = bytes - j;
+                    const uint32_t v = (uint32_t)p[j] << 16 | (left > 1 ? (uint32_t)p[j + 1] << 8 : 0) |
+                                       (left > 2 ? p[j + 2] : 0);
+                    line[k++] = b64[v >> 18 & 63];
+                    line[k++] = b64[v >> 12 & 63];
+                    line[k++] = left > 1 ? b64[v >> 6 & 63] : '=';
+                    line[k++] = left > 2 ? b64[v & 63] : '=';
+                }
+                line[k] = 0;
+                printf("G %s\n", line);
+                /* A 340 KB dump in one go kept CPU 1 from its idle task while
+                   TV decoded (task watchdog, a broken dump, the speaker run dry). */
+                if ((at / 57) % 24 == 23) { fflush(stdout); vTaskDelay(1); }
+            }
+            printf("GRAB END\n");
+        }
+        heap_caps_free(buf);
         return 0;
     }
     if (!strcmp(argv[1], "idlepark")) {
@@ -4945,6 +5088,54 @@ static int keys_cmd(int argc, char **argv)
    shell, so everything here is a panel or a setting and nothing waits. The
    LVGL-only subcommands - key, nav, layout, page, app - went with the shell,
    and so did vsync, fb and bench, which tuned the LVGL flush path. */
+/* `touch`: the sampler's gaps and probe latency since the last reset.
+   `touch probe N` queues N marked edges, 150 ms apart, each waited for up to
+   a second, and prints the line after; the gate reads it per app. */
+static int touch_cmd(int argc,char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "reset")) {
+        portENTER_CRITICAL(&s_touch_lock);
+        touch_lat_reset(&s_tlat);
+        s_probe_taken_from = 0;
+        portEXIT_CRITICAL(&s_touch_lock);
+    } else if (argc == 3 && !strcmp(argv[1], "probe")) {
+        char *end; long n = strtol(argv[2], &end, 10);
+        if (!*argv[2] || *end || n < 1 || n > 50) { printf("touch probe 1..50\n"); return 1; }
+        for (long i = 0; i < n; i++) {
+            const uint32_t before = s_probe_done;
+            bool queued = false;
+            portENTER_CRITICAL(&s_touch_lock);
+            if (s_edge_head - s_edge_tail < TOUCH_EDGES) {
+                TouchSample mark = s_touch;
+                mark.received = esp_timer_get_time();
+                mark.probe = true;
+                s_edge[s_edge_head++ % TOUCH_EDGES] = mark;
+                queued = true;
+            }
+            portEXIT_CRITICAL(&s_touch_lock);
+            if (queued && s_tui_wake) xSemaphoreGive(s_tui_wake);
+            const int64_t until = esp_timer_get_time() + 1000000;
+            while (queued && s_probe_done == before && esp_timer_get_time() < until) vTaskDelay(pdMS_TO_TICKS(2));
+            if (!queued || s_probe_done == before) {
+                portENTER_CRITICAL(&s_touch_lock);
+                touch_lat_probe_lost(&s_tlat);
+                portEXIT_CRITICAL(&s_touch_lock);
+            }
+            vTaskDelay(pdMS_TO_TICKS(150));
+        }
+    } else if (argc != 1) {
+        printf("usage: touch [reset | probe 1..50]\n");
+        return 1;
+    }
+    touch_lat_t copy;
+    portENTER_CRITICAL(&s_touch_lock);
+    copy = s_tlat;
+    portEXIT_CRITICAL(&s_touch_lock);
+    char line[200];
+    touch_lat_format(&copy, line, sizeof(line));
+    printf("%s prio=%u\n", line, s_touch_ok ? (unsigned)uxTaskPriorityGet((TaskHandle_t)&s_touch_tcb) : 0u);
+    return 0;
+}
 static int display_cmd(int argc,char **argv)
 {
     if (argc == 3 && !strcmp(argv[1], "brightness")) {
@@ -5037,8 +5228,12 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     StackType_t *touch_stack=(StackType_t *)heap_caps_malloc(TOUCH_TASK_STACK_BYTES,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!touch_stack) touch_stack=s_touch_stack;
+    /* Priority 5: above the UI (4) and app decoders on this core. At 2 it ran
+       only when both were idle, and with LAKE TV's H.264 decoder playing taps
+       came late or not at all. One I2C read every 10 ms. `touch` measures it;
+       gate/app_perf.py fails an app that holds it off (state TOUCH). */
     if(s_touch_ok && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
-            TOUCH_TASK_STACK_BYTES, nullptr, 2, touch_stack, &s_touch_tcb, 1)) {
+            TOUCH_TASK_STACK_BYTES, nullptr, 5, touch_stack, &s_touch_tcb, 1)) {
         s_touch_ok=false; e=ESP_ERR_NO_MEM;
     }
     ESP_LOGI("tdp_ui","touch: %s",esp_err_to_name(e));
@@ -5102,6 +5297,8 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_nodes_console_register();
     ls_inbox_console_register();
     ls_bridge_console_register();
+    static const esp_console_cmd_t touch_c={.command="touch",.help="Touch timing: sampler gaps and probe latency (reset | probe 1..50)",.hint=nullptr,.func=touch_cmd,.argtable=nullptr};
+    esp_console_cmd_register(&touch_c);
     static const esp_console_cmd_t cmd={.command="display",.help=LS_TXT(con_compact_ui_display_help, "Display: rotate | 0 | 90 | 180 | 270 | on | off | brightness 5..100 | timeout 5..240 | autodim on|off"),.hint=nullptr,.func=display_cmd,.argtable=nullptr};
     esp_console_cmd_register(&cmd);
 

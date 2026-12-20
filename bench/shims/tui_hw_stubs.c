@@ -461,6 +461,9 @@ __attribute__((weak)) uint32_t ls_lora_caps(void) { return LS_LORA_CAP_LORA | LS
 static uint32_t s_fm_bcast_stub;
 uint32_t settings_get_fm_bcast(uint32_t fallback) { return s_fm_bcast_stub ? s_fm_bcast_stub : fallback; }
 void settings_set_fm_bcast(uint32_t value) { s_fm_bcast_stub = value; }
+static uint8_t s_dmr_bp_key_stub;
+uint8_t settings_get_dmr_bp_key(void) { return s_dmr_bp_key_stub; }
+bool settings_set_dmr_bp_key(uint8_t key) { s_dmr_bp_key_stub = key; return true; }
 
 #ifdef LS_TUI_IMAGE_STUB
 void ls_tui_image_pan(tui_rect r,const uint16_t *p,int w,int h,uint32_t serial,uint32_t epoch,int32_t x,int32_t y,uint16_t ground) {

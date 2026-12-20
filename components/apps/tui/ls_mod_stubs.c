@@ -260,6 +260,14 @@ bool ls_scr_music_play_file(const char *path) {
     bool (*f)(const char *) = MOD_FN("music", ls_scr_music_play_file, true);
     return f && f(path);
 }
+#include "../../chmorgan__esp-audio-player/codecs/ls_decode.h"
+/* MP3, FLAC and Ogg: the player and the overview ask for them only for a file
+   that is not a WAV, and only MUSIC (FILES opens one through it) plays such a
+   file, so this never loads anything; a call replay is a WAV. */
+const ls_decode_codecs_t *ls_decode_codecs(void) {
+    const ls_decode_codecs_t *(*f)(void) = MOD_FN("music", ls_decode_codecs, false);
+    return f ? f() : NULL;
+}
 #endif
 
 #ifdef LS_MOD_HAS_WARDRIVE
@@ -416,6 +424,45 @@ bool vdl2_in_burst(const vdl2_t *v) {
 const vdl2_stats_t *vdl2_stats(const vdl2_t *v) {
     const vdl2_stats_t *(*f)(const vdl2_t *) = MOD_FN("vdl2", vdl2_stats, false);
     return f ? f(v) : NULL;
+}
+#endif
+
+#ifdef LS_MOD_HAS_TV
+/* LAKE TV (board/tv_rx.h): the UI loop's per-frame calls answer "no
+   picture" until the app has been opened; `lora tv` loads it. */
+int tv_console(int argc, char **argv) {
+    int (*f)(int, char **) = MOD_FN("tv", tv_console, true);
+    if (f) return f(argc, argv);
+    MOD_ABSENT("lora tv");
+    return 1;
+}
+bool tv_service(void) {
+    bool (*f)(void) = MOD_FN("tv", tv_service, false);
+    return f && f();
+}
+unsigned tv_menu_ms(void) {
+    unsigned (*f)(void) = MOD_FN("tv", tv_menu_ms, false);
+    return f ? f() : 0;
+}
+bool tv_refresh_video(uint32_t poll_us) {
+    bool (*f)(uint32_t) = MOD_FN("tv", tv_refresh_video, false);
+    return f && f(poll_us);
+}
+void tv_panel_presented(uint32_t serial, uint32_t service, uint32_t input, uint32_t draw, uint32_t blit) {
+    void (*f)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = MOD_FN("tv", tv_panel_presented, false);
+    if (f) f(serial, service, input, draw, blit);
+}
+int tv_wait_ms(int delay) {
+    int (*f)(int) = MOD_FN("tv", tv_wait_ms, false);
+    return f ? f(delay) : delay;
+}
+const uint16_t *tv_turned_picture(const uint16_t *src, int turn) {
+    const uint16_t *(*f)(const uint16_t *, int) = MOD_FN("tv", tv_turned_picture, false);
+    return f ? f(src, turn) : NULL;
+}
+void tv_bulk_hit(int w, int h) {
+    void (*f)(int, int) = MOD_FN("tv", tv_bulk_hit, false);
+    if (f) f(w, h);
 }
 #endif
 

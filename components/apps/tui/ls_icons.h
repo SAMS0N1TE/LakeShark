@@ -83,6 +83,7 @@ typedef enum {
     /* QUICK's MUTE, as the sound is now. */
     LS_ICON_SPEAKER,    /* a speaker and its waves                         */
     LS_ICON_MUTED,      /* the speaker crossed out                         */
+    LS_ICON_TV,         /* LAKE TV: a 90s set, rabbit ears, a picture on   */
     LS_ICON__COUNT
 } ls_icon_t;
 

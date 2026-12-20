@@ -21,6 +21,11 @@ if(NOT CONFIG_LS_PANEL_RUNTIME)
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/tui/desk/")
 endif()
 
+# LAKE TV's screen goes with its receiver (LS_HAS_LAKE_TV): T-Display only.
+if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4)
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/scr_tv\\.c$")
+endif()
+
 if(CONFIG_LS_LR2021_ONLY)
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_cell|ls_catch_ui)\.c$")
 else()

@@ -1366,6 +1366,116 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
     ls_scr_p25.key(LS_TK_ESC, 0);
     LS_CHECK(!P25.lr_dmr_listen);
 }
+/* The RADIO look (W on the DMR page): FM's glass, a keypad and real keys.
+   Portrait puts SLOT VOICE OPTIONS / VOL- HOLD VOL+ / the keypad in the
+   quick slot; landscape puts VOL- HOLD VOL+ and the keypad in the screen
+   slot. Index of a keypad key in "123456789*0#". */
+static int radio_pad_slot(bool wide, char ch, int *slot)
+{
+    const char *pad = "123456789*0#";
+    const int i = (int)(strchr(pad, ch) - pad);
+    *slot = wide ? LS_BTN_SLOT_SCREEN : LS_BTN_SLOT_QUICK;
+    return wide ? 3 + i : 6 + i;
+}
+
+static bool radio_press(tui_rect pane, int slot, int index)
+{
+    int x, y, w, h;
+    fresh(); draw_pane(&ls_scr_p25, pane);
+    if (!ls_btn_rect_slot(slot, index, &x, &y, &w, &h)) return false;
+    return ls_scr_p25.touch(x + w / 2, y + h / 2);
+}
+
+static bool radio_key_has(tui_rect pane, int slot, int index, const char *text)
+{
+    int x, y, w, h;
+    fresh(); draw_pane(&ls_scr_p25, pane);
+    return ls_btn_rect_slot(slot, index, &x, &y, &w, &h) &&
+           rect_has(tui_rect_make(x, y, w, h), text);
+}
+
+static int attrs_differ(const tui_cell *a, tui_rect r)
+{
+    int n = 0;
+    for (int y = r.y; y < r.y + r.h && y < H; y++)
+        for (int x = r.x; x < r.x + r.w && x < W; x++)
+            if (a[y * W + x].attr != g_back[y * W + x].attr) n++;
+    return n;
+}
+
+LS_CASE(dmr_radio_look_stays_in_its_pane_dials_holds_and_inverts)
+{
+    static const uint8_t sync[6] = {0xDF,0xF5,0x7D,0x75,0xDF,0x5D};
+    static const uint8_t cach[2][3] = {{0x80,0x02,0x02},{0x88,0x00,0x20}};
+    static tui_cell before[W * H];
+    dmr_watch_reset(); ls_shim_time_set(1000000);
+    for (unsigned i = 0; i < 2; ++i) {
+        dmr_lc_t lc = {.destination = i ? 16777215 : 2051, .source = 1234567,
+                       .service_options = i ? 0x40 : 0};
+        uint8_t b[33]; dmr_gen_burst(b, sync, 7, 1, &lc);
+        dmr_ui_feed(cach[i], 3); dmr_ui_feed(b, 33);
+    }
+    ls_scr_p25.key(LS_TK_CHAR, '6');
+    LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'w'));
+
+    for (int p = 0; p < N_PANES; p++) {
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK_MSG(escaped(PANES[p]) == 0, "RADIO look escaped pane %dx%d (%d cells)",
+                     PANES[p].w, PANES[p].h, escaped(PANES[p]));
+    }
+
+    for (unsigned p = 0; p < 2; ++p) {
+        const tui_rect pane = PANES[p];
+        const bool wide = pane.w > pane.h;
+        const int hold_slot = wide ? LS_BTN_SLOT_SCREEN : LS_BTN_SLOT_QUICK;
+        const int hold_key = wide ? 1 : 4;
+        int slot;
+
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        LS_CHECK(rect_has(pane, "TALKGROUP"));
+        LS_CHECK(rect_has(pane, "VOL"));
+        LS_CHECK(!rect_has(pane, "DIAL TALKGROUP"));
+
+        /* Dial 42 on the keypad, then # holds it. */
+        int i = radio_pad_slot(wide, '4', &slot);
+        LS_CHECK(radio_press(pane, slot, i));
+        i = radio_pad_slot(wide, '2', &slot);
+        LS_CHECK(radio_press(pane, slot, i));
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        LS_CHECK_MSG(rect_has(pane, "DIAL TALKGROUP"), "pane %u: dialling shows no DIAL title", p);
+        i = radio_pad_slot(wide, '#', &slot);
+        LS_CHECK(radio_press(pane, slot, i));
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        LS_CHECK(!rect_has(pane, "DIAL TALKGROUP"));
+        LS_CHECK_MSG(radio_key_has(pane, hold_slot, hold_key, "42"),
+                     "pane %u: the HOLD key does not show the held talkgroup", p);
+
+        /* * with nothing dialled lets the hold go. */
+        i = radio_pad_slot(wide, '*', &slot);
+        LS_CHECK(radio_press(pane, slot, i));
+        LS_CHECK_MSG(radio_key_has(pane, hold_slot, hold_key, "OFF"),
+                     "pane %u: * did not free the hold", p);
+
+        /* I inverts the glass; a second I puts it back. */
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        memcpy(before, g_back, sizeof(before));
+        LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'i'));
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        const int flipped = attrs_differ(before, pane);
+        LS_CHECK_MSG(flipped > 100, "pane %u: invert changed only %d cells", p, flipped);
+        LS_EQ_INT(escaped(pane), 0);
+        LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'i'));
+        fresh(); draw_pane(&ls_scr_p25, pane);
+        const int back = attrs_differ(before, pane);
+        LS_CHECK_MSG(back < flipped / 4, "pane %u: a second invert left %d cells changed", p, back);
+    }
+
+    LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'w'));
+    fresh(); draw_pane(&ls_scr_p25, PANES[0]);
+    LS_CHECK(rect_has(PANES[0], "SLOT 1"));
+    ls_scr_p25.key(LS_TK_CHAR, '1');
+}
+
 LS_CASE(dmr_mode_clips_every_small_pane)
 {
     ls_scr_p25.key(LS_TK_CHAR, '6');

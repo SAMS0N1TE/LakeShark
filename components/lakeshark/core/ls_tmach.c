@@ -76,6 +76,7 @@ static void yield_ms(int ms) { (void)ms; }
 #define CHUNK       32768     /* card I/O and replay output, per step         */
 #define PSRAM_SPARE (6u << 20)/* leave this much PSRAM for everyone else      */
 #define IDLE_FREE_US 60000000 /* no tap this long: give the ring and stage back */
+#define LEND_US     5000000   /* after a give-back, no new ring for this long    */
 
 /* ---------------------------------------------------------------- state -- */
 
@@ -89,6 +90,8 @@ static atomic_bool s_live;               /* stages allocated: taps copy        *
 static atomic_bool s_want;               /* a tap came while nothing was ready */
 static atomic_int  s_inflight;
 static atomic_bool s_enabled;
+static atomic_bool s_give_back;          /* an app needs the PSRAM now         */
+static _Atomic int64_t s_lent_us;        /* when it went; 0: never             */
 static _Atomic int64_t s_last_us[LS_TM_QUEUES], s_first_us[LS_TM_QUEUES];
 static _Atomic int64_t s_tap_us;         /* the newest tap of any kind      */
 static atomic_uint s_too_fast, s_fast_rate;
@@ -758,13 +761,26 @@ void ls_tm_service(int64_t now)
         config_save();
     }
     if (s_resize && !s_save.active) { teardown(); s_resize = false; }
+    if (atomic_exchange(&s_give_back, false)) {
+        atomic_store(&s_lent_us, now ? now : 1);
+        if (s_ring_mem && !s_save.active && !s_play.active) {
+            const uint32_t kb = s_ring_kb;
+            teardown();
+            snprintf(s_why, sizeof(s_why), "Idle: memory lent to an app, back on the next receiver");
+            TM_LOG("ring %u KB + stage given back to an app", (unsigned)kb);
+        }
+    }
     atomic_store(&s_enabled, s_cfg.enabled);
     pump_timeline();
     if (!s_cfg.enabled) {
         if (s_ring_mem && !s_save.active) teardown();
         LS_SNPUTS(t_ls_tmach_off_options_turns_it, s_why, sizeof(s_why), "Off: OPTIONS turns it on");
     } else if (!s_ring_mem) {
-        if (atomic_exchange(&s_want, false)) {
+        const int64_t lent = atomic_load(&s_lent_us);
+        if (lent && now >= lent && now - lent < LEND_US) {
+            /* The app it went to is still taking it. */
+            atomic_store(&s_want, false);
+        } else if (atomic_exchange(&s_want, false)) {
             if (allocate()) {
                 atomic_store(&s_tap_us, now);
                 TM_LOG("ring %u KB + stage %u KB allocated", (unsigned)s_ring_kb,
@@ -806,6 +822,8 @@ void ls_tm_service(int64_t now)
     replay_step();
 }
 
+static atomic_bool s_quiet;
+void ls_tm_quiet(bool on) { atomic_store(&s_quiet, on); }
 #if TM_DEVICE
 static EXT_RAM_BSS_ATTR StackType_t s_stack[8192 / sizeof(StackType_t)];
 static StaticTask_t s_tcb;
@@ -813,12 +831,25 @@ static void worker(void *arg)
 {
     (void)arg;
     for (;;) {
+        /* LAKE TV has the board: nothing taps while it plays, so the worker
+           only finishes a save, a replay or a give-back. */
+        if (atomic_load(&s_quiet) && !s_save.active && !s_play.active && !atomic_load(&s_give_back)) {
+            yield_ms(250);
+            continue;
+        }
         ls_tm_service(esp_timer_get_time());
         /* Faster while there is work; the stage holds half a second. */
         yield_ms(s_save.active || s_play.active ? 2 : 10);
     }
 }
 #endif
+
+bool ls_tm_give_back(int wait_ms)
+{
+    atomic_store(&s_give_back, true);
+    for (int t = 0; t < wait_ms && (atomic_load(&s_give_back) || s_ring_mem); t += 5) yield_ms(5);
+    return !s_ring_mem;
+}
 
 void ls_tm_init(void)
 {

@@ -297,6 +297,8 @@ extern const ls_tui_screen_t ls_scr_party;
 bool ls_party_running(void);
 extern const ls_tui_screen_t ls_scr_rtltcp;
 bool ls_rtltcp_running(void);
+extern const ls_tui_screen_t ls_scr_tv;
+bool ls_tv_running(void);
 #include "ls_freqs.h"
 /* The two design previews exist only in the simulator, so they carry a
    simulator doc rather than one of the real ones. */
@@ -373,6 +375,8 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party },
     { "rtltcp", "RTL_TCP", "network SDR", LS_ICON_RTLTCP, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp },
+    { "tv", "LAKE TV", "FLRC television", LS_ICON_TV, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_tv, ls_tv_running, &ls_doc_tv },
     { "meters", "METERS", "utility meters", LS_ICON_METER, TUI_YELLOW,
       LS_APP_EXTRA, &ls_scr_meters, NULL, &ls_doc_meters },
     { "sweep", "SWEEP", "passive nearby signals", LS_ICON_SWEEP, TUI_GREEN,
@@ -2181,6 +2185,8 @@ int main(int argc, char **argv)
     /* PARTY: six minutes of a party with three others (LSSIM_PARTY=new|lobby: none). */
     if (!strcmp(want, "party")) { void lssim_party_seed(void); lssim_party_seed(); }
     if (!strcmp(want, "rtltcp")) { void lssim_rtltcp_seed(const char *mode); lssim_rtltcp_seed(getenv("LSSIM_RTLTCP")); }
+    /* LAKE TV: LSSIM_TV=live|rough|nosignal|off, LSSIM_TV_CH=n, LSSIM_TV_FRAME=a raw 576x320 RGB565 picture. */
+    if (!strcmp(want, "tv")) { void lssim_tv_seed(const char *mode); lssim_tv_seed(getenv("LSSIM_TV")); }
     /* LSSIM_LANG=uk draws the interface in Ukrainian, as Settings > Device
        > Language does on the board. */
     if (getenv("LSSIM_LANG") && !strcmp(getenv("LSSIM_LANG"), "uk")) ls_i18n_load(LS_LANG_UK);

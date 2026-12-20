@@ -64,6 +64,8 @@ idf_component_register(
     REQUIRES
         ls_textpack
         mbedtls
+        esp_driver_ppa
+        esp_driver_jpeg
         usb
         driver
         esp_driver_uart
@@ -97,6 +99,17 @@ endif()
 # space). Route every caller to a small table instead (core/ls_err_name.c).
 if(NOT CONFIG_ESP_ERR_TO_NAME_LOOKUP)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_err_to_name" "-Wl,-u,__wrap_esp_err_to_name")
+endif()
+
+# LAKE TV's H.264 decoder, tinyh264 (Apache-2.0, tinyh264/LICENSE), and its
+# Opus decoder for studio channel soundtracks, libopus (BSD-3-Clause,
+# opus/LICENSE), both prebuilt. Only the T-Display-P4 family builds the
+# receiver (LS_HAS_LAKE_TV), so only it links them, and only without modules:
+# the "tv" module carries them (components/apps/modules/modules.json,
+# board/tv_h264.h, board/tv_opus.h).
+if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_APP_MODULES AND NOT CMAKE_SCRIPT_MODE_FILE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/tinyh264/libtinyh264.a"
+                          "${CMAKE_CURRENT_LIST_DIR}/opus/libopus_dec.a")
 endif()
 
 # REC's ISM decoder (apps/rec/rec_ism.c) uses the 433 MHz decoder that lives in

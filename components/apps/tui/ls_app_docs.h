@@ -51,6 +51,7 @@ extern const ls_app_doc_t ls_doc_pins;
 extern const ls_app_doc_t ls_doc_store;
 extern const ls_app_doc_t ls_doc_chat;
 extern const ls_app_doc_t ls_doc_rtltcp;
+extern const ls_app_doc_t ls_doc_tv;
 extern const ls_app_doc_t ls_doc_wardrive;
 extern const ls_app_doc_t ls_doc_party;
 extern const ls_app_doc_t ls_doc_map;

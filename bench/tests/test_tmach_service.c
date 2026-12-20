@@ -234,3 +234,38 @@ LS_CASE(a_quiet_minute_gives_the_memory_back_and_the_next_tap_takes_it_again)
     LS_CHECK(st.allocated);
     LS_EQ_UINT(st.ring_kb, c.budget_kb);
 }
+
+LS_CASE(an_app_that_needs_the_memory_gets_it_and_no_new_ring_for_five_seconds)
+{
+    ls_tm_set_clip_dir(dir());
+    ls_tm_init();
+    ls_tm_config_t c;
+    ls_tm_config_get(&c);
+    c.enabled = true;
+    ls_tm_config_set(&c);
+    int64_t t = 3000000000;
+    ls_tm_service(t);
+    uint8_t buf[4096] = { 0 };
+    const ls_tm_src_t src = { .center_hz = 152600000, .rate_hz = 256000, .fmt = LS_TM_FMT_CU8, .radio = LS_TM_RADIO_RTL };
+    ls_tm_tap(LS_TM_Q_SDR, &src, buf, sizeof(buf), t);
+    ls_tm_service(t + 1000);
+    LS_CHECK(status().allocated);
+    /* LAKE TV asks. Nothing runs the worker on the bench, so it is still held. */
+    LS_CHECK(!ls_tm_give_back(0));
+    ls_tm_service(t + 2000);
+    ls_tm_status_t st = status();
+    LS_CHECK(!st.allocated);
+    LS_EQ_UINT(st.ring_kb, 0);
+    LS_CHECK(!strncmp(st.why, "Idle", 4));
+    LS_CHECK(ls_tm_give_back(0));              /* nothing held: free at once */
+    ls_tm_service(t + 3000);
+    /* A receiver still running does not take it back while the app is starting. */
+    ls_tm_tap(LS_TM_Q_SDR, &src, buf, sizeof(buf), t + 1000000);
+    ls_tm_service(t + 1001000);
+    LS_CHECK(!status().allocated);
+    ls_tm_tap(LS_TM_Q_SDR, &src, buf, sizeof(buf), t + 5100000);
+    ls_tm_service(t + 5101000);
+    st = status();
+    LS_CHECK(st.allocated);
+    LS_EQ_UINT(st.ring_kb, c.budget_kb);
+}

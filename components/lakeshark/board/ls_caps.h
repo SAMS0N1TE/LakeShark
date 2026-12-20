@@ -53,6 +53,15 @@
 #define LS_HAS_CARTOCORE 0
 #endif
 
+/* LAKE TV, the FLRC television receiver (scr_tv.c, board/lr2021_tv.inc):
+   the T-Display-P4 family, whose LR2021 and panel it needs. Its H.264
+   decoder (components/lakeshark/tinyh264) is linked only here. */
+#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4
+#define LS_HAS_LAKE_TV 1
+#else
+#define LS_HAS_LAKE_TV 0
+#endif
+
 /* The screen dims and goes dark on its own out of the box (the T-Display);
    other compact boards leave that to the user. */
 #if defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4

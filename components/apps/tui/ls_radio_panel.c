@@ -1965,6 +1965,15 @@ static void lcd_number(tui_surface *sf, tui_rect box, int x, int y,
     }
 }
 
+/* FM's figures for any string of digits: another receiver's glass (DMR's
+   talkgroup) reads in the same block figures as the dial. */
+int ls_radio_glass_number_w(const char *s, int xs) { return lcd_text_w(s, xs); }
+void ls_radio_glass_number(tui_surface *sf, tui_rect box, int x, int y,
+                           const char *s, int xs, uint8_t lit, const char *pad)
+{
+    lcd_number(sf, box, x, y, s, NULL, xs, lit, lit, pad);
+}
+
 /* An annunciator: a lit field with a word on it, exactly as dense as the
    buttons on the bar above, because it is the same vocabulary. */
 int ls_radio_glass_chip(tui_surface *sf, tui_rect box, int x, int y,

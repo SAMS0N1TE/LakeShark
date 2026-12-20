@@ -7,6 +7,7 @@
    (<id>.bin, any app's raw data) are installed, updated and removed the same
    way but have no place: choose() and install_around() pass them by. */
 #include "ls_packs.h"
+#include "ls_board.h"
 #include "ls_fetch.h"
 #include "ls_hub.h"
 #include "ls_location.h"
@@ -686,6 +687,12 @@ static void task(void *arg)
             if (k < 0 || (kinds & LS_PK_RAW)) { pack_path(s_wr[i], LS_PK_RAW, p, sizeof(p)); remove(p); }
             rescan = true;
         }
+#if LS_HAS_LAKE_TV
+        /* Automatic inventory takes SD time even when no pack changed.
+           Explicit operations and queued work stay responsive during TV. */
+        extern bool tv_playout_busy(void);
+        if (!ops && !nwi && !nwr && tv_playout_busy()) continue;
+#endif
         const int nf = count_files();
         if (nf != nfiles) { nfiles = nf; rescan = true; }
         int64_t now = esp_timer_get_time();

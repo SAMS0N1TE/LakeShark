@@ -24,6 +24,24 @@ void dmr_burst_extract_bptc(const uint8_t burst_bits[DMR_BURST_BITS / 8],
         wr_bit(out_bits, 98u + i, rd_bit(burst_bits, 166u + i));
 }
 
+/* The three AMBE+2 codewords of a voice burst. The middle 48 bits (108 to
+   155) are sync or EMB, so the second codeword is the 36 bits before them
+   followed by the 36 after - which is also why a burst with a corrupt
+   middle still yields two clean codewords either side of it. */
+void dmr_burst_extract_voice(const uint8_t burst_bits[DMR_BURST_BITS / 8],
+                             uint8_t frames[DMR_VOICE_FRAMES][DMR_AMBE_BYTES])
+{
+    memset(frames, 0, DMR_VOICE_FRAMES * DMR_AMBE_BYTES);
+    for (unsigned i = 0; i < 72; i++)
+        wr_bit(frames[0], i, rd_bit(burst_bits, i));
+    for (unsigned i = 0; i < 36; i++) {
+        wr_bit(frames[1], i,        rd_bit(burst_bits, 72u + i));
+        wr_bit(frames[1], 36u + i,  rd_bit(burst_bits, 156u + i));
+    }
+    for (unsigned i = 0; i < 72; i++)
+        wr_bit(frames[2], i, rd_bit(burst_bits, 192u + i));
+}
+
 /* follow-up. Wire anchor: MMDVM-Host Golay2087.cpp, Jonathan Naylor G4KLX,
  * GPL-2.0-or-later, commit 590c531391dfd3146073afbc3956f70d42c62a46.
  * See bench/fixtures/dmr_reference_vectors.md for all 256 independent words.

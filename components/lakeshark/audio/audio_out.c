@@ -31,6 +31,8 @@ static const char *TAG = "audio_out";
 #define PREBUF_BYTES    (AUDIO_RATE_HZ * PREBUF_MS / 1000 * (int)sizeof(int16_t))
 #define CHUNK_FRAMES    256
 #define IDLE_DROP_US    400000
+/* 2 ms ramps at the edges of a silence the ring forced on the sound. */
+#define DECLICK_FRAMES  32
 /* Silence this long parks the I2S clocks (ls_audio_hw_park); the next
    write starts them again. */
 #define PARK_IDLE_US    2000000
@@ -40,6 +42,10 @@ static volatile bool     s_muted  = false;
 /* Off: the clocks keep running on silence, as before parking existed. */
 static volatile bool     s_idle_park = true;
 static atomic_uint       s_park_holds;
+/* Held: the equalizer is skipped. Its VOICE preset is made for radio voice
+   (200 Hz high-pass, punch harmonics, +10.6 dB make-up into a limiter) and
+   clipped LAKE TV's music on every loud note. */
+static atomic_uint       s_eq_holds;
 static bool              s_ready  = false;
 static atomic_bool s_capture_owned;
 static atomic_bool       s_media_request = false, s_media_owned = false;
@@ -141,6 +147,37 @@ void audio_out_park_hold(bool hold)
 {
     if (hold) atomic_fetch_add(&s_park_holds, 1);
     else atomic_fetch_sub(&s_park_holds, 1);
+}
+void audio_out_eq_hold(bool hold)
+{
+    if (hold) atomic_fetch_add(&s_eq_holds, 1);
+    else atomic_fetch_sub(&s_eq_holds, 1);
+}
+
+/* audio grab: a copy of exactly what goes to the codec, after the equalizer
+   and including the silence written when the ring runs dry. The codec's
+   volume comes after this, so a grab at any volume reads the same samples. */
+static int16_t *volatile s_grab;
+static volatile uint32_t s_grab_n, s_grab_cap;
+static void grab_feed(const void *buf, size_t bytes)
+{
+    int16_t *g = s_grab;
+    if (!g) return;
+    const int16_t *st = (const int16_t *)buf;
+    uint32_t n = s_grab_n;
+    for (size_t i = 0; i < bytes / 4 && n < s_grab_cap; i++) g[n++] = st[i * 2];
+    s_grab_n = n;
+}
+uint32_t audio_out_grab(int16_t *buf, uint32_t samples, int timeout_ms)
+{
+    s_grab_n = 0;
+    s_grab_cap = samples;
+    s_grab = buf;
+    const int64_t end = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (s_grab_n < samples && esp_timer_get_time() < end) vTaskDelay(pdMS_TO_TICKS(20));
+    s_grab = NULL;
+    vTaskDelay(pdMS_TO_TICKS(30));      /* the player may be inside grab_feed */
+    return s_grab_n;
 }
 
 static inline size_t IRAM_ATTR ring_send_locked(const void *p, size_t want)
@@ -434,6 +471,7 @@ static size_t __attribute__((noinline)) player_skip(int16_t *mono, size_t got,
 static void __attribute__((noinline)) player_write(const void *buf, size_t bytes)
 {
     size_t wr = 0;
+    grab_feed(buf, bytes);
     if (ls_audio_hw_write((void *)buf, bytes, &wr, portMAX_DELAY) != ESP_OK) {
         s_audio_drops++;
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -468,6 +506,12 @@ static void audio_player_task(void *arg)
     int64_t  last_data = 0;
     int64_t  waiting_since = -1;
     int64_t  idle_since = -1;
+    /* The last sample sent, so a run that ends without warning ramps to zero
+       instead of stepping there, and audio that starts after silence ramps
+       up: a step at full volume is a click. */
+    int16_t  last_out = 0;
+    bool     ramp_in = false;
+    bool     eq_held = false;
 
 #if AUDIO_DIAG_TONE == 1
     {
@@ -527,6 +571,7 @@ static void audio_player_task(void *arg)
             if (audio_prebuffer_ready(avail, force, esp_timer_get_time(),
                                       &waiting_since)) {
                 playing = true;
+                ramp_in = true;
                 idle_since = -1;
                 last_data = esp_timer_get_time();
             } else {
@@ -541,6 +586,7 @@ static void audio_player_task(void *arg)
         if (got) {
             last_data = esp_timer_get_time();
             if (s_cut_run) {
+                ramp_in = true;
                 const uint32_t ms = s_cut_run * CHUNK_FRAMES * 1000u / AUDIO_RATE_HZ;
                 s_cuts++;
                 if (ms > s_cut_worst_ms) s_cut_worst_ms = ms;
@@ -552,8 +598,16 @@ static void audio_player_task(void *arg)
         int frames = (int)(got / sizeof(int16_t));
 
         if (frames > 0) {
-            eq_outside_cues(mono, frames, pos);
+            const bool hold_eq = atomic_load(&s_eq_holds) != 0;
+            if (hold_eq != eq_held) { eq_held = hold_eq; audio_eq_reset_state(); }
+            if (!hold_eq) eq_outside_cues(mono, frames, pos);
             audio_speech_level_apply(&s_speech_span, pos, mono, frames, s_speech_gain);
+            if (ramp_in) {
+                ramp_in = false;
+                for (int i = 0; i < frames && i < DECLICK_FRAMES; i++)
+                    mono[i] = (int16_t)(mono[i] * i / DECLICK_FRAMES);
+            }
+            last_out = mono[frames - 1];
             for (int i = 0; i < frames; i++) {
                 int16_t s = mono[i];
                 stereo[i * 2] = s; stereo[i * 2 + 1] = s;
@@ -567,7 +621,18 @@ static void audio_player_task(void *arg)
             } else {
                 s_underruns++;
                 s_cut_run++;
-                player_write(silence, CHUNK_FRAMES * 2 * sizeof(int16_t));
+                if (last_out) {
+                    /* The ring ran dry mid-sound: ramp down from where it was. */
+                    for (int i = 0; i < CHUNK_FRAMES; i++) {
+                        const int16_t v = i < DECLICK_FRAMES
+                            ? (int16_t)(last_out * (DECLICK_FRAMES - i) / DECLICK_FRAMES) : 0;
+                        stereo[i * 2] = v; stereo[i * 2 + 1] = v;
+                    }
+                    last_out = 0;
+                    player_write(stereo, CHUNK_FRAMES * 2 * sizeof(int16_t));
+                } else {
+                    player_write(silence, CHUNK_FRAMES * 2 * sizeof(int16_t));
+                }
             }
         }
     }

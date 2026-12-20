@@ -77,6 +77,11 @@ bool audio_out_idle_park_get(void);
 /* Held: no idle park whatever the setting, for an app whose sounds come in
    bursts (games). Each burst after a park woke the clocks and the rail again. */
 void audio_out_park_hold(bool hold);
+/* Held: the radio equalizer is skipped (LAKE TV's music). */
+void audio_out_eq_hold(bool hold);
+/* Copies the next `samples` samples sent to the codec (left channel, after
+   the equalizer) into buf; returns how many arrived before timeout_ms. */
+uint32_t audio_out_grab(int16_t *buf, uint32_t samples, int timeout_ms);
 
 uint32_t audio_drops_get(void);
 uint32_t audio_underruns_get(void);

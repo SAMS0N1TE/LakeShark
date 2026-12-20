@@ -7,7 +7,9 @@ app storage (see tui/ls_mod.h). This script
 
   * compiles each module's sources with the flags the firmware uses for the
     component they come from (taken from compile_commands.json),
-  * links <id>.lsm and lists the symbols it leaves undefined,
+  * links <id>.lsm and lists the symbols it leaves undefined; a prebuilt
+    archive that is not -fPIC goes in as a relocatable image ("blobs",
+    blob_link.py),
   * writes ls_mod_exports.S (the imported names sorted, and their addresses) for the firmware,
   * writes ls_mod_table.inc: per module its file, size and SHA-256, and per
     screen a const proxy descriptor read out of the module ELF,
@@ -21,6 +23,7 @@ import argparse, ctypes, hashlib, json, os, re, shlex, shutil, struct, subproces
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import blob_link  # noqa: E402
 
 REF = {  # a file of each component that is always compiled: its flags are the component's
     'components/apps/': 'components/apps/tui/ls_app.c',
@@ -311,7 +314,14 @@ def main():
         glue.append('const ls_mod_desc_t *ls_mod_main(void) { return &DESC; }')
         glue_c = mdir / ('%s_glue.c' % mid)
         write_if_changed(glue_c, '\n'.join(glue) + '\n')
-        for src in m['srcs'] + [norm(glue_c)]:
+        # A prebuilt library that is not -fPIC rides along as a relocatable image (blob_link.py).
+        blobs = []
+        for b in m.get('blobs', []):
+            path, size, end, imp, fixes = blob_link.build(b['id'], project / b['lib'], b['keep'], cc, mdir)
+            if size is not None:
+                print('modules: %s blob %s: %d bytes + %d bss, %d fix-ups, %d imports' % (mid, b['id'], size, end - size, fixes, len(imp)), flush=True)
+            blobs.append(norm(path))
+        for src in m['srcs'] + blobs + [norm(glue_c)]:
             sp = Path(src) if Path(src).is_absolute() else project / src
             rel = norm(src)
             prefix = next((p for p in flags if rel.startswith(p)), 'components/apps/')
@@ -319,7 +329,8 @@ def main():
             obj = mdir / (sp.name + '.o')
             dep = mdir / (sp.name + '.d')
             stamp = mdir / (sp.name + '.cmd')
-            cmd = [cc, *fl, m.get('opt', '-Os'), *extra, *m.get('cflags', []), '-MD', '-MF', norm(dep), '-c', norm(sp), '-o', norm(obj)]
+            opt = m.get('src_opt', {}).get(rel, m.get('opt', '-Os'))
+            cmd = [cc, *fl, opt, *extra, *m.get('cflags', []), '-MD', '-MF', norm(dep), '-c', norm(sp), '-o', norm(obj)]
             sig = ' '.join(cmd)
             if not deps_fresh(obj, dep, stamp, sig):
                 print('modules: %s <- %s' % (mid, sp.name), flush=True)

@@ -75,7 +75,13 @@ set(DMR_CORE_SRCS
     ${APP}/dmr/dmr_csbk.c ${APP}/dmr/dmr_emb.c ${APP}/dmr/dmr_symsync.c)
 set(DMR_WATCH_SRCS
     ${DMR_CORE_SRCS}
-    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c)
+    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c
+    ${FW}/bench/shims/dmr_voice_none.c)
+# The same, with the real AMBE+2 vocoder behind it.
+set(DMR_WATCH_VOICE_SRCS
+    ${DMR_CORE_SRCS}
+    ${APP}/dmr/dmr_watch.c ${APP}/dmr/dmr_report.c ${APP}/dmr/dmr_listen.c
+    ${APP}/dmr/dmr_voice.c ${FW}/components/lakeshark/audio/ambe_vcw.c)
 set(NXDN_VIEW_SRCS
     ${APP}/nxdn/nxdn_fec.c ${APP}/nxdn/nxdn_l3.c ${APP}/nxdn/nxdn_rx.c
     ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_app.c
@@ -113,6 +119,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/bench/shims/ls_drone_watch_fake.c
     ${FW}/bench/shims/ls_music_view_fake.c
     ${DMR_WATCH_SRCS}
+    ${APP}/dmr/dmr_app.c          # the DMR view's voice switch, slot choice and archive feed
     ${NXDN_VIEW_SRCS}
     ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_audio_view.c
@@ -443,6 +450,9 @@ target_include_directories(test_mesh_inspect PRIVATE ${FW}/components/meshcore)
 target_include_directories(test_mesh_phrase PRIVATE ${FW}/components/lakeshark/audio)
 target_include_directories(test_display_dim PRIVATE
     ${FW}/components/lakeshark/core)
+# How late touch reaches the screen: the sampler's gaps and the probe's latency.
+ls_add_test(test_touch_lat ${FW}/components/lakeshark/core/touch_lat.c)
+target_include_directories(test_touch_lat PRIVATE ${FW}/components/lakeshark/core)
 # LS-1246: the screen-off and wake policy itself, against a panel that can
 # refuse a brightness write. T-Display-P4: the TUI's own clock drives it.
 ls_add_test(test_display_ctl ${FW}/components/lakeshark/core/display_ctl.c)
@@ -1097,6 +1107,7 @@ add_executable(lssim
     ${FW}/components/apps/tui/party/party_link_loop.c
     tools/lssim_party.c tools/lssim_party_audio.c
     ${FW}/components/apps/tui/screens/ext/scr_rtltcp.c tools/lssim_rtltcp.c
+    ${FW}/components/apps/tui/screens/ext/scr_tv.c tools/lssim_tv.c
     ${FW}/components/apps/tui/ls_map.c ${FW}/components/apps/tui/ls_maptiles.c
     ${FW}/components/apps/tui/ls_map_ink.c
     ${FW}/components/apps/tui/ls_map_marks.c
@@ -1994,6 +2005,7 @@ ls_add_test(test_app_contract ${FW}/components/apps/tui/ls_app_docs.c)
 ls_add_test(test_music_transport)
 add_library(music_decode_host STATIC
     ${FW}/components/chmorgan__esp-audio-player/codecs/ls_decode.c
+    ${FW}/components/chmorgan__esp-audio-player/codecs/ls_decode_codecs.c
     ${FW}/components/chmorgan__esp-audio-player/audio_wav.cpp)
 target_include_directories(music_decode_host PUBLIC
     ${FW}/components/chmorgan__esp-audio-player/codecs shims)
@@ -2108,6 +2120,17 @@ add_dependencies(music_tests test_music_tools)
 target_include_directories(test_app_contract PRIVATE
     ${FW}/components/apps/tui)
 
+# LAKE TV's picture-timed sound against a model player (tv_sync.inc).
+ls_add_test(test_tv_sync)
+target_include_directories(test_tv_sync PRIVATE ${FW}/components/lakeshark/board)
+ls_add_test(test_tv_music)
+target_include_directories(test_tv_music PRIVATE ${FW}/components/lakeshark/board)
+
+# LAKE TV's screen logic: OPTIONS packing, lineup numbers, the GUIDE span.
+ls_add_test(test_tv_logic)
+target_include_directories(test_tv_logic PRIVATE
+    ${FW}/components/apps/tui/screens/ext ${FW}/components/lakeshark/board)
+
 # Links the real loader, so it does not take the hardware stubs.
 ls_add_test(test_userapp
     ${FW}/components/apps/tui/ls_userapp.c
@@ -2127,6 +2150,22 @@ ls_add_test(test_dmr_framer
     ${APP}/dmr/dmr_burst.c
     ${APP}/dmr/dmr_framer.c)
 ls_add_test(test_dmr_watch ${DMR_WATCH_SRCS})
+ls_add_test(test_dmr_voice ${DMR_WATCH_VOICE_SRCS}
+    fixtures/dmr_gen.c fixtures/nxdn_ambe_fx.cpp)
+target_include_directories(test_dmr_voice PRIVATE ${P2}/upstream)
+target_link_libraries(test_dmr_voice p25_phase2_host)
+set_target_properties(test_dmr_voice PROPERTIES LINKER_LANGUAGE CXX)
+# DMR calls through dmr_app into the call archive, writer pumped per burst.
+ls_add_test(test_dmr_record ${DMR_WATCH_VOICE_SRCS} ${APP}/dmr/dmr_app.c
+    ${FW}/components/lakeshark/audio/call_archive.c ${FW}/components/lakeshark/audio/call_recorder.c
+    ${FW}/components/lakeshark/audio/call_store.c
+    fixtures/dmr_gen.c fixtures/nxdn_ambe_fx.cpp)
+target_compile_definitions(test_dmr_record PRIVATE CALL_ARCHIVE_HOST_TEST=1)
+target_include_directories(test_dmr_record PRIVATE ${P2}/upstream)
+target_link_libraries(test_dmr_record p25_phase2_host)
+set_target_properties(test_dmr_record PROPERTIES LINKER_LANGUAGE CXX)
+ls_add_test(test_mhz_hz)
+target_include_directories(test_mhz_hz PRIVATE ${FW}/components/apps/tui)
 ls_add_test(test_dmr_fec ${DMR_CORE_SRCS})
 ls_add_test(test_dmr_calls ${DMR_WATCH_SRCS})
 ls_add_test(test_subghz_nrz ${APP}/subghz/subghz_nrz.c)
@@ -2162,6 +2201,7 @@ ls_add_test(test_nxdn_fec ${NXDN_SRCS} fixtures/nxdn_gen.c)
 target_include_directories(test_nxdn_fec PRIVATE ${APP}/nxdn)
 ls_add_test(test_nxdn_over_iq ${NXDN_SRCS}
     ${APP}/nxdn/nxdn_watch.c ${APP}/nxdn/nxdn_symsync.c ${APP}/nxdn/nxdn_voice.c ${APP}/nxdn/nxdn_vcw.c
+    ${FW}/components/lakeshark/audio/ambe_vcw.c
     ${APP}/p25/dsp_pipeline.c ${APP}/p25/dsd_filters.c
     ${APP}/p25/p25_cqpsk_controls.c ${APP}/p25/p25_demod_control.c
     fixtures/nxdn_gen.c fixtures/nxdn_ambe_fx.cpp)
@@ -3214,6 +3254,7 @@ set_source_files_properties(tests/test_sweep_find.c PROPERTIES COMPILE_OPTIONS "
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_compass_regressions COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compass_regressions.py")
     add_test(NAME test_ble_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ble_scan.py")
+    add_test(NAME test_mod_room COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_room.py")
     add_test(NAME test_audio_reinit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_reinit.py")
     add_test(NAME test_audio_drop_accounting COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_drop_accounting.py")
 endif()

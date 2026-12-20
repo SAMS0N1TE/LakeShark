@@ -33,7 +33,7 @@ const char LS_HL_DEFAULT_TEXT[] =
     "= RADIO|Listen, decode|@cat_radio|#yellow\n"
     " fm\n radio\n p25\n adsb\n digi\n pagers\n iridium\n wmbus\n meters\n freqs\n scanner_db\n"
     "= SIGNALS|Catch + replay|@cat_signals|#green\n"
-    " falls\n spectre\n sweep\n burst\n level\n dissect\n subghz\n tmach\n"
+    " falls\n spectre\n sweep\n burst\n level\n dissect\n subghz\n tmach\n tv\n"
     " lorasniff\n labs\n mixrf\n rflab\n experiments\n nfc_tags\n"
     "= SURVEY|Detect, locate|@cat_survey|#red\n"
     " detector\n drones\n cell\n bughunt\n fox\n rfsurvey\n"
@@ -79,6 +79,7 @@ static const char *const ICON_NAMES[LS_ICON__COUNT] = {
     [LS_ICON_CAT_NET] = "cat_net", [LS_ICON_CAT_FIELD] = "cat_field",
     [LS_ICON_CAT_COMMS] = "cat_comms", [LS_ICON_CAT_SYSTEM] = "cat_system",
     [LS_ICON_CAT_USER] = "cat_user", [LS_ICON_CAT_SIGNALS] = "cat_signals",
+    [LS_ICON_TV] = "tv",
 };
 
 int ls_hl_icon_by_name(const char *name)

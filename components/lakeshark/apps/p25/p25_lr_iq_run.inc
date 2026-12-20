@@ -175,6 +175,12 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
         dmr_watch_samples(f->audio, count);
         nxdn_samples(f->audio, count);
     }
+    /* The app layer belongs to both receive paths, not just the dongle's:
+       it binds the audio sink and picks the slot, and without it the
+       watcher decodes into a sink that was never attached. Every block,
+       fed or not - leaving the DMR page stops the feed, and the pass that
+       finds nothing new is what ages the call out and closes its file. */
+    dmr_app_tick();
     f->dsp_us += esp_timer_get_time() - t2;
     if (count < 0) { f->why = 3; return false; }
     /* A decoder behind (voice frames cost it more) drops what does not fit,

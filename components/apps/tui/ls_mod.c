@@ -5,6 +5,7 @@
 #endif
 #if defined(ESP_PLATFORM) && defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES && __has_include("ls_mod_table.inc")
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_spiffs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ls_lap.h"
@@ -87,7 +89,10 @@ static struct {
     char why[48];
 } mods[LS_MOD_COUNT ? LS_MOD_COUNT : 1];
 enum { LOAD_IDLE, LOAD_WAIT, LOAD_READ, LOAD_LINK };
-static struct {
+/* Per screen, plain flags and a time the UI task reads and writes: in PSRAM,
+   which pays for mods[] growing a 168-byte entry per module. mods[] stays in
+   internal RAM: its state is compare-exchanged. */
+EXT_RAM_BSS_ATTR static struct {
     bool shown, entered, asked;
     int64_t asked_us;   /* when LOADING was first shown: the open's whole wait, for the log */
 } screens[LS_MOD_SCREEN_COUNT ? LS_MOD_SCREEN_COUNT : 1];
@@ -185,6 +190,9 @@ static esp_err_t write_job(void *ctx) {
             break;
         put += (uint32_t)n;
     }
+    if (put < end)
+        ESP_LOGW("mod", "%s: write stopped at %u of %u (errno %d)", LS_MODS[j->mod].id, (unsigned)put,
+                 (unsigned)j->size, errno);
     j->ok = close(fd) == 0 && put == end;
     if (j->ok)
         j->off = end;
@@ -194,13 +202,58 @@ static esp_err_t write_job(void *ctx) {
         unlink(part);
     return ESP_OK;
 }
-/* The whole file, step by step. */
+/* SPIFFS takes back deleted pages only a few blocks at a time, inside a
+   write, and gives up when the storage is crammed. A board that took many
+   module updates holds megabytes of deleted pages and still refuses a new
+   module: a bench board had 1.4 MB of files, 2.4 MB deleted and 9 KB free,
+   and the 285 KB TV module would not go in. The old copy goes first, then
+   the collector runs until the new one fits with room to spare (16 KB of
+   spare still let a write fail in a long run of updates, 64 KB did not),
+   a few blocks a step so the flash worker stays free between steps. The
+   first clean of a crammed storage takes about 30 s. */
+#define MOD_ROOM_SPARE (128u * 1024u)
+/* The BSP mounts the storage by its label, and the SPIFFS calls find a
+   partition by the same label: NULL finds only one mounted without any. */
+#ifdef CONFIG_BSP_SPIFFS_PARTITION_LABEL
+#define MOD_SPIFFS_LABEL CONFIG_BSP_SPIFFS_PARTITION_LABEL
+#else
+#define MOD_SPIFFS_LABEL "storage"
+#endif
+static esp_err_t room_job(void *ctx) {
+    file_job *j = ctx;
+    if (!j->off) {
+        char path[64];
+        path_of(path, sizeof(path), MOD_DIR_INTERNAL, j->mod, "");
+        unlink(path);
+        path_of(path, sizeof(path), MOD_DIR_INTERNAL, j->mod, ".p");
+        unlink(path);
+        j->off = 1;   /* cleared; write_job starts again from 0 */
+    }
+    j->ok = esp_spiffs_gc(MOD_SPIFFS_LABEL, j->size) == ESP_OK;
+    return ESP_OK;
+}
+static void make_room(int m, uint32_t want) {
+    file_job j = {.mod = m, .size = want};
+    const int64_t t0 = esp_timer_get_time();
+    int steps = 0;
+    while (steps < 200 && ls_nvs_run(room_job, &j, 0) == ESP_OK && !j.ok)
+        steps++;
+    if (steps)
+        ESP_LOGW("mod", "%s: storage cleaned in %d steps, %d ms, %s", LS_MODS[m].id, steps,
+                 (int)((esp_timer_get_time() - t0) / 1000), j.ok ? "room made" : "still short");
+}
+/* The whole file, step by step; once more after a deeper clean if it fails. */
 static bool write_module(int m, uint8_t *data, uint32_t size) {
-    file_job j = {.mod = m, .data = data, .size = size};
-    bool more = true;
-    while (more)
-        more = ls_nvs_run(write_job, &j, 0) == ESP_OK && j.ok && j.off < j.size;
-    return j.ok && j.off == j.size;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        make_room(m, size + MOD_ROOM_SPARE * (attempt ? 4u : 1u));
+        file_job j = {.mod = m, .data = data, .size = size};
+        bool more = true;
+        while (more)
+            more = ls_nvs_run(write_job, &j, 0) == ESP_OK && j.ok && j.off < j.size;
+        if (j.ok && j.off == j.size)
+            return true;
+    }
+    return false;
 }
 
 /* /spiffs/apps/modules.ok names the firmware whose modules the storage was

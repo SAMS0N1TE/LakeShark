@@ -180,6 +180,10 @@ int ls_radio_glass_frequency(ls_radio_glass_t *, tui_surface *, tui_rect,
 int ls_radio_glass_figures(ls_radio_glass_t *, tui_surface *, tui_rect,
                            int y, uint32_t hz, const char *entry,
                            uint32_t blink, bool wide, bool gap);
+/* The block figures alone, for a number that is not a frequency. */
+int ls_radio_glass_number_w(const char *s, int xs);
+void ls_radio_glass_number(tui_surface *, tui_rect, int x, int y,
+                           const char *s, int xs, uint8_t lit, const char *pad);
 void ls_radio_glass_wipe(ls_radio_glass_t *, tui_surface *, tui_rect, int first_y, int end_y, int mode);
 /* The same, shading only blank cells: for a page change, behind its text. */
 void ls_radio_glass_wipe_behind(ls_radio_glass_t *, tui_surface *, tui_rect, int first_y, int end_y, int mode);

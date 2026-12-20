@@ -36,6 +36,7 @@ void lakeshark_fm_set_mode(int mode);
 int  lakeshark_fm_get_mode(void);
 
 #include "ls_cells.h"
+#include "ls_mhz.h"
 static ls_act_status_t a_maps_get(const ls_args_t *in,ls_val_t *out) { (void)out;return ls_cells_state_action(false,in->v[0].s)?LS_ACT_OK:LS_ACT_BUSY; }
 static ls_act_status_t a_maps_remove(const ls_args_t *in,ls_val_t *out) { (void)out;return ls_cells_state_action(true,in->v[0].s)?LS_ACT_OK:LS_ACT_BUSY; }
 static ls_act_status_t a_maps_refresh(const ls_args_t *in,ls_val_t *out) { (void)in;(void)out;return ls_cells_action(4,0)?LS_ACT_OK:LS_ACT_BUSY; }
@@ -356,7 +357,7 @@ static ls_act_status_t a_fm_freq(const ls_args_t *in, ls_val_t *out)
 
     if (mhz < fm_floor_hz() / 1e6f || mhz > 1766.0f) return LS_ACT_BADARG;
     scan_engine_stop();
-    lakeshark_fm_set_freq((uint32_t)(mhz * 1e6f + 0.5f));
+    lakeshark_fm_set_freq(ls_mhz_to_hz(mhz));
     out->kind = LS_VAL_FLOAT; out->f = mhz;
     return LS_ACT_OK;
 }
@@ -379,7 +380,10 @@ static ls_act_status_t a_p25_freq(const ls_args_t *in, ls_val_t *out)
     float mhz = in->v[0].kind == LS_VAL_INT ? (float)in->v[0].i : in->v[0].f;
     if (mhz < 24.0f || mhz > 1766.0f) return LS_ACT_BADARG;
     scan_engine_stop();
-    lakeshark_p25_set_freq((uint32_t)(mhz * 1e6f + 0.5f));
+    /* The argument is a float: 851.0125 arrives 12 Hz high, and a float
+       product added 32 Hz steps on top. ls_mhz_to_hz() lands on the
+       decimal that was typed. */
+    lakeshark_p25_set_freq(ls_mhz_to_hz(mhz));
     out->kind = LS_VAL_FLOAT; out->f = mhz;
     return LS_ACT_OK;
 }

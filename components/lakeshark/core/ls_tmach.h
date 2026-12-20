@@ -87,6 +87,13 @@ typedef struct {
 
 /* Board: taps, worker. Safe to call once at boot. */
 void ls_tm_init(void);
+/* An app needs the PSRAM at once (LAKE TV): the ring and stage go back unless
+   a clip is being saved or replayed, and no new ring is taken for five seconds
+   so the memory reaches the app. Waits up to wait_ms for the worker; true when
+   nothing is held. The next receiver after that brings the ring back. */
+bool ls_tm_give_back(int wait_ms);
+/* LAKE TV plays: the worker sleeps (a save or replay already running ends). */
+void ls_tm_quiet(bool on);
 /* One pass of the worker; the board's task loops it, the bench calls it. */
 void ls_tm_service(int64_t now_us);
 

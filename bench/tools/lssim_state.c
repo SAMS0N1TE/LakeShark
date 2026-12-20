@@ -119,6 +119,9 @@ void settings_set_df_option(int id, int v) { (void)id; (void)v; }
 int  settings_get_df_channels(int s, uint32_t *hz, int m) { (void)s; (void)hz; (void)m; return 0; }
 void settings_set_df_channels(int s, const uint32_t *hz, int n) { (void)s; (void)hz; (void)n; }
 void settings_set_compass_options(int v) { s_compass_opt = v; }
+static uint32_t s_tv_a, s_tv_b, s_tv_f;
+bool settings_get_tv(uint32_t *a, uint32_t *b, uint32_t *f) { *a = s_tv_a; *b = s_tv_b; *f = s_tv_f; return s_tv_a || s_tv_b; }
+void settings_set_tv(uint32_t a, uint32_t b, uint32_t f) { s_tv_a = a; s_tv_b = b; s_tv_f = f; }
 static uint32_t s_map_layers;
 static bool s_map_layers_set;
 uint32_t settings_get_map_layers(uint32_t fallback) { return s_map_layers_set ? s_map_layers : fallback; }

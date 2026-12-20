@@ -54,6 +54,9 @@ void ble_link_allow_telemetry(bool allow);
 void ble_link_set_verbose(bool en);
 
 void ble_link_rescan(void);
+/* LAKE TV plays: stop searching for a head (a connected one stays); off
+   searches again. */
+void ble_link_quiet(bool on);
 
 bool      ble_link_passkey_pending(void);
 esp_err_t ble_link_submit_passkey(uint32_t code);

@@ -17,6 +17,7 @@ static volatile bool s_scan_coded;
 static bool s_hid_scan_mode;
 extern uint64_t ble_hs_hci_get_le_supported_feat(void); /* IDF 5.5 NimBLE startup HCI query cache. */
 static volatile bool s_scanning, s_scan_connected, s_scan_failed;
+static volatile bool s_quiet;   /* LAKE TV plays: no search for a head */
 static bool s_c6_inhibit;
 static bool s_c6_stopped;
 static int s_c6_stop_error;
@@ -839,6 +840,8 @@ static void scan_refresh(struct ble_npl_event *event)
     ble_scan_mode_t want = ble_scan_wanted(s_run, connected,
         s_state == BLE_LINK_CONNECTING, s_adverts.listener_count != 0,
         s_passive, s_rescan_at_us != 0);
+    if (__atomic_load_n(&s_quiet, __ATOMIC_ACQUIRE) && want == BLE_SCAN_HEAD && !connected)
+        want = s_adverts.listener_count ? BLE_SCAN_OBSERVER : BLE_SCAN_OFF;
     bool hid_scan = ble_hid_scan_wanted();
     if (hid_scan && s_run && !ble_gap_conn_active()) {
         if(ble_hid_discovery_active())want=BLE_SCAN_HEAD;
@@ -1619,6 +1622,12 @@ esp_err_t ble_link_submit_passkey(uint32_t code)
     s_pk_wait = false;
     ESP_LOGI(TAG, "passkey submitted, finishing pairing");
     return ESP_OK;
+}
+
+void ble_link_quiet(bool on)
+{
+    __atomic_store_n(&s_quiet, on, __ATOMIC_RELEASE);
+    start_scan();
 }
 
 void ble_link_rescan(void)
