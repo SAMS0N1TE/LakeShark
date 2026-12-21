@@ -80,7 +80,7 @@ This command updates the app only. It does not erase NVS or SD, change partition
 or install C6 firmware. For first installation, build the included source using
 docs/TDP4_FIRST_FLASH.md. Do not use this app-only zip for a different layout.
 
-Read RELEASE_NOTES.md and VALIDATION.md for tested features and experimental limits.
+Read RELEASE_NOTES.md for tested features and experimental limits.
 Keep the paired source archive; it includes license notices and dependency pins.
 Nothing in this package has been pushed or published by the packaging tool.
 '''
@@ -95,7 +95,6 @@ Nothing in this package has been pushed or published by the packaging tool.
                'manifest.json':(json.dumps(manifest,indent=2)+'\n').encode(),
                'build-sdkconfig':config.encode(),
                'RELEASE_NOTES.md':(ROOT/'docs/TDP4_RELEASE_NOTES.md').read_bytes(),
-               'VALIDATION.md':(ROOT/'docs/TDP4_RC_CHECKLIST.md').read_bytes(),
                'P25_PHASE2.md':(ROOT/'docs/P25_PHASE2.md').read_bytes(),
                'LOCATION_SCAN.md':(ROOT/'docs/LOCATION_SCAN.md').read_bytes(),
                'THIRD_PARTY_NOTICES.md':(ROOT/'docs/THIRD_PARTY_NOTICES.md').read_bytes(),

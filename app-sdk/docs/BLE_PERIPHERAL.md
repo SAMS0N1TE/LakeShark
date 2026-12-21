@@ -1,4 +1,4 @@
-# Bluetooth peripheral services — API 2.6 (B3/B4)
+# Bluetooth peripheral services: API 2.6 (B3/B4)
 
 Apps own beacon content, sensor values, input mapping and UI. Firmware owns the
 NimBLE host, copied database, controller commands, pairing keys and leases.

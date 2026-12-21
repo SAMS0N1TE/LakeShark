@@ -102,6 +102,5 @@ After the restart the buttons are AUTO (S), ONCE (C), CHANNEL (B), VIEW (V), OPT
 ## More guides
 
 - [Cell Watch](../CELL_WATCH.md)
-- [Cell detector focus](../CELL_DETECTOR_FOCUS.md)
 - [Controls and navigation](../UI_CONTROLS.md)
 - [All apps](README.md)

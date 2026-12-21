@@ -24,7 +24,7 @@ verification. DELETE confirms before removing the installed and partial files.
 MAP's SOURCE (OPTIONS > Source) is Auto, Local only or Online only. Auto draws
 downloaded CartoCore maps where the card has them and the world tiles
 elsewhere. World tiles come from `https://tiles.terminalbay.com/v1/{z}/{x}/{y}.mvt`
-(a Worker reading the Protomaps planet build; source in `bench/maps/tiles_worker`)
+(a Worker reading the Protomaps planet build)
 and are kept in `/sdcard/maps/cache/{z}/{x}/{y}.mvt`, an empty file for open
 sea, oldest deleted first past 512 MB. Offline, MAP draws from that cache and
 enlarges a coarser saved tile where a finer one is missing.
@@ -191,7 +191,7 @@ keeps its partial bytes; a hash/format failure keeps the old installed asset.
 ### Laptop preparation and direct upload
 
 ```powershell
-python tools/carto_push.py C:/Users/you/CartoCore/data/cells-nh --places C:/Users/you/CartoCore/data/places/out/z8 --prepare bench/out/cells/server
+python tools/carto_push.py CARTOCORE/data/cells-nh --places CARTOCORE/data/places/out/z8 --prepare bench/out/cells/server
 # On the board's console, entered by the hardware operator:
 # carto recv 8080 3600
 python tools/carto_push.py bench/out/cells/server BOARD_IP --assets --country US --code DISPLAYED_32_HEX_CODE

@@ -163,7 +163,7 @@ static void module_clocks(bool on) { (void)on; }
    0.5 s later it was still above the room (21-41 against 12-31), 1, 2 and
    4 s later at it (17-31). At 600 ms it still snapped a couple of seconds
    after each P25 call, by ear; 2 s is inside the quiet range. Measured with
-   the SX board's microphone beside the speaker (bench/lr151/RESULTS.md).
+   a second board's microphone beside the speaker.
    An unpark inside AMP_KEEP_MS of the park keeps the rail up (0.3-0.5 s:
    quiet). Later, with the rail still up, the clocks starting under it
    snapped (1.5 s: 44-74), so the rail goes off first, with the codec long

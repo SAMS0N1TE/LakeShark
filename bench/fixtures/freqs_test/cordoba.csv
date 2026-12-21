@@ -1,6 +1,6 @@
 # Bench fixture for lssim and the screen tests, placed around Cordoba so
 # NEAR and the distances have something to show. It is not a reference
-# list: the banks the cards carry live in tools/.
+# list.
 freq_mhz,mode,bw_khz,name,group,tags,lat,lon,radius_km,tone,notes
 118.3,AM,,CORDOBA TWR,AVIATION,SACO,-31.3236,-64.2080,40,,
 121.9,AM,,CORDOBA GND,AVIATION,SACO,-31.3236,-64.2080,10,,

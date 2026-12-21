@@ -1954,13 +1954,6 @@ if(EXISTS ${LS_ROUTE_PROFILE})
 else()
     message(STATUS "route preset absent: test_p25_route_profile not built")
 endif()
-set(LS_LOGAN_PROFILE ${FW}/tools/p25_profile_franklin_nh_to_logan.example)
-if(EXISTS ${LS_LOGAN_PROFILE})
-    ls_add_test(test_p25_route_logan ${APP}/p25/p25_profile.c
-                ${APP}/p25/p25_cqpsk_controls.c ${APP}/p25/p25_geo.c)
-    target_compile_definitions(test_p25_route_logan PRIVATE
-        P25_LOGAN_PROFILE_PATH="${LS_LOGAN_PROFILE}")
-endif()
 ls_add_test(test_p25_profile ${APP}/p25/p25_profile.c
     ${APP}/p25/p25_cqpsk_controls.c)
 target_compile_definitions(test_p25_profile PRIVATE
@@ -2737,7 +2730,6 @@ ls_add_test(test_freqs
     ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
 target_include_directories(test_freqs PRIVATE ${FW}/bench/shims ${FW}/components/apps/tui
     ${FW}/components/apps/tui/tuilib ${FW}/components/lakeshark/core)
-target_compile_definitions(test_freqs PRIVATE FREQS_TOOLS="${FW}/tools")
 # FREQS on the desk: its table orders, fields, bank moves and undo, and the desk widgets.
 ls_add_test(test_freqs_desk
     ${FW}/components/apps/tui/ls_freqs.c
@@ -2761,16 +2753,6 @@ ls_add_test(test_scan_list_nh_ma
     ${FW}/components/lakeshark/core/scan_geo.c)
 target_compile_definitions(test_scan_list_nh_ma PRIVATE
     SCAN_LIST_NH_MA_PATH="${FW}/tools/scanlist_nh_ma.lscan")
-ls_add_test(test_scan_list_logan
-    ${FW}/components/lakeshark/core/scan_import.c
-    ${FW}/components/lakeshark/core/scan_geo.c)
-target_compile_definitions(test_scan_list_logan PRIVATE
-    SCAN_LIST_LOGAN_PATH="${FW}/tools/scanlist_franklin_logan.lscan")
-ls_add_test(test_scan_list_cape_cod
-    ${FW}/components/lakeshark/core/scan_import.c
-    ${FW}/components/lakeshark/core/scan_geo.c)
-target_compile_definitions(test_scan_list_cape_cod PRIVATE
-    SCAN_LIST_CAPE_PATH="${FW}/tools/scanlist_cape_cod.lscan")
 ls_add_test(test_scan_list_all
     ${FW}/components/lakeshark/core/scan_import.c
     ${FW}/components/lakeshark/core/scan_geo.c)
@@ -4620,10 +4602,6 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_lsweb_input COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lsweb_input.py)
 endif()
 find_program(LS_INPUT_NODE NAMES node)
-# Official-build gate of the hub and tiles Workers, against the board's own signatures.
-if(LS_INPUT_NODE)
-    add_test(NAME test_official_gate COMMAND ${LS_INPUT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_official_gate.mjs)
-endif()
 if(LS_INPUT_NODE)
     add_test(NAME test_screen_input COMMAND ${LS_INPUT_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_screen_input.js)
 endif()

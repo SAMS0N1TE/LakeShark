@@ -53,7 +53,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/p4_rev3.defaults;boards/nano_c5.defaults;boards/nano_dsi.defaults",
       "enabled": true,
-      "usb_serial": "5B91065109",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "ESP32-P4-NANO"
     },
@@ -65,7 +65,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/nano_headless_ble.defaults;boards/p4_rev3.defaults;boards/nano_c5.defaults;boards/nano_dsi.defaults;boards/tx_unlocked.defaults",
       "enabled": false,
-      "usb_serial": "5B91065109",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "ESP32-P4-NANO"
     },
@@ -77,7 +77,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults",
       "enabled": true,
-      "usb_serial": "0000000000",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -87,7 +87,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_eth.defaults",
       "enabled": true,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -111,7 +111,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults",
       "enabled": true,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -123,7 +123,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_lr2021.defaults",
       "enabled": true,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -135,7 +135,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_net.defaults",
       "enabled": true,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -147,7 +147,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults",
       "enabled": false,
-      "usb_serial": "0000000000",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -159,7 +159,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults",
       "enabled": false,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -171,7 +171,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/t_display_p4_universal.defaults;boards/t_display_p4_eth.defaults",
       "enabled": true,
-      "usb_serial": "0000000000",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -183,7 +183,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/tx_unlocked.defaults",
       "enabled": false,
-      "usb_serial": "0000000000",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -195,7 +195,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/tx_unlocked.defaults",
       "enabled": false,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },
@@ -205,7 +205,7 @@
       "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/t_display_p4.defaults;boards/debug.defaults",
       "enabled": false,
-      "usb_serial": "5B91081095",
+      "usb_serial": "",
       "flash_mb": 16,
       "board": "T-Display-P4"
     },

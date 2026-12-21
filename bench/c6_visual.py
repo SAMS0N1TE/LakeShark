@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image, ImageOps, ImageDraw
 ROOT=Path(__file__).resolve().parents[1]
 phase=sys.argv[1]
-out=ROOT/'bench/evidence/c6-polish'/phase
+out=ROOT/'bench/out/c6-polish'/phase
 out.mkdir(parents=True, exist_ok=True)
 exe=ROOT/'bench/build/lssim.exe'
 states=[('idle',-1,0,0,''),('validating',0,0,1,'Validating SD image'),('stopping',1,0,1,'Stopping Wi-Fi/BLE; kept off until P4 reboot'),('preparing',2,0,1,'Preparing inactive C6 slot'),('transferring',3,46,1,'Writing inactive C6 slot'),('verifying',4,100,1,'C6 validating written image'),('activating',5,100,1,'Activating C6 image'),('reconnecting',6,100,1,'Waiting for a new C6 boot (45 seconds)'),('done',7,100,1,'2.12.8 -> 2.12.9; verified. Reboot P4 to use radios')]

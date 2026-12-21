@@ -1,6 +1,5 @@
 /* ls_official_core: the signing rules behind "official build" (see ls_official.h). Plain C,
-   host-tested (bench/tests/test_ls_official_core.c); the Workers check the same strings
-   (bench/workers/official_gate.js).
+   host-tested (bench/tests/test_ls_official_core.c); the online services check the same strings.
 
    Request: X-LS-Sig = "<kid>.<hex HMAC-SHA256(key, canon)>", X-LS-Ver = <version>, with
        canon = "LS1\n" METHOD "\n" PATH "\n" DID "\n" VERSION "\n" BODY

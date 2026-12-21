@@ -46,12 +46,10 @@ serial*.txt
 !/docs/MIX_RF.md
 !/docs/UI_CONTROLS.md
 !/docs/HACKRF_BRINGUP.md
-!/docs/TDP4_RC_CHECKLIST.md
 !/docs/P25_PHASE2.md
 !/docs/P25_VOICE.md
 !/docs/LOCATION_SCAN.md
 !/docs/CELL_WATCH.md
-!/docs/CELL_DETECTOR_FOCUS.md
 !/docs/map-field.md
 !/docs/MAP_TILES.md
 !/docs/SWEEP.md
@@ -62,7 +60,6 @@ serial*.txt
 !/docs/apps/
 /tools/*
 !/tools/tdp4_slots.py
-!/tools/freqs/
 !/tools/observation_catalog.py
 !/docs/OBSERVATION_CATALOG.md
 !/docs/RECEIVER_TRIALS.md
@@ -84,10 +81,6 @@ serial*.txt
 !/tools/p25_profile.example
 !/tools/p25_profile_franklin_nh_to_west_dennis_ma.example
 !/tools/scanlist_nh_ma.lscan
-!/tools/p25_profile_franklin_nh_to_logan.example
-!/tools/scanlist_franklin_logan.lscan
-!/tools/freqs_route_logan.csv
-!/tools/scanlist_cape_cod.lscan
 !/tools/scanlist_all.lscan
 !/tools/sd_put.py
 !/tools/rtl_tcp_check.py

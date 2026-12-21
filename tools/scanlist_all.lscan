@@ -10,9 +10,8 @@ LSCAN1
 # from Franklin to Provincetown and the list follows you down without being
 # touched.
 #
-# scanlist_nh_ma.lscan and scanlist_cape_cod.lscan are the two halves of this
-# file and are kept for a shorter list. Loading either one REPLACES everything,
-# which is how Franklin PD goes missing after loading the Cape half.
+# scanlist_nh_ma.lscan is the northern half of this file, kept for a shorter
+# list. Loading it REPLACES everything, so load this file for the whole route.
 #
 # ---------------------------------------------------------------------------
 # ZONES

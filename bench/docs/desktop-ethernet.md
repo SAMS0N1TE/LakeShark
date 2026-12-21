@@ -136,10 +136,10 @@ embedded page/assets, `--host`, remembered config, USB fallback and fake-console
 IP discovery. The memory suite checks grid allocation failures, reconnects,
 UART/SSH ownership and allocation bounds.
 
-The full firmware build was attempted but dependency resolution could not reach
-Espressif's component registry (`david-cermak/libssh.json`). The changed firmware
-translation units passed ESP compiler syntax checks against an existing Nano/C5
-configuration and the unaffected T-Display configuration; this is not a full link or size check. The owner still needs to
-build/flash and verify DHCP/static addressing, cable hotplug, simultaneous C5
-Wi-Fi, password login, desktop input/pixels/latency, negotiated throughput and a
-slow browser on hardware. No board or COM port was accessed during development.
+The full firmware build needs Espressif's component registry
+(`david-cermak/libssh.json`). The changed firmware translation units pass ESP
+compiler syntax checks against a Nano/C5 configuration and the T-Display
+configuration; that is not a full link or size check. Still to check on
+hardware: DHCP/static addressing, cable hotplug, simultaneous C5 Wi-Fi,
+password login, desktop input/pixels/latency, negotiated throughput and a slow
+browser.

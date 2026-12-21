@@ -214,8 +214,8 @@ and the installed IDF 5.4.3 `esp_mm/Kconfig` / `esp_lcd/Kconfig` help for
    All four 8 MS/s comparisons had zero shortfalls. The 32 KiB experiment was
    reverted; it did not fix the full-bandwidth capture problem. Failed 10 MS/s
    raw recordings remain on SD with metadata marking them rejected.
-2. **Network identity:** use `cell-recordings/pc-739-10ms-80ms.cu8` as the
-   preserved full-bandwidth reference. Add bounded SI-RNTI control/PDSCH
+2. **Network identity:** use a preserved full-bandwidth recording as the
+   reference. Add bounded SI-RNTI control/PDSCH
    decoding, transport CRC and SIB1 parsing; compare PLMN/TAC/ECI against the
    independently decoded reference. 8 MS/s MIB success does not demonstrate
    adequate capture of a whole 10 MHz LTE channel. Keep the negative timing

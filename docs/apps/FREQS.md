@@ -181,13 +181,10 @@ freq_mhz,mode,bw_khz,name,group,tags,lat,lon,radius_km,tone,notes
   `566 of 570, 4 lines skipped (17)`.
 - Up to 2000 entries are held at once. A bigger set loads to there and says
   so; it can be split into banks.
-- Only bank files belong in `/sdcard/freqs`. Reference tables such as
-  `argentina_bands.csv` are not banks and would show as skipped lines.
+- Only bank files belong in `/sdcard/freqs`. Reference tables such as a
+  list of band edges are not banks and would show as skipped lines.
 
 `mine.csv` is created the first time something is saved.
-
-The full Argentina bank ships as `tools/freqs/argentina.csv` (566 entries);
-copy it to `/sdcard/freqs/` on the card.
 
 ### Built in
 

@@ -51,8 +51,7 @@ def fetch_report(report_id):
         sys.exit("wrangler not found; download the report another way and pass the file")
     out = os.path.join(tempfile.mkdtemp(prefix="lsreport-"), report_id + ".json")
     r = subprocess.run([wrangler, "r2", "object", "get", f"lakeshark-reports/r/{report_id}",
-                        "--remote", "--file", out], cwd=os.path.join(ROOT, "bench", "hub_worker"),
-                       capture_output=True, text=True)
+                        "--remote", "--file", out], capture_output=True, text=True)
     if r.returncode or not os.path.exists(out) or not os.path.getsize(out):
         sys.exit("wrangler could not fetch the report (run `wrangler login` with R2 access):\n"
                  + (r.stdout + r.stderr)[-800:])

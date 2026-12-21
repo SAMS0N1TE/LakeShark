@@ -195,7 +195,7 @@ LS_CASE(actual_fl_fm_queries_alias_numeric_and_invalid_inputs_are_bounded)
     LS_EQ_INT(1, s_set_count);
 
     static const char *const invalid[] = {
-        "FM bogus", "FM -1", "FM 6", "FM TRAP", "FM DemoTag",
+        "FM bogus", "FM -1", "FM 6", "FM TRAP", "FM reserved",
         "FM 8", "FM same", "FM SAME", "FM 9", "FM 10", "FM ais", "FM AIS", "FM 999999999999999999999"
     };
     s_fm_mode = FM_MODE_FLEX;

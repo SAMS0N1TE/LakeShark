@@ -2388,14 +2388,15 @@ int main(int argc, char **argv)
       extern void ls_adsb_desk_export_dir(const char *dir); ls_adsb_desk_export_dir("build/lssim_adsb");
       extern void ls_p25_desk_export_dir(const char *dir); ls_p25_desk_export_dir("build/lssim_p25");
       extern void ls_journal_desk_export_dir(const char *dir); ls_journal_desk_export_dir("build/lssim_journal"); }
-    /* FREQS: a card with the country bank the units carry and a mine.csv.
+    /* FREQS: a card with a mine.csv and a placed fixture bank, so NEAR and
+       the distances have rows to show.
        LSSIM_FREQS_EMPTY: no card, so the built-in set. LSSIM_FREQS_FROM:
        the banks of another directory copied onto the card instead. */
     if (getenv("LSSIM_FREQS_EMPTY")) ls_freqs_set_root("build/lssim_no_card");
     else {
         const char *from = getenv("LSSIM_FREQS_FROM");
         ls_freqs_set_root(sim_copy(from && *from ? from : "fixtures/freqs", "build/lssim_sdcard/freqs"));
-        sim_copy_file("../tools/freqs/argentina.csv", "build/lssim_sdcard/freqs/argentina.csv");
+        sim_copy_file("fixtures/freqs_test/cordoba.csv", "build/lssim_sdcard/freqs/cordoba.csv");
     }
     if (!empty) {
         feed_waterfall();

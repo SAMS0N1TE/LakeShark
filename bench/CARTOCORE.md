@@ -8,7 +8,7 @@ audio, or radio settings. No flashing or hardware execution was performed.
 
 ## Map and build
 
-In `D:/work/CartoCore`, with `C:/mingw64/bin` on PATH:
+In the CartoCore checkout, with `C:/mingw64/bin` on PATH:
 
 ```powershell
 cmake -G Ninja -S . -B build
@@ -25,13 +25,13 @@ The firmware embeds it as flash rodata; it needs no SD card.
 From this firmware worktree:
 
 ```powershell
-$env:CARTOCORE_DIR="D:/work/CartoCore" # example local checkout
+$env:CARTOCORE_DIR="C:/src/CartoCore" # example local checkout
 . ./bench/idfenv.ps1 -Config t-display-p4
 ./bench/build.ps1 t-display-p4
 ```
 
 The scripts support the installed IDF 5.5 Python 3.11 environment and invoke
-its Python explicitly. This sandbox also needed a writable compiler cache:
+its Python explicitly. A sandboxed build may also need a writable compiler cache:
 
 ```powershell
 $env:CCACHE_DIR="$PWD/build_tdp4/ccache"
@@ -112,17 +112,17 @@ scenarios. `bench/tools/carto_record.c` uses the same firmware quadrant/palette
 conversion header to create CartoCore records for the real TUI blitter:
 
 ```powershell
-gcc -O2 -Wall -Wextra -I D:/work/CartoCore/include -I components/apps/tui bench/tools/carto_record.c components/apps/tui/ls_theme.c D:/work/CartoCore/build/libcartocore.a -o bench/build/carto_record.exe
+gcc -O2 -Wall -Wextra -I "$env:CARTOCORE_DIR/include" -I components/apps/tui bench/tools/carto_record.c components/apps/tui/ls_theme.c "$env:CARTOCORE_DIR/build/libcartocore.a" -o bench/build/carto_record.exe
 ./bench/build/carto_record.exe data/franklin_mini.ctile bench/build/carto-portrait.lsrec 52 70 0 14
 ./bench/build/lssim.exe play bench/build/carto-portrait.lsrec bench/build/carto-portrait.rgb
 ```
 
 The CartoCore portrait/landscape images and MAP tracks/touch images were
 visually inspected. They validate cell conversion and the TUI blitter;
-console/task/heap behaviour and actual P4 timings still require the user's
+console/task/heap behaviour and actual P4 timings still require a
 hardware run. Audio was neither exercised nor changed.
 
-## ANSI-16/cache round (2026-10-08)
+## ANSI-16/cache round
 
 Host CartoCore: all nine CTest targets pass, including the ANSI-16 SGR golden
 and semantic cached/uncached equivalence. All ten core/output files compile
@@ -136,7 +136,7 @@ No flashing, hardware execution, Forge contact, delegation, or commits.
 Final image: `build_tdp4/lakeshark.bin`, 4,517,392 bytes (`0x44ee10`),
 201,200 bytes remaining in the unchanged OTA slot.
 
-## Deferred first frames (2026-10-08)
+## Deferred first frames
 
 Cell caches use `deferred=1`: a miss queues the latest view and immediately
 falls back to `cc_render`. The low-priority `carto-idle` task fills one 128-cell
@@ -185,7 +185,7 @@ The t-display-p4-lr2021 firmware builds. No flashing or hardware execution;
 HTTP-server stack high-water sizing and actual FAT power-loss behavior still
 need hardware measurement. No commits, public pushes, Forge or delegation.
 
-## MAP integration (2026-10-09, host only)
+## MAP integration (host only)
 
 MAP STYLE now retains five fills in the existing settings word: the three
 libcarto fills, CartoCore smooth (quadrant/smooth) and CartoCore braille (smooth).
@@ -211,7 +211,7 @@ console conversion buffers already live in PSRAM and grow by two bytes per
 cell. There is no new internal-RAM buffer proportional to viewport size.
 Firmware/static-link size and actual dynamic P4 heap usage were not measured.
 
-Configure the host bench with `-DCARTOCORE_DIR=C:/Users/you/CartoCore-wip`, build
+Configure the host bench with `-DCARTOCORE_DIR=C:/src/CartoCore`, build
 `lssim`, and run `python bench/tools/test_cartomap.py`. `LSSIM_CTILE` can select
 a terrain-enabled file; the default is the embedded mini fixture. Simulator
 source/allocation adapters compile the same renderer and MAP entry points.
@@ -239,7 +239,7 @@ No firmware build, hardware/serial execution, flashing, audio exercise or remote
 git operation was performed. Physical panel output, SD/FAT power-loss behavior,
 NVS persistence on the P4, actual audio and device timings remain unverified.
 
-Label contrast (2026-10-09): semantic label classes use bright white/cyan/yellow
+Label contrast: semantic label classes use bright white/cyan/yellow
 on full-cell index-0 plates. The shared board conversion also promotes legacy
 text ink (including black class ink) in both console and MAP, without changing
 quadrant/braille shape colours or allocating buffers. Terminal Bay label pairs
@@ -428,7 +428,7 @@ normal/Daylight modes, with shapes unchanged. Inspected `labels-*-z12.png` and
 orientations; `labels-yellow-*.png` are comparison sheets.
 
 
-### Firmware without an embedded map (2026-10-09)
+### Firmware without an embedded map
 
 The firmware no longer links `data/franklin_mini.ctile`. MAP and `carto show`
 select the saved SD source, an installed cellset, or a suitable SD `.ctile`.

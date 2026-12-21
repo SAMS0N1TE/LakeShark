@@ -17,16 +17,19 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | libcarto, PMTiles and TUI library | Notices within their component directories | Preserve each component's license |
 | CartoCore and Zstandard 1.5.7 (including FSE/HUF and xxHash) | `components/cartocore/upstream/NOTICE`, `LICENSE`, `PROVENANCE.txt` and `third_party/zstd/LICENSE` | CartoCore GPL-3.0-or-later; Zstandard BSD-3-Clause option |
 | LR2021 radio programs (lr2021-re by Alex Beal: on-chip FFT and sweep, multi-channel LoRa scanner) | `components/lakeshark/board/lr2021_pram_image.h` and `lr2021_scan_image.h` headers | MIT |
+| Semtech LR2021 Patch RAM image (LR20xx driver v2.1.0) | `components/lakeshark/board/lr2021_semtech_pram.h` header | The Clear BSD License |
 | Speech synthesis (Moonshine klatt-tts and g2p) | `components/klatt_tts/NOTICE` and `LICENSE` | MIT |
 | Pronouncing dictionary | `components/klatt_tts/LICENSE.CMUdict` | CMU Pronouncing Dictionary BSD-style terms; the notice ships with binaries |
 | DejaVu fonts | `components/apps/tui/DEJAVU-LICENSE.txt` | Bitstream Vera and DejaVu terms |
 | T-Display-P4 panel and touch sequences (RM69A10, HI8561, GT9895, HI8561 touch) | `components/lakeshark/board/ls_panel.c` and `ls_touch.c` headers | GPL-3.0; adapted from LILYGO_L cpp_bus_driver |
 | Espressif and Waveshare components | Their component license files and source headers | Primarily Apache-2.0; retain nested notices |
+| ESP-Hosted 2.12.9 (the Wi-Fi and Bluetooth link to the C6) | `managed_components/espressif__esp_hosted/LICENSE` and nested notices | Apache-2.0; bundled protobuf-c under its BSD terms |
 | Audio player and file iterator | Their component notices and source headers | Apache-2.0 |
 | libssh 0.12.2 (the SSH terminal, through the david-cermak/libssh component) | `managed_components/david-cermak__libssh/libssh-mirror/COPYING` | LGPL-2.1 |
 | H.264 decoder for LAKE TV (tinyH264, prebuilt in Espressif esp_h264 1.0.4) | `components/lakeshark/tinyh264/README.md`; the license ships in firmware packages as `licenses/LICENSE.tinyh264` | Apache-2.0 |
 | Opus decoder for LAKE TV studio soundtracks (libopus 1.5.2, prebuilt decoder only) | `components/lakeshark/opus/README.md`; the license ships in firmware packages as `licenses/LICENSE.opus` | BSD-3-Clause |
 | Garmin Atemos collar protocol (garmin-atemos by spicemank: checksum, field layout and coordinate residues, ported from `atemos/protocol.py` at 6d12372) | `components/apps/tui/experiments/LICENSE.garmin-atemos` | MIT |
 | Signal identification pack, ISM device timings (rtl_433 by Benjamin Larsson and contributors, `src/devices/*.c` `r_device` tables) | `data/sigid/rtl433.txt` rows name their source file; generator `data/sigid/rtl433_rows.py` | GPL-2.0-or-later; files without an or-later grant are left out |
+| CodeMirror 6 (the LakeShark Studio editor, bundled as `codemirror.js`) | `app-sdk/studio/web/vendor/CODEMIRROR-LICENSE.txt` | MIT |
 
 See the component license files and source headers for complete terms. Firmware packages include third-party notices and corresponding source information.

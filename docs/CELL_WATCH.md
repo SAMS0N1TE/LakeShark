@@ -4,11 +4,10 @@ Open HOME > CELL WATCH.
 
 The current product focus is a standalone P4 passive cell-site-simulator
 detector with an attached SDR. A PC or cellular hotspot is not a required part
-of that target. See `CELL_DETECTOR_FOCUS.md` for the user's requirements,
-reviewed projects, implementation gates and remaining detection limits.
+of that target.
 
-The PC page is integrated into the private ground station at `aae2364`
-(`integrate-multirx-beta`), preserving its selected theme. Open View > Cell Watch,
+The PC page is part of a separate ground station program and keeps its
+selected theme. Open View > Cell Watch,
 or use the supplied launcher. HackRF/PC reception and P4/LoRa reports appear
 side by side, with Rayhunter connection evidence below. Splitter widths and
 the Animate activity preference persist. Animation stops when hidden or idle.
@@ -97,10 +96,9 @@ Start requires the CELL WATCH screen to be open; no RF transmission is added.
 
 ## Display and tuner integration
 
-The original 60 MHz pixel clock produced user-observed whole-screen blue
+The original 60 MHz pixel clock produced visible whole-screen blue
 flashes and repeated 36.8 ms refresh gaps on a 20.1 ms schedule. At 40 MHz the
-user confirmed that flashing stopped, while noting slightly slower-looking
-updates. Twelve injected touch-route screen changes took 21.6-26.7 ms and the
+flashing stopped, with slightly slower-looking updates. Twelve injected touch-route screen changes took 21.6-26.7 ms and the
 UI frame interval stayed 42.6 ms; the panel recorded zero late frames across
 more than four minutes with GPS and autorotation enabled. These timings do
 not measure the entire physical finger-to-photon path.
@@ -116,12 +114,12 @@ previous request was also parked: a console `mode p25` can otherwise start RX
 without updating the UI's cached request. Opening CELL WATCH parks the
 previous decoder, and leaving it cancels the sweep and releases the tuner.
 
-### Hardware validation, 14 September 2026
+### Hardware validation
 
 * At 48 MHz, the board delivered approximately 40 refreshes/second with zero
   late frames across 6,204 refreshes during baseline learning. After a restart,
   another 4,249 refreshes including live comparison also had zero late frames.
-  The user confirmed no blue flashing at this setting. This is an observed
+  No blue flashing was seen at this setting. This is an observed
   improvement under tested loads, not proof against every possible load.
 * Earlier live scanning measured 42.1-42.6 ms UI frames; a later RF scan measured
   62.9 ms, mostly input/sensor time and the existing sleep interval. The latest
@@ -199,7 +197,7 @@ The worker uses 30 ms captures, rejects incomplete or reported-loss captures,
 and stops the USB stream between frequencies. Detections are journaled at
 `/sdcard/cell/lte.jsonl`, rotating at 1 MB to `lte.previous.jsonl`.
 
-### Band table, occupancy gating (2026-10-15)
+### Band table, occupancy gating
 
 The band table is the TS 36.101 FDD downlink table (E-UTRA band, N_offs-DL),
 so every cell row shows its EARFCN (`F_DL = F_low + 0.1 MHz * (N - N_offs)`),
@@ -219,12 +217,12 @@ plateau reports that and suggests FULL. The occupancy trace, the plateaus,
 the points searched and the cells found are drawn on the band chart (braille
 dots, with `=` occupied, `+` searched, `*` cell).
 
-### Survey chart against the floor, and clipping (2026-11-10)
+### Survey chart against the floor, and clipping
 
 The survey chart used to draw raw dBFS on a fixed -110..-30 scale. Receiver
 noise alone reads about -68..-57 dBFS in a 25 kHz bin peak-held over its
 tune, so noise filled more than half of the chart and a carrier 15 dB above
-it barely stood out: an owner in Argentina reported this as huge noise in
+it barely stood out: it read as huge noise in
 the 800 MHz band. Every survey pass now takes the same fifth-percentile
 floor and plateau reading as the LTE pre-pass (`cell_floor`,
 `cell_columns`). The chart runs from about 6 dB below the floor to 54 dB
@@ -311,7 +309,7 @@ receiver power 10 dBm. This preserves the configured local link; it does not
 claim compatibility with every public MeshCore preset. Receiver firmware is
 MeshCore companion-v1.17.1, source commit
 `d92964352441e53b93e8667b802e04f6e072b39e`, built for
-`T_Beam_S3_Supreme_SX1262`. Its private identity backup stays in the work folder.
+`T_Beam_S3_Supreme_SX1262`.
 
 CW1 messages carry a boot identifier, sequence, observation type, current
 frequency, optional PCI, quality flags and fresh GPS when available. Types
@@ -409,7 +407,7 @@ The supplied PowerShell launcher uses this PC's existing paths. The DLL,
 firmware and patches have SHA-256 values in the build manifest. The external
 AGPL license is included separately; original attribution is retained.
 
-### Additional hardware validation, 14 September 2026
+### Additional hardware validation
 
 * A P4 panic was decoded from its saved core dump: an assertion in USB host
   bulk descriptor completion, rather than a display or LTE DSP stack overflow.
@@ -434,10 +432,10 @@ AGPL license is included separately; original attribution is retained.
   ECI 46136578, plus SIB2/SIB3. The GUI labeled all these observations REPLAY.
   These identities are not evidence of a local Belgian operator or local tower.
 * Native HackRF captures completed across lower cellular, PCS and AWS centers.
-  A local 739 MHz recording decoded PCI 244, 50 resource blocks (10 MHz),
-  PLMNs 310-410 and 313-100, TAC 1792, ECI 23424527 and unbarred SIB1.
-  TAC and ECI match the nearby reference supplied by the user. Reanalysis
-  in the integrated GUI repeatedly recovered CRC-verified SIB1 records.
+  A 739 MHz recording decoded its PCI, 50 resource blocks (10 MHz),
+  PLMNs, TAC, ECI and an unbarred SIB1, matching an independent reference.
+  Reanalysis in the integrated GUI repeatedly recovered CRC-verified SIB1
+  records.
   This successful file was originally captured at 10 MS/s and resampled to
   19.2 MS/s. Fresh native 19.2 MS/s tests have recovered MIB but have not yet
   reliably recovered SIB1. Three distinct live SIB1 captures have not been
@@ -587,8 +585,7 @@ Host validation passed 171 test programs and 62 C++ header checks. Numerical
 vectors additionally exercise 1/2/4 antenna ports, frame-number rollover and
 nonzero MIB extension bits. Tests reject noise, DC, wrong-cell observations,
 a lone CRC, replayed unchanged frame numbers, damaged codewords and cancellation.
-See `docs/CELL_DETECTOR_FOCUS.md` for the primary research and implementation
-gates. SIB1/network identity and a validated passive CSS classifier remain work
+SIB1/network identity and a validated passive CSS classifier remain work
 to do on the P4; wider-channel reception still needs its own validation.
 
 ## Antennas for this setup
@@ -628,7 +625,7 @@ can copy familiar identities. NR/GSM decoding, neighbor-list consistency,
 protocol/security downgrade evidence and multi-sensor corroboration remain
 future work; LoRa is transport rather than an extra cellular sensor.
 
-The user-supplied map screenshots are reference material, not a trusted cell
+Map screenshots of licence records are reference material, not a trusted cell
 inventory. Frequency-only labels such as “Lower Cellular Spectrum” also group
 non-cellular services: 946/950 MHz can be broadcast studio-transmitter links,
 462 MHz entries are not cellular base stations, and a licensed receiver record

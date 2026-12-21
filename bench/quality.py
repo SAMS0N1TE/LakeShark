@@ -784,8 +784,7 @@ PRIVATE_SURFACE, PRIVATE_WORDS = _private_list()
 # The FM mode's name stays here and not on the private list: two public
 # bench tests spell it to prove the command is refused, on purpose.
 _TRAP_NAMES = (r'FM_MODE_TRAP|FM_FREQ_TRAP|fm_trap_frame_t|'
-               r'trap_(?:create|process|destroy|reset|dispatch)|"TRAP"|'
-               r'target[ _-]?tag')
+               r'trap_(?:create|process|destroy|reset|dispatch)|"TRAP"')
 
 
 def _banned_names():
@@ -1312,8 +1311,6 @@ class TrackedReferenceTests(unittest.TestCase):
         'docs/PUBLIC_MAIN_RECONCILED.txt':
             "the release preflight's ledger; written, not yet committed",
         'tools/gen_font_mono.py': 'the font generator; the generated fonts are checked in',
-        'tools/lakeshark_upgrade.py': 'deleted by the v2.0.0 release; '
-            'docs/TDP4_RC_CHECKLIST.md still names it',
         'tools/package_lcd43_app.py': 'deleted by the v2.0.0 release; LCD43 docs still name it',
         'bench/HANDOFF_NEXT.md': 'a bench note this tree does not carry',
         'bench/timesync.py': "the host half of `lrb now` (lrb_console.c); "

@@ -4,12 +4,16 @@ Chunked base64, because the console splits arguments on whitespace and a
 P25 profile is text full of newlines. Verifies the byte count the board
 reports against what was sent, and lists the card afterwards - a transfer
 that says it worked and did not is worse than one that fails.
+
+    python tools/sd_put.py LOCAL_FILE REMOTE_NAME PORT
 """
 import re, sys, time, base64, serial
 
+if len(sys.argv) < 4:
+    sys.exit("usage: sd_put.py LOCAL_FILE REMOTE_NAME PORT")
 local = sys.argv[1]
 remote = sys.argv[2]
-port = sys.argv[3] if len(sys.argv) > 3 else "COM13"
+port = sys.argv[3]
 # The console takes 256 characters a line; leave a margin under it.
 CHUNK = 248 - len("sd put %s " % remote)
 

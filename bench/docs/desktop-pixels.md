@@ -185,9 +185,6 @@ Required firmware builds are `p4-nano-v3-dsi` and `t-display-p4`, using
 | p4-nano-v3-dsi | 0x552160 | 0x900000 | 0x3adea0 (41%) |
 | t-display-p4 | 0x46d550 | 0x480000 | 0x12ab0 (2%) |
 
-Final size results are in the worktree's
-`bench/pixels-<profile>-verified.log` files. T-Display still fits with a narrow
-app-partition margin. No hardware, COM
-port, flash, commit, Forge or delegated work was used. Physical-device timing,
-actual 2 Mbaud throughput and native-browser smoothing raster checks remain
-unmeasured by design; no claim about them is made here.
+T-Display still fits with a narrow app-partition margin. Physical-device
+timing, actual 2 Mbaud throughput and native-browser smoothing raster checks
+remain unmeasured; no claim about them is made here.

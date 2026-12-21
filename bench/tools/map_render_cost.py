@@ -3,6 +3,8 @@ from pathlib import Path
 import argparse, json, os, re, subprocess, tempfile
 
 root=Path(__file__).resolve().parents[2]
+# CartoCore checkout with the compact test map; a sibling folder by default.
+carto=Path(os.environ.get('CARTOCORE_DIR', root.parent/'CartoCore'))
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--before', type=Path, required=True,
                     help='Existing baseline lssim executable saved before the change')
@@ -24,7 +26,7 @@ for stage in ('before','after'):
                 env.update(LSSIM_MAP_VIEW=str(view),LSSIM_MAP_ZOOM=str(z),LSSIM_MAP_BUSY='1')
                 if view>=3:
                     env.update(LSSIM_CARTOCORE='smooth' if view==3 else 'braille',
-                        LSSIM_CARTO_ZOOM=str(z),LSSIM_CTILE='D:/work/CartoCore/data/central_nh_compact.ctile')
+                        LSSIM_CARTO_ZOOM=str(z),LSSIM_CTILE=str(carto/'data/central_nh_compact.ctile'))
                 with tempfile.TemporaryDirectory(dir=out) as tmp:
                     env['TEMP']=tmp
                     args=[str(exe),'map','-f','8','-m',str(root/'bench/fixtures/carto/franklin_z12.pmtiles'),

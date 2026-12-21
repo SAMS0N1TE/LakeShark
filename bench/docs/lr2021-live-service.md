@@ -102,4 +102,4 @@ dispatch; GPIO_CTRL_FUNC_IN_IRAM covers every BUSY read (all selected GPIO
 helpers total 412 bytes in the existing map). Neither is safely redundant.
 No RAM saving is claimed. Added raw storage: 256-byte dirty bitmap, two
 4-byte traffic counters, one 4-byte SPI counter, and 16 bytes per stream
-result, plus code. Exact linked RAM changes need the user's target build.
+result, plus code. Exact linked RAM changes need a target build.

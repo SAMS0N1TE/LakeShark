@@ -20,19 +20,19 @@ void ls_rterm_status(ls_rterm_status_t *o)
     o->port = 2323;
     o->client = s_on && !s_kicked && getenv("LSSIM_RTERM_CLIENT");
     o->authed = o->client;
-    o->client_ip = 0x2810a8c0;              /* 192.168.1.40 */
+    o->client_ip = 0x2801a8c0;              /* 192.168.1.40 */
     o->web_on = s_web_on;
     o->web_port = 80;
     o->web_named = s_web_on;
     o->web_client = s_web_on && !s_web_kicked && getenv("LSSIM_RTERM_CLIENT");
-    o->web_ip = 0x2910a8c0;                 /* 192.168.1.41 */
+    o->web_ip = 0x2901a8c0;                 /* 192.168.1.41 */
     snprintf(o->pass, sizeof(o->pass), "%s", s_pass);
     o->ssh_on = s_ssh_on;
     o->ssh_listening = s_ssh_on;
     o->ssh_port = s_ssh_port;
     o->ssh_client = s_ssh_on && !s_kicked && getenv("LSSIM_RTERM_CLIENT");
     o->ssh_authed = o->ssh_client;
-    o->ssh_ip = 0x3310a8c0;                 /* 192.168.1.51 */
+    o->ssh_ip = 0x3301a8c0;                 /* 192.168.1.51 */
     o->ssh_keys = s_keys;
     o->ssh_keys_max = 8;
     o->ssh_learn_s = s_learn ? 120 : 0;

@@ -99,7 +99,7 @@ LS_CASE(same_preserves_reserved_id_and_surviving_modes)
     LS_EQ_INT(FM_MODE_ACARS, 4);
     LS_EQ_INT(FM_MODE_FLEX, 5);
     fm_mode_t parsed = FM_MODE_LISTEN;
-    static const char *const removed[] = {"trap", "TRAP", "DemoTag"};
+    static const char *const removed[] = {"trap", "TRAP", "reserved"};
     for (unsigned i = 0; i < sizeof(removed) / sizeof(removed[0]); ++i) {
         LS_CHECK(!fm_mode_parse(removed[i], &parsed));
         LS_EQ_INT(parsed, FM_MODE_LISTEN);

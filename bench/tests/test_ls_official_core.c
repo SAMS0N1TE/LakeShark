@@ -1,7 +1,6 @@
 /* LS_TEST_SOURCES: components/lakeshark/core/ls_official_core.c */
 /* Official-build signatures: the strings the hub and tiles Workers check. The expected values come
-   from Python's hmac module, and bench/tests/test_official_gate.mjs checks the Worker side against
-   the same ones, so the board and the Workers cannot drift apart. */
+   from Python's hmac module, so the board and the Workers agree on one reference. */
 
 #include "ls_test.h"
 

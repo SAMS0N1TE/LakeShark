@@ -23,8 +23,6 @@ try {
             Write-Host "Firmware SDK: C:/esp/v5.4.3/esp-idf (override with IDF_PATH)"
         }
         verify {
-            python integrations/cell-recordings/replay.py
-            if($LASTEXITCODE){throw 'Recorded IQ regression failed'}
             python tools/test_cell_archive.py
             if($LASTEXITCODE){throw 'Archive integrity tests failed'}
             & pwsh -NoProfile -File bench/verify.ps1 -Level host

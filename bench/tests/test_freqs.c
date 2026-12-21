@@ -374,13 +374,13 @@ LS_CASE(store_loads_banks_in_order_and_falls_back_to_builtin)
     char path[128];
     snprintf(path, sizeof(path), "%s/zulu.csv", dir);
     write_file(path, "freq_mhz,mode,name\n1,AM,Z ONE\n");
-    snprintf(path, sizeof(path), "%s/argentina.csv", dir);
-    write_file(path, "# Argentina\nfreq_mhz,mode,bw_khz,name\n118.1,AM,,A ONE\nbad,AM,,X\n119.1,AM,,A TWO\n");
+    snprintf(path, sizeof(path), "%s/country.csv", dir);
+    write_file(path, "# Country\nfreq_mhz,mode,bw_khz,name\n118.1,AM,,A ONE\nbad,AM,,X\n119.1,AM,,A TWO\n");
     snprintf(path, sizeof(path), "%s/notes.txt", dir);
     write_file(path, "not a bank");
     LS_CHECK(ls_freqs_scan());
     LS_EQ_INT(ls_freqs_banks(), 2);
-    LS_EQ_STR(ls_freqs_bank(0), "argentina");
+    LS_EQ_STR(ls_freqs_bank(0), "country");
     load(LS_FREQS_ALL);
     LS_EQ_INT(ls_freqs_count(), 3);
     LS_EQ_STR(ls_freqs_at(0)->name, "A ONE");
@@ -450,7 +450,7 @@ LS_CASE(store_saves_edits_deletes_and_keeps_comments)
 {
     const char *dir = card();
     char path[128], why[128];
-    snprintf(path, sizeof(path), "%s/argentina.csv", dir);
+    snprintf(path, sizeof(path), "%s/country.csv", dir);
     write_file(path, "# keep me\nfreq_mhz,mode,name\n118.1,AM,A ONE\n# and me\n119.1,AM,A TWO");  /* no last newline */
     ls_freqs_scan();
     ls_freq_t e;
@@ -462,8 +462,8 @@ LS_CASE(store_saves_edits_deletes_and_keeps_comments)
     LS_CHECK(!strncmp(slurp(path), LS_FREQ_CSV_HEADER, strlen(LS_FREQ_CSV_HEADER)));
     LS_EQ_INT(ls_freqs_bank_find("mine"), 1);
     /* Appending to a file that ends mid-line starts a new line. */
-    LS_CHECK(ls_freqs_append("argentina", &e, why, sizeof(why)));
-    snprintf(path, sizeof(path), "%s/argentina.csv", dir);
+    LS_CHECK(ls_freqs_append("country", &e, why, sizeof(why)));
+    snprintf(path, sizeof(path), "%s/country.csv", dir);
     LS_CHECK(strstr(slurp(path), "A TWO\n433.920,OOK,GARAGE\n") != NULL);   /* its own three columns */
     load(0);
     LS_EQ_INT(ls_freqs_count(), 3);
@@ -505,7 +505,7 @@ LS_CASE(store_exports_and_imports)
 {
     const char *dir = card();
     char path[128], out[128], why[128];
-    snprintf(path, sizeof(path), "%s/argentina.csv", dir);
+    snprintf(path, sizeof(path), "%s/country.csv", dir);
     write_file(path, "freq_mhz,mode,name\n154.13,NFM,FIRE\n154.13,NFM,FIRE AGAIN\n851.0125,P25,TRUNK\n121.5,AM,AIR\n");
     ls_freqs_scan();
     load(0);
@@ -570,42 +570,4 @@ LS_CASE(store_import_never_writes_over_a_bank)
     snprintf(bank, sizeof(bank), "%s/dup-100.csv", dir);
     struct stat st;
     LS_CHECK(stat(bank, &st) != 0);
-}
-
-/* Groups the list has no colour for, and fields that reached their limit
-   (which may have been cut). */
-static int s_odd_group, s_full_field;
-static bool audit(const ls_freq_t *e, void *ctx)
-{
-    (void)ctx;
-    s_odd_group += !strcmp(ls_freq_group_tag(e->group), "---");
-    s_full_field += strlen(e->group) == LS_FREQ_GROUP - 1 || strlen(e->tags) == LS_FREQ_TAGS - 1;
-    return keep(e, ctx);
-}
-
-/* The country bank the cards carry, when it is in the tree: every line reads. */
-LS_CASE(shipped_banks_read_clean)
-{
-    static const char *const PATHS[] = { FREQS_TOOLS "/freqs/argentina.csv", FREQS_TOOLS "/argentina.csv" };
-    for (unsigned i = 0; i < sizeof(PATHS) / sizeof(PATHS[0]); i++) {
-        FILE *f = fopen(PATHS[i], "r");
-        if (!f) continue;
-        ls_freq_tally_t t;
-        s_ngot = s_odd_group = s_full_field = 0;
-        LS_CHECK(ls_freq_read(f, "", audit, NULL, &t, NULL));
-        fclose(f);
-        ls_note("%s: %d loaded, %d skipped (first %d)", PATHS[i], t.loaded, t.skipped, t.first_bad);
-        LS_EQ_INT(t.skipped, 0);
-        LS_CHECK(t.loaded > 0 && t.loaded <= LS_FREQ_MAX);
-        /* Every data line, counted the plain way, is an entry. */
-        f = fopen(PATHS[i], "r");
-        char line[512];
-        int lines = -1;     /* the header */
-        while (f && fgets(line, sizeof(line), f)) lines += line[0] != '#' && line[0] != '\n' && line[0] != '\r';
-        if (f) fclose(f);
-        LS_EQ_INT(t.loaded, lines);
-        /* Nothing the data carries is cut, and every group has its colour. */
-        LS_EQ_INT(s_odd_group, 0);
-        LS_EQ_INT(s_full_field, 0);
-    }
 }

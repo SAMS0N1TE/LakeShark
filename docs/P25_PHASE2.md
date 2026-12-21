@@ -1,4 +1,4 @@
-# P25 Phase II — experimental
+# P25 Phase II (experimental)
 
 Enable **P25 → SETTINGS → Phase II (experimental)**. It defaults OFF after
 restart and is not saved. Turning it off restores the selected Phase I demodulator.

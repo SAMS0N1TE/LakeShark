@@ -4,8 +4,8 @@
 On the board first: `eth perf` (listens on TCP 5201 for 60 s; `eth perf 300`
 for longer). Then here:
 
-    python tools/eth_perf.py 169.254.77.3            # 10 s each way
-    python tools/eth_perf.py 192.168.1.208 --secs 5 # over Wi-Fi instead
+    python tools/eth_perf.py BOARD_ETH_IP            # 10 s each way
+    python tools/eth_perf.py BOARD_WIFI_IP --secs 5  # over Wi-Fi instead
 
 It measures whichever interface reaches that address. Upload is PC to board
 (the board counts what arrived and says so), download is board to PC. Ping

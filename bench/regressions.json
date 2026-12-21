@@ -509,7 +509,7 @@
       "contract": "flipper-alerts",
       "state": "candidate",
       "release_blocker": true,
-      "summary": "2026-09-30 on 2.6.0-rc1 with Flipper app 2.8 (release asset, md5 match): relaunch, all-off, independent outputs, SDR loss/recovery and settings pass (bench/evidence/flipper-alerts-20260930.json). Capture alert remains open.",
+      "summary": "2026-09-30 on 2.6.0-rc1 with Flipper app 2.8 (release asset, md5 match): relaunch, all-off, independent outputs, SDR loss/recovery and settings pass (bench note). Capture alert remains open.",
       "affected_build": "2.6.0-rc1-g3f1e7bbcc526 with Flipper app 2.8",
       "clearance": null,
       "note": "2026-11-19 review: STILL OPEN. In-tree Flipper app (flipper-app/lakeshark_p25.c, last changed 2.20.0) has no all-off/independent-output settings and no capture alert; only voice blink and SDR lost/recovered cues. Evidence of 09-30 used a separate app 2.8 asset. Needs Flipper hardware."
@@ -546,7 +546,7 @@
         "firmware_sha256": "4c9e91f6912a15a68da9e74be420e1e3dc21751bb3bedae367aa557fe8f923f1",
         "log_sha256": "9fc30a5a47271fa0d78b2e19ad3dd36754a07d88a58b1b3186987c07679029ab",
         "board": "T-Display-P4",
-        "observer": "Claude Code session, instrumented over COM13; measured from framebuffer pixels, not viewed",
+        "observer": "Instrumented bench session; measured from framebuffer pixels, not viewed",
         "procedure": "Both checks of the rounded-panel-bars contract. (1) Host: ls_tui_row_inset against the circle it traces at 20 radii plus monotonicity, symmetry and degenerate inputs; test_tui_render_dump claims chrome pixels in BOTH postures and across the margin band, and reverting paint_bar_ends to landscape-only turns it red on three assertions. (2) Hardware: tui png captured in all four combinations - portrait and landscape, dark and Daylight - and each measured per scanline rather than eyeballed: for the 20 scanlines the top bar owns, the paint just inside the arc must equal the paint at mid-width (the bar reaches the glass, it does not stop at the text inset), and the pixel just outside the arc must equal the margin colour (it does not spill into the invisible corner). 80 scanlines checked, 0 bad.",
         "result": "pass"
       }

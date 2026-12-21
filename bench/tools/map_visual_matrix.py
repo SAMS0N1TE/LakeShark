@@ -4,6 +4,8 @@ import concurrent.futures, json, os, subprocess, sys, tempfile
 from PIL import Image, ImageDraw
 
 root = Path(__file__).resolve().parents[2]
+# CartoCore checkout with the compact map and cells; a sibling folder by default.
+carto = Path(os.environ.get('CARTOCORE_DIR', root.parent / 'CartoCore'))
 stage = sys.argv[1] if len(sys.argv) > 1 else 'after'
 out = root / 'bench/out/map-visual' / stage
 out.mkdir(parents=True, exist_ok=True)
@@ -19,9 +21,9 @@ def render(job):
         env.pop(key, None)
     if views.index(view) >= 3:
         env.update(LSSIM_CARTOCORE=view, LSSIM_CARTO_ZOOM=str(zoom),
-                   LSSIM_CTILE='D:/work/CartoCore/data/central_nh_compact.ctile')
+                   LSSIM_CTILE=str(carto / 'data/central_nh_compact.ctile'))
         if source == 'cells':
-            cells=Path('D:/work/CartoCore/data/cells-nh')
+            cells=carto / 'data/cells-nh'
             if (cells/'CURRENT').exists(): cells /= (cells/'CURRENT').read_text().strip()
             env['LSSIM_CELLS'] = str(cells)
             env.pop('LSSIM_CTILE',None)
