@@ -19,6 +19,7 @@
 </p>
 <p align="center">
   <strong><a href="https://github.com/SAMS0N1TE/esp32p4-xash3d">Try Half-Life GoldSrc on your ESP32-P4!</a></strong>
+</p>
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
@@ -126,20 +127,25 @@ screen, mouse and keyboard over one USB cable.</p>
 
 <h2 align="center">No dongle needed</h2>
 
-<p align="center">On LR2021 boards the LoRa chip is the radio. P25 voice, aircraft, FM and pagers with nothing plugged in, plus live waterfalls, raw I/Q capture and programs that run on the chip's own CPU.</p>
+<p align="center">On LR2021 boards the LoRa chip is the radio. P25 and DMR voice, aircraft, FM, pagers and LAKE TV with nothing plugged in, plus live waterfalls, raw I/Q capture and programs that run on the chip's own CPU.</p>
 
 <table align="center">
   <thead>
     <tr><th>Radio</th><th>What it does on its own</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LR2021</strong></td><td>P25 voice, FM, ADS-B, pagers, MeshCore and LoRa tools, no dongle</td></tr>
-    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers. Add an RTL-SDR for FM, P25 and ADS-B</td></tr>
+    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, LAKE TV, ZIGBEE, MeshCore and LoRa tools, no dongle</td></tr>
+    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers. Add an RTL-SDR for FM, P25, DMR and ADS-B</td></tr>
   </tbody>
 </table>
 
 <p align="center"><sub>The on-chip programs build on <a href="https://github.com/beala/lr2021-re">Alex Beal's lr2021-re</a>: his FFT, sweep and LoRa scanner, and the ARC toolchain and Patch RAM loader. <a href="https://beala.substack.com/p/your-node-doesnt-need-a-microcontroller">Read his write-up</a> · <a href="https://github.com/SAMS0N1TE/lr2021-sdr">Explore LR2021-SDR</a></sub></p>
 
+<p align="center">
+  <img src="docs/screenshots/tdp4/lake-tv-bird-360.png" width="32%" alt="LAKE TV watching a channel, with the signal, picture and channel list" />
+  <img src="docs/screenshots/tdp4/dmr-radio-360.png" width="32%" alt="DMR in the RADIO look: a live talkgroup call with voice on" />
+  <img src="docs/screenshots/tdp4/lake-text-360.png" width="32%" alt="LAKE TV in TEXT mode: the LAKETEXT index page" />
+</p>
 <p align="center">
   <img src="docs/screenshots/tdp4/motion/dissect-catch-20261205.gif" width="32%" alt="DISSECT catching bursts, then their bits and signal" />
   <img src="docs/screenshots/tdp4/motion/tap-live-20261205.gif" width="32%" alt="TAP listing live WiFi and BLE packets" />
@@ -155,6 +161,7 @@ screen, mouse and keyboard over one USB cable.</p>
 <p align="center"><strong>3.6:</strong> DMR voice with Basic Privacy and call recording · DMR RADIO look: a handheld or mobile faceplate · LAKE TV receives video over FLRC on LR2021 boards · Faster touch · More room in the firmware · Typed frequencies tune exactly</p>
 <p align="center"><strong>3.5.4:</strong> SUB-GHZ works on boards without an SD card · MAP and SUPREME T. open faster · Apps open without freezing the screen · Safer C6 radio updates</p>
 <p align="center"><strong>3.5.3:</strong> Screensavers in SETTINGS &gt; DISPLAY, with a start time and a preview · RF Biome blooms grow and fold smoothly with their vines · RF Biome apps from Studio work as screensavers</p>
+<p align="center"><strong>3.5.2:</strong> MAP zooms out to a world overview that keeps your markers, aircraft and mesh in view · TILES stays smooth on the globe and GET COUNTRY fetches a whole country · Full-screen apps fill the display in portrait and landscape · Larger app slots on new installs · Steadier LR2021 receive, and its waterfall shows strong signals in full</p>
 <p align="center"><strong>3.5.1:</strong> Clearer reception for meters, 433 and 315 MHz devices and pager text · Steadier HackRF in AIS and RF SURVEY · NODE 1.3 shows live jobs and WATCH alerts · PINS and BLE Explorer · Quicker SUB-GHZ, COMPASS, FOX HUNT and DRONES · TILES browses the globe</p>
 <p align="center"><strong>3.5:</strong> One inbox for MeshCore and Meshtastic · One node table on MAP · BRIDGE between the two meshes · RTL_TCP network SDR · VDL2 in ACARS and NXDN · WHAT IS THAT shows its reasons</p>
 <p align="center"><strong>New device, experimental:</strong> <a href="docs/devices/t-beam-1w2-node.md">LakeShark Node</a> on the LILYGO T-Beam 1W2 · Apps on the SD card that open instantly · Split-flap CLOCK, GPS sky, LORA SNIFF, SWEEP and POCSAG</p>
@@ -201,7 +208,9 @@ screen, mouse and keyboard over one USB cable.</p>
 
 ## Applications
 
-About thirty built in: P25 voice and trunking, FM with pagers, ADS-B, waterfalls, MeshCore, Sub-GHz capture and replay, FT8, wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, compass, GPS and music. More in the [app store](https://terminalbay.com/?m=lakeshark-apps), including DISSECT for taking bursts apart and community apps. Each one has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS).
+About forty built in: P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB and CW with pagers, ADS-B, waterfalls, LAKE TV, MeshCore, Sub-GHz capture and replay, FT8, LORA SNIFF, ZIGBEE, an RTL_TCP network SDR, wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, compass, GPS and music. MESH keeps MeshCore and Meshtastic messages in one inbox, with a BRIDGE between the two meshes.
+
+More in the [app store](https://terminalbay.com/?m=lakeshark-apps), including DISSECT for taking bursts apart, MESHTASTIC, screensavers and community apps. Each one has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS).
 
 The [web tools](https://terminalbay.com/?m=lakeshark) make P25 profiles, GPS scan lists, channel memories and map tiles. See also [replay and aircraft details](docs/REPLAY_AND_AIRCRAFT.md) and the [experimental features](docs/devices/t-display-p4.md#experimental-features).
 
@@ -213,7 +222,7 @@ The [web tools](https://terminalbay.com/?m=lakeshark) make P25 profiles, GPS sca
 
 ## Build from source
 
-ESP-IDF **5.5.4** with the six fixes in `bench/patches/`, applied once:
+ESP-IDF **5.5.4** with the fixes in `bench/patches/`, applied once:
 
 ```powershell
 pwsh -File bench/patch-idf.ps1 -IdfPath /path/to/esp-idf -Apply
@@ -252,7 +261,7 @@ The T-Beam node is its own ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2). 
   <tbody>
     <tr>
       <td><a href="https://github.com/zenobik">@zenobik</a></td>
-      <td>T-Display P4 TFT support (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/8">#8</a>), UTF-8 text shown as ASCII letters (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/9">#9</a>), LR2021 frequency correction for modules without a TCXO (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/19">#19</a>)</td>
+      <td>T-Display P4 TFT support (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/8">#8</a>), UTF-8 text shown as ASCII letters (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/9">#9</a>), LR2021 frequency correction for modules without a TCXO (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/19">#19</a>), DMR voice and Basic Privacy (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/40">#40</a>)</td>
     </tr>
     <tr>
       <td><a href="https://github.com/KonradIT">@KonradIT</a></td>
@@ -260,7 +269,7 @@ The T-Beam node is its own ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2). 
     </tr>
     <tr>
       <td>Community apps</td>
-      <td><a href="https://github.com/zenobik">zenobik</a> (WM-BUS) and <a href="https://github.com/old386">old386</a> (FISHNOID) in the <a href="https://terminalbay.com/?m=lakeshark-apps">app store</a></td>
+      <td><a href="https://github.com/zenobik">zenobik</a> (WM-BUS) and <a href="https://github.com/old386">old386</a> (FISHNOID, ROLIMA and CALC) in the <a href="https://terminalbay.com/?m=lakeshark-apps">app store</a></td>
     </tr>
   </tbody>
 </table>
@@ -293,7 +302,7 @@ The T-Beam node is its own ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2). 
     </tr>
     <tr>
       <td><a href="https://github.com/boatbod/op25">OP25</a></td>
-      <td>Pavel Yazev's fixed-point <code>imbe_vocoder</code>. Experimental Phase II work by Max H. Parke, Graham J. Norbury and contributors. GPL-3.0+</td>
+      <td>Pavel Yazev's fixed-point <code>imbe_vocoder</code>. Experimental Phase II work by Max H. Parke, Graham J. Norbury and contributors. The NXDN decoder by Max H. Parke. GPL-3.0+</td>
     </tr>
     <tr>
       <td><a href="https://github.com/watson/libmodes">libmodes</a> / <a href="https://github.com/antirez/dump1090">dump1090</a></td>
@@ -304,12 +313,32 @@ The T-Beam node is its own ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2). 
       <td>John Stockdale and Off by One, Inc. Original implementation and single-frame CPR reference</td>
     </tr>
     <tr>
+      <td><a href="https://github.com/szpajder/dumpvdl2">dumpvdl2</a> / <a href="https://github.com/szpajder/libacars">libacars</a></td>
+      <td>Tomasz Lemiech. VDL2 burst, frame and message layouts for ACARS. GPL-3.0+ and MIT</td>
+    </tr>
+    <tr>
       <td><a href="https://github.com/szechyjs/dsd">DSD</a> / <a href="https://github.com/lwvmobile/dsd-fme">dsd-fme</a></td>
       <td>szechyjs and lwvmobile. P25 symbol and framing foundations. ISC-style notices</td>
     </tr>
     <tr>
       <td><a href="https://github.com/szechyjs/mbelib">mbelib</a></td>
-      <td>szechyjs. Fallback vocoder. ISC</td>
+      <td>szechyjs. AMBE+2 voice for DMR and NXDN, and the fallback vocoder. ISC</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/udevbe/tinyh264">tinyH264</a></td>
+      <td>H.264 decoder for LAKE TV, prebuilt in Espressif's <a href="https://github.com/espressif/esp-h264-component">H.264 component</a>. Apache-2.0</td>
+    </tr>
+    <tr>
+      <td><a href="https://opus-codec.org/">libopus</a></td>
+      <td>Xiph.Org Foundation and contributors. Decoder for LAKE TV soundtracks. BSD-3-Clause</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/merbanan/rtl_433">rtl_433</a></td>
+      <td>Benjamin Larsson and contributors. ISM device timings that WHAT IS THAT uses to name a signal. GPL-2.0+</td>
+    </tr>
+    <tr>
+      <td>garmin-atemos</td>
+      <td>spicemank. Garmin Atemos collar protocol for DOG COLLARS in LORA LABS. MIT</td>
     </tr>
     <tr>
       <td><a href="https://github.com/espressif/esp-idf">ESP-IDF</a></td>
