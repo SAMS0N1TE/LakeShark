@@ -33,7 +33,7 @@ except ImportError:  # pragma: no cover - the message is the whole point
 
 # The T-Display-P4 on this bench. The 4.3in LCD GUI board is 5B90159305 and
 # the third P4 is 5B61091177.
-DEFAULT_SERIAL = "0000000000"
+DEFAULT_SERIAL = os.environ.get("LAKESHARK_SERIAL", "")  # set it, or pass --serial or --port
 
 PROMPT = "lakeshark>"
 
@@ -63,7 +63,9 @@ def _ports():
 
 
 def find_port(serial_number):
-    """The device path for the board with this serial number, or None."""
+    """The device path for the board with this serial number, or None. Never guesses a port."""
+    if not serial_number:
+        return None
     for found, device in _ports():
         if serial_number in found:
             return device
@@ -300,7 +302,7 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("commands", nargs="*", help="console commands to run")
     p.add_argument("--serial", default=DEFAULT_SERIAL,
-                   help="board serial number (default: %(default)s)")
+                   help="board serial number (default: the LAKESHARK_SERIAL setting; --list shows them)")
     p.add_argument("--port", help="device path, overriding --serial")
     p.add_argument("--reset", action="store_true",
                    help="pulse reset on connect (a boot capture wants this)")

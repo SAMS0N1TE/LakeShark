@@ -23,7 +23,7 @@ sys.path.insert(0, HERE)
 import ls_console  # noqa: E402
 
 RECORD = os.path.join(HERE, "ls_record.py")
-SERIAL = "0000000000"
+SERIAL = os.environ.get("LAKESHARK_SERIAL", "")  # the board's USB serial number
 DEFAULT_DIR = os.path.join(os.path.expanduser("~"), "Videos", "LakeShark")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

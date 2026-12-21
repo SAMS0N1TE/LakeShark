@@ -14,11 +14,11 @@ Run from this checkout in PowerShell:
 ./tools/cell_lab.ps1 prepare
 ./tools/cell_lab.ps1 verify
 ./tools/cell_lab.ps1 build
-./tools/cell_lab.ps1 archive -Port COM13 -OutputDirectory ../cell-archive
+./tools/cell_lab.ps1 archive -Port COM5 -OutputDirectory ../cell-archive
 ```
 
 `doctor` identifies Python, NumPy, pyserial, GCC and serial devices. The
-examples below use COM13 for the P4 and COM12 for the MeshCore USB device;
+examples below use COM5 for the P4 and COM6 for the MeshCore USB device;
 enumerate on every new PC. Never assume that
 the MeshCore port is the P4 console.
 
@@ -101,7 +101,7 @@ manifest. A truncated/corrupt transfer cannot replace a good local copy.
 To retrieve one useful raw recording explicitly:
 
 ```powershell
-python tools/cell_archive.py --port COM13 --out ../cell-archive --raw hrf_NAME.cu8
+python tools/cell_archive.py --port COM5 --out ../cell-archive --raw hrf_NAME.cu8
 ```
 
 Raw transfer over the 115200-baud console is slow; select recordings after
@@ -111,7 +111,7 @@ All recordings and GPS data stay local unless explicitly shared.
 For a bounded comparison using the same worker and priority as Auto:
 
 ```powershell
-python tools/cell_experiment.py --port COM13 --out ../rate-comparison --rates 8000000 10000000 --repeats 2
+python tools/cell_experiment.py --port COM5 --out ../rate-comparison --rates 8000000 10000000 --repeats 2
 ```
 
 Each observation is saved on SD, downloaded with CRC verification, and summarized
@@ -122,9 +122,9 @@ level command is `celliq once <Hz> <rate> <ms>`.
 Console batches use one connection:
 
 ```powershell
-python tools/cell_console.py --port COM13 --log ../health.json "celliq status" "tui cost" display
-python tools/cell_console.py --port COM13 "celliq auto 739000000"
-python tools/cell_console.py --port COM13 "celliq stop"
+python tools/cell_console.py --port COM5 --log ../health.json "celliq status" "tui cost" display
+python tools/cell_console.py --port COM5 "celliq auto 739000000"
+python tools/cell_console.py --port COM5 "celliq stop"
 ```
 
 `celliq auto list` steps through the nine HIGH RATE presets (`cell_hrf_centers`). `celliq read <basename>` reads only regular
@@ -158,8 +158,8 @@ Short writes or close failures still stop Auto.
 Verify a saved raw file on the P4 without transferring it over UART:
 
 ```powershell
-python tools/cell_console.py --port COM13 "celliq check hrf_NAME.cu8"
-python tools/cell_experiment.py --port COM13 --out ../comparison --rates 8000000 --repeats 3 --verify-raw
+python tools/cell_console.py --port COM5 "celliq check hrf_NAME.cu8"
+python tools/cell_experiment.py --port COM5 --out ../comparison --rates 8000000 --repeats 3 --verify-raw
 ```
 
 `check` returns file length and CRC32; compare both with the capture metadata.

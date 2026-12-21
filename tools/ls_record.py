@@ -308,7 +308,7 @@ def main():
     ap.add_argument("--gif-fps", type=int, default=12)
     ap.add_argument("--baud", type=int, default=2000000)
     ap.add_argument("--port", help="device path or rfc2217:// URL, overriding --serial")
-    ap.add_argument("--serial", default="0000000000", help="the board's USB serial number")
+    ap.add_argument("--serial", default=ls_console.DEFAULT_SERIAL, help="the board's USB serial number (default: the LAKESHARK_SERIAL setting)")
     ap.add_argument("--keep", help="also keep the recording (.lsrec) here")
     ap.add_argument("--log", help="write the console's own lines (everything that is not a frame) here")
     args = ap.parse_args()
