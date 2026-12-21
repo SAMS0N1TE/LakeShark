@@ -15,7 +15,7 @@ jobs:
     steps:
       - name: Push to ntfy
         env:
-          TOPIC: lakeshark-topic
+          TOPIC: ${{ secrets.NTFY_TOPIC }}
           ACTOR: ${{ github.actor }}
           EVENT: ${{ github.event_name }}
           STARS: ${{ github.event.repository.stargazers_count }}
