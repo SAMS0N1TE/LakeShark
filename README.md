@@ -61,6 +61,8 @@
   </tr>
 </table>
 
+<p align="center"><strong>Experimental:</strong> <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> on the LILYGO T-Beam 1W2 · <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> on the Meshnology W16</p>
+
 <p align="center"><strong>Coming soon:</strong> <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> · <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a></p>
 
 <h3 align="center">Works with</h3>
@@ -75,6 +77,8 @@
     <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24, NFC</td><td>T-Display-P4</td></tr>
     <tr><td><strong>Flipper Zero</strong></td><td>Control head (<a href="https://github.com/SAMS0N1TE/LakeShark-Flipper">LakeShark-Flipper app</a>)</td><td>T-Display-P4, headless NANO</td></tr>
     <tr><td><strong>LakeShark Node</strong></td><td>Bluetooth radio node (NODE app)</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>Meshnology W16</strong></td><td>Bluetooth radio node (NODE app), or a radio desk in the browser (<a href="https://terminalbay.com/?m=lakeshark-w16">W16 node</a>)</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>LAKE TV station</strong></td><td>Your own TV, radio and text channels from a T-Beam 1W2 (<a href="https://terminalbay.com/?m=lakeshark-laketv">build a card</a>)</td><td>LR2021 builds</td></tr>
   </tbody>
 </table>
 
@@ -158,6 +162,7 @@ screen, mouse and keyboard over one USB cable.</p>
 
 <h2 align="center">What's New</h2>
 
+<p align="center"><strong>New, experimental:</strong> <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a>: build a card of your own channels and text pages in the browser, then put a T-Beam 1W2 on air · <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16, with a radio desk in the browser</p>
 <p align="center"><strong>3.6:</strong> DMR voice with Basic Privacy and call recording · DMR RADIO look: a handheld or mobile faceplate · LAKE TV receives video over FLRC on LR2021 boards · Faster touch · More room in the firmware · Typed frequencies tune exactly</p>
 <p align="center"><strong>3.5.4:</strong> SUB-GHZ works on boards without an SD card · MAP and SUPREME T. open faster · Apps open without freezing the screen · Safer C6 radio updates</p>
 <p align="center"><strong>3.5.3:</strong> Screensavers in SETTINGS &gt; DISPLAY, with a start time and a preview · RF Biome blooms grow and fold smoothly with their vines · RF Biome apps from Studio work as screensavers</p>
