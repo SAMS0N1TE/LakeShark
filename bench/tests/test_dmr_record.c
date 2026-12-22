@@ -468,6 +468,65 @@ LS_CASE(voice_that_nothing_has_identified_never_reaches_the_card)
     LS_EQ_INT(call_archive_count(), before);
 }
 
+LS_CASE(a_basic_privacy_call_with_no_readable_identity_is_kept_when_asked_for)
+{
+    /* What a live encrypted repeater sends: voice followed cleanly and heard
+       through the activity fallback, while neither the header nor the
+       embedded LC ever passes its check. Nothing names such a call, so the
+       operator's three switches are all there is to go by - and with any of
+       them off, it stays off the card like other unidentified voice. */
+    static const struct {
+        bool hear, key, keep, written;
+        const char *what;
+    } CASES[] = {
+        { true,  true,  true,  true,  "a key, heard, and asked for" },
+        { true,  true,  false, false, "not asked for" },
+        { true,  false, true,  false, "no key" },
+        { false, true,  true,  false, "muted" },
+    };
+
+    for (unsigned i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        start();
+        hear_encrypted(CASES[i].hear);
+        dmr_voice_set_bp_key(CASES[i].key ? 42u : 0u);
+        call_archive_set_option(CALL_OPT_DMR_BP, CASES[i].keep ? 1 : 0);
+        const int before = call_archive_count();
+        const unsigned files = s_most_files;
+
+        for (unsigned s = 0; s < 6; s++) superframe(NULL, true, false);
+        quiet(20);
+
+        dmr_watch_t w;
+        LS_CHECK(dmr_watch_get(&w));
+        LS_CHECK_MSG(!w.call[0].have_lc, "%s: something named the call", CASES[i].what);
+        LS_CHECK_MSG(w.voice_bursts >= 5 * 5, "%s: only %u voice bursts were followed",
+                     CASES[i].what, (unsigned)w.voice_bursts);
+        /* Closed by the voice stopping, not by the switch going off. */
+        LS_CHECK_MSG(!call_archive_busy(), "%s: the file was left open", CASES[i].what);
+        finish();
+
+        if (CASES[i].written) {
+            LS_CHECK_MSG(call_archive_count() == before + 1,
+                         "%s: %d recordings, wanted one", CASES[i].what,
+                         call_archive_count() - before);
+            call_entry_t e;
+            LS_CHECK(call_archive_entry(0, &e));
+            LS_EQ_UINT(e.meta.talkgroup, 0);
+            LS_EQ_UINT(e.meta.source, 0);
+            LS_CHECK_MSG(e.meta.descrambled, "%s: kept without the BP mark", CASES[i].what);
+            LS_CHECK_MSG(e.duration_ms >= 1500, "only %u ms kept", (unsigned)e.duration_ms);
+        } else {
+            LS_CHECK_MSG(s_most_files == files, "%s: %u file(s) appeared on the card",
+                         CASES[i].what, s_most_files - files);
+            LS_CHECK_MSG(call_archive_count() == before,
+                         "%s: the call was kept", CASES[i].what);
+        }
+    }
+
+    dmr_voice_set_bp_key(0);
+    call_archive_set_option(CALL_OPT_DMR_BP, 0);
+}
+
 /* A 3.5.4 board's saved options: everything but the DMR switch, which that
    release did not have. */
 static bool saved_before_dmr(void *context, int option, int32_t *value)

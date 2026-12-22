@@ -159,11 +159,12 @@ typedef struct {
        encrypted, or nothing has named the call - is silence unless the
        noise switch is on, and the recorder refuses it on this alone. */
     bool     clear;
-    /* A named call that says encrypted, synthesised because the noise
-       switch is on, with a Basic Privacy key set: the PCM is whatever that
-       key made of it. Speech if the key matches, a rasp if it does not -
-       nothing in the bits says which, so a recorder keeps this only
-       because the operator asked it to. */
+    /* Voice that is not `clear` - a call that says encrypted, or one that
+       nothing has named - synthesised because the noise switch is on, with
+       a Basic Privacy key set: the PCM is whatever that key made of it.
+       Speech if the key matches, a rasp if it does not - nothing in the
+       bits says which, so a recorder keeps this only because the operator
+       asked it to. */
     bool     descrambled;
 } dmr_voice_info_t;
 

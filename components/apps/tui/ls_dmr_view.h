@@ -76,8 +76,9 @@ static void dmr_record_set(const ls_opt_t *o, int v)
    the operator has set a Basic Privacy key, heard speech rather than a
    rasp, and says so. Nothing in the bits confirms the key, so the firmware
    cannot decide this on its own. Needs "Encrypted audio" on DECODED, a key
-   other than 0, and "Record calls" on. Kept across restarts with the rest
-   of the archive's switches. */
+   other than 0, and "Record calls" on. Voice whose link control never
+   checks out is covered too, and filed as TG 0. Kept across restarts with
+   the rest of the archive's switches. */
 static int dmr_record_bp_get(const ls_opt_t *o)
 { (void)o; return call_archive_option(CALL_OPT_DMR_BP) ? 1 : 0; }
 static void dmr_record_bp_set(const ls_opt_t *o, int v)

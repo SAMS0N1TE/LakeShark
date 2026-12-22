@@ -61,11 +61,20 @@ static void sink(const dmr_voice_info_t *v, const int16_t *pcm, int n, void *ctx
     audio_write_p25_voice(pcm, n);
 #endif
 
+    /* The one way speech that is not known to be clear reaches the archive:
+       a Basic Privacy key was applied to it and the operator has asked for
+       the result to be kept. The switch is read here, per frame, so turning
+       it off stops the open recording at once. */
+    const bool keep = v->clear ||
+                      (v->descrambled && call_archive_option(CALL_OPT_DMR_BP));
+
     /* Voice nothing has named - a late entry before its LC, a system that
-       encrypts its LC, a call that timed out in a fade - never reaches the
-       archive. It ends what is open the way a pause would, so a recording
-       made while the call was named is kept, not thrown away with it. */
-    if (!v->named) { archive_close(); return; }
+       encrypts its LC, a call that timed out in a fade - stays out of the
+       archive unless it is kept as above; then it is filed under no
+       talkgroup and no source, because none was heard. Otherwise it ends
+       what is open the way a pause would, so a recording made while the
+       call was named is kept, not thrown away with it. */
+    if (!v->named && !keep) { archive_close(); return; }
 
     /* A different slot, or a different talker on the same one, is a
        different call. */
@@ -79,13 +88,8 @@ static void sink(const dmr_voice_info_t *v, const int16_t *pcm, int n, void *ctx
     s_recording = true;
 
     /* Named, `clear` is what its LC and EMB say (dmr_watch.c voice_out). An
-       encrypted call ends and discards whatever it would have added - unless
-       it is one a Basic Privacy key descrambled and the operator has asked
-       for those to be kept, which is the only way speech reaches the archive
-       from a call that is flagged encrypted. The switch is read here, per
-       frame, so turning it off stops the open recording at once. */
-    const bool keep = v->clear ||
-                      (v->descrambled && call_archive_option(CALL_OPT_DMR_BP));
+       encrypted call that is not kept ends and discards whatever it would
+       have added. */
     /* Said before the audio, because the archive reads it when a recording
        opens: what is kept under Basic Privacy is marked as such, so nobody
        later takes it for a call that was heard in the clear. */
