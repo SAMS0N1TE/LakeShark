@@ -806,13 +806,18 @@ static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
   int y = r.y;
   rule(sf, r, y, title, hue, replaying && playing);
   if (e) {
-    /* What the call is, as chips on the rule: a P25 call or FM, kept,
-       and whether the recording has a gap in it. */
-    const char *chips[3];
-    uint8_t chip_hue[3];
+    /* What the call is, as chips on the rule: a P25 call or FM, whether a
+       key was applied to the audio, kept, and whether the recording has a
+       gap in it. */
+    const char *chips[4];
+    uint8_t chip_hue[4];
     int n = 0;
     chips[n] = is_p25(&e->meta) ? "P25" : "FM";
     chip_hue[n++] = is_p25(&e->meta) ? TUI_BLUE : TUI_GREEN;
+    if (e->meta.descrambled) {
+      chips[n] = "BP";
+      chip_hue[n++] = TUI_MAGENTA;
+    }
     if (e->kept) {
       chips[n] = "KEEP";
       chip_hue[n++] = TUI_YELLOW;
@@ -971,6 +976,12 @@ static void draw_card(tui_surface *sf, tui_rect clip, int y,
   if (e->kept) {
     tags -= 4;
     tui_put_str(sf, clip, tags, y + 1, "KEEP", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+    tags--;
+  }
+  /* Audio a key was applied to, never heard in the clear. */
+  if (e->meta.descrambled) {
+    tags -= 2;
+    tui_put_str(sf, clip, tags, y + 1, "BP", ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK)));
     tags--;
   }
   if (fresh) {

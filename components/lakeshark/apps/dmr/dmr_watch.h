@@ -157,8 +157,14 @@ typedef struct {
     /* True only for an active call whose link control was read and does
        not say encrypted, in a burst whose EMB does not either. False -
        encrypted, or nothing has named the call - is silence unless the
-       noise switch is on, and the recorder refuses it either way. */
+       noise switch is on, and the recorder refuses it on this alone. */
     bool     clear;
+    /* A named call that says encrypted, synthesised because the noise
+       switch is on, with a Basic Privacy key set: the PCM is whatever that
+       key made of it. Speech if the key matches, a rasp if it does not -
+       nothing in the bits says which, so a recorder keeps this only
+       because the operator asked it to. */
+    bool     descrambled;
 } dmr_voice_info_t;
 
 typedef void (*dmr_voice_fn)(const dmr_voice_info_t *info, const int16_t *pcm,
@@ -171,11 +177,14 @@ void dmr_watch_set_voice(dmr_voice_fn fn, void *ctx);
 void dmr_watch_listen_slot(unsigned slot);
 unsigned dmr_watch_listening_slot(void);
 
-/* Synthesise an encrypted call instead of writing silence for it. The
- * result is noise, not speech, and `clear` in the info stays false so a
- * recorder still refuses it. Nothing here decrypts anything: the keystream
- * is untouched and the vocoder is given the bits as they arrived. Off by
- * default; dmr_listen.h's hear_encrypted has to let the slot through too. */
+/* Synthesise an encrypted call instead of writing silence for it. `clear`
+ * in the info stays false whatever comes out, so a recorder refuses the
+ * call unless it has been told to honour `descrambled` as well. With no
+ * Basic Privacy key the result is noise: the keystream is untouched and
+ * the vocoder is given the bits as they arrived. With a key set
+ * (dmr_voice_set_bp_key) the voice path takes the BP scramble off first.
+ * Off by default; dmr_listen.h's hear_encrypted has to let the slot
+ * through too. */
 void dmr_watch_hear_encrypted(bool on);
 
 /* What the counters add up to. Only link control counts: an exact full LC

@@ -79,8 +79,18 @@ static void sink(const dmr_voice_info_t *v, const int16_t *pcm, int n, void *ctx
     s_recording = true;
 
     /* Named, `clear` is what its LC and EMB say (dmr_watch.c voice_out). An
-       encrypted call ends and discards whatever it would have added. */
-    call_archive_audio(CALL_DMR, s_hz, v->talkgroup, v->source, v->clear,
+       encrypted call ends and discards whatever it would have added - unless
+       it is one a Basic Privacy key descrambled and the operator has asked
+       for those to be kept, which is the only way speech reaches the archive
+       from a call that is flagged encrypted. The switch is read here, per
+       frame, so turning it off stops the open recording at once. */
+    const bool keep = v->clear ||
+                      (v->descrambled && call_archive_option(CALL_OPT_DMR_BP));
+    /* Said before the audio, because the archive reads it when a recording
+       opens: what is kept under Basic Privacy is marked as such, so nobody
+       later takes it for a call that was heard in the clear. */
+    call_archive_descrambled(CALL_DMR, v->descrambled);
+    call_archive_audio(CALL_DMR, s_hz, v->talkgroup, v->source, keep,
                        pcm, (unsigned)n);
 }
 

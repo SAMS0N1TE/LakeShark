@@ -335,6 +335,12 @@ static void voice_out(const dmr_burst_frame_t *f, unsigned slot, bool pi)
     const dmr_call_t *call = &s_state.call[slot - 1u];
     const bool named = call->active && call->have_lc;
     const bool clear = named && !pi && !call->encrypted;
+    /* Flagged encrypted, heard anyway, and a Basic Privacy key is set: the
+       vocoder was handed bits with the BP scramble taken off. Whether that
+       was the right key is the operator's judgement - the bits cannot be
+       asked - so this only says which treatment they had. */
+    const bool descrambled = named && !clear && s_hear_encrypted &&
+                             dmr_voice_bp_key() != 0u;
     const dmr_voice_info_t info = {
         .slot      = slot,
         .talkgroup = named ? call->lc.destination : 0u,
@@ -342,6 +348,7 @@ static void voice_out(const dmr_burst_frame_t *f, unsigned slot, bool pi)
         .group     = named && call->group,
         .named     = named,
         .clear     = clear,
+        .descrambled = descrambled,
     };
     /* `clear` stays what it is - the recorder reads it - and only the
        vocoder is told to run anyway. */
