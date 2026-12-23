@@ -90,6 +90,9 @@ uint32_t settings_get_saver(void);
 void     settings_set_saver(uint32_t id_hash);
 int      settings_get_saver_after(void);
 void     settings_set_saver_after(int seconds);
+/* SETTINGS > SCROLL (ls_slide_ui.c packs it); 0 is as shipped. */
+uint32_t settings_get_swipe(void);
+void     settings_set_swipe(uint32_t v);
 /* The screen lock's record (ls_lock.c): one blob, so the length, salt and
    hash can never be half written. set writes it through to flash before it
    returns and says whether it stuck. */

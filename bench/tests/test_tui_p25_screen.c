@@ -1302,6 +1302,7 @@ int audio_volume_get(void) { return 60; }
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 #include "dmr_watch.h"
 #include "dmr_gen.h"

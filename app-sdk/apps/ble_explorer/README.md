@@ -5,8 +5,29 @@ reads, and writes only when you press a key for it or start a flow.
 
 ## What it does
 
-- **SCAN**: every advertiser heard, strongest first, with its name, address,
-  RSSI and when last heard. A device with no name of its own shows a name
+- **SCAN**: a row a device, with its kind letter (T tracker, P phone,
+  A audio, W wearable, B beacon, O other, ? unknown), name, signal ticks,
+  RSSI and when last heard (`new` for 15 s). Phones and tags that change
+  their address are folded into one row by the shape of their advert (record
+  types, service UUIDs, maker data layout and name), so a busy room does not
+  fill the list; `x4` counts the addresses heard for that row in the last
+  30 s. Fixed addresses keep their own rows. The order holds while you move
+  the cursor (`=` in the heading), settles 8 s after you stop, then
+  re-sorts at most every 10 s; a level must change by 4 dB to move a row. Unheard devices go after a minute
+  (VIEW: 30 s, 3 min or never). The list keeps 64 devices.
+  **HOLD** (H) freezes rows and order; new devices are counted (`HELD +3`)
+  and join on RESUME. **SORT** (T): signal, newest, name. **FILTER** (V):
+  one kind, named only, strong only (-70 dBm up), how long unheard devices
+  stay.
+- **ACTIONS** (ENTER or K on a device, or a second tap): Connect; Flows
+  (the flows that fit the device's advertised UUIDs and name first; ENTER
+  connects, walks the table, then runs the flow); Read every value; Write
+  bytes to it (connects, then asks for hex bytes for the first writable
+  characteristic); Advertise like it (the board sends the device's own
+  advert and scan response at 9 dBm until STOP TX, B; the scan pauses
+  meanwhile; needs firmware with Bluetooth advertising); Connect and pair;
+  Advertised UUIDs; Name it.
+  A device with no name of its own shows a name
   you gave it, one it gave before, or what it is: the service it
   advertises, the maker in its data, the maker of its address.
   Press **UUIDS** (A) to see the service UUIDs heard in advertisements and
@@ -131,19 +152,25 @@ Handheld: SCAN, GATT, NOTIFY and FLOWS tabs. Wide (90 columns or more):
 devices on the left, the table on the right (FLOWS takes its place while
 that tab is picked), notifications below it.
 
-Keys along the bottom: SCAN `CONNECT` `NAME` `DISCONN` `SAVE`; GATT `READ`
-`NOTIFY` `NAME` `MORE` (write 01, pair, save, walk again, disconnect);
+Keys along the bottom: SCAN `ACTIONS` (`STOP TX` while advertising)
+`CONNECT` `HOLD` `SORT` `FILTER` `NAME`; GATT `READ`
+`NOTIFY` `NAME` `MORE` (write bytes, pair, save, walk again, disconnect);
 NOTIFY `CLEAR` `NOTIFY` `SAVE`; FLOWS `RUN` `STOP` `RELOAD`.
 
 ## Keys
 
 | Key | Does |
 |---|---|
-| C, ENTER on SCAN | connect the picked device |
+| ENTER, K on SCAN | ACTIONS for the picked device |
+| C | connect the picked device |
+| H | hold the list / resume |
+| T | sort: signal, newest, name |
+| V | filter and list options |
+| B | stop advertising |
 | X | disconnect the shown slot (its table stays to read and save) |
 | 1 2 3 | show that slot |
 | R, ENTER on GATT | read the picked characteristic or descriptor |
-| W | write the one byte 01 to the picked characteristic |
+| W | write hex bytes (01 offered) to the picked characteristic |
 | N / U | notifications on / off |
 | M | name the picked row or device |
 | P | pair |
@@ -165,7 +192,9 @@ NOTIFY `CLEAR` `NOTIFY` `SAVE`; FLOWS `RUN` `STOP` `RELOAD`.
 
 `LAPSIM=ble_explorer lssim lap -A 40 -f 200 -d` connects to the
 simulator's synthetic peripheral (one Battery service with a notifying
-level). `LAPSIM_SCRIPT=1:blead=-70,<hex AD>` adds an advertiser.
+level). `LAPSIM_SCRIPT=1:blead=-70,<hex AD>` adds an advertiser;
+`N:bleflood=6` pushes six adverts of a busy room (rotating phones and tags,
+named devices, a beacon) at frame N.
 
 ## Compare saved GATT maps
 

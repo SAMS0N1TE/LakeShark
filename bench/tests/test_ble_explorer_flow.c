@@ -171,6 +171,12 @@ LS_CASE(flow_sources_replace_by_name_in_load_order) {
     LS_EQ_INT(order[0], 1);
     LS_EQ_INT(order[1], 2);
     LS_EQ_INT(order[2], 0);
+    /* a device not connected yet: what its adverts name */
+    const bx_uuid_t adv[2] = {{{0x0f, 0x18}, 2}, {{0xaa, 0xfe}, 2}};
+    LS_EQ_INT(bxf_order_by(&lib, NULL, adv, 2, "Desk", order), 1);
+    LS_EQ_INT(order[0], 0);                             /* battery LEVEL: service 180f */
+    LS_CHECK(bxf_matches_adv(&lib.e[2], NULL, 0, "Lamp 3"));
+    LS_CHECK(!bxf_matches_adv(&lib.e[0], adv + 1, 1, "Desk"));
     LS_CHECK(bxf_glob("*printer*", "MPT-II Printer"));
     LS_CHECK(bxf_glob("GB0?", "gb01"));
     LS_CHECK(!bxf_glob("GB0?", "GB012"));

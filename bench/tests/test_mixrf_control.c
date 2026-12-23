@@ -3,16 +3,16 @@
 
 LS_CASE(first_holder_keeps_cc1101)
 {
-    for(int holder=LS_MIXRF_OWNER_MONITOR;holder<=LS_MIXRF_OWNER_FIND_2;holder++) {
+    for(int holder=LS_MIXRF_OWNER_MONITOR;holder<=LS_MIXRF_OWNER_APP_2;holder++) {
         ls_mixrf_status_t s={.keyboard=true,.cc=true};
         LS_CHECK(ls_mixrf_cc_request(&s,holder,true,315000000,false));
-        for(int caller=LS_MIXRF_OWNER_MONITOR;caller<=LS_MIXRF_OWNER_FIND_2;caller++) {
+        for(int caller=LS_MIXRF_OWNER_MONITOR;caller<=LS_MIXRF_OWNER_APP_2;caller++) {
             if(caller==holder)continue;
             LS_CHECK(!ls_mixrf_cc_request(&s,caller,true,433920000,false));
             LS_CHECK(!ls_mixrf_cc_request(&s,caller,false,0,false));
             LS_EQ_INT(s.cc_owner,holder);
             LS_CHECK(s.receive_requested);
-            LS_EQ_INT(s.capture_requested,holder==LS_MIXRF_OWNER_REC);
+            LS_EQ_INT(s.capture_requested,holder==LS_MIXRF_OWNER_REC || holder==LS_MIXRF_OWNER_APP);
             LS_CHECK(strstr(ls_mixrf_cc_refusal(&s),ls_mixrf_owner_name(holder))!=NULL);
         }
         LS_CHECK(ls_mixrf_cc_request(&s,holder,true,915000000,false));
@@ -49,6 +49,7 @@ LS_CASE(detach_clears_watch_and_claims)
     LS_CHECK(ls_mixrf_cc_request(&s,LS_MIXRF_OWNER_REC,true,315000000,false));
     s.capturing=s.receiving=s.scan_requested=s.scanning=true;
     s.scan_owner=LS_MIXRF_OWNER_FIND;
+    s.nfc_owner=LS_MIXRF_OWNER_APP_2;
     ls_mixrf_detached(&s);
     LS_CHECK(!s.capture_requested && !s.receive_requested && !s.capturing && !s.receiving);
     LS_CHECK(!s.scan_requested && !s.scanning);

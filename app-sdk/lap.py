@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build, inspect and sign LakeShark native ELF apps. No board connection."""
 import argparse
+import concurrent.futures
 import glob
 import hashlib
 import json
@@ -231,10 +232,37 @@ class CompileError(ValueError):
         super().__init__('compile failed'); self.output=output
 
 def project_sources(directory):
-    """Shared source layout: top-level C plus src/, excluding build outputs."""
+    """Shared source layout: top-level C plus src/, excluding build outputs,
+    also the ones a build that was stopped left behind."""
     directory = Path(directory)
-    return sorted(directory.glob('*.c')) + sorted((directory/'src').rglob('*.c'))
+    return sorted(f for f in directory.glob('*.c') if '.lap.group.' not in f.name) + sorted((directory/'src').rglob('*.c'))
 
+
+CFLAGS=['-march=rv32imafc_zicsr_zifencei','-mabi=ilp32f','-Os','-fPIC','-ffunction-sections','-fdata-sections','-fvisibility=hidden']
+
+def library(cc):
+    """lib/*.c as objects, compiled once for this SDK and this compiler and kept in
+    the temporary folder: they are most of a small app's build. Each has its .ci
+    call graph beside it (lsdk check)."""
+    lib=ROOT/'lib'; sources=sorted(lib.glob('*.c')); seal=hashlib.sha256((str(cc)+' '.join(CFLAGS)).encode())
+    for f in [*sorted(lib.glob('*.[ch]')),*sorted((ROOT/'include').rglob('*.h'))]: seal.update(f.name.encode()+f.read_bytes())
+    home=Path(tempfile.gettempdir())/('lsdk-library-'+seal.hexdigest()[:20])
+    objects=[home/(f.stem+'.o') for f in sources]
+    if all(o.is_file() for o in objects): return objects
+    work=Path(tempfile.mkdtemp(prefix='lsdk-library-')); flags={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
+    def one(f):
+        r=subprocess.run([str(cc),*CFLAGS,'-fcallgraph-info=su','-I'+str(ROOT/'include'),'-I'+str(lib),'-c',str(f),'-o',str(work/(f.stem+'.o'))],capture_output=True,text=True,errors='replace',**flags)
+        if r.returncode: raise CompileError(r.stdout+r.stderr)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(one,sources))
+        try: work.rename(home)
+        except OSError:                                  # another build finished it first, or an old one was cut short
+            home.mkdir(exist_ok=True)
+            for f in work.iterdir():
+                try: os.replace(f,home/f.name)
+                except OSError: pass
+    finally: shutil.rmtree(work,ignore_errors=True)
+    return objects
 
 def build(directory,output=None,log=None):
     """Compile every .c in directory into a .lap. The compiler's messages go
@@ -243,7 +271,7 @@ def build(directory,output=None,log=None):
     sources=project_sources(directory)
     if not sources: raise ValueError('no .c files in '+str(directory))
     grouping=''.join(t for t in (group_source(directory,sources),pins_source(directory,sources)) if t) or None
-    sources += sorted((ROOT/'lib').glob('*.c'))
+    sources += library(cc)
     output=Path(output) if output else directory/(directory.name+'.lap')
     output.parent.mkdir(parents=True,exist_ok=True)
     fd,temp_name=tempfile.mkstemp(prefix=output.name+'.',suffix='.build',dir=output.parent)
@@ -252,8 +280,7 @@ def build(directory,output=None,log=None):
         fd,group_name=tempfile.mkstemp(prefix=output.name+'.group.',suffix='.c',dir=output.parent)
         with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(grouping)
         sources.append(Path(group_name))
-    args=['-march=rv32imafc_zicsr_zifencei','-mabi=ilp32f','-Os','-fPIC','-shared','-nostdlib','-nostartfiles','-e','lap_main',
-          '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fvisibility=hidden',
+    args=[*CFLAGS,'-shared','-nostdlib','-nostartfiles','-e','lap_main','-Wl,--gc-sections',
           '-Wl,-Bsymbolic,--exclude-libs,ALL,-z,noexecstack,-z,max-page-size=4096', '-I'+str(ROOT/'include'), '-I'+str(ROOT/'lib'), '-I'+str(directory),
           *map(str,sources),'-lgcc','-o',str(temporary)]
     wraps=['-Wl,--wrap='+n.removeprefix('__wrap_') for n in (ROOT/'exports.txt').read_text().splitlines() if n.startswith('__wrap_')]

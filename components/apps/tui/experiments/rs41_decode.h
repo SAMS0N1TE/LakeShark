@@ -17,7 +17,13 @@ typedef struct {
     float battery, climb;
     double lat, lon, alt;
     unsigned corrected, bad_blocks, good_blocks;
+    /* Filled in by who files it (rs41_store.h), not by the decoder. */
+    uint8_t kind;              /* RS41_KIND_* */
+    bool have_temp;
+    float temp_c;
+    uint32_t hz;               /* what it was heard on */
 } rs41_report_t;
+enum { RS41_KIND_RS41, RS41_KIND_DFM };
 /* Caller-owned scratch can live in PSRAM; decoding is reentrant. */
 typedef struct {
     uint8_t frame[518], cw[255], exp[510], log[256];

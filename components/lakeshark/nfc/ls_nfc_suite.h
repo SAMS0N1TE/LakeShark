@@ -34,6 +34,9 @@ typedef struct {
  void (*end)(void);
  int (*exchange)(const uint8_t*,unsigned,uint8_t*,unsigned,unsigned*,bool);
 } ls_nfc_suite_io_t;
+ls_nfc_tag_result_t ls_nfc_tag_once(const ls_nfc_suite_io_t *io, uint8_t *data, size_t cap,
+                                   const uint8_t *write_data, size_t len,
+                                   const uint8_t *uid, unsigned uid_len, bool sdk);
 void ls_nfc_suite_step(const ls_nfc_suite_io_t *io);
 #ifdef __cplusplus
 }

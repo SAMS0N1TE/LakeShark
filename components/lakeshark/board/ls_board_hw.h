@@ -75,6 +75,12 @@ bool ls_board_hw_antenna_auto(void);
 int  ls_board_hw_antenna_pick(uint32_t hz);
 void ls_board_hw_antenna_follow(uint32_t hz);
 void ls_board_hw_antenna_refollow(void);
+/* Where the LoRa chip last tuned, 0 before it has. */
+uint32_t ls_board_hw_antenna_hz(void);
+
+/* A Wi-Fi/Bluetooth coprocessor is there to talk to. Always true unless the
+   board takes it as an add-on (LS_BOARD_C6_OPTIONAL). */
+bool ls_board_hw_c6_fitted(void);
 
 #ifdef __cplusplus
 }

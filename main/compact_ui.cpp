@@ -41,7 +41,11 @@ static inline int tv_wait_ms(int ms) { return ms; }
 #include "ls_cast.h"
 #include "ls_netcon.h"
 #include "tui/ls_input_ev.h"
-#if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
+#include "tui/ls_slide_ui.h"
+#if LS_HAS_SLIDES
+#include "driver/gpio.h"
+#endif
+#if LS_HAS_DESK
 #include "tui/desk/ls_desk.h"
 #define LS_DESK_BUILD 1
 #else
@@ -128,6 +132,7 @@ extern "C" void ls_bridge_console_register(void);
 extern "C" bool ls_wardrive_running(void);
 extern "C" bool ls_party_running(void);
 extern "C" bool ls_rtltcp_running(void);
+extern "C" bool ls_routines_running(void);
 extern "C" void ls_rterm_picture_tx(uint32_t *bytes, uint32_t *lines, uint32_t *captures) __attribute__((weak));
 extern "C" void ls_carto_boot_reads_done(void) __attribute__((weak));
 extern "C" bool cell_report_transport_known(const char *peer)
@@ -157,6 +162,7 @@ extern "C" int cell_report_transport_state(const char *peer,const char *text)
 #include "tui/ls_lap.h"
 #include "tui/ls_store.h"
 #include "tui/ls_mod.h"
+#include "tui/ls_psram_room.h"
 #include "tui/ls_netui.h"
 #include "ls_touch.h"
 #include "esp_timer.h"
@@ -208,6 +214,9 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if LS_HAS_USB_DIAG
+#include "tab5_diag.h"
+#endif
 
 /* Single writer: the TUI owns the rings. The console's existing command lock
  * serializes requests; release/acquire transfers ownership of the snapshot.
@@ -289,7 +298,17 @@ static void tui_perf_service()
     __atomic_store_n(&s_perf_request, 0, __ATOMIC_RELEASE);
 }
 
-static int s_rotation;
+/* A board can start landscape (the Tab5 is held sideways); a saved turn wins. */
+#ifndef LS_BOARD_DEFAULT_ROTATION
+#define LS_BOARD_DEFAULT_ROTATION 0
+#endif
+static int s_rotation = LS_BOARD_DEFAULT_ROTATION;
+/* How the drawn picture lies in its buffer: a live turn only turns the glass. */
+#if defined(LS_BOARD_LIVE_TURN)
+#define PICTURE_ROTATION 0
+#else
+#define PICTURE_ROTATION s_rotation
+#endif
 static bool s_touch_ok;
 #define TOUCH_TASK_STACK_BYTES 3072
 /* USB/Wi-Fi startup leaves enough internal RAM in aggregate but not always a
@@ -324,6 +343,7 @@ static unsigned s_edge_head, s_edge_tail;
    takes it now rather than at the end of its 40 ms sleep; not the task
    notification, which starts sessions. */
 static SemaphoreHandle_t s_tui_wake;
+static uint32_t s_tui_beat;      /* one per session loop pass; the stall check reads it */
 static ls_idle_t s_idle;   /* idle cadence state and counters, `tui idle` */
 /* Why a frame was held at full rate, one counter each (`tui idle why`). */
 enum { IDLE_B_DESK, IDLE_B_FULL, IDLE_B_RTERM, IDLE_B_REC, IDLE_B_WF, IDLE_B_TOUCH, IDLE_B_EDGE, IDLE_B_N };
@@ -344,8 +364,123 @@ static volatile int64_t s_touch_last_ok_us;
 static touch_lat_t s_tlat;
 static int64_t s_probe_taken_from;
 static volatile uint32_t s_probe_done;
+#if LS_HAS_TOUCH_RECOVER
+/* Touch is the board's only input: a controller missing at start is probed
+   again every 2 s, and one that stops answering for 1 s is reopened. */
+#define TOUCH_RECOVER 1
+#endif
+#if LS_HAS_SLIDES
+/* The controller pulses its line for each new report: read then, not at the
+   next 10 ms tick. The tick stays, as the lift and the missing-part checks
+   need it. A line that never pulses costs nothing. */
+static uint32_t s_touch_pulses;
+/* From a finger landing on an edge to its sheet coming to rest, this task
+   moves the sheet itself, straight after the read: it outranks the UI task,
+   so a TV picture being decoded there (34 ms) cannot hold a slide up. The UI
+   task hands over with s_lead and does no drawing until it is false again. */
+static ls_slide_ring_t s_slide_lat, s_slide_blit, s_slide_gap, s_slide_first;
+static volatile bool s_lead, s_lead_lifted;
+static void slide_lead(const TouchSample &s)
+{
+    static int64_t last;
+    static uint16_t x, y;
+    if (s_lead_lifted) {                        /* let go: gliding to its end */
+        if (s.pressed || !ls_slide_glide()) s_lead = false;
+        return;
+    }
+    if (!s.pressed) {
+        last = 0;
+        s_lead_lifted = ls_slide_lift(s.received);
+        if (!s_lead_lifted || !ls_slide_glide()) s_lead = false;
+        return;
+    }
+    const bool moved = s.x != x || s.y != y;
+    x = s.x; y = s.y;
+    const int64_t t0 = esp_timer_get_time();
+#if defined(LS_SWIPE_TRIAL)
+    ls_big_sample(s.received);
+#endif
+    const ls_sg_t r = ls_slide_follow(s.x, s.y, s.received);
+    if (r == LS_SG_DRAG && moved) {
+        const int64_t t1 = esp_timer_get_time();
+        ls_slide_ring_add(&s_slide_lat, t1 - s.received);
+        ls_slide_ring_add(&s_slide_blit, t1 - t0);
+        if (last) ls_slide_ring_add(&s_slide_gap, t1 - last);
+        last = t1;
+    }
+    if (r != LS_SG_WAIT && r != LS_SG_DRAG) { last = 0; s_lead = false; }
+}
+/* `slide test`: this task draws a finger in place of the controller's, at
+   its own pace and after the same read. */
+static struct { int x0, y0, x1, y1, steps; volatile int left; } s_fake;
+#if defined(LS_SWIPE_TRIAL)
+/* A finger by the clock: where it is does not depend on how often it is read. */
+static struct { int64_t t0; int ms; volatile bool on, hold; } s_stroke;   /* hold: stays down at the end until `slide let` */
+static bool slide_stroke_next(TouchSample *s, int64_t now)
+{
+    if (!s_stroke.on) return false;
+    if (!s_stroke.t0) s_stroke.t0 = now;
+    const int64_t t = now - s_stroke.t0, all = (int64_t)s_stroke.ms * 1000;
+    const int64_t k = t > all ? all : t;
+    int x = s_fake.x0 + (int)((s_fake.x1 - s_fake.x0) * k / all), y = s_fake.y0 + (int)((s_fake.y1 - s_fake.y0) * k / all);
+    ls_slide_raw(&x, &y);
+    s->x = (uint16_t)x; s->y = (uint16_t)y;
+    s->pressed = t <= all || s_stroke.hold;
+    if (!s->pressed) s_stroke.on = false;
+    return true;
+}
+#endif
+static bool slide_fake_next(TouchSample *s)
+{
+    const int left = s_fake.left;
+    if (left <= 0) return false;
+    const int at = s_fake.steps + 2 - left;     /* 0..steps held, then the lift */
+    const int k = at > s_fake.steps ? s_fake.steps : at;
+    s->x = (uint16_t)(s_fake.x0 + (s_fake.x1 - s_fake.x0) * k / s_fake.steps);
+    s->y = (uint16_t)(s_fake.y0 + (s_fake.y1 - s_fake.y0) * k / s_fake.steps);
+    s->pressed = left > 1;
+    s_fake.left = left - 1;
+    return true;
+}
+#if !defined(LS_BOARD_TOUCH_INT_GPIO)
+/* The line is on the I/O expander: read by the clock. */
+static inline void touch_line_start() {}
+static void touch_wait()
+{
+    if (s_lead && ls_big_pace()) return;
+    vTaskDelay(pdMS_TO_TICKS(s_lead ? ls_big_mode.poll_ms : 10));
+}
+#else
+static void IRAM_ATTR touch_isr(void *)
+{
+    BaseType_t woke=pdFALSE;
+    s_touch_pulses++;
+    vTaskNotifyGiveFromISR((TaskHandle_t)&s_touch_tcb,&woke);
+    if(woke) portYIELD_FROM_ISR();
+}
+static void touch_line_start()
+{
+    const gpio_num_t pin=(gpio_num_t)LS_BOARD_TOUCH_INT_GPIO;
+    gpio_set_direction(pin,GPIO_MODE_INPUT);
+    gpio_pullup_en(pin);
+    const esp_err_t e=gpio_install_isr_service(0);
+    if(e!=ESP_OK && e!=ESP_ERR_INVALID_STATE) return;
+    gpio_set_intr_type(pin,GPIO_INTR_NEGEDGE);
+    if(gpio_isr_handler_add(pin,touch_isr,nullptr)==ESP_OK) gpio_intr_enable(pin);
+}
+static void touch_wait()
+{
+    vTaskDelay(pdMS_TO_TICKS(2));                 /* never more than 500 reads a second */
+    (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(8));
+}
+#endif
+#else
+static inline void touch_line_start() {}
+static inline void touch_wait() { vTaskDelay(pdMS_TO_TICKS(10)); }
+#endif
 static void touch_task(void *)
 {
+    touch_line_start();
     TouchSample sample={};
     bool was=false;
     uint16_t last_x=0,last_y=0;
@@ -353,6 +488,10 @@ static void touch_task(void *)
     int64_t run_from=0;
     bool run_logged=false;
     int64_t last_read=0;
+#ifdef TOUCH_RECOVER
+    int64_t last_probe=0;
+    unsigned fails=0, reopens=0;
+#endif
     for(;;) {
         const int64_t now=esp_timer_get_time();
         if(last_read){
@@ -362,6 +501,19 @@ static void touch_task(void *)
             portEXIT_CRITICAL(&s_touch_lock);
         }
         last_read=now;
+#ifdef TOUCH_RECOVER
+        if(!s_touch_ok) {
+            if(now-last_probe>=2000000) {
+                last_probe=now;
+                if(ls_touch_init()==ESP_OK) {
+                    s_touch_ok=true;
+                    ESP_LOGI("tdp_ui","touch: found at %d s",(int)(now/1000000));
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+#endif
         const unsigned errors=ls_touch_bus_errors();
         bool ok=ls_touch_read(&sample.x,&sample.y,&sample.pressed);
         if(ls_touch_bus_errors()==errors) {
@@ -379,8 +531,26 @@ static void touch_task(void *)
                 run_logged=true;
             }
         }
+#ifdef TOUCH_RECOVER
+        if(ok) fails=0;
+        else if(++fails>=100) {
+            fails=0;
+            if(reopens<1000) reopens++;
+            if(reopens<=5 || reopens%100==0)
+                ESP_LOGW("tdp_ui","touch: no answer for 1 s, reopening (%u)",reopens);
+            ls_touch_close();
+            s_touch_ok=false;
+            last_probe=now;
+        }
+#endif
         if(ok) last_ok=now;
         else sample.pressed=was && now-last_ok<=250000;
+#if LS_HAS_SLIDES
+#if defined(LS_SWIPE_TRIAL)
+        if (!slide_stroke_next(&sample, now))
+#endif
+        (void)slide_fake_next(&sample);
+#endif
         sample.received=now;
         sample.probe=false;
         if(sample.pressed){last_x=sample.x;last_y=sample.y;}
@@ -395,13 +565,27 @@ static void touch_task(void *)
             queued=true;
         }
         portEXIT_CRITICAL(&s_touch_lock);
+#if LS_HAS_SLIDES
+        const bool led=s_lead;
+        if(led) slide_lead(sample);
+        if ((queued || (led ? !s_lead : moved)) && s_tui_wake) xSemaphoreGive(s_tui_wake);
+#else
         if ((queued || moved) && s_tui_wake) xSemaphoreGive(s_tui_wake);
+#endif
         was=sample.pressed;
-        vTaskDelay(pdMS_TO_TICKS(10));
+        touch_wait();
     }
 }
+#if LS_HAS_SLIDES
+/* A finger the slides gave back: the app sees it from where it landed. */
+static TouchSample s_replay[2];
+static unsigned s_replay_n, s_replay_at;
+#endif
 static bool touch_edge_pending()
 {
+#if LS_HAS_SLIDES
+    if (s_replay_at < s_replay_n) return true;
+#endif
     portENTER_CRITICAL(&s_touch_lock);
     const bool any=s_edge_head!=s_edge_tail;
     portEXIT_CRITICAL(&s_touch_lock);
@@ -415,6 +599,10 @@ static bool tui_touch_source(int *x, int *y, bool *pressed)
     bool edge;
     portENTER_CRITICAL(&s_touch_lock);
     edge = s_edge_head != s_edge_tail;
+#if LS_HAS_SLIDES
+    if (s_replay_at < s_replay_n) { sample = s_replay[s_replay_at++]; edge = true; }
+    else
+#endif
     if (edge) sample = s_edge[s_edge_tail++ % TOUCH_EDGES];
     else sample = s_touch;
     /* A probe from `touch probe`: taken here like a real tap, then answered
@@ -1254,7 +1442,7 @@ static int tui_rec_cmd(int argc, char **argv)
     const ls_tui_theme_t *theme = ls_tui_get_theme();
     LS_PRINTF(fmt_compact_ui_tui_rec_begin_cols, "tui: rec begin cols %d rows %d cw %d ch %d font %d theme %s daylight %d rotation %d seconds %d baud %d\n",
            s_rec_cols, s_rec_rows, cw, ch, ls_tui_font_index(), theme && theme->name ? theme->name : "-",
-           ls_tui_daylight() ? 1 : 0, s_rotation, seconds, baud);
+           ls_tui_daylight() ? 1 : 0, PICTURE_ROTATION, seconds, baud);
     fflush(stdout);
     uart_wait_tx_done((uart_port_t)CONFIG_ESP_CONSOLE_UART_NUM, pdMS_TO_TICKS(500));
     s_rec_baud = baud;
@@ -1327,6 +1515,229 @@ static bool tui_push_tap(int c, int r)
 
 /* One frame of the interface: the desk when it is on (a Nano serving its
    screen to a PC), else the router as always. */
+#if LS_HAS_SLIDES
+/* ------------------------------------------------------- slide controls */
+/* The UI task's side of a slide. While the touch task leads (s_lead) no app
+   draws and no storage or radio is asked for anything here, but a TV receiver
+   is kept drained. */
+static uint32_t s_slide_n, s_slide_given;
+
+static bool slide_pop(TouchSample *out)
+{
+    portENTER_CRITICAL(&s_touch_lock);
+    while (s_edge_head != s_edge_tail && s_edge[s_edge_tail % TOUCH_EDGES].probe) s_edge_tail++;
+    const bool edge = s_edge_head != s_edge_tail;
+    *out = edge ? s_edge[s_edge_tail++ % TOUCH_EDGES] : s_touch;
+    portEXIT_CRITICAL(&s_touch_lock);
+    return edge;
+}
+
+static void slide_settle()
+{
+    while (ls_slide_step()) {
+        __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);
+        /* A finger landing again takes it from here. */
+        if (touch_edge_pending()) break;
+        vTaskDelay(pdMS_TO_TICKS(8));
+    }
+}
+
+/* With a sheet out the keys are the sheet's: ESC shuts it, a key that goes
+   somewhere shuts it and goes, the rest stay out of the app behind. */
+static bool slide_key(ls_tk_t k)
+{
+    if (!ls_slide_on() || ls_slide_side() < 0 || k >= LS_TK_CAPS_LOCK) return false;    /* volume, music */
+    const bool goes = (k >= LS_TK_F1 && k <= LS_TK_F11) || k == LS_TK_F12;
+    if (k != LS_TK_ESC && !goes) return true;
+    ls_slide_go(LS_SLIDE_NONE);
+    slide_settle();
+    return !goes;
+}
+
+/* Hand the finger back to the app, from where it landed. */
+static void slide_give(const TouchSample &start, bool lifted)
+{
+    s_slide_given++;
+    s_replay[0] = s_replay[1] = start;
+    s_replay[1].pressed = false;
+    s_replay_at = 0;
+    s_replay_n = lifted ? 2 : 1;
+}
+
+/* True when it had a finger; the app may still be owed it (s_replay). */
+static bool slide_finger()
+{
+    if (!ls_slide_on() || s_replay_at < s_replay_n || display_ctl_off() || display_ctl_dimmed()) return false;
+    TouchSample s;
+    portENTER_CRITICAL(&s_touch_lock);
+    const bool press = s_edge_head != s_edge_tail && s_edge[s_edge_tail % TOUCH_EDGES].pressed &&
+                       !s_edge[s_edge_tail % TOUCH_EDGES].probe;
+    s = s_edge[s_edge_tail % TOUCH_EDGES];
+    portEXIT_CRITICAL(&s_touch_lock);
+    if (!press || !ls_slide_down(s.x, s.y, s.received)) return false;
+    (void)slide_pop(&s);
+    ls_ui_perf_input(&s_perf, s.received);
+    display_ctl_activity();
+    ls_slide_ring_add(&s_slide_first, esp_timer_get_time() - s.received);
+    s_slide_n++;
+    const TouchSample start = s;
+    s_lead_lifted = false;
+    /* Lifted already, while this task was busy: nothing to follow. */
+    portENTER_CRITICAL(&s_touch_lock);
+    s_lead = s_edge_head == s_edge_tail;
+    portEXIT_CRITICAL(&s_touch_lock);
+    for (;;) {
+        if (s_lead && ls_slide_more()) {          /* the rest of the sheet, while the finger pulls what there is */
+            __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);
+            (void)tv_service();
+            continue;
+        }
+        if (s_lead) {
+            if (s_tui_wake) xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(10));
+            else vTaskDelay(1);
+        }
+        __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);
+        if (s_lead) { (void)tv_service(); continue; }
+        if (s_lead_lifted) {                      /* the sheet is home, or caught */
+            portENTER_CRITICAL(&s_touch_lock);
+            if (s_edge_head != s_edge_tail && !s_edge[s_edge_tail % TOUCH_EDGES].pressed) s_edge_tail++;
+            portEXIT_CRITICAL(&s_touch_lock);
+            break;
+        }
+        (void)slide_pop(&s);
+        if (!s.pressed || s_tui_stop) {
+            if (ls_slide_up(s.received) == LS_SG_APP) slide_give(start, true);
+            break;
+        }
+        if (ls_slide_move(s.x, s.y, s.received) == LS_SG_APP) {
+            slide_give(start, false);
+            break;
+        }
+        if (s_tui_wake) xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(10));      /* a level under the finger */
+        else vTaskDelay(1);
+    }
+    slide_settle();
+    return true;
+}
+
+static void slide_fake_drag(int x0, int y0, int x1, int y1, int steps)
+{
+    s_fake.x0 = x0; s_fake.y0 = y0; s_fake.x1 = x1; s_fake.y1 = y1;
+    s_fake.steps = steps;
+    s_fake.left = steps + 2;
+    while (s_fake.left > 0) vTaskDelay(pdMS_TO_TICKS(10));
+}
+#if defined(LS_SWIPE_TRIAL)
+static void slide_stroke(int x0, int y0, int x1, int y1, int ms)
+{
+    s_fake.x0 = x0; s_fake.y0 = y0; s_fake.x1 = x1; s_fake.y1 = y1;
+    s_stroke.t0 = 0; s_stroke.ms = ms > 10 ? ms : 10;
+    s_stroke.on = true;
+    if (s_stroke.hold) { vTaskDelay(pdMS_TO_TICKS(ms + 300)); return; }
+    while (s_stroke.on) vTaskDelay(pdMS_TO_TICKS(5));
+    vTaskDelay(pdMS_TO_TICKS(400));
+}
+/* slide on|off, slide mode ppa|cpu straight|flip slide|reveal pollN,
+   slide drop [n] [ms], slide page [n] [ms], slide back [n] [ms];
+   -1: not one of these */
+static int slide_trial(int argc, char **argv)
+{
+    if (argc < 2) return -1;
+    int w, h;
+    (void)ls_tui_turned(&w, &h);
+    if (!strcmp(argv[1], "on") || !strcmp(argv[1], "off")) {
+        ls_slide_want = argv[1][1] == 'n';
+        for (int i = 0; i < 40 && ls_slide_on() != ls_slide_want; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    } else if (!strcmp(argv[1], "mode")) {
+        for (int i = 2; i < argc; i++) {
+            const char *a = argv[i];
+            if (!strcmp(a, "ppa")) ls_big_mode.engine = ls_big_mode.LS_BIG_PPA;
+            else if (!strcmp(a, "dma")) ls_big_mode.engine = ls_big_mode.LS_BIG_DMA;
+            else if (!strcmp(a, "cpu")) ls_big_mode.engine = ls_big_mode.LS_BIG_CPU;
+            else if (!strcmp(a, "straight")) ls_big_mode.flip = false;
+            else if (!strcmp(a, "flip")) ls_big_mode.flip = true;
+            else if (!strncmp(a, "poll", 4)) ls_big_mode.poll_ms = atoi(a + 4) > 0 ? atoi(a + 4) : 10;
+        }
+    } else if (!strcmp(argv[1], "drop") || !strcmp(argv[1], "page") || !strcmp(argv[1], "pull")) {
+        const int n = argc > 2 ? atoi(argv[2]) : 5, ms = argc > 3 ? atoi(argv[3]) : 300;
+        const int e = ls_slide_extent(LS_SLIDE_TOP) - 20;
+        if (argv[1][1] == 'u') slide_stroke(w / 2, 4, w / 2, e, ms);      /* and leave it */
+        else for (int i = 0; i < n && i < 50; i++) {
+            if (argv[1][0] == 'd') { slide_stroke(w / 2, 4, w / 2, e, ms); slide_stroke(w / 2, e, w / 2, 4, ms); }
+            else { slide_stroke(w * 6 / 10, h * 4 / 10, w / 20, h * 4 / 10, ms); slide_stroke(w / 20, h * 4 / 10, w * 6 / 10, h * 4 / 10, ms); }
+        }
+    } else if (!strcmp(argv[1], "back")) {                   /* the left edge: each one goes back a level */
+        const int n = argc > 2 ? atoi(argv[2]) : 1, ms = argc > 3 ? atoi(argv[3]) : 300;
+        for (int i = 0; i < n && i < 50; i++) slide_stroke(6, h / 2, 170, h / 2, ms);
+    } else if (!strcmp(argv[1], "hold") && argc > 3) {       /* slide hold drop|page|back PERCENT: a picture of the middle of a drag */
+        const int pc = atoi(argv[3]), e = ls_slide_extent(LS_SLIDE_TOP);
+        s_stroke.hold = true;
+        if (argv[2][0] == 'd') slide_stroke(w / 2, 4, w / 2, 4 + e * pc / 100, 300);
+        else if (argv[2][0] == 'b') slide_stroke(6, h / 2, 6 + 200 * pc / 100, h / 2, 300);
+        else slide_stroke(w * 9 / 10, h * 4 / 10, w * 9 / 10 - w * pc / 100, h * 4 / 10, 300);
+    } else if (!strcmp(argv[1], "let")) {
+        s_stroke.hold = false;
+        vTaskDelay(pdMS_TO_TICKS(400));
+    } else return -1;
+    return 0;
+}
+#endif
+static int slide_cmd(int argc, char **argv)
+{
+    static const char *const SIDE[LS_SLIDE_SIDES] = { "top", "bottom", "left", "right" };
+    const int w = 480, h = 480;
+    int side = -1;
+#if defined(LS_SWIPE_TRIAL)
+    if (argc >= 2 && !strcmp(argv[1], "reset")) ls_big_reset();
+    if (slide_trial(argc, argv) == 0) argc = 1;
+#endif
+    for (int i = 0; argc >= 3 && i < LS_SLIDE_SIDES; i++) if (!strcmp(argv[2], SIDE[i])) side = i;
+    if (argc >= 2 && !strcmp(argv[1], "reset")) {
+        memset(&s_slide_lat, 0, sizeof(s_slide_lat));
+        memset(&s_slide_blit, 0, sizeof(s_slide_blit));
+        memset(&s_slide_gap, 0, sizeof(s_slide_gap));
+        memset(&s_slide_first, 0, sizeof(s_slide_first));
+        s_slide_n = s_slide_given = 0;
+    } else if (argc >= 3 && side >= 0 && (!strcmp(argv[1], "test") || !strcmp(argv[1], "open"))) {
+        const bool stay = argv[1][0] == 'o';
+        const int n = stay || argc < 4 ? 1 : atoi(argv[3]);
+        for (int i = 0; i < n && i < 50; i++) {
+            /* a page is followed nearly all the way over */
+            const int e = ls_slide_extent(side) > 400 ? 400 : ls_slide_extent(side) - 20;
+            const int ax = side == LS_SLIDE_LEFT ? 4 : side == LS_SLIDE_RIGHT ? w - 5 : w / 2;
+            const int ay = side == LS_SLIDE_TOP ? 4 : side == LS_SLIDE_BOTTOM ? h - 5 : h / 2;
+            const int bx = side == LS_SLIDE_LEFT ? e : side == LS_SLIDE_RIGHT ? w - e : ax;
+            const int by = side == LS_SLIDE_TOP ? e : side == LS_SLIDE_BOTTOM ? h - e : ay;
+            slide_fake_drag(ax, ay, bx, by, 25);
+            vTaskDelay(pdMS_TO_TICKS(250));
+            /* A side has done its job and gone; a sheet is still out. */
+            if (stay || side == LS_SLIDE_LEFT || side == LS_SLIDE_RIGHT) continue;
+            slide_fake_drag(bx, by, ax, ay, 25);
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+    } else if (argc == 4 && !strcmp(argv[1], "tap")) {
+        const int x = atoi(argv[2]), y = atoi(argv[3]);
+        slide_fake_drag(x, y, x, y, 6);
+    } else if (argc != 1) {
+        printf("slide [reset | test SIDE [n] | open SIDE | tap X Y]   SIDE: top bottom left right\n");
+        return 1;
+    }
+    const struct { const char *name; const ls_slide_ring_t *r; } ROW[] = {
+        { "finger to glass", &s_slide_lat }, { "copy", &s_slide_blit }, { "between moves", &s_slide_gap }, { "first touch", &s_slide_first } };
+    printf("slide: %s out=%s slides=%lu given back=%lu int=%lu stack=%u\n", ls_slide_on() ? "on" : "off",
+           ls_slide_side() >= 0 ? SIDE[ls_slide_side()] : "none", (unsigned long)s_slide_n, (unsigned long)s_slide_given, (unsigned long)s_touch_pulses, (unsigned)uxTaskGetStackHighWaterMark((TaskHandle_t)&s_touch_tcb));
+    for (const auto &r : ROW)
+        printf("slide: %-16s n=%u p50=%lu p95=%lu max=%lu us\n", r.name, r.r->n, (unsigned long)ls_slide_ring_pct(r.r, 50),
+               (unsigned long)ls_slide_ring_pct(r.r, 95), (unsigned long)r.r->max);
+#if defined(LS_SWIPE_TRIAL)
+    ls_big_print();
+#endif
+    return 0;
+}
+#else
+static inline bool slide_finger() { return false; }
+#endif
+
 static inline void tui_draw_frame(tui_surface *sf)
 {
 #if LS_DESK_BUILD
@@ -1452,9 +1863,62 @@ static bool tui_defer_screen(int index)
     return true;
 }
 
+#if defined(LS_BOARD_LIVE_TURN)
+/* A square screen: the picture and the touch turn together under a session
+   that never knows. A turn chosen by hand is saved; the sensor's is not. */
+static volatile int s_turn_req = -1;
+static uint32_t s_turns, s_turn_us;
+
+static bool tui_turn_to(int quarter)
+{
+    static const int8_t UP[4][2] = { {0, 1}, {-1, 0}, {0, -1}, {1, 0} };
+    const int64_t t0 = esp_timer_get_time();
+    if (ls_panel_ws_turn(quarter) != ESP_OK) return false;
+    s_turn_us = (uint32_t)(esp_timer_get_time() - t0);
+    s_rotation = quarter & 3;
+    ls_compass_set_view_up(UP[s_rotation][0], UP[s_rotation][1]);
+    return true;
+}
+
+/* UI task. Not while a finger is down: it would land somewhere else. */
+static void tui_turn_tick(void)
+{
+    static int64_t s_read_us;
+    const bool held = touch_snapshot().pressed;
+    const int req = held ? -1 : __atomic_exchange_n(&s_turn_req, -1, __ATOMIC_ACQ_REL);
+    if (req >= 0 && tui_turn_to(req)) {
+        s_turns++;
+        ls_nvs_call(save_rotation, &s_rotation, 0);
+    }
+    const int64_t now = esp_timer_get_time();
+    if (now - s_read_us < 28000 || !s_imu_ok || !settings_get_auto_rotate() || display_ctl_off() ||
+        ls_field_calibrating() || ls_tui_screen_holds_rotation()) return;
+    s_read_us = now;
+    const ls_imu_pose_t pose = ls_imu_pose();
+    if (s_manual_held && pose != s_manual_pose && pose != LS_IMU_FLAT) s_manual_held = false;
+    const int want = ls_imu_pose_quarter(pose, false);
+    if (held || s_manual_held || want < 0 || want == s_rotation || !tui_turn_to(want)) return;
+    s_turns++;
+    display_ctl_activity();
+}
+#endif
+
+/* F8 from anywhere: the same step SET > POWER > Keyboard light takes. Only
+   with the keyboard fitted, so the saved choice never flips without one. */
+static void tui_toggle_keyboard_light(void)
+{
+    if (!ls_keypad_present()) return;
+    const bool on = !settings_get_keyboard_light();
+    if (ls_keypad_backlight(on) == ESP_OK) settings_set_keyboard_light(on);
+}
+
 static void tui_request_rotate(void)
 {
     tui_manual_rotation_taken();
+#if defined(LS_BOARD_LIVE_TURN)
+    s_turn_req = (s_rotation + 1) % 4;
+    return;
+#endif
     s_tui_rotate_req = (s_rotation + 1) % 4;
     s_tui_stop = true;
 }
@@ -1505,7 +1969,6 @@ static uint32_t s_ph_capture_us;   /* of present: the remote screen's capture */
 static uint32_t s_ph_input_us, s_ph_imu_us, s_ph_draw_us, s_ph_present_us,
                 s_ph_sleep_us;
 static uint32_t s_ph_core_frames[2];
-static uint32_t s_tui_beat;      /* one per session loop pass; the stall check reads it */
 static bool s_tui_stall_test;    /* 'tui stalltest' */
 
 static inline uint32_t ph_avg(uint32_t avg, int64_t dt)
@@ -1550,6 +2013,11 @@ static void boot_splash_run(void)
         return;
     }
     ls_tui_set_pixels_off(s_term_only);
+#if defined(LS_BOARD_LIVE_TURN)
+    s_imu_ok = ls_imu_start() == ESP_OK && ls_imu_present();
+    tui_turn_to(s_rotation);
+    int look = s_imu_ok ? 5 : 0;        /* frames kept dark while the way up is found */
+#endif
     int cols, rows, cw, ch;
     ls_tui_geometry(&cols, &rows, &cw, &ch);
     tui_surface *sf = ls_tui_surface();
@@ -1573,6 +2041,10 @@ static void boot_splash_run(void)
         ls_splash_draw(sf, cols, rows, (int)(shown * SPLASH_FRAMES / 100.0f), SPLASH_FRAMES);
         ls_tui_present();
         __atomic_add_fetch(&s_tui_beat, 1, __ATOMIC_RELAXED);   /* alive, for the stall check */
+#if defined(LS_BOARD_LIVE_TURN)
+        tui_turn_tick();
+        if (look && look--) { vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_STEP_MS)); continue; }
+#endif
         if (!lit) { display_ctl_reapply(); lit = true; }
         if (shown >= 100.0f) break;
         vTaskDelay(pdMS_TO_TICKS(BOOT_SPLASH_STEP_MS));
@@ -1658,6 +2130,12 @@ static bool tui_session(void)
         if (!tui_logical_size(&lw, &lh) || (lw == old_w && lh == old_h)) return false;
     }
     ls_tui_set_pixels_off(s_term_only);
+#if defined(LS_BOARD_LIVE_TURN)
+    tui_turn_to(s_rotation);            /* starting the session told the compass "upright" */
+#endif
+#if LS_HAS_SLIDES
+    if (!ls_slide_start()) printf("tui: no slide controls (room or memory)\n");
+#endif
 
     int cols, rows, cw, ch;
     ls_tui_geometry(&cols, &rows, &cw, &ch);
@@ -1680,12 +2158,17 @@ static bool tui_session(void)
 
     ls_tui_screen_set_dispatch_cb(tui_defer_screen);
     ls_tui_screen_set_rotate_cb(tui_request_rotate);
+    ls_tui_screen_set_keylight_cb(tui_toggle_keyboard_light);
     ls_tui_screen_set_regrid_cb(tui_request_regrid);
     /* What a consumed tap feels like. TICK is deliberately at the
        edge of perceptible - it fires on every control in the interface, and
        a tick you notice becomes a tick you resent. */
     ls_tui_set_tap_cb([] { ls_haptic_play(LS_HAPTIC_TICK); });
+#ifdef TOUCH_RECOVER
+    ls_tui_touch_set_source(tui_touch_source);   /* touch may come up later */
+#else
     ls_tui_touch_set_source(s_touch_ok ? tui_touch_source : nullptr);
+#endif
     /* Front-end warnings (bias-T on, amp forced) as banners. */
     ls_rffe_ui_init();
 
@@ -1887,6 +2370,11 @@ static bool tui_session(void)
                 LS_ICON_RTLTCP, TUI_CYAN,
                 LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp };
             ls_app_register(&rtltcp);
+            extern const ls_tui_screen_t ls_scr_routines;
+            const ls_app_t routines = { "routines", "ROUTINES", "when this, do that",
+                LS_ICON_ROUTINES, TUI_CYAN,
+                LS_APP_EXTRA, &ls_scr_routines, ls_routines_running, &ls_doc_routines };
+            ls_app_register(&routines);
         }
 #if LS_HAS_LAKE_TV
         if (!cell_performance_active()) {
@@ -2024,6 +2512,7 @@ static bool tui_session(void)
     }
     if (replay >= 0) ls_tui_dump();
     if (!rebuilt) vTaskDelay(pdMS_TO_TICKS(replay >= 0 ? 6000 : SPLASH_HOLD_MS));
+    ls_splash_end();
     ls_splash_set_status(nullptr);
 
     ls_tui_invalidate();
@@ -2142,7 +2631,17 @@ static bool tui_session(void)
         input.mark("keypad");
         /* TURN THE SCREEN TO MATCH THE HAND HOLDING IT. */
 
-        if (!s_tui_stop && s_imu_ok && settings_get_auto_rotate() && !ls_field_calibrating() && !ls_tui_screen_holds_rotation()) {
+#if defined(LS_BOARD_LIVE_TURN)
+        {
+            const int64_t from = esp_timer_get_time();
+            tui_turn_tick();
+            s_ph_imu_us = ph_avg(s_ph_imu_us, esp_timer_get_time() - from);
+        }
+        if (false)
+#else
+        if (!s_tui_stop && s_imu_ok && settings_get_auto_rotate() && !ls_field_calibrating() && !ls_tui_screen_holds_rotation())
+#endif
+        {
             const int64_t ph_imu = esp_timer_get_time();
             /* A pose is only adopted after it has held for half a second, so
                reading it every frame bought nothing and cost an I2C
@@ -2229,15 +2728,24 @@ static bool tui_session(void)
             if (k->key == LS_KEY_CAPS) { s_caps = !s_caps; continue; }
             char ch = 0;
             ls_tk_t tk = tui_key_from_matrix(k, shift, fn, &ch);
+#if LS_HAS_SLIDES
+            if (tk != LS_TK_NONE && slide_key(tk)) continue;
+#endif
             if (tk != LS_TK_NONE) ls_tui_router_key(tk, ch);
         }
         /* Touch is polled beside the keyboard and lands in the same router,
            so a screen cannot tell which drove it. */
         input.mark("keys");
         ls_tui_touch_t tap;
+        bool slid = false;
         for (int i = 0; i < TOUCH_EDGES; i++) {
+            if (slide_finger()) { slid = true; break; }
             if (ls_tui_touch_poll(&tap)) ls_tui_router_touch(tap.col, tap.row);
             if (!touch_edge_pending()) break;
+        }
+        if (slid) {                 /* held as long as the finger was: not a frame */
+            s_loop_last_us = tv_ui_time = 0;
+            continue;
         }
 
         input.mark("touch");
@@ -2373,6 +2881,9 @@ static bool tui_session(void)
             ls_tk_t k  = s_tui_inject[s_tui_inject_r].k;
             char    ch = s_tui_inject[s_tui_inject_r].ch;
             s_tui_inject_r = (uint8_t)((s_tui_inject_r + 1) % TUI_INJECT_N);
+#if LS_HAS_SLIDES
+            if (slide_key(k)) continue;
+#endif
             ls_tui_router_key(k, ch);
             input.mark("key");
         }
@@ -2388,16 +2899,16 @@ static bool tui_session(void)
            the white screen, and this is where the step shows. Portrait keeps
            its single field, for the reason above. */
         if (ls_tui_is_wide() && ls_tui_daylight())
-            snprintf(right, sizeof(right), "%s Daylight (%s)",
-                     ls_keypad_present() ? "KBD" : "---",
+            snprintf(right, sizeof(right), "%sDaylight (%s)",
+                     ls_keypad_present() ? "KBD " : "",
                      ls_tui_get_theme()->name);
         else if (ls_tui_is_wide())
-            snprintf(right, sizeof(right), "%s %s",
-                     ls_keypad_present() ? "KBD" : "---",
+            snprintf(right, sizeof(right), "%s%s",
+                     ls_keypad_present() ? "KBD " : "",
                      ls_tui_get_theme()->name);
         else
             snprintf(right, sizeof(right), "%s",
-                     ls_keypad_present() ? "KBD" : "---");
+                     ls_keypad_present() ? "KBD" : "");
         ls_tui_status_set(NULL, right);
 
         {
@@ -2431,6 +2942,7 @@ static bool tui_session(void)
         const uint32_t wf_before = ls_wf_full_draw_sequence();
         ls_lap_poll();
         ls_mod_poll();
+        ls_psram_poll();
         const int64_t ph_polled = esp_timer_get_time();
         tui_draw_frame(sf);
         if (!cell_performance_active() && !s_tui_stop && !tui_desk_on()) {
@@ -2474,6 +2986,10 @@ static bool tui_session(void)
             s_diag_keys++; s_diag_key_sum_us += k;
             if (k > s_diag_key_max_us) s_diag_key_max_us = k;
         }
+#if LS_HAS_SLIDES
+        ls_slide_tick();
+        slide_settle();
+#endif
         ls_rterm_capture();
         /* 'tui cast': the frame just presented is whole in the framebuffer. */
         ls_cast_presented(frame_clean);
@@ -2559,11 +3075,18 @@ static bool tui_session(void)
            and a key still lands within 20 ms. */
         const bool kp = sleep_ms > 20 && ls_keypad_present();
         for (int left = sleep_ms; left > 0;) {
+#if defined(LS_BOARD_LIVE_TURN)
+            const int slice = left > 30 ? 30 : left;     /* a turn is looked for this often */
+#else
             const int slice = kp && left > 20 ? 20 : left;
+#endif
             if (s_tui_wake) {
                 if (xSemaphoreTake(s_tui_wake, pdMS_TO_TICKS(slice)) == pdTRUE) { tv_input = true; ls_idle_wake(&s_idle); break; }
             } else vTaskDelay(pdMS_TO_TICKS(slice));
             left -= slice;
+#if defined(LS_BOARD_LIVE_TURN)
+            tui_turn_tick();
+#endif
             if (kp && ls_keypad_pending()) { tv_input = true; ls_idle_wake(&s_idle); break; }
         }
         if (esp_timer_get_time() - ph_nap > (int64_t)sleep_ms * 1000 + 30000)   /* woke late: another task had the core */
@@ -2576,6 +3099,9 @@ static bool tui_session(void)
         if (active && ls_lap_by_id(active->id)) ls_tui_screen_show(0);
     }
     ls_keypad_backlight(false);
+#if LS_HAS_SLIDES
+    ls_slide_stop();
+#endif
     ls_tui_end();
     display_ctl_reapply();
 
@@ -2814,9 +3340,15 @@ static void tui_stall_task(void *arg)
     (void)arg;
     uint32_t last_ui = 0, last_timer = 0;
     int ui_still = 0, timer_still = 0;
+#if LS_HAS_USB_DIAG
+    unsigned hb = 0;
+#endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         const uint32_t beat = __atomic_load_n(&s_tui_beat, __ATOMIC_RELAXED);
+#if LS_HAS_USB_DIAG
+        if (++hb >= 10) { hb = 0; tab5_diag_beat(beat, ls_tui_screen_name(ls_tui_screen_current())); }
+#endif
         if (!s_tui_task || s_tui_stop || beat != last_ui) { last_ui = beat; ui_still = 0; }
         else ui_still++;
         const uint32_t tb = __atomic_load_n(&s_timer_beat, __ATOMIC_RELAXED);
@@ -2898,7 +3430,7 @@ void compact_ui_splash_early(void)
     if (ls_panel_start() != ESP_OK) return;     /* compact_ui_start tries again */
     nvs_handle_t h;
     if (nvs_open("compact_ui", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t r = 0; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
+        uint8_t r = LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h, "rotation", &r); nvs_close(h); if (r < 4) s_rotation = r;
     }
     ls_panel_set_brightness(0);
     display_ctl_init();                 /* default level until settings load */
@@ -2913,6 +3445,12 @@ void compact_ui_splash_early(void)
 
 static bool tui_rotate_to(int quarter)
 {
+#if defined(LS_BOARD_LIVE_TURN)
+    s_turn_req = quarter & 3;
+    for (int i = 0; i < 30 && s_rotation != (quarter & 3); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    printf("tui: %d degrees, turned in %lu us\n", s_rotation * 90, (unsigned long)s_turn_us);
+    return true;
+#endif
     bool was_running = (s_tui_task != nullptr);
 
     if (was_running) {
@@ -3734,7 +4272,7 @@ static int tui_cmd(int argc, char **argv)
         }
         /* A terminal-only screen is drawn unturned whichever way up it is. */
         const char *panel = ls_panel_ws_name();
-        const bool wide = (s_rotation & 1) != 0 && !(panel && !strcmp(panel, "term"));
+        const bool wide = (PICTURE_ROTATION & 1) != 0 && !(panel && !strcmp(panel, "term"));
         const char *name = argc >= 3 ? argv[2] : "shot";
 
         /* The job lives on the heap, not this stack: if the wait below ever
@@ -4807,25 +5345,6 @@ static int gauge_cmd(int argc, char **argv)
     ls_gauge_diagnostics();
     return 0;
 }
-static int mixrf_cmd(int argc,char **argv)
-{
-    if(argc==1 || (argc==2 && !strcmp(argv[1],"status"))){ls_mixrf_diagnostics();return 0;}
-    if(argc==2 && !strcmp(argv[1],"probe"))return ls_mixrf_start()?0:1;
-    if(argc==2 && !strcmp(argv[1],"stop")) {
-        if(rec_watch_source()==REC_SOURCE_CC1101)rec_watch_enable(false);
-        ls_mixrf_receive(false,433920000);ls_mixrf_scan(false);ls_mixrf_nfc_watch(false);ls_mixrf_card_scan(false);return 0;
-    }
-    if(argc==3 && (!strcmp(argv[2],"on") || !strcmp(argv[2],"off"))) {
-        bool on=!strcmp(argv[2],"on"),ok=false;
-        if(!strcmp(argv[1],"scan"))ok=ls_mixrf_scan(on);
-        else if(!strcmp(argv[1],"nfc"))ok=ls_mixrf_nfc_watch(on);
-        else if(!strcmp(argv[1],"cards"))ok=ls_mixrf_card_scan(on);
-        else if(!strcmp(argv[1],"cc")){ls_mixrf_status_t s;ls_mixrf_snapshot(&s);ok=ls_mixrf_receive(on,s.frequency?s.frequency:433920000);}
-        if(ok)return 0;
-        fputs(LS_TEXT(msg_compact_ui_mixrf_request_unavailable_use, "mixrf: request unavailable; use probe and check status\n"), stdout);return 1;
-    }
-    fputs(LS_TEXT(msg_compact_ui_mixrf_status_probe_stop, "mixrf [status|probe|stop|cc on/off|scan on/off|nfc on/off|cards on/off]\n"), stdout);return 1;
-}
 static int gps_cmd(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "baud")) { ls_gps_scan_baud(); return 0; }
@@ -5180,6 +5699,9 @@ static int display_cmd(int argc,char **argv)
     LS_PRINTF(fmt_compact_ui_autorotate_imu_keyboard_pose, "autorotate=%s imu=%s keyboard=%s pose=%d held=%d\n",
            settings_get_auto_rotate()?"on":"off",s_imu_ok?"ready":"unavailable",
            ls_keypad_present()?"present":"absent",(int)ls_imu_pose(),s_manual_held);
+#if defined(LS_BOARD_LIVE_TURN)
+    printf("turn: %lu so far, last took %lu us\n", (unsigned long)s_turns, (unsigned long)s_turn_us);
+#endif
     { uint32_t us = 0; int cells = 0; ls_tui_last_cost(&us, &cells);
       printf("tui: last %d cells %lu us, max %lu us\n", cells, (unsigned long)us,
              (unsigned long)ls_tui_max_cost_take()); }
@@ -5228,18 +5750,23 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     StackType_t *touch_stack=(StackType_t *)heap_caps_malloc(TOUCH_TASK_STACK_BYTES,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if(!touch_stack) touch_stack=s_touch_stack;
+#ifdef TOUCH_RECOVER
+    const bool touch_task_wanted=true;
+#else
+    const bool touch_task_wanted=s_touch_ok;
+#endif
     /* Priority 5: above the UI (4) and app decoders on this core. At 2 it ran
        only when both were idle, and with LAKE TV's H.264 decoder playing taps
        came late or not at all. One I2C read every 10 ms. `touch` measures it;
        gate/app_perf.py fails an app that holds it off (state TOUCH). */
-    if(s_touch_ok && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
+    if(touch_task_wanted && !xTaskCreateStaticPinnedToCore(touch_task,"tdp_touch",
             TOUCH_TASK_STACK_BYTES, nullptr, 5, touch_stack, &s_touch_tcb, 1)) {
         s_touch_ok=false; e=ESP_ERR_NO_MEM;
     }
     ESP_LOGI("tdp_ui","touch: %s",esp_err_to_name(e));
     nvs_handle_t h;
     if (nvs_open("compact_ui",NVS_READONLY,&h)==ESP_OK) {
-        uint8_t r=0; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
+        uint8_t r=LS_BOARD_DEFAULT_ROTATION; nvs_get_u8(h,"rotation",&r); nvs_close(h); if(r<4)s_rotation=r;
     }
     /* Dark until the TUI has a frame up, and lit on its first present,
        so the boot reads as deliberate. there is no longer an old
@@ -5299,6 +5826,10 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
     ls_bridge_console_register();
     static const esp_console_cmd_t touch_c={.command="touch",.help="Touch timing: sampler gaps and probe latency (reset | probe 1..50)",.hint=nullptr,.func=touch_cmd,.argtable=nullptr};
     esp_console_cmd_register(&touch_c);
+#if LS_HAS_SLIDES
+    static const esp_console_cmd_t slide_c={.command="slide",.help="Slide controls: timing (reset | test SIDE [n] | open SIDE | tap X Y)",.hint=nullptr,.func=slide_cmd,.argtable=nullptr};
+    esp_console_cmd_register(&slide_c);
+#endif
     static const esp_console_cmd_t cmd={.command="display",.help=LS_TXT(con_compact_ui_display_help, "Display: rotate | 0 | 90 | 180 | 270 | on | off | brightness 5..100 | timeout 5..240 | autodim on|off"),.hint=nullptr,.func=display_cmd,.argtable=nullptr};
     esp_console_cmd_register(&cmd);
 
@@ -5337,8 +5868,8 @@ esp_err_t compact_ui_start(void (*mode_changed)(const char *))
               "'sd put [dir/]<name> [base64]' writes (no payload truncates), 'sd nocard' restarts once as if no card were in"),
         .hint=nullptr,.func=sd_cmd,.argtable=nullptr};
     esp_console_cmd_register(&sd);
-    static const esp_console_cmd_t mixrf={.command="mixrf",.help=LS_TXT(con_compact_ui_mixrf_help, "Keyboard radios: probe, status, cc/scan/nfc on/off, stop"),
-        .hint=nullptr,.func=mixrf_cmd,.argtable=nullptr};
+    static const esp_console_cmd_t mixrf={.command="mixrf",.help=LS_TXT(con_compact_ui_mixrf_help, "Keyboard radios: probe, status, data, stop, help"),
+        .hint=nullptr,.func=ls_mixrf_console,.argtable=nullptr};
     esp_console_cmd_register(&mixrf);
     static const esp_console_cmd_t gps={.command="gps",
         .help=LS_TXT(con_compact_ui_gps_help, "GPS: report fix, sentence health, tracked satellites, C/N0 and antenna. 'gps sky' lists each satellite, 'gps raw' prints the last lines as received, 'gps baud' listens at each rate and dumps the wire, 'gps reset' puts the receiver back to factory settings and sets it up again"),

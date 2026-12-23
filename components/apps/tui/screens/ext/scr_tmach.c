@@ -457,15 +457,79 @@ static int draw_tape(tui_surface *sf, tui_rect a, int y, int rows)
     if (!s_tape_n) {
         /* Off, a receiver keeps nothing: say what turns it on instead. */
         const bool off = s_have_st && !s_st.enabled;
-        str(sf, a, sx + 2, gy + rows / 2 - 1, gw - 4, "Nothing kept yet.", VALUE);
-        str(sf, a, sx + 2, gy + rows / 2, gw - 4, off ? LS_TEXT(t_scr_tmach_off_options_recording_turns, "Off: OPTIONS > RECORDING turns it on")
-                                                      : LS_TEXT(t_scr_tmach_start_fm_p25_sub, "Start FM, P25, SUB-GHZ or FALLS:"), NOTE);
+        str(sf, a, sx + 2, gy + rows / 2 - 1, gw - 4, off ? "Nothing is being kept." : "Nothing kept yet.", VALUE);
+        if (!off) str(sf, a, sx + 2, gy + rows / 2, gw - 4, LS_TEXT(t_scr_tmach_start_fm_p25_sub, "Start FM, P25, SUB-GHZ or FALLS:"), NOTE);
         if (!off) str(sf, a, sx + 2, gy + rows / 2 + 1, gw - 4, LS_TEXT(t_scr_tmach_whatever_they_hear_is, "whatever they hear is kept here."), NOTE);
     }
     return h;
 }
 
 /* -------------------------------------------------------------- cards -- */
+
+/* A reel in dots, `full` of tape from the hub (0) to the rim (1). Its three
+   spokes stand at the angle the tape has run to. */
+static void reel(tui_surface *sf, tui_rect clip, int cx, int cy, int r, float full, float turn, uint8_t rim, uint8_t tape, uint8_t hub)
+{
+    static const uint8_t BIT[4][2] = { {1, 8}, {2, 16}, {4, 32}, {64, 128} };
+    const float R = r * 2.0f, in = R * 0.3f, pack = in + (R * 0.9f - in) * full;     /* in dots across */
+    const float sx = sinf(turn), cs = cosf(turn);
+    for (int y = -r / 2 - 1; y <= r / 2 + 1; y++) for (int x = -r - 1; x <= r + 1; x++) {
+        uint8_t bits = 0, at = 0;
+        for (int k = 0; k < 4; k++) for (int h = 0; h < 2; h++) {
+            const float dx = x * 2 + h - 0.5f, dy = (y * 4 + k - 1.5f) * 0.85f, d = sqrtf(dx * dx + dy * dy);
+            uint8_t ink = 0;
+            if (fabsf(d - R) < 0.75f) ink = rim;
+            else if (d < in) {
+                if (d > in - 1.3f || d < 1.6f) ink = hub;
+                for (int a = 0; a < 3 && !ink; a++) {        /* a spoke: near its line, on its side */
+                    static const float C[3] = { 1, -0.5f, -0.5f }, S[3] = { 0, 0.866f, -0.866f };
+                    const float ux = C[a] * cs - S[a] * sx, uy = S[a] * cs + C[a] * sx;
+                    if (dx * ux + dy * uy > 0 && fabsf(dx * uy - dy * ux) < 0.9f) ink = hub;
+                }
+            } else if (full > 0 && d < pack && ((int)(d + 0.5f) % 2 == 0 || d > pack - 1)) ink = tape;
+            if (ink) { bits |= BIT[k][h]; at = ink; }
+        }
+        if (bits) ls_braille_put(sf, clip, cx + x, cy + y, 0x2800u | bits, at);
+    }
+}
+
+/* The machine at rest: the reel on the right holds what is kept, the one on
+   the left the room that is left; under them, what it catches and who from. */
+static void draw_deck(tui_surface *sf, tui_rect a)
+{
+    static const struct { uint16_t kind; const char *from; } CATCH[] = {
+        { LS_DECODED_P25, "P25" }, { LS_DECODED_ADSB, "ADS-B" }, { LS_DECODED_AIS, "FM" }, { LS_DECODED_REC, "SUB-GHZ" },
+        { LS_DECODED_PAGE, "FM" }, { LS_DECODED_APRS, "FM" }, { LS_DECODED_MESH, "MESH" }, { LS_DECODED_DETECT, "DETECTOR" },
+    };
+    const bool rec = s_have_st && s_st.recording, on = s_have_st && s_st.enabled;
+    const bool side = a.w >= 90;                     /* the list beside the reels */
+    const tui_rect m = side ? tui_rect_make(a.x, a.y, a.w / 2, a.h) : tui_rect_make(a.x, a.y, a.w, a.h - 6);
+    int r = (m.w - 8) / 4;
+    if (r > m.h - 3) r = m.h - 3;
+    if (r > 14) r = 14;
+    if (r >= 5) {
+        const float full = s_st.capacity_s > 0 ? (float)(s_st.held_s / s_st.capacity_s) : 0, turn = (s_tick_count % 48) * 0.1309f;
+        const uint8_t rim = on ? INK(TUI_CYAN) : CHROME, tape = INK(TUI_YELLOW), hub = rec ? INK(TUI_RED | TUI_BRIGHT) : on ? VALUE : NOTE;
+        const int cy = m.y + r / 2 + 1, x0 = m.x + m.w / 2 - r - 2, x1 = m.x + m.w / 2 + r + 2, ty = cy + r / 2 + 1;
+        reel(sf, m, x0, cy, r, on ? 1 - full : 0, turn, rim, tape, hub);
+        reel(sf, m, x1, cy, r, full, turn, rim, tape, hub);
+        /* the tape past the heads */
+        for (int x = x0; x <= x1; x++) tui_put_char(sf, m, x, ty, x == x0 ? '\\' : x == x1 ? '/' : '=', on ? tape : CHROME);
+        str(sf, m, m.x + m.w / 2 - 3, ty, 7, "[|||||]", hub);
+    }
+    /* upright: the list close under the reels, in one block with them */
+    const int under = r >= 5 ? m.y + r / 2 * 2 + 5 : m.y;
+    const tui_rect l = side ? tui_rect_make(a.x + a.w / 2, a.y + 1, a.w / 2 - 1, a.h - 1) : tui_rect_make(a.x + 4, under, a.w - 8, a.y + a.h - under);
+    const int cols = side ? 1 : 2, cw = l.w / cols, n = (int)(sizeof(CATCH) / sizeof(CATCH[0])), rows = side ? n : n / 2;
+    for (int i = 0; i < n; i++) {
+        const int x = l.x + i / rows * cw, y = l.y + i % rows;
+        const uint8_t hue = INK(kind_hue(CATCH[i].kind) | TUI_BRIGHT);
+        if (y >= l.y + l.h) continue;
+        tui_put_char(sf, l, x, y, ls_tm_kind_letter(CATCH[i].kind), hue);
+        str(sf, l, x + 2, y, 11, ls_tm_kind_name(CATCH[i].kind), hue);
+        str(sf, l, x + 11, y, cw - 12, CATCH[i].from, NOTE);
+    }
+}
 
 /* One event: the kind's chip and spine, when, where, what. */
 static int card(tui_surface *sf, tui_rect a, int y, const ls_tm_event_t *e, bool sel, int64_t now)
@@ -546,10 +610,9 @@ static int draw_cards(tui_surface *sf, tui_rect a, int y, int bottom, bool full)
     const int64_t now = esp_timer_get_time();
     s_cards_n = 0;
     if (!s_ev_n) {
-        /* TAPE too: its RECENT rows were blank until the first event. */
-        str(sf, a, a.x + 2, y + 1, a.w - 4, "No events yet.", VALUE);
-        str(sf, a, a.x + 2, y + 2, a.w - 4, LS_TEXT(t_scr_tmach_pages_aprs_ais_aircraft, "Pages, APRS, AIS, aircraft, P25 calls, SUB-GHZ"), NOTE);
-        str(sf, a, a.x + 2, y + 3, a.w - 4, LS_TEXT(t_scr_tmach_catches_and_detector_alerts, "catches and DETECTOR alerts all land here."), NOTE);
+        /* Room to spare goes above and below it. */
+        const int left = bottom - y + 1, down = a.w < 90 && left > 26 ? (left - 26) / 2 : 0;
+        if (left >= 7) draw_deck(sf, tui_rect_make(a.x, y + down, a.w, left - down));
         return y;
     }
     char t[48];
@@ -895,7 +958,7 @@ static void draw(tui_surface *sf, tui_rect a)
         const int avail = bottom - y + 1;
         int rows = wide ? avail - 4 - (clip ? 5 : 0) : avail / 3;
         if (rows > (wide ? TAPE_ROWS_MAX : 14)) rows = wide ? TAPE_ROWS_MAX : 14;
-        if (rows < 3) rows = 3;
+        if (rows < 3 || (wide && !s_ev_n && !clip)) rows = 3;        /* nothing yet: the reels take the room */
         y += draw_tape(sf, a, y, rows) + 1;
         if (y + 4 <= bottom + 1) y += draw_clip_card(sf, a, y) + 1;
         if (y + 3 <= bottom) draw_cards(sf, a, y, bottom, false);

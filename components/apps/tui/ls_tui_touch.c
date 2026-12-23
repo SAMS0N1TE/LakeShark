@@ -7,6 +7,8 @@
 #include "ls_input_ev.h"
 #include <string.h>
 extern bool ls_input_post(const ls_input_ev_t *) __attribute__((weak));
+/* The board driver's: the press now lifting was a resting contact set aside. */
+extern bool ls_touch_cancel_take(void) __attribute__((weak));
 static ls_touch_contact_t previous_contacts[5];
 static unsigned previous_count;
 void ls_touch_frame(const ls_touch_contact_t *next,unsigned n) {
@@ -269,6 +271,12 @@ bool ls_tui_touch_poll(ls_tui_touch_t *out)
     }
     if (!pressed && s_down) {
         s_down = false;
+        /* A contact that rested until the driver set it aside: no tap, no
+           drag. Only the board's touch driver sets this (the Tab5's). */
+        if (ls_touch_cancel_take && ls_touch_cancel_take()) {
+            log_touch(x, y, false);
+            return false;
+        }
 
         const int dx = x > s_start_x ? x - s_start_x : s_start_x - x;
         const int dy = y > s_start_y ? y - s_start_y : s_start_y - y;

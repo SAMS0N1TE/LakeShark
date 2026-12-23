@@ -5,6 +5,7 @@
    selection state of its own. That is worth preserving: the moment a view
    owns the selection, two views disagree about it. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 
 #include <errno.h>
@@ -485,7 +486,7 @@ static void flights_save(void)
 static void draw_flights(tui_surface *sf, tui_rect area, int64_t now)
 {
     char t[96];
-    snprintf(t, sizeof(t), "FLIGHT LOG %d / L back", s_fl_n);
+    snprintf(t, sizeof(t), LS_KEYS("FLIGHT LOG %d / L back", "FLIGHT LOG %d"), s_fl_n);
     ls_panel_box(sf, area, t, TUI_YELLOW);
     const tui_rect in = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
     if (in.w < 20 || in.h < 3) return;
@@ -533,7 +534,7 @@ static void draw_flights(tui_surface *sf, tui_rect area, int64_t now)
     if (s_fl_say[0] && now - s_fl_said_us < 5000000)
         snprintf(t, sizeof(t), " %.60s ", s_fl_say);
     else
-        snprintf(t, sizeof(t), " * live  S save  C clear  UP DOWN scroll ");
+        snprintf(t, sizeof(t), "%s", LS_KEYS(" * live  S save  C clear  UP DOWN scroll ", " * live "));
     tui_put_str(sf, in, in.x + 1, in.y + in.h - 1, t, s_fl_say[0] && now - s_fl_said_us < 5000000 ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
 }
 
@@ -743,7 +744,7 @@ static void draw_radar(tui_surface *sf, tui_rect area)
     /* that question is the picture engine's; CartoCore's maps are not its */
     const char *why=ls_map_cartocore_style()?NULL:ls_map_status();
     tui_put_str(sf,area,area.x+2,area.y+area.h-2,
-        ls_tr(why && !ls_map_render_busy()?"No tiles here; MAPS in full map":"Tap aircraft for details"),LS_ATTR_DIM);
+        why && !ls_map_render_busy()?ls_tr("No tiles here; MAPS in full map"):"",LS_ATTR_DIM);
 }
 
 /* The dashboard band: what the last two minutes looked like. */
@@ -898,8 +899,38 @@ static void select_step_shown(int dir)
     adsb_select_set_icao(adsb_state_key(adsb_state_get(slots[next])));
 }
 
+/* A square face lists each aircraft on two rows: a row is 1.7 mm of glass. */
+static void draw_pair(tui_surface *sf, tui_rect list, int y, const adsb_aircraft_t *a, int age,
+                      const char *alt, const char *speed, bool chosen, bool alarm)
+{
+    const uint8_t hue = alarm ? TUI_RED : !a->pos_valid ? TUI_WHITE : a->altitude_valid && a->altitude < 10000 ? TUI_YELLOW : TUI_CYAN;
+    const uint8_t hot = chosen ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, (alarm ? TUI_RED : TUI_CYAN) | TUI_BRIGHT))
+                               : TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t dim = chosen ? hot : LS_ATTR_DIM;
+    static const char DIR[8][3] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+    char t[32];
+    if (chosen) tui_fill(sf, tui_rect_make(list.x + 1, y, list.w - 2, 2), ' ', hot);
+    tui_put_char(sf, list, list.x + 2, y, alarm ? '!' : a->pos_valid ? '>' : '.', hot);
+    if (a->callsign[0]) snprintf(t, sizeof(t), "%.8s", a->callsign);
+    else snprintf(t, sizeof(t), "%06lX", (unsigned long)a->icao);
+    tui_put_str(sf, list, list.x + 4, y, t, hot);
+    snprintf(t, sizeof(t), "%s ft", alt);
+    tui_put_str(sf, list, list.x + list.w - 3 - (int)strlen(t), y, t, hot);
+    snprintf(t, sizeof(t), "%06lX", (unsigned long)a->icao);
+    tui_put_str(sf, list, list.x + 4, y + 1, t, dim);
+    snprintf(t, sizeof(t), "%s kt", speed);
+    tui_put_str(sf, list, list.x + 14, y + 1, t, dim);
+    if (a->heading_valid) {
+        snprintf(t, sizeof(t), "%03d %s", a->heading, DIR[((a->heading + 22) / 45) & 7]);
+        tui_put_str(sf, list, list.x + 24, y + 1, t, dim);
+    }
+    snprintf(t, sizeof(t), "%d s ago", age);
+    tui_put_str(sf, list, list.x + list.w - 3 - (int)strlen(t), y + 1, t, dim);
+}
+
 static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
 {
+    const bool pair = ls_tui_is_square();
     const uint8_t frame  = TUI_ATTR(TUI_CYAN, TUI_BLACK);
     const uint8_t head   = ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN));
     const uint8_t sel    = ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
@@ -924,11 +955,13 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
 
     const bool narrow = list.w < WIDE_COLS;
 
+    if (!pair) {
     tui_fill(sf, tui_rect_make(list.x + 1, list.y + 1, list.w - 2, 1), ' ', head);
     tui_put_str(sf, list, list.x + 2, list.y + 1,
                 ls_tr(narrow ? "ICAO   CALLSIGN S    ALT  AGE"
                        : "ICAO   CALLSIGN S    ALT  SPD DIR  AGE  MSGS"),
                 head);
+    }
 
     int order[ADSB_MAX_TRACKED];
     const int ordered = list_order(order, now);
@@ -940,10 +973,10 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
 
     /* Keep the selection on screen without letting the list jump around: only
        scroll when the selection has actually left the window. */
-    const int nvis = list_h - 1;
+    const int nvis = pair ? list_h / 2 : list_h - 1;
     if (nvis > 0 && ordered > nvis &&
-        ls_drag_scroll(&s_drag, tui_rect_make(list.x + 1, list.y + 2, list.w - 2, nvis),
-                       1, &s_top, ordered, nvis)) s_free = true;
+        ls_drag_scroll(&s_drag, tui_rect_make(list.x + 1, list.y + (pair ? 1 : 2), list.w - 2, pair ? nvis * 2 : nvis),
+                       pair ? 2 : 1, &s_top, ordered, nvis)) s_free = true;
     if (!s_free) {
         if (sel_index < s_top) s_top = sel_index;
         if (sel_index >= s_top + nvis) s_top = sel_index - nvis + 1;
@@ -968,7 +1001,7 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
     }
 
     int row = 0;
-    for (int k = 0; k < ordered && row < list_h - 1; k++) {
+    for (int k = 0; k < ordered && row < nvis; k++) {
         const int slot = order[k];
         const adsb_aircraft_t *a = adsb_state_get(slot);
         /* k, not a count of rows drawn: sel_index and s_top are positions
@@ -1000,7 +1033,8 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
         uint8_t at = (k == sel_index) ? (alarm ? TUI_ATTR(TUI_BLACK, TUI_RED | TUI_BRIGHT) : sel)
                    : alarm                   ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED)
                    : a->pos_valid            ? body : stale;
-        tui_put_str(sf, list, list.x + 2, list.y + 2 + row, buf, at);
+        if (pair) draw_pair(sf, list, list.y + 1 + row * 2, a, age, alt, speed, k == sel_index, alarm);
+        else tui_put_str(sf, list, list.x + 2, list.y + 2 + row, buf, at);
         if (s_rows < ADSB_MAX_TRACKED) s_row_icao[s_rows++] = adsb_state_key(a);
         row++;
     }
@@ -1045,8 +1079,18 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
             "as high and as clear of walls as it can go.",
             "F follows the nearest   R picks the radio",
         };
+        /* The same, for a list the width of a square face. */
+        static const char *const HOW_NARROW[] = {
+            "Aircraft show here as heard on 1090 MHz;",
+            "the map plots those that send a place.",
+            "",
+            "Hear further: a 6.9 cm vertical antenna,",
+            "high up and clear of walls.",
+            "F follows the nearest   R picks the radio",
+        };
+        const char *const *how = list.w < 50 ? HOW_NARROW : HOW;
         for (int i = 0; i < (int)(sizeof(HOW) / sizeof(HOW[0])) && how_y + i < list.y + list.h - 1; i++)
-            tui_put_str(sf, list, list.x + 2, how_y + i, ls_tr(HOW[i]),
+            tui_put_str(sf, list, list.x + 2, how_y + i, ls_tr(i == 5 ? LS_KEYS(how[i], "FOLLOW keeps the nearest in view") : how[i]),
                         i == 5 ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
 
@@ -1313,7 +1357,7 @@ static const ls_opt_ctx_t CTX_ADSB = { .name = "ADS-B", .job = LS_RSEL_ADSB, .ra
 
 static void draw_weather(tui_surface *sf, tui_rect area, int64_t now)
 {
-    tui_box(sf, area, ls_tr("FIS-B TEXT / W aircraft / LEFT RIGHT scroll"), TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    tui_box(sf, area, ls_tr(LS_KEYS("FIS-B TEXT / W aircraft / LEFT RIGHT scroll", "FIS-B TEXT")), TUI_ATTR(TUI_CYAN, TUI_BLACK));
     tui_rect inside = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
     if (inside.w < 8 || inside.h < 2) return;
     bool have = false;
@@ -1360,6 +1404,8 @@ static bool desk_layout(void)
 }
 #endif
 
+static const char *s_square_keys;   /* the square face's bottom keys, as letters */
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     const int64_t now = esp_timer_get_time();
@@ -1400,18 +1446,30 @@ static void draw(tui_surface *sf, tui_rect area)
         {"ZOOM+",NULL,'=',false,false},{"ZOOM-",NULL,'-',false,false},
         ls_rsel_button(LS_RSEL_ADSB),ls_opt_button(&CTX_ADSB)};
     const int ntools=ls_opt_count(&CTX_ADSB)?8:7;
-    int th=ls_tui_compact()?1:ls_tui_is_wide()?3:10;
+    int th=ls_tui_compact()?1:ls_tui_is_square()?0:ls_tui_is_wide()?3:10;
     s_tools=tui_rect_make(area.x,area.y,area.w,th);
     if(!ls_tui_is_wide() && !ls_tui_compact() && s_tools.w>49) {s_tools.x+=(s_tools.w-49)/2;s_tools.w=49;}
     /* Eight across a landscape row leave no room for a value beside its
        label, which the three-row bar needs: the four-row bar gives the value
        its own line rather than cutting RADIO's in half. */
-    if(ls_tui_is_wide() && !ls_btn_compact_fits(s_tools,tools,ntools)) s_tools.h=th=4;
+    if(th && ls_tui_is_wide() && !ls_btn_compact_fits(s_tools,tools,ntools)) s_tools.h=th=4;
     ls_btn_bar_raised_slot(sf,s_tools,tools,ntools,-1,LS_BTN_SLOT_QUICK);
     area.y+=th;area.h-=th;
     }
 
-    if (ls_tui_compact() && area.h >= 8 && area.w >= 42) {
+    s_square_keys = NULL;
+    if (ls_tui_is_square() && area.h >= 18) {
+        /* Three or four keys for what is on the glass; a tap on an aircraft
+           opens it. The rest is on the bottom sheet. */
+        const bool page = s_detail || s_weather || s_log;
+        const ls_btn_t paged[] = {{"PREVIOUS"}, {"BACK"}, {"NEXT"}};
+        const ls_btn_t mapped[] = {{"LIST"}, {"ZOOM-"}, {"ZOOM+"}, {.label = "FOLLOW", .on = follow_mode() != LS_FOLLOW_OFF}};
+        const ls_btn_t listed[] = {{"MAP"}, {.label = "FOLLOW", .on = follow_mode() != LS_FOLLOW_OFF}, {"DETAILS"}};
+        s_square_keys = page ? "ubd" : s_radar_only ? "v-=f" : "vfe";
+        ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, area.y + area.h - 3, area.w, 3), page ? paged : s_radar_only ? mapped : listed,
+                             (int)strlen(s_square_keys), -1, LS_BTN_SLOT_SCREEN, 1, NULL);
+        area.h -= 3;
+    } else if (ls_tui_compact() && area.h >= 8 && area.w >= 42) {
         /* Desk: the three list keys on the window's last row. */
         const char *labels[] = {"UP prev", (s_detail || s_weather) ? "BACK" : "ENTER info", "DOWN next"};
         int x = area.x;
@@ -1425,7 +1483,7 @@ static void draw(tui_surface *sf, tui_rect area)
         area.h -= 1;
     } else if (area.h >= 18 && area.w >= 42) {
         const int nav_h = ls_tui_is_wide() ? 3 : 5;
-        const bool wide=ls_tui_is_wide();
+        const bool wide=ls_tui_is_wide() && ls_tui_keys_shown();
         const char *labels[] = {wide ? "UP prev" : "PREVIOUS", (s_detail || s_weather) ? "BACK" :
                                wide ? "ENTER info" : "DETAILS", wide ? "DOWN next" : "NEXT"};
         const int step = (area.w - 1) / 3;
@@ -1476,6 +1534,7 @@ static void draw(tui_surface *sf, tui_rect area)
    Keep the list height fixed so arriving contacts cannot move the scope. */
     int list_rows = ADSB_MAX_TRACKED + LIST_CHROME_ROWS;
     if(list_rows>area.h-RADAR_MIN_ROWS) list_rows=area.h-RADAR_MIN_ROWS;
+    if(ls_tui_is_square()) list_rows=0;   /* the map has a page */
     if (list_rows >= LIST_CHROME_ROWS + 2) {
         const tui_rect list  = tui_rect_make(area.x, area.y, area.w, list_rows);
         const tui_rect radar = tui_rect_make(area.x, area.y + list_rows,
@@ -1585,7 +1644,16 @@ static bool touch(int col, int row)
     /* The map in the desk layout is this one: its taps are handled below. */
     if (desk_layout() && !hit(s_radar_rect, col, row)) return ls_adsb_desk_touch(col, row);
 #endif
-    if(hit(s_tools,col,row)) {
+    if (s_square_keys) {
+        const int i = ls_btn_hit(col, row);
+        if (i >= 0 && i < (int)strlen(s_square_keys)) {
+            const char c = s_square_keys[i];
+            if (c == 'b' && s_log) return key(LS_TK_ESC, 0);
+            return c == 'u' ? key(LS_TK_UP, 0) : c == 'd' ? key(LS_TK_DOWN, 0)
+                 : c == 'b' || c == 'e' ? key(LS_TK_ENTER, 0) : key(LS_TK_CHAR, c);
+        }
+    }
+    if(ls_btn_in_bar(s_tools,LS_BTN_SLOT_QUICK,col,row)) {
         int i=ls_btn_hit_slot(col,row,LS_BTN_SLOT_QUICK);
         if(i>=0 && i<8) return key(LS_TK_CHAR,"mhvf=-ro"[i]);
         return true;
@@ -1626,7 +1694,7 @@ static bool touch(int col, int row)
 
     if (hit(s_list_rect, col, row)) {
         if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
-        const int index = row - s_list_rect.y - 2;
+        const int index = ls_tui_is_square() ? (row - s_list_rect.y - 1) / 2 : row - s_list_rect.y - 2;
         if (index >= 0 && index < s_rows) {
             s_free = false;
             adsb_select_set_icao(s_row_icao[index]);

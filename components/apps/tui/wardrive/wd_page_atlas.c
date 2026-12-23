@@ -305,7 +305,7 @@ static void route_plate(tui_surface *sf, tui_rect r, int cur, uint32_t now)
         }
         cv_draw(sf, c, c.x, y);
     } else {
-        put(sf, c, c.x, y + sh / 2 - 1, "no cells yet", TEXT);
+        put(sf, c, c.x, y + sh / 2 - 1, "no squares yet", TEXT);
         put(sf, c, c.x, y + sh / 2, "waiting for a GPS fix", DIM);
     }
     char t[32];
@@ -339,7 +339,7 @@ static void route_plate(tui_surface *sf, tui_rect r, int cur, uint32_t now)
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, "NEW HERE", nw, best ? best->nnew : -1, false, live ? V_NEW : -1, now, TUI_YELLOW);
     ty += step;
-    row_cmp(sf, c, c.x, ty, c.w, "CELLS", cells, best ? best->ncells : -1, false, live ? V_CELLS : -1, now, TUI_WHITE);
+    row_cmp(sf, c, c.x, ty, c.w, "SQUARES", cells, best ? best->ncells : -1, false, live ? V_CELLS : -1, now, TUI_WHITE);
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, mi ? "MILES" : "KM", km, best ? best->dist_m / per : -1, true, -1, now, TUI_GREEN);
 }
@@ -353,7 +353,7 @@ static void coverage_plate(tui_surface *sf, tui_rect r, int cur)
     const bool have = cur >= 0 && wd_atlas_route_info(cur, &rt);
     const int n = have ? wd_atlas_route_cells(cur, s_rc, MAX_RC) : s_in.live ? wd_atlas_run_cells(s_rc, MAX_RC) : 0;
     char chip[16] = "";
-    if (n) snprintf(chip, sizeof(chip), "%d CELLS", n);
+    if (n) snprintf(chip, sizeof(chip), "%d SQUARES", n);
     const tui_rect c = ls_plate(sf, r, r, TUI_GREEN, "COVERAGE", chip, TUI_WHITE);
     if (c.w < 20 || c.h < 2) return;
     if (!n) { put(sf, c, c.x, c.y + 1, "drive a route to fill this in", DIM); return; }
@@ -567,7 +567,7 @@ static void header(tui_surface *sf, tui_rect a)
     int x = a.x + ls_plate_tab(sf, a, a.x, a.y, "ATLAS", TUI_CYAN) + 1;
     const struct { unsigned v; const char *w; } F[] = {
         { s_in.devices, "DEV" }, { s_in.runs, "RUNS" }, { (unsigned)s_in.routes, s_in.routes == 1 ? "ROUTE" : "ROUTES" },
-        { wd_units_mph() ? (unsigned)(s_in.km / 1.609344 + 0.5) : s_in.km, wd_units_mph() ? "MI" : "KM" }, { s_in.cells, "CELLS" },
+        { wd_units_mph() ? (unsigned)(s_in.km / 1.609344 + 0.5) : s_in.km, wd_units_mph() ? "MI" : "KM" }, { s_in.cells, "SQUARES" },
     };
     for (size_t i = 0; i < sizeof(F) / sizeof(F[0]); i++) {
         snprintf(t, sizeof(t), "%u", F[i].v);

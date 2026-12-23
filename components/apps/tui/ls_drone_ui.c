@@ -350,7 +350,7 @@ static int header(tui_surface *sf, tui_rect a, int64_t now)
         put(sf, a, tx, a.y + 2, scanning_now(now), INK(TUI_CYAN));
     } else {
         put(sf, a, tx, a.y + 1, ls_tr("receive only, nothing sent"), LS_ATTR_DIM);
-        put(sf, a, tx, a.y + 2, ls_tr("Tap WATCH or W to start"), INK(TUI_YELLOW));
+        put(sf, a, tx, a.y + 2, ls_tr(LS_KEYS("Tap WATCH or W to start", "Tap WATCH to start")), INK(TUI_YELLOW));
     }
     if (!wide) {
         if (s_count == 1) snprintf(s, sizeof(s), "%s", ls_tr("1 link heard"));
@@ -408,7 +408,7 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
         put(sf, a, a.x + 2, a.y + 2, ls_tr(s_status.enabled ? "SKY QUIET" : "WATCH OFF"),
             s_status.enabled ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_YELLOW));
         put(sf, a, a.x + 2, a.y + 3, ls_tr(s_status.enabled ? "No drone link heard on any band."
-                                                           : "Tap WATCH or press W to listen."), LS_ATTR_DIM);
+                                                           : LS_KEYS("Tap WATCH or press W to listen.", "Tap WATCH to listen.")), LS_ATTR_DIM);
         /* Each source takes two rows (name, reason): both inside the box. */
         for (int i = 0; i < LS_DW_SOURCES && 6 + i * 2 < a.h - 1; i++) {
             char s[128];
@@ -460,16 +460,16 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
     }
 }
 
-typedef struct { const char *title; unsigned lo, hi; ls_dw_source_t a, b; uint8_t hue; } lane_t;
+typedef struct { const char *title, *brief; unsigned lo, hi; ls_dw_source_t a, b; uint8_t hue; } lane_t;
 static const lane_t LANES[] = {
-    { "900 MHz  ELRS / HOPPERS", 860, 930, LS_DW_ELRS900, LS_DW_HOPPER900, TUI_YELLOW },
-    { "2.4 GHz  ELRS / WIDEBAND", 2400, 2484, LS_DW_ELRS24, LS_DW_WIDE24, TUI_CYAN },
-    { "5.8 GHz  ANALOG FPV", 5645, 5945, LS_DW_ANALOG58, LS_DW_ANALOG58, TUI_MAGENTA },
+    { "900 MHz  ELRS / HOPPERS", "900 MHz", 860, 930, LS_DW_ELRS900, LS_DW_HOPPER900, TUI_YELLOW },
+    { "2.4 GHz  ELRS / WIDEBAND", "2.4 GHz", 2400, 2484, LS_DW_ELRS24, LS_DW_WIDE24, TUI_CYAN },
+    { "5.8 GHz  ANALOG FPV", "5.8 GHz", 5645, 5945, LS_DW_ANALOG58, LS_DW_ANALOG58, TUI_MAGENTA },
 };
 
 static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
 {
-    ls_panel_box(sf, box, L->title, L->hue);
+    ls_panel_box(sf, box, ls_fit(box.w - 6, L->title, L->brief), L->hue);
     const int status_rows = L->b == L->a ? 1 : 2;
     tui_rect plot = tui_rect_make(box.x + 1, box.y + 1, box.w - 2, box.h - 3 - status_rows);
     const int w = plot.w * 2, h = plot.h * 3;
@@ -528,7 +528,9 @@ static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
         const ls_dw_source_t src = k ? L->b : L->a;
         if (k && L->b == L->a) break;
         const bool on = s_status.running[src];
-        snprintf(s, sizeof(s), "%c %s %.*s", on ? '*' : '.', label(src), box.w - 18 > 0 ? box.w - 18 : 0,
+        const char *l = label(src);
+        if ((int)strlen(l) + 4 > box.w && strchr(l, ' ')) l = strchr(l, ' ') + 1;     /* the lane names the band */
+        snprintf(s, sizeof(s), "%c %s %.*s", on ? '*' : '.', l, box.w - 18 > 0 ? box.w - 18 : 0,
                  on ? ls_tr("scanning") : (s_status.reason[src][0] ? ls_tr(s_status.reason[src]) : ls_tr("off")));
         put(sf, box, box.x + 2, box.y + box.h - 1 - status_rows + k, s, on ? INK(TUI_GREEN) : LS_ATTR_DIM);
     }
@@ -745,7 +747,7 @@ static void tower(tui_surface *sf, tui_rect a, const ls_drone_watch_entry_t *e, 
     trend_words(e, t, sizeof(t), &tink);
     put(sf, a, a.x + 3, a.y + 6 + rows, t, tink);
     spark(sf, tui_rect_make(a.x + 2, a.y + 8 + rows, a.w - 4, 2), e, hue);
-    put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr("Turn slowly; stronger is closer or facing it."), LS_ATTR_DIM);
+    put(sf, a, a.x + 2, a.y + a.h - 2, ls_fit(a.w - 3, ls_tr("Turn slowly; stronger is closer or facing it."), ls_tr("Turn slowly; stronger is closer")), LS_ATTR_DIM);
 }
 
 static void brg_feed(const ls_drone_watch_entry_t *e, int64_t now)
@@ -821,7 +823,7 @@ static void find_page(tui_surface *sf, tui_rect a, int64_t now)
              (unsigned)s_pick + 1, (unsigned)s_count);
     put(sf, a, a.x + 2, a.y + 2, s, BRIGHT(hue));
     /* A tap anywhere here steps to the next link (touch()): say so. */
-    if (s_count > 1) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
+    if (s_count > 1 && !ls_tui_compact()) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
     if (e->link_rate_hz) {
         snprintf(s, sizeof(s), "%u Hz  %u channels  %u/100", e->link_rate_hz,e->link_channels,e->link_score);
         put(sf, a, a.x + 2, a.y + 4, s, BRIGHT(hue));
@@ -890,7 +892,7 @@ static void log_page(tui_surface *sf, tui_rect a, int64_t now)
         snprintf(t, sizeof(t), " %.*s ", a.w - 6 > 60 ? 60 : (a.w - 6 > 0 ? a.w - 6 : 0), s_said);
         put(sf, a, a.x + 2, y_end, t, BRIGHT(TUI_YELLOW));
     } else {
-        snprintf(t, sizeof(t), " * live  S save  C clear  [ ] scroll ");
+        snprintf(t, sizeof(t), "%s", LS_KEYS(" * live  S save  C clear  [ ] scroll ", " * live "));
         put(sf, a, a.x + 2, y_end, t, LS_ATTR_DIM);
     }
 }
@@ -1086,7 +1088,7 @@ static void select_step(int d)
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     /* The Remote ID page has its own OPTIONS (sort, units, alerts, BLE
        receiver), which its own text points at: O opens those there. */

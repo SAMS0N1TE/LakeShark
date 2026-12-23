@@ -35,6 +35,8 @@ typedef enum {
 } gpio_pull_mode_t;
 
 esp_err_t gpio_set_pull_mode(gpio_num_t gpio, gpio_pull_mode_t pull);
+typedef struct { int pu, pd; } gpio_io_config_t;   /* the fields the firmware reads */
+esp_err_t gpio_get_io_config(gpio_num_t gpio, gpio_io_config_t *out);
 
 /* One pull at a time (ls_lora_hw_set_bus_pulls): nothing to hold on the host. */
 static inline esp_err_t gpio_pullup_en(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
@@ -43,6 +45,7 @@ static inline esp_err_t gpio_pulldown_en(gpio_num_t gpio) { (void)gpio; return E
 static inline esp_err_t gpio_pulldown_dis(gpio_num_t gpio) { (void)gpio; return ESP_OK; }
 
 esp_err_t gpio_config(const gpio_config_t *config);
+esp_err_t gpio_set_direction(gpio_num_t gpio, int mode);
 esp_err_t gpio_set_level(gpio_num_t gpio, uint32_t level);
 int gpio_get_level(gpio_num_t gpio);
 

@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "../../../../main/ble_hid.h"
-#include "../../../../app-sdk/apps/meshtastic/qrcodegen.h"
+#include "../../../../app-sdk/lib/qrcodegen.h"
 #include "../ls_braille.h"
 #include "../ls_rterm.h"
 #include "../ls_tui_ui.h"

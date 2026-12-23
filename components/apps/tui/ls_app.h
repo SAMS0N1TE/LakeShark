@@ -56,9 +56,9 @@ typedef enum {
     LS_APP_GPS_NAVIGATES,
 } ls_app_gps_t;
 
-/* Keys are deliberately NOT here. Every screen already carries a .hint line
-   that is drawn at the bottom of the glass, and the [?] overlay reads that
-   same string. A second list would be a second thing to keep true. */
+/* Keys are not here when the screen's .hint line lists them: the [?] overlay
+   reads that same string. A screen whose bottom row carries live detail
+   instead gives its keys in .keys, and only there. */
 typedef struct {
     /* One or two sentences saying what the app is for, in the operator's
        terms and not the implementation's. Shown at the top of [?]. */
@@ -73,6 +73,8 @@ typedef struct {
     ls_app_gps_t gps;
     /* What position is used for. Required unless GPS_UNUSED. */
     const char *gps_note;
+    /* The keys, when .hint is not them. NULL otherwise. */
+    const char *keys;
 } ls_app_doc_t;
 
 typedef struct {

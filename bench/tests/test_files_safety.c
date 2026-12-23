@@ -21,6 +21,10 @@ static int test_mkdir(const char *path);
 #define ferror test_ferror
 #define rename test_rename
 #include "../../components/apps/tui/screens/ext/scr_files.c"
+
+void ls_tui_geometry(int *c, int *r, int *w, int *h) { if (c) *c = 0; if (r) *r = 0; if (w) *w = 0; if (h) *h = 0; }
+void ls_tui_image(tui_rect cells, const uint16_t *px, int w, int h, uint32_t serial) { (void)cells; (void)px; (void)w; (void)h; (void)serial; }
+bool ls_sdcard_size(uint64_t *total, uint64_t *free_bytes) { *total = 1000; *free_bytes = 400; return true; }
 #undef stat
 #undef fopen
 #undef rec_file_open_new

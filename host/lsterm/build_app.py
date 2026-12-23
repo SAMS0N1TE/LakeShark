@@ -38,7 +38,7 @@ def stage_sdk():
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)
     for name in ("lsdk.py", "lap.py", "lapboard.py", "lsstore.py", "apidoc.py", "api_registry.py", "toolchain.py",
-                 "host_toolchain.py", "frozen_sim.py", "exports.txt", "README.md"):
+                 "host_toolchain.py", "simapp.py", "simhot.py", "simtest.py", "checkapp.py", "airfile.py", "exports.txt", "README.md"):
         shutil.copy2(os.path.join(SDK, name), dest)
     for name in ("include", "templates", "studio", "lib", "docs", "native"):
         shutil.copytree(os.path.join(SDK, name), os.path.join(dest, name),
@@ -128,7 +128,7 @@ def main():
            "--hidden-import", "lsweb", "--hidden-import", "lsdesk", "--hidden-import", "lapboard",
            "--hidden-import", "serial.tools.list_ports",
            *sum((["--hidden-import", m] for m in ("lsdk", "lap", "lsstore", "apidoc", "api_registry", "toolchain",
-                                                 "host_toolchain", "frozen_sim", "server", "ai")), []),
+                                                 "host_toolchain", "simapp", "simhot", "simtest", "checkapp", "airfile", "server", "ai")), []),
            # Windows' WebView2 only: pywebview's Qt/GTK backends would drag in PySide6 and more.
            "--hidden-import", "webview.platforms.winforms", "--hidden-import", "webview.platforms.edgechromium",
            *sum((["--exclude-module", m] for m in EXCLUDE), []),

@@ -147,6 +147,12 @@
 #define LS_BOARD_PANEL_RM69A10   1
 #define LS_BOARD_PANEL_HI8561    1
 
+/* TRIAL: the M5's drop-down and page swipes on this glass (tui/ls_slide_big.h). */
+#if defined(CONFIG_LS_SWIPE_TRIAL) && CONFIG_LS_SWIPE_TRIAL
+#define LS_BOARD_SLIDES          1
+#define LS_SWIPE_TRIAL           1
+#endif
+
 /* Which panels the boot may bring up: 0 reads the ID, else one is forced. */
 #if defined(CONFIG_LS_TDP4_PANEL_HI8561)
 #define LS_BOARD_PANEL_FORCED    2      /* LS_PANEL_KIND_HI8561 */

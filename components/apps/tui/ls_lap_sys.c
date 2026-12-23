@@ -1,4 +1,6 @@
 #include "ls_lap_capture.h"
+#include "ls_lap_cell.h"
+#include "ls_lap_heard.h"
 #include "ls_lap_ble_peripheral.h"
 #include "ls_lap_context.h"
 /* See ls_lap_sys.h. */
@@ -10,12 +12,16 @@
 #include "ls_lap_radio.h"
 #include "ls_lap_kit.h"
 #include "ls_lap_service.h"
+#include "ls_lap_map.h"
 #include "ls_lap_sensors.h"
 #include "ls_lap_usage.h"
 #ifdef ESP_PLATFORM
 void ls_lap_pins_end(void);           /* ls_lap_pins.c */
+void ls_lap_mixrf_end(void);          /* ls_lap_mixrf.c */
 #else
 void ls_lap_pins_end(void) __attribute__((weak));   /* not in every bench target */
+void ls_lap_mixrf_end(void) __attribute__((weak));
+void ls_lap_map_end(void) __attribute__((weak));
 #endif
 #include <errno.h>
 #include <math.h>
@@ -30,7 +36,7 @@ void ls_lap_pins_end(void) __attribute__((weak));   /* not in every bench target
 #define SD_LIST_MAX 256
 
 static void (*wake_io)(void);
-void ls_lap_sys_set_wake(void (*wake)(void)) { wake_io = wake; ls_lap_net_set_wake(wake); ls_lap_av_set_wake(wake); ls_lap_system_wake(wake); }
+void ls_lap_sys_set_wake(void (*wake)(void)) { wake_io = wake; ls_lap_net_set_wake(wake); ls_lap_cell_set_wake(wake); ls_lap_heard_set_wake(wake); ls_lap_av_set_wake(wake); ls_lap_system_wake(wake); }
 
 /* ---- paths -------------------------------------------------------------- */
 
@@ -869,6 +875,7 @@ void ls_lap_sys_hide(void)
     ls_lap_peripheral_release_inputs();
     ls_lap_system_hide();
     ls_lap_kit_end();
+    ls_lap_map_end();
     ls_lap_input_enable(false);
     if (!p4_sys.open) return;
     if (p4_sys.bright_set) display_ctl_reapply();
@@ -890,9 +897,13 @@ void ls_lap_sys_end(void)
     const bool shown=ls_lap_service_shown();
     ls_lap_sensors_end();
     ls_lap_kit_end();
+    ls_lap_map_end();                    /* the map it was showing */
     ls_lap_input_enable(false);
     ls_lap_net_end(); ls_lap_av_end(); ls_lap_capture_end();
     ls_lap_pins_end();                   /* the pin map's GPIO, PWM, I2C and UART */
+    ls_lap_mixrf_end();                  /* the keyboard's CC1101, nRF24 and NFC */
+    ls_lap_cell_end();                   /* its cell search */
+    ls_lap_heard_end();                  /* and what it listens for */
     ls_lap_radio_end();                  /* the worker closes the session and frees the radio */
     if (!p4_sys.open) return;
     p4_sys.open = false;
@@ -925,8 +936,9 @@ bool ls_lap_sys_service(void)
     const bool net = ls_lap_net_service();
     const bool a = jobs_service();
     const bool b = mesh_service();
+    const bool cell = ls_lap_cell_service() | ls_lap_heard_service();
     const bool radio = ls_lap_radio_service();
-    return system || sensors || av || net || a || b || radio;
+    return system || sensors || av || net || a || b || cell || radio;
 }
 
 /* ====================================================================== */
@@ -1044,18 +1056,21 @@ void ls_lap_sys_frame(tui_rect area)
     ls_lap_input_touch(host.x, host.y, host.down);
     if (host.swipe) { p4_finger.swipe = host.swipe; host.swipe = 0; }
     p4_tones.tail = p4_tones.head;                    /* the bench has no speaker */
+    ls_lap_cell_service();
+    ls_lap_heard_service();
     ls_lap_radio_service();                     /* no worker here: one pass a frame */
 }
-void ls_lap_sys_end(void) { ls_lap_system_hide(); ls_lap_system_detach(); ls_lap_sensors_end(); ls_lap_kit_end(); ls_lap_input_enable(false); ls_lap_net_end(); ls_lap_av_end(); if (ls_lap_capture_end) ls_lap_capture_end(); if (ls_lap_pins_end) ls_lap_pins_end(); ls_lap_radio_end(); jobs_abandon(); }
-void ls_lap_sys_hide(void) { ls_lap_peripheral_release_inputs(); ls_lap_system_hide(); ls_lap_kit_end(); ls_lap_input_enable(false); }
+void ls_lap_sys_end(void) { ls_lap_system_hide(); ls_lap_system_detach(); ls_lap_sensors_end(); ls_lap_kit_end(); if (ls_lap_map_end) ls_lap_map_end(); ls_lap_input_enable(false); ls_lap_net_end(); ls_lap_av_end(); if (ls_lap_capture_end) ls_lap_capture_end(); if (ls_lap_pins_end) ls_lap_pins_end(); if (ls_lap_mixrf_end) ls_lap_mixrf_end(); ls_lap_cell_end(); ls_lap_heard_end(); ls_lap_radio_end(); jobs_abandon(); }
+void ls_lap_sys_hide(void) { ls_lap_peripheral_release_inputs(); ls_lap_system_hide(); ls_lap_kit_end(); if (ls_lap_map_end) ls_lap_map_end(); ls_lap_input_enable(false); }
 bool ls_lap_sys_service(void)
 {
     const bool system = ls_lap_system_service();
     const bool sensors = ls_lap_sensors_service();
     const bool av = ls_lap_av_service();
     const bool net = ls_lap_net_service();
+    const bool cell = ls_lap_cell_service() | ls_lap_heard_service();
     const bool radio = ls_lap_radio_service();
-    return jobs_service() || system || sensors || av || net || radio;
+    return jobs_service() || system || sensors || av || net || cell || radio;
 }
 #endif
 

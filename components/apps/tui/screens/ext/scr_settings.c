@@ -42,6 +42,7 @@
 #include "../../ls_radio_panel.h"
 #include "../../ls_lock.h"
 #include "../../ls_saver.h"
+#include "../../ls_slide_ui.h"
 #include "../../ls_netui.h"
 #include "ls_hub.h"
 
@@ -462,13 +463,55 @@ static void service_stop(unsigned i)
 SERVICE_ROW(0) SERVICE_ROW(1) SERVICE_ROW(2) SERVICE_ROW(3)
 #undef SERVICE_ROW
 
+/* ---- scroll: what a finger may pull (ls_slide_ui.h) ------------------------ */
+#if LS_HAS_SLIDES
+#define SWIPE_ROW(name, field, yes, no) \
+    static int  name##_on(void) { return !ls_slide_opts().field; } \
+    static void name##_show(char *b, size_t n) { snprintf(b, n, "%s", ls_tr(name##_on() ? yes : no)); } \
+    static void name##_next(void) { ls_slide_opts_t o = ls_slide_opts(); o.field = !o.field; ls_slide_opts_set(o); }
+SWIPE_ROW(swpage, no_pages, "on", "off")
+SWIPE_ROW(swdrop, no_drop, "on", "off")
+SWIPE_ROW(swkeys, hide_keys, "shown", "hidden")
+SWIPE_ROW(swback, no_back, "on", "off")
+#undef SWIPE_ROW
+static int  swtabs_on(void) { return ls_slide_opts().show_tabs; }
+static void swtabs_show(char *b, size_t n) { snprintf(b, n, "%s", ls_tr(swtabs_on() ? "shown" : "hidden")); }
+static void swtabs_next(void) { ls_slide_opts_t o = ls_slide_opts(); o.show_tabs = !o.show_tabs; ls_slide_opts_set(o); }
+static const char *swreach_word(void) { static const char *const W[] = { "normal", "short", "long" }; return W[ls_slide_opts().reach % 3]; }
+static const char *swpace_word(void) { static const char *const W[] = { "quick", "soft", "at once" }; return W[ls_slide_opts().pace % 3]; }
+static void swreach_show(char *b, size_t n) { snprintf(b, n, "%s", ls_tr(swreach_word())); }
+static void swpace_show(char *b, size_t n) { snprintf(b, n, "%s", ls_tr(swpace_word())); }
+/* In the order of the pull: short, normal, long. */
+static void swreach_next(void)
+{
+    static const uint8_t NEXT[] = { 2, 0, 1 };
+    ls_slide_opts_t o = ls_slide_opts(); o.reach = NEXT[o.reach % 3]; ls_slide_opts_set(o);
+}
+static void swpace_next(void) { ls_slide_opts_t o = ls_slide_opts(); o.pace = (uint8_t)((o.pace + 1) % 3); ls_slide_opts_set(o); }
+#if defined(LS_SWIPE_TRIAL)
+#define sw_fixed NULL
+#else
+static bool sw_fixed(void) { return true; }      /* a square screen has its keys on the sheets for good */
+#endif
+/* Tabs hide on the drop-down only while there is one. */
+#if defined(LS_SWIPE_TRIAL)
+static bool swtabs_away(void) { return ls_slide_opts().no_drop; }
+#else
+static bool swtabs_away(void) { return true; }
+#endif
+#endif
+
 /* ---- pages ---------------------------------------------------------------
    Two levels and no more: the first page has the controls reached for most
    (volume, brightness, mute, lock, rotate) over six cards, each in its own
    colour, and a card opens its page. A page lists its settings under a live
    panel of what they act on; BACK, ESC or BACKSPACE return. */
 
-enum { SETP_ROOT, SETP_DISPLAY, SETP_SOUND, SETP_POWER, SETP_RADIO, SETP_NETWORK, SETP_SYSTEM, SETP_COUNT };
+enum { SETP_ROOT, SETP_DISPLAY, SETP_SOUND, SETP_POWER, SETP_RADIO, SETP_NETWORK, SETP_SYSTEM,
+#if LS_HAS_SLIDES
+       SETP_SCROLL,
+#endif
+       SETP_COUNT };
 
 typedef struct {
     const char   *title;
@@ -586,6 +629,18 @@ static void panel_power(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_radio(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_network(tui_surface *sf, tui_rect r, uint8_t hue);
 static void panel_system(tui_surface *sf, tui_rect r, uint8_t hue);
+#if LS_HAS_SLIDES
+static void panel_scroll(tui_surface *sf, tui_rect r, uint8_t hue);
+static const item_t SCROLL_ITEMS[] = {
+    { .label = "Page scroll",    .show = swpage_show,  .next = swpage_next, .on = swpage_on },
+    { .label = "Swipe back",     .show = swback_show,  .next = swback_next, .on = swback_on, .hidden = sw_fixed },
+    { .label = "Drop-down",      .show = swdrop_show,  .next = swdrop_next, .on = swdrop_on, .hidden = sw_fixed },
+    { .label = "Bottom buttons", .show = swkeys_show,  .next = swkeys_next, .on = swkeys_on, .hidden = sw_fixed },
+    { .label = "Top tabs",       .show = swtabs_show,  .next = swtabs_next, .on = swtabs_on, .hidden = swtabs_away },
+    { .label = "Pull",           .show = swreach_show, .next = swreach_next },
+    { .label = "Glide",          .show = swpace_show,  .next = swpace_next },
+};
+#endif
 static int wrap(tui_surface *sf, tui_rect box, int x, int y, int w, int rows, const char *t, uint8_t at);
 
 static const set_page_t SET_PAGES[SETP_COUNT] = {
@@ -602,8 +657,16 @@ static const set_page_t SET_PAGES[SETP_COUNT] = {
                        NETWORK_ITEMS, COUNT(NETWORK_ITEMS), panel_network, 8 },
     [SETP_SYSTEM]  = { "SYSTEM", "language, clock, USB", TUI_WHITE, LS_ICON_CHIP,
                        SYSTEM_ITEMS, COUNT(SYSTEM_ITEMS), panel_system, 8 },
+#if LS_HAS_SLIDES
+    [SETP_SCROLL]  = { "SCROLL", "swipes, hide buttons", TUI_CYAN, LS_ICON_COMPASS,
+                       SCROLL_ITEMS, COUNT(SCROLL_ITEMS), panel_scroll, 16 },
+#endif
 };
+#if LS_HAS_SLIDES
+#define N_CARDS (SETP_COUNT - 1 - !ls_slide_on())      /* SCROLL, the last, is for a screen that slides */
+#else
 #define N_CARDS (SETP_COUNT - 1)
+#endif
 #define MAX_ITEMS 16
 
 static const set_page_t *page_get(void) { return &SET_PAGES[s_page]; }
@@ -637,7 +700,7 @@ static void page_open(int p)
 #define HUE_HI(h) ((uint8_t)((h) | TUI_BRIGHT))
 
 typedef struct { tui_rect r; int item; int page; } hit_t;
-EXT_RAM_BSS_ATTR static hit_t    s_hit[MAX_ITEMS + N_CARDS + 2];
+EXT_RAM_BSS_ATTR static hit_t    s_hit[MAX_ITEMS + SETP_COUNT + 1];
 static int      s_hit_n;
 static tui_rect s_back;
 static tui_rect s_dec[MAX_ITEMS], s_inc[MAX_ITEMS];
@@ -829,6 +892,64 @@ static void panel_display(tui_surface *sf, tui_rect r, uint8_t hue)
     }
 }
 
+#if LS_HAS_SLIDES
+/* The screen as a finger finds it: what is on the glass, what each edge pulls
+   in, and how long the last swipes took to answer. */
+static void panel_scroll(tui_surface *sf, tui_rect r, uint8_t hue)
+{
+    const ls_slide_opts_t o = ls_slide_opts();
+    const bool keys = ls_btn_deck_on(), wide = r.w >= 44;
+    const uint8_t rim = ls_ink_hue(TUI_ATTR(TUI_WHITE, TUI_BLACK)), off = LS_ATTR_DIM;
+    const uint8_t drop = ls_ink_hue(TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)), page = ls_ink_hue(TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t from = ls_ink_hue(TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)), there = ls_ink_hue(TUI_ATTR(TUI_GREEN, TUI_BLACK));
+    int h = r.h < 11 ? r.h : 11;
+    if (h < 7) return;
+    const int w = wide ? 26 : r.w < 30 ? r.w : 30, x = r.x + (wide ? 1 : (r.w - w) / 2), y = r.y;
+    char row[40];
+    for (int i = 0; i < h; i++) {                /* the glass */
+        const bool end = i == 0 || i == h - 1;
+        memset(row, end ? '-' : ' ', (size_t)w); row[0] = row[w - 1] = end ? '+' : '|'; row[w] = 0;
+        tui_put_str(sf, r, x, y + i, row, rim);
+    }
+    const int mid = x + w / 2;
+    if (o.show_tabs || o.no_drop) tui_put_str(sf, r, x + 2, y + 1, w >= 26 ? "HOME MESH RADIOS SET" : "HOME MESH", there);
+    if (!keys) tui_put_str(sf, r, mid - 7, y + h - 2, "[ KEY ] [ KEY ]", there);
+    tui_put_str(sf, r, mid - 5, y, o.no_drop ? "----------" : "==========", o.no_drop ? off : drop);
+    for (int i = 0; i < 2; i++) tui_put_str(sf, r, mid - 1, y + 2 + i, i ? "\\/" : "||", o.no_drop ? off : drop);
+    if (keys) {
+        tui_put_str(sf, r, mid - 5, y + h - 1, "==========", from);
+        for (int i = 0; i < 2; i++) tui_put_str(sf, r, mid - 1, y + h - 3 + i, i ? "||" : "/\\", from);
+    }
+    const int m = y + h / 2;                     /* sideways, as far as a slow pull must go */
+    const int run = o.reach == 1 ? 3 : o.reach == 2 ? 9 : 6;
+    for (int k = 0; k < 2; k++) {
+        const int a = k ? x + w - 3 : x + 2, d = k ? -1 : 1;
+        for (int i = 0; i < run; i++) tui_put_char(sf, r, a + d * i, m, i == run - 1 ? (k ? '<' : '>') : '-', o.no_pages ? off : page);
+    }
+    const uint32_t us = ls_slide_lag_us();
+    char v[24];
+    if (us && us < 1000000) snprintf(v, sizeof(v), "%lu.%lu ms", (unsigned long)(us / 1000), (unsigned long)(us % 1000 / 100));
+    else snprintf(v, sizeof(v), "%s", ls_tr("no swipe yet"));
+    if (!wide) {                                 /* under the glass, as many as there are rows for */
+        int at = y + h + (r.h > h + 1);
+        const int end = r.y + r.h;
+        if (at < end) kv(sf, r, x, at, ls_tr("ANSWERS IN"), v, hue);
+        if (us && at + 1 < end) ls_meter_ascii(sf, r, x, at + 1, w, us > 50000 ? 1.0f : us / 50000.0f, HUE_HI(us < 17000 ? TUI_GREEN : us < 34000 ? TUI_YELLOW : TUI_RED));
+        at += 3;
+        if (at < end) kv(sf, r, x, at, ls_tr("FROM ABOVE"), ls_tr(o.no_drop ? "off" : "drop-down"), hue);
+        if (at + 1 < end) kv(sf, r, x, at + 1, ls_tr("SIDEWAYS"), ls_tr(o.no_pages ? "off" : "HOME pages"), hue);
+        if (at + 2 < end) kv(sf, r, x, at + 2, ls_tr("FROM BELOW"), ls_tr(keys ? "app buttons" : "off"), hue);
+        return;
+    }
+    const int tx = x + w + 3, tw = r.x + r.w - tx;
+    kv(sf, r, tx, y + 1, ls_tr("FROM ABOVE"), ls_tr(o.no_drop ? "off" : "drop-down"), hue);
+    kv(sf, r, tx, y + 3, ls_tr("SIDEWAYS"), ls_tr(o.no_pages ? "off" : "HOME pages"), hue);
+    kv(sf, r, tx, y + 5, ls_tr("FROM BELOW"), ls_tr(keys ? "app buttons" : "off"), hue);
+    kv(sf, r, tx, y + 7, ls_tr("ANSWERS IN"), v, hue);
+    if (us && h > 9 && tw > 8) ls_meter_ascii(sf, r, tx, y + 8, tw - 2, us > 50000 ? 1.0f : us / 50000.0f, HUE_HI(us < 17000 ? TUI_GREEN : us < 34000 ? TUI_YELLOW : TUI_RED));
+}
+#endif
+
 static void panel_sound(tui_surface *sf, tui_rect r, uint8_t hue)
 {
     char v[32];
@@ -1006,6 +1127,7 @@ static void status_line(tui_surface *sf, tui_rect r, int y)
     if (ls_gauge_get(&g) && g.present) {
         const uint8_t c = g.percent > 50 ? (TUI_GREEN | TUI_BRIGHT) : g.percent > 20 ? (TUI_YELLOW | TUI_BRIGHT) : (TUI_RED | TUI_BRIGHT);
         if (g.full) snprintf(v, sizeof(v), "%s", ls_tr("ON USB, FULL"));
+        else if (g.plugged && !g.charging && g.percent >= 100) snprintf(v, sizeof(v), "%s", ls_tr("ON USB"));
         else snprintf(v, sizeof(v), "%s %u%%", ls_tr(g.charging ? "CHARGING" : g.plugged ? "ON USB" : "BATTERY"),
                       (unsigned)g.percent);
         tui_put_str(sf, r, x, y, v, ls_ink_hue(TUI_ATTR(c, TUI_BLACK)));
@@ -1117,11 +1239,11 @@ static void draw_root(tui_surface *sf, tui_rect body)
     const int rows = (N_CARDS + cols - 1) / cols;
     int ch = area.h / rows;
     if (ch > 12) ch = 12;
-    const int cwid = area.w / cols;
     for (int c = 0; c < N_CARDS; c++) {
-        const int col = c % cols, row = c / cols;
+        const int row = c / cols, left_over = N_CARDS - row * cols;
+        const int in = left_over < cols ? left_over : cols, col = c % cols, cwid = area.w / in;     /* a short row fills the width */
         const tui_rect a = tui_rect_make(area.x + col * cwid, area.y + row * ch,
-                                         col == cols - 1 ? area.w - col * cwid : cwid, ch);
+                                         col == in - 1 ? area.w - col * cwid : cwid, ch);
         card_draw(sf, a, c + 1, s_sel == q + c);
         hit_add(a, -1, c + 1);
     }
@@ -1144,6 +1266,14 @@ static const struct { const char *label, *what; } HELP[] = {
     { "Screensaver", "An installed screensaver app that opens on HOME when nothing has been touched. A touch closes it." },
     { "Saver after", "How long HOME sits untouched before the screensaver opens. Screen off still turns the panel dark." },
     { "Preview", "Opens the chosen screensaver now. A touch brings you back here." },
+#if LS_HAS_SLIDES
+    { "Page scroll", "HOME's pages follow a finger going sideways. QUICK and the buttons stay put." },
+    { "Drop-down", "Pull from the top for brightness, volume, sleep, lock and the four tabs." },
+    { "Bottom buttons", "Hidden, an app gets their rows and they come up from the bottom edge." },
+    { "Top tabs", "Hidden, HOME, MESH, RADIOS and SET are on the drop-down." },
+    { "Pull", "How far a slow pull goes before letting go opens it. A flick always does." },
+    { "Glide", "How the rest of the way looks once the finger is off." },
+#endif
     { "Boot sound", "What plays when the board starts." },
     { "Voice", "Spoken callouts from the radio apps." },
     { "Alert sound", "A sound for alerts that need attention." },

@@ -3,6 +3,7 @@
 No second list of exported names. Family policies describe host backends, not
 hardware support. Unknown exports are explicitly missing, never silently real.
 """
+import functools
 import re
 from pathlib import Path
 
@@ -13,18 +14,28 @@ def version(sdk):
     return max(tuple(map(int, pair)) for pair in pairs)
 
 
-def since(entry, sdk):
-    text = (sdk / 'include' / entry['header']).read_text(encoding='utf-8')
+@functools.lru_cache(maxsize=None)
+def _declared(path, stamp):
+    """Where each name is first called or declared outside a comment, and the #if
+    lines open there: one walk over the header instead of one for every name."""
+    text = path.read_text(encoding='utf-8')
     # A documentation cross-reference can precede the declaration's version
     # guard (for example the 2.1 service docs mention the new 2.6 limit call).
     clean = re.sub(r'/\*.*?\*/|//[^\n]*',lambda m:' '*len(m[0]),text,flags=re.S)
-    before = text[:re.search(r'\b' + entry['name'] + r'\s*\(', clean).start()]
-    guards = []
-    for line in before.splitlines():
-        if re.match(r'\s*#\s*if', line): guards.append(line)
-        elif re.match(r'\s*#\s*endif', line) and guards: guards.pop()
-    for minor in range(14, 0, -1):
-        if any('LAP_API_2' + str(minor) in g for g in guards): return '2.' + str(minor)
+    names, guards = {}, []
+    for m in re.finditer(r'(?m)^[ \t]*#[ \t]*(if|endif)[^\n]*|\b(\w+)\s*\(', clean):
+        if m[2]: names.setdefault(m[2], (m.start(2), tuple(guards)))
+        elif m[1] == 'if': guards.append(m[0])
+        elif guards: guards.pop()
+    return text, names
+
+
+def since(entry, sdk):
+    path = sdk / 'include' / entry['header']
+    text, names = _declared(path, path.stat().st_mtime_ns)
+    at, guards = names[entry['name']]
+    minors = [int(k) for g in guards for k in re.findall(r'\bLAP_API_2(\d+)\b', g)]
+    if minors: return '2.%d' % max(minors)      # read off the guard: the next API needs nothing here
     n = entry['name']
     if entry['header'] == 'lakeshark_ui.h': return '2.1'
     if entry['header'] == 'lap3d.h':
@@ -34,7 +45,7 @@ def since(entry, sdk):
     if n.startswith(('lap_tcp_', 'lap_net_')): return '1.3'
     if n.startswith(('lap_aircraft', 'lap_say')) or n == 'lap_immersive': return '1.2'
     marker = text.find('API 1.1: the board itself')
-    if marker >= 0 and len(before) > marker: return '1.1'
+    if marker >= 0 and at > marker: return '1.1'
     return '1.0'
 
 
@@ -123,6 +134,22 @@ def policy(n):
     if n == 'lap_radio_features' or n.startswith(('lap_lrscan_', 'lap_zb_', 'lap_sweep_')):
         cap = 'LAP_CAP_RADIO_RX'
         status, reason = 'limited', 'Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md.'
+    # API 2.15: the keyboard's CC1101, nRF24 and NFC front end.
+    if n.startswith('lap_mixrf_'):
+        cap = None if n == 'lap_mixrf_stop' else 'LAP_CAP_RADIO_RX'
+        status, reason = 'limited', 'The shared app layer with the firmware\'s ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md.'
+    # API 2.18: what the board hears around it.
+    if n.startswith('lap_hear'):
+        cap = 'LAP_CAP_RADIO_RX' if n != 'lap_hear_stop' else None
+        status, reason = 'faked', 'The shared app layer over made-up senders that move with the clock (bench/shims/ls_heard_sim.c): three weather sensors, a balloon, two dogs. LSSIM_HEARD=none refuses every start, busy is a board whose owner runs an experiment, newer one with a kind the app does not know. No RF.'
+    # API 2.17: a map in the app, a server, the keyboard chips' registers.
+    if n in ('lap_mixrf_spi', 'lap_mixrf_spi_result'):
+        reason = 'The firmware\'s own list of what may be written (ls_mixrf_raw.h) over a register model of the CC1101, nRF24 and ST25R3916: reset values, the worker\'s settings, and RSSI, frequency error and power detector that follow the made-up air. No RF. See CHIPS.md.'
+    if n in ('lap_tcp_listen', 'lap_tcp_accept', 'lap_tcp_finish', 'lap_tcp_unsent'):
+        reason = 'Real sockets on 127.0.0.1 only: a browser on this PC reaches the app. The board\'s question is answered with LAPSIM_SCRIPT dialogpick=1 (yes) or 0. See SERVER.md.'
+    if n.startswith('lap_map_') and n != 'lap_map_node' or n == 'lap_geo_range':
+        cap = None
+        status, reason = 'real', 'MAP\'s own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md.'
     if n.startswith('lap_burst_') or n in ('lap_tx_bits', 'lap_tx_bits_result'):
         cap = 'LAP_CAP_RADIO_RX' if n.startswith('lap_burst_') else 'LAP_CAP_RADIO_TX'
         status, reason = 'limited', 'Shared burst trigger, recording jobs and bit modulator. LAPSIM_DUAL=1 adds a second SIM radio. LAPSIM_SCRIPT burst=MOD,MHZ,BAUD,DEV,HEX[,DBFS] injects I/Q. LAPSIM_BURST feeds an I/Q file. See RADIO_IO.md.'
@@ -131,6 +158,9 @@ def policy(n):
         status, reason = 'faked', 'The SIM radio reports the LR2021 chip route (1 MS/s, LO 250 kHz below, one run per open or tune, no losses); LAPSIM_RADIO=hackrf answers unsupported. Board counters come from the LR2021 session. See RADIO_IO.md.'
     if n.startswith('lap_bearing_') or n == 'lap_motion_state':
         status, reason = 'limited', 'Shared bearing-map maths (ls_bearing.c, the code FOX HUNT and DRONES FIND use) over the host motion snapshot, judged OK whenever it has a heading. Heading trust, USB bending, walking and the face-down and shake gestures come from the board sensor and need a board test.'
+    if n.startswith('lap_cell_') and n != 'lap_cell_px' or n == 'lap_cells':
+        cap = None if n in ('lap_cell_bands', 'lap_cell_operator', 'lap_cell_stop') else 'LAP_CAP_RADIO_RX'
+        status, reason = 'faked', 'The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md.'
     if n == 'lap_text_size':
         status, reason = 'real', 'Shared renderer text measurement.'
     if n in ('lap_random', 'lap_millis', 'lap_frame'):
@@ -147,6 +177,7 @@ def enrich(entries, sdk):
     out = []
     for e in entries:
         e = dict(e)
+        e['about'] = e['doc']              # what the header says; the rest of doc is the registry's
         # API 2.5 games/assets: software helpers share board/simulator code.
         if e.get('library') and e['header'] in ('lap_assets.h','lap_game.h','lap_music.h'):
             e['sdk_since'] = '2.5'

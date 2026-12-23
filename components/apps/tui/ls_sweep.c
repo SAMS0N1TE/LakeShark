@@ -343,7 +343,7 @@ bool ls_sweep_rules_reload(void) {
 }
 /* ---- classifying through the shared table ---- */
 /* The table's tags as SWEEP's five categories, -1: not one SWEEP shows. */
-static int tag_category(uint16_t t) {
+int ls_sweep_tag_category(uint16_t t) {
     if(t&WD_T_TRACKER) return SW_TRACKER;
     if(t&WD_T_DRONE) return SW_DRONE;
     if(t&(WD_T_BODYCAM|WD_T_POLICE)) return SW_BODYCAM;
@@ -364,7 +364,7 @@ static void consider(pick_t *p,uint16_t sig) {
     /* a log-only row (alert 0: doorbells, generic leads) stays WARDRIVE's;
        SWEEP takes it only when it was one of SWEEP's own (its source says so) */
     if(!i->alert && !(i->source && (strstr(i->source,"SWEEP") || !strncmp(i->source,"sweep:",6)))) return;
-    int c=tag_category(i->tags);if(c<0) return;
+    int c=ls_sweep_tag_category(i->tags);if(c<0) return;
     if(p->row<0 || i->alert>p->alert) {p->row=sig-1;p->cat=c;p->alert=i->alert;}
 }
 static bool picked(const pick_t *p,ls_sweep_match_t *out) {

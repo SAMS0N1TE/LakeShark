@@ -1,0 +1,6 @@
+ROUTINE Cameras downtown
+WHEN gps enter downtown
+DO sweep start camera bodycam flock
+DO notify "SWEEP is on"
+ON EXIT
+DO sweep stop

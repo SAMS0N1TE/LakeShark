@@ -13,10 +13,12 @@ Every request that changes something needs the header X-Studio: 1 and a
 Host of 127.0.0.1 or localhost, so another web page cannot drive it.
 """
 import base64
+import concurrent.futures
 import hashlib
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import socket
@@ -37,10 +39,15 @@ SCREEN = REPO / "components" / "apps" / "tui" / "web"
 if getattr(sys, "frozen", False):
     SCREEN = Path(sys._MEIPASS) / "web"
 sys.path.insert(0, str(SDK))
+import airfile  # noqa: E402
 import apidoc  # noqa: E402
 import lapboard  # noqa: E402
 import lsdk  # noqa: E402
 import lsstore  # noqa: E402
+import simapp  # noqa: E402
+import simhot  # noqa: E402
+import simtest  # noqa: E402
+import checkapp  # noqa: E402
 
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css",
          ".png": "image/png", ".woff2": "font/woff2", ".gz": "application/octet-stream", ".txt": "text/plain; charset=utf-8",
@@ -116,26 +123,39 @@ class Log:
 class Sim:
     """One lssim --feed at a time, and the one page that watches it."""
 
-    def __init__(self, log):
+    def __init__(self, log, quiet=False):
         self.log = log
+        self.quiet = quiet                  # one of the screen editor's other shapes: the main one's log says it all
         self.proc = None
         self.begin = None
         self.app = None
-        self.landscape = False
+        self.shape = "tall"
         self.no_radio = False
         self.lock = threading.Lock()
         self.input_lock = threading.Lock()
         self.viewer = None                  # (socket, send lock)
         self.generation = 0
+        self.dll = None                     # the app code that is running, and its debug information
+        self.image = None
+        self.at = 0                         # where Windows put it
+        self.fault = None                   # why and where the app stopped, for Problems
+        self.answers = queue.Queue()
+        self.asking = threading.Lock()
+        self.air = None                     # where the recording on the air is, and what the app listens to: (seconds, centre, rate)
+        self.tape, self.tape_at = None, 0   # [(milliseconds, line)] while a test is recorded
 
-    def start(self, app, landscape=False, no_radio=False):
+    def start(self, app, shape="tall", no_radio=False, work=None):
+        """work: a clean folder to run in, and everything it is given is kept (a test being recorded)."""
         self.stop()
         with self.lock:
             self.generation += 1
-            self.app, self.landscape, self.no_radio = Path(app), landscape, no_radio
-            self.begin = None
-            self.proc = lsdk.sim_feed_process(app, landscape, no_radio)
+            self.app, self.shape, self.no_radio = Path(app), lsdk.shape_of(shape), no_radio
+            self.begin = self.fault = self.image = self.air = None
+            self.tape, self.tape_at = ([], time.time()) if work else (None, 0)
+            self.dll = simapp.newest(app) if lsdk.sim_is_dll() else None
+            self.proc = lsdk.sim_feed_process(app, self.shape, no_radio, work=work)
             threading.Thread(target=self._pump, args=(self.proc, self.generation), daemon=True).start()
+            threading.Thread(target=self._complaints, args=(self.proc,), daemon=True).start()
         end = time.time() + 10
         while self.begin is None and time.time() < end and self.proc.poll() is None:
             time.sleep(0.05)
@@ -163,6 +183,10 @@ class Sim:
 
     def say(self, line):
         with self.input_lock:
+            if self.tape is not None and line.startswith(("in ", "touch ", "step ", "look")) and not line.startswith("step air="):
+                self.tape.append((int((time.time() - self.tape_at) * 1000), line))
+                if line == "look":
+                    return
             p = self.proc
             if p and p.poll() is None:
                 try:
@@ -170,6 +194,158 @@ class Sim:
                     p.stdin.flush()
                 except OSError:
                     pass
+
+    # ---- the app's code and variables while it runs (bench/shims/ls_lap_hot.c)
+
+    def img(self):
+        if self.image is None and self.dll:
+            self.image = simhot.Image(self.dll)
+        return self.image
+
+    def ask(self, line, wants, wait=4):
+        """Say it and wait for the answer that begins with `wants`."""
+        with self.asking:
+            while not self.answers.empty():
+                self.answers.get_nowait()
+            self.say(line)
+            end = time.time() + wait
+            while time.time() < end and self.running():
+                try:
+                    got = self.answers.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if got.startswith(wants):
+                    return got
+        return None
+
+    PLANS, PLANNING = {}, threading.Lock()
+
+    def planned(self, dll):
+        """(the new image, its plan, the plan's file), worked out once for all the shapes that show this app."""
+        with self.PLANNING:
+            key = (str(self.dll), str(dll))
+            if key not in self.PLANS:
+                new = simhot.Image(dll)
+                plan = simhot.plan(self.img(), new)
+                f = Path(dll).with_suffix(".plan")
+                f.write_text(plan.words(), encoding="utf-8")
+                self.PLANS.clear()
+                self.PLANS[key] = (new, plan, f)
+            return self.PLANS[key]
+
+    def swap(self, dll):
+        """The running app goes on from its new code. (how, words): kept, or fresh and why."""
+        if Path(dll) == self.dll:
+            return "same", ""
+        if self.fault:
+            return "fresh", "it had stopped"
+        new, plan, f = self.planned(dll)
+        got = self.ask("swap %s\t%s" % (f, dll), "hot: ") or "hot: the simulator did not answer"
+        if got.startswith("hot: ok"):
+            self.dll, self.image = Path(dll), new
+            return "kept", plan.summary()
+        return "fresh", re.sub(r"^hot: (fresh )?", "", got)
+
+    def trace(self):
+        """What one frame draws: [{call, at: [{path, line, fn}, ...], rects}], first drawn first, and the app's area."""
+        with self.asking:
+            while not self.answers.empty():
+                self.answers.get_nowait()
+            self.say("trace")
+            got, end = [], time.time() + 4
+            while time.time() < end and self.running():
+                try:
+                    line = self.answers.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if line.startswith("traced: "):
+                    area = [int(v) for v in line.split()[1:]]
+                    break
+                if line.startswith("drew: "):
+                    got.append(line[6:].split("|"))
+            else:
+                return {"calls": [], "area": None}
+        img, calls = self.img(), []
+        for call, at, rects in got:
+            stack = [int(a, 16) for a in at.split(",") if a]
+            at = simhot.places(img, stack, self.app)
+            while at and not at[0]["path"]:                      # drawn by a library or a header's own function: what the app wrote is that call
+                call = at.pop(0)["fn"] or call
+            calls.append({"call": call, "id": stack[0], "at": [p for p in at if p["path"]],
+                          "rects": [[int(v) for v in r.split(",")] for r in rects.split(";")]})
+        return {"calls": [c for c in calls if c["at"]], "area": area}
+
+    def who(self, col, row):
+        """The lines that wrote this cell in one frame, the last (what shows) first."""
+        got = self.ask("who %d %d" % (col, row), "who: ")
+        if not got or not self.img():
+            return []
+        out, app = [], self.app
+        for hit in reversed(got.split("|")[1:]):
+            at = [p for p in simhot.places(self.img(), [int(a, 16) for a in hit.split(",") if a], app) if p["path"]]
+            if at and not any(o["path"] == at[0]["path"] and o["line"] == at[0]["line"] for o in out):
+                out.append(dict(at[0], calls=at[1:4]))
+        return out
+
+    def read(self, rva, n):
+        got = self.ask("mem 1 %x %d" % (rva, n), "mem: 1")
+        part = got.split() if got else []
+        if len(part) != 4:
+            return None
+        self.at = int(part[2], 16)
+        return bytes.fromhex(part[3])
+
+    def variables(self, open_paths):
+        img, out = self.img(), []
+        if not img:
+            return out
+        for unit, scope, name, rva, size, t in simhot.variables(img, self.app):
+            raw = self.read(rva, min(size, 65536)) if size else b""
+            if raw is None:
+                continue
+            v = simhot.look(img, t, raw, rva, name, open_paths, unit + ":" + (scope + "/" if scope else ""), self.at)
+            v.update(unit=unit, scope=scope)
+            out.append(v)
+        return out
+
+    def poke(self, rva, kind, size, value):
+        self.say("poke %x %s" % (int(rva), simhot.poke(kind, int(size), value)))
+
+    def _fault(self, kind, words, at):
+        try:
+            stack = simhot.places(self.img(), [int(a, 16) for a in at.split(",") if a], self.app)
+        except (simhot.HotError, OSError, ValueError):
+            stack = []
+        mine = next((p for p in stack if p["path"]), None)
+        where = "%s:%d in %s()" % (mine["path"], mine["line"], mine["fn"]) if mine else "outside the app's own files"
+        self.fault = {"kind": kind, "message": words, "at": mine, "stack": stack, "app": str(self.app), "serial": time.time()}
+        if not self.quiet:
+            self.log.add("sim", "-- the app %s at %s" % (words, where))
+
+    def _heard(self, line):
+        """A line about the app's code: kept from the log."""
+        if line.startswith("crash: "):
+            what, addr, at = line[7:].split("|")
+            self._fault("crash", "%s%s" % (what, " (address 0x%s)" % addr if "memory" in what else ""), at)
+        elif line.startswith("hang: "):
+            self._fault("hang", "has not come back for 3 seconds", line[6:])
+        elif line.startswith("air: "):
+            self.air = [float(v) for v in line.split()[1:4]]
+        elif line.startswith(("hot: ", "who: ", "mem: ", "drew: ", "traced: ")):
+            self.answers.put(line)
+        else:
+            return False
+        return True
+
+    def _complaints(self, proc):
+        """What the simulator holds against the app's calls (stderr), once each."""
+        seen = set()
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", "replace").strip()
+            if line and not self.quiet and not line.startswith(("simulator limit:", "simulator consent:")) and line not in seen:
+                seen.add(line)
+                self.log.add("sim", line)
+        proc.stderr.close()
 
     def touch(self, event):
         phase, x, y = event.get("phase"), event.get("x"), event.get("y")
@@ -229,9 +405,9 @@ class Sim:
                 line = raw.decode("utf-8", "replace").strip()
                 if line.startswith("term: web begin"):
                     self.begin = line
-                elif line:
+                elif line and not self._heard(line) and not self.quiet:
                     self.log.add("sim", line)
-        if gen == self.generation:
+        if gen == self.generation and not self.fault and not self.quiet:
             self.log.add("sim", "the simulator stopped (exit %s)" % proc.poll())
 
     def session(self, sock):
@@ -300,11 +476,17 @@ class BoardSide:
         self.tail_thread = None
         self.job = {"state": "idle"}
         self.link_cache = None
+        self.port = None                    # the one picked, of several on USB; asked again next time
 
     def link(self):
         if self.provider:
             return self.provider()
-        return lapboard.link()
+        return lapboard.link(self.port)
+
+    def boards(self):
+        if self.provider:
+            return {"boards": [], "port": None}
+        return {"port": self.port, "boards": [{"port": p.device, "name": p.product or p.description or ""} for p in lapboard.board_ports()]}
 
     def describe(self):
         try:
@@ -398,6 +580,8 @@ class Studio:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.log = Log()
         self.sim = Sim(self.log)
+        self.sides = {}                                             # the screen editor's other shapes: shape -> Sim
+        self.host_ready = False                                     # lssim was built or checked in this session
         self.board = BoardSide(self.log, provider)
         self.mounted = mounted
         self.busy = threading.Lock()
@@ -687,11 +871,13 @@ class Studio:
     def state(self):
         return {"workspace": str(self.workspace), "recent": self.recent(), "projects": self.projects(),
                 "templates": [{"name": k, "text": v[0]} for k, v in lsdk.TEMPLATE_INFO.items()],
-                "sim": {"running": self.sim.running(), "landscape": self.sim.landscape, "no_radio": self.sim.no_radio,
+                "sim": {"running": self.sim.running(), "shape": self.sim.shape, "landscape": self.sim.shape == "wide", "no_radio": self.sim.no_radio,
                         "app": self.sim.app.name if self.sim.app else None,
-                        "path": str(self.sim.app) if self.sim.app else None},
+                        "path": str(self.sim.app) if self.sim.app else None, "fault": self.sim.fault,
+                        "live": lsdk.sim_is_dll(), "generation": self.sim.generation},
                 "tailing": self.board.tailing, "job": self.board.job, "mounted": self.mounted,
                 "clang_format": bool(self.clang_format()), "sdk": str(SDK), "python": sys.executable,
+                "api": lsdk.lap.sdk_api_version(SDK),
                 "frozen": bool(getattr(sys, "frozen", False))}
 
     def project_info(self, proj):
@@ -708,13 +894,14 @@ class Studio:
         if route == "/ws":
             if not self.local(h, origin=True):
                 return self.reply(h, 403, {"ok": False, "message": "not from this computer"})
-            return self.websocket(h)
+            return self.websocket(h, q)
         if route.startswith("/static/"):
             return self.file(h, (WEB / route[8:]).resolve(), base=WEB)
         if route.startswith("/screen/"):
-            return self.screen_file(h, route[8:] or "screen.html")
+            return self.screen_file(h, route[8:] or "screen.html", q.get("sim", ""))
         if route.startswith("/api/"):
             if not self.local(h, write=method != "GET"):
+                h.close_connection = True                           # its body was not read
                 return self.reply(h, 403, {"ok": False, "message": "Studio answers only its own page on this computer"})
             self.seen = time.time()
             if route == "/api/raw":
@@ -722,6 +909,7 @@ class Studio:
             try:
                 return self.reply(h, 200, self.call(h, method, route[5:], q))
             except (ValueError, KeyError, lsdk.LsdkError, lapboard.BoardError, OSError) as e:
+                h.close_connection = True                           # perhaps with its body unread
                 return self.reply(h, 400, {"ok": False, "message": str(e)})
         return False
 
@@ -741,6 +929,7 @@ class Studio:
         n = int(h.headers.get("Content-Length") or 0)
         if n > 16 * 1024 * 1024:
             raise ValueError("too big")
+        h.unread = 0
         return h.rfile.read(n) if n else b""
 
     def jbody(self, h):
@@ -788,6 +977,11 @@ class Studio:
             j = self.jbody(h)
             with self.busy:                                         # new_app never touches a folder in use
                 folder = lsdk.new_app(j["name"], j.get("template", "blank"), self.workspace, j.get("author") or None)
+                if j.get("call"):                                   # the guide's program for one call, as an app
+                    code = apidoc.programs()[j["call"]]["app"]
+                    title = re.search(r'\.name = "([^"]*)"', (folder / "main.c").read_text(encoding="utf-8"))[1]
+                    code = code.replace('"try"', '"%s"' % folder.name).replace('"TRY"', '"%s"' % title)
+                    (folder / "main.c").write_text(code, encoding="utf-8", newline="\n")
             self.touch_recent(folder)
             return self.project_info(folder)
         if name == "recent":
@@ -843,16 +1037,98 @@ class Studio:
             proj = P()
             t = time.time()
             with self.busy:
+                self.stop_sides()
                 self.sim.stop()
-                res = lsdk.sim_build(proj, say=lambda s: self.log.add("sim", "-- " + s))
+                # lssim itself is brought up to date once a session, and by Restart.
+                res = lsdk.sim_build(proj, say=lambda s: self.log.add("sim", "-- " + s),
+                                     quick=self.host_ready and not j.get("whole"))
                 out = self.rel(proj, res.to_json())
                 if res.ok:
-                    out["started"] = self.sim.start(proj, bool(j.get("landscape")), bool(j.get("no_radio")))
-                    self.log.add("sim", "-- %s running in lssim (%s%s)" % (proj.name, "landscape" if j.get("landscape") else "portrait",
+                    self.host_ready = True
+                    shape = lsdk.shape_of(j.get("shape") or bool(j.get("landscape")))
+                    out["started"] = self.sim.start(proj, shape, bool(j.get("no_radio")))
+                    self.log.add("sim", "-- %s running in lssim (%s%s)" % (proj.name, shape,
                                                                           ", no radio" if j.get("no_radio") else ""))
             out["seconds"] = round(time.time() - t, 2)
             return out
+        if name == "air":
+            return self.air(P(), method, h)
+        if name == "air/at":
+            return {"at": self.sim.air if self.sim.running() else None}
+        if name == "air/go":
+            self.sim.say("step airat=%.3f" % float(self.jbody(h)["seconds"]))
+            return {"ok": True}
+        if name == "air/keep":                                      # a file from anywhere into APP/air, as it comes
+            return self.air_keep(P(), q["name"], h)
+        if name == "air/rows":
+            fmt, data = airfile.rows(P(), q["name"], min(int(q.get("count", 400)), 2000), min(int(q.get("width", 1024)), 8192))
+            return {"format": fmt, "data": base64.b64encode(data).decode()}
+        if name == "live":                                          # a save while it runs
+            return self.live(P(), self.jbody(h))
+        if name == "sim/who":
+            j = self.jbody(h)
+            return {"lines": self.side(j).who(int(j["col"]), int(j["row"]))}
+        if name.split("/")[0] in ("tests", "rec", "check") and name not in ("rec/look", "rec/drop", "check/said"):
+            proj = P()
+        if name == "tests":
+            out = []
+            for n in simtest.names(proj):
+                try:
+                    t = simtest.load(proj, n)
+                    out.append({"name": n, "about": t["about"], "shapes": t["shapes"], "steps": len(t["steps"])})
+                except simtest.TestError as e:
+                    out.append({"name": n, "about": "", "shapes": [], "steps": 0, "error": str(e)})
+            return {"tests": out}
+        if name == "tests/run":
+            j = self.jbody(h)
+            return simtest.run(proj, j["name"], bool(j.get("accept")))
+        if name == "rec/start":
+            return self.record(proj, self.jbody(h))
+        if name == "rec/look":
+            self.sim.say("look")
+            return {}
+        if name == "rec/drop":
+            self.sim.tape = None
+            return {}
+        if name == "rec/keep":
+            j, sim = self.jbody(h), self.sim
+            tape, sim.tape = sim.tape, None
+            if not tape:
+                raise ValueError("nothing was done yet")
+            t = simtest.from_recording(proj, tape, sim.shape, sim.no_radio, j.get("about") or "", airfile.read(proj)["on"])
+            simtest.save(proj, j["name"], t)
+            return simtest.run(proj, j["name"], accept=True)
+        if name == "check":
+            self.check_said = "building for the board"
+
+            def said(s):
+                self.check_said = s
+            with self.busy:
+                try:
+                    return {"rows": checkapp.check(proj, said)}
+                except lsdk.LsdkError as e:
+                    if str(e) in ("compiler_missing", "host_compiler_missing"):
+                        return {"error_code": str(e)}
+                    raise
+        if name == "check/said":
+            return {"said": self.check_said}
+        if name == "check/fix":
+            return {"did": checkapp.fix(proj, str(self.jbody(h).get("fix")))}
+        if name == "sim/trace":
+            return self.side(self.jbody(h)).trace()
+        if name == "design":                                        # the same app on every shape at once
+            return self.design(bool(self.jbody(h).get("on")))
+        if name == "sim/vars":
+            j = self.jbody(h)
+            return {"vars": self.sim.variables(set(j.get("open", []))) if self.sim.running() and not self.sim.fault else [],
+                    "app": str(self.sim.app or ""), "running": self.sim.running()}
+        if name == "sim/poke":
+            j = self.jbody(h)
+            for sim in self.all_sims():
+                sim.poke(j["rva"], j["kind"], j["size"], j["value"])
+            return {"ok": True}
         if name == "stop":
+            self.stop_sides()
             self.sim.stop()
             return {"ok": True}
         if name == "sim/touch":
@@ -865,7 +1141,8 @@ class Studio:
             spec = self.jbody(h).get("step", "")
             if not re.fullmatch(r"[a-z]+(=[@\w.,\- ]*)?", spec):
                 raise ValueError("not a sim step: " + spec)
-            self.sim.say("step " + spec)
+            for sim in self.all_sims():
+                sim.say("step " + spec)
             return {"ok": True}
         if name in ("thumb", "shot"):
             proj = P()
@@ -890,6 +1167,14 @@ class Studio:
             return j
         if name == "board":
             return self.board.describe()
+        if name == "boards":
+            if method == "POST":
+                port = self.jbody(h).get("port")
+                if port and port not in [b["port"] for b in self.board.boards()["boards"]]:
+                    raise ValueError("no board on " + str(port))
+                self.board.set_tail(False)
+                self.board.port = port or None
+            return self.board.boards()
         if name == "board/open":
             app_id = lsdk.source_id(P())
             return {"ok": True, "lines": lapboard.open_on_board(self.board.link(), app_id)}
@@ -910,7 +1195,7 @@ class Studio:
             if not self.api:
                 entries = apidoc.entries()
                 import api_registry
-                self.api = {"entries": entries, "sections": apidoc.readme_sections(),
+                self.api = {"entries": entries, "sections": apidoc.readme_sections(), "programs": apidoc.programs(),
                             "api_version": ".".join(map(str, api_registry.version(apidoc.SDK))),
                             "simulator": [{"name": e["name"], **e["simulator"]} for e in entries if e.get("exported")]}
             return self.api
@@ -919,6 +1204,133 @@ class Studio:
         if name.startswith("store/"):
             return self.store_call(h, method, name[6:], q)
         raise ValueError("no such call: " + name)
+
+    def all_sims(self):
+        return [self.sim] + [s for s in self.sides.values() if s.running()]
+
+    def side(self, j):
+        return self.sides.get(j.get("sim")) or self.sim
+
+    def stop_sides(self):
+        sides, self.sides = self.sides, {}
+        for s in sides.values():
+            s.stop()
+
+    def design(self, on):
+        """Start or stop the simulators of the two shapes the main one is not."""
+        sim = self.sim
+        if not on or not sim.running():
+            self.stop_sides()
+            return {"views": []}
+        with self.busy:
+            for shape in lsdk.SHAPES:
+                old = self.sides.get(shape)
+                if shape == sim.shape or (old and old.running() and old.dll == sim.dll):
+                    continue
+                side = self.sides[shape] = Sim(self.log, quiet=True)
+                side.start(sim.app, shape, sim.no_radio)
+            if sim.shape in self.sides:
+                self.sides.pop(sim.shape).stop()
+        return {"views": [{"shape": s, "sim": "" if s == sim.shape else s} for s in lsdk.SHAPES]}
+
+    check_said = ""
+
+    def air(self, proj, method, h):
+        """The app's recordings (airfile.py); a change to which is on is heard at once."""
+        if method == "POST":
+            j, now = self.jbody(h), airfile.read(proj)
+            if "name" in j:                                          # what it is: {name, rate, center}
+                one = now["files"].setdefault(j["name"], {})
+                one.update({k: int(j[k]) for k in ("rate", "center") if j.get(k)})
+            if "on" in j:
+                now["on"] = j["on"] or None
+            if "follow" in j:
+                now["follow"] = bool(j["follow"])
+            before = airfile.read(proj)
+            airfile.write(proj, now)
+            try:
+                spec = airfile.spec(proj)
+            except airfile.AirError:
+                if j.get("on"):
+                    airfile.write(proj, before)
+                raise
+            with self.busy:                                          # one that is just starting has read which was on before
+                for one in [self.sim, *self.sides.values()]:
+                    if one.app == proj:
+                        one.air = None
+                        one.say("step air=" + spec)
+        now = airfile.read(proj)
+        return {"on": now["on"], "follow": now["follow"], "files": airfile.every(proj)}
+
+    def air_keep(self, proj, name, h):
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name).name)
+        if Path(name).suffix.lower() not in airfile.SUFFIX and Path(name).suffix.lower() not in (".sigmf-meta", ".txt"):
+            raise airfile.AirError("%s: I/Q as .cu8 .cs8 .cs16 .cf32 .wav .raw or .sigmf-data" % name)
+        left = int(h.headers.get("Content-Length") or 0)
+        if left > 2 << 30:
+            raise airfile.AirError("%s is over 2 GB: cut a piece out of it" % name)
+        airfile.folder(proj).mkdir(exist_ok=True)
+        dest, part = airfile.folder(proj) / name, airfile.folder(proj) / (name + ".part")
+        h.unread = 0
+        try:
+            with part.open("wb") as f:
+                while left:
+                    data = h.rfile.read(min(left, 1 << 20))
+                    if not data:
+                        raise airfile.AirError("%s did not come through whole" % name)
+                    f.write(data)
+                    left -= len(data)
+            if airfile.read(proj)["on"] == name:                     # the simulator holds the one it plays
+                for one in [self.sim, *self.sides.values()]:
+                    one.say("step air=")
+                time.sleep(0.2)
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)
+        return {"ok": True, "name": name}
+
+    def record(self, proj, j):
+        """The app from its first frame, in a folder nothing was saved in, with a tape running."""
+        with self.busy:
+            res = lsdk.sim_build(proj, say=lambda s: self.log.add("sim", "-- " + s), quick=True)
+            if not res.ok:
+                return self.rel(proj, res.to_json())
+            self.stop_sides()
+            work = proj / "build" / "test" / "recording"
+            self.sim.stop()
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(parents=True, exist_ok=True)
+            return {"ok": self.sim.start(proj, lsdk.shape_of(j.get("shape")), bool(j.get("no_radio")), work=str(work))}
+
+    def live(self, proj, j):
+        """New code into the running simulator. how: off (not running this app),
+        errors, same, kept, fresh (started again, and why)."""
+        t = time.time()
+        with self.busy:
+            sim = self.sim
+            if not lsdk.sim_is_dll() or sim.app != proj or not (sim.running() or sim.fault):
+                return {"how": "off"}
+            res = lsdk.sim_build(proj, say=lambda s: self.log.add("sim", "-- " + s), quick=True)
+            out = self.rel(proj, res.to_json())
+            if not res.ok:
+                out["how"] = "errors"
+            else:
+                def renew(one):
+                    try:
+                        how, why = one.swap(res.lap)
+                    except simhot.HotError as e:
+                        how, why = "fresh", str(e)
+                    return how, why, one.start(proj, one.shape, one.no_radio) if how == "fresh" else None
+                with concurrent.futures.ThreadPoolExecutor(3) as pool:
+                    got = list(pool.map(renew, [sim, *self.sides.values()]))
+                out["how"], out["why"], started = got[0]
+                if started is not None:
+                    out["started"] = started
+            out["seconds"] = round(time.time() - t, 2)
+            if res.ok and out["how"] != "same":
+                self.log.add("sim", "-- %s in %.1f s%s" % ("new code, state kept" if out["how"] == "kept" else "new code, started again",
+                                                           out["seconds"], ": " + out["why"] if out["why"] else ""))
+            return out
 
     # ---- the community store: Studio holds the sign-in, the page never sees it
 
@@ -1106,14 +1518,14 @@ class Studio:
         h.wfile.write(body)
         return True
 
-    def screen_file(self, h, name):
+    def screen_file(self, h, name, sim=""):
         p = (SCREEN / name).resolve()
         if SCREEN.resolve() not in p.parents or not p.is_file():
             h.send_error(404)
             return True
         body = None
         if name == "screen.html":           # signed in, on the sim's socket, and never the board's
-            ws = ("/studio" if self.mounted else "") + "/ws"
+            ws = ("/studio" if self.mounted else "") + "/ws" + ("?sim=" + sim if sim in lsdk.SHAPES else "")
             body = p.read_bytes().replace(
                 b'<script src="screen.js">',
                 b"<script>localStorage.setItem('lakeshark-token','usb');window.LS_WS_PATH='" + ws.encode() +
@@ -1122,10 +1534,11 @@ class Studio:
             # geometry, in the embedded panel and the popped-out viewer alike.
             touch = ("/studio" if self.mounted else "") + "/static/sim-touch.js"
             tilt = ("/studio" if self.mounted else "") + "/static/sim-tilt.js"
+            body = body.replace(b"</head>", b"<style>#bar, #padkeys { display: none !important }</style></head>", 1)  # a PC has the keys
             body = body.replace(b"</body>", ('<script src="%s"></script><script src="%s"></script></body>' % (tilt, touch)).encode())
         return self.file(h, p, body=body)
 
-    def websocket(self, h):
+    def websocket(self, h, q=None):
         key = h.headers.get("Sec-WebSocket-Key", "")
         accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
         h.send_response(101)
@@ -1133,9 +1546,10 @@ class Studio:
         h.send_header("Connection", "Upgrade")
         h.send_header("Sec-WebSocket-Accept", accept)
         h.end_headers()
+        h.wfile.flush()
         sock = h.connection
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sim.session(sock)
+        self.side(q or {}).session(sock)
         h.close_connection = True
         return True
 
@@ -1145,7 +1559,22 @@ class Studio:
 STUDIO = None
 
 
+class Server(ThreadingHTTPServer):
+    # A browser opens six connections at once; past a queue of five Windows
+    # turns them away for a second each, and the page came up in eight.
+    request_queue_size = 64
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):      # a tab closed in the middle of an answer
+            super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    wbufsize = -1                       # an answer's head and body in one packet
+    disable_nagle_algorithm = True
+
     def log_message(self, *a):
         pass
 
@@ -1153,9 +1582,17 @@ class Handler(BaseHTTPRequestHandler):
         if not STUDIO.handle(self, "GET", self.path):
             self.send_error(404)
 
+    unread = 0
+
     def do_POST(self):
+        self.unread = int(self.headers.get("Content-Length") or 0)
         if not STUDIO.handle(self, "POST", self.path):
             self.send_error(404)
+        if self.unread:                 # a body nobody asked for would be read as the next request
+            if self.unread < 1 << 20:
+                self.rfile.read(self.unread)
+            else:
+                self.close_connection = True
 
     do_PUT = do_POST
 
@@ -1163,7 +1600,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(port=8790, workspace=None):
     global STUDIO
     STUDIO = Studio(workspace)
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(("127.0.0.1", port), Handler)
 
 
 def main(port=8790, browser=True, workspace=None):

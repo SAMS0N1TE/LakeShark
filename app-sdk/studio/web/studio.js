@@ -113,11 +113,13 @@ const ago = (t) => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now'
 
 // ================================================================== settings
 
-const SET = Object.assign({ scheme: 'bay', darkEditor: false, fontSize: 14, autoIndent: true, formatOnSave: false, keys: {} },
+const SET = Object.assign({ scheme: 'ink', darkEditor: false, fontSize: 14, autoIndent: true, formatOnSave: false, keys: {} },
   store.get('studio-settings', {}));
-const SCHEMES = [['bay', 'Bay 95'], ['classic', 'Classic 95'], ['contrast', 'High Contrast'], ['teal', 'Teal'], ['amber', 'Amber phosphor'], ['night', 'Night']];
+if (SET.look !== 2) { if (SET.scheme === 'bay') SET.scheme = 'ink'; SET.look = 2; }   // Bay 95 was what everybody had without choosing
+const SCHEMES = [['ink', 'Ink'], ['paper', 'Paper'], ['bay', 'Bay 95'], ['classic', 'Classic 95'], ['contrast', 'High Contrast'], ['teal', 'Teal'], ['amber', 'Amber phosphor'], ['night', 'Night']];
 function applySettings() {
   document.documentElement.dataset.scheme = SET.scheme;
+  document.documentElement.classList.toggle('flat', SET.scheme === 'ink' || SET.scheme === 'paper');
   document.documentElement.dataset.darkEditor = SET.darkEditor ? '1' : '0';
   document.documentElement.style.setProperty('--ed-font', SET.fontSize + 'px');
   store.set('studio-settings', SET);
@@ -175,20 +177,20 @@ const tabsNode = (panels, active) => ({ type: 'tabs', panels, active: active || 
 const PRESETS = {
   Default: { type: 'split', dir: 'row', sizes: [17, 53, 30], children: [
     { type: 'split', dir: 'col', sizes: [64, 36], children: [tabsNode(['explorer']), tabsNode(['outline', 'search'])] },
-    { type: 'split', dir: 'col', sizes: [70, 30], children: [tabsNode(['editor']), tabsNode(['problems', 'output', 'simlog', 'boardlog', 'terminal'])] },
+    { type: 'split', dir: 'col', sizes: [70, 30], children: [tabsNode(['editor']), tabsNode(['problems', 'tests', 'check', 'vars', 'air', 'output', 'simlog', 'boardlog', 'terminal'])] },
     tabsNode(['run', 'docs', 'ai'])] },
   Code: { type: 'split', dir: 'row', sizes: [15, 65, 20], children: [
     tabsNode(['explorer', 'outline', 'search']),
-    { type: 'split', dir: 'col', sizes: [80, 20], children: [tabsNode(['editor']), tabsNode(['problems', 'output', 'terminal', 'simlog', 'boardlog'])] },
+    { type: 'split', dir: 'col', sizes: [80, 20], children: [tabsNode(['editor']), tabsNode(['problems', 'tests', 'check', 'vars', 'air', 'output', 'terminal', 'simlog', 'boardlog'])] },
     tabsNode(['run', 'docs', 'ai'], 'docs')] },
   Board: { type: 'split', dir: 'row', sizes: [13, 42, 45], children: [
     tabsNode(['explorer', 'outline']),
-    { type: 'split', dir: 'col', sizes: [72, 28], children: [tabsNode(['editor']), tabsNode(['problems', 'boardlog', 'simlog', 'output', 'terminal', 'search'], 'boardlog')] },
+    { type: 'split', dir: 'col', sizes: [72, 28], children: [tabsNode(['editor']), tabsNode(['problems', 'tests', 'check', 'vars', 'air', 'boardlog', 'simlog', 'output', 'terminal', 'search'], 'boardlog')] },
     tabsNode(['run', 'ai', 'docs'])] },
   Debug: { type: 'split', dir: 'row', sizes: [15, 55, 30], children: [
     tabsNode(['explorer', 'outline', 'search']),
     { type: 'split', dir: 'col', sizes: [45, 55], children: [tabsNode(['editor']),
-      { type: 'split', dir: 'row', sizes: [50, 50], children: [tabsNode(['problems', 'output', 'terminal']), tabsNode(['boardlog', 'simlog'])] }] },
+      { type: 'split', dir: 'row', sizes: [50, 50], children: [tabsNode(['vars', 'air', 'problems', 'tests', 'check', 'output', 'terminal']), tabsNode(['boardlog', 'simlog'])] }] },
     tabsNode(['run', 'docs', 'ai'])] },
 };
 let LAYOUT = null;                    // { root, floats: [{panel, x, y, w, h}] }
@@ -230,7 +232,7 @@ function nodeByKey(key, n = LAYOUT.root, parent = null) {
   if (n.type === 'split') for (const c of n.children) { const f = nodeByKey(key, c, n); if (f) return f; }
   return null;
 }
-const HOME = { explorer: 'outline', outline: 'explorer', search: 'outline', problems: 'output', output: 'problems', simlog: 'problems',
+const HOME = { air: 'problems', tests: 'problems', check: 'problems', vars: 'problems', explorer: 'outline', outline: 'explorer', search: 'outline', problems: 'output', output: 'problems', simlog: 'problems',
   boardlog: 'problems', terminal: 'problems', run: 'docs', docs: 'run', ai: 'run', publish: 'run', biome: 'editor', editor: null };
 function showPanel(id) {
   if (!allPanels().includes(id)) {
@@ -346,12 +348,12 @@ function buildTabs(n) {
   const box = el(`<div class="tabsnode" data-key="${n._key}"><div class="tnhead"></div><div class="tnbody"></div></div>`);
   const head = box.firstChild;
   for (const id of n.panels) {
-    const t = el(`<span class="ttab${id === n.active ? ' sel' : ''}" data-panel="${id}">${esc(PANELS[id].title)}${id === 'problems' ? ' <b id="n-problems"></b>' : ''}</span>`);
+    const t = el(`<span class="ttab${id === n.active ? ' sel' : ''}" data-panel="${id}">${esc(PANELS[id].title)}${id === 'problems' ? ' <b id="n-problems"></b>' : id === 'tests' ? ' <b id="n-tests"></b>' : ''}</span>`);
     t.addEventListener('pointerdown', (e) => startPanelDrag(e, id, () => activateTab(n, id)));
     t.addEventListener('contextmenu', (e) => { e.preventDefault(); ctx(e, panelMenu(id)); });
     head.appendChild(t);
   }
-  const keys = el(`<span class="tnkeys"><span data-a="float" title="Float">[^]</span><span data-a="close" title="Close">[x]</span></span>`);
+  const keys = el(`<span class="tnkeys"><span data-a="float">[^]</span><span data-a="close">[x]</span></span>`);
   keys.querySelector('[data-a=float]').onclick = () => floatPanel(n.active);
   keys.querySelector('[data-a=close]').onclick = () => closePanel(n.active);
   head.appendChild(keys);
@@ -362,7 +364,7 @@ function buildTabs(n) {
 }
 function buildFloat(f) {
   const box = el(`<div class="float"><div class="tnhead"><span class="ttab sel">${esc(PANELS[f.panel].title)}</span>` +
-    `<span class="tnkeys"><span data-a="dock" title="Back in the dock">[dock]</span><span data-a="close">[x]</span></span></div><div class="tnbody"></div></div>`);
+    `<span class="tnkeys"><span data-a="dock">[dock]</span><span data-a="close">[x]</span></span></div><div class="tnbody"></div></div>`);
   Object.assign(box.style, { left: f.x + 'px', top: f.y + 'px', width: f.w + 'px', height: f.h + 'px' });
   PANELS[f.panel].el.hidden = false;
   box.lastChild.appendChild(PANELS[f.panel].el);
@@ -510,9 +512,9 @@ const MENUS = {
   Edit: () => [['Undo', 'Ctrl+Z', () => ed() && CM.undo(ed())], ['Redo', 'Ctrl+Y', () => ed() && CM.redo(ed())], null,
     ['Cut', 'Ctrl+X', () => clip('cut')], ['Copy', 'Ctrl+C', () => clip('copy')], ['Paste', 'Ctrl+V', () => clip('paste')], ['Select all', 'Ctrl+A', () => ed() && CM.selectAll(ed())], null,
     C('edit.find'), C('edit.replace'), C('edit.gotoLine'), C('view.search'), null, C('edit.comment'), C('edit.format'), C('edit.selectNext'), C('edit.gotoDef'), null, C('file.undoDelete')],
-  Build: () => [C('build.build'), C('build.run'), C('build.stop'), null, ['Get the board compiler...', '', () => getCompiler()], ['Get the simulator compiler...', '', () => getCompiler(null, true)], null, C('build.nextProblem'), C('build.copyLog'), C('build.copyProblems')],
+  Build: () => [C('build.build'), C('build.run'), C('build.stop'), null, C('app.check'), C('test.record'), C('test.run'), null, ['Get the board compiler...', '', () => getCompiler()], ['Get the simulator compiler...', '', () => getCompiler(null, true)], null, C('build.nextProblem'), C('build.copyLog'), C('build.copyProblems')],
   Board: () => [C('board.install'), C('board.open'), null, C('board.log'), ['Connect to the console', '', () => setTail(true), { check: !!S.tailing }]],
-  Sim: () => [C('sim.biome'), null, C('sim.restart'), C('sim.rotate'), ['Board without a radio', '', () => run('sim.noRadio'), { check: !!noRadio }], C('sim.shot'), C('sim.popout')],
+  Sim: () => [C('design.open'), C('sim.biome'), null, ...['tall', 'wide', 'square'].map((s) => [`${{ tall: 'Tall', wide: 'Sideways', square: 'Square' }[s]} screen`, '', () => setShape(s), { check: shape === s }]), null, C('sim.restart'), C('sim.rotate'), ['Board without a radio', '', () => run('sim.noRadio'), { check: !!noRadio }], C('sim.shot'), C('sim.popout')],
   View: () => [C('view.palette'), ['Layout', '', null, { sub: layoutSub }], ['Panels', '', null, { sub: panelsSub }], null, C('view.split'), C('view.problems'),
     C('view.terminal'), C('view.search', 'Search in the project'), null,
     ['Scheme', '', null, { sub: () => SCHEMES.map(([k, n]) => [n, '', () => { SET.scheme = k; applySettings(); }, { check: SET.scheme === k }]) }],
@@ -568,9 +570,9 @@ async function openProject(path, opts = {}) {
   let p = proj(path);
   if (!p) {
     const info = await api('project?' + pq(path));
-    p = { path: info.path, name: info.name, id: info.id, tree: info.tree, files: new Map(), order: [], active: null,
-      split: null, expanded: new Set(), sel: new Set(), anchor: null, problems: [], built: null };
-    projects.push(p);
+    p = proj(info.path);                               // opened twice while the first was on its way
+    if (!p) projects.push(p = { path: info.path, name: info.name, id: info.id, tree: info.tree, files: new Map(), order: [], active: null,
+      split: null, expanded: new Set(), sel: new Set(), anchor: null, problems: [], built: null });
   }
   await switchProject(p, opts);
   refreshState().then(drawStartIfShown);
@@ -582,6 +584,8 @@ async function switchProject(p, opts = {}) {
   P = p;
   store.set('studio-open', { paths: projects.map((x) => x.path), active: p.path });
   $('title-app').textContent = '- ' + p.name;
+  testsLoad().catch(() => {});
+  airLoad().catch(() => {});
   drawProjTabs();
   drawTree();
   if (!opts.noFile) {
@@ -602,16 +606,16 @@ function drawProjTabs() {
   bar.innerHTML = '<span class="ptlabel">Apps</span>';
   for (const p of projects) {
     const dirty = dirtyFiles(p).length;
-    const t = el(`<span class="ptab${p === P ? ' sel' : ''}" title="${esc(p.path)}"><span>${esc(p.name)}</span>${dirty ? '<span class="dot">\u25cf</span>' : ''}<span class="x" title="Close the app">x</span></span>`);
+    const t = el(`<span class="ptab${p === P ? ' sel' : ''}"><span>${esc(p.name)}</span>${dirty ? '<span class="dot">\u25cf</span>' : ''}<span class="x">x</span></span>`);
     t.onclick = (e) => { if (e.target.classList.contains('x')) closeProject(p); else switchProject(p); };
     t.onauxclick = (e) => { if (e.button === 1) closeProject(p); };
     t.oncontextmenu = (e) => ctx(e, [['Close', '', () => closeProject(p)], ['Close the others', '', () => projects.filter((x) => x !== p).forEach((x) => closeProject(x))],
       ['Reveal in Explorer', '', () => api('reveal?' + pq(p.path), {})], ['Copy path', '', () => copy(p.path, 'the path')]]);
     bar.appendChild(t);
   }
-  const add = el('<span class="ptab add" title="New app">+ New</span>');
+  const add = el('<span class="ptab add">+ New</span>');
   add.onclick = () => run('app.new');
-  const start = el('<span class="ptab add" title="The start page">Start</span>');
+  const start = el('<span class="ptab add">Start</span>');
   start.onclick = () => run('view.start');
   bar.append(add, start);
 }
@@ -825,7 +829,7 @@ function completions(ctx) {
   if (apiData) for (const e of apiData.entries) {
     opts.push({ label: e.name, type: { function: 'function', macro: 'constant', constant: 'enum', type: 'type' }[e.kind] || 'variable',
       detail: e.kind === 'function' ? e.signature.replace(/^.*?\b\w+\s*(?=\()/, '') : '', boost: e.name.startsWith('lap_') ? 2 : 0,
-      info: () => { const d = document.createElement('div'); d.className = 'hoverdoc'; d.innerHTML = `<span class="sig">${esc(e.signature)}</span>${esc(e.doc || e.header)}`; return d; } });
+      info: () => { const d = document.createElement('div'); d.className = 'hoverdoc'; d.innerHTML = `<span class="sig">${esc(e.signature)}</span>${esc(e.about || e.header)}`; return d; } });
   }
   for (const k of C_WORDS) opts.push({ label: k, type: 'keyword' });
   for (const fn of localFunctions()) opts.push({ label: fn.name, type: 'function', detail: 'this app', boost: 1 });
@@ -844,7 +848,7 @@ const hover = CM.hoverTooltip((view, pos) => {
   const e = w && apiIndex.get(w.text);
   if (!e) return null;
   return { pos: w.from, end: w.to, above: true, create() {
-    const d = el(`<div class="hoverdoc"><span class="sig">${esc(e.signature)}</span>${esc(e.doc || '')}\n<span class="hdr">${esc(e.kind)} in ${esc(e.header)}</span>  <a>Open in API docs</a></div>`);
+    const d = el(`<div class="hoverdoc"><span class="sig">${esc(e.signature)}</span>${esc(e.about || '')}\n<span class="hdr">${esc(e.kind)} in ${esc(e.header)}${e.since ? ', API ' + esc(e.since) : ''}</span>  <a>Open in API docs</a></div>`);
     d.querySelector('a').onclick = () => showDoc(e.name);
     return { dom: d };
   } };
@@ -900,10 +904,11 @@ function editorKeys() {
   return CM.keymap.of([...CM.closeBracketsKeymap, ...keep(CM.defaultKeymap), ...keep(CM.searchKeymap), ...CM.historyKeymap,
     ...CM.foldKeymap, ...CM.completionKeymap, ...CM.lintKeymap, CM.indentWithTab]);
 }
+function foldMark(open) { const e = document.createElement('span'); e.textContent = open ? '-' : '+'; return e; }
 function extensions() {
   const cpp = CM.cpp();
   return [
-    CM.lineNumbers(), gitGutter, CM.foldGutter(), CM.lintGutter(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.history(),
+    CM.lineNumbers(), gitGutter, CM.foldGutter({ markerDOM: foldMark }), CM.lintGutter(), CM.highlightActiveLineGutter(), CM.highlightSpecialChars(), CM.history(),
     CM.drawSelection(), CM.dropCursor(), CM.EditorState.allowMultipleSelections.of(true), CM.EditorView.clickAddsSelectionRange.of((e) => e.altKey || e.ctrlKey),
     indentComp.of(SET.autoIndent ? CM.indentOnInput() : []),
     enterComp.of(CM.Prec.high(CM.keymap.of([{ key: 'Enter', run: SET.autoIndent ? CM.insertNewlineAndIndent : CM.insertNewlineKeepIndent }]))),
@@ -924,6 +929,7 @@ function extensions() {
       },
     }),
     CM.EditorView.updateListener.of((u) => {
+      if (u.docChanged) liveTyped();
       const pn = paneOf(u.view);
       if (u.docChanged) {
         if (pn && !u.transactions.some((tr) => tr.annotation(remote))) {
@@ -1025,7 +1031,7 @@ function drawFileTabs() {
     if (!b) continue;
     const dirty = b.kind === 'text' && docOf(P, b).toString() !== b.saved;
     const [ic, cls] = iconOf({ name: path, kind: b.kind });
-    const tab = el(`<span class="ftab${path === panes[0].path && !startShown ? ' sel' : ''}" title="${esc(path)}"><span class="ico ${cls}">${ic}</span>` +
+    const tab = el(`<span class="ftab${path === panes[0].path && !startShown ? ' sel' : ''}"><span class="ico ${cls}">${ic}</span>` +
       `<span>${esc(path.split('/').pop())}</span><span class="dot">${dirty ? '\u25cf' : ''}</span><span class="x">x</span></span>`);
     tab.onclick = (e) => { if (e.target.classList.contains('x')) closeFile(path); else openFile(path, null, null, panes[0]); };
     tab.onauxclick = (e) => { if (e.button === 1) closeFile(path); };
@@ -1092,6 +1098,7 @@ async function save(path) {
   b.saved = text;
   fetchGit(b);
   drawFileTabs(); drawTree(); drawProjTabs();
+  liveSwap();
 }
 function replaceDoc(path, text) {
   const pn = panes.find((x) => x.path === path && x.view) || null;
@@ -1165,7 +1172,7 @@ function updateMarks() {
       box.appendChild(vm);
     }
     for (const p of problems().filter((x) => x.path === pn.path && x.severity !== 'note')) {
-      const m = el(`<i class="${p.severity}" title="${esc(p.line + ': ' + p.message)}"></i>`);
+      const m = el(`<i class="${p.severity}"></i>`);
       m.style.top = `calc(${((p.line - 1) / Math.max(1, lines)) * 100}% )`;
       m.onclick = () => goTo(p.line, p.col, pn);
       box.appendChild(m);
@@ -1209,14 +1216,7 @@ async function showAsset(pn, b) {
 // ================================================================== start page
 
 let startShown = false;
-const TEMPLATE_ART = {
-  biome: '   .   (o)   .    sun\n (o)  . |   (o)  .\n  |\\   /|    |/  BLE\n ~~~~~~~~~~~~~~~~~~',
-  blank: '   /|     HELLO 3\n  / |    [===|=>--]\n /__|__  [HELLO h]\n~~~~~~~~ [OPTIONS o]',
-  radio: ' 433.920 MHz  RX SPEC\n .:|:.:|||:. spectrum\n ##+##%##+#  waterfall\n [RADIO][TUNE][OPTIONS]',
-  dots: ' .-----------.\n |   (@)     | tilt\n |      .    | swipe\n \'-----------\'',
-  '3d': '    .----.\n   ( (()) )  drag to\n    \'----\'   walk round\n     ====',
-  service: '  ( ( o ) )  watching\n  decodes 41  in the\n  matches  2  background\n  :|:.:|:..|',
-};
+const tplPic = (name) => `<img class="pic" src="static/templates/${encodeURIComponent(name)}.png" alt="">`;   // each one running, from the simulator
 function showStart() {
   startShown = true;
   $('start').hidden = false;
@@ -1230,22 +1230,14 @@ function hideStart() { if (!startShown) return; startShown = false; $('start').h
 function drawStartIfShown() { if (startShown) drawStart(); }
 function drawStart() {
   const box = $('start');
-  const cards = (S.templates || []).map((tp) => `<div class="card" data-t="${tp.name}"><b>${esc(tp.name)}</b><div class="art">${esc(TEMPLATE_ART[tp.name] || '')}</div>${esc(tp.text)}</div>`).join('');
+  const cards = (S.templates || []).map((tp) => `<div class="card" data-t="${tp.name}">${tplPic(tp.name)}<b>${esc(tp.name)}</b><span>${esc(tp.text)}</span></div>`).join('');
   const recent = (S.recent || []).map((r, i) => `<div class="rcard${r.exists ? '' : ' gone'}" data-i="${i}"><img class="thumb" data-p="${esc(r.path)}" alt="">` +
     `<div class="meta"><div class="nm">${r.pinned ? '* ' : ''}${esc(r.name)}</div><div>${!r.exists ? 'not on disk any more' : r.opened ? 'opened ' + ago(r.opened) : 'in the workspace, not opened yet'}</div><div class="pth">${esc(r.path)}</div></div>` +
-    `<div class="acts"><button class="key tiny" data-a="pin">${r.pinned ? 'unpin' : 'pin'}</button><button class="key tiny" data-a="rm" title="From this list only; the folder stays">remove</button></div></div>`).join('')
-    || '<p class="dlg-note">Nothing yet: pick a template above.</p>';
-  box.innerHTML = `<pre class="hero">   /|      L A K E S H A R K   S T U D I O\n  / |      apps for the board, made beside a board that runs them\n /__|__\n~~~~~~~~~</pre>` +
-    `<div class="steps"><div class="step"><b>1</b> Pick a template</div><div class="step"><b>2</b> It runs on the simulated board</div>` +
-    `<div class="step"><b>3</b> <b>F8</b> puts it on your real board</div></div>` +
-    `<h2>Start an app</h2><div class="cards">${cards}</div>` +
-    `<h2>Recent apps</h2><div class="recent">${recent}</div><p><button class="key small" data-a="open">Open folder...</button> <button class="key small" data-a="new">New app with a name...</button></p>` +
-    `<h2>What only Studio does</h2><div class="strengths">` +
-    `<div class="strength"><b>The board beside the code.</b> Run (F5) shows the app drawn by the board's own screen code, fed by the firmware's own UI; tilt, swipe, feed it packets, take it away its radio.</div>` +
-    `<div class="strength"><b>One key to the real board.</b> F8 builds and installs over USB or through LakeShark Desktop, then opens it in a desk window.</div>` +
-    `<div class="strength"><b>The board's own log and screen.</b> Board log follows the console; the AI tools read the board's screen.</div>` +
-    `<div class="strength"><b>An AI with the same tools.</b> The AI panel and any MCP client build, run the sim, read its screen and install. <a data-a="ai">Connect an AI</a></div>` +
-    `<div class="strength"><b>Still use VS Code.</b> Build, sim, install and the AI tools work there too. <a data-a="vscode">VS Code users</a></div></div>`;
+    `<div class="acts"><button class="key tiny" data-a="pin">${r.pinned ? 'unpin' : 'pin'}</button><button class="key tiny" data-a="rm">remove</button></div></div>`).join('');
+  const again = `<h2>Your apps</h2><div class="recent">${recent}</div>`, fresh = `<h2>Start an app</h2><div class="cards">${cards}</div>`;
+  box.innerHTML = `<div class="hero"><pre>   /|\n  / |\n /__|__\n~~~~~~~~~</pre><div><b>LAKESHARK STUDIO</b><span>${S.api ? 'API ' + S.api.join('.') : ''}</span></div><span class="grow"></span>` +
+    `<button class="key" data-a="open">Open folder</button><button class="key" data-a="ai">Connect an AI</button><button class="key" data-a="vscode">VS Code</button></div>` +
+    ((S.recent || []).length ? again + fresh : fresh);
   box.querySelectorAll('.card').forEach((c) => { c.onclick = () => quickStart(c.dataset.t); });
   box.querySelectorAll('.rcard').forEach((c) => {
     const r = S.recent[+c.dataset.i];
@@ -1261,10 +1253,8 @@ function drawStart() {
     if (r && r.thumb) api('thumb?' + pq(r.path)).then((j) => { if (j.png) im.src = j.png; }).catch(() => {});
   });
   box.querySelector('[data-a=open]').onclick = () => run('app.openFolder');
-  box.querySelector('[data-a=new]').onclick = () => run('app.new');
   box.querySelector('[data-a=ai]').onclick = () => run('ai.connect');
   box.querySelector('[data-a=vscode]').onclick = () => run('ai.vscode');
-  box.querySelectorAll('a').forEach((a) => { a.style.cursor = 'pointer'; a.style.color = 'var(--info)'; });
 }
 async function quickStart(template) {
   const taken = new Set((S.projects || []).concat((S.recent || []).map((r) => r.name)));
@@ -1272,15 +1262,21 @@ async function quickStart(template) {
   while (taken.has(`my_${template}${n}`)) n++;
   await createApp(`my_${template}${n}`, template, true);
 }
-async function createApp(name, template, autoRun) {
+async function tryCall(call) {                         // the guide's program for one call, as an app of its own
+  const base = 'try_' + call.replace(/^lap_/, ''), taken = new Set((S.projects || []).concat((S.recent || []).map((r) => r.name)));
+  let name = base, n = 1;
+  while (taken.has(name)) name = base + ++n;
+  await createApp(name, 'blank', true, call);
+}
+async function createApp(name, template, autoRun, call) {
   if (P && dirtyFiles(P).length) {
     const ans = await ask('Unsaved changes', `<p>${esc(P.name)} has unsaved changes. They stay open in its tab either way.</p>`, ['Save them, then make the app', 'Keep them unsaved', 'Cancel']);
     if (ans === 2 || ans < 0) return;
     if (ans === 0) await saveAll();
   }
-  const info = await api('new', { name, template });
+  const info = await api('new', { name, template, call });
   await openProject(info.path);
-  status(`Made ${name} from the ${template} template. ${autoRun ? 'Running it in the simulator...' : 'F5 runs it, F8 puts it on the board.'}`, 'good');
+  status(`Made ${name} from ${call ? 'the program for ' + call : `the ${template} template`}. ${autoRun ? 'Running it in the simulator...' : 'F5 runs it, F8 puts it on the board.'}`, 'good');
   if (autoRun) runSim();
 }
 
@@ -1296,7 +1292,7 @@ function showProblems(list, output) {
   b.textContent = `x ${ne}  ! ${nw}`;
   b.className = 'badge' + (ne ? ' err' : nw ? ' warn' : '');
   $('problems').innerHTML = ps.length ? ps.map((p, i) =>
-    `<div class="p" data-i="${i}"><button class="key tiny" data-copy="${i}" title="Copy this one">copy</button><span class="sev-${p.severity}">${p.severity}</span>` +
+    `<div class="p" data-i="${i}"><button class="key tiny" data-copy="${i}">copy</button><span class="sev-${p.severity}">${p.severity}</span>` +
     `<span class="where">${esc((p.path || p.file) + ':' + p.line + ':' + p.col)}</span><span class="msg">${esc(p.message)}</span></div>`).join('')
     : '<div class="none">No problems.</div>';
   if (output !== undefined) $('output').textContent = output || '';
@@ -1428,14 +1424,14 @@ async function build() {
   else { status(`Build failed: ${errors} error(s)`, 'bad'); showPanel('problems'); }
   return r.ok;
 }
-let landscape = store.get('studio-landscape', false), noRadio = store.get('studio-noradio', false);
-async function runSim() {
+let shape = store.get('studio-shape', 'tall'), noRadio = store.get('studio-noradio', false);
+async function runSim(whole) {
   await needProject();
   await saveAll();
   status('Building the app into the simulator...');
-  showPanel('run');
+  if (!designSeen()) showPanel('run');
   idle('\n   building ' + P.name + ' into lssim...\n');
-  const r = await api('run?' + pq(P.path), { landscape, no_radio: noRadio });
+  const r = await api('run?' + pq(P.path), { shape, no_radio: noRadio, whole: whole === true });
   if (r.error_code === 'host_compiler_missing') {
     const project = P;
     await getCompiler(() => { if (P === project) return runSim(); }, true);
@@ -1444,13 +1440,25 @@ async function runSim() {
   showProblems(r.problems, r.output);
   $('st-build').textContent = `sim built in ${r.seconds} s`;
   if (!r.ok) { status('The simulator build failed: see Problems', 'bad'); idle('\n   the build failed:\n   see Problems\n'); showPanel('problems'); return; }
+  liveMark('');
   loadSim();
-  status(`${P.name} runs in the simulator${noRadio ? ', with no radio (as a Nano without an SDR)' : ''}: tap, drag to swipe, type, or tilt`, 'good');
+  status(`${P.name} runs in the simulator${noRadio ? ', with no radio (as a Nano without an SDR)' : ''}`, 'good');
   pollState();
   setTimeout(saveThumb, 3000);
 }
 let popped = null;
+function setShape(s) {
+  shape = s; store.set('studio-shape', s); markShape();
+  if (S.sim.running) guarded('build.run', runSim);
+}
+function markShape() { document.querySelectorAll('[data-cmd^="sim."]').forEach((b) => b.classList.toggle('on', b.dataset.cmd === 'sim.' + shape)); }
 function loadSim() {
+  if (D.on || D.views.length) {
+    D.on = false;
+    if (designSeen()) return;                    // the Screens panel shows it: it starts again there
+    D.views = []; $('ds-views').innerHTML = '';  // one viewer to a screen: a hidden one would keep taking it back
+    api('design', { on: false }).catch(() => {});
+  }
   if (popped && !popped.closed) { popped.location.reload(); idle('\n   the simulator is in its own window\n'); return; }
   const f = $('sim');
   f.src = 'screen/screen.html?run=' + Date.now();
@@ -1460,7 +1468,7 @@ function loadSim() {
       f.contentDocument.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         const r = f.getBoundingClientRect();
-        ctx({ preventDefault() {}, clientX: r.left + e.clientX, clientY: r.top + e.clientY }, simMenu());
+        ctx({ preventDefault() {}, clientX: r.left + e.clientX, clientY: r.top + e.clientY }, simMenu(f.contentWindow.studioCellAt?.(e.clientX, e.clientY)));
       });
     } catch (x) { /* another origin: never here */ }
   };
@@ -1489,8 +1497,8 @@ async function screenshot() {
     status('Screenshot on the clipboard' + (saved ? ' and in ' + saved : ''), 'good');
   } catch (e) { status(saved ? 'Screenshot saved in ' + saved : 'Could not take the screenshot', saved ? 'good' : 'bad'); }
 }
-function simMenu() {
-  return [C('sim.restart', 'Restart'), C('sim.shot', 'Screenshot to clipboard and file'), C('sim.rotate', 'Rotate'),
+function simMenu(cell) {
+  return [['Open the line that drew this', '', () => window.studioPicked(...cell), { off: !cell || !S.sim.live }], null, C('sim.restart', 'Restart'), C('sim.shot', 'Screenshot to clipboard and file'), C('sim.rotate', 'Rotate'),
     ['Board without a radio', '', () => run('sim.noRadio'), { check: noRadio }], null, C('sim.popout', 'Pop out the simulator'), C('build.stop', 'Stop')];
 }
 function popOut() {
@@ -1610,7 +1618,7 @@ function pubOpts(list, cur, blank) { return (blank ? `<option value="">${esc(bla
 function pubThirdRow(t, L) {
   return `<div class="pub-tp"><input type="text" data-k="name" placeholder="name" value="${esc(t.name)}"><select data-k="license">${pubOpts(L.third_licenses, t.license, 'license')}</select>` +
     `<input type="text" data-k="url" placeholder="https://..." value="${esc(t.url)}"><select data-k="use">${pubOpts(L.third_uses, t.use, 'use')}</select>` +
-    `<button class="key tiny" data-pub="rmthird" title="Remove">x</button></div>`;
+    `<button class="key tiny" data-pub="rmthird">x</button></div>`;
 }
 async function pubDrawForm() {
   if (!P) { pubBody().innerHTML = '<p class="dlg-note">Open or make an app first: its app.json is what the store reads.</p>'; return; }
@@ -1625,7 +1633,7 @@ async function pubDrawForm() {
     (f.has_license ? `<span class="dlg-note">LICENSE file: ${esc(f.license_guess || 'not recognised')}</span>` : `<span class="dlg-warn">no LICENSE file</span><button class="key tiny" data-pub="mit">write an MIT LICENSE</button>`) + `</span>` +
     `${lab('Description', 'description')}<input type="text" id="pub-desc" spellcheck="true" placeholder="one to three plain sentences" value="${esc(m.description)}">` +
     `<span>Source</span><input type="text" id="pub-src" spellcheck="false" placeholder="optional: https://... where you keep it" value="${esc(m.source_url)}">` +
-    `${lab('AI use', 'ai.use')}<span class="pub-row">${L.ai_uses.map((u) => `<label title="${esc(L.ai_text[u])}"><input type="radio" name="pub-ai" value="${u}"${u === use ? ' checked' : ''}> ${u}</label>`).join('')}</span>` +
+    `${lab('AI use', 'ai.use')}<span class="pub-row">${L.ai_uses.map((u) => `<label><input type="radio" name="pub-ai" value="${u}"${u === use ? ' checked' : ''}> ${u}</label>`).join('')}</span>` +
     `${lab('AI tools', 'ai.tools')}<input type="text" id="pub-tools" spellcheck="false" placeholder="comma separated: which AI tools" value="${esc((m.ai.tools || []).join(', '))}">` +
     `${lab('What it did', 'ai.extent')}<input type="text" id="pub-extent" placeholder="plain words: what the AI wrote, fixed or suggested" value="${esc(m.ai.extent)}">` +
     `<span>Third party</span><div><div id="pub-third">${(m.third_party || []).map((t) => pubThirdRow(t, L)).join('')}</div>` +
@@ -1735,16 +1743,15 @@ function promptText(title, label, value) {
 }
 function newAppDialog() {
   let pick = 'blank';
-  const rows = S.templates.map((tp) => `<div class="tpl${tp.name === pick ? ' sel' : ''}" data-t="${tp.name}"><span>${tp.name === pick ? '(*)' : '( )'}</span>` +
-    `<b>${esc(tp.name)}</b><span>${esc(tp.text)}</span><pre class="art">${esc(TEMPLATE_ART[tp.name] || '')}</pre></div>`).join('');
+  const rows = S.templates.map((tp) => `<div class="tpl${tp.name === pick ? ' sel' : ''}" data-t="${tp.name}">` +
+    `${tplPic(tp.name)}<b>${esc(tp.name)}</b><span>${esc(tp.text)}</span></div>`).join('');
   const dirty = P && dirtyFiles(P).length;
-  const d = dialog('New App', `<p class="dlg-note">A working app from a template, in ${esc(S.workspace)}. Nothing there is overwritten; ` +
-    `${P ? esc(P.name) + ' stays open in its tab.' : ''}</p>` + (dirty ? `<p class="dlg-warn">${esc(P.name)} has unsaved changes: you will be asked first.</p>` : '') +
-    `<label class="field"><span><u>N</u>ame</span> <input type="text" id="na-name" maxlength="31" spellcheck="false" placeholder="demo"></label>` +
+  const d = dialog('New App', (dirty ? `<p class="dlg-warn">${esc(P.name)} has unsaved changes: you will be asked first.</p>` : '') +
+    `<label class="field"><span><u>N</u>ame</span> <input type="text" id="na-name" maxlength="31" spellcheck="false" placeholder="demo"></label><label class="field"><span>In</span> <span class="pth">${esc(S.workspace)}</span></label>` +
     `<label><input type="checkbox" id="na-run" checked> run it in the simulator straight away</label><div id="na-tpls">${rows}</div><p id="na-err" class="dlg-bad"></p>`,
   [{ label: 'Create', fn: create }, { label: 'Cancel', fn: closeDialog }]);
   d.querySelectorAll('.tpl').forEach((x) => {
-    x.onclick = () => { pick = x.dataset.t; d.querySelectorAll('.tpl').forEach((y) => { y.classList.toggle('sel', y === x); y.firstChild.textContent = y === x ? '(*)' : '( )'; }); };
+    x.onclick = () => { pick = x.dataset.t; d.querySelectorAll('.tpl').forEach((y) => y.classList.toggle('sel', y === x)); };
   });
   const name = $('na-name');
   name.focus();
@@ -1945,15 +1952,29 @@ async function listDocs() {
   apiData.sections.forEach((s, i) => { if (!q || s.title.toLowerCase().includes(q) || s.markdown.toLowerCase().includes(q)) docRows.push({ sec: i }); });
   apiData.entries.forEach((e, i) => { if (!q || e.name.toLowerCase().includes(q) || (q.length > 3 && e.doc.toLowerCase().includes(q))) docRows.push({ ent: i }); });
   const KIND = { function: 'fn', macro: '#', constant: 'k', type: 'T' };
-  $('doc-list').innerHTML = docRows.slice(0, 400).map((r, k) => (r.sec !== undefined
+  if (!q) docRows.unshift({ fresh: S.api.join('.') });
+  $('doc-list').innerHTML = docRows.slice(0, 400).map((r, k) => (r.fresh ? `<div class="p sel" data-k="${k}"><span class="k">*</span><span>New in API ${esc(r.fresh)}</span></div>` : r.sec !== undefined
     ? `<div class="p" data-k="${k}"><span class="k">\u00a7</span><span>${esc(apiData.sections[r.sec].title)}</span></div>`
-    : `<div class="p" data-k="${k}"><span class="k">${KIND[apiData.entries[r.ent].kind] || ''}</span><span>${esc(apiData.entries[r.ent].name)}</span></div>`)).join('');
+    : `<div class="p" data-k="${k}"><span class="k">${KIND[apiData.entries[r.ent].kind] || ''}</span><span>${esc(apiData.entries[r.ent].name)}</span><span class="since">${esc(apiData.entries[r.ent].since || '')}</span></div>`)).join('');
+  if (!q) showFresh();
+}
+/* What this SDK can do that the one before could not: read off its own headers, so it is right for the next one too. */
+function showFresh() {
+  const now = S.api.join('.');
+  const by = {};
+  for (const e of apiData.entries) if (e.since === now) (by[e.header] = by[e.header] || []).push(e);
+  $('doc-view').innerHTML = `<h3>New in API ${now}</h3>` + Object.values(by).flat().filter((e) => e.kind === 'function').map((e) =>
+    `<p><button class="link" data-doc="${esc(e.name)}">${esc(e.name)}</button><br>${esc((e.about || '').split(/(?<=[a-z)][.;]) /)[0])}</p>`).join('');
+  $('doc-view').scrollTop = 0;
 }
 function showSection(i) { const s = apiData.sections[i]; $('doc-view').innerHTML = `<h3>${esc(s.title)}</h3>` + md(s.markdown); $('doc-view').scrollTop = 0; }
 function showEntry(i) {
-  const e = apiData.entries[i];
-  $('doc-view').innerHTML = `<h3>${esc(e.name)}</h3><div class="sig">${esc(e.signature)}</div><p>${esc(e.doc || '')}</p><p class="hdr">${esc(e.kind)} in include/${esc(e.header)}</p>` +
-    '<button class="key small" id="doc-ins">Insert at cursor</button> <button class="key small" id="doc-copy">Copy</button>';
+  const e = apiData.entries[i], pr = apiData.programs[e.name];
+  $('doc-view').innerHTML = `<h3>${esc(e.name)}</h3><div class="sig">${esc(e.signature)}</div><p>${esc(e.about || '')}</p>${e.simulator && e.simulator.status !== 'real' ? `<p class="sim"><b>${esc(e.simulator.status)} in the simulator</b> ${esc(e.simulator.reason)}</p>` : ''}${e.capability ? `<p>needs ${esc(e.capability)}</p>` : ''}<p class="hdr">${esc(e.kind)} in include/${esc(e.header)}${e.since ? ', since API ' + esc(e.since) : ''}</p>` +
+    '<button class="key small" id="doc-ins">Insert at cursor</button> <button class="key small" id="doc-copy">Copy</button>' +
+    (pr ? `<h4>In a program</h4><p>${esc(pr.note.replace(/`/g, ''))}</p><pre>${esc(pr.code)}</pre><button class="key small" id="doc-try">Open as an app</button>` : '');
+  if (pr) $('doc-try').onclick = () => tryCall(e.name).catch((x) => status(x.message, 'bad'));
+  $('doc-view').scrollTop = 0;
   $('doc-ins').onclick = () => {
     const text = e.kind === 'function' ? e.name + '(' + (e.signature.match(/\((.*)\)/) || ['', ''])[1].split(',').map((a) => (a.trim().match(/(\w+)\s*(\[[^\]]*\])?$/) || ['', ''])[1]).filter((a) => a && a !== 'void').join(', ') + ')' : e.name;
     const view = ed(); if (view) { view.dispatch(view.state.replaceSelection(text)); view.focus(); }
@@ -2013,40 +2034,49 @@ async function pollState() {
     /* A sim that ended without Stop (the app quit, or Studio's server
        restarted with the desk bridge): the panel's screen kept reconnecting
        to nothing and flashed "not answering". Put it away instead. */
-    if (was && !s.sim.running && !(popped && !popped.closed) && $('sim').src !== 'about:blank') {
+    if (was && !s.sim.running && !s.sim.fault && !(popped && !popped.closed) && $('sim').src !== 'about:blank') {
       $('sim').src = 'about:blank';
       idle('\n   the simulator stopped: Run (F5) starts it\n');
     }
     const c = $('chip-sim');
-    c.textContent = s.sim.running ? `SIM ${s.sim.app} ${s.sim.landscape ? 'landscape' : 'portrait'}${s.sim.no_radio ? ' no radio' : ''}` : 'SIM off';
+    c.textContent = s.sim.running ? `SIM ${s.sim.app} ${s.sim.shape || ''}${s.sim.no_radio ? ' no radio' : ''}` : 'SIM off';
     c.className = 'chip' + (s.sim.running ? ' live' : '');
     $('tail').checked = s.tailing;
+    liveFault();
   } catch (e) { /* next time */ }
 }
 async function pollBoard() {
   try {
     const b = await api('board');
     const c = $('chip-board');
-    c.textContent = b.ok ? 'BOARD ' + (b.kind === 'bridge' ? 'via desk bridge' : b.text.replace('USB serial ', 'USB ')) : 'BOARD none';
-    c.title = b.text;
+    c.textContent = b.ok ? 'BOARD ' + (b.kind === 'bridge' ? 'via desk bridge' : b.text.replace('USB serial ', 'USB ')) : /^\d+ boards on USB/.test(b.text) ? 'BOARD pick one' : 'BOARD none';
     c.className = 'chip' + (b.ok ? ' live' : ' warn');
   } catch (e) { /* next time */ }
+}
+
+async function boardMenu(e) {
+  const at = { preventDefault() {}, clientX: e.clientX, clientY: e.clientY }, r = await api('boards');
+  const go = (port) => async () => { await api('boards', { port }); pollBoard(); };
+  ctx(at, [...r.boards.map((b) => [`${b.port === r.port ? '(*)' : '( )'} ${b.port}  ${b.name}`, '', go(b.port)]),
+    ...(r.port ? [['( ) none', '', go(null)]] : r.boards.length ? [] : [['no board on USB', '', () => {}]])]);
 }
 
 // ================================================================== the panels themselves
 
 function makePanels() {
   makeBiomePanel();
+  makeDesignPanel();
+  makeProofPanels();
   panel('explorer', 'Explorer', `<div class="bar"><input id="tree-q" type="search" placeholder="filter files" spellcheck="false" style="flex:1;min-width:0"></div>` +
     `<div class="scroll"><div id="tree" class="tree" tabindex="0"></div></div>` +
     `<div class="bar"><button class="key tiny" data-cmd="file.newFile">+ file</button><button class="key tiny" data-cmd="file.newFolder">+ folder</button>` +
-    `<button class="key tiny" data-cmd="app.openFolder">open folder</button><button class="key tiny" data-cmd="file.undoDelete">undo delete</button></div>`, { closable: true });
+    `<button class="key tiny" data-cmd="app.openFolder">open</button></div>`, { closable: true });
   panel('outline', 'Outline', `<div class="scroll"><div id="outline" class="list"></div></div>`);
   panel('search', 'Search', `<div class="bar"><input id="search-q" type="search" placeholder="search the app's files" spellcheck="false" style="flex:1;min-width:0">` +
     `<label><input type="checkbox" id="search-case">Aa</label><label><input type="checkbox" id="search-re">.*</label></div><div class="scroll"><div id="search-res" class="list"></div></div>`);
   panel('editor', 'Editor', `<div id="ftabs" class="ftabs"></div><div id="crumbs" class="crumbs"></div><div id="start" class="start" hidden></div>` +
     `<div id="panes" class="panes"><div class="pane" id="pane-A"><div class="host" id="host-A"></div><div class="asset" id="asset-A" hidden></div><div class="marks" id="marks-A"></div></div>` +
-    `<div class="pane" id="pane-B" hidden><div class="phead" id="phead-B"><span></span><span class="x" title="Close the split">[x]</span></div>` +
+    `<div class="pane" id="pane-B" hidden><div class="phead" id="phead-B"><span></span><span class="x">[x]</span></div>` +
     `<div class="host" id="host-B"></div><div class="asset" id="asset-B" hidden></div><div class="marks" id="marks-B"></div></div></div>`, { closable: false });
   panel('problems', 'Problems', `<div class="bar"><button class="key tiny" data-cmd="build.copyProblems">copy all</button><button class="key tiny" data-cmd="build.copyLog">copy build log</button>` +
     `<button class="key tiny" data-cmd="build.nextProblem">next F4</button></div><div class="scroll"><div id="problems" class="list"></div></div>`);
@@ -2057,30 +2087,36 @@ function makePanels() {
     `<button class="key tiny" data-term="info">info</button><button class="key tiny" data-term="list">list</button><button class="key tiny" data-term="help">help</button>` +
     `<button class="key tiny" data-a="term-stop">stop</button></div><div class="scroll"><pre id="termout"></pre></div>` +
     `<div class="term-in"><span>lsdk</span><input id="term-q" type="text" spellcheck="false" placeholder="build | sim --frames 30 | install | list | info --board | rm ID" autocomplete="off"></div>`);
-  panel('run', 'Simulator', `<div class="bar"><button class="key tiny" data-cmd="build.run">Run F5</button><button class="key tiny" data-cmd="sim.restart">restart</button>` +
-    `<button class="key tiny" data-cmd="sim.rotate">rotate</button><label><input type="checkbox" id="noradio"> no radio</label><button class="key tiny" data-cmd="sim.shot">shot</button>` +
-    `<button class="key tiny" data-cmd="sim.popout">pop out</button><button class="key tiny" data-cmd="build.stop">stop</button></div>` +
-    `<div class="runwrap"><iframe id="sim" title="The app in the simulator" src="about:blank"></iframe><pre id="sim-idle" class="idle">\n   .-----------------.\n   |  press RUN  F5  |\n   |   to see the    |\n   |  app running    |\n   '-----------------'\n</pre></div>` +
-    `<div class="sensors"><div class="srow tiltrow"><b>TILT</b><pre class="tiltpad" id="tiltpad" tabindex="0" title="Drag to tilt the board (45° at the edge); it levels when you let go. Arrow keys tilt, Home levels."></pre>` +
-    `<span class="tiltside"><span id="tiltdeg">level</span><span><button class="key tiny" data-a="tilt-level">level</button><button class="key tiny" data-a="shake">shake</button></span>` +
-    `<span class="tilthint">or right-drag the screen</span></span></div><div class="srow"><b>SWIPE</b><button class="key tiny" data-step="swipe=L">L</button><button class="key tiny" data-step="swipe=R">R</button><button class="key tiny" data-step="swipe=U">U</button>` +
-    `<button class="key tiny" data-step="swipe=D">D</button><b>KEY</b><button class="key tiny" data-step="key=o">o</button><button class="key tiny" data-step="key=@enter">enter</button></div>` +
-    `<div class="srow"><b>RADIO</b><button class="key tiny" data-step="radio=sim">SIM radio</button><button class="key tiny" data-step="radio=none">no radio</button>` +
-    `<button class="key tiny" data-step="page=THIS IS A TEST" title="a pager decode on the timeline">page</button><button class="key tiny" data-step="aprs=WX 72F">aprs</button>` +
-    `<button class="key tiny" data-step="mesh" title="the mesh is up, three nodes heard">mesh up</button><button class="key tiny" data-step="rx=1">rx +1</button>` +
-    `<button class="key tiny" data-step="ble=6">ble 6</button></div><div class="srow"><b>CLOCK</b><button class="key tiny" data-step="hour=23">night</button><button class="key tiny" data-step="hour=12">noon</button></div></div>`);
+  const step = (words) => words.map(([t, w]) => `<button class="key tiny" data-step="${w}">${t}</button>`).join('');
+  panel('run', 'Simulator', `<div class="bar"><button class="key tiny" data-cmd="sim.restart">restart</button><button class="key tiny" data-cmd="build.stop">stop</button>` +
+    `<span class="seg">${Object.entries({ tall: 'Tall', wide: 'Side', square: 'Square' }).map(([k, t]) => `<button class="key tiny" data-cmd="sim.${k}" data-shape="${k}">${t}</button>`).join('')}</span>` +
+    `<span class="grow"></span><button class="key tiny" data-cmd="sim.shot">shot</button><button class="key tiny" data-cmd="sim.popout">window</button></div>` +
+    `<div class="bar livebar"><b>ON SAVE</b><span class="seg"><button class="key tiny" data-live="save">keep state</button><button class="key tiny" data-live="type">as you type</button>` +
+    `<button class="key tiny" data-live="off">off</button></span><span class="grow"></span><button class="key tiny" data-a="pick">which line?</button></div><div id="live-note" class="live-note" hidden></div>` +
+    `<div class="runwrap"><iframe id="sim" aria-label="The app in the simulator" src="about:blank"></iframe><pre id="sim-idle" class="idle">\n     /|\n    / |\n   /__|__\n  ~~~~~~~~~\n   not running\n</pre></div>` +
+    `<div class="world" id="world"><div class="wtabs">${['MOTION', 'TOUCH', 'AIR', 'GEAR'].map((t, i) => `<button class="key tiny${i ? '' : ' on'}" data-world="${i}">${t}</button>`).join('')}<input id="step-q" type="text" list="step-words" spellcheck="false" autocomplete="off" placeholder="any step"></div>` +
+    `<div class="wpage tiltrow" data-page="0"><pre class="tiltpad" id="tiltpad" tabindex="0"></pre><span class="tiltside"><span id="tiltdeg">level</span><span><button class="key tiny" data-a="tilt-level">level</button><button class="key tiny" data-a="shake">shake</button></span>` +
+    `<span>${step([['N', 'heading=0'], ['E', 'heading=90'], ['S', 'heading=180'], ['W', 'heading=270']])}</span></span></div>` +
+    `<div class="wpage" data-page="1" hidden><b>SWIPE</b>${step([['left', 'swipe=L'], ['right', 'swipe=R'], ['up', 'swipe=U'], ['down', 'swipe=D']])}<b>KEY</b>${step([['up', 'key=@up'], ['down', 'key=@down'], ['left', 'key=@left'], ['right', 'key=@right'], ['enter', 'key=@enter'], ['tab', 'key=@tab']])}<b>APP</b>${step([['hide', 'hide'], ['show', 'show'], ['close', 'stop']])}</div>` +
+    `<div class="wpage" data-page="2" hidden><b>HEARD</b>${step([['page', 'page=THIS IS A TEST'], ['aprs', 'aprs=WX 72F'], ['ship', 'ais=SOG 7.2 COG 184'], ['mesh', 'mesh=anybody near the lake?']])}<b>AROUND</b>${step([['mesh on', 'mesh'], ['Wi-Fi 8', 'wifi=8'], ['walk', 'wifiwalk=4'], ['BLE 6', 'ble=6']])}</div>` +
+    `<div class="wpage" data-page="3" hidden><b>RADIO</b><label><input type="checkbox" id="noradio"> starts without</label>${step([['in', 'radio=sim'], ['out', 'radio=none']])}<b>CARD</b>${step([['reader', 'mixrf=reader'], ['card', 'mixrf=card'], ['none', 'mixrf=none']])}<b>CELL</b>${step([['in', 'cellrx=1'], ['out', 'cellrx=0']])}<b>CLOCK</b>${step([['night', 'hour=23'], ['noon', 'hour=12']])}</div>` +
+    `<datalist id="step-words">${['tap=100,300', 'key=o', 'key=@enter', 'swipe=L', 'tilt=0.3,0,1', 'motion=12,-8', 'heading=90', 'shake', 'level', 'page=TEXT', 'aprs=TEXT', 'ais=TEXT', 'mesh=TEXT', 'mesh', 'rx=1', 'wifi=8', 'wifiwalk=4', 'ble=6', 'radio=none', 'radio=sim', 'mixrf=card', 'mixrf=reader', 'mixrf=busy', 'mixrf=blank', 'mixrf=none', 'cellrx=0', 'cellrx=1', 'hour=23', 'focus=0', 'focus=1', 'hide', 'show', 'services', 'keydown=a', 'keyup=a', 'wheel=1', 'dialogpick=0', 'dialogtext=TEXT', 'dialogcancel', 'primary=meshtastic'].map((w) => `<option value="${w}">`).join('')}</datalist></div>`);
   tilt.draw();
+  markShape();
+  panel('vars', 'Variables', `<div class="bar"><input id="vars-q" type="search" placeholder="filter" spellcheck="false" style="flex:1;min-width:0"></div><div class="scroll"><div id="vars" class="vars"></div></div>`);
+  airPanel();
   panel('docs', 'API docs', `<div class="bar"><input id="doc-q" type="search" placeholder="find: lap_ui_keys, swipe, waterfall..." autocomplete="off" style="flex:1;min-width:0"></div>` +
     `<div id="doc-list" class="list" style="padding:0 1ch"></div><div id="doc-view" class="doc scroll"></div>`);
   panel('ai', 'AI', `<div class="bar"><span id="ai-state" class="dlg-note"></span><span class="grow"></span><button class="key tiny" data-cmd="ai.connect">connect</button>` +
-    `<button class="key tiny" data-a="ai-clear">clear</button></div><div class="chat" id="chat"><div class="msg ai">Ask about the app, or run a tool: /build, /sim_run, /sdk_docs lap_ui_keys, /install. ` +
-    `Tools that change the board ask first.</div></div><div class="chatin"><textarea id="ai-q" placeholder="/sim_run   or a question (Ctrl+Enter sends)"></textarea><button class="key small" data-a="ai-send">Send</button></div>`);
+    `<button class="key tiny" data-a="ai-clear">clear</button></div><div class="chat" id="chat"></div><div class="chatin"><textarea id="ai-q" placeholder="a question, or /sim_run"></textarea><button class="key small" data-a="ai-send">Send</button></div>`);
   panel('publish', 'Publish', `<div class="bar"><span id="pub-who" class="dlg-note">store: ?</span><span class="grow"></span>` +
-    `<button class="key tiny" data-pub="form">app.json</button><button class="key tiny" data-pub="list">sent</button>` +
+    `<button class="key tiny" data-cmd="app.check">check</button><button class="key tiny" data-pub="form">app.json</button><button class="key tiny" data-pub="list">sent</button>` +
     `<button class="key tiny" data-pub="signout" id="pub-out" hidden>sign out</button></div><div class="scroll pub" id="pub-body"></div>`);
 }
 
 function wire() {
+  $('chip-board').onclick = (e) => guarded('board.pick', () => boardMenu(e));
+  airWire();
   $('tree-q').addEventListener('input', drawTree);
   const tree = $('tree');
   tree.addEventListener('click', treeClick);
@@ -2146,12 +2182,23 @@ function wire() {
   $('search-q').addEventListener('input', () => { clearTimeout(st); st = setTimeout(projectSearch, 300); });
   $('search-case').onchange = projectSearch; $('search-re').onchange = projectSearch;
   $('doc-q').addEventListener('input', listDocs);
+  $('doc-view').addEventListener('click', (e) => { const b = e.target.closest('[data-doc]'); if (b) showDoc(b.dataset.doc); });
   $('doc-list').addEventListener('click', (e) => {
     const row = e.target.closest('.p'); if (!row) return;
     $('doc-list').querySelectorAll('.p.sel').forEach((x) => x.classList.remove('sel'));
     row.classList.add('sel');
     const r = docRows[+row.dataset.k];
-    if (r.sec !== undefined) showSection(r.sec); else showEntry(r.ent);
+    if (r.fresh) showFresh(); else if (r.sec !== undefined) showSection(r.sec); else showEntry(r.ent);
+  });
+  $('world').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-world]'); if (!b) return;
+    document.querySelectorAll('[data-world]').forEach((x) => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.wpage').forEach((x) => { x.hidden = x.dataset.page !== b.dataset.world; });
+  });
+  $('step-q').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.target.value.trim()) return;
+    const w = e.target.value.trim();
+    step(w).then(() => { status('Told the simulator: ' + w); e.target.value = ''; }, (x) => status(x.message, 'bad'));
   });
   $('noradio').checked = noRadio;
   $('noradio').onchange = (e) => { noRadio = e.target.checked; store.set('studio-noradio', noRadio); if (S.sim.running) guarded('build.run', runSim); };
@@ -2178,11 +2225,19 @@ function wire() {
     else if (b.dataset.a === 'ai-send') { const q = $('ai-q'); const text = q.value.trim(); if (text) { q.value = ''; aiSend(text).catch((x) => aiShow('ai', esc(x.message))); } }
     else if (b.dataset.a === 'ai-clear') { aiMsgs = []; $('chat').innerHTML = ''; }
   });
+  liveWire();
+  designWire();
+  proofWire();
   window.addEventListener('beforeunload', (e) => { if (projects.some((p) => dirtyFiles(p).length)) e.preventDefault(); });
   window.addEventListener('resize', () => updateMarks());
 }
 
 function defineCommands() {
+  cmd('app.check', 'Check the app', 'F9', () => guarded('app.check', runCheck));
+  cmd('test.record', 'Record a test', 'Ctrl+Shift+R', () => guarded('test.record', recStart));
+  cmd('test.run', 'Play the tests', 'Ctrl+Shift+T', () => { showPanel('tests'); PF.said = true; return testsRun(); });
+  cmd('air.open', 'Put a recording on the air', '', () => showPanel('air'));
+  cmd('design.open', 'Design the screens', 'Alt+D', () => { setLayout(PRESETS.Screens, 'Screens'); if (P && !(S.sim.running && S.sim.path === P.path)) guarded('build.run', runSim); });
   cmd('sim.biome', 'RF Biome scene editor', '', () => showPanel('biome'));
   cmd('app.new', 'New app', '', newAppDialog);
   cmd('app.openFolder', 'Open folder', 'Ctrl+O', openFolder);
@@ -2203,7 +2258,7 @@ function defineCommands() {
   cmd('edit.selectNext', 'Add the next match (another cursor)', 'Ctrl+D', () => ed() && CM.selectNextOccurrence(ed()));
   cmd('edit.gotoDef', 'Go to definition', 'F12', gotoDef);
   cmd('build.build', 'Build for the board', 'F7', () => guarded('build.build', build));
-  cmd('build.run', 'Run in the simulator', 'F5', () => guarded('build.run', runSim));
+  cmd('build.run', 'Run in the simulator', 'F5', () => guarded('build.run', () => runSim()));
   cmd('build.stop', 'Stop the simulator', 'Shift+F5', stopSim);
   cmd('build.nextProblem', 'Next problem', 'F4', nextProblem);
   cmd('build.copyLog', 'Copy build log', '', () => copy($('output').textContent || '(no build yet)', 'the build log'));
@@ -2211,8 +2266,9 @@ function defineCommands() {
   cmd('board.install', 'Install on the board', 'F8', () => guarded('board.install', install));
   cmd('board.open', 'Open on the board', 'Shift+F8', () => guarded('board.open', boardOpen));
   cmd('board.log', 'Board log', '', () => { showPanel('boardlog'); setTail(true); });
-  cmd('sim.restart', 'Restart the simulator', 'Ctrl+F5', () => guarded('build.run', runSim));
-  cmd('sim.rotate', 'Rotate the simulator', '', () => { landscape = !landscape; store.set('studio-landscape', landscape); guarded('build.run', runSim); });
+  cmd('sim.restart', 'Restart the simulator', 'Ctrl+F5', () => guarded('build.run', () => runSim(true)));
+  cmd('sim.rotate', 'Rotate the simulator', '', () => setShape(shape === 'tall' ? 'wide' : 'tall'));
+  for (const s of ['tall', 'wide', 'square']) cmd('sim.' + s, 'Simulator: ' + s + ' screen', '', () => setShape(s));
   cmd('sim.noRadio', 'Board without a radio', '', () => { noRadio = !noRadio; $('noradio').checked = noRadio; store.set('studio-noradio', noRadio); guarded('build.run', runSim); });
   cmd('sim.shot', 'Screenshot of the simulator', 'Ctrl+Alt+P', screenshot);
   cmd('sim.popout', 'Pop out the simulator', '', popOut);
@@ -2235,7 +2291,7 @@ function defineCommands() {
 
 // ================================================================== start
 
-(async function start() {
+async function start() {
   applySettings();
   defineCommands();
   makePanels();
@@ -2254,11 +2310,13 @@ function defineCommands() {
   pollState();
   aiStatus();
   const open = store.get('studio-open', { paths: [] });
-  for (const path of open.paths || []) { try { const info = await api('project?' + pq(path)); projects.push({ path: info.path, name: info.name, id: info.id, tree: info.tree, files: new Map(), order: [], active: null, split: null, expanded: new Set(), sel: new Set(), anchor: null, problems: [] }); } catch (e) { /* gone */ } }
+  for (const path of open.paths || []) { if (proj(path)) continue; try { const info = await api('project?' + pq(path)); if (!proj(info.path)) projects.push({ path: info.path, name: info.name, id: info.id, tree: info.tree, files: new Map(), order: [], active: null, split: null, expanded: new Set(), sel: new Set(), anchor: null, problems: [] }); } catch (e) { /* gone */ } }
   const active = proj(open.active) || projects[0];
   if (active) await switchProject(active); else { drawProjTabs(); drawTree(); showStart(); }
   if (S.sim.running) loadSim();
   const want = new URLSearchParams(location.search).get('show');
   if (want === 'start') showStart();
   if (want === 'biome') showPanel('biome');
-})();
+}
+// The other scripts of the page are in by then.
+document.addEventListener('DOMContentLoaded', () => start().catch((e) => { status('Studio could not start: ' + e.message, 'bad'); throw e; }));

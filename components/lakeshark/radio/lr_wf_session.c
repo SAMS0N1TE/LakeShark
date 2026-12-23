@@ -159,6 +159,8 @@ static inline bool chip_usable(void)
     return atomic_load(&wide_chip) && !atomic_load(&chip_failed) && lr20xx_chip_ddc_live;
 }
 bool lr_wf_shared_wide(void) { return atomic_load(&wide_on) || chip_usable(); }
+static uint32_t chip_lo(uint32_t hz, bool *plus);
+bool lr_wf_chip_wide_for(uint32_t hz) { return chip_usable() && chip_lo(hz, NULL); }
 /* The LO for chip wide at hz: a quarter rate below, or above where below is
    out of range or on the other input. 0 when neither fits. */
 static uint32_t chip_lo(uint32_t hz, bool *plus)

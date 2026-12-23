@@ -380,11 +380,27 @@ static int rtltcp_cmd(int argc, char **argv) {
     return f(argc, argv);
 }
 void rtltcp_console_register(void) {
-    const esp_console_cmd_t c = { .command = "rtltcp", .help = "rtl_tcp server: on [port] [lr|rtl], off, source lr|rtl, status", .func = &rtltcp_cmd };
+    const esp_console_cmd_t c = { .command = "rtltcp", .help = "rtl_tcp server: on [port] [lr|rtl], off, source lr|rtl, only ADDRESS|any, log, status", .func = &rtltcp_cmd };
     esp_console_cmd_register(&c);
 }
 bool ls_rtltcp_running(void) {
     bool (*f)(void) = MOD_FN("rtltcp", ls_rtltcp_running, false);
+    return f && f();
+}
+#endif
+
+#ifdef LS_MOD_HAS_ROUTINES
+static int routine_cmd(int argc, char **argv) {
+    int (*f)(int, char **) = MOD_FN("routines", routine_console_command, true);
+    if (!f) { MOD_ABSENT("routines"); return 1; }
+    return f(argc, argv);
+}
+void routine_console_register(void) {
+    const esp_console_cmd_t c = { .command = "routine", .help = "ROUTINES: list | on | off | show | fire | dry | log | new | place", .func = &routine_cmd };
+    esp_console_cmd_register(&c);
+}
+bool ls_routines_running(void) {
+    bool (*f)(void) = MOD_FN("routines", ls_routines_running, false);
     return f && f();
 }
 #endif
@@ -463,6 +479,13 @@ const uint16_t *tv_turned_picture(const uint16_t *src, int turn) {
 void tv_bulk_hit(int w, int h) {
     void (*f)(int, int) = MOD_FN("tv", tv_bulk_hit, false);
     if (f) f(w, h);
+}
+#endif
+
+#ifdef LS_MOD_HAS_FM
+void ls_scr_fm_show_page(int page) {
+    void (*f)(int) = MOD_FN("fm", ls_scr_fm_show_page, true);
+    if (f) f(page);
 }
 #endif
 

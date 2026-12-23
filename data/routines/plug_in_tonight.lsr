@@ -1,0 +1,5 @@
+ROUTINE Plug me in
+WHEN time at 22:00
+IF battery below 60%
+IF not charging
+DO alert "Plug me in for the night"

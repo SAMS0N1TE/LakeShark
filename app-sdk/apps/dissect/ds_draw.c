@@ -296,12 +296,20 @@ void ds_mark(int x, int y, int w)
         if (k && k->iq && k->pairs) { c = k; break; }
     }
     cv_begin(aw, 1);
-    if (c && lap_sig_trace(c->iq, 0, c->pairs, LAP_SIG_TRACE_ENV, &c->sig, aw * 2, t_lo, t_hi) >= 0) {
-        int16_t top = 64;
-        for (int i = 0; i < aw * 2; i++) if (t_hi[i] > top) top = t_hi[i];
+    /* kept: it is on every frame, and a capture can be a second of samples */
+    static struct { uint32_t id, pairs; int aw; uint8_t stage; int16_t v[32], top; } mark;
+    if (c && (mark.id != c->id || mark.pairs != c->pairs || mark.aw != aw || mark.stage != c->stage)) {
+        mark.id = 0;
+        if (lap_sig_trace(c->iq, 0, c->pairs, LAP_SIG_TRACE_ENV, &c->sig, aw * 2, t_lo, t_hi) >= 0) {
+            mark.top = 64;
+            for (int i = 0; i < aw * 2; i++) { mark.v[i] = t_hi[i]; if (t_hi[i] > mark.top) mark.top = t_hi[i]; }
+            mark.id = c->id; mark.pairs = c->pairs; mark.aw = aw; mark.stage = c->stage;
+        }
+    }
+    if (c && mark.id == c->id) {
         const uint8_t ink = c->stage == DS_ST_DONE ? ds_mod_ink(c->sig.mod) : (LAP_WHITE | LAP_BRIGHT);
         for (int i = 0; i < aw * 2; i++) {
-            const int h = (int)((int32_t)t_hi[i] * 3 / top);     /* 0..3 */
+            const int h = (int)((int32_t)mark.v[i] * 3 / mark.top);     /* 0..3 */
             cv_span(i, 3 - (h < 0 ? 0 : h), 3, ink);
         }
     } else {
@@ -560,6 +568,24 @@ static void trace_iq(const int8_t *iq, int cols, int dots, int hi, int x, int y)
     (void)x; (void)y;
 }
 
+/* A trace's columns, kept while the window stays where it is: a second of
+   samples is a lot to walk for a picture that has not changed. */
+static bool trace_of(const ds_cap_t *c, const int8_t *iq, uint32_t pairs, uint32_t first, uint32_t last, int kind, int cols)
+{
+    static int16_t lo[CV_W * 2], hi[CV_W * 2];
+    static uint32_t id, a, b, n;
+    static int k, w;
+    static lap_sig_params_t sig;
+    if (id != c->id || a != first || b != last || n != pairs || k != kind || w != cols || memcmp(&sig, &c->sig, sizeof(sig))) {
+        id = 0;
+        if (lap_sig_trace(iq, first, last, kind, &c->sig, cols, lo, hi) < 0) return false;
+        id = c->stage > DS_ST_READING ? c->id : 0; a = first; b = last; n = pairs; k = kind; w = cols; sig = c->sig;
+    }
+    memcpy(t_lo, lo, (size_t)cols * sizeof(lo[0]));
+    memcpy(t_hi, hi, (size_t)cols * sizeof(hi[0]));
+    return true;
+}
+
 void ds_trace(int x, int y, int w, int h, int ci, uint32_t first, uint32_t last, int kind, int hi)
 {
     if (w <= 0 || h <= 0) return;
@@ -586,7 +612,7 @@ void ds_trace(int x, int y, int w, int h, int ci, uint32_t first, uint32_t last,
         }
         return;
     }
-    if (lap_sig_trace(iq, first, last, kind, &c->sig, cols, t_lo, t_hi) < 0) return;
+    if (!trace_of(c, iq, pairs, first, last, kind, cols)) return;
     /* the envelope scales to its loudest column so a weak burst still fills
        the box; the others to most of their swing, and the odd wild column at
        a burst's edge is clipped instead of squashing the rest */
@@ -650,32 +676,202 @@ void ds_bit_ruler(int x, int y, int w, int ci, uint32_t first, uint32_t last, in
     }
 }
 
-void ds_draw_spectrum(int x, int y, int w, int h, const float *db, int bins, float lo_db, float hi_db,
-                 float floor_db, float trig_db)
+/* The board's heat by height: cool at the floor, hot at the top. */
+static uint8_t heat_ink(int r)
+{
+    const int f = ((cv_h - 1 - r) * 100 + 50) / cv_h;
+    return f > 86 ? (LAP_WHITE | LAP_BRIGHT) : f > 70 ? (LAP_RED | LAP_BRIGHT) : f > 52 ? (LAP_YELLOW | LAP_BRIGHT)
+         : f > 36 ? (LAP_GREEN | LAP_BRIGHT) : f > 20 ? (LAP_CYAN | LAP_BRIGHT) : LAP_CYAN;
+}
+
+void ds_draw_spectrum(int x, int y, int w, int h, const float *db, const float *top, int bins, float lo_db, float hi_db,
+                 float trig_db)
 {
     if (w <= 0 || h <= 0 || !db || bins <= 0 || hi_db <= lo_db) return;
     cv_begin(w, h);
     const int cols = cv_w * 2, dots = cv_h * 4;
-    float cell_top[CV_W];
-    for (int c = 0; c < cv_w; c++) cell_top[c] = -999.0f;
+    const float per = (float)dots / (hi_db - lo_db);
+    /* the trigger, where a burst starts being kept */
+    const int dt = dots - (int)((trig_db - lo_db) * per + 0.5f);
+    if (dt >= 0 && dt < dots) for (int i = 0; i < cols; i += 3) cv_put(i, dt, LAP_MAGENTA | LAP_BRIGHT, PRI_FAINT);
     for (int i = 0; i < cols; i++) {
         const int b0 = i * bins / cols;
         int b1 = (i + 1) * bins / cols;
         if (b1 <= b0) b1 = b0 + 1;
-        float v = -999.0f;
-        for (int b = b0; b < b1 && b < bins; b++) if (db[b] > v) v = db[b];
-        if (v > cell_top[i / 2]) cell_top[i / 2] = v;
-        int hdots = (int)((v - lo_db) * (float)dots / (hi_db - lo_db) + 0.5f);
-        if (hdots < 1) hdots = 1;
-        if (hdots > dots) hdots = dots;
-        cv_span(i, dots - hdots, dots - 1, LAP_CYAN);
+        float v = -999.0f, t = -999.0f;
+        for (int b = b0; b < b1 && b < bins; b++) {
+            if (db[b] > v) v = db[b];
+            if (top && top[b] > t) t = top[b];
+        }
+        int hd = (int)((v - lo_db) * per + 0.5f), td = (int)((t - lo_db) * per + 0.5f);
+        if (hd < 1) hd = 1;
+        if (hd > dots) hd = dots;
+        if (td > dots) td = dots;
+        for (int d = dots - hd; d < dots; d++) cv_put(i, d, heat_ink(d / 4), PRI_FILL);
+        if (td > hd + 1) cv_put(i, dots - td, LAP_WHITE, PRI_FAINT);
     }
-    /* colour whole cells by how far their bins rise */
-    for (int r = 0; r < cv_h; r++)
-        for (int c = 0; c < cv_w; c++)
-            if (cv_dot[r][c])
-                cv_ink[r][c] = cell_top[c] >= trig_db ? (LAP_YELLOW | LAP_BRIGHT)
-                             : cell_top[c] >= floor_db + 3.0f ? (LAP_GREEN | LAP_BRIGHT) : LAP_CYAN;
+    cv_flush(x, y, 0, 0);
+}
+
+/* A whole capture's envelope, kept so the map and the small pictures cost
+   nothing while it stays the selection. */
+typedef struct { uint32_t id, pairs, used; int cols; int16_t v[CV_W * 2], top; } shape_t;
+static shape_t shape_kept[3];           /* the list's, the map's and the row's, each its own width */
+
+static const shape_t *shape_of(int ci, const ds_cap_t *c, int cols)
+{
+    static uint32_t tick;
+    if (c->stage <= DS_ST_READING) return NULL;          /* its samples are still coming in */
+    shape_t *s = &shape_kept[0];
+    for (int i = 0; i < 3; i++) {
+        shape_t *k = &shape_kept[i];
+        if (k->pairs && k->id == c->id && k->cols == cols) { k->used = ++tick; return k; }
+        if (k->used < s->used) s = k;
+    }
+    uint32_t pairs = 0;
+    const int8_t *iq = ds_cap_iq(ci, &pairs);
+    if (!iq || !pairs) return NULL;
+    if (lap_sig_trace(iq, 0, pairs, LAP_SIG_TRACE_ENV, &c->sig, cols, t_lo, t_hi) < 0) return NULL;
+    s->top = 64;
+    for (int i = 0; i < cols; i++) {
+        s->v[i] = t_hi[i] == LAP_SIG_NOISE ? 0 : t_hi[i];
+        if (s->v[i] > s->top) s->top = s->v[i];
+    }
+    s->id = c->id; s->cols = cols; s->pairs = pairs; s->used = ++tick;
+    return s;
+}
+
+bool ds_shape(int x, int y, int w, int h, int ci, uint32_t a, uint32_t b)
+{
+    const ds_cap_t *c = ds_cap(ci);
+    if (!c || w <= 0 || h <= 0) return false;
+    cv_begin(w, h);
+    const int cols = cv_w * 2, dots = cv_h * 4;
+    const shape_t *shape = shape_of(ci, c, cols);
+    if (!shape) return false;
+    if (b > shape->pairs) b = shape->pairs;
+    columns(c, 0, shape->pairs, cols);
+    const bool part = a > 0 || b < shape->pairs;
+    int first = -1, last = -1, prev = dots - 1;
+    for (int i = 0; i < cols; i++) {
+        const bool in = t_col[i].p1 > a && t_col[i].p0 < b;
+        if (in) { if (first < 0) first = i; last = i; }
+        int d = dots - 1 - (int)((int32_t)shape->v[i] * (dots - 1) / shape->top);
+        if (d < 0) d = 0;
+        const bool on = t_col[i].msg >= 0;
+        const uint8_t edge = !in || !on ? FAINT_INK : (uint8_t)(t_col[i].ink | LAP_BRIGHT);
+        const uint8_t fill = !in || !on ? FAINT_INK : fill_ink(i, -1, t_col[i].ink);
+        if (h > 3) {
+            cv_hatch(i, d + 1, dots - 1, fill);
+            cv_span_pri(i, d, i ? prev : d, edge, on ? PRI_EDGE : PRI_FAINT);
+        } else cv_span_pri(i, d, dots - 1, edge, PRI_FILL);
+        prev = d;
+    }
+    if (part && first >= 0) {
+        /* the window: a post at each end */
+        cv_span_pri(first, 0, dots - 1, LAP_WHITE | LAP_BRIGHT, PRI_MARK);
+        cv_span_pri(last, 0, dots - 1, LAP_WHITE | LAP_BRIGHT, PRI_MARK);
+    }
+    cv_flush(x, y, 0, 0);
+    return true;
+}
+
+int32_t ds_heaps_span(const int32_t *us, int n)
+{
+    /* past the longest width that comes back at least three times, so one
+       long gap does not squeeze the rest into a corner */
+    int32_t most = 0;
+    for (int i = 0; i < n; i++) {
+        const int32_t u = us[i] < 0 ? -us[i] : us[i];
+        if (u <= most) continue;
+        int near = 0;
+        for (int k = 0; k < n && near < 3; k++) {
+            const int32_t o = us[k] < 0 ? -us[k] : us[k];
+            near += o > u - u / 5 && o < u + u / 5;
+        }
+        if (near >= 3 || n < 12) most = u;
+    }
+    return most < 4 ? 0 : most + most / 5 + 1;
+}
+
+void ds_heaps(int x, int y, int w, int h, const int32_t *us, int n, int32_t most, float sym_us, bool high_low)
+{
+    if (w < 24 || h < 5 || n < 1 || most < 4) return;
+    const int lab = 6, gx = x + lab, gw = w - lab, lane = (h - 1) / 2;
+    static uint16_t bin[CV_W * 2];
+    for (int l = 0; l < 2; l++) {
+        cv_begin(gw, lane);
+        const int cols = cv_w * 2, dots = cv_h * 4;
+        memset(bin, 0, sizeof(bin));
+        int top = 1, count = 0;
+        for (int i = 0; i < n; i++) {
+            const int32_t u = us[i] < 0 ? -us[i] : us[i];
+            if ((us[i] > 0) != (l == 0) || u >= most) continue;
+            const int b = (int)((int64_t)u * cols / most) & ~1;     /* two dots wide */
+            count++;
+            if (++bin[b] > top) top = bin[b];
+        }
+        const uint8_t ink = l ? (LAP_CYAN | LAP_BRIGHT) : (LAP_YELLOW | LAP_BRIGHT);
+        /* a line at each whole number of symbols */
+        if (sym_us >= 1.0f)
+            for (int k = 1; k < 40; k++) {
+                const int i = (int)((float)k * sym_us * (float)cols / (float)most);
+                if (i >= cols || sym_us * (float)cols / (float)most < 6.0f) break;
+                for (int d = 0; d < dots; d += 2) cv_put(i, d, FAINT_INK, PRI_FAINT);
+            }
+        for (int i = 0; i < cols; i++) {
+            cv_put(i, dots - 1, FAINT_INK, PRI_FAINT);
+            if (!bin[i & ~1]) continue;
+            int d = bin[i & ~1] * (dots - 1) / top;
+            cv_span_pri(i, dots - 1 - (d > 0 ? d : 1), dots - 1, ink, PRI_EDGE);
+        }
+        cv_flush(gx, y + l * lane, 0, 0);
+        ds_put(x, y + l * lane + lane - 1, lab, DS_A(ink), "%s", high_low ? (l ? "LOW" : "HIGH") : (l ? "0" : "1"));
+        if (lane >= 2) ds_put(x, y + l * lane + lane - 2, lab, DS_DIM, "%d", count);
+    }
+    const int r = y + 2 * lane;
+    ds_put(gx, r, 1, DS_FAINT, "0");
+    int right = gx + 2;
+    if (sym_us >= 1.0f)
+        for (int k = 1; k < 40; k++) {
+            const int cx = gx + (int)((float)k * sym_us * (float)gw / (float)most);
+            char t[12];
+            if (k == 1 && sym_us < 100000.0f) snprintf(t, sizeof(t), "%dus", (int)(sym_us + 0.5f));
+            else snprintf(t, sizeof(t), "x%d", k);
+            const int l = (int)strlen(t), tx = cx - l / 2;
+            if (cx >= gx + gw) break;
+            if (tx < right || tx + l > gx + gw) continue;
+            ds_put(tx, r, l, k == 1 ? DS_TEXT : DS_DIM, "%s", t);
+            right = tx + l + 1;
+        }
+}
+
+void ds_moves(int x, int y, int w, int h, const uint16_t *moved, uint32_t n, int of, const ds_proto_t *p, uint32_t align,
+              int32_t cursor)
+{
+    if (w <= 0 || h < 1 || !n || of < 1) return;
+    cv_begin(w, h);
+    const uint32_t cols = (uint32_t)cv_w * 2u;
+    const int dots = cv_h * 4;
+    for (uint32_t i = 0; i < cols; i++) {
+        const uint32_t b0 = i * n / cols;
+        uint32_t b1 = (i + 1u) * n / cols;
+        if (b1 <= b0) b1 = b0 + 1u;
+        uint16_t m = 0;
+        for (uint32_t b = b0; b < b1 && b < n; b++) if (moved[b] > m) m = moved[b];
+        const int f = b0 >= align ? ds_field_at(p, b0 - align) : -1;
+        const uint8_t ink = f >= 0 ? ds_field_ink(p->field[f].type) : LAP_WHITE;
+        const bool here = cursor >= 0 && (uint32_t)cursor >= b0 && (uint32_t)cursor < b1;
+        cv_put((int)i, dots - 1, m ? (uint8_t)(ink | LAP_BRIGHT) : (uint8_t)((ink & 7) ? (ink & 7) : LAP_WHITE), PRI_FAINT);
+        if (m) {
+            int d = (int)m * (dots - 1) / of;
+            if (d > dots - 1) d = dots - 1;
+            /* bits a cell or more wide keep a gap between them */
+            const bool gap = cols >= n * 4u && (i + 1u) * n / cols != b0;
+            if (!gap) cv_span_pri((int)i, dots - 1 - d, dots - 1, (uint8_t)(ink | LAP_BRIGHT), PRI_EDGE);
+        }
+        if (here) for (int d = 0; d < dots; d += 2) cv_put((int)i, d, LAP_WHITE | LAP_BRIGHT, PRI_MARK);
+    }
     cv_flush(x, y, 0, 0);
 }
 

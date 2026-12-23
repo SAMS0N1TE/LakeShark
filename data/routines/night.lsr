@@ -1,0 +1,5 @@
+ROUTINE Night
+WHEN time between 22:00..06:00
+DO var night on
+ON EXIT
+DO var night off

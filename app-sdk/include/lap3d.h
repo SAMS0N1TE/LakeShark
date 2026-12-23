@@ -46,25 +46,26 @@ typedef struct { float m[12]; } l3_xform;
 
 static inline l3_vec l3v(float x, float y, float z) { l3_vec v = { x, y, z }; return v; }
 static inline l3_vec l3_add(l3_vec a, l3_vec b) { return l3v(a.x + b.x, a.y + b.y, a.z + b.z); }
-static inline l3_vec l3_sub(l3_vec a, l3_vec b) { return l3v(a.x - b.x, a.y - b.y, a.z - b.z); }
-static inline l3_vec l3_scale(l3_vec a, float k) { return l3v(a.x * k, a.y * k, a.z * k); }
-static inline float  l3_dot(l3_vec a, l3_vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline l3_vec l3_sub(l3_vec a, l3_vec b) { return l3v(a.x - b.x, a.y - b.y, a.z - b.z); } /* from b to a */
+static inline l3_vec l3_scale(l3_vec a, float k) { return l3v(a.x * k, a.y * k, a.z * k); } /* a, k times as long */
+static inline float  l3_dot(l3_vec a, l3_vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; } /* > 0 when they point the same way */
+/* Square to both a and b. */
 static inline l3_vec l3_cross(l3_vec a, l3_vec b)
 {
     return l3v(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 }
 
 l3_vec   l3_norm(l3_vec a);                              /* unit length; zero stays zero */
-l3_xform l3_identity(void);
+l3_xform l3_identity(void);                              /* moves nothing */
 l3_xform l3_pose(l3_vec pos, l3_quat rot, float scale);  /* scale, then rotate, then move */
 l3_xform l3_mul(const l3_xform *a, const l3_xform *b);   /* a after b */
-l3_vec   l3_apply(const l3_xform *t, l3_vec p);
-l3_quat  l3_quat_axis(l3_vec axis, float deg);
-l3_quat  l3_quat_euler(float yaw_deg, float pitch_deg, float roll_deg);
+l3_vec   l3_apply(const l3_xform *t, l3_vec p);          /* where t puts the point p */
+l3_quat  l3_quat_axis(l3_vec axis, float deg);           /* a turn about an axis */
+l3_quat  l3_quat_euler(float yaw_deg, float pitch_deg, float roll_deg); /* a turn from three angles */
 l3_quat  l3_quat_mul(l3_quat a, l3_quat b);              /* a after b */
 l3_quat  l3_quat_spin(l3_quat q, l3_vec omega, float dt); /* integrate angular velocity (rad/s) */
-l3_quat  l3_quat_slerp(l3_quat a, l3_quat b, float t);
-l3_vec   l3_quat_rotate(l3_quat q, l3_vec v);
+l3_quat  l3_quat_slerp(l3_quat a, l3_quat b, float t);   /* part way from a (0) to b (1) */
+l3_vec   l3_quat_rotate(l3_quat q, l3_vec v);            /* v, turned by q */
 
 /* ---- the scene ----------------------------------------------------------- */
 
@@ -161,7 +162,7 @@ enum {
     L3_NO_DEPTH = 1 << 4,   /* draws over everything drawn before it */
     L3_WIRE    = 1 << 5,    /* meshes: only the edges, in the material's brightest ink */
 };
-void l3_flags(l3_scene *sc, uint32_t flags);
+void l3_flags(l3_scene *sc, uint32_t flags);             /* L3_* for what is drawn after it */
 /* A number 1..255 that l3_pick reports for the dots this object covers. */
 void l3_tag(l3_scene *sc, int tag);
 
@@ -174,10 +175,10 @@ void l3_ellipsoid(l3_scene *sc, const l3_xform *t, l3_vec radii, int mat);
 void l3_box(l3_scene *sc, const l3_xform *t, l3_vec half, int mat);
 void l3_rbox(l3_scene *sc, const l3_xform *t, l3_vec half, float round, int mat);  /* rounded edges: dice */
 void l3_cylinder(l3_scene *sc, l3_vec a, l3_vec b, float r, int mat);             /* capped */
-void l3_capsule(l3_scene *sc, l3_vec a, l3_vec b, float r, int mat);
+void l3_capsule(l3_scene *sc, l3_vec a, l3_vec b, float r, int mat); /* round at both ends */
 void l3_cone(l3_scene *sc, l3_vec a, l3_vec b, float ra, float rb, int mat);      /* frustum, capped */
 void l3_torus(l3_scene *sc, const l3_xform *t, float ring, float tube, int mat);  /* in its local xz plane */
-void l3_disc(l3_scene *sc, l3_vec c, l3_vec normal, float r, int mat);
+void l3_disc(l3_scene *sc, l3_vec c, l3_vec normal, float r, int mat); /* flat, facing along normal */
 /* A floor at height y, without end. */
 void l3_floor(l3_scene *sc, float y, int mat);
 /* A flat four-sided patch a, b, c, d (in order around it). */
@@ -195,7 +196,7 @@ typedef struct {
     const uint8_t *mats;    /* per triangle, or NULL */
     int nv, ntri;
 } l3_mesh;
-void l3_draw_mesh(l3_scene *sc, const l3_mesh *m, const l3_xform *t, int mat);
+void l3_draw_mesh(l3_scene *sc, const l3_mesh *m, const l3_xform *t, int mat); /* triangles, put where t says */
 
 /* Ready-made meshes, built into memory the app owns (free with l3_mesh_free).
    False when out of memory. */
@@ -303,7 +304,7 @@ typedef struct {
     float t;                /* distance along dir (dir need not be unit) */
     l3_vec p, n;            /* the point and the surface's outward normal */
 } l3_hit;
-bool l3_raycast(const l3_scene *sc, l3_vec origin, l3_vec dir, float max_t, l3_hit *out);
+bool l3_raycast(const l3_scene *sc, l3_vec origin, l3_vec dir, float max_t, l3_hit *out); /* the first thing a ray meets */
 
 typedef struct {
     uint32_t us_total;      /* l3_end, all of it */
@@ -314,7 +315,7 @@ typedef struct {
     uint32_t dropped;       /* commands/triangles rejected by capacity or invalid input */
     uint8_t  cores;         /* 1 or 2 */
 } l3_stats_t;
-void l3_stats(const l3_scene *sc, l3_stats_t *out);
+void l3_stats(const l3_scene *sc, l3_stats_t *out);      /* what the last frame took */
 
 #ifdef __cplusplus
 }

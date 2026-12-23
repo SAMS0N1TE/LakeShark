@@ -17,6 +17,7 @@ typedef struct {
     ls_154_endpoint_t dst, src;
     uint8_t type, version, seq;
     bool security, pending, ack_request, pan_compression, has_seq;
+    uint8_t body;           /* where what follows the addresses starts */
     bool has_nwk;
     uint8_t nwk_type, radius, nwk_seq;
     uint16_t nwk_dst, nwk_src;
@@ -73,6 +74,7 @@ static inline bool ls_154_parse(const uint8_t *p, size_t len, ls_154_header_t *o
     if (h.type > 3 || h.version == 3 || src == 1 || dst == 1) return false;
     if (h.version < 2 && ((fc & 0x300) || (h.pan_compression && !(src && dst))))
         return false;
+    const uint8_t *const first = p;
     p += 2;
     len -= 4;
     if (h.has_seq) {
@@ -91,6 +93,7 @@ static inline bool ls_154_parse(const uint8_t *p, size_t len, ls_154_header_t *o
     }
     if (!ls_154_endpoint(&p, &len, dst, dp, &h.dst) ||
         !ls_154_endpoint(&p, &len, src, sp, &h.src)) return false;
+    h.body = (uint8_t)(p - first);
     if (dst && src && h.pan_compression && dp) {
         h.src.pan = h.dst.pan;
         h.src.has_pan = true;

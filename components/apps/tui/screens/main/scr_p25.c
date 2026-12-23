@@ -4,6 +4,7 @@
 /* P25 screen. */
 
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_slider_drag.h"
@@ -99,11 +100,17 @@ static void tg_refresh(int64_t now_us)
    its name when the card has one, the last minutes of hits as a braille
    sparkline, then hits, age and where it was seen. Newest first, because a
    scanner's list is read from the top. Brightness is freshness. */
+static void draw_signal_history(tui_surface *sf, tui_rect r);
 static void draw_activity(tui_surface *sf, tui_rect r, bool sync, int64_t now_us)
 {
     const uint8_t frame = TUI_ATTR(TUI_CYAN, TUI_BLACK);
     const uint8_t head  = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
 
+    /* Nobody heard yet in a tall window: three rows say it, the level gets the rest. */
+    if (!(s_tg_have && s_tg.count) && r.h >= 12 && !ls_tui_is_wide() && !ls_tui_compact()) {
+        draw_signal_history(sf, tui_rect_make(r.x, r.y + 5, r.w, r.h - 5));
+        r.h = 5;
+    }
     tui_box(sf, r, ls_tr("ACTIVITY"), frame);
     if (r.h < 3 || r.w < 24) return;
 
@@ -121,21 +128,22 @@ static void draw_activity(tui_surface *sf, tui_rect r, bool sync, int64_t now_us
                     ls_tr(sync ? "synced, nothing heard yet"
                          : "no sync - nothing to hear"),
                     LS_ATTR_DIM);
-        /* What to do about it, while there is room: a quiet panel that only
-           says "nothing" leaves a newcomer with nowhere to go. */
-        static const struct { const char *key, *what; } HOW[] = {
-            { "< >", "step the channel, << >> seek" },
-            { "T", "type a frequency" },
-            { "SCANNER", "search a list of channels" },
-            { "R", "pick the radio it listens with" },
-            { "GAIN", "raise it until SIG moves, not past CLIP" },
-        };
-        /* The LR2021 runs its own gain and has no GAIN card to raise. */
-        const int how_n = (int)(sizeof(HOW) / sizeof(HOW[0])) - (P25.lr_iq_active ? 1 : 0);
-        for (int i = 0; i < how_n && r.y + 3 + i < r.y + r.h - 1; i++) {
-            const int y = r.y + 3 + i;
-            tui_put_str(sf, r, r.x + 2, y, HOW[i].key, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
-            tui_put_str(sf, r, r.x + 12, y, ls_tr(HOW[i].what), TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        /* What the decoder is doing about it: how often it has looked, and how
+           near the best look came to the 24 symbols every frame opens with. */
+        p25_acquisition_status_t acq;
+        p25_get_acquisition_status(&acq);
+        const uint32_t near_n = acq.hunt.best_normal_hd < acq.hunt.best_inverted_hd ? acq.hunt.best_normal_hd : acq.hunt.best_inverted_hd;
+        char t[64];
+        if (!sync && acq.hunt.attempts && r.h >= 5) {
+            snprintf(t, sizeof(t), ls_tr("looked %lu times, %lu near"), (unsigned long)acq.hunt.attempts, (unsigned long)acq.gate.accepted_syncs);
+            tui_put_str(sf, r, r.x + 2, r.y + 2, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            if (near_n <= 24) {
+                tui_put_str(sf, r, r.x + 2, r.y + 3, ls_tr("BEST"), head);
+                const float fit = (24 - near_n) / 24.0f;
+                snprintf(t, sizeof(t), "%2lu/24", (unsigned long)(24 - near_n));
+                tui_put_str(sf, r, r.x + r.w - 7, r.y + 3, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+                ls_radio_bargraph(sf, r, r.x + 8, r.y + 3, r.w - 17, 1, fit, fit);
+            }
         }
         return;
     }
@@ -696,6 +704,77 @@ static void draw_decode(tui_surface *sf, tui_rect area)
 
 }
 
+/* THE SQUARE FACE (ls_tui_is_square): who is talking, in the big figures and
+   the talkgroup's own hue; the channel under it. With nobody heard the
+   figures are the channel's. */
+static tui_rect s_quick_rect;
+static void tune_draw(tui_surface *sf, tui_rect area);
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    const bool sync = P25.dsd_has_sync;
+    const uint8_t label = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t value = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK);
+    const uint32_t freq = s_tune_freq_hz;
+    char buf[48];
+    tg_refresh(esp_timer_get_time());
+    ls_iq_control_status_t st;
+    p25_get_receiver_status(&st);
+    ls_radio_chip_t chips[4];
+    int n = 0;
+    chips[n++] = (ls_radio_chip_t){ p25_p2_enabled() ? "P2" : "P1", true, p25_p2_enabled() ? TUI_MAGENTA : TUI_BLUE };
+    chips[n++] = (ls_radio_chip_t){ sync ? "SYNC" : "NO SYNC", sync, TUI_GREEN };
+    if (P25.p25_enc_muted) chips[n++] = (ls_radio_chip_t){ "ENC", true, TUI_RED };
+    if (scan_engine_active()) chips[n++] = (ls_radio_chip_t){ scan_engine_manual_hold() ? "HOLD" : "SCAN", true, TUI_YELLOW };
+
+    if (s_keypad) {
+        const tui_rect g = tui_rect_make(a.x, a.y, a.w, 8);
+        ls_radio_glass_bezel(sf, g, s_entry_bad ? "INVALID RANGE" : "ENTER FREQUENCY");
+        ls_radio_glass_rail(sf, g, g.x + 2, g.y + 1, g.w - 4, chips, n, NULL, 0);
+        ls_radio_glass_figures(&s_glass, sf, g, g.y + 2, freq, s_entry, s_blink, false, false);
+        s_quick_rect = tui_rect_make(a.x, a.y + 8, a.w, a.h - 8);
+        return;
+    }
+    const int tg = sync ? P25.dsd_tg : 0;
+    const tui_rect g = tui_rect_make(a.x, a.y, a.w, 11);
+    const int x0 = g.x + 2, last = g.y + g.h - 2;
+    ls_radio_glass_bezel(sf, g, tg > 0 ? "TALKGROUP" : "CONTROL CHANNEL");
+    ls_radio_glass_rail(sf, g, x0, g.y + 1, g.w - 4, chips, n, NULL, 0);
+    if (tg > 0) {
+        snprintf(buf, sizeof(buf), "%d", tg);
+        const uint8_t hue = TUI_ATTR(ls_calls_tg_hue((uint16_t)tg) | TUI_BRIGHT, TUI_BLACK);
+        ls_radio_glass_number(sf, g, x0, g.y + 3, buf, 1, hue, NULL);
+        const int x = x0 + 27;
+        const char *who = p25_calls_alias((uint16_t)tg);
+        if (who) tui_put_str(sf, tui_rect_make(x0, g.y + 2, g.w - 4, 1), x0, g.y + 2, who, hue);
+        snprintf(buf, sizeof(buf), "%03X", P25.dsd_nac);
+        tui_put_str(sf, g, x, g.y + 3, "NAC", label); tui_put_str(sf, g, x + 5, g.y + 3, buf, value);
+        snprintf(buf, sizeof(buf), "%d", P25.dsd_src);
+        tui_put_str(sf, g, x, g.y + 4, "UNIT", label); tui_put_str(sf, g, x + 5, g.y + 4, buf, value);
+        snprintf(buf, sizeof(buf), "%.7s", P25.dsd_modulation);
+        tui_put_str(sf, g, x, g.y + 5, "MOD", label); tui_put_str(sf, g, x + 5, g.y + 5, buf, value);
+        const bool voice = P25.voice_active_until_us > esp_timer_get_time();
+        tui_put_str(sf, g, x, g.y + 7, ls_tr(P25.p25_enc_muted ? "ENCRYPTED" : voice ? "VOICE" : "CONTROL"),
+                    TUI_ATTR((P25.p25_enc_muted ? TUI_RED : TUI_GREEN) | (voice ? TUI_BRIGHT : 0), TUI_BLACK));
+        snprintf(buf, sizeof(buf), "%u.%04u MHz", (unsigned)(freq / 1000000u), (unsigned)(freq % 1000000u / 100u));
+        tui_put_str(sf, g, x0, last - 1, buf, value);
+        if (!st.receiver_streaming) tui_put_str(sf, g, x0 + 16, last - 1, ls_tr("NO USB RECEIVER"), LS_ATTR_DIM);
+    } else {
+        ls_radio_glass_figures(&s_glass, sf, g, g.y + 2, freq, NULL, s_blink, false, true);
+        if (scan_engine_active()) scan_engine_status(buf, sizeof(buf));
+        else snprintf(buf, sizeof(buf), "%s", ls_tr(!st.receiver_streaming ? "NO USB RECEIVER"
+                                                    : sync ? "synced, nothing heard yet" : "no sync - nothing to hear"));
+        if (scan_engine_active() || st.receiver_streaming || P25.lora_rx || P25.lora_wait || P25.lr_iq_active ||
+            !ls_rsel_sdr_missing_draw(sf, g, x0, last - 1, g.w - 4, 1, LS_RSEL_P25, NULL))
+            tui_put_str(sf, g, x0, last - 1, buf, LS_ATTR_DIM);
+    }
+    const float level = P25.iq_level < 0.0f ? 0.0f : P25.iq_level > 1.0f ? 1.0f : P25.iq_level;
+    ls_radio_glass_sample(&s_glass, st.receiver_streaming ? level : 0.0f);
+    ls_radio_glass_meter(&s_glass, sf, g, x0, last, g.w - 4, 1, level, st.receiver_streaming, sync, false, 0.0f, NULL);
+
+    tune_draw(sf, tui_rect_make(a.x, a.y + 11, a.w, 5));
+    draw_activity(sf, tui_rect_make(a.x, a.y + 16, a.w, a.h - 16), sync, esp_timer_get_time());
+}
+
 /* A level, since landscape has nowhere else to put one. */
 
 static void draw_iq_gauge(tui_surface *sf, tui_rect r, float level)
@@ -1155,6 +1234,16 @@ static void o_p25_freqs_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     snprintf(out, n, "%.4f MHz", s_tune_freq_hz / 1e6);
 }
+/* Issue 36: load the last profile when P25 opens. The card is read once,
+   then the cached value is shown; a tap flips it and saves. */
+static int s_last_auto = -1;
+static void o_last_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    if (s_last_auto < 0) s_last_auto = p25_program_last_auto(-1);
+    snprintf(out, n, "%s", s_last_auto ? "ON" : "OFF");
+}
+static void o_last_act(const ls_opt_t *o) { (void)o; s_last_auto = p25_program_last_auto(s_last_auto == 0); }
 static const ls_opt_t OPT_P25[] = {
     LS_CALLS_MENU,
     { .label = "Save to FREQS", .kind = LS_OPT_ACTION, .act = o_p25_freqs, .show = o_p25_freqs_show },
@@ -1179,6 +1268,7 @@ static const ls_opt_t OPT_P25[] = {
     { .label = "Phase II (exp)",        .kind = LS_OPT_ACTION, .arg = 15, .act = o_p25_act, .show = o_p25_show },
     { .label = "Phase II follow (exp)", .kind = LS_OPT_ACTION, .arg = 17, .act = o_p25_act, .show = o_p25_show },
     { .label = "Profile from card",     .kind = LS_OPT_ACTION, .arg = 16, .act = o_p25_act, .show = o_p25_show },
+    { .label = "Last profile at start", .kind = LS_OPT_ACTION, .act = o_last_act, .show = o_last_show },
     { .label = "CQPSK timing gain", .kind = LS_OPT_ACTION, .arg = 10, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
     { .label = "CQPSK carrier gain", .kind = LS_OPT_ACTION, .arg = 11, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
     { .label = "Reset CQPSK tuning", .kind = LS_OPT_ACTION, .arg = 12, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
@@ -1697,7 +1787,17 @@ static void draw(tui_surface *sf, tui_rect area)
     memset(s_tune.keys, 0, sizeof(s_tune.keys));
     tui_rect body;
     int ntabs = N_VIEWS;
-    if (wide) {
+    const bool square = ls_tui_is_square();
+    if (square) {
+        s_bar = tui_rect_make(area.x, area.y + area.h - 3, area.w, 3);
+        body = tui_rect_make(area.x, area.y, area.w, area.h - 3);
+        tabs[PV_WATERFALL].label = "FALLS";
+        if (s_page == PV_VFO) {
+            s_kbd_btn = tui_rect_make(s_bar.x + s_bar.w - 10, s_bar.y, 9, 3);
+            s_bar.w -= 10;
+        }
+        ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), ctl, N_CTLS, -1, LS_BTN_SLOT_SCREEN);
+    } else if (wide) {
         /* LANDSCAPE: one bar along the top, views first, as FM's is. The
            deck is the bottom of the screen, and the keyboard toggle comes
            out of its right end. */
@@ -1780,7 +1880,7 @@ static void draw(tui_surface *sf, tui_rect area)
             }
         }
     }
-    if (s_quick_rect.h <= 0) s_keypad = false;
+    if (s_quick_rect.h <= 0 && !square) s_keypad = false;
 
     if (body.h > 0) {
         if (s_page == PV_WATERFALL) draw_signal(sf, body);
@@ -1793,6 +1893,7 @@ static void draw(tui_surface *sf, tui_rect area)
            (scr_p25_desk.c); the view bar above and the deck below stay. */
         else if (desk_body()) ls_p25_desk_draw(sf, body);
 #endif
+        else if (square) draw_square(sf, body);
         else draw_decode(sf, body);
     }
 
@@ -1824,7 +1925,7 @@ static void draw(tui_surface *sf, tui_rect area)
         if (s_bar.h > 0) ls_btn_tabs_flat_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     } else
 #endif
-    if (wide) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
+    if (wide && !square) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     else ls_btn_bar_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     if (s_kbd_btn.h > 0) kbd_toggle_draw(sf, s_kbd_btn);
 #if LS_TUI_HAS_COMPACT
@@ -1974,14 +2075,14 @@ static bool touch(int col, int row)
     if (desk_body() && ls_p25_desk_touch(col, row)) return true;
 #endif
     if (ls_rsel_sdr_missing_touch(col, row, LS_RSEL_P25, radio_chosen, NULL)) return true;
-    if (s_ctl_rect.h > 0 && tui_rect_contains(s_ctl_rect, col, row)) {
+    if ((s_ctl_rect.h > 0 && tui_rect_contains(s_ctl_rect, col, row)) || row >= LS_DECK_ROW) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
         if (i == PC_CALLS) { ls_calls_open("P25"); ls_wf_source_release(); }
         else if (i == PC_DMR) set_page(5);
         else if (i == PC_HERE) here_open();
         else if (i == PC_RADIO) open_radio();
         else if (i == PC_OPTIONS) open_options();
-        return true;
+        if (i >= 0 || row < LS_DECK_ROW) return true;
     }
     if (row >= s_bar.y && row < s_bar.y + s_bar.h) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);

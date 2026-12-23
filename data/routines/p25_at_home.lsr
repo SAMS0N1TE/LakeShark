@@ -1,0 +1,7 @@
+ROUTINE P25 at home
+WHEN wifi seen "HOMENET"
+IF time between 06:00..23:30
+DO p25 profile p25_profile_home.txt
+DO notify "Home profile loaded"
+COOLDOWN 30m
+RADIO ask

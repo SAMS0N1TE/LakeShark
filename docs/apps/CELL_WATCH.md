@@ -1,26 +1,33 @@
 # CELL WATCH
 
-Compare cellular downlink power with a learned baseline for this site, and search for LTE cells.
+List the LTE towers around you with their operator, level and place, and compare cellular power with a learned baseline for this site.
 
 | | |
 |---|---|
 | HOME group | RADIO |
-| Radio | RTL-SDR for the survey; HackRF for HIGH RATE |
+| Radio | RTL-SDR for the search and the survey; HackRF for HIGH RATE |
 
 ## What it does
 
-- Sweeps one cellular downlink band and plots the power across it.
-- Learns a baseline for the site from three complete passes and saves it to the SD card.
-- Compares later passes with that baseline and flags power that rises and stays.
-- Searches a band for LTE cells and lists each one's physical cell identity (PCI).
+- Walks one band or every band and lists each LTE cell it hears by itself: channel, PCI, level, and with HIGH RATE the operator, area and cell number the cell broadcasts (SIB1).
+- Keeps every cell in one list with its best level, first and last time heard and the GPS position where it was strongest. The list is saved to `/sdcard/cell/cells.txt` and comes back after a restart.
+- Marks a cell CHECK when something about it is worth a look, and says what was measured.
+- Sweeps one cellular downlink band, plots the power across it, learns a baseline for the site from three complete passes, and flags power that rises and stays.
 - Can send short reports over LoRa to a chosen MeshCore contact.
-- HIGH RATE restarts the board into a HackRF capture mode that also checks the LTE broadcast block (MIB).
+- Gives its cells to WARDRIVE, which searches them during a drive.
 
-CELL WATCH only listens to broadcast downlink signals. It does not read subscriber traffic, decode network identity or decode SIB messages.
+CELL WATCH only listens to broadcast downlink signals. It does not read subscriber traffic. Operator, area and number come from SIB1; the other SIB messages are not decoded.
 
 ## Radio
 
-RADIO on R opens the radio picker. The survey and the LTE search run on the RTL-SDR. HackRF is used in HIGH RATE mode.
+| Receiver | Sees | Reads |
+|---|---|---|
+| RTL-SDR | The middle 1.4 MHz of a cell, 600 to 960 MHz | Channel, PCI, bandwidth, antenna ports, level |
+| HackRF, in HIGH RATE | 10 MHz of a cell, 600 to 2200 MHz | The same, and operator, area and cell number |
+
+With the RTL-SDR the screen says that names need HIGH RATE. A cell HIGH RATE has named keeps its name when the RTL-SDR hears it again nearby.
+
+RADIO in OPTIONS opens the radio picker.
 
 Bands (the RTL-SDR windows BAND offers):
 
@@ -46,57 +53,56 @@ Bands overlap between regions: 758-768 MHz is B14 in the US and B28 in Argentina
 
 | Key | Button | Action |
 |---|---|---|
-| S | START / STOP | Start or stop the repeating survey |
-| B | BAND | Choose a band |
-| L | LEARN | Take three passes and save a baseline |
-| D | LOAD | Load a saved baseline from the SD card |
-| G | SITE | GPS or LOCAL |
-| H or Esc | HOME | Leave CELL WATCH |
-| T | REPORT | Choose a LoRa report destination, or Reports OFF |
-| E | LTE | One pass of LTE cell search over the band |
+| S | SEARCH, STOP | Walk the bands, or stop |
+| B | WHERE | All bands, or one band. HIGH RATE adds one channel and the raw-sample presets |
+| 1, 2, 3 | ALL, NAMED, CHECK | Which cells the list shows |
+| Up, Down, Enter | tap a row | Pick a cell and open its page |
+| V | VIEW | Change between the cell list and the power survey |
 | P | HIGH RATE | Offer a restart into HIGH RATE |
-| R | RADIO | Choose the receiver |
-| O | OPTIONS | Survey settings |
+| L | LEARN | Survey: take three passes and save a baseline |
+| O | OPTIONS | Everything else |
+| Esc, H | BACK, HOME | Back to the list; leave CELL WATCH |
 
-Arrow keys move between buttons and Enter presses one. Every button can be tapped. BAND, LEARN, LOAD, SITE, LTE and HIGH RATE wait until the survey is stopped.
+On a cell's page: FREQS (W) saves its channel, MAP (G) shows where it was strongest, and CHECKED (K) clears its CHECK mark.
 
-1. Choose a band.
-2. Choose SITE: GPS uses a fresh fix to pick the baseline for this place. LOCAL ignores GPS, which helps indoors.
-3. Hold the board still and press LEARN. It takes three complete passes.
-4. Later, press LOAD or START at the same place to compare against the baseline.
+For the survey, hold the board still and press LEARN. Later, press START at the same place to compare. SITE GPS picks the baseline for this place from a fresh fix; SITE LOCAL ignores GPS, which helps indoors.
 
 ### OPTIONS
 
 O opens CELL OPTIONS. BACK goes up one level.
 
-- BAND and SITE.
-- RTL GAIN: 7.7, 14.4, 19.7, 25.4, 29.7 (the usual) or 37.2 dB, for the survey and the LTE search. A baseline is compared only at the gain it was learned at, so LEARN again after changing it.
-- LTE SCAN (GATED or FULL), LTE MIB, DONGLE PPM and ALL CELLS: the LTE search.
-- LORA REPORTS: the report destination.
-- RECENT SD LTE: the last saved LTE cells from the card.
-- REPORT TEST / HEALTH: sends a test report and shows the report status.
+- BAND, CELL SEARCH and HIGH RATE.
+- LIST ORDER: newest, strongest or channel.
+- ALL CHECKED clears every CHECK mark. CLEAR CELLS empties the list, the saved one too.
+- LOAD BASELINE and SITE: the survey.
+- RTL GAIN: 7.7, 14.4, 19.7, 25.4, 29.7 (the usual) or 37.2 dB, for the survey and the search. A baseline is compared only at the gain it was learned at, so LEARN again after changing it.
+- LTE SCAN: GATED looks at the channels that carry power and the usual ones. FULL tries every 100 kHz.
+- DONGLE PPM, LORA REPORTS, RECENT SD LTE, REPORT TEST / HEALTH, RADIO and SAVE TO FREQS.
 
 ### HIGH RATE
 
-After the restart the buttons are AUTO (S), ONCE (C), CHANNEL (B), VIEW (V), OPTIONS (O) and EXIT (H). AUTO repeats captures on the selected channel or on all nine preset channels: 739.0, 751.0, 881.5, 1981.25, 1992.5 and 2150.0 MHz for the US, and 763.0, 773.0 and 785.5 MHz for Argentina's B28 carriers (763.0 is also the US B14 carrier). 881.5 MHz is the middle of B5 in both countries. ONCE takes one capture. EXIT restarts back to the normal firmware. HIGH RATE OPTIONS sets AUTO PLAN, CHANNEL, sample rate and capture length.
+After the restart, SEARCH walks the bands with the HackRF. It sets its own gain for each channel and adds several short captures together, so a weak cell still gets its turn. ONCE (C) takes one capture of the channel in OPTIONS and keeps the raw samples on the SD card. EXIT restarts back to the normal firmware.
 
 ## What the screen shows
 
-- The band, the state (READY, RECEIVING or CAPTURE HELD) and the frequency in large digits.
-- A progress bar with tunes completed.
-- RF POWER / LAST COMPLETE PASS: the spectrum against this pass's noise floor, from about 6 dB below it to 54 dB above. The floor is the dotted line and its level is in the legend. Within 5 dB of the floor the trace is faint: that is the receiver's own noise. Carriers found on the pass are green, other signals above the noise cyan, and the baseline, where it held more than noise, is yellow dashes.
+- NOW: the receiver, the channel it is on, what it is doing and how far through the walk it is.
+- The list: each cell's name (or channel and PCI), level, and how long ago it was heard.
+- A cell's page: operator, area, number, channel, band, bandwidth, first and last heard, the best level and how far away that was, a graph of every capture's level, and the other cells on the same channel or site.
+- CHECK, with the measurement behind it: the operator, area or number of a cell changed; the operator is a test code or not in the list for its country; two cells claim the same number; a newcomer much stronger than the usual cells of its channel; or the usual neighbours are gone. Network work does most of these.
+- The survey: the spectrum against this pass's noise floor. Within 5 dB of the floor the trace is faint: that is the receiver's own noise. Carriers are green, other signals cyan, and the baseline is yellow dashes.
 - `RTL overloaded at 786 MHz - lower gain`, in red, when the receiver clipped during the pass. That pass is neither learned nor compared. Lower OPTIONS > RTL GAIN and LEARN again at that gain.
-- The baseline state, GPS or LOCAL, and whether the board is still enough to compare.
-- A table of frequency, power, rise over the baseline, and REVIEW for persistent changes.
-- In LTE search: CELL SYNC / SSS MATCH, then each cell's frequency, PCI, repeats and match quality.
+- The bottom row: how many cells, how many named, how many to check, the strongest and the latest.
 
 ## Tips and limits
 
-- A flagged change means the RF level moved. It does not identify a cell site simulator.
-- Power is uncalibrated dBFS, not dBm.
+- A CHECK mark says what was measured. It does not identify a cell site simulator.
+- Levels are close to dBm for the gain in use, but the receivers are not calibrated. Compare cells with each other.
 - Use the same receiver, antenna and gain for the baseline and later passes. Learn again after changing any of them.
 - PCI is reused across networks. It is not a unique cell identity.
-- LTE search covers FDD with normal cyclic prefix. GSM and 5G NR are not searched.
+- SIB1 is sent in the clear and is not authenticated. A transmitter can claim any operator, area or cell, so the identity shown is a claim, not proof.
+- The 10 MS/s capture is narrower than a 15 or 20 MHz cell. SIB1 still decodes from the part that is received, unless the cell places the message at a channel edge outside it.
+- HIGH RATE recognises TDD cells on the bands that use them (34, 38 to 41 and 53). This is tested on generated signals only, not yet on a real cell.
+- The search covers FDD with normal cyclic prefix. GSM and 5G NR are not searched.
 - LTE detections are saved to `/sdcard/cell/lte.jsonl`. A report carries a position only with a fix under five seconds old and HDOP of five or better.
 
 ## More guides

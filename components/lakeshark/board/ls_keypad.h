@@ -36,6 +36,10 @@ bool ls_keypad_pending(void);
 esp_err_t ls_keypad_backlight(bool on);
 /* Low while true, normal while false; follows the screen's auto-dim. */
 esp_err_t ls_keypad_backlight_dim(bool dim);
+/* Dark while true, whatever the setting says; false puts back what was set.
+   The light's converter is loud on 315 and 433 MHz, right beside the
+   keyboard's CC1101, so that radio holds it off while it listens. */
+esp_err_t ls_keypad_backlight_quiet(bool quiet);
 
 /* The backlight's switching rate and depth, changeable while it runs. */
 

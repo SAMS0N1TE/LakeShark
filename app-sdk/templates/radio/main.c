@@ -202,7 +202,7 @@ static void draw(void)
         draw_no_radio(0, 11, w, ky - 11 < 16 ? ky - 11 : 16);
     } else {
         if (s.sim && s.h > 0)
-            lap_put_str(w - 22 > 1 ? w - 22 : 1, 10, "SIM radio: test signal", LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK));
+            lap_put_str(w - 10, 10, "SIM radio", LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK));
         lap_wf_draw(0, 11, w, ky - 11, LAP_WF_MINI);
     }
 

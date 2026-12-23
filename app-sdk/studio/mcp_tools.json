@@ -5,7 +5,7 @@
     {"name": "sdk_docs", "description": "Search the app API (headers) and the SDK README.",
      "args": {"query": "string"}, "board": false},
     {"name": "new_app", "description": "Make a new app from a template in the workspace. Never overwrites a folder.",
-     "args": {"name": "string", "template": "blank|radio|dots|3d|service"}, "board": false},
+     "args": {"name": "string", "template": "blank|radio|dots|3d|service|web|map"}, "board": false},
     {"name": "build", "description": "Build the app for the board; problems as file, line, col, severity, message.",
      "args": {"project": "path"}, "board": false},
     {"name": "sim_run", "description": "Run the app in the simulator for some frames; the screen as a PNG and as text.",

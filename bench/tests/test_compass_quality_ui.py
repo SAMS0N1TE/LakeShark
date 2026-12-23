@@ -18,9 +18,9 @@ for state in ("GOOD", "DISTURBED", "UNCALIBRATED"):
         grid = run([], f"{state.lower()}-{orientation}.bmp")
         assert f"FIELD {state}" in grid, grid
         if state != "GOOD":
-            assert "RECALIBRATE" in grid
+            assert ("MAG CAL before navigating" if state == "UNCALIBRATED" else "or tap MAG CAL") in grid
             if state == "DISTURBED":
-                assert "magnet or metal nearby," in grid and "or recalibrate (K)" in grid
+                assert "magnet or metal nearby," in grid and "or tap MAG CAL" in grid
             tap = "73:25" if landscape else "41:61"
             changed = run(["-A", "40", "-x", tap + ",~30"], f"tap-{state.lower()}-{orientation}.bmp")
             assert "CALIBRAT" in changed.upper() and "FIELD " + state not in changed, changed

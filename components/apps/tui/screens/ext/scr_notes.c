@@ -268,7 +268,7 @@ static void begin_map_capture(void)
     s_map_lat = lat; s_map_lon = lon;
     ls_map_center(lat, lon);
     s_view = V_MAP;
-    say(LS_TEXT(t_scr_notes_arrows_tap_edges_pan, "Arrows/tap edges pan. TAB buttons."));
+    say(LS_KEYS(LS_TEXT(t_scr_notes_arrows_tap_edges_pan, "Arrows/tap edges pan. TAB buttons."), "Tap the edges to pan."));
 }
 
 static void insert_done(int i)
@@ -476,7 +476,7 @@ static int list_header(tui_surface *sf, tui_rect a, int total)
                      n.badges & LS_NOTE_HAS_GPS ? "  GPS" : "", n.badges & LS_NOTE_HAS_MAP ? "  MAP" : "",
                      n.badges & LS_NOTE_HAS_RADIO ? "  RADIO" : "");
             tui_put_str(sf, clip, tx, a.y + 2, s, LS_ATTR_DIM);
-            tui_put_str(sf, clip, tx, a.y + 3, "OPEN reads it; ENTER too", LS_ATTR_DIM);
+            tui_put_str(sf, clip, tx, a.y + 3, LS_HINT("OPEN reads it; ENTER too", "OPEN reads it"), LS_ATTR_DIM);
         }
     } else {
         tui_put_str(sf, clip, tx, a.y + 1, "A notebook for the field", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
@@ -509,10 +509,11 @@ static void draw_list(tui_surface *sf, tui_rect a)
     char find[48]; snprintf(find, sizeof(find), "%s", s_filter[0] ? s_filter : "ALL");
     /* COMPASS APP was the fourth key here; it is on HOME and still on C. */
     ls_btn_t buttons[] = {{"NEW", "NOTE", 'n', false, false}, {"FIND", find, 'f', s_filter[0] != 0, false},
-                          {"OPEN", total ? "READ" : NULL, 'o', false, !total}};
+                          {"OPEN", total ? "READ" : NULL, 'o', false, !total},
+                          {"KEPT", NULL, 'j', false, false}, {"OPTIONS", NULL, 'm', false, false}};   /* desk: the page keys too */
     int bar_h = 0;
     if (ls_tui_compact()) {      /* the keys first, under the menu bar */
-        const int kh = keys_bar(sf, a, buttons, 3);
+        const int kh = keys_bar(sf, a, buttons, 5);
         a = tui_rect_make(a.x + 1, a.y + kh, a.w - 2, a.h - kh - 1);
     }
     const int head_h = ls_dui_desk() ? 0 : list_header(sf, a, total);
@@ -573,7 +574,7 @@ static void draw_list(tui_surface *sf, tui_rect a)
             tui_put_str(sf, panel, cx, y, c, ls_ink_hue(TUI_ATTR((n.checks_open ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT, TUI_BLACK)));
         }
     }
-    if (total || !ls_dui_desk()) {
+    if (total > rows) {
         tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y, '^', LS_ATTR_DIM);
         tui_put_char(sf, panel, s_list_area.x + s_list_area.w + 2, s_list_area.y + s_list_area.h - 1, 'v', LS_ATTR_DIM);
     }
@@ -635,8 +636,10 @@ static void draw_read(tui_surface *sf, tui_rect a)
     s_read_rows = total;
     if (!map_shown) ls_map_preview_leave();
     char foot[160];
-    const char *hint = s_info.checks_open + s_info.checks_done ? "Tap pages; SPACE next, ENTER tick" : "Tap top/bottom to page";
-    snprintf(foot, sizeof(foot), "%s", s_feedback[0] ? s_feedback : ls_tui_compact() ? s_info.title : hint);
+    const unsigned done = s_info.checks_done, all = done + s_info.checks_open;
+    if (s_feedback[0] || ls_tui_compact()) snprintf(foot, sizeof(foot), "%s", s_feedback[0] ? s_feedback : s_info.title);
+    else if (all) snprintf(foot, sizeof(foot), "%u of %u ticked", done, all);
+    else foot[0] = 0;
     foot_line(sf, a, foot);
 }
 
@@ -727,7 +730,11 @@ static void draw(tui_surface *sf, tui_rect a)
             {s_kept ? "NOTES" : "KEPT", NULL, 'j', false, false},
             {"OPTIONS", NULL, 'm', false, false},
         };
-        a = ls_btn_page_bar(sf, a, pages);
+        if (!ls_dui_desk()) a = ls_btn_page_bar(sf, a, pages);
+        else if (s_kept) {            /* a desk window: the journal's own menu is on top, the way back under it */
+            ls_btn_page_bar(sf, tui_rect_make(a.x + 1, a.y + a.h - 1, a.w - 2, 1), pages);
+            a.h--;
+        }
     }
     if (s_kept) {
         snprintf(s_hint, sizeof(s_hint), "J notes  M options  ENTER read");
@@ -777,6 +784,7 @@ static void toggle_check_at(int offset)
     ls_notes_summarize(s_text, &s_info);
 }
 
+static bool page_key(char ch);
 static void list_action(int i)
 {
     s_feedback[0] = 0;
@@ -785,6 +793,7 @@ static void list_action(int i)
         if (s_filter[0]) { s_filter[0] = 0; s_sel = s_first = 0; s_free = false; }
         else ls_keyboard_open("FIND BY TITLE", "", sizeof(s_filter) - 1, filter_done);
     } else if (i == 2) { int idx = visible_index(s_sel); if (idx >= 0) open_note(idx); }
+    else if ((i == 3 || i == 4) && ls_tui_compact()) (void)page_key(i == 3 ? 'j' : 'm');
     else if (i == 3) ls_app_open_id("compass");
 }
 
@@ -945,7 +954,7 @@ static bool key(ls_tk_t k, char ch)
                 }
                 s_read_scroll = rows;
                 button_focus = -1;
-                say(LS_TEXT(t_scr_notes_enter_ticks_selected_item, "ENTER ticks selected item; SPACE selects next"));
+                say(LS_KEYS(LS_TEXT(t_scr_notes_enter_ticks_selected_item, "ENTER ticks selected item; SPACE selects next"), "Tap an item to tick it"));
             }
             return true;
         }
@@ -965,7 +974,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
-    if (s_kept || s_view == V_LIST) {
+    if (s_kept || (s_view == V_LIST && !ls_tui_compact())) {
         const int hit = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
         if (hit >= 0) return page_key(hit == 0 ? 'j' : 'm');
     }

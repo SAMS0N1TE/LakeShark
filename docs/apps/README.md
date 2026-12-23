@@ -53,6 +53,7 @@ UNLOCK.
 | App | What it does | Radio |
 |---|---|---|
 | [DIAG](DIAG.md) | Memory, temperature, SD card, radio health, the error log and crash reports | None |
+| [ROUTINES](ROUTINES.md) | Your own rules: when this happens, do that. Places, times, battery, devices seen or gone, cameras and trackers, P25, aircraft | Bluetooth, Wi-Fi and GPS, only for rules that need them |
 | [TERMINAL](TERMINAL.md) | The serial console commands, typed on the board | None |
 | [UPDATE](UPDATE.md) | Install signed LakeShark builds over WiFi | Wi-Fi |
 | [SET](SET.md) | Volume, brightness, mute, screen lock, display, sound, power, time zone and clock | None |

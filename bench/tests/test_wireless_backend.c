@@ -36,6 +36,17 @@ esp_err_t ble_link_pin_peer(const char *addr) { return ESP_OK; }
 void ble_link_unpin_peer(void) {}
 void ble_link_set_name_filter(const char *name) {}
 void ble_link_set_tel_hz(int hz) {}
+static bool s_fitted = true;
+bool ls_board_hw_c6_fitted(void) { return s_fitted; }
+LS_CASE(a_missing_add_on_is_said_not_retried) {
+    ls_wireless_snapshot_t out;
+    s_fitted = false;
+    ls_wireless_get(&out);
+    LS_CHECK(!out.wifi_available && !out.bt_available && out.no_module);
+    s_fitted = true;
+    ls_wireless_get(&out);
+    LS_CHECK(!out.no_module);
+}
 LS_CASE(cold_snapshot_reports_fitted_radios_without_starting_worker) {
     static ls_wireless_snapshot_t out;
     ls_wireless_get(&out);

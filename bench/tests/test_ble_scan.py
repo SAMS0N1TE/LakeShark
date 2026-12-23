@@ -138,7 +138,8 @@ static uint64_t s_le_features;
 #include "BLE_SCAN_HEADER"
 #include "BLE_CORE_HEADER"
 typedef int esp_err_t;
-enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_STATE,ESP_ERR_NO_MEM,BLE_HS_CONN_HANDLE_NONE=65535,BLE_ERR_REM_USER_CONN_TERM,BLE_OWN_ADDR_PUBLIC,BLE_HS_FOREVER=-1,BLE_HS_EALREADY=10};
+enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_STATE,ESP_ERR_NO_MEM,BLE_HS_CONN_HANDLE_NONE=65535,BLE_ERR_REM_USER_CONN_TERM,BLE_OWN_ADDR_PUBLIC,BLE_HS_FOREVER=-1,BLE_HS_EALREADY=10,ESP_ERR_NOT_SUPPORTED=11};
+static bool s_fitted=true;static bool ls_board_hw_c6_fitted(void){return s_fitted;}
 #define portENTER_CRITICAL(p) (++locked)
 #define portEXIT_CRITICAL(p) (--locked)
 #define ESP_LOGI(...) ((void)0)
@@ -196,6 +197,7 @@ static void start_scan(void);
 static void pump(void){if(queued){queued=false;scan_refresh(&s_scan_event);}}
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void){
+ s_fitted=false;CHECK(ble_link_start()==ESP_ERR_NOT_SUPPORTED && !starts && !s_run);s_fitted=true;
  CHECK(ble_link_sweep_observer(true)==ESP_OK && s_sweep_observer && s_passive && starts==1);pump();
  CHECK(s_scan_mode==BLE_SCAN_OBSERVER);
  CHECK(ble_link_start()==ESP_OK && s_primary && !s_passive && starts==1);pump();

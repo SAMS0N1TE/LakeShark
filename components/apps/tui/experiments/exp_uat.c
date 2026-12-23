@@ -8,6 +8,7 @@
    because a 432-byte payload exceeds the session API's 255-byte limit. */
 #include "../ls_experiments.h"
 #include "uat_decode.h"
+#include "exp_views.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_timer.h"
@@ -29,6 +30,48 @@ static EXT_RAM_BSS_ATTR struct {
     bool have_fix;
 } s;
 static EXT_RAM_BSS_ATTR uint8_t raw[48];
+/* Every aircraft heard. Under the lock. */
+static EXT_RAM_BSS_ATTR exp_uat_plane_t s_plane[EXP_UAT_MAX];
+static EXT_RAM_BSS_ATTR exp_rate_t s_rate;
+static uint32_t s_met;
+static char s_last[12];
+static bool s_started;
+static void met(const uat_fix_t *f, float dbm, int64_t now)
+{
+    int at = -1, old = 0;
+    for (int i = 0; i < EXP_UAT_MAX; i++) {
+        if (s_plane[i].count && s_plane[i].address == f->address) { at = i; break; }
+        if (at < 0 && !s_plane[i].count) at = i;
+        if (s_plane[i].heard_us < s_plane[old].heard_us) old = i;
+    }
+    if (at < 0) { at = old; s_plane[at].count = 0; }
+    exp_uat_plane_t *p = &s_plane[at];
+    if (!p->count) { memset(p, 0, sizeof(*p)); p->address = f->address; s_met++; }
+    p->count++;
+    p->heard_us = now;
+    p->rssi = dbm;
+    if (f->callsign[0]) memcpy(p->call, f->callsign, sizeof(p->call));
+    if (p->call[0]) snprintf(s_last, sizeof(s_last), "%s", p->call);
+    else snprintf(s_last, sizeof(s_last), "%06lX", (unsigned long)p->address);
+    p->airground = f->airground;
+    if (f->altitude_valid) { p->has_alt = true; p->alt_ft = f->altitude; }
+    if (f->velocity_valid) {
+        p->has_speed = true;
+        p->mph = 1.150779f * sqrtf((float)(f->ns_velocity * f->ns_velocity + f->ew_velocity * f->ew_velocity));
+        const float c = atan2f((float)f->ew_velocity, (float)f->ns_velocity) * 57.29578f;
+        p->course = c < 0 ? c + 360 : c;
+    }
+    if (f->vert_rate_valid) { p->has_climb = true; p->fpm = f->vert_rate; }
+    if (!f->position) return;
+    p->placed = true;
+    p->lat = f->lat;
+    p->lon = f->lon;
+    if (p->n && now - p->track[p->n - 1].us < 5000000) return;
+    if (p->n == EXP_UAT_TRACK) { memmove(&p->track[0], &p->track[1], sizeof(p->track[0]) * (EXP_UAT_TRACK - 1)); p->n--; }
+    p->track[p->n].lat = f->lat;
+    p->track[p->n].lon = f->lon;
+    p->track[p->n++].us = now;
+}
 static int64_t changed, last, read_at;
 extern const ls_experiment_t exp_uat;
 static const char *const LISTENS[] = {"DOWNLINK", "DOWN + UPLINK"};
@@ -55,6 +98,10 @@ static bool start(char *why, size_t n)
     }
     portENTER_CRITICAL(&lock);
     memset(&s, 0, sizeof(s));
+    memset(s_plane, 0, sizeof(s_plane));
+    memset(&s_rate, 0, sizeof(s_rate));
+    s_met = 0;
+    s_started = true;
     portEXIT_CRITICAL(&lock);
     esp_err_t e = tune(0);
     if (e != ESP_OK) {
@@ -109,6 +156,8 @@ static void poll(void)
                     s.corrected += errors;
                     s.fix = fix;
                     s.have_fix = true;
+                    exp_rate_add(&s_rate, now, 1000000, 1);
+                    met(&fix, dbm, now);
                 } else
                     s.bad++;
             }
@@ -137,6 +186,31 @@ static void poll(void)
         portEXIT_CRITICAL(&lock);
         changed = last = esp_timer_get_time();
     }
+}
+void exp_uat_view(exp_uat_view_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    portENTER_CRITICAL(&lock);
+    o->started = s_started; o->running = s.active; o->uplink = s.window != 0; o->have_peak = s.have_peak;
+    memcpy(o->sync, s.sync, sizeof(o->sync));
+    memcpy(o->valid, s.valid, sizeof(o->valid));
+    memcpy(o->listen_us, s.listen_us, sizeof(o->listen_us));
+    o->bad = s.bad; o->corrected = s.corrected; o->errors = s.errors; o->peak = s.peak; o->met = s_met;
+    o->rate = s_rate;
+    memcpy(o->last, s_last, sizeof(o->last));
+    portEXIT_CRITICAL(&lock);
+    o->both = s_listen != 0;
+}
+int exp_uat_planes(exp_uat_plane_t *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < EXP_UAT_MAX && n < max; i++) {
+        portENTER_CRITICAL(&lock);
+        out[n] = s_plane[i];
+        portEXIT_CRITICAL(&lock);
+        if (out[n].count) n++;
+    }
+    return n;
 }
 static int lines(char (*out)[LS_EXP_LINE], int max)
 {
@@ -228,7 +302,7 @@ const ls_experiment_t exp_uat = {.id = "uat",
                                  .sub = "978 MHz ADS-B RS checks and sync diagnostics",
                                  .maturity = LS_EXP_TRYING,
                                  .lr2021_only = true,
-                                 .needs = "UAT aircraft or ground uplink in range",
+                                 .needs = "UAT aircraft or a ground station near",
                                  .start = start,
                                  .stop = stop,
                                  .poll = poll,

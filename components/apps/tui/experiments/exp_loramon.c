@@ -5,6 +5,7 @@ extern const ls_experiment_t exp_loramon;
 static volatile unsigned s_preset;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR lf_view_t s_view;
+static EXT_RAM_BSS_ATTR lf_more_t s_more;
 static EXT_RAM_BSS_ATTR uint8_t s_frame[255];
 static const char *const PRESETS[] = {"Mesh US", "LongFast US", "LongFast high SF"};
 static bool start(char *why, size_t n)
@@ -12,7 +13,7 @@ static bool start(char *why, size_t n)
     const unsigned preset = s_preset;
     const esp_err_t err = lr20xx_exp_begin(LR20XX_ENGINE_LORAMON, preset, 0, 0);
     if (err != ESP_OK) { lf_start_fail(why, n, "LR2021 receive setup", err); return false; }
-    portENTER_CRITICAL(&s_lock); memset(&s_view, 0, sizeof(s_view)); s_view.preset = preset; portEXIT_CRITICAL(&s_lock);
+    portENTER_CRITICAL(&s_lock); memset(&s_view, 0, sizeof(s_view)); memset(&s_more, 0, sizeof(s_more)); s_view.preset = preset; s_more.t0 = esp_timer_get_time(); portEXIT_CRITICAL(&s_lock);
     return true;
 }
 static void stop(void) { (void)lr20xx_exp_end(); }
@@ -24,14 +25,36 @@ static void poll(void)
     lorafam_mesh_t m = {0};
     const bool mt = n > 0 && s_view.preset && lorafam_meshtastic(s_frame, n, &m);
     const bool mc = n > 0 && !s_view.preset && lorafam_meshcore(s_frame, n, &m);
+    char name[20] = "";
+    if (mc) lorafam_meshcore_name(s_frame, n, name, sizeof(name));
+    unsigned det = 0;
+    while (det < 3 && !(p.detector & (1u << det))) det++;
+    const unsigned first = s_view.preset == 0 ? 7 : s_view.preset == 1 ? 8 : 9;
+    const uint32_t ms = lorafam_lora_ms(first + det, s_view.preset ? 250000 : 62500, p.cr, p.length, 16);
     portENTER_CRITICAL(&s_lock);
     if (n < 0) s_view.errors++;
     else {
         s_view.frames++; s_view.packet = p; s_view.mesh = m; s_view.protocol = mt ? 1 : mc ? 2 : 0;
-        if (m.source_known) lf_node_add(&s_view, mt ? 1 : 2, m.source, m.source_hash ? 2 : mt ? 0 : 1, m.type, p.rssi_dbm);
+        const int at = m.source_known ? (int)lf_node_add(&s_view, mt ? 1 : 2, m.source, m.source_hash ? 2 : mt ? 0 : 1, m.type, p.rssi_dbm) : -1;
+        lf_heard(&s_more, &s_view, at, det, m.type, ms, name, mt || mc);
     }
     portEXIT_CRITICAL(&s_lock);
 }
+void exp_loramon_net(exp_net_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    portENTER_CRITICAL(&s_lock);
+    lf_net(o, &s_view, &s_more);
+    const unsigned preset = s_more.t0 ? s_view.preset : s_preset;
+    portEXIT_CRITICAL(&s_lock);
+    o->hz = preset ? 906875000u : 910525000u;
+    o->bw_hz = preset ? 250000 : 62500;
+    snprintf(o->plan, sizeof(o->plan), "%s", PRESETS[preset < 3 ? preset : 0]);
+    o->slots = 4;
+    for (int i = 0; i < 4; i++) snprintf(o->slot[i], sizeof(o->slot[i]), "SF%d", (preset == 0 ? 7 : preset == 1 ? 8 : 9) + i);
+}
+static void set(const ls_opt_t *o, int v);
+int exp_loramon_preset(int v) { if (v >= 0) set(NULL, v % 3); return (int)s_preset; }
 static int lines(char (*out)[LS_EXP_LINE], int max)
 {
     lf_view_t v; portENTER_CRITICAL(&s_lock); v = s_view; portEXIT_CRITICAL(&s_lock);
@@ -74,7 +97,7 @@ static int get(const ls_opt_t *o) { (void)o; return s_preset; }
 static void set(const ls_opt_t *o, int v) { (void)o; if (v >= 0 && v < 3) s_preset = v; if (ls_exp_running() == &exp_loramon) ls_exp_start(&exp_loramon); }
 static const ls_opt_t OPTS[] = {{.label="PRESET", .kind=LS_OPT_CYCLE, .names=PRESETS, .n=3, .get=get, .set=set}};
 const ls_experiment_t exp_loramon = {
-    .id="loramon", .name="LORA MONITOR", .sub="Four SF detectors on one US mesh frequency", .maturity=LS_EXP_TRYING, .lr2021_only=true,
+    .id="loramon", .name="LORA MONITOR", .sub="Four SF detectors, one US mesh channel", .maturity=LS_EXP_TRYING, .lr2021_only=true,
     .needs="MeshCore or Meshtastic traffic in range", .start=start, .stop=stop, .poll=poll, .lines=lines,
     .configure=configure, .opts=OPTS, .n_opts=1,
 };

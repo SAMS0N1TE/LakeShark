@@ -315,6 +315,14 @@ int  p25_program_card_profile(int index, char *name, size_t name_cap,
 bool p25_program_request_card_profile(const char *name);
 /* File name of the loaded profile, or NULL. */
 const char *p25_program_active_name(void);
+/* The last profile that loaded (issue 36), kept in /sdcard/p25_last.txt.
+ * load_last_on_entry: from P25 entry, loads it if nothing is loaded yet and
+ * auto-load is on (the default, OPTIONS > Last profile at start); returns
+ * whether a load was requested. */
+bool p25_program_load_last_on_entry(void);
+/* set < 0 reads the auto-load switch; 0 or 1 sets it. Returns it, or -1 if
+ * it could not be saved. */
+int  p25_program_last_auto(int set);
 
 void p25_program_service_now(void);
 void p25_program_exit_now(void);

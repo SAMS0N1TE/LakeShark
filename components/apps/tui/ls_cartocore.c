@@ -684,9 +684,14 @@ static bool source_is_cells(void) {
 /* For the console's 'map covers': 2 a downloaded cell draws (lat,lon), 1 the
    map file named in out does, 0 nothing on the card, -1 busy. Asks the card. */
 int ls_carto_covers(double lat,double lon,char *out,size_t cap) {
-    if(!file_lock || xSemaphoreTake(file_lock,pdMS_TO_TICKS(2000))!=pdTRUE) return -1;
-    int result=cells_cover(lat,lon)?2:carto_file_covering("/sdcard/maps",lat,lon,22,out,cap)?1:0;
-    xSemaphoreGive(file_lock);return result;
+    /* the catalogs may be on the card: one reader of the open file at a time */
+    if(!file_lock || xSemaphoreTake(command_lock,pdMS_TO_TICKS(2000))!=pdTRUE) return -1;
+    int result=-1;
+    if(xSemaphoreTake(file_lock,pdMS_TO_TICKS(2000))==pdTRUE) {
+        result=cells_cover(lat,lon)?2:carto_file_covering("/sdcard/maps",lat,lon,22,out,cap)?1:0;
+        xSemaphoreGive(file_lock);
+    }
+    xSemaphoreGive(command_lock);return result;
 }
 #include "ls_cartocore_map_impl.h"
 static int queue_hint(void *ctx,unsigned z,uint32_t x,uint32_t y,uint64_t offset,uint32_t length) {
@@ -1037,6 +1042,28 @@ unlock:
    or run on a command; none of it draws a frame. */
 LS_COLD_BEGIN
 #include "ls_cells_worker.h"
+/* What MAP hands back for another app (ls_psram_room.c). The worker does it,
+   and only while no screen asks for a map: MAP, ADS-B, NOTES, WARDRIVE, an app:
+   whoever draws one goes through ls_carto_map_prepare. */
+bool ls_carto_in_use(void) { return atomic_load(&map_wanted); }
+/* Whether the map just left is closed; until then it holds its pictures. */
+bool ls_carto_closed(int wait_ms) {
+    for(int t=0;view_lock && __atomic_load_n(&map_worker_session,__ATOMIC_ACQUIRE) && !atomic_load(&map_wanted);t+=10) {
+        if(t>=wait_ms)return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+/* The cell catalogs' copies. */
+bool ls_carto_give_back(int wait_ms) {
+    if(!view_lock || (!cw.catalog_mem && !wcat.mem))return true;
+    atomic_store(&keep_ask,true);
+    for(int t=0;atomic_load(&keep_ask);t+=10) {
+        if(t>=wait_ms)return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return !cw.catalog_mem && !wcat.mem;
+}
 
 #ifndef LS_CARTOCORE_HOST
 #define TRANSFER_CAP (512ULL*1024*1024)
@@ -2048,9 +2075,15 @@ void lssim_cartocore_pump(void) {
         console_tested=true;lssim_carto_console_test();
     }
     static unsigned delay;
+    /* LSSIM_CARTO_FRAME_BUSY (with the slow worker): one UI frame in four
+       finds the worker publishing (the frame guard held), as the board's
+       worker on the other core does now and then. */
+    static bool guard_held;
+    if(guard_held) { frame_give();guard_held=false; }
     if(getenv("LSSIM_CARTO_SLOW_WORKER")) {
         carto_host_locks &= ~view_lock;
         if((++delay%4)!=0 && atomic_load(&frame_valid)) {
+            if(delay%4==2 && getenv("LSSIM_CARTO_FRAME_BUSY") && frame_take()) guard_held=true;
             carto_host_locks |= view_lock;carto_host_worker=false;return;
         }
     }

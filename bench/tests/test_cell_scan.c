@@ -254,6 +254,10 @@ LS_CASE(the_search_window_is_wide_until_the_clock_is_known_then_narrow)
     cell_cfo_window(true,150.f,0,960000000,&c,&s);LS_EQ_INT(c,-35000);
     LS_CHECK(abs(c)+s<=40000);
     cell_cfo_window(true,1.f,0,0,&c,&s);LS_EQ_INT(c,0);LS_EQ_INT(s,40000);
+    /* Cells that agree leave one frequency. */
+    cell_cfo_window(2,12.f,0,881500000,&c,&s);LS_EQ_INT(c,-10578);LS_EQ_INT(s,0);
+    cell_cfo_window(5,.14f,0,874000000,&c,&s);LS_EQ_INT(c,-122);LS_EQ_INT(s,0);
+    cell_cfo_window(3,150.f,0,960000000,&c,&s);LS_EQ_INT(c,-40000);LS_EQ_INT(s,0);
     /* Narrow is 3 templates a root instead of 17. */
     LS_EQ_INT((2*5000)/CELL_CFO_STEP+1,3);LS_EQ_INT((2*40000)/CELL_CFO_STEP+1,17);
 }

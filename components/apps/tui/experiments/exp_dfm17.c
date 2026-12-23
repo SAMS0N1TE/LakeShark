@@ -20,6 +20,8 @@
 #include <string.h>
 
 #include "dfm_decode.h"
+#include "exp_views.h"
+#include "rs41_store.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_timer.h"
@@ -108,6 +110,8 @@ typedef struct {
 
     bool have_home, home_live;
     double home_lat, home_lon;
+
+    exp_rate_t rate;       /* good frames, by the second */
 } view_t;
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -117,6 +121,8 @@ static EXT_RAM_BSS_ATTR view_t s_view;
 static EXT_RAM_BSS_ATTR dfm_t s_dfm;
 static EXT_RAM_BSS_ATTR uint8_t s_chips[DFM_CHIP_BYTES];
 static EXT_RAM_BSS_ATTR float s_dbm[SCAN_BINS];
+_Static_assert(SCAN_BINS == EXP_DFM_BINS, "the page draws every bin");
+static EXT_RAM_BSS_ATTR float s_shown[SCAN_BINS];   /* the last whole row, under s_lock */
 static EXT_RAM_BSS_ATTR ls_gps_state_t s_gps;
 
 typedef struct { uint32_t hz; int64_t until; } tried_t;
@@ -244,6 +250,7 @@ static bool scan_pick(int64_t now, uint32_t *hz)
         if (best < 0 || s_dbm[i] > s_dbm[best]) best = i;
     }
     portENTER_CRITICAL(&s_lock);
+    memcpy(s_shown, s_dbm, sizeof(s_shown));
     s_view.rows++;
     s_view.have_row = true;
     s_view.floor_dbm = floor_dbm;
@@ -344,6 +351,32 @@ static void refresh_home(void)
     portEXIT_CRITICAL(&s_lock);
 }
 
+/* The balloon joins the RS41s: one list, one track store, one MAP layer. Its
+   own serial takes a while to arrive whole; until then it has no name to be
+   filed under, unless it has been placed many times and still sends none. */
+static void file_it(int64_t now)
+{
+    const dfm_report_t *d = &s_dfm.out;
+    if (!d->have_fix || (!d->serial && d->fixes < 40)) return;
+    rs41_report_t r;
+    memset(&r, 0, sizeof(r));
+    r.status = r.position = true;
+    r.kind = RS41_KIND_DFM;
+    if (!d->serial) snprintf(r.serial, sizeof(r.serial), "DFM");
+    else snprintf(r.serial, sizeof(r.serial), d->serial_hex ? "%lX" : "%lu", (unsigned long)d->serial);
+    r.frame = (uint16_t)d->fixes;
+    r.sats = d->sats;
+    r.battery = d->have_batt ? d->batt_v : 0;
+    r.climb = d->vel_v;
+    r.lat = d->lat;
+    r.lon = d->lon;
+    r.alt = d->alt_m;
+    r.have_temp = d->have_temp;
+    r.temp_c = d->temp_c;
+    r.hz = s_listen_hz;
+    rs41_store_put(&r, now);
+}
+
 static void took_frame(float rssi, int64_t now)
 {
     dfm_frame_info_t fi;
@@ -361,12 +394,14 @@ static void took_frame(float rssi, int64_t now)
     s_view.frame_rssi = rssi;
     if (good) {
         s_view.good++;
+        exp_rate_add(&s_view.rate, now, 1000000, 1);
         s_view.last_good_us = now;
         s_view.held = true;
     }
     if (fi.position) s_view.last_fix_us = now;
     s_view.rep = s_dfm.out;
     portEXIT_CRITICAL(&s_lock);
+    if (fi.position) file_it(now);
 }
 
 static void poll_scan(int64_t now)
@@ -464,6 +499,43 @@ static void age(char *out, size_t n, int64_t us)
     const double s = us / 1e6;
     if (s < 60) snprintf(out, n, "%.1f s", s);
     else snprintf(out, n, "%dm%02ds", (int)(s / 60), (int)fmod(s, 60));
+}
+
+void exp_dfm_view(exp_dfm_view_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    portENTER_CRITICAL(&s_lock);
+    const view_t *v = &s_view;
+    out->hz = v->running ? v->hz : s_hz;
+    out->autoscan = v->running ? v->autoscan : s_auto;
+    out->scanning = v->running && v->mode == M_SCAN;
+    out->held = v->held;
+    out->have_row = v->have_row;
+    out->rows = v->rows;
+    out->best_hz = v->best_hz;
+    out->best_dbm = v->best_dbm;
+    out->floor_dbm = v->floor_dbm;
+    out->have_carrier = v->running && v->have_carrier;
+    out->carrier_dbm = v->carrier_dbm;
+    out->have_frame = v->have_frame_rssi;
+    out->frame_dbm = v->frame_rssi;
+    out->heard = v->heard;
+    out->good = v->good;
+    out->bad_blocks = v->blocks_bad;
+    out->bits_fixed = v->bits_fixed;
+    snprintf(out->type, sizeof(out->type), "%s", v->rep.type ? v->rep.type : "DFM");
+    out->rate = v->rate;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+int exp_dfm_row(float *dbm, int max)
+{
+    if (max > SCAN_BINS) max = SCAN_BINS;
+    portENTER_CRITICAL(&s_lock);
+    const bool have = s_view.have_row;
+    if (have) memcpy(dbm, s_shown, (size_t)max * sizeof(*dbm));
+    portEXIT_CRITICAL(&s_lock);
+    return have ? max : 0;
 }
 
 static int dfm17_lines(char (*out)[LS_EXP_LINE], int max)
@@ -601,6 +673,13 @@ static bool dfm17_configure(int argc, char **argv, char *why, size_t n)
 static void restart_if_running(void)
 {
     if (ls_exp_running() == &exp_dfm17) ls_exp_start(&exp_dfm17);
+}
+
+void exp_dfm_tune(double mhz)
+{
+    s_auto = !(mhz >= MHZ_LO && mhz <= MHZ_HI);
+    if (!s_auto) s_hz = (uint32_t)(mhz * 1e6 + 0.5);
+    restart_if_running();
 }
 
 static double o_freq(const ls_opt_t *o) { (void)o; return s_hz / 1e6; }

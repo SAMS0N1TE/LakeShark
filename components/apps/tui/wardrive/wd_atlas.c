@@ -2238,25 +2238,23 @@ static void import_step(void)
                 const uint8_t kind = !strcmp(ty, "drone") ? WD_DRONE : WD_CELL;
                 const char *db = strstr(desc, "strongest ");
                 uint8_t a[6] = { 0x02, kind, 0, 0, 0, 0 };
-                unsigned e, pci;
-                if (kind == WD_CELL && sscanf(nm, "LTE %u PCI %u", &e, &pci) == 2) {
-                    a[0] = a[1] = 0;
-                    a[2] = (uint8_t)(e >> 8); a[3] = (uint8_t)e; a[4] = (uint8_t)(pci >> 8); a[5] = (uint8_t)pci;
-                } else {
+                if (kind != WD_CELL || !(wd_replay_cell_addr(desc, a) || wd_replay_cell_addr(nm, a))) {
                     const uint32_t h = hash_str(nm);
                     a[2] = (uint8_t)(h >> 24); a[3] = (uint8_t)(h >> 16); a[4] = (uint8_t)(h >> 8); a[5] = (uint8_t)h;
                 }
                 imp_seen(kind, a, nm, db ? atoi(db + 10) : -90, lat, lon, u > 0 ? (uint32_t)u : 0, WD_RADIO_C6);
             } else {
                 if (!strncmp(line, "WigleWifi", 9) || !strncmp(line, "MAC,", 4)) continue;
-                char *fl[12];
-                if (wd_replay_csv_fields(line, fl, 12) < 11) continue;
+                char *fl[WD_CSV_FIELDS];
+                const int sh = wd_replay_csv_shift(wd_replay_csv_fields(line, fl, WD_CSV_FIELDS));
+                if (sh < 0) continue;
+                const char *ty = fl[sh ? 13 : 10];
                 uint8_t a[6];
                 if (!parse_mac(fl[0], a)) continue;
                 const long t = wd_replay_utc(fl[3]);
-                const double lat = strtod(fl[6], NULL), lon = strtod(fl[7], NULL);
-                const uint8_t kind = !strncmp(fl[10], "BLE", 3) || !strncmp(fl[10], "BT", 2) ? WD_BLE : WD_WIFI;
-                imp_seen(kind, a, fl[1], atoi(fl[5]), lat, lon, t > 0 ? (uint32_t)t : 0, WD_RADIO_C6);
+                const double lat = strtod(fl[6 + sh], NULL), lon = strtod(fl[7 + sh], NULL);
+                const uint8_t kind = !strncmp(ty, "BLE", 3) || !strncmp(ty, "BT", 2) ? WD_BLE : WD_WIFI;
+                imp_seen(kind, a, fl[1], atoi(fl[5 + sh]), lat, lon, t > 0 ? (uint32_t)t : 0, WD_RADIO_C6);
                 if (!IM.track) imp_point(lat, lon, t > 0 ? (uint32_t)t : 0);
             }
         }

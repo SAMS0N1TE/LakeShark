@@ -6,7 +6,14 @@
       "srcs": ["components/apps/tui/screens/ext/scr_compass.c",
                "components/apps/tui/screens/ext/scr_labs.c",
                "components/apps/tui/screens/ext/labs_hunt.c",
-               "components/apps/tui/screens/ext/labs_zigbee.c"],
+               "components/apps/tui/screens/ext/labs_zigbee.c",
+               "components/apps/tui/ls_df_view.c",
+               "components/apps/tui/ls_df_hits.c",
+               "components/apps/tui/ls_df_cal.c",
+               "components/apps/tui/ls_zb_watch.c",
+               "components/apps/tui/ls_lora_watch.c",
+               "components/apps/tui/ls_fieldkit.c",
+               "components/apps/tui/ls_sun.c"],
       "screens": ["ls_scr_compass", "ls_scr_labs", "ls_scr_lorasniff", "ls_scr_zigbee"],
       "syms": ["ls_scr_compass_console", "ls_scr_labs_tune_marker", "ls_sweep_find_target"]
     },
@@ -25,6 +32,7 @@
                "components/apps/tui/experiments/exp_atemos.c",
                "components/apps/tui/experiments/exp_aviation.c",
                "components/apps/tui/experiments/exp_dfm17.c",
+               "components/apps/tui/experiments/exp_heard.c",
                "components/apps/tui/experiments/exp_loramon.c",
                "components/apps/tui/experiments/exp_lr433.c",
                "components/apps/tui/experiments/exp_p25site.c",
@@ -36,18 +44,30 @@
                "components/apps/tui/experiments/exp_uat.c",
                "components/apps/tui/experiments/exp_wisun.c",
                "components/apps/tui/experiments/exp_zwave.c",
+               "components/apps/tui/experiments/exp_ui.c",
                "components/apps/tui/experiments/lorafam_decode.c",
                "components/apps/tui/experiments/lr433_history.c",
                "components/apps/tui/experiments/p25_sitefind.c",
+               "components/apps/tui/experiments/page_pagers.c",
+               "components/apps/tui/experiments/page_lr433.c",
+               "components/apps/tui/experiments/page_survey.c",
+               "components/apps/tui/experiments/page_p25site.c",
+               "components/apps/tui/experiments/page_collars.c",
+               "components/apps/tui/experiments/page_net.c",
+               "components/apps/tui/experiments/page_air.c",
+               "components/apps/tui/experiments/page_radar.c",
+               "components/apps/tui/experiments/page_sonde.c",
                "components/apps/tui/experiments/pager_recon.c",
                "components/apps/tui/experiments/radar_dsp.c",
                "components/apps/tui/experiments/rs41_decode.c",
                "components/apps/tui/experiments/rs41_store.c",
                "components/apps/tui/experiments/rs41_stream.c",
-               "components/apps/tui/experiments/sensor_history.c"],
+               "components/apps/tui/experiments/sensor_history.c",
+               "components/apps/tui/experiments/sonde_math.c"],
       "screens": ["ls_scr_experiments", "ls_scr_meters"],
       "init": "ls_exp_register_builtin",
-      "syms": ["ls_exp_console", "ls_exp_running", "ls_meters_command", "rs41_show_map", "rs41_store_copy"]
+      "syms": ["ls_exp_console", "ls_exp_running", "ls_meters_command", "rs41_show_map", "rs41_store_copy",
+               "exp_heard_api"]
     },
     {
       "id": "digi",
@@ -110,6 +130,9 @@
       "id": "field",
       "srcs": ["components/apps/tui/screens/ext/scr_fox.c",
                "components/apps/tui/screens/ext/scr_rfsurvey.c",
+               "components/apps/tui/ls_fieldkit.c",
+               "components/apps/tui/ls_fox_walk.c",
+               "components/apps/tui/ls_rfs_look.c",
                "components/apps/tui/ls_bearing_view.c"],
       "screens": ["ls_scr_fox", "ls_scr_rfsurvey"]
     },
@@ -121,6 +144,7 @@
     {
       "id": "files",
       "srcs": ["components/apps/tui/screens/ext/scr_files.c",
+               "components/apps/tui/screens/ext/files_look.c",
                "components/apps/tui/screens/ext/scr_locker.c"],
       "screens": ["ls_scr_files"],
       "syms": ["ls_scr_files_show_path"]
@@ -138,7 +162,8 @@
     {
       "id": "cell",
       "unless": "LS_LR2021_ONLY",
-      "srcs": ["components/apps/tui/screens/ext/scr_cell.c"],
+      "srcs": ["components/apps/tui/screens/ext/scr_cell.c",
+               "components/apps/tui/screens/ext/scr_cell_list.c"],
       "screens": ["ls_scr_cell"],
       "init": "ls_cell_publish"
     },
@@ -194,14 +219,30 @@
     {
       "id": "rtltcp",
       "srcs": ["components/apps/tui/screens/ext/scr_rtltcp.c",
-               "components/apps/tui/rtltcp/rtltcp_core.c",
+               "components/apps/tui/rtltcp/rtltcp_core.c", "components/apps/tui/rtltcp/rtltcp_watch.c",
                "components/apps/tui/rtltcp/rtltcp_server.c"],
       "screens": ["ls_scr_rtltcp"],
       "syms": ["ls_rtltcp_running", "rtltcp_console_command"]
     },
     {
+      "id": "routines",
+      "srcs": ["components/apps/tui/screens/ext/scr_routines.c",
+               "components/apps/tui/routines/rt_lang.c",
+               "components/apps/tui/routines/rt_engine.c",
+               "components/apps/tui/routines/rt_day.c",
+               "components/apps/tui/routines/rt_feed.c",
+               "components/apps/tui/routines/rt_svc.c",
+               "components/apps/tui/routines/rt_examples.c",
+               "components/apps/tui/routines/rt_board.c"],
+      "screens": ["ls_scr_routines"],
+      "init": "rt_svc_boot",
+      "syms": ["ls_routines_running", "routine_console_command"],
+      "resident": true
+    },
+    {
       "id": "tools",
       "srcs": ["components/apps/tui/screens/ext/scr_mixrf.c",
+               "components/apps/tui/screens/ext/scr_nfc.c",
                "components/apps/tui/screens/ext/scr_bootlog.c"],
       "screens": ["ls_scr_mixrf", "ls_scr_bootlog"]
     },
@@ -221,14 +262,17 @@
       "id": "notes",
       "srcs": ["components/apps/tui/screens/ext/scr_notes.c",
                "components/apps/tui/screens/ext/scr_journal.c",
-               "components/apps/tui/screens/ext/scr_journal_desk.c"],
+               "components/apps/tui/screens/ext/scr_journal_desk.c",
+               "components/apps/tui/ls_textbuf.c",
+               "components/apps/tui/ls_keydock.c"],
       "screens": ["ls_scr_notes", "ls_scr_journal"],
       "syms": ["ls_scr_journal_rec_view"]
     },
     {
       "id": "freqs",
       "srcs": ["components/apps/tui/screens/ext/scr_freqs.c",
-               "components/apps/tui/screens/ext/scr_freqs_desk.c"],
+               "components/apps/tui/screens/ext/scr_freqs_desk.c",
+               "components/apps/tui/ls_freqs_learned.c"],
       "screens": ["ls_scr_freqs"]
     },
     {
@@ -240,8 +284,44 @@
     },
     {
       "id": "falls",
-      "srcs": ["components/apps/tui/screens/ext/scr_falls.c"],
+      "srcs": ["components/apps/tui/screens/ext/scr_falls.c",
+               "components/apps/tui/ls_skyview.c",
+               "components/apps/tui/ls_skyplot.c"],
       "screens": ["ls_scr_falls"]
+    },
+    {
+      "id": "gps",
+      "srcs": ["components/apps/tui/screens/ext/scr_gps.c",
+               "components/apps/tui/ls_fieldkit.c",
+               "components/apps/tui/ls_coords.c",
+               "components/apps/tui/ls_suntimes.c",
+               "components/apps/tui/ls_trip.c",
+               "components/apps/tui/ls_sun.c",
+               "components/apps/tui/ls_skyplot.c",
+               "app-sdk/lib/qrcodegen.c"],
+      "screens": ["ls_scr_gps"]
+    },
+    {
+      "_comment": "CHAT. Its line on HOME stays in the firmware (tui/ls_chat_tile.c). Linked after boot, so the first open does not wait.",
+      "id": "chat",
+      "srcs": ["components/apps/tui/screens/ext/scr_chat.c"],
+      "screens": ["ls_scr_chat"],
+      "preload": true
+    },
+    {
+      "id": "adsb",
+      "srcs": ["components/apps/tui/screens/main/scr_adsb.c",
+               "components/apps/tui/ls_follow.c"],
+      "screens": ["ls_scr_adsb"],
+      "preload": true
+    },
+    {
+      "_comment": "RADIOS and TERMINAL. Who holds a radio, and stopping them, stays in the firmware (tui/ls_radios_stop.c). DIAG, SETTINGS, WIRELESS and UPDATE stay too: they are what mends a board whose storage does not read.",
+      "id": "system",
+      "srcs": ["components/apps/tui/screens/ext/scr_radios.c",
+               "components/apps/tui/screens/ext/scr_terminal.c"],
+      "screens": ["ls_scr_radios", "ls_scr_terminal"],
+      "preload": true
     },
     {
       "id": "vdl2",

@@ -34,10 +34,13 @@ extern const ls_tui_screen_t ls_scr_meters;
 
 /* ls_shim_time_live: see below. */
 #include "esp_timer.h"
+#include "ls_vitals.h"
 
 #include "ls_tui.h"
 #include "ls_tui_idle.h"
 #include "ls_tui_touch.h"
+#include "ls_slide_ui.h"
+#include "ls_slide_big.h"
 #include "ls_tui_screen.h"
 #include "ls_gauge.h"
 #include "ls_gauge_soc.h"
@@ -103,6 +106,7 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "bridge/ls_bridge_run.h"
 #include <math.h>
 #include "ls_notes.h"
+#include "lssim_exp_air.h"
 #include "ls_experiments.h"
 #include "apps/adsb/adsb_state.h"
 #include "apps/adsb/uat_stream.h"
@@ -129,6 +133,30 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 
 static int NATIVE_W = 568, NATIVE_H = 1232, CORNER_R = 72;
 static bool s_tft;
+/* --tab5: M5Stack Tab5 720x1280, landscape; -p for portrait. */
+static bool s_tab5;
+/* --corep4x: M5Stack CoreP4X 480x480. */
+static bool s_corep4x;
+/* LSSIM_CLIPPED=1: every string that ran out of its box or off the grid. */
+void __real_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr);
+void __wrap_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("LSSIM_CLIPPED") != NULL;
+    if (on && str && y >= clip.y && y < clip.y + clip.h) {
+        int len = (int)strlen(str);
+        while (len && str[len - 1] == ' ') len--;
+        int cols, rows, cw, ch;
+        ls_tui_geometry(&cols, &rows, &cw, &ch);
+        const int end = clip.x + clip.w < cols ? clip.x + clip.w : cols, from = clip.x > 0 ? clip.x : 0;
+        if (len && x < end && (x + len > end || x < from))
+            fprintf(stderr, "clipped %d of %d at %d,%d: %s\n", x + len > end ? x + len - end : from - x, len, x, y, str);
+    }
+    __real_tui_put_str(sf, clip, x, y, str, attr);
+}
+
+static bool s_slide_held;      /* a finger rests half way: no more frames */
+static int s_slide_steps;      /* `=N: the next slide a frame starts is caught after N moves */
 static uint16_t g_fb[384 * 15 * 112 * 26];     /* the biggest LSSIM_GRID, 384x112; the T-Display is 568 x 1232 */
 
 bool ls_panel_fb(ls_panel_fb_t *out)
@@ -142,6 +170,15 @@ bool ls_panel_fb(ls_panel_fb_t *out)
 }
 void ls_panel_fb_present(void) { }
 void ls_panel_fb_present_rows(int y0, int y1) { (void)y0; (void)y1; }
+#if defined(LS_SWIPE_TRIAL)
+/* The board has two frames and scans the one it was last shown. */
+static uint16_t g_spare[568 * 1232];
+static const uint16_t *s_scan = g_fb;
+uint16_t *ls_panel_fb_spare(void) { return (size_t)NATIVE_W * NATIVE_H <= sizeof(g_spare) / 2 ? g_spare : NULL; }
+void ls_panel_fb_show(int which) { s_scan = which ? g_fb : g_spare; }
+#else
+#define s_scan g_fb
+#endif
 
 /* ------------------------------------------------------------ writing -- */
 
@@ -210,7 +247,7 @@ static int write_bmp(const char *path)
                    the reason the mask is here. */
                 r = 200; g = 0; b = 160;
             } else {
-                const uint16_t p = g_fb[(size_t)y * w + x];
+                const uint16_t p = s_scan[(size_t)y * w + x];
                 r = (uint8_t)(((p >> 11) & 0x1F) * 255 / 31);
                 g = (uint8_t)(((p >> 5) & 0x3F) * 255 / 63);
                 b = (uint8_t)((p & 0x1F) * 255 / 31);
@@ -297,6 +334,8 @@ extern const ls_tui_screen_t ls_scr_party;
 bool ls_party_running(void);
 extern const ls_tui_screen_t ls_scr_rtltcp;
 bool ls_rtltcp_running(void);
+extern const ls_tui_screen_t ls_scr_routines;
+bool ls_routines_running(void);
 extern const ls_tui_screen_t ls_scr_tv;
 bool ls_tv_running(void);
 #include "ls_freqs.h"
@@ -375,6 +414,8 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party },
     { "rtltcp", "RTL_TCP", "network SDR", LS_ICON_RTLTCP, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp },
+    { "routines", "ROUTINES", "when this, do that", LS_ICON_ROUTINES, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_routines, ls_routines_running, &ls_doc_routines },
     { "tv", "LAKE TV", "FLRC television", LS_ICON_TV, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_tv, ls_tv_running, &ls_doc_tv },
     { "meters", "METERS", "utility meters", LS_ICON_METER, TUI_YELLOW,
@@ -1450,8 +1491,25 @@ static void perf_frame(int64_t draw_us, int64_t present_us)
     fwrite(&iser, 4, 1, s_perf_file);
     fwrite(sf->front, sizeof(tui_cell), n, s_perf_file);
 }
+/* LSSIM_HEAP: a start's record of what each step took, then the sampler. */
+static void lssim_heap_tick(void)
+{
+    static const char *const STEP[] = { "reset", "nvs", "display", "storage", "radio", "usb", "wireless", "ui" };
+    if (!ls_vitals_mark_count()) for (unsigned i = 0; i < sizeof(STEP) / sizeof(STEP[0]); i++) ls_vitals_mark(STEP[i]);
+    ls_vitals_tick(esp_timer_get_time());
+    /* LSSIM_PACK="percent,mA,left mAh,full mAh": a battery to draw. */
+    extern void ls_shim_gauge(const ls_gauge_t *g);
+    int pc, ma, left, full;
+    const char *pack = getenv("LSSIM_PACK");
+    if (pack && sscanf(pack, "%d,%d,%d,%d", &pc, &ma, &left, &full) == 4) {
+        const ls_gauge_t g = { .present = true, .millivolts = 3960, .milliamps = (int16_t)ma, .percent = (uint8_t)pc,
+                               .remaining_mah = (uint16_t)left, .full_mah = (uint16_t)full, .charging = ma > 0, .plugged = ma > 0 };
+        ls_shim_gauge(&g);
+    }
+}
 static void frame(int n)
 {
+    if (s_slide_held) return;
     tui_surface *sf = ls_tui_surface();
     static bool perf_asked;
     if (!perf_asked) {
@@ -1462,6 +1520,7 @@ static void frame(int n)
     }
     if (s_perf_on) {
         for (int i = 0; i < n; i++) {
+        if (getenv("LSSIM_HEAP")) lssim_heap_tick();
             if (s_step_us) ls_shim_time_advance(s_step_us);
             lssim_cartocore_pump();
             lssim_tick_state();
@@ -1484,6 +1543,7 @@ static void frame(int n)
     }
     for (int i = 0; i < n; i++) {
         if (s_step_us) ls_shim_time_advance(s_step_us);
+        if (getenv("LSSIM_HEAP")) lssim_heap_tick();
         lssim_cartocore_pump();
         lssim_tick_state();
         label_track_tick();
@@ -1491,12 +1551,17 @@ static void frame(int n)
         for (int k = 0; k < 4; k++) ls_notes_io_step();
         /* The experiments worker, which on the board is its own task. */
         ls_exp_service();
+        air_skip();
+        { void lssim_rfs_tick(void); lssim_rfs_tick(); }
         ls_lap_poll();
         ls_input_drain();
         tui_frame_begin(sf);
         if (ls_desk_enabled()) ls_desk_draw(sf);
         else ls_tui_router_draw(sf);
-        ls_tui_present();capture_frame();
+        ls_tui_present();
+        ls_slide_tick();
+        while (ls_slide_step()) if (s_slide_steps && !--s_slide_steps) { s_slide_held = true; break; }
+        capture_frame();
     }
 }
 
@@ -1740,6 +1805,8 @@ static void usage(void)
     printf("  -l        clockwise landscape (default portrait)\n");
     printf("  --ccw     counter-clockwise landscape\n");
     printf("  --tft     HI8561 panel with camera hole\n");
+    printf("  --tab5    M5Stack Tab5 720x1280, landscape (add -p for portrait)\n");
+    printf("  --corep4x M5Stack CoreP4X 480x480 with slide controls (-x `t `b `l `r `t120 `pX:Y `-)\n");
     printf("  -t NAME   theme by name\n");
     printf("  -D        Daylight: black on white over the theme\n");
     printf("  --ev HEX one term ev batch (24-byte records), delivered before -k\n");
@@ -1775,6 +1842,7 @@ static void usage(void)
     printf("  LSSIM_HF=usb|lsb|am|sam|cw seeds shortwave in FM (AM mode on the HF chain)\n");
     printf("  LSSIM_UAT_IQ=FILE.cu8 decodes recorded/synthetic 978 IQ before rendering\n");
     printf("  LSSIM_RS41=1 seeds EXPERIMENTS and MAP with sonde flight tracks\n");
+    printf("  LSSIM_AIR=<seconds> gives the experiments made-up signals to decode, and runs that long before the shot\n");
     printf("  LSSIM_AIS=1 seeds FM and MAP with receive-only vessels\n");
     printf("  LSSIM_APRS=1 seeds FM and MAP with stations, weather and messages\n");
 }
@@ -2042,6 +2110,14 @@ static int font_atlas(const char *out)
     return 0;
 }
 
+#if defined(LS_SWIPE_TRIAL)
+/* What the board's `slide` says of a menu on its way out. */
+static void say_stray(void)
+{
+    if (ls_big_looked) printf("stray %lu of %lu\n", (unsigned long)ls_big_stray, (unsigned long)ls_big_looked);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { usage(); return 1; }
@@ -2061,6 +2137,7 @@ int main(int argc, char **argv)
     const char *replay_path = NULL;
     bool landscape = false;
     bool clockwise = true;
+    bool portrait_forced = false;
     bool dump = false;
     bool term = false;
     bool feed = false;
@@ -2087,6 +2164,9 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-l")) landscape = true;
         else if (!strcmp(argv[i], "--ccw")) { landscape = true; clockwise = false; }
         else if (!strcmp(argv[i], "--tft")) s_tft = true;
+        else if (!strcmp(argv[i], "--tab5")) { s_tab5 = true; landscape = true; }
+        else if (!strcmp(argv[i], "--corep4x")) s_corep4x = true;
+        else if (!strcmp(argv[i], "-p")) portrait_forced = true;
         else if (!strcmp(argv[i], "-d")) dump = true;
         else if (!strcmp(argv[i], "--term")) term = true;
         else if (!strcmp(argv[i], "--feed")) feed = true;
@@ -2141,6 +2221,17 @@ int main(int argc, char **argv)
         NATIVE_H = 1560;
         CORNER_R = 0;
     }
+    if (s_corep4x) {
+        NATIVE_W = NATIVE_H = 480;
+        CORNER_R = 40;            /* the firmware's default */
+        landscape = false;
+    }
+    if (s_tab5) {
+        NATIVE_W = 720;
+        NATIVE_H = 1280;
+        CORNER_R = 0;
+        if (portrait_forced) landscape = false;
+    }
     /* LSSIM_GRID=160x45: a grid like a Nano's terminal panel ('panel term',
        40-384 x 12-112), for a desktop window. */
     const char *grid = getenv("LSSIM_GRID");
@@ -2158,6 +2249,11 @@ int main(int argc, char **argv)
         printf("lssim: ls_tui_begin failed\n");
         return 1;
     }
+#if defined(LS_SWIPE_TRIAL)
+    if (!getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
+    atexit(say_stray);
+#endif
+    if (s_corep4x && !getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
     {
         tui_rect hole;
         if (ls_tui_cutout(&hole))
@@ -2181,9 +2277,10 @@ int main(int argc, char **argv)
     lssim_seed_state();
     { void lssim_rfs_seed(void); lssim_rfs_seed(); }
     /* WARDRIVE: five minutes of a drive before the first frame (LSSIM_WD=idle: none). */
-    if (!strcmp(want, "wardrive")) { void lssim_wardrive_seed(void); lssim_wardrive_seed(); }
+    if (!strcmp(want, "wardrive") || (getenv("LSSIM_WD") && getenv("LSSIM_DESK_OPEN"))) { void lssim_wardrive_seed(void); lssim_wardrive_seed(); }
     /* PARTY: six minutes of a party with three others (LSSIM_PARTY=new|lobby: none). */
     if (!strcmp(want, "party")) { void lssim_party_seed(void); lssim_party_seed(); }
+    if (!strcmp(want, "routines")) { void lssim_routines_seed(const char *mode); lssim_routines_seed(getenv("LSSIM_ROUTINES")); }
     if (!strcmp(want, "rtltcp")) { void lssim_rtltcp_seed(const char *mode); lssim_rtltcp_seed(getenv("LSSIM_RTLTCP")); }
     /* LAKE TV: LSSIM_TV=live|rough|nosignal|off, LSSIM_TV_CH=n, LSSIM_TV_FRAME=a raw 576x320 RGB565 picture. */
     if (!strcmp(want, "tv")) { void lssim_tv_seed(const char *mode); lssim_tv_seed(getenv("LSSIM_TV")); }
@@ -2532,6 +2629,7 @@ int main(int argc, char **argv)
     if(getenv("LSSIM_INBOX")) seed_inbox();
     if(getenv("LSSIM_BRIDGE")) seed_bridge();
     if(getenv("LSSIM_MESH_TX")) ls_mesh_set_tx(true);
+    if(getenv("LSSIM_MESH_EMPTY")) ls_mesh_stop();       /* radio off, nobody heard */
     if(!strcmp(want,"map") && getenv("LSSIM_MAP_RECEIVED")) {
         ls_mesh_msg_t msg={.direct=true};ls_notice_t notice={0};
         snprintf(msg.peer,sizeof(msg.peer),"1234567890abcdef");
@@ -2781,6 +2879,65 @@ int main(int argc, char **argv)
                 e.kind = LS_IEV_PTR_UP; e.buttons = 0; desk_in(&e); frame(1);
                 continue;
             }
+            /* `t `b `l `r: a finger slides that edge's sheet out; with a
+               number it stops that many px in and stays. `-: shut it.
+               `p x:y a tap at that pixel, through the slide layer; `=N
+               before it: hold what it sets off after N moves. */
+            /* `dN presses the app's Nth deck key and says whether it answered. */
+            if (tok[0] == '`' && tok[1] == 'd') {
+                const ls_deck_key_t *k = ls_btn_deck_at(atoi(tok + 2));
+                if (!k) { printf("deck: no key\n"); continue; }
+                const ls_deck_key_t was = *k;
+                const uint32_t hits = ls_btn_deck_hits();
+                const bool took = ls_tui_router_deck(was.row);
+                const char *say = was.dim ? "dim" : ls_btn_deck_hits() == hits ? "NEVER LOOKED UP" : took ? "answered" : "NOT ANSWERED";
+                printf("deck: %s %s\n", was.label, say);
+                frame(1);
+                continue;
+            }
+            if (tok[0] == '`' && tok[1] && strchr("tblrp-=", tok[1])) {
+                if (!ls_slide_on()) { printf("lssim: slides need --corep4x\n"); return 1; }
+#if defined(LS_SWIPE_TRIAL)
+                int W, H;
+                (void)ls_tui_turned(&W, &H);
+#define FINGER(x, y) ls_slide_raw(&(x), &(y))
+#else
+                const int W = NATIVE_W, H = NATIVE_H;
+#define FINGER(x, y) ((void)0)
+#endif
+                if (tok[1] == '=') { s_slide_steps = atoi(tok + 2); continue; }
+                if (tok[1] == '-') { ls_slide_go(LS_SLIDE_NONE); while (ls_slide_step()) { } frame(1); continue; }
+                if (tok[1] == 'p') {
+                    int tx = 0, ty = 0;
+                    if (sscanf(tok + 2, "%d:%d", &tx, &ty) != 2) { printf("lssim: `p wants x:y\n"); return 1; }
+                    int vx = tx, vy = ty, up = 0;     /* `pX:Y^N: and N px up before it lifts */
+                    if (strchr(tok, '^')) up = atoi(strchr(tok, '^') + 1);
+                    FINGER(tx, ty);
+                    if (ls_slide_down(tx, ty, 1000)) {
+                        for (int k = 1; up && k <= 5; k++) { int mx = vx, my = vy - up * k / 5; FINGER(mx, my); (void)ls_slide_move(mx, my, 1000 + k * 10000); }
+                        (void)ls_slide_up(60000);
+                    }
+                    while (ls_slide_step()) { }
+                    frame(1);
+                    continue;
+                }
+                const int side = tok[1] == 't' ? LS_SLIDE_TOP : tok[1] == 'b' ? LS_SLIDE_BOTTOM : tok[1] == 'l' ? LS_SLIDE_LEFT : LS_SLIDE_RIGHT;
+                const int far = tok[2] ? atoi(tok + 2) : ls_slide_extent(side);
+                for (int k = 0; k <= 10; k++) {
+                    const int d = 2 + (far - 2) * k / 10;
+                    int x = side == LS_SLIDE_LEFT ? d : side == LS_SLIDE_RIGHT ? W - 1 - d : W / 2;
+                    int y = side == LS_SLIDE_TOP ? d : side == LS_SLIDE_BOTTOM ? H - 1 - d : H / 2;
+                    FINGER(x, y);
+                    if (k) (void)ls_slide_move(x, y, 1000 + k * 10000);
+                    else if (!ls_slide_down(x, y, 1000)) { printf("lssim: the slide layer did not take %d,%d\n", x, y); return 1; }
+                    while (ls_slide_more()) { }           /* the UI task's, between a finger's moves */
+                }
+                if (tok[2] && !strchr(tok, '^')) { s_slide_held = true; continue; }      /* `l30^ lets go there */
+                (void)ls_slide_up(tok[2] ? 600000 : 120000);      /* stood still first: no flick */
+                while (ls_slide_step()) { }
+                frame(1);
+                continue;
+            }
             /* S c:r>c:r: a finger on an app screen goes down, moves in four
                frames and lifts (a trailing ? keeps it down). */
             if (tok[0] == 'S' && tok[1] >= '0' && tok[1] <= '9') {
@@ -2811,11 +2968,16 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (got < 4) { printf("lssim: a drag wants D c:r>c:r\n"); return 1; }
+                /* grid pixels too, as the page sends them: a map follows the finger by its pixels */
+                int dcw = 10, dch = 17;
+                ls_tui_geometry(NULL, NULL, &dcw, &dch);
+                e.px = (int16_t)(a * dcw + dcw / 2); e.py = (int16_t)(b * dch + dch / 2);
                 e.kind = LS_IEV_PTR_DOWN; e.button = LS_IBTN_LEFT; e.buttons = 1;
                 desk_in(&e); frame(1);
                 for (int k = 1; k <= 4; k++) {
                     e.kind = LS_IEV_PTR_MOVE;
                     e.col = (int16_t)(a + (c - a) * k / 4); e.row = (int16_t)(b + (d - b) * k / 4);
+                    e.px = (int16_t)(e.col * dcw + dcw / 2); e.py = (int16_t)(e.row * dch + dch / 2);
                     desk_in(&e); frame(1);
                 }
                 if (tok[strlen(tok) - 1] != '?') { e.kind = LS_IEV_PTR_UP; e.buttons = 0; desk_in(&e); frame(1); }
@@ -2874,10 +3036,14 @@ int main(int argc, char **argv)
     if (splash) {
         int cols, rows;
         ls_tui_geometry(&cols, &rows, NULL, NULL);
-        /* LSSIM_SPLASH_FRAME=N draws frame N of 93, the board's count;
+        /* LSSIM_SPLASH_MS is how long the globe has been turning.
+           LSSIM_SPLASH_FRAME=N draws frame N of 93, the board's count;
            LSSIM_SPLASH_CAPTION is the version line under it. */
         const char *at = getenv("LSSIM_SPLASH_FRAME"), *caption = getenv("LSSIM_SPLASH_CAPTION");
-        ls_splash_set_caption(caption ? caption : "2.18.0-g0000000");
+        const char *ms = getenv("LSSIM_SPLASH_MS"), *said = getenv("LSSIM_SPLASH_STATUS");
+        if (ms) ls_shim_time_advance((int64_t)atoi(ms) * 1000);
+        ls_splash_set_status(said);
+        ls_splash_set_caption(caption ? caption : "3.6.1-g0000000");
         ls_splash_draw(ls_tui_surface(), cols, rows, at ? atoi(at) : 93, 93);
         ls_tui_present();capture_frame();
     }
@@ -2963,6 +3129,7 @@ int main(int argc, char **argv)
 
     int cols, rows;
     ls_tui_geometry(&cols, &rows, NULL, NULL);
+    if (s_corep4x) printf("on: %s\n", ls_tui_screen_name(ls_tui_screen_current()));
     printf("lssim: %s %s %dx%d cells -> %s\n", want,
            landscape ? "landscape" : "portrait", cols, rows, out);
     return 0;

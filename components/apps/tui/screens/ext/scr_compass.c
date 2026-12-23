@@ -348,9 +348,9 @@ __attribute__((noinline)) static void info_lines(tui_surface *sf, tui_rect a, in
     snprintf(line, sizeof(line), "FIELD %s", ls_compass_quality_name(s_r.quality)); LINE(quality_ink);
     if (s_r.quality == LS_COMPASS_DISTURBED) {
         LS_SNPUTS(t_scr_compass_magnet_or_metal_nearby, line, sizeof(line), "magnet or metal nearby,"); LINE(quality_ink);
-        snprintf(line, sizeof(line), "or recalibrate (K)"); LINE(quality_ink);
+        snprintf(line, sizeof(line), "%s", LS_KEYS("or recalibrate (K)", "or tap MAG CAL")); LINE(quality_ink);
     } else if (s_r.quality == LS_COMPASS_UNCALIBRATED) {
-        LS_SNPUTS(t_scr_compass_k_recalibrate_before_navigating, line, sizeof(line), "K RECALIBRATE before navigating"); LINE(quality_ink);
+        if (ls_tui_keys_shown()) LS_SNPUTS(t_scr_compass_k_recalibrate_before_navigating, line, sizeof(line), "K RECALIBRATE before navigating"); else snprintf(line, sizeof(line), "MAG CAL before navigating"); LINE(quality_ink);
     }
     snprintf(line, sizeof(line), "%s NORTH  %s%s", true_mode() ? "TRUE" : "MAGNETIC",
              !s_r.valid ? "waiting for a heading" : s_r.back_axis ? "sighting the back" : "board top",
@@ -1240,7 +1240,7 @@ __attribute__((noinline)) static void draw_log(tui_surface *sf, tui_rect side)
                       to_dial(p->heading), ref(), track_tag(p->track));
         ls_safe_line(sf, side, y++, line, LS_ATTR_DIM);
     } else {
-        ls_safe_line(sf, side, y++, "Tap a row: its heading shows on the dial", LS_ATTR_DIM);
+        if (!ls_tui_compact()) ls_safe_line(sf, side, y++, "Tap a row: its heading shows on the dial", LS_ATTR_DIM);
         y++;
     }
     ls_safe_line(sf, side, y++, "1x one read  CLIP overloaded  FAST turned fast", LS_ATTR_DIM);
@@ -1401,7 +1401,7 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
         ls_safe_line(sf, side, y++, line, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     }
     if (!s_r.calibrated)
-        ls_safe_line(sf, side, y++, "Calibrate first (K): bent heading, bent bearing", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        ls_safe_line(sf, side, y++, ls_fit(side.w - 4, LS_KEYS("Calibrate first (K): bent heading, bent bearing", "Calibrate first: bent heading, bent bearing"), "Calibrate first or the bearing is off"), ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
 }
 
 __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
@@ -1423,7 +1423,7 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
     int y = side.y + 1;
     if (!set) {
         ls_safe_line(sf, side, y++, "No target. SET picks a note with a place,", LS_ATTR_DIM);
-        ls_safe_line(sf, side, y++, "a mesh node, the map centre, home or a fix.", LS_ATTR_DIM);
+        ls_safe_line(sf, side, y++, ls_fit(side.w - 4, "a mesh node, the map centre, home or a fix.", "a mesh node, map centre, home or a fix."), LS_ATTR_DIM);
         return;
     }
     ls_safe_line(sf, side, y++, name, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
@@ -2315,7 +2315,7 @@ static bool key(ls_tk_t k, char ch)
     if ((ch == 'x' || ch == 'X') && s_radios_key.w && ls_radios_open) { ls_radios_open(); return true; }
     if ((ch == 'p' || ch == 'P') && s_gps_key.w) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (s_page == P_FIND && s_logmode && (k == LS_TK_UP || k == LS_TK_DOWN)) {
         const int total = ls_df_log_count(&s_log);

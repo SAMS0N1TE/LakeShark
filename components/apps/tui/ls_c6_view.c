@@ -412,8 +412,8 @@ void ls_c6_view_draw(tui_surface *sf, tui_rect a)
         y=paragraph(sf,detail,y,s_path,TUI_WHITE);
     }
     if (!off && y+2 < detail.y+detail.h)
-        paragraph(sf,detail,y+1,s_confirm ? "Tap CONFIRM [Y] to start / CANCEL [ESC] to keep current firmware." :
-                  "Tap UPDATE [I] to review / CHECK SD [R] to refresh / OPTIONS [O].",TUI_CYAN);
+        paragraph(sf,detail,y+1,s_confirm ? LS_KEYS("Tap CONFIRM [Y] to start / CANCEL [ESC] to keep current firmware.", "Tap CONFIRM to start / CANCEL to keep current firmware.") :
+                  LS_KEYS("Tap UPDATE [I] to review / CHECK SD [R] to refresh / OPTIONS [O].", "Tap UPDATE to review / CHECK SD to refresh."),TUI_CYAN);
 }
 static bool s_back;
 bool ls_c6_view_wants_back(void) { const bool b = s_back; s_back = false; return b; }

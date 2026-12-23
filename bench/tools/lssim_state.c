@@ -36,6 +36,7 @@ void settings_set_autodim_timeout(int v) { s_dimt = v; }
 int  display_ctl_get_user(void) { return s_bright; }
 void display_ctl_set_user(int v) { s_bright = v; }
 void display_ctl_preview_user(int v) { s_bright = v; }
+void display_ctl_set_off(bool off) { (void)off; }
 bool display_ctl_autodim_enabled(void) { return s_autodim; }
 void display_ctl_set_autodim(bool v) { s_autodim = v; }
 int  display_ctl_autodim_timeout(void) { return s_dimt; }
@@ -331,9 +332,10 @@ void lakeshark_fm_scan_restart(void) { }
    screen's TRACK control renders from these, and a fixture that claimed to
    be recording would mean the not-recording layout was the one nobody could
    look at. */
-bool ls_track_rec_running(void) { return false; }
+bool lssim_gps_recording(void);
+bool ls_track_rec_running(void) { return lssim_gps_recording(); }   /* LSSIM_GPS_REC */
 esp_err_t ls_track_rec_error(void) { return ESP_OK; }
-int  ls_track_points(void) { return 0; }
+int  ls_track_points(void) { return lssim_gps_recording() ? 214 : 0; }
 esp_err_t ls_track_rec_start(void) { return -1; }
 void ls_track_rec_stop(void) { }
 int  lakeshark_fm_get_mode(void) { return (int)FM.mode; }
@@ -435,8 +437,12 @@ static ls_gps_state_t s_gps = {
     },
 };
 
+bool lssim_gps_walk(ls_gps_state_t *out);
+bool lssim_gps_recording(void);
 void ls_gps_get(ls_gps_state_t *out) {
     if(!out) return;
+    /* LSSIM_GPS_WALK: sentences through the real parser instead (lssim_gps.c). */
+    if(lssim_gps_walk(out)) return;
     *out=s_gps;
     if(getenv("LSSIM_SWEEP_NO_GPS")) out->fix=false;
     /* LSSIM_GPS_AT=lat,lon: stand somewhere else, for what is near. */
@@ -489,6 +495,7 @@ bool ls_board_hw_antenna_mmcx_tx(void) { return s_stub_mmcx_tx; }
 bool ls_board_hw_antenna_is_external(void) { return s_ant_ext_hw; }
 static int s_ant_types[2]; static bool s_ant_auto_stub;
 void ls_board_hw_antenna_set_types(int i, int e, bool a) { s_ant_types[0] = i; s_ant_types[1] = e; s_ant_auto_stub = a; }
+uint32_t ls_board_hw_antenna_hz(void) { return 910525000u; }
 int  ls_board_hw_antenna_type(int port) { return s_ant_types[port ? 1 : 0]; }
 bool ls_board_hw_antenna_auto(void) { return s_ant_auto_stub; }
 int  ls_board_hw_antenna_pick(uint32_t hz) { (void)hz; return -1; }
@@ -781,6 +788,7 @@ const p25_program_t *p25_program_session(void) { return 0; }
 bool p25_program_step_control_now(int delta) { (void)delta; return false; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 /* perf.c publishes a heartbeat onto the event bus, which is a task and a
    queue and nothing a still image needs. */

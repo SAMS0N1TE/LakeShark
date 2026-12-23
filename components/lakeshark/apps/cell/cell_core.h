@@ -29,6 +29,8 @@ bool cell_hz_to_earfcn(unsigned band, uint32_t hz, unsigned *earfcn);
 void cell_band_earfcns(unsigned band, unsigned *first, unsigned *last);
 /* First row holding hz, or -1. */
 int cell_band_for_hz(uint32_t hz);
+/* The row of a band by its number where it holds hz, or -1. */
+int cell_band_row(unsigned band, uint32_t hz);
 /* The rows whose downlink holds hz, one per band number: `selected` first
  * when it holds hz, then the table's order. -1 selects nothing. Returns how
  * many went into out. Bands overlap across regions (758-768 is B14 in the US
@@ -39,6 +41,16 @@ unsigned cell_bands_at(uint32_t hz, int selected, unsigned *out, unsigned max);
  * Without the EARFCN off the raster ("B2/B25"). False, and "" in out,
  * outside every band. */
 bool cell_band_label(uint32_t hz, int selected, char *out, size_t n);
+
+/* What a downlink at hz can be: bit 0 FDD, bit 1 TDD (TS 36.101 bands 34, 38
+ * to 41 and 53, inside the HackRF's range here). Both where they overlap. */
+unsigned cell_duplex(uint32_t hz);
+
+/* The channel centres US networks commonly use in a band row, added to the n
+ * already in out without repeats; returns the new count. A cell reads well
+ * below the level that lifts a carrier out of the occupancy pass, so these
+ * are tried whether that pass shows them or not. */
+unsigned cell_plan_points(unsigned band, uint32_t *out, unsigned n, unsigned max);
 
 /* HIGH RATE presets: downlink carrier centres for the HackRF, which AUTO
  * steps through. US ones first, then Argentina's B28 carriers. */
@@ -103,11 +115,12 @@ bool cell_ppm_add(cell_ppm_t *p, uint32_t carrier_hz, int pci, int cfo_hz, float
  * it, spread is their range. False with no observation. */
 bool cell_ppm_estimate(const cell_ppm_t *p, cell_ppm_est_t *out);
 /* PSS search window (centre and half width, Hz) for a carrier: the whole
- * +-40 kHz while the clock is unknown, +-5 kHz around the expected offset once
- * known. est_ppm is the dongle's error, applied_ppm what the tuner already
+ * +-40 kHz while no cell has shown the clock, +-5 kHz around the expected
+ * offset after one, and that offset alone (span 0) once `agree` cells say the
+ * same. est_ppm is the dongle's error, applied_ppm what the tuner already
  * corrects. */
 #define CELL_CFO_STEP 5000
-void cell_cfo_window(bool known, float est_ppm, float applied_ppm, uint32_t carrier_hz,
+void cell_cfo_window(unsigned agree, float est_ppm, float applied_ppm, uint32_t carrier_hz,
                      int *centre, int *span);
 
 /* Occupancy gating. A plateau is a run of 25 kHz bins held above the noise

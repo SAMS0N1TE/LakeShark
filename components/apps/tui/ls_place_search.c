@@ -128,7 +128,7 @@ void ls_place_search_draw(tui_surface *sf,tui_rect a) {
 #define LINE(s,at) ls_safe_line(sf,body,y++,(s),(at))
     if(page==0) {
         snprintf(text,sizeof(text),"> %s%s",query,view.busy?"  ...":"");LINE(text,ink);
-        LINE(strlen(query)<2?"Type at least 2 letters. F1 opens keyboard.":notice[0]?notice:view.message,LS_ATTR_DIM);y++;
+        LINE(strlen(query)<2?LS_KEYS("Type at least 2 letters. F1 opens keyboard.", "Type at least 2 letters. Tap KEYBOARD."):notice[0]?notice:view.message,LS_ATTR_DIM);y++;
         rows=tui_rect_make(body.x,y,body.w,(int)visible*3);
         for(unsigned i=first_row;i<view.count && i<first_row+visible && y+2<body.y+body.h;i++) {
             snprintf(text,sizeof(text),"%c %s",i==selected?'>':' ',view.hits[i].name);LINE(text,ink);

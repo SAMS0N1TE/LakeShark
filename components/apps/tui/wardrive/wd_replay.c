@@ -110,6 +110,19 @@ int wd_replay_csv_fields(char *line, char *field[], int max)
     return n;
 }
 
+int wd_replay_csv_shift(int n) { return n >= WD_CSV_FIELDS ? 1 : n >= 11 ? 0 : -1; }
+
+bool wd_replay_cell_addr(const char *s, uint8_t a[6])
+{
+    unsigned e, pci;
+    s = strstr(s, "LTE ");
+    if (!s || sscanf(s, "LTE %u PCI %u", &e, &pci) != 2 || pci > 503) return false;
+    a[0] = 0;
+    a[1] = (uint8_t)(e >> 16); a[2] = (uint8_t)(e >> 8); a[3] = (uint8_t)e;
+    a[4] = (uint8_t)(pci >> 8); a[5] = (uint8_t)pci;
+    return true;
+}
+
 unsigned wd_replay_auth(const char *c)
 {
     for (unsigned a = 0; a < WD_AUTH_UNKNOWN; a++)
@@ -226,6 +239,10 @@ static bool gpx_line(const char *line)
     snprintf(e->name, sizeof(e->name), "%.32s", nm);
     const char *db = strstr(desc, "strongest ");
     e->rssi = (int8_t)(db ? atoi(db + 10) : -90);
+    if (e->kind == WD_CELL && (wd_replay_cell_addr(desc, e->addr) || wd_replay_cell_addr(nm, e->addr))) {
+        n_marks++;
+        return true;
+    }
     /* No address in the file: one made from the name and the place. */
     uint32_t h = 2166136261u;
     for (const char *c = nm; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
@@ -236,14 +253,16 @@ static bool gpx_line(const char *line)
     return true;
 }
 
-/* WiGLE rows. FirstSeen is when the network was first heard, also on the
+/* WiGLE rows, 1.4 or 1.6. A cell's row has no MAC and is passed over: the
+   cell is a waypoint in the GPX. FirstSeen is when the network was first heard, also on the
    rows written again later (stronger, or 50 m on): a later row takes the
    time of the track point nearest where it was written, going forward. */
 static bool csv_line(char *line)
 {
     if (!strncmp(line, "WigleWifi", 9) || !strncmp(line, "MAC,", 4)) return true;
-    char *fl[12];
-    if (wd_replay_csv_fields(line, fl, 12) < 11) return true;
+    char *fl[WD_CSV_FIELDS];
+    const int sh = wd_replay_csv_shift(wd_replay_csv_fields(line, fl, WD_CSV_FIELDS));
+    if (sh < 0) return true;
     uint8_t a[6];
     const long first = wd_replay_utc(fl[3]);
     if (!mac(fl[0], a) || first < 0) return true;
@@ -253,13 +272,13 @@ static bool csv_line(char *line)
     e->type = EV_SEEN;
     memcpy(e->addr, a, 6);
     snprintf(e->name, sizeof(e->name), "%.32s", fl[1]);
-    e->kind = !strncmp(fl[10], "BLE", 3) ? WD_BLE : WD_WIFI;
+    e->kind = !strncmp(fl[sh ? 13 : 10], "BLE", 3) ? WD_BLE : WD_WIFI;
     e->auth = (uint8_t)(e->kind == WD_WIFI ? wd_replay_auth(fl[2]) : WD_AUTH_UNKNOWN);
     e->channel = (uint8_t)atoi(fl[4]);
-    e->rssi = (int8_t)atoi(fl[5]);
-    e->lat = dec(fl[6]);
-    e->lon = dec(fl[7]);
-    e->alt = fl[8][0] ? strtof(fl[8], NULL) : NAN;
+    e->rssi = (int8_t)atoi(fl[5 + sh]);
+    e->lat = dec(fl[6 + sh]);
+    e->lon = dec(fl[7 + sh]);
+    e->alt = fl[8 + sh][0] ? strtof(fl[8 + sh], NULL) : NAN;
     uint32_t t = (uint32_t)first;
     const int tn = run_hi[R_FIX];
     if (t < c_last && tn) {

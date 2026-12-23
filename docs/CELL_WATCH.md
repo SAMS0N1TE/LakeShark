@@ -179,9 +179,36 @@ decoded PC broadcast observations can include identity. Neither issues a
 "safe area" verdict when no anomalies are found.
 
 
+## One search, one book of cells (2026-12-22)
+
+Both receivers now run the same analysis (`cell_look.c`) on 80 ms captures
+and file what they find in one book (`cell_book.c`, `cell_store.c`): up to
+256 cells in PSRAM, saved to `/sdcard/cell/cells.txt`. A cell counts once
+something backs the first sight of it: a MIB, a SIB1 or a second capture.
+
+What changed in the analysis:
+
+- Every cell in a capture is found, not only the strongest sync. Two sectors
+  of one site send the same timing, and the older search kept the first PCI
+  that matched. At 751 MHz on the bench that was PCI 370 while the readable
+  cell was PCI 371: 1 of 54 windows gave a MIB. The same recordings now give
+  SIB1 in 54 of 54, from 2.8 counts rms up to 9 % clipped samples.
+- MIB and SIB1 soft bits are added over captures while the cell stays the
+  same, so a weak cell is read after a few looks.
+- HIGH RATE sets its own gain for each channel: up while the samples are
+  quiet, down as soon as any of them reach the rail.
+
+The search is `celliq auto <Hz|list|all|band <row>>` on the console in HIGH
+RATE. The RTL-SDR sees the middle 1.4 MHz of a cell only. SIB1 is spread over
+the whole channel, so the RTL-SDR path stops at the MIB and says so.
+
+WARDRIVE runs the RTL-SDR search as one of the SDR's jobs (`CELL_LTE_DRIVE`,
+one band a time) under the same receiver lease, and reads the book for its
+finds, whichever receiver made them.
+
 ## LTE physical-cell search on the P4
 
-Press LTE to scan one selected downlink band. The screen displays the actual
+SEARCH walks one band or all of them. The screen displays the actual
 frequency and completed/total frequency count. This is a finite pass; START is
 the separate repeating RF survey. STOP and HOME cancel the current task and
 release the RTL receiver. A completed pass does not mean the area is safe.
@@ -190,10 +217,10 @@ The LTE detector searches FDD, normal cyclic prefix, at 1.92 MS/s. It requires
 repeated PSS/SSS matches at the expected five-millisecond spacing and checks
 both half-frame sequences. It reports physical cell identity (PCI), frequency,
 carrier offset and correlation quality. PCI is reused across networks and is
-not a globally unique network/cell identity. P4 does not decode PLMN/TAC/ECI.
+not a globally unique network/cell identity.
 TDD, extended CP, GSM and 5G NR are not supported by this search.
 
-The worker uses 30 ms captures, rejects incomplete or reported-loss captures,
+The worker uses 80 ms captures, rejects incomplete or reported-loss captures,
 and stops the USB stream between frequencies. Detections are journaled at
 `/sdcard/cell/lte.jsonl`, rotating at 1 MB to `lte.previous.jsonl`.
 
@@ -257,8 +284,11 @@ measured on a synchronised cell is the dongle's own crystal. Each cell gives
 `ppm = applied - 1e6 * cfo / carrier` (positive: the dongle runs fast), one
 observation per carrier and PCI. The median over them is shown as
 `DONGLE +9.6 ppm / 3 cells / +-0.4`. Until a cell is heard the PSS search
-covers +-40 kHz (17 templates per root); afterwards it covers +-5 kHz around
-the expected offset (3 templates). When two observations agree within
+covers +-40 kHz (17 templates per root) where the scan showed a carrier and
++-5 kHz elsewhere; with one cell heard it covers +-5 kHz around the expected
+offset, and with two that agree only that offset. On the P4 an empty channel
+takes 0.74 s at +-5 kHz and 0.28 to 0.30 s at one offset (2.17 s before the
+shared transform and sums), a channel with a cell 0.45 to 1.4 s with its MIB. When two observations agree within
 2.5 ppm the tuner correction is set to the rounded median through the radio
 endpoint (`rtlsdr_set_freq_correction`), for every app, until the dongle is
 replugged. The first capture after a correction searches the whole range and
@@ -269,16 +299,15 @@ dongle is therefore checked by the receiver itself, not assumed.
 ### Cells, power and MIB on the RTL path
 
 Several cells on one carrier (sectors with different N_ID(2) or timing) are
-all reported, and up to 32 rows are kept (the screen lists the strongest that
-fit; tap the list, press N or use OPTIONS > ALL CELLS for every row). Each row
+all reported and go into the book of cells. Each
 has an RSRP-like level: the mean power of the port 0 reference signals in the
 central six resource blocks, dB relative to a full-scale complex tone per
 resource element, at the survey's RTL gain (29.7 dB unless OPTIONS > RTL GAIN
 says otherwise). It compares cells heard with one antenna at one gain; it is
 not dBm. When the PSS/SSS search finds cells, the search
 captures 80 ms once per carrier and runs the existing PBCH decoder on each
-(MIB: bandwidth, antenna ports, SFN) with no HackRF restart. OPTIONS > LTE MIB
-turns this off. The journal gains `earfcn`, `rsrp_dbfs` and `ppm` on
+(MIB: bandwidth, antenna ports, SFN) with no HackRF restart.
+The journal gains `earfcn`, `rsrp_dbfs` and `ppm` on
 `LTE_SYNC` lines, and `LTE_MIB` lines.
 
 A public recorded signal was independently decoded by LTE-Cell-Scanner's C++
@@ -585,8 +614,9 @@ Host validation passed 171 test programs and 62 C++ header checks. Numerical
 vectors additionally exercise 1/2/4 antenna ports, frame-number rollover and
 nonzero MIB extension bits. Tests reject noise, DC, wrong-cell observations,
 a lone CRC, replayed unchanged frame numbers, damaged codewords and cancellation.
-SIB1/network identity and a validated passive CSS classifier remain work
-to do on the P4; wider-channel reception still needs its own validation.
+HIGH RATE also reads SIB1, the message in which a cell names its operators,
+tracking area and cell identity; the `lte.sib1` record is saved next to
+`lte.mib`. A validated passive CSS classifier remains work to do on the P4.
 
 ## Antennas for this setup
 

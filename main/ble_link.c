@@ -1,9 +1,11 @@
 #include "display_ctl.h"
+#include "ls_board_hw.h"
 #include "tui/ls_lap_capture.h"
 #include "tui/ls_sweep_app.h"
 #include "tui/ls_rid.h"
 #include "tui/ls_ble_heard.h"
 #include "tui/ls_ble_ad.h"
+#include "tui/ls_rt_hook.h"
 #include "ble_link.h"
 #include "tui/ls_lap_net_audio.h"
 #include "ble_hid.h"
@@ -138,6 +140,7 @@ static void heard_advert(const ble_link_advert_t *a, void *ctx)
     ls_ble_heard_note(a->addr, (const char *)name, name_len, a->rssi, a->seen_us);
     ls_ble_heard_note_ad(a->addr, a->data, a->len);
     ls_ble_heard_note_type(a->addr, a->addr_type);
+    if (ls_rt_hook.advert) ls_rt_hook.advert(a->addr, a->addr_type, a->rssi, a->data, a->len, a->seen_us);
 }
 
 static void advert_task(void *arg)
@@ -1794,6 +1797,7 @@ bool ble_link_is_connected(void)
 
 static esp_err_t start_mode(bool passive, unsigned observer)
 {
+    if (!ls_board_hw_c6_fitted()) return ESP_ERR_NOT_SUPPORTED;
     portENTER_CRITICAL(&s_start_mux);
     bool busy = __atomic_load_n(&s_c6_inhibit, __ATOMIC_ACQUIRE) ||
                 s_starting || (observer != 6 && s_sdk_peripheral) ||

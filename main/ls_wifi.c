@@ -1,4 +1,5 @@
 #include "ls_wifi.h"
+#include "ls_board_hw.h"
 #include "rec_state.h"   /* rec_dir() */
 #include "rec_watch.h"
 #include "ls_wifi_sta_core.h"
@@ -22,6 +23,7 @@
 #include "nvs_flash.h"
 #include "ls_nvs_safe.h"
 #include "ls_wifi_ap_pass.h"
+#include "tui/ls_rt_hook.h"
 #include "tui/ls_value.h"
 #include "tui/ls_action.h"
 #include "esp_random.h"
@@ -695,6 +697,7 @@ static esp_err_t ensure_stack(void)
 #elif !defined(CONFIG_LS_C6_LINK)
     return ESP_ERR_NOT_SUPPORTED;
 #endif
+    if (!ls_board_hw_c6_fitted()) return ESP_ERR_NOT_SUPPORTED;
     if (s_stack_up) return ESP_OK;
 
     esp_err_t e = esp_netif_init();
@@ -1220,6 +1223,10 @@ static int sta_scan_locked(ls_wifi_scan_ap_t *out, int cap)
     }
 
     wifi_scan_config_t sc = {0};
+    if (ls_rt_hook.quiet_scan) {        /* a routine asked: listen, send nothing */
+        sc.scan_type = WIFI_SCAN_TYPE_PASSIVE;
+        sc.scan_time.passive = 120;
+    }
     esp_err_t e = esp_wifi_scan_start(&sc, /* block=*/true);
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(e));

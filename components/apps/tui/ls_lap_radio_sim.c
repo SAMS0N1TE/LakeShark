@@ -3,7 +3,8 @@
  * "SIM": a noise floor, a steady carrier 60 kHz below the centre and a
  * carrier 20 kHz above it keyed in Morse ("CQ LAKESHARK", 15 words a
  * minute), so a spectrum shows something and a decoder has something to
- * decode. Each worker pass makes 40 ms of samples (one lssim frame). */
+ * decode. Each worker pass makes 40 ms of samples (one lssim frame). A
+ * recording takes its place when there is one (bench/shims/ls_lap_air.c). */
 #if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
 #include "ls_lap_radio.h"
 #include "ls_lap_burst.h"
@@ -50,6 +51,9 @@ static bool keyed(uint64_t ms) {
    (LAPSIM_RADIO=none, or the LAPSIM_SCRIPT step radio=none). */
 bool ls_lap_radio_sim_absent;
 bool ls_lap_radio_sim_hackrf;
+/* A recording instead: n pairs at a centre and rate; -1 none, 1 it began again.
+   With n 0: -2 when it has nothing more for this frame. */
+int (*ls_lap_radio_sim_air)(int16_t *out, uint64_t center, uint32_t rate, uint32_t n);
 int ls_lap_radio_sim_ook=-1; /* scriptable app-owned A5/payload OOK fixture */
 /* API 2.11: the plain SIM radio stands in for an LR2021 with a saved
    correction, a T-Display's warm reading (LAPSIM_SCRIPT lrfcorr=PPB[,WARM]). */
@@ -126,10 +130,21 @@ static int sim_poll(ls_lap_rx_actual_t *actual) {
     if (ls_lap_radio_sim_absent && sim.open) return LAP_RX_ENODEV;
     if (!sim.open || !sim.rate) return 0;
     uint32_t n = sim.rate / 25u;          /* 40 ms */
+    if (ls_lap_radio_sim_air && ls_lap_radio_sim_air(NULL, sim.center, sim.rate, 0) == -2) return 0;
     const float gain = sim.gain == LAP_GAIN_AUTO ? 1.0f : 0.25f + sim.gain / 400.0f;
     const float w1 = 6.2831853f * 20000.0f / (float)sim.rate, w2 = 6.2831853f * -60000.0f / (float)sim.rate;
     while (n) {
         const uint32_t k = n < 8192u ? n : 8192u;
+        const int heard = ls_lap_radio_sim_air ? ls_lap_radio_sim_air(sim.buf, sim.center, sim.rate, k) : -1;
+        if (heard >= 0) {
+            if (heard) ls_lap_rx_mark(0, 0, LAP_IQ_GAP);
+            if (sim.gain != LAP_GAIN_AUTO)
+                for (uint32_t i = 0; i < 2 * k; i++) sim.buf[i] = (int16_t)(sim.buf[i] * (gain < 1 ? gain : 1));
+            ls_lap_rx_push(sim.buf, k);
+            sim.sample += k;
+            n -= k;
+            continue;
+        }
         for (uint32_t i = 0; i < k; i++) {
             const uint64_t ms = (sim.sample + i) * 1000u / sim.rate;
             const float a = keyed(ms) ? 9000.0f : 0.0f;

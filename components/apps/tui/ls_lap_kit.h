@@ -21,6 +21,8 @@ void ls_lap_kit_begin(void);
    its callbacks again. */
 void ls_lap_kit_end(void);
 bool ls_lap_dialog_active(void);
+/* The board's question before an app's first server (lap_tcp_listen): an id for lap_dialog_poll, or an error. */
+int ls_lap_dialog_serve(int port);
 #if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
 bool ls_lap_dialog_answer(const char *text, int index, bool cancel);
 #endif

@@ -6,7 +6,7 @@ them, and the apps in `app-sdk/apps`.
 
 Host test results are from a run of `ebe6719c3`: 652 of 652
 registered host tests passed, and 13 of 13 SDK script tests.
-120 rows: 2 Planned, 5 Implemented, 51 Bench-verified, 40 Hardware-verified, 20 RF-verified, 2 Regression-tested.
+122 rows: 2 Planned, 5 Implemented, 53 Bench-verified, 40 Hardware-verified, 20 RF-verified, 2 Regression-tested.
 
 ## Levels
 
@@ -85,6 +85,7 @@ chip, NANO is the ESP32-P4-NANO.
 | [TILES offline map regions](docs/apps/TILES.md) | FIELD | Bench-verified | host | host: [test_tiles_open](bench/tests/test_tiles_open.c), [test_tiles_qol_ui](bench/tests/test_tiles_qol_ui.py) and 3 more |
 | [GPS fix, satellites and GPX track](docs/apps/GPS.md) | FIELD | RF-verified | TDP4 LR2021, TDP4 SX1262 | host: [test_gps_nmea](bench/tests/test_gps_nmea.c), [test_gps_qol_ui](bench/tests/test_gps_qol_ui.py) and 3 more; 71 checksum-valid NMEA sentences, 11 satellites in view, no fix indoors (bench note); fixes held on a 287 km drive (bench note); drive recording acceptance stays open |
 | [DIAG health, error log and crash reports](docs/apps/DIAG.md) | SYSTEM | Hardware-verified | TDP4 LR2021 | host: [test_diag_desk_ui](bench/tests/test_diag_desk_ui.py), [test_diag_qol_ui](bench/tests/test_diag_qol_ui.py) and 12 more; forced panic and watchdog hang were saved to the crash log (bench note); watchdog hangs leave no core dump; the SD remount fix has no board result |
+| [ROUTINES when-this-do-that rules](docs/apps/ROUTINES.md) | SYSTEM | Bench-verified | host | host: [test_rt_lang](bench/tests/test_rt_lang.c), [test_rt_engine](bench/tests/test_rt_engine.c), [test_rt_examples](bench/tests/test_rt_examples.c) and [test_rt_svc](bench/tests/test_rt_svc.c); not run on a board yet |
 | [TERMINAL on-board console](docs/apps/TERMINAL.md) | SYSTEM | Hardware-verified | TDP4 LR2021 | host: [test_terminal_qol_ui](bench/tests/test_terminal_qol_ui.py), [test_ls_term](bench/tests/test_ls_term.c) and 2 more; ran heap, TAB completion and crumb log (bench note) |
 | [UPDATE over Wi-Fi (signed)](docs/apps/UPDATE.md) | SYSTEM | Hardware-verified | TDP4 LR2021, TDP4 SX1262 | host: [test_update_qol_ui](bench/tests/test_update_qol_ui.py), [test_ls_ota_core](bench/tests/test_ls_ota_core.c) and 2 more; OTA gate passed on the SX1262 board, 3.3.0 to a dev build, 0 failed starts (bench note); OTA gate passed on both boards, 2.23.2 to 3.0.0 (bench note) |
 | [RTL_TCP network SDR (rtl_tcp server)](components/apps/tui/rtltcp/RTL_TCP.md) | SYSTEM | Hardware-verified | TDP4 LR2021 (LR2021 and RTL-SDR sources) | host: [test_rtltcp](bench/tests/test_rtltcp.c); LR2021 source over Wi-Fi at 250 kS/s: 502 kB/s for 30 s, worst second 461 kB, longest gap 119 ms, 0 dropped bytes; HackRF tone at 433.500 MHz found 27 Hz off at 53 dB over the floor (bench note); no third-party client was run and no real FM station was received on the RTL-SDR; above about 800 kB/s the board drops; tone continuity was not re-checked after the send batching |
@@ -132,6 +133,7 @@ chip, NANO is the ESP32-P4-NANO.
 | [MESHLANG translator languages](app-sdk/apps/meshlang/README.md) | SDK apps | Hardware-verified | TDP4 LR2021 | host: [test_pad_mesh_apps_qol_ui](bench/tests/test_pad_mesh_apps_qol_ui.py), [test_mt_xlate_lang](bench/tests/test_mt_xlate_lang.c); Italian pack downloaded on the board, 169 KB, hash checked (bench note) |
 | [MESHLING](app-sdk/apps/meshling/app.json) | SDK apps | Hardware-verified | TDP4 LR2021 | host: [test_pad_mesh_apps_qol_ui](bench/tests/test_pad_mesh_apps_qol_ui.py); opens on 2.23.2 (bench note) |
 | [MESHTASTIC node](app-sdk/apps/meshtastic/README.md) | SDK apps | RF-verified | TDP4 LR2021, TDP4 SX1262 | host: [test_mt_proto](bench/tests/test_mt_proto.c), [test_mt_scan](bench/tests/test_mt_scan.c) and 3 more; against a real Meshtastic 2.7.26 node: node info, text, encrypted DMs with acks, traceroute and telemetry both ways (bench note); admin messages and MQTT not included |
+| [MIX SCOPE](app-sdk/apps/mix_scope/app.json) | SDK apps | Bench-verified | host | host: [test_mix_scope_sim.py](app-sdk/tests/test_mix_scope_sim.py), [test_lap_mixrf](bench/tests/test_lap_mixrf.c); not yet run on a keyboard |
 | [MORSE decoder example](app-sdk/apps/morse/app.json) | SDK apps | Implemented | host | none |
 | [NET DIAG](app-sdk/apps/net_diag/README.md) | SDK apps | Bench-verified | host | host: [test_net_apps_qol_ui](bench/tests/test_net_apps_qol_ui.py), [test_netdiag28.py](app-sdk/tests/test_netdiag28.py) |
 | [NFC TAGS example](app-sdk/apps/nfc_tags/app.json) | SDK apps | Bench-verified | host | host: [test_radio_io_sim.py](app-sdk/tests/test_radio_io_sim.py) |

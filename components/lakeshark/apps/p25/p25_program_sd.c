@@ -225,6 +225,52 @@ static void on_roster_switched(p25_scan_ctrl_t *sc)
     (void)p25_program_roster_switched(s_program, &sc->roster_sys, &s_ops);
 }
 
+/* ---------------------------------------------------------- last profile --- */
+/* /sdcard/p25_last.txt remembers the last profile that loaded, so P25
+ * can load it again after a reset (issue 36). One line: '1' (load it when P25
+ * opens, the default) or '0', then the path. Written by the PROGRAM worker
+ * (priority 4), never by the decoder task; read once at P25 entry. */
+#define P25_LAST_FILE "/sdcard/p25_last.txt"
+
+/* Returns the auto-load flag; path is "" when nothing is remembered. */
+static bool last_read(char *path, size_t cap)
+{
+    int on = '1';
+    path[0] = '\0';
+    FILE *f = fopen(P25_LAST_FILE, "rb");
+    if (f) {
+        on = fgetc(f);
+        if (!fgets(path, (int)cap, f)) path[0] = '\0';
+        fclose(f);
+    }
+    path[strcspn(path, "\r\n")] = '\0';
+    return on != '0';
+}
+
+static bool last_write(bool on, const char *path)
+{
+    FILE *f = fopen(P25_LAST_FILE, "wb");
+    if (!f) return false;
+    bool ok = fprintf(f, "%c%s\n", on ? '1' : '0', path) > 0;
+    return fclose(f) == 0 && ok;
+}
+
+/* The sites pack picks its own profile, so it is not one to come back to. */
+static void last_remember(const char *path)
+{
+    char old[P25_PROGRAM_PATH_MAX];
+    bool on = last_read(old, sizeof(old));
+    if (strcmp(old, path) && strcmp(path, "/sdcard/p25/sites")) (void)last_write(on, path);
+}
+
+int p25_program_last_auto(int set)
+{
+    char path[P25_PROGRAM_PATH_MAX];
+    bool on = last_read(path, sizeof(path));
+    if (set < 0) return on;
+    return last_write(set, path) ? set : -1;
+}
+
 /* --------------------------------------------------------------- worker --- */
 
 static void p25_program_worker(void *arg)
@@ -247,6 +293,7 @@ static void p25_program_worker(void *arg)
             sys_log(1, "Profile: %s / %s  %u control",
                     program->active.system_name, program->active.site_name,
                     (unsigned)program->active.control_count);
+            last_remember(program->active_path);
         } else {
             char reason[96];
             p25_program_format_status(program, reason, sizeof(reason));
@@ -369,6 +416,20 @@ bool p25_program_request_reload_path(const char *path)
         return false;
     }
     return request_reload_path(path);
+}
+
+/* P25 entry: with nothing loaded this boot, load the remembered profile.
+ * A GPS sites pack picks its own profile, so it wins. A file that is gone
+ * fails like any reload: LAST LOAD says why and nothing changes. */
+bool p25_program_load_last_on_entry(void)
+{
+    const p25_program_t *p = s_program;
+    if (p && (p->active_valid || p->state == P25_PROGRAM_BUSY)) return false;
+    p25_sites_status_t sites;
+    p25_sites_status(&sites);
+    if (sites.enabled && sites.packs) return false;
+    char path[P25_PROGRAM_PATH_MAX];
+    return last_read(path, sizeof(path)) && path[0] && p25_program_request_reload_path(path);
 }
 
 static void program_step(uint32_t arg) { (void)p25_program_step_control_now((int32_t)arg); }

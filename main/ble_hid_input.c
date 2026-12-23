@@ -120,8 +120,12 @@ static void emit(hid_input_t *s, ls_input_ev_t e, hid_input_sink_t sink, void *c
         s->resync = true;
     }
 }
+/* Enter and Esc act once per press. A held or late-released Enter that
+   repeated sent a chat line, then opened its keyboard on the empty box. */
 static bool repeatable(unsigned u)
 {
+    if (u == 0x28 || u == 0x29)
+        return false;
     return (u >= 4 && u <= 0x38) || (u >= 0x49 && u <= 0x52);
 }
 static uint16_t media(unsigned u)

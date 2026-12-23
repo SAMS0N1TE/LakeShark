@@ -23,6 +23,7 @@ stub=r'''
 #include "cell_monitor.h"
 #include "cell_iq.h"
 #include "cell_report.h"
+#include "cell_store.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,8 +33,9 @@ static cell_lte_t cells[CELL_MAX_CELLS];
 static unsigned cell_count;
 /* CELL_LTE_SCAN=run|done|many seeds a gated B5 search: its occupancy trace, the
  * carriers, the cells with power and MIB, and the dongle clock. */
+static void seed_book(const char *how);
 static void seed_scan(const char *how){
-    survey.lte=true;survey.band=0;survey.gated=true;survey.mib_on=true;
+    survey.lte=true;survey.band=0;survey.gated=true;
     survey.spectrum_count=96;
     for(int i=0;i<96;i++){
         int v=-86+(i*7%5)-2;
@@ -68,7 +70,7 @@ static void seed_scan(const char *how){
     unsigned n=!strcmp(how,"many")?14:3;
     for(unsigned i=0;i<n;i++){
         cells[i]=(cell_lte_t){.hz=rows[i].hz,.earfcn=rows[i].earfcn,.pci=rows[i].pci,.rsrp10=rows[i].rsrp,
-            .sfn=rows[i].sfn,.n_rb=rows[i].rb,.ports=rows[i].ports,.mib=rows[i].mib,.hits=4,.sss=.8f};
+            .sfn=rows[i].sfn,.n_rb=rows[i].rb,.ports=rows[i].ports,.mib=rows[i].mib,.sinr10=40};
     }
     cell_count=n;survey.last.hz=889000000;survey.last.pci=17;
 }
@@ -126,9 +128,10 @@ bool cell_performance_active(void){return getenv("CELL_HIGH")!=NULL;}
 void cell_performance_reboot(bool x){printf("REBOOT %d\n",x);}
 void cell_monitor_init(void){
     snprintf(survey.message,sizeof(survey.message),"Select band, then LEARN or START");
-    survey.gated=true;survey.mib_on=true;survey.gain=CELL_GAIN;survey.floor=CELL_MISSING;
+    survey.gated=true;survey.gain=CELL_GAIN;survey.floor=CELL_MISSING;
     if(getenv("CELL_GAIN_TENTHS"))survey.gain=atoi(getenv("CELL_GAIN_TENTHS"));
-    if(getenv("CELL_LTE_HISTORY")){survey.lte=true;survey.band=0;cell_count=1;cells[0]=(cell_lte_t){.hz=881500000,.earfcn=2525,.pci=42,.hits=4,.sss=.9f,.rsrp10=CELL_NO_POWER};}
+    if(getenv("CELL_LTE_HISTORY")){survey.lte=true;survey.band=0;cell_count=1;cells[0]=(cell_lte_t){.hz=881500000,.earfcn=2525,.pci=42,.sinr10=40,.rsrp10=CELL_NO_POWER};}
+    if(getenv("CELL_BOOK") && !cell_store_counts(0).total)seed_book(getenv("CELL_BOOK"));
     if(getenv("CELL_LTE_SCAN"))seed_scan(getenv("CELL_LTE_SCAN"));
     if(getenv("CELL_SURVEY"))seed_survey((unsigned)atoi(getenv("CELL_SURVEY")));
     /* CELL_MESSAGE: the worker's last word, e.g. "Sweep failed: busy; no comparison". */
@@ -136,10 +139,9 @@ void cell_monitor_init(void){
 }
 unsigned cell_monitor_cells(cell_lte_t *out,unsigned max){unsigned n=cell_count<max?cell_count:max;memcpy(out,cells,n*sizeof(cells[0]));return n;}
 void cell_monitor_set_full_scan(bool full){survey.gated=!full;}
-void cell_monitor_set_mib(bool on){survey.mib_on=on;}
 bool cell_monitor_set_gain(int t){if(!cell_gain_valid(t))return false;survey.gain=t;return true;}
 bool cell_monitor_clear_ppm(void){survey.ppm_known=false;return true;}
-bool cell_monitor_request(int j,unsigned b,bool m){survey.band=b;survey.manual_site=m;survey.busy=j!=CELL_LOAD;survey.lte=j==CELL_LTE;survey.learning=j==CELL_LEARN;return true;}
+bool cell_monitor_request(int j,unsigned b,bool m){survey.band=b;survey.manual_site=m;survey.busy=j!=CELL_LOAD;survey.lte=j==CELL_LTE || j==CELL_LTE_ALL;survey.learning=j==CELL_LEARN;return true;}
 void cell_monitor_stop(void){survey.busy=false;}
 void cell_monitor_wait_stopped(void){cell_monitor_stop();}
 void cell_monitor_get(cell_status_t *s){*s=survey;s->lte_count=cell_count;}
@@ -147,12 +149,66 @@ void cell_report_init(void){}
 int cell_report_command(int n,char **args){(void)n;(void)args;return 0;}
 bool cell_report_target(const char *s){return false;}
 void cell_report_status(char *s,size_t n){snprintf(s,n,"LoRa: off");}
-bool cell_iq_auto_begin(uint32_t h,bool m){iq.busy=true;iq.automatic=true;iq.active_hz=h;iq.multi=m;return true;}
-bool cell_iq_hackrf_begin(uint32_t h,uint32_t r,uint32_t ms){iq.hz=h;iq.rate=r;iq.requested_ms=ms;iq.attempts=1;iq.decoded=1;iq.complete=true;iq.lte_found=true;iq.mib_found=true;iq.lte.pci=42;iq.mib.frames=2;return true;}
+bool cell_iq_auto_begin(cell_plan_t plan,unsigned b,uint32_t h){iq.busy=true;iq.automatic=true;iq.active_hz=plan==CELL_PLAN_CHANNEL?h:763000000;iq.plan=plan;iq.band=b;
+    iq.phase=CELL_IQ_DECODING_SIB1;iq.attempts=12;iq.complete=true;iq.stops=43;iq.at=11;iq.gain_db=68;iq.cells=3;iq.named=2;return true;}
+bool cell_iq_hackrf_begin(uint32_t h,uint32_t r,uint32_t ms){iq.hz=h;iq.rate=r;iq.requested_ms=ms;iq.attempts=1;iq.decoded=1;iq.complete=true;iq.lte_found=true;iq.mib_found=true;iq.lte.pci=42;iq.mib.frames=2;iq.mib.n_rb=50;iq.sib1_checked=true;
+    if(getenv("CELL_SIB1"))iq=(iq.sib1_found=true,iq.sib1.info=(lte_sib1_t){.plmns=2,.plmn={{310,410,3,false},{313,100,3,false}},.tac=1792,.cell_id=23424527,.barred=!strcmp(getenv("CELL_SIB1"),"barred")},iq);
+    return true;}
+/* What this bench hears: cells from recordings of 2026-12-22, some of them a
+ * few looks ago, one with its area changed and one stronger than the rest. */
+static void hear(uint32_t hz,int pci,float level,int rb,int ports,uint32_t eci,unsigned tac,unsigned n,const lte_plmn_t *net,uint8_t by){
+    cell_look_t l={.count=1};cell_seen_t *c=&l.cell[0];
+    c->pci=pci;c->level_dbfs=level;c->sinr_db=3;
+    if(rb){c->mib_read=c->mib_sure=true;c->mib.n_rb=rb;c->mib.antenna_ports=ports;}
+    if(eci){c->sib1_read=true;c->sib1.info=(lte_sib1_t){.plmns=(uint8_t)n,.tac=(uint16_t)tac,.cell_id=eci};memcpy(c->sib1.info.plmn,net,n*sizeof(*net));}
+    cell_store_look(hz,by,0,&l);if(!rb)cell_store_look(hz,by,0,&l);
+}
+static void seed_book(const char *how){
+    static const lte_plmn_t ATT[]={{310,410,3,false},{313,100,3,false}},VZW[]={{311,480,3,false}},
+        USC[]={{311,580,3,false},{310,260,3,false},{311,588,3,false},{311,589,3,false}},TMO[]={{310,260,3,false}},ODD[]={{310,99,3,false}};
+    bool rtl=!strcmp(how,"rtl");uint8_t by=rtl?CELL_BY_RTL:CELL_BY_HACKRF;
+#define NET(x) rtl?0:x
+    hear(763000000,176,-98,50,2,NET(23708845),1790,2,ATT,by);
+    hear(763000000,372,-107,50,2,NET(23425451),1792,2,ATT,by);
+    hear(763000000,478,-117,50,2,0,0,0,NULL,by);
+    hear(739000000,44,-101,50,2,NET(23708689),1792,2,ATT,by);
+    hear(739000000,475,-96,50,2,NET(23708688),1792,2,ATT,by);
+    hear(739000000,481,-121,0,0,0,0,0,NULL,by);
+    hear(751000000,371,-91,50,4,NET(15670274),15620,1,VZW,by);
+    hear(751000000,370,-110,50,4,0,0,0,NULL,by);
+    hear(885000000,371,-93,50,2,NET(15670299),15620,1,VZW,by);
+    hear(731500000,117,-104,25,4,NET(84491521),21990,4,USC,by);
+    hear(731500000,272,-114,25,4,0,0,0,NULL,by);
+    hear(731500000,150,-116,25,4,0,0,0,NULL,by);
+    if(!rtl){hear(1972500000,88,-88,75,4,51200771,9011,1,TMO,by);hear(622000000,301,-79,50,2,51200001,9011,1,ODD,by);}
+    /* A quarter of an hour of captures, a drive past the mast. */
+    if(getenv("CELL_HISTORY"))for(int k=0;k<atoi(getenv("CELL_HISTORY"));k++) {
+        static const signed char walk[]={0,2,1,-3,-1,4,6,3,8,5,1,-2,-6,-4,-9,-7,-3,-12,-8,-5,0,3,2,7};
+        extern int64_t preview_clock_us;preview_clock_us+=(k%7==3?70:18)*1000000LL;
+        hear(739000000,475,(float)(-101+walk[k%24]),50,2,NET(23708688),1792,2,ATT,by);
+        if(k%3==0)hear(739000000,44,(float)(-104+walk[(k+9)%24]),50,2,NET(23708689),1792,2,ATT,by);
+    }
+    if(!strcmp(how,"why"))hear(763000000,176,-97,50,2,23708845,1801,2,ATT,by);
+}
 void cell_iq_stop(void){iq.busy=false;}
 void cell_iq_get_status(cell_iq_status_t *s){*s=iq;}
 '''
 (out/'cell_stub.c').write_text(stub)
+(out/'cell_store_host.c').write_text('''#include <sys/stat.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#define mkdir(path,mode) _mkdir(path)
+#define fsync(fd) _commit(fd)
+#endif
+/* The store's clock runs ahead as cell_stub.c files a past. */
+#include "esp_timer.h"
+int64_t preview_clock_us;
+static int64_t preview_time(void){return esp_timer_get_time()+preview_clock_us;}
+#define esp_timer_get_time preview_time
+#include "%s"
+''' % (root/'components/lakeshark/apps/cell/cell_store.c').as_posix())
 cache = build/'CMakeCache.txt'
 if cache.exists():
     compiler = re.search(r'^CMAKE_C_COMPILER:[^=]+=(.+)$', cache.read_text(), re.M)
@@ -166,14 +222,18 @@ else:
     if not gcc:
         raise RuntimeError('Host gcc required when no CMake cache is available')
 objects=[]
-for src in [out/'lssim_cell.c',root/'components/apps/tui/screens/ext/scr_cell.c',root/'components/lakeshark/apps/cell/cell_core.c',out/'cell_stub.c']:
+for src in [out/'lssim_cell.c',root/'components/apps/tui/screens/ext/scr_cell.c',root/'components/apps/tui/screens/ext/scr_cell_list.c',root/'components/lakeshark/apps/cell/cell_core.c',
+            root/'components/lakeshark/apps/cell/cell_book.c',out/'cell_store_host.c',
+            root/'components/lakeshark/apps/cell/lte_sib1.c',root/'components/lakeshark/apps/cell/lte_fft.c',root/'components/lakeshark/apps/cell/lte_code.c',out/'cell_stub.c']:
     obj=out/(src.stem+'.obj')
     subprocess.run([gcc,*args,'-c',str(src),'-o',str(obj)],check=True)
     objects.append(str(obj))
 line=next(l for l in ninja.splitlines() if l.startswith('build lssim'+exe_ext+':'))
 rule, inputs = line.split(': ', 1)[1].split(' ', 1)
 old=inputs.split(' |',1)[0].split()
-objects+=[str(build/o) for o in old if o!='CMakeFiles/lssim.dir/tools/lssim.c'+obj_ext]
+# lssim has the book and the band table for lap_cell_*; the preview's own are used
+objects+=[str(build/o) for o in old if o!='CMakeFiles/lssim.dir/tools/lssim.c'+obj_ext
+          and not re.search(r'apps/cell/cell_(book|core)\.c',o)]
 # C++ audio dependencies make CMake select a C++ linker even though the
 # replacement CELL sources above are C. Follow that choice for the same runtime.
 linker = gcc

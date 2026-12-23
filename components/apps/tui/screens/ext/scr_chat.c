@@ -11,6 +11,7 @@
 #include "../../ls_keyboard.h"
 #include "../../ls_app.h"
 #include "../../ls_text.h"
+#include "../../ls_chat_tile.h"
 #include "ls_hub.h"
 
 #include <stdio.h>
@@ -36,7 +37,7 @@ EXT_RAM_BSS_ATTR static struct {
     uint32_t cache_seq;
     ls_chat_msg_t m;
     char wrap[12][96];
-    char tile[16], room_v[12];
+    char room_v[12];
 } C;
 
 #define A(fg) TUI_ATTR((fg), TUI_BLACK)
@@ -82,6 +83,7 @@ static void enter(void)
 static void leave(void)
 {
     ls_chat_focus(false);
+    ls_chat_tile_read(C.seen[C.ch]);
     if (!ls_chat_background()) ls_chat_leave();     /* nothing polls after CHAT unless LISTEN is on */
 }
 
@@ -123,18 +125,6 @@ static int unread(int ch)
     if (!last) return 0;
     if (!C.seen[ch]) C.seen[ch] = last;          /* counted from when CHAT first looked */
     return last > C.seen[ch] ? (int)(last - C.seen[ch]) : 0;
-}
-
-/* CHAT's HOME tile: "3 new" while LISTEN keeps a room open in the background. */
-void ls_chat_tile_tick(void)
-{
-    const ls_app_t *cur = ls_app_current();
-    const int n = ls_chat_count();
-    if (!ls_chat_background() || !ls_chat_channel()[0] || !n || (cur && !strcmp(cur->id, "chat"))) { snprintf(C.tile, sizeof(C.tile), "talk"); return; }
-    if (!ls_chat_get(n - 1, &C.m)) return;
-    const uint32_t s = C.seen[C.ch];
-    if (s && C.m.id > s) snprintf(C.tile, sizeof(C.tile), "%lu new", (unsigned long)(C.m.id - s));
-    else snprintf(C.tile, sizeof(C.tile), "listening");
 }
 
 /* ---------------------------------------------------------------- draw -- */
@@ -340,14 +330,13 @@ static void draw_compose(tui_surface *sf, tui_rect r)
     if (!C.sending && cl / w < rows) tui_put_char(sf, in, in.x + cl % w, in.y + cl / w, '_', A(TUI_CYAN | TUI_BRIGHT));
 }
 
-/* The line under it all: why the last one did not go, else the house rule. */
+/* The line under it all: why the last one did not go. */
 static const char *message(const ls_hub_status_t *st, char *t, size_t n, uint8_t *at)
 {
     *at = ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT));
     if (C.why[0]) { snprintf(t, n, "Not sent: %s", C.why); return t; }
     if (!strcmp(st->what, "chat") && st->state == LS_HUB_FAIL) return st->text;
-    *at = A(TUI_CYAN);
-    return "Be kind. One message every 3 seconds.";
+    return "";
 }
 
 #if LS_TUI_HAS_COMPACT
@@ -461,7 +450,7 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st,
         tui_put_str(sf, page, page.x + page.w - (int)strlen(cnt), fy, cnt, ls_ink_hue(A(len > 260 ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE)));
         const tui_rect in = ls_dui_field(sf, page, fx, fy, fw);
         C.compose = tui_rect_make(fx, fy, fw, 1);
-        if (!len) tui_put_str(sf, in, in.x, in.y, "Type here; Enter sends.", LS_ATTR_DIM);
+        if (!len) tui_put_str(sf, in, in.x, in.y, LS_KEYS("Type here; Enter sends.", "Tap here to type."), LS_ATTR_DIM);
         else {
             const char *s = C.draft;
             if (len > in.w - 1) s += len - (in.w - 1);
@@ -486,7 +475,7 @@ static void draw_desk(tui_surface *sf, tui_rect area, const ls_hub_status_t *st,
     const int len = (int)strlen(C.draft);
     snprintf(t, sizeof(t), " %d/280 ", len);
     tui_put_str(sf, comp, comp.x + comp.w - 1 - (int)strlen(t), comp.y, t, ls_ink_hue(A(len > 260 ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE)));
-    if (!len) tui_put_str(sf, in, in.x, in.y, "Type, ENTER sends.", LS_ATTR_DIM);
+    if (!len) tui_put_str(sf, in, in.x, in.y, LS_KEYS("Type, ENTER sends.", "Tap here to type."), LS_ATTR_DIM);
     else {
         const int w = in.w, rows = in.h < 2 ? in.h : 2;
         const char *s = C.draft;
@@ -555,7 +544,6 @@ static void draw(tui_surface *sf, tui_rect area)
         snprintf(t, sizeof(t), "Not sent: %s", C.why);
         ls_safe_line(sf, msg, msg.y, t, ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
     } else if (!strcmp(st.what, "chat") && st.state == LS_HUB_FAIL) ls_safe_line(sf, msg, msg.y, st.text, ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
-    else ls_safe_line(sf, msg, msg.y, "Be kind. One message every 3 seconds.", A(TUI_CYAN));
     ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
 }
 
@@ -590,7 +578,7 @@ static void listen_toggle(void) { ls_chat_set_background(!ls_chat_background());
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     const int len = (int)strlen(C.draft);
     switch (k) {
@@ -603,7 +591,15 @@ static bool key(ls_tk_t k, char ch)
     case LS_TK_END:        C.up = 0; return true;
     case LS_TK_LEFT:       room_next(-1); return true;
     case LS_TK_RIGHT: case LS_TK_TAB: room_next(1); return true;
-    case LS_TK_ENTER:      if (len) send(); else type(); return true;
+    /* On the desk a keyboard types straight into the field: an Enter on the
+       empty line just sent is not a request for the on-screen keyboard. */
+    case LS_TK_ENTER:
+        if (len) send();
+#if LS_TUI_HAS_COMPACT
+        else if (ls_tui_compact()) return true;
+#endif
+        else type();
+        return true;
     case LS_TK_BACKSPACE:
         if (!len || C.sending) return false;
         C.draft[len - 1] = 0;
@@ -642,6 +638,3 @@ const ls_tui_screen_t ls_scr_chat = {
     .name = "CHAT", .hint = "type to talk  ENTER send  left/right room  up/down scroll  END newest",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch, .diff_switch = true, .wheel = true,
 };
-
-/* The tile's line under CHAT on HOME: a fixed buffer ls_chat_tile_tick rewrites. */
-const char *ls_chat_tile_line(void) { if (!C.tile[0]) snprintf(C.tile, sizeof(C.tile), "talk"); return C.tile; }

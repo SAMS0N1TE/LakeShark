@@ -110,7 +110,7 @@ void ls_lap_ui_draw(tui_surface *sf, tui_rect area, const ls_lap_info_t *app,
         /* Running without a draw callback: it works in the background. */
         ls_safe_line(sf, body, y, "RUNNING", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
         ls_safe_line(sf, body, y + 2, LS_TEXT(t_ls_lap_ui_this_app_draws_nothing, "This app draws nothing; it keeps working while"), LS_ATTR_DIM);
-        ls_safe_line(sf, body, y + 3, LS_TEXT(t_ls_lap_ui_it_is_open_esc, "it is open. ESC returns to HOME."), LS_ATTR_DIM);
+        ls_safe_line(sf, body, y + 3, LS_KEYS(LS_TEXT(t_ls_lap_ui_it_is_open_esc, "it is open. ESC returns to HOME."), "it is open. BACK returns to HOME."), LS_ATTR_DIM);
         return;
     }
 

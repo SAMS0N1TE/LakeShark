@@ -1,0 +1,2 @@
+# TRIAL layer: the M5 slide controls on this board, off until `slide on`.
+CONFIG_LS_SWIPE_TRIAL=y

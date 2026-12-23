@@ -27,14 +27,14 @@ def find(rows, text):
 for land in ([], ["-l"]):
     sfx = "-land" if land else ""
     rows = grid("log" + sfx, *land, "-k", "l")
-    x, y = find(rows, "C  CLEAR")
+    x, y = find(rows, "CLEAR")
     line = rows[y]
-    assert line[x - 1] == "." and line[x + len("C  CLEAR")] == ".", line
-    assert ".ESC  BACK." in line or "ESC  BACK." in line, line
+    assert line[x - 1] == "." and line[x + len("CLEAR")] == ".", line
+    assert ".BACK." in line and ".NEXT." in line, line
     tap = "%d:%d,~3" % (x - 4 + 2, int(line[:4]))
     armed = grid("log-tap" + sfx, *land, "-k", "l", "-x", tap)
-    find(armed, "C CONFIRM")
-    find(armed, "C again confirms")
+    find(armed, "CONFIRM")
+    find(armed, "CLEAR again confirms")
 print("PASS log clear key")
 
 # SEND REPORT remains reachable by touch from the overview in both postures.

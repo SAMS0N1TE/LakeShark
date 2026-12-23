@@ -21,13 +21,14 @@ if(NOT CONFIG_LS_PANEL_RUNTIME)
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/tui/desk/")
 endif()
 
-# LAKE TV's screen goes with its receiver (LS_HAS_LAKE_TV): T-Display only.
-if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4)
+# LAKE TV's screen goes with its receiver (LS_HAS_LAKE_TV): the T-Display
+# and the CoreP4X.
+if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_BOARD_M5_COREP4X)
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/scr_tv\\.c$")
 endif()
 
 if(CONFIG_LS_LR2021_ONLY)
-    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_cell|ls_catch_ui)\.c$")
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_cell|scr_cell_list|ls_catch_ui)\.c$")
 else()
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_catch_stub\.c$")
 endif()
@@ -44,9 +45,8 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND (CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_L
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_font_(mono_11|mono_13|mono_14|mono_16|mono_24|cyr)\\.c$")
 endif()
 
-if(CONFIG_LS_PANEL_RUNTIME)
-    list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/apps/meshtastic/qrcodegen.c)
-endif()
+# LINK's phone code, and the desk's.
+list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/qrcodegen.c)
 
 # The pure half of app-sdk/lib/lap_ids (file format, UUIDs, name lines): the
 # firmware's Bluetooth names (tui/ls_ble_names.c) read the files the apps do.
@@ -196,7 +196,7 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
               ls_audio_analysis.c ls_audio_overview.c
               ls_audio_tools.c ls_audio_layers.c
               ls_wf_source.c ls_radio_panel.c ls_stroke.c ls_anim.c ls_globe.c
-              ls_cartocore.c ls_theme.c ls_i18n.c ls_map.c screens/ext/scr_map.c ls_lap_api.c)
+              ls_slide.c ls_slide_ui.c ls_slide_big.c ls_sheet.c ls_cartocore.c ls_theme.c ls_i18n.c ls_map.c screens/ext/scr_map.c ls_lap_api.c)
         list(APPEND LS_HOT_TUI ${CMAKE_CURRENT_LIST_DIR}/tui/${f})
     endforeach()
     set_source_files_properties(${LS_HOT_TUI} PROPERTIES COMPILE_OPTIONS "-O2;-mno-save-restore")
@@ -235,4 +235,10 @@ if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
             endif()
         endif()
     endforeach()
+endif()
+
+# TRIAL: the DSI driver's own 2D-DMA copy (ls_slide_big.c).
+if(CONFIG_LS_SWIPE_TRIAL)
+    idf_component_get_property(ls_lcd_dir esp_lcd COMPONENT_DIR)
+    target_include_directories(${COMPONENT_LIB} PRIVATE ${ls_lcd_dir}/priv_include)
 endif()

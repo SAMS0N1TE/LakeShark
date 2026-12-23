@@ -90,6 +90,11 @@ bool bxf_matches(const bxf_entry_t *e, const bx_conn_t *c, const char *name);
 /* The list in the order the FLOWS page shows it: the ones that fit first.
    Returns how many fit. */
 int bxf_order(const bxf_lib_t *L, const bx_conn_t *c, const char *name, int *out);
+/* The same for a device not connected yet: the services its adverts name
+   and its name. */
+bool bxf_matches_adv(const bxf_entry_t *e, const bx_uuid_t *svc, int nsvc, const char *name);
+/* c set: as bxf_order; c NULL: by the advertised services and the name. */
+int bxf_order_by(const bxf_lib_t *L, const bx_conn_t *c, const bx_uuid_t *svc, int nsvc, const char *name, int *out);
 bool bxf_glob(const char *pat, const char *s);  /* * and ?, any case */
 
 /* ---- running one ---- */

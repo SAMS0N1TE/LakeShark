@@ -92,7 +92,8 @@ LS_CASE(preference_follows_the_shared_setting_unless_pinned)
     LS_CHECK(!p25_lr_wide_pick(p25_lr_wide_pref(), false));
     LS_CHECK(!p25_lr_wide_pick(P25_LR_WIDE_FOLLOW, false));
     LS_CHECK(p25_lr_wide_pick(P25_LR_WIDE_FOLLOW, true));
-    LS_CHECK(p25_lr_wide_pick(P25_LR_WIDE_ON, false));
+    LS_CHECK(!p25_lr_wide_pick(P25_LR_WIDE_ON, false));   /* no raw 576k route for P25 */
+    LS_CHECK(p25_lr_wide_pick(P25_LR_WIDE_ON, true));
     LS_CHECK(!p25_lr_wide_pick(P25_LR_WIDE_OFF, true));
     p25_lr_wide_set_pref(P25_LR_WIDE_FOLLOW); LS_EQ_INT(P25_LR_WIDE_FOLLOW, p25_lr_wide_pref());
     p25_lr_wide_set_pref((p25_lr_wide_pref_t)9); LS_EQ_INT(P25_LR_WIDE_OFF, p25_lr_wide_pref());

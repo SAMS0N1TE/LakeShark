@@ -1,0 +1,5 @@
+ROUTINE Bodycam near
+WHEN detect bodycam axon police
+DO alert "Bodycam or police gear near" vibrate
+DO log bodycams
+COOLDOWN 10m

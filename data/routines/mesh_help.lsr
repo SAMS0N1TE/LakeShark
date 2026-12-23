@@ -1,0 +1,4 @@
+ROUTINE Help on the mesh
+WHEN mesh message contains "HELP"
+DO alert "Someone on the mesh asks for help" vibrate
+DO log mesh

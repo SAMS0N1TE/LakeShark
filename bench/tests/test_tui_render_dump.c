@@ -647,8 +647,8 @@ LS_CASE(the_help_overlay_fits_the_screen_it_is_drawn_on)
     ls_tui_dump();
 
     bool found = false;
-    for (int y = 0; y < rows && !found; y++) found = row_has(y, "KEYS");
-    LS_CHECK_MSG(found, "the key list did not appear");
+    for (int y = 0; y < rows && !found; y++) found = row_has(y, "TAP HERE");
+    LS_CHECK_MSG(found, "the help did not appear");
 
     ls_tui_router_touch(1, 1);          /* close it */
     ls_tui_end();
@@ -1152,6 +1152,7 @@ void audio_toggle_mute(void) {}
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 LS_CASE(all_braille_patterns_render_eight_unicode_dots_in_both_postures)
 {

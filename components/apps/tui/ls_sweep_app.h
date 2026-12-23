@@ -158,6 +158,8 @@ void ls_sweep_reader_step(void);
 void ls_sweep_reader_foreground(bool on);
 uint32_t ls_sweep_reader_session(void);
 void ls_sweep_reader_status(uint32_t session, ls_sweep_reader_state_t state, const ls_sweep_reader_t *seen);
+/* A signature's WD_T_* tags as one of the five categories, -1 none of them. */
+int ls_sweep_tag_category(uint16_t tags);
 #ifdef __cplusplus
 }
 #endif

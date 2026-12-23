@@ -17,13 +17,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* FOLLOW (the boot state) takes the shared session's choice (ON-CHIP or
-   WIDE I/Q in LR FRONT END); ON pins wide; OFF keeps P25's own narrow
-   capture. */
+/* Wide means the chip route only (ON-CHIP in LR FRONT END). The raw 576k
+   route held core 0 for the whole run on 12-09: the decoder lost samples,
+   the task watchdog fired every 5 s and each dump stalled the panel (blue
+   flashes). Without the chip route P25 keeps its own narrow capture.
+   FOLLOW (the boot state) and ON both take the chip route when it is there
+   (ON also pins the shared session wide while P25 runs); OFF stays narrow. */
 typedef enum { P25_LR_WIDE_FOLLOW = 0, P25_LR_WIDE_ON, P25_LR_WIDE_OFF } p25_lr_wide_pref_t;
 void p25_lr_wide_set_pref(p25_lr_wide_pref_t pref);
 p25_lr_wide_pref_t p25_lr_wide_pref(void);
-bool p25_lr_wide_pick(p25_lr_wide_pref_t pref, bool shared_wide);
+bool p25_lr_wide_pick(p25_lr_wide_pref_t pref, bool chip_wide);
 const char *p25_lr_wide_pref_name(p25_lr_wide_pref_t pref);
 unsigned p25_lr_wide_full_runs(void);   /* runs a full queue ended */
 

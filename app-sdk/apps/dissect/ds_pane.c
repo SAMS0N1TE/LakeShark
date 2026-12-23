@@ -1,5 +1,6 @@
 /* DISSECT panes both front ends lay out (see ds_pane.h). */
 #include "ds_pane.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -220,9 +221,13 @@ void pane_glass(int x, int y, int w, int h)
     static uint32_t seq;
     static int have_spec;
     const int bins = (w - 2) * 2 > 256 ? 256 : (w - 2) * 2;
-    static float floor_db = -80.0f;
+    static float floor_db = -80.0f, held[256];
     const uint32_t last = seq;
     if (bins > 0 && ds_spectrum(spec, bins, &seq) == 1) {
+        /* the loudest each bin has been, sinking slowly, line by line */
+        const bool same = have_spec == bins;
+        if (seq != last || !same)
+            for (int i = 0; i < bins; i++) held[i] = same && held[i] - 0.4f > spec[i] ? held[i] - 0.4f : spec[i];
         have_spec = bins;
         /* every new line goes to the waterfall's history, shown or not, so
            switching to it finds the last seconds already there; a redraw
@@ -235,16 +240,13 @@ void pane_glass(int x, int y, int w, int h)
     const float trig_db = floor_db + (float)(l->trigger_tenths_db ? l->trigger_tenths_db : 30) / 10.0f;
     live_box = (ds_box_t){ x + 1, r, w - 2, sp_h > 0 ? sp_h : 0 };
     if (sp_h >= 1 && st && ui_prefs()->live == UI_LIVE_WATERFALL) {
-        if (ui_prefs()->wf == DS_WF_HQ) ds_live_waterfall(x + 1, r, w - 2, sp_h, DS_WF_HQ);
-        else {
-            /* the spectrum over the dots' history, as the board's own screens stack them */
-            const int s_h = sp_h >= 6 ? sp_h / 3 : 0;
-            if (s_h && have_spec == bins)
-                ds_draw_spectrum(x + 1, r, w - 2, s_h, spec, bins, floor_db - 6.0f, floor_db + 54.0f, floor_db, trig_db);
-            ds_live_waterfall(x + 1, r + s_h, w - 2, sp_h - s_h, DS_WF_DOTS);
-        }
+        /* the spectrum over its history, as the board's own screens stack them */
+        const bool hq = ui_prefs()->wf == DS_WF_HQ;
+        const int s_h = sp_h < (hq ? 9 : 6) || have_spec != bins ? 0 : hq ? 4 : sp_h / 3;
+        if (s_h) ds_draw_spectrum(x + 1, r, w - 2, s_h, spec, held, bins, floor_db - 6.0f, floor_db + 54.0f, trig_db);
+        ds_live_waterfall(x + 1, r + s_h, w - 2, sp_h - s_h, hq ? DS_WF_HQ : DS_WF_DOTS);
     } else if (sp_h >= 1 && have_spec == bins && st) {
-        ds_draw_spectrum(x + 1, r, w - 2, sp_h, spec, bins, floor_db - 6.0f, floor_db + 54.0f, floor_db, trig_db);
+        ds_draw_spectrum(x + 1, r, w - 2, sp_h, spec, held, bins, floor_db - 6.0f, floor_db + 54.0f, trig_db);
     } else if (sp_h >= 1) {
         const char *why = !rx ? "no radio that captures bursts" : !st ? "not listening" : "waiting for the first spectrum";
         glass_idle(x + 1, r, w - 2, sp_h, why);
@@ -294,9 +296,18 @@ void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame)
     char title[40];
     snprintf(title, sizeof(title), "CAPTURES %d", ds_caps());
     lap_box(x, y, w, h, title, frame);
-    L->rows = (ds_box_t){ x + 1, y + 1, w - 2, h - 2 };
-    const int lx = x + 1, ly = y + 1, lw = w - 2, lh = h - 2;
     const int n = ds_caps();
+    const int lx = x + 1, ly = y + 1, lw = w - 2;
+    int lh = h - 2;
+    L->shape.w = 0;
+    /* room to spare: the picked burst drawn under the rows */
+    const int want = n < 6 ? 6 : n < lh / 2 ? n : lh / 2;
+    if (n && ds_sel() >= 0 && lw >= 30 && lh - want >= 6) {
+        const int sh = lh - want - 1 < 12 ? lh - want - 1 : 12;
+        L->shape = (ds_box_t){ lx, y + h - 1 - sh, lw, sh };
+        lh -= sh + 1;
+    }
+    L->rows = (ds_box_t){ lx, ly, lw, lh };
     if (lw <= 2 || lh <= 0) return;
     if (!n) { empty_list(lx, ly, lw, lh); return; }
     const int smax = n > lh ? n - lh : 0;
@@ -318,6 +329,14 @@ void pane_captures(pane_list_t *L, int x, int y, int w, int h, uint8_t frame)
         lap_put_cell(lx + 1, ly + r, sel ? '>' : ' ', DS_A(ink));
         ds_put(lx + 2, ly + r, lw - 2, sel ? LAP_ATTR(LAP_BLACK, ink) : (c->stage == DS_ST_FAILED ? DS_FAINT : DS_A(ink)),
                "%s", ds_cap_line(i, lw - 2));
+    }
+    if (L->shape.w > 0) {
+        const ds_cap_t *c = ds_cap(ds_sel());
+        const ds_box_t s = L->shape;
+        lap_hline(s.x, s.y - 1, s.w, '-', DS_FAINT);
+        const int k = ds_put(s.x + 1, s.y - 1, s.w - 2, DS_A(ds_mod_ink(c->sig.mod)), " #%lu ", (unsigned long)c->id);
+        ds_put(s.x + 1 + k, s.y - 1, s.w - 2 - k, DS_DIM, "%s  %s ", ds_dur(c->meta.pairs, c->meta.rate_hz), ds_mhz(c->meta.center_hz + (uint64_t)(int32_t)c->sig.offset_hz));
+        if (!ds_shape(s.x, s.y, s.w, s.h, ds_sel(), 0, UINT32_MAX)) ds_put(s.x + 2, s.y + s.h / 2, s.w - 4, DS_FAINT, "samples not in memory");
     }
 }
 
@@ -385,57 +404,267 @@ void sig_zoom_to(uint32_t first, uint32_t last)
     ui_at.zoom_last = last;
 }
 
-void sig_zoom_wheel(uint32_t pair, int dir)
+/* The window from pair first over span pairs, its start on a whole column
+   of the picture, so what is drawn slides instead of being worked out anew
+   a little differently. */
+static int view_cols;
+static void sig_set(float first, float span)
+{
+    const float pairs = (float)cap_pairs(ds_cap(ds_sel()));
+    if (span < 32.0f) span = 32.0f;
+    if (pairs < 1.0f || span >= pairs) { ui_at.zoom_first = ui_at.zoom_last = 0; return; }
+    if (view_cols > 0) {
+        const float step = span / (float)view_cols;
+        first = roundf(first / step) * step;
+    }
+    if (first > pairs - span) first = pairs - span;
+    if (first < 0.0f) first = 0.0f;
+    const uint32_t a = (uint32_t)(first + 0.5f), n = (uint32_t)(span + 0.5f), top = (uint32_t)pairs;
+    ui_at.zoom_first = a + n > top ? top - n : a;
+    ui_at.zoom_last = ui_at.zoom_first + n;
+}
+
+void sig_zoom_at(uint32_t pair, float in)
 {
     const ds_cap_t *c = ds_cap(ds_sel());
-    const uint32_t pairs = cap_pairs(c);
-    if (!pairs) return;
+    if (!cap_pairs(c) || in <= 0.0f) return;
     uint32_t first, last;
     sig_window(c, &first, &last);
-    const uint32_t span = last - first;
-    if (!span) return;
-    uint64_t want = dir < 0 ? span / 2 : (uint64_t)span * 2;
-    if (want >= pairs) { ui_at.zoom_first = ui_at.zoom_last = 0; return; }
-    if (want < 32) want = 32;
     if (pair < first) pair = first;
     if (pair > last) pair = last;
     /* the sample under the pointer keeps its place in the window */
-    const uint64_t at = (uint64_t)(pair - first) * want / span;
-    int64_t a = (int64_t)pair - (int64_t)at;
-    if (a < 0) a = 0;
-    if ((uint64_t)a + want > pairs) a = (int64_t)(pairs - want);
-    sig_zoom_to((uint32_t)a, (uint32_t)((uint64_t)a + want));
+    const float was = (float)(last - first);
+    float now = was / in;
+    if (now < 32.0f) now = 32.0f;
+    sig_set((float)pair - (float)(pair - first) * now / was, now);
 }
+
+void sig_zoom_wheel(uint32_t pair, int dir) { sig_zoom_at(pair, dir < 0 ? 2.0f : 0.5f); }
+
+void sig_zoom_mid(float in)
+{
+    uint32_t first, last;
+    const ds_cap_t *c = ds_cap(ds_sel());
+    if (!c) return;
+    sig_window(c, &first, &last);
+    /* from the whole capture, in means into the burst, not the quiet middle */
+    uint32_t mid = first + (last - first) / 2;
+    if (!ui_at.zoom_last && c->nmsg) {
+        const lap_sig_msg_t *g = &c->msg[ui_at.msg >= 0 && ui_at.msg < c->nmsg ? ui_at.msg : 0];
+        if (mid < g->start_pair || mid > g->end_pair) mid = g->start_pair + (g->end_pair - g->start_pair) / 2;
+    }
+    sig_zoom_at(mid, in);
+}
+
+void sig_zoom_all(void) { ui_at.zoom_first = ui_at.zoom_last = 0; }
+
+void sig_zoom_bits(int width)
+{
+    const ds_cap_t *c = ds_cap(ds_sel());
+    if (!c || c->sig.sps < 1.0f || width < 8) return;
+    /* two cells a bit, from where the window is, or from the message */
+    const float span = c->sig.sps * (float)width / 2.0f;
+    float first = (float)ui_at.zoom_first;
+    if (!ui_at.zoom_last) {
+        const int m = ui_at.msg >= 0 && ui_at.msg < c->nmsg ? ui_at.msg : 0;
+        first = c->nmsg ? (float)c->msg[m].start_pair - 2.0f * c->sig.sps : 0.0f;
+    } else first += ((float)(ui_at.zoom_last - ui_at.zoom_first) - span) / 2.0f;
+    sig_set(first, span);
+}
+
+void sig_zoom_text(char *out, size_t cap)
+{
+    const uint32_t pairs = cap_pairs(ds_cap(ds_sel()));
+    if (!ui_at.zoom_last || !pairs) { snprintf(out, cap, "all"); return; }
+    const uint32_t span = ui_at.zoom_last - ui_at.zoom_first, t = (pairs * 10u + span / 2u) / span;
+    if (t < 100u) snprintf(out, cap, "x%u.%u", (unsigned)(t / 10u), (unsigned)(t % 10u));
+    else snprintf(out, cap, "x%u", (unsigned)((t + 5u) / 10u));
+}
+
+bool sig_zoom_deepest(void) { return ui_at.zoom_last && ui_at.zoom_last - ui_at.zoom_first <= 40u; }
 
 void sig_pan(int cells, int width)
 {
-    const ds_cap_t *c = ds_cap(ds_sel());
-    if (!c || !ui_at.zoom_last || width <= 0) return;
-    const uint32_t pairs = cap_pairs(c);
-    const uint32_t span = ui_at.zoom_last - ui_at.zoom_first;
-    int64_t a = (int64_t)ui_at.zoom_first + (int64_t)cells * (int64_t)span / width;
-    if (a < 0) a = 0;
-    if ((uint64_t)a + span > pairs) a = (int64_t)(pairs - span);
-    ui_at.zoom_first = (uint32_t)a;
-    ui_at.zoom_last = (uint32_t)a + span;
+    if (!ui_at.zoom_last || width <= 0) return;
+    const float span = (float)(ui_at.zoom_last - ui_at.zoom_first);
+    sig_set((float)ui_at.zoom_first + (float)cells * span / (float)width, span);
 }
 
-void pane_trace(pane_trace_t *T, int x, int y, int w, int trace_rows)
+/* ---- a finger or the mouse on the trace ------------------------------------ */
+
+enum { GRAB_NONE = 0, GRAB_TRACE, GRAB_PAN, GRAB_ZOOM, GRAB_MAP, GRAB_SWEEP };
+static struct {
+    uint32_t id;                /* the capture it holds */
+    uint8_t what;               /* GRAB_* */
+    bool moved;
+    int x0, y0, left, wide, two; /* pixels: where it landed, the trace, a drag that doubles the zoom */
+    int lx;
+    uint32_t lms;
+    float first, span, at;      /* the window as it was; the pair it landed on */
+    float vel;                  /* pairs a millisecond, for the glide */
+} grab;
+
+static uint32_t grab_id(void) { const ds_cap_t *c = ds_cap(ds_sel()); return c ? c->id : 0; }
+
+bool sig_grab(const pane_trace_t *T, int px, int py, int cw, int ch)
+{
+    grab.what = GRAB_NONE;
+    grab.vel = 0.0f;
+    grab.moved = false;
+    if (cw <= 0 || ch <= 0) return false;
+    const int col = px / cw, row = py / ch;
+    const ds_cap_t *c = ds_cap(ds_sel());
+    if (!c || T->trace.w <= 0) return false;
+    const bool map = ds_in(&T->bar, col, row);
+    if (!map && !ds_in(&T->trace, col, row)) return false;
+    uint32_t first, last;
+    sig_window(c, &first, &last);
+    grab.id = c->id;
+    grab.x0 = grab.lx = px; grab.y0 = py;
+    grab.left = T->trace.x * cw; grab.wide = T->trace.w * cw;
+    grab.two = T->trace.h * ch / 4 > 3 * ch ? T->trace.h * ch / 4 : 3 * ch;
+    grab.lms = lap_millis();
+    grab.first = (float)first; grab.span = (float)(last - first);
+    const float part = (float)(px - grab.left) / (float)grab.wide;
+    if (map) {
+        grab.at = part * (float)cap_pairs(c);
+        grab.what = ui_at.zoom_last ? GRAB_MAP : GRAB_SWEEP;
+        /* outside the window: it comes to the finger first */
+        if (grab.what == GRAB_MAP && (grab.at < grab.first || grab.at > grab.first + grab.span)) {
+            sig_set(grab.at - grab.span / 2.0f, grab.span);
+            grab.first = (float)ui_at.zoom_first;
+            grab.moved = true;
+        }
+        return true;
+    }
+    grab.at = grab.first + part * grab.span;
+    grab.what = GRAB_TRACE;
+    return true;
+}
+
+bool sig_drag(int px, int py)
+{
+    if (grab.what == GRAB_NONE) return false;
+    if (grab.id != grab_id()) { grab.what = GRAB_NONE; return false; }
+    const int dx = px - grab.x0, dy = py - grab.y0;
+    const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    const float per = 1.0f / (float)grab.wide;
+    if (grab.what == GRAB_TRACE) {
+        if (ax < 10 && ay < 10) return true;
+        if (ax >= ay && !ui_at.zoom_last) { grab.what = GRAB_NONE; return false; }  /* all of it shows: the page's swipe */
+        grab.what = ax >= ay ? GRAB_PAN : GRAB_ZOOM;
+        /* from here, not from where it landed: no jump */
+        grab.x0 = grab.lx = px; grab.y0 = py;
+        grab.at = grab.first + (float)(px - grab.left) * per * grab.span;
+        grab.moved = true;
+        return true;
+    }
+    switch (grab.what) {
+    case GRAB_PAN: {
+        sig_set(grab.first - (float)dx * per * grab.span, grab.span);
+        const uint32_t now = lap_millis(), dt = now - grab.lms;
+        if (dt >= 15u) {
+            const float v = (float)(grab.lx - px) * per * grab.span / (float)dt;
+            grab.vel = grab.vel * 0.4f + v * 0.6f;
+            grab.lx = px; grab.lms = now;
+        }
+        break;
+    }
+    case GRAB_ZOOM: {
+        float span = grab.span * powf(2.0f, (float)dy / (float)grab.two);
+        if (span < 32.0f) span = 32.0f;
+        sig_set(grab.at - (float)(px - grab.left) * per * span, span);
+        break;
+    }
+    case GRAB_MAP:
+        if (ax >= 3) grab.moved = true;
+        sig_set(grab.first + (float)dx * per * (float)cap_pairs(ds_cap(ds_sel())), grab.span);
+        break;
+    default: {              /* GRAB_SWEEP: the stretch between, and only that */
+        if (ax < 10 && !grab.moved) return true;
+        grab.moved = true;
+        const float to = grab.at + (float)dx * per * (float)cap_pairs(ds_cap(ds_sel()));
+        const float a = to < grab.at ? to : grab.at, z = to < grab.at ? grab.at : to;
+        sig_zoom_to(a > 0.0f ? (uint32_t)a : 0u, z > 0.0f ? (uint32_t)z : 0u);
+        break;
+    }
+    }
+    return true;
+}
+
+bool sig_moved(void) { return grab.moved; }
+
+bool sig_drop(void)
+{
+    const bool moved = grab.moved;
+    if (grab.what != GRAB_PAN || lap_millis() - grab.lms > 120u) grab.vel = 0.0f;
+    grab.what = GRAB_NONE;
+    grab.lms = lap_millis();
+    if (grab.vel != 0.0f) { grab.first = (float)ui_at.zoom_first; grab.span = (float)(ui_at.zoom_last - ui_at.zoom_first); }
+    return moved;
+}
+
+void sig_glide(void)
+{
+    if (grab.what != GRAB_NONE || grab.vel == 0.0f) return;
+    const uint32_t now = lap_millis();
+    uint32_t dt = now - grab.lms;
+    if (dt > 100u) dt = 100u;
+    grab.lms = now;
+    const float pairs = (float)cap_pairs(ds_cap(ds_sel()));
+    if (grab.id != grab_id() || !ui_at.zoom_last || !dt) { if (dt) grab.vel = 0.0f; return; }
+    grab.first += grab.vel * (float)dt;
+    sig_set(grab.first, grab.span);
+    grab.vel -= grab.vel * 3.0f * (float)dt / 1000.0f;
+    /* slower than a pixel a frame, or at an end */
+    if (fabsf(grab.vel) * (float)grab.wide < 0.02f * grab.span || grab.first <= 0.0f || grab.first >= pairs - grab.span) grab.vel = 0.0f;
+}
+
+/* Time under the trace: a tick and its time at round steps. */
+static void time_ruler(int x, int y, int w, uint32_t first, uint32_t last, uint32_t rate)
+{
+    if (!rate || last <= first || w < 16) return;
+    const float us = 1.0e6f / (float)rate, a = (float)first * us, span = (float)(last - first) * us;
+    /* the smallest of 1, 2, 5 x 10^n that leaves a time room to stand */
+    float step = 1.0f;
+    for (int k = 0; step * (float)w / span < 11.0f && k < 24; k++) step *= k % 3 == 1 ? 2.5f : 2.0f;
+    for (float t = floorf(a / step) * step; t < a + span; t += step) {
+        const int cx = x + (int)((t - a) * (float)w / span);
+        if (t < a || cx >= x + w) continue;
+        char s[20];
+        if (step >= 1000.0f) snprintf(s, sizeof(s), "%dms", (int)(t / 1000.0f + 0.5f));
+        else if (step >= 100.0f) snprintf(s, sizeof(s), "%d.%dms", (int)(t + 0.5f) / 1000, (int)(t + 0.5f) % 1000 / 100);
+        else if (step >= 10.0f) snprintf(s, sizeof(s), "%d.%02dms", (int)(t + 0.5f) / 1000, (int)(t + 0.5f) % 1000 / 10);
+        else snprintf(s, sizeof(s), "%d.%03dms", (int)(t + 0.5f) / 1000, (int)(t + 0.5f) % 1000);
+        lap_put_cell(cx, y, '|', DS_A(LAP_CYAN));
+        if (cx + 1 + (int)strlen(s) <= x + w) ds_put(cx + 1, y, 12, DS_DIM, "%s", s);
+    }
+}
+
+void pane_trace(pane_trace_t *T, int x, int y, int w, int trace_rows, int map_rows)
 {
     const int ci = ds_sel();
     const ds_cap_t *c = ds_cap(ci);
+    const bool tall = map_rows >= 2;
     T->trace = (ds_box_t){ x, y, w, trace_rows };
-    T->bar = (ds_box_t){ x, y + trace_rows + 1, w, 1 };
+    T->bar = (ds_box_t){ x, y + trace_rows + (tall ? 2 : 1), w, tall ? map_rows : 1 };
     if (!c || w <= 0 || trace_rows <= 0) { T->trace.w = T->bar.w = 0; return; }
+    const int kind = ui_prefs()->trace ? ui_prefs()->trace : DS_TR_ENV;
+    view_cols = kind == DS_TR_WF ? ds_waterfall_cols(w, ui_prefs()->wf) : w * 2;
+    sig_glide();
     uint32_t first, last;
     sig_window(c, &first, &last);
-    const int kind = ui_prefs()->trace ? ui_prefs()->trace : DS_TR_ENV;
     if (kind == DS_TR_WF) ds_waterfall(x, y, w, trace_rows, ci, first, last, ui_prefs()->wf);
     else ds_trace(x, y, w, trace_rows, ci, first, last, kind, ui_at.msg);
     ds_bit_ruler(x, y + trace_rows, w, ci, first, last, ui_at.msg);
     /* where the window sits in the whole capture, messages marked */
     const uint32_t pairs = cap_pairs(c);
     if (!pairs || w < 4) return;
+    if (tall) {
+        time_ruler(x, y + trace_rows + 1, w, first, last, c->meta.rate_hz);
+        if (ds_shape(x, T->bar.y, w, map_rows, ci, first, last)) return;
+    }
+    const int by = T->bar.y + T->bar.h - 1;
     const int a = (int)((uint64_t)first * (uint32_t)w / pairs), b = (int)((uint64_t)last * (uint32_t)w / pairs);
     for (int i = 0; i < w; i++) {
         const uint32_t p0 = (uint32_t)((uint64_t)i * pairs / (uint32_t)w);
@@ -443,7 +672,7 @@ void pane_trace(pane_trace_t *T, int x, int y, int w, int trace_rows)
         bool msg = false;
         for (int m = 0; m < c->nmsg && !msg; m++) msg = c->msg[m].start_pair < p1 && c->msg[m].end_pair > p0;
         const bool in = i >= a && i <= (b > a ? b - 1 : a);
-        lap_put_cell(x + i, T->bar.y, in ? (msg ? '#' : '=') : (msg ? ':' : '-'),
+        lap_put_cell(x + i, by, in ? (msg ? '#' : '=') : (msg ? ':' : '-'),
                      in ? DS_FRAME : msg ? DS_A(ds_mod_ink(c->sig.mod) & 7) : DS_FAINT);
     }
 }
@@ -469,15 +698,6 @@ int pane_trace_msg(const pane_trace_t *T, int col)
     return -1;
 }
 
-uint32_t pane_bar_pair(const pane_trace_t *T, int col)
-{
-    const uint32_t pairs = cap_pairs(ds_cap(ds_sel()));
-    if (T->bar.w <= 0) return 0;
-    if (col < T->bar.x) col = T->bar.x;
-    if (col >= T->bar.x + T->bar.w) col = T->bar.x + T->bar.w - 1;
-    return (uint32_t)((uint64_t)pairs * (uint32_t)(col - T->bar.x) / (uint32_t)T->bar.w);
-}
-
 static const char *trace_name(void)
 {
     const uint8_t t = ui_prefs()->trace;
@@ -492,7 +712,10 @@ const char *pane_trace_title(void)
     if (!c) { snprintf(title, sizeof(title), "%s", trace_name()); return title; }
     uint32_t first, last;
     sig_window(c, &first, &last);
-    snprintf(title, sizeof(title), "%s  %s .. %s", trace_name(), ds_dur(first, c->meta.rate_hz), ds_dur(last, c->meta.rate_hz));
+    char in[16] = "";
+    sig_zoom_text(in, sizeof(in));
+    snprintf(title, sizeof(title), "%s  %s%s%s .. %s", trace_name(), ui_at.zoom_last ? in : "", ui_at.zoom_last ? "  " : "",
+             ds_dur(first, c->meta.rate_hz), ds_dur(last, c->meta.rate_hz));
     return title;
 }
 
@@ -568,6 +791,48 @@ int pane_estimate(const ds_cap_t *c, int x, int y, int w, int h, bool grid)
         rows = row + 1;
     }
     return rows;
+}
+
+/* The pulses of a capture in microseconds, + high and - low, from where its
+   bits start; kept while it stays the same. */
+#define PULSES_MAX 1024
+static struct { uint32_t id, nraw, rate; float sps; int n; int32_t most, us[PULSES_MAX]; } pulses;
+
+static void pulses_of(const ds_cap_t *c)
+{
+    if (pulses.id == c->id && pulses.nraw == c->nraw && pulses.rate == c->meta.rate_hz && pulses.sps == c->sig.sps) return;
+    pulses.id = c->id; pulses.nraw = c->nraw; pulses.rate = c->meta.rate_hz; pulses.sps = c->sig.sps;
+    pulses.n = 0;
+    if (!c->raw || !c->raw_pair || !c->meta.rate_hz) return;
+    for (int m = 0; m < c->nmsg; m++) {
+        const lap_sig_msg_t *g = &c->msg[m];
+        const uint32_t end = g->first_bit + g->nbits;
+        if (end > c->nraw) break;
+        for (uint32_t b = g->first_bit; b < end && pulses.n < PULSES_MAX; ) {
+            uint32_t e = b + 1u;
+            while (e < end && c->raw[e] == c->raw[b]) e++;
+            const uint32_t to = e < end ? c->raw_pair[e] : g->end_pair;
+            if (to > c->raw_pair[b]) {
+                const int32_t us = (int32_t)((uint64_t)(to - c->raw_pair[b]) * 1000000u / c->meta.rate_hz);
+                pulses.us[pulses.n++] = c->raw[b] ? us : -us;
+            }
+            b = e;
+        }
+    }
+    pulses.most = ds_heaps_span(pulses.us, pulses.n);
+}
+
+bool pane_pulses(const ds_cap_t *c, int x, int y, int w, int h)
+{
+    if (!c || c->stage != DS_ST_DONE || h < 6 || w < 30) return false;
+    if (c->sig.mod != LAP_SIG_OOK && c->sig.mod != LAP_SIG_ASK && c->sig.mod != LAP_SIG_FSK) return false;
+    pulses_of(c);
+    if (pulses.n < 3 || !pulses.most) return false;
+    lap_hline(x, y, w, '-', DS_FAINT);
+    const int k = ds_put(x + 1, y, w - 2, DS_FRAME, " PULSES ");
+    ds_put(x + 1 + k, y, w - 2 - k, DS_DIM, "%d%s ", pulses.n, pulses.n == PULSES_MAX ? "+" : "");
+    ds_heaps(x, y + 1, w, h - 1, pulses.us, pulses.n, pulses.most, c->sig.sps * 1.0e6f / (float)c->meta.rate_hz, c->sig.mod != LAP_SIG_FSK);
+    return true;
 }
 
 void pane_messages(pane_msgs_t *M, const ds_cap_t *c, int x, int y, int w, int h, bool chips)
@@ -961,6 +1226,94 @@ void tbl_field_key(void)
     ui_at.anchor = ui_at.cursor;
 }
 
+/* In how many rows each aligned bit differs from the row they are compared
+   with; counted again when the table changes, and once a second. */
+static struct { int p, rows, ref; uint32_t n, ms; uint16_t moved[DS_BIT_MAX]; } moves;
+
+bool pane_moves(int x, int y, int w, int h)
+{
+    const int p = ui_cap_proto();
+    const ds_proto_t *pr = ds_proto(p);
+    const int rows = ds_proto_rows(p);
+    if (!pr || rows < 2 || h < 4 || w < 24) return false;
+    if (!moves.ms || moves.p != p || moves.rows != rows || moves.ref != pr->ref || lap_millis() - moves.ms > 1000u) {
+        static uint8_t mask[DS_BIT_MAX];
+        moves.p = p; moves.rows = rows; moves.ref = pr->ref;
+        moves.ms = lap_millis() | 1u;
+        moves.n = 0;
+        memset(moves.moved, 0, sizeof(moves.moved));
+        const int most = rows < 200 ? rows : 200;       /* the newest are the ones on show */
+        for (int k = 0; k < most; k++) {
+            uint32_t n = ds_proto_diff(p, k, mask, sizeof(mask));
+            if (n > DS_BIT_MAX) n = DS_BIT_MAX;
+            int c, m;
+            const uint8_t *bits;
+            if (ds_proto_row(p, k, &c, &m)) {
+                uint32_t end = ds_msg_bits(c, m, &bits) + ds_proto_align(p, k);
+                if (end > DS_BIT_MAX) end = DS_BIT_MAX;
+                if (end > moves.n) moves.n = end;
+            }
+            for (uint32_t b = 0; b < n; b++) moves.moved[b] = (uint16_t)(moves.moved[b] + (mask[b] ? 1u : 0u));
+        }
+    }
+    if (!moves.n) return false;
+    uint32_t live = 0;
+    int top = 1;
+    for (uint32_t b = 0; b < moves.n; b++) { live += moves.moved[b] != 0; if (moves.moved[b] > top) top = moves.moved[b]; }
+    lap_hline(x, y, w, '-', DS_FAINT);
+    const int k = ds_put(x + 1, y, w - 2, DS_FRAME, " WHAT MOVES ");
+    ds_put(x + 1 + k, y, w - 2 - k, DS_DIM, "%lu of %lu bits over %d rows ", (unsigned long)live, (unsigned long)moves.n, rows);
+    /* the bars, then the fields they stand over */
+    const uint32_t al = ds_proto_align(p, pr->ref >= 0 ? pr->ref : 0);
+    ds_moves(x, y + 1, w, h - 2, moves.moved, moves.n, top, pr, al, ui_at.cursor);
+    int right = x;
+    for (int f = 0; f < pr->nfield; f++) {
+        const lap_sig_field_t *fd = &pr->field[f];
+        const int a = x + (int)((uint64_t)(fd->start + al) * (uint32_t)w / moves.n);
+        const int b = x + (int)((uint64_t)(fd->end + al) * (uint32_t)w / moves.n);
+        if (a < right || a >= x + w) continue;
+        right = a + ds_put(a, y + h - 1, (b < x + w ? b : x + w) - a, DS_A(ds_field_ink(fd->type)), "|%s", ds_field_label(pr, f));
+    }
+    return true;
+}
+
+/* The capture and message of the picked row, and the pairs around it. */
+static bool row_burst(int *c, int *m, uint32_t *a, uint32_t *b)
+{
+    if (!ds_proto_row(ui_cap_proto(), ui_at.row, c, m)) return false;
+    const ds_cap_t *cp = ds_cap(*c);
+    if (!cp || *m < 0 || *m >= cp->nmsg) return false;
+    const lap_sig_msg_t *g = &cp->msg[*m];
+    const uint32_t pad = (g->end_pair - g->start_pair) / 32u + 4u, pairs = cap_pairs(cp);
+    *a = g->start_pair > pad ? g->start_pair - pad : 0u;
+    *b = g->end_pair + pad < pairs ? g->end_pair + pad : pairs;
+    return *a < *b;
+}
+
+bool pane_row_signal(int x, int y, int w, int h)
+{
+    int c, m;
+    uint32_t a, b;
+    if (h < 5 || w < 24 || !row_burst(&c, &m, &a, &b)) return false;
+    const ds_cap_t *cp = ds_cap(c);
+    lap_hline(x, y, w, '-', DS_FAINT);
+    const int k = ds_put(x + 1, y, w - 2, DS_FRAME, " ROW %d.%d OFF THE AIR ", c + 1, m + 1);
+    ds_put(x + 1 + k, y, w - 2 - k, DS_DIM, "%s ", ds_dur(b - a, cp->meta.rate_hz));
+    ds_trace(x, y + 1, w, h - 2, c, a, b, cp->sig.mod == LAP_SIG_FSK ? DS_TR_FREQ : DS_TR_ENV, m);
+    ds_bit_ruler(x, y + h - 1, w, c, a, b, m);
+    return true;
+}
+
+void ui_show_row(void)
+{
+    int c, m;
+    uint32_t a, b;
+    if (!row_burst(&c, &m, &a, &b)) return;
+    ui_select_cap(c);
+    ui_at.msg = m;
+    if (ds_cap(c)->nmsg > 1) sig_zoom_to(a, b);
+}
+
 /* ---- SEND ------------------------------------------------------------------ */
 
 const ds_proto_t *send_proto(void)
@@ -1274,11 +1627,12 @@ static void air_strip(const ds_proto_t *p, uint32_t n, int x, int y, int w)
    for OOK), '|' where it changes. The next bit after the last one drawn. */
 #define AIR_LAB 4
 static uint32_t air_trace(const ds_proto_t *p, const uint8_t *bits, uint32_t n, uint32_t from, bool ook,
-                          int x, int y, int w)
+                          int x, int y, int w, int h)
 {
     if (from >= n) return n;
+    const int low = y + h - 1;
     ds_put(x, y, AIR_LAB, DS_DIM, "%s", ook ? "on" : "1");
-    ds_put(x, y + 1, AIR_LAB, DS_DIM, "%s", ook ? "off" : "0");
+    ds_put(x, low, AIR_LAB, DS_DIM, "%s", ook ? "off" : "0");
     const uint32_t per = (uint32_t)((w - AIR_LAB) / 2);
     const uint32_t to = from + per < n ? from + per : n;
     unsigned prev = bits[from] & 1u;
@@ -1286,9 +1640,15 @@ static uint32_t air_trace(const ds_proto_t *p, const uint8_t *bits, uint32_t n, 
         const unsigned b = bits[i] & 1u;
         const uint8_t a = air_ink(p, i);
         const int cx = x + AIR_LAB + (int)(i - from) * 2;
-        if (b != prev) lap_put_cell(cx, y + 1, '|', a);
-        else lap_put_cell(cx, b ? y : y + 1, '_', a);
-        lap_put_cell(cx + 1, b ? y : y + 1, '_', a);
+        /* a tall high has a body in the plain shade of its field */
+        if (b) for (int r = y + 1; r <= low && h > 2; r++) {
+            lap_put_cell(cx, r, ':', (uint8_t)(a & ~LAP_BRIGHT));
+            lap_put_cell(cx + 1, r, ':', (uint8_t)(a & ~LAP_BRIGHT));
+        }
+        if (b != prev) {
+            for (int r = y + 1; r <= low; r++) lap_put_cell(cx, r, '|', a);
+        } else lap_put_cell(cx, b ? y : low, '_', a);
+        lap_put_cell(cx + 1, b ? y : low, '_', a);
         prev = b;
     }
     return to;
@@ -1379,13 +1739,21 @@ void pane_air(int x, int y, int w, int h)
     lap_box(x, y, w, h, title, DS_FRAME);
     const int ix = x + 2, iw = w - 4;
     /* strip 2, trace 2, tones 3, ruler 1; then a caption over the trace, a
-       blank over the tones, a second trace. Short boxes lose them in reverse,
-       then the ruler, the tones, the trace. */
+       blank over the tones, more lines of trace, taller lines. Short boxes
+       lose them in reverse, then the ruler, the tones, the trace. */
     const int inner = h - 2;
     const bool trace = inner >= 4, tones = inner >= 7, ruler = bd && inner >= 8;
     const int base = 2 + (trace ? 2 : 0) + (tones ? 3 : 0) + (ruler ? 1 : 0);
     const bool caption = trace && inner >= base + 1, gap = tones && inner >= base + 2;
-    const bool second = trace && inner >= base + 2 + 3;
+    const int per_line = (iw - AIR_LAB) / 2 > 0 ? (iw - AIR_LAB) / 2 : 1;
+    int lines = 1, th = 2;
+    if (gap) {
+        const int left = inner - (base - 2) - 1, need = (int)((n + (uint32_t)per_line - 1u) / (uint32_t)per_line);
+        lines = left / 3 < need ? left / 3 : need;
+        if (lines < 1) lines = 1;
+        th = left / lines - 1;
+        if (th > 6) th = 6;
+    }
     const bool ook = c->sig.mod == LAP_SIG_OOK;
     int r = y + 1;
     if (inner >= 2) { air_strip(p, n, ix, r, iw); r += 2; }
@@ -1397,13 +1765,13 @@ void pane_air(int x, int y, int w, int h)
         r++;
     }
     if (trace) {
-        const uint32_t per = (uint32_t)((iw - AIR_LAB) / 2);
-        uint32_t from = air_from(p, n, second ? per * 2u : per);
-        for (int k = 0; k < (second ? 2 : 1) && from < n; k++) {
+        const uint32_t per = (uint32_t)per_line;
+        uint32_t from = air_from(p, n, per * (uint32_t)lines);
+        for (int k = 0; k < lines && from < n; k++) {
             const uint32_t to = from + per < n ? from + per : n;
             if (caption) air_caption(p, from, to, ix + AIR_LAB, r++, iw - AIR_LAB);
-            from = air_trace(p, bits, n, from, ook, ix, r, iw);
-            r += 2;
+            from = air_trace(p, bits, n, from, ook, ix, r, iw, th);
+            r += th;
         }
     }
     if (tones) {

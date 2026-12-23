@@ -73,6 +73,14 @@ int lsm_receive(lsm_store_t *s, const lr433_msg_t *msg, uint32_t hz, float rssi,
     m->hz = hz;
     m->rssi = rssi;
     m->source = source;
+#ifdef LR433_METER_DETAIL
+    if (msg->ert.valid) m->ert = msg->ert;
+    if (msg->proto == LR433_P_NEPTUNE_R900) {
+        m->leak_now = msg->leak_now;
+        m->leak_history = msg->leak_history;
+        m->backflow = msg->backflow;
+    }
+#endif
     if (msg->consumption >= 0) {
         const lsm_point_t *last = m->count ? lsm_point(m, m->count - 1) : NULL;
         /* A change is a point; so is the same reading after a quiet spell. */

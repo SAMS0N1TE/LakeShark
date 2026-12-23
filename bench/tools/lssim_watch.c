@@ -2,15 +2,13 @@
 #include "esp_timer.h"
 #include "rec_watch.h"
 #include "ls_mesh.h"
-#include "ls_mixrf.h"
-#include "ls_mixrf_control.h"
+#include "subghz_file.h"
 #include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 static rec_watch_status_t state;
 static int32_t sim_pulses[REC_WATCH_SLOTS][100];
-static ls_mixrf_status_t mix;
 static rec_source_t source;
 /* LSSIM_SUBGHZ_SRC=lora or cc1101 starts READ on that receiver, so a shot of
    something only one of them has (LEARN on the LoRa chip) needs no picker
@@ -27,16 +25,7 @@ rec_source_t rec_watch_source(void)
     return source;
 }
 bool rec_watch_select_source(rec_source_t next){if(state.enabled)return false;source_read=true;source=next;return true;}
-bool ls_mixrf_capture(bool on,uint32_t hz){if(!ls_mixrf_cc_request(&mix,LS_MIXRF_OWNER_REC,on,hz,false))return false;mix.capturing=on;mix.frequency=hz;return true;}
 static uint32_t frequency=433920000;
-bool ls_mixrf_start(void){mix.ready=mix.keyboard=mix.power=mix.cc=mix.nfc=mix.nrf=true;mix.cc_version=0x14;mix.nfc_identity=0x2a;strcpy(mix.status,"SIMULATED keyboard radios");return true;}
-void ls_mixrf_snapshot(ls_mixrf_status_t *out){if(mix.receiving)mix.samples=(uint32_t)(esp_timer_get_time()/100000);if(out)*out=mix;}
-bool ls_mixrf_receive_owned(ls_mixrf_owner_t owner,bool on,uint32_t hz){if(!ls_mixrf_cc_request(&mix,owner,on,hz,false))return false;mix.receiving=on;mix.frequency=hz;mix.rssi=-78;return true;}
-bool ls_mixrf_receive(bool on,uint32_t hz){return ls_mixrf_receive_owned(LS_MIXRF_OWNER_MONITOR,on,hz);}
-void ls_mixrf_diagnostics(void){}
-bool ls_mixrf_scan_owned(ls_mixrf_owner_t owner,bool on){if(!ls_mixrf_claim(&mix.scan_owner,owner,on))return false;mix.scanning=mix.scan_requested=on;mix.sweeps=12;mix.energy_hits=82;for(int i=0;i<84;i++)mix.occupancy[i]=(i>=10&&i<22)?160:(i>=55&&i<62)?90:0;return true;}
-bool ls_mixrf_scan(bool on){return ls_mixrf_scan_owned(LS_MIXRF_OWNER_MONITOR,on);}
-bool ls_mixrf_nfc_watch(bool on){mix.nfc_watching=mix.nfc_requested=on;return true;}
 static int threshold=0,gap=30,minimum_edges=6;
 static uint32_t min_pulse=40,max_span=8000000;
 int rec_get_thresh(void){return threshold;}
@@ -389,8 +378,6 @@ bool rec_watch_request_pin(uint32_t id,bool pin)
 {for(int i=0;i<state.count;i++)if(state.event[i].id==id){state.event[i].pinned=pin;return true;}return false;}
 bool rec_watch_alert_target(const char *peer)
 {if(!peer)return false;strncpy(state.peer,peer,16);state.peer[16]=0;state.alerts=peer[0]!=0;return true;}
-
-bool ls_mixrf_card_scan(bool on){mix.card_requested=mix.card_scanning=on;mix.card_polls=12;mix.card_tx=12;return true;}
 
 /* Standalone watch fixtures have no finger; lssim has its own (lssim_input.c).
    Not weak: a weak definition is not found across objects by the MinGW linker. */

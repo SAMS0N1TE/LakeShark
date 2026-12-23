@@ -385,6 +385,24 @@ def main():
     check("install over serial (no bridge)", board.apps.get("demo.lap") == data and reply == "APP OK end demo.lap", reply)
     check("  progress went up to the whole file", seen and seen[-1] == len(data) and seen == sorted(seen))
 
+    # several boards on USB: nothing goes to one that nobody named
+    from types import SimpleNamespace
+    ports, desk = lapboard.board_ports, lapboard._desk
+    try:
+        one, two = (SimpleNamespace(device="COM%d" % (900 + i), serial_number="S%d" % i) for i in (1, 2))
+        lapboard._desk = lambda: {}
+        lapboard.board_ports = lambda: [one]
+        check("the only board is the board", lapboard.SerialLink().port == "COM901")
+        lapboard.board_ports = lambda: [one, two]
+        try:
+            check("of two boards none is guessed", False, lapboard.SerialLink().port)
+        except lapboard.BoardError as e:
+            check("of two boards none is guessed", str(e).startswith("2 boards on USB") and "COM902" in str(e), str(e))
+        lapboard._desk = lambda: {"board": "S1"}
+        check("the desk's own board is known", lapboard.SerialLink().port == "COM901")
+    finally:
+        lapboard.board_ports, lapboard._desk = ports, desk
+
     # 5. a corrupted chunk
     board.corrupt = True
     try:

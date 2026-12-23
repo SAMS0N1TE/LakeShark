@@ -100,7 +100,20 @@ typedef struct {
 int ls_tui_transitions(ls_tui_transition_t out[8]);
 void ls_tui_transition_present(uint32_t present_us, int cells, uint32_t sync_us);
 
+/* Slide controls (ls_slide.h): press a key of the app's deck by its row; the
+   screen showing; and whether something covers it or has it locked. */
+bool ls_tui_router_deck(int row);
+const ls_tui_screen_t *ls_tui_screen_now(void);
+bool ls_tui_router_over(void);
+/* The current screen and its chrome, no overlay, into any surface. */
+void ls_tui_router_page(tui_surface *sf);
+
 void ls_tui_screen_show(int index);
+/* The row of tabs off the glass; whoever asks has them somewhere else. */
+void ls_tui_screen_hide_tabs(bool hide);
+/* Told which screen is about to open, before the open one leaves and the new
+   one asks for its memory. */
+void ls_tui_screen_on_move(void (*fn)(const ls_tui_screen_t *to));
 /* The same, made at the start of the next frame's draw: for a switch asked
    from inside the screen that would leave (an SD app's callback, through
    lap_action), so that screen is not closed while its own code runs. */
@@ -116,6 +129,11 @@ void ls_tui_screen_set_bare(bool on);
 /* Bare and no status or hint row either: every cell to the screen. */
 void ls_tui_screen_set_full(bool on);
 bool ls_tui_screen_is_full(void);
+/* After set_full: a full screen that is only looked at, so the slide sheets
+   keep the reach they have in any app. Without it a full screen is a game and
+   keeps all but a thin edge. Goes when full does. */
+void ls_tui_screen_keep_edges(void);
+bool ls_tui_screen_owns_edges(void);
 bool ls_tui_screen_is_bare(void);
 
 /* "Run this receiver", or NULL for "nothing here needs one". */
@@ -192,6 +210,8 @@ void ls_tui_screen_set_tab_count(int n);
 /* Name the strip's destinations outright. */
 
 void ls_tui_screen_set_tabs(const int *indices, int n);
+/* The screen a place on the strip opens, -1 past its end. */
+int ls_tui_screen_tab(int slot);
 
 /* Where a registered screen sits in the register, or -1. The tab list is
    written in screen indices and everything else names apps; this is how a
@@ -218,6 +238,11 @@ bool ls_tui_keyboard_mode(void);
    the rotation lives in the display layer, which this component deliberately
    knows nothing about. F11 lands here; took the status-row tap out. */
 void ls_tui_screen_set_rotate_cb(void (*cb)(void));
+
+/* F8, where it is not a tab: the keyboard light, the same step as
+   SET > POWER > Keyboard light. The board's UI sets it; unset, F8 stays a
+   tab key and nothing else. */
+void ls_tui_screen_set_keylight_cb(void (*cb)(void));
 
 /*"Stop the session and start it again."
 

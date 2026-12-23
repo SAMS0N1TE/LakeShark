@@ -12,8 +12,14 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "ls_version.h"
+#include "ls_board.h"
 
 static const char *TAG = "safe";
+
+#if LS_HAS_USB_DIAG
+/* main/tab5_diag.c prints each stage on the USB-C console. */
+void tab5_diag_mark(const char *what) __attribute__((weak));
+#endif
 
 RTC_NOINIT_ATTR static ls_safe_state_t s_state;
 
@@ -89,6 +95,9 @@ void ls_safe_stage(ls_safe_stage_t stage)
     portENTER_CRITICAL(&s_state_mux);
     ls_safe_note_stage(&s_state, stage);
     portEXIT_CRITICAL(&s_state_mux);
+#if LS_HAS_USB_DIAG
+    if (tab5_diag_mark) tab5_diag_mark(ls_safe_stage_name(stage));
+#endif
 }
 
 void ls_safe_app(const char *name)

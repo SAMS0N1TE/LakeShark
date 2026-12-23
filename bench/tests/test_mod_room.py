@@ -226,6 +226,8 @@ class ModRoomTest(unittest.TestCase):
         lib = sorted(str(p) for p in (SPIFFS / 'spiffs' / 'src').glob('spiffs_*.c'))
         built = subprocess.run([shutil.which('gcc'), '-std=gnu11', '-O1', '-w', '-I', str(path / 'stub'),
                                 '-I', str(SPIFFS / 'include'), '-I', str(SPIFFS / 'spiffs' / 'src'),
+                                # the weights the firmware builds SPIFFS with (cmake/ls_spiffs_tune.cmake)
+                                '-include', str(ROOT / 'components/lakeshark/board/ls_spiffs_tune.h'),
                                 str(path / 'test.c'), *lib, '-o', str(path / 'test.exe')],
                                capture_output=True, text=True)
         if built.returncode:

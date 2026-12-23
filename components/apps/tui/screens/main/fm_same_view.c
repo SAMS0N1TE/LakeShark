@@ -232,7 +232,7 @@ bool fm_same_key(ls_tk_t k)
 }
 bool fm_same_touch(int col, int row)
 {
-    if (tui_rect_contains(buttons, col, row)) {
+    if (ls_btn_in_bar(buttons, LS_BTN_SLOT_WATERFALL, col, row)) {
         int slot = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (slot == 0) move(-1); else if (slot == 2) move(1); else if (slot == 1) detail = !detail;
         return true;

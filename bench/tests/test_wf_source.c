@@ -205,6 +205,7 @@ const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_step_control_now(int delta) { (void)delta; return false; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 /* ---- between cases ------------------------------------------------------ */
 

@@ -1069,11 +1069,11 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     if (s_c6_page) { ls_c6_view_draw(sf, a); return; }
     long st = -1;
     if (!get_int("ota.stage", &st)) {
-        ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_update_view_updates_over_wifi_are, "Updates over WiFi are not in this build"), "ESC goes back");
+        ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_update_view_updates_over_wifi_are, "Updates over WiFi are not in this build"), LS_KEYS("ESC goes back", "BACK returns"));
         return;
     }
     if (a.w < 30 || a.h < 18) {
-        ls_panel_notice(sf, a, NULL, "Enlarge the pane", "ESC goes back");
+        ls_panel_notice(sf, a, NULL, "Enlarge the pane", LS_KEYS("ESC goes back", "BACK returns"));
         return;
     }
     int64_t t = 0; /* Only byte acknowledgements advance scene motion. */

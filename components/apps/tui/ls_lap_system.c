@@ -1,6 +1,7 @@
 /* Phase 3 system services. No app callbacks or filesystem operations on I/O
  * producer tasks. Broker records contain identities and copied bytes only. */
 #include "ls_lap_system.h"
+#include "ls_rt_hook.h"
 #include "desk/ls_desk_host.h"
 #include "ls_lap_sys.h"
 #include "ls_lap_service.h"
@@ -119,6 +120,12 @@ static mailbox_t *mailbox(const char *id, bool create) {
     if (create) for (int i=0;i<8;i++) if (!mail[i].id[0]) {
         snprintf(mail[i].id,sizeof(mail[i].id),"%s",id); return &mail[i];
     }
+    /* All taken: one that holds nothing any more, so app nine can post too. */
+    if (create) for (int i=0;i<8;i++) {
+        mailbox_t *m=&mail[i]; const uint32_t now=tick_ms();
+        if (m->count||m->dropped||m->topics[0][0]||m->topics[1][0]||m->topics[2][0]||m->topics[3][0]||now-m->window<1000||(m->noticed&&now-m->notice_at<1000)) continue;
+        memset(m,0,sizeof(*m)); snprintf(m->id,sizeof(m->id),"%s",id); return m;
+    }
     return NULL;
 }
 static bool topic_copy(char out[32], const char *src) {
@@ -145,6 +152,27 @@ int lap_ipc_unsubscribe(const char *topic) {
     }
     m->count=kept; return 0;
 }
+/* One copy into each mailbox that wants the topic, or only into `only`'s. */
+static int post(const char *only, const char *sender, const char *t, uint32_t type, const void *data, uint32_t len) {
+    int delivered=0;
+    for (int i=0;i<8;i++) for (int j=0;j<4;j++) if (mail[i].id[0]&&!strcmp(mail[i].topics[j],t)&&(!only||!strcmp(only,mail[i].id))) {
+        mailbox_t *m=&mail[i];
+        if (m->count==8) { m->dropped++; break; }
+        lap_ipc_message_t *msg=&m->queue[(m->head+m->count++)%8];
+        memset(msg,0,sizeof(*msg)); msg->size=sizeof(*msg); msg->version=1; msg->type=type; msg->data_len=len;
+        strcpy(msg->sender,sender); strcpy(msg->topic,t); if (len) memcpy(msg->data,data,len);
+        delivered++; break;
+    }
+    return delivered;
+}
+bool ls_lap_rule_send(const char *id, const char *word) {
+    /* Only to an app that runs: in a closed one's mailbox it would wait and happen the next time that is opened. */
+    for (unsigned i=0;i<LS_LAP_CONTEXTS;i++) {
+        const system_t *s=ls_lap_instance_extension_at(i);
+        if (s&&!strcmp(s->id,id)) return post(id,"routines","routine.do",1,word,(uint32_t)strlen(word)+1)>0;
+    }
+    return false;
+}
 int lap_ipc_publish(const char *topic, uint32_t type, const void *data, uint32_t len) {
     char t[32]; if (!live() || !topic_copy(t,topic) || len>192 || (len&&!ls_lap_api_readable(data,len))) return LAP_SYS_EINVAL;
     mailbox_t *sender=mailbox(ctx()->id,true); if (!sender) return LAP_SYS_ELIMIT;
@@ -152,16 +180,9 @@ int lap_ipc_publish(const char *topic, uint32_t type, const void *data, uint32_t
     if (now-sender->window>=1000) { sender->window=now; sender->publishes=0; }
     if (sender->publishes>=8) return LAP_SYS_ELIMIT;
     sender->publishes++;
-    int delivered=0;
-    for (int i=0;i<8;i++) for (int j=0;j<4;j++) if (mail[i].id[0]&&!strcmp(mail[i].topics[j],t)) {
-        mailbox_t *m=&mail[i];
-        if (m->count==8) { m->dropped++; break; }
-        lap_ipc_message_t *msg=&m->queue[(m->head+m->count++)%8];
-        memset(msg,0,sizeof(*msg)); msg->size=sizeof(*msg); msg->version=1; msg->type=type; msg->data_len=len;
-        strcpy(msg->sender,ctx()->id); strcpy(msg->topic,t); if (len) memcpy(msg->data,data,len);
-        delivered++; break;
-    }
-    return delivered;
+    const int heard=ls_rt_hook.said&&!strcmp(t,"routine.said");
+    if (heard) ls_rt_hook.said(ctx()->id,type,data,len);
+    return heard+post(NULL,ctx()->id,t,type,data,len);
 }
 int lap_ipc_next(lap_ipc_message_t *out) {
     if (!live() || !ls_lap_api_readable(out,sizeof(*out))) return LAP_SYS_EINVAL;

@@ -1,0 +1,85 @@
+# LTE cells (API 2.16)
+
+The board's own search for LTE towers and its list of cells, for apps. It is
+the search CELL WATCH and WARDRIVE use, and the list is the same one. Declared
+in `include/lakeshark_app.h` under `LAP_API_216`. Example: `apps/towers`.
+
+Receive only. The board listens to what every tower broadcasts to every phone:
+sync, MIB and SIB1. No call transmits, and nothing here reads traffic, paging or
+anything about a phone.
+
+| Call | Does |
+|---|---|
+| `lap_cell_bands(out, max)` | the bands the search covers: number, range, EARFCNs, region. Its index goes into `lap_cell_start` |
+| `lap_cell_start(band, hz, flags)` | searches one band or `LAP_CELL_ALL_BANDS`, once or with `LAP_CELL_KEEP_GOING`; with `hz`, follows that one channel |
+| `lap_cell_stop()` | stops this app's search |
+| `lap_cell_status(&st)` | what it is doing, how far, how many cells, and how this app's last search ended |
+| `lap_cell_serial()` | steps on every change to the list |
+| `lap_cells(out, max, sizeof(out[0]), view)` | copies the list: newest, strongest or by channel; all, named, or marked to check |
+| `lap_cell_levels(id, out, max)` | one cell's newest levels, oldest first |
+| `lap_cell_check_text(id, bit, out, cap)` | one check mark in words |
+| `lap_cell_operator(mcc, mnc, digits)` | an operator's name, or `""` |
+
+## A whole search
+
+```c
+static lap_cell_t cells[64];
+static uint32_t serial;
+static int n;
+
+static void enter(void) { lap_cell_start(LAP_CELL_ALL_BANDS, 0, LAP_CELL_KEEP_GOING); }
+
+static void draw(void)
+{
+    if (lap_cell_serial() != serial) {
+        serial = lap_cell_serial();
+        n = lap_cells(cells, 64, sizeof(cells[0]), LAP_CELLS_BY_LEVEL);
+    }
+    lap_clear(LAP_ATTR(LAP_WHITE, LAP_BLACK));
+    for (int i = 0; i < n && i < lap_rows(); i++) lap_put_str(0, i, cells[i].name, LAP_ATTR(LAP_CYAN, LAP_BLACK));
+}
+```
+
+The manifest needs `.flags = LAP_CAP_RADIO_RX`.
+
+## What a record holds
+
+| Field | From | With |
+|---|---|---|
+| `hz`, `earfcn`, `band`, `pci`, `level_tenths`, `best_tenths` | sync and reference signals | RTL-SDR |
+| `rb` (100 is 20 MHz), `ports` | MIB | RTL-SDR; 0 until read |
+| `net[]`, `area`, `cell_id`, `LAP_CELL_BARRED`, `LAP_CELL_TDD` | SIB1 | HIGH RATE with a HackRF: `LAP_CELL_NAMED` is set |
+| `lat`, `lon` | GPS where it was strongest | `LAP_CELL_POS` |
+| `looks`, `first_unix`, `last_unix`, `age_s` | the list | always |
+
+HIGH RATE is a restart of the board that CELL WATCH offers. Apps do not run in
+it; the names it reads are in the list afterwards.
+
+Levels are close to dBm for the gain in use, but the receivers are not
+calibrated: compare cells with each other.
+
+## Rules
+
+- `lap_cell_start` returns at once. `LAP_CELL_WAITING` means the receiver is
+  still in other hands: WARDRIVE's own cell search steps aside for an app.
+- One RTL-SDR does one thing at a time. Close `lap_rx_*` on it before a search.
+- Following a channel gives a few levels a second. File them with
+  `lap_bearing_add` while the user turns, and the map says where the tower is.
+- `LAP_CELL_KEEP_GOING` picks up again by itself when the dongle comes back;
+  `ended` says why it paused.
+- Closing the app stops the search. A service (`LAP_CAP_SERVICE`) keeps it.
+- The list is shared and read only: an app cannot clear it or a check mark.
+- `lap_cells` copies through PSRAM, 184 bytes a cell while it runs. The search
+  and the list cost an app nothing: they are the board's.
+
+## Saved drives
+
+WARDRIVE's drives are files an app reads with `lap_sd_*`:
+`/sdcard/wardrive/*.csv` (WigleWifi-1.6: Wi-Fi, Bluetooth and named LTE cells)
+and `*.gpx`. What the watchers hear live is in `lap_seen_*`.
+
+## On the PC
+
+`lssim` answers with eight made-up cells on six channels, one look every
+400 ms, whose levels swing with `heading=`. `cellrx=0` unplugs the dongle.
+Nothing is received.

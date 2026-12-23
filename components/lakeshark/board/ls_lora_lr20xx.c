@@ -1148,7 +1148,7 @@ static bool LORA_HOT read_stat_ok(void);
 
 #define FIFO_READ_MAX 257   /* the 259-byte packet buffer less the two Stat bytes */
 
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 /* LAKE TV's receive session sets this while it holds the bus at the fast
    capture clock: shorter FIFO reads there keep FLRC reception from
    stalling. 0 leaves every other session as it was. */
@@ -1163,7 +1163,7 @@ static esp_err_t LORA_HOT read_rx_fifo_locked(uint8_t *dst, size_t n)
     /* Two opcode/status bytes leave 62 payload bytes in the CPU SPI FIFO.
        Keep caller/sink block sizes and continuity accounting unchanged. */
     size_t max_payload = ls_lora_hw_capture_active() ? 62u : FIFO_READ_MAX;
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (s_rx_chunk) max_payload = s_rx_chunk;
 #endif
     while (n) {
@@ -3415,7 +3415,7 @@ static esp_err_t fsk_program(void)
    sync word and the session's PA setting) is let past the sub-GHz limit. */
 static bool flrc_tv_band(const ls_fsk_cfg_t *cfg)
 {
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     return cfg->freq_hz >= 2402000000u && cfg->freq_hz <= 2481500000u &&
            cfg->sync_word == 0x5ac3e19du && cfg->power_dbm == -9;
 #else
@@ -6415,7 +6415,7 @@ static int lrrssical_command(int argc, char **argv)
 #ifdef ESP_PLATFORM
 #include "lr2021_zb.inc"
 #include "lr2021_cell.inc"
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 #include "lr2021_tv.inc"
 #endif
 #endif
@@ -6424,7 +6424,7 @@ int lr20xx_clock_command(int argc, char **argv)
 {
 #ifdef ESP_PLATFORM
     if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (argc > 1 && !strcmp(argv[1], "tv")) return tv_console(argc, argv);
 #endif
 #endif

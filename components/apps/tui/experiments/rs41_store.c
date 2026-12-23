@@ -1,9 +1,12 @@
 #include "rs41_store.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
+#include <stddef.h>
 #include <string.h>
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR rs41_sonde_t s_sondes[RS41_SONDES];
+static unsigned s_seen;
+static char s_newest[9];
 static int s_hours = 6;
 static bool s_map = true;
 int rs41_keep_hours(void) { portENTER_CRITICAL(&s_lock); int h = s_hours; portEXIT_CRITICAL(&s_lock); return h; }
@@ -34,6 +37,24 @@ bool rs41_store_copy(int slot, rs41_sonde_t *out, int64_t now)
     portEXIT_CRITICAL(&s_lock);
     return found;
 }
+bool rs41_store_head(int slot, rs41_sonde_t *out, int64_t now)
+{
+    if (slot < 0 || slot >= RS41_SONDES || !out) return false;
+    portENTER_CRITICAL(&s_lock);
+    prune(&s_sondes[slot],now);
+    const bool found = s_sondes[slot].heard_us != 0;
+    if (found) memcpy(out,&s_sondes[slot],offsetof(rs41_sonde_t,track));
+    portEXIT_CRITICAL(&s_lock);
+    return found;
+}
+unsigned rs41_store_seen(char serial[9])
+{
+    portENTER_CRITICAL(&s_lock);
+    const unsigned n = s_seen;
+    memcpy(serial,s_newest,sizeof(s_newest));
+    portEXIT_CRITICAL(&s_lock);
+    return n;
+}
 void rs41_store_put(const rs41_report_t *r, int64_t now)
 {
     /* Without a CRC-valid identity this frame cannot update another sonde. */
@@ -45,7 +66,10 @@ void rs41_store_put(const rs41_report_t *r, int64_t now)
         if (s_sondes[i].heard_us && !strcmp(s_sondes[i].report.serial,r->serial)) { slot = i; break; }
         if (s_sondes[i].heard_us < s_sondes[oldest].heard_us) oldest = i;
     }
-    if (slot < 0) { slot = oldest; memset(&s_sondes[slot],0,sizeof(s_sondes[slot])); }
+    if (slot < 0) {
+        slot = oldest; memset(&s_sondes[slot],0,sizeof(s_sondes[slot]));
+        ++s_seen; memcpy(s_newest,r->serial,sizeof(s_newest)); s_newest[sizeof(s_newest)-1] = 0;
+    }
     rs41_sonde_t *s = &s_sondes[slot];
     bool duplicate = s->fix_us && s->fix_frame == r->frame;
     double lat = s->report.lat, lon = s->report.lon, alt = s->report.alt;

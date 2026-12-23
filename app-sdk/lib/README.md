@@ -3,7 +3,7 @@
 Include `lap_loop.h`, `lap_json.h` or `lap_csv.h`. `lap.py`, `lsdk` and both
 simulator builds compile `app-sdk/lib/*.c` alongside app sources; section GC
 discards unused functions. These helpers add **no firmware exports** and use
-**no dynamic allocation**. Project sources may be top-level C or under `src/`.
+**no dynamic allocation**, but for `lap_httpd` (its callers' buffers). Project sources may be top-level C or under `src/`.
 
 SDK 2.5 also supplies `lap_assets.h` (budgeted PNG/L3M1 decoding and async SD
 loads), `lap_game.h` (sprites/maps/collision/particles/shake/fades) and
@@ -20,12 +20,45 @@ its value), randomised addresses, channel/MHz conversion and airtime. Read
 only: nothing builds a frame. Used by `apps/wifi_watch` and
 `apps/wifi_survey`.
 
+## The board's own look
+
+`lap_look.h` draws what the drop-down is made of: one-colour marks in line
+dots (and your own from a few strokes), the same subjects in twelve standing
+bars, and the lying-bar fader with its hit test.
+
+`lap_slide.h` follows the finger: `lap_sheet_*` is a sheet that comes up from
+the bottom of the app, `lap_pages_*` pages side by side. The swipe in from the
+left edge stays the board's and arrives as `LAP_KEY_BACK`.
+
+`lap_qr.h` makes a code to scan and draws it two modules to a row, with
+`qrcodegen.h` (MIT, Project Nayuki) underneath for other shapes.
+
+`lap_rules.h` lets the board's ROUTINES start on something your app reports and
+ask it to do something: see [ROUTINES.md](../docs/ROUTINES.md).
+
+`lap_httpd.h` is a small web server over API 2.17's `lap_tcp_listen`: see
+[SERVER.md](../docs/SERVER.md).
+
+The first three need nothing newer than API 1.1, so an app that uses them runs
+on older boards.
+
+## The rest
+
 `lap_ids.h` names Bluetooth devices from the card: companies, services,
 characteristics, appearances, MAC makers, the owner's names and remembered
 device names. `lap_ids_fmt.c` is its pure half (file format, UUIDs, name
 lines; no lap calls), which the firmware also builds for its own screens
 (WARDRIVE, SWEEP, FIND), so both read the same files by the same rules;
 `lap_ids.c` is the app engine over `lap_sd_*`.
+
+`lap_blelist.h` keeps a Bluetooth LE device list usable in a busy room: one
+row per device (addresses that change merge into the row whose advert has
+the same shape: maker, sub-type, services, look, name; public and static
+addresses keep their own rows), a kind per row from the advert (tracker,
+phone, audio, wearable, beacon, other, unknown), an order that holds still
+while the cursor moves or while held, age-out that spares the pick, filters
+(named, strong, by kind) and the latest advert kept clean for re-sending.
+Caller-owned table, no lap calls. Used by `apps/ble_explorer`.
 
 `lap_loop_init(&loop, 60, 8, lap_millis())` sets 60 updates/second and at most
 eight catch-up updates per draw. `lap_loop_advance(&loop, lap_millis(), &alpha)`
@@ -67,6 +100,13 @@ Run host boundaries/round trips with:
 ```text
 python -m unittest discover -s app-sdk/tests -p test_phase1.py
 ```
+
+## Raw I/Q tapes
+
+`lap_tape.h` records an RTL-SDR's whole 1.92 MS/s to the card and plays it back
+through the same code a live signal takes: four bits a value with a step for
+every 2048 pairs (1.94 MB a second), lost samples counted and kept as holes.
+`tests/tape.py` reads and writes the same files on the PC.
 
 ## Signal analysis
 

@@ -1,9 +1,21 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.14**. Exported SDK calls: **468**.
+Current default target: **API 2.18**. Exported SDK calls: **507**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
+
+[A short program for every call of API 2.15 to 2.18](docs/CALLS.md), each one built and run by a test.
+
+[App, module or firmware](docs/MODULES.md): where code belongs, and checking a module without a firmware build.
+
+API 2.18 what the board hears around it: [weather sensors, balloons, collars, pager channels, LoRa nodes and aircraft as one list](docs/HEARD.md) (`lap_hear_*`, `lap_heard`).
+
+API 2.17 the board's map, a server and chip registers: [the offline map in an app](docs/MAPS.md), [a web page for phones on the network](docs/SERVER.md), [the keyboard's radio chips](docs/CHIPS.md). The board's own marks, bars and sliding sheets are [app libraries](lib/README.md#the-boards-own-look) that run on older firmware too.
+
+API 2.16 LTE cells: [the board's cell search and list of towers](docs/CELLS.md). Example: `apps/towers`.
+
+API 2.15 the keyboard's three radios: [live sweeps, levels and pulses, 2.4 GHz activity and packets, NFC fields and cards](docs/RADIO_IO.md#api-215-the-keyboards-three-radios). Example: `apps/mix_scope`.
 
 API 2.12 bursts and raw-bit transmit: [burst queues, file capture, and dual radios](docs/RADIO_IO.md#api-212).
 
@@ -55,7 +67,10 @@ Every `.c` file in the folder is compiled into the app. The examples:
 | `apps/spectre` | API 2.1: a spectrum analyser on any radio (RTL-SDR, HackRF, LR2021) on the board's own controls: braille peak-hold trace, the shared waterfall, marker and delta marker, a PEAKS page that tracks the strongest signals, trace and peak CSV to the card, layered OPTIONS |
 | `apps/sentry` | API 2.1: a background service: watches a channel for a carrier after you leave it, posts a notice, puts each up and down on the board's timeline, keeps an EVENTS log with today's counts by hour and writes each carrier to a CSV on the card |
 | `apps/detector` | API 2.2: DETECTOR, rules over what the board's watchers see (`lap_seen_*`), aircraft and the mesh, with banner, sound, speech, vibration, mesh and SD log sinks, in the background |
+| `apps/timer` | API 2.6: TIMER, a countdown that goes on in the background. Rules can start it and act when it is up (`lap_rules.h`) |
+| `apps/towers` | API 2.16: TOWERS, the LTE cells around the board as a skyline by frequency and level, a lane for each operator, and a page that follows one tower: its level as you turn, and the direction it is strongest in |
 | `apps/morse` | API 2.0: a decoder of your own: reads I/Q, keys on the envelope, decodes Morse, plays a sidetone, keeps each message in a HISTORY page and a CSV on the card |
+| `apps/mix_scope` | API 2.15: MIX SCOPE, the T-Display keyboard's three radios at once (`lap_mixrf_*`): a sub-GHz sweep with its waterfall, 2.4 GHz activity, NFC fields and cards; tap one for its full screen, pulses and packets |
 
 ## Your first app in 5 minutes
 
@@ -74,11 +89,16 @@ export PATH="$PATH:$PWD/app-sdk"      # sh
    | Template | What you get |
    |---|---|
    | `blank` (default) | a face in character art, one live value, the board's keys and OPTIONS |
+   | `arcade2d` | scrolling sprites, tile collision, music and score slots |
    | `radio` | big rolling frequency, spectrum and the shared waterfall on any radio; RADIO, TUNE, OPTIONS |
    | `dots` | a picture in dots: a lit ball that rolls as the board tilts and flies when you swipe |
+   | `cells` | every LTE tower around you, strongest first, and one to follow with the antenna (API 2.16) |
    | `3d` | the 3D engine: a lit, shadowed scene you walk round with a finger |
+   | `flight3d` | a loaded mesh to fly with held keys or the mouse |
    | `biome` | an immersive RF screensaver with editable particles and live BLE and mesh inputs |
    | `service` | a background service that watches the decoded timeline and posts a notice |
+   | `web` | a page the board serves to phones on its network, a code to scan, and a level and a word both sides share |
+   | `map` | the board's offline map: drag, zoom, tap to put marks, distance and bearing to each, kept for next time |
 
 2. **Build it.** `cd demo` then `lsdk build`: `build/demo.lap`. Mistakes come
    out one a line as `main.c:69:15: error: expected ';' ...`, and a call that
@@ -88,11 +108,14 @@ export PATH="$PATH:$PWD/app-sdk"      # sh
    through `lsterm --sim`: keys and the mouse work, Ctrl-] quits.
    `lsdk sim --frames 60` writes pictures to `build/frames` instead, and
    `--script "20:tilt=0.4,0;40:swipe=L"` plays the sensors.
-4. **Put it on the board.** `lsdk install --open` builds, uploads and opens it
+4. **Check it.** `lsdk check` builds it for the board and says how big it is, how
+   deep its stack goes, which boards take it, whether it holds on all three
+   screens and what the store still wants.
+5. **Put it on the board.** `lsdk install --open` builds, uploads and opens it
    in a desk window. With LakeShark Desktop's window open, the upload goes
    through its bridge, which already holds the port; otherwise straight over
    USB (`--port COMx` when more than one board is plugged in).
-5. **Change it and go again.** `lsdk logs` shows the board's console lines
+6. **Change it and go again.** `lsdk logs` shows the board's console lines
    for your app (`lap_log`); `lsdk info`, `lsdk list` and `lsdk rm demo` do
    the rest.
 
@@ -109,10 +132,31 @@ http://127.0.0.1:8790/. What it does that an editor alone cannot:
   Use Export and Import to share a 32-byte .bm file. The preview uses the
   template renderer bundled with Studio. After changing the template, rebuild
   that asset with python app-sdk/tools/build_biome.py and Zig 0.14.1.
-- **The board beside the code.** Run (F5) shows the app drawn by the
-  board's own screen code, fed by the firmware's own UI in the simulator;
-  tilt, swipe, feed it pages and packets, or take its radio away to see what
-  a Nano without an SDR shows. Pop it out into a window of its own.
+- **Save, and the running app has the new code.** The simulator takes the new
+  build between two frames and the app keeps what it had: the score, the page,
+  the place in the list. A variable that is new starts at its own value; when a
+  struct changed too much to carry over, Studio says why and starts the app
+  again. *as you type* does it half a second after a clean edit.
+- **Screens.** The app on the tall, sideways and square screens at once
+  (Alt+D). Click a word, box, meter or key: Studio shows the call that drew it.
+  Drag it, stretch it, give it other words, a color or an edge to stay on,
+  and the arguments in your C change, with their `w - 4` or `3 + i * 4` kept.
+  Add and delete pieces, paint character art and the tile icon cell by cell.
+  Words that run past an edge on one of the screens are listed. There is no
+  second file: the C is the drawing, and your edits to it show at once.
+- **Which line?** Click a cell of the running screen and its line opens. A crash
+  or a hang stops on its own line with the callers under it. Variables shows
+  every global and static live; drag a number to change it.
+- **Tests from use.** Record, use the app, keep it. See below.
+- **Check (F9)** before you publish. See below.
+- **A recording on the receiver.** Open I/Q from an RTL-SDR, a HackRF, SDR++, SDR#,
+  gqrx, rtl_433 or a SigMF set in Radio, and every radio app in the simulator hears
+  it: the spectrum, the samples, the channels and the board's own decoders. Over the
+  recording's waterfall you see where it plays and the piece the app listens to; a
+  click goes there. See below.
+- **The world around the board.** Tilt, compass, swipes, keys, pages, APRS, ships,
+  mesh, Wi-Fi, Bluetooth, a card on the reader, the LTE dongle in or out, or any
+  step by name; or no radio at all, as on a Nano without an SDR.
 - **One key to the real board.** Install (F8) builds and uploads, over USB or
   through LakeShark Desktop's bridge; Open on board shows it in a desk window.
 - **The board's own log**, next to the sim's.
@@ -131,8 +175,8 @@ several cursors (Ctrl+D), find and replace, a split view, an outline, git
 marks and format on save, a command palette (Ctrl+Shift+P), keys you can
 change, project search, an lsdk terminal, and panels you can drag, dock,
 float and save as named layouts (Code, Board and Debug come with it). It
-follows the desk's schemes, Bay 95, Classic 95, High Contrast, Teal, Amber
-and Night. On the desk it is under Start > Programs > Development >
+comes in Ink and Paper, and in the desk's schemes: Bay 95, Classic 95, High
+Contrast, Teal, Amber and Night. On the desk it is under Start > Programs > Development >
 LakeShark Studio; the bridge serves it at `/studio/`. It listens on this
 computer only.
 
@@ -612,6 +656,62 @@ lssim's own `-x` taps cells. See `bench/shims/ls_lap_screen.c`. An app
 folder anywhere else goes in with `LAPSIM_EXTRA_APPS` (what `lsdk sim` sets),
 and `lssim lap --feed` streams the screen as the board's cell feed for a
 viewer such as Studio's run panel.
+
+## Tests
+
+A test is one file, `tests/NAME.test`: what somebody did, and what the screen
+showed. Studio's Tests panel records one (Ctrl+Shift+R); by hand it is
+
+```
+# three hellos are counted
+12 tap "HELLO"
+20 key h
+34 see "last one"
+60 look
+```
+
+The number is the frame, 40 ms each on a clock that stands still between frames,
+so a test plays the same every time. `tap` finds the word wherever that screen
+puts it, the lowest first, which is why one recording plays on the tall, sideways
+and square screens. `key enter`, `drag 10,30 10,12` and `step tilt=0.3,0` do the
+rest. `see` wants words on the screen; `look` wants the app's whole screen as it
+was kept under `[tall 60]`, `[wide 60]` and `[square 60]` in the same file. Every
+play starts with an empty card, and a crash, a hang or a broken rule of the API
+fails it.
+
+`lsdk test` plays them all; `lsdk test . NAME --accept` keeps the screens as they
+are now. In Studio they play again after every save, and a difference shows what
+was kept beside what is there. Needs the Windows simulator. The store does not
+get the `tests` folder.
+
+## Recordings
+
+`APP/air/` holds I/Q (`.cu8 .cs8 .cs16 .cf32 .wav .raw .sigmf-data`) for the
+simulator's receiver to hear. The file, its name or the `.sigmf-meta` or `.TXT`
+beside it usually says its rate and frequency; Radio in Studio asks for what is
+missing and keeps it in `air/air.json`.
+
+A recording stays at the frequency it was made on: `lap_rx_open` and `lap_rx_tune`
+hear what a receiver there would have heard, filtered to the rate the app asked for,
+and nothing when tuned outside it. *Under the app* moves it to wherever the app is tuned
+instead. It plays over and over, 40 ms a frame, `LAP_IQ_GAP` where it starts again.
+`lsdk sim --air NAME` plays one, and a line `air NAME` in a test plays the test on it,
+the same every time.
+
+It is what `lap_rx_*` hears. The packet radio, raw edges, NFC and cell calls have
+simulators of their own and do not listen to it. The store does not get the folder.
+
+## The check
+
+`lsdk check`, or F9 in Studio: compiler warnings; the file against 512 KB; the
+memory loaded; the deepest path of calls and its bytes against the 12 KB an app
+runs on, from the board's own compiler; the API it asks for against what it uses,
+since an app that asks for less runs on more boards; 50 frames on each screen and
+with no radio, with words that run off an edge; the tests; the store's form. A
+row names its file and line, and `--fix` (a button in Studio) does what can be
+done for you: ask for a lower API, take the store's screenshots. Not covered: how
+fast it draws on the board, what the board's own calls add to the stack, and real
+radio signals.
 
 ## Installing
 

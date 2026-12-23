@@ -19,19 +19,20 @@ static void seed(void)
     snprintf(s_model.ssid, 33, "Home Net");
     snprintf(s_model.ip, sizeof(s_model.ip), "192.168.1.42");
     snprintf(s_model.wifi_status, sizeof(s_model.wifi_status), "Connected: Home Net");
-    snprintf(s_model.message, sizeof(s_model.message), "Tap a saved network twice to connect / * connected");
+    snprintf(s_model.message, sizeof(s_model.message), "Tap a saved network twice");
     s_model.wifi_rssi = -42; s_model.channel = 6;
     for (int i = 0; i < 8; ++i)
         snprintf(s_model.saved[i], 33, i == 0 ? "Home Net" : i == 1 ? "Office Net" : "Saved site %d", i);
     for (int i = 0; i < 12; ++i) {
         snprintf(s_model.aps[i].ssid, 33, i == 0 ? "Home Net" : i == 1 ? "Office Net" : "Nearby %d", i);
-        s_model.aps[i].rssi = -42 - i * 3;
-        s_model.aps[i].channel = i % 11 + 1;
-        s_model.aps[i].secure = true;
+        s_model.aps[i].rssi = -42 - i * 4;
+        static const int CH[12] = { 6, 1, 11, 6, 1, 11, 4, 36, 9, 149, 1, 6 };
+        s_model.aps[i].channel = CH[i];
+        s_model.aps[i].secure = i != 3;
         s_model.aps[i].saved = i < 2;
     }
     for (int i = 0; i < 60; ++i)
-        ls_wireless_history_push(&s_model.history, i * 1000, -42 - i % 5,
+        ls_wireless_history_push(&s_model.history, i * 1000, i > 50 ? -42 - i % 5 : i > 20 ? -58 - i * 7 % 11 : -74 + i * 5 % 9,
                                 true, 0, false, false, 0, 0);
 }
 

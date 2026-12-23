@@ -251,7 +251,6 @@ static void quick(tui_surface *sf, tui_rect r, bool art)
     /* header rule: what this is, in the house's dim frame colour */
     for (int i = 0; i < r.w; i++) tui_put_char(sf, r, r.x + i, r.y, '-', A(TUI_CYAN, TUI_BLACK));
     tui_put_str(sf, r, r.x + 2, r.y, " QUICK ", A(TUI_BLACK, TUI_GREEN));
-    tui_put_str(sf, r, r.x + 10, r.y, " tap one to run it ", LS_ATTR_DIM);
     if (art) quick_art(sf, r, r.x, r.y + 1);
     const int n = QUICK_N + (s_last[0] ? 1 : 0);
     for (int k = 0; k < n; k++) {
@@ -403,8 +402,7 @@ static void draw(tui_surface *sf, tui_rect a)
     /* the keys are on the hint row already; this line is for news */
     const char *foot = s_note[0] ? s_note
                      : !s_runner ? "low memory: stop a radio in RADIOS"
-                     : ls_tui_keyboard_mode() ? ""
-                     : "KEYS to type; drag the text to scroll";
+                     : "";
     if (desk) ls_tui_status_set(s_note[0] || !s_runner ? foot : "Enter runs a command; 'help' lists them.", NULL);
     else
     ls_safe_line(sf, a, a.y + a.h - 1, foot, s_note[0] || !s_runner ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
