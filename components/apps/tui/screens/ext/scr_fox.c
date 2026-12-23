@@ -698,7 +698,7 @@ static void plan(tui_surface *sf, tui_rect a, const ls_fox_hunt_t *h)
     const double klat = 111132.0, klon = klat * cos(lat0 * M_PI / 180);
     double w = have ? -2.2 * fix.major_m : -60, e = -w, s = w, n = e;
     #define GROW(la, lo) do { const double x_ = ((lo) - lon0) * klon, y_ = ((la) - lat0) * klat; \
-        if (x_ < w) w = x_; if (x_ > e) e = x_; if (y_ < s) s = y_; if (y_ > n) n = y_; } while (0)
+        w = fmin(w, x_); e = fmax(e, x_); s = fmin(s, y_); n = fmax(n, y_); } while (0)
     for (int i = 0; i < h->n; i++) GROW(h->b[i].lat, h->b[i].lon);
     if (me) GROW(mla, mlo);
     #undef GROW

@@ -639,11 +639,12 @@ static int place_of(int row)
     return N_ROWS;
 }
 
+#define GRAPH_MAX 84              /* the 2.4 GHz radio's channels, the longest of them */
 /* What a card shows beside its key. */
 typedef struct {
     double at, lo, hi;              /* MHz; at 0 when it is not tuned */
     char head[24], side[32];
-    float graph[LS_MIXRF_CHANNELS]; /* its own instrument, 0..1 */
+    float graph[GRAPH_MAX]; /* its own instrument, 0..1 */
     int n;
 } live_t;
 

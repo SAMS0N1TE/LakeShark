@@ -492,7 +492,7 @@ static bool find(const uint8_t *iq,size_t samples,uint32_t rate,
         if(!estimate(w))continue;
         float score[3];format_scores(w,score);
         /* The likeliest length first; the check bits settle it. */
-        grant_t g;int cfi=0,aggregation=0;bool found=false;
+        grant_t g={0};int cfi=0,aggregation=0;bool found=false;
         for(int turn=0;turn<3 && !found;turn++) {
             int best=0;
             for(int c=1;c<3;c++)if(score[c]>score[best])best=c;
