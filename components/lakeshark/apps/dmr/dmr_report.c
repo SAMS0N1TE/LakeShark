@@ -98,6 +98,10 @@ size_t dmr_watch_format(const dmr_watch_t *w, int64_t now_us, char *buf, size_t 
         (unsigned long)w->lc_fixed, (unsigned long)w->emb_lc_ok,
         (unsigned long)w->emb_lc_fail, (unsigned long)w->csbk_ok,
         (unsigned long)w->data_hdr_ok, (unsigned long)w->voice_bursts);
+    put(&o, "false syncs=%lu voice B-F lost=%lu unheard: idle=%lu other slot=%lu polarity open=%lu\n",
+        (unsigned long)w->false_sync, (unsigned long)w->voice_lost,
+        (unsigned long)w->unheard_idle, (unsigned long)w->unheard_other,
+        (unsigned long)w->unheard_open);
     put(&o, "last burst: %s errors=%u cc=%u polarity=%s timing=%s",
         class_name(w->last_class), (unsigned)w->last_sync_errors,
         (unsigned)w->colour_code,

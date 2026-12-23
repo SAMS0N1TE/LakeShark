@@ -2,6 +2,7 @@
 #include "audio_eq.h"
 #include "audio_pcm_ring.h"
 #include "audio_speech_level.h"
+#include "audio_voice_up.h"
 #include "tone.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -360,18 +361,13 @@ bool audio_write_speech(const int16_t *samples, int n)
 void audio_write_p25_voice(const int16_t *src8k, int n)
 {
     if (n <= 0) return;
-    static EXT_RAM_BSS_ATTR int16_t up16k[1024];
-    static int16_t prev = 0;
+    static EXT_RAM_BSS_ATTR int16_t up16k[2 * AUDIO_VOICE_UP_MAX];
+    static EXT_RAM_BSS_ATTR audio_voice_up_t up;
     int i = 0;
     while (i < n) {
         int chunk_in = n - i;
-        if (chunk_in > 512) chunk_in = 512;
-        for (int k = 0; k < chunk_in; k++) {
-            int16_t s = src8k[i + k];
-            up16k[k * 2]     = (int16_t)(((int)prev + (int)s) >> 1);
-            up16k[k * 2 + 1] = s;
-            prev = s;
-        }
+        if (chunk_in > AUDIO_VOICE_UP_MAX) chunk_in = AUDIO_VOICE_UP_MAX;
+        audio_voice_up(&up, src8k + i, chunk_in, up16k);
         audio_write_mono(up16k, chunk_in * 2);
         i += chunk_in;
     }

@@ -1577,6 +1577,41 @@ static void filter_option(const char *name)
 {
     for (const char *p = name; *p; p++) ls_picker_key(LS_TK_CHAR, *p);
 }
+/* VOICE and "Encrypted audio" are written down when switched, and the page
+   takes the second back when the screen is entered; the P25 app takes VOICE
+   back itself (p25_on_enter). */
+bool dmr_app_voice(void);
+bool settings_get_dmr_voice(void);
+bool settings_get_dmr_hear_encrypted(void);
+bool settings_set_dmr_hear_encrypted(bool on);
+static void toggle_encrypted_audio(void)
+{
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Encrypted audio");
+    ls_picker_key(LS_TK_ENTER, 0);
+    ls_opt_close();
+}
+LS_CASE(the_dmr_voice_switches_are_kept)
+{
+    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '6');
+    LS_CHECK(!dmr_app_voice() && !settings_get_dmr_voice());
+    ls_scr_p25.key(LS_TK_CHAR, 'v');
+    LS_CHECK(dmr_app_voice() && settings_get_dmr_voice());
+    ls_scr_p25.key(LS_TK_CHAR, 'v');
+    LS_CHECK(!dmr_app_voice() && !settings_get_dmr_voice());
+
+    LS_CHECK(!settings_get_dmr_hear_encrypted());
+    toggle_encrypted_audio();
+    LS_CHECK(settings_get_dmr_hear_encrypted());
+    /* As after a restart: what is stored is not what the page holds. If the
+       page took it back, the next toggle switches it on. */
+    settings_set_dmr_hear_encrypted(false);
+    ls_scr_p25.leave(); ls_scr_p25.enter();
+    toggle_encrypted_audio();
+    LS_CHECK(settings_get_dmr_hear_encrypted());
+    toggle_encrypted_audio();
+    LS_CHECK(!settings_get_dmr_hear_encrypted());
+    ls_scr_p25.key(LS_TK_CHAR, '1');
+}
 LS_CASE(options_numeric_levels_step_without_opening_the_keypad)
 {
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '1');

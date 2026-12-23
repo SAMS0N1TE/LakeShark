@@ -23,6 +23,11 @@ extern "C" {
 
 #define DMR_PCM_SAMPLES 160u          /* 20 ms at 8 kHz */
 
+/* Every codeword since the start, both slots: the bits Golay corrected in
+ * them, and how many came out as a repeat or as silence. */
+typedef struct { uint32_t frames, bits_fixed, repeated, silent; } dmr_voice_stats_t;
+void dmr_voice_get_stats(dmr_voice_stats_t *out);
+
 /* Drop a slot's vocoder state: at the start of a call, and at its end, so
  * the next call does not begin inside the last one's spectrum. */
 void dmr_voice_reset(unsigned slot);

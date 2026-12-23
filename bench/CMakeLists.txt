@@ -2189,6 +2189,11 @@ ls_add_test(test_dmr_over_iq ${DMR_IQ_SRCS})
 target_include_directories(test_dmr_over_iq PRIVATE ${APP}/dmr ${APP}/p25)
 ls_add_test(test_dmr_sweep ${DMR_IQ_SRCS})
 target_include_directories(test_dmr_sweep PRIVATE ${APP}/dmr ${APP}/p25)
+# The test keeps the codewords itself, in the vocoder's place.
+set(DMR_RX_FIX_SRCS ${DMR_IQ_SRCS} fixtures/dmr_gen.c)
+list(REMOVE_ITEM DMR_RX_FIX_SRCS ${FW}/bench/shims/dmr_voice_none.c)
+ls_add_test(test_dmr_rx_fix ${DMR_RX_FIX_SRCS})
+target_include_directories(test_dmr_rx_fix PRIVATE ${APP}/dmr ${APP}/p25)
 set(NXDN_SRCS ${APP}/nxdn/nxdn_fec.c ${APP}/nxdn/nxdn_l3.c ${APP}/nxdn/nxdn_rx.c)
 ls_add_test(test_nxdn_fec ${NXDN_SRCS} fixtures/nxdn_gen.c)
 target_include_directories(test_nxdn_fec PRIVATE ${APP}/nxdn)
@@ -2898,6 +2903,8 @@ target_include_directories(test_p25_p2_follow PRIVATE ${APP}/p25)
 target_link_libraries(test_p25_p2_follow p25_phase2_host ls_harness m)
 add_test(NAME test_p25_p2_follow COMMAND test_p25_p2_follow)
 
+ls_add_test(test_voice_up)
+target_include_directories(test_voice_up PRIVATE ${FW}/components/lakeshark/audio)
 ls_add_test(test_speech_level
     ${FW}/components/lakeshark/audio/speech_engine.cpp
     ${FW}/components/lakeshark/audio/audio_eq.c)

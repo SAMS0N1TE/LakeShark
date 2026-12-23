@@ -42,6 +42,9 @@ typedef struct {
    the device they live in PSRAM. */
 static DMR_WORK slot_voice_t s_slot[2];
 
+static dmr_voice_stats_t s_stats;
+void dmr_voice_get_stats(dmr_voice_stats_t *out) { if (out) *out = s_stats; }
+
 static slot_voice_t *bind(unsigned slot)
 {
     if (slot != 1u && slot != 2u) return NULL;
@@ -129,6 +132,8 @@ bool dmr_voice_decode(unsigned slot, const uint8_t frame[DMR_AMBE_BYTES],
 
     int b[9];
     const int n = ambe_vcw_decode_bp(frame, b, &v->errs.E0, &v->errs.E1, s_bp_key);
+    s_stats.frames++;
+    s_stats.bits_fixed += (uint32_t)n;
     v->er = 0.95f * v->er + 0.001064f * (float)n;   /* shown, no longer gates */
 
     if (!synthesise) {
@@ -165,9 +170,11 @@ bool dmr_voice_conceal(unsigned slot, int16_t pcm[DMR_PCM_SAMPLES])
 
     if (!v->have_good || v->repeats >= MAX_REPEATS) {
         silence(pcm);
+        s_stats.silent++;
         return false;
     }
     v->repeats++;
+    s_stats.repeated++;
     ls_p2_mbe_useLastMbeParms(&v->cur, &v->prev);
     return synth(v, pcm);
 }

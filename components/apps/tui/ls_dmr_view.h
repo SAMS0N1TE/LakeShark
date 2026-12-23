@@ -19,7 +19,8 @@ static void dmr_slot_show(const ls_opt_t *o, char *out, size_t n)
    encrypted-flagged payload to the vocoder: with no key, or the wrong one,
    that is noise; with a matching Basic Privacy key set below it is the
    actual speech, descrambled. Hence NOISE/DECODED - which of the two you
-   get depends on the key. The archive still refuses the call either way. */
+   get depends on the key. The archive still refuses the call unless
+   "Record BP decoded" below is on as well. */
 static const char *dmr_cls(dmr_sync_class_t c)
 {
     switch (c) {
@@ -35,7 +36,8 @@ static const char *const dmr_enc_names[] = {"MUTED", "NOISE/DECODED"};
 static int dmr_enc_get(const ls_opt_t *o)
 { (void)o; return s_dmr_filter.hear_encrypted ? 1 : 0; }
 static void dmr_enc_set(const ls_opt_t *o, int v)
-{ (void)o; s_dmr_filter.hear_encrypted = v != 0; }
+{ (void)o; s_dmr_filter.hear_encrypted = v != 0;
+  settings_set_dmr_hear_encrypted(v != 0); }
 /* DMR Basic Privacy key, 0..255. BP is a fixed scramble, not encryption; key
    0 is off. Reversing it is what a handset does, not key recovery. */
 static double dmr_bp_get(const ls_opt_t *o) { (void)o; return (double)dmr_voice_bp_key(); }
@@ -70,6 +72,18 @@ static int dmr_record_get(const ls_opt_t *o)
 { (void)o; return call_archive_option(CALL_OPT_DMR) ? 1 : 0; }
 static void dmr_record_set(const ls_opt_t *o, int v)
 { (void)o; call_archive_set_option(CALL_OPT_DMR, v ? 1 : 0); }
+/* A call flagged encrypted is never written, which is the promise the DMR
+   screen makes. This is the one exception, and it is off until asked for:
+   the operator has set a Basic Privacy key, heard speech rather than a
+   rasp, and says so. Nothing in the bits confirms the key, so the firmware
+   cannot decide this on its own. Needs "Encrypted audio" on DECODED, a key
+   other than 0, and "Record calls" on. Voice whose link control never
+   checks out is covered too, and filed as TG 0. Kept across restarts with
+   the rest of the archive's switches. */
+static int dmr_record_bp_get(const ls_opt_t *o)
+{ (void)o; return call_archive_option(CALL_OPT_DMR_BP) ? 1 : 0; }
+static void dmr_record_bp_set(const ls_opt_t *o, int v)
+{ (void)o; call_archive_set_option(CALL_OPT_DMR_BP, v ? 1 : 0); }
 static const ls_opt_t OPT_DMR_FILTER[] = {
     {.label = "Slot", .kind = LS_OPT_LEVEL, .num = dmr_slot_get,
      .set_num = dmr_slot_set, .lo = 0, .hi = 2, .step = 1,
@@ -114,6 +128,8 @@ static const ls_opt_t OPT_DMR[] = {
      .unit = "0 OFF / 1..255", .show = dmr_bp_show},
     {.label = "Record calls", .kind = LS_OPT_TOGGLE,
      .get = dmr_record_get, .set = dmr_record_set},
+    {.label = "Record BP decoded", .kind = LS_OPT_TOGGLE,
+     .get = dmr_record_bp_get, .set = dmr_record_bp_set},
     {.label = "Look", .kind = LS_OPT_TOGGLE, .names = dmr_look_names,
      .get = dmr_look_get, .set = dmr_look_set},
     {.label = "Radio display", .kind = LS_OPT_MENU, .sub = &CTX_DMR_GLASS},

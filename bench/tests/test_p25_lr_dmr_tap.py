@@ -61,6 +61,7 @@ static const int16_t *nxdn_from;
 static const int16_t *dmr_from;
 static int64_t esp_timer_get_time(void) { static int64_t t; return t += 100; }
 static void p25_lr_record_feed(const lr2021_iq_block *b) { (void)b; }
+static void p25_lr_take_feed(const lr2021_iq_block *b) { (void)b; }
 static size_t p25_lr_frontend_process(p25_lr_frontend_t *f, const uint8_t *d, size_t n, float *iq, size_t cap)
 { (void)f; (void)d; (void)cap; old_blocks++; for (size_t i = 0; i < n / 2; i++) iq[i] = 0.25f; return n / 4; }
 /* The direct front end: 48 kHz out, and the level with it. */

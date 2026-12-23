@@ -11,6 +11,11 @@ typedef struct {
     uint32_t hz, talkgroup, source, rate, minimum_ms;
     double lat, lon;
     bool gps;
+    /* The audio was unscrambled with a key the operator supplied, not heard
+       in the clear: a DMR call kept under Basic Privacy. Whether that key
+       was the right one is their judgement, so this says how the recording
+       was made, never that it is intelligible. */
+    bool descrambled;
 } call_meta_t;
 typedef enum { CALL_BEGIN, CALL_PCM, CALL_END, CALL_ABORT } call_event_t;
 typedef struct {

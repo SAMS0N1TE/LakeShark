@@ -17,7 +17,8 @@ extern "C" {
 #endif
 
 /* The voice switch. Set from any task; the receive task carries it out on
- * its next dmr_app_tick(). Off at boot. */
+ * its next dmr_app_tick(). Off at boot; the P25 app then sets it as it was
+ * last left (settings_get_dmr_voice). */
 bool dmr_app_voice(void);
 void dmr_app_set_voice(bool on);
 
