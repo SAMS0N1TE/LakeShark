@@ -391,7 +391,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         case 0x0212: d[0] = (uint8_t)(fk.rx_pkt_len >> 8); d[1] = (uint8_t)fk.rx_pkt_len; n = 2; break;
         case 0x022A: d[0] = 0x11; d[1] = (uint8_t)fk.rx_pkt_len; d[2] = (uint8_t)fk.lora_snr_q;
                      d[3] = fk.lora_rssi_hi; d[4] = fk.lora_rssi_hi; d[5] = fk.lora_rssi_flags; d[6] = (uint32_t)fk.lora_fei >> 16; d[7] = (uint32_t)fk.lora_fei >> 8; d[8] = fk.lora_fei; n = 9; break;
-        case 0x0273: case 0x029A: memcpy(d,fk.engine_status,8); n = fk.read_op == 0x0273 ? 8 : 7; break;
+        case 0x0273: case 0x029A: case 0x02A1: memcpy(d,fk.engine_status,8); n = fk.read_op == 0x0273 ? 8 : 7; break;
         case 0x0272: case 0x0299: memcpy(d,fk.engine_stats,6); n = 6; break;
         case 0x0247: d[0] = (uint8_t)(fk.rx_pkt_len >> 8); d[1] = (uint8_t)fk.rx_pkt_len;
                      d[2] = fk.gfsk_rssi_avg; d[3] = fk.gfsk_rssi_avg; d[4] = fk.gfsk_rssi_flags; n = 6; break;
@@ -449,7 +449,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         return;
     case 0x0124: case 0x0125: case 0x0219:
     case 0x0101: case 0x0110: case 0x020B: case 0x0117: case 0x011C: case 0x011B: case 0x011D: case 0x0287: case 0x0106: case 0x0291:
-    case 0x0212: case 0x022A: case 0x0246: case 0x0247: case 0x0272: case 0x0273: case 0x0299: case 0x029A:
+    case 0x0212: case 0x022A: case 0x0246: case 0x0247: case 0x0272: case 0x0273: case 0x0299: case 0x029A: case 0x02A1:
         fk.read_pending = true;
         fk.read_op = op;
         if (op == 0x0106) fk.read_addr = ((uint32_t)t[2] << 16) | ((uint32_t)t[3] << 8) | t[4];
@@ -494,7 +494,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         { 0x0200, 4 }, { 0x0201, 2 }, { 0x0218, 3 }, { 0x0202, 3 }, { 0x0203, 2 }, { 0x0206, 1 }, { 0x0207, 1 },
         { 0x020C, 3 }, { 0x020D, 3 }, { 0x020F, 1 }, { 0x021A, 1 },
         { 0x0220, 2 }, { 0x0221, 4 }, { 0x0223, 1 }, { 0x0240, 9 }, { 0x0241, 7 }, { 0x0244, 9 },
-        { 0x0281, 7 }, { 0x0282, 6 }, { 0x0284, 5 }, { 0x0288, 5 }, { 0x0293, 7 },
+        { 0x0281, 7 }, { 0x0282, 6 }, { 0x0284, 5 }, { 0x0288, 5 }, { 0x0293, 7 }, { 0x029F, 6 },
     };
     const size_t nargs = len > 2 ? len - 2 : 0;
     if (op == 0x0224 || op == 0x0225) {
@@ -616,7 +616,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         break;
     case 0x029D: fk.mode = 4; fk.rx_arms++; break;
     case 0x0224: case 0x0225: break;
-    case 0x0270: case 0x0271: case 0x0297: case 0x0298: case 0x029C: break;
+    case 0x0270: case 0x0271: case 0x0297: case 0x0298: case 0x029C: case 0x029F: break;
     case 0x0220: case 0x0221: case 0x0223:          /* LoRa commands need the LoRa packet type */
         if (fk.packet_type != 0x00) { fk.cmd_status = 0; fk.bad_mode++; break; }
         if (op == 0x0220) { memcpy(fk.lora_mod, &t[2], 2); fk.lora_mod_set = true; }

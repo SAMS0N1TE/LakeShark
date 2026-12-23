@@ -291,7 +291,9 @@ returns `LAP_IO_ENOTSUP`.
   `lap_zb_next` returns frames in arrival order, including any queued before
   the hop. A frame carries the receive channel, timestamp in microseconds
   since boot, RSSI in half-dBm units, LQI in quarter-dB units, FCS result
-  and up to 127 PSDU bytes including FCS. `lap_zb_stop` releases the
+  and up to 127 PSDU bytes including FCS. RSSI and LQI are 0 when an ACK
+  overtook the frame: the chip keeps them for the newest one only.
+  `lap_zb_stop` releases the
   session. The app queue holds eight frames and drops new arrivals when full.
 * **RSSI sweep.** `lap_sweep_start(start_hz, stop_hz, step_hz)` queues
   measurements from 104 to 2740 MHz. It includes each point at or below

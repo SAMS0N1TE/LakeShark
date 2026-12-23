@@ -35,7 +35,7 @@ static inline void zb_packet(zb_bytes_t *b, unsigned seq, unsigned pan, unsigned
     zb_16(b, dst); zb_16(b, src); zb_8(b, radius); zb_8(b, seq * 7 & 255);
     if (src_ext) zb_64(b, src_ext);
     zb_8(b, 0x28); zb_16(b, counter & 0xffff); zb_16(b, counter >> 16);
-    for (int i = 0; i < 8; i++) zb_8(b, 0xa0 + i);
+    zb_64(b, via == src && src_ext ? src_ext : 0x00158d0000000000ULL | via);      /* whoever sends this hop */
     zb_8(b, 0);
     for (int i = 0; i < payload + 4; i++) zb_8(b, (counter * 31 + (unsigned)i * 97) & 255);
     zb_close(b);

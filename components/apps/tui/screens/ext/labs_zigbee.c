@@ -7,7 +7,8 @@
    the routers that pass packets on, the devices that sleep, who talks to
    whom, and each one's level. FRAMES is every frame, the newest on top, one
    of them taken apart. What is learnt from the frames is ls_zb_watch's; the
-   driver also writes each session to a .pcap on the card (link type 195).
+   driver also writes each session to a .pcap on the card (link type 283: the
+   channel, level and LQI go with every frame).
 
    Nothing here moves unless a frame was heard or a level was read. */
 
@@ -36,6 +37,7 @@
 #include "../../ls_options.h"
 #include "../../ls_rfmap.h"
 #include "../../ls_zb_watch.h"
+#include "../../ls_ble_names.h"
 #include "ls_lora.h"
 #include "ls_gps.h"
 #ifdef ESP_PLATFORM
@@ -77,6 +79,7 @@ static const fk_tab_t TAB[PG_N] = {
 static int s_page;
 static tui_rect s_tab[PG_N];
 static uint16_t s_pan = 0xffff;         /* the network drawn; 0xffff: the busiest */
+static uint8_t s_pan_ch;                /* and its channel */
 static bool s_only;                     /* FRAMES: that network's alone */
 static bool s_held;                     /* FRAMES: one frame stays put */
 EXT_RAM_BSS_ATTR static ls_zb_frame_t s_frame;
@@ -99,7 +102,7 @@ static uint32_t s_lis_ms;
 static int8_t s_lis_hi = NO_LEVEL;
 
 /* Where each network was strongest, when there was a fix: SAVE writes it. */
-static struct { uint16_t pan; bool placed; int8_t dbm; double lat, lon; } s_place[LS_ZB_NETS];
+static struct { uint16_t pan; uint8_t ch; bool placed; int8_t dbm; double lat, lon; } s_place[LS_ZB_NETS];
 
 #ifndef LS_ZB_ROOT
 #define LS_ZB_ROOT "/sdcard/lakeshark"
@@ -149,6 +152,7 @@ static void start(int mode)
     s_scan_ch = ch;
     s_hop_ms = s_seen_ms = now_ms();
     s_visit = NO_LEVEL;
+    ls_zb_paused(&s_w);
     if (mode == MODE_SCAN) round_next();
     else { s_nlis = s_lis_at = 0; s_lis_ms = now_ms(); s_lis_hi = NO_LEVEL; }
 }
@@ -164,17 +168,18 @@ static bool fix_now(double *lat, double *lon)
     *lon = g.lon_deg;
     return true;
 }
+static bool place_of(int i, const ls_zb_net_t *n) { return s_place[i].placed && s_place[i].pan == n->pan && s_place[i].ch == n->ch; }
 static void place(const ls_zb_net_t *n)
 {
     int at = 0;
     for (int i = 0; i < LS_ZB_NETS; i++) {
-        if (s_place[i].placed && s_place[i].pan == n->pan) { at = i; break; }
-        if (!s_place[i].placed || ls_zb_net_find(&s_w, s_place[i].pan) < 0) at = i;
+        if (place_of(i, n)) { at = i; break; }
+        if (!s_place[i].placed || ls_zb_net_find(&s_w, s_place[i].pan, s_place[i].ch) < 0) at = i;
     }
-    if (s_place[at].placed && s_place[at].pan == n->pan && s_place[at].dbm >= n->best_dbm) return;
+    if (n->best_dbm == -128 || (place_of(at, n) && s_place[at].dbm >= n->best_dbm)) return;
     double la, lo;
     if (!fix_now(&la, &lo)) return;
-    s_place[at].pan = n->pan; s_place[at].placed = true; s_place[at].dbm = n->best_dbm; s_place[at].lat = la; s_place[at].lon = lo;
+    s_place[at].pan = n->pan; s_place[at].ch = n->ch; s_place[at].placed = true; s_place[at].dbm = n->best_dbm; s_place[at].lat = la; s_place[at].lon = lo;
 }
 
 static void pump(void)
@@ -186,7 +191,7 @@ static void pump(void)
         ls_zb_feed(&s_w, ms, f.channel, (int)lroundf(f.rssi_half_dbm / 2.0f), f.fcs_ok, f.psdu, f.length);
         ls_fresh_bump(&s_new);
         const ls_zb_frame_t *k = ls_zb_back(&s_w, 0);
-        const int n = k && k->pan != 0xffff ? ls_zb_net_find(&s_w, k->pan) : -1;
+        const int n = k && k->pan != 0xffff ? ls_zb_net_find(&s_w, k->pan, k->ch) : -1;
         if (n >= 0) place(&s_w.net[n]);
     }
     const int ch = s_mode == MODE_SCAN ? s_scan_ch : s_ch, c = ch - CH_LO;
@@ -222,6 +227,7 @@ static void pump(void)
         visit_end();
         s_scan_ch = s_scan_ch >= CH_HI ? CH_LO : s_scan_ch + 1;
         if (s_scan_ch == CH_LO) round_next();
+        ls_zb_paused(&s_w);
         if (lr20xx_zb_hop((unsigned)s_scan_ch)) { stop_rx(); say("The radio stopped answering"); }
         s_hop_ms = s_seen_ms = now_ms();
     }
@@ -274,7 +280,7 @@ static void air(tui_surface *sf, tui_rect a)
                 for (int q = 0; q < w; q++) ls_braille_put(sf, in, x + q, in.y + r, (int16_t)(0x2800 | ls_braille_column(d, 0) | ls_braille_column(d, 1)), at);
             }
         }
-        if (c->frames && pitch >= 2) {                       /* frames were read here: how strong the best was */
+        if (c->best_dbm != LS_ZB_NO_DBM && pitch >= 2) {                       /* frames were read here: how strong the best was */
             int y = in.y + bars - 1 - (c->best_dbm + 110) * bars / 80;
             if (y < in.y) y = in.y;
             tui_put_char(sf, in, x, y, '<', WHITE);
@@ -392,17 +398,21 @@ static void sort_nets(void)
 }
 static const ls_zb_net_t *shown_net(void)
 {
-    const int i = ls_zb_net_find(&s_w, s_pan);
+    const int i = ls_zb_net_find(&s_w, s_pan, s_pan_ch);
     if (i >= 0) return &s_w.net[i];
     sort_nets();
     return s_w.nnet ? &s_w.net[s_order[0]] : NULL;
 }
+static void pick(const ls_zb_net_t *n) { s_pan = n->pan; s_pan_ch = n->ch; }
+static bool in_net(const ls_zb_frame_t *f, const ls_zb_net_t *n) { return f->pan == n->pan && f->ch == n->ch; }
 static void ago(uint32_t ms, char *out, size_t n) { const uint32_t s = (now_ms() - ms) / 1000; if (s < 3) snprintf(out, n, "now"); else fk_span(s, out, n); }
 
 static void nets(tui_surface *sf, tui_rect a)
 {
     char t[64], g[16];
-    const tui_rect in = fk_glass(sf, a, " HEARD ");
+    if (s_w.ngp) snprintf(t, sizeof(t), a.w >= 34 ? " HEARD, AND %d GREEN POWER " : " HEARD +%d GP ", s_w.ngp);
+    else snprintf(t, sizeof(t), " HEARD ");
+    const tui_rect in = fk_glass(sf, a, t);
     const ls_zb_net_t *on = shown_net();
     sort_nets();
     s_net_fit = in.h / 2;
@@ -425,11 +435,12 @@ static void nets(tui_surface *sf, tui_rect a)
         const uint8_t hi = sel ? TUI_ATTR(TUI_BLACK, TUI_GREEN) : WHITE, lo = sel ? hi : LS_ATTR_DIM;
         int x = q.x + 1 + fk_put(sf, q, q.x + 1, q.y, hi, "%04X", n->pan) + 2;
         if (q.w >= 34) {
-            x += fk_put(sf, q, x, q.y, sel ? hi : n->zigbee ? YELLOW : MAGENTA, "%s", n->zigbee ? "Zigbee" : "802.15.4") + 2;
+            x += fk_put(sf, q, x, q.y, sel ? hi : n->zigbee ? YELLOW : MAGENTA, "%s", ls_zb_stack_name(n)) + 2;
             if (n->joinable) fk_put(sf, q, x, q.y, sel ? hi : RED, q.w >= 40 ? "OPEN TO JOIN" : "OPEN");
         } else if (n->joinable) fk_put(sf, q, x - 1, q.y, sel ? hi : RED, "OPEN");
         else fk_put(sf, q, x - 1, q.y, lo, "%d dev", n->ndev);
-        snprintf(t, sizeof(t), q.w >= 34 ? "%d dBm" : "%d", n->best_dbm);
+        if (n->best_dbm == -128) snprintf(t, sizeof(t), "--");
+        else snprintf(t, sizeof(t), q.w >= 34 ? "%d dBm" : "%d", n->best_dbm);
         fk_right(sf, q, q.x + q.w - 1, q.y, sel ? hi : level_ink(n->best_dbm), t);
         ago(n->last_ms, g, sizeof(g));
         if (q.w >= 40) fk_put(sf, q, q.x + 1, q.y + 1, lo, "ch %d  %d devices  %lu frames", n->ch, n->ndev, (unsigned long)n->frames);
@@ -498,11 +509,19 @@ static void net_map(tui_surface *sf, tui_rect a, const ls_zb_net_t *n)
     fk_spots(sf, in, at, n->ndev);
 }
 
+/* Who made it, by its long address: the names pack on the card knows. */
+static bool maker(uint64_t ext, char *out, size_t n)
+{
+    uint8_t mac[6];
+    for (int i = 0; i < 6; i++) mac[i] = (uint8_t)(ext >> (56 - 8 * i));
+    return ext && ls_ble_names_maker(mac, out, n);
+}
+static uint64_t long_of(const ls_zb_dev_t *d) { return d->addr > 0xffff ? d->addr : d->ext; }
 /* Who is in it: what each does, how often it speaks and how loudly. */
 static void devices(tui_surface *sf, tui_rect a, const ls_zb_net_t *n)
 {
     char t[64], g[24];
-    if (n) snprintf(t, sizeof(t), a.w < 30 ? " %d DEVICES " : " %d DEVICES, %s ", n->ndev, n->sealed ? n->open_seen ? "SOME FRAMES IN THE CLEAR" : "ENCRYPTED" : n->open_seen ? "IN THE CLEAR" : "NO DATA YET");
+    if (n) snprintf(t, sizeof(t), a.w < 30 ? " %d%s DEVICES " : " %d%s DEVICES, %s ", n->ndev, n->more_devs ? "+" : "", n->sealed ? n->open_seen ? "SOME FRAMES IN THE CLEAR" : "ENCRYPTED" : n->open_seen ? "IN THE CLEAR" : "NO DATA YET");
     else snprintf(t, sizeof(t), " DEVICES ");
     const tui_rect in = fk_glass(sf, a, t);
     if (!n) { fk_put(sf, in, in.x, in.y, LS_ATTR_DIM, "none yet"); return; }
@@ -511,7 +530,7 @@ static void devices(tui_surface *sf, tui_rect a, const ls_zb_net_t *n)
     for (int i = 1; i < n->ndev; i++) for (int j = i; j > 0 && n->dev[o[j]].frames > n->dev[o[j - 1]].frames; j--) { const int q = o[j]; o[j] = o[j - 1]; o[j - 1] = q; }
     int y = in.y;
     if (in.w >= 40 && in.h >= 6) {
-        if (n->ext_pan) { ls_zb_addr(n->ext_pan, 8, g, sizeof(g)); fk_put(sf, in, in.x, y, LS_ATTR_DIM, "long name %s", g); }
+        if (n->ext_pan) { ls_zb_addr(n->ext_pan, 8, g, sizeof(g)); fk_put(sf, in, in.x, y, LS_ATTR_DIM, "%s %s", n->name[0] ? n->name : "long name", g); }
         else fk_put(sf, in, in.x, y, LS_ATTR_DIM, "%s", in.w >= 48 ? "no beacon heard, so no long name" : "no beacon heard yet");
         snprintf(t, sizeof(t), n->air_us < 1000000 ? "%.0f ms on air" : "%.1f s on air", n->air_us < 1000000 ? n->air_us / 1e3 : n->air_us / 1e6);
         fk_right(sf, in, in.x + in.w, y++, LS_ATTR_DIM, t);
@@ -523,12 +542,16 @@ static void devices(tui_surface *sf, tui_rect a, const ls_zb_net_t *n)
         if (in.w >= 40) fk_put(sf, in, in.x + 9, y, LS_ATTR_DIM, "%s", ls_zb_role_name(d->role));
         if (!d->heard) { fk_right(sf, in, in.x + in.w, y, LS_ATTR_DIM, in.w >= 30 ? "only spoken to" : "--"); continue; }
         /* its last levels, one mark each */
-        const int k = d->nsig < LS_ZB_SIG ? d->nsig : LS_ZB_SIG, room = in.w >= 40 ? in.w - 38 : in.w - 20;
+        const int k = d->nsig < LS_ZB_SIG ? d->nsig : LS_ZB_SIG;
+        int room = in.w >= 40 ? in.w - 38 : in.w - 20;
+        char who[32];
+        if (in.w >= 58 && maker(long_of(d), who, sizeof(who))) { fk_put(sf, in, in.x + 29, y, CYAN, "%.12s", who); room -= 11; }
         for (int q = 0; q < room && q < k; q++) {
             const int8_t v = d->sig[(d->nsig + LS_ZB_SIG - 1 - q) % LS_ZB_SIG];
             tui_put_char(sf, in, in.x + in.w - 6 - q, y, ls_rfmap_glyph(level_step(v)), level_ink(v));
         }
         if (in.w >= 40) { snprintf(t, sizeof(t), "%lu", (unsigned long)d->frames); fk_right(sf, in, in.x + 27, y, WHITE, t); }
+        if (!d->nsig) { fk_right(sf, in, in.x + in.w, y, LS_ATTR_DIM, "--"); continue; }
         snprintf(t, sizeof(t), "%d", d->dbm);
         fk_right(sf, in, in.x + in.w, y, level_ink(d->dbm), t);
     }
@@ -568,7 +591,7 @@ static void frame_list(tui_surface *sf, tui_rect a)
     kinds(sf, tui_rect_make(in.x, in.y, in.w, 2));
     for (int k = 0; k < s_w.nframe && (s_nrow + 1) * 2 <= s_rows.h && s_nrow < 48; k++) {
         const ls_zb_frame_t *f = ls_zb_back(&s_w, k);
-        if (net && f->pan != net->pan) continue;
+        if (net && !in_net(f, net)) continue;
         const int y = s_rows.y + s_nrow * 2;
         const bool on = s_held && f->ms == s_frame.ms && f->len == s_frame.len && !memcmp(f->psdu, s_frame.psdu, f->len);
         const tui_rect q = tui_rect_make(in.x, y, in.w, 2);
@@ -579,8 +602,9 @@ static void frame_list(tui_surface *sf, tui_rect a)
         ago(f->ms, g, sizeof(g));
         if (f->pan != 0xffff) fk_put(sf, q, q.x + 1, y + 1, lo, q.w >= 46 ? "%04X  ch %d  %u bytes  %.1f ms" : q.w >= 40 ? "%04X  ch %d  %u B  %.1f ms" : "%04X ch %d", f->pan, f->ch, f->len, ls_zb_air_us(f->len) / 1000.0);
         else fk_put(sf, q, q.x + 1, y + 1, lo, q.w >= 46 ? "      ch %d  %u bytes  %.1f ms" : q.w >= 40 ? "      ch %d  %u B  %.1f ms" : "ch %d %u B", f->ch, f->len, ls_zb_air_us(f->len) / 1000.0);
-        snprintf(t, sizeof(t), q.w >= 40 ? "%d dBm  %s" : "%d", f->dbm, g);
-        fk_right(sf, q, q.x + q.w - 1, y + 1, on ? hi : level_ink(f->dbm), t);
+        if (f->dbm == LS_ZB_NO_DBM) snprintf(t, sizeof(t), q.w >= 40 ? "--  %s" : "--", g);
+        else snprintf(t, sizeof(t), q.w >= 40 ? "%d dBm  %s" : "%d", f->dbm, g);
+        fk_right(sf, q, q.x + q.w - 1, y + 1, on ? hi : f->dbm == LS_ZB_NO_DBM ? LS_ATTR_DIM : level_ink(f->dbm), t);
         s_row_back[s_nrow++] = k;
     }
 }
@@ -594,7 +618,7 @@ static void sender_levels(tui_surface *sf, tui_rect r, const ls_zb_frame_t *f)
     if (!f->ok || !f->parsed || !f->h.src.addr_len) return;
     for (int k = s_w.nframe - 1; k >= 0; k--) {
         const ls_zb_frame_t *q = ls_zb_back(&s_w, k);
-        if (!q->ok || !q->parsed || q->h.src.addr_len != f->h.src.addr_len || q->h.src.addr != f->h.src.addr || q->pan != f->pan) continue;
+        if (!q->ok || !q->parsed || q->h.src.addr_len != f->h.src.addr_len || q->h.src.addr != f->h.src.addr || q->pan != f->pan || q->ch != f->ch || q->dbm == LS_ZB_NO_DBM) continue;
         s_from[n++] = (int8_t)q->dbm;
         if (q->dbm < lo) lo = q->dbm;
         if (q->dbm > hi) hi = q->dbm;
@@ -604,7 +628,7 @@ static void sender_levels(tui_surface *sf, tui_rect r, const ls_zb_frame_t *f)
     if (from) memmove(s_from, s_from + from, (size_t)(n - from));
     n -= from;
     ls_zb_addr(f->h.src.addr, f->h.src.addr_len, t, sizeof(t));
-    if (r.w >= 40) fk_put(sf, r, r.x, r.y, LS_ATTR_DIM, n == 1 ? "%s heard once, %d dBm" : "%s, last %d frames, %d to %d dBm", t, n == 1 ? f->dbm : n, lo, hi);
+    if (r.w >= 40) fk_put(sf, r, r.x, r.y, LS_ATTR_DIM, n == 1 ? "%s heard once, %d dBm" : "%s, last %d frames, %d to %d dBm", t, n == 1 ? hi : n, lo, hi);
     else {
         fk_put(sf, r, r.x, r.y++, LS_ATTR_DIM, "ITS LEVEL");
         r.h--;
@@ -621,14 +645,28 @@ static void frame_one(tui_surface *sf, tui_rect a)
     char t[64], g[16];
     const ls_zb_frame_t *f = s_held ? &s_frame : NULL;
     const ls_zb_net_t *net = s_only ? shown_net() : NULL;
-    for (int k = 0; !f && k < s_w.nframe; k++) { const ls_zb_frame_t *q = ls_zb_back(&s_w, k); if (!net || q->pan == net->pan) f = q; }
+    for (int k = 0; !f && k < s_w.nframe; k++) { const ls_zb_frame_t *q = ls_zb_back(&s_w, k); if (!net || in_net(q, net)) f = q; }
     if (f) ago(f->ms, g, sizeof(g));
     snprintf(t, sizeof(t), !f ? " ONE FRAME " : s_held ? " HELD, FROM %s AGO " : " THE NEWEST ", g);
     if (f && s_held && !strcmp(g, "now")) snprintf(t, sizeof(t), " HELD ");
     const tui_rect in = fk_glass(sf, a, t);
     if (!f) { fk_put(sf, in, in.x, in.y, LS_ATTR_DIM, "nothing to take apart yet"); return; }
-    ls_zb_field_t r[20];
-    const int n = ls_zb_explain(f, r, 20);
+    ls_zb_field_t r[24];
+    int n = ls_zb_explain(f, r, 22);
+    const int at_net = f->parsed && f->pan != 0xffff && f->h.src.addr_len ? ls_zb_net_find(&s_w, f->pan, f->ch) : -1;
+    const int by = at_net >= 0 ? ls_zb_dev_find(&s_w.net[at_net], f->h.src.addr) : -1;
+    if (by >= 0) {                                       /* what is known of the one that sent it */
+        const ls_zb_dev_t *d = &s_w.net[at_net].dev[by];
+        const int each = ls_zb_per_min(d), of = ls_zb_heard(d);
+        char who[32];
+        if (maker(long_of(d), who, sizeof(who))) { snprintf(r[n].name, sizeof(r[n].name), "MAKER"); snprintf(r[n++].value, sizeof(r[0].value), "%s", who); }
+        if (each >= 0) {
+            snprintf(r[n].name, sizeof(r[n].name), "SENDS");
+            if (of >= 0) snprintf(r[n].value, sizeof(r[n].value), "%d a minute, %d%% heard here", each, of);
+            else snprintf(r[n].value, sizeof(r[n].value), "%d a minute", each);
+            n++;
+        }
+    }
     const int per = in.w >= 40 ? 16 : 8, hex = (f->len + per - 1) / per, two = in.w >= 76 ? 2 : 1;
     int rows = in.h - (hex + 1 > in.h / 2 ? in.h / 2 : hex + 1);
     if (rows * two < n && in.h < 14) rows = in.h;                     /* no room for both: the words */
@@ -689,6 +727,15 @@ static void cfg_load(void)
     fclose(f);
 }
 
+/* Quoted when it has to be, and never the start of a formula. */
+static void csv_text(FILE *f, const char *t)
+{
+    const bool formula = *t && strchr("=+-@", *t), quote = formula || strpbrk(t, ",\"\r\n");
+    if (quote) fputc('"', f);
+    if (formula) fputc('\'', f);
+    for (; *t; t++) { if (*t == '"') fputc('"', f); fputc(*t, f); }
+    if (quote) fputc('"', f);
+}
 static void save_nets(void)
 {
     char name[40], path[96], t[80];
@@ -702,22 +749,38 @@ static void save_nets(void)
     snprintf(path, sizeof(path), ZB_DIR "/%s", name);
     FILE *f = fopen(path, "w");
     if (!f) { snprintf(t, sizeof(t), "The card would not take %s", name); say(t); return; }
-    fputs("pan,channel,kind,secured,frames,best_dbm,last_heard_s,lat,lon,device,role,device_frames,device_best_dbm\n", f);
+    fputs("pan,channel,kind,secured,frames,best_dbm,last_heard_s,lat,lon,device,role,device_frames,device_best_dbm,long_address,maker,sends_per_min,heard_pct,ext_pan,joining,name\n", f);
     const uint32_t ms = now_ms();
     for (int i = 0; i < s_w.nnet; i++) {
         const ls_zb_net_t *n = &s_w.net[i];
         int at = -1;
-        for (int k = 0; k < LS_ZB_NETS; k++) if (s_place[k].placed && s_place[k].pan == n->pan) at = k;
+        for (int k = 0; k < LS_ZB_NETS; k++) if (place_of(k, n)) at = k;
         for (int k = 0; k < (n->ndev ? n->ndev : 1); k++) {
             char a[20] = "";
             const ls_zb_dev_t *d = n->ndev ? &n->dev[k] : NULL;
             if (d) ls_zb_addr(d->addr, d->addr > 0xffff ? 8 : 2, a, sizeof(a));
-            fprintf(f, "%04X,%u,%s,%d,%lu,%d,%lu,", n->pan, n->ch, n->zigbee ? "zigbee" : "802.15.4", n->sealed ? 1 : 0,
-                    (unsigned long)n->frames, n->best_dbm, (unsigned long)((ms - n->last_ms) / 1000));
+            fprintf(f, "%04X,%u,%s,%d,%lu,", n->pan, n->ch, n->zigbee ? "zigbee" : n->stack == LS_154_THREAD ? "thread" : n->stack == LS_154_6LOWPAN ? "6lowpan" : "802.15.4",
+                    n->sealed ? 1 : 0, (unsigned long)n->frames);
+            if (n->best_dbm != -128) fprintf(f, "%d", n->best_dbm);
+            fprintf(f, ",%lu,", (unsigned long)((ms - n->last_ms) / 1000));
             if (at >= 0) fprintf(f, "%.6f,%.6f,", s_place[at].lat, s_place[at].lon);
             else fputs(",,", f);
             fprintf(f, "%s,%s,%lu,", a, d ? ls_zb_role_name(d->role) : "", d ? (unsigned long)d->frames : 0ul);
-            if (d && d->heard) fprintf(f, "%d\n", d->best_dbm); else fputs("\n", f);
+            if (d && d->nsig) fprintf(f, "%d", d->best_dbm);
+            fputc(',', f);
+            if (d && long_of(d)) { ls_zb_addr(long_of(d), 8, a, sizeof(a)); fputs(a, f); }
+            fputc(',', f);
+            char who[32];
+            if (d && maker(long_of(d), who, sizeof(who))) csv_text(f, who);
+            fputc(',', f);
+            if (d && ls_zb_per_min(d) >= 0) fprintf(f, "%d", ls_zb_per_min(d));
+            fputc(',', f);
+            if (d && ls_zb_heard(d) >= 0) fprintf(f, "%d", ls_zb_heard(d));
+            fputc(',', f);
+            if (n->ext_pan) { ls_zb_addr(n->ext_pan, 8, a, sizeof(a)); fputs(a, f); }
+            fprintf(f, ",%s,", !n->beacon ? "" : n->joinable ? "open" : "closed");
+            csv_text(f, n->name);
+            fputc('\n', f);
         }
     }
     const bool ok = !ferror(f);
@@ -793,7 +856,8 @@ static const char *news(uint8_t *at)
     if (f && now_ms() - f->ms < 5000) {
         ls_zb_line(f, l, sizeof(l));
         *at = kind_ink(f);
-        snprintf(t, sizeof(t), "ch %d  %s  %d dBm", f->ch, l, f->dbm);
+        if (f->dbm == LS_ZB_NO_DBM) snprintf(t, sizeof(t), "ch %d  %s", f->ch, l);
+        else snprintf(t, sizeof(t), "ch %d  %s  %d dBm", f->ch, l, f->dbm);
         return t;
     }
     *at = LS_ATTR_DIM;
@@ -887,7 +951,7 @@ static void net_step(int by)
     int i = 0;
     for (int k = 0; k < s_w.nnet; k++) if (&s_w.net[s_order[k]] == n) i = k;
     i = ((i + by) % s_w.nnet + s_w.nnet) % s_w.nnet;
-    s_pan = s_w.net[s_order[i]].pan;
+    pick(&s_w.net[s_order[i]]);
     if (i < s_net_top) s_net_top = i;
     if (s_net_fit > 0 && i >= s_net_top + s_net_fit) s_net_top = i - s_net_fit + 1;
 }
@@ -895,7 +959,7 @@ static void hold(int back)
 {
     const ls_zb_net_t *net = s_only ? shown_net() : NULL;
     const ls_zb_frame_t *f = back >= 0 ? ls_zb_back(&s_w, back) : NULL;
-    for (int k = 0; back < 0 && k < s_w.nframe; k++) { f = ls_zb_back(&s_w, k); if (!net || f->pan == net->pan) break; f = NULL; }
+    for (int k = 0; back < 0 && k < s_w.nframe; k++) { f = ls_zb_back(&s_w, k); if (!net || in_net(f, net)) break; f = NULL; }
     if (!f) return;
     s_held = true;
     s_frame = *f;
@@ -906,7 +970,7 @@ static void hold_step(int by)
     const ls_zb_net_t *net = s_only ? shown_net() : NULL;
     int at = -1;
     for (int k = 0; k < s_w.nframe && at < 0; k++) { const ls_zb_frame_t *f = ls_zb_back(&s_w, k); if (f->ms == s_frame.ms && f->len == s_frame.len && !memcmp(f->psdu, s_frame.psdu, f->len)) at = k; }
-    for (int k = at + by; k >= 0 && k < s_w.nframe; k += by) if (!net || ls_zb_back(&s_w, k)->pan == net->pan) { hold(k); return; }
+    for (int k = at + by; k >= 0 && k < s_w.nframe; k += by) if (!net || in_net(ls_zb_back(&s_w, k), net)) { hold(k); return; }
 }
 static void clear_all(void)
 {
@@ -935,7 +999,7 @@ bool labs_zb_key(ls_tk_t k, char ch)
         else pick_channel(s_ch - by);
         return true;
     }
-    if (k == LS_TK_ENTER) { if (s_page == PG_NETS && shown_net()) { s_pan = shown_net()->pan; s_only = true; s_held = false; page(PG_FRAMES); } else if (s_page == PG_FRAMES) { if (s_held) s_held = false; else hold(-1); } return true; }
+    if (k == LS_TK_ENTER) { if (s_page == PG_NETS && shown_net()) { pick(shown_net()); s_only = true; s_held = false; page(PG_FRAMES); } else if (s_page == PG_FRAMES) { if (s_held) s_held = false; else hold(-1); } return true; }
     if (k == LS_TK_LEFT || k == LS_TK_RIGHT) { page(s_page + (k == LS_TK_LEFT ? -1 : 1)); return true; }
     if (k != LS_TK_CHAR) return false;
     switch (ch) {
@@ -948,7 +1012,7 @@ bool labs_zb_key(ls_tk_t k, char ch)
     case 'f':
         if (s_page == PG_AIR) return false;
         if (s_page == PG_FRAMES && s_only) s_only = false;
-        else if (shown_net()) { s_pan = shown_net()->pan; s_only = true; s_held = false; page(PG_FRAMES); }
+        else if (shown_net()) { pick(shown_net()); s_only = true; s_held = false; page(PG_FRAMES); }
         return true;
     case 'c': clear_all(); return true;
     case 'w': save_nets(); return true;
@@ -966,7 +1030,7 @@ char labs_zb_touch(int col, int row)
     if (tui_rect_contains(s_nets, col, row)) {
         const int i = s_net_top + (row - s_nets.y) / 2;
         sort_nets();
-        if (i < s_w.nnet) s_pan = s_w.net[s_order[i]].pan;
+        if (i < s_w.nnet) pick(&s_w.net[s_order[i]]);
     } else if (tui_rect_contains(s_rows, col, row)) {
         const int i = (row - s_rows.y) / 2;
         if (i >= s_nrow) return 0;

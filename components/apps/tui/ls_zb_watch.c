@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define NWK_SECURED 0x0200u
 #define BROADCAST(a) ((a) >= 0xfff8u && (a) <= 0xffffu)
 
 const char *ls_zb_role_name(ls_zb_role_t r)
@@ -29,15 +28,32 @@ const ls_zb_frame_t *ls_zb_back(const ls_zb_watch_t *w, int k)
 {
     return k < 0 || k >= w->nframe ? NULL : &w->frame[(w->head + 2 * LS_ZB_FRAMES - 1 - k) % LS_ZB_FRAMES];
 }
-int ls_zb_net_find(const ls_zb_watch_t *w, uint16_t pan)
+int ls_zb_net_find(const ls_zb_watch_t *w, uint16_t pan, uint8_t ch)
 {
-    for (int i = 0; i < w->nnet; i++) if (w->net[i].pan == pan) return i;
+    for (int i = 0; i < w->nnet; i++) if (w->net[i].pan == pan && w->net[i].ch == ch) return i;
     return -1;
 }
-
-static ls_zb_net_t *net_for(ls_zb_watch_t *w, uint16_t pan, uint32_t ms)
+int ls_zb_dev_find(const ls_zb_net_t *n, uint64_t a)
 {
-    const int i = ls_zb_net_find(w, pan);
+    for (int i = 0; i < n->ndev; i++) if (n->dev[i].addr == a || (a > 0xffff && n->dev[i].ext == a)) return i;
+    return -1;
+}
+const char *ls_zb_stack_name(const ls_zb_net_t *n)
+{
+    return n->stack == LS_154_ZIGBEE ? "Zigbee" : n->stack == LS_154_THREAD ? "Thread" : n->stack == LS_154_6LOWPAN ? "6LoWPAN" : "802.15.4";
+}
+/* A better proof replaces a weaker one. */
+static void proved(ls_zb_net_t *n, uint8_t stack)
+{
+    static const uint8_t SURE[] = { [LS_154_ZIGBEE] = 2, [LS_154_6LOWPAN] = 1, [LS_154_THREAD] = 3 };
+    if (stack == LS_154_INTERPAN) stack = LS_154_ZIGBEE;
+    if (stack < sizeof(SURE) && SURE[stack] > SURE[n->stack]) n->stack = stack;
+    n->zigbee = n->stack == LS_154_ZIGBEE;
+}
+
+static ls_zb_net_t *net_for(ls_zb_watch_t *w, uint16_t pan, uint8_t ch, uint32_t ms)
+{
+    const int i = ls_zb_net_find(w, pan, ch);
     if (i >= 0) return &w->net[i];
     int at = w->nnet;
     if (at < LS_ZB_NETS) w->nnet++;
@@ -48,13 +64,15 @@ static ls_zb_net_t *net_for(ls_zb_watch_t *w, uint16_t pan, uint32_t ms)
     ls_zb_net_t *n = &w->net[at];
     memset(n, 0, sizeof(*n));
     n->pan = pan;
+    n->ch = ch;
     n->first_ms = ms;
     n->best_dbm = -128;
     return n;
 }
 static int dev_for(ls_zb_net_t *n, uint64_t a)
 {
-    for (int i = 0; i < n->ndev; i++) if (n->dev[i].addr == a) return i;
+    const int i = ls_zb_dev_find(n, a);
+    if (i >= 0) return i;
     if (n->ndev >= LS_ZB_DEVS) { n->more_devs++; return -1; }
     ls_zb_dev_t *d = &n->dev[n->ndev];
     memset(d, 0, sizeof(*d));
@@ -63,12 +81,96 @@ static int dev_for(ls_zb_net_t *n, uint64_t a)
     if (a == 0) d->role = LS_ZB_COORDINATOR;
     return n->ndev++;
 }
+/* Two entries turned out to be one device: `keep` takes what `gone` had. */
+static void joined(ls_zb_net_t *n, int keep, int gone)
+{
+    ls_zb_dev_t *d = &n->dev[keep];
+    const ls_zb_dev_t *o = &n->dev[gone];
+    if (!d->role) d->role = o->role;
+    if (o->last_ms > d->last_ms || !d->nsig) { memcpy(d->sig, o->sig, sizeof(d->sig)); d->nsig = o->nsig; d->dbm = o->dbm; }
+    if (o->last_ms > d->last_ms) d->last_ms = o->last_ms;
+    if (o->best_dbm > d->best_dbm) d->best_dbm = o->best_dbm;
+    d->heard |= o->heard;
+    d->frames += o->frames;
+    d->bytes += o->bytes;
+    if (!d->counted && o->counted) { d->counted = true; d->ctr = o->ctr; d->ctr_ms = o->ctr_ms; d->ctr0 = o->ctr0; d->ctr0_ms = o->ctr0_ms; d->run0 = o->run0; d->run = o->run; }
+    n->ndev--;
+    memmove(&n->dev[gone], &n->dev[gone + 1], (size_t)(n->ndev - gone) * sizeof(n->dev[0]));
+#define MOVED(x) (uint8_t)((x) == gone ? keep - (keep > gone) : (x) - ((x) > gone))
+    int k = 0;
+    for (int i = 0; i < n->nlink; i++) {
+        ls_zb_link_t l = n->link[i];
+        l.a = MOVED(l.a);
+        l.b = MOVED(l.b);
+        if (l.a == l.b) continue;                    /* with itself */
+        int at = 0;
+        while (at < k && (n->link[at].a != l.a || n->link[at].to_all != l.to_all || (!l.to_all && n->link[at].b != l.b))) at++;
+        if (at == k) { n->link[k++] = l; continue; }
+        n->link[at].frames += l.frames;
+        if (l.last_ms > n->link[at].last_ms) n->link[at].last_ms = l.last_ms;
+    }
+#undef MOVED
+    n->nlink = k;
+}
+/* A frame gave a device's short and long address together. */
+static void same(ls_zb_net_t *n, uint64_t addr, uint64_t ext)
+{
+    if (BROADCAST(addr) || addr > 0xffff || !ext || ext == UINT64_MAX) return;
+    const int a = ls_zb_dev_find(n, addr);
+    int e = ls_zb_dev_find(n, ext);
+    if (a >= 0 && a == e) return;
+    if (e >= 0 && a < 0) {                           /* known by its long one only, or under an older short one */
+        n->dev[e].addr = addr;
+        n->dev[e].ext = ext;
+        if (!addr) n->dev[e].role = LS_ZB_COORDINATOR;
+        return;
+    }
+    const int d = a >= 0 ? a : dev_for(n, addr);
+    if (d < 0) return;
+    n->dev[d].ext = ext;
+    if (e >= 0) joined(n, d, e);
+}
+static void is(ls_zb_net_t *n, uint64_t addr, ls_zb_role_t role)
+{
+    const int i = BROADCAST(addr) ? -1 : dev_for(n, addr);
+    if (i >= 0 && n->dev[i].role == LS_ZB_UNKNOWN) n->dev[i].role = role;
+}
+/* Back, or further than the air could carry in the time: it restarted. */
+static void counted(ls_zb_dev_t *d, uint32_t ctr, uint32_t ms)
+{
+    if (d->counted && ctr == d->ctr) return;         /* the same packet again */
+    if (!d->counted || ctr < d->ctr || ctr - d->ctr > 100 + (ms - d->ctr_ms) / 4) {
+        d->counted = true;
+        d->ctr0 = ctr;
+        d->ctr0_ms = ms;
+        d->run = 0;
+    }
+    if (!d->run++) d->run0 = ctr;
+    d->ctr = ctr;
+    d->ctr_ms = ms;
+}
+int ls_zb_per_min(const ls_zb_dev_t *d)
+{
+    const uint32_t span = d->ctr_ms - d->ctr0_ms;
+    if (!d->counted || span < 20000) return -1;
+    return (int)(((uint64_t)(d->ctr - d->ctr0) * 60000u + span / 2) / span);
+}
+int ls_zb_heard(const ls_zb_dev_t *d)
+{
+    if (!d->run || d->ctr - d->run0 < 10) return -1;
+    return (int)((uint64_t)d->run * 100u / (d->ctr - d->run0 + 1u));
+}
+void ls_zb_paused(ls_zb_watch_t *w)
+{
+    for (int i = 0; i < w->nnet; i++) for (int k = 0; k < w->net[i].ndev; k++) w->net[i].dev[k].run = 0;
+}
 static void sent(ls_zb_dev_t *d, uint32_t ms, int dbm, size_t len)
 {
     d->heard = true;
     d->frames++;
     d->bytes += (uint32_t)len;
     d->last_ms = ms;
+    if (dbm == LS_ZB_NO_DBM) return;
     d->dbm = (int8_t)dbm;
     if (dbm > d->best_dbm) d->best_dbm = (int8_t)dbm;
     d->sig[d->nsig++ % LS_ZB_SIG] = (int8_t)dbm;
@@ -90,42 +192,23 @@ static void talked(ls_zb_net_t *n, int a, int b, bool all, uint32_t ms)
     n->link[at].frames++;
     n->link[at].last_ms = ms;
 }
-static bool nwk_sealed(const ls_zb_frame_t *f)
+static void green_power(ls_zb_watch_t *w, const ls_zb_frame_t *f)
 {
-    return f->h.has_nwk && (ls_154_le16(f->psdu + f->h.body) & NWK_SECURED);
-}
-/* Past the fixed eight bytes of the network header: the long addresses it
-   may carry and a source route. Answers where the seal or the payload starts,
-   0 when the frame ends first. */
-static size_t nwk_end(const ls_zb_frame_t *f, uint64_t *src_ext)
-{
-    const uint16_t fc = ls_154_le16(f->psdu + f->h.body);
-    const size_t end = f->len - 2u;
-    size_t at = f->h.body + 8u;
-    if (fc & 0x0800) at += 8;
-    if (fc & 0x1000) {
-        if (at + 8 > end) return 0;
-        if (src_ext) for (int i = 0; i < 8; i++) *src_ext |= (uint64_t)f->psdu[at + (size_t)i] << (8 * i);
-        at += 8;
+    int at = 0;
+    while (at < w->ngp && w->gp[at].id != f->h.gp_src) at++;
+    if (at == w->ngp) {
+        if (w->ngp < LS_ZB_GP) w->ngp++;
+        else {
+            at = 0;
+            for (int k = 1; k < LS_ZB_GP; k++) if (w->gp[k].last_ms < w->gp[at].last_ms) at = k;
+        }
+        w->gp[at] = (ls_zb_gp_t){ .id = f->h.gp_src, .best_dbm = -128 };
     }
-    if (fc & 0x0400) { if (at + 2 > end) return 0; at += 2 + 2u * f->psdu[at]; }
-    return at <= end ? at : 0;
-}
-/* A beacon's own part: superframe word, then (non beacon-enabled networks
-   have both empty) GTS and pending lists, then the network's payload. */
-static const uint8_t *beacon_payload(const ls_zb_frame_t *f, size_t *left)
-{
-    size_t at = f->h.body, end = f->len - 2u;
-    if (at + 4 > end) return NULL;
-    at += 2;
-    const uint8_t gts = f->psdu[at++] & 7;
-    if (gts) at += 1 + 3u * gts;
-    if (at >= end) return NULL;
-    const uint8_t pend = f->psdu[at++];
-    at += 2u * (pend & 7) + 8u * ((pend >> 4) & 7);
-    if (at > end) return NULL;
-    *left = end - at;
-    return f->psdu + at;
+    ls_zb_gp_t *g = &w->gp[at];
+    g->frames++;
+    g->last_ms = f->ms;
+    g->ch = f->ch;
+    if (f->dbm != LS_ZB_NO_DBM && f->dbm > g->best_dbm) g->best_dbm = f->dbm;
 }
 
 void ls_zb_feed(ls_zb_watch_t *w, uint32_t ms, uint8_t ch, int dbm, bool fcs_ok, const uint8_t *psdu, size_t len)
@@ -138,7 +221,7 @@ void ls_zb_feed(ls_zb_watch_t *w, uint32_t ms, uint8_t ch, int dbm, bool fcs_ok,
     if (!fcs_ok) w->bad++;
     if (ch >= LS_ZB_CH_LO && ch <= LS_ZB_CH_HI) {
         ls_zb_chan_t *c = &w->chan[ch - LS_ZB_CH_LO];
-        if (!c->frames || dbm > c->best_dbm) c->best_dbm = (int8_t)dbm;
+        if (dbm != LS_ZB_NO_DBM && (c->best_dbm == LS_ZB_NO_DBM || dbm > c->best_dbm)) c->best_dbm = (int8_t)dbm;
         c->frames++;
         c->bad += !fcs_ok;
         c->last_ms = ms;
@@ -154,20 +237,29 @@ void ls_zb_feed(ls_zb_watch_t *w, uint32_t ms, uint8_t ch, int dbm, bool fcs_ok,
     f->parsed = true;
     const ls_154_header_t *h = &f->h;
     if (!h->dst.has_pan && !h->src.has_pan) return;
-    f->pan = h->src.has_pan ? h->src.pan : h->dst.pan;
+    /* one that asks to join has no network yet: the one it asks */
+    f->pan = h->src.has_pan && h->src.pan != 0xffff ? h->src.pan : h->dst.has_pan ? h->dst.pan : 0xffff;
+    if (h->kind == LS_154_GREEN_POWER) { green_power(w, f); return; }
     if (h->type == LS_ZB_ACK || f->pan == 0xffff) return;       /* names no network */
 
-    ls_zb_net_t *n = net_for(w, f->pan, ms);
-    n->ch = ch;
+    ls_zb_net_t *n = net_for(w, f->pan, ch, ms);
     n->frames++;
     n->bytes += (uint32_t)len;
     n->last_ms = ms;
     n->air_us += ls_zb_air_us(len);
     n->kind[h->type]++;
-    if (dbm > n->best_dbm) n->best_dbm = (int8_t)dbm;
-    if (h->has_nwk) n->zigbee = true;
-    if (h->security || nwk_sealed(f)) n->sealed = true;
+    if (dbm != LS_ZB_NO_DBM && dbm > n->best_dbm) n->best_dbm = (int8_t)dbm;
+    proved(n, h->kind);
+    if (h->security || h->nwk_security) n->sealed = true;
     else if (h->type == LS_ZB_DATA) n->open_seen = true;
+
+    /* Who is who first: a device can turn out to be one already known. The
+       network's seal carries the long address of the hop's sender. */
+    const bool sealed_hop = h->has_aux && h->aux_key_id == 1;
+    if (h->src.addr_len == 2 && sealed_hop && h->has_aux_src) same(n, h->src.addr, h->aux_src);
+    if (h->has_nwk_src_ext) same(n, h->nwk_src, h->nwk_src_ext);
+    if (h->has_nwk_dst_ext) same(n, h->nwk_dst, h->nwk_dst_ext);
+    if (h->has_cmd && h->cmd == LS_154_CMD_ASSOC_RSP && !h->assoc_status && h->dst.addr_len == 8) same(n, h->assoc_addr, h->dst.addr);
 
     /* The MAC addresses are the hop heard: who sent it, to whom. The network
        ones are the ends: the packet's maker and where it is going. */
@@ -175,33 +267,30 @@ void ls_zb_feed(ls_zb_watch_t *w, uint32_t ms, uint8_t ch, int dbm, bool fcs_ok,
     const bool mac_all = !h->dst.addr_len || (h->dst.addr_len == 2 && BROADCAST(h->dst.addr));
     const int dst = mac_all ? -1 : dev_for(n, h->dst.addr);
     if (src >= 0) sent(&n->dev[src], ms, dbm, len);
+    if (src >= 0 && sealed_hop) counted(&n->dev[src], h->aux_counter, ms);
     if (h->has_nwk) {
         const int from = dev_for(n, h->nwk_src), to = BROADCAST(h->nwk_dst) ? -1 : dev_for(n, h->nwk_dst);
         if (from >= 0) {
-            uint64_t ext = 0;
-            if (nwk_end(f, &ext) && ext) n->dev[from].ext = ext;
             /* passed on: the sender of this hop is not the packet's maker */
             if (src >= 0 && from != src && h->src.addr_len == 2 && n->dev[src].role != LS_ZB_COORDINATOR) n->dev[src].role = LS_ZB_ROUTER;
             talked(n, from, to, to < 0, ms);
         }
+        if (h->nwk_from_end_device) is(n, h->nwk_src, LS_ZB_END);
     } else talked(n, src, dst, mac_all, ms);
 
-    if (h->type == LS_ZB_CMD && !h->security && h->body + 3u <= len) {
-        const uint8_t cmd = psdu[h->body];
-        if (cmd == 4 && src >= 0 && n->dev[src].role == LS_ZB_UNKNOWN) n->dev[src].role = LS_ZB_END;
+    if (h->has_cmd && h->cmd == LS_154_CMD_DATA_REQ && h->src.addr_len) {
+        is(n, h->src.addr, LS_ZB_END);
+        if (h->dst.addr_len) is(n, h->dst.addr, LS_ZB_ROUTER);      /* its parent */
     }
-    if (h->type == LS_ZB_BEACON && h->body + 4u <= len) {
-        const uint16_t sf = ls_154_le16(psdu + h->body);
+    if (h->has_cmd && h->cmd == LS_154_CMD_ASSOC_REQ && h->src.addr_len) is(n, h->src.addr, h->assoc_caps & 2 ? LS_ZB_ROUTER : LS_ZB_END);
+    if (h->has_beacon) {
         n->beacon = true;
-        n->joinable = (sf & 0x8000) != 0;
-        if (src >= 0 && n->dev[src].role == LS_ZB_UNKNOWN) n->dev[src].role = sf & 0x4000 ? LS_ZB_COORDINATOR : LS_ZB_ROUTER;
-        size_t left = 0;
-        const uint8_t *p = beacon_payload(f, &left);
-        if (p && left >= 15 && p[0] == 0) {                      /* protocol 0: a Zigbee network's own */
-            n->zigbee = true;
-            n->profile = p[1] & 15;
-            n->ext_pan = 0;
-            for (int i = 0; i < 8; i++) n->ext_pan |= (uint64_t)p[3 + i] << (8 * i);
+        n->joinable = h->permit_join;
+        if (h->src.addr_len) is(n, h->src.addr, h->pan_coordinator ? LS_ZB_COORDINATOR : LS_ZB_ROUTER);
+        if (h->has_epid) {
+            n->ext_pan = h->epid;
+            n->profile = h->stack_profile;
+            memcpy(n->name, h->name, sizeof(n->name));
         }
     }
 }
@@ -225,10 +314,13 @@ static const char *what(const ls_zb_frame_t *f)
     switch (f->h.type) {
     case LS_ZB_BEACON: return "beacon";
     case LS_ZB_ACK: return "got it";
-    case LS_ZB_CMD: return f->h.security || f->h.body + 3 > f->len ? "command, encrypted" : command(f->psdu[f->h.body]);
+    case LS_ZB_CMD: return f->h.has_cmd ? command(f->h.cmd) : "command, encrypted";
     default: break;
     }
-    if (f->h.has_nwk) return f->h.nwk_type == 1 ? nwk_sealed(f) ? "network command, sealed" : "network command" : nwk_sealed(f) ? "data, encrypted" : "data, in the clear";
+    if (f->h.kind == LS_154_GREEN_POWER) return "Green Power";
+    if (f->h.kind == LS_154_INTERPAN) return "Touchlink, device to device";
+    if (f->h.kind == LS_154_THREAD) return "Thread link message";
+    if (f->h.has_nwk) return f->h.nwk_type == 1 ? f->h.nwk_security ? "network command, sealed" : "network command" : f->h.nwk_security ? "data, encrypted" : "data, in the clear";
     return f->h.security ? "data, encrypted" : f->h.body + 2 >= f->len ? "empty, no data waiting" : "data, in the clear";
 }
 /* An address for a line of text: a long one by its last four digits. */
@@ -241,6 +333,7 @@ void ls_zb_line(const ls_zb_frame_t *f, char *out, size_t n)
     char s[20], d[20];
     if (!f->parsed) { snprintf(out, n, "%u bytes, %s", f->len, what(f)); return; }
     if (f->h.type == LS_ZB_ACK) { snprintf(out, n, "got number %u", f->h.seq); return; }
+    if (f->h.kind == LS_154_GREEN_POWER) { snprintf(out, n, "%08lX > all  %s", (unsigned long)f->h.gp_src, what(f)); return; }
     if (f->h.has_nwk) { ls_zb_addr(f->h.nwk_src, 2, s, sizeof(s)); ls_zb_addr(f->h.nwk_dst, 2, d, sizeof(d)); }
     else { brief(f->h.src.addr, f->h.src.addr_len, s, sizeof(s)); brief(f->h.dst.addr, f->h.dst.addr_len, d, sizeof(d)); }
     if (f->h.type == LS_ZB_BEACON) snprintf(out, n, "%s  %s", s, what(f));
@@ -261,6 +354,7 @@ int ls_zb_explain(const ls_zb_frame_t *f, ls_zb_field_t *out, int max)
     if (h->src.addr_len) { ls_zb_addr(h->src.addr, h->src.addr_len, s, sizeof(s)); ROW("SENT BY", "%s", s); }
     ls_zb_addr(h->dst.addr, h->dst.addr_len, d, sizeof(d));
     if (h->dst.addr_len) ROW("TO", "%s%s", d, h->ack_request ? ", wants an answer" : "");
+    if (h->kind == LS_154_GREEN_POWER) ROW("SWITCH", "or sensor %08lX, in no network", (unsigned long)h->gp_src);
     if (h->has_seq) ROW("NUMBER", "%u%s", h->seq, h->pending ? ", more is waiting" : "");
     if (h->has_nwk) {
         ls_zb_addr(h->nwk_src, 2, s, sizeof(s)); ls_zb_addr(h->nwk_dst, 2, d, sizeof(d));
@@ -268,21 +362,16 @@ int ls_zb_explain(const ls_zb_frame_t *f, ls_zb_field_t *out, int max)
         ROW("GOING TO", "%s", d);
         ROW("HOPS LEFT", "%u", h->radius);
         ROW("PACKET", "number %u", h->nwk_seq);
-        uint64_t ext = 0;
-        const size_t at = nwk_end(f, &ext);
-        if (ext) { ls_zb_addr(ext, 8, s, sizeof(s)); ROW("LONG NAME", "%s", s); }
-        if (nwk_sealed(f) && at && at + 5 < f->len) ROW("SEAL", "counter %lu", (unsigned long)(ls_154_le16(f->psdu + at + 1) | ((uint32_t)ls_154_le16(f->psdu + at + 3) << 16)));
+        if (h->has_nwk_src_ext) { ls_zb_addr(h->nwk_src_ext, 8, s, sizeof(s)); ROW("LONG NAME", "%s", s); }
+        if (h->has_aux) ROW("SEAL", "counter %lu", (unsigned long)h->aux_counter);
+        if (h->has_aux && h->aux_key_id == 1) ROW("KEY", "the network's, number %u", h->aux_key_seq);
     }
-    if (h->type == LS_ZB_BEACON && h->body + 4u <= f->len) {
-        const uint16_t sf = ls_154_le16(f->psdu + h->body);
-        ROW("JOINING", sf & 0x8000 ? "open: devices may join" : "closed");
-        size_t left = 0;
-        const uint8_t *p = beacon_payload(f, &left);
-        if (p && left >= 15 && p[0] == 0) {
-            uint64_t x = 0;
-            for (int i = 0; i < 8; i++) x |= (uint64_t)p[3 + i] << (8 * i);
-            ls_zb_addr(x, 8, s, sizeof(s));
-            ROW("ZIGBEE", "%s, %d hops from the hub", (p[1] & 15) == 2 ? "PRO" : "older", (p[2] >> 3) & 15);
+    if (h->has_beacon) {
+        ROW("JOINING", h->permit_join ? "open: devices may join" : "closed");
+        if (h->has_epid) {
+            if (h->kind == LS_154_THREAD) ROW("THREAD", "%s", h->name);
+            else ROW("ZIGBEE", "%s, %d hops from the hub", h->stack_profile == 2 ? "PRO" : "older", h->depth);
+            ls_zb_addr(h->epid, 8, s, sizeof(s));
             ROW("LONG NAME", "%s", s);
         }
     }

@@ -1555,6 +1555,15 @@ target_include_directories(test_lr20xx_proto PRIVATE
     ${FW}/bench/shims)
 target_compile_definitions(test_lr20xx_proto PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
 
+# The 802.15.4 receiver, which only device builds compile: the test includes the driver.
+ls_add_test(test_lr2021_zb
+    ${FW}/components/lakeshark/board/ls_lora.c
+    ${FW}/components/lakeshark/board/ls_lora_port.c
+    ${FW}/components/lakeshark/board/ls_lora_sx126x.c
+    ${FW}/components/lakeshark/board/ls_spi.c)
+target_include_directories(test_lr2021_zb PRIVATE ${FW}/components/lakeshark/board ${FW}/bench/shims)
+target_compile_definitions(test_lr2021_zb PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+
 ls_add_test(test_lr20xx_hf_tx
     ${FW}/components/lakeshark/board/ls_lora.c
     ${FW}/components/lakeshark/board/ls_lora_port.c

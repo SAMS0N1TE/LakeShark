@@ -44,8 +44,18 @@ tools. SCAN, LISTEN, channel strip, networks, frames and the live map as
 before, plus a NETWORK page for each PAN: channel and the Wi-Fi channel on
 top of it, security, every device and its last frames. SAVE writes the
 networks and their devices to `/sdcard/lakeshark/zigbee/` as CSV; the driver
-keeps writing each session's frames to a `zbNNNNNN.pcap` on the card. The
+keeps writing each session's frames to a `zbNNNNNN.pcap` on the card (link
+type 283: channel, level and LQI with every frame). The
 channel, scan dwell and last mode are kept, and it starts on open.
+
+It only listens and opens nothing encrypted; what it says is sent in the clear.
+A network is a PAN on a channel. Its name and whether devices may join come
+from beacons, sent only when something looks for a network. A device's long
+address comes from the seal of its packets, and its maker from the names pack.
+SENDS and "heard here" on a frame come from the sender's frame counter, which
+steps for packets not heard too; the share needs LISTEN, as a scan leaves the
+channel. A dash for the level means the chip no longer had it: an ACK came in
+before the frame was read.
 
 ## PAGERS (store app, id `pagers`)
 

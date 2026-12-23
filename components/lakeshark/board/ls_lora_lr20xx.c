@@ -4175,6 +4175,7 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     }
     if (rx_us) *rx_us = esp_timer_get_time();
     esp_err_t err;
+    uint16_t zb_level = 0;
     memset(out, 0, sizeof(*out));
     if (s_exp_engine == LR20XX_ENGINE_LORAMON) {
         lr20xx_lora_pkt_status_t p;
@@ -4193,10 +4194,12 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
             out->length = (uint16_t)((d[1] << 8) | d[2]);
             if (d[0] != out->length || out->length < 2 || out->length > 127)
                 err = ESP_ERR_INVALID_SIZE;
-            /* Only the newest PHR survives a missed IRQ. Discard an ambiguous FIFO. */
-            uint16_t level = 0;
-            if (err == ESP_OK) err = get_rx_fifo_level_locked(&level);
-            if (err == ESP_OK && level != out->length) err = ESP_ERR_INVALID_SIZE;
+            /* Only the newest PHR survives a missed IRQ, and an ACK follows the
+               frame it answers within half a millisecond. Hand over all the
+               FIFO holds: zb_receive splits it on the FCS (ls_154_split). */
+            if (err == ESP_OK) err = get_rx_fifo_level_locked(&zb_level);
+            if (err == ESP_OK && !zb_level) return 0;   /* drained with the frame before it */
+            if (err == ESP_OK && zb_level > size) err = ESP_ERR_INVALID_SIZE;
             out->rssi_dbm = -((int)d[3] * 2 + ((d[5] >> 2) & 1)) * 0.5f;
             out->snr_db = d[6] * 0.25f;  /* OQPSK LQI */
         }
@@ -4214,7 +4217,9 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     if (err == ESP_OK) {
         /* The DMA FIFO is 256 bytes. Longer Wi-SUN PSDUs are counted with
            their PHR, then dropped; they must not be parsed as complete MACs. */
-        if (out->length > size || out->length > 255) n = -2;
+        if (s_exp_engine == LR20XX_ENGINE_ZB) {
+            if (lr20xx_read_rx_fifo(buf, zb_level) == ESP_OK) n = zb_level;
+        } else if (out->length > size || out->length > 255) n = -2;
         else if (out->length && lr20xx_read_rx_fifo(buf, out->length) == ESP_OK) n = out->length;
     }
     if (s_exp_engine == LR20XX_ENGINE_ZB && n > 0) return n;
