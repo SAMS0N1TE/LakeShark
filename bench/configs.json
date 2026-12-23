@@ -24,6 +24,7 @@
     {
       "name": "p4-wifi6",
       "dir": "build_wifi6",
+      "idf_export": "C:/esp/v5.5.4/esp-idf/export.ps1",
       "defaults": "sdkconfig.defaults;boards/wifi6_headless_ble.defaults",
       "enabled": true
     },

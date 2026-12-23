@@ -95,6 +95,7 @@ esp_err_t ble_link_rssi(int *rssi)
 }
 
 
+esp_err_t ble_link_sweep_observer(bool on) { return on ? ESP_ERR_NOT_SUPPORTED : ESP_OK; }
 esp_err_t ble_link_rid_observer(bool on) { return on ? ESP_ERR_NOT_SUPPORTED : ESP_OK; }
 esp_err_t ble_link_find_observer(bool on) { return on ? ESP_ERR_NOT_SUPPORTED : ESP_OK; }
 esp_err_t ble_link_hid_observer(bool on) { return on ? ESP_ERR_NOT_SUPPORTED : ESP_OK; }
