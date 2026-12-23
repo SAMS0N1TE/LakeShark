@@ -26,7 +26,7 @@
 
 <h2 align="center">Supported devices</h2>
 
-<p align="center">Pick your board, flash it from Chrome or Edge, then update over Wi-Fi with the <strong>UPDATE</strong> app.</p>
+<p align="center">Pick your board and flash it from Chrome or Edge. After that it updates over Wi-Fi from the <strong>UPDATE</strong> app.</p>
 
 <table>
   <tr>
@@ -61,9 +61,7 @@
   </tr>
 </table>
 
-<p align="center"><strong>Experimental:</strong> <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> on the LILYGO T-Beam 1W2 · <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> on the Meshnology W16</p>
-
-<p align="center"><strong>Coming soon:</strong> <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> · <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a></p>
+<p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
 
 <h3 align="center">Works with</h3>
 
@@ -88,9 +86,9 @@
 
 <h2 align="center">LakeShark Desktop and Studio</h2>
 
-<p align="center"><strong>Run every app in windows on your PC. Write your own in minutes.</strong></p>
+<p align="center"><strong>Run every app in a window on your PC, and write your own in Studio.</strong></p>
 
-<h3 align="center"><a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app →</a></h3>
+<h3 align="center"><a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a></h3>
 
 <p align="center">
   <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm"><picture>
@@ -99,9 +97,8 @@
   </picture></a>
 </p>
 
-<p align="center"><strong>Real hardware, not an emulator (but also an emulator too).</strong> The apps run on a
-<a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its radios and SD card. Your PC is its
-screen, mouse and keyboard over one USB cable.</p>
+<p align="center">The apps run on a <a href="https://www.waveshare.com/esp32-p4-nano-wifi6-db.htm">Waveshare ESP32-P4-NANO-DB</a> with its own radios and SD card,
+and your PC is its screen, mouse and keyboard over one USB cable. Studio has a simulator too, so you can write and try an app before you own the board.</p>
 
 <p align="center">
   <img src="docs/screenshots/desktop/desk-p25-20261101.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
@@ -116,11 +113,11 @@ screen, mouse and keyboard over one USB cable.</p>
 </p>
 
 <p align="center">
-  Run every app in its own window on your PC, or press Ctrl+F11 to give one app the whole screen at twice the frame rate. Write your own apps in Studio, test them in the simulator and put them on the board, or do the same from a terminal with lsdk. The app store installs anything in one click.
+  Each app opens in its own window, and Ctrl+F11 gives one of them the whole screen at twice the frame rate. When your own app works in the simulator, Studio puts it on the board, or you can do the same from a terminal with <code>lsdk</code>. Everything in the app store installs with one click.
 </p>
 
 <p align="center">
-  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.0">Get Desktop 3.5.0</a>
+  <a href="https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.5.3">Get Desktop and Studio 3.5.3</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes">Make your first app</a>
 </p>
@@ -131,15 +128,15 @@ screen, mouse and keyboard over one USB cable.</p>
 
 <h2 align="center">No dongle needed</h2>
 
-<p align="center">On LR2021 boards the LoRa chip is the radio. P25 and DMR voice, aircraft, FM, pagers and LAKE TV with nothing plugged in, plus live waterfalls, raw I/Q capture and programs that run on the chip's own CPU.</p>
+<p align="center">On LR2021 boards the LoRa chip is the receiver, so P25 and DMR voice, aircraft, FM, pagers and LAKE TV all work with nothing plugged in. It also does live waterfalls and raw I/Q capture, and some of LakeShark's code runs on the chip's own CPU.</p>
 
 <table align="center">
   <thead>
     <tr><th>Radio</th><th>What it does on its own</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, LAKE TV, ZIGBEE, MeshCore and LoRa tools, no dongle</td></tr>
-    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers. Add an RTL-SDR for FM, P25, DMR and ADS-B</td></tr>
+    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, LAKE TV, ZIGBEE, MeshCore and LoRa tools, all without a dongle</td></tr>
+    <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers, plus FM, P25, DMR and ADS-B once you add an RTL-SDR</td></tr>
   </tbody>
 </table>
 
@@ -162,25 +159,37 @@ screen, mouse and keyboard over one USB cable.</p>
 
 <h2 align="center">What's New</h2>
 
-<p align="center"><strong>New, experimental:</strong> <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a>: build a card of your own channels and text pages in the browser, then put a T-Beam 1W2 on air · <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16, with a radio desk in the browser</p>
-<p align="center"><strong>3.6:</strong> DMR voice with Basic Privacy and call recording · DMR RADIO look: a handheld or mobile faceplate · LAKE TV receives video over FLRC on LR2021 boards · Faster touch · More room in the firmware · Typed frequencies tune exactly</p>
-<p align="center"><strong>3.5.4:</strong> SUB-GHZ works on boards without an SD card · MAP and SUPREME T. open faster · Apps open without freezing the screen · Safer C6 radio updates</p>
-<p align="center"><strong>3.5.3:</strong> Screensavers in SETTINGS &gt; DISPLAY, with a start time and a preview · RF Biome blooms grow and fold smoothly with their vines · RF Biome apps from Studio work as screensavers</p>
-<p align="center"><strong>3.5.2:</strong> MAP zooms out to a world overview that keeps your markers, aircraft and mesh in view · TILES stays smooth on the globe and GET COUNTRY fetches a whole country · Full-screen apps fill the display in portrait and landscape · Larger app slots on new installs · Steadier LR2021 receive, and its waterfall shows strong signals in full</p>
-<p align="center"><strong>3.5.1:</strong> Clearer reception for meters, 433 and 315 MHz devices and pager text · Steadier HackRF in AIS and RF SURVEY · NODE 1.3 shows live jobs and WATCH alerts · PINS and BLE Explorer · Quicker SUB-GHZ, COMPASS, FOX HUNT and DRONES · TILES browses the globe</p>
-<p align="center"><strong>3.5:</strong> One inbox for MeshCore and Meshtastic · One node table on MAP · BRIDGE between the two meshes · RTL_TCP network SDR · VDL2 in ACARS and NXDN · WHAT IS THAT shows its reasons</p>
-<p align="center"><strong>New device, experimental:</strong> <a href="docs/devices/t-beam-1w2-node.md">LakeShark Node</a> on the LILYGO T-Beam 1W2 · Apps on the SD card that open instantly · Split-flap CLOCK, GPS sky, LORA SNIFF, SWEEP and POCSAG</p>
-<p align="center"><strong>3.4:</strong> DISSECT takes a radio burst apart, shows its bits and sends it back · RECEIVER with SSB, CW and AM on every radio · HOME groups and folders · exFAT cards · Steadier LR2021 and USB SDR capture</p>
+**3.7.0-rc1 is out for testing** on every T-Display-P4. It has a drop-down menu and swipes, ROUTINES for rules you build by tapping, new ZIGBEE and LORA SNIFF screens, and a rebuilt MIXRF for the keyboard's radios. To try it, type `ota url dev` in TERMINAL and open UPDATE, or flash the Experimental card from the [installer](https://terminalbay.com/?m=lakeshark). `ota url default` takes you back to stable builds.
+
+**3.6** added DMR voice with Basic Privacy and call recording, with a DMR screen drawn like a handheld or mobile radio. LR2021 boards can watch LAKE TV, which is video sent over FLRC. Touch answers faster and typed frequencies tune exactly.
+
+Two experimental pieces came out alongside it. On the [LAKE TV station](https://terminalbay.com/?m=lakeshark-laketv) page you build a card of your own channels and text pages in the browser and put a T-Beam 1W2 on the air with it, while [LakeShark W16](https://terminalbay.com/?m=lakeshark-w16) turns a Meshnology W16 into a radio you run from a desk in the browser.
+
+**3.5.4** fixed SUB-GHZ on boards without an SD card. MAP and SUPREME T. open faster, the screen no longer freezes while an app opens, and updating the C6 radio is safer.
+
+**3.5.3** has screensavers under SETTINGS > DISPLAY, with a start time and a preview. RF Biome blooms fold more smoothly with their vines, and RF Biome apps made in Studio can run as screensavers.
+
+**3.5.2** lets MAP zoom out to a world overview with your markers, aircraft and mesh still in view, and GET COUNTRY in TILES fetches a whole country at once. Full-screen apps fill the display in portrait and landscape. LR2021 receive is steadier, its waterfall shows strong signals in full, and new installs have larger app slots.
+
+**3.5.1** hears meters, pagers and 315 and 433 MHz devices more clearly, and the HackRF is steadier in AIS and RF SURVEY. NODE 1.3 shows live jobs and WATCH alerts. PINS and BLE Explorer were new in this one, along with a globe to browse in TILES.
+
+**3.5** keeps MeshCore and Meshtastic messages in one inbox and their nodes in one table on MAP, with a BRIDGE between the two meshes. RTL_TCP shares a receiver over the network, ACARS reads VDL2, NXDN voice is in, and WHAT IS THAT shows the reasons for its answer. The experimental [LakeShark Node](docs/devices/t-beam-1w2-node.md) for the LILYGO T-Beam 1W2 dates from the same time. It opens apps straight from the SD card, including a split-flap CLOCK, a GPS sky view, LORA SNIFF, SWEEP and POCSAG.
+
+**3.4** is where DISSECT arrived, which takes a radio burst apart, shows its bits and can send it back. RECEIVER does SSB, CW and AM on every radio, HOME has groups and folders, and exFAT cards work.
 
 <details>
 <summary><strong>Earlier releases</strong></summary>
 <br>
 
-<p align="center"><strong>3.3:</strong> PARTY TALK walkie-talkie · IDENTIFY names a signal · LORA LABS HUNT and ZIGBEE · DRONES hears ELRS and Crossfire · PAGERS store app</p>
-<p align="center"><strong>3.2:</strong> WARDRIVE logs every radio and knows plate readers, trackers and drones · PARTY shares where you are and what you find over LoRa · Colour icons · Pocket lock in every app · SUB-GHZ opens at once · Crash reports say where · 3.2.1: the Wi-Fi chip updates itself for capture, Bluetooth names in every app</p>
-<p align="center"><strong>3.1:</strong> WARDRIVE replays your drives in 3D over the real map · MAP always opens and draws far out faster · LR2021 hears off-frequency LoRa nodes</p>
-<p align="center"><strong>3.0:</strong> One firmware for every T-Display P4 · FREQS by location · World maps · <a href="https://terminalbay.com/?m=lakeshark-apps">App store</a> on the board · LOCKER and CHAT · Lock screen</p>
-<p align="center"><strong>2.20:</strong> LR2021 on-chip programs · LakeShark Desktop · App SDK and Studio</p>
+**3.3** added PARTY TALK, a walkie-talkie mode, and IDENTIFY, which names a signal. LORA LABS got HUNT and ZIGBEE, DRONES hears ELRS and Crossfire, and PAGERS is in the app store.
+
+**3.2** taught WARDRIVE to log every radio and recognize plate readers, trackers and drones, and PARTY to share where you are and what you find over LoRa. Pocket lock works in every app, SUB-GHZ opens at once, and crash reports say where the crash was. With 3.2.1 the Wi-Fi chip updates itself for packet capture, and Bluetooth names show up in every app.
+
+**3.1** replays your WARDRIVE drives in 3D over the real map. MAP draws faster when zoomed far out, and the LR2021 hears LoRa nodes that are off frequency.
+
+**3.0** moved every T-Display P4 to one firmware and put the [app store](https://terminalbay.com/?m=lakeshark-apps) on the board. FREQS sorts by location, maps cover the world, and LOCKER, CHAT and the lock screen date from here.
+
+**2.20** was the first release with LR2021 on-chip programs, LakeShark Desktop, and the App SDK with Studio.
 
 </details>
 
@@ -205,7 +214,7 @@ screen, mouse and keyboard over one USB cable.</p>
   <img width="48%" alt="DUAL LR rail modules: keyboard, comfort grip, power grip and desk stand" src="assets/dual-lr-modules-20261205.webp">
 </p>
 
-<p align="center"><sub>Renders of the design in progress. <a href="docs/devices/dual-lr.md">More about DUAL LR</a>.</sub></p>
+<p align="center"><sub>These are renders of a design that is still in progress. The <a href="docs/devices/dual-lr.md">DUAL LR page</a> has the details.</sub></p>
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
@@ -213,13 +222,13 @@ screen, mouse and keyboard over one USB cable.</p>
 
 ## Applications
 
-About forty built in: P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB and CW with pagers, ADS-B, waterfalls, LAKE TV, MeshCore, Sub-GHz capture and replay, FT8, LORA SNIFF, ZIGBEE, an RTL_TCP network SDR, wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, compass, GPS and music. MESH keeps MeshCore and Meshtastic messages in one inbox, with a BRIDGE between the two meshes.
+About forty apps are built in. On the radio side there is P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB, CW and pagers, ADS-B, FT8, waterfalls, LAKE TV, and Sub-GHz capture and replay. LORA SNIFF and ZIGBEE listen on the LoRa radio, and RTL_TCP shares a USB receiver with other programs on your network. For time away from the desk there is wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, a compass, GPS and music. MESH keeps MeshCore and Meshtastic messages in one inbox and can BRIDGE the two.
 
-More in the [app store](https://terminalbay.com/?m=lakeshark-apps), including DISSECT for taking bursts apart, MESHTASTIC, screensavers and community apps. Each one has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS).
+The [app store](https://terminalbay.com/?m=lakeshark-apps) has more, including DISSECT, MESHTASTIC, screensavers and apps from the community. Every app has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS), and there are separate notes on [replay and aircraft](docs/REPLAY_AND_AIRCRAFT.md) and the [experimental features](docs/devices/t-display-p4.md#experimental-features).
 
-The [web tools](https://terminalbay.com/?m=lakeshark) make P25 profiles, GPS scan lists, channel memories and map tiles. See also [replay and aircraft details](docs/REPLAY_AND_AIRCRAFT.md) and the [experimental features](docs/devices/t-display-p4.md#experimental-features).
+P25 profiles, GPS scan lists, channel memories and map tiles are all made in the browser with the [web tools](https://terminalbay.com/?m=lakeshark).
 
-**Write your own.** Test apps in the simulator with [LakeShark Studio](docs/devices/p4-nano-desktop.md) or `lsdk`, then put them on the board. [Make your first app →](https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes)
+If you want to write an app yourself, [LakeShark Studio](docs/devices/p4-nano-desktop.md) and `lsdk` both run it in the simulator first and then put it on the board. [Your first app in 5 minutes](https://github.com/SAMS0N1TE/LakeShark/blob/main/app-sdk/README.md#your-first-app-in-5-minutes) is the place to start.
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
@@ -227,13 +236,13 @@ The [web tools](https://terminalbay.com/?m=lakeshark) make P25 profiles, GPS sca
 
 ## Build from source
 
-ESP-IDF **5.5.4** with the fixes in `bench/patches/`, applied once:
+LakeShark builds with ESP-IDF **5.5.4** and the fixes in `bench/patches/`, which you apply once:
 
 ```powershell
 pwsh -File bench/patch-idf.ps1 -IdfPath /path/to/esp-idf -Apply
 ```
 
-One build directory per target:
+Each target gets its own build directory:
 
 ```sh
 # T-Display P4, every edition: the release image (radio and screen found at boot)
@@ -252,9 +261,9 @@ idf.py -B build_tdp4_lr -D SDKCONFIG=build_tdp4_lr/sdkconfig -D SDKCONFIG_DEFAUL
 idf.py -B build_nano -D SDKCONFIG=build_nano/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;boards/nano_headless_ble.defaults" build
 ```
 
-`boards/` holds the target defaults and partition layouts; `main/idf_component.yml` pins dependencies. Host checks: `pwsh -File bench/verify.ps1 -Level host`
+The target defaults and partition layouts are in `boards/`, and `main/idf_component.yml` pins the dependencies. To run the host checks, use `pwsh -File bench/verify.ps1 -Level host`.
 
-The T-Beam node is its own ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2). See its [device page](docs/devices/t-beam-1w2-node.md#build-and-write-apps).
+The T-Beam node is a separate ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2), and its [device page](docs/devices/t-beam-1w2-node.md#build-and-write-apps) covers building it.
 
 <p align="center">
   <img src="assets/lakeshark-divider.png" alt="" width="900">
@@ -394,8 +403,6 @@ The field-map design drew on [Cardputer offgrid map](https://github.com/yuiseki/
   <img src="assets/lakeshark-divider.png" alt="" width="900">
 </p>
 
-<p align="center"><strong>Open source. Built for experimentation.</strong></p>
-
 <p align="center">
   <a href="https://terminalbay.com/?m=lakeshark">Install</a>
   &nbsp;·&nbsp;
@@ -408,7 +415,7 @@ The field-map design drew on [Cardputer offgrid map](https://github.com/yuiseki/
   <a href="https://terminalbay.com/?m=lakeshark-roadmap#ask">Suggest a feature</a>
 </p>
 
-<p align="center">Questions, bench results, builds and ideas: <strong><a href="https://discord.gg/R9sUumpwa">discord.gg/R9sUumpwa</a></strong></p>
+<p align="center">Bring your questions, bench results, builds and ideas to <strong><a href="https://discord.gg/R9sUumpwa">discord.gg/R9sUumpwa</a></strong>.</p>
 
 <p align="center">Contact: <a href="mailto:support@terminalbay.com">support@terminalbay.com</a></p>
 
