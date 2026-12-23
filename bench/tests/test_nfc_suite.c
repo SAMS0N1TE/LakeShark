@@ -65,7 +65,6 @@ LS_CASE(active_capture_refuses_scan_read_and_export)
     LS_CHECK(strstr(s.status,"Stop CC1101")!=NULL);
 }
 
-#if LAP_NFC
 static uint8_t t2_memory[176];static bool t2_present=true;static unsigned t2_writes;
 static int t2_exchange(const uint8_t *tx,unsigned bits,uint8_t *rx,unsigned cap,unsigned *received,bool raw){
  (void)cap;(void)raw;if(!t2_present)return 1;
@@ -76,7 +75,33 @@ static int t2_exchange(const uint8_t *tx,unsigned bits,uint8_t *rx,unsigned cap,
  if(bits==64&&tx[0]==0xa2&&tx[1]>=4&&tx[1]<=39){memcpy(t2_memory+tx[1]*4,tx+2,4);t2_writes++;rx[0]=10;*received=4;return 0;}return 1;
 }
 static const ls_nfc_suite_io_t t2_io={begin,end,t2_exchange};
-static void t2_setup(void){memset(&s,0,sizeof(s));tag_owner=tag_pending=tag_result_ready=tag_write_pending=false;request=0;cancel=false;radio=(ls_mixrf_status_t){.nfc=true};t2_present=true;t2_writes=0;card_uid[0]=1;memset(t2_memory,0,sizeof(t2_memory));t2_memory[12]=0xe1;t2_memory[13]=0x10;t2_memory[14]=18;t2_memory[16]=3;t2_memory[17]=0;t2_memory[18]=0xfe;t2_memory[167]=0xff;}
+static void t2_setup(void){memset(&s,0,sizeof(s));
+#if LAP_NFC
+ tag_owner=tag_pending=tag_result_ready=tag_write_pending=false;
+#endif
+ request=0;cancel=false;radio=(ls_mixrf_status_t){.nfc=true};t2_present=true;t2_writes=0;card_uid[0]=1;memset(t2_memory,0,sizeof(t2_memory));t2_memory[12]=0xe1;t2_memory[13]=0x10;t2_memory[14]=18;t2_memory[16]=3;t2_memory[17]=0;t2_memory[18]=0xfe;t2_memory[167]=0xff;}
+LS_CASE(screen_type2_one_shot_validates_uid_locks_and_following_tlv) {
+    t2_setup();
+    uint8_t data[256],msg[]={0xd1,1,5,'T',2,'e','n','H','i'};
+    ls_nfc_tag_result_t r=ls_nfc_tag_once(&t2_io,data,sizeof(data),NULL,0,NULL,0,false);
+    LS_CHECK(r.writable && r.uid_len==4);
+    card_uid[0]++;
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,sizeof(data),msg,sizeof(msg),r.uid,4,false).kind,4);
+    card_uid[0]--;
+    t2_memory[18]=0xfd;
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,sizeof(data),msg,sizeof(msg),r.uid,4,false).kind,4);
+    t2_memory[18]=0xfe;
+    t2_memory[160]=1;
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,sizeof(data),msg,sizeof(msg),r.uid,4,false).kind,4);
+    LS_EQ_INT(t2_writes,0);
+    t2_memory[160]=0;
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,sizeof(data),msg,sizeof(msg),r.uid,4,false).kind,5);
+    LS_CHECK(!memcmp(data,msg,sizeof(msg)));
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,3,NULL,0,NULL,0,false).len,0);
+    t2_present=false;
+    LS_EQ_INT(ls_nfc_tag_once(&t2_io,data,sizeof(data),NULL,0,NULL,0,false).uid_len,0);
+}
+#if LAP_NFC
 LS_CASE(type2_app_reads_uid_and_writes_verified_ndef_without_lock_pages){
  t2_setup();LS_CHECK(ls_nfc_tag_open());LS_CHECK(!ls_nfc_suite_start(true));ls_nfc_suite_step(&t2_io);
  ls_nfc_tag_result_t r;uint8_t bytes[2048];LS_EQ_INT(ls_nfc_tag_read(&r,bytes,sizeof(bytes)),1);LS_EQ_INT(r.uid_len,4);LS_EQ_INT(r.capacity,144);LS_CHECK(r.writable);

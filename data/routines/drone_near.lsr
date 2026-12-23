@@ -1,0 +1,5 @@
+ROUTINE Drone near
+WHEN detect drone
+DO alert "A drone is nearby"
+DO log drones
+COOLDOWN 10m

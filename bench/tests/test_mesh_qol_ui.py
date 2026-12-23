@@ -24,13 +24,18 @@ for name in ("NORTHFIELD", "TILTON ROOM", "WEIR TEMP"):
     assert name in text, g
 print("PASS the landscape HEARD rail shows whole names")
 
-# The chat feed's spare last row says what the gutter marks mean, whole,
-# in both orientations.
-LEGEND = "< in  > sent  * relayed  + acked  ! failed  @ DM"
+# A sent message says what became of it at the end of its own row.
 for land in ([], ["-l"]):
-    g = grid("legend" + ("-land" if land else ""), *land)
-    assert LEGEND in g, g
-print("PASS the chat feed explains its marks")
+    g = grid("marks" + ("-land" if land else ""), *land)
+    for text, word in (("copy, hearing you", "relayed"), ("bringing the handheld", "delivered"), ("heading that way", "sent")):
+        assert word in next(ln for ln in g.splitlines() if text in ln), g
+print("PASS sent messages say what became of them")
+
+# Upright CHAT: everyone heard stands on the signal ruler.
+g = grid("around")
+at = g.index("WHO IS AROUND")
+assert all(n in g[at:g.index("PUBLIC CHANNEL")] for n in ("NORTHFIELD", "TILTON ROOM", "KB1QWE", "-100")), g
+print("PASS the people around stand on a signal ruler")
 
 # Landscape NODES: the count at the end of a row says it is adverts, as the
 # node's own page does, not a bare 'x61'.

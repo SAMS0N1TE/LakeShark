@@ -93,6 +93,9 @@ static i2c_master_dev_handle_t s_dev;
 static i2c_master_dev_handle_t s_mag;
 static bool s_present;
 static bool s_mag_present;
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
+static bool s_lsm;                     /* the fitted six-axis sensor answers */
+#endif
 static uint8_t s_bank = 0xFF;          /* unknown until the first select */
 
 static ls_imu_sample_t s_cache;
@@ -180,11 +183,8 @@ static void mag_start(void)
     ESP_LOGI(TAG, "AK09916 magnetometer up at 0x%02X", MAG_ADDR);
 }
 
-esp_err_t ls_imu_start(void)
+static esp_err_t icm_start(void)
 {
-    if (!s_sample_lock) s_sample_lock = xSemaphoreCreateMutexStatic(&s_sample_lock_storage);
-    if (s_present) return ESP_OK;
-
     esp_err_t err = ls_i2c_device(LS_I2C_SECONDARY, ls_pins_imu_addr(),
                                   100 * 1000, &s_dev);
     if (err != ESP_OK) return err;
@@ -241,6 +241,80 @@ esp_err_t ls_imu_start(void)
     return ESP_OK;
 }
 
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
+/* LSM6DS3TR-C (DocID030071): accelerometer and gyroscope, no magnetometer.
+   Little endian, and one register map. */
+#define LSM_WHO_AM_I    0x0F
+#define LSM_WHO_VALUE   0x6A
+#define LSM_CTRL1_XL    0x10    /* 0x50: 208 Hz, +/-2 g */
+#define LSM_CTRL2_G     0x11    /* 0x50: 208 Hz, +/-245 dps */
+#define LSM_CTRL3_C     0x12    /* 0x44: whole samples, address counts up */
+#define LSM_CTRL8_XL    0x17    /* 0xC0: low pass at a ninth of the rate */
+#define LSM_OUT_TEMP_L  0x20    /* temp, gyro xyz, accel xyz: 14 bytes */
+#define LSM_G_PER_LSB   0.000061f
+#define LSM_DPS_PER_LSB 0.00875f
+
+static esp_err_t lsm_start(void)
+{
+    /* The touch chip shares this bus: 400 kHz keeps a reading under 0.5 ms. */
+    esp_err_t err = ls_i2c_device(LS_I2C_PRIMARY, LS_BOARD_IMU_LSM6DS3_ADDR, 400 * 1000, &s_dev);
+    if (err != ESP_OK) return err;
+    uint8_t who = 0;
+    if (!rd(LSM_WHO_AM_I, &who, 1) || who != LSM_WHO_VALUE) {
+        ESP_LOGW(TAG, "no LSM6DS3TR-C at 0x%02X (id 0x%02X)", LS_BOARD_IMU_LSM6DS3_ADDR, who);
+        err = ESP_ERR_NOT_FOUND;
+    } else if (!wr(LSM_CTRL3_C, 0x01)) {
+        err = ESP_ERR_INVALID_STATE;
+    } else {
+        vTaskDelay(pdMS_TO_TICKS(10));                   /* its software reset */
+        if (!checked_wr(LSM_CTRL3_C, 0x44) || !checked_wr(LSM_CTRL1_XL, 0x50) ||
+            !checked_wr(LSM_CTRL2_G, 0x50) || !checked_wr(LSM_CTRL8_XL, 0xC0))
+            err = ESP_ERR_INVALID_STATE;
+    }
+    if (err != ESP_OK) {
+        i2c_master_bus_rm_device(s_dev);
+        s_dev = NULL;
+        return err;
+    }
+    s_lsm = s_present = true;
+    ESP_LOGI(TAG, "LSM6DS3TR-C at 0x%02X: 208 Hz, +/-2 g, +/-245 dps", LS_BOARD_IMU_LSM6DS3_ADDR);
+    return ESP_OK;
+}
+
+static int16_t le16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+
+static bool lsm_sample(ls_imu_sample_t *s)
+{
+    uint8_t b[14];
+    if (!rd(LSM_OUT_TEMP_L, b, sizeof(b))) return false;
+    memset(s, 0, sizeof(*s));
+    s->temp_c = (float)le16(b) / 256.0f + 25.0f;
+    /* Screen axes from the chip's, as M5Unified has them for this board. */
+    s->gx = -(float)le16(b + 4) * LSM_DPS_PER_LSB;
+    s->gy = -(float)le16(b + 2) * LSM_DPS_PER_LSB;
+    s->gz = -(float)le16(b + 6) * LSM_DPS_PER_LSB;
+    s->ax = -(float)le16(b + 10) * LSM_G_PER_LSB;
+    s->ay = -(float)le16(b + 8) * LSM_G_PER_LSB;
+    s->az = -(float)le16(b + 12) * LSM_G_PER_LSB;
+    return true;
+}
+#endif
+
+esp_err_t ls_imu_start(void)
+{
+    if (!s_sample_lock) s_sample_lock = xSemaphoreCreateMutexStatic(&s_sample_lock_storage);
+    if (s_present) return ESP_OK;
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
+    /* An add-on nine-axis sensor brings a compass, so it goes first. */
+    if (ls_i2c_probe(LS_I2C_SECONDARY, ls_pins_imu_addr(), 50) == ESP_OK && icm_start() == ESP_OK)
+        return ESP_OK;
+    if (s_dev) { i2c_master_bus_rm_device(s_dev); s_dev = NULL; }
+    return lsm_start();
+#else
+    return icm_start();
+#endif
+}
+
 bool ls_imu_present(void) { return s_present; }
 
 /* ------------------------------------------------------------------ read -- */
@@ -265,10 +339,25 @@ static bool sample_locked(ls_imu_sample_t *out)
     if (!s_present) return false;
 
     const int64_t now = esp_timer_get_time();
-    if (s_cache_us && (now - s_cache_us) < CACHE_US) {
+    int64_t keep = CACHE_US;
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
+    if (s_lsm) keep = 15000;
+#endif
+    if (s_cache_us && (now - s_cache_us) < keep) {
         if (out) *out = s_cache;
         return true;
     }
+
+#if defined(LS_BOARD_IMU_LSM6DS3_ADDR)
+    if (s_lsm) {
+        ls_imu_sample_t l;
+        if (!lsm_sample(&l)) return false;
+        s_cache = l;
+        s_cache_us = now;
+        if (out) *out = l;
+        return true;
+    }
+#endif
 
     if (!bank(0)) return false;
     uint8_t b[14];
@@ -344,7 +433,16 @@ static bool sample_locked(ls_imu_sample_t *out)
 /* Half a second was the shipped response and is already long enough to
    reject an accidental tilt.  The field-app integration raised this to
    900 ms, which made every deliberate turn visibly lag. */
+#ifdef LS_BOARD_POSE_HOLD_MS
+#define POSE_HOLD_US (LS_BOARD_POSE_HOLD_MS * 1000)
+#else
 #define POSE_HOLD_US 500000
+#endif
+#ifdef LS_BOARD_POSE_MAX_DPS
+#define POSE_MAX_DPS LS_BOARD_POSE_MAX_DPS
+#else
+#define POSE_MAX_DPS 60
+#endif
 
 static ls_imu_pose_t s_pose = LS_IMU_FLAT;
 static ls_imu_pose_t s_pose_pending = LS_IMU_FLAT;
@@ -352,7 +450,7 @@ static int64_t       s_pose_since;
 
 static ls_imu_pose_t pose_of(const ls_imu_sample_t *s)
 {
-    return ls_imu_classify_pose(s);
+    return ls_imu_classify_pose_at(s, POSE_MAX_DPS);
 }
 
 bool ls_imu_read(ls_imu_sample_t *out)

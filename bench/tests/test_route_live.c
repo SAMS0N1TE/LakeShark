@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The route line names its key only where a keyboard is. */
+bool ls_tui_keyboard_mode(void) { return true; }
+bool ls_tui_compact(void) { return false; }
+
 static ls_gps_state_t gps;
 static int64_t now;
 static int banners,buzzes;

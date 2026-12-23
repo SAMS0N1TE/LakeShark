@@ -92,9 +92,10 @@ LS_CASE(dmr_fixture_survives_with_fm_tone_enabled)
 LS_CASE(sonde_fixture_survives_with_dmr_and_fm_tone_enabled)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("experiments", "-k h", wide, "13");
-        LS_CHECK(strstr(output, "SONDES / RX ONLY"));
-        LS_CHECK(strstr(output, "N1234560"));
+        /* The one it shows heads the page; the list of all has a row for each. */
+        run("experiments", "", wide, "13");
+        LS_CHECK(strstr(output, "RS41  N1234560"));
+        LS_CHECK(strstr(output, "O N1234560") && strstr(output, "O N1234561") && strstr(output, "O N1234562"));
         run("map", "", wide, "13");
         LS_CHECK(strstr(output, "N123456"));
         LS_CHECK(strstr(output, "RS41"));

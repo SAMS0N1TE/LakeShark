@@ -211,13 +211,17 @@ class Lines:
 
 # ---------------------------------------------------------------- serial link
 
+def _desk():
+    try:
+        return json.load(open(os.path.join(os.path.expanduser("~"), ".lsdesk.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def board_ports():
     """Ports that look like a LakeShark board, minus those ~/.lsdesk.json skips."""
     import serial.tools.list_ports
-    try:
-        cfg = json.load(open(os.path.join(os.path.expanduser("~"), ".lsdesk.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        cfg = {}
+    cfg = _desk()
     skip = set(x.upper() for x in cfg.get("skip", []))
     ports = [p for p in serial.tools.list_ports.comports()
              if p.vid in BOARD_VIDS and p.device.upper() not in skip and (p.serial_number or "").upper() not in skip]
@@ -283,8 +287,8 @@ class SerialLink:
             ports = board_ports()
             if not ports:
                 raise BoardError("no LakeShark board on USB (or name it: --port COMx)")
-            if len(ports) > 1 and not ports[0].serial_number:
-                raise BoardError("several boards: name one with --port (%s)" % ", ".join(p.device for p in ports))
+            if len(ports) > 1 and (not ports[0].serial_number or ports[0].serial_number != _desk().get("board")):   # never a guess: an install goes to it
+                raise BoardError("%d boards on USB: name one with --port (%s)" % (len(ports), ", ".join(p.device for p in ports)))
             port = ports[0].device
         self.port = port
 

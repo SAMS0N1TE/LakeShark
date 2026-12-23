@@ -3,6 +3,7 @@
    captures, limited by FIFO service and time spent in each reply view. */
 #include "../ls_experiments.h"
 #include "aviation_decode.h"
+#include "exp_views.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_timer.h"
@@ -17,7 +18,7 @@ extern const ls_experiment_t exp_aviation;
 static volatile int s_band = 1090;
 static volatile uint32_t s_dme = 1000000000u;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-#define CLASSES 40
+#define CLASSES EXP_AV_CLASSES
 /* One second buckets make MIN a rolling 60 seconds, including this second. */
 static EXT_RAM_BSS_ATTR struct {
     uint32_t buckets[60][CLASSES], rate[CLASSES], minute[CLASSES];
@@ -27,6 +28,26 @@ static EXT_RAM_BSS_ATTR struct {
     bool have_peak;
 } s;
 static EXT_RAM_BSS_ATTR uint8_t raw[28], chips[30];
+static EXT_RAM_BSS_ATTR exp_av_plane_t s_plane[EXP_AV_MAX];     /* under the lock */
+static uint32_t s_met;
+/* `sure`: the checksum proved the address; the rest only count for one that
+   is here already. */
+static void met(uint32_t icao, bool sure, int df, float rssi, int64_t now)
+{
+    int at = -1, old = 0;
+    if (!icao) return;
+    portENTER_CRITICAL(&s_lock);
+    for (int i = 0; i < EXP_AV_MAX; i++) {
+        if (s_plane[i].icao == icao) { at = i; break; }
+        if (at < 0 && !s_plane[i].icao) at = i;
+        if (s_plane[i].heard_us < s_plane[old].heard_us) old = i;
+    }
+    if (at < 0) at = old;
+    exp_av_plane_t *p = &s_plane[at];
+    if (p->icao != icao && sure) { *p = (exp_av_plane_t){ .icao = icao }; s_met++; }
+    if (p->icao == icao) { p->count++; p->df = (uint8_t)df; p->rssi = rssi; p->heard_us = now; }
+    portEXIT_CRITICAL(&s_lock);
+}
 static int64_t tick, changed;
 static bool radio_open;
 #define PULSE_PATTERN      0x0006u   /* 0 1 1 0 */
@@ -73,6 +94,8 @@ static bool start(char *why, size_t n)
     uint32_t hz = band ? (uint32_t)band * 1000000u : s_dme;
     portENTER_CRITICAL(&s_lock);
     memset(&s, 0, sizeof(s));
+    memset(s_plane, 0, sizeof(s_plane));
+    s_met = 0;
     s.band = band;
     s.hz = hz;
     portEXIT_CRITICAL(&s_lock);
@@ -119,6 +142,9 @@ static void poll(void)
             if (s.band == 1090 && !s.reply_view) {
                 int df = aviation_df(raw, n);
                 record(df < 0 ? AV_UNKNOWN : 8 + df, rssi);
+                uint32_t icao;
+                const bool sure = aviation_address(raw, (size_t)n, df, &icao);
+                met(icao, sure, df, rssi, now);
             } else {
                 const uint16_t pat = s.band == 0 ? DME_PATTERN : PULSE_PATTERN;
                 const int prefix = (s.band == 0 ? DME_PATTERN_BITS : PULSE_PATTERN_BITS) - 1;
@@ -214,6 +240,28 @@ static int lines(char (*out)[LS_EXP_LINE], int max)
                                   : "Pulse candidates; FIFO/dead time limits rates");
     return n;
 }
+void exp_av_view(exp_av_view_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    portENTER_CRITICAL(&s_lock);
+    o->started = s.hz != 0;
+    o->band = o->started ? s.band : s_band;
+    o->hz = o->started ? s.hz : s_band ? (uint32_t)s_band * 1000000u : s_dme;
+    o->older = s.reply_view != 0;
+    o->errors = s.errors; o->peak = s.peak; o->have_peak = s.have_peak; o->met = s_met;
+    memcpy(o->minute, s.minute, sizeof(o->minute));
+    for (int i = 0; i < 60; i++) for (int c = 0; c < CLASSES; c++) o->second[i] += (float)s.buckets[(s.slot + 1 + i) % 60][c];
+    for (int i = 0; i < EXP_AV_MAX; i++) if (s_plane[i].icao) o->plane[o->n++] = s_plane[i];
+    portEXIT_CRITICAL(&s_lock);
+    o->running = radio_open;
+}
+static void restart(void);
+void exp_av_band(int band)
+{
+    s_band = band;
+    if (ls_exp_running() != &exp_aviation) s.hz = 0;     /* the next one's page, not the last one's */
+    restart();
+}
 static bool configure(int argc, char **argv, char *why, size_t n)
 {
     if (argc == 1 && (!strcmp(argv[0], "1030") || !strcmp(argv[0], "1090"))) {
@@ -302,7 +350,7 @@ const ls_experiment_t exp_aviation = {.id = "aviation",
                                       .sub = "1030 SSR, 1090 replies, DME pulse pairs",
                                       .maturity = LS_EXP_TRYING,
                                       .lr2021_only = true,
-                                      .needs = "Air traffic; DME >1100 MHz unverified",
+                                      .needs = "air traffic; DME >1100 MHz unverified",
                                       .start = start,
                                       .stop = stop,
                                       .poll = poll,

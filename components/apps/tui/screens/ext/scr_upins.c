@@ -97,8 +97,13 @@ static void enter(void)
            status row; a "pins.txt left out:" prefix pushed the reason off it */
         snprintf(t, sizeof(t), "%.*s", (int)strcspn(e, "\n"), e);
         say(t, TUI_RED | TUI_BRIGHT);
-    } else
-        say("Arrows pick, 0-9 types a pin, N none, T tests.", LS_DIM_FG);
+    } else {
+        char t[48];
+        int n = 0;
+        for (int r = 0; r < LS_UPIN_ROLES; r++) n += s_stage.g[r] >= 0;
+        snprintf(t, sizeof(t), "%d of %d roles have a pin", n, (int)LS_UPIN_ROLES);
+        say(t, n ? TUI_GREEN | TUI_BRIGHT : LS_DIM_FG);
+    }
 #if WIRING
     if (s_page && ls_scr_pins.enter) ls_scr_pins.enter();
 #endif
@@ -166,18 +171,18 @@ static void test_start(void)
     if (k == LS_UPK_OUT || k == LS_UPK_TX || k == LS_UPK_PWM) {
         rc = s_pad = ls_upin_test_level(g, 0, 0);
         s_test_out = 0;
-        say("Output test: SPACE toggles the pin, T stops.", TUI_GREEN | TUI_BRIGHT);
+        say(LS_KEYS("Output test: SPACE toggles the pin, T stops.", "Output test running."), TUI_GREEN | TUI_BRIGHT);
     } else if (k == LS_UPK_SDA || k == LS_UPK_SCL) {
         const int sda = s_stage.g[LS_UP_I2C_SDA], scl = s_stage.g[LS_UP_I2C_SCL];
         if (sda < 0 || scl < 0) { s_test_g = -1; say("Map both i2c2.sda and i2c2.scl to scan.", TUI_YELLOW | TUI_BRIGHT); return; }
         rc = s_nfound = ls_upin_test_i2c_scan(sda, scl, s_found, (int)sizeof(s_found));
-        say("I2C scan done: SPACE scans again.", TUI_CYAN | TUI_BRIGHT);
+        say(LS_KEYS("I2C scan done: SPACE scans again.", "I2C scan done."), TUI_CYAN | TUI_BRIGHT);
     } else if (k == LS_UPK_ADC && ls_upin_test_adc(g) == LAP_PIN_ENOTSUP) {
         s_test_g = -1;
         say("This image has no ADC driver (no room): adc roles can be mapped, not read.", TUI_YELLOW | TUI_BRIGHT);
         return;
     } else
-        say(k == LS_UPK_ADC ? "Reading the ADC: T stops." : "Reading the pin: SPACE changes the pull, T stops.",
+        say(k == LS_UPK_ADC ? LS_KEYS("Reading the ADC: T stops.", "Reading the ADC.") : LS_KEYS("Reading the pin: SPACE changes the pull, T stops.", "Reading the pin."),
             TUI_GREEN | TUI_BRIGHT);
     if (rc < 0) {
         s_test_g = -1;
@@ -228,7 +233,7 @@ static void test_sample(void)
 /* ------------------------------------------------------------- options -- */
 
 static void opt_undo(const ls_opt_t *o) { (void)o; test_stop(); s_stage = *ls_upin_live(); say("Back to the card's map.", LS_DIM_FG); }
-static void opt_clear(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_clear(&s_stage); say("Every role unmapped: S to save.", TUI_YELLOW | TUI_BRIGHT); }
+static void opt_clear(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_clear(&s_stage); say(LS_KEYS("Every role unmapped: S to save.", "Every role unmapped: SAVE keeps it."), TUI_YELLOW | TUI_BRIGHT); }
 static void opt_reload(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_load(); enter(); }
 static int pull_get(const ls_opt_t *o) { (void)o; return s_pull; }
 static void pull_set(const ls_opt_t *o, int v) { (void)o; s_pull = v; s_nhist = 0; }
@@ -303,6 +308,10 @@ static void draw_parts(tui_surface *sf, tui_rect r)
 }
 
 /* What the role is for, under its name. */
+static const char *const BRIEF[] = {
+    [LS_UPK_SDA] = "bus 2, data", [LS_UPK_SCL] = "bus 2, clock", [LS_UPK_RX] = "serial in", [LS_UPK_TX] = "serial out",
+    [LS_UPK_OUT] = "output", [LS_UPK_IN] = "to ground", [LS_UPK_PWM] = "servo, dim", [LS_UPK_ADC] = "0-3.3 V in",
+};
 static const char *const KIND[] = {
     [LS_UPK_SDA] = "I2C bus 2, data", [LS_UPK_SCL] = "I2C bus 2, clock",
     [LS_UPK_RX] = "serial in (their TX)", [LS_UPK_TX] = "serial out (their RX)",
@@ -352,7 +361,7 @@ static void draw_cards(tui_surface *sf, tui_rect r)
         const int mid = y + (ch >= 3 ? ch - 2 : ch - 1) / 2;
         tui_put_str(sf, text, r.x + 1, y, sel ? ">" : " ", TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg));
         tui_put_str(sf, text, r.x + 3, y, ls_upin_name(i), TUI_ATTR(sel ? TUI_WHITE | TUI_BRIGHT : hue, bg));
-        if (ch >= 3) tui_put_str(sf, text, r.x + 3, y + 1, KIND[ls_upin_kind(i)], TUI_ATTR(sel ? TUI_WHITE : LS_DIM_FG, bg));
+        if (ch >= 3) tui_put_str(sf, text, r.x + 3, y + 1, ls_fit(text.w - 3, KIND[ls_upin_kind(i)], BRIEF[ls_upin_kind(i)]), TUI_ATTR(sel ? TUI_WHITE : LS_DIM_FG, bg));
         tui_put_str(sf, text, ch >= 2 ? r.x + 3 : r.x + 13, ch >= 2 ? y + ch - 1 : y, st, ls_ink_hue(TUI_ATTR(sa, bg)));
         /* the pin, in a chip the role's colour; red when it cannot be */
         if (sel && s_typed[0]) snprintf(v, sizeof(v), "%s_", s_typed);
@@ -451,7 +460,7 @@ static void draw_header(tui_surface *sf, tui_rect r)
             tui_put_str(sf, cell, cx, y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
             if (body && own[head]) tui_put_str(sf, cell, cx + (int)strlen(t) + 1, y, own + head + 2, TUI_ATTR(TUI_RED, TUI_BLACK));
         } else
-            tui_put_str(sf, cell, cx, y, body ? "free: tap to use" : "free", LS_ATTR_DIM);
+            tui_put_str(sf, cell, cx, y, "free", LS_ATTR_DIM);
         y += per;
         in_col++;
     }
@@ -499,7 +508,7 @@ static void draw_test(tui_surface *sf, tui_rect r)
         if (y < r.h) ls_kv(sf, r, y++, "PAD READS", t,
                            ls_ink_hue(TUI_ATTR(s_pad >= 0 && s_pad != s_test_out ? TUI_RED | TUI_BRIGHT
                                                 : s_pad ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN, TUI_BLACK)));
-        if (y < r.h) ls_kv(sf, r, y, "KEY", "SPACE toggles", TUI_ATTR(LS_DIM_FG, TUI_BLACK));
+        if (y < r.h && ls_tui_keys_shown()) ls_kv(sf, r, y, "KEY", "SPACE toggles", TUI_ATTR(LS_DIM_FG, TUI_BLACK));
     } else if (k == LS_UPK_SDA || k == LS_UPK_SCL) {
         int n = 0;
         n += snprintf(t, sizeof(t), s_nfound < 0 ? "scan failed" : s_nfound ? "" : "nothing answered");

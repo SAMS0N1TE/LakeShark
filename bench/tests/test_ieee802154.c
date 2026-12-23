@@ -2,6 +2,7 @@
 #include "ls_ieee802154.h"
 #include "ls_154_pcap.h"
 #include "ls_test.h"
+#include <string.h>
 
 LS_CASE(compressed_data_with_zigbee_nwk)
 {
@@ -71,22 +72,167 @@ LS_CASE(full_length_and_source_only_pan)
     LS_CHECK(ls_154_parse(p, sizeof p, &h) && !h.src.has_pan && h.src.addr == 0xffff);
 }
 
-LS_CASE(pcap_contains_exact_psdu_and_microseconds)
+LS_CASE(pcap_carries_channel_level_and_the_exact_psdu)
 {
     const uint8_t psdu[] = {2,0,42,0x12,0x34};
     const uint8_t expected[] = {
-        0xd4,0xc3,0xb2,0xa1,2,0,4,0,0,0,0,0,0,0,0,0,127,0,0,0,195,0,0,0,
-        2,0,0,0,0x40,0xe2,1,0,5,0,0,0,5,0,0,0,2,0,42,0x12,0x34
+        0xd4,0xc3,0xb2,0xa1,2,0,4,0,0,0,0,0,0,0,0,0,0,1,0,0,0x1b,1,0,0,
+        /* heard at -71.5 dBm (0xc28f0000) on channel 20 */
+        2,0,0,0,0x40,0xe2,1,0,41,0,0,0,41,0,0,0,
+        0,0,36,0, 0,0,1,0,1,0,0,0, 3,0,3,0,20,0,0,0, 1,0,4,0,0,0,0x8f,0xc2, 10,0,1,0,88,0,0,0,
+        2,0,42,0x12,0x34,
+        /* one whose level the chip no longer had */
+        3,0,0,0,0,0,0,0,25,0,0,0,25,0,0,0,
+        0,0,20,0, 0,0,1,0,1,0,0,0, 3,0,3,0,11,0,0,0,
+        2,0,42,0x12,0x34
     };
     FILE *file = ls_test_tmpfile();
     LS_CHECK(file != NULL);
     if (!file) return;
     LS_CHECK(ls_154_pcap_header(file));
-    LS_CHECK(ls_154_pcap_append(file, 2123456, psdu, sizeof psdu));
-    LS_CHECK(!ls_154_pcap_append(file, 0, psdu, 128));
+    LS_CHECK(ls_154_pcap_append(file, 2123456, psdu, sizeof psdu, 20, -143, 88));
+    LS_CHECK(ls_154_pcap_append(file, 3000000, psdu, sizeof psdu, 11, 0, 0));
+    LS_CHECK(!ls_154_pcap_append(file, 0, psdu, 128, 11, 0, 0));
     rewind(file);
     uint8_t actual[sizeof expected];
     LS_CHECK(fread(actual, 1, sizeof actual, file) == sizeof actual);
     LS_CHECK(!memcmp(expected, actual, sizeof actual) && fgetc(file) == EOF);
     fclose(file);
+}
+
+/* ---- what a frame says beyond its addresses ---- */
+
+LS_CASE(nwk_security_header_names_the_sender_and_its_counter)
+{
+    /* PAN 1a62, 1234 -> 0000 relayed by 5678; the NWK header carries the
+       writer's IEEE address and a one-hop source route. */
+    uint8_t p[] = {0x61,0x88,1, 0x62,0x1a, 0,0, 0x78,0x56,
+                   0x08,0x16, 0,0, 0x34,0x12, 30,9, 1,2,3,4,5,6,7,8, 1,0, 0xbb,0xaa,
+                   0x28, 0x10,0x20,0,0, 0x88,0x77,0x66,0x55,0x44,0x33,0x22,0x11, 3,
+                   0xde,0xad,0xbe,0xef,0,0, 0,0};
+    ls_154_header_t h;
+    LS_CHECK(ls_154_parse(p, sizeof p, &h));
+    LS_CHECK(h.kind == LS_154_ZIGBEE && h.has_nwk && !h.security && h.nwk_security);
+    LS_CHECK(h.nwk_src == 0x1234 && h.src.addr == 0x5678);
+    LS_CHECK(h.has_nwk_src_ext && !h.has_nwk_dst_ext && h.nwk_src_ext == UINT64_C(0x0807060504030201));
+    LS_CHECK(h.has_aux && h.aux_key_id == 1 && h.aux_counter == 0x2010 && h.aux_key_seq == 3);
+    LS_CHECK(h.has_aux_src && h.aux_src == UINT64_C(0x1122334455667788));
+    /* cut anywhere, it stops where the bytes do */
+    for (size_t n = 11; n < 44; n++) LS_CHECK(ls_154_parse(p, n, &h) && !h.has_aux);
+    p[25] = 200;    /* a route longer than the frame */
+    LS_CHECK(ls_154_parse(p, sizeof p, &h) && h.has_nwk && !h.has_aux);
+}
+
+LS_CASE(zigbee_and_thread_beacons)
+{
+    uint8_t z[] = {0,0x80,5, 0x62,0x1a, 0,0, 0xff,0xcf, 0,0,
+                   0, 0x22, 0x84, 1,2,3,4,5,6,7,8, 0xff,0xff,0xff, 7, 0,0};
+    ls_154_header_t h;
+    LS_CHECK(ls_154_parse(z, sizeof z, &h) && h.has_beacon && h.kind == LS_154_ZIGBEE);
+    LS_CHECK(h.permit_join && h.pan_coordinator && h.stack_profile == 2 && h.nwk_version == 2);
+    LS_CHECK(h.router_room && h.end_device_room && h.depth == 0 && h.update_id == 7);
+    LS_CHECK(h.has_epid && h.epid == UINT64_C(0x0807060504030201));
+    z[8] = 0x4f;
+    LS_CHECK(ls_154_parse(z, sizeof z, &h) && !h.permit_join);
+    z[10] = 0x77;   /* seven short and seven long pending addresses it does not have */
+    LS_CHECK(ls_154_parse(z, sizeof z, &h) && !h.has_beacon && !h.has_epid);
+
+    uint8_t t[] = {0,0x80,5, 0x34,0x12, 0,0x10, 0xff,0x0f, 0,0,
+                   3, 0x20, 'H','o','m','e',1,0,0,0,0,0,0,0,0,0,0,0, 0xde,0xad,0,0xbe,0xef,0,0xca,0xfe, 0,0};
+    LS_CHECK(ls_154_parse(t, sizeof t, &h) && h.kind == LS_154_THREAD && !strcmp(h.name, "Home?"));
+    LS_CHECK(h.epid == UINT64_C(0xdead00beef00cafe));
+}
+
+LS_CASE(mac_commands_green_power_and_6lowpan)
+{
+    ls_154_header_t h;
+    uint8_t poll[] = {0x63,0x88,9, 0x62,0x1a, 0,0, 0x34,0x12, 4, 0,0};
+    LS_CHECK(ls_154_parse(poll, sizeof poll, &h) && h.has_cmd && h.cmd == LS_154_CMD_DATA_REQ);
+    poll[0] |= 8;
+    LS_CHECK(ls_154_parse(poll, sizeof poll, &h) && !h.has_cmd);
+    const uint8_t rsp[] = {0x63,0xcc,9, 0x62,0x1a, 1,2,3,4,5,6,7,8, 9,9,9,9,9,9,9,9, 2, 0x34,0x12, 0, 0,0};
+    LS_CHECK(ls_154_parse(rsp, sizeof rsp, &h) && h.cmd == LS_154_CMD_ASSOC_RSP);
+    LS_CHECK(h.assoc_addr == 0x1234 && h.assoc_status == 0);
+    LS_CHECK(ls_154_parse(rsp, sizeof rsp - 2, &h) && h.assoc_status == 0xff);
+
+    uint8_t gp[] = {1,8,5, 0xff,0xff,0xff,0xff, 0x8c,0x30, 0x78,0x56,0x34,0x12, 1,2,3, 0,0};
+    LS_CHECK(ls_154_parse(gp, sizeof gp, &h) && h.kind == LS_154_GREEN_POWER && h.gp_src == 0x12345678);
+    gp[3] = 0x62;
+    LS_CHECK(ls_154_parse(gp, sizeof gp, &h) && h.kind == LS_154_PLAIN);
+
+    uint8_t mle[] = {0x41,0xd8,5, 0x34,0x12, 0xff,0xff, 1,2,3,4,5,6,7,8,
+                     0x7f,0x3b,2,0xf0,0x4d,0x4c,0x4d,0x4c,0x11,0x22, 0,0};
+    LS_CHECK(ls_154_parse(mle, sizeof mle, &h) && h.kind == LS_154_THREAD);
+    mle[19] = 0;
+    LS_CHECK(ls_154_parse(mle, sizeof mle, &h) && h.kind == LS_154_6LOWPAN);
+}
+
+/* ---- a FIFO that holds more than one frame ---- */
+
+static size_t seal(uint8_t *p, size_t len)      /* the CRC the parser checks, bit by bit */
+{
+    uint16_t crc = 0;
+    for (size_t i = 0; i < len; i++)
+        for (int j = 0; j < 8; j++) {
+            const unsigned bit = ((crc ^ (p[i] >> j)) & 1);
+            crc = (uint16_t)((crc >> 1) ^ (bit ? 0x8408 : 0));
+        }
+    p[len] = (uint8_t)crc;
+    p[len + 1] = (uint8_t)(crc >> 8);
+    return len + 2;
+}
+
+static size_t data_frame(uint8_t *p, size_t body, uint8_t seq)
+{
+    const uint8_t head[9] = {0x61,0x88,seq, 0x62,0x1a, 0,0, 0x34,0x12};
+    memcpy(p, head, 9);
+    for (size_t i = 0; i < body; i++) p[9 + i] = (uint8_t)(0x55 + i * 7 + seq);
+    return seal(p, 9 + body);
+}
+
+LS_CASE(fifo_with_a_frame_and_its_ack_gives_both)
+{
+    uint8_t b[256], len[8];
+    size_t at, rest;
+    for (size_t body = 0; body <= 116; body++) {
+        const size_t n = data_frame(b, body, 9);
+        b[n] = 2; b[n + 1] = 0; b[n + 2] = 9;
+        LS_EQ_INT((int)seal(b + n, 3), 5);
+        LS_EQ_INT((int)ls_154_split(b, n + 5, 5, len, 8, &at, &rest), 2);
+        LS_CHECK(len[0] == n && len[1] == 5 && !at && !rest);
+        LS_EQ_INT((int)ls_154_split(b, n, n, len, 8, &at, &rest), 1);
+        LS_CHECK(len[0] == n && !at && !rest);
+    }
+}
+
+LS_CASE(fifo_keeps_the_start_of_a_frame_still_arriving)
+{
+    uint8_t b[256], len[8];
+    size_t at, rest;
+    const size_t a = data_frame(b, 30, 1), c = data_frame(b + a, 40, 2);
+    for (size_t part = 1; part < c; part++) {
+        LS_EQ_INT((int)ls_154_split(b, a + part, a, len, 8, &at, &rest), 1);
+        LS_CHECK(len[0] == a && !at && rest == part);
+    }
+    /* three in a row, the newest last */
+    const size_t d = data_frame(b + a + c, 12, 3);
+    LS_EQ_INT((int)ls_154_split(b, a + c + d, d, len, 8, &at, &rest), 3);
+    LS_CHECK(len[0] == a && len[1] == c && len[2] == d && !at && !rest);
+}
+
+LS_CASE(fifo_damage_costs_only_the_damaged_frame)
+{
+    uint8_t b[256], len[8];
+    size_t at, rest;
+    const size_t a = data_frame(b, 30, 1), c = data_frame(b + a, 40, 2);
+    b[4] ^= 0x10;
+    LS_EQ_INT((int)ls_154_split(b, a + c, c, len, 8, &at, &rest), 1);
+    LS_CHECK(at == a && len[0] == c && !rest);
+    b[a + 4] ^= 0x10;
+    LS_EQ_INT((int)ls_154_split(b, a + c, c, len, 8, &at, &rest), 0);
+    /* alone, a damaged frame is still handed over, to be counted as such */
+    LS_EQ_INT((int)ls_154_split(b, a, a, len, 8, &at, &rest), 1);
+    LS_CHECK(!ls_154_fcs_ok(b, len[0]));
+    LS_EQ_INT((int)ls_154_split(b, 3, 5, len, 8, &at, &rest), 0);
+    LS_EQ_INT((int)ls_154_split(b, 200, 128, len, 8, &at, &rest), 0);
 }

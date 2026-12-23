@@ -32,7 +32,7 @@ print("PASS TAPE keys unchanged")
 
 # Off: the tape and the big key lead to OPTIONS > RECORDING.
 g = grid("off", "-e")
-assert "Off: OPTIONS > RECORDING turns it on" in g and "Start FM" not in g, g
+assert "Nothing is being kept." in g and "tap to turn it on" in g and "Start FM" not in g, g
 assert "off: tap to turn it on" in g, g
 key_row = next(i - 2 for i, line in enumerate(g.splitlines()) if "off: tap to turn it on" in line)
 for name, script in (("off-tap", "25:%d,~3" % key_row), ("off-w", "+w,~3")):
@@ -48,5 +48,5 @@ print("PASS on, W saves")
 # No events: TAPE says what lands there, in both orientations.
 for name, args in (("empty", ()), ("empty-land", ("-l",))):
     g = grid(name, "-e", *args)
-    assert "No events yet." in g and "DETECTOR alerts all land here." in g, g
+    assert "SUB-GHZ" in g and "DETECTOR" in g and "ADS-B" in g, g
 print("PASS TAPE explains the empty event list")

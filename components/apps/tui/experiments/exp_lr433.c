@@ -1,4 +1,4 @@
-/* LR433: rtl_433 on the LR2021. Tyre pressure sensors at 315 MHz, weather
+/* LR433: rtl_433 on the LR2021. Tire pressure sensors at 315 MHz, weather
    sensors at 433.92 and 915 MHz and Itron ERT utility meters near 912.6 MHz,
    heard by the chip's own packet engines run as samplers and decoded with
    rtl_433's decoders (lr433_dec.c).
@@ -21,6 +21,7 @@
 #include "../ls_experiments.h"
 #include "lr433_dec.h"
 #include "lr433_history.h"
+#include "exp_views.h"
 #include "fsk_packet.h"
 #include "rec_ism.h"
 #include "rec_watch.h"
@@ -102,6 +103,7 @@ static const plan_t PLAN[] = {
       915000000u, 0, 0, 0, 0, 0, 0, 0, 0 },
 };
 #define N_PLAN ((int)(sizeof(PLAN) / sizeof(PLAN[0])))
+_Static_assert(sizeof(PLAN) / sizeof(PLAN[0]) == EXP_LR_PLANS, "the page draws them all");
 
 /* Which entries run. */
 typedef enum { SEL_ALL, SEL_315, SEL_433, SEL_915, SEL_ERT, SEL_COUNT } sel_t;
@@ -177,6 +179,7 @@ typedef struct {
     uint32_t caps[N_PLAN], decoded[N_PLAN];
     unk_t unk[N_PLAN];
     heard_t devs[MAX_DEVS];
+    exp_rate_t rate;               /* messages, by ten seconds */
     char fail[48];                 /* why the last session would not start  */
 } view_t;
 
@@ -233,6 +236,7 @@ static void note_msg(view_t *v, const lr433_msg_t *m, float rssi, int plan, int6
     d->rssi = rssi;
     d->count++;
     d->last_us = now;
+    exp_rate_add(&v->rate, now, 10000000, 1);
 }
 
 /* One capture from plan entry `i`: decode it and file what it said. */
@@ -874,6 +878,80 @@ static int lr433_lines(char (*out)[LS_EXP_LINE], int max)
     return n;
 }
 
+void exp_lr_view(exp_lr_view_t *out)
+{
+    const int64_t now = esp_timer_get_time();
+    memset(out, 0, sizeof(*out));
+    portENTER_CRITICAL(&s_lock);
+    out->running = ls_exp_running() == &exp_lr433;
+    out->cur = out->running ? s_view.cur : -1;
+    out->dwell_s = s_dwell_s;
+    out->left_us = s_view.since_us + (int64_t)s_dwell_s * 1000000 - now;
+    bool any = false;
+    for (int i = 0; i < N_PLAN; i++) {
+        out->plan[i].on = s_view.on[i];
+        any |= s_view.on[i];
+        out->plan[i].refused = s_view.refused[i];
+        out->plan[i].decoded = s_view.decoded[i];
+        out->plan[i].unknown = s_view.unk[i].bursts;
+        out->plan[i].loudest = s_view.unk[i].bursts ? s_view.unk[i].max : NAN;
+        out->plan[i].unknown_us = s_view.unk[i].last_us;
+    }
+    if (out->cur >= 0) out->hz = PLAN[out->cur].kind == LR433_IN_ERT ? s_view.ert_hz : tuned_hz(&PLAN[out->cur]);
+    memcpy(out->fail, s_view.fail, sizeof(out->fail));
+    out->rate = s_view.rate;
+    portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < N_PLAN; i++) {
+        if (!any || !out->running) out->plan[i].on = sel_has(s_sel, &PLAN[i]);
+        out->plan[i].name = PLAN[i].name;
+        out->plan[i].what = PLAN[i].what;
+        out->plan[i].hz = tuned_hz(&PLAN[i]);
+        out->n_on += out->plan[i].on;
+    }
+    if (out->n_on < 2 || out->left_us < 0) out->left_us = 0;
+}
+
+int exp_lr_devs(exp_lr_dev_t *out, int max)
+{
+    int n = 0;
+    portENTER_CRITICAL(&s_lock);
+    for (int i = 0; i < MAX_DEVS; i++) {
+        const heard_t *d = &s_view.devs[i];
+        if (!d->used || n >= max) continue;
+        int at = n++;
+        while (at && out[at - 1].last_us < d->last_us) { out[at] = out[at - 1]; at--; }
+        exp_lr_dev_t *o = &out[at];
+        memset(o, 0, sizeof(*o));
+        o->proto = d->proto;
+        o->channel = d->channel;
+        o->battery_ok = d->battery_ok;
+        memcpy(o->id, d->id, sizeof(o->id));
+        memcpy(o->packet, d->packet, sizeof(o->packet));
+        o->hz = PLAN[d->plan < N_PLAN ? d->plan : 0].freq_hz;
+        o->kpa = d->kpa;
+        o->temp_c = d->temp_c;
+        o->humidity = d->humidity;
+        o->rssi = d->rssi;
+        o->consumption = d->consumption;
+        o->count = d->count;
+        o->last_us = d->last_us;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < n; i++) {
+        exp_lr_dev_t *o = &out[i];
+        const bool pkt = o->proto == PROTO_PACKET;
+        const lr433_class_t c = pkt ? LR433_SENSOR : lr433_proto_class(o->proto);
+        o->cls = pkt ? EXP_LR_PACKET : c == LR433_TPMS ? EXP_LR_TYRE : c == LR433_METER ? EXP_LR_METER : EXP_LR_SENSOR;
+        snprintf(o->name, sizeof(o->name), "%s", pkt ? "FSK packet" : lr433_proto_label(o->proto));
+        lr433_msg_t key = { .proto = o->proto, .channel = o->channel };
+        memcpy(key.id, o->id, sizeof(key.id) < sizeof(o->id) ? sizeof(key.id) : sizeof(o->id));
+        o->owned = o->cls != EXP_LR_TYRE || lr433_history_owned(&key);
+    }
+    return n;
+}
+
+int exp_lr_bands(void) { return s_sel; }
+
 /* -------------------------------------------------------------- console -- */
 
 static bool lr433_configure(int argc, char **argv, char *why, size_t n)
@@ -915,13 +993,14 @@ static bool lr433_configure(int argc, char **argv, char *why, size_t n)
 /* -------------------------------------------------------------- OPTIONS -- */
 
 static int o_get_sel(const ls_opt_t *o) { (void)o; return s_sel; }
-static void o_set_sel(const ls_opt_t *o, int v)
+void exp_lr_set_bands(int v)
 {
-    (void)o;
     s_sel = (v >= 0 && v < SEL_COUNT) ? v : SEL_ALL;
     s_ert_fixed = false;
     if (ls_exp_running() == &exp_lr433) ls_exp_start(&exp_lr433);
 }
+
+static void o_set_sel(const ls_opt_t *o, int v) { (void)o; exp_lr_set_bands(v); }
 
 static double o_dwell(const ls_opt_t *o) { (void)o; return s_dwell_s; }
 static void o_set_dwell(const ls_opt_t *o, double v)
@@ -952,6 +1031,7 @@ static void o_clear(const ls_opt_t *o)
     memset(s_view.unk, 0, sizeof(s_view.unk));
     memset(s_view.caps, 0, sizeof(s_view.caps));
     memset(s_view.decoded, 0, sizeof(s_view.decoded));
+    memset(&s_view.rate, 0, sizeof(s_view.rate));
     s_view.ert_dwells = 0;
     portEXIT_CRITICAL(&s_lock);
 }

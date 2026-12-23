@@ -83,10 +83,10 @@ static void readout(int width, bool landscape, ls_wf_owner_t owner, bool marker)
     LS_CHECK_MSG(strstr(line, unit) != NULL, "missing unit: %s", line);
     if (marker) {
         LS_CHECK_MSG(strstr(line, "MARK 851.") != NULL && strstr(line, " MHz  -50 ") != NULL, "%s", line);
-        LS_CHECK_MSG(strstr(line, "SPACE tune") != NULL, "%s", line);
+        LS_CHECK_MSG(strstr(line, "SPACE") == NULL, "%s", line);     /* no keyboard, no key named */
     }
     const char *pk = strstr(line, "PK");
-    if (marker && pk) LS_CHECK(pk > strstr(line, "SPACE tune") + 10);
+    if (marker && pk) LS_CHECK(pk > strstr(line, " MHz  -50 ") + 10);
     if (!marker) LS_CHECK(pk != NULL);
     ls_wf_cfg_set(&saved);
 }

@@ -11,6 +11,14 @@
 #include <string.h>
 
 extern const ls_tui_screen_t ls_scr_wireless;
+/* The phone code goes down as a picture; the bench keeps what it was given. */
+static const uint16_t *picture;
+static int picture_side;
+void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial)
+{
+    (void)cells; (void)serial;
+    picture = src; picture_side = w == h ? w : -1;
+}
 static const ls_opt_ctx_t *opened_options;   /* the list the screen opened last */
 static bool opt_row(const char *label);
 static ls_wireless_snapshot_t model;
@@ -263,6 +271,40 @@ static bool on_screen(const char *text)
         if (strstr(row, text)) return true;
     }
     return false;
+}
+
+LS_CASE(remote_shows_the_web_address_as_a_code_only_while_it_answers)
+{
+    setup(false);
+    model.wifi_connected = true;
+    ls_rterm_web_set(true);
+    ls_scr_wireless.key(LS_TK_CHAR, 'e');
+    picture = NULL; draw();
+    LS_CHECK(on_screen("OPEN ON A PHONE"));
+    LS_CHECK(picture); LS_EQ_INT(picture_side, 33);
+    /* A quiet zone of four light modules, then the corner square. */
+    for (int i = 0; i < 4 * 33; i++) LS_EQ_INT(picture[i], 0xffff);
+    for (int i = 0; i < 7; i++) LS_EQ_INT(picture[4 * 33 + 4 + i], 0);
+    model.wifi_connected = false; picture = NULL; draw();
+    LS_CHECK(!picture && !on_screen("OPEN ON A PHONE"));
+    model.wifi_connected = true; ls_rterm_web_set(false); draw();
+    LS_CHECK(!picture);
+    ls_rterm_web_set(true);
+    ls_scr_wireless.key(LS_TK_CHAR, 'w');
+    ls_scr_wireless.leave();
+}
+
+LS_CASE(channels_name_the_quiet_one)
+{
+    setup(false);
+    model.ap_count = 3;
+    for (int i = 0; i < 3; i++) { model.aps[i].channel = i == 2 ? 11 : 1; model.aps[i].rssi = i == 2 ? -40 : -50; }
+    draw(); LS_CHECK(on_screen("6 IS QUIETEST"));
+    model.aps[2].channel = 6;
+    draw(); LS_CHECK(on_screen("11 IS QUIETEST"));
+    model.aps[1].channel = 36;
+    draw(); LS_CHECK(on_screen("1 on 5 GHz"));
+    ls_scr_wireless.leave();
 }
 
 LS_CASE(saved_network_selection_forgets_one_in_both_orientations)

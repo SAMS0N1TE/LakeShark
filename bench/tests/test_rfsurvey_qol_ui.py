@@ -1,48 +1,66 @@
-"""RF SURVEY: quality-of-life checks (lssim). Key height, the empty strip,
-the RADIO picker's own rows."""
+"""RF SURVEY on the production renderer (lssim): the ground, the channels and
+the card, before a walk, on one, after it, against another, in feet and in
+metres, in every shape."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 
 exe = str(Path(sys.argv[1]).resolve())
 bench = Path(__file__).resolve().parents[1]
-out = Path(os.environ.get('LSSIM_TEST_OUT', bench / "build-blocks/rfsurvey-qol"))
-out.mkdir(parents=True, exist_ok=True)
+tmp = tempfile.TemporaryDirectory()
 base = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
+base["LSSIM_UNITS"] = "ft"
+SHAPES = ([], ["-l"], ["--corep4x"])
+CARD = Path(exe).parent / "sim-sd/rfsurvey"
 
 
-def grid(name, *args, **env):
-    return subprocess.check_output([exe, "rfsurvey", "-d", *args, "-o", str(out / (name + ".bmp"))],
-                                   env={**base, **env}, text=True, cwd=bench)
+def grid(*args, **env):
+    out = subprocess.check_output([exe, "rfsurvey", "-d", *(args if "-f" in args else ("-f", "6", *args)), "-o", tmp.name + "/a.bmp"],
+                                  env={**base, **env}, text=True, cwd=bench)
+    return [m[2] for m in (re.match(r"\s*(\d+) (.*)", l) for l in out.splitlines()) if m]
 
 
-def below(lines, a, b):
-    """b on the row under a, both inside the same key."""
-    return any(a in lines[i] and b in lines[i + 1] for i in range(len(lines) - 1))
+def has(rows, *words):
+    text = "\n".join(rows)
+    for w in words:
+        assert w in text, (w, text)
+    return text
 
 
-# Portrait: five-row keys, label and value each on a line of its own.
-lines = grid("keys").splitlines()
-assert below(lines, " RADIO ", "SX1262") and below(lines, " BAND ", "PAGERS"), "\n".join(lines[-14:])
-assert not any("RADIO SX1262" in l for l in lines), "\n".join(lines[-14:])
-print("PASS portrait keys are five rows")
+for f in CARD.glob("rfs_*"):              # a card with nothing on it
+    f.unlink()
+# Portrait: a key's name and its value each on a row of its own.
+rows = grid()
+assert any(" RADIO " in rows[i] and "SX1262" in rows[i + 1] and " BAND " in rows[i] and "PAGERS" in rows[i + 1]
+           for i in range(len(rows) - 1)), "\n".join(rows[-14:])
+has(rows, "HEAT", "CHANNELS", "SAVED", "no surveys saved", "8 CHANNELS TO LISTEN TO", "152.0075", "busy is 10 dB over")
+print("PASS the keys say what they are set to")
 
-# Landscape keeps its one row of keys.
-g = grid("keys-land", "-l")
-assert "START" in g and "OPTIONS" in g, g
-print("PASS landscape keys unchanged")
+# A walk: ground, loudest and where, the channel list, the level along it.
+t = has(grid(LSSIM_RFS="1"), "GROUND COVERED", "acres", "1.29 mi walked", "cells of 82 ft", "LOUDEST", "ft N", "|----------| 200 ft")
+assert " km" not in t and not re.search(r"\d m\b", t), t
+t = has(grid("-k", "2", LSSIM_RFS="1"), "LEVEL NOW, FLOOR AND WHERE IT WAS LOUDEST", "LEVEL ALONG THE WALK", "start to end, 1.29 mi", "HOW MUCH GROUND AT EACH LEVEL", "% busy")
+assert "152.0075 152.0075" not in t, t
+t = has(grid(LSSIM_RFS="1", LSSIM_UNITS="m"), " ha", "2.08 km walked", "cells of 25 m")
+assert not re.search(r"\d (ft|mi)\b", t), t
+has(grid("-k", "2", "-A", "250", "-f", "60", LSSIM_RFS="live"), "LEVEL, PASS BY PASS")
+print("PASS a walk in feet and in metres, on it and after it")
 
-# Before a pass the strip says what fills it; after one, the busy counts.
-hint = "bars rise after a pass; tap a number for its MHz"
-for land in ([], ["-l"]):
-    g = grid("empty" + ("-land" if land else ""), *land)
-    assert hint in g, g
-g = grid("walked", LSSIM_RFS="1")
-assert hint not in g and "busy " in g, g
-print("PASS the empty strip explains itself")
+# The card: what is on it, one opened, one against another.
+has(grid("-k", "3", LSSIM_RFS="1"), "ON THE CARD", "ON SCREEN", "255 rows", "PACE")
+rows = grid("-f", "20", "-x", "+3,~3,@down,~3,+c,~6", LSSIM_RFS="two")
+has(rows, "SINCE THE SAVED SURVEY")
+print("PASS saved surveys, opened and compared")
 
-# The RADIO picker's own rows are whole.
-g = grid("radio", "-f", "6", "-x", "+r,~3")
-assert "pretend TXs on a pretend walk ||" in g, g
-print("PASS RADIO picker rows fit")
+# Every page in every shape, empty and full, with no row of keys or tips.
+for shape in SHAPES:
+    for page in "123":
+        for env in ({}, dict(LSSIM_RFS="1")):
+            t = "\n".join(grid(*shape, "-k", page, **env))
+            assert "Enlarge" not in t and "OPTI" in t, (shape, page, t)
+            for tip in ("Tap ", "tap ", "S start", "bars rise"):
+                assert tip not in t, (shape, page, tip, t)
+print("PASS every page in every shape")

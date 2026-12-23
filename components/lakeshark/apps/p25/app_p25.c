@@ -1932,8 +1932,14 @@ static void p25_rx_task(void *arg)
 #if CONFIG_LS_LRB
     if (lrb_ready()) lr_single = false;
 #endif
-    const BaseType_t decoder_core = 0;
-    const UBaseType_t decoder_prio = 10;
+    /* 2026-12-09, one LR2021 on the wide route: the 576k capture (wf_iq_rx,
+       core 0, priority 24) left the decoder on core 0 a third of what it
+       needed; 28k of 48k samples a second dropped, IDLE0 tripped the task
+       watchdog, while core 1 sat 53% idle (the direct front end since 12-08).
+       On one LR2021 the decoder goes back to core 1, under the wide route's
+       owner task (wf_iq, priority 10) and over the screen and the front end. */
+    const BaseType_t decoder_core = lr_single ? 1 : 0;
+    const UBaseType_t decoder_prio = lr_single ? 9 : 10;
     /* p25_rx shares core 1 with the screen (ls_tui, priority 4). At 10 it took
        all of it on an LR2021 and keys waited for its gaps. At the screen's
        priority (rc7) they time-sliced and keys still lagged. One below the
@@ -2685,6 +2691,9 @@ LS_COLD static void p25_on_enter(void)
                                     LS_RADIO_ERR_NO_MEMORY);
         sys_log(4, "P25 RX task could not be created");
     }
+    /* Issue 36: after a reset, come back on the profile that last loaded.
+       The request is queued for the owner task, so it runs once p25_rx is up. */
+    if (rx_task && !scan_engine_decoder_handoff()) (void)p25_program_load_last_on_entry();
 }
 
 LS_COLD static bool p25_on_stop(void)

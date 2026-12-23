@@ -24,6 +24,10 @@ bool ls_map_preview_point(double lat, double lon, tui_rect area, int *x, int *y)
 void ls_map_preview_reserve(tui_rect area, int x, int y, int width);
 void ls_map_preview_labels(tui_surface *sf, tui_rect area);
 void ls_map_preview_leave(void);
+/* The preview for an app: at a zoom of its own (0: as it is), with place names
+   or not, its canvas open for lines (ls_map_ink.h). 0 nothing here and *why
+   says so, 1 still coming, 2 all there. */
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why);
 /* The full map's aircraft layer over the preview: symbols, trails and
    callsigns, with ADS-B's own selection. Returns how many were plotted. */
 typedef struct { int x, y; uint32_t icao; } ls_map_plot_t;

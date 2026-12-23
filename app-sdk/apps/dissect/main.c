@@ -934,6 +934,6 @@ static bool touch(int col, int row)
 }
 
 LAP_APP(.id = "dissect", .name = "DISSECT", .sub = "take a burst apart and replay",
-        .version = "1.0.1", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
+        .version = "1.1.0", .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_CYAN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

@@ -55,9 +55,9 @@ A digest detects corruption. It cannot establish who wrote a module. Native firm
 
 ### Recovery and updates
 
-The library operates on the expanded T-Display AMOLED layout when LakeShark is confirmed in ota_0. It refuses to replace a system recovery image, unknown application or a pending trial. It keeps ordinary Wi-Fi updates from using an occupied guest slot, including an unpinned one. Park first to free the slot.
+The library operates on the expanded T-Display AMOLED layout when LakeShark is confirmed in ota_0. Once an update has passed its startup checks, the previous LakeShark copy in slot 2 is a spare and a module can load over it. Unknown applications and pending trials stay protected. When a Wi-Fi update finds a module in slot 2, pinned or not, UPDATE asks before it touches the slot. **Park** saves a verified copy to SD and carries on with the install, and **Keep** leaves both the module and the current build in place.
 
-A normal system update can move LakeShark into slot 2. Use the matching USB updater to return to a confirmed slot 1 if needed. While a module occupies slot 2 there is no second LakeShark recovery image. Keep your private USB backup. The library does not move partitions, alter the bootloader or schedule a guest boot during a swap.
+A normal system update can move LakeShark into slot 2. **Move to slot 1** in the slot panel copies the running build to slot 1 and restarts there, and after its startup checks Modules can load your app back from the card. While a module occupies slot 2 there is no second LakeShark recovery image. Keep your private USB backup. The library does not move partitions, alter the bootloader or schedule a guest boot during a swap.
 
 An interrupted write may leave slot 2 empty. After returning to Home, reload a verified SD copy through Modules. The writer invalidates the old image header first and writes the replacement header sector last. A readback mismatch invalidates that header again. Keeping a module pinned protects it against routine replacement. It is not an access control mechanism for untrusted code.
 
@@ -115,7 +115,7 @@ Use the generated `build_tdp4/flasher_args.json` for the complete installation, 
 
 Single-slot firmware from 2.8 or earlier needs a separate full backup and conversion. The migration tool rejects that layout.
 
-With slot 2 free, open HOME > SYSTEM > UPDATE. For an occupied module slot use the USB utility above. Connect to Wi-Fi in LINK, then choose CHECK and INSTALL when a newer build is available. Updates are signed. If the new build fails to start, the board returns to the previous build. SET > DEVICE > Check for updates selects Daily or Off. Daily checks show a NEW tag on SYSTEM and UPDATE.
+Connect to Wi-Fi in LINK, open HOME > SYSTEM > UPDATE, then choose CHECK and INSTALL when a newer build is available. If a module is in slot 2, UPDATE offers to park it on the SD card first. Updates are signed. If the new build fails to start, the board returns to the previous build. SET > DEVICE > Check for updates selects Daily or Off. Daily checks show a NEW tag on SYSTEM and UPDATE.
 
 See [Updates and calls](TDP4_UPDATES_AND_CALLS.md) for the update steps and SD call archive.
 

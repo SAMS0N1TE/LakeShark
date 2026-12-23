@@ -30,6 +30,17 @@ bool ls_panel_fb(ls_panel_fb_t *out)
 void ls_panel_fb_present(void) { g_presents++; }
 void ls_panel_fb_present_rows(int y0, int y1) { (void)y0; (void)y1; g_presents++; }
 
+/* The router's answer: the screen on the glass took every row. */
+static bool g_full;
+bool ls_tui_screen_is_full(void) { return g_full; }
+
+/* The receiver's side of the LAKE TV picture path. */
+static const uint16_t *g_turned;
+const uint16_t *tv_turned_picture(const uint16_t *src, int turn) { (void)src; (void)turn; return g_turned; }
+void tv_bulk_hit(int w, int h) { (void)w; (void)h; }
+void ls_tui_tv_video(bool on);
+bool ls_tui_video_step(const uint16_t *src);
+
 /* ------------------------------------------------------------- helpers -- */
 
 /* Find any framebuffer pixel the last paint changed. Returns false when the
@@ -590,4 +601,111 @@ LS_CASE(native_images_match_scaled_images_at_ring_wrap_and_clipped_edges)
     ls_tui_set_font_index(saved_font);
     ls_tui_set_rotation_cw(true);
     free(native);
+}
+
+/* LAKE TV full screen: the picture is as large as the glass takes it either
+   way round, its shape kept and centred, black around it and past the grid's
+   corner margin. Text on the grid puts it back in its cells. */
+LS_CASE(a_fitted_picture_fills_the_glass_and_keeps_its_shape)
+{
+    enum { W = 576, H = 324 };
+    uint16_t *picture = malloc(W * H * 2);
+    LS_CHECK(picture != NULL);
+    if (!picture) return;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        picture[y * W + x] = (uint16_t)(x * 97 + y * 3001) | 1;      /* never black */
+    for (int rotation = -1; rotation <= 1; rotation++) {
+        ls_tui_set_rotation_cw(rotation > 0);
+        const int sw = rotation ? 1232 : 568, sh = rotation ? 568 : 1232;
+        const int fw = rotation ? 1010 : 568, fh = rotation ? 568 : 320;
+        const int fx = (sw - fw) / 2, fy = (sh - fh) / 2;
+        LS_CHECK(ls_tui_begin(sw, sh));
+        int cols, rows, cw, ch;
+        ls_tui_geometry(&cols, &rows, &cw, &ch);
+        const tui_rect cells = tui_rect_make(rotation ? 12 : 0, rotation ? 0 : rows / 2 - 9,
+                                             rotation ? cols - 24 : cols, rotation ? rows : 18);
+        g_full = true;
+        for (int pass = 0; pass < 3; pass++) {                       /* clean, glass, a banner */
+            if (!pass) memset(g_fb, 0x55, sizeof(g_fb));             /* the bars are cleared going in */
+            tui_surface *sf = ls_tui_surface();
+            tui_frame_begin(sf);
+            ls_tui_image(cells, picture, W, H, 1);
+            ls_tui_image_fit();
+            tui_fill(sf, cells, LS_TUI_IMAGE_CELL, TUI_ATTR(TUI_BLACK, TUI_BLACK));
+            if (pass == 1) ls_tui_put_glass(sf, cells, cells.x + 2, cells.y + 2, 'X', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            if (pass == 2) tui_put_char(sf, tui_surface_rect(sf), rotation ? 3 : 20, 3, 'X', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            ls_tui_invalidate();
+            ls_tui_present();
+            int wrong = 0;
+            for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) {
+                const int i = !rotation ? y * 568 + x : rotation > 0 ? (sw - 1 - x) * 568 + y : x * 568 + sh - 1 - y;
+                const bool in = x >= fx && x < fx + fw && y >= fy && y < fy + fh;
+                const uint16_t want = in ? picture[(y - fy) * H / fh * W + (x - fx) * W / fw] : 0;
+                if (g_fb[i] != want) wrong++;
+            }
+            if (pass == 0) LS_CHECK_MSG(wrong == 0, "rotation %d: %d pixels off", rotation, wrong);
+            if (pass == 1) LS_CHECK_MSG(wrong > 0 && wrong <= cw * ch, "rotation %d: glass touched %d pixels", rotation, wrong);
+            if (pass == 2) LS_CHECK_MSG(wrong > 1000, "rotation %d: the picture left its cells under a banner", rotation);
+            int col = -1, row = -1;
+            const bool corner = ls_tui_pixel_to_cell(0, 0, &col, &row);
+            if (pass < 2) LS_CHECK_MSG(corner && col >= 0 && col < cols && row >= 0 && row < rows,
+                                       "rotation %d: a tap on the glass edge found no cell", rotation);
+        }
+        ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
+        g_full = false;
+        ls_tui_end();
+    }
+    ls_tui_set_rotation_cw(true);
+    free(picture);
+}
+
+/* On the board the picture is 384x216 and the copy already turned to the
+   panel's scan order is 576x324: landscape draws from the copy, by the copy's
+   own size, in a full redraw and in the video step alike. */
+LS_CASE(a_fitted_landscape_picture_comes_from_the_turned_copy)
+{
+    enum { W = 384, H = 216, BW = 576, BH = 324, FW = 1010, FH = 568, FX = 111 };
+    uint16_t *small = calloc(W * H, 2), *turned = malloc(BW * BH * 2);
+    LS_CHECK(small && turned);
+    if (!small || !turned) { free(small); free(turned); return; }
+    ls_tui_tv_video(true);
+    g_full = true;
+    for (int cw = 0; cw < 2; cw++) {
+        ls_tui_set_rotation_cw(cw);
+        LS_CHECK(ls_tui_begin(1232, 568));
+        int cols, rows;
+        ls_tui_geometry(&cols, &rows, NULL, NULL);
+        /* the receiver's own order: tv_frames.inc stamp_logo() */
+        for (int y = 0; y < BH; y++) for (int x = 0; x < BW; x++)
+            turned[cw ? (BW - 1 - x) * BH + y : x * BH + BH - 1 - y] = (uint16_t)(x * 97 + y * 3001) | 1;
+        g_turned = turned;
+        const tui_rect cells = tui_rect_make(12, 0, cols - 24, rows);
+        tui_surface *sf = ls_tui_surface();
+        tui_frame_begin(sf);
+        ls_tui_image(cells, small, W, H, 1);
+        ls_tui_image_fit();
+        tui_fill(sf, cells, LS_TUI_IMAGE_CELL, TUI_ATTR(TUI_BLACK, TUI_BLACK));
+        ls_tui_invalidate();
+        ls_tui_present();
+        for (int step = 0; step < 2; step++) {
+            if (step) {
+                for (int y = 0; y < FH; y++) for (int x = FX; x < FX + FW; x++)
+                    g_fb[cw ? (1231 - x) * 568 + y : x * 568 + 567 - y] = 0;
+                LS_CHECK(ls_tui_video_step(small));
+            }
+            int wrong = 0;
+            for (int y = 0; y < FH; y++) for (int x = 0; x < FW; x++) {
+                const int gx = x + FX, sx = x * BW / FW, sy = y * BH / FH;
+                if (g_fb[cw ? (1231 - gx) * 568 + y : gx * 568 + 567 - y] != ((uint16_t)(sx * 97 + sy * 3001) | 1)) wrong++;
+            }
+            LS_CHECK_MSG(wrong == 0, "cw %d step %d: %d pixels off", cw, step, wrong);
+        }
+        ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
+        ls_tui_end();
+    }
+    g_full = false;
+    g_turned = NULL;
+    ls_tui_tv_video(false);
+    ls_tui_set_rotation_cw(true);
+    free(small); free(turned);
 }

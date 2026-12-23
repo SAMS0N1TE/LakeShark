@@ -163,3 +163,4 @@ void ls_wf_draw_mini(tui_surface *sf, tui_rect area) { (void)sf; saw("wf-mini", 
 bool ls_wf_key(ls_tk_t key, char ch) { (void)key; (void)ch; return false; }
 bool ls_wf_touch(int col, int row) { lap_kit_seen.last = tui_rect_make(col, row, 1, 1); return true; }
 uint32_t ls_wf_marker_hz(void) { return 0; }
+int ls_btn_raised_height_shown(tui_rect area, int n) { return ls_btn_raised_height(area, n); }

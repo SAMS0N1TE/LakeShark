@@ -2,6 +2,7 @@
 #include "rec_sidecar.h"
 #include "ls_board.h"
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_scan_look.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskframe.h"
@@ -689,7 +690,7 @@ static const char *disabled_reason(char c)
     if(rec_watch_iq_status(NULL,0) && (c=='f' || c=='r' || c=='s' || c=='n' || c=='w' || c=='l'))return "Stop I/Q recording first";
     switch(c) {
     case 'w': return !s.ready?"Still loading capture history from the card":
-                     learning?"LEARN has the radio - L stops it":
+                     learning?LS_KEYS("LEARN has the radio - L stops it", "LEARN has the radio: stop it first"):
                      !watching && rec_watch_scan_busy()?"Stop SCAN before WATCH (N)":NULL;
     case 'f': return rec_watch_scan_busy()?"Stop SCAN before retuning (N)":
                      learning?"Stop LEARN before retuning (L)":NULL;
@@ -1114,7 +1115,7 @@ static void hits_table(tui_surface *sf, tui_rect r)
         const ls_btn_t keys[]={{"PREV","<",'<',false,false},{"NEXT",">",'>',false,false}};
         det_pager=tui_rect_make(r.x,r.y+r.h-3,r.w,3);
         ls_btn_bar_grid_slot(sf,det_pager,keys,2,-1,LS_BTN_SLOT_QUICK,1,NULL);
-    } else tui_put_str(sf,r,r.x,r.y+r.h-1,"UP/DOWN select, ENTER or tap to act",LS_ATTR_DIM);
+    } else tui_put_str(sf,r,r.x,r.y+r.h-1,LS_HINT("UP/DOWN select, ENTER or tap to act", "Tap to act"),LS_ATTR_DIM);
 }
 
 /* Columns left of the track that still grab it. */
@@ -2353,6 +2354,9 @@ static char hint_text[96];
 static char bar_keys[8];
 static int bar_n;
 static char low_key;
+/* A square face's keys along the bottom; every key is on the bottom sheet. */
+static tui_rect thumb_hit[4];
+static char thumb_key[4];
 /* What the last frame offered, for the bench: controls that are not BACK,
    and the menu's items. */
 static int controls_drawn;
@@ -3214,7 +3218,7 @@ static void action(char c)
         return;
     }
     if(retune_pending && c!='b') {
-        snprintf(feedback,sizeof(feedback),"Retuning - W stops it");
+        snprintf(feedback,sizeof(feedback),LS_KEYS("Retuning - W stops it", "Retuning"));
         return;
     }
     /* Say why, then stop. Every branch below also guards itself, so this is
@@ -3602,6 +3606,31 @@ static void page_keys(tui_surface *sf,tui_rect *a,const char *back,const ls_btn_
     row[m++]=(ls_btn_t){"BACK",back,'b',false,false};
     for(int i=0;i<ns && m<5;i++)row[m++]=side[i];
     controls_drawn=ns+(primary?1:0);
+    if(ls_tui_is_square() && a->h>=14) {
+        const uint8_t main_hue=page==PG_RAW?TUI_RED:TUI_GREEN;
+        const ls_btn_t *k[4]={&row[0]};
+        int n=1;
+        for(int i=0;i<ns && n<(primary?3:4);i++)k[n++]=&side[i];
+        if(primary)k[n++]=primary;
+        const int y=a->y+a->h-3;
+        for(int i=0;i<n;i++) {
+            const int x0=a->x+a->w*i/n,x1=a->x+a->w*(i+1)/n;
+            thumb_hit[i]=tui_rect_make(x0,y,x1-x0-(i<n-1),3);
+            thumb_key[i]=k[i]->key;
+            ls_freq_key_draw(sf,thumb_hit[i],k[i]->label,0,k[i]->dim?TUI_BLUE:k[i]==primary?main_hue:i?TUI_CYAN:TUI_YELLOW,
+                             k[i]->on || (k[i]==primary && !k[i]->dim));
+        }
+        if(primary && m<6)row[m++]=*primary;
+        if(!ls_tui_keys_shown())   /* a value that only names its key */
+            for(int i=0;i<m;i++)if(row[i].value && row[i].value[0] && !row[i].value[1])row[i].value=NULL;
+        ls_btn_bar_raised_slot(sf,tui_rect_make(a->x,a->y,a->w,0),row,m,-1,LS_BTN_SLOT_SCREEN);
+        bar_n=m;
+        for(int i=0;i<m;i++)bar_keys[i]=row[i].key;
+        low_key=primary?primary->key:0;
+        a->h-=3;
+        if(with_banner && bar_rx)banner(sf,a,bar_rx,bar_fresh);
+        return;
+    }
     const bool wide=a->w>a->h*2;
     const bool hero=primary && (page==PG_DETAIL || page==PG_PLAYER || page==PG_RAW);
     const bool beside=hero && a->w>=68 && (wide || ls_tui_compact());
@@ -3739,7 +3768,8 @@ static void menu_item(tui_surface *sf,tui_rect r,int i,const char *state,bool on
     const uint8_t hue=MENU[i].hue,hi=(uint8_t)(hue|TUI_BRIGHT);
     ls_panel_box(sf,r,NULL,focus || on?hi:hue);
     char line[64];
-    snprintf(line,sizeof(line)," %d %s ",i+1,MENU[i].name);
+    if(ls_tui_keys_shown())snprintf(line,sizeof(line)," %d %s ",i+1,MENU[i].name);
+    else snprintf(line,sizeof(line)," %s ",MENU[i].name);
     tui_put_str(sf,r,r.x+1,r.y,line,ls_ink(LS_INK_CAPTION,TUI_ATTR(TUI_BLACK,hi)));
     if(r.h>=3)tui_put_char(sf,r,r.x+r.w-2,r.y+r.h/2,'>',ls_ink_hue(TUI_ATTR(hi,TUI_BLACK)));
     const tui_rect in=tui_rect_make(r.x+1,r.y+1,r.w-3,r.h-2);
@@ -3815,7 +3845,7 @@ static void draw_menu_desk(tui_surface *sf,tui_rect a)
         if(state[i])tui_put_str(sf,in,sx,y,state[i],band?band:ls_ink(LS_INK_GOOD,TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)));
     }
     controls_drawn=0;
-    ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 6",NULL);
+    ls_tui_status_set(feedback[0]?feedback:NULL,NULL);
 }
 #endif
 static void draw_menu(tui_surface *sf,tui_rect a)
@@ -3853,8 +3883,8 @@ static void draw_menu(tui_surface *sf,tui_rect a)
         menu_item(sf,menu_hit[i],i,state[i],on[i],i==menu_sel && menu_cursor);
     }
     controls_drawn=0;
-    if(ls_tui_compact()) ls_tui_status_set(feedback[0]?feedback:"Pick one, or press 1 to 6",NULL);   /* desk: the status bar */
-    else ls_safe_line(sf,a,a.y+a.h-1,feedback[0]?feedback:"Tap one, or press 1 to 6",LS_ATTR_DIM);
+    if(ls_tui_compact()) ls_tui_status_set(feedback[0]?feedback:NULL,NULL);   /* desk: the status bar */
+    else ls_safe_line(sf,a,a.y+a.h-1,feedback,LS_ATTR_DIM);
 }
 
 /* ------------------------------------------------------------ ON THE AIR */
@@ -4105,12 +4135,16 @@ static bool capture_what(int k,char *out,size_t n)
    frequency and what it is, with how often it was heard on the right; line 2
    the radio and when, with the capture's number on the right. "[RX]" and
    "[SD]" meant this boot and an earlier one; it says so now. */
-static bool capture_rows(int k,char *top,size_t tn,char *top_r,size_t trn,
+static bool capture_rows(int w,int k,char *top,size_t tn,char *top_r,size_t trn,
                          char *low,size_t ln,char *low_r,size_t lrn)
 {
     const rec_watch_event_t *e=&s.event[k];
     char what[64];
     const bool device=capture_what(k,what,sizeof(what));
+    /* A square screen has no room for all of it: the mark that is missing
+       there is "this boot"; an earlier one still says so. */
+    const bool slim=w<46;
+    if(slim && !strncmp(what,"repeating ",10))what[strcspn(what+10," ")+10]=0;
     snprintf(top,tn,"%.3f MHz  %s",e->frequency/1e6,what);
     snprintf(top_r,trn,"%s %lux",e->pinned?"PINNED":"heard",(unsigned long)e->count);
     const char *radio=ls_rsel_name(rec_source_radio((rec_source_t)e->source));
@@ -4120,9 +4154,9 @@ static bool capture_rows(int k,char *top,size_t tn,char *top_r,size_t trn,
     else {
         const uint64_t now=(uint64_t)esp_timer_get_time()/1000;
         const uint64_t age=now>e->last_ms?(now-e->last_ms)/1000:0;
-        if(age<60)snprintf(low,ln,"%s  this boot, just now",radio);
-        else if(age<3600)snprintf(low,ln,"%s  this boot, %lu min ago",radio,(unsigned long)(age/60));
-        else snprintf(low,ln,"%s  this boot, %lu h ago",radio,(unsigned long)(age/3600));
+        if(age<60)snprintf(low,ln,"%s  %sjust now",radio,slim?"":"this boot, ");
+        else if(age<3600)snprintf(low,ln,"%s  %s%lu min ago",radio,slim?"":"this boot, ",(unsigned long)(age/60));
+        else snprintf(low,ln,"%s  %s%lu h ago",radio,slim?"":"this boot, ",(unsigned long)(age/3600));
     }
     snprintf(low_r,lrn,"#%lu",(unsigned long)e->id);
     return device;
@@ -4276,7 +4310,7 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
                                             sending?LS_DITHER_MEDIUM:LS_DITHER_LIGHT,sending?TUI_YELLOW:TUI_CYAN);
         else if(read_row_h>2)tui_put_str(sf,list,list.x,y+read_row_h-1,"-----------------------------------------------",LS_ATTR_DIM);
         char top_r[24],low[64],low_r[16];
-        const bool device=capture_rows(k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+        const bool device=capture_rows(list.w,k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
         const tui_rect row=signal_row(sf,list,y+1,s.event[k].deviation_hz?"2-FSK":"OOK",first+i==pick_pos);
         put_lr(sf,list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                                           TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
@@ -4318,7 +4352,7 @@ static void draw_read(tui_surface *sf,tui_rect a,const rec_hub_status_t *rx,
                         heat>=128?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                         feedback_undo?TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK):LS_ATTR_DIM;
     hint_line(sf,a,feedback[0]?feedback:s.export_status[0]?s.export_status:
-                 s.count?(ls_dui_desk()?"Click a capture to open it":"Tap a capture to open it"):"",fb_at);
+                 s.count&&!ls_dui_desk()?"Tap a capture to open it":"",fb_at);
     feedback_hit=feedback_undo?tui_rect_make(a.x,a.y+a.h-1,a.w,1):tui_rect_make(0,0,0,0);
 }
 
@@ -4437,7 +4471,7 @@ static void draw_raw(tui_surface *sf,tui_rect a)
             put_lr(sf,raw_list,ry+1,low,low_r,LS_ATTR_DIM,LS_ATTR_DIM);
         }
     }
-    hint_line(sf,a,feedback[0]?feedback:saved_files?"Tap a recording to open it":"",
+    hint_line(sf,a,feedback[0]?feedback:saved_files&&!ls_dui_desk()?"Tap a recording to open it":"",
                  recorded>=128?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
 }
 
@@ -4639,7 +4673,7 @@ static void draw_band(tui_surface *sf,tui_rect a)
 #if !LS_LR_EDITION_BUILD
     if(band_catch) {
         ls_catch_body_draw(sf,body);
-        hint_line(sf,a,feedback[0]?feedback:"ENTER on a burst: LISTEN HERE",LS_ATTR_DIM);
+        hint_line(sf,a,feedback[0]?feedback:LS_HINT("ENTER on a burst: LISTEN HERE", "LISTEN HERE tunes to the burst"),LS_ATTR_DIM);
         return;
     }
 #endif
@@ -4689,7 +4723,7 @@ static void draw_band(tui_surface *sf,tui_rect a)
     if(chart.w>0)LS_DF_ART(sf,chart,analyzer_chart(sf,chart));
     else {gate_hit=tui_rect_make(0,0,0,0);chart_n=0;}
     hint_line(sf,a,feedback[0]?feedback:
-                 ls_dui_desk()?(sweeping?"Click a peak or a detection: LISTEN HERE":"Click a detection: LISTEN HERE"):sweeping?"Tap a peak or a detection: LISTEN HERE":"Tap a detection: LISTEN HERE",
+                 ls_dui_desk()?"":sweeping?"Tap a peak or a detection: LISTEN HERE":"Tap a detection: LISTEN HERE",
                  LS_ATTR_DIM);
 }
 
@@ -4743,7 +4777,7 @@ static void draw_saved(tui_surface *sf,tui_rect a)
         if(i<s.count) {
             char top_r[24],low[64],low_r[16];
             const int k=i<ord_n?ord[i]:i;
-            const bool device=capture_rows(k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
+            const bool device=capture_rows(saved_list.w,k,line,sizeof(line),top_r,sizeof(top_r),low,sizeof(low),low_r,sizeof(low_r));
             const tui_rect row=signal_row(sf,saved_list,y+1,s.event[k].deviation_hz?"2-FSK":"OOK",i==saved_sel);
             put_lr(sf,saved_list,y,line,top_r,device?ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)):
                                                      TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),LS_ATTR_DIM);
@@ -4759,7 +4793,7 @@ static void draw_saved(tui_surface *sf,tui_rect a)
         }
         y+=saved_row_h;
     }
-    hint_line(sf,a,feedback[0]?feedback:"T send  ENTER open",LS_ATTR_DIM);
+    hint_line(sf,a,feedback[0]?feedback:LS_HINT("T send  ENTER open", ""),LS_ATTR_DIM);
 }
 
 /* Which entry a tap in the list landed on, by redrawing the same walk. */
@@ -4796,7 +4830,8 @@ static void frequency_hero(tui_surface *sf,tui_rect r,uint32_t hz)
 {
     char mhz[24];
     snprintf(mhz,sizeof(mhz),r.w>=45?"%.4f MHz":"%.3f MHz",hz/1e6);
-    ls_dui_vfd(sf,r,mhz,LS_DUI_VFD_CYAN);
+    /* No ghost segments: on a small panel 433 read as 888. */
+    ls_dui_vfd(sf,r,mhz,LS_DUI_VFD_CYAN|LS_DUI_VFD_BARE);
 }
 
 static uint64_t pulse_us(int32_t edge) { return edge<0?-(int64_t)edge:edge; }
@@ -5580,7 +5615,7 @@ static void draw(tui_surface *sf,tui_rect a)
         retune_pending=0;
         source_frequency[rec_watch_source()]=rec_get_freq();
         watch_mine=rec_watch_enabled();
-        if(!watch_mine)snprintf(feedback,sizeof(feedback),"Receiver stopped - W to retry");
+        if(!watch_mine)snprintf(feedback,sizeof(feedback),LS_KEYS("Receiver stopped - W to retry", "Receiver stopped: WATCH tries again"));
     }
     saved_poll();
     file_load_poll();
@@ -5679,7 +5714,7 @@ static void draw(tui_surface *sf,tui_rect a)
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_SCREEN);
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_WATERFALL);
     ls_btn_bar_slot(sf,tui_rect_make(0,0,0,0),NULL,0,-1,LS_BTN_SLOT_QUICK);
-    bar_n=0;low_key=0;controls_drawn=0;
+    bar_n=0;low_key=0;controls_drawn=0;memset(thumb_hit,0,sizeof(thumb_hit));
     pulse_hit=tui_rect_make(0,0,0,0);
     pulse_window.page=0;
     det_hit=tui_rect_make(0,0,0,0);det_pager=det_hit;det_row_n=0;det_total=0;
@@ -5943,6 +5978,11 @@ static bool touch(int x,int y)
         air_visible=false;
     }
     {
+        for(int k=0;k<4;k++)if(thumb_hit[k].w>0 && tui_rect_contains(thumb_hit[k],x,y)) {
+            if(thumb_key[k]=='b')go_back();
+            else action(thumb_key[k]);
+            return true;
+        }
         const int i=ls_btn_hit(x,y);
         if(i>=0 && i<bar_n) {
             if(bar_keys[i]=='b')go_back();

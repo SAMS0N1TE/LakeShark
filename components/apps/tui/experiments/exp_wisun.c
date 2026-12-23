@@ -5,6 +5,7 @@
 extern const ls_experiment_t exp_wisun;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR lf_view_t s_view;
+static EXT_RAM_BSS_ATTR lf_more_t s_more;
 static EXT_RAM_BSS_ATTR uint8_t s_frame[255];
 static unsigned s_mode, s_channel, s_fec = 1;
 static const char *const MODES[] = {"1b 50 kbps", "2a 100 kbps", "3 150 kbps"};
@@ -15,7 +16,7 @@ static bool start(char *why, size_t n)
     portENTER_CRITICAL(&s_lock); mode=s_mode; channel=s_channel; fec=s_fec; portEXIT_CRITICAL(&s_lock);
     const esp_err_t err = lr20xx_exp_begin(LR20XX_ENGINE_WISUN, mode, channel, fec);
     if (err != ESP_OK) { lf_start_fail(why, n, "LR2021 Wi-SUN", err); return false; }
-    portENTER_CRITICAL(&s_lock); memset(&s_view, 0, sizeof(s_view)); s_view.preset=mode; s_view.channel=channel; s_view.fec=fec; portEXIT_CRITICAL(&s_lock); return true;
+    portENTER_CRITICAL(&s_lock); memset(&s_view, 0, sizeof(s_view)); memset(&s_more, 0, sizeof(s_more)); s_more.t0=esp_timer_get_time(); s_view.preset=mode; s_view.channel=channel; s_view.fec=fec; portEXIT_CRITICAL(&s_lock); return true;
 }
 static void stop(void) { (void)lr20xx_exp_end(); }
 static void poll(void)
@@ -32,8 +33,24 @@ static void poll(void)
         s_view.phr_count++; s_view.packet=p; s_view.phr=phr; s_view.phr_ok=phr_ok; s_view.mac_type=type; s_view.mac_ok=mac_ok;
         if (!phr_ok) s_view.bad++;
         if (n == -2) s_view.large++; else s_view.frames++;
+        lf_heard(&s_more, &s_view, -1, s_view.preset, mac_ok ? type : 15, lorafam_wisun_ms(s_view.preset, s_view.fec != 0, p.length), NULL, mac_ok);
     }
     portEXIT_CRITICAL(&s_lock);
+}
+static uint32_t channel_hz(unsigned mode, unsigned channel) { return mode==2 ? 902600000u+channel*600000u : 902200000u+channel*200000u; }
+void exp_wisun_net(exp_net_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    portENTER_CRITICAL(&s_lock);
+    lf_net(o, &s_view, &s_more);
+    const unsigned mode = s_more.t0 ? s_view.preset : s_mode, channel = s_more.t0 ? s_view.channel : s_channel;
+    portEXIT_CRITICAL(&s_lock);
+    o->frames = s_view.phr_count;
+    o->hz = channel_hz(mode, channel);
+    o->bw_hz = mode==2 ? 600000 : 200000;
+    snprintf(o->plan, sizeof(o->plan), "%s", MODES[mode]);
+    o->slots = 3;
+    for (int i = 0; i < 3; i++) snprintf(o->slot[i], sizeof(o->slot[i]), "%.2s", MODES[i]);
 }
 static int lines(char (*out)[LS_EXP_LINE], int max)
 {
@@ -79,6 +96,12 @@ static void set(const ls_opt_t *o,int v)
 }
 static double channel(const ls_opt_t *o) { (void)o; portENTER_CRITICAL(&s_lock); unsigned v=s_channel; portEXIT_CRITICAL(&s_lock); return v; }
 static void set_channel(const ls_opt_t *o,double v) { (void)o; portENTER_CRITICAL(&s_lock); s_channel=(unsigned)v; if (s_mode==2 && s_channel>41) s_channel=41; portEXIT_CRITICAL(&s_lock); restart(); }
+int exp_wisun_channel(int step)
+{
+    const int most = s_mode==2 ? 41 : 128;
+    if (step) set_channel(NULL, ((int)s_channel + step + most + 1) % (most + 1));
+    return (int)s_channel;
+}
 static const ls_opt_t OPTS[] = {
     {.label="MODE",.kind=LS_OPT_CYCLE,.names=MODES,.n=3,.get=get,.set=set},
     {.label="CHANNEL",.kind=LS_OPT_NUMBER,.num=channel,.set_num=set_channel,.lo=0,.hi=128,.unit="Plan 1: 0..128; plan 3: 0..41"},
@@ -86,6 +109,6 @@ static const ls_opt_t OPTS[] = {
 };
 const ls_experiment_t exp_wisun = {
     .id="wisun",.name="WI-SUN METERS",.sub="US FAN 2-FSK modes 1b/2a/3, PHR recon",.maturity=LS_EXP_TRYING, .lr2021_only=true,
-    .needs="A Wi-SUN smart-meter network nearby - depends on the utility",.start=start,.stop=stop,.poll=poll,.lines=lines,
+    .needs="a Wi-SUN smart meter network nearby",.start=start,.stop=stop,.poll=poll,.lines=lines,
     .configure=configure,.opts=OPTS,.n_opts=3,
 };

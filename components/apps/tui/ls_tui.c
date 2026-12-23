@@ -19,6 +19,8 @@
 #include "ls_board.h"
 #include "ls_cold.h"
 #include "ls_textpack.h"
+#include "ls_slide.h"
+#include "ls_sheet.h"
 
 static const char *TAG = "ls_tui";
 
@@ -61,6 +63,32 @@ static inline uint32_t landscape_run(int x, int y, int n, int native_w)
     return landscape_index(x, s_cw_rotation ? y : y + n - 1, native_w);
 }
 
+/* Slide controls (ls_slide.h): while a sheet is out the app is presented into
+   its own picture, and whoever set the target puts the rows on the glass. */
+#if LS_HAS_SLIDES
+static uint16_t *s_target;
+static void (*s_target_rows)(int y0, int y1);
+void ls_tui_set_target(uint16_t *pixels, void (*rows)(int y0, int y1))
+{
+    s_target = pixels;
+    s_target_rows = pixels ? rows : NULL;
+}
+static bool out_fb(ls_panel_fb_t *fb)
+{
+    if (!ls_panel_fb(fb)) return false;
+    if (s_target && fb->pixels) fb->pixels = s_target;
+    return true;
+}
+static void out_rows(int y0, int y1)
+{
+    if (s_target_rows) s_target_rows(y0, y1);
+    else ls_panel_fb_present_rows(y0, y1);
+}
+#else
+#define out_fb   ls_panel_fb
+#define out_rows ls_panel_fb_present_rows
+#endif
+
 static uint32_t     s_last_us, s_max_us;
 static int          s_last_cells;
 
@@ -92,8 +120,20 @@ static bool s_base_dirty;
 /* Recorded since the desk last copied a window (ls_tui_follow_copy). */
 static bool s_base_fresh, s_glass_fresh;
 #define CELL_PALETTE (s_cell_palette ? s_cell_palette : PALETTE)
+#if defined(LS_SWIPE_TRIAL)
+/* The status bar as the front of the drop-down: its glass, light words, its
+   line and the bar to pull it by. The cells are what they always were (black
+   on cyan); only their ink on this panel is another. */
+static bool s_bar_glass;
+static uint16_t s_bar_fg[16], s_bar_bg[16], s_bar_line, s_bar_grip;
+#define BAR_CELL(row, attr) (s_bar_glass && (row) == 0 && !s_full_grid && TUI_ATTR_BG(attr) == TUI_CYAN)
+#define RAMP_BANKS 4
+#define RAMP_BANK (s_cell_palette ? (s_cell_palette == s_bar_fg ? 3 : 1) : s_cell_bg_palette ? 2 : 0)
+#else
 /* Ramp bank: 0 theme, 1 basemap, 2 theme ink on basemap ground. */
+#define RAMP_BANKS 3
 #define RAMP_BANK (s_cell_palette ? 1 : s_cell_bg_palette ? 2 : 0)
+#endif
 
 /* Panel white balance (panel wb), r << 16 | g << 8 | b percent; 0 = none.
    Boards without a runtime panel have no setting. */
@@ -107,7 +147,14 @@ static inline uint16_t wb565(uint16_t c)
     const uint32_t b = (c & 31) * (w & 0xFF) / 100;
     return (uint16_t)(r << 11 | g << 5 | b);
 }
-static inline uint16_t attr_fg(uint8_t a) { return wb565(CELL_PALETTE[TUI_ATTR_FG(a) & 0x0F]); }
+static inline uint16_t attr_fg(uint8_t a)
+{
+    uint8_t fg = TUI_ATTR_FG(a) & 0x0F;
+    /* Daylight's light inks are dark ones: words on a coloured face take the
+       paper's white instead. */
+    if (s_draw == &ls_theme_daylight && !s_cell_palette && ls_theme_on_colour(a)) fg = TUI_BLACK;
+    return wb565(CELL_PALETTE[fg]);
+}
 static inline uint16_t attr_bg(uint8_t a)
 {
     return wb565((s_cell_bg_palette ? s_cell_bg_palette : CELL_PALETTE)[TUI_ATTR_BG(a) & 0x0F]);
@@ -279,8 +326,8 @@ static bool blit_block(uint16_t *fb, int native_w, int x0, int y0,
 
 /* Alternating attributes used to rebuild the same sixteen colours hundreds
    of times on a screen switch. The table and validity bits live in PSRAM. */
-static EXT_RAM_BSS_ATTR uint16_t s_ramps[3][256][16];
-static EXT_RAM_BSS_ATTR bool s_ramp_valid[3][256];
+static EXT_RAM_BSS_ATTR uint16_t s_ramps[RAMP_BANKS][256][16];
+static EXT_RAM_BSS_ATTR bool s_ramp_valid[RAMP_BANKS][256];
 static const uint16_t *s_ramp;
 
 /* sRGB decode/encode over the 5- and 6-bit channels, small enough to inline
@@ -341,7 +388,7 @@ static bool s_image_previous_valid;
    has moved left / down since the last present. What was on the glass when
    that present finished, so the next one can tell whether moving those
    pixels is enough. */
-static bool s_image_ring,s_image_pan;
+static bool s_image_ring,s_image_pan,s_image_fit;
 static uint32_t s_pan_epoch;
 static int32_t s_pan_left,s_pan_top;
 static uint16_t s_pan_ground;
@@ -449,11 +496,13 @@ static void image_set(tui_rect cells, const uint16_t *src, int w, int h,
                       uint32_t serial, bool ring);
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial)
 {
-    s_image_pan=false;
+    s_image_pan=s_image_fit=false;
     cells = org_rect(cells);
     image_set(cells, src, w, h, serial, false);
     s_image_x0 = s_image_y0 = s_image_dx = s_image_dy = 0;
 }
+
+void ls_tui_image_fit(void) { s_image_fit = s_image != NULL; }
 
 void ls_tui_image_pan(tui_rect cells,const uint16_t *src,int w,int h,uint32_t serial,
                       uint32_t epoch,int32_t left,int32_t top,uint16_t ground) {
@@ -468,7 +517,7 @@ void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h,
                        int x0, int y0, int dx, int dy, uint32_t serial)
 {
     cells = org_rect(cells);
-    s_image_pan=false;
+    s_image_pan=s_image_fit=false;
     const bool same = s_image_ring && src == s_image && w == s_image_w && h == s_image_h &&
                       !memcmp(&cells, &s_image_rect, sizeof(cells));
     image_set(cells, src, w, h, serial, true);
@@ -504,8 +553,10 @@ bool ls_tui_image_ring_state(uint32_t *epoch,uint32_t *columns,uint32_t *rows)
 /* LAKE TV: continuous video changes every frame. Skip the comparison copy
    and recompute only source coordinates when dimensions change. Only
    ls_tui_tv_video() sets it, and only a LAKE TV firmware has that (the
-   simulator draws the screen without the receiver's picture path). */
-#if LS_HAS_LAKE_TV && defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_IDF_TARGET_ESP32P4
+   simulator draws the screen without the receiver's picture path). The
+   renderer's bench test turns it on by itself. */
+#if defined(LS_TUI_TV_VIDEO)
+#elif LS_HAS_LAKE_TV && defined(CONFIG_IDF_TARGET_ESP32P4) && CONFIG_IDF_TARGET_ESP32P4
 #define LS_TUI_TV_VIDEO 1
 #else
 #define LS_TUI_TV_VIDEO 0
@@ -653,7 +704,7 @@ static bool image_changed(int col, int row)
    Snapshot the layout once per present, including for dirty rectangles,
    pointer gaps and hit testing of the frame currently on the glass. */
 extern bool ls_tui_screen_is_full(void) __attribute__((weak));
-static bool s_full_grid, s_edge_image;
+static bool s_full_grid, s_edge_image, s_fit_image;
 
 /* THE BAR ROWS SIT IN A TALLER BAND THAN THEY ARE.
 
@@ -1091,6 +1142,14 @@ static void blit_cell(uint16_t *fb, int native_w, int native_h,
     }
 }
 
+/* What a sheet of dark glass looks like over nothing (ls_slide_ui.c). */
+static uint16_t glass_of(const uint16_t *palette)
+{
+    const uint16_t rule = palette[TUI_BLACK | TUI_BRIGHT];
+    return (uint16_t)(((rule >> 1 & 0x7BEF) + (rule >> 3 & 0x18E3)) | palette[TUI_BLACK]);
+}
+uint16_t ls_tui_glass565(void) { return wb565(glass_of(PALETTE)); }
+
 /* The look, applied where it is safe to apply it: at the top of a
    present or in begin, on the task that owns the framebuffer. The palette
    the blitter indexes, the ramp built from it and the front grid all change
@@ -1101,8 +1160,26 @@ LS_COLD static void look_apply(void)
     s_draw = ls_tui_theme_effective(s_theme, s_daylight);
     s_draw_crisp = s_crisp_text;
     memset(s_ramp_valid, 0, sizeof(s_ramp_valid));
+#if defined(LS_SWIPE_TRIAL)
+    memcpy(s_bar_fg, PALETTE, sizeof(s_bar_fg));
+    memcpy(s_bar_bg, PALETTE, sizeof(s_bar_bg));
+    s_bar_fg[TUI_BLACK] = PALETTE[TUI_WHITE | TUI_BRIGHT];
+    s_bar_bg[TUI_CYAN] = glass_of(PALETTE);
+    s_bar_line = wb565(PALETTE[TUI_WHITE]);
+    s_bar_grip = wb565(PALETTE[TUI_YELLOW | TUI_BRIGHT]);
+#endif
     ls_tui_invalidate();
 }
+
+#if defined(LS_SWIPE_TRIAL)
+void ls_tui_bar_glass(bool on)
+{
+    if (s_bar_glass == on) return;
+    s_bar_glass = on;
+    s_look_dirty = true;                         /* every cell and the ends, in the next present */
+}
+bool ls_tui_bar_glass_on(void) { return s_bar_glass; }
+#endif
 
 /* Native rows written since the last present. The cache writeback that makes
    pixels visible costs in proportion to the rows handed to it, so a present
@@ -1178,6 +1255,18 @@ static void paint_margin(uint16_t *fb, int native_w)
 static uint32_t s_bar_sig[2] = { UINT32_MAX, UINT32_MAX };
 static bool     s_bar_row_drawn[2];
 
+#if defined(LS_SWIPE_TRIAL)
+/* Half the pull bar's length; past a camera that sits in the middle of it. */
+static int bar_grip_half(int y)
+{
+    tui_rect h;
+    if (!ls_tui_cutout(&h) || y + 4 <= s_oy + h.y * s_ch || y >= s_oy + (h.y + h.h) * s_ch) return 44;
+    const int mid = s_screen_w / 2, a = mid - (s_ox + h.x * s_cw), b = s_ox + (h.x + h.w) * s_cw - mid;
+    return a <= 0 || b <= 0 ? 44 : (a > b ? a : b) + 34;
+}
+bool ls_tui_bar_is_glass(void) { return s_bar_glass && !s_full_grid && (s_bar_sig[0] >> 15 & 1); }
+#endif
+
 static unsigned paint_bar_ends(uint16_t *fb,int native_w)
 {
     /* An immersive app owns every row, even if its cells use bar colours. */
@@ -1202,7 +1291,12 @@ static unsigned paint_bar_ends(uint16_t *fb,int native_w)
            may have left this strip painted its bar colour and nothing else
            repaints the margin between look changes. */
         const bool is_bar=TUI_ATTR_BG(attr)==(end?(TUI_BLACK|TUI_BRIGHT):TUI_CYAN);
+#if defined(LS_SWIPE_TRIAL)
+        const bool lip=!end && is_bar && s_bar_glass;
+        const uint16_t color=lip?wb565(s_bar_bg[TUI_CYAN]):is_bar?attr_bg(attr):PALETTE[0];
+#else
         const uint16_t color=is_bar?attr_bg(attr):PALETTE[0];
+#endif
         const uint32_t sig=((uint32_t)color<<16)|((uint32_t)is_bar<<15)|
                            ((uint32_t)(pad&0x7F)<<8)|(uint32_t)(s_corner_r&0xFF);
         if(sig==s_bar_sig[end] && !s_bar_row_drawn[end]) continue;
@@ -1225,6 +1319,19 @@ static unsigned paint_bar_ends(uint16_t *fb,int native_w)
                 if(left>inset) fill_logical(fb,native_w,inset,y,left-inset,1,color);
                 if(s_screen_w-inset>right)
                     fill_logical(fb,native_w,right,y,s_screen_w-inset-right,1,color);
+#if defined(LS_SWIPE_TRIAL)
+            } else if(lip && y>=text_bottom && s_screen_w-2*inset>0) {
+                /* Under the words: the glass, the pull bar in it, the line it ends in. */
+                const int room=y1-2-text_bottom, at=text_bottom+(room-4)/2;
+                if(y>=y1-2) fill_logical(fb,native_w,inset,y,s_screen_w-2*inset,1,s_bar_line);
+                else if(room<4 || y<at || y>=at+4) fill_logical(fb,native_w,inset,y,s_screen_w-2*inset,1,color);
+                else {
+                    const int half=bar_grip_half(at), mid=s_screen_w/2;
+                    fill_logical(fb,native_w,inset,y,mid-half-inset,1,color);
+                    fill_logical(fb,native_w,mid-half,y,2*half,1,s_bar_grip);
+                    fill_logical(fb,native_w,mid+half,y,s_screen_w-inset-mid-half,1,color);
+                }
+#endif
             } else if(s_screen_w-2*inset>0) {
                 /* Outside the grid entirely, so the bar takes the lot. */
                 fill_logical(fb,native_w,inset,y,s_screen_w-2*inset,1,color);
@@ -1351,7 +1458,7 @@ LS_COLD bool ls_tui_begin(int screen_w, int screen_h)
 
 LS_COLD void ls_tui_end(void)
 {
-    s_edge_image = false;
+    s_edge_image = s_fit_image = false;
     s_pointer_next = s_pointer_front = (tui_rect){0};
     /* The marks first: begin calls this after the grid size has already
        changed, and clearing them at the new size would overrun the old. */
@@ -1366,6 +1473,93 @@ LS_COLD void ls_tui_end(void)
     free(s_front); s_front = NULL;
     memset(&s_surface, 0, sizeof(s_surface));
 }
+
+#if LS_HAS_SLIDES
+/* The cells of `r` that differ between back and front, into any picture of
+   the panel's size. Answers the pixel rows touched. */
+bool ls_tui_paint_cells(uint16_t *px, int w, int h, const tui_cell *back, tui_cell *front, tui_rect r, int *y0, int *y1)
+{
+    if (!px || !back || !front || !s_back) return false;
+    r = tui_rect_intersect(r, tui_rect_make(0, 0, s_cols, s_rows));
+    int lo = r.y + r.h, hi = -1, cl = r.x + r.w, ch = -1;
+    for (int row = r.y; row < r.y + r.h; row++)
+        for (int col = r.x; col < r.x + r.w; col++) {
+            const size_t i = (size_t)row * s_cols + col;
+            if (back[i].ch == front[i].ch && back[i].attr == front[i].attr) continue;
+            blit_cell(px, w, h, col, row, &back[i], false);
+            front[i] = back[i];
+            if (row < lo) lo = row;
+            if (row > hi) hi = row;
+            if (col < cl) cl = col;
+            if (col > ch) ch = col;
+        }
+    if (hi < 0) return false;
+    if (s_landscape) {                   /* the panel's rows are this grid's columns */
+        const int a = s_ox + cl * s_cw, b = s_ox + (ch + 1) * s_cw;
+        if (y0) *y0 = s_cw_rotation ? s_screen_w - b : a;
+        if (y1) *y1 = s_cw_rotation ? s_screen_w - a : b;
+        return true;
+    }
+    if (y0) *y0 = s_oy + lo * s_ch + bar_row_offset(lo);
+    if (y1) *y1 = s_oy + (hi + 1) * s_ch;
+    return true;
+}
+/* Words straight onto a picture, on whatever is there: n cells' letters from
+   the reader's pixel (x,y) of `s`, their ground left alone. */
+void ls_tui_letters(const ls_sheet_t *s, int x, int y, const tui_cell *cells, int n, uint16_t ink)
+{
+    for (int k = 0; k < n; k++, x += s_cw) {
+        const int slot = tui_cyr_slot(cells[k].ch);
+        const ls_font_t *face = slot >= 0 ? ls_font_cyr_page(s_font) : s_font;
+        const ls_font_glyph_t *d = face ? ls_font_glyph(face, (uint8_t)(slot >= 0 ? slot : cells[k].ch)) : NULL;
+        if (!d) continue;
+        const uint8_t *bmp = &face->bitmap[d->bitmap_index];
+        const int gx = x + d->ofs_x, gy = y + (s_ch - face->base_line) - d->box_h - d->ofs_y;
+        if (gx < 0 || gy < 0 || gx + d->box_w > s->w || gy + d->box_h > s->h) continue;
+        for (int j = 0, bit = 0; j < d->box_h; j++) {
+            uint16_t *p = s->px + s->o + gx * s->sx + (gy + j) * s->sy;
+            for (int i = 0; i < d->box_w; i++, bit++, p += s->sx) {
+                int a = bit & 1 ? bmp[bit >> 1] & 15 : bmp[bit >> 1] >> 4;
+                if (s_draw_crisp) a = a >= 8 ? 15 : 0;
+                if (!a) continue;
+                const uint32_t u = (*p | (uint32_t)*p << 16) & 0x07E0F81Fu, v = (ink | (uint32_t)ink << 16) & 0x07E0F81Fu;
+                const uint32_t m = (u + (((v - u) * (uint32_t)(a + (a >> 3)) * 2) >> 5)) & 0x07E0F81Fu;
+                *p = (uint16_t)(m | m >> 16);
+            }
+        }
+    }
+}
+void ls_tui_front_set(const tui_cell *cells)
+{
+    if (!s_front || !cells) return;
+    memcpy(s_front, cells, (size_t)s_cols * s_rows * sizeof(tui_cell));
+    s_rows_all = true;
+}
+/* The same for the cells of `r` only. */
+void ls_tui_front_set_rect(const tui_cell *cells, tui_rect r)
+{
+    if (!s_front || !cells) return;
+    r = tui_rect_intersect(r, tui_rect_make(0, 0, s_cols, s_rows));
+    for (int y = r.y; y < r.y + r.h; y++)
+        memcpy(&s_front[(size_t)y * s_cols + r.x], &cells[(size_t)y * s_cols + r.x], (size_t)r.w * sizeof(tui_cell));
+    s_rows_all = true;
+}
+/* 0 upright, 1 and 2 the two ways on its side, and the size as it is read. */
+int ls_tui_turned(int *w, int *h)
+{
+    if (w) *w = s_screen_w;
+    if (h) *h = s_screen_h;
+    return !s_landscape ? 0 : s_cw_rotation ? 1 : 2;
+}
+void ls_tui_inset(int *ox, int *oy)
+{
+    if (ox) *ox = s_ox;
+    if (oy) *oy = s_oy;
+}
+#endif
+
+/* A TUI_* colour as the panel stores it, in the look now on the glass. */
+uint16_t ls_tui_ink565(int colour) { return wb565(PALETTE[colour & 0x0F]); }
 
 tui_surface *ls_tui_surface(void) { return s_back ? &s_surface : NULL; }
 
@@ -1597,7 +1791,7 @@ void ls_tui_blit_rgb565(tui_rect cells, const uint16_t *src,
         cells.w != s_reserved.w || cells.h != s_reserved.h) return;
 
     ls_panel_fb_t fb;
-    if (!ls_panel_fb(&fb) || !fb.pixels) return;
+    if (!out_fb(&fb) || !fb.pixels) return;
 
     const int x0 = s_ox + cells.x * s_cw;
     const int y0 = s_oy + cells.y * s_ch;
@@ -1627,9 +1821,9 @@ void ls_tui_blit_rgb565(tui_rect cells, const uint16_t *src,
             memcpy(run, src + (size_t)y * src_w, (size_t)w * sizeof(uint16_t));
         }
     }
-    if (s_landscape && s_cw_rotation) ls_panel_fb_present_rows(s_screen_w - (x0 + w), s_screen_w - x0);
-    else if (s_landscape) ls_panel_fb_present_rows(x0, x0 + w);
-    else             ls_panel_fb_present_rows(y0, y0 + h);
+    if (s_landscape && s_cw_rotation) out_rows(s_screen_w - (x0 + w), s_screen_w - x0);
+    else if (s_landscape) out_rows(x0, x0 + w);
+    else             out_rows(y0, y0 + h);
 }
 
 /* The worst frame since the last look, and where its time went: a full
@@ -1820,7 +2014,7 @@ void ls_tui_changes_print(void)
    in their original cell coordinate system. */
 static bool edge_image_eligible(void)
 {
-    if (!s_full_grid || !s_image || s_image_pan || s_reserved.w || s_pointer_next.w ||
+    if (!s_full_grid || !s_image || s_image_pan || s_image_fit || s_reserved.w || s_pointer_next.w ||
         s_image_rect.x || s_image_rect.y || s_image_rect.w != s_cols || s_image_rect.h != s_rows)
         return false;
     for (int i = 0; i < s_cols * s_rows; i++)
@@ -1882,6 +2076,104 @@ static void paint_edge_image(uint16_t *fb, int stride)
     dirty_logical(0, 0, s_screen_w, s_screen_h);
 }
 
+/* A fitted picture (ls_tui_image_fit) owns the glass while nothing but the
+   picture, its glass marks and blank cells is on the grid. Anything else
+   written there, such as a banner, puts it back in its cells. */
+static bool fit_image_eligible(void)
+{
+    if (!s_full_grid || !s_image || !s_image_fit || s_image_ring || s_image_w <= 0 || s_image_h <= 0 ||
+        s_reserved.w || s_pointer_next.w) return false;
+    for (int row = 0, i = 0; row < s_rows; row++)
+        for (int col = 0; col < s_cols; col++, i++) {
+            const int16_t ch = s_back[i].ch;
+            if (image_cell(col, row) ? !(ch < 0x100 && (uint8_t)ch == (uint8_t)LS_TUI_IMAGE_CELL) && !glass_live(col, row, i)
+                                     : ch && ch != ' ')
+                return false;
+        }
+    return true;
+}
+
+/* The largest picture of this shape the glass holds, centred on it. */
+static tui_rect fit_rect(void)
+{
+    int w = s_screen_w, h = (w * s_image_h + s_image_w / 2) / s_image_w;
+    if (h > s_screen_h) {
+        h = s_screen_h;
+        w = (h * s_image_w + s_image_h / 2) / s_image_h;
+        if (w > s_screen_w) w = s_screen_w;
+    }
+    return tui_rect_make((s_screen_w - w) / 2, (s_screen_h - h) / 2, w, h);
+}
+
+enum { TV_TURNED_W = 576, TV_TURNED_H = 324 };
+
+/* Draws `src` over the fitted rectangle, one native scanline at a time.
+   `turned` is the same picture already in the panel's scan order, or NULL;
+   without it a landscape line is gathered down a source column. Answers the
+   native rows it covers. */
+static void paint_fit_image(uint16_t *fb, int stride, const uint16_t *src, const uint16_t *turned,
+                            bool bars, int *first, int *last)
+{
+    EXT_RAM_BSS_ATTR static uint32_t map[2048];
+    const tui_rect r = fit_rect();
+    const bool turn = s_landscape, cw = s_cw_rotation;
+    const int nw = turn ? s_screen_h : s_screen_w, nh = turn ? s_screen_w : s_screen_h;
+    const int rows = turn ? r.w : r.h, n = turn ? r.h : r.w;
+    const int y0 = turn ? (cw ? s_screen_w - r.x - r.w : r.x) : r.y;
+    const int x0 = turn ? (cw ? r.y : s_screen_h - r.y - r.h) : r.x;
+    /* the turned copy is TV_TURNED_W x TV_TURNED_H whatever size the picture is */
+    const int lines = turned ? TV_TURNED_W : turn ? s_image_w : s_image_h;
+    const int dots = turned ? TV_TURNED_H : turn ? s_image_h : s_image_w;
+    *first = y0;
+    *last = y0 + rows;
+    if (n > (int)(sizeof(map) / sizeof(map[0]))) return;
+    /* where each pixel of a scanline sits in its source line */
+    const uint32_t step = turn && !turned ? (uint32_t)s_image_w : 1;
+    for (int j = 0; j < n; j++) {
+        const int at = (turn && !cw ? n - 1 - j : j) * dots / n;
+        map[j] = (uint32_t)(turned && !cw ? dots - 1 - at : at) * step;
+    }
+    if (bars)
+        for (int y = 0; y < nh; y++) {
+            uint16_t *line = fb + (size_t)y * stride;
+            if (y < y0 || y >= y0 + rows) memset(line, 0, (size_t)nw * 2);
+            else {
+                memset(line, 0, (size_t)x0 * 2);
+                memset(line + x0 + n, 0, (size_t)(nw - x0 - n) * 2);
+            }
+        }
+    int was = -1;
+    for (int i = 0; i < rows; i++) {
+        uint16_t *dst = fb + (size_t)(y0 + i) * stride + x0;
+        const int at = (turn && cw ? rows - 1 - i : i) * lines / rows;
+        if (at == was) {                       /* a repeat of the line just drawn */
+            memcpy(dst, dst - stride, (size_t)n * 2);
+            continue;
+        }
+        was = at;
+        const uint16_t *line = turned ? turned + (size_t)(cw ? lines - 1 - at : at) * dots
+                                      : src + (size_t)at * (turn ? 1 : s_image_w);
+        int j = 0;
+        if (((uintptr_t)dst & 2) && n) { dst[0] = line[map[0]]; j = 1; }
+        for (; j + 1 < n; j += 2) *(uint32_t *)(void *)(dst + j) = line[map[j]] | (uint32_t)line[map[j + 1]] << 16;
+        if (j < n) dst[j] = line[map[j]];
+    }
+    s_image_copy_bytes += (uint32_t)rows * n * 2;
+}
+
+/* The glass marks over a fitted picture: the pixels under them are drawn. */
+static void fit_glass(ls_panel_fb_t fb)
+{
+    s_tv_prefilled = true;
+    const tui_rect r = s_image_rect;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++) {
+            const size_t k = (size_t)y * s_cols + x;
+            if (glass_live(x, y, k)) blit_cell(fb.pixels, fb.width, fb.height, x, y, &s_back[k], true);
+        }
+    s_tv_prefilled = false;
+}
+
 #if LS_TUI_TV_VIDEO
 /* LAKE TV in landscape: copy whole native scanline spans of the turned
    picture. The regular overlay and dirty-cell accounting stay, glass and
@@ -1926,9 +2218,19 @@ static void tv_raster(ls_panel_fb_t fb, const uint16_t *src, bool edge)
 bool ls_tui_video_step(const uint16_t *src)
 {
     if (!s_tv_video || s_look_dirty || s_image_dirty || s_pointer_next.w ||
-        !s_image || s_edge_image || !s_landscape || s_pixels_off) return false;
+        !s_image || s_edge_image || !(s_landscape || s_fit_image) || s_pixels_off) return false;
     ls_panel_fb_t fb;
-    if (!ls_panel_fb(&fb) || !fb.pixels) return false;
+    if (!out_fb(&fb) || !fb.pixels) return false;
+    if (s_fit_image) {
+        const uint16_t *turned = s_landscape ? tv_turned_picture(src, ls_tui_native_turn()) : NULL;
+        if (s_landscape && !turned) return false;
+        int first, last;
+        paint_fit_image(fb.pixels, fb.width, src, turned, false, &first, &last);
+        tv_bulk_hit(s_landscape ? last - first : s_screen_w, s_landscape ? s_screen_h : last - first);
+        fit_glass(fb);
+        out_rows(first, last);
+        return true;
+    }
     tv_raster(fb, src, false);
     if (!s_tv_prefilled) return false;
     const tui_rect r = s_image_rect;
@@ -1940,7 +2242,7 @@ bool ls_tui_video_step(const uint16_t *src)
     s_tv_prefilled = false;
     const int x0 = s_ox + r.x * s_cw, w = r.w * s_cw;
     const int start = s_cw_rotation ? s_screen_w - x0 - w : x0;
-    ls_panel_fb_present_rows(start, start + w);
+    out_rows(start, start + w);
     return true;
 }
 #endif
@@ -1949,7 +2251,7 @@ int ls_tui_present(void)
 {
     if (!s_back || !s_front) return 0;
     ls_panel_fb_t fb;
-    if (!ls_panel_fb(&fb) || (!s_pixels_off && !fb.pixels)) return 0;
+    if (!out_fb(&fb) || (!s_pixels_off && !fb.pixels)) return 0;
 
     uint64_t t0 = esp_timer_get_time();
     s_image_copy_bytes = s_present_flush_bytes = 0;
@@ -1967,6 +2269,12 @@ int ls_tui_present(void)
         s_edge_image = edge;
         s_look_dirty = true;
     }
+    const bool fit = fit_image_eligible();
+    if (fit != s_fit_image) {
+        s_fit_image = fit;
+        s_look_dirty = true;
+    }
+    const bool whole = edge || fit;      /* the picture is drawn after the cells, not by them */
     /* A theme or Daylight change lands here, where the palette, the
        ramp, every cell and the margin outside the grid change together. */
     bool margin = false;
@@ -1979,9 +2287,9 @@ int ls_tui_present(void)
     }
     s_tv_prefilled = false;
 #if LS_TUI_TV_VIDEO
-    if (s_image_dirty) tv_raster(fb, s_image, edge);
+    if (s_image_dirty) tv_raster(fb, s_image, whole);
 #endif
-    s_image_shifted = !edge && !s_pixels_off && !margin && s_image_dirty && image_can_shift();
+    s_image_shifted = !whole && !s_pixels_off && !margin && s_image_dirty && image_can_shift();
     if (s_image_shifted) { image_shift(fb.pixels, fb.width); s_total_shifts++; }
     int drawn = 0;
     s_cur_cells = s_cur_nrows = 0; s_cur_last_row = -1;
@@ -2023,7 +2331,10 @@ int ls_tui_present(void)
             if (clean && !(pointer_moved && (pointer_here || old_pointer_here))) continue;
             s_cell_palette=base?s_base_palette:NULL;
             s_cell_bg_palette=on_base?s_base_palette:NULL;
-            if (!edge && !s_pixels_off) {
+#if defined(LS_SWIPE_TRIAL)
+            if(!base && !on_base && BAR_CELL(row,s_back[i].attr)) { s_cell_palette=s_bar_fg; s_cell_bg_palette=s_bar_bg; }
+#endif
+            if (!whole && !s_pixels_off) {
                 blit_cell(fb.pixels, fb.width, fb.height, col, row, &s_back[i], glass);
                 if (pointer_here) blit_pointer(fb.pixels, fb.width, col, row, 0, s_ch);
             }
@@ -2042,7 +2353,7 @@ int ls_tui_present(void)
             }
             glass_set(s_base_front,i,tinted);
             glass_set(s_glass_front, i, glass);
-            if (!edge && !s_pixels_off)
+            if (!whole && !s_pixels_off)
                 dirty_logical(s_ox + col * s_cw, s_oy + row * s_ch + bar_row_offset(row),
                               s_cw, s_ch);
             if (!clean) {
@@ -2057,6 +2368,20 @@ int ls_tui_present(void)
     }
     if (edge && !s_pixels_off && (drawn || margin || s_image_dirty))
         paint_edge_image(fb.pixels, fb.width);
+    if (fit && !s_pixels_off && (drawn || margin || s_image_dirty)) {
+        const uint16_t *turned = NULL;
+#if LS_TUI_TV_VIDEO
+        if (s_tv_video && s_landscape) turned = tv_turned_picture(s_image, ls_tui_native_turn());
+#endif
+        int first, last;
+        paint_fit_image(fb.pixels, fb.width, s_image, turned, margin, &first, &last);
+        fit_glass(fb);
+        if (margin) dirty_logical(0, 0, s_screen_w, s_screen_h);
+        else {
+            const tui_rect r = fit_rect();
+            dirty_logical(r.x, r.y, r.w, r.h);
+        }
+    }
     if (s_image_dirty && s_image_previous && s_image && !s_tv_video) {
         memcpy(s_image_previous, s_image, (size_t)s_image_w * s_image_h * sizeof(uint16_t));
         s_image_previous_valid = true;
@@ -2095,13 +2420,13 @@ int ls_tui_present(void)
     if (s_dirty_hi >= s_dirty_lo) {
         const int64_t ts = esp_timer_get_time();
         if (s_dirty_lo < 0 || s_dirty_hi >= 2048) {
-            ls_panel_fb_present_rows(s_dirty_lo, s_dirty_hi + 1);
+            out_rows(s_dirty_lo, s_dirty_hi + 1);
             s_present_flush_bytes = (uint32_t)(s_dirty_hi - s_dirty_lo + 1) * fb.width * 2;
         } else for (int y = s_dirty_lo; y <= s_dirty_hi;) {
             if (!(s_dirty_rows[y >> 3] & (1u << (y & 7)))) { y++; continue; }
             const int start = y++;
             while (y <= s_dirty_hi && (s_dirty_rows[y >> 3] & (1u << (y & 7)))) y++;
-            ls_panel_fb_present_rows(start, y);
+            out_rows(start, y);
             s_present_flush_bytes += (uint32_t)(y - start) * fb.width * 2;
         }
         memset(s_dirty_rows, 0, sizeof(s_dirty_rows));
@@ -2158,6 +2483,12 @@ bool ls_tui_pixel_to_cell(int native_x, int native_y, int *col, int *row)
     if (s_edge_image) {
         if (col) *col = lx * s_cols / s_screen_w;
         if (row) *row = ly * s_rows / s_screen_h;
+        return true;
+    }
+    if (s_fit_image) {                   /* the picture reaches past the grid: so does a tap on it */
+        const int c = (lx - s_ox) / s_cw, r = (ly - s_oy) / s_ch;
+        if (col) *col = c < 0 ? 0 : c >= s_cols ? s_cols - 1 : c;
+        if (row) *row = r < 0 ? 0 : r >= s_rows ? s_rows - 1 : r;
         return true;
     }
     lx -= s_ox;

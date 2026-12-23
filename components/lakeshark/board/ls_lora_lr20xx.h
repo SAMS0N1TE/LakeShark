@@ -813,8 +813,8 @@ esp_err_t lr20xx_exp_end(void);
 
 typedef struct {
     int64_t timestamp_us;           /* RX done observed, microseconds since boot */
-    int16_t rssi_half_dbm;
-    uint8_t lqi_quarter_db;
+    int16_t rssi_half_dbm;          /* 0: not measured. The chip keeps the level */
+    uint8_t lqi_quarter_db;         /* of the newest frame only, not of one an ACK overtook */
     uint8_t channel, length;
     bool fcs_ok;
     uint8_t psdu[127];              /* PHR excluded, received FCS included */

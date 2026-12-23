@@ -6,7 +6,10 @@
    newer verified build is known (the HOME dots), and LSSIM_OTA_NOTICE=<version>
    raises the one UPDATE pop-up for it (lssim_ota_notice, called after setup).
    LSSIM_OTA_NOTHING=1 makes
-   the up-to-date stage the one where the server has no manifest. In stage 7 (written,
+   the up-to-date stage the one where the server has no manifest. LSSIM_OTA=10 is
+   the question about the app in slot 2 (LSSIM_OTA_GUEST names it, HALF-LIFE
+   without; LSSIM_OTA_NOCARD=1 takes the SD card out) and 11 the saving of it,
+   LSSIM_OTA_PCT percent done. In stage 7 (written,
    waiting to restart) LSSIM_OTA_PCT is how far through the ten-second wait:
    100 is the restart itself. */
 
@@ -100,6 +103,11 @@ static bool v_restart(ls_val_t *o)
     o->i = s_stage == LS_OTA_ST_RESTARTING ? (long)ceilf(10.0f * (1.0f - s_frac)) : 0;
     return true;
 }
+static const char *guest(void)
+{
+    const char *g = getenv("LSSIM_OTA_GUEST");
+    return g ? g : "HALF-LIFE";
+}
 static bool v_state(ls_val_t *o)
 {
     static char text[64];
@@ -113,6 +121,8 @@ static bool v_state(ls_val_t *o)
                                          ? "2.8.4-rc1 did not start: tap INSTALL to retry"
                                          : "2.8.4-rc1 ready: tap INSTALL"); break;
     case LS_OTA_ST_DOWNLOADING: snprintf(text, sizeof(text), "downloading %d%%", (int)(s_frac * 100)); break;
+    case LS_OTA_ST_ASK:         snprintf(text, sizeof(text), "%s is in slot 2: park it?", guest()); break;
+    case LS_OTA_ST_PARKING:     snprintf(text, sizeof(text), "saving %s to SD %d%%", guest(), (int)(s_frac * 100)); break;
     case LS_OTA_ST_VERIFYING:   snprintf(text, sizeof(text), "checking the image"); break;
     case LS_OTA_ST_RESTARTING:
     {
@@ -132,6 +142,9 @@ static bool v_state(ls_val_t *o)
     o->s = text;
     return true;
 }
+
+static bool v_guest(ls_val_t *o) { o->kind = LS_VAL_TEXT; o->s = guest(); return true; }
+static bool v_saved(ls_val_t *o) { now(); o->kind = LS_VAL_INT; o->i = (long)(s_frac * 100 + 0.5f); return true; }
 
 static bool v_notify(ls_val_t *o)
 {
@@ -177,6 +190,12 @@ void lssim_ota_publish(void)
     c6_publish();
     ls_value_publish("ota.state", NULL, v_state);
     ls_value_publish("ota.stage", NULL, v_stage);
+    ls_value_publish("ota.guest", NULL, v_guest);
+    ls_value_publish("ota.saved", "%", v_saved);
+    if (getenv("LSSIM_OTA")) {
+        extern bool ls_test_sd_mounted;
+        ls_test_sd_mounted = !getenv("LSSIM_OTA_NOCARD");
+    }
     ls_value_publish("ota.got", "B", v_got);
     ls_value_publish("ota.size", "B", v_size);
     ls_value_publish("ota.build", NULL, v_build);

@@ -13,6 +13,7 @@
 #include "esp_attr.h"
 
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_deskui.h"
 /* ls_tui_daylight: which way round the ground is. */
 #include "ls_theme.h"
@@ -916,6 +917,7 @@ static void draw_readout(tui_surface *sf, tui_rect r)
         char mhz[16];
         fmt_mhz(mhz, sizeof(mhz), hz);
         if (ls_dui_desk()) snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);   /* the keys are under Help */
+        else if (!ls_tui_keys_shown()) snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);
         else LS_SNPRINTF(t_ls_waterfall_mark_s_mhz_s, buf, sizeof(buf), "MARK %s MHz  %s  SPACE tune", mhz, lvl);
         tui_put_str(sf, r, r.x, r.y, buf, hot);
         text_end += (int)strlen(buf);
@@ -1199,10 +1201,29 @@ LS_COLD bool ls_wf_key(ls_tk_t key, char ch)
     }
 }
 
+/* A square face: the keys used while watching, a thumb high. Every key is on
+   the bottom sheet. */
+static const uint8_t THUMB_ACT[4] = { 11, 7, 3, 10 };   /* ZOOM HOLD COLOR TUNE */
+static tui_rect s_thumb[4];
+static void thumb_draw(tui_surface *sf, tui_rect k, const char *cap, uint8_t hue, bool on)
+{
+    ls_fill_dither(sf, k, on ? LS_DITHER_HEAVY : LS_DITHER_LIGHT, hue);
+    tui_hline(sf, k, k.x, k.y, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
+    tui_hline(sf, k, k.x, k.y + 2, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
+    char t[20];
+    snprintf(t, sizeof(t), " %s ", cap);
+    tui_put_str(sf, k, k.x + (k.w - (int)strlen(t)) / 2, k.y + 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+}
+
 bool ls_wf_touch(int col, int row)
 {
-    if (s_bar_rect.h > 0 &&
-        row >= s_bar_rect.y && row < s_bar_rect.y + s_bar_rect.h) {
+    for (int i = 0; i < 4; i++)
+        if (s_thumb[i].h > 0 && tui_rect_contains(s_thumb[i], col, row)) {
+            if (THUMB_ACT[i] != 10 || (s_tuner && ls_wf_marker_hz())) act(THUMB_ACT[i]);
+            return true;
+        }
+    if (row >= LS_DECK_ROW || (s_bar_rect.h > 0 &&
+        row >= s_bar_rect.y && row < s_bar_rect.y + s_bar_rect.h)) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (i >= 0) { act(i); s_focus = i; return true; }
         return true;
@@ -1554,7 +1575,9 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     tui_rect body = area;
     /* Landscape can put the buttons away. */
 
-    if (chrome && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused) {
+    const bool square = chrome && ls_tui_is_square() && area.h >= 12;
+    memset(s_thumb, 0, sizeof(s_thumb));
+    if (chrome && !square && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused) {
         chrome = false;
         s_bar_rect = tui_rect_make(0, -1, 0, 0);
         tui_put_str(sf, area, area.x + 2, area.y + area.h - 1,
@@ -1572,6 +1595,7 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         if (group) bar_h = 4;
         if (bar_h > area.h / 3 && !group) bar_h = area.h / 3;
         if (bar_h < 1) bar_h = 1;
+        if (square) bar_h = 3;
 
         s_bar_rect = tui_rect_make(area.x, area.y + area.h - bar_h,
                                    area.w, bar_h);
@@ -1588,7 +1612,20 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         ls_btn_t b[LS_WF_BTNS];
         char v[LS_WF_BTNS][12];
         build_buttons(b, v);
-        if(wide) ls_btn_bar_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
+        if (square) {
+            static const uint8_t hue[4] = { TUI_CYAN, TUI_RED, TUI_MAGENTA, TUI_YELLOW };
+            for (int i = 0; i < 4; i++) {
+                const ls_btn_t *k = &b[THUMB_ACT[i]];
+                char cap[16];
+                snprintf(cap, sizeof(cap), i ? "%s" : "%s %s", k->label, v[THUMB_ACT[i]]);
+                const int x0 = s_bar_rect.x + s_bar_rect.w * i / 4, x1 = s_bar_rect.x + s_bar_rect.w * (i + 1) / 4;
+                s_thumb[i] = tui_rect_make(x0, s_bar_rect.y, x1 - x0 - (i < 3), 3);
+                thumb_draw(sf, s_thumb[i], cap, k->dim ? TUI_BLUE : hue[i], k->on);
+            }
+            s_bar_rect.h = 0;
+            ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
+        }
+        else if(wide) ls_btn_bar_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
         else ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
 
         draw_scale(sf, tui_rect_make(area.x + 1, chrome_y - 2,

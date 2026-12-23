@@ -28,6 +28,19 @@
 #ifdef LS_BOARD_XL_GPS_WAKE
 #include "settings.h"
 #endif
+#if defined(LS_BOARD_PIO_ADDRS)
+#include "ls_pio.h"
+#include "esp_ldo_regulator.h"
+#endif
+#if defined(LS_BOARD_PMIC_M5PM1_ADDR)
+#include "ls_i2c.h"
+#endif
+/* A touch chip that drives INT itself: the pin stays an input. */
+#if defined(LS_BOARD_TOUCH_INT_GPIO) && !defined(LS_BOARD_TOUCH_INT_INPUT)
+#define TOUCH_INT_STRAP 1
+#else
+#define TOUCH_INT_STRAP 0
+#endif
 
 static const char *TAG = "board_hw";
 
@@ -298,6 +311,8 @@ void ls_board_hw_antenna_follow(uint32_t hz)
 #endif
 }
 
+uint32_t ls_board_hw_antenna_hz(void) { return s_ant_hz; }
+
 /* After the types or AUTO change: the port for where the radio is now, through
    the locked path, so a transmit in flight keeps its route. */
 void ls_board_hw_antenna_refollow(void)
@@ -305,10 +320,50 @@ void ls_board_hw_antenna_refollow(void)
     const int p = s_ant_hz ? ls_board_hw_antenna_pick(s_ant_hz) : -1;
     if (p >= 0 && (p != 0) != ls_board_hw_antenna_is_external()) (void)antenna_select(p != 0);
 }
+#if TOUCH_INT_STRAP
+/* GT911 address strap: INT high while reset rises selects 0x14. */
+static void touch_int_drive_high(void)
+{
+    const gpio_config_t out = {
+        .pin_bit_mask = 1ULL << LS_BOARD_TOUCH_INT_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&out);
+    gpio_set_level((gpio_num_t)LS_BOARD_TOUCH_INT_GPIO, 1);
+}
+
+static void touch_int_release(void)
+{
+    const gpio_config_t in = {
+        .pin_bit_mask = 1ULL << LS_BOARD_TOUCH_INT_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&in);
+}
+#endif
 
 esp_err_t ls_board_hw_touch_reset(void)
 {
-#if LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_TOUCH_RST)
+#if defined(LS_BOARD_TOUCH_CST3530)
+    /* Open drain, as M5's own firmware drives it: the line has a pull-up. */
+    if (!ls_pio_ready()) return ESP_ERR_INVALID_STATE;
+    esp_err_t e = ls_pio_open_drain(LS_BOARD_PIO_TOUCH_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (e == ESP_OK) e = ls_pio_open_drain(LS_BOARD_PIO_TOUCH_RST, true);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    return e;
+#elif defined(LS_BOARD_PIO_TOUCH_RST)
+    if (!ls_pio_ready()) return ESP_ERR_INVALID_STATE;
+    touch_int_drive_high();
+    esp_err_t e = ls_pio_drive(LS_BOARD_PIO_TOUCH_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (e == ESP_OK) e = ls_pio_drive(LS_BOARD_PIO_TOUCH_RST, true);
+    vTaskDelay(pdMS_TO_TICKS(60));                  /* INT held past the GT911's 5 ms */
+    touch_int_release();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    return e;
+#elif LS_HAS_IO_EXPANDER && defined(LS_BOARD_XL_TOUCH_RST)
     /* Match vendor InitGt9895 at a47cf73e: INT is an input,
        reset stays low for 30 ms, then allow 100 ms before I2C access.
        Do not guess a GT911 address-strapping sequence for the GT9895. */
@@ -323,9 +378,129 @@ esp_err_t ls_board_hw_touch_reset(void)
 #endif
 }
 
+#if defined(LS_BOARD_PMIC_M5PM1_ADDR)
+/* M5PM1: I2C sleep (0x09) and watchdog (0x0A) off, 5 V boost on (0x06 bit 3).
+   Values from M5GFX. The rails follow on the expander. */
+static esp_err_t pm1_init(void)
+{
+    i2c_master_dev_handle_t d;
+    esp_err_t e = ls_i2c_device(LS_I2C_PRIMARY, LS_BOARD_PMIC_M5PM1_ADDR, 100000, &d);
+    if (e != ESP_OK) return e;
+    static const uint8_t OFF[2][2] = { { 0x09, 0x00 }, { 0x0A, 0x00 } };
+    for (int i = 0; i < 2; i++) {
+        /* The first transfer may only wake it. */
+        for (int t = 0; t < 4; t++) {
+            e = i2c_master_transmit(d, OFF[i], 2, 50);
+            if (e == ESP_OK) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        if (e != ESP_OK) break;
+    }
+    if (e == ESP_OK) {
+        const uint8_t reg = 0x06;
+        uint8_t v = 0;
+        e = i2c_master_transmit_receive(d, &reg, 1, &v, 1, 50);
+        const uint8_t on[2] = { reg, (uint8_t)(v | 0x08) };
+        if (e == ESP_OK && !(v & 0x08)) e = i2c_master_transmit(d, on, 2, 50);
+    }
+    i2c_master_bus_rm_device(d);
+    return e;
+}
+
+/* CoreP4X power-up through its one M5IOE1. The amplifier stays off:
+   ls_audio_hw.c switches it once the codec is quiet. */
+static esp_err_t m5ioe1_rails(void)
+{
+    esp_err_t e = ls_pio_init();
+    if (e != ESP_OK) return e;
+    esp_err_t first = ESP_OK;
+#define STEP(call) do { e = (call); if (e != ESP_OK && first == ESP_OK) first = e; } while (0)
+    STEP(ls_pio_drive(LS_BOARD_PIO_SPK_EN, false));
+    /* The expander keeps its state through a chip reset: put out a backlight
+       the last firmware left on before the panel loses its picture. */
+    STEP(ls_pio_pwm(LS_BOARD_PIO_LCD_BL, 1000, 0));
+    STEP(ls_pio_drive(LS_BOARD_PIO_RAIL_3V3, true));
+    STEP(ls_pio_drive(LS_BOARD_PIO_CODEC_PWR, true));
+    STEP(ls_pio_drive(LS_BOARD_PIO_GROVE_5V, true));
+    STEP(ls_pio_drive(LS_BOARD_PIO_LCD_PWR, true));
+    /* A receiver left in the USB-A port starts from cold. */
+    STEP(ls_pio_drive(LS_BOARD_PIO_USB_VBUS, false));
+    STEP(ls_pio_open_drain(LS_BOARD_PIO_LCD_RST, false));
+    vTaskDelay(pdMS_TO_TICKS(100));
+    STEP(ls_pio_open_drain(LS_BOARD_PIO_LCD_RST, true));
+    STEP(ls_board_hw_touch_reset());                     /* 110 ms, inside both waits */
+    vTaskDelay(pdMS_TO_TICKS(20));
+    STEP(ls_pio_drive(LS_BOARD_PIO_USB_VBUS, true));
+#undef STEP
+    return first;
+}
+#endif
+
+#if defined(LS_BOARD_C6_OPTIONAL)
+static bool s_c6_fitted;
+bool ls_board_hw_c6_fitted(void) { return s_c6_fitted; }
+/* SDIO needs pull-ups on CMD and D0, so a fitted module holds them up against
+   the chip's weak pull-downs; an empty socket does not. ESP-Hosted has set
+   the pins up for SDMMC before app_main: only their pulls change here, and
+   they go back. */
+static void c6_look(void)
+{
+    static const int8_t PINS[] = LS_BOARD_C6_PROBE_GPIOS;
+    bool all = true;
+    for (unsigned i = 0; i < sizeof(PINS); i++) {
+        const gpio_num_t pin = (gpio_num_t)PINS[i];
+        gpio_io_config_t was = { 0 };
+        gpio_get_io_config(pin, &was);
+        gpio_set_pull_mode(pin, GPIO_PULLDOWN_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        all = all && gpio_get_level(pin);
+        gpio_set_pull_mode(pin, was.pu ? GPIO_PULLUP_ONLY : was.pd ? GPIO_PULLDOWN_ONLY : GPIO_FLOATING);
+    }
+    s_c6_fitted = all;
+    ESP_LOGI(TAG, "Wi-Fi add-on: %s", all ? "fitted" : "not fitted");
+}
+#else
+bool ls_board_hw_c6_fitted(void) { return true; }
+#endif
+
 esp_err_t ls_board_hw_early_init(void)
 {
-#if !LS_HAS_IO_EXPANDER
+#if defined(LS_BOARD_PIO_ADDRS)
+    /* LDO4 feeds SD and GPIO39-48: on from boot. */
+#ifdef LS_BOARD_SDCARD_LDO_CHAN
+    static esp_ldo_channel_handle_t bank;
+    if (!bank) {
+        const esp_ldo_channel_config_t ldo = { .chan_id = LS_BOARD_SDCARD_LDO_CHAN, .voltage_mv = 3300 };
+        const esp_err_t le = esp_ldo_acquire_channel(&ldo, &bank);
+        if (le != ESP_OK) ESP_LOGW(TAG, "GPIO39-48 rail (LDO %d): %s", LS_BOARD_SDCARD_LDO_CHAN, esp_err_to_name(le));
+    }
+#endif
+#if TOUCH_INT_STRAP
+    touch_int_drive_high();                         /* across the touch reset in the sequence */
+#endif
+    /* Expander init: LCD and touch reset, amp, C6, USB-A 5 V, charging. */
+#if defined(LS_BOARD_PMIC_M5PM1_ADDR)
+    const esp_err_t pm = pm1_init();
+    if (pm != ESP_OK) ESP_LOGE(TAG, "power manager 0x%02X: %s", LS_BOARD_PMIC_M5PM1_ADDR, esp_err_to_name(pm));
+    esp_err_t err = m5ioe1_rails();
+#if defined(LS_BOARD_C6_OPTIONAL)
+    c6_look();                                      /* its 3.3 V is one of those rails */
+#endif
+#else
+    esp_err_t err = ls_pio_init();
+#endif
+#if TOUCH_INT_STRAP
+    touch_int_release();
+#endif
+    if (err != ESP_OK) {
+        /* Not fatal: the console still runs; 'pio' retries and says which chip. */
+        ESP_LOGE(TAG, "I/O expanders: %s - no panel, touch, amp or C6 power until 'pio' answers",
+                 esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "expanders up: LCD reset released, touch, amp, C6 power, USB-A 5 V, charging");
+    return ESP_OK;
+#elif !LS_HAS_IO_EXPANDER
     return ESP_OK;
 #else
     esp_err_t err = ls_xl9535_init((ls_i2c_bus_id_t)LS_BOARD_IO_EXPANDER_BUS,

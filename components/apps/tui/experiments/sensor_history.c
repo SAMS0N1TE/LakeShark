@@ -8,6 +8,7 @@ void sh_init(sh_store_t *s)
     memset(s, 0, sizeof(*s));
     s->show_strangers = true;
     s->days = 7;
+    s->fahrenheit = true;
 }
 
 static bool eq(float a, float b) { return a == b || (isnan(a) && isnan(b)); }

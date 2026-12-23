@@ -1,0 +1,4 @@
+ROUTINE Pressure falling
+WHEN pressure falls 2mb in 3h
+DO alert "Air pressure is falling, weather may turn"
+COOLDOWN 3h

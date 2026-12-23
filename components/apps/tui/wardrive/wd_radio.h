@@ -1,6 +1,7 @@
 /* WARDRIVE's extra radios: the LoRa chip (SX1262 or LR2021) and a USB SDR
    (RTL-SDR or HackRF), run as jobs beside the C6's Wi-Fi/BLE scan: TPMS and
-   other sub-GHz devices (WD_RF), aircraft (WD_AIR), LoRa nodes (WD_LORA).
+   other sub-GHz devices (WD_RF), aircraft (WD_AIR), LoRa nodes (WD_LORA),
+   LTE cell towers (WD_CELL).
    A scheduler decides which job each radio runs, from the region, what the
    radios are, what is being found and what the user pinned.
 
@@ -31,8 +32,10 @@ int  wd_radio_poll(wd_obs_t *out, int cap, uint32_t now);
 
 /* TPMS: tyre sensors (315 MHz in the Americas north of Panama, 433.92
    elsewhere). ISM: weather stations, remotes, meters. AIR: ADS-B 1090.
-   MESH: Meshtastic, MeshCore and LoRaWAN nodes. */
-enum { WD_JOB_TPMS, WD_JOB_ISM, WD_JOB_AIR, WD_JOB_MESH, WD_JOBS };
+   MESH: Meshtastic, MeshCore and LoRaWAN nodes. CELL: LTE towers' broadcast,
+   band by band; the port knows the bands. New jobs go at the end: the lists of
+   LISTEN ON are saved by number. */
+enum { WD_JOB_TPMS, WD_JOB_ISM, WD_JOB_AIR, WD_JOB_MESH, WD_JOB_CELL, WD_JOBS };
 /* The radios jobs run on. */
 enum { WD_RJ_LORA, WD_RJ_SDR, WD_RJ_N };
 /* NA: 315 TPMS, 915 ISM/LoRa. EU: 433.92 TPMS, 868 ISM/LoRa. AU: 433.92
@@ -44,7 +47,7 @@ enum { WD_RS_ABSENT, WD_RS_OFF, WD_RS_WAIT, WD_RS_RUN, WD_RS_YIELD };
 /* LoRa flavours (wd_obs_t.sub for WD_LORA). */
 enum { WD_MESH_MESHTASTIC = 1, WD_MESH_MESHCORE, WD_MESH_LORAWAN };
 
-const char *wd_radio_job_name(int job);     /* "TPMS", "ISM", "ADS-B", "MESH" */
+const char *wd_radio_job_name(int job);     /* "TPMS", "ISM", "ADS-B", "MESH", "CELL" */
 const char *wd_radio_job_what(int job);     /* "tyre sensors", ... */
 const char *wd_radio_region_name(int region);
 /* Where a job listens in a region, kHz: the first of its frequencies, and
@@ -96,7 +99,7 @@ void wd_rport_stop(void);
 #define WD_LAST         6       /* the newest finds kept a radio */
 
 typedef struct {
-    bool can;
+    bool can, could;        /* now; with this hardware at all */
     uint16_t hits, runs;    /* finds this session; dwells started */
     uint8_t dry;            /* dwells in a row that found nothing */
     float rate;             /* finds a minute while it runs, smoothed */
@@ -171,6 +174,18 @@ typedef struct {
     int alt_ft;                     /* INT32_MIN unknown */
 } wd_air_t;
 void wd_radio_obs_air(wd_obs_t *o, const wd_air_t *a, int radio);
+/* An LTE cell. again: which one of the masts sharing this channel and PCI.
+   mcc 0: its broadcast was not read, or was not read near enough to say it is
+   the same mast. */
+typedef struct {
+    uint32_t hz, earfcn, cell_id;
+    uint32_t own_earfcn;            /* in the band its broadcast named, 0 not read */
+    uint16_t pci, tac, mcc, mnc;
+    uint8_t mnc_digits, again;
+    char op[16];                    /* the operator's name, "" not known */
+    float dbm;
+} wd_cell_t;
+void wd_radio_obs_cell(wd_obs_t *o, const wd_cell_t *c, int radio);
 /* A LoRa packet heard with a flavour's settings: header and, for a MeshCore
    advert, the node's name and place. False when it is not one. */
 bool wd_radio_obs_lora(wd_obs_t *o, const uint8_t *p, int n, int flavour, float rssi_dbm,

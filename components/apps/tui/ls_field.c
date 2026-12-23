@@ -989,7 +989,20 @@ void ls_field_step(void)
         s_next_sample = now + (s_live.direct && s_live.mode==LS_LAB_SPECTRUM?20000:100000);
         if (s_live.direct && !s_live.transmitting) {
             if (s_live.mode == LS_LAB_SPECTRUM) {
-                bool done=false;int bins=ls_lora_scan_pass(s_scan_work,LS_FIELD_BINS,&done);
+                /* On a wide LR2021 2.4 GHz survey each calibration segment
+                   costs a separate wakeup. Pair two short segments, never
+                   crossing a row boundary or retrying a failed pass. The
+                   driver releases the bus between passes. */
+                const int64_t pass_start = esp_timer_get_time();
+                bool done = false;
+                int bins = ls_lora_scan_pass(s_scan_work, LS_FIELD_BINS, &done);
+                if (bins == LS_FIELD_BINS && !done &&
+                    s_span_lo >= 2400000000u && s_span_hi <= 2484000000u &&
+                    s_span_hi > s_span_lo && s_span_hi - s_span_lo >= 20000000u &&
+                    (ls_lora_caps() & LS_LORA_CAP_FLRC) &&
+                    esp_timer_get_time() - pass_start < 20000) {
+                    bins = ls_lora_scan_pass(s_scan_work, LS_FIELD_BINS, &done);
+                }
                 if(bins!=LS_FIELD_BINS) {s_live.spectrum_errors++;s_live.spectrum_us=0;}
                 else if(done) {memcpy(s_live.spectrum,s_scan_work,sizeof(s_scan_work));s_live.spectrum_us=esp_timer_get_time();s_live.spectrum_sweeps++;}
             } else {

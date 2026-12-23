@@ -51,3 +51,23 @@ LS_CASE(loramon_is_marked_lr2021_only)
 {
     LS_CHECK(exp_loramon.lr2021_only);
 }
+
+LS_CASE(an_advert_s_name_is_read_and_bounded)
+{
+    uint8_t p[130] = {0x11, 1, 0xaa}; char name[20];
+    p[3 + 100] = 0x80 | 0x10;                       /* named, with a place before the name */
+    memcpy(&p[3 + 101 + 8], "Hill\x01top", 9);
+    lorafam_meshcore_name(p, sizeof(p), name, sizeof(name)); LS_EQ_STR(name, "Hill?top");
+    lorafam_meshcore_name(p, sizeof(p), name, 5); LS_EQ_STR(name, "Hill");
+    for (size_t n = 0; n < sizeof(p); n++) lorafam_meshcore_name(p, n, name, sizeof(name));
+    p[103] = 0x10; lorafam_meshcore_name(p, sizeof(p), name, sizeof(name)); LS_EQ_STR(name, "");
+    p[0] = 0x09; lorafam_meshcore_name(p, sizeof(p), name, sizeof(name)); LS_EQ_STR(name, "");
+}
+LS_CASE(air_time_is_semtech_s)
+{
+    LS_EQ_UINT(lorafam_lora_ms(7, 125000, 1, 10, 8), 41);
+    LS_EQ_UINT(lorafam_lora_ms(12, 125000, 1, 10, 8), 991);
+    LS_EQ_UINT(lorafam_lora_ms(4, 125000, 1, 10, 8), 0); LS_EQ_UINT(lorafam_lora_ms(7, 0, 1, 10, 8), 0);
+    LS_CHECK(lorafam_zwave_ms(1, 14) > lorafam_zwave_ms(2, 14)); LS_EQ_UINT(lorafam_zwave_ms(4, 14), 0);
+    LS_CHECK(lorafam_wisun_ms(0, true, 100) > lorafam_wisun_ms(0, false, 100)); LS_EQ_UINT(lorafam_wisun_ms(3, false, 100), 0);
+}

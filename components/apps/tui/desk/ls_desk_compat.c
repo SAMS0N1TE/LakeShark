@@ -408,6 +408,16 @@ void dk_compat_draw_live(tui_surface *sf, dk_win_t *w, tui_rect client, tui_rect
         dk_compat_draw_snapshot(sf, w, client, clip);
         return;
     }
+    /* The live surface's front is the frame this window showed last, as on
+       the glass: an app that repeats what is on screen while its picture is
+       busy (MAP's CartoCore cells while the worker publishes) reads it. Left
+       blank it was a black map body for a frame, every few pan steps. A
+       window coming back to the front starts from its own last frame. */
+    if (s_live_id != w->id) {
+        const size_t n = (size_t)s_live_w * s_live_h * sizeof(tui_cell);
+        if (w->snap && w->sw == s_live_w && w->sh == s_live_h) memcpy(s_live_front, w->snap, n);
+        else memset(s_live_front, 0, n);
+    }
     ls_tui_screen_set_full(true);
     ls_tui_set_origin(&s_live, client.x, client.y);
     ink_build();
@@ -433,6 +443,7 @@ void dk_compat_draw_live(tui_surface *sf, dk_win_t *w, tui_rect client, tui_rect
     s_live_id = w->id;
     pending_tap(w);
     blit(sf, s_live.back, s_live_w, s_live_h, client, clip, false, &s_live_keep);
+    memcpy(s_live_front, s_live_back, (size_t)s_live_w * s_live_h * sizeof(tui_cell));   /* now on show */
     ls_tui_follow_copy(&s_live, client, clip);   /* glass over the map stays glass in the scheme's colours */
 }
 

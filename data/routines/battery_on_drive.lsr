@@ -1,0 +1,6 @@
+ROUTINE Battery on a drive
+WHEN gps speed > 20mph
+IF battery below 30%
+IF not charging
+DO alert "Battery is under 30%, plug it in"
+COOLDOWN 30m

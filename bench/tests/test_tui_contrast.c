@@ -215,3 +215,17 @@ LS_CASE(daylight_bright_is_the_stronger_ink)
         LS_CHECK_MSG(luminance(d->palette[c + 8]) < luminance(d->palette[c]),
                      "Daylight colour %d is lighter bright than normal", c);
 }
+
+LS_CASE(daylight_words_on_a_coloured_face_are_light)
+{
+    /* A key, a warning, a badge: bright white on a colour. In Daylight that
+       ink is black and the colours are dark, so those words take the paper. */
+    const uint16_t *p = ls_theme_daylight.palette;
+    for (int bg = 0; bg < 16; bg++)
+        for (int fg = 0; fg < 16; fg++) {
+            const uint8_t at = TUI_ATTR(fg, bg);
+            const bool face = (fg & 7) == 7 && (bg & 7) != 0 && (bg & 7) != 7;
+            LS_CHECK_MSG(ls_theme_on_colour(at) == face, "ink %d on %d", fg, bg);
+            if (face) LS_CHECK_MSG(contrast(p[IDX_BLACK], p[bg]) >= 3.0, "colour %d: %.1f:1", bg, contrast(p[IDX_BLACK], p[bg]));
+        }
+}

@@ -168,7 +168,7 @@ static tui_rect dmr_page(tui_surface *sf, tui_rect area)
     dmr_app_set_filter(&s_dmr_filter);
     const unsigned on_air = dmr_app_slot();
     snprintf(line, sizeof(line), "AMBE+2 voice %s%s",
-             dmr_app_voice() ? "ON" : "OFF / press V",
+             dmr_app_voice() ? "ON" : LS_KEYS("OFF / press V", "OFF"),
              on_air == 1 ? "  SLOT 1" : on_air == 2 ? "  SLOT 2" : "");
     ls_safe_line(sf, body, body.y + 1, line, LS_ATTR_DIM);
     unsigned selected = dmr_listen_select(&s_dmr_filter, &s_dmr_snapshot, now);

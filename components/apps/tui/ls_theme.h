@@ -29,6 +29,13 @@ extern const ls_tui_theme_t ls_theme_night;
    the lookup by name and the cycle never see it: it is reached through
    ls_tui_set_daylight and nothing else. */
 extern const ls_tui_theme_t ls_theme_daylight;
+/* White or bright white words on one of the six colours: what a key, a warning
+   or a badge is drawn with. In Daylight those inks are grey and black. */
+static inline bool ls_theme_on_colour(uint8_t attr)
+{
+    const uint8_t fg = attr & 7, bg = attr >> 4 & 7;
+    return fg == 7 && bg != 0 && bg != 7;
+}
 
 /* Themes in registration order, for a settings list. */
 int                    ls_tui_theme_count(void);

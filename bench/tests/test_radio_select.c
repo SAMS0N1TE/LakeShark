@@ -137,6 +137,23 @@ LS_CASE(p25_on_the_lora_chip_is_the_lr2021s)
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_LORA);
 }
 
+LS_CASE(cells_run_on_the_rtl_or_the_lr2021)
+{
+    /* No dongle and an LR2021: CELL is on it without being told. */
+    fresh(false, false, 2);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_LORA) == NULL);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_LORA);
+    /* Both: the dongle first, and the choice holds. */
+    fresh(true, false, 2);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_SDR_RTL);
+    ls_rsel_set(LS_RSEL_CELL, LS_RSEL_LORA);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_LORA);
+    /* An SX1262 gives packets, not samples. */
+    fresh(false, true, 1);
+    LS_EQ_STR(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_LORA), "Cells need the LR2021 or an RTL-SDR");
+    LS_CHECK(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_SDR_HACKRF) != NULL);
+}
+
 LS_CASE(retired_fsk_split_is_unavailable_even_with_both_radios)
 {
     fresh(true, false, 2);

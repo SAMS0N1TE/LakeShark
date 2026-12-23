@@ -56,6 +56,10 @@ bool lr_wf_wide_chip_on(void);
 /* A run of the shared session now would be wide: WIDE I/Q, or chip wide
    that the radio has not refused. What P25 follows. */
 bool lr_wf_shared_wide(void);
+/* A run at hz now would be chip wide: ON-CHIP on, not refused this boot,
+   and a chip LO that fits hz. P25 goes wide only on this (12-09: the raw
+   576k route holds core 0 and its watchdog dumps stall the panel). */
+bool lr_wf_chip_wide_for(uint32_t hz);
 /* An owner that wants wide whatever the setting (`p25 lrwide on`) pins it
    for its session and clears the pin when it stops; the setting and its
    counters are untouched. Set it before start, or the next run switches. */

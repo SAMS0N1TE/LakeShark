@@ -380,7 +380,7 @@ static void picker_globe(tui_surface *sf,tui_rect art,const ls_world_row *region
     const int state=ls_globe_load(NULL);
     if(!ls_globe_has_shapes()) {
         const char *message=state==LS_GLOBE_LOADING?"Loading outlines...":
-            state==LS_GLOBE_FAILED?"Outlines could not load.":"No outlines on card. Use the list.";
+            state==LS_GLOBE_FAILED?"Outlines could not load.":ls_fit(art.w-3,"No outlines on card. Use the list.","No map");
         line(sf,art,art.y+art.h/2,message,LS_ATTR_DIM);
         return;
     }
@@ -498,7 +498,8 @@ static void picker_grid_draw(tui_surface *sf,tui_rect area,const ls_region_grid 
     static const uint8_t hue[]={0,LS_DIM_FG,TUI_CYAN|TUI_BRIGHT,TUI_MAGENTA|TUI_BRIGHT,TUI_YELLOW|TUI_BRIGHT};
     static const char glyph[]=" .#+!";
     static const char *const label[]={"NOT YET","ON CARD","PARTIAL","OUTDATED"};
-    ls_panel_box(sf,area,"REGION CELLS / Z8",TUI_CYAN);
+    static const char *const brief[]={"NONE","HAVE","PART","OLD"};
+    ls_panel_box(sf,area,ls_fit(area.w-6,"REGION CELLS / Z8","CELLS / Z8"),TUI_CYAN);
     tui_rect field=tui_rect_make(area.x+1,area.y+1,area.w-2,area.h-4);
     ls_fill_dither(sf,field,LS_DITHER_LIGHT,LS_FAINT_FG);
     if(grid && field.w>0 && field.h>0) {
@@ -529,10 +530,10 @@ static void picker_grid_draw(tui_surface *sf,tui_rect area,const ls_region_grid 
             char text[44];snprintf(text,sizeof(text),"%d x %d cell groups",scale*grid->scale,scale*grid->scale);
             tui_put_str(sf,area,area.x+2,area.y+area.h-4,text,LS_ATTR_DIM);
         }
-    } else line(sf,field,field.y+field.h/2,"Cell layout loading",LS_ATTR_DIM);
+    } else line(sf,field,field.y+field.h/2,ls_fit(field.w-3,"Cell layout loading","Loading"),LS_ATTR_DIM);
     for(int i=0;i<4;i++) {
-        char text[16];snprintf(text,sizeof(text),"%c %s",glyph[i+1],label[i]);
-        tui_put_str(sf,area,area.x+2+(i&1)*(area.w/2),area.y+area.h-3+i/2,text,TUI_ATTR(hue[i+1],TUI_BLACK));
+        char text[16];snprintf(text,sizeof(text),"%c %s",glyph[i+1],area.w<24?brief[i]:label[i]);
+        tui_put_str(sf,area,area.x+(area.w<24?1:2)+(i&1)*(area.w/2-(area.w<24)),area.y+area.h-3+i/2,text,TUI_ATTR(hue[i+1],TUI_BLACK));
     }
 }
 static void picker_size(tui_surface *sf,tui_rect clip,int y,const char *label,uint64_t bytes,bool known,uint8_t hue) {
@@ -604,16 +605,16 @@ static void picker_download(tui_surface *sf,tui_rect body,bool wide,const ls_wor
         tui_rect_make(cells.x,cells.y+cells.h+1,body.w,13);
     const int y=stats.y;
     ls_radio_chip(sf,stats,stats.x,y,"DOWNLOAD SIZE",true,TUI_CYAN);
-    snprintf(title,sizeof(title),"FREE MAPS   z0-%d",us_free_z);
+    snprintf(title,sizeof(title),stats.w<28?"FREE z0-%d":"FREE MAPS   z0-%d",us_free_z);
     picker_size(sf,stats,y+1,title,r->base,true,TUI_GREEN|TUI_BRIGHT);
-    snprintf(title,sizeof(title),"PLUS DETAIL  z%d+",us_free_z+1);
+    snprintf(title,sizeof(title),stats.w<28?"PLUS z%d+":"PLUS DETAIL  z%d+",us_free_z+1);
     picker_size(sf,stats,y+2,title,r->detail,true,TUI_MAGENTA|TUI_BRIGHT);
-    picker_size(sf,stats,y+3,"TOTAL SELECTED",r->base+(detail?r->detail:0),true,TUI_WHITE|TUI_BRIGHT);
+    picker_size(sf,stats,y+3,stats.w<28?"TOTAL":"TOTAL SELECTED",r->base+(detail?r->detail:0),true,TUI_WHITE|TUI_BRIGHT);
     uint64_t need=grid?grid->base_needed+grid->overview_needed+(detail?grid->detail_needed:0):0;
     bool free_known=grid && grid->space_known && grid->sizes_known;
     if(free_known && need>grid->free)
-        line(sf,stats,y+4,"CARD FREE AFTER   NOT ENOUGH SPACE",TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
-    else picker_size(sf,stats,y+4,"CARD FREE AFTER",free_known?grid->free-need:0,free_known,TUI_CYAN|TUI_BRIGHT);
+        line(sf,stats,y+4,ls_fit(stats.w-3,"CARD FREE AFTER   NOT ENOUGH SPACE","CARD TOO FULL"),TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
+    else picker_size(sf,stats,y+4,stats.w<28?"LEFT":"CARD FREE AFTER",free_known?grid->free-need:0,free_known,TUI_CYAN|TUI_BRIGHT);
     if(queued && !current) {
         line(sf,stats,y+6,"Waiting behind the download in progress.",INK);
     } else if(queued) {
@@ -633,13 +634,13 @@ static void picker_download(tui_surface *sf,tui_rect body,bool wide,const ls_wor
         } else line(sf,stats,y+6,"Checking queued cells",LS_ATTR_DIM);
         line(sf,stats,y+9,picker_cells.message,LS_ATTR_DIM);
     } else {
-        snprintf(title,sizeof(title),"%lu / %lu cells on card",(unsigned long)r->have,(unsigned long)r->cells);
+        snprintf(title,sizeof(title),stats.w<28?"%lu/%lu cells":"%lu / %lu cells on card",(unsigned long)r->have,(unsigned long)r->cells);
         line(sf,stats,y+6,title,INK);
         if(r->outdated) {
             snprintf(title,sizeof(title),"%lu cells need an update",(unsigned long)r->outdated);
             line(sf,stats,y+7,title,TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
         }
-        if(r->partial)line(sf,stats,y+8,"Includes cells along the border.",LS_ATTR_DIM);
+        if(r->partial)line(sf,stats,y+8,ls_fit(stats.w-3,"Includes cells along the border.","With border"),LS_ATTR_DIM);
         if(picker_notice[0]) {
             const char *notice=!picker_remove && picker_cells.action_done!=picker_action_seen && picker_cells.message[0]?
                 picker_cells.message:picker_notice;

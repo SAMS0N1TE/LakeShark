@@ -44,7 +44,8 @@ int  ls_tz_choice(void);
 void ls_tz_set_choice(int i);
 bool ls_tz_24h(void);
 /* Miles, feet and mph rather than km, m and km/h: WARDRIVE's UNITS, or until it
-   is chosen, whether the board is in the US or the UK. RAM only. */
+   is chosen, whether the board is in the US or the UK, or has no place yet.
+   RAM only. */
 bool ls_units_imperial(void);
 void ls_tz_set_24h(bool on);
 

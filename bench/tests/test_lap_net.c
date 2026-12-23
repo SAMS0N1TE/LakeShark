@@ -38,6 +38,14 @@ static struct {
     lap_net_status_t status;
 } app;
 bool ls_lap_api_inside(void) { return inside; }
+/* The question before an app's first server: this test says yes at once. */
+int ls_lap_dialog_serve(int port) { (void)port; return 1; }
+int lap_dialog_poll(int handle, char *text, size_t cap, int *value) {
+    (void)handle; (void)text; (void)cap;
+    if (value) *value = 1;
+    return 1;
+}
+void lap_dialog_cancel(int handle) { (void)handle; }
 bool ls_lap_api_readable(const void *p, size_t n) {
     uintptr_t a = (uintptr_t)p, b = (uintptr_t)&app;
     return p && a >= b && a - b <= sizeof(app) && n <= sizeof(app) - (a - b);

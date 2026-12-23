@@ -19,9 +19,9 @@ void p25_lr_wide_set_pref(p25_lr_wide_pref_t pref)
     atomic_store(&s_pref, pref <= P25_LR_WIDE_OFF ? (int)pref : (int)P25_LR_WIDE_OFF);
 }
 p25_lr_wide_pref_t p25_lr_wide_pref(void) { return (p25_lr_wide_pref_t)atomic_load(&s_pref); }
-bool p25_lr_wide_pick(p25_lr_wide_pref_t pref, bool shared_wide)
+bool p25_lr_wide_pick(p25_lr_wide_pref_t pref, bool chip_wide)
 {
-    return pref == P25_LR_WIDE_ON || (pref == P25_LR_WIDE_FOLLOW && shared_wide);
+    return pref != P25_LR_WIDE_OFF && chip_wide;
 }
 const char *p25_lr_wide_pref_name(p25_lr_wide_pref_t pref)
 {

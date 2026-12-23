@@ -230,6 +230,70 @@ static void test_pin_yield_absent(void)
     wd_radio_stop();
 }
 
+/* The page shows the frequency of the job that runs, not the last one's. */
+static void test_shown_frequency(void)
+{
+    radios(true);
+    P[WD_RJ_SDR].can = 1 << WD_JOB_ISM | 1 << WD_JOB_AIR;
+    place(13);
+    session();
+    uint32_t t = 1000;
+    bool air = false;
+    for (int i = 0; i < 20 * 60 * 4; i++) {
+        P[WD_RJ_SDR].freq_khz = job_run[WD_RJ_SDR] == WD_JOB_ISM ? 915000 : 0;
+        t = run(t, 250);
+        wd_radio_state_t v;
+        wd_radio_view(&v);
+        if (v.r[WD_RJ_SDR].job != WD_JOB_AIR) continue;
+        air = true;
+        CHECK(v.r[WD_RJ_SDR].freq_khz == 1090000);
+        if (fails) break;
+    }
+    CHECK(air);
+    wd_radio_stop();
+}
+
+/* CELL beside the SDR's other jobs: it gets turns and leaves turns, a tower
+   heard over and over is one find, and off screen it is the job that goes on. */
+static void test_cells_share(void)
+{
+    radios(true);
+    P[WD_RJ_SDR].can |= 1 << WD_JOB_CELL;
+    place(13);
+    session();
+    CHECK(wd_radio_has(WD_CELL));
+    uint32_t t = 1000, on[WD_JOBS] = { 0 };
+    for (int i = 0; i < 60 * 60; i++) {
+        t = run(t, 1000);
+        if (job_run[WD_RJ_SDR] >= 0) on[job_run[WD_RJ_SDR]]++;
+        if (job_run[WD_RJ_SDR] != WD_JOB_CELL || i % 5) continue;
+        wd_cell_t c = { .hz = 739000000u, .earfcn = 5110, .pci = (uint16_t)(i / 5 % 6), .dbm = -80 };    /* the same six */
+        wd_radio_obs_cell(&Q[WD_RJ_SDR][0], &c, WD_RADIO_SDR);
+        qn[WD_RJ_SDR] = 1;
+    }
+    printf("an hour's drive, SDR minutes: TPMS %u ISM %u ADS-B %u CELL %u\n", (unsigned)on[0] / 60, (unsigned)on[1] / 60,
+           (unsigned)on[2] / 60, (unsigned)on[4] / 60);
+    CHECK(on[WD_JOB_CELL] > 5 * 60 && on[WD_JOB_CELL] < 40 * 60);
+    CHECK(on[WD_JOB_AIR] > 5 * 60);
+    CHECK(on[WD_JOB_TPMS] + on[WD_JOB_ISM] > 5 * 60);
+    wd_radio_state_t v;
+    wd_radio_view(&v);
+    CHECK(v.r[WD_RJ_SDR].jobs[WD_JOB_CELL].hits >= 6 && v.r[WD_RJ_SDR].jobs[WD_JOB_CELL].hits <= 30);
+    CHECK(!v.r[WD_RJ_LORA].jobs[WD_JOB_CELL].could && v.r[WD_RJ_SDR].jobs[WD_JOB_CELL].could);
+    /* another screen is up and no receiver mode can be started: cells it is */
+    P[WD_RJ_SDR].can = 1 << WD_JOB_CELL;
+    run(t, 1000);
+    CHECK(job_run[WD_RJ_SDR] == WD_JOB_CELL);
+    wd_radio_stop();
+    /* the source off: the SDR never runs it */
+    radios(true);
+    P[WD_RJ_SDR].can |= 1 << WD_JOB_CELL;
+    const bool src[WD_KINDS] = { true, true, false, true, true, true, true };
+    wd_radio_start(src);
+    for (int i = 0; i < 1200; i++) { t = run(t, 1000); CHECK(job_run[WD_RJ_SDR] != WD_JOB_CELL); }
+    wd_radio_stop();
+}
+
 static void test_no_sdr_has(void)
 {
     radios(false);
@@ -341,6 +405,8 @@ int main(void)
     test_dry_backs_off();
     test_productive_stretch();
     test_pin_yield_absent();
+    test_shown_frequency();
+    test_cells_share();
     test_no_sdr_has();
     test_ism_mapping();
     test_air_mapping();

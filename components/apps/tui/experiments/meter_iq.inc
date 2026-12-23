@@ -62,7 +62,7 @@ unsigned meter_iq_decode(const uint8_t *iq, size_t pairs, unsigned rate, meter_i
             if(++s->length < s->target) continue;
             lr433_msg_t msg;
             s->target = 0;
-            if(!decode_ert_frame(s->protocol, s->data, s->length, &msg)) continue;
+            if(!lr433_decode_ert_frame(s->protocol, s->data, s->length, &msg)) continue;
             /* Different phases can yield the same physical packet a few
              * samples apart. Count later retransmissions independently. */
             if(decoded && k - last_at < rate / 1000 && msg.proto == last.proto &&

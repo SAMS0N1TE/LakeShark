@@ -42,6 +42,7 @@ static int s_carto_audit_bad,s_carto_low_masked;
 #include "../../ls_notify.h"
 #include "../../ls_picker.h"
 #include "../../ls_quick.h"
+#include "../../ls_slide.h"
 #include "../../ls_theme.h"
 #include "../../ls_tui.h"
 #include "../../ls_tui_touch.h"
@@ -164,6 +165,8 @@ static int s_mf_fill;       /* map cells the outlines stood in for */
 static char s_mf_sw;        /* the engine changed: why (a letter), else 0 */
 static bool s_mf_pan;       /* a finger moved the view */
 static int s_mf_lc;         /* place names the engine handed over this frame */
+static bool s_mf_held;      /* CartoCore repeated the frame on show (its worker was publishing) */
+static int s_mf_off;        /* the last frame's off: a repeated frame is that far off too */
 /* The card's engine holds the view's middle (engine_update, from the worker's
    list of catalogued cells and map files). */
 static bool s_card_covers;
@@ -2167,6 +2170,7 @@ static void select_mark(sel_kind_t kind, int index)
  * current context is materialised; no extra screen or persistent UI table. */
 static EXT_RAM_BSS_ATTR ls_quick_t s_context[16];
 static EXT_RAM_BSS_ATTR const char *s_context_args[16];
+static char s_sheet_keys[16];        /* the bottom sheet's keys, in its order */
 static int s_context_n;
 static void context_add(const char *label,const char *command,char shortcut)
 {
@@ -3792,7 +3796,7 @@ static int card_lines(char lines[][40], int max, char *title, size_t tcap)
         const int64_t now = esp_timer_get_time();
         const int age = ac->pos_valid ? (int)((now - ac->pos_ts_us) / 1000000) : -1;
         if (age >= 0) snprintf(lines[n++], 40, "POS  %ds ago%s", age, age > 20 ? " (held)" : "");
-        snprintf(lines[n++], 40, "%s", s_track ? "FOLLOWING  G stops" : "ENTER go  G follow");
+        snprintf(lines[n++], 40, "%s", s_track ? LS_KEYS("FOLLOWING  G stops", "FOLLOWING") : LS_KEYS("ENTER go  G follow", ""));
     } else if (s_sel == SEL_NODE) {
         const ls_mesh_peer_t *p = NULL;
         for (int i = 0; i < s_npeers; i++) if (!strcmp(s_map_peers[i].id, s_sel_node)) p = &s_map_peers[i];
@@ -3809,7 +3813,7 @@ static int card_lines(char lines[][40], int max, char *title, size_t tcap)
             snprintf(lines[n++], 40, "RNG  %s", rng);
         }
         snprintf(lines[n++],40,"%.5f,%.5f",p->lat_e6/1e6,p->lon_e6/1e6);
-        snprintf(lines[n++], 40, "%s",ls_mesh_tx_enabled() ? "ENTER centre  C DM" : "C DM: TRANSMIT disarmed");
+        snprintf(lines[n++], 40, "%s",ls_mesh_tx_enabled() ? LS_KEYS("ENTER centre  C DM", "") : LS_KEYS("C DM: TRANSMIT disarmed", "DM: TRANSMIT disarmed"));
     } else if (s_sel == SEL_MARK) {
         const ls_mark_t *m = ls_marks_at(s_sel_index);
         if (!m) return 0;
@@ -4228,7 +4232,7 @@ static void dm_done(const char *text)
 }
 static void dm_selected(void)
 {
-    if(s_sel!=SEL_NODE) { say(LS_TEXT(t_scr_map_b_selects_a_mesh, "B selects a mesh peer first"));return; }
+    if(s_sel!=SEL_NODE) { say(LS_KEYS(LS_TEXT(t_scr_map_b_selects_a_mesh, "B selects a mesh peer first"), "Tap a mesh peer first"));return; }
     snprintf(s_dm_id,sizeof(s_dm_id),"%s",s_sel_node);
     ls_keyboard_open("MESH DM", "",LS_SHARE_TEXT,dm_done);
 }
@@ -4750,7 +4754,7 @@ static void open_lines(void) {
         const ls_sketch_t *l=ls_sketch_at(i);
         ls_picker_add(l->name,l->origin.received ? "RECEIVED / unsaved" : "edit / send");
     }
-    ls_picker_empty_reason(LS_TEXT(t_scr_map_d_draws_a_line, "D draws a line; ENTER adds points; O finishes"));
+    ls_picker_empty_reason(LS_KEYS(LS_TEXT(t_scr_map_d_draws_a_line, "D draws a line; ENTER adds points; O finishes"), "DRAW starts a line; a tap adds a point"));
 }
 /* SOURCE: where the map comes from, and keeping an area for offline use. */
 static const char *const SOURCE_NAME[SRC__COUNT] = { "Auto", "Local only", "Online only" };
@@ -4897,20 +4901,41 @@ void ls_map_preview_frame(tui_rect area, int *pw, int *ph, int *tile_px)
 }
 
 static void preview_draw(tui_surface *sf, tui_rect area, double lat, double lon);
-void ls_map_preview(tui_surface *sf, tui_rect area, double lat, double lon)
+static bool s_pv_drawn;
+static void preview_live(void)
 {
-    if (area.w<1 || area.h<1) return;
-    ls_ink_keep(area);                   /* the mini map stays on the map's ground in a desk window */
     if (!s_pv_live) {
         s_pv_live = true;
         if (s_pv_back && s_pv_zoom >= 0) ls_map_zoom_by(s_pv_zoom - ls_map_zoom());
         s_pv_back = false;
     }
+}
+void ls_map_preview(tui_surface *sf, tui_rect area, double lat, double lon)
+{
+    if (area.w<1 || area.h<1) return;
+    ls_ink_keep(area);                   /* the mini map stays on the map's ground in a desk window */
+    preview_live();
     preview_draw(sf, area, lat, lon);
     s_pv_serial = ls_map_center_serial();
 }
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why)
+{
+    preview_live();
+    if (zoom > 0) ls_map_zoom_by(zoom - ls_map_zoom());
+    ls_map_preview(sf, area, lat, lon);
+    const bool cc = cartocore_view();
+    *why = s_pv_drawn ? NULL : cc ? ls_carto_map_status() : ls_map_status();
+    if (names && !cc) ls_map_preview_labels(sf, area);
+    ls_ink_begin(area);
+    ls_ink_set_tint(palette()->tint);
+    if (!s_pv_drawn && *why) return 0;
+    ls_map_stats_t st = {0};
+    if (!cc) ls_map_stats(&st);
+    return s_pv_drawn && (cc ? ls_carto_map_fresh() : !ls_map_render_busy() && !st.tiles_waiting) ? 2 : 1;
+}
 static void preview_draw(tui_surface *sf, tui_rect area, double lat, double lon)
 {
+    s_pv_drawn = false;
     engine_update();
     if (!cartocore_view() && !s_opened) { s_opened=true; rescan(); }
     /* The room the labels over this take starts empty every frame, picture
@@ -4931,12 +4956,15 @@ static void preview_draw(tui_surface *sf, tui_rect area, double lat, double lon)
         palette();
         ls_carto_map_style(palette()->tint,palette_own()==PAL_PAPER?2:1);
         view_dot(lat,lon,z);
-        if(ls_carto_map_draw(sf,area,lat,lon,z,s_view==MAP_VIEW_CC_BRAILLE,layer(L_PLACES) && !layer(L_NOLABEL)))
+        if(ls_carto_map_draw(sf,area,lat,lon,z,s_view==MAP_VIEW_CC_BRAILLE,layer(L_PLACES) && !layer(L_NOLABEL))) {
+            s_pv_drawn = true;
             ls_tui_basemap(sf,area,s_cc_colours);
+        }
         return;
     }
     if (!ls_map_begin(pw,ph)) return;
     const uint16_t *px=ls_map_render(&pw,&ph);
+    s_pv_drawn = px && !ls_map_status();
     if (px) { draw_cells(sf,area,px,pw,ph);ls_tui_basemap(sf,area,s_map_colours); }
 }
 
@@ -5355,7 +5383,8 @@ static void probe_frame(int64_t now)
    committed frame that kept less than half their map (detail went back).
    wait/under: world tiles still coming, and drawn from a coarser tile (on
    cells: tiles of the picture drawn coarser, 1000 all). sw: the engine
-   changed this frame, and why (engine_update). fl: 1 a pan, 2 a finger down.
+   changed this frame, and why (engine_update). fl: 1 a pan, 2 a finger down,
+   4 CartoCore repeated the frame on show (its worker was publishing).
    lc: place names the engine handed over (lab of them were drawn).
    PSRAM; nothing is measured while it is off. */
 typedef struct {
@@ -5551,9 +5580,16 @@ static int mf_pic(bool cc, uint32_t *pic)
     } else if (cc) {
         *pic = ls_carto_map_frame_serial();
         double ax, ay, k;
-        if (ls_carto_map_fresh()) return 0;
-        if (!ls_carto_map_held_warp(&ax, &ay, &k) || k != 1.0) return 9999;
-        return (int)(fabs(ax) + fabs(ay));
+        static double was_x, was_y; static int was_z = -1;
+        const double world = 256.0 * ldexp(1.0, z), vx = (lon + 180.0) / 360.0 * world, vy = merc_y(lat) * world;
+        int off;
+        /* a repeated frame: the last one, as far off as it was plus the move since */
+        if (s_mf_held) off = was_z != z || s_mf_off >= 9999 ? 9999 : s_mf_off + (int)(fabs(vx - was_x) + fabs(vy - was_y) + 0.5);
+        else if (ls_carto_map_fresh()) off = 0;
+        else if (!ls_carto_map_held_warp(&ax, &ay, &k) || k != 1.0) off = 9999;
+        else off = (int)(fabs(ax) + fabs(ay));
+        if (!s_mf_held) { s_mf_off = off; was_x = vx; was_y = vy; was_z = z; }
+        return off;
     } else {
         *pic = ls_map_render_serial();
         if (!ls_map_render_view(&plat, &plon, &pz)) return 9999;
@@ -5582,7 +5618,7 @@ static void mf_frame(int64_t now, bool cc, uint32_t pic, int off)
     else { ls_map_stats_t ms; ls_map_stats(&ms); m.wait = (int16_t)ms.tiles_waiting; m.under = (int16_t)ms.tiles_under; }
     m.view = (uint8_t)s_view; m.look = (uint8_t)s_look; m.z = (uint8_t)z; m.sw = s_mf_sw;
     int sc, sr, c, r;
-    m.flags = (uint8_t)((s_mf_pan ? 1 : 0) | (ls_tui_touch_held(&sc, &sr, &c, &r) ? 2 : 0));
+    m.flags = (uint8_t)((s_mf_pan ? 1 : 0) | (ls_tui_touch_held(&sc, &sr, &c, &r) ? 2 : 0) | (s_mf_held ? 4 : 0));
     s_mf_sw = 0; s_mf_pan = false; s_mf_lost = -1;
     static mf_rec last;
     mf_rec cmp = m; cmp.ms = last.ms; cmp.flags = last.flags; cmp.lost = last.lost;
@@ -5597,7 +5633,7 @@ static void draw(tui_surface *sf, tui_rect area)
 {
     s_mc_t = esp_timer_get_time();
     s_probe_labels = 0;
-    s_mf_fill = 0; s_mf_lc = 0;
+    s_mf_fill = 0; s_mf_lc = 0; s_mf_held = false;
     static const char *previous_save;
     const char *save_status=ls_marks_save_status();
     if(save_status && (save_status!=previous_save || strstr(save_status,"NOT SAVED"))) say(save_status);
@@ -5621,7 +5657,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const bool desk = ls_tui_compact() && area.h >= 12;
     s_desk_window = desk;
     /* a desk window always keeps its one toolbar: no HIDE KEYS there */
-    const int ctl_h = desk ? 1
+    const int ctl_h = desk ? 1 : ls_tui_is_square() ? 0
                     : (!s_controls_hidden && area.h > want + 10) ? want : 0;
     const bool guidance=ls_route_live()->valid;
     /* What is downloading, from TILES or a search: said here too, so a
@@ -5748,6 +5784,8 @@ static void draw(tui_surface *sf, tui_rect area)
         LS_SNPRINTF(t_scr_map_s_s_s_air, title, sizeof(title), "[%s %s/S]  AIR %d  MESH %d  MARK %d%s  vec %ds  GPS %s",
                  palette()->name, source_word(), count_air_positions(), nmesh, ls_marks_count(),
                  rings, s_vector_s, gps);
+        if ((int)strlen(title) > heading.w)
+            snprintf(title, sizeof(title), "AIR %d MESH %d MARK %d  GPS %s", count_air_positions(), nmesh, ls_marks_count(), gps);
         tui_put_str(sf, heading, area.x, area.y, title, head);
     } else {
         snprintf(title, sizeof(title), "[ %s %s ]  %s", palette()->name, source_word(),
@@ -5764,7 +5802,7 @@ static void draw(tui_surface *sf, tui_rect area)
         tui_put_str(sf, area, area.x + 24, area.y + 1, b, TUI_ATTR(TUI_CYAN, TUI_BLACK));
     }
     if (!desk)
-        tui_put_str(sf, area, s_controls_hit.x, area.y, s_controls_hidden ? "[SHOW KEYS]" : "[HIDE KEYS]",
+        tui_put_str(sf, area, s_controls_hit.x, area.y, ls_btn_bar_height(1) ? s_controls_hidden ? "[SHOW KEYS]" : "[HIDE KEYS]" : s_controls_hidden ? "[SHOW BARS]" : "[FULL MAP]",
                     ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
 
     mc_mark(MC_HEAD);
@@ -5917,6 +5955,15 @@ static void draw(tui_surface *sf, tui_rect area)
 
         draw_pan_pad(sf, s_pad_rect);
         mc_mark(MC_TEXT);
+    } else if (cc && cc_ok) {
+        /* The worker was publishing: CartoCore repeated what is on show, the
+           last frame with its markers and names. In a desk window it keeps
+           the map's own colours too; the scheme's remap of those cells was a
+           second look of the map for that frame. Measured like any frame. */
+        ls_ink_keep(body);
+        s_map_cells = body;
+        s_mf_held = true;
+        if (s_mf_on) mf_shown(sf, body, pw, ph, cc, 0xE1D00000u ^ ls_carto_map_frame_serial(), false, px);
     }
 
     /* World tiles: who the map is by, or how many tiles are still coming. */
@@ -5983,6 +6030,13 @@ static void draw(tui_surface *sf, tui_rect area)
         char strip[96];ls_route_guidance(strip,sizeof(strip));
         tui_put_str(sf,area,area.x,area.y+s_header_h-1,strip,
             ls_ink_hue(TUI_ATTR(ls_route_live()->off_route ? TUI_YELLOW|TUI_BRIGHT : TUI_CYAN|TUI_BRIGHT,TUI_BLACK)));
+    }
+    if (ls_tui_is_square()) {                /* the map keeps the glass, the keys go on the bottom sheet */
+        ls_btn_t keys[16];
+        int n = 0;
+        for (int i = 0; i < nq && n < 16; i++)
+            if (quick[i].key != 'x') s_sheet_keys[n] = quick[i].key, keys[n++] = (ls_btn_t){ .label = quick[i].label, .key = quick[i].key, .on = quick[i].danger };
+        ls_btn_bar_raised(sf, tui_rect_make(area.x, area.y, area.w, 0), keys, n, -1);
     }
     if (ctl_h) ls_quick_draw_posture(sf, s_quick_rect, ls_tui_is_wide(), quick, nq);
     /* The tab strip follows the controls (a selection can bring the controls
@@ -6266,6 +6320,10 @@ static bool touch(int col, int row)
 {
     if(ls_place_search_active())return ls_place_search_touch(col,row);
     if (s_dragging) { drag_pan(); s_dragging = false; return true; }
+    if (ls_tui_is_square() && row >= LS_DECK_ROW) {
+        const int i = ls_btn_hit(col, row);
+        return i >= 0 && i < (int)sizeof(s_sheet_keys) && key(LS_TK_CHAR, s_sheet_keys[i]);
+    }
     if (in_rect(s_controls_hit, col, row) || in_rect(s_show_rect, col, row)) return key(LS_TK_CHAR, 'x');
     if (in_rect(s_detail_rect, col, row)) { open_app("tiles"); return true; }
     if (in_rect(s_near_rect, col, row)) {

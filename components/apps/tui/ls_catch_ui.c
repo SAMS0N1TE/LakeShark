@@ -286,7 +286,7 @@ void ls_catch_body_draw(tui_surface *sf,tui_rect a)
         tui_put_str(sf,a,a.x,a.y+a.h-3,line,LS_ATTR_DIM);
     }
     tui_put_str(sf,a,a.x,a.y+a.h-2,s->save_status[0]?s->save_status:notice,LS_ATTR_DIM);
-    tui_put_str(sf,a,a.x,a.y+a.h-1,LS_TEXT(t_ls_catch_ui_up_down_burst_h, "UP/DOWN burst  H watch  tap slice: channels"),LS_ATTR_DIM);
+    tui_put_str(sf,a,a.x,a.y+a.h-1,LS_HINT(LS_TEXT(t_ls_catch_ui_up_down_burst_h, "UP/DOWN burst  H watch  tap slice: channels"), "Tap a burst to pick it, a slice for its channels"),LS_ATTR_DIM);
 }
 bool ls_catch_key(ls_tk_t key,char c)
 {

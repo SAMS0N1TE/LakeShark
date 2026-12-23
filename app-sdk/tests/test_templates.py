@@ -25,7 +25,13 @@ EXPECT = {
     "radio": (["SIM radio", "SIM  peak"], ["NO RADIO", "No radio here gives a spectrum", "RTL-SDR"]),
     "dots": (["rolling"], ["rolling"]),
     "3d": (["drag, or the arrow keys"], ["drag, or the arrow keys"]),
+    "cells": (["STRONGEST FIRST", "MHz", "dB"], ["Plug in an RTL-SDR", "Nothing heard yet"]),
+    "arcade2d": (["SCORE 0"], ["SCORE 0"]),
+    "flight3d": (["ARROWS/WASD"], ["ARROWS/WASD"]),
+    "biome": ([], []),                          # a picture, no words
     "service": (["watching in the background", "nothing decoded yet"], ["watching in the background"]),
+    "web": (["Let phones and computers"], ["Let phones and computers"]),       # the board's own question comes first
+    "map": (["NO FIX", "z"], ["NO FIX"]),
 }
 FAILS = []
 
@@ -85,6 +91,9 @@ def main():
             last = out / "last.png" if (out / "last.png").exists() else out / "last.bmp"
             keep.append(shutil.copy(last, outdir / ("tpl-%s-noradio%s" % (t, last.suffix))))
             sheet(keep, outdir / ("tpl-%s.png" % t))
+    pics = SDK / "studio" / "web" / "templates"
+    bare = [t for t in lsdk.TEMPLATE_INFO if not (pics / (t + ".png")).is_file()]
+    check("every template has its picture on Studio's start page (bench/tools/template_pics.py)", not bare, bare)
     if "service" in EXPECT:                     # a decode reaches the service's tick
         app = work / "tpl_service"
         txt, _ = screen(app, 40, script="20:page=FIRE ON MAIN ST;22:page=THIS IS A TEST")

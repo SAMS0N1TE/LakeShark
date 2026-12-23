@@ -1336,8 +1336,6 @@ static void page_lobby(tui_surface *sf, tui_rect a)
         put(sf, in, in.x, in.y + 1, "watch", DIM);
         putf(sf, in, in.x + 6, in.y + 1, A(TUI_CYAN | (cur ? TUI_BRIGHT : 0)), "%-.*s", in.w - 6, watch);
     }
-    if (y < a.y + a.h) put(sf, a, a.x + 2, y++, "START joins the lit one. UP/DOWN picks.", BK(TUI_WHITE));
-    if (y < a.y + a.h) put(sf, a, a.x + 2, y++, "OPTIONS edits it; N makes another.", BK(TUI_WHITE));
     /* Below the cards: the last party, the lit profile's watch ring and its camp. */
     y++;
     const party_prof_t *cur = party_prof(party_prof_cur());
@@ -2224,7 +2222,7 @@ static void draw(tui_surface *sf, tui_rect area)
     /* Thumb-sized keys where the glass has the rows (owner 11-28: the 3-row
        keys were too small): five rows a key in a tall portrait, four in a
        mid one; the radar and lists give up the space. */
-    const int bar_h = wide ? (a.h >= 30 ? 4 : 3) : a.h >= 60 ? 15 : a.h >= 44 ? 12 : 9;
+    const int bar_h = ls_btn_bar_height(wide ? (a.h >= 30 ? 4 : 3) : a.h >= 60 ? 15 : a.h >= 44 ? 12 : 9);
     int npings = 0, nmem = 0;
     for (int i = 0; i < PARTY_PINGS; i++) npings += s_snap.ping[i].used;
     for (int i = 0; i < PARTY_MEMBERS; i++) nmem += s_snap.member[i].used;
@@ -2245,7 +2243,7 @@ static void draw(tui_surface *sf, tui_rect area)
     };
     static const uint8_t hues[10] = { TUI_RED, TUI_GREEN, TUI_CYAN, TUI_RED, TUI_YELLOW, TUI_GREEN, TUI_MAGENTA, TUI_YELLOW, TUI_BLUE, 0 };
     ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, 10, -1, LS_BTN_SLOT_SCREEN, bar_rows, hues);
-    a.h -= bar_h + 1;
+    if (bar_h) a.h -= bar_h + 1;
     if (s_say[0] && now - s_say_ms < 4000) {
         char t[80];
         snprintf(t, sizeof(t), " %s ", s_say);
@@ -2319,7 +2317,7 @@ static bool key(ls_tk_t k, char ch)
 {
     if (!prof_ready()) return false;    /* a key now would see no profiles and open the setup */
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (s_wiz >= 0) return wiz_key(k, ch);
     if (party_prof_count() && ls_opt_key(&CTX, ch)) return true;

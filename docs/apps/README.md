@@ -22,7 +22,7 @@ UNLOCK.
 | [ADSB](ADSB.md) | Aircraft on 1090 MHz as a list and an offline mini map | RTL-SDR, HackRF or LR2021 |
 | [FREQS](FREQS.md) | The frequency list every app tunes from and saves into: banks on the card, near me, import and export | None; TUNE opens the app for the mode |
 | [FALLS](FALLS.md) | A waterfall of the last minute on the receiver you choose | RTL-SDR, HackRF or LoRa chip |
-| [CELL WATCH](CELL_WATCH.md) | Compare cellular downlink power with a learned site baseline. In the WARDRIVE folder | RTL-SDR; HackRF for HIGH RATE |
+| [CELL WATCH](CELL_WATCH.md) | Compare cellular downlink power with a learned site baseline. In the WARDRIVE folder | RTL-SDR or LR2021; HackRF for HIGH RATE |
 | [MESH](MESH.md) | A MeshCore node: hear, relay and message over LoRa | LoRa chip (SX1262 or LR2021) |
 | [LORA LABS](LORA_LABS.md) | Packet capture, bearing plot, FSK and pager receive (spectrum: the RF LAB app) | LoRa chip (SX1262 or LR2021) |
 | [EXPERIMENTS](EXPERIMENTS.md) | Radio trials that may grow into apps of their own | LoRa chip (SX1262 or LR2021) |
@@ -53,6 +53,7 @@ UNLOCK.
 | App | What it does | Radio |
 |---|---|---|
 | [DIAG](DIAG.md) | Memory, temperature, SD card, radio health, the error log and crash reports | None |
+| [ROUTINES](ROUTINES.md) | Your own rules: when this happens, do that. Places, times, battery, devices seen or gone, cameras and trackers, P25, aircraft | Bluetooth, Wi-Fi and GPS, only for rules that need them |
 | [TERMINAL](TERMINAL.md) | The serial console commands, typed on the board | None |
 | [UPDATE](UPDATE.md) | Install signed LakeShark builds over WiFi | Wi-Fi |
 | [SET](SET.md) | Volume, brightness, mute, screen lock, display, sound, power, time zone and clock | None |

@@ -1,0 +1,6 @@
+{
+  "category": "radio",
+  "group": "radio",
+  "version": "1.0.0",
+  "description": "MIX SCOPE: the keyboard's three radios at once. A sub-GHz sweep with its waterfall, 2.4 GHz activity, and NFC fields and cards; tap one for its full screen: listen on the strongest frequency and see its pulses, receive nRF24 packets, or watch the loop. The sample for the lap_mixrf_* calls (API 2.15)."
+}

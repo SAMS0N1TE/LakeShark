@@ -102,14 +102,18 @@ The archive is extracted privately and becomes visible only when complete.
 
 ## Frozen Studio simulator
 
-F5 builds only the user's top-level `.c` files into `APP/build/app.dll` with
-w64devkit GCC. The DLL imports all public `lap_*` and `l3_*` API functions from
-`lssim.exe` through the bundled `liblssim.a`. A private copy of the host and runtime
-DLLs runs in `APP/build/sim-host`; `LAPSIM_DLL` selects the app with a Unicode
-Windows path. The host uses the existing API adapters, renderer, radios, 3D engine,
-services and cell-feed protocol. No bench sources, Python, CMake or existing GCC
-installation are needed on the user's computer. The app DLL is retained until its
-host process exits; Studio stops that process before rebuilding, avoiding locked DLLs.
+F5 and every save compile only the user's own `.c` files with w64devkit GCC into
+the next `APP/build/live/app-N.dll`. The DLL imports all public `lap_*` and `l3_*`
+API functions from `lssim.exe` through the bundled `liblssim.a`. A private copy of
+the host and runtime DLLs runs in `APP/build/sim-host`; `LAPSIM_DLL` selects the
+app with a Unicode Windows path. The host uses the existing API adapters, renderer,
+radios, 3D engine, services and cell-feed protocol. No bench sources, Python, CMake
+or existing GCC installation are needed on the user's computer.
+
+A running simulator takes the next DLL between two frames (`simapp.py`,
+`simhot.py`, `bench/shims/ls_lap_hot.c`): the variables both builds have are copied
+over by their debug information. No DLL is overwritten while a process holds it;
+old ones go at the next build.
 App data stays in the existing `APP/build/sim/lapsim-data` location.
 
 The Build menu offers separate board and simulator compiler downloads. F5 offers

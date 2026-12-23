@@ -33,6 +33,7 @@
 #include "freertos/FreeRTOS.h"
 #include "ls_lora.h"
 #include "p25_sitefind.h"
+#include "exp_views.h"
 #include "ls_textpack.h"
 
 #define MHZ_LO 150.0
@@ -43,7 +44,10 @@
 #define DEV_MIN       600u
 #define DEV_MAX       200000u
 #define SYMBOL_RATE   4800u
+#ifndef PROFILE_PATH
 #define PROFILE_PATH  "/sdcard/p25_profile.txt"
+#endif
+#define PROFILE_CONTROLS 16      /* the P25 app reads this many */
 #define PROFILE_MAX   16384
 #define CH_MAX        32
 #define SLICE_MS      1500       /* a control channel sends a NID every 75 ms */
@@ -135,6 +139,11 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR view_t s_view;
 static EXT_RAM_BSS_ATTR view_t s_next;
+/* Every channel for the page, under s_lock; the one in hand is copied in. */
+static EXT_RAM_BSS_ATTR exp_p25_ch_t s_pub[CH_MAX];
+static int s_pub_n;
+static EXT_RAM_BSS_ATTR exp_rate_t s_rate;
+_Static_assert(EXP_P25_MAX == CH_MAX && NACS == 4 && P25SF_MAX_DIST == 2 && P25SF_LABEL == 18, "the page's copy");
 
 static void row_of(row_t *r, const chan_t *c)
 {
@@ -156,8 +165,27 @@ static void row_of(row_t *r, const chan_t *c)
     r->last_us = c->last_us;
 }
 
+static void publish_ch(int i)
+{
+    if (i < 0 || i >= s_n) return;
+    const chan_t *c = &s_ch[i];
+    exp_p25_ch_t p = { .hz = c->ch.hz, .want = c->ch.nac, .syncs = c->syncs, .frames = c->nids, .bad = c->bad,
+                       .measured = c->measured, .avg = c->rssi_n ? c->rssi_sum / (float)c->rssi_n : 0,
+                       .peak = c->peak, .last_us = c->last_us };
+    memcpy(p.label, c->ch.label, sizeof(p.label));
+    memcpy(p.clean, c->dist, sizeof(p.clean));
+    memcpy(p.type, c->duid, sizeof(p.type));
+    memcpy(p.nac, c->nac, sizeof(p.nac));
+    memcpy(p.nac_n, c->nac_n, sizeof(p.nac_n));
+    portENTER_CRITICAL(&s_lock);
+    s_pub[i] = p;
+    s_pub_n = s_n;
+    portEXIT_CRITICAL(&s_lock);
+}
+
 static void publish(int64_t now)
 {
+    publish_ch(s_cur);
     view_t *v = &s_next;
     memset(v, 0, sizeof(*v));
     v->started = true;
@@ -246,6 +274,7 @@ static void next_channel(int64_t now)
         c->lock = -1;
         c->quiet = 0;
     }
+    publish_ch(s_cur);
     if (++s_cur >= s_n) { s_cur = 0; s_pass++; }
     s_st = ST_HOP;
     publish(now);
@@ -273,6 +302,9 @@ static void on_packet(int64_t now, const uint8_t *data, float rssi)
     p25sf_nid_t nid;
     if (!p25sf_nid_decode(p25sf_payload_signs(data, s_pol != 0), &nid)) { c->bad++; return; }
     c->nids++;
+    portENTER_CRITICAL(&s_lock);
+    exp_rate_add(&s_rate, now, 1000000, 1);
+    portEXIT_CRITICAL(&s_lock);
     c->dist[nid.dist]++;
     const int slot = p25sf_duid_slot(nid.duid);
     if (slot >= 0) c->duid[slot]++;
@@ -356,7 +388,9 @@ static bool p25_start(char *why, size_t n)
     begin_listen(now);
     portENTER_CRITICAL(&s_lock);
     memset(&s_view, 0, sizeof(s_view));
+    memset(&s_rate, 0, sizeof(s_rate));
     portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < s_n; i++) publish_ch(i);
     publish(now);
     return true;
 }
@@ -633,6 +667,83 @@ static bool p25_configure(int argc, char **argv, char *why, size_t n)
 /* ------------------------------------------------------------ OPTIONS -- */
 
 static void restart(void) { if (ls_exp_running() == &exp_p25site) ls_exp_start(&exp_p25site); }
+
+void exp_p25_view(exp_p25_view_t *out)
+{
+    portENTER_CRITICAL(&s_lock);
+    *out = (exp_p25_view_t){ .started = s_view.started, .running = s_view.started && s_view.st != ST_STOPPED,
+                             .single = s_view.started ? s_view.single : s_set_src == SRC_ONE, .have_now = s_view.have_now,
+                             .n = s_view.n, .cur = s_view.cur, .pass = s_view.pass, .dwell_s = s_view.dwell_s,
+                             .now = s_view.now, .refused = s_view.hop_errors, .rate = s_rate };
+    portEXIT_CRITICAL(&s_lock);
+}
+
+int exp_p25_channels(exp_p25_ch_t *out, int max)
+{
+    portENTER_CRITICAL(&s_lock);
+    const int n = s_pub_n < max ? s_pub_n : max;
+    memcpy(out, s_pub, (size_t)n * sizeof(*out));
+    portEXIT_CRITICAL(&s_lock);
+    return n;
+}
+
+void exp_p25_load(char *why, size_t n)
+{
+    if (n) why[0] = 0;
+    if (ls_exp_running() || ls_exp_busy() || s_view.started) return;
+    int got = 1;
+    if (s_set_src == SRC_ONE) {
+        memset(&s_parsed[0], 0, sizeof(s_parsed[0]));
+        s_parsed[0].hz = s_set_hz;
+        s_parsed[0].nac = -1;
+    } else got = load_profile(why, n);
+    portENTER_CRITICAL(&s_lock);
+    for (int i = 0; i < got; i++) {
+        s_pub[i] = (exp_p25_ch_t){ .hz = s_parsed[i].hz, .want = s_parsed[i].nac, .last_us = -1 };
+        memcpy(s_pub[i].label, s_parsed[i].label, sizeof(s_pub[i].label));
+    }
+    s_pub_n = got;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+void exp_p25_only(uint32_t hz)
+{
+    if (hz) s_set_hz = hz;
+    s_set_src = hz ? SRC_ONE : SRC_PROFILE;
+    restart();
+}
+
+bool exp_p25_add(uint32_t hz, int nac, char *said, size_t n)
+{
+    FILE *f = fopen(PROFILE_PATH, "rb");
+    if (!f) { snprintf(said, n, "No P25 profile on the card to add it to"); return false; }
+    char *text = heap_caps_malloc(PROFILE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!text) { fclose(f); snprintf(said, n, "No memory to read the profile"); return false; }
+    const size_t len = fread(text, 1, PROFILE_MAX - 1, f);
+    const bool whole = len < PROFILE_MAX - 1;
+    fclose(f);
+    text[len] = 0;
+    int controls = 0;
+    bool there = false;
+    for (const char *p = text; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : NULL)
+        if (!strncmp(p, "control=", 8)) {
+            controls++;
+            if (strtoul(p + 8, NULL, 10) == hz) there = true;
+        }
+    const bool ends = !len || text[len - 1] == '\n';
+    heap_caps_free(text);
+    if (there) { snprintf(said, n, "%.4f is in the profile already", hz / 1e6); return false; }
+    if (!whole || controls >= PROFILE_CONTROLS) { snprintf(said, n, "The profile is full: %d control channels", controls); return false; }
+    f = fopen(PROFILE_PATH, "ab");
+    if (!f) { snprintf(said, n, "The card would not take it"); return false; }
+    fprintf(f, "%s", ends ? "" : "\n");
+    if (nac >= 0) fprintf(f, "# NAC %03X, heard by P25 SITE FINDER\n", (unsigned)nac);
+    fprintf(f, "control=%lu\n", (unsigned long)hz);
+    const bool bad = fflush(f) != 0;
+    if (fclose(f) || bad) { snprintf(said, n, "The card would not take it"); return false; }
+    snprintf(said, n, "%.4f is now a control channel in the P25 profile", hz / 1e6);
+    return true;
+}
 
 static const char *const SRC_NAMES[] = { "PROFILE", "ONE FREQ" };
 static int o_src(const ls_opt_t *o) { (void)o; return s_set_src; }

@@ -6,12 +6,14 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const repo = path.resolve(__dirname, '../..');
+fs.mkdirSync(path.join(repo, 'build_installer'), { recursive: true });
 const evidence = fs.mkdtempSync(path.join(repo, 'build_installer/updater-browser-'));
 const python = spawn('python', ['-u', '-c', `
 import json, os, sys, threading
 from pathlib import Path
 sys.path[:0] = ['host/installer', 'app-sdk/studio']
-from test_updater import Fixture, manifest
+from test_updater import Fixture, manifest, updates
+updates.app_version = lambda: '2.20.0-rc1'          # the made-up releases below are newer than this, whatever the real one is
 from http.server import ThreadingHTTPServer
 import server
 class Feed(Fixture):

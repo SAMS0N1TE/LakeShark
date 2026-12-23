@@ -1,6 +1,10 @@
 #ifndef LS_MIXRF_CONTROL_H
 #define LS_MIXRF_CONTROL_H
 #include "ls_mixrf.h"
+#ifdef __cplusplus
+extern "C"
+#endif
+bool ls_mixrf_suite_claim(unsigned job,bool (*claim)(unsigned));
 /* Called under the radio lock: a stop can only release the caller's claim. */
 static inline bool ls_mixrf_claim(ls_mixrf_owner_t *holder,ls_mixrf_owner_t owner,bool on)
 {
@@ -21,7 +25,7 @@ static inline bool ls_mixrf_cc_request(ls_mixrf_status_t *s,ls_mixrf_owner_t own
 }
 static inline const char *ls_mixrf_cc_refusal(const ls_mixrf_status_t *s)
 {
-    if(s->cc_owner==LS_MIXRF_OWNER_APP)return "CC1101 in use by SDK app";
+    if(s->cc_owner>=LS_MIXRF_OWNER_APP)return "CC1101 in use by SDK app";
     if(s->cc_owner==LS_MIXRF_OWNER_MONITOR)return "CC1101 in use by MIX-RF MONITOR";
     if(s->cc_owner==LS_MIXRF_OWNER_REC)return "CC1101 in use by REC/SUB-GHZ WATCH";
     if(s->cc_owner!=LS_MIXRF_OWNER_NONE)return "CC1101 in use by COMPASS FIND";
@@ -30,18 +34,28 @@ static inline const char *ls_mixrf_cc_refusal(const ls_mixrf_status_t *s)
     if(!s->cc)return "CC1101 absent; try PROBE in MIX-RF";
     return "CC1101 busy; try again when idle";
 }
+/* Why a start was refused; asked under the same lock. taken: a transmission,
+   a card job or a tag reader has the bus. */
+static inline ls_mixrf_answer_t ls_mixrf_refused(const ls_mixrf_status_t *s,bool fitted,
+    ls_mixrf_owner_t holder,ls_mixrf_owner_t owner,bool taken)
+{
+    if(taken || (holder!=LS_MIXRF_OWNER_NONE && holder!=owner))return LS_MIXRF_BUSY;
+    if(!s->ready)return LS_MIXRF_PROBING;
+    return !fitted?LS_MIXRF_ABSENT:s->busy?LS_MIXRF_PROBING:LS_MIXRF_BUSY;
+}
 static inline void ls_mixrf_detached(ls_mixrf_status_t *s)
 {
+    s->sweeping=s->packets=s->tag_busy=false;
     s->keyboard=s->power=s->cc=s->nrf=s->nfc=false;
     s->receive_requested=s->capture_requested=s->scan_requested=false;
     s->receiving=s->capturing=s->scanning=false;
-    s->cc_owner=s->scan_owner=LS_MIXRF_OWNER_NONE;
+    s->cc_owner=s->scan_owner=s->nfc_owner=LS_MIXRF_OWNER_NONE;
 }
 /* Every finished attempt establishes presence, including early failures. */
 static inline void ls_mixrf_probe_complete(ls_mixrf_status_t *s)
 {s->ready=true;s->busy=false;}
 static inline bool ls_mixrf_suite_allowed(const ls_mixrf_status_t *s)
-{return s->nfc && !s->busy && !s->transmitting && !s->receive_requested &&
+{return s->nfc && !s->tag_busy && !s->busy && !s->transmitting && !s->receive_requested &&
     !s->scan_requested && !s->receiving && !s->capturing && !s->scanning;}
 static inline bool ls_mixrf_survey_fresh(const ls_mixrf_status_t *s,uint32_t heard)
 {return s->scanning && s->sweeps && s->sweeps!=heard;}

@@ -9,6 +9,7 @@
 #include "ls_lap_service.h"
 #include "ls_lap_system.h"
 #include "ls_lap_kit.h"
+#include "ls_lap_cell.h"
 #include "ls_lap_pins.h"
 #include "ls_notify.h"
 #include <stdio.h>
@@ -503,6 +504,14 @@ static void radio_hold(const lap_app_t *app) {
         return;
     snprintf(s_radio_held, sizeof(s_radio_held), "%s", claimed);
     ls_tui_radio_want(NULL);
+}
+bool ls_lap_wants_receiver(void) {
+    if (ls_lap_cell_wanted()) return true;
+    for (unsigned i = 0; i < LS_LAP_CONTEXTS; i++) {
+        const lap_app_t *app = residents[i].app;
+        if (residents[i].visible && app && (app->flags & LAP_CAP_RADIO_RX)) return true;
+    }
+    return false;
 }
 static void radio_release(void) {
     for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(residents[i].radio_requested) return;

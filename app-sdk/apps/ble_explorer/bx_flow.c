@@ -348,13 +348,32 @@ bool bxf_matches(const bxf_entry_t *e, const bx_conn_t *c, const char *name)
     return false;
 }
 
-int bxf_order(const bxf_lib_t *L, const bx_conn_t *c, const char *name, int *out)
+bool bxf_matches_adv(const bxf_entry_t *e, const bx_uuid_t *svc, int nsvc, const char *name)
+{
+    for (int m = 0; m < e->nmatch; m++) {
+        const bxf_match_t *k = &e->match[m];
+        if (k->kind == BXF_M_NAME && name && name[0] && bxf_glob(k->glob, name)) return true;
+        if (k->kind == BXF_M_SERVICE)
+            for (int i = 0; i < nsvc; i++) if (bx_uuid_same(&svc[i], &k->uuid)) return true;
+    }
+    return false;
+}
+
+static bool fits(const bxf_entry_t *e, const bx_conn_t *c, const bx_uuid_t *svc, int nsvc, const char *name)
+{
+    return c ? bxf_matches(e, c, name) : bxf_matches_adv(e, svc, nsvc, name);
+}
+int bxf_order_by(const bxf_lib_t *L, const bx_conn_t *c, const bx_uuid_t *svc, int nsvc, const char *name, int *out)
 {
     int k = 0;
-    for (int i = 0; i < L->n; i++) if (bxf_matches(&L->e[i], c, name)) out[k++] = i;
+    for (int i = 0; i < L->n; i++) if (fits(&L->e[i], c, svc, nsvc, name)) out[k++] = i;
     const int fit = k;
-    for (int i = 0; i < L->n; i++) if (!bxf_matches(&L->e[i], c, name)) out[k++] = i;
+    for (int i = 0; i < L->n; i++) if (!fits(&L->e[i], c, svc, nsvc, name)) out[k++] = i;
     return fit;
+}
+int bxf_order(const bxf_lib_t *L, const bx_conn_t *c, const char *name, int *out)
+{
+    return bxf_order_by(L, c, NULL, 0, name, out);
 }
 
 /* ---- running ----------------------------------------------------------------------------------- */

@@ -56,8 +56,12 @@ static const own_t OWN[] = {
 #ifdef LS_BOARD_SD_PWR_GPIO
     { LS_BOARD_SD_PWR_GPIO, W_SDPWR },
 #endif
-    /* every P4 board here has its Wi-Fi chip on SDIO slot 1 */
+#ifdef LS_BOARD_C6_GPIOS
+    LS_BOARD_C6_GPIOS
+#else
+    /* the other P4 boards have their Wi-Fi chip on these SDIO slot 1 pins */
     { 14, W_C6 }, { 15, W_C6 }, { 16, W_C6 }, { 17, W_C6 }, { 18, W_C6 }, { 19, W_C6 },
+#endif
     { LS_BOARD_I2S_MCLK_GPIO, W_AUDIO }, { LS_BOARD_I2S_BCK_GPIO, W_AUDIO },
     { LS_BOARD_I2S_WS_GPIO, W_AUDIO }, { LS_BOARD_I2S_DOUT_GPIO, W_AUDIO },
     { LS_BOARD_I2S_DIN_GPIO, W_AUDIO }, { LS_BOARD_PA_EN_GPIO, W_AUDIO }, { LS_BOARD_C6_EN_GPIO, W_C6 },

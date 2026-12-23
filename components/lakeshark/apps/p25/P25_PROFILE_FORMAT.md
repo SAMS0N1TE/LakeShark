@@ -52,6 +52,12 @@ for nothing. The P25 PROGRAM tab's RELOAD button is what reads it, and the tab
 shows that path at all times so an operator with no profile - or with one that
 will not load - is told where it should be.
 
+The last profile that loaded is remembered in `/sdcard/p25_last.txt`
+(a `1` or `0` for auto-load, then the path). When P25 opens with nothing loaded
+this boot, it loads
+that one again, so a reset comes back on the same system. A GPS sites pack picks
+its own profile and wins. Turn it off with OPTIONS > Last profile at start.
+
 Before any profile has been loaded, PROGRAM reads `NO PROFILE LOADED`, with
 `-` for the system, the site and the selected control channel. That is the
 first-run state, not an error.

@@ -36,6 +36,7 @@
 
 #define UNIQ_N      128
 #define UNIQ_MS     60000u      /* the same ID again within a minute is no new find */
+#define UNIQ_CELL_MS 900000u    /* ...a tower within a quarter of an hour: it does not come and go */
 #define REFUSE_MS   60000u      /* a job the port refused is not asked again for a minute */
 
 typedef struct {
@@ -47,7 +48,7 @@ typedef struct {
 
 typedef struct {
     bool present;
-    uint8_t state, can;
+    uint8_t state, can, could;
     int8_t job, pin;
     char name[12], why[32];
     uint32_t freq_khz, since_ms, until_ms;
@@ -78,8 +79,8 @@ static EXT_RAM_BSS_ATTR struct {
 
 /* ------------------------------------------------------------ the tables */
 
-static const char *const JOB_NAME[WD_JOBS] = { "TPMS", "ISM", "ADS-B", "MESH" };
-static const char *const JOB_WHAT[WD_JOBS] = { "tyre sensors", "sensors, remotes", "aircraft", "mesh nodes" };
+static const char *const JOB_NAME[WD_JOBS] = { "TPMS", "ISM", "ADS-B", "MESH", "CELL" };
+static const char *const JOB_WHAT[WD_JOBS] = { "tyre sensors", "sensors, remotes", "aircraft", "mesh nodes", "cell towers" };
 static const char *const REGION_NAME[WD_REGIONS] = { "N.AMERICA", "EUROPE", "AU/S.AMER" };
 
 /* kHz a job listens on, by region; 0 ends a list. */
@@ -89,6 +90,7 @@ static const uint32_t FREQ[WD_JOBS][WD_REGIONS][4] = {
     { { 433920, 915000 }, { 433920, 868300 }, { 433920, 915000 } },
     { { 1090000 }, { 1090000 }, { 1090000 } },
     { { 906875, 910525 }, { 869525, 869618 }, { 919875, 915800 } },
+    { { 0 }, { 0 }, { 0 } },            /* whole bands, walked by the port */
 };
 
 /* What a job is worth at a speed: still, slow, driving, unknown. */
@@ -97,6 +99,7 @@ static const float BASE[WD_JOBS][4] = {
     { 0.60f, 0.45f, 0.35f, 0.50f },     /* ISM: stations every half minute, short range */
     { 0.90f, 0.70f, 0.60f, 0.75f },     /* ADS-B: the sky comes to you */
     { 0.80f, 0.60f, 0.50f, 0.65f },     /* MESH: nodes are slow talkers */
+    { 0.55f, 0.60f, 0.70f, 0.60f },     /* CELL: always on air; a drive passes new ones */
 };
 /* A dwell's length, seconds: still, slow, driving, unknown. */
 static const uint16_t DWELL_S[WD_JOBS][4] = {
@@ -104,6 +107,7 @@ static const uint16_t DWELL_S[WD_JOBS][4] = {
     { 60, 50, 40, 50 },
     { 90, 75, 60, 75 },
     { 120, 90, 75, 90 },
+    { 60, 50, 40, 50 },                 /* once over the region's bands: 33 s measured, and it goes on where it left */
 };
 
 const char *wd_radio_job_name(int j) { return j >= 0 && j < WD_JOBS ? JOB_NAME[j] : "--"; }
@@ -194,13 +198,17 @@ int wd_radio_job_of(const wd_obs_t *o)
     switch (o->kind) {
     case WD_AIR: return WD_JOB_AIR;
     case WD_LORA: return WD_JOB_MESH;
+    case WD_CELL: return WD_JOB_CELL;
     case WD_RF: return (o->tags & WD_T_VEHICLE) ? WD_JOB_TPMS : WD_JOB_ISM;
     default: return -1;
     }
 }
 
 /* The session source a job's finds belong to. */
-static int job_kind(int j) { return j == WD_JOB_AIR ? WD_AIR : j == WD_JOB_MESH ? WD_LORA : WD_RF; }
+static int job_kind(int j)
+{
+    return j == WD_JOB_AIR ? WD_AIR : j == WD_JOB_MESH ? WD_LORA : j == WD_JOB_CELL ? WD_CELL : WD_RF;
+}
 static int obs_radio(int r) { return r == WD_RJ_LORA ? WD_RADIO_LORA : WD_RADIO_SDR; }
 
 /* ------------------------------------------------------------ scheduler */
@@ -351,6 +359,7 @@ void wd_radio_tick(const wd_rctx_t *c)
         wd_rport_probe(r, &p);
         R->present = p.present;
         R->can = p.can;
+        R->could = p.could | p.can;
         snprintf(R->name, sizeof(R->name), "%s", p.name[0] ? p.name : r == WD_RJ_LORA ? "LoRa" : "SDR");
         if (!W.on) { R->state = p.present ? WD_RS_OFF : WD_RS_ABSENT; continue; }
         if (!p.present) {
@@ -389,6 +398,7 @@ void wd_radio_tick(const wd_rctx_t *c)
                 const int j = choose(r, c);
                 if (j < 0 && R->job >= 0) start_job(r, -1, c);
                 else if (j >= 0) start_job(r, j, c);
+                p.freq_khz = 0;                     /* read before the switch: the last job's */
                 if (j < 0) snprintf(R->why, sizeof(R->why), "%s", R->pin >= 0 ? "pinned job not possible" : "no job it can run");
             }
         }
@@ -408,13 +418,13 @@ static uint32_t key_of(const wd_obs_t *o)
     return h ? h : 1;
 }
 
-/* True the first time an ID is heard in a minute. */
+/* True the first time an ID is heard in a while. */
 static bool fresh(const wd_obs_t *o, uint32_t now)
 {
-    const uint32_t k = key_of(o);
+    const uint32_t k = key_of(o), hold = o->kind == WD_CELL ? UNIQ_CELL_MS : UNIQ_MS;
     for (int i = 0; i < UNIQ_N; i++)
         if (W.uniq[i].key == k) {
-            const bool again = now - W.uniq[i].ms < UNIQ_MS;
+            const bool again = now - W.uniq[i].ms < hold;
             W.uniq[i].ms = now;
             return !again;
         }
@@ -473,7 +483,7 @@ void wd_radio_start(const bool src[WD_KINDS])
     wd_lock();
     wd_radio_reset();
     memcpy(W.src, src, sizeof(W.src));
-    W.on = src[WD_RF] || src[WD_AIR] || src[WD_LORA];
+    W.on = src[WD_RF] || src[WD_AIR] || src[WD_LORA] || src[WD_CELL];
     W.start_ms = W.last_tick = 0;
     wd_unlock();
     if (W.on) wd_rport_start();
@@ -612,7 +622,7 @@ void wd_radio_view(wd_radio_state_t *o)
         v->hits = R->hits;
         for (int j = 0; j < WD_JOBS; j++) {
             const job_t *J = &R->jobs[j];
-            v->jobs[j] = (wd_job_view_t){ can_run(R, j, W.now), J->hits, J->runs, J->dry, J->rate, J->score,
+            v->jobs[j] = (wd_job_view_t){ can_run(R, j, W.now), R->could >> j & 1, J->hits, J->runs, J->dry, J->rate, J->score,
                                           J->last_hit_ms, J->last_run_ms };
         }
         memcpy(v->trace, R->trace, sizeof(v->trace));
@@ -637,7 +647,10 @@ void wd_radio_view(wd_radio_state_t *o)
             v->why[0] = 0;
             memset(v->trace_job, -1, sizeof(v->trace_job));
             snprintf(v->name, sizeof(v->name), "%s", p.name[0] ? p.name : r == WD_RJ_LORA ? "LoRa" : "SDR");
-            for (int j = 0; j < WD_JOBS; j++) v->jobs[j].can = p.present && (p.can >> j & 1);
+            for (int j = 0; j < WD_JOBS; j++) {
+                v->jobs[j].can = p.present && (p.can >> j & 1);
+                v->jobs[j].could = p.present && ((p.can | p.could) >> j & 1);
+            }
         }
 }
 
@@ -717,6 +730,25 @@ void wd_radio_obs_air(wd_obs_t *o, const wd_air_t *a, int radio)
         o->lat = a->lat;
         o->lon = a->lon;
     }
+}
+
+void wd_radio_obs_cell(wd_obs_t *o, const wd_cell_t *c, int radio)
+{
+    memset(o, 0, sizeof(*o));
+    o->kind = WD_CELL;
+    o->radio = (uint8_t)radio;
+    o->addr[0] = c->again;
+    o->addr[1] = (uint8_t)(c->earfcn >> 16); o->addr[2] = (uint8_t)(c->earfcn >> 8); o->addr[3] = (uint8_t)c->earfcn;
+    o->addr[4] = (uint8_t)(c->pci >> 8);     o->addr[5] = (uint8_t)c->pci;
+    o->rssi = isfinite(c->dbm) ? level(c->dbm) : -127;
+    o->freq_khz = c->hz / 1000;
+    if (c->mcc) {
+        o->mcc = c->mcc; o->mnc = c->mnc; o->mnc_digits = c->mnc_digits;
+        o->tac = c->tac; o->cell_id = c->cell_id;
+        o->earfcn = c->own_earfcn;
+        if (c->op[0]) snprintf(o->name, sizeof(o->name), "%.15s %lu", c->op, (unsigned long)c->cell_id);
+        else snprintf(o->name, sizeof(o->name), "%03u-%0*u %lu", c->mcc, c->mnc_digits == 3 ? 3 : 2, c->mnc, (unsigned long)c->cell_id);
+    } else snprintf(o->name, sizeof(o->name), "LTE %lu PCI %u", (unsigned long)c->earfcn, c->pci);
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }

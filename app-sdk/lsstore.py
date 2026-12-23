@@ -81,7 +81,7 @@ MAX_SCREENS = 4
 MAX_SCREEN = 300 * 1024
 MAX_CLIP = 1536 * 1024
 ALLOWED_EXT = {".c", ".h", ".json", ".md", ".txt", ".png", ".gif"}
-QUIET_SKIP = {"build", ".vscode", ".git", ".gitignore", "__pycache__", ".studio-trash", ".DS_Store"}
+QUIET_SKIP = {"build", "tests", "air", ".vscode", ".git", ".gitignore", "__pycache__", ".studio-trash", ".DS_Store"}
 ID_RE = re.compile(r"^[a-z0-9_.-]{1,31}$")
 
 

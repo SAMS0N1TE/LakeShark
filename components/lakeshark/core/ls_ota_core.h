@@ -44,6 +44,8 @@ typedef enum {
     LS_OTA_ST_RESTARTING,
     LS_OTA_ST_FAILED,
     LS_OTA_ST_UPDATED,      /* this boot is a new build, on trial then kept */
+    LS_OTA_ST_ASK,          /* a native app is in the slot: park it first? */
+    LS_OTA_ST_PARKING,      /* saving that app to the SD card */
 } ls_ota_stage_t;
 
 /* Wire and trial policies shared with the host bench. */

@@ -43,7 +43,7 @@ static char skv[4][24];
 
 /* the pointer */
 static int mouse_col = -1, mouse_row = -1;
-enum { DRAG_NONE = 0, DRAG_TABLE, DRAG_TRACE, DRAG_BAR };
+enum { DRAG_NONE = 0, DRAG_TABLE, DRAG_TRACE, DRAG_HOLD };    /* HOLD: the trace or its map moves with it (sig_grab) */
 static int drag, drag_col0, drag_col1;
 static int32_t drag_bit0;
 static bool drag_moved;
@@ -610,7 +610,10 @@ static void signal_pane(ds_box_t b)
     const int est_rows = 2;
     int trace_rows = h - 2 - est_rows - msg_rows;
     if (trace_rows < 3) trace_rows = 3;
-    pane_trace(&trace, x, y, w, trace_rows);
+    /* a tall pane gives the capture's map and a time ruler a place */
+    const int map_rows = trace_rows >= 14 ? 3 : 1, under = map_rows > 1 ? 2 + map_rows : 2;
+    trace_rows -= under - 2;
+    pane_trace(&trace, x, y, w, trace_rows, map_rows);
     if (drag == DRAG_TRACE && drag_moved) {
         /* the stretch the drag will zoom to, over the bits */
         const int a = drag_col0 < drag_col1 ? drag_col0 : drag_col1, z = drag_col0 < drag_col1 ? drag_col1 : drag_col0;
@@ -619,8 +622,8 @@ static void signal_pane(ds_box_t b)
         lap_put_cell(a, ya, '[', DS_A(LAP_YELLOW | LAP_BRIGHT));
         lap_put_cell(z, ya, ']', DS_A(LAP_YELLOW | LAP_BRIGHT));
     }
-    y += trace_rows + 2;
-    h -= trace_rows + 2;
+    y += trace_rows + under;
+    h -= trace_rows + under;
     if (h <= 0) return;
     if (c->stage < DS_ST_DECODE) {
         ds_put(x, y, w, c->stage == DS_ST_FAILED ? DS_WARN : DS_DIM, "%s",
@@ -649,7 +652,16 @@ static void table_pane(ds_box_t b)
     if (h < 4) return;
     pane_table_title(x, y, w);
     table.still = true;
-    pane_table(&table, x, y + 1, w, h - 2);
+    /* room under the rows: which bits change, and how long the pulses are */
+    const int all = h - 2, rows = ds_proto_rows(p) + 1;
+    const int spare = all - rows - 1 >= 6 ? all - rows - 1 : 0;
+    pane_table(&table, x, y + 1, w, spare ? rows : all);
+    if (spare) {
+        int at = y + 2 + rows, room = spare;
+        const int mh = room >= 14 ? room / 2 : room;
+        if (pane_moves(x, at, w, mh > 12 ? 12 : mh)) { at += (mh > 12 ? 12 : mh) + 1; room = y + 1 + all - at; }
+        if (room >= 6) pane_pulses(ds_cap(ds_sel()), x, at, w, room > 13 ? 13 : room);
+    }
     pane_field_line(x, y + h - 1, w);
 }
 
@@ -861,12 +873,12 @@ static const help_t help_keys[] = {
     { "F2", "listen, stop" }, { "F3", "radio" }, { "F4", "frequency" }, { "F5", "measure again" },
     { "F6", "coding" }, { "F7", "field: pick, mark, make" }, { "F8", "edit the row" }, { "F9", "send, cancel" },
     { "F10 ALT", "menus" }, { "TAB 1-5", "the next pane" }, { ", .", "older, newer" }, { "h", "hex, bits, text" },
-    { "d", "fade what stays the same" }, { "v V", "signal view" }, { "q", "HQ or dots" }, { "z + -", "zoom" }, { "*", "keep it" },
+    { "d", "fade what stays the same" }, { "v V", "signal view" }, { "q", "HQ or dots" }, { "z + - 0", "zoom, all" }, { "*", "keep it" },
     { "o", "all settings" }, { "BACK", "drop a mark, zoom out" },
 };
 static const help_t help_mouse[] = {
     { "click", "pick" }, { "double-click", "open; a row edits it" }, { "drag on bits", "make a field" },
-    { "drag on trace", "zoom to it" }, { "wheel", "scroll; zoom the trace" }, { "right button", "what can be done there" },
+    { "drag on trace", "zoom to it, then move it" }, { "wheel", "scroll; zoom the trace" }, { "right button", "what can be done there" },
 };
 
 static void help_rows(const help_t *t, int n, int kw, int x, int y, int w, int hmax)
@@ -930,8 +942,9 @@ static void draw_help(void)
 
 /* ---- the pointer -------------------------------------------------------------- */
 
-static void drag_begin(int col, int row)
+static void drag_begin(int px, int py, int cw, int ch)
 {
+    const int col = px / cw, row = py / ch;
     drag = DRAG_NONE;
     drag_moved = false;
     drag_col0 = drag_col1 = col;
@@ -940,8 +953,8 @@ static void drag_begin(int col, int row)
         int r;
         int32_t bit;
         if (pane_table_hit(&table, col, row, &r, &bit) && r >= 0 && bit >= 0) { drag = DRAG_TABLE; drag_bit0 = bit; }
-    } else if (ds_in(&trace.trace, col, row)) drag = DRAG_TRACE;
-    else if (ds_in(&trace.bar, col, row) && ui_at.zoom_last) drag = DRAG_BAR;
+    } else if (ds_in(&trace.trace, col, row) && !ui_at.zoom_last) drag = DRAG_TRACE;
+    else if (sig_grab(&trace, px, py, cw, ch)) drag = DRAG_HOLD;
 }
 
 static void drag_move(int col, int row)
@@ -960,12 +973,6 @@ static void drag_move(int col, int row)
         if (col < trace.trace.x) drag_col1 = trace.trace.x;
         if (col >= trace.trace.x + trace.trace.w) drag_col1 = trace.trace.x + trace.trace.w - 1;
         break;
-    case DRAG_BAR: {
-        const uint32_t span = ui_at.zoom_last - ui_at.zoom_first, mid = pane_bar_pair(&trace, col);
-        const uint32_t a = mid > span / 2 ? mid - span / 2 : 0;
-        sig_zoom_to(a, a + span);
-        break;
-    }
     default: break;
     }
 }
@@ -1006,18 +1013,25 @@ static void pointer(void)
                 const int m = bar_title_at(col, row);
                 if (m >= 0 && menu_open != M_CTX && m != menu_open) menu_bar_open(m);
             }
-            if (ev.buttons & LAP_BUTTON_LEFT) drag_move(col, row);
+            if (!(ev.buttons & LAP_BUTTON_LEFT)) break;
+            if (drag == DRAG_HOLD) (void)sig_drag(ev.x, ev.y);
+            else drag_move(col, row);
             break;
         case LAP_INPUT_POINTER_DOWN:
             mouse_col = col; mouse_row = row;
             if (ev.button == 2) { if (!help) { menu_close(); ctx_open(col, row); } }
-            else if (ev.button == 0) drag_begin(col, row);
+            else if (ev.button == 0) drag_begin(ev.x, ev.y, cw, ch);
             break;
         case LAP_INPUT_POINTER_UP:
-            if (ev.button == 0) drag_end(col, row);
+            if (ev.button != 0) break;
+            if (drag == DRAG_HOLD) {
+                if (sig_drop()) { drag_end_ms = lap_millis(); focus_on(P_SIGNAL); }
+                drag = DRAG_NONE;
+            } else drag_end(col, row);
             break;
         case LAP_INPUT_FOCUS_LOST:
         case LAP_INPUT_RELEASE_ALL:
+            if (drag == DRAG_HOLD) (void)sig_drop();
             if (drag == DRAG_TABLE && drag_moved) ui_at.anchor = -1;   /* a drag cut short makes nothing */
             drag = DRAG_NONE;
             drag_moved = false;
@@ -1088,13 +1102,11 @@ static bool letter(char k)
     case 't': act_do(A_FIELD_VALUE); return true;
     case '*': act_do(A_STAR); return true;
     case '1': case '2': case '3': case '4': case '5': focus_on(k - '1'); return true;
+    case '0': sig_zoom_all(); return true;
     case '+': case '=': case '-': {
         const int d = k == '-' ? -1 : +1;
-        if (focus == P_SIGNAL) {
-            const ds_cap_t *c = ds_cap(ds_sel());
-            uint32_t first, last;
-            if (c) { sig_window(c, &first, &last); sig_zoom_wheel(first + (last - first) / 2, -d); }
-        } else if (ui_at.field >= 0 && ds_editing()) send_field_step(ui_at.field, d);
+        if (focus == P_SIGNAL) sig_zoom_mid(d > 0 ? 2.0f : 0.5f);
+        else if (ui_at.field >= 0 && ds_editing()) send_field_step(ui_at.field, d);
         return true;
     }
     default: return false;
@@ -1281,18 +1293,11 @@ bool desk_touch(int col, int row)
         focus_on(P_SIGNAL);
         if (ds_in(&trace.trace, col, row) || (trace.trace.w > 0 && row == trace.trace.y + trace.trace.h)) {
             const int m = pane_trace_msg(&trace, col);
-            if (dbl) sig_zoom_step();
+            if (dbl) { if (sig_zoom_deepest()) sig_zoom_all(); else sig_zoom_at(pane_trace_pair(&trace, col), 4.0f); }
             else if (m >= 0) ui_at.msg = m;
             return true;
         }
-        if (ds_in(&trace.bar, col, row)) {
-            if (ui_at.zoom_last) {
-                const uint32_t span = ui_at.zoom_last - ui_at.zoom_first, mid = pane_bar_pair(&trace, col);
-                const uint32_t a = mid > span / 2 ? mid - span / 2 : 0;
-                sig_zoom_to(a, a + span);
-            }
-            return true;
-        }
+        if (ds_in(&trace.bar, col, row)) return true;       /* sig_grab already brought the window there */
         const int m = pane_messages_hit(&msgs, col, row);
         if (m >= 0) {
             ui_at.msg = m;

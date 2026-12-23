@@ -199,7 +199,7 @@ static void wk_display(tui_surface *sf, tui_rect r, unsigned selected, int64_t n
     }
     if (y <= last) {
         const unsigned on_air = dmr_app_slot();
-        snprintf(line, sizeof(line), "AMBE+2 %s%s", dmr_app_voice() ? "ON" : "OFF  press V",
+        snprintf(line, sizeof(line), "AMBE+2 %s%s", dmr_app_voice() ? "ON" : LS_KEYS("OFF  press V", "OFF"),
                  on_air ? (on_air == 1 ? "  playing S1" : "  playing S2") : "");
         tui_put_str(sf, r, x, y, line, dmr_app_voice() ? WK_GREEN : WK_GREY);
         const int vol = wk_volume();

@@ -58,6 +58,7 @@ static uint16_t s_inst = 0xFFFF, s_upd = 0xFFFF;
 static uint32_t s_used;
 static char s_open[3] = "US";
 static bool s_find_here;
+static bool s_near;                    /* the borders are in: the view goes where the cursor is */
 static int s_km_i = 1;
 static tui_rect s_list, s_globe;
 static const float KM[] = { 25, 50, 100, 200 };
@@ -299,25 +300,6 @@ static void kinds_col(tui_surface *sf, tui_rect c, int x, int y, uint16_t kinds)
 }
 
 /* The card without the globe's outlines: a wire globe of its own. */
-static void wire_globe(tui_surface *sf, tui_rect r)
-{
-    static const char *const G[] = {
-        "      _.-~~~~~-._      ",
-        "   .-'   |   |   '-.   ",
-        " .'  .---+---+---.  '. ",
-        "/   /    |   |    \\   \\",
-        "|--+-----+---+-----+--|",
-        "\\   \\    |   |    /   /",
-        " '.  '---+---+---'  .' ",
-        "   '-.   |   |   .-'   ",
-        "      '-._____.-'      ",
-    };
-    const int h = (int)(sizeof(G) / sizeof(G[0])), x = r.x + (r.w - 23) / 2, y = r.y + (r.h - h) / 2;
-    for (int i = 0; i < h; i++) tui_put_str(sf, r, x, y + i, G[i], A(i == 4 ? TUI_CYAN : TUI_BLUE, TUI_BLACK));
-    if (r.h > h + 1)
-        tui_put_str(sf, r, r.x + 1, r.y + r.h - 1, LS_TEXT(t_packs_noglobe, "globe outlines come with MAP"), LS_ATTR_FAINT);
-}
-
 static void status(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
 {
     char t[64], a[12];
@@ -420,7 +402,7 @@ static void legend(tui_surface *sf, tui_rect r, int y)
     int x = r.x;
     tui_put_str(sf, r, x, y, "KINDS", LS_ATTR_FAINT);
     x += 6;
-    for (int i = 0; i < 8 && x < r.x + r.w; i++) {
+    for (int i = 0; i < 8 && x + 2 + (int)strlen(K[i]) <= r.x + r.w; i++) {
         tui_put_char(sf, r, x, y, i < 7 ? LS_HERE_GLYPH[i] : 'L', A(i < 7 ? LS_HERE_HUE[i] : BR(TUI_MAGENTA), TUI_BLACK));
         tui_put_str(sf, r, x + 2, y, K[i], LS_ATTR_DIM);
         x += 2 + (int)strlen(K[i]) + 1;
@@ -439,7 +421,7 @@ static void tree(tui_surface *sf, tui_rect r, const ls_packs_status_t *st)
         int y = r.y + 1;
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist, "No list of packs on the card yet."), A(BR(HUE), TUI_BLACK));
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist2, "REFRESH fetches it over Wi-Fi (about 60 KB)."), LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist3, "Or copy catalog.txt and packs from the desktop"), LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x, y++, ls_fit(r.w, LS_TEXT(t_packs_nolist3, "Or copy catalog.txt and packs from the desktop"), "Or copy catalog.txt and packs from a PC"), LS_ATTR_DIM);
         tui_put_str(sf, r, r.x, y++, LS_TEXT(t_packs_nolist4, "to /lakeshark/packs on the card."), LS_ATTR_DIM);
         if (st->state == LS_PACKS_NO_WIFI)
             tui_put_str(sf, r, r.x, y + 1, LS_TEXT(t_packs_nowifi_s, "No Wi-Fi now: join one in LINK."), A(BR(TUI_RED), TUI_BLACK));
@@ -477,11 +459,11 @@ static const char *say(const ls_packs_status_t *st, char *t, size_t n)
 static void globe_in(tui_surface *sf, tui_rect r)
 {
     s_globe = r;
-    if (ls_globe_load(OUTLINES) == LS_GLOBE_READY || ls_globe_has_shapes()) {
-        char code[8] = "";
-        if (s_cur < s_nvis && !s_vis[s_cur].head) code_of(&s_u[s_vis[s_cur].u], code);
-        ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL, LS_GLOBE_PACKS);
-    } else wire_globe(sf, s_globe);
+    char code[8] = "";
+    (void)ls_globe_load(OUTLINES);
+    if (!s_near && ls_globe_has_shapes()) { s_near = true; aim(); }
+    if (s_cur < s_nvis && !s_vis[s_cur].head) code_of(&s_u[s_vis[s_cur].u], code);
+    ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL, LS_GLOBE_PACKS);
 }
 
 /* A desk window: a menu bar (Packs, View) and one toolbar of raised
@@ -647,7 +629,7 @@ static void draw(tui_surface *sf, tui_rect a)
         if (ls_tui_cutout(&hole) && hole.x > right.x && hole.x < right.x + right.w) right.w = hole.x - 1 - right.x;
     }
     /* The globe in the wide column a window has too; stacked windows keep the rows for the list. */
-    const int gh = wide ? left.h - (compact ? 4 : 8) : compact ? 0 : body.h >= 56 ? 18 : body.h >= 40 ? 12 : 0;
+    const int gh = wide ? left.h - (compact ? 4 : 8) : compact ? 0 : !s_nu && body.h >= 44 ? body.h - 18 : body.h >= 56 ? 18 : body.h >= 40 ? 12 : 0;
     s_globe = tui_rect_make(left.x, left.y, left.w, gh > 0 ? gh : 0);
     /* zoom keys on the globe's top edge, right: a finger's width each, the
        row under them takes the touch too */
@@ -674,16 +656,12 @@ static void draw(tui_surface *sf, tui_rect a)
         s_gd.held = s_gd.moved = false;
     }
     if (gh > 0) {
-        if (ls_globe_load(OUTLINES) == LS_GLOBE_READY || ls_globe_has_shapes()) {
-            char code[8] = "";
-            if (s_cur < s_nvis && !s_vis[s_cur].head) code_of(&s_u[s_vis[s_cur].u], code);
-            ls_globe_draw(sf, s_globe, fill, NULL, code[0] ? code : NULL, LS_GLOBE_PACKS);
-            if (s_zin.w) {
-                const uint8_t kc = ls_ink(LS_INK_KEY, A(TUI_BLACK, TUI_WHITE));
-                tui_put_str(sf, s_globe, zx, s_globe.y, "  +  ", kc);
-                tui_put_str(sf, s_globe, zx + 6, s_globe.y, "  -  ", kc);
-            }
-        } else wire_globe(sf, s_globe);
+        globe_in(sf, s_globe);
+        if (s_zin.w) {
+            const uint8_t kc = ls_ink(LS_INK_KEY, A(TUI_BLACK, TUI_WHITE));
+            tui_put_str(sf, s_globe, zx, s_globe.y, "  +  ", kc);
+            tui_put_str(sf, s_globe, zx + 6, s_globe.y, "  -  ", kc);
+        }
     }
     int y = left.y + (gh > 0 ? gh : 0);
     status(sf, tui_rect_make(left.x, y, left.w, 2), &st);
@@ -696,9 +674,9 @@ static void draw(tui_surface *sf, tui_rect a)
     tui_rect mr = tui_rect_make(left.x, y, left.w, mh);
     ls_btn_bar_raised_slot(sf, mr, mine, 2, -1, LS_BTN_SLOT_QUICK);
     y += mh;
-    if (!compact) {
+    if (!compact && !st.installed) {
         tui_put_str(sf, tui_rect_make(left.x, y, left.w, 1), left.x, y,
-                    LS_TEXT(t_packs_users, "P25, FM and FREQS read these in HERE: near you"), LS_ATTR_DIM);
+                    ls_fit(left.w, LS_TEXT(t_packs_users, "P25, FM and FREQS read these in HERE: near you"), "HERE in P25, FM and FREQS reads these"), LS_ATTR_DIM);
         y++;
     }
     y += 1;
@@ -843,7 +821,11 @@ static void enter(void)
     s_ncat = -1;
     s_find_here = true;
     s_lfree = false;
-    if (ls_location_here(&la, &lo) != LS_LOC_SRC_NONE) ls_globe_target((float)la, (float)lo, 3.0f);
+    const bool here = ls_location_here(&la, &lo) != LS_LOC_SRC_NONE;
+    s_near = ls_globe_has_shapes();
+    if (s_near && here) ls_globe_target((float)la, (float)lo, 3.0f);
+    /* No borders yet, so nothing to look at closely: the whole of it. */
+    else if (!s_near) ls_globe_target(here && fabs(la) < 40 ? (float)la : 25.0f, here ? (float)lo : -95.0f, 1.0f);
 }
 
 const ls_tui_screen_t ls_scr_packs = {

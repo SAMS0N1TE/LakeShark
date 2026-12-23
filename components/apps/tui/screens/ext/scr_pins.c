@@ -72,7 +72,7 @@ static void enter(void)
     if (!ls_pins_runtime()) say("This board's pins are fixed: read only.", TUI_YELLOW);
     else if (ls_pins_rejected()) say("Saved pins not used this boot: board defaults running. Fix and save.", TUI_RED | TUI_BRIGHT);
     else if (ls_pins_pending()) say("Saved changes wait for a reboot (B).", TUI_YELLOW | TUI_BRIGHT);
-    else say("Arrows pick and step, digits type a GPIO, N = none.", LS_DIM_FG);
+    else say(LS_HINT("Arrows pick and step, digits type a GPIO, N = none.", "Tap a pin, then - and + change it."), LS_DIM_FG);
 }
 
 static bool staged_dirty(void)
@@ -156,7 +156,7 @@ static void save(void)
 static void reboot(void)
 {
 #ifdef ESP_PLATFORM
-    if (staged_dirty()) { say("Unsaved edits: S first, or U to drop them.", TUI_YELLOW | TUI_BRIGHT); return; }
+    if (staged_dirty()) { say(LS_KEYS("Unsaved edits: S first, or U to drop them.", "Unsaved edits: SAVE or UNDO first."), TUI_YELLOW | TUI_BRIGHT); return; }
     printf("pins: reboot to apply the pin table\n");
     vTaskDelay(pdMS_TO_TICKS(150));
     esp_restart();
@@ -171,7 +171,7 @@ static bool activate(int i)
     case 2:
         for (int k = 0; k < LS_PIN_COUNT; k++) s_stage[k] = ls_pin_default((ls_pin_id_t)k);
         s_imu = 0x68;
-        say("Board defaults staged: S to save.", TUI_YELLOW | TUI_BRIGHT);
+        say(LS_KEYS("Board defaults staged: S to save.", "Board defaults staged: SAVE keeps them."), TUI_YELLOW | TUI_BRIGHT);
         return true;
     case 3: reboot(); return true;
     default: return false;

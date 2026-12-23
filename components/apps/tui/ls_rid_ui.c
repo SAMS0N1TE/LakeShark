@@ -125,7 +125,7 @@ static void radar(tui_surface *sf,tui_rect a,int64_t now) {
     }
     ls_dots_blit(sf,pic,dots,w);
     tui_put_char(sf,a,pic.x+pic.w/2,pic.y+pic.h/2,'@',WHITE);
-    line(sf,a,a.h-2,LS_TEXT(t_ls_rid_ui_gps_bearing_else_rssi, "GPS bearing / else RSSI rank only"),LS_ATTR_DIM);
+    line(sf,a,a.h-2,ls_fit(a.w-3,LS_TEXT(t_ls_rid_ui_gps_bearing_else_rssi, "GPS bearing / else RSSI rank only"),ls_tr("By GPS, else RSSI")),LS_ATTR_DIM);
 }
 static const char *status_name(unsigned status) {
     static const char *const names[]={"UNDECLARED","ON GROUND","AIRBORNE","EMERGENCY","RID FAILURE"};
@@ -200,13 +200,13 @@ static void draw_body(tui_surface *sf,tui_rect a,int64_t now) {
     radar(sf,tui_rect_make(a.x,a.y+3,radar_w,radar_h),now);
     list_area=wide?tui_rect_make(a.x+radar_w,a.y+3,a.w-radar_w,a.h-3):tui_rect_make(a.x,a.y+3+radar_h,a.w,a.h-3-radar_h);
     ls_panel_box(sf,list_area,"HEARD DRONES",TUI_CYAN);
-    snprintf(s,sizeof(s),ls_tr("ID / RANGE / RSSI / AGE  [%s]"),ls_tr(SORT[sort])); line(sf,list_area,1,s,LS_ATTR_DIM);
+    snprintf(s,sizeof(s),ls_fit(list_area.w-6,ls_tr("ID / RANGE / RSSI / AGE  [%s]"),ls_tr("SORT [%s]")),ls_tr(SORT[sort])); line(sf,list_area,1,s,LS_ATTR_DIM);
     rows=(list_area.h-3)/3; if(rows<1) rows=1;
     if(!count) {
         const bool on=receiver()==LS_RID_RX_LISTENING;
         line(sf,list_area,3,on?"Listening for Remote ID...":receiver_name(),WHITE);
         /* Not listening: a tap here starts it (touch below), as R does. */
-        line(sf,list_area,5,on?"O receiver options":"Tap here or R to receive / O options",on?LS_ATTR_DIM:INK(TUI_YELLOW|TUI_BRIGHT));
+        line(sf,list_area,5,on?LS_KEYS("O receiver options", ""):LS_KEYS("Tap here or R to receive / O options", "Tap here to receive"),on?LS_ATTR_DIM:INK(TUI_YELLOW|TUI_BRIGHT));
         return;
     }
     int start=pick/rows*rows;

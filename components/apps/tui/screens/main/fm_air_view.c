@@ -424,7 +424,7 @@ bool fm_air_touch(int col, int row)
 {
     snap();
     const bool running = s_st.preset != AIR_PRESET_OFF;
-    if (tui_rect_contains(s_buttons, col, row)) {
+    if (ls_btn_in_bar(s_buttons, LS_BTN_SLOT_WATERFALL, col, row)) {
         const int slot = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (!running) {
             if (slot >= 0 && slot < N_START && air_can_scan()) {

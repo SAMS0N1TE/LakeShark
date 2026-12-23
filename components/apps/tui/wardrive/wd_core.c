@@ -169,6 +169,16 @@ const char *wd_kind_tag(int k)
     return k >= 0 && k < WD_KINDS ? N[k] : "?";
 }
 
+uint32_t wd_cell_earfcn(const uint8_t a[6]) { return (uint32_t)a[1] << 16 | (uint32_t)a[2] << 8 | a[3]; }
+unsigned wd_cell_pci(const uint8_t a[6]) { return (unsigned)a[4] << 8 | a[5]; }
+
+char *wd_addr_text(char *out, size_t cap, int kind, const uint8_t a[6])
+{
+    if (kind == WD_CELL) snprintf(out, cap, "%lu PCI %u", (unsigned long)wd_cell_earfcn(a), wd_cell_pci(a));
+    else snprintf(out, cap, "%02x:%02x:%02x:%02x:%02x:%02x", a[0], a[1], a[2], a[3], a[4], a[5]);
+    return out;
+}
+
 const char *wd_tag_word(uint16_t t)
 {
     /* most telling first */
@@ -412,10 +422,10 @@ int wd_drive_summarize(const char *stem, size_t budget, wd_drive_info_t *out)
         case 1:
             if (!fgets(line, sizeof(line), SM.f)) { fclose(SM.f); SM.f = NULL; SM.phase = 2; break; }
             used += strlen(line);
-            if (++SM.ln <= 2 || strlen(line) < 17) break;
+            if (++SM.ln <= 2 || !strchr(line, ',')) break;
             {
                 uint32_t h = 2166136261u;
-                for (int i = 0; i < 17; i++) h = (h ^ (uint8_t)line[i]) * 16777619u;
+                for (int i = 0; line[i] && line[i] != ','; i++) h = (h ^ (uint8_t)line[i]) * 16777619u;
                 h = (h ^ h >> 16) & 0xFFFF;
                 if (!(sm_seen[h >> 3] & (1u << (h & 7)))) { sm_seen[h >> 3] |= (uint8_t)(1u << (h & 7)); SM.o.finds++; }
             }
@@ -719,10 +729,10 @@ static void quoted(sink_t *k, const char *s)
 int wd_csv_header(char *out, size_t cap, const char *board)
 {
     sink_t k = { out, cap, 0, !cap };
-    put(&k, "WigleWifi-1.4,appRelease=WARDRIVE-1.0,model=ESP32-P4,release=ESP-IDF,device=LakeShark,"
+    put(&k, "WigleWifi-1.6,appRelease=WARDRIVE-1.0,model=ESP32-P4,release=ESP-IDF,device=LakeShark,"
             "display=TUI,board=%s,brand=LakeShark\n"
-            "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,"
-            "AccuracyMeters,Type\n", board && *board ? board : "LakeShark");
+            "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,"
+            "AccuracyMeters,RCOIs,MfgrId,Type\n", board && *board ? board : "LakeShark");
     return k.over ? -1 : (int)k.n;
 }
 
@@ -732,17 +742,36 @@ static int row(char *out, size_t cap, const wd_dev_t *e, int rssi, double lat, d
     char when[20];
     const long first = S.utc_base + (long)(e->first_ms / 1000);
     if (S.utc_base < UTC_MIN / 2 || first < UTC_MIN || !wd_utc_text(when, (uint32_t)first)) return -1;
-    const bool wifi = e->kind == WD_WIFI;
+    const bool wifi = e->kind == WD_WIFI, cell = e->kind == WD_CELL;
     sink_t k = { out, cap, 0, false };
-    put(&k, "%02x:%02x:%02x:%02x:%02x:%02x,", e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5]);
-    quoted(&k, e->name);
-    put(&k, ",%s,%s,%u,%d,%.7f,%.7f,", wifi ? wd_auth_name(e->auth) : "Misc [LE]", when,
-        wifi ? (unsigned)e->channel : 0u, rssi, lat, lon);
+    if (cell) {
+        /* The network's digits, area and cell number for an address; the
+           operator for a name; EARFCN for a frequency. */
+        char op[sizeof(e->name)];
+        snprintf(op, sizeof(op), "%s", e->name);
+        char *sp = strrchr(op, ' ');
+        if (!sp || (op[0] >= '0' && op[0] <= '9')) op[0] = 0; else *sp = 0;
+        char net[8];
+        snprintf(net, sizeof(net), "%03u%0*u", e->mcc % 1000u, e->mnc_digits == 3 ? 3 : 2, e->mnc % 1000u);
+        put(&k, "%s_%u_%lu,", net, e->tac, (unsigned long)e->cell_id);
+        quoted(&k, op);
+        put(&k, ",LTE;%s,%s,,%lu,", net, when, (unsigned long)(e->earfcn ? e->earfcn : wd_cell_earfcn(e->addr)));
+    } else {
+        put(&k, "%02x:%02x:%02x:%02x:%02x:%02x,", e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5]);
+        quoted(&k, e->name);
+        put(&k, ",%s,%s,%u,", wifi ? wd_auth_name(e->auth) : "Misc [LE]", when, wifi ? (unsigned)e->channel : 0u);
+        const unsigned ch = wifi ? e->channel : 0;
+        if (ch) put(&k, "%u", ch == 14 ? 2484u : ch < 14 ? 2407u + 5 * ch : 5000u + 5 * ch);
+        put(&k, ",");
+    }
+    put(&k, "%d,%.7f,%.7f,", rssi, lat, lon);
     if (isfinite(alt)) put(&k, "%.1f", (double)alt);
     put(&k, ",");
     /* HDOP is dimensionless; 5 m a unit is an assumption, not a measurement. */
     if (isfinite(hdop) && hdop > 0) put(&k, "%.1f", (double)hdop * 5.0);
-    put(&k, ",%s\n", wifi ? "WIFI" : "BLE");
+    put(&k, ",,");
+    if (e->kind == WD_BLE && (e->ad_have & 1)) put(&k, "%u", e->company);
+    put(&k, ",%s\n", wifi ? "WIFI" : cell ? "LTE" : "BLE");
     return k.over ? -1 : (int)k.n;
 }
 
@@ -893,6 +922,11 @@ int wd_note(const wd_obs_t *o, uint32_t now)
         ad_note(e, o);
         if (o->kind == WD_WIFI && o->auth != WD_AUTH_UNKNOWN) e->auth = o->auth;
         if (o->channel) e->channel = o->channel;
+        if (o->mcc && !e->mcc) snprintf(e->name, sizeof(e->name), "%s", o->name);     /* its broadcast, read since */
+    }
+    if (o->mcc) {
+        e->mcc = o->mcc; e->mnc = o->mnc; e->mnc_digits = o->mnc_digits;
+        e->tac = o->tac; e->cell_id = o->cell_id; e->earfcn = o->earfcn;
     }
     e->sample_ms = e->last_ms = now;
     e->last_rssi = o->rssi;
@@ -909,7 +943,7 @@ int wd_note(const wd_obs_t *o, uint32_t now)
     }
     if (stronger) e->rssi = o->rssi;
     /* WiGLE rows are what this board heard: a party member's report is not one */
-    if ((o->kind == WD_WIFI || o->kind == WD_BLE) && o->radio != WD_RADIO_PEER && fresh && S.utc_base && !S.replay) {
+    if ((o->kind == WD_WIFI || o->kind == WD_BLE || (o->kind == WD_CELL && o->mcc)) && o->radio != WD_RADIO_PEER && fresh && S.utc_base && !S.replay) {
         bool want = !(e->flags & WD_F_ROW) || o->rssi >= e->row_rssi + 6;
         if (!want) {
             float ax, az, bx, bz;
@@ -1044,7 +1078,7 @@ static bool gpx_write(void)
           "<gpx version=\"1.1\" creator=\"LakeShark WARDRIVE\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n", f);
     iso(when, S.utc_base + (long)(S.start_ms / 1000));
     fprintf(f, "<metadata><name>%s</name>%s%s%s</metadata>\n", S.stamp, when[0] ? "<time>" : "", when, when[0] ? "</time>" : "");
-    /* Cells and drones have no WiGLE row: they are waypoints here. */
+    /* Cells and drones are waypoints here: few of them have a WiGLE row. */
     for (int base = 0;; base += 32) {
         wd_lock();
         const int count = nd;
@@ -1056,8 +1090,12 @@ static bool gpx_write(void)
             if (when[0]) fprintf(f, "<time>%s</time>", when);
             fputs("<name>", f);
             xml_text(f, e->name[0] ? e->name : e->kind == WD_CELL ? "cell" : "drone");
-            fprintf(f, "</name><desc>%s, strongest %d dBm, heard %lu times</desc><type>%s</type></wpt>\n",
-                    e->kind == WD_CELL ? "LTE cell" : "drone link", e->rssi, (unsigned long)e->seen,
+            /* "LTE 5035 PCI 475" is a cell's address: the readers look for it. */
+            if (e->kind == WD_CELL) {
+                fprintf(f, "</name><desc>LTE %lu PCI %u", (unsigned long)wd_cell_earfcn(e->addr), wd_cell_pci(e->addr));
+                if (e->mcc) fprintf(f, " area %u", e->tac);
+            } else fputs("</name><desc>drone link", f);
+            fprintf(f, ", strongest %d dBm, heard %lu times</desc><type>%s</type></wpt>\n", e->rssi, (unsigned long)e->seen,
                     e->kind == WD_CELL ? "cell" : "drone");
         }
         wd_unlock();

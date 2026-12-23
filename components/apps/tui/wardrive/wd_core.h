@@ -7,11 +7,12 @@
    (wd_feed.h), notes what it heard here, appends WiGLE rows to the live log
    and writes the exports. The screen reads the same state under wd_lock().
 
-   The CSV is WigleWifi-1.4: one row the first time a network is heard with a
-   position and a clock, again when it is 6 dB stronger than its last row, and
-   again 50 m on from where that row was. Wi-Fi and Bluetooth only: WiGLE has
-   no row for an LTE cell known by EARFCN and PCI alone, nor for a drone; those
-   go into the GPX as waypoints beside the track. */
+   The CSV is WigleWifi-1.6 (1.4 before: the readers take both): one row the
+   first time a network is heard with a position and a clock, again when it is
+   6 dB stronger than its last row, and again 50 m on from where that row was.
+   Wi-Fi, Bluetooth, and LTE cells whose operator, area and number are known:
+   WiGLE has no row for one known by EARFCN and PCI alone, nor for a drone.
+   Every cell and drone is a waypoint in the GPX, beside the track. */
 #ifndef WD_CORE_H
 #define WD_CORE_H
 
@@ -56,6 +57,8 @@ enum {
     WD_AUTH_WPA3, WD_AUTH_WPA2_WPA3, WD_AUTH_OWE, WD_AUTH_WAPI, WD_AUTH_WPA3_EAP, WD_AUTH_UNKNOWN
 };
 /* ...and the five classes the counters show. */
+/* The tags that make a find a target (what HUNT lists), not just a note. */
+#define WD_HIT_TAGS ((uint16_t)~(WD_T_REGULAR | WD_T_NEWHERE))
 enum { WD_SEC_OPEN, WD_SEC_WEP, WD_SEC_WPA, WD_SEC_WPA2, WD_SEC_WPA3, WD_SECS };
 
 #define WD_CAP      4096        /* devices held; the least recently heard leaves a full table */
@@ -94,6 +97,11 @@ typedef struct {
     int16_t mfg0, svc0;
     uint16_t appearance;
     uint8_t ble_type;           /* Bluetooth address type + 1 (1 public, 2 random...); 0 not known */
+    /* An LTE cell: what its broadcast says it is, mcc 0 not read.
+       addr: which of several masts [0], EARFCN [1..3], PCI [4..5]. */
+    uint8_t mnc_digits;
+    uint16_t mcc, mnc, tac;
+    uint32_t cell_id, earfcn;   /* earfcn: in the band it named, 0 the address's */
 } wd_obs_t;
 
 #define WD_F_PLACED 1           /* lat/lon hold where it was strongest */
@@ -117,6 +125,9 @@ typedef struct {
        in wd_obs_t. */
     uint8_t ad_have, ble_type;  /* ble_type as in wd_obs_t */
     uint16_t company, uuid16, appearance;
+    uint8_t mnc_digits;         /* an LTE cell, as in wd_obs_t */
+    uint16_t mcc, mnc, tac;
+    uint32_t cell_id, earfcn;
 } wd_dev_t;
 
 typedef struct { double lat, lon; float x, z, alt, speed; uint32_t ms; } wd_pt_t;
@@ -201,6 +212,11 @@ void wd_view_origin(double lat, double lon);
 const char *wd_kind_name(int kind);
 const char *wd_kind_short(int kind);
 const char *wd_kind_tag(int kind);
+/* A cell's channel and sector from its address. */
+uint32_t wd_cell_earfcn(const uint8_t addr[6]);
+unsigned wd_cell_pci(const uint8_t addr[6]);
+/* An address as shown: a MAC, or a cell's "5110 PCI 475". */
+char *wd_addr_text(char *out, size_t cap, int kind, const uint8_t addr[6]);
 /* The highest-priority WD_T_* bit's word ("ALPR", "BODYCAM", ...), "" none. */
 const char *wd_tag_word(uint16_t tags);
 

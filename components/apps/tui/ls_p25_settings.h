@@ -158,13 +158,13 @@ static void ps_value(int i, char *out, size_t n)
     case LS_P25_SETTING_FOLLOW_HERE:
         snprintf(out, n, "%s", P25.roster_follow_off && P25.roster_applies ? "OFF HERE" : "ON");
         break;
-    case LS_P25_SETTING_FORGET_LIST: snprintf(out, n, "ENTER clears it"); break;
+    case LS_P25_SETTING_FORGET_LIST: snprintf(out, n, LS_KEYS("ENTER clears it", "clears it")); break;
     case 18: if (P25.hold_tg) snprintf(out, n, "TG %u / HELD", P25.hold_tg); else snprintf(out, n, "OFF"); break;
     case 19: snprintf(out, n, "TG %u", P25.grant_on_traffic ? P25.grant_talkgroup : (unsigned)P25.dsd_tg); break;
-    case 20: case 22: case 23: snprintf(out, n, "ENTER talkgroup number"); break;
+    case 20: case 22: case 23: snprintf(out, n, LS_KEYS("ENTER talkgroup number", "talkgroup number")); break;
     case 21: snprintf(out, n, "%s", P25.list_mode == 1 ? "ALLOW ONLY" : P25.list_mode == 2 ? "FOLLOW NONE" : "ALL"); break;
-    case 24: snprintf(out, n, "%s", p25_program_survey_active_now() ? "RUNNING / ENTER cancels" : "ENTER starts"); break;
-    case 25: case 26: snprintf(out, n, "%u entries / ENTER to view", i == 25 ? P25.lockout_count : P25.allow_count); break;
+    case 24: snprintf(out, n, "%s", p25_program_survey_active_now() ? LS_KEYS("RUNNING / ENTER cancels", "RUNNING / tap to cancel") : LS_KEYS("ENTER starts", "tap to start")); break;
+    case 25: case 26: snprintf(out, n, LS_KEYS("%u entries / ENTER to view", "%u entries"), i == 25 ? P25.lockout_count : P25.allow_count); break;
     case 16: {
         /* The system name is what the operator recognises; the path is what
            they chose. Neither is useful before a profile has ever loaded, so
@@ -175,7 +175,7 @@ static void ps_value(int i, char *out, size_t n)
         else if (ps && ps->active_valid)
             snprintf(out, n, "loaded");
         else
-            snprintf(out, n, "none / ENTER chooses");
+            snprintf(out, n, LS_KEYS("none / ENTER chooses", "none"));
         break;
     }
     }

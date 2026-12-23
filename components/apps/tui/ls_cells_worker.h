@@ -192,8 +192,17 @@ static void cells_catalog_close(void) {
 /* Catalog rows from PSRAM when it fits there. A state count looks up every
    cell of all 52 states twice; from the card each lookup was a dozen reads,
    about 30 ms a cell, and a count took over a minute of carto-idle. */
+#include "ls_cells_keep.h"
+#ifdef LS_CARTOCORE_HOST
+static bool cells_owner(void) { return true; }
+#else
+static TaskHandle_t cells_task;        /* carto-idle */
+static bool cells_owner(void) { return xTaskGetCurrentTaskHandle()==cells_task; }
+#endif
 static bool cells_cat_read(bool world,uint64_t offset,void *dst,size_t n) {
-    uint8_t *mem=world?wcat.mem:cw.catalog_mem;uint64_t bytes=world?wcat.bytes:cw.catalog_bytes;
+    uint64_t bytes=world?wcat.bytes:cw.catalog_bytes;
+    const uint8_t *mem=keep_rows(world?&wcat.mem:&cw.catalog_mem,world?wcat.fd:cw.catalog,bytes,(world?4u:2u)<<20,
+                                 cells_owner(),atomic_load(&map_wanted));
     if(mem) {
         if(offset>bytes || n>bytes-offset)return false;
         memcpy(dst,mem+offset,n);return true;
@@ -1323,7 +1332,12 @@ static void cells_step(void) {
 }
 static void cells_service(void) {
     if(xSemaphoreTake(command_lock,0)!=pdTRUE)return;
+#ifndef LS_CARTOCORE_HOST
+    cells_task=xTaskGetCurrentTaskHandle();
+#endif
     cells_step();
+    if(keep_due(cw.catalog_mem || wcat.mem,atomic_load(&map_wanted) || atomic_load(&view_active) || dl.active || cells_work.downloading))
+        keep_free(&cw.catalog_mem,&wcat.mem);
     if(cells_overview_both && sd_map && sd_map->set && !source_refreshing && esp_timer_get_time()-cells_overview_at>2000000) {
         const int d=cells_domain(centre_lat,centre_lon);cells_overview_at=esp_timer_get_time();
         if(d>=0 && d!=(int)cells_overview_world)(void)cells_release_source();

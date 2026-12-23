@@ -203,3 +203,24 @@ LS_CASE(aviation_is_marked_lr2021_only)
 {
     LS_CHECK(exp_aviation.lr2021_only);
 }
+
+static void chips(const char *hex, uint8_t *out)
+{
+    memset(out, 0, 28);
+    for (int i = 0; hex[i]; i++) {
+        const int v = hex[i] <= '9' ? hex[i] - '0' : hex[i] - 'A' + 10;
+        for (int b = 0; b < 4; b++) { const int c = 2 * (4 * i + b) + !(v >> (3 - b) & 1); out[c >> 3] |= (uint8_t)(0x80 >> (c & 7)); }
+    }
+}
+/* Received messages, from the Mode S literature (pyModeS's tests). */
+LS_CASE(a_mode_s_checksum_proves_or_carries_the_address)
+{
+    uint8_t c[28]; uint32_t a;
+    chips("8D4840D6202CC371C32CE0576098", c); LS_EQ_INT(aviation_df(c, 28), 17);
+    LS_CHECK(aviation_address(c, 28, 17, &a)); LS_EQ_UINT(a, 0x4840D6);
+    c[10] ^= 0xc0; LS_CHECK(!aviation_address(c, 28, 17, &a)); LS_EQ_UINT(a, 0);
+    chips("A0001839CA3800315800007448D9", c); LS_EQ_INT(aviation_df(c, 28), 20);
+    LS_CHECK(!aviation_address(c, 28, 20, &a)); LS_EQ_UINT(a, 0x400940);
+    chips("A000139381951536E024D4CCF6B5", c); LS_CHECK(!aviation_address(c, 28, 20, &a)); LS_EQ_UINT(a, 0x3C4DD2);
+    LS_CHECK(!aviation_address(c, 10, 20, &a)); LS_CHECK(!aviation_address(c, 28, 24, &a)); LS_CHECK(!aviation_address(NULL, 28, 17, &a));
+}

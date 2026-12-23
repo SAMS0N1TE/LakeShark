@@ -10,6 +10,7 @@
 #include "esp_attr.h"
 #include "ls_box.h"
 #include "ls_deskui.h"
+#include "ls_slide.h"
 
 /* Shared out of line: avoid duplicating corner clipping at every label. */
 void ls_safe_line(tui_surface *sf, tui_rect area, int row,
@@ -23,6 +24,14 @@ void ls_safe_line(tui_surface *sf, tui_rect area, int row,
     if (right > cols - pad) right = cols - pad;
     if (right <= left) return;
     tui_rect line = tui_rect_make(left, row, right - left, 1);
+    /* "Stop WATCH first (W)": the letter is for a keyboard. */
+    char plain[128];
+    const char *at = ls_tui_keys_shown() ? NULL : strstr(text, " (");
+    while (at && !(at[2] >= 'A' && at[2] <= 'Z' && at[3] == ')')) at = strstr(at + 1, " (");
+    if (at && strlen(text) < sizeof(plain)) {
+        snprintf(plain, sizeof(plain), "%.*s%s", (int)(at - text), text, at + 4);
+        text = plain;
+    }
     tui_put_str(sf, line, left, row, text, attr);
 }
 
@@ -47,9 +56,20 @@ EXT_RAM_BSS_ATTR static int64_t s_btn_change[BTN_SLOTS][MAX_HITS];
    record, and only a change within the same bar is a change. */
 EXT_RAM_BSS_ATTR static int32_t s_btn_at[BTN_SLOTS][MAX_HITS];
 
+/* A page drawn where nobody sees it: its keys are no change to the ones on the glass. */
+static bool s_btn_unseen;
+void ls_btn_unseen(bool on) { s_btn_unseen = on; }
+/* Another screen: its keys are new, not changed. */
+void ls_btn_forget(void)
+{
+    memset(s_btn_value, 0, sizeof(s_btn_value));
+    memset(s_btn_change, 0, sizeof(s_btn_change));
+}
+
 /* Records key i's face; true while it shows a fresh change (a press, a new value). */
 static bool btn_changed(int slot, int i, uint32_t token, tui_rect bar, int64_t now)
 {
+    if (s_btn_unseen) return false;
     const int32_t at = (int32_t)(((uint32_t)(uint16_t)bar.y << 16) | (uint16_t)bar.x);
     if (s_btn_value[slot][i] && s_btn_value[slot][i] != token && s_btn_at[slot][i] == at)
         s_btn_change[slot][i] = now;
@@ -85,6 +105,21 @@ static int hit_find(const hit_t *h, int n, int col, int row)
 static char drip_glyph(void)
 {
     return 'v';   /* steady: it falls only when there is something new, not on a clock */
+}
+
+const char *ls_fit(int w, const char *full, const char *brief)
+{
+    return (int)strlen(full) <= w ? full : brief;
+}
+
+int ls_fit_words(const char *s, int w)
+{
+    int n = (int)strlen(s);
+    if (n <= w) return n;
+    if (w < 0) w = 0;
+    for (n = w; n > 0 && s[n] != ' '; n--) { }
+    while (n > 0 && strchr(" ,+/:-", s[n - 1])) n--;
+    return n < 3 ? w : n;
 }
 
 /* A label that does not fit is shortened on purpose, not cut mid-word.
@@ -130,13 +165,31 @@ static int button_want(const ls_btn_t *b, int row_h)
 /* The buttons in the interface language: a copy whose label and value are
    ls_tr()'d, or the caller's own array in English. */
 #define TR_BTN_MAX 32
+/* A button's second line that is only the key's name: "< BACK" over "ESC". */
+static bool names_key(const char *v)
+{
+    static const char *const K[] = { "ESC", "ENTER", "SPACE", "TAB", "PGUP", "PGDN", "DEL", "BS", "UP", "DOWN" };
+    if (!v || !v[0]) return false;
+    if (v[0] == 'F' && v[1] >= '1' && v[1] <= '9' && (!v[2] || (v[2] >= '0' && v[2] <= '9' && !v[3]))) return true;
+    for (unsigned i = 0; i < sizeof(K) / sizeof(K[0]); i++) if (!strcmp(v, K[i])) return true;
+    return false;
+}
+
 static const ls_btn_t *tr_buttons(const ls_btn_t *btn, int n, ls_btn_t *copy)
 {
-    if (ls_i18n_lang() == LS_LANG_EN || !btn || n <= 0 || n > TR_BTN_MAX) return btn;
+    const bool en = ls_i18n_lang() == LS_LANG_EN, bare = !ls_tui_keys_shown();
+    if ((en && !bare) || !btn || n <= 0 || n > TR_BTN_MAX) return btn;
     for (int i = 0; i < n; i++) {
         copy[i] = btn[i];
-        copy[i].label = ls_tr(btn[i].label);
-        copy[i].value = ls_tr(btn[i].value);
+        if (bare) {
+            if (names_key(copy[i].value)) copy[i].value = NULL;
+            const char *l = copy[i].label;       /* "U UPDATE": the letter goes */
+            const char k = copy[i].key >= 'a' && copy[i].key <= 'z' ? (char)(copy[i].key - 32) : copy[i].key;
+            if (l && k > ' ' && l[0] == k && l[1] == ' ' && l[2] > ' ') copy[i].label = l + 2;
+        }
+        if (en) continue;
+        copy[i].label = ls_tr(copy[i].label);
+        copy[i].value = ls_tr(copy[i].value);
     }
     return copy;
 }
@@ -583,6 +636,45 @@ void ls_slider1_draw(tui_surface *sf, tui_rect r, const char *label,
     if (bar && live) *bar = tui_rect_make(x + 1, y, inner, 1);
 }
 
+/* The bottom sheet's keys: decks an app was told to leave no rows for. */
+#if LS_HAS_SLIDES
+static bool s_deck_on;
+static int s_deck_n;
+static uint32_t s_deck_hits;      /* keys an app has looked up from the sheet */
+uint32_t ls_btn_deck_hits(void) { return s_deck_hits; }
+EXT_RAM_BSS_ATTR static ls_deck_key_t s_deck[LS_DECK_MAX];
+void ls_btn_deck_set(bool on) { s_deck_on = on; s_deck_n = 0; }
+bool ls_btn_deck_on(void) { return s_deck_on; }
+#if defined(LS_SWIPE_TRIAL)
+bool ls_tui_is_square(void) { return false; }    /* a tall panel, its buttons hidden or not */
+#else
+bool ls_tui_is_square(void) { return s_deck_on && !ls_tui_compact(); }
+#endif
+int ls_btn_deck_count(void) { return s_deck_n; }
+const ls_deck_key_t *ls_btn_deck_at(int i) { return i >= 0 && i < s_deck_n ? &s_deck[i] : NULL; }
+/* A deck with no rows: its keys are kept here, and their hits lie on rows no
+   screen has, so the app's own touch() answers for them unchanged. */
+static void deck_take(const ls_btn_t *btn, int n, int slot, const uint8_t *hues)
+{
+    for (int i = 0; i < n && i < MAX_HITS; i++) {
+        const int row = LS_DECK_ROW + slot * MAX_HITS + i;
+        s_btn_enabled[slot][i] = !btn[i].dim;
+        s_btn_keys[slot][i] = btn[i].key;
+        s_btn_hit[slot][i] = (hit_t){0, (int16_t)row, 0, (int16_t)row};
+        s_btn_n[slot] = i + 1;
+        if (s_deck_n >= LS_DECK_MAX) continue;
+        ls_deck_key_t *k = &s_deck[s_deck_n++];
+        snprintf(k->label, sizeof(k->label), "%s", btn[i].label ? btn[i].label : "");
+        snprintf(k->value, sizeof(k->value), "%s", btn[i].value ? btn[i].value : "");
+        k->key = btn[i].key;
+        k->on = btn[i].on;
+        k->dim = btn[i].dim;
+        k->hue = hues ? hues[i] & 7 : 0;
+        k->row = (int16_t)row;
+    }
+}
+#endif
+
 static int s_force_rows;
 /* A key grid lays its rows out full width and fits the corners after (grid_fit_corners). */
 static bool s_grid_fit;
@@ -598,6 +690,9 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
     btn = tr_buttons(btn, n, tr_copy);
     if (slot < 0 || slot >= BTN_SLOTS) slot = 0;
     hit_clear(s_btn_hit[slot], &s_btn_n[slot]);
+#if LS_HAS_SLIDES
+    if (s_deck_on && bar.h < 1 && n > 0) { deck_take(btn, n, slot, s_btn_hues); return; }
+#endif
     if (!sf || n <= 0 || bar.w < 6 || bar.h < 1) return;
     if (ls_tui_compact()) { compact_bar(sf, bar, btn, n, focus, slot); return; }
     const bool key_hints = ls_tui_keyboard_mode();
@@ -750,17 +845,20 @@ static void button_bar(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
         const int text_w = h >= 3 ? box.w - 2 : box.w;
         char cut[48];
         if (compact_value && (int)strlen(lab) > text_w) {
-            /* "LABEL VALUE" on one line: the value gives way first, down to
-               three columns, then the label. */
+            /* "LABEL VALUE" on one line: the value gives way, down to three
+               columns; past that the label stands alone. */
             const int ll = (int)strlen(btn[i].label ? btn[i].label : "");
             const int vl = (int)strlen(btn[i].value);
             int vw = text_w - ll - 1;
             if (vw < 3) vw = vl < 3 ? vl : 3;
             int lwid = text_w - 1 - vw;
             char a[24], b[24];
-            fit_label(a, sizeof(a), btn[i].label, lwid);
-            fit_label(b, sizeof(b), btn[i].value, vw);
-            snprintf(cut, sizeof(cut), "%s %s", a, b);
+            if (lwid < ll) fit_label(cut, sizeof(cut), btn[i].label, text_w);
+            else {
+                fit_label(a, sizeof(a), btn[i].label, lwid);
+                fit_label(b, sizeof(b), btn[i].value, vw);
+                snprintf(cut, sizeof(cut), "%s %s", a, b);
+            }
         } else fit_label(cut, sizeof(cut), lab, text_w);
         int lw = (int)strlen(cut);
         if (lw > text_w) { cut[text_w] = 0; lw = text_w; }
@@ -879,7 +977,23 @@ bool ls_btn_compact_fits(tui_rect bar, const ls_btn_t *btn, int n)
     return true;
 }
 
+int ls_btn_bar_height(int rows)
+{
+#if LS_HAS_SLIDES
+    if (s_deck_on) return 0;
+#endif
+    return rows;
+}
+
 int ls_btn_raised_height(tui_rect area, int n)
+{
+#if LS_HAS_SLIDES
+    if (s_deck_on) return 0;         /* the keys are on the bottom sheet */
+#endif
+    return ls_btn_raised_height_shown(area, n);
+}
+
+int ls_btn_raised_height_shown(tui_rect area, int n)
 {
     if (n < 1 || area.w < 1 || area.h < 1) return 0;
     /* One-row keys average about twelve columns with their gap. */
@@ -993,7 +1107,26 @@ int ls_btn_hit_slot(int col, int row, int slot)
     int i = hit_find(s_btn_hit[slot], s_btn_n[slot], col, row);
     if (i < 0 || !s_btn_enabled[slot][i]) return -1;
     s_btn_change[slot][i] = esp_timer_get_time();
+#if LS_HAS_SLIDES
+    if (row >= LS_DECK_ROW) s_deck_hits++;
+#endif
     return i;
+}
+
+/* A bar that owns its rows, or its key pressed on the bottom sheet, where it
+   has none. */
+bool ls_btn_in_bar(tui_rect bar, int slot, int col, int row)
+{
+    if (tui_rect_contains(bar, col, row)) return true;
+#if LS_HAS_SLIDES
+    if (row >= LS_DECK_ROW && slot >= 0 && slot < BTN_SLOTS && hit_find(s_btn_hit[slot], s_btn_n[slot], col, row) >= 0) {
+        s_deck_hits++;
+        return true;
+    }
+#else
+    (void)slot;
+#endif
+    return false;
 }
 
 int ls_btn_count_slot(int slot)
@@ -1031,6 +1164,9 @@ int ls_btn_shortcut(char ch, int slot)
 
 void ls_btn_clear_hits(void)
 {
+#if LS_HAS_SLIDES
+    s_deck_n = 0;
+#endif
     memset(s_btn_n,0,sizeof(s_btn_n));
 }
 
@@ -1063,7 +1199,7 @@ bool ls_btn_navigate(ls_tk_t key, int *slot, int *focus, bool two_bars)
         if(score<best_score){best_score=score;best_slot=s;best=i;}
     }
     if(best>=0){*slot=best_slot;*focus=best;}
-    else if(key==LS_TK_TAB) {*focus=-1;return ls_btn_navigate(key,slot,focus,two_bars);}
+    else if(key==LS_TK_TAB && have) {*focus=-1;return ls_btn_navigate(key,slot,focus,two_bars);}   /* round again; with no key to land on, stay */
     return true;
 }
 
@@ -1118,7 +1254,7 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
         /* Two borders, the art, the name, and the row of air that separates
            one tile from the next. */
         const int want_h = 2 + LS_ICON_ROWS + 1 + 1;
-        const int fits_rows = area.h / want_h;
+        const int fits_rows = (area.h + 1) / want_h;    /* the last row needs no air under it */
         if (fits_rows >= 1 && rows > fits_rows) {
             const int want_cols = (n + fits_rows - 1) / fits_rows;
             /* The art has a width as well as a height, and a tile too narrow
@@ -1134,6 +1270,7 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
 
     int tw = area.w / cols;
     int th = area.h / rows;
+    if (th == LS_ICON_ROWS + 3 && (area.h + 1) / rows > th) th++;
     if (th > TILE_MAX_H) th = TILE_MAX_H;
     if (th < 4) {
 
@@ -1229,8 +1366,7 @@ void ls_tile_grid(tui_surface *sf, tui_rect area, const ls_tile_t *tile,
            so drawing it anyway would land on whatever the icon or the
            border owns there. */
         if (tile_sub && text_h >= 2 && text_y + 1 < box.y + box.h) {
-            int sw = (int)strlen(tile_sub);
-            if (sw > box.w - 2) sw = box.w - 2;
+            const int sw = ls_fit_words(tile_sub, box.w - 2);
             char cut[24];
             snprintf(cut, sizeof(cut), "%.*s", sw, tile_sub);
             tui_put_str(sf, box, box.x + (box.w - sw) / 2, text_y + 1, cut, sub_at);
@@ -1923,6 +2059,7 @@ void ls_dui_vfd(tui_surface *sf, tui_rect r, const char *text, int flags)
     if (!text) text = "";
     uint8_t lit, ghost;
     ls_dui_vfd_inks(flags, &lit, &ghost);
+    if (flags & LS_DUI_VFD_BARE) ghost = 0;
     tui_fill(sf, r, ' ', KIT_TEXT);
     ls_ink_mark(r, LS_INK_K_VFD);
     int h = !(flags & LS_DUI_VFD_SMALL) && r.h >= 5 ? 5 : !(flags & LS_DUI_VFD_SMALL) && r.h >= 3 ? 3 : 1;
@@ -1963,6 +2100,10 @@ __attribute__((optimize("Os")))
 #endif
 tui_rect ls_btn_page_bar(tui_surface *sf, tui_rect area, const ls_btn_t keys[2])
 {
+    if (ls_tui_is_square()) {   /* no rows to spare: the bottom sheet */
+        ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), keys, 2, -1, LS_BTN_SLOT_QUICK);
+        return area;
+    }
     /* Two face rows inside the handheld key frame. */
     const int height = ls_dui_desk() ? 1 : 4;
     if (area.h < height) {

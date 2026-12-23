@@ -1148,7 +1148,7 @@ static bool LORA_HOT read_stat_ok(void);
 
 #define FIFO_READ_MAX 257   /* the 259-byte packet buffer less the two Stat bytes */
 
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 /* LAKE TV's receive session sets this while it holds the bus at the fast
    capture clock: shorter FIFO reads there keep FLRC reception from
    stalling. 0 leaves every other session as it was. */
@@ -1163,7 +1163,7 @@ static esp_err_t LORA_HOT read_rx_fifo_locked(uint8_t *dst, size_t n)
     /* Two opcode/status bytes leave 62 payload bytes in the CPU SPI FIFO.
        Keep caller/sink block sizes and continuity accounting unchanged. */
     size_t max_payload = ls_lora_hw_capture_active() ? 62u : FIFO_READ_MAX;
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (s_rx_chunk) max_payload = s_rx_chunk;
 #endif
     while (n) {
@@ -3415,7 +3415,7 @@ static esp_err_t fsk_program(void)
    sync word and the session's PA setting) is let past the sub-GHz limit. */
 static bool flrc_tv_band(const ls_fsk_cfg_t *cfg)
 {
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     return cfg->freq_hz >= 2402000000u && cfg->freq_hz <= 2481500000u &&
            cfg->sync_word == 0x5ac3e19du && cfg->power_dbm == -9;
 #else
@@ -4175,6 +4175,7 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     }
     if (rx_us) *rx_us = esp_timer_get_time();
     esp_err_t err;
+    uint16_t zb_level = 0;
     memset(out, 0, sizeof(*out));
     if (s_exp_engine == LR20XX_ENGINE_LORAMON) {
         lr20xx_lora_pkt_status_t p;
@@ -4193,10 +4194,12 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
             out->length = (uint16_t)((d[1] << 8) | d[2]);
             if (d[0] != out->length || out->length < 2 || out->length > 127)
                 err = ESP_ERR_INVALID_SIZE;
-            /* Only the newest PHR survives a missed IRQ. Discard an ambiguous FIFO. */
-            uint16_t level = 0;
-            if (err == ESP_OK) err = get_rx_fifo_level_locked(&level);
-            if (err == ESP_OK && level != out->length) err = ESP_ERR_INVALID_SIZE;
+            /* Only the newest PHR survives a missed IRQ, and an ACK follows the
+               frame it answers within half a millisecond. Hand over all the
+               FIFO holds: zb_receive splits it on the FCS (ls_154_split). */
+            if (err == ESP_OK) err = get_rx_fifo_level_locked(&zb_level);
+            if (err == ESP_OK && !zb_level) return 0;   /* drained with the frame before it */
+            if (err == ESP_OK && zb_level > size) err = ESP_ERR_INVALID_SIZE;
             out->rssi_dbm = -((int)d[3] * 2 + ((d[5] >> 2) & 1)) * 0.5f;
             out->snr_db = d[6] * 0.25f;  /* OQPSK LQI */
         }
@@ -4214,7 +4217,9 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     if (err == ESP_OK) {
         /* The DMA FIFO is 256 bytes. Longer Wi-SUN PSDUs are counted with
            their PHR, then dropped; they must not be parsed as complete MACs. */
-        if (out->length > size || out->length > 255) n = -2;
+        if (s_exp_engine == LR20XX_ENGINE_ZB) {
+            if (lr20xx_read_rx_fifo(buf, zb_level) == ESP_OK) n = zb_level;
+        } else if (out->length > size || out->length > 255) n = -2;
         else if (out->length && lr20xx_read_rx_fifo(buf, out->length) == ESP_OK) n = out->length;
     }
     if (s_exp_engine == LR20XX_ENGINE_ZB && n > 0) return n;
@@ -6415,7 +6420,7 @@ static int lrrssical_command(int argc, char **argv)
 #ifdef ESP_PLATFORM
 #include "lr2021_zb.inc"
 #include "lr2021_cell.inc"
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 #include "lr2021_tv.inc"
 #endif
 #endif
@@ -6424,7 +6429,7 @@ int lr20xx_clock_command(int argc, char **argv)
 {
 #ifdef ESP_PLATFORM
     if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (argc > 1 && !strcmp(argv[1], "tv")) return tv_console(argc, argv);
 #endif
 #endif

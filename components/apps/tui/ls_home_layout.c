@@ -45,7 +45,7 @@ const char LS_HL_DEFAULT_TEXT[] =
     "= COMMS|Mesh + chat|@cat_comms|#magenta\n"
     " mesh\n meshtastic\n chat\n party\n meshlang\n"
     "= SYSTEM|Device setup|@cat_system|#white\n"
-    " set\n radios\n link\n update\n store\n files\n packs\n pins\n"
+    " set\n radios\n routines\n link\n update\n store\n files\n packs\n pins\n"
     " + ADVANCED|Health, shell|!builtin\n"
     "  diag\n  terminal\n"
     "= USER|Games + yours|@cat_user|#blue|!user\n"
@@ -74,7 +74,7 @@ static const char *const ICON_NAMES[LS_ICON__COUNT] = {
     [LS_ICON_RADIO] = "radio", [LS_ICON_FREQS] = "freqs", [LS_ICON_METER] = "meter",
     [LS_ICON_PINS] = "pins", [LS_ICON_BOOTLOG] = "bootlog", [LS_ICON_STORE] = "store",
     [LS_ICON_PACKS] = "packs", [LS_ICON_WARDRIVE] = "wardrive", [LS_ICON_PARTY] = "party",
-    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat", [LS_ICON_RTLTCP] = "rtltcp", [LS_ICON_LORASNIFF] = "lorasniff", [LS_ICON_ZIGBEE] = "zigbee",
+    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat", [LS_ICON_RTLTCP] = "rtltcp", [LS_ICON_ROUTINES] = "routines", [LS_ICON_LORASNIFF] = "lorasniff", [LS_ICON_ZIGBEE] = "zigbee",
     [LS_ICON_CAT_RADIO] = "cat_radio", [LS_ICON_CAT_SURVEY] = "cat_survey",
     [LS_ICON_CAT_NET] = "cat_net", [LS_ICON_CAT_FIELD] = "cat_field",
     [LS_ICON_CAT_COMMS] = "cat_comms", [LS_ICON_CAT_SYSTEM] = "cat_system",

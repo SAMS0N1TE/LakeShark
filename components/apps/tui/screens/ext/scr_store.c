@@ -249,6 +249,9 @@ static void draw_tabs(tui_surface *sf, tui_rect r, int upd)
     int need = 0;
     for (int c = 0; c < C_N; c++) need += (int)strlen(LONG[c]) + 3;
     const char *const *name = need + (upd ? 2 : 0) <= r.w ? LONG : SHORT;
+    int gap = 0;                                 /* one between tabs, none where they would run off */
+    for (int c = 0; c < C_N; c++) gap += (int)strlen(name[c]) + 3;
+    gap = gap - 1 + (upd ? 2 + (upd > 9) : 0) <= r.w;
     tui_fill(sf, r, ' ', TUI_DEFAULT_ATTR);
     S.tab_y = r.y;
     int x = r.x;
@@ -260,7 +263,7 @@ static void draw_tabs(tui_surface *sf, tui_rect r, int upd)
         tui_put_str(sf, r, x, r.y, t, on ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, HUE[c] | TUI_BRIGHT)) : A(HUE[c]));
         S.tab_x[c] = x;
         S.tab_w[c] = w;
-        x += w + 1;
+        x += w + gap;
     }
 }
 
@@ -299,7 +302,7 @@ static void draw_list(tui_surface *sf, tui_rect r, const ls_store_status_t *st)
         if (!st->loaded)
             ls_panel_notice(sf, r, st->online ? "STORE" : "NO WI-FI",
                             st->online ? (st->busy ? "Reading the catalog..." : "No catalog yet.")
-                                       : "Join Wi-Fi in LINK (W),",
+                                       : LS_KEYS("Join Wi-Fi in LINK (W),", "Join Wi-Fi in LINK,"),
                             st->online ? "" : "or install apps from the desktop.");
         else
             ls_panel_notice(sf, r, "NOTHING HERE", S.cat == C_UPD ? "Every app is up to date." : "No apps on this shelf.", "");

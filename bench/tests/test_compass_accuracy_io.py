@@ -183,7 +183,8 @@ int main(void){
 ''', ['components/apps/tui/ls_compass.c'])
 
     def test_icm_config_readback_failures_scale_endian_and_mount(self):
-        macros = '\n'.join(line for line in IMU.splitlines() if line.startswith('#define '))
+        macros = '\n'.join(line for line in IMU.splitlines()
+                           if line.startswith('#define ') and ' POSE_' not in line)
         run(PRE + macros + '''
 #define LS_BOARD_IMU_MOUNT_DEG 90
 #define LS_BOARD_IMU_I2C_ADDR 0x68
@@ -226,7 +227,8 @@ static bool rd(uint8_t reg,uint8_t *out,size_t n){
 static bool sample_locked(ls_imu_sample_t *out);
 static bool ls_imu_read(ls_imu_sample_t *out){return sample_locked(out);}
 ''' + body(IMU, 'static bool checked_wr(') + body(IMU, 'static bool bank(') +
-            body(IMU, 'esp_err_t ls_imu_start(void)') + body(IMU, 'static void mount_xy(') +
+            body(IMU, 'static esp_err_t icm_start(void)') + body(IMU, 'esp_err_t ls_imu_start(void)') +
+            body(IMU, 'static void mount_xy(') +
             body(IMU, 'static int16_t be16(') + body(IMU, 'static bool sample_locked(') + '''
 static void word(int i,int v){raw[i]=(uint16_t)v>>8;raw[i+1]=v&255;}
 int main(void){
@@ -243,6 +245,49 @@ int main(void){
   s_present=false;s_bank=255;selected=0;fail_bank=2;fail_reg=addresses[reg];corrupt=mode;
   CHECK(ls_imu_start()!=0);CHECK(!s_present);
  }
+ return 0;
+}
+''')
+
+    def test_lsm6ds3_setup_scale_and_four_sides(self):
+        macros = '\n'.join(line for line in IMU.splitlines() if line.startswith('#define LSM_'))
+        run(PRE + macros + '''
+#define LS_BOARD_IMU_LSM6DS3_ADDR 0x6A
+#define LS_I2C_PRIMARY 0
+#define ESP_LOGW(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define pdMS_TO_TICKS(x) (x)
+#include "ls_imu.h"
+#include "ls_imu_pose_policy.h"
+static int *s_dev, dev, removed;
+static bool s_present, s_lsm, stuck;
+static uint8_t regs[128];
+static int ls_i2c_device(int b,int a,int hz,int **d){(void)hz;*d=&dev;return b==0 && a==0x6A?0:1;}
+static void i2c_master_bus_rm_device(int *d){(void)d;removed++;}
+static void vTaskDelay(int ms){(void)ms;}
+static bool wr(uint8_t reg,uint8_t v){regs[reg]=reg==LSM_CTRL3_C && v==1?4:stuck?0:v;return true;}
+static bool rd(uint8_t reg,uint8_t *out,size_t n){memcpy(out,&regs[reg],n);return true;}
+''' + body(IMU, 'static bool checked_wr(') + body(IMU, 'static esp_err_t lsm_start(void)') +
+            body(IMU, 'static int16_t le16(').splitlines()[0] + '\n' +
+            body(IMU, 'static bool lsm_sample(') + '''
+static void word(int reg,int v){regs[reg]=v&255;regs[reg+1]=(uint16_t)v>>8;}
+static int side(int x,int y,int spin){
+ word(0x22,spin);word(0x24,0);word(0x26,0);word(0x28,x);word(0x2A,y);word(0x2C,0);
+ ls_imu_sample_t p;if(!lsm_sample(&p))return -9;
+ return ls_imu_pose_quarter(ls_imu_classify_pose_at(&p,200),false);
+}
+int main(void){
+ CHECK(lsm_start()!=0);CHECK(!s_present && removed==1 && !s_dev);     /* nobody there */
+ regs[0x0F]=0x6A;stuck=true;CHECK(lsm_start()!=0);CHECK(!s_present && removed==2);stuck=false;
+ CHECK(lsm_start()==0);CHECK(s_present && s_lsm);
+ CHECK(regs[0x10]==0x50 && regs[0x11]==0x50 && regs[0x12]==0x44 && regs[0x17]==0xC0);
+ word(0x20,256);word(0x28,8197);ls_imu_sample_t p;CHECK(lsm_sample(&p));
+ CHECK(fabsf(p.temp_c-26)<.01f && fabsf(p.ay+.5f)<.001f && !p.mag_valid);
+ const int g=16393;                                                    /* one g */
+ CHECK(side(-g,0,0)==0);CHECK(side(0,g,0)==1);CHECK(side(g,0,0)==2);CHECK(side(0,-g,0)==3);
+ CHECK(side(-g,0,11428)==0);                                           /* 100 dps: still a pose */
+ CHECK(side(-g,0,28571)==-1);                                          /* 250 dps: moving */
+ CHECK(side(-g*7/10,g*7/10,0)==-1);                                    /* held on a corner */
  return 0;
 }
 ''')

@@ -224,6 +224,11 @@ bool ls_sdcard_mounted(void) { return ls_test_sd_mounted; }
 
 bool ls_sdcard_size(uint64_t *total, uint64_t *free_bytes)
 {
+    if (getenv("LSSIM_CARD")) {                  /* a 64 GB card, a third used */
+        if (total) *total = 63861424128ULL;
+        if (free_bytes) *free_bytes = 41203793920ULL;
+        return true;
+    }
     if (total) *total = ls_test_sd_mounted ? 1024 * 1024 : 0;
     if (free_bytes) *free_bytes = ls_test_sd_mounted ? 512 * 1024 : 0;
     return ls_test_sd_mounted && ls_test_sd_result == ESP_OK;

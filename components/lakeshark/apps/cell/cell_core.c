@@ -27,7 +27,7 @@ const cell_band_t cell_bands[] = {
      * carriers (758-768, 768-778, 778-793) are each whole in one window. */
     {"700 DL / B28 lo",758000000,783000000,28,9210},
     {"700 DL / B28 hi",778000000,803000000,28,9410},
-    /* Above the RTL-SDR tuner: HackRF only. */
+    /* Above the RTL-SDR tuner: HackRF, or an LR2021. */
     {"1900 DL / B2",1930000000,1990000000,2,600},
     {"AWS DL / B4",2110000000,2155000000,4,1950},
     {"1900 DL / B25",1930000000,1995000000,25,8040},
@@ -76,6 +76,11 @@ void cell_band_earfcns(unsigned band,unsigned *first,unsigned *last)
     if(last)*last=cell_bands[band].offs+(cell_bands[band].high-cell_bands[band].low)/CELL_RASTER_HZ-1;
 }
 static bool holds(unsigned i,uint32_t hz){return i<cell_band_total && hz>=cell_bands[i].low && hz<cell_bands[i].high;}
+int cell_band_row(unsigned band,uint32_t hz)
+{
+    for(unsigned i=0;i<cell_band_total;i++)if(cell_bands[i].band==band && holds(i,hz))return (int)i;
+    return -1;
+}
 unsigned cell_bands_at(uint32_t hz,int selected,unsigned *out,unsigned max)
 {
     unsigned n=0;
@@ -199,10 +204,14 @@ bool cell_ppm_estimate(const cell_ppm_t *p,cell_ppm_est_t *out)
     *out=(cell_ppm_est_t){med,agree?hi-lo:0,p->n,agree};
     return true;
 }
-void cell_cfo_window(bool known,float est,float applied,uint32_t hz,int *centre,int *span)
+void cell_cfo_window(unsigned agree,float est,float applied,uint32_t hz,int *centre,int *span)
 {
     int c=0,s=40000;
-    if(known && hz) {
+    if(agree>1 && hz) {
+        /* Cells that agree leave one place to look, a third of the work. */
+        float expect=-(est-applied)*(float)hz/1e6f;
+        c=(int)lroundf(fminf(fmaxf(expect,-40000),40000));s=0;
+    } else if(agree && hz) {
         float expect=-(est-applied)*(float)hz/1e6f;
         c=(int)lroundf(expect/CELL_CFO_STEP)*CELL_CFO_STEP;
         if(c>35000)c=35000;
@@ -287,6 +296,27 @@ unsigned cell_plateaus(const int8_t *db,unsigned n,uint32_t start,uint32_t bin,
     for(unsigned a=1;a<count;a++) {cell_plateau_t t=out[a];unsigned b=a;while(b && out[b-1].lo>t.lo){out[b]=out[b-1];b--;}out[b]=t;}
     return count;
 }
+void cell_bins_from_levels(const float *dbm,unsigned n,uint32_t low,uint32_t high,
+                           int8_t *out,unsigned bins,uint32_t bin_hz)
+{
+    if(!out)return;
+    for(unsigned i=0;i<bins;i++) {
+        out[i]=CELL_MISSING;
+        if(!dbm || n<2 || high<=low)continue;
+        const float at=((float)i+.5f)*(float)bin_hz*(float)(n-1)/(float)(high-low);
+        unsigned k=(unsigned)at;if(k>n-2)k=n-2;
+        float v[2];
+        /* One reading of a carrier's noise-like signal scatters by a few dB:
+         * its neighbours steady it and leave the carrier's middle where it is. */
+        for(unsigned j=0;j<2;j++) {
+            const unsigned c=k+j,a=c?c-1:c,b=c+1<n?c+1:c;
+            v[j]=(dbm[a]+2*dbm[c]+dbm[b])/4;
+        }
+        float x=at-(float)k;if(x>1)x=1;
+        const int db=(int)lroundf(v[0]+(v[1]-v[0])*x);
+        out[i]=(int8_t)(db<-127?-127:db>0?0:db);
+    }
+}
 unsigned cell_columns(const int8_t *db,unsigned n,uint32_t start,uint32_t bin,
                       int8_t *col,uint8_t *mark,unsigned ncol,
                       cell_plateau_t *pl,unsigned max,int *floor_db)
@@ -368,4 +398,32 @@ unsigned cell_candidates(const cell_plateau_t *p,unsigned np,uint32_t first,uint
     }
     for(unsigned a=1;a<count;a++) {uint32_t t=out[a];unsigned b=a;while(b && out[b-1]>t){out[b]=out[b-1];b--;}out[b]=t;}
     return count;
+}
+
+unsigned cell_duplex(uint32_t hz)
+{
+    static const struct { uint16_t low,high; uint8_t kind; } tdd[]={   /* MHz */
+        {1880,1920,2},{2010,2025,2},
+        {2300,2350,2},{2350,2360,3},{2360,2400,2},  /* 40, over 30 */
+        {2483,2620,2},{2620,2690,3}};               /* 53, 38, 41, over 7 */
+    for(unsigned i=0;i<sizeof(tdd)/sizeof(tdd[0]);i++)
+        if(hz>=tdd[i].low*1000000u && hz<tdd[i].high*1000000u)return tdd[i].kind;
+    return 1;
+}
+
+unsigned cell_plan_points(unsigned band,uint32_t *out,unsigned n,unsigned max)
+{
+    /* Licence blocks are 5 MHz (6 in the lower 700), so centres sit on a
+     * 2.5 MHz grid within each; the rest are the known exceptions. */
+    static const struct { uint32_t first_khz; uint16_t step_khz; uint8_t count; } plan[]={
+        {619500,2500,13},{731500,2500,6},{737000,6000,2},{751000,0,1},{763000,0,1},
+        {871500,2500,9},{872500,2500,7},{862900,0,1},
+        {1932500,2500,25},{2112500,2500,35},{2355000,0,1}};
+    if(band>=cell_band_total || !out)return n;
+    const uint32_t low=cell_bands[band].low+700000,high=cell_bands[band].high-700000;
+    for(unsigned i=0;i<sizeof(plan)/sizeof(plan[0]);i++)for(unsigned k=0;k<plan[i].count;k++) {
+        uint32_t hz=(plan[i].first_khz+plan[i].step_khz*k)*1000u;
+        if(hz>=low && hz<=high)n=add_point(out,n,max,hz);
+    }
+    return n;
 }

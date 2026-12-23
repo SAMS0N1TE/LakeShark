@@ -5,18 +5,21 @@
 #include "core/settings.h"
 #include "../../ls_wireless.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_attr.h"
+#include "esp_timer.h"
 
 #include "../../ls_tui.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskframe.h"
 #include "../../ls_deskui.h"
 #include "../../ls_box.h"
+#include "../../ls_hills.h"
 #include "../../ls_i18n.h"
 #include "../../ls_quick.h"
 #include "../../ls_options.h"
@@ -24,6 +27,7 @@
 #include "../../ls_app.h"
 #include "../../ls_wireless.h"
 #include "../../ls_lap_service.h"
+#include "../../ls_radios_stop.h"
 
 /* ls_board.h and not ls_caps.h: the caps header has an #error in it saying
    exactly that, which is the right way for a header to be private. */
@@ -173,6 +177,10 @@ static const ls_opt_ctx_t RADIO_CONTEXT = {
     LS_OPT_ROWS(RADIO_OPTIONS),
 };
 
+static void quiet_press(void);
+static void air_step(void);
+static bool any_running(void);
+static uint16_t s_quiet;
 static void options_open(void)
 {
     ls_opt_open(&RADIO_CONTEXT);
@@ -209,95 +217,11 @@ static const char *sdr_state(const char *id, radio_state_t st)
 static const char *rtl_state(void) { return sdr_state(LS_RADIO_ENDPOINT_RTL_USB, rtl_read()); }
 static const char *hackrf_state(void) { return sdr_state(LS_RADIO_ENDPOINT_HACKRF_USB, hackrf_read()); }
 
-/* STOP turns off the app using the radio. It used to pause the receiver
-   (SDR) or block the chip (LoRa) under an app that kept wanting it, so the
-   app took it straight back at ALLOW: STOP never released anything. Now the
-   app itself is switched off - its mode parked, its watch ended - and the
-   radio is free with nothing to allow. An owner not listed here still gets
-   the old block. Weak, so a build without one of these apps still links. */
-static ls_lap_service_info_t s_svc;
-static bool svc_get(void);
-bool rec_watch_enable(bool on) __attribute__((weak));
-bool rec_watch_enabled(void) __attribute__((weak));
-void rec_disarm(void) __attribute__((weak));
-void rec_catch_stop(void) __attribute__((weak));
-bool ls_drone_watch_enable(bool on) __attribute__((weak));
-void cell_monitor_stop(void) __attribute__((weak));
-void cell_iq_stop(void) __attribute__((weak));
-void ls_dfs_stop_slot(int slot) __attribute__((weak));
-void ls_rfs_stop(void) __attribute__((weak));
-
-typedef enum { ST_NONE, ST_MODE, ST_WATCH, ST_REC, ST_CATCH, ST_DRONES, ST_CELL, ST_CELL_IQ, ST_SERVICE, ST_FIND, ST_SURVEY } stop_kind_t;
-static stop_kind_t stop_kind(const char *owner, const char **app)
-{
-    static const struct { const char *prefix, *app; stop_kind_t kind; } OWNERS[] = {
-        { "subghz", "SUB-GHZ", ST_WATCH }, { "wf_", "SUB-GHZ", ST_WATCH },
-        { "tui_rec", "REC", ST_REC }, { "rec", "REC", ST_REC },
-        { "adsb", "ADS-B", ST_MODE }, { "p25", "P25", ST_MODE }, { "pager", "P25", ST_MODE },
-        { "fm", "FM", ST_MODE }, { "CATCH", "CATCH", ST_CATCH }, { "catch", "CATCH", ST_CATCH },
-        /* CELL WATCH's I/Q capture is its own loop that retakes the radio;
-           stopping the monitor leaves it running. Before "cell". */
-        { "drone", "DRONES", ST_DRONES }, { "cell-iq", "CELL", ST_CELL_IQ }, { "cell", "CELL", ST_CELL }, { "lap", "APP", ST_SERVICE },
-        /* The direction-finding receivers: an RTL-SDR left with one blocked
-           every radio app (owner report 11-28), and STOP only paused it, so
-           it was taken straight back. "compass-df" is the old shared name. */
-        { "compass", "COMPASS FIND", ST_FIND }, { "fox-hunt", "FOX HUNT", ST_FIND }, { "rfsurvey", "RF SURVEY", ST_SURVEY },
-    };
-    if (!owner || !owner[0]) return ST_NONE;
-    for (size_t i = 0; i < sizeof(OWNERS) / sizeof(OWNERS[0]); i++) {
-        if (strncmp(owner, OWNERS[i].prefix, strlen(OWNERS[i].prefix))) continue;
-        stop_kind_t k = OWNERS[i].kind;
-        /* The LR2021's I/Q session is WATCH's only while WATCH is on. */
-        if (k == ST_WATCH && !(rec_watch_enabled && rec_watch_enabled())) return ST_NONE;
-        if (k == ST_SERVICE && !svc_get()) return ST_NONE;
-        if (app) *app = k == ST_SERVICE ? s_svc.name : OWNERS[i].app;
-        return k;
-    }
-    return ST_NONE;
-}
-static bool stop_owner(const char *owner, const char **app)
-{
-    switch (stop_kind(owner, app)) {
-    case ST_WATCH:
-    case ST_REC:
-        if (rec_watch_enabled && rec_watch_enabled() && rec_watch_enable) (void)rec_watch_enable(false);
-        if (rec_disarm) rec_disarm();
-        ls_tui_radio_want(NULL);
-        return true;
-    case ST_MODE:    ls_tui_radio_want(NULL); return true;
-    case ST_CATCH:   if (!rec_catch_stop) return false; rec_catch_stop(); return true;
-    case ST_DRONES:  return ls_drone_watch_enable && ls_drone_watch_enable(false);
-    case ST_CELL:    if (!cell_monitor_stop) return false; cell_monitor_stop(); return true;
-    case ST_CELL_IQ: if (!cell_iq_stop) return false; cell_iq_stop(); return true;
-    case ST_SERVICE: return ls_lap_service_request_stop(s_svc.id);
-    case ST_FIND:    if (!ls_dfs_stop_slot) return false; ls_dfs_stop_slot(0); ls_dfs_stop_slot(1); return true;
-    case ST_SURVEY:  if (!ls_rfs_stop) return false; ls_rfs_stop(); return true;
-    default:         return false;
-    }
-}
-/* For any screen that waits on an SDR: which app holds it, in RADIOS'
-   words, and a way here, where its STOP is. A "busy" line that named
-   nobody and offered nothing read as a dead receiver (report, 3.2.1). */
-bool ls_radios_holder(const char *endpoint_id, char *app, size_t n)
-{
-    EXT_RAM_BSS_ATTR static ls_radio_endpoint_info_t info;
-    const char *a = NULL;
-    if (ls_radio_endpoint_get(endpoint_id, &info) != LS_RADIO_OK || !info.leased || !info.owner[0] ||
-        stop_kind(info.owner, &a) == ST_NONE || !a) return false;
-    snprintf(app, n, "%s", a);
-    return true;
-}
-void ls_radios_open(void)
-{
-    for (int i = 0; ls_app_at(i); i++)
-        if (ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, "radios")) { ls_app_open(i); return; }
-}
-
 static const char *stop_label(const char *owner)
 {
     static char t[24];
     const char *app = NULL;
-    if (stop_kind(owner, &app) == ST_NONE) return NULL;
+    if (!ls_radios_who(owner, &app)) return NULL;
     snprintf(t, sizeof(t), "STOP %.18s", app);
     return t;
 }
@@ -307,7 +231,7 @@ static void sdr_set_endpoint(const char *id)
     ls_radio_endpoint_info_t info;
     if (ls_radio_endpoint_get(id, &info) != LS_RADIO_OK || !info.present) return;
     const char *app = NULL;
-    if (!info.paused && info.leased && stop_owner(info.owner, &app)) {
+    if (!info.paused && info.leased && ls_radios_stop(info.owner, &app)) {
         snprintf(s_error_text, sizeof(s_error_text), "%s off: %s is free", app, info.name);
         s_error = s_error_text;
         return;
@@ -432,7 +356,7 @@ static void mesh_set(bool on)
         return;
     }
     const char *app = NULL;
-    if (s.held && stop_owner(s.owner, &app)) {
+    if (s.held && ls_radios_stop(s.owner, &app)) {
         snprintf(s_error_text, sizeof(s_error_text), "%s off: LORA %s", app,
                  ls_mesh_running() ? "back to MeshCore" : "free");
         s_error = s_error_text;
@@ -500,18 +424,6 @@ static const char *ant_action(void)
    with the one thing the owner may want to do to it. */
 static ls_lap_service_info_t s_svc;
 static bool svc_get(void) { return ls_lap_services(&s_svc, 1) > 0; }
-static EXT_RAM_BSS_ATTR ls_lap_service_info_t s_node_svcs[LS_LAP_CONTEXTS];
-bool ls_radio_remote_up(int n, char *name, size_t len)
-{
-    const int k = n == 0 ? ls_lap_services(s_node_svcs, LS_LAP_CONTEXTS) : 0;
-    for (int i = 0; i < k; i++)
-        if (s_node_svcs[i].running && !strcmp(s_node_svcs[i].id, LS_RADIO_REMOTE_NODE_ID)) {
-            if (name && len) snprintf(name, len, "%s", s_node_svcs[i].name);
-            return true;
-        }
-    if (name && len) name[0] = '\0';
-    return false;
-}
 
 #if LS_HAS_LORA && LS_LORA_RADIOS > 1
 static radio_state_t lorab_read(void)
@@ -558,41 +470,41 @@ static radio_state_t ble_read(void)
 static radio_state_t wifi_read(void)
 { ls_wireless_get(&s_wireless); return !s_wireless.wifi_available ? RS_ABSENT : !s_wireless.wifi_running ? RS_OFF : s_wireless.wifi_connected ? RS_BUSY : RS_ON; }
 static const char *ble_state(void)
-{ ls_wireless_get(&s_wireless); return !s_wireless.bt_available ? "unavailable" : s_wireless.bt_failed ? "failed" : !s_wireless.bt_running ? "off" : s_wireless.bt_status[0] ? s_wireless.bt_status : "starting"; }
+{ ls_wireless_get(&s_wireless); return !s_wireless.bt_available ? s_wireless.no_module ? "add-on not fitted" : "unavailable" : s_wireless.bt_failed ? "failed" : !s_wireless.bt_running ? "off" : s_wireless.bt_status[0] ? s_wireless.bt_status : "starting"; }
 static const char *wifi_state(void)
-{ ls_wireless_get(&s_wireless); return !s_wireless.wifi_available ? "unavailable" : !s_wireless.wifi_running ? "off" : s_wireless.wifi_connected ? "connected" : s_wireless.busy ? "busy" : "disconnected"; }
+{ ls_wireless_get(&s_wireless); return !s_wireless.wifi_available ? s_wireless.no_module ? "add-on not fitted" : "unavailable" : !s_wireless.wifi_running ? "off" : s_wireless.wifi_connected ? "connected" : s_wireless.busy ? "busy" : "disconnected"; }
 #endif
 static void open_link(bool on)
 { (void)on; for (int i = 0; i < ls_app_count(); i++) { const ls_app_t *a = ls_app_at(i); if (a && !strcmp(a->id, "link")) { ls_app_open(i); return; } } }
 static const char *link_action(void) { return "OPEN LINK"; }
 
 static const radio_row_t ROWS[] = {
-    { "RTL-SDR", "STOP turns off the app using it", rtl_read, rtl_set, rtl_state, rtl_action },
-    { "HackRF", "STOP turns off the app using it", hackrf_read, hackrf_set, hackrf_state, hackrf_action },
+    { "RTL-SDR", "ready for the next app", rtl_read, rtl_set, rtl_state, rtl_action },
+    { "HackRF", "ready for the next app", hackrf_read, hackrf_set, hackrf_state, hackrf_action },
 #if LS_HAS_LORA
-    { LORA_ROW_NAME, "MeshCore from boot; STOP turns off the app using it",
+    { LORA_ROW_NAME, "mesh, pagers, planes, LAKE TV",
       mesh_read, mesh_set, mesh_state, mesh_action },
 #if LS_LORA_RADIOS > 1
     { "LORA B", "second LR2021: UAT for AIR, no mesh yet",
       lorab_read, NULL, lorab_state, lorab_action },
 #endif
 #endif
-    { "GPS",  "keeps a receiver fed to hold a fix",
+    { "GPS",  "place, time and speed",
       gps_read, gps_set, gps_state },
-    { "ANTENNA", "internal, or MMCX1 for receive",
+    { "ANTENNA", "internal or MMCX1",
       ant_read, ant_set, ant_state, ant_action, true },
-    { "APP SERVICE", "a native app working in the background",
+    { "APP SERVICE", "an app working in the background",
       svc_read, svc_set, svc_state, svc_action, true },
 #if LS_HAS_C6
-    { "BLE",  "Live C6 / runtime controls in LINK",
+    { "BLE",  "phones, trackers, keyboards",
       ble_read, open_link, ble_state, link_action },
-    { "WI-FI", "Live C6 / runtime controls in LINK",
+    { "WI-FI", "updates, maps, weather, sharing",
       wifi_read, open_link, wifi_state, link_action },
 #endif
 #ifdef LS_BOARD_MIX_CC_CS
-    { "CC1101", "Keyboard sub-GHz receive monitor",cc_read,open_mix,cc_state,mix_action },
-    { "NRF24", "Keyboard 2.4 GHz energy survey",nrf_read,open_mix,NULL,mix_action },
-    { "NFC", "Keyboard card reader / workbench",nfc_read,open_mix,NULL,mix_action },
+    { "CC1101", "remotes and sensors, 300 to 928 MHz",cc_read,open_mix,cc_state,mix_action },
+    { "NRF24", "who is busy on 2.4 GHz",nrf_read,open_mix,NULL,mix_action },
+    { "NFC", "cards and tags, 13.56 MHz",nfc_read,open_mix,NULL,mix_action },
 #else
     { "CC1101", "sub-GHz front end, no driver yet",
       absent_read, NULL },
@@ -645,9 +557,10 @@ static int count_live(void)
     return n;
 }
 
-/* Each radio is a box you press, not a row you select. */
-
-static tui_rect s_hit[12];
+/* A radio that is fitted is a card: where it is tuned, on a ruler every card
+   shares, what it is doing, and the one key that acts on it. One that is not
+   there is a line under them. */
+static tui_rect s_hit[12], s_row_hit[12];
 static int s_hit_row[12];
 static int s_page_first, s_page_size;
 static tui_rect s_page_prev, s_page_next;
@@ -711,85 +624,297 @@ static bool row_detail(int i, char *what, size_t n)
     return false;
 }
 
-static void draw_one(tui_surface *sf, tui_rect a, int i, int bh)
+/* The order they are drawn in: what is fitted, then what is not. */
+static uint8_t s_order[N_ROWS];
+static int s_fitted;
+static void sort_rows(void)
 {
-    const uint8_t dim  = A(DIM_FG, TUI_BLACK);
-    const radio_state_t st = ROWS[i].read();
-    const bool can = ROWS[i].set && (st != RS_ABSENT || ROWS[i].set == open_link);
-    const bool sel = (i == s_sel);
+    s_fitted = 0;
+    for (int i = 0; i < N_ROWS; i++) if (ROWS[i].read() != RS_ABSENT) s_order[s_fitted++] = (uint8_t)i;
+    for (int i = 0, n = s_fitted; i < N_ROWS; i++) if (ROWS[i].read() == RS_ABSENT) s_order[n++] = (uint8_t)i;
+}
+static int place_of(int row)
+{
+    for (int k = 0; k < N_ROWS; k++) if (s_order[k] == row) return k;
+    return N_ROWS;
+}
 
-    const uint8_t edge = can ? A(TUI_CYAN, TUI_BLACK) : dim;
-    const uint8_t name = can ? A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : dim;
-    const uint8_t val  = !can              ? dim
-                       : st == RS_BUSY     ? A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)
-                       : st == RS_ON       ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)
-                                           : dim;
+#define GRAPH_MAX 84              /* the 2.4 GHz radio's channels, the longest of them */
+/* What a card shows beside its key. */
+typedef struct {
+    double at, lo, hi;              /* MHz; at 0 when it is not tuned */
+    char head[24], side[32];
+    float graph[GRAPH_MAX]; /* its own instrument, 0..1 */
+    int n;
+} live_t;
 
-    ls_panel_box(sf, a, NULL, can ? TUI_CYAN : (TUI_BLACK | TUI_BRIGHT));
+static uint8_t hue(int c) { return A(c, TUI_BLACK); }
+static uint8_t lit(int c) { return A(c | TUI_BRIGHT, TUI_BLACK); }
 
-    /* Name and state in the top border, the way every panel on this
-       interface is labelled. */
-    tui_put_char(sf, a, a.x + 1, a.y, ' ', edge);
-    const char *row_name = ls_tr(ROWS[i].name);
-    tui_put_str(sf, a, a.x + 2, a.y, row_name, name);
-    tui_put_char(sf, a, a.x + 2 + (int)strlen(row_name), a.y, ' ', edge);
-
-    const char *w = ls_tr(ROWS[i].state_text ? ROWS[i].state_text() : state_word(st));
-    const int wn = (int)strlen(w);
-    if (a.w > wn + 8) {
-        tui_put_char(sf, a, a.x + a.w - wn - 3, a.y, ' ', edge);
-        tui_put_str(sf, a, a.x + a.w - wn - 2, a.y, w, val);
-        tui_put_char(sf, a, a.x + a.w - 2, a.y, ' ', edge);
-
+/* Bytes a second out of an SDR, over the last second or so. */
+static float sdr_rate(int which, uint64_t bytes)
+{
+    static uint64_t was[2];
+    static int64_t at[2];
+    static float rate[2];
+    const int64_t now = esp_timer_get_time();
+    if (bytes < was[which] || now - at[which] > 5000000) { was[which] = bytes; at[which] = now; rate[which] = 0; }
+    else if (now - at[which] > 900000) {
+        rate[which] = (float)(bytes - was[which]) * 1e6f / (float)(now - at[which]);
+        was[which] = bytes;
+        at[which] = now;
     }
+    return rate[which];
+}
 
-    int y = a.y + 1;
-    char what[72];
-    const bool detail = row_detail(i, what, sizeof(what));
-    if (bh >= 6 || detail) {
-        if (!detail) snprintf(what, sizeof(what), "%.*s", a.w - 4, ls_tr(ROWS[i].what));
-        else if (a.w - 4 >= 0 && a.w - 4 < (int)sizeof(what)) what[a.w - 4] = '\0';
-        tui_put_str(sf, a, a.x + 2, y, what, dim);
+static void live_read(int i, live_t *v)
+{
+    memset(v, 0, sizeof(*v));
+    const radio_state_t st = ROWS[i].read();
+    if (ROWS[i].set == rtl_set || ROWS[i].set == hackrf_set) {
+        static EXT_RAM_BSS_ATTR ls_radio_endpoint_info_t e;
+        const int which = ROWS[i].set == hackrf_set;
+        v->lo = which ? 1 : 24; v->hi = which ? 6000 : 1766;
+        if (ls_radio_endpoint_get(which ? LS_RADIO_ENDPOINT_HACKRF_USB : LS_RADIO_ENDPOINT_RTL_USB, &e) != LS_RADIO_OK) return;
+        const float rate = sdr_rate(which, e.bytes_read);
+        if (!e.streaming) return;
+        v->at = (double)e.actual_iq.center_hz / 1e6;
+        snprintf(v->side, sizeof(v->side), "%.2f MHz wide %.1f MB/s", e.actual_iq.sample_rate_hz / 1e6, (double)rate / 1e6);
+    }
+#if LS_HAS_LORA
+    else if (ROWS[i].set == mesh_set) {
+        const uint32_t caps = ls_lora_caps();
+        v->lo = ls_lora_rx_min_hz(caps) / 1e6;
+        v->hi = (caps & LS_LORA_CAP_BAND_1G5_2G5 ? ls_lora_rx_hf_max_hz(caps) : ls_lora_rx_lf_max_hz(caps)) / 1e6;
+        if (st == RS_BUSY) v->at = ls_board_hw_antenna_hz() / 1e6;
+    }
+#endif
+    else if (ROWS[i].set == gps_set) {
+        static EXT_RAM_BSS_ATTR ls_gps_state_t g;
+        v->lo = v->hi = 1575.42;
+        if (st == RS_OFF) return;
+        ls_gps_get(&g);
+        v->at = 1575.42;
+        snprintf(v->side, sizeof(v->side), "%u of %u satellites", g.sats_used, g.sats_visible);
+        for (int k = 0; k < g.sat_count && k < LS_GPS_MAX_SATS && v->n < 40; k++)
+            { const float up = g.sats[k].snr / 50.0f; v->graph[v->n++] = up; v->graph[v->n++] = 0; }
+    }
+#if LS_HAS_C6
+    else if (ROWS[i].read == ble_read || ROWS[i].read == wifi_read) {
+        const bool wifi = ROWS[i].read == wifi_read;
+        v->lo = 2400; v->hi = 2484;
+        if (st == RS_OFF || st == RS_ABSENT) return;
+        if (wifi && s_wireless.wifi_connected && s_wireless.channel > 0) {
+            v->at = s_wireless.channel <= 13 ? 2407 + 5 * s_wireless.channel : s_wireless.channel == 14 ? 2484 : 5000 + 5 * s_wireless.channel;
+            snprintf(v->side, sizeof(v->side), "ch %d  %d dBm", s_wireless.channel, s_wireless.wifi_rssi);
+        } else if (!wifi && s_wireless.bt_signal) snprintf(v->side, sizeof(v->side), "%d dBm", s_wireless.bt_rssi);
+        const ls_wireless_history_t *h = &s_wireless.history;
+        const int n = h->count < LS_WIRELESS_SAMPLES ? (int)h->count : LS_WIRELESS_SAMPLES;
+        for (int k = 0; k < n; k++) {
+            const ls_wireless_sample_t *q = &h->samples[(h->next + LS_WIRELESS_SAMPLES - n + k) % LS_WIRELESS_SAMPLES];
+            const bool good = (q->valid & (wifi ? LS_WIRELESS_WIFI_VALID : LS_WIRELESS_BT_VALID)) != 0;
+            const float up = ((wifi ? q->wifi : q->bt) + 100) / 70.0f;
+            v->graph[v->n++] = good && up > 0 ? up : 0;
+        }
+    }
+#endif
+#ifdef LS_BOARD_MIX_CC_CS
+    else if (ROWS[i].set == open_mix) {
+        static EXT_RAM_BSS_ATTR ls_mixrf_status_t m;
+        ls_mixrf_snapshot(&m);
+        if (ROWS[i].read == cc_read) {
+            v->lo = 300; v->hi = 928;
+            if (st != RS_BUSY) return;
+            v->at = m.frequency / 1e6;
+            snprintf(v->side, sizeof(v->side), "%.0f dBm", (double)m.rssi);
+        } else if (ROWS[i].read == nrf_read) {
+            v->lo = 2400; v->hi = 2483;
+            if (st != RS_BUSY) return;
+            v->at = 2400 + m.channel;
+            for (int k = 0; k < LS_MIXRF_CHANNELS; k++) v->graph[v->n++] = m.occupancy[k] / 100.0f;
+        } else { v->lo = v->hi = 13.56; if (st == RS_BUSY) v->at = 13.56; }
+    }
+#endif
+    if (v->at > 0) snprintf(v->head, sizeof(v->head), v->at < 1000 ? "%.4f MHz" : "%.2f MHz", v->at);
+}
+
+static int row_hue(int i)
+{
+    static const uint8_t HUES[] = { TUI_YELLOW, TUI_MAGENTA, TUI_CYAN, TUI_GREEN, TUI_BLUE };
+    return HUES[i % 5];
+}
+
+/* 10 MHz to 6 GHz, each doubling the same width, so the cards of a column
+   line up against each other. */
+static int ruler_x(tui_rect r, double mhz)
+{
+    const double f = log2(mhz / 10.0) / log2(600.0);
+    return r.x + (int)((f < 0 ? 0 : f > 1 ? 1 : f) * (r.w - 1) + 0.5);
+}
+static void draw_ruler(tui_surface *sf, tui_rect r)
+{
+    static const struct { const char *t; int mhz; } MARK[] = { {"30", 30}, {"100", 100}, {"300", 300}, {"1G", 1000}, {"2.4G", 2400}, {"6G", 6000} };
+    for (int i = 0; i < 6; i++) {
+        if (r.w < 40 && (i == 0 || i == 2 || i == 4)) continue;
+        int x = ruler_x(r, MARK[i].mhz);
+        const int n = (int)strlen(MARK[i].t);
+        if (x + n > r.x + r.w) x = r.x + r.w - n;
+        tui_put_str(sf, r, x, r.y, MARK[i].t, LS_ATTR_DIM);
+    }
+}
+static void draw_reach(tui_surface *sf, tui_rect r, const live_t *v, int c)
+{
+    static const int MARK[] = {30, 100, 300, 1000, 2400, 6000};
+    tui_hline(sf, r, r.x, r.y, r.w, '.', LS_ATTR_FAINT);
+    for (int i = 0; i < 6; i++) tui_put_char(sf, r, ruler_x(r, MARK[i]), r.y, ':', LS_ATTR_FAINT);
+    const int a = ruler_x(r, v->lo), b = ruler_x(r, v->hi);
+    for (int x = a; x <= b; x++) tui_put_char(sf, r, x, r.y, x == a && b > a ? '[' : x == b && b > a ? ']' : '=', hue(c));
+    if (v->at > 0) tui_put_char(sf, r, ruler_x(r, v->at), r.y, 'V', A(TUI_BLACK, c | TUI_BRIGHT));
+}
+
+/* Everything the box can hear on one ruler: a bar for each radio, bright when
+   it is fitted, a V where it is tuned, and what lives where underneath. */
+static void draw_map(tui_surface *sf, tui_rect r)
+{
+    static const struct { const char *t; int mhz; uint8_t c; } BAND[] = {
+        {"FM", 98, TUI_YELLOW}, {"AIR", 127, TUI_CYAN}, {"SEA", 157, TUI_BLUE}, {"433", 433, TUI_YELLOW}, {"P25", 800, TUI_RED},
+        {"GPS", 1575, TUI_GREEN}, {"WI-FI", 2440, TUI_CYAN}, {"5.8G", 5800, TUI_MAGENTA}, {"CB", 27, TUI_WHITE}, {"2M", 146, TUI_GREEN},
+        {"70CM", 440, TUI_GREEN}, {"915", 915, TUI_YELLOW}, {"WX", 162, TUI_WHITE}, {"SAT", 137, TUI_MAGENTA}, {"PLANES", 1090, TUI_CYAN},
+        {"SONDES", 403, TUI_MAGENTA}, {"6M", 50, TUI_GREEN},
+    };
+    ls_panel_box(sf, r, "10 MHz TO 6 GHz", TUI_CYAN);
+    const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2), bar = tui_rect_make(in.x + 9, in.y, in.w - 9, in.h);
+    int y = in.y;
+    static live_t v;
+    for (int k = 0; k < N_ROWS && y < in.y + in.h - 1; k++) {
+        const int i = s_order[k];
+        live_read(i, &v);
+        if (v.hi <= 0) continue;
+        const bool here = k < s_fitted;
+        const int a = ruler_x(bar, v.lo), b = ruler_x(bar, v.hi);
+        tui_put_str(sf, in, in.x, y, ROWS[i].name, here ? lit(row_hue(i)) : LS_ATTR_FAINT);
+        for (int x = a; x <= b; x++) tui_put_char(sf, bar, x, y, here ? '=' : '-', here ? hue(row_hue(i)) : LS_ATTR_FAINT);
+        if (v.at > 0) tui_put_char(sf, bar, ruler_x(bar, v.at), y, 'V', A(TUI_BLACK, row_hue(i) | TUI_BRIGHT));
         y++;
     }
-
-    /* The key: the interior, in the quarter-block shade the rest of this
-       interface uses for a pressable field, with what pressing it does
-       written across the middle. Not a solid rectangle - that is the pixel
-       toolkit's answer and this has an alphabet. */
-    const int kh = a.y + a.h - 1 - y;
-    if (kh >= 1) {
-        const uint8_t field = !can ? dim
-                            : sel  ? A(TUI_BLACK, TUI_CYAN | TUI_BRIGHT)
-                                   : A(TUI_CYAN, TUI_BLACK);
-        for (int r = 0; r < kh; r++)
-            for (int c = 1; c < a.w - 1; c++)
-                tui_put_char(sf, a, a.x + c, y + r, LS_TUI_SHADE_25, field);
-
-        const char *act = ls_tr(ROWS[i].action_text ? ROWS[i].action_text()
-                                                    : action_word(st, can));
-        const int an = (int)strlen(act);
-        const int ax = a.x + (a.w - an) / 2;
-        const int ay = y + (kh - 1) / 2;
-        const uint8_t at = !can ? dim
-                         : sel  ? A(TUI_BLACK, TUI_CYAN | TUI_BRIGHT)
-                                : A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
-        if (ax - 1 > a.x) tui_put_char(sf, a, ax - 1, ay, ' ', at);
-        if (ax + an < a.x + a.w - 1) tui_put_char(sf, a, ax + an, ay, ' ', at);
-        tui_put_str(sf, a, ax, ay, act, at);
+    draw_ruler(sf, tui_rect_make(bar.x, y, bar.w, 1));
+    const int rows = in.y + in.h - ++y < 4 ? in.y + in.h - y : 4;
+    uint8_t used[4][16] = {{0}};    /* each name on the first row it has room on */
+    for (int q = 0; q < (int)(sizeof(BAND) / sizeof(BAND[0])); q++) {
+        const int n = (int)strlen(BAND[q].t);
+        int x = ruler_x(bar, BAND[q].mhz) - n / 2 - bar.x;
+        if (x < 0) x = 0;
+        if (x + n > bar.w) x = bar.w - n;
+        for (int row = 0; row < rows; row++) {
+            bool clear = true;
+            for (int c = x > 0 ? x - 1 : 0; c <= x + n && c < 128; c++) clear = clear && !(used[row][c / 8] >> (c % 8) & 1);
+            if (!clear) continue;
+            for (int c = x; c < x + n && c < 128; c++) used[row][c / 8] |= (uint8_t)(1u << (c % 8));
+            tui_put_str(sf, bar, bar.x + x, y + row, BAND[q].t, hue(BAND[q].c));
+            break;
+        }
     }
+}
 
-    if (s_hit_n < (int)(sizeof(s_hit) / sizeof(s_hit[0])))
-    {
-        s_hit_row[s_hit_n] = i;
-        s_hit[s_hit_n++] = a;
+/* The switch between the two antennas, thrown the way it is. */
+static void draw_switch(tui_surface *sf, tui_rect r)
+{
+    const bool ext = ls_board_hw_antenna_is_external();
+    const int x = r.x + (r.w > 34 ? 24 : 10);
+    for (int i = 0; i < 2; i++) {
+        const bool on = ext == (i == 1);
+        const uint8_t at = on ? lit(TUI_GREEN) : LS_ATTR_DIM;
+        tui_put_str(sf, r, r.x, r.y + i * 2, i ? "MMCX1" : "INTERNAL", on ? lit(TUI_WHITE) : LS_ATTR_DIM);
+        if (r.w > 34) tui_put_str(sf, r, r.x + 10, r.y + i * 2, ANT_TYPE_NAMES[ls_board_hw_antenna_type(i)], on ? lit(TUI_YELLOW) : LS_ATTR_DIM);
+        tui_put_str(sf, r, x, r.y + i * 2, on ? "O===" : "o- -", at);
+        if (on) tui_put_char(sf, r, x + 4, r.y + i * 2, i ? '/' : '\\', at);
     }
+    tui_put_str(sf, r, x + 5, r.y + 1, x + 14 <= r.x + r.w ? "O==> LORA" : "O==>", lit(TUI_GREEN));
+}
+
+/* The key: a filled face with what pressing it does, over two lines when it
+   is long. */
+static void draw_key(tui_surface *sf, tui_rect r, const char *act, int c, bool sel)
+{
+    const uint8_t face = sel ? A(TUI_BLACK, c | TUI_BRIGHT) : A(TUI_WHITE | TUI_BRIGHT, c);
+    tui_fill(sf, r, ' ', face);
+    char a[24], b[24] = "";
+    snprintf(a, sizeof(a), "%s", act);
+    if ((int)strlen(a) > r.w - 2) {
+        char *cut = NULL;
+        for (char *q = a; *q; q++) if (*q == ' ' && q - a <= r.w - 2) cut = q;
+        if (cut) { snprintf(b, sizeof(b), "%.*s", r.w - 2, cut + 1); *cut = 0; }
+        a[r.w - 2] = 0;
+    }
+    const int y = r.y + (r.h - (b[0] ? 2 : 1)) / 2;
+    tui_put_str(sf, r, r.x + (r.w - (int)strlen(a)) / 2, y, a, face);
+    if (b[0]) tui_put_str(sf, r, r.x + (r.w - (int)strlen(b)) / 2, y + 1, b, face);
+}
+
+static void hit_add(int i, tui_rect key, tui_rect card)
+{
+    if (s_hit_n >= (int)(sizeof(s_hit) / sizeof(s_hit[0]))) return;
+    s_hit_row[s_hit_n] = i;
+    s_row_hit[s_hit_n] = card;
+    s_hit[s_hit_n++] = key;
+}
+
+static void draw_one(tui_surface *sf, tui_rect a, int i)
+{
+    const radio_state_t st = ROWS[i].read();
+    const bool sel = i == s_sel;
+    const int c = row_hue(i);
+    static live_t v;
+    live_read(i, &v);
+    ls_panel_box(sf, a, ls_tr(ROWS[i].name), (uint8_t)c);
+    const char *w = ls_tr(ROWS[i].state_text ? ROWS[i].state_text() : state_word(st));
+    const int room = a.w - (int)strlen(ls_tr(ROWS[i].name)) - 8;
+    char t[72];
+    snprintf(t, sizeof(t), " %.*s ", room < 0 ? 0 : room > 60 ? 60 : room, w);
+    tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y, t,
+                st == RS_BUSY ? lit(TUI_GREEN) : st == RS_FAILED ? lit(TUI_RED) : st == RS_OFF ? LS_ATTR_DIM : lit(TUI_YELLOW));
+
+    const int kw = a.w >= 52 ? 16 : 13;
+    const tui_rect key = tui_rect_make(a.x + a.w - kw - 1, a.y + 1, kw, a.h - 2);
+    const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - kw - 5, a.h - 2);
+    if (ROWS[i].set) draw_key(sf, key, ls_tr(ROWS[i].action_text ? ROWS[i].action_text() : action_word(st, true)),
+                              st == RS_BUSY && ROWS[i].set != open_link ? TUI_RED : c, sel);
+    else tui_put_str(sf, key, key.x + 1, key.y + key.h / 2, ls_tr(ROWS[i].action_text ? ROWS[i].action_text() : "no driver"), LS_ATTR_DIM);
+    hit_add(i, key, a);
+
+    if (ROWS[i].set == ant_set && in.h >= 3) { draw_switch(sf, in); return; }
+    char what[72];
+    if (!row_detail(i, what, sizeof(what))) snprintf(what, sizeof(what), "%s", ls_tr(ROWS[i].what));
+    if (in.w < (int)sizeof(what)) what[in.w > 0 ? in.w : 0] = 0;
+    int y = in.y;
+    const int hn = (int)strlen(v.head);
+    if (hn) {
+        tui_put_str(sf, in, in.x, y, v.head, lit(TUI_WHITE));
+        const int sn = (int)strlen(v.side);
+        if (hn + 2 + sn <= in.w) tui_put_str(sf, in, in.x + in.w - sn, y, v.side, hue(TUI_CYAN));
+    } else tui_put_str(sf, in, in.x, y, what, hue(TUI_WHITE));
+    if (in.h >= 2 && v.hi > 0) draw_reach(sf, tui_rect_make(in.x, y + 1, in.w, 1), &v, c);
+    if (in.h < 3) return;
+    const tui_rect low = tui_rect_make(in.x, y + 2, in.w, in.h - 2);
+    if (v.n >= 2) ls_hills(sf, low, v.graph, NULL, v.n, 0, 1, 0);
+    else if (hn) tui_put_str(sf, low, low.x, low.y, what, LS_ATTR_DIM);
+}
+
+/* A radio that is not here, on one line. */
+static void draw_absent(tui_surface *sf, tui_rect a, int i)
+{
+    const uint8_t at = i == s_sel ? lit(TUI_CYAN) : LS_ATTR_DIM;
+    char t[80];
+    const bool usb = ROWS[i].set == rtl_set || ROWS[i].set == hackrf_set;
+    const char *act = usb || ROWS[i].set == open_link || ROWS[i].set == svc_set ? ROWS[i].action_text() : "NOT FITTED";
+    snprintf(t, sizeof(t), "%-12.12s %s", ls_tr(ROWS[i].name), ls_tr(act));
+    tui_put_str(sf, a, a.x + 1, a.y, t, at);
+    hit_add(i, a, a);
 }
 
 /* THE DESK FORM: a list view. One row a radio - a lamp, its name, what it
    is doing, what it is for - and the action as a key at the right end. A
    click on the key does it; a click on the row selects it. */
-static tui_rect s_row_hit[12];
 
 static tui_rect s_tool_act;      /* the toolbar's key for the selected row (desk) */
 
@@ -932,6 +1057,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const uint8_t dim = A(DIM_FG, TUI_BLACK);
     char buf[64];
 
+    air_step();
     s_hit_n = 0;
     s_options_hit = s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
 #if LS_TUI_HAS_COMPACT
@@ -952,56 +1078,64 @@ static void draw(tui_surface *sf, tui_rect area)
         return;
     }
 #endif
-    ls_panel_box(sf, area, NULL, TUI_CYAN);
     if (area.h < 8 || area.w < 20) return;
+    sort_rows();
 
     const int live = count_live();
     int loads = 0;
     for (int i = 0; i < N_ROWS; i++)
-        if (!ROWS[i].no_power && !ROWS[i].at_boot) loads++;
-    snprintf(buf, sizeof(buf), ls_tr("%d of %d powered"), live, loads);
-    tui_put_str(sf, area, area.x + 2, area.y + 1, buf,
-                live ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : dim);
-    if (s_error) tui_put_str(sf, area, area.x + 2, area.y + 2, ls_tr(s_error), A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
-
-    tui_rect body = tui_rect_make(area.x + 1, area.y + 3,
-                                  area.w - 2, area.h - 8);
+        if (!ROWS[i].no_power && !ROWS[i].at_boot && ROWS[i].read() != RS_ABSENT) loads++;
+    const tui_rect body = tui_rect_make(area.x, area.y + 1, area.w, area.h - 5);
     if (body.h < 4) return;
-
-    const int ncols = ls_tui_is_wide() && body.w >= 48 ?
-        (body.w >= 72 ? 3 : 2) : 1;
-    const int total_per = (N_ROWS + ncols - 1) / ncols;
-    int bh = (body.h - (total_per - 1)) / total_per;
-    if (bh > 9) bh = 9;
-    if (bh < 4) bh = 4;
-    const int gap = body.h >= total_per * bh + total_per - 1 ? 1 : 0;
-    const int per = (body.h + gap) / (bh + gap);
-    s_page_size = per * ncols;
-    if (s_sel < N_ROWS) s_page_first = (s_sel / s_page_size) * s_page_size;
+    /* As few columns as hold them all, and as tall as they fit, 8 rows down
+       to 4; then pages. */
+    const int most = ls_tui_is_wide() && body.w >= 60 ? (body.w >= 100 ? 3 : 2) : 1;
+    int ncols = most > 1 ? 2 : 1, lines = 0, down = 0, bh = 0;
+    for (;; ncols++) {
+        lines = (N_ROWS - s_fitted + ncols - 1) / ncols;
+        down = (s_fitted + ncols - 1) / ncols;
+        bh = down ? (body.h - lines) / down : 5;
+        if (bh >= 5 || ncols >= most) break;
+    }
     const int cw = body.w / ncols;
-    for (int slot = 0; slot < s_page_size && s_page_first + slot < N_ROWS; slot++) {
-        const int i = s_page_first + slot;
-        const int x = body.x + (slot / per) * cw;
-        const int y = body.y + (slot % per) * (bh + gap);
-        draw_one(sf, tui_rect_make(x, y, cw - (ncols > 1), bh), i, bh);
-    }
-    s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
-    s_options_hit = tui_rect_make(area.x + 2, area.y + area.h - 4, area.w - 4, 3);
-    /* More radios than fit (a large font): the pages are keys beside
-       OPTIONS, not a line of text a thumb has to hit. The bar is the hit;
-       touch() asks it which key. */
-    ls_btn_t keys[3] = { { "< PREV" }, ls_opt_button(&RADIO_CONTEXT), { "NEXT >" } };
-    const bool paged = s_page_size < N_ROWS;
-    if (paged) {
-        keys[1].value = NULL;   /* "OPTIONS": three keys share the width */
-        snprintf(buf, sizeof(buf), "%d/%d",
-                 s_page_first / s_page_size + 1, (N_ROWS + s_page_size - 1) / s_page_size);
-        tui_put_str(sf, area, area.x + (area.w - (int)strlen(buf)) / 2, area.y + area.h - 5, buf, A(TUI_CYAN, TUI_BLACK));
-        s_page_prev = s_page_next = s_options_hit;
-    }
-    ls_btn_bar_raised(sf, s_options_hit, paged ? keys : &keys[1], paged ? 3 : 1,
-                      s_sel == N_ROWS ? paged : -1);
+    if (bh > 8) bh = 8;
+    if (bh < 5) bh = down * 4 + lines <= body.h ? 4 : 5;
+    const bool fits = down * bh + lines <= body.h;
+    const int per = fits ? down : body.h / bh > 0 ? body.h / bh : 1;
+    s_page_size = fits ? N_ROWS : per * ncols;
+    if (s_sel < N_ROWS) s_page_first = place_of(s_sel) / s_page_size * s_page_size;
 
+    snprintf(buf, sizeof(buf), ls_tr("%d of %d powered"), live, loads);
+    ls_safe_line(sf, area, area.y, s_error ? ls_tr(s_error) : buf, s_error || live ? A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : dim);
+    const int kw = cw >= 52 ? 16 : 13;
+    if (!s_error)
+        for (int k = 0; k < ncols; k++) {
+            const tui_rect r = tui_rect_make(body.x + k * cw + 2, area.y, cw - kw - 5, 1);
+            if (k || r.w >= 60) draw_ruler(sf, r);
+        }
+    for (int slot = 0; slot < s_page_size && s_page_first + slot < N_ROWS; slot++) {
+        const int k = s_page_first + slot, i = s_order[k];
+        if (fits && k >= s_fitted) {
+            const int q = k - s_fitted;
+            draw_absent(sf, tui_rect_make(body.x + q / lines * cw, body.y + down * bh + q % lines, cw - (ncols > 1), 1), i);
+        } else
+            draw_one(sf, tui_rect_make(body.x + slot / per * cw, body.y + slot % per * bh, cw - (ncols > 1), bh), i);
+    }
+    const int spare = fits ? body.h - down * bh - lines : 0;
+    if (spare >= 14 && body.w >= 44) draw_map(sf, tui_rect_make(body.x, body.y + body.h - spare + 1, body.w, spare - 1 < 17 ? spare - 1 : 17));
+    s_page_prev = s_page_next = tui_rect_make(0, 0, 0, 0);
+    s_options_hit = tui_rect_make(area.x, area.y + area.h - 4, area.w, 4);
+    /* More radios than fit (a large font): the pages are keys beside
+       OPTIONS. The bar is the hit; touch() asks it which key. */
+    const bool running = any_running();
+    const ls_btn_t keys[4] = {
+        { "< PREV" }, { running || !s_quiet ? "ALL OFF" : "BACK ON", NULL, 'a', running, !running && !s_quiet, false },
+        { "OPTIONS", NULL, 'o', false, false, false }, { "NEXT >" } };
+    static const uint8_t KEY_HUES[4] = { TUI_CYAN, TUI_RED, TUI_YELLOW, TUI_CYAN };
+    const bool paged = s_page_size < N_ROWS;
+    if (paged) s_page_prev = s_page_next = s_options_hit;
+    ls_btn_bar_grid_slot(sf, s_options_hit, paged ? keys : &keys[1], paged ? 4 : 2,
+                         s_sel == N_ROWS ? paged ? 2 : 1 : -1, LS_BTN_SLOT_SCREEN, 1, paged ? KEY_HUES : &KEY_HUES[1]);
 }
 
 /* ----------------------------------------------------------------- input -- */
@@ -1013,6 +1147,55 @@ static void toggle(int i)
     if (ROWS[i].read() == RS_ABSENT && ROWS[i].set != open_link) return;
     s_error = NULL;
     ROWS[i].set(ROWS[i].read() == RS_OFF);
+}
+
+/* Everything that is running, off in one press; the same key brings back what
+   it turned off. */
+static uint16_t s_quiet;
+static bool can_quiet(int i)
+{
+    if (ROWS[i].no_power || !ROWS[i].set) return false;
+#ifdef LS_BOARD_MIX_CC_CS
+    if (ROWS[i].set == open_mix) return false;
+#endif
+    const radio_state_t st = ROWS[i].read();
+    return st == RS_ON || st == RS_BUSY || st == RS_STARTING;
+}
+static bool any_running(void)
+{
+    for (int i = 0; i < N_ROWS; i++) if (can_quiet(i)) return true;
+    return false;
+}
+#if LS_HAS_C6
+/* The C6 takes one request at a time; these wait their turn. */
+static ls_wireless_op_t s_air[2];
+static void air_step(void)
+{
+    for (int i = 0; i < 2; i++)
+        if (s_air[i] != LS_WIRELESS_NONE && ls_wireless_request(s_air[i], NULL, NULL)) s_air[i] = LS_WIRELESS_NONE;
+}
+#else
+static void air_step(void) { }
+#endif
+static void row_power(int i, bool on)
+{
+#if LS_HAS_C6
+    if (ROWS[i].read == ble_read) { s_air[0] = on ? LS_WIRELESS_BT_START : LS_WIRELESS_BT_STOP; return; }
+    if (ROWS[i].read == wifi_read) { s_air[1] = on ? LS_WIRELESS_SAVED : LS_WIRELESS_LEAVE; return; }
+#endif
+    if ((ROWS[i].read() == RS_OFF) == on) ROWS[i].set(on);
+}
+static void quiet_press(void)
+{
+    s_error = NULL;
+    if (any_running()) {
+        uint16_t was = 0;
+        for (int i = 0; i < N_ROWS; i++) if (can_quiet(i)) { was |= (uint16_t)(1u << i); row_power(i, false); }
+        s_quiet = was;
+    } else if (s_quiet) {
+        for (int i = 0; i < N_ROWS; i++) if (s_quiet >> i & 1) row_power(i, true);
+        s_quiet = 0;
+    }
 }
 
 static void enter(void)
@@ -1038,10 +1221,18 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_CHAR && (ch == LS_OPT_KEY || ch == 'O')) {
         options_open(); return true;
     }
+    if (k == LS_TK_CHAR && (ch == 'a' || ch == 'A')) { quiet_press(); return true; }
     switch (k) {
-    case LS_TK_UP:    if (s_sel > 0) s_sel--; return true;
-    case LS_TK_DOWN:  if (s_sel < N_ROWS) s_sel++; return true;
-    case LS_TK_TAB: s_sel = (s_sel + 1) % (N_ROWS + 1); return true;
+    case LS_TK_UP: case LS_TK_DOWN: case LS_TK_TAB: {
+        if (ls_tui_compact()) for (int i = 0; i < N_ROWS; i++) s_order[i] = (uint8_t)i;
+        else sort_rows();
+        int at = s_sel < N_ROWS ? place_of(s_sel) : N_ROWS;
+        if (k == LS_TK_TAB) at = (at + 1) % (N_ROWS + 1);
+        else if (k == LS_TK_UP) at -= at > 0;
+        else at += at < N_ROWS;
+        s_sel = at < N_ROWS ? s_order[at] : N_ROWS;
+        return true;
+    }
     case LS_TK_ENTER:
         if (s_sel == N_ROWS) options_open();
         else toggle(s_sel);
@@ -1057,11 +1248,13 @@ static bool touch(int col, int row)
 #endif
     if (col >= s_options_hit.x && col < s_options_hit.x + s_options_hit.w &&
         row >= s_options_hit.y && row < s_options_hit.y + s_options_hit.h) {
-        /* Paged: < PREV, OPTIONS, NEXT > share the bar (draw). */
-        const int b = s_page_prev.w > 0 && !ls_tui_compact() ? ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN) : 1;
-        if (b == 0) s_sel = s_page_first >= s_page_size ? s_page_first - s_page_size : 0;
-        else if (b == 2) { if (s_page_first + s_page_size < N_ROWS) s_sel = s_page_first + s_page_size; }
-        else if (b == 1) options_open();
+        /* < PREV and NEXT > join the bar when there are pages (draw). */
+        const bool paged = s_page_prev.w > 0;
+        const int b = ls_tui_compact() ? 2 : ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN) + !paged;
+        if (b == 0) s_sel = s_order[s_page_first >= s_page_size ? s_page_first - s_page_size : 0];
+        else if (b == 3) { if (s_page_first + s_page_size < N_ROWS) s_sel = s_order[s_page_first + s_page_size]; }
+        else if (b == 1 && (paged || !ls_tui_compact())) quiet_press();
+        else if (b == 2) options_open();
         return true;
     }
     if (ls_tui_compact()) {
@@ -1084,14 +1277,11 @@ static bool touch(int col, int row)
         }
         return true;
     }
-    for (int i = 0; i < s_hit_n && i < N_ROWS; i++) {
-        const tui_rect r = s_hit[i];
-        if (col >= r.x && col < r.x + r.w &&
-            row >= r.y && row < r.y + r.h) {
-            s_sel = s_hit_row[i];
-            toggle(s_sel);
-            return true;
-        }
+    for (int i = 0; i < s_hit_n; i++) {
+        if (!tui_rect_contains(s_row_hit[i], col, row)) continue;
+        s_sel = s_hit_row[i];
+        if (tui_rect_contains(s_hit[i], col, row)) toggle(s_sel);
+        return true;
     }
     /* A miss is a miss. */
 

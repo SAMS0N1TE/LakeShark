@@ -8,6 +8,14 @@
 
 #include <string.h>
 
+/* The simulator can put something on the air (tools/lssim_exp_air.h). */
+#ifdef LSSIM_AIR
+#include "../tools/lssim_exp_air.h"
+#define AIR(x) do { if (air_on()) { x; } } while (0)
+#else
+#define AIR(x) do { } while (0)
+#endif
+
 const char *ls_exp_hw_radio_busy(void) { return NULL; }
 bool ls_exp_hw_radio_take(void) { return true; }
 void ls_exp_hw_radio_give(void) { }
@@ -24,32 +32,37 @@ static unsigned s_reads;
 
 uint32_t ls_lora_caps(void)
 {
+    /* With signals in the air it is an LR2021, which hears past 960 MHz. */
+    AIR(return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST | LS_LORA_CAP_MODES_RX | LS_LORA_CAP_FSK_STREAM | LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_WIDE_RX_BW | LS_LORA_CAP_OOK_RX);
     return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST | LS_LORA_CAP_MODES_RX | LS_LORA_CAP_FSK_STREAM;
 }
 uint32_t ls_lora_fsk_bw_snap(uint32_t hz) { return hz; }
-esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg) { (void)cfg; s_fsk = true; return ESP_OK; }
-esp_err_t ls_lora_fsk_end(void) { s_fsk = false; return ESP_OK; }
+esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg) { (void)cfg; s_fsk = true; AIR(air_fsk_begin(cfg)); return ESP_OK; }
+esp_err_t ls_lora_fsk_end(void) { s_fsk = false; AIR(air_end()); return ESP_OK; }
 esp_err_t ls_lora_fsk_receive(void) { return s_fsk ? ESP_OK : ESP_ERR_INVALID_STATE; }
-esp_err_t ls_lora_fsk_retune(uint32_t hz) { (void)hz; return s_fsk ? ESP_OK : ESP_ERR_INVALID_STATE; }
+esp_err_t ls_lora_fsk_retune(uint32_t hz) { (void)hz; AIR(air_fsk_retune(hz)); return s_fsk ? ESP_OK : ESP_ERR_INVALID_STATE; }
 int ls_lora_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
     (void)buf; (void)size; (void)rssi_dbm;
+    AIR(return air_fsk_poll(buf, size, rssi_dbm));
     return 0;
 }
 
 /* LR433's OOK sessions open and hear nothing. */
 static bool s_ook;
-esp_err_t ls_lora_ook_begin(const ls_ook_cfg_t *cfg) { (void)cfg; s_ook = true; return ESP_OK; }
+esp_err_t ls_lora_ook_begin(const ls_ook_cfg_t *cfg) { (void)cfg; s_ook = true; AIR(air_ook_begin(cfg)); return ESP_OK; }
 int ls_lora_ook_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
     (void)buf; (void)size; (void)rssi_dbm;
+    AIR(return s_ook ? air_ook_poll(buf, size, rssi_dbm) : -1);
     return s_ook ? 0 : -1;
 }
-esp_err_t ls_lora_ook_end(void) { s_ook = false; return ESP_OK; }
+esp_err_t ls_lora_ook_end(void) { s_ook = false; AIR(air_end()); return ESP_OK; }
 bool ls_lora_ook_active(void) { return s_ook; }
 
 esp_err_t ls_lora_rssi_inst(float *dbm)
 {
+    AIR(if (s_fsk || s_ook) { *dbm = air_level(); return ESP_OK; });
     if (!s_fsk) return ESP_ERR_INVALID_STATE;
     static const float WOBBLE[8] = { 0.0f, 1.5f, -2.0f, 3.5f, -1.0f, 0.5f, -3.0f, 2.0f };
     *dbm = -101.0f + WOBBLE[s_reads++ % 8];
@@ -60,4 +73,4 @@ esp_err_t ls_lora_rssi_inst(float *dbm)
    LR2021 to see what only that part offers. */
 static ls_lora_chip_t s_chip = LS_LORA_CHIP_SX126X;
 void ls_exp_fake_lora_chip(ls_lora_chip_t chip) { s_chip = chip; }
-ls_lora_chip_t ls_lora_chip(void) { return s_chip; }
+ls_lora_chip_t ls_lora_chip(void) { AIR(return LS_LORA_CHIP_LR20XX); return s_chip; }

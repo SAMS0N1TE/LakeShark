@@ -1,4 +1,6 @@
+#include "ls_sigs.h"
 #include "ls_sweep_ui.h"
+#include "ls_slide.h"
 #include "ls_braille.h"
 #include "ls_sweep_app.h"
 #include "ls_ble_names.h"
@@ -558,6 +560,29 @@ static int band_box(tui_surface *sf,tui_rect a,const cols_t *c,int y,bool live) 
     return h+1;
 }
 
+/* KNOWS BY NAME: what the signature table holds, kind by kind in the kind's
+   colour, as many as fit. */
+static void names_box(tui_surface *sf,tui_rect a,const cols_t *c,int y,int h) {
+    if(h<4 || c->w<30) return;
+    wd_sig_ensure();
+    const int n=wd_sig_count();
+    char t[32];
+    snprintf(t,sizeof(t),"%d signatures",n);
+    panel(sf,a,tui_rect_make(c->x,y,c->w,h)," KNOWS BY NAME ",t,NOTE);
+    const int x0=c->x+2,x1=c->x+c->w-2,y1=y+h-1;
+    int x=x0,yy=y+1;
+    static const uint8_t order[SW_CATS]={SW_TRACKER,SW_CAMERA,SW_BODYCAM,SW_DRONE,SW_ATTACK};
+    for(int k=0;k<SW_CATS;k++) for(int i=0;i<n;i++) {
+        const wd_sig_info_t *g=wd_sig_at(i);
+        if(!g || ls_sweep_tag_category(g->tags)!=order[k]) continue;
+        const int w=(int)strlen(g->label);
+        if(x>x0 && x+w>x1) {x=x0;yy++;}
+        if(yy>=y1) return;
+        str(sf,a,x,yy,x1-x,g->label,INK(cat_hue[order[k]]|(i&1?TUI_BRIGHT:0)));
+        x+=w+2;
+    }
+}
+
 static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_sweep_status_t *st,int64_t now) {
     bool live=st->running;
     const char *word=live?"QUIET":st->requested?"WAIT":"OFF";
@@ -575,8 +600,20 @@ static void quiet(tui_surface *sf,tui_rect a,const cols_t *c,int y,const ls_swee
         /* most telling first: what was there, then the counters, then the plan */
         if(last_run.valid && yy+4+(int)last_run.ntop<=bottom) yy+=last_box(sf,a,c,yy,now);
         if(yy+7<=bottom) yy+=boot_box(sf,a,c,yy,now);
-        if(yy+10<=bottom) band_box(sf,a,c,yy,live);
+        if(yy+10<=bottom) yy+=band_box(sf,a,c,yy,live);
+        names_box(sf,a,c,yy,bottom-yy<16?bottom-yy:16);
         a.y=y;a.h=box_h;
+    }
+    /* Sideways: the counters and the band left of the receiver, the names right. */
+    if(ls_tui_is_wide() && !ls_tui_compact() && c->w>=100 && room>=17) {
+        const int side=(c->w-box_w)/2-1;
+        cols_t l=*c,r=*c;
+        l.w=r.w=side;r.x=c->x+c->w-side;
+        int yy=y;
+        if(last_run.valid && 4+(int)last_run.ntop+8<=room) yy+=last_box(sf,a,&l,yy,now);
+        yy+=boot_box(sf,a,&l,yy,now);
+        if(yy+10<=a.y+a.h) band_box(sf,a,&l,yy,live);
+        names_box(sf,a,&r,y,room);
     }
     if(a.y+a.h-y<box_h) {box_h=a.y+a.h-y;ring_rows=0;}
     tui_rect box=tui_rect_make(c->x+(c->w-box_w)/2,y+(a.y+a.h-y-box_h)/2,box_w,box_h);
@@ -912,7 +949,13 @@ static void draw(tui_surface *sf,tui_rect a) {
     } else {
         /* portrait: the five keys share the whole width, thumb wide, not
            each only as wide as its word */
-        if(ls_tui_is_wide()) ls_btn_bar_raised_row(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1);
+        if(ls_tui_is_wide() && !ls_tui_is_square()) ls_btn_bar_raised_row(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1);
+        else if(ls_tui_is_square()) {
+            /* four to a thumb each; OPTIONS is on the bottom sheet */
+            static const uint8_t hue[4]={TUI_GREEN,TUI_YELLOW,TUI_RED,TUI_CYAN};
+            ls_btn_bar_grid_slot(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,4,-1,LS_BTN_SLOT_SCREEN,1,hue);
+            ls_btn_bar_raised_slot(sf,tui_rect_make(a.x,a.y,a.w,0),b+4,1,-1,LS_BTN_SLOT_QUICK);
+        }
         else ls_btn_bar_grid_slot(sf,tui_rect_make(a.x,a.y+a.h-bh,a.w,bh),b,5,-1,LS_BTN_SLOT_SCREEN,1,NULL);
         str(sf,a,a.x+1,a.y+a.h-bh-1,a.w-2,now<note_until?note:st.status[0]?st.status:"Wi-Fi cached / no scan",VALUE);a.h-=bh+1;
     }
@@ -978,6 +1021,7 @@ static bool touch(int x,int y) {
     if(ls_df_on(&DESK) && ls_df_touch(x,y)) return true;
     if(ls_df_on(&DESK)) goto body;
 #endif
+    if(ls_tui_is_square() && ls_btn_hit_slot(x,y,LS_BTN_SLOT_QUICK)==0) {ls_opt_open(&ctx);return true;}
     {int b=ls_btn_hit(x,y);if(b==0) return key(LS_TK_CHAR,'s');if(b==1) return key(LS_TK_CHAR,screen_view==VIEW_HUNT?'f':'h');if(b==2) return key(LS_TK_CHAR,'m');if(b==3) return key(LS_TK_CHAR,'v');if(b==4) {ls_opt_open(&ctx);return true;}}
 #if LS_TUI_HAS_COMPACT
     body:

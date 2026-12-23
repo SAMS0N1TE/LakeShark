@@ -27,6 +27,9 @@
 #include "ls_tmach.h"
 #include "settings.h"
 #include "tv_rx.h"
+#if LS_TV_RX_USB
+#include "w16_tv.h"
+#endif
 
 static esp_err_t tv_begin(uint32_t hz, bool high);
 /* Where a recording says it was made. */
@@ -46,10 +49,18 @@ static esp_err_t tv_begin(uint32_t hz,bool high)
 {
     if(tv_running)return ESP_ERR_INVALID_STATE;
     /* No FLRC part: say so before the picture buffers are taken. */
+#if LS_TV_RX_USB
+    if(!ls_w16_present())return ESP_ERR_NOT_FOUND;
+#else
     if(!(ls_lora_caps()&LS_LORA_CAP_FLRC))return ESP_ERR_NOT_SUPPORTED;
+#endif
     /* TIME MACHINE keeps a receiver's last minute of I/Q (4.5 MB) for a
        minute after it stops. The picture needs that room now. */
-    if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<TV_PSRAM_WANT)ls_tm_give_back(500);
+    if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<TV_PSRAM_WANT) {
+        extern size_t ls_psram_make_room(size_t bytes) __attribute__((weak));   /* asks MAP and the globe first */
+        if(ls_psram_make_room)ls_psram_make_room(TV_PSRAM_WANT);
+        else ls_tm_give_back(500);
+    }
     if(!tv_alloc())return ESP_ERR_NO_MEM;
     tv_id=-1;tv_n=0;tv_first_ms=tv_lastms=tv_mask=0;sound_id=-1;
     sound_last_n=sound_last_crc=sound_rms=sound_n=sound_crc=sound_loops=sound_blocks=0;

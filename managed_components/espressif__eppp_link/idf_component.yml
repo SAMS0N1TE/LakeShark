@@ -5,7 +5,7 @@ description: The component provides a general purpose PPP connectivity, typicall
   used as WiFi-PPP router
 repository: git://github.com/espressif/esp-protocols.git
 repository_info:
-  commit_sha: 5a7dcb19d54bebd4fee4cd523b588ba705c889ba
+  commit_sha: 4a5e35183a9f30fc2ad7a433c9e634e7575d2e91
   path: components/eppp_link
 url: https://github.com/espressif/esp-protocols/tree/master/components/eppp_link
-version: 1.1.6
+version: 1.1.7
