@@ -7,6 +7,7 @@
 #include "p25_lr_direct.h"
 #include "p25_lr_wide.h"
 #include "p25_lr_iq_record.inc"
+#include "p25_lr_iq_take.inc"
 typedef struct {
     lr2021_iq_queue queue;
     atomic_bool stop, done, full;
@@ -140,6 +141,7 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
 {
     if (b->generation != generation || b->first_pair != f->expected) { f->why = 1; return false; }
     p25_lr_record_feed(b);
+    p25_lr_take_feed(b);
     const bool direct = p25_lr_front_pick(f);
     const int64_t t0 = esp_timer_get_time();
     float peak = 0;
@@ -289,6 +291,7 @@ static void p25_lr_wide_session(p25_lr_wide_sink_t *k, p25_lr_feed_t *f, uint32_
             if (!p25_lr_block(f, &k->queue, b, *generation)) { bad = true; break; }
         }
         p25_lr_record_gap();
+        p25_lr_take_gap();
         p25_decoder_retuned(s_tune_freq_hz);
         ls_iq_control_set_streaming(&s_radio_control, false, LS_RADIO_ERR_STOPPED);
         if (bad) P25.lr_iq_bad++;
@@ -437,7 +440,7 @@ static void p25_lr_iq_run(void)
         if (c->generation) P25.lr_iq_gaps++;
         ++c->generation;
         p25_lr_generation_begin();
-        if (!p25_lr_frontend_init(&frontend, 0, false) || !lr2021_iq_queue_init(&c->queue)) break;
+        if (!p25_lr_frontend_init(&frontend, 0, P25.lr_narrow_filter) || !lr2021_iq_queue_init(&c->queue)) break;
         atomic_store(&c->stop, false); atomic_store(&c->done, false); atomic_store(&c->full, false);
         if (xTaskCreatePinnedToCore(p25_lr_capture_task, "lr_iq_rx", 4096, c,
                                   configMAX_PRIORITIES - 1, NULL, 0) != pdPASS) {
@@ -460,6 +463,8 @@ static void p25_lr_iq_run(void)
             if (p25_lr_tune_request()) { retune = true; s_lr_hop_t0 = esp_timer_get_time(); break; }
             /* WIDE I/Q switched on (or P25 pinned to it): hand over. */
             if (p25_lr_wide_now()) break;
+            /* `dmr fix filter`: a new run, with the other front end. */
+            if (frontend.filtered != P25.lr_narrow_filter) break;
             const lr2021_iq_block *b = lr2021_iq_queue_peek(&c->queue);
             if (!b) { vTaskDelay(1); continue; }
             if (b->generation != c->generation || b->first_pair != f.expected) { f.why = 1; consumer_bad = true; break; }
@@ -472,6 +477,7 @@ static void p25_lr_iq_run(void)
         atomic_store(&c->stop, true);
         lr_spec_end();
         p25_lr_record_gap();
+        p25_lr_take_gap();
         while (!atomic_load_explicit(&c->done, memory_order_acquire)) vTaskDelay(1);
         lr20xx_stream_result_t *result = &c->result;
         bool bad = consumer_bad || atomic_load(&c->full) || c->error != ESP_OK;

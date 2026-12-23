@@ -26,6 +26,11 @@ bool dmr_voice_conceal(unsigned slot, int16_t pcm[DMR_PCM_SAMPLES])
     return false;
 }
 
+void dmr_voice_get_stats(dmr_voice_stats_t *out)
+{
+    memset(out, 0, sizeof(*out));
+}
+
 float dmr_voice_error_rate(unsigned slot)
 {
     (void)slot;

@@ -384,6 +384,12 @@ bool     settings_set_p25_skip_encrypted(bool enabled);
 /* DMR Basic Privacy key, 0..255; 0 is off. */
 uint8_t  settings_get_dmr_bp_key(void);
 bool     settings_set_dmr_bp_key(uint8_t key);
+/* The DMR page's VOICE switch and its "play encrypted" option. Both off until
+   switched on, then kept across restarts. */
+bool     settings_get_dmr_voice(void);
+bool     settings_set_dmr_voice(bool on);
+bool     settings_get_dmr_hear_encrypted(void);
+bool     settings_set_dmr_hear_encrypted(bool on);
 /* Phase II grant following: off until switched on, then kept across restarts. */
 bool     settings_get_p25_phase2_follow(void);
 bool     settings_set_p25_phase2_follow(bool enabled);

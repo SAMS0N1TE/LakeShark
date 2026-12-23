@@ -100,6 +100,12 @@ typedef struct {
     int8_t           polarity;      /* -1 unknown, 0 normal, 1 inverted    */
     bool             from_samples;  /* timing recovered here, not by P25   */
     uint32_t         refined;       /* bursts re-sliced at the sync's phase */
+    uint32_t         false_sync;    /* syncs made of inner symbols (dmr_watch.c
+                                       short_eye), refused or not           */
+    uint32_t         voice_lost;    /* B-F of a superframe given up part way */
+    /* Voice bursts received and not played: no slot was being listened to,
+       the other one was, or the polarity was still open. */
+    uint32_t         unheard_idle, unheard_other, unheard_open;
 
     bool             have_csbk;
     dmr_csbk_t       csbk;
@@ -127,6 +133,15 @@ void dmr_watch_symbol(int symbol, int center, int umid, int lmid);
 /* C4FM discriminator output, 48 kHz (10 samples a symbol), after the RRC
  * matched filter - what dsp_process_iq() returns in DEMOD_C4FM. */
 void dmr_watch_samples(const int16_t *samples, int count);
+
+/* Receive corrections, each on its own so one signal can be heard and
+ * counted with and without it. SYNC refuses a sync whose symbols are the
+ * inner ones; FIT cuts bursts B-F at the phase and levels of their own 144
+ * symbols instead of burst A's. SYNC is on from the start, FIT is not. */
+#define DMR_FIX_SYNC 1u
+#define DMR_FIX_FIT  2u
+void     dmr_watch_set_fix(unsigned fix);
+unsigned dmr_watch_fix(void);
 
 /* A copy of the published state. Returns false if nothing has been fed. */
 bool dmr_watch_get(dmr_watch_t *out);

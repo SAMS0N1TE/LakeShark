@@ -672,6 +672,28 @@ bool settings_set_dmr_bp_key(uint8_t key)
     return sput_u8("dmr_bpkey", key);
 }
 
+bool settings_get_dmr_voice(void)
+{
+    uint8_t v = 0;
+    return s_nvs_ok && nvs_get_u8(s_nvs, "dmr_voice", &v) == ESP_OK && v == 1;
+}
+
+bool settings_set_dmr_voice(bool on)
+{
+    return sput_u8("dmr_voice", on ? 1u : 0u);
+}
+
+bool settings_get_dmr_hear_encrypted(void)
+{
+    uint8_t v = 0;
+    return s_nvs_ok && nvs_get_u8(s_nvs, "dmr_hearenc", &v) == ESP_OK && v == 1;
+}
+
+bool settings_set_dmr_hear_encrypted(bool on)
+{
+    return sput_u8("dmr_hearenc", on ? 1u : 0u);
+}
+
 bool settings_get_p25_phase2_follow(void)
 {
     if (!s_nvs_ok) return false;

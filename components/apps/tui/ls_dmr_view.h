@@ -36,7 +36,8 @@ static const char *const dmr_enc_names[] = {"MUTED", "NOISE/DECODED"};
 static int dmr_enc_get(const ls_opt_t *o)
 { (void)o; return s_dmr_filter.hear_encrypted ? 1 : 0; }
 static void dmr_enc_set(const ls_opt_t *o, int v)
-{ (void)o; s_dmr_filter.hear_encrypted = v != 0; }
+{ (void)o; s_dmr_filter.hear_encrypted = v != 0;
+  settings_set_dmr_hear_encrypted(v != 0); }
 /* DMR Basic Privacy key, 0..255. BP is a fixed scramble, not encryption; key
    0 is off. Reversing it is what a handset does, not key recovery. */
 static double dmr_bp_get(const ls_opt_t *o) { (void)o; return (double)dmr_voice_bp_key(); }

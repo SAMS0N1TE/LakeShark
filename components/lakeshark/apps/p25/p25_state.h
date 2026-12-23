@@ -231,6 +231,9 @@ typedef struct {
        is which one the stream is on now. */
     volatile bool lr_fe_old;
     bool lr_fe_direct;
+    /* The 6.5 kHz channel filter on the narrow LR path too, where the chip's
+       31.25 kHz one is otherwise all there is. Not saved. */
+    volatile bool lr_narrow_filter;
     uint32_t lr_iq_good, lr_iq_bad, lr_iq_gaps, lr_iq_fifo_overruns, lr_iq_sample_rate;
     /* LR hops (start or retune to the first block of the new channel), per
        path: [0] narrow (P25's own capture), [1] wide (the shared session). */
@@ -337,6 +340,7 @@ typedef struct {
 } p25_lr_capture_info_t;
 bool p25_lr_iq_select(bool enabled);
 int p25_lr_iq_record_command(int argc, char **argv);
+int p25_lr_iq_take_command(int argc, char **argv);
 /* Compatibility for the pager sign-stream probe; no P25 FSK runtime exists. */
 void p25_lr_get_cfg(p25_lr_cfg_t *out);
 /* The decoder's own symbols as it reads them, whatever the radio: each one's

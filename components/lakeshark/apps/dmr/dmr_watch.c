@@ -330,7 +330,12 @@ static unsigned burst_slot(const dmr_burst_frame_t *f, uint32_t end_bit)
    whose LC is still sitting in the slot. The recorder keys on this. */
 static void voice_out(const dmr_burst_frame_t *f, unsigned slot, bool pi)
 {
-    if (!s_voice_fn || !slot || slot != s_listen_slot) return;
+    if (!s_voice_fn || !slot) return;
+    if (slot != s_listen_slot) {
+        if (s_listen_slot) s_state.unheard_other++;
+        else s_state.unheard_idle++;
+        return;
+    }
 
     const dmr_call_t *call = &s_state.call[slot - 1u];
     const bool named = call->active && call->have_lc;
@@ -366,6 +371,14 @@ static void voice_out(const dmr_burst_frame_t *f, unsigned slot, bool pi)
         voice_prio_restore(prio);
         s_voice_fn(&info, pcm, (int)DMR_PCM_SAMPLES, s_voice_ctx);
     }
+}
+
+/* A superframe given up before F: what of it will not be heard. */
+static void fly_lost(const flywheel_t *fly, bool inverted)
+{
+    if (!fly->on || s_state.polarity != (inverted ? 1 : 0) || fly->index > 5) return;
+    s_state.voice_lost += 6u - fly->index;
+    s_gen++;
 }
 
 /* One voice burst B-F, found by counting from burst A. */
@@ -406,6 +419,7 @@ static void on_voice_embedded(const dmr_burst_frame_t *f, bool inverted,
        signal - because the wrong one is noise and there is one speaker. */
     if (e < 0) {
         if (++fly->emb_miss >= 2) {
+            fly_lost(fly, inverted);
             fly->on = false;
             dmr_emb_asm_reset(&fly->emb);
             return;
@@ -429,6 +443,7 @@ static void on_voice_embedded(const dmr_burst_frame_t *f, bool inverted,
        Only the settled reading is played: with the polarity still open both
        readings arrive, and one of them is noise. */
     if (settled) voice_out(f, slot, e >= 0 && pi);
+    else if (!known && e >= 0 && e <= 1) s_state.unheard_open++;
 
     if (e < 0 || e > 1) { dmr_emb_asm_reset(&fly->emb); return; }
 
@@ -479,6 +494,7 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
        It does start a superframe: B-F follow at one-frame steps. */
     if (voice) {
         if (!mine || !fly) return;
+        fly_lost(fly, inverted);
         fly->on = true;
         fly->next_bit = end_bit + FRAME_BITS;
         fly->index = 1;
@@ -504,7 +520,7 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
        the gap plays as clicks instead of the silence dsd-fme gives on IDLE.
        Voice never interleaves a data sync - superframes run back to back -
        so this only fires at a real voice-to-idle edge. */
-    if (fly) fly->on = false;
+    if (fly) { fly_lost(fly, inverted); fly->on = false; }
     if (slot) s_state.voice_us[slot - 1] = 0;
 
     uint8_t cc = 0, dt = 0;
@@ -586,6 +602,34 @@ static void on_burst(const dmr_burst_frame_t *f, bool inverted, uint32_t end_bit
 
 #define SYNC_RHO 0.6f                    /* random data: sd 0.2           */
 
+/* DMR_FIX_*, set by the console. SYNC is on: on recorded calls it brought
+   back every burst that had been lost, and cost none. */
+static atomic_uint s_fix = DMR_FIX_SYNC;
+static bool        s_short_seen;         /* reslice met a short eye       */
+
+void dmr_watch_set_fix(unsigned fix) { atomic_store(&s_fix, fix); }
+unsigned dmr_watch_fix(void) { return atomic_load(&s_fix); }
+
+/* The levels a sync is cut at come from the sync itself, so a run of data
+   that is all inner symbols, with the signs of a sync, reads as a perfect
+   one a third as tall. What gives it away is the rest of the burst: it is
+   full of symbols far outside those "outer" levels. A real sync has none
+   beyond noise. The CACH is left out - ahead of a mobile's burst it is
+   noise, not signal. Random data has half its symbols outer, 66 of 132. */
+#define SHORT_EYE_REACH 1.6f
+#define SHORT_EYE_SYMS  14u
+static bool short_eye(uint32_t anchor, float base, float hi_level, float lo_level)
+{
+    const float c = 0.5f * (hi_level + lo_level);
+    const float reach = SHORT_EYE_REACH * 0.5f * (hi_level - lo_level);
+    unsigned over = 0;
+    for (unsigned s = 12; s < WINDOW_SYMS; s++) {
+        const float v = dmr_symsync_sample(&s_sync, anchor, base + (float)s * s_sync.nominal);
+        if (fabsf(v - c) > reach && ++over > SHORT_EYE_SYMS) return true;
+    }
+    return false;
+}
+
 
 /* The 288-bit window on a straight grid: window symbol s at `base` + s*T
    samples from `anchor`, cut at the levels given. */
@@ -602,6 +646,57 @@ static void slice_window(uint8_t w[DMR_BURST_BITS / 8 + 3], uint32_t anchor,
         if (inverted) hi = !hi;
         if (hi) w[(2 * s) >> 3]     |= (uint8_t)(0x80u >> ((2 * s) & 7u));
         if (lo) w[(2 * s + 1) >> 3] |= (uint8_t)(0x80u >> ((2 * s + 1) & 7u));
+    }
+}
+
+/* Moves a B-F grid and its levels to what the window's own symbols say:
+   around the phase handed down from burst A, each half-sample step is
+   sliced, a line is fitted from the sliced symbols to the samples, and the
+   step whose samples lie closest to its line wins. Burst A's height is
+   still the judge - a fit far from it has locked onto something else, and
+   then nothing is moved. */
+#define FIT_STEPS 4
+static void fit_window(uint32_t anchor, float *base, float *hi_level, float *lo_level)
+{
+    const float n = (float)WINDOW_SYMS, T = s_sync.nominal, from = *base;
+    const float c0 = 0.5f * (*hi_level + *lo_level);
+    const float a0 = (*hi_level - *lo_level) * (1.0f / 6.0f);   /* one unit of +-1, +-3 */
+    if (!(a0 > 0.0f)) return;
+    float best = 0.0f;
+    bool found = false;
+    for (int h = -FIT_STEPS; h <= FIT_STEPS; h++) {
+        const float o = from + 0.5f * (float)h;
+        float v[WINDOW_SYMS], sy = 0.0f, syy = 0.0f;
+        for (unsigned s = 0; s < WINDOW_SYMS; s++) {
+            v[s] = dmr_symsync_sample(&s_sync, anchor, o + (float)s * T) - c0;
+            sy += v[s];
+            syy += v[s] * v[s];
+        }
+        float a = a0, c = 0.0f, left = 0.0f;
+        bool ok = true;
+        for (unsigned pass = 0; ok && pass < 3; pass++) {
+            float sx = 0.0f, sxx = 0.0f, sxy = 0.0f;
+            for (unsigned s = 0; s < WINDOW_SYMS; s++) {
+                const float d = v[s] - c;
+                const float x = d > 2.0f * a ? 3.0f : d > 0.0f ? 1.0f : d > -2.0f * a ? -1.0f : -3.0f;
+                sx += x;
+                sxx += x * x;
+                sxy += x * v[s];
+            }
+            const float den = n * sxx - sx * sx;
+            const float g = den > 0.0f ? (n * sxy - sx * sy) / den : 0.0f;
+            ok = g > 0.7f * a0 && g < 1.4f * a0;
+            if (!ok) break;
+            a = g;
+            c = (sy - g * sx) / n;
+            left = (syy - g * sxy - c * sy) / (g * g);
+        }
+        if (!ok || (found && left >= best)) continue;
+        found = true;
+        best = left;
+        *base = o;
+        *hi_level = c0 + c + 3.0f * a;
+        *lo_level = c0 + c - 3.0f * a;
     }
 }
 
@@ -630,7 +725,9 @@ static void reslice_voice(dmr_burst_frame_t *f, bool inverted, uint32_t last,
        pipeline's own DC removal is still moving for the first couple of
        hundred symbols of a carrier, which is two frames. */
     const float dc = 0.5f * (s_sync.hi + s_sync.lo), half = 0.5f * (fly->hi - fly->lo);
-    slice_window(w, anchor, base + fly->d, dc + half, dc - half, inverted);
+    float at = base + fly->d, hi = dc + half, lo = dc - half;
+    if (atomic_load(&s_fix) & DMR_FIX_FIT) fit_window(anchor, &at, &hi, &lo);
+    slice_window(w, anchor, at, hi, lo, inverted);
     memcpy(f->cach, w, 3);
     memcpy(f->burst, w + 3, DMR_BURST_BITS / 8);
     f->have_cach   = true;
@@ -693,6 +790,10 @@ static bool reslice(dmr_burst_frame_t *f, dmr_sync_class_t cls, bool inverted,
     }
     const dmr_sync_match_t m = dmr_sync_detect(sync, 5);
     if (m.class_id != cls) return false;
+    if (short_eye(anchor, base - (float)sync_sym * T + best_d, best_hi, best_lo)) {
+        s_short_seen = true;
+        if (atomic_load(&s_fix) & DMR_FIX_SYNC) return false;
+    }
 
     memcpy(f->cach, w, 3);
     memcpy(f->burst, w + 3, DMR_BURST_BITS / 8);
@@ -758,6 +859,7 @@ static void soft_sync(void)
         const uint32_t last = newest - 1u;
         const uint32_t end_bit = 2u * (last + 1u);
         bool fed_back = false;
+        s_short_seen = false;
         for (unsigned inv = 0; inv < 2; inv++) {
             const dmr_sync_class_t cls = (prev > 0.0f) == (inv == 0)
                                        ? shape_voice[sh] : shape_data[sh];
@@ -767,6 +869,7 @@ static void soft_sync(void)
             fed_back = true;
             on_burst(&f, inv != 0, end_bit);
         }
+        if (s_short_seen) { s_state.false_sync++; s_gen++; }
     }
 }
 

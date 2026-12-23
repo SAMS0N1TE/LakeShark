@@ -2458,6 +2458,7 @@ LS_COLD static void p25_on_enter(void)
 {
     call_archive_init();
     dmr_voice_set_bp_key(settings_get_dmr_bp_key());
+    dmr_app_set_voice(settings_get_dmr_voice());
     portENTER_CRITICAL(&s_acquisition_lock);
     memset(&s_acquisition_status, 0, sizeof(s_acquisition_status));
     portEXIT_CRITICAL(&s_acquisition_lock);

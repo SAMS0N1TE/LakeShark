@@ -464,6 +464,11 @@ void settings_set_fm_bcast(uint32_t value) { s_fm_bcast_stub = value; }
 static uint8_t s_dmr_bp_key_stub;
 uint8_t settings_get_dmr_bp_key(void) { return s_dmr_bp_key_stub; }
 bool settings_set_dmr_bp_key(uint8_t key) { s_dmr_bp_key_stub = key; return true; }
+static bool s_dmr_voice_stub, s_dmr_hear_stub;
+bool settings_get_dmr_voice(void) { return s_dmr_voice_stub; }
+bool settings_set_dmr_voice(bool on) { s_dmr_voice_stub = on; return true; }
+bool settings_get_dmr_hear_encrypted(void) { return s_dmr_hear_stub; }
+bool settings_set_dmr_hear_encrypted(bool on) { s_dmr_hear_stub = on; return true; }
 
 #ifdef LS_TUI_IMAGE_STUB
 void ls_tui_image_pan(tui_rect r,const uint16_t *p,int w,int h,uint32_t serial,uint32_t epoch,int32_t x,int32_t y,uint16_t ground) {

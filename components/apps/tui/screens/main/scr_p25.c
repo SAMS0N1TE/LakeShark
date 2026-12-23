@@ -1192,6 +1192,7 @@ static void enter(void)
     register_p25_actions();
     p25_calls_live_register();
     P25.lr_dmr_listen = s_page == 5;
+    s_dmr_filter.hear_encrypted = settings_get_dmr_hear_encrypted();
     ls_rsel_track(LS_RSEL_P25, p25_in_use);
 #if LS_TUI_HAS_COMPACT
     ls_p25_desk_enter();
@@ -1883,6 +1884,7 @@ static bool key(ls_tk_t k, char ch)
         if (s_nxdn & 1) return false;
         if (k == LS_TK_CHAR && (ch == 'v' || ch == 'V')) {
             dmr_app_set_voice(!dmr_app_voice());
+            settings_set_dmr_voice(dmr_app_voice());
             return true;
         }
         if (k == LS_TK_CHAR && ls_opt_key(&CTX_DMR, ch)) return true;
