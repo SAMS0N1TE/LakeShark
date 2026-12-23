@@ -159,7 +159,7 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">What's New</h2>
 
-**3.7.0-rc1 is out for testing** on every T-Display-P4. It has a drop-down menu and swipes, ROUTINES for rules you build by tapping, new ZIGBEE and LORA SNIFF screens, and a rebuilt MIXRF for the keyboard's radios. To try it, type `ota url dev` in TERMINAL and open UPDATE, or flash the Experimental card from the [installer](https://terminalbay.com/?m=lakeshark). `ota url default` takes you back to stable builds.
+**3.7.0-rc2 is out for testing** on every T-Display-P4. It has a drop-down menu and swipes, ROUTINES for rules you build by tapping, new ZIGBEE and LORA SNIFF screens, and a rebuilt MIXRF for the keyboard's radios. To try it, type `ota url dev` in TERMINAL and open UPDATE, or flash the Experimental card from the [installer](https://terminalbay.com/?m=lakeshark). `ota url default` takes you back to stable builds.
 
 **3.6** added DMR voice with Basic Privacy and call recording, with a DMR screen drawn like a handheld or mobile radio. LR2021 boards can watch LAKE TV, which is video sent over FLRC. Touch answers faster and typed frequencies tune exactly.
 
