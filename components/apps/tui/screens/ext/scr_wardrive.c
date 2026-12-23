@@ -22,6 +22,7 @@
 #include "../../wardrive/wd_feed.h"
 #include "../../wardrive/wd_view3d.h"
 #include "../../wardrive/wd_replay.h"
+#include "../../wardrive/wd_route.h"
 #include "../../wardrive/wd_page.h"
 #include "../../ls_plate.h"
 #include "../../ls_desk_appbar.h"
@@ -70,8 +71,6 @@ enum { PG_LIVE, PG_3D, PG_LIST, PG_HUNT, PG_RADIO, PG_ATLAS, PG_N };
 static const wd_page_t *const XPAGE[PG_N - PG_HUNT] = { &wd_page_hunt, &wd_page_radio, &wd_page_atlas };
 static const wd_page_t *xpage(int p) { return p >= PG_HUNT && p < PG_N ? XPAGE[p - PG_HUNT] : NULL; }
 enum { F_ALL, F_WIFI, F_OPEN, F_BLE, F_CELL, F_DRONE, F_RF, F_AIR, F_LORA, F_HITS, F_N };
-/* tags that make a device a target (what HUNT lists), not just a note */
-#define WD_HIT_TAGS ((uint16_t)~(WD_T_REGULAR | WD_T_NEWHERE))
 
 static int s_page;
 static bool s_src[WD_KINDS] = { true, true, true, true, true, true, true };
@@ -171,6 +170,7 @@ static void units_settle(void)
     }
     const wd_stats_t *st = wd_stats();
     if (st->fix.fix) s_units = imperial_place(st->fix.lat, st->fix.lon);
+    else if (!st->ever && !st->running) s_units = ls_units_imperial();      /* no drive yet: as everywhere else */
 }
 
 static float speed_shown(float mps) { return s_units ? mps * 2.23694f : mps * 3.6f; }
@@ -797,14 +797,253 @@ static void idle_extras(tui_surface *sf, tui_rect a, int *py)
             put(sf, a, a.x + 18, y++, s_card.newest, a_accent());
         }
         if (s_card.logs > 0 && y <= bottom) {
-            static const char chip[] = " REPLAY A DRIVE IN 3D (D) ";
+            const char *chip = LS_KEYS(" REPLAY A DRIVE IN 3D (D) ", " REPLAY A DRIVE IN 3D ");
             put(sf, a, a.x + 18, y, chip, ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
-            s_replay_chip = tui_rect_make(a.x + 18, y, (int)sizeof(chip) - 1, 1);
+            s_replay_chip = tui_rect_make(a.x + 18, y, (int)strlen(chip), 1);
             y++;
         }
     }
     *py = y;
 }
+
+#if LS_TUI_HAS_COMPACT
+/* ------------------------------------------- a desk window, stopped -- */
+
+/* The saved drives as a table, the picked one's route and figures under it.
+   The card is read off the screen's task, once when the window opens and
+   again after a drive ends; the figures of an old drive are summed a slice
+   a frame, as the picker does. */
+enum { DR_WHEN, DR_LONG, DR_FAR, DR_FINDS, DR_TARGETS, DR_SIZE, DR_NAME, DR_N };
+static const ls_dui_col_t DRCOL[DR_N] = {
+    { "WHEN", 21, 0, 0, 0 }, { "LONG", 7, 0, LS_DUI_RIGHT, 0 }, { "FAR", 9, 0, LS_DUI_RIGHT, 0 }, { "FOUND", 7, 0, LS_DUI_RIGHT, 0 },
+    { "TARGETS", 8, 0, LS_DUI_RIGHT, 2 }, { "SIZE", 7, 0, LS_DUI_RIGHT, 1 }, { "FOLDER", 12, 8, LS_DUI_FLEX, 3 } };
+typedef struct { int n; char stem[WD_REPLAY_LIST][WD_REPLAY_NAME]; wd_drive_info_t d[WD_REPLAY_LIST]; } drives_t;
+static EXT_RAM_BSS_ATTR drives_t s_dr, s_dr_next;
+static ls_dui_table_t s_drt;
+#define DRIVES_W 84                     /* from here a stopped window is the saved drives */
+static bool s_drives_on, s_dr_known, s_dr_stale, s_dr_free;
+static int s_dr_scan = SCAN_IDLE, s_dr_sel, s_dr_sum = -1;
+static uint32_t s_dr_stop;
+static tui_rect s_dr_play, s_dr_bars;
+static void drives_job(void)
+{
+    (void)wd_drives_tidy();
+    s_dr_next.n = wd_replay_list(s_dr_next.stem, s_dr_next.d, WD_REPLAY_LIST);
+    __atomic_store_n(&s_dr_scan, SCAN_DONE, __ATOMIC_RELEASE);
+}
+static void drives_poll(void)
+{
+    if (__atomic_load_n(&s_dr_scan, __ATOMIC_ACQUIRE) == SCAN_DONE) {
+        s_dr = s_dr_next;
+        s_dr_known = true;
+        s_dr_sum = 0;
+        if (s_dr_sel >= s_dr.n) s_dr_sel = 0;
+        __atomic_store_n(&s_dr_scan, SCAN_IDLE, __ATOMIC_RELAXED);
+    }
+    if (s_dr_scan == SCAN_IDLE && (!s_dr_known || s_dr_stale || s_dr_stop != st.stop_ms)) {
+        s_dr_stale = false;
+        s_dr_stop = st.stop_ms;
+        s_dr_scan = SCAN_RUNNING;
+        if (!wd_feed_run(drives_job)) drives_job();
+    }
+    if (s_dr_sum < 0 || ls_picker_is(replay_picked)) return;
+    while (s_dr_sum < s_dr.n && s_dr.d[s_dr_sum].summary) s_dr_sum++;
+    if (s_dr_sum >= s_dr.n) { s_dr_sum = -1; return; }
+    wd_drive_info_t d;
+    if (wd_drive_summarize(s_dr.stem[s_dr_sum], 48 * 1024, &d) == 1) s_dr.d[s_dr_sum++] = d;
+}
+static void drives_leave(void)
+{
+    if (s_dr_sum >= 0) { wd_drive_summarize(NULL, 0, NULL); s_dr_sum = 0; }
+    wd_route_leave();
+    s_drives_on = false;
+}
+static void drives_replay(void)
+{
+    if (s_dr_sel >= s_dr.n) return;
+    drives_leave();
+    s_nlogs = 1;
+    memcpy(s_logs[0], s_dr.stem[s_dr_sel], sizeof(s_logs[0]));
+    s_drive[0] = s_dr.d[s_dr_sel];
+    replay_picked(0);
+}
+static void long_text(char *t, size_t n, const wd_drive_info_t *d)
+{
+    if (!d->secs) snprintf(t, n, d->summary ? "--" : "..");
+    else if (d->secs < 3600) snprintf(t, n, "%u min", (unsigned)((d->secs + 30) / 60));
+    else snprintf(t, n, "%u:%02u h", (unsigned)(d->secs / 3600), (unsigned)(d->secs / 60 % 60));
+}
+static void far_text(char *t, size_t n, const wd_drive_info_t *d)
+{
+    if (d->km > 0) snprintf(t, n, "%.1f %s", (double)dist_shown(d->km * 1000.0f), dist_unit());
+    else snprintf(t, n, d->summary ? "--" : "..");
+}
+static uint8_t home_text(char *t, size_t n, int w);
+static bool drives_page(tui_surface *sf, tui_rect a)
+{
+    if (a.w < DRIVES_W || a.h < 20 || !wd_feed_card()) return false;
+    drives_poll();
+    if (s_dr_known && !s_dr.n) return false;
+    s_drives_on = true;
+    char t[64];
+    /* the left column: the car, what is logged, how the board stands */
+    const bool side = a.w >= 112 && a.h >= 28;          /* a narrower window is the drives alone */
+    const int lw = side ? 38 : -1;
+    if (side) {
+    const tui_rect g = ls_dab_art_begin(sf, tui_rect_make(a.x, a.y, lw, 11));
+    car_art(sf, g, g.x + 3, g.y + 1, 3, false);
+    ls_dab_art_end();
+    int y = a.y + 12;
+    const tui_rect kinds = ls_dui_group(sf, tui_rect_make(a.x, y, lw, WD_KINDS + 2), "Logged");
+    for (int k = 0; k < WD_KINDS; k++) {
+        const bool has = wd_feed_has(k), on = s_src[k] && has;
+        snprintf(t, sizeof(t), "[%c] %-10s", on ? 'x' : ' ', wd_kind_name(k));
+        put(sf, kinds, kinds.x + 1, kinds.y + k, t, on ? LIT(kind_hue(k, 3)) : a_dim());
+        put(sf, kinds, kinds.x + 17, kinds.y + k, has ? (on ? "logged" : "off") : k == WD_CELL ? "needs an RTL-SDR" : "not here", on ? a_text() : a_dim());
+    }
+    y += WD_KINDS + 3;
+    if (y + 6 <= a.y + a.h) {
+        const tui_rect b = ls_dui_group(sf, tui_rect_make(a.x, y, lw, 5), "Ready");
+        ls_location_t loc;
+        ls_location_get(&loc);
+        const ls_loc_state_t ls = ls_location_key(t, sizeof(t));
+        put(sf, b, b.x + 1, b.y, "GPS", a_dim());
+        put(sf, b, b.x + 11, b.y, t, ls == LS_LOC_FIX ? LIT(TUI_GREEN) : ls == LS_LOC_NO_FIX ? LIT(TUI_YELLOW) : LIT(TUI_RED));
+        put(sf, b, b.x + 1, b.y + 1, "HDOP", a_dim());
+        if (loc.fix && loc.hdop > 0) snprintf(t, sizeof(t), "%.1f", (double)loc.hdop); else snprintf(t, sizeof(t), "--");
+        put(sf, b, b.x + 11, b.y + 1, t, a_text());
+        const uint8_t at = home_text(t, sizeof(t), b.w - 11);
+        put(sf, b, b.x + 1, b.y + 2, "HOME", a_dim());
+        put(sf, b, b.x + 11, b.y + 2, t, at);
+        y += 6;
+    }
+    if (s_dr.n && y + 8 <= a.y + a.h) {
+        /* every drive on the card: what they come to, and what each found */
+        const tui_rect b = ls_dui_group(sf, tui_rect_make(a.x, y, lw, a.y + a.h - y), "All drives");
+        wd_drive_info_t all = { .summary = true };
+        unsigned top = 1;
+        for (int i = 0; i < s_dr.n; i++) {
+            const wd_drive_info_t *d = &s_dr.d[i];
+            all.secs += d->secs; all.km += d->km; all.finds += d->finds; all.targets += d->targets;
+            if (d->finds > top) top = d->finds;
+        }
+        char len[16], fa[16];
+        long_text(len, sizeof(len), &all);
+        far_text(fa, sizeof(fa), &all);
+        snprintf(t, sizeof(t), "%d%s in %s", s_dr.n, s_dr.n >= WD_REPLAY_LIST ? "+" : "", len);
+        put(sf, b, b.x + 1, b.y, "DRIVES", a_dim());
+        put(sf, b, b.x + 11, b.y, t, a_text());
+        put(sf, b, b.x + 1, b.y + 1, "FAR", a_dim());
+        put(sf, b, b.x + 11, b.y + 1, fa, INK(TUI_CYAN));
+        snprintf(t, sizeof(t), all.targets ? "%u, %u targets" : "%u", all.finds, all.targets);
+        put(sf, b, b.x + 1, b.y + 2, "FOUND", a_dim());
+        put(sf, b, b.x + 11, b.y + 2, t, INK(TUI_GREEN));
+        const int bw = b.w - 18;
+        for (int i = 0; i < s_dr.n && b.y + 4 + i < b.y + b.h; i++) {
+            const wd_drive_info_t *d = &s_dr.d[i];
+            char w[32];
+            when_text(w, sizeof(w), d->start_utc);
+            snprintf(t, sizeof(t), "%.6s", d->start_utc ? w + 4 : "  --");
+            const int yy = b.y + 4 + i, n = (int)((unsigned long long)d->finds * bw / top);
+            put(sf, b, b.x + 1, yy, t, i == s_dr_sel ? a_strong() : a_dim());
+            tui_put_char(sf, b, b.x + 8, yy, '[', a_rule());
+            for (int c = 0; c < bw; c++) tui_put_char(sf, b, b.x + 9 + c, yy, c < n ? '=' : '-', c < n ? (i == s_dr_sel ? LIT(TUI_YELLOW) : INK(TUI_GREEN)) : a_rule());
+            tui_put_char(sf, b, b.x + 9 + bw, yy, ']', a_rule());
+            snprintf(t, sizeof(t), "%u", d->finds);
+            put(sf, b, b.x + 11 + bw, yy, t, i == s_dr_sel ? a_strong() : a_text());
+        }
+        s_dr_bars = tui_rect_make(b.x, b.y + 4, b.w, b.h - 4);
+    } else s_dr_bars = tui_rect_make(0, -1, 0, 0);
+    } else s_dr_bars = tui_rect_make(0, -1, 0, 0);
+    /* the table */
+    const tui_rect r = tui_rect_make(a.x + lw + 1, a.y, a.w - lw - 1, a.h);
+    int th = s_dr.n + 3;
+    if (th < 6) th = 6;
+    if (th > r.h * 45 / 100) th = r.h * 45 / 100;
+    ls_dui_table_layout(&s_drt, ls_dui_well(sf, tui_rect_make(r.x, r.y, r.w, th), NULL), DRCOL, DR_N, ~0u);
+    ls_dui_table_head(sf, &s_drt, DRCOL, DR_N, DR_WHEN, true, TUI_YELLOW);
+    if (!s_dr_known) { ls_dui_empty(sf, s_drt.body, "Reading the drives on the card", NULL); return true; }
+    if (s_dr_free) ls_dui_table_clamp(&s_drt, s_dr.n); else ls_dui_table_follow(&s_drt, s_dr_sel, s_dr.n);
+    for (int k = 0; k < s_drt.rows && s_drt.first + k < s_dr.n; k++) {
+        const int i = s_drt.first + k;
+        const wd_drive_info_t *d = &s_dr.d[i];
+        ls_dui_table_row(sf, &s_drt, k, i == s_dr_sel, true);
+        when_text(t, sizeof(t), d->start_utc);
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_WHEN, k, t, a_strong());
+        long_text(t, sizeof(t), d);
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_LONG, k, t, a_text());
+        far_text(t, sizeof(t), d);
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_FAR, k, t, INK(TUI_CYAN));
+        if (d->finds) snprintf(t, sizeof(t), "%u", d->finds); else snprintf(t, sizeof(t), d->summary ? "--" : "..");
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_FINDS, k, t, INK(TUI_GREEN));
+        if (d->targets) { snprintf(t, sizeof(t), "%u", d->targets); ls_dui_table_cell(sf, &s_drt, DRCOL, DR_TARGETS, k, t, LIT(TUI_RED)); }
+        if (d->bytes < 1024 * 1024) snprintf(t, sizeof(t), "%ld KB", (d->bytes + 1023) / 1024);
+        else snprintf(t, sizeof(t), "%.1f MB", (double)d->bytes / (1024.0 * 1024.0));
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_SIZE, k, t, a_dim());
+        ls_dui_table_cell(sf, &s_drt, DRCOL, DR_NAME, k, s_dr.stem[i], a_dim());
+    }
+    ls_dui_table_strip(sf, &s_drt, s_dr.n, TUI_YELLOW);
+    /* the picked drive */
+    const wd_drive_info_t *d = &s_dr.d[s_dr_sel];
+    const tui_rect low = tui_rect_make(r.x, r.y + th, r.w, r.h - th);
+    const int pw = 32;
+    wd_route_saved(sf, tui_rect_make(low.x, low.y, low.w - pw - 1, low.h), s_dr.stem[s_dr_sel], s_units != 0);
+    const tui_rect p = ls_dui_group(sf, tui_rect_make(low.x + low.w - pw, low.y, pw, low.h), "This drive");
+    int py = p.y;
+    when_text(t, sizeof(t), d->start_utc);
+    put(sf, p, p.x + 1, py++, t, a_strong());
+    if (d->start_utc && d->secs) {
+        char w[32];
+        when_text(w, sizeof(w), d->start_utc + d->secs);
+        snprintf(t, sizeof(t), "to %.28s", w + 11);
+        put(sf, p, p.x + 1, py, t, a_text());
+    }
+    py += 2;
+    static const char *const ROW[] = { "LONG", "FAR", "SPEED", "FOUND", "TARGETS", "FILES" };
+    for (int i = 0; i < 6 && py < p.y + p.h - 2; i++) {
+        uint8_t at = a_text();
+        if (i == 0) long_text(t, sizeof(t), d);
+        else if (i == 1) { far_text(t, sizeof(t), d); at = INK(TUI_CYAN); }
+        else if (i == 2) {
+            if (!d->secs || d->km <= 0) continue;
+            snprintf(t, sizeof(t), "%.0f %s average", (double)speed_shown(d->km * 1000.0f / (float)d->secs), speed_unit());
+        } else if (i == 3) { if (!d->finds) continue; snprintf(t, sizeof(t), "%u", d->finds); at = LIT(TUI_GREEN); }
+        else if (i == 4) { if (!d->targets) continue; snprintf(t, sizeof(t), "%u", d->targets); at = LIT(TUI_RED); }
+        else snprintf(t, sizeof(t), "%s%s", d->log ? "log " : "", d->track ? "track" : "");
+        put(sf, p, p.x + 1, py, ROW[i], a_dim());
+        put(sf, p, p.x + 10, py++, t, at);
+    }
+    const ls_btn_t kb = { "Replay in 3D", NULL, 0, false, !d->track && !d->log, false };
+    s_dr_play = tui_rect_make(p.x + 1, p.y + p.h - 1, ls_key1_width(&kb), 1);
+    ls_key1_draw(sf, p, s_dr_play.x, s_dr_play.y, &kb, false);
+    return true;
+}
+static bool drives_key(ls_tk_t k)
+{
+    const int step = k == LS_TK_UP ? -1 : k == LS_TK_DOWN ? 1 : k == LS_TK_PGUP ? -s_drt.rows : k == LS_TK_PGDN ? s_drt.rows :
+                     k == LS_TK_HOME ? -s_dr.n : k == LS_TK_END ? s_dr.n : 0;
+    if (step && s_dr.n) {
+        s_dr_free = false;
+        s_dr_sel += step;
+        s_dr_sel = s_dr_sel < 0 ? 0 : s_dr_sel >= s_dr.n ? s_dr.n - 1 : s_dr_sel;
+        return true;
+    }
+    if (k == LS_TK_ENTER && s_dr.n) { drives_replay(); return true; }
+    return false;
+}
+static bool drives_touch(int x, int y)
+{
+    int what = 0;
+    switch (ls_dui_table_hit(&s_drt, DR_N, x, y, &what)) {
+    case LS_DUI_T_HEAD: return true;
+    case LS_DUI_T_STRIP: s_dr_free = true; s_drt.first += what * (s_drt.rows > 1 ? s_drt.rows - 1 : 1); ls_dui_table_clamp(&s_drt, s_dr.n); return true;
+    case LS_DUI_T_ROW: if (what < s_dr.n) { s_dr_free = false; s_dr_sel = what; } return true;
+    }
+    if (tui_rect_contains(s_dr_play, x, y)) { drives_replay(); return true; }
+    if (s_dr_bars.h > 0 && tui_rect_contains(s_dr_bars, x, y) && y - s_dr_bars.y < s_dr.n) { s_dr_free = false; s_dr_sel = y - s_dr_bars.y; return true; }
+    return false;
+}
+#endif
 
 /* The last drive's counts as bars against its biggest one. */
 static void last_bars(tui_surface *sf, tui_rect a, int *py)
@@ -859,8 +1098,28 @@ static void idle_flow(tui_surface *sf, tui_rect a, int *py)
     *py = y;
 }
 
+/* The home base's link (ls_lsx), when the field role runs: its words and ink. */
+static uint8_t home_text(char *t, size_t n, int w)
+{
+    ls_lsx_home_status_t h;
+    ls_lsx_home_status(&h);
+    if (!h.on) snprintf(t, n, "%s", ls_fit(w, "home sync off ('lsx field on')", "home sync off"));
+    else if (h.syncing) { snprintf(t, n, "%.12s syncing %d%%  %s", h.home, h.progress_pct, h.mode ? h.mode : ""); return LIT(TUI_CYAN); }
+    else if (h.in_range) { snprintf(t, n, "%.12s in range %d dBm", h.home, h.rssi); return LIT(TUI_GREEN); }
+    else if (h.last_sync_ago_s != UINT32_MAX) {
+        const uint32_t m = h.last_sync_ago_s / 60;
+        if (m < 120) snprintf(t, n, "last sync %lu min ago", (unsigned long)m);
+        else snprintf(t, n, "last sync %lu h ago", (unsigned long)(m / 60));
+        return a_text();
+    } else snprintf(t, n, "out of range, never synced");
+    return a_dim();
+}
+
 static void idle_page(tui_surface *sf, tui_rect a)
 {
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && drives_page(sf, a)) return;
+#endif
     int y = a.y + 1;
     const bool wide = a.w >= 92;
     tui_rect kinds = tui_rect_make(0, 0, 0, 0);
@@ -890,8 +1149,10 @@ static void idle_page(tui_surface *sf, tui_rect a)
     put(sf, a, a.x + 2, y++, "logged with where you were. One START.", a_text());
     y++;
     static const char *const WHAT[WD_KINDS] = { "networks, BSSID, security", "devices advertising",
-                                               "LTE cells (CELL WATCH search)", "Remote ID + DRONES watch",
+                                               "LTE towers, with an RTL-SDR", "Remote ID + DRONES watch",
                                                "TPMS, sensors, remotes", "aircraft, ADS-B", "Meshtastic, MeshCore nodes" };
+    static const char *const BRIEF[WD_KINDS] = { "networks, security", "advertisers", "LTE cells", "Remote ID, DRONES",
+                                                "TPMS, remotes", "ADS-B", "mesh nodes" };
     for (int k = 0; k < WD_KINDS; k++) {
         const bool has = wd_feed_has(k), on = s_src[k] && has;
         char line[80];
@@ -902,7 +1163,7 @@ static void idle_page(tui_surface *sf, tui_rect a)
             continue;
         }
         put(sf, a, a.x + 2, y, line, on ? LIT(kind_hue(k, 3)) : a_dim());
-        put(sf, a, a.x + 18, y++, has ? WHAT[k] : "not on this board", on ? a_text() : a_dim());
+        put(sf, a, a.x + 18, y++, has ? ls_fit(a.w - 18, WHAT[k], BRIEF[k]) : k == WD_CELL ? "needs an RTL-SDR" : "not on this board", on ? a_text() : a_dim());
     }
     char key[32];
     const ls_loc_state_t ls = ls_location_key(key, sizeof(key));
@@ -911,20 +1172,8 @@ static void idle_page(tui_surface *sf, tui_rect a)
     put(sf, a, a.x + 2, y, "CARD", a_strong());
     put(sf, a, a.x + 18, y++, wd_feed_card() ? "/sdcard/wardrive" : "no card: nothing is saved", wd_feed_card() ? a_text() : LIT(TUI_YELLOW));
     {
-        /* HOME: the home base's link (ls_lsx), when the field role runs */
-        ls_lsx_home_status_t h;
-        ls_lsx_home_status(&h);
         char t[64];
-        uint8_t at = a_dim();
-        if (!h.on) snprintf(t, sizeof(t), "home sync off ('lsx field on')");
-        else if (h.syncing) { snprintf(t, sizeof(t), "%.12s syncing %d%%  %s", h.home, h.progress_pct, h.mode ? h.mode : ""); at = LIT(TUI_CYAN); }
-        else if (h.in_range) { snprintf(t, sizeof(t), "%.12s in range %d dBm", h.home, h.rssi); at = LIT(TUI_GREEN); }
-        else if (h.last_sync_ago_s != UINT32_MAX) {
-            const uint32_t m = h.last_sync_ago_s / 60;
-            if (m < 120) snprintf(t, sizeof(t), "last sync %lu min ago", (unsigned long)m);
-            else snprintf(t, sizeof(t), "last sync %lu h ago", (unsigned long)(m / 60));
-            at = a_text();
-        } else snprintf(t, sizeof(t), "out of range, never synced");
+        const uint8_t at = home_text(t, sizeof(t), a.w - 18);
         put(sf, a, a.x + 2, y, "HOME", a_strong());
         put(sf, a, a.x + 18, y++, t, at);
     }
@@ -948,7 +1197,7 @@ static void idle_page(tui_surface *sf, tui_rect a)
         if (st.note[0]) put(sf, a, a.x + 2, y++, st.note, a_dim());
         last_bars(sf, a, &y);
     }
-    idle_flow(sf, a, &y);
+    if (!ls_tui_compact()) idle_flow(sf, a, &y);
 }
 
 /* REC, the time, the arcs, GPS and the card on one row. */
@@ -1200,6 +1449,57 @@ static void latest(tui_surface *sf, tui_rect r, uint32_t now)
     }
 }
 
+static void list_page(tui_surface *sf, tui_rect a, uint32_t now);
+static void order(uint32_t now);
+static void sel_set(int i);
+static bool s_list_on;          /* the list is on the page: its rows and keys answer */
+#if LS_TUI_HAS_COMPACT
+/* A desk window while a drive runs: the dash down the left, the route on
+   black glass, and the list under it. One pick for all three: a click on the
+   road picks the strongest find there, a click on a row circles it. */
+static bool live_desk(tui_surface *sf, tui_rect a, uint32_t now)
+{
+    if (a.w < 110 || a.h < 30) return false;
+    const int lw = 48;
+    band(sf, a, a.y);
+    const tui_rect l = tui_rect_make(a.x, a.y + 2, lw, a.h - 2);
+    const tui_rect r = tui_rect_make(a.x + lw + 1, a.y + 2, a.w - lw - 1, a.h - 2);
+    int y = l.y;
+    const tui_rect drive = tui_rect_make(l.x, y, l.w, 10);
+    ls_plate(sf, a, drive, TUI_YELLOW, "DRIVE", NULL, 0);
+    speed_block(sf, drive, drive.x + 2, drive.y + 1, false);
+    tape(sf, drive, drive.x + 2, drive.y + 7, drive.w - 4);
+    y += drive.h;
+    const tui_rect found = tui_rect_make(l.x, y, l.w, WD_SECS + 4);
+    ls_plate(sf, a, found, TUI_GREEN, "FOUND", NULL, 0);
+    counters(sf, found, found.x + 2, found.y + 1, found.w - 4, now);
+    y += found.h;
+    if (st.card <= 0 && st.note[0]) put(sf, l, l.x + 2, y++, st.note, LIT(TUI_YELLOW));
+    const tui_rect np = tui_rect_make(l.x, y, l.w, l.y + l.h - y);
+    if (np.h >= 6) {
+        char cap[32];
+        snprintf(cap, sizeof(cap), "NEW  %u/min", wd_new_last_minute(now));
+        ls_plate(sf, a, np, TUI_CYAN, cap, NULL, 0);
+        ls_dab_art_strip(sf, tui_rect_make(np.x + 1, np.y + 1, np.w - 2, np.h - 2));
+        rain(sf, tui_rect_make(np.x + 1, np.y + 1, np.w - 2, np.h - 2), now);
+        ls_dab_art_end();
+    }
+    order(now);
+    if (s_sel_dev < 0 && s_norder) sel_set(s_sel);
+    char nm[40] = "", lb[LS_BLE_NAMES_LEN];
+    wd_lock();
+    const wd_dev_t *e = s_sel_dev >= 0 ? wd_dev_at(s_sel_dev) : NULL;
+    const char *n = e ? WD_DEV_LABEL(e, lb, NULL) : NULL;
+    if (e) snprintf(nm, sizeof(nm), "%.39s", n ? n : e->kind == WD_WIFI ? "<hidden>" : "(no name)");
+    wd_unlock();
+    const int rh = r.h * 48 / 100;
+    wd_route_live(sf, tui_rect_make(r.x, r.y, r.w, rh), s_order, s_norder, s_sel_dev, nm, s_units != 0, kind_hue);
+    list_page(sf, tui_rect_make(r.x, r.y + rh, r.w, r.h - rh), now);
+    s_list_on = true;
+    return true;
+}
+#endif
+
 static void live_page(tui_surface *sf, tui_rect a, uint32_t now)
 {
     if (!st.running) {
@@ -1209,6 +1509,9 @@ static void live_page(tui_surface *sf, tui_rect a, uint32_t now)
         idle_page(sf, tui_rect_make(in.x - 1, in.y, in.w + 2, in.h));
         return;
     }
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk() && live_desk(sf, a, now)) return;
+#endif
     const bool wide = a.w >= 92 && a.h < 40;
     tui_rect left = a, right = a;
     if (wide) { left.w = 52; right.x = a.x + 53; right.w = a.w - 53; }
@@ -1331,14 +1634,14 @@ static void page_3d(tui_surface *sf, tui_rect a, uint32_t now)
             if (err_seen[0]) snprintf(m, sizeof(m), " %.20s: %.26s ", ri.name, err_seen);   /* fits the 50-cell view */
             else snprintf(m, sizeof(m), "%s", " START a drive to see it here ");
             put(sf, a, a.x + (a.w - (int)strlen(m)) / 2, a.y + a.h / 2 - 1, m, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, G));
-            static const char chip[] = " REPLAY A SAVED DRIVE (D) ";
-            const int ccx = a.x + (a.w - (int)sizeof(chip) + 1) / 2;
+            const char *chip = LS_KEYS(" REPLAY A SAVED DRIVE (D) ", " REPLAY A SAVED DRIVE ");
+            const int ccx = a.x + (a.w - (int)strlen(chip)) / 2;
             put(sf, a, ccx, a.y + a.h / 2 + 1, chip, ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
-            s_replay_chip = tui_rect_make(ccx, a.y + a.h / 2 + 1, (int)sizeof(chip) - 1, 1);
+            s_replay_chip = tui_rect_make(ccx, a.y + a.h / 2 + 1, (int)strlen(chip), 1);
         } else {
             /* top row: [D REPLAY] then ENDED or the reason, as room allows */
-            static const char chip[] = " D REPLAY ";
-            const int cl = (int)sizeof(chip) - 1;
+            const char *chip = LS_KEYS(" D REPLAY ", " REPLAY ");
+            const int cl = (int)strlen(chip);
             int room = right - x;
             if (room >= cl) {
                 put(sf, a, x, a.y, chip, ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
@@ -1497,7 +1800,9 @@ static void list_rows(tui_surface *sf, tui_rect lr, uint32_t now, tui_rect dr)
     if (s_top > last_top) s_top = last_top;
     if (s_top < 0) s_top = 0;
     const bool wide = a.w >= 80;
-    const int namew = a.w - (wide ? 52 : 25) - 1;     /* one column for the scroll bar */
+    /* a desk window writes the whole tag: VEHICLE, TRACKER */
+    const int tagw = wide && ls_tui_compact() ? 9 : 6;
+    const int namew = a.w - (wide ? 52 : 25) - 1 - (tagw - 6);     /* one column for the scroll bar */
     /* The scroll bar: where this screenful sits in the whole list. */
     s_bar = tui_rect_make(0, -1, 0, 0);
     if (s_norder > s_rows_shown && s_rows_shown > 2) {
@@ -1521,42 +1826,46 @@ static void list_rows(tui_surface *sf, tui_rect lr, uint32_t now, tui_rect dr)
         const bool sel = s_top + r == s_sel;
         const int sec = e->kind == WD_WIFI ? wd_sec_class(e->auth) : 0;
         const uint8_t hue = kind_hue(e->kind, sec);
-        if (sel) tui_fill(sf, tui_rect_make(a.x, y, a.w, 1), ' ', ls_ink(LS_INK_SELECT_DIM, TUI_ATTR(TUI_WHITE, TUI_BLUE)));
+        /* on a desk the picked row is one band in the scheme's selection
+           colours: hues and dim text on it could not be read */
+        const uint8_t band = sel && ls_tui_compact() ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLUE)) : 0;
+        if (sel) tui_fill(sf, tui_rect_make(a.x, y, a.w, 1), ' ', band ? band : ls_ink(LS_INK_SELECT_DIM, TUI_ATTR(TUI_WHITE, TUI_BLUE)));
         const uint8_t bg = sel ? TUI_BLUE : G;
-        tui_put_char(sf, a, a.x + 1, y, kind_glyph(e->kind), TUI_ATTR(hue | TUI_BRIGHT, bg));
+#define ROW_AT(at) (band ? band : (at))
+        tui_put_char(sf, a, a.x + 1, y, kind_glyph(e->kind), ROW_AT(TUI_ATTR(hue | TUI_BRIGHT, bg)));
         char s[64], lb[LS_BLE_NAMES_LEN];
         bool guess;
         const char *nm = WD_DEV_LABEL(e, lb, &guess);
         snprintf(s, sizeof(s), "%-*.*s", namew > 0 ? namew : 0, namew > 0 ? namew : 0,
                  nm ? nm : e->kind == WD_WIFI ? "<hidden>" : "(no name)");
-        put(sf, a, a.x + 3, y, s, sel ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg) : guess ? TUI_ATTR(TUI_CYAN, bg) : a_text());
+        put(sf, a, a.x + 3, y, s, band ? band : sel ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg) : guess ? TUI_ATTR(TUI_CYAN, bg) : a_text());
         int cx = a.x + 3 + (namew > 0 ? namew : 0) + 1;
         /* a target says what it is where the security would be */
         const uint16_t hit = e->tags & WD_HIT_TAGS;
         if (hit) {
-            char tw[8];
-            snprintf(tw, sizeof(tw), "%.6s", wd_tag_word(hit));
+            char tw[12];
+            snprintf(tw, sizeof(tw), "%.*s", tagw, wd_tag_word(hit));
             put(sf, a, cx, y, tw, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, sel ? TUI_BLUE : TUI_RED));
         } else
             put(sf, a, cx, y, e->kind == WD_WIFI ? wd_auth_short(e->auth) : wd_kind_tag(e->kind),
-                TUI_ATTR(hue | TUI_BRIGHT, bg));
-        cx += 7;
+                ROW_AT(TUI_ATTR(hue | TUI_BRIGHT, bg)));
+        cx += tagw + 1;
         if (wide) {
-            snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x", e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5]);
-            put(sf, a, cx, y, s, TUI_ATTR(TUI_BLACK | TUI_BRIGHT, bg));
+            put(sf, a, cx, y, wd_addr_text(s, sizeof(s), e->kind, e->addr), ROW_AT(TUI_ATTR(TUI_BLACK | TUI_BRIGHT, bg)));
             cx += 18;
             snprintf(s, sizeof(s), e->kind == WD_WIFI && e->channel ? "ch%-3u" : "     ", (unsigned)e->channel);
-            put(sf, a, cx, y, s, TUI_ATTR(TUI_WHITE, bg));
+            put(sf, a, cx, y, s, ROW_AT(TUI_ATTR(TUI_WHITE, bg)));
             cx += 6;
         }
         snprintf(s, sizeof(s), "%4d", e->rssi);
-        put(sf, a, cx, y, s, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg));
-        meter(sf, a, cx + 5, y, 2, e->rssi, TUI_ATTR(hue, bg));
+        put(sf, a, cx, y, s, ROW_AT(TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg)));
+        meter(sf, a, cx + 5, y, 2, e->rssi, ROW_AT(TUI_ATTR(hue, bg)));
         const unsigned age = (now - e->last_ms) / 1000;
         if (age < 60) snprintf(s, sizeof(s), "%3us", age);
         else if (age < 3600) snprintf(s, sizeof(s), "%3um", age / 60);
         else snprintf(s, sizeof(s), "%3uh", age / 3600);
-        put(sf, a, cx + 8, y, s, TUI_ATTR(TUI_BLACK | TUI_BRIGHT, bg));
+        put(sf, a, cx + 8, y, s, ROW_AT(TUI_ATTR(TUI_BLACK | TUI_BRIGHT, bg)));
+#undef ROW_AT
     }
     /* The selected one, in full. */
     const wd_dev_t *e = s_sel < s_norder ? wd_dev_at(s_order[s_sel]) : NULL;
@@ -1567,9 +1876,12 @@ static void list_rows(tui_surface *sf, tui_rect lr, uint32_t now, tui_rect dr)
         /* Bluetooth: what the names say, after the address, in their own ink */
         names_t nl = { "", 0 };
         wd_names_detail(e, names_add, &nl);
-        snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x  %s  heard %lux",
-                 e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5],
-                 e->kind == WD_WIFI ? wd_auth_name(e->auth) : e->kind == WD_BLE ? (nl.n ? "BLE" : "Bluetooth LE") : e->kind == WD_CELL ? "LTE cell" : e->kind == WD_DRONE ? "drone link" : wd_kind_name(e->kind),
+        char at[24];
+        if (e->kind == WD_CELL)
+            snprintf(s, sizeof(s), "EARFCN %s  %.1f MHz  heard %lux", wd_addr_text(at, sizeof(at), e->kind, e->addr),
+                     e->freq_khz / 1000.0, (unsigned long)e->seen);
+        else snprintf(s, sizeof(s), "%s  %s  heard %lux", wd_addr_text(at, sizeof(at), e->kind, e->addr),
+                 e->kind == WD_WIFI ? wd_auth_name(e->auth) : e->kind == WD_BLE ? (nl.n ? "BLE" : "Bluetooth LE") : e->kind == WD_DRONE ? "drone link" : wd_kind_name(e->kind),
                  (unsigned long)e->seen);
         put(sf, a, a.x + 1, dy, s, a_text());
         if (nl.n) {
@@ -1594,7 +1906,12 @@ static void list_rows(tui_surface *sf, tui_rect lr, uint32_t now, tui_rect dr)
         clock_text(f, sizeof(f), e->first_ms - st.start_ms);
         clock_text(l, sizeof(l), e->last_ms - st.start_ms);
         snprintf(s, sizeof(s), "first %s  last %s  best %d dBm", f, l, e->rssi);
-        put(sf, a, a.x + 1, dy + 1, s, a_dim());
+        if (e->kind == WD_CELL) {           /* what its broadcast says it is */
+            if (e->mcc) snprintf(s, sizeof(s), "%03u-%0*u  area %u  cell %lu  last %s", e->mcc, e->mnc_digits == 3 ? 3 : 2, e->mnc,
+                                 e->tac, (unsigned long)e->cell_id, l);
+            else snprintf(s, sizeof(s), "operator not read yet  last %s  best %d dBm", l, e->rssi);
+        }
+        put(sf, a, a.x + 1, dy + 1, s, e->mcc ? LIT(TUI_CYAN) : a_dim());
         if (e->flags & WD_F_PLACED) snprintf(s, sizeof(s), "strongest at %.5f, %.5f", e->lat, e->lon);
         else snprintf(s, sizeof(s), "no position (heard without a fix)");
         put(sf, a, a.x + 1, dy + 2, s, a_accent());
@@ -1612,11 +1929,12 @@ static int s_pocket_auto;
 /* RADIO's SWAP in OPTIONS: AUTO, then the jobs each radio can pin */
 static const char *const PIN_LORA_N[] = { "AUTO", "TPMS", "ISM", "MESH" };
 static const int PIN_LORA_J[] = { -1, WD_JOB_TPMS, WD_JOB_ISM, WD_JOB_MESH };
-static const char *const PIN_SDR_N[] = { "AUTO", "TPMS", "ISM", "ADS-B" };
-static const int PIN_SDR_J[] = { -1, WD_JOB_TPMS, WD_JOB_ISM, WD_JOB_AIR };
-static int pin_index(const int *J, int job)
+static const char *const PIN_SDR_N[] = { "AUTO", "TPMS", "ISM", "ADS-B", "CELL" };
+static const int PIN_SDR_J[] = { -1, WD_JOB_TPMS, WD_JOB_ISM, WD_JOB_AIR, WD_JOB_CELL };
+#define PINS(J) ((int)(sizeof(J) / sizeof((J)[0])))
+static int pin_index(const int *J, int n, int job)
 {
-    for (int i = 0; i < 4; i++) if (J[i] == job) return i;
+    for (int i = 0; i < n; i++) if (J[i] == job) return i;
     return 0;
 }
 
@@ -1636,16 +1954,17 @@ static int opt_get(const ls_opt_t *o)
 {
     if (o->arg < WD_KINDS) return s_src[o->arg] && wd_feed_has(o->arg);
     if (o->arg == 13) return s_pocket_auto;
-    if (o->arg == 20) return pin_index(PIN_LORA_J, wd_radio_pinned(WD_RJ_LORA));
-    if (o->arg == 21) return pin_index(PIN_SDR_J, wd_radio_pinned(WD_RJ_SDR));
+    if (o->arg == 20) return pin_index(PIN_LORA_J, PINS(PIN_LORA_J), wd_radio_pinned(WD_RJ_LORA));
+    if (o->arg == 21) return pin_index(PIN_SDR_J, PINS(PIN_SDR_J), wd_radio_pinned(WD_RJ_SDR));
     return o->arg == 10 ? s_pace : o->arg == 11 ? s_units : s_only_fix;
 }
 static void opt_set(const ls_opt_t *o, int v)
 {
     if (o->arg < WD_KINDS) { s_src[o->arg] = v; apply_sources(); return; }
     if (o->arg == 20 || o->arg == 21) {
-        const int i = v >= 0 && v < 4 ? v : 0;
-        wd_radio_pin(o->arg == 20 ? WD_RJ_LORA : WD_RJ_SDR, (o->arg == 20 ? PIN_LORA_J : PIN_SDR_J)[i]);
+        const bool chip = o->arg == 20;
+        const int i = v >= 0 && v < (chip ? PINS(PIN_LORA_J) : PINS(PIN_SDR_J)) ? v : 0;
+        wd_radio_pin(chip ? WD_RJ_LORA : WD_RJ_SDR, (chip ? PIN_LORA_J : PIN_SDR_J)[i]);
         return;
     }
     if (o->arg == 13) {
@@ -1658,7 +1977,34 @@ static void opt_set(const ls_opt_t *o, int v)
     else if (o->arg == 11) { s_units = v; s_units_chosen = true; settings_set_rec("wd_units", v ? 1u : 0u); }
     else { s_only_fix = v; apply_sources(); }
 }
-static const char *why_source(const ls_opt_t *o) { return wd_feed_has(o->arg) ? NULL : "not on this board"; }
+/* The bottom row: what the two radios are on, whatever page is up. */
+static char s_hint[96] = "WARDRIVE";
+static void hint_line(uint32_t now)
+{
+    static EXT_RAM_BSS_ATTR wd_radio_state_t v;
+    static uint32_t at;
+    if (at && now - at < 1000) return;
+    at = now ? now : 1;
+    wd_radio_view(&v);
+    int n = 0;
+    s_hint[0] = 0;
+    for (int r = 0; r < WD_RJ_N; r++) {
+        const wd_radio_view_t *q = &v.r[r];
+        if (!q->present) continue;
+        n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, "%s%s ", n ? "   " : "", q->name);
+        if (!v.on || !wd_stats()->running || wd_stats()->replay) n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, "ready");
+        else if (q->job < 0) n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, "free");
+        else if (q->state == WD_RS_YIELD) n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, "lent: %.20s", q->why);
+        else {
+            n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, "%s", wd_radio_job_name(q->job));
+            if (q->freq_khz) n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, " %.3f", q->freq_khz / 1000.0);
+            if (q->hits) n += snprintf(s_hint + n, sizeof(s_hint) - (size_t)n, " +%u", q->hits);
+        }
+        if (n > (int)sizeof(s_hint) - 40) break;
+    }
+    if (!n) snprintf(s_hint, sizeof(s_hint), "Wi-Fi and Bluetooth: no SDR or LoRa chip fitted");
+}
+static const char *why_source(const ls_opt_t *o) { return wd_feed_has(o->arg) ? NULL : o->arg == WD_CELL ? "needs an RTL-SDR" : "not on this board"; }
 static void act_pocket(const ls_opt_t *o) { (void)o; ls_tui_pocket_set(true); }
 static void act_export(const ls_opt_t *o)
 {
@@ -1703,7 +2049,7 @@ static const ls_opt_t SOURCES[] = {
 };
 static const ls_opt_t RADIOS[] = {
     {.label = "LORA CHIP", .kind = LS_OPT_CYCLE, .arg = 20, .names = PIN_LORA_N, .n = 4, .get = opt_get, .set = opt_set},
-    {.label = "SDR",       .kind = LS_OPT_CYCLE, .arg = 21, .names = PIN_SDR_N, .n = 4, .get = opt_get, .set = opt_set},
+    {.label = "SDR",       .kind = LS_OPT_CYCLE, .arg = 21, .names = PIN_SDR_N, .n = 5, .get = opt_get, .set = opt_set},
 };
 static const ls_opt_ctx_t RADIOS_CTX = {.name = "RADIO JOBS", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(RADIOS)};
 
@@ -2035,7 +2381,7 @@ static void draw_frame(tui_surface *sf, tui_rect a)
     const bool wide = ls_tui_is_wide();
     /* nine keys: three rows of three in portrait, one row on a wide screen */
     const int bar_rows = ls_tui_compact() || wide ? 1 : 3;
-    const int bar_h = ls_tui_compact() ? 1 : wide ? 3 : 9;
+    const int bar_h = ls_btn_bar_height(ls_tui_compact() ? 1 : wide ? 3 : 9);
     char list_count[12];
     unsigned all = 0;
     for (int k = 0; k < WD_KINDS; k++) all += st.total[k];
@@ -2102,7 +2448,7 @@ static void draw_frame(tui_surface *sf, tui_rect a)
         keys_3d(sf, &a, wide);
     } else {
         ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, 9, -1, LS_BTN_SLOT_SCREEN, bar_rows, hues);
-        a.h -= bar_h + 1;
+        if (bar_h) a.h -= bar_h + 1;
     }
     if (say_on) {
         /* the answer to the last key, on the bottom row of the page */
@@ -2122,6 +2468,10 @@ static void draw_frame(tui_surface *sf, tui_rect a)
 
 static void draw_page(tui_surface *sf, tui_rect a, uint32_t now)
 {
+    s_list_on = s_page == PG_LIST;
+#if LS_TUI_HAS_COMPACT
+    s_drives_on = false;
+#endif
     switch (s_page) {
     case PG_3D: page_3d(sf, a, now); ls_dab_art_end(); break;
     case PG_LIST: {
@@ -2141,6 +2491,7 @@ static void draw(tui_surface *sf, tui_rect a)
     static uint32_t said_ms;
     memset(s_pt, 0, sizeof(s_pt));
     const int64_t t0 = esp_timer_get_time();
+    hint_line(real_ms());
     draw_frame(sf, a);
     const int64_t t1 = esp_timer_get_time();
     if (t1 - t0 < WDPERF_SLOW_US || real_ms() - said_ms < 1000) return;
@@ -2163,7 +2514,7 @@ static bool key(ls_tk_t k, char ch)
 {
     const uint32_t now = now_ms();
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;    /* ls_dui_desk is true only while a frame is drawn */
 #endif
     if (ls_opt_key(&CTX, ch)) return true;
     if (ch == 's' || ch == 'S') { session_toggle(); return true; }
@@ -2201,7 +2552,10 @@ static bool key(ls_tk_t k, char ch)
         if (ch == 'h' || ch == 'H') { s_keys_hidden = !s_keys_hidden; return true; }
         return wd3d_key(k, ch, now);
     }
-    if (s_page == PG_LIST) {
+#if LS_TUI_HAS_COMPACT
+    if (s_drives_on && drives_key(k)) return true;
+#endif
+    if (s_list_on) {
         if (k == LS_TK_UP) { sel_set(s_sel - 1); return true; }
         if (k == LS_TK_DOWN) { sel_set(s_sel + 1); return true; }
         if (k == LS_TK_PGUP) { sel_set(s_sel - s_rows_shown); return true; }
@@ -2276,7 +2630,14 @@ static bool touch(int x, int y)
         }
     }
     if (s_page == PG_3D) return wd3d_tap(x, y, s_3d, now);
-    if (s_page == PG_LIST) {
+#if LS_TUI_HAS_COMPACT
+    if (s_drives_on && drives_touch(x, y)) return true;
+    if (s_list_on && s_page == PG_LIVE) {
+        const int i = wd_route_hit(s_order, s_norder, x, y);
+        if (i >= 0) { sel_set(i); return true; }
+    }
+#endif
+    if (s_list_on) {
         for (int f = 0; f <= F_N; f++) {
             const tui_rect r = s_chip[f];
             if (y == r.y && x >= r.x && x < r.x + r.w) {
@@ -2348,6 +2709,9 @@ static void enter(void)
     s_pocket_auto = pa < 4 ? (int)pa : 0;
     ls_tui_pocket_auto(POCKET_MS[s_pocket_auto]);
     s_order_ms = 0;
+#if LS_TUI_HAS_COMPACT
+    s_dr_stale = true;
+#endif
     s_card_stale = true;                /* counted again off this task (card_poll) */
     if (wd_stats()->ever) ls_rfmap_set_extra(map_layer);   /* the last drive, on MAP too */
 }
@@ -2362,12 +2726,15 @@ static void leave(void)
     ls_tui_pocket_auto(0);              /* auto lock is WARDRIVE's; the lock itself stays until unlocked */
     wd3d_leave();
     wd_replay_close();
+#if LS_TUI_HAS_COMPACT
+    drives_leave();
+#endif
     s_sum_at = -1;
     wd_drive_summarize(NULL, 0, NULL);  /* an old drive's summary left half read lets go of its file */
 }
 
 const ls_tui_screen_t ls_scr_wardrive = {
     .name = "WARDRIVE",
-    .hint = "S start/stop  1 live  2 3D  3 list  4 hunt  5 radio  6 atlas  R radio  D drives  M map  O options",
+    .hint = s_hint,
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };

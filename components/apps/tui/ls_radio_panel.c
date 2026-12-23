@@ -1,4 +1,5 @@
 #include "ls_radio_panel.h"
+#include "ls_slide.h"
 #include "ls_deskui.h"
 #include "ls_box.h"
 #include "ls_slider_drag.h"
@@ -1401,12 +1402,35 @@ void ls_radio_panel_draw(ls_radio_panel_t *p, const ls_radio_view_t *v, tui_surf
     if (s_flash_ttl > 0 && --s_flash_ttl == 0) s_flash = -1;
     const bool wide = a.w > 72;
     p->scan_choice = false;
+    if (ls_tui_is_square()) {
+        /* A line of state, the glass, then what to scan and one key to do
+           it; the list has a page of its own. */
+        char text[96];
+        status_text(p, v, text, sizeof(text), true);
+        const tui_rect state = tui_rect_make(a.x + 1, a.y, a.w - 2, 1);
+        const int fit = ls_fit_words(text, state.w);
+        tui_put_str(sf, state, state.x + (state.w - fit) / 2, a.y, text, amber);
+        buttons(p, v, true);
+        const int bh = p->lists ? 6 : 3;
+        const tui_rect keys = tui_rect_make(a.x, a.y + a.h - bh, a.w, bh);
+        const tui_rect body = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1 - bh);
+        if (p->lists) {
+            for (int i = 0; i < N_SRC; i++) s_src[i] = tui_rect_make(0, -1, 0, 0);
+            s_go_n = 0;
+            channel_list(p, v, sf, body);
+        } else {
+            glass(sf, tui_rect_make(body.x, body.y, body.w, body.h - 9), p, v, false);
+            start_deck(p, v, sf, tui_rect_make(body.x, body.y + body.h - 9, body.w, 9), false);
+        }
+        ls_btn_bar_grid_slot(sf, keys, p->buttons, p->nbuttons, p->focus, LS_BTN_SLOT_SCREEN, p->lists ? 2 : 1, NULL);
+        return;
+    }
     if (a.w >= 32 && a.h >= (wide ? 14 : 30) && (a.w < 38 || a.h < 20)) {
         compact_panel(p, v, sf, a);
         return;
     }
     if (a.w < 38 || a.h < (wide ? 20 : 34)) {
-        ls_panel_notice(sf, a, "RADIO", LS_TEXT(t_ls_radio_panel_open_a_larger_radio, "Open a larger radio view"), LS_TEXT(t_ls_radio_panel_m_detailed_controls, "M: detailed controls"));
+        ls_panel_notice(sf, a, "RADIO", LS_TEXT(t_ls_radio_panel_open_a_larger_radio, "Open a larger radio view"), LS_KEYS(LS_TEXT(t_ls_radio_panel_m_detailed_controls, "M: detailed controls"), "DETAILS opens the controls"));
         ls_btn_clear_hits();
         return;
     }
@@ -1693,12 +1717,27 @@ void ls_freq_pad_draw(tui_surface *sf, tui_rect area, const char *entry,
                         TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
         if (area.h >= 2)
             tui_put_str(sf, area, area.x + 1, y + 1,
-                        ls_tr("type digits and . / ENTER tunes / ESC cancels"),
+                        ls_tr(LS_HINT("type digits and . / ENTER tunes / ESC cancels", "")),
                         TUI_ATTR(LS_DIM_FG, TUI_BLACK));
         (void)blink; (void)BADGE; (void)KEY;
         return;
     }
 
+    if (ls_tui_is_square()) {
+        /* Telephone order, the three actions beside it; the glass above is
+           where the figures land. */
+        const int gw = area.w * 2 / 3, kh = area.h / 4;
+        for (int i = 0; i < 12; ++i) {
+            const int x0 = area.x + gw * (i % 3) / 3, x1 = area.x + gw * (i % 3 + 1) / 3;
+            keys[i] = tui_rect_make(x0, area.y + i / 3 * kh, x1 - x0 - 1, kh);
+            ls_freq_key_draw(sf, keys[i], KEY[i], 0, TUI_CYAN, false);
+        }
+        for (int i = 0; i < 3; ++i) {
+            actions[i] = tui_rect_make(area.x + gw, area.y + i * kh, area.w - gw, i == 2 ? kh * 2 : kh);
+            ls_freq_key_draw(sf, actions[i], ACT[i], 0, i == 2 ? TUI_GREEN : i == 1 ? TUI_MAGENTA : TUI_CYAN, i == 2);
+        }
+        return;
+    }
     tui_put_str(sf, area, area.x + 2, area.y, ls_tr("FREQUENCY / MHz"), edge);
     char edit[20];
     snprintf(edit, sizeof(edit), "%s%s", entry, ((blink / 8) & 1) ? "|" : "_");
@@ -2121,22 +2160,29 @@ int ls_radio_glass_figures(ls_radio_glass_t *g, tui_surface *sf, tui_rect r,
     snprintf(now, sizeof(now), "%u.%04u", (unsigned)(shown / 1000000u),
              (unsigned)((shown % 1000000u) / 100u));
 
+    /* A square glass is the figures' own width: the unit goes over them, and
+       a gigahertz gives up its last place. */
+    const bool square = ls_tui_is_square();
+    const int unit = square ? 0 : 5;
+    if (square && lcd_text_w(end, 1) > iw) end[strlen(end) - 1] = 0;
+    if (square && lcd_text_w(now, 1) > iw) now[strlen(now) - 1] = 0;
     const char *figures = entry != NULL ? entry : now;
     const char *against = entry != NULL ? NULL : end;
-    const char *pad = entry != NULL ? LCD_PAD : NULL;
+    const char *pad = entry != NULL ? square ? "8888.888" : LCD_PAD : NULL;
     const char *field = pad ? pad : now;
 
     /* Landscape keeps a column for the readouts; portrait gives the whole
        width to the figures and puts the readouts under them. */
     const int fig_w = wide ? (iw * 2) / 3 : iw;
     int xs = 2;
-    while (xs > 1 && lcd_text_w(field, xs) + 5 > fig_w) xs--;
+    while (xs > 1 && lcd_text_w(field, xs) + unit > fig_w) xs--;
     const bool big = last - y + 1 >= LCD_FIG_H + (gap ? 1 : 0) &&
-                     lcd_text_w(field, 1) + 5 <= fig_w;
+                     lcd_text_w(field, 1) + unit <= fig_w;
 
     if (big) {
         const int w = lcd_text_w(field, xs);
-        const int fx = wide ? x0 : x0 + (fig_w - w - 4) / 2;
+        const int fx = wide ? x0 : x0 + (fig_w - w - (unit ? 4 : 0)) / 2;
+        if (square && gap) tui_put_str(sf, r, x0 + iw - 3, y, ls_tr("MHz"), key);
         if (gap) y++;
         lcd_number(sf, r, fx, y, figures, against, xs, val,
                    TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK), pad);
@@ -2150,7 +2196,7 @@ int ls_radio_glass_figures(ls_radio_glass_t *g, tui_surface *sf, tui_rect r,
                     tui_put_char(sf, r, cx + i, y + LCD_FIG_H - 1,
                                  LS_TUI_SHADE_75, key);
         }
-        tui_put_str(sf, r, fx + w + 2, y + LCD_FIG_H - 2, ls_tr("MHz"), key);
+        if (unit) tui_put_str(sf, r, fx + w + 2, y + LCD_FIG_H - 2, ls_tr("MHz"), key);
         y += LCD_FIG_H;
     } else if (entry != NULL) {
         /* Too few rows for the figures - a split landscape pane - but the
@@ -2200,11 +2246,20 @@ void ls_radio_glass_wipe(ls_radio_glass_t *g, tui_surface *sf, tui_rect r,
                          int first_y, int y, int mode)
 {
     const int last = r.y + r.h - 2;
-    const uint8_t key = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const bool square = ls_tui_is_square();
+    const uint8_t key = TUI_ATTR((square ? TUI_RED : TUI_CYAN) | TUI_BRIGHT, TUI_BLACK);
     const int col = glass_wipe_column(g, r, mode);
     if (col < 0) return;
-    for (int i = first_y; i < y && i <= last; ++i)
-        tui_put_char(sf, r, r.x + 1 + col, i, LS_TUI_SHADE_50, key);
+    const int x = r.x + 1 + col;
+    for (int i = first_y; i < y && i <= last; ++i) {
+        /* On a square face the figures fill the glass, and a column over them
+           reads as a fault in the panel: there it passes behind, in red. */
+        if (square && sf && sf->back && x >= 0 && x < sf->w && i >= 0 && i < sf->h) {
+            const tui_cell *c = &sf->back[i * sf->w + x];
+            if (c->ch != ' ' || (c->attr >> 4) != TUI_BLACK) continue;
+        }
+        tui_put_char(sf, r, x, i, LS_TUI_SHADE_50, key);
+    }
 }
 
 /* The same sweep over a page of text, passing behind it: only background is
@@ -2219,7 +2274,7 @@ void ls_radio_glass_wipe_behind(ls_radio_glass_t *g, tui_surface *sf, tui_rect r
                                 int first_y, int y, int mode)
 {
     const int last = r.y + r.h - 2;
-    const uint8_t key = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t key = TUI_ATTR((ls_tui_is_square() ? TUI_RED : TUI_CYAN) | TUI_BRIGHT, TUI_BLACK);
     const int col = glass_wipe_column(g, r, mode);
     if (col < 0 || !sf || !sf->back) return;
     const int x = r.x + 1 + col;
@@ -2453,6 +2508,20 @@ void ls_radio_tune_draw(ls_radio_tune_t *t, tui_surface *sf, tui_rect area)
         }
         return;
     }
+    if (ls_tui_is_square()) {
+        /* Keys only, as tall as the bar: the glass has the frequency. */
+        const int d = scan_engine_seek_direction();
+        for (int i = 0; i < 5; ++i) {
+            const int x0 = area.x + area.w * i / 5, x1 = area.x + area.w * (i + 1) / 5;
+            t->keys[i] = tui_rect_make(x0, area.y, x1 - x0 - (i < 4), area.h);
+            ls_freq_key_draw(sf, t->keys[i], cap[i], 0, i == 0 ? TUI_YELLOW : TUI_CYAN,
+                             active ? (i == 3 && held) : (i == 1 && d < 0) || (i == 4 && d > 0));
+        }
+        if (area.h >= 5)
+            tui_put_str(sf, t->keys[0], t->keys[0].x + 2, area.y + 1, ls_tr("STEP"),
+                        TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        return;
+    }
     const bool portrait = !ls_tui_is_wide();
     if (active) {
         char title[64];
@@ -2464,10 +2533,10 @@ void ls_radio_tune_draw(ls_radio_tune_t *t, tui_surface *sf, tui_rect area)
                          TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     } else if (portrait) {
         char title[64];
-        snprintf(title, sizeof(title), ls_tr("TUNE  STEP %s  / STEP ,/. SEEK"), step);
+        snprintf(title, sizeof(title), ls_tr(LS_KEYS("TUNE  STEP %s  / STEP ,/. SEEK", "TUNE  STEP %s")), step);
         tui_box(sf, area, title, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     } else {
-        tui_put_str(sf, area, area.x + 1, area.y, ls_tr("TUNE  / STEP  ,/. SEEK  <|--+--|>"),
+        tui_put_str(sf, area, area.x + 1, area.y, ls_tr(LS_KEYS("TUNE  / STEP  ,/. SEEK  <|--+--|>", "TUNE  STEP  SEEK")),
                     TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     }
     const int inset = portrait ? 1 : 0;

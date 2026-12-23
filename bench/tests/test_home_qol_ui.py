@@ -17,7 +17,7 @@ def screen(name, *args):
 
 def title(g):
     row0 = next(l for l in g.splitlines() if l.lstrip().startswith("0 "))
-    return row0.split("LAKESHARK", 1)[1].strip()
+    return row0.split("0 ", 1)[1].replace("LAKESHARK", "").strip()  # a long title takes the brand's place
 
 
 # RADIO opens with RECEIVER selected. R jumps to RADIO, wraps back to

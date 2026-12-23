@@ -1,4 +1,4 @@
-/* LS_TEST_SOURCES: ${APP}/cell/lte_mib.c */
+/* LS_TEST_SOURCES: ${APP}/cell/lte_mib.c ${APP}/cell/lte_code.c */
 /* LS_TEST_INCLUDE: ${APP}/cell */
 #include "ls_test.h"
 #include "lte_mib.h"

@@ -18,20 +18,19 @@ was when it heard it:
 |---|---|
 | WI-FI | Access points, with their security |
 | BLUETOOTH | Bluetooth devices |
-| CELL | LTE cells, through CELL WATCH |
+| CELL | LTE cells by channel and PCI, with operator, area and cell number when they are known. Needs an RTL-SDR |
 | DRONES | Remote ID drones and the drone watch |
 | SUB-GHZ | Tyre sensors, weather stations, remotes and meters, by their own IDs |
 | AIRCRAFT | Aircraft by ICAO address |
 | LORA | Meshtastic, MeshCore and LoRaWAN nodes |
 
 A drive keeps running when you leave the app. STOP closes it. OPTIONS >
-SOURCES turns each source on or off; one the board cannot hear says "not on
-this board".
+SOURCES turns each source on or off; one the board cannot hear says so.
 
 ## Radio
 
-Wi-Fi, Bluetooth and drones come from the co-processor. Sub-GHz, aircraft and
-LoRa come from the radio jobs on the RADIO page. WARDRIVE also takes what
+Wi-Fi, Bluetooth and drones come from the co-processor. Sub-GHz, aircraft,
+LoRa and cells come from the radio jobs on the RADIO page. WARDRIVE also takes what
 other apps' receivers and the mesh tables hear, without claiming a radio.
 
 ## How to use it
@@ -131,11 +130,18 @@ time:
 | ISM | Weather stations, remotes and meters, on 433.92 MHz and 868 or 915 MHz | Yes | Yes |
 | ADS-B | Aircraft on 1090 MHz | | Yes |
 | MESH | Meshtastic, MeshCore and LoRaWAN nodes | Yes | |
+| CELL | LTE cell towers, band by band: 12, 13, 14, 5 and 71 in North America, 20, 8 and 28 in Europe, 28, 5 and 8 in South America and Australia | | RTL-SDR |
 
 On AUTO the radios choose their job from where you are, how fast you are
 moving and what each job is finding. Up and Down pick a radio, Left, Right or
 Enter pin it to a job, and A sets it back to AUTO. OPTIONS > RADIO JOBS does
 the same. A radio another app is using shows LENT OUT.
+
+CELL is CELL WATCH's search. It shares the SDR with the other jobs, a turn being
+once over the region's bands (about 35 seconds in North America), and goes on
+while another screen is open, until an app asks for the receiver. The RTL-SDR
+reads a cell's channel, PCI and level. The operator and number come from CELL
+WATCH's list when HIGH RATE has read them within a mile of here.
 
 ## ATLAS
 
@@ -162,8 +168,10 @@ never placed from it.
 Each drive has its own folder in `/sdcard/wardrive`, named for when it began
 (`WD_YYYYMMDD_HHMMSS`):
 
-- a `.csv` in WiGLE format: Wi-Fi and Bluetooth rows with position and time.
-- a `.gpx`: the track, with cells and drones as waypoints.
+- a `.csv` in WiGLE format (WigleWifi-1.6): Wi-Fi, Bluetooth and LTE rows with
+  position and time. A cell gets a row once its operator, area and number are
+  known.
+- a `.gpx`: the track, with every cell and drone as a waypoint.
 - `drive.txt`: the drive's summary.
 
 D, or OPTIONS > REPLAY A DRIVE, opens the drive list: the day, time,

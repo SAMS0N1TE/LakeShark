@@ -2,6 +2,7 @@
 #include "../ls_experiments.h"
 #include "rs41_stream.h"
 #include "rs41_store.h"
+#include "exp_views.h"
 #include "ls_lora.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -20,8 +21,8 @@ static int64_t s_tune_us, s_good_us, s_progress_us;
 static EXT_RAM_BSS_ATTR rs41_decoder_t s_decoder;
 static EXT_RAM_BSS_ATTR rs41_stream_t s_stream;
 static EXT_RAM_BSS_ATTR uint8_t s_rx[256];
-typedef struct { unsigned good, fixed, bad, encrypted; } stats_t;
-static stats_t s_stats;
+typedef struct { unsigned good, fixed, bad, encrypted; exp_rate_t rate; } stats_t;
+static EXT_RAM_BSS_ATTR stats_t s_stats;
 static uint32_t frequency(void)
 {
     portENTER_CRITICAL(&s_lock); uint32_t hz = s_hz; portEXIT_CRITICAL(&s_lock); return hz;
@@ -53,10 +54,13 @@ static void stop(void) { if (s_listening) ls_lora_fsk_end(); s_listening = false
 static void frame(const rs41_report_t *r, void *arg)
 {
     (void)arg; s_good_us = esp_timer_get_time(); s_pol_locked = true;
-    rs41_store_put(r,s_good_us);
+    rs41_report_t filed = *r;
+    filed.hz = s_run_hz;
+    rs41_store_put(&filed,s_good_us);
     portENTER_CRITICAL(&s_lock);
     ++s_stats.good; s_stats.fixed += r->corrected; s_stats.bad += r->bad_blocks;
     if (r->encrypted) ++s_stats.encrypted;
+    exp_rate_add(&s_stats.rate,s_good_us,1000000,1);
     portEXIT_CRITICAL(&s_lock);
 }
 static void poll(void)
@@ -79,6 +83,12 @@ static void poll(void)
        3 s that follow to the wrong polarity). Never mid-frame either. */
     if (!s_pol_locked && !s_stream.collecting && now-s_tune_us > 3000000) (void)listen(!s_inverted);
 }
+void exp_rs41_view(exp_rs41_view_t *out)
+{
+    stats_t v; portENTER_CRITICAL(&s_lock); v = s_stats; portEXIT_CRITICAL(&s_lock);
+    *out = (exp_rs41_view_t){ .hz = frequency(), .locked = s_pol_locked, .inverted = s_inverted, .good = v.good,
+                              .fixed = v.fixed, .bad = v.bad, .encrypted = v.encrypted, .rate = v.rate };
+}
 static int lines(char (*out)[LS_EXP_LINE], int max)
 {
     stats_t v; portENTER_CRITICAL(&s_lock); v = s_stats; portEXIT_CRITICAL(&s_lock);
@@ -88,12 +98,12 @@ static int lines(char (*out)[LS_EXP_LINE], int max)
     LINE("SYNC %s",s_pol_locked ? (s_inverted ? "locked, inverted" : "locked") : "searching polarity");
     LINE("FRAMES %u / ECC %u symbols / CRC %u bad",v.good,v.fixed,v.bad);
     if (v.encrypted) LINE("RS41-SGM ENCRYPTED / %u frames",v.encrypted);
-    LINE("SONDES: H opens list, profile and recovery");
+    LINE("SONDES: list, profile and recovery");
     LINE("TRACKS %d hours / MAP %s",rs41_keep_hours(),rs41_show_map() ? "on" : "off");
 #undef LINE
     return n;
 }
-static void set_frequency(double mhz)
+void exp_rs41_tune(double mhz)
 {
     if (!isfinite(mhz)) return;
     uint32_t hz = (uint32_t)(fmax(400,fmin(406,mhz))*100+0.5)*10000;
@@ -106,10 +116,10 @@ static bool configure(int argc, char **argv, char *why, size_t n)
     if (argc != 1 || end == argv[0] || *end || !isfinite(v) || v < 400 || v > 406) {
         LS_SNPUTS(t_exp_rs41_frequency_400_000_406, why, n, "frequency 400.000-406.000 MHz"); return false;
     }
-    set_frequency(v); return true;
+    exp_rs41_tune(v); return true;
 }
 static double o_freq(const ls_opt_t *o) { (void)o; return frequency()/1e6; }
-static void o_set_freq(const ls_opt_t *o, double v) { (void)o; set_frequency(v); }
+static void o_set_freq(const ls_opt_t *o, double v) { (void)o; exp_rs41_tune(v); }
 static void o_show_freq(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out,n,"%.3f",frequency()/1e6); }
 /* Editable starting points; local launch frequencies vary by station. */
 static const char *const PRESET_NAMES[] = { "400.500", "401.000", "402.000", "403.000", "403.500", "404.000", "405.000" };
@@ -125,7 +135,7 @@ static void o_show_preset(const ls_opt_t *o, char *out, size_t n)
     int v = o_preset(o);
     snprintf(out,n,"%s",v >= 0 ? PRESET_NAMES[v] : "CUSTOM");
 }
-static void o_set_preset(const ls_opt_t *o, int v) { (void)o; if (v >= 0 && v < 7) set_frequency(PRESETS[v]/1e6); }
+static void o_set_preset(const ls_opt_t *o, int v) { (void)o; if (v >= 0 && v < 7) exp_rs41_tune(PRESETS[v]/1e6); }
 static void o_show_keep(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out,n,"%d h",rs41_keep_hours()); }
 static double o_keep(const ls_opt_t *o) { (void)o; return rs41_keep_hours(); }
 static void o_set_keep(const ls_opt_t *o, double v) { (void)o; if (isfinite(v)) rs41_set_keep_hours((int)lround(v)); }
@@ -147,7 +157,7 @@ static const ls_opt_t OPTS[] = {
     { .label="TRACKS", .kind=LS_OPT_MENU, .sub=&TRACK_CTX },
 };
 const ls_experiment_t exp_rs41 = {
-    .id="rs41", .name="RS41 SONDES", .sub="Vaisala balloons / 400-406 MHz / RX only",
+    .id="rs41", .name="RS41 SONDES", .sub="Vaisala balloons, 400-406 MHz, RX only",
     .maturity=LS_EXP_TRYING, .lr2021_only=true,
     .start=start, .stop=stop, .poll=poll, .lines=lines, .configure=configure,
     .opts=OPTS, .n_opts=2,

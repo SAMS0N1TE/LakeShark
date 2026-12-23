@@ -712,6 +712,7 @@ static int hero_draw(tui_surface *sf, tui_rect body, int y) {
         ls_calls_big_text(sf, tr, tx, box.y + 1, "READY", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
         snprintf(text, sizeof(text), "%d region%s %d place%s %d file%s", card_states, card_states == 1 ? "" : "s",
                  card_place_n, card_place_n == 1 ? "" : "s", card_files, card_files == 1 ? "" : "s");
+        text[ls_fit_words(text, tr.w)] = 0;
         tui_put_str(sf, tr, tx, box.y + 4, text, INK);
         tui_put_str(sf, tr, tx, box.y + 5, "all match the server", LS_ATTR_DIM);
     } else {
@@ -876,7 +877,7 @@ static void card_draw(tui_surface *sf,tui_rect body) {
     } else y=hero_draw(sf,body,y);
     char text[160];
     if(catalog.sd && !card_listed) snprintf(text,sizeof(text),"ON THIS CARD   checking the region maps...");
-    else snprintf(text,sizeof(text),"ON THIS CARD   %d region%s  %d place%s  %d file%s",card_states,card_states==1?"":"s",
+    else snprintf(text,sizeof(text),body.w<46?"ON CARD  %d region%s  %d place%s  %d file%s":"ON THIS CARD   %d region%s  %d place%s  %d file%s",card_states,card_states==1?"":"s",
              card_place_n,card_place_n==1?"":"s",card_files,card_files==1?"":"s");
     line(sf,body,y++,text,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
     tui_rect storage=tui_rect_make(body.x,body.y+body.h-3,body.w,3);
@@ -918,7 +919,7 @@ static void card_draw(tui_surface *sf,tui_rect body) {
                 continue;
             }
             snprintf(text,sizeof(text),"%s%s  %s",mark,us_state[r.index].code,s->name); line(sf,row,ry,text,band?bd:(INK));
-            snprintf(text,sizeof(text),"    MAPS z0-%d%s%s  %.0f MB  %u/%u cells",us_free_z,all?"":" PART",s->detail?" + DETAIL":"",
+            snprintf(text,sizeof(text),row.w<46?"    MAPS z0-%d%s%s %.0f MB %u/%u":"    MAPS z0-%d%s%s  %.0f MB  %u/%u cells",us_free_z,all?"":" PART",s->detail?" + DETAIL":"",
                      (s->base+(s->detail?s->extra:0))/1e6,s->have,s->cells);
             line(sf,row,ry+1,text,band?bd:(all?(s->detail?TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK):GOOD):ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK))));
         } else if(r.kind=='p' || r.kind=='w') {
@@ -1174,7 +1175,7 @@ static void draw(tui_surface *sf,tui_rect a) {
 static bool key(ls_tk_t k,char ch) {
     if(ls_place_search_active())return ls_place_search_key(k,ch);
 #if LS_TUI_HAS_COMPACT
-    if(ls_dui_desk() && ls_dab_key(&DAB,k,ch)) return true;
+    if(ls_tui_compact() && ls_dab_key(&DAB,k,ch)) return true;
 #endif
     if(page==4)return picker_key(k,ch);
     if(k==LS_TK_CHAR && ch=='s') { ls_place_search_open(false);return true; }
@@ -1225,7 +1226,7 @@ static bool touch(int col,int row) {
     if(ls_tui_compact() && ls_dab_touch(&DAB,col,row)) return true;
 #endif
     if(page==4)return picker_touch(col,row);
-    if(tui_rect_contains(get_maps_key,col,row))return key(LS_TK_CHAR,'m');
+    if(ls_btn_in_bar(get_maps_key,LS_BTN_SLOT_WATERFALL,col,row))return key(LS_TK_CHAR,'m');
     int b=ls_btn_hit(col,row);
     if(b>=0 && page==0 && ls_tui_compact()) b++;          /* the desk's first page has no BACK */
     if(b>=0) { const char *keys=page==0||page==5?"boasm":page==1?"bao":page==3?"by":"ba"; if(b<(int)strlen(keys)) key(LS_TK_CHAR,keys[b]); return true; }

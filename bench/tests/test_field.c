@@ -20,6 +20,7 @@ static ls_gps_state_t gps;
 static ls_field_state_t state;
 static bool imu_busy, keyboard_attached;
 static uint32_t scan_lo, scan_hi;
+static int scan_calls, scan_finish_at, scan_cost_us;
 static bool scan_complete=true;static int scan_bins=64;
 bool ls_keypad_present(void) { return keyboard_attached; }
 static ls_imu_sample_t imu_data;
@@ -95,7 +96,13 @@ esp_err_t ls_lora_configure(const ls_lora_cfg_t *cfg) { configurations++; if (fa
 esp_err_t ls_lora_receive(void) { receiving = true; return ESP_OK; }
 esp_err_t ls_lora_scan_begin(uint32_t lo, uint32_t hi) { if (!ls_lora_rx_range_ok(ls_lora_caps(), lo, hi)) return ESP_FAIL; scan_lo = lo; scan_hi = hi; scan = true; return ESP_OK; }
 esp_err_t ls_lora_scan_end(void) { scan = false; return ESP_OK; }
-int ls_lora_scan_pass(float *dbm, int n, bool *done) { for (int i=0;i<n;i++) dbm[i] = -110; *done = scan_complete; return scan_bins; }
+int ls_lora_scan_pass(float *dbm, int n, bool *done) {
+    scan_calls++;
+    if (scan_cost_us) ls_shim_time_advance(scan_cost_us);
+    for (int i=0;i<n;i++) dbm[i] = -110;
+    *done = scan_complete || scan_calls == scan_finish_at;
+    return scan_bins;
+}
 bool ls_lora_send_done(void) { return tx_done; }
 esp_err_t ls_lora_send(const uint8_t *data, size_t n) { (void)data; (void)n; sends++; tx_done = false; return ESP_OK; }
 uint32_t ls_lora_airtime_ms(int len) { return (uint32_t)len * 10; }
@@ -144,6 +151,7 @@ static void reset(void)
     remove("field-test/compass-solo0.cal"); remove("field-test/compass-solo1.cal");
     remove("field-test/compass-kbd0.cal");remove("field-test/compass-kbd1.cal");
     held=scan=fail_config=absent=bg=false; held_ready=receiving=tx_done=true; configurations=sends=polls=0;
+    scan_calls = scan_finish_at = scan_cost_us = 0;
     scan_complete=true;scan_bins=64;imu_busy = keyboard_attached = false;
     mesh_received=42;
     imu_data = (ls_imu_sample_t){.az=1,.mx=25,.my=25,.mag_valid=true};
@@ -516,6 +524,36 @@ LS_CASE(compass_selects_saved_attachment_profiles_and_cancels_mixed_setup_fit)
     ls_field_calibrate(0);ls_field_step();LS_CHECK(ls_field_calibrating());
     keyboard_attached=false;ls_shim_time_advance(100000);ls_field_step();ls_field_snapshot(&state);
     LS_CHECK(!state.calibrating);LS_CHECK(state.calibrated);LS_NEAR(state.sample.heading,180,.01);
+}
+
+LS_CASE(lr2021_wide_sweep_pairs_only_fast_unfinished_segments)
+{
+    reset();
+    extra_caps = LS_LORA_CAP_RX_WIDE | LS_LORA_CAP_BAND_1G5_2G5 | LS_LORA_CAP_FLRC;
+    LS_CHECK(ls_field_mode(LS_LAB_SPECTRUM));
+    LS_CHECK(ls_field_spectrum_span(2405000000u, 2474000000u));
+    ls_field_step();
+    LS_CHECK(ls_field_direct(true));
+    scan_complete = false;
+    scan_finish_at = 4;
+    ls_shim_time_advance(100000); ls_field_step(); ls_field_snapshot(&state);
+    LS_EQ_UINT(scan_calls, 2); LS_EQ_UINT(state.spectrum_sweeps, 0);
+    ls_shim_time_advance(100000); ls_field_step(); ls_field_snapshot(&state);
+    LS_EQ_UINT(scan_calls, 4); LS_EQ_UINT(state.spectrum_sweeps, 1);
+    scan_complete = true;
+    ls_shim_time_advance(100000); ls_field_step();
+    LS_EQ_UINT(scan_calls, 5);
+    scan_complete = false; scan_cost_us = 20000;
+    ls_shim_time_advance(100000); ls_field_step();
+    LS_EQ_UINT(scan_calls, 6);
+    scan_cost_us = 0; scan_bins = 0;
+    ls_shim_time_advance(100000); ls_field_step(); ls_field_snapshot(&state);
+    LS_EQ_UINT(scan_calls, 7); LS_EQ_UINT(state.spectrum_errors, 1);
+    scan_bins = 64;
+    LS_CHECK(ls_field_spectrum_span(2458000000u, 2474000000u));
+    ls_shim_time_advance(100000); ls_field_step();
+    LS_EQ_UINT(scan_calls, 8);
+    ls_field_direct(false); ls_field_step(); LS_CHECK(!held);
 }
 
 LS_CASE(spectrum_publishes_only_complete_sweeps_and_exposes_failures)

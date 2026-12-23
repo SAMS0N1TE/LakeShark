@@ -69,6 +69,7 @@ typedef enum {
     LS_ICON_LOCKER,     /* LOCKER: two doors and a padlock                 */
     LS_ICON_CHAT,       /* CHAT: two speech bubbles, one typing            */
     LS_ICON_RTLTCP,
+    LS_ICON_ROUTINES,   /* ROUTINES: a trigger, a choice, two things it does */
     LS_ICON_LORASNIFF,  /* LORA SNIFF: up-chirps over the packet they carry */
     LS_ICON_ZIGBEE,     /* ZIGBEE: the ring and its Z                      */
     /* HOME's groups: each its own picture, none an app's. */

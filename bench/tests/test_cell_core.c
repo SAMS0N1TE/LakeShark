@@ -145,3 +145,10 @@ LS_CASE(a_tune_is_overloaded_past_one_rail_byte_in_a_thousand)
     LS_CHECK(!cell_overloaded(5,0));          /* nothing measured is not overload */
     LS_CHECK(cell_overloaded(UINT32_MAX,UINT32_MAX));
 }
+
+LS_CASE(duplex_follows_the_band_plan)
+{
+    LS_EQ_INT(cell_duplex(739000000),1);LS_EQ_INT(cell_duplex(1960000000),1);LS_EQ_INT(cell_duplex(2145000000),1);
+    LS_EQ_INT(cell_duplex(2593000000),2);LS_EQ_INT(cell_duplex(2506000000),2);LS_EQ_INT(cell_duplex(1890000000),2);
+    LS_EQ_INT(cell_duplex(2355000000),3);LS_EQ_INT(cell_duplex(2655000000),3);
+}

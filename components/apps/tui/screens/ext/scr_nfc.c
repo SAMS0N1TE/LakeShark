@@ -61,7 +61,7 @@ static void draw(tui_surface *sf,tui_rect a){
  char line[112],uid[32]={0};for(unsigned n=0;n<card.uid_len;n++)snprintf(uid+n*2,sizeof(uid)-n*2,"%02X",card.uid[n]);
  LS_SNPRINTF(t_scr_nfc_uid_s_atqa_04x, line,sizeof(line),"UID %s  ATQA %04X  SAK %02X",card.identified?uid:"--",card.atqa,card.sak);tui_put_str(sf,box,box.x+2,box.y+1,card.identified?line:"UID --  ATQA --  SAK --",LS_ATTR_DIM);
  snprintf(line,sizeof(line),portrait?"%u/%u read | auth %lu/%lu | E%lu N%lu":"%u/%u blocks read | %lu auth OK / %lu attempts | %lu errors / %lu NAKs",card.read_blocks,card.blocks,(unsigned long)card.auth_ok,(unsigned long)card.attempts,(unsigned long)card.errors,(unsigned long)card.naks);tui_put_str(sf,box,box.x+2,box.y+2,line,LS_ATTR_DIM);
- if(!card.identified){tui_put_str(sf,box,box.x+2,box.y+4,LS_TEXT(t_scr_nfc_scan_verifies_the_uid, "SCAN verifies the UID and memory layout."),LS_ATTR_DIM);tui_put_str(sf,box,box.x+2,box.y+6,LS_TEXT(t_scr_nfc_read_uses_key_a, "READ uses Key A/B. Default: FFFFFFFFFFFF."),LS_ATTR_DIM);tui_put_str(sf,box,box.x+2,box.y+8,LS_TEXT(t_scr_nfc_set_your_keys_with, "Set your keys with KEY A/B. Colours are live."),LS_ATTR_DIM);}
+ if(!card.identified){tui_put_str(sf,box,box.x+2,box.y+4,LS_TEXT(t_scr_nfc_scan_verifies_the_uid, "SCAN verifies the UID and memory layout."),LS_ATTR_DIM);tui_put_str(sf,box,box.x+2,box.y+6,LS_TEXT(t_scr_nfc_read_uses_key_a, "READ uses Key A/B. Default: FFFFFFFFFFFF."),LS_ATTR_DIM);tui_put_str(sf,box,box.x+2,box.y+8,ls_fit(box.w-4,LS_TEXT(t_scr_nfc_set_your_keys_with, "Set your keys with KEY A/B. Colours are live."),"Set your keys with KEY A and KEY B."),LS_ATTR_DIM);}
  else if(!card.blocks)tui_put_str(sf,box,box.x+2,box.y+4,LS_TEXT(t_scr_nfc_identity_verified_memory_protocol, "Identity verified. Memory protocol unsupported; no blocks invented."),LS_ATTR_DIM);
  else {
   unsigned sector=ls_classic_sector(selected_block),first=ls_classic_first(sector),count=ls_classic_count(sector);
@@ -108,14 +108,14 @@ static void draw(tui_surface *sf,tui_rect a){
    }
   }
  }
- tui_put_str(sf,box,box.x+2,box.y+box.h-2,portrait?"Grey ? / Green read / Yellow auth / Red error":"Grey unread / cyan active / green read / yellow auth failed / red error / purple NAK",LS_ATTR_DIM);
+ tui_put_str(sf,box,box.x+2,box.y+box.h-2,portrait?ls_fit(box.w-4,"Grey ? / Green read / Yellow auth / Red error","Green read  Yellow auth  Red error"):"Grey unread / cyan active / green read / yellow auth failed / red error / purple NAK",LS_ATTR_DIM);
  if(card.blocks && !detail){
   int width=box.w-4;if(width>40)width=40;
   for(int x=0;x<width;x++)tui_put_char(sf,box,box.x+2+x,box.y+4,x*card.blocks<card.read_blocks*width?'=':'.',ls_ink_hue(TUI_ATTR(TUI_GREEN,TUI_BLACK)));
  }
  snprintf(line,sizeof(line),"%c %s",ls_motion_pip(card.busy),feedback[0]?feedback:card.status);
  ls_safe_line(sf,a,a.y+a.h-2,line,LS_ATTR_DIM);
- ls_safe_line(sf,a,a.y+a.h-1,back.w?"[BACK] Arrows: blocks | Enter: hex | Tab: controls":portrait?"Purple NAK | tap block / VIEW for bytes":"Arrows: blocks | Enter: hex | Tab: controls | Esc: receive history",LS_ATTR_DIM);
+ ls_safe_line(sf,a,a.y+a.h-1,!ls_tui_keys_shown()?"Purple NAK | tap block / VIEW for bytes":back.w?"[BACK] Arrows: blocks | Enter: hex | Tab: controls":portrait?"Purple NAK | tap block / VIEW for bytes":"Arrows: blocks | Enter: hex | Tab: controls | Esc: receive history",LS_ATTR_DIM);
 
 }
 static bool key(ls_tk_t k,char c){

@@ -102,6 +102,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/screens/ext/scr_report.c
     ${FW}/components/apps/tui/screens/ext/scr_locker.c
     ${FW}/components/apps/tui/screens/ext/scr_chat.c
+    ${FW}/components/apps/tui/ls_chat_tile.c
     ${FW}/bench/shims/ls_hub_host.c
     ${FW}/components/apps/tui/ls_lock.c
     ${FW}/components/lakeshark/core/ls_tz.c
@@ -137,6 +138,7 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/ls_scan_view.c
     ${FW}/bench/tools/lssim_scan.c
     ${FW}/bench/tools/lssim_watch.c
+    ${FW}/bench/shims/ls_mixrf_sim.c
     ${FW}/components/lakeshark/apps/rec/rec_scope.c
     ${APP}/subghz/subghz_file.c
     ${APP}/rec/rec_ook24.c
@@ -181,6 +183,20 @@ set(LS_TUI_APP_SRCS
     ${FW}/components/apps/tui/ls_term_scroll.c
     ${FW}/bench/shims/ls_term_fake.c
     ${FW}/bench/shims/tui_hw_stubs.c)
+
+# The pages, which need the character grid; LS_EXP_SRCS does not.
+set(LS_EXP_PAGE_SRCS
+    ${FW}/components/apps/tui/experiments/page_radar.c
+    ${FW}/components/apps/tui/experiments/page_air.c
+    ${FW}/components/apps/tui/experiments/page_net.c
+    ${FW}/components/apps/tui/experiments/page_collars.c
+    ${FW}/components/apps/tui/experiments/page_p25site.c
+    ${FW}/components/apps/tui/experiments/page_survey.c
+    ${FW}/components/apps/tui/experiments/page_lr433.c
+    ${FW}/components/apps/tui/experiments/page_pagers.c
+    ${FW}/components/apps/tui/experiments/exp_ui.c
+    ${FW}/components/apps/tui/experiments/sonde_math.c
+    ${FW}/components/apps/tui/experiments/page_sonde.c)
 
 set(LS_EXP_SRCS
     ${FW}/bench/shims/rs41_stream_fake.c
@@ -364,7 +380,25 @@ set(LS_LSX_SRCS ${FW}/components/apps/tui/ls_lsx.c ${FW}/components/apps/tui/ls_
 ls_add_test(test_lsx ${LS_LSX_SRCS})
 target_include_directories(test_lsx PRIVATE ${FW}/components/apps/tui)
 
+# ROUTINES: the .lsr rule language and its engine, on an injected clock.
+set(LS_RT ${FW}/components/apps/tui/routines)
+ls_add_test(test_rt_lang ${LS_RT}/rt_lang.c)
+target_include_directories(test_rt_lang PRIVATE ${LS_RT})
+ls_add_test(test_rt_engine ${LS_RT}/rt_lang.c ${LS_RT}/rt_engine.c ${LS_RT}/rt_day.c)
+target_include_directories(test_rt_engine PRIVATE ${LS_RT})
+# Each ready made rule through a day that sets it off and one that must not.
+ls_add_test(test_rt_examples ${LS_RT}/rt_lang.c ${LS_RT}/rt_engine.c ${LS_RT}/rt_day.c ${LS_RT}/rt_examples.c)
+target_include_directories(test_rt_examples PRIVATE ${LS_RT} ${FW}/components/apps/tui ${FW}/components/lakeshark ${FW}/components/lakeshark/apps ${FW}/components/lakeshark/core)
+# The service with a board the test plays: adapters, files, steps, dry run.
+set(LS_RT_SRCS ${LS_RT}/rt_lang.c ${LS_RT}/rt_engine.c ${LS_RT}/rt_day.c ${LS_RT}/rt_feed.c ${LS_RT}/rt_svc.c ${LS_RT}/rt_examples.c)
+ls_add_test(test_rt_svc ${LS_RT_SRCS} ${FW}/components/apps/tui/ls_sweep.c ${FW}/components/apps/tui/ls_rid.c
+    ${FW}/components/apps/tui/ls_sigs.c ${FW}/components/apps/tui/ls_tail.c ${FW}/components/lakeshark/apps/fm/same.c)
+target_include_directories(test_rt_svc PRIVATE ${LS_RT} ${FW}/components/lakeshark/apps ${FW}/components/apps/tui ${FW}/components/lakeshark ${FW}/components/lakeshark/core)
+target_compile_definitions(test_rt_svc PRIVATE RT_DIR_CARD="rt_tmp/card/routines" RT_DIR_BOARD="rt_tmp/board/rt"
+    RT_FLAG="rt_tmp/board/apps/routines.on" RT_EXAMPLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data/routines")
+
 ls_add_test(test_radios_status ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
+    ${FW}/components/apps/tui/ls_radios_stop.c
     shims/lap_service_none.c shims/ls_compact_none.c)
 target_include_directories(test_radios_status PRIVATE ${LS_TUI_APP_INCLUDES}
     ${FW}/components/lakeshark)
@@ -478,10 +512,16 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
     ${FW}/components/apps/tui/screens/ext/labs_hunt.c
     ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
+    ${FW}/components/apps/tui/ls_zb_watch.c
+    ${FW}/components/apps/tui/ls_lora_watch.c
+    ${FW}/components/apps/tui/ls_fieldkit.c
+    ${FW}/bench/tools/lssim_zb.c
     ${FW}/components/apps/tui/ls_scan_look.c
     ${FW}/components/apps/tui/screens/ext/scr_subghz.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
+    ${FW}/components/lakeshark/nfc/ndef.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
+    ${LS_EXP_PAGE_SRCS}
     ${LS_EXP_SRCS}
     ${FW}/components/apps/tui/ls_extnodes.c
     ${FW}/components/lakeshark/core/ls_nodes.c
@@ -514,6 +554,7 @@ ls_add_test(test_tui_screens
     ${FW}/components/apps/tui/ls_notes.c
     ${FW}/components/apps/tui/ls_note_blocks.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
+    ${FW}/bench/shims/ls_slide_off.c
     ${FW}/components/apps/tui/ls_saver.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
@@ -577,9 +618,47 @@ ls_add_test(test_experiments
     ${FW}/bench/shims/ls_location_none_fake.c)
 target_include_directories(test_experiments PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/core)
 
+# The pages' layout and lists, and every experiment over the simulator's air.
+ls_add_test(test_exp_kit ${FW}/components/apps/tui/experiments/exp_ui.c
+    ${FW}/components/apps/tui/experiments/sonde_math.c
+    ${FW}/components/apps/tui/experiments/rs41_store.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c)
+target_include_directories(test_exp_kit PRIVATE ${LS_TUI_APP_INCLUDES})
+
+ls_add_test(test_exp_air
+    ${LS_EXP_SRCS}
+    tools/lssim_exp_air.c
+    shims/ls_exp_fake.c
+    fixtures/pocsag_gen.c
+    ${FW}/components/apps/tui/ls_geo.c
+    ${FW}/bench/shims/ls_scan_fake.c
+    ${FW}/components/apps/tui/ls_extnodes.c
+    ${FW}/components/lakeshark/core/ls_nodes.c)
+target_include_directories(test_exp_air PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/core
+    ${APP}/adsb ${FW}/components/apps/tui)
+target_compile_definitions(test_exp_air PRIVATE LSSIM_AIR=1 PROFILE_PATH="p25_add_test.txt")
+
+# lap_heard's records over the same air (App API 2.18; skipped where the call is not there).
+if(EXISTS ${FW}/components/apps/tui/experiments/exp_heard.c)
+    ls_add_test(test_exp_heard
+        ${LS_EXP_SRCS}
+        ${FW}/components/apps/tui/experiments/exp_heard.c
+        tools/lssim_exp_air.c
+        shims/ls_exp_fake.c
+        fixtures/pocsag_gen.c
+        ${FW}/components/apps/tui/ls_geo.c
+        ${FW}/bench/shims/ls_scan_fake.c
+        ${FW}/components/apps/tui/ls_extnodes.c
+        ${FW}/components/lakeshark/core/ls_nodes.c)
+    target_include_directories(test_exp_heard PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/lakeshark/core
+        ${APP}/adsb ${FW}/components/apps/tui)
+    target_compile_definitions(test_exp_heard PRIVATE LSSIM_AIR=1 PROFILE_PATH="p25_heard_test.txt")
+endif()
+
 ls_add_test(test_exp_dfm17
     ${FW}/components/apps/tui/experiments/dfm_decode.c
     ${FW}/components/apps/tui/experiments/exp_dfm17.c
+    ${FW}/components/apps/tui/experiments/rs41_store.c
     ${FW}/components/apps/tui/ls_experiments.c
     ${FW}/components/apps/tui/ls_geo.c)
 target_include_directories(test_exp_dfm17 PRIVATE ${LS_TUI_APP_INCLUDES}
@@ -863,6 +942,9 @@ ls_add_test(test_tui_picker
 target_include_directories(test_tui_picker PRIVATE ${LS_TUI_APP_INCLUDES})
 
 ls_add_test(test_mixrf_control)
+ls_add_test(test_mixrf_live ${FW}/components/lakeshark/nfc/ndef.c
+    ${FW}/components/lakeshark/apps/subghz/subghz_file.c)
+target_include_directories(test_mixrf_live PRIVATE ${FW}/components/lakeshark/nfc)
 ls_add_test(test_mixrf_field)
 ls_add_test(test_nfc_suite ${FW}/components/lakeshark/nfc/nfc_classic.c ${FW}/components/lakeshark/nfc/ndef.c ${FW}/components/lakeshark/nfc/t2t.c)
 target_include_directories(test_nfc_suite PRIVATE
@@ -937,6 +1019,7 @@ ls_add_test(test_tui_wireless
     ${FW}/components/apps/tui/ls_deskui.c ${FW}/bench/shims/tui_desk_input_stubs.c   # its desk menu bar (ls_desk_appbar.h)
     ${FW}/components/apps/tui/screens/ext/scr_wireless.c
     ${FW}/bench/shims/ls_rterm_fake.c
+    ${FW}/app-sdk/lib/qrcodegen.c
     ${FW}/components/apps/tui/ls_wireless_history.c
     ${FW}/components/apps/tui/ls_keyboard.c
     ${FW}/components/apps/tui/ls_glyph.c
@@ -970,9 +1053,22 @@ target_include_directories(test_ls_official_core BEFORE PRIVATE tests/fault_shim
 set_source_files_properties(${FW}/components/apps/tui/screens/ext/scr_files.c
     PROPERTIES COMPILE_DEFINITIONS ROOT="locker_card"
                INCLUDE_DIRECTORIES "${FW}/bench/tests/subghz_runtime")
+# GPS (module `gps`): the screen and the plain maths under it.
+set(LS_GPS_APP_SRCS
+    ${FW}/components/apps/tui/ls_coords.c
+    ${FW}/components/apps/tui/ls_suntimes.c
+    ${FW}/components/apps/tui/ls_trip.c
+    ${FW}/components/apps/tui/ls_fieldkit.c
+    ${FW}/components/apps/tui/ls_fox_walk.c)
+
 add_executable(lssim
+    ${FW}/components/apps/tui/ls_slide.c
+    ${FW}/components/apps/tui/ls_slide_ui.c
+    ${FW}/components/apps/tui/ls_slide_big.c
+    ${FW}/components/apps/tui/ls_sheet.c
     ${FW}/components/apps/tui/media_playlist.c
     ${FW}/components/apps/tui/screens/ext/scr_files.c
+    ${FW}/components/apps/tui/screens/ext/files_look.c
     ${FW}/components/apps/tui/screens/ext/scr_bootlog.c
     ${FW}/components/lakeshark/core/ls_bootlog.c
     shims/ls_bootlog_fake.c
@@ -1002,10 +1098,14 @@ add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_labs.c
     ${FW}/components/apps/tui/screens/ext/labs_hunt.c
     ${FW}/components/apps/tui/screens/ext/labs_zigbee.c
+    ${FW}/components/apps/tui/ls_zb_watch.c
+    ${FW}/components/apps/tui/ls_lora_watch.c
+    ${FW}/bench/tools/lssim_zb.c
     ${FW}/components/apps/tui/ls_scan_look.c
     ${FW}/components/apps/tui/screens/ext/scr_subghz.c
     ${FW}/components/apps/tui/screens/ext/scr_mixrf.c
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
+    ${LS_EXP_PAGE_SRCS}
     ${LS_EXP_SRCS}
     ${FW}/bench/shims/ls_exp_fake.c
     ${FW}/components/apps/tui/screens/ext/scr_nfc.c
@@ -1074,12 +1174,14 @@ add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_update.c
     ${FW}/components/apps/tui/ls_voice_opts.c
     ${FW}/components/apps/tui/screens/ext/scr_gps.c
+    ${LS_GPS_APP_SRCS}
     ${FW}/components/apps/tui/ls_map_motion.c
     ${FW}/components/apps/tui/ls_follow.c
     ${FW}/components/apps/tui/screens/ext/scr_map.c
     ${FW}/components/apps/tui/screens/ext/scr_rfsurvey.c
     ${FW}/components/apps/tui/screens/ext/scr_fox.c
     ${FW}/components/apps/tui/ls_rfs.c
+    ${FW}/components/apps/tui/ls_rfs_look.c
     ${FW}/components/apps/tui/ls_rfs_run.c
     ${FW}/components/apps/tui/ls_rfsim.c
     ${FW}/components/apps/tui/ls_fox.c
@@ -1094,6 +1196,7 @@ add_executable(lssim
     ${FW}/components/apps/tui/wardrive/wd_page_hunt.c
     ${FW}/components/apps/tui/wardrive/wd_page_radio.c
     ${FW}/components/apps/tui/wardrive/wd_page_atlas.c
+    ${FW}/components/apps/tui/wardrive/wd_route.c
     ${FW}/components/apps/tui/wardrive/wd_view3d.c
     ${FW}/components/apps/tui/wardrive/wd_replay.c
     tools/lssim_wardrive.c
@@ -1106,7 +1209,8 @@ add_executable(lssim
     ${FW}/components/apps/tui/party/party_wd.c
     ${FW}/components/apps/tui/party/party_link_loop.c
     tools/lssim_party.c tools/lssim_party_audio.c
-    ${FW}/components/apps/tui/screens/ext/scr_rtltcp.c tools/lssim_rtltcp.c
+    ${FW}/components/apps/tui/screens/ext/scr_rtltcp.c ${FW}/components/apps/tui/rtltcp/rtltcp_watch.c tools/lssim_rtltcp.c
+    ${FW}/components/apps/tui/screens/ext/scr_routines.c ${LS_RT_SRCS} tools/lssim_routines.c
     ${FW}/components/apps/tui/screens/ext/scr_tv.c tools/lssim_tv.c
     ${FW}/components/apps/tui/ls_map.c ${FW}/components/apps/tui/ls_maptiles.c
     ${FW}/components/apps/tui/ls_map_ink.c
@@ -1116,9 +1220,11 @@ add_executable(lssim
     ${FW}/components/apps/tui/screens/ext/scr_falls.c
     ${FW}/components/apps/tui/ls_wf_source.c
     ${FW}/components/apps/tui/screens/ext/scr_mesh.c
+    ${FW}/components/apps/tui/ls_mesh_tell.c
     ${FW}/components/apps/tui/ls_inbox_mesh.c
     ${FW}/components/apps/tui/screens/ext/scr_radios.c
-    tools/lssim_mesh.c
+    ${FW}/components/apps/tui/ls_radios_stop.c
+    tools/lssim_mesh.c tools/lssim_exp_air.c fixtures/pocsag_gen.c
     ${FW}/components/apps/tui/bridge/ls_bridge.c
     ${FW}/components/apps/tui/bridge/ls_bridge_region.c
     ${FW}/components/apps/tui/bridge/ls_bridge_glue.c
@@ -1141,7 +1247,14 @@ add_executable(lssim
     ${FW}/components/lakeshark/radio/radio_endpoint.c
     ${FW}/components/lakeshark/radio/radio_health.c
     tools/lssim_state.c)
-target_compile_definitions(lssim PRIVATE CONFIG_AUDIO_PLAYER_ENABLE_MP3=1 CONFIG_AUDIO_PLAYER_ENABLE_WAV=1)
+target_compile_definitions(lssim PRIVATE RT_DIR_CARD="rt_sim/routines" RT_DIR_BOARD="rt_sim/board" RT_FLAG="rt_sim/routines.on")
+target_compile_definitions(lssim PRIVATE CONFIG_AUDIO_PLAYER_ENABLE_MP3=1 CONFIG_AUDIO_PLAYER_ENABLE_WAV=1 LSSIM_AIR=1
+    LS_EXP_DIR="exports" PROFILE_PATH="exports/p25_profile.txt")
+# The T-Display's drop-down and page swipes in the preview, not the square board's.
+option(LSSIM_SWIPE "lssim with the tall panel's slides" OFF)
+if(LSSIM_SWIPE)
+    target_compile_definitions(lssim PRIVATE LS_SWIPE_TRIAL=1)
+endif()
 target_include_directories(lssim PRIVATE
     ${APP}/digi
     ${FW}/components/meshcore
@@ -1153,6 +1266,7 @@ target_include_directories(lssim PRIVATE
     ${FW}/components/apps/tui
     ${FW}/components/apps/tui/tuilib
     ${FW}/components/apps/tui/rtltcp
+    ${LS_RT}
     ${FW}/components/lakeshark
     ${FW}/components/lakeshark/board
     ${FW}/components/lakeshark/core
@@ -1187,10 +1301,11 @@ target_sources(lssim PRIVATE ${FW}/components/lakeshark/core/ls_time.c
     ${FW}/components/lakeshark/dsp/spectrum.c)
 target_compile_definitions(lssim PRIVATE LS_TIME_HOST=1 LS_DIGI_ROOT="sdcard/lakeshark" LS_DRONES_ROOT="sdcard/lakeshark" LS_ADSB_LOG_DIR="sdcard/adsb")
 target_link_libraries(lssim m music_decode_host)
+target_link_options(lssim PRIVATE -Wl,--wrap=tui_put_str)     # LSSIM_CLIPPED
 target_sources(lssim PRIVATE tools/lssim_music_layers.c)
 # The desktop shell (components/apps/tui/desk): 'lssim desk'.
 set(LS_DESK_SRCS
-    ${FW}/app-sdk/apps/meshtastic/qrcodegen.c
+    ${FW}/app-sdk/lib/qrcodegen.c
     ${FW}/components/apps/tui/desk/ls_desk.c
     ${FW}/components/apps/tui/desk/ls_desk_widgets.c
     ${FW}/components/apps/tui/desk/ls_desk_menu.c
@@ -1245,6 +1360,9 @@ if(Python3_Interpreter_FOUND)
              "${CMAKE_CURRENT_SOURCE_DIR}/tools/term_check.py" "$<TARGET_FILE:lssim>" home --keys "1,f,enter" --expect "LAKESHARK  FREQS")
     add_test(NAME test_lssim_term_tap COMMAND "${Python3_EXECUTABLE}" -I
              "${CMAKE_CURRENT_SOURCE_DIR}/tools/term_check.py" "$<TARGET_FILE:lssim>" home --tap 70:1 --expect "LAKESHARK  SET")
+    # CoreP4X's square faces: the keys they draw answer a tap, and the bottom sheet's first key does.
+    add_test(NAME test_lssim_square COMMAND "${Python3_EXECUTABLE}" -I
+             "${CMAKE_CURRENT_SOURCE_DIR}/tools/square_check.py" "$<TARGET_FILE:lssim>")
 endif()
 
 # The desktop feed copies and encodes only the rows ls_tui says changed
@@ -1335,6 +1453,9 @@ target_include_directories(test_tui_transform PRIVATE
     ${FW}/components/apps/tui/tuilib
     ${FW}/components/lakeshark/board
     ${FW}/bench/shims)
+
+# With LAKE TV's own picture path, which only a LAKE TV firmware compiles in.
+target_compile_definitions(test_tui_transform PRIVATE LS_TUI_TV_VIDEO=1)
 
 ls_add_test(test_tui_touch ${FW}/components/apps/tui/ls_tui_touch.c)
 target_include_directories(test_tui_touch PRIVATE
@@ -1511,6 +1632,17 @@ target_include_directories(test_lora_port_driver PRIVATE
     ${FW}/bench/shims)
 target_compile_definitions(test_lora_port_driver PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
 
+ls_add_test(test_lora_keyboard
+    ${FW}/components/lakeshark/board/ls_lora.c
+    ${FW}/components/lakeshark/board/ls_lora_port.c
+    ${FW}/components/lakeshark/board/ls_lora_sx126x.c
+    ${FW}/components/lakeshark/board/ls_lora_lr20xx.c
+    ${FW}/components/lakeshark/board/ls_spi.c)
+target_include_directories(test_lora_keyboard PRIVATE
+    ${FW}/components/lakeshark/board
+    ${FW}/bench/shims)
+target_compile_definitions(test_lora_keyboard PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+
 ls_add_test(test_lora_scan
     ${FW}/components/lakeshark/board/ls_lora.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
@@ -1613,6 +1745,10 @@ target_include_directories(test_party_voice PRIVATE shims ${FW}/components/apps/
 target_link_libraries(test_party_voice PRIVATE m)
 add_test(NAME test_party_voice COMMAND test_party_voice)
 
+ls_add_test(test_coords ${FW}/components/apps/tui/ls_coords.c ${FW}/components/apps/tui/ls_suntimes.c
+    ${FW}/components/apps/tui/ls_sun.c ${FW}/components/apps/tui/ls_trip.c)
+target_include_directories(test_coords PRIVATE ${FW}/components/apps/tui)
+
 ls_add_test(test_gps_nmea ${FW}/components/lakeshark/board/ls_gps.c
     ${FW}/components/lakeshark/core/ls_uart_claim.c)
 target_include_directories(test_gps_nmea PRIVATE
@@ -1703,6 +1839,7 @@ ls_add_test(test_tui_render_dump
     ${FW}/components/apps/tui/screens/main/scr_home.c
     ${FW}/components/apps/tui/ls_home_layout.c
     ${FW}/components/apps/tui/screens/ext/scr_settings.c
+    ${FW}/bench/shims/ls_slide_off.c
     ${FW}/components/apps/tui/ls_saver.c
     tools/ls_power_host.c
     ${FW}/components/lakeshark/board/ls_lora_port.c
@@ -1720,6 +1857,7 @@ target_sources(test_tui_render_cost PRIVATE tools/lssim_field.c)
 target_sources(test_tui_render_cost PRIVATE shims/ls_lora_chip_weak.c)
 target_include_directories(test_tui_render_dump PRIVATE
     ${LS_TUI_APP_INCLUDES}
+    ${FW}/components/libcarto/upstream/include
     ${FW}/components/apps/tui
     ${FW}/components/apps/tui/tuilib
     ${FW}/components/lakeshark
@@ -1729,8 +1867,21 @@ target_include_directories(test_tui_render_dump PRIVATE
     ${FW}/bench/shims)
 target_sources(test_tui_render_dump PRIVATE
     ${FW}/components/apps/tui/screens/ext/scr_experiments.c
+    ${LS_EXP_PAGE_SRCS}
     ${FW}/components/apps/tui/ls_experiments.c
     ${FW}/components/apps/tui/ls_notes.c
+    ${FW}/components/lakeshark/core/ls_trend.c
+    ${FW}/components/lakeshark/core/ls_vitals.c
+    ${FW}/components/apps/tui/experiments/exp_loramon.c
+    ${FW}/components/apps/tui/experiments/exp_zwave.c
+    ${FW}/components/apps/tui/experiments/exp_wisun.c
+    ${FW}/components/apps/tui/experiments/lorafam_decode.c
+    ${FW}/components/apps/tui/experiments/exp_aviation.c
+    ${FW}/components/apps/tui/experiments/aviation_decode.c
+    ${FW}/components/apps/tui/experiments/exp_uat.c
+    ${FW}/bench/shims/lorafam_fake.c
+    ${APP}/adsb/uat_weather.c
+    ${APP}/adsb/uat_decode.c
     ${FW}/components/apps/tui/experiments/exp_lr433.c
     ${FW}/components/apps/tui/experiments/exp_radar.c
     ${FW}/components/apps/tui/experiments/radar_dsp.c
@@ -1776,7 +1927,8 @@ ls_add_test(test_flex ${APP}/fm/flex.c fixtures/flex_gen.c)
 ls_add_test(test_rec_storage_label ${APP}/rec/rec_storage_label.c)
 ls_add_test(test_rec_unique_name ${APP}/rec/rec_unique_name.c)
 ls_add_test(test_files_safety ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c
-    ${FW}/components/apps/tui/ls_tui_ui.c ${FW}/components/apps/tui/ls_icons.c shims/ls_app_none.c shims/ls_hub_host.c)
+    ${FW}/components/apps/tui/ls_tui_ui.c ${FW}/components/apps/tui/ls_icons.c shims/ls_app_none.c shims/ls_hub_host.c
+    ${FW}/components/apps/tui/screens/ext/files_look.c)
 target_include_directories(test_files_safety BEFORE PRIVATE
     ${FW}/bench/tests/files_shims ${LS_TUI_APP_INCLUDES})
 target_compile_options(test_files_safety PRIVATE -ffunction-sections -fdata-sections)
@@ -1789,10 +1941,20 @@ ls_add_test(test_df_fit ${FW}/components/apps/tui/ls_df_fit.c ${FW}/components/a
 target_include_directories(test_df_fit PRIVATE ${LS_TUI_APP_INCLUDES})
 # RF SURVEY and FOX HUNT cores.
 ls_add_test(test_rfsurvey ${FW}/components/apps/tui/ls_rfs.c)
+ls_add_test(test_lora_watch
+    ${FW}/components/apps/tui/ls_lora_watch.c)
+target_include_directories(test_lora_watch PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_zb_watch
+    ${FW}/components/apps/tui/ls_zb_watch.c)
+target_include_directories(test_zb_watch PRIVATE ${FW}/components/apps/tui ${FW}/components/lakeshark/board)
+ls_add_test(test_rfs_look ${FW}/components/apps/tui/ls_rfs_look.c ${FW}/components/apps/tui/ls_rfs.c)
+target_include_directories(test_rfs_look PRIVATE ${LS_TUI_APP_INCLUDES})
 target_include_directories(test_rfsurvey PRIVATE ${LS_TUI_APP_INCLUDES})
 target_compile_definitions(test_rfsurvey PRIVATE LS_RFS_PLANS_FILE="${FW}/data/rfsurvey/plans.json")
 ls_add_test(test_fox ${FW}/components/apps/tui/ls_fox.c ${FW}/components/apps/tui/ls_df_fit.c ${FW}/components/apps/tui/ls_df.c)
 target_include_directories(test_fox PRIVATE ${LS_TUI_APP_INCLUDES})
+ls_add_test(test_fox_walk ${FW}/components/apps/tui/ls_fox_walk.c ${FW}/components/apps/tui/ls_fox.c ${FW}/components/apps/tui/ls_df.c ${FW}/components/apps/tui/ls_geo.c)
+target_include_directories(test_fox_walk PRIVATE ${LS_TUI_APP_INCLUDES})
 ls_add_test(test_df_band ${FW}/components/apps/tui/ls_df_band.c)
 target_include_directories(test_df_band PRIVATE ${LS_TUI_APP_INCLUDES})
 ls_add_test(test_df_cal ${FW}/components/apps/tui/ls_df_cal.c)
@@ -1806,6 +1968,40 @@ target_include_directories(test_gauge_soc PRIVATE ${FW}/components/lakeshark/boa
 ls_add_test(test_tz ${FW}/components/lakeshark/core/ls_tz.c)
 ls_add_test(test_tdp4_power ${FW}/components/lakeshark/board/ls_board_hw.c)
 target_compile_definitions(test_tdp4_power PRIVATE CONFIG_LS_BOARD_T_DISPLAY_P4=1)
+# M5Stack Tab5: board bring-up against a model of its two PI4IOE expanders,
+# and its ST7123 touch. The board itself has never been on this bench.
+set(LS_TAB5_DEFS CONFIG_LS_BOARD_M5_TAB5=1 CONFIG_LS_PANEL_RUNTIME=1
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=12 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=13
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=11 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=10
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=9 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=8)
+ls_add_test(test_m5_tab5_board ${FW}/components/lakeshark/board/ls_board_hw.c
+    ${FW}/components/lakeshark/board/ls_pio.c ${FW}/components/lakeshark/board/ls_pins.c)
+target_compile_definitions(test_m5_tab5_board PRIVATE ${LS_TAB5_DEFS})
+ls_add_test(test_m5_tab5_touch ${FW}/components/lakeshark/board/ls_touch.c)
+target_include_directories(test_m5_tab5_touch PRIVATE shims ${FW}/components/lakeshark/board)
+target_compile_definitions(test_m5_tab5_touch PRIVATE ${LS_TAB5_DEFS})
+ls_add_test(test_w16_tv_stream)
+# Slide controls: the gesture, the settle and the picture.
+ls_add_test(test_slide ${FW}/components/apps/tui/ls_slide.c ${FW}/components/apps/tui/ls_sheet.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+target_include_directories(test_slide PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_splash ${FW}/components/apps/tui/ls_splash.c ${FW}/components/apps/tui/ls_splash_world.c
+    ${FW}/components/apps/tui/ls_map_ink.c ${FW}/components/apps/tui/tuilib/tui_core.c ${FW}/components/apps/tui/ls_i18n.c)
+target_include_directories(test_splash PRIVATE shims ${FW}/components/apps/tui)
+ls_add_test(test_panel_turn)
+target_include_directories(test_panel_turn PRIVATE ${FW}/components/lakeshark/board)
+# M5Stack CoreP4X: power-up against a model of its expander and power manager.
+ls_add_test(test_m5_corep4x_touch ${FW}/components/lakeshark/board/ls_touch.c)
+target_include_directories(test_m5_corep4x_touch PRIVATE shims ${FW}/components/lakeshark/board)
+target_compile_definitions(test_m5_corep4x_touch PRIVATE CONFIG_LS_BOARD_M5_COREP4X=1 CONFIG_LS_PANEL_RUNTIME=1)
+ls_add_test(test_m5_corep4x_board ${FW}/components/lakeshark/board/ls_board_hw.c
+    ${FW}/components/lakeshark/board/ls_pio.c ${FW}/components/lakeshark/board/ls_pio_m5ioe1.c
+    ${FW}/components/lakeshark/board/ls_pins.c)
+target_compile_definitions(test_m5_corep4x_board PRIVATE
+    CONFIG_LS_BOARD_M5_COREP4X=1 CONFIG_LS_PANEL_RUNTIME=1
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=43 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=44
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=45 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=46
+    CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=47 CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=48)
 ls_add_test(test_cache_wb_policy)
 target_include_directories(test_cache_wb_policy PRIVATE ${FW}/main)
 ls_add_test(test_hosted_board ${FW}/main/ls_hosted_board.c)
@@ -2235,14 +2431,14 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_falls_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_fm_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_fm_qol_ui.py" "$<TARGET_FILE:lssim>")
-    add_test(NAME test_gps_qol_ui COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gps_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_home_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_home_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_meshtastic_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_meshtastic_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_labs_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_labs_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_zigbee_qol_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_zigbee_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_link_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_link_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_map_qol_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2255,6 +2451,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mixrf_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_music_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_music_qol_ui.py" "$<TARGET_FILE:lssim>")
+    add_test(NAME test_routines_ui COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_routines_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_notes_qol_ui COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notes_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_p25_qol_ui COMMAND "${Python3_EXECUTABLE}"
@@ -2301,6 +2499,7 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bootlog_qol_ui.py" "$<TARGET_FILE:lssim>")
     add_test(NAME test_files_menu_fit COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_files_menu_fit.py")
+    add_test(NAME test_module_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_check.py")
     add_test(NAME test_compass_accuracy_io COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compass_accuracy_io.py")
     add_test(NAME test_flash_polling COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_flash_polling.py")
@@ -2323,22 +2522,44 @@ endif()
 ls_add_test(test_cell_sweep ${FW}/components/lakeshark/dsp/ls_sweep.c ${FW}/components/lakeshark/dsp/ls_sweep_core.c)
 target_include_directories(test_cell_sweep PRIVATE ${FW}/components/lakeshark/dsp ${FW}/components/lakeshark/radio)
 ls_add_test(test_cell_monitor ${APP}/cell/cell_core.c ${FW}/components/lakeshark/dsp/ls_sweep_core.c)
-target_include_directories(test_cell_monitor PRIVATE ${APP}/cell ${FW}/components/lakeshark/dsp ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/board)
+target_include_directories(test_cell_monitor PRIVATE ${APP}/cell ${FW}/components/lakeshark/core ${FW}/components/lakeshark/dsp ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/board)
+# The LR2021 as CELL's receiver: recordings through its filter, and the lease.
+ls_add_test(test_cell_lr ${APP}/cell/lte_upsample.c ${APP}/cell/cell_core.c ${APP}/cell/lte_fft.c ${APP}/cell/cell_look.c ${APP}/cell/lte_crs.c
+    ${APP}/cell/lte_sync.c ${APP}/cell/lte_mib.c ${APP}/cell/lte_code.c ${APP}/cell/lte_sib1.c ${APP}/cell/lte_resample.c)
+target_include_directories(test_cell_lr PRIVATE ${APP}/cell ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/board ${FW}/components/lakeshark/core ${FW}/components/lakeshark)
+target_compile_definitions(test_cell_lr PRIVATE LS_CELL_RECORDINGS="${FW}/integrations/cell-recordings")
 ls_add_test(test_cell_report ${APP}/cell/cell_report_core.c)
 target_include_directories(test_cell_report PRIVATE ${APP}/cell)
-ls_add_test(test_lte_sync ${APP}/cell/lte_sync.c)
+ls_add_test(test_lte_fft ${APP}/cell/lte_fft.c)
+target_include_directories(test_lte_fft PRIVATE ${APP}/cell)
+ls_add_test(test_lte_sync ${APP}/cell/lte_fft.c ${APP}/cell/lte_sync.c)
 target_include_directories(test_lte_sync PRIVATE ${APP}/cell)
 ls_add_test(test_lte_resample ${APP}/cell/lte_resample.c)
 target_include_directories(test_lte_resample PRIVATE ${APP}/cell)
-ls_add_test(test_lte_mib ${APP}/cell/lte_mib.c)
+ls_add_test(test_lte_code ${APP}/cell/lte_code.c)
+target_include_directories(test_lte_code PRIVATE ${APP}/cell)
+ls_add_test(test_lte_mib ${APP}/cell/lte_fft.c ${APP}/cell/lte_mib.c ${APP}/cell/lte_code.c)
 target_include_directories(test_lte_mib PRIVATE ${APP}/cell)
-ls_add_test(test_lte_cells)
+ls_add_test(test_lte_sib1 ${APP}/cell/lte_fft.c ${APP}/cell/lte_sib1.c ${APP}/cell/lte_code.c ${APP}/cell/lte_mib.c ${APP}/cell/lte_sync.c ${APP}/cell/lte_resample.c)
+target_include_directories(test_lte_sib1 PRIVATE ${APP}/cell)
+target_compile_definitions(test_lte_sib1 PRIVATE LS_CELL_RECORDINGS="${FW}/integrations/cell-recordings")
+ls_add_test(test_lte_cells ${APP}/cell/lte_fft.c)
 target_include_directories(test_lte_cells PRIVATE ${APP}/cell)
-ls_add_test(test_lte_crs)
+ls_add_test(test_lte_crs ${APP}/cell/lte_fft.c ${APP}/cell/lte_code.c)
 target_include_directories(test_lte_crs PRIVATE ${APP}/cell)
-ls_add_test(test_lte_sync_full ${APP}/cell/lte_sync.c)
+ls_add_test(test_cell_book ${APP}/cell/cell_book.c)
+target_include_directories(test_cell_book PRIVATE ${APP}/cell ${FW}/components/lakeshark)
+ls_add_test(test_cell_walk ${APP}/cell/cell_walk.c ${APP}/cell/cell_core.c)
+target_include_directories(test_cell_walk PRIVATE ${APP}/cell)
+ls_add_test(test_cell_look ${APP}/cell/lte_fft.c ${APP}/cell/cell_look.c ${APP}/cell/lte_crs.c ${APP}/cell/lte_sync.c ${APP}/cell/lte_mib.c ${APP}/cell/lte_code.c ${APP}/cell/lte_sib1.c ${APP}/cell/lte_resample.c)
+target_include_directories(test_cell_look PRIVATE ${APP}/cell)
+target_compile_definitions(test_cell_look PRIVATE LS_CELL_RECORDINGS="${FW}/integrations/cell-recordings")
+ls_add_test(test_lte_sync_full ${APP}/cell/lte_fft.c ${APP}/cell/lte_sync.c)
 target_include_directories(test_lte_sync_full PRIVATE ${APP}/cell)
 target_compile_definitions(test_lte_sync_full PRIVATE LTE_SYNC_SEARCH_SAMPLES=57600)
+ls_add_test(test_lte_find ${APP}/cell/lte_fft.c ${APP}/cell/lte_crs.c ${APP}/cell/lte_sync.c ${APP}/cell/lte_mib.c ${APP}/cell/lte_code.c ${APP}/cell/lte_sib1.c ${APP}/cell/lte_resample.c)
+target_include_directories(test_lte_find PRIVATE ${APP}/cell)
+target_compile_definitions(test_lte_find PRIVATE LS_CELL_RECORDINGS="${FW}/integrations/cell-recordings")
 ls_add_test(test_ble_link ${FW}/main/ble_link_core.c)
 target_include_directories(test_ble_link PRIVATE ${FW}/main)
 ls_add_test(test_flipper_telemetry_contract
@@ -3025,7 +3246,7 @@ ls_add_test(test_rs41 ${FW}/components/apps/tui/experiments/rs41_decode.c
     ${FW}/components/apps/tui/experiments/rs41_store.c)
 target_include_directories(test_rs41 PRIVATE ${FW}/components/apps/tui/experiments)
 
-target_sources(lssim PRIVATE tools/lssim_rs41.c)
+target_sources(lssim PRIVATE tools/lssim_rs41.c tools/lssim_gps.c ${FW}/components/lakeshark/core/ls_track.c)
 
 ls_add_test(test_exp_rs41
     ${FW}/components/apps/tui/experiments/exp_rs41.c
@@ -3060,6 +3281,15 @@ add_executable(test_wd_radio tests/test_wd_radio.c ${FW}/components/apps/tui/war
 target_include_directories(test_wd_radio PRIVATE "${FW}/components/apps/tui")
 target_link_libraries(test_wd_radio PRIVATE m)
 add_test(NAME test_wd_radio COMMAND test_wd_radio)
+# WARDRIVE's LTE cells, from a sighting to the card and back.
+add_executable(test_wd_cells tests/test_wd_cells.c ${FW}/components/apps/tui/wardrive/wd_core.c
+    ${FW}/components/apps/tui/wardrive/wd_radio.c ${FW}/components/apps/tui/experiments/lr433_dec.c
+    ${FW}/components/apps/tui/ls_sigs.c ${FW}/components/apps/tui/ls_tail.c ${FW}/components/apps/tui/wardrive/wd_track.c
+    ${FW}/components/apps/tui/wardrive/wd_atlas.c ${FW}/components/apps/tui/wardrive/wd_replay.c)
+target_include_directories(test_wd_cells PRIVATE "${FW}/components/apps/tui")
+target_compile_options(test_wd_cells PRIVATE -UNDEBUG)
+target_link_libraries(test_wd_cells PRIVATE m)
+add_test(NAME test_wd_cells COMMAND test_wd_cells)
 # WARDRIVE HUNT: signatures and the tracker.
 add_executable(test_wd_sig tests/test_wd_sig.c ${FW}/components/apps/tui/ls_sigs.c ${FW}/components/apps/tui/ls_tail.c ${FW}/components/apps/tui/wardrive/wd_core.c
     ${FW}/components/apps/tui/wardrive/wd_track.c ${FW}/components/apps/tui/wardrive/wd_atlas.c ${FW}/components/apps/tui/wardrive/wd_replay.c)
@@ -3153,6 +3383,8 @@ if(CARTOCORE_DIR)
     set_tests_properties(test_map_failed_view PROPERTIES FIXTURES_REQUIRED carto_cells_inputs)
     add_test(NAME test_map_pan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_map_pan.py" "$<TARGET_FILE:lssim>" "${CMAKE_CURRENT_BINARY_DIR}/cells-fixture")
     set_tests_properties(test_map_pan PROPERTIES FIXTURES_REQUIRED carto_cells_inputs)
+    add_test(NAME test_desk_map_pan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_desk_map_pan.py" "$<TARGET_FILE:lssim>" "${CMAKE_CURRENT_BINARY_DIR}/cells-fixture")
+    set_tests_properties(test_desk_map_pan PROPERTIES FIXTURES_REQUIRED carto_cells_inputs)
     add_custom_target(test_carto_sd
         COMMAND "${CMAKE_COMMAND}" -E env
             "CARTOCORE_DIR=${CC_ROOT}"
@@ -3237,6 +3469,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME test_compass_regressions COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compass_regressions.py")
     add_test(NAME test_ble_scan COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ble_scan.py")
     add_test(NAME test_mod_room COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_room.py")
+    add_test(NAME test_mod_fetch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_fetch.py")
     add_test(NAME test_audio_reinit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_reinit.py")
     add_test(NAME test_audio_drop_accounting COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_audio_drop_accounting.py")
 endif()
@@ -3656,6 +3889,9 @@ target_include_directories(test_bughunt_ids PRIVATE ${FW}/app-sdk/apps/bughunt $
 # lap_ids (app-sdk/lib): the shared Bluetooth name file, owner names, remembered devices.
 ls_add_test(test_lap_ids ${FW}/app-sdk/lib/lap_ids.c ${FW}/app-sdk/lib/lap_ids_fmt.c)
 target_include_directories(test_lap_ids PRIVATE ${FW}/app-sdk/lib ${FW}/app-sdk/include)
+# lap_blelist (app-sdk/lib): BLE EXPLORER's device list: kinds, rotating addresses merged by advert shape, stable order, hold, age-out, filters.
+ls_add_test(test_lap_blelist ${FW}/app-sdk/lib/lap_blelist.c)
+target_include_directories(test_lap_blelist PRIVATE ${FW}/app-sdk/lib)
 # ls_ble_names (components/apps/tui): the firmware's Bluetooth names over lap_ids_fmt: cache, worker pass, reloads, learning.
 ls_add_test(test_ls_ble_names ${FW}/components/apps/tui/ls_ble_names.c ${FW}/app-sdk/lib/lap_ids_fmt.c)
 target_include_directories(test_ls_ble_names PRIVATE ${FW}/components/apps/tui ${FW}/app-sdk/lib)
@@ -3714,6 +3950,13 @@ add_test(NAME test_map_preview_style COMMAND ${Python3_EXECUTABLE}
 # capture, both screen shapes, the following alert, the card log and the GATT JSON.
 add_test(NAME test_ble_apps_sim COMMAND ${Python3_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ble_apps_sim.py" "$<TARGET_FILE:lssim>")
+add_test(NAME test_mix_scope_sim COMMAND ${Python3_EXECUTABLE}
+    "${FW}/app-sdk/tests/test_mix_scope_sim.py" "$<TARGET_FILE:lssim>")
+# BLE EXPLORER's SCAN list in a busy room (lssim bleflood): one row a device,
+# the order holds while the cursor moves, HOLD, FILTER, SORT, and ACTIONS
+# (flows, write, advertise) from a row.
+add_test(NAME test_ble_explorer_list_sim COMMAND ${Python3_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ble_explorer_list_sim.py" "$<TARGET_FILE:lssim>")
 
 # Opt-in example: normal simulator builds keep the production directory.
 option(LS_EXAMPLE_APP "Enable the native example in lssim" OFF)
@@ -3789,6 +4032,10 @@ ls_add_test(test_journal_desk ${FW}/components/apps/tui/ls_journal_desk.c)
 target_include_directories(test_journal_desk PRIVATE ${FW}/components/apps/tui)
 add_test(NAME test_journal_desk_ui COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_journal_desk_ui.py $<TARGET_FILE:lssim>)
+add_test(NAME test_desk_menus COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_desk_menus.py $<TARGET_FILE:lssim>)
+add_test(NAME test_wardrive_desk_ui COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wardrive_desk_ui.py $<TARGET_FILE:lssim>)
 add_test(NAME test_diag_desk_ui COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_diag_desk_ui.py $<TARGET_FILE:lssim>)
 target_sources(test_tui_screens PRIVATE ${LS_DESK_APP_SRCS})
@@ -3995,7 +4242,7 @@ if(LAP_MBEDTLS_DIR)
     add_test(NAME test_lap_service COMMAND test_lap_service ${CMAKE_CURRENT_BINARY_DIR}/lap-probe.lap)
 endif()
 
-target_sources(lssim PRIVATE ${LAP_TUI}/ls_lap.c shims/ls_lap_screen.c)
+target_sources(lssim PRIVATE ${LAP_TUI}/ls_lap.c shims/ls_lap_screen.c shims/ls_lap_hot.c shims/ls_lap_air.c)
 # STORE: the screen and its backend over bench/fixtures/store
 target_sources(lssim PRIVATE ${LAP_TUI}/ls_store.c ${LAP_TUI}/screens/ext/scr_store.c shims/ls_store_host.c)
 set_source_files_properties(shims/ls_store_host.c PROPERTIES COMPILE_DEFINITIONS LS_STORE_FIXTURES="${FW}/bench/fixtures/store")
@@ -4084,7 +4331,7 @@ if(WIN32 AND LSSIM_DYNAMIC_APPS)
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/lssim.def "EXPORTS\n${LSSIM_EXPORT_TEXT}\nls_lap_malloc\nls_lap_calloc\nls_lap_realloc\nls_lap_free\n")
     set_property(TARGET lssim APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/lssim.def)
     target_link_options(lssim PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/lssim.def")
-    target_compile_definitions(lssim PRIVATE LSSIM_DYNAMIC_APPS=1)
+    set_source_files_properties(shims/ls_lap_screen.c shims/ls_lap_hot.c PROPERTIES COMPILE_DEFINITIONS LSSIM_DYNAMIC_APPS=1)
 endif()
 
 # Shared receiver assessment and bounded read-only observation receipts.
@@ -4245,6 +4492,18 @@ target_include_directories(test_lap_lr210 PRIVATE ${LAP_TUI} ${FW}/components/la
 target_link_libraries(test_lap_lr210 lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
 target_compile_definitions(test_lap_lr210 PRIVATE LS_LAP_SD_ROOT="lap-sd-io")
 add_test(NAME test_lap_lr210 COMMAND test_lap_lr210)
+add_executable(test_lap_mixrf tests/test_lap_mixrf.c ${LAP_API_TEST_SOURCES})
+target_include_directories(test_lap_mixrf PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_link_libraries(test_lap_mixrf lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
+target_compile_definitions(test_lap_mixrf PRIVATE LS_LAP_SD_ROOT="lap-sd-mixrf")
+target_compile_options(test_lap_mixrf PRIVATE -UNDEBUG)   # assert is the test
+add_test(NAME test_lap_mixrf COMMAND test_lap_mixrf)
+add_executable(test_lap_217 tests/test_lap_217.c ${LAP_API_TEST_SOURCES})
+target_include_directories(test_lap_217 PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_link_libraries(test_lap_217 lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
+target_compile_definitions(test_lap_217 PRIVATE LS_LAP_SD_ROOT="lap-sd-217")
+target_compile_options(test_lap_217 PRIVATE -UNDEBUG)   # assert is the test
+add_test(NAME test_lap_217 COMMAND test_lap_217)
 add_executable(test_burst_synth tests/test_burst_synth.c)
 target_include_directories(test_burst_synth PRIVATE ${LAP_TUI})
 target_link_libraries(test_burst_synth m)
@@ -4301,7 +4560,7 @@ add_test(NAME test_lap_rx24 COMMAND test_lap_rx24)
 
 # API 2.5 system contracts over the shared runtime.
 add_executable(test_lap_system tests/test_lap_system.c ${LAP_API_TEST_SOURCES})
-target_include_directories(test_lap_system PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_include_directories(test_lap_system PRIVATE ${LAP_TUI} ${FW}/components/lakeshark ${FW}/app-sdk/include)
 target_link_libraries(test_lap_system lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
 target_compile_definitions(test_lap_system PRIVATE LS_LAP_SD_ROOT="lap-system-sd")
 add_test(NAME test_lap_system COMMAND test_lap_system)
@@ -4330,6 +4589,19 @@ add_test(NAME test_lap_capture27 COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tes
 add_test(NAME test_lap_app_stack_frames COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_app_stack_frames.py)
 add_test(NAME test_lap_wifi_apps COMMAND ${Python3_EXECUTABLE} ${FW}/app-sdk/tests/test_wifi_apps.py)
 set_tests_properties(test_lap_capture27 test_lap_wifi_apps PROPERTIES ENVIRONMENT "LS_BENCH_BUILD=${CMAKE_CURRENT_BINARY_DIR}")
+
+# API 2.16: lap_cell_* over made-up cells, the board's own book and band table.
+add_executable(test_lap_cell tests/test_lap_cell.c ${LAP_API_TEST_SOURCES})
+target_include_directories(test_lap_cell PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_link_libraries(test_lap_cell lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
+add_test(NAME test_lap_cell COMMAND test_lap_cell)
+
+# API 2.18: lap_hear_* and lap_heard over made-up senders, who may listen when,
+# and the module coming late.
+add_executable(test_lap_heard tests/test_lap_heard.c ${LAP_API_TEST_SOURCES})
+target_include_directories(test_lap_heard PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
+target_link_libraries(test_lap_heard lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
+add_test(NAME test_lap_heard COMMAND test_lap_heard)
 
 add_executable(test_lap_sensors tests/test_lap_sensors.c ${LAP_API_TEST_SOURCES})
 target_include_directories(test_lap_sensors PRIVATE ${LAP_TUI} ${FW}/components/lakeshark)
@@ -4374,6 +4646,10 @@ foreach(t IN LISTS lap2_targets)
     if(NOT "${lap2_sources}" MATCHES "subghz_file\.c")
       list(APPEND lap2_add ${APP}/subghz/subghz_file.c)
     endif()
+    # A user app's messages to ROUTINES go through its hook.
+    if(NOT "${lap2_sources}" MATCHES "ls_rt_hook\\.c")
+      list(APPEND lap2_add ${LAP_TUI}/ls_rt_hook.c)
+    endif()
     # API 2.2: what the board's watchers see, behind lap_seen_*.
     if(NOT "${lap2_sources}" MATCHES "ls_seen\\.c")
       list(APPEND lap2_add ${LAP_TUI}/ls_seen.c)
@@ -4392,9 +4668,29 @@ foreach(t IN LISTS lap2_targets)
       list(APPEND lap2_add ${LAP_TUI}/ls_inbox.c)
     endif()
     list(APPEND lap2_add ${LAP_TUI}/ls_lap_inbox.c $<TARGET_OBJECTS:ls_xlate_obj>)
+    # API 2.16: lap_cell_*, over made-up cells in the board's own book.
+    foreach(cell_source IN ITEMS cell_book cell_core)
+      if(NOT "${lap2_sources}" MATCHES "cell/${cell_source}\\.c")
+        list(APPEND lap2_add ${FW}/components/lakeshark/apps/cell/${cell_source}.c)
+      endif()
+    endforeach()
+    list(APPEND lap2_add ${LAP_TUI}/ls_lap_cell.c ${FW}/bench/shims/ls_lap_cell_sim.c)
+    # API 2.18: lap_hear_* and lap_heard, over made-up senders.
+    list(APPEND lap2_add ${LAP_TUI}/ls_lap_heard.c ${FW}/bench/shims/ls_heard_sim.c)
+    # API 2.17: lap_map_*; the map itself only where the MAP screen is built in.
+    list(APPEND lap2_add ${LAP_TUI}/ls_lap_map.c)
+    target_include_directories(${t} PRIVATE ${FW}/components/libcarto/upstream/include)
+    target_include_directories(${t} PRIVATE ${FW}/components/lakeshark)
     # The user pin map behind lap_pin_*: the map from sdcard/lakeshark/pins.txt.
     list(APPEND lap2_add ${LAP_TUI}/ls_lap_pins.c ${FW}/components/lakeshark/board/ls_upin.c)
-    target_include_directories(${t} PRIVATE ${FW}/components/lakeshark/board)
+    target_include_directories(${t} PRIVATE ${FW}/components/lakeshark/board ${APP}/subghz)
+    # API 2.15: lap_mixrf_*, on the simulated keyboard the MIXRF screen also has.
+    if(NOT t STREQUAL "test_radio_release")
+      list(APPEND lap2_add ${LAP_TUI}/ls_lap_mixrf.c)
+      if(NOT "${lap2_sources}" MATCHES "ls_mixrf_sim\\.c")
+        list(APPEND lap2_add ${FW}/bench/shims/ls_mixrf_sim.c)
+      endif()
+    endif()
     # API 2.7: raw capture; the host side replays a pcapng.
     list(APPEND lap2_add ${LAP_TUI}/ls_lap_capture.c)
     # API 2.1: services and the board's controls. lssim draws them with the
@@ -4437,6 +4733,14 @@ ls_add_test(test_digi_wspr ${APP}/digi/digi_fft.c ${APP}/digi/digi_wspr.c)
 target_include_directories(test_digi_wspr PRIVATE ${APP}/digi)
 ls_add_test(test_digi_engine ${DIGI_CORE} ${APP}/digi/digi_engine.c)
 target_include_directories(test_digi_engine PRIVATE ${APP}/digi)
+
+# Outside memory for the next app: who gives back, and the outlines' way out
+# and home again.
+ls_add_test(test_psram_room)
+target_include_directories(test_psram_room PRIVATE ${FW}/components/apps/tui)
+ls_add_test(test_globe_keep ${FW}/components/apps/tui/ls_map_ink.c ${FW}/components/apps/tui/ls_splash_world.c
+    ${FW}/components/apps/tui/tuilib/tui_core.c shims/put_glass_plain.c)
+target_include_directories(test_globe_keep PRIVATE ${LS_TUI_APP_INCLUDES} ${FW}/components/ls_textpack/include)
 
 # TIME MACHINE: the stage, decimating ring and tape; clips REC can read and a
 # page decoded from one; the timeline that reads ls_decoded.
@@ -4490,6 +4794,10 @@ ls_add_test(test_air_scan ${APP}/fm/air_scan.c)
 ls_add_test(test_sstv ${APP}/sstv/sstv.c)
 target_include_directories(test_sstv PRIVATE ${APP}/sstv)
 ls_add_test(test_rtltcp ${FW}/components/apps/tui/rtltcp/rtltcp_core.c)
+ls_add_test(test_files_look ${FW}/components/apps/tui/screens/ext/files_look.c)
+target_include_directories(test_files_look PRIVATE ${FW}/components/apps/tui/screens/ext)
+ls_add_test(test_rtltcp_watch ${FW}/components/apps/tui/rtltcp/rtltcp_watch.c)
+target_include_directories(test_rtltcp_watch PRIVATE ${FW}/components/apps/tui/rtltcp)
 target_include_directories(test_rtltcp PRIVATE ${FW}/components/apps/tui/rtltcp)
 target_compile_definitions(test_rtltcp PRIVATE RTLTCP_ADVERT="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sigid_meshcore_advert_910525_sf7_bw62k5.iq16")
 ls_add_test(test_fm_bcast ${APP}/fm/fm_bcast.c ${FW}/components/lakeshark/dsp/rds.c)
@@ -4611,6 +4919,14 @@ target_sources(test_desk_wm PRIVATE shims/ls_route_hw_fake.c)
 target_compile_definitions(test_desk_wm PRIVATE LS_FIELD_SAMPLE_STUB=1 LS_TUI_THEME_STUB=1)
 target_sources(test_desk_wm PRIVATE ${FW}/components/apps/tui/ls_wordmark.c)
 target_link_libraries(test_desk_wm music_analysis_host)
+# ls_lap_sys.c closes what an app had of the cell radio.
+target_sources(test_desk_wm PRIVATE ${FW}/components/apps/tui/ls_lap_cell.c shims/ls_lap_cell_sim.c ${FW}/components/apps/tui/ls_lap_heard.c shims/ls_heard_sim.c
+    ${APP}/cell/cell_book.c ${APP}/cell/cell_core.c)
+target_include_directories(test_desk_wm PRIVATE ${APP}/cell ${FW}/components/lakeshark)
+
+# Most tests check with assert: a release build must not take it out.
+file(GLOB LS_TEST_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c ${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp)
+set_property(SOURCE ${LS_TEST_FILES} APPEND PROPERTY COMPILE_OPTIONS -UNDEBUG)
 
 # Keep every host renderer's font indices identical to firmware.
 get_property(LS_HOST_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -4656,6 +4972,8 @@ target_compile_definitions(test_desk_wm PRIVATE LSSIM_HAS_INPUT_FINGER=1)
 file(GLOB LAP_SDK_LIB CONFIGURE_DEPENDS ${FW}/app-sdk/lib/*.c)
 # Games/assets: library allocations are caller-owned; no simulator-only backend.
 target_sources(lssim PRIVATE ${LAP_SDK_LIB})
+# The one library that allocates, from the app's own memory as on the board.
+set_source_files_properties(${FW}/app-sdk/lib/lap_httpd.c PROPERTIES COMPILE_OPTIONS "-include;${FW}/app-sdk/tools/sim_alloc.h")
 target_include_directories(lssim PRIVATE ${FW}/app-sdk/lib)
 include(${CMAKE_CURRENT_SOURCE_DIR}/shims/lap_contracts.cmake)
 
@@ -4769,7 +5087,7 @@ endforeach()
 get_target_property(lap_board_sources test_lap_services26 SOURCES)
 list(FILTER lap_board_sources EXCLUDE REGEX "test_lap_services26\\.c$")
 add_executable(test_lap_board_features tests/test_lap_board_features.c ${lap_board_sources})
-target_include_directories(test_lap_board_features PRIVATE ${LAP_TUI} ${FW}/components/lakeshark
+target_include_directories(test_lap_board_features PRIVATE ${LAP_TUI} ${FW}/components/lakeshark ${FW}/components/libcarto/upstream/include
     ${FW}/components/lakeshark/core ${FW}/components/lakeshark/radio ${FW}/components/lakeshark/nfc)
 target_link_libraries(test_lap_board_features lap3d_host m $<$<BOOL:${WIN32}>:ws2_32>)
 target_compile_definitions(test_lap_board_features PRIVATE LS_LAP_SD_ROOT="lap-board-sd"
@@ -4789,7 +5107,10 @@ foreach(t IN LISTS _pins_targets)
 endforeach()
 
 # The two packs suites share the lf_packs_root scratch folder: never run them at once.
-set_tests_properties(test_fault_packs test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+set_tests_properties(test_fault_packs PROPERTIES RESOURCE_LOCK lf_packs_root)
+if(TEST test_fault_packs_old)
+    set_tests_properties(test_fault_packs_old PROPERTIES RESOURCE_LOCK lf_packs_root)
+endif()
 
 foreach(detector IN ITEMS lr_link_detect lr_reader_detect)
     add_executable(test_${detector} tests/test_${detector}.c
@@ -4912,3 +5233,6 @@ foreach(ble_host_target IN LISTS ble_host_targets)
     endif()
   endif()
 endforeach()
+
+# Private bench tests, present only in the private tree.
+include(${CMAKE_CURRENT_SOURCE_DIR}/private_tests.cmake OPTIONAL)

@@ -23,7 +23,7 @@
 #define SEED_MS 300000u
 #define N_AP 520
 #define N_BLE 160
-#define N_CELL 5
+#define N_CELL 6
 
 typedef struct { double e, n; } pt_t;
 static const pt_t ROUTE[] = {
@@ -33,9 +33,12 @@ static const pt_t ROUTE[] = {
 #define NR ((int)(sizeof(ROUTE) / sizeof(ROUTE[0])))
 
 typedef struct { double e, n; uint8_t mac[6], auth, ch; char name[33]; } thing_t;
-static thing_t AP[N_AP], BLE[N_BLE], CELL[N_CELL];
+/* The towers: some the receiver read the broadcast of, some only the sync of. */
+typedef struct { double e, n; uint32_t khz; wd_cell_t w; } mast_t;
+static thing_t AP[N_AP], BLE[N_BLE];
+static mast_t CELL[N_CELL];
 static bool s_built, s_src[WD_KINDS];
-static uint32_t s_t0, s_last_ble, s_last_cell, s_last_rid;
+static uint32_t s_t0, s_last_ble, s_last_rid;
 static double s_len;
 
 static uint32_t rnd(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
@@ -98,13 +101,17 @@ static void build(void)
         for (int k = 0; k < 6; k++) t->mac[k] = (uint8_t)rnd(&s);
         snprintf(t->name, sizeof(t->name), BTN[rnd(&s) % 12], (unsigned)(rnd(&s) % 900 + 100));
     }
+    static const struct { uint32_t khz, earfcn; uint16_t pci, mcc, mnc, tac; uint8_t digits; uint32_t cell; const char *op; } C[N_CELL] = {
+        { 739000, 5110, 44, 310, 410, 7170, 3, 104204545, "AT&T" }, { 751000, 5230, 371, 311, 480, 15620, 3, 104208130, "Verizon" },
+        { 763000, 5330, 176, 0, 0, 0, 0, 0, "" }, { 731500, 5035, 117, 0, 0, 0, 0, 0, "" },
+        { 885000, 2560, 212, 0, 0, 0, 0, 0, "" }, { 739000, 5110, 475, 310, 410, 7170, 3, 104204546, "AT&T" },
+    };
     for (int i = 0; i < N_CELL; i++) {
-        thing_t *t = &CELL[i];
-        t->e = -400 + i * 450.0; t->n = (i & 1) ? 500 : -700;
-        memset(t->mac, 0, 6);
-        const unsigned earfcn = i < 3 ? 5230 : 2175, pci = 100 + 37u * (unsigned)i;
-        t->mac[2] = (uint8_t)(earfcn >> 8); t->mac[3] = (uint8_t)earfcn; t->mac[4] = (uint8_t)(pci >> 8); t->mac[5] = (uint8_t)pci;
-        snprintf(t->name, sizeof(t->name), "LTE %u PCI %u", earfcn, pci);
+        CELL[i].e = -400 + i * 450.0; CELL[i].n = (i & 1) ? 500 : -700;
+        CELL[i].khz = C[i].khz;
+        CELL[i].w = (wd_cell_t){ .hz = C[i].khz * 1000, .earfcn = C[i].earfcn, .cell_id = C[i].cell, .pci = C[i].pci,
+                                 .tac = C[i].tac, .mcc = C[i].mcc, .mnc = C[i].mnc, .mnc_digits = C[i].digits };
+        snprintf(CELL[i].w.op, sizeof(CELL[i].w.op), "%s", C[i].op);
     }
 }
 
@@ -225,6 +232,7 @@ static void rbuild(void)
     }
 }
 
+static int s_cell_at;            /* the mast the search is on */
 static bool sdr_present(void) { const char *v = getenv("LSSIM_SDR"); return !(v && !strcmp(v, "none")); }
 
 void wd_rport_probe(int r, wd_rport_t *o)
@@ -240,7 +248,8 @@ void wd_rport_probe(int r, wd_rport_t *o)
     }
     o->present = sdr_present();
     snprintf(o->name, sizeof(o->name), "RTL-SDR");
-    o->can = 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM | 1 << WD_JOB_AIR;
+    o->can = 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM | 1 << WD_JOB_AIR | 1 << WD_JOB_CELL;
+    if (s_rjob[r] == WD_JOB_CELL) o->freq_khz = CELL[s_cell_at].khz;
 }
 
 bool wd_rport_run(int r, int job, int region, char *why, size_t n)
@@ -318,6 +327,13 @@ int wd_rport_poll(int r, wd_obs_t *out, int cap, uint32_t now)
             w.lat = (float)lat; w.lon = (float)lon;
             wd_radio_obs_air(&out[k++], &w, radio);
         }
+    } else if (job == WD_JOB_CELL) {
+        if (now / 4000 == a / 4000) return 0;                  /* a channel every four seconds */
+        s_cell_at = (s_cell_at + 1) % N_CELL;
+        const mast_t *t = &CELL[s_cell_at];
+        wd_cell_t w = t->w;
+        w.dbm = (float)level(hypot(t->e - e, t->n - n), 2.2, (uint32_t)s_cell_at);
+        if (w.dbm > -100) wd_radio_obs_cell(&out[k++], &w, radio);
     } else if (job == WD_JOB_MESH) {
         for (int i = 0; i < N_NODE && k < cap; i++) {
             if (!sent(a, now, NODE[i].every, NODE[i].phase)) continue;
@@ -376,13 +392,6 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
             if (r > -94) emit(out, cap, &k, WD_BLE, &BLE[i], r, now);
         }
     }
-    if (s_src[WD_CELL] && now - s_last_cell >= 3000) {
-        s_last_cell = now;
-        for (int i = 0; i < N_CELL; i++) {
-            const int r = level(hypot(CELL[i].e - e, CELL[i].n - n), 2.2, (uint32_t)i);
-            if (r > -100) emit(out, cap, &k, WD_CELL, &CELL[i], r, now);
-        }
-    }
     if (s_src[WD_DRONE] && now - s_last_rid >= 1000 && k < cap) {
         s_last_rid = now;
         const double de = 1000 - e, dn = 150 - n, d = hypot(de, dn);
@@ -394,7 +403,7 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
             out[k - 1].lon = LON0 + 1000 / (111194.9266 * cos(LAT0 * M_PI / 180));
         }
     }
-    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA]) && k < cap) k += wd_radio_poll(out + k, cap - k, now);
+    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA] || s_src[WD_CELL]) && k < cap) k += wd_radio_poll(out + k, cap - k, now);
     {
         /* HUNT's targets along the road (lssim_wd_hunt_seed.c) */
         extern int lssim_wd_hunt_obs(wd_obs_t *out, int cap, uint32_t now, double e, double n);
@@ -442,13 +451,19 @@ void lssim_wardrive_seed(void)
     if (m && !strcmp(m, "idle")) return;
     build();
     s_t0 = T_END_MS - SEED_MS;
-    s_last_ble = s_last_cell = s_last_rid = s_t0 - 5000;
+    s_last_ble = s_last_rid = s_t0 - 5000;
     const bool src[WD_KINDS] = { true, true, true, true, true, true, true };
     wd_lock();
     wd_begin(s_t0, src, false);
     wd_unlock();
     wd_feed_start(src, WD_PACE_NORMAL);
-    for (uint32_t t = s_t0; t <= T_END_MS; t += 250) wd_step(t);
+    /* LSSIM_WD_CELL=1: the SDR put on the towers for the last minute. */
+    const bool cells = getenv("LSSIM_WD_CELL") != NULL;
+    for (uint32_t t = s_t0; t <= T_END_MS; t += 250) {
+        if (cells && t == T_END_MS - 80000) wd_radio_pin(WD_RJ_SDR, WD_JOB_CELL);
+        if (cells && t == T_END_MS - 78000) wd_radio_pin(WD_RJ_SDR, -1);
+        wd_step(t);
+    }
     /* LSSIM_WD=stopped: the drive over, its files written. */
     if (m && !strcmp(m, "stopped")) {
         wd_lock(); wd_end(T_END_MS); wd_request(WD_REQ_EXPORT); wd_unlock();

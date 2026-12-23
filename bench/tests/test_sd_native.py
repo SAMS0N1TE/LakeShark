@@ -74,7 +74,7 @@ def run(path):
     ota = (ROOT/'main/ls_ota.c').read_text(encoding='utf8')
     code = PREFIX + ota[ota.index('static bool native_guest'):ota.index('static esp_err_t slot_begin')]
     code += store[store.index('static bool mod_image('):store.index('static bool mod_read(')]
-    code += store[store.index('static esp_err_t mod_invalidate'):store.index('static const char *mod_execute')] + POST
+    code += store[store.index('static esp_err_t mod_invalidate'):store.index("/* ---- the updater's side")] + POST
     with tempfile.TemporaryDirectory() as folder:
         d = Path(folder)
         src = d/'check.c'

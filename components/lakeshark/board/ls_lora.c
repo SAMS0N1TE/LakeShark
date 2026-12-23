@@ -60,121 +60,8 @@
 #define LR20XX_BACKEND_BUILT 0
 #endif
 
-/* ------------------------------------------------------------ ladder -- */
-
-/* The SX126x LoRa bandwidth ladder, once. The sweep plan below is built on it
-   and so is the SX126x backend; the LR20xx has its own filter table. */
-
-const ls_lora_bw_rung_t ls_lora_sx126x_bw_ladder[] = {
-    {   7810, 0x00 }, {  10420, 0x08 }, {  15630, 0x01 }, {  20830, 0x09 },
-    {  31250, 0x02 }, {  41670, 0x0A }, {  62500, 0x03 }, { 125000, 0x04 },
-    { 250000, 0x05 }, { 500000, 0x06 },
-};
-const int ls_lora_sx126x_bw_ladder_n =
-    (int)(sizeof(ls_lora_sx126x_bw_ladder) / sizeof(ls_lora_sx126x_bw_ladder[0]));
-#define BW_LADDER   ls_lora_sx126x_bw_ladder
-#define BW_LADDER_N ls_lora_sx126x_bw_ladder_n
-
-/* -------------------------------------------------------- sweep plan -- */
-
-/* At 500 kHz, which is the case it was measured in and the case it
-   stays the figure for. The plan below adds to it as the filter narrows. */
-#define SCAN_SETTLE_US   300
-#define SCAN_BW_WIDEST   500000u
-
-/* Preserve the measured wideband acquisition interval in filter samples.
-   The former additive 8/BW estimate read 41.67kHz before RSSI was ready. */
-uint32_t ls_lora_scan_settle_us(uint32_t bw_hz)
-{
-    if (!bw_hz || bw_hz>SCAN_BW_WIDEST)bw_hz=SCAN_BW_WIDEST;
-    return (SCAN_SETTLE_US*SCAN_BW_WIDEST+bw_hz-1)/bw_hz;
-}
-
-void ls_lora_scan_plan(uint32_t min_hz, uint32_t max_hz, int n,
-                       ls_lora_scan_plan_t *out)
-{
-    if (!out) return;
-    out->bw_hz = SCAN_BW_WIDEST;
-    out->looks = 1;
-    /* A single bin or an empty band has no spacing to plan from, and gets
-       what every sweep got before: the widest filter and one look. */
-    if (n > 1 && max_hz > min_hz) {
-        const uint64_t span = (uint64_t)(max_hz - min_hz);
-        const uint64_t gaps = (uint64_t)(n - 1);
-
-        for (int r = 0; r < BW_LADDER_N; r++) {
-            if ((uint64_t)BW_LADDER[r].hz * gaps >= span) {
-                out->bw_hz = BW_LADDER[r].hz;
-                break;
-            }
-        }
-        const uint64_t covered = (uint64_t)out->bw_hz * gaps;
-        if (covered < span) {
-            uint64_t looks = (span + covered - 1) / covered;
-            if (looks > LS_LORA_SCAN_LOOKS_MAX) looks = LS_LORA_SCAN_LOOKS_MAX;
-            out->looks = (int)looks;
-        }
-    }
-    out->settle_us = ls_lora_scan_settle_us(out->bw_hz);
-}
-
-uint32_t ls_lora_scan_look_hz(uint32_t min_hz, uint32_t max_hz, int n, int i,
-                              int looks, int k)
-{
-    if (looks <= 1 || n <= 1 || max_hz <= min_hz)
-        return ls_lora_scan_bin_hz(min_hz, max_hz, n, i);
-    if (i < 0) i = 0;
-    if (i >= n) i = n - 1;
-    if (k < 0) k = 0;
-    if (k >= looks) k = looks - 1;
-    /* Bin i owns the slice from half a spacing below its centre to half a spacing above, and look k sits in the middle of the k-th of `looks` equal parts of it: */
-
-    const int64_t span = (int64_t)(max_hz - min_hz);
-    const int64_t num  = 2LL * looks * i - looks + 2LL * k + 1;
-    const int64_t den  = 2LL * looks * (n - 1);
-    int64_t off = (span * num) / den;
-    if (off < 0)    off = 0;
-    if (off > span) off = span;
-    return min_hz + (uint32_t)off;
-}
-
-/* Arithmetic only, so every board has it. It sat inside the fitted-radio
-   half, and rec_watch_runtime.c calls it on every board: the five boards
-   without an SX1262 stopped linking. An LR20xx has a filter table of its own,
-   used only while one is bound; every other board, with a part or without,
-   gets the SX126x ladder below. */
-uint32_t ls_lora_fsk_bw_snap(uint32_t hz)
-{
-#if LR20XX_BACKEND_BUILT
-    if (ls_lora_chip() == LS_LORA_CHIP_LR20XX) return lr20xx_fsk_rx_bw(hz).hz;
-#endif
-    static const uint32_t RUNG[] = {
-        4800,5800,7300,9700,11700,14600,19500,23400,29300,39000,46900,
-        58600,78200,93800,117300,156200,187200,234300,312000,373600,467000
-    };
-    for (size_t i = 0; i < sizeof(RUNG)/sizeof(RUNG[0]); i++)
-        if (RUNG[i] >= hz) return RUNG[i];
-    return RUNG[sizeof(RUNG)/sizeof(RUNG[0]) - 1];
-}
-
-/* See ls_lora.h. Both pure, both used once per bin. They describe the SX126x
-   synthesiser step and the evenly spaced bin grid, with or without a part on
-   the board, so they stay out of the conditional. */
-uint32_t ls_lora_freq_steps(uint32_t hz)
-{
-    return (uint32_t)(((uint64_t)hz << 25) / 32000000ull);
-}
-
-uint32_t ls_lora_scan_bin_hz(uint32_t min_hz, uint32_t max_hz, int n, int i)
-{
-    if (n <= 0) return min_hz;
-    if (i < 0) i = 0;
-    if (i >= n) i = n - 1;
-    if (n == 1 || max_hz <= min_hz) return min_hz;
-
-    const uint64_t span = (uint64_t)(max_hz - min_hz);
-    return min_hz + (uint32_t)((span * (uint64_t)i) / (uint64_t)(n - 1));
-}
+/* The bandwidth ladder and the sweep plan, shared with the T-Beam Supreme node. */
+#include "ls_lora_plan.inc"
 
 #if LS_LORA_WIRED
 
@@ -769,6 +656,10 @@ static bool ensure_pkt(void)
 #define START_ATTEMPTS 4
 static const unsigned START_SETTLE_MS[START_ATTEMPTS] = { 10, 30, 60, 120 };
 
+/* Whether BUSY was seen to rise after the last reset: a part that starts
+   raises it even when nothing it says can be read. */
+static bool s_busy_rose;
+
 /* One NRESET pulse (an expander pin) and the wait for the part to come up.
    BUSY rises as it starts and falls when it is ready; a level read the moment
    NRESET is released can be the low from before it started, so the rise is
@@ -789,7 +680,11 @@ static esp_err_t reset_part_held_locked(unsigned low_ms, unsigned settle_ms)
                  esp_err_to_name(rst_hi));
     }
 
-    for (int i = 0; i < 50 && !gpio_get_level(BUSY_PIN); i++) esp_rom_delay_us(100);
+    s_busy_rose = false;
+    for (int i = 0; i < 50 && !s_busy_rose; i++) {
+        s_busy_rose = gpio_get_level(BUSY_PIN) != 0;
+        if (!s_busy_rose) esp_rom_delay_us(100);
+    }
 
     /* Cold start runs the 32 MHz crystal up; the datasheet allows several
        milliseconds and BUSY stays high throughout. */
@@ -936,6 +831,75 @@ static esp_err_t identify_locked(bool last)
 
 #pragma weak ls_mixrf_park
 extern void ls_mixrf_park(void);
+#pragma weak ls_keypad_present
+extern bool ls_keypad_present(void);
+#pragma weak ls_keypad_start
+extern esp_err_t ls_keypad_start(void);
+#pragma weak ls_mixrf_rail
+extern bool ls_mixrf_rail(bool on, int *readback);
+
+/* How many of 32 looks at MISO, nothing selected, read low. */
+static int miso_low_count(gpio_num_t miso)
+{
+    int lo = 0;
+    esp_rom_delay_us(50);
+    for (int i = 0; i < 32; i++) { lo += !gpio_get_level(miso); esp_rom_delay_us(10); }
+    return lo;
+}
+
+/* One line on the bus with nothing selected. MISO is pulled up, then down:
+   low both ways is a line something holds, following the pull is a free one. */
+static void bus_report(const char *when, int rail)
+{
+    int sclk = -1, mosi = -1, miso = -1;
+    if (!ls_spi_pins(LS_SPI_RADIO, &sclk, &mosi, &miso) || miso < 0) return;
+    const gpio_num_t pin = (gpio_num_t)miso;
+    gpio_pulldown_dis(pin);
+    gpio_pullup_en(pin);
+    const int up = miso_low_count(pin);
+    gpio_pullup_dis(pin);
+    gpio_pulldown_en(pin);
+    const int down = miso_low_count(pin);
+    gpio_pulldown_dis(pin);
+    (void)ls_lora_hw_set_bus_pulls(s_bus_pulls);
+    ESP_LOGW(TAG, "bus, %s: MISO low %d/32 pulled up, %d/32 pulled down (%s); BUSY %s after reset;"
+                  " keyboard radio power reads %d", when, up, down,
+             up == 32 ? "held low" : down == 0 ? "held high" : up == 0 && down == 32 ? "free" : "unsteady",
+             s_busy_rose ? "rose" : "never rose", rail);
+}
+
+/* Issue 34: a radio still silent with the keyboard's radios parked. Parking
+   only switches their power on, so a chip already stuck stays stuck. Their
+   power goes off and on again, as their own probe does, and the part is looked
+   for once more; failing that, once with the power left off, and it stays off
+   if that is what frees the bus. */
+static esp_err_t free_bus_from_keyboard_locked(void)
+{
+    int rail = -1;
+    bus_report("keyboard radios parked", rail);
+    if (!ls_mixrf_rail(false, &rail)) return ESP_ERR_NOT_FOUND;
+    vTaskDelay(pdMS_TO_TICKS(50));
+    bus_report("keyboard radios off", rail);
+    (void)ls_mixrf_rail(true, &rail);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_err_t err = reset_part_locked(START_SETTLE_MS[1]);
+    if (err == ESP_OK) err = identify_locked(false);
+    bus_report("keyboard radios power cycled", rail);
+    if (err != ESP_ERR_NOT_FOUND) return err;
+
+    (void)ls_mixrf_rail(false, &rail);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    err = reset_part_locked(START_SETTLE_MS[1]);
+    if (err == ESP_OK) err = identify_locked(false);
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "the radio answers only with the keyboard's radios off: they stay off");
+        return err;
+    }
+    (void)ls_mixrf_rail(true, &rail);
+    ESP_LOGE(TAG, "no radio with the keyboard's radios parked, power cycled or off");
+    return err;
+}
+
 static esp_err_t start_locked(void)
 {
     if (s_present) return ESP_OK;
@@ -1028,9 +992,13 @@ static esp_err_t start_locked(void)
            weak pulls the I/Q sessions failed with it fitted at every clock;
            with them, 20 MHz and below pass. */
         (void)ls_lora_hw_set_bus_pulls(true);
-        /* and the keyboard's own radios on the same lines parked (ls_mixrf.c) */
-        if (ls_mixrf_park) ls_mixrf_park();
     }
+    /* and the keyboard's own radios on the same lines parked (ls_mixrf.c).
+       Parking needs the keyboard found, and at boot this runs before anything
+       else has looked for one: fitted at power-on, it held MISO low through
+       all four looks below and the radio was called absent. */
+    if (ls_keypad_present && ls_keypad_start && !ls_keypad_present()) (void)ls_keypad_start();
+    if (ls_mixrf_park) ls_mixrf_park();
 
     /* ls_board_hw parks the radio in reset at boot, deliberately. Releasing
        it is this driver's job and nobody else's, so a board with no LoRa
@@ -1061,6 +1029,8 @@ static esp_err_t start_locked(void)
         err = identify_locked(last);
         if (err != ESP_ERR_NOT_FOUND) break;
     }
+    if (err == ESP_ERR_NOT_FOUND && ls_mixrf_rail && ls_keypad_present && ls_keypad_present())
+        err = free_bus_from_keyboard_locked();
     if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_NOT_FOUND || err == ESP_ERR_NOT_SUPPORTED) {
         /* Nothing answered: the socket is empty now, whatever it held. */
         s_fitted = LS_LORA_CHIP_NONE;

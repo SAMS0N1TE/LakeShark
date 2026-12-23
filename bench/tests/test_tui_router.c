@@ -80,6 +80,8 @@ static ls_tui_screen_t s_extra_screens[LS_TUI_MAX_SCREENS];
 
 static int s_rotates;
 static void on_rotate(void) { s_rotates++; }
+static int s_keylights;
+static void on_keylight(void) { s_keylights++; }
 
 static tui_cell g_back[140 * 70];
 static tui_cell g_front[140 * 70];
@@ -96,6 +98,8 @@ static void setup(int cols, int rows)
     s_consume = false;
     s_rotates = 0;
     ls_tui_screen_set_rotate_cb(on_rotate);
+    s_keylights = 0;
+    ls_tui_screen_set_keylight_cb(on_keylight);
 
     /* Registration is idempotent per process: the router keeps a static
        table, so register once and reset the selection between cases. */
@@ -224,6 +228,33 @@ LS_CASE(f11_rotates_too)
     setup(115, 27);
     LS_CHECK(ls_tui_router_key(LS_TK_F11, 0));
     LS_EQ_INT(1, s_rotates);
+}
+
+/* Four tabs here, so F8 is free: it toggles the keyboard light and stays
+   on the screen it was pressed on. */
+LS_CASE(f8_toggles_the_keyboard_light)
+{
+    setup(115, 27);
+    ls_tui_screen_show(2);
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(1, s_keylights);
+    LS_EQ_INT(2, ls_tui_screen_current());
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(2, s_keylights);
+    /* F1..F4 are still the tabs. */
+    LS_CHECK(ls_tui_router_key(LS_TK_F2, 0));
+    LS_EQ_INT(1, ls_tui_screen_current());
+    LS_EQ_INT(2, s_keylights);
+}
+
+LS_CASE(f8_without_the_hook_changes_nothing)
+{
+    setup(115, 27);
+    ls_tui_screen_set_keylight_cb(NULL);
+    ls_tui_screen_show(3);
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(0, s_keylights);
+    LS_EQ_INT(3, ls_tui_screen_current());
 }
 
 LS_CASE(tapping_a_tab_selects_that_screen)
@@ -604,17 +635,17 @@ LS_CASE(status_taps_do_not_open_help_and_titles_follow_every_switch)
             for (int c = 0; c < s_cols; c++) {
                 LS_CHECK(ls_tui_router_touch(c, 0));
                 ls_tui_router_draw(&g_sf);
-                LS_CHECK_MSG(!grid_has("KEYS"), "status tap %d opened help", c);
+                LS_CHECK_MSG(!grid_has("TAP HERE"), "status tap %d opened help", c);
                 LS_EQ_INT(order[i], ls_tui_screen_current());
             }
         }
         LS_EQ_INT(0, s_rotates);
         LS_CHECK(ls_tui_router_key(LS_TK_F10, 0));
         ls_tui_router_draw(&g_sf);
-        LS_CHECK(grid_has("KEYS"));
+        LS_CHECK(grid_has("TAP HERE") && !grid_has("SHIFT TAB"));      /* no keyboard: what a finger does */
         LS_CHECK(ls_tui_router_key(LS_TK_ESC, 0));
         ls_tui_router_draw(&g_sf);
-        LS_CHECK(!grid_has("KEYS"));
+        LS_CHECK(!grid_has("TAP HERE"));
         ls_tui_status_set_clock("");
     }
 }

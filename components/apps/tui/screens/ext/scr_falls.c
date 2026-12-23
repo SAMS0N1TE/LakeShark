@@ -10,6 +10,8 @@
 #include "../../ls_deskframe.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
+#include "../../ls_slide.h"
+#include "../../ls_radio_panel.h"
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
@@ -429,6 +431,7 @@ static void open_preset_picker(void)
 }
 
 static void open_radio_picker(void) { ls_rsel_open(LS_RSEL_WATERFALL, picked); }
+static tui_rect s_radio_key;   /* a square face with nothing to show: the way out */
 
 /* How many of the buttons below apply: RADIO alone for a data view, BAND
    for a spectrum, MODE for an SDR, and FM's TUNE and SWEEP when FM is it. */
@@ -709,6 +712,10 @@ static void draw_inner(tui_surface *sf, tui_rect area)
                         ls_wf_source_idle() == LS_WF_IDLE_BUSY ? "Stop owner or change RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_FAILED ? "Choose another RADIO or retry" :
                         "Wait, or tap RADIO to change");
+        if (ls_tui_is_square() && body.h >= 12) {
+            s_radio_key = tui_rect_make(body.x + (body.w - 21) / 2, body.y + body.h - 4, 21, 3);
+            ls_freq_key_draw(sf, s_radio_key, "RADIO", 0, TUI_GREEN, true);
+        }
         id_draw(sf, body);
         return;
     }
@@ -719,6 +726,7 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 
 static void draw(tui_surface *sf, tui_rect area)
 {
+    s_radio_key.h = 0;
     draw_inner(sf, area);
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk() && area.w >= 50 && area.h >= 16) ls_df_end(sf);
@@ -780,6 +788,7 @@ static bool touch(int col, int row)
         return s_data < 0 && ls_wf_touch(col, row);
     }
 #endif
+    if (s_radio_key.h > 0 && tui_rect_contains(s_radio_key, col, row)) { open_radio_picker(); return true; }
     int i = ls_btn_hit(col, row);
     if (i >= 0 && id_button() && i == base_count()) { identify(); return true; }
     if (i >= 0 && i < base_count()) {

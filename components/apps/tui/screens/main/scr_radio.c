@@ -19,6 +19,7 @@
 #if defined(CONFIG_LS_RX_HEAD) && CONFIG_LS_RX_HEAD
 
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
 #include "../../ls_deskframe.h"
@@ -114,7 +115,7 @@ static const ls_opt_ctx_t CTX_HEAD = { .name = "RADIO", .job = LS_RSEL_FM, .radi
 
 static void draw_glass(tui_surface *sf, tui_rect r, const ls_rx_head_t *h)
 {
-    const bool wide = ls_tui_is_wide();
+    const bool wide = ls_tui_is_wide() && !ls_tui_is_square();
     ls_radio_glass_bezel(sf, r, "RX HEAD");
     const int x0 = r.x + 2, iw = r.w - 4, last = r.y + r.h - 2;
     if (iw < 16 || r.h < 4) return;
@@ -214,6 +215,7 @@ static void desk_fill(int which, ls_dui_menu_t *m)
 }
 static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_GREEN };
 #endif
+static int s_square_n;   /* decoders on the square face's bottom keys */
 static void draw_inner(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
 {
@@ -243,7 +245,7 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 {
     if (ls_calls_active()) { ls_wf_source_release(); ls_calls_draw(sf, area); return; }
     s_frame++;
-    const bool wide = ls_tui_is_wide();
+    const bool square = ls_tui_is_square(), wide = ls_tui_is_wide() && !square;
     const ls_rx_head_t *h = lakeshark_fm_rx_head();
     const int n = h ? h->n : 0;
     /* First look at a preset: the decoder's panel, not the voice's - the
@@ -269,6 +271,45 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 #else
     const int deck_h = desk ? 1 : wide ? 3 : 5;
 #endif
+    if (square) {
+        /* The bottom keys: what is received, then its decoders. The deck is
+           on the bottom sheet. */
+        ls_btn_t k[LS_RX_SLOTS + 1] = { { "MODE", NULL, 'm', false, false } };
+        int nk = 1;
+        if (n > 1) for (int i = 0; i < n && nk < 5; i++) {
+            const ls_rx_panel_t *pn = ls_rx_panel_for(h->slot[i].p);
+            k[nk++] = (ls_btn_t){ pn->tab ? pn->tab : h->slot[i].p->name, NULL, (char)('1' + i), i == s_focus };
+        } else {
+            k[nk++] = (ls_btn_t){ "CALLS", NULL, 'c', false, false };
+            k[nk++] = (ls_btn_t){ "SWEEP", NULL, 'w', false, false };
+        }
+        static const uint8_t hue[] = { TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_MAGENTA, TUI_BLUE };
+        ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, area.y + area.h - 3, area.w, 3), k, nk, -1, SLOT_TABS, 1, hue);
+        s_square_n = n > 1 ? n : 0;
+        area.h -= 3;
+        /* A decoder with something to read gets the glass; the voice has the
+           big figures and the spectrum. */
+        const bool reads = n && !(h->slot[s_focus].p->needs.flags & LS_RX_F_AUDIO);
+        const int gh = reads ? 6 : 10;
+        draw_glass(sf, tui_rect_make(area.x, area.y, area.w, gh), h);
+        ls_wf_source_select(LS_WF_SRC_FM);
+        ls_wf_source_pump();
+        const char *why = reads ? NULL : ls_wf_idle_reason();
+        const int wh = reads ? 0 : why ? 1 : 4;
+        if (reads) { }
+        else if (why) tui_put_str(sf, area, area.x + 2, area.y + 10, why, LS_ATTR_DIM);
+        else ls_wf_draw_mini(sf, tui_rect_make(area.x, area.y + 10, area.w, wh));
+        s_panel = tui_rect_make(area.x, area.y + gh + wh, area.w, area.h - gh - wh);
+        if (s_shown) {
+            s_shown->draw(sf, s_panel, s_frame);
+            snprintf(s_hint, sizeof(s_hint), "%s", s_shown->hint);
+        } else {
+            ls_panel_box(sf, s_panel, "RX HEAD", TUI_CYAN);
+            tui_put_str(sf, s_panel, s_panel.x + 2, s_panel.y + 2, ls_tr("no decoder running: MODE picks one"), LS_ATTR_DIM);
+        }
+        ls_btn_bar_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), deck, N_DECK, -1, SLOT_DECK);
+        return;
+    }
     s_deck = wide ? tui_rect_make(area.x, area.y, area.w, deck_h)
                   : tui_rect_make(area.x, area.y + area.h - deck_h, area.w, deck_h);
     tui_rect body = wide ? tui_rect_make(area.x, area.y + deck_h, area.w, area.h - deck_h)
@@ -366,6 +407,12 @@ static bool touch(int col, int row)
     const int d = ls_btn_hit_slot(col, row, SLOT_DECK);
     if (d >= 0) return deck_action(d);
     const int t = ls_btn_hit_slot(col, row, SLOT_TABS);
+    if (t >= 0 && ls_tui_is_square()) {
+        if (!t) return deck_action(1);
+        if (s_square_n) s_focus = t - 1;
+        else deck_action(t + 2);
+        return true;
+    }
     if (t >= 0) { s_focus = t; return true; }
     return s_shown && s_shown->touch && s_shown->touch(col, row);
 }

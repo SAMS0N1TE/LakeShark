@@ -12,15 +12,15 @@
   <header class="title on" id="titlebar"><span class="logo">/|~</span> LakeShark Studio <span id="title-app"></span><span class="keys">[_][&#9633;][x]</span></header>
   <nav id="menubar"></nav>
   <div id="toolbar">
-    <button class="key" data-cmd="app.new" title="New app">New app</button>
-    <button class="key" data-cmd="file.save" title="Save">Save</button>
+    <button class="key" data-cmd="app.new">New app</button>
+    <button class="key" data-cmd="file.save">Save</button>
     <span class="sep">|</span>
     <button class="key" data-cmd="build.build">Build <i>F7</i></button>
     <button class="key" data-cmd="build.run">Run <i>F5</i></button>
     <button class="key primary" data-cmd="board.install">Install <i>F8</i></button>
     <button class="key" data-cmd="board.open">Open on board</button>
     <span class="sep">|</span>
-    <button class="key" data-cmd="view.palette" title="Every command">Commands <i>Ctrl+Shift+P</i></button>
+    <button class="key" data-cmd="view.palette">Commands <i>Ctrl+Shift+P</i></button>
     <span class="grow"></span>
     <span id="chip-sim" class="chip">SIM off</span>
     <span id="chip-board" class="chip">BOARD ?</span>
@@ -29,7 +29,7 @@
   <main id="dock"></main>
   <footer id="status">
     <span id="st-text">Ready</span><span class="grow"></span>
-    <span id="st-problems" class="badge" title="Problems">x 0  ! 0</span>
+    <span id="st-problems" class="badge">x 0  ! 0</span>
     <span id="st-build"></span><span id="st-git"></span><span id="st-pos"></span><span id="st-api"></span>
   </footer>
 </div>
@@ -42,7 +42,12 @@
 <div id="palette" hidden><div class="win pal"><input id="pal-q" type="text" spellcheck="false" autocomplete="off"><div id="pal-list" class="list"></div></div></div>
 <script src="static/vendor/codemirror.js"></script>
 <script src="static/biome.js"></script>
+<script src="static/csource.js"></script>
+<script src="static/design.js"></script>
+<script src="static/proof.js"></script>
+<script src="static/air.js"></script>
 <script src="static/studio.js"></script>
+<script src="static/live.js"></script>
 <script src="static/updater.js"></script>
 </body>
 </html>

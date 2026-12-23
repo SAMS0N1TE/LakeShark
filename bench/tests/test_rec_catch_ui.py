@@ -79,7 +79,7 @@ for wide in (False, True):
     mode = ["-l"] if wide else []
     sfx = "-wide" if wide else ""
     idle = render("watch-all" + sfx, *mode, "-k", "4x")
-    assert "WATCH ALL" in idle and "432.72" in idle and "435.12" in idle and "H watch" in idle
+    assert "WATCH ALL" in idle and "432.72" in idle and "435.12" in idle and "Tap a burst" in idle and "H watch" not in idle
     opts = render("watch-options" + sfx, *mode, "-k", "4xo")
     assert "Watch" in opts and "Channels" in opts and "Only 433.92" in opts and "0 of 8" in opts
     chan = render("watch-channels" + sfx, *mode, "-k", "4xo", "-x", "@down,@down,@right")

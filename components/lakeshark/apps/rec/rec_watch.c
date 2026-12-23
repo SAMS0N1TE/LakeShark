@@ -74,6 +74,35 @@ int rec_watch_observe_from(rec_watch_catalog_t *c, rec_source_t source, uint32_t
 {
     return rec_watch_observe_mod(c,source,hz,p,n,boot,ms,peak,reason,NULL,novel);
 }
+/* Rank alone let one radio shut another out for good: with sixteen archived
+   FSK packets in the catalog, every burst the keyboard's CC1101 heard ranked
+   below all of them and was lost, even when the remote was pressed again.
+   So a radio takes a slot from one that holds more than it does and more
+   than its share: while it is below its own share, only something heard once;
+   when it has nothing of its own to give up, anything not pinned, heard once
+   first. Oldest first in both. One-off noise then reuses its own slots, so it
+   costs the others REC_WATCH_SHARE at most. -1: `slot`, the choice by rank,
+   stands. */
+static int share_slot(const rec_watch_catalog_t *c, rec_source_t source, int slot)
+{
+    int held[REC_SOURCE_COUNT] = {0};
+    for (int i = 0; i < REC_WATCH_SLOTS; i++)
+        if (c->record[i].event.id && c->record[i].event.source < REC_SOURCE_COUNT)
+            held[c->record[i].event.source]++;
+    if (slot >= 0 && (!c->record[slot].event.id || c->record[slot].event.source != source ||
+                      held[source] >= REC_WATCH_SHARE)) return -1;
+    const int floor = held[source] > REC_WATCH_SHARE ? held[source] : REC_WATCH_SHARE;
+    int take = -1;
+    for (int i = 0; i < REC_WATCH_SLOTS; i++) {
+        const rec_watch_event_t *e = &c->record[i].event;
+        if (e->pinned || e->source >= REC_SOURCE_COUNT || held[e->source] <= floor ||
+            (slot >= 0 && e->count > 1)) continue;
+        const rec_watch_event_t *best = take < 0 ? NULL : &c->record[take].event;
+        if (!best || (e->count > 1) < (best->count > 1) ||
+            ((e->count > 1) == (best->count > 1) && e->order < best->order)) take = i;
+    }
+    return take;
+}
 int rec_watch_observe_mod(rec_watch_catalog_t *c, rec_source_t source, uint32_t hz,
     const int32_t *p, int n, uint32_t boot, uint64_t ms,
     int peak, int reason, const rec_fsk_mod_t *mod, bool *novel)
@@ -139,6 +168,8 @@ int rec_watch_observe_mod(rec_watch_catalog_t *c, rec_source_t source, uint32_t 
             slot=i; slot_rank=rank; slot_class=klass;
         }
     }
+    const int shared = share_slot(c, source, slot);
+    if (shared >= 0) slot = shared;
     if (slot < 0 || c->next_id == UINT32_MAX) {
         if (c->rejected < UINT32_MAX) c->rejected++;
         return -1;

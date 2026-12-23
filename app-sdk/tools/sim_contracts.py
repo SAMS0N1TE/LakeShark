@@ -11,6 +11,7 @@ import apidoc
 def generate(output):
     code = ['#include "lakeshark_app.h"', '#include "lakeshark_ui.h"', '#include "lap3d.h"',
             '#include "ls_lap_radio.h"', '#include "ls_lap_api.h"', '#include <stdio.h>', '#include <string.h>', '#include "ls_lap_sys.h"',
+            '#include "%s"' % (apidoc.SDK.parent / 'bench' / 'shims' / 'ls_lap_hot.h').as_posix(),
             'const char *ls_lap_sim_call = "runtime";']
     names = []
     for e in apidoc.entries():
@@ -50,6 +51,16 @@ def generate(output):
         family = 'LAP_SD' if n.startswith('lap_sd_') else 'LAP_NET' if n.startswith(('lap_tcp_', 'lap_net_')) else 'LAP_SD' if n.startswith(('lap_save', 'lap_load', 'lap_settings_', 'lap_file_flush')) else 'LAP_RX'
         if ret == 'int' and n.startswith(('lap_packet_', 'lap_edges_', 'lap_scan_', 'lap_record_', 'lap_replay_', 'lap_channels_', 'lap_io_', 'lap_tx_', 'lap_nfc_', 'lap_sd_', 'lap_tcp_', 'lap_net_', 'lap_rx_', 'lap_radio_', 'lap_audio_', 'lap_event_', 'lap_seen_', 'lap_service_', 'lap_emit', 'lap_gps_', 'lap_motion_', 'lap_navigation_', 'lap_input_', 'lap_caps', 'lap_dialog_', 'lap_text_', 'lap_confirm', 'lap_choose', 'lap_save', 'lap_load', 'lap_settings_', 'lap_file_flush')) and not n.endswith(('dropped', 'source')):
             code += [' if (result == %s_EINVAL || result == %s_EACCES) fprintf(stderr, "simulator contract: %s %%s (%%d)\\n", result == %s_EINVAL ? "EINVAL" : "permission denied", result);' % (family, family, n, family)]
+        kinds = dict(zip(argv, parts))
+        if argv[:2] == ['x', 'y']:                       # it draws at a place: Studio may ask which line, and where
+            words = next((a for a in argv if re.search(r'const char \*\s*%s$' % a, kinds[a].strip()) and a != 'entry'), None)
+            wide = 'w' if 'w' in argv else 'len' if 'len' in argv and 'vline' not in n else '3' if 'big' in n else \
+                '(%s ? (int)strlen(%s) : 0)' % (words, words) if words else '1'
+            if n == 'lap_ui_chip': wide = 'result - x'
+            high = 'h' if 'h' in argv else 'rows' if 'rows' in argv else 'len' if 'vline' in n else '5' if 'big' in n else '1'
+            code += [' if (ls_lap_hot_tracing) ls_lap_hot_drew("%s", x, y, %s, %s);' % (n, wide, high)]
+        elif n == 'lap_clear':
+            code += [' if (ls_lap_hot_tracing) ls_lap_hot_drew("lap_clear", 0, 0, lap_cols(), lap_rows());']
         code += [' ls_lap_sim_call = previous;', ' return result;' if ret != 'void' else '', '}']
         names.append(n)
     output = Path(output); output.mkdir(parents=True, exist_ok=True)

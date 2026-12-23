@@ -13,11 +13,17 @@
     return { x: Math.max(0, Math.min(w - 1, Math.floor((e.clientX - box.left) * w / box.width))),
              y: Math.max(0, Math.min(h - 1, Math.floor((e.clientY - box.top) * h / box.height))) };
   }
+  // Studio's "which line?": the next press names its cell instead of tapping it.
+  window.studioCellAt = (clientX, clientY) => {
+    const p = position({ clientX, clientY });
+    return p && [Math.floor(p.x / (cm ? cm.cw : CELL_W)), Math.floor(p.y / (cm ? cm.ch : CELL_H))];
+  };
+  window.studioCursor = () => { canvas.style.cursor = window.studioPicking ? 'help' : 'crosshair'; };
   function emit(phase, p) { say(`term touch ${phase} ${p.x} ${p.y}`); }
   function ring(e) {
     const dot = document.createElement('span');
-    dot.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;width:24px;height:24px;` +
-      'border:2px solid #7de5ff;border-radius:50%;pointer-events:none;z-index:100;transform:translate(-50%,-50%)';
+    dot.style.cssText = `position:fixed;left:${e.clientX}px;top:${e.clientY}px;width:22px;height:22px;` +
+      'border:2px solid #7de5ff;pointer-events:none;z-index:100;transform:translate(-50%,-50%)';
     document.body.appendChild(dot);
     dot.animate([{ opacity: .9 }, { opacity: 0, transform: 'translate(-50%,-50%) scale(1.8)' }], 350);
     setTimeout(() => dot.remove(), 350);
@@ -37,6 +43,7 @@
         if (!live || (!cm && !term) || finger || e.button !== 0) return;
         const p = position(e); if (!p) return;
         e.preventDefault();
+        if (window.studioPicking) { window.studioPicking = false; window.studioCursor(); parent.studioPicked?.(...window.studioCellAt(e.clientX, e.clientY)); return; }
         canvas.setPointerCapture?.(e.pointerId);
         finger = { id: e.pointerId, start: p, last: p, clientX: e.clientX, clientY: e.clientY };
         canvas.style.cursor = 'grabbing';

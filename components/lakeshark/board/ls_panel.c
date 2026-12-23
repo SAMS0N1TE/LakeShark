@@ -127,6 +127,24 @@ void ls_panel_fb_present_rows(int y0, int y1)
     }
 }
 
+#if defined(LS_SWIPE_TRIAL)
+void ls_panel_scan(ls_panel_scan_t *out)
+{
+    const uint32_t last = __atomic_load_n(&s_last_refresh_us, __ATOMIC_ACQUIRE);
+    const int64_t now = esp_timer_get_time();
+    out->end_us = now - (uint32_t)((uint32_t)now - last);
+    out->frame_us = s_frame_us;
+    out->blank_lines = s_pd ? s_pd->vfp + s_pd->vsync + s_pd->vbp : 0;
+    out->lines = s_pd ? s_pd->h + out->blank_lines : 1;
+}
+uint16_t *ls_panel_fb_spare(void) { return s_frames[!s_back]; }
+void ls_panel_fb_show(int which)
+{
+    if (s_panel && s_pd && s_frames[which & 1])
+        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, s_pd->w, 1, s_frames[which & 1]);
+}
+#endif
+
 /* The refresh count is the one number that says the scan is running
    at all: a panel showing a frozen picture and a panel whose DMA has stopped
    look the same from the outside. */

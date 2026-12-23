@@ -195,7 +195,10 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         return NULL;
     case LS_RSEL_CELL:
         if (r == LS_RSEL_SDR_RTL) return NULL;
-        if (r == LS_RSEL_SDR_HACKRF) return "RTL-SDR surveys; HackRF is HIGH RATE";
+        if (r == LS_RSEL_SDR_HACKRF) return "Use HIGH RATE for the HackRF";
+        /* An LR2021 hands over the middle 513 kHz of a carrier as samples:
+           enough for the cell search. The other LoRa chips give packets only. */
+        if (r == LS_RSEL_LORA) return !strcmp(ls_rsel_name(LS_RSEL_LORA), "LR2021") ? NULL : "Cells need the LR2021 or an RTL-SDR";
         return kind ? kind : "Cannot hear the LTE bands";
     case LS_RSEL_MIXRF:
         if (r == LS_RSEL_CC1101 || r == LS_RSEL_NRF24 || r == LS_RSEL_NFC) return NULL;
@@ -234,8 +237,8 @@ static bool unlisted(ls_rsel_radio_t r)
     return false;
 }
 
-/* Whether any radio at all can do the job now. When none can - CELL is
-   the SDRs' alone, ACARS too without an LR2021, MIX-RF the keyboard
+/* Whether any radio at all can do the job now. When none can - CELL and
+   ACARS are the SDRs' without an LR2021, MIX-RF the keyboard
    board's - the absent rows are the only sentence that helps, so they stay. */
 static bool job_has_radio(ls_rsel_job_t job)
 {
@@ -271,7 +274,7 @@ static const order_t ORDER[LS_RSEL_JOBS] = {
                                     LS_RSEL_NRF24, LS_RSEL_WIFI, LS_RSEL_BLE } },
     [LS_RSEL_FIND2]        = { 7, { LS_RSEL_SDR_RTL, LS_RSEL_SDR_HACKRF, LS_RSEL_LORA, LS_RSEL_CC1101,
                                     LS_RSEL_NRF24, LS_RSEL_WIFI, LS_RSEL_BLE } },
-    [LS_RSEL_CELL]         = { 1, { LS_RSEL_SDR_RTL } },
+    [LS_RSEL_CELL]         = { 2, { LS_RSEL_SDR_RTL, LS_RSEL_LORA } },
     [LS_RSEL_MIXRF]        = { 3, { LS_RSEL_CC1101, LS_RSEL_NRF24, LS_RSEL_NFC } },
     [LS_RSEL_EXPERIMENT]   = { 1, { LS_RSEL_LORA } },
 };

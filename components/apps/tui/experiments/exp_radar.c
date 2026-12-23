@@ -19,6 +19,7 @@
    calibrated in seconds; APPLY saves it as 'lora lrfcorr'. */
 #include "../ls_experiments.h"
 #include "radar_dsp.h"
+#include "exp_views.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -44,6 +45,7 @@ extern const ls_experiment_t exp_radar, exp_offset;
 #define ROWS          12
 #define COLS          49            /* odd: the middle column is the carrier */
 #define SPAN_HZ       240.0f
+#define NEAR_HZ       48.0f     /* the page's closer look: walking, running, a bicycle */
 #define RING_PAIRS    16384         /* 131 ms at 125 kHz                     */
 #define CAL_SETTLE    4             /* rows after a lock before they count   */
 #define CAL_ROWS      20            /* 5 s of them before APPLY              */
@@ -84,6 +86,17 @@ static struct {
                                          differences from it (float holds those) */
 } s_view;
 
+/* More of the same for the page, under the lock: the newest row first, and
+   the speeds and readings in rings. */
+_Static_assert(EXP_RAD_COLS == COLS, "the page's columns");
+static EXT_RAM_BSS_ATTR struct {
+    char wf[2][EXP_RAD_ROWS][COLS];   /* for a walker, and for cars */
+    int n_wf, at_wf;
+    int16_t speed[EXP_RAD_HIST];
+    float ppm[EXP_RAD_HIST];
+    uint32_t n_hist, n_ppm;
+} s_page;
+
 /* the receiver's state: big, so in PSRAM */
 static EXT_RAM_BSS_ATTR radar_dsp_t s_dsp;
 static EXT_RAM_BSS_ATTR radar_row_t s_rows[4];
@@ -116,7 +129,13 @@ static esp_err_t tone_on(uint32_t hz, int dbm) { return ls_lora_cw_begin(hz, dbm
 static esp_err_t tone_keep(void) { return ls_lora_cw_keep(); }
 static void tone_off(void) { (void)ls_lora_cw_end(); }
 #else
+#ifdef LSSIM_AIR
+/* The simulator's other board and the room in front of it. */
+#include "../../../../bench/tools/lssim_exp_air.h"
+static ls_lora_chip_t radio_chip(void) { return air_on() ? LS_LORA_CHIP_LR20XX : LS_LORA_CHIP_SX126X; }
+#else
 static ls_lora_chip_t radio_chip(void) { return LS_LORA_CHIP_SX126X; }
+#endif
 static esp_err_t tone_on(uint32_t hz, int dbm) { (void)hz; (void)dbm; return ESP_ERR_NOT_SUPPORTED; }
 static esp_err_t tone_keep(void) { return ESP_OK; }
 static void tone_off(void) {}
@@ -146,6 +165,7 @@ static bool start(char *why, size_t n)
     const role_t role = role_now();
     portENTER_CRITICAL(&s_lock);
     memset(&s_view, 0, sizeof(s_view));
+    memset(&s_page, 0, sizeof(s_page));
     s_view.role = role; s_view.hz = hz; s_view.dbm = POWER_DBM[p];
     s_view.since_us = esp_timer_get_time();
     portEXIT_CRITICAL(&s_lock);
@@ -162,6 +182,11 @@ static bool start(char *why, size_t n)
     atomic_store(&s_w, 0); atomic_store(&s_r, 0); atomic_store(&s_gap, false);
     const esp_err_t e = lr_wf_start_consumer(hz - TUNE_BELOW_HZ, consume, NULL);
     if (e != ESP_OK) { snprintf(why, n, "LR2021 I/Q: %s", esp_err_to_name(e)); return false; }
+    s_streaming = true;
+    return true;
+#elif defined(LSSIM_AIR)
+    radar_dsp_init(&s_dsp);
+    radar_dsp_set_background(&s_dsp, s_bg == 0);
     s_streaming = true;
     return true;
 #else
@@ -184,8 +209,9 @@ static void stop(void)
 static float s_prev_peak_hz;
 static void take_row(const radar_row_t *r)
 {
-    char text[COLS + 1];
+    char text[COLS + 1], close[COLS + 1];
     radar_row_text(r, SPAN_HZ, COLS, text);
+    radar_row_text(r, NEAR_HZ, COLS, close);
     const float mps = radar_speed_mps(r->peak_hz, s_view.hz);
     const summary_t sum = { r->carrier_dbfs, r->offset_hz, r->motion_db, r->peak_hz, r->peak_db, r->learning };
     /* where the tone sits against where it should, in ppm of the carrier */
@@ -200,13 +226,19 @@ static void take_row(const radar_row_t *r)
     memmove(s_view.wf[1], s_view.wf[0], (ROWS - 1) * sizeof(s_view.wf[0]));
     memcpy(s_view.wf[0], text, sizeof(text));
     if (s_view.wf_n < ROWS) s_view.wf_n++;
+    s_page.at_wf = (s_page.at_wf + EXP_RAD_ROWS - 1) % EXP_RAD_ROWS;
+    memcpy(s_page.wf[0][s_page.at_wf], close, COLS);
+    memcpy(s_page.wf[1][s_page.at_wf], text, COLS);
+    if (s_page.n_wf < EXP_RAD_ROWS) s_page.n_wf++;
+    const bool twice = r->peak_hz != 0 && s_prev_peak_hz != 0 && fabsf(r->peak_hz - s_prev_peak_hz) <= 20.0f;
+    s_page.speed[s_page.n_hist++ % EXP_RAD_HIST] = r->learning || !twice ? 0 : (int16_t)lroundf(fmaxf(-300.0f, fminf(300.0f, mps)) * 100);
+    s_page.ppm[s_page.n_ppm++ % EXP_RAD_HIST] = ppm;
     s_view.last = sum; s_view.rows++; s_view.locked = true;
     /* the fastest thing seen, decaying over ~10 s so a passer-by stays up;
        only an echo two rows running, within 20 Hz, so a burst from some
        other 915 MHz transmitter (one row, everywhere at once) is not one */
     s_view.peak_hold_mps *= 0.975f;
-    if (r->peak_hz != 0 && s_prev_peak_hz != 0 && fabsf(r->peak_hz - s_prev_peak_hz) <= 20.0f &&
-        fabsf(mps) > fabsf(s_view.peak_hold_mps)) s_view.peak_hold_mps = mps;
+    if (twice && fabsf(mps) > fabsf(s_view.peak_hold_mps)) s_view.peak_hold_mps = mps;
     s_prev_peak_hz = r->peak_hz;
     portEXIT_CRITICAL(&s_lock);
 }
@@ -224,6 +256,11 @@ static void poll(void)
         return;
     }
     if (!s_streaming) return;
+#if !defined(ESP_PLATFORM) && defined(LSSIM_AIR)
+    const size_t got = air_radar(s_view.hz - TUNE_BELOW_HZ, s_ring, RING_PAIRS);
+    const int rows = radar_dsp_feed(&s_dsp, s_ring, got, s_rows, 4);
+    for (int j = 0; j < rows; j++) take_row(&s_rows[j]);
+#endif
     if (atomic_exchange(&s_gap, false)) {
         radar_dsp_reset(&s_dsp);
         portENTER_CRITICAL(&s_lock); s_view.resets++; s_view.locked = false; portEXIT_CRITICAL(&s_lock);
@@ -394,6 +431,52 @@ static int lines_cal(char (*out)[LS_EXP_LINE], int max)
     else LINE("lrfcorr %+.3f; APPLY saves %+.3f", (double)saved, (double)err);
 #undef LINE
     return n;
+}
+
+static bool s_wide;
+void exp_rad_wide(bool on) { s_wide = on; }
+void exp_rad_view(exp_rad_view_t *o, bool cal)
+{
+    memset(o, 0, sizeof(*o));
+    portENTER_CRITICAL(&s_lock);
+    o->started = s_view.role != ROLE_NONE && s_cal == cal;
+    if (o->started) {
+        o->role = s_view.role;
+        o->tone_on = s_view.tone_on; o->timed_out = s_view.timed_out; o->refused = s_view.refused; o->locked = s_view.locked;
+        o->learning = s_view.last.learning;
+        o->hz = s_view.hz; o->dbm = s_view.dbm; o->since_us = s_view.since_us; o->rows = s_view.rows;
+        o->carrier_dbfs = s_view.last.carrier_dbfs;
+        o->offset_hz = s_view.last.offset_hz - TUNE_BELOW_HZ;
+        o->motion_db = s_view.last.motion_db; o->echo_db = s_view.last.peak_db;
+        o->mps = s_page.n_hist ? s_page.speed[(s_page.n_hist - 1) % EXP_RAD_HIST] / 100.0f : 0;
+        o->hold_mps = s_view.peak_hold_mps;
+        o->n_wf = s_page.n_wf;
+        for (int i = 0; i < s_page.n_wf; i++) memcpy(o->wf[i], s_page.wf[s_wide][(s_page.at_wf + i) % EXP_RAD_ROWS], COLS);
+        o->n_hist = s_page.n_hist < EXP_RAD_HIST ? (int)s_page.n_hist : EXP_RAD_HIST;
+        for (int i = 0; i < o->n_hist; i++) o->speed[i] = s_page.speed[(s_page.n_hist - (uint32_t)o->n_hist + (uint32_t)i) % EXP_RAD_HIST];
+        o->n_ppm = s_page.n_ppm < EXP_RAD_HIST ? (int)s_page.n_ppm : EXP_RAD_HIST;
+        for (int i = 0; i < o->n_ppm; i++) o->ppm[i] = s_page.ppm[(s_page.n_ppm - (uint32_t)o->n_ppm + (uint32_t)i) % EXP_RAD_HIST];
+    }
+    portEXIT_CRITICAL(&s_lock);
+    const ls_experiment_t *run = ls_exp_running();
+    o->running = run == (cal ? &exp_offset : &exp_radar);
+    o->everything = s_bg != 0;
+    if (!o->started) { o->role = role_now(); o->hz = ref_hz(cal); o->dbm = POWER_DBM[s_power < 3 ? s_power : 0]; }
+    o->wide = s_wide;
+    o->span_mps = radar_speed_mps(s_wide ? SPAN_HZ : NEAR_HZ, o->hz);
+    if (cal) {
+        o->mean_ready = cal_mean(&o->mean, &o->sd, &o->mean_n);
+        o->tcxo = settings_get_lr_tcxo();
+        o->saved = settings_get_lr_fcorr_ppb() / 1000.0f;
+    }
+}
+const char *exp_rad_why_not(void) { return cal_why_not(NULL); }
+bool exp_rad_apply(char *said, size_t n)
+{
+    if (!cal_apply(said, n)) return false;
+    snprintf(said, n, "Saved %+.3f ppm; measuring again with it on", settings_get_lr_fcorr_ppb() / 1000.0);
+    ls_exp_start(&exp_offset);
+    return true;
 }
 
 static bool configure_any(int argc, char **argv, char *why, size_t n, bool cal)

@@ -25,27 +25,47 @@ static bool cancel, saved;
 #if LAP_NFC
 static atomic_bool tag_owner, tag_seen;
 static bool tag_pending, tag_result_ready, tag_write_pending, tag_working;
-static uint8_t tag_data[2048], tag_write_data[2048];
+EXT_RAM_BSS_ATTR static uint8_t tag_data[512], tag_write_data[144];
 static unsigned tag_write_len;
 static ls_nfc_tag_result_t tag_result;
 static uint8_t expected_uid[10], expected_len;
-bool ls_nfc_tag_open(void) {
-    ls_mixrf_status_t radio;
-    ls_mixrf_snapshot(&radio);
-    if (!ls_mixrf_suite_allowed(&radio))
-        return false;
+#else
+static const bool tag_owner = false, tag_working = false;
+#endif
+
+static bool claim_job(unsigned job) {
     portENTER_CRITICAL(&guard);
-    bool ok = !s.busy && !tag_owner && !tag_working;
+    bool ok = !s.busy && !tag_owner && !tag_working && (job != 3 || s.identified);
     if (ok) {
-        tag_owner = true;
-        tag_pending = true;
-        tag_seen = false;
-        tag_result_ready = false;
-        expected_len = 0;
+        cancel = false;
+#if LAP_NFC
+        if (!job) {
+            tag_owner = tag_pending = true;
+            tag_seen = tag_result_ready = tag_write_pending = false;
+            expected_len = 0;
+        } else
+#endif
+        {
+            request = job;
+            s.busy = true;
+        }
     }
     portEXIT_CRITICAL(&guard);
     return ok;
 }
+
+static bool submit_job(unsigned job) {
+#ifdef LS_NFC_SUITE_HOST
+    ls_mixrf_status_t radio;
+    ls_mixrf_snapshot(&radio);
+    return ls_mixrf_suite_allowed(&radio) && claim_job(job);
+#else
+    return ls_mixrf_suite_claim(job, claim_job);
+#endif
+}
+
+#if LAP_NFC
+bool ls_nfc_tag_open(void) { return submit_job(0); }
 void ls_nfc_tag_close(void) {
     portENTER_CRITICAL(&guard);
     tag_owner = false;
@@ -68,12 +88,12 @@ int ls_nfc_tag_read(ls_nfc_tag_result_t *out, void *data, size_t cap) {
     return e;
 }
 int ls_nfc_tag_write(const void *data, size_t len) {
-    if (len > 2048)
+    if (!data || !len || len > 2048)
         return -20;
     portENTER_CRITICAL(&guard);
     int e = !tag_owner || !tag_seen ? -5 : tag_write_pending ? -3 : 0;
     if (!e) {
-        memcpy(tag_write_data, data, len);
+        if (len <= sizeof(tag_write_data)) memcpy(tag_write_data, data, len);
         tag_write_len = len;
         tag_write_pending = true;
         tag_pending = true;
@@ -82,7 +102,6 @@ int ls_nfc_tag_write(const void *data, size_t len) {
     return e;
 }
 #else
-static const bool tag_owner = false, tag_working = false;
 bool ls_nfc_tag_open(void) { return false; }
 void ls_nfc_tag_close(void) {}
 int ls_nfc_tag_read(ls_nfc_tag_result_t *out, void *data, size_t cap) { return -6; /* LAP_RX_EUNSUPPORTED */ }
@@ -95,24 +114,19 @@ static void message(const char *text) {
     portEXIT_CRITICAL(&guard);
 }
 bool ls_nfc_suite_start(bool read) {
-    if (tag_owner)
-        return false;
+    if (submit_job(read ? 2 : 1)) return true;
     ls_mixrf_status_t radio;
     ls_mixrf_snapshot(&radio);
-    if (!ls_mixrf_suite_allowed(&radio)) {
-        message(radio.nfc ? "Stop CC1101 and nRF24 before NFC work"
-                          : "NFC reader unavailable; use PROBE");
-        return false;
-    }
-    portENTER_CRITICAL(&guard);
-    bool ok = !s.busy;
-    if (ok) {
-        request = read ? 2 : 1;
-        s.busy = true;
-        cancel = false;
-    }
-    portEXIT_CRITICAL(&guard);
-    return ok;
+    char why[96];
+    if (radio.cc_owner || radio.scan_owner) {
+        snprintf(why, sizeof(why), "%s in use by %s", radio.cc_owner ? "CC1101" : "nRF24",
+                 ls_mixrf_owner_name(radio.cc_owner ? radio.cc_owner : radio.scan_owner));
+        message(why);
+    } else if (radio.receive_requested || radio.scan_requested)
+        message("Stop CC1101 or nRF24 capture before NFC work");
+    else
+        message(radio.nfc ? "NFC busy, wait for the current job" : "NFC unavailable, try probe");
+    return false;
 }
 void ls_nfc_suite_stop(void) {
     portENTER_CRITICAL(&guard);
@@ -171,24 +185,7 @@ bool ls_nfc_suite_key(bool b, const char *text) {
     portEXIT_CRITICAL(&guard);
     return ok;
 }
-bool ls_nfc_suite_save(void) {
-    ls_mixrf_status_t radio;
-    ls_mixrf_snapshot(&radio);
-    if (!ls_mixrf_suite_allowed(&radio)) {
-        message(LS_TEXT(t_ls_nfc_suite_stop_cc1101_and_nrf24,
-                        "Stop CC1101 and nRF24 before SD export"));
-        return false;
-    }
-    portENTER_CRITICAL(&guard);
-    bool ok = !s.busy && s.identified;
-    if (ok) {
-        request = 3;
-        s.busy = true;
-        cancel = false;
-    }
-    portEXIT_CRITICAL(&guard);
-    return ok;
-}
+bool ls_nfc_suite_save(void) { return submit_job(3); }
 bool ls_nfc_suite_sector_key(unsigned sector, bool b, const char *text) {
     if (sector >= 40 || !text || strlen(text) != 12)
         return false;
@@ -270,7 +267,6 @@ static bool selected(const ls_nfc_suite_io_t *io, uint8_t uid[10], uint8_t *len,
  * Writable subset is an unlocked NTAG213 (144 user bytes), the memory
  * geometry already handled by this firmware. Larger/dynamic-lock tags are
  * read-only here until a geometry-aware backend is added. */
-#if LAP_NFC
 static bool tag_read_pages(const ls_nfc_suite_io_t *io, unsigned page, uint8_t out[16]) {
     uint8_t tx[4] = {0x30, (uint8_t)page}, rx[20];
     unsigned bits = 0;
@@ -287,36 +283,16 @@ static bool tag_write_page(const ls_nfc_suite_io_t *io, unsigned page, const uin
     append_crc(tx, 6);
     return !io->exchange(tx, 64, rx, sizeof(rx), &bits, false) && bits == 4 && (rx[0] & 15) == 10;
 }
-static void tag_step_inner(const ls_nfc_suite_io_t *io) {
-    uint8_t write_snapshot[144];
-    portENTER_CRITICAL(&guard);
-    bool pending = tag_pending, writing = tag_write_pending;
-    tag_pending = false;
-    tag_write_pending = false;
-    unsigned write_len = tag_write_len;
-    if (writing && write_len <= 144)
-        memcpy(write_snapshot, tag_write_data, write_len);
-    portEXIT_CRITICAL(&guard);
-    if (!pending) {
-        io->end();
-        return;
-    }
+/* Called by the SPI worker only. The SDK and the screen use the same
+   selection, lock checks, page limits, publish-last and readback path. */
+ls_nfc_tag_result_t ls_nfc_tag_once(const ls_nfc_suite_io_t *io, uint8_t *data, size_t cap,
+                                   const uint8_t *write_snapshot, size_t write_len,
+                                   const uint8_t *uid, unsigned uid_len, bool sdk) {
+    static EXT_RAM_BSS_ATTR uint8_t mem[512];
     ls_nfc_tag_result_t result = {0};
-    uint8_t mem[512] = {0};
-    if (!selected(io, result.uid, &result.uid_len, &result.sak, &result.atqa)) {
-        if (tag_seen) {
-            result.kind = 3;
-            tag_seen = false;
-        } else {
-            portENTER_CRITICAL(&guard);
-            tag_pending = tag_owner;
-            portEXIT_CRITICAL(&guard);
-            io->end();
-            return;
-        }
-    } else {
+    bool writing = write_len != 0;
+    if (selected(io, result.uid, &result.uid_len, &result.sak, &result.atqa)) {
         result.kind = 2;
-        tag_seen = true;
         if (result.sak != 0) {
             result.kind = 1;
             result.error = LS_NFC_ERR_UNSUPPORTED_TAG;
@@ -343,31 +319,35 @@ static void tag_step_inner(const ls_nfc_suite_io_t *io) {
             size_t len = 0;
             if (!err)
                 err = ls_t2t_find_ndef(mem, 16 + bytes, 2048, &ndef, &len);
+            /* Only replace a short, leading NDEF followed by a terminator or
+               zero padding. Never extend into another TLV or a lock area. */
+            result.writable = result.writable && !err && mem[15] == 0 && mem[16] == 3 &&
+                              mem[17] != 255 && len <= 141 && (!len || ndef == mem + 18);
+            for (size_t at = 18 + len; result.writable && at < 16 + bytes; ++at) {
+                if (mem[at] == 0xfe) break;
+                if (mem[at]) result.writable = false;
+            }
             if (writing && !err) {
-                if (!result.writable)
+                if (!result.writable || !uid || !write_snapshot || write_len > 141)
                     err = LS_NFC_ERR_UNSUPPORTED_TAG;
-                else if (expected_len != result.uid_len ||
-                         memcmp(expected_uid, result.uid, result.uid_len))
+                else if (uid_len != result.uid_len ||
+                         memcmp(uid, result.uid, result.uid_len))
                     err = LS_NFC_ERR_TRANSPORT;
-                else if (write_len + 3 > result.capacity)
-                    err = LS_NFC_ERR_TOO_LARGE;
-                else if (mem[16] != 3 || mem[17] == 255 || (len && ndef != mem + 18))
-                    err = LS_NFC_ERR_UNSUPPORTED_TAG; /* canonical TLV only */
                 else {
                     uint8_t image[144] = {3, 0};
                     image[write_len + 2] = 0xfe;
                     memcpy(image + 2, write_snapshot, write_len);
                     /* Clear length first. Publish actual length only after ACKed pages. */
-                    if (!tag_write_page(io, 4, image))
+                    if ((sdk && !tag_owner) || !tag_write_page(io, 4, image))
                         err = LS_NFC_ERR_TRANSPORT;
                     for (unsigned at = 4; !err && at < write_len + 3; at += 4) {
                         portENTER_CRITICAL(&guard);
-                        bool active = tag_owner;
+                        bool active = (!sdk || tag_owner);
                         portEXIT_CRITICAL(&guard);
                         if (!active || !tag_write_page(io, 4 + at / 4, image + at))
                             err = LS_NFC_ERR_TRANSPORT;
                     }
-                    if (!tag_owner)
+                    if (sdk && !tag_owner)
                         err = LS_NFC_ERR_TRANSPORT;
                     image[1] = write_len;
                     if (!err && !tag_write_page(io, 4, image))
@@ -392,20 +372,57 @@ static void tag_step_inner(const ls_nfc_suite_io_t *io) {
                 }
             }
             if (err) {
+                result.writable = false;
                 result.error = err;
                 result.kind = 4;
                 len = 0;
             }
             result.len = len;
-            portENTER_CRITICAL(&guard);
-            if (ndef && len)
-                memcpy(tag_data, ndef, len);
-            portEXIT_CRITICAL(&guard);
+            if (ndef && len && len <= cap)
+                memcpy(data, ndef, len);
+            else if (len > cap) {
+                result.len = 0;
+                result.error = LS_NFC_ERR_TOO_LARGE;
+                result.kind = 4;
+            }
         }
+    }
+    io->end();
+    return result;
+}
+#if LAP_NFC
+static void tag_step_inner(const ls_nfc_suite_io_t *io) {
+    uint8_t write_snapshot[144];
+    portENTER_CRITICAL(&guard);
+    bool pending = tag_pending, writing = tag_write_pending;
+    tag_pending = false;
+    tag_write_pending = false;
+    unsigned write_len = tag_write_len;
+    if (pending) tag_result_ready = false;
+    if (writing && write_len <= 144)
+        memcpy(write_snapshot, tag_write_data, write_len);
+    portEXIT_CRITICAL(&guard);
+    if (!pending) {
+        io->end();
+        return;
+    }
+    ls_nfc_tag_result_t result = ls_nfc_tag_once(io, tag_data, sizeof(tag_data), write_snapshot,
+                                                 writing ? write_len : 0, expected_uid, expected_len, true);
+    if (!result.uid_len) {
+        if (tag_seen) {
+            result.kind = 3;
+            tag_seen = false;
+        } else {
+            portENTER_CRITICAL(&guard);
+            tag_pending = tag_owner;
+            portEXIT_CRITICAL(&guard);
+            return;
+        }
+    } else {
+        tag_seen = true;
         memcpy(expected_uid, result.uid, result.uid_len);
         expected_len = result.uid_len;
     }
-    io->end();
     portENTER_CRITICAL(&guard);
     if (tag_owner) {
         tag_result = result;

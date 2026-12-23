@@ -27,7 +27,7 @@ for tft in (False, True):
     for wide in (False, True):
         suffix = ('tft-' if tft else 'amoled-') + ('landscape' if wide else 'portrait')
         text, cells = render('vfo-' + suffix, wide)
-        title = next(y for y, line in cells.items() if ('TUNE  / STEP' if wide else 'TUNE  STEP') in line)
+        title = next(y for y, line in cells.items() if 'TUNE  STEP' in line)
         # Landscape TUNE keeps a third of the width with MODE and FILTER on its
         # right (cf94c4c67): five-cell keys, which still fit the step.
         tune_end = cells[title].find(' MODE ') if wide else -1
@@ -112,7 +112,7 @@ for tft in (False, True):
             assert 'SCAN  ' in seek and 'NEXT' in seek and 'SKIP' in seek
             stop, _ = render('cancel-' + str(idx) + '-' + suffix, wide,
                              '-x', keys[idx] + ',' + keys[4])
-            assert 'SCAN  ' not in stop and ('TUNE  / STEP' if wide else 'TUNE  STEP') in stop
+            assert 'SCAN  ' not in stop and 'TUNE  STEP' in stop
         keyboard, _ = render('keyboard-step-' + suffix, wide, '-k', '/', '-x', '@right')
         assert 'STEP 25k' in keyboard and '162.5750' in keyboard
         seek, _ = render('keyboard-seek-' + suffix, wide, '-k', '.')
@@ -133,7 +133,7 @@ for tft in (False, True):
             moved, _ = render('held-' + shortcut + '-' + suffix, wide, '-k', '.H' + shortcut)
             assert 'SCAN  ' in moved and 'HELD' not in moved
         stopped, _ = render('stop-' + suffix, wide, '-k', '.HX')
-        assert 'SCAN  HELD' not in stopped and ('TUNE  / STEP' if wide else 'TUNE  STEP') in stopped
+        assert 'SCAN  HELD' not in stopped and 'TUNE  STEP' in stopped
         band, _ = render('band-scan-' + suffix, wide, '-k', '0SBSM1')
         assert 'SCAN  ' in band and 'NEXT' in band and 'SKIP' in band
         band_held, _ = render('band-held-' + suffix, wide, '-k', '0SBSM1H')

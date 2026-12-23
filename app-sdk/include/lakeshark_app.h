@@ -22,6 +22,7 @@
 #ifndef LAKESHARK_APP_H
 #define LAKESHARK_APP_H
 
+#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,8 +32,8 @@
 extern "C" {
 #endif
 
-/* The API an app declares. Firmware with API 2.14 runs every 1.x app (1.0 to
-   1.3) and every 2.0 through 2.14 app; older firmware refuses a
+/* The API an app declares. Firmware with API 2.18 runs every 1.x app (1.0 to
+   1.3) and every 2.0 through 2.18 app; older firmware refuses a
    newer app with a clear message. An app that wants to keep running on 1.3
    firmware (2.18 / 2.19) defines LAP_TARGET_API_1 before including this
    header: it is then built as a 1.3 app and the 2.x calls are not declared.
@@ -51,6 +52,7 @@ extern "C" {
    LAP_TARGET_API_211 builds for 2.11 firmware: the 2.12 calls are not declared.
    LAP_TARGET_API_212 builds for 2.12 firmware: the 2.13 calls are not declared.
    LAP_TARGET_API_213 builds for 2.13 firmware: the 2.14 calls are not declared.
+   LAP_TARGET_API_214, _215, _216 and _217 build for that firmware: the later calls are not declared.
    API 2.5 games/assets: include lib/lap_assets.h, lap_game.h, lap_music.h.
    These helpers compile into the app and add no firmware imports. PNG assets
    use caller-owned bounded arenas; SD reads and PCM use existing services. */
@@ -202,7 +204,7 @@ extern "C" {
 #define LAP_API_211 1
 #define LAP_API_212 1
 #define LAP_API_213 1
-#else /* LAP_TARGET_API_214 or the default */
+#elif defined(LAP_TARGET_API_214)
 /* API 2.14: one inbox for every mesh (lap_msg_*) and the shared offline
    translator (lap_xlate_*). */
 #define LAP_API_MAJOR 2
@@ -221,6 +223,88 @@ extern "C" {
 #define LAP_API_212 1
 #define LAP_API_213 1
 #define LAP_API_214 1
+#elif defined(LAP_TARGET_API_215)
+/* API 2.15: the keyboard's CC1101, nRF24 and NFC front end, live (lap_mixrf_*). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 15
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
+#define LAP_API_215 1
+#elif defined(LAP_TARGET_API_216)
+/* API 2.16: the LTE cells around the board (lap_cell_*, at the end). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 16
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
+#define LAP_API_215 1
+#define LAP_API_216 1
+#elif defined(LAP_TARGET_API_217)
+/* API 2.17: a map in the app, a server, the keyboard chips' registers (at the end). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 17
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
+#define LAP_API_215 1
+#define LAP_API_216 1
+#define LAP_API_217 1
+#else /* LAP_TARGET_API_218 or the default */
+/* API 2.18: what the board hears around it, sensors to sondes (at the end). */
+#define LAP_API_MAJOR 2
+#define LAP_API_MINOR 18
+#define LAP_API_21 1
+#define LAP_API_22 1
+#define LAP_API_23 1
+#define LAP_API_24 1
+#define LAP_API_25 1
+#define LAP_API_26 1
+#define LAP_API_27 1
+#define LAP_API_28 1
+#define LAP_API_29 1
+#define LAP_API_210 1
+#define LAP_API_211 1
+#define LAP_API_212 1
+#define LAP_API_213 1
+#define LAP_API_214 1
+#define LAP_API_215 1
+#define LAP_API_216 1
+#define LAP_API_217 1
+#define LAP_API_218 1
 #endif
 #define LAP_MAGIC     0x3150414Cu   /* "LAP1" */
 
@@ -422,7 +506,8 @@ enum {
    firmware before API 2.4). Join using LINK or the API 2.4 Wi-Fi service. Connect returns
    a handle >=0 or an error; poll state until CONNECTED or a negative error.
    Timeout (1..30000 ms) covers asynchronous DNS + connect, not stream lifetime.
-   Host is DNS name or numeric IPv4, <=253 chars. IPv6/TLS/listening unsupported.
+   Host is DNS name or numeric IPv4, <=253 chars. No IPv6, no TLS; to be
+   called instead of calling: lap_tcp_listen (API 2.17).
    send copies up to 4096 bytes into a bounded queue and returns bytes accepted
    (may be partial), EAGAIN if full/pending. Acceptance is not delivery.
    recv copies up to 4096 bytes, EAGAIN when empty/pending, 0 on peer EOF after
@@ -450,13 +535,25 @@ void lap_tcp_close(int handle);
 
 int  lap_cols(void);            /* the app's area, in cells */
 int  lap_rows(void);
-void lap_clear(uint8_t attr);
-void lap_put_str(int x, int y, const char *s, uint8_t attr);
-void lap_put_cell(int x, int y, int16_t ch, uint8_t attr);
-void lap_fill(int x, int y, int w, int h, int16_t ch, uint8_t attr);
-void lap_hline(int x, int y, int len, int16_t ch, uint8_t attr);
-void lap_vline(int x, int y, int len, int16_t ch, uint8_t attr);
-void lap_box(int x, int y, int w, int h, const char *title, uint8_t attr);
+void lap_clear(uint8_t attr);                               /* the whole area blank, in attr's ground */
+void lap_put_str(int x, int y, const char *s, uint8_t attr); /* words from cell x, y; cut at the area's edge */
+/* The same with printf's fields, up to 119 characters. Compiled into the app,
+   so it runs on every firmware. */
+__attribute__((format(printf, 4, 5)))
+static inline void lap_printf(int x, int y, uint8_t attr, const char *fmt, ...)
+{
+    char text[120];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), fmt, ap);
+    va_end(ap);
+    lap_put_str(x, y, text, attr);
+}
+void lap_put_cell(int x, int y, int16_t ch, uint8_t attr);  /* one cell: a character, or LAP_BLOCK, LAP_SEXT, LAP_BRAILLE.. */
+void lap_fill(int x, int y, int w, int h, int16_t ch, uint8_t attr); /* every cell of a block */
+void lap_hline(int x, int y, int len, int16_t ch, uint8_t attr); /* a row of one character */
+void lap_vline(int x, int y, int len, int16_t ch, uint8_t attr); /* a column of one character */
+void lap_box(int x, int y, int w, int h, const char *title, uint8_t attr); /* a frame, its title in the top edge */
 /* A 3x5 character made of blocks (0-9, A-Z); false when there is no figure. */
 bool lap_big_char(int x, int y, char c, uint8_t attr);
 /* An RGB565 picture over the cells x,y,w,h, scaled to fit. `pixels` must stay
@@ -609,7 +706,7 @@ typedef struct {
     int64_t unix;
     bool synced;                /* set from GPS, the network or the RTC */
 } lap_time_t;
-void lap_time(lap_time_t *out);
+void lap_time(lap_time_t *out);  /* now, by the board's clock */
 
 typedef struct {
     int percent;                /* 0..100 */
@@ -1359,12 +1456,14 @@ enum {
     LAP_HW_WORKER_DSP = 1u << 22, LAP_HW_MDNS = 1u << 23
 };
 enum { LAP_SCREEN_SMALL, LAP_SCREEN_MEDIUM, LAP_SCREEN_LARGE };
+/* The owner's units (SETTINGS). Neither bit: firmware from before 3.6.1. */
+enum { LAP_DISPLAY_IMPERIAL = 1u, LAP_DISPLAY_METRIC = 2u };
 typedef struct {
     uint16_t size, version; /* firmware fills size, version=1 */
     uint32_t hardware, granted, radio_present, radio_tx, radio_kinds;
     uint16_t width_px, height_px;
     uint8_t screen_class, radio_count;
-    uint16_t reserved;
+    union { uint16_t reserved; uint16_t display_flags; };     /* LAP_DISPLAY_* */
     uint8_t radio_kind[LAP_RADIOS_MAX]; /* kind at each radio-list index */
 } lap_caps_t;
 uint32_t lap_api_version(void); /* (major << 16) | minor */
@@ -2068,7 +2167,7 @@ typedef struct {
    SD, then page count (0 at end). All snapshots are immutable until close.
    Waypoint IDs are snapshot-local; place IDs are the saved library keys.
    No arbitrary path, no recording/marker mutation. Close/unload abandons work.
-   CartoCore tile/feature rendering is not exported: see INPUT_SENSORS.md. */
+   The map itself: lap_map_draw, API 2.17. */
 int lap_navigation_open(int kind);
 int lap_navigation_read(int handle, uint32_t first, lap_navigation_point_t *out, int max);
 void lap_navigation_close(int handle);
@@ -3057,6 +3156,377 @@ static inline int lap_pin_tone(const char *role, uint32_t hz) { return lap_pin_p
 static inline int lap_pin_pressed(const char *role)
 { int v = lap_pin_read(role); if (v < 0) return v; return v == 0; }
 #endif /* user pin map */
+
+#if defined(LAP_API_215)
+/* ---- API 2.15: the keyboard's three radios, live ------------------------ */
+/* The T-Display-P4 keyboard carries a sub-GHz radio (CC1101), a 2.4 GHz one
+   (nRF24) and an NFC front end. These calls give an app what the MIXRF
+   screens show: a level sweep, one frequency with its pulses, 2.4 GHz
+   activity or packets, readers' fields and cards. The three run side by
+   side, one job each. Receive only, but for the NFC loop's own card poll:
+   sending stays with lap_tx_*, whole tags with lap_nfc_*. LAP_RADIO_KIND_MIXRF
+   in the packet, edge and send calls is the same CC1101, so stop
+   LAP_MIXRF_SUBGHZ before those; a tag reader wants all three free.
+
+   Needs LAP_CAP_RADIO_RX. A start call answers 0 (accepted: the radio's own
+   task does the work, no call here waits) or
+     LAP_RX_EAGAIN   the keyboard is being looked for; ask again next tick
+     LAP_RX_ENODEV   no keyboard, or that radio does not answer
+     LAP_RX_EBUSY    REC, FIND, the MIXRF screen, an open tag reader, a
+                     transmission or another app has it; nothing is taken over
+     LAP_RX_ERANGE   a frequency, step, profile, channel or width it cannot do
+   and LAP_RX_EACCES or LAP_RX_EINVAL (outside a callback, a bad pointer).
+   Starting a radio again changes its job and forgets what it had read. A
+   radio that fails stops by itself: its bit leaves lap_mixrf_status_t.mine,
+   text says why, and a start call tries again. All of it stops when the app
+   closes; a service keeps it while hidden. One app at a time.
+
+       static void poll(void) {
+           lap_mixrf_status_t st;
+           lap_mixrf_status(&st, sizeof(st));
+           if (!(st.mine & LAP_MIXRF_SUBGHZ)) lap_mixrf_sweep(433000000, 50000, 64, NULL);
+           lap_mixrf_spectrum_t s;
+           if (lap_mixrf_spectrum(&s) > 0 && s.ms != last) { last = s.ms; ... }
+       } */
+enum { LAP_MIXRF_SUBGHZ = 1, LAP_MIXRF_24G = 2, LAP_MIXRF_NFC = 4, LAP_MIXRF_ALL = 7 };
+/* The sub-GHz radio covers 300-348, 387-464 and 779-928 MHz. */
+typedef struct {
+    uint16_t bandwidth_khz;     /* 102, 203, 406 or 650 */
+    uint8_t fsk, reserved;      /* 0 OOK, 1 2-FSK */
+    uint32_t bitrate;           /* 1200, 3800, 9600 or 38400 */
+} lap_mixrf_profile_t;          /* a NULL profile is OOK, 650 kHz, 3800 bit/s */
+enum { LAP_MIXRF_BINS_MAX = 64, LAP_MIXRF_LEVELS_MAX = 128, LAP_MIXRF_PULSES_MAX = 256, LAP_MIXRF_CHANNELS = 84,
+       LAP_MIXRF_ROWS_MAX = 32, LAP_MIXRF_PACKETS_MAX = 16, LAP_MIXRF_POINTS_MAX = 64 };
+
+/* 2 to 64 levels, step_hz apart, over and over; all in one of the three
+   ranges. About 10 ms a step: 64 bins are a line every 0.7 s or so. */
+int lap_mixrf_sweep(uint32_t first_hz, uint32_t step_hz, int bins, const lap_mixrf_profile_t *profile);
+/* Stay on one frequency: ten levels a second and, with pulses, bursts. */
+int lap_mixrf_listen(uint32_t hz, bool pulses, const lap_mixrf_profile_t *profile);
+/* Look for energy on 2400-2483 MHz, 1 MHz a channel, row after row. */
+int lap_mixrf_activity(void);
+/* Receive nRF24 packets at 1 Mbit/s on 2400 + channel MHz (0 to 125) with a
+   3-byte address and a fixed width of 1 to 32 bytes; crc keeps only packets
+   whose 16-bit CRC is right. Never acknowledged. */
+int lap_mixrf_packets(int channel, uint32_t address, int width, bool crc);
+/* Watch for another reader's field; with cards also ask, twice a second and
+   only while no other field is there, whether an NFC-A card lies on the loop. */
+int lap_mixrf_nfc(bool cards);
+/* Stop these of the app's radios (a LAP_MIXRF_* mask). Their readings go with
+   them: copy first what is to stay. */
+void lap_mixrf_stop(unsigned radios);
+
+/* Reads copy one sample out and never wait: 1 copied, 0 none that old (out
+   is zeroed), or an error. age 0 is the newest, 1 the one before it. Only
+   what was heard since the radio's last start is there. ms is on the
+   lap_millis clock, levels are in tenths of a dBm, reserved means ignore. */
+typedef struct {
+    uint32_t ms, first_hz, step_hz;     /* bin i is first_hz + i * step_hz */
+    uint8_t bins, reserved;
+    int16_t level[LAP_MIXRF_BINS_MAX];  /* INT16_MIN past bins */
+    uint16_t reserved2;
+} lap_mixrf_spectrum_t;
+/* The newest whole sweep. */
+int lap_mixrf_spectrum(lap_mixrf_spectrum_t *out);
+
+typedef struct { uint32_t ms, hz; int16_t level; uint16_t reserved; } lap_mixrf_level_t;
+/* One of the last LAP_MIXRF_LEVELS_MAX levels while listening. */
+int lap_mixrf_level(unsigned age, lap_mixrf_level_t *out);
+
+typedef struct {
+    uint32_t ms, hz;
+    uint8_t fsk, reserved;
+    uint16_t count;                     /* how many of us[] are filled */
+    int32_t us[LAP_MIXRF_PULSES_MAX];   /* + carrier or high tone, - gap or low tone, microseconds */
+    uint16_t total;                     /* edges in the whole burst, up to 1024 */
+    uint8_t clipped, reserved2;         /* 1: longer than us[] */
+} lap_mixrf_burst_t;
+/* The newest pulse capture while listening with pulses. */
+int lap_mixrf_burst(lap_mixrf_burst_t *out);
+
+typedef struct { uint32_t ms; uint8_t hit[LAP_MIXRF_CHANNELS]; } lap_mixrf_row_t;  /* 1: energy above about -64 dBm */
+/* One of the last LAP_MIXRF_ROWS_MAX passes over 2400-2483 MHz. */
+int lap_mixrf_row(unsigned age, lap_mixrf_row_t *out);
+
+typedef struct { uint32_t ms; uint8_t channel, length, data[32], crc, reserved; } lap_mixrf_packet_t;
+/* One of the last LAP_MIXRF_PACKETS_MAX nRF24 packets. */
+int lap_mixrf_packet(unsigned age, lap_mixrf_packet_t *out);
+
+typedef struct { uint32_t ms; uint8_t card, level, result, reserved; } lap_mixrf_nfc_point_t;
+/* One of the last LAP_MIXRF_POINTS_MAX looks at the loop. card 0: a field
+   sample, level 1 while a reader's field is there. card 1: a card poll,
+   level 0 to 15, result 0 nothing, 1 noise, 2 an answer, 3 the same twice. */
+int lap_mixrf_nfc_point(unsigned age, lap_mixrf_nfc_point_t *out);
+
+/* Who has a radio, and what it is doing. */
+enum { LAP_MIXRF_FREE = 0, LAP_MIXRF_MINE, LAP_MIXRF_APP, LAP_MIXRF_SCREEN, LAP_MIXRF_REC, LAP_MIXRF_FIND, LAP_MIXRF_READER };
+enum { LAP_MIXRF_IDLE = 0, LAP_MIXRF_SWEEP, LAP_MIXRF_LISTEN, LAP_MIXRF_PULSES, LAP_MIXRF_ACTIVITY, LAP_MIXRF_PACKETS,
+       LAP_MIXRF_FIELD, LAP_MIXRF_CARDS };
+typedef struct {
+    uint16_t size, version;     /* bytes filled in, 1 */
+    uint8_t ready;              /* 0: not looked for yet (the first start call does) */
+    uint8_t present, mine, running; /* LAP_MIXRF_* masks; running: really reading, for whoever has it */
+    uint8_t owner[3], mode[3];  /* sub-GHz, 2.4 GHz, NFC */
+    uint8_t card, field;        /* 1: a card on the loop; another reader's field */
+    uint32_t hz;                /* the sub-GHz radio's last reading */
+    int16_t level;              /* tenths of a dBm, INT16_MIN when it is not reading */
+    uint16_t atqa;              /* the last card's answer */
+    /* Since the board started, whoever used them; they wrap. */
+    uint32_t levels, bursts, bursts_lost, rows, hits, field_samples, field_arrivals, card_polls, card_answers;
+    char text[80];              /* what happened last, in plain words */
+    uint32_t reserved;
+} lap_mixrf_status_t;
+/* 0 or an error; also before the first start call and when another app has
+   the radios. Fills at most size bytes. */
+int lap_mixrf_status(lap_mixrf_status_t *out, size_t size);
+#endif /* API 2.15: the keyboard's radios */
+
+#if defined(LAP_API_216)
+/* ---- API 2.16: the LTE cells around the board --------------------------- */
+/* CELL WATCH's search and its list of cells, for apps. Receive only and read
+   only: the board listens to what every tower broadcasts to every phone (sync,
+   MIB, SIB1) and there is nothing here that transmits, reads traffic or
+   changes the list. Needs LAP_CAP_RADIO_RX. No call waits.
+
+   The search uses an RTL-SDR on the board's USB, or the board's own LR2021
+   when none is plugged in or CELL WATCH's RADIO says so: 600 to 960 MHz, and
+   the middle of each cell, which gives its channel, PCI, level, bandwidth and
+   antenna ports. The LR2021 hears a narrower middle (513 kHz against 1.4 MHz):
+   the same cells when they are strong, bandwidth and ports for fewer of them.
+   MeshCore keeps the LR2021 while it has something to send. The operator, area and cell number are in SIB1, which
+   takes CELL WATCH's HIGH RATE with a HackRF: a cell it has named keeps its
+   name here (LAP_CELL_NAMED). The list is the board's one book of cells, with
+   what CELL WATCH and WARDRIVE heard too, up to 256, kept on the SD card.
+
+   lap_cell_start: a band by its index in lap_cell_bands, or
+   LAP_CELL_ALL_BANDS, once, or over and over with LAP_CELL_KEEP_GOING; or hz,
+   one channel (a multiple of 100 kHz inside a band), looked at again and
+   again, a few times a second, until lap_cell_stop: for a level that follows
+   the antenna. Starting again changes what runs. It answers LAP_RX_OPENING,
+   or LAP_RX_EACCES, _ENODEV (no receiver), _EBUSY (another app's service
+   searches) or _ERANGE. The search stops when the app closes; a service goes
+   on. One radio does one thing at a time: close lap_rx on it first.
+
+   lap_cell_serial steps on every change: poll it, and copy the list when it
+   moved. lap_cells copies up to max records `size` bytes apart
+   (sizeof(lap_cell_t)); view is one LAP_CELLS_BY_* | one LAP_CELLS_ONLY_*.
+
+   A check mark says what was measured and nothing about why: work on a
+   network does most of these. lap_cell_check_text puts one into words. */
+#define LAP_CELL_ALL_BANDS (-1)
+#define LAP_CELL_NETS 6
+enum { LAP_CELL_KEEP_GOING = 1 };
+/* status.state */
+enum { LAP_CELL_IDLE = 0, LAP_CELL_WAITING, /* for the receiver, or for another search to let go */
+       LAP_CELL_POWER,                      /* which channels carry power */
+       LAP_CELL_LISTENING, LAP_CELL_READING /* a channel; the MIB of what is on it */ };
+/* cell.flags */
+enum { LAP_CELL_NAMED = 1, LAP_CELL_TDD = 2, LAP_CELL_BARRED = 4, LAP_CELL_POS = 8, LAP_CELL_HIGH_RATE = 16 };
+/* cell.check */
+enum { LAP_CELL_CHECK_OPERATOR = 1,         /* the operators it names changed */
+       LAP_CELL_CHECK_AREA = 2, LAP_CELL_CHECK_NUMBER = 4,
+       LAP_CELL_CHECK_UNKNOWN = 8,          /* a test code, or not in the list for its country */
+       LAP_CELL_CHECK_TWICE = 16,           /* the same number on two channels or PCIs */
+       LAP_CELL_CHECK_NEWCOMER = 32,        /* new, and much stronger than the channel's usual cells */
+       LAP_CELL_CHECK_NEIGHBOURS = 64 };    /* the channel's usual cells are gone */
+enum { LAP_CELLS_BY_NEWEST = 0, LAP_CELLS_BY_LEVEL = 1, LAP_CELLS_BY_CHANNEL = 2,
+       LAP_CELLS_ONLY_NAMED = 16, LAP_CELLS_ONLY_CHECK = 32 };
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_cell_band_t), 1 */
+    uint16_t band, index;       /* the LTE band number; what lap_cell_start takes */
+    uint32_t low_hz, high_hz;
+    uint32_t first_earfcn, last_earfcn;
+    char region[12];            /* where it is a downlink */
+} lap_cell_band_t;
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_cell_status_t), 1 */
+    uint8_t state, mine;        /* LAP_CELL_*; this app's search is on */
+    uint8_t receiver, percent;  /* an RTL-SDR or LR2021 is there; of the band it is on */
+    int16_t band;               /* the index it is on, -1 when idle */
+    int16_t ended;              /* this app's last search: 0 finished, or a LAP_RX_E* */
+    uint32_t hz, elapsed_ms;
+    uint16_t step, steps;       /* channels in this band */
+    uint16_t found;             /* cells this search heard */
+    uint16_t cells, named, check;   /* in the whole list */
+    uint32_t serial;            /* lap_cell_serial */
+    char text[64];              /* what it is doing, in plain words */
+} lap_cell_status_t;
+typedef struct { uint16_t mcc, mnc; uint8_t mnc_digits, reserved; } lap_cell_net_t;
+typedef struct {
+    uint16_t size, version;     /* sizeof(lap_cell_t), 1 */
+    uint32_t id;                /* this cell, until the board restarts */
+    uint32_t hz, earfcn;        /* the channel; UINT32_MAX off the raster */
+    uint16_t band, pci;
+    uint8_t rb, ports;          /* MIB: 6..100 (20 MHz), 1..4 antennas; 0 not read */
+    uint8_t flags, nets;        /* LAP_CELL_*; how many of net[] */
+    lap_cell_net_t net[LAP_CELL_NETS];  /* SIB1: the operators it serves, first its own */
+    uint32_t cell_id;           /* SIB1: 28 bits, the mast (>> 8) and its sector */
+    uint16_t area, check;       /* SIB1: the tracking area; LAP_CELL_CHECK_* */
+    int16_t level_tenths, best_tenths;  /* near dBm, not calibrated; INT16_MIN not measured */
+    uint32_t looks;             /* captures it was heard in */
+    uint32_t first_unix, last_unix;     /* 0: the board had no clock */
+    uint32_t age_s;             /* since heard; UINT32_MAX: not since the board started */
+    char name[16];              /* "AT&T", "310-410" or "PCI 44" */
+    double lat, lon;            /* where it was strongest, with LAP_CELL_POS */
+} lap_cell_t;
+typedef struct { uint32_t age_s; int16_t level_tenths, reserved; } lap_cell_level_t;
+int lap_cell_bands(lap_cell_band_t *out, int max);          /* how many, 11 today */
+int lap_cell_start(int band, uint32_t hz, uint32_t flags);
+void lap_cell_stop(void);
+int lap_cell_status(lap_cell_status_t *out);
+uint32_t lap_cell_serial(void);
+int lap_cells(lap_cell_t *out, int max, size_t size, uint32_t view);
+/* One cell's newest levels since the start, oldest first: how many. */
+int lap_cell_levels(uint32_t id, lap_cell_level_t *out, int max);
+/* One LAP_CELL_CHECK_* bit in words: 1 written, 0 the cell does not have it. */
+int lap_cell_check_text(uint32_t id, uint32_t bit, char *out, size_t cap);
+/* "AT&T" for 310, 410, 3; "" when the board does not know it. */
+const char *lap_cell_operator(uint16_t mcc, uint16_t mnc, int mnc_digits);
+static inline float lap_cell_mhz(const lap_cell_t *c) { return (float)((double)c->hz / 1e6); }
+#endif /* API 2.16: the LTE cells around the board */
+#if defined(LAP_API_217)
+/* ---- API 2.17: a map in the app ----------------------------------------- */
+/* The board's own offline map, in any rectangle of the app: the same tiles,
+   style and colours MAP has, from the SD card (or the map server, when the
+   owner chose that there). Only in draw(). No permission.
+
+   lap_map_draw puts lat, lon in the middle of the cells x, y, w, h. zoom 0
+   keeps the one it has; others are held to what the map has, view->zoom says
+   which. A new place takes a few frames: state is LAP_MAP_DRAWING until all
+   of it is there. Draw it every frame it is shown and then draw over it:
+   lap_map_path and lap_map_ring draw lines and circles by coordinates in dots;
+   after them lap_put_glass writes with the map showing between the letters.
+   One map an app.
+
+   lap_map_cell and lap_map_at go between coordinates and the app's cells, for
+   the map as it was last drawn. */
+typedef struct { double lat, lon; } lap_geo_t;
+enum { LAP_MAP_EMPTY = 0,           /* no map on the card covers this place */
+       LAP_MAP_DRAWING, LAP_MAP_READY };
+enum { LAP_MAP_NAMES = 1 };         /* lap_map_draw: place names */
+enum { LAP_MAP_DASHED = 1 };        /* lap_map_path, lap_map_ring */
+typedef struct {
+    uint16_t size, version;         /* sizeof(lap_map_view_t), 1 */
+    lap_geo_t at;                   /* what is in the middle */
+    uint8_t state, zoom, zoom_min, zoom_max;
+    float m_per_col, m_per_row;     /* the ground one cell covers there */
+    char text[48];                  /* why there is nothing to see, or "" */
+} lap_map_view_t;
+int lap_map_draw(int x, int y, int w, int h, double lat, double lon, int zoom, unsigned flags, lap_map_view_t *view);
+bool lap_map_cell(double lat, double lon, int *x, int *y);  /* false: not on the map now */
+bool lap_map_at(int x, int y, lap_geo_t *out);
+/* A line through n places (2 to 512), and a circle on the ground. */
+void lap_map_path(const lap_geo_t *at, int n, uint8_t attr, unsigned flags);
+void lap_map_ring(double lat, double lon, float radius_m, uint8_t attr, unsigned flags);
+/* Where MAP was last looking: somewhere to start without a fix. */
+bool lap_map_last(lap_geo_t *at, int *zoom);
+/* Metres between two places, and degrees clockwise from north; bearing may be NULL. */
+double lap_geo_range(double lat0, double lon0, double lat1, double lon1, double *bearing);
+
+/* ---- API 2.17: a server -------------------------------------------------- */
+/* Let phones and computers on the same network connect to the app: a web page
+   it serves, a control panel, a chat. Needs LAP_CAP_NETWORK, and the owner's
+   yes: the first lap_tcp_listen of a launch puts the board's own question on
+   the screen. Until he answers lap_tcp_state(listener) is LAP_TCP_PENDING;
+   then LAP_TCP_LISTENING, or LAP_NET_EACCES for no. Poll it, or accept.
+
+   port 1024 to 65535; LAP_NET_EBUSY when another program has it. Listener
+   and callers are handles like lap_tcp_connect's and share its six slots, so
+   five callers at once; more wait their turn. lap_tcp_accept answers a
+   connected handle, with the caller's address in ip (16 bytes), or
+   LAP_NET_EAGAIN. Read with lap_tcp_recv, answer with lap_tcp_send, then
+   lap_tcp_finish: it sends what is queued and only then hangs up, where
+   lap_tcp_close throws it away. Anybody on that network can connect: check
+   what comes in, and treat it as text, never as orders.
+   In the simulator it answers this PC only (127.0.0.1).
+   lib/lap_httpd.h is a small web server over these calls. */
+#define LAP_TCP_LISTENING 2
+int lap_tcp_listen(int port);
+int lap_tcp_accept(int listener, char *ip, size_t cap);
+void lap_tcp_finish(int handle);
+int lap_tcp_unsent(int handle);     /* bytes lap_tcp_send took that are not on their way yet */
+
+/* ---- API 2.17: the keyboard chips' registers ------------------------------ */
+/* What the lap_mixrf_* modes leave out: the CC1101, nRF24L01+ and ST25R3916 as
+   their datasheets have them. For a radio this app started (lap_mixrf_listen,
+   _packets, _nfc...), while the mode goes on: change its filter, read its
+   frequency error, look into its FIFO.
+
+   lap_mixrf_spi queues one transaction, up to LAP_MIXRF_SPI_MAX bytes as they
+   go to the chip with its select held low, and answers a ticket above 0, or
+   LAP_RX_EAGAIN while 8 wait and LAP_RX_EBUSY for a radio this app is not
+   running. lap_mixrf_spi_result answers LAP_RX_EAGAIN, then the length once,
+   with what the chip sent back in rx, its status byte first; LAP_RX_EIO when
+   it failed or the radio was let go. Take every one: they hold their place
+   until then. Usually within 20 ms. Both need LAP_CAP_RADIO_RX.
+
+   Reading is free. Writing is for receiving: LAP_RX_EACCES for anything that
+   could put a radio on the air or change its power (STX, PA and TX FIFO,
+   auto-acknowledge, the reader's field). One access a transaction. A mode
+   started again sets its chip up afresh. */
+#define LAP_MIXRF_SPI_MAX 48
+int lap_mixrf_spi(unsigned radio, const uint8_t *tx, int n);    /* LAP_MIXRF_SUBGHZ, _24G or _NFC */
+int lap_mixrf_spi_result(int ticket, uint8_t *rx, int cap);
+#endif /* API 2.17 */
+#if defined(LAP_API_218)
+/* ---- API 2.18: what the board hears around it --------------------------- */
+/* Weather sensors, balloons, dog collars, pager channels, LoRa and Z-Wave
+   nodes, aircraft: whatever EXPERIMENTS can listen to, as one list of records.
+   Receive only, with the LoRa chip. Needs LAP_CAP_RADIO_RX. No call waits.
+
+   lap_hear_start asks for one kind and answers LAP_RX_OPENING, or
+   LAP_RX_EBUSY while the owner runs an experiment of his own or another
+   app's service listens. The LoRa chip leaves the mesh meanwhile and goes back
+   at lap_hear_stop or when the app closes; a service goes on. Asking for
+   another kind changes over. Close lap_rx and lap_packet on that chip first.
+
+   lap_hear_status says what runs, also when it is not this app's, and in
+   words how it goes or why not. It answers 0, or why the last start failed:
+   LAP_RX_ENODEV when EXPERIMENTS is not on the board.
+
+   lap_heard copies up to max records (LAP_HEARD_MAX at most), `size` bytes
+   apart (sizeof(lap_heard_t)), of one kind, or 0 for every kind, heard since
+   the board started. They stay after the listening stops. It answers how
+   many, or LAP_RX_EAGAIN: ask again next frame. `has` says which figures were
+   sent; the others are 0. Units are metric: convert when you draw. Pager
+   channels come without what was sent, tyres only when they are marked as the
+   owner's. */
+#define LAP_HEARD_MAX 128
+enum { LAP_HEAR_SENSORS = 1,        /* 315, 433 and 915 MHz: weather, tyres, meters (LR2021) */
+       LAP_HEAR_SONDES,             /* RS41 weather balloons */
+       LAP_HEAR_SONDES_DFM,         /* DFM weather balloons */
+       LAP_HEAR_COLLARS,            /* hunting dogs' collars, 169 MHz */
+       LAP_HEAR_PAGERS,             /* which channels carry POCSAG or FLEX */
+       LAP_HEAR_LORA, LAP_HEAR_ZWAVE, LAP_HEAR_WISUN,
+       LAP_HEAR_UAT,                /* aircraft on 978 MHz */
+       LAP_HEAR_MODES,              /* aircraft answering on 1090 MHz: who and how loud, no place */
+       LAP_HEAR_P25,                /* the P25 profile's channels that are on the air, with their NAC */
+       LAP_HEAR_SIGNALS,            /* the strongest signals of a sweep from 300 to 1100 MHz; count stays 0 */
+       LAP_HEAR_KINDS };            /* one more than the last */
+enum { LAP_HEARD_PLACE = 1, LAP_HEARD_ALT = 2, LAP_HEARD_SPEED = 4, LAP_HEARD_COURSE = 8, LAP_HEARD_CLIMB = 16,
+       LAP_HEARD_TEMP = 32, LAP_HEARD_HUMIDITY = 64, LAP_HEARD_PRESSURE = 128, LAP_HEARD_BATTERY = 256,
+       LAP_HEARD_LEVEL = 512 };
+typedef struct {
+    uint8_t what, battery;          /* LAP_HEAR_*; per cent */
+    uint16_t has;                   /* LAP_HEARD_* */
+    uint32_t hz, count, age_ms;     /* 0 Hz when not known; messages heard; since the last one */
+    float level_dbm;
+    char id[20];                    /* with `what`, who it is */
+    char name[24], text[40];        /* the model or call sign; what it says of itself */
+    double lat, lon;
+    float alt_m, speed_mps, course_deg, climb_mps, temp_c, humidity, pressure_kpa, reserved;
+} lap_heard_t;
+typedef struct {
+    uint16_t size, version;         /* sizeof(lap_hear_status_t), 1 */
+    uint8_t what;                   /* running now, whoever asked; 0 nothing an app can have */
+    uint8_t mine, starting, reserved;
+    char text[48];
+} lap_hear_status_t;
+int  lap_hear_start(int what);
+void lap_hear_stop(void);
+int  lap_hear_status(lap_hear_status_t *out);
+int  lap_heard(int what, lap_heard_t *out, int max, size_t size);
+#endif /* API 2.18 */
 #ifdef __cplusplus
 }
 #endif

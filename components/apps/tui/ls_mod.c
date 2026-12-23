@@ -24,6 +24,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ls_lap.h"
+#include "ls_psram_room.h"
+#include "ls_rt_hook.h"
 #include "ls_task_reap.h"
 #include "ls_tui_screen.h"
 #include "ls_tui_ui.h"
@@ -47,7 +49,9 @@ typedef struct {
     const char *id;
     uint32_t size;
     uint8_t sha[32];
-    bool preload;       /* modules.json "preload": loaded in the background after boot */
+    uint8_t preload;    /* 1 modules.json "preload": loaded in the background after boot
+                           2 "resident": loaded after boot too, but only on a board where
+                             the user switched it on (MOD_DIR_INTERNAL/<id>.on) */
 } ls_mod_info_t;
 typedef struct {
     uint8_t mod, ordinal;
@@ -79,6 +83,7 @@ enum { M_UNKNOWN, M_STORED, M_ABSENT, M_LOADED, M_FAILED, M_LINKED };
 static struct {
     uint8_t state;
     bool fetching, fetched_bad, bg;     /* bg: the fetch waits for a quiet moment (nobody asked) */
+    bool resident;                      /* its .on file is there: load it as soon as boot has settled */
     uint8_t fails;
     int fetch_id;
     uint32_t next_try_ms;
@@ -274,9 +279,17 @@ static esp_err_t stamp_job(void *ctx) {
         return n == (int)sizeof(LS_MOD_STAMP) - 1 ? ESP_OK : ESP_FAIL;
     return !strcmp(text, LS_MOD_STAMP) ? ESP_OK : ESP_FAIL;
 }
+static esp_err_t resident_job(void *ctx) {
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%s.on", MOD_DIR_INTERNAL, LS_MODS[(int)(intptr_t)ctx].id);
+    struct stat st;                     /* not access(): SPIFFS has none, it always says no */
+    return stat(path, &st) ? ESP_FAIL : ESP_OK;
+}
 static void probe(int m) {
     if (s_stamp < 0)
         s_stamp = ls_nvs_run(stamp_job, NULL, 0) == ESP_OK;
+    if (LS_MODS[m].preload == 2)
+        mods[m].resident = ls_nvs_run(resident_job, (void *)(intptr_t)m, 0) == ESP_OK;
     file_job j = {.mod = m, .size = LS_MODS[m].size};
     if (s_stamp)
         ls_nvs_run(stat_job, &j, 0);
@@ -489,6 +502,16 @@ static void fetch_done(int id, ls_fetch_result_t result, void *ctx) {
         mods[m].fetching = false;
         return;
     }
+    if (__atomic_load_n(&mods[m].state, __ATOMIC_ACQUIRE) != M_ABSENT) {
+        /* `mod put` stored it while this ran, and its app may be open: however
+           the download ended, the module on the board stays as it is. */
+        heap_caps_free(mods[m].fetch_buf);
+        mods[m].fetch_buf = NULL;
+        mods[m].fetched_bad = false;
+        mods[m].fails = 0;
+        mods[m].fetching = false;
+        return;
+    }
     if (result == LS_FETCH_OK) {
         ok = write_module(m, (uint8_t *)mods[m].fetch_buf, LS_MODS[m].size);
         if (!ok)
@@ -504,7 +527,9 @@ static void fetch_done(int id, ls_fetch_result_t result, void *ctx) {
     const uint32_t wait = MOD_RETRY_MS << (mods[m].fails < 6 ? mods[m].fails : 6);
     mods[m].fails = ok ? 0 : (uint8_t)(mods[m].fails + 1);
     mods[m].next_try_ms = now_ms() + (wait > 3600000u ? 3600000u : wait);
-    mods[m].state = ok ? M_STORED : M_ABSENT;
+    uint8_t absent = M_ABSENT;
+    if (ok)
+        __atomic_compare_exchange_n(&mods[m].state, &absent, (uint8_t)M_STORED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     mods[m].fetching = false;
 }
 /* user: the app was opened, so now; otherwise in the background, like the
@@ -543,7 +568,12 @@ static bool fetch(int m, bool user) {
    2026-11-27). The modules marked preload are loaded by a low task once boot
    has settled and HOME has been on screen a while. Code only: build_modules.py
    refuses preload with an init, so nothing starts. Opening the app meanwhile
-   waits on load()'s flag for the one link in progress, as before. */
+   waits on load()'s flag for the one link in progress, as before.
+
+   A "resident" module is a service the user switched on (ROUTINES). It loads
+   sooner, whatever is on screen, and its init runs; without its .on file it
+   is an app like any other and nothing happens at boot. */
+#define RESIDENT_AFTER_MS 8000u
 #define PRELOAD_AFTER_MS 20000u             /* splash, Wi-Fi join and the first probes are done */
 #define PRELOAD_IDLE_MS 3000u               /* HOME on screen this long */
 #define PRELOAD_PSRAM_SPARE (4u << 20)      /* left for MAP, replays and the radios */
@@ -554,16 +584,20 @@ static bool s_preload_done;
 static bool on_home(void) {
     return ls_tui_screen_current() == ls_tui_screen_index_of(&ls_scr_home);
 }
+static bool preload_due(int m, bool quiet) {
+    return mods[m].state == M_STORED && (LS_MODS[m].preload == 2 ? mods[m].resident : LS_MODS[m].preload && quiet);
+}
 static void preload_task(void *arg) {
-    (void)arg;
+    const bool quiet = arg != NULL;
     for (int m = 0; m < LS_MOD_COUNT; m++) {
-        if (!LS_MODS[m].preload || mods[m].state != M_STORED)
+        if (!preload_due(m, quiet))
             continue;
-        if (!on_home())
-            break;                          /* an app was opened: the next quiet spell finishes */
+        if (LS_MODS[m].preload == 1 && !on_home())
+            continue;                       /* an app was opened: the next quiet spell finishes */
         if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < LS_MODS[m].size + PRELOAD_PSRAM_SPARE) {
             ESP_LOGW("mod", "%s not preloaded: PSRAM is short; it loads when opened", LS_MODS[m].id);
             s_preload_done = true;          /* not again every second */
+            mods[m].resident = false;
             continue;
         }
         const int64_t t0 = esp_timer_get_time();
@@ -582,36 +616,33 @@ static void preload_task(void *arg) {
 static void preload_poll(uint32_t t) {
     static int shown = -1;
     static uint32_t since;
-    if (s_preload_done || atomic_load(&s_preloading))
+    if (atomic_load(&s_preloading))
         return;
     const int scr = ls_tui_screen_current();
     if (scr != shown) {
         shown = scr;
         since = t;
     }
-    if (t < PRELOAD_AFTER_MS || !on_home() || t - since < PRELOAD_IDLE_MS)
+    if (t < RESIDENT_AFTER_MS)
         return;
-    bool waiting = false, wanted = false;
-    for (int m = 0; m < LS_MOD_COUNT; m++) {
-        if (!LS_MODS[m].preload)
-            continue;
-        waiting = waiting || mods[m].state == M_UNKNOWN;     /* not probed yet */
-        wanted = wanted || mods[m].state == M_STORED;
-    }
-    if (waiting)
-        return;
+    bool quiet = !s_preload_done && t >= PRELOAD_AFTER_MS && on_home() && t - since >= PRELOAD_IDLE_MS;
+    bool wanted = false;
+    for (int m = 0; m < LS_MOD_COUNT; m++)
+        quiet = quiet && (LS_MODS[m].preload != 1 || mods[m].state != M_UNKNOWN);     /* not probed yet */
+    for (int m = 0; m < LS_MOD_COUNT; m++)
+        wanted = wanted || preload_due(m, quiet);
     if (!wanted) {          /* all loaded, failed or not on the board (a fetched one loads on open) */
-        s_preload_done = true;
+        s_preload_done = s_preload_done || quiet;
         return;
     }
     atomic_store(&s_preloading, true);
     /* The read goes through ls_nvs_run and the link has its own internal
        stack (ls_lap.c), so this task's stack may be PSRAM. */
 #if defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
-    const BaseType_t ok = xTaskCreateWithCaps(preload_task, "mod_preload", 6144, NULL, 1, NULL,
+    const BaseType_t ok = xTaskCreateWithCaps(preload_task, "mod_preload", 6144, (void *)(intptr_t)quiet, 1, NULL,
                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
-    const BaseType_t ok = xTaskCreate(preload_task, "mod_preload", 6144, NULL, 1, NULL);
+    const BaseType_t ok = xTaskCreate(preload_task, "mod_preload", 6144, (void *)(intptr_t)quiet, 1, NULL);
 #endif
     if (ok != pdPASS) {
         atomic_store(&s_preloading, false);
@@ -624,6 +655,8 @@ void ls_mod_poll(void) {
     static uint32_t next;
     static int turn;
     const uint32_t t = now_ms();
+    if (ls_rt_hook.ui)
+        ls_rt_hook.ui();
     if ((int32_t)(t - next) < 0 || !LS_MOD_COUNT)
         return;
     next = t + 1000;
@@ -684,6 +717,7 @@ static bool tiles_unavailable(int i) {
 static atomic_int s_opening = -1;
 static void open_task(void *arg) {
     const int m = (int)(intptr_t)arg;
+    ls_psram_open(1000);    /* the router waits only a moment for a map to close; this task can */
     (void)load_ex(m, false);
     /* A probe that could not read leaves it unchecked: say so rather than
        start the task again every frame. */

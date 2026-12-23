@@ -923,9 +923,9 @@ static int p25_lrwide_command(int argc, char **argv)
         }
     }
     const p25_lr_wide_pref_t pref = p25_lr_wide_pref();
-    const bool shared = lr_wf_shared_wide();
-    printf("P25LRWIDE pref=%s shared=%s -> %s | running=%s\n", p25_lr_wide_pref_name(pref),
-           shared ? "on" : "off", p25_lr_wide_pick(pref, shared) ? "wide" : "narrow",
+    const bool chip = lr_wf_chip_wide_for(s_tune_freq_hz);
+    printf("P25LRWIDE pref=%s chip=%s -> %s | running=%s\n", p25_lr_wide_pref_name(pref),
+           chip ? "on" : "off", p25_lr_wide_pick(pref, chip) ? "wide" : "narrow",
            !P25.lr_iq_active ? "none" : P25.lr_iq_wide ? "wide" : "narrow");
     static const char *const path[2] = {"narrow", "wide"};
     for (int i = 0; i < 2; ++i)

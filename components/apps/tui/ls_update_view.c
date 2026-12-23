@@ -11,6 +11,11 @@
    button under the word says what: INSTALL, RETRY, CHECK, or
    RESTART once the new build is written and counting down to its restart.
 
+   When a native app (a game, an lsmod_ module) is in the slot the update
+   needs, INSTALL turns the page into one question: the app on its slot, the
+   SD card it would go to, and two buttons, PARK and KEEP. PARK saves it and
+   the install carries on by itself.
+
    Download motion follows received bytes. Idle, available and success
    treatments stay still; pending network operations keep their feedback.
    Non-transfer scenes remain still until their stage changes.
@@ -34,6 +39,7 @@
 #include "ls_deskui.h"
 #include "ls_value.h"
 #include "ls_ota_core.h"
+#include "ls_sdcard.h"
 #include "ls_textpack.h"
 
 #define A(fg, bg) TUI_ATTR(fg, bg)
@@ -52,6 +58,10 @@ static int64_t s_motion_us;
    and READY itself. */
 static tui_rect s_cta, s_hero;
 static bool     s_cta_on, s_hero_on;
+static tui_rect s_keep;                 /* KEEP, beside PARK while it asks */
+static bool     s_keep_on;
+static int64_t  s_ask_us;               /* when the question came up, 0: none */
+static char     s_guest[16];            /* the app it is about */
 static bool     s_c6_page;
 
 /* --------------------------------------------------------------- values -- */
@@ -97,7 +107,7 @@ static bool ready_to_restart(long st)
 static bool working(long st)
 {
     return st == LS_OTA_ST_WIFI || st == LS_OTA_ST_CHECKING || st == LS_OTA_ST_DOWNLOADING ||
-           st == LS_OTA_ST_VERIFYING || (st == LS_OTA_ST_RESTARTING && !ready_to_restart(st));
+           st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_PARKING || (st == LS_OTA_ST_RESTARTING && !ready_to_restart(st));
 }
 
 static uint8_t hue_of(long st)
@@ -109,6 +119,7 @@ static uint8_t hue_of(long st)
     case LS_OTA_ST_FAILED:    return BR(TUI_RED);
     case LS_OTA_ST_IDLE:      return TUI_CYAN;
     case LS_OTA_ST_VERIFYING: return BR(TUI_CYAN);
+    case LS_OTA_ST_PARKING:   return BR(TUI_CYAN);
     case LS_OTA_ST_RESTARTING: return ready_to_restart(st) ? BR(TUI_GREEN) : BR(TUI_YELLOW);
     default:                  return BR(TUI_YELLOW);
     }
@@ -304,6 +315,8 @@ static void background(tui_surface *sf, tui_rect r, long st, int bx, int by, int
     }
     case LS_OTA_ST_VERIFYING:   bg_bands(sf, r, t); break;
     case LS_OTA_ST_RESTARTING:  bg_dissolve(sf, r, t); break;
+    case LS_OTA_ST_ASK:
+    case LS_OTA_ST_PARKING:     bg_stars(sf, r, 0); break;
     case LS_OTA_ST_UPDATED:     bg_stars(sf, r, t); bg_confetti(sf, r, t); break;
     case LS_OTA_ST_FAILED:      bg_glitch(sf, r, t); break;
     default:                    bg_stars(sf, r, t); break;
@@ -363,6 +376,16 @@ static void board_screen(tui_surface *sf, tui_rect clip, int x, int y, long st, 
                     st == LS_OTA_ST_UPDATED && c + r == sweep ? A(BR(TUI_WHITE), TUI_BLACK)
                                                               : A(st == LS_OTA_ST_UPDATED ? BR(TUI_GREEN) : TUI_GREEN, TUI_BLACK));
         tui_put_str(sf, clip, x + W / 2 - 2, y + H / 2, " OK ", A(TUI_BLACK, BR(TUI_GREEN)));
+    } else if (st == LS_OTA_ST_ASK || st == LS_OTA_ST_PARKING) {
+        const int left = st == LS_OTA_ST_ASK ? W * H : W * H - pct * W * H / 100;
+        for (int i = 0; i < W * H; i++) {
+            const bool held = i >= W * H - left;
+            put(sf, clip, x + i % W, y + i / W, held ? HEX[noise(i, 21) % 16] : '.',
+                held ? A(noise(i, 22) & 3 ? TUI_YELLOW : BR(TUI_YELLOW), TUI_BLACK) : LS_ATTR_FAINT);
+        }
+        char name[20];
+        snprintf(name, sizeof(name), " %.14s ", s_guest);
+        tui_put_str(sf, clip, x + (W - (int)strlen(name)) / 2, y + H / 2 - 1, name, A(BR(TUI_WHITE), TUI_BLACK));
     } else if (st == LS_OTA_ST_FAILED) {
         for (int r = 0; r < H; r++)
             for (int c = 0; c < W; c++)
@@ -394,6 +417,7 @@ static void board(tui_surface *sf, tui_rect clip, int x, int y, long st, int pct
     char v[32], line[48];
     release_of(ver, v, sizeof(v));
     snprintf(line, sizeof(line), "THIS BOARD %s", v);
+    if (st == LS_OTA_ST_ASK || st == LS_OTA_ST_PARKING) snprintf(line, sizeof(line), "SLOT 2");
     tui_put_str(sf, clip, x + (BOARD_W - (int)strlen(line)) / 2, y + BOARD_H + 1, line, A(BR(TUI_WHITE), TUI_BLACK));
 }
 
@@ -430,6 +454,35 @@ static void cloud(tui_surface *sf, tui_rect clip, int x, int y, long st, const c
                 st == LS_OTA_ST_AVAILABLE ? A(BR(TUI_MAGENTA), TUI_BLACK) : A(BR(TUI_WHITE), TUI_BLACK));
 }
 
+/* The SD card the app would go to, in the server's place: its label fills as
+   the copy grows. */
+static void card(tui_surface *sf, tui_rect clip, int x, int y, long st, int pct)
+{
+    static const char *const SHAPE[CLOUD_H - 1] = {
+        "  .________________   ",
+        "  | | | | | | | |  \\  ",
+        "  |                |  ",
+        "  '----------------'  ",
+    };
+    const bool in = ls_sdcard_mounted();
+    fill(sf, clip, tui_rect_make(x, y, CLOUD_W, CLOUD_H + 1), ' ', A(TUI_WHITE, TUI_BLACK));
+    for (int r = 0; r < CLOUD_H - 1; r++)
+        for (int c = 0; SHAPE[r][c]; c++) {
+            if (SHAPE[r][c] == ' ') continue;
+            const bool pin = r == 1 && c > 2 && c < 18;
+            put(sf, clip, x + c, y + r, SHAPE[r][c], !in ? A(TUI_RED, TUI_BLACK) : pin ? A(BR(TUI_YELLOW), TUI_BLACK)
+                                                                                 : A(BR(TUI_CYAN), TUI_BLACK));
+        }
+    enum { LABEL = 16 };
+    const int lit = st == LS_OTA_ST_PARKING ? pct * LABEL / 100 : 0;
+    for (int i = 0; i < LABEL; i++)
+        put(sf, clip, x + 3 + i, y + 2, i < lit ? HEX[noise(i, 23) % 16] : in ? '.' : '/',
+            i < lit ? A(BR(TUI_GREEN), TUI_BLACK) : in ? A(TUI_CYAN, TUI_BLACK) : A(TUI_RED, TUI_BLACK));
+    const char *line = in ? "SD CARD /modules" : "NO SD CARD";
+    tui_put_str(sf, clip, x + (CLOUD_W - (int)strlen(line)) / 2, y + CLOUD_H - 1, line,
+                in ? A(BR(TUI_WHITE), TUI_BLACK) : A(BR(TUI_RED), TUI_BLACK));
+}
+
 /* ----------------------------------------------------------------- pipe -- */
 
 /* The connection, `len` cells from (x, y) going `dx`, `dy` (one of them 0):
@@ -450,8 +503,12 @@ static void pipe(tui_surface *sf, tui_rect clip, int x, int y, int dx, int dy, i
             char ch = ' ';
             uint8_t at = A(TUI_WHITE, TUI_BLACK);
             /* flows from the server end, one cell a frame while downloading */
-            const int k = i - (st == LS_OTA_ST_DOWNLOADING ? (int)frame : 0) + lane * 3;
+            const int k = i - (st == LS_OTA_ST_DOWNLOADING ? (int)frame : 0) + (st == LS_OTA_ST_PARKING ? (int)frame : 0) + lane * 3;
             switch (st) {
+            case LS_OTA_ST_ASK:                               /* the other way: slot to card */
+                if (lane == 0 && (i & 1)) { ch = dy ? '^' : '>'; at = A(BR(TUI_YELLOW), TUI_BLACK); }
+                break;
+            case LS_OTA_ST_PARKING:
             case LS_OTA_ST_DOWNLOADING: {
                 const uint32_t h = noise(lane * 977 + (k >> 1), 3);
                 ch = HEX[h % 16];
@@ -505,7 +562,7 @@ static void steps(tui_surface *sf, tui_rect clip, int y, long st, long got, long
     switch (st) {
     case LS_OTA_ST_WIFI: case LS_OTA_ST_CHECKING: active = 0; break;
     case LS_OTA_ST_CURRENT:     done = 1; break;
-    case LS_OTA_ST_AVAILABLE:   done = 1; break;
+    case LS_OTA_ST_AVAILABLE: case LS_OTA_ST_ASK: case LS_OTA_ST_PARKING: done = 1; break;
     case LS_OTA_ST_DOWNLOADING: done = 1; active = 1; break;
     case LS_OTA_ST_VERIFYING:   done = 2; active = 2; break;
     case LS_OTA_ST_RESTARTING:  done = 4; active = 4; break;
@@ -555,7 +612,7 @@ static tui_rect hero(tui_surface *sf, tui_rect clip, int y, long st, long got, l
 {
     static const uint8_t HOT[] = { BR(TUI_YELLOW), BR(TUI_WHITE), BR(TUI_YELLOW), TUI_YELLOW, BR(TUI_RED), TUI_YELLOW };
     fill(sf, clip, tui_rect_make(clip.x, y, clip.w, HERO_H), ' ', A(TUI_WHITE, TUI_BLACK));
-    if (st == LS_OTA_ST_DOWNLOADING && size > 0) {
+    if ((st == LS_OTA_ST_DOWNLOADING || st == LS_OTA_ST_PARKING) && size > 0) {
         char num[8];
         snprintf(num, sizeof(num), "%d", (int)((int64_t)got * 100 / size));
         const int n = (int)strlen(num), cw = 10, total = n * cw + 3;
@@ -566,7 +623,8 @@ static tui_rect hero(tui_surface *sf, tui_rect clip, int y, long st, long got, l
         tui_put_str(sf, clip, x + n * cw, y + HERO_H - 3, "%", A(BR(TUI_YELLOW), TUI_BLACK));
         return tui_rect_make(0, 0, 0, 0);
     }
-    const char *word = st == LS_OTA_ST_AVAILABLE ? (retry ? "RETRY" : "READY") : st == LS_OTA_ST_CURRENT ? "LATEST"
+    const char *word = st == LS_OTA_ST_ASK ? ((int)strlen(s_guest) * 4 - 1 <= clip.w ? s_guest : "SLOT 2")
+                     : st == LS_OTA_ST_AVAILABLE ? (retry ? "RETRY" : "READY") : st == LS_OTA_ST_CURRENT ? "LATEST"
                      : st == LS_OTA_ST_UPDATED ? "UPDATED" : st == LS_OTA_ST_FAILED ? "FAILED"
                      : st == LS_OTA_ST_VERIFYING ? "VERIFY" : st == LS_OTA_ST_RESTARTING ? (ready_to_restart(st) ? "DONE" : "REBOOT")
                      : st == LS_OTA_ST_CHECKING ? "CHECK" : st == LS_OTA_ST_WIFI ? "WIFI" : "UPDATE";
@@ -584,7 +642,9 @@ static tui_rect hero(tui_surface *sf, tui_rect clip, int y, long st, long got, l
         uint8_t fg = i == shine ? BR(TUI_WHITE) : (i == shine - 1 || i == shine + 1) ? BR(base & 7) : base;
         if (st == LS_OTA_ST_UPDATED) fg = RAIN[(i + (int)(t / 160)) % 6];
         if (st == LS_OTA_ST_FAILED && (noise(i, (int)(t / 90)) & 7) == 0) fg = BR(TUI_WHITE);
-        ls_glyph_draw(sf, tui_rect_make(x0 + i * pitch - inset, y, rw, HERO_H), word[i], A(fg, TUI_BLACK));
+        if (word[i] == '-') fill(sf, clip, tui_rect_make(x0 + i * pitch, y + HERO_H / 2 - 1, pitch - 1, 2), LS_TUI_BLOCK_FULL, A(fg, TUI_BLACK));
+        else if (ls_glyph_has(word[i]))
+            ls_glyph_draw(sf, tui_rect_make(x0 + i * pitch - inset, y, rw, HERO_H), word[i], A(fg, TUI_BLACK));
     }
     return tui_rect_make(x0 - 1, y, n * pitch + 1, HERO_H);
 }
@@ -598,14 +658,14 @@ static tui_rect hero(tui_surface *sf, tui_rect clip, int y, long st, long got, l
    glare crosses it, and chevrons march in from both sides when they fit.
    Returns the rect a tap counts in. */
 static tui_rect cta(tui_surface *sf, tui_rect clip, int y, int room, const char *label,
-                    const char *sub, uint8_t hue, int64_t t)
+                    const char *sub, uint8_t hue, int64_t t, bool march)
 {
     const bool big = room >= 8;
     const int h = big ? 8 : 3, n = (int)strlen(label), ns = (int)strlen(sub);
     const int text_w = big ? n * 4 - 1 : n + 3 + ns;
     int w = text_w + 4;
     if (big && ns + 4 > w) w = ns + 4;
-    const int chevrons = w + 14 <= clip.w ? 2 : w + 8 <= clip.w ? 1 : 0;      /* a side */
+    const int chevrons = !march ? 0 : w + 14 <= clip.w ? 2 : w + 8 <= clip.w ? 1 : 0;      /* a side */
     if (w > clip.w) w = clip.w;
     const int x = clip.x + (clip.w - w) / 2;
 
@@ -676,13 +736,24 @@ static tui_rect cta(tui_surface *sf, tui_rect clip, int y, int room, const char 
     return tui_rect_make(x, y, w, h);
 }
 
+/* PARK and KEEP side by side, the same size: the answers to the question. */
+static void two(tui_surface *sf, tui_rect clip, int y, int room, const char *sub)
+{
+    const int half = clip.w / 2;
+    s_cta = cta(sf, tui_rect_make(clip.x, clip.y, half, clip.h), y, room, "PARK", sub,
+                ls_sdcard_mounted() ? TUI_GREEN : TUI_RED, 0, false);
+    s_keep = cta(sf, tui_rect_make(clip.x + half, clip.y, clip.w - half, clip.h), y, room, "KEEP", "no update",
+                 TUI_BLUE, 0, false);
+    s_cta_on = s_keep_on = true;
+}
+
 /* ------------------------------------------------------------- progress -- */
 
 static void progress(tui_surface *sf, tui_rect clip, int y, int rows, long st, long got, long size, int64_t t)
 {
     const int w = clip.w;
     int halves = 0;
-    if (st == LS_OTA_ST_DOWNLOADING && size > 0) halves = (int)((int64_t)got * w * 2 / size);
+    if ((st == LS_OTA_ST_DOWNLOADING || st == LS_OTA_ST_PARKING) && size > 0) halves = (int)((int64_t)got * w * 2 / size);
     else if (st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_RESTARTING || st == LS_OTA_ST_UPDATED) halves = w * 2;
     else if (st == LS_OTA_ST_FAILED && size > 0 && got > 0) halves = (int)((int64_t)got * w * 2 / size);
 
@@ -693,7 +764,7 @@ static void progress(tui_surface *sf, tui_rect clip, int y, int rows, long st, l
             /* red through yellow to green along the bar; one colour for the
                stages after the download */
             uint8_t fill = i < w / 3 ? BR(TUI_RED) : i < w * 2 / 3 ? BR(TUI_YELLOW) : BR(TUI_GREEN);
-            if (st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_RESTARTING) fill = BR(TUI_CYAN);
+            if (st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_RESTARTING || st == LS_OTA_ST_PARKING) fill = BR(TUI_CYAN);
             if (st == LS_OTA_ST_UPDATED) fill = BR(TUI_GREEN);
             if (st == LS_OTA_ST_FAILED) fill = TUI_RED;
             char ch = LS_TUI_SHADE_25;
@@ -725,6 +796,8 @@ static void progress(tui_surface *sf, tui_rect clip, int y, int rows, long st, l
                      got / 1048576.0, size / 1048576.0, pct, s_rate / 1024.0, (int)((size - got) / s_rate));
         else
             LS_SNPRINTF(t_ls_update_view_2f_2f_mb_d_2, line, sizeof(line), "%.2f / %.2f MB   %d%%", got / 1048576.0, size / 1048576.0, pct);
+    } else if (st == LS_OTA_ST_PARKING) {
+        snprintf(line, sizeof(line), "%s, then the update", s_guest);
     } else if (st == LS_OTA_ST_VERIFYING) {
         LS_SNPRINTF(t_ls_update_view_2f_mb_in_sha, line, sizeof(line), "%.2f MB in: SHA-256 and the image check", size / 1048576.0);
     } else if (st == LS_OTA_ST_RESTARTING) {
@@ -787,6 +860,14 @@ static void details(tui_surface *sf, tui_rect r, long st, long trial, const char
     y = detail(sf, r, y, "running", run[0] ? run : "?", A(BR(TUI_WHITE), TUI_BLACK));
     y = detail(sf, r, y, "server", offer[0] ? offer : st == LS_OTA_ST_CURRENT ? "nothing published yet" : "not checked yet",
                st == LS_OTA_ST_AVAILABLE ? A(BR(TUI_MAGENTA), TUI_BLACK) : A(TUI_WHITE, TUI_BLACK));
+    if (st == LS_OTA_ST_ASK) {
+        y = detail(sf, r, y, "slot 2", "the update goes here", A(BR(TUI_YELLOW), TUI_BLACK));
+        const bool in = ls_sdcard_mounted();
+        y = detail(sf, r, y, "PARK", in ? "checked copy on SD, then installs" : "needs an SD card in the board",
+                   in ? A(BR(TUI_GREEN), TUI_BLACK) : A(BR(TUI_RED), TUI_BLACK));
+        y = detail(sf, r, y, "load again", "MODULES", A(BR(TUI_CYAN), TUI_BLACK));
+        return;
+    }
     if (failed[0]) {
         /* the bootloader put this build back after the last one would not
            start */
@@ -822,9 +903,28 @@ static bool pressable(long st, long trial)
     return !working(st) && !(st == LS_OTA_ST_UPDATED && trial != 0);
 }
 
+/* The question is answered with ota.park: 1 saves the app and installs, 0
+   leaves everything as it is. The press that opened it does not count: a
+   double tap on INSTALL would otherwise answer it unread. */
+static bool answer(bool park)
+{
+    long st = -1;
+    if (!get_int("ota.stage", &st) || st != LS_OTA_ST_ASK) return false;
+    if (!s_ask_us || esp_timer_get_time() - s_ask_us < 600000) return true;
+    if (park && !ls_sdcard_mounted()) return true;
+    ls_args_t in = { 0 };
+    ls_val_t out;
+    in.n = 1;
+    in.v[0].kind = LS_VAL_INT;
+    in.v[0].i = park;
+    ls_action_call("ota.park", &in, &out, LS_CAP_STORE | LS_CAP_POWER);
+    return true;
+}
+
 /* A press: check, or install what the check found. */
 static void step(void)
 {
+    if (answer(true)) return;
     long st = -1, trial = 0;
     if (!get_int("ota.stage", &st)) return;
     get_int("ota.trial", &trial);
@@ -838,6 +938,7 @@ static void step(void)
    back to it), or this board's own channel again. */
 static void channel(void)
 {
+    if (answer(false)) return;                 /* KEEP has its place while it asks */
     ls_args_t in = { 0 };
     ls_val_t out;
     ls_action_call("ota.channel", &in, &out, LS_CAP_STORE);
@@ -884,8 +985,9 @@ static void desk_menu(ls_dui_menu_t *m, int which)
     snprintf(label, sizeof(label), "%s", s_press ? s_press : "Check for updates");
     ls_dui_menu_item(m, label, "Enter", UC_STEP, s_press ? 0 : LS_DUI_OFF);
     ls_dui_menu_rule(m);
-    snprintf(label, sizeof(label), "Channel: %s", chan[0] ? chan : "?");
-    ls_dui_menu_item(m, label, "H", UC_CHANNEL, 0);
+    if (s_ask_us) snprintf(label, sizeof(label), "Keep %s", s_guest);
+    else snprintf(label, sizeof(label), "Channel: %s", chan[0] ? chan : "?");
+    ls_dui_menu_item(m, label, s_ask_us ? "N" : "H", UC_CHANNEL, 0);
     ls_dui_menu_item(m, "C6 radio firmware...", "C", UC_C6, 0);
 }
 
@@ -897,7 +999,8 @@ static void desk_steps(tui_surface *sf, tui_rect clip, int x, int y, long st, lo
     int active = -1, done = 0, failed = -1;
     switch (st) {
     case LS_OTA_ST_WIFI: case LS_OTA_ST_CHECKING: active = 0; break;
-    case LS_OTA_ST_CURRENT: case LS_OTA_ST_AVAILABLE: done = 1; break;
+    case LS_OTA_ST_CURRENT: case LS_OTA_ST_AVAILABLE:
+    case LS_OTA_ST_ASK: case LS_OTA_ST_PARKING: done = 1; break;
     case LS_OTA_ST_DOWNLOADING: done = 1; active = 1; break;
     case LS_OTA_ST_VERIFYING:   done = 2; active = 2; break;
     case LS_OTA_ST_RESTARTING:  done = 4; active = ready_to_restart(st) ? -1 : 4; break;
@@ -948,7 +1051,7 @@ static void desk_dialog(tui_surface *sf, tui_rect a, long st, long got, long siz
         [LS_OTA_ST_IDLE] = "Not checked", [LS_OTA_ST_WIFI] = "Joining WiFi", [LS_OTA_ST_CHECKING] = "Asking",
         [LS_OTA_ST_CURRENT] = "Up to date", [LS_OTA_ST_AVAILABLE] = "Update ready", [LS_OTA_ST_DOWNLOADING] = "Downloading",
         [LS_OTA_ST_VERIFYING] = "Checking", [LS_OTA_ST_RESTARTING] = "Restarting", [LS_OTA_ST_UPDATED] = "Updated",
-        [LS_OTA_ST_FAILED] = "Failed",
+        [LS_OTA_ST_FAILED] = "Failed", [LS_OTA_ST_ASK] = "Slot 2 is taken", [LS_OTA_ST_PARKING] = "Parking the app",
     };
     const char *word = st >= 0 && st < (long)(sizeof(WORD) / sizeof(WORD[0])) && WORD[st] ? WORD[st] : "?";
     if (ready) word = "Ready to restart";
@@ -989,7 +1092,7 @@ static void desk_dialog(tui_surface *sf, tui_rect a, long st, long got, long siz
     const int bw = pg.w - 2 - (vfd_w ? vfd_w + 2 : 0);
     desk_steps(sf, pg, pg.x + 1, pg.y, st, got, size);
     int pm = -1;
-    if ((st == LS_OTA_ST_DOWNLOADING || st == LS_OTA_ST_FAILED) && size > 0 && got > 0) pm = (int)((int64_t)got * 1000 / size);
+    if ((st == LS_OTA_ST_DOWNLOADING || st == LS_OTA_ST_FAILED || st == LS_OTA_ST_PARKING) && size > 0 && got > 0) pm = (int)((int64_t)got * 1000 / size);
     else if (st == LS_OTA_ST_VERIFYING || st == LS_OTA_ST_RESTARTING || st == LS_OTA_ST_UPDATED) pm = 1000;
     ls_dui_progress(sf, pg, pg.x + 1, pg.y + 1, bw, pm, NULL);
     char line[96] = "";
@@ -1029,7 +1132,8 @@ static void desk_dialog(tui_surface *sf, tui_rect a, long st, long got, long siz
     /* The buttons: the radio's firmware, the channel, and the one thing a
        press does now, the default. */
     char cb[24], pb[24];
-    snprintf(cb, sizeof(cb), "C&hannel: %s", chan[0] ? chan : "?");
+    if (st == LS_OTA_ST_ASK) snprintf(cb, sizeof(cb), "Keep, &no update");
+    else snprintf(cb, sizeof(cb), "C&hannel: %s", chan[0] ? chan : "?");
     snprintf(pb, sizeof(pb), "&%s", s_press ? s_press : "Check now");
     const char *const labels[] = { "&C6 radio firmware...", cb, pb };
     const uint32_t off = (working(st) || ready ? 2u : 0u) | (s_press ? 0u : 4u);
@@ -1058,7 +1162,8 @@ void ls_update_view_enter(void)
     /* Opening the page is asking whether there is an update, unless one is
        already found or under way, or this boot is a new build proving
        itself. */
-    if (st != LS_OTA_ST_AVAILABLE && st != LS_OTA_ST_RESTARTING) step();
+    s_ask_us = 0;
+    if (st != LS_OTA_ST_AVAILABLE && st != LS_OTA_ST_RESTARTING && st != LS_OTA_ST_ASK) step();
 }
 
 void ls_update_view_draw(tui_surface *sf, tui_rect a)
@@ -1069,11 +1174,11 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     if (s_c6_page) { ls_c6_view_draw(sf, a); return; }
     long st = -1;
     if (!get_int("ota.stage", &st)) {
-        ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_update_view_updates_over_wifi_are, "Updates over WiFi are not in this build"), "ESC goes back");
+        ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_update_view_updates_over_wifi_are, "Updates over WiFi are not in this build"), LS_KEYS("ESC goes back", "BACK returns"));
         return;
     }
     if (a.w < 30 || a.h < 18) {
-        ls_panel_notice(sf, a, NULL, "Enlarge the pane", "ESC goes back");
+        ls_panel_notice(sf, a, NULL, "Enlarge the pane", LS_KEYS("ESC goes back", "BACK returns"));
         return;
     }
     int64_t t = 0; /* Only byte acknowledgements advance scene motion. */
@@ -1089,7 +1194,21 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     /* "join WiFi first" and the like: say where WiFi is joined */
     if (st == LS_OTA_ST_FAILED && strstr(state, "WiFi") && strlen(state) < sizeof(state) - 16)
         strcat(state, ": LINK > Wi-Fi");
-    s_cta_on = s_hero_on = false;
+    s_cta_on = s_hero_on = s_keep_on = false;
+    const bool ask = st == LS_OTA_ST_ASK, parking = st == LS_OTA_ST_PARKING;
+    if (!ask) s_ask_us = 0;
+    else if (!s_ask_us) s_ask_us = esp_timer_get_time() + 1;
+    if (ask || parking) get_text("ota.guest", s_guest, sizeof(s_guest));
+    /* The save is measured on its own, and moves the scene as it goes. */
+    if (parking) {
+        got = 0;
+        get_int("ota.saved", &got);
+        size = 100;
+        s_frame = (uint32_t)got;
+        t = (int64_t)got * 90;
+    }
+    /* The app could not be saved: the check was fine, the download did not begin. */
+    if (st == LS_OTA_ST_FAILED && !strncmp(state, "park:", 5)) got = 1;
 
     if (st == LS_OTA_ST_DOWNLOADING) {
         const int64_t now = esp_timer_get_time();
@@ -1110,7 +1229,7 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     }
 
     if (st == LS_OTA_ST_IDLE || st == LS_OTA_ST_CURRENT || st == LS_OTA_ST_AVAILABLE
-        || st == LS_OTA_ST_UPDATED || ready_to_restart(st)) t = 0;
+        || st == LS_OTA_ST_UPDATED || ask || ready_to_restart(st)) t = 0;
     const bool busy = working(st);
     const bool ready = ready_to_restart(st);
     const long left = ready ? restart_left() : 0;
@@ -1121,18 +1240,20 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     const bool retry = st == LS_OTA_ST_AVAILABLE && failed[0] && !strcmp(failed, offer);
     char sub[24], csub[48], bsub[16];
     release_of(offer, sub, sizeof(sub));
-    static const char *const DOING[LS_OTA_ST_RESTARTING + 1] = {
+    static const char *const DOING[LS_OTA_ST_PARKING + 1] = {
         [LS_OTA_ST_WIFI] = "wifi", [LS_OTA_ST_CHECKING] = "asking",
         [LS_OTA_ST_DOWNLOADING] = "loading", [LS_OTA_ST_VERIFYING] = "checks",
-        [LS_OTA_ST_RESTARTING] = "reboot",
+        [LS_OTA_ST_RESTARTING] = "reboot", [LS_OTA_ST_PARKING] = "to SD",
     };
     /* the one thing a press does now, if anything */
     const char *press = !pressable(st, trial) ? NULL
-                      : ready ? "RESTART"
+                      : ready ? "RESTART" : ask ? "PARK"
                       : st == LS_OTA_ST_AVAILABLE ? "INSTALL" : st == LS_OTA_ST_FAILED ? "RETRY" : "CHECK";
     snprintf(bsub, sizeof(bsub), "%ld s", left);
     if (ready)
         LS_SNPRINTF(t_ls_update_view_restarts_by_itself_in, csub, sizeof(csub), "restarts by itself in %ld s", left);
+    else if (ask)
+        snprintf(csub, sizeof(csub), ls_sdcard_mounted() ? "then install" : "no SD card");
     else if (retry)
         snprintf(csub, sizeof(csub), "%s again", sub);
     else if (st == LS_OTA_ST_AVAILABLE)
@@ -1143,7 +1264,7 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
     get_text("ota.channel", chan, sizeof(chan));
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk()) {
-        s_press = !press ? NULL : ready ? "Restart now" : retry || st == LS_OTA_ST_FAILED ? "Retry"
+        s_press = !press ? NULL : ready ? "Restart now" : ask ? (ls_sdcard_mounted() ? "Park and install" : NULL) : retry || st == LS_OTA_ST_FAILED ? "Retry"
                 : st == LS_OTA_ST_AVAILABLE ? "Install" : "Check now";
         ls_tui_status_set(state, NULL);
         log_note(state, hue_of(st));
@@ -1153,9 +1274,10 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
 #endif
     const ls_btn_t btn[] = {
         { "BACK", "HOME", 0, false, false, false },
-        { press ? press : "WAIT", busy ? DOING[st] : !press ? "trial" : ready ? bsub : st == LS_OTA_ST_AVAILABLE ? sub : "again",
-          0, tappable, !press, false },
-        { "CHANNEL", chan[0] ? chan : "?", 'h', false, busy || ready, !strcmp(chan, "STABLE") },
+        { press ? press : "WAIT", busy ? DOING[st] : !press ? "trial" : ready ? bsub : ask ? "+ INSTALL" : st == LS_OTA_ST_AVAILABLE ? sub : "again",
+          0, tappable, !press || (ask && !ls_sdcard_mounted()), false },
+        { ask ? "KEEP" : "CHANNEL", ask ? "NO UPDATE" : chan[0] ? chan : "?", ask ? 'n' : 'h', false, busy || ready,
+          !ask && !strcmp(chan, "STABLE") },
         { "C6", "RADIO FW", 'c', false, false, false },
     };
     /* A desk window: one toolbar row, and no BACK (the title bar closes
@@ -1201,12 +1323,15 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
         const int bx = L.x + 1, by = L.y + 1, cx = L.x + L.w - CLOUD_W - 1, cy = L.y + 1;
         background(sf, scene_r, vis, bx + BOARD_W / 2, by + 3, cx + CLOUD_W / 2, cy + 2, t);
         board(sf, L, bx, by, vis, pct, run, t);
-        cloud(sf, L, cx, cy, vis, offer, t);
+        if (ask || parking) card(sf, L, cx, cy, vis, pct);
+        else cloud(sf, L, cx, cy, vis, offer, t);
         pipe(sf, L, cx - 1, by + 3, -1, 0, cx - 1 - (bx + BOARD_W), vis, t, s_frame);
         int y = L.y + BOARD_H + 3;
         steps(sf, L, y, st, got, size, t);
-        if (press) {
-            s_cta = cta(sf, L, y + 2, L.y + L.h - (y + 2), press, csub, hue, t);
+        if (ask) {
+            two(sf, L, y + 2, L.y + L.h - (y + 2), csub);
+        } else if (press) {
+            s_cta = cta(sf, L, y + 2, L.y + L.h - (y + 2), press, csub, hue, t, true);
             s_cta_on = true;
         } else {
             progress(sf, L, y + 2, 2, st, got, size, t);
@@ -1231,7 +1356,8 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
                    cx + CLOUD_W / 2, scene ? cy + 2 : in.y + 2, t);
         int y = in.y + 1;
         if (scene) {
-            cloud(sf, in, cx, cy, vis, offer, t);
+            if (ask || parking) card(sf, in, cx, cy, vis, pct);
+            else cloud(sf, in, cx, cy, vis, offer, t);
             pipe(sf, in, in.x + in.w / 2, cy + CLOUD_H, 0, 1, pipe_len, vis, t, s_frame);
             board(sf, in, bx, by, vis, pct, run, t);
             y = by + BOARD_H + 3;
@@ -1249,7 +1375,8 @@ void ls_update_view_draw(tui_surface *sf, tui_rect a)
                still have a few rows under it */
             const int room = last - y;
             if (room >= 3) {
-                s_cta = cta(sf, in, y, room >= 8 + 4 ? 8 : 3, press, csub, hue, t);
+                if (ask) two(sf, in, y, room >= 8 + 4 ? 8 : 3, csub);
+                else s_cta = cta(sf, in, y, room >= 8 + 4 ? 8 : 3, press, csub, hue, t, true);
                 s_cta_on = true;
                 y += s_cta.h + 1;
             }
@@ -1296,7 +1423,9 @@ bool ls_update_view_key(ls_tk_t k, char ch)
     }
 #endif
     if (ch == 'c' || ch == 'C') { s_c6_page = true; ls_c6_view_enter(); return true; }
-    if (ch == 'h' || ch == 'H') { channel(); return true; }
+    if (s_ask_us && (ch == 'n' || ch == 'N' || k == LS_TK_ESC)) { answer(false); return true; }
+    if (s_ask_us && (ch == 'y' || ch == 'Y')) { answer(true); return true; }
+    if (!s_ask_us && (ch == 'h' || ch == 'H')) { channel(); return true; }
     if (k != LS_TK_ENTER) return false;      /* ESC home, F-keys switch apps: the router's */
     step();
     return true;
@@ -1321,11 +1450,12 @@ bool ls_update_view_touch(int col, int row)
     if (i == 3) { s_c6_page = true; ls_c6_view_enter(); return false; }
     if (i == 2) { channel(); return false; }
     if (i == 0) return true;
+    if (inside(s_keep_on, s_keep, col, row)) { answer(false); return false; }
     if (i == 1 || inside(s_cta_on, s_cta, col, row) || inside(s_hero_on, s_hero, col, row)) step();
     return false;
 }
 
 const char *ls_update_view_hint(void)
 {
-    return s_c6_page ? ls_c6_view_hint() : "ENTER action  H channel  C C6 firmware  ESC home";
+    return s_c6_page ? ls_c6_view_hint() : s_ask_us ? "Y park and install  N keep  C C6 firmware" : "ENTER action  H channel  C C6 firmware  ESC home";
 }

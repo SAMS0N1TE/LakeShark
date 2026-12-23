@@ -11,6 +11,13 @@ typedef struct {
 } lorafam_mesh_t;
 bool lorafam_meshtastic(const uint8_t *data, size_t n, lorafam_mesh_t *out);
 bool lorafam_meshcore(const uint8_t *data, size_t n, lorafam_mesh_t *out);
+/* The name a MeshCore advertisement gives out in the clear, "" for none. */
+void lorafam_meshcore_name(const uint8_t *data, size_t n, char *out, size_t size);
+/* About how long a packet holds the channel. LoRa: Semtech's formula, a
+   preamble of `preamble` symbols and an explicit header with CRC. */
+uint32_t lorafam_lora_ms(unsigned sf, uint32_t bw_hz, unsigned cr, unsigned bytes, unsigned preamble);
+uint32_t lorafam_zwave_ms(uint8_t rate, unsigned bytes);
+uint32_t lorafam_wisun_ms(unsigned mode, bool fec, unsigned bytes);
 typedef struct {
     uint32_t homeid;
     uint16_t control;

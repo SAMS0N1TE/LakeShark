@@ -103,11 +103,11 @@ endif()
 
 # LAKE TV's H.264 decoder, tinyh264 (Apache-2.0, tinyh264/LICENSE), and its
 # Opus decoder for studio channel soundtracks, libopus (BSD-3-Clause,
-# opus/LICENSE), both prebuilt. Only the T-Display-P4 family builds the
-# receiver (LS_HAS_LAKE_TV), so only it links them, and only without modules:
+# opus/LICENSE), both prebuilt. Only the T-Display-P4 family and the CoreP4X
+# build the receiver (LS_HAS_LAKE_TV) and link them, and only without modules:
 # the "tv" module carries them (components/apps/modules/modules.json,
 # board/tv_h264.h, board/tv_opus.h).
-if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_APP_MODULES AND NOT CMAKE_SCRIPT_MODE_FILE)
+if((CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_BOARD_M5_COREP4X) AND NOT CONFIG_LS_APP_MODULES AND NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/tinyh264/libtinyh264.a"
                           "${CMAKE_CURRENT_LIST_DIR}/opus/libopus_dec.a")
 endif()
@@ -167,6 +167,8 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
         ${CMAKE_CURRENT_LIST_DIR}/radio/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/p25/*.c
         ${CMAKE_CURRENT_LIST_DIR}/apps/fm/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/adsb/*.c
         ${CMAKE_CURRENT_LIST_DIR}/apps/dmr/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/acars/*.c
+        # The cell search's arithmetic (not its book, screens or files).
+        ${CMAKE_CURRENT_LIST_DIR}/apps/cell/lte_*.c
         ${CMAKE_CURRENT_LIST_DIR}/board/ls_panel.c)
     # In those folders but never on a sample or buffer path: settings and
     # profile parsing, stores, SD programs, tuner register setup, health and

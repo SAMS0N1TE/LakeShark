@@ -3,7 +3,7 @@
 The target is a passive, standalone P4 cell-site-simulator detector. The HackRF
 receives downlink samples; GPS and the nine-axis sensor add receiver context.
 The ground station is optional. Do not treat MIB reception or a new PCI as a
-simulator verdict. SIB1 and a validated classifier are still missing.
+simulator verdict. SIB1 is decoded in HIGH RATE; a validated classifier is still missing.
 
 ## One entry point
 

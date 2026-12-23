@@ -52,10 +52,10 @@ static int s_nhit;
 
 static uint8_t job_hue(int j)
 {
-    static const uint8_t H[WD_JOBS] = { TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_MAGENTA };
+    static const uint8_t H[WD_JOBS] = { TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_MAGENTA, TUI_RED };
     return j >= 0 && j < WD_JOBS ? H[j] : TUI_WHITE;
 }
-static char job_letter(int j) { return j >= 0 && j < WD_JOBS ? "TIAM"[j] : '.'; }
+static char job_letter(int j) { return j >= 0 && j < WD_JOBS ? "TIAMC"[j] : '.'; }
 
 static void put(tui_surface *sf, tui_rect c, int x, int y, const char *s, uint8_t at) { tui_put_str(sf, c, x, y, s, at); }
 static void putc_(tui_surface *sf, tui_rect c, int x, int y, char ch, uint8_t at) { tui_put_char(sf, c, x, y, ch, at); }
@@ -227,9 +227,14 @@ static int jobs(tui_surface *sf, tui_rect c, int x, int y, int w, int rows, cons
 {
     int n = 0;
     char t[48], a[12];
-    for (int j = 0; j < WD_JOBS && n < rows; j++) {
+    int have = 0;
+    for (int j = 0; j < WD_JOBS; j++) have += v->jobs[j].can || v->jobs[j].runs;
+    /* No room for them all: the one running comes first. */
+    const bool first = have > rows && v->job >= 0;
+    for (int i = first ? -1 : 0; i < WD_JOBS && n < rows; i++) {
+        const int j = i < 0 ? v->job : i;
         const wd_job_view_t *J = &v->jobs[j];
-        if (!J->can && !J->runs) continue;
+        if ((!J->can && !J->runs) || (i >= 0 && first && j == v->job)) continue;
         const bool cur = v->job == j;
         snprintf(t, sizeof(t), " %-5s ", wd_radio_job_name(j));
         put(sf, c, x, y + n, t, cur ? TUI_ATTR(TUI_BLACK, job_hue(j) | TUI_BRIGHT) : J->can ? LIT(job_hue(j)) : FAINT);
@@ -282,12 +287,18 @@ static void next_line(tui_surface *sf, tui_rect c, int x, int y, const wd_radio_
 /* SWAP: AUTO and a key a job, three rows tall, heavy frames. */
 static void swap(tui_surface *sf, tui_rect c, int x, int y, int w, int h, int r, const wd_radio_view_t *v, bool focus)
 {
-    const int n = WD_JOBS + 1, gap = 1, bw = (w - gap * (n - 1)) / n;
+    /* Only the jobs this radio could ever run: fewer keys, larger ones. */
+    int8_t list[WD_JOBS + 1] = { -1 };
+    int n = 1;
+    for (int j = 0; j < WD_JOBS; j++) if (v->jobs[j].could || v->pin == j) list[n++] = (int8_t)j;
+    /* the odd columns spread over the keys, not all on the last */
+    const int gap = 1;
     for (int i = 0; i < n; i++) {
-        const int j = i - 1;
+        const int j = list[i];
         const bool can = j < 0 || v->jobs[j].can || v->pin == j;
         const bool on = (j < 0 && v->pin < 0) || (j >= 0 && v->pin == j);
-        const tui_rect b = tui_rect_make(x + i * (bw + gap), y, i == n - 1 ? x + w - (x + i * (bw + gap)) : bw, h);
+        const int x0 = i * (w + gap) / n, x1 = (i + 1) * (w + gap) / n - gap;
+        const tui_rect b = tui_rect_make(x + x0, y, x1 - x0, h);
         ls_plate_key(sf, c, b, j < 0 ? "AUTO" : wd_radio_job_name(j), j < 0 ? TUI_WHITE : job_hue(j), on, can);
         if (focus && on && b.w > 2) putc_(sf, c, b.x + 1, b.y + (b.h - 1) / 2, '>', TUI_ATTR(TUI_BLACK, (j < 0 ? TUI_WHITE : job_hue(j)) | TUI_BRIGHT));
         if (s_nhit < (int)(sizeof(s_hit) / sizeof(s_hit[0])))

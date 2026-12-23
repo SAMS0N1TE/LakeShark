@@ -121,12 +121,13 @@ static uint8_t level_of(float db)
 static struct {
     uint32_t id, first, last;
     int cols, rows, nfft, style;
-    int done;                   /* columns worked out */
-    uint8_t *q;                 /* cols x nfft levels, -rate/2 first */
+    uint8_t ok[SG_COLS_MAX];    /* a column: 0 empty, 1 stands in from the last window, 2 worked out */
+    uint8_t *q, *q2;            /* cols x nfft levels, -rate/2 first; q2 to move them */
     uint16_t *pix;              /* rows x cols (HQ) */
     uint8_t *dots;              /* rows x cols (DOTS) */
     uint32_t serial;
-    int drawn, lo, hi;          /* the picture holds `drawn` columns at lo..hi */
+    int lo, hi;                 /* the levels the ramp runs over */
+    uint32_t range_id;          /* the capture lo..hi were settled on */
 } sg;
 
 static void sg_column(const int8_t *iq, uint32_t pairs, int j)
@@ -162,11 +163,16 @@ static void sg_range(int *lo, int *hi)
 {
     static uint32_t hist[256];
     memset(hist, 0, sizeof(hist));
-    const size_t n = (size_t)sg.done * (size_t)sg.nfft;
+    size_t n = 0;
     int top = 0;
-    for (size_t i = 0; i < n; i++) {
-        hist[sg.q[i]]++;
-        if (sg.q[i] > top) top = sg.q[i];
+    for (int c = 0; c < sg.cols; c++) {
+        if (!sg.ok[c]) continue;
+        const uint8_t *q = sg.q + (size_t)c * (size_t)sg.nfft;
+        for (int i = 0; i < sg.nfft; i++) {
+            hist[q[i]]++;
+            if (q[i] > top) top = q[i];
+        }
+        n += (size_t)sg.nfft;
     }
     size_t acc = 0, want = n * 60u / 100u;
     int floor_q = 0;
@@ -201,6 +207,58 @@ static void sg_paint(int from, int to)
                 sg.dots[(size_t)r * (size_t)sg.cols + (size_t)c] = heat_dot(v, sg.lo, sg.hi, c, r);
             }
         }
+}
+
+/* The window moved from sg.first..sg.last to first..last: every column that
+   was worked out goes where it now belongs. A pan by whole columns keeps
+   them as they are, the picture sliding with them; a zoom stretches them
+   until the real ones are ready. */
+enum { SG_LOST = 0, SG_SLID, SG_STRETCHED };
+static int sg_move(uint32_t first, uint32_t last)
+{
+    if (!sg.q2) sg.q2 = malloc((size_t)SG_COLS_MAX * NFFT_MAX);
+    if (!sg.q2) return SG_LOST;
+    static uint8_t ok[SG_COLS_MAX];
+    const float was = (float)(sg.last - sg.first) / (float)sg.cols, now = (float)(last - first) / (float)sg.cols;
+    const float off = ((float)first - (float)sg.first) / was;
+    const bool same = fabsf(now - was) * (float)sg.cols < 2.0f && fabsf(off - roundf(off)) < 0.26f;
+    const int k = (int)roundf(off);
+    int kept = 0;
+    for (int j = 0; j < sg.cols; j++) {
+        const int o = same ? j + k : (int)floorf(off + ((float)j + 0.5f) * now / was);
+        ok[j] = o < 0 || o >= sg.cols || !sg.ok[o] ? 0 : same ? sg.ok[o] : 1;
+        if (!ok[j]) continue;
+        memcpy(sg.q2 + (size_t)j * (size_t)sg.nfft, sg.q + (size_t)o * (size_t)sg.nfft, (size_t)sg.nfft);
+        kept++;
+    }
+    if (!kept) return SG_LOST;
+    uint8_t *t = sg.q; sg.q = sg.q2; sg.q2 = t;
+    memcpy(sg.ok, ok, sizeof(sg.ok));
+    sg.first = first; sg.last = last;
+    if (!same) return SG_STRETCHED;
+    const size_t cols = (size_t)sg.cols, by = (size_t)(k < 0 ? -k : k), keep = cols - by;
+    const size_t to = k < 0 ? by : 0, from = k < 0 ? 0 : by;
+    for (int r = 0; r < sg.rows && by; r++) {
+        if (sg.style == DS_WF_HQ) { uint16_t *p = sg.pix + (size_t)r * cols; memmove(p + to, p + from, keep * sizeof(*p)); }
+        else { uint8_t *p = sg.dots + (size_t)r * cols; memmove(p + to, p + from, keep); }
+    }
+    return SG_SLID;
+}
+
+static void sg_blank(int c)
+{
+    for (int r = 0; r < sg.rows; r++) {
+        if (sg.style == DS_WF_HQ) sg.pix[(size_t)r * (size_t)sg.cols + (size_t)c] = ramp[0];
+        else sg.dots[(size_t)r * (size_t)sg.cols + (size_t)c] = LAP_DOT_CLEAR;
+    }
+}
+
+int ds_waterfall_cols(int w, int style)
+{
+    int cw = 8, ch = 16;
+    lap_cell_px(&cw, &ch);
+    const int cols = style == DS_WF_HQ ? w * (cw > 0 ? cw : 8) : w * 2;
+    return cols > SG_COLS_MAX ? SG_COLS_MAX : cols;
 }
 
 static bool sg_alloc(void)
@@ -243,24 +301,38 @@ void ds_waterfall(int x, int y, int w, int h, int ci, uint32_t first, uint32_t l
         h = rows / 3;
     }
     const int nfft = style == DS_WF_HQ ? 256 : 128;
-    if (sg.id != c->id || sg.first != first || sg.last != last || sg.cols != cols || sg.rows != rows ||
-        sg.style != style || sg.nfft != nfft) {
+    const bool other = sg.id != c->id || sg.cols != cols || sg.rows != rows || sg.style != style || sg.nfft != nfft;
+    const bool moved = !other && (sg.first != first || sg.last != last);
+    const int how = moved ? sg_move(first, last) : SG_LOST;
+    bool all = false;                           /* every column needs painting */
+    if (other || (moved && how == SG_LOST)) {
+        if (other && (sg.range_id != c->id || sg.style != style)) sg.range_id = 0;
         sg.id = c->id; sg.first = first; sg.last = last;
         sg.cols = cols; sg.rows = rows; sg.style = style; sg.nfft = nfft;
-        sg.done = sg.drawn = 0;
-        sg.lo = sg.hi = -1;
-        if (style == DS_WF_HQ) for (size_t i = 0; i < (size_t)cols * (size_t)rows; i++) sg.pix[i] = ramp[0];
-        else memset(sg.dots, LAP_DOT_CLEAR, (size_t)cols * (size_t)rows);
-    }
+        memset(sg.ok, 0, sizeof(sg.ok));
+        if (!sg.range_id) sg.lo = sg.hi = -1;
+        all = true;
+    } else if (how == SG_STRETCHED) all = true;
+    else if (how == SG_SLID) for (int j = 0; j < cols; j++) if (!sg.ok[j]) sg_blank(j);
     fft_setup(nfft);
-    /* a slice of columns a frame, then the colours of what is done */
-    for (int k = 0; k < SG_SLICE && sg.done < sg.cols; k++) sg_column(iq, pairs, sg.done++);
-    if (sg.drawn < sg.done) {
+    /* a slice of columns a frame: the empty ones first, then the stand-ins */
+    static int fresh[SG_SLICE];
+    int nfresh = 0, ready = 0;
+    for (int pass = 0; pass < 2 && nfresh < SG_SLICE; pass++)
+        for (int j = 0; j < cols && nfresh < SG_SLICE; j++)
+            if (sg.ok[j] == pass) { sg_column(iq, pairs, j); sg.ok[j] = 2; fresh[nfresh++] = j; }
+    for (int j = 0; j < cols; j++) ready += sg.ok[j] == 2;
+    if (nfresh && !sg.range_id) {
         int lo, hi;
         sg_range(&lo, &hi);
-        if (lo != sg.lo || hi != sg.hi) { sg.lo = lo; sg.hi = hi; sg.drawn = 0; }
-        sg_paint(sg.drawn, sg.done);
-        sg.drawn = sg.done;
+        if (lo != sg.lo || hi != sg.hi) { sg.lo = lo; sg.hi = hi; all = true; }
+        if (ready == cols) sg.range_id = c->id ? c->id : 1;     /* its colours stay put from here on */
+    }
+    if (all) {
+        for (int j = 0; j < cols; j++) { if (sg.ok[j]) sg_paint(j, j + 1); else sg_blank(j); }
+        sg.serial++;
+    } else if (nfresh || moved) {
+        for (int i = 0; i < nfresh; i++) sg_paint(fresh[i], fresh[i] + 1);
         sg.serial++;
     }
     if (style == DS_WF_HQ) lap_image(x, y, w, h, sg.pix, sg.cols, sg.rows, sg.serial);
@@ -277,7 +349,7 @@ void ds_waterfall(int x, int y, int w, int h, int ci, uint32_t first, uint32_t l
             ds_put(x, y + h - 1, 6, ink, "%s", ds_hzs(-half, true));
         }
     }
-    if (sg.done < sg.cols) ds_put_r(x + w, y, 6, DS_FAINT, "%d%%", sg.done * 100 / sg.cols);
+    if (!moved && ready < cols) ds_put_r(x + w, y, 6, DS_FAINT, "%d%%", ready * 100 / cols);
 }
 
 /* ---- the listening waterfall --------------------------------------------------- */
@@ -349,7 +421,7 @@ void ds_live_waterfall(int x, int y, int w, int h, int style)
 
 void ds_view_free(void)
 {
-    free(sg.q); free(sg.pix); free(sg.dots);
+    free(sg.q); free(sg.q2); free(sg.pix); free(sg.dots);
     memset(&sg, 0, sizeof(sg));
     free(lv); lv = NULL;
     free(lv_dots); lv_dots = NULL;

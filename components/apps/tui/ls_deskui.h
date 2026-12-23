@@ -64,6 +64,7 @@ enum {
     LS_DUI_VFD_CYAN = 0, LS_DUI_VFD_GREEN = 1, LS_DUI_VFD_AMBER = 2,  /* the lit hue */
     LS_DUI_VFD_LEFT = 4,       /* from the left edge instead of centred */
     LS_DUI_VFD_SMALL = 8,      /* one row even when r is tall */
+    LS_DUI_VFD_BARE = 16,      /* no ghost 8s: only what is lit */
 };
 void ls_dui_vfd(tui_surface *sf, tui_rect r, const char *text, int flags);
 /* The two inks of a VFD hue: lit and ghost (app colour space). */

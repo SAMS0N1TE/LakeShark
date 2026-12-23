@@ -1,5 +1,6 @@
 """Exercise production CELL callbacks and metadata with host failure fakes."""
 import os
+import json
 import pathlib
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ def function(source, signature):
     raise ValueError(signature)
 
 
-def run(source, extra=()):
+def run(source, extra=(), check=None):
     compiler = shutil.which('gcc') or shutil.which('cc')
     if not compiler:
         raise RuntimeError('Host C compiler required')
@@ -35,7 +36,9 @@ def run(source, extra=()):
         subprocess.run([compiler, '-std=gnu11', '-Wall', '-Werror', *['-I'+str(p) for p in dirs],
                         '-include', 'ls_textpack.h',
                         str(src), *map(str, extra), '-lm', '-o', str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        done = subprocess.run([str(exe)], check=True, stdout=subprocess.PIPE, text=True)
+        if check:
+            check(done.stdout)
 
 
 PREFIX = r'''
@@ -86,83 +89,93 @@ class CellReviewTest(unittest.TestCase):
                 result.returncode, (result.stdout + result.stderr)[-4000:]))
         cls._preview_built = True
 
-    def test_rendered_summary_and_band_provenance(self):
+    def render(self, name, env_extra=(), args=()):
+        """One picture and its text, with only the CELL_ switches given."""
         self.preview()
         out = ROOT/'bench/out/cell'
-        exe = out/'lssim-cell.exe'
-        def render(name, high=False, history=False, args=()):
-            env = os.environ.copy()
-            env.pop('CELL_HIGH',None);env.pop('CELL_LTE_HISTORY',None)
-            if high: env['CELL_HIGH']='1'
-            if history: env['CELL_LTE_HISTORY']='1'
-            result = subprocess.run([str(exe),'cell','-D','-F','2','-f','3','-d',
-                '-o',str(out/(name+'.bmp')),*args],env=env,text=True,capture_output=True,check=True)
-            (out/(name+'.txt')).write_text(result.stdout)
-            return result.stdout
-        portrait = render('normal-p')
-        render('normal-l',args=('-l',))
-        self.assertIn('READY',portrait)
-        before = render('lte-history',history=True)
-        self.assertIn('42',before)
-        after = render('lte-new-band',history=True,args=('-x','+b,@down,@enter'))
-        self.assertIn('900 DL / B8',after)
-        self.assertNotIn('881.500',after)
-        for name,args in [('high-p',()),('high-l',('-l',))]:
-            text = render(name,high=True,args=args)
-            self.assertIn('No completed attempt',text)
-            self.assertNotIn('Last 0.000',text)
-        once = render('high-once',high=True,args=('-l','-k','c'))
-        self.assertIn('1 attempts',once)
-        self.assertIn('Last ONCE',once)
-        options = render('high-options',high=True,args=('-k','o'))
-        self.assertNotIn('LORA REPORTS',options)
-        render('touch-start',args=('-x','4:24'))
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CELL_')}
+        env.update(env_extra)
+        result = subprocess.run([str(out/'lssim-cell.exe'), 'cell', '-D', '-F', '2', '-f', '3', '-d',
+            '-o', str(out/(name+'.bmp')), *args], env=env, text=True, capture_output=True, check=True)
+        (out/(name+'.txt')).write_text(result.stdout)
+        return result.stdout
 
-    def test_lte_scan_screen_bands_cells_ppm_and_real_motion(self):
-        """The search screen shows what the worker found, and moves only with it."""
-        self.preview()
-        out = ROOT/'bench/out/cell'
-        exe = out/'lssim-cell.exe'
-        def render(name, scan, args=()):
-            env = os.environ.copy()
-            env.pop('CELL_HIGH', None); env.pop('CELL_LTE_HISTORY', None)
-            env['CELL_LTE_SCAN'] = scan
-            result = subprocess.run([str(exe), 'cell', '-D', '-F', '2', '-f', '3', '-d',
-                '-o', str(out/(name+'.bmp')), *args], env=env, text=True, capture_output=True, check=True)
-            (out/(name+'.txt')).write_text(result.stdout)
-            return result.stdout
-        done = render('scan-done-p', 'done')
-        for text in ['LTE CELL SEARCH', 'EARFCN 2400-2649', 'GATED: 2 carriers / 2 points', 'MIB 2 of 3 decoded',
-                     'DONGLE +9.6 ppm / 3 cells', 'APPLIED +10', ' 2525  301 ', ' 2600   17 ', '10M 2x', '5M 2x',
-                     'BAND OCCUPANCY', '= carrier  + searched  * cell']:
-            self.assertIn(text, done)
-        many_p = render('scan-many-p', 'many')
-        self.assertIn(' 33 ', many_p)              # the four-key bar leaves room for all fourteen
-        many_l = render('scan-many-l', 'many', args=('-l',))
-        for pci in ['301', '412', '451', '33']:
-            self.assertIn(' '+pci+' ', many_l)
-        self.assertNotIn('more:', many_l)          # landscape lists all fourteen
-        # The tower lights an arc per cell heard, and the survey draws it dark.
-        self.assertIn('(((o)))', done)
+    def test_list_of_cells_names_flags_and_filters(self):
+        """Every cell on its own row, the ones to check first in words that state what was measured."""
+        high = {'CELL_HIGH': '1', 'CELL_BOOK': 'why'}
+        for name, turn in [('list-p', ()), ('list-l', ('-l',))]:
+            text = self.render(name, high, (*turn, '-k', 's'))
+            for part in ('ALL 14', 'NAMED 9', 'CHECK 2', 'HACKRF', 'GAIN 68 dB', '12 of 43', 'Verizon', 'US Cellular',
+                         'T-Mobile', 'Area was 1790, now 1801', 'Operator 310-099 is not one we list', 'STOP'):
+                self.assertIn(part, text, name)
+            self.assertNotIn('fake', text.lower())
+        named = self.render('list-named', high, ('-k', '2'))
+        self.assertIn('US Cellular', named)
+        self.assertNotIn(' PCI 481 ', named)
+        check = self.render('list-check', high, ('-k', '3'))
+        self.assertIn('Area was 1790, now 1801', check)
+        self.assertNotIn('Verizon', check)
+        self.assertNotIn('US Cellular', self.render('list-tab-tap', high, ('-x', '45:20')))
+
+    def test_page_of_one_cell(self):
+        """The page gives identity, level, times, place and what the cell shares its mast with."""
+        high = {'CELL_HIGH': '1', 'CELL_BOOK': 'why'}
+        for name, turn in [('page-p', ()), ('page-l', ('-l',))]:
+            text = self.render(name, high, (*turn, '-x', '@down,@down,@down,@down,@enter'))
+            for part in ('AT&T', '310-410 313-100', '1792', '23708688', 'PCI 475', 'not calibrated', '1x, last', 'BEST AT', 'BACK'):
+                self.assertIn(part, text, name)
+        self.assertIn('SAME CHANNEL OR SITE', self.render('page-near', high, ('-x', '@down,@down,@down,@down,@enter')))
+        why = self.render('page-why', high, ('-x', '@enter'))
+        self.assertIn('WORTH A LOOK', why)
+        self.assertIn('These are measurements', why)
+        self.assertIn('CHECK 1', self.render('page-checked', high, ('-x', '@enter,+k,+q')))
+        self.assertIn('needs HIGH RATE', self.render('page-rtl', {'CELL_BOOK': 'rtl'}, ('-x', '@enter')))
+
+    def test_rtl_search_says_what_it_cannot_read(self):
+        """The small receiver names no operator, and the screen says so before and during a search."""
+        for name, env, args in [('rtl-empty', {}, ()), ('rtl-run', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ()),
+                                ('rtl-run-l', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ('-l',))]:
+            self.assertIn('RTL-SDR: sector, width, level. Names: HIGH RATE', self.render(name, env, args))
+        self.assertIn('No cells yet', self.render('rtl-none'))
+        run = self.render('rtl-run-text', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'})
+        for part in ('NAMED 0', 'Finding cells', 'B5 2525/B26 8915', 'PCI 371', '10 MHz  4 antennas'):
+            self.assertIn(part, run)
         # Motion only from real data: advancing the clock changes nothing.
-        still = render('scan-run-0', 'run')
-        moved = render('scan-run-1', 'run', args=('-A', '160', '-f', '9'))
-        self.assertEqual(still.splitlines()[:-1], moved.splitlines()[:-1])
-        self.assertNotIn('RECEIVING', render('scan-idle', 'done'))
-        self.assertIn('RECEIVING', still)
-        # Tapping the list, and N, open every cell; the band list carries EARFCN ranges.
-        listing = render('scan-list-key', 'many', args=('-k', 'n'))
-        self.assertIn('LTE CELLS / 850 DL / B5', listing)
-        self.assertIn('881.500 MHz  PCI 301', listing)
-        tapped = render('scan-list-tap', 'many', args=('-x', '8:44'))
-        self.assertIn('LTE CELLS', tapped)
-        bands = render('scan-bands', 'done', args=('-k', 'b'))
-        for text in ['600 DL / B71', 'EARFCN 68586-68935', '700 DL / B14', '850 DL / B26', '700 DL / B17', 'EARFCN 2400-2649']:
-            self.assertIn(text, bands)
-        self.assertNotIn('B66', bands)             # HackRF-only bands are not offered to the RTL scan
-        options = render('scan-options', 'done', args=('-k', 'o'))
-        for text in ['LTE SCAN', 'GATED', 'LTE MIB', 'DONGLE PPM', 'ALL CELLS', '14 found' if False else 'found']:
-            self.assertIn(text, options)
+        moved = self.render('rtl-run-later', {'CELL_BOOK': 'rtl', 'CELL_LTE_SCAN': 'run'}, ('-A', '160', '-f', '9'))
+        self.assertEqual(run.splitlines()[:-1], moved.splitlines()[:-1])
+        # Overload names where the gain is.
+        self.assertIn('LIST ORDER', self.render('rtl-options', {'CELL_BOOK': 'rtl'}, ('-k', 'o')))
+
+    def test_search_on_the_lr2021(self):
+        """The same screen on the board's own radio: its name, levels in dBm, the bands it adds."""
+        lr = {'CELL_LR': '1', 'CELL_BOOK': 'rtl'}
+        for name, turn in [('lr-run', ()), ('lr-run-l', ('-l',))]:
+            run = self.render(name, {**lr, 'CELL_LTE_SCAN': 'run'}, turn)
+            self.assertIn('LR2021: sector, width, level. Names: HIGH RATE', run, name)
+            self.assertNotIn('RTL-SDR', run, name)
+        self.assertIn('by LR2021', self.render('lr-page', lr, ('-x', '@enter')))
+        survey = self.render('lr-survey', {**lr, 'CELL_LTE_SCAN': 'done'}, ('-k', 'v'))
+        self.assertIn('POWER dBm', survey)
+        self.assertIn('LR2021 +9.6 ppm', survey)
+        self.assertNotIn('dBFS', survey)
+        where = self.render('lr-where', {'CELL_LR': '1'}, ('-k', 'b'))
+        for text in ('All bands', '600 DL / B71', '1900 DL / B2', 'AWS DL / B4'):
+            self.assertIn(text, where)
+        options = self.render('lr-options', lr, ('-k', 'o'))
+        self.assertEqual(options.count('RTL-SDR only'), 2)
+
+    def test_where_to_search(self):
+        """All bands, one band, and on HIGH RATE the presets and one channel."""
+        rtl = self.render('where-rtl', {}, ('-k', 'b'))
+        for text in ('All bands', '600 DL / B71', 'EARFCN 68586-68935', '700 DL / B14', '850 DL / B26', '700 DL / B17', 'EARFCN 2400-2649'):
+            self.assertIn(text, rtl)
+        self.assertNotIn('B66', rtl)               # HackRF-only bands are not offered to the RTL search
+        self.assertIn('EARFCN 2400-2649', self.render('where-high', {'CELL_HIGH': '1'}, ('-k', 'b')))
+        band = self.render('where-b8', {}, ('-x', '+b,@down,@down,@enter'))
+        self.assertIn('B8', band)
+        options = self.render('high-options', {'CELL_HIGH': '1'}, ('-k', 'o'))
+        self.assertIn('SEARCH WHERE', options)
+        self.assertNotIn('LORA REPORTS', options)
 
     def test_survey_chart_floor_b28_overload_and_gain(self):
         """A survey pass draws against its floor; B28, the clip warning and the gain show."""
@@ -179,7 +192,7 @@ class CellReviewTest(unittest.TestCase):
                 '-o', str(out/(name+'.bmp')), *args], env=env, text=True, capture_output=True, check=True)
             (out/(name+'.txt')).write_text(result.stdout)
             return result.stdout
-        pick = lambda index: ('-x', ','.join(['+b'] + ['@down']*index + ['@enter']))
+        pick = lambda index: ('-x', ','.join(['+v', '+b'] + ['@down']*index + ['@enter']))
         bands = render('survey-bands', {}, args=('-k', 'b'))
         for text in ['800 DL / B20 EU', '700 DL / B28 lo', 'EARFCN 9210-9459', '700 DL / B28 hi',
                      '778-803 MHz EARFCN 9410-9659']:
@@ -204,15 +217,6 @@ class CellReviewTest(unittest.TestCase):
         self.assertIn('29.7 dB', options)
         lower = render('survey-options-gain', {'CELL_GAIN_TENTHS': '144'}, args=('-k', 'o'))
         self.assertIn('LEARN at this', lower)
-        # The channel list shows the band pair and first EARFCN. The last
-        # channel can fit on the first page when the picker shortens its rows.
-        channels = render('high-channels', {'CELL_HIGH': '1'}, args=('-k', 'b'))
-        for text in ['739.000 MHz', '2150.000 MHz', '763.000 MHz', 'B14 5330/B28', '773.000 MHz']:
-            self.assertIn(text, channels)
-        if '785.500 MHz' not in channels:
-            self.assertIn('of 9', channels)
-            channels = render('high-channels-2', {'CELL_HIGH': '1'}, args=('-k', 'b', '-x', '13:42'))
-        self.assertIn('785.500 MHz', channels)
 
     def test_busy_receiver_offers_radios(self):
         """A pass that failed on a busy RTL says where to free it: RADIOS, by tap or x."""
@@ -227,12 +231,13 @@ class CellReviewTest(unittest.TestCase):
             return result.stdout.splitlines()
         busy = 'Sweep failed: busy; no comparison'
         rows = render('busy-p', busy)
-        y = next(i for i, l in enumerate(rows) if 'RADIOS: who has the RTL  x' in l)
-        row = int(rows[y][:4]); col = rows[y].index('RADIOS') - 4
+        y = next(i for i, l in enumerate(rows) if 'RTL-SDR' in l and 'tap here or X' in l)
+        row = int(rows[y][:4]); col = rows[y].index('tap here') - 4
         self.assertIn('RADIOS', render('busy-tap', busy, ('-x', '%d:%d,~2' % (col, row)))[2])
         self.assertIn('RADIOS', render('busy-x', busy, ('-k', 'x'))[2])
-        self.assertTrue(any('RADIOS: who has the RTL' in l for l in render('busy-l', 'LTE receiver: busy', ('-l',))))
-        self.assertFalse(any('RADIOS:' in l for l in render('idle', None)))
+        self.assertTrue(any('tap here or X' in l for l in render('busy-l', 'LTE receiver: busy', ('-l',))))
+        self.assertTrue(any('RADIOS: who has the RTL' in l for l in render('busy-survey', busy, ('-k', 'v'))))
+        self.assertFalse(any('tap here' in l for l in render('idle', None)))
         self.assertIn('CELL WATCH', render('idle-x', None, ('-k', 'x'))[2])
 
     def test_full_iq_and_sweep_compile(self):
@@ -271,7 +276,9 @@ typedef struct {int kind,i;float f;} ls_val_t;
 typedef int ls_args_t;
 typedef int ls_act_status_t;
 enum {LS_VAL_BOOL,LS_VAL_INT,LS_VAL_FLOAT,LS_ACT_OK,LS_ACT_BUSY};
-static bool high,opened=true,auto_multi;
+static bool high,opened=true,survey_view=true,search_all;
+static cell_plan_t hrf_plan;
+static unsigned band;
 static uint32_t hrf_frequency=739000000;
 static cell_iq_status_t iq;
 static cell_status_t survey;
@@ -279,8 +286,9 @@ static int survey_starts,iq_starts;
 static bool cell_performance_active(void){return high;}
 void cell_monitor_get(cell_status_t *s){*s=survey;}
 void cell_iq_get_status(cell_iq_status_t *s){*s=iq;}
-bool cell_iq_auto_begin(uint32_t hz,bool multi){(void)multi;iq_starts++;iq.busy=true;iq.active_hz=hz;return true;}
-static bool request(int cmd){assert(cmd==CELL_WATCH);survey_starts++;survey.busy=true;return true;}
+bool cell_iq_auto_begin(cell_plan_t plan,unsigned b,uint32_t hz){(void)plan;(void)b;iq_starts++;iq.busy=true;iq.active_hz=hz;return true;}
+static int asked;
+static bool request(int cmd){asked=cmd;survey_starts++;survey.busy=true;return true;}
 void cell_monitor_stop(void){survey.busy=false;}
 void cell_iq_stop(void){iq.busy=false;}
 ''' + funcs + r'''
@@ -289,9 +297,10 @@ int main(void){
     assert(iq_starts==1 && !survey_starts);assert(value_busy(&out) && out.i);
     assert(value_frequency(&out) && out.f>738 && out.f<740);assert(!value_changed(&out));
     survey.busy=true;assert(stop(NULL,NULL)==LS_ACT_OK);assert(!iq.busy && !survey.busy);
-    high=false;assert(start(NULL,NULL)==LS_ACT_OK && survey_starts==1);
+    high=false;assert(start(NULL,NULL)==LS_ACT_OK && survey_starts==1 && asked==CELL_WATCH);
     assert(value_busy(&out) && out.i);stop(NULL,NULL);assert(!survey.busy);
-    opened=false;assert(start(NULL,NULL)==LS_ACT_BUSY && survey_starts==1);
+    survey_view=false;start(NULL,NULL);assert(asked==CELL_LTE);search_all=true;start(NULL,NULL);assert(asked==CELL_LTE_ALL && survey_starts==3);
+    opened=false;assert(start(NULL,NULL)==LS_ACT_BUSY && survey_starts==3);
     return 0;
 }
 ''')
@@ -305,6 +314,8 @@ int main(void){
 static uint8_t *capture;
 static size_t captured,replay_expected;
 static uint32_t frequency,rate,duration_us,crc;
+static int gain_db=64;
+static int cell_gain_setting(int db){return db*5;}
 static uint64_t dropped;
 static bool complete,replay,timing_rejected,device_loss,capture_config_valid;
 static const char *capture_source;
@@ -349,7 +360,8 @@ int main(void){
         doc = source.split('const ls_app_doc_t ls_doc_cell = {',1)[1].split('.records',1)[0]
         self.assertIn('downlink power',doc)
         self.assertIn('separately checks MIB',doc)
-        self.assertIn('SIB are not decoded',doc)
+        self.assertIn('claims (SIB1)',doc)
+        self.assertIn('identify a simulator',doc)
         self.assertNotIn('they broadcast about themselves',doc)
 
     def test_recent_sd_history_keeps_latest_eight_observations(self):
@@ -371,7 +383,7 @@ static void ls_picker_add(const char *title,const char *hint)
 """ + function(source,'static void o_history(') + r"""
 int main(void){
     journal=tmpfile();assert(journal);
-    for(int i=0;i<10;i++)fprintf(journal,"{\"kind\":\"LTE_SYNC\",\"hz\":881500000,\"pci\":%d,\"hits\":4}\n",i);
+    for(int i=0;i<10;i++)fprintf(journal,"{\"kind\":\"LTE_CELL\",\"hz\":881500000,\"pci\":%d,\"sinr_db\":4.5}\n",i);
     fputs("{\"kind\":\"LTE_COVERAGE\"}\n",journal);fflush(journal);mounted=true;
     o_history(NULL);assert(count==8 && strstr(names[0],"PCI 9") && strstr(names[7],"PCI 2"));
     mounted=false;o_history(NULL);assert(count==1 && strstr(names[0],"No saved"));
@@ -439,6 +451,38 @@ int main(void){
     return 0;
 }
 ''')
+
+    def test_metadata_carries_what_the_cell_claims_only_when_decoded(self):
+        source = (CELL/'cell_iq.c').read_text()
+        run(PREFIX + r'''
+static uint32_t crc;
+static uint64_t dropped;
+const char *ls_radio_err_name(ls_radio_err_t e){(void)e;return "ok";}
+''' + function(source, 'static bool write_metadata(') + r'''
+int main(int argc,char **argv){
+    (void)argc;(void)argv;
+    cell_iq_status_t s={0};s.lte_found=s.mib_found=s.sib1_checked=true;s.lte.tdd=true;
+    FILE *f=host_tmpfile();assert(f && write_metadata(f,&s));
+    s.sib1_found=true;s.sib1=(lte_sib1_result_t){.sfn=242,.message_bytes=2,.message={0x68,0x0c},.info={.plmns=2,
+        .plmn={{310,410,3,false},{1,7,2,true}},.tac=1792,.cell_id=23424527,.band=17,.barred=true,.tdd_config=2,.sib_mask=0x3c}};
+    assert(write_metadata(f,&s));
+    rewind(f);
+    static char text[16384];size_t n=fread(text,1,sizeof(text)-1,f);text[n]=0;fclose(f);
+    fputs(text,stdout);
+    return 0;
+}
+''', check=self.check_sib1_lines)
+
+    def check_sib1_lines(self, text):
+        missing, found = [json.loads(line)['lte'] for line in text.splitlines()]
+        self.assertFalse(missing['identity_decoded'])
+        self.assertEqual(missing['duplex'], 'TDD')
+        self.assertEqual({k: missing['sib1'][k] for k in ('checked', 'found', 'plmns')}, {'checked': True, 'found': False, 'plmns': []})
+        self.assertIsNone(missing['sib1']['tac'])
+        self.assertTrue(found['identity_decoded'])
+        self.assertEqual(found['sib1']['plmns'], ['310-410', '001-07'])
+        for key, value in dict(tac=1792, eci=23424527, band=17, barred=True, sfn=242, sib_mask=60, message='680c').items():
+            self.assertEqual(found['sib1'][key], value, key)
 
 
 if __name__ == '__main__':

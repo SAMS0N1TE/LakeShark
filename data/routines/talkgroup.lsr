@@ -1,0 +1,5 @@
+ROUTINE Talkgroup active
+WHEN p25 talkgroup 1201
+DO notify "Talkgroup 1201 is talking"
+DO log calls
+COOLDOWN 5m

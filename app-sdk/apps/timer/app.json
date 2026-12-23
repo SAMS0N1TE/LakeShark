@@ -1,0 +1,6 @@
+{
+  "category": "tools",
+  "group": "user",
+  "version": "1.0.0",
+  "description": "A countdown that rings when it is up, also with another app open. It works with ROUTINES: a rule can start or stop it, and a rule can act when the time is up. API 2.6."
+}

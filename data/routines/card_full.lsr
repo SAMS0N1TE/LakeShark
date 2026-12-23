@@ -1,0 +1,3 @@
+ROUTINE Card nearly full
+WHEN card free below 10%
+DO alert "The memory card is nearly full"

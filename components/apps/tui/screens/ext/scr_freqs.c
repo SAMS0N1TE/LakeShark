@@ -356,7 +356,7 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
             s_f.near ? "NEAR waits for a GPS fix." : "Nothing matches the filters.";
         tui_put_str(sf, s_list, s_list.x + 1, s_list.y + 1, why, LS_ATTR_DIM);
         tui_put_str(sf, s_list, s_list.x + 1, s_list.y + 3,
-                    s_f.near ? "NEAR lists entries that have a place." : "ESC clears FIND; tap a filter to change it.", LS_ATTR_DIM);
+                    s_f.near ? "NEAR lists entries that have a place." : LS_KEYS("ESC clears FIND; tap a filter to change it.", "Tap a filter to change it."), LS_ATTR_DIM);
         return;
     }
     if (ls_drag_scroll(&s_drag, s_list, s_per, &s_first, s_n, s_rows)) s_free = true;
@@ -389,7 +389,8 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
         ls_freq_mhz_text(e->hz, dist, sizeof(dist));
         snprintf(text, sizeof(text), "%9s", dist);
         tui_put_str(sf, s_list, x0 + 4, y, text, ls_ink_hue(TUI_ATTR(on ? HUE | TUI_BRIGHT : TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
-        tui_put_str(sf, name_clip, x0 + 14, y, e->name, ls_ink_hue(TUI_ATTR(ink, TUI_BLACK)));
+        snprintf(text, sizeof(text), "%.*s", ls_fit_words(e->name, name_w), e->name);
+        tui_put_str(sf, name_clip, x0 + 14, y, text, ls_ink_hue(TUI_ATTR(ink, TUI_BLACK)));
         /* The mode in red when no radio on this board can hear the entry. */
         tui_put_str(sf, s_list, mode_x, y, ls_freq_mode_name(e->mode),
                     ls_freqs_hears(e, NULL) ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_RED, TUI_BLACK));
@@ -405,6 +406,7 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
         } else {
             snprintf(text, sizeof(text), "%s%s%s  %s", e->group, placed ? "  " : "", placed ? dist : "",
                      e->tags[0] ? e->tags : e->notes);
+            text[ls_fit_words(text, w - 5)] = 0;
             tui_put_str(sf, s_list, x0 + 4, y + 1, text, LS_ATTR_DIM);
         }
     }
@@ -474,7 +476,7 @@ static void draw(tui_surface *sf, tui_rect a)
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h - 1, a.w, bar_h), bar, 4, button_focus,
                            LS_BTN_SLOT_SCREEN);
     const bool fresh = s_say[0] && esp_timer_get_time() - s_said_us < 8000000;
-    ls_safe_line(sf, a, a.y + a.h - 1, fresh ? s_say : e && r.note ? r.note : "ENTER tunes; tap a row twice to tune it",
+    ls_safe_line(sf, a, a.y + a.h - 1, fresh ? s_say : e && r.note ? r.note : "",
                  fresh ? ls_ink_hue(TUI_ATTR(HUE | TUI_BRIGHT, TUI_BLACK)) : LS_ATTR_DIM);
 }
 

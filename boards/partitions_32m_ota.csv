@@ -1,0 +1,9 @@
+# 32 MB with two app slots, for updates over WiFi.
+# Name,   Type, SubType,  Offset,    Size, Flags
+nvs,      data, nvs,      0x9000,    0x6000,
+phy_init, data, phy,      0xf000,    0x1000,
+ota_0,    app,  ota_0,    0x10000,   0xA00000,
+ota_1,    app,  ota_1,    0xA10000,  0xA00000,
+storage,  data, spiffs,   0x1410000, 0xBD0000,
+coredump, data, coredump, 0x1FE0000, 64K,
+otadata,  data, ota,      0x1FF0000, 0x2000,

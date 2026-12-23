@@ -29,6 +29,12 @@ int  ls_globe_state(void);
 /* Outlines are in memory and drawable. Stays true while a newer file loads:
    the old shapes are kept until the new ones are swapped in. */
 bool ls_globe_has_shapes(void);
+/* The outlines take 1.7 MB and are a copy of the file. They go when another
+   app needs the room (ls_psram_room.h; any task, freed on the UI task) and a
+   minute after they were last drawn or asked; the next ls_globe_load brings
+   them back. poll: once a UI frame; keep: a map is open that may draw them. */
+bool ls_globe_give_back(int wait_ms);
+void ls_globe_poll(bool keep);
 
 /* Where the globe is looking: latitude, longitude of the centre and a zoom,
    1 the whole globe in the rectangle, larger closer. The drawn view eases

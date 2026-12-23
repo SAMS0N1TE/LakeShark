@@ -12,6 +12,7 @@ esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev);
    here and left to the test to define, because what a fake should say back
    depends entirely on which part is being modelled - an expander answers
    from a register file, a keypad from an event queue. */
+esp_err_t i2c_master_receive(i2c_master_dev_handle_t dev, uint8_t *buf, size_t len, int timeout_ms);
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *buf,
                               size_t len, int timeout_ms);
 esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev,

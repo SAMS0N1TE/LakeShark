@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "rtltcp_watch.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,6 +23,7 @@ typedef struct {
     char ip[20];
     char peer[24];
     char last_peer[24];
+    char only[20];       /* the one address let in, "" for anyone */
     char note[48];
     uint32_t hz;
     uint32_t rate_hz;
@@ -42,6 +45,11 @@ bool ls_rtltcp_running(void);
 bool rtltcp_set_source(bool rtl);
 bool rtltcp_set_port(uint16_t port);
 void rtltcp_get_status(rtltcp_status_t *out);
+/* RTL_TCP has no password. This lets one address in and turns the rest
+   away; NULL or "" opens it to anyone again. */
+bool rtltcp_set_only(const char *ip);
+/* What clients did and the samples they get (rtltcp_watch.h). Never NULL. */
+rtltcp_watch_t *rtltcp_watch(void);
 int rtltcp_console_command(int argc, char **argv);
 
 #ifdef __cplusplus

@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 
 #include "ls_map_ink.h"
+#include "ls_psram_room.h"
+#include "ls_splash_world.h"
 #include "ls_tui_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -89,6 +91,7 @@ static struct {
 } s_cover;
 static void fill_forget(void);
 
+static void rough_free(void);
 static void bundle_free(bundle_t *b)
 {
     heap_caps_free(b->reg); heap_caps_free(b->ring); heap_caps_free(b->pt);
@@ -341,15 +344,56 @@ LS_COLD static void loader(void *arg) { (void)arg; load_work(); vTaskDeleteWithC
 int ls_globe_state(void) { return s_state; }
 bool ls_globe_has_shapes(void) { return s_b.nreg > 0; }
 
+static uint32_t s_used_ms;           /* last drawn or asked; UI task */
+static TaskHandle_t s_ui;
+static atomic_bool s_asked;          /* another task needs the room */
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/* UI task. A load that is still running keeps its memory until it is done;
+   the result goes the same way if nobody has come for it by then. */
+LS_COLD static bool drop(void)
+{
+    const int ready = atomic_load_explicit(&s_next_ready, memory_order_acquire);
+    if (!s_b.nreg && ready != 1) return ready >= 0;
+    if (ready == 1) {
+        bundle_free(&s_next);
+        s_loading = false;
+        atomic_store_explicit(&s_next_ready, 0, memory_order_release);
+    }
+    bundle_free(&s_b);
+    s_loaded_size = 0; s_state = LS_GLOBE_LOADING;      /* what the next load says until it is back */
+    s_proj_ok = false; fill_forget(); s_gen++;
+    return ready >= 0;
+}
+void ls_globe_poll(bool keep)
+{
+    s_ui = xTaskGetCurrentTaskHandle();
+    if (keep) s_used_ms = now_ms();
+    if (ls_keep_over(now_ms(), s_used_ms, atomic_load(&s_asked))) (void)drop();
+    atomic_store(&s_asked, false);
+}
+LS_COLD bool ls_globe_give_back(int wait_ms)
+{
+    if (!s_ui || xTaskGetCurrentTaskHandle() == s_ui) return drop();
+    atomic_store(&s_asked, true);
+    for (int t = 0; atomic_load(&s_asked); t += 10) {
+        if (t >= wait_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return !ls_globe_has_shapes();
+}
+
 LS_COLD int ls_globe_load(const char *path)
 {
 #ifndef ESP_PLATFORM
     if (!path) path = getenv("LSSIM_OUTLINES");   /* lssim: the outlines from the host */
 #endif
+    s_used_ms = now_ms();
     const int ready = atomic_load_explicit(&s_next_ready, memory_order_acquire);
     if (ready > 0) {           /* consume the loader's complete result on the UI task */
         if (ready == 1) {
             bundle_free(&s_b); s_b = s_next; memset(&s_next, 0, sizeof(s_next));
+            rough_free();
             s_loaded_size = s_next_size;
             s_state = LS_GLOBE_READY; s_proj_ok = false; fill_forget(); s_gen++;
         } else if (ready == 2) {
@@ -417,7 +461,17 @@ bool ls_globe_moving(void)
 }
 /* Redo the fills from the top, still drawing the old ones meanwhile. */
 void ls_globe_refill(void) { s_fill_row = 0; s_gen++; }
-/* Forget them: they name regions of a bundle that is gone. */
+/* The boot splash's one degree world, for a globe with no outlines yet: a
+   continent a byte, held only until the outlines arrive. */
+static uint8_t *s_rough;
+static bool rough_ready(void)
+{
+    if (!s_rough && (s_rough = ps(LS_SPLASH_WORLD_W * LS_SPLASH_WORLD_H_))) ls_splash_world_unpack(s_rough);
+    return s_rough != NULL;
+}
+static void rough_free(void) { heap_caps_free(s_rough); s_rough = NULL; }
+
+/* Forget the fills: they name regions of a bundle that is gone. */
 static void fill_forget(void) { s_fill_row = 0; s_fill_valid = false; s_cover.h = 0; }
 
 /* One step of easing toward the target: a quarter of the way each frame,
@@ -587,6 +641,11 @@ static unsigned coverage_sample(const center_t *c, float x, float y, int selecte
     float lon = s_lon + atan2f(x, z * c->cl0 - y * c->sl0) * (180.0f / (float)M_PI);
     if (lon >= 180.0f) lon -= 360.0f;
     if (lon < -180.0f) lon += 360.0f;
+    if (!s_b.nreg) {
+        int row = (int)(90.0f - lat), col = (int)(lon + 180.0f);
+        if (row >= LS_SPLASH_WORLD_H_) row = LS_SPLASH_WORLD_H_ - 1;
+        return s_rough[row * LS_SPLASH_WORLD_W + (col < LS_SPLASH_WORLD_W ? col : 0)];
+    }
     if (s_b.land && !exact) {
         int row = (int)((lat + 90.0f) * 2.0f);
         if (row >= LAND_H) row = LAND_H - 1;
@@ -611,7 +670,7 @@ static void sample_coverage(tui_rect a, const center_t *c, int selected)
     }
     /* Close views are exact only once the globe is still: while it eases
        or is dragged, every frame draws the whole view from the samples. */
-    const bool exact = !s_b.land || (s_zoom >= 2.6f && !ls_globe_moving());
+    const bool exact = s_b.nreg && (!s_b.land || (s_zoom >= 2.6f && !ls_globe_moving()));
     const bool changed = s_cover.w != a.w || s_cover.h != a.h || s_cover.selected != selected;
     const bool moved = s_cover.lat != s_lat || s_cover.lon != s_lon || s_cover.zoom != s_zoom;
     if (changed || moved || s_cover.exact != exact) {
@@ -637,6 +696,10 @@ static uint8_t coverage_ink(unsigned sample, bool world)
 {
     const unsigned id = sample & ~EAST_ASIA;
     if (!id) return 0;
+    if (!s_b.nreg) {
+        static const uint8_t HUE[8] = { 0, TUI_GREEN, TUI_RED, TUI_MAGENTA, TUI_BLUE, TUI_YELLOW, TUI_CYAN, TUI_WHITE };
+        return HUE[id & 7];
+    }
     const region_t *r = &s_b.reg[id - 1];
     if (r->country) r = &s_b.reg[r->country - 1];
     uint8_t ink = r->ink;
@@ -660,7 +723,7 @@ static void draw_coverage(tui_surface *sf, tui_rect a, const center_t *c, ls_glo
         if (!r->level || !r->country) r->ink = fill ? fill(r->code, ctx) & 7 : TUI_WHITE;
         if (selected && !strcmp(r->code, selected)) pick = (int)i + 1;
     }
-    if (s_b.nreg && a.w * a.h <= MAX_CELLS) sample_coverage(a, c, pick);
+    if ((s_b.nreg || rough_ready()) && a.w * a.h <= MAX_CELLS) sample_coverage(a, c, pick);
 
     /* Use the globe's ink canvas for the limb, and land masks above it. */
     if (s_zoom < 1.5f && ls_ink_begin_braille(a)) {
@@ -725,8 +788,8 @@ void ls_globe_draw(tui_surface *sf, tui_rect a, ls_globe_fill_fn fill, void *ctx
     s_R = (r < rv ? r : rv) * 0.94f * s_zoom;
     s_cx = wd / 2.0f; s_cy = hd / 2.0f;
     const center_t c = center_now();
-    if (mode != LS_GLOBE_PACKS) {
-        draw_coverage(sf, a, &c, fill, ctx, selected, mode == LS_GLOBE_WORLD);
+    if (mode != LS_GLOBE_PACKS || !s_b.nreg) {
+        draw_coverage(sf, a, &c, fill, ctx, selected, mode == LS_GLOBE_WORLD || !s_b.nreg);
         return;
     }
     const bool admin = s_zoom >= 1.8f;
@@ -836,6 +899,7 @@ int ls_globe_hit(int col, int row, char code[8], float *plat, float *plon)
 
 bool ls_globe_region(const char *code, char *name, int cap, float *lat, float *lon)
 {
+    s_used_ms = now_ms();
     for (uint32_t i = 0; i < s_b.nreg; i++) {
         const region_t *r = &s_b.reg[i];
         if (strcmp(r->code, code)) continue;
@@ -1106,6 +1170,7 @@ bool ls_globe_flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, uns
 
 bool ls_globe_at(double lat, double lon, unsigned level, char code[8])
 {
+    s_used_ms = now_ms();
     for(uint32_t i=0;i<s_b.nreg;i++) {
         const region_t *r=&s_b.reg[i];
         if(r->level==level && in_region(r,(float)lat,(float)lon)) {

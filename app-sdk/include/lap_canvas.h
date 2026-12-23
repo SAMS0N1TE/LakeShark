@@ -58,6 +58,7 @@ static inline void lc_pset(lap_canvas_t *c, int x, int y, uint8_t col)
 {
     if ((unsigned)x < (unsigned)c->w && (unsigned)y < (unsigned)c->h) c->d[y * c->w + x] = col;
 }
+/* The dot's colour; LC_CLEAR outside. */
 static inline uint8_t lc_get(const lap_canvas_t *c, int x, int y)
 {
     return (unsigned)x < (unsigned)c->w && (unsigned)y < (unsigned)c->h ? c->d[y * c->w + x] : LC_CLEAR;
@@ -101,11 +102,13 @@ static inline void lc_fill_rect(lap_canvas_t *c, int x, int y, int w, int h, uin
     int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y, x1 = x + w > c->w ? c->w : x + w, y1 = y + h > c->h ? c->h : y + h;
     for (int j = y0; j < y1; j++) memset(c->d + j * c->w + x0, col, x1 > x0 ? (size_t)(x1 - x0) : 0);
 }
+/* The outline of a rectangle, one dot thick. */
 static inline void lc_rect(lap_canvas_t *c, int x, int y, int w, int h, uint8_t col)
 {
     lc_fill_rect(c, x, y, w, 1, col); lc_fill_rect(c, x, y + h - 1, w, 1, col);
     lc_fill_rect(c, x, y, 1, h, col); lc_fill_rect(c, x + w - 1, y, 1, h, col);
 }
+/* A line one dot thick, both ends drawn. */
 static inline void lc_line(lap_canvas_t *c, int x0, int y0, int x1, int y1, uint8_t col)
 {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0;
@@ -124,6 +127,7 @@ static inline void lc_fill_circle(lap_canvas_t *c, int cx, int cy, int r, uint8_
         for (int x = -r; x <= r; x++)
             if (x * x + y * y <= r * r + r) lc_pset(c, cx + x, cy + y, col);
 }
+/* The outline of a circle. */
 static inline void lc_circle(lap_canvas_t *c, int cx, int cy, int r, uint8_t col)
 {
     for (int y = -r; y <= r; y++)

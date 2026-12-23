@@ -63,6 +63,14 @@ int wd_replay_track(void (*cb)(double lat, double lon, uint32_t s, void *ctx), v
 /* Text parsing, for the bench. */
 long wd_replay_utc(const char *s);           /* "YYYY-MM-DD HH:MM:SS" or ISO with T/Z; -1 bad */
 int  wd_replay_csv_fields(char *line, char *field[], int max);
+/* The address in a cell's waypoint, "LTE 5035 PCI 475" in its text: true
+   when it has one. */
+bool wd_replay_cell_addr(const char *text, uint8_t addr[6]);
+/* A row's columns after Channel in either WiGLE format: 0 for 1.4 (11
+   columns), 1 for 1.6, which put Frequency there; -1 for neither. The type
+   is column 10 or 13. */
+int  wd_replay_csv_shift(int fields);
+#define WD_CSV_FIELDS 14
 unsigned wd_replay_auth(const char *caps);
 
 #ifdef __cplusplus

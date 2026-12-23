@@ -1,0 +1,4 @@
+ROUTINE Sam is back
+WHEN mesh heard "Sam" after 1h
+DO notify "Sam is on the mesh again"
+DO beep

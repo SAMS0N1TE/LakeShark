@@ -50,6 +50,7 @@
 #ifdef ESP_PLATFORM
 #include "audio/tone.h"
 #include "core/settings.h"
+#include "core/ls_tz.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -472,6 +473,12 @@ int lap_caps(lap_caps_t *out, size_t size) {
     lap_caps_t c = {.size = sizeof(c), .version = 1, .hardware = ls_lap_sys_caps(), .granted = ls_lap_granted()};
     if (!ls_lap_net_allowed()) c.granted &= ~LAP_CAP_NETWORK;
     ls_lap_radio_caps(&c);
+#if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
+    c.display_flags = ls_units_imperial() ? LAP_DISPLAY_IMPERIAL : LAP_DISPLAY_METRIC;
+#else
+    const char *units = getenv("LAPSIM_UNITS");
+    c.display_flags = units && !strcmp(units, "metric") ? LAP_DISPLAY_METRIC : LAP_DISPLAY_IMPERIAL;
+#endif
     c.hardware |= ls_lap_io_caps() | ls_lap_input_hardware() | ls_lap_peripheral_caps();
     if (LAP_WORKER_DSP) c.hardware |= LAP_HW_WORKER_DSP;
     if (LAP_MDNS && (c.hardware & LAP_HW_WIFI)) c.hardware |= LAP_HW_MDNS;

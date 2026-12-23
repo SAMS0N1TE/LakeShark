@@ -9,6 +9,8 @@
 extern "C" {
 #endif
 #define REC_WATCH_SLOTS 16
+/* Slots a radio can always reach, however good the other radios' captures are. */
+#define REC_WATCH_SHARE 4
 #define REC_WATCH_EDGES 4096
 #define REC_WATCH_RESERVE (16u * 1024u * 1024u)
 /* Appended, never inserted: the value is stored in every archived event

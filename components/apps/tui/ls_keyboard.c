@@ -277,7 +277,7 @@ static void draw_compact(tui_surface *sf, tui_rect full)
     snprintf(count, sizeof(count), "%d/%d", s_len, s_max);
     tui_put_str(sf, box, box.x + 2, box.y + 3, count, A(DIM_FG, TUI_BLACK));
     tui_put_str(sf, box, box.x + 4 + (int)strlen(count), box.y + 3,
-                ls_tr("ENTER accepts, ESC cancels"), A(DIM_FG, TUI_BLACK));
+                ls_tr(LS_HINT("ENTER accepts, ESC cancels", "")), A(DIM_FG, TUI_BLACK));
     const int y = box.y + box.h - 2;
     const ls_btn_t ok = { .label = "OK", .on = true }, cancel = { .label = "CANCEL" },
                    show = { .label = s_reveal ? "HIDE" : "SHOW" };

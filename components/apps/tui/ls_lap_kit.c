@@ -161,12 +161,21 @@ int lap_text_input(const char *prompt, const char *initial, int max, unsigned fl
     else ls_keyboard_open(title, value, max, dialog_text_done);
     return id;
 }
+static int ask(const char *title, const char *text);
 int lap_confirm(const char *message) {
     char text[160];
     if (!dialog_string(text, sizeof(text), message)) return LAP_RX_EINVAL;
+    return ask("CONFIRM", text);
+}
+int ls_lap_dialog_serve(int port) {
+    char text[160];
+    snprintf(text, sizeof(text), "Let phones and computers on your network open this app? It answers on port %d until you close it.", port);
+    return ask("NETWORK", text);
+}
+static int ask(const char *title, const char *text) {
     int id = dialog_begin(2); if (id < 0) return id;
     p4_dialog.max = 2;
-    ls_picker_open("CONFIRM", dialog_picked);
+    ls_picker_open(title, dialog_picked);
     if (WIDGET_AVAILABLE(ls_picker_note)) ls_picker_note(text);
     ls_picker_add("NO", NULL); ls_picker_add("YES", NULL);
     ls_picker_select(0);
@@ -256,7 +265,7 @@ int lap_ui_keys_rows(int n) {
     tui_rect a;
     if (!canvas(&sf, &a)) return 0;
     if (ls_lap_api_desk_bar(NULL)) return 0;     /* a desk window: they are its toolbar, above the app */
-    return ls_btn_raised_height(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
+    return ls_btn_raised_height_shown(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
 }
 /* A desk window: the keys go on the toolbar row above the app, wherever the
    app asked for them; a second call in the same frame adds to the row. */

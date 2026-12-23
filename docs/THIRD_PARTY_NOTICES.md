@@ -20,6 +20,8 @@ LakeShark is licensed under GPL-3.0. Bundled components retain their copyright a
 | Semtech LR2021 Patch RAM image (LR20xx driver v2.1.0) | `components/lakeshark/board/lr2021_semtech_pram.h` header | The Clear BSD License |
 | Speech synthesis (Moonshine klatt-tts and g2p) | `components/klatt_tts/NOTICE` and `LICENSE` | MIT |
 | Pronouncing dictionary | `components/klatt_tts/LICENSE.CMUdict` | CMU Pronouncing Dictionary BSD-style terms; the notice ships with binaries |
+| QR Code generator by Project Nayuki (LINK's phone code and apps) | `app-sdk/lib/qrcodegen.h` and `qrcodegen.c` headers | MIT |
+| DM Sans outlines (the start-up lettering), copyright The DM Sans Project Authors | `components/apps/tui/ls_splash_mark.h` header | SIL OFL 1.1 |
 | DejaVu fonts | `components/apps/tui/DEJAVU-LICENSE.txt` | Bitstream Vera and DejaVu terms |
 | T-Display-P4 panel and touch sequences (RM69A10, HI8561, GT9895, HI8561 touch) | `components/lakeshark/board/ls_panel.c` and `ls_touch.c` headers | GPL-3.0; adapted from LILYGO_L cpp_bus_driver |
 | Espressif and Waveshare components | Their component license files and source headers | Primarily Apache-2.0; retain nested notices |

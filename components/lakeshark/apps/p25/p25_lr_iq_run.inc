@@ -43,7 +43,7 @@ static bool p25_lr_iq_wanted(void)
 static uint32_t s_lr_wide_refused_hz;
 static bool p25_lr_wide_now(void)
 {
-    return p25_lr_wide_pick(p25_lr_wide_pref(), lr_wf_shared_wide()) &&
+    return p25_lr_wide_pick(p25_lr_wide_pref(), lr_wf_chip_wide_for(s_tune_freq_hz)) &&
            s_tune_freq_hz != s_lr_wide_refused_hz;
 }
 /* A hop (first start or retune) is timed from the request to the first

@@ -24,10 +24,10 @@ print("PASS the gain card says dB")
 
 # OPTIONS values read whole in portrait: these three ran past the row.
 g = grid("opt-page2", "-k", "o", "-x", "25:66")
-assert "none / ENTER chooses ||" in g, g
+assert "none ||" in g and "ENTER chooses" not in g, g
 g = grid("opt-policy", "-k", "o", "-x", "20:17")
 assert "not named yet / list off here ||" in g, g
-assert "ENTER clears it ||" in g, g
+assert "clears it ||" in g and "ENTER clears" not in g, g
 print("PASS P25 OPTIONS values fit their rows")
 
 # Hold with nothing held says OFF, not "TG 0 / OFF"; holding names the TG.

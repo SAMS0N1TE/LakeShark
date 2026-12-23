@@ -139,7 +139,7 @@ static void draw_compact(tui_surface *sf, tui_rect area)
     snprintf(line, sizeof(line), "%s", s_buf);
     ls_field1_draw(sf, box, fx, box.y + 2, 18, line, true, TUI_GREEN | TUI_BRIGHT);
     tui_put_str(sf, box, fx + 19, box.y + 2, s_unit, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, box, fx, box.y + 3, LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"),
+    tui_put_str(sf, box, fx, box.y + 3, LS_HINT(LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), ""),
                 A(DIM_FG, TUI_BLACK));
     const ls_btn_t ok = { .label = "OK", .on = true }, cancel = { .label = "CANCEL" };
     const int y = box.y + box.h - 2;
@@ -222,7 +222,7 @@ void ls_numpad_draw(tui_surface *sf, tui_rect area)
 
     if (area.h > 20)
         tui_put_str(sf, area, area.x + 2, area.y + area.h - 2,
-                    LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), dim);
+                    LS_HINT(LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), ""), dim);
 }
 
 /* ----------------------------------------------------------------- input -- */

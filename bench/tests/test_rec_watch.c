@@ -640,6 +640,61 @@ LS_CASE(fsk_packet_takes_a_slot_from_a_full_catalog)
     LS_CHECK(kept);
 }
 
+/* 2026-12-21, T-Display-P4 keyboard: sixteen archived SX1262 packets, each
+   heard once, held every slot. The CC1101 captured 187 bursts and all of
+   them were lost, so READ stayed empty. A radio with fewer than its share
+   gets a slot, and only up to that share, however much noise it hears. */
+LS_CASE(a_full_archive_from_one_radio_leaves_another_its_share)
+{
+    memset(&catalog, 0, sizeof(catalog));
+    const rec_fsk_mod_t m = { .bitrate = 4800, .deviation_hz = 25000, .sync_word = 0x2DD42DD4u,
+                              .preamble_bits = 32, .bandwidth_khz = 59 };
+    for (int i = 0; i < REC_WATCH_SLOTS; i++) {
+        int32_t p[60];
+        const int n = 24 + 2 * i;
+        for (int k = 0; k < n; k++) p[k] = (k & 1) ? -(208 * (1 + (k + i) % 3)) : 208;
+        LS_CHECK(rec_watch_observe_mod(&catalog, REC_SOURCE_SX1262, 433794000u + i, p, n,
+                                       1, 100 + i, 100, 0, &m, NULL) >= 0);
+    }
+    const uint32_t pinned = catalog.record[0].event.id;   /* the oldest */
+    LS_CHECK(rec_watch_pin(&catalog, pinned, true));
+    for (int i = 0; i < 40; i++) {
+        int32_t p[90];
+        const int n = 6 + 2 * i;            /* a different length each: no two match */
+        for (int k = 0; k < n; k++) p[k] = (k & 1) ? -400 : 300;
+        LS_CHECK(rec_watch_observe_from(&catalog, REC_SOURCE_CC1101, 905300000u, p, n,
+                                        2, 1000 + i, 0, REC_END_GAP, NULL) >= 0);
+    }
+    int cc = 0, sx = 0; bool kept = false;
+    for (int i = 0; i < REC_WATCH_SLOTS; i++) {
+        if (catalog.record[i].event.source == REC_SOURCE_CC1101) cc++;
+        if (catalog.record[i].event.source == REC_SOURCE_SX1262) sx++;
+        if (catalog.record[i].event.id == pinned) kept = true;
+    }
+    LS_EQ_INT(cc, REC_WATCH_SHARE);
+    LS_EQ_INT(sx, REC_WATCH_SLOTS - REC_WATCH_SHARE);
+    LS_CHECK(kept);
+    /* Remotes pressed twice fill its share with captures worth keeping. The
+       next new one still gets in, up to an even split and no further. */
+    for (int i = 0; i < 30; i++) {
+        int32_t p[90];
+        const int n = 6 + 2 * i;
+        for (int k = 0; k < n; k++) p[k] = (k & 1) ? -900 : 700;
+        for (int again = 0; again < 2; again++)
+            rec_watch_observe_from(&catalog, REC_SOURCE_CC1101, 905300000u, p, n,
+                                   2, 2000 + i, 0, REC_END_GAP, NULL);
+    }
+    cc = sx = 0; kept = false;
+    for (int i = 0; i < REC_WATCH_SLOTS; i++) {
+        if (catalog.record[i].event.source == REC_SOURCE_CC1101) cc++;
+        if (catalog.record[i].event.source == REC_SOURCE_SX1262) sx++;
+        if (catalog.record[i].event.id == pinned) kept = true;
+    }
+    LS_EQ_INT(cc, REC_WATCH_SLOTS / 2);
+    LS_EQ_INT(sx, REC_WATCH_SLOTS / 2);
+    LS_CHECK(kept);
+}
+
 /* A packet heard only in part is the pattern it is the start of, heard
    again - and a whole one replaces a fragment kept first. A packet that
    differs later on is still a pattern of its own. */

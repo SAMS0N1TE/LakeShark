@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """lsdk: make, build, run and install LakeShark board apps.
 
-    lsdk new NAME [--template blank|radio|dots|3d|service] [--dir DIR]
+    lsdk new NAME [--template NAME] [--dir DIR]
     lsdk build [APP]                 compile for the board; errors as file:line:col: message
     lsdk sim [APP] [--frames N] [-l] [--script S]
                                      run it in the simulator: live in this terminal,
                                      or N frames as pictures in APP/build/frames
+    lsdk test [APP] [NAME ...] [--accept]
+                                     play the recorded tests in APP/tests on all
+                                     three screen shapes
+    lsdk check [APP] [--fix]         size, stack, API level, screens, tests and the
+                                     store's rules in one look
     lsdk install [APP|FILE.lap] [--port COMx] [--via auto|bridge|serial] [--open]
                                      put it on the board: through the desktop bridge
                                      when it holds the port, else over USB serial
@@ -29,12 +34,14 @@ app in 5 minutes"); install, logs and rm need pyserial.
 """
 import argparse
 import glob
+import itertools
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -46,18 +53,22 @@ sys.path.insert(0, str(SDK))
 import lap  # noqa: E402
 import lsstore  # noqa: E402
 
-TEMPLATE_INFO = {
-    "arcade2d": ("Scrolling sprites, tile collision, music and score slots", "games"),
-    "flight3d": ("Loaded mesh, lap3d flight and held-key/mouse steering", "games"),
+TEMPLATE_INFO = {                                        # in the order the start page shows them
     "blank": ("A face, one live value, the board's keys and OPTIONS", "tools"),
+    "arcade2d": ("Scrolling sprites, tile collision, music and score slots", "games"),
     "radio": ("Spectrum and waterfall on any radio, with RADIO, TUNE and OPTIONS", "radio"),
-    "dots": ("A picture in dots: a ball rolling with the motion sensor", "games"),
+    "cells": ("Every LTE tower around you, and one to follow with the antenna", "radio"),
     "3d": ("The 3D engine: a lit scene you walk round with a finger", "games"),
+    "flight3d": ("Loaded mesh, lap3d flight and held-key/mouse steering", "games"),
+    "dots": ("A picture in dots: a ball rolling with the motion sensor", "games"),
     "biome": ("RF screensaver with editable particle rules and a live BLE response", "radio"),
     "service": ("A background service watching the decoded timeline", "radio"),
+    "web": ("A page the board serves to phones on its network, with the code to scan", "tools"),
+    "map": ("The board's offline map, with your own marks on it", "tools"),
 }
 TEMPLATE_SUB = {"biome": "RF screensaver", "arcade2d": "sprites tiles and music", "flight3d": "fly a loaded mesh", "blank": "my first app", "radio": "spectrum on any radio", "dots": "a ball that rolls",
-                "3d": "a lit 3d scene", "service": "watches the decodes"}      # LAP_APP .sub: 31 at most
+                "3d": "a lit 3d scene", "cells": "LTE towers around you", "service": "watches the decodes",
+                "web": "a page for your phone", "map": "marks on the offline map"}      # LAP_APP .sub: 31 at most
 ID_RE = re.compile(r"^[a-z0-9_.-]{1,31}$")
 
 
@@ -146,7 +157,7 @@ def parse_problems(text, app=None):
 def format_problem(p, base=None):
     f = p["file"]
     try:
-        f = os.path.relpath(f, base or os.getcwd())
+        f = _near(f, base)
         if f.startswith(".."):
             f = p["file"]
     except ValueError:
@@ -316,49 +327,108 @@ def lssim_exe():
     return sim_build_dir() / ("lssim.exe" if os.name == "nt" else "lssim")
 
 
-def sim_build(app, say=print):
-    """Compile the app into lssim (bench/build-lsdk). Returns a BuildResult."""
-    app = app_dir(app)
+def sim_is_dll():
+    """Windows runs an app as a DLL beside lssim; elsewhere it is compiled into it."""
+    return os.name == "nt"
+
+
+def _which(exe):
+    return shutil.which(exe, path=host_env()["PATH"])
+
+
+def _cmake_build(bdir, env, say):
+    """Build lssim, naming how far it is: the first time is a long one."""
+    first, at, out = not lssim_exe().exists(), 0.0, []
+    if first:
+        say("building the simulator, once for this SDK (several minutes)")
+    p = subprocess.Popen(["cmake", "--build", str(bdir), "--target", "lssim"], env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, errors="replace",
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for line in p.stdout:
+        out.append(line)
+        m = re.match(r"\[(\d+)/(\d+)\]", line)
+        if m and int(m[2]) > 20 and time.time() - at > 2:
+            at = time.time()
+            say("simulator %d of %d" % (int(m[1]), int(m[2])))
+    p.stdout.close()
+    return p.wait(), "".join(out)
+
+
+def _broken(app, text, probs, what):
+    if not any(p["severity"] == "error" for p in probs):
+        src = next(iter(lap.project_sources(app)), app)
+        probs = probs + [{"file": str(src), "line": 1, "col": 1, "severity": "error",
+                          "message": "%s: %s" % (what, (text.strip().splitlines() or ["?"])[-1])}]
+    return BuildResult(False, probs, text)
+
+
+def sim_host(app, say=print):
+    """lssim itself, up to date with this checkout. None, or a failed BuildResult."""
     if getattr(sys, "frozen", False):
-        import frozen_sim
-        return frozen_sim.build(SDK, app, say)
+        return None
     if not (BENCH / "CMakeLists.txt").exists():
         raise LsdkError("the simulator needs the LakeShark repository's bench/ next to app-sdk/")
-    env = host_env()
-    bdir = sim_build_dir()
+    env, bdir = host_env(), sim_build_dir()
+    for exe in ("cmake", "ninja", "gcc"):
+        if not _which(exe):
+            raise LsdkError("the simulator needs %s on PATH (or its folder in LSDK_HOST_PATH)" % exe)
     cache = bdir / "CMakeCache.txt"
-    have = []
-    if cache.exists():
-        m = re.search(r"^LAPSIM_EXTRA_APPS:STRING=(.*)$", cache.read_text(errors="replace"), re.M)
-        have = [d for d in (m.group(1).split(";") if m else []) if d]
-    mine = app.as_posix()
-    want = [d for d in have if Path(d).is_dir() and Path(d).name != app.name] + [mine]
-    if not cache.exists() or want != have:
+    had = cache.read_text(errors="replace") if cache.exists() else ""
+    m = re.search(r"^LAPSIM_EXTRA_APPS:STRING=(.*)$", had, re.M)
+    have = [d for d in (m.group(1).split(";") if m else []) if d]
+    if sim_is_dll():                                    # one lssim for every app
+        want, ready = [], "LSSIM_DYNAMIC_APPS:BOOL=ON" in had and not have
+    else:
+        want = [d for d in have if Path(d).is_dir() and Path(d).name != app.name] + [app.as_posix()]
+        ready = bool(had) and want == have
+    if not ready:
         say("configuring the simulator build (%s)" % bdir)
         r = subprocess.run(["cmake", "-G", "Ninja", "-S", str(BENCH), "-B", str(bdir), "-DLS_SANITIZE=OFF",
+                            "-DLSSIM_DYNAMIC_APPS=" + ("ON" if sim_is_dll() else "OFF"),
                             "-DLAPSIM_EXTRA_APPS=" + ";".join(want)], env=env, capture_output=True, text=True,
                            errors="replace")
         if r.returncode:
             raise LsdkError("cmake configure failed:\n" + (r.stdout + r.stderr)[-3000:])
-    if not lssim_exe().exists():
-        say("building the simulator once (a minute or two)")
-    r = subprocess.run(["cmake", "--build", str(bdir), "--target", "lssim"], env=env, capture_output=True,
-                       text=True, errors="replace")
-    text = r.stdout + r.stderr
-    probs = parse_problems(text, app)
-    mine_only = [p for p in probs if p["severity"] == "error" or str(Path(p["file"])).startswith(str(app))]
-    if r.returncode:
-        if not any(p["severity"] == "error" for p in mine_only):
-            mine_only.append({"file": str(lap.project_sources(app)[0]), "line": 1, "col": 1, "severity": "error",
-                              "message": "the simulator build failed: " + (text.strip().splitlines() or ["?"])[-1]})
-        return BuildResult(False, mine_only, text)
-    return BuildResult(True, mine_only, text, lssim_exe())
+    rc, text = _cmake_build(bdir, env, say)
+    probs = [p for p in parse_problems(text, app) if p["severity"] == "error" or str(Path(p["file"])).startswith(str(app))]
+    if rc:
+        return _broken(app, text, probs, "the simulator build failed")
+    return None if sim_is_dll() else BuildResult(True, probs, text, lssim_exe())
 
 
-def sim_env(app, script=None, no_radio=False):
-    env = dict(os.environ) if getattr(sys, "frozen", False) else host_env()
+def sim_build(app, say=print, quick=False):
+    """Compile the app for the simulator. quick: lssim is known to be current
+    (an edit while it runs), only the app's own files are looked at."""
+    app = app_dir(app)
+    if not (quick and sim_is_dll() and lssim_exe().exists()):
+        host = sim_host(app, say)
+        if host:
+            return host
+    import simapp
     if getattr(sys, "frozen", False):
-        env["LAPSIM_DLL"] = str((Path(app) / "build" / "app.dll").resolve())
+        import host_toolchain
+        cc, implib, cache = host_toolchain.compiler_path(), SDK / "sim" / "liblssim.a", host_toolchain.root() / "applib"
+        if not cc.is_file():
+            message = "Get the simulator compiler (39 MB) from Studio's Build menu, then run again."
+            return BuildResult(False, [{"file": str(app), "line": 1, "col": 1, "severity": "error", "message": message}],
+                               message, error_code="host_compiler_missing")
+    else:
+        cc, implib, cache = _which("gcc"), sim_build_dir() / "liblssim.dll.a", sim_build_dir() / "applib"
+    ok, text, dll, _ = simapp.build(SDK, app, cc, implib, cache, say)
+    probs = parse_problems(text, app)
+    if not ok:
+        return _broken(app, text, probs, "the app did not build for the simulator")
+    return BuildResult(True, probs, text, dll)
+
+
+def sim_env(app, script=None, no_radio=False, air=None):
+    """air: the recording in APP/air its receiver hears; None the one that is on, False none."""
+    env = dict(os.environ) if getattr(sys, "frozen", False) else host_env()
+    if sim_is_dll():
+        import simapp
+        dll = simapp.newest(app)
+        if dll:
+            env["LAPSIM_DLL"] = str(dll.resolve())
     env["LAPSIM"] = Path(app).name
     # Biome apps own the whole glass, just as in the scene editor.
     if (Path(app) / "biome_scene.h").is_file():
@@ -367,7 +437,18 @@ def sim_env(app, script=None, no_radio=False):
         env["LAPSIM_SCRIPT"] = script
     if no_radio:                                       # a board with no radio, as a Nano without an SDR
         env["LAPSIM_RADIO"] = "none"
+    env.pop("LAPSIM_AIR", None)
+    if air is not False:
+        import airfile
+        spec = airfile.spec(app, air)
+        if spec:
+            env["LAPSIM_AIR"] = spec
     return env
+
+
+def simapp_dll(app):
+    import simapp
+    return simapp.newest(app)
 
 
 def sim_workdir(app):
@@ -376,11 +457,29 @@ def sim_workdir(app):
     return d
 
 
+SHAPES = {"tall": [], "wide": ["-l"], "square": ["--corep4x"]}
+
+
+def shape_of(landscape):
+    """'tall', 'wide' or 'square'; older callers say landscape True or False."""
+    if landscape in SHAPES:
+        return landscape
+    return "wide" if landscape else "tall"
+
+
+_copying = threading.Lock()
+
+
 def sim_copy(app):
     """A private copy of lssim to run, so a rebuild never meets a running one."""
+    with _copying:                                     # three shapes start at once
+        return _sim_copy(app)
+
+
+def _sim_copy(app):
     src = lssim_exe()
-    dst = Path(app) / "build" / ("lssim-run.exe" if os.name == "nt" else "lssim-run")
-    if getattr(sys, "frozen", False):
+    dst = Path(app) / "build" / "lssim-run"
+    if sim_is_dll():
         # The app import library names this executable; preserve its basename.
         dst = Path(app) / "build" / "sim-host" / "lssim.exe"
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -388,23 +487,25 @@ def sim_copy(app):
         for dll in src.parent.glob("*.dll"):
             shutil.copy2(dll, dst.parent / dll.name)
     try:
-        shutil.copy2(src, dst)
+        a, b = src.stat(), dst.stat() if dst.exists() else None
+        if not b or (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)):
+            shutil.copy2(src, dst)
     except OSError:
         pass                                           # still running: use the one there
     return dst
 
 
-def sim_frames(app, frames=60, landscape=False, script=None, no_radio=False, text=None):
+def sim_frames(app, frames=60, landscape=False, script=None, no_radio=False, text=None, air=None):
     """Run N frames and keep each as a picture. Returns the folder. With a
     list `text`, the last frame's cells are appended to it as text."""
     out = Path(app) / "build" / "frames"
     if out.exists():
         shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    env = sim_env(app, script, no_radio)
+    env = sim_env(app, script, no_radio, air)
     env["LSSIM_FRAMES"] = str(out)
     args = [str(sim_copy(app)), "lap", "-A", "40", "-f", str(frames), "-o", str(out / "last.bmp")] + \
-        (["-l"] if landscape else []) + (["-d"] if text is not None else [])
+        SHAPES[shape_of(landscape)] + (["-d"] if text is not None else [])
     r = subprocess.run(args, env=env, cwd=sim_workdir(app), capture_output=True, text=True, errors="replace")
     if r.returncode:
         raise LsdkError("lssim failed:\n" + (r.stdout + r.stderr)[-2000:])
@@ -420,19 +521,23 @@ def sim_frames(app, frames=60, landscape=False, script=None, no_radio=False, tex
     return out
 
 
-def sim_feed_process(app, landscape=False, no_radio=False):
-    """lssim --feed for Studio's run panel: stdin/stdout pipes."""
-    args = [str(sim_copy(app)), "lap", "--feed"] + (["-l"] if landscape else [])
+def sim_feed_process(app, landscape=False, no_radio=False, stepped=None, work=None, air=None):
+    """lssim --feed for Studio's run panel: stdin/stdout pipes. stepped: a folder to
+    run in, with frames only on request and a clock that stands between them (simtest.py)."""
+    args = [str(sim_copy(app)), "lap", "--feed"] + (["-A", "40"] if stepped else []) + SHAPES[shape_of(landscape)]
+    env = sim_env(app, no_radio=no_radio, air=air)
+    if stepped:
+        env["LSSIM_STEPPED"] = "1"
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    return subprocess.Popen(args, env=sim_env(app, no_radio=no_radio), cwd=sim_workdir(app), stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
+    return subprocess.Popen(args, env=env, cwd=stepped or work or sim_workdir(app), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
 
 
-def sim_terminal(app, landscape=True, no_radio=False):
+def sim_terminal(app, landscape=True, no_radio=False, air=None):
     """Live in this terminal, through lsterm --sim (Ctrl-] quits)."""
     if getattr(sys, "frozen", False):
         raise LsdkError("The simulator terminal requires the source SDK. Use Studio's Build and Install on the board.")
-    env = sim_env(app, no_radio=no_radio)
+    env = sim_env(app, no_radio=no_radio, air=air)
     env["LSSIM_EXE"] = str(sim_copy(app))
     lsterm = REPO / "host" / "lsterm" / "lsterm.py"
     return subprocess.call([sys.executable, str(lsterm), "--sim", "lap:" + Path(app).name], env=env,
@@ -455,6 +560,49 @@ def progress_bar(sent, total, text):
 
 # -------------------------------------------------------------------- commands
 
+def _near(path, base=None):
+    """A path as somebody standing here would write it; whole when it is on another drive."""
+    try:
+        return os.path.relpath(path, base or os.getcwd())
+    except ValueError:
+        return str(path)
+
+
+def cmd_test(a):
+    import simtest
+    app = app_dir(a.app)
+    res = sim_build(app, quick=True)
+    report(res)
+    if not res.ok:
+        return 1
+    if not sim_is_dll():
+        raise LsdkError("tests need the Windows simulator")
+    names, bad = a.names or simtest.names(app), 0
+    if not names:
+        print("no tests in %s: LakeShark Studio's Tests panel records one" % (app / "tests"))
+    for n in names:
+        got = simtest.run(app, n, a.accept)
+        bad += not got["ok"]
+        print("%-4s %-24s %s" % ("ok" if got["ok"] else "FAIL", n, "  ".join(
+            s["shape"] if s["ok"] else "%s frame %d: %s" % (s["shape"], s["frame"], s["why"]) for s in got["shapes"])))
+        for s in got["shapes"]:
+            for w, g in itertools.zip_longest(s.get("want") or [], s.get("got") or [], fillvalue="") if s.get("want") is not None else []:
+                if w != g:
+                    print("       kept |%s\n       now  |%s" % (w, g))
+    return 1 if bad else 0
+
+
+def cmd_check(a):
+    import checkapp
+    rows = checkapp.check(a.app, say=lambda s: print("lsdk: " + s, file=sys.stderr))
+    for r in rows:
+        print("%-5s %-18s %s%s" % (r["level"].upper(), r["title"], "%s:%d  " % (r["path"], r["line"]) if r.get("path") else "", r["text"]))
+    if a.fix:
+        for r in rows:
+            if r.get("fix") and r["fix"] != "form":
+                print("fixed %-18s %s" % (r["title"], checkapp.fix(a.app, r["fix"])))
+    return 1 if any(r["level"] == "bad" for r in rows) else 0
+
 def report(res, base=None):
     for p in res.problems:
         print(format_problem(p, base), file=sys.stderr if p["severity"] == "error" else sys.stdout)
@@ -465,7 +613,7 @@ def report(res, base=None):
 def cmd_new(a):
     folder = new_app(a.name, a.template, a.dir, a.author)
     print("made %s from the %s template" % (folder, a.template))
-    print("next:  cd %s" % os.path.relpath(folder))
+    print("next:  cd %s" % _near(folder))
     print("       lsdk build      lsdk sim      lsdk install")
 
 
@@ -476,7 +624,7 @@ def cmd_build(a):
     if not res.ok:
         return 1
     m = res.manifest
-    print("%s: %d bytes; %s %s (API %d.%d)" % (os.path.relpath(res.lap), res.size, m["id"], m["version"],
+    print("%s: %d bytes; %s %s (API %d.%d)" % (_near(res.lap), res.size, m["id"], m["version"],
                                               m["api_major"], m["api_minor"]))
     return 0
 
@@ -488,16 +636,16 @@ def cmd_sim(a):
     if not res.ok:
         return 1
     if a.frames:
-        out = sim_frames(app, a.frames, a.landscape, a.script, a.no_radio)
+        out = sim_frames(app, a.frames, a.shape or a.landscape, a.script, a.no_radio, air=a.air)
         print("%d frames in %s" % (len(list(out.glob("*.*"))), out))
         return 0
     if not sys.stdout.isatty():
-        out = sim_frames(app, 30, a.landscape, a.script, a.no_radio)
+        out = sim_frames(app, 30, a.shape or a.landscape, a.script, a.no_radio, air=a.air)
         print("not a terminal: 30 frames in %s (lsdk sim --frames N for more)" % out)
         return 0
     print("lsdk: the app live in this terminal; Ctrl-] quits", flush=True)
     time.sleep(0.6)
-    return sim_terminal(app, no_radio=a.no_radio)
+    return sim_terminal(app, no_radio=a.no_radio, air=a.air)
 
 
 def resolve_lap(target):
@@ -712,8 +860,17 @@ def main(argv=None):
     s.add_argument("app", nargs="?")
     s.add_argument("--frames", type=int, default=0)
     s.add_argument("-l", "--landscape", action="store_true")
+    s.add_argument("--shape", choices=list(SHAPES), help="the screen: tall, wide or square")
     s.add_argument("--script", default=None, help="LAPSIM_SCRIPT, e.g. '20:tilt=0.4,0;40:swipe=L;50:page=TEST'")
     s.add_argument("--no-radio", action="store_true", help="a board with no radio, as a Nano without an SDR")
+    s.add_argument("--air", metavar="NAME", default=None, help="the recording in APP/air its receiver hears (default: the one Studio has on)")
+    te = sub.add_parser("test", help="play the app's recorded tests on every screen shape")
+    te.add_argument("app", nargs="?")
+    te.add_argument("names", nargs="*", help="which tests (default: all in APP/tests)")
+    te.add_argument("--accept", action="store_true", help="keep what the screens show now as what they should show")
+    ck = sub.add_parser("check", help="size, stack, API level, screens, tests and the store's rules, before publishing")
+    ck.add_argument("app", nargs="?")
+    ck.add_argument("--fix", action="store_true", help="do what a row offers to do")
     for name, helptext in (("install", "put it on the board"), ("logs", "the board's console"),
                            ("info", "what a .lap or the board says"), ("rm", "remove from the board"),
                            ("list", "the apps on the board")):

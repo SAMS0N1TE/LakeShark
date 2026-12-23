@@ -8,6 +8,7 @@
    only. */
 #include "../ls_experiments.h"
 #include "exp_rf.h"
+#include "exp_views.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,67 @@ static EXT_RAM_BSS_ATTR struct {
     exp_survey_event_t log[LOG_N];
     int      log_n, log_head;
 } w;
+
+/* The same for the page, under s_lock: the chunk in hand is copied in as it
+   changes. */
+_Static_assert(EXP_SV_CHUNKS == CHUNKS_MAX && EXP_SV_BINS == EXP_SURVEY_BINS, "the page draws every bin");
+static EXT_RAM_BSS_ATTR exp_sv_chunk_t s_pub[CHUNKS_MAX];
+static EXT_RAM_BSS_ATTR exp_sv_view_t s_see;
+
+static int8_t dbm8(float v) { return v < -127 ? -127 : v > 127 ? 127 : (int8_t)v; }
+
+static void publish_chunk(int i, const float *row)
+{
+    static EXT_RAM_BSS_ATTR exp_sv_chunk_t p;
+    const exp_survey_chunk_t *c = &s_chunk[i];
+    p = s_pub[i];
+    p.lo_hz = c->span.lo_hz;
+    p.hi_hz = c->span.hi_hz;
+    p.rows = c->rows;
+    p.floor = dbm8(c->floor_dbm);
+    for (int b = 0; b < EXP_SURVEY_BINS; b++) {
+        if (row) p.now[b] = dbm8(row[b]);
+        p.peak[b] = dbm8(c->bin[b].peak_dbm);
+        p.duty[b] = c->rows ? (uint8_t)(100 * c->bin[b].above / c->rows) : 0;
+    }
+    portENTER_CRITICAL(&s_lock);
+    s_pub[i] = p;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+/* The strongest of every chunk together, and the newest of the log. */
+static void publish_top(int64_t now)
+{
+    static EXT_RAM_BSS_ATTR exp_sv_view_t v;
+    memset(&v, 0, sizeof(v));
+    v.started = v.running = true;
+    v.n = w.n;
+    v.cur = w.cur;
+    v.thresh_db = s_thresh_db;
+    v.cycles = w.cycles;
+    v.rows = w.rows;
+    v.errors = w.errors;
+    v.secs = (uint32_t)((now - w.t_start) / 1000000);
+    for (int c = 0; c < w.n; c++) {
+        exp_survey_emitter_t e[8];
+        const int ne = s_chunk[c].rows ? exp_survey_top(&s_chunk[c], e, 8) : 0;
+        for (int i = 0; i < ne; i++) {
+            int at = v.n_top;
+            if (at == EXP_SV_TOP) { if (e[i].peak_dbm <= v.top[at - 1].dbm) break; at--; }
+            else v.n_top++;
+            while (at > 0 && e[i].peak_dbm > v.top[at - 1].dbm) { v.top[at] = v.top[at - 1]; at--; }
+            v.top[at] = (exp_sv_top_t){ e[i].hz, e[i].peak_dbm, e[i].duty, e[i].first_s, e[i].last_s };
+        }
+    }
+    for (int j = 0; j < w.log_n && j < EXP_SV_LOG; j++) {
+        const exp_survey_event_t *e = &w.log[(w.log_head - 1 - j + 2 * LOG_N) % LOG_N];
+        v.log[j].hz = e->hz; v.log[j].t_s = e->t_s; v.log[j].dbm = e->dbm;
+        v.n_log++;
+    }
+    portENTER_CRITICAL(&s_lock);
+    s_see = v;
+    portEXIT_CRITICAL(&s_lock);
+}
 
 static uint32_t groups(void)
 {
@@ -209,11 +271,22 @@ static bool survey_start(char *why, size_t n)
     for (int c = 0; c < nc; c++) exp_survey_chunk_init(&s_chunk[c], spans[c], EXP_SURVEY_BINS);
     w.n = nc;
     w.t_start = w.t_view = esp_timer_get_time();
+    portENTER_CRITICAL(&s_lock);
+    memset(s_pub, 0, sizeof(s_pub));
+    portEXIT_CRITICAL(&s_lock);
+    for (int c = 0; c < nc; c++) publish_chunk(c, NULL);
+    publish_top(w.t_start);
     view(w.t_start);
     return true;
 }
 
-static void survey_stop(void) { ls_lora_scan_end(); }
+static void survey_stop(void)
+{
+    ls_lora_scan_end();
+    portENTER_CRITICAL(&s_lock);
+    s_see.running = false;
+    portEXIT_CRITICAL(&s_lock);
+}
 
 static void next_chunk(void)
 {
@@ -243,11 +316,13 @@ static void survey_poll(void)
             w.log_head = (w.log_head + 1) % LOG_N;
             if (w.log_n < LOG_N) w.log_n++;
         }
+        publish_chunk(w.cur, s_row);
         w.rows++;
         if (++w.rows_here >= s_looks) next_chunk();
     }
     if (now - w.t_view >= VIEW_EVERY_US) {
         view(now);
+        publish_top(now);
         w.t_view = now;
     }
 }
@@ -338,6 +413,47 @@ static const char *o_group_why(const ls_opt_t *o)
     return exp_survey_plan(GROUP[o->arg].lo_hz, GROUP[o->arg].hi_hz, ls_lora_caps(),
                            CHUNK_MAX_HZ, probe, 1) ? NULL : "out of this radio's reach";
 }
+void exp_sv_view(exp_sv_view_t *out)
+{
+    portENTER_CRITICAL(&s_lock);
+    *out = s_see;
+    portEXIT_CRITICAL(&s_lock);
+    if (!out->started) out->thresh_db = s_thresh_db;
+}
+
+int exp_sv_chunks(exp_sv_chunk_t *out, int max)
+{
+    if (max > CHUNKS_MAX) max = CHUNKS_MAX;
+    portENTER_CRITICAL(&s_lock);
+    int n = s_see.started ? s_see.n : 0;
+    if (n > max) n = max;
+    memcpy(out, s_pub, (size_t)n * sizeof(*out));
+    portEXIT_CRITICAL(&s_lock);
+    if (n) return n;
+    exp_span_t span[CHUNKS_MAX];
+    n = plan(ls_lora_caps(), span, max);
+    for (int i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].lo_hz = span[i].lo_hz;
+        out[i].hi_hz = span[i].hi_hz;
+    }
+    return n;
+}
+
+void exp_sv_range(uint32_t lo_hz, uint32_t hi_hz)
+{
+    s_custom_lo = lo_hz;
+    s_custom_hi = hi_hz;
+    restart();
+}
+
+bool exp_sv_custom(uint32_t *lo_hz, uint32_t *hi_hz)
+{
+    *lo_hz = s_custom_lo;
+    *hi_hz = s_custom_hi;
+    return s_custom_lo != 0;
+}
+
 static double o_num(const ls_opt_t *o) { return o->arg == 100 ? s_looks : s_thresh_db; }
 static void o_set_num(const ls_opt_t *o, double v)
 {

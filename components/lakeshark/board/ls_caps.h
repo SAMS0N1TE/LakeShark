@@ -53,13 +53,20 @@
 #define LS_HAS_CARTOCORE 0
 #endif
 
-/* LAKE TV, the FLRC television receiver (scr_tv.c, board/lr2021_tv.inc):
-   the T-Display-P4 family, whose LR2021 and panel it needs. Its H.264
-   decoder (components/lakeshark/tinyh264) is linked only here. */
-#if defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4
+/* LAKE TV, the FLRC television receiver (scr_tv.c). The packets come from
+   the board's own LR2021 (board/lr2021_tv.inc, the T-Display-P4 family) or,
+   with LS_TV_RX_USB, from a Meshnology W16 on the USB host port
+   (radio/w16_tv.c, the CoreP4X). Its H.264 decoder
+   (components/lakeshark/tinyh264) is linked only here. */
+#if defined(LS_BOARD_TV_RX_USB) && LS_BOARD_TV_RX_USB
 #define LS_HAS_LAKE_TV 1
+#define LS_TV_RX_USB   1
+#elif defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4
+#define LS_HAS_LAKE_TV 1
+#define LS_TV_RX_USB   0
 #else
 #define LS_HAS_LAKE_TV 0
+#define LS_TV_RX_USB   0
 #endif
 
 /* The screen dims and goes dark on its own out of the box (the T-Display);
@@ -90,7 +97,7 @@
 
 /* Either kind of pin counts, the same way fixed the RF switch. */
 
-#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST)
+#if defined(LS_BOARD_TOUCH_RST_GPIO) || defined(LS_BOARD_XL_TOUCH_RST) || defined(LS_BOARD_PIO_TOUCH_RST)
 #define LS_HAS_TOUCH         1
 #else
 #define LS_HAS_TOUCH         0
@@ -126,13 +133,45 @@
 #define LS_HAS_C6            0
 #endif
 
-/* The C6 runs the shipped two-slot ESP-Hosted image and can take an
-   application update over SDIO. Only this profile ships that layout. */
-#if LS_HAS_C6 && defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4 && \
-    defined(CONFIG_LS_C6_LINK) && CONFIG_LS_C6_LINK
+/* The C6 runs a two-slot ESP-Hosted image and can take an application
+   update over SDIO: the T-Display-P4, and boards whose vendor C6 build keeps
+   ESP-Hosted's default two-slot layout (LS_BOARD_C6_OTA). */
+#if LS_HAS_C6 && ((defined(CONFIG_LS_BOARD_T_DISPLAY_P4) && CONFIG_LS_BOARD_T_DISPLAY_P4) || \
+    defined(LS_BOARD_C6_OTA)) && defined(CONFIG_LS_C6_LINK) && CONFIG_LS_C6_LINK
 #define LS_HAS_C6_OTA        1
 #else
 #define LS_HAS_C6_OTA        0
+#endif
+
+/* Touch is the board's only input: a missing or silent controller is
+   probed and reopened (main/compact_ui.cpp touch_task). */
+#if defined(LS_BOARD_TOUCH_ONLY)
+#define LS_HAS_TOUCH_RECOVER 1
+#else
+#define LS_HAS_TOUCH_RECOVER 0
+#endif
+
+/* Slide controls: a sheet behind each edge of a screen too small for the
+   apps' own button decks (tui/ls_slide.h). */
+#if defined(LS_BOARD_SLIDES)
+#define LS_HAS_SLIDES 1
+#else
+#define LS_HAS_SLIDES 0
+#endif
+
+/* LakeShark Desktop, the shell for a PC viewer: runtime-panel boards
+   without glass of their own (the Nano). */
+#if defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME && !defined(LS_BOARD_BUILTIN_PANEL)
+#define LS_HAS_DESK          1
+#else
+#define LS_HAS_DESK          0
+#endif
+
+/* Boot-step marks and a heartbeat on the USB-C console (main/tab5_diag.c). */
+#if defined(LS_BOARD_USB_DIAG)
+#define LS_HAS_USB_DIAG      1
+#else
+#define LS_HAS_USB_DIAG      0
 #endif
 
 /* SDIO bus to the C6 / SD card. */

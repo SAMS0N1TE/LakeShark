@@ -267,18 +267,12 @@ void rx_pages_list(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tu
         }
     }
 
-    /* Where you are in the list, and how to open one. A count that only
-       appears when something is off screen: a list that fits has nothing to
-       say about its own position. */
-    char hint[64];
-    if (count > rows)
-        snprintf(hint, sizeof(hint), "%d-%d of %d   %s", v->top + 1,
-                 v->top + rows, count,
-                 ls_tui_is_wide() ? "ENTER opens it" : "tap twice to open");
-    else
-        snprintf(hint, sizeof(hint), "%s",
-                 ls_tui_is_wide() ? "ENTER opens it" : "tap a page twice to open it");
-    tui_put_str(sf, area, area.x + 2, area.y + area.h - 2, hint, dim);
+    /* Where you are in the list, only when something is off screen. */
+    if (count > rows) {
+        char at[32];
+        snprintf(at, sizeof(at), "%d-%d of %d", v->top + 1, v->top + rows, count);
+        tui_put_str(sf, area, area.x + 2, area.y + area.h - 2, at, dim);
+    }
 }
 
 /* The open page owns its keys while it is up: UP/DOWN walk to the next

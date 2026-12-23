@@ -130,7 +130,7 @@ static const char *TAG = "ota";
 #define BLANK_FADE_MS  240
 #define TASK_STACK    12288     /* PSRAM: TLS and the HTTP client */
 
-enum { JOB_CHECK, JOB_INSTALL, JOB_FORCE, JOB_BG };
+enum { JOB_CHECK, JOB_INSTALL, JOB_FORCE, JOB_BG, JOB_PARK, JOB_HOME };
 
 static volatile ls_ota_stage_t s_state = LS_OTA_ST_IDLE;
 static volatile int     s_percent;
@@ -160,6 +160,10 @@ static volatile bool    s_note_pending;
 static const char      *s_note_title = "UPDATE";  /* "UPDATED": the notes after an install */
 static ls_ota_bg_t      s_sched = { true, -1, -1, -1, 0 };
 static unsigned         s_bg_blockers;     /* what last stopped a due check */
+static char             s_guest[16];       /* the native app the install asks about */
+static uint8_t          s_parked[32];      /* the ELF hash of the one whose SD copy is verified */
+static bool             s_ask_force;       /* the install that asked was a forced one */
+static volatile unsigned s_saved;          /* how much of that copy is made, 0..100 */
 static int              s_bg_runs;
 
 static const char *running_build(void) { return esp_app_get_description()->version; }
@@ -449,7 +453,7 @@ static bool nothing_published(void)
     s_notify = false;
     /* A background check leaves the page alone, unless it was offering a
        build the server no longer has. */
-    if (s_bg && s_state != LS_OTA_ST_AVAILABLE) {
+    if (s_bg && s_state != LS_OTA_ST_AVAILABLE && s_state != LS_OTA_ST_ASK) {
         ESP_LOGI(TAG, "background check: nothing published");
         return true;
     }
@@ -605,8 +609,8 @@ static bool do_check(void)
             s_man = m;
             s_verdict = found;
             s_nothing = false;
-            s_state = LS_OTA_ST_AVAILABLE;
-        } else if (s_state == LS_OTA_ST_AVAILABLE) {    /* no longer offered */
+            if (s_state != LS_OTA_ST_ASK) s_state = LS_OTA_ST_AVAILABLE;
+        } else if (s_state == LS_OTA_ST_AVAILABLE || s_state == LS_OTA_ST_ASK) {    /* no longer offered */
             s_man = m;
             s_verdict = found;
             s_state = LS_OTA_ST_CURRENT;
@@ -656,6 +660,22 @@ static bool native_guest(const esp_app_desc_t *d)
 }
 
 #if LS_HAS_NATIVE_GUESTS
+/* What a native app is called on screen: HALF-LIFE, or its project's own
+   name after lsmod_ in capitals. */
+static void guest_name(const esp_app_desc_t *d, char out[16])
+{
+    if (!strncmp(d->project_name, "lakeshark_hl_tdp4", sizeof(d->project_name))) {
+        strcpy(out, "HALF-LIFE");
+        return;
+    }
+    size_t i = 0;
+    for (; i < 15 && d->project_name[6 + i]; ++i) {
+        const char c = d->project_name[6 + i];
+        out[i] = c == '_' ? ' ' : (c >= 'a' && c <= 'z' ? c - 32 : c);
+    }
+    out[i] = 0;
+}
+
 /* Two 0x5c0000 slots: the only table MODULES manages. On the original table
    a Wi-Fi update replaces whatever is in slot 2, as it always has. */
 static bool slots_expanded(void)
@@ -706,13 +726,15 @@ static esp_err_t slot_begin(void *ctx)
     if (s_man.size > j->part->size) return ESP_ERR_INVALID_SIZE;
 #if LS_HAS_NATIVE_GUESTS
     /* The launcher and the updater share ota_1. Never erase the user's
-       engine as a side effect of a Wi-Fi firmware update. */
+       engine as a side effect of a Wi-Fi firmware update: only the one whose
+       SD copy this install has just verified gives way. */
     esp_app_desc_t next;
     bool app;
     if (slots_expanded()) {
         const esp_err_t e = slot_app(j->part, &next, &app);
         if (e != ESP_OK) return e;
-        if (app && native_guest(&next)) return ESP_ERR_NOT_ALLOWED;
+        if (app && native_guest(&next) && memcmp(next.app_elf_sha256, s_parked, sizeof(s_parked)))
+            return ESP_ERR_NOT_ALLOWED;
     }
 #endif
     return esp_ota_begin(j->part, OTA_WITH_SEQUENTIAL_WRITES, &j->h);
@@ -764,7 +786,7 @@ static const char *download(const char *url, slot_job_t *out, bool *network)
         shut(c);
         *network = false;
         return e == ESP_ERR_NOT_FOUND ? "no update slot: install once by USB"
-             : e == ESP_ERR_NOT_ALLOWED ? "Slot 2 pinned: park in MODULES"
+             : e == ESP_ERR_NOT_ALLOWED ? "Slot 2 changed: check again"
              : e == ESP_ERR_INVALID_SIZE ? "image too big for the slot"
              : "could not open the slot";
     }
@@ -822,10 +844,49 @@ static const char *download(const char *url, slot_job_t *out, bool *network)
     return NULL;
 }
 
-static void do_install(bool force)
+#if LS_HAS_NATIVE_GUESTS
+static bool guest_waits(void);
+static const char *guest_save(void);
+static void go_home(void);
+#endif
+
+/* The panel goes dark first, so the restart is not seen as a glitch. */
+static void restart_now(void)
 {
+    vTaskDelay(pdMS_TO_TICKS(150));
+    ls_panel_blank(BLANK_FADE_MS);
+    vTaskDelay(pdMS_TO_TICKS(80));      /* a frame or two with the panel off */
+    esp_restart();
+}
+
+/* `park`: the owner said yes to moving the native app in the slot to the SD
+   card. Without it the install stops at the question and touches nothing. */
+static void do_install(bool force, bool park)
+{
+#if LS_HAS_NATIVE_GUESTS
+    /* Asked at once when the check is already done. */
+    if (!park && s_state == LS_OTA_ST_AVAILABLE && guest_waits()) {
+        s_ask_force = force;
+        s_state = LS_OTA_ST_ASK;
+        return;
+    }
+#endif
     if (!do_check()) return;
     if (s_nothing || (s_state != LS_OTA_ST_AVAILABLE && !force)) return;
+#if LS_HAS_NATIVE_GUESTS
+    if (guest_waits()) {
+        if (!park) {
+            s_ask_force = force;
+            s_state = LS_OTA_ST_ASK;
+            return;
+        }
+        /* The slot itself is only given up once the image is on its way. */
+        s_saved = 0;
+        s_state = LS_OTA_ST_PARKING;
+        const char *bad = guest_save();
+        if (bad) { fail(bad); return; }
+    }
+#endif
 
     /* The image's own URL, then the other update host, then GitHub: a
        source that cannot be reached, stalls or serves another file hands
@@ -858,10 +919,7 @@ static void do_install(bool force)
         vTaskDelay(pdMS_TO_TICKS(50));
     /* From here the page says it is restarting, then the glass goes dark. */
     s_restart_at_us = 0;
-    vTaskDelay(pdMS_TO_TICKS(150));
-    ls_panel_blank(BLANK_FADE_MS);
-    vTaskDelay(pdMS_TO_TICKS(80));      /* a frame or two with the panel off */
-    esp_restart();
+    restart_now();
 }
 
 /* ------------------------------------------------------------- the worker */
@@ -875,7 +933,10 @@ static void ota_worker(void *arg)
         do_check();
         s_bg = false;
     }
-    else                    do_install(job == JOB_FORCE);
+#if LS_HAS_NATIVE_GUESTS
+    else if (job == JOB_HOME) go_home();
+#endif
+    else                    do_install(job == JOB_FORCE || (job == JOB_PARK && s_ask_force), job == JOB_PARK);
     s_stack_left = uxTaskGetStackHighWaterMark(NULL);
     __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
     ls_task_retire_self();
@@ -1083,6 +1144,8 @@ static bool v_state(ls_val_t *out)
                                   ? "%s ready: tap INSTALL" : "%s did not start: tap INSTALL to retry",
                                   s_man.version); break;
     case LS_OTA_ST_DOWNLOADING: snprintf(text, sizeof(text), "downloading %d%%", s_percent); break;
+    case LS_OTA_ST_ASK:         snprintf(text, sizeof(text), "%s is in slot 2: park it?", s_guest); break;
+    case LS_OTA_ST_PARKING:     snprintf(text, sizeof(text), "saving %s to SD %u%%", s_guest, s_saved); break;
     case LS_OTA_ST_VERIFYING:   snprintf(text, sizeof(text), "checking the image"); break;
     case LS_OTA_ST_RESTARTING: {
         const long left = restart_left();
@@ -1107,6 +1170,8 @@ static bool v_notes(ls_val_t *o) { o->kind = LS_VAL_TEXT; o->s = s_man.notes; re
 static bool v_notify(ls_val_t *o) { o->kind = LS_VAL_INT; o->i = s_notify ? 1 : 0; return true; }
 static bool v_running(ls_val_t *o) { o->kind = LS_VAL_TEXT; o->s = running_build(); return true; }
 static bool v_failed(ls_val_t *o)  { o->kind = LS_VAL_TEXT; o->s = s_failed; return true; }
+static bool v_guest(ls_val_t *o)   { o->kind = LS_VAL_TEXT; o->s = s_guest; return true; }
+static bool v_saved(ls_val_t *o)   { o->kind = LS_VAL_INT; o->i = (long)s_saved; return true; }
 /* Which manifest the next check reads: DEV, STABLE (once) or CUSTOM. */
 static bool v_channel(ls_val_t *o)
 {
@@ -1146,6 +1211,8 @@ static ls_act_status_t a_step(const ls_args_t *in, ls_val_t *out)
         return LS_ACT_OK;
     }
     if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) return LS_ACT_BUSY;
+    /* A question is answered with ota.park, never by another step. */
+    if (s_state == LS_OTA_ST_ASK) return LS_ACT_BUSY;
     switch (start_job(s_state == LS_OTA_ST_AVAILABLE ? (s_stable_once ? JOB_FORCE : JOB_INSTALL) : JOB_CHECK)) {
     case JOB_STARTED: return LS_ACT_OK;
     case JOB_BUSY:    return LS_ACT_BUSY;
@@ -1153,8 +1220,24 @@ static ls_act_status_t a_step(const ls_args_t *in, ls_val_t *out)
     }
 }
 
-
 #if LS_HAS_NATIVE_GUESTS
+/* The answer to "park it?": yes saves the app and installs, no goes back to
+   the build on offer with nothing changed. */
+static ls_act_status_t a_park(const ls_args_t *in, ls_val_t *out)
+{
+    (void)out;
+    if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) || s_state != LS_OTA_ST_ASK) return LS_ACT_BUSY;
+    if (!in->v[0].i) {
+        s_state = LS_OTA_ST_AVAILABLE;
+        return LS_ACT_OK;
+    }
+    switch (start_job(JOB_PARK)) {
+    case JOB_STARTED: return LS_ACT_OK;
+    case JOB_BUSY:    return LS_ACT_BUSY;
+    default:          return LS_ACT_FAILED;
+    }
+}
+
 #include "tui/ls_icons.h"
 #include "esp_rom_sys.h"
 #include <sys/stat.h>
@@ -1180,15 +1263,7 @@ static esp_err_t game_slot(void *start)
         return ESP_ERR_NOT_FOUND;
     if (!start) {
         is_hl = !strncmp(desc.project_name, "lakeshark_hl_tdp4", sizeof(desc.project_name));
-        if (is_hl) strcpy(guest_title, "HALF-LIFE");
-        else {
-            size_t i = 0;
-            for (; i < sizeof(guest_title)-1 && desc.project_name[6+i]; ++i) {
-                char c = desc.project_name[6+i];
-                guest_title[i] = c == '_' ? ' ' : (c >= 'a' && c <= 'z' ? c-32 : c);
-            }
-            guest_title[i] = 0;
-        }
+        guest_name(&desc, guest_title);
         return ESP_OK;
     }
     if (!home_settled(home)) return ESP_ERR_INVALID_STATE;
@@ -1330,10 +1405,16 @@ void ls_ota_publish(void)
     ls_value_publish("ota.trial", "s", v_trial);
     ls_value_publish("ota.restart", "s", v_restart);
     ls_value_publish("ota.channel", NULL, v_channel);
+    ls_value_publish("ota.guest", NULL, v_guest);
+    ls_value_publish("ota.saved", "%", v_saved);
     ls_action_register("ota.channel", "", LS_CAP_STORE, a_channel,
                        "the next check reads the public stable channel once, or this board's own again");
     ls_action_register("ota.step", "", LS_CAP_STORE | LS_CAP_POWER, a_step,
                        "check for an update, install the one found, or restart into it");
+#if LS_HAS_NATIVE_GUESTS
+    ls_action_register("ota.park", "i", LS_CAP_STORE | LS_CAP_POWER, a_park,
+                       "1 parks the app in slot 2 on the SD card and installs, 0 keeps it");
+#endif
     bool trial = false;
     ls_nvs_run(boot_state, &trial, 3072);
     ls_notify_add_probe(ota_notice);
@@ -1412,7 +1493,9 @@ static int ota_cmd(int argc, char **argv)
     if (!strcmp(sub, "check") || !strcmp(sub, "install")) {
         const bool install = !strcmp(sub, "install");
         const bool force = install && argc > 2 && !strcmp(argv[2], "force");
-        const start_t started = start_job(install ? (force ? JOB_FORCE : JOB_INSTALL) : JOB_CHECK);
+        const bool park = install && argc > 2 && !strcmp(argv[2], "park");
+        if (park && s_state != LS_OTA_ST_ASK) s_ask_force = false;
+        const start_t started = start_job(park ? JOB_PARK : install ? (force ? JOB_FORCE : JOB_INSTALL) : JOB_CHECK);
         if (started != JOB_STARTED) {
             printf("ota: %s\n", started == JOB_BUSY ? "busy" : s_reason);
             return 1;
@@ -1474,7 +1557,7 @@ static int ota_cmd(int argc, char **argv)
         return e != ESP_OK;
     }
     if (*sub) {
-        LS_FPUTS(msg_ls_ota_usage_ota_check_install, "usage: ota [check | install [force] | restart | url [URL|default] | valid]\n", stdout);
+        LS_FPUTS(msg_ls_ota_usage_ota_check_install, "usage: ota [check | install [force|park] | restart | url [URL|default] | valid]\n", stdout);
         return 1;
     }
     slots_t s = { 0 };
@@ -1515,9 +1598,9 @@ void ls_ota_console_register(void)
 {
     static const esp_console_cmd_t c = {
         .command = "ota",
-        .help = LS_TXT(con_ls_ota_ota_help, "Updates over WiFi: 'ota' states, 'ota check', 'ota install [force]', "
+        .help = LS_TXT(con_ls_ota_ota_help, "Updates over WiFi: 'ota' states, 'ota check', 'ota install [force|park]', "
                 "'ota restart', 'ota url [URL|default|dev]', 'ota valid'"),
-        .hint = LS_TXT(con_ls_ota_ota_hint, "[check|install [force]|restart|url [URL|default|dev]|valid]"),
+        .hint = LS_TXT(con_ls_ota_ota_hint, "[check|install [force|park]|restart|url [URL|default|dev]|valid]"),
         .func = ota_cmd,
         .argtable = NULL,
     };

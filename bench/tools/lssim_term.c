@@ -25,6 +25,8 @@
 #endif
 
 #include "ls_vt.h"
+#include "ls_lap_hot.h"
+#include "ls_lap_air.h"
 #include "ls_input_ev.h"
 #include "desk/ls_desk.h"
 #include "ls_theme.h"
@@ -279,6 +281,8 @@ int lssim_term_run(void (*frame)(int))
    Lines on stdin, one word each:
      in HEX      VT input bytes as screen.js sends them ('term in HEX')
      step SPEC   one LAPSIM_SCRIPT step now (tilt=0.3,-0.1  swipe=L  rx=1 ...)
+     text        the screen as text: "cells: ROW" lines, then "celled: W H CW CH"
+     run N       with LSSIM_STEPPED: N frames, then "ran:"; none without it
      touch PHASE X Y  down/move/up/cancel in the displayed grid's pixels
      redraw      send the whole screen again
      quit        leave (so does the end of stdin)
@@ -337,6 +341,33 @@ static void feed_touch(const char *spec)
     ls_tui_touch_remote(x / cw, y / ch, x, y, true);
 }
 
+/* The screen as text, a line a row: ASCII, and the board's own glyphs as the
+   Unicode they look like. What a test compares (app-sdk/simtest.py). */
+static void put_text(void)
+{
+    static const uint16_t QUAD[16] = { ' ', 0x2598, 0x259D, 0x2580, 0x2596, 0x258C, 0x259E, 0x259B,
+                                       0x2597, 0x259A, 0x2590, 0x259C, 0x2584, 0x2599, 0x259F, 0x2588 };
+    static const uint16_t SHADE[4] = { 0x2591, 0x2592, 0x2593, 0x2588 };
+    const tui_surface *sf = ls_tui_surface();
+    for (int y = 0; sf && y < sf->h; y++) {
+        printf("cells: ");
+        for (int x = 0; x < sf->w; x++) {
+            int c = sf->front[(size_t)y * sf->w + x].ch;
+            if (c < 0) c &= 0xFF;
+            if (c >= 0x80 && c < 0x90) c = QUAD[c - 0x80];
+            else if (c >= 0x90 && c < 0x94) c = SHADE[c - 0x90];
+            else if (c < 0x20 || (c >= 0x7F && c < 0x2000)) c = c ? 0xB7 : ' ';
+            if (c < 0x80) putchar(c);
+            else if (c < 0x800) { putchar(0xC0 | c >> 6); putchar(0x80 | (c & 63)); }
+            else { putchar(0xE0 | c >> 12); putchar(0x80 | ((c >> 6) & 63)); putchar(0x80 | (c & 63)); }
+        }
+        putchar('\n');
+    }
+    int cw = 0, ch = 0;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    printf("celled: %d %d %d %d\n", sf ? sf->w : 0, sf ? sf->h : 0, cw, ch);
+}
+
 int lssim_feed_run(void (*frame)(int), size_t (*records)(const uint8_t **))
 {
     void ls_lap_sim_step(const char *spec);
@@ -353,19 +384,25 @@ int lssim_feed_run(void (*frame)(int), size_t (*records)(const uint8_t **))
     ls_vt_input in = {0};
     uint8_t *shown = NULL;
     size_t shown_n = 0;
-    char line[1024];
+    char line[4096];
     size_t ln = 0;
-    bool run = true, force = true, m_down = false, m_moved = false;
+    bool run = true, force = !getenv("LSSIM_STEPPED"), m_down = false, m_moved = false;
     int m_col = 0, m_row = 0, quiet = 0, since = 0;
+    /* LSSIM_STEPPED with -A: frames only when asked for, on a clock that stands
+       between them, so what was recorded once plays the same every time. */
+    const bool stepped = getenv("LSSIM_STEPPED") != NULL;
+    int owed = 0;
+    static uint8_t bytes[4096];
+    size_t at = 0, n = 0;
     while (run) {
-        uint8_t bytes[4096];
+        ls_lap_hot_beat();
+        if (at >= n) {
+        at = n = 0;
 #ifdef _WIN32
         DWORD avail = 0, got = 0;
-        size_t n = 0;
         if (!PeekNamedPipe(s_in, NULL, 0, NULL, &avail, NULL)) break;      /* Studio went away */
         if (avail && ReadFile(s_in, bytes, (DWORD)(avail < sizeof(bytes) ? avail : sizeof(bytes)), &got, NULL)) n = got;
 #else
-        size_t n = 0;
         {
             fd_set fds;
             FD_ZERO(&fds);
@@ -378,9 +415,11 @@ int lssim_feed_run(void (*frame)(int), size_t (*records)(const uint8_t **))
             }
         }
 #endif
+        }
         uint8_t vt[512];
         size_t vn = 0;
-        for (size_t i = 0; i < n && run; i++) {
+        for (; at < n && run && !owed; at++) {
+            const size_t i = at;
             if (bytes[i] != '\n') {
                 if (ln < sizeof(line) - 1) line[ln++] = (char)bytes[i];
                 continue;
@@ -402,7 +441,11 @@ int lssim_feed_run(void (*frame)(int), size_t (*records)(const uint8_t **))
                 force = true;
             } else if (!strcmp(line, "quit")) {
                 run = false;
-            }
+            } else if (stepped && !strncmp(line, "run ", 4)) {
+                owed = atoi(line + 4);
+            } else if (!strcmp(line, "text")) {
+                put_text();
+            } else ls_lap_hot_line(line);
         }
         ls_vt_event ev[64];
         int ne = vn ? ls_vt_input_feed(&in, vt, vn, ev, 64) : 0;
@@ -426,7 +469,15 @@ int lssim_feed_run(void (*frame)(int), size_t (*records)(const uint8_t **))
                 if (!m_moved) ls_tui_router_touch(m_col, m_row);
             } else if (ev[i].type == LS_VT_EV_KEY) ls_tui_router_key((ls_tk_t)ev[i].key, ev[i].ch);
         }
-        frame(1);
+        if (stepped && owed <= 0) {
+            fflush(stdout);
+            if (at >= n) nap(1);
+            continue;
+        }
+        ls_lap_hot_frame(frame);
+        if (!stepped) ls_lap_air_say();
+        if (stepped && !--owed) printf("ran: %d\n", ls_tui_surface() ? 1 : 0);
+        if (stepped && !force) { fflush(stdout); continue; }
         const uint8_t *rec = NULL;
         const size_t rn = records(&rec);
         if (rn && (force || rn != shown_n || memcmp(rec, shown, rn) || ++since >= 25)) {

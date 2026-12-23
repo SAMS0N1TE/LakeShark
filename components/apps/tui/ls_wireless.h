@@ -42,6 +42,7 @@ typedef struct {
 
 typedef struct {
     bool wifi_available, bt_available, busy, wifi_connected, bt_ready;
+    bool no_module;           /* the Wi-Fi/Bluetooth add-on this board takes is not fitted */
     bool wifi_running, bt_running, bt_failed;
     ls_wireless_op_t operation;
     uint32_t now_ms, scan_ms, scan_revision;

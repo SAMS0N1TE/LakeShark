@@ -8,6 +8,7 @@
    float array the sweep writes into - so the spectrum needs no widget, no
    canvas and no allocation, only a loop that maps bins to columns. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_deskui.h"
@@ -1325,7 +1326,7 @@ static void draw_sweep(tui_surface *sf, tui_rect area)
             LS_SNPRINTF(t_scr_fm_sweeping_tune_d_of, line, sizeof(line), "sweeping: tune %d of %d",
                      FM.scan_idx + 1, FM.scan_tunes);
         else
-            snprintf(line, sizeof(line), "%s", ls_tui_is_wide() ? "W starts the band sweep" : "Tap RUN SWEEP to start");
+            snprintf(line, sizeof(line), "%s", ls_tui_is_wide() && ls_tui_keys_shown() ? "W starts the band sweep" : "Tap RUN SWEEP to start");
         tui_put_str(sf, area, area.x + 2, area.y + 4, line, LS_ATTR_DIM);
         return;
     }
@@ -2318,7 +2319,7 @@ static void draw_hf_scope(tui_surface *sf, tui_rect r, int x0, int y0, int w, in
    the readouts stand in a column beside the figures instead of under them. */
 static void draw_lcd(tui_surface *sf, tui_rect r)
 {
-    const bool wide = ls_tui_is_wide();
+    const bool wide = ls_tui_is_wide() && !ls_tui_is_square();
     const char *receiver = s_lora_pager ? NULL : receiver_text();
     const sig_kind_t kind = sig_kind();
     const carrier_t car = carrier_state(kind);
@@ -2364,6 +2365,7 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
             gap = rows >= LS_RADIO_FIG_H + below + 1;
         }
     }
+    if (ls_tui_is_square() && r.h < 12) gap = false;      /* over the keypad: the figures and nothing else */
     const tui_rect fig_r = tui_rect_make(r.x, r.y, r.w, r.h - below);
     y = ls_radio_glass_figures(&s_glass, sf, fig_r, y, hz,
                                s_freq_keyboard ? s_freq_entry : NULL, s_blink, wide, gap);
@@ -2378,7 +2380,7 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
     int rx = wide ? x0 + fig_w + 2 : x0;
     int ry = wide ? r.y + 2 : y;
     const int rw = wide ? x0 + iw - rx : iw;
-    if (rw >= 16) {
+    if (rw >= 16 && ry <= last) {
         if (s_freq_keyboard) {
             snprintf(buf, sizeof(buf), "%u.%04u MHz",
                      (unsigned)(hz / 1000000u), (unsigned)((hz % 1000000u) / 100u));
@@ -2805,6 +2807,13 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
     memset(s_tune.keys, 0, sizeof(s_tune.keys));
     rx_strip_forget();
     if (s_freq_keyboard) { draw_keypad(sf, area); return; }
+    if (ls_tui_is_square()) {
+        /* Tuning and the mode, thumb-sized. Volume is on the top sheet, gain
+           and squelch on the bottom one. */
+        ls_radio_tune_draw(&s_tune, sf, tui_rect_make(area.x, area.y, area.w, area.h - 3));
+        draw_rx_modes(sf, tui_rect_make(area.x, area.y + area.h - 3, area.w + 1, 3));
+        return;
+    }
     /* Five-row keys leave three filled rows between their rules. Shorten
        the lower cards' bar travel to pay for the portrait TUNE enclosure. */
     const bool compact = ls_tui_compact();
@@ -3227,10 +3236,11 @@ static void draw_body(tui_surface *sf, tui_rect area)
     }
     /* The desk lays out as landscape does, at one row a bar. */
     const bool compact = ls_tui_compact();
-    const bool wide = ls_tui_is_wide() || compact;
+    const bool square = ls_tui_is_square();
+    const bool wide = (ls_tui_is_wide() && !square) || compact;
     /* Three rows in portrait: a two row bar with one line of text has no middle row to put it on. */
 
-    const int bar_h = compact ? 1 : wide ? 3 : 5;
+    const int bar_h = compact ? 1 : wide || square ? 3 : 5;
     const int bar_pad = 0;
 
     /* Portrait puts the page bar at the bottom, where the thumb is.
@@ -3293,10 +3303,10 @@ static void draw_body(tui_surface *sf, tui_rect area)
     if (vfo) {
         /* Short landscape panes still need the deck: seven glass rows
            suffice when the meter stays in the frequency column. */
-        const int lcd_min  = compact ? 5 : wide ? 7 : 12;
+        const int lcd_min  = compact ? 5 : wide || square ? 7 : 12;
         /* Desk: a tune row, the mode strip and a slider row, or the
            frequency field. */
-        const int deck_min = compact ? 5 : wide ? 11 : 23;   /* desk: three rows in a group box */
+        const int deck_min = compact ? 5 : square ? 8 : wide ? 11 : 23;   /* desk: three rows in a group box */
         int lcd_h = compact ? body.h - deck_min
                   : wide ? (body.h < 19 ? 7 : 8)
                          : (s_freq_keyboard ? 14 : body.h * 7 / 20);
@@ -3315,6 +3325,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
             if (want < 10) want = body.h - deck_tight < 10 ? body.h - deck_tight : 10;
             if (want >= 9) lcd_h = want;
         }
+        if (square) lcd_h = s_freq_keyboard ? 8 : body.h - 8;
         if (!wide && lcd_h > 24) lcd_h = 24;
         if (lcd_h > body.h) lcd_h = body.h;
         if (body.h - lcd_h < deck_min) {
@@ -3547,9 +3558,9 @@ static bool touch_in(int col, int row)
     if (ls_calls_active()) return ls_calls_touch(col, row);
     if (!s_details && ls_tui_compact()) {
         /* Desk: the toolbar and the view tabs drawn over the scanner. */
-        if (tui_rect_contains(s_controls, col, row))
+        if (ls_btn_in_bar(s_controls, LS_BTN_SLOT_SCREEN, col, row))
             return control_action(ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN));
-        if (tui_rect_contains(s_bar, col, row)) {
+        if (ls_btn_in_bar(s_bar, LS_BTN_SLOT_QUICK, col, row)) {
             const int slot = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
             if (slot >= 0 && slot < s_tab_count) { s_details = true; show_page(s_tab_page[slot]); }
             return true;
@@ -3559,11 +3570,12 @@ static bool touch_in(int col, int row)
     /* Checked first: it shares a row band with s_bar in portrait and with
        s_quick_rect in landscape, and both of those claim their whole band
        regardless of column. */
-    if (s_page == 0 && tui_rect_contains(s_kbd_btn, col, row)) {
+    if (s_page == 0 && (tui_rect_contains(s_kbd_btn, col, row) ||
+                        (ls_tui_is_square() && row > s_quick_rect.y - 12 && row < s_quick_rect.y - 4 && !s_freq_keyboard))) {
         toggle_freq_keyboard();
         return true;
     }
-    if (tui_rect_contains(s_controls, col, row))
+    if (ls_btn_in_bar(s_controls, LS_BTN_SLOT_SCREEN, col, row))
         return control_action(ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN));
     /* The no-dongle line is drawn by draw_lcd only; its last spot must not
        take a tap on a page that does not show it. */

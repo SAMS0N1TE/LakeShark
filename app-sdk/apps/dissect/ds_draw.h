@@ -86,9 +86,11 @@ void ds_trace(int x, int y, int w, int h, int c, uint32_t first, uint32_t last, 
    strongest bins hottest. style DS_WF_HQ draws pixels (lap_image) on a
    smooth ramp of the board's HEAT colours; DS_WF_DOTS draws colour dots
    (lap_dots) in the board waterfall's 16 HEAT steps. Worked out a slice a
-   frame and kept until the capture, the window, the size or the style
-   change. */
+   frame; when the window moves, what was worked out moves with it. */
 void ds_waterfall(int x, int y, int w, int h, int c, uint32_t first, uint32_t last, int style);
+/* The columns it works out for a box w cells wide: a window that moves by
+   whole ones keeps what is already drawn. */
+int  ds_waterfall_cols(int w, int style);
 /* The listening waterfall. ds_live_push hands it each new spectrum line
    (dB, low frequency first); ds_live_waterfall draws the history newest on
    top: HQ through the board's own waterfall instrument (its palettes,
@@ -101,10 +103,24 @@ void ds_view_free(void);
 /* The raw bits under a trace row, each at its sample position, when they
    are at least a cell apart; otherwise a tick a message. */
 void ds_bit_ruler(int x, int y, int w, int c, uint32_t first, uint32_t last, int hi);
-/* Spectrum bars in braille between lo_db and hi_db; cells over the trigger
-   level take amber, over the floor green. */
-void ds_draw_spectrum(int x, int y, int w, int h, const float *db, int bins, float lo_db, float hi_db,
-                 float floor_db, float trig_db);
+/* The spectrum in braille between lo_db and hi_db, each row in the heat of
+   its height; top (NULL: none) hangs a dot where each bin was loudest, and
+   the trigger is a dotted magenta line. */
+void ds_draw_spectrum(int x, int y, int w, int h, const float *db, const float *top, int bins, float lo_db, float hi_db,
+                 float trig_db);
+/* The whole of capture c small, the fields in their inks: pairs a..b lit
+   between two posts, the rest faint. False when it has no samples. */
+bool ds_shape(int x, int y, int w, int h, int c, uint32_t a, uint32_t b);
+/* How long the pulses are: us[] in microseconds, + high and - low, heaped
+   by width in a lane each, over a scale in symbols (sym_us, 0 unknown).
+   most is where the scale ends (ds_heaps_span). high_low: the lanes are HIGH
+   and LOW, else 1 and 0. */
+void ds_heaps(int x, int y, int w, int h, const int32_t *us, int n, int32_t most, float sym_us, bool high_low);
+int32_t ds_heaps_span(const int32_t *us, int n);
+/* Which bits move: moved[b] of `of` rows differ at aligned bit b, a bar a
+   bit in its field's ink across the whole width; cursor -1 none. */
+void ds_moves(int x, int y, int w, int h, const uint16_t *moved, uint32_t n, int of, const ds_proto_t *p, uint32_t align,
+              int32_t cursor);
 /* One-row meter: [====|=====>----:------] floor '|', trigger ':', level '>'. */
 void ds_level_meter(int x, int y, int w, const lap_burst_status_t *st, int16_t trig_tenths);
 /* The captures of the last span_ms as spikes by peak level, newest at the

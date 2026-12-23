@@ -50,3 +50,23 @@ int aviation_df(const uint8_t *b, size_t bytes)
         if (bit(b, 2 * i) == bit(b, 2 * i + 1)) return -1;
     return df;
 }
+bool aviation_address(const uint8_t *b, size_t bytes, int df, uint32_t *address)
+{
+    *address = 0;
+    const int bits = (df & 16) ? 112 : 56;
+    if (!b || df < 0 || df > 21 || bytes * 8 < (size_t)bits * 2) return false;
+    uint32_t c = 0, a = 0;
+    for (int i = 0; i < bits; i++) {
+        const uint32_t v = (uint32_t)bit(b, 2 * i);
+        if (i >= 8 && i < 32) a = a << 1 | v;
+        c ^= v << 23;
+        /* The last 24 bits are the checksum: they go in as they are. */
+        if (i < bits - 24) c = (c & 0x800000) ? (c << 1 ^ 0xFFF409) & 0xFFFFFF : c << 1 & 0xFFFFFF;
+        else c = (c << 1 | c >> 23) & 0xFFFFFF;
+    }
+    if (df == 17 || df == 18) { if (c) return false; *address = a; return a != 0; }
+    /* An all-call answers one interrogator, whose number is in the checksum. */
+    if (df == 11) { if (c & 0xFFFF80) return false; *address = a; return a != 0; }
+    *address = c;
+    return false;
+}

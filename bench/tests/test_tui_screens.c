@@ -1508,7 +1508,11 @@ LS_CASE(lora_sniff_lists_names_and_opens_a_packet_on_the_sx1262)
         uint8_t mt[24] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0x56, 0x34, 0x12, 1, 2, 3, 4, 0x63, 0x08, 0, 0 };
         LS_CHECK(lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
         const bool big = PANES[p].w >= 24 && PANES[p].h >= 14;
-        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        for (char page = '1'; page <= '3'; page++) {
+            ls_scr_lorasniff.key(LS_TK_CHAR, page);
+            fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+            LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff page %c escaped %dx%d", page, PANES[p].w, PANES[p].h);
+        }
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff list escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(!big || grid_has("!12345678"), "sniff list names no Meshtastic sender on %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK(ls_scr_lorasniff.key(LS_TK_ENTER, 0));
@@ -1516,12 +1520,13 @@ LS_CASE(lora_sniff_lists_names_and_opens_a_packet_on_the_sx1262)
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff detail escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(!big || (grid_has("FROM") && grid_has("everyone")), "sniff detail lacks its fields on %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK(ls_scr_lorasniff.key(LS_TK_ESC, 0));
-        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
-        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        /* one sender's packets alone, and everyone's again */
         ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
         fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
-        LS_CHECK_MSG(!big || grid_has("nothing passes the filter"), "LORAWAN filter still shows a Meshtastic packet on %dx%d", PANES[p].w, PANES[p].h);
-        for (int i = 0; i < 3; i++) ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        LS_CHECK_MSG(!big || grid_has("ONLY !12345678"), "ONLY does not name the sender on %dx%d", PANES[p].w, PANES[p].h);
+        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        LS_CHECK_MSG(!big || !grid_has("ONLY !12345678"), "ONLY stayed on %dx%d", PANES[p].w, PANES[p].h);
         ls_scr_lorasniff.leave();
         LS_CHECK(!lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
     }
@@ -1534,6 +1539,11 @@ LS_CASE(zigbee_alone_says_it_needs_the_lr2021_and_stays_inside)
         fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "zigbee escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(PANES[p].w < 24 || PANES[p].h < 14 || grid_has("LR2021"), "zigbee does not say what it needs on %dx%d", PANES[p].w, PANES[p].h);
+        for (char page = '1'; page <= '3'; page++) {
+            ls_scr_zigbee.key(LS_TK_CHAR, page);
+            fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
+            LS_CHECK_MSG(escaped(PANES[p]) == 0, "zigbee page %c escaped %dx%d", page, PANES[p].w, PANES[p].h);
+        }
         ls_scr_zigbee.key(LS_TK_ENTER, 0);
         ls_scr_zigbee.key(LS_TK_CHAR, 'w');
         fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
@@ -4017,6 +4027,7 @@ LS_CASE(diag_reception_reason_and_action_fit_portrait_and_landscape)
     ls_scr_diag.key(LS_TK_ESC, 0);
 }
 
+#include "ls_ota_core.h"
 extern bool ls_test_sd_mounted;
 extern esp_err_t ls_test_sd_result;
 extern unsigned ls_test_sd_mount_calls, ls_test_sd_check_calls;
@@ -4035,11 +4046,15 @@ LS_CASE(diag_sd_worker_rechecks_mounted_media_and_caches_failure)
     LS_EQ_INT(mounts, ls_test_sd_mount_calls);
     LS_EQ_INT(checks + 1, ls_test_sd_check_calls);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "ok 0 s ago"));
+    LS_CHECK(diag_has(DIAG_PANE, " free"));
+    LS_CHECK(diag_has(DIAG_PANE, "0s ago"));
     ls_test_sd_result = ESP_FAIL;
     ls_scr_diag.key(LS_TK_CHAR, 's');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "failed 0 s ago"));
+    LS_CHECK(diag_has(DIAG_PANE, "not readable"));
+    ls_shim_time_advance(200000000);
+    fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
+    LS_CHECK(diag_has(DIAG_PANE, "3m ago"));          /* the answer ages, it is not asked again */
     LS_EQ_INT(mounts, ls_test_sd_mount_calls);
     const unsigned after = ls_test_sd_check_calls;
     for (int i = 0; i < 5; i++) { fresh(); draw_pane(&ls_scr_diag, DIAG_PANE); }
@@ -4081,14 +4096,16 @@ LS_CASE(diag_p25_distinguishes_stopped_stalled_and_live)
     p25_health_set_running(false);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     LS_CHECK(diag_has(DIAG_PANE, "stopped, 6 s ago"));
-    LS_CHECK(diag_has(DIAG_PANE, "1200 ok / 7 bad"));
+    LS_CHECK(diag_has(DIAG_PANE, "1540 ok  9 bad"));
     p25_health_init();
     p25_health_set_running(true);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "awaiting sample"));
+    LS_CHECK(diag_has(DIAG_PANE, "running, nothing in yet"));
     p25_health_set_running(false);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "not running"));
+    /* Never ran: no P25 panel, and no state from before. */
+    LS_CHECK(!diag_has(DIAG_PANE, "P25"));
+    LS_CHECK(!diag_has(DIAG_PANE, "nothing in yet"));
 }
 
 LS_CASE(diag_landscape_sensors_remain_touch_accessible)
@@ -4097,7 +4114,7 @@ LS_CASE(diag_landscape_sensors_remain_touch_accessible)
     diag_fresh();
     fresh(); draw_pane(&ls_scr_diag, pane);
     int c, r;
-    LS_CHECK(find_text("R  SENSORS", &c, &r));
+    LS_CHECK(find_text("MOTION", &c, &r));
     LS_CHECK(ls_scr_diag.touch(c, r));
     fresh(); draw_pane(&ls_scr_diag, pane);
     LS_CHECK(diag_has(pane, "IMU ICM20948"));
@@ -4109,7 +4126,7 @@ LS_CASE(diag_lora_owner_and_mesh_budget_have_separate_validity)
     s_lora_fitted = true;
     s_lora_fg = true;
     diag_fresh();
-    LS_CHECK(diag_has(DIAG_PANE, "foreground session"));
+    LS_CHECK(diag_has(DIAG_PANE, "in use"));    /* who has it is on the page behind the part */
     ls_scr_diag.key(LS_TK_CHAR, 'r');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     LS_CHECK(diag_has(DIAG_PANE, "foreground session"));
@@ -4139,7 +4156,7 @@ LS_CASE(diag_clear_requires_confirmation_and_reloads_records)
     ls_scr_diag.key(LS_TK_CHAR, 'c');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     int c, r;
-    LS_CHECK(find_text("C CONFIRM", &c, &r));
+    LS_CHECK(find_text("CONFIRM", &c, &r));
     LS_CHECK(ls_scr_diag.touch(c, r));
     LS_EQ_INT(0, ls_errlog_count());
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
@@ -4167,9 +4184,9 @@ LS_CASE(diag_opens_the_detail_behind_a_block_and_esc_closes_it)
     imu_fitted(true);
     diag_fresh();
 
-    /* The list is up: the sensor block's one-line form is on it. */
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "imu icm20948"),
-                 "the sensor list is not on the screen to open");
+    /* The drawing is up: the motion sensor's box is on it, and fitted. */
+    LS_CHECK_MSG(diag_has(DIAG_PANE, "MOTION"),
+                 "the motion sensor is not on the screen to open");
     LS_CHECK_MSG(!diag_has(DIAG_PANE, "gyro dps"),
                  "the detail is showing before anything was opened");
 
@@ -4189,8 +4206,8 @@ LS_CASE(diag_opens_the_detail_behind_a_block_and_esc_closes_it)
     LS_CHECK(ls_scr_diag.key(LS_TK_ESC, 0));
     fresh();
     draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "imu icm20948"),
-                 "ESC did not bring the list back");
+    LS_CHECK_MSG(diag_has(DIAG_PANE, "FREE MEMORY"),
+                 "ESC did not bring the front page back");
     LS_CHECK_MSG(!diag_has(DIAG_PANE, "gyro dps"),
                  "the detail is still drawn under the list");
 
@@ -4255,19 +4272,28 @@ LS_CASE(every_diag_block_opens_something_different)
 
 LS_CASE(a_diag_detail_keeps_the_other_half_of_the_diagnosis)
 {
-    /* The detail replaces the LEFT panel, not the screen. In portrait
-       the split is top and bottom, so the decode chain sits under it and has
-       to still be there - the page whose job is "what exactly is not working"
-       should not make you close one answer to read another. */
+    /* The drawing of the board stays while a page is open, and so do the
+       figures of the P25 decoder: at the foot in portrait, under the drawing
+       in landscape. The page whose job is "what exactly is not working" should
+       not make you close one answer to read another. */
+    static const tui_rect LAND = { 0, 4, 118, 27 };
     seed_health();
+    p25_health_set_running(true);
     diag_fresh();
-    LS_CHECK(diag_has(DIAG_PANE, "P25 CHAIN"));
+    LS_CHECK(diag_has(DIAG_PANE, "RECEIVER AND P25"));
+    LS_CHECK(diag_has(DIAG_PANE, "1540 ok  9 bad"));
 
     LS_CHECK(ls_scr_diag.key(LS_TK_CHAR, 'e'));
-    fresh();
-    draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "P25 CHAIN"),
-                 "opening a detail took the decode chain off the screen");
+    for (int i = 0; i < 2; i++) {
+        const tui_rect pane = i ? LAND : DIAG_PANE;
+        fresh();
+        draw_pane(&ls_scr_diag, pane);
+        LS_CHECK(diag_has(pane, "HEALTH RECORD"));
+        LS_CHECK(diag_has(pane, "BOARD"));
+        LS_CHECK_MSG(diag_has(pane, "1540 ok  9 bad"), "opening a detail took the P25 figures off the screen");
+        LS_EQ_INT(0, escaped(pane));
+    }
+    p25_health_set_running(false);
     ls_scr_diag.key(LS_TK_ESC, 0);
 }
 
@@ -4331,6 +4357,13 @@ LS_CASE(compact_controls_keep_values_and_keyboard_focus)
     LS_CHECK(!ls_btn_enabled(0,1));
     LS_CHECK(diag_has(a,"FIRST ON"));
     LS_CHECK(diag_has(a,"LAST OFF"));
+
+    /* TAB goes round; with no key on the page it stays, and comes back. */
+    for (int i = 0; i < 9; i++) LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,false));
+    LS_CHECK(focus >= 0);
+    ls_btn_forget();
+    LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,false));
+    LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,true));
 }
 
 LS_CASE(fm_waterfall_shortcuts_do_not_tune_or_change_receiver_gain)
@@ -6197,7 +6230,12 @@ LS_CASE(subghz_record_raw_arms_on_its_page_and_lands_in_saved)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'f'));
     LS_CHECK(!ls_picker_active());
     subghz_draw(pane);
+    LS_CHECK(find_text("Stop RECORD first",&x,&y));
+    LS_CHECK(!find_text("(D)",&x,&y));            /* the key only with a keyboard */
+    ls_shim_keypad(1);
+    subghz_draw(pane);
     LS_CHECK(find_text("Stop RECORD first (D)",&x,&y));
+    ls_shim_keypad(-1);
     /* The chip opens REC's full view, which BACK leaves for RECORD RAW,
        still armed. */
     LS_CHECK(find_text("RECORDING",&x,&y));
@@ -8139,7 +8177,7 @@ LS_CASE(record_replay_loads_without_tx_and_waits_for_real_completion)
         enum { DIGIT_W=42, DIGIT_H=5 };
         tui_cell digit_cells[DIGIT_W*DIGIT_H];
         tui_surface digits={.w=DIGIT_W,.h=DIGIT_H,.back=digit_cells};
-        ls_dui_vfd(&digits,tui_rect_make(0,0,DIGIT_W,DIGIT_H),"433.920 MHz",LS_DUI_VFD_CYAN);
+        ls_dui_vfd(&digits,tui_rect_make(0,0,DIGIT_W,DIGIT_H),"433.920 MHz",LS_DUI_VFD_CYAN|LS_DUI_VFD_BARE);
         bool matches=true;
         for(int row=0;row<DIGIT_H;row++)for(int col=0;col<DIGIT_W;col++) {
             const tui_cell expected=digit_cells[row*DIGIT_W+col];
@@ -8206,8 +8244,22 @@ static ls_act_status_t fake_ota_step(const ls_args_t *in, ls_val_t *out)
     return LS_ACT_OK;
 }
 
+static int  s_ota_parks, s_ota_keeps;
+static bool fake_ota_guest(ls_val_t *o)   { o->kind = LS_VAL_TEXT; o->s = "HALF-LIFE"; return true; }
+static bool fake_ota_saved(ls_val_t *o)   { o->kind = LS_VAL_INT; o->i = 40; return true; }
+static ls_act_status_t fake_ota_park(const ls_args_t *in, ls_val_t *out)
+{
+    (void)out;
+    if (in->v[0].i) s_ota_parks++;
+    else s_ota_keeps++;
+    return LS_ACT_OK;
+}
+
 static void fake_ota_publish(void)
 {
+    ls_value_publish("ota.guest", NULL, fake_ota_guest);
+    ls_value_publish("ota.saved", "%", fake_ota_saved);
+    ls_action_register("ota.park", "i", LS_CAP_STORE | LS_CAP_POWER, fake_ota_park, "test");
     ls_value_publish("ota.stage", NULL, fake_ota_stage);
     ls_value_publish("ota.got", "B", fake_ota_got);
     ls_value_publish("ota.size", "B", fake_ota_size);
@@ -8321,6 +8373,81 @@ LS_CASE(the_update_app_draws_every_stage_inside_its_pane_and_its_button_installs
     s_ota_stage = 0;
 }
 
+/* An app in the slot the update needs: the page asks, and only a press on one
+   of the two answers counts. */
+LS_CASE(update_asks_before_parking_the_app_in_the_slot)
+{
+    fake_ota_publish();
+    const int64_t old_time = esp_timer_get_time();
+    const bool old_card = ls_test_sd_mounted;
+    for (unsigned p = 0; p < 4; p++) {
+        const tui_rect pane = PANES[p];
+        int c, r, pc, pr;
+        ls_shim_time_set(20000000);
+        ls_test_sd_mounted = true;
+        s_ota_stage = LS_OTA_ST_ASK;
+        s_ota_got = 0;
+        const int steps = s_ota_steps;
+        int parks = s_ota_parks, keeps = s_ota_keeps;
+
+        ls_scr_update.enter();                           /* opening the page answers nothing */
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK_MSG(escaped(pane) == 0, "the question left a %dx%d pane", pane.w, pane.h);
+        LS_CHECK_MSG(find_text("then install", &pc, &pr), "no PARK on a %dx%d pane", pane.w, pane.h);
+
+        /* the second tap of a double tap on INSTALL */
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_EQ_INT(s_ota_keeps, keeps);
+
+        ls_shim_time_advance(700000);
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_EQ_INT(s_ota_parks, ++parks);
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, ++parks);
+
+        /* KEEP: the button on the page, the one in the bar, N and ESC */
+        const bool page = find_text("no update", &c, &r);
+        LS_CHECK_MSG(page, "no KEEP on a %dx%d pane", pane.w, pane.h);
+        LS_CHECK(ls_scr_update.touch(c, r));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        LS_CHECK(ls_scr_update.key(LS_TK_CHAR, 'n'));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+
+        /* no card: PARK says so and does nothing, KEEP still works */
+        ls_test_sd_mounted = false;
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK(find_text("no SD card", &c, &r));
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        ls_test_sd_mounted = true;
+
+        /* saving: nothing to press */
+        s_ota_stage = LS_OTA_ST_PARKING;
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK_MSG(escaped(pane) == 0, "the save left a %dx%d pane", pane.w, pane.h);
+        LS_CHECK(!find_text("then install", &c, &r));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_EQ_INT(s_ota_steps, steps);
+    }
+    ls_test_sd_mounted = old_card;
+    ls_shim_time_set(old_time);
+    s_ota_stage = 0;
+}
+
 LS_CASE(update_transfer_motion_stops_without_received_bytes)
 {
     fake_ota_publish();
@@ -8353,7 +8480,7 @@ LS_CASE(update_idle_available_and_success_effects_stay_still)
     fake_ota_publish();
     const int64_t old_time = esp_timer_get_time();
     static tui_cell before[W * H];
-    const long stages[] = { 0, 3, 4, 9 };
+    const long stages[] = { 0, 3, 4, 9, 10 };
     for (int p = 1; p <= 2; p++) {
         for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
             s_ota_stage = stages[i];
@@ -8759,36 +8886,80 @@ LS_CASE(falls_marker_handoff_opens_labs_and_its_direct_control_can_stop)
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
 }
 
-LS_CASE(mixrf_marks_detector_instead_of_opening_cards)
+#include "ls_mixrf.h"
+int ls_mixrf_sim_sends(void);
+static void mixrf_frame(tui_rect pane) { ls_shim_time_advance(300000); fresh(); ls_scr_mixrf.draw(&g_sf, pane); }
+/* Opening the page starts all three radios; leaving rests them. */
+LS_CASE(mixrf_runs_with_its_page)
 {
-    board_full();ls_rsel_set(LS_RSEL_MIXRF,LS_RSEL_NFC);ls_scr_mixrf.enter();
-    const tui_rect pane={1,2,46,63};grid_for(pane);fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'n'));LS_CHECK(ls_picker_active());
-    picker_row(1);LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
-    fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'j'));
-    ls_journal_entry_t note;LS_CHECK(ls_field_entry(0,&note));
-    LS_EQ_STR(note.title,"NFC card observation");
-    int x,y;fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-    LS_CHECK(find_text("MARK",&x,&y));LS_CHECK(ls_scr_mixrf.touch(x,y));
-    LS_CHECK(ls_field_entry(0,&note));LS_EQ_STR(note.title,"NFC card observation");
-    ls_scr_mixrf.key(LS_TK_CHAR,'x');ls_scr_mixrf.leave();board_usual();
+    board_full();
+    for (int layout = 0; layout < 2; layout++) {
+        const tui_rect pane = PANES[layout]; grid_for(pane);
+        ls_mixrf_status_t s;
+        ls_rsel_set(LS_RSEL_MIXRF, LS_RSEL_CC1101);
+        ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '1');
+        mixrf_frame(pane);
+        ls_mixrf_snapshot(&s);
+        LS_CHECK(s.sweeping && s.scanning && s.nfc_requested);
+        int x, y;
+        LS_CHECK(find_text("RECEIVE", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && !s.scanning && !s.nfc_requested);
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'x'));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(s.sweeping && s.scanning);
+        /* a page runs only its own radio */
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, '3'));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && s.scanning && !s.nfc_requested);
+        LS_EQ_INT(ls_rsel_get(LS_RSEL_MIXRF), LS_RSEL_NRF24);
+        ls_scr_mixrf.leave(); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && !s.scanning && !s.nfc_requested);
+    }
+    board_usual();
+}
+/* A radio's glass opens its page; a tap on the band stays on that spot; SEND
+   sends what was caught, once a press. */
+LS_CASE(mixrf_touch_holds_and_sends)
+{
+    board_full();
+    const tui_rect pane = PANES[1]; grid_for(pane);
+    ls_mixrf_status_t s; int x, y;
+    ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '1');
+    mixrf_frame(pane);
+    LS_CHECK(find_text("CC1101", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+    mixrf_frame(pane); mixrf_frame(pane);
+    LS_CHECK(find_text("SWEEPING", &x, &y));
+    int ax, ay; LS_CHECK(find_text("[PEAK]", &ax, &ay)); LS_CHECK(ls_scr_mixrf.touch(pane.x + pane.w / 2, ay + 3));
+    mixrf_frame(pane); ls_mixrf_snapshot(&s);
+    LS_CHECK(s.receive_requested && !s.sweeping);
+    LS_EQ_INT(s.frequency / 1000000, 433);
+    LS_CHECK(find_text("SEND", &x, &y));
+    const int before = ls_mixrf_sim_sends();
+    LS_CHECK(ls_scr_mixrf.touch(x, y)); LS_EQ_INT(ls_mixrf_sim_sends(), before + 1);
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'j'));
+    ls_journal_entry_t note; LS_CHECK(ls_field_entry(0, &note));
+    LS_EQ_STR(note.title, "Sub-GHz observation");
+    /* ESC lets go of the spot, then of the page */
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_ESC, 0)); mixrf_frame(pane); ls_mixrf_snapshot(&s); LS_CHECK(s.sweeping);
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_ESC, 0)); mixrf_frame(pane); LS_CHECK(find_text("NRF24", &x, &y));
+    ls_scr_mixrf.leave(); board_usual();
 }
 LS_CASE(mixrf_restores_view_and_workbench_back_in_both_layouts)
 {
     board_full();
-    for(int layout=0;layout<2;layout++) {
-        const tui_rect pane=PANES[layout];grid_for(pane);
-        ls_rsel_set(LS_RSEL_MIXRF,LS_RSEL_NFC);ls_scr_mixrf.enter();
-        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'c'));
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);
-        int x,y;LS_CHECK(find_text("BACK",&x,&y));LS_CHECK(ls_scr_mixrf.touch(x,y));
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-        ls_scr_mixrf.key(LS_TK_CHAR,'c');ls_scr_mixrf.leave();ls_scr_mixrf.enter();
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'v'));
-        LS_EQ_INT(ls_rsel_get(LS_RSEL_MIXRF),LS_RSEL_CC1101);ls_scr_mixrf.leave();
+    for (int layout = 0; layout < 2; layout++) {
+        const tui_rect pane = PANES[layout]; grid_for(pane);
+        ls_rsel_set(LS_RSEL_MIXRF, LS_RSEL_NFC); ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '4');
+        mixrf_frame(pane);
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'c'));
+        fresh(); ls_scr_mixrf.draw(&g_sf, pane);
+        int x, y; LS_CHECK(find_text("BACK", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+        mixrf_frame(pane); LS_CHECK(find_text("ST25R3916", &x, &y));
+        ls_scr_mixrf.key(LS_TK_CHAR, 'c'); ls_scr_mixrf.leave(); ls_scr_mixrf.enter();
+        mixrf_frame(pane); LS_CHECK(find_text("ST25R3916", &x, &y));
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'v'));
+        ls_scr_mixrf.leave();
     }
     board_usual();
 }
@@ -9091,6 +9262,9 @@ LS_CASE(notes_bar_carries_the_keys_used_on_the_move)
 
 /* ---------------------------------------------------------------- FREQS -- */
 
+/* The heat steps of the RF maps, without the survey that ls_rfmap.c draws. */
+uint8_t ls_rfmap_hue(int s) { static const uint8_t hue[5] = { 12, 6, 10, 14, 9 }; return hue[s < 0 ? 0 : s > 4 ? 4 : s]; }
+char ls_rfmap_glyph(int s) { return ".:+*#"[s < 0 ? 0 : s > 4 ? 4 : s]; }
 #include "ls_freqs.h"
 #include "ls_notify.h"
 #include <dirent.h>

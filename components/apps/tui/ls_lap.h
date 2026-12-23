@@ -53,6 +53,9 @@ const ls_lap_info_t *ls_lap_at(int index);
 const ls_lap_info_t *ls_lap_by_id(const char *id);
 const char (*ls_lap_icon_art(const char *id))[LAP_ICON_W + 1];
 const ls_lap_status_t *ls_lap_status(void);
+/* An app that may receive is on the screen, or a background one searches for
+   cells: whatever keeps a receiver busy by itself steps aside. Any task. */
+bool ls_lap_wants_receiver(void);
 const char *ls_lap_last_crash(void);
 /* Explicit UI confirmation; the UI supplies its own tap/ask screen. */
 bool ls_lap_confirm(const char *id);

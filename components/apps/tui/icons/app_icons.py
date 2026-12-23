@@ -741,6 +741,16 @@ def rtltcp():
     return i
 
 
+def routines():                    # ROUTINES: a trigger, a yes/no and two things it does
+    i = Ic()
+    i.disc(3, 9, 2.6, A); i.disc(3, 9, 1.1, 'f')
+    i.rect(6, 8, 2, 2, '7')
+    i.poly([(11, 5), (15, 9), (11, 13), (7, 9)], a); i.poly([(11, 7), (13, 9), (11, 11), (9, 9)], '0')
+    i.rect(14, 8, 2, 2, '7'); i.rect(15, 4, 1, 10, '7')
+    i.rect(16, 2, 4, 4, 'b'); i.rect(16, 12, 4, 4, 'g')
+    return i
+
+
 def lorasniff():                   # LORA SNIFF: LoRa up-chirps over the packet they carry
     i = Ic()
     for k in range(4):
@@ -895,7 +905,7 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('DIGI', digi, 2), ('TMACH', tmach, 5), ('RADIO', radio, 3), ('FREQS', freqs, 3),
     ('METER', meter, 3), ('PINS', pins, 2), ('BOOTLOG', bootlog, 3), ('STORE', store, 6),
     ('PACKS', packs, 6), ('WARDRIVE', wardrive, 3), ('PARTY', party, 5), ('LOCKER', locker, 6),
-    ('CHAT', chat, 5), ('RTLTCP', rtltcp, 3), ('LORASNIFF', lorasniff, 5), ('ZIGBEE', zigbee, 2),
+    ('CHAT', chat, 5), ('RTLTCP', rtltcp, 3), ('ROUTINES', routines, 6), ('LORASNIFF', lorasniff, 5), ('ZIGBEE', zigbee, 2),
     ('CAT_RADIO', cat_radio, 3), ('CAT_SURVEY', cat_survey, 1), ('CAT_NET', cat_net, 6),
     ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
     ('CAT_USER', cat_user, 4), ('CAT_SIGNALS', cat_signals, 5),

@@ -21,6 +21,7 @@ typedef int esp_app_desc_t;
 #define ls_fill_dither(sf,r,kind,hue) tui_fill(sf,r,'.',hue)
 static unsigned now;
 #define esp_timer_get_time() ((uint64_t)now*85000)
+static unsigned s_saved;
 static char guest_title[16]="LONG TITLE 1234";
 ''' + store[store.index('#define MOD_ROOT'):store.index('/* A guest is locked')] + \
     ui[ui.index('typedef enum'):ui.index('static void mod_start')] + \
@@ -71,6 +72,10 @@ int main(void) {
             library.reviewed=true; check(a); library.reviewed=false;
             mod_busy=true; library.op=M_LOAD;
             for(unsigned p=1;p<=95;p++){mod_step(p);check(a);assert(!mui.n);}
+            library.op=M_PARK;
+            for(unsigned p=1;p<=25;p++){mod_step(p);check(a);assert(!mui.n);}
+            library.op=M_HOME;
+            for(unsigned p=1;p<=99;p++){mod_step(p);check(a);assert(!mui.n);}
             mod_busy=false;
         }
         library.count=1;
@@ -78,7 +83,23 @@ int main(void) {
         library.ready=false;
         library.held="Update on trial. Rescan soon."; check(a);
         library.held=0; check(a);
-        library.ready=true;
+        /* running from slot 2: the slot panel offers the move, and only the
+           sheet behind it confirms */
+        library.present=false; library.away=true; library.held="LakeShark runs in slot 2."; check(a);
+        int found=0;
+        for (int i=0;i<mui.n;i++) { found+=mui.hits[i].id==B_HOME; assert(mui.hits[i].id!=B_CONFIRM); }
+        assert(found==1);
+        mui.home=true; check(a);
+        assert(mui.n==2 && mui.hits[0].id==B_CANCEL && mui.hits[1].id==B_CONFIRM);
+        mui.home=library.away=false;
+        /* back in slot 1: the spare copy counts as free */
+        library.ready=library.spare=true; check(a);
+        library.reviewed=true; library.pinned=true; check(a);
+        found=0;
+        for (int i=0;i<mui.n;i++) found+=mui.hits[i].id==B_CONFIRM;
+        assert(found==1);
+        library.reviewed=library.spare=false;
+        library.ready=library.present=true;
     }
     printf("%d module frames OK, 8 screen sizes, all page counts, pin states, reviews and transfers\n",frames);
 }

@@ -21,7 +21,7 @@ def grid(name, *args):
 # A refusal names the key that clears it: F during a sweep says N stops it.
 for land in ([], ["-l"]):
     g = grid("refusal" + ("-land" if land else ""), *land, "-k", "4nf")
-    assert "Stop SCAN before retuning (N)" in g, g
+    assert "Stop SCAN before retuning" in g and "(N)" not in g, g
     # and N does stop it
     assert "START" in grid("refusal-n", *land, "-k", "4nfn"), "N did not stop the sweep"
 print("PASS a refusal names the key that clears it")

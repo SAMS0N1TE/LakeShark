@@ -1,6 +1,8 @@
 #include "tui/ls_wireless.h"
+#include "ls_board_hw.h"
 #include "ls_wifi.h"
 #include "tui/ls_sweep_app.h"
+#include "tui/ls_rt_hook.h"
 #include "tui/ls_seen.h"
 #include "ble_link.h"
 #include "ls_flash_task.h"
@@ -161,7 +163,7 @@ static void worker(void *arg)
         memcpy(ssid, s_ssid, sizeof(ssid));
         memcpy(pass, s_pass, sizeof(pass));
         wipe(s_pass, sizeof(s_pass));
-        bool find_ble = s_find_ble_requested;
+        bool find_ble = s_find_ble_requested || ls_rt_hook.ble;
         bool stop = find_ble == s_find_ble_owned && !s_active && !s_observer && !s_rid_requested && !s_rid_owned && op == LS_WIRELESS_NONE;
         portEXIT_CRITICAL(&s_mux);
         find_ble_tick(find_ble);
@@ -271,11 +273,12 @@ void ls_wireless_get(ls_wireless_snapshot_t *out)
     *out = s_public;
     portEXIT_CRITICAL(&s_mux);
 #if CONFIG_LS_C6_LINK
-    out->wifi_available = true;
+    out->wifi_available = ls_board_hw_c6_fitted();
 #endif
 #if CONFIG_LS_BLE_HEAD
-    out->bt_available = true;
+    out->bt_available = ls_board_hw_c6_fitted();
 #endif
+    out->no_module = !ls_board_hw_c6_fitted();
     out->now_ms = now_ms();
 }
 

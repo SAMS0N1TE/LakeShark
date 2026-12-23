@@ -51,6 +51,9 @@ static void publish(ls_gauge_t *g, int64_t now, int64_t last)
     g->charging = s_filter.state == LS_BATT_CHARGING;
     g->full = s_filter.state == LS_BATT_FULL;
     g->plugged = g->charging || g->full || s_filter.state == LS_BATT_PLUGGED;
+#if defined(LS_BOARD_GAUGE_M5PM1)
+    g->full = false;        /* a full cell and none fitted read alike here: it is on USB */
+#endif
     portENTER_CRITICAL(&s_cache_mux);
     s_cache = *g;
     s_cache_us = now;
@@ -92,6 +95,31 @@ static void gauge_sampler(void *arg)
     }
 }
 
+#if defined(LS_BOARD_GAUGE_M5PM1)
+#include "ls_pio.h"
+/* The M5PM1 measures voltages only: battery at 0x22, USB input at 0x24, both
+   millivolts. There is no current, so the charger's status line and the input
+   stand in for its sign, which is all ls_batt_classify reads. */
+static bool pm1_rd16(uint8_t reg, uint16_t *out)
+{
+    uint8_t v[2] = { 0, 0 };
+    if (i2c_master_transmit_receive(s_dev, &reg, 1, v, sizeof(v), 100) != ESP_OK) return false;
+    *out = (uint16_t)(v[0] | v[1] << 8);
+    return true;
+}
+static bool rd16(uint8_t reg, uint16_t *out)
+{
+    if (!s_dev) return false;
+    if (reg == REG_VOLTAGE) return pm1_rd16(0x22, out);
+    if (reg != REG_CURRENT) return false;
+    uint16_t vin = 0;
+    bool chg_n = true;
+    if (!pm1_rd16(0x24, &vin)) return false;
+    (void)ls_pio_read(LS_BOARD_PIO_CHG_N, &chg_n);
+    *out = (uint16_t)(int16_t)(vin < 4000 ? -100 : chg_n ? 0 : 30);
+    return true;
+}
+#else
 static bool rd16(uint8_t reg, uint16_t *out)
 {
     if (!s_dev) return false;
@@ -102,6 +130,7 @@ static bool rd16(uint8_t reg, uint16_t *out)
     *out = (uint16_t)(v[0] | (v[1] << 8));
     return true;
 }
+#endif
 
 esp_err_t ls_gauge_start(void)
 {
@@ -129,7 +158,11 @@ esp_err_t ls_gauge_start(void)
     }
 
     s_present = true;
+#if defined(LS_BOARD_GAUGE_M5PM1)
+    ESP_LOGI(TAG, "battery %u mV (M5PM1)", (unsigned)mv);
+#else
     ESP_LOGI(TAG, "BQ27220 up, %u mV", (unsigned)mv);
+#endif
     return ls_gauge_start();
 }
 
@@ -161,6 +194,9 @@ esp_err_t ls_gauge_read(ls_gauge_t *out)
     out->charging = out->state == LS_BATT_CHARGING;
     out->full     = out->state == LS_BATT_FULL;
     out->plugged  = out->state != LS_BATT_DISCHARGING;
+#if defined(LS_BOARD_GAUGE_M5PM1)
+    out->full     = false;
+#endif
     return ESP_OK;
 }
 

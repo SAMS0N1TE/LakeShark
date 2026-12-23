@@ -19,7 +19,7 @@ def grid(name, *args, **env):
 
 def key_cell(g, label):
     """COL:ROW of a key label in the grid (portrait)."""
-    for line in g.splitlines()[2:]:
+    for line in reversed(g.splitlines()[2:]):    # the bar is at the bottom
         if line[:4].strip().isdigit() and label in line:
             return "%d:%d" % (line.index(label) - 4 + 1, int(line[:4]))
     raise AssertionError(label)
@@ -28,18 +28,18 @@ def key_cell(g, label):
 OFF = {"LSSIM_STORE_OFFLINE": "1"}
 for name, args in (("off", ()), ("off-land", ("-l",))):
     g = grid(name, *args, **OFF)
-    assert "W WI-FI" in g and "IN LINK" in g, g
-    assert "Join Wi-Fi in LINK (W)," in g and "No Wi-Fi: join one in LINK, or use the desktop." in g, g
+    assert "WI-FI" in g and "W WI-FI" not in g and "IN LINK" in g, g
+    assert "Join Wi-Fi in LINK," in g and "No Wi-Fi: join one in LINK, or use the desktop." in g, g
     assert "Settings" not in g and "A ALL" not in g, g
 print("PASS no Wi-Fi names LINK and has a WI-FI key")
 
 g = grid("off-w", "-x", "+w,~3", **OFF)
 assert "LAKESHARK  LINK" in g, g
 g = grid("off", **OFF)
-g = grid("off-tap", "-x", key_cell(g, "W WI-FI") + ",~3", **OFF)
+g = grid("off-tap", "-x", key_cell(g, "WI-FI") + ",~3", **OFF)
 assert "LAKESHARK  LINK" in g, g
 print("PASS w and a tap open LINK")
 
 g = grid("on")
-assert "A ALL" in g and "W WI-FI" not in g and "LAKESHARK  STORE" in g, g
+assert "IN LINK" not in g and "LAKESHARK  STORE" in g, g
 print("PASS online keys unchanged")

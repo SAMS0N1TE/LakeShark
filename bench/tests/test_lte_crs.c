@@ -1,4 +1,4 @@
-/* LS_TEST_SOURCES: (none: includes lte_mib.c for its pilot sequences) */
+/* LS_TEST_SOURCES: ${APP}/cell/lte_code.c (includes lte_mib.c) */
 /* LS_TEST_INCLUDE: ${APP}/cell */
 #include "ls_test.h"
 #include "../../components/lakeshark/apps/cell/lte_mib.c"

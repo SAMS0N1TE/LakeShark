@@ -94,6 +94,17 @@ int main(void)
     hid_input_repeat(&input,3000,sink,NULL);
     assert(events[count-1].clicks==0 && events[count-1].ch==original);
     hid_input_release(&input,0,3010,sink,NULL);
+    /* Enter and Esc never repeat: one press, one action. */
+    for (unsigned u = 0x28; u <= 0x29; u++) {
+        s = (hid_sample_t){0};
+        s.keys[u / 8] |= 1u << (u % 8);
+        send(0, 0, &s, 4000);
+        n = count;
+        hid_input_repeat(&input, 4500, sink, NULL);
+        hid_input_repeat(&input, 5000, sink, NULL);
+        assert(count == n);
+        hid_input_release(&input, 0, 5010, sink, NULL);
+    }
     puts("BLE HID input edges, repeat identity, merge, pointer and overflow passed");
     return 0;
 }

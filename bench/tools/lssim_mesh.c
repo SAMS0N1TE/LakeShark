@@ -116,6 +116,7 @@ static void copy_peer(int rank, ls_mesh_peer_t *out)
 
 int ls_mesh_peers(ls_mesh_peer_t *out, int max)
 {
+    if (getenv("LSSIM_MESH_EMPTY")) return 0;
     if (lssim_is_empty()) return 0;
     int n = (max < n_peers()) ? max : n_peers();
     for (int i = 0; i < n; i++) copy_peer(i, &out[i]);
@@ -203,6 +204,7 @@ static const ls_mesh_msg_t LAST_CHAN =
 
 int ls_mesh_messages(ls_mesh_msg_t *out, int max)
 {
+    if (getenv("LSSIM_MESH_EMPTY")) return 0;
     int n = (max < N_MSGS) ? max : N_MSGS;
     for (int i = 0; i < n; i++) out[i] = MSGS[i];
     if (fill()) {
@@ -404,14 +406,16 @@ bool lr20xx_chip_health(lr20xx_health_t *out)
     return true;
 }
 bool ls_lora_fsk_active(void) { return false; }
-bool ls_lora_scanning(void) { return false; }
+#include "lssim_exp_air.h"     /* LSSIM_AIR: something for the experiments to hear */
+static bool s_scanning;
+bool ls_lora_scanning(void) { return s_scanning; }
 esp_err_t ls_lora_scan_begin(uint32_t a, uint32_t b)
-{ (void)a; (void)b; return -1; }
-int ls_lora_scan_sweep(float *d, int n) { (void)d; (void)n; return 0; }
+{ if (!air_on()) return -1; air_scan_begin(a, b); s_scanning = true; return 0; }
+int ls_lora_scan_sweep(float *d, int n) { return s_scanning ? air_scan(d, n) : 0; }
 /* The waterfall sweeps a pass at a time now. Nothing here either. */
 int ls_lora_scan_pass(float *d, int n, bool *done)
-{ (void)d; (void)n; if (done) *done = false; return 0; }
-esp_err_t ls_lora_scan_end(void) { return 0; }
+{ const int got = s_scanning ? air_scan(d, n) : 0; if (done) *done = got > 0; return got; }
+esp_err_t ls_lora_scan_end(void) { s_scanning = false; return 0; }
 
 /* Host inspector uses the production bookkeeping; no RF is involved. */
 #include "esp_timer.h"

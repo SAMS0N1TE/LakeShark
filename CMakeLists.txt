@@ -47,10 +47,10 @@ add_compile_options(
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-enum-enum-conversion")
 
-set(LS_PRODUCT_VERSION "3.6.0")
+set(LS_PRODUCT_VERSION "3.7.0-rc2")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_build_identity.cmake")
 set(PROJECT_VER "${LS_PRODUCT_VERSION}")
-set(LS_PROJECT_VERSION "3.6.0")
+set(LS_PROJECT_VERSION "3.7.0")
 project(lakeshark VERSION ${LS_PROJECT_VERSION})
 
 # IDF 5.5 ships FatFs with exFAT off. 64 GB and larger cards come formatted
@@ -80,6 +80,8 @@ if(CONFIG_IDF_TARGET_ESP32P4 AND CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH)
             "-include${CMAKE_CURRENT_LIST_DIR}/main/ls_freertos_cache_safe.h")
     endforeach()
 endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_spiffs_tune.cmake")
 
 if(CONFIG_IDF_TARGET_ESP32P4 AND CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM)
     idf_component_get_property(ls_usb_dir usb COMPONENT_DIR)

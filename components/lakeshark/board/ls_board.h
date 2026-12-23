@@ -26,6 +26,32 @@
    the T-Display image. Boards without these use their edition's folder. */
 #define LS_BOARD_OTA_DIR   "/p4nano/"
 #define LS_BOARD_OTA_NAME  "ESP32-P4-NANO"
+#elif defined(CONFIG_LS_BOARD_P4_LCD_7B)
+#include "variants/p4_lcd_7b.h"
+#define LS_BOARD_SELECTED 1
+/* Its own update folder per P4 revision: no image runs on both. */
+#if CONFIG_ESP32P4_REV_MIN_FULL >= 300
+#define LS_BOARD_OTA_DIR   "/p4lcd7b/"
+#define LS_BOARD_OTA_NAME  "ESP32-P4-WIFI6-Touch-LCD-7B"
+#else
+#define LS_BOARD_OTA_DIR   "/p4lcd7bv1/"
+#define LS_BOARD_OTA_NAME  "ESP32-P4-WIFI6-Touch-LCD-7B-V1"
+#endif
+#define LS_BOARD_DESK_NAME "ESP32-P4-WIFI6-Touch-LCD-7B"
+#elif defined(CONFIG_LS_BOARD_M5_TAB5)
+#include "variants/m5_tab5.h"
+#define LS_BOARD_SELECTED 1
+/* Its own update folder. */
+#define LS_BOARD_OTA_DIR   "/m5tab5/"
+#define LS_BOARD_OTA_NAME  "M5Stack-Tab5"
+#define LS_BOARD_DESK_NAME "M5Stack Tab5"
+#elif defined(CONFIG_LS_BOARD_M5_COREP4X)
+#include "variants/m5_corep4x.h"
+#define LS_BOARD_SELECTED 1
+/* Its own update folder. */
+#define LS_BOARD_OTA_DIR   "/m5corep4x/"
+#define LS_BOARD_OTA_NAME  "M5Stack-CoreP4X"
+#define LS_BOARD_DESK_NAME "M5Stack CoreP4X"
 #elif defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
 #include "variants/t_display_p4.h"
 #define LS_BOARD_SELECTED 1
@@ -83,6 +109,14 @@
 #endif
 #ifndef LS_BOARD_SDIO_D3_GPIO
 #define LS_BOARD_SDIO_D3_GPIO    17
+#endif
+
+/* The startup sound until one is chosen: 0 off, 1 tone, 2 voice. */
+#ifndef LS_BOARD_BRIGHTNESS_DEFAULT
+#define LS_BOARD_BRIGHTNESS_DEFAULT 80
+#endif
+#ifndef LS_BOARD_BOOT_SOUND_DEFAULT
+#define LS_BOARD_BOOT_SOUND_DEFAULT 1
 #endif
 
 #ifndef LS_BOARD_BOOT_BTN_GPIO

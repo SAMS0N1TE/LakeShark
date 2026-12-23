@@ -1,0 +1,6 @@
+ROUTINE Something follows me
+# The same tag for ten minutes while you travel
+WHEN detect tracker for 10m moving
+DO alert "A tracker has been with you 10 min" vibrate
+DO log trackers
+COOLDOWN 30m

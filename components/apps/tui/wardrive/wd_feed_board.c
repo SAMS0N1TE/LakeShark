@@ -6,9 +6,8 @@
    full records (BSSID, security) are the scan cache ls_wifi keeps.
    Bluetooth: the find observer feeds ls_ble_heard; Remote ID: the RID
    observer feeds ls_rid. Other drone links come from DRONES' watch when it is
-   running. Cells: CELL WATCH's LTE search, when the build has it and nothing
-   else holds the receiver. The LoRa chip and a USB SDR run WARDRIVE's radio
-   jobs (wd_radio.h); their port is at the end of this file. */
+   running. The LoRa chip and a USB SDR run WARDRIVE's radio jobs (wd_radio.h),
+   LTE cells among them; their port is at the end of this file. */
 #include "wd_feed.h"
 #include "wd_radio.h"
 #include "../ls_wireless.h"
@@ -44,6 +43,8 @@
 #if !(defined(CONFIG_LS_LR2021_ONLY) && CONFIG_LS_LR2021_ONLY)
 #define WD_HAS_CELL 1
 #include "cell_monitor.h"
+#include "../ls_lap.h"
+#include "cell_store.h"
 #else
 #define WD_HAS_CELL 0
 #endif
@@ -86,9 +87,9 @@ static int party_poll(wd_obs_t *out, int cap, uint32_t now)
     return party_peers_to_obs(s_party_finds, n, out, cap);
 }
 
-static bool s_src[WD_KINDS], s_ble_on, s_rid_on, s_cell_on;
+static bool s_src[WD_KINDS], s_ble_on, s_rid_on;
 static int s_pace = WD_PACE_NORMAL;
-static uint32_t s_wifi_req_ms, s_wifi_poll_ms, s_wifi_rev, s_ble_ms, s_rid_ms, s_dw_ms, s_cell_ms;
+static uint32_t s_wifi_req_ms, s_wifi_poll_ms, s_wifi_rev, s_ble_ms, s_rid_ms, s_dw_ms;
 static bool s_wifi_rev_ok, s_wifi_pending;
 static int64_t s_ble_seen_us, s_rid_seen_us;
 static EXT_RAM_BSS_ATTR ls_wireless_snapshot_t s_snap;
@@ -100,7 +101,6 @@ static EXT_RAM_BSS_ATTR int64_t s_dw_seen[LS_DW_ENTRIES];
 static EXT_RAM_BSS_ATTR ls_gps_state_t s_gps;
 #if WD_HAS_CELL
 static EXT_RAM_BSS_ATTR cell_status_t s_cell;
-static EXT_RAM_BSS_ATTR cell_lte_t s_cells[CELL_MAX_CELLS];
 #endif
 static SemaphoreHandle_t s_mutex;
 static TaskHandle_t s_task;
@@ -149,8 +149,7 @@ static uint32_t gap_ms(void) { return s_pace == WD_PACE_FAST ? 500 : s_pace == W
 
 bool wd_feed_has(int kind)
 {
-    if (kind == WD_CELL) return WD_HAS_CELL;
-    if (kind == WD_RF || kind == WD_AIR || kind == WD_LORA) return wd_radio_has(kind);
+    if (kind == WD_RF || kind == WD_AIR || kind == WD_LORA || kind == WD_CELL) return wd_radio_has(kind);
     return kind >= 0 && kind < WD_KINDS;
 }
 
@@ -160,7 +159,7 @@ void wd_feed_start(const bool src[WD_KINDS], int pace)
 {
     memcpy(s_src, src, sizeof(s_src));
     s_pace = pace;
-    s_wifi_req_ms = s_wifi_poll_ms = s_ble_ms = s_rid_ms = s_dw_ms = s_cell_ms = 0;
+    s_wifi_req_ms = s_wifi_poll_ms = s_ble_ms = s_rid_ms = s_dw_ms = 0;
     s_wifi_rev_ok = s_wifi_pending = false;
     s_party_ms = s_party_since = 0;
     s_ble_seen_us = s_rid_seen_us = esp_timer_get_time() - 2000000;
@@ -168,7 +167,6 @@ void wd_feed_start(const bool src[WD_KINDS], int pace)
     ls_location_want();
     if (src[WD_BLE]) { ls_wireless_find_ble(true); s_ble_on = true; }
     if (src[WD_DRONE]) { ls_wireless_rid_request(true); s_rid_on = true; }
-    s_cell_on = false;
 #if WD_HAS_CELL
     if (src[WD_CELL]) cell_monitor_init();      /* CELL WATCH's worker; once, PSRAM stack */
 #endif
@@ -179,10 +177,7 @@ void wd_feed_stop(void)
 {
     if (s_ble_on) ls_wireless_find_ble(false);
     if (s_rid_on) ls_wireless_rid_request(false);
-#if WD_HAS_CELL
-    if (s_cell_on) cell_monitor_stop();
-#endif
-    s_ble_on = s_rid_on = s_cell_on = false;
+    s_ble_on = s_rid_on = false;
     wd_radio_stop();
 }
 
@@ -317,40 +312,13 @@ static void drone_poll(wd_obs_t *out, int cap, int *n, uint32_t now)
     }
 }
 
-#if WD_HAS_CELL
-static void cell_poll(wd_obs_t *out, int cap, int *n, uint32_t now)
-{
-    if (now - s_cell_ms < 3000) return;
-    s_cell_ms = now;
-    cell_monitor_get(&s_cell);
-    /* Keep the LTE search going while nothing else wants the receiver. */
-    if (!s_cell.busy && !s_cell.receiver_missing && !ls_tui_radio_claimed())
-        s_cell_on = cell_monitor_request(CELL_LTE, 0, false) || s_cell_on;
-    const unsigned k = cell_monitor_cells(s_cells, CELL_MAX_CELLS);
-    for (unsigned i = 0; i < k && *n < cap; i++) {
-        const cell_lte_t *c = &s_cells[i];
-        wd_obs_t *o = &out[(*n)++];
-        memset(o, 0, sizeof(*o));
-        o->kind = WD_CELL;
-        o->addr[2] = (uint8_t)(c->earfcn >> 8); o->addr[3] = (uint8_t)c->earfcn;
-        o->addr[4] = (uint8_t)(c->pci >> 8);    o->addr[5] = (uint8_t)c->pci;
-        snprintf(o->name, sizeof(o->name), "LTE %u PCI %u", (unsigned)c->earfcn, (unsigned)c->pci);
-        const int p = c->rsrp10 == CELL_NO_POWER ? -110 : c->rsrp10 / 10;
-        o->rssi = (int8_t)(p < -127 ? -127 : p > 0 ? 0 : p);
-    }
-}
-#endif
-
 int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
 {
     int n = 0;
     if (s_src[WD_WIFI]) wifi_poll(out, cap, &n, now, scans);
     if (s_src[WD_BLE]) ble_poll(out, cap, &n, now);
     if (s_src[WD_DRONE]) drone_poll(out, cap, &n, now);
-#if WD_HAS_CELL
-    if (s_src[WD_CELL]) cell_poll(out, cap, &n, now);
-#endif
-    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA]) && n < cap) n += wd_radio_poll(out + n, cap - n, now);
+    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA] || s_src[WD_CELL]) && n < cap) n += wd_radio_poll(out + n, cap - n, now);
     if (n < cap) n += party_poll(out + n, cap - n, now);
     return n;
 }
@@ -505,11 +473,13 @@ bool wd_feed_hub(char *out, size_t cap, bool *busy)
    The SDR runs a receiver mode (ADS-B, or REC with rec_ism_listen stepping
    the TPMS/ISM frequencies), asked for only while no app has one, and
    started or switched only while WARDRIVE is on screen: a receiver another
-   app may be using is never retuned. ADS-B goes on in the background.
+   app may be using is never retuned. ADS-B goes on in the background, and so
+   does CELL: it is CELL WATCH's LTE search with the plain receiver lease, a
+   band at a time, and it stops as soon as an app asks for the receiver.
 
    What other apps' receivers hear comes in for free: rtl_433 decodes from
-   SUB-GHZ WATCH, METERS and REC (rec_ism's sink), the ADS-B table, the
-   every mesh node in the node table (ls_nodes.h). */
+   SUB-GHZ WATCH, METERS and REC (rec_ism's sink), the ADS-B table, every
+   mesh node in the node table (ls_nodes.h), and every cell CELL WATCH files. */
 
 #include "ls_lora.h"
 #include "ls_mesh.h"
@@ -665,9 +635,12 @@ static void mode_release(void)
     M.busy[0] = 0;
 }
 
+static bool cell_has_it(void);
+
 /* Keep radio r's job's mode going. */
 static void mode_keep(int r)
 {
+    if (r == WD_RJ_SDR && cell_has_it()) { M.busy[0] = 0; M.waiting = true; return; }   /* it is stopping */
     const char *want = M.job == WD_JOB_AIR ? "ADS-B" : "REC";
     const char *c = ls_tui_radio_claimed();
     M.busy[0] = 0;
@@ -701,6 +674,145 @@ static void mode_keep(int r)
         M.waiting = true;
     }
 }
+
+/* ---- LTE cells: CELL WATCH's search, one band after another ---- */
+
+static struct {
+    bool want;                      /* CELL is the SDR's job */
+    bool ours, stopping;            /* the search running is one we asked for; told to stop */
+    bool held;                      /* stopped by hand elsewhere: until WARDRIVE is shown */
+    bool was_cw, waiting;
+    int region, at;                 /* the band list's next */
+    uint32_t next_ms, khz;
+    char busy[28];
+} C;
+
+#if WD_HAS_CELL
+/* Rows of cell_bands a drive walks, the busiest first: what the region's
+   networks use of the bands an RTL-SDR reaches. */
+static const uint8_t CELL_NA[] = { 2, 3, 5, 0, 8 };     /* 12, 13, 14, 5, 71 */
+static const uint8_t CELL_EU[] = { 4, 1, 9, 10 };       /* 20, 8, 28 */
+static const uint8_t CELL_AU[] = { 9, 10, 0, 1 };       /* 28, 5, 8 */
+
+static bool cell_shown(void)
+{
+    const char *n = ls_tui_screen_name(ls_tui_screen_current());
+    return n && !strcmp(n, "CELL WATCH");
+}
+
+static void cell_let_go(void)
+{
+    if (C.ours && !C.stopping) { cell_monitor_stop(); C.stopping = true; }
+    C.want = C.waiting = false;
+    C.busy[0] = 0;
+    C.khz = 0;
+}
+
+/* Our search has the receiver or may be about to take it. */
+static bool cell_has_it(void)
+{
+    if (!C.ours) return false;
+    cell_monitor_get(&s_cell);
+    if (!s_cell.busy) C.ours = C.stopping = false;
+    return C.ours;
+}
+
+static void cell_keep(uint32_t now)
+{
+    cell_monitor_get(&s_cell);
+    C.busy[0] = 0;
+    C.waiting = false;
+    const bool cw = cell_shown();
+    if (C.ours && !s_cell.busy) {
+        C.ours = false;
+        /* STOP on RADIOS means it; CELL WATCH stops whatever runs as it closes. */
+        if (s_cell.stopped && !C.stopping) C.held = !cw && !C.was_cw;
+        C.stopping = false;
+        C.next_ms = s_cell.failed ? now + 10000 : now;
+    }
+    C.was_cw = cw;
+    if (on_wardrive()) C.held = false;
+    const char *app = ls_tui_radio_claimed();
+    if (!app && ls_lap_wants_receiver()) app = "another app";
+    if (app) {
+        if (C.ours && !C.stopping) { cell_monitor_stop(); C.stopping = true; }
+        C.khz = 0;
+        snprintf(C.busy, sizeof(C.busy), "%s", app);
+        return;
+    }
+    if (s_cell.busy) {              /* ours, or a search asked for on CELL WATCH: it finds cells too */
+        C.khz = s_cell.frequency / 1000;
+        if (!s_cell.lte) { C.khz = 0; snprintf(C.busy, sizeof(C.busy), "CELL WATCH"); }
+        return;
+    }
+    if (cw) { snprintf(C.busy, sizeof(C.busy), "CELL WATCH"); return; }
+    if (C.held) { C.waiting = true; return; }
+    if ((int32_t)(now - C.next_ms) < 0) {
+        if (s_cell.failed) snprintf(C.busy, sizeof(C.busy), "another app");
+        return;
+    }
+    const bool eu = C.region == WD_REGION_EU, au = C.region == WD_REGION_AU;
+    const uint8_t *band = eu ? CELL_EU : au ? CELL_AU : CELL_NA;
+    const int n = eu ? sizeof(CELL_EU) : au ? sizeof(CELL_AU) : sizeof(CELL_NA);
+    /* On to the next one whether this one gets its time or not. */
+    C.ours = cell_monitor_request(CELL_LTE_DRIVE, band[C.at++ % n], false);
+    C.waiting = !C.ours;
+}
+
+/* The book's news as sightings. Read whenever something was filed, whoever's
+   receiver heard it. */
+#define CELL_NEAR_M 1609.0f         /* a cell read here may be named from what it said before */
+static EXT_RAM_BSS_ATTR cell_entry_t s_cell_news[8];
+static EXT_RAM_BSS_ATTR uint32_t s_cell_told[512];      /* by entry: its captures already passed on */
+static uint32_t s_cell_rev, s_cell_since;
+static unsigned s_cell_from;
+
+static void cell_obs(wd_obs_t *o, const cell_entry_t *e, uint8_t again)
+{
+    wd_cell_t w = { .hz = e->hz, .pci = e->pci, .again = again,
+                    .dbm = e->level10 == CELL_LEVEL_NONE ? NAN : e->level10 / 10.0f };
+    /* The channel by the first band that holds it, whatever is learned later:
+       it is the cell's address here. The band it named is for the export. */
+    unsigned row, ch;
+    if (cell_bands_at(e->hz, -1, &row, 1) && cell_hz_to_earfcn(row, e->hz, &ch)) w.earfcn = ch;
+    const float m = s_gps.fix ? cell_entry_metres(e, s_gps.lat_deg, s_gps.lon_deg) : -1;
+    if (e->named && e->plmns && m < CELL_NEAR_M) {
+        w.mcc = e->plmn[0].mcc; w.mnc = e->plmn[0].mnc; w.mnc_digits = e->plmn[0].mnc_digits;
+        w.tac = e->tac; w.cell_id = e->eci;
+        snprintf(w.op, sizeof(w.op), "%s", cell_operator(&e->plmn[0]));
+        const int own = cell_band_row(e->band, e->hz);
+        if (own >= 0 && cell_hz_to_earfcn((unsigned)own, e->hz, &ch)) w.own_earfcn = ch;
+    }
+    wd_radio_obs_cell(o, &w, WD_RADIO_SDR);
+}
+
+static int cell_news(wd_obs_t *out, int cap)
+{
+    int n = 0;
+    uint8_t again[8];
+    if (!s_cell_from) {
+        const uint32_t rev = cell_store_revision();
+        if (rev == s_cell_rev) return 0;
+        s_cell_rev = rev;
+    }
+    while (cap - n >= 8) {
+        const unsigned k = cell_store_since(s_cell_since, &s_cell_from, s_cell_news, again, 8);
+        for (unsigned i = 0; i < k; i++) {
+            const cell_entry_t *e = &s_cell_news[i];
+            const uint32_t told = (uint32_t)e->id << 16 | e->looks;
+            if (s_cell_told[e->id % 512] == told) continue;
+            s_cell_told[e->id % 512] = told;
+            cell_obs(&out[n++], e, again[i]);
+        }
+        if (!s_cell_from) break;
+    }
+    return n;
+}
+#else
+static void cell_let_go(void) {}
+static bool cell_has_it(void) { return false; }
+static void cell_keep(uint32_t now) { (void)now; }
+#endif
 
 /* ---- the LoRa chip: its own task's lease, serviced by the worker ---- */
 
@@ -934,6 +1046,15 @@ void wd_rport_start(void)
     }
     s_nodes_seq = ls_nodes_seq();
     L.head = L.tail = 0;
+    C.held = false;
+    C.at = 0;
+    C.next_ms = (uint32_t)(esp_timer_get_time() / 1000);
+#if WD_HAS_CELL
+    s_cell_since = cell_store_uptime();
+    s_cell_rev = cell_store_revision();
+    s_cell_from = 0;
+    memset(s_cell_told, 0, sizeof(s_cell_told));
+#endif
 }
 
 static void adsb_to_sdr(bool on);
@@ -942,6 +1063,7 @@ void wd_rport_stop(void)
 {
     if (s_ism_sub) { rec_ism_unsubscribe(ism_sink, NULL); s_ism_sub = false; }
     L.job = -1;
+    cell_let_go();
     if (M.mode || M.listen) mode_release();
     adsb_to_sdr(false);
 }
@@ -1005,6 +1127,26 @@ void wd_rport_probe(int r, wd_rport_t *o)
        the dwell (adsb_to_sdr), whatever ADS-B was set to. */
     o->could = 1 << WD_JOB_AIR | 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM;
     if (!(M.user == WD_RJ_LORA && L.job == WD_JOB_AIR)) o->can = o->could;
+#if WD_HAS_CELL
+    if (s_hw.rtl) {
+        o->could |= 1 << WD_JOB_CELL;
+        if (o->can) o->can |= 1 << WD_JOB_CELL;
+        /* With another screen shown no receiver mode is started or switched, so
+           what can go on is what goes on already: the mode we hold, or cells. */
+        if (s_src[WD_CELL] && !may_switch()) {
+            const char *c = ls_tui_radio_claimed();
+            if (!c) o->can &= 1 << WD_JOB_CELL;
+            else if (M.mode && !strcmp(c, M.mode))
+                o->can &= !strcmp(c, "REC") ? 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM : 1 << WD_JOB_AIR;
+        }
+    }
+#endif
+    if (C.want) {
+        snprintf(o->busy, sizeof(o->busy), "%s", C.busy);
+        o->waiting = C.waiting;
+        o->freq_khz = C.khz;
+        return;
+    }
     if (M.user == WD_RJ_SDR || M.busy[0]) {
         snprintf(o->busy, sizeof(o->busy), "%s", M.busy);
         o->waiting = M.waiting;
@@ -1034,6 +1176,13 @@ bool wd_rport_run(int r, int job, int region, char *why, size_t n)
         return true;
     }
     adsb_to_sdr(job == WD_JOB_AIR);
+    if (job == WD_JOB_CELL) {
+        if (M.user == r || M.user < 0) mode_release();
+        C.region = region;
+        C.want = true;
+        return true;
+    }
+    cell_let_go();
     if (job < 0) {
         if ((M.user == r || M.user < 0) && (M.mode || M.listen)) mode_release();
         return true;
@@ -1053,7 +1202,7 @@ bool wd_rport_run(int r, int job, int region, char *why, size_t n)
 
 int wd_rport_poll(int r, wd_obs_t *out, int cap, uint32_t now)
 {
-    (void)now;
+    if (r == WD_RJ_SDR && C.want) { cell_keep(now); return 0; }     /* finds: from the book, with the rest */
     if (r == WD_RJ_SDR || (r == WD_RJ_LORA && L.job == WD_JOB_AIR)) {
         if (M.user == r) mode_keep(r);
         return 0;
@@ -1101,6 +1250,9 @@ int wd_rport_passive(wd_obs_t *out, int cap, uint32_t now)
             wd_radio_obs_air(&out[n++], &w, radio);
         }
     }
+#if WD_HAS_CELL
+    n += cell_news(out + n, cap - n);
+#endif
     uint32_t last = s_nodes_seq;
     const int k = ls_nodes_since(s_nodes_seq, s_nodes_buf, cap - n < 32 ? cap - n : 32, &last);
     s_nodes_seq = last;

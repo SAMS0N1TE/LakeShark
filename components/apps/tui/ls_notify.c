@@ -217,6 +217,18 @@ void ls_notify_draw(tui_surface *sf, tui_rect area)
     s_rect = tui_rect_make(0, -1, 0, 0);
     s_close = tui_rect_make(0, -1, 0, 0);
     if (s_ttl <= 0 || area.w < 20 || area.h < 5) return;
+#if LS_TUI_HAS_COMPACT
+    /* A desk window: a box in its lower right corner, clear of the menu bar
+       and the toolbar, which a full width banner covered for as long as the
+       alert was up. */
+    const bool corner = ls_tui_compact();
+    if (corner) {
+        const int w = area.w - 2 < 64 ? area.w - 2 : 64;
+        area = tui_rect_make(area.x + area.w - w - 1, area.y, w, area.h - 1);
+    }
+#else
+    const bool corner = false;
+#endif
 
     /* Four rows at the TOP of the screen's area, under the chrome: that is
        where every device anyone has held puts one, and the bottom of this
@@ -270,7 +282,7 @@ void ls_notify_draw(tui_surface *sf, tui_rect area)
     }
     if (x1 - x0 < 20) return;
 
-    tui_rect r = tui_rect_make(x0, area.y, x1 - x0, h);
+    tui_rect r = tui_rect_make(x0, corner ? area.y + area.h - h : area.y, x1 - x0, h);
     s_rect = r;
 
     /* Messages are red; a system notice (UPDATE) brings its own colour. */

@@ -1192,8 +1192,8 @@ static void card(tui_surface *sf, tui_rect a, int sightings)
     char l[4][56], lb[LS_BLE_NAMES_LEN];
     const char *own = WD_DEV_LABEL(e, lb, NULL);
     snprintf(l[0], sizeof(l[0]), " %.30s ", own ? own : e->kind == WD_WIFI ? "<hidden>" : "(no name)");
-    snprintf(l[1], sizeof(l[1]), " %02x:%02x:%02x:%02x:%02x:%02x  %s ", e->addr[0], e->addr[1], e->addr[2], e->addr[3],
-             e->addr[4], e->addr[5], e->kind == WD_WIFI ? wd_auth_short(e->auth) : e->kind == WD_BLE ? "BT" : e->kind == WD_CELL ? "LTE" : "UAS");
+    char at[24];
+    snprintf(l[1], sizeof(l[1]), " %s  %s ", wd_addr_text(at, sizeof(at), e->kind, e->addr), e->kind == WD_WIFI ? wd_auth_short(e->auth) : e->kind == WD_BLE ? "BT" : e->kind == WD_CELL ? "LTE" : "UAS");
     snprintf(l[2], sizeof(l[2]), " best %d dBm  heard %lux%s ", e->rssi, (unsigned long)e->seen,
              e->kind == WD_WIFI && e->channel ? "" : "");
     if (sightings > 0) snprintf(l[3], sizeof(l[3]), " %d places in the log  (dots) ", sightings);
@@ -1311,8 +1311,8 @@ static void atlas_card(tui_surface *sf, tui_rect a)
     if (!ok) { s_asel = -1; s_sig = 0; return; }
     char l[4][56];
     snprintf(l[0], sizeof(l[0]), " %.30s ", p.name[0] ? p.name : p.kind == WD_WIFI ? "<hidden>" : "(no name)");
-    snprintf(l[1], sizeof(l[1]), " %02x:%02x:%02x:%02x:%02x:%02x  %s ", p.addr[0], p.addr[1], p.addr[2], p.addr[3],
-             p.addr[4], p.addr[5], wd_kind_short(p.kind));
+    char at[24];
+    snprintf(l[1], sizeof(l[1]), " %s  %s ", wd_addr_text(at, sizeof(at), p.kind, p.addr), wd_kind_short(p.kind));
     snprintf(l[2], sizeof(l[2]), " best %d dBm  on %u drive%s ", p.rssi, (unsigned)p.drives, p.drives == 1 ? "" : "s");
     snprintf(l[3], sizeof(l[3]), " %.5f, %.5f ", p.lat * 1e-7, p.lon * 1e-7);
     const uint8_t hue = p.kind == WD_WIFI ? TUI_GREEN : p.kind == WD_BLE ? TUI_MAGENTA : TUI_WHITE;

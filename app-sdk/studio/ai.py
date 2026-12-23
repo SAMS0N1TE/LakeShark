@@ -23,7 +23,14 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(sys._MEIPASS) / "app-sdk" / "studio" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+if str(HERE.parent) not in sys.path:
+    sys.path.insert(0, str(HERE.parent))
+import lsdk  # noqa: E402
+
 CONTRACT = json.loads((HERE / "mcp_tools.json").read_text(encoding="utf-8"))
+for _t in CONTRACT["tools"]:
+    if _t["name"] == "new_app":
+        _t["args"]["template"] = "|".join(lsdk.TEMPLATE_INFO)       # the ones this SDK has
 BOARD_TOOLS = {t["name"] for t in CONTRACT["tools"] if t.get("board")}
 
 
@@ -81,7 +88,7 @@ class Assistant:
     # ---- the tools
 
     def tool(self, name, args, project=None):
-        st, lsdk = self.studio, __import__("lsdk")
+        st = self.studio
         proj = st.known(args.get("project") or project) if name in ("build", "sim_run", "install") else None
         if name == "sdk_docs":
             q = (args.get("query") or "").lower()

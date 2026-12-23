@@ -1007,6 +1007,8 @@ static void info_flat(tui_surface *sf, tui_rect r, bool playing) {
   int bw = (r.w - 3) / 4;
   if (bw > 9)
     bw = 9;
+  if (keys * bw + keys + 9 > r.w && bw > 7)     /* the state keeps its word */
+    bw = 7;
   int x = r.x + r.w - keys * bw - (keys - 1);
   tui_rect left = tui_rect_make(r.x, r.y, x - r.x, r.h);
   const uint8_t hue = state_hue(playing);
