@@ -24,16 +24,19 @@ void scope_feed(scope_t *s, const int16_t *iq, int n, uint64_t first, bool gap)
         burst_level_restart(&s->lvl);
     }
     if (n > 2048) n = 2048;
-    const int got = burst_level_feed(&s->lvl, iq, n, first, s->tt, s->db, 2048);
+    const int got = burst_level_feed_turn(&s->lvl, iq, n, first, s->tt, s->db, s->turn, 2048);
+    if (!got) return;
+    if (!s->started) { s->started = true; s->t_start = s->tt[0]; }
     for (int k = 0; k < got; k++) {
-        if (!s->started) { s->started = true; s->t_start = s->tt[k]; }
-        s->t_now = s->tt[k];
-        s->now_db = s->db[k];
-        s->have_now = true;
-        s->reads++;
         burst_t b;
-        if (burst_det_feed(&s->det, s->tt[k], s->db[k], &b)) burst_log_add(&s->log, &b);
+        const bool before = s->det.open, ended = burst_det_feed(&s->det, s->tt[k], s->db[k], &b);
+        if (ended) burst_log_add(&s->log, &b);
+        if (s->tell) s->tell(s->tt[k], s->db[k], &s->turn[2 * k], before, &s->det, ended ? &b : NULL);
     }
+    s->t_now = s->tt[got - 1];
+    s->now_db = s->db[got - 1];
+    s->have_now = true;
+    s->reads += (uint64_t)got;
 }
 
 int scope_idle_lines(uint32_t hz, uint32_t filter_hz, int thresh_db, char (*out)[SCOPE_LINE], int max)

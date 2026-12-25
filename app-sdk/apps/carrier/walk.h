@@ -11,8 +11,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#ifndef LAP_TARGET_API_1
-#define LAP_TARGET_API_1   /* API 1.3: the store lists it from 2.19 firmware */
+#ifndef LAP_TARGET_API_20
+#define LAP_TARGET_API_20   /* API 2.0: the oldest that may ask for RADIO_TX, which the mesh needs */
 #endif
 #include "lap3d.h"
 
@@ -42,6 +42,7 @@ typedef struct {
     l3_vec centre;            /* where the hull is drawn; y = its keel height */
     float half_width, half_length, height;
     float scale;              /* hull mesh units to metres */
+    l3_vec mesh;              /* where the mesh's own origin goes, so that it stands on the clamps */
 } walk_hull;
 
 /* Places to use: stand within reach, face it, press USE. */
@@ -81,6 +82,8 @@ typedef struct {
     int cargo_capacity, cargo_used;
     int seats;                /* passenger seats; 0 = no cabin */
     bool has_engines_room;    /* false for the smallest hulls */
+    l3_vec shape, middle;     /* the drawn hull's half extents and centre, in mesh units; zero = a long plain one */
+    float glass;              /* half the picture's width at one metre: how far back you stand to see her whole; 0 = .6 */
 } walk_ship;
 
 /* Builds the layout for a place and puts the walker at its entrance:
@@ -91,7 +94,9 @@ void walk_enter(walk_state *w, walk_place place, const walk_ship *ship);
 /* The current layout. */
 int walk_boxes(const walk_box **out);
 int walk_spots(const walk_spot **out);
-const walk_hull *walk_hull_on_pad(void);   /* NULL aboard */
+const walk_hull *walk_hull_on_pad(void);
+/* The bay for this ship, before anybody walks in it: half its width and length, its height, and the hull in it. */
+void walk_bay(const walk_ship *ship, walk_hull *h, l3_vec *half);   /* NULL aboard */
 
 /* One frame. fwd/strafe in -1..1 (stick or keys), turn/look in degrees this
  * frame. Moves at walking pace, slides along walls, never ends inside a solid

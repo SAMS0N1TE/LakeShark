@@ -10,6 +10,9 @@
      the C6 forwarder firmware this part says why and how to install it.
    CSV files go to /sdcard/wifi_survey.
 
+   ROOMS measures how well one network reaches each room, access point by
+   access point, and again after something was moved (rooms.h).
+
    RECORD is the survey recorder that was LINK's SURVEY tab: every access
    point (by BSSID, from beacons) and Bluetooth device heard, with where the
    board was, as WiGLE CSV in /sdcard/lakeshark/survey (survey_rec.h). It
@@ -21,6 +24,10 @@
 #include "lakeshark_ui.h"
 #include "lap_scroll.h"
 #include "lap_art.h"
+#include "lap_ids.h"
+#include "lap_plot.h"
+#include "rooms.h"
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +65,8 @@ static int order[APS], nsorted;
 /* RECORD's intake, defined with the recorder below. */
 static void rec_wifi(const uint8_t bssid[6], const char *ssid, uint8_t channel, uint8_t sec, int rssi);
 static bool rec_wants_wifi(void);
+/* ROOMS' intake: every reading, before the table takes it. */
+static void rooms_hear(const uint8_t *mac, const char *ssid, uint8_t channel, int rssi);
 static uint32_t scan_every_ms(void);
 
 /* ---- the table ------------------------------------------------------------------ */
@@ -103,6 +112,7 @@ static void from_scan(const lap_wifi_ap_t *s)
     a->by_scan = true;
     a->secure = s->secure;
     sample(a, s->rssi);
+    rooms_hear(NULL, s->ssid, s->channel, s->rssi);
     if (a->has_bssid) rec_wifi(a->bssid, s->ssid, s->channel, a->sec, s->rssi);
 }
 /* A beacon or probe response: matched by BSSID, else it names a scan row. */
@@ -123,6 +133,7 @@ static void from_beacon(const lap_dot11_t *f, int rssi, uint8_t heard_on)
     a->secure = f->security > LAP_DOT11_SEC_OPEN;
     if (f->subtype == LAP_DOT11_BEACON) a->beacons++;
     sample(a, rssi);
+    rooms_hear(a->bssid, a->ssid, c, rssi);
 }
 static int by_rssi(const void *x, const void *y)
 {
@@ -283,6 +294,7 @@ static size_t csv_channels(void)
     }
     return u;
 }
+static size_t csv_rooms(void);
 static void save_begin(void)
 {
     if (save.stage) return;
@@ -305,7 +317,8 @@ static void save_step(void)
     size_t n = 0;
     if (save.stage == 1) { n = csv_aps(); snprintf(path, sizeof(path), "%s-aps.csv", save.base); }
     else if (save.stage == 2) { n = csv_channels(); snprintf(path, sizeof(path), "%s-channels.csv", save.base); }
-    else { say(false, "saved %s-aps.csv and -channels.csv", save.base + 20); save.stage = 0; return; }
+    else if (save.stage == 3 && (n = csv_rooms())) snprintf(path, sizeof(path), "%s-rooms.csv", save.base);
+    else { say(false, "saved %s-*.csv", save.base + 20); save.stage = 0; return; }
     save.job = lap_sd_write(path, 0, csv, (uint32_t)n);
     save.stage++;
     if (save.job < 0) { say(true, "save refused (%d)", save.job); save.stage = 0; }
@@ -330,7 +343,7 @@ static void save_step(void)
 #define REC_SBUF 16384
 #define REC_LIST 256
 #define REC_FLUSH_MS 5000u
-#define REC_VERSION "1.3.5"
+#define REC_VERSION "2.0.1"
 enum { R_OFF, R_STARTING, R_ON, R_STOPPING, R_RETAIN };
 enum { J_NONE, J_MKDIR1, J_MKDIR2, J_LIST, J_HEAD, J_SHEAD, J_ROWS, J_SUM, J_RLIST, J_REMOVE };
 typedef struct { uint8_t magic, wifi, ble, only_fix, scan_s, keep, sort, pad; } rec_opt_t;
@@ -727,10 +740,10 @@ static void svc_stopped(void) { rec_abort(); }
 static int W, H, tab, scroll, smax, sel, clip0, clip1, kr, tr, hh, ty, X0, IW;
 static bool desk, dragging, show_sel;
 static lap_scroll_t drag;
-enum { T_APS, T_CHANNELS, T_TRAFFIC, T_HISTORY, T_RECORD, TABS };
-static const char *const tabs[TABS] = {"ACCESS POINTS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
-/* the handheld's tab key holds 11 characters: "ACCESS POINTS" read "ACCESS POIN" */
-static const char *const tab_keys[TABS] = {"ACCESS PTS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
+enum { T_APS, T_ROOMS, T_CHANNELS, T_TRAFFIC, T_HISTORY, T_RECORD, TABS };
+static const char *const tabs[TABS] = {"ACCESS POINTS", "ROOMS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
+/* the handheld's tab key holds 9 characters on the square */
+static const char *const tab_keys[TABS] = {"NETWORKS", "ROOMS", "CHANNELS", "TRAFFIC", "HISTORY", "RECORD"};
 #define FPSN 128
 static float fps[FPSN];         /* frames heard per second, oldest first */
 static int fps_n;
@@ -941,6 +954,14 @@ static void capture_note(int *y)
     else if (reason == LAP_CAPTURE_BUSY) wrap(0, y, IW, tip, "Another app holds the Wi-Fi capture. Close it, then MORE > RESTART CAPTURE.");
     else wrap(0, y, IW, DIM, why[0] ? why : "Wi-Fi capture did not start");
 }
+/* The same in one row, for the list. */
+static void capture_word(int *y)
+{
+    if (h > 0 && fell_back) row(y, 0, fg(LAP_UI_WARN), "ON WI-FI: frames from channel %u only", chan);
+    else if (h <= 0) row(y, 0, fg(LAP_UI_WARN), "SCANS ONLY: %s", reason == LAP_CAPTURE_NO_TRANSPORT ? "C6 has no monitor firmware" :
+                         reason == LAP_CAPTURE_LINK_IN_USE ? "the board is on Wi-Fi" : reason == LAP_CAPTURE_BUSY ? "another app has the frames" : "no frames");
+    if (h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT) row(y, 0, DIM, "SYSTEM > UPDATE > C6 RADIO FW > UPDATE");
+}
 /* Nothing heard yet: a mast; its rings go out as each scan comes back. */
 static void listening_art(int *y, const char *say1, const char *say2)
 {
@@ -963,11 +984,34 @@ static void listening_art(int *y, const char *say1, const char *say2)
     centre(y, TEXT, say1);
     centre(y, DIM, say2);
 }
+/* The last two minutes of one in a row: 5 dB a step round its own middle, so
+   a walk or a door shows where the level itself would hardly move a bar. */
+static void strip(int x, int y, int wd, const ap_t *a)
+{
+    float v[HISTN];
+    int lo = 0, hi = -127, gap = 0;
+    const uint32_t s = slot_now();
+    for (int i = 0; i < HISTN; i++) {
+        const uint32_t k = s - (uint32_t)(HISTN - 1 - i);
+        const int d = k > a->hslot || a->hslot - k >= HISTN || k > s ? NOSIG : a->hist[k % HISTN];
+        v[i] = d == NOSIG ? -127.0f : (float)d;
+        /* a scan comes every six seconds: its level holds until the next */
+        if (d == NOSIG) { if (i && gap++ < 4) v[i] = v[i - 1]; continue; }
+        gap = 0;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+    }
+    if (hi == -127) return;
+    const float mid = (float)(lo + hi) / 2, half = fmaxf(10.0f, (float)(hi - lo) / 2 + 1);
+    int n = wd * 2 < HISTN ? wd * 2 : HISTN;
+    while (n > 2 && v[HISTN - n] < -126 && v[HISTN - n + 1] < -126) n -= 2;     /* it starts when it was first heard */
+    lap_ui_history(x + wd - n / 2, y, n / 2, 1, v + HISTN - n, n, mid - half, mid + half, signal_colour(a->rssi));
+}
 static void aps_tab(int y)
 {
     const int first = y;
     y -= scroll;
-    if (h <= 0 || fell_back) { capture_note(&y); y++; }
+    if (h <= 0 || fell_back) capture_word(&y);
     if (!naps) {
         listening_art(&y, "Scanning: nothing heard yet.", paused ? "Paused: MORE > RESUME." : "A scan every 6 s; beacons as they come.");
         smax = y + scroll - first - (clip1 - first);
@@ -975,9 +1019,10 @@ static void aps_tab(int y)
     }
     if (desk) row(&y, 0, fg(LAP_UI_VALUE), "  %-32s %-17s %4s %4s %4s %9s %-8s %-12s %4s  %s", "SSID", "BSSID", "Ch", "Band", "dBm", "min/max", "Security", "Heard by", "Age", "Signal");
     int sel_y = -1;
+    const int nw = IW - 21 < 22 ? IW - 21 : 22;      /* the name gives way, never the level */
     for (int k = 0; k < nsorted; k++) {
         const ap_t *a = &ap[order[k]];
-        char b[18] = "(scan: no BSSID)", age[8], name[40];
+        char b[18] = "", age[8], name[40];
         if (a->has_bssid) lap_dot11_mac(b, sizeof(b), a->bssid);
         snprintf(name, sizeof(name), "%s", a->ssid[0] ? a->ssid : "<hidden>");
         const bool on = k == sel, stale = lap_millis() - a->last_ms >= 30000u;
@@ -994,12 +1039,15 @@ static void aps_tab(int y)
         } else {
             if (on && vis(y)) lap_fill(X0, y, IW, 1, ' ', at);
             if (on && vis(y + 1)) lap_fill(X0, y + 1, IW, 1, ' ', at);
-            if (vis(y)) put(X0, y, IW, at, "%-22.22s %-8s ch%-3u %4d", name, security(a), a->channel, a->rssi);
+            if (vis(y)) put(X0, y, IW, at, "%-*.*s %-8s ch%-3u %4d", nw, nw, name, security(a), a->channel, a->rssi);
             y++;
-            if (vis(y)) put(X0 + 1, y, 18, on ? at : FAINT, "%s", b);
-            if (vis(y)) put(X0 + 19, y, 11, on ? at : FAINT, "%-6s %4s", a->by_capture ? "frames" : "scan", ago(age, sizeof(age), a->last_ms));
+            /* the picked one has its address, the others how they moved in the last two minutes */
+            const int mw = IW - 35, tw = 24;
+            if (vis(y)) put(X0 + 1, y, 4, on ? at : DIM, "%s", ago(age, sizeof(age), a->last_ms));
+            if (on && vis(y)) put(X0 + 6, y, tw, at, "%s", a->has_bssid ? b : a->channel > 14 ? "5 GHz" : "2.4 GHz");
+            else if (vis(y)) strip(X0 + 6, y, tw, a);
             if (!on) waves(31, y, a, 3);
-            meter(35, y, IW - 35, a, on);
+            meter(35, y, mw, a, on);
             y++;
         }
     }
@@ -1401,9 +1449,6 @@ static void traffic_tab(int y)
         }
         y++;
     }
-    y++;
-    wrap(0, &y, IW, FAINT, "Retry is the share of observed data frames marked for retry. A dash means no readable data header.");
-    wrap(0, &y, IW, FAINT, "Air ms: the time the frames heard would take on air at their rates (6 Mb/s when the radio does not say). Busy: air time over the time spent listening on that channel.");
     smax = y + scroll - first - (clip1 - first);
 }
 static void history_tab(int y)
@@ -1430,7 +1475,7 @@ static void history_tab(int y)
     }
     if (sel >= nsorted) sel = nsorted - 1;
     const ap_t *a = &ap[order[sel]];
-    char b[18] = "(scan: no BSSID)";
+    char b[18] = "heard by scan";
     if (a->has_bssid) lap_dot11_mac(b, sizeof(b), a->bssid);
     row(&y, 0, TEXT, "%s", a->ssid[0] ? a->ssid : "<hidden>");
     row(&y, 0, DIM, "%s  ch %u (%s GHz)  %s", b, a->channel, a->channel > 14 ? "5" : "2.4", security(a));
@@ -1470,8 +1515,7 @@ static void history_tab(int y)
         put(x0, y, 12, FAINT, "-%us", (unsigned)((n - 1) * SLOT_MS / 1000u));
         put(x0 + cols - 3, y, 3, FAINT, "now");
     }
-    y += 2;
-    wrap(0, &y, IW, FAINT, "One dot column every 2 s, the strongest reading in it. Dots under the trace: not heard. UP and DOWN pick another access point.");
+    y++;
     smax = y + scroll - first - (clip1 - first);
 }
 
@@ -1751,6 +1795,331 @@ static void rec_more(void)
     items[8] = "CLOSE";
     if (!rchoose_h && !choose_h) rchoose_h = lap_choose(items, 9);
 }
+static void survey_more(void);
+/* ---- ROOMS ---------------------------------------------------------------------------------
+   A table of rooms against the access points of one network: who reaches
+   where, how strongly, which room is the bad one, and what moving something
+   did. The first row is where the board is now; below, the last two minutes
+   of every access point in one picture, which shows on a walk where one
+   takes over from the other. */
+static rooms_t rooms;
+static int rsel;                        /* 0 HERE NOW, 1.. a room */
+static int here[ROOMS_AP];
+static uint32_t here_ms[ROOMS_AP], heard0;
+static int hist_ap[ROOMS_AP];           /* the row of ap[] each letter is drawn from, -1 */
+static int name_h, room_h, pick_h, clear_h, room_v;
+static bool renaming;
+static char want[33];                   /* the network to change to, once the rooms may go */
+static int16_t roomhit[HITN];           /* what a tap on each row picks: row + 1 */
+static uint8_t letter_hue(int i)
+{
+    static const uint8_t pal[ROOMS_AP] = {LAP_CYAN | LAP_BRIGHT, LAP_YELLOW | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT, LAP_GREEN | LAP_BRIGHT,
+                                          LAP_BLUE | LAP_BRIGHT, LAP_RED | LAP_BRIGHT, LAP_CYAN, LAP_YELLOW};
+    return pal[i & 7];
+}
+static void rooms_save(void) { if (lap_save_write("rooms", &rooms.k, sizeof(rooms.k), 1) < 0) say(true, "the rooms were not saved"); }
+/* No network picked yet: the one the board is on, else the strongest with a name. */
+static void rooms_default(void)
+{
+    if (rooms.k.nrooms || rooms.at >= 0) return;
+    lap_wifi_status_t st;
+    memset(&st, 0, sizeof(st));
+    lap_wifi_status(&st);
+    const char *n = st.connected ? st.ssid : "";
+    if (!n[0] && rooms.k.ssid[0]) return;
+    for (int i = 0; i < nsorted && !n[0]; i++) n = ap[order[i]].ssid;
+    if (n[0] && strcmp(n, rooms.k.ssid)) { rooms_clear(&rooms, n); memset(here_ms, 0, sizeof(here_ms)); }
+}
+static void rooms_hear(const uint8_t *mac, const char *ssid, uint8_t channel, int rssi)
+{
+    if (!rooms.k.ssid[0] || strcmp(ssid, rooms.k.ssid) || rssi >= 0) return;
+    const int i = rooms_ap(&rooms, mac, channel, true);
+    if (i < 0) return;
+    here[i] = rssi;
+    here_ms[i] = lap_millis() ? lap_millis() : 1u;
+    rooms_sample(&rooms, i, rssi);
+}
+static bool is_here(int i) { return here_ms[i] && lap_millis() - here_ms[i] < 15000u; }
+static size_t csv_rooms(void)
+{
+    size_t u = 0;
+    if (!rooms.k.nrooms) return 0;
+    static const char *const head[] = {"network", "room", "access_point", "bssid", "channel", "dbm", "before_dbm"};
+    for (int i = 0; i < 7; i++) field(&u, head[i], i == 6);
+    for (int m = 0; m < rooms.k.nrooms; m++)
+        for (int i = 0; i < rooms.k.naps; i++) {
+            const rooms_room_t *r = &rooms.k.room[m];
+            char b[18] = "", now[8] = "", was[8] = "", l[2] = {(char)('A' + i), 0};
+            if (rooms.k.ap[i].has_mac) lap_dot11_mac(b, sizeof(b), rooms.k.ap[i].mac);
+            if (r->dbm[i] != ROOMS_NONE) snprintf(now, sizeof(now), "%d", r->dbm[i]);
+            if (r->measured > 1 && r->before[i] != ROOMS_NONE) snprintf(was, sizeof(was), "%d", r->before[i]);
+            const size_t keep = u;
+            if (!(field(&u, rooms.k.ssid, false) && field(&u, r->name, false) && field(&u, l, false) && field(&u, b, false) &&
+                  fieldf(&u, false, "%u", rooms.k.ap[i].channel) && field(&u, now, false) && field(&u, was, true))) { u = keep; csv[u] = 0; return u; }
+        }
+    return u;
+}
+/* A measurement needs the scanner more often, and ends when the time is up. */
+static void rooms_step(void)
+{
+    rooms_default();
+    if (rooms.at < 0) return;
+    if (paused) { rooms_stop(&rooms); say(true, "paused: not measured"); return; }
+    if (lap_millis() - scan_ms > 3000u) { lap_wifi_scan(); scan_ms = lap_millis(); }
+    const int at = rooms.at;
+    if (!rooms_tick(&rooms, lap_millis(), frames + scans != heard0)) return;
+    rooms_save();
+    const rooms_room_t *m = &rooms.k.room[at];
+    const int b = rooms_best(m->dbm), d = rooms_change(m);
+    if (b < 0) say(true, "%s: %s does not reach it", m->name, rooms.k.ssid);
+    else if (rooms_same(m)) say(false, "%s: %d dBm, same as before", m->name, m->dbm[b]);
+    else if (d != ROOMS_NONE) say(d < 0, "%s: %d dBm, %d dB %s than before", m->name, m->dbm[b], d < 0 ? -d : d, d < 0 ? "worse" : "better");
+    else say(false, "%s: %d dBm from %c", m->name, m->dbm[b], 'A' + b);
+}
+static void rooms_measure(int room)
+{
+    if (room < 0) return;
+    rsel = room + 1;
+    show_sel = true;
+    heard0 = frames + scans;
+    rooms_begin(&rooms, room, lap_millis());
+    lap_wifi_scan();
+    scan_ms = lap_millis();
+}
+static const char *const ROOM_WORDS[] = {"LIVING ROOM", "KITCHEN", "BEDROOM", "OFFICE", "BATHROOM", "HALL", "GARAGE", "OUTSIDE", "OTHER NAME"};
+#define NWORDS ((int)(sizeof(ROOM_WORDS) / sizeof(ROOM_WORDS[0])))
+static bool asking(void) { return name_h > 0 || room_h > 0 || pick_h > 0 || clear_h > 0 || choose_h > 0 || confirm_h > 0; }
+static void rooms_key(void)
+{
+    if (asking()) return;
+    if (rooms.at >= 0) { rooms_stop(&rooms); say(false, "stopped"); if (rsel > rooms.k.nrooms) rsel = 0; return; }
+    if (paused) { say(true, "paused: MORE > RESUME"); return; }
+    if (!rooms.k.ssid[0]) { say(true, "no network heard yet"); return; }
+    if (rsel > 0) { rooms_measure(rsel - 1); return; }
+    if (rooms.k.nrooms >= ROOMS_N) { say(true, "%d rooms is the most: MORE > REMOVE ROOM", ROOMS_N); return; }
+    renaming = false;
+    room_h = lap_choose(ROOM_WORDS, NWORDS);
+}
+enum { RM_NET, RM_NAME, RM_REMOVE, RM_CLEAR, RM_SAVE, RM_MENU, RM_CLOSE, RM_N };
+static int more_h, clear_what;
+static void rooms_more(void)
+{
+    static const char *it[RM_N];
+    it[RM_NET] = "WHICH NETWORK"; it[RM_NAME] = "RENAME ROOM"; it[RM_REMOVE] = "REMOVE ROOM"; it[RM_CLEAR] = "CLEAR ALL ROOMS";
+    it[RM_SAVE] = "SAVE CSV"; it[RM_MENU] = "SURVEY MENU"; it[RM_CLOSE] = "CLOSE";
+    if (!asking() && !more_h) more_h = lap_choose(it, RM_N);
+}
+static char nets[24][33];
+static void rooms_nets(void)
+{
+    static const char *it[24];
+    int n = 0;
+    for (int i = 0; i < nsorted && n < 24; i++) {
+        const char *s = ap[order[i]].ssid;
+        bool had = !s[0] || strlen(s) > 31;
+        for (int k = 0; k < n && !had; k++) had = !strcmp(nets[k], s);
+        if (had) continue;
+        snprintf(nets[n], sizeof(nets[0]), "%s", s);
+        it[n] = nets[n];
+        n++;
+    }
+    if (n) pick_h = lap_choose(it, n); else say(true, "no network heard yet");
+}
+static void rooms_take(const char *net)
+{
+    rooms_clear(&rooms, net);
+    memset(here_ms, 0, sizeof(here_ms));
+    rsel = 0;
+    rooms_save();
+}
+static void rooms_menu(int v)
+{
+    const bool on = rsel > 0 && rsel <= rooms.k.nrooms;
+    if (v != RM_MENU && v != RM_CLOSE && v != RM_SAVE && rooms.at >= 0) { say(true, "measuring: STOP first"); return; }
+    if (v == RM_NET) rooms_nets();
+    else if ((v == RM_NAME || v == RM_REMOVE) && !on) say(true, "pick a room first");
+    else if (v == RM_NAME) { renaming = true; room_v = rsel - 1; name_h = lap_text_input("ROOM", rooms.k.room[rsel - 1].name, ROOMS_NAME - 1, 0); }
+    else if (v == RM_REMOVE) { clear_what = 1; room_v = rsel - 1; char t[80]; snprintf(t, sizeof(t), "Remove %s and what was measured there?", rooms.k.room[rsel - 1].name); clear_h = lap_confirm(t); }
+    else if (v == RM_CLEAR) { if (rooms.k.nrooms) { clear_what = 2; clear_h = lap_confirm("Remove all rooms and what was measured?"); } }
+    else if (v == RM_SAVE) save_begin();
+    else if (v == RM_MENU) survey_more();
+    else if (v == RM_CLOSE) lap_exit();
+}
+static void rooms_dialogs(void)
+{
+    char t[48] = "";
+    int v = -1, r;
+    if (more_h > 0 && (r = lap_dialog_poll(more_h, t, sizeof(t), &v))) { more_h = 0; if (r == 1) rooms_menu(v); return; }
+    if (room_h > 0 && (r = lap_dialog_poll(room_h, t, sizeof(t), &v))) {
+        room_h = 0;
+        if (r != 1 || v < 0 || v >= NWORDS) return;
+        if (v == NWORDS - 1) name_h = lap_text_input("ROOM", "", ROOMS_NAME - 1, 0);
+        else rooms_measure(rooms_add(&rooms, ROOM_WORDS[v]));
+        return;
+    }
+    if (name_h > 0 && (r = lap_dialog_poll(name_h, t, sizeof(t), &v))) {
+        name_h = 0;
+        if (r != 1 || !t[0]) return;
+        if (!renaming) rooms_measure(rooms_add(&rooms, t));
+        else if (room_v < rooms.k.nrooms) { snprintf(rooms.k.room[room_v].name, ROOMS_NAME, "%.13s", t); rooms_save(); }
+        return;
+    }
+    if (pick_h > 0 && (r = lap_dialog_poll(pick_h, t, sizeof(t), &v))) {
+        pick_h = 0;
+        if (r != 1 || v < 0 || v >= 24 || !strcmp(nets[v], rooms.k.ssid)) return;
+        snprintf(want, sizeof(want), "%s", nets[v]);
+        if (!rooms.k.nrooms) rooms_take(want);
+        else { clear_what = 3; clear_h = lap_confirm("The rooms belong to the network they were measured for. Start again with the other one?"); }
+        return;
+    }
+    if (clear_h > 0 && (r = lap_dialog_poll(clear_h, t, sizeof(t), &v))) {
+        clear_h = 0;
+        if (r != 1 || v != 1) return;
+        if (clear_what == 1) { if (rooms_remove(&rooms, room_v)) rooms_save(); if (rsel > rooms.k.nrooms) rsel = rooms.k.nrooms; }
+        else { char keep[33]; snprintf(keep, sizeof(keep), "%s", rooms.k.ssid); rooms_take(clear_what == 3 ? want : keep); }
+    }
+}
+/* All of them in one picture, one colour each. */
+static void rooms_plot(int x, int y, int wd, int hh_)
+{
+    static lap_plot_t p;
+    static float v[HISTN];
+    int lo = 0, hi = -127;
+    const uint32_t s = slot_now();
+    for (int i = 0; i < rooms.k.naps; i++) if (hist_ap[i] >= 0) {
+        const ap_t *a = &ap[hist_ap[i]];
+        for (int k = 0; k < HISTN; k++) if (a->hist[k] != NOSIG && a->hslot - s + HISTN < 2 * HISTN) { if (a->hist[k] < lo) lo = a->hist[k]; if (a->hist[k] > hi) hi = a->hist[k]; }
+    }
+    if (hi == -127) return;
+    const float top = floorf((float)hi / 10) * 10 + 10, low = fminf(ceilf((float)lo / 10) * 10 - 10, top - 40);
+    if (hh_ < 5 || !lap_plot_begin(&p, x, y, wd - 5, hh_ - 1, 0, HISTN - 1, low, top)) return;
+    lap_plot_grid(&p, 15, 10, FAINT);
+    float end[ROOMS_AP];
+    for (int i = rooms.k.naps - 1; i >= 0; i--) {
+        end[i] = NAN;
+        if (hist_ap[i] < 0) continue;
+        const ap_t *a = &ap[hist_ap[i]];
+        int last = -99;
+        for (int k = 0; k < HISTN; k++) {
+            const uint32_t t = s - (uint32_t)(HISTN - 1 - k);
+            const int d = t > a->hslot || a->hslot - t >= HISTN || t > s ? NOSIG : a->hist[t % HISTN];
+            v[k] = d == NOSIG ? NAN : (float)d;
+            if (d == NOSIG) continue;
+            /* a scan comes every six seconds: joined over that, a longer silence stays open */
+            if (k - last <= 5) lap_plot_line(&p, (float)last, v[last], (float)k, v[k], 1, fg(letter_hue(i)));
+            else lap_plot_dot(&p, (float)k, v[k], fg(letter_hue(i)));
+            last = k;
+            end[i] = v[k];
+        }
+    }
+    lap_plot_flush(&p);
+    put(x + wd - 4, y, 4, DIM, "%4d", (int)top);
+    put(x + wd - 4, y + hh_ - 2, 4, DIM, "%4d", (int)low);
+    /* the letters where the lines end */
+    for (int i = 0; i < rooms.k.naps; i++) if (!isnan(end[i])) {
+        const int r = y + (int)((top - end[i]) / (top - low) * (float)(hh_ - 1));
+        if (r > y && r < y + hh_ - 2) lap_put_cell(x + wd - 5 + (i & 3), r, 'A' + i, fg(letter_hue(i)));
+    }
+    put(x, y + hh_ - 1, 4, DIM, "-2m");
+    put(x + wd - 8, y + hh_ - 1, 3, DIM, "now");
+}
+static void rooms_tab(int y)
+{
+    const int first = y, wide = IW >= 100, tw = wide ? 58 : IW;
+    memset(roomhit, 0, sizeof(roomhit));
+    for (int i = 0; i < ROOMS_AP; i++) hist_ap[i] = -1;
+    y -= scroll;
+    if (!rooms.k.ssid[0]) {
+        listening_art(&y, "No network heard yet", paused ? "PAUSED" : "scanning");
+        smax = 0;
+        return;
+    }
+    for (int i = 0; i < naps; i++) if (!strcmp(ap[i].ssid, rooms.k.ssid)) {
+        const int l = rooms_ap(&rooms, ap[i].has_bssid ? ap[i].bssid : NULL, ap[i].channel, false);
+        if (l >= 0 && (hist_ap[l] < 0 || ap[i].last_ms > ap[hist_ap[l]].last_ms)) hist_ap[l] = i;
+    }
+    /* the letters shown: those that serve the most, as many as fit */
+    int col[ROOMS_AP], nc = 0;
+    const int nw = 14, word = tw >= 47 ? 5 : 0, dw = 4;
+    for (int i = 0; i < rooms.k.naps; i++) col[nc++] = i;
+    const int fit = (tw - nw - word - dw) / 5, more_n = nc > fit ? nc - fit : 0;
+    if (more_n) for (int i = 1; i < nc; i++) for (int k = i; k > 0; k--) {
+        const int a = col[k - 1], b = col[k], sa = rooms_served(&rooms, a) * 1000 + (is_here(a) ? 200 + here[a] : 0),
+                  sb = rooms_served(&rooms, b) * 1000 + (is_here(b) ? 200 + here[b] : 0);
+        if (sb > sa) { col[k - 1] = b; col[k] = a; } else break;
+    }
+    if (nc > fit) nc = fit;
+    for (int i = 1; i < nc; i++) for (int k = i; k > 0 && col[k] < col[k - 1]; k--) { const int t = col[k]; col[k] = col[k - 1]; col[k - 1] = t; }
+    const int worst = rooms_worst(&rooms);
+    if (vis(y)) {
+        put(X0, y, tw - 20, fg(LAP_UI_VALUE), "%s", rooms.k.ssid);
+        if (rooms.k.nrooms > 1 && worst >= 0) {
+            char t[32];
+            snprintf(t, sizeof(t), "WORST %s", rooms.k.room[worst].name);
+            put(X0 + tw - (int)strlen(t), y, (int)strlen(t), fg(LAP_UI_WARN), "%s", t);
+        }
+    }
+    y++;
+    if (vis(y)) {
+        put(X0, y, nw, DIM, "%d ROOM%s", rooms.k.nrooms, rooms.k.nrooms == 1 ? "" : "S");
+        for (int c = 0; c < nc; c++) put(X0 + nw + c * 5 + 3, y, 1, fg(letter_hue(col[c])), "%c", 'A' + col[c]);
+        if (more_n) put(X0 + nw + nc * 5 + 1, y, 3, DIM, "+%d", more_n);
+        put(X0 + tw - 3, y, 3, DIM, "+/-");
+    }
+    y++;
+    int sel_y = -1;
+    for (int m = -1; m < rooms.k.nrooms; m++, y++) {
+        const rooms_room_t *r = m < 0 ? NULL : &rooms.k.room[m];
+        const bool on = rsel == m + 1, live = m >= 0 && m == rooms.at;
+        if (on) sel_y = y;
+        if (!vis(y)) continue;
+        if (y < HITN) roomhit[y] = (int16_t)(m + 2);
+        int8_t lv[ROOMS_AP];
+        for (int i = 0; i < ROOMS_AP; i++) lv[i] = (int8_t)(live ? rooms_level(&rooms, i) : r ? r->dbm[i] : is_here(i) ? here[i] : ROOMS_NONE);
+        const int b = rooms_best(lv);
+        put(X0, y, nw, on ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : r ? m == worst && rooms.k.nrooms > 1 ? fg(LAP_UI_WARN) : TEXT : fg(LAP_UI_LIVE), "%-13s", r ? r->name : "HERE NOW");
+        for (int c = 0; c < nc; c++) {
+            const int i = col[c];
+            if (lv[i] == ROOMS_NONE) put(X0 + nw + c * 5 + 2, y, 3, FAINT, " --");
+            else put(X0 + nw + c * 5, y, 5, i == b ? LAP_ATTR(LAP_BLACK, signal_colour(lv[i]) & 7) : fg(signal_colour(lv[i])), " %3d ", lv[i]);
+        }
+        if (live) {
+            const uint32_t e = lap_millis() - rooms.t0;
+            put(X0 + tw - 3, y, 3, fg(LAP_UI_LIVE), "%2us", (unsigned)(e < ROOMS_MS ? (ROOMS_MS - e + 999u) / 1000u : 0));
+            continue;
+        }
+        const int q = b < 0 ? 4 : lv[b] >= -55 ? 0 : lv[b] >= -67 ? 1 : lv[b] >= -75 ? 2 : 3;
+        static const char *const qual[5] = {"FULL", "GOOD", "WEAK", "BAD", "NONE"};
+        if (word) put(X0 + tw - dw - word, y, 4, b < 0 ? fg(LAP_UI_ALARM) : fg(signal_colour(lv[b])), "%s", qual[q]);
+        const int d = r ? rooms_change(r) : ROOMS_NONE;
+        if (d != ROOMS_NONE && rooms_same(r)) put(X0 + tw - 4, y, 4, DIM, "same");
+        else if (d != ROOMS_NONE) put(X0 + tw - 3, y, 3, d > 0 ? fg(LAP_UI_LIVE) : fg(LAP_UI_ALARM), "%+3d", d);
+    }
+    y++;
+    /* who the letters are */
+    for (int i = 0; i < rooms.k.naps; i++, y++) if (vis(y)) {
+        const rooms_ap_t *a = &rooms.k.ap[i];
+        char n[40];
+        const uint8_t le[6] = {a->mac[5], a->mac[4], a->mac[3], a->mac[2], a->mac[1], a->mac[0]};
+        const char *own = a->has_mac ? lap_ids_device(le, 0) : NULL;
+        if (own) snprintf(n, sizeof(n), "%s", own);
+        else if (a->has_mac) lap_dot11_mac(n, sizeof(n), a->mac);
+        else snprintf(n, sizeof(n), "%s GHz", a->channel > 14 ? "5" : "2.4");
+        const int sv = rooms_served(&rooms, i);
+        put(X0, y, 1, fg(letter_hue(i)), "%c", 'A' + i);
+        put(X0 + 2, y, 18, is_here(i) ? TEXT : DIM, "%s", n);
+        put(X0 + 21, y, 6, DIM, "ch%u", a->channel);
+        if (rooms.k.nrooms) put(X0 + 27, y, tw - 27, sv ? TEXT : DIM, "best in %d of %d", sv, rooms.k.nrooms);
+    }
+    if (wide) rooms_plot(X0 + tw + 3, clip0, IW - tw - 3, clip1 - clip0);
+    else {
+        y++;
+        if (!scroll && clip1 - y >= 6) { rooms_plot(X0, y, IW, clip1 - y); y = clip1; }
+    }
+    smax = y + scroll - first - (clip1 - first);
+    if (show_sel && !dragging && sel_y >= 0 && (sel_y < clip0 || sel_y >= clip1)) scroll += sel_y < clip0 ? sel_y - clip0 : sel_y + 1 - clip1;
+    if (!dragging) show_sel = false;
+}
 static uint8_t next_step(const uint8_t *steps, int n, uint8_t now)
 {
     for (int i = 0; i < n; i++) if (steps[i] > now) return steps[i];
@@ -1795,6 +2164,9 @@ static void draw(void)
     desk = W >= 90 && H >= 24;
     poll(12u);
     beam_step();
+    lap_ids_pump();
+    rooms_step();
+    rooms_dialogs();
     rec_step();
     save_step();
     if (choose_h > 0) {
@@ -1883,6 +2255,7 @@ static void draw(void)
     char title[48];
     if (tab == T_APS) snprintf(title, sizeof(title), "ACCESS POINTS %d", naps);
     else if (tab == T_CHANNELS) snprintf(title, sizeof(title), "CHANNELS");
+    else if (tab == T_ROOMS) snprintf(title, sizeof(title), "ROOMS");
     else if (tab == T_TRAFFIC) snprintf(title, sizeof(title), "TRAFFIC %u FRAMES", (unsigned)frames);
     else if (tab == T_RECORD) snprintf(title, sizeof(title), "RECORD %s", rec_live() ? "LIVE" : rec.phase != R_OFF ? "SAVING" : "");
     else snprintf(title, sizeof(title), "HISTORY");
@@ -1890,6 +2263,7 @@ static void draw(void)
     memset(hit, 0, sizeof(hit));
     plot.live = false;
     if (tab == T_APS) aps_tab(clip0);
+    else if (tab == T_ROOMS) rooms_tab(clip0);
     else if (tab == T_CHANNELS) channels_tab(clip0);
     else if (tab == T_TRAFFIC) traffic_tab(clip0);
     else if (tab == T_RECORD) rec_tab(clip0);
@@ -1910,7 +2284,8 @@ static void draw(void)
         const uint32_t el = (lap_millis() - rec.start_ms) / 1000u;
         snprintf(rtime, sizeof(rtime), "%u:%02u", (unsigned)(el / 60u), (unsigned)(el % 60u));
     }
-    const lap_btn_t third = tab == T_CHANNELS ? (lap_btn_t){"ZOOM", zoom_name(), 'z', zm > 1, false, false} :
+    const lap_btn_t third = tab == T_ROOMS ? (lap_btn_t){rooms.at >= 0 ? "STOP" : "MEASURE", rooms.at >= 0 ? NULL : rsel ? "AGAIN" : "NEW", 'n', rooms.at >= 0, false, false} :
+                            tab == T_CHANNELS ? (lap_btn_t){"ZOOM", zoom_name(), 'z', zm > 1, false, false} :
                             tab == T_RECORD ? (lap_btn_t){rec_live() ? "STOP" : rec.phase != R_OFF ? "SAVING" : "REC", rec_live() ? rtime : NULL, 'r',
                                                           rec_live(), rec.phase != R_OFF && !rec_live(), false} :
                             (lap_btn_t){"SCAN", NULL, 's', false, false, false};
@@ -1932,6 +2307,7 @@ static void survey_more(void)
 static void more(void)
 {
     if (tab == T_RECORD) rec_more();
+    else if (tab == T_ROOMS) rooms_more();
     else survey_more();
 }
 /* RECORD: UP and DOWN walk the devices in the order shown. */
@@ -1949,6 +2325,13 @@ static void rec_step_pick(int by)
 static void step(int by)
 {
     if (tab == T_RECORD) { rec_step_pick(by); return; }
+    if (tab == T_ROOMS) {
+        rsel += by > 0 ? 1 : -1;
+        if (rsel > rooms.k.nrooms) rsel = rooms.k.nrooms;
+        if (rsel < 0) rsel = 0;
+        show_sel = true;
+        return;
+    }
     if (tab == T_APS || tab == T_HISTORY) {
         sel += by > 0 ? 1 : -1;
         if (sel >= nsorted) sel = nsorted - 1;
@@ -1980,6 +2363,7 @@ static bool key(lap_key_t k, char c)
     case LAP_KEY_PGDN: scroll = scroll + page > smax ? smax : scroll + page; return true;
     case LAP_KEY_ENTER:
         if (tab == T_APS) go_tab(T_HISTORY);
+        else if (tab == T_ROOMS) rooms_key();
         else if (tab == T_RECORD && rpick >= 0) { rdetail = !rdetail; show_sel = true; }
         else more();
         return true;
@@ -1993,6 +2377,7 @@ static bool key(lap_key_t k, char c)
     case 's': scan_now(); return true;
     case 'p': case ' ': paused = !paused; say(false, "%s", paused ? "paused" : "surveying"); return true;
     case 'h': next_plan(); return true;
+    case 'n': if (tab != T_ROOMS) go_tab(T_ROOMS); rooms_key(); return true;
     case 'm': more(); return true;
     case 'z': zoom_set(zm % ZOOMS + 1); return true;
     case '+': case '=': zoom_set(zm + 1); return true;
@@ -2011,10 +2396,11 @@ static bool touch(int col, int r)
         const int b = lap_ui_key_hit(col, r);
         if (b < 0) return true;
         if (b == 2 && tab == T_CHANNELS) { zoom_set(zm % ZOOMS + 1); return true; }
+        if (b == 2 && tab == T_ROOMS) { rooms_key(); return true; }
         if (b == 2 && tab == T_RECORD) { rec_toggle(); return true; }
         if (b == 2) { scan_now(); return true; }
         const int page = clip1 - clip0 > 2 ? clip1 - clip0 - 1 : 1;
-        const bool picks = tab == T_APS || tab == T_HISTORY || (tab == T_RECORD && rec.order_n);
+        const bool picks = tab == T_APS || tab == T_HISTORY || tab == T_ROOMS || (tab == T_RECORD && rec.order_n);
         if (b == 0) { if (picks) step(-1); else scroll = scroll > page ? scroll - page : 0; }
         else if (b == 1) { if (picks) step(1); else scroll = scroll + page > smax ? smax : scroll + page; }
         else more();
@@ -2055,16 +2441,18 @@ static bool touch(int col, int r)
         /* rows as aps_tab laid them out: a note on top, a header on desks */
         int y = clip0 - scroll;
         if (h <= 0 || fell_back) {
-            /* the note's height is not kept; count rows the same way */
-            const int keep0 = clip0, keep1 = clip1;
-            clip0 = clip1 = -1;
-            capture_note(&y);
-            clip0 = keep0; clip1 = keep1;
-            y++;
+            y += h <= 0 && reason == LAP_CAPTURE_NO_TRANSPORT ? 2 : 1;       /* capture_word's rows */
         }
         if (desk) y++;
         const int per = desk ? 1 : 2, k = r >= y ? (r - y) / per : -1;
         if (k >= 0 && k < nsorted) { if (k == sel) go_tab(T_HISTORY); else sel = k; }
+        return true;
+    }
+    if (tab == T_ROOMS) {
+        /* a room: the first tap picks it, the second measures */
+        if (r < HITN && roomhit[r] > 0) {
+            if (rsel == roomhit[r] - 1) rooms_key(); else rsel = roomhit[r] - 1;
+        }
         return true;
     }
     if (tab == T_RECORD) {
@@ -2089,6 +2477,7 @@ static void enter(void)
         memset(&drag, 0, sizeof(drag));
         dragging = false;
         choose_h = confirm_h = rchoose_h = 0;
+        name_h = room_h = pick_h = clear_h = more_h = 0;
         if (rec.phase != R_OFF) go_tab(T_RECORD);
         return;
     }
@@ -2116,6 +2505,14 @@ static void enter(void)
     status[0] = 0;
     memset(&save, 0, sizeof(save));
     choose_h = confirm_h = 0;
+    name_h = room_h = pick_h = clear_h = more_h = 0;
+    rsel = 0;
+    lap_ids_open();
+    memset(here_ms, 0, sizeof(here_ms));
+    static rooms_kept_t kept;
+    memset(&kept, 0, sizeof(kept));
+    const int got = lap_save_read("rooms", &kept, sizeof(kept), NULL);
+    rooms_unpack(&rooms, &kept, got > 0 ? (size_t)got : 0);
     chan = 0;
     plan = PLAN_HOP13;
     start();
@@ -2123,6 +2520,7 @@ static void enter(void)
 }
 static void leave(void)
 {
+    rooms_stop(&rooms);
     /* Recording with the service: the app stays loaded behind HOME and the
        tick carries on (svc_tick); nothing is freed. */
     if (rec.phase != R_OFF && rec.svc && lap_service_running()) return;
@@ -2130,11 +2528,12 @@ static void leave(void)
     if (rec.svc) { rec.svc = false; lap_service_stop(); }
     if (h > 0) lap_capture_stop(LAP_CAPTURE_WIFI);
     h = 0;
+    lap_ids_close();
     free(ap); free(ch);
     ap = NULL; ch = NULL;
     rec_free();
 }
 
-LAP_APP(.id = "wifi_survey", .name = "WIFI SURVEY", .sub = "APs, channels, record", .version = REC_VERSION, .author = "LakeShark",
+LAP_APP(.id = "wifi_survey", .name = "WIFI SURVEY", .sub = "Wi-Fi in every room", .version = REC_VERSION, .author = "LakeShark",
         .icon = LAP_ICON_WAVE, .color = LAP_GREEN, .flags = LAP_CAP_RADIO_RX | LAP_CAP_SERVICE,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

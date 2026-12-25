@@ -1,16 +1,23 @@
-/* CARRIER LEVEL: how strong one frequency is.
+/* CARRIER LEVEL: how strong one frequency is, now, over the last minute, and
+ * which way.
  *
  * The radio picked under RADIO (the LR2021 in the LoRa socket, or an SDR)
  * is tuned there, and the power of a 12.5 kHz channel at the tuning is read
  * from its I/Q every 2 ms: now, over the last whole second and since START,
  * in dB relative to the radio's full scale, with a bar.
  *
- * Keys: s start/stop, r radio, v view, l log, n note, o options. */
-#define LAP_TARGET_API_23
+ * LIVE is the level itself with the last minute under it. TURN draws the level
+ * round you while you turn: the pattern of the antenna in your hand, with a
+ * second one kept behind it to compare. STATS is every minute of the run.
+ *
+ * Keys: s start/stop, r radio, v view, l log, n note, o options; on TURN
+ * k keeps the turn, c clears it. */
+#define LAP_TARGET_API_214
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
 #include "../burst/trial_page.h"
 #include "meter.h"
+#include "lap_polar.h"
 #include <math.h>
 
 /* A level bar rising out of a floor, with the peak tick over it. */
@@ -35,7 +42,8 @@ LAP_ICON_PX("....................",
 
 #define READ_PAIRS 2048
 #define VIEW_MS    250u
-#define HIST_N     240          /* the history: 200 ms a value, 48 s */
+#define HIST_N     300          /* the history: 200 ms a value, a minute */
+enum { LIVE, TURN, STATS, PAGES };
 #define LV_ROOT    "/sdcard/lakeshark"
 #define LV_DIR     LV_ROOT "/level"
 #define CFG_SCHEMA 1u
@@ -105,6 +113,17 @@ static struct {
     int dirs, dirs_job;
     lvlog_t log;
     lvexp_t exp;
+    lap_polar_t turn, kept;     /* the level round you: this turn, and the one put aside */
+    lap_polar_fig_t fig, kfig;
+    lap_motion_state_t head;
+    bool small;
+    bool compass, sensor;       /* directions count from north, or from where the turn began */
+    float ahead, gyro_deg, gyro_zero;
+    struct { uint32_t since; float sum, lo, hi, before; int n; } rest;   /* a second of the gyro, to find its zero */
+    uint32_t gyro_ms, turn_ms;
+    double tacc;
+    int tn;
+    lap_plot_t plot;
     meter_minute_t chart[METER_MINUTES + 1];
 } s;
 
@@ -180,12 +199,13 @@ static void radio_track(void)
 
 static void gain_apply(bool tell)
 {
+    if (s.t.settling) s.t.cfg.gain_tenths_db = s.cfg.gain_fixed ? s.cfg.gain_db * 10 : LAP_GAIN_AUTO;
     if (s.t.h <= 0) return;
     const int r = lap_rx_gain(s.t.h, s.cfg.gain_fixed ? s.cfg.gain_db * 10 : LAP_GAIN_AUTO);
     if (r >= 0 || !tell) return;
     if (r == LAP_RX_EUNSUPPORTED) say("This radio sets its own gain: GAIN stays AUTO");
     else if (r == LAP_RX_ERANGE) say("That gain is out of this radio's range");
-    else snprintf(s.t.feedback, sizeof(s.t.feedback), "The radio did not take the gain (%d)", r);
+    else lap_rx_why(s.t.feedback, sizeof(s.t.feedback), r, s.t.radio);
 }
 
 static void apply_alarm(void)
@@ -228,7 +248,61 @@ static void pump(void)
         if (got <= 0) break;
         const uint32_t before = s.m.reads;
         meter_feed(&s.m, s.iq, got, s.t.meta.first_sample, (s.t.meta.flags & LAP_IQ_GAP) != 0);
-        if (s.m.reads != before) hist_add(s.t.meta.first_sample, s.t.cfg.rate_hz);
+        if (s.m.reads != before) {
+            hist_add(s.t.meta.first_sample, s.t.cfg.rate_hz);
+            s.tacc += s.m.now;
+            s.tn++;
+        }
+    }
+}
+
+/* ---- which way ------------------------------------------------------------ */
+
+/* The board judges its compass. Without one that can be believed the turn is
+   counted by the gyro from where it began, and the page says so. */
+/* A gyro at rest reads a degree or two a second. No hand turns as evenly as
+   that: two seconds running at the same slow rate are the sensor's own zero.
+   The first of the two is taken, the second may hold the start of a turn. */
+static void gyro_rest(float rate, uint32_t now)
+{
+    if (!s.rest.n) { s.rest.since = now; s.rest.sum = 0; s.rest.lo = s.rest.hi = rate; }
+    s.rest.sum += rate; s.rest.n++;
+    s.rest.lo = fminf(s.rest.lo, rate); s.rest.hi = fmaxf(s.rest.hi, rate);
+    if (now - s.rest.since < 1000) return;
+    const float mean = s.rest.sum / (float)s.rest.n;
+    const bool calm = s.rest.hi - s.rest.lo < 0.8f && fabsf(mean) < 5;
+    if (calm && fabsf(mean - s.rest.before) < 0.15f) s.gyro_zero = s.rest.before;
+    s.rest.before = calm ? mean : 99;
+    s.rest.n = 0;
+}
+static void head_read(void)
+{
+    s.head = (lap_motion_state_t){ .size = sizeof(s.head), .version = 1 };
+    s.sensor = lap_motion_state(&s.head) == 0;
+    const bool good = s.sensor && s.head.heading >= 0 && s.head.head_state >= LAP_HEAD_ROUGH;
+    if (good != s.compass) {                                    /* the two do not mix */
+        s.compass = good;
+        lap_polar_clear(&s.turn);
+        s.gyro_deg = 0;
+    }
+    const uint32_t now = lap_millis();
+    lap_motion_t m;
+    if (s.sensor && lap_motion(&m)) {
+        const float g = sqrtf(m.ax * m.ax + m.ay * m.ay + m.az * m.az), rate = g > 0.3f ? -(m.gx * m.ax + m.gy * m.ay + m.gz * m.az) / g : 0;
+        gyro_rest(rate, now);
+        const float turn = rate - s.gyro_zero;
+        if (s.gyro_ms && now - s.gyro_ms < 500 && fabsf(turn) > 0.7f) s.gyro_deg += turn * (float)(now - s.gyro_ms) / 1000;
+    }
+    s.gyro_ms = now;
+    s.ahead = good ? s.head.heading : s.gyro_deg;
+}
+static void turn_read(void)
+{
+    if (s.tn && s.sensor && lap_millis() - s.turn_ms >= 40) {
+        lap_polar_put(&s.turn, s.ahead, (float)(s.tacc / s.tn));
+        s.turn_ms = lap_millis();
+        s.tacc = 0; s.tn = 0;
+        lap_polar_read(&s.turn, &s.fig);
     }
 }
 
@@ -405,7 +479,7 @@ static void drain(void)
 }
 
 enum { O_MENU = -1, O_FREQ, O_AVG, O_AL_ON, O_AL_SIDE, O_AL_LEVEL, O_AL_HOLD, O_AL_TELL, O_LOG_ON, O_LOG_EVERY,
-       O_LOG_NEW, O_LOG_EXPORT, O_RADIO, O_GAIN, O_GAIN_DB };
+       O_LOG_NEW, O_LOG_EXPORT, O_RADIO, O_GAIN, O_GAIN_DB, O_RUN, O_NOTE };
 
 static int pick(double v, int n)
 {
@@ -424,6 +498,7 @@ static double opt_get(int id)
     case O_AL_HOLD: return s.cfg.hold_i;
     case O_AL_TELL: return s.cfg.tell_i;
     case O_LOG_ON: return s.log.on;
+    case O_RUN: return s.t.on;
     case O_LOG_EVERY: return s.cfg.every_i;
     case O_RADIO: return s.t.src + 1;
     case O_GAIN: return s.cfg.gain_fixed;
@@ -437,7 +512,7 @@ static void opt_set(int id, double v)
     switch (id) {
     case O_FREQ:
         s.hz = s.cfg.hz = (uint32_t)(v * 1e6 + 0.5);
-        if (s.t.on) { stop(); start(); }
+        if (s.t.on || s.t.want || s.t.why[0]) { stop(); start(); }
         break;
     case O_AVG:
         s.cfg.avg_i = (uint8_t)pick(v, 5);
@@ -456,6 +531,8 @@ static void opt_set(int id, double v)
         meter_roll_init(&s.m.log, EVERY_MS[s.cfg.every_i]);
         break;
     case O_LOG_NEW: log_start(); return;
+    case O_RUN: s.t.feedback[0] = 0; if (s.t.on) stop(); else start(); return;
+    case O_NOTE: trial_key(&s.t, 'n', s.n < s.room ? s.n : s.room); return;
     case O_LOG_EXPORT: exp_request(); return;
     case O_RADIO:
         if (s.t.on) { say("Stop it to change the radio"); return; }
@@ -502,12 +579,14 @@ static const lap_opt_list_t L_ALARM = { "ALARM", ROWS_ALARM, 5, NULL, NULL };
 static const lap_opt_list_t L_LOG = { "LOG", ROWS_LOG, 4, NULL, NULL };
 static const lap_opt_list_t L_RADIO = { "RADIO", ROWS_RADIO, 3, NULL, NULL };
 static const lap_opt_t ROWS_ROOT[] = {
+    { .label = "LISTENING", .kind = LAP_OPT_TOGGLE, .id = O_RUN },
     { .label = "MEASURE", .kind = LAP_OPT_MENU, .id = O_MENU, .sub = &L_MEASURE },
     { .label = "ALARM", .kind = LAP_OPT_MENU, .id = O_MENU, .sub = &L_ALARM },
     { .label = "LOG", .kind = LAP_OPT_MENU, .id = O_MENU, .sub = &L_LOG },
     { .label = "RADIO", .kind = LAP_OPT_MENU, .id = O_MENU, .sub = &L_RADIO },
+    { .label = "SAVE TO NOTES", .kind = LAP_OPT_ACTION, .id = O_NOTE },
 };
-static const lap_opt_list_t OPTIONS = { "CARRIER LEVEL", ROWS_ROOT, 4, opt_get, opt_set };
+static const lap_opt_list_t OPTIONS = { "CARRIER LEVEL", ROWS_ROOT, 6, opt_get, opt_set };
 
 static void options_open(void)
 {
@@ -607,17 +686,41 @@ static uint8_t level_ink(float db)
                    : db < -15 ? LAP_YELLOW | LAP_BRIGHT : LAP_RED | LAP_BRIGHT);
 }
 
+/* The frequency two rows high, for the small square, where five rows would cost the graph. */
+static int mid_freq(int x, int y)
+{
+    static const uint16_t FONT[10] = { 075557, 026227, 071747, 071717, 055711, 074717, 074757, 071122, 075757, 075717 };
+    char f[16];
+    snprintf(f, sizeof(f), "%lu.%04lu", (unsigned long)(s.hz / 1000000u), (unsigned long)(s.hz % 1000000u / 100u));
+    for (const char *c = f; *c; c++) {
+        const uint16_t g = *c == '.' ? 2 : FONT[*c - '0'];
+        for (int r = 0; r < 2; r++)
+            for (int k = 0; k < 2; k++) {
+                int bits = 0;
+                for (int d = 0; d < 6; d++) {
+                    const int col = k * 2 + d % 2, row = r * 3 + d / 2;
+                    if (col < 3 && row < 5 && g >> (14 - row * 3 - col) & 1) bits |= 1 << d;
+                }
+                if (bits) lap_put_cell(x + k, y + r, LAP_SEXT(bits), TRIAL_A(LAP_YELLOW | LAP_BRIGHT));
+            }
+        x += 2;
+    }
+    lap_put_str(x + 1, y + 1, "MHz", TRIAL_A(LAP_CYAN | LAP_BRIGHT));
+    return y + 2;
+}
+
 static void glass(int x, int y, int w, int h, bool live)
 {
-    const int below = trial_freq(x, y, w, h, s.hz);
+    const int below = h < 6 ? mid_freq(x, y) : trial_freq(x, y, w, h, s.hz);
     static char rd[12];
     snprintf(rd, sizeof(rd), "%u ms", METER_READING_US / 1000u);
     const lap_chip_t left[] = { { "CHANNEL", true, LAP_CYAN }, { "12.5k", true, LAP_CYAN }, { "READ", false, LAP_WHITE },
                                 { rd, true, LAP_YELLOW } };
+    const lap_chip_t armed[] = { left[0], left[1], { "ALARM", s.cfg.al_on != 0, LAP_YELLOW } };     /* the small square has no ALARM block */
     const lap_chip_t right[] = { { live ? "LIVE" : s.ran ? "HELD" : "IDLE", live, live ? LAP_GREEN : LAP_WHITE } };
     /* A narrow column (landscape) leaves out READ 2 ms, which SINCE START
        says too, so LIVE / HELD / IDLE keeps its place on the right. */
-    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, left, w < 40 ? 2 : 4, right, 1);
+    lap_ui_rail(x, below < y + h ? below : y + h - 1, w, h < 6 ? armed : left, h < 6 ? 3 : w < 40 ? 2 : 4, right, 1);
 }
 
 /* NOW in big figures, the last second beside it. Six rows. */
@@ -693,50 +796,176 @@ static void bar_view(int x, int y, int w)
     span_row(x, y + 6, w, "START", &s.m.total);
 }
 
-/* The level over the last stretch, a line in braille, newest at the right. */
+/* The last minute, newest at the right: in every column of dots the lowest to
+   the highest of its readings, so a short drop does not get lost. */
 static void hist_view(int x, int y, int w, int h)
 {
-    char right[24];
-    const int gw = w - 6;
-    snprintf(right, sizeof(right), "last %d s", gw * 2 / 5);
-    trial_rule(x, y, w, "HISTORY", right, LAP_WHITE | LAP_BRIGHT);
-    const int gh = h - 1;
-    if (gh < 2 || gw < 8) return;
+    const int gw = w - 5, gh = h - 2;
+    trial_rule(x, y, w, "LAST MINUTE", s.cfg.al_on ? "- alarm" : NULL, LAP_WHITE | LAP_BRIGHT);
+    if (gh < 1 || gw < 8) return;
     float lo = 0, hi = 0;
     bool any = false;
-    for (int i = s.hist_n - gw * 2; i < s.hist_n; i++) {
-        if (i < 0 || s.hist[i] < -199) continue;
+    for (int i = 0; i < s.hist_n; i++) {
+        if (s.hist[i] < -199) continue;
         if (!any || s.hist[i] < lo) lo = s.hist[i];
         if (!any || s.hist[i] > hi) hi = s.hist[i];
         any = true;
     }
-    if (!any) {
-        lap_put_str(x + 1, y + 2, "the level lands here every 200 ms", LAP_UI_DIM);
-        return;
+    if (any) {
+        lo = floorf(lo / 5) * 5 - 5;
+        hi = ceilf(hi / 5) * 5 + 5;
+        if (hi - lo < 20) { const float mid = floorf((hi + lo) / 2); lo = mid - 10; hi = mid + 10; }
+        if (lap_plot_begin(&s.plot, x, y + 1, gw, gh, -60, 0, lo, hi)) {
+            lap_plot_grid(&s.plot, 10, 10, LAP_UI_FAINT);
+            const float hot = s.cfg.al_on && !s.cfg.al_below ? s.cfg.al_db : -15;
+            const int cols = gw * 2;
+            float before = NAN;
+            for (int c = 0; c < cols; c++) {
+                const int a = c * HIST_N / cols - (HIST_N - s.hist_n), b = (c + 1) * HIST_N / cols - (HIST_N - s.hist_n);
+                float u = 1e9f, v = -1e9f, last = NAN;
+                for (int i = a < 0 ? 0 : a; i < b; i++) if (s.hist[i] > -199) { u = fminf(u, s.hist[i]); v = fmaxf(v, s.hist[i]); last = s.hist[i]; }
+                if (b <= 0 || isnan(last)) { before = NAN; continue; }
+                if (!isnan(before)) { u = fminf(u, before); v = fmaxf(v, before); }
+                lap_plot_column(&s.plot, ((float)c + 0.5f) * 60 / (float)cols - 60, u, v, TRIAL_A(v >= hot ? LAP_RED | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT));
+                before = last;
+            }
+            if (s.cfg.al_on) lap_plot_line(&s.plot, -60, s.cfg.al_db, 0, s.cfg.al_db, 3, TRIAL_A(LAP_RED));
+            lap_plot_flush(&s.plot);
+        }
+        char v[12];
+        snprintf(v, sizeof(v), "%.0f", (double)hi);
+        lap_put_str(x + gw + 1, y + 1, v, LAP_UI_DIM);
+        snprintf(v, sizeof(v), "%.0f", (double)lo);
+        if (gh > 1) lap_put_str(x + gw + 1, y + gh, v, LAP_UI_DIM);
     }
-    lo = floorf(lo / 5) * 5 - 5;
-    hi = ceilf(hi / 5) * 5 + 5;
-    if (hi - lo < 20) { const float mid = (hi + lo) / 2; lo = mid - 10; hi = mid + 10; }
-    /* Faint rules at the scale's ten-dB lines. */
-    for (float d = ceilf(lo / 10) * 10; d < hi; d += 10) {
-        const int r = y + 1 + (int)((hi - d) / (hi - lo) * gh);
-        if (r > y && r < y + 1 + gh) lap_hline(x, r, gw, '.', LAP_UI_FAINT);
+    lap_hline(x, y + h - 1, gw, '-', LAP_UI_FAINT);
+    lap_put_str(x, y + h - 1, "-60s", LAP_UI_DIM);
+    lap_put_str(x + gw / 2 - 2, y + h - 1, "-30s", LAP_UI_DIM);
+    lap_put_str(x + gw - 3, y + h - 1, "now", LAP_UI_DIM);
+}
+
+/* ---- TURN ------------------------------------------------------------------ */
+
+static const char *wind(float deg)
+{
+    static const char *const W[16] = { "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW" };
+    return W[(int)(deg / 22.5f + 0.5f) & 15];
+}
+static const char *way_text(char *b, size_t cap, float deg)
+{
+    const int d = ((int)(deg + 0.5f) % 360 + 360) % 360;
+    if (s.compass) snprintf(b, cap, "%d %s", d, wind((float)d));
+    else if (!d) snprintf(b, cap, "start");
+    else snprintf(b, cap, d > 180 ? "%d left" : "%d right", d > 180 ? 360 - d : d);
+    return b;
+}
+/* What stands in the way of a direction, or NULL. */
+static const char *turn_trouble(void)
+{
+    if (!s.sensor) return "This board has no motion sensor";
+    if (s.compass) return s.head.head_state == LAP_HEAD_ROUGH ? "COMPASS ROUGH: directions +-20 deg" : NULL;
+    if (s.head.head_state == LAP_HEAD_BENT) return "IRON NEAR THE COMPASS: counted from start";
+    return "COMPASS NOT SET UP: counted from start";
+}
+static void rose(int x, int y, int w, int h)
+{
+    const float top = s.kfig.heard && s.kfig.top_db > s.fig.top_db ? s.kfig.top_db : s.fig.top_db, hi = ceilf(top / 5) * 5, lo = hi - 30;
+    if (!lap_polar_begin(&s.plot, x + 2, y + 1, w - 4, h - 2)) return;
+    lap_polar_rings(&s.plot, 3, TRIAL_A(LAP_BLUE));
+    lap_polar_ray(&s.plot, 0, 0, 1, 4, LAP_UI_FAINT);
+    lap_polar_ray(&s.plot, 90, 0, 1, 4, LAP_UI_FAINT);
+    lap_polar_ray(&s.plot, 180, 0, 1, 4, LAP_UI_FAINT);
+    lap_polar_ray(&s.plot, 270, 0, 1, 4, LAP_UI_FAINT);
+    if (s.kfig.heard) lap_polar_shape(&s.plot, &s.kept, 0, lo, hi, 2, LAP_UI_DIM);
+    if (s.fig.heard) lap_polar_shape(&s.plot, &s.turn, 0, lo, hi, 1, TRIAL_A(LAP_GREEN | LAP_BRIGHT));
+    if (s.fig.clear) lap_polar_ray(&s.plot, s.fig.top_deg, 0, 1, 1, TRIAL_A(LAP_YELLOW | LAP_BRIGHT));
+    if (s.sensor) lap_polar_ray(&s.plot, s.ahead, 0.55f, 1, 1, TRIAL_A(LAP_WHITE | LAP_BRIGHT));
+    lap_plot_flush(&s.plot);
+    static const char *const NORTH[4] = { "N", "E", "S", "W" }, *const START[4] = { "0", "90", "180", "90" };
+    for (int i = 0; i < 4; i++) {
+        const char *t = (s.compass ? NORTH : START)[i];
+        int c, r;
+        lap_polar_cell(&s.plot, (float)i * 90, 1, &c, &r);
+        if (i == 0) r = y;
+        if (i == 2) r = y + h - 1;
+        if (i == 1) c += 2;
+        if (i == 3) c -= 1 + (int)strlen(t);
+        if (!(i & 1)) c -= (int)strlen(t) / 2;
+        if (c >= x && c + (int)strlen(t) <= x + w) lap_put_str(c, r, t, i ? LAP_UI_TEXT : TRIAL_A(LAP_RED | LAP_BRIGHT));
     }
-    const bool alarm = s.cfg.al_on && s.cfg.al_db > lo && s.cfg.al_db < hi;
-    int ar = -1;
-    if (alarm) {
-        ar = y + 1 + (int)((hi - s.cfg.al_db) / (hi - lo) * gh);
-        if (ar > y && ar < y + 1 + gh) lap_hline(x, ar, gw, '-', TRIAL_A(LAP_RED));
-        else ar = -1;
+    char t[8];
+    int c, r;
+    for (int k = 1; k <= 2 && s.fig.heard; k++) {               /* the rings, 10 dB each */
+        lap_polar_cell(&s.plot, 45, (float)k / 3, &c, &r);
+        snprintf(t, sizeof(t), "%.0f", (double)(lo + 10 * (float)k));
+        lap_put_str(c, r, t, LAP_UI_DIM);
     }
-    trial_braille(x, y + 1, gw, gh, s.hist, s.hist_n, lo, hi, s.cfg.al_on && !s.cfg.al_below ? s.cfg.al_db : -15,
-                  TRIAL_A(LAP_GREEN | LAP_BRIGHT), TRIAL_A(LAP_RED | LAP_BRIGHT), true);
-    char v[12];
-    snprintf(v, sizeof(v), "%.0f", (double)hi);
-    lap_put_str(x + gw + 1, y + 1, v, LAP_UI_DIM);
-    snprintf(v, sizeof(v), "%.0f", (double)lo);
-    lap_put_str(x + gw + 1, y + gh, v, LAP_UI_DIM);
-    if (ar > y + 1 && ar < y + gh) lap_put_str(x + gw + 1, ar, "ALM", TRIAL_A(LAP_UI_ALARM));
+}
+static int put_clip(int x, int y, int room, const char *text, uint8_t attr);
+/* The turn in a sentence, or what stands in its way. */
+static void turn_says(int x, int y, int w)
+{
+    uint8_t ink = LAP_UI_TEXT;
+    const char *bad = turn_trouble();
+    char l[64], b[16];
+    if (!s.sensor || (s.small && bad)) { snprintf(l, sizeof(l), "%s", bad); ink = TRIAL_A(LAP_UI_WARN); }
+    else if (!s.fig.clear) {
+        if (s.fig.heard * 2 < LAP_POLAR_WAYS) snprintf(l, sizeof(l), "TURN ROUND SLOWLY: %d%% done", s.fig.heard * 100 / LAP_POLAR_WAYS);
+        else snprintf(l, sizeof(l), "NO CLEAR WAY: %.0f dB between them", (double)(s.fig.top_db - s.fig.low_db));
+        ink = TRIAL_A(LAP_CYAN | LAP_BRIGHT);
+    } else if (s.kfig.clear) snprintf(l, sizeof(l), "%.1f dB %s than the kept turn", (double)fabsf(s.fig.top_db - s.kfig.top_db), s.fig.top_db >= s.kfig.top_db ? "stronger" : "weaker");
+    else snprintf(l, sizeof(l), "weakest %.0f dB below, at %s", (double)(s.fig.top_db - s.fig.low_db), way_text(b, sizeof(b), s.fig.low_deg));
+    put_clip(x, y, w, l, ink);
+}
+/* What the turn says, and beside it what the kept one said. Eight rows. */
+static void turn_figures(int x, int y, int w)
+{
+    static const char *const NAME[5] = { "STRONGEST", "LEVEL", "WIDTH", "OVER BACK", "TURNED" };
+    char t[2][20], b[16];
+    const bool two = s.kfig.heard && w >= 32;
+    trial_rule(x, y, w, two ? "THIS TURN" : "TURN", two ? "KEPT" : NULL, LAP_WHITE | LAP_BRIGHT);
+    for (int i = 0; i < 5; i++) {
+        for (int k = 0; k < 2; k++) {
+            const lap_polar_fig_t *f = k ? &s.kfig : &s.fig;
+            snprintf(t[k], sizeof(t[k]), "--");
+            if (!f->heard) continue;
+            if (i == 0 && f->clear) snprintf(t[k], sizeof(t[k]), "%s", way_text(b, sizeof(b), f->top_deg));
+            if (i == 1) snprintf(t[k], sizeof(t[k]), "%.1f dBFS", (double)f->top_db);
+            if (i == 2 && f->clear && f->width_deg > 0) snprintf(t[k], sizeof(t[k]), "%.0f deg", (double)f->width_deg);
+            if (i == 3 && f->clear && f->back_db != 0) snprintf(t[k], sizeof(t[k]), "%.0f dB", (double)f->back_db);
+            if (i == 4) snprintf(t[k], sizeof(t[k]), "%d%%", f->heard * 100 / LAP_POLAR_WAYS);
+        }
+        lap_put_str(x, y + 1 + i, NAME[i], LAP_UI_DIM);
+        put_clip(x + 10, y + 1 + i, w - 10, t[0], i == 0 ? TRIAL_A(LAP_YELLOW | LAP_BRIGHT) : TRIAL_A(LAP_GREEN | LAP_BRIGHT));
+        if (two) put_clip(x + w - 11, y + 1 + i, 11, t[1], LAP_UI_DIM);
+    }
+    turn_says(x, y + 6, w);
+    const char *bad = turn_trouble();
+    if (s.sensor && bad) put_clip(x, y + 7, w, bad, TRIAL_A(LAP_UI_WARN));
+}
+/* The same in a narrow column, name over figure. */
+static void turn_column(int x, int y, int w)
+{
+    char t[20], b[16];
+    const lap_polar_fig_t *f = &s.fig;
+    static const char *const NAME[4] = { "STRONGEST", "OVER BACK", "WIDTH", "TURNED" };
+    for (int i = 0; i < 4; i++) {
+        snprintf(t, sizeof(t), "--");
+        if (i == 0 && f->clear) snprintf(t, sizeof(t), "%s", way_text(b, sizeof(b), f->top_deg));
+        if (i == 1 && f->clear && f->back_db != 0) snprintf(t, sizeof(t), "%.0f dB", (double)f->back_db);
+        if (i == 2 && f->clear && f->width_deg > 0) snprintf(t, sizeof(t), "%.0f deg", (double)f->width_deg);
+        if (i == 3) snprintf(t, sizeof(t), "%d%%", f->heard * 100 / LAP_POLAR_WAYS);
+        put_clip(x, y + i * 3, w, NAME[i], LAP_UI_DIM);
+        put_clip(x, y + i * 3 + 1, w, t, i ? TRIAL_A(LAP_GREEN | LAP_BRIGHT) : TRIAL_A(LAP_YELLOW | LAP_BRIGHT));
+    }
+}
+/* The level now and where you point, one row. */
+static void turn_now(int x, int y, int w)
+{
+    char l[64], b[16];
+    snprintf(l, sizeof(l), "%.1f dBFS", s.m.have_now ? (double)s.m.level : -99.9);
+    const int at = x + put_clip(x, y, w, s.m.have_level ? l : "--", s.m.have_level ? level_ink(s.m.level) : LAP_UI_DIM);
+    if (s.sensor) { snprintf(l, sizeof(l), "  at %s", way_text(b, sizeof(b), s.ahead)); put_clip(at, y, x + w - at, l, LAP_UI_TEXT); }
 }
 
 /* Since START: the run's own low, mean and high, how many readings and
@@ -788,8 +1017,10 @@ static void watch_view(int x, int y, int w)
     trial_rule(x, y, w, "ALARM", r, LAP_WHITE | LAP_BRIGHT);
     char past[12];
     burst_fmt_clock(meter_alarm_secs(a), past, sizeof(past));
-    if (!s.cfg.al_on) put_clip(x, y + 1, w, "off: OPTIONS > ALARM arms it", LAP_UI_DIM);
-    else if (s.ran && a->in) {
+    if (!s.cfg.al_on) {
+        snprintf(l, sizeof(l), "off, set to %s %.1f dBFS", SIDE_NAMES[s.cfg.al_below], (double)s.cfg.al_db);
+        put_clip(x, y + 1, w, l, LAP_UI_DIM);
+    } else if (s.ran && a->in) {
         snprintf(l, sizeof(l), "TRIPPED %.1f  %lu trip%s  %s past", (double)s.m.level, (unsigned long)a->trips, a->trips == 1 ? "" : "s", past);
         put_clip(x, y + 1, w, l, TRIAL_A(LAP_UI_ALARM));
     } else {
@@ -819,7 +1050,7 @@ static void watch_view(int x, int y, int w)
     else if (L->lines) {
         snprintf(l, sizeof(l), "off: %lu lines in %s", (unsigned long)L->lines, file_name(L->path));
         put_clip(x, y + 3, w, l, LAP_UI_DIM);
-    } else put_clip(x, y + 3, w, "off: LOG l writes a CSV to the card", LAP_UI_DIM);
+    } else put_clip(x, y + 3, w, "off, nothing written yet", LAP_UI_DIM);
 }
 
 static void session_view(int x, int y, int w)
@@ -1075,11 +1306,18 @@ static trial_rect_t frame(void)
     if (s.log.on) snprintf(s.key_log, sizeof(s.key_log), "%lu LINES", (unsigned long)s.log.lines);
     else snprintf(s.key_log, sizeof(s.key_log), "%s", s.log.err[0] ? "FAILED" : "OFF");
     int n = 0;
-    s.keys[n++] = (lap_btn_t){ t->on ? "STOP" : "START", t->key_text[0], 's', t->on, false, false };
-    s.keys[n++] = (lap_btn_t){ "RADIO", t->key_text[1], 'r', false, t->on, false };
-    s.keys[n++] = (lap_btn_t){ "VIEW", s.page ? "STATS" : "LIVE", 'v', false, false, false };
-    s.keys[n++] = (lap_btn_t){ "LOG", s.key_log, 'l', s.log.on, false, s.log.err[0] != 0 };
-    s.keys[n++] = (lap_btn_t){ "NOTE", "SAVE", 'n', false, false, false };
+    static const char *const PAGE[PAGES] = { "LIVE", "TURN", "STATS" };
+    /* A small square has one row of keys: RADIO and START wait in OPTIONS,
+       START comes out when nothing runs. */
+    const bool tight = lap_cols() < 50 && lap_rows() < 40, turn = s.page == TURN;
+    if (!tight || !t->on) s.keys[n++] = (lap_btn_t){ t->on ? "STOP" : "START", t->key_text[0], 's', t->on, false, false };
+    if (!tight && !turn) s.keys[n++] = (lap_btn_t){ "RADIO", t->key_text[1], 'r', false, t->on, false };
+    s.keys[n++] = (lap_btn_t){ "VIEW", PAGE[s.page], 'v', false, false, false };
+    if (turn) {
+        s.keys[n++] = (lap_btn_t){ "KEEP", s.kfig.heard ? "KEPT" : "TURN", 'k', s.kfig.heard > 0, false, false };
+        if (!tight || t->on) s.keys[n++] = (lap_btn_t){ "CLEAR", "TURN", 'c', false, false, false };
+    } else s.keys[n++] = (lap_btn_t){ "LOG", s.key_log, 'l', s.log.on, false, s.log.err[0] != 0 };
+    if (!tight || (!turn && t->on)) s.keys[n++] = (lap_btn_t){ "NOTE", "SAVE", 'n', false, false, false };
     s.keys[n++] = (lap_btn_t)LAP_BTN_OPTIONS;
     s.nkeys = n;
     const int W = lap_cols(), H = lap_rows();
@@ -1088,7 +1326,7 @@ static trial_rect_t frame(void)
 
     const int bh = H - kh - 1;
     static char title[32];
-    snprintf(title, sizeof(title), s.page ? " %s: STATS " : " %s ", t->name);
+    snprintf(title, sizeof(title), s.page == STATS ? " %s: STATS " : s.page == TURN ? " %s: TURN " : " %s ", t->name);
     lap_ui_bezel(0, 0, W, bh, title);
     char badge[12];
     snprintf(badge, sizeof(badge), " %s ", t->maturity);
@@ -1104,7 +1342,11 @@ static trial_rect_t frame(void)
     snprintf(status, sizeof(status), "%c %s", running ? '*' : failed ? '!' : '-', state);
     int sx = x, sw = w;
     route(&sx, last, &sw, 1);
-    if ((int)strlen(status) > sw && sw > 0) status[sw] = 0;
+    if ((int)strlen(status) > sw && sw > 0) {               /* whole words: the RADIOS panel and START say the rest */
+        status[sw] = 0;
+        char *half = strrchr(status, ':');
+        if (half) *half = 0;
+    }
     lap_put_str(sx, last, status, running ? TRIAL_A(LAP_GREEN | LAP_BRIGHT)
                                   : failed ? TRIAL_A(LAP_YELLOW | LAP_BRIGHT) : LAP_UI_DIM);
     if (t->feedback[0]) lap_put_str(1, bh, t->feedback, LAP_UI_DIM);
@@ -1122,6 +1364,11 @@ static void build_lines(void)
         burst_fmt_clock(meter_alarm_secs(&s.m.alarm), past, sizeof(past));
         snprintf(L[n++], TRIAL_LINE, "ALARM   %s, %s %.1f: %lu trip%s, %s past", s.cfg.al_on ? "on" : "off",
                  SIDE_NAMES[s.cfg.al_below], (double)s.cfg.al_db, (unsigned long)s.m.alarm.trips, s.m.alarm.trips == 1 ? "" : "s", past);
+    }
+    if (s.fig.clear && n < TRIAL_LINES) {
+        char b[16];
+        snprintf(L[n++], TRIAL_LINE, "TURN    strongest %s %s", way_text(b, sizeof(b), s.fig.top_deg), s.compass ? "" : "of the start");
+        if (n < TRIAL_LINES) snprintf(L[n++], TRIAL_LINE, "        %.1f dBFS, %.0f deg wide, %.0f dB over back", (double)s.fig.top_db, (double)s.fig.width_deg, (double)s.fig.back_db);
     }
     if ((s.log.on || s.log.lines) && n < TRIAL_LINES)
         snprintf(L[n++], TRIAL_LINE, "LOG     %s, %lu lines", file_name(s.log.path), (unsigned long)s.log.lines);
@@ -1157,12 +1404,13 @@ static void page_live(trial_flow_t *f)
     int x, y, w, h;
     if (take(f, 6, &x, &y, &w)) now_view(x, y, w);
     if (f->cols > 1) {
-        /* Landscape: the run under the scale, the history a column of its own. */
-        if (take(f, 4, &x, &y, &w)) watch_view(x, y, w);
+        /* Landscape: the last minute over all the other columns, the run below it. */
         if (take(f, 7, &x, &y, &w)) bar_view(x, y, w);
-        if (take(f, 4, &x, &y, &w)) run_view(x, y, w);
-        f->y = f->r.y + f->r.h;
-        if (rest(f, 5, &x, &y, &w, &h)) hist_view(x, y, w, h);
+        x = f->r.x + f->cw + 2; w = f->r.w - f->cw - 2; y = f->r.y;
+        hist_view(x, y, w, f->r.h - 5);
+        y += f->r.h - 4;
+        run_view(x, y, w / 2 - 1);
+        watch_view(x + w / 2 + 1, y, w - w / 2 - 1);
         return;
     }
     if (take(f, 7, &x, &y, &w)) bar_view(x, y, w);
@@ -1171,6 +1419,30 @@ static void page_live(trial_flow_t *f)
         const int hh = h - 5;
         hist_view(x, y, w, hh);
         run_view(x, y + hh + 1, w);
+    }
+}
+
+static void page_turn(trial_flow_t *f, bool small)
+{
+    const trial_rect_t r = f->r;
+    if (f->cols > 1) {
+        const int rw = r.h * 17 / 10 + 6 < r.w * 45 / 100 ? r.h * 17 / 10 + 6 : r.w * 45 / 100, x = r.x + rw + 2, w = r.w - rw - 2;
+        rose(r.x, r.y, rw, r.h);
+        turn_now(x, r.y, w);
+        turn_figures(x, r.y + 2, w);
+        if (r.h > 16) hist_view(x, r.y + 11, w, r.h - 11);
+    } else if (small) {
+        const int rw = r.w - 13;
+        turn_now(r.x, r.y, r.w);
+        rose(r.x, r.y + 1, rw, r.h - 2);
+        turn_column(r.x + rw + 1, r.y + 2, 12);
+        turn_says(r.x, r.y + r.h, r.w);
+    } else {
+        const int rh = r.w * 10 / 17 + 2 < r.h - 18 ? r.w * 10 / 17 + 2 : r.h - 18;
+        turn_now(r.x, r.y, r.w);
+        rose(r.x, r.y + 1, r.w, rh);
+        turn_figures(r.x, r.y + 2 + rh, r.w);
+        if (r.h - rh - 11 > 5) hist_view(r.x, r.y + rh + 11, r.w, r.h - rh - 11);
     }
 }
 
@@ -1196,7 +1468,10 @@ static void draw(void)
     trial_refresh(&s.t);
     radio_track();
     radio_resolve();
+    head_read();
+    if (trial_due(&s.t)) start();
     pump();
+    turn_read();
     drain();
     log_step();
     exp_step();
@@ -1213,9 +1488,18 @@ static void draw(void)
     trial_flow_t f;
     trial_flow_init(&f, in, 37);
     int x, y, w;
-    const int gh = f.cols > 1 ? 6 : 7;
+    const bool small = f.cols == 1 && in.h < 24;
+    s.small = small;
+    if (s.page == TURN && s.ran) { page_turn(&f, small); return; }
+    const int gh = small ? 3 : f.cols > 1 ? 6 : 7;      /* the frequency in big figures */
     if (take(&f, gh, &x, &y, &w)) glass(x, y, w, gh, live);
-    if (s.page) page_stats(&f);
+    if (small && s.ran && !s.page) {
+        int h;
+        if (take(&f, 6, &x, &y, &w)) now_view(x, y, w);
+        if (rest(&f, 4, &x, &y, &w, &h)) hist_view(x, y, w, h);
+        return;
+    }
+    if (s.page == STATS) page_stats(&f);
     else if (!s.ran) page_idle(&f);
     else page_live(&f);
 }
@@ -1230,7 +1514,20 @@ static bool key(lap_key_t k, char ch)
         s.view_ms = 0;
         return true;
     case 'o': options_open(); return true;
-    case 'v': s.page = !s.page; return true;
+    case 'v': s.page = (s.page + 1) % PAGES; return true;
+    case 'k':
+        if (s.page != TURN) return false;
+        if (!s.fig.heard) { say("Nothing to keep yet: turn round first"); return true; }
+        s.kept = s.turn; s.kfig = s.fig;
+        lap_save_write("turn", &s.kept, sizeof(s.kept), s.compass ? 2 : 1);
+        lap_polar_clear(&s.turn); lap_polar_read(&s.turn, &s.fig); s.gyro_deg = 0;
+        say("Kept: the next turn is drawn over it");
+        return true;
+    case 'c':
+        if (s.page != TURN) return false;
+        if (!s.fig.heard && s.kfig.heard) { lap_polar_clear(&s.kept); lap_polar_read(&s.kept, &s.kfig); lap_save_write("turn", &s.kept, sizeof(s.kept), 0); say("The kept turn is gone too"); return true; }
+        lap_polar_clear(&s.turn); lap_polar_read(&s.turn, &s.fig); s.gyro_deg = 0;
+        return true;
     case 'l': log_toggle(); return true;
     default: return trial_key(&s.t, ch, s.n < s.room ? s.n : s.room);
     }
@@ -1251,6 +1548,11 @@ static void enter(void)
     s.last_src = -1;
     cfg_load();
     s.hz = s.cfg.hz;
+    uint32_t kind = 0;
+    if (lap_save_read("turn", &s.kept, sizeof(s.kept), &kind) != (int)sizeof(s.kept) || !kind) lap_polar_clear(&s.kept);
+    lap_polar_read(&s.kept, &s.kfig);
+    trial_refresh(&s.t);
+    start();                        /* it listens as soon as it is open */
 }
 
 static void leave(void)
@@ -1261,7 +1563,7 @@ static void leave(void)
     if (s.cfg_dirty && s.cfg_job < 0) lap_save_write("cfg", &s.cfg, sizeof(s.cfg), CFG_SCHEMA);
 }
 
-LAP_APP(.id = "level", .name = "CARRIER LEVEL", .sub = "signal level and log", .version = "1.2.0",
+LAP_APP(.id = "level", .name = "CARRIER LEVEL", .sub = "one signal, and which way", .version = "2.0.6",
         .author = "LakeShark", .icon = LAP_ICON_WAVE, .color = LAP_GREEN, .flags = LAP_CAP_RADIO_RX,
         .icon_art = { "      .   ", "     ##   ", "   ####   ", " ######   ", "__________", " CARRIER  " },
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

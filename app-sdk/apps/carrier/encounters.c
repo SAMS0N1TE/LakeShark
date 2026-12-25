@@ -7,6 +7,16 @@ static float interval(void) {
     int n=cg->v.encounter_level*2;
     return between(cg->encounters.cadence[n],cg->encounters.cadence[n+1]);
 }
+/* A fight won buys a full interval of quiet, whatever was due: the clock does not run on through the fight. */
+void cg_encounter_rest(void) {
+    for(int i=0;i<GAME_CONTACTS;i++) {
+        const game_contact *c=&cg->v.contacts[i];
+        if(c->active && c->hostile && c->jump_out<=0 && distance(c->position,cg->v.player.position)<900) return;
+    }
+    const float quiet=interval();
+    if(cg->encounter_due<quiet) cg->encounter_due=quiet;
+    if(cg->cruise.due<quiet) cg->cruise.due=quiet;
+}
 static bool enabled(void) {
     return cg->v.traffic_mode!=2 && !cg->v.player.docked && !cg->v.player.dead && cg->v.jump==JUMP_IDLE;
 }
@@ -29,7 +39,7 @@ void game_set_traffic(int mode) {
     cg->v.traffic_mode=mode;
     for(int i=0;i<GAME_CONTACTS;i++) {
         game_contact *c=&cg->v.contacts[i];
-        if((mode==1 && cg->mapped[i]) || (mode==2 && !c->live)) {
+        if((mode==1 && (cg->mapped[i] || c->live)) || (mode==2 && !c->live)) {
             c->active=false;c->jump_out=0;cg->mapped[i]=false;
             memset(&cg->encounter[i],0,sizeof(cg->encounter[i]));
         }
@@ -67,7 +77,7 @@ bool cg_encounter_spawn(cg_encounter_kind kind) {
     }
     uint32_t r=cg_rand(&cg->encounter_rng);
     int n=1;
-    if(kind==CE_PIRATES) n=game_pirate_pack(r,v->systems[v->system].government);
+    if(kind==CE_PIRATES) n=cg_arcade_pack(game_pirate_pack(r,v->systems[v->system].government));
     if(kind==CE_CONVOY) n=3+(int)(r%3); /* 2-4 freighters plus escort */
     if(kind==CE_PATROL || kind==CE_HUNTERS) n=2;
     if(kind==CE_SMUGGLERS) n=4;
@@ -190,6 +200,9 @@ void cg_encounter_hit(int i,bool player) {
         if(f->kind==CE_CONVOY || f->kind==CE_LANE || f->kind==CE_EXPLORER ||
             f->kind==CE_PROSPECTOR || f->kind==CE_SMUGGLERS) f->fleeing=true;
         if(player && (f->escort || f->kind==CE_PIRATES || f->kind==CE_HUNTERS)) {
+            /* a pirate was wanted before the player fired; shooting back used to cost the
+               bounty and put "unlawful destruction" on the commander's record */
+            if(f->kind!=CE_PIRATES) cg->crime[j]=true;
             cg->provoked[j]=true;cg->v.contacts[j].hostile=true;
         }
         cg->encounter_enemy[j]=enemy(j);

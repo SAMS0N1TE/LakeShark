@@ -22,6 +22,10 @@ extern "C" {
 #endif
 
 const char *lap_rx_why(char *out, size_t n, int err, int radio);         /* returns out */
+/* The part of the air that never reached the app, "LOST 4%", or "" while nothing
+   is missing: samples come faster than the app reads them. st from lap_rx_status.
+   Say it in red; what is heard then has holes. */
+const char *lap_rx_lost(char *out, size_t n, const lap_rx_status_t *st);
 /* The same for lap_packet_open, lap_edges_open and lap_scan_start: packets do
    not wait for the I/Q session that all apps share. */
 const char *lap_packet_why(char *out, size_t n, int err, int radio);

@@ -12,16 +12,17 @@
  * a few of them, a mean, a shift of the history. It never draws. RADIOS
  * lists it with STOP; WATCH here does the same.
  *
- * The screen is the board's controls around SENTRY's own tower: the glass
- * frequency, the annunciator rail, a braille history of the channel level
- * with the carrier's on/off tape under it, the VFD bargraph, the tap keys
- * and one OPTIONS list.
+ * It learns the channel: 28 days of 24 hours, kept on the card for each
+ * channel (lap_week). From five days on a carrier at an hour that never had
+ * one is NEW: red on the page, in the notice and on the timeline.
  *
  * The radio is tuned WATCH_OFFSET below the channel so the channel never
  * sits on the receiver's own centre spur (the usual offset-tuning trick). */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
 #include "sentry_log.h"
+#include "lap_week.h"
+#include "lap_day.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,8 @@
 #define CARD_DIR "/sdcard/lakeshark/sentry"
 #define CARD_Q 2048
 #define PREFS_SCHEMA 1u
+#define WEEK_SCHEMA 1u
+#define WEEK_EVERY 600000u      /* ms between two saves of what was learned */
 #define NWIDTHS 4
 
 LAP_ICON_PX("....................",
@@ -61,14 +64,14 @@ typedef struct {
     uint64_t watch_hz;
     uint8_t threshold, width, hold_ds, min_ds;
     uint8_t notify, alert, after_s, quiet_on;
-    uint8_t quiet_from, quiet_until, log_on, pad;
+    uint8_t quiet_from, quiet_until, log_on, new_only;
     char radio[16];
 } prefs_t;
 
 typedef struct { int gw, floor, mhz, width, radio; } cols_t;
 
 enum { PAGE_WATCH, PAGE_EVENTS };
-enum { JOB_NONE, JOB_DIR, JOB_SIZE, JOB_HEADER, JOB_LOG, JOB_EXPORT, JOB_PREFS };
+enum { JOB_NONE, JOB_DIR, JOB_SIZE, JOB_HEADER, JOB_LOG, JOB_EXPORT, JOB_PREFS, JOB_WEEK };
 
 static struct {
     lap_rx_config_t cfg;
@@ -87,11 +90,17 @@ static struct {
     sentry_ring_t ring;
     sentry_day_t day;
     lap_time_t t_now, t_start;
+    lap_week_t week, week_out;        /* what this channel does, and the copy on its way to the card */
+    char week_slot[16], out_slot[16];
+    bool week_dirty, week_send;
+    uint32_t week_at, learn_ms, heard_ms, open_ms;
+    int pick;                         /* a cell of the week, -1: now */
+    int wx, wy, wcw, dx, dy, dcw, drows;
     bool told;
     char why[48];
     lap_service_t svc;
     char key_text[4][16];
-    lap_btn_t keys[5];
+    lap_btn_t keys[4];
     lap_opt_t rows[5];
     lap_opt_list_t options;
     char radio_label[32], detail[40], title[32];
@@ -174,6 +183,7 @@ static void prefs_load(void)
     s.p.alert = q->alert != 0;
     s.p.quiet_on = q->quiet_on != 0;
     s.p.log_on = q->log_on != 0;
+    s.p.new_only = q->new_only != 0;
     memcpy(s.p.radio, q->radio, sizeof(s.p.radio));
     s.p.radio[sizeof(s.p.radio) - 1] = 0;
 }
@@ -182,6 +192,54 @@ static void prefs_changed(void)
 {
     s.prefs_dirty = true;
     s.prefs_at = lap_millis();
+}
+
+/* ---- what the channel usually does ------------------------------------------- */
+
+static uint32_t today(void) { return s.t_now.synced ? lap_week_day(s.t_now.year, s.t_now.month, s.t_now.day) : 0; }
+static void week_load(void)
+{
+    uint32_t schema = 0;
+    snprintf(s.week_slot, sizeof(s.week_slot), "w%lu", (unsigned long)(s.p.watch_hz / 1000u));
+    if (lap_save_read(s.week_slot, &s.week, sizeof(s.week), &schema) != (int)sizeof(s.week) || schema != WEEK_SCHEMA)
+        memset(&s.week, 0, sizeof(s.week));
+    s.week_dirty = false;
+    s.week_at = lap_millis();
+    s.pick = -1;
+}
+static void week_keep(void)                             /* a copy goes to the card when it has time */
+{
+    if (!s.week_dirty) return;
+    s.week_out = s.week;
+    snprintf(s.out_slot, sizeof(s.out_slot), "%s", s.week_slot);
+    s.week_send = true;
+    s.week_dirty = false;
+    s.week_at = lap_millis();
+}
+static void learn(uint32_t now)
+{
+    uint32_t dt = now - s.learn_ms;
+    s.learn_ms = now;
+    if (dt > 2000) dt = 0;                              /* the radio was away */
+    lap_time(&s.t_now);
+    const uint32_t day = today();
+    if (!day) return;
+    lap_week_look(&s.week, day, s.t_now.hour, dt);
+    if (s.det.up && s.det.counted && !s.det.npend) lap_week_hit(&s.week, day, s.t_now.hour, 0, dt);
+    s.week_dirty = true;
+    if (now - s.week_at >= WEEK_EVERY) week_keep();
+}
+static bool is_new(const sentry_ev_t *e) { return e->is >= LAP_WEEK_NEW; }
+static const char *const DAYS[7] = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" };
+static void usual_text(char *o, size_t cap, int is, int seen, int of, int hour, int weekday)
+{
+    switch (is) {
+    case LAP_WEEK_NEW: snprintf(o, cap, "NEVER AT %02d:00 in %d days", hour, of); break;
+    case LAP_WEEK_NEW_DAY: snprintf(o, cap, "NEVER ON A %s at %02d:00, %d heard", DAYS[weekday], hour, of); break;
+    case LAP_WEEK_RARE: snprintf(o, cap, "rare at %02d:00, %d of %d days", hour, seen, of); break;
+    case LAP_WEEK_USUAL: snprintf(o, cap, "usual at %02d:00, %d of %d days", hour, seen, of); break;
+    default: snprintf(o, cap, "%02d:00 learned on %d of %d days", hour, of, LAP_WEEK_ENOUGH);
+    }
 }
 
 /* ---- the radio ------------------------------------------------------------- */
@@ -215,7 +273,7 @@ static void open_rx(void)
     s.rate = 250000;
     if (s.rate > r->max_rate) s.rate = r->max_rate;
     if (s.rate < r->min_rate) s.rate = r->min_rate;
-    if (s.p.watch_hz < r->min_hz + WATCH_OFFSET || s.p.watch_hz > r->max_hz) s.p.watch_hz = (r->min_hz + r->max_hz) / 2;
+    if (s.p.watch_hz < r->min_hz + WATCH_OFFSET || s.p.watch_hz > r->max_hz) { week_keep(); s.p.watch_hz = (r->min_hz + r->max_hz) / 2; week_load(); }
     s.cfg = (lap_rx_config_t){ s.p.watch_hz - WATCH_OFFSET, s.rate, LAP_GAIN_AUTO, LAP_RX_SPECTRUM_ONLY };
     s.h = lap_rx_open(s.radio, &s.cfg);
     if (s.h < 0) snprintf(s.why, sizeof(s.why), "%s would not open (%d)", r->name, s.h);
@@ -313,6 +371,13 @@ static void card_step(void)
         if (j >= 0) card_start(j, JOB_DIR);
         return;
     }
+    if (s.week_send) {
+        j = lap_save_write(s.out_slot, &s.week_out, sizeof(s.week_out), WEEK_SCHEMA);
+        if (j == LAP_SD_EBUSY) return;
+        s.week_send = false;
+        if (j >= 0) card_start(j, JOB_WEEK);
+        return;
+    }
     if (logging && s.log_stage == 0) {
         if (!s.path[0]) card_name();
         j = lap_sd_size(s.path);
@@ -351,6 +416,9 @@ static void card_step(void)
 
 static void card_last(void)
 {
+    week_keep();
+    if (s.week_send) lap_save_write(s.out_slot, &s.week_out, sizeof(s.week_out), WEEK_SCHEMA);
+    s.week_send = false;
     if (s.prefs_dirty) {
         lap_save_write("prefs", &s.p, sizeof(s.p), PREFS_SCHEMA);
         s.prefs_dirty = false;
@@ -471,7 +539,7 @@ static void tell(bool up)
     d->address = (uint32_t)(e->freq_hz / 1000u);      /* the channel, in kHz */
     snprintf(d->from, sizeof(d->from), "SENTRY");
     if (up)
-        snprintf(d->text, sizeof(d->text), "carrier up %s MHz +%d dB", mhz, (int)e->peak_db);
+        snprintf(d->text, sizeof(d->text), "carrier up %s MHz +%d dB%s", mhz, (int)e->peak_db, is_new(e) ? ", never at this hour" : "");
     else
         snprintf(d->text, sizeof(d->text), "carrier down %s MHz after %lu.%lu s, peak +%d dB", mhz,
                  (unsigned long)(e->len_ms / 1000u), (unsigned long)(e->len_ms / 100u % 10u), (int)e->peak_db);
@@ -482,14 +550,15 @@ static void ping(void)
 {
     const sentry_ev_t *e = &s.det.ev;
     char mhz[16];
+    if (s.p.new_only && !is_new(e)) return;
     fmt_mhz(mhz, sizeof(mhz), e->freq_hz);
     if (s.p.after_s)
         snprintf(s.notice, sizeof(s.notice), "%s MHz +%d dB, up %lu s", mhz, (int)e->peak_db,
                  (unsigned long)(sentry_det_len(&s.det) / 1000u));
     else
         snprintf(s.notice, sizeof(s.notice), "%s MHz +%d dB", mhz, (int)e->peak_db);
-    if (s.p.alert) lap_alert("CARRIER UP", s.notice, LAP_ALERT_WARN);
-    else if (s.p.notify) lap_notify("CARRIER UP", s.notice);
+    if (s.p.alert) lap_alert(is_new(e) ? "NEVER AT THIS HOUR" : "CARRIER UP", s.notice, LAP_ALERT_WARN);
+    else if (s.p.notify) lap_notify(is_new(e) ? "NEVER AT THIS HOUR" : "CARRIER UP", s.notice);
 }
 
 static void stamp(void)
@@ -550,7 +619,14 @@ static void watch(void)
     s.det.min_ms = s.p.min_ds * 100u;
     const int ev = sentry_det_feed(&s.det, now, s.level);
     if (ev & SENTRY_START) stamp();
+    learn(now);
     if (ev & SENTRY_COUNTED) {
+        sentry_ev_t *e = &s.det.ev;
+        int seen = 0, of = 0;
+        const uint32_t day = e->clock_set ? lap_week_day(e->year, e->month, e->day) : 0;
+        e->is = day ? (uint8_t)lap_week_is(&s.week, day, e->hour, &seen, &of) : LAP_WEEK_LEARNING;
+        e->is_seen = (uint8_t)seen; e->is_of = (uint8_t)of;
+        if (day) lap_week_hit(&s.week, day, e->hour, 1, 0);
         s.told = false;
         tell(true);
     }
@@ -560,6 +636,7 @@ static void watch(void)
         if (!quiet_now()) ping();
     }
     if (ev & SENTRY_DOWN) finish();
+    if (s.det.up) s.heard_ms = now;
     s.tape[HIST - 1] = s.det.up;
 }
 
@@ -589,7 +666,7 @@ static void start_service(void)
 
 enum {
     OPT_THRESHOLD, OPT_WIDTH, OPT_HOLD, OPT_MINLEN, OPT_NOTIFY, OPT_ALERT, OPT_AFTER, OPT_QUIET, OPT_QFROM,
-    OPT_QUNTIL, OPT_LOG, OPT_NEWFILE, OPT_EXPORT, OPT_CLEAR, OPT_FREQ, OPT_RADIO
+    OPT_QUNTIL, OPT_LOG, OPT_NEWFILE, OPT_EXPORT, OPT_CLEAR, OPT_FREQ, OPT_RADIO, OPT_NEW, OPT_FORGET
 };
 static double opt_get(int id)
 {
@@ -605,6 +682,7 @@ static double opt_get(int id)
     case OPT_QFROM: return s.p.quiet_from;
     case OPT_QUNTIL: return s.p.quiet_until;
     case OPT_LOG: return s.p.log_on;
+    case OPT_NEW: return s.p.new_only;
     case OPT_FREQ: return (double)(s.p.watch_hz / 1000u) / 1000.0;
     default: return 0;
     }
@@ -612,7 +690,9 @@ static double opt_get(int id)
 static void retune(uint64_t hz)
 {
     cut();
+    week_keep();
     s.p.watch_hz = hz;
+    week_load();
     if (s.h > 0 && lap_rx_tune(s.h, hz - WATCH_OFFSET) != 0) open_rx();
 }
 static uint8_t clamp_u8(double v, int lo, int hi)
@@ -634,6 +714,13 @@ static void opt_set(int id, double v)
     case OPT_QUIET: s.p.quiet_on = v > 0.5; break;
     case OPT_QFROM: s.p.quiet_from = clamp_u8(v, 0, 23); break;
     case OPT_QUNTIL: s.p.quiet_until = clamp_u8(v, 0, 23); break;
+    case OPT_NEW: s.p.new_only = v > 0.5; break;
+    case OPT_FORGET:
+        memset(&s.week, 0, sizeof(s.week));
+        s.week_dirty = true;
+        week_keep();
+        say(LAP_UI_DIM, "this channel is learned afresh");
+        return;
     case OPT_LOG: set_log(v > 0.5); return;
     case OPT_NEWFILE: new_file(); return;
     case OPT_EXPORT: export_now(); return;
@@ -652,6 +739,7 @@ static const lap_opt_t DETECT_ROWS[] = {
 };
 static const lap_opt_t TELL_ROWS[] = {
     { .label = "NOTICE", .kind = LAP_OPT_TOGGLE, .id = OPT_NOTIFY },
+    { .label = "ONLY AT A NEW HOUR", .kind = LAP_OPT_TOGGLE, .id = OPT_NEW },
     { .label = "ALERT INSTEAD", .kind = LAP_OPT_TOGGLE, .id = OPT_ALERT },
     { .label = "ONLY WHEN UP FOR", .kind = LAP_OPT_LEVEL, .id = OPT_AFTER, .lo = 0, .hi = 60, .step = 1, .unit = "s" },
     { .label = "QUIET HOURS", .kind = LAP_OPT_TOGGLE, .id = OPT_QUIET },
@@ -663,10 +751,11 @@ static const lap_opt_t LOG_ROWS[] = {
     { .label = "NEW FILE", .kind = LAP_OPT_ACTION, .id = OPT_NEWFILE },
     { .label = "EXPORT LIST NOW", .kind = LAP_OPT_ACTION, .id = OPT_EXPORT },
     { .label = "CLEAR LIST", .kind = LAP_OPT_ACTION, .id = OPT_CLEAR },
+    { .label = "FORGET THE LEARNED DAYS", .kind = LAP_OPT_ACTION, .id = OPT_FORGET },
 };
 static const lap_opt_list_t DETECT_LIST = { "DETECT", DETECT_ROWS, 4, NULL, NULL };
-static const lap_opt_list_t TELL_LIST = { "TELL ME", TELL_ROWS, 6, NULL, NULL };
-static const lap_opt_list_t LOG_LIST = { "LOG", LOG_ROWS, 4, NULL, NULL };
+static const lap_opt_list_t TELL_LIST = { "TELL ME", TELL_ROWS, 7, NULL, NULL };
+static const lap_opt_list_t LOG_LIST = { "LOG", LOG_ROWS, 5, NULL, NULL };
 static void open_options(void)
 {
     const lap_radio_info_t *r = cur_radio();
@@ -714,22 +803,6 @@ static void choose_radio(void)
 
 /* ---- the screen ------------------------------------------------------------------------ */
 
-/* SENTRY's tower: the lamp is the carrier, lit only while one is up. */
-static void draw_tower(int x, int y)
-{
-    const bool up = s.det.up;
-    const uint8_t stone = A(LAP_BLUE | LAP_BRIGHT), lamp = up ? A(LAP_YELLOW | LAP_BRIGHT) : A(LAP_BLACK | LAP_BRIGHT);
-    lap_put_str(x, y + 0, up ? " \\ | / " : "       ", A(LAP_YELLOW));
-    lap_put_str(x, y + 1, "  .-.  ", stone);
-    lap_put_str(x, y + 2, " ( ", stone);
-    lap_put_cell(x + 3, y + 2, up ? '@' : 'o', lamp);
-    lap_put_str(x + 4, y + 2, " ) ", stone);
-    lap_put_str(x, y + 3, "  |=|  ", stone);
-    lap_put_str(x, y + 4, "  | |  ", A(LAP_CYAN));
-    lap_put_str(x, y + 5, " /| |\\ ", A(LAP_CYAN));
-    lap_put_str(x, y + 6, "/_|_|_\\", A(LAP_CYAN));
-}
-
 static int put(int x, int y, const char *txt, uint8_t attr)
 {
     lap_put_str(x, y, txt, attr);
@@ -752,6 +825,9 @@ static uint32_t on_air_today(void)
     return s.day.on_ms + (live_up() ? sentry_det_len(&s.det) : 0);
 }
 
+/* The one that is up counts from the moment it does, not when it has ended. */
+static unsigned long carriers_today(void) { return (unsigned long)s.day.count + live_up(); }
+
 static const char *width_name(uint32_t hz)
 {
     for (int i = 0; i < NWIDTHS; i++)
@@ -768,14 +844,11 @@ static void draw_status(int x, int y, int w)
         return;
     }
     if (s.log_failed) {
-        snprintf(t, sizeof(t), "card failed (%d): is one in? LOG l retries", s.card_err);
+        snprintf(t, sizeof(t), "card failed (%d): is one in?", s.card_err);
         lap_put_str(x, y, t, A(LAP_UI_ALARM));
         return;
     }
-    if (!s.p.log_on) {
-        lap_put_str(x, y, "LOG off: LOG l saves carriers to the card", LAP_UI_DIM);
-        return;
-    }
+    if (!s.p.log_on) return;
     int cx = x;
     if (!fit(&cx, y, end, "LOG on ", A(LAP_UI_LIVE))) return;
     if (s.log_stage != 3) {
@@ -820,8 +893,9 @@ static void draw_event_row(int x, int y, const sentry_ev_t *e, bool live, bool s
     char t[24];
     const uint8_t ta = live || sel ? LAP_UI_TEXT : LAP_UI_DIM;
     lap_put_cell(x, y, live ? '^' : sel ? '>' : ' ', live ? A(LAP_YELLOW | LAP_BRIGHT) : A(LAP_UI_VALUE));
+    if (is_new(e)) lap_put_cell(x + 1, y, '!', A(LAP_RED | LAP_BRIGHT));
     snprintf(t, sizeof(t), "%02u:%02u:%02u", e->hour, e->minute, e->second);
-    lap_put_str(x + 2, y, t, ta);
+    lap_put_str(x + 2, y, t, is_new(e) ? A(LAP_RED | LAP_BRIGHT) : ta);
     sentry_fmt_len(t, sizeof(t), e->len_ms);
     lap_put_str(x + 17 - (int)strlen(t), y, t, live ? A(LAP_UI_LIVE) : LAP_UI_TEXT);
     snprintf(t, sizeof(t), "+%d dB", (int)(e->peak_db + 0.5f));
@@ -904,65 +978,259 @@ static void read_timeline(uint32_t now)
     }
 }
 
+static void rule(int x, int y, int w, const char *name, const char *right)
+{
+    const int n = (int)strlen(name), r = (int)strlen(right);
+    lap_hline(x, y, w, '=', A(LAP_UI_FRAME));
+    lap_put_cell(x + 2, y, ' ', LAP_UI_TEXT);
+    lap_put_str(x + 3, y, name, LAP_UI_TEXT);
+    lap_put_cell(x + 3 + n, y, ' ', LAP_UI_TEXT);
+    if (!r || r + n + 9 > w) return;
+    lap_put_cell(x + w - r - 3, y, ' ', LAP_UI_DIM);
+    lap_put_str(x + w - r - 2, y, right, LAP_UI_DIM);
+    lap_put_cell(x + w - 2, y, ' ', LAP_UI_DIM);
+}
+static void ago_text(char *o, size_t cap, uint32_t ms)
+{
+    const uint32_t sec = ms / 1000u;
+    if (sec < 100) snprintf(o, cap, "%lu s", (unsigned long)sec);
+    else if (sec < 6000) snprintf(o, cap, "%lu min", (unsigned long)(sec / 60u));
+    else snprintf(o, cap, "%lu h", (unsigned long)(sec / 3600u));
+}
+static void rail(int W)
+{
+    const lap_radio_info_t *r = cur_radio();
+    const bool quiet = quiet_now(), svc = lap_service_running();
+    s.left[0] = (lap_chip_t){ svc ? "WATCHING" : "ON SCREEN", true, svc ? LAP_UI_LIVE : LAP_UI_WARN };
+    s.left[1] = (lap_chip_t){ quiet ? "QUIET HRS" : s.p.new_only ? "TELLS NEW" : s.p.alert ? "ALERT" : "NOTICE", (s.p.alert || s.p.notify) && !quiet, LAP_CYAN };
+    s.left[2] = (lap_chip_t){ s.log_failed ? "LOG FAIL" : "LOG", s.p.log_on, s.log_failed ? LAP_UI_ALARM : LAP_UI_LIVE };
+    s.right[0] = (lap_chip_t){ r ? r->name : "NO RADIO", r != NULL, LAP_MAGENTA };
+    lap_ui_rail(0, 0, W, s.left, 3, s.right, 1);
+}
+
+/* On the air or not, and whether that is usual now. Rows used. */
+static int draw_answer(int x, int y, int w, bool big)
+{
+    char t[64], u[48];
+    const uint32_t now = lap_millis(), day = today();
+    const bool up = live_up(), radio = s.h > 0 && s.seq;
+    const sentry_ev_t *e = &s.det.ev;
+    int seen = 0, of = 0;
+    const int is = up ? e->is : day ? lap_week_is(&s.week, day, s.t_now.hour, &seen, &of) : LAP_WEEK_LEARNING;
+    if (up) { seen = e->is_seen; of = e->is_of; }
+    const uint8_t hue = !radio ? LAP_UI_WARN : up ? is >= LAP_WEEK_NEW ? LAP_RED | LAP_BRIGHT : LAP_YELLOW | LAP_BRIGHT : LAP_GREEN | LAP_BRIGHT;
+    const char *word = !radio ? "NO RADIO" : up ? is >= LAP_WEEK_NEW ? "NEW" : "ON AIR" : "QUIET";
+    fmt_mhz(u, sizeof(u), s.p.watch_hz);
+    int at = y;
+    if (big) {
+        int cx = x + 1;
+        for (const char *c = word; *c; c++) { if (*c != ' ') lap_big_char(cx, y, *c, A(hue)); cx += *c == ' ' ? 2 : 4; }
+        cx += 2;
+        const int cw = x + w - cx;
+        snprintf(t, sizeof(t), "%.*s MHz", cw - 4, u);
+        lap_put_str(cx, y, t, A(LAP_UI_VALUE));
+        snprintf(t, sizeof(t), "%s wide", width_name(WIDTH_HZ[s.p.width]));
+        lap_put_str(cx, y + 1, t, LAP_UI_DIM);
+        if (radio) {
+            snprintf(t, sizeof(t), up ? "%+d dB peak" : "%+d dB", (int)(up ? e->peak_db : s.level));
+            lap_put_str(cx, y + 2, t, up ? A(hue) : LAP_UI_TEXT);
+            snprintf(t, sizeof(t), "trips at +%d", s.p.threshold);
+            if (!up && cw > 24) lap_put_str(cx + 9, y + 2, t, LAP_UI_DIM);
+            ago_text(u, sizeof(u), up ? sentry_det_len(&s.det) : now - (s.heard_ms ? s.heard_ms : s.open_ms));
+            snprintf(t, sizeof(t), up ? "for %s" : s.heard_ms ? "last one %s ago" : "nothing for %s", u);
+            lap_put_str(cx, y + 3, t, LAP_UI_TEXT);
+        } else {
+            snprintf(t, sizeof(t), "%.*s", cw, s.why[0] ? s.why : "opening");
+            lap_put_str(cx, y + 2, t, A(LAP_UI_WARN));
+        }
+        at = y + 6;
+    } else {
+        int cx = put(x + 1, y, word, A(hue));
+        if (radio) { snprintf(t, sizeof(t), "  %+d dB", (int)(up ? e->peak_db : s.level)); cx = put(cx, y, t, LAP_UI_TEXT); }
+        if (up) { ago_text(t, sizeof(t), sentry_det_len(&s.det)); fit(&cx, y, x + w, "  ", 0); fit(&cx, y, x + w, t, LAP_UI_TEXT); }
+        snprintf(t, sizeof(t), "%s MHz", u);
+        lap_put_str(x + w - 1 - (int)strlen(t), y, t, A(LAP_UI_VALUE));
+        at = y + 1;
+    }
+    if (!day) { lap_put_str(x + 1, at, "CLOCK NOT SET: the days are not learned", A(LAP_UI_WARN)); return at + 1 - y; }
+    usual_text(t, sizeof(t), is, seen, of, up ? e->hour : s.t_now.hour, lap_week_weekday(day));
+    if (!up && is == LAP_WEEK_NEW) snprintf(t, sizeof(t), "quiet at %02d:00 on all %d days before", s.t_now.hour, of);
+    if (!up && is == LAP_WEEK_NEW_DAY) snprintf(t, sizeof(t), "quiet at %02d:00 on all %d %ss before", s.t_now.hour, of, DAYS[lap_week_weekday(day)]);
+    lap_put_str(x + 1, at, t, up ? is == LAP_WEEK_LEARNING ? LAP_UI_DIM : A(hue) : LAP_UI_TEXT);
+    at++;
+    const int next = lap_week_next(&s.week, day, s.t_now.hour, &seen, &of);
+    if (next >= 0) {
+        snprintf(t, sizeof(t), "next usual at %02d:00, %d of %d days", next, seen, of);
+        lap_put_str(x + 1, at, t, A(LAP_CYAN | LAP_BRIGHT));
+    } else {
+        const int n = lap_week_learned(&s.week, day);
+        snprintf(t, sizeof(t), n < LAP_WEEK_ENOUGH ? "%d of %d days learned, nothing is called new" : "%d days learned, no hour is regular", n, LAP_WEEK_ENOUGH);
+        lap_put_str(x + 1, at, t, LAP_UI_DIM);
+    }
+    return at + 1 - y;
+}
+
+static void draw_level(int x, int y, int w, int h)
+{
+    lap_ui_history(x, y, w, h - 1, s.hist, HIST, 0, 60, s.det.up ? LAP_YELLOW | LAP_BRIGHT : LAP_CYAN | LAP_BRIGHT);
+    for (int c = 0; c < w; c++) {
+        const int i = HIST - (w - c) * 2;               /* two lines a cell, newest right, as the history */
+        const bool on = (i >= 0 && s.tape[i]) || (i + 1 >= 0 && i + 1 < HIST && s.tape[i + 1]);
+        lap_put_cell(x + c, y + h - 1, on ? '=' : '-', on ? A(LAP_YELLOW | LAP_BRIGHT) : LAP_UI_FAINT);
+    }
+}
+
+/* What the picked cell of the week holds, or this hour: 4 short lines, or one. */
+static void draw_cell(int x, int y, int w, bool lines)
+{
+    const uint32_t day = today();
+    if (!day) return;
+    const int row = s.pick >= 0 ? s.pick / 24 : lap_week_weekday(day), h = s.pick >= 0 ? s.pick % 24 : s.t_now.hour;
+    const uint32_t last = lap_week_row_day(day, row);
+    int n = 0, yes = 0, times = 0;
+    uint32_t air = 0;
+    for (int back = 0; back < LAP_WEEK_DAYS; back += 7) {
+        const lap_week_day_t *d = lap_week_at(&s.week, last - (uint32_t)back);
+        if (!d || (!d->look_min[h] && !d->count[h])) continue;
+        n++; yes += d->count[h] || d->air_s[h]; times += d->count[h]; air += d->air_s[h];
+    }
+    char a[24], b[24], c[24], e[24];
+    snprintf(a, sizeof(a), "%.3s %02d:00", DAYS[row], h);
+    snprintf(b, sizeof(b), n ? "on %d of %d" : "not listened", yes, n);
+    snprintf(c, sizeof(c), "%d carrier%s", times, times == 1 ? "" : "s");
+    sentry_fmt_len(e, sizeof(e), air * 1000u);
+    if (!lines) {
+        int cx = put(x, y, a, s.pick >= 0 ? A(LAP_UI_VALUE) : LAP_UI_TEXT);
+        const int end = x + w;
+        fit(&cx, y, end, "  ", 0); fit(&cx, y, end, b, LAP_UI_TEXT);
+        if (times) { fit(&cx, y, end, "  ", 0); fit(&cx, y, end, c, LAP_UI_TEXT); fit(&cx, y, end, "  ", 0); fit(&cx, y, end, e, A(LAP_UI_LIVE)); }
+        return;
+    }
+    lap_put_str(x, y, a, s.pick >= 0 ? A(LAP_UI_VALUE) : LAP_UI_TEXT);
+    lap_put_str(x, y + 1, b, LAP_UI_TEXT);
+    if (times) { lap_put_str(x, y + 2, c, LAP_UI_TEXT); lap_put_str(x, y + 3, e, A(LAP_UI_LIVE)); }
+}
+static int draw_week(int x, int y, int w)               /* 9 rows, 10 with the words under it */
+{
+    char t[32];
+    const uint32_t day = today();
+    snprintf(t, sizeof(t), "%d days learned", day ? lap_week_learned(&s.week, day) : 0);
+    rule(x, y, w, "THE WEEK", t);
+    const int cw = w >= 52 ? 2 : 1;
+    const bool beside = w - 5 - cw * 24 >= 14;
+    s.wx = beside ? x + 1 : x; s.wy = y + 1; s.wcw = cw;
+    lap_week_draw(&s.week, s.wx, s.wy, cw, day ? day : 4, s.pick);
+    lap_week_axis(s.wx, y + 8, cw, s.t_now.hour, LAP_UI_DIM);
+    draw_cell(beside ? s.wx + 5 + cw * 24 : x + 1, beside ? y + 1 : y + 9, beside ? 14 : w - 2, beside);
+    return beside ? 9 : 10;
+}
+static void draw_days(int x, int y, int w, int rows)
+{
+    const uint32_t day = today();
+    rule(x, y, w, "THE DAYS", "");
+    if (!day) return;
+    const int cw = w >= 52 ? 2 : 1;
+    lap_week_dates(&s.week, x, y + 1, rows - 2, cw, day, -1);
+    lap_week_axis(x, y + rows - 1, cw, s.t_now.hour, LAP_UI_DIM);
+}
+
+/* The newest carriers, as many as fit; a tap opens the list. */
+static void draw_carriers(int x, int y, int w, int h)
+{
+    char t[48], a[16];
+    sentry_fmt_len(a, sizeof(a), on_air_today());
+    snprintf(t, sizeof(t), "%lu today, %s", carriers_today(), a);
+    rule(x, y, w, "CARRIERS", t);
+    int ry = y + 1, left = h - 1;
+    if (s.log_failed || (s.msg_on && lap_millis() - s.msg_ms < 6000u) || (s.p.log_on && h > 6)) { draw_status(x + 1, ry++, w - 2); left--; }
+    const cols_t c = row_cols(x, w);
+    if (left > 3) { draw_row_head(x, ry++, c); left--; }
+    if (live_up() && left > 0) { draw_event_row(x, ry++, &s.det.ev, true, false, c); left--; }
+    for (int i = 0; i < left && i < s.ring.n; i++) draw_event_row(x, ry + i, sentry_ring_at(&s.ring, i), false, false, c);
+    s.cbox_y0 = y; s.cbox_y1 = y + h - 1; s.cbox_w = x + w;
+}
+
+static int carrier_rows(int all)                        /* a short list leaves room for the days */
+{
+    int n = 3 + live_up() + s.ring.n + s.p.log_on;
+    if (n < 6) n = 6;
+    return n > all * 3 / 5 ? all * 3 / 5 : n;
+}
+
+static int day_rows(int most)                           /* as far back as something was listened to */
+{
+    const uint32_t day = today();
+    int n = 5;
+    for (int i = 5; day && i < LAP_WEEK_DAYS; i++) if (lap_week_at(&s.week, day - (uint32_t)i)) n = i + 1;
+    return n + 2 < most ? n + 2 : most;
+}
+
+static void draw_watch(int W)
+{
+    const int H = s.ky;
+    rail(W);
+    if (W >= 90) {                                      /* sideways: now at the left, what is usual at the right */
+        const int lw = 46, rx = lw + 2;
+        const int y = 2 + draw_answer(0, 2, lw, true);
+        rule(0, y + 1, lw, "LEVEL", "");
+        draw_level(1, y + 2, lw - 2, H - y - 2);
+        const int n = 1 + draw_week(rx, 1, W - rx);
+        const int left = H - n - 1, want = carrier_rows(left);
+        draw_carriers(rx, n + 1, W - rx, want);
+        if (left - want >= 6) draw_days(rx, n + 2 + want, W - rx, left - want - 1);
+        return;
+    }
+    const bool low = H < 40;
+    int y = low ? 1 : 2;
+    y += draw_answer(0, y, W, !low);
+    if (!low) rule(0, ++y, W, "LEVEL", ""), y++;
+    int lh = 3;
+    if (!low) { const int rest = H - y - 12; lh = 7 + rest - carrier_rows(rest) - day_rows(30) - 9; lh = lh < 7 ? 7 : lh > 18 ? 18 : lh; }
+    draw_level(1, y, W - 2, lh);
+    y += lh + !low;
+    y += draw_week(0, y, W) + !low;
+    if (!low && H - y > 16) { const int r = day_rows(H - y - 1 - carrier_rows(H - y)); draw_days(0, y, W, r); y += r + 1; }
+    if (H - y >= 2) draw_carriers(0, y, W, H - y);
+}
+
 static void draw_events(int W)
 {
     char t[64];
-    draw_tower(0, 0);
-    int x = put(8, 0, "SENTRY", A(LAP_GREEN | LAP_BRIGHT));
-    put(x + 1, 0, "EVENTS", LAP_UI_TEXT);
-    if (s.t_now.synced) snprintf(t, sizeof(t), "%02d-%02d %02d:%02d", s.t_now.month, s.t_now.day, s.t_now.hour, s.t_now.minute);
-    else snprintf(t, sizeof(t), "CLOCK NOT SET");
-    lap_put_str(W - (int)strlen(t) - 1, 0, t, s.t_now.synced ? LAP_UI_DIM : A(LAP_UI_WARN));
-
-    x = put(8, 1, "TODAY ", LAP_UI_DIM);
-    snprintf(t, sizeof(t), "%lu carrier%s", (unsigned long)s.day.count, s.day.count == 1 ? "" : "s");
-    x = put(x, 1, t, A(LAP_UI_LIVE));
-    x = put(x, 1, "  on air ", LAP_UI_DIM);
-    sentry_fmt_len(t, sizeof(t), on_air_today());
-    put(x, 1, t, A(LAP_UI_LIVE));
+    rail(W);
+    const bool side = W >= 90, low = s.ky < 40;
+    const int w = side ? W - 54 : W;
+    int x = 1, y = 1;
     if (s.day.count) {
-        x = put(8, 2, "LONGEST ", LAP_UI_DIM);
+        x = put(x, y, "longest ", LAP_UI_DIM);
         sentry_fmt_len(t, sizeof(t), s.day.longest_ms);
-        x = put(x, 2, t, LAP_UI_TEXT);
+        x = put(x, y, t, LAP_UI_TEXT);
         snprintf(t, sizeof(t), " at %02u:%02u", s.day.longest_hour, s.day.longest_minute);
-        x = put(x, 2, t, LAP_UI_DIM);
-        x = put(x, 2, "  STRONGEST ", LAP_UI_DIM);
+        x = put(x, y, t, LAP_UI_DIM);
+        x = put(x, y, "  strongest ", LAP_UI_DIM);
         snprintf(t, sizeof(t), "+%d dB", (int)(s.day.strongest_db + 0.5f));
-        put(x, 2, t, A(LAP_YELLOW | LAP_BRIGHT));
-    } else
-        put(8, 2, "nothing finished today yet", LAP_UI_DIM);
-
-    int most = 0;
-    const int busy = sentry_day_busiest(&s.day, &most);
-    lap_ui_sparkline(8, 3, 24, 2, s.day.per_hour, 24, most > 0 ? most : 1, busy);
-    lap_put_str(8, 5, "0     6     12    18  23", LAP_UI_DIM);
-    put(33, 3, "BUSIEST HOUR", LAP_UI_DIM);
-    if (busy >= 0) {
-        snprintf(t, sizeof(t), "%02d:00  %d carrier%s", busy, most, most == 1 ? "" : "s");
-        put(33, 4, t, LAP_UI_TEXT);
-    } else
-        put(33, 4, "none yet", LAP_UI_DIM);
-    if (s.det.blips) {
-        snprintf(t, sizeof(t), "%lu too short", (unsigned long)s.det.blips);
-        put(33, 5, t, LAP_UI_DIM);
+        put(x, y, t, A(LAP_YELLOW | LAP_BRIGHT));
+        y++;
     }
-    draw_status(8, 6, W - 8);
+    if (s.det.blips && w > 50) {
+        snprintf(t, sizeof(t), "%lu too short to count", (unsigned long)s.det.blips);
+        put(1, y++, t, LAP_UI_DIM);
+    }
+    if (side) draw_days(W - 52, 1, 52, s.ky - 1 < 30 ? s.ky - 1 : 30);
+    else { const int all = s.ky - y - 5, rows = day_rows(low ? 7 : all - carrier_rows(all)); draw_days(0, y, W, rows); y += rows; }
 
-    const int by = 7, bh = s.ky - by;
-    s.list_y = s.list_rows = 0;
-    if (bh < 4) return;
-    snprintf(s.title, sizeof(s.title), " EVENTS  %d of %d kept ", s.ring.n, SENTRY_RING);
-    lap_box(0, by, W, bh, s.title, A(LAP_UI_FRAME));
-    const bool detail = bh - 2 >= 12;
-    const int x0 = 1, w0 = W - 2;
-    const cols_t c = row_cols(x0, w0);
-    draw_row_head(x0, by + 1, c);
-    int ly = by + 2, rows = (detail ? s.ky - 5 : s.ky - 2) - ly + 1;
+    char a[16];
+    sentry_fmt_len(a, sizeof(a), on_air_today());
+    snprintf(s.title, sizeof(s.title), "%lu today, %s", carriers_today(), a);
+    rule(0, y, w, "CARRIERS", s.title);
+    y++;
+    draw_status(1, y, w - 2);
+    if (s.log_failed || s.p.log_on || (s.msg_on && lap_millis() - s.msg_ms < 6000u)) y++;
+    const int dh = s.ky - y >= 12 ? 4 : 0;
+    const cols_t c = row_cols(0, w);
+    draw_row_head(0, y, c);
+    int ly = y + 1, rows = s.ky - dh - ly;
     const bool live = live_up();
-    if (live && rows > 0) {
-        draw_event_row(x0, ly++, &s.det.ev, true, false, c);
-        rows--;
-    }
+    if (live && rows > 0) { draw_event_row(0, ly++, &s.det.ev, true, false, c); rows--; }
     if (rows < 0) rows = 0;
     s.list_y = ly;
     s.list_rows = rows;
@@ -972,146 +1240,16 @@ static void draw_events(int W)
     if (s.top > s.ring.n - rows) s.top = s.ring.n - rows;
     if (s.top < 0) s.top = 0;
     for (int i = 0; i < rows && s.top + i < s.ring.n; i++)
-        draw_event_row(x0, ly + i, sentry_ring_at(&s.ring, s.top + i), false, s.top + i == sel, c);
-    if (!s.ring.n && !live && rows > 1) {
-        lap_put_str(x0 + 2, ly, "no carriers yet: each one lands here as it ends", LAP_UI_DIM);
-        if (!lap_service_running()) lap_put_str(x0 + 2, ly + 1, "WATCH w keeps watching with the screen closed", A(LAP_UI_WARN));
-    }
-    if (rows > 0 && s.top > 0) lap_put_cell(W - 1, ly, '^', A(LAP_UI_VALUE));
-    if (rows > 0 && s.top + rows < s.ring.n) lap_put_cell(W - 1, ly + rows - 1, 'v', A(LAP_UI_VALUE));
-    if (detail) {
-        lap_hline(1, s.ky - 4, W - 2, '-', A(LAP_UI_FRAME));
-        const sentry_ev_t *e = sel >= 0 ? sentry_ring_at(&s.ring, sel) : live ? &s.det.ev : NULL;
-        if (e) draw_detail(x0, s.ky - 3, w0, e, e == &s.det.ev);
-        else lap_put_str(x0 + 1, s.ky - 3, "the carrier picked above shows here in full", LAP_UI_DIM);
-    }
-}
-
-static void draw_watch(int W, const lap_radio_info_t *r, bool svc)
-{
-    const uint32_t now = lap_millis();
-    draw_tower(0, 0);
-    lap_put_str(8, 0, "SENTRY", A(LAP_GREEN | LAP_BRIGHT));
-    char t[64];
-    if (s.det.up)
-        snprintf(t, sizeof(t), "CARRIER UP  +%d dB  %lu s", (int)s.level, (unsigned long)((now - s.det.first_ms) / 1000u));
-    else if (s.h > 0 && s.seq)
-        snprintf(t, sizeof(t), "quiet  %+d dB", (int)s.level);
-    else
-        snprintf(t, sizeof(t), "%s", s.why[0] ? s.why : "opening the radio");
-    lap_put_str(16, 0, t, s.det.up ? A(LAP_YELLOW | LAP_BRIGHT) : s.h > 0 ? LAP_UI_DIM : A(LAP_UI_ALARM));
-    const bool quiet = quiet_now();
-    s.left[0] = (lap_chip_t){ svc ? "WATCHING" : "ON SCREEN", true, svc ? LAP_UI_LIVE : LAP_UI_WARN };
-    s.left[1] = (lap_chip_t){ "UP", s.det.up, LAP_UI_VALUE };
-    s.left[2] = (lap_chip_t){ quiet ? "QUIET HRS" : s.p.alert ? "ALERT" : "NOTICE", (s.p.alert || s.p.notify) && !quiet, LAP_CYAN };
-    s.left[3] = (lap_chip_t){ s.log_failed ? "LOG FAIL" : "LOG", s.p.log_on, s.log_failed ? LAP_UI_ALARM : LAP_UI_LIVE };
-    s.right[0] = (lap_chip_t){ r ? r->name : "NO RADIO", r != NULL, LAP_MAGENTA };
-    lap_ui_rail(8, 1, W - 8, s.left, 4, s.right, 1);
-
-    /* The channel, in the board's glass figures. */
-    /* Beside the tower when there is width for the figures, under it when not. */
-    const bool beside = W >= 70;
-    int y = beside ? lap_ui_frequency(8, 2, W - 8, 8, s.p.watch_hz, NULL) : lap_ui_frequency(0, 7, W, 8, s.p.watch_hz, NULL);
-    if (y < (beside ? 8 : 9)) y = beside ? 8 : 9;
-
-    /* The level: a braille history with the threshold on its rule and the
-       carrier's on/off tape under it; the VFD bar is the line just in. */
-    const int avail = s.ky - y;
-    int hh, nl = 0, shown = 0;
-    if (avail >= 26) {
-        hh = 8;
-        nl = 2;
-        int rest = avail - (hh + 4) - (nl + 4);
-        shown = rest - 2 > LOG ? LOG : rest - 2;
-        rest -= shown + 2;
-        const int grow = rest < 18 - hh ? rest : 18 - hh;
-        hh += grow;
-        rest -= grow;
-        nl += rest > 6 ? 6 : rest;
-    } else {
-        hh = avail - 5;
-        if (hh > 18) hh = 18;
-        if (hh < 2) hh = 2;
-    }
-    const int hy = y + 1;
-    lap_box(0, hy - 1, W, hh + 3, " LEVEL ", A(LAP_BLUE));
-    snprintf(t, sizeof(t), " trip %d dB ", s.p.threshold);
-    lap_put_str(W - (int)strlen(t) - 1, hy - 1, t, A(LAP_YELLOW));
-    lap_ui_history(1, hy, W - 2, hh, s.hist, HIST, 0, 60, s.det.up ? LAP_YELLOW | LAP_BRIGHT : LAP_CYAN | LAP_BRIGHT);
-    for (int c = 0; c < W - 2; c++) {
-        const int i = HIST - (W - 2 - c) * 2;      /* two lines a cell, newest right, as the history */
-        const bool on = (i >= 0 && s.tape[i]) || (i + 1 >= 0 && i + 1 < HIST && s.tape[i + 1]);
-        lap_put_cell(1 + c, hy + hh, on ? '=' : '-', on ? A(LAP_YELLOW | LAP_BRIGHT) : LAP_UI_FAINT);
-    }
-    if (s.h <= 0) {
-        const char *out = "RADIO r picks a radio";
-        lap_put_str((W - (int)strlen(out)) / 2, hy + hh / 2, out, A(LAP_UI_WARN));
-    }
-    const int by = hy + hh + 2;
-    lap_ui_bargraph(1, by, W - 13, 1, s.level / 60.0f, (float)s.p.threshold / 60.0f);
-    snprintf(t, sizeof(t), "%3lu today", (unsigned long)s.day.count);
-    lap_put_str(W - 11, by, t, LAP_UI_TEXT);
-
-    const bool live = live_up();
-    if (nl) {
-        const int cy = by + 1;
-        lap_box(0, cy, W, nl + 4, " CARRIERS ", A(LAP_GREEN));
-        snprintf(t, sizeof(t), "%lu", (unsigned long)s.day.count);
-        int x = put(2, cy + 1, t, A(LAP_UI_LIVE));
-        x = put(x, cy + 1, " today  on air ", LAP_UI_DIM);
-        sentry_fmt_len(t, sizeof(t), on_air_today());
-        x = put(x, cy + 1, t, A(LAP_UI_LIVE));
-        if (s.day.count) {
-            x = put(x, cy + 1, "  longest ", LAP_UI_DIM);
-            sentry_fmt_len(t, sizeof(t), s.day.longest_ms);
-            put(x, cy + 1, t, LAP_UI_TEXT);
-        }
-        draw_status(2, cy + 2, W - 4);
-        const cols_t c = row_cols(1, W - 2);
-        int ry = cy + 3, left = nl;
-        if (live) {
-            draw_event_row(1, ry++, &s.det.ev, true, false, c);
-            left--;
-        }
-        for (int i = 0; i < left && i < s.ring.n; i++) draw_event_row(1, ry + i, sentry_ring_at(&s.ring, i), false, false, c);
-        if (!s.ring.n && !live) lap_put_str(2, ry, "none yet: each carrier lands here as it ends", LAP_UI_DIM);
-        s.cbox_y0 = cy;
-        s.cbox_y1 = cy + nl + 3;
-        s.cbox_w = W;
-    }
-
-    if (shown) {
-        const int ty = by + 1 + (nl ? nl + 4 : 0);
-        lap_box(0, ty, W, shown + 2, " TIMELINE ", A(LAP_MAGENTA));
-        for (int i = 0; i < shown && i < s.logged; i++) {
-            const struct entry *e = &s.log[(s.log_head - i + LOG) % LOG];
-            const int ry = ty + 1 + i;
-            const bool up = !strncmp(e->text, "carrier up", 10);
-            lap_put_cell(1, ry, up ? '^' : 'v', up ? A(LAP_YELLOW | LAP_BRIGHT) : A(LAP_CYAN));
-            snprintf(t, sizeof(t), "%s", e->source[0] ? e->source : "board");
-            lap_put_str(3, ry, t, A(LAP_MAGENTA | LAP_BRIGHT));
-            lap_put_str(4 + (int)strlen(t), ry, e->text, i ? LAP_UI_DIM : LAP_UI_TEXT);
-            snprintf(t, sizeof(t), " %lus ", (unsigned long)((now - e->at_ms) / 1000u));
-            lap_put_str(W - (int)strlen(t) - 1, ry, t, LAP_UI_FAINT);
-        }
-        if (!s.logged) lap_put_str(2, ty + 1, "nothing on the board's timeline yet", LAP_UI_DIM);
-    } else if (!nl) {
-        const int ly = by + 1, half = W >= 90 ? W / 2 : W;
-        const sentry_ev_t *e = live ? &s.det.ev : sentry_ring_at(&s.ring, 0);
-        if ((s.msg_on && now - s.msg_ms < 6000u) || s.log_failed || !e) draw_status(0, ly, half - 1);
-        else {
-            lap_put_str(0, ly, live ? "NOW" : "LAST", LAP_UI_DIM);
-            draw_event_row(4, ly, e, live, false, row_cols(4, half - 5));
-        }
-        s.cbox_y0 = s.cbox_y1 = ly;
-        s.cbox_w = half;
-        if (half < W && s.logged) {
-            const struct entry *te = &s.log[s.log_head];
-            snprintf(t, sizeof(t), " [%s] ", te->source[0] ? te->source : "board");
-            lap_put_str(half, ly, t, A(LAP_MAGENTA | LAP_BRIGHT));
-            lap_put_str(half + (int)strlen(t), ly, te->text, LAP_UI_DIM);
-        }
-    }
+        draw_event_row(0, ly + i, sentry_ring_at(&s.ring, s.top + i), false, s.top + i == sel, c);
+    if (rows > 0 && s.top > 0) lap_put_cell(w - 1, ly, '^', A(LAP_UI_VALUE));
+    if (rows > 0 && s.top + rows < s.ring.n) lap_put_cell(w - 1, ly + rows - 1, 'v', A(LAP_UI_VALUE));
+    const sentry_ev_t *e = sel >= 0 ? sentry_ring_at(&s.ring, sel) : live ? &s.det.ev : NULL;
+    if (!dh || !e) return;
+    lap_hline(0, s.ky - 4, w, '-', A(LAP_UI_FRAME));
+    draw_detail(0, s.ky - 3, w, e, e == &s.det.ev);
+    if (!e->clock_set) return;
+    usual_text(t, sizeof(t), e->is, e->is_seen, e->is_of, e->hour, lap_week_weekday(lap_week_day(e->year, e->month, e->day)));
+    lap_put_str(1, s.ky - 1, t, is_new(e) ? A(LAP_RED | LAP_BRIGHT) : LAP_UI_DIM);
 }
 
 static void draw(void)
@@ -1120,7 +1258,8 @@ static void draw(void)
     card_step();
     const int W = lap_cols(), H = lap_rows();
     lap_clear(LAP_UI_DIM);
-    s.kh = lap_ui_keys_rows(5);
+    lap_week_begin(lap_day_metric() ? 0 : 6);       /* a board on miles has weeks that begin on Sunday */
+    s.kh = lap_ui_keys_rows(4);
     s.ky = H - s.kh;
     lap_time(&s.t_now);
     sentry_day_roll(&s.day, s.t_now.year, s.t_now.month, s.t_now.day);
@@ -1130,8 +1269,8 @@ static void draw(void)
         s.want_radio = false;
         choose_radio();
     }
-    const lap_radio_info_t *r = cur_radio();
     const bool svc = lap_service_running();
+    s.wy = s.dy = -1;
     s.cbox_y0 = s.cbox_y1 = -1;
     if (s.page == PAGE_EVENTS) {
         const int step = s.list_rows > 2 ? s.list_rows - 1 : 1;
@@ -1140,10 +1279,10 @@ static void draw(void)
         s.seen = s.ring.total;
         draw_events(W);
     } else
-        draw_watch(W, r, svc);
+        draw_watch(W);
 
     snprintf(s.key_text[0], sizeof(s.key_text[0]), "%s", svc ? "on" : "off");
-    snprintf(s.key_text[1], sizeof(s.key_text[1]), "%lu today", (unsigned long)s.day.count);
+    snprintf(s.key_text[1], sizeof(s.key_text[1]), "%lu today", carriers_today());
     s.keys[0] = (lap_btn_t){ "WATCH", s.key_text[0], 'w', svc, false, false };
     s.keys[1] = (lap_btn_t){ "EVENTS", s.key_text[1], 'e', s.page == PAGE_EVENTS, false, s.ring.total != s.seen };
     if (s.page == PAGE_EVENTS) {
@@ -1154,10 +1293,9 @@ static void draw(void)
     } else {
         fmt_mhz(s.key_text[2], sizeof(s.key_text[2]), s.p.watch_hz);
         s.keys[2] = (lap_btn_t){ "TUNE", s.key_text[2], 't', false, false, false };
-        s.keys[3] = (lap_btn_t){ "RADIO", r ? r->name : "none", 'r', false, false, false };
+        s.keys[3] = (lap_btn_t)LAP_BTN_OPTIONS;
     }
-    s.keys[4] = (lap_btn_t)LAP_BTN_OPTIONS;
-    lap_ui_keys(0, s.ky, W, s.kh, s.keys, 5, -1);
+    lap_ui_keys(0, s.ky, W, s.kh, s.keys, 4, -1);
 }
 
 static bool events_key(lap_key_t k)
@@ -1177,6 +1315,17 @@ static bool events_key(lap_key_t k)
 static bool key(lap_key_t k, char ch)
 {
     if (s.page == PAGE_EVENTS && events_key(k)) return true;
+    if (s.page == PAGE_WATCH && s.wy >= 0) {            /* a cell of the week */
+        const int at = s.pick >= 0 ? s.pick : (lap_week_weekday(today() ? today() : 4) * 24 + s.t_now.hour);
+        int r = at / 24, h = at % 24;
+        if (k == LAP_KEY_UP) r = (r + 6) % 7;
+        else if (k == LAP_KEY_DOWN) r = (r + 1) % 7;
+        else if (k == LAP_KEY_LEFT) h = (h + 23) % 24;
+        else if (k == LAP_KEY_RIGHT) h = (h + 1) % 24;
+        else r = -1;
+        if (r >= 0) { s.pick = r * 24 + h; return true; }
+        if (k == LAP_KEY_BACK && s.pick >= 0) { s.pick = -1; return true; }
+    }
     if (k != LAP_KEY_CHAR) return false;
     switch (ch) {
     case 'w': if (lap_service_running()) lap_service_stop(); else start_service(); return true;
@@ -1202,6 +1351,10 @@ static bool touch(int col, int row)
         if (i < s.ring.n) s.sel_seq = i ? s.ring.total - (uint32_t)i : 0;
         return true;
     }
+    if (s.page == PAGE_WATCH && s.wy >= 0) {
+        const int at = lap_week_touch(s.wx, s.wy, 7, s.wcw, col, row);
+        if (at >= 0) { s.pick = at == s.pick ? -1 : at; return true; }
+    }
     if (s.page == PAGE_WATCH && s.cbox_y0 >= 0 && row >= s.cbox_y0 && row <= s.cbox_y1 && col < s.cbox_w) {
         s.page = PAGE_EVENTS;
         s.sel_seq = 0;
@@ -1220,6 +1373,9 @@ static void enter(void)
     s.job = -1;
     s.list_rows = 10;
     prefs_load();
+    lap_time(&s.t_now);
+    week_load();
+    s.open_ms = lap_millis();
     sentry_det_init(&s.det, s.p.threshold, s.p.hold_ds * 100u, s.p.min_ds * 100u);
     lap_event_subscribe(LAP_EV_TEXT);         /* so the board keeps its timeline for readers */
     open_rx();
@@ -1234,7 +1390,7 @@ static void leave(void)
     s.ready = false;
 }
 
-LAP_APP(.id = "sentry", .name = "SENTRY", .sub = "carrier watch, also closed", .version = "1.1",
+LAP_APP(.id = "sentry", .name = "SENTRY", .sub = "what is new at this hour", .version = "2.0.1",
         .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_GREEN,
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_SERVICE,
         .icon_art = { "   .-.    ", "  ( @ )   ", "   |=|    ", "   | |    ", "  /| |\\   ", " SENTRY   " },

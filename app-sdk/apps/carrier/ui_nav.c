@@ -105,6 +105,24 @@ bool ui_nav_target(ui_dest *out) {
         snprintf(out->name, sizeof out->name, "%s", c->name[0] ? c->name : st ? st->name : "ship");
         return true;
     }
+    case UI_NAV_CAN:
+        if (ui.nav_index < 0 || ui.nav_index >= CG_CANS || cg->cans[ui.nav_index].life <= 0) return false;
+        *out = (ui_dest){UI_NAV_CAN, ui.nav_index, cg->cans[ui.nav_index].p, 3, "Loose cargo"};
+        return true;
+    case UI_NAV_LIGHTS: {
+        game_goal g;
+        if (!game_next_goal(&g) || g.kind != GOAL_LIGHTS) return false;
+        *out = (ui_dest){UI_NAV_LIGHTS, 0, g.position, 0, "The lights"};
+        return true;
+    }
+    case UI_NAV_JUMP: {
+        l3_vec d;
+        if (!game_jump_direction(&d)) return false;
+        /* clear of the port first, on the side the course leaves by */
+        *out = (ui_dest){UI_NAV_JUMP, v->plotted, l3_add(v->player.position, l3_scale(d, 9000)), 0, ""};
+        snprintf(out->name, sizeof out->name, "%s", v->systems[v->plotted].name);
+        return true;
+    }
     default:
         return false;
     }
@@ -115,7 +133,9 @@ static float stand_off(const ui_dest *d) {
     switch (d->kind) {
     case UI_NAV_PLANET: return d->radius + 450;
     case UI_NAV_STAR: return d->radius * 3.2f;
-    case UI_NAV_STATION: return 700;
+    case UI_NAV_STATION: return ui.arcade ? 500 : 700;
+    case UI_NAV_CAN: case UI_NAV_LIGHTS: case UI_NAV_JUMP: return -400;   /* through it, not up to it */
+    case UI_NAV_CONTACT: return ui.arcade && game_state()->contacts[d->index].hostile ? 90 : 140;
     case UI_NAV_POI: {      /* inside its scan range, outside anything that bites */
         const game_poi *q = &game_state()->pois[d->index];
         if (q->kind == POI_DARK_STAR || q->kind == POI_PULSAR) return q->radius + 120;
@@ -143,6 +163,21 @@ bool ui_cancel_flight(void) {
     return dock || nav;
 }
 
+/* The AUTOPILOT keys: on, off, or why not. */
+bool ui_autopilot_key(void) {
+    const game_view *v = game_state();
+    ui_dest d;
+    if (ui.autopilot) { set_autopilot(false, "Autopilot off"); return true; }
+    if (v->player.docked) return ui_why("Launch first.");
+    if (v->jump != JUMP_IDLE) return ui_why("Jumping, hold on.");
+    if (v->player.docking) return ui_why("The docking computer flies.");
+    if (!ui_nav_target(&d)) { ui.nav_kind = UI_NAV_STATION; ui.nav_index = 0; }     /* home by default */
+    if (!ui_nav_target(&d)) return ui_why("Choose a place first.");
+    if (d.kind != UI_NAV_CONTACT && cg_len(l3_sub(d.position, v->player.position)) < stand_off(&d) + 5) return ui_why("There already.");
+    set_autopilot(true, "Autopilot engaged");
+    return true;
+}
+
 /* ---- NAV flies to a stand-off point; docking always needs DOCK ---- */
 
 void ui_autopilot(float dt) {
@@ -151,13 +186,24 @@ void ui_autopilot(float dt) {
     const game_player *p = &v->player;
     if (!ui.autopilot) return;
     ui_dest d;
-    if (p->docked || p->dead || v->jump != JUMP_IDLE || p->docking || !ui_nav_target(&d)) {
+    const bool charging = ui.nav_kind == UI_NAV_JUMP && v->jump == JUMP_CHARGE;
+    if (p->docked || p->dead || (v->jump != JUMP_IDLE && !charging) || p->docking || !ui_nav_target(&d)) {
         set_autopilot(false, NULL);
+        game_hold_fire(false);
         return;
     }
+    if (ui.arcade && !ui.fleeing && !charging && d.kind != UI_NAV_CONTACT) {     /* an enemy: the ride ends, he decides */
+        game_goal g;
+        if (game_next_goal(&g) && g.kind == GOAL_FIGHT) {
+            set_autopilot(false, NULL);
+            game_hold_fire(false);
+            return;
+        }
+    }
     /* any hand on the stick takes it back */
-    if ((ui.grab == UI_G_VIEW && ui.dragging) || (ui.down && ui.grab == UI_G_THROTTLE) || ui.throttle_touched ||
-        fabsf(ui.key_pitch) > .001f || fabsf(ui.key_roll) > .001f || fabsf(ui.key_yaw) > .001f ||
+    if (ui.arcade && !charging && ((ui.grab == UI_G_VIEW && ui.dragging) || fabsf(ui.key_pitch) > .05f || fabsf(ui.key_yaw) > .05f)) return;
+    if ((ui.grab == UI_G_VIEW && ui.dragging && !ui.arcade) || (ui.down && ui.grab == UI_G_THROTTLE) || ui.throttle_touched ||
+        (!ui.arcade && (fabsf(ui.key_pitch) > .001f || fabsf(ui.key_roll) > .001f || fabsf(ui.key_yaw) > .001f)) ||
         fabsf(ui.key_tx) > .001f || fabsf(ui.key_ty) > .001f) {
         ui.throttle_touched = false;
         ui_cancel_flight();
@@ -167,13 +213,24 @@ void ui_autopilot(float dt) {
     l3_vec rt = l3_cross(f, up), to = l3_sub(d.position, p->position);
     float dist = cg_len(to);
     float stop = stand_off(&d);
+    if (d.kind == UI_NAV_JUMP) {            /* the port itself may lie on the course: pass it wide */
+        l3_vec os = l3_sub(v->contents.station, p->position), course = l3_norm(to);
+        float along = l3_dot(os, course);
+        l3_vec off = l3_sub(os, l3_scale(course, along));
+        if (cg_len(os) < 130) to = l3_scale(l3_norm(l3v(-os.x * .2f, -os.y * .2f, -os.z)), 400);
+        else if (along > 0 && along < 800 && cg_len(off) < 110)
+            to = l3_sub(os, l3_scale(cg_len(off) > 1 ? l3_norm(off) : up, 180));
+        else if (!p->mass_locked && v->jump == JUMP_IDLE && game_jump_alignment() < GAME_JUMP_ALIGN_DEG * .6f)
+            game_action_press(ACT_JUMP);
+    } else if (d.kind == UI_NAV_CONTACT && ui.arcade && v->contacts[d.index].hostile && v->selected == d.index && v->aim_valid)
+        to = l3_sub(v->aim_point, p->position);     /* where he will be */
     /* steer around a world that is not the destination */
     for (int i = 0; i < v->contents.planet_count; i++) {
         if (d.kind == UI_NAV_PLANET && d.index == i) continue;
         const game_planet *g = &v->contents.planets[i];
         l3_vec og = l3_sub(g->position, p->position);
         float along = l3_dot(og, l3_norm(to));
-        if (along <= 0 || along > dist) continue;
+        if (along <= 0 || along > dist || (d.kind == UI_NAV_JUMP && along > 1600)) continue;     /* gone before it gets there */
         l3_vec closest = l3_sub(og, l3_scale(l3_norm(to), along));
         float miss = cg_len(closest);
         if (miss < g->radius + 500) {    /* aim past its limb instead */
@@ -201,10 +258,17 @@ void ui_autopilot(float dt) {
         return;
     }
     /* long legs in cruise; the drive drops out by itself near anything solid */
-    if (!p->cruising && !p->mass_locked && dist - stop > 4000 && aligned > .97f) game_cruise(true);
+    if (!p->cruising && !p->mass_locked && dist - stop > 4000 && aligned > .97f && d.kind != UI_NAV_JUMP) game_cruise(true);
     if (p->cruising && (dist - stop < 2500 || aligned < .6f)) game_cruise(false);
     if (p->cruising) want = cg_clamp((dist - stop) / 12000.f, .15f, 1);
+    if (d.kind == UI_NAV_CONTACT && stop < 100) want = dist < 160 ? .35f : fmaxf(want, .7f);    /* stay on him */
     game_throttle(want);
+    if (d.kind == UI_NAV_STATION && ui.arcade && dist < (ui.fleeing ? 300 : 820) && game_can_dock()) {     /* there means inside */
+        set_autopilot(false, NULL);
+        game_dock();
+        return;
+    }
+    if (d.kind == UI_NAV_CONTACT && stop < 100) return;
     if (dist - stop < 25) {
         game_throttle(0);
         set_autopilot(false, NULL);
@@ -309,13 +373,7 @@ bool ui_nav_tap(int col, int row) {
             return true;
         }
     if (ui_in(&nav_keys[0], col, row)) {
-        ui_dest t;
-        if (ui.autopilot) set_autopilot(false, "Autopilot off");
-        else {
-            if (!ui_nav_target(&t)) { ui.nav_kind = UI_NAV_STATION; ui.nav_index = 0; }   /* home by default */
-            if (ui_nav_target(&t) && !v->player.docked) set_autopilot(true, "Autopilot engaged");
-            else lap_sound(LAP_SOUND_ERROR);
-        }
+        ui_autopilot_key();
         return true;
     }
     if (ui_in(&nav_keys[1], col, row)) {
@@ -372,15 +430,16 @@ void ui_comms_draw(const ui_rect *a) {
         ui_net_mark_read();
         peer_rows_n = 0;
         if (!ui.mesh_on) {
-            lap_put_str(a->x + 1, y, "Mesh is off. Other pilots", LAP_ATTR(HUD, 0));
-            lap_put_str(a->x + 1, y + 1, "players nearby show up as", LAP_ATTR(HUD, 0));
-            lap_put_str(a->x + 1, y + 2, "ships when it is on.", LAP_ATTR(HUD, 0));
+            lap_put_str(a->x + 1, y, "Mesh is off. ON shows other", LAP_ATTR(HUD, 0));
+            lap_put_str(a->x + 1, y + 1, "players nearby as ships and", LAP_ATTR(HUD, 0));
+            lap_put_str(a->x + 1, y + 2, "sends your star system and", LAP_ATTR(HUD, 0));
+            lap_put_str(a->x + 1, y + 3, "rank every ten minutes.", LAP_ATTR(HUD, 0));
             snprintf(line, sizeof line, "Channel slot %d. %s", ui.mesh_slot,
-                     ui_net_tx_ok() ? "Transmit is armed." : "Arm TRANSMIT in MESH.");
-            lap_put_str(a->x + 1, y + 4, line, LAP_ATTR(ui_net_tx_ok() ? HUD_OK : HUD_WARN, 0));
+                     !ui_net_allowed() ? "It may not send." : ui_net_tx_ok() ? "Transmit is armed." : "Arm TRANSMIT in MESH.");
+            lap_put_str(a->x + 1, y + 5, line, LAP_ATTR(ui_net_tx_ok() ? HUD_OK : HUD_WARN, 0));
             if (ui.mesh_slot) {         /* a shared channel needs no key typed: everyone types the same name */
                 snprintf(line, sizeof line, "MESH CHANNEL %d: type #carrier", ui.mesh_slot);
-                lap_put_str(a->x + 1, y + 5, line, LAP_ATTR(HUD_SUB, 0));
+                lap_put_str(a->x + 1, y + 6, line, LAP_ATTR(HUD_SUB, 0));
             }
         } else {
             int rows = a->h - keys_h - (ui_net_count() ? 4 : 0);
@@ -389,7 +448,7 @@ void ui_comms_draw(const ui_rect *a) {
                 snprintf(line, sizeof line, "%.*s", a->w - 1, l->text);
                 lap_put_str(a->x + 1, y + i, line, LAP_ATTR(l->mine ? HUD_SUB : l->carrier ? HUD_COOL : HUD, 0));
             }
-            if (!ui_net_lines()) lap_put_str(a->x + 1, y, "Listening on the mesh...", LAP_ATTR(HUD_SUB, 0));
+            if (!ui_net_lines()) lap_put_str(a->x + 1, y, ui_net_tx_ok() ? "Listening, and sending your star" : "Listening only, nothing is sent", LAP_ATTR(HUD_SUB, 0));
             /* quick replies: one tap sends */
             if (ui_net_count() || 1) {
                 int ry = a->y + a->h - keys_h - 3, x = a->x;

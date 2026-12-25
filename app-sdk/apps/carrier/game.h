@@ -3,8 +3,8 @@
  * No game rule depends on screen dimensions, text drawing or panel geometry. */
 #ifndef CARRIER_GAME_H
 #define CARRIER_GAME_H
-#ifndef LAP_TARGET_API_1
-#define LAP_TARGET_API_1   /* API 1.3: the store lists it from 2.19 firmware */
+#ifndef LAP_TARGET_API_20
+#define LAP_TARGET_API_20   /* API 2.0: the oldest that may ask for RADIO_TX, which the mesh needs */
 #endif
 #include "lap3d.h"
 /* combat: fixed simulation pools and read-only screen observations. */
@@ -313,6 +313,8 @@ const char *game_faction(int faction);
 uint8_t game_faction_ink(int faction);
 const char *game_rank(int rank);
 /* Pure deterministic rules, also useful to chart previews and host tests. */
+#define GAME_GALAXY_ALL 0x43415252u   /* the galaxy every board without a fix starts in: the same for all */
+/* A galaxy made from a GPS fix is sent under a general name. */
 uint32_t game_gps_seed(bool fix, float lat, float lon);
 void game_universe(uint32_t seed, game_system *out);
 void game_system_contents(uint32_t seed, game_contents *out);
@@ -401,4 +403,36 @@ float game_jump_alignment(void);         /* degrees between the ship's nose (att
 #define GAME_JUMP_HOLD_DEG 20.f          /* while charging, drifting past this aborts */
 #define GAME_JUMP_CHARGE_S 7.f           /* the drive's charge: room for the voice and a three-two-one */
 #define GAME_JUMP_TUNNEL_S 5.f           /* hyperspace, door to door */
+/* What is really in the air around the player, and what it does here. Receiving only;
+   a source switched off is not asked for at all. Aircraft are game_set_traffic(). */
+enum { SOURCE_BLE = 1, SOURCE_WIFI = 2, SOURCE_MESH = 4 };
+void game_set_start_sources(uint8_t on); /* Sets the choices before game_init. */
+void game_set_sources(uint8_t on);
+uint8_t game_sources(void);
+int game_source_count(uint8_t source);      /* 0 asks for aircraft */
+void game_set_sources_told(uint8_t told);   /* which of them the player has had explained */
+uint8_t game_sources_told(void);
+/* arcade: the easy way to fly, chosen by the player; PILOT is everything above, untouched */
+void game_set_arcade(bool on);
+bool game_arcade(void);
+void game_first_start(void);        /* a new commander: a load aboard and out of the slot */
+int game_first_flight(void);        /* 1 following the lights, 2 the first pirate, 0 over */
+void game_pick(int contact);        /* the player chose this ship: his guns may hurt it */
+void game_hold_fire(bool on);       /* no shots by themselves while a jump is lined up */
+uint32_t game_again_cost(void);
+bool game_again(void);              /* shot down: back outside the station, nothing lost but a little money */
+#define GAME_OFFERS 3
+typedef struct { int destination, good, amount, cost, profit, sold, takings, danger, fuel; float ly; } game_deal;   /* danger: part of the profit, paid for bringing it to a lawless port */
+bool game_trade_go(game_deal *done);        /* sell, refuel, repair, rearm, buy the best load, plot */
+bool game_traded(void);
+const game_deal *game_last_deal(void);      /* after game_trade_go() in this port, or NULL */
+/* Three loads to choose from in port: 0 a calm short run, the one a single press takes,
+   1 and 2 whatever pays most, however far or lawless. Worked out only when something changed. */
+int game_offers(const game_deal **out);
+int game_offer_pick(int offer);             /* choose one, -1 asks which it is */
+void game_hands_on(void);                   /* the player himself steers or fires */
+typedef enum { GOAL_NONE, GOAL_AGAIN, GOAL_TRADE, GOAL_LAUNCH, GOAL_LIGHTS, GOAL_FIGHT, GOAL_CARGO,
+    GOAL_MISSION, GOAL_JUMP, GOAL_LAND } game_goal_kind;
+typedef struct { game_goal_kind kind; l3_vec position; float radius; int index; } game_goal;
+bool game_next_goal(game_goal *out);        /* always one, unless a jump is running */
 #endif

@@ -37,6 +37,7 @@ void cg_flight(float dt) {
         if (!p->docked && !p->dead && d < b->radius + 15) {
             l3_vec out = l3_norm(l3_sub(p->position, b->position));
             float impact = -l3_dot(p->velocity, out);     /* speed into the ground */
+            if (cg_arcade_ground(b->position, b->radius + 16, "Pulled up. Too close to the ground.")) continue;
             p->position = l3_add(b->position, l3_scale(out, b->radius + 16));
             if (impact > 22) {
                 p->hull = 0;                               /* a world does not forgive */
@@ -64,9 +65,10 @@ void cg_flight(float dt) {
             l3_quat desired = aligned ? l3_quat_euler(180, 0, v->station_angle) : aim(delta);
             /* An unhurried computer: it turns, gathers speed and eases into the slot
                rather than snapping to its top speed. */
-            p->attitude = l3_quat_slerp(p->attitude, desired, fminf(1, dt * 1.2f));
-            l3_vec want = l3_scale(l3_norm(delta), fminf(aligned ? 14 : 38, fmaxf(3, distance * 0.35f)));
-            p->velocity = l3_add(p->velocity, l3_scale(l3_sub(want, p->velocity), fminf(1, dt * 0.9f)));
+            p->attitude = l3_quat_slerp(p->attitude, desired, fminf(1, dt * (cg->arcade.on ? 3 : 1.2f)));
+            float ease = cg->arcade.on ? 2.2f : 1;     /* ARCADE wants the door, not the ride */
+            l3_vec want = l3_scale(l3_norm(delta), fminf(aligned ? 14 * ease : 38 * ease, fmaxf(3, distance * 0.35f * ease)));
+            p->velocity = l3_add(p->velocity, l3_scale(l3_sub(want, p->velocity), fminf(1, dt * 0.9f * ease)));
             l3_vec next=l3_add(p->position,l3_scale(p->velocity,dt));
             if(dock_clearance(relative,l3_sub(next,v->contents.station))<(aligned?49:65)) {
                 /* Brake an unsafe inherited velocity before it can cut the corner. */
@@ -93,7 +95,8 @@ void cg_flight(float dt) {
             turn *= (1+(p->pips[1]-2)*cg->rules.combat.distributor[CD_TURN])*cg_drive_scale(p);
             if(p->boost_left>0) turn *= cg->rules.combat.defence[CF_BOOST_SPEED];
             if (p->cruising) turn *= .4f;
-            p->attitude = l3_quat_spin(
+            if (cg->arcade.on) cg_arcade_turn(turn, dt);
+            else p->attitude = l3_quat_spin(
                 p->attitude,
                 l3_quat_rotate(p->attitude, l3v(p->pitch * turn, p->yaw * turn, -p->roll * turn)),
                 dt);
@@ -118,7 +121,7 @@ void cg_flight(float dt) {
                 if (speed > cap) p->velocity = l3_scale(p->velocity, cap / speed);
             }
             p->position = l3_add(p->position, l3_scale(p->velocity, dt));
-            if (station_distance < 48) {
+            if (station_distance < 48 && !cg_arcade_ground(v->contents.station, 49, "Easy. That is the station.")) {
                 l3_vec out = l3_norm(l3_sub(p->position, v->contents.station));
                 float impact = -l3_dot(p->velocity, out);
                 p->position = l3_add(v->contents.station, l3_scale(out, 49));
@@ -127,7 +130,8 @@ void cg_flight(float dt) {
                 if (impact > 45) cg_message("Rammed the station.");
             }
             /* into the star itself */
-            if (cg_len(l3_sub(p->position, v->contents.star)) < v->contents.star_radius * 1.02f) {
+            if (cg_len(l3_sub(p->position, v->contents.star)) < v->contents.star_radius * 1.02f &&
+                !cg_arcade_ground(v->contents.star, v->contents.star_radius * 1.03f, "Too close to the star.")) {
                 p->hull = 0;
                 cg_message("Consumed by the star.");
             }
@@ -206,7 +210,7 @@ void cg_flight(float dt) {
     if (p->hull <= 0 && !p->dead) {
         p->dead = true;
         p->firing = false;
-        cg_message("Commander lost. Reload saved commander to resume.");
+        cg_message(cg_arcade_reason());
         cg_explode(p->position, -1, false);
     }
 }

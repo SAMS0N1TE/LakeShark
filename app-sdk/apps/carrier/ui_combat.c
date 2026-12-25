@@ -99,8 +99,11 @@ static bool holo_place(const game_contact **cp, const game_ship_stats **sp, cons
     *cp = &v->contacts[v->selected];
     *sp = game_ship((*cp)->ship_class);
     *mp = game_mesh((*cp)->ship_class);
+    if (!ui_easy_target()) return false;
     *cx = ui.view.x + 1;
     *cy = ui.view.y + ui.view.h - 8 - 7;
+    /* from behind on an upright glass your hull has the lower half: under the sight then */
+    if (ui.view_mode == UI_VIEW_CHASE && ui.view.w < 60) *cy = ui.view.y + ui.view.h * 14 / 44;
     return *sp && *mp;
 }
 
@@ -162,7 +165,7 @@ void ui_holo_draw(void) {
     int cx, cy, w = 16, h = 8;
     if (!holo_place(&c, &st, &m, &cx, &cy) || !holo) return;
     float sh = st->shield > 0 ? cg_clamp(c->shield / st->shield, 0, 1) : 0;
-    ui_target_parts(cx + w + 1, cy);
+    if (!ui_easy_clean()) ui_target_parts(cx + w + 1, cy);
     /* words under it: name, hull */
     char line[40];
     float hu = st->hull > 0 ? c->hull / st->hull : 0;

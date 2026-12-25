@@ -1,5 +1,8 @@
 {
+  "schema": 2,
+  "id": "wifi_survey",
   "category": "radio",
   "group": "field",
-  "description": "Wi-Fi site survey: access points with signal, channel and security, 2.4 GHz channel occupancy, per-AP signal history and, with capture, frames and airtime per channel. RECORD logs every access point and Bluetooth device heard, with GPS position, as WiGLE CSV (the survey recorder that was in LINK). Receive only."
+  "description": "Shows how well your Wi-Fi reaches each room. New in 2.0 is ROOMS: stand in a room, press MEASURE and wait 12 seconds, and a table shows the strength of every access point of your network there, which one serves the room and which room is the worst. Move an access point and measure again, and each room shows how many dB it gained or lost. A chart of the last two minutes shows where one access point takes over from the other as you walk. The other pages list all access points around with signal, channel and security, and show how busy each 2.4 GHz channel is. RECORD logs access points and Bluetooth devices with GPS position as WiGLE CSV.",
+  "license": "GPL-3.0-or-later"
 }

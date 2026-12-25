@@ -112,7 +112,7 @@ void meter_start(meter_t *m, uint32_t hz, uint32_t rate)
 
 void meter_feed(meter_t *m, const int16_t *iq, int n, uint64_t first, bool gap)
 {
-    if (gap) {
+    if (gap && m->started) {        /* before the first reading nothing was lost: every session begins with one */
         m->gaps++;
         burst_level_restart(&m->lvl);
         m->log.gaps++;

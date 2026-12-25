@@ -111,6 +111,7 @@ void ui_console_draw(void) {
     char t[16];
     for (int k = 0; k < ui.nlamps && k < L_COUNT; k++) {
         const ui_rect *r = &ui.lamps[k];
+        if (r->w <= 0) continue;
         switch (k) {
         case L_SHIELD: {
             float lo = fminf(p->shield_fore, p->shield_aft);
@@ -188,9 +189,10 @@ void ui_console_draw(void) {
         }
     }
     bool hot = !p->docked;
-    static const char *const cap[B_COUNT] = {"TAB", "5", "V", "6", "H", "P", "J", "O", "\\", "7", "M", "v", "<", "^", ">"};
+    static const char *const cap[B_COUNT] = {"TAB", "5", "V", "6", "H", "P", "J", "O", "\\", "7", "M", "`", "8", "9", "0"};
     for (int k = 0; k < ui.nctls && k < B_COUNT; k++) {
         const ui_rect *r = &ui.ctls[k];
+        if (r->w <= 0) continue;
         key_cap = cap[k];
         switch (k) {
         case B_BOOST:
@@ -214,7 +216,7 @@ void ui_console_draw(void) {
             else button(r, "VIEW", name[ui.view_mode % 3], hot, false, HUD);
             break;
         }
-        case B_CAM: button(r, "FREE CAM", ui.free_cam ? "drag to look" : "chase view", hot, ui.free_cam, HUD_COOL); break;
+        case B_CAM: button(r, "FREE CAM", ui.free_cam ? "look" : "chase", hot, ui.free_cam, HUD_COOL); break;
         case B_ECM: button(r, "ECM", "", hot && (p->equipment & (1u << EQ_ECM)), false, HUD_OK); break;
         case B_MISSILE: snprintf(t, sizeof t, "x%d", p->missiles); button(r, "MISSILE", t, hot && p->missiles, false, HUD_WARN); break;
         case B_RESET: button(r, "PIPS", "even", hot, false, HUD); break;
@@ -252,17 +254,12 @@ bool ui_console_tap(int col, int row) {
         if (!ui_in(&ui.ctls[k], col, row)) continue;
         bool ok = true;
         switch (k) {
-        case B_BOOST: ok = game_boost(); if (ok) ui_sound_boost(); break;
-        case B_CHAFF: ok = game_chaff(); if (ok) ui_sound_kit(1); break;
-        case B_SINK: ok = game_heat_sink(); if (ok) ui_sound_kit(2); break;
-        case B_CELL: ok = game_shield_cell(); if (ok) ui_sound_kit(0); break;
-        case B_FOE: game_target_nearest(true); break;
-        case B_AUTO: {
-            ui_dest d;
-            ui.autopilot = !ui.autopilot && ui_nav_target(&d);
-            if (ui.voice) lap_say(ui.autopilot ? "Autopilot engaged" : "Autopilot off");
-            break;
-        }
+        case B_BOOST: ok = game_boost(); if (ok) ui_sound_boost(); else ui_why(v->player.boost_cooldown > 0 ? "Boost is charging." : "No boost now."); break;
+        case B_CHAFF: ok = game_chaff(); if (ok) ui_sound_kit(1); else ui_why(!v->player.chaff ? "No chaff left." : "Chaff is out already."); break;
+        case B_SINK: ok = game_heat_sink(); if (ok) ui_sound_kit(2); else ui_why("No heat sinks left."); break;
+        case B_CELL: ok = game_shield_cell(); if (ok) ui_sound_kit(0); else ui_why(!v->player.shield_cells ? "No shield cells left." : "Shields need none."); break;
+        case B_FOE: game_target_nearest(true); if (v->selected < 0) ui_why("No enemy near."); break;
+        case B_AUTO: ok = ui_autopilot_key(); break;
         case B_JUMP: ok = ui_fsd_engage(); break;
         case B_VIEW:            /* docked, out of the seat; else cockpit, chase, tactical */
             if (v->player.docked) ui_walk_start();
@@ -273,8 +270,8 @@ bool ui_console_tap(int col, int row) {
             if (ui.free_cam) ui.view_mode = UI_VIEW_CHASE;
             else render_cam_yaw = render_cam_pitch = 0;
             break;
-        case B_ECM: ok = game_ecm(); break;
-        case B_MISSILE: ok = game_missile(); break;
+        case B_ECM: ok = game_ecm(); if (!ok) ui_why(v->player.equipment & (1u << EQ_ECM) ? "ECM needs energy." : "No ECM fitted."); break;
+        case B_MISSILE: ok = game_missile(); if (!ok) ui_why(!v->player.missiles ? "No missiles left." : "No target."); break;
         case B_RESET: game_pips_preset(0); break;
         case B_SYS: case B_ENG: case B_WEP: game_pip(k - B_SYS); break;
         }
@@ -287,9 +284,9 @@ bool ui_console_tap(int col, int row) {
 /* J, or the JUMP button: engage when the drive is ready, else say why not. */
 bool ui_fsd_engage(void) {
     const game_view *v = game_state();
-    if (v->plotted < 0) { if (ui.voice) lap_say("No route plotted."); return false; }
-    if (v->jump != JUMP_IDLE) return false;
+    if (v->plotted < 0) { ui_why("No star chosen. Open the map."); if (ui.voice) lap_say("No route plotted."); return false; }
+    if (v->jump != JUMP_IDLE) return ui_why("Jumping, hold on.");
     if (v->action == ACT_JUMP) { game_context(); return true; }   /* the rules say what stops it */
     if (v->player.mass_locked && ui.voice) lap_say("Mass locked.");
-    return false;
+    return ui_why(v->player.docked ? "Launch first." : v->player.mass_locked ? "Too close to jump. Fly away." : "Point the nose at the star.");
 }

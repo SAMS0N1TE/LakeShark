@@ -12,6 +12,7 @@
 
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_rxwhy.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -27,6 +28,10 @@ typedef struct {
     int radio, h;               /* the one open and its session, 0 for none */
     bool on;                    /* START pressed and not stopped */
     uint32_t run_ms;            /* when the session first ran, 0 before */
+    uint32_t let_go_ms;         /* when our own last session was closed */
+    bool settling;              /* it still holds the radio: opened as soon as that is free */
+    bool want;                  /* START found no free radio: trial_due says when there is one */
+    uint32_t look_ms;           /* when that was looked at last */
     lap_rx_config_t cfg;        /* handed to the SDK: app memory, not the stack */
     lap_rx_status_t st;
     lap_iq_meta_t meta;
@@ -78,18 +83,74 @@ static inline int trial_choose(const trial_t *t)
 }
 
 /* The rate a radio gives that is nearest `want`, within its own range. */
-static inline uint32_t trial_rate(const lap_radio_info_t *r, uint32_t want)
+/* The rate to ask for, out of the stretches the radio really has: an RTL-SDR
+   takes 225,001 to 300,000 or 900,001 and up, and refuses what lies between.
+   A stretch that ends up to a twentieth short will do, else the next one up. */
+static inline uint32_t trial_rate_of(const lap_radio_range_t *v, int n, uint32_t want)
+{
+    uint32_t up = 0, top = 0;
+    for (int i = 0; i < n; i++) {
+        const uint32_t lo = (uint32_t)v[i].min_hz, hi = (uint32_t)v[i].max_hz;
+        if (hi > top) top = hi;
+        if (want >= lo && want <= hi) return want;
+        if (want > hi && want - hi <= want / 20u) return hi;
+        if (lo > want && (!up || lo < up)) up = lo;
+    }
+    return up ? up : top;
+}
+static inline uint32_t trial_rate(int radio, const lap_radio_info_t *r, uint32_t want)
 {
     if (!(r->features & LAP_RXF_RATE)) return r->min_rate;
+    lap_radio_info2_t d = { .size = sizeof(d), .version = 2 };
+    if (lap_radio_info2(radio, &d, sizeof(d)) == 0 && d.rate_count && d.rate_count <= LAP_RADIO_RANGES_MAX)
+        return trial_rate_of(d.rates, d.rate_count, want);
     return want < r->min_rate ? r->min_rate : want > r->max_rate ? r->max_rate : want;
 }
 
 static inline void trial_close(trial_t *t)
 {
-    if (t->h > 0) lap_rx_close(t->h);
+    if (t->h > 0) { lap_rx_close(t->h); t->let_go_ms = lap_millis() | 1u; }
     t->h = 0;
+    t->settling = t->want = false;
     t->radio = -1;
     t->run_ms = 0;
+}
+
+/* A session that was closed lets go of its radio a moment later, and until then
+   the board answers "busy". That is nobody else. */
+#define TRIAL_SETTLE_MS 4000
+static inline bool trial_own(const trial_t *t, int err)
+{
+    return err == LAP_RX_EBUSY && t->let_go_ms && (int32_t)(lap_millis() - t->let_go_ms) < TRIAL_SETTLE_MS;
+}
+
+/* What passes by itself: held, not ready yet, or gone from its socket since the list was made. */
+static inline bool trial_passes(int err) { return err == LAP_RX_EBUSY || err == LAP_RX_EAGAIN || err == LAP_RX_ENODEV; }
+
+/* No radio to start on: the reason as it is now, and START stays wanted. The
+   list is empty for a moment after the owner allowed the radio, and a program
+   that was left gives its radio back a moment later than it closes. */
+static inline void trial_wait(trial_t *t)
+{
+    const int i = t->src >= 0 && t->src < t->nradios ? t->src : -1;
+    t->want = true;
+    t->look_ms = lap_millis();
+    if (!t->nradios) snprintf(t->why, sizeof(t->why), "looking for a radio");
+    else if (i >= 0 && !t->radios[i].busy && t->radios[i].why[0]) snprintf(t->why, sizeof(t->why), "%.20s: %.40s", t->radios[i].name, t->radios[i].why);
+    else lap_rx_why(t->why, sizeof(t->why), i >= 0 && t->radios[i].busy ? LAP_RX_EBUSY : LAP_RX_ENODEV, i);
+}
+/* Each frame while it does not run: true when START is wanted and there is a free
+   radio now. The app starts then; until then the reason is kept up to date. */
+static inline bool trial_due(trial_t *t)
+{
+    if (t->on || !t->want || lap_millis() - t->look_ms < 1000) return false;
+    const int n = lap_radio_list(t->radios, LAP_RADIOS_MAX);
+    if (n >= 0) t->nradios = n;
+    const int i = trial_choose(t);
+    if (i >= 0 && trial_usable(&t->radios[i])) return true;
+    trial_wait(t);
+    if (!t->nradios) lap_rx_why(t->why, sizeof(t->why), LAP_RX_ENODEV, -1);
+    return false;
 }
 
 /* Open the radio at hz, at the rate nearest want_rate. False, with why, when
@@ -98,28 +159,29 @@ static inline bool trial_open(trial_t *t, uint64_t hz, uint32_t want_rate)
 {
     trial_close(t);
     const int i = trial_choose(t);
-    if (i < 0) {
-        /* Said with the way out, short enough for the handheld's status line. */
-        snprintf(t->why, sizeof(t->why), t->nradios ? "No radio free: RADIOS on the top bar frees one"
-                                                    : "No radio: fit the LR2021 or plug in an SDR");
+    if (i < 0 || (!trial_usable(&t->radios[i]) && (!t->radios[i].present || t->radios[i].busy))) {
+        trial_wait(t);
         return false;
     }
     const lap_radio_info_t *r = &t->radios[i];
     if (!trial_usable(r)) {
-        snprintf(t->why, sizeof(t->why), "%s: %s", r->name, r->why[0] ? r->why : "busy");
+        snprintf(t->why, sizeof(t->why), "%s: %s", r->name, r->why[0] ? r->why : "gives no I/Q");
         return false;
     }
     if (hz < r->min_hz || hz > r->max_hz) {
         snprintf(t->why, sizeof(t->why), "%.4f MHz is out of the %s's reach", hz / 1e6, r->name);
         return false;
     }
-    t->cfg = (lap_rx_config_t){ hz, trial_rate(r, want_rate), LAP_GAIN_AUTO, 0 };
+    t->cfg = (lap_rx_config_t){ hz, trial_rate(i, r, want_rate), LAP_GAIN_AUTO, 0 };
     t->h = lap_rx_open(i, &t->cfg);
-    if (t->h < 0) {
-        snprintf(t->why, sizeof(t->why), "%s would not open (%d)", r->name, t->h);
-        t->h = 0;
-        return false;
+    if (trial_own(t, t->h)) t->settling = true;         /* trial_live opens it */
+    else if (t->h < 0) {
+        lap_rx_why(t->why, sizeof(t->why), t->h, i);
+        t->want = trial_passes(t->h);
+        t->look_ms = lap_millis();
     }
+    if (t->h < 0) t->h = 0;
+    if (!t->h && !t->settling) return false;
     t->radio = i;
     t->why[0] = 0;
     return true;
@@ -129,12 +191,28 @@ static inline bool trial_open(trial_t *t, uint64_t hz, uint32_t want_rate)
    and its reason kept for the status line. */
 static inline bool trial_live(trial_t *t)
 {
+    if (t->settling) {
+        const int h = lap_rx_open(t->radio, &t->cfg);
+        if (trial_own(t, h)) return false;
+        t->settling = false;
+        if (h <= 0) {
+            lap_rx_why(t->why, sizeof(t->why), h, t->radio);
+            t->on = false;
+            t->want = trial_passes(h);
+            t->look_ms = lap_millis();
+            return false;
+        }
+        t->h = h;
+    }
     if (t->h <= 0) return false;
     if (lap_rx_status(t->h, &t->st) != 0) return false;
     if (t->st.state < 0) {
-        snprintf(t->why, sizeof(t->why), "The radio stopped (%d): START tries again", t->st.state);
+        const bool never = !t->run_ms && trial_passes(t->st.state);        /* it had not run yet */
+        lap_rx_why(t->why, sizeof(t->why), t->st.state, t->radio);
         trial_close(t);
         t->on = false;
+        t->want = never;
+        t->look_ms = lap_millis();
         return false;
     }
     if (t->st.state != LAP_RX_RUNNING) return false;

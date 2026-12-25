@@ -3,7 +3,7 @@
 
 uint32_t game_gps_seed(bool fix, float lat, float lon) {
     if (!fix || !isfinite(lat) || !isfinite(lon) || fabsf(lat) > 90 || fabsf(lon) > 180)
-        return 0x43415252;
+        return GAME_GALAXY_ALL;
     int32_t y = (int32_t)roundf(lat * 11.1f), x = (int32_t)roundf(lon * 11.1f * cosf(lat * CG_RAD));
     return cg_hash((uint32_t)y ^ cg_hash((uint32_t)x));
 }

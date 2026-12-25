@@ -1,5 +1,9 @@
 {
+  "schema": 2,
+  "id": "wifi_energy",
   "category": "radio",
   "group": "field",
-  "description": "Sweep 13 Wi-Fi channel centers with the LR2021 and inspect narrowband energy and register-read timing on the native waterfall."
+  "version": "2.0.1",
+  "description": "Measures what fills 2.4 GHz where you stand, and which Wi-Fi channel is the freest. The LR2021 goes round 33 narrow frequencies three or more times a second, so Bluetooth, microwave ovens, cameras and the neighbours' networks all show. BAND gives every channel a percentage and names the freest one beside the one you are on. WHAT IS THERE tells senders apart by their pattern in time and frequency, and says UNKNOWN where the pattern is not clear. HOURS remembers which channel is calm at which time of day, and NOTE writes the result to NOTES. Needs the LR2021 with a 2.4 GHz antenna. No contents are read.",
+  "license": "GPL-3.0-or-later"
 }

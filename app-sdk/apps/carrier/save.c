@@ -229,7 +229,8 @@ static bool decode(int n, bool apply, uint32_t *sequence) {
     bool yard=lore && length==prefix+16;
     if (system >= GAME_SYSTEMS || count > GAME_REGISTRY || (length != prefix && !yard))
         return false;
-    game_player player;
+    static game_player player;      /* not on the board's small stack: arriving somewhere goes deep below this */
+    memset(&player, 0, sizeof player);
     if (!read_player(&b, &player))
         return false;
     const unsigned char *entries = b;
@@ -252,7 +253,7 @@ static bool decode(int n, bool apply, uint32_t *sequence) {
             b+=24;
         }
     }
-    game_mission missions[6];memset(missions,0,sizeof(missions));
+    static game_mission missions[6];memset(missions,0,sizeof(missions));
     uint32_t day=0,score=player.kills > cg->systems.rank[player.rank] ? player.kills : cg->systems.rank[player.rank];float cabin=0,flight=0;
     if(part2) {
         day=get32(&b);score=get32(&b);cabin=getf(&b);flight=getf(&b);

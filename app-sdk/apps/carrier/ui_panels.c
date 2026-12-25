@@ -91,8 +91,8 @@ static const char *condition(const game_view *v, uint8_t *ink) {
    ledger and the consumables), MISSIONS (contracts taken), COMMANDER (credits,
    ranks, legal) and SETTINGS (the toggles, framed and grouped). The strip uses
    MARKET's geometry, round the camera hole. Left / right or TAB change tab. */
-enum { ST_SHIP, ST_CARGO, ST_MISSIONS, ST_CMDR, ST_SETTINGS, ST_TABS };
-enum { S_LADDER, S_TAPES, S_NAV, S_JUMP, S_TBOX, S_AIM, S_ZOOM, S_TILT, S_STEER,
+enum { ST_SHIP, ST_CARGO, ST_MISSIONS, ST_CMDR, ST_RADIO, ST_SETTINGS, ST_TABS };
+enum { S_LADDER, S_TAPES, S_NAV, S_JUMP, S_TBOX, S_FLY, S_AIM, S_ZOOM, S_TILT, S_STEER, S_DRAG,
        S_TRAFFIC, S_ENC, S_MESH, S_SOUND, S_VOICE, S_COUNT };
 static int status_tab;
 static int set_focus = -1;              /* SETTINGS: the box the arrows have reached */
@@ -149,15 +149,19 @@ static void st_label(int x, int y, int w, const char *s) {
         lap_hline(ui.view.x + x + n + 1, ui.view.y + y, w - n - 1, LAP_BRAILLE(0x24), LAP_ATTR(HUD_DIM, 0));
 }
 
-static ui_rect st_tab_rect(int i) { return market_tab_rect(i); }
+static ui_rect st_tab_rect(int i) {       /* three each side of the camera hole */
+    const int gap = 8, half = (ui.view.w - gap) / 2, x0 = ui.view.x + (i < 3 ? 0 : half + gap);
+    const int w = i < 3 ? half : ui.view.w - half - gap, k = i % 3;
+    return (ui_rect){x0 + w * k / 3, ui.view.y, w * (k + 1) / 3 - w * k / 3, 3};
+}
 
 static void st_tabs(void) {
-    static const char *const big[ST_TABS] = {"SHIP", "CARGO", "MISSIONS", "COMMANDER", "SETTINGS"};
-    static const char *const small[ST_TABS] = {"SHIP", "CARGO", "JOBS", "CMDR", "SET"};
+    static const char *const big[ST_TABS] = {"SHIP", "CARGO", "MISSIONS", "COMMANDER", "RADIO", "SETTINGS"};
+    static const char *const small[ST_TABS] = {"SHIP", "CARGO", "JOBS", "CMDR", "RADIO", "SET"};
     for (int i = 0; i < ST_TABS; i++) {
         ui_rect r = st_tab_rect(i);
         const char *s = (int)strlen(big[i]) <= r.w - 2 ? big[i] : small[i];
-        ui_tab_key(&r, s, status_tab == i, true, i != 0 && i != 2);
+        ui_tab_key(&r, s, status_tab == i, true, i % 3 != 0);
     }
 }
 
@@ -511,6 +515,7 @@ static void st_setting_do(int i) {
     switch (i) {
     case S_LADDER: case S_TAPES: case S_NAV: case S_JUMP: case S_TBOX:
         ui.hud_off ^= (uint8_t)(1 << (i - S_LADDER)); ui_save_settings(); lap_sound(LAP_SOUND_KEY); break;
+    case S_FLY: ui_easy_set(!ui.arcade); lap_sound(LAP_SOUND_KEY); break;
     case S_AIM: ui.aim = (ui.aim + 1) % 3; ui_apply_aim(); ui_save_settings(); break;
     case S_ZOOM: ui.autozoom = !ui.autozoom; ui_save_settings(); break;
     case S_TILT: {
@@ -521,6 +526,7 @@ static void st_setting_do(int i) {
         break;
     }
     case S_STEER: ui.steer = (ui.steer + 1) % 3; ui_save_settings(); lap_sound(LAP_SOUND_KEY); break;
+    case S_DRAG: ui.drag_turns = !ui.drag_turns; ui_save_settings(); lap_sound(LAP_SOUND_KEY); break;
     case S_TRAFFIC: ui.traffic = (ui.traffic + 1) % 3; game_set_traffic(ui.traffic); ui_save_settings(); break;
     case S_ENC: ui.encounters = (ui.encounters + 1) % 3; game_set_encounters(ui.encounters); ui_save_settings(); break;
     case S_MESH: ui.mesh_slot = (ui.mesh_slot + 1) % 4; ui_save_settings(); break;
@@ -554,11 +560,11 @@ static void st_settings(const game_view *v) {
     const game_player *p = &v->player;
     const bool wide = ui.view.w >= 90;
     static const char *const group[4] = {"HUD", "FLIGHT", "WORLD", "SOUND"};
-    static const int first[5] = {S_LADDER, S_AIM, S_TRAFFIC, S_SOUND, S_COUNT};
+    static const int first[5] = {S_LADDER, S_FLY, S_TRAFFIC, S_SOUND, S_COUNT};
     static const char *const label[S_COUNT] = {"LADDER", "TAPES", "NAV MARK", "JUMP MARK", "TARGET BOX",
-        "AIM", "ZOOM", "TILT", "STEER", "SHIPS FROM", "ENCOUNTERS", "MESH CH", "SOUND SET", "VOICE"};
+        "FLYING", "AIM", "ZOOM", "TILT", "STEER", "DRAG", "SHIPS FROM", "ENCOUNTERS", "MESH CH", "SOUND SET", "VOICE"};
     static const char *const hint[S_COUNT] = {"pitch ladder", "speed / alt", "nav marker", "route marker",
-        "target bracket", "gun assist", "far targets", "tilt to steer", "stick speed", "traffic source",
+        "target bracket", "easy or full", "gun assist", "far targets", "tilt to steer", "stick speed", "sideways", "traffic source",
         "how busy", "mesh channel", "tones, music", "ship computer"};
     static const char *const aim[3] = {"OFF", "NORMAL", "STRONG"};
     static const char *const steer[3] = {"GENTLE", "NORMAL", "QUICK"};
@@ -573,10 +579,12 @@ static void st_settings(const game_view *v) {
         bool on = !(ui.hud_off & (1 << (i - S_LADDER)));
         value[i] = on ? "ON" : "OFF"; state[i] = on;
     }
+    value[S_FLY] = ui.arcade ? "ARCADE" : "PILOT"; state[S_FLY] = ui.arcade ? 1 : 2;
     value[S_AIM] = aim[ui.aim % 3]; state[S_AIM] = ui.aim > 0;
     value[S_ZOOM] = ui.autozoom ? "AUTO" : "OFF"; state[S_ZOOM] = ui.autozoom;
     value[S_TILT] = p->motion_steer ? "ON" : "OFF"; state[S_TILT] = p->motion_steer;
     value[S_STEER] = steer[ui.steer % 3]; state[S_STEER] = 2;
+    value[S_DRAG] = ui.arcade || ui.drag_turns ? "TURNS" : "ROLLS"; state[S_DRAG] = 2;
     value[S_TRAFFIC] = traffic[ui.traffic % 3]; state[S_TRAFFIC] = 2;
     value[S_ENC] = busy[ui.encounters % 3]; state[S_ENC] = 2;
     value[S_MESH] = mesh; state[S_MESH] = 2;
@@ -600,6 +608,50 @@ static void st_settings(const game_view *v) {
                                    : "Tap to change. UP/DOWN pick, ENTER", HUD_SUB);
 }
 
+/* What the radios hear, and what becomes of it out there. Counts only, never a name. */
+enum { SRC_N = 4 };
+static ui_rect src_rect[SRC_N];
+static int src_focus = -1;
+static bool src_on(int i) { return i ? (game_sources() >> (i - 1)) & 1 : ui.traffic != 1; }
+static void src_flip(int i) {
+    if (i == 0) { ui.traffic = ui.traffic == 1 ? 0 : 1; game_set_traffic(ui.traffic); }
+    else game_set_sources((uint8_t)(game_sources() ^ (1u << (i - 1))));
+    ui_save_settings();
+    lap_sound(LAP_SOUND_KEY);
+}
+static void st_radio(void) {
+    static const char *const name[SRC_N] = {"AIRCRAFT", "BLUETOOTH", "WI-FI", "MESH"};
+    static const char *const what[SRC_N][2] = {
+        {"Real planes in range fly here", "as ships, on their real course."},
+        {"Every new device near you", "drifts past as loose cargo."},
+        {"The more networks around you,", "the richer the rocks you mine."},
+        {"Every node in range is a beacon.", "Come close and it fuels you."}};
+    static const char *const unit[SRC_N] = {"ships now", "heard", "networks", "beacons"};
+    static const uint8_t ink[SRC_N] = {HUD_COOL, HUD_HI, HUD_OK, HUD_WARN};
+    static const int full[SRC_N] = {8, 24, 16, 4};
+    const bool wide = ui.view.w >= 90;
+    const int cols = wide ? 2 : 1, rows = SRC_N / cols, w = (ui.view.w - 2) / cols, h = (ui.view.h - 5) / rows > 11 ? 11 : (ui.view.h - 5) / rows;
+    char t[40];
+    for (int i = 0; i < SRC_N; i++) {
+        const int x = 1 + (i % cols) * w, y = 4 + (i / cols) * h;
+        const bool on = src_on(i);
+        const int n = game_source_count((uint8_t)(i ? 1u << (i - 1) : 0));
+        src_rect[i] = (ui_rect){ui.view.x + x, ui.view.y + y, w - (wide ? 1 : 0), h - (h > 7 ? 1 : 0)};
+        st_frame(x, y, src_rect[i].w, src_rect[i].h, src_focus == i ? HUD_HI : on ? ink[i] : HUD_DIM);
+        put(x + 2, y + 1, name[i], on ? HUD_HI : HUD_SUB);
+        snprintf(t, sizeof t, on ? " ON " : " OFF ");
+        lap_put_str(ui.view.x + x + src_rect[i].w - 2 - (int)strlen(t), ui.view.y + y + 1, t, on ? LAP_ATTR(LAP_BLACK, HUD_OK) : LAP_ATTR(HUD_SUB, LAP_BLACK));
+        if (src_rect[i].h > 4) put(x + 2, y + 2, what[i][0], HUD);
+        if (src_rect[i].h > 5) put(x + 2, y + 3, what[i][1], HUD);
+        const int by = y + src_rect[i].h - 2;
+        if (on) {
+            snprintf(t, sizeof t, "%d %s", n, unit[i]);
+            put(x + 2, by, t, n ? ink[i] : HUD_SUB);
+            st_bar(x + 16, by, src_rect[i].w - 18, (float)n / full[i], ink[i]);
+        } else put(x + 2, by, "not listening", HUD_SUB);
+    }
+}
+
 static void status(const game_view *v) {
     st_tabs();
     switch (status_tab) {
@@ -607,6 +659,7 @@ static void status(const game_view *v) {
     case ST_CARGO: st_cargo(v); break;
     case ST_MISSIONS: st_missions(v); break;
     case ST_CMDR: st_commander(v); break;
+    case ST_RADIO: st_radio(); break;
     default: st_settings(v); break;
     }
 }
@@ -616,6 +669,9 @@ static bool status_tap(int col, int row) {
         ui_rect r = st_tab_rect(i);
         if (ui_in(&r, col, row)) { ui_status_tab(i); lap_sound(LAP_SOUND_KEY); return true; }
     }
+    if (status_tab == ST_RADIO)
+        for (int i = 0; i < SRC_N; i++)
+            if (src_rect[i].w && ui_in(&src_rect[i], col, row)) { src_focus = -1; src_flip(i); return true; }
     if (status_tab == ST_SETTINGS)
         for (int i = 0; i < S_COUNT; i++)
             if (set_rect[i].w && ui_in(&set_rect[i], col, row)) { set_focus = -1; st_setting_do(i); return true; }
@@ -626,6 +682,11 @@ bool ui_status_key(lap_key_t k, char ch) {
     if (game_state()->panel != PANEL_STATUS) return false;
     if (k == LAP_KEY_LEFT) { ui_status_tab((status_tab + ST_TABS - 1) % ST_TABS); return true; }
     if (k == LAP_KEY_RIGHT || k == LAP_KEY_TAB) { ui_status_tab((status_tab + 1) % ST_TABS); return true; }
+    if (status_tab == ST_RADIO) {
+        if (k == LAP_KEY_DOWN) { src_focus = (src_focus + 1) % SRC_N; return true; }
+        if (k == LAP_KEY_UP) { src_focus = src_focus <= 0 ? SRC_N - 1 : src_focus - 1; return true; }
+        if ((k == LAP_KEY_ENTER || (k == LAP_KEY_CHAR && ch == ' ')) && src_focus >= 0) { src_flip(src_focus); return true; }
+    }
     if (status_tab != ST_SETTINGS) return false;
     if (k == LAP_KEY_DOWN) { set_focus = (set_focus + 1) % S_COUNT; return true; }
     if (k == LAP_KEY_UP) { set_focus = set_focus <= 0 ? S_COUNT - 1 : set_focus - 1; return true; }
@@ -1172,9 +1233,11 @@ static int galaxy_at(const game_view *v, int col, int row) {
     return best;
 }
 static void galaxy_plot(const game_view *v, int pick) {
-    if (pick < 0 || pick == v->system) return;
+    if (pick < 0) { ui_why("Tap a star first."); return; }
+    if (pick == v->system) { ui_why("You are here."); return; }
+    if (pick == v->plotted || pick == ui.route_goal) ui_why("Plotted already.");
     if (route_for != pick || route_from != v->system) route_find(v, pick);
-    if (ui.route_n < 2) { lap_sound(LAP_SOUND_ERROR); return; }
+    if (ui.route_n < 2) { ui_why("Out of reach."); return; }
     if (game_plot_jump(ui.route[1])) {
         ui.route_goal = ui.route_n > 2 ? pick : -1;
         lap_sound(LAP_SOUND_ROGER);
@@ -1282,6 +1345,38 @@ void ui_panel_draw(void) {
     case PANEL_LOG: logbook(v); break;
     default: break;
     }
+    const char *why = ui_why_now();
+    if (why && npkeys) {                /* over the keys that said no */
+        lap_fill(ui.view.x, pkeys[0].y - 1, ui.view.w, 1, ' ', LAP_ATTR(HUD_HI, LAP_BLACK));
+        lap_put_str(ui.view.x + (ui.view.w - (int)strlen(why)) / 2, pkeys[0].y - 1, why, LAP_ATTR(HUD_HI, LAP_BLACK));
+    }
+}
+
+/* Buying or selling, or the reason why not. */
+static void trade_key(int amount, bool buy) {
+    const game_view *v = game_state();
+    const game_player *p = &v->player;
+    const int g = ui.market_pick;
+    if (!buy && amount > p->cargo[g]) amount = p->cargo[g];
+    if (ui_cargo_trade(g, amount, buy)) return;
+    ui_why(!p->docked ? "Trade in port." : !buy ? "None aboard." : !v->market[g].stock ? "Sold out here." :
+           game_cargo_used() >= game_cargo_capacity() ? "The hold is full." : p->credits < (unsigned)v->market[g].price ? "Not enough credits." :
+           "Not that many. Buy one.");
+}
+static void outfit_key(int k) {
+    const game_player *p = &game_state()->player;
+    game_equipment_offer o;
+    if (!p->docked) { ui_why("Only in port."); return; }
+    if (k == 0) {
+        const bool known = game_equipment_info(ui.market_pick, &o);
+        if (!game_equip(ui.market_pick)) ui_why(known && o.owned ? "Fitted already." : known && p->credits < o.price ? "Not enough credits." : "Not sold in this port.");
+    } else if (k == 1) {
+        if (!game_refuel_cost()) ui_why("The tank is full.");
+        else if (!game_refuel()) ui_why("Not enough credits.");
+    } else {
+        if (!game_repair_cost()) ui_why("Nothing is broken.");
+        else if (!game_repair()) ui_why("Not enough credits.");
+    }
 }
 
 bool ui_panel_tap(int col, int row) {
@@ -1341,10 +1436,10 @@ bool ui_panel_tap(int col, int row) {
                     if (v->missions[i].title[0] && n++ == row_i) { ui.market_pick = i; break; }
             }
         } else if (ui.market_tab == 0) {
-            if (k == 0) ui_cargo_trade(ui.market_pick, 1, true);
-            else if (k == 1) ui_cargo_trade(ui.market_pick, 10, true);
-            else if (k == 2) ui_cargo_trade(ui.market_pick, 1, false);
-            else if (k == 3) ui_cargo_trade(ui.market_pick, v->player.cargo[ui.market_pick], false);
+            if (k == 0) trade_key(1, true);
+            else if (k == 1) trade_key(10, true);
+            else if (k == 2) trade_key(1, false);
+            else if (k == 3) trade_key(v->player.cargo[ui.market_pick], false);
             else {
                 int columns = ui.view.w >= 90 ? 2 : 1, width = ui.view.w / columns;
                 int first = v->player.docked ? 5 : 10;
@@ -1352,9 +1447,7 @@ bool ui_panel_tap(int col, int row) {
                 if (y >= first && y < ui.view.h - 7 && i >= 0 && i < GAME_GOODS) ui.market_pick = i;
             }
         } else {
-            if (k == 0) game_equip(ui.market_pick);
-            else if (k == 1) game_refuel();
-            else if (k == 2) game_repair();
+            if (k >= 0) outfit_key(k);
             else {
                 int i = (y - 6) / (market_stride > 0 ? market_stride : 2);
                 if (y >= 6 && i >= 0 && i < EQ_COUNT) ui.market_pick = i;

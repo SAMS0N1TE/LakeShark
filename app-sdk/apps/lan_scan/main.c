@@ -1,15 +1,16 @@
-/* LAN SCAN: who is on this network.
-   The subnet comes from lap_net_info. An ARP sweep finds every host that is
-   switched on, a ping sweep adds round trips (and hosts behind a router that
-   answers for them), mDNS and SSDP add names. A chosen host gets a rate
-   limited TCP connect scan of 30 common ports. The list saves as CSV to the
-   card (apps_data/lan_scan/). API 2.8.
-
-   The handheld shows two rows per host; a wide screen (90 columns or more)
-   shows one row per host with every column. The list follows the finger;
-   the board's keys sit along the bottom. */
+/* LAN SCAN: who is new on this network?
+   A look asks every address of the subnet (ARP), then pings what answered and
+   collects names (mDNS, SSDP). Each network is a roll call of its own, told by
+   its router's address and kept on the card (lap_roll): who was never here
+   before, who is away, and at which hours each device is here. It looks again
+   every five minutes, with WATCH also after the page is left. A device's page
+   has its week and a slow TCP connect scan of 30 common ports. API 2.8. */
 #include <lakeshark_app.h>
 #include "lakeshark_ui.h"
+#include "lap_day.h"
+#include "lap_ids.h"
+#include "lap_plot.h"
+#include "lap_roll.h"
 #include "lap_scroll.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -27,16 +28,18 @@ LAP_ICON_PX("....................", "....................", "........cccc.......
 #define NPORTS 30
 #define SCAN_PAR 3          /* connects in flight; the SDK allows six */
 #define SCAN_GAP_MS 60      /* between new connects */
+#define LOOK_MS 300000u     /* between two looks */
+#define LEARN_MS 60000u     /* while the network is new to us */
 
 enum { F_ARP = 1, F_PING = 2, F_MDNS = 4, F_SSDP = 8, F_SELF = 16, F_GW = 32 };
 enum { P_NONE, P_OPEN, P_CLOSED, P_FILTERED, P_TRYING };
 typedef struct {
     uint32_t ip, rtt_us;
-    uint32_t found_ms;          /* when it joined the list, for the branch's flash */
     uint8_t mac[6], flags, scanned;
     char name[40], ssdp[48];
     uint8_t port[NPORTS];
 } host_t;
+typedef struct { int16_t host, one; uint8_t state; uint32_t ip; } row_t;     /* host or one: -1 when there is none */
 
 static const uint16_t ports[NPORTS] = {21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 548, 554, 631,
                                        993, 995, 1883, 3306, 3389, 5000, 5432, 5900, 6379, 8000, 8008, 8080,
@@ -65,22 +68,37 @@ static const char *const mdns_types[] = {"_http", "_workstation", "_ssh", "_smb"
 
 static lap_caps_t caps;
 static lap_net_info_t net;
+static lap_wifi_status_t wifi;
+static bool carded;                     /* the marked device has its card under the list */
+static bool ready;                      /* a session is here, also while only the service runs */
 static host_t *hosts;
-static int nhosts, sel, view, dialog;
-static int scroll, smax, hscroll, hsmax, clip0, clip1, kr;    /* rows; hscroll is the host page's */
-static bool clipping, dragging;
-static int top, py, ph;         /* under the header art: the bezel's first row and height */
-static uint32_t now;            /* lap_millis() for this frame: every animation reads it */
-static lap_scroll_t drag, hdrag;
+static int nhosts;
+static lap_roll_t *roll;                /* this network's book */
+static char slot[24];                   /* its place on the card; empty: the router has not answered yet */
+static int job = -1;
+static uint32_t saved_hour, save_at, save_wait;
+static bool no_card;
+static bool unsaved, stale;
+static row_t rows[MAXH + LAP_ROLL_MAX];
+static int nrows, rows_new, rows_here, rows_away, sel, view, dialog;
+static uint32_t sel_ip;
+static uint8_t sel_mac[6], view_mac[6];
+static int scroll, smax, kr, list_y, list_end, per_row;
+static bool map;                        /* the list page draws the tree under the router */
+static bool dragging, show_sel, moved;  /* moved: the mark stands where the person put it */
+static uint32_t now;                    /* lap_millis() for this frame or tick */
+static lap_scroll_t drag;
 static uint32_t self_ip, mask, base, span, gw_ip;
 static char status[80];
 static uint32_t status_at;
 static int W, H;
-static bool wide, waiting;
-static uint32_t opened_at;
+static uint32_t opened_at, look_at;     /* look_at: when the last look ended */
+static lap_week_t week;                 /* the device's page */
+static int week_for = -1;
+static uint32_t week_at;
 
 /* the sweep */
-static bool scanning;
+static bool scanning, full, named;      /* full: with ping and names; named: one full look was made */
 static uint32_t arp_next, ping_next, arp_done_at, scan_started, table_at;
 static uint32_t *order;
 static int order_n, pinged;
@@ -89,16 +107,18 @@ static int mdns_i, mdns_h, mdns_found;
 static int ssdp_h, ssdp_sent, ssdp_replies;
 static uint32_t ssdp_at;
 /* the port scan */
+static uint32_t target_ip;
 static host_t *target;
 static int port_next, port_open, port_done;
 static struct { int h, port; uint32_t at; } conn[SCAN_PAR];
 static uint32_t conn_at;
 
 /* ---- helpers ---------------------------------------------------------------- */
+static uint8_t hue(uint8_t h) { return LAP_ATTR(h, LAP_BLACK); }
+#define HI(c) LAP_ATTR((c) | LAP_BRIGHT, LAP_BLACK)
 static void put(int x, int y, int w, uint8_t attr, const char *fmt, ...) {
     if (w <= 0 || y < 0 || y >= H) return;
-    if (clipping && (y < clip0 || y >= clip1)) return;
-    char b[200];
+    char b[160];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
@@ -129,100 +149,204 @@ static void ip_text(char out[16], uint32_t a) {
     snprintf(out, 16, "%u.%u.%u.%u", (unsigned)(a >> 24), (unsigned)(a >> 16 & 255), (unsigned)(a >> 8 & 255),
              (unsigned)(a & 255));
 }
-static bool mac_known(const host_t *h) { return h->mac[0] | h->mac[1] | h->mac[2] | h->mac[3] | h->mac[4] | h->mac[5]; }
-static const char *vendor(const host_t *h) {
-    if (h->flags & F_SELF) return "this board";
-    if (!mac_known(h)) return "";
-    for (unsigned i = 0; i < sizeof(ouis) / sizeof(ouis[0]); i++)
-        if (!memcmp(h->mac, ouis[i].p, 3)) return ouis[i].name;
-    return h->mac[0] & 2 ? "private MAC" : "unknown";
-}
+static bool mac_known(const uint8_t *m) { return m[0] | m[1] | m[2] | m[3] | m[4] | m[5]; }
 static void mac_text(char out[18], const uint8_t *m) {
     snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
 }
-static const char *label(const host_t *h) { return h->name[0] ? h->name : h->ssdp; }
-/* Where to go when there is no network: LINK joins Wi-Fi; a board with a
-   wired port (lap_net_info answers for it) can also take the cable. */
+/* The maker: the names file on the card has them all, the short list is for a board without it. */
+static const char *maker(const uint8_t *m) {
+    if (!mac_known(m)) return "";
+    if (m[0] & 2) return "private address";
+    const char *n = lap_ids_maker(m);
+    if (n) return n;
+    for (unsigned i = 0; i < sizeof(ouis) / sizeof(ouis[0]); i++)
+        if (!memcmp(m, ouis[i].p, 3)) return ouis[i].name;
+    return "";
+}
+/* What a person calls it: his own name, the one it gives itself, its maker, its address. */
+static const char *called(const row_t *r) {
+    static char t[40];
+    const host_t *h = r->host >= 0 ? &hosts[r->host] : NULL;
+    const lap_roll_one_t *o = r->one >= 0 ? &roll->one[r->one] : NULL;
+    if (o && o->name[0]) return o->name;
+    const char *n = o ? lap_ids_device(o->id, 0) : NULL;
+    if (n) return n;
+    if (h && h->name[0]) return h->name;
+    if (r->ip == gw_ip) return "ROUTER";
+    n = h ? maker(h->mac) : o ? maker(o->id) : "";
+    if (n[0] && strcmp(n, "private address")) return n;
+    if (h && h->ssdp[0]) return h->ssdp;
+    snprintf(t, sizeof(t), "device .%u", (unsigned)(r->ip & 255));
+    return t;
+}
+static const char *when(char *out, size_t cap, uint32_t day, int min) {
+    char d[LAP_DAY_TEXT] = "";
+    int y, m, dd;
+    if (!day) { snprintf(out, cap, "before"); return out; }
+    lap_week_date(day, &y, &m, &dd);
+    if (day != roll->day) lap_day_text(d, sizeof(d), (uint32_t)(y * 10000 + m * 100 + dd));
+    snprintf(out, cap, "%s%s%02d:%02d", d, d[0] ? " " : "", min / 60, min % 60);
+    return out;
+}
+/* A board with a wired port can take the cable as well as Wi-Fi. */
 static bool has_cable(void) {
     lap_net_info_t e = {.size = sizeof(e), .version = 1};
     return lap_net_info(LAP_NETIF_ETH, &e) == 0 && e.kind == LAP_NETIF_ETH;
+}
+static uint32_t clock_day(int *hour, int *minute) {
+    lap_time_t t;
+    lap_time(&t);
+    *hour = t.hour; *minute = t.minute;
+    return t.year > 2024 ? lap_week_day(t.year, t.month, t.day) : 0;
+}
+
+/* ---- the book ---------------------------------------------------------------- */
+static void book_save(void) {
+    if (!slot[0] || !unsaved || !roll->looks) return;
+    if (job >= 0 || now - save_at < save_wait) return;
+    save_at = now;
+    job = lap_save_write(slot, roll, sizeof(*roll), 1);
+    if (job >= 0) { unsaved = false; return; }
+    no_card = true; save_wait = 30000;
+}
+static void book_poll(void) {
+    if (job < 0) return;
+    const int r = lap_sd_poll(job);
+    if (r == LAP_SD_PENDING) return;
+    job = -1;
+    no_card = r < 0;
+    save_wait = r < 0 ? 30000 : 0;
+    if (r < 0) unsaved = true;
+}
+static void roll_all(void);
+/* The router has answered, so we know which network this is. */
+static void book_open(void) {
+    host_t *g = NULL;
+    for (int i = 0; i < nhosts; i++) if (hosts[i].ip == gw_ip) g = &hosts[i];
+    char s[24];
+    if (g && mac_known(g->mac)) snprintf(s, sizeof(s), "net-%02x%02x%02x%02x%02x%02x", g->mac[0], g->mac[1], g->mac[2], g->mac[3], g->mac[4], g->mac[5]);
+    else if (arp_done_at && now - arp_done_at > 1000) snprintf(s, sizeof(s), "net-%08x", (unsigned)base);      /* no router: the subnet has to do */
+    else return;
+    snprintf(slot, sizeof(slot), "%s", s);
+    uint32_t schema = 0;
+    if (lap_save_read(slot, roll, sizeof(*roll), &schema) != (int)sizeof(*roll) || schema != 1 || roll->n > LAP_ROLL_MAX) memset(roll, 0, sizeof(*roll));
+    int hh, mm;
+    const uint32_t day = clock_day(&hh, &mm);
+    lap_roll_begin(roll, day, hh, mm);
+    roll_all();
+}
+static void notice(const char *who) {
+    char t[80];
+    snprintf(t, sizeof(t), "%s, never on this network before", who);
+    lap_notify("NEW DEVICE", t);
+    lap_decoded_t d = {.kind = LAP_EV_TEXT, .from = "LAN SCAN", .text = "new device on the network"};
+    lap_emit(&d);
+}
+/* Everybody who has answered in this look is on the roll. */
+static void roll_all(void) {
+    if (!slot[0]) return;
+    for (int i = 0; i < nhosts; i++) {
+        host_t *h = &hosts[i];
+        if (!(h->flags & (F_ARP | F_PING)) || h->flags & F_SELF || !mac_known(h->mac)) continue;
+        const int was = roll->n;
+        const int k = lap_roll_here(roll, h->mac);
+        if (k < 0) continue;
+        lap_roll_one_t *o = &roll->one[k];
+        o->user = (uint16_t)(h->ip & 255);
+        if (h->name[0] && !o->name[0]) snprintf(o->name, sizeof(o->name), "%.23s", h->name);
+        if (roll->n > was && lap_roll_state(roll, k) == LAP_ROLL_NEW) {
+            const row_t r = {.host = (int16_t)i, .one = (int16_t)k, .ip = h->ip};
+            notice(called(&r));
+        }
+    }
+    stale = true;
 }
 
 /* ---- hosts ------------------------------------------------------------------- */
 static host_t *host(uint32_t ip, bool add) {
     int lo = 0, hi = nhosts;
     while (lo < hi) {
-        int mid = (lo + hi) / 2;
-        if (hosts[mid].ip < ip) lo = mid + 1; else hi = mid;
+        int m = (lo + hi) / 2;
+        if (hosts[m].ip < ip) lo = m + 1; else hi = m;
     }
     if (lo < nhosts && hosts[lo].ip == ip) return &hosts[lo];
     if (!add || nhosts >= MAXH || (ip & mask) != (self_ip & mask)) return NULL;
-    uint32_t keep = sel < nhosts ? hosts[sel].ip : 0, tip = target ? target->ip : 0;
     memmove(&hosts[lo + 1], &hosts[lo], (size_t)(nhosts - lo) * sizeof(host_t));
     memset(&hosts[lo], 0, sizeof(host_t));
     hosts[lo].ip = ip;
-    hosts[lo].found_ms = lap_millis();
     nhosts++;
-    if (keep && hosts[sel].ip != keep && sel + 1 < nhosts && hosts[sel + 1].ip == keep) sel++;
-    if (tip) target = host(tip, false);
-    return host(ip, false);
+    stale = true;
+    target = target_ip ? host(target_ip, false) : NULL;
+    return &hosts[lo];
 }
 static void merge_arp(void) {
-    lap_arp_entry_t t[32];
+    static lap_arp_entry_t t[32];
     int n = lap_arp_table(t, 32);
     for (int i = 0; i < n; i++) {
         uint32_t ip;
-        if (!parse_ip(t[i].ip, &ip)) continue;
+        if (t[i].age_ms > now - scan_started + 250 || !parse_ip(t[i].ip, &ip)) continue;      /* that was before this look */
         host_t *h = host(ip, true);
         if (!h) continue;
         h->flags |= F_ARP;
-        memcpy(h->mac, t[i].mac, 6);
+        if (memcmp(h->mac, t[i].mac, 6)) {      /* another device has this address now */
+            if (mac_known(h->mac)) { h->name[0] = h->ssdp[0] = 0; h->scanned = 0; memset(h->port, 0, sizeof(h->port)); }
+            memcpy(h->mac, t[i].mac, 6);
+        }
     }
+    if (!slot[0]) book_open(); else roll_all();
 }
 
-/* ---- sweep ------------------------------------------------------------------- */
-static void stop_scan(void) {
+/* ---- a look ------------------------------------------------------------------- */
+static void look_stop(void) {
     for (int i = 0; i < SWEEP_PINGS; i++) if (sweep[i].h > 0) lap_ping_stop(sweep[i].h), sweep[i].h = 0;
     if (mdns_h > 0) lap_mdns_stop(mdns_h);
     if (ssdp_h > 0) lap_udp_close(ssdp_h);
     mdns_h = ssdp_h = 0;
     scanning = false;
 }
-static void start_scan(void) {
-    stop_scan();
+static void look_start(bool with_names) {
+    look_stop();
     lap_net_info(LAP_NETIF_ACTIVE, &net);
+    lap_wifi_status(&wifi);
     uint32_t m;
-    if (!net.link_up || !parse_ip(net.ip, &self_ip) || !parse_ip(net.mask, &m)) {
-        say(has_cable() ? "No network: plug in, or join Wi-Fi in LINK (W)" : "No network: join Wi-Fi in LINK (W)");
-        return;
-    }
+    look_at = now;
+    if (!net.link_up || !parse_ip(net.ip, &self_ip) || !parse_ip(net.mask, &m)) return;
     mask = m | 0xFFFFFF00u;                 /* a /24 at most: 254 addresses */
-    base = self_ip & mask;
     span = ~mask + 1;
+    const uint32_t was = gw_ip;
     gw_ip = 0;
     parse_ip(net.gateway, &gw_ip);
-    if (nhosts && (hosts[0].ip & mask) != base) nhosts = 0;
+    if (base != (self_ip & mask) || was != gw_ip) {        /* another network, another book */
+        book_save();
+        base = self_ip & mask;
+        nhosts = 0; slot[0] = 0; target = NULL; target_ip = 0; named = false; view = 0;
+        memset(roll, 0, sizeof(*roll));
+    }
+    for (int i = 0; i < nhosts; i++) hosts[i].flags &= (uint8_t)~(F_ARP | F_PING);
     host_t *me = host(self_ip, true);
     if (me) { me->flags |= F_SELF; memcpy(me->mac, net.mac, 6); }
-    host_t *gw = gw_ip ? host(gw_ip, true) : NULL;
-    if (gw) gw->flags |= F_GW;
-    if (nhosts <= 2) { sel = scroll = 0; lap_scroll_stop(&drag); }
+    full = with_names || !named;
     arp_next = 1; ping_next = 0; order_n = pinged = 0; arp_done_at = 0;
     mdns_i = mdns_found = 0; mdns_h = 0;
     ssdp_sent = ssdp_replies = 0; ssdp_at = 0;
-    scan_started = lap_millis();
+    scan_started = now;
     scanning = true;
-    lap_socket_address_t any = {.size = sizeof(any), .version = 1};
-    ssdp_h = lap_udp_open(&any);
-    say("Scanning %u addresses", (unsigned)(span - 2));
+    if (slot[0]) { int hh, mm; const uint32_t day = clock_day(&hh, &mm); lap_roll_begin(roll, day, hh, mm); }
+    if (full) {
+        lap_socket_address_t any = {.size = sizeof(any), .version = 1};
+        ssdp_h = lap_udp_open(&any);
+    }
+    stale = true;
 }
-static void build_order(void) {
+static void build_order(void) {             /* those that answered, then the rest: some answer a ping and no ARP */
     order_n = 0;
-    for (int i = 0; i < nhosts; i++)            /* hosts ARP found go first */
-        if (!(hosts[i].flags & F_SELF)) order[order_n++] = hosts[i].ip;
+    for (int i = 0; i < nhosts; i++) if (hosts[i].flags & F_ARP && !(hosts[i].flags & F_SELF)) order[order_n++] = hosts[i].ip;
+    const int first = order_n;
     for (uint32_t a = 1; a + 1 < span; a++) {
-        uint32_t ip = base | a;
-        if (ip != self_ip && !host(ip, false)) order[order_n++] = ip;
+        const uint32_t ip = base | a;
+        bool in = ip == self_ip;
+        for (int i = 0; i < first && !in; i++) in = order[i] == ip;
+        if (!in) order[order_n++] = ip;
     }
 }
 static void name_from_mdns(const lap_mdns_service_t *s) {
@@ -232,6 +356,7 @@ static void name_from_mdns(const lap_mdns_service_t *s) {
     if (!h) return;
     h->flags |= F_MDNS;
     if (h->name[0]) return;
+    stale = true;
     snprintf(h->name, sizeof(h->name), "%.39s", s->hostname[0] ? s->hostname : s->instance);
     char *dot = strstr(h->name, ".local");
     if (dot) *dot = 0;
@@ -256,8 +381,7 @@ static void ssdp_reply(const char *from, char *text) {
         }
     }
 }
-static void scan_step(void) {
-    uint32_t now = lap_millis();
+static void look_step(void) {
     /* ARP: a few requests a frame, so answers arrive no faster than the
        board copies the stack's ten-pair ARP table. */
     for (int n = 0; n < 4 && arp_next + 1 < span; n++) {
@@ -269,65 +393,103 @@ static void scan_step(void) {
     }
     if (now - table_at > 250) { table_at = now; merge_arp(); }
     if (arp_next + 1 >= span && !arp_done_at) arp_done_at = now;
-    /* Ping: after ARP has had a second to answer, hosts it found first. */
-    if (arp_done_at && now - arp_done_at > 1000 && !order_n && !pinged) build_order();
-    for (int i = 0; i < SWEEP_PINGS; i++) {
-        lap_ping_reply_t r;
-        if (sweep[i].h > 0) {
-            int e = lap_ping_next(sweep[i].h, &r);
-            if (e == 1 && r.type == LAP_PING_REPLY) {
-                host_t *h = host(sweep[i].ip, true);
-                if (h) { h->flags |= F_PING; h->rtt_us = r.rtt_us; }
+    if (full) {
+        /* Ping: after ARP has had a second to answer, hosts it found first. */
+        if (arp_done_at && now - arp_done_at > 1000 && !order_n && !pinged) build_order();
+        for (int i = 0; i < SWEEP_PINGS; i++) {
+            lap_ping_reply_t r;
+            if (sweep[i].h > 0) {
+                int e = lap_ping_next(sweep[i].h, &r);
+                if (e == 1 && r.type == LAP_PING_REPLY) {
+                    host_t *h = host(sweep[i].ip, true);
+                    if (h) { h->flags |= F_PING; h->rtt_us = r.rtt_us; }
+                }
+                if (e == LAP_IO_EAGAIN || e == 1) continue;
+                lap_ping_stop(sweep[i].h);
+                sweep[i].h = 0;
+                pinged++;
             }
-            if (e == LAP_IO_EAGAIN || e == 1) continue;
-            lap_ping_stop(sweep[i].h);
-            sweep[i].h = 0;
-            pinged++;
+            if (order_n && (int)ping_next < order_n) {
+                char ip[16];
+                ip_text(ip, order[ping_next]);
+                lap_ping_config_t c = {.size = sizeof(c), .version = 1, .count = 1, .timeout_ms = 300};
+                int h = lap_ping_start(ip, &c);
+                if (h > 0) { sweep[i].h = h; sweep[i].ip = order[ping_next++]; }
+            }
         }
-        if (order_n && (int)ping_next < order_n) {
-            char ip[16];
-            ip_text(ip, order[ping_next]);
-            lap_ping_config_t c = {.size = sizeof(c), .version = 1, .count = 1, .timeout_ms = 300};
-            int h = lap_ping_start(ip, &c);
-            if (h > 0) { sweep[i].h = h; sweep[i].ip = order[ping_next++]; }
+        /* mDNS, one service type at a time (each a two second snapshot). */
+        if (caps.hardware & LAP_HW_MDNS) {
+            if (!mdns_h && mdns_i < NMDNS) {
+                mdns_h = lap_mdns_browse(mdns_types[mdns_i], "_tcp");
+                if (mdns_h < 0) { mdns_h = 0; mdns_i = NMDNS; }
+            } else if (mdns_h > 0) {
+                lap_mdns_service_t s = {.size = sizeof(s), .version = 1};
+                int e;
+                while ((e = lap_mdns_next(mdns_h, &s)) == 1) name_from_mdns(&s);
+                if (e != LAP_IO_EAGAIN) { lap_mdns_stop(mdns_h); mdns_h = 0; mdns_i++; }
+            }
+        }
+        /* SSDP: M-SEARCH twice, a second apart; listen four seconds. */
+        if (ssdp_h > 0) {
+            if (ssdp_sent < 2 && now - ssdp_at >= 1000) {
+                static const char msearch[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+                                              "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n";
+                lap_socket_address_t to = {.size = sizeof(to), .version = 1, .port = 1900};
+                strcpy(to.ip, "239.255.255.250");
+                if (lap_udp_send(ssdp_h, &to, msearch, sizeof(msearch) - 1) > 0) { ssdp_sent++; ssdp_at = now; }
+            }
+            static char text[1473];
+            lap_socket_address_t from = {.size = sizeof(from), .version = 1};
+            int n;
+            while ((n = lap_udp_recv(ssdp_h, &from, text, sizeof(text) - 1)) > 0) { text[n] = 0; ssdp_reply(from.ip, text); }
+            if (ssdp_sent == 2 && now - ssdp_at > 4000) { lap_udp_close(ssdp_h); ssdp_h = -1; }
         }
     }
-    /* mDNS, one service type at a time (each a two second snapshot). */
-    if (caps.hardware & LAP_HW_MDNS) {
-        if (!mdns_h && mdns_i < NMDNS) {
-            mdns_h = lap_mdns_browse(mdns_types[mdns_i], "_tcp");
-            if (mdns_h < 0) { mdns_h = 0; mdns_i = NMDNS; }
-        } else if (mdns_h > 0) {
-            lap_mdns_service_t s = {.size = sizeof(s), .version = 1};
-            int e;
-            while ((e = lap_mdns_next(mdns_h, &s)) == 1) name_from_mdns(&s);
-            if (e != LAP_IO_EAGAIN) { lap_mdns_stop(mdns_h); mdns_h = 0; mdns_i++; }
+    bool more = !arp_done_at || now - arp_done_at < 1500;
+    if (full) {
+        more = more || !order_n || (int)ping_next < order_n || mdns_h || ssdp_h > 0 || ((caps.hardware & LAP_HW_MDNS) && mdns_i < NMDNS);
+        for (int i = 0; i < SWEEP_PINGS; i++) more = more || sweep[i].h > 0;
+    }
+    if (more) return;
+    merge_arp();
+    look_stop();
+    named = named || full;
+    look_at = now;
+    if (slot[0]) {
+        lap_roll_end(roll);
+        const uint32_t hour = roll->day * 24 + roll->min / 60;
+        unsaved = unsaved || hour != saved_hour || roll->looks <= LAP_ROLL_LEARN || lap_roll_count(roll, LAP_ROLL_NEW);
+        if (unsaved) saved_hour = hour;
+    }
+    stale = true;
+}
+static uint32_t gap(void) { return !net.link_up ? 3000 : roll->looks < LAP_ROLL_LEARN ? LEARN_MS : LOOK_MS; }
+/* All of the work, from draw() or from the service, whichever runs. */
+static void run(void) {
+    now = lap_millis();
+    if (!scanning) {
+        if (now - table_at > 1000) {
+            table_at = now;
+            lap_net_info(LAP_NETIF_ACTIVE, &net);
+            char ip[16] = "";
+            if (self_ip) ip_text(ip, self_ip);
+            if (net.link_up && strcmp(ip, net.ip)) look_start(true);
         }
+        if (!scanning && now - look_at >= gap()) look_start(false);
     }
-    /* SSDP: M-SEARCH twice, a second apart; listen four seconds. */
-    if (ssdp_h > 0) {
-        if (ssdp_sent < 2 && now - ssdp_at >= 1000) {
-            static const char msearch[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
-                                          "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n";
-            lap_socket_address_t to = {.size = sizeof(to), .version = 1, .port = 1900};
-            strcpy(to.ip, "239.255.255.250");
-            if (lap_udp_send(ssdp_h, &to, msearch, sizeof(msearch) - 1) > 0) { ssdp_sent++; ssdp_at = now; }
-        }
-        char text[1473];
-        lap_socket_address_t from = {.size = sizeof(from), .version = 1};
-        int n;
-        while ((n = lap_udp_recv(ssdp_h, &from, text, sizeof(text) - 1)) > 0) { text[n] = 0; ssdp_reply(from.ip, text); }
-        if (ssdp_sent == 2 && now - ssdp_at > 4000) { lap_udp_close(ssdp_h); ssdp_h = -1; }
-    }
-    bool pings_left = !order_n || (int)ping_next < order_n;
-    for (int i = 0; i < SWEEP_PINGS; i++) pings_left = pings_left || sweep[i].h > 0;
-    if (!pings_left && !mdns_h && (mdns_i >= NMDNS || !(caps.hardware & LAP_HW_MDNS)) && ssdp_h <= 0) {
-        merge_arp();
-        int alive = 0;
-        for (int i = 0; i < nhosts; i++) alive += !!(hosts[i].flags & (F_ARP | F_PING | F_SELF));
-        stop_scan();
-        say("%d hosts in %u s", alive, (unsigned)((lap_millis() - scan_started) / 1000));
-    }
+    if (scanning && !net.link_up) look_stop();
+    if (scanning) look_step();
+    book_poll();
+    if (unsaved && !scanning) book_save();
+    lap_ids_pump();
+}
+static void stopped(void) { look_stop(); }
+static bool watching(void) { return lap_service_running(); }
+static void watch(bool on) {
+    if (!on) { lap_service_stop(); say("WATCH off: it looks only while this page is open"); return; }
+    const lap_service_t s = {run, stopped, 200};
+    if (lap_service_start(&s) == LAP_SVC_OK) say("WATCH on: a new device is told on any page");
+    else say("The board did not allow a service");
 }
 
 /* ---- port scan ------------------------------------------------------------------ */
@@ -340,16 +502,13 @@ static void ports_start(host_t *h) {
         target->scanned = 3;
     }
     target = h;
+    target_ip = h->ip;
     memset(h->port, 0, sizeof(h->port));
     h->scanned = 1;
     port_next = port_open = port_done = 0;
-    char ip[16];
-    ip_text(ip, h->ip);
-    say("Port scan of %s", ip);
 }
 static void ports_step(void) {
     if (!target || target->scanned != 1) return;
-    uint32_t now = lap_millis();
     char ip[16];
     ip_text(ip, target->ip);
     for (int i = 0; i < SCAN_PAR; i++) {
@@ -372,12 +531,15 @@ static void ports_step(void) {
     }
     if (port_done == NPORTS) {
         target->scanned = 2;
-        say("%s: %d of %d ports open", ip, port_open, NPORTS);
     }
 }
 
+
 /* ---- CSV ---------------------------------------------------------------------- */
+static void collect(void);
+static void csv(char *t) { for (; *t; t++) if (*t == '"' || *t == ',') *t = ' '; }
 static void save(void) {
+    static char line[400];
     lap_time_t t;
     lap_time(&t);
     char name[40];
@@ -385,454 +547,597 @@ static void save(void) {
     else snprintf(name, sizeof(name), "scan_%lu.csv", (unsigned long)lap_millis());
     int fd = lap_file_open(name, "w");
     if (fd < 0) { say("Cannot write %s", name); return; }
-    static const char head[] = "ip,mac,vendor,rtt_ms,name,ssdp_server,found_by,open_ports\n";
+    static const char head[] = "state,name,ip,mac,maker,rtt_ms,own_name,ssdp_server,first_seen,last_seen,looks,open_ports\n";
     lap_file_write(fd, head, sizeof(head) - 1);
-    int rows = 0;
-    for (int i = 0; i < nhosts; i++) {
-        host_t *h = &hosts[i];
-        char ip[16], mac[18] = "", line[320], open[160] = "", by[24] = "";
-        ip_text(ip, h->ip);
-        if (mac_known(h)) mac_text(mac, h->mac);
-        for (int p = 0, n = 0; p < NPORTS; p++)
-            if (h->port[p] == P_OPEN) n += snprintf(open + n, sizeof(open) - n, "%s%u", n ? " " : "", ports[p]);
-        snprintf(by, sizeof(by), "%s%s%s%s%s", h->flags & F_SELF ? "self " : "", h->flags & F_ARP ? "arp " : "",
-                 h->flags & F_PING ? "ping " : "", h->flags & F_MDNS ? "mdns " : "", h->flags & F_SSDP ? "ssdp" : "");
-        for (char *c = h->ssdp; *c; c++) if (*c == '"' || *c == ',') *c = ' ';
-        for (char *c = h->name; *c; c++) if (*c == '"' || *c == ',') *c = ' ';
-        int n = snprintf(line, sizeof(line), "%s,%s,%s,", ip, mac, vendor(h));
-        n += h->rtt_us ? snprintf(line + n, sizeof(line) - n, "%.2f", h->rtt_us / 1000.0) : 0;
-        n += snprintf(line + n, sizeof(line) - n, ",%s,%s,%s,%s\n", h->name, h->ssdp, by, open);
+    for (int i = 0; i < nrows; i++) {
+        const row_t *r = &rows[i];
+        const host_t *h = r->host >= 0 ? &hosts[r->host] : NULL;
+        const lap_roll_one_t *o = r->one >= 0 ? &roll->one[r->one] : NULL;
+        char ip[16], mac[18] = "", open[128] = "", a[24] = "", b[24] = "", own[40] = "", ss[48] = "", nm[40];
+        ip_text(ip, r->ip);
+        if (o) { mac_text(mac, o->id); when(a, sizeof(a), o->first, o->first_min); when(b, sizeof(b), o->last, o->last_min); }
+        for (int p = 0, n = 0; h && p < NPORTS && n < (int)sizeof(open) - 8; p++)
+            if (h->port[p] == P_OPEN) n += snprintf(open + n, sizeof(open) - (size_t)n, "%s%u", n ? " " : "", ports[p]);
+        if (h) { snprintf(own, sizeof(own), "%s", h->name); snprintf(ss, sizeof(ss), "%s", h->ssdp); }
+        snprintf(nm, sizeof(nm), "%.39s", called(r));
+        csv(nm); csv(own); csv(ss);
+        static const char *const S[] = {"away", "here", "new"};
+        int n = snprintf(line, sizeof(line), "%s,%s,%s,%s,%s,", S[r->state], nm, ip, mac, o ? maker(o->id) : "");
+        if (h && h->rtt_us) n += snprintf(line + n, sizeof(line) - (size_t)n, "%.2f", h->rtt_us / 1000.0);
+        n += snprintf(line + n, sizeof(line) - (size_t)n, ",%s,%s,%s,%s,%u,%s\n", own, ss, a, b, o ? o->looks : 0, open);
         lap_file_write(fd, line, (size_t)n);
-        rows++;
     }
     lap_file_close(fd);
-    say("Saved %d hosts to %s", rows, name);
+    say("%d devices in %s", nrows, name);
+}
+
+/* ---- the list ------------------------------------------------------------------ */
+static bool before(const row_t *a, const row_t *b) {        /* new, here by address, away by when */
+    if (a->state != b->state) return a->state > b->state;
+    if (a->state != LAP_ROLL_AWAY || a->one < 0 || b->one < 0) return a->ip < b->ip;
+    const lap_roll_one_t *p = &roll->one[a->one], *q = &roll->one[b->one];
+    if (p->last != q->last) return p->last > q->last;
+    return p->last_min != q->last_min ? p->last_min > q->last_min : a->ip < b->ip;
+}
+static void row_add(int h, int one, int state, uint32_t ip) {
+    const row_t r = {.host = (int16_t)h, .one = (int16_t)one, .state = (uint8_t)state, .ip = ip};
+    int k = nrows++;
+    while (k > 0 && before(&r, &rows[k - 1])) { rows[k] = rows[k - 1]; k--; }
+    rows[k] = r;
+    rows_new += state == LAP_ROLL_NEW; rows_here += state == LAP_ROLL_HERE; rows_away += state == LAP_ROLL_AWAY;
+}
+static const uint8_t *row_mac(const row_t *r) { static const uint8_t none[6]; return r->one >= 0 ? roll->one[r->one].id : r->host >= 0 ? hosts[r->host].mac : none; }
+static void collect(void) {
+    if (!stale) return;
+    stale = false;
+    nrows = rows_new = rows_here = rows_away = 0;
+    static int8_t shown[LAP_ROLL_MAX];
+    memset(shown, 0, sizeof(shown));
+    for (int i = 0; i < nhosts; i++) {
+        const host_t *h = &hosts[i];
+        if (h->flags & F_SELF) continue;
+        const int one = mac_known(h->mac) ? lap_roll_find(roll, h->mac) : -1;
+        if (one >= 0 && (shown[one] || roll->one[one].user != (h->ip & 255))) continue;     /* it has moved to another address */
+        if (one < 0 && !(h->flags & (F_ARP | F_PING))) continue;
+        if (one >= 0) shown[one] = 1;
+        row_add(i, one, one >= 0 ? lap_roll_state(roll, one) : LAP_ROLL_HERE, h->ip);
+    }
+    for (int i = 0; i < roll->n; i++) if (!shown[i]) row_add(-1, i, lap_roll_state(roll, i), base | roll->one[i].user);
+    /* the mark stays on its device, the page too */
+    int at = -1;
+    for (int i = 0; i < nrows && at < 0; i++) if (rows[i].ip == sel_ip && !memcmp(row_mac(&rows[i]), sel_mac, 6)) at = i;
+    if (at >= 0) { if (at != sel) show_sel = true; sel = at; }
+    else if (view) view = 0;
+    if (sel >= nrows) sel = nrows ? nrows - 1 : 0;
+    week_for = -1;
+}
+static void pick(int i) {
+    if (i < 0) i = 0;
+    if (i >= nrows) i = nrows - 1;
+    if (i < 0) return;
+    sel = i; sel_ip = rows[i].ip; memcpy(sel_mac, row_mac(&rows[i]), 6);
+    show_sel = true; week_for = -1;
 }
 
 /* ---- drawing -------------------------------------------------------------------- */
-static void rtt_text(char out[12], const host_t *h) {
-    if (h->flags & F_SELF) snprintf(out, 12, "self");
-    else if (h->rtt_us) snprintf(out, 12, h->rtt_us < 10000 ? "%.1f ms" : "%.0f ms", h->rtt_us / 1000.0);
-    else snprintf(out, 12, h->flags & F_ARP ? "arp" : "-");
+static void rule(int x, int y, int w, const char *name) {
+    lap_hline(x, y, w, '=', hue(LAP_UI_FRAME));
+    put(x + 2, y, w - 2, LAP_UI_TEXT, " %s ", name);
 }
-/* ---- art -------------------------------------------------------------------------- */
-#define X0 2                    /* content sits two columns inside the bezel */
-static uint8_t hue(uint8_t h) { return LAP_ATTR(h, LAP_BLACK); }
-static bool vis(int y) { return y >= 0 && y < H && (!clipping || (y >= clip0 && y < clip1)); }
-static void cell(int x, int y, int16_t ch, uint8_t a) { if (vis(y) && x >= 0 && x < W) lap_put_cell(x, y, ch, a); }
-static bool alive(const host_t *h) { return h->flags & (F_ARP | F_PING | F_SELF); }
-static int alive_n(void) { int n = 0; for (int i = 0; i < nhosts; i++) n += alive(&hosts[i]); return n; }
-static void net_text(char *out, size_t cap) {
-    if (net.link_up) {
-        char ip[16];
-        ip_text(ip, base);
-        int bits = 32;
-        for (uint32_t m = ~mask; m; m >>= 1) bits--;
-        snprintf(out, cap, "%s/%d  me %s", ip, bits, net.ip);
-    } else snprintf(out, cap, "no network");
-}
-/* The header: a switch whose port lights flicker while the sweep runs and
-   stay lit, one per host found, when it rests; the network's facts beside. */
-static void header(void) {
-    const uint8_t f = hue(LAP_UI_FRAME);
-    put(1, 1, 13, f, ".-----------.");
-    put(1, 2, 1, f, "|");
-    put(13, 2, 1, f, "|");
-    put(1, 3, 13, f, "'-+-+-+-+-+-'");
-    put(1, 4, 13, f, "  | | | | |  ");
-    const int found = alive_n();
-    for (int i = 0; i < 6; i++) {
-        bool on = scanning ? ((now / 90u + (unsigned)i * 7u) * 2654435761u >> 29 & 1u) != 0 : i < found;
-        cell(2 + i * 2, 2, on ? 'o' : '.', on ? hue(scanning ? LAP_UI_LIVE : LAP_UI_VALUE) : LAP_UI_FAINT);
-    }
-    char t[48], ip[16];
-    net_text(t, sizeof(t));
-    const int x = 17, w = W - x - 1;
-    put(x, 1, w, net.link_up ? LAP_UI_TEXT : hue(LAP_UI_ALARM), "%s", t);
-    host_t *g = gw_ip ? host(gw_ip, false) : NULL;
-    if (g) { ip_text(ip, g->ip); put(x, 2, w, LAP_UI_DIM, "gw %s  %s", ip, vendor(g)); }
-    else put(x, 2, w, LAP_UI_DIM, "gw %s", net.gateway[0] ? net.gateway : "-");
-    int named = 0, open = 0;
-    for (int i = 0; i < nhosts; i++) {
-        named += label(&hosts[i])[0] != 0;
-        for (int p = 0; p < NPORTS; p++) if (hosts[i].port[p] == P_OPEN) { open++; break; }
-    }
-    put(x, 3, w, LAP_UI_DIM, "%d up  %d named  %d with open ports", found, named, open);
-    snprintf(t, sizeof(t), "%d HOSTS", found);
-    int cx = lap_ui_chip(x, 4, scanning ? "SWEEP" : net.link_up ? "READY" : "NO NET", scanning || !net.link_up,
-                         net.link_up ? LAP_UI_LIVE : LAP_UI_ALARM);
-    cx = lap_ui_chip(cx, 4, t, found > 0, LAP_UI_VALUE);
-    if (target && target->scanned == 1) lap_ui_chip(cx, 4, "PORTS", true, LAP_UI_WARN);
-}
-/* The subnet as a strip, each cell a few addresses: . not asked yet, :
-   asked, o a host, @ the gateway. A cursor marks the sweep's place while it
-   runs; at rest nothing moves (no motion without data). */
-static void subnet_strip(int y) {
-    const int x0 = X0 + 6, n = W - X0 - x0;
-    put(X0, y, 5, LAP_UI_DIM, "SWEEP");
+/* The subnet as a strip, each cell a few addresses: : asked,
+   o one that answered, @ the router, and the place it is at. */
+static void strip(int x, int y, int n) {
     const uint32_t total = span > 2 ? span - 2 : 0;
-    if (n < 4) return;
-    if (!total) { for (int c = 0; c < n; c++) cell(x0 + c, y, '.', LAP_UI_FAINT); return; }
-    uint8_t st[256] = {0};
-    const int cells = n > 256 ? 256 : n;
+    if (n < 4 || !total) return;
+    static uint8_t st[128];
+    if (n > 128) n = 128;
+    memset(st, 0, sizeof(st));
     for (int i = 0; i < nhosts; i++) {
         const host_t *h = &hosts[i];
-        if (!alive(h) || h->ip <= base) continue;
-        const int c = (int)((uint64_t)(h->ip - base - 1) * (uint64_t)cells / total);
-        if (c >= 0 && c < cells) st[c] = h->flags & F_GW ? 3 : st[c] > 2 ? st[c] : 2;
+        if (!(h->flags & (F_ARP | F_PING | F_SELF)) || h->ip <= base) continue;
+        const int c = (int)((uint64_t)(h->ip - base - 1) * (uint64_t)n / total);
+        if (c >= 0 && c < n && st[c] < 2) st[c] = h->ip == gw_ip ? 2 : 1;
     }
-    uint32_t at = 0;
-    if (scanning) at = arp_next + 1 < span ? arp_next : order_n && ping_next ? order[ping_next - 1] - base : arp_next;
-    const int cur = scanning ? (int)((uint64_t)(at ? at - 1 : 0) * (uint64_t)cells / total) : -1;
-    for (int c = 0; c < cells; c++) {
-        const uint32_t lo = 1 + (uint32_t)((uint64_t)c * total / (uint64_t)cells);
-        const bool asked = !scanning ? nhosts > 0 : arp_next > lo;
-        int16_t ch = st[c] == 3 ? '@' : st[c] == 2 ? 'o' : asked ? ':' : '.';
-        uint8_t a = st[c] == 3 ? hue(LAP_UI_VALUE) : st[c] == 2 ? hue(LAP_UI_LIVE) : asked ? hue(LAP_UI_FRAME) : LAP_UI_FAINT;
-        if (c == cur) a = LAP_ATTR(LAP_BLACK, LAP_YELLOW);
-        cell(x0 + c, y, ch, a);
+    const uint32_t at = arp_next + 1 < span ? arp_next : order_n && ping_next ? order[ping_next - 1] - base : arp_next;
+    const int cur = (int)((uint64_t)(at ? at - 1 : 0) * (uint64_t)n / total);
+    for (int c = 0; c < n; c++) {
+        const bool asked = arp_next > 1 + (uint32_t)((uint64_t)c * total / (uint64_t)n);
+        const int16_t ch = st[c] == 2 ? '@' : st[c] ? 'o' : asked ? ':' : '.';
+        lap_put_cell(x + c, y, ch, scanning && c == cur ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : st[c] == 2 ? hue(LAP_UI_VALUE) : st[c] ? hue(LAP_UI_LIVE)
+                     : asked ? hue(LAP_UI_FRAME) : LAP_UI_FAINT);
     }
 }
-static void progress(int y) {
-    char a[64];
-    unsigned total = span > 2 ? span - 2 : 0;
-    snprintf(a, sizeof(a), "ARP %u/%u  PING %d/%d", (unsigned)(arp_next > total ? total : arp_next - (arp_next > 0)),
-             total, pinged, order_n ? order_n : total ? (int)total - 1 : 0);
-    put(X0, y, W - X0 * 2, hue(LAP_UI_FRAME), "%s", a);
-    char b[48];
-    if (caps.hardware & LAP_HW_MDNS) snprintf(b, sizeof(b), "mDNS %d/%d  SSDP %d", mdns_i, NMDNS, ssdp_replies);
-    else snprintf(b, sizeof(b), "mDNS n/a  SSDP %d", ssdp_replies);
-    if (wide) put(X0 + 1 + (int)strlen(a) + 2, y, W, hue(LAP_UI_FRAME), "%s", b);
-    else put(X0, y + 1, W - X0 * 2, hue(LAP_UI_FRAME), "%s", b);
-    int bar_y = wide ? y + 1 : y + 2, done = (int)(arp_next + pinged), all = (int)total * 2;
-    if (all <= 0) return;
-    int fill = scanning ? (W - X0 * 2) * (done > all ? all : done) / all : (nhosts ? W - X0 * 2 : 0);
-    lap_fill(X0, bar_y, W - X0 * 2, 1, LAP_SHADE_25, LAP_ATTR(LAP_BLUE, LAP_BLACK));
-    lap_fill(X0, bar_y, fill, 1, LAP_BLOCK, LAP_ATTR(scanning ? LAP_GREEN : LAP_CYAN, LAP_BLACK));
-    /* a bright head on the bar while it moves */
-    if (scanning && fill > 0 && fill < W - X0 * 2) cell(X0 + fill, bar_y, now / 150 % 2 ? LAP_SHADE_75 : LAP_SHADE_50, hue(LAP_UI_LIVE));
+static void bar(const char *t, uint8_t attr) { lap_fill(0, 0, W, 1, ' ', attr); put(1, 0, W - 2, attr, "%s", t); }
+static void ago(char *out, size_t cap, uint32_t ms) {
+    const unsigned s = (unsigned)(ms / 1000);
+    if (s < 100) snprintf(out, cap, "%u s", s); else snprintf(out, cap, "%u min", s / 60);
 }
-/* The router the hosts hang from; the trunk leaves its foot at X0 + 4. */
-static void router(int y) {
+/* The answer, why, and what it rests on. */
+static void answer(void) {
+    char t[80], why[96] = "", a[24];
+    uint8_t c = LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLUE);
+    if (!net.link_up) {
+        const bool wait = now - opened_at < 3000;
+        snprintf(t, sizeof(t), wait ? "LOOKING FOR THE NETWORK" : "NO NETWORK");
+        if (!wait) { c = LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_RED); snprintf(why, sizeof(why), has_cable() ? "Plug in the cable, or join Wi-Fi in LINK" : "Join Wi-Fi in LINK"); }
+    } else if (!slot[0]) {
+        snprintf(t, sizeof(t), "LOOKING WHO IS HERE");
+        snprintf(why, sizeof(why), "%s", rows_here ? "" : "waiting for the router to answer");
+    } else if (rows_new) {
+        const row_t *r = &rows[0];
+        const lap_roll_one_t *o = &roll->one[r->one];
+        snprintf(t, sizeof(t), rows_new == 1 ? "1 NEW DEVICE" : "%d NEW DEVICES", rows_new);
+        snprintf(why, sizeof(why), "%s, first here %s", called(r), when(a, sizeof(a), o->first, o->first_min));
+        c = LAP_ATTR(LAP_BLACK, LAP_YELLOW);
+    } else if (roll->looks < LAP_ROLL_LEARN || (scanning && roll->looks == LAP_ROLL_LEARN - 1)) {
+        snprintf(t, sizeof(t), "LEARNING THIS NETWORK, LOOK %u OF %d", (unsigned)roll->looks + scanning, LAP_ROLL_LEARN);
+        snprintf(why, sizeof(why), "%d device%s noted so far", roll->n, roll->n == 1 ? "" : "s");
+    } else {
+        snprintf(t, sizeof(t), "NOBODY NEW, %d HERE, %d AWAY", rows_here, rows_away);
+        for (int i = 0; i < nrows; i++) if (rows[i].state == LAP_ROLL_AWAY && rows[i].one >= 0) {
+            const lap_roll_one_t *o = &roll->one[rows[i].one];
+            snprintf(why, sizeof(why), "last to leave: %s, %s", called(&rows[i]), when(a, sizeof(a), o->last, o->last_min));
+            break;
+        }
+        if (!why[0]) snprintf(why, sizeof(why), "everybody on the list is here");
+    }
+    bar(t, c);
+    put(1, 1, W - 2, LAP_UI_TEXT, "%s", why);
+    if (scanning) {
+        const int n = W > 60 ? 34 : 24;
+        const int done = !full ? 0 : order_n ? pinged * 100 / order_n : 0;
+        char p[40];
+        if (!full) snprintf(p, sizeof(p), "asking");
+        else if (arp_next + 1 < span) snprintf(p, sizeof(p), "asking");
+        else snprintf(p, sizeof(p), "ping %d%% names %d/%d", done, mdns_i, caps.hardware & LAP_HW_MDNS ? NMDNS : 0);
+        put(1, 2, W - n - 3, hue(LAP_UI_LIVE), "%s", p);
+        strip(W - n - 1, 2, n);
+    } else if (net.link_up) {
+        char ip[16], ag[16];
+        snprintf(ip, sizeof(ip), "%s", net.ip);
+        ago(ag, sizeof(ag), now - look_at);
+        const char *nm = net.kind == LAP_NETIF_ETH ? "cable" : wifi.connected ? wifi.ssid : "Wi-Fi";
+        if (no_card) put(1, 2, W - 2, hue(LAP_UI_WARN), "no card, the list is gone when you leave");
+        else put(1, 2, W - 2, LAP_UI_DIM, W < 50 ? "%.12s  us %s  look %u, %s ago" : "%.20s  this board %s  look %u, %s ago", nm, ip, (unsigned)roll->looks, ag);
+    }
+}
+/* When it is here: a cell an hour, over the last four weeks. */
+static void hours(int x, int y, int one) {
+    for (int h = 0; h < 24; h++) {
+        int of;
+        const int n = lap_roll_hour(roll, one, h, &of);
+        const float f = of ? (float)n / (float)of : 0;
+        lap_put_cell(x + h, y, !of ? ' ' : !n ? '.' : f < 0.34f ? '-' : f < 0.67f ? '=' : '#',
+                     !n ? LAP_ATTR(LAP_BLUE, LAP_BLACK) : f < 0.34f ? hue(LAP_CYAN) : f < 0.67f ? HI(LAP_GREEN) : HI(LAP_YELLOW));
+    }
+}
+/* One device: is it usual that it is here now, its week, and what it answers to. */
+static int draw_device(int y, int end, bool page) {       /* the first free row under it */
+    char t[96], a[24], ip[16], mac[18] = "not seen";
+    const row_t *r = &rows[sel];
+    const host_t *h = r->host >= 0 ? &hosts[r->host] : NULL;
+    const lap_roll_one_t *o = r->one >= 0 ? &roll->one[r->one] : NULL;
+    const bool wide = W >= 90;
+    int y0 = y;
+    ip_text(ip, r->ip);
+    if (o) mac_text(mac, o->id); else if (h && mac_known(h->mac)) mac_text(mac, h->mac);
+    snprintf(t, sizeof(t), "%s", called(r));
+    if (!page) rule(0, y, wide ? 58 : W, t);
+    else bar(t, r->state == LAP_ROLL_NEW ? LAP_ATTR(LAP_BLACK, LAP_YELLOW) : r->state == LAP_ROLL_HERE ? LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_BLUE) : LAP_ATTR(LAP_WHITE, LAP_BLACK));
+    if (o && (week_for != r->one || now - week_at > 5000)) { lap_roll_week(roll, r->one, &week); week_for = r->one; week_at = now; }
+    int seen, of;
+    y++;
+    if (o) {
+        const int is = roll->day ? lap_week_is(&week, roll->day, roll->min / 60, &seen, &of) : LAP_WEEK_LEARNING;
+        if (r->state == LAP_ROLL_AWAY) snprintf(t, sizeof(t), "away, last here %s", when(a, sizeof(a), o->last, o->last_min));
+        else if (r->state == LAP_ROLL_NEW) snprintf(t, sizeof(t), "NEW, first here %s", when(a, sizeof(a), o->first, o->first_min));
+        else if (is == LAP_WEEK_NEW) snprintf(t, sizeof(t), "NEVER HERE AT THIS HOUR BEFORE, in %d days", of);
+        else if (is == LAP_WEEK_NEW_DAY) snprintf(t, sizeof(t), "NEVER HERE AT THIS HOUR OF THIS WEEKDAY");
+        else if (is == LAP_WEEK_RARE) snprintf(t, sizeof(t), "rarely here at this hour, %d of %d days", seen, of);
+        else if (is == LAP_WEEK_USUAL) snprintf(t, sizeof(t), "usual at this hour, %d of %d days", seen, of);
+        else snprintf(t, sizeof(t), "here since %s", when(a, sizeof(a), o->first, o->first_min));
+        put(1, y++, W - 2, r->state == LAP_ROLL_NEW || is >= LAP_WEEK_NEW ? HI(LAP_YELLOW) : LAP_UI_TEXT, "%s", t);
+    } else put(1, y++, W - 2, LAP_UI_TEXT, "it answers a ping, its address card is still missing");
+    if (page) y++;
+    const int fw = wide ? 58 : W;
+    const struct { const char *k, *v; } fact[] = {
+        {"address", ip}, {"maker", o && maker(o->id)[0] ? maker(o->id) : "unknown"}, {"MAC", mac},
+        {"its name", h && h->name[0] ? h->name : NULL}, {"it runs", h && h->ssdp[0] ? h->ssdp : NULL},
+    };
+    for (unsigned i = 0; i < sizeof(fact) / sizeof(fact[0]); i++) {
+        if (!fact[i].v) continue;
+        put(1, y, 9, hue(LAP_CYAN), "%s", fact[i].k);
+        put(11, y++, fw - 12, LAP_UI_TEXT, "%s", fact[i].v);
+    }
+    if (h && h->rtt_us) { put(1, y, 9, hue(LAP_CYAN), "ping"); put(11, y++, fw - 12, LAP_UI_TEXT, "%.1f ms", h->rtt_us / 1000.0); }
+    int py = y + (H > 34 && !wide), wx = 0, wy = py, cw = W >= 55 ? 2 : 1;
+    if (wide) { wx = fw + 1; wy = page ? 3 : y0; cw = 2; }
+    if (o) {
+        rule(wx, wy, W - wx, "ITS WEEK");
+        lap_week_begin(lap_day_metric() ? 0 : 6);
+        lap_week_draw(&week, wx + 1, wy + 1, cw, roll->day, -1);
+        lap_week_axis(wx + 1, wy + 8, cw, roll->day ? roll->min / 60 : -1, LAP_UI_DIM);
+        if (!wide) {
+            const int ox = 31;
+            const int days = lap_week_learned(&week, roll->day);
+            put(ox, wy + 2, W - ox, LAP_UI_TEXT, "%d day%s", days, days == 1 ? "" : "s");
+            put(ox, wy + 3, W - ox, LAP_UI_TEXT, "%u looks", o->looks);
+        } else {
+            const int n = end - (wy + 10) - 2;
+            if (n > 2) {
+                rule(wx, wy + 10, W - wx, "THE DAYS");
+                lap_week_dates(&week, wx + 1, wy + 11, n > 14 ? 14 : n, cw, roll->day, -1);
+            }
+        }
+        if (!wide) py = wy + 9 + (H > 34);
+        if (!wide && page && end - py > 24) {
+            rule(0, py, W, "THE DAYS");
+            lap_week_dates(&week, 1, py + 1, 14, cw, roll->day, -1);
+            py += 16;
+        }
+    }
+    if (wide && wy + 9 > py) y0 = wy + 9; else y0 = py;
+    if (!h || py + 2 >= end) return y0;
+    const int tried = h == target ? port_done : h->scanned ? NPORTS : 0;
+    int open = 0;
+    for (int p = 0; p < NPORTS; p++) open += h->port[p] == P_OPEN;
+    if (!h->scanned) snprintf(t, sizeof(t), "OPEN PORTS, not looked at");
+    else if (h->scanned == 3) snprintf(t, sizeof(t), "OPEN PORTS %d, stopped", open);
+    else if (h->scanned == 1) snprintf(t, sizeof(t), "OPEN PORTS %d, %d of %d asked", open, tried, NPORTS);
+    else snprintf(t, sizeof(t), "OPEN PORTS %d of %d", open, NPORTS);
+    rule(0, py++, fw, t);
+    if (!h->scanned) return py > y0 ? py : y0;
+    /* the thirty as lamps: O open, x closed, - no answer, ? asked just now */
+    for (int i = 0; i < NPORTS; i++) {
+        const uint8_t s = h->port[i];
+        lap_put_cell(1 + i, py, s == P_OPEN ? 'O' : s == P_CLOSED ? 'x' : s == P_FILTERED ? '-' : s == P_TRYING ? '?' : '.',
+                     s == P_OPEN ? hue(LAP_UI_LIVE) : s == P_TRYING ? hue(LAP_UI_WARN) : s == P_NONE ? LAP_UI_FAINT : LAP_UI_DIM);
+    }
+    py++;
+    int x = 1;
+    for (int i = 0; i < NPORTS && py < end; i++) {
+        if (h->port[i] != P_OPEN) continue;
+        const int n = snprintf(t, sizeof(t), "%u %s", ports[i], port_names[i]);
+        if (x + n >= fw) { x = 1; if (++py >= end) break; }
+        put(x, py, n, hue(LAP_UI_LIVE), "%s", t);
+        x += n + 3;
+    }
+    return py + 1 > y0 ? py + 1 : y0;
+}
+/* The finger or the mark moves the rows between list_y and list_end. */
+static void follow(int need, int room) {
+    smax = need > room ? need - room : 0;
+    dragging = lap_scroll_follow(&drag, &scroll, smax, list_y, list_end);
+    if (show_sel && !dragging) {
+        if (sel * per_row < scroll) scroll = sel * per_row;
+        if ((sel + 1) * per_row > scroll + room) scroll = (sel + 1) * per_row - room;
+        show_sel = false;
+    }
+    if (scroll > smax) scroll = smax;
+    if (scroll < 0) scroll = 0;
+    scroll -= scroll % per_row;
+}
+/* The network as it hangs together: the router, the trunk, a branch for every
+   device with its address, its card and its open ports. */
+static void draw_map(void) {
+    char t[96], ip[16], mac[18];
+    const bool wide = W >= 90;
     const uint8_t f = hue(net.link_up ? LAP_UI_FRAME : LAP_UI_DIM);
-    put(X0, y, 10, f, ".========.");
-    put(X0, y + 1, 1, f, "|");
-    put(X0 + 1, y + 1, 6, net.link_up ? LAP_UI_TEXT : LAP_UI_DIM, "ROUTER");
-    cell(X0 + 8, y + 1, !net.link_up ? 'x' : scanning && now / 120 % 2 ? '*' : 'o',
-         !net.link_up ? hue(LAP_UI_ALARM) : hue(LAP_UI_LIVE));
-    put(X0 + 9, y + 1, 1, f, "|");
-    put(X0, y + 2, 10, f, "'===+===='");
-    host_t *g = gw_ip ? host(gw_ip, false) : NULL;
-    char ip[16], rtt[12];
-    if (g) {
-        ip_text(ip, g->ip);
-        rtt_text(rtt, g);
-        put(X0 + 10, y + 1, 3, f, "-- ");
-        put(X0 + 13, y + 1, W - X0 - (X0 + 13), hue(LAP_UI_VALUE), "%s  %s", ip, vendor(g));
-    } else put(X0 + 11, y + 1, W - X0 - (X0 + 11), LAP_UI_DIM, net.link_up ? "gateway not found yet" : "no network");
-}
-static int list_y, per_row;
-static bool show_sel;           /* pull the selection into view on the next frame */
-static void draw_list(void) {
-    char ip[16], mac[18], rtt[12];
-    const int fy = py + 1;
-    subnet_strip(fy);
-    progress(fy + 1);
-    const int ry = fy + 1 + (wide ? 2 : 3);
-    router(ry);
-    const int tx = X0 + 4;      /* the trunk */
-    uint8_t hd = hue(LAP_UI_WARN);
-    if (wide) put(tx + 4, ry + 3, W - X0 - tx - 4, hd, "%-16s %-18s %-13s %8s  %-28s %s", "ADDRESS", "MAC", "VENDOR", "RTT", "NAME", "OPEN PORTS");
-    else put(tx + 4, ry + 3, W - X0 - tx - 4, hd, "%-16s %-9s %s", "ADDRESS", "RTT", "VENDOR / NAME");
-    put(tx, ry + 3, 1, hue(LAP_UI_FRAME), "|");
-    if (nhosts) put(W - X0 - 7, ry, 7, hue(LAP_UI_VALUE), "%3d/%-3d", sel + 1, nhosts);
-    /* list_y, smax and the scroll were settled in draw() */
-    if (!nhosts) {
-        /* nothing yet: a dangling line and a question at its end */
-        cell(tx, list_y, '|', hue(LAP_UI_FRAME));
-        cell(tx, list_y + 1, now / 400 % 2 ? '?' : ' ', hue(LAP_UI_WARN));
-        put(tx + 3, list_y + 1, W - X0 - tx - 3, LAP_UI_TEXT, "%s", net.link_up ? "Tap SCAN to find hosts."
-            : has_cable() ? "Plug in or join Wi-Fi (LINK), then SCAN." : "Join Wi-Fi in LINK (W), then SCAN.");
-        put(tx + 3, list_y + 2, W - X0 - tx - 3, LAP_UI_DIM, "Hosts branch off here as they answer.");
+    per_row = wide ? 1 : 2;
+    list_y = list_end = 3;
+    carded = false;
+    if (!net.link_up && !nrows) return;
+    int bits = 0;
+    for (uint32_t m = mask; m; m <<= 1) bits++;
+    ip_text(ip, base);
+    snprintf(t, sizeof(t), "MAP %s/%d, %d HERE", ip, bits, rows_here + rows_new);
+    rule(0, 3, W, t);
+    strip(1, 4, W - 2);
+    const unsigned total = span > 2 ? span - 2 : 0;
+    snprintf(t, sizeof(t), "ARP %u/%u  PING %d/%d", (unsigned)(arp_next > total ? total : arp_next - (arp_next > 0)), total, pinged, order_n);
+    put(1, 5, W - 2, hue(LAP_CYAN), "%s", t);
+    const int px = 3 + (int)strlen(t);
+    if (caps.hardware & LAP_HW_MDNS) put(px, 5, W - px - 1, hue(LAP_CYAN), W < 50 ? "mDNS %d/%d" : "mDNS %d/%d  SSDP %d", mdns_i, NMDNS, ssdp_replies);
+    else put(px, 5, W - px - 1, hue(LAP_CYAN), "SSDP %d", ssdp_replies);
+    /* the router */
+    put(1, 6, 10, f, ".========.");
+    put(1, 7, 10, f, "|      o |");
+    put(2, 7, 6, LAP_UI_TEXT, "ROUTER");
+    lap_put_cell(8, 7, net.link_up ? 'o' : 'x', hue(net.link_up ? LAP_UI_LIVE : LAP_UI_ALARM));
+    put(1, 8, 10, f, "'===+===='");
+    ip_text(ip, gw_ip);
+    if (gw_ip) {
+        const row_t *g = NULL;
+        for (int i = 0; i < nrows && !g; i++) if (rows[i].ip == gw_ip) g = &rows[i];
+        put(11, 7, 2, f, "--");
+        put(14, 7, W - 15, hue(LAP_UI_VALUE), "%s  %s", ip, g && g->one >= 0 ? maker(roll->one[g->one].id) : "");
+    } else put(12, 7, W - 13, LAP_UI_DIM, "%s", net.link_up ? "no router found yet" : "no network");
+    if (net.link_up) put(14, 8, W - 15, LAP_UI_DIM, "this board %s, %.20s", net.ip, net.kind == LAP_NETIF_ETH ? "cable" : wifi.connected ? wifi.ssid : "Wi-Fi");
+    const int tx = 5, x = tx + 5, end = H - kr;
+    list_y = 9; list_end = end;
+    if (!nrows) {
+        lap_put_cell(tx, 9, '|', f);
+        put(x, 9, W - x, LAP_UI_DIM, "No answer yet");
         return;
     }
-    clipping = true;
-    /* the trunk runs past rows scrolled away above */
-    for (int y = clip0; y < clip1 && y < list_y + nhosts * per_row - scroll; y++) cell(tx, y, '|', hue(LAP_UI_FRAME));
-    for (int i = scroll / per_row; i < nhosts; i++) {
-        host_t *h = &hosts[i];
-        int y = list_y + i * per_row - scroll;
-        if (y >= clip1) break;
-        bool on = i == sel, last = i == nhosts - 1;
-        const bool fresh = now - h->found_ms < 1200u;
-        uint8_t a = on ? LAP_ATTR(LAP_BLACK, LAP_CYAN) : alive(h) ? LAP_UI_TEXT : LAP_UI_DIM;
-        uint8_t dim = on ? a : hue(LAP_UI_FRAME);
-        for (int r = 0; r < per_row; r++)
-            if (vis(y + r)) {
-                lap_fill(tx + 1, y + r, W - X0 - tx - 1, 1, ' ', LAP_ATTR(LAP_WHITE, LAP_BLACK));
-                if (on) lap_fill(tx + 3, y + r, W - X0 - tx - 3, 1, ' ', a);
-            }
-        /* the branch: +-- to the host; it flashes as the host is found */
-        const uint8_t br = fresh ? hue(LAP_UI_LIVE) : alive(h) ? hue(LAP_UI_FRAME) : LAP_UI_FAINT;
-        cell(tx, y, last ? '`' : '+', br);
-        cell(tx + 1, y, fresh && now / 150 % 2 ? '=' : '-', br);
-        cell(tx + 2, y, fresh && now / 150 % 2 ? '>' : '-', br);
-        if (per_row > 1) cell(tx, y + 1, last ? ' ' : '|', hue(LAP_UI_FRAME));
-        ip_text(ip, h->ip);
-        rtt_text(rtt, h);
-        mac_known(h) ? mac_text(mac, h->mac) : (void)strcpy(mac, "-");
-        char open[64] = "";
-        for (int p = 0, n = 0; p < NPORTS && n < (int)sizeof(open) - 8; p++)
-            if (h->port[p] == P_OPEN) n += snprintf(open + n, sizeof(open) - n, "%s%u", n ? "," : "", ports[p]);
-        const int x = tx + 4, w = W - X0 - x;
+    const int room = end - list_y;
+    follow(nrows * per_row, room);
+    for (int i = scroll / per_row; i < nrows; i++) {
+        const row_t *r = &rows[i];
+        const int y = list_y + i * per_row - scroll;
+        if (y + per_row > end) break;
+        const host_t *h = r->host >= 0 ? &hosts[r->host] : NULL;
+        const lap_roll_one_t *o = r->one >= 0 ? &roll->one[r->one] : NULL;
+        const bool on = i == sel, last = i == nrows - 1, away = r->state == LAP_ROLL_AWAY;
+        const uint8_t bg = LAP_ATTR(LAP_BLACK, LAP_CYAN), c = r->state == LAP_ROLL_NEW ? HI(LAP_YELLOW) : away ? LAP_UI_DIM : LAP_UI_TEXT;
+        const uint8_t br = away ? LAP_UI_DIM : r->state == LAP_ROLL_NEW ? HI(LAP_YELLOW) : hue(LAP_UI_LIVE);
+        if (on) lap_fill(x - 1, y, W - x + 1, 1, ' ', bg);
+        lap_put_cell(tx, y, last ? '`' : '+', f);
+        lap_put_cell(tx + 1, y, away ? '.' : '-', br);
+        lap_put_cell(tx + 2, y, away ? '.' : '-', br);
+        lap_put_cell(tx + 3, y, away ? '.' : r->state == LAP_ROLL_NEW ? '!' : 'o', br);
+        if (per_row > 1 && !last) lap_put_cell(tx, y + 1, '|', f);
+        ip_text(ip, r->ip);
+        strcpy(mac, "no MAC yet");
+        if (o) mac_text(mac, o->id); else if (h && mac_known(h->mac)) mac_text(mac, h->mac);
+        const char *mk = o ? maker(o->id) : "";
+        char open[48] = "";
+        for (int p = 0, n = 0; h && p < NPORTS && n < (int)sizeof(open) - 8; p++)
+            if (h->port[p] == P_OPEN) n += snprintf(open + n, sizeof(open) - (size_t)n, "%s%u", n ? "," : "", ports[p]);
+        if (away) snprintf(t, sizeof(t), "away");
+        else if (h && h->rtt_us) snprintf(t, sizeof(t), h->rtt_us < 10000 ? "%.1f ms" : "%.0f ms", h->rtt_us / 1000.0);
+        else snprintf(t, sizeof(t), "here");
+        const int rx = wide ? x + 44 : W - 1;            /* the ping ends here */
+        put(rx - (int)strlen(t), y, (int)strlen(t), on ? bg : away ? c : hue(LAP_CYAN), "%s", t);
+        const int ax = rx - 8 - 15;
+        put(x, y, ax - x - 1, on ? bg : c, "%s", called(r));
+        put(ax, y, 15, on ? bg : LAP_UI_DIM, "%s", ip);
         if (wide) {
-            put(x, y, w, a, "%-16s %-18s %-13.13s %8s  %-28.28s %s", ip, mac, vendor(h), rtt, label(h), open);
+            put(rx + 2, y, 17, on ? bg : LAP_UI_DIM, "%s", mac);
+            put(rx + 21, y, 18, on ? bg : LAP_UI_DIM, "%s", mk);
+            put(rx + 40, y, W - rx - 41, on ? bg : hue(LAP_UI_LIVE), "%s", open);
         } else {
-            put(x, y, w, a, "%-16s %-9s %s", ip, rtt, vendor(h));
-            put(x + 2, y + 1, w - 2, dim, "%s  %s%s%s", mac, label(h), open[0] ? "  open " : "", open);
+            put(x, y + 1, 17, LAP_UI_DIM, "%s", mac);
+            const int ox = x + 18, n = (int)strlen(open);
+            if (n) put(ox, y + 1, W - ox - 1, hue(LAP_UI_LIVE), "%s", open);
+            else if (strcmp(mk, called(r))) put(ox, y + 1, W - ox - 1, LAP_UI_DIM, "%s", mk);
         }
-        if (h->flags & F_GW) put(W - X0 - 2, y, 2, on ? a : hue(LAP_UI_WARN), "GW");
     }
-    /* under the last branch, what the strip's marks mean */
-    const int ly = list_y + nhosts * per_row - scroll + 1;
-    put(tx + 4, ly, W - X0 - tx - 4, LAP_UI_FAINT, "SWEEP  . unasked  : asked  o host  @ gw");
-    clipping = false;
+    if (smax) {
+        snprintf(t, sizeof(t), " %d of %d ", sel + 1, nrows);
+        put(W - 2 - (int)strlen(t), 3, 14, hue(LAP_UI_VALUE), "%s", t);
+    }
 }
-/* The host page scrolls as one piece inside the bezel: rows from clip0 - hscroll. */
-static void draw_host(void) {
-    host_t *h = sel < nhosts ? &hosts[sel] : NULL;
-    if (!h) { view = 0; return; }
-    char ip[16], mac[18], rtt[12];
-    ip_text(ip, h->ip);
-    rtt_text(rtt, h);
-    mac_known(h) ? mac_text(mac, h->mac) : (void)strcpy(mac, "unknown");
-    uint8_t k = hue(LAP_UI_FRAME), v = LAP_UI_TEXT;
-    clipping = true;
-    int y = clip0 - hscroll;
-    struct { const char *k, *v; } rows[] = {
-        {"Address", ip}, {"MAC", mac}, {"Vendor", vendor(h)[0] ? vendor(h) : "-"}, {"Round trip", rtt},
-        {"mDNS name", h->name[0] ? h->name : "-"}, {"SSDP server", h->ssdp[0] ? h->ssdp : "-"},
-    };
-    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-        put(X0, y, 12, k, "%s", rows[i].k);
-        put(X0 + 13, y++, W - X0 * 2 - 13, i ? v : hue(LAP_UI_VALUE), "%s", rows[i].v);
+static void draw_list(void) {
+    char t[64], ip[16], a[24];
+    const bool wide = W >= 90;
+    per_row = wide ? 1 : 2;
+    int y = 3;
+    list_y = list_end = y;
+    if (!net.link_up && !nrows) return;
+    const int hx = wide ? W - 34 : 3;               /* the hours */
+    snprintf(t, sizeof(t), "%d HERE, %d AWAY", rows_here + rows_new, rows_away);
+    rule(0, y, W, t);
+    if (wide) { lap_put_str(hx - 1, y, " 0     6     12    18     ", LAP_UI_DIM); }
+    list_y = ++y;
+    const int end = H - kr;
+    int room = end - list_y;
+    const int need = nrows * per_row;
+    /* what is left: the marked device, and how many are here by the hour */
+    const int rest = nrows ? room - need : 0;
+    int crowd = 0, looked = 0;
+    const int card = rest >= (wide ? 11 : 24) ? rest : 0;
+    carded = card && sel < nrows;
+    for (int h = 0; h < 24; h++) looked += lap_roll_crowd(roll, h) >= 0;
+    list_end = end;
+    if (!nrows) {
+        put(1, list_y + 1, W - 2, LAP_UI_DIM, "No answer yet");
+        return;
     }
-    put(X0, y, 12, k, "Found by");
-    put(X0 + 13, y++, W - X0 * 2 - 13, v, "%s%s%s%s%s%s", h->flags & F_SELF ? "self " : "", h->flags & F_GW ? "gateway " : "",
-        h->flags & F_ARP ? "ARP " : "", h->flags & F_PING ? "ping " : "", h->flags & F_MDNS ? "mDNS " : "",
-        h->flags & F_SSDP ? "SSDP" : "");
-    y++;
-    if (vis(y)) lap_hline(X0, y, W - X0 * 2, '-', hue(LAP_UI_FRAME));
-    if (!h->scanned) put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS: tap PORTS ");
-    else if (h->scanned == 3) {
-        int tried = 0;
-        for (int p = 0; p < NPORTS; p++) tried += h->port[p] != P_NONE;
-        put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS %d/%d stopped: PORTS again ", tried, NPORTS);
-    } else put(X0 + 2, y, W - X0 * 2 - 4, hue(LAP_UI_WARN), " TCP PORTS %d/%d %s ", h == target ? port_done : NPORTS,
-             NPORTS, h->scanned == 1 ? "scanning" : "done");
-    y += 2;
-    /* the thirty ports as a row of lamps: . not tried, ? knocking, O open, x closed, - no answer */
-    put(X0, y, 6, LAP_UI_DIM, "PORTS");
-    for (int i = 0; i < NPORTS; i++) {
-        const uint8_t s2 = h->port[i];
-        int16_t ch = s2 == P_OPEN ? 'O' : s2 == P_CLOSED ? 'x' : s2 == P_FILTERED ? '-' : s2 == P_TRYING ? (now / 120 % 2 ? '?' : ' ') : '.';
-        uint8_t a = s2 == P_OPEN ? hue(LAP_UI_LIVE) : s2 == P_TRYING ? hue(LAP_UI_WARN) : s2 == P_CLOSED ? LAP_UI_DIM : LAP_UI_FAINT;
-        cell(X0 + 7 + i, y, ch, a);
+    follow(need, room);
+    for (int i = scroll / per_row; i < nrows; i++) {
+        const row_t *r = &rows[i];
+        const int ry = list_y + i * per_row - scroll;
+        if (ry + per_row > end) break;
+        const host_t *h = r->host >= 0 ? &hosts[r->host] : NULL;
+        const lap_roll_one_t *o = r->one >= 0 ? &roll->one[r->one] : NULL;
+        const bool on = i == sel;
+        const uint8_t bg = LAP_ATTR(LAP_BLACK, LAP_CYAN), c = r->state == LAP_ROLL_NEW ? HI(LAP_YELLOW) : r->state == LAP_ROLL_HERE ? LAP_UI_TEXT : LAP_UI_DIM;
+        if (on) lap_fill(0, ry, wide ? hx - 1 : W, 1, ' ', bg);
+        ip_text(ip, r->ip);
+        if (r->state == LAP_ROLL_NEW) snprintf(t, sizeof(t), "NEW");
+        else if (r->state == LAP_ROLL_AWAY) {
+            snprintf(t, sizeof(t), "%s", o ? when(a, sizeof(a), o->last, o->last_min) : "away");
+            char *cut = strrchr(t, ' ');
+            if (cut && !wide) *cut = 0;                     /* the day alone, the hour is on its page */
+        }
+        else if (h && h->rtt_us) snprintf(t, sizeof(t), h->rtt_us < 10000 ? "%.1f ms" : "%.0f ms", h->rtt_us / 1000.0);
+        else snprintf(t, sizeof(t), "here");
+        const int tx = (wide ? hx - 2 : W - 1) - (int)strlen(t);
+        lap_put_cell(1, ry, r->state == LAP_ROLL_NEW ? '!' : r->state == LAP_ROLL_HERE ? 'o' : '.', on ? bg : r->state == LAP_ROLL_HERE ? hue(LAP_UI_LIVE) : c);
+        if (wide) {
+            put(3, ry, 22, on ? bg : c, "%s", called(r));
+            put(26, ry, 16, on ? bg : LAP_UI_DIM, "%s", ip);
+            put(42, ry, 18, on ? bg : LAP_UI_DIM, "%s", o ? maker(o->id) : "no MAC yet");
+        } else {
+            const int ax = W - 13 - (int)strlen(ip) - (W < 50 ? 0 : 1);
+            put(3, ry, ax - 4, on ? bg : c, "%s", called(r));
+            put(ax, ry, 15, on ? bg : LAP_UI_DIM, "%s", ip);
+            const char *mk = o ? maker(o->id) : "";
+            char mac[18] = "";
+            if (o && W >= 50 && !strcmp(mk, called(r))) mac_text(mac, o->id);
+            put(hx + 26, ry + 1, W - hx - 27, LAP_UI_DIM, "%s", mac[0] ? mac : strcmp(mk, called(r)) ? mk : "");
+        }
+        put(tx, ry, (int)strlen(t), on ? bg : r->state == LAP_ROLL_HERE ? LAP_UI_DIM : c, "%s", t);
+        if (!o && !wide) put(hx, ry + 1, W - hx, LAP_UI_DIM, "no MAC yet, so no hours are kept");
+        if (!o && wide) put(hx, ry, 24, LAP_UI_DIM, "no hours are kept");
+        if (o) hours(hx, wide ? ry : ry + 1, r->one);
+        if (o && wide) {
+            int n = 0, open = 0;
+            for (int p = 0; h && p < NPORTS; p++) open += h->port[p] == P_OPEN;
+            if (open) n = snprintf(t, sizeof(t), "%d open", open);
+            if (n) put(hx + 25, ry, 8, hue(LAP_UI_LIVE), "%s", t);
+        }
     }
-    y += 2;
-    /* columns of "port service state" */
-    int colw = 24, cols = (W - X0 * 2) / colw < 1 ? 1 : (W - X0 * 2) / colw, rows_n = (NPORTS + cols - 1) / cols;
-    for (int i = 0; i < NPORTS; i++) {
-        int cx = X0 + (i / rows_n) * colw, cy = y + i % rows_n;
-        static const char *const st[] = {"", "open", "closed", "filtered", "..."};
-        uint8_t a = h->port[i] == P_OPEN ? hue(LAP_UI_LIVE) : h->port[i] == P_TRYING ? hue(LAP_UI_WARN) : LAP_UI_DIM;
-        put(cx, cy, colw - 1, a, "%5u %-9s %s", ports[i], port_names[i], st[h->port[i]]);
+    if (smax) {
+        snprintf(t, sizeof(t), " %d of %d ", sel + 1, nrows);
+        put(wide ? 40 : W - 2 - (int)strlen(t), 3, 14, hue(LAP_UI_VALUE), "%s", t);
     }
-    y += rows_n;
-    clipping = false;
-    hsmax = y + hscroll - clip1;
-    if (hsmax < 0) hsmax = 0;
-}
-static void open_host(void) {
-    if (sel >= nhosts) return;
-    view = 1;
-    hscroll = 0;
-    lap_scroll_stop(&hdrag);
-}
-static void step(int d) {
-    sel += d;
-    if (sel >= nhosts) sel = nhosts - 1;
-    if (sel < 0) sel = 0;
-    show_sel = true;
+    int cy = list_y + need;
+    if (card && sel < nrows) cy = draw_device(cy + !wide, end, false);
+    cy += !wide;
+    crowd = looked < 3 || end - cy < (wide ? 5 : 8) ? 0 : end - cy > 14 ? 14 : end - cy;
+    if (!crowd) return;
+    /* how many are here at each hour of an average day */
+    const int ch = crowd - 2, cx = 4, cw = W - cx - 1;
+    float most = 1;
+    for (int h = 0; h < 24; h++) { const float v = lap_roll_crowd(roll, h); if (v > most) most = v; }
+    rule(0, cy, W, "HERE BY THE HOUR");
+    static lap_plot_t plot;
+    if (!lap_plot_begin(&plot, cx, cy + 1, cw, ch, 0, 24, 0, most)) return;
+    const int hour = roll->min / 60;
+    for (int d = 0; d < cw * 2; d++) {
+        const float vx = (float)d * 12 / (float)cw;
+        const int h = (int)vx;
+        const float v = lap_roll_crowd(roll, h);
+        if (v > 0 && vx - (float)h >= 0.15f) lap_plot_column(&plot, vx, 0, v, roll->day && h == hour ? hue(LAP_UI_VALUE) : hue(LAP_CYAN));
+    }
+    lap_plot_flush(&plot);
+    put(0, cy + 1, 3, LAP_UI_DIM, "%3.0f", most);
+    put(0, cy + ch, 3, LAP_UI_DIM, "  0");
+    for (int h = 0; h < 24; h += W < 60 ? 6 : 3) put(cx + h * cw / 24, cy + crowd - 1, 3, LAP_UI_DIM, "%d", h);
 }
 static void draw(void) {
-    W = lap_cols(); H = lap_rows();
-    wide = W >= 90;
-    if (!hosts) return;
+    if (!hosts || !roll || !order) return;
+    if (!watching()) run();
+    now = lap_millis();
     if (dialog > 0) {
-        char t[4];
-        int v = 0, r = lap_dialog_poll(dialog, t, sizeof(t), &v);
+        char t[25] = "";
+        const int r = lap_dialog_poll(dialog, t, sizeof(t), NULL);
         if (r) {
             lap_dialog_cancel(dialog);
             dialog = 0;
-            if (r == 1 && v == 1) start_scan();
+            const int i = lap_roll_find(roll, view_mac);
+            if (r == 1 && i >= 0) {
+                snprintf(roll->one[i].name, sizeof(roll->one[i].name), "%.23s", t);
+                lap_roll_know(roll, i);
+                unsaved = stale = true;
+                char m[18];
+                mac_text(m, view_mac);
+                if (t[0]) lap_ids_user_add("device", m, t);        /* WIFI WATCH and BUGHUNT know it by that name too */
+            }
         }
     }
-    if (!scanning) lap_net_info(LAP_NETIF_ACTIVE, &net);
-    if (waiting && (net.link_up || lap_millis() - opened_at > 3000)) { waiting = false; start_scan(); }
-    if (scanning) scan_step();
     ports_step();
     if (lap_swipe() == LAP_SWIPE_RIGHT && view) view = 0;
-    /* the area between the header and the keys; the list scrolls inside it */
-    kr = lap_ui_keys_rows(view ? 5 : 4);
-    if (view && !wide && kr >= 7) kr += 3;     /* five keys wrap to two rows on the handheld: a finger's height each */
-    clip1 = H - kr - 1;
-    per_row = wide ? 1 : 2;
-    /* the title; the header art on a tall screen; the bezel down to the keys.
-       In the bezel the list keeps a strip, the progress, the router and a
-       column header above it, and scrolls below them. */
-    now = lap_millis();
-    const bool art = !wide && H >= 40;
-    top = art ? 6 : 1;
-    py = top;
-    ph = H - kr - py;
-    list_y = py + 1 + 1 + (wide ? 2 : 3) + 3 + 1;
-    if (view) {
-        clip0 = py + 1;
-        dragging = lap_scroll_follow(&hdrag, &hscroll, hsmax, clip0, clip1);
-        if (hscroll > hsmax) hscroll = hsmax;
-    } else {
-        clip0 = list_y;
-        if (sel >= nhosts) sel = nhosts ? nhosts - 1 : 0;
-        const int vis = clip1 - list_y > per_row ? clip1 - list_y : per_row;
-        smax = nhosts * per_row + (nhosts ? 2 : 0) - vis;      /* the legend under the list */
-        if (smax < 0) smax = 0;
-        dragging = lap_scroll_follow(&drag, &scroll, smax, clip0, clip1);
-        if (scroll > smax) scroll = smax;
-        if (show_sel && !dragging) {
-            const int sy = sel * per_row;
-            if (sy < scroll) scroll = sy;
-            if (sy + per_row > scroll + vis) scroll = sy + per_row - vis;
-        }
-    }
-    if (!dragging) show_sel = false;
+    collect();
+    if (nrows && !moved && !view && (!sel_ip || rows[0].state == LAP_ROLL_NEW)) pick(0);
+    W = lap_cols(); H = lap_rows();
+    kr = lap_ui_keys_rows(view ? 4 : 5);
     lap_clear(LAP_ATTR(LAP_WHITE, LAP_BLACK));
-    lap_fill(0, 0, W, 1, ' ', LAP_ATTR(LAP_BLACK, LAP_CYAN));
-    put(1, 0, W - 2, LAP_ATTR(LAP_BLACK, LAP_CYAN), view ? "LAN SCAN  host" : "LAN SCAN  %d hosts", nhosts);
-    const char *right = scanning ? " SCANNING " : target && target->scanned == 1 ? " PORTS " : net.link_up ? " READY " : " NO NETWORK ";
-    put(W - (int)strlen(right) - 1, 0, 12, scanning || (target && target->scanned == 1) ? LAP_ATTR(LAP_BLACK, LAP_GREEN)
-        : net.link_up ? LAP_ATTR(LAP_BLACK, LAP_WHITE) : LAP_ATTR(LAP_WHITE | LAP_BRIGHT, LAP_RED), "%s", right);
-    if (art) header();
-    char title[48], ip[16];
-    if (view && sel < nhosts) { ip_text(ip, hosts[sel].ip); snprintf(title, sizeof(title), "HOST %s", ip); }
-    else snprintf(title, sizeof(title), "MAP  %d hosts%s", alive_n(),     /* which port the sweep went out of */
-                  !net.link_up ? "" : net.kind == LAP_NETIF_ETH ? "  via Ethernet" : net.kind == LAP_NETIF_WIFI ? "  via Wi-Fi" : "");
-    lap_ui_bezel(0, py, W, ph, title);
-    if (view) draw_host(); else draw_list();
-    const int sc = view ? hscroll : scroll, sm = view ? hsmax : smax;
-    if (sc > 0) put(view ? W - 3 : W - 1, view ? py : list_y, 1, hue(LAP_UI_VALUE), "^");     /* on the frame */
-    if (sc < sm) put(W - 3, py + ph - 1, 1, hue(LAP_UI_VALUE), "v");
-    /* a note for six seconds over the title; a tap there clears it */
-    if (status[0] && lap_millis() - status_at < 6000) {
-        lap_fill(0, 0, W, 1, ' ', LAP_ATTR(LAP_BLACK, LAP_YELLOW));
-        put(1, 0, W - 2, LAP_ATTR(LAP_BLACK, LAP_YELLOW), "%s", status);
-    }
+    if (view && sel < nrows) draw_device(0, H - kr, true); else { view = 0; answer(); if (map) draw_map(); else draw_list(); }
+    if (status[0] && now - status_at < 6000) bar(status, LAP_ATTR(LAP_BLACK, LAP_CYAN));
+    const bool any = sel < nrows && rows[sel].one >= 0;
     if (view) {
-        const lap_btn_t k[5] = {{"BACK", NULL, 0, false, false, false}, {"PREV", NULL, 0, false, sel <= 0, false},
-                                {"NEXT", NULL, 0, false, sel + 1 >= nhosts, false}, {"PORTS", NULL, 'p', false, false, false},
-                                {"SAVE", NULL, 'w', false, false, false}};
-        lap_ui_keys(0, H - kr, W, kr, k, 5, -1);
-    } else {
-        const bool none = !nhosts;
-        const lap_btn_t k[4] = {{scanning ? "STOP" : "SCAN", NULL, 's', scanning, false, false},
-                                {"HOST", NULL, 'h', false, none, false}, {"PORTS", NULL, 'p', false, none, false},
-                                {"SAVE", NULL, 'w', false, none, false}};
+        const row_t *r = &rows[sel];
+        const lap_btn_t k[4] = {{"BACK", NULL, 'b', false, false, false}, {"NAME", NULL, 'n', false, !any, false},
+                                {any && r->state == LAP_ROLL_NEW ? "KNOWN" : "FORGET", NULL, 'k', false, !any, false},
+                                {"PORTS", r->host >= 0 && hosts[r->host].scanned == 1 ? "asking" : NULL, 'p', false, r->host < 0, false}};
         lap_ui_keys(0, H - kr, W, kr, k, 4, -1);
+    } else {
+        const lap_btn_t k[5] = {{scanning ? "STOP" : "LOOK", scanning ? NULL : "now", 's', scanning, !net.link_up, false},
+                                {"NAME", NULL, 'n', false, !any, false}, {"WATCH", watching() ? "on" : "off", 'w', watching(), false, false},
+                                {"SAVE", "CSV", 'x', false, !nrows, false}, {"MAP", map ? "on" : "off", 'm', map, false, false}};
+        lap_ui_keys(0, H - kr, W, kr, k, 5, -1);
     }
 }
 
 /* ---- input ---------------------------------------------------------------------- */
 static void act(char c) {
-    if (c == 's') {
-        if (scanning) { stop_scan(); say("Stopped"); }
-        else if (nhosts > 2 && !dialog) dialog = lap_confirm("Scan again? The list is kept and updated.");
-        else start_scan();
-    } else if (c == 'p' && sel < nhosts) {
-        ports_start(&hosts[sel]);
-        if (!view) open_host();
-    } else if (c == 'w') {
-        if (nhosts) save(); else say("Nothing to save yet: SCAN first");
-    }
-    else if (c == 'h' && sel < nhosts) open_host();
+    const bool any = sel < nrows && rows[sel].one >= 0;
+    if (c == 's') { if (scanning) { look_stop(); look_at = now; say("Stopped, this look does not count"); } else look_start(true); }
+    else if (c == 'w') watch(!watching());
+    else if (c == 'x') { if (nrows) save(); else say("Nothing to save yet"); }
+    else if (c == 'b') view = 0;
+    else if (c == 'm') { map = !map; scroll = 0; show_sel = true; }
+    else if (c == 'n' && any && !dialog) {
+        memcpy(view_mac, roll->one[rows[sel].one].id, 6);
+        dialog = lap_text_input("What is it?", roll->one[rows[sel].one].name, 23, 0);
+        if (dialog < 0) dialog = 0;
+    } else if (c == 'k' && any && view) {
+        const int i = rows[sel].one;
+        if (rows[sel].state == LAP_ROLL_NEW) lap_roll_know(roll, i);
+        else { lap_roll_drop(roll, i); view = 0; }
+        unsaved = stale = true;
+    } else if (c == 'p' && sel < nrows && rows[sel].host >= 0) { ports_start(&hosts[rows[sel].host]); view = 1; }
 }
 static bool key(lap_key_t k, char ch) {
-    const int page = (clip1 - list_y) / (per_row > 0 ? per_row : 1) > 1 ? (clip1 - list_y) / (per_row > 0 ? per_row : 1) : 1;
-    if (k == LAP_KEY_UP) { if (sel > 0) step(-1); return true; }
-    if (k == LAP_KEY_DOWN) { if (sel + 1 < nhosts) step(1); return true; }
-    if (k == LAP_KEY_PGDN) { step(page); return true; }
-    if (k == LAP_KEY_PGUP) { step(-page); return true; }
-    if (k == LAP_KEY_ENTER) { if (view) view = 0; else open_host(); return true; }
+    moved = true;
+    const int page = (list_end - list_y) / (per_row ? per_row : 1);
+    if (k == LAP_KEY_UP) { pick(sel - 1); return true; }
+    if (k == LAP_KEY_DOWN) { pick(sel + 1); return true; }
+    if (k == LAP_KEY_PGDN) { pick(sel + page); return true; }
+    if (k == LAP_KEY_PGUP) { pick(sel - page); return true; }
+    if (k == LAP_KEY_ENTER) { view = !view && nrows; return true; }
     if (k == LAP_KEY_BACK && view) { view = 0; return true; }
-    if (k == LAP_KEY_CHAR && (ch == 's' || ch == 'p' || ch == 'w' || ch == 'h')) { act(ch); return true; }
+    if (k == LAP_KEY_BACK && map) { act('m'); return true; }
+    if (k == LAP_KEY_CHAR && strchr(view ? "bnkpw" : "snwxpm", ch) && ch) { act(ch); return true; }
     return false;
 }
 static bool touch(int col, int row) {
+    moved = true;
     if (row >= H - kr) {
-        if (dragging) return true;
-        int b = lap_ui_key_hit(col, row);
-        if (b < 0) return true;
-        if (view) {
-            if (b == 0) view = 0;
-            else if (b == 1 || b == 2) step(b == 1 ? -1 : 1);
-            else act(b == 3 ? 'p' : 'w');
-        } else act("shpw"[b]);
+        const int b = dragging ? -1 : lap_ui_key_hit(col, row);
+        if (b >= 0 && b < (view ? 4 : 5)) act((view ? "bnkp" : "snwxm")[b]);
         return true;
     }
-    if (row == 0) {
-        if (status[0] && lap_millis() - status_at < 6000) status[0] = 0;
-        else if (view) view = 0;
-        return true;
-    }
-    if (row < py) return true;                  /* the header art */
-    if (dragging) return true;
-    if (!view && row >= list_y && row < clip1) {
-        int i = (row - list_y + scroll) / per_row;
-        if (i < nhosts) { if (i == sel) open_host(); else sel = i; }
-        return true;
+    if (row == 0) { if (status[0]) status[0] = 0; else view = 0; return true; }
+    if (!view && !dragging && row >= list_y && row < list_end) {
+        const int i = (row - list_y + scroll) / per_row;
+        if (i < nrows) { const bool again = i == sel; pick(i); if (again || !carded) view = 1; }
     }
     /* Every tap on this screen is the app's: one left unused reaches the
        board as UP, ENTER or DOWN by where it fell, and ENTER acts. */
     return true;
 }
 static void enter(void) {
+    opened_at = lap_millis();
+    status[0] = 0;
+    view = 0; moved = false;
+    if (ready) return;                      /* back from the background: it is all here */
     lap_caps(&caps, sizeof(caps));
     hosts = calloc(MAXH, sizeof(host_t));
     order = calloc(MAXH, sizeof(uint32_t));
-    if (!hosts || !order) { lap_log("no memory"); lap_exit(); return; }
-    nhosts = sel = view = dialog = 0;
-    scroll = smax = hscroll = hsmax = 0;
+    roll = calloc(1, sizeof(lap_roll_t));
+    if (!hosts || !order || !roll) { lap_log("no memory"); lap_exit(); return; }
+    ready = true;
+    nhosts = nrows = sel = dialog = scroll = 0;
+    sel_ip = self_ip = base = gw_ip = 0;
+    slot[0] = 0; job = -1; save_wait = 0; no_card = unsaved = scanning = named = false; stale = true;
     memset(&drag, 0, sizeof(drag));
-    memset(&hdrag, 0, sizeof(hdrag));
-    dragging = clipping = show_sel = false;
-    kr = 1; per_row = 2; list_y = clip0 = 6;
-    top = py = 1; ph = 1;
-    target = NULL;
-    status[0] = 0;
+    memset(&net, 0, sizeof(net));
+    target = NULL; target_ip = 0;
     for (int i = 0; i < SCAN_PAR; i++) conn[i].h = -1;
     memset(sweep, 0, sizeof(sweep));
-    W = lap_cols(); H = lap_rows();
-    clip1 = H - 1;
-    waiting = true;                         /* the first interface snapshot takes a frame */
-    opened_at = lap_millis();
+    per_row = 2; kr = 1;
+    table_at = opened_at - 2000;
+    look_at = opened_at;
+    lap_ids_open();
 }
 static void leave(void) {
-    stop_scan();
-    for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) lap_tcp_close(conn[i].h);
-    if (dialog > 0) lap_dialog_cancel(dialog);
-    free(hosts); free(order);
-    hosts = NULL; order = NULL;
+    if (dialog > 0) { lap_dialog_cancel(dialog); dialog = 0; }
+    for (int i = 0; i < SCAN_PAR; i++) if (conn[i].h >= 0) { lap_tcp_close(conn[i].h); conn[i].h = -1; }
+    if (target && target->scanned == 1) target->scanned = 3;
+    if (watching()) return;                 /* it goes on looking: keep the session */
+    look_stop();
+    job = -1; save_wait = 0;
+    book_save();
+    lap_ids_close();
+    free(hosts); free(order); free(roll);
+    hosts = NULL; order = NULL; roll = NULL;
+    ready = false;
 }
 
-LAP_APP(.id = "lan_scan", .name = "LAN SCAN", .sub = "hosts + ports", .version = "1.1.1",
-        .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .flags = LAP_CAP_NETWORK,
+LAP_APP(.id = "lan_scan", .name = "LAN SCAN", .sub = "who is new here", .version = "2.0.2",
+        .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .flags = LAP_CAP_NETWORK | LAP_CAP_SERVICE,
         .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch);

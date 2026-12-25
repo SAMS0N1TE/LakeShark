@@ -231,9 +231,9 @@ void ui_combat_words(void) {
     if (p->seeker_lock > 0 && p->seeker_lock < 1) {
         snprintf(line, sizeof line, "LOCKING %d%%", (int)(p->seeker_lock * 100));
         ui_put(ui.view.x + (ui.view.w - (int)strlen(line)) / 2, y++, line, LAP_ATTR(HUD_HI, 0));
-    } else if (p->seeker_lock >= 1 && blink)
+    } else if (p->seeker_lock >= 1 && blink && !ui_easy_clean())     /* there the ALT key lights */
         ui_put(ui.view.x + (ui.view.w - 6) / 2, y++, "LOCKED", LAP_ATTR(HUD_WARN, 0));
-    if (p->weapons_hot > 0) {          /* guns fired: the drives wait for them to cool */
+    if (p->weapons_hot > 0 && !ui_easy_clean()) {          /* guns fired: the drives wait for them to cool */
         snprintf(line, sizeof line, "DRIVES IN %.1fs", p->weapons_hot);
         ui_put(ui.view.x + (ui.view.w - (int)strlen(line)) / 2, y++, line, LAP_ATTR(HUD_SUB, 0));
     }

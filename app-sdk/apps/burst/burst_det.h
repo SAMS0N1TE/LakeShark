@@ -34,13 +34,17 @@
 typedef struct {
     uint32_t rate;
     int filt, win;
-    int64_t si, sq;             /* the boxcar being summed */
+    int32_t si, sq;             /* the boxcar being summed: 65536 pairs fit */
     int fn;
-    double p;                   /* the reading being summed */
+    float p;                    /* the reading being summed */
+    float re, im, pi, pq;       /* each filtered pair times the one before it, turned back: its angle is the frequency */
     int pn;
     uint64_t next;              /* the sample number the next pair should carry */
     uint64_t start;             /* the first sample of the reading being summed */
     bool have;
+    bool timed;                 /* t is the time of the last reading, t_rest what the division left over */
+    int64_t t;
+    uint32_t t_rest, step, step_rest;   /* and how far it moves from reading to reading */
 } burst_level_t;
 
 /* filter_hz: the channel; reading_us: about how long one reading takes. */
@@ -52,6 +56,9 @@ static inline void burst_level_init(burst_level_t *l, uint32_t rate, uint32_t fi
     if (l->filt < 1) l->filt = 1;
     const double pairs = (double)l->rate * reading_us / 1e6 / l->filt;
     l->win = pairs < 1 ? 1 : (int)(pairs + 0.5);
+    const uint64_t apart = (uint64_t)l->filt * (uint64_t)l->win * 1000000u;
+    l->step = (uint32_t)(apart / l->rate);
+    l->step_rest = (uint32_t)(apart % l->rate);
 }
 
 /* Microseconds between readings. */
@@ -66,47 +73,152 @@ static inline void burst_level_restart(burst_level_t *l)
 {
     l->si = l->sq = 0;
     l->fn = 0;
-    l->p = 0;
+    l->p = l->re = l->im = 0;
     l->pn = 0;
-    l->have = false;
+    l->have = l->timed = false;
 }
 
-static inline int64_t burst_level_t_us(const burst_level_t *l, uint64_t sample)
+/* The time of the reading that begins at l->start. The readings of a run are the
+   same number of samples apart, so its time moves by the same whole and rest: a
+   64-bit division costs the board as much as twenty pairs, and is needed once a run. */
+static inline int64_t burst_level_stamp(burst_level_t *l)
 {
-    return (int64_t)(sample * 1000000u / l->rate);
+    if (!l->timed) {
+        l->timed = true;
+        l->t = (int64_t)(l->start * 1000000u / l->rate);
+        l->t_rest = (uint32_t)(l->start * 1000000u - (uint64_t)l->t * l->rate);
+        return l->t;
+    }
+    l->t += l->step;
+    l->t_rest += l->step_rest;
+    if (l->t_rest >= l->rate) { l->t_rest -= l->rate; l->t++; }
+    return l->t;
+}
+
+/* A power in dB. The board's logf costs as much as six pairs, and this runs for
+   every reading: a series around 1, right to the last digit of a float. */
+static inline float burst_db(float p)
+{
+    static const float C[] = { 7.0376836292e-2f, -1.1514610310e-1f, 1.1676998740e-1f, -1.2420140846e-1f, 1.4249322787e-1f,
+                               -1.6668057665e-1f, 2.0000714765e-1f, -2.4999993993e-1f, 3.3333331174e-1f };
+    if (!(p > 1e-14f)) return -140.0f;
+    union { float f; int32_t i; } m = { p };
+    const int32_t e = (m.i - 0x3F3504F3) >> 23;     /* m from sqrt(1/2) to sqrt(2) */
+    m.i -= e * (1 << 23);
+    const float x = m.f - 1, z = x * x;
+    float y = (((C[0] * x + C[1]) * x + C[2]) * x + C[3]) * x + C[4];      /* written out: a loop would double it */
+    y = (((y * x + C[5]) * x + C[6]) * x + C[7]) * x + C[8];
+    return 4.3429448f * (x + (y * x * z - 0.5f * z)) + 3.0102999f * (float)e;
+}
+
+/* m filtered pairs into the reading being summed, two at a time: the last pair
+   then only changes its name. */
+typedef struct { float p, re, im, pi, pq; } burst_sum_t;
+#define BURST_PAIR(v, i, q, pi, pq) do { \
+    i = (float)(v)[0]; q = (float)(v)[1]; \
+    p = p + i * i + q * q;           /* in this order each is two of the board's multiply-adds */ \
+    re = re + i * pi + q * pq; \
+    im = im + q * pi - i * pq; } while (0)
+static inline void burst_level_pairs(burst_sum_t *s, const int16_t *v, int m)
+{
+    float p = s->p, re = s->re, im = s->im, i0 = s->pi, q0 = s->pq, i1, q1;
+    for (const int16_t *end = v + 4 * (m >> 1); v != end; v += 4) {
+        BURST_PAIR(v, i1, q1, i0, q0);
+        BURST_PAIR(v + 2, i0, q0, i1, q1);
+    }
+    if (m & 1) { BURST_PAIR(v, i1, q1, i0, q0); i0 = i1; q0 = q1; }
+    *s = (burst_sum_t){ p, re, im, i0, q0 };
 }
 
 /* n pairs whose first is sample number `first`. Each reading finished goes
    to out[] with its time, up to max; returns how many. A first that is not
-   where the last block ended starts the sums again. */
-static inline int burst_level_feed(burst_level_t *l, const int16_t *iq, int n, uint64_t first,
-                                   int64_t *t_out, float *db_out, int max)
+   where the last block ended starts the sums again. turn_out, when given, takes
+   two numbers a reading: how far the signal turned from pair to pair, as a
+   vector as long as its power. Add those up, and burst_level_hz has the
+   frequency beside the centre.
+   In float: the board counts doubles in software, and this runs for every pair.
+   The sums are of whole samples; full scale comes in with the finished reading. */
+static inline int burst_level_feed_turn(burst_level_t *l, const int16_t *iq, int n, uint64_t first,
+                                        int64_t *t_out, float *db_out, float *turn_out, int max)
 {
     int got = 0;
     if (l->have && first != l->next) burst_level_restart(l);
     l->have = true;
     l->next = first + (uint64_t)n;
-    const double full = 32768.0 * 32768.0;
-    for (int k = 0; k < n; k++) {
-        if (!l->fn && !l->pn) l->start = first + (uint64_t)k;
-        l->si += iq[2 * k];
-        l->sq += iq[2 * k + 1];
-        if (++l->fn < l->filt) continue;
-        const double i = (double)l->si / l->fn, q = (double)l->sq / l->fn;
-        l->si = l->sq = 0;
-        l->fn = 0;
-        l->p += i * i + q * q;
-        if (++l->pn < l->win) continue;
-        const double p = l->p / l->pn / full;
-        l->p = 0;
-        l->pn = 0;
+    const int filt = l->filt, win = l->win;
+    /* one filtered pair of whole samples: unit is 1 there, and 2 to the 15 comes off at the end */
+    const float unit = 1.0f / (32768.0f * (float)filt), full = 1.0f / (float)win, whole = filt == 1 ? unit * unit : 1.0f;
+    burst_sum_t s = { l->p, l->re, l->im, l->pi, l->pq };
+    int fn = l->fn, pn = l->pn;
+    for (int k = 0; k < n; ) {
+        if (!fn && !pn) l->start = first + (uint64_t)k;
+        if (filt == 1) {
+            const int m = win - pn < n - k ? win - pn : n - k;
+            burst_level_pairs(&s, iq + 2 * k, m);
+            k += m;
+            pn += m;
+        } else if (!fn && n - k >= filt) {      /* whole filtered pairs, as many as the reading still wants */
+            int m = (n - k) / filt;
+            if (m > win - pn) m = win - pn;
+            const int16_t *v = iq + 2 * k;
+            k += m * filt;
+            pn += m;
+            burst_sum_t r = s;
+            for (; m; m--) {
+                int32_t si = 0, sq = 0;
+                for (const int16_t *end = v + 2 * filt; v != end; v += 2) { si += v[0]; sq += v[1]; }
+                const float i = (float)si * unit, q = (float)sq * unit;
+                r.p = r.p + i * i + q * q;
+                r.re = r.re + i * r.pi + q * r.pq;
+                r.im = r.im + q * r.pi - i * r.pq;
+                r.pi = i;
+                r.pq = q;
+            }
+            s = r;
+        } else {                                /* one that a block's end cuts in two */
+            int32_t si = l->si, sq = l->sq;
+            int m = filt - fn;
+            if (m > n - k) m = n - k;
+            const int16_t *v = iq + 2 * k;
+            k += m;
+            fn += m;
+            for (; m; m--, v += 2) { si += v[0]; sq += v[1]; }
+            l->si = si; l->sq = sq;
+            if (fn < filt) break;
+            const float i = (float)si * unit, q = (float)sq * unit;
+            l->si = l->sq = 0;
+            fn = 0;
+            s.p += i * i + q * q;
+            s.re += i * s.pi + q * s.pq;
+            s.im += q * s.pi - i * s.pq;
+            s.pi = i;
+            s.pq = q;
+            pn++;
+        }
+        if (pn < win) continue;
+        const float p = s.p * full * whole;
+        const int64_t t = burst_level_stamp(l);
         if (got < max) {
-            t_out[got] = burst_level_t_us(l, l->start);
-            db_out[got] = p > 1e-14 ? 4.3429448f * logf((float)p) : -140.0f;   /* logf: the board exports no log10 */
+            t_out[got] = t;
+            db_out[got] = burst_db(p);
+            if (turn_out) { turn_out[2 * got] = s.re * full * whole; turn_out[2 * got + 1] = s.im * full * whole; }
             got++;
         }
+        s.p = s.re = s.im = 0;
+        pn = 0;
     }
+    l->fn = fn; l->pn = pn;
+    l->p = s.p; l->re = s.re; l->im = s.im; l->pi = s.pi; l->pq = s.pq;
     return got;
+}
+static inline int burst_level_feed(burst_level_t *l, const int16_t *iq, int n, uint64_t first,
+                                   int64_t *t_out, float *db_out, int max)
+{
+    return burst_level_feed_turn(l, iq, n, first, t_out, db_out, NULL, max);
+}
+static inline float burst_level_hz(const burst_level_t *l, float re, float im)
+{
+    return atan2f(im, re) / 6.2831853f * (float)l->rate / (float)l->filt;
 }
 
 /* ----------------------------------------------------------- bursts -- */

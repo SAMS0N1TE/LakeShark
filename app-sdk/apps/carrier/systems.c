@@ -32,6 +32,7 @@ void cg_ores(l3_vec p,uint32_t seed) {
         cg->cans[i]=(cg_can){l3_add(p,l3v(n*3-6,2,0)),180,good,0}; n--;
     }
     cg_message("Ore canisters released.");
+    if(cg->wifi_count>0) cg_source_tell(SOURCE_WIFI,"Ore released. More Wi-Fi around you, richer rock.");
 }
 bool cg_friendly(uint32_t id) {
     for(int i=0;i<cg->friend_count;i++) if(cg->friendly[i]==id) return true;
@@ -40,7 +41,7 @@ bool cg_friendly(uint32_t id) {
 void cg_friend(uint32_t id) {
     if(!cg_friendly(id) && cg->friend_count<GAME_REGISTRY) cg->friendly[cg->friend_count++]=id;
     for(int i=0;i<GAME_CONTACTS;i++) if(cg->v.contacts[i].id==id) {
-        cg->v.contacts[i].hostile=false;cg->provoked[i]=false;
+        cg->v.contacts[i].hostile=false;cg->provoked[i]=cg->crime[i]=false;
     }
 }
 void cg_name(game_contact *c) {
@@ -206,9 +207,37 @@ bool cg_beacon_use(int who) {
     cg->v.registry[r].refuel_day=cg->v.market_day+1;cg->v.player.fuel=cg->v.player.fuel_max;
     cg_message("Beacon fuel transfer complete.");return true;
 }
+static uint8_t sources_off;
+
+void game_set_start_sources(uint8_t on) {
+    sources_off = (uint8_t)(~on & (SOURCE_BLE | SOURCE_WIFI | SOURCE_MESH));
+}
+void game_set_sources(uint8_t on) {
+    uint8_t off=(uint8_t)(~on&(SOURCE_BLE|SOURCE_WIFI|SOURCE_MESH));
+    if(cg && (off^sources_off)&SOURCE_BLE) lap_ble_scan(!(off&SOURCE_BLE));
+    if(cg && sources_off&~off&SOURCE_WIFI) cg->scan_started=false;     /* on again: look at once */
+    sources_off=off;
+}
+uint8_t game_sources(void) { return (uint8_t)(~sources_off&(SOURCE_BLE|SOURCE_WIFI|SOURCE_MESH)); }
+int game_source_count(uint8_t source) {
+    if(!cg) return 0;
+    if(source==SOURCE_BLE) return cg->ble_count;
+    if(source==SOURCE_WIFI) return cg->wifi_count;
+    if(source==SOURCE_MESH) return cg->node_count;
+    int n=0;for(int i=0;i<GAME_CONTACTS;i++) n+=cg->v.contacts[i].active && cg->v.contacts[i].live;
+    return n;
+}
+void game_set_sources_told(uint8_t told) { if(cg) cg->sources_told=told; }
+uint8_t game_sources_told(void) { return cg?cg->sources_told:0; }
+/* The first time only, and only in flight, where it can be read. */
+void cg_source_tell(uint8_t source,const char *words) {
+    if((cg->sources_told&source) || cg->v.player.docked || cg->v.player.dead || cg->arcade.step) return;
+    cg->sources_told|=source;cg_message(words);
+}
 static void sensors(void) {
-    cg->wifi_count=lap_wifi_aps(cg->wifi,16);
-    int n=lap_mesh_nodes(cg->nodes,4);
+    cg->wifi_count=sources_off&SOURCE_WIFI?0:lap_wifi_aps(cg->wifi,16);
+    int n=cg->node_count=sources_off&SOURCE_MESH?0:lap_mesh_nodes(cg->nodes,4);
+    if(n) cg_source_tell(SOURCE_MESH,"Beacon ahead: a real mesh node near you.");
     for(int j=0;j<GAME_CONTACTS;j++) if(cg->v.contacts[j].active && cg->v.contacts[j].role==ROLE_BEACON) {
         bool found=false;for(int i=0;i<n;i++) if(cg->v.contacts[j].id==text_id(cg->nodes[i].id,16)) found=true;
         if(!found) cg->v.contacts[j].active=false;
@@ -224,7 +253,7 @@ static void sensors(void) {
         int reg=cg_register(c);
         if(reg>=0) {for(int k=0;k<19;k++) cg->v.registry[reg].name[k]=node->name[k] && (node->name[k]<32 || node->name[k]>126) ? '?' : node->name[k];cg->v.registry[reg].name[19]=0;}
     }
-    n=lap_ble_devices(cg->ble,24);
+    n=cg->ble_count=sources_off&SOURCE_BLE?0:lap_ble_devices(cg->ble,24);
     for(int i=0;i<n;i++) {
         uint32_t id=2166136261u;for(int k=0;k<6;k++) id=(id^cg->ble[i].addr[k])*16777619u;
         if(!id) id=1;
@@ -233,7 +262,7 @@ static void sensors(void) {
         if(seen || empty<0) continue;
         for(int k=0;k<CG_CANS;k++) if(cg->cans[k].life<=0) {
             cg->cans[k]=(cg_can){l3_add(cg->v.contents.station,l3v((i%6)*14-35,20,-180-i*5)),180,(int)(id%5),0};
-            cg->ble_seen[empty]=id;break;
+            cg->ble_seen[empty]=id;cg_source_tell(SOURCE_BLE,"Cargo adrift: a Bluetooth device near you.");break;
         }
     }
     lap_time_t time={0};lap_time(&time);cg->v.local_hour=(uint8_t)cg_clamp((float)time.hour,0,23);
@@ -303,7 +332,7 @@ void cg_system_update(float dt) {
     game_player *p=&cg->v.player;
     cg->sensor_seconds+=dt;
     uint32_t now=lap_millis(),elapsed=now-cg->last_tick_ms;cg->last_tick_ms=now;
-    if(!cg->scan_started || now-cg->last_scan_ms>=(uint32_t)(cg->systems.scan_seconds*1000)) {
+    if(!(sources_off&SOURCE_WIFI) && (!cg->scan_started || now-cg->last_scan_ms>=(uint32_t)(cg->systems.scan_seconds*1000))) {
         cg->last_scan_ms=now;cg->scan_started=true;lap_wifi_scan(); /* nonblocking request to existing app worker */
     }
     cg_mission_observe();
@@ -460,7 +489,7 @@ bool game_talk_choose(int i) {
     case TALK_BEACON:cg_beacon_use(t->who);break;
     default:break;
     } else if(cg->talk_kind==TALK_SCAN) {
-        p->legal=(uint8_t)fmaxf(20,p->legal);c->hostile=true;cg->provoked[t->who]=true;
+        p->legal=(uint8_t)fmaxf(20,p->legal);c->hostile=true;cg->provoked[t->who]=cg->crime[t->who]=true;
     } else if(cg->talk_kind==TALK_PIRATE) {c->hostile=true;cg->provoked[t->who]=true;pack_help(t->who,false);}
     uint32_t voice=cg_hash(c->id ^ cg->v.market_day);
     int mood=i==1?1:(cg->talk_kind==TALK_TRADE || cg->talk_kind==TALK_PIRATE || cg->talk_kind==TALK_SCAN)?0:cg_friendly(c->id)?2:p->legal?3:

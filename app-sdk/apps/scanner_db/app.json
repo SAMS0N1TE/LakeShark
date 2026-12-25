@@ -1,5 +1,8 @@
 {
+  "schema": 2,
+  "id": "scanner_db",
   "category": "tools",
   "group": "radio",
-  "description": "API 2.4 scanner db service example."
+  "description": "Finds out which of your scanner channels are in use. It goes round the board's channel list, shows who is on the air and when each channel was heard over the last 14 days, and gives SCAN a list of only the ones in use. One key brings your old list back. Common US channels are included to start with. Uses the board's LoRa radio (LR2021 or SX1262). Receive only.",
+  "license": "GPL-3.0-or-later"
 }

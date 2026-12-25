@@ -23,7 +23,7 @@ bool game_init(void) {
     cg->encounter_system = -1;
     cg->last_chatter = -1;
     cg->last_tick_ms = lap_millis();
-    lap_ble_scan(true);
+    if(game_sources()&SOURCE_BLE) lap_ble_scan(true);
     lap_gps_t gps;
     bool fix = lap_gps(&gps) && gps.fix;
     cg->v.galaxy_seed = game_gps_seed(fix, fix ? (float)gps.lat : 0, fix ? (float)gps.lon : 0);
@@ -44,15 +44,14 @@ bool game_init(void) {
     cg->v.plotted = -1;
     cg_arrive(0);
     p->docked = true;
-    game_load();
+    cg->arcade.fresh = !game_load();
     cg_combat_reset();
     cg_cruise_reset();
     cg->poll = 2;
     cg_traffic(0);
     cg_contacts();
     cg_actions();
-    cg_message(cg->v.config_valid ? "Supreme Treacherous. Launch when ready."
-                                  : "Rules file updated for this version.");
+    cg_message(cg->v.player.docked ? "Supreme Treacherous. Launch when ready." : "Supreme Treacherous. Welcome back.");
     /* Prime both bounded file caches at entry; docking never grows a buffer. */
     game_save();
     game_save();
@@ -61,7 +60,7 @@ bool game_init(void) {
 void game_shutdown(void) {
     if (cg) {
         game_save();
-        lap_ble_scan(false);
+        if(game_sources()&SOURCE_BLE) lap_ble_scan(false);
         free(cg);
         cg = NULL;
     }
@@ -202,13 +201,18 @@ bool game_cancel_dock(void) {
     return true;
 }
 bool game_dock(void) {
-    if (game_cancel_dock()) return true;
+    if (cg && cg->v.player.docking) {
+        char s[64];
+        snprintf(s, sizeof s, "Docking computer flies: %.0f m to the pad.", (double)cg_len(l3_sub(cg->v.player.position, cg->v.contents.station)));
+        cg_message(s);
+        return true;
+    }
     if (!game_can_dock()) return false;
     cg->v.scooping = false;
     cg->v.player.docking = true;
     cg->dock_time = 0;
     cg->dock_slot = false;
-    cg_message("Auto-dock engaged. Flight input cancels.");
+    cg_message("Docking computer has the ship. CANCEL stops it.");
     return true;
 }
 bool game_can_scoop(void) {
@@ -330,6 +334,7 @@ void game_update(float dt) {
         cg->v.station_angle = fmodf(cg->v.station_angle + h * 12, 360);
         cg_admin_protect();
         cg_traffic(h);
+        cg_arcade_update(h);
         cg_flight(h);
         rescue_update(h);
         cg_combat(h);

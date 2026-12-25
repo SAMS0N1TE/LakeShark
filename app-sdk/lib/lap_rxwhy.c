@@ -36,7 +36,7 @@ static const char *why(char *out, size_t n, int err, int radio, bool packets)
     if (radio < 0 && !packets && (err == LAP_RX_EBUSY || err == LAP_RX_ENODEV)) {       /* none would do: is one held? */
         bool free = false;
         for (int i = nr - 1; i >= 0; i--) if (iq(&r[i])) { if (r[i].busy) radio = i; else free = true; }
-        err = radio >= 0 || (free && err == LAP_RX_EBUSY) ? LAP_RX_EBUSY : LAP_RX_ENODEV;
+        err = radio >= 0 || (free && err == LAP_RX_EBUSY) ? LAP_RX_EBUSY : free ? LAP_RX_EAGAIN : LAP_RX_ENODEV;     /* one that is free is there */
     }
     const lap_radio_info_t *me = radio >= 0 && radio < nr ? &r[radio] : NULL;
     const bool usb = me && (me->kind == LAP_RADIO_KIND_RTL || me->kind == LAP_RADIO_KIND_HACKRF);
@@ -82,3 +82,11 @@ static const char *why(char *out, size_t n, int err, int radio, bool packets)
 }
 const char *lap_rx_why(char *out, size_t n, int err, int radio) { return why(out, n, err, radio, false); }
 const char *lap_packet_why(char *out, size_t n, int err, int radio) { return why(out, n, err, radio, true); }
+const char *lap_rx_lost(char *out, size_t n, const lap_rx_status_t *st)
+{
+    const double all = (double)st->delivered + (double)st->dropped, f = all > 0 ? (double)st->dropped / all : 0;
+    if (!n) return out;
+    out[0] = 0;
+    if (st->dropped) snprintf(out, n, f < 0.01 ? "LOST <1%%" : "LOST %.0f%%", f * 100);
+    return out;
+}

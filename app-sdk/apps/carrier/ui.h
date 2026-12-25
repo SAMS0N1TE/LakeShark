@@ -30,7 +30,8 @@ typedef struct {
 enum { UI_K_FIRE, UI_K_FIRE2, UI_K_CRUISE, UI_K_TARGET, UI_K_ACTION, UI_K_SCOOP, UI_K_DOCK, UI_KEYS, UI_K_ECM = 100, UI_K_MISSILE = 101 };
 
 enum { UI_MODE_FLIGHT, UI_MODE_NAV, UI_MODE_COMMS, UI_MODE_SYS, UI_MODES };
-enum { UI_NAV_NONE, UI_NAV_STATION, UI_NAV_PLANET, UI_NAV_STAR, UI_NAV_CONTACT, UI_NAV_PEER, UI_NAV_POI };
+enum { UI_NAV_NONE, UI_NAV_STATION, UI_NAV_PLANET, UI_NAV_STAR, UI_NAV_CONTACT, UI_NAV_PEER, UI_NAV_POI,
+    UI_NAV_CAN, UI_NAV_LIGHTS, UI_NAV_JUMP };        /* the last three: ARCADE only (ui_easy.c) */
 #define UI_REPLIES 5
 
 typedef struct {                    /* a place NAV can fly to */
@@ -115,6 +116,9 @@ typedef struct {
     float t, hit_flash, last_fore, last_aft, launch_t, dock_t;   /* the slot, out and in */
     int debris_seen, msg_rev;
     uint32_t msg_ms;
+    char why[40];               /* why the last key did nothing, shown for a moment */
+    uint32_t why_ms;
+    int why_n;
     float level_pitch, level_roll;  /* motion steering's level, taken when switched on */
     bool was_docked;
     /* on foot, docked (ui_walk.c) */
@@ -130,10 +134,50 @@ typedef struct {
     /* the wide console: status lamps and push buttons (ui_dash.c) */
     ui_rect lamps[15], ctls[15], ctl_box;
     int nlamps, nctls;
+    bool arcade;                    /* flying style: ARCADE, or PILOT (today's flying) */
+    float hand_s;                   /* ARCADE: seconds the finger has been steering */
+    bool ask_fly;                   /* somebody who flew before is asked once: ARCADE or PILOT */
+    ui_rect ask_keys[2];
+    bool drag_turns;                /* PILOT: a sideways drag turns instead of rolling */
+    bool fleeing;                   /* ARCADE: he saw the enemy and chose to go somewhere else */
+    float burst, burst2;            /* ARCADE: a tap on FIRE shoots this much longer, it never locks on */
+    ui_rect offer_keys[GAME_OFFERS];
+    bool keyed;                     /* the last hand was on a keyboard: the keys show their letters */
+    bool more;                      /* ARCADE: every instrument and page is out, as in PILOT */
+    ui_rect more_key;
+    ui_rect go_key;                 /* ARCADE: the one big key */
     bool free_cam;                  /* chase view: dragging swings the camera, not the ship */
     int fsd_said;                   /* the drive state last spoken */
 } ui_state;
 extern ui_state ui;
+/* ui_easy.c: ARCADE */
+bool ui_easy(void);
+void ui_easy_set(bool on);
+bool ui_easy_press(void);
+bool ui_easy_tap(int col, int row);
+void ui_easy_words(const char **label, char *sub, int n, uint8_t *fg);
+bool ui_easy_busy(void);
+bool ui_goal_mark(float *x, float *y);
+void ui_easy_paint(void);       /* the lights to the next thing, into ui.dots */
+void ui_easy_more(void);
+bool ui_cancel_shown(void);
+bool ui_goto_shown(void);
+bool ui_easy_clean(void);       /* ARCADE with only what the next minute needs */
+void ui_easy_layout(void);
+void ui_easy_goal(char *out, int n, uint8_t *ink);      /* the next thing, in one line */
+void ui_easy_dock(void (*words)(int, int, const char *, uint8_t));    /* the trip offered, or the one just made */
+void ui_easy_more_draw(void);
+void ui_easy_mark_words(void);
+bool ui_easy_target(void);
+bool ui_easy_foe(void);
+bool ui_why(const char *words);          /* a key that cannot now says so; always false */
+const char *ui_why_now(void);
+void ui_say(const char *words);
+bool ui_autopilot_key(void);
+void ui_easy_ask_draw(void);
+void ui_easy_answer(bool arcade);
+void ui_easy_keys(void);
+void ui_easy_dead(int x, int y, int w);
 
 enum { UI_G_NONE, UI_G_VIEW, UI_G_TAB, UI_G_KEY, UI_G_THROTTLE, UI_G_SCOPE, UI_G_PANEL };
 
@@ -220,6 +264,7 @@ extern l3_vec render_shake;
 extern int render_view;                    /* 0 cockpit, 1 chase camera (render.c) */
 extern float render_cam_yaw, render_cam_pitch;   /* the chase camera swung round the ship, degrees */
 extern l3_vec render_eye, render_fwd, render_up;
+bool ui_tips_shown(void);          /* never over an offer */
 void ui_tips_draw(float dt);
 void ui_modebar_draw(void);
 void ui_nav_draw(const ui_rect *a);
@@ -238,6 +283,7 @@ bool ui_net_unread(void);
 void ui_net_mark_read(void);
 bool ui_net_tx_ok(void);
 void ui_net_announce(void);
+bool ui_net_allowed(void);      /* false once a line was refused: no right to transmit */
 bool ui_net_say(const char *words);
 void ui_net_update(void);
 void render_peers(l3_scene *sc);
@@ -249,12 +295,18 @@ const char *ui_poi_status(char *buf, int n);
 int render_material(int which);
 extern void (*render_extra)(l3_scene *sc);
 int render_planet_kind(int i);
-void render_hangar(l3_scene *sc, float t);
 void render_bay_burn(bool boost);
 l3_vec render_muzzle(int m);        /* mount m's muzzle on your hull, world space */   /* docked: run the drive up on the pad for a moment (W), or hard (TAB) */
 void render_tunnel(l3_scene *sc, float k, bool leaving);   /* the slot, 0..1 through it */
-void render_walk(l3_scene *sc, const walk_state *w, float t);
-void render_walk_forget(void);      /* the walk scene is about to be freed */
+bool render_walk_fine(const walk_state *w, float t, int cols, int rows);
+bool render_walk_cell(l3_vec p, int cols, int rows, int *col, int *row);
+bool render_walk_in_cockpit(void);
+void render_walk_keys(int n, const ui_rect *r, int on);     /* the keys that lie on the picture, `on` the held one */
+void render_walk_bay(const walk_ship *ship);     /* the bay the cockpit looks out on */
+void render_hull_shape(l3_vec *half, l3_vec *middle);
+l3_vec render_walk_pane(int side, float fu, float fv);   /* a place on a cockpit pane, -1 left, 1 right */
+void render_walk_forget(void);      /* frees the picture, on foot and docked */
+bool render_hangar(float t, int x, int y, int w, int h);
 /* ui_walk.c: on foot, docked */
 void ui_walk_start(void);
 void ui_walk_stop(void);

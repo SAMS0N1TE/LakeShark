@@ -111,11 +111,20 @@ typedef struct { cg_poi_rules rules;
     uint8_t activated; int route[3], chain[5], saved_hidden;
     bool loaded, configured, dirty, hidden_pending;
 } cg_poi_state;
+/* A real aircraft's way: km east and north of the board, km a second. */
+typedef struct {
+    double lat, lon;            /* of the last position used */
+    float e, n, ve, vn;
+    l3_vec home;                /* the middle of the sky it came into */
+    uint8_t gaps;
+    bool placed, ranged, own;   /* own: its pilot flies it, not the feed */
+} cg_track;
 typedef struct {
     game_view v;
     cg_rules rules;
-    l3_vec anchor[GAME_CONTACTS], desired[GAME_CONTACTS];
+    l3_vec anchor[GAME_CONTACTS];
     float contact_age[GAME_CONTACTS], cooldown[GAME_CONTACTS], dead_until[GAME_CONTACTS];
+    bool crime[GAME_CONTACTS];      /* the player attacked it without cause: no bounty, an unlawful kill */
     bool provoked[GAME_CONTACTS], rescued[GAME_CONTACTS];
     int rescue_target;
     float poll, fire_cooldown, rescue, ecm, dock_time, dust_distance;
@@ -137,6 +146,8 @@ typedef struct {
     cg_system_rules systems;
     float flight_seconds, sensor_seconds;
     int wifi_count, talk_kind;
+    int ble_count, node_count;
+    uint8_t sources_told;      /* SOURCE_* */
     uint32_t last_tick_ms, last_scan_ms;
     bool scan_started;
     uint32_t talk_id, talk_day, talk_used[GAME_CONTACTS];
@@ -169,6 +180,23 @@ typedef struct {
     uint32_t selected_id; int selected_slot; bool missile_pending, cargo_spilled;
     float alarm_hull;
     int aim_assist;
+    cg_track track[GAME_CONTACTS];
+    l3_vec sky;                 /* where the live sky lies in this system */
+    int sky_system; bool sky_set;
+    struct {                    /* arcade.c */
+        bool on, fire, hot, hold_fire, fresh, out;   /* fresh: a commander nobody has flown yet */
+        uint8_t step, light;    /* the first flight: 1 the lights, 2 the first pirate, 0 over */
+        float step_time, grace, pick_age;
+        uint32_t pick, traded;  /* the ship the player chose himself; day + 1 of the last one-press trade */
+        float quiet;            /* real aircraft turn hostile only after this, and one at a time */
+        float ambush;           /* seconds until the pirates who waited here show themselves, 0 for nobody */
+        float own, way;         /* since the last jump or launch: seconds flown by hand, and all of them */
+        float hand_age;         /* seconds since the player himself steered or fired */
+        int pick_offer;         /* which of the three loads on offer he chose */
+        game_deal deal, offer[GAME_OFFERS];  /* the last trade, and what is on offer here */
+        uint32_t offer_for;     /* what that offer was worked out from */
+    } arcade;
+    char foe[40];               /* who or what hurt the player last */
     float thrust_x, thrust_y;   /* lateral and vertical thrusters, -1..1, while held */
 } cg_state;
 extern cg_state *cg;
@@ -231,6 +259,7 @@ bool cg_encounter_flight(int i, float dt);
 int cg_encounter_enemy(int i);
 void cg_encounter_hit(int i, bool player);
 void cg_depart(int i);
+void cg_encounter_rest(void);
 /* lore: bounded text generators and mission observations, no IO or allocation. */
 void cg_description(game_system *s);
 void cg_station_name(uint32_t seed, char out[20]);
@@ -245,6 +274,22 @@ void cg_poi_update(float dt);
 void cg_poi_route(int destination);
 bool cg_poi_load(void);
 bool cg_poi_config(void);
+/* arcade */
+#define CG_LIGHTS 6
+void cg_arcade_turn(float turn, float dt);
+bool cg_arcade_ground(l3_vec centre, float radius, const char *said);
+void cg_arcade_update(float dt);
+float cg_arcade_threat(void);
+int cg_arcade_pack(int n);
+bool cg_arcade_safe(void);
+void cg_source_tell(uint8_t source,const char *words);
+void cg_arcade_blame(game_damage_type type, l3_vec source);
+const char *cg_arcade_reason(void);
+uint32_t cg_arcade_bounty(uint32_t full);
+void cg_arcade_arrival(void);
+bool cg_arcade_calm(int slot);
+bool cg_arcade_spares(int target);
+l3_vec cg_arcade_light(int i);
 /* cruise: bounded flight/encounter state in the existing PSRAM allocation. */
 void cg_cruise_reset(void);
 bool cg_cruise_mass_locked(void);

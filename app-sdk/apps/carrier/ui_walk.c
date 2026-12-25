@@ -10,14 +10,9 @@
 #include "internal.h"
 #include "art.h"
 #include "ui.h"
+#include <stdlib.h>
 
 static const char *const place_name[2] = {"HANGAR", "ABOARD"};
-static float on_foot;           /* seconds since leaving the seat: the hint shows a while */
-/* On foot the view is the whole glass, drawn at half resolution and doubled:
-   a room covers every dot, and at full size the Nano took 120 ms a frame. */
-static l3_scene *wsc;
-static uint8_t *wdots;
-static int wdots_w, wdots_h;
 
 static void fill_ship(void) {
     const game_ship_stats *st = game_player_ship();
@@ -26,7 +21,15 @@ static void fill_ship(void) {
     ui.walk_ship.cargo_used = game_cargo_used();
     int seats = game_passenger_seats();
     ui.walk_ship.seats = seats > 0 ? seats : 0;
+    render_hull_shape(&ui.walk_ship.shape, &ui.walk_ship.middle);
     ui.walk_ship.has_engines_room = ui.walk_ship.hull_radius > 4;
+    render_walk_bay(&ui.walk_ship);
+    int cw, ch;
+    lap_cell_px(&cw, &ch);
+    if (cw > 0 && ch > 0 && lap_rows() > 0) {
+        const float wide = (float)(lap_cols() * cw) / (lap_rows() * ch);
+        ui.walk_ship.glass = wide * (wide < 1 ? 1.2f : .7f);
+    }
 }
 
 void ui_walk_start(void) {
@@ -38,27 +41,15 @@ void ui_walk_start(void) {
     ui.walking = true;
     ui.walk_resume = false;
     ui.walk_grab = 0;
-    on_foot = 0;
     lap_sound(LAP_SOUND_KEY);
     if (ui.voice) lap_say("Out of the seat.");
-}
-
-l3_scene *walk_scene_now(void) { return wsc; }   /* for the host's engine-cost probe */
-
-static void free_view(void) {
-    if (wsc) render_walk_forget();
-    l3_destroy(wsc);
-    wsc = NULL;
-    free(wdots);
-    wdots = NULL;
-    wdots_w = wdots_h = 0;
 }
 
 void ui_walk_stop(void) {
     ui.walking = false;
     ui.walk_resume = false;
     ui.walk_grab = 0;
-    free_view();
+    render_walk_forget();
 }
 
 /* A panel opened on foot; closing it brings you back where you stood. */
@@ -68,7 +59,7 @@ static void open_from_foot(game_panel p, int market_tab) {
     ui.walking = false;
     ui.walk_resume = true;
     ui.walk_grab = 0;
-    free_view();
+    render_walk_forget();
 }
 
 static void use(void) {
@@ -185,78 +176,103 @@ bool ui_walk_key(lap_key_t k, char ch) {
     return true;
 }
 
+/* The words on the cockpit's two panes: where you are and where you are bound,
+   and the ship. They hang where the pane hangs, cut to its width. */
+__attribute__((noinline)) static void pane_words(const game_view *v, int C, int R) {
+    const game_player *p = &v->player;
+    char t[2][5][24];
+    const uint8_t ink[2][5] = {{15, 11, 11, 11, 14}, {15, 11, 11, 11, 11}};
+    memset(t, 0, sizeof t);
+    snprintf(t[0][0], 24, "%s", v->contents.station_name[0] ? v->contents.station_name : "STATION");
+    snprintf(t[0][1], 24, "%s", v->systems[v->system].name);
+    if (v->plotted >= 0 && v->plotted < GAME_SYSTEMS) {
+        snprintf(t[0][2], 24, "COURSE");
+        snprintf(t[0][3], 24, "%s", v->systems[v->plotted].name);
+        snprintf(t[0][4], 24, "%.1f LY", (double)v->plotted_ly);
+    } else snprintf(t[0][2], 24, "NO COURSE");
+    const game_ship_stats *own = game_player_ship();
+    const float hull = own && own->hull > 0 ? 100 * p->hull / own->hull : p->hull;
+    snprintf(t[1][0], 24, "%s", game_player_ship() ? game_player_ship()->name : "SHIP");
+    snprintf(t[1][1], 24, "HULL %.0f%%", (double)hull);
+    snprintf(t[1][2], 24, "FUEL %.0f%%", (double)(p->fuel_max > 0 ? 100 * p->fuel / p->fuel_max : 0));
+    snprintf(t[1][3], 24, "HOLD %d/%d", game_cargo_used(), game_cargo_capacity());
+    snprintf(t[1][4], 24, "%lu CR", (unsigned long)p->credits);
+    int first[2] = {0, 0}, left[2] = {0, 0};
+    for (int s = 0; s < 2; s++)
+        for (int k = 0; k < 5 && t[s][0][0]; k++) {
+            int c0, r0, c1, r1;
+            const float up = .86f - k * .17f;
+            if (!t[s][k][0] || !render_walk_cell(render_walk_pane(s ? 1 : -1, .06f, up), C, R, &c0, &r0) ||
+                !render_walk_cell(render_walk_pane(s ? 1 : -1, .97f, up), C, R, &c1, &r1)) continue;
+            if (!k) { first[s] = (r0 + r1) / 2; left[s] = c0; }
+            c0 = left[s];
+            const int row = first[s] + k, wide = c1 - c0;
+            if (wide < 7 || row < 3 || row > R - 7) continue;       /* too far off or edge on: the pane stays a pane */
+            t[s][k][wide < 21 ? wide + 2 : 23] = 0;
+            for (int i = 0; t[s][k][i]; i++)
+                if (c0 + i >= 0 && c0 + i < C) {
+                    const char one[2] = {t[s][k][i], 0};
+                    lap_put_glass(c0 + i, row, one, LAP_ATTR(ink[s][k], 0));
+                }
+        }
+}
+
 void ui_walk_draw(void) {
     const game_view *v = game_state();
     if (!v->player.docked) { ui_walk_stop(); return; }
     const int C = ui.cols, R = ui.rows;
-    const int hc = (C + 1) / 2, hr = (R + 1) / 2;
-    if (!wsc) wsc = l3_create(hc, hr);
-    else l3_resize(wsc, hc, hr);
-    const int fw = C * 2, fh = R * 3;
-    if (fw != wdots_w || fh != wdots_h || !wdots) {
-        free(wdots);
-        wdots = malloc((size_t)fw * fh);
-        wdots_w = fw;
-        wdots_h = fh;
-    }
-    if (!wsc || !wdots) {
-        ui_walk_stop();
-        lap_say("Not enough memory to walk.");
-        return;
-    }
-    render_walk(wsc, &ui.walk, ui.t);
-    int sw, sh;
-    l3_size(wsc, &sw, &sh);
-    const uint8_t *src = l3_dots(wsc);
-    for (int y = 0; y < fh; y++) {
-        const uint8_t *row = src + (size_t)(y / 2 < sh ? y / 2 : sh - 1) * sw;
-        uint8_t *dst = wdots + (size_t)y * fw;
-        for (int x = 0; x < fw; x++) dst[x] = row[x / 2 < sw ? x / 2 : sw - 1];
-    }
-    lap_dots(0, 0, C, R, wdots);
-    /* where you are */
-    char line[48];
-    snprintf(line, sizeof line, "%s  %s", place_name[ui.walk.place == WALK_SHIP],
-             ui.walk.place == WALK_SHIP ? (game_player_ship() ? game_player_ship()->name : "")
-             : v->contents.station_name[0] ? v->contents.station_name : "STATION");
-    ui_put(1, 1, line, LAP_ATTR(HUD_HI, 0));
-    /* a small cross where you look */
-    ui_cell(C / 2, R / 2, '+', LAP_ATTR(ui.walk.spot >= 0 ? 15 : HUD, 0));
-    /* what is in reach, and the key to use it */
-    const walk_spot *sp;
-    int ns = walk_spots(&sp);
-    int kw = 18, kh = 3;
-    ui.walk_use_key = (ui_rect){C - kw - 1, R - kh - 1, kw, kh};
-    if (ui.walk.spot >= 0 && ui.walk.spot < ns) {
-        const char *label = sp[ui.walk.spot].label;
-        ui_key_box(&ui.walk_use_key, label, "USE", HUD, LAP_BLACK, true);
-        ui_put(C / 2 - (int)strlen(label) / 2, R / 2 + 2, label, LAP_ATTR(HUD_HI, 0));
-    } else {
-        ui.walk_use_key = (ui_rect){0, 0, 0, 0};
-    }
-    /* back to the seat from anywhere */
-    ui.walk_seat_key = (ui_rect){C - 9, 0, 9, 3};
-    ui_key_box(&ui.walk_seat_key, "SEAT", "", HUD, LAP_BLACK, false);
-    /* every place to use near you, named where it stands */
-    for (int i = 0; i < ns; i++) {
-        if (i == ui.walk.spot) continue;            /* that one is named under the cross */
-        l3_vec d = l3_sub(sp[i].p, ui.walk.feet);
-        if (l3_dot(d, d) > 12 * 12) continue;
-        float dx, dy;
-        if (!l3_project(wsc, l3_add(sp[i].p, l3v(0, .45f, 0)), &dx, &dy)) continue;
-        int col = (int)dx - (int)strlen(sp[i].label) / 2, row = (int)(dy * 2 / 3);   /* half-size dots to cells */
-        if (row < 2 || row >= R - 5 || col < 0 || col + (int)strlen(sp[i].label) >= C) continue;
-        ui_put(col, row, sp[i].label, LAP_ATTR(HUD_HI, 0));
-    }
     /* hold an arrow to walk: forward, back, turn left, turn right */
-    static const char *const arrow[4] = {"^", "v", "<", ">"};
     const int pw = 7, ph = 3, px = 1, py = R - 2 * ph - 1;
     ui.walk_pad[0] = (ui_rect){px + pw, py, pw, ph};
     ui.walk_pad[1] = (ui_rect){px + pw, py + ph, pw, ph};
     ui.walk_pad[2] = (ui_rect){px, py + ph, pw, ph};
     ui.walk_pad[3] = (ui_rect){px + 2 * pw, py + ph, pw, ph};
-    for (int k = 0; k < 4; k++)
-        ui_key_box(&ui.walk_pad[k], arrow[k], "", HUD, LAP_BLACK, ui.walk_grab == 4 + k);
-    if ((on_foot += ui.dt) < 25)
-        ui_put(px + 3 * pw + 2, R - 2, "hold arrows or W A S D to walk   drag to look   USE: Enter", LAP_ATTR(HUD_SUB, 0));
+    ui.walk_seat_key = (ui_rect){C - 9, 0, 9, 3};       /* back to the seat from anywhere */
+    const walk_spot *sp;
+    const int ns = walk_spots(&sp);
+    const bool use = ui.walk.spot >= 0 && ui.walk.spot < ns;
+    ui.walk_use_key = use ? (ui_rect){C - 19, R - 5, 18, 4} : (ui_rect){0, 0, 0, 0};
+    const ui_rect keys[6] = {ui.walk_pad[0], ui.walk_pad[1], ui.walk_pad[2], ui.walk_pad[3], ui.walk_seat_key, ui.walk_use_key};
+    render_walk_keys(use ? 6 : 5, keys, ui.walk_grab >= 4 ? ui.walk_grab - 4 : -1);
+    if (!render_walk_fine(&ui.walk, ui.t, C, R)) {
+        ui_walk_stop();
+        lap_say("Not enough memory to walk.");
+        return;
+    }
+    /* where you are */
+    char line[48];
+    snprintf(line, sizeof line, "%s  %s", place_name[ui.walk.place == WALK_SHIP],
+             ui.walk.place == WALK_SHIP ? (game_player_ship() ? game_player_ship()->name : "")
+             : v->contents.station_name[0] ? v->contents.station_name : "STATION");
+    lap_put_glass(1, 1, line, LAP_ATTR(HUD_HI, 0));
+    /* a small cross where you look */
+    lap_put_glass(C / 2, R / 2, "+", LAP_ATTR(ui.walk.spot >= 0 ? 15 : HUD, 0));
+    if (ui.walk.place == WALK_SHIP && render_walk_in_cockpit()) pane_words(v, C, R);
+    /* what is in reach, and the key to use it */
+    if (use) {
+        const char *label = sp[ui.walk.spot].label;
+        lap_put_str(C - 10 - (int)strlen(label) / 2, R - 4, label, LAP_ATTR(15, 0));
+        lap_put_str(C - 11, R - 3, "USE", LAP_ATTR(HUD_HI, 0));
+    }
+    lap_put_str(C - 7, 1, "SEAT", LAP_ATTR(15, 0));
+    /* every place to use near you, named where it stands */
+    int at[8][2], named = 0;
+    for (int o = -1; o < ns; o++) {
+        const int i = o < 0 ? ui.walk.spot : o;
+        if (i < 0 || (o >= 0 && i == ui.walk.spot)) continue;
+        if (render_walk_in_cockpit() && (sp[i].kind == WS_SEAT || sp[i].kind == WS_CONSOLE)) continue;       /* you are at them: the key says it */
+        l3_vec d = l3_sub(sp[i].p, ui.walk.feet);
+        const float reach = ui.walk.place == WALK_HANGAR ? 32 : 12;     /* the bay is wide: its names carry across it */
+        if (l3_dot(d, d) > reach * reach) continue;
+        int col, row;
+        if (!render_walk_cell(l3_add(sp[i].p, l3v(0, .45f, 0)), C, R, &col, &row)) continue;
+        col -= (int)strlen(sp[i].label) / 2;
+        if (row < 2 || row >= R - 5 || col < 0 || col + (int)strlen(sp[i].label) >= C) continue;
+        /* never two names in one place: the one in reach goes first */
+        bool taken = false;
+        for (int k = 0; k < named; k++) taken |= abs(at[k][1] - row) < 2 && col < at[k][0] + 16 && at[k][0] < col + 16;
+        if (taken || named > 7) continue;
+        at[named][0] = col; at[named++][1] = row;
+        lap_put_glass(col, row, sp[i].label, LAP_ATTR(i == ui.walk.spot ? 15 : HUD_HI, 0));
+    }
 }

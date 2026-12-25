@@ -2,7 +2,7 @@
  */
 #include "internal.h"
 /* Bump with every retune of the defaults: an older file on the card is set aside and replaced. */
-#define RULES_VERSION 6
+#define RULES_VERSION 7
 static const char defaults[] =
 #include "rules_default.inc"
     ;

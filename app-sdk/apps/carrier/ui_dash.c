@@ -129,6 +129,7 @@ void ui_layout(void) {
     int qy = ui.view.y + ui.view.h / 2 - 1;
     ui.quit_stay = (ui_rect){qx + 1, qy + 3, qw / 2 - 1, 4};
     ui.quit_leave = (ui_rect){qx + qw / 2, qy + 3, qw / 2 - 1, 4};
+    ui_easy_layout();
 }
 
 /* ---- dots on the instrument canvas ------------------------------------- */
@@ -192,6 +193,16 @@ static void gauges_left(const game_view *v) {
     g[3].ink = level_ink(g[3].f, true);
     g[4].ink = level_ink(g[4].f, false);
     g[5].ink = level_ink(g[5].f, false);
+    if (ui_easy_clean()) {      /* shield and hull, and heat or fuel once they are a worry */
+        const float sh = fminf(g[0].f, g[1].f);
+        int r = 0;
+        label(0, r, "SHIELD", HUD_SUB); bar(0, r * 3 + 4, w + 5, sh, HUD_COOL); r += 3;
+        label(0, r, "HULL", HUD_SUB); bar(0, r * 3 + 4, w + 5, g[2].f, g[2].ink); r += 3;
+        if (g[5].f > .6f) { label(0, r, "GUNS HOT", HUD_WARN); bar(0, r * 3 + 4, w + 5, g[5].f, HUD_WARN); r += 3; }
+        if (g[4].f > .3f) { label(0, r, "TOO HOT", HUD_WARN); bar(0, r * 3 + 4, w + 5, g[4].f, HUD_WARN); r += 3; }
+        if (g[3].f < .3f) { label(0, r, "FUEL", HUD_WARN); bar(0, r * 3 + 4, w + 5, g[3].f, HUD_WARN); }
+        return;
+    }
     int rows = ui.left.h, step = rows >= 13 ? 2 : 1;
     for (int i = 0; i < 7 && i * step < rows; i++) {
         int r = i * step + (rows >= 14 ? 0 : 0);
@@ -201,7 +212,7 @@ static void gauges_left(const game_view *v) {
 }
 
 static void gauges_right(const game_view *v) {
-    if (ui.right.w <= 0) return;
+    if (ui.right.w <= 0 || ui_easy_clean()) return;
     const game_player *p = &v->player;
     const game_ship_stats *me = game_player_ship();
     int x = (ui.right.x - ui.left.x) * 2 + 5, w = ui.right.w * 2 - 6, cx = ui.right.x - ui.left.x;
@@ -397,7 +408,7 @@ void ui_tab_key(const ui_rect *r, const char *s, bool on, bool usable, bool divi
     lap_fill(r->x, r->y, r->w, r->h, ' ', LAP_ATTR(fg, bg));
     lap_put_str(r->x + (r->w - (int)strlen(s)) / 2, r->y + (r->h - 1) / 2, s, LAP_ATTR(fg, bg));
     lap_hline(r->x, r->y + r->h - 1, r->w, LAP_BRAILLE(0xC0), LAP_ATTR(on ? LAP_BLACK : HUD_DIM, bg));
-    if (divider) lap_vline(r->x, r->y, r->h - 1, LAP_BRAILLE(0x47), LAP_ATTR(HUD_DIM, bg));
+    if (divider && (int)strlen(s) + 1 < r->w) lap_vline(r->x, r->y, r->h - 1, LAP_BRAILLE(0x47), LAP_ATTR(HUD_DIM, bg));
 }
 
 /* The dash modes, in cyan so they never read as the amber panel tabs: the chosen
@@ -413,17 +424,25 @@ void ui_mode_key(const ui_rect *r, const char *s, bool on, bool divider) {
 }
 
 static void tabs(const game_view *v) {
-    static const char *names[4] = {"STATUS", "MARKET", "GALAXY", "LOG"};
-    for (int i = 0; i < 4; i++)
+    static const char *const full[4] = {"STATUS", "MARKET", "GALAXY", "LOG"}, *const few[4] = {"SHIP", "MARKET", "MAP", "LOG"};
+    const char *const *names = ui_easy_clean() ? few : full;
+    for (int i = 0; i < 4; i++) if (ui.tab_keys[i].w > 0)
         ui_tab_key(&ui.tab_keys[i], names[i], v->panel == (game_panel)(PANEL_STATUS + i), i != 1 || v->player.docked,
                    i && ui.tab_keys[i].y == ui.tab_keys[i - 1].y);
 }
 
 
+/* A key with nothing to do now: just the console's black. */
+static void no_key(const ui_rect *r) { if (r->w > 0) lap_fill(r->x, r->y, r->w, r->h, ' ', LAP_ATTR(HUD, LAP_BLACK)); }
+
 static void keys(const game_view *v) {
     const game_player *p = &v->player;
     bool fire_ok = !p->docked && v->jump == JUMP_IDLE;
-    ui_key_box(&ui.keys[UI_K_FIRE], "FIRE", ui.fire_latch ? "LOCKED ON" : "tap/hold", HUD_WARN, LAP_BLACK,
+    /* ARCADE: FIRE is there when there is something to shoot at */
+    const bool foe = !ui.arcade || ui_easy_foe();
+    if (p->docked || !fire_ok || !foe) no_key(&ui.keys[UI_K_FIRE]);
+    else
+    ui_key_box(&ui.keys[UI_K_FIRE], "FIRE", ui.fire_latch ? "LOCKED ON" : ui.arcade && ui.keyed ? "SPACE" : "tap/hold", HUD_WARN, LAP_BLACK,
                p->firing && fire_ok);
     /* the second group: whatever is fitted there, its ammo if it has any */
     int k2 = -1, ammo = -1;
@@ -436,31 +455,47 @@ static void keys(const game_view *v) {
     if (ammo >= 0) snprintf(line, sizeof line, "%s %d", ui_weapon_name(k2), ammo);
     else if (k2 >= 0) snprintf(line, sizeof line, "%s", ui_weapon_name(k2));
     else snprintf(line, sizeof line, "MSL x%d", p->missiles);
+    if (p->docked || (k2 < 0 && !p->missiles) || (ui.arcade && (!foe || !fire_ok))) no_key(&ui.keys[UI_K_FIRE2]); else
     ui_key_box(&ui.keys[UI_K_FIRE2], "ALT", line, k2 >= 0 || p->missiles ? HUD_WARN : HUD_SUB, LAP_BLACK,
-               p->firing2 && !p->docked);
+               p->firing2 || (ui.arcade && p->seeker_lock >= 1 && ((int)(ui.t * 4) & 1)));
     bool ecm = p->equipment & (1u << EQ_ECM);
     (void)ecm;
     char cs[16] = "";
-    if (ui_boost_context()) {     /* in a fight the drive key boosts */
+    if (p->docked) no_key(&ui.keys[UI_K_CRUISE]);
+    else if (ui_cancel_shown())
+        ui_key_box(&ui.keys[UI_K_CRUISE], "CANCEL", ui.keys[UI_K_CRUISE].w < 11 ? "" : p->docking ? "docking" : "autopilot", HUD_COOL, LAP_BLACK, false);
+    else if (ui_boost_context()) {     /* in a fight the drive key boosts */
         if (p->boost_cooldown > 0) snprintf(cs, sizeof cs, "%.0fs", p->boost_cooldown);
         ui_key_box(&ui.keys[UI_K_CRUISE], "BOOST", cs, p->boost_cooldown > 0 ? HUD_SUB : HUD_OK, LAP_BLACK, p->boost_left > 0);
-    } else {
+    } else if (ui.arcade && !p->cruising && (p->mass_locked || v->jump != JUMP_IDLE)) no_key(&ui.keys[UI_K_CRUISE]);
+    else {
         if (p->cruising) snprintf(cs, sizeof cs, "x%.0f", p->cruise_factor);
         else if (p->mass_locked) snprintf(cs, sizeof cs, "locked");
         ui_key_box(&ui.keys[UI_K_CRUISE], "CRUISE", cs, p->mass_locked && !p->cruising ? HUD_SUB : HUD_COOL, LAP_BLACK,
                    p->cruising);
     }
+    if (p->docked) no_key(&ui.keys[UI_K_TARGET]); else
     ui_key_box(&ui.keys[UI_K_TARGET], "TARGET", ui.keys[UI_K_TARGET].w < 10 ? "hold" : "hold:foe", HUD, LAP_BLACK, false);
     ui.shown_action = v->action;
     bool act = ui.shown_action != ACT_NONE;
+    if (ui_goto_shown()) {
+        ui_dest d;
+        ui_nav_target(&d);
+        snprintf(line, sizeof line, "%.*s", ui.keys[UI_K_ACTION].w - 1 < 16 ? ui.keys[UI_K_ACTION].w - 1 : 16, d.name);
+        ui_key_box(&ui.keys[UI_K_ACTION], "GO TO", line, HUD_COOL, LAP_BLACK, false);
+    } else if (!act) no_key(&ui.keys[UI_K_ACTION]);
+    else
     ui_key_box(&ui.keys[UI_K_ACTION], v->action_label ? v->action_label : "---", act ? "U" : "",
                act ? HUD_HI : HUD_SUB, LAP_BLACK, act && ((int)(ui.t * 2) & 1) == 0 && v->action != ACT_HAIL);
     ui.shown_scoop = game_can_scoop();
     ui.shown_dock = p->docking || game_can_dock();
+    if (!ui.shown_scoop) no_key(&ui.keys[UI_K_SCOOP]); else
     ui_key_box(&ui.keys[UI_K_SCOOP], ui.shown_scoop ? "SCOOP" : "---",
                ui.shown_scoop ? (v->scooping ? "K: off" : "K") : "", ui.shown_scoop ? HUD_HI : HUD_SUB, LAP_BLACK, v->scooping);
+    if (!ui.shown_dock) no_key(&ui.keys[UI_K_DOCK]); else
     ui_key_box(&ui.keys[UI_K_DOCK], ui.shown_dock ? "DOCK" : "---",
-               ui.shown_dock ? (p->docking ? "L: off" : "L") : "", ui.shown_dock ? HUD_HI : HUD_SUB, LAP_BLACK, p->docking);
+               ui.shown_dock ? (p->docking ? "on the way" : "L") : "", ui.shown_dock ? HUD_HI : HUD_SUB, LAP_BLACK, p->docking);
+    ui_easy_keys();
 }
 
 void ui_dash_draw(void) {

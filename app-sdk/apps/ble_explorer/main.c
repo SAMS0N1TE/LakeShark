@@ -6,10 +6,14 @@
    0x01, N/U set notifications) or a flow the user starts. Names come from
    the shared name library (lap_ids), NAME files the owner's own, and FLOWS
    runs short scripted sequences. The walk lives in bx_core.c, flows in
-   bx_flow.c. */
+   bx_flow.c, the SCAN list (one row per device, a steady order, filters)
+   in lap_blelist (app-sdk/lib). From a device row one key (ENTER, a tap
+   on the pick, or ACTIONS) offers CONNECT, FLOWS that fit it, READ, WRITE
+   and ADVERTISE LIKE IT. */
 #include "bx.h"
 #include "bx_flow.h"
 #include "lap_ids.h"
+#include "lap_blelist.h"
 #include "lakeshark_ui.h"
 #include "lap_scroll.h"
 #include "lap_art.h"
@@ -18,22 +22,40 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- what the scan heard -------------------------------------------------------------------- */
-#define MAXDEV 48
+/* ---- what the scan heard ------------------------------------------------------------------ */
+/* lap_blelist keeps the rows (merging addresses that change, the order, the
+   filters); this keeps what only this app shows of each: the service UUIDs
+   its adverts listed. One per lap_blelist row, by the same index. */
 #define MAX_ADV_SERVICES 8
 typedef struct {
-    uint8_t addr[6], type;
-    char name[24];
-    int8_t rssi;
-    uint16_t company, svc, look;            /* look: the advert's appearance, 0 none */
     bx_uuid_t adv_services[MAX_ADV_SERVICES];
     uint8_t service_count, next_service;
     bool more_services;
-    bool full;                              /* its name came complete (AD 0x09) */
-    uint32_t last, count;
-} bxdev_t;
-static bxdev_t *devs;
-static int ndev;
+    uint32_t learned;                       /* the name last handed to lap_ids, as a hash */
+} bxext_t;
+static lap_bl_t *bl;
+static bxext_t *ext;
+static int pick = -1;                   /* the row under the cursor, by its slot: rows may move, the pick stays */
+static const char *const filter_words[] = {"all", "trackers", "phones", "audio", "wearables", "beacons", "other", "unknown"};
+static const uint8_t kind_hue[LAP_BL_KINDS] = {LAP_BLUE | LAP_BRIGHT, LAP_RED | LAP_BRIGHT, LAP_CYAN | LAP_BRIGHT, LAP_MAGENTA | LAP_BRIGHT,
+                                               LAP_GREEN | LAP_BRIGHT, LAP_YELLOW | LAP_BRIGHT, LAP_WHITE};
+/* The device an action was asked for: kept whole, since its row may go. */
+static struct {
+    bool on;
+    uint8_t addr[6], type;
+    char name[24];
+    bx_uuid_t svc[MAX_ADV_SERVICES];
+    int nsvc;
+} tgt;
+/* What waits for a link to finish its walk: a flow to run, a write to ask. */
+enum { PEND_NONE, PEND_FLOW, PEND_WRITE };
+static int pend, pend_slot, pend_flow;
+/* ADVERTISE LIKE IT: the scan stops while the board sends the copy. */
+static int adv_h;
+static bool adv_want, adv_hw;
+static uint32_t adv_since;
+static lap_ble_advert_config_t adv_cfg;
+static char adv_name[24];
 
 static int scan = -1;
 static bool fitted;
@@ -48,13 +70,6 @@ static uint32_t message_at;
 
 static bx_airsync_t airsync[BX_MAX_CONN];
 static char pair_text[48];              /* pairing as it goes, or a code to type on the device */
-/* SCAN order: HOLD stops the strongest-first sort (new devices join at the
-   bottom); a touch or key on the list also stops it for a while, so the row
-   under the finger is the one it picks. */
-static bool hold;
-static unsigned held_out;               /* new advertisers not listed while held and full */
-static uint32_t list_touched;
-#define LIST_SETTLE_MS 5000
 /* CONNECT+PAIR: pair as soon as the link is up, before the table walk, for
    devices that drop a link left unpaired for a few seconds. While a pairing
    runs the walk waits, so its reads do not race the key exchange. */
@@ -82,8 +97,8 @@ static struct {
 } fload;
 
 /* the one dialog open: a name, a confirm, a passkey */
-enum { DLG_NONE, DLG_NAME, DLG_RUN, DLG_PAIR, DLG_PASSKEY, DLG_NUMCMP, DLG_MORE };
-static int dlg = -1, dlg_kind, dlg_flow, dlg_slot;
+enum { DLG_NONE, DLG_NAME, DLG_RUN, DLG_PAIR, DLG_PASSKEY, DLG_NUMCMP, DLG_MORE, DLG_ACTS, DLG_VIEW, DLG_WRITE };
+static int dlg = -1, dlg_kind, dlg_flow, dlg_slot, dlg_chr;
 static bool dlg_ask;                    /* DLG_PAIR: the device asked (its third choice is Not now) */
 static char dlg_kw[12], dlg_key[48];
 
@@ -156,7 +171,7 @@ static int live(void)
 }
 
 /* ---- adverts ------------------------------------------------------------------------------ */
-static void remember_services(bxdev_t *d, uint8_t type, const uint8_t *v, int size)
+static void remember_services(bxext_t *d, uint8_t type, const uint8_t *v, int size)
 {
     int width;
     switch (type) {
@@ -178,48 +193,31 @@ static void remember_services(bxdev_t *d, uint8_t type, const uint8_t *v, int si
         else d->adv_services[d->service_count++] = u;
     }
 }
+static uint32_t name_hash(const char *t)
+{
+    uint32_t h = 2166136261u;
+    while (*t) h = (h ^ (uint8_t)*t++) * 16777619u;
+    return h;
+}
 static void heard(const lap_ble_advert_t *a, const uint8_t *p, int n)
 {
-    int i = 0;
-    while (i < ndev && (memcmp(devs[i].addr, a->addr, 6) || devs[i].type != (a->addr_type & 1))) i++;
-    if (i == ndev) {
-        if (ndev < MAXDEV) ndev++;
-        else if (hold) { held_out++; return; }  /* held and full: the rows stay as they are */
-        else {                                  /* full: the longest unheard goes, never the pick */
-            i = -1;
-            for (int k = 0; k < ndev; k++) if (k != dsel && (i < 0 || devs[k].last < devs[i].last)) i = k;
-            if (i < 0) return;
-        }
-        memset(&devs[i], 0, sizeof(devs[i]));
-        memcpy(devs[i].addr, a->addr, 6);
-        devs[i].type = a->addr_type & 1;
-        devs[i].company = 0xFFFF;
+    bool made;
+    const int s = lap_bl_heard(bl, a->addr, a->addr_type, a->rssi, p, (size_t)n, a->scan_response, lap_millis(), pick, &made);
+    if (s < 0) return;
+    bxext_t *x = &ext[s];
+    if (made) memset(x, 0, sizeof(*x));
+    const lap_bl_row_t *d = &bl->row[s];
+    if (d->name[0]) {                       /* kept for when it advertises without one */
+        const uint32_t h = name_hash(d->name);
+        if (h != x->learned) { x->learned = h; lap_ids_device_learn(d->addr, d->type, d->name); }
     }
-    bxdev_t *d = &devs[i];
-    d->rssi = (int8_t)a->rssi;
-    d->last = lap_millis();
-    d->count++;
-    /* its own name: a complete one wins over a short one heard in the other
-       half of the advert, so the two never take turns */
-    char nm[sizeof(d->name)];
-    const int kind = bx_ad_name(p, (size_t)n, nm, sizeof(nm));
-    if (kind && (kind == 0x09 || !d->full) && strcmp(nm, d->name)) {
-        snprintf(d->name, sizeof(d->name), "%s", nm);
-        lap_ids_device_learn(d->addr, d->type, nm);     /* kept for when it advertises without one */
-    }
-    if (kind == 0x09) d->full = true;
     for (int j = 0; j < n;) {
         const int len = p[j];
         if (!len || j + 1 + len > n) break;
-        const uint8_t type = p[j + 1], *v = p + j + 2;
-        remember_services(d, type, v, len - 1);
-        if (type == 0xFF && len >= 3) d->company = (uint16_t)(v[0] | v[1] << 8);
-        if ((type == 0x02 || type == 0x03 || type == 0x16) && len >= 3) d->svc = (uint16_t)(v[0] | v[1] << 8);
-        if (type == 0x19 && len >= 3) d->look = (uint16_t)(v[0] | v[1] << 8);
+        remember_services(x, p[j + 1], p + j + 2, len - 1);
         j += len + 1;
     }
 }
-static int by_rssi(const void *a, const void *b) { return ((const bxdev_t *)b)->rssi - ((const bxdev_t *)a)->rssi; }
 
 /* The shared library's maker of a public address (addr as the radio has it). */
 static const char *maker(const uint8_t addr[6], uint8_t type)
@@ -231,7 +229,7 @@ static const char *maker(const uint8_t addr[6], uint8_t type)
 }
 /* A device's name: the owner's or one it gave before (lap_ids), its own,
    else what it is: service, maker of its data, maker of its address, look. */
-static const char *dev_label(const bxdev_t *d, char *buf, size_t cap)
+static const char *dev_label(const lap_bl_row_t *d, char *buf, size_t cap)
 {
     const char *kept = lap_ids_device(d->addr, d->type);
     bx_uuid_t u = {{(uint8_t)d->svc, (uint8_t)(d->svc >> 8)}, 2};
@@ -247,6 +245,12 @@ static const char *dev_label(const bxdev_t *d, char *buf, size_t cap)
     else snprintf(buf, cap, "(no name)");
     return buf;
 }
+/* The words NAME sort and "named only" go by: nothing for a device with none. */
+static const char *sort_label(const lap_bl_row_t *d, char *buf, size_t cap)
+{
+    dev_label(d, buf, cap);
+    return strcmp(buf, "(no name)") ? buf : "";
+}
 static const char *conn_name(const bx_conn_t *c)
 {
     const char *kept = lap_ids_device(c->addr, c->addr_type);
@@ -261,27 +265,42 @@ static int slot_of(int handle)
     for (int i = 0; i < BX_MAX_CONN; i++) if (conns[i] && conns[i]->handle == handle) return i;
     return -1;
 }
-static void connect_dev(const bxdev_t *d)
+/* A slot dialling or holding a link (a closed one keeps its table, not its link). */
+static bool slot_live(int i)
 {
-    if (!fitted) { say("Bluetooth not fitted on this board"); return; }
-    if (!d) { say("No device picked"); return; }
-    for (int i = 0; i < BX_MAX_CONN; i++)
-        if (conns[i] && conns[i]->handle && !memcmp(conns[i]->addr, d->addr, 6)) { cur = i; tab = T_GATT; say("Already connected"); return; }
+    return conns[i] && conns[i]->handle && (conns[i]->state == BX_CONNECTING || conns[i]->state == BX_READY);
+}
+static int linked_slot(const uint8_t addr[6])
+{
+    for (int i = 0; i < BX_MAX_CONN; i++) if (slot_live(i) && !memcmp(conns[i]->addr, addr, 6)) return i;
+    return -1;
+}
+/* Dial an address. True when a slot is dialling it or already holds it. */
+static bool connect_to(const uint8_t addr[6], uint8_t type, const char *name)
+{
+    if (!fitted) { say("Bluetooth not fitted on this board"); return false; }
+    if (adv_h > 0 || adv_want) { say("Advertising: STOP it first"); return false; }
+    const int have = linked_slot(addr);
+    if (have >= 0) { cur = have; tab = T_GATT; say("Already connected"); return true; }
+    /* the slot this device had (dial it again there), else a free one, else a closed one */
     int s = -1;
+    for (int i = 0; i < BX_MAX_CONN && s < 0; i++) if (conns[i] && !slot_live(i) && !memcmp(conns[i]->addr, addr, 6)) s = i;
     for (int i = 0; i < BX_MAX_CONN && s < 0; i++) if (!conns[i] || !conns[i]->handle) s = i;
-    if (s < 0) { say("All %d slots in use: X disconnects one", BX_MAX_CONN); return; }
+    for (int i = 0; i < BX_MAX_CONN && s < 0; i++) if (!slot_live(i)) s = i;
+    if (s < 0) { say("All %d slots in use: X disconnects one", BX_MAX_CONN); return false; }
+    if (conns[s] && conns[s]->handle) { lap_ble_disconnect(conns[s]->handle); conns[s]->handle = 0; }
     if (!conns[s]) conns[s] = calloc(1, sizeof(bx_conn_t));
-    if (!conns[s]) { say("No memory for another connection"); return; }
-    const int h = lap_ble_connect(d->addr, d->type);
+    if (!conns[s]) { say("No memory for another connection"); return false; }
+    const int h = lap_ble_connect(addr, type);
     if (h < 0) {
         const int n = live();
         if (h == LAP_IO_EBUSY && n) {
             board_limit = n;
             say("Only %d app connection%s on this board: X frees one", n, n == 1 ? "" : "s");
         } else say("Connect refused: %s (%d)", bx_error_text(h), h);
-        return;
+        return false;
     }
-    bx_begin(conns[s], h, d->addr, d->type, d->name);
+    bx_begin(conns[s], h, addr, type, name);
     memset(&airsync[s], 0, sizeof(airsync[s]));
     pair_after[s] = false;
     pairing_since[s] = 0;
@@ -290,6 +309,12 @@ static void connect_dev(const bxdev_t *d)
     gsel = gtop = 0;
     tab = T_GATT;                       /* on a wide screen: keys now move in the table */
     say("Connecting to slot %d", s + 1);
+    return true;
+}
+static bool connect_dev(const lap_bl_row_t *d)
+{
+    if (!d) { say("%s", fitted ? "No device picked" : "Bluetooth not fitted on this board"); return false; }
+    return connect_to(d->addr, d->type, d->name);
 }
 static void disconnect_cur(void)
 {
@@ -497,15 +522,9 @@ static void manual(bx_conn_t *c, uint8_t kind, uint16_t a, bool on)
 {
     int r;
     if (kind == BX_OP_READ) r = lap_gatt_read(c->handle, a);
-    else if (kind == BX_OP_WRITE) {
-        const uint8_t one = 1;
-        bool no_rsp = false;
-        for (int i = 0; i < c->nchr; i++) if (c->chr[i].value == a) no_rsp = !(c->chr[i].props & 0x08);
-        r = gatt_write(c, a, &one, 1, no_rsp);
-    }
     else r = lap_gatt_subscribe(c->handle, a, on);
     bx_op_t op = {.kind = kind, .a = a, .manual = true, .on = on};
-    if (r >= 0) { bx_started(c, &op); say("Sent %s to handle %u", kind == BX_OP_READ ? "read" : kind == BX_OP_WRITE ? "write 01" : on ? "subscribe" : "unsubscribe", a); }
+    if (r >= 0) { bx_started(c, &op); say("Sent %s to handle %u", kind == BX_OP_READ ? "read" : on ? "subscribe" : "unsubscribe", a); }
     else say("Refused: %s (%d)", bx_error_text(r), r);
 }
 static void act_read(void)
@@ -518,13 +537,14 @@ static void act_read(void)
         manual(c, BX_OP_READ, c->chr[rows[gsel].i].value, false);
     } else say("Pick a characteristic or descriptor");
 }
-static void act_write(void)
+static void write_ask(int chr);
+static void act_write(void)                 /* asks for the bytes, 01 offered */
 {
     bx_conn_t *c = shown();
     const int i = picked_chr(c);
     if (!ready(c)) return;
     if (i < 0 || !(c->chr[i].props & 0x0C)) { say("Pick a writable characteristic"); return; }
-    manual(c, BX_OP_WRITE, c->chr[i].value, false);
+    write_ask(i);
 }
 static void act_notify(int on)        /* -1 toggles */
 {
@@ -544,7 +564,7 @@ static void act_rewalk(void)
 }
 
 /* ---- NAME: the owner's own name for a row or a device --------------------------------------- */
-static const bxdev_t *picked_dev(void);
+static const lap_bl_row_t *picked_dev(void);
 static void save_begin(void);
 static void ask_name(const char *kw, const char *key, const char *what, const char *now_name)
 {
@@ -561,7 +581,7 @@ static void act_name(void)
 {
     char key[48], what[64];
     if (tab == T_SCAN) {
-        const bxdev_t *d = picked_dev();
+        const lap_bl_row_t *d = picked_dev();
         if (!d) { say("Pick a device to name"); return; }
         addr_text(d->addr, key);
         if ((d->type & 1) && (d->addr[5] & 0xC0) == 0x40) { say("This address changes every few minutes: a name would not stick"); return; }
@@ -599,12 +619,12 @@ static void pair_now(int s, bool keep)
 #endif
 }
 /* CONNECT+PAIR: dial the pick and pair the moment the link is up. */
-static void connect_pair(const bxdev_t *d)
+static void connect_pair(const lap_bl_row_t *d)
 {
     if (!fitted) { say("Bluetooth not fitted on this board"); return; }
     if (!d) { say("No device picked"); return; }
     for (int i = 0; i < BX_MAX_CONN; i++)
-        if (conns[i] && conns[i]->handle && !memcmp(conns[i]->addr, d->addr, 6)) { cur = i; tab = T_GATT; pair_now(i, true); return; }
+        if (slot_live(i) && !memcmp(conns[i]->addr, d->addr, 6)) { cur = i; tab = T_GATT; pair_now(i, true); return; }
     connect_dev(d);
     if (conns[cur] && conns[cur]->handle && !memcmp(conns[cur]->addr, d->addr, 6)) {
         pair_after[cur] = true;
@@ -728,16 +748,9 @@ static void flow_go(int idx)
     fview_run = true;
     say("Running %s", flib->e[idx].name);
 }
-static void act_run(void)
+/* A flow picked to run on the connection shown: writes ask first. */
+static void run_flow(int idx)
 {
-    if (!flib || !frun) return;
-    if (fview_run && frun->state != BXF_RUNNING) { fview_run = false; return; }      /* RUN in the log: back to the list */
-    if (frun->state == BXF_RUNNING) { say("A flow is running: STOP first"); fview_run = true; return; }
-    if (fsel >= flib->n) { say("No flow picked"); return; }
-    const int idx = forder[fsel];
-    const bx_conn_t *c = shown();
-    if (!c || !c->handle || c->state != BX_READY) { say("Connect to a device first"); return; }
-    if (c->phase != BX_P_DONE) { say("Wait for the table walk to finish"); return; }
     if (flib->e[idx].writes) {
         if (dlg >= 0) return;
         /* writes ask first: the flow's own question, or a plain one */
@@ -752,6 +765,49 @@ static void act_run(void)
         return;
     }
     flow_go(idx);
+}
+/* The FLOWS page is for the device ACTIONS picked while it is not
+   connected (flows_for), else for the connection shown. */
+static bool flows_for;
+static bool flows_for_target(void)
+{
+    if (!flows_for || !tgt.on) return false;
+    const int s = linked_slot(tgt.addr);
+    if (s >= 0) { cur = s; flows_for = false; return false; }    /* connected now: the page follows the link */
+    return true;
+}
+static void act_run(void)
+{
+    if (!flib || !frun) return;
+    if (fview_run && frun->state != BXF_RUNNING) { fview_run = false; return; }      /* RUN in the log: back to the list */
+    if (frun->state == BXF_RUNNING) { say("A flow is running: STOP first"); fview_run = true; return; }
+    if (fsel >= flib->n) { say("No flow picked"); return; }
+    const int idx = forder[fsel];
+    if (flows_for_target()) {
+        /* not connected yet: dial it, and run the flow once its table is read */
+        if (!connect_to(tgt.addr, tgt.type, tgt.name)) return;
+        pend = PEND_FLOW; pend_slot = cur; pend_flow = idx;
+        tab = T_FLOWS;
+        say("Connecting: %.32s runs once the table is read", flib->e[idx].name);
+        return;
+    }
+    const bx_conn_t *c = shown();
+    if (!c || (!slot_live(cur) && c->state != BX_GONE && c->state != BX_FAILED)) { say("Pick a device in SCAN: ACTIONS > Flows"); return; }
+    if (!slot_live(cur)) {
+        /* the link closed: dial the device again, and run the flow once its table is read */
+        const int was = cur;
+        if (!connect_to(c->addr, c->addr_type, c->name)) return;
+        pend = PEND_FLOW; pend_slot = cur; pend_flow = idx;
+        tab = T_FLOWS;
+        say("Dialling slot %d again: %.28s runs once ready", was + 1, flib->e[idx].name);
+        return;
+    }
+    if (c->state != BX_READY || c->phase != BX_P_DONE) {
+        pend = PEND_FLOW; pend_slot = cur; pend_flow = idx;
+        say("%.32s runs once the table is read", flib->e[idx].name);
+        return;
+    }
+    run_flow(idx);
 }
 static void act_stop(void)
 {
@@ -774,11 +830,293 @@ static void flow_step(void)
     bxf_sent(frun, c, &q, r, lap_millis());
 }
 
+/* ---- WRITE: bytes typed in hex to a characteristic ------------------------------------------ */
+/* Hex digits, spaces and colons between them allowed. Bytes, or -1. */
+static int hex_bytes(const char *t, uint8_t *out, int cap)
+{
+    int n = 0, half = -1;
+    for (; *t; t++) {
+        const char ch = *t;
+        if (ch == ' ' || ch == ':' || ch == ',' || ch == '-') { if (half >= 0) return -1; continue; }
+        const int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (v < 0) return -1;
+        if (half < 0) half = v;
+        else { if (n >= cap) return -1; out[n++] = (uint8_t)(half << 4 | v); half = -1; }
+    }
+    return half >= 0 || !n ? -1 : n;
+}
+/* Ask for the bytes to write to a characteristic (chr < 0: the first that
+   takes writes), its row picked in GATT so you see where they go. */
+static void write_ask(int chr)
+{
+    bx_conn_t *c = shown();
+    if (!ready(c) || dlg >= 0) return;
+    if (chr < 0 || !(c->chr[chr].props & 0x0C)) {
+        chr = -1;
+        for (int i = 0; i < c->nchr && chr < 0; i++) if (c->chr[i].props & 0x0C) chr = i;
+    }
+    if (chr < 0) { say("Nothing on this device takes writes"); return; }
+    build_rows(c);
+    for (int r = 0; r < nrows; r++) if (rows[r].kind == 1 && rows[r].i == chr) { gsel = r; gshow = true; }
+    tab = T_GATT;
+    char prompt[96], u[40];
+    const char *n = bx_char_name(&c->chr[chr].uuid);
+    bx_uuid_text(&c->chr[chr].uuid, u, sizeof(u));
+    snprintf(prompt, sizeof(prompt), "Hex bytes to write to %.40s (handle %u)", n ? n : u, c->chr[chr].value);
+    dlg = lap_text_input(prompt, "01", 3 * BX_VAL, LAP_TEXT_LOWER);
+    if (dlg < 0) { say("No text input here (%d)", dlg); return; }
+    dlg_kind = DLG_WRITE;
+    dlg_slot = cur;
+    dlg_chr = chr;
+}
+static void write_send(bx_conn_t *c, int chr, const char *text)
+{
+    uint8_t v[BX_VAL];
+    const int n = hex_bytes(text, v, (int)sizeof(v));
+    if (n < 0) { say("Not hex bytes: %.40s", text); return; }
+    if (!ready(c) || chr >= c->nchr) return;
+    const bx_chr_t *h = &c->chr[chr];
+    const int r = gatt_write(c, h->value, v, (size_t)n, !(h->props & 0x08));
+    bx_op_t op = {.kind = BX_OP_WRITE, .a = h->value, .manual = true};
+    if (r >= 0) { bx_started(c, &op); say("Wrote %d byte%s to handle %u", n, n == 1 ? "" : "s", h->value); }
+    else say("Write refused: %s (%d)", bx_error_text(r), r);
+}
+
+/* ---- what waits for a walk to finish ------------------------------------------------------- */
+static void pend_step(void)
+{
+    if (!pend) return;
+    bx_conn_t *c = pend_slot >= 0 && pend_slot < BX_MAX_CONN ? conns[pend_slot] : NULL;
+    if (!c || !slot_live(pend_slot)) {
+        pend = PEND_NONE;
+        if (c && c->error) say("The link went before it was ready: %s", bx_error_text(c->error));
+        else say("The link went before it was ready");
+        return;
+    }
+    if (c->state != BX_READY || c->phase != BX_P_DONE || c->busy || dlg >= 0 || pairing_since[pend_slot]) return;
+    const int what = pend;
+    pend = PEND_NONE;
+    cur = pend_slot;
+    if (what == PEND_FLOW && flib && pend_flow < flib->n) { tab = T_FLOWS; run_flow(pend_flow); }
+    else if (what == PEND_WRITE) write_ask(-1);
+}
+
+/* ---- ACTIONS: one key from a device row -------------------------------------------------- */
+static void target_from(const lap_bl_row_t *d)
+{
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.on = true;
+    memcpy(tgt.addr, d->addr, 6);
+    tgt.type = d->type;
+    const char *kept = lap_ids_device(d->addr, d->type);
+    snprintf(tgt.name, sizeof(tgt.name), "%s", kept ? kept : d->name);
+    const bxext_t *x = &ext[d - bl->row];
+    tgt.nsvc = x->service_count;
+    memcpy(tgt.svc, x->adv_services, sizeof(tgt.svc));
+}
+static int target_fits(void)
+{
+    return flib && tgt.on ? bxf_order_by(flib, NULL, tgt.svc, tgt.nsvc, tgt.name, forder) : 0;
+}
+enum { A_CONNECT, A_FLOWS, A_READ, A_WRITE, A_ADVERTISE, A_PAIR, A_UUIDS, A_NAME, A_COUNT };
+static char act_text[A_COUNT][32];
+static int act_slot = -1;
+static void act_menu(void)
+{
+    const lap_bl_row_t *d = picked_dev();
+    if (!d) { say("%s", fitted ? "Pick a device first" : "Bluetooth not fitted on this board"); return; }
+    if (dlg >= 0) return;
+    target_from(d);
+    const bool linked = linked_slot(d->addr) >= 0;
+    snprintf(act_text[A_CONNECT], 32, "%s", linked ? "Show its table" : "Connect");
+    snprintf(act_text[A_FLOWS], 32, "Flows (%d fit of %d)", target_fits(), flib ? flib->n : 0);
+    snprintf(act_text[A_READ], 32, "Read every value");
+    snprintf(act_text[A_WRITE], 32, "Write bytes to it");
+    snprintf(act_text[A_ADVERTISE], 32, "%s", adv_hw ? "Advertise like it" : "Advertise like it (no TX)");
+    snprintf(act_text[A_PAIR], 32, "Connect and pair");
+    snprintf(act_text[A_UUIDS], 32, "Advertised UUIDs");
+    snprintf(act_text[A_NAME], 32, "Name it");
+    const char *list[A_COUNT];
+    for (int i = 0; i < A_COUNT; i++) list[i] = act_text[i];
+    dlg = lap_choose(list, A_COUNT);
+    if (dlg < 0) { say("No list here (%d)", dlg); return; }
+    dlg_kind = DLG_ACTS;
+    act_slot = pick;
+}
+static void show_adv_services(void);
+static void adv_start(const lap_bl_row_t *d);
+static void act_do(int a)
+{
+    /* the row it was asked for, if it is still listed */
+    const lap_bl_row_t *d = act_slot >= 0 && bl->used[act_slot] && !memcmp(bl->row[act_slot].addr, tgt.addr, 6) ? &bl->row[act_slot] : NULL;
+    const int have = linked_slot(tgt.addr);
+    switch (a) {
+    case A_CONNECT:
+        connect_to(tgt.addr, tgt.type, tgt.name);
+        break;
+    case A_FLOWS:
+        if (have >= 0) { cur = have; flows_for = false; }
+        else flows_for = true;
+        tab = T_FLOWS;
+        fview_run = false;
+        fsel = ftop = 0;
+        fshow = true;
+        say("%d flow%s fit: ENTER runs one%s", target_fits(), target_fits() == 1 ? "" : "s", have >= 0 ? "" : ", connecting first");
+        break;
+    case A_READ:
+        if (have >= 0 && conns[have]->state == BX_READY) {
+            cur = have; tab = T_GATT;
+            if (bx_reread(conns[have])) say("Reading every value again");
+            else say("Still walking: every value is being read");
+        } else if (connect_to(tgt.addr, tgt.type, tgt.name)) say("Connecting: every readable value is read");
+        break;
+    case A_WRITE:
+        if (have < 0 && !connect_to(tgt.addr, tgt.type, tgt.name)) break;
+        pend = PEND_WRITE;
+        pend_slot = have >= 0 ? have : cur;
+        if (have < 0) say("Connecting: pick the bytes once the table is read");
+        break;
+    case A_ADVERTISE:
+        if (d) adv_start(d); else say("That device left the list");
+        break;
+    case A_PAIR:
+        if (d) connect_pair(d); else say("That device left the list");
+        break;
+    case A_UUIDS:
+        if (d) { pick = act_slot; tab = T_SCAN; show_adv_services(); } else say("That device left the list");
+        break;
+    case A_NAME:
+        if (d) { pick = act_slot; tab = T_SCAN; act_name(); } else say("That device left the list");
+        break;
+    default: break;
+    }
+}
+
+/* ---- VIEW: sort, filters, how long unheard rows stay ---------------------------------------- */
+enum { V_SORT = 0, V_KIND = V_SORT + LAP_BL_SORTS, V_NAMED = V_KIND + LAP_BL_KINDS + 1, V_STRONG, V_AGE, V_COUNT };
+static char view_text[V_COUNT][32];
+static const uint32_t ages[] = {30000, 60000, 180000, 0};
+/* Kinds in the order filter_words names them: all, trackers ... other, unknown. */
+static const int8_t filter_kinds[LAP_BL_KINDS + 1] = {-1, LAP_BL_K_TRACKER, LAP_BL_K_PHONE, LAP_BL_K_AUDIO, LAP_BL_K_WEAR,
+                                                      LAP_BL_K_BEACON, LAP_BL_K_OTHER, LAP_BL_K_UNKNOWN};
+static int kind_filter(void)                /* the filter_words index shown, 0 all */
+{
+    for (int i = 1; i <= LAP_BL_KINDS; i++) if (bl->kinds == 1u << filter_kinds[i]) return i;
+    return 0;
+}
+static const char *filter_word(void) { return filter_words[kind_filter()]; }
+static void age_text(char *out, size_t cap, uint32_t ms)
+{
+    if (!ms) snprintf(out, cap, "never");
+    else if (ms < 60000) snprintf(out, cap, "%u s", (unsigned)(ms / 1000));
+    else snprintf(out, cap, "%u min", (unsigned)(ms / 60000));
+}
+static void view_menu(void)
+{
+    if (dlg >= 0) return;
+    static const char *const sorts[LAP_BL_SORTS] = {"Sort by signal", "Sort newest first", "Sort by name"};
+    for (int i = 0; i < LAP_BL_SORTS; i++) snprintf(view_text[V_SORT + i], 32, "%c %s", bl->sort == i ? '*' : ' ', sorts[i]);
+    const int kf = kind_filter();
+    for (int i = 0; i <= LAP_BL_KINDS; i++) snprintf(view_text[V_KIND + i], 32, "%c Show %s", kf == i ? '*' : ' ', filter_words[i]);
+    snprintf(view_text[V_NAMED], 32, "%c Named only", bl->named ? '*' : ' ');
+    snprintf(view_text[V_STRONG], 32, "%c Strong only (%d dBm up)", bl->strong ? '*' : ' ', LAP_BL_STRONG);
+    char a[12];
+    age_text(a, sizeof(a), bl->age_ms);
+    snprintf(view_text[V_AGE], 32, "  Forget unheard: %s", a);
+    const char *list[V_COUNT];
+    for (int i = 0; i < V_COUNT; i++) list[i] = view_text[i];
+    dlg = lap_choose(list, V_COUNT);
+    if (dlg < 0) { say("No list here (%d)", dlg); return; }
+    dlg_kind = DLG_VIEW;
+}
+static void view_do(int v)
+{
+    if (v >= V_SORT && v < V_KIND) { bl->sort = (uint8_t)(v - V_SORT); bl->sorted = 0; say("Sorted by %s", lap_bl_sort_word(bl->sort)); }
+    else if (v >= V_KIND && v < V_NAMED) {
+        const int k = filter_kinds[v - V_KIND];
+        bl->kinds = k < 0 ? 0 : (uint16_t)(1u << k);
+        say("Showing %s", filter_words[v - V_KIND]);
+    } else if (v == V_NAMED) { bl->named = !bl->named; say("Named only %s", bl->named ? "on" : "off"); }
+    else if (v == V_STRONG) { bl->strong = !bl->strong; say("Strong only %s", bl->strong ? "on" : "off"); }
+    else if (v == V_AGE) {
+        int i = 0;
+        while (i < 4 && ages[i] != bl->age_ms) i++;
+        bl->age_ms = ages[(i + 1) % 4];
+        char a[12];
+        age_text(a, sizeof(a), bl->age_ms);
+        say("Unheard devices go after: %s", a);
+    }
+    lap_bl_dirty(bl);
+}
+static void sort_next(void)
+{
+    bl->sort = (uint8_t)((bl->sort + 1) % LAP_BL_SORTS);
+    bl->sorted = 0;
+    bl->touched = 0;                        /* sort now, not after the settle */
+    lap_bl_dirty(bl);
+    say("Sorted by %s", lap_bl_sort_word(bl->sort));
+}
+
+/* ---- ADVERTISE LIKE IT: the board sends the device's own advert --------------------------- */
+static void adv_step(void)
+{
+    if (adv_h > 0) {
+        lap_ble_peripheral_status_t st;
+        memset(&st, 0, sizeof(st));
+        st.size = sizeof(st);
+        st.version = 1;
+        if (!lap_ble_peripheral_status(adv_h, &st) && st.error) { say("Advertising stopped: %s", bx_error_text(st.error)); lap_ble_advertise_stop(adv_h); adv_h = 0; scan = -1; if (fitted) scan = lap_ble_scan_start(); }
+        return;
+    }
+    if (!adv_want) return;
+    const int h = lap_ble_advertise(&adv_cfg);
+    if (h > 0) { adv_h = h; adv_want = false; adv_since = lap_millis(); say("Advertising like %.20s: STOP TX ends it", adv_name); return; }
+    if ((h == LAP_IO_EBUSY || h == LAP_IO_EAGAIN) && lap_millis() - adv_since < 3000u) return;     /* the scan is still letting go */
+    adv_want = false;
+    say("Advertise refused: %s (%d)", bx_error_text(h), h);
+    if (fitted) scan = lap_ble_scan_start();
+}
+static void adv_start(const lap_bl_row_t *d)
+{
+    if (!adv_hw) { say("This firmware has no Bluetooth advertising"); return; }
+    if (adv_h > 0 || adv_want) { say("Already advertising: STOP TX first"); return; }
+    if (live()) { say("Close the links first: X disconnects"); return; }
+    if (!d->adv_len && !d->rsp_len) { say("Nothing heard from it to copy yet"); return; }
+    memset(&adv_cfg, 0, sizeof(adv_cfg));
+    adv_cfg.size = sizeof(adv_cfg);
+    adv_cfg.version = 1;
+    adv_cfg.interval_min_ms = 100;
+    adv_cfg.interval_max_ms = 150;
+    adv_cfg.tx_power_dbm = 9;
+    memcpy(adv_cfg.data, d->adv, d->adv_len);
+    adv_cfg.data_len = d->adv_len;
+    memcpy(adv_cfg.scan_response, d->rsp, d->rsp_len);
+    adv_cfg.scan_response_len = d->rsp_len;
+    char label[32];
+    snprintf(adv_name, sizeof(adv_name), "%s", dev_label(d, label, sizeof(label)));
+    if (scan > 0) lap_ble_scan_stop(scan);
+    scan = 0;                               /* not retried while advertising */
+    adv_want = true;
+    adv_since = lap_millis();
+    tab = T_SCAN;
+    adv_step();
+}
+static void adv_stop(void)
+{
+    const bool was = adv_h > 0 || adv_want;
+    if (adv_h > 0) lap_ble_advertise_stop(adv_h);
+    adv_h = 0;
+    adv_want = false;
+    if (!was) { say("Not advertising"); return; }
+    scan = fitted ? lap_ble_scan_start() : -1;
+    say("Stopped advertising: listening again");
+}
+
 /* ---- the open dialog ------------------------------------------------------------------------- */
 static void dialogs(void)
 {
     if (dlg < 0) return;
-    char t[64] = "";
+    char t[3 * BX_VAL + 2] = "";
     int v = 0;
     const int r = lap_dialog_poll(dlg, t, sizeof(t), &v);
     if (r == 0) return;
@@ -792,6 +1130,7 @@ static void dialogs(void)
         if (kind == DLG_PAIR) say("Not paired");
         if (kind == DLG_RUN) say("Flow not run");
         if (kind == DLG_PASSKEY || kind == DLG_NUMCMP) say("No code given: the pairing will time out");
+        if (kind == DLG_WRITE) say("Nothing written");
         return;
     }
     if (kind == DLG_NAME) {
@@ -804,7 +1143,10 @@ static void dialogs(void)
     } else if (kind == DLG_RUN) {
         if (v == 1) flow_go(dlg_flow);
         else say("Not run");
-    } else if (kind == DLG_MORE) {
+    } else if (kind == DLG_ACTS) act_do(v);
+    else if (kind == DLG_VIEW) view_do(v);
+    else if (kind == DLG_WRITE) { if (c) write_send(c, dlg_chr, t); }
+    else if (kind == DLG_MORE) {
         if (v == 0) act_write();
         else if (v == 1) act_pair();
         else if (v == 2) save_begin();
@@ -963,29 +1305,42 @@ static void header(void)
     put(W - 1 - (int)strlen(right), 0, (int)strlen(right), a, "%s", right);
     /* the header art and, beside it, the connection shown */
     const bx_conn_t *c = shown();
-    const int mode = !fitted ? 0 : !c ? (scan > 0 ? 1 : 0) : c->state == BX_CONNECTING || (c->state == BX_READY && c->phase != BX_P_DONE) ? 2 :
+    const bool tx = adv_h > 0 || adv_want;
+    const int mode = !fitted ? 0 : tx && !c ? 2 : !c ? (scan > 0 ? 1 : 0) : c->state == BX_CONNECTING || (c->state == BX_READY && c->phase != BX_P_DONE) ? 2 :
                      c->state == BX_READY ? 3 : 4;
     device_art(1, 1, hd, mode);
     const int fx = 15, fw = W - fx - 1;
     const uint32_t now = lap_millis();
     if (fw >= 14) {
-        if (!c) {
+        if (!c && tx) {
+            /* the board sends a device's advert: what, how long, how to stop */
+            const int sx = lap_ui_chip(fx, 1, adv_h > 0 ? "TX ADVERTISING" : "TX STARTING", (now / 400u) % 2u || !adv_h, LAP_RED) + 1;
+            if (sx + 6 < W) put(sx, 1, W - sx - 1, LAP_UI_DIM, "%lu s", (unsigned long)((now - adv_since) / 1000u));
+            put(fx, 2, fw, LAP_UI_TEXT, "like %s", adv_name);
+            put(fx, 3, fw, LAP_UI_DIM, "%u + %u bytes, %d dBm, scan paused", adv_cfg.data_len, adv_cfg.scan_response_len, adv_cfg.tx_power_dbm);
+            put(fx, 4, fw, LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK), "STOP TX (B) ends it");
+        } else if (!c) {
             put(fx, 1, fw, LAP_UI_TEXT, "%s", fitted ? "no connection" : "Bluetooth not fitted");
-            put(fx, 2, fw, LAP_UI_DIM, "%d device%s heard", ndev, ndev == 1 ? "" : "s");
-            const bxdev_t *pk = fitted ? picked_dev() : NULL;
+            const int n = lap_bl_count(bl);
+            if (bl->nview < n) put(fx, 2, fw, LAP_UI_DIM, "%d of %d shown  %lu adverts/s", bl->nview, n, (unsigned long)bl->rate_last);
+            else put(fx, 2, fw, LAP_UI_DIM, "%d device%s  %lu adverts/s", n, n == 1 ? "" : "s", (unsigned long)bl->rate_last);
+            const lap_bl_row_t *pk = fitted ? picked_dev() : NULL;
             if (pk) {
-                /* what CONNECT will dial: the list re-sorts under the finger */
+                /* what ACTIONS and CONNECT act on */
                 char label[32], a[18];
                 addr_text(pk->addr, a);
-                put(fx, 3, fw, LAP_CYAN | LAP_BRIGHT, "pick %s %.14s", a, dev_label(pk, label, sizeof(label)));
-            } else put(fx, 3, fw, LAP_UI_FAINT, "%s", fitted ? "pick one in SCAN, then CONNECT" : "");
-            if (ndev && hd >= 6) {
+                const char *who = dev_label(pk, label, sizeof(label));
+                if (fw < 36) put(fx, 3, fw, LAP_CYAN | LAP_BRIGHT, "pick %s", (int)strlen(who) > fw - 5 ? a : who);
+                else put(fx, 3, fw, LAP_CYAN | LAP_BRIGHT, "pick %s %.14s", a, who);
+            } else put(fx, 3, fw, LAP_UI_FAINT, "%s", fitted ? "pick one in SCAN, then ACTIONS" : "");
+            if (n && hd >= 6) {
                 /* the loudest advertiser, on a meter */
-                int best = 0;
-                for (int i = 1; i < ndev; i++) if (devs[i].rssi > devs[best].rssi) best = i;
+                int best = -1;
+                for (int i = 0; i < LAP_BL_MAX; i++) if (bl->used[i] && (best < 0 || bl->row[i].avg > bl->row[best].avg)) best = i;
                 char label[32];
-                put(fx, 4, fw, LAP_UI_DIM, "loudest %.16s %d dBm", dev_label(&devs[best], label, sizeof(label)), devs[best].rssi);
-                lap_ui_meter(fx, 5, fw > 30 ? 30 : fw, 1.0f - art_range(devs[best].rssi), LAP_GREEN | LAP_BRIGHT);
+                const int lv = bl->row[best].avg / 16;
+                put(fx, 4, fw, LAP_UI_DIM, "loudest %.16s %d dBm", dev_label(&bl->row[best], label, sizeof(label)), lv);
+                lap_ui_meter(fx, 5, fw > 30 ? 30 : fw, 1.0f - art_range(lv), LAP_GREEN | LAP_BRIGHT);
             }
         } else {
             char ad[18];
@@ -1028,7 +1383,7 @@ static void header(void)
     if (!desk) {
         /* the handheld's strip: < name > as finger-sized keys; GATT names the slot it shows */
         char label[24], n[16];
-        if (tab == T_SCAN) snprintf(label, sizeof(label), "SCAN %d", ndev);
+        if (tab == T_SCAN) snprintf(label, sizeof(label), "SCAN %d", bl->nview);
         else if (tab == T_GATT) snprintf(label, sizeof(label), "GATT [%d]", cur + 1);
         else if (tab == T_NOTIFY) snprintf(label, sizeof(label), "NOTIFY %d", nnotes);
         else snprintf(label, sizeof(label), "FLOWS %d", flib ? flib->n : 0);
@@ -1042,7 +1397,7 @@ static void header(void)
     int x = 0;
     for (int t = 0; t < T_COUNT; t++) {
         char name[24];
-        if (t == T_SCAN) snprintf(name, sizeof(name), " SCAN %d ", ndev);
+        if (t == T_SCAN) snprintf(name, sizeof(name), " SCAN %d ", bl->nview);
         else if (t == T_GATT) snprintf(name, sizeof(name), " GATT ");
         else if (t == T_NOTIFY) snprintf(name, sizeof(name), " NOTIFY %d ", nnotes);
         else snprintf(name, sizeof(name), " FLOWS%s ", frun && frun->state == BXF_RUNNING ? " >" : "");
@@ -1062,26 +1417,91 @@ static void header(void)
     }
 }
 
+/* A signal level in five ticks, green to red: |||.. */
+static void level_ticks(int x, int y, int dbm, uint8_t on_attr, bool on)
+{
+    int n = (dbm + 100) / 10;
+    n = n < 0 ? 0 : n > 5 ? 5 : n;
+    const uint8_t hue = n >= 4 ? LAP_GREEN | LAP_BRIGHT : n >= 2 ? LAP_YELLOW | LAP_BRIGHT : LAP_RED | LAP_BRIGHT;
+    for (int i = 0; i < 5; i++)
+        lap_put_cell(x + i, y, i < n ? '|' : '.', on ? on_attr : i < n ? LAP_ATTR(hue, LAP_BLACK) : LAP_ATTR(LAP_BLUE, LAP_BLACK));
+}
+/* SCAN: a row a device, its kind letter in its colour, look-alikes counted
+   (x3), the newest marked; the order holds while you move. */
 static void scan_pane(int x, int y, int wd, int h)
 {
     const uint8_t hd = LAP_ATTR(LAP_CYAN, LAP_BLACK);
+    const uint32_t now = lap_millis();
+    const bool legend = h >= 12 && wd >= 30;
     dlist_y = y + 1;
-    dlist_h = h - 1;
-    const int lw = wd - (18 + 5 + 6 + 4);
-    put(x, y, wd, hd, "  %-*s %-17s %4s %5s", lw - 1, "DEVICE", "ADDRESS", "RSSI", "SEEN");
-    if (hold) {
+    dlist_h = h - 1 - (legend ? 1 : 0);
+    /* the columns, from the right: seen, dBm, level ticks, address */
+    const bool bars = wd >= 36, wide = wd >= 58;
+    const int seen_x = x + wd - 4, rssi_x = seen_x - 5, bar_x = rssi_x - 6, addr_x = (bars ? bar_x : rssi_x) - 18;
+    const int lw = (wide ? addr_x : bars ? bar_x : rssi_x) - (x + 2) - 1;
+    /* the heading: how the list stands (held, sort, filters) */
+    int cx = x + 9;
+    if (bl->hold) {
+        /* held: the chip stands where DEVICE was, with the devices it kept out */
         char hb[24];
-        snprintf(hb, sizeof(hb), held_out ? " HELD +%u " : " HELD ", held_out);
-        put(x + 1, y, (int)strlen(hb), LAP_ATTR(LAP_BLACK, LAP_YELLOW), "%s", hb);
+        snprintf(hb, sizeof(hb), bl->held_out ? " HELD +%lu " : " HELD ", (unsigned long)bl->held_out);
+        put(x, y, wd, hd, "");
+        put(x + 1, y, (int)strlen(hb), LAP_ATTR(LAP_BLACK, LAP_YELLOW | LAP_BRIGHT), "%s", hb);
+        cx = x + 2 + (int)strlen(hb);
+    } else put(x, y, wd, hd, "  DEVICE");
+    /* '=' while the order is held for the cursor (it moves again after a pause) */
+    if (!bl->hold && bl->touched && now - bl->touched < LAP_BL_SETTLE_MS) put(x, y, 1, LAP_ATTR(LAP_YELLOW, LAP_BLACK), "=");
+    char how[48];
+    snprintf(how, sizeof(how), "%s%s%s%s", lap_bl_sort_word(bl->sort), bl->kinds ? " " : "", bl->kinds ? filter_word() : "",
+             bl->named ? " named" : "");
+    if (bl->strong) snprintf(how + strlen(how), sizeof(how) - strlen(how), " >%d", LAP_BL_STRONG);
+    const int hw = (wide ? addr_x : bars ? bar_x : rssi_x) - cx - 1;
+    if (hw > 4) put(cx, y, hw, LAP_ATTR(bl->kinds || bl->named || bl->strong ? LAP_YELLOW | LAP_BRIGHT : LAP_BLUE | LAP_BRIGHT, LAP_BLACK), "%s", how);
+    if (wide) put(addr_x, y, 7, hd, "ADDRESS");
+    if (bars) put(bar_x, y, 5, hd, "LEVEL");
+    put(rssi_x, y, 4, hd, " dBm");
+    put(seen_x, y, 4, hd, "SEEN");
+    if (legend) {
+        /* what is in the list, on the pane's last line: how many of each kind, in its colour */
+        const int ly = y + h - 1;
+        static const uint8_t order[] = {LAP_BL_K_TRACKER, LAP_BL_K_PHONE, LAP_BL_K_AUDIO, LAP_BL_K_WEAR, LAP_BL_K_BEACON, LAP_BL_K_OTHER};
+        /* the short words where the long ones would not all fit */
+        static const char *const word[2][6] = {{"tracker", "phone", "audio", "wearable", "beacon", "other"},
+                                               {"trk", "phn", "aud", "wear", "bcn", "other"}};
+        char part[2][6][20];
+        int total[2] = {0, 0};
+        for (unsigned i = 0; i < sizeof(order); i++) {
+            int n = 0;
+            for (int r = 0; r < bl->nview; r++) n += bl->row[bl->view[r]].kind == order[i];
+            for (int k = 0; k < 2; k++) {
+                part[k][i][0] = 0;
+                if (n) total[k] += snprintf(part[k][i], sizeof(part[k][i]), "%d %s", n, word[k][i]) + 2;
+            }
+        }
+        const int k = total[0] - 1 > wd;
+        int lx = x + 1;
+        for (unsigned i = 0; i < sizeof(order); i++) {
+            const int len = (int)strlen(part[k][i]);
+            if (!len || lx + len > x + wd) continue;
+            put(lx, ly, len, LAP_ATTR(kind_hue[order[i]], LAP_BLACK), "%s", part[k][i]);
+            lx += len + 2;
+        }
     }
-    else if (lap_millis() - list_touched <= LIST_SETTLE_MS) put(x + 1, y, 1, LAP_ATTR(LAP_YELLOW, LAP_BLACK), "=");
-    if (!ndev) {
+    if (!bl->nview) {
+        const int n = lap_bl_count(bl);
+        if (n) {
+            put(x + 1, dlist_y + 1, wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "%d device%s hidden by the filter.", n, n == 1 ? "" : "s");
+            put(x + 1, dlist_y + 2, wd - 2, LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), "FILTER shows them.");
+            return;
+        }
         if (h >= 9) device_art(x + (wd - 11) / 2, dlist_y + 1, 6, fitted && scan > 0 ? 1 : 0);
-        put(x + 1, dlist_y + (h >= 9 ? 8 : 1), wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "%s", fitted ? "Listening for adverts..." : "Bluetooth not fitted");
+        put(x + 1, dlist_y + (h >= 9 ? 8 : 1), wd - 2, LAP_ATTR(LAP_WHITE, LAP_BLACK), "%s",
+            !fitted ? "Bluetooth not fitted" : adv_h > 0 || adv_want ? "Advertising: the scan waits" : "Listening for adverts...");
         return;
     }
-    if (dsel >= ndev) dsel = ndev - 1;
-    dsmax = ndev > dlist_h ? ndev - dlist_h : 0;
+    dsel = pick >= 0 ? lap_bl_view_index(bl, pick) : -1;
+    if (dsel < 0) dsel = 0;
+    dsmax = bl->nview > dlist_h ? bl->nview - dlist_h : 0;
     if (dshow && !dragging) {
         if (dsel < dtop) dtop = dsel;
         if (dsel >= dtop + dlist_h) dtop = dsel - dlist_h + 1;
@@ -1089,22 +1509,43 @@ static void scan_pane(int x, int y, int wd, int h)
     }
     if (dtop > dsmax) dtop = dsmax;
     if (dtop < 0) dtop = 0;
-    for (int r = 0; r < dlist_h && dtop + r < ndev; r++) {
-        const bxdev_t *d = &devs[dtop + r];
-        const bool on = dtop + r == dsel;
-        int linked = -1;
-        for (int i = 0; i < BX_MAX_CONN; i++) if (conns[i] && conns[i]->handle && !memcmp(conns[i]->addr, d->addr, 6)) linked = i;
-        const uint8_t at = on ? LAP_ATTR(LAP_BLACK, LAP_WHITE) : LAP_ATTR(lap_millis() - d->last < 30000 ? LAP_WHITE : LAP_BLUE | LAP_BRIGHT, LAP_BLACK);
-        char label[32], a[18];
+    for (int r = 0; r < dlist_h && dtop + r < bl->nview; r++) {
+        const int slot = bl->view[dtop + r];
+        const lap_bl_row_t *d = &bl->row[slot];
+        const bool on = slot == pick;
+        const int ry = y + 1 + r;
+        const uint32_t age = now - d->last;
+        const int linked = linked_slot(d->addr);
+        const uint8_t at = on ? LAP_ATTR(LAP_BLACK, LAP_WHITE)
+                              : LAP_ATTR(age >= 30000u ? LAP_BLUE | LAP_BRIGHT : age < 2000u ? LAP_WHITE | LAP_BRIGHT : LAP_WHITE, LAP_BLACK);
+        lap_fill(x, ry, wd, 1, ' ', at);
+        if (linked >= 0) lap_put_cell(x, ry, (int16_t)('1' + linked), on ? at : LAP_ATTR(LAP_GREEN | LAP_BRIGHT, LAP_BLACK));
+        else lap_put_cell(x, ry, lap_bl_kind_letter(d->kind), on ? at : LAP_ATTR(kind_hue[d->kind], LAP_BLACK));
+        char label[32], many[16] = "";
         dev_label(d, label, sizeof(label));
-        addr_text(d->addr, a);
-        lap_fill(x, y + 1 + r, wd, 1, ' ', at);
-        if (linked >= 0) lap_put_cell(x, y + 1 + r, (int16_t)('1' + linked), on ? at : LAP_ATTR(LAP_GREEN | LAP_BRIGHT, LAP_BLACK));
-        put(x + 2, y + 1 + r, lw - 1, at, "%s", label);
-        put(x + 1 + lw + 1, y + 1 + r, 17, on ? at : LAP_ATTR(LAP_CYAN, LAP_BLACK), "%s", a);
-        put(x + 1 + lw + 19, y + 1 + r, 4, at, "%4d", d->rssi);
-        const uint32_t age = (lap_millis() - d->last) / 1000;
-        put(x + 1 + lw + 24, y + 1 + r, 5, at, "%4lus", (unsigned long)age);
+        const int alike = lap_bl_live(d, now);
+        if (alike > 1) snprintf(many, sizeof(many), " x%d", alike);
+        const int mw = (int)strlen(many), tw = lw - mw;
+        put(x + 2, ry, tw, at, "%s", label);
+        if (mw) {
+            const int lx = x + 2 + ((int)strlen(label) < tw ? (int)strlen(label) : tw);
+            put(lx, ry, mw, on ? at : LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK), "%s", many);
+        }
+        if (wide) {
+            char a[18];
+            addr_text(d->addr, a);
+            put(addr_x, ry, 17, on ? at : LAP_ATTR(LAP_CYAN, LAP_BLACK), "%s", a);
+        }
+        if (bars) level_ticks(bar_x, ry, d->avg / 16, at, on);
+        put(rssi_x, ry, 4, at, "%4d", d->rssi);
+        if (lap_bl_is_new(d, now)) put(seen_x, ry, 4, on ? at : LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), " new");
+        else if (age < 100000u) put(seen_x, ry, 4, at, "%3lus", (unsigned long)(age / 1000u));
+        else put(seen_x, ry, 4, at, "%3lum", (unsigned long)(age / 60000u));
+    }
+    if (bl->nview > dlist_h) {
+        char more[32];
+        snprintf(more, sizeof(more), " %d/%d ", dsel + 1, bl->nview);
+        put(x + wd - (int)strlen(more), dlist_y + dlist_h - 1, (int)strlen(more), hd, "%s", more);
     }
 }
 
@@ -1303,15 +1744,19 @@ static void notify_pane(int x, int y, int wd, int h)
 static const char *origin_word(int o) { return o == BXF_ORIGIN_PACK ? "pack" : o == BXF_ORIGIN_USER ? "yours" : "built-in"; }
 static void flow_list(int x, int y, int wd, int h)
 {
-    const bx_conn_t *c = shown();
+    const bool for_t = flows_for_target();
+    const bx_conn_t *c = for_t ? NULL : shown();
     const uint8_t hd = LAP_ATTR(LAP_CYAN, LAP_BLACK);
-    nfit = bxf_order(flib, c, c ? conn_name(c) : NULL, forder);
+    nfit = for_t ? bxf_order_by(flib, NULL, tgt.svc, tgt.nsvc, tgt.name, forder) : bxf_order(flib, c, c ? conn_name(c) : NULL, forder);
     const int detail_h = h >= 20 ? 6 : h >= 16 ? 5 : 3;
     flist_y = y + 1;
     flist_h = h - 1 - detail_h;
     if (flist_h < 1) flist_h = 1;
     const int ow = 9, sw = 6, nw = wd - 3 - ow - sw;
-    put(x, y, wd, hd, "  %-*s %-*s %s", nw, nfit ? "FLOW  (+ fits this device)" : "FLOW", ow - 1, "FROM", "STEPS");
+    char head[48];
+    if (for_t) snprintf(head, sizeof(head), "FLOW  (+ fits %.20s)", tgt.name[0] ? tgt.name : "the pick");
+    else snprintf(head, sizeof(head), "%s", nfit ? "FLOW  (+ fits this device)" : "FLOW");
+    put(x, y, wd, hd, "  %-*.*s %-*s %s", nw, nw, head, ow - 1, "FROM", "STEPS");
     if (fsel >= flib->n) fsel = flib->n ? flib->n - 1 : 0;
     fsmax = flib->n > flist_h ? flib->n - flist_h : 0;
     if (fshow && !dragging) {
@@ -1356,6 +1801,8 @@ static void flow_list(int x, int y, int wd, int h)
         }
         if (dy < flist_y + flist_h + detail_h)
             put(x, dy++, wd, LAP_ATTR(LAP_CYAN, LAP_BLACK), "for %s%s", m, e->writes ? "   W: writes, asks first" : "   R: reads only");
+        if (for_t && dy < flist_y + flist_h + detail_h)
+            put(x, dy++, wd, LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK), "ENTER connects to %.20s, then runs it", tgt.name[0] ? tgt.name : "the pick");
     }
     if (dy < flist_y + flist_h + detail_h && flib->bad)
         put(x, dy++, wd, LAP_ATTR(LAP_RED | LAP_BRIGHT, LAP_BLACK), "%d bad: %s line %d, %s", flib->bad, flib->err.where, flib->err.line, flib->err.msg);
@@ -1433,12 +1880,17 @@ static void flows_pane(int x, int y, int wd, int h)
 static int key_set(lap_btn_t *k)
 {
     const bool running = frun && frun->state == BXF_RUNNING;
-    if (!desk && tab == T_SCAN) {
-        const lap_btn_t b[6] = {KEY("CONNECT", 'c'), KEY("CONN+PAIR", 'j'), KEY(hold ? "RESUME" : "HOLD", 'h'),
-                                KEY("UUIDS", 'a'), KEY("NAME", 'm'), KEY("DISCONN", 'x')};
+    const bool tx = adv_h > 0 || adv_want;
+    if (tab == T_SCAN) {
+        /* ACTIONS first: CONNECT, FLOWS, READ, WRITE, ADVERTISE for the pick */
+        const lap_btn_t b[8] = {KEY(tx ? "STOP TX" : "ACTIONS", tx ? 'b' : 'k'), KEY("CONNECT", 'c'), KEY(bl->hold ? "RESUME" : "HOLD", 'h'),
+                                {"SORT", lap_bl_sort_word(bl->sort), 't', false, false, false},
+                                {"FILTER", filter_word(), 'v', bl->kinds || bl->named || bl->strong, false, false},
+                                KEY("NAME", 'm'), KEY("PAIR", 'j'), KEY("DISCONNECT", 'x')};
         memcpy(k, b, sizeof(b));
-        k[2].on = hold;
-        return 6;
+        k[0].on = tx;
+        k[2].on = bl->hold;
+        return desk ? 8 : 6;
     }
     if (desk && tab == T_FLOWS) {
         const lap_btn_t b[8] = {KEY("CONNECT", 'c'), KEY(fview_run && !running ? "LIST" : "RUN", '\r'), KEY("STOP", 'q'), KEY("RELOAD", 'o'),
@@ -1478,23 +1930,27 @@ static void draw(void)
 {
     W = lap_cols(); H = lap_rows();
     desk = W >= 90 && H >= 20;
-    if (!devs) return;
+    if (!bl) return;
     if (fitted && (scan == LAP_IO_EBUSY || scan == LAP_IO_EAGAIN) && !(lap_frame() % 25)) scan = lap_ble_scan_start();
     if (scan > 0) {
-        uint8_t payload[LAP_BLE_AD_MAX];
+        /* the adverts waiting, a bounded number a frame: a crowded room never
+           holds up the keys (the board keeps the newest few) */
+        static uint8_t payload[LAP_BLE_AD_MAX];
         lap_ble_advert_t a;
         int n;
-        for (int i = 0; i < 16 && (n = lap_ble_advert_next(scan, &a, payload, sizeof(payload))) >= 0; i++) heard(&a, payload, n);
+        for (int i = 0; i < 32 && (n = lap_ble_advert_next(scan, &a, payload, sizeof(payload))) >= 0; i++) heard(&a, payload, n);
         lap_operation_t s;
         if (!lap_ble_scan_status(scan, &s) && s.error) say("Scan error %ld", (long)s.error);
-        if (!(lap_frame() % 30) && ndev > 1 && !hold && lap_millis() - list_touched > LIST_SETTLE_MS) {     /* strongest first, keeping the pick */
-            const bxdev_t *pick = &devs[dsel < ndev ? dsel : 0];
-            uint8_t addr[6], type = pick->type;
-            memcpy(addr, pick->addr, sizeof(addr));
-            qsort(devs, (size_t)ndev, sizeof(bxdev_t), by_rssi);
-            for (int i = 0; i < ndev; i++) if (devs[i].type == type && !memcmp(devs[i].addr, addr, sizeof(addr))) dsel = i;
-        }
     }
+    /* the order moves only when nobody is moving the cursor; the pick stays picked */
+    lap_bl_tick(bl, lap_millis(), pick);
+    if (pick >= 0 && !bl->used[pick]) pick = -1;
+    if ((pick < 0 || lap_bl_view_index(bl, pick) < 0) && bl->nview) {
+        const int i = dsel < bl->nview ? (dsel < 0 ? 0 : dsel) : bl->nview - 1;
+        pick = bl->view[i];
+    }
+    adv_step();
+    pend_step();
     lap_ids_pump();                         /* the name library's one card job a frame */
     dialogs();
     events_in();
@@ -1521,8 +1977,7 @@ static void draw(void)
     hd = desk && H < 34 ? 4 : 6;            /* the header art's rows */
     ty = 1 + hd;
     body0 = ty + tr;
-    const bool help = desk && H >= 34;      /* a tall wide screen keeps a line of keyboard help over the keys */
-    body1 = H - kr - (help ? 1 : 0);
+    body1 = H - kr;
     /* the lists where they were drawn last frame; each takes only a finger that went down on it */
     dragging = lap_scroll_follow(&ddrag, &dtop, dsmax, dlist_y, dlist_y + dlist_h);
     dragging |= lap_scroll_follow(&gdrag, &gtop, gsmax, glist_y, glist_y + glist_h);
@@ -1538,7 +1993,7 @@ static void draw(void)
         /* three frames: the devices, the table, the notifications */
         const int lw = W * 40 / 100;
         const int nh = H >= 30 ? 8 : 6;
-        snprintf(t, sizeof(t), " DEVICES %d ", ndev);
+        snprintf(t, sizeof(t), " DEVICES %d ", bl->nview);
         lap_ui_bezel(0, body0, lw, body, t);
         scan_pane(1, body0 + 1, lw - 2, body - 2);
         /* the table's frame shows FLOWS while that tab is picked */
@@ -1551,7 +2006,7 @@ static void draw(void)
         lap_ui_bezel(lw - 1, body0 + body - nh, W - lw + 1, nh, t);
         notify_pane(lw, body0 + body - nh + 1, W - lw - 1, nh - 2);
     } else {
-        if (tab == T_SCAN) snprintf(t, sizeof(t), " SCAN %d ", ndev);
+        if (tab == T_SCAN) snprintf(t, sizeof(t), " SCAN %d ", bl->nview);
         else if (tab == T_GATT) snprintf(t, sizeof(t), " GATT [%d] ", cur + 1);
         else if (tab == T_NOTIFY) snprintf(t, sizeof(t), " NOTIFY %d ", nnotes);
         else snprintf(t, sizeof(t), " FLOWS %d ", flib ? flib->n : 0);
@@ -1567,9 +2022,6 @@ static void draw(void)
         lap_fill(0, 0, W, 1, ' ', LAP_ATTR(LAP_BLACK, LAP_WHITE));
         put(1, 0, W - 2, LAP_ATTR(LAP_BLACK, LAP_WHITE), "%s", message);
     }
-    if (help) put(1, H - kr - 1, W - 2, LAP_ATTR(LAP_BLUE | LAP_BRIGHT, LAP_BLACK), "%s",
-                  tab == T_FLOWS ? "ENTER run  Q stop  O reload flows  M name  P pair  C connect  X disconnect  1-3 slot  S save JSON"
-                                 : "C connect  J conn+pair  H hold  X disc  1-3 slot  R read  W write 01  N/U notify  M name  P pair  F flows  D walk  S save");
     lap_btn_t k[8];
     key_set(k);
     lap_ui_keys(0, H - kr, W, kr, k, nkeys, -1);
@@ -1583,12 +2035,12 @@ static void next_slot(void)
         if (conns[i] && (conns[i]->handle || conns[i]->nsvc)) { cur = i; gsel = gtop = 0; return; }
     }
 }
-static const bxdev_t *picked_dev(void) { return ndev && dsel < ndev ? &devs[dsel] : NULL; }
+static const lap_bl_row_t *picked_dev(void) { return bl && pick >= 0 && bl->used[pick] ? &bl->row[pick] : NULL; }
 /* MORE on the handheld's GATT keys: the rarer actions, one level down. */
 static void act_more(void)
 {
     if (dlg >= 0) return;
-    static const char *const more[] = {"Write 01 to the picked row", "Pair this device", "Save the table as JSON", "Walk the table again",
+    static const char *const more[] = {"Write bytes to the picked row", "Pair this device", "Save the table as JSON", "Walk the table again",
                                        "Disconnect this slot"};
     dlg = lap_choose(more, 5);
     dlg_kind = DLG_MORE;
@@ -1606,7 +2058,17 @@ static void soft(int b, int n)
 static void move(int by)
 {
     if (!desk && tab == T_NOTIFY) { ntop += by; if (ntop > nsmax) ntop = nsmax; if (ntop < 0) ntop = 0; }
-    else if (tab == T_SCAN) { dsel += by; if (dsel >= ndev) dsel = ndev - 1; if (dsel < 0) dsel = 0; dshow = true; list_touched = lap_millis(); }
+    else if (tab == T_SCAN) {
+        if (!bl->nview) return;
+        int i = pick >= 0 ? lap_bl_view_index(bl, pick) : -1;
+        i = i < 0 ? 0 : i + by;
+        if (i >= bl->nview) i = bl->nview - 1;
+        if (i < 0) i = 0;
+        pick = bl->view[i];
+        dsel = i;
+        dshow = true;
+        lap_bl_touch(bl, lap_millis());     /* the order holds while you move */
+    }
     else if (tab == T_FLOWS) {
         if (fview_run) return;
         const int n = flib ? flib->n : 0;
@@ -1630,7 +2092,7 @@ static bool key(lap_key_t k, char ch)
     case LAP_KEY_LEFT: tab = (tab + T_COUNT - 1) % T_COUNT; return true;
     case LAP_KEY_RIGHT: case LAP_KEY_TAB: tab = (tab + 1) % T_COUNT; return true;
     case LAP_KEY_ENTER:
-        if (tab == T_SCAN) connect_dev(picked_dev());
+        if (tab == T_SCAN) act_menu();
         else if (tab == T_GATT) act_read();
         else if (tab == T_FLOWS) act_run();
         return true;
@@ -1646,7 +2108,7 @@ static bool key(lap_key_t k, char ch)
 static void show_adv_services(void)
 {
     if (tab != T_SCAN || !picked_dev()) { say("Pick an advertiser in SCAN"); return; }
-    bxdev_t *d = &devs[dsel];
+    bxext_t *d = &ext[pick];
     if (!d->service_count) { say("No advertised service UUID heard"); return; }
     char line[80] = "UUIDs";
     int pos = 5;
@@ -1674,19 +2136,28 @@ static bool do_key(int ch)
 {
     switch (ch >= 'A' && ch <= 'Z' ? ch + 32 : ch) {
     case 'a': show_adv_services(); break;
-    case 'h': hold = !hold; list_touched = 0; held_out = 0; say("%s", hold ? "List held: new devices join at the bottom" : "List sorted by signal again"); break;
+    case 'h':
+        bl->hold = !bl->hold;
+        bl->held_out = 0;
+        bl->touched = 0;
+        lap_bl_dirty(bl);
+        say("%s", bl->hold ? "List held: rows and order stay, new devices are counted" : "List moving again");
+        break;
+    case 'k': if (tab == T_SCAN) act_menu(); else act_more(); break;
+    case 'v': view_menu(); break;
+    case 't': sort_next(); break;
+    case 'b': adv_stop(); break;
     case 'j': connect_pair(picked_dev()); break;
     case 'c': connect_dev(picked_dev()); break;
     case 'x': disconnect_cur(); break;
     case 'd': case 'g': case 'e': act_rewalk(); break;
     case 'r': act_read(); break;
-    case 'w': act_write(); break;           /* explicit: writes the one byte 01 */
+    case 'w': act_write(); break;           /* asks for the bytes, 01 offered */
     case 'n': act_notify(1); break;
     case 'u': act_notify(0); break;
     case 's': save_begin(); break;
     case 'm': act_name(); break;
     case 'p': act_pair(); break;
-    case 'k': act_more(); break;
     case 'f': tab = T_FLOWS; break;
     case 'q': act_stop(); break;
     case 'o': flows_reload(); say("Loading flows again"); break;
@@ -1723,8 +2194,11 @@ static bool touch(int col, int row)
     const int lw = desk ? W * 40 / 100 : W;
     if ((desk || tab == T_SCAN) && col < lw && row >= dlist_y && row < dlist_y + dlist_h) {
         const int i = dtop + row - dlist_y;
-        list_touched = lap_millis();
-        if (i < ndev) { if (i == dsel) connect_dev(&devs[i]); else { dsel = i; dshow = true; } }
+        lap_bl_touch(bl, lap_millis());
+        if (i < bl->nview) {
+            if (bl->view[i] == pick) act_menu();            /* a second tap on the pick: its ACTIONS */
+            else { pick = bl->view[i]; dsel = i; dshow = true; }
+        }
         if (desk) tab = T_SCAN;
         return true;
     }
@@ -1748,9 +2222,19 @@ static void enter(void)
 {
     lap_caps_t c;
     lap_caps(&c, sizeof(c));
-    devs = calloc(MAXDEV, sizeof(bxdev_t));
-    if (!devs) { lap_log("no memory"); lap_exit(); return; }
-    ndev = dsel = dtop = gsel = gtop = ntop = 0;
+    bl = calloc(1, sizeof(lap_bl_t));
+    ext = calloc(LAP_BL_MAX, sizeof(bxext_t));
+    if (!bl || !ext) { free(bl); free(ext); bl = NULL; ext = NULL; lap_log("no memory"); lap_exit(); return; }
+    lap_bl_init(bl);
+    bl->label = sort_label;
+    pick = -1;
+    memset(&tgt, 0, sizeof(tgt));
+    pend = PEND_NONE;
+    flows_for = false;
+    adv_h = 0;
+    adv_want = false;
+    adv_hw = (c.hardware & LAP_HW_BLE_ADVERTISER) != 0;
+    dsel = dtop = gsel = gtop = ntop = 0;
     memset(&ddrag, 0, sizeof(ddrag)); memset(&gdrag, 0, sizeof(gdrag)); memset(&ndrag, 0, sizeof(ndrag));
     dlist_y = dlist_h = glist_y = glist_h = nlist_y = nlist_h = dsmax = gsmax = nsmax = 0;
     dragging = false; dshow = gshow = true;
@@ -1786,6 +2270,9 @@ static void enter(void)
 static void leave(void)
 {
     if (scan > 0) lap_ble_scan_stop(scan);
+    if (adv_h > 0) lap_ble_advertise_stop(adv_h);
+    adv_h = 0;
+    adv_want = false;
     if (dlg >= 0) lap_dialog_cancel(dlg);
     dlg = -1;
     for (int i = 0; i < BX_MAX_CONN; i++) {
@@ -1793,8 +2280,10 @@ static void leave(void)
         free(conns[i]);
         conns[i] = NULL;
     }
-    free(devs);
-    devs = NULL;
+    free(bl);
+    bl = NULL;
+    free(ext);
+    ext = NULL;
     free(save.buf);
     save.buf = NULL;
     flows_free();
@@ -1811,6 +2300,6 @@ LAP_ICON_PX("....................", "....77777777........", "...7744444477......
             "...77444444773b.....", "....77777777.33b....", "..............33b...", "...............33b..",
             "................33b.", ".................33b");
 
-LAP_APP(.id = "ble_explorer", .name = "BLE EXPLORER", .sub = "scan, GATT and flows", .version = "2.3.1",
-        .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .enter = enter, .leave = leave,
+LAP_APP(.id = "ble_explorer", .name = "BLE EXPLORER", .sub = "scan, GATT and flows", .version = "2.4.0",
+        .author = "LakeShark", .icon = LAP_ICON_TOWER, .color = LAP_CYAN, .flags = LAP_CAP_RADIO_TX, .enter = enter, .leave = leave,
         .draw = draw, .key = key, .touch = touch);

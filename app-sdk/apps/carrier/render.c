@@ -3,14 +3,18 @@
 #include "internal.h"
 #include "art.h"
 #include "ui.h"
+#include "pic.h"
+#include "room.h"
 
 /* Materials past the shared six, made once per scene in this order. */
-static int m_steel, m_gun, m_police, m_alien, m_rock, m_star[4], m_fire, m_flash, m_ring, m_moon, m_hull_panel;
-static int m_wall, m_deck, m_hazard, m_window, m_red;     /* the station inside */
+static int m_steel, m_gun, m_police, m_alien, m_rock, m_star[4], m_fire, m_flash, m_ring, m_moon;
+static int m_hull, m_hull_dark, m_frame, m_bay_wall, m_bay_high, m_bay_deck, m_bay_floor, m_wall, m_deck, m_hazard;     /* the station inside */
 static int m_plate, m_panel, m_ceil, m_trim, m_strip, m_neon, m_neon2, m_pane, m_glow;   /* on foot */
 static int m_band[4];           /* the walls' lower band, a colour a room: teal, blue, amber, red */
 static int m_seat, m_scr;       /* the cockpit: the pilot's seat, a screen's dark glass */
-static void unwalk(l3_scene *sc);
+/* A function of its own on the stack: folded into its caller, its locals would lie under everything the caller calls. */
+#define DEEP __attribute__((noinline))
+static void hull_seams(const l3_mesh *m, const l3_xform *at, uint8_t ink, uint8_t rim);
 enum { P_EARTH, P_DESERT, P_ICE, P_LAVA, P_BARREN, P_GAS, P_TYPES };
 static l3_vec star_world[3][64];
 static uint32_t prepared_seed;
@@ -32,7 +36,7 @@ static int planet_type(const game_planet *p) {
     return (int)(p->seed % 5);
 }
 
-static l3_scene *space_done, *walk_done;    /* the scenes whose materials are in */
+static l3_scene *space_done;            /* the scene whose materials are in */
 static void prepare(l3_scene *sc) {
     cg->scene = sc;
     cg->render_ready = true;
@@ -42,7 +46,7 @@ static void prepare(l3_scene *sc) {
     l3_fog(sc, 0, 0, 0);
     l3_outline(sc, LAP_BLACK);
     l3_sky(sc, LAP_DOT_CLEAR, LAP_DOT_CLEAR);   /* ui_view paints space behind */
-    if (sc != space_done) {     /* a scene keeps its materials: add them once (32 at most) */
+    if (sc != space_done) {          /* a scene keeps its materials: add them once (32 at most) */
         static const uint8_t engine[] = {12}, glass[] = {LAP_BLACK, LAP_BLUE, 12}, dark[] = {LAP_BLACK, 8},
                              slot[] = {LAP_BLACK}, lamp[] = {11};
         l3_material(sc, engine, 1, 0, L3_UNLIT | L3_GLOW);
@@ -66,18 +70,13 @@ static void prepare(l3_scene *sc) {
         m_fire = l3_material(sc, fire, 1, 0, L3_UNLIT | L3_GLOW);
         m_flash = l3_material(sc, flash, 1, 0, L3_UNLIT);
         /* the station inside: panelled walls, a darker deck, hazard yellow, lit windows */
-        static const uint8_t wall[] = {8}, deck[] = {LAP_BLACK, 8}, hazard[] = {LAP_BLACK, LAP_YELLOW, 11},
-                             window[] = {12}, red[] = {9};
-        m_wall = l3_material(sc, wall, 1, 0, 0);     /* one flat grey: the ribs and lights draw the shape */
-        m_deck = l3_material(sc, deck, 2, .35f, 0);
+        static const uint8_t wall[] = {LAP_BLACK, 8, LAP_WHITE}, deck[] = {LAP_BLACK, 8, LAP_WHITE}, hazard[] = {LAP_BLACK, LAP_YELLOW, 11};
+        m_wall = l3_material(sc, wall, 3, 0, 0);
+        m_deck = l3_material(sc, deck, 3, .15f, 0);
         m_hazard = l3_material(sc, hazard, 3, .2f, 0);
-        m_window = l3_material(sc, window, 1, 0, L3_UNLIT | L3_GLOW);
-        m_red = l3_material(sc, red, 1, 0, L3_UNLIT | L3_GLOW);
         m_ring = l3_material(sc, ring, 4, .1f, 0);
         static const uint8_t moon[] = {LAP_BLACK, 8, LAP_WHITE};
         m_moon = l3_material(sc, moon, 3, 0, 0);
-        static const uint8_t panel_close[] = {LAP_BLACK, 8, LAP_WHITE};
-        m_hull_panel = l3_material(sc, panel_close, 3, .25f, 0);   /* your hull's dark panels in the bay */
         space_done = sc;
     }
     for (int k = 0; k < 3; k++)
@@ -90,55 +89,67 @@ static void prepare(l3_scene *sc) {
     prepared_seed = 0;
 }
 
-/* The walk view's own scene and its own inks: a scene holds 32 materials,
-   and space's set plus these went past it (the last ones fell back to grey).
-   The six shared ones keep their places for art.h. */
-static int w_steel, w_hazard, w_panel;
-void render_walk_forget(void) { walk_done = NULL; }   /* its scene is freed: a new one may land at the same address */
-static void prepare_walk(l3_scene *sc) {
-    cg->scene = sc;
-    cg->render_ready = true;
-    prepared_seed = 0;
-    l3_reserve(sc, 1100, 3072, 3072);     /* edges, deck grid, seams and the cockpit are each a command: 400 dropped the last third */
-    l3_sky(sc, LAP_DOT_CLEAR, LAP_DOT_CLEAR);
-    if (sc == walk_done) return;
-    walk_done = sc;
+/* The walk view's own inks. The six shared ones keep their places for art.h. */
+static int w_steel, w_hazard, w_panel, b_wall, b_deck, b_shade, b_hazard, b_window, b_red, b_steel, b_panel;
+static bool walk_ready;
+void render_walk_forget(void) { walk_ready = false; room_close(); }
+DEEP static void prepare_walk(void) {
+    if (walk_ready) return;
+    walk_ready = true;
     static const uint8_t engine[] = {12}, glass[] = {LAP_BLACK, LAP_BLUE, 12}, dark[] = {LAP_BLACK, 8},
                          slot[] = {LAP_BLACK}, lamp[] = {11};
-    l3_material(sc, engine, 1, 0, L3_UNLIT | L3_GLOW);
-    l3_material(sc, glass, 3, .9f, 0);
-    l3_material(sc, dark, 2, 0, 0);
-    l3_material(sc, L3_RAMP_GREY, 4, .5f, 0);
-    l3_material(sc, slot, 1, 0, L3_UNLIT);
-    l3_material(sc, lamp, 1, 0, L3_UNLIT | L3_GLOW);
+    room_material(engine, 1, 0, true);
+    room_material(glass, 3, .9f, false);
+    room_material(dark, 2, 0, false);
+    room_material(L3_RAMP_GREY, 4, .5f, false);
+    room_material(slot, 1, 0, true);
+    room_material(lamp, 1, 0, true);
     /* its own steel and hazard: space's names keep space's numbers */
-    static const uint8_t steel[] = {8, LAP_WHITE, 15}, hazard[] = {LAP_YELLOW, 11};
-    /* flat like the rest on foot: dithered, the hull's dim belly seen from under it
-       was one even checker from end to end, a dark mass with no shape */
-    w_steel = l3_material(sc, steel, 3, .3f, L3_FLAT);
+    static const uint8_t steel[] = {LAP_BLACK, 8, LAP_WHITE, 15}, hazard[] = {LAP_BLACK, LAP_YELLOW, 11};
+    /* everything takes the light in dither, from its own colour down to black: at one dot
+       a cell that was speckle, at two it is a wall with a lamp on it */
+    w_steel = room_material(steel, 4, .2f, false);
     static const uint8_t hull_panel[] = {LAP_BLACK, 8, LAP_WHITE};
-    w_panel = l3_material(sc, hull_panel, 3, .2f, L3_FLAT);       /* the hull's dark panels, close by */
-    w_hazard = l3_material(sc, hazard, 2, .2f, L3_FLAT);     /* flat paint: dithered with black it was a checker */
-    /* clean panels, a navy deck, a coloured band a room, warm light strips,
-       neon, windows on space. Flat inks, no dither: each face one clean tone
-       (dithered and doubled to half resolution, a grey ramp was all speckle) */
-    static const uint8_t band[4][2] = {{LAP_CYAN, 14}, {LAP_BLUE, 12}, {LAP_YELLOW, 11}, {LAP_RED, 9}};
-    for (int k = 0; k < 4; k++) m_band[k] = l3_material(sc, band[k], 2, 0, L3_FLAT);
-    static const uint8_t panel[] = {LAP_WHITE, 15}, ceil_in[] = {8, LAP_WHITE}, deck_in[] = {8, LAP_BLUE},
-                         trim[] = {8, LAP_WHITE}, strip[] = {11}, neon_c[] = {14}, neon_m[] = {13},
+    w_panel = room_material(hull_panel, 3, .2f, false);       /* the hull's dark panels, close by */
+    w_hazard = room_material(hazard, 3, .1f, false);
+    static const uint8_t band[4][3] = {{LAP_BLACK, LAP_CYAN, 14}, {LAP_BLACK, LAP_BLUE, 12}, {LAP_BLACK, LAP_YELLOW, 11}, {LAP_BLACK, LAP_RED, 9}};
+    for (int k = 0; k < 4; k++) m_band[k] = room_material(band[k], 3, 0, false);
+    static const uint8_t panel[] = {LAP_BLACK, 8, LAP_WHITE, 15}, ceil_in[] = {LAP_BLACK, 8, LAP_WHITE}, deck_in[] = {LAP_BLACK, 8, LAP_WHITE},
+                         trim[] = {LAP_BLACK, 8, LAP_WHITE}, strip[] = {11}, neon_c[] = {14}, neon_m[] = {13},
                          pane[] = {LAP_BLACK, LAP_BLACK, LAP_BLACK, LAP_BLUE}, glow[] = {15};
-    m_panel = l3_material(sc, panel, 2, 0, L3_FLAT);
-    m_ceil = l3_material(sc, ceil_in, 2, 0, L3_FLAT);
-    m_plate = l3_material(sc, deck_in, 2, 0, L3_FLAT);
-    m_trim = l3_material(sc, trim, 2, 0, L3_FLAT);
-    m_glow = l3_material(sc, glow, 1, 0, L3_UNLIT | L3_GLOW);
-    m_strip = l3_material(sc, strip, 1, 0, L3_UNLIT | L3_GLOW);
-    m_neon = l3_material(sc, neon_c, 1, 0, L3_UNLIT | L3_GLOW);
-    m_neon2 = l3_material(sc, neon_m, 1, 0, L3_UNLIT | L3_GLOW);
-    m_pane = l3_material(sc, pane, 4, .15f, 0);  /* black glass, blue only in its glint: lit or glossy it went sky blue or white */
-    static const uint8_t seat_in[] = {LAP_RED, 9}, scr_in[] = {LAP_BLUE};
-    m_seat = l3_material(sc, seat_in, 2, .2f, L3_FLAT);
-    m_scr = l3_material(sc, scr_in, 1, 0, L3_UNLIT);
+    m_panel = room_material(panel, 4, 0, false);
+    m_ceil = room_material(ceil_in, 3, 0, false);
+    m_plate = room_material(deck_in, 3, .1f, false);
+    m_trim = room_material(trim, 3, 0, false);
+    m_glow = room_material(glow, 1, 0, true);
+    m_strip = room_material(strip, 1, 0, true);
+    m_neon = room_material(neon_c, 1, 0, true);
+    m_neon2 = room_material(neon_m, 1, 0, true);
+    m_pane = room_material(pane, 4, .15f, false);  /* black glass, blue only in its glint: lit or glossy it went sky blue or white */
+    static const uint8_t seat_in[] = {LAP_BLACK, LAP_RED, 9}, scr_in[] = {LAP_BLUE};
+    static const uint8_t frame_in[] = {8, LAP_WHITE, 15};
+    static const uint8_t bay_in[] = {LAP_BLUE, 12, LAP_WHITE}, bdeck_in[] = {8, LAP_WHITE, 15};
+    static const uint8_t hull_in[] = {8, LAP_WHITE, 15}, hdark_in[] = {LAP_BLACK, 8, LAP_WHITE};
+    m_hull = room_material(hull_in, 3, 0, false);   /* your ship on its pad: never darker than the deck's shadow */
+    m_hull_dark = room_material(hdark_in, 3, 0, false);
+    m_bay_wall = room_material(bay_in, 3, 0, false);  /* the bay outside the glass: cold, and lit */
+    static const uint8_t high_in[] = {8, LAP_BLUE, LAP_BLUE}, bfloor_in[] = {LAP_BLACK, 8, LAP_WHITE};
+    m_bay_high = room_material(high_in, 3, 0, false);
+    m_bay_floor = room_material(bfloor_in, 3, 0, false);      /* a deck darker than the hull that stands on it */
+    m_bay_deck = room_material(bdeck_in, 3, 0, false);
+    m_frame = room_material(frame_in, 3, 0, false);   /* door frames: the brightest thing on a wall, so you see where to go */
+    m_seat = room_material(seat_in, 3, .1f, false);
+    m_scr = room_material(scr_in, 1, 0, true);
+    /* the bay as seen from the seat */
+    static const uint8_t wall[] = {LAP_BLACK, 8, LAP_WHITE}, shade[] = {LAP_BLACK, LAP_BLACK, 8}, window[] = {12}, red[] = {9};
+    b_wall = room_material(wall, 3, 0, false);
+    b_deck = room_material(wall, 3, .15f, false);
+    b_shade = room_material(shade, 3, 0, false);          /* the shadow under the hull */
+    b_hazard = room_material(hazard, 3, .2f, false);
+    b_window = room_material(window, 1, 0, true);
+    b_red = room_material(red, 1, 0, true);
+    b_steel = room_material(steel, 4, .3f, false);
+    b_panel = room_material(wall, 3, .25f, false);
 }
 
 void cg_render_reset(void) {
@@ -437,6 +448,9 @@ static float hull_rear(int cls) {       /* how far the hull reaches behind its c
     return rear[cls];
 }
 
+/* In space on lap3d's scene, in the bay (no scene) on the room's picture. */
+static void flame_dot(l3_scene *sc, l3_vec p, float size, uint8_t ink) { if (sc) l3_point(sc, p, size, ink); else room_point(p, fmaxf(1, size), ink); }
+static void flame_line(l3_scene *sc, l3_vec a, l3_vec b, uint8_t ink) { if (sc) l3_line(sc, a, b, ink); else room_line(a, b, ink | ROOM_AIR | ROOM_WIDE); }
 /* `where` keeps the bay's puffs and space's apart: a switch starts the wake over */
 static void drive_flame(l3_scene *sc, l3_vec position, l3_quat attitude, float mr, float heat, int where) {
     static int last_where = -1;
@@ -478,7 +492,7 @@ static void drive_flame(l3_scene *sc, l3_vec position, l3_quat attitude, float m
         float a = puffs[i].age / puffs[i].life;
         if (a >= 1 || l3_dot(l3_sub(puffs[i].at, render_eye), render_fwd) < mr * .6f) continue;
         uint8_t ink = a < .1f ? 15 : a < .25f ? 14 : a < .5f ? 12 : a < .78f ? LAP_BLUE : 8;
-        l3_point(sc, puffs[i].at, a < .15f ? 3 : a < .45f ? 2 : 1, ink);
+        flame_dot(sc, puffs[i].at, a < .15f ? 3 : a < .45f ? 2 : 1, ink);
     }
 
     if (heat <= .02f) return;
@@ -490,8 +504,9 @@ static void drive_flame(l3_scene *sc, l3_vec position, l3_quat attitude, float m
         const float zt = l3_dot(l3_sub(n, render_eye), render_fwd);
         /* the nozzle's halo: light blue round deep blue. Points keep their dots against
            later points; lines drawn later win over both. */
-        l3_point(sc, n, 3 + heat * 2 * flick, 12);
-        l3_point(sc, n, 4 + heat * 3 * flick, LAP_BLUE);
+        if (sc) flame_dot(sc, n, 3 + heat * 2 * flick, 12);
+        flame_dot(sc, n, 4 + heat * 3 * flick, LAP_BLUE);
+        if (!sc) flame_dot(sc, n, 3 + heat * 2 * flick, 12);       /* there the last one lies on top */
         /* the flame: six blue tongues fanned round a white core, the core drawn last
            so the white-hot root shows through */
         for (int s = 6; s >= 0; s--) {
@@ -504,10 +519,10 @@ static void drive_flame(l3_scene *sc, l3_vec position, l3_quat attitude, float m
             float ze = l3_dot(l3_sub(tip, render_eye), render_fwd);     /* never reach back to the camera */
             if (ze < zmin && zt > zmin) tip = l3_add(root, l3_scale(l3_sub(tip, root), (zt - zmin) / (zt - ze)));
             l3_vec a = l3_add(root, l3_scale(l3_sub(tip, root), .4f));
-            l3_line(sc, root, a, s ? 14 : 15);
-            l3_line(sc, a, tip, s ? LAP_BLUE : 12);
+            flame_line(sc, root, a, s ? 14 : 15);
+            flame_line(sc, a, tip, s ? LAP_BLUE : 12);
         }
-        l3_point(sc, n, 1 + heat * flick, 15);       /* overdrawn by nothing after it */
+        flame_dot(sc, n, 1 + heat * flick, 15);       /* overdrawn by nothing after it */
     }
 }
 
@@ -555,7 +570,6 @@ void game_render(l3_scene *sc) {
         return;
     if (cg->scene != sc || !cg->render_ready)
         prepare(sc);
-    unwalk(sc);
     system_materials(sc);
     game_view *v = &cg->v;
     game_player *p = &v->player;
@@ -583,8 +597,9 @@ void game_render(l3_scene *sc) {
         else trail = l3_quat_slerp(trail, look, 1 - expf(-tdt / .33f));
         trailing = true;
         l3_vec f = l3_quat_rotate(trail, l3v(0, 0, -1)), u = l3_quat_rotate(trail, l3v(0, 1, 0));
-        render_eye = l3_add(p->position, l3_add(l3_scale(f, -mr * 3.0f), l3_scale(u, mr * 1.15f)));
-        render_fwd = l3_norm(l3_sub(l3_scale(f, 1), l3_scale(u, .18f)));
+        /* from higher up than level flight would: the top of a hull is what tells it from another */
+        render_eye = l3_add(p->position, l3_add(l3_scale(f, -mr * 2.7f), l3_scale(u, mr * 1.85f)));
+        render_fwd = l3_norm(l3_sub(l3_scale(f, 1), l3_scale(u, .30f)));
         render_up = l3_norm(l3_sub(u, l3_scale(render_fwd, l3_dot(u, render_fwd))));
         if (render_cam_yaw != 0 || render_cam_pitch != 0) {     /* swung round: the same distance, looking at the ship */
             l3_quat o = l3_quat_mul(trail, l3_quat_euler(render_cam_yaw, render_cam_pitch, 0));
@@ -593,9 +608,16 @@ void game_render(l3_scene *sc) {
             render_up = l3_norm(l3_sub(u, l3_scale(render_fwd, l3_dot(u, render_fwd))));
         }
     } else trailing = false;
-    if (render_view == 1) l3_lamp(sc, 0, render_eye, .7f, 700);   /* the floodlight from the camera: lights your hull */
+    if (render_view == 1) {     /* one light on your hull, from ahead and high on the left: it falls off across the plates */
+        const l3_vec right = l3_cross(render_fwd, render_up);
+        l3_lamp(sc, 0, l3_add(p->position, l3_add(l3_scale(right, -mr * 1.5f), l3_add(l3_scale(render_up, mr * 1.7f), l3_scale(render_fwd, mr * .5f)))), .62f, mr * 4.4f);
+        const float heat = fminf(1.3f, fmaxf(0, p->throttle) + (p->boost_left > 0 || p->cruising ? .5f : 0));
+        const l3_vec tail = l3_quat_rotate(p->attitude, l3v(0, .1f, 1));
+        l3_lamp(sc, 1, l3_add(p->position, l3_scale(tail, mr * .95f)), heat * .5f, mr * 1.5f);   /* the drive on its own metal */
+    }
     l3_camera(sc, render_eye, l3_add(render_eye, render_fwd), ui_fov());
     l3_camera_up(sc, render_up);
+    l3_outline(sc, PIC_EDGE);
     l3_begin(sc);
     stars(sc);
     if (v->jump != JUMP_TUNNEL) {
@@ -604,69 +626,65 @@ void game_render(l3_scene *sc) {
         ships(sc);
         if (render_view == 1) {         /* your own hull, with its drive lit by the throttle */
             l3_xform t = l3_pose(p->position, p->attitude, mr * .5f);
+            l3_tag(sc, PIC_HULL);
             l3_draw_mesh(sc, game_mesh(game_player_class()), &t, m_steel);
+            l3_tag(sc, 0);
             plume(sc, p, mr);
         } else puffs_n = 0;
         if (render_extra) render_extra(sc);
         effects(sc);
     }
     l3_end(sc);
+    pic_edges(sc, 8, LAP_WHITE);
 }
 
 /* The hangar's boxes never move: the first frame collects them into one
    mesh, later frames draw it. As traced boxes (shapes looked at over every
    dot they might cover) the bay took the Nano 400 ms a frame. */
 #define HANGAR_BOXES 96
-static l3_vec hg_v[HANGAR_BOXES * 8];
-static uint16_t hg_idx[HANGAR_BOXES * 36];
-static uint8_t hg_mats[HANGAR_BOXES * 12];
+#define HANGAR_TUBES 6
+#define TUBE_SIDES 10
+#define PAD_SIDES 40
+static l3_vec hg_v[HANGAR_BOXES * 8 + HANGAR_TUBES * TUBE_SIDES * 2 + PAD_SIDES];
+static uint16_t hg_idx[HANGAR_BOXES * 36 + HANGAR_TUBES * (TUBE_SIDES * 2 - 2) * 2 * 3 + (PAD_SIDES - 2) * 3];
+static uint8_t hg_mats[HANGAR_BOXES * 12 + HANGAR_TUBES * (TUBE_SIDES * 2 - 2) * 2 + PAD_SIDES - 2];
 static l3_mesh hg_mesh = {hg_v, hg_idx, hg_mats, 0, 0};
-static int hg_collect;          /* 1: box_at adds to the mesh; 2: built, box_at does nothing */
 
 static void box_at(l3_scene *sc, float x, float y, float z, float hx, float hy, float hz, int mat) {
-    if (hg_collect == 2) return;
-    if (hg_collect == 1) {
-        int nv = hg_mesh.nv, nt = hg_mesh.ntri;
-        if (nv + 8 > HANGAR_BOXES * 8) return;
-        /* corners by bit: 1 = +x, 2 = +y, 4 = +z; faces counter-clockwise from outside */
-        static const uint8_t face[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
-        for (int k = 0; k < 8; k++)
-            hg_v[nv + k] = l3v(x + (k & 1 ? hx : -hx), y + (k & 2 ? hy : -hy), z + (k & 4 ? hz : -hz));
-        for (int f = 0; f < 6; f++) {
-            uint16_t *t = &hg_idx[nt * 3];
-            const uint8_t *q = face[f];
-            t[0] = (uint16_t)(nv + q[0]); t[1] = (uint16_t)(nv + q[1]); t[2] = (uint16_t)(nv + q[2]);
-            t[3] = (uint16_t)(nv + q[0]); t[4] = (uint16_t)(nv + q[2]); t[5] = (uint16_t)(nv + q[3]);
-            hg_mats[nt] = hg_mats[nt + 1] = (uint8_t)mat;
-            nt += 2;
-        }
-        hg_mesh.nv = nv + 8;
-        hg_mesh.ntri = nt;
-        return;
-    }
     l3_xform t = l3_pose(l3v(x, y, z), l3_quat_euler(0, 0, 0), 1);
     l3_box(sc, &t, l3v(hx, hy, hz), mat);
 }
-
-/* Walking leaves its near clip and its lamps 2 and 3 on the scene; every
-   other view puts them back. */
-static bool walked, bay_lit;
-int walk_drawn;                 /* triangles drawn in the last walk frame */
-static void unwalk(l3_scene *sc) {
-    if (bay_lit) {          /* the bay's fill lamp and the burn's glow stay in the bay */
-        bay_lit = false;
-        l3_lamp(sc, 2, l3v(0, 0, 0), 0, 1);
-        l3_lamp(sc, 3, l3v(0, 0, 0), 0, 1);
-    }
-    if (!walked) return;
-    walked = false;
-    l3_clip(sc, .5f, 26000);
-    l3_outline(sc, LAP_BLACK);
-    l3_shadows(sc, false);
-    l3_flags(sc, 0);
-    l3_lamp(sc, 2, l3v(0, 0, 0), 0, 1);
-    l3_lamp(sc, 3, l3v(0, 0, 0), 0, 1);
+static void hg_tri(int a, int b, int c, int mat) {
+    uint16_t *t = &hg_idx[hg_mesh.ntri * 3];
+    t[0] = (uint16_t)a; t[1] = (uint16_t)b; t[2] = (uint16_t)c;
+    hg_mats[hg_mesh.ntri++] = (uint8_t)mat;
 }
+static void hg_box(float x, float y, float z, float hx, float hy, float hz, int mat) {
+    /* corners by bit: 1 = +x, 2 = +y, 4 = +z; faces counter-clockwise from outside */
+    static const uint8_t face[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
+    const int nv = hg_mesh.nv;
+    if (nv + 8 > HANGAR_BOXES * 8) return;
+    for (int k = 0; k < 8; k++) hg_v[nv + k] = l3v(x + (k & 1 ? hx : -hx), y + (k & 2 ? hy : -hy), z + (k & 4 ? hz : -hz));
+    for (int f = 0; f < 6; f++) { const uint8_t *q = face[f]; hg_tri(nv + q[0], nv + q[1], nv + q[2], mat); hg_tri(nv + q[0], nv + q[2], nv + q[3], mat); }
+    hg_mesh.nv = nv + 8;
+}
+static void hg_tube(l3_vec a, l3_vec b, float r, int mat) {        /* after the boxes */
+    const l3_vec along = l3_norm(l3_sub(b, a)), u = l3_norm(l3_cross(along, fabsf(along.y) < .9f ? l3v(0, 1, 0) : l3v(1, 0, 0))), v = l3_cross(along, u);
+    const int nv = hg_mesh.nv;
+    for (int k = 0; k < TUBE_SIDES; k++) {
+        const float t = k * 2 * CG_PI / TUBE_SIDES;
+        const l3_vec out = l3_add(l3_scale(u, r * cosf(t)), l3_scale(v, r * sinf(t)));
+        hg_v[nv + k] = l3_add(a, out); hg_v[nv + TUBE_SIDES + k] = l3_add(b, out);
+    }
+    for (int k = 0; k < TUBE_SIDES; k++) {
+        const int n = (k + 1) % TUBE_SIDES, p = nv + TUBE_SIDES;
+        hg_tri(nv + k, nv + n, p + n, mat); hg_tri(nv + k, p + n, p + k, mat);
+        if (k > 1) { hg_tri(p, p + k - 1, p + k, mat); hg_tri(nv, nv + k, nv + k - 1, mat); }
+    }
+    hg_mesh.nv = nv + TUBE_SIDES * 2;
+}
+
+int walk_drawn;                 /* faces that show in the last walk picture */
 
 /* Your hull seen close, in the bay or on foot: its AM_DARK panels drawn in a
    lighter hull grey. Built for far-off ships, black-and-grey panels made the
@@ -676,16 +694,84 @@ static uint8_t hull_mats[HULL_TRIS];
 static l3_mesh hull_close;
 static const l3_mesh *hull_from;
 static int hull_panel = -1;
-static const l3_mesh *hull_up_close(const l3_mesh *m, int panel) {
+static bool hull_cold;
+/* The player's hull as drawn: half its size each way, and its middle, in mesh units. */
+void render_hull_shape(l3_vec *half, l3_vec *middle) {
+    const l3_mesh *m = game_mesh(game_player_class());
+    *half = *middle = l3v(0, 0, 0);
+    if (!m || !m->nv) return;
+    l3_vec lo = m->v[0], hi = m->v[0];
+    for (int i = 1; i < m->nv; i++) {
+        const l3_vec v = m->v[i];
+        lo = l3v(fminf(lo.x, v.x), fminf(lo.y, v.y), fminf(lo.z, v.z));
+        hi = l3v(fmaxf(hi.x, v.x), fmaxf(hi.y, v.y), fmaxf(hi.z, v.z));
+    }
+    *half = l3_scale(l3_sub(hi, lo), .5f);
+    *middle = l3_scale(l3_add(hi, lo), .5f);
+}
+static const l3_mesh *hull_up_close(const l3_mesh *m, int panel, bool cold) {
     if (!m || !m->mats || m->ntri > HULL_TRIS) return m;
-    if (hull_from != m || hull_panel != panel) {
-        for (int i = 0; i < m->ntri; i++) hull_mats[i] = m->mats[i] == AM_DARK ? (uint8_t)panel : m->mats[i];
+    if (hull_from != m || hull_panel != panel || hull_cold != cold) {
+        for (int i = 0; i < m->ntri; i++) hull_mats[i] = m->mats[i] == AM_DARK ? (uint8_t)panel : cold && m->mats[i] == AM_ENGINE ? AM_DARK : m->mats[i];     /* parked: the drives are out */
         hull_close = *m;
         hull_close.mats = hull_mats;
         hull_from = m;
         hull_panel = panel;
+        hull_cold = cold;
     }
     return &hull_close;
+}
+
+/* The hull's plates: a line along every edge where two of its faces meet at an angle,
+   lifted a hair off the metal. Found once a hull. */
+/* `rim`: the ink of the edges that stand against the background from where you are, 0 for none. */
+static void hull_seams(const l3_mesh *m, const l3_xform *at, uint8_t ink, uint8_t rim) {   /* after room_end */
+    static const l3_mesh *from;
+    static uint16_t seam[96][2];
+    static l3_vec lift[96], face[96][2];
+    static int seams;
+    if (!m) return;
+    if (from != m) {
+        from = m;
+        seams = 0;
+        for (int i = 0; i < m->ntri; i++)
+            for (int j = i + 1; j < m->ntri && seams < 96; j++) {
+                uint16_t e[2];
+                int n = 0;
+                for (int a = 0; a < 3 && n < 2; a++)
+                    for (int b = 0; b < 3; b++) {
+                        const uint16_t p = m->idx[i * 3 + a], q = m->idx[j * 3 + b];
+                        if (p == q || cg_len(l3_sub(m->v[p], m->v[q])) < 1e-4f) { e[n++] = p; break; }
+                    }
+                if (n < 2) continue;
+                l3_vec f[2];
+                for (int k = 0; k < 2; k++) {
+                    const uint16_t *t = &m->idx[(k ? j : i) * 3];
+                    f[k] = l3_norm(l3_cross(l3_sub(m->v[t[1]], m->v[t[0]]), l3_sub(m->v[t[2]], m->v[t[0]])));
+                }
+                if (l3_dot(f[0], f[1]) > .985f) continue;       /* one flat plate in two halves */
+                seam[seams][0] = e[0]; seam[seams][1] = e[1];
+                face[seams][0] = f[0]; face[seams][1] = f[1];
+                lift[seams++] = l3_scale(l3_norm(l3_add(f[0], f[1])), .012f);
+            }
+    }
+    for (int i = 0; i < seams; i++) {
+        const l3_vec a = l3_apply(at, l3_add(m->v[seam[i][0]], lift[i])), b = l3_apply(at, l3_add(m->v[seam[i][1]], lift[i]));
+        uint8_t with = ink;
+        if (rim) {
+            const l3_vec o = l3_apply(at, l3v(0, 0, 0)), to = l3_sub(render_eye, l3_scale(l3_add(a, b), .5f));
+            const bool one = l3_dot(l3_sub(l3_apply(at, face[i][0]), o), to) > 0, two = l3_dot(l3_sub(l3_apply(at, face[i][1]), o), to) > 0;
+            if (one != two) with = rim;
+        }
+        room_line(a, b, with);
+    }
+}
+
+/* She stands with her nose to the big door, a little low on her front leg, and the
+   ramp comes down under it: walking away and turning round you see her face and back. */
+#define HULL_REST 7.f
+static l3_xform hull_on_pad(const walk_hull *h) {
+    return l3_pose(l3v(-h->mesh.x, h->mesh.y + h->half_length * sinf(HULL_REST * CG_RAD), -h->mesh.z), l3_quat_euler(180, -HULL_REST, 0), h->scale);
 }
 
 /* The layout as one mesh, rebuilt when it changes. Boxes are shapes traced
@@ -700,11 +786,12 @@ static walk_box walk_built[WALK_BOXES];
 static int walk_built_n = -1;
 static l3_mesh walk_mesh = {walk_v, walk_idx, walk_mats, 0, 0};
 /* the furniture, in its own mesh so it alone casts the sun's shadows (the
-   ceiling would shade the whole room); it shares the corners */
+   ceiling would shade the whole room). Its own corners: every mesh works out all it is given */
 #define WALK_PROPS (WALK_BOXES)
+static l3_vec walk_pv[WALK_PROPS * 8];
 static uint16_t walk_pidx[WALK_PROPS * 36];
 static uint8_t walk_pmats[WALK_PROPS * 12];
-static l3_mesh walk_props = {walk_v, walk_pidx, walk_pmats, 0, 0};
+static l3_mesh walk_props = {walk_pv, walk_pidx, walk_pmats, 0, 0};
 static bool walk_casts(int kind) {
     return kind == WB_SEAT || kind == WB_CONSOLE || kind == WB_CRATE || kind == WB_TABLE || kind == WB_BUNK ||
            kind == WB_ENGINE || kind == WB_PIPE || kind == WB_CLAMP || kind == WB_RIB;
@@ -714,7 +801,10 @@ static bool walk_casts(int kind) {
 static struct { l3_vec c; float face_x, half_y, half_z; } walk_pane[WALK_PANES];
 static int walk_panes;
 
+static bool walk_aboard;
 static int walk_mat(const walk_box *x, int i) {
+    if (!walk_aboard && x->kind == WB_WALL) return m_bay_wall;
+    if (!walk_aboard && x->kind == WB_FLOOR) return m_bay_floor;
     switch (x->kind) {
     case WB_FLOOR: case WB_RAMP: case WB_PAD: return m_plate;
     case WB_CEILING: return m_ceil;
@@ -722,7 +812,7 @@ static int walk_mat(const walk_box *x, int i) {
     case WB_SEAT: case WB_CONSOLE: return AM_DARK;
     case WB_CLAMP: case WB_HAZARD: case WB_PIPE: return w_hazard;
     case WB_WINDOW: return m_pane;      /* dark glass, stars drawn on it */
-    case WB_LIGHT: return m_strip;
+    case WB_LIGHT: return m_glow;
     case WB_CRATE: return (i * 7) % 3 ? m_trim : w_hazard;
     case WB_ENGINE: return w_steel;
     default: return m_panel;            /* walls and ceilings */
@@ -738,81 +828,111 @@ static float walk_yaw_built, walk_pitch_built;
 
 /* One box into a mesh: its corners, and the faces turned to the eye. A
    caster keeps all six: the sun's pass needs the faces it sees. */
+static l3_vec walk_ahead;                /* where you look, for what cannot be seen */
 static void walk_part_in(l3_vec c, l3_vec half, int mat, l3_vec eye, bool cast) {
-    int nv = walk_mesh.nv;
     l3_mesh *m = cast ? &walk_props : &walk_mesh;
+    l3_vec *v = cast ? walk_pv : walk_v;
     uint16_t *idx = cast ? walk_pidx : walk_idx;
     uint8_t *mats = cast ? walk_pmats : walk_mats;
-    int nt = m->ntri;
-    if (nv + 8 > WALK_PARTS * 8 || nt + 12 > (cast ? WALK_PROPS : WALK_PARTS) * 12) return;
+    int nv = m->nv, nt = m->ntri;
+    if (nv + 8 > (cast ? WALK_PROPS : WALK_PARTS) * 8 || nt + 12 > (cast ? WALK_PROPS : WALK_PARTS) * 12) return;
+    if (!cast) {        /* outside a cone of 66 degrees round the look: nothing of it is on the glass */
+        const l3_vec d = l3_sub(c, eye);
+        const float on = l3_dot(d, walk_ahead), off = sqrtf(fmaxf(0, l3_dot(d, d) - on * on));
+        const float slack = off * .4067f - on * .9135f;
+        if (slack > 0 && slack * slack > l3_dot(half, half)) return;
+    }
     /* corners by bit: 1 = +x, 2 = +y, 4 = +z; faces counter-clockwise from outside */
     static const uint8_t face[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
-    for (int k = 0; k < 8; k++)
-        walk_v[nv + k] = l3v(c.x + (k & 1 ? half.x : -half.x), c.y + (k & 2 ? half.y : -half.y), c.z + (k & 4 ? half.z : -half.z));
     const bool shows[6] = {eye.x < c.x - half.x, eye.x > c.x + half.x, eye.y < c.y - half.y,
                            eye.y > c.y + half.y, eye.z < c.z - half.z, eye.z > c.z + half.z};
+    int at[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     for (int f = 0; f < 6; f++) {
         if (!cast && !shows[f]) continue;
         const uint8_t *q = face[f];
+        for (int k = 0; k < 4; k++)
+            if (at[q[k]] < 0) {
+                at[q[k]] = nv;
+                v[nv++] = l3v(c.x + (q[k] & 1 ? half.x : -half.x), c.y + (q[k] & 2 ? half.y : -half.y), c.z + (q[k] & 4 ? half.z : -half.z));
+            }
         uint16_t *t = &idx[nt * 3];
-        t[0] = (uint16_t)(nv + q[0]); t[1] = (uint16_t)(nv + q[1]); t[2] = (uint16_t)(nv + q[2]);
-        t[3] = (uint16_t)(nv + q[0]); t[4] = (uint16_t)(nv + q[2]); t[5] = (uint16_t)(nv + q[3]);
+        t[0] = (uint16_t)at[q[0]]; t[1] = (uint16_t)at[q[1]]; t[2] = (uint16_t)at[q[2]];
+        t[3] = (uint16_t)at[q[0]]; t[4] = (uint16_t)at[q[2]]; t[5] = (uint16_t)at[q[3]];
         mats[nt] = mats[nt + 1] = (uint8_t)mat;
         nt += 2;
     }
-    walk_mesh.nv = walk_props.nv = nv + 8;
+    m->nv = nv;
     m->ntri = nt;
+}
+/* Every flat face drawn anew each picture (the cockpit's struts, the bay outside), as one
+   mesh: as a command each, a third of the picture's time went into keeping their books. */
+#define FACES 512
+static l3_vec face_v[FACES * 4];
+static uint16_t face_i[FACES * 6];
+static uint8_t face_m[FACES * 2];
+static l3_mesh faces = {face_v, face_i, face_m, 0, 0};
+static void quad(l3_vec a, l3_vec b, l3_vec c, l3_vec d, int mat) {
+    if (faces.nv + 4 > FACES * 4) return;
+    const l3_vec e = walk_eye_built;
+    if (l3_dot(l3_sub(a, e), walk_ahead) < .06f && l3_dot(l3_sub(b, e), walk_ahead) < .06f && l3_dot(l3_sub(c, e), walk_ahead) < .06f && l3_dot(l3_sub(d, e), walk_ahead) < .06f) return;
+    const bool turn = l3_dot(l3_cross(l3_sub(b, a), l3_sub(c, a)), l3_sub(a, e)) >= 0;     /* seen from behind: the other way round */
+    const int n = faces.nv, t = faces.ntri;
+    face_v[n] = a; face_v[n + 1] = turn ? d : b; face_v[n + 2] = c; face_v[n + 3] = turn ? b : d;
+    static const uint8_t k[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; i++) face_i[t * 3 + i] = (uint16_t)(n + k[i]);
+    face_m[t] = face_m[t + 1] = (uint8_t)mat;
+    faces.nv = n + 4;
+    faces.ntri = t + 2;
 }
 static void walk_part(l3_vec c, l3_vec half, int mat, l3_vec eye) { walk_part_in(c, half, mat, eye, false); }
 
 /* The cockpit, front room aboard: walk.c's boxes stay the solid layout, these
-   are what you see. F is the canopy wall's inner face, z grows toward the door. */
+   are what you see. F is the nose end of the glass, z grows toward the door, 2.9 m on. */
 static bool ck_on;
 static float ck_F, ck_hw;
+#define CK_W 1.5f       /* half its width: a tight room, the corridor behind it is twice that */
 static bool in_cockpit(const walk_box *x) {
     return ck_on && (x->kind == WB_SEAT || x->kind == WB_CONSOLE || x->kind == WB_WINDOW) && x->c.z < ck_F + 3.2f;
 }
-/* a cockpit part into the room mesh, remembered for its edges */
-#define CK_PARTS 32
-static struct { l3_vec c, half; } ck_parts[CK_PARTS];
-static int ck_nparts;
-static void ck_part(l3_vec c, l3_vec half, int mat, l3_vec eye, bool cast) {
-    walk_part_in(c, half, mat, eye, cast);
-    if (ck_nparts < CK_PARTS) { ck_parts[ck_nparts].c = c; ck_parts[ck_nparts].half = half; ck_nparts++; }
+/* its edges, drawn as one-dot lines once the picture is in */
+#define CK_EDGES 700
+static struct { l3_vec a, b; uint8_t ink; } ck_edges[CK_EDGES];
+static int ck_nedges, ck_medges;    /* all of them, and those the mesh put in */
+static void ck_edge(l3_vec a, l3_vec b, uint8_t ink) {
+    if (ck_nedges < CK_EDGES) { ck_edges[ck_nedges].a = a; ck_edges[ck_nedges].b = b; ck_edges[ck_nedges++].ink = ink; }
 }
-static void cockpit_mesh(l3_vec eye) {
-    ck_nparts = 0;
-    const float F = ck_F, hw = ck_hw, dhw = hw - .95f, S = F + 1.55f;
-    /* the canopy: a solid panel to dash height, glass above, a header beam, two
-       mullions and a sill */
-    ck_part(l3v(0, .47f, F - .1f), l3v(hw, .47f, .1f), m_panel, eye, false);
-    ck_part(l3v(0, 1.62f, F - .1f), l3v(hw, .68f, .1f), m_pane, eye, false);
-    ck_part(l3v(0, 2.38f, F - .06f), l3v(hw, .1f, .14f), m_trim, eye, false);
-    for (int s = -1; s <= 1; s += 2) ck_part(l3v(s * hw * .36f, 1.62f, F - .02f), l3v(.05f, .68f, .06f), m_trim, eye, false);
-    ck_part(l3v(0, .97f, F + .03f), l3v(hw, .03f, .1f), m_trim, eye, false);
-    /* the flight console: a body to 0.7 m, a hood along the glass; its sloped
-       face is drawn live with the screens */
-    ck_part(l3v(0, .35f, F + .38f), l3v(dhw, .35f, .38f), m_trim, eye, true);
-    ck_part(l3v(0, 1.0f, F + .17f), l3v(dhw, .05f, .17f), m_trim, eye, false);
-    for (int s = -1; s <= 1; s += 2) {      /* end cheeks, and the low side consoles */
-        ck_part(l3v(s * dhw, .62f, F + .5f), l3v(.04f, .32f, .3f), m_trim, eye, false);
-        ck_part(l3v(s * (hw - .35f), .38f, F + 1.3f), l3v(.28f, .38f, .38f), m_trim, eye, true);
-    }
-    /* the pilot's seat: base, pedestal, cushion, back, headrest, armrests */
-    ck_part(l3v(0, .04f, S), l3v(.25f, .04f, .25f), m_trim, eye, false);
-    ck_part(l3v(0, .2f, S), l3v(.09f, .16f, .09f), m_trim, eye, false);
-    ck_part(l3v(0, .44f, S), l3v(.3f, .08f, .25f), m_seat, eye, true);
-    ck_part(l3v(0, .95f, S + .22f), l3v(.3f, .42f, .07f), m_seat, eye, true);
-    ck_part(l3v(0, 1.46f, S + .24f), l3v(.17f, .1f, .05f), m_seat, eye, false);
+static void ck_part(l3_vec c, l3_vec h, int mat, l3_vec eye, bool cast) {
+    walk_part_in(c, h, mat, eye, cast);
+    l3_vec k[8];
+    for (int j = 0; j < 8; j++)
+        k[j] = l3v(c.x + (j & 1 ? h.x : -h.x), c.y + (j & 2 ? h.y : -h.y), c.z + (j & 4 ? h.z : -h.z));
+    for (int j = 0; j < 8; j++)
+        for (int axis = 1; axis <= 4; axis <<= 1)
+            if (!(j & axis)) ck_edge(k[j], k[j | axis], LAP_BLACK);
+}
+DEEP static void cockpit_mesh(l3_vec eye) {
+    ck_nedges = 0;
+    const float F = ck_F, S = F + 1.2f;
+    /* the pilot's seat on its step: a deep shell with side bolsters, seen from behind */
+    ck_part(l3v(0, .05f, S), l3v(.52f, .05f, .42f), m_trim, eye, false);
+    ck_part(l3v(0, .25f, S), l3v(.1f, .16f, .1f), AM_DARK, eye, false);
+    ck_part(l3v(0, .46f, S), l3v(.25f, .07f, .26f), m_seat, eye, true);
+    ck_part(l3v(0, .76f, S + .24f), l3v(.21f, .26f, .06f), m_frame, eye, true);
+    ck_part(l3v(0, .74f, S + .31f), l3v(.05f, .24f, .015f), AM_DARK, eye, false);
+    ck_part(l3v(0, 1.12f, S + .24f), l3v(.12f, .08f, .05f), m_seat, eye, false);
     for (int s = -1; s <= 1; s += 2) {
-        ck_part(l3v(s * .37f, .66f, S - .02f), l3v(.05f, .035f, .24f), m_trim, eye, false);
-        ck_part(l3v(s * .37f, .55f, S + .12f), l3v(.03f, .1f, .03f), m_trim, eye, false);
+        ck_part(l3v(s * .24f, .74f, S + .18f), l3v(.04f, .26f, .12f), m_seat, eye, true);       /* bolsters */
+        ck_part(l3v(s * .24f, 1.005f, S + .18f), l3v(.04f, .012f, .12f), m_band[2], eye, false);     /* the disc's light on their tops */
+        ck_part(l3v(s * .34f, .68f, S - .08f), l3v(.05f, .035f, .24f), m_trim, eye, false);
+        ck_part(l3v(s * .3f, .7f, S - .08f), l3v(.012f, .02f, .24f), m_band[2], eye, false);
+        ck_part(l3v(s * (CK_W - .19f), .36f, F + 1.75f), l3v(.18f, .36f, .55f), m_trim, eye, true);      /* the side consoles */
+        ck_part(l3v(s * (CK_W - .37f), .7f, F + 1.75f), l3v(.02f, .02f, .55f), m_band[2], eye, false);   /* their lit edge */
     }
-    /* the overhead switch panel */
-    ck_part(l3v(0, 2.33f, F + 1.2f), l3v(.5f, .05f, .45f), m_trim, eye, false);
+    ck_part(l3v(0, 2.3f, F + 1.95f), l3v(.5f, .05f, .22f), m_trim, eye, false);       /* the switches overhead */
+    ck_medges = ck_nedges;
 }
 
-static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, float pitch, bool aboard) {
+DEEP static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, float pitch, bool aboard) {
     if (n == walk_built_n && !memcmp(walk_built, b, (size_t)n * sizeof *b) && !memcmp(&eye, &walk_eye_built, sizeof eye) &&
         yaw == walk_yaw_built && pitch == walk_pitch_built)
         return;
@@ -820,8 +940,9 @@ static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, flo
     const float yr = yaw * CG_RAD, pr = pitch * CG_RAD;
     const l3_vec fwd = l3v(sinf(yr) * cosf(pr), sinf(pr), -cosf(yr) * cosf(pr));
     const float cone = 66 * CG_RAD;
-    int order[WALK_BOXES], m = 0;
-    float key[WALK_BOXES];
+    static int order[WALK_BOXES];           /* draw() runs on the board's own small stack: nothing large lives on it */
+    static float key[WALK_BOXES];
+    int m = 0;
     for (int i = 0; i < n; i++) {
         const walk_box *x = &b[i];
         /* the eye's distance to the box (0 inside it) */
@@ -842,6 +963,7 @@ static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, flo
         order[j] = i;
     }
     walk_mesh.nv = walk_mesh.ntri = walk_props.nv = walk_props.ntri = 0;
+    walk_ahead = fwd;
     walk_panes = 0;
     float side = 0, zmin = 1e9f, zmax = -1e9f;      /* the ship's outer walls, for windows; its length, for room colours */
     for (int i = 0; i < n; i++) {
@@ -849,30 +971,58 @@ static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, flo
         if (b[i].kind == WB_FLOOR) { zmin = fminf(zmin, b[i].c.z - b[i].half.z); zmax = fmaxf(zmax, b[i].c.z + b[i].half.z); }
     }
     ck_on = aboard && side > 1;
-    ck_F = zmin + .2f;                  /* the floor runs 0.2 m under the canopy wall */
+    ck_F = zmin - 2.9f;                 /* the corridor's deck starts at the cockpit's door */
+    if (ck_on) zmin -= 3;               /* the room colours count from the nose */
     ck_hw = side - .1f;
     if (ck_on) cockpit_mesh(eye);
     for (int o = 0; o < m; o++) {
         const int i = order[o];
         const walk_box *x = &b[i];
         if (in_cockpit(x)) continue;    /* drawn as the cockpit instead */
+        if (x->kind == WB_DOOR && x->half.y > 1) continue;  /* the bay's big door: bay_front draws it */
         walk_part_in(x->c, x->half, walk_mat(x, i), eye, walk_casts(x->kind));
         if (x->kind == WB_CEILING) {        /* light panels down the length, three rows on a wide ceiling */
             const bool along_z = x->half.z >= x->half.x;
             const float run = along_z ? x->half.z : x->half.x, wide = along_z ? x->half.x : x->half.z;
-            const int rows = wide > 6 ? 3 : 1;
+            const int rows = wide > 6 ? 0 : 1;       /* the bay has its lamp bars */
             const float y = x->c.y - x->half.y - .02f;
+            const float deep = aboard ? .06f : .2f;
+            for (float u = -run + (aboard ? .9f : 3); u < run; u += aboard ? 1.3f : 6)     /* beams, always as far apart: they shrink with distance */
+                walk_part(along_z ? l3v(x->c.x, y - deep, x->c.z + u) : l3v(x->c.x + u, y - deep, x->c.z),
+                          along_z ? l3v(x->half.x, deep, deep) : l3v(deep, deep, x->half.z), AM_DARK, eye);
             for (int r = 0; r < rows; r++) {
-                const float across = rows == 1 ? 0 : (r - 1) * wide * .55f;
-                for (float u = -run + 1.4f; u <= run - 1.2f; u += 2.6f) {
+                const float across = 0;
+                for (float u = -run + 1.55f; u <= run - .5f; u += 1.3f) {      /* between two beams */
                     const l3_vec c = along_z ? l3v(x->c.x + across, y, x->c.z + u) : l3v(x->c.x + u, y, x->c.z + across);
-                    walk_part(c, along_z ? l3v(.32f, .02f, .8f) : l3v(.8f, .02f, .32f), m_glow, eye);
+                    walk_part(c, along_z ? l3v(.08f, .02f, .34f) : l3v(.34f, .02f, .08f), m_glow, eye);     /* a line of lamps running away from you */
                 }
             }
             continue;
         }
-        if (x->kind == WB_DOOR) {           /* a neon edge under the frame */
-            walk_part(l3v(x->c.x, x->c.y - x->half.y - .02f, x->c.z), l3v(x->half.x + .01f, .02f, x->half.z + .01f), m_neon, eye);
+        if (x->kind == WB_DOOR) {           /* the frame's two posts under its header */
+            if (x->half.y > 1) continue;
+            const bool across = x->half.x > x->half.z;
+            const float w = across ? x->half.x : x->half.z, d = (across ? x->half.z : x->half.x) + .02f, h = (x->c.y - x->half.y) / 2;
+            for (int s = -1; s <= 1; s += 2)
+                walk_part(across ? l3v(x->c.x + s * (w - .05f), h, x->c.z) : l3v(x->c.x, h, x->c.z + s * (w - .05f)),
+                          across ? l3v(.07f, h, d) : l3v(d, h, .07f), m_frame, eye);
+            walk_part(l3v(x->c.x, h * 2 + .04f, x->c.z), across ? l3v(w, .05f, d) : l3v(d, .05f, w), m_frame, eye);
+            continue;
+        }
+        if ((x->kind == WB_CRATE || x->kind == WB_CONSOLE || x->kind == WB_TABLE || x->kind == WB_ENGINE || x->kind == WB_CLAMP) &&
+            x->c.y - x->half.y < .06f)      /* a dark foot: what stands on the deck stands on it */
+            walk_part(l3v(x->c.x, .012f, x->c.z), l3v(x->half.x + .08f, .012f, x->half.z + .08f), AM_SLOT, eye);
+        if (x->kind == WB_CRATE)            /* its lid, a hand wider than the box */
+            walk_part(l3v(x->c.x, x->c.y + x->half.y - .05f, x->c.z), l3v(x->half.x + .03f, .05f, x->half.z + .03f), m_frame, eye);
+        if (x->kind == WB_RAMP && aboard) { /* the hatch down: a dark opening in an amber frame */
+            const float hx = x->half.x, hz = x->half.z;
+            walk_part(l3v(x->c.x, .006f, x->c.z), l3v(hx, .006f, hz), AM_SLOT, eye);
+            for (int s = -1; s <= 1; s += 2) {
+                walk_part(l3v(x->c.x + s * hx, .02f, x->c.z), l3v(.07f, .02f, hz + .07f), w_hazard, eye);
+                walk_part(l3v(x->c.x, .02f, x->c.z + s * hz), l3v(hx, .02f, .07f), w_hazard, eye);
+                walk_part(l3v(x->c.x + s * .26f, 1.25f, zmax - .28f), l3v(.04f, 1.2f, .04f), w_hazard, eye);   /* the ladder on the end wall */
+            }
+            for (int k = 0; k < 7; k++) walk_part(l3v(x->c.x, .3f + k * .32f, zmax - .28f), l3v(.24f, .03f, .03f), w_hazard, eye);
             continue;
         }
         if (x->kind != WB_WALL) continue;
@@ -881,18 +1031,21 @@ static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, flo
         const bool along_z = x->half.z >= x->half.x;
         const float run = along_z ? x->half.z : x->half.x;
         if (run < .6f) continue;
-        const float base = x->c.y - x->half.y, top = x->c.y + x->half.y;
+        const float base = x->c.y - x->half.y;
         const l3_vec thick = along_z ? l3v(x->half.x + .025f, 0, 0) : l3v(0, 0, x->half.z + .025f);
         const l3_vec len = along_z ? l3v(0, 0, run) : l3v(run, 0, 0);
         {   /* a coloured band to waist height: cockpit teal, corridor blue, hold amber, engines red; the hangar teal */
             const float f = zmax > zmin ? (x->c.z - zmin) / (zmax - zmin) : 0;
             const int room = !aboard ? 0 : f < .28f ? 0 : f < .42f ? 1 : f < .78f ? 2 : 3;
             const l3_vec bt = along_z ? l3v(x->half.x + .012f, 0, 0) : l3v(0, 0, x->half.z + .012f);
-            const float h = fminf(.55f, x->half.y);
+            const float h = fminf(.36f, x->half.y);
             walk_part(l3v(x->c.x, base + h, x->c.z), l3_add(l3_add(bt, len), l3v(0, h, 0)), m_band[room], eye);
         }
         walk_part(l3v(x->c.x, base + .07f, x->c.z), l3_add(l3_add(thick, len), l3v(0, .035f, 0)), m_neon, eye);
-        walk_part(l3v(x->c.x, top - .18f, x->c.z), l3_add(l3_add(thick, len), l3v(0, .03f, 0)), i % 3 ? m_strip : m_neon2, eye);
+        if (aboard && along_z && side > 0 && fabsf(x->c.x) > side - .3f)      /* the hull's ribs, one under every beam */
+            for (float u = -run + .7f; u < run; u += 1.3f)
+                if (fabsf(u) > 2.5f)         /* not across the window */
+                    walk_part(l3v(x->c.x, 1.2f, x->c.z + u), l3v(x->half.x + .11f, 1.2f, .07f), m_trim, eye);
         if (aboard && along_z && side > 0 && fabsf(x->c.x) > side - .3f && run > 1.4f && walk_panes < WALK_PANES) {
             const float hz = fminf(run - .5f, 2.4f);
             /* glass set back in a deep frame: head, sill and jambs stand 15 cm out
@@ -921,13 +1074,33 @@ static void walk_mesh_build(const walk_box *b, int n, l3_vec eye, float yaw, flo
    glass, so they slide behind the frame as you walk and turn, as real distant
    stars do (drawn on the pane they looked painted on). c/h are the glass's centre
    and half sizes, `thin` the axis it faces along. A faint glint crosses the glass. */
-static void window_view(l3_scene *sc, l3_vec eye, const float c[3], const float h[3], int thin, float t) {
+static l3_vec ck_bay;           /* the bay round the ship: half width, height, half length */
+DEEP static void window_view(l3_vec eye, const float c[3], const float h[3], int thin, float t) {
     const float e[3] = {eye.x, eye.y, eye.z};
     const float side = e[thin] > c[thin] ? 1 : -1;            /* the room's side of the glass */
     const float face = c[thin] + side * (h[thin] + .025f);
     const float gap = face - e[thin];
     if (gap * side >= 0) return;                               /* behind the glass: nothing to see */
     const int u = thin == 0 ? 1 : 0, v = thin == 2 ? 1 : 2;   /* the glass's two in-plane axes */
+    if (thin != 1 && ck_bay.x > 0) {    /* docked: the bay's wall goes by outside, its foot, catwalk and ribs */
+        const int up = 1, along = thin == 0 ? 2 : 0;
+        const float wall = -side * (thin == 0 ? ck_bay.x : ck_bay.z), k = gap / (wall - e[thin]);
+        const float lo = c[up] - h[up] * .96f, hi = c[up] + h[up] * .96f, l = c[along] - h[along] * .94f, q = c[along] + h[along] * .94f;
+        const float level[2] = {-1.4f, -1.4f + ck_bay.y * .8f};
+        float y[4] = {lo, 0, 0, hi};
+        for (int i = 0; i < 2; i++) y[i + 1] = cg_clamp(e[up] + (level[i] - e[up]) * k, lo, hi);
+        const int mat[3] = {m_bay_floor, m_bay_wall, m_bay_high};
+        #define ON_GLASS(Y, Z, lift) (thin == 0 ? l3v(face + side * (lift), Y, Z) : l3v(Z, Y, face + side * (lift)))
+        for (int i = 0; i < 3; i++)
+            if (y[i + 1] - y[i] > .01f) quad(ON_GLASS(y[i], l, 0), ON_GLASS(y[i], q, 0), ON_GLASS(y[i + 1], q, 0), ON_GLASS(y[i + 1], l, 0), mat[i]);
+        for (int i = -12; i <= 12; i++) {
+            const float a = e[along] + (i * 5 - .5f - e[along]) * k, b = e[along] + (i * 5 + .5f - e[along]) * k;
+            const float z0 = cg_clamp(a, l, q), z1 = cg_clamp(b, l, q);
+            if (z1 - z0 > .005f) quad(ON_GLASS(y[1], z0, .006f), ON_GLASS(y[1], z1, .006f), ON_GLASS(hi, z1, .006f), ON_GLASS(hi, z0, .006f), m_bay_high);
+        }
+        #undef ON_GLASS
+        return;
+    }
     /* the same sky through every window: one fixed set of directions out of the ship */
     uint32_t r = 0x5747u;
     for (int s = 0; s < 260; s++) {
@@ -940,7 +1113,7 @@ static void window_view(l3_scene *sc, l3_vec eye, const float c[3], const float 
         float p[3];
         p[thin] = face; p[u] = pu; p[v] = pv;
         uint8_t ink = s % 7 == 0 ? ((int)(t * 2.3f + s) % 3 ? 15 : 7) : s % 3 ? 7 : s % 5 ? 12 : 8;
-        l3_point(sc, l3v(p[0], p[1], p[2]), s % 11 ? 1 : 1.6f, ink);
+        room_point(l3v(p[0], p[1], p[2]), s % 11 ? 1 : 1.6f, ink);
     }
     /* the glint: two thin slanted streaks on the glass (not on a canopy this wide:
        they crossed its braces into an X) */
@@ -949,7 +1122,7 @@ static void window_view(l3_scene *sc, l3_vec eye, const float c[3], const float 
         a[thin] = b[thin] = face;
         a[u] = c[u] - h[u] * (.55f - g * .18f); b[u] = c[u] - h[u] * (.25f - g * .18f);
         a[v] = c[v] - h[v] * .8f;               b[v] = c[v] + h[v] * .8f;
-        l3_line(sc, l3v(a[0], a[1], a[2]), l3v(b[0], b[1], b[2]), 8);
+        room_line(l3v(a[0], a[1], a[2]), l3v(b[0], b[1], b[2]), 8);
     }
 }
 
@@ -958,18 +1131,10 @@ static void window_view(l3_scene *sc, l3_vec eye, const float c[3], const float 
    its twelve edges in black (only real edges, so the floor is not the stepped
    black mess full outlines made of it), the deck a metre grid and the ceiling
    its panel seams, so you can read distance. Twelve metres round you. */
-static void walk_lines(l3_scene *sc, const walk_box *b, int n, l3_vec eye)
+static void walk_lines(const walk_box *b, int n, l3_vec eye)
 {
     const float reach = 12.f;
-    for (int i = 0; ck_on && i < ck_nparts; i++) {     /* the cockpit's parts */
-        const l3_vec c = ck_parts[i].c, h = ck_parts[i].half;
-        l3_vec k[8];
-        for (int j = 0; j < 8; j++)
-            k[j] = l3v(c.x + (j & 1 ? h.x : -h.x), c.y + (j & 2 ? h.y : -h.y), c.z + (j & 4 ? h.z : -h.z));
-        for (int j = 0; j < 8; j++)
-            for (int axis = 1; axis <= 4; axis <<= 1)
-                if (!(j & axis)) l3_line(sc, k[j], k[j | axis], LAP_BLACK);
-    }
+    for (int i = 0; i < ck_nedges; i++) room_line(ck_edges[i].a, ck_edges[i].b, ck_edges[i].ink);
     for (int i = 0; i < n; i++) {
         const walk_box *x = &b[i];
         if (x->kind == WB_LIGHT || in_cockpit(x)) continue;  /* light strips glow; the cockpit edges its own parts */
@@ -982,33 +1147,28 @@ static void walk_lines(l3_scene *sc, const walk_box *b, int n, l3_vec eye)
                        x->c.z + (j & 4 ? x->half.z : -x->half.z));
         for (int j = 0; j < 8; j++)              /* each corner to its neighbour along +x, +y, +z */
             for (int axis = 1; axis <= 4; axis <<= 1)
-                if (!(j & axis)) l3_line(sc, k[j], k[j | axis], LAP_BLACK);
+                if (!(j & axis)) room_line(k[j], k[j | axis], LAP_BLACK);
         if (x->kind == WB_FLOOR || x->kind == WB_PAD) {
-            const float y = x->c.y + x->half.y + .04f;   /* clear of the deck, or the depth test hides it */
-            const float x0 = fmaxf(x->c.x - x->half.x, eye.x - 9), x1 = fminf(x->c.x + x->half.x, eye.x + 9);
-            const float z0 = fmaxf(x->c.z - x->half.z, eye.z - 9), z1 = fminf(x->c.z + x->half.z, eye.z + 9);
+            const float y = x->c.y + x->half.y, plank = ck_on ? .5f : 4, joint = ck_on ? 1 : 4;
+            const float x0 = fmaxf(x->c.x - x->half.x, eye.x - 14), x1 = fminf(x->c.x + x->half.x, eye.x + 14);
+            const float z0 = fmaxf(x->c.z - x->half.z, eye.z - 14), z1 = fminf(x->c.z + x->half.z, eye.z + 14);
             if (x0 >= x1 || z0 >= z1) continue;
-            for (float gx = ceilf(x0); gx < x1; gx += 1) l3_line(sc, l3v(gx, y, z0), l3v(gx, y, z1), 8);
-            for (float gz = ceilf(z0); gz < z1; gz += 1) l3_line(sc, l3v(x0, y, gz), l3v(x1, y, gz), 8);
+            for (float gx = ceilf(x0 / plank) * plank; gx < x1; gx += plank) room_line(l3v(gx, y, z0), l3v(gx, y, z1), LAP_BLACK);
+            for (float gz = ceilf(z0 / joint) * joint; gz < z1; gz += joint) room_line(l3v(x0, y, gz), l3v(x1, y, gz), LAP_BLACK);
         } else if (x->kind == WB_WALL) {            /* panel seams up both faces */
             const bool along_z = x->half.z >= x->half.x;
             const float run = along_z ? x->half.z : x->half.x, y0 = x->c.y - x->half.y, y1 = x->c.y + x->half.y;
-            const float face = (along_z ? x->half.x : x->half.z) + .04f;
+            const float face = along_z ? x->half.x : x->half.z;
             for (float u = -run + 1.2f; u < run - .3f; u += 1.2f)
                 for (int s = -1; s <= 1; s += 2) {
                     const l3_vec p = along_z ? l3v(x->c.x + s * face, 0, x->c.z + u) : l3v(x->c.x + u, 0, x->c.z + s * face);
                     if (fabsf(p.x - eye.x) + fabsf(p.z - eye.z) > reach) continue;
-                    l3_line(sc, l3v(p.x, y0, p.z), l3v(p.x, y1, p.z), 8);
+                    room_line(l3v(p.x, y0, p.z), l3v(p.x, y1, p.z), LAP_BLACK);
                 }
-        } else if (x->kind == WB_CEILING) {
-            const float y = x->c.y - x->half.y - .04f;
-            const bool along_z = x->half.z >= x->half.x;
-            const float run = along_z ? x->half.z : x->half.x;
-            for (float u = -run + 1.3f; u < run; u += 1.3f) {
-                const l3_vec a = along_z ? l3v(x->c.x - x->half.x, y, x->c.z + u) : l3v(x->c.x + u, y, x->c.z - x->half.z);
-                const l3_vec c = along_z ? l3v(x->c.x + x->half.x, y, x->c.z + u) : l3v(x->c.x + u, y, x->c.z + x->half.z);
-                if (fabsf((along_z ? a.z : a.x) - (along_z ? eye.z : eye.x)) < reach) l3_line(sc, a, c, LAP_BLACK);
-            }
+        } else if (x->kind == WB_CEILING && x->half.x < 6) {       /* its seams run away from you like the deck's */
+            const float y = x->c.y - x->half.y;
+            for (float gx = -2.5f; gx < 3; gx += 1)
+                if (fabsf(gx) < x->half.x) room_line(l3v(gx, y, eye.z - 14), l3v(gx, y, eye.z + 14), LAP_BLACK);
         }
     }
 }
@@ -1018,116 +1178,282 @@ static void walk_lines(l3_scene *sc, const walk_box *b, int n, l3_vec eye)
    consoles, switch lights on the hood and overhead, the stick and throttle,
    the canopy's corner braces and the sky through the glass. */
 static float ck_frac(float v) { return cg_clamp(v > 1.5f ? v / 100 : v, 0, 1); }
-static void ck_screen(l3_scene *sc, l3_vec o, l3_vec u, l3_vec v, int mat) {    /* a quad at o spanning u and v */
-    l3_quad(sc, o, l3_add(o, u), l3_add(l3_add(o, u), v), l3_add(o, v), mat);
+static walk_hull ck_hull;
+void render_walk_bay(const walk_ship *ship) { walk_bay(ship, &ck_hull, &ck_bay); }
+/* A straight bar with six flat sides, only those you can see. A traced cylinder
+   costs its whole bounding box in dots, and a slanting strut has a big one. */
+static void bar(l3_vec a, l3_vec b, float r, int mat) {
+    const l3_vec along = l3_norm(l3_sub(b, a)), u = l3_norm(l3_cross(along, fabsf(along.y) < .9f ? l3v(0, 1, 0) : l3v(1, 0, 0))), v = l3_cross(along, u);
+    l3_vec ring[6];
+    for (int k = 0; k < 6; k++) ring[k] = l3_add(l3_scale(u, r * cosf(k * CG_PI / 3)), l3_scale(v, r * sinf(k * CG_PI / 3)));
+    for (int k = 0; k < 6; k++) {
+        const l3_vec p = ring[k], q = ring[(k + 1) % 6], out = l3_add(p, q), at = l3_add(a, p);
+        if (l3_dot(out, l3_sub(walk_eye_built, at)) <= 0) continue;
+        quad(at, l3_add(a, q), l3_add(b, q), l3_add(b, p), mat);
+    }
 }
-static void cockpit_live(l3_scene *sc, float t, l3_vec eye) {
-    const game_player *p = &game_state()->player;
-    const float F = ck_F, hw = ck_hw, dhw = hw - .95f, S = F + 1.55f;
-    l3_flags(sc, L3_TWO_SIDED);
-    /* the sloped face: from the console's front edge (0.7 m) up to the hood */
-    const l3_vec lo = l3v(0, .7f, F + .76f), up = l3v(0, .28f, -.46f);     /* the slope, front edge to hood */
-    const l3_vec n = l3_norm(l3v(0, .46f, .28f)), lift = l3_scale(n, .012f);
-    ck_screen(sc, l3v(-dhw, lo.y, lo.z), l3v(2 * dhw, 0, 0), up, m_trim);
-    const float sw = fminf(.62f, (2 * dhw - .3f) / 3);                     /* three screens across it */
-    for (int k = 0; k < 3; k++) {
-        const float x0 = -1.5f * sw - .1f + k * (sw + .1f);
-        const l3_vec o = l3_add(l3v(x0, lo.y + up.y * .15f, lo.z + up.z * .15f), lift);
-        const l3_vec su = l3v(sw, 0, 0), sv = l3_scale(up, .72f);
-        ck_screen(sc, o, su, sv, m_scr);
-        const l3_vec o2 = l3_add(o, lift);
-        #define AT(fu, fv) l3_add(o2, l3_add(l3_scale(su, fu), l3_scale(sv, fv)))
-        if (k == 0) {           /* systems: shields fore and aft, hull, fuel, heat */
-            const float val[5] = {ck_frac(p->shield_fore), ck_frac(p->shield_aft), ck_frac(p->hull),
-                                  p->fuel_max > 0 ? cg_clamp(p->fuel / p->fuel_max, 0, 1) : 0, ck_frac(p->heat_level)};
-            static const uint8_t ink[5] = {14, 14, 10, 11, 9};
-            for (int b = 0; b < 5; b++)
-                for (int r = 0; r < 3; r++)
-                    l3_line(sc, AT(.12f + b * .18f + r * .025f, .12f), AT(.12f + b * .18f + r * .025f, .12f + .76f * val[b]), ink[b]);
-        } else if (k == 1) {    /* radar: two rings, a cross, blips that drift and a sweep */
-            for (int r = 1; r <= 2; r++)
-                for (int a = 0; a < 16; a++) {
-                    float a0 = a * CG_PI / 8, a1 = (a + 1) * CG_PI / 8, rr = .22f * r;
-                    l3_line(sc, AT(.5f + rr * cosf(a0), .5f + rr * 1.3f * sinf(a0)), AT(.5f + rr * cosf(a1), .5f + rr * 1.3f * sinf(a1)), r == 2 ? 12 : 4);
-                }
-            l3_line(sc, AT(.06f, .5f), AT(.94f, .5f), 4);
-            l3_line(sc, AT(.5f, .06f), AT(.5f, .94f), 4);
-            const float sweep = t * 1.6f;
-            l3_line(sc, AT(.5f, .5f), AT(.5f + .44f * cosf(sweep), .5f + .57f * sinf(sweep)), 14);
-            for (int b = 0; b < 5; b++) {
-                uint32_t h = cg_hash(0xB11Fu + (uint32_t)b * 977u);
-                float a = (h & 1023) / 1023.f * 2 * CG_PI + t * .05f * ((h >> 10 & 3) + 1), r = .12f + (h >> 12 & 255) / 255.f * .3f;
-                l3_point(sc, AT(.5f + r * cosf(a), .5f + r * 1.3f * sinf(a)), 2, b == 0 ? 9 : b & 1 ? 11 : 10);
-            }
-        } else {                /* nav: readout lines rolling up, one highlighted */
-            const int roll = (int)(t * 1.5f);
-            for (int r = 0; r < 6; r++) {
-                uint32_t h = cg_hash((uint32_t)(roll + r) * 2654435761u);
-                float len = .3f + (h & 255) / 255.f * .55f;
-                l3_line(sc, AT(.08f, .86f - r * .14f), AT(.08f + len, .86f - r * .14f), r == 2 ? 11 : 12);
-            }
+/* A box standing square to the room, the same way. */
+static void slab(l3_vec c, l3_vec h, int mat) {
+    const l3_vec e = walk_eye_built;
+    for (int axis = 0; axis < 3; axis++) {
+        const float at[3] = {c.x, c.y, c.z}, half[3] = {h.x, h.y, h.z}, from[3] = {e.x, e.y, e.z};
+        if (fabsf(from[axis] - at[axis]) <= half[axis]) continue;
+        const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        const float side = from[axis] > at[axis] ? 1 : -1;
+        l3_vec q[4];
+        for (int k = 0; k < 4; k++) {
+            float p[3];
+            p[axis] = at[axis] + side * half[axis];
+            p[u] = at[u] + (k == 1 || k == 2 ? side : -side) * half[u];
+            p[v] = at[v] + (k > 1 ? 1 : -1) * half[v];
+            q[k] = l3v(p[0], p[1], p[2]);
         }
-        #undef AT
+        quad(q[0], q[1], q[2], q[3], mat);
     }
-    /* switch rows: along the hood, and on the overhead panel */
-    for (int k = 0; k < 14; k++) {
-        float x = -dhw + .15f + k * (2 * dhw - .3f) / 13;
-        uint32_t h = cg_hash((uint32_t)k * 131u + (uint32_t)(t * .7f) * 7u);
-        l3_point(sc, l3v(x, 1.06f, F + .3f), 1.5f, h & 1 ? 10 : h & 2 ? 9 : 8);
-    }
-    for (int r = 0; r < 3; r++)
-        for (int k = 0; k < 6; k++) {
-            uint32_t h = cg_hash((uint32_t)(r * 6 + k) * 977u + (uint32_t)(t * .5f) * 13u);
-            l3_point(sc, l3v(-.38f + k * .15f, 2.27f, F + .9f + r * .28f), 1.5f, h % 3 == 0 ? 11 : h % 3 == 1 ? 14 : 8);
-        }
-    /* side console screens: a scrolling trace and a status block */
+}
+/* What stands at the bay's front wall, the same from the seat and from the deck:
+   the big door in its hazard frame, the control room's lit window over a gantry,
+   a ladder up to it. y0 the deck, z the wall; `line` draws an edge. */
+DEEP static void bay_front(float y0, float z, float in, void (*line)(l3_vec, l3_vec, uint8_t)) {
+    const float dw = 5, dh = 8, d = z + .1f * in, e = z + .2f * in;
+    quad(l3v(-dw, y0, d), l3v(dw, y0, d), l3v(dw, y0 + dh, d), l3v(-dw, y0 + dh, d), m_bay_deck);
+    for (int s = -1; s <= 1; s += 2) quad(l3v(s * dw, y0, e), l3v(s * (dw + .5f), y0, e), l3v(s * (dw + .5f), y0 + dh + .5f, e), l3v(s * dw, y0 + dh + .5f, e), w_hazard);
+    quad(l3v(-dw, y0 + dh, e), l3v(dw, y0 + dh, e), l3v(dw, y0 + dh + .5f, e), l3v(-dw, y0 + dh + .5f, e), w_hazard);
+    line(l3v(0, y0, e), l3v(0, y0 + dh, e), LAP_BLACK);
+    for (int k = 1; k < 6; k++) line(l3v(-dw, y0 + dh * k / 6, e), l3v(dw, y0 + dh * k / 6, e), LAP_BLACK);
     for (int s = -1; s <= 1; s += 2) {
-        const l3_vec o = l3v(s * (hw - .35f) - .2f, .77f, F + 1.0f);
-        ck_screen(sc, o, l3v(.4f, 0, 0), l3v(0, 0, .55f), m_scr);
-        for (int k = 0; k < 8; k++) {
-            float z0 = F + 1.04f + k * .06f, z1 = z0 + .06f;
-            float y0 = .5f + .4f * sinf(t * 2 * s + k * .8f), y1 = .5f + .4f * sinf(t * 2 * s + (k + 1) * .8f);
-            l3_line(sc, l3v(o.x + .04f + .32f * (y0 * .5f + .25f), .78f, z0), l3v(o.x + .04f + .32f * (y1 * .5f + .25f), .78f, z1), s < 0 ? 10 : 13);
+        const float x = s * 9.6f, y = y0 + 5.6f;
+        quad(l3v(x - 2.6f, y, e), l3v(x + 2.6f, y, e), l3v(x + 2.6f, y + 1.7f, e), l3v(x - 2.6f, y + 1.7f, e), m_strip);      /* the window */
+        for (int k = 1; k < 4; k++) line(l3v(x - 2.6f + k * 1.3f, y, e + .02f * in), l3v(x - 2.6f + k * 1.3f, y + 1.7f, e + .02f * in), LAP_BLACK);
+        slab(l3v(x, y - .9f, z + .7f * in), l3v(3.4f, .12f, .6f), m_trim);                       /* the gantry and its rail */
+        line(l3v(x - 3.4f, y - .1f, z + 1.3f * in), l3v(x + 3.4f, y - .1f, z + 1.3f * in), LAP_YELLOW | ROOM_AIR);
+        for (int k = 0; k < 6; k++) line(l3v(x - 3.4f + k * 1.36f, y - .8f, z + 1.3f * in), l3v(x - 3.4f + k * 1.36f, y - .1f, z + 1.3f * in), LAP_YELLOW | ROOM_AIR);
+        for (int k = -1; k <= 1; k += 2) line(l3v(x + k * .25f, y0, z + 1.3f * in), l3v(x + k * .25f, y - .8f, z + 1.3f * in), LAP_BLACK | ROOM_AIR);     /* the ladder */
+        for (int k = 0; k < 9; k++) line(l3v(x - .25f, y0 + .3f + k * .5f, z + 1.3f * in), l3v(x + .25f, y0 + .3f + k * .5f, z + 1.3f * in), LAP_BLACK | ROOM_AIR);
+    }
+}
+/* The bay's walls have ribs, a dark upper half above a catwalk's rail, and pipes. */
+DEEP static void bay_walls(float W, float y0, float y1, float z, float back) {
+    const float up = y0 + (y1 - y0) * .8f;
+    for (int k = -3; k <= 3; k++) {
+        const float x = k * 6.6f;
+        if (fabsf(x) < W) slab(l3v(x, k ? (y0 + y1) / 2 : (y0 + 9 + y1) / 2, z + .35f), l3v(.35f, k ? (y1 - y0) / 2 : (y1 - y0 - 9) / 2, .35f), m_bay_high);
+    }
+    quad(l3v(-W, up, z + .12f), l3v(W, up, z + .12f), l3v(W, y1, z + .12f), l3v(-W, y1, z + .12f), m_bay_high);
+    slab(l3v(0, up, z + .6f), l3v(W, .22f, .5f), m_trim);
+    bar(l3v(-W, up + 1.4f, z + .5f), l3v(W, up + 1.4f, z + .5f), .16f, w_hazard);
+    bar(l3v(-W, up + 2.1f, z + .4f), l3v(W, up + 2.1f, z + .4f), .1f, m_trim);
+    for (int s = -1; s <= 1; s += 2) {
+        quad(l3v(s * (W - .1f), up, back), l3v(s * (W - .1f), up, z), l3v(s * (W - .1f), y1, z), l3v(s * (W - .1f), y1, back), m_bay_high);
+        for (float q = z + 4; q < back; q += 5) {
+            slab(l3v(s * (W - .3f), (y0 + y1) / 2, q), l3v(.3f, (y1 - y0) / 2, .3f), m_bay_high);
         }
+    }
+}
+/* What the glass looks out on: aboard on foot means docked, so it is the bay you
+   walk into down the ramp, seen from where the nose stands in it. */
+DEEP static void cockpit_bay(float F) {
+    const float W = ck_bay.x, z = F - (ck_bay.z - ck_hull.half_length), y0 = -1.4f, y1 = y0 + ck_bay.y;
+    quad(l3v(-W, y0, F + 1), l3v(W, y0, F + 1), l3v(W, y0, z), l3v(-W, y0, z), m_bay_floor);
+    quad(l3v(-W, y1, z), l3v(W, y1, z), l3v(W, y1, F + 2), l3v(-W, y1, F + 2), m_ceil);
+    quad(l3v(-W, y0, z), l3v(W, y0, z), l3v(W, y1, z), l3v(-W, y1, z), m_bay_wall);
+    bay_walls(W, y0, y1, z, F + 1);
+    for (int s = -1; s <= 1; s += 2) {
+        quad(l3v(s * W, y0, F + 2), l3v(s * W, y0, z), l3v(s * W, y1, z), l3v(s * W, y1, F + 2), m_bay_wall);
+        for (float q = F - 2; q > z; q -= 3) ck_edge(l3v(s * W, y0, q), l3v(s * W, y1, q), LAP_BLACK);
+        ck_edge(l3v(s * W, y0, F), l3v(s * W, y0, z), LAP_BLACK);
+        ck_edge(l3v(s * W, y0, z), l3v(s * W, y1, z), LAP_BLACK);
+    }
+    bay_front(y0, z, 1, ck_edge);
+    ck_edge(l3v(-W, y0, z), l3v(W, y0, z), LAP_BLACK);
+    /* the painted line, deck plates, and the lamp bars where the bay has them */
+    for (float q = F - 1; q > z + 1; q -= 2) quad(l3v(-.12f, y0 + .03f, q), l3v(.12f, y0 + .03f, q), l3v(.12f, y0 + .03f, q - 1), l3v(-.12f, y0 + .03f, q - 1), w_hazard);
+    for (float q = F - 2; q > z; q -= 2) ck_edge(l3v(-W, y0, q), l3v(W, y0, q), 8);
+    for (int k = -4; k <= 4; k++) if (k) ck_edge(l3v(k * 2, y0, F), l3v(k * 2, y0, z), 8);
+    for (float q = z + 3; q < F; q += 6) quad(l3v(-W * .6f, y1 - .3f, q), l3v(W * .6f, y1 - .3f, q), l3v(W * .6f, y1 - .3f, q - .6f), l3v(-W * .6f, y1 - .3f, q - .6f), m_glow);
+}
+/* A frame bar: dark metal, and a thin edge of amber where the instruments light it. */
+DEEP static void ck_strut(const l3_vec *p, int n, float thick) {
+    for (int k = 0; k + 1 < n; k++) {
+        bar(p[k], p[k + 1], thick, AM_DARK);
+        const l3_vec in = l3v(p[k].x > .05f ? -thick : p[k].x < -.05f ? thick : 0, 0, thick * 1.6f);
+        if (k < 3) ck_edge(l3_add(p[k], in), l3_add(p[k + 1], in), (k < 2 ? 11 : LAP_YELLOW) | ROOM_AIR);      /* lit from below by the instruments */
+    }
+}
+/* The two panes hanging in the air, turned toward the seat: lower left corner, across, up. */
+static void ck_pane(int side, l3_vec *o, l3_vec *u, l3_vec *v) {
+    const float turn = side * 32 * CG_RAD, w = .48f;
+    *u = l3v(w * cosf(turn), 0, w * sinf(turn));
+    *v = l3v(side * .015f, .33f, -.04f);
+    *o = l3_sub(l3v(side * .52f, 1.36f, ck_F + 1.0f), l3_scale(*u, .5f));
+}
+/* A place on a pane for the words that hang there: fractions across and up. */
+l3_vec render_walk_pane(int side, float fu, float fv) {
+    l3_vec o, u, v;
+    ck_pane(side, &o, &u, &v);
+    return l3_add(o, l3_add(l3_scale(u, fu), l3_scale(v, fv)));
+}
+/* The instrument disc: a flat ring plane floating over the dash, tilted to the seat. */
+static l3_vec ck_disc(float x, float up, float z) {
+    const float tilt = 14 * CG_RAD;
+    return l3v(x, 1.2f + up - z * sinf(tilt), ck_F + .88f + z * cosf(tilt));
+}
+static void ck_ring(float r, float from, float to, uint8_t ink) {    /* degrees, 0 toward the nose, clockwise */
+    const int n = (int)(fabsf(to - from) / 12) + 1;
+    for (int k = 0; k < n; k++) {
+        const float a = (from + (to - from) * k / n) * CG_RAD, b = (from + (to - from) * (k + 1) / n) * CG_RAD;
+        ck_edge(ck_disc(r * sinf(a), 0, -r * cosf(a)), ck_disc(r * sinf(b), 0, -r * cosf(b)), ink | ROOM_AIR);
+    }
+}
+DEEP static void cockpit_live(void) {
+    const game_view *g = game_state();
+    const game_player *p = &g->player;
+    const float F = ck_F, S = F + 1.2f, D = F + 2.9f, H = F + 1.6f;        /* H: the hoop the glass ends at */
+    /* the shell behind the glass: deck, walls, a low ceiling */
+    quad(l3v(-CK_W, 0, F + .3f), l3v(CK_W, 0, F + .3f), l3v(CK_W, 0, D + .1f), l3v(-CK_W, 0, D + .1f), m_plate);
+    quad(l3v(-CK_W, 2.38f, D), l3v(CK_W, 2.38f, D), l3v(CK_W, 2.38f, H), l3v(-CK_W, 2.38f, H), m_ceil);
+    for (int k = -2; k <= 2; k++) ck_edge(l3v(k * .5f, 0, F + .9f), l3v(k * .5f, 0, D), LAP_BLACK);
+    for (int k = 1; k < 5; k++) ck_edge(l3v(-CK_W, 0, F + .4f + k * .5f), l3v(CK_W, 0, F + .4f + k * .5f), LAP_BLACK);
+    /* the glass: two heavy struts up from the nose and over your head, a hoop, a cross bar - nothing else in the way */
+    const l3_vec top = l3v(0, 2.4f, H);
+    for (int s = -1; s <= 1; s += 2) {
+        const l3_vec arch[5] = {l3v(s * .62f, .5f, F), l3v(s * .74f, 1.05f, F + .02f), l3v(s * .72f, 1.65f, F + .22f), l3v(s * .55f, 2.15f, F + .72f), l3v(s * .3f, 2.4f, H)};
+        const l3_vec hoop[5] = {l3v(s * CK_W, .5f, F + 1.2f), l3v(s * CK_W, 1.1f, F + 1.3f), l3v(s * 1.4f, 1.7f, F + 1.45f), l3v(s * 1.05f, 2.2f, H), top};
+        ck_strut(arch, 5, .06f);
+        ck_strut(hoop, 5, .08f);
+        bar(arch[3], hoop[3], .045f, AM_DARK);
+        bar(arch[0], hoop[0], .06f, m_trim);
+        quad(l3v(s * .62f, 0, F + .2f), l3v(s * CK_W, 0, F + 1.2f), hoop[0], arch[0], m_trim);
+        quad(l3v(s * CK_W, 0, F + 1.2f), l3v(s * CK_W, 0, D), l3v(s * CK_W, 2.38f, D), l3v(s * CK_W, 2.38f, H), m_panel);
+        quad(l3v(s * CK_W, 0, F + 1.2f), l3v(s * CK_W, 2.38f, H), hoop[1], hoop[0], m_panel);
+        ck_edge(l3v(s * CK_W, 0, F + 1.2f), l3v(s * CK_W, 0, D), LAP_BLACK);
+        ck_edge(l3v(s * CK_W, 2.38f, H), l3v(s * CK_W, 2.38f, D), LAP_BLACK);
+        /* a grab bar on the hoop, a cable run along the wall */
+        bar(l3v(s * 1.36f, 1.35f, H + .12f), l3v(s * 1.36f, 1.7f, H + .12f), .02f, w_hazard);
+        bar(l3v(s * (CK_W - .03f), 2.1f, H + .1f), l3v(s * (CK_W - .03f), 2.1f, D), .025f, AM_DARK);
+        bar(l3v(s * (CK_W - .03f), 2.03f, H + .1f), l3v(s * (CK_W - .03f), 2.03f, D), .018f, m_band[3]);
+    }
+    /* the dash: one dark curve under the glass, amber along its edge */
+    l3_vec rim[9];
+    for (int k = 0; k < 9; k++) {
+        const float a = (k - 4) * 17 * CG_RAD;
+        rim[k] = l3v(1.12f * sinf(a), .84f, F + 1.62f - 1.12f * cosf(a) * .93f + .06f);
+    }
+    for (int k = 0; k < 8; k++) {
+        const l3_vec a = rim[k], b = rim[k + 1], up = l3v(0, .05f, -.03f);
+        const l3_vec fa = l3v(a.x * 1.05f, .74f, a.z - .5f), fb = l3v(b.x * 1.05f, .74f, b.z - .5f);
+        quad(l3_add(a, up), l3_add(b, up), fb, fa, AM_DARK);
+        quad(a, b, l3_add(b, up), l3_add(a, up), m_band[2]);
+        quad(a, b, l3v(b.x * .94f, 0, b.z - .12f), l3v(a.x * .94f, 0, a.z - .12f), AM_DARK);
+        ck_edge(a, l3v(a.x * .94f, 0, a.z - .12f), 8);
+        ck_edge(a, b, LAP_BLACK);
+    }
+    /* the disc: rings, a cross, your ship in the middle; every contact stands on
+       it with a stalk to the plane. Docked, the pad's outline lies round you. */
+    #define AIR(a, b, ink) ck_edge(a, b, (ink) | ROOM_AIR)
+    for (int k = 0; k < 6; k++)         /* light rising from the dash to the disc */
+        AIR(l3v(.05f * sinf((k + .5f) * CG_PI / 3), .86f, F + .8f + .05f * cosf((k + .5f) * CG_PI / 3)), ck_disc(.2f * sinf((k + .5f) * CG_PI / 3), 0, .2f * cosf((k + .5f) * CG_PI / 3)), 8);
+    ck_ring(.4f, 0, 360, 11); ck_ring(.405f, 0, 360, 11); ck_ring(.2f, 0, 360, LAP_YELLOW);
+    for (int k = 0; k < 4; k++) {       /* four ticks at the rim, no cross through the picture */
+        const float a = k * CG_PI / 2;
+        AIR(ck_disc(.33f * sinf(a), 0, -.33f * cosf(a)), ck_disc(.4f * sinf(a), 0, -.4f * cosf(a)), LAP_YELLOW);
+    }
+    if (p->docked) {
+        static const float c[5][2] = {{-.13f, -.15f}, {.13f, -.15f}, {.13f, .15f}, {-.13f, .15f}, {-.13f, -.15f}};
+        for (int k = 0; k < 4; k++) AIR(ck_disc(c[k][0], 0, c[k][1]), ck_disc(c[k + 1][0], 0, c[k + 1][1]), LAP_CYAN);
+    }
+    /* your ship: a solid arrow, bigger than anything else on it */
+    for (int k = -4; k <= 4; k++) AIR(ck_disc(k * .016f, .015f, .075f - abs(k) * .004f), ck_disc(0, .015f, -.1f), 15);
+    const float reach = 5000;
+    for (int i = 0; i < GAME_CONTACTS; i++) {
+        const game_contact *q = &g->contacts[i];
+        if (!q->active || !q->detectable) continue;
+        const l3_quat back = {-p->attitude.x, -p->attitude.y, -p->attitude.z, p->attitude.w};
+        const l3_vec d = l3_quat_rotate(back, l3_sub(q->position, p->position));
+        const float far = sqrtf(d.x * d.x + d.z * d.z), k = far > 1 ? (.17f + .21f * sqrtf(fminf(far, reach) / reach)) / far : 0;     /* never on top of your own ship */
+        const float up = cg_clamp(d.y / reach * .6f, -.16f, .22f);
+        const uint8_t ink = q->hostile ? 9 : q->live ? 14 : 10;
+        AIR(ck_disc(d.x * k, 0, d.z * k), ck_disc(d.x * k, up, d.z * k), ink);
+        AIR(ck_disc(d.x * k - .025f, 0, d.z * k), ck_disc(d.x * k + .025f, 0, d.z * k), ink);     /* its foot on the plane */
+        room_point(ck_disc(d.x * k, up, d.z * k), 2, ink);
+    }
+    /* round it: speed on the left, heat on the right, as far as they are; shields fore and aft inside */
+    ck_ring(.47f, 230, 310, 8); ck_ring(.47f, 130, 50, 8);
+    const float top_speed = game_player_ship() ? game_player_ship()->speed : 1;
+    ck_ring(.49f, 230, 230 + 80 * cg_clamp(p->speed / fmaxf(top_speed, 1), 0, 1), 10);
+    ck_ring(.49f, 130, 130 - 80 * ck_frac(p->heat_level), 9);
+    const float sf = ck_frac(p->shield_fore), sa = ck_frac(p->shield_aft);
+    if (sf > .01f) { ck_ring(.33f, -55 * sf, 55 * sf, 12); ck_ring(.35f, -55 * sf, 55 * sf, 12); }
+    if (sa > .01f) { ck_ring(.33f, 180 - 55 * sa, 180 + 55 * sa, 12); ck_ring(.35f, 180 - 55 * sa, 180 + 55 * sa, 12); }
+    /* the panes: dark glass in a thin frame, the words are put on them by the screen side */
+    for (int s = -1; s <= 1; s += 2) {
+        const float out = s < 0 ? 0 : 1, in = 1 - out;
+        quad(render_walk_pane(s, 0, 0), render_walk_pane(s, 1, 0), render_walk_pane(s, 1, 1), render_walk_pane(s, 0, 1), AM_DARK);
+        AIR(render_walk_pane(s, 0, 1), render_walk_pane(s, 1, 1), 11);
+        AIR(render_walk_pane(s, out, 0), render_walk_pane(s, out, 1), 11);
+        AIR(render_walk_pane(s, 0, 0), render_walk_pane(s, 1, 0), LAP_YELLOW);
+        AIR(render_walk_pane(s, in, 0), render_walk_pane(s, in, .25f), LAP_YELLOW);
+        AIR(render_walk_pane(s, in, .75f), render_walk_pane(s, in, 1), LAP_YELLOW);
+    }
+    #undef AIR
+    /* overhead: a row of lamps for what is fitted, one for each module's health */
+    for (int k = 0; k < EQ_COUNT; k++)
+        room_point(l3v(-.42f + k * .12f, 2.24f, F + 1.82f), 1.6f, p->equipment & (1u << k) ? 14 : 8);
+    for (int k = 0; k < GAME_MODULES; k++)
+        room_point(l3v(-.36f + k * .12f, 2.24f, F + 2.0f), 1.6f, p->modules[k] > .7f ? 10 : p->modules[k] > .3f ? 11 : 9);
+    /* side consoles: the hold's filling on the left, power to systems, engines and weapons on the right */
+    const int room = game_cargo_capacity();
+    const float full[2][3] = {{room > 0 ? cg_clamp((float)game_cargo_used() / room, 0, 1) : 0, 0, 0}, {p->pips[0] / 4, p->pips[1] / 4, p->pips[2] / 4}};
+    for (int s = 0; s < 2; s++) {
+        const float x = (s ? 1 : -1) * (CK_W - .19f);
+        for (int b = 0; b < (s ? 3 : 1); b++)
+            for (int q = 0; q < (s ? 3 : 9); q++) {
+                const float px = x - .1f + b * .075f + q * .022f;
+                room_line(l3v(px, .75f, F + 1.96f), l3v(px, .75f, F + 1.96f - .5f * cg_clamp(full[s][b], .02f, 1)), s ? (b == 0 ? 14 : b == 1 ? 10 : 9) : 11);
+            }
     }
     /* the stick on the right armrest, the throttle on the left */
-    l3_cylinder(sc, l3v(.37f, .7f, S - .16f), l3v(.37f, .93f, S - .19f), .022f, m_trim);
-    l3_sphere(sc, l3v(.37f, .95f, S - .19f), .035f, m_seat);
-    l3_point(sc, l3v(.37f, .99f, S - .2f), 1.5f, 9);
+    bar(l3v(.34f, .7f, S - .24f), l3v(.34f, .95f, S - .27f), .024f, m_trim);
+    room_ball(l3v(.34f, .97f, S - .27f), .04f, m_seat);
     const float th = cg_clamp(p->throttle, 0, 1);
-    l3_cylinder(sc, l3v(-.37f, .7f, S - .1f), l3v(-.37f, .86f, S - .14f - th * .1f), .02f, m_trim);
-    l3_sphere(sc, l3v(-.37f, .88f, S - .14f - th * .1f), .03f, m_trim);
-    /* the canopy's corner braces, from the header down and in */
-    for (int s = -1; s <= 1; s += 2) {
-        l3_vec a = l3v(s * hw, 2.3f, F - .01f), b = l3v(s * hw * .62f, .98f, F - .01f), w = l3v(s * -.07f, 0, 0);
-        l3_quad(sc, a, b, l3_add(b, w), l3_add(a, w), m_trim);
-    }
-    l3_flags(sc, 0);
-    const float c[3] = {0, 1.62f, F - .1f}, h[3] = {hw, .68f, .1f};
-    window_view(sc, eye, c, h, 2, t);
+    bar(l3v(-.34f, .7f, S - .16f), l3v(-.34f, .88f, S - .2f - th * .1f), .022f, m_trim);
+    room_ball(l3v(-.34f, .9f, S - .2f - th * .1f), .035f, w_hazard);
+}
+
+/* Up and down 70 degrees, more on an upright glass: across it 70 up and down leaves
+   35, which shows one wall and never a room. */
+static float walk_fov(void) {
+    int w, h;
+    room_size(&w, &h);
+    return w < h ? 70 + 32 * fminf(1, ((float)h / w - 1) / 1.1f) : 70;
 }
 
 /* On foot: the layout walk.c built, as boxes in the station's materials, lit
    by the two ceiling lights nearest you and a little lamp at your eye; your
    ship on the pad when in the hangar; a soft mark on every place to use, the
    one in reach brighter. */
-void render_walk(l3_scene *sc, const walk_state *w, float t) {
-    if (!cg || !sc || !w)
-        return;
-    if (cg->scene != sc || !cg->render_ready)
-        prepare_walk(sc);
-    walked = true;
+DEEP static void walk_over(const walk_state *w) {      /* what goes on top of the finished picture */
+    const walk_box *b;
+    const int n = walk_boxes(&b);
+    const l3_vec eye = walk_eye(w);
+    walk_lines(b, n, eye);
+    const walk_hull *hl = w->place == WALK_SHIP ? NULL : walk_hull_on_pad();
+    if (hl) {
+        const l3_xform s = hull_on_pad(hl);
+        render_eye = eye;
+        hull_seams(game_mesh(game_player_class()), &s, LAP_BLACK, 11);
+    }
+}
+DEEP static void render_walk(const walk_state *w, float t) {
+    prepare_walk();
     const bool aboard = w->place == WALK_SHIP;
-    l3_clip(sc, .06f, 160);
-    /* a high slanted key light and some fill, dimmer aboard: the cabin glowed
-       white wall to wall. No outlines on foot - a floor seen low across is all
-       depth steps, and outlined it went black. */
-    l3_sun(sc, l3v(-.45f, -1, -.3f), aboard ? .26f : .36f, aboard ? .18f : .24f);
-    l3_fog(sc, LAP_BLACK, aboard ? 14 : 34, aboard ? 30 : 80);
-    l3_outline(sc, LAP_DOT_CLEAR);
+    const walk_hull *hl = aboard ? NULL : walk_hull_on_pad();
+    /* every wall its own brightness: the light comes slanting from one side and a
+       little along, so left, right, ahead, deck and ceiling all differ */
+    if (!aboard) room_sun(l3v(-.55f, -1, -.3f), .5f, .16f);      /* the bay's lamps are all overhead */
     l3_vec eye = walk_eye(w);
-    l3_camera_up(sc, l3v(0, 1, 0));     /* the slot and the flight camera leave it rolled */
-    l3_camera_look(sc, eye, w->yaw, w->pitch, 70);
+    const bool render_ahead = aboard && ck_on && eye.z < ck_F + 3;      /* in the cockpit the bay's far wall counts */
+    room_fog(LAP_BLACK, aboard ? (render_ahead ? 30 : 10) : 30, aboard ? (render_ahead ? 90 : 30) : 90);
     const walk_box *b;
     int n = walk_boxes(&b);
     /* the two ceiling lights nearest the eye light the room */
@@ -1140,90 +1466,293 @@ void render_walk(l3_scene *sc, const walk_state *w, float t) {
         if (dd < nd[0]) { nd[1] = nd[0]; near[1] = near[0]; nd[0] = dd; near[0] = i; }
         else if (dd < nd[1]) { nd[1] = dd; near[1] = i; }
     }
-    /* one ceiling light and the eye's lamp: every lamp costs each of the
-       ~25,000 dots a full room covers */
-    if (near[0] >= 0) l3_lamp(sc, 0, l3_add(b[near[0]].c, l3v(0, -.4f, 0)), aboard ? .42f : .45f, aboard ? 10 : 24);
-    else l3_lamp(sc, 0, l3v(0, 0, 0), 0, 1);
-    {   /* where you look is always lit (the ship has no ceiling lights), from up and
-           behind you: at the eye it was a torch, a hard white disc on the near wall */
+    if (aboard) {       /* a lamp a room, over its middle: a pool on the deck, dimmer toward the walls */
+        float z0 = 1e9f, z1 = -1e9f, door[2] = {0, 0};
+        int doors = 0;
+        for (int i = 0; i < n; i++) {
+            if (b[i].kind == WB_FLOOR) { z0 = b[i].c.z - b[i].half.z - 3; z1 = b[i].c.z + b[i].half.z - .2f; }
+            if (b[i].kind == WB_DOOR && b[i].half.x > b[i].half.z && doors < 2) door[doors++] = b[i].c.z;
+        }
+        const float hold = doors ? door[doors - 1] : z0 + 3, len = z1 - hold;
+        /* the cockpit is dark: its light comes in through the glass and off the
+           screens; the sun that lights the corridor fades as you step in */
+        const float in = cg_clamp((z0 + 3.4f - eye.z) / .8f, 0, 1);
+        room_sun(l3v(-.8f, -.35f, .3f), .32f - .14f * in, .24f - .1f * in);
         const float yr = w->yaw * CG_RAD, pr = w->pitch * CG_RAD;
-        const l3_vec fwd = l3v(sinf(yr) * cosf(pr), sinf(pr), -cosf(yr) * cosf(pr));
-        l3_lamp(sc, 1, l3_add(eye, l3_add(l3v(0, .7f, 0), l3_scale(fwd, -2.2f))), aboard ? .24f : .3f, aboard ? 14 : 16);
+        render_fwd = l3v(sinf(yr) * cosf(pr), sinf(pr), -cosf(yr) * cosf(pr));
+        /* a lamp whose light ends behind you is not worth asking every dot about */
+        const l3_vec at[4] = {l3v(0, 1.3f, z0 + 1.05f), l3v(0, 1.2f, doors > 1 ? (door[0] + door[1]) / 2 : hold + .6f), l3v(0, 1.2f, hold + len * .3f), l3v(0, 1.2f, hold + len * .8f)};
+        static const float bright[4] = {.9f, .5f, .55f, .55f}, range[4] = {1.9f, 3.6f, 5.5f, 5.5f}, reach[4] = {1.9f, 3.4f, 5.5f, 5.5f};
+        for (int k = 0; k < 4; k++) {
+            const bool on = (at[k].z - eye.z) * (render_fwd.z < 0 ? -1 : 1) >= -reach[k] - .5f;
+            room_lamp(k, on ? at[k] : l3v(0, 0, 0), on ? bright[k] : 0, on ? range[k] : 1);
+        }
+    } else {
+        /* one ceiling light and the eye's lamp */
+        if (near[0] >= 0) room_lamp(0, l3_add(b[near[0]].c, l3v(0, -.4f, 0)), aboard ? .6f : .6f, aboard ? 7 : 20);
+        else room_lamp(0, l3v(0, 0, 0), 0, 1);
+        {   /* where you look is always lit (the ship has no ceiling lights), from up and
+               behind you: at the eye it was a torch, a hard white disc on the near wall */
+            const float yr = w->yaw * CG_RAD, pr = w->pitch * CG_RAD;
+            const l3_vec fwd = l3v(sinf(yr) * cosf(pr), sinf(pr), -cosf(yr) * cosf(pr));
+            room_lamp(1, l3_add(eye, l3_add(l3v(0, .7f, 0), l3_scale(fwd, -2.2f))), aboard ? .5f : .26f, aboard ? 7.5f : 13);
+            render_fwd = fwd;
+        }
+        if (hl) {   /* a flood on the pad on your side of the hull: its flank lit, not a dark wall in front of you */
+            l3_vec to = l3v(eye.x - hl->centre.x, 0, eye.z - hl->centre.z);
+            float d = sqrtf(l3_dot(to, to));
+            to = d > .01f ? l3_scale(to, 1 / d) : l3v(1, 0, 0);
+            float out = fminf(d, hl->half_width + 2.5f);
+            room_lamp(2, l3_add(hl->centre, l3v(to.x * out, .2f, to.z * out)), .5f, hl->half_width + 5);
+        } else room_lamp(2, l3v(0, 0, 0), 0, 1);
     }
-    const walk_hull *hl = aboard ? NULL : walk_hull_on_pad();
-    if (hl) {   /* a flood on the pad on your side of the hull: its flank lit, not a dark wall in front of you */
-        l3_vec to = l3v(eye.x - hl->centre.x, 0, eye.z - hl->centre.z);
-        float d = sqrtf(l3_dot(to, to));
-        to = d > .01f ? l3_scale(to, 1 / d) : l3v(1, 0, 0);
-        float out = fminf(d, hl->half_width + 2.5f);
-        l3_lamp(sc, 2, l3_add(hl->centre, l3v(to.x * out, .2f, to.z * out)), .5f, hl->half_width + 5);
-    } else l3_lamp(sc, 2, l3v(0, 0, 0), 0, 1);
+    walk_aboard = aboard;
     walk_mesh_build(b, n, eye, w->yaw, w->pitch, aboard);
-    walk_drawn = walk_mesh.ntri + walk_props.ntri;
-    l3_shadows(sc, true);           /* the furniture casts the key light's shadows */
-    l3_begin(sc);
-    l3_xform at = l3_pose(l3v(0, 0, 0), l3_quat_euler(0, 0, 0), 1);
-    l3_flags(sc, 0);
-    l3_draw_mesh(sc, &walk_mesh, &at, AM_METAL);
-    l3_flags(sc, L3_CAST);
-    if (walk_props.ntri) l3_draw_mesh(sc, &walk_props, &at, AM_METAL);
+    static l3_vec cast[WALK_BOXES * 2];      /* the furniture casts the key light's shadows; the cockpit has next to none of it */
+    int casts = 0;
+    for (int i = 0; i < n && !render_ahead; i++)
+        if (walk_casts(b[i].kind) && !in_cockpit(&b[i])) { cast[casts * 2] = b[i].c; cast[casts++ * 2 + 1] = b[i].half; }
+    room_shadows(cast, casts);
+    room_begin(eye, render_fwd, walk_fov());
+    faces.nv = faces.ntri = 0;
+    room_mesh(&walk_mesh, NULL, AM_METAL, false);
+    room_mesh(&walk_props, NULL, AM_METAL, false);
     for (int i = 0; i < n; i++) {
         const walk_box *x = &b[i];
         if (x->kind == WB_CONSOLE && !in_cockpit(x)) {     /* a lit screen on its top */
             float s = fminf(x->half.x, x->half.z) * .8f;
-            l3_point(sc, l3v(x->c.x, x->c.y + x->half.y + .02f, x->c.z), s * 6, (int)(t * 3 + i) % 4 ? 12 : 10);
+            room_point(l3v(x->c.x, x->c.y + x->half.y + .02f, x->c.z), s * 6, (int)(t * 3 + i) % 4 ? 12 : 10);
         }
         if (x->kind == WB_ENGINE)          /* the drive's glow at its aft face */
-            l3_disc(sc, l3v(x->c.x, x->c.y, x->c.z + x->half.z + .01f), l3v(0, 0, 1),
+            room_disc(l3v(x->c.x, x->c.y, x->c.z + x->half.z + .01f), l3v(0, 0, 1),
                     fminf(x->half.x, x->half.y) * .7f, AM_ENGINE);
     }
-    l3_flags(sc, 0);
     /* the hull casts no shadow: across the bay's coarse shadow map it shaded its
        own flanks into one dark dither from end to end */
     if (hl) {
-        l3_xform s = l3_pose(hl->centre, l3_quat_euler(0, 0, 0), hl->scale);
-        l3_draw_mesh(sc, hull_up_close(game_mesh(game_player_class()), w_panel), &s, w_steel);
+        l3_xform s = hull_on_pad(hl);
+        room_mesh(hull_up_close(game_mesh(game_player_class()), m_hull_dark, true), &s, m_hull, false);
+        static l3_mesh flat;                        /* her shadow on the deck: the upper side of the hull pressed flat */
+        static const l3_mesh *flat_of;
+        static uint16_t flat_i[HULL_TRIS * 3];
+        const l3_mesh *whole = game_mesh(game_player_class());
+        if (flat_of != whole) {
+            flat_of = whole;
+            flat = (l3_mesh){.v = whole->v, .idx = flat_i, .nv = whole->nv};
+            for (int i = 0; i < whole->ntri; i++) {
+                const uint16_t *q = &whole->idx[i * 3];
+                if (flat.ntri < HULL_TRIS && l3_cross(l3_sub(whole->v[q[1]], whole->v[q[0]]), l3_sub(whole->v[q[2]], whole->v[q[0]])).y > 0) memcpy(&flat_i[flat.ntri++ * 3], q, 6);
+            }
+        }
+        s = l3_pose(l3v(-hl->mesh.x * .86f, 0, -hl->mesh.z * .86f), l3_quat_euler(180, 0, 0), hl->scale * .86f);
+        for (int i = 3; i < 6; i++) s.m[i] *= .01f;
+        s.m[10] = .07f;
+        room_mesh(&flat, &s, AM_DARK, true);
+        /* three legs with their feet, a lamp over each */
+        for (int k = 0; k < 3; k++) {
+            const l3_vec foot = l3v(k ? (k == 1 ? -.42f : .42f) * hl->half_width : 0, 0, (k ? -.45f : .6f) * hl->half_length);
+            bar(l3v(foot.x, 1.6f + (hl->half_length - foot.z) * tanf(HULL_REST * CG_RAD), foot.z), l3v(foot.x, .15f, foot.z), .22f, m_trim);
+            slab(l3v(foot.x, .1f, foot.z), l3v(.6f, .1f, .8f), w_hazard);
+        }
     }
-    walk_lines(sc, b, n, eye);
-    if (ck_on) cockpit_live(sc, t, eye);
+    if (ck_on) {
+        ck_nedges = ck_medges;
+        if (eye.z < ck_F + 8 && render_fwd.z < .55f) cockpit_bay(ck_F);     /* not when you look the other way */
+        cockpit_live();
+    }
+    else ck_nedges = 0;
+    if (!aboard && hl) {
+        bay_front(0, ck_bay.z, -1, ck_edge);
+        bay_walls(ck_bay.x, 0, ck_bay.y, -ck_bay.z, ck_bay.z);
+    }
     for (int i = 0; i < n; i++) {               /* the layout's own windows */
         const walk_box *x = &b[i];
         if (x->kind != WB_WINDOW || in_cockpit(x)) continue;
         const int thin = x->half.x <= x->half.y && x->half.x <= x->half.z ? 0 : x->half.z <= x->half.y ? 2 : 1;
         const float c[3] = {x->c.x, x->c.y, x->c.z}, h[3] = {x->half.x, x->half.y, x->half.z};
-        window_view(sc, eye, c, h, thin, t);
+        window_view(eye, c, h, thin, t);
     }
     for (int k = 0; k < walk_panes; k++) {     /* the hull's windows */
         const float c[3] = {walk_pane[k].face_x, walk_pane[k].c.y, walk_pane[k].c.z};
         const float h[3] = {0, walk_pane[k].half_y, walk_pane[k].half_z};
-        window_view(sc, eye, c, h, 0, t);
+        window_view(eye, c, h, 0, t);
     }
     const walk_spot *sp;
     int ns = walk_spots(&sp);
     for (int i = 0; i < ns; i++) {
         bool on = i == w->spot;
         float pulse = .5f + .5f * sinf(t * 4 + i);
-        l3_point(sc, sp[i].p, on ? 3 + pulse * 2 : 1.5f, on ? 15 : pulse > .5f ? 11 : 3);
+        room_point(sp[i].p, on ? 3 + pulse * 2 : 1.5f, on ? 15 : pulse > .5f ? 11 : 3);
     }
-    l3_end(sc);
+    room_mesh(&faces, NULL, AM_METAL, false);
+    room_end();
+    walk_drawn = room_faces();
 }
+/* Keys lie on the picture as dark glass in a thin frame, like the panes: every
+   second dot goes black, so what is behind them still shows. */
+static struct { int x, y, w, h; bool on; } glass[6];
+static int glasses;
+void render_walk_keys(int n, const ui_rect *r, int on) {
+    glasses = n < 6 ? n : 6;
+    for (int k = 0; k < glasses; k++) { glass[k].x = r[k].x; glass[k].y = r[k].y; glass[k].w = r[k].w; glass[k].h = r[k].h; glass[k].on = k == on; }
+}
+static int glass_on(void) { for (int k = 0; k < glasses; k++) if (glass[k].on) return k; return -1; }
+DEEP static void glass_keys(int cols, int rows) {
+    int w, h;
+    room_size(&w, &h);
+    uint8_t *d = room_dots();
+    for (int k = 0; k < glasses; k++) {
+        const int x0 = glass[k].x * w / cols, y0 = glass[k].y * h / rows, x1 = (glass[k].x + glass[k].w) * w / cols - 1, y1 = (glass[k].y + glass[k].h) * h / rows - 1;
+        for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < h; y++)
+            for (int x = x0 < 0 ? 0 : x0; x <= x1 && x < w; x++) {
+                const bool rim = x == x0 || x == x1 || y == y0 || y == y1;
+                d[y * w + x] = rim || glass[k].on ? 11 : LAP_BLACK;     /* plain: a mark on dither is lost. Two inks: a cell holds no third */
+            }
+        if (k > 3) continue;
+        /* the four walk keys: a solid arrow in the middle, clear of the frame all round.
+           A key is 12 dots wide and 7 high inside: 7 x 4 up and down, 6 x 5 to the sides. */
+        const int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, lay = k > 1;
+        for (int a = 0; a < (lay ? 6 : 4); a++)
+            for (int half = lay ? a / 2 : a, b = -half; b <= half; b++) {
+                const int x = lay ? (k == 2 ? cx - 2 + a : cx + 3 - a) : cx + b, y = lay ? cy + b : cy + (k == 0 ? a - 1 : 2 - a);
+                if (x > x0 && x < x1 && y > y0 && y < y1 && x < w && y < h) d[y * w + x] = glass[k].on ? LAP_BLACK : 11;
+            }
+    }
+}
+/* The view on foot over the whole glass. The same dots in every picture, walking, looking
+   round or standing, and every picture whole. Standing still it is drawn again five times
+   a second, for its lamps and contacts. */
+bool render_walk_fine(const walk_state *w, float t, int cols, int rows) {
+    static walk_state was;
+    static float drawn;
+    static int held;
+    static const uint8_t *in;
+    if (!cg || !w || !room_open(cols, rows)) return false;
+    const bool same = walk_ready && in == room_dots() && w->place == was.place && w->yaw == was.yaw && w->pitch == was.pitch && w->spot == was.spot &&
+                      w->feet.x == was.feet.x && w->feet.z == was.feet.z && t >= drawn && held == glass_on();
+    if (!same || t - drawn >= .2f) {
+        render_walk(w, t);
+        walk_over(w);
+        glass_keys(cols, rows);
+        was = *w;
+        drawn = t;
+        held = glass_on();
+        in = room_dots();
+    }
+    room_show(0, 0);
+    return true;
+}
+/* The cell a point of the room stands in. */
+bool render_walk_in_cockpit(void) { return ck_on && walk_eye_built.z < ck_F + 3.1f; }
+bool render_walk_cell(l3_vec p, int cols, int rows, int *col, int *row) {
+    float x, y;
+    if (!room_project(p, &x, &y)) return false;
+    *col = (int)(x / 2);
+    *row = (int)(y / 3);
+    (void)cols; (void)rows;
+    return true;
+}
+
 
 /* The hangar: a closed bay round your ship on its pad - panelled walls with
    ribs, rows of ceiling lights, the pad's markings and landing lights, clamps
    on the hull, crates and a fuel line, the control room's lit window and a
    lift door with its warning lamp - seen by a camera walking slowly round. */
-void render_hangar(l3_scene *sc, float t) {
-    if (!cg || !sc)
-        return;
-    if (cg->scene != sc || !cg->render_ready)
-        prepare(sc);
-    unwalk(sc);
-    const float B = 15, top = 9, deck = -1.2f;  /* half the bay's width and depth; ceiling and deck heights */
-    l3_sun(sc, l3v(-.2f, -1, -.3f), .38f, .14f);
-    l3_lamp(sc, 0, l3v(0, top - 1.5f, 0), .7f, 22);            /* the pad's flood from the ceiling */
-    l3_lamp(sc, 1, l3v(-B + 2, 4, -B + 3), .3f, 12);           /* the control room's spill */
-    l3_fog(sc, LAP_BLACK, 34, 64);      /* nearer, the far walls' feet went black right behind the hull */
-    l3_camera_up(sc, l3v(0, 1, 0));     /* level, whatever the slot's roll left */
+#define BAY_B 15.f              /* half the bay's width and depth */
+#define BAY_TOP 9.f             /* ceiling and deck heights */
+#define BAY_DECK (-1.2f)
+#define BAY_HULL 251            /* the tag of your own ship */
+DEEP static void bay_build(void) {         /* once: what never moves */
+    const float B = BAY_B, top = BAY_TOP, deck = BAY_DECK;
+    /* the bay: deck, ceiling, four walls */
+    hg_box(0, deck - .5f, 0, B, .5f, B, b_deck);
+    hg_box(0, top + .5f, 0, B, .5f, B, b_wall);
+    hg_box(0, (top + deck) / 2, -B - .5f, B, (top - deck) / 2, .5f, b_wall);
+    hg_box(0, (top + deck) / 2, B + .5f, B, (top - deck) / 2, .5f, b_wall);
+    hg_box(-B - .5f, (top + deck) / 2, 0, .5f, (top - deck) / 2, B, b_wall);
+    hg_box(B + .5f, (top + deck) / 2, 0, .5f, (top - deck) / 2, B, b_wall);
+    /* ribs up every wall, beams across the ceiling, a light row along each beam */
+    for (int i = -3; i <= 3; i++) {
+        float u = i * B / 3.5f;
+        hg_box(u, (top + deck) / 2, -B + .35f, .25f, (top - deck) / 2, .35f, AM_DARK);
+        hg_box(u, (top + deck) / 2, B - .35f, .25f, (top - deck) / 2, .35f, AM_DARK);
+        hg_box(-B + .35f, (top + deck) / 2, u, .35f, (top - deck) / 2, .25f, AM_DARK);
+        hg_box(B - .35f, (top + deck) / 2, u, .35f, (top - deck) / 2, .25f, AM_DARK);
+        hg_box(u, top - .3f, 0, .3f, .3f, B, AM_DARK);
+    }
+    /* crates by the walls, a fuel line from the wall to the pad's edge */
+    hg_box(B - 2.2f, deck + .8f, B - 2.4f, .8f, .8f, .8f, b_wall);
+    hg_box(B - 3.9f, deck + .6f, B - 2.1f, .6f, .6f, .6f, b_hazard);
+    hg_box(B - 2.3f, deck + 2.15f, B - 2.4f, .55f, .55f, .55f, b_wall);
+    hg_box(-B + 2.5f, deck + .7f, B - 3.0f, 1.2f, .7f, .7f, b_wall);
+    hg_box(-6, 4.2f, -B + .4f, 3.4f, .15f, .4f, AM_DARK);    /* the control room's sill */
+    /* the lift door: hazard frame, its lamp blinking while the bay is pressurised */
+    hg_box(B - .05f, deck + 2.8f, 4, .1f, .25f, 2.6f, b_hazard);
+    hg_box(B - .05f, deck + .15f, 4, .1f, .15f, 2.6f, b_hazard);
+    hg_box(B - .05f, deck + 1.5f, 1.5f, .1f, 1.4f, .2f, b_hazard);
+    hg_box(B - .05f, deck + 1.5f, 6.5f, .1f, 1.4f, .2f, b_hazard);
+    for (int i = 1; i < 16; i += 2) {                       /* hazard blocks round the pad's rim */
+        const float a = i * CG_PI / 8;
+        const l3_xform h = l3_pose(l3v(cosf(a) * 5.6f, deck + .05f, sinf(a) * 5.6f), l3_quat_euler(-a / CG_RAD, 0, 0), 1);
+        const int nv = hg_mesh.nv;
+        hg_box(0, 0, 0, .22f, .04f, .5f, b_hazard);
+        for (int k = nv; k < hg_mesh.nv; k++) hg_v[k] = l3_apply(&h, hg_v[k]);
+    }
+    hg_tube(l3v(B - .6f, deck + .4f, -3), l3v(6.2f, deck + .4f, -3), .2f, b_hazard);
+    hg_tube(l3v(6.2f, deck + .4f, -3), l3v(6.2f, deck + 1.6f, -3), .2f, b_hazard);
+    for (int i = 0; i < 4; i++) {                           /* the four clamps */
+        const float a = CG_PI / 4 + i * CG_PI / 2;
+        const l3_vec foot = l3v(cosf(a) * 2.4f, deck, sinf(a) * 2.4f);
+        hg_tube(foot, l3_add(foot, l3v(0, 1.0f, 0)), .22f, b_hazard);
+    }
+    const int nv = hg_mesh.nv;                              /* the pad, a dark disc */
+    for (int k = 0; k < PAD_SIDES; k++) hg_v[nv + k] = l3v(cosf(k * 2 * CG_PI / PAD_SIDES) * 5.2f, deck + .02f, -sinf(k * 2 * CG_PI / PAD_SIDES) * 5.2f);
+    /* in strips across: slivers from one corner would be many short rows */
+    for (int a = 0, b = PAD_SIDES - 1; a + 1 < b; a++, b--) {
+        hg_tri(nv + a, nv + a + 1, nv + b, AM_DARK);
+        if (a + 1 < b - 1) hg_tri(nv + a + 1, nv + b - 1, nv + b, AM_DARK);
+    }
+    hg_mesh.nv = nv + PAD_SIDES;
+}
+/* Where the ship burns on the pad, and the lamp the flame is. */
+DEEP static void bay_things(float t) {
+    const float B = BAY_B, top = BAY_TOP, deck = BAY_DECK;
+    for (int i = -3; i <= 3; i++)
+        for (int k = -4; k <= 4; k++) room_point(l3v(i * B / 3.5f, top - .65f, k * B / 4.5f), 1, 15);
+    for (int i = 0; i < 20; i++) {
+        const float a = i * CG_PI / 10;
+        room_point(l3v(cosf(a) * 4.6f, deck + .1f, sinf(a) * 4.6f), 1, (i + (int)(t * 6)) % 5 ? 3 : 11);
+    }
+    for (int k = -2; k <= 2; k++) {                     /* the pad's centre line and cross */
+        room_point(l3v(k * .9f, deck + .06f, 0), 1, 11);
+        room_point(l3v(0, deck + .06f, k * .9f), 1, 11);
+    }
+    if (((int)(t * 2)) & 1) room_ball(l3v(B - .3f, deck + 3.5f, 4), .22f, b_red);
+}
+DEEP static void bay_lines(const l3_xform *s) {   /* deck plates three metres wide, wall panels, and the hull's own plates */
+    const float B = BAY_B, deck = BAY_DECK;
+    for (int i = -4; i <= 4; i++) {
+        const float u = i * 3.f;
+        room_line(l3v(u, deck, -B), l3v(u, deck, B), LAP_BLACK);
+        room_line(l3v(-B, deck, u), l3v(B, deck, u), LAP_BLACK);
+    }
+    for (int i = 1; i < 4; i++)
+        for (int k = -1; k <= 1; k += 2) {
+            const float y = deck + i * 2.5f;
+            room_line(l3v(-B, y, k * B), l3v(B, y, k * B), LAP_BLACK);
+            room_line(l3v(k * B, y, -B), l3v(k * B, y, B), LAP_BLACK);
+        }
+    hull_seams(game_mesh(game_player_class()), s, 8, 0);
+}
+/* The bay over w x h cells at x, y. False: no memory for it. */
+bool render_hangar(float t, int x, int y, int w, int h) {
+    int across = w * 3 / 2 * 2, down = h * 3 / 2 * 3;       /* finer dots than characters have */
+    if (across * down > 65536) { across = w * 2; down = h * 3; }
+    if (!cg || !room_open_dots(across, down)) return false;
+    prepare_walk();
+    if (!hg_mesh.ntri) bay_build();
+    const float B = BAY_B, top = BAY_TOP, deck = BAY_DECK;
+    const float off = across < down * 5 / 4 ? 14.2f : 10.5f;    /* upright it stands off until the wing tips are in it */
     /* the burn: up fast, down slow; while it runs the camera swings round to a rear
        quarter to watch the drive (from the nose the flames were behind the hull) */
     const uint32_t now = lap_millis();
@@ -1237,86 +1766,51 @@ void render_hangar(l3_scene *sc, float t) {
     bay_cam += ((burning || bay_heat > .15f ? 1.f : 0.f) - bay_cam) * fminf(1, dt * (burning ? 1.6f : .5f));
     const float base = fmodf(t * 9 + 140, 360), ease = bay_cam * bay_cam * (3 - 2 * bay_cam);
     float swing = fmodf(30 - base + 540, 360) - 180;                 /* the short way round to the rear quarter */
-    const float yaw_deg = base + swing * ease, pitch_deg = 13 + 6 * ease;
+    const float yaw_deg = base + swing * ease, pitch_deg = 24 + 4 * ease;
     const float yaw = yaw_deg * CG_RAD, pitch = pitch_deg * CG_RAD;
-    l3_camera_orbit(sc, l3v(0, .6f, 0), 10.5f, yaw_deg, pitch_deg, 52);
+    const l3_vec cam = l3v(-sinf(yaw) * cosf(pitch) * off, sinf(pitch) * off, cosf(yaw) * cosf(pitch) * off);   /* from the target */
+    render_eye = l3_add(l3v(0, .6f, 0), cam);
+    render_fwd = l3_norm(l3_scale(cam, -1));
+    room_sun(l3v(-.55f, -1, -.35f), .34f, .22f);
+    room_lamp(0, l3v(4.5f, top - 1.5f, 2.5f), .62f, 15);     /* the pad's flood, from one side: a bright flank and a dark one */
+    room_lamp(1, l3v(-B + 4, 5, -B + 5), .55f, 20);          /* the control room's spill */
     /* a fill from the camera's side, low: the face you see is never the unlit one
        (seen from the nose with the ceiling flood behind it, the hull went black) */
-    const l3_vec cam = l3v(-sinf(yaw) * cosf(pitch) * 10.5f, sinf(pitch) * 10.5f, cosf(yaw) * cosf(pitch) * 10.5f);   /* from the target */
-    l3_lamp(sc, 2, l3v(cam.x * .7f, 1.2f, cam.z * .7f), .45f, 16);
-    bay_lit = true;
-    l3_begin(sc);
-    hg_collect = hg_mesh.ntri ? 2 : 1;  /* the boxes below go into the mesh once */
-    /* the bay: deck, ceiling, four walls */
-    box_at(sc, 0, deck - .5f, 0, B, .5f, B, m_deck);
-    box_at(sc, 0, top + .5f, 0, B, .5f, B, m_wall);
-    box_at(sc, 0, (top + deck) / 2, -B - .5f, B, (top - deck) / 2, .5f, m_wall);
-    box_at(sc, 0, (top + deck) / 2, B + .5f, B, (top - deck) / 2, .5f, m_wall);
-    box_at(sc, -B - .5f, (top + deck) / 2, 0, .5f, (top - deck) / 2, B, m_wall);
-    box_at(sc, B + .5f, (top + deck) / 2, 0, .5f, (top - deck) / 2, B, m_wall);
-    /* ribs up every wall, beams across the ceiling, a light row along each beam */
-    for (int i = -3; i <= 3; i++) {
-        float u = i * B / 3.5f;
-        box_at(sc, u, (top + deck) / 2, -B + .35f, .25f, (top - deck) / 2, .35f, AM_DARK);
-        box_at(sc, u, (top + deck) / 2, B - .35f, .25f, (top - deck) / 2, .35f, AM_DARK);
-        box_at(sc, -B + .35f, (top + deck) / 2, u, .35f, (top - deck) / 2, .25f, AM_DARK);
-        box_at(sc, B - .35f, (top + deck) / 2, u, .35f, (top - deck) / 2, .25f, AM_DARK);
-        box_at(sc, u, top - .3f, 0, .3f, .3f, B, AM_DARK);
-        for (int k = -4; k <= 4; k++) l3_point(sc, l3v(u, top - .65f, k * B / 4.5f), 1, 15);
+    room_lamp(2, l3v(cam.x * 7.35f / off, 1.2f, cam.z * 7.35f / off), .22f, 14);
+    /* the drive lights the bay behind it, flickering with the flame */
+    const float flick = .8f + .2f * sinf(now * .05f) + .1f * sinf(now * .17f);
+    room_lamp(3, l3v(0, .5f, 3.4f + bay_heat), bay_heat * .55f * flick, 6 + bay_heat * 10);
+    room_fog(LAP_BLACK, 34, 64);         /* nearer, the far walls' feet went black right behind the hull */
+    room_shadows(NULL, 0);
+    room_begin(render_eye, render_fwd, 52);
+    room_outline(LAP_BLACK, BAY_HULL, 15);
+    room_mesh(&hg_mesh, NULL, AM_DARK, false);
+    for (int i = 0; i < 6; i++) {                           /* a painted lane from the pad to the lift door; the control room's window */
+        const float u = 7 + i * 1.6f;
+        const l3_vec lane[4] = {l3v(u, deck + .02f, 4.2f), l3v(u + 1, deck + .02f, 4.2f), l3v(u + 1, deck + .02f, 3.8f), l3v(u, deck + .02f, 3.8f)};
+        static const l3_vec window[4] = {{-9, 6.2f, -BAY_B + .02f}, {-9, 4.4f, -BAY_B + .02f}, {-3, 4.4f, -BAY_B + .02f}, {-3, 6.2f, -BAY_B + .02f}};
+        static const uint16_t two[6] = {0, 1, 2, 0, 2, 3};
+        const l3_mesh flat = {i < 5 ? lane : window, two, NULL, 4, 2};
+        room_mesh(&flat, NULL, i < 5 ? b_hazard : b_window, true);
     }
-    /* the pad: a dark disc, hazard blocks round its rim, landing lights chasing round */
-    l3_disc(sc, l3v(0, deck + .02f, 0), l3v(0, 1, 0), 5.2f, AM_DARK);
-    for (int i = 0; i < 16; i++) {
-        float a = i * CG_PI / 8;
-        if (i & 1) {
-            l3_xform h = l3_pose(l3v(cosf(a) * 5.6f, deck + .05f, sinf(a) * 5.6f), l3_quat_euler(-a / CG_RAD, 0, 0), 1);
-            l3_box(sc, &h, l3v(.22f, .04f, .5f), m_hazard);
-        }
+    const l3_xform s = l3_pose(l3v(0, .3f, 0), l3_quat_euler(0, 0, 0), 2.1f);       /* your ship on the pad */
+    {   /* its shadow on the deck: the hull itself, pressed flat, away from the flood */
+        l3_mesh flat = *game_mesh(game_player_class());
+        flat.mats = NULL;
+        l3_xform down = s;
+        for (int i = 3; i < 6; i++) down.m[i] *= .01f;
+        down.m[9] -= .9f; down.m[10] = deck + .06f; down.m[11] -= .5f;
+        room_mesh(&flat, &down, b_shade, true);
     }
-    for (int i = 0; i < 20; i++) {
-        float a = i * CG_PI / 10;
-        l3_point(sc, l3v(cosf(a) * 4.6f, deck + .1f, sinf(a) * 4.6f), 1, (i + (int)(t * 6)) % 5 ? 3 : 11);
-    }
-    for (int k = -2; k <= 2; k++) {                     /* the pad's centre line and cross */
-        l3_point(sc, l3v(k * .9f, deck + .06f, 0), 1, 11);
-        l3_point(sc, l3v(0, deck + .06f, k * .9f), 1, 11);
-    }
-    /* your ship on it, held by four clamps */
-    l3_xform s = l3_pose(l3v(0, .3f, 0), l3_quat_euler(0, 0, 0), 2.1f);
-    l3_draw_mesh(sc, hull_up_close(game_mesh(game_player_class()), m_hull_panel), &s, m_steel);
-    {   /* a burn on the pad, the exhaust rolling out across the deck */
-        render_eye = l3_add(l3v(0, .6f, 0), cam);
-        render_fwd = l3_norm(l3_scale(cam, -1));
-        drive_flame(sc, l3v(0, .3f, 0), l3_quat_euler(0, 0, 0), 4.2f, bay_heat, 1);
-        /* the drive lights the bay behind it, flickering with the flame */
-        const float flick = .8f + .2f * sinf(now * .05f) + .1f * sinf(now * .17f);
-        l3_lamp(sc, 3, l3v(0, .5f, 3.4f + bay_heat), bay_heat * .55f * flick, 6 + bay_heat * 10);
-    }
-    for (int i = 0; i < 4; i++) {
-        float a = CG_PI / 4 + i * CG_PI / 2;
-        l3_vec foot = l3v(cosf(a) * 2.4f, deck, sinf(a) * 2.4f);
-        l3_cylinder(sc, foot, l3_add(foot, l3v(0, 1.0f, 0)), .22f, m_hazard);
-    }
-    /* crates by the walls, a fuel line from the wall to the pad's edge */
-    box_at(sc, B - 2.2f, deck + .8f, B - 2.4f, .8f, .8f, .8f, m_wall);
-    box_at(sc, B - 3.9f, deck + .6f, B - 2.1f, .6f, .6f, .6f, m_hazard);
-    box_at(sc, B - 2.3f, deck + 2.15f, B - 2.4f, .55f, .55f, .55f, m_wall);
-    box_at(sc, -B + 2.5f, deck + .7f, B - 3.0f, 1.2f, .7f, .7f, m_wall);
-    l3_cylinder(sc, l3v(B - .6f, deck + .4f, -3), l3v(6.2f, deck + .4f, -3), .2f, m_hazard);
-    l3_cylinder(sc, l3v(6.2f, deck + .4f, -3), l3v(6.2f, deck + 1.6f, -3), .2f, m_hazard);
-    /* the control room's window high on the back wall, figures of light behind it */
-    l3_quad(sc, l3v(-9, 6.2f, -B + .02f), l3v(-3, 6.2f, -B + .02f), l3v(-3, 4.4f, -B + .02f), l3v(-9, 4.4f, -B + .02f), m_window);
-    box_at(sc, -6, 4.2f, -B + .4f, 3.4f, .15f, .4f, AM_DARK);
-    /* the lift door: hazard frame, its lamp blinking while the bay is pressurised */
-    box_at(sc, B - .05f, deck + 2.8f, 4, .1f, .25f, 2.6f, m_hazard);
-    box_at(sc, B - .05f, deck + .15f, 4, .1f, .15f, 2.6f, m_hazard);
-    box_at(sc, B - .05f, deck + 1.5f, 1.5f, .1f, 1.4f, .2f, m_hazard);
-    box_at(sc, B - .05f, deck + 1.5f, 6.5f, .1f, 1.4f, .2f, m_hazard);
-    if (((int)(t * 2)) & 1) l3_sphere(sc, l3v(B - .3f, deck + 3.5f, 4), .22f, m_red);
-    hg_collect = 0;
-    l3_xform at = l3_pose(l3v(0, 0, 0), l3_quat_euler(0, 0, 0), 1);
-    if (hg_mesh.ntri) l3_draw_mesh(sc, &hg_mesh, &at, AM_DARK);
-    l3_end(sc);
+    room_tag(BAY_HULL);
+    room_mesh(hull_up_close(game_mesh(game_player_class()), b_panel, false), &s, b_steel, false);
+    room_tag(0);
+    bay_things(t);
+    room_end();
+    bay_lines(&s);
+    drive_flame(NULL, l3v(0, .3f, 0), l3_quat_euler(0, 0, 0), 4.2f, bay_heat, 1);     /* a burn on the pad, the exhaust rolling out across the deck */
+    room_image(x, y, w, h);
+    return true;
 }
 
 /* The station's slot from inside: a long square corridor of ribs and light
@@ -1328,7 +1822,7 @@ void render_tunnel(l3_scene *sc, float k, bool leaving) {
         return;
     if (cg->scene != sc || !cg->render_ready)
         prepare(sc);
-    unwalk(sc);
+    l3_outline(sc, LAP_BLACK);
     const float W = 7, H = 4, L = 150;          /* half width and height; length */
     k = cg_clamp(k, 0, 1);
     float z = 10 - k * (L + 6), roll = (leaving ? 1 : -1) * (20 + k * 50) * CG_RAD;
@@ -1380,7 +1874,6 @@ void render_showcase(l3_scene *sc, int ship, float t, float shift, float back) {
         return;
     if (cg->scene != sc || !cg->render_ready)
         prepare(sc);
-    unwalk(sc);
     l3_sun(sc, l3v(-.5f, -.6f, -.6f), .95f, .16f);
     l3_lamp(sc, 0, l3v(0, 0, 0), 0, 1);
     l3_camera(sc, l3v(shift, 3 * back, 11 * back), l3v(shift, 0, 0), 40);
@@ -1412,7 +1905,6 @@ void render_hull_card(l3_scene *sc, int ship, float t, float lift) {
         return;
     if (cg->scene != sc || !cg->render_ready)
         prepare(sc);
-    unwalk(sc);
     const l3_mesh *m = game_mesh((game_class)ship);
     float r = 1;
     for (int k = 0; m && k < m->nv; k++) r = fmaxf(r, cg_len(m->v[k]));

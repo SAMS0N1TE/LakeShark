@@ -1,5 +1,28 @@
 {
+  "schema": 2,
+  "id": "ble_explorer",
   "category": "tools",
   "group": "system",
-  "description": "Bluetooth LE explorer: advertisements, then a GATT client on up to three devices (as many as the board grants), with the whole table walked, every readable value and descriptor read, names from the shared name library and your own, pairing, a notification log, flows (short scripted GATT sequences for printers, sensors, lights and serial bridges), and the table saved to the card as JSON."
+  "description": "Lists the Bluetooth LE devices around you and connects to up to three of them (as many as the board allows). It walks the whole GATT table, reads every readable value and descriptor, and names services from a shared library and from names you add. It can pair, keep a log of notifications, save the table to the card as JSON, and run flows: short scripts that write and read values for printers, sensors, lights and serial bridges. ADVERTISE needs a board whose firmware can send over Bluetooth, which the T-Display-P4 cannot. For devices that are yours.",
+  "license": "GPL-3.0-or-later",
+  "third_party": [
+    {
+      "name": "catprinter by rbaron: the printer flows",
+      "license": "MIT",
+      "url": "https://github.com/rbaron/catprinter",
+      "use": "code"
+    },
+    {
+      "name": "miflora by open-homeautomation: the plant sensor flow",
+      "license": "MIT",
+      "url": "https://github.com/open-homeautomation/miflora",
+      "use": "code"
+    },
+    {
+      "name": "govee_ble_lights by Beshelmek: the light flows",
+      "license": "MIT",
+      "url": "https://github.com/Beshelmek/govee_ble_lights",
+      "use": "code"
+    }
+  ]
 }

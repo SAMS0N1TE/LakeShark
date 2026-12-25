@@ -1,1 +1,8 @@
-{"category":"tools","group":"system","description":"Finds the hosts on the joined network: ARP and ping sweep, MAC vendor, mDNS and SSDP names, a TCP port scan of one host, CSV export. API 2.8."}
+{
+  "schema": 2,
+  "id": "lan_scan",
+  "category": "tools",
+  "group": "system",
+  "description": "Lists the devices on your network and keeps a record of them for each network on the card: which are here, which are away and since when, and at which hours of the week each one is usually there. A device that was never seen before stands on top, and with WATCH on the board tells you while another app is open. You can name a device once and the name stays. For each one it shows the maker, address, ping time, its own name and which of 30 common ports are open. SAVE writes the list as CSV. For use on networks that are yours.",
+  "license": "GPL-3.0-or-later"
+}

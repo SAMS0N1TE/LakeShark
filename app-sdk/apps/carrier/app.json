@@ -1,6 +1,9 @@
 {
+  "schema": 2,
+  "id": "carrier",
   "category": "games",
-  "version": "0.9.2",
+  "version": "0.9.5",
   "status": "wip",
-  "description": "A space trading and combat game in early access. Fly from the cockpit or a chase camera, trade between stations, take missions, fight pirates and jump between systems, while the aircraft your board hears on ADS-B fly by as ships. Drag with the mouse or a finger to steer. Still in progress, so expect changes."
+  "description": "A space trading and combat game in early access: trade between stations, take jobs, fight pirates, jump between systems and walk through your ship.\n\n- It listens to the Wi-Fi, Bluetooth and mesh names around the board. They become ore, drifting canisters and beacons. Each source has its own switch under SHIP, RADIO.\n\n- New: ARCADE or PILOT. ARCADE levels the ship and helps you aim, PILOT leaves every control to you.\n\n- New: at each station you choose from up to three loads, with the profit, the distance and how rough the port is.\n\n- New: FUEL + TRADE sells your load, fills the tank and buys the next one in one press.\n\n- New look in the cockpit, in the docking bay and on foot.\n\n- Aircraft your board hears on ADS-B fly by as ships.\n\n- The mesh chat is off until you turn it on. It then sends your rank and star system, and nothing about where your board is.\n\n- Your career from 0.9.2 carries on.\n\nStill in progress, so expect changes.",
+  "license": "GPL-3.0-or-later"
 }

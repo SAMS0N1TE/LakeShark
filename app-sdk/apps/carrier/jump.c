@@ -105,6 +105,7 @@ void cg_jump(float dt) {
         cg_day();
         cg_poi_route(destination);
         cg_arrive(destination);
+        cg_arcade_arrival();
         cg_message("Arrival confirmed. New system charted.");
     }
 }

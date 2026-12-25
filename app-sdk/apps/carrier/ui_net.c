@@ -1,16 +1,19 @@
 /* Other commanders over MeshCore. Off unless switched on in COMMS. When on,
- * the board says where you are in one short line on the chosen channel slot
+ * the board says where you are in the game in one short line on the chosen channel slot
  * every ten minutes (and when you arrive somewhere), and every CARRIER line
  * heard becomes a friendly ship near your station. Chat is quick replies.
  *
  * On air:  CARRIER Lanqu/a1f3 Pup o7
- *          (system / galaxy seed, rank, optional words) - readable by people
- *          in a normal MeshCore chat, parsed here. */
+ *          (system / galaxy, rank, optional words) - readable by people
+ *          in a normal MeshCore chat, parsed here.
+ *          CARRIER Far Reaches/0000 Pup o7
+ *          from a galaxy of one's own, whatever system it is in. */
 #include "internal.h"
 #include "art.h"
 #include "ui.h"
 
 #define PEERS 6
+#define UI_NET_FAR "Far Reaches"
 #define LINES 16
 static ui_peer peers[PEERS];
 static int npeers;
@@ -26,7 +29,10 @@ const ui_line *ui_net_line(int i) { return i >= 0 && i < nlines ? &lines[i] : NU
 bool ui_net_unread(void) { return unread > 0; }
 void ui_net_mark_read(void) { unread = 0; }
 
+static bool refused;            /* the last line was not taken, and no other one was on its way */
+bool ui_net_allowed(void) { return !refused; }
 bool ui_net_tx_ok(void) {
+    if (!ui_net_allowed()) return false;
     lap_mesh_self_t me;
     return lap_mesh_self(&me) && me.running && me.tx_armed;
 }
@@ -35,10 +41,14 @@ static bool send(const char *words) {
     const game_view *v = game_state();
     if (!ui.mesh_on || !v) return false;
     char out[150];
-    snprintf(out, sizeof out, "CARRIER %s/%04x %s%s%s", v->systems[v->system].name,
-             (unsigned)(v->galaxy_seed & 0xFFFF), game_rank(v->player.rank), words && *words ? " " : "",
+    /* A galaxy made from a GPS fix is sent under a general name. */
+    const bool all = v->galaxy_seed == GAME_GALAXY_ALL;
+    snprintf(out, sizeof out, "CARRIER %s/%04x %s%s%s", all ? v->systems[v->system].name : UI_NET_FAR,
+             all ? (unsigned)(GAME_GALAXY_ALL & 0xFFFF) : 0u, game_rank(v->player.rank), words && *words ? " " : "",
              words ? words : "");
-    return lap_mesh_send(ui.mesh_slot, out);
+    const bool busy = lap_mesh_send_state() == 1, ok = lap_mesh_send(ui.mesh_slot, out);
+    if (ok || !busy) refused = !ok;
+    return ok;
 }
 void ui_net_announce(void) {
     send(NULL);

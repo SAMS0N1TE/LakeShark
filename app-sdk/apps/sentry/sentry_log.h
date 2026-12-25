@@ -24,6 +24,7 @@ typedef struct {
     uint8_t env_n, acc;
     uint32_t env_step, acc_n;
     char radio[16];
+    uint8_t is, is_seen, is_of;     /* lap_week: usual at this hour? */
 } sentry_ev_t;
 
 typedef struct {

@@ -1,1 +1,8 @@
-{ "category": "radio","group":"radio", "description": "Watches one channel for carriers and keeps watching after you leave it. Logs every carrier with its start time, length, peak over the floor and a small level trace, counts today's carriers by hour, saves them as CSV on the card and posts a notice when one comes up. STOP it in RADIOS." }
+{
+  "schema": 2,
+  "id": "sentry",
+  "category": "radio",
+  "group": "radio",
+  "description": "Watches one channel, also after you leave the app, and learns which hours it is used on which days. This is kept on the card for each channel. After five days a carrier at an hour that never had one is marked NEW, on the page, in the notice and on the timeline, and the page says which hour is usually next. Tap an hour to see how often it was used and for how long. Every carrier is listed with its length, peak and level, and the list can be saved as CSV. While it watches, other apps cannot use the same radio. Receive only.",
+  "license": "GPL-3.0-or-later"
+}

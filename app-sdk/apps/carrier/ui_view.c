@@ -231,6 +231,7 @@ static uint8_t contact_ink(const game_contact *c) {
 static void bracket(void) {
     const game_view *v = game_state();
     if (v->selected < 0 || !v->contacts[v->selected].active || (ui.hud_off & UI_HUD_TARGET)) return;
+    if (!ui_easy_target()) return;
     const game_contact *c = &v->contacts[v->selected];
     float x, y, z;
     uint8_t ink = contact_ink(c);
@@ -248,7 +249,7 @@ static void bracket(void) {
         }
         /* name and range under it, in cells */
         int col = ix / 2 - 4, row = (iy + r) / 3 + 1;
-        if (row < ui.view.h - 1 && col >= 0) {
+        if (row < ui.view.h - 1 && col >= 0 && !(ui.arcade && c->hostile)) {      /* ARCADE writes it under the corners */
             snprintf(line, sizeof line, "%.0fm", c->range);
             col = col < ui.view.w - 8 ? col : ui.view.w - 8;
             ui_put(ui.view.x + col, ui.view.y + row, line, LAP_ATTR(ink, 0));
@@ -346,18 +347,22 @@ static void text_hud(void) {
     const game_view *v = game_state();
     const game_player *p = &v->player;
     static const char *legal[] = {"CLEAN", "OFFENDER", "FUGITIVE"};
-    snprintf(line, sizeof line, "%s", v->systems[v->system].name);
-    ui_put(ui.view.x + 1, ui.view.y + 0, line, LAP_ATTR(HUD_HI, 0));
+    uint8_t goal_ink = HUD_HI;
+    if (ui_easy_clean()) ui_easy_goal(line, sizeof line, &goal_ink);      /* the first line is what to do next */
+    else snprintf(line, sizeof line, "%s", v->systems[v->system].name);
+    ui_put(ui.view.x + 1, ui.view.y + 0, line, LAP_ATTR(goal_ink, 0));
     int x = ui.view.x + 2 + (int)strlen(line);
-    ui_put(x, ui.view.y, legal[p->legal < 3 ? p->legal : 0], LAP_ATTR(p->legal ? HUD_WARN : HUD_SUB, 0));
-    {
+    const bool clean = ui_easy_clean();
+    if (!clean || p->legal)
+        ui_put(x, ui.view.y, legal[p->legal < 2 ? p->legal : 2], LAP_ATTR(p->legal ? HUD_WARN : HUD_SUB, 0));
+    if (!clean) {
         int live = 0;
         for (int i = 0; i < GAME_CONTACTS; i++) live += v->contacts[i].active && v->contacts[i].live;
-        int lx = x + (int)strlen(legal[p->legal < 3 ? p->legal : 0]) + 1;
+        int lx = x + (int)strlen(legal[p->legal < 2 ? p->legal : 2]) + 1;
         if (live) { snprintf(line, sizeof line, "LIVE %d", live); ui_put(lx, ui.view.y, line, LAP_ATTR(HUD_OK, 0)); lx += 7; }
         if (ui_net_count()) { snprintf(line, sizeof line, "MESH %d", ui_net_count()); ui_put(lx, ui.view.y, line, LAP_ATTR(HUD_COOL, 0)); }
     }
-    if (v->selected >= 0 && v->contacts[v->selected].active) {
+    if (v->selected >= 0 && v->contacts[v->selected].active && !clean) {     /* the hologram says it in the reduced picture */
         const game_contact *c = &v->contacts[v->selected];
         const game_ship_stats *st = game_ship(c->ship_class);
         uint8_t ink = contact_ink(c);
@@ -389,16 +394,17 @@ static void text_hud(void) {
         if (p->speed >= 1000) snprintf(line, sizeof line, "SPD %.1fk", p->speed / 1000);
         else snprintf(line, sizeof line, p->reversing ? "REV %3.0f" : "SPD %3.0f", p->speed);
         int y = ui.view.y + ui.view.h - 2;
-        ui_put(ui.view.x + 1, y, line, LAP_ATTR(me && p->speed > me->speed * .9f ? HUD_HI : HUD, 0));
+        if (!clean) ui_put(ui.view.x + 1, y, line, LAP_ATTR(me && p->speed > me->speed * .9f ? HUD_HI : HUD, 0));
         l3_vec goal = v->contents.station;
         const char *what = v->contents.station_kind ? "STN" : "STN";
         ui_dest nd;
         if (ui_nav_target(&nd)) { goal = nd.position; what = "NAV"; }
         else if (v->selected >= 0 && v->contacts[v->selected].active) { goal = v->contacts[v->selected].position; what = "TGT"; }
         float d = cg_len(l3_sub(goal, p->position));
-        if (d >= 1000) snprintf(line, sizeof line, "%s %.1fkm", what, d / 1000);
+        if (ui_nav_target(&nd) && nd.kind == UI_NAV_JUMP) snprintf(line, sizeof line, "%s %.1f LY", what, (double)v->plotted_ly);
+        else if (d >= 1000) snprintf(line, sizeof line, "%s %.1fkm", what, d / 1000);
         else snprintf(line, sizeof line, "%s %.0fm", what, d);
-        ui_put(ui.view.x + ui.view.w - 1 - (int)strlen(line), y, line, LAP_ATTR(HUD, 0));
+        if (!clean) ui_put(ui.view.x + ui.view.w - 1 - (int)strlen(line), y, line, LAP_ATTR(HUD, 0));   /* the big key says it */
         /* closing on something solid: a warning that cannot be missed */
         float near = 1e9f;
         for (int i = 0; i < v->contents.planet_count; i++)
@@ -420,8 +426,8 @@ static void text_hud(void) {
         snprintf(line, sizeof line, "CRUISE SPOOLING %d%%", (int)(p->cruise_charge * 100));
         mid = line;
     }
-    else if (ui.autopilot) mid = "AUTOPILOT";
-    else if (p->mass_locked && v->plotted >= 0) mid = "MASS LOCKED";
+    else if (ui.autopilot && !ui.arcade) mid = "AUTOPILOT";      /* ARCADE says it on the big key */
+    else if (p->mass_locked && v->plotted >= 0 && !clean) mid = "MASS LOCKED";
     else if (v->rescue_progress > 0 && v->rescue_progress < 1) {
         snprintf(line, sizeof line, "SUPPLIES %d%%", (int)(v->rescue_progress * 100));
         mid = line;
@@ -434,7 +440,7 @@ static void text_hud(void) {
     }
     if (mid) {
         int n = (int)strlen(mid);
-        ui_put(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h - 3, mid, LAP_ATTR(HUD_HI, 0));
+        ui_put(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h - 4, mid, LAP_ATTR(HUD_HI, 0));
     }
 }
 
@@ -462,6 +468,12 @@ void ui_put(int x, int y, const char *s, uint8_t attr) {
 void ui_cell(int x, int y, int16_t ch, uint8_t attr) {
     lap_put_cell(x, y, ch, attr >> 4 ? attr : LAP_ATTR(attr, ui_ground(x, y, attr)));
 }
+/* Words over the picture: a black strip `wide` cells and one more, the words one cell in. */
+static void on_dark(int x, int y, int wide, const char *words, uint8_t ink) {
+    for (int k = 0; k <= wide; k++) lap_put_cell(x + k, y, ' ', LAP_ATTR(ink, 0));
+    lap_put_str(x + 1, y, words, LAP_ATTR(ink, 0));
+}
+static void dark_words(int x, int y, const char *s, uint8_t a) { on_dark(x - 1, y, (int)strlen(s) + 1, s, a & 15); }
 
 void ui_view_draw(void) {
     const game_view *v = game_state();
@@ -476,17 +488,29 @@ void ui_view_draw(void) {
         return;
     }
     if (v->player.docked) {
-        render_hangar(sc, ui.t);
-        memcpy(ui.dots, l3_dots(sc), (size_t)ui.dw * ui.dh);
-        lap_dots(ui.view.x, ui.view.y, ui.view.w, ui.view.h, ui.dots);
-        snprintf(line, sizeof line, "DOCKED  %s, %s", v->contents.station_name[0] ? v->contents.station_name : "STATION",
+        const bool fine = render_hangar(ui.t, ui.view.x, ui.view.y, ui.view.w, ui.view.h);
+        if (!fine) ui_put(ui.view.x + 1, ui.view.y + 3, "Not enough memory for the picture.", LAP_ATTR(HUD_WARN, 0));
+        char place[64];
+        snprintf(place, sizeof place, "DOCKED  %s, %s", v->contents.station_name[0] ? v->contents.station_name : "STATION",
                  v->systems[v->system].name);
-        ui_put(ui.view.x + 1, ui.view.y + 0, line, LAP_ATTR(HUD_HI, 0));
-        ui_put(ui.view.x + 1, ui.view.y + 1, v->systems[v->system].description, LAP_ATTR(HUD_SUB, 0));
+        /* stops short of EXIT in the corner, at a sentence where it can */
+        snprintf(line, sizeof line, "%s", v->systems[v->system].description);
+        const int room = ui.view.w - 10;
+        if (room > 8 && (int)strlen(line) > room) {
+            line[room] = 0;
+            char *dot = strrchr(line, '.');
+            char *gap = strrchr(line, ' ');
+            if (dot && dot > line + room / 3) dot[1] = 0; else if (gap) *gap = 0;
+        }
+        /* on a dark strip: the control room's bright window passes behind them */
+        const int wide = (int)fmaxf(strlen(place), strlen(line)) + 1;
+        on_dark(ui.view.x, ui.view.y, wide, place, HUD_HI);
+        on_dark(ui.view.x, ui.view.y + 1, wide, line, HUD_SUB);
+        ui_easy_dock(dark_words);
         const game_ship_stats *me = game_player_ship();
         if (me) {
-            int n = (int)strlen(me->name);
-            ui_put(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h * 3 / 4, me->name, LAP_ATTR(HUD_HI, 0));
+            const int n = (int)strlen(me->name) + 1;
+            on_dark(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h * 3 / 4, n, me->name, HUD_HI);
         }
         return;
     }
@@ -529,6 +553,7 @@ void ui_view_draw(void) {
     ui_damage_dots(ui.dt);
     nav_marker();
     jump_marker();
+    ui_easy_paint();
     reticle();
     hit_flash();
     interdiction();
@@ -538,6 +563,7 @@ void ui_view_draw(void) {
     ui_poi_labels();
     ui_holo_draw();
     ui_combat_words();
+    if (ui.arcade) ui_easy_mark_words();
     if (ui.nav_label[0] && ui.nav_label_row < ui.view.h - 1)
         ui_put(ui.view.x + (ui.nav_label_col < 0 ? 0 : ui.nav_label_col), ui.view.y + ui.nav_label_row, ui.nav_label,
                     LAP_ATTR(HUD_COOL, 0));
@@ -591,6 +617,7 @@ void ui_exit_draw(void) {
     const ui_rect *r = &ui.close;
     if (game_state()->panel != PANEL_NONE && !ui.quit_ask) return;   /* panels have CLOSE there */
     /* VIEW under it: cockpit, chase camera, tactical plot */
+    ui_easy_more_draw();
     if (!ui.quit_ask && ui.viewkey.w > 0) {     /* docked, the same placard takes you out of the seat */
         static const char *const name[3] = {"COCKPIT", " CHASE ", "TACTICAL"};
         const bool docked = game_state()->player.docked;
@@ -622,20 +649,17 @@ void ui_exit_draw(void) {
 /* The keyboard card, on ?: two columns, the key in amber and what it does. */
 void ui_keys_draw(void) {
     if (!ui.keys_help) return;     /* no hint over the cockpit; ? or F10 opens the card */
-    static const char *const keys[][2] = {
-        {"mouse", "hold drag: pitch/roll"}, {"A / D", "yaw left / right"}, {"W / S, wheel", "throttle"},
-        {"X", "zero throttle"},          {"Q / E", "thrust left / right"}, {"R / F", "thrust up / down"},
-        {"TAB", "boost"},                {"J", "frame shift / cruise"}, {"L", "dock / cancel dock"}, {"K", "scoop / retract"}, {"U", "launch / context"},
-        {"T", "target ahead"},           {"G", "next target"},       {"H", "highest threat"},
-        {"Y", "subsystem"},              {"V", "heat sink"},         {"arrows", "power pips, reset"},
-        {"1 - 4", "panels"},             {"C", "next dash page"},    {"SPACE", "fire"},
-        {"B", "secondary fire"},         {"M", "missile"},           {"5", "chaff"},
-        {"6", "shield cell"},            {"7", "ECM"},               {"P", "autopilot"},
-        {"O", "view"},                   {"\\", "free camera"},      {"[ ] - =", "swing the camera"},
-        {"BACK", "cancel flight assist"}, {"BACKSPACE", "cancel / close panel"},
+    static const char *const keys[][2] = {      /* 7 and 13 letters at most: two columns fit the upright glass */
+        {"arrows", "nose and turn"}, {"A D", "turn"}, {"W S", "throttle"}, {"X", "stop"}, {"Q E", "slide aside"},
+        {"R F", "up and down"}, {"TAB", "boost"}, {"J", "jump, cruise"}, {"L", "dock"}, {"K", "scoop"},
+        {"U", "launch, act"}, {"P", "autopilot"}, {"BACK", "cancel"}, {"1 - 4", "pages"}, {"C", "next page"},
+        {"mouse", "drag steers"}, {"SPACE", "fire"}, {"B", "second guns"}, {"M", "missile"}, {"T", "target ahead"},
+        {"G", "next target"}, {"H", "worst threat"}, {"Y", "its parts"}, {"5", "chaff"}, {"6", "shield cell"},
+        {"7", "ECM"}, {"V", "heat sink"}, {"8 9 0 `", "power, even"}, {"O", "view"}, {"\\", "free camera"}, {"[ ] - =", "swing camera"},
+        {"ENTER", "the big key"}, {"I", "more, simple"},
     };
-    const int n = (int)(sizeof keys / sizeof keys[0]), half = (n + 1) / 2;
-    const int w = 72 < ui.view.w - 2 ? 72 : ui.view.w - 2, h = half + 4;
+    const int n = (int)(sizeof keys / sizeof keys[0]) - (ui.arcade ? 0 : 2), half = (n + 1) / 2;
+    const int w = 60 < ui.view.w - 2 ? 60 : ui.view.w - 2, h = half + 4;
     const int x = ui.view.x + (ui.view.w - w) / 2, y = ui.view.y + (ui.view.h - h) / 2;
     lap_fill(x, y, w, h, ' ', LAP_ATTR(HUD, LAP_BLACK));
     lap_hline(x, y, w, LAP_BRAILLE(0x09), LAP_ATTR(HUD, LAP_BLACK));
@@ -645,7 +669,7 @@ void ui_keys_draw(void) {
     for (int i = 0; i < n; i++) {
         int cx = x + 2 + (i >= half) * (w / 2), cy = y + 3 + i % half;
         lap_put_str(cx, cy, keys[i][0], LAP_ATTR(HUD_HI, LAP_BLACK));
-        lap_put_str(cx + 13, cy, keys[i][1], LAP_ATTR(HUD, LAP_BLACK));
+        lap_put_str(cx + (i < half ? 7 : 8), cy, keys[i][1], LAP_ATTR(HUD, LAP_BLACK));
     }
 }
 
@@ -657,7 +681,9 @@ void ui_talk_draw(void) {
     if (!v->talk.open || v->panel != PANEL_NONE || v->player.docked) return;
     const game_talk *t = &v->talk;
     const game_contact *c = t->who >= 0 && t->who < GAME_CONTACTS ? &v->contacts[t->who] : NULL;
-    int h = 10, y = ui.view.y + ui.view.h - h - 1, x = ui.view.x + 1, w = ui.view.w - 2;
+    /* On the square the view reaches below the glass; the answers may not. */
+    const int end = ui.view.y + ui.view.h < ui.rows ? ui.view.y + ui.view.h : ui.rows;
+    int h = 10, y = end - h - 1, x = ui.view.x + 1, w = ui.view.w - 2;
     lap_fill(x, y, w, h, ' ', LAP_ATTR(HUD, LAP_BLACK));
     lap_hline(x, y, w, LAP_BRAILLE(0x09), LAP_ATTR(HUD, LAP_BLACK));
     uint8_t ink = c ? contact_ink(c) : HUD_HI;
@@ -688,6 +714,7 @@ void ui_dead_draw(void) {
     lap_fill(x, y, w, 10, ' ', LAP_ATTR(HUD_WARN, LAP_BLACK));
     lap_hline(x, y, w, LAP_BRAILLE(0x09), LAP_ATTR(HUD_WARN, LAP_BLACK));
     lap_put_str(x + (w - 14) / 2, y + 1, "SHIP DESTROYED", LAP_ATTR(HUD_WARN, LAP_BLACK));
+    if (ui.arcade) { ui_easy_dead(x, y, w); return; }
     snprintf(line, sizeof line, "%.*s", w - 2, v->messages[0]);
     lap_put_str(x + (w - (int)strlen(line)) / 2, y + 3, line, LAP_ATTR(HUD_SUB, LAP_BLACK));
     ui.dead_key = (ui_rect){x + 2, y + 5, (w - 4) / 2, 4};
@@ -751,8 +778,8 @@ static void ladder(void) {
     /* A station has no spherical surface or radial horizon. Use the system's
        stable up for its heading tape, and range/closure instead of altitude. */
     l3_vec up = world ? l3_norm(l3_sub(p->position, centre)) : l3v(0, 1, 0);
-    if (ladder_words) { if (!(ui.hud_off & UI_HUD_TAPES)) hud_tapes(p, up, f, rt, alt, world); return; }
-    if (!world || (ui.hud_off & UI_HUD_LADDER)) return;
+    if (ladder_words) { if (!(ui.hud_off & UI_HUD_TAPES) && !ui_easy_clean()) hud_tapes(p, up, f, rt, alt, world); return; }
+    if (!world || (ui.hud_off & UI_HUD_LADDER) || ui_easy_clean()) return;
     /* The rungs are real circles on the sky, ten degrees apart, each drawn as an
        arc round the nose's bearing and projected like everything else, so they
        scroll through straight up and straight down without a jump. Near a pole
@@ -887,7 +914,7 @@ static void hud_tapes(const game_player *p, l3_vec local_up, l3_vec f, l3_vec rt
 static void nav_marker(void) {
     ui_dest d;
     ui.nav_label[0] = 0;
-    if (ui.hud_off & UI_HUD_NAV) return;
+    if ((ui.hud_off & UI_HUD_NAV) || (ui.arcade && ui.nav_kind >= UI_NAV_CAN)) return;
     if (!ui_nav_target(&d) || d.kind == UI_NAV_CONTACT) return;   /* contacts have the bracket */
     float x, y, z;
     const game_player *p = &game_state()->player;
@@ -924,7 +951,7 @@ static void jump_marker(void) {
     const game_view *v = game_state();
     l3_vec dir;
     jump_words[0][0] = 0;
-    if (ui.hud_off & UI_HUD_JUMP) return;
+    if ((ui.hud_off & UI_HUD_JUMP) || ui_easy_clean()) return;
     if (v->player.docked || v->jump == JUMP_TUNNEL || !game_jump_direction(&dir)) return;
     const float off = game_jump_alignment();
     jump_ink = off <= GAME_JUMP_ALIGN_DEG ? HUD_OK : HUD_COOL;
@@ -942,7 +969,7 @@ static void jump_marker(void) {
         snprintf(jump_words[0], sizeof jump_words[0], "%.14s %.1f LY", v->systems[v->plotted].name, v->plotted_ly);
         if (v->jump == JUMP_CHARGE) snprintf(jump_words[1], sizeof jump_words[1], "CHARGING");
         else if (v->player.mass_locked) snprintf(jump_words[1], sizeof jump_words[1], "MASS LOCKED");
-        else if (off <= GAME_JUMP_ALIGN_DEG) snprintf(jump_words[1], sizeof jump_words[1], "ALIGNED  J TO JUMP");
+        else if (off <= GAME_JUMP_ALIGN_DEG) snprintf(jump_words[1], sizeof jump_words[1], ui.arcade ? "" : "ALIGNED  J TO JUMP");
         else snprintf(jump_words[1], sizeof jump_words[1], "ALIGN %.0f", off);
         jump_col = ix / 2;
         jump_row = (iy + 12) / 3 + 1;
@@ -971,12 +998,13 @@ static void toast(void) {
     h ^= (uint32_t)v->message_count;
     if (h != (uint32_t)ui.msg_rev) { ui.msg_rev = (int)h; ui.msg_ms = lap_millis(); }
     uint32_t age = lap_millis() - ui.msg_ms;
-    if (age > 6000 || !v->messages[0][0]) return;
+    const char *why = ui_why_now();
+    if (!why && (age > 6000 || !v->messages[0][0])) return;
     char t[64];
-    snprintf(t, sizeof t, "%.*s", ui.view.w - 4, v->messages[0]);
+    snprintf(t, sizeof t, "%.*s", ui.view.w - 4, why ? why : v->messages[0]);
     int n = (int)strlen(t);
-    ui_put(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h - 4, t,
-                LAP_ATTR(age < 4500 ? HUD_HI : HUD, 0));
+    ui_put(ui.view.x + (ui.view.w - n) / 2, ui.view.y + ui.view.h - 5, t,
+                LAP_ATTR(why || age < 4500 ? HUD_HI : HUD, 0));
 }
 
 /* An interdiction: a ring on the escape vector to hold the nose on, and a tug
@@ -1010,19 +1038,22 @@ static void interdiction(void) {
     dot(mid, y0 - 1, 15); dot(mid, y0 + 3, 15);
 }
 
-/* First flight: three short tips, one at a time, each gone on a tap or after a while. */
-void ui_tips_draw(float dt) {
+/* Three short tips about the keys, once, and only for a hand that is on a keyboard. */
+bool ui_tips_shown(void) {
     const game_view *v = game_state();
-    if (ui.tips >= 3 || v->player.docked || ui.launch_t > 0 || v->panel != PANEL_NONE) return;
+    return !ui.arcade && ui.keyed && ui.tips < 3 && !v->talk.open && !v->player.docked && ui.launch_t <= 0 && v->panel == PANEL_NONE;
+}
+void ui_tips_draw(float dt) {
+    if (!ui_tips_shown()) return;
     static const char *const tip[3][3] = {
-        {"DRAG THE VIEW TO STEER", "up and down pitch, sideways rolls", "let go and the ship holds"},
-        {"THROTTLE: RIGHT OF THE SCANNER", "slide it up to go, down to stop", "CRUISE crosses a system fast"},
-        {"L: DOCK    K: SCOOP", "steer, throttle or BACK cancels dock", "NAV stops nearby; press DOCK to berth"},
+        {"ARROWS TURN THE NOSE", "Q E slide sideways, R F up and down", "let go and the ship holds"},
+        {"W FASTER    S SLOWER    X STOPS", "TAB boosts in a fight", "J jumps, or cruises across a system"},
+        {"L: DOCK    K: SCOOP", "BACK cancels docking", "? shows every key"},
     };
     ui.tip_t += dt;
     if (ui.tip_t > 12) { ui.tips++; ui.tip_t = 0; ui_save_settings(); return; }
     int w = ui.view.w - 6 < 38 ? ui.view.w - 6 : 38, x = ui.view.x + (ui.view.w - w) / 2;
-    int y = ui.view.y + ui.view.h / 2 + 3;
+    int y = ui.view.y + ui.view.h / 2 + (ui.view_mode == UI_VIEW_CHASE ? 2 : 3);   /* never over your own hull */
     lap_fill(x, y, w, 5, ' ', LAP_ATTR(HUD, LAP_BLACK));
     lap_hline(x, y, w, LAP_BRAILLE(0x09), LAP_ATTR(HUD_COOL, LAP_BLACK));
     for (int i = 0; i < 3; i++) {

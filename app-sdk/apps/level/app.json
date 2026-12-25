@@ -1,10 +1,9 @@
 {
+  "schema": 2,
+  "id": "level",
   "category": "radio",
   "group": "radio",
-  "version": "1.2.0",
-  "description": "CARRIER LEVEL from EXPERIMENTS: the level of one frequency, a 12.5 kHz channel read every 2 ms on any radio the board has (LR2021, RTL-SDR, HackRF): now in big figures, the board's VFD bargraph holding the last second's peak, the second and the whole run as spans on a -100 to 0 dBFS scale, and a braille history of the level. New in 1.2: a STATS page with each minute's low, mean and high for the last 90 minutes, a CSV log on the SD card every 1 s to 5 min, an alarm above or below your level with hold-off, averaging, a fixed gain, and settings kept between runs.",
-  "thumb": "apps/media/level/thumb-20261029.png",
-  "screens": [
-    "apps/media/level/1-20261029.png"
-  ]
+  "version": "2.0.6",
+  "description": "Shows how strong one frequency is now and over the last minute. A 12.5 kHz channel is read every 2 ms on any radio the board has (LR2021, RTL-SDR, HackRF). New in 2.0 is the TURN page: turn round on the spot and it draws the level all round you, with the strongest direction, the width of the beam and the difference between front and back. Keep a turn, change the antenna or the place and turn again, and both are drawn over each other with the difference in dB. Directions come from the board's compass, or are counted from where you started when the compass is not set up. STATS keeps the low, mean and high of each minute for 90 minutes. Also a CSV log on the SD card, an alarm above or below a level you set, and notes. Receive only.",
+  "license": "GPL-3.0-or-later"
 }

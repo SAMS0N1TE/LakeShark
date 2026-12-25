@@ -208,11 +208,13 @@ void cg_explode(l3_vec p, int target, bool player) {
     cg_combat_log("Contact destroyed.");
     if (player) {
         game_player *p = &cg->v.player;
-        if ((c->hostile && !cg->provoked[target]) ||
+        if ((c->hostile && !cg->crime[target]) ||
             (cg->encounter[target].kind==CE_SMUGGLERS && c->role==ROLE_TRADER)) {
             uint32_t bounty=(uint32_t)(game_ship(c->ship_class)->weapon*8+game_ship(c->ship_class)->hull);
+            const uint32_t full=bounty;
+            bounty=cg_arcade_bounty(bounty);
             cg_award(bounty);
-            cg_message("Bounty awarded. Cargo released.");
+            cg_message(bounty<full?"The computer flew that: half the bounty.":"Bounty awarded. Cargo released.");
             char line[48];snprintf(line,sizeof(line),"Bounty paid: %lu cr.",(unsigned long)bounty);cg_combat_log(line);
         } else {
             p->legal = cg->police_origin[target] || c->role==ROLE_POLICE ? 255 : (uint8_t)fminf(255, p->legal + 20);
@@ -223,6 +225,7 @@ void cg_explode(l3_vec p, int target, bool player) {
         p->combat_score += weight > UINT32_MAX-p->combat_score ? UINT32_MAX-p->combat_score : weight;
         p->rank = game_combat_rank(p->combat_score);
         cg_mission_kill(c->id);
+        cg_encounter_rest();
     }
 }
 /* Damage consumes raw weapon damage, then applies the layer's multiplier.
@@ -234,14 +237,14 @@ void cg_damage_typed(int target,float amount,game_damage_type type,l3_vec source
     if(target<0) {
         game_player *p=&cg->v.player;
         cg_combat_player_ensure(p);
-        if(p->docked || p->dead) return;
-        cg->cruise.hit=5;
+        if(p->docked || p->dead || cg_arcade_safe()) return;
+        cg->cruise.hit=5;cg_arcade_blame(type,source);
         l3_vec delta=l3_sub(source,p->position);bool front=l3_dot(delta,cg_forward())>=0;
         int side=front?0:1;float *shield=front?&p->shield_fore:&p->shield_aft;
         float resist=1-rules()->distributor[CD_RESIST]*(p->pips[0]-2);
         float incoming=amount*sm*resist, absorb=fminf(*shield,incoming);
         *shield-=absorb;
-        float hull=amount*(1-absorb/incoming)*hm*(p->rank<3?.35f:1);
+        float hull=amount*(1-absorb/incoming)*hm*(cg->arcade.on?1:p->rank<3?.35f:1);
         if(*shield<=0 && p->shield_reboot[side]<=0) {
             p->shield_reboot[side]=rules()->defence[CF_REBOOT]/fmaxf(.1f,sys_rate(p));
             cg->v.combat_events|=COMBAT_SHIELD_DOWN;cg_combat_log("Shield ring down.");
@@ -260,7 +263,7 @@ void cg_damage_typed(int target,float amount,game_damage_type type,l3_vec source
         cg_combat_status();return;
     }
     game_contact *c=&cg->v.contacts[target];
-    if(!c->active) return;
+    if(!c->active || (player && cg_arcade_spares(target))) return;
     if(!cg->fighters[target].initialized || cg->fighters[target].id!=c->id) cg_combat_contact_init(target);
     cg_combat_contact *f=&cg->fighters[target];
     cg_encounter_hit(target,player);
@@ -278,7 +281,7 @@ void cg_damage_typed(int target,float amount,game_damage_type type,l3_vec source
     bool wanted=cg->encounter[target].kind==CE_SMUGGLERS && c->role==ROLE_TRADER;
     if(player && !c->hostile && !wanted) {
         if(c->role==ROLE_POLICE) cg->police_origin[target]=true;
-        cg->provoked[target]=true;cg->v.player.legal=(uint8_t)fminf(255,cg->v.player.legal+1);
+        cg->provoked[target]=cg->crime[target]=true;cg->v.player.legal=(uint8_t)fminf(255,cg->v.player.legal+1);
         c->hostile=true;
         if(!cg->police_origin[target] && !cg->encounter[target].kind) c->role=ROLE_PIRATE;
     }
@@ -304,7 +307,7 @@ void cg_combat_status(void) {
     cg->v.combat_events|=alarms;cg->alarm_hull=p->hull;heat_sync(p);
     if(p->hull<=0 && !p->dead) {
         p->dead=true;p->firing=p->firing2=false;cg->missile_pending=false;
-        cg_message("Commander lost. Reload saved commander to resume.");
+        cg_message(cg_arcade_reason());
         cg_combat_log("Commander lost.");cg_explode(p->position,-1,false);
     }
 }
@@ -521,7 +524,7 @@ static void player_weapons(float dt,bool locked) {
         int aim_target=target;
         l3_vec direction=m->kind<WEAPON_COUNT && i<p->mounts?mount_aim(i,dt,&aim_target):cg_forward();
         if(i>=p->mounts || m->kind>=WEAPON_COUNT) cg->v.turret_on[i]=false;
-        bool held=m->group==0?p->firing:p->firing2;
+        bool held=m->group==0?p->firing || (cg->arcade.fire && m->kind<=WEAPON_SLUG):p->firing2;
         if(i>=p->mounts || m->kind>=WEAPON_COUNT || !held || !ready) {m->charge=0;continue;}
             const cg_weapon_rule *w=&rules()->weapons[m->kind];
         if(m->kind==WEAPON_SLUG) m->charge=fminf(1,m->charge+dt); /* exactly one second */
@@ -581,6 +584,7 @@ static void npc_weapons(int i,float dt) {
             ((m->kind==WEAPON_RATTLE || m->kind>=WEAPON_SEEKER) && !m->ammo) ||
             f->capacitor<w->capacitor || f->heat>=150) continue;
         float accuracy=target<0 && cg->v.player.rank<3?rules()->defence[CF_EARLY_ACCURACY]:rules()->defence[CF_ACCURACY];
+        if(target<0 && cg->arcade.on) accuracy=fminf(.85f,.3f+.08f*cg->v.player.rank);
         accuracy*=f->modules[MODULE_WEAPONS]*f->modules[MODULE_SENSORS];
         if(target<0 && cg->v.player.chaff_left>0) accuracy*=.1f;
         l3_vec dir=l3_norm(delta);
@@ -590,6 +594,7 @@ static void npc_weapons(int i,float dt) {
         }
         float damage=cg->rules.npc_damage*w->damage/(rules()->weapons[WEAPON_PULSE].damage/.12f*1.8f)/f->mounts;
         if(c->ship_class==SH_DRONE) damage*=2;
+        if(target<0 && cg->arcade.on) damage*=cg_arcade_threat();
         if(!weapon_fire(m->kind,i,target,dir,damage,-1)) continue;
         f->capacitor-=w->capacitor;f->heat+=w->heat;m->heat=cg_clamp(m->heat+w->heat*.01f,0,1.5f);
         m->firing=true;f->cooldown[j]=w->interval;
@@ -713,7 +718,7 @@ void cg_combat(float dt) {
         npc_weapons(i,dt);c->attacking_player=cg->v.clock-f->last_attack<1.5f;
         c->threat=(uint8_t)(c->attacking_player?3:c->hostile?2:cg_encounter_enemy(i)!=-2?1:0);
         if(c->scanned) {
-            c->wanted=(c->hostile && !cg->provoked[i] && !cg->police_origin[i]) ||
+            c->wanted=(c->hostile && !cg->crime[i] && !cg->police_origin[i]) ||
                 (cg->encounter[i].kind==CE_SMUGGLERS && c->role==ROLE_TRADER);
             c->bounty=c->wanted?(uint32_t)(game_ship(c->ship_class)->weapon*8+game_ship(c->ship_class)->hull):0;
             snprintf(c->rank_text,sizeof(c->rank_text),"%s",game_rank((int)(cg_hash(c->id)%9)));

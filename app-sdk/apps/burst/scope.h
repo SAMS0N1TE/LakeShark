@@ -23,7 +23,9 @@ typedef struct {
     float now_db;
     bool have_now;
     int64_t tt[2048];
-    float db[2048];
+    float db[2048], turn[2 * 2048];
+    /* Told of every reading, after the detector had it; NULL for none. */
+    void (*tell)(int64_t t_us, float db, const float *turn, bool before, const burst_det_t *d, const burst_t *b);
 } scope_t;
 
 /* A new run at hz with the radio's rate, the filter asked for and the

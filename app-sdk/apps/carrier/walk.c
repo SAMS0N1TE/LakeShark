@@ -50,19 +50,30 @@ static void doorway(float half_width, float z)
     box(WB_DOOR, false, 0, 2.2f, z, .9f, .2f, .12f);
 }
 
+void walk_bay(const walk_ship *ship, walk_hull *h, l3_vec *half)
+{
+    walk_hull hull = {0};
+    float length = clampf(ship->hull_radius * 4, 9, 70);
+    /* the hull keeps its own proportions (some are far wider than long): the
+       longer side is what the class's size says */
+    const l3_vec k = ship->shape.x > 0 ? ship->shape : l3v(.55f, .3f, 1);
+    hull.scale = length * .4f / fmaxf(k.x, k.z);
+    hull.half_length = k.z * hull.scale;
+    hull.half_width = k.x * hull.scale;
+    hull.height = 2 * k.y * hull.scale;
+    hull.centre = l3v(0, .8f, 0);
+    hull.mesh = l3v(-ship->middle.x * hull.scale, .8f + (k.y - ship->middle.y) * hull.scale, -ship->middle.z * hull.scale);
+    *half = l3v(fmaxf(22, hull.half_width + 6), fmaxf(14, hull.height + 3), fmaxf(26, hull.half_length + 8));
+    *h = hull;
+}
+
 static void hangar(const walk_ship *ship)
 {
-    float length = clampf(ship->hull_radius * 4, 9, 70);
-    hull.centre = l3v(0, .8f, 0);
-    hull.half_length = length * .5f;
-    hull.half_width = length * .275f;
-    hull.height = length * .3f;
-    hull.scale = length * .5f;
+    l3_vec bay;
+    walk_bay(ship, &hull, &bay);
     /* The normal bay is 44 x 52 x 14. Capital hulls get a larger berth,
      * keeping at least six metres alongside and eight at either end. */
-    float hw = fmaxf(22, hull.half_width + 6);
-    float hl = fmaxf(26, hull.half_length + 8);
-    float height = fmaxf(14, hull.height + 3);
+    float hw = bay.x, hl = bay.z, height = bay.y;
     box(WB_FLOOR, true, 0, -.15f, 0, hw+.3f, .15f, hl+.3f);
     box(WB_CEILING, true, 0, height+.15f, 0, hw+.3f, .15f, hl+.3f);
     box(WB_WALL, true, -hw-.15f, height/2, 0, .15f, height/2, hl);
@@ -80,7 +91,7 @@ static void hangar(const walk_ship *ship)
     for (int side = -1; side <= 1; side += 2) {
         for (int end = -1; end <= 1; end += 2)
             box(WB_CLAMP, true, side*(hull.half_width+.9f), .65f,
-                end*hull.half_length*.55f, .25f, .65f, .3f);
+                end*hull.half_length*.45f, .25f, .65f, .3f);
         box(WB_HAZARD, false, side*(hull.half_width+1.5f), .015f,
             0, .18f, .015f, hull.half_length+1);
         for (int i = 0; i < 4; ++i)
@@ -115,10 +126,11 @@ static void interior(const walk_ship *ship)
     bool engines = size > 0 && ship->has_engines_room;
     bool cabin = size == 2 && ship->seats > 0;
     float engine_front = hl - (size == 1 ? 3 : 4);
-    box(WB_FLOOR, true, 0, -.1f, 0, hw+.2f, .1f, hl+.2f);
-    box(WB_CEILING, true, 0, 2.5f, 0, hw+.2f, .1f, hl+.2f);
-    box(WB_WALL, true, -hw-.1f, 1.2f, 0, .1f, 1.2f, hl);
-    box(WB_WALL, true,  hw+.1f, 1.2f, 0, .1f, 1.2f, hl);
+    const float cab = -hl+3, mid_z = (cab+hl)/2, run_z = (hl-cab)/2;     /* the cockpit's own shell stands in front of cab */
+    box(WB_FLOOR, true, 0, -.1f, mid_z, hw+.2f, .1f, run_z);
+    box(WB_CEILING, true, 0, 2.5f, mid_z, hw+.2f, .1f, run_z);
+    box(WB_WALL, true, -hw-.1f, 1.2f, mid_z, .1f, 1.2f, run_z);
+    box(WB_WALL, true,  hw+.1f, 1.2f, mid_z, .1f, 1.2f, run_z);
     box(WB_WINDOW, true, 0, 1.2f, -hl-.1f, hw, 1.2f, .1f);
     box(WB_WALL, true, 0, 1.2f, hl+.1f, hw, 1.2f, .1f);
     /* The cockpit's solid parts (render.c draws the detail over them): the pilot's
@@ -126,12 +138,14 @@ static void interior(const walk_ship *ship)
        the front under the canopy (room at each end to reach the glass), and a low
        console down each side. Behind the seat a clear aisle to the door. You get
        in and out at the seat's right; the console is reached from there too. */
-    box(WB_SEAT, true, 0, .55f, -hl+1.55f, .36f, .55f, .2f);
-    box(WB_CONSOLE, true, 0, .5f, -hl+.38f, hw-.95f, .5f, .38f);
-    box(WB_CONSOLE, true, -hw+.35f, .4f, -hl+1.3f, .3f, .4f, .4f);
-    box(WB_CONSOLE, true,  hw-.35f, .4f, -hl+1.3f, .3f, .4f, .4f);
-    spot(WS_SEAT, "SIT DOWN", .95f, -hl+1.75f, 1.1f);
-    spot(WS_CONSOLE, "SHIP'S CONSOLE", .95f, -hl+1.15f, .8f);
+    box(WB_SEAT, true, 0, .55f, -hl+1.35f, .3f, .5f, .2f);
+    box(WB_CONSOLE, true, 0, .5f, -hl+.45f, 1.5f, .5f, .45f);
+    for (int s = -1; s <= 1; s += 2) {
+        box(WB_CONSOLE, true, s*1.31f, .4f, -hl+1.85f, .18f, .4f, .55f);
+        box(WB_CONSOLE, true, s*2, 1.2f, -hl+1.45f, .5f, 1.2f, 1.45f);     /* the shell */
+    }
+    spot(WS_SEAT, "SIT DOWN", .75f, -hl+1.7f, .8f);
+    spot(WS_CONSOLE, "SHIP'S CONSOLE", .3f, -hl+.95f, .7f);
     doorway(hw, -hl+3);
     if (size > 0) {
         doorway(hw, hold_front);
@@ -266,14 +280,24 @@ void walk_enter(walk_state *w, walk_place place, const walk_ship *ship)
     current_place = w->place = place;
     if (place == WALK_HANGAR) {
         hangar(ship);
-        w->feet = l3v(0, 0, ramp_back+.65f);
+        /* a few steps clear of the ship, looking back at her whole length: from
+           the ramp's foot she is one dark wall */
+        l3_vec bay;
+        walk_hull same;
+        walk_bay(ship, &same, &bay);
+        const float a = 35*WALK_RAD, glass = ship->glass > 0 ? ship->glass : .6f;
+        const float span = same.half_width*cosf(a) + same.half_length*sinf(a);
+        float away = fmaxf(span/(glass*(glass < .8f ? .75f : .62f)), fmaxf(same.half_width, same.half_length)+2.5f);
+        away = fminf(away, fminf((bay.x-1.5f)/sinf(a), (bay.z-1.5f)/cosf(a)));
+        w->feet = l3v(away*sinf(a), 0, away*cosf(a));
     } else {
         interior(ship);
         const float hl = ship->hull_radius <= 4 ? 4.5f :
                          (ship->hull_radius <= 9 ? 8 : 12);
-        w->feet = l3v(.95f, 0, -hl+1.75f);      /* up out of the seat, on its right */
+        w->feet = l3v(0, 0, -hl+2.6f);    /* up and a step behind the seat, looking forward over it */
     }
-    w->yaw = 180;
+    w->yaw = place == WALK_SHIP ? 0 : 360-atan2f(w->feet.x, w->feet.z)/WALK_RAD;    /* out through the glass, or at her flank */
+    w->pitch = place == WALK_SHIP ? -9 : -3;
     find_spot(w);
 }
 
@@ -345,5 +369,5 @@ int walk_use(walk_state *w, const walk_ship *ship)
 
 l3_vec walk_eye(const walk_state *w)
 {
-    return l3_add(w->feet, l3v(0, WALK_EYE+.025f*sinf(2*WALK_PI*w->bob), 0));
+    return l3_add(w->feet, l3v(0, WALK_EYE+.04f*sinf(2*WALK_PI*w->bob), 0));
 }

@@ -1,10 +1,9 @@
 {
+  "schema": 2,
+  "id": "burst",
   "category": "radio",
   "group": "radio",
-  "version": "1.1.1",
-  "description": "BURST SCOPE from EXPERIMENTS: how one frequency is used in time. Times every burst over the floor on any radio the board has (LR2021, RTL-SDR, HackRF): a live level trace against the threshold, a timeline of the last few periods, length and gap histograms, the rhythm in big figures with one period drawn to scale, and the newest bursts. Key fobs, tyre sensors and toll readers are presets. Energy and timing only.",
-  "thumb": "apps/media/burst/thumb-20261029.png",
-  "screens": [
-    "apps/media/burst/1-20261029.png"
-  ]
+  "version": "2.1.3",
+  "description": "Finds sensors, beacons and key fobs by their timing: who sends again and again at one frequency, how often, and when each one is due next. Works with any radio the board has (LR2021, RTL-SDR, HackRF). DUE is a board of the senders with a countdown to the next one: a lane each, with what came on the left of NOW, what is expected on the right, and a cross for every one that was missed. A period is only given when chance does not explain it. SENDER draws the last transmission over the ones before it, its exact frequency, and how well it keeps time, and saves it for DISSECT. SCOPE has the level against the threshold with the lengths and gaps of all bursts. It can go on when closed and says so when a sender stops coming. Timing and levels only, nothing is decoded. Receive only.",
+  "license": "GPL-3.0-or-later"
 }

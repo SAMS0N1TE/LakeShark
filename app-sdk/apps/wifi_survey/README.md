@@ -1,7 +1,7 @@
 # WIFI SURVEY
 
-A site survey: which access points are around, how crowded each channel is
-and how each signal moves, and RECORD, the walk recorder that writes every
+A site survey: how well your Wi-Fi reaches each room, which access points are
+around, how crowded each channel is and how each signal moves, and RECORD, the walk recorder that writes every
 access point and Bluetooth device heard, with where you were, as WiGLE CSV.
 Passive: it reads scan results, beacons and advertisements and never joins
 or transmits on its own.
@@ -17,8 +17,10 @@ of the same SSID on the same channel when capture hears them.
 ## Tabs
 
 - ACCESS POINTS: strongest first; SSID, security, channel, RSSI, BSSID, how
-  it was heard, age and a signal bar. Tap a row to select it, tap again for
-  its history.
+  it was heard, age and a signal bar. On a handheld the second row draws the
+  last two minutes, 5 dB a step, and the picked one shows its BSSID instead.
+  Tap a row to select it, tap again for its history.
+- ROOMS: the rooms of a home against the access points of one network (below).
 - CHANNELS: 2.4 GHz as an overlap plot filling the panel: one hump per AP
   over its channel and two either side, as tall as it is strong. Every hump
   is drawn faint; the strongest carry their names on their own peaks (placed
@@ -46,12 +48,36 @@ of the same SSID on the same channel when capture hears them.
 
 Handheld: swipe or `[<]` `[>]` for tabs (a sideways drag on the zoomed
 channel plot pans it instead), `[UP]` `[DOWN]`, `[MORE]` for options.
-A desk window shows a wide table and clickable tabs. Keys: 1-5 tabs, W save
+A desk window shows a wide table and clickable tabs. Keys: 1-6 tabs, N measure a room, W save
 CSV, S scan now, H channel plan, SPACE pause, R record/stop, Z / + / - zoom
 and `,` `.` pan the channel plot.
 
 MORE: scan now, channel plan (hop 1-13, hop 1/6/11, stay), allow link drop,
 save CSV, pause, clear, restart capture, record options, close.
+
+## ROOMS
+
+It takes the network the board is on, else the strongest one; MORE > WHICH
+NETWORK picks another. HERE NOW is what the board hears where it is. MEASURE
+on that row asks for the room's name and listens for 12 seconds; hold the
+board as you would hold a phone. The room then has the mean level of every
+access point (A, B, C ...), the one serving it is filled in, and WORST names
+the room with the weakest signal. `--` means not heard there.
+
+MEASURE on a room you already have does it again and keeps the result before
+it: the last column is the change of the strongest level in dB. Move an access
+point, measure again, and you see what each room gained or lost. A change no larger than what the readings of
+both measurements scattered by says `same`.
+
+The picture shows all access points of the network over the last two minutes.
+Where two lines cross on a walk, the other one is stronger from there on.
+
+FULL is -55 dBm or better, GOOD -67, WEAK -75, BAD below that. The board's
+antenna is not your phone's, so compare rooms with each other and before with
+after. A scan knows no addresses: with scans alone two access points on one
+channel count as one. Up to 12 rooms and 8 access points. They are kept on the
+board's card (save slot `rooms`) and go nowhere else unless you SAVE CSV.
+Access points show the names you gave them in WIFI WATCH.
 
 ## RECORD
 
@@ -61,7 +87,7 @@ read those files reads these:
 
 ```
 /sdcard/lakeshark/survey/YYYYMMDD_HHMMSS.csv          (_NNN when the name is taken)
-WigleWifi-1.6,appRelease=wifi_survey-1.3.0,model=ESP32-P4,...
+WigleWifi-1.6,appRelease=wifi_survey-2.0.1,model=ESP32-P4,...
 MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,RCOIs,MfgrId,Type
 
 /sdcard/lakeshark/survey/YYYYMMDD_HHMMSS_summary.csv
@@ -115,11 +141,14 @@ places out of public examples.
 
 ## Files
 
-SAVE CSV writes two files to `/sdcard/wifi_survey`:
+SAVE CSV writes its files to `/sdcard/wifi_survey`:
 
 ```
 survey-YYYYMMDD-HHMMSS-aps.csv
 ssid,bssid,channel,band,rssi,rssi_min,rssi_max,security,heard_by,first_s,last_s
+
+survey-YYYYMMDD-HHMMSS-rooms.csv        (when rooms were measured)
+network,room,access_point,bssid,channel,dbm,before_dbm
 
 survey-YYYYMMDD-HHMMSS-channels.csv
 channel,mhz,aps,strongest_dbm,frames,airtime_ms,listened_ms,busy_percent
