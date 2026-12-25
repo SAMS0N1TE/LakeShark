@@ -59,9 +59,15 @@
       <br><a href="https://terminalbay.com/?m=lakeshark&board=tab5"><strong>M5Stack Tab5</strong></a>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <a href="https://terminalbay.com/?m=lakeshark&board=corep4x"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/corep4x-paper-20261225.png"><img src="docs/screenshots/devices/corep4x-ink-20261225.png" width="50%" alt="M5Stack CoreP4X"></picture></a>
+      <br><a href="https://terminalbay.com/?m=lakeshark&board=corep4x"><strong>M5Stack CoreP4X</strong></a><br>3.7.0 stable<br>Wi-Fi needs the add-on.
+    </td>
+  </tr>
 </table>
 
-<p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. The <a href="https://terminalbay.com/?m=lakeshark&board=corep4x">M5Stack CoreP4X</a> joins with 3.7.0. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
+<p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
 
 <h3 align="center">Works with</h3>
 
@@ -70,9 +76,9 @@
     <tr><th>Add-on</th><th>Use</th><th>Devices</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All current P4 builds</td></tr>
-    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All current P4 builds</td></tr>
-    <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24, NFC</td><td>T-Display-P4</td></tr>
+    <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All P4 builds, not yet tested on the CoreP4X</td></tr>
+    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All P4 builds, not yet tested on the CoreP4X</td></tr>
+    <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24 and NFC, with a page for each radio</td><td>T-Display-P4</td></tr>
     <tr><td><strong>Flipper Zero</strong></td><td>Control head (<a href="https://github.com/SAMS0N1TE/LakeShark-Flipper">LakeShark-Flipper app</a>)</td><td>T-Display-P4, headless NANO</td></tr>
     <tr><td><strong>LakeShark Node</strong></td><td>Bluetooth radio node (NODE app)</td><td>T-Display-P4</td></tr>
     <tr><td><strong>Meshnology W16</strong></td><td>Bluetooth radio node (NODE app), or a radio desk in the browser (<a href="https://terminalbay.com/?m=lakeshark-w16">W16 node</a>)</td><td>T-Display-P4</td></tr>
@@ -101,12 +107,12 @@
 and your PC is its screen, mouse and keyboard over one USB cable. Studio has a simulator too, so you can write and try an app before you own the board.</p>
 
 <p align="center">
-  <img src="docs/screenshots/desktop/desk-p25-20261101.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
+  <img src="docs/screenshots/desktop/desk-p25-20261224.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
   <img src="docs/screenshots/desktop/studio-20261101.png" width="49%" alt="LakeShark Studio with an app running in the simulator" />
 </p>
 <p align="center">
   <img src="docs/screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
-  <img src="docs/screenshots/desktop/focus-map-20261101.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
+  <img src="docs/screenshots/desktop/focus-map-20261224.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
 </p>
 <p align="center">
   <img src="docs/screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />
@@ -128,14 +134,14 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">No dongle needed</h2>
 
-<p align="center">On LR2021 boards the LoRa chip is the receiver, so P25 and DMR voice, aircraft, FM, pagers and LAKE TV all work with nothing plugged in. It also does live waterfalls and raw I/Q capture, and some of LakeShark's code runs on the chip's own CPU.</p>
+<p align="center">On LR2021 boards the LoRa chip is the receiver, so P25 and DMR voice, aircraft, FM, pagers, LTE cells, ZIGBEE and LAKE TV all work with nothing plugged in. It also does live waterfalls and raw I/Q capture, and some of LakeShark's code runs on the chip's own CPU.</p>
 
 <table align="center">
   <thead>
     <tr><th>Radio</th><th>What it does on its own</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, LAKE TV, ZIGBEE, MeshCore and LoRa tools, all without a dongle</td></tr>
+    <tr><td><strong>LR2021</strong></td><td>P25, DMR and NXDN voice, FM, ADS-B, pagers, CELL WATCH for LTE cells, LAKE TV, ZIGBEE, MeshCore and LoRa tools, all without a dongle</td></tr>
     <tr><td><strong>SX1262</strong></td><td>MeshCore, LoRa and pagers, plus FM, P25, DMR and ADS-B once you add an RTL-SDR</td></tr>
   </tbody>
 </table>
@@ -144,7 +150,7 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <p align="center">
   <img src="docs/screenshots/tdp4/lake-tv-bird-360.png" width="32%" alt="LAKE TV watching a channel, with the signal, picture and channel list" />
-  <img src="docs/screenshots/tdp4/dmr-radio-360.png" width="32%" alt="DMR in the RADIO look: a live talkgroup call with voice on" />
+  <img src="docs/screenshots/tdp4/dmr-both-slots-20261225.png" width="32%" alt="DMR on the LR2021: a call with voice on, and the last minute of both time slots" />
   <img src="docs/screenshots/tdp4/lake-text-360.png" width="32%" alt="LAKE TV in TEXT mode: the LAKETEXT index page" />
 </p>
 <p align="center">
@@ -159,7 +165,21 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">What's New</h2>
 
-**3.7** draws MAP faster with less memory, searches for LTE cells with the LR2021 alone, and shows both time slots in DMR. A swipe down from the top opens volume, brightness and shortcuts, ROUTINES runs rules you build by tapping, and ZIGBEE and MIX-RF have new pages. It also runs on the M5Stack CoreP4X for the first time, a pocket board with a square touch screen. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.0) have the rest.
+**3.7** runs on the M5Stack CoreP4X for the first time, a pocket board with a square touch screen. Swipe down from the top for volume, brightness and shortcuts. HOME's pages turn with a swipe, and a swipe in from the left edge goes back. You can change or turn off each one in SETTINGS > SCROLL.
+
+<p align="center">
+  <img src="docs/screenshots/tdp4/top-menu-20261225.png" width="32%" alt="The menu from the top, open over a waterfall in FALLS" />
+  <img src="docs/screenshots/tdp4/cell-watch-lr2021-20261225.png" width="32%" alt="CELL WATCH on the LR2021: the LTE bands and the cells it heard" />
+  <img src="docs/screenshots/tdp4/zigbee-networks-20261225.png" width="32%" alt="ZIGBEE: three networks, and who talks to whom in one of them" />
+</p>
+
+CELL WATCH works on LR2021 boards without a dongle. It searches ten LTE bands in about two minutes and keeps a page for every cell it hears, and WARDRIVE can log cells while you drive. ZIGBEE lists the networks around you and takes each frame apart. FALLS shows 902 to 928 MHz in one picture, and P25 holds a call better on a board with a single LR2021.
+
+ROUTINES runs rules you build by tapping, such as a P25 profile that loads when you get home, and twenty are ready to use. DMR has a page with both time slots, talkgroups and the last calls. MIX-RF has a page for each radio on the T-MixRF keyboard, and all three can work at the same time.
+
+MAP draws faster with less memory, replays the last hours and measures between two taps. LAKE TV goes full screen, upright and sideways, and you can change the antenna while it plays. BAND SURVEY in EXPERIMENTS draws a whole band with its peaks, FREQS puts all your saved frequencies on one ruler, and SETTINGS, STORE and NOTES have a search. UPDATE asks before it replaces an app in slot 2 and can park it on the SD card.
+
+After the update the board fetches its new app parts over Wi-Fi, so leave it connected for about ten minutes. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.0) have the rest.
 
 **3.6** added DMR voice with Basic Privacy and call recording, with a DMR screen drawn like a handheld or mobile radio. LR2021 boards can watch LAKE TV, which is video sent over FLRC. Touch answers faster and typed frequencies tune exactly.
 
@@ -222,7 +242,7 @@ Two experimental pieces came out alongside it. On the [LAKE TV station](https://
 
 ## Applications
 
-About forty apps are built in. On the radio side there is P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB, CW and pagers, ADS-B, FT8, waterfalls, LAKE TV, and Sub-GHz capture and replay. LORA SNIFF and ZIGBEE listen on the LoRa radio, and RTL_TCP shares a USB receiver with other programs on your network. For time away from the desk there is wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, a compass, GPS and music. MESH keeps MeshCore and Meshtastic messages in one inbox and can BRIDGE the two.
+About forty apps are built in. On the radio side there is P25 voice and trunking, DMR and NXDN voice, a RECEIVER for FM, AM, SSB, CW and pagers, ADS-B, FT8, waterfalls, LAKE TV, and Sub-GHz capture and replay. LORA SNIFF and ZIGBEE listen on the LoRa radio, [CELL WATCH](docs/apps/CELL_WATCH.md) finds the LTE cells around you, and [MIX-RF](docs/apps/MIXRF.md) runs the radios on the T-MixRF keyboard. RTL_TCP shares a USB receiver with other programs on your network. For time away from the desk there is wardriving with target HUNT and a route ATLAS, PARTY for groups, world maps, a compass, GPS and music. [ROUTINES](docs/apps/ROUTINES.md) follows rules you build by tapping. MESH keeps MeshCore and Meshtastic messages in one inbox and can BRIDGE the two.
 
 The [app store](https://terminalbay.com/?m=lakeshark-apps) has more, including DISSECT, MESHTASTIC, screensavers and apps from the community. Every app has a guide in the [wiki](https://terminalbay.com/?m=wiki#tdp4/APPS), and there are separate notes on [replay and aircraft](docs/REPLAY_AND_AIRCRAFT.md) and the [experimental features](docs/devices/t-display-p4.md#experimental-features).
 
@@ -275,7 +295,7 @@ The T-Beam node is a separate ESP-IDF project in [`node/tbeam1w2`](node/tbeam1w2
   <tbody>
     <tr>
       <td><a href="https://github.com/zenobik">@zenobik</a></td>
-      <td>T-Display P4 TFT support (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/8">#8</a>), UTF-8 text shown as ASCII letters (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/9">#9</a>), LR2021 frequency correction for modules without a TCXO (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/19">#19</a>), DMR voice and Basic Privacy (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/40">#40</a>)</td>
+      <td>T-Display P4 TFT support (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/8">#8</a>), UTF-8 text shown as ASCII letters (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/9">#9</a>), LR2021 frequency correction for modules without a TCXO (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/19">#19</a>), DMR voice and Basic Privacy (<a href="https://github.com/SAMS0N1TE/LakeShark/pull/40">#40</a>), work on DMR and ZIGBEE in 3.7.0</td>
     </tr>
     <tr>
       <td><a href="https://github.com/KonradIT">@KonradIT</a></td>
