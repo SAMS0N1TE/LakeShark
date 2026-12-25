@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tdp4-paper-20261211.png"><img src="docs/screenshots/devices/tdp4-ink-20261211.png" width="100%" alt="LILYGO T-Display-P4"></picture></a>
-      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.6.0 stable
+      <br><a href="https://terminalbay.com/?m=lakeshark&board=tdp4"><strong>LILYGO T-Display-P4</strong></a><br>3.7.0 stable
     </td>
     <td width="50%" align="center" valign="top">
       <a href="https://terminalbay.com/?m=lakeshark&board=tbeamnode"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices/tbeam-1w2-line-dark-20261211.png"><img src="docs/screenshots/devices/tbeam-1w2-line-20261211.png" width="100%" alt="LILYGO T-Beam 1W2, front and back"></picture></a>
@@ -61,7 +61,7 @@
   </tr>
 </table>
 
-<p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
+<p align="center">The <a href="https://terminalbay.com/?m=lakeshark-laketv">LAKE TV station</a> for the LILYGO T-Beam 1W2 and <a href="https://terminalbay.com/?m=lakeshark-w16">LakeShark W16</a> for the Meshnology W16 are out as experimental builds. The <a href="https://terminalbay.com/?m=lakeshark&board=corep4x">M5Stack CoreP4X</a> joins with 3.7.0. <a href="docs/devices/dual-lr.md">LakeShark DUAL LR</a> and support for the <a href="docs/devices/m5stack-tab5.md#tab5x">M5Stack Tab5X</a> are still in the works.</p>
 
 <h3 align="center">Works with</h3>
 
@@ -159,7 +159,7 @@ and your PC is its screen, mouse and keyboard over one USB cable. Studio has a s
 
 <h2 align="center">What's New</h2>
 
-**3.7.0-rc2 is out for testing** on every T-Display-P4. It has a drop-down menu and swipes, ROUTINES for rules you build by tapping, new ZIGBEE and LORA SNIFF screens, and a rebuilt MIXRF for the keyboard's radios. To try it, type `ota url dev` in TERMINAL and open UPDATE, or flash the Experimental card from the [installer](https://terminalbay.com/?m=lakeshark). `ota url default` takes you back to stable builds.
+**3.7** draws MAP faster with less memory, searches for LTE cells with the LR2021 alone, and shows both time slots in DMR. A swipe down from the top opens volume, brightness and shortcuts, ROUTINES runs rules you build by tapping, and ZIGBEE and MIX-RF have new pages. It also runs on the M5Stack CoreP4X for the first time, a pocket board with a square touch screen. The [release notes](https://github.com/SAMS0N1TE/LakeShark/releases/tag/v3.7.0) have the rest.
 
 **3.6** added DMR voice with Basic Privacy and call recording, with a DMR screen drawn like a handheld or mobile radio. LR2021 boards can watch LAKE TV, which is video sent over FLRC. Touch answers faster and typed frequencies tune exactly.
 
