@@ -44,18 +44,20 @@ static void run(const char *app,const char *options,bool landscape)
 LS_CASE(vessel_list_and_detail_fit_both_postures)
 {
     for (int wide = 0; wide < 2; ++wide) {
+        /* Nearest first, each with its speed, how far and which way. */
         run("fm", "-k 2", wide);
-        LS_CHECK(strstr(output, "HEARD VESSELS")); LS_CHECK(strstr(output, "PLEASURE 37"));
-        LS_CHECK(strstr(output, "16.5kn / 255deg")); LS_CHECK(strstr(output, "1km 014 0m"));
+        LS_CHECK(strstr(output, "4 heard")); LS_CHECK(strstr(output, "HARBOUR"));
+        LS_CHECK(strstr(output, "16.5 kn")); LS_CHECK(strstr(output, "0.68 mi 014 N") || strstr(output, "0.69 mi 014 N") || strstr(output, "0.70 mi 014 N"));   /* it sails on while the page opens */
+        LS_CHECK(strstr(output, "moored"));
         run("fm", "-k 2a", wide);
-        LS_CHECK(strstr(output, "366123453")); LS_CHECK(strstr(output, "HDG 255"));
-        LS_CHECK(strstr(output, "DEST BOSTON")); LS_CHECK(strstr(output, "88B / MSG 18"));
+        LS_CHECK(strstr(output, "366123451")); LS_CHECK(strstr(output, "HDG 115"));
+        LS_CHECK(strstr(output, "PLEASURE 37")); LS_CHECK(strstr(output, "DEST BOSTON"));
     }
 }
 LS_CASE(touch_opens_the_selected_vessel_in_both_postures)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("fm", wide ? "-k 2 -x 58:27" : "-k 2 -x 26:62", wide);
+        run("fm", wide ? "-k 2 -x 90:15,90:15" : "-k 2 -x 26:51,26:51", wide);
         LS_CHECK(strstr(output, "DEST BOSTON")); LS_CHECK(strstr(output, "366123453"));
     }
 }

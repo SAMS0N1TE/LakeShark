@@ -10,7 +10,7 @@ automatic path selection and verified 40 MHz mount with 20 MHz fallback.
 
 ## Paper comparison
 
-Central NH is 23,732,294 bytes. Whole-file loading consumes 22.63 MiB before
+The state map is 23,732,294 bytes. Whole-file loading consumes 22.63 MiB before
 renderer allocations and fails the previous half-free-PSRAM test. Streaming uses
 a 256 KiB directory allocation (214,368 bytes populated, resident), 192 KiB
 staging (184,624-byte maximum blob), and a 2 MiB decoded cache: 2,555,904 bytes
@@ -37,7 +37,7 @@ another region) first. Transfer partials remain available if publication fails.
 ## Verification
 
 `python bench/tools/test_carto_sd.py` tests the production loader against the
-real central_nh_compact.ctile and renders 240x67 at z10..15 with a 2 MiB arena
+real state_compact.ctile and renders 240x67 at z10..15 with a 2 MiB arena
 and decoded cache. Every repeat has zero blob reads. It also checks failed-open
 retention, active-file deletion protection, allocation failure, embedded cleanup,
 geographic rollback and asynchronous fetch failure/cleanup paths.
@@ -68,8 +68,8 @@ MAP's two CartoCore fills now borrow the same retained renderer and SD source.
 Leaving MAP releases both while retaining the NVS selection. Completed transfers
 blocked by an open source retain `.ctile.pending` instead of being discarded;
 source close and boot recovery use the existing rollback publication path.
-The host SD regression uses `CARTOCORE_DIR` and explicitly reports a Franklin
-compact substitute if the large Central NH fixture is unavailable.
+The host SD regression uses `CARTOCORE_DIR` and explicitly reports a small
+substitute if the large state fixture is unavailable.
 
 CartoCore MAP opening, source recovery, rendering and release now run on the
 existing carto-idle worker. TUI draws only copy the last matching published

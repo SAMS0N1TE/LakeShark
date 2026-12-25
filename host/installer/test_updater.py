@@ -216,10 +216,46 @@ class UpdaterTests(unittest.TestCase):
             args = run.call_args.args[0]
             self.assertEqual(args[1:], ["/SILENT", "/SUPPRESSMSGBOXES", "/CLOSEAPPLICATIONS",
                                         "/RESTARTAPPLICATIONS", "/CURRENTUSER", "/RELAUNCH=studio"])
+            self.assertEqual(run.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
             updates.verify_file(Path(args[0]), manifest())
             exit_process.assert_called_once_with(0)
         for path in files:
             shutil.rmtree(path.parent)
+
+    def test_waits_for_unsaved_text(self):
+        """The update ends the program: it waits until every page has saved, or the user says go on."""
+        original = updates.download_verified
+        for finish in (lambda: self.up.report("a", []), self.up.without_saving):
+            files = []
+            def download(meta, progress):
+                files.append(original(meta, progress, self.local_installer))
+                return files[-1]
+            self.up.go = False
+            self.up.report("a", ["one/main.c"])
+            self.up.report("b", ["two/main.c"])
+            with patch.object(updates, "download_verified", side_effect=download), \
+                    patch.object(updates.subprocess, "Popen") as run, patch.object(updates.os, "_exit") as exit_process:
+                work = threading.Thread(target=self.up._install, args=(manifest(), "studio"))
+                work.start()
+                end = time.time() + 5
+                while self.up.job["state"] != "waiting" and time.time() < end:
+                    time.sleep(0.02)
+                self.assertEqual(sorted(self.up.job["unsaved"]), ["one/main.c", "two/main.c"])
+                self.up.report("b", [])
+                time.sleep(0.5)
+                self.assertEqual(self.up.job["unsaved"], ["one/main.c"])
+                run.assert_not_called()
+                exit_process.assert_not_called()
+                finish()
+                work.join(5)
+                run.assert_called_once()
+                exit_process.assert_called_once_with(0)
+            for path in files:
+                shutil.rmtree(path.parent)
+        self.up.unsaved["gone"] = (time.time() - 100, ["old/main.c"])       # a page that closed without a word
+        self.assertNotIn("old/main.c", self.up._unsaved())
+        with self.assertRaises(ValueError):
+            self.up.report("a", "main.c")
 
     def test_changed_file_refused_at_launch_boundary(self):
         original = updates.download_verified
@@ -274,7 +310,8 @@ class UpdaterTests(unittest.TestCase):
     def test_make_latest_on_built_installer(self):
         version = REAL_APP_VERSION()
         installer = REPO / ("build_installer/LakeShark-Setup-" + version + ".exe")
-        self.assertTrue(installer.is_file(), "build the installer before this integration check")
+        if not installer.is_file():
+            self.skipTest("no built installer: " + installer.name)
         data = make_latest(installer, self.root / "latest.json", "A release for testing.")
         self.assertEqual(data["version"], version)
         self.assertEqual(data["size"], installer.stat().st_size)

@@ -74,8 +74,17 @@ LS_CASE(unlocked_transmit_covers_the_whole_synthesiser_range)
     LS_EQ_INT(lr20xx_set_standby(false), ESP_OK);
     LS_EQ_INT(lr20xx_set_rf_frequency(1090000000u), ESP_OK);
     LS_CHECK(lr20xx_tx_allowed());
-    LS_EQ_INT(lr20xx_set_rf_frequency(LR20XX_FREQ_MIN_HZ), ESP_OK);
+    LS_EQ_INT(lr20xx_set_rf_frequency(LR20XX_TX_UNLOCKED_MIN_HZ), ESP_OK);
     LS_CHECK(lr20xx_tx_allowed());
+    /* What the hand written word adds below that is for receiving only. */
+    const uint32_t rx_only[] = { LR20XX_FREQ_MIN_HZ, 99999999u, LR20XX_TX_UNLOCKED_MIN_HZ - 1 };
+    for (unsigned i = 0; i < sizeof(rx_only) / sizeof(rx_only[0]); i++) {
+        LS_EQ_INT(lr20xx_set_rf_frequency(rx_only[i]), ESP_OK);
+        const int starts = fk.tx_starts;
+        LS_CHECK(!lr20xx_tx_allowed());
+        LS_CHECK(lr20xx_set_tx() != ESP_OK);
+        LS_EQ_INT(fk.tx_starts, starts);
+    }
     LS_EQ_INT(lr20xx_set_rf_frequency(LR20XX_FREQ_MAX_HZ), ESP_OK);
     LS_CHECK(lr20xx_tx_allowed());
 }

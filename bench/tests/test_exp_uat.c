@@ -101,7 +101,7 @@ LS_CASE(valid_address_position_and_frame_type)
     d[1] = 0xab;
     d[2] = 0xcd;
     d[3] = 0xef;
-    uint32_t lat = (uint32_t)(43.44 * 16777216.0 / 360), lon = (uint32_t)((360 - 71.65) * 16777216.0 / 360);
+    uint32_t lat = (uint32_t)(28.5355 * 16777216.0 / 360), lon = (uint32_t)((360 - 81.3822) * 16777216.0 / 360);
     d[4] = lat >> 15;
     d[5] = lat >> 7;
     d[6] = (lat << 1) | (lon >> 23);
@@ -115,8 +115,8 @@ LS_CASE(valid_address_position_and_frame_type)
     LS_CHECK(uat_frame_decode(f, 30, &fix, &corrected));
     LS_EQ_UINT(fix.address, 0xabcdef);
     LS_CHECK(fix.position);
-    LS_NEAR(fix.lat, 43.44, 0.00003);
-    LS_NEAR(fix.lon, -71.65, 0.00003);
+    LS_NEAR(fix.lat, 28.5355, 0.00003);
+    LS_NEAR(fix.lon, -81.3822, 0.00003);
     d[0] = 8;
     LS_CHECK(uat_rs_encode(d, 34, f));
     f[5] ^= 0x23;

@@ -15,7 +15,7 @@ prefix=r"""
 #include <string.h>
 #include <math.h>
 static void ls_marks_defer_io(void) {}
-static double centre_lat=43.4445,centre_lon=-71.6473;
+static double centre_lat=40.9047,centre_lon=-73.7567;
 #define pdTRUE 1
 static int view_lock=1;
 static int xSemaphoreTake(int lock,int ticks) { (void)lock;(void)ticks;return pdTRUE; }
@@ -27,7 +27,7 @@ main=r"""
 int main(void) {
     ls_cartocore_boot_init();assert(saved_loaded && !saved.path[0]);
     strcpy(saved.path,"/sdcard/maps/terrain.ctile");saved.z=12;
-    centre_lat=43.5;centre_lon=-71.5;
+    centre_lat=41.0;centre_lon=-73.6;
     unsigned before=nvs_calls;save_view();
     assert(nvs_calls==before && !persisted_size); /* PSRAM carto path is RAM-only. */
     flush_saved();assert(nvs_calls>before && dispatches && !allow_nvs);
@@ -35,7 +35,7 @@ int main(void) {
     carto_saved expected=saved;
     memset(&saved,0,sizeof(saved));saved_loaded=false;centre_lat=centre_lon=0;
     ls_cartocore_boot_init();assert(!memcmp(&saved,&expected,sizeof(saved)));
-    assert(centre_lat==43.5 && centre_lon==-71.5);
+    assert(centre_lat==41.0 && centre_lon==-73.6);
     /* Invalid persisted records must never overwrite defaults/current selection. */
     carto_saved bad=expected;
     for(int kind=0;kind<8;kind++) {

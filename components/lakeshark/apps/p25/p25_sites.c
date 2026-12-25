@@ -1,4 +1,5 @@
 /* See p25_sites.h. SD and NVS never run on the UI/decoder task. */
+#include "../../core/ls_mem_plain.h"
 #include "p25_sites.h"
 #include "p25_program.h"
 #include "p25_controls.h"
@@ -55,9 +56,9 @@ static void error(const char *s)
 }
 static void load(void)
 {
-    p25_pack_db_t *db = heap_caps_calloc(1, sizeof(*db), MALLOC_CAP_SPIRAM);
+    p25_pack_db_t *db = ls_mem_plain(heap_caps_calloc(1, sizeof(*db), MALLOC_CAP_SPIRAM));
     char *buf = heap_caps_malloc(P25_PACK_MAX_BYTES + 1, MALLOC_CAP_SPIRAM);
-    p25_profile_parse_scratch_t *scratch = heap_caps_malloc(sizeof(*scratch), MALLOC_CAP_SPIRAM);
+    p25_profile_parse_scratch_t *scratch = ls_mem_plain(heap_caps_malloc(sizeof(*scratch), MALLOC_CAP_SPIRAM));
     if (!db || !buf || !scratch) { error(LS_TEXT(t_p25_sites_no_psram_for_site, "No PSRAM for site packs")); goto done; }
     error("");
     DIR *d = opendir("/sdcard/p25/sites");

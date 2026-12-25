@@ -141,17 +141,19 @@ bool ls_lap_service_take_stop(void) {
     return service_context()->state.running;
 }
 
+bool ls_lap_app_in(int slot, ls_lap_service_info_t *v) {
+    ls_lap_service_context_t *c=slot>=0?ls_lap_instance_service_context((unsigned)slot):NULL;
+    if(!v||!c||!c->state.id[0]) return false;
+    memset(v,0,sizeof(*v));
+    v->running=c->state.running; v->shown=c->state.shown; v->hue=c->state.hue;
+    v->period_ms=c->state.period_ms; v->stats=c->state.st;
+    snprintf(v->id,sizeof(v->id),"%s",c->state.id); snprintf(v->name,sizeof(v->name),"%s",c->state.name);
+    return true;
+}
 int ls_lap_services(ls_lap_service_info_t *out, int max) {
     int n=0;
     if(!out||max<1) return 0;
-    for(unsigned i=0;i<LS_LAP_CONTEXTS&&n<max;i++) {
-        ls_lap_service_context_t *c=ls_lap_instance_service_context(i);
-        if(!c||!c->state.running) continue;
-        ls_lap_service_info_t *v=&out[n++]; memset(v,0,sizeof(*v));
-        v->running=true; v->shown=c->state.shown; v->hue=c->state.hue;
-        v->period_ms=c->state.period_ms; v->stats=c->state.st;
-        snprintf(v->id,sizeof(v->id),"%s",c->state.id); snprintf(v->name,sizeof(v->name),"%s",c->state.name);
-    }
+    for(int i=0;i<LS_LAP_CONTEXTS&&n<max;i++) if(ls_lap_app_in(i,&out[n])&&out[n].running) n++;
     return n;
 }
 

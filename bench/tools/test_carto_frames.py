@@ -1,4 +1,5 @@
-"""Every-presented-frame zoom/pan regression, including a busy worker and poisoned failure."""
+"""Every-presented-frame zoom/pan regression, including a busy worker and poisoned failure.
+CARTOCORE_REGION: a map file that covers 40.9105,-73.7594."""
 from pathlib import Path
 import os,subprocess,struct
 from PIL import Image
@@ -9,8 +10,8 @@ script=','.join(['+=,~12']*5+['+-,~12']*5+['@right,~12','@down,~12','@left,~12',
 for mode in ('smooth','braille'):
     for layout in ('portrait','landscape'):
         dest=out/f'frames-{mode}-{layout}';dest.mkdir(parents=True,exist_ok=True)
-        env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=str(core/'data/franklin_compact.ctile'),
-                 LSSIM_CARTO_CENTER='43.45,-71.65',LSSIM_CARTO_ZOOM='11',LSSIM_CAPTURE_FRAMES=str(dest),
+        env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=os.environ['CARTOCORE_REGION'],
+                 LSSIM_CARTO_CENTER='40.9105,-73.7594',LSSIM_CARTO_ZOOM='11',LSSIM_CAPTURE_FRAMES=str(dest),
                  LSSIM_CARTO_SLOW_WORKER='1',LSSIM_CARTO_FAIL_FRAME='1',LSSIM_CARTO_CHECK_COMPLETE='1')
         args=[str(exe),'map','-e','-f','16','-A','500','-x',script,'-o',str(dest/'final.bmp')]
         if layout=='landscape':args+=['-l']
@@ -44,8 +45,8 @@ for mode in ('smooth','braille'):
 for mode in ('smooth','braille'):
     for z in (12,14,16):
         bmp=out/f'lines-after-{mode}-z{z}.bmp'
-        env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=str(core/'data/franklin_compact.ctile'),
-                 LSSIM_CARTO_CENTER='43.45,-71.65',LSSIM_CARTO_ZOOM=str(z))
+        env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=os.environ['CARTOCORE_REGION'],
+                 LSSIM_CARTO_CENTER='40.9105,-73.7594',LSSIM_CARTO_ZOOM=str(z))
         subprocess.run([str(exe),'map','-e','-f','8','-o',str(bmp)],cwd=root,env=env,check=True,stdout=subprocess.DEVNULL)
         Image.open(bmp).convert('RGB').save(bmp.with_suffix('.png'));bmp.unlink()
 
@@ -53,7 +54,7 @@ for mode in ('smooth','braille'):
 for source in ('sd','embedded'):
     env=dict(os.environ,LSSIM_CARTO_CONSOLE_TEST='1',LSSIM_CARTO_FAIL_FRAME='1',LSSIM_CARTO_CHECK_COMPLETE='1')
     env.pop('LSSIM_CTILE',None)
-    if source=='sd':env['LSSIM_CTILE']=str(core/'data/franklin_compact.ctile')
+    if source=='sd':env['LSSIM_CTILE']=os.environ['CARTOCORE_REGION']
     p=subprocess.run([str(exe),'home','-f','8','-o',str(out/'console-test.bmp')],cwd=root,env=env,capture_output=True,text=True,check=True)
     assert 'PASS: carto show zoom/pan' in p.stdout,p.stdout
     (out/f'frames-console-{source}.txt').write_text(p.stdout+p.stderr)

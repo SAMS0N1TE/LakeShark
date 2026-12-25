@@ -16,9 +16,12 @@
 
 #if defined(ESP_PLATFORM)
 #include "sdkconfig.h"
+#if defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES && __has_include("ls_mod_config.h")
+#include "ls_mod_config.h"
+#endif
 #endif
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES
+#if defined(ESP_PLATFORM) && defined(LS_MOD_HAS_WARDRIVE)
 #include "../ls_mod.h"
 typedef struct {
     bool (*running)(void);
@@ -30,18 +33,13 @@ typedef struct {
 } wd_api_t;
 static bool api(wd_api_t *a)
 {
-    static wd_api_t s;
-    if (!s.at) {
-        s.running = (bool (*)(void))ls_mod_sym("wardrive", "ls_wardrive_running", false);
-        s.lock = (void (*)(void))ls_mod_sym("wardrive", "wd_lock", false);
-        s.unlock = (void (*)(void))ls_mod_sym("wardrive", "wd_unlock", false);
-        s.stats = (const wd_stats_t *(*)(void))ls_mod_sym("wardrive", "wd_stats", false);
-        s.count = (int (*)(void))ls_mod_sym("wardrive", "wd_dev_count", false);
-        s.at = (const wd_dev_t *(*)(int))ls_mod_sym("wardrive", "wd_dev_at", false);
-        if (!s.running || !s.lock || !s.unlock || !s.stats || !s.count) s.at = NULL;
-    }
-    *a = s;
-    return s.at != NULL;
+    a->running = (bool (*)(void))LS_MOD_FN("wardrive", ls_wardrive_running, false);
+    a->lock = (void (*)(void))LS_MOD_FN("wardrive", wd_lock, false);
+    a->unlock = (void (*)(void))LS_MOD_FN("wardrive", wd_unlock, false);
+    a->stats = (const wd_stats_t *(*)(void))LS_MOD_FN("wardrive", wd_stats, false);
+    a->count = (int (*)(void))LS_MOD_FN("wardrive", wd_dev_count, false);
+    a->at = (const wd_dev_t *(*)(int))LS_MOD_FN("wardrive", wd_dev_at, false);
+    return a->running && a->lock && a->unlock && a->stats && a->count && a->at;
 }
 #else
 #include "../wardrive/wd_feed.h"

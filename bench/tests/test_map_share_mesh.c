@@ -1,5 +1,8 @@
 #include "ls_test.h"
-#include "../../components/apps/tui/screens/ext/scr_mesh.c"
+#include <string.h>
+#include "../../components/apps/tui/ls_mesh_tell.c"
+const ls_tui_screen_t ls_scr_mesh;
+void ls_mesh_get_stats(ls_mesh_stats_t *out) { memset(out,0,sizeof(*out)); }
 static ls_mesh_msg_t messages[5];
 static int count,received,polls;
 static uint32_t seq,seen[5];

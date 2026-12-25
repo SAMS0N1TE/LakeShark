@@ -48,12 +48,12 @@ LS_CASE(geographic_filter_gives_a_placed_channel_without_radius_the_default_circ
 LS_CASE(import_line_validates_before_changing_destination)
 {
     scan_channel_t c = {0};
-    LS_CHECK(scan_import_line("County Dispatch|154785000|P25|1|43.4|-71.6|30|1", &c));
+    LS_CHECK(scan_import_line("County Dispatch|155000000|P25|1|28.4955|-81.3409|30|1", &c));
     LS_EQ_INT(c.mode,SCAN_MODE_P25); LS_EQ_INT(c.radius_m,30000);
     scan_channel_t before=c;
-    const char *bad[]={"Bad|154785000|DMR|1|43|-71|30|0", "Bad|nan|NFM|1|43|-71|30|0",
-        "Bad|154785000|P25|1|91|-71|30|0", "Bad|154785000|P25|1|43|-71|-1|0",
-        "Bad|154785000|P25|1|43|-71|30|0|extra", "Bad|154785000|P25||43|-71|30|0"};
+    const char *bad[]={"Bad|155000000|DMR|1|43|-71|30|0", "Bad|nan|NFM|1|43|-71|30|0",
+        "Bad|155000000|P25|1|91|-71|30|0", "Bad|155000000|P25|1|43|-71|-1|0",
+        "Bad|155000000|P25|1|43|-71|30|0|extra", "Bad|155000000|P25||43|-71|30|0"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
         LS_CHECK(!scan_import_line(bad[i],&c)); LS_CHECK(!memcmp(&before,&c,sizeof(c)));
     }

@@ -60,7 +60,7 @@ static void running_scan(void)
     scan_engine_set_zone(-1);
     scan_channel_add("WX1", 162550000, SCAN_MODE_NFM, 0);
     scan_channel_add("WX2", 162400000, SCAN_MODE_NFM, 0);
-    scan_channel_add("FIRE", 154785000, SCAN_MODE_NFM, 1);
+    scan_channel_add("FIRE", 155000000, SCAN_MODE_NFM, 1);
     scan_engine_set_hang_ms(4000);
     scan_engine_set_threshold_pct(9);
     scan_engine_set_band(151000000, 152000000, 12500);

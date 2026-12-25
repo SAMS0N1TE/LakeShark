@@ -75,8 +75,12 @@ foreach ($c in $configs) {
         $table += ', original 0x480000 slot'
     }
     $free = $limit - $n
+    # The T-Display's image has to leave room there for the next fixes, or the first
+    # one after a release already needs something thrown out.
+    $spare = if ($c.name -match '^t-display-p4(-universal|-universal-lr|-tft)?$' -and $limit -eq 0x480000) { 60KB } else { 0 }
     $line = '{0,-22} {1,9} bytes  0x{2:x6}  free {3,7}  ({4})' -f $c.name, $n, $n, $free, $table
-    $ok = $free -ge 0
+    $ok = $free -ge $spare
+    if ($spare -and -not $ok) { $line += "  $spare must stay free, $($spare - $free) too many" }
     if ($prev.ContainsKey($c.name)) {
         $d = $n - $prev[$c.name]
         $line += '  delta {0:+#;-#;0}' -f $d

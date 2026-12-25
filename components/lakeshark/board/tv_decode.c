@@ -8,6 +8,7 @@
    With CONFIG_LS_APP_MODULES off this file is compiled into the firmware as
    it is, and tinyh264 is linked from its archive. */
 #include "ls_board.h"
+#include "../core/ls_mem_plain.h"
 #if LS_HAS_LAKE_TV && defined(ESP_PLATFORM)
 #include <errno.h>
 #include <math.h>
@@ -26,7 +27,12 @@
 #include "ls_lora.h"
 #include "ls_tmach.h"
 #include "settings.h"
+#include "core/ls_time.h"
+#include <time.h>
 #include "tv_rx.h"
+#if LS_TV_RX_USB
+#include "w16_tv.h"
+#endif
 
 static esp_err_t tv_begin(uint32_t hz, bool high);
 /* Where a recording says it was made. */
@@ -38,7 +44,7 @@ static uint32_t tv_rec_freq(void)
 }
 
 /* What a picture with rotation takes, and some over. */
-#define TV_PSRAM_WANT (10u<<20)
+#define TV_PSRAM_WANT (9u<<20)
 #include "tv_video.inc"
 
 /* The receiver's buffers and state, then the firmware's receive task. */
@@ -46,14 +52,23 @@ static esp_err_t tv_begin(uint32_t hz,bool high)
 {
     if(tv_running)return ESP_ERR_INVALID_STATE;
     /* No FLRC part: say so before the picture buffers are taken. */
+#if LS_TV_RX_USB
+    if(!ls_w16_present())return ESP_ERR_NOT_FOUND;
+#else
     if(!(ls_lora_caps()&LS_LORA_CAP_FLRC))return ESP_ERR_NOT_SUPPORTED;
+#endif
     /* TIME MACHINE keeps a receiver's last minute of I/Q (4.5 MB) for a
        minute after it stops. The picture needs that room now. */
-    if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<TV_PSRAM_WANT)ls_tm_give_back(500);
+    if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<TV_PSRAM_WANT) {
+        extern size_t ls_psram_make_room(size_t bytes) __attribute__((weak));   /* asks MAP and the globe first */
+        if(ls_psram_make_room)ls_psram_make_room(TV_PSRAM_WANT);
+        else ls_tm_give_back(500);
+    }
     if(!tv_alloc())return ESP_ERR_NO_MEM;
     tv_id=-1;tv_n=0;tv_first_ms=tv_lastms=tv_mask=0;sound_id=-1;
     sound_last_n=sound_last_crc=sound_rms=sound_n=sound_crc=sound_loops=sound_blocks=0;
     tv_stride=TV_WIRE-24;
+    memset(tv_sorts,0,sizeof(tv_sorts));
     tv_packets=tv_missed=tv_full=tv_half=tv_lost=tv_fixed=tv_decerr=0;
     tv_incomplete=tv_audio_ms=0;
     meter_clear(esp_timer_get_time()/1000);
@@ -139,7 +154,7 @@ int tv_console(int argc,char **argv)
     if(!strcmp(sub,"services")){
         /* Keep the 16-service snapshot off the console stack, including
            during commands which do not need the lineup. */
-        tv_lab_channel_t *c=heap_caps_malloc(16*sizeof(*c),MALLOC_CAP_SPIRAM);
+        tv_lab_channel_t *c=ls_mem_plain(heap_caps_malloc(16*sizeof(*c),MALLOC_CAP_SPIRAM));
         if(!c)return 1;
         int n=tv_lab_lineup(c,16);
         for(int i=0;i<n;i++)printf("TVLAB svc %u %d %s | %s | %s | %u/%u %u%%\n",

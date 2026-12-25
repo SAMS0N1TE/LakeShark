@@ -1,5 +1,6 @@
 #include "ls_bridge.h"
 #include "ls_bridge_run.h"
+#include "../ls_app.h"
 #include "../ls_notify.h"
 #include "../ls_options.h"
 #include "ls_mesh.h"
@@ -24,6 +25,15 @@ static void o_arm(const ls_opt_t *o)
     if (b.armed) { ls_bridge_arm(false); say("BRIDGE off"); return; }
     const char *why = ls_bridge_arm(true);
     say(why ? why : "BRIDGE armed until restart");
+}
+
+static void o_page(const ls_opt_t *o) { (void)o; ls_app_open_id("bridge"); }
+static void o_page_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    ls_bridge_status_t b;
+    ls_bridge_status(&b);
+    snprintf(out, n, "%lu ACROSS", (unsigned long)(b.relayed[0] + b.relayed[1]));
 }
 
 static void o_arm_show(const ls_opt_t *o, char *out, size_t n)
@@ -88,6 +98,7 @@ static void o_count(const ls_opt_t *o)
 #define COUNT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_count, .show = o_count_show }
 static const ls_opt_t OPT[] = {
     { .label = "BRIDGE", .kind = LS_OPT_ACTION, .act = o_arm, .show = o_arm_show },
+    { .label = "LINES AND AIR TIME", .kind = LS_OPT_ACTION, .act = o_page, .show = o_page_show },
     { .label = "MESHTASTIC CHANNEL", .kind = LS_OPT_LEVEL, .arg = 0, .num = o_num, .set_num = o_set_num,
       .lo = 0, .hi = 7, .step = 1 },
     { .label = "MESHCORE CHANNEL", .kind = LS_OPT_LEVEL, .arg = 1, .num = o_num, .set_num = o_set_num,

@@ -53,7 +53,7 @@ const ls_app_doc_t ls_doc_adsb = {
                "mini map that follows them: all in view, the selected one, "
                "or the one nearest you."),
     .records = LS_APP_RECORDS_MANUAL,
-    .record_note = LS_TXT(doc_adsb_record_note, "FLIGHT LOG (L) keeps every aircraft heard while ADS-B is open, "
+    .record_note = LS_TXT(doc_adsb_record_note, "FLIGHT LOG keeps every aircraft heard while ADS-B is open, "
                    "with its altitude range and closest pass; SAVE writes it as CSV to /sdcard/adsb"),
     .gps     = LS_APP_GPS_NAVIGATES,
     .gps_note = LS_TXT(doc_adsb_gps_note, "SET HOME remembers GPS, decimal coordinates or the map center. "
@@ -73,9 +73,9 @@ const ls_app_doc_t ls_doc_falls = {
 
 const ls_app_doc_t ls_doc_cell = {
     .purpose = LS_TXT(doc_cell_purpose, "Compare cellular downlink power with a learned site baseline. "
-               "LTE search lists cells with PCI, power and MIB; HIGH RATE separately checks MIB. "
-               "Network identity and SIB are not decoded; RF changes do not "
-               "identify a simulator."),
+               "LTE search lists cells with PCI, power and MIB; HIGH RATE separately checks MIB "
+               "and reads the operator, area and cell a transmitter claims (SIB1). "
+               "Neither that nor RF changes identify a simulator."),
     .records = LS_APP_RECORDS_AUTOMATIC,
     /* Named exactly, because it is the one app that keeps a lot and none of
        it reaches the JOURNAL screen or notes.md. */
@@ -85,6 +85,8 @@ const ls_app_doc_t ls_doc_cell = {
     .gps_note = LS_TXT(doc_cell_gps_note, "a capture carries the fix it was taken at, and a transmitted "
                 "report carries one only when the fix is under five seconds "
                 "old and HDOP is five or better"),
+    .keys = LS_TXT(doc_cell_keys, "S search/stop  C once  B where  1-3 lists  up/down cell  ENTER its page  "
+            "W freqs  G map  K checked  V view  P high rate  L learn  O options  ESC back  H home"),
 };
 
 const ls_app_doc_t ls_doc_mesh = {
@@ -196,7 +198,7 @@ const ls_app_doc_t ls_doc_rfsurvey = {
                    "level, noise floor and whether it was busy, with the place "
                    "and time, in a .lsrf file; EXPORT adds .csv and .geojson"),
     .gps      = LS_APP_GPS_NAVIGATES,
-    .gps_note = LS_TXT(doc_rfsurvey_gps_note, "rows are kept every few metres walked and binned into square "
+    .gps_note = LS_TXT(doc_rfsurvey_gps_note, "rows are kept as you walk and binned into square "
                 "cells on the ground; without a fix levels show live and rows "
                 "wait (rfsim on the console stands in indoors)"),
 };
@@ -251,10 +253,10 @@ const ls_app_doc_t ls_doc_subghz = {
 };
 
 const ls_app_doc_t ls_doc_mixrf = {
-    .purpose = LS_TXT(doc_mixrf_purpose, "The short-range radios on the keyboard board: NFC at "
-               "13.56 MHz, a 2.4 GHz survey, and the sub-GHz transceiver, "
-               "for observation. NFC SCAN sends active card requests; "
-               "FIELD passively watches external reader fields."),
+    .purpose = LS_TXT(doc_mixrf_purpose, "The keyboard board's three radios, live together. SUB-GHZ sweeps a "
+               "band, stays on a peak, and catches and repeats a burst. 2.4 GHZ "
+               "shows where the band is busy and lists packets. NFC sees "
+               "readers and cards, and reads and writes tags."),
     .records     = LS_APP_RECORDS_MANUAL,
     .record_note = LS_TXT(doc_mixrf_record_note, "one observation per radio - a card seen, a field "
                    "detected, a 2.4 GHz sweep with its busiest channel, or "
@@ -329,9 +331,10 @@ const ls_app_doc_t ls_doc_wardrive = {
     .purpose = "One drive, every Wi-Fi network, Bluetooth device, LTE cell and drone heard, "
                "with speed, heading and distance; a 3D view of the route with a pillar per network.",
     .records = LS_APP_RECORDS_MANUAL,
-    .record_note = "START logs a WiGLE CSV (WigleWifi-1.4) to /sdcard/wardrive; STOP adds the GPX track.",
+    .record_note = "START logs a WiGLE CSV (WigleWifi-1.6) to /sdcard/wardrive; STOP adds the GPX track.",
     .gps     = LS_APP_GPS_STAMPS,
     .gps_note = "Each find is placed where it was strongest; your position is in both files.",
+    .keys = "S start/stop  1 live  2 3D  3 list  4 hunt  5 radio  6 atlas  R radio  D drives  M map  O options",
 };
 
 const ls_app_doc_t ls_doc_party = {
@@ -361,9 +364,9 @@ const ls_app_doc_t ls_doc_map = {
 };
 
 const ls_app_doc_t ls_doc_gps = {
-    .purpose = LS_TXT(doc_gps_purpose, "The position receiver: fix quality, which satellites are up "
-               "and which are being used, and a track recorder that writes "
-               "GPX."),
+    .purpose = LS_TXT(doc_gps_purpose, "Where you are, in six ways of writing it, with speed, height, "
+               "heading and the day's sun; the sky with every satellite in it; "
+               "the trip so far; and the tracks saved on the card as GPX."),
     .records     = LS_APP_RECORDS_AUTOMATIC,
     .record_note = LS_TXT(doc_gps_record_note, "a track point once you have moved ten metres or thirty "
                    "seconds have passed, whichever comes first, to "
@@ -383,7 +386,7 @@ const ls_app_doc_t ls_doc_radios = {
 const ls_app_doc_t ls_doc_link = {
     .purpose = LS_TXT(doc_link_purpose, "Join Wi-Fi networks or connect a Flipper running LakeShark. "
                "Bluetooth OPTIONS sets the head pin, name filter and telemetry rate. "
-               "Survey is in WIFI SURVEY (RECORD); V opens it."),
+               "Survey is in WIFI SURVEY (RECORD)."),
     .records = LS_APP_RECORDS_NOTHING,
     .gps = LS_APP_GPS_UNUSED,
 };
@@ -409,10 +412,16 @@ const ls_app_doc_t ls_doc_digi = {
 
 const ls_app_doc_t ls_doc_drones = {
     .purpose = LS_TXT(doc_drones_purpose, "Receive-only early warning for drone links: ELRS 900 and 2.4 GHz "
-               "control, 900 MHz hoppers, 2.4 GHz wideband links, 5.8 GHz analog "
+               "control, 900 MHz hoppers, 2.4 GHz wide signals, 5.8 GHz analog "
                "FPV video with a HackRF, and BLE Remote ID. Nothing is sent or "
                "decoded; each link is a strength and a trend, and only Remote ID "
-               "is a confirmed identity. RSSI ranks strength, not distance."),
+               "is a confirmed identity. RSSI ranks strength, not distance. "
+               "Wi-Fi can pass for a link at 2.4 GHz, so one found there says "
+               "SIGNAL first, which gives no alert. On the test bench a control "
+               "link became LIKELY after about one minute at 500 Hz and two and a "
+               "half at 250 Hz; one at 50 Hz, or in the middle of much Wi-Fi, "
+               "stayed SIGNAL. So does a wide 2.4 GHz signal with no other sign "
+               "of a drone beside it."),
     .records = LS_APP_RECORDS_MANUAL,
     .record_note = LS_TXT(doc_drones_record_note, "CONTACT LOG (5) keeps every link after it fades, and alerts heard with "
                    "DRONES closed; SAVE writes it as CSV to /sdcard/lakeshark/drones"),
@@ -474,6 +483,27 @@ const ls_app_doc_t ls_doc_rtltcp = {
     .gps     = LS_APP_GPS_UNUSED,
 };
 
+const ls_app_doc_t ls_doc_routines = {
+    .purpose = "Your own rules: when this happens, do that. Off until switched on. Apps they run may send.",
+    .records = LS_APP_RECORDS_AUTOMATIC,
+    .record_note = "While routines are on, what they hear and where you are goes to "
+                   "/sdcard/routines/day for the dry run; three days are kept.",
+    .gps     = LS_APP_GPS_NAVIGATES,
+    .gps_note = "Rules about places compare them with where you are, on this board only.",
+};
+
+const ls_app_doc_t ls_doc_bridge = {
+    .purpose = "Relays text between a Meshtastic and a MeshCore channel you pair. Off until armed.",
+    .records = LS_APP_RECORDS_NOTHING,
+    .gps     = LS_APP_GPS_UNUSED,
+};
+
+const ls_app_doc_t ls_doc_xlate = {
+    .purpose = "Mesh lines in other languages, read in English on the board, and phrases to answer with.",
+    .records = LS_APP_RECORDS_NOTHING,
+    .gps     = LS_APP_GPS_UNUSED,
+};
+
 const ls_app_doc_t ls_doc_tv = {
     .purpose = "LAKE TV: watch the FLRC television channel a T-Beam 1W2 transmits. Receive only.",
     .records = LS_APP_RECORDS_MANUAL,
@@ -517,7 +547,10 @@ const ls_app_doc_row_t ls_app_docs_all[] = {
     { "store",   &ls_doc_store   },
     { "chat",    &ls_doc_chat    },
     { "rtltcp",  &ls_doc_rtltcp  },
+    { "routines", &ls_doc_routines },
     { "tv",      &ls_doc_tv      },
+    { "bridge",  &ls_doc_bridge  },
+    { "xlate",   &ls_doc_xlate   },
     { "map",     &ls_doc_map     },
     { "tiles",   &ls_doc_tiles   },
     { "gps",     &ls_doc_gps     },

@@ -50,6 +50,7 @@ static bool wide;
 static int tracks = 4;
 bool ls_tui_is_wide(void) { return wide; }
 bool ls_tui_keyboard_mode(void) { return false; }
+bool ls_tui_touch_held(int *sc, int *sr, int *c, int *r) { (void)sc; (void)sr; (void)c; (void)r; return false; }
 const char *ls_tui_radio_claimed(void) { return "P25"; }
 void ls_tui_radio_want(const char *mode) { (void)mode; }
 /* The desk window's status bar: CALLS feeds it in compact mode only. */
@@ -232,23 +233,23 @@ LS_CASE(observed_minute_ring_counts_clears_and_ages_out)
     LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 5 * 60000u, 5), 3);
     LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 5 * 60000u, 0), 0);
     /* Older than the ring, past its last index, or no row: nothing. */
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 40 * 60000u, 10), 0);
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 60000u, P25_TG_OBSERVED_MINUTES), 0);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 80 * 60000u, 10), 0);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 60000u, P25_TG_OBSERVED_HOUR), 0);
     LS_EQ_UINT(p25_tg_observed_minute_hits(NULL, t, 0), 0);
-    /* Fifteen minutes on, minute 31 is the oldest the ring holds; one
+    /* Fifty-nine minutes on, minute 31 is the oldest the ring holds; one
        minute more and it is cleared, not read back as a new minute. */
-    p25_tg_observed_record(155000000, 1, 7, P25_TG_SEEN_LCW, t + 16 * 60000u);
+    p25_tg_observed_record(155000000, 1, 7, P25_TG_SEEN_LCW, t + 60 * 60000u);
     LS_CHECK(p25_tg_observed_read(&v));
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 16 * 60000u, 0), 1);
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 16 * 60000u, 15), 1);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 60 * 60000u, 0), 1);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 60 * 60000u, 59), 1);
     unsigned between = 0;
-    for (unsigned ago = 1; ago < 15; ago++)
-        between += p25_tg_observed_minute_hits(&v.rows[0], t + 16 * 60000u, ago);
+    for (unsigned ago = 1; ago < 59; ago++)
+        between += p25_tg_observed_minute_hits(&v.rows[0], t + 60 * 60000u, ago);
     LS_EQ_UINT(between, 0);
-    p25_tg_observed_record(155000000, 1, 7, P25_TG_SEEN_LCW, t + 17 * 60000u);
+    p25_tg_observed_record(155000000, 1, 7, P25_TG_SEEN_LCW, t + 61 * 60000u);
     LS_CHECK(p25_tg_observed_read(&v));
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 17 * 60000u, 15), 0);
-    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 17 * 60000u, 1), 1);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 61 * 60000u, 59), 0);
+    LS_EQ_UINT(p25_tg_observed_minute_hits(&v.rows[0], t + 61 * 60000u, 1), 1);
     /* A bucket saturates instead of wrapping to zero. */
     for (int i = 0; i < 300; i++) p25_tg_observed_record(155000000, 1, 9, P25_TG_SEEN_LCW, t);
     LS_CHECK(p25_tg_observed_read(&v));
@@ -264,6 +265,10 @@ LS_CASE(live_card_follows_a_call_start_end_and_keeps_the_last)
     ls_shim_time_set(20LL * 60 * 1000000);
     off_air();
     p25_calls_live_tick();
+    /* Let a call an earlier case left on the air end first. */
+    ls_shim_time_advance(60000000);
+    p25_calls_live_tick();
+    const int before = p25_call_log_count();
     uint16_t tg = 0; uint32_t unit = 0, ms = 0; bool live = true;
     on_air(1041, 220158, false);
     p25_calls_live_tick();
@@ -290,6 +295,19 @@ LS_CASE(live_card_follows_a_call_start_end_and_keeps_the_last)
     off_air();
     ls_shim_time_advance(3000000);
     p25_calls_live_tick();
+    /* Both are in the log, the later one first, with the first one's length. */
+    p25_call_log_t c;
+    LS_EQ_INT(p25_call_log_count(), before + 2);
+    LS_CHECK(p25_call_log_at(0, &c)); LS_EQ_INT(c.tg, 2104); LS_EQ_UINT(c.unit, 3301118);
+    LS_CHECK(p25_call_log_at(1, &c)); LS_EQ_INT(c.tg, 1041); LS_EQ_UINT(c.ms, 4000);
+    LS_CHECK(!p25_call_log_at(before + 2, &c) && !p25_call_log_at(-1, &c));
+    /* It is a ring, and a call with no talkgroup is not a line. */
+    p25_call_log_add(&(p25_call_log_t){ .tg = 0 });
+    LS_EQ_INT(p25_call_log_count(), before + 2);
+    for (int i = 0; i < P25_CALL_LOG_N; i++) p25_call_log_add(&(p25_call_log_t){ .tg = (uint16_t)(100 + i) });
+    LS_EQ_INT(p25_call_log_count(), P25_CALL_LOG_N);
+    LS_CHECK(p25_call_log_at(0, &c)); LS_EQ_INT(c.tg, 99 + P25_CALL_LOG_N);
+    LS_CHECK(p25_call_log_at(P25_CALL_LOG_N - 1, &c)); LS_EQ_INT(c.tg, 100);
 }
 
 /* ---------------------------------------------------------- the layout -- */

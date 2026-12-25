@@ -21,7 +21,7 @@ MAPS.mkdir(exist_ok=True)
 spec=importlib.util.spec_from_file_location('catalog',ROOT/'tools/carto_catalog.py')
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-blob=(ROOT/'data/franklin_mini.ctile').read_bytes()
+blob=(ROOT/'data/sample_mini.ctile').read_bytes()
 (MAPS/'installed.ctile').write_bytes(blob)
 row=module.region(MAPS/'installed.ctile')
 assert row['sha256']==hashlib.sha256(blob).hexdigest()
@@ -76,6 +76,7 @@ harness=f'''
 #define open(p,f) open(p,(f)|O_BINARY)
 #include "ls_carto_digest.h"
 #include "ls_carto_sd_io.h"
+#define ls_mem_plain(block) (block)
 #define MALLOC_CAP_INTERNAL 4
 #define MALLOC_CAP_DMA 8
 #define portMAX_DELAY 0
@@ -203,8 +204,8 @@ render('list','landscape',extra=('-g',str(ROOT/'bench/fixtures/route.gpx')),expe
 render('list',extra=('-x','10:24,~4'),expected='TILES / REGION INFO',name='touch')
 render('external-fetch',expected='TILES / TRANSFER',name='console-fetch')
 render('external-receive','landscape',expected='TILES / RECEIVE',name='console-receive')
-render('list',extra=('-x','+o,@enter,~3,@down,@enter'),expected='Cape Cod',name='keyboard-info')
-render('list',extra=('-x','10:26'),expected='Coastal Maine',name='touch-info')
+render('list',extra=('-x','+o,@enter,~3,@down,@enter'),expected='East Coast',name='keyboard-info')
+render('list',extra=('-x','10:26'),expected='Gulf Coast',name='touch-info')
 render('download35',extra=('-k','b'),expected='Cancel this transfer?',name='cancel-confirm')
 render('download35',extra=('-k','by'),expected='Cancelled; partial retained',name='cancelled')
 render('list',extra=('-k','o'),expected='TILES OPTIONS',name='options')

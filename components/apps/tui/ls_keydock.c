@@ -3,6 +3,8 @@
 #include <string.h>
 #include "esp_attr.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
+#include "ls_square_keys.h"
 
 #define COLS    10
 #define KEY_MIN 3
@@ -21,7 +23,7 @@ enum { S_SHIFT = 20, S_DEL = 29, S_LAYER = 30, S_LEFT, S_RIGHT, S_SPACE,
 
 EXT_RAM_BSS_ATTR static tui_rect s_hit[N_SLOTS];
 static int s_layer = UPPER, s_flash = -1, s_flash_frames;
-static bool s_once = true, s_drawn;
+static bool s_once = true, s_drawn, s_square;
 
 void ls_keydock_reset(bool capital) { s_layer = capital ? UPPER : LOWER; s_once = capital; }
 
@@ -66,10 +68,41 @@ static tui_rect key_rect(int u0, int u1, int y, int h)
     return tui_rect_make(x, y, unit_x(u1) - x - 1, h);
 }
 
+static void sq(tui_surface *sf, tui_rect a, int y, int u0, int u1, const char *label, uint8_t hue, int slot)
+{ s_hit[slot] = ls_sq_key(sf, a, y, u0, u1, label, hue, slot == s_flash && s_flash_frames > 0); }
+
+static void draw_square(tui_surface *sf, tui_rect area)
+{
+    tui_rect a = tui_rect_make(area.x, area.y + area.h - 4 * LS_SQ_KEY_H, area.w, 4 * LS_SQ_KEY_H);
+    static const uint8_t HUE[3] = { TUI_CYAN, TUI_BLUE, TUI_MAGENTA };
+    const char *const row[3] = { ROW0[s_layer], ROW1[s_layer], ROW2[s_layer] };
+    tui_fill(sf, a, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    a = ls_sq_keys_mid(a);
+    for (int k = 0; k < 28; k++) {
+        const int slot = k < 20 ? k : k + 1, r = slot / COLS, c = slot % COLS;
+        const char one[2] = { row[r][k < 20 ? c : c - 1], 0 };
+        sq(sf, a, a.y + r * LS_SQ_KEY_H, c, c + 1, one, HUE[r], slot);
+    }
+    const int y2 = a.y + 2 * LS_SQ_KEY_H, y3 = y2 + LS_SQ_KEY_H;
+    sq(sf, a, y2, 0, 1, s_layer == MORE ? "2/2" : s_layer == SYM ? "1/2" : s_layer == UPPER ? (s_once ? "Abc" : "ABC") : "abc", TUI_YELLOW, S_SHIFT);
+    sq(sf, a, y2, 9, 10, "DEL", TUI_RED, S_DEL);
+    sq(sf, a, y3, 0, 1, s_layer >= SYM ? "abc" : "123", TUI_YELLOW, S_LAYER);
+    sq(sf, a, y3, 1, 2, "<", TUI_BLUE, S_LEFT);
+    sq(sf, a, y3, 2, 3, ">", TUI_BLUE, S_RIGHT);
+    sq(sf, a, y3, 3, 7, "SPACE", TUI_CYAN, S_SPACE);
+    sq(sf, a, y3, 7, 8, "^", TUI_BLUE, S_UP);
+    sq(sf, a, y3, 8, 9, "v", TUI_BLUE, S_DOWN);
+    sq(sf, a, y3, 9, 10, "RET", TUI_GREEN, S_ENTER);
+    if (s_flash_frames > 0) s_flash_frames--;
+    s_drawn = true;
+}
+
 void ls_keydock_draw(tui_surface *sf, tui_rect area)
 {
     memset(s_hit, 0, sizeof(s_hit));
     s_drawn = false;
+    s_square = ls_tui_is_square() && ls_sq_keys_fit(area.w) && area.h >= 4 * LS_SQ_KEY_H;
+    if (s_square) { draw_square(sf, area); return; }
     /* `area` is the dock itself, already sized by ls_keydock_height. */
     int kh = area.h / 4;
     if (kh > KEY_MAX) kh = KEY_MAX;
@@ -107,7 +140,8 @@ static bool inside(tui_rect r, int col, int row)
 {
     /* The gap after a key, across and below, is part of it: a thumb that
        lands between two keys still types something. */
-    return r.w > 0 && col >= r.x && col < r.x + r.w + 1 && row >= r.y && row < r.y + r.h + 1;
+    const int gap = !s_square;
+    return r.w > 0 && col >= r.x && col < r.x + r.w + gap && row >= r.y && row < r.y + r.h + gap;
 }
 
 bool ls_keydock_touch(int col, int row, ls_tk_t *out_key, char *out_ch)

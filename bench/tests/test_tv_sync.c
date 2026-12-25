@@ -22,6 +22,7 @@
 
 #define MALLOC_CAP_SPIRAM 0
 static void *heap_caps_calloc(size_t n, size_t size, unsigned caps) { (void)caps; return calloc(n, size); }
+#define ls_mem_plain(block) (block)
 static int64_t s_now_us;
 static int64_t esp_timer_get_time(void) { return s_now_us; }
 static uint32_t esp_rom_crc32_le(uint32_t crc, const uint8_t *p, unsigned n)

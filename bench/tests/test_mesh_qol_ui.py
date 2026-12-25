@@ -15,27 +15,32 @@ def grid(name, *args):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True)
 
 
-# Landscape CHAT: the rail beside the feed names NORTHFIELD and TILTON ROOM
+# Landscape CHAT: the rail beside the feed names NORTH and HARBOR ROOM
 # whole, on a rail row (the feed also names them, so look right of it).
 g = grid("chat-land", "-l")
 rail = [ln[ln.rfind("||"):] for ln in g.splitlines() if ln.count("||") and "HEARD" not in ln]
 text = "\n".join(rail)
-for name in ("NORTHFIELD", "TILTON ROOM", "WEIR TEMP"):
+for name in ("NORTH", "HARBOR ROOM", "WEIR TEMP"):
     assert name in text, g
 print("PASS the landscape HEARD rail shows whole names")
 
-# The chat feed's spare last row says what the gutter marks mean, whole,
-# in both orientations.
-LEGEND = "< in  > sent  * relayed  + acked  ! failed  @ DM"
+# A sent message says what became of it at the end of its own row.
 for land in ([], ["-l"]):
-    g = grid("legend" + ("-land" if land else ""), *land)
-    assert LEGEND in g, g
-print("PASS the chat feed explains its marks")
+    g = grid("marks" + ("-land" if land else ""), *land)
+    for text, word in (("copy, hearing you", "relayed"), ("bringing the handheld", "delivered"), ("heading that way", "sent")):
+        assert word in next(ln for ln in g.splitlines() if text in ln), g
+print("PASS sent messages say what became of them")
+
+# Upright CHAT: everyone heard stands on the signal ruler.
+g = grid("around")
+at = g.index("WHO IS AROUND")
+assert all(n in g[at:g.index("PUBLIC CHANNEL")] for n in ("NORTH", "HARBOR ROOM", "N0CALL", "-100")), g
+print("PASS the people around stand on a signal ruler")
 
 # Landscape NODES: the count at the end of a row says it is adverts, as the
 # node's own page does, not a bare 'x61'.
 g = grid("nodes-land", "-l", "-K", "right")
-row = next(ln for ln in g.splitlines() if "NORTHFIELD" in ln)
+row = next(ln for ln in g.splitlines() if "NORTH" in ln)
 assert "61 adverts" in row and " x61" not in row, row
 print("PASS landscape node rows say adverts")
 

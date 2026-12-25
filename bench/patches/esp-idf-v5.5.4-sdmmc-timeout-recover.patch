@@ -1,0 +1,139 @@
+diff --git a/components/esp_driver_sdmmc/src/sdmmc_host.c b/components/esp_driver_sdmmc/src/sdmmc_host.c
+index 4a84723..55fe5c2 100644
+--- a/components/esp_driver_sdmmc/src/sdmmc_host.c
++++ b/components/esp_driver_sdmmc/src/sdmmc_host.c
+@@ -418,6 +418,36 @@ esp_err_t sdmmc_host_set_input_delay(int slot, sdmmc_delay_phase_t delay_phase)
+     return ESP_OK;
+ }
+ 
++/* LakeShark: after a transfer that never ended, stopping the DMA is not enough: the controller
++ * goes on waiting for it, takes no command of either slot and says "hardware locked" to each.
++ * The registers keep their values through this reset. What the card clocks are set to has to be
++ * handed to the controller's inner half again, without waiting for a card that still holds its
++ * data line. Runs with the transaction lock held, so the other slot has nothing open. */
++esp_err_t sdmmc_host_recover(void)
++{
++    sdmmc_ll_enable_global_interrupt(s_host_ctx.hal.dev, false);
++    sdmmc_ll_stop_dma(s_host_ctx.hal.dev);
++    s_host_ctx.size_remaining = 0;
++    esp_err_t err = sdmmc_host_reset();
++    sdmmc_ll_init_dma(s_host_ctx.hal.dev);
++    sdmmc_ll_clear_interrupt(s_host_ctx.hal.dev, SDMMC_LL_SD_EVENT_MASK);
++    sdmmc_ll_clear_idsts_interrupt(s_host_ctx.hal.dev, 0xffffffff);
++    sdmmc_ll_enable_global_interrupt(s_host_ctx.hal.dev, true);
++#if SOC_SDMMC_NUM_SLOTS >= 2
++    for (int slot = 0; err == ESP_OK && slot < SOC_SDMMC_NUM_SLOTS; slot++) {
++        if (!sdmmc_host_slot_initialized(slot)) {
++            continue;
++        }
++#else
++    for (int slot = 0; err == ESP_OK && slot < 1; slot++) {
++#endif
++        const sdmmc_hw_cmd_t clock = { .card_num = slot, .update_clk_reg = 1 };
++        err = sdmmc_host_start_command(slot, clock, 0);
++    }
++    xQueueReset(s_host_ctx.event_queue);
++    return err;
++}
++
+ esp_err_t sdmmc_host_start_command(int slot, sdmmc_hw_cmd_t cmd, uint32_t arg)
+ {
+     SLOT_CHECK(slot);
+diff --git a/components/esp_driver_sdmmc/src/sdmmc_internal.h b/components/esp_driver_sdmmc/src/sdmmc_internal.h
+index f0e7ec3..a02bf0d 100644
+--- a/components/esp_driver_sdmmc/src/sdmmc_internal.h
++++ b/components/esp_driver_sdmmc/src/sdmmc_internal.h
+@@ -24,6 +24,9 @@ typedef struct {
+ 
+ esp_err_t sdmmc_host_reset(void);
+ 
++/* LakeShark: drops a transfer that never ended, so the next command of either slot can start. */
++esp_err_t sdmmc_host_recover(void);
++
+ esp_err_t sdmmc_host_start_command(int slot, sdmmc_hw_cmd_t cmd, uint32_t arg);
+ 
+ esp_err_t sdmmc_host_wait_for_event(int tick_count, sdmmc_event_t* out_event);
+diff --git a/components/esp_driver_sdmmc/src/sdmmc_transaction.c b/components/esp_driver_sdmmc/src/sdmmc_transaction.c
+index ec2bb8c..eef7579 100644
+--- a/components/esp_driver_sdmmc/src/sdmmc_transaction.c
++++ b/components/esp_driver_sdmmc/src/sdmmc_transaction.c
+@@ -65,6 +65,7 @@ static esp_err_t process_events(int slot, sdmmc_event_t evt, sdmmc_command_t* cm
+                                 sdmmc_req_state_t* pstate, sdmmc_event_t* unhandled_events);
+ static void process_command_response(uint32_t status, sdmmc_command_t* cmd);
+ static bool wait_for_busy_cleared(uint32_t timeout_ms);
++static void recover(int slot, const sdmmc_command_t* cmd, const char* what);
+ static void handle_voltage_switch_stage1(int slot, sdmmc_command_t* cmd);
+ static void handle_voltage_switch_stage2(int slot, sdmmc_command_t* cmd);
+ static void handle_voltage_switch_stage3(int slot, sdmmc_command_t* cmd);
+@@ -151,6 +152,9 @@ esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t* cmdinfo)
+     // write command into hardware, this also sends the command to the card
+     ret = sdmmc_host_start_command(slot, hw_cmd, cmdinfo->arg);
+     if (ret != ESP_OK) {
++        if (ret == ESP_ERR_TIMEOUT) {
++            recover(slot, cmdinfo, "not taken");
++        }
+         goto out;
+     }
+     // process events until transfer is complete
+@@ -163,6 +167,9 @@ esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t* cmdinfo)
+     while (state != SDMMC_IDLE) {
+         ret = handle_event(slot, cmdinfo, &state, &unhandled_events);
+         if (ret != ESP_OK) {
++            if (ret == ESP_ERR_TIMEOUT) {
++                recover(slot, cmdinfo, "did not end");
++            }
+             break;
+         }
+     }
+@@ -175,9 +182,11 @@ esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t* cmdinfo)
+ 
+ #if SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE
+     if (cmdinfo->data) {
+-        ret = esp_cache_msync((void *)cmdinfo->data, cache_sync_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+-        if (ret != ESP_OK) {
+-            goto out;
++        /* LakeShark: the first error stays. Overwritten here, a transfer that timed out came back as
++           done, a read with whatever was in the buffer before. */
++        esp_err_t sync = esp_cache_msync((void *)cmdinfo->data, cache_sync_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
++        if (ret == ESP_OK) {
++            ret = sync;
+         }
+     }
+ #endif
+@@ -233,6 +242,36 @@ static esp_err_t handle_event(int slot, sdmmc_command_t* cmd, sdmmc_req_state_t*
+     return ESP_OK;
+ }
+ 
++/* LakeShark: a transfer ran out of time. Frees the controller for the next command, and tells a
++ * memory card that its transfer is over: without the stop it would wait for the rest of the data
++ * and refuse everything else. The card may stay busy after that, the caller asks for its status. */
++static void recover(int slot, const sdmmc_command_t* cmd, const char* what)
++{
++    ESP_LOGE(TAG, "slot %d command %d (%d bytes) %s: controller reset%s", slot, (int)cmd->opcode, (int)cmd->datalen, what,
++             sdmmc_host_card_busy() ? ", card busy" : "");
++    if (sdmmc_host_recover() != ESP_OK) {
++        ESP_LOGE(TAG, "controller does not come back");
++        return;
++    }
++    if (!cmd->data || (cmd->opcode != MMC_WRITE_BLOCK_MULTIPLE && cmd->opcode != MMC_READ_BLOCK_MULTIPLE &&
++                       cmd->opcode != MMC_WRITE_BLOCK_SINGLE && cmd->opcode != MMC_READ_BLOCK_SINGLE)) {
++        return;
++    }
++    const sdmmc_hw_cmd_t stop = { .cmd_index = MMC_STOP_TRANSMISSION, .stop_abort_cmd = 1, .response_expect = 1 };
++    if (sdmmc_host_start_command(slot, stop, 0) != ESP_OK) {
++        sdmmc_host_recover();
++        return;
++    }
++    sdmmc_event_t evt;
++    for (int i = 0; i < 4; i++) {                       /* the answer, or that there is none: both within 100 ms */
++        if (sdmmc_host_wait_for_event(pdMS_TO_TICKS(100), &evt) != ESP_OK || (evt.sdmmc_status & SDMMC_INTMASK_CMD_DONE)) {
++            break;
++        }
++    }
++    while (sdmmc_host_wait_for_event(0, &evt) == ESP_OK) {
++    }
++}
++
+ static bool cmd_needs_auto_stop(const sdmmc_command_t* cmd)
+ {
+     /* SDMMC host needs an "auto stop" flag for the following commands: */

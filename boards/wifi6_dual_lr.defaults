@@ -1,0 +1,10 @@
+# ESP32-P4-WIFI6 with two LR2021 boards: layered after
+# boards/nano_dual_lr.defaults (same radio B pins 21/22/4/20/5/23, all on
+# this board's header). Differences from the NANO:
+# - GPIO0 is not on the header: radio B's interrupt is polled until its DIO8
+#   is wired to a header pin and CONFIG_LS_LRB_IRQ names it.
+# - No Ethernet PHY, so LS_NANO_ETH stays off whatever nano_dual_lr asks.
+# - The GPS default 22/23 is radio B's MOSI/RST here too; GPIO25 is not on
+#   this header, so move the GPS with `pin set gps.rx` / `gps.tx` to free
+#   header pins (26 and 28, say). PPS stays GPIO27 (header pin 27).
+CONFIG_LS_LRB_IRQ=-1

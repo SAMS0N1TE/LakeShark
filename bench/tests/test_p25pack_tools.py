@@ -53,7 +53,7 @@ class PackTools(unittest.TestCase):
         obj = {"schema_version": 1, "version": "1.0.0", "tier": "free", "states": {"MA": {"name": "Fictional Massachusetts", "tier": "plus"}}}
         meta.write_text(json.dumps(obj))
         catalog = OUT / "catalog.txt"
-        cmd = [sys.executable, "-B", str(ROOT / "bench/p25pack/make_catalog.py"), str(packs), "--out", str(catalog), "--metadata", str(meta), "--key", str(keyfile), "--header", str(header)]
+        cmd = [sys.executable, "-B", str(ROOT / "bench/p25pack/make_catalog.py"), str(packs), "--out", str(catalog), "--metadata", str(meta), "--validator", str(VALIDATOR), "--key", str(keyfile), "--header", str(header)]
         try:
             subprocess.run(cmd, check=True)
             text = catalog.read_bytes()

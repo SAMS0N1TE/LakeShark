@@ -29,7 +29,7 @@ int main(void) {
     assert(!carto_plan_budget(2u*CARTO_MIB,2u*CARTO_MIB,overhead,false,false,true,true,&b));
     assert(carto_plan_budget(free_bytes,free_bytes,overhead,false,false,true,true,&b));
     /* a single map file: 4 MiB of arena when PSRAM has it (2 MiB could not
-       draw central_nh_compact's lowest zoom), decoded and idle as before */
+       draw a state file's lowest zoom), decoded and idle as before */
     assert(b.cold==CARTO_FILE_COLD && b.decoded==2u*CARTO_MIB && b.idle==2u*CARTO_MIB && b.cache==0);
     /* the LR2021 board opening that file (2026-11-14): 11.46 MB free */
     assert(carto_plan_budget(11462680u,11462680u,401524u,false,false,true,true,&b));
@@ -42,6 +42,23 @@ int main(void) {
     assert(carto_plan_budget(64u*CARTO_MIB,64u*CARTO_MIB,overhead,true,false,true,true,&b));
     assert(b.cold==16u*CARTO_MIB && b.idle==4u*CARTO_MIB && b.decoded==2u*CARTO_MIB);
     assert(carto_plan_budget(free_bytes,free_bytes,overhead,false,false,false,true,&b) && b.cache==4u*CARTO_MIB);
+    /* a larger screen: 9 MB of pool with room, the usual 4.5 without, and never
+       at the arena's cost or below the reserve */
+    assert(carto_plan_budget(24u*CARTO_MIB,24u*CARTO_MIB,overhead,true,true,true,true,&b));
+    carto_plan_wide(24u*CARTO_MIB,24u*CARTO_MIB,overhead,&b);
+    assert(b.cold==CARTO_CELLS_COLD && b.decoded==9u*CARTO_MIB);
+    for(size_t f=6u*CARTO_MIB;f<=24u*CARTO_MIB;f+=100000u) for(size_t l=2u*CARTO_MIB;l<=f;l+=700000u) {
+        carto_budget n,w;
+        if(!carto_plan_budget(f,l,overhead,true,true,true,true,&n)) continue;
+        w=n; carto_plan_wide(f,l,overhead,&w);
+        assert(w.cold==n.cold && w.decoded>=n.decoded && w.decoded<=9u*CARTO_MIB);
+        if(w.decoded>n.decoded) {
+            assert(w.cold==CARTO_CELLS_COLD && w.cold+w.decoded<l);
+            assert(w.cold+w.decoded+overhead+CARTO_PSRAM_RESERVE<f);
+        }
+    }
+    assert(carto_plan_budget(12900000u,12900000u,overhead,true,true,true,true,&b));
+    { const size_t was=b.decoded; carto_plan_wide(12900000u,12900000u,overhead,&b); assert(b.decoded==was); }
     /* LEAN: where the full plan says no, a smaller map instead of none */
     assert(!carto_plan_budget(6u*CARTO_MIB,6u*CARTO_MIB,401524u,false,false,true,true,&b));
     assert(carto_plan_budget_lean(6u*CARTO_MIB,6u*CARTO_MIB,401524u,false,false,&b));

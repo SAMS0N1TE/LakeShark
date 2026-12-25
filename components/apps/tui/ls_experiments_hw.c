@@ -10,6 +10,8 @@
 #include "ls_field.h"
 #include "ls_lora.h"
 #include "ls_mesh.h"
+#include "ls_meters.h"
+#include "experiments/rs41_store.h"
 
 const char *ls_exp_hw_radio_busy(void)
 {
@@ -50,11 +52,16 @@ static StaticTask_t *s_tcb; /* mod-lint: ok pointer only, the TCB is heap_caps I
 static TaskHandle_t s_task;
 /* 0 none yet, 1 being created, 2 running, 3 could not be created. */
 static int s_task_state;
+/* 0 working, 1 asked to end, 2 it has. */
+static int s_end;
 
 static void worker(void *arg)
 {
     (void)arg;
     for (;;) {
+        int asked = 1;
+        if (__atomic_compare_exchange_n(&s_end, &asked, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            for (;;) vTaskSuspend(NULL);        /* ls_exp_release deletes it */
         if (ls_exp_service()) vTaskDelay(pdMS_TO_TICKS(2));
         else ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
@@ -76,5 +83,32 @@ bool ls_exp_hw_wake(void)
     while (__atomic_load_n(&s_task_state, __ATOMIC_ACQUIRE) == 1) vTaskDelay(1);
     if (!s_task) return false;
     xTaskNotifyGive(s_task);
+    return true;
+}
+
+/* The module is about to be taken out of memory (ls_mod.c): not while an
+   experiment runs, nor while MAP can show a sonde kept here. The worker, which
+   otherwise waits for good, is ended; the next wake makes another. */
+bool ls_exp_release(void)
+{
+    if (ls_exp_running() || ls_exp_wanted() || ls_exp_busy() || rs41_store_any() || ls_mesh_radio_held()) return false;
+    if (__atomic_load_n(&s_task_state, __ATOMIC_ACQUIRE) == 1) return false;
+    if (s_task) {
+        __atomic_store_n(&s_end, 1, __ATOMIC_RELEASE);
+        xTaskNotifyGive(s_task);
+        for (int i = 0; i < 100 && __atomic_load_n(&s_end, __ATOMIC_ACQUIRE) != 2; i++) vTaskDelay(pdMS_TO_TICKS(10));
+        int asked = 1;
+        if (__atomic_compare_exchange_n(&s_end, &asked, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return false;                       /* saving to a slow card: another time */
+        while (eTaskGetState(s_task) != eSuspended) vTaskDelay(1);
+        vTaskDelete(s_task);
+        s_task = NULL;
+        heap_caps_free(s_stack); s_stack = NULL;
+        heap_caps_free(s_tcb); s_tcb = NULL;
+        s_end = 0;
+    }
+    ls_meters_end();
+    ls_exp_screen_end();
+    __atomic_store_n(&s_task_state, 0, __ATOMIC_RELEASE);
     return true;
 }

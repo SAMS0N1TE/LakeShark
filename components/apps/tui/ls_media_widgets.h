@@ -89,10 +89,11 @@ static inline void ls_media_volume_step(int direction) {
 }
 typedef void (*ls_media_button_fn)(tui_surface *, void *, int, tui_rect,
                                    const char *, bool, bool);
-/* IDs: prev, play, next, quieter, mute, louder. Draw and hit geometry agree. */
-static inline void ls_media_transport(tui_surface *sf, tui_rect r, bool playing,
-                                      int h, bool can, int volume, float db,
-                                      ls_media_button_fn draw, void *ctx) {
+/* IDs: prev, play, next, mute. Draw and hit geometry agree. Returns the place
+   beside MUTE, for the volume. */
+static inline tui_rect ls_media_transport(tui_surface *sf, tui_rect r, bool playing,
+                                          int h, bool can, bool muted,
+                                          ls_media_button_fn draw, void *ctx) {
   /* Shrink the whole block clear of the rounded corner so every button
      keeps its share, rather than the outermost ones losing their labels. */
   int pad = 0, cols = tui_surface_rect(sf).w;
@@ -105,34 +106,13 @@ static inline void ls_media_transport(tui_surface *sf, tui_rect r, bool playing,
   }
   if (r.x + r.w > cols - pad)
     r.w = cols - pad - r.x;
-  int q = r.w / 4, t = r.w / 3;
+  const int q = r.w / 4, y = r.y + h + 1, vh = r.h - h - 1 > 3 ? 3 : r.h - h - 1, mw = 10;
   draw(sf, ctx, 0, tui_rect_make(r.x, r.y, q - 1, h), "PREV", false, can);
   draw(sf, ctx, 1, tui_rect_make(r.x + q, r.y, r.w - 2 * q, h),
        playing ? "PAUSE" : "PLAY", true, can);
   draw(sf, ctx, 2, tui_rect_make(r.x + r.w - q + 1, r.y, q - 1, h), "NEXT",
        false, can);
-  int value = volume;
-  if (value < 0)
-    value = 0;
-  if (value > 100)
-    value = 100;
-  char vol[48];
-  if (value)
-    snprintf(vol, sizeof(vol), "VOLUME %d%%  %.1f dB", value, (double)db);
-  else
-    snprintf(vol, sizeof(vol), "VOLUME 0%%  MUTED");
-  ls_safe_line(sf, r, r.y + h, vol, TUI_ATTR(TUI_CYAN, TUI_BLACK));
-  /* One segment per five-point step. */
-  int gx = r.x + (r.w - 20) / 2;
-  for (int i = 0; i < 20; i++)
-    tui_put_char(sf, r, gx + i, r.y + h + 1, LS_TUI_BLOCK_LEFT,
-                 i < value / 5 ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)
-                               : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
-  int y = r.y + h + 3;
-  draw(sf, ctx, 3, tui_rect_make(r.x, y, t - 1, h), "VOL -", false, value > 0);
-  draw(sf, ctx, 4, tui_rect_make(r.x + t, y, r.w - 2 * t, h),
-       value > 0 ? "MUTE" : "UNMUTE", false, true);
-  draw(sf, ctx, 5, tui_rect_make(r.x + r.w - t + 1, y, t - 1, h), "VOL +",
-       false, value < 100);
+  draw(sf, ctx, 4, tui_rect_make(r.x, y, mw, vh), muted ? "UNMUTE" : "MUTE", muted, true);
+  return tui_rect_make(r.x + mw + 1, y, r.w - mw - 1, vh);
 }
 #endif

@@ -225,3 +225,12 @@ LS_CASE(gps_time_sets_a_clock_nothing_else_set)
     ls_time_offer_gps(1000, 0);                            /* 1970: not a time */
     LS_EQ_INT(ls_time_source(), 3);
 }
+
+LS_CASE(units_are_miles_until_metric_is_chosen)
+{
+    LS_CHECK(ls_units_rule(2, false, 0, 0));               /* a new board, no place yet */
+    LS_CHECK(ls_units_rule(2, true, 40.75, -73.98));
+    LS_CHECK(!ls_units_rule(2, true, 52.52, 13.40));       /* not chosen, in a metric country */
+    LS_CHECK(ls_units_rule(1, true, 52.52, 13.40));        /* chosen: the place does not matter */
+    LS_CHECK(!ls_units_rule(0, true, 40.75, -73.98));
+}

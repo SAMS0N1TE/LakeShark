@@ -1,7 +1,7 @@
 /* lssim: PARTY's board (components/apps/tui/party/party_io.h) as a small
    town with three other members on the loopback link.
 
-     KB1QWE  '#' on foot, a loop north-east of here; finds a Flock camera,
+     N0CALL  '#' on foot, a loop north-east of here; finds a Flock camera,
              later the same car VAN7 reported (a second report: AGAIN)
      VAN7    '&' in a van, a big loop at 11 m/s; reports a TPMS ID, a
              bodycam, a police fleet camera, and sends route.gpx
@@ -31,8 +31,8 @@
 
 void ls_shim_time_set(int64_t us);
 
-#define LAT0 43.4445
-#define LON0 -71.6473
+#define LAT0 40.9047
+#define LON0 -73.7567
 #define T_END_MS 2000000u
 #define SEED_MS 360000u
 #define MPD 111194.9266
@@ -93,6 +93,7 @@ void party_io_lock(void) { }
 void party_io_unlock(void) { }
 bool party_io_spawn(int (*fn)(void)) { s_fn = fn; return true; }   /* no worker: the frame ticks */
 bool party_io_worker_alive(void) { return false; }
+void party_io_end(void) { }
 bool party_io_run(void (*job)(void)) { (void)job; return false; }   /* no task: the caller runs it */
 const party_link_ops_t *party_io_link(void) { return party_link_loop(); }
 uint32_t party_io_random(void) { s_rand = s_rand * 1664525u + 1013904223u; return s_rand >> 8; }
@@ -111,7 +112,7 @@ typedef struct {
 
 static sim_t S[3] = {
     { 0x31, '#', TUI_RED | TUI_BRIGHT, PARTY_CAP_LORA | PARTY_CAP_GFSK | PARTY_CAP_FLRC | PARTY_CAP_BULK | PARTY_CAP_FILES | PARTY_CAP_COMPASS,
-      PARTY_SHARE_EXACT, 0, "KB1QWE", 260, 190, 110, 1.4, 1.0, false, 4000, 0, 0, 15000, { 0 }, false },
+      PARTY_SHARE_EXACT, 0, "N0CALL", 260, 190, 110, 1.4, 1.0, false, 4000, 0, 0, 15000, { 0 }, false },
     { 0x47, '&', TUI_YELLOW | TUI_BRIGHT, PARTY_CAP_LORA | PARTY_CAP_GFSK | PARTY_CAP_FLRC | PARTY_CAP_BULK | PARTY_CAP_FILES,
       PARTY_SHARE_EXACT, 0, "VAN7", 0, 0, 700, 11.0, 2.2, true, 9000, 0, 0, 10000, { 0 }, false },
     { 0x5C, '*', TUI_MAGENTA | TUI_BRIGHT, PARTY_CAP_LORA | PARTY_CAP_GFSK | PARTY_CAP_BULK | PARTY_CAP_FILES,
@@ -222,7 +223,7 @@ static void van_file_step(uint32_t now)
 }
 
 /* What this board sent: ACKs for VAN7's file, and a file of its own for
-   KB1QWE to take and answer. */
+   N0CALL to take and answer. */
 static void hear(uint32_t now)
 {
     uint8_t d[PARTY_DGRAM_MAX], b[PARTY_DGRAM_MAX];
@@ -316,7 +317,7 @@ void lssim_party_seed(void)
     snprintf(p, sizeof(p), "%s/share/meet-points.txt", party_io_dir());
     write_file(p, "North lot, by the grain elevator. 18:30.\n", 40);
     snprintf(p, sizeof(p), "%s/share/flock-list.csv", party_io_dir());
-    write_file(p, "b4:1e:52:4f:2a:9c,Flock,43.4461,-71.6449\n", 120);
+    write_file(p, "b4:1e:52:4f:2a:9c,Flock,40.9064,-73.7543\n", 120);
     party_init();
     if (mode && !strcmp(mode, "new")) return;
     int i = party_prof_new("COMMUTE");

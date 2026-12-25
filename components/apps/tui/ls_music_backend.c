@@ -1,6 +1,7 @@
 /* Native-rate decoder, using the board abstraction rather than the
    Waveshare-specific BSP player (which is not the T-Display-P4 codec). */
 #include "ls_music_backend.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_trace.h"
 #include "esp_timer.h"
 #include <string.h>
@@ -493,7 +494,7 @@ static void pcm_writer(void *arg)
 static bool pcm_ring_start(void)
 {
     if (s_pcm_ring) return true;
-    uint8_t *store = heap_caps_malloc(PCM_RING_BYTES + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *store = ls_mem_plain(heap_caps_malloc(PCM_RING_BYTES + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     StaticStreamBuffer_t *ctl = heap_caps_calloc(1, sizeof(*ctl), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_pcm_lock = xSemaphoreCreateMutex();
     if (!store || !ctl || !s_pcm_lock) { heap_caps_free(store); heap_caps_free(ctl); return false; }
@@ -748,7 +749,7 @@ static bool capture_start(bool record,bool synth)
     if(audio_player_stop_wait(500)!=ESP_OK){s_error="Decoder busy: audio retained";return false;}
     if(!s_mic_buf) {
 #ifdef ESP_PLATFORM
-        s_mic_buf=heap_caps_malloc(MIC_FRAMES*2*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s_mic_buf=ls_mem_plain(heap_caps_malloc(MIC_FRAMES*2*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
 #else
         s_mic_buf=malloc(MIC_FRAMES*2*sizeof(int16_t));
 #endif

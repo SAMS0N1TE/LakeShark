@@ -14,8 +14,14 @@ static bool             s_on;
 
 static const char *const CMDS[] = {
     "crash", "crumb", "date", "heap", "help", "mode", "rtc", "safemode", "tel", "trail", "tui", "version",
+    /* LSSIM_TERM_MANY=1: as many again as a board has, for the pages of them */
+    "adsb", "app", "audio", "beep", "board", "bootlog", "bridge", "c6", "carto", "chat", "compass", "desk", "display", "eth",
+    "fetch", "find", "fm", "fox", "freq", "gain", "gps", "hackrf", "haptic", "i2c", "imu", "inbox", "keys", "labs", "locker",
+    "log", "lora", "lrbridge", "map", "memory", "mesh", "mixrf", "mute", "nodes", "ota", "p25", "packs", "party", "perf", "pin",
+    "power", "radios", "rec", "routine", "rtltcp", "saver", "scan", "sd", "sigid", "spi", "status", "store", "sweep", "term",
+    "touch", "tv", "uat", "vol", "wifi",
 };
-#define N_CMDS ((int)(sizeof(CMDS) / sizeof(CMDS[0])))
+#define N_CMDS (getenv("LSSIM_TERM_MANY") ? (int)(sizeof(CMDS) / sizeof(CMDS[0])) : 12)
 
 static void out(const char *t) { ls_term_scroll_put(&s_scroll, t, strlen(t)); }
 

@@ -19,6 +19,7 @@
    (REC8K block at 12.5 kHz for rec2wav.py) and lists the re-key gaps.
 
      lrb ssb test [MHz] [usb|lsb] [dbm N] [say <text...>] */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 #include "ls_lora_lr20xx.h"
@@ -1035,7 +1036,7 @@ static int cmd_test(uint32_t hz, bool usb, int dbm, const char *say)
 {
     const unsigned pilot = AU_RATE / 2, gap1 = AU_RATE / 10, two = AU_RATE, gap2 = AU_RATE / 10, voice_max = 7 * AU_RATE;
     const unsigned n_au_max = pilot + gap1 + two + gap2 + voice_max;
-    int16_t *au = heap_caps_calloc(n_au_max, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t *au = ls_mem_plain(heap_caps_calloc(n_au_max, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     ssb_t *s = heap_caps_malloc(sizeof(ssb_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     cap_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int8_t *iq = NULL;
@@ -1074,9 +1075,9 @@ static int cmd_test(uint32_t hz, bool usb, int dbm, const char *say)
     /* modulate it all up front */
     const size_t n_pairs = (size_t)n_au * (IQ_RATE / AU_RATE);
     iq = heap_caps_malloc(n_pairs * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    float *zf = heap_caps_malloc(n_pairs * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    float *pa = heap_caps_malloc(n_pairs * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    float *pd = heap_caps_malloc(n_pairs * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    float *zf = ls_mem_plain(heap_caps_malloc(n_pairs * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    float *pa = ls_mem_plain(heap_caps_malloc(n_pairs * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    float *pd = ls_mem_plain(heap_caps_malloc(n_pairs * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!iq || !zf || !pa || !pd) { free(zf); free(pa); free(pd); printf("lrb ssb: out of memory\n"); goto done; }
     ssb_init(s, usb);
     int64_t t0 = esp_timer_get_time();
@@ -1142,7 +1143,7 @@ static int cmd_test(uint32_t hz, bool usb, int dbm, const char *say)
                (long long)s_q.cmd_max, (unsigned long long)s_q.zero_pairs, s_q.min_level, s_q.refills);
         /* analysis */
         const unsigned na = atomic_load(&c->n);
-        z = heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        z = ls_mem_plain(heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!z) { printf("lrb ssb: out of memory\n"); goto stop; }
         const size_t nz = to_z(c->iq, na, z);
         float pmax = 0;
@@ -1408,7 +1409,7 @@ static int cmd_amam(uint32_t hz, int dbm)
             printf("lrb ssb gap: A captured only %u pairs (session %s), nothing to measure\n", na, esp_err_to_name(st.error));
             goto stop;
         }
-        z = heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        z = ls_mem_plain(heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!z) goto stop;
         const size_t nz = to_z(c->iq, na, z);
         float pmax = 0;
@@ -1595,7 +1596,7 @@ static int cmd_gap(uint32_t hz, int dbm, float secs)
             printf("lrb ssb gap: A captured only %u pairs (session %s), nothing to measure\n", na, esp_err_to_name(st.error));
             goto stop;
         }
-        z = heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        z = ls_mem_plain(heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!z) goto stop;
         const size_t nz = to_z(c->iq, na, z);
         float pmax = 0;
@@ -1822,7 +1823,7 @@ int lrb_ssb_command(int argc, char **argv)
             const bool was = s_dr_on;
             s_dr_on = false;
             s_cal_cap = 160;
-            s_cal_f = heap_caps_malloc(s_cal_cap * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            s_cal_f = ls_mem_plain(heap_caps_malloc(s_cal_cap * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             s_fade_us = s_fade_us ? s_fade_us : 500;
             const int rc = s_cal_f ? cmd_gap(915010000u, 0, 6.0f) : 1;
             if (!rc) drift_fit(s_cal_f, s_cal_n, (float)RUN_N / IQ_RATE);
@@ -1894,7 +1895,7 @@ int lrb_ssb_command(int argc, char **argv)
             else if (!strcmp(argv[i], "keep")) s_coh_keep = true;
             else if (!strcmp(argv[i], "lead") && i + 1 < argc) s_coh_lead_us = (unsigned)atoi(argv[++i]);
             else if (!strcmp(argv[i], "snap")) {
-                if (!s_snap) s_snap = heap_caps_calloc((size_t)SNAP_SEAMS * SNAP_WORDS, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!s_snap) s_snap = ls_mem_plain(heap_caps_calloc((size_t)SNAP_SEAMS * SNAP_WORDS, 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
                 s_snap_on = s_snap != NULL;
             }
             else if (!strcmp(argv[i], "ph") && i + 1 < argc) s_gap_ph = strtof(argv[++i], NULL);

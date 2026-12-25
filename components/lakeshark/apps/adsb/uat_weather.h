@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +29,7 @@ typedef struct {
     uint8_t scale, pixels[128]; /* north to south, west to east: 4 x 32 */
     bool south, valid;
     float north, west, height, width;
-    uint8_t hour, minute;
+    uint8_t hour, minute, month, day;
     int64_t received_us;
 } uat_weather_block_t;
 typedef struct {
@@ -49,6 +52,12 @@ bool uat_weather_station_get(int slot, int64_t now_us, uat_ground_station_t *);
    resolutions can overlap; the caller may prefer regional product 63. */
 int uat_weather_blocks_at(double lat, double lon, int64_t now_us,
                           uat_weather_block_t *out, int capacity);
+/* Copy changed slots once per generation on a worker. -1 if unchanged
+   and -2 if a concurrent update requires retry. Filter age at presentation. */
+int uat_weather_snapshot(uint32_t *revision,uat_weather_block_t *out);
+#if !defined(ESP_PLATFORM) || CONFIG_LS_DEV_CONSOLE
+bool uat_weather_fixture(const uint8_t *apdu,size_t bytes,int64_t now,uat_weather_block_t *out);
+#endif
 void uat_weather_stats(uat_weather_stats_t *);
 #ifdef __cplusplus
 }

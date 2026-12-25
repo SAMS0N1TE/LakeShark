@@ -1,22 +1,32 @@
 #include "ls_calls.h"
+#include "core/ls_tz.h"
+#include "ls_talk.h"
 #include "call_archive.h"
+#include "esp_attr.h"
+#include "esp_timer.h"
 #include "ls_audio_view.h"
 #include "ls_glyph.h"
 #include "ls_braille.h"
 #include "ls_tui.h"
 #include "ls_media_widgets.h"
+#include "ls_level.h"
 #include "ls_motion.h"
 #include "ls_music_backend.h"
 #include "ls_picker.h"
 #include "ls_deskui.h"
 #include "ls_tui_screen.h"
+#include "ls_slide.h"
+#include "ls_square_list.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include "ls_textpack.h"
+#ifdef _WIN32
+#define localtime_r(t, m) (localtime_s((m), (t)) ? NULL : (m))
+#endif
 
-static bool opened, replay;
+static bool opened, replay, sq_page;
 static int selected, top, visible;
 static const char *return_receiver;
 static tui_rect list_area, progress_area, strip_area;
@@ -25,6 +35,9 @@ static const ls_calls_live_t *live, *live_hook;
 static const char *live_receiver;
 static int filter, order, focus = -1, playing_index = -1;
 static uint32_t filter_tg;
+/* The recording ls_calls_replay is waiting for, 0 for none. */
+static uint32_t want_hz;
+static int64_t want_until;
 enum {
   PREV,
   PLAY,
@@ -64,6 +77,10 @@ static const char *const sorts[] = {"NEWEST", "OLDEST", "SOURCE", "LENGTH",
                                     "SIZE"};
 #if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
 static int restore_volume;
+#ifdef ESP_PLATFORM
+EXT_RAM_BSS_ATTR
+#endif
+static ls_level_t speaker;
 #endif
 /* Paths are pinned to the rendered rows; an SD refresh cannot redirect a
    tap or a pending delete confirmation to a different call. */
@@ -131,7 +148,10 @@ static void set_utc_offset(const ls_opt_t *o, double hours) {
   call_archive_set_option(CALL_OPT_UTC_QUARTERS, (int)(hours * 4));
 }
 static void show_utc_offset(const ls_opt_t *o, char *out, size_t n) {
-  snprintf(out, n, "%+.2f h", utc_offset(o));
+  if (call_archive_option(CALL_OPT_UTC_QUARTERS))
+    snprintf(out, n, "%+.2f h", utc_offset(o));
+  else
+    snprintf(out, n, "%s", ls_tz_current_label());
 }
 static const ls_opt_t OPT_CALLS[] = {
     {.label = "Recent calls",
@@ -189,7 +209,7 @@ static const ls_opt_t OPT_CALLS[] = {
      .lo = -12,
      .hi = 14,
      .step = .25,
-     .unit = "Hours east of UTC; adjust for DST"},
+     .unit = "Hours east of UTC; 0 is the zone in SETTINGS"},
 };
 const ls_opt_ctx_t ls_calls_options = {.name = "CALLS",
                                        .job = -1,
@@ -200,10 +220,10 @@ const ls_opt_ctx_t ls_calls_options = {.name = "CALLS",
 /* Local dates belong to the operator; archive folders retain their UTC policy.
  */
 static bool local_tm(time_t t, struct tm *out) {
-  /* The board has no TZ database. A saved offset makes local time explicit,
-     including quarter-hour zones, without changing UTC archive retention. */
-  return call_utc_tm(
-      t + (time_t)call_archive_option(CALL_OPT_UTC_QUARTERS) * 900, out);
+  /* The zone in SETTINGS, daylight time included. An offset saved here goes
+     before it, for a zone SETTINGS does not have. */
+  const int quarters = call_archive_option(CALL_OPT_UTC_QUARTERS);
+  return quarters ? call_utc_tm(t + (time_t)quarters * 900, out) : ls_tz_local(t, out);
 }
 static bool same_day(int64_t stamp, time_t now) {
   struct tm a, b;
@@ -287,7 +307,9 @@ void ls_calls_open(const char *receiver) {
   call_archive_init();
   call_archive_refresh();
   return_receiver = receiver;
+  want_hz = 0;
   opened = true;
+  sq_page = false;
   filter = order = 0;
   selected = top = row_count = 0;
   focus = -1;
@@ -296,7 +318,63 @@ void ls_calls_open(const char *receiver) {
   playing_path[0] = 0;
   ls_audio_view_open();
 }
+void ls_calls_replay(const char *receiver, uint32_t hz) {
+  ls_calls_open(receiver);
+  want_hz = hz;
+  want_until = esp_timer_get_time() + 4000000;
+}
 bool ls_calls_active(void) { return opened; }
+void ls_calls_look(void) {
+  call_archive_init();
+  call_archive_refresh();
+}
+static EXT_RAM_BSS_ATTR struct { uint32_t hz; int64_t time; } made[CALL_RECENT_MAX];
+static int have;
+static void read_made(void) {
+  static int64_t read_us;
+  static EXT_RAM_BSS_ATTR call_entry_t entry;
+  const int64_t now = esp_timer_get_time();
+  if (!read_us || now - read_us > 1000000) {
+    read_us = now;
+    have = 0;
+    for (int i = 0; i < call_archive_count() && have < CALL_RECENT_MAX; i++) {
+      if (!call_archive_entry(i, &entry))
+        break;
+      made[have].hz = entry.meta.hz;
+      made[have++].time = entry.meta.time;
+    }
+  }
+}
+int ls_calls_hours(uint32_t hz, uint8_t hour[24]) {
+  read_made();
+  int n = 0;
+  memset(hour, 0, 24);
+  for (int i = 0; i < have; i++) {
+    const time_t t = (time_t)made[i].time;
+    struct tm tm;
+    if ((hz && made[i].hz != hz) || made[i].time < 1600000000 || !localtime_r(&t, &tm))
+      continue;
+    hour[tm.tm_hour % 24]++;
+    n++;
+  }
+  return n;
+}
+int ls_calls_heard(uint32_t hz, int64_t *newest, bool *more) {
+  read_made();
+  int n = 0;
+  int64_t last = 0;
+  for (int i = 0; i < have; i++)
+    if (made[i].hz == hz) {
+      n++;
+      if (made[i].time > last)
+        last = made[i].time;
+    }
+  if (newest)
+    *newest = last;
+  if (more)
+    *more = have >= CALL_RECENT_MAX;
+  return n;
+}
 static bool stop(bool resume) {
 #if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
   if (replay) {
@@ -318,6 +396,9 @@ static bool stop(bool resume) {
   return true;
 }
 void ls_calls_leave(void) {
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  ls_volume_leave(&speaker);
+#endif
   /* An unopened CALLS view owns no audio buffers to reset or release. */
   if (!opened && !replay) return;
   if (stop(false)) {
@@ -364,6 +445,21 @@ static void play_selected(void) {
 #else
   snprintf(note, sizeof(note), "Playback requires the device audio decoder");
 #endif
+}
+/* The recording asked for, once it is in the list. */
+static void play_wanted(void) {
+  if (!want_hz) return;
+  for (int i = 0; i < row_count; i++) {
+    if (rows[i].meta.hz != want_hz) continue;
+    selected = i;
+    want_hz = 0;
+    play_selected();
+    return;
+  }
+  if (esp_timer_get_time() < want_until) return;
+  snprintf(note, sizeof(note), "No recording of %u.%03u on the card",
+           (unsigned)(want_hz / 1000000u), (unsigned)(want_hz % 1000000u / 1000u));
+  want_hz = 0;
 }
 #ifdef ESP_PLATFORM
 static void return_from_files(void) {
@@ -553,6 +649,12 @@ int ls_calls_big_text(tui_surface *sf, tui_rect clip, int x, int y,
 int ls_calls_chip(tui_surface *sf, tui_rect clip, int x, int y,
                   const char *text, uint8_t hue) {
   const int n = (int)strlen(text);
+  if (ls_tui_is_square()) {     /* a word in its colour, no patch behind it */
+    char t[24];
+    snprintf(t, sizeof(t), " %.20s ", text);
+    tui_put_str(sf, clip, x, y, t, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    return x + n + 3;
+  }
   tui_rect chip = tui_rect_intersect(tui_rect_make(x, y, n + 2, 1), clip);
   ls_fill_dither(sf, chip, LS_DITHER_HEAVY, hue);
   tui_put_str(sf, clip, x + 1, y, text,
@@ -776,7 +878,7 @@ static void call_name(const call_meta_t *m, char *out, size_t n) {
 /* Rule, the headline and its air, two lines of detail, the audio picture
    while replaying, the progress bar and the transport. */
 static int stage_rows(bool big, int audio, int h) {
-  return 1 + (big ? LS_CALLS_BIG_ROWS + 2 : 0) + 2 + audio + 2 + (2 * h + 3);
+  return 1 + (big ? LS_CALLS_BIG_ROWS + 2 : 0) + 2 + audio + 2 + (h + 4);
 }
 static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
                        const call_entry_t *e, bool big, int audio, int h) {
@@ -785,16 +887,14 @@ static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
                         : TUI_CYAN;
   bool playing = false, paused = false;
   uint32_t pos = 0, total = e ? e->duration_ms : 0;
-  int volume = 0;
-  float db = 0;
+  bool muted = false;
 #if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
   playing = replay && ls_music_state() == LS_MUSIC_PLAYING;
   paused = replay && ls_music_state() == LS_MUSIC_PAUSED;
   pos = replay ? ls_music_position_ms() : 0;
   if (replay && ls_music_duration_ms())
     total = ls_music_duration_ms();
-  volume = ls_music_volume();
-  db = ls_music_volume_db();
+  muted = !ls_music_volume();
 #endif
   char title[40];
   if (replaying)
@@ -806,13 +906,18 @@ static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
   int y = r.y;
   rule(sf, r, y, title, hue, replaying && playing);
   if (e) {
-    /* What the call is, as chips on the rule: a P25 call or FM, kept,
-       and whether the recording has a gap in it. */
-    const char *chips[3];
-    uint8_t chip_hue[3];
+    /* What the call is, as chips on the rule: a P25 call or FM, whether a
+       key was applied to the audio, kept, and whether the recording has a
+       gap in it. */
+    const char *chips[4];
+    uint8_t chip_hue[4];
     int n = 0;
     chips[n] = is_p25(&e->meta) ? "P25" : "FM";
     chip_hue[n++] = is_p25(&e->meta) ? TUI_BLUE : TUI_GREEN;
+    if (e->meta.descrambled) {
+      chips[n] = "BP";
+      chip_hue[n++] = TUI_MAGENTA;
+    }
     if (e->kept) {
       chips[n] = "KEEP";
       chip_hue[n++] = TUI_YELLOW;
@@ -899,12 +1004,14 @@ static void draw_stage(tui_surface *sf, tui_rect r, bool replaying,
   /* Centred, so a tap's place on the bar is its place in the call. */
   progress_area = clear_of_hole(tui_rect_make(r.x + 1, y, r.w - 2, 2));
   ls_media_progress(sf, progress_area, pos, total);
-  if (replaying && r.w >= 38)
-    tui_put_str(sf, progress_area, progress_area.x + 21, progress_area.y,
-                "TAP BAR TO SEEK", LS_ATTR_DIM);
   y += 2;
-  ls_media_transport(sf, clear_of_hole(tui_rect_make(r.x, y, r.w, 2 * h + 3)), playing, h,
-                     row_count > 0, volume, db, button, NULL);
+  const tui_rect at = ls_media_transport(sf, clear_of_hole(tui_rect_make(r.x, y, r.w, h + 4)), playing, h,
+                                         row_count > 0, muted, button, NULL);
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  ls_volume_draw(&speaker, sf, at, TUI_CYAN);
+#else
+  (void)at;
+#endif
 }
 
 /* ----------------------------------------------------------- the cards -- */
@@ -973,6 +1080,12 @@ static void draw_card(tui_surface *sf, tui_rect clip, int y,
     tui_put_str(sf, clip, tags, y + 1, "KEEP", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
     tags--;
   }
+  /* Audio a key was applied to, never heard in the clear. */
+  if (e->meta.descrambled) {
+    tags -= 2;
+    tui_put_str(sf, clip, tags, y + 1, "BP", ls_ink(LS_INK_ACCENT, TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK)));
+    tags--;
+  }
   if (fresh) {
     tags -= 3;
     tui_put_str(sf, clip, tags, y + 1, "NEW", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
@@ -1000,6 +1113,44 @@ static void draw_card(tui_surface *sf, tui_rect clip, int y,
   }
 }
 
+
+/* Nothing on the card: the calls heard since the start all the same, from the
+   talk log, with how long each was. There is no recording to play. */
+static void draw_heard(tui_surface *sf, tui_rect r) {
+  const uint32_t now = ls_talk_now();
+  uint32_t longest = 1000;
+  int n = 0;
+  for (const ls_talk_t *t; (t = ls_talk_at(n)); n++)
+    if (t->last_ms - t->start_ms > longest)
+      longest = t->last_ms - t->start_ms;
+  if (!n)
+    return;
+  char s[48];
+  snprintf(s, sizeof(s), "HEARD, NOT RECORDED %d", n);
+  rule(sf, r, r.y, s, TUI_YELLOW, false);
+  for (int i = 0; i < n && i + 1 < r.h; i++) {
+    const ls_talk_t *t = ls_talk_at(i);
+    const int y = r.y + 1 + i;
+    const uint8_t hue = ls_calls_tg_hue(t->tg);
+    const uint32_t ago = (now - t->last_ms) / 1000u, len = t->last_ms - t->start_ms;
+    snprintf(s, sizeof(s), ago < 100 ? "%2lus" : "%2lum", (unsigned long)(ago < 100 ? ago : ago / 60u));
+    tui_put_str(sf, r, r.x + 1, y, s, LS_ATTR_DIM);
+    snprintf(s, sizeof(s), "%lu", (unsigned long)t->tg);
+    tui_put_str(sf, r, r.x + 6, y, s, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    const char *alias = t->sys == LS_TALK_P25 ? tg_alias(t->tg) : NULL;
+    if (t->unit) snprintf(s, sizeof(s), "%.12s < %lu", alias ? alias : "", (unsigned long)t->unit);
+    else snprintf(s, sizeof(s), "%.12s", alias ? alias : "");
+    tui_put_str(sf, r, r.x + 13, y, s, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    const int bx = r.x + 37, bw = r.x + r.w - 11 - bx;
+    if (bw >= 4) {
+      const int fill = 1 + (int)((uint64_t)len * (uint32_t)(bw - 1) / longest);
+      for (int k = 0; k < fill && k < bw; k++)
+        tui_put_char(sf, r, bx + k, y, t->flags & LS_TALK_ENC ? ':' : '=', ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    }
+    snprintf(s, sizeof(s), "%s%lu:%02lu", t->flags & LS_TALK_ENC ? "ENC " : "", (unsigned long)(len / 60000u), (unsigned long)(len / 1000u % 60u));
+    tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(s), y, s, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+  }
+}
 
 static void draw_list(tui_surface *sf, tui_rect r) {
   list_area = r;
@@ -1032,6 +1183,8 @@ static void draw_list(tui_surface *sf, tui_rect r) {
                  filter ? "Tap ALL to see every call"
                         : "Calls save here as they are heard",
                  LS_ATTR_FAINT);
+    if (!filter && body.h >= 8)
+      draw_heard(sf, tui_rect_make(body.x, body.y + 4, body.w, body.h - 4));
     visible = 1;
     return;
   }
@@ -1199,7 +1352,7 @@ static void draw_compact(tui_surface *sf, tui_rect area) {
   /* The busiest talkgroups, in a well under the call. */
   if (live && live->strip_draw && live->strip_rows && !replay && wide) {
     const int room = stage.y + stage.h - y;
-    const int rows = room >= 5 ? live->strip_rows(stage.w - 2, room - 2) : 0;
+    const int rows = room >= 5 ? live->strip_rows(stage.w - 2, room - 2, false) : 0;
     if (rows > 0) {
       /* Its title row lands on the well's top edge, as the list's does. */
       const tui_rect in = ls_dui_well(sf, tui_rect_make(stage.x, y, stage.w, room), NULL);
@@ -1231,12 +1384,238 @@ static void draw_compact(tui_surface *sf, tui_rect area) {
   draw_list(sf, tui_rect_make(well.x + 1, well.y, well.w - 2, well.h - 1));
 }
 
+/* The square glass: every recording two rows under a finger, and a tap plays
+   one on a page of its own. */
+#ifdef ESP_PLATFORM
+static EXT_RAM_BSS_ATTR ls_sq_list_t sq;
+#else
+static ls_sq_list_t sq;
+#endif
+static tui_rect sq_bar[2];
+static ls_sq_key_t sq_keys[2][3];
+static int rec_opt(void) { return return_receiver && !strcmp(return_receiver, "P25") ? CALL_OPT_P25 : CALL_OPT_FM; }
+static const char *const kinds[5] = {"ALL", "P25", "FM", "TODAY", "TG"};
+
+static void sq_row(int i, ls_sq_row_t *w) {
+  const call_entry_t *e = &rows[i];
+  char when[24], dur[16], name[24];
+  const char *alias = tg_alias(e->meta.talkgroup);
+  ls_sq_when(when, sizeof(when), (time_t)e->meta.time);
+  duration_text(dur, sizeof(dur), e->duration_ms);
+  call_name(&e->meta, name, sizeof(name));
+  snprintf(w->name, sizeof(w->name), "%.23s", alias ? alias : name);
+  snprintf(w->right, sizeof(w->right), "%s", when);
+  int k = snprintf(w->line, sizeof(w->line), "%-7s%s", dur, alias ? name : "");
+  if (alias) k += snprintf(w->line + k, sizeof(w->line) - k, "  ");
+  if (e->meta.source) k += snprintf(w->line + k, sizeof(w->line) - k, "unit %lu", (unsigned long)e->meta.source);
+  else k += snprintf(w->line + k, sizeof(w->line) - k, "%.3f MHz", e->meta.hz / 1e6);
+  if (e->kept) snprintf(w->line + k, sizeof(w->line) - k, "  kept");
+  w->hue = is_p25(&e->meta) ? ls_calls_tg_hue(e->meta.talkgroup) : TUI_GREEN;
+  w->kind = "";
+  w->km = -1;
+}
+
+static void sq_call(tui_surface *sf, tui_rect a) {
+  static char at[16], only[16];
+  const call_entry_t *e = &rows[replay && playing_index >= 0 ? playing_index : selected];
+  const int index = (int)(e - rows);
+  char t[96], name[32], dur[16], size[16];
+  const uint8_t hue = is_p25(&e->meta) ? ls_calls_tg_hue(e->meta.talkgroup) : TUI_GREEN;
+  const uint8_t ink = TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK), white = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+  bool playing = false;
+  uint32_t pos = 0, total = e->duration_ms;
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  if (replay) {
+    playing = ls_music_state() == LS_MUSIC_PLAYING;
+    pos = ls_music_position_ms();
+    if (ls_music_duration_ms()) total = ls_music_duration_ms();
+  }
+#endif
+  call_name(&e->meta, name, sizeof(name));
+  const char *alias = tg_alias(e->meta.talkgroup);
+  tui_hline(sf, a, a.x, a.y, a.w, '=', TUI_ATTR(hue, TUI_BLACK));
+  snprintf(t, sizeof(t), alias ? " %s  %.24s " : " %s%s ", name, alias ? alias : "");
+  tui_put_str(sf, a, a.x + 1, a.y, t, ink);
+  if (e->kept) tui_put_str(sf, a, a.x + a.w - 7, a.y, " KEPT ", white);
+
+  /* Who and when beside how long, then the sound itself. */
+  int y = a.y + 1;
+  if (e->meta.source) snprintf(t, sizeof(t), "unit %lu", (unsigned long)e->meta.source);
+  else snprintf(t, sizeof(t), "FM");
+  tui_put_str(sf, a, a.x + 1, y, t, white);
+  ls_sq_when(t, sizeof(t), (time_t)e->meta.time);
+  tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(t), y++, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+  duration_text(dur, sizeof(dur), e->duration_ms);
+  size_text(size, sizeof(size), e->bytes);
+  snprintf(t, sizeof(t), "%.4f MHz", e->meta.hz / 1e6);
+  tui_put_str(sf, a, a.x + 1, y, t, TUI_ATTR(TUI_GREEN, TUI_BLACK));
+  snprintf(t, sizeof(t), "%s  %s", dur, size);
+  tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(t), y++, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+
+  const int bottom = a.y + a.h;
+  sq_bar[1] = tui_rect_make(a.x, bottom - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+  sq_bar[0] = tui_rect_make(a.x, bottom - 2 * LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+  progress_area = tui_rect_make(a.x + 1, sq_bar[0].y - 2, a.w - 2, 2);
+  tui_rect view = tui_rect_make(a.x + 1, y, a.w - 2, progress_area.y - y);
+  if (note[0]) {
+    tui_put_str(sf, view, view.x, view.y + view.h - 1, note, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    view.h--;
+  }
+  if (replay && view.h >= 4) ls_audio_view_draw(sf, view, 3, 0, 0, playing);
+  /* Not playing: the calls round this one in time, the open one marked. */
+  else if (row_count > 1 && view.h >= 4) {
+    uint32_t longest = 1;
+    for (int i = 0; i < row_count; i++) if (rows[i].duration_ms > longest) longest = rows[i].duration_ms;
+    int first = index - view.w / 4;
+    if (first > row_count - view.w / 2) first = row_count - view.w / 2;
+    if (first < 0) first = 0;
+    for (int i = first; i < row_count && i - first < view.w / 2; i++) {
+      const uint8_t h = is_p25(&rows[i].meta) ? ls_calls_tg_hue(rows[i].meta.talkgroup) : TUI_GREEN;
+      const int up = 1 + (int)((uint64_t)rows[i].duration_ms * (view.h * 4 - 6) / longest);
+      for (int r = 0; r < view.h - 1; r++) {
+        const int k = up - 4 * r;
+        if (k <= 0) break;
+        ls_braille_put(sf, view, view.x + 2 * (i - first), view.y + view.h - 2 - r,
+                       (int16_t)(0x2800 | ls_braille_column(k > 4 ? 4 : (unsigned)k, 0) | ls_braille_column(k > 4 ? 4 : (unsigned)k, 1)),
+                       TUI_ATTR(i == index ? h | TUI_BRIGHT : h & 7, TUI_BLACK));
+      }
+      if (i == index) tui_put_char(sf, view, view.x + 2 * (i - first), view.y + view.h - 1, '^', white);
+    }
+  }
+  ls_media_progress(sf, progress_area, pos, total);
+
+  snprintf(at, sizeof(at), "%d of %d", index + 1, row_count);
+  if (e->meta.talkgroup) snprintf(only, sizeof(only), "TG %lu", (unsigned long)e->meta.talkgroup);
+  else snprintf(only, sizeof(only), "FM");
+  const ls_sq_key_t k[2][3] = {
+      {{"NEWER", TUI_CYAN, false, PREV, index > 0 ? "<" : "newest"},
+       {playing ? "PAUSE" : "PLAY", TUI_GREEN, playing, PLAY, playing ? "playing" : replay ? "paused" : dur},
+       {"OLDER", TUI_CYAN, false, NEXT, index + 1 < row_count ? ">" : "oldest"}},
+      {{e->kept ? "UNKEEP" : "KEEP", TUI_YELLOW, e->kept, KEEP, e->kept ? "kept" : "not kept"},
+       {"ALL", TUI_GREEN, false, BACK, at},
+       {"ONLY", hue & 7, filter == 4 || filter == 2, TG, only}}};
+  memcpy(sq_keys[0], k[0], sizeof(k[0]));
+  memcpy(sq_keys[1], k[1], sizeof(k[1]));
+  static char len[16];
+  snprintf(len, sizeof(len), "%s", dur);
+  if (!replay) sq_keys[0][1].now = len;
+  ls_sq_keys_draw(sf, sq_bar[0], sq_keys[0], 3);
+  ls_sq_keys_draw(sf, sq_bar[1], sq_keys[1], 3);
+}
+
+static void draw_square(tui_surface *sf, tui_rect a) {
+  char title[24], state[40];
+  static char show[16], sheet_sort[12];
+  if (filter == 4) snprintf(show, sizeof(show), "TG %lu", (unsigned long)filter_tg);
+  else snprintf(show, sizeof(show), "%s", kinds[filter]);
+  snprintf(sheet_sort, sizeof(sheet_sort), "%s", sorts[order]);
+  const ls_btn_t sheet[5] = {{.label = "SHOW", .value = show, .key = 'v', .on = filter != 0},
+                             {.label = "SORT", .value = sheet_sort, .key = 't'},
+                             {.label = "DELETE", .value = "THIS", .key = 'd', .dim = !row_count},
+                             {.label = "FILES", .value = "CARD", .key = 'f', .dim = !row_count},
+                             {.label = "OPTIONS", .value = "CALLS", .key = 'o'}};
+  ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y + a.h, a.w, 0), sheet, 5, -1);
+  if (sq_page && row_count) { sq_call(sf, a); return; }
+  sq_page = false;
+  call_archive_storage_t card;
+  call_archive_storage(&card);
+  sq_bar[0] = tui_rect_make(0, -1, 0, 0);
+  sq_bar[1] = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+  const bool rec = call_archive_option(rec_opt()) != 0;
+  /* Lit only while a call would really be kept. */
+  sq_keys[1][0] = (ls_sq_key_t){"RECORD", TUI_RED, rec && card.valid && !card.paused, ACTIONS,
+                                !rec ? "off" : !card.valid ? "no card" : card.paused ? "card full" : "on"};
+  sq_keys[1][1] = (ls_sq_key_t){"LIVE", TUI_GREEN, false, BACK, return_receiver ? return_receiver : "back"};
+  ls_sq_keys_draw(sf, sq_bar[1], sq_keys[1], 2);
+  snprintf(title, sizeof(title), "%d %s%s%s", row_count, filter ? show : "", filter ? " " : "", row_count == 1 ? "call" : "calls");
+  if (note[0]) snprintf(state, sizeof(state), "%.28s", note);
+  else if (!rec) snprintf(state, sizeof(state), "not recording");
+  else if (!card.valid) snprintf(state, sizeof(state), "NO CARD, NOT RECORDING");
+  else if (card.paused) snprintf(state, sizeof(state), "CARD FULL, NOT RECORDING");
+  else snprintf(state, sizeof(state), "%.1f GB free", card.free / 1e9);
+  a.h -= LS_SQ_KEY_H;
+  /* No recording to show: who is talking first, and under it who has been. */
+  const bool talk = !row_count && live && live->card_draw && live->card_rows;
+  if (talk) {
+    int h = live->card_rows(a.w);
+    if (h > a.h - 1) h = a.h - 1;
+    if (h > 0) live->card_draw(sf, tui_rect_make(a.x, a.y, a.w, h));
+    a.y += h; a.h -= h;
+  }
+  ls_sq_list_draw(&sq, sf, a, talk ? filter ? "none like that" : "none recorded" : title, state, live ? live->hue & 7 : TUI_CYAN, row_count, sq_row,
+                  talk ? "" : filter ? "none like that" : "none yet");
+  if (talk) {
+    a.y++; a.h--;
+    const int most = live->strip_draw && live->strip_rows && a.h > 3 ? live->strip_rows(a.w, a.h, true) : 0;
+    if (most > 0) live->strip_draw(sf, tui_rect_make(a.x, a.y, a.w, most));
+  }
+}
+
+static bool square_touch(int col, int row) {
+  for (int b = 0; b < 2; b++) {
+    const int id = b == 0 && !sq_page ? -1 : ls_sq_keys_hit(sq_bar[b], sq_keys[b], sq_page ? 3 : 2, col, row);
+    if (id < 0) continue;
+    if (sq_page && id == BACK) {
+      stop(true);
+      sq_page = false;
+    } else if (sq_page && id == TG) {
+      /* Only calls like this one, or all of them again. */
+      const bool all = filter == 4 || filter == 2;
+      filter = all ? 0 : rows[selected].meta.talkgroup ? 4 : 2;
+      filter_tg = rows[selected].meta.talkgroup;
+      load_rows();
+    } else if (sq_page && !replay && (id == PREV || id == NEXT)) {
+      const int to = selected + (id == PREV ? -1 : 1);
+      if (to >= 0 && to < row_count) selected = to;
+    } else if (id == ACTIONS) call_archive_set_option(rec_opt(), !call_archive_option(rec_opt()));
+    else action(id);
+    return true;
+  }
+  if (sq_page) {
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+    if (replay && tui_rect_contains(tui_rect_make(progress_area.x, progress_area.y - 1, progress_area.w, 3), col, row) &&
+        col >= progress_area.x + 2 && col < progress_area.x + progress_area.w - 2 &&
+        ls_music_seek_ms((uint32_t)((uint64_t)(col - progress_area.x - 2) * ls_music_duration_ms() / (progress_area.w - 4))))
+      ls_audio_view_reset();
+#endif
+    return true;
+  }
+  const int i = ls_sq_list_hit(&sq, col, row);
+  if (i >= 0) {
+    selected = i;
+    sq_page = true;
+    play_selected();
+  }
+  return true;
+}
+
+bool ls_calls_swipe(int dx) {
+  if (!ls_tui_is_square() || !dx) return false;
+  if (sq_page) {
+    if (replay) action(dx < 0 ? NEXT : PREV);
+    else if (dx < 0 ? selected + 1 < row_count : selected > 0) selected += dx < 0 ? 1 : -1;
+    return true;
+  }
+  filter = filter == 4 ? 0 : (filter + (dx < 0 ? 1 : 3)) % 4;
+  sq.top = 0;
+  load_rows();
+  return true;
+}
+
 void ls_calls_draw(tui_surface *sf, tui_rect area) {
   memset(hits, 0, sizeof(hits));
   memset(enabled, 0, sizeof(enabled));
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  ls_level_hide(&speaker);
+#endif
   strip_area = tui_rect_make(0, -1, 0, 0);
   list_area = progress_area = tui_rect_make(0, -1, 0, 0);
   load_rows();
+  play_wanted();
+  if (ls_tui_is_square()) {
+    draw_square(sf, area);
+    return;
+  }
   if (ls_tui_compact()) {
     draw_compact(sf, area);
     return;
@@ -1349,7 +1728,7 @@ void ls_calls_draw(tui_surface *sf, tui_rect area) {
   int y = st.y + st.h;
   if (wide) {
     if (live && live->strip_draw && live->strip_rows && !replay) {
-      strip_h = live->strip_rows(stage.w, stage.y + stage.h - y);
+      strip_h = live->strip_rows(stage.w, stage.y + stage.h - y, true);
       if (strip_h > 0) {
         strip_area = tui_rect_make(stage.x, y, stage.w, strip_h);
         live->strip_draw(sf, strip_area);
@@ -1363,9 +1742,11 @@ void ls_calls_draw(tui_surface *sf, tui_rect area) {
   key_row(sf, tui_rect_make(side.x, bottom - act_h, side.w, act_h), act, 6);
   int list_h = bottom - act_h - sy - chips_h;
   if (!wide && live && live->strip_draw && live->strip_rows && !replay) {
-    int most = list_h - 10;
+    /* Nothing recorded: the talkgroups have the page, over the calls heard. */
+    const bool bare = !row_count && !filter;
+    int most = list_h - (bare && !ls_talk_at(0) ? 4 : 10);
     if (most > 0) {
-      strip_h = live->strip_rows(side.w, most);
+      strip_h = live->strip_rows(side.w, most, bare);
       if (strip_h > 0) {
         strip_area = tui_rect_make(side.x, sy, side.w, strip_h);
         live->strip_draw(sf, strip_area);
@@ -1402,6 +1783,11 @@ bool ls_calls_key(ls_tk_t key, char ch) {
   if (key >= LS_TK_F1)
     return false;
   if (key == LS_TK_ESC || key == LS_TK_BACKSPACE) {
+    if (ls_tui_is_square() && sq_page) {
+      stop(true);
+      sq_page = false;
+      return true;
+    }
     action(BACK);
     return true;
   }
@@ -1444,6 +1830,9 @@ bool ls_calls_key(ls_tk_t key, char ch) {
     break;
   case ',':
     action(PREV);
+    break;
+  case 'v':
+    ls_calls_swipe(-1);
     break;
   case 's':
     action(STOP);
@@ -1512,6 +1901,18 @@ bool ls_calls_key(ls_tk_t key, char ch) {
   return true;
 }
 bool ls_calls_touch(int col, int row) {
+  if (ls_tui_is_square()) {
+    if (row < LS_DECK_ROW) return square_touch(col, row);
+    static const int SHEET[5] = {ALL, SORT, DELETE, FILES, OPTIONS};
+    const int k = ls_btn_hit(col, row);
+    if (k < 0 || k > 4) return false;
+    if (k) action(SHEET[k]);
+    else { sq_page = false; ls_calls_swipe(-1); }
+    return true;
+  }
+#if defined(ESP_PLATFORM) || defined(LS_CALLS_HOST_AUDIO)
+  if (ls_volume_touch(&speaker, col, row)) return true;
+#endif
   for (int i = 0; i < ACTIONS; i++)
     if (enabled[i] && tui_rect_contains(hits[i], col, row)) {
       action(i);

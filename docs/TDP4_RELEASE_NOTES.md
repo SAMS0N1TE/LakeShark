@@ -1,5 +1,72 @@
 # LakeShark release notes
 
+## 3.7.0
+
+For every T-Display-P4, including AMOLED, TFT, SX1262 and LR2021, and for the first time the M5Stack CoreP4X.
+
+- **M5Stack CoreP4X.** LakeShark runs on the CoreP4X, with pages laid out for its square touch screen. Install it over USB-C from the web flasher. With the Wi-Fi add-on fitted, later versions arrive in UPDATE.
+
+  Known issue on the CoreP4X: with a battery attached, the Wi-Fi add-on can get stuck after a restart and stay off. A restart from the menu does not clear it. Unplug USB, double-click the power button to switch off, wait a few seconds, then click it once to switch on. A permanent fix is in the works.
+
+- **MAP** draws faster, needs less memory and keeps drawing when memory is short. It replays the last hours and measures between two taps.
+- **CELL WATCH without a dongle.** An LR2021 board searches ten LTE bands by itself in about two minutes. Every cell it hears is kept with a page of its own, and WARDRIVE can log cells while you drive.
+- **A menu from the top.** Swipe down for volume, brightness and shortcuts. HOME's pages turn with a swipe, and a swipe in from the left edge goes back. SETTINGS > SCROLL changes or turns off each one.
+- **ROUTINES.** Build rules by tapping, such as a P25 profile that loads when you get home. Twenty are ready to use.
+- **DMR** has a page with both time slots, talkgroups and the last calls.
+- **ZIGBEE** lists the networks around you on LR2021 boards and takes each frame apart.
+- **MIX-RF** has a page for each radio on the T-MixRF keyboard, and all three can work at the same time. The LoRa radio is found at power-on with the keyboard attached.
+- **LAKE TV** goes full screen, upright and sideways, and starts with less free memory. The antenna can be changed while it plays.
+- **Lighter on storage and memory.** On a full board, clearing storage for new apps takes about a quarter of the time it did. Closed apps give their memory back when it is needed, and an app that finds no room in the storage goes to the SD card.
+
+Also in this version:
+
+- FALLS shows 902 to 928 MHz in one picture on the LR2021.
+- P25 holds a call better on a board with a single LR2021.
+- RECEIVER: picking a band also sets its mode, so a weather channel tunes at once from any mode.
+- CALLS filters your recorded calls and shows their times in local time.
+- BAND SURVEY in EXPERIMENTS draws a whole band, with its peaks and a log of what came on the air.
+- FREQS puts all your saved frequencies on one ruler.
+- SETTINGS, STORE and NOTES have a search.
+- GPS, RF SURVEY, RADIOS, LINK, FILES, TILES, TIME MACHINE, PACKS, RTL_TCP, COMPASS, TERMINAL and DIAG have new screens.
+- UPDATE asks before it replaces an app in slot 2 and can park it on the SD card. MOVE TO SLOT 1 in MODULES frees the slot by hand.
+- Apps write large recordings to the SD card several times faster.
+- Sound from an app plays on without gaps when the screen goes dark.
+
+After the update the board fetches its new app parts over Wi-Fi. Leave it connected for about ten minutes.
+
+Thanks to Zenobik for work on DMR and ZIGBEE.
+
+## 3.7.0-rc2
+
+Test build for every T-Display-P4, with either screen and either radio. To get it over Wi-Fi, type `ota url dev` in TERMINAL or on the USB console and open UPDATE (`ota url default` goes back to the stable builds). The Experimental card on terminalbay.com installs it over USB. Settings and Wi-Fi are kept. After a Wi-Fi update the board downloads most apps the first time you open them, so stay connected until the ones you use are in.
+
+New since rc1:
+
+- CELL WATCH searches for LTE cells with the LR2021, so it works with no dongle plugged in. It lists each cell's channel, PCI and level, plus bandwidth and antenna ports on stronger cells. With an RTL-SDR plugged in as well, RADIO picks between the two.
+- When an app is in slot 2, UPDATE offers to park it on the SD card and then carries on with the install. Afterwards, MOVE TO SLOT 1 in MODULES frees slot 2 so the app can load again.
+
+## 3.7.0-rc1
+
+New:
+
+- Swiping down from the status bar opens a menu with volume, brightness and shortcuts. HOME's pages turn with a swipe, and a swipe in from the left edge goes back. SETTINGS > SCROLL changes or switches off each of these.
+- ROUTINES runs rules you build by tapping, such as a warning when a tracker stays with you, or a P25 profile that loads when you get home. Twenty are ready to use.
+- ZIGBEE lists the networks around you and takes each frame apart on LR2021 boards. LORA SNIFF does the same for LoRa packets on either radio.
+- MIXRF has four new pages for the CC1101, nRF24 and NFC chips in the keyboard.
+- CELL WATCH keeps every LTE cell it has heard, with a page for each one, and WARDRIVE can log cells on a drive.
+- GPS, FOX HUNT, RF SURVEY, RADIOS, LINK, MESH, FILES, DIAG, SWEEP, TIME MACHINE and RTL_TCP have new screens, and each of the 14 EXPERIMENTS has a page of its own.
+- LAKE TV plays full screen in portrait and landscape.
+- F8 turns the keyboard light on and off.
+- Store apps can use the map, serve web pages to a phone and read what the board hears around it (app API 2.18).
+
+Better:
+
+- When the keyboard's radios block the LoRa radio at power-on, the board power cycles them and looks again (issue 34).
+- The keyboard light goes dark while the CC1101 listens, so 315 and 433 MHz remotes come through again.
+- P25 opens on the last profile after a restart and holds up better on a single LR2021.
+- MAP, PACKS and TILES give their memory back after you close them, which leaves more room for other apps.
+- Apps install much faster on a board that still holds many old versions.
+
 ## 3.4.0
 
 Update over Wi-Fi from UPDATE, or install `lakeshark-tdp4-3.4.0.zip` with the web flasher on terminalbay.com. One image runs every T-Display-P4: AMOLED or TFT, SX1262 or LR2021. Settings and Wi-Fi are kept.

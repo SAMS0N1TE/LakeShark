@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 /* `lora lrcell`: the LR2021's crystal against an LTE tower (towers hold
  * 0.05 ppm, most are GPS locked). Ported from the dual-LR Nano's `lrb cell`
  * (radio/lrb/lrb_cell.c, after lr2021-sdr's cell.c); the method, not its
@@ -393,7 +394,7 @@ static __attribute__((noinline)) int cell_cal(cell_ctx_t *c, uint32_t hz, uint8_
     if (loose || shaky) { puts("  not set: result not reliable"); return 1; }
     const double want = round(ppm * 1000.0);
     if (want > LS_LR_FCORR_MAX_PPB || want < -LS_LR_FCORR_MAX_PPB) { puts("  not set: outside what lrfcorr takes"); return 1; }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = ESP_OK;
     if (lr.tx_busy) err = ESP_ERR_INVALID_STATE;
     else if ((int32_t)want != settings_get_lr_fcorr_ppb()) {
@@ -448,7 +449,7 @@ LR_CMD lrcell_command(int argc, char **argv)
     const uint32_t hz = (uint32_t)llround(mhz * 1e6);
     if (!s_bound || !s_info.lr2021 || !lr.cfg_valid) { puts("lrcell: LR2021 not bound or LoRa not configured"); return 1; }
     if (lr20xx_stream_source2_active()) { puts("lrcell: another I/Q stream has the radio (FM, waterfall, P25...): stop it first"); return 1; }
-    cell_ctx_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    cell_ctx_t *c = ls_mem_plain(heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!c) { puts("lrcell: no PSRAM for the buffers"); return 1; }
     cell_tables(c);
     const int32_t ppb = settings_get_lr_fcorr_ppb();

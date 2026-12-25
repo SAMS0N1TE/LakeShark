@@ -1,50 +1,96 @@
-"""FOX HUNT: quality-of-life checks (lssim). Key height, the RADIOS key on
-a held receiver, the RADIO picker's SIMULATED FOX row."""
+"""FOX HUNT on the production renderer (lssim): a real circle of levels under a
+turning heading, the crossing from above, the way to walk, the states without a
+heading or a receiver, and every page in every shape."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 
 exe = str(Path(sys.argv[1]).resolve())
 bench = Path(__file__).resolve().parents[1]
-out = Path(os.environ.get('LSSIM_TEST_OUT', bench / "build-blocks/fox-qol"))
-out.mkdir(parents=True, exist_ok=True)
+tmp = tempfile.TemporaryDirectory()
 base = {k: v for k, v in os.environ.items() if not k.startswith("LSSIM_")}
+base["LSSIM_UNITS"] = "ft"
+TURN = ["-A", "80", "-f", "240"]              # 19 s of frames at 20 degrees a second
 
 
-def grid(name, *args, **env):
-    return subprocess.check_output([exe, "fox", "-d", "-f", "6", *args, "-o", str(out / (name + ".bmp"))],
-                                   env={**base, **env}, text=True, cwd=bench)
+def grid(*args, **env):
+    out = subprocess.check_output([exe, "fox", "-d", *(args if "-f" in args else ("-f", "6", *args)), "-o", tmp.name + "/a.bmp"],
+                                  env={**base, **env}, text=True, cwd=bench)
+    return [m[2] for m in (re.match(r"\s*(\d+) (.*)", l) for l in out.splitlines()) if m]
 
 
-# Portrait: five-row keys; TUNE's frequency whole on its own line.
-lines = grid("keys").splitlines()
-assert any(" TUNE " in lines[i] and "146.565" in lines[i + 1] for i in range(len(lines) - 1)), "\n".join(lines[-14:])
-assert "TUNE 146.56|" not in "\n".join(lines)
-print("PASS portrait keys are five rows")
+def has(rows, *words):
+    text = "\n".join(rows)
+    for w in words:
+        assert w in text, (w, text)
+    return text
+
+
+# TUNE's frequency is whole under its name.
+rows = grid()
+assert any(" TUNE " in rows[i] and "146.565" in rows[i + 1] for i in range(len(rows) - 1)), "\n".join(rows[-14:])
+print("PASS the frequency is whole on its key")
+
+# A turn: the pretend fox stands 350 degrees from the walk's end; the circle finds it.
+SIM = dict(LSSIM_RFS="1", LSSIM_FOX="20")
+t = has(grid(*TURN, **SIM), "WHAT EACH WAY HEARD", "SIM FOX", "SIM HEADING", "LEVEL NOW", "BEST WAY", "sure", "LEVEL OVER TIME", "3 bearings in hunt")
+found = [int(x) for x in re.findall(r"(?<![\d.])(3[45]\d|00\d)(?![\d.])", t)]
+assert found and all(min(abs(f - 350), 360 - abs(f - 350)) < 12 for f in found if f != 360), (found, t)
+print("PASS the turn points at the fox")
+
+t = has(grid(*TURN, "-k", "2", **SIM), "FROM ABOVE", "PROBABLY HERE", "3 lines cross", "350 N", "inside 356 ft x 175 ft", "from 585 ft NE", "bearings on the card")
+assert " km" not in t and not re.search(r"\d m\b", t), t
+t = has(grid(*TURN, "-k", "2", **{**SIM, "LSSIM_UNITS": "m"}), "inside 108 m x 53 m")
+assert " ft" not in t and " mi" not in t, t
+has(grid(*TURN, "-k", "2u", **SIM), "2 lines cross")
+has(grid(*TURN, "-k", "2n", **SIM), "No bearings kept yet")
+print("PASS the crossing in feet or metres, UNDO and NEW")
+
+has(grid(*TURN, "-k", "3", **SIM), "TO THE SPOT", "UP IS AHEAD", "turn left", "350 N")
+has(grid("-k", "3", **SIM), "TO THE SPOT")
+has(grid(*TURN, "-k", "3", LSSIM_FOX="20"), "STRONGEST THIS WAY")
+has(grid(*TURN, "-k", "k3", LSSIM_FOX="20"), "WALK")
+has(grid("-k", "3"), "THE WAY", "no way known yet", "NORTH IS UP")
+print("PASS the way to walk, with a crossing, with one turn, and with neither")
+
+# No heading: said, with a key to the compass.
+rows = grid()
+has(rows, "SET UP THE COMPASS", "no heading, so no directions yet")
+y, r = next((y, r) for y, r in enumerate(rows) if "SET UP THE COMPASS" in r)
+t = "\n".join(grid("-x", "%d:%d,~3" % (r.index("SET UP") + 2, y)))
+assert "SET UP THE COMPASS" not in t and "WHAT EACH WAY" not in t, t
+print("PASS a compass nobody set up gets a key")
 
 # RF SURVEY holds the SX1262: the scope names it and offers RADIOS.
-key = "RADIOS: STOP RF SURVEY  x"
-pick_sx = "+r,~3,20:19,~3"
-g = grid("rfs-busy", "-x", pick_sx, LSSIM_RFS="live")
-assert key in g, g
-g = grid("rfs-busy-land", "-l", "-x", "+r,~3,@down,@enter,~3", LSSIM_RFS="live")
-assert key in g, g
-g = grid("rfs-busy-x", "-x", pick_sx + ",+x,~3", LSSIM_RFS="live")
-assert "LAKESHARK  RADIOS" in g, g
-print("PASS a survey on the receiver gets a RADIOS key")
+key = "RADIOS: STOP RF SURVEY"
+def at(rows, word, dx=0, dy=0):
+    y, r = next((y, r) for y, r in enumerate(rows) if word in r)
+    return "%d:%d,~3" % (r.index(word) + dx, y + dy)
 
-# An SDR another app holds: the DF slot's words, as a key.
-g = grid("sdr-held", "-x", "+r,~3,20:11,~3", LSSIM_DFS_HELD="FM")
-assert "RADIOS: STOP FM  x" in g, g
-print("PASS a held SDR gets a RADIOS key")
 
-# Nothing held: no key, and x does nothing.
-g = grid("free", "-x", "+x,~2")
-assert "RADIOS: STOP" not in g and "LAKESHARK  FOX HUNT" in g, g
-print("PASS no key when the receiver is free")
+picker = grid("-x", "+r,~3", LSSIM_RFS="live")
+pick_sx = "+r,~3," + at(picker, "SX1262", 4)
+rows = grid("-x", pick_sx, LSSIM_RFS="live")
+has(rows, key)
+has(grid("-l", "-x", "+r,~3,@down,@enter,~3", LSSIM_RFS="live"), key)
+has(grid("-x", pick_sx + "," + at(rows, key, -1, 1), LSSIM_RFS="live")[:1], "RADIOS")
+has(grid("-x", "+r,~3," + at(picker, "RTL-SDR", 4), LSSIM_DFS_HELD="FM"), "RADIOS: STOP FM")
+print("PASS a held receiver gets a RADIOS key")
+t = has(grid("-x", "+x,~2", LSSIM_FOX="20"), "FOX HUNT", "WHAT EACH WAY HEARD")
+assert "RADIOS: STOP" not in t, t
 
-# The SIMULATED FOX row of the RADIO picker is whole.
-g = grid("radio", "-x", "+r,~3")
-assert "a pretend TX (console: rfsim) ||" in g, g
-print("PASS RADIO picker row fits")
+has(grid("-x", "+r,~3"), "a pretend TX (console: rfsim) ||")
+has(grid("-k", "a"), "Sound on")
+has(grid("-k", "o"), "SOUND RISES WITH LEVEL")
+print("PASS RADIO picker, SOUND")
+
+# No row of key names anywhere, and every page draws in every shape.
+for shape in ([], ["-l"], ["--corep4x"]):
+    for page in "123":
+        t = has(grid(*TURN, *shape, "-k", page, **SIM), "HUNT", "WALK")
+        assert not re.search(r"R RADIO|K TAKE|O OPTIONS", t), t
+print("PASS no key-hint row in any shape")
+tmp.cleanup()

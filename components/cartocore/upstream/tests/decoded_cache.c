@@ -58,14 +58,15 @@ int main(int argc,char **argv) {
     cc_decoded_cache_reset(&c); free(clone);
     /* Actual pans cross tile boundaries, with mode, label, edge, zoom and map
        identity changes. Compare full output against uncached fresh rendering. */
+    unsigned views=0,filled=0;
     for(int budget=0;budget<3;budget++) {
         assert(cc_decoded_cache_init(&c,cache_bytes,budget==0?512:budget==1?80000:sizeof(cache_bytes)));
         for(int z=13;z<=15;z++) for(int i=0;i<64;i++) {
-            int64_t left=(INT64_C(1262080)<<(z-13))/2+i*10,top=(INT64_C(1533952)<<(z-13))/2+(i%8);
+            int64_t left=(INT64_C(1237504)<<(z-13))/2+i*10,top=(INT64_C(1573888)<<(z-13))/2+(i%8);
             cc_mode mode=(cc_mode)(i%4); int labels=i%3!=0;
             cc_edges edges=i&1?CC_EDGES_CRISP:CC_EDGES_SMOOTH;
             cc_renderer r; cc_arena_init(&a,arena_bytes,sizeof(arena_bytes)); assert(cc_renderer_init(&r,&a,240,67,expected)); r.edges_mode=edges;
-            assert(cc_render(&r,&map,z,left,top,mode,labels,expected));
+            assert(cc_render(&r,&map,z,left,top,mode,labels,expected)); views++; filled+=r.scene.features!=0;
             assert(!r.pixel_reuse); /* cell callers never borrow saved as pixel scratch */
             cc_arena h; cc_arena_init(&h,hot_bytes,sizeof(hot_bytes));
             cc_arena_init(&a,arena_bytes,sizeof(arena_bytes)); assert(cc_renderer_init_split(&r,&h,&a,240,67,cells)); r.edges_mode=edges; r.decoded_cache=&c;
@@ -94,6 +95,7 @@ int main(int argc,char **argv) {
         }
         if(budget==1) assert(c.evictions);
     }
+    assert(filled*10>=views*9); /* two empty pictures are always equal; a few views lie past the edge of the small map */
     cc_arena h; cc_renderer r; cc_arena_init(&h,hot_bytes,cc_renderer_hot_bytes(52,70));
     cc_arena_init(&a,arena_bytes,sizeof(arena_bytes));
     assert(cc_renderer_init_split(&r,&h,&a,52,70,cells)); assert(h.used<=24576);

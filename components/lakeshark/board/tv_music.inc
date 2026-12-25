@@ -17,7 +17,7 @@ static TaskHandle_t music_task;
 /* Ends with the AVC tasks (av_quit, tv_lab_release): its stack is internal RAM. */
 static bool music_gone;
 static unsigned music_units,music_bad,music_over,music_us,music_us_max,music_stack,music_saved;
-static int16_t music_pcm[MUSIC_PACKETS*320];
+static EXT_RAM_BSS_ATTR int16_t music_pcm[MUSIC_PACKETS*320];
 static void music_heard(void);   /* tv_receiver_mux.inc */
 static void music_loop(void *unused)
 {
@@ -93,7 +93,7 @@ static void music_loop(void *unused)
 /* From av_submit, under the TV lock: a group's packets for the task. */
 static void music_push(unsigned epoch,uint16_t stamp,const uint8_t b[MUSIC_BYTES])
 {
-    if(!music_q)music_q=heap_caps_calloc(MUSIC_Q,sizeof(music_unit),MALLOC_CAP_SPIRAM);
+    if(!music_q)music_q=ls_mem_plain(heap_caps_calloc(MUSIC_Q,sizeof(music_unit),MALLOC_CAP_SPIRAM));
     if(!music_q)return;
     if(__atomic_exchange_n(&music_gone,false,__ATOMIC_ACQ_REL))music_task=NULL;
     /* Above the picture colour task (3): a group decoded behind it came out

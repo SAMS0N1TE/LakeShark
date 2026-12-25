@@ -47,7 +47,7 @@ assert 'Ridge trail / north overlook' in c[top] and 'on the card' in c[top]
 head = top + 1
 assert all(t in c[head] for t in ('TITLE', 'WHEN', 'RADIO', 'MHz', 'PLACE'))
 assert c[head + 1].lstrip('| ').startswith('>Ridge trail')
-assert has(c, 'Mesh reception returned near the overlook.') and has(c, '43.200000, -71.650000')
+assert has(c, 'Mesh reception returned near the overlook.') and has(c, '28.295500, -81.382200')
 assert 'CSV STOPPED' in c[44]
 title_x = c[head].index('TITLE')
 

@@ -194,7 +194,7 @@ not counted. With nothing checked the line is unchanged:
     verdict: no DMR - 35 sync hit(s), 1 through BPTC, none carried a valid
     link control
 
-That is the correct answer for 154.7850, which is P25.
+That is the correct answer for that channel, which is P25.
 
 ### Measured
 
@@ -294,7 +294,7 @@ both read near 1.0, and the fix for one is the opposite of the fix for the
 other. The share of IQ components pinned at 0 or 255 does separate them, so it
 sits on the level line once it passes a fifth.
 
-Measured on 154.7850 at 49.6 dB: 5792 of 16384 components clipped during a
+Measured on a VHF P25 channel at 49.6 dB: 5792 of 16384 components clipped during a
 call. **The working gain on this board is 26 dB.** 49.6 is too hot. The
 comment on `P25_CLIP_SHOW_PCT` in `scr_p25.c` records the 49.6 dB
 measurement and the one-fifth threshold; the 26 dB figure is from the bench

@@ -1,4 +1,5 @@
 /* See ls_p25_packs.h. No I/O in registry readers or action handlers. */
+#include "core/ls_mem_plain.h"
 #include "ls_p25_packs.h"
 #include "ls_ota.h"
 #include "ls_fetch.h"
@@ -30,7 +31,10 @@
 static EXT_RAM_BSS_ATTR p25_pack_catalog_t catalog;
 static EXT_RAM_BSS_ATTR ls_p25_pack_info_t info[P25_PACK_STATE_MAX];
 static EXT_RAM_BSS_ATTR char catalog_text[LS_OTA_DATA_MAX_TEXT + 1], token[192];
+LS_PLAIN_STATIC(catalog_text);
 static EXT_RAM_BSS_ATTR char entries_text[8192], entries_staging[8192];
+LS_PLAIN_STATIC(entries_staging);
+LS_PLAIN_STATIC(entries_text);
 static EXT_RAM_BSS_ATTR ls_p25_pack_info_t info_staging[P25_PACK_STATE_MAX];
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static char stage[96] = "idle";
@@ -111,7 +115,7 @@ static void refresh(void)
         state(status == 404 ? "no site packs published yet" : "catalog unavailable");
         return;
     }
-    p25_pack_catalog_t *candidate = heap_caps_malloc(sizeof(*candidate), MALLOC_CAP_SPIRAM);
+    p25_pack_catalog_t *candidate = ls_mem_plain(heap_caps_malloc(sizeof(*candidate), MALLOC_CAP_SPIRAM));
     bool ok = candidate && p25_pack_catalog_parse(candidate, catalog_text, len, ls_ota_signed_by_us);
     if (ok) { catalog = *candidate; installed(); state("ready"); }
     else state("catalog refused: format or signature");
@@ -158,8 +162,8 @@ static void download(const char *st)
     /* Hash is authoritative; profile syntax is checked before installation too. */
     p25_pack_db_t *db = NULL; p25_profile_parse_scratch_t *scratch = NULL; char *text = NULL;
     if (ok) {
-        db = heap_caps_calloc(1, sizeof(*db), MALLOC_CAP_SPIRAM);
-        scratch = heap_caps_malloc(sizeof(*scratch), MALLOC_CAP_SPIRAM);
+        db = ls_mem_plain(heap_caps_calloc(1, sizeof(*db), MALLOC_CAP_SPIRAM));
+        scratch = ls_mem_plain(heap_caps_malloc(sizeof(*scratch), MALLOC_CAP_SPIRAM));
         text = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
         f = text ? fopen(tmp, "rb") : NULL;
         ok = db && scratch && f && fread(text, 1, bytes, f) == bytes;

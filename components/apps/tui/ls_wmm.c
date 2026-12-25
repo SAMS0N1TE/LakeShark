@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_wmm.h"
 
 #include <math.h>
@@ -147,6 +148,9 @@ bool ls_wmm_field(double lat, double lon, double height_m, double year, ls_wmm_f
 
     /* Gauss-normalised P and dP/dtheta, then the Schmidt factors. */
     EXT_RAM_BSS_ATTR static double P[N_MAX + 1][N_MAX + 1], dP[N_MAX + 1][N_MAX + 1], S[N_MAX + 1][N_MAX + 1];
+    LS_PLAIN_STATIC(P);
+    LS_PLAIN_STATIC(dP);
+    LS_PLAIN_STATIC(S);
     memset(P, 0, sizeof(P)); memset(dP, 0, sizeof(dP));
     P[0][0] = 1; dP[0][0] = 0; S[0][0] = 1;
     for (int n = 1; n <= N_MAX; n++) {

@@ -1,0 +1,4 @@
+ROUTINE Low plane
+WHEN aircraft within 2mi below 2000ft
+DO alert "A low plane is close"
+COOLDOWN 5m

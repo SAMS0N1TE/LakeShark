@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "ls_textpack.h"
+#include "ls_slide.h"
+#include "ls_square_list.h"
 
 static bool s_asking;   /* the last draw put up OPEN / BACK */
 
@@ -36,8 +38,16 @@ static int card(tui_surface *sf, tui_rect a, const ls_lap_info_t *app, uint8_t f
                      ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     const int tx = ix + LS_ICON_COLS + 3;
     tui_put_str(sf, r, tx, r.y + 2, app->manifest.name, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, r, tx, r.y + 3, app->manifest.sub, TUI_ATTR(TUI_CYAN, TUI_BLACK));
     char line[64];
+    /* The app's line, on two rows when one is too short for it. */
+    const char *sub = app->manifest.sub;
+    for (int y = r.y + 3, room = r.x + r.w - 2 - tx; *sub && y < r.y + 5 && room > 0; y++) {
+        int n = y == r.y + 3 ? ls_fit_words(sub, room) : (int)strlen(sub);
+        if (n <= 0 || n > room) n = room;
+        snprintf(line, sizeof(line), "%.*s", n, sub);
+        tui_put_str(sf, r, tx, y, line, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        for (sub += n; *sub == ' ';) sub++;
+    }
     snprintf(line, sizeof(line), "v%s", app->manifest.version);
     tui_put_str(sf, r, tx, r.y + 5, line, ls_ink_hue(TUI_ATTR(TUI_YELLOW, TUI_BLACK)));
     if (app->manifest.author[0]) {
@@ -81,6 +91,56 @@ static const char *hint(const char *why)
     return "Copy the app to /apps again, or install it from the store.";
 }
 
+#if LS_HAS_SLIDES
+/* The question on the square glass: what it is, what it means, wrapped to the
+   glass, and two keys a thumb high. */
+static void square_ask(tui_surface *sf, tui_rect r, const ls_lap_info_t *app, bool crashed)
+{
+    const unsigned f = app ? app->manifest.flags : 0;
+    const bool mic = f & LAP_CAP_MIC, rx = f & LAP_CAP_RADIO_RX, tx = f & LAP_CAP_RADIO_TX, net = f & LAP_CAP_NETWORK, svc = f & LAP_CAP_SERVICE;
+    const bool granted = app && ls_lap_grant_has(app, f);
+    const bool asks = app && ((f & (LAP_CAP_MIC | LS_LAP_GRANT_CAPS) && !granted) || net);
+    const char *title = "NOT FROM THE STORE", *text;
+    char t[256];
+    if (asks) {
+        const char *const what[] = {"microphone", "radios", "network", "background"};
+        const bool has[] = {mic && !granted, rx && !granted, net, svc && !granted};
+        int n = snprintf(t, sizeof(t), "ALLOW");
+        for (int i = 0, k = 0; i < 4; i++) if (has[i]) n += snprintf(t + n, sizeof(t) - (size_t)n, "%s %s", k++ ? "," : "", what[i]);
+        title = "";
+        tui_put_str(sf, r, r.x, r.y, "ALLOW", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        tui_put_str(sf, r, r.x + 6, r.y, t + 6, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        n = 0;
+        if (has[0]) n += snprintf(t + n, sizeof(t) - (size_t)n, "Records sound into its own folder. ");
+        if (has[1]) n += snprintf(t + n, sizeof(t) - (size_t)n, "Tunes the radios and reads what they hear. %s ",
+                                  tx ? "Sends only with TRANSMIT armed." : "Cannot transmit.");
+        if (has[2]) n += snprintf(t + n, sizeof(t) - (size_t)n, "Reaches the network this board is on, until it closes. ");
+        if (has[3]) snprintf(t + n, sizeof(t) - (size_t)n, "Keeps running when closed; RADIOS stops it.");
+        text = t;
+    } else if (crashed) {
+        title = "IT STOPPED THE BOARD LAST TIME";
+        text = "The board restarted while this app was drawing or reading a key.";
+    } else text = "No LakeShark signature. An app runs with the whole board: the card, the screen and every value the radios publish.";
+    if (title[0]) tui_put_str(sf, r, r.x, r.y, title, ls_ink(LS_INK_WARN, TUI_ATTR((crashed ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK)));
+    const int by = r.y + r.h - 5;
+    int y = r.y + 2;
+    while (*text && y < by) {
+        int n = (int)strlen(text), cut = n;
+        if (n > r.w) for (cut = r.w; cut > 0 && text[cut] != ' '; cut--) { }
+        if (cut <= 0) cut = r.w;
+        char line[64];
+        snprintf(line, sizeof(line), "%.*s", cut < 63 ? cut : 63, text);
+        tui_put_str(sf, r, r.x, y++, line, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        text += cut;
+        while (*text == ' ') text++;
+    }
+    if (asks && crashed && y < by) tui_put_str(sf, r, r.x, y, "It stopped the board last time.", TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    const ls_btn_t b[2] = {{asks ? "ALLOW" : crashed ? "OPEN AGAIN" : "OPEN ANYWAY", "and open", '\r', true, false, false},
+                           {"BACK", "leave it closed", 0, false, false, false}};
+    ls_btn_bar_square(sf, tui_rect_make(r.x, by, r.w, 4), b, 2, -1, LS_BTN_SLOT_SCREEN);
+}
+#endif
+
 void ls_lap_ui_draw(tui_surface *sf, tui_rect area, const ls_lap_info_t *app,
                     const ls_lap_status_t *st, const char *error, bool crashed)
 {
@@ -110,10 +170,17 @@ void ls_lap_ui_draw(tui_surface *sf, tui_rect area, const ls_lap_info_t *app,
         /* Running without a draw callback: it works in the background. */
         ls_safe_line(sf, body, y, "RUNNING", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
         ls_safe_line(sf, body, y + 2, LS_TEXT(t_ls_lap_ui_this_app_draws_nothing, "This app draws nothing; it keeps working while"), LS_ATTR_DIM);
-        ls_safe_line(sf, body, y + 3, LS_TEXT(t_ls_lap_ui_it_is_open_esc, "it is open. ESC returns to HOME."), LS_ATTR_DIM);
+        ls_safe_line(sf, body, y + 3, LS_KEYS(LS_TEXT(t_ls_lap_ui_it_is_open_esc, "it is open. ESC returns to HOME."), "it is open. BACK returns to HOME."), LS_ATTR_DIM);
         return;
     }
 
+#if LS_HAS_SLIDES
+    if (ask && ls_tui_is_square()) {
+        square_ask(sf, tui_rect_make(area.x + 1, y, area.w - 2, area.y + area.h - 1 - y), app, crashed);
+        s_asking = true;
+        return;
+    }
+#endif
     if (ask) {
         sign(sf, body, body.x, y, crashed ? TUI_RED | TUI_BRIGHT : TUI_YELLOW | TUI_BRIGHT);
         const int tx = body.x + 10;

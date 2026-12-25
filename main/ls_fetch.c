@@ -29,6 +29,7 @@ typedef struct {
     char            url[224], fallback[160], dest[112];
     uint8_t         sha[32];
     ls_fetch_info_t info;
+    int64_t         until;      /* a queued job gives up waiting then */
     volatile bool   cancel, used;
 } job_t;
 
@@ -272,6 +273,21 @@ out:
     return r;
 }
 
+/* The next job: what somebody waits for goes before the background's. */
+static job_t *next_job(void)
+{
+    job_t *j = NULL;
+    portENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < LS_FETCH_JOBS; i++) {
+        job_t *k = &s_jobs[i];
+        if (!k->used || k->info.state != LS_FETCH_QUEUED) continue;
+        const int kb = k->q.flags & LS_FETCH_BACKGROUND, jb = j ? j->q.flags & LS_FETCH_BACKGROUND : 0;
+        if (!j || kb < jb || (kb == jb && k->info.id < j->info.id)) j = k;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return j;
+}
+
 ls_fetch_result_t ls_fetch_run(const ls_fetch_req_t *req, uint32_t *got, int *http)
 {
     return req ? run(req, NULL, got, http) : LS_FETCH_SD;
@@ -281,16 +297,10 @@ static void task(void *arg)
 {
     (void)arg;
     for (;;) {
-        job_t *j = NULL;
-        portENTER_CRITICAL(&s_mux);
-        for (int i = 0; i < LS_FETCH_JOBS; i++) {
-            job_t *k = &s_jobs[i];
-            if (k->used && k->info.state == LS_FETCH_QUEUED && (!j || k->info.id < j->info.id)) j = k;
-        }
-        portEXIT_CRITICAL(&s_mux);
+        job_t *j = next_job();
         if (!j) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
         const uint8_t fl = j->q.flags;
-        const int64_t until = esp_timer_get_time() + (int64_t)(j->q.timeout_s ? j->q.timeout_s : 120) * 1000000;
+        if (!j->until) j->until = esp_timer_get_time() + (int64_t)(j->q.timeout_s ? j->q.timeout_s : 120) * 1000000;
         ls_fetch_result_t r = LS_FETCH_OK;
         while (!j->cancel) {
             const bool net = ls_fetch_online();
@@ -298,9 +308,13 @@ static void task(void *arg)
                 (!ls_ota_rf_busy() && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) >= LS_OTA_BG_MIN_INTERNAL &&
                  heap_caps_get_free_size(MALLOC_CAP_DMA) >= LS_OTA_BG_MIN_DMA);
             if (net && quiet) break;
-            if ((!net && !(fl & LS_FETCH_WAIT_NET)) || esp_timer_get_time() > until) { r = net ? LS_FETCH_BUSY : LS_FETCH_NO_NET; break; }
+            if ((!net && !(fl & LS_FETCH_WAIT_NET)) || esp_timer_get_time() > j->until) { r = net ? LS_FETCH_BUSY : LS_FETCH_NO_NET; break; }
+            /* A background job waits for a quiet moment that may not come for
+               minutes; the app somebody just opened does not wait behind it. */
+            if (next_job() != j) break;
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
+        if (r == LS_FETCH_OK && !j->cancel && next_job() != j) continue;
         if (j->cancel) r = LS_FETCH_CANCELLED;
         if (r == LS_FETCH_OK) {
             j->info.state = LS_FETCH_RUNNING;
@@ -340,6 +354,7 @@ int ls_fetch_start(const ls_fetch_req_t *q)
     j->q.sha256 = q->sha256 ? memcpy(j->sha, q->sha256, 32) : NULL;
     j->q.token = NULL;
     j->cancel = false;
+    j->until = 0;
     memset(&j->info, 0, sizeof(j->info));
     const char *base = q->dest ? strrchr(q->dest, '/') : NULL;
     snprintf(j->info.name, sizeof(j->info.name), "%s", base ? base + 1 : "memory");

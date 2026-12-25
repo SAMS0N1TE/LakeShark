@@ -16,7 +16,7 @@ int main(void) {
     assert(lap_aircraft(out,16)==0);ls_lap_api_callback(true);
     assert(!lap_aircraft(NULL,1)&&!lap_aircraft(out,0)&&!lap_aircraft(out,-1));
     adsb_aircraft_t *a=adsb_state_find_or_create(0x123456);assert(a);a->active=true;
-    memcpy(a->callsign,"TST12345",9);a->pos_valid=true;a->lat=43.1f;a->lon=-71;
+    memcpy(a->callsign,"TST12345",9);a->pos_valid=true;a->lat=28.1f;a->lon=-81;
     a->altitude=31400;a->altitude_valid=true;a->velocity=487;a->velocity_valid=true;
     a->heading=271;a->heading_valid=true;a->heading_is_track=true;a->vert_rate=-1400;a->vert_rate_valid=true;
     a->emitter_tc=4;a->emitter_ca=3;a->last_seen_us=118000000;
@@ -26,13 +26,13 @@ int main(void) {
     assert(out[0].has_pos&&out[0].has_alt&&out[0].has_speed&&out[0].has_track&&out[0].has_vrate);
     assert(out[0].alt_ft==31400&&out[0].speed_kt==487&&out[0].track_deg==271&&out[0].vrate_fpm==-1400);
     assert(out[0].age_ms==2000&&out[0].squawk==7700&&out[0].emergency==3&&!strcmp(out[0].category,"A3")&&out[0].range_km<0);
-    ls_lap_sys_host_t *h=ls_lap_sys_host();h->gps=true;h->g.fix=true;h->g.lat=43;h->g.lon=-71;
-    adsb_aircraft_t *b=adsb_state_find_or_create(0x234567);assert(b);b->active=true;b->pos_valid=true;b->lat=43.01f;b->lon=-71;b->emitter_tc=3;b->emitter_ca=6;
+    ls_lap_sys_host_t *h=ls_lap_sys_host();h->gps=true;h->g.fix=true;h->g.lat=28;h->g.lon=-81;
+    adsb_aircraft_t *b=adsb_state_find_or_create(0x234567);assert(b);b->active=true;b->pos_valid=true;b->lat=28.01f;b->lon=-81;b->emitter_tc=3;b->emitter_ca=6;
     adsb_aircraft_t *c=adsb_state_find_or_create(0x345678);assert(c);c->active=true;
     assert(lap_aircraft(out,1)==1&&out[0].icao==b->icao);
     assert(lap_aircraft(out,16)==3&&out[1].icao==a->icao&&out[2].range_km<0);
     assert(out[0].range_km>1&&out[0].range_km<1.2f&&fabsf(out[0].bearing_deg)<.01f&&!strcmp(out[0].category,"B6"));
-    a->pos_ts_us=120000000;adsb_state_push_position(a);a->lat=43.2f;a->altitude=32000;a->pos_ts_us+=4000000;adsb_state_push_position(a);
+    a->pos_ts_us=120000000;adsb_state_push_position(a);a->lat=28.2f;a->altitude=32000;a->pos_ts_us+=4000000;adsb_state_push_position(a);
     float lat[48],lon[48];int32_t alt[48];
     assert(lap_aircraft_track(a->icao,lat,lon,alt,48)==2&&lat[0]<lat[1]&&alt[0]==31400&&alt[1]==32000);
     assert(lap_aircraft_track(a->icao,NULL,lon,alt,48)==0&&lap_aircraft_track(0x999999,lat,lon,alt,48)==0);

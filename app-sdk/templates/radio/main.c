@@ -14,6 +14,7 @@
  * Keys: r picks the radio, t tunes, o opens OPTIONS. */
 #include "lakeshark_app.h"
 #include "lakeshark_ui.h"
+#include "lap_rxwhy.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -42,7 +43,7 @@ static struct {
     lap_rx_config_t cfg;
     lap_radio_info_t radios[LAP_RADIOS_MAX];
     int nradios, radio;         /* radio: index in the list, -1 for the first that works */
-    int h;                      /* the receive session, 0 when none */
+    int h, on;                  /* the receive session, 0 when none, and the radio it is on */
     uint64_t hz;
     float db[BINS];
     uint32_t seq;
@@ -62,17 +63,6 @@ static void close_rx(void)
     s.h = 0;
 }
 
-static const char *rx_error(int e)
-{
-    switch (e) {
-    case LAP_RX_EACCES: return "radio access was refused: open the app again and allow RADIO";
-    case LAP_RX_EBUSY: return "another receiver holds it: park it in RADIOS";
-    case LAP_RX_ENODEV: return "it went away (unplugged?)";
-    case LAP_RX_ERANGE: return "it cannot tune there";
-    default: return "it would not open";
-    }
-}
-
 static void open_rx(void)
 {
     close_rx();
@@ -86,14 +76,15 @@ static void open_rx(void)
         if (s.hz < r->min_hz || s.hz > r->max_hz) s.hz = r->min_hz + (r->max_hz - r->min_hz) / 2;
         s.cfg = (lap_rx_config_t){ s.hz, 0, LAP_GAIN_AUTO, LAP_RX_SPECTRUM_ONLY };
         s.h = lap_rx_open(i, &s.cfg);
+        s.on = i;
         s.sim = r->kind == LAP_RADIO_KIND_SIM;
         snprintf(s.radio_name, sizeof(s.radio_name), "%s", r->name);
         if (s.h > 0) snprintf(s.status, sizeof(s.status), "opening %s", r->name);
-        else snprintf(s.status, sizeof(s.status), "%s: %s", r->name, rx_error(s.h));
+        else lap_rx_why(s.status, sizeof(s.status), s.h, i);
         return;
     }
     s.radio_name[0] = 0;
-    snprintf(s.status, sizeof(s.status), "%s", s.nradios > 0 ? "no free radio with a spectrum" : "no radio found");
+    lap_rx_why(s.status, sizeof(s.status), LAP_RX_ENODEV, -1);
 }
 
 /* The radio list fills a moment after the app opens; past this many looks
@@ -108,7 +99,7 @@ static void pump(void)
         return;
     }
     const int st = lap_rx_state(s.h);
-    if (st < 0) { snprintf(s.status, sizeof(s.status), "%s: %s", s.radio_name, rx_error(st)); close_rx(); return; }
+    if (st < 0) { lap_rx_why(s.status, sizeof(s.status), st, s.on); close_rx(); return; }
     if (st != LAP_RX_RUNNING) return;
     if (lap_rx_spectrum(s.h, s.db, BINS, &s.seq) != BINS) return;   /* no new line yet */
     lap_rx_status_t rs;
@@ -202,7 +193,7 @@ static void draw(void)
         draw_no_radio(0, 11, w, ky - 11 < 16 ? ky - 11 : 16);
     } else {
         if (s.sim && s.h > 0)
-            lap_put_str(w - 22 > 1 ? w - 22 : 1, 10, "SIM radio: test signal", LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK));
+            lap_put_str(w - 10, 10, "SIM radio", LAP_ATTR(LAP_CYAN | LAP_BRIGHT, LAP_BLACK));
         lap_wf_draw(0, 11, w, ky - 11, LAP_WF_MINI);
     }
 

@@ -1,6 +1,15 @@
 """Execute production host-queue scan reconciliation with a fake GAP controller."""
+import os
 import unittest
+from pathlib import Path
 from test_audio_reinit import ROOT, body, run_c
+
+NIMBLE = Path(os.environ.get('LS_IDF', 'C:/esp/v5.5.4/esp-idf')) / 'components/bt/host/nimble/nimble/nimble'
+
+
+def source_of(name):
+    return (ROOT / name).read_text()
+
 
 class BleScanTest(unittest.TestCase):
     def test_start_connection_restart_backoff_and_stop(self):
@@ -122,6 +131,75 @@ int main(void){
 '''
         run_c(harness)
 
+    @unittest.skipUnless(NIMBLE.is_dir(), 'no IDF here')
+    def test_a_legacy_advert_from_the_c6_arrives_with_address_and_signal(self):
+        """The bytes as the C6 sends them, through both of our linker guards and NimBLE's own reader."""
+        guard = (ROOT / 'main/ble_hci_rx_guard.c').read_text()
+        reader = (NIMBLE / 'host/src/ble_hs_hci_evt.c').read_text()
+        packet = (NIMBLE / 'include/nimble/hci_common.h').read_text()
+        structs = packet[packet.index('struct adv_report {'):packet.index('#define BLE_HCI_LE_SUBEV_CONN_UPD_COMPLETE')]
+        harness = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef int esp_err_t;
+enum {ESP_OK,ESP_ERR_INVALID_STATE=0x103,ESP_ERR_INVALID_ARG=0x102};
+static int64_t now;
+static int64_t esp_timer_get_time(void){return now;}
+#define MYNEWT_VAL(x) VAL_##x
+#define VAL_BLE_EXT_ADV 1
+#define VAL_BLE_QUEUE_CONG_CHECK 0
+#define VAL_BLE_HOST_BASED_PRIVACY 0
+#define BLE_HCI_ADV_LEGACY_MASK 16
+#define BLE_HCI_ADV_SCAN_RSP_MASK 8
+#define BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP 4
+#define BLE_GAP_EXT_ADV_DATA_STATUS_COMPLETE 0
+#define BLE_HCI_LE_ADV_RPT_NUM_RPTS_MIN 1
+#define BLE_HCI_LE_ADV_RPT_NUM_RPTS_MAX 0x19
+#define BLE_HS_ECONTROLLER 12
+#define BLE_HS_EBADDATA 10
+#define BLE_DEV_ADDR_LEN 6
+typedef struct {uint8_t type,val[6];} ble_addr_t;
+#define BLE_ADDR_ANY (&(ble_addr_t){0})
+struct ble_gap_disc_desc {uint8_t event_type,length_data;ble_addr_t addr;int8_t rssi;const uint8_t *data;ble_addr_t direct_addr;};
+struct ble_gap_ext_disc_desc {uint8_t props,data_status,legacy_event_type;ble_addr_t addr;int8_t rssi;const uint8_t *data;uint16_t length_data;};
+static struct ble_gap_ext_disc_desc got[4];
+static int seen;
+void ble_gap_rx_ext_adv_report(struct ble_gap_ext_disc_desc *d){got[seen++]=*d;}
+''' + structs + body(source_of('main/ble_link.c'), 'void __wrap_ble_gap_rx_adv_report(') + r'''
+#define ble_gap_rx_adv_report __wrap_ble_gap_rx_adv_report
+static int ''' + body(reader, 'ble_hs_hci_evt_le_adv_rpt_first_pass(const') + '\nstatic int ' + body(
+            reader, 'ble_hs_hci_evt_le_adv_rpt(uint8_t') + r'''
+static int full;
+int __real_hci_rx_handler(uint8_t *b,size_t n){return full?-1:ble_hs_hci_evt_le_adv_rpt(b[3],b+3,n-3);}
+''' + ''.join('static atomic_%s %s;\n' % v for v in (('bool', 's_ready'), ('uint_least32_t', 's_early'), ('uint_least32_t', 's_adv_drops'))) + r'''
+static int64_t s_adv_retry_us;
+''' + body(guard, 'int __wrap_hci_rx_handler(') + r'''
+int main(void){
+ /* two reports: a connectable advert at -61 dBm, a scan answer without data at -90 */
+ uint8_t p[]={4,0x3e,26, 2,2, 0,1,0x11,0x22,0x33,0x44,0x55,0xC6,4, 3,9,'A','B', 0xC3,
+              4,0,1,2,3,4,5,6,0, 0xA6};
+ p[2]=sizeof(p)-3;
+ assert(__wrap_hci_rx_handler(p,sizeof(p))==ESP_ERR_INVALID_STATE && s_early==1 && !seen);
+ s_ready=true;
+ assert(__wrap_hci_rx_handler(p,sizeof(p))==ESP_OK && seen==2);
+ assert(got[0].legacy_event_type==0 && got[0].props==16 && got[0].addr.type==1 && got[0].rssi==-61);
+ assert(!memcmp(got[0].addr.val,(uint8_t[]){0x11,0x22,0x33,0x44,0x55,0xC6},6));
+ assert(got[0].length_data==4 && !memcmp(got[0].data,"\3\11AB",4));
+ assert(got[1].legacy_event_type==4 && got[1].props==24 && got[1].addr.type==0 && got[1].rssi==-90);
+ assert(got[1].addr.val[0]==1 && got[1].addr.val[5]==6 && !got[1].length_data);
+ assert(__wrap_hci_rx_handler(p,sizeof(p)-1)==ESP_ERR_INVALID_ARG && seen==2);   /* cut short */
+ full=1;assert(__wrap_hci_rx_handler(p,sizeof(p)) && s_adv_drops==1);
+ full=0;assert(!__wrap_hci_rx_handler(p,sizeof(p)) && seen==2 && s_adv_drops==2);  /* the pause */
+ now=100001;assert(!__wrap_hci_rx_handler(p,sizeof(p)) && seen==4);
+ return 0;
+}
+'''
+        run_c(harness)
+
     def test_sweep_lease_survives_primary_stop_and_allows_link_upgrade(self):
         source = (ROOT / 'main/ble_link.c').read_text()
         harness = r'''
@@ -138,7 +216,8 @@ static uint64_t s_le_features;
 #include "BLE_SCAN_HEADER"
 #include "BLE_CORE_HEADER"
 typedef int esp_err_t;
-enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_STATE,ESP_ERR_NO_MEM,BLE_HS_CONN_HANDLE_NONE=65535,BLE_ERR_REM_USER_CONN_TERM,BLE_OWN_ADDR_PUBLIC,BLE_HS_FOREVER=-1,BLE_HS_EALREADY=10};
+enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_STATE,ESP_ERR_NO_MEM,BLE_HS_CONN_HANDLE_NONE=65535,BLE_ERR_REM_USER_CONN_TERM,BLE_OWN_ADDR_PUBLIC,BLE_HS_FOREVER=-1,BLE_HS_EALREADY=10,ESP_ERR_NOT_SUPPORTED=11};
+static bool s_fitted=true;static bool ls_board_hw_c6_fitted(void){return s_fitted;}
 #define portENTER_CRITICAL(p) (++locked)
 #define portEXIT_CRITICAL(p) (--locked)
 #define ESP_LOGI(...) ((void)0)
@@ -196,6 +275,7 @@ static void start_scan(void);
 static void pump(void){if(queued){queued=false;scan_refresh(&s_scan_event);}}
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void){
+ s_fitted=false;CHECK(ble_link_start()==ESP_ERR_NOT_SUPPORTED && !starts && !s_run);s_fitted=true;
  CHECK(ble_link_sweep_observer(true)==ESP_OK && s_sweep_observer && s_passive && starts==1);pump();
  CHECK(s_scan_mode==BLE_SCAN_OBSERVER);
  CHECK(ble_link_start()==ESP_OK && s_primary && !s_passive && starts==1);pump();
@@ -208,7 +288,10 @@ int main(void){
  CHECK(terminates==1 && s_scan_mode==BLE_SCAN_OBSERVER);
  CHECK(ble_link_sweep_observer(false)==ESP_OK && !s_run);pump();CHECK(!active && s_state==BLE_LINK_OFF);
  on_reset(7);CHECK(s_state==BLE_LINK_OFF);
- fail=1;CHECK(ble_link_sweep_observer(true)==ESP_ERR_NO_MEM && !s_sweep_observer && !s_starting && !s_run && s_state==BLE_LINK_OFF);
+ fail=1;CHECK(ble_link_start()==ESP_ERR_NO_MEM && !s_primary && !s_starting && !s_run && s_state==BLE_LINK_OFF);
+ /* an observer does without the head's workers; a head beside it does not, and leaves it running */
+ CHECK(ble_link_sweep_observer(true)==ESP_OK && ble_link_start()==ESP_ERR_NO_MEM && !s_primary && s_run && s_passive && s_sweep_observer);
+ CHECK(ble_link_sweep_observer(false)==ESP_OK && !s_run);pump();
  fail=0;CHECK(ble_link_sweep_observer(true)==ESP_OK && s_run && s_passive && !s_primary);pump();
  on_reset(7);CHECK(s_state==BLE_LINK_SYNCING);active=false;start_scan();pump();CHECK(active);
  CHECK(late_connect(2)==0 && terminates==2);pump();
@@ -231,7 +314,6 @@ int main(void){
  CHECK(ble_link_sweep_observer(false)==ESP_OK && s_run && s_rid_observer && s_primary);
  ble_link_stop();pump();CHECK(s_run && s_rid_observer && !s_primary && s_passive && terminates==before+1);
  CHECK(ble_link_rid_observer(false)==ESP_OK);pump();CHECK(!s_run && !active);
- fail=1;CHECK(ble_link_rid_observer(true)==ESP_ERR_NO_MEM && !s_rid_observer && !s_run && !s_starting);
  fail=0;CHECK(ble_link_rid_observer(true)==ESP_OK && s_rid_observer);pump();
  CHECK(ble_link_rid_observer(false)==ESP_OK);pump();CHECK(!s_run && !locked);
  return 0;
@@ -240,6 +322,46 @@ int main(void){
         harness = harness.replace('BLE_SCAN_HEADER', (ROOT / 'main/ble_link_scan.h').as_posix())
         harness = harness.replace('BLE_CORE_HEADER', (ROOT / 'main/ble_link_core.h').as_posix())
         run_c(harness)
+
+    def test_workers_end_when_nobody_needs_them(self):
+        """The two for a head go five seconds after it, ble_adverts five seconds after the last user;
+        never while a start is under way, and a short pause between two apps does not end them."""
+        source = (ROOT / 'main/ble_link.c').read_text(encoding='utf-8')
+        run_c(r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef void *TaskHandle_t;
+static int s_start_mux,locked;
+static bool s_run,s_passive,s_starting;
+static int64_t now=1;
+static int64_t esp_timer_get_time(void){return now;}
+#define portENTER_CRITICAL(m) ((void)(m),locked++)
+#define portEXIT_CRITICAL(m) ((void)(m),locked--)
+#define WORKER_LINGER_US 5000000
+''' + body(source, 'static bool worker_ends(TaskHandle_t *self, bool head, int64_t *off_since)\n{') + r'''
+static TaskHandle_t adv,cmd;static int64_t a0,c0;static int made,gone;
+static void start(bool passive){s_passive=passive;s_run=true;if(!adv){adv=&adv;a0=0;made++;}if(!passive && !cmd){cmd=&cmd;c0=0;made++;}}
+static void run(int ms){for(;ms>0;ms-=20){now+=20000;
+  if(adv && worker_ends(&adv,false,&a0))gone++;
+  if(cmd && worker_ends(&cmd,true,&c0))gone++;}}
+#define CHECK(x) do {if(!(x) || locked){fprintf(stderr,"line %d: %s\\n",__LINE__,#x);return 1;}}while(0)
+int main(void){
+ for(int i=0;i<200;i++){
+  start(true);run(60000);CHECK(adv && !cmd);                     /* DRONES: one worker */
+  s_run=false;run(3000);CHECK(adv);start(true);run(4000);CHECK(adv);
+  s_run=false;run(4900);CHECK(adv);run(200);CHECK(!adv && !cmd);  /* left */
+  start(false);run(60000);CHECK(adv && cmd);                     /* a head */
+  s_passive=true;run(5100);CHECK(adv && !cmd);                   /* it left, an observer did not */
+  s_passive=false;if(!cmd){cmd=&cmd;c0=0;made++;}run(9000);CHECK(cmd);
+  s_run=false;run(4980);s_starting=true;run(9000);CHECK(adv && cmd); /* a start is at it */
+  start(false);s_starting=false;run(100);CHECK(adv && cmd);
+  s_run=false;run(5100);CHECK(!adv && !cmd);
+ }
+ CHECK(made==gone && made==200*4);
+ return 0;
+}
+''')
 
 if __name__ == '__main__':
     unittest.main()

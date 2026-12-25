@@ -24,10 +24,10 @@ print("PASS the gain card says dB")
 
 # OPTIONS values read whole in portrait: these three ran past the row.
 g = grid("opt-page2", "-k", "o", "-x", "25:66")
-assert "none / ENTER chooses ||" in g, g
+assert "none ||" in g and "ENTER chooses" not in g, g
 g = grid("opt-policy", "-k", "o", "-x", "20:17")
 assert "not named yet / list off here ||" in g, g
-assert "ENTER clears it ||" in g, g
+assert "clears it ||" in g and "ENTER clears" not in g, g
 print("PASS P25 OPTIONS values fit their rows")
 
 # Hold with nothing held says OFF, not "TG 0 / OFF"; holding names the TG.
@@ -54,19 +54,32 @@ def key_height(g, word):
     return bot - top + 3
 
 
-# DMR's portrait keys are thumb height, like the P25 tabs, and P25 still
-# answers on them.
-g = grid("dmr", "-k", "6")
-assert key_height(g, "HOLD") >= 5 and key_height(g, "OPTIONS") >= 5, g
-g = grid("dmr-back", "-k", "6", "-x", "10:62")
-assert "RECEIVER" in g and "DMR TIER II" not in g, g
-print("PASS DMR keys are five rows tall in portrait")
+def centre(g, word):
+    """The middle of `word` as lssim counts cells, from the last line it is on."""
+    at = [(ln.find(word), y) for y, ln in enumerate(g.splitlines()[-70:]) if word in ln]
+    return f"{at[-1][0] + len(word) // 2}:{at[-1][1]}"
 
-# The DMR count says what it counts: bursts whose slot was not known.
+
+# DMR stands on P25's own frame: the same rows, the same keys in the same
+# places, and P25 where P25 has DMR.
+base["LSSIM_DMR"] = "1"
+p25, dmr = grid("p25"), grid("dmr", "-k", "6")
+del base["LSSIM_DMR"]
+assert key_height(dmr, "OPTIONS") >= 5 and key_height(dmr, "VOICE") >= 5, dmr
+for same in ("CALLS", "OPTIONS", "WATERFALL", "TALK", "KEYBOARD", "VOLUME", "STEP"):
+    assert same in dmr and centre(p25, same) == centre(dmr, same), (same, dmr)
+assert centre(p25, "DMR") == centre(dmr, "P25").replace(centre(dmr, "P25").split(":")[1], centre(p25, "DMR").split(":")[1])
+assert "DMR / RECEIVER" in dmr and "SLOT 1" in dmr and "SLOT 2" in dmr, dmr
+g = grid("dmr-back", "-k", "6", "-x", centre(p25, "DMR"))
+assert "RECEIVER" in g and "DMR / RECEIVER" not in g, g
+print("PASS DMR has P25's frame and keys")
+
+# With nothing decoded DMR says how much it heard, here that the receiver has
+# given it nothing at all, and names no count of bursts.
 for land in ([], ["-l"]):
     g = grid("dmr-count" + ("-land" if land else ""), *land, "-k", "6")
-    assert "0 bursts with no slot" in g and "slot unknown" not in g, g
-print("PASS DMR's unknown-slot count says bursts")
+    assert "SYMBOLS 0k" in g and "NOTHING FROM THE RECEIVER" in g and "BURSTS" not in g, g
+print("PASS DMR with nothing decoded says how much it heard")
 
 # P25 waiting on a LoRa chip another task holds says where the STOP is.
 env = dict(base, LSSIM_P25_LR="wait")

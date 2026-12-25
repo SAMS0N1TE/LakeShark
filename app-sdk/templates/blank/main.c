@@ -39,8 +39,11 @@ static const char *const EMBLEM[] = {
     "~~~~~~~~~~",
 };
 
+enum { KEPT = 64 };
+
 static struct {
     int hellos;
+    uint32_t at_ms[KEPT];       /* when the newest ones came */
     bool chirp;                 /* OPTIONS: a tone with each hello */
     uint32_t last_ms;
     char count[12];             /* the HELLO key's value: app memory, not the stack */
@@ -66,8 +69,7 @@ static const lap_opt_list_t OPTIONS = { "@NAME@", OPT_ROWS, 2, opt_get, opt_set 
 
 static void hello(void)
 {
-    s.hellos++;
-    s.last_ms = lap_millis();
+    s.last_ms = s.at_ms[s.hellos++ % KEPT] = lap_millis();
     if (s.chirp) lap_tone(880, 60, 40, LAP_WAVE_TRIANGLE);
     lap_log("hello number %d", s.hellos);
 }
@@ -86,17 +88,18 @@ static void draw(void)
 
     /* what is happening now: the count, big, and how long since the last */
     const int kh = lap_ui_keys_rows(2), ky = h - kh;
-    lap_box(1, 7, w - 2, ky - 8 < 12 ? ky - 8 : 12, "HELLOS", LAP_ATTR(LAP_UI_FRAME, LAP_BLACK));
+    lap_box(1, 7, w - 2, ky - 8, "HELLOS", LAP_ATTR(LAP_UI_FRAME, LAP_BLACK));
     snprintf(s.count, sizeof(s.count), "%d", s.hellos % 1000);
     for (int i = 0; s.count[i]; i++) lap_big_char(3 + i * 4, 9, s.count[i], LAP_ATTR(LAP_UI_LIVE, LAP_BLACK));
-    if (s.hellos) {
-        char ago[32];
-        snprintf(ago, sizeof(ago), "last one %lus ago", (unsigned long)((lap_millis() - s.last_ms) / 1000));
-        lap_put_str(3, 15, ago, LAP_UI_TEXT);
-        lap_ui_meter(3, 16, w - 8, (s.hellos % 10) / 10.0f, LAP_UI_VALUE);
-    } else {
-        lap_put_str(3, 15, "press HELLO (h) or tap it", LAP_UI_TEXT);
+    if (!s.hellos) lap_put_str(3, 15, "none yet", LAP_UI_TEXT);
+    else lap_printf(3, 15, LAP_UI_TEXT, "last one %us ago", (unsigned)((lap_millis() - s.last_ms) / 1000));
+    /* and under it each one of the last minute, at its place in time: now is at the right */
+    for (int i = 0; i < s.hellos && i < KEPT && ky > 20; i++) {
+        const int back = (int)((lap_millis() - s.at_ms[(s.hellos - 1 - i) % KEPT]) / 1000) * (w - 7) / 60;
+        if (back < w - 6) lap_vline(w - 4 - back, 17, ky - 20, '|', LAP_ATTR(LAP_UI_VALUE, LAP_BLACK));
     }
+    if (ky > 20) lap_put_str(3, ky - 3, "a minute ago", LAP_UI_FAINT);
+    if (ky > 20) lap_put_str(w - 6, ky - 3, "now", LAP_UI_FAINT);
 
     /* the board's tap keys, along the bottom */
     s.keys[0] = (lap_btn_t){ "HELLO", s.count, 'h', false, false, false };

@@ -35,6 +35,7 @@ bool wd_feed_worker_alive(void);
 bool wd_feed_run(void (*job)(void));
 void wd_lock(void);
 void wd_unlock(void);
+bool wd_try_lock(void);   /* MAP skips a batch rather than waiting for the recorder. */
 #ifdef ESP_PLATFORM
 /* wdperf: on the board each wd_lock()
    names its file:line, so a hold or a wait over 100 ms says where it was.
@@ -46,6 +47,7 @@ void wd_lock_at(const char *site);
 #endif
 void *wd_feed_alloc(size_t bytes);  /* zeroed, PSRAM on the board */
 void wd_feed_free(void *p);
+void wd_feed_end(void);             /* before the module leaves memory; nothing runs then */
 
 /* The card. */
 bool wd_feed_card(void);

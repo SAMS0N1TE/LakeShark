@@ -32,6 +32,7 @@ extern "C" {
 void ls_lap_radio_begin(const lap_app_t *app);
 void ls_lap_radio_end(void);
 void ls_lap_radio_caps(lap_caps_t *out);
+int ls_lap_sdr_slot(void);                /* the slot of the app that has the USB SDR, -1 for none */
 uint32_t ls_lap_granted(void);           /* LAP_CAP_* this launch has */
 /* lap_io worker. True while it has work and wants calling again soon. */
 bool ls_lap_radio_service(void);

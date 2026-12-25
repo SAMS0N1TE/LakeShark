@@ -19,6 +19,7 @@
    ls_deskui.c. The letters the handheld takes (T S K O B G N F) do the same
    here. */
 #include "scr_freqs_desk.h"
+#include "../../../../lakeshark/core/ls_mem_plain.h"
 
 #if LS_TUI_HAS_COMPACT
 
@@ -32,6 +33,7 @@
 #include "../../ls_tui_touch.h"
 #include "ls_gps.h"
 #include "core/settings.h"
+#include "ls_tz.h"
 #include "scan_import.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -387,11 +389,12 @@ static void distance_text(const ls_freq_t *e, char *out, size_t n)
     else if (!s_fix) snprintf(out, n, "no fix");
     else {
         const float lat = e->lat_e5 * 1e-5f, lon = e->lon_e5 * 1e-5f;
-        const int d = (int)(ls_freq_distance(e, s_lat, s_lon) * 10 + 0.5f);
+        const bool us = ls_units_imperial();
+        const int d = (int)(ls_freq_distance(e, s_lat, s_lon) * (us ? 6.21371f : 10.0f) + 0.5f);
         const char *b = ls_freq_bearing(s_lat, s_lon, lat, lon);
         if (d < 1) snprintf(out, n, "here");
-        else if (d < 100) snprintf(out, n, "%d.%d km %s", d / 10, d % 10, b);
-        else snprintf(out, n, "%d km %s", (d + 5) / 10, b);
+        else if (d < 100) snprintf(out, n, "%d.%d %s %s", d / 10, d % 10, us ? "mi" : "km", b);
+        else snprintf(out, n, "%d %s %s", (d + 5) / 10, us ? "mi" : "km", b);
     }
 }
 
@@ -735,7 +738,7 @@ static void clip_take(bool cut)
     if (!n) { say("Nothing selected"); return; }
     heap_caps_free(s_clip);
     s_nclip = 0;
-    s_clip = heap_caps_malloc((size_t)n * sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_clip = ls_mem_plain(heap_caps_malloc((size_t)n * sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_clip) { say("No memory for that many"); return; }
     for (int k = 0; k < n; k++) {
         const ls_freq_t *e = ls_freqs_at(s_act[k]);
@@ -1613,14 +1616,15 @@ static void draw_detail(tui_surface *sf, tui_rect r)
     for (char *p = text; *p; p++) if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 32);
     if (y < in.y + in.h) tui_put_str(sf, kv, kx, y++, text, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     if (route.note && y < in.y + in.h) tui_put_str(sf, kv, kx + 7, y++, route.note, LS_ATTR_DIM);
-    char place[48] = "", dist[24] = "", bw[16] = "", line[24];
+    char place[48] = "", dist[36] = "", bw[16] = "", line[24];
     if (e->lat_e5 != LS_FREQ_NOWHERE) {
         char lat[16], lon[16];
         ls_freqd_field_get(e, LS_FF_LAT, lat, sizeof(lat));
         ls_freqd_field_get(e, LS_FF_LON, lon, sizeof(lon));
         snprintf(place, sizeof(place), "%s, %s", lat, lon);
         distance_text(e, dist, sizeof(dist));
-        if (e->radius_km) { const size_t k = strlen(dist); snprintf(dist + k, sizeof(dist) - k, ", reach %u", e->radius_km); }
+        if (e->radius_km) { const size_t k = strlen(dist); snprintf(dist + k, sizeof(dist) - k, ", reach %.0f %s",
+                     ls_units_imperial() ? e->radius_km / 1.609344 : (double)e->radius_km, ls_units_imperial() ? "mi" : "km"); }
     }
     ls_freqd_field_get(e, LS_FF_BW, bw, sizeof(bw));
     if (bw[0]) { const size_t k = strlen(bw); snprintf(bw + k, sizeof(bw) - k, " kHz"); }
@@ -2112,3 +2116,14 @@ void ls_freqs_desk_enter(void)
 }
 
 #endif /* LS_TUI_HAS_COMPACT */
+
+/* Before the module leaves memory (ls_mod.c); false: channels were copied and can still be pasted. */
+bool ls_freqs_release(void);
+bool ls_freqs_release(void)
+{
+#if LS_TUI_HAS_COMPACT
+    return !s_clip;
+#else
+    return true;
+#endif
+}

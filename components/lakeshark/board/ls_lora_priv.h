@@ -56,6 +56,7 @@ typedef struct {
     esp_err_t (*fsk_retune)(uint32_t freq_hz);
     /* The same for LoRa receive (ls_lora_rx_retune); NULL where it cannot. */
     esp_err_t (*rx_retune)(uint32_t freq_hz);
+    bool      (*rx_no_crc)(void);     /* ls_lora_rx_no_crc; RAM only, no bus */
     int       (*rx_peek)(void);
     esp_err_t (*rx_hop)(const ls_lora_cfg_t *cfg);
     /* NULL where the part has no stream sessions: the dispatcher answers -1. */
@@ -111,6 +112,20 @@ void ls_lora_hw_lock(void);
 /* Cold-path admission for experimental TX control; never block behind an
    existing capture or radio owner. Nested calls by the current owner succeed. */
 bool ls_lora_hw_try_lock(void);
+/* The same with a limit, for every way in from a screen, the console or a
+   timer: false when the lock did not come free, and nothing is held then.
+   lock_wait picks the limit: a holder that marked itself a session keeps the
+   lock for minutes, any other for one command, at most a 10 s OOK envelope. */
+#define LS_LORA_WAIT_SLICE_MS   50u
+#define LS_LORA_WAIT_SESSION_MS 1500u
+#define LS_LORA_WAIT_MS         12000u
+#define LOCKED_BUSY_int (-1)
+#define LOCKED_BUSY_esp_err_t ESP_ERR_TIMEOUT
+bool ls_lora_hw_lock_for(uint32_t ms);
+bool ls_lora_hw_lock_wait(void);
+bool ls_lora_hw_lock_live(void);         /* lock_wait for the live I/Q sessions themselves */
+void ls_lora_hw_session(bool on);
+bool ls_lora_hw_session_active(void);
 void ls_lora_hw_unlock(void);
 /* Whether the calling task holds it. */
 bool ls_lora_hw_locked_by_me(void);

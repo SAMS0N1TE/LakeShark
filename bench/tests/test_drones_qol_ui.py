@@ -19,7 +19,7 @@ def grid(name, *args, **env):
 # Watch off: the header points at the WATCH key, and W starts it again.
 for land in ([], ["-l"]):
     g = grid("off" + ("-land" if land else ""), *land, "-k", "w", LSSIM_RID="1")
-    assert "DRONE WATCH OFF" in g and "Tap WATCH or W to start" in g, g
+    assert "DRONE WATCH OFF" in g and "Tap WATCH to start" in g, g
     assert "OPTIONS to start" not in g
     g = grid("off-on", *land, "-k", "ww", LSSIM_RID="1")
     assert "DRONE WATCH ON" in g, g
@@ -39,10 +39,10 @@ print("PASS find next-link hint")
 for land in ([], ["-l"]):
     sfx = "-land" if land else ""
     rows = grid("rid-off" + sfx, *land, "-k", "3").splitlines()
-    y = next(i for i, l in enumerate(rows) if "Tap here or R to receive / O options" in l)
+    y = next(i for i, l in enumerate(rows) if "Tap here to receive" in l)
     assert "R Receive" not in "\n".join(rows)
     col = rows[y].index("Tap here") - 4
     g = grid("rid-off-tap" + sfx, *land, "-k", "3", "-x", "%d:%d,~3" % (col, int(rows[y][:4])))
-    assert "Listening for Remote ID..." in g and "O receiver options" in g, g
+    assert "Nothing heard for 0:" in g and "Hears drones that say who they are." in g and "O receiver options" not in g, g
     assert "Tap here or R" not in g
 print("PASS remote id tap to receive")

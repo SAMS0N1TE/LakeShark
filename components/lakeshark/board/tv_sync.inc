@@ -71,7 +71,7 @@ static void sync_clear(void)
 }
 static timed_audio *sync_entry(uint16_t stamp,bool create)
 {
-    if(!sync_state&&create)sync_state=heap_caps_calloc(1,sizeof(*sync_state),MALLOC_CAP_SPIRAM);
+    if(!sync_state&&create)sync_state=ls_mem_plain(heap_caps_calloc(1,sizeof(*sync_state),MALLOC_CAP_SPIRAM));
     struct tv_sync *s=sync_state;
     if(!s)return NULL;
     for(int i=0;i<SND_BLOCKS;i++)if(s->b[i].used&&s->b[i].stamp==stamp)return s->b+i;

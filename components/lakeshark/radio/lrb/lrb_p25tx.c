@@ -19,6 +19,7 @@
 
      lrb p25 test [MHz] [secs] [say <text...>] [dbm N] [pa N] [nac X] [tg N] [src N] [wav]
 */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 
@@ -295,7 +296,7 @@ static float *s_pulse;
 static bool build_pulse(void)
 {
     if (s_pulse) return true;
-    float *p = heap_caps_malloc(PULSE_LEN * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    float *p = ls_mem_plain(heap_caps_malloc(PULSE_LEN * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!p) return false;
     const float T = 1.0f / SYM_RATE, a = 0.2f, f1 = (1 - a) / (2 * T), f2 = (1 + a) / (2 * T), df = 4.0f;
     const int nf = (int)(f2 / df);
@@ -503,10 +504,10 @@ static void check(const float *hz, unsigned n, const int8_t *sent, int n_sent, c
 {
     memset(res, 0, sizeof *res);
     res->nac = res->tg = -1;
-    float *C = heap_caps_malloc((n + 1) * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    float *C = ls_mem_plain(heap_caps_malloc((n + 1) * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     int8_t *dib = heap_caps_malloc(900, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int8_t *ref = heap_caps_malloc(900, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    double *st = heap_caps_malloc(MAX_SYNCS * sizeof(double), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    double *st = ls_mem_plain(heap_caps_malloc(MAX_SYNCS * sizeof(double), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!C || !dib || !ref || !st) { heap_caps_free(C); heap_caps_free(dib); heap_caps_free(ref); heap_caps_free(st); return; }
     C[0] = 0;
     for (unsigned i = 0; i < n; i++) C[i + 1] = C[i] + hz[i];
@@ -738,13 +739,13 @@ static int cmd_test(uint32_t hz, float secs, const char *say, int dbm, const p25
     const int n_imbe = pairs * 18;
     const unsigned n_pcm = (unsigned)n_imbe * 160;
     int rc = 1;
-    int16_t *pcm = heap_caps_calloc(n_pcm, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t *pcm = ls_mem_plain(heap_caps_calloc(n_pcm, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     uint8_t (*imbe_s)[IMBE_BYTES] = heap_caps_calloc((size_t)n_imbe, IMBE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t (*imbe_r)[IMBE_BYTES] = heap_caps_calloc((size_t)n_imbe, IMBE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool *got = heap_caps_calloc((size_t)n_imbe, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     const int max_sym = 396 + pairs * 2 * 864 + 72;
     int8_t *sym = heap_caps_malloc((size_t)max_sym, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int *frame_at = heap_caps_malloc(sizeof(int) * (size_t)(pairs * 2 + 2), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int *frame_at = ls_mem_plain(heap_caps_malloc(sizeof(int) * (size_t)(pairs * 2 + 2), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     cap_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int8_t *ring = heap_caps_malloc(C4FM_RING, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     void *enc = imbe_shim_encoder_new();
@@ -995,7 +996,7 @@ static int cmd_listen(uint32_t hz, float secs, bool wav, bool top, const char *s
         const int nf = res.imbe_got < cap_imbe ? res.imbe_got : cap_imbe;
         if (wav && nf) {
             const unsigned n_pcm = (unsigned)nf * 160;
-            pcm = heap_caps_malloc(n_pcm * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            pcm = ls_mem_plain(heap_caps_malloc(n_pcm * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             void *dec = imbe_shim_encoder_new();
             voc_job_t dj = { dec, pcm, imbe_r, got, nf, 0, NULL };
             if (pcm && dec && voc_run(&dj)) {

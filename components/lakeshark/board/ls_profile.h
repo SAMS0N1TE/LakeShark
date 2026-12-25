@@ -48,6 +48,7 @@ typedef struct {
     const char *name;               /* the driver's log tag: "rm69a10" */
     const char *glass;              /* what a person calls it: "AMOLED" */
     uint16_t w, h;                  /* native portrait pixels */
+    uint16_t dpi;                   /* pixels to the inch of glass, 0 unknown */
     uint16_t hsync, hbp, hfp, vsync, vbp, vfp;
     uint8_t  dsi_lanes;
     uint16_t dsi_mbps;

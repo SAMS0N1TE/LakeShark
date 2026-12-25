@@ -30,6 +30,7 @@
 #include "ls_lora_lr20xx.h"
 #include "p25_state.h"
 #include "pager_recon.h"
+#include "exp_views.h"
 #include "pager_iq.h"
 #include "pager_iq_radio.h"
 #include "pocsag.h"
@@ -47,7 +48,8 @@
 #define SINGLE_QUIET_US (60LL * 1000000)
 #define FLEX_RECHECK 4         /* a known FLEX channel is re-synced 1 in 4   */
 #define ROWS 10
-#define PAGES 3
+#define PAGES EXP_PGR_PAGES
+#define LINE_PAGES 3          /* of them, in the text readout */
 #define FILTER_HZ 11700u       /* Carson for 2400 bps at 4.5 kHz, rounded up */
 #define BURST_MAX 3            /* batches in an opt-in fixed-length capture   */
 #define SYNC_BYTES 4           /* the frame sync that opens every batch       */
@@ -172,7 +174,8 @@ typedef struct {
     float    peak;
     uint32_t syncs, frames, pages, codewords, fixed, bad, flex, hot;
     uint16_t caps;
-    bool     caps_over;
+    bool     caps_over, measured;
+    float    avg;
     int64_t  last_us;
 } row_t;
 
@@ -211,6 +214,11 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR view_t s_view;
 static EXT_RAM_BSS_ATTR view_t s_next;     /* built by the worker, then copied in */
+/* Every channel as last seen, under s_lock: the one in hand is copied in as
+   it changes, so a hop costs one row and not the whole plan. */
+static EXT_RAM_BSS_ATTR row_t s_rows[PGR_CH_MAX];
+static EXT_RAM_BSS_ATTR exp_rate_t s_rate;  /* batches, by ten seconds; under s_lock */
+#define RATE_US 10000000
 
 static kind_t kind_of(const chan_t *c)
 {
@@ -239,6 +247,8 @@ static void row_of(row_t *r, const chan_t *c)
     r->caps = c->caps.n;
     r->caps_over = c->caps.overflow;
     r->last_us = c->frames || c->flex ? c->last_us : c->last_hot_us;
+    r->measured = c->measured;
+    r->avg = c->last_avg;
 }
 
 /* How a channel ranks in the table: POCSAG first by frames, then FLEX by
@@ -250,8 +260,28 @@ static uint64_t rank_of(const chan_t *c)
     return ((uint64_t)k << 32) | n;
 }
 
+static void publish_row(int i)
+{
+    if (i < 0 || i >= s_n) return;
+    row_t r;
+    memset(&r, 0, sizeof(r));
+    row_of(&r, &s_ch[i]);
+    portENTER_CRITICAL(&s_lock);
+    s_rows[i] = r;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void count_batches(int64_t now, unsigned n)
+{
+    if (!n) return;
+    portENTER_CRITICAL(&s_lock);
+    exp_rate_add(&s_rate, now, RATE_US, n);
+    portEXIT_CRITICAL(&s_lock);
+}
+
 static void publish(int64_t now)
 {
+    publish_row(s_cur);
     if (!s_iq_on) stream_stats(false);
     view_t *v = &s_next;
     memset(v, 0, sizeof(*v));
@@ -440,6 +470,7 @@ static void next_channel(int64_t now)
     if (s_st == ST_LISTEN && c->lock >= 0 && !s_visit_frames && !pgr_probe_is_flex(c->lock)) {
         if (++c->quiet >= LOCK_QUIET) { c->lock = -1; c->quiet = 0; }
     }
+    publish_row(s_cur);
     if (++s_cur >= s_n) {
         s_cur = 0;
         if (s_n_levels) {
@@ -497,6 +528,7 @@ static bool take_batch(int64_t now, chan_t *c, const pgr_probe_t *p, const uint8
     pgr_scan_batch(data, p->inverted, &b);
     if (!pgr_batch_real(&b)) return false;
     c->frames++;
+    count_batches(now, 1);
     c->codewords += 16;
     c->fixed += b.fixed;
     c->bad += b.bad;
@@ -687,7 +719,9 @@ static bool pagers_start(char *why, size_t n)
     if (s_single) begin_listen(now);
     portENTER_CRITICAL(&s_lock);
     memset(&s_view, 0, sizeof(s_view));
+    memset(&s_rate, 0, sizeof(s_rate));
     portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < s_n; i++) publish_row(i);
     publish(now);
     return true;
 }
@@ -808,6 +842,7 @@ static void poll_listen(int64_t now)
                 const uint32_t cw = (uint32_t)b->clean + b->fixed + b->bad;
                 if (i == best && frames) {
                     c->frames += frames - s_stream_frames[i];
+                    count_batches(now, frames - s_stream_frames[i]);
                     c->syncs += frames - s_stream_frames[i];
                     s_visit_frames += frames - s_stream_frames[i];
                     c->pages += pages - s_stream_pages[i];
@@ -1064,7 +1099,7 @@ static int pagers_lines(char (*out)[LS_EXP_LINE], int max)
         }
     }
     if (v->text_on) {
-        for (int i = 0; i < v->n_pages && n < max; i++) {
+        for (int i = 0; i < v->n_pages && i < LINE_PAGES && n < max; i++) {
             const pgr_page_t *p = &v->pages[i];
             snprintf(out[n++], LS_EXP_LINE, "%.4f %7lu %c %s", p->hz / 1e6, (unsigned long)p->cap,
                      p->type ? p->type : '?', p->text);
@@ -1074,6 +1109,80 @@ static int pagers_lines(char (*out)[LS_EXP_LINE], int max)
     }
     if (v->hop_errors && n < max) LS_SNPRINTF(t_exp_pagers_sessions_refused_lu, out[n++], LS_EXP_LINE, "sessions refused %lu", (unsigned long)v->hop_errors);
     heap_caps_free(v);
+    return n;
+}
+
+void exp_pgr_view(exp_pgr_view_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    portENTER_CRITICAL(&s_lock);
+    const view_t *v = &s_view;
+    out->started = v->started;
+    out->running = v->started && v->st != ST_STOPPED;
+    out->single = v->single;
+    out->listening = v->st == ST_LISTEN;
+    out->text_on = v->text_on;
+    out->have_now = v->have_now;
+    out->have_floor = v->have_floor;
+    out->n = v->n;
+    out->cur = v->cur;
+    out->pass = v->pass;
+    out->dwell_s = v->dwell_s;
+    out->now = v->now;
+    out->floor = v->floor;
+    memcpy(out->tag, v->tag, sizeof(v->tag));
+    for (int i = 0; i < 4; i++) out->n_kind[i] = v->n_kind[i];
+    out->frames = v->total_frames;
+    out->pages = v->total_pages;
+    out->refused = v->hop_errors;
+    out->n_pages = v->text_on ? v->n_pages : 0;
+    for (int i = 0; i < out->n_pages; i++) {
+        out->page[i].hz = v->pages[i].hz;
+        out->page[i].cap = v->pages[i].cap;
+        out->page[i].type = v->pages[i].type;
+        memcpy(out->page[i].text, v->pages[i].text, sizeof(out->page[i].text));
+    }
+    out->rate = s_rate;
+    const int plan = v->plan;
+    portEXIT_CRITICAL(&s_lock);
+    if (!out->started) {
+        load_settings();
+        out->single = s_set_plan == PGR_PLAN_N;
+        out->dwell_s = s_set_dwell;
+        out->text_on = s_set_text;
+    }
+    const int p = out->started ? plan : s_set_plan;
+    snprintf(out->plan, sizeof(out->plan), "%s", p == PGR_PLAN_N ? "ONE FREQ" : pgr_plan_name((pgr_plan_t)p));
+}
+
+int exp_pgr_channels(exp_pgr_ch_t *out, int max)
+{
+    portENTER_CRITICAL(&s_lock);
+    const bool started = s_view.started;
+    int n = started ? s_view.n : 0;
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) {
+        const row_t *r = &s_rows[i];
+        out[i] = (exp_pgr_ch_t){ .hz = r->hz, .kind = r->kind, .measured = r->measured, .caps_over = r->caps_over,
+                                 .peak = r->peak, .avg = r->avg, .frames = r->frames, .pages = r->pages,
+                                 .codewords = r->codewords, .fixed = r->fixed, .bad = r->bad, .flex = r->flex,
+                                 .hot = r->hot, .caps = r->caps, .last_us = r->last_us };
+        out[i].tag[0] = (char)(r->kind == K_POCSAG ? 1 + r->lock : r->kind == K_FLEX ? 1 + r->flex_mode : 0);
+    }
+    portEXIT_CRITICAL(&s_lock);
+    for (int i = 0; i < n; i++) {
+        const int k = out[i].tag[0] - 1;
+        const pgr_probe_t *p = out[i].kind == EXP_PGR_POCSAG ? pgr_probe(k) : NULL;
+        snprintf(out[i].tag, sizeof(out[i].tag), "%s", p ? p->tag : out[i].kind == EXP_PGR_FLEX ? pgr_flex_mode_name(k) : "");
+    }
+    if (started) return n;
+    load_settings();
+    uint32_t hz[PGR_CH_MAX];
+    n = 1;
+    hz[0] = s_set_hz;
+    if (s_set_plan != PGR_PLAN_N) n = pgr_plan((pgr_plan_t)s_set_plan, hz, PGR_CH_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) out[i] = (exp_pgr_ch_t){ .hz = hz[i], .last_us = -1 };
     return n;
 }
 
@@ -1192,6 +1301,16 @@ static bool pagers_configure(int argc, char **argv, char *why, size_t n)
 /* ------------------------------------------------------------ OPTIONS -- */
 
 static void restart(void) { s_save_failed = !save_settings(); if (s_save_failed) return; if (ls_exp_running() == &exp_pagers) ls_exp_start(&exp_pagers); }
+
+static int s_scan_plan = PGR_PLAN_UHF;     /* what exp_pgr_only(0) goes back to */
+void exp_pgr_only(uint32_t hz)
+{
+    load_settings();
+    if (s_set_plan != PGR_PLAN_N) s_scan_plan = s_set_plan;
+    if (hz) { s_set_hz = hz; s_set_plan = PGR_PLAN_N; s_set_probe = -1; }
+    else s_set_plan = s_scan_plan;
+    restart();
+}
 
 static const char *const PLAN_NAMES[] = { "UHF PAGING", "ON-SITE", "ONE FREQ" };
 static int o_plan(const ls_opt_t *o) { (void)o; load_settings(); return s_set_plan; }

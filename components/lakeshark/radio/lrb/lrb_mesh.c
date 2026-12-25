@@ -137,6 +137,8 @@ static bool b_send_done(void)
     return true;
 }
 
+static bool s_b_no_crc;
+static bool b_no_crc(void) { return s_b_no_crc; }
 static int b_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
 {
     if (!s_b.valid || !s_b.rx || !buf || !max || !lrb_try_lock()) return 0;
@@ -149,11 +151,13 @@ static int b_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
             n = -1;
         } else if (q & LR20XX_IRQ_RX_DONE) {
             uint8_t l[2] = { 0 }, d[9] = { 0 };
+            s_b_no_crc = false;
             const size_t len = lrb_raw_read(0x0212, l, 2) ? 0 : (size_t)((l[0] << 8) | l[1]);
             if (len && len <= 255) {
                 n = (int)(len < max ? len : max);
                 if (lrb_raw_fifo_read(buf, (size_t)n)) n = 0;
                 else if (!lrb_raw_read(0x022A, d, 9)) {
+                    s_b_no_crc = !(d[0] & 0x10);
                     if (snr_db) *snr_db = (float)(int8_t)d[2] / 4.0f;
                     if (rssi_dbm) *rssi_dbm = -(float)(((unsigned)d[3] << 1) | ((d[5] >> 1) & 1u)) / 2.0f;
                 }
@@ -195,7 +199,7 @@ static bool b_no(void) { return false; }
 
 const ls_radio_lora_t lrb_mesh_ops = {
     .configure = b_configure, .cfg = b_cfg, .receive = b_receive, .is_receiving = b_is_receiving,
-    .is_transmitting = b_is_transmitting, .send = b_send, .send_done = b_send_done, .poll = b_poll,
+    .is_transmitting = b_is_transmitting, .send = b_send, .send_done = b_send_done, .poll = b_poll, .rx_no_crc = b_no_crc,
     .rssi_inst = b_rssi_inst, .airtime_ms = b_airtime_ms, .park = b_park, .present = lrb_ready,
     .chip_name = b_chip, .fsk_active = b_no, .modes_active = b_no, .ook_active = b_no, .scanning = b_no,
 };

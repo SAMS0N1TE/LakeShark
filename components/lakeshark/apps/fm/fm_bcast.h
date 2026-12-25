@@ -90,6 +90,18 @@ void fm_air_status(fm_air_status_t *out);
 /* dB above the floor per channel, 0..63, as last measured. */
 int fm_air_levels(uint8_t *out, int max);
 
+/* Who talked when, over the last ten minutes, kept by the publisher so it is
+   whole whatever screen was up. Oldest slot first: 0 not scanning then, 1
+   scanning and this channel quiet, 2..20 how much of the slot it talked. */
+#define FM_AIR_SLOT_US 5000000LL
+#define FM_AIR_SLOTS   120
+#define FM_AIR_FULL    20
+void fm_air_talk(int ch, uint8_t out[FM_AIR_SLOTS]);
+/* The carrier in the channel being heard, dB above the floor, ten a second,
+   newest last; 0 while nothing is being listened to. */
+#define FM_AIR_TRACE 160
+void fm_air_trace(uint8_t out[FM_AIR_TRACE]);
+
 /* The screen asks; the receive task takes. */
 enum {
     FM_AIR_REQ_PRESET = 1,    /* arg: air_preset_id_t, 0 stops              */

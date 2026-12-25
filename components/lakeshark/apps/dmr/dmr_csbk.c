@@ -95,6 +95,15 @@ const char *dmr_csbk_name(uint8_t opcode, uint8_t fid)
     case DMR_CSBKO_NACK_RSP:   return "NACK";
     case DMR_CSBKO_BS_DWN_ACT: return "BS activation";
     case DMR_CSBKO_PREAMBLE:   return "preamble";
+    /* Tier III, ETSI TS 102 361-4 */
+    case 0x19: return "aloha";
+    case 0x1C: return "ahoy";
+    case 0x20: case 0x21: case 0x22: case 0x23: return "acknowledge";
+    case 0x28: return "announcement";
+    case 0x2E: return "clear";
+    case 0x30: case 0x31: case 0x32: return "voice grant";
+    case 0x33: case 0x34: return "data grant";
+    case 0x39: return "move";
     default:                   return "other";
     }
 }

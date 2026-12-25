@@ -14,6 +14,7 @@
    crystal and B's warm-up. B's own crystal comes from `lrb gps cal` or
    `lrb cell <MHz> cal` (12-04: both read B at -0.048 ppm).
      lrb fref [MHz] [secs N] [dev kHz] */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 
@@ -132,17 +133,17 @@ static int cmd_fref(uint32_t hz, float secs, float dev, fref_res_t *res)
     ls_mesh_radio_hold_bg(false);
 
     const unsigned na = atomic_load(&c->n);
-    z = heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    P = heap_caps_calloc(NF, sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    re = heap_caps_malloc(NF * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    im = heap_caps_malloc(NF * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    z = ls_mem_plain(heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    P = ls_mem_plain(heap_caps_calloc(NF, sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    re = ls_mem_plain(heap_caps_malloc(NF * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    im = ls_mem_plain(heap_caps_malloc(NF * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!z || !P || !re || !im) { printf("lrb fref: out of memory\n"); goto done; }
     const size_t nz = lrb_ssb_to_z(c->iq, na, z);
     free(c->iq); c->iq = NULL;
     /* frame powers: the quiet fifth is the floor; a frame with the signal is 9 dB over it */
     const unsigned nfr = nz >= NF ? (unsigned)((nz - NF) / (NF / 2) + 1) : 0;
     if (nfr < 2) { printf("lrb fref: too short\n"); goto done; }
-    fp = heap_caps_malloc(nfr * sizeof(float) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    fp = ls_mem_plain(heap_caps_malloc(nfr * sizeof(float) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!fp) goto done;
     for (unsigned f = 0; f < nfr; f++) {
         double e = 0;
@@ -176,7 +177,7 @@ static int cmd_fref(uint32_t hz, float secs, float dev, fref_res_t *res)
            (double)fh, (double)(fh - fl) / 2, 10 * log10((double)ph / pl), (double)cs);
     /* the discriminator over the frames that carry the signal */
     size_t nl = 0, nh = 0;
-    fi = heap_caps_malloc((size_t)used * (NF / 2 + 1) * sizeof(float) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    fi = ls_mem_plain(heap_caps_malloc((size_t)used * (NF / 2 + 1) * sizeof(float) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (fi) {
         float *lo = fi, *hi = fi + (size_t)used * (NF / 2 + 1);
         for (unsigned f = 0; f < nfr; f++) {

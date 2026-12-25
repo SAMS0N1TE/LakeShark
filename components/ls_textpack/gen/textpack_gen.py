@@ -10,6 +10,9 @@ Two jobs, both run by the build (components/ls_textpack, components/apps):
           OUT_DIR/ls_textpack_data.c  the frames and the id -> text index
           OUT_DIR/ls_textpack_src.c   (--src-table) every literal as written, for
                                    the bench's round-trip test
+  words IN_H NAME OUT_H
+        A header's one big "static const char NAME[n] = ..." of joined
+        literals, moved to a PSRAM array filled from frames before app_main.
   i18n  TABLE OUT_C OUT_H
         Reads ls_i18n_uk.h's { "English", "Ukrainian" } pairs and writes the
         same pairs, in order, as frames (ls_i18n.c's LS_I18N_PACKED build).
@@ -494,9 +497,9 @@ def job_fonts(out_dir, sources):
         z = encode_frame(raw)
         head = (HEAD + '/* %s with its tables (%d bytes) packed to %d bytes. */\n'
                 '#include <stddef.h>\n#include <stdint.h>\n#include "esp_attr.h"\n'
-                '#include "ls_textpack.h"\n'
-                'EXT_RAM_BSS_ATTR static uint8_t %s[%d];\n'
-                % (os.path.basename(src), len(raw), len(z), arr, len(raw)))
+                '#include "ls_textpack.h"\n#include "core/ls_mem_plain.h"\n'
+                'EXT_RAM_BSS_ATTR static uint8_t %s[%d];\nLS_PLAIN_STATIC(%s);\n'
+                % (os.path.basename(src), len(raw), len(z), arr, len(raw), arr))
         tail = ('\nstatic const uint8_t %s_z[%d] = {\n%s\n};\n'
                 'static const ls_text_frame_t %s_frame = { %s_z, %d, %d };\n'
                 '/* Before app_main (PSRAM and the heap are up by then), so the\n'
@@ -506,6 +509,35 @@ def job_fonts(out_dir, sources):
                 % (arr, len(z), c_bytes(z), arr, arr, len(z), len(raw), arr, arr, arr, len(raw)))
         write_if_changed(os.path.join(out_dir, os.path.basename(src)), head + body + tail)
         print('ls_fontpack: %s %d bytes -> %d' % (os.path.basename(src), len(raw), len(z)))
+
+
+def job_words(src, name, out_h):
+    with open(src, encoding='utf-8') as f:
+        text = f.read()
+    m = re.search(r'static\s+const\s+char\s+%s\s*\[\s*(\d+)\s*\]\s*=\s*' % re.escape(name), text)
+    if not m:
+        raise GenError('%s: no %s' % (src, name))
+    end = re.compile(r'(?:\s*"(?:[^"\\\n]|\\.)*")+\s*;').match(text, m.end())
+    if not end:
+        raise GenError('%s: %s is not one run of literals' % (src, name))
+    raw, _, _ = literal_run([t for t in tokens(end.group(0)) if t[0] == 'str'], 0, src)
+    n = int(m.group(1))
+    if len(raw) + 1 != n:
+        raise GenError('%s: %s[%d] has %d bytes' % (src, name, n, len(raw) + 1))
+    raw += b'\0'
+    parts = [raw[i:i + FRAME_MAX] for i in range(0, n, FRAME_MAX)]
+    out = ['#include <stdint.h>', '#include "esp_attr.h"', '#include "ls_textpack.h"',
+           'EXT_RAM_BSS_ATTR static char %s[%d];' % (name, n)]
+    enc = [encode_frame(p) for p in parts]
+    for k, z in enumerate(enc):
+        out.append('static const uint8_t %s_z%d[%d] = {\n%s\n};' % (name, k, len(z), c_bytes(z)))
+    out.append('__attribute__((constructor)) static void %s_unpack(void)\n{' % name)
+    for k, z in enumerate(enc):
+        out.append('    static const ls_text_frame_t f%d = { %s_z%d, %d, %d };' % (k, name, k, len(z), len(parts[k])))
+        out.append('    (void)ls_text_unpack_into(&f%d, %s + %d, %d);' % (k, name, k * FRAME_MAX, len(parts[k])))
+    out.append('}')
+    write_if_changed(out_h, HEAD + text[:m.start()] + '\n'.join(out) + text[end.end():])
+    print('ls_words: %s %d bytes -> %d' % (name, n, sum(len(z) for z in enc)))
 
 
 def main(argv):
@@ -529,6 +561,8 @@ def main(argv):
             job_i18n(argv[2], argv[3], argv[4])
         elif len(argv) >= 4 and argv[1] == 'fonts':
             job_fonts(argv[2], argv[3:])
+        elif len(argv) == 5 and argv[1] == 'words':
+            job_words(argv[2], argv[3], argv[4])
         else:
             print(__doc__)
             return 2

@@ -26,7 +26,7 @@ if baseline:
 else:include=cc/'include'
 exe=out/('test_carto_pan_before.exe' if baseline else 'test_carto_pan.exe')
 subprocess.run(['gcc',*(['-DMAPFAST_BASELINE'] if baseline else []),'-O2','-g','-Wall','-Wextra','-I'+str(include),str(root/'bench/tests/test_carto_pan.c'),*map(str,sources),'-lm','-o',str(exe)],check=True,cwd=root)
-p=subprocess.run([str(exe),next((v for v in sys.argv[1:] if not v.startswith('--')),str(root/'data/franklin_mini.ctile'))],cwd=root,env=dict(os.environ,MAPFAST_RGB565=str(out/"map.rgb565")),capture_output=True,text=True)
+p=subprocess.run([str(exe),next((v for v in sys.argv[1:] if not v.startswith('--')),str(root/'data/sample_mini.ctile'))],cwd=root,env=dict(os.environ,MAPFAST_RGB565=str(out/"map.rgb565")),capture_output=True,text=True)
 if p.returncode:print(p.stdout,p.stderr);p.check_returncode()
 print(p.stdout,end='')
 (out/('pan-before.txt' if baseline else 'pan-after.txt')).write_text(p.stdout)

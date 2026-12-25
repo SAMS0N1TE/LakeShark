@@ -53,6 +53,8 @@ class FakeBoard:
         self.up = None                  # the upload in progress
         self.corrupt = False
         self.lose = 0                   # lines to lose on the way, as an overrun does
+        self.cut = 0                    # lines that arrive without their middle, the verb gone too
+        self.bare = True                # answers a line with @ in front without its echo
         self.feed = False
         self.out = bytearray()
         self.cv = threading.Condition()
@@ -80,7 +82,9 @@ class FakeBoard:
 
     def line(self, text):
         self.lines_in.append(text)
-        if text:
+        if self.bare and text.startswith("@"):
+            text = text[1:]
+        elif text:
             self.say("lakeshark> " + text)          # the console echoes what it ran
         w = text.split()
         if not w:
@@ -102,6 +106,9 @@ class FakeBoard:
 
     def app(self, w):
         cmd = w[1] if len(w) > 1 else ""
+        if self.cut and self.up and self.up["seq"] == 7:
+            self.cut -= 1
+            return self.say("APP ERR args use list|put|data|end|rm|info|rx|svc|stop")
         if cmd == "put":
             if len(w) != 5 or not re.fullmatch(r"[\w.-]+\.lap", w[2]) or len(w[4]) != 64:
                 return self.say("APP ERR args invalid upload arguments")
@@ -109,7 +116,7 @@ class FakeBoard:
             if size < 52 or size > 524288:
                 return self.say("APP ERR size app must be 52..524288 bytes")
             self.up = {"name": w[2], "size": size, "sha": w[4], "data": bytearray(), "seq": 0}
-            return self.say("APP OK put chunk=72 next=0")
+            return self.say("APP OK put chunk=72 next=0" + (" bare=@" if self.bare else ""))
         if cmd in ("data", "end") and not self.up:
             return self.say("APP ERR state no upload in progress")
         if cmd == "data":
@@ -285,15 +292,13 @@ def main():
     serial.Serial = FakeSerial                         # what lsweb.Board opens
 
     work = Path(tempfile.mkdtemp(prefix="lsdk-install-"))
-    try:
-        app = sdk.new_app("demo", "blank", work)
-        res = sdk.build(app)
-    except Exception as e:
-        print("SKIP: cannot build an app here (%s)" % e)
-        return 0
+    app = sdk.new_app("demo", "blank", work)
+    res = sdk.build(app)
     if not res.ok:
-        print("SKIP: the build failed:", res.problems)
-        return 0
+        # Only a PC without the board's compiler has nothing to test. A new app that does not build is the fault.
+        gone = res.error_code == "compiler_missing"
+        print("SKIP: no board compiler" if gone else "FAIL: a new app does not build: %s" % res.problems)
+        return 0 if gone else 1
     data = Path(res.lap).read_bytes()
 
     import lsweb
@@ -385,6 +390,24 @@ def main():
     check("install over serial (no bridge)", board.apps.get("demo.lap") == data and reply == "APP OK end demo.lap", reply)
     check("  progress went up to the whole file", seen and seen[-1] == len(data) and seen == sorted(seen))
 
+    # several boards on USB: nothing goes to one that nobody named
+    from types import SimpleNamespace
+    ports, desk = lapboard.board_ports, lapboard._desk
+    try:
+        one, two = (SimpleNamespace(device="COM%d" % (900 + i), serial_number="S%d" % i) for i in (1, 2))
+        lapboard._desk = lambda: {}
+        lapboard.board_ports = lambda: [one]
+        check("the only board is the board", lapboard.SerialLink().port == "COM901")
+        lapboard.board_ports = lambda: [one, two]
+        try:
+            check("of two boards none is guessed", False, lapboard.SerialLink().port)
+        except lapboard.BoardError as e:
+            check("of two boards none is guessed", str(e).startswith("2 boards on USB") and "COM902" in str(e), str(e))
+        lapboard._desk = lambda: {"board": "S1"}
+        check("the desk's own board is known", lapboard.SerialLink().port == "COM901")
+    finally:
+        lapboard.board_ports, lapboard._desk = ports, desk
+
     # 5. a corrupted chunk
     board.corrupt = True
     try:
@@ -406,6 +429,29 @@ def main():
     except lapboard.BoardError as e:
         check("a lost line is sent again", False, e)
     board.lose = 0
+
+    # 8. the same with the verb gone, which a board reports as wrong arguments
+    board.apps.clear()
+    board.ids.clear()
+    board.cut = 1
+    said = []
+    try:
+        name, manifest, reply = lapboard.install(lk, data, lambda a, b, t: said.append(t))
+        check("a line without its verb is sent again", board.apps.get("demo.lap") == data and reply == "APP OK end demo.lap", reply)
+        check("  and the progress said so", any("sending again" in t for t in said), said[-5:])
+    except lapboard.BoardError as e:
+        check("a line without its verb is sent again", False, e)
+    board.cut = 0
+
+    # Firmware from before the unechoed row gets the rows it knows.
+    for bare in (True, False):
+        board.bare = bare
+        board.lines_in.clear()
+        r = lapboard.SerialLink(opener=lambda p: _opened()).install(data, name)
+        rows = [l for l in board.lines_in if "app data" in l]
+        check("rows %s echo on %s firmware" % (("without", "new") if bare else ("with", "old")),
+              r.startswith("APP OK end") and len(rows) > 5 and all(l.startswith("@") == bare for l in rows), r)
+    board.bare = True
 
     print("FAIL: %d" % len(FAILS) if FAILS else "PASS: all")
     return 1 if FAILS else 0

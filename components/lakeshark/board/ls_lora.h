@@ -36,7 +36,7 @@ typedef enum {
 #define LS_LORA_CAP_RX_WIDE     (1u << 7)  /* sweeps and FSK listening past 960 MHz    */
 #define LS_LORA_CAP_FSK_STREAM  (1u << 8)  /* ls_fsk_cfg_t.stream and its reads        */
 #define LS_LORA_CAP_FSK_DETECT  (1u << 9)  /* ls_fsk_cfg_t.preamble_detect_bits        */
-#define LS_LORA_CAP_RX_EXT      (1u << 10) /* LR2021: measured receive 104-2740 MHz    */
+#define LS_LORA_CAP_RX_EXT      (1u << 10) /* LR2021: measured receive 84-2740 MHz     */
 #define LS_LORA_CAP_CHIP_PROGRAMS (1u << 12) /* scan and sweep images match this ROM */
 #define LS_LORA_CAP_FLRC        (1u << 11) /* LR2021: ls_fsk_cfg_t.flrc sessions        */
 
@@ -55,11 +55,12 @@ typedef enum {
 #define LS_LORA_RX_HF_MAX_HZ    2500000000u
 
 /* The LR2021's measured receive range, past the datasheet bands: a signal
-   tracks a retune continuously from 104 to 2740 MHz. Below about 100 MHz the
-   image calibration fails; above about 2750 MHz the synthesiser does not
-   lock. The LF input serves everything below 1500 MHz (it beats the HF input
+   tracks a retune continuously from 84 to 2740 MHz. SetRfFrequency stops at
+   100 MHz, so below it the driver writes the synthesiser itself and checks
+   its lock (LR20XX_ROM_TUNE_MIN_HZ); 50 of 50 cold starts locked at 84.0 MHz
+   and none of 10 at 83.5. Above about 2750 MHz it does not lock either. The LF input serves everything below 1500 MHz (it beats the HF input
    from 960 to 1440 MHz), the HF input the rest. Receive only. */
-#define LS_LORA_RX_EXT_MIN_HZ   104000000u
+#define LS_LORA_RX_EXT_MIN_HZ   84000000u
 #define LS_LORA_RX_EXT_LF_MAX_HZ 1499999999u
 #define LS_LORA_RX_EXT_MAX_HZ   2740000000u
 
@@ -485,6 +486,12 @@ uint32_t  ls_lora_busy_tick_waits(void);   /* BUSY waits that slept a tick, sinc
    asked over SPI instead, one GetStatus a call. Call it from a task, never
    from an ISR - it does I2C or SPI. */
 int       ls_lora_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db);
+/* True when the packet the last ls_lora_poll returned came with a header that
+   says it carries no checksum: the chip then has nothing to check and calls it
+   good, damaged or not. A protocol that always sends a checksum drops these; a
+   listening tool shows them marked. False with implicit headers, where the
+   chip has no header to read. */
+bool      ls_lora_rx_no_crc(void);
 
 /* Receive-only activity poll. Caller holds the radio lease. No payload or TX.
  * Latched IRQ observations are lower bounds, not decoded/identified drones. */

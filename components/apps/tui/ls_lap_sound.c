@@ -8,6 +8,8 @@
 #endif
 #define MIX_N 2048u
 #define MIC_N 4096u
+#define MIC_BLOCK 512u
+#define MIC_BLOCKS 4                       /* at most in one pass: more than the hardware can keep */
 #define WAV_MAX 960000u
 static atomic_flag lock = ATOMIC_FLAG_INIT;
 #if !LAP_DEVICE
@@ -67,7 +69,7 @@ typedef struct {
 static EXT_RAM_BSS_ATTR mix_channel p4_mix_slots[LS_LAP_CONTEXTS][3];
 #define p4_mix (p4_mix_slots[ls_lap_context_index()])
 static uint32_t mixed_at;
-static bool mixed_clock;
+static bool mixed_clock, mixing;           /* mixing: the last pass had something to play */
 static unsigned active_mixers(void) {
     unsigned n=0; for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) n+=atomic_load(&ls_lap_av_actives[i]); return n;
 }
@@ -78,7 +80,8 @@ static EXT_RAM_BSS_ATTR struct {
     lap_operation_t status;
     int16_t pcm[MIC_N];
     unsigned head, tail;
-    uint32_t total;
+    uint32_t total, lost, last;            /* lost: the count so far; last: when something came, ms */
+    unsigned waiting;                      /* the simulator's stand-in for the DMA */
 } p4_mic_slots[LS_LAP_CONTEXTS];
 #define p4_mic (p4_mic_slots[ls_lap_context_index()])
 
@@ -98,6 +101,8 @@ static int new_id(void) {
     return serial;
 }
 bool ls_lap_mic_active(void) { for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(atomic_load(&mic_indicators[i])) return true; return false; }
+static atomic_uint sounded_ms;
+bool ls_lap_sound_playing(void) { const unsigned t = atomic_load(&sounded_ms); return t && (int32_t)(ls_lap_av_now() - t) < 1000; }
 static int access(uint32_t hw) { return ls_lap_av_access(hw, false); }
 static void reset_mix(void) {
     memset(p4_mix, 0, sizeof(p4_mix));
@@ -389,6 +394,201 @@ static void finish(struct stream *s, bool record, int error) {
     s->status.error = error;
     s->status.transferred = s->bytes;
 }
+/* The microphone, up to a block: what is waiting, never waited for. Less than a block: that was all. */
+#if LAP_DEVICE
+static int mic_take(int16_t *pcm) {
+    static EXT_RAM_BSS_ATTR int16_t stereo[2 * MIC_BLOCK];
+    size_t bytes = 0;
+    if (ls_audio_hw_read_waiting(stereo, sizeof(stereo), &bytes) != ESP_OK)
+        return LAP_IO_EIO;
+    for (unsigned j = 0; j < bytes / 4; j++)
+        pcm[j] = stereo[j * 2];
+    return bytes / 4;
+}
+static unsigned mic_lost(void) {
+    const uint32_t all = ls_audio_hw_read_lost() / 4, more = (all - p4_mic.lost) & 0x3fffffff;
+    p4_mic.lost = all;
+    return more;
+}
+static void mic_begin(void) {              /* what lay there was heard before the app asked */
+    static EXT_RAM_BSS_ATTR int16_t old[MIC_BLOCK];
+    for (int i = 0; i < MIC_BLOCKS && mic_take(old) == (int)MIC_BLOCK; i++) {}
+    (void)mic_lost();
+}
+#else
+/* As the board's driver does it: 80 ms are kept, what comes on top of that is lost. */
+static int mic_take(int16_t *pcm) {
+    unsigned n = p4_mic.waiting < MIC_BLOCK ? p4_mic.waiting : MIC_BLOCK;
+    p4_mic.waiting -= n;
+    for (unsigned j = 0; j < n; j++)
+        pcm[j] = ((p4_mic.total + j) % 32 < 16) ? sim_mic_level : -sim_mic_level;
+    if (sim_input)
+        for (unsigned got = 0, again = 0; got < n && again < 2;) {
+            unsigned k = fread(pcm + got, sizeof(*pcm), n - got, sim_input);
+            got += k;
+            if (got == n)
+                break;
+            again = k ? 0 : again + 1;     /* round again; a file with nothing in it is given up */
+            clearerr(sim_input);
+            fseek(sim_input, 44, SEEK_SET);
+        }
+    return n;
+}
+static unsigned mic_lost(void) {
+    const unsigned n = p4_mic.lost;
+    p4_mic.lost = 0;
+    return n;
+}
+static void mic_begin(void) { p4_mic.waiting = p4_mic.lost = 0; }
+static void mic_hear(unsigned ms) {
+    p4_mic.waiting += ms * 16;
+    if (p4_mic.waiting <= 1280)
+        return;
+    const unsigned gone = p4_mic.waiting - 1280;
+    p4_mic.waiting = 1280;
+    p4_mic.lost += gone;
+    if (sim_input)
+        fseek(sim_input, 2L * gone, SEEK_CUR);
+}
+#endif
+static void mic_fail(void) {
+    p4_mic.status.error = LAP_IO_EIO;
+    p4_mic.status.state = LAP_OPERATION_DONE;
+#if LAP_DEVICE
+    audio_out_capture_release();
+#endif
+    p4_mic.acquired = false;
+    atomic_store(&mic_indicator, false);
+    if (p4_streams[1].id && p4_streams[1].status.state != LAP_OPERATION_DONE)
+        finish(&p4_streams[1], true, LAP_IO_EIO);
+}
+static void mic_record(const int16_t *pcm, unsigned got) {
+    struct stream *s = &p4_streams[1];
+    if (!s->id || s->status.state == LAP_OPERATION_DONE)
+        return;
+    if (!s->started) {
+        s->started = true;
+        s->file = fopen(s->path, "wb");
+        if (!s->file || !header(s->file, 0))
+            finish(s, true, LAP_IO_EIO);
+        else {
+            s->status.state = LAP_OPERATION_READY;
+            fseek(s->file, 44, SEEK_SET);
+        }
+    }
+    if (!s->file)
+        return;
+    unsigned k = got;
+    if (k > (s->limit - s->bytes) / 2)
+        k = (s->limit - s->bytes) / 2;
+    static EXT_RAM_BSS_ATTR uint8_t data[2 * MIC_BLOCK];
+    for (unsigned j = 0; j < k; j++) {
+        data[2 * j] = pcm[j];
+        data[2 * j + 1] = (uint16_t)pcm[j] >> 8;
+    }
+    unsigned written = fwrite(data, 2, k, s->file);
+    s->bytes += written * 2;
+    s->status.transferred = s->bytes;
+    if (written != k)
+        finish(s, true, LAP_IO_EIO);
+    else if (s->bytes == s->limit)
+        finish(s, true, 0);
+}
+static void mic_pass(uint32_t now) {
+    static EXT_RAM_BSS_ATTR int16_t pcm[MIC_BLOCK];
+    for (int i = 0, got = MIC_BLOCK; i < MIC_BLOCKS && got == (int)MIC_BLOCK; i++) {
+        got = mic_take(pcm);
+        if (got < 0 || (!got && now - p4_mic.last > 1000)) {      /* a second of nothing is no microphone */
+            mic_fail();
+            return;
+        }
+        if (!got)
+            break;
+        p4_mic.last = now;
+        mic_record(pcm, got);
+        for (int j = 0; j < got; j++) {
+            if (p4_mic.head - p4_mic.tail == MIC_N)
+                p4_mic.status.dropped++;
+            else
+                p4_mic.pcm[p4_mic.head++ % MIC_N] = pcm[j];
+        }
+        p4_mic.total += got;
+        p4_mic.status.transferred = p4_mic.total;
+    }
+    const unsigned gone = mic_lost();      /* this pass came too late for these */
+    p4_mic.status.dropped += gone;
+    if (p4_streams[1].id && p4_streams[1].status.state != LAP_OPERATION_DONE)
+        p4_streams[1].status.dropped += gone;
+}
+/* One hardware-rate mix across every resident, regardless of which slot
+   the IO scheduler visits first. Each channel consumes exactly once.
+   The time since the last pass is played in one go, up to what a channel can
+   hold (128 ms); a sound that starts begins with a block. The speaker's queue
+   keeps a second and is not fed over 200 ms, so nothing here waits for it. */
+static bool mix_pass(uint32_t now) {
+    static EXT_RAM_BSS_ATTR int16_t output[512];
+    const unsigned elapsed = now - mixed_at, most = mixing ? MIX_N : 512;
+    unsigned due = elapsed > most / 16 ? most : elapsed * 16;
+    if (!due)
+        return false;
+    mixed_at = now;
+    mixing = false;
+#if LAP_DEVICE
+    const bool dropping = audio_is_muted() || audio_out_live_active() || audio_out_ring_avail() >= 6400 ||
+                          !audio_out_app_cues_available();
+#else
+    const bool dropping = sim_muted || sim_live;
+#endif
+    for (unsigned n; due; due -= n) {
+        n = due > 512 ? 512 : due;
+        uint32_t before[LS_LAP_CONTEXTS][3];
+        for (unsigned s = 0; s < LS_LAP_CONTEXTS; s++)
+            for (int i = 0; i < 3; i++)
+                before[s][i] = p4_mix_slots[s][i].consumed;
+        bool any = false, lost = dropping;
+        for (unsigned j = 0; j < n; j++) {
+            int32_t sum = 0;
+            bool voice=false;
+            for(unsigned s=0;s<LS_LAP_CONTEXTS;s++) if(atomic_load(&ls_lap_av_actives[s]))
+                voice=voice||p4_mix_slots[s][2].head!=p4_mix_slots[s][2].tail;
+            for(unsigned s=0;s<LS_LAP_CONTEXTS;s++) if(atomic_load(&ls_lap_av_actives[s]))
+            for (int i = 0; i < 3; i++) {
+                mix_channel *m=&p4_mix_slots[s][i];
+                if (m->head != m->tail) {
+                    any = true;
+                    m->consumed++;
+                    int volume = m->volume;
+                    if (i != 2 && voice)
+                        volume = volume * m->duck / 100;
+                    sum += (int32_t)m->pcm[m->tail++ % MIX_N] * volume / 100;
+                }
+            }
+            output[j] = sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum;
+        }
+#if LAP_DEVICE
+        if (any && !dropping)              /* no waiting: another writer has the queue, or it was taken away */
+            lost = !audio_write_cue_wait(output, n, 0);
+#else
+        host_audio.count = n;
+        host_audio.frames += n;
+        memcpy(host_audio.pcm, output, n * sizeof(*output));
+        if (sim_output && any)
+            fwrite(output, sizeof(*output), n, sim_output);
+#endif
+        if (lost)
+            for (unsigned s = 0; s < LS_LAP_CONTEXTS; s++)
+                for (int i = 0; i < 3; i++)
+                    p4_mix_slots[s][i].dropped += p4_mix_slots[s][i].consumed - before[s][i];
+        mixing = mixing || any;
+    }
+    if (mixing)
+        atomic_store(&sounded_ms, now | 1u);
+#if LAP_DEVICE
+    if (mixing && !dropping)
+        audio_out_play_now();
+#endif
+    return mixing;
+}
 bool ls_lap_sound_service(void) {
     if (!av_take(&lock))
         return true;
@@ -447,22 +647,24 @@ bool ls_lap_sound_service(void) {
             }
         }
         if (s->file) {
-            unsigned room = MIX_N - (p4_mix[s->channel].head - p4_mix[s->channel].tail), n = s->remaining / 2;
-            if (n > 512)
-                n = 512;
-            if (n > room)
-                n = room;
+            /* As much as the mixer has taken: a block a pass was too little for a late one. */
             static EXT_RAM_BSS_ATTR uint8_t data[1024];
-            if (n && fread(data, 2, n, s->file) != n)
-                finish(s, false, LAP_IO_EIO);
-            else if (n) {
+            for (unsigned n; s->file && (n = MIX_N - (p4_mix[s->channel].head - p4_mix[s->channel].tail)) > 0;) {
+                if (n > s->remaining / 2)
+                    n = s->remaining / 2;
+                if (n > 512)
+                    n = 512;
+                if (fread(data, 2, n, s->file) != n) {
+                    finish(s, false, LAP_IO_EIO);
+                    break;
+                }
                 for (unsigned j = 0; j < n; j++)
                     p4_mix[s->channel].pcm[p4_mix[s->channel].head++ % MIX_N] =
                         (int16_t)(data[2 * j] | (unsigned)data[2 * j + 1] << 8);
                 s->remaining -= n * 2;
                 s->bytes += n * 2;
                 s->status.transferred = s->bytes;
-                if (!s->remaining)
+                if (s->remaining < 2)
                     finish(s, false, 0);
             }
         }
@@ -480,136 +682,26 @@ bool ls_lap_sound_service(void) {
             atomic_store(&mic_indicator, false);
         } else {
             p4_mic.acquired = true;
+            p4_mic.last = ls_lap_av_now();
+            mic_begin();
             p4_mic.status.state = LAP_OPERATION_READY;
         }
 #else
         p4_mic.acquired = true;
+        p4_mic.last = p4_paced = ls_lap_av_now();
+        mic_begin();
         p4_mic.status.state = LAP_OPERATION_READY;
 #endif
     }
     uint32_t now = ls_lap_av_now();
-    unsigned elapsed = now - p4_paced;
-    unsigned n = elapsed > 32 ? 512 : elapsed * 16;
-    if (n)
-        p4_paced = now;
-    if (p4_mic.acquired && !p4_mic.status.error && n) {
-        static EXT_RAM_BSS_ATTR int16_t pcm[512];
-        unsigned got = n;
-#if LAP_DEVICE
-        static EXT_RAM_BSS_ATTR int16_t stereo[1024];
-        size_t bytes = 0;
-        if (ls_audio_hw_read(stereo, n * 4, &bytes) != ESP_OK) {
-            p4_mic.status.error = LAP_IO_EIO;
-            p4_mic.status.state = LAP_OPERATION_DONE;
-            audio_out_capture_release();
-            p4_mic.acquired = false;
-            atomic_store(&mic_indicator, false);
-            if (p4_streams[1].id && p4_streams[1].status.state != LAP_OPERATION_DONE)
-                finish(&p4_streams[1], true, LAP_IO_EIO);
-            got = 0;
-        } else {
-            got = bytes / 4;
-            for (unsigned j = 0; j < got; j++)
-                pcm[j] = stereo[j * 2];
-        }
-#else
-        for (unsigned j = 0; j < got; j++)
-            pcm[j] = ((p4_mic.total + j) % 32 < 16) ? sim_mic_level : -sim_mic_level;
-        if (sim_input) {
-            got = fread(pcm, sizeof(*pcm), n, sim_input);
-            if (!got) {
-                clearerr(sim_input);
-                fseek(sim_input, 44, SEEK_SET);
-            }
-        }
+#if !LAP_DEVICE
+    if (p4_mic.acquired && !p4_mic.status.error)
+        mic_hear(now - p4_paced);
 #endif
-        if (p4_streams[1].id && p4_streams[1].status.state != LAP_OPERATION_DONE) {
-            struct stream *s = &p4_streams[1];
-            if (!s->started) {
-                s->started = true;
-                s->file = fopen(s->path, "wb");
-                if (!s->file || !header(s->file, 0))
-                    finish(s, true, LAP_IO_EIO);
-                else {
-                    s->status.state = LAP_OPERATION_READY;
-                    fseek(s->file, 44, SEEK_SET);
-                }
-            }
-            if (s->file) {
-                unsigned k = got;
-                if (k > (s->limit - s->bytes) / 2)
-                    k = (s->limit - s->bytes) / 2;
-                static EXT_RAM_BSS_ATTR uint8_t data[1024];
-                for (unsigned j = 0; j < k; j++) {
-                    data[2 * j] = pcm[j];
-                    data[2 * j + 1] = (uint16_t)pcm[j] >> 8;
-                }
-                unsigned written = fwrite(data, 2, k, s->file);
-                s->bytes += written * 2;
-                s->status.transferred = s->bytes;
-                if (written != k)
-                    finish(s, true, LAP_IO_EIO);
-                else if (s->bytes == s->limit)
-                    finish(s, true, 0);
-            }
-        }
-        for (unsigned j = 0; j < got; j++) {
-            if (p4_mic.head - p4_mic.tail == MIC_N)
-                p4_mic.status.dropped++;
-            else
-                p4_mic.pcm[p4_mic.head++ % MIC_N] = pcm[j];
-        }
-        p4_mic.total += got;
-        p4_mic.status.transferred = p4_mic.total;
-    }
-    static EXT_RAM_BSS_ATTR int16_t output[512];
-    /* One hardware-rate mix across every resident, regardless of which slot
-       the IO scheduler visits first. Each channel consumes exactly once. */
-    unsigned mix_elapsed=now-mixed_at;
-    n=mix_elapsed>32?512:mix_elapsed*16;
-    if(n) mixed_at=now;
-    bool any = false;
-#if LAP_DEVICE
-    bool dropping = audio_is_muted() || audio_out_live_active() || audio_out_ring_avail() >= 6400 ||
-                    !audio_out_app_cues_available();
-#else
-    bool dropping = sim_muted || sim_live;
-#endif
-    for (unsigned j = 0; j < n; j++) {
-        int32_t sum = 0;
-        bool voice=false;
-        for(unsigned s=0;s<LS_LAP_CONTEXTS;s++) if(atomic_load(&ls_lap_av_actives[s]))
-            voice=voice||p4_mix_slots[s][2].head!=p4_mix_slots[s][2].tail;
-        for(unsigned s=0;s<LS_LAP_CONTEXTS;s++) if(atomic_load(&ls_lap_av_actives[s]))
-        for (int i = 0; i < 3; i++) {
-            mix_channel *m=&p4_mix_slots[s][i];
-            if (m->head != m->tail) {
-                any = true;
-                m->consumed++;
-                if (dropping)
-                    m->dropped++;
-                int volume = m->volume;
-                if (i != 2 && voice)
-                    volume = volume * m->duck / 100;
-                sum += (int32_t)m->pcm[m->tail++ % MIX_N] * volume / 100;
-            }
-        }
-        output[j] = sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum;
-    }
-#if LAP_DEVICE
-    if (any && !dropping) {
-        audio_write_cue(output, n);
-        audio_out_play_now();
-    }
-#else
-    if (n) {
-        host_audio.count = n;
-        host_audio.frames += n;
-        memcpy(host_audio.pcm, output, n * sizeof(*output));
-    }
-    if (sim_output && n && any)
-        fwrite(output, sizeof(*output), n, sim_output);
-#endif
+    p4_paced = now;
+    if (p4_mic.acquired && !p4_mic.status.error)
+        mic_pass(now);
+    const bool any = mix_pass(now);
     for(unsigned s=0;s<LS_LAP_CONTEXTS;s++) if(atomic_load(&ls_lap_av_actives[s]))
         for (int i = 0; i < 3; i++) busy=busy||p4_mix_slots[s][i].head!=p4_mix_slots[s][i].tail;
     av_give(&lock);

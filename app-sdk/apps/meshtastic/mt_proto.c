@@ -2,7 +2,7 @@
    (Copyright (C) Meshtastic LLC and contributors, GPL-3.0): field numbers,
    enum values, the slot rule, preset names, module behaviour. GPL-3.0. */
 #include "mt_proto.h"
-#include "mt_aes.h"
+#include "lap_crypt.h"
 #include "mt_pki.h"
 #include <stdio.h>
 #include <string.h>
@@ -174,9 +174,9 @@ void mt_crypt(const uint8_t *key, int key_len, uint32_t from, uint32_t id, uint8
     uint8_t iv[16] = {0};
     put32(iv, id);
     put32(iv + 8, from);
-    mt_aes_t a;
-    mt_aes_setkey(&a, key, key_len);
-    mt_aes_ctr(&a, iv, buf, n);
+    lap_aes_t a;
+    lap_aes_key(&a, key, (size_t)key_len);
+    lap_aes_ctr(&a, iv, buf, n);
 }
 
 /* ---- protobuf: just what these messages use -------------------------- */
@@ -361,6 +361,33 @@ int mt_position_encode(double lat, double lon, int32_t alt, uint32_t time, int p
 }
 
 static float as_float(uint64_t v) { const uint32_t u = (uint32_t)v; float f; memcpy(&f, &u, 4); return f; }
+
+static void environment_field(void *ctx, int f, int wt, uint64_t v, const uint8_t *data, size_t len)
+{
+    mt_environment_t *e = ctx;
+    (void)data; (void)len;
+    if (wt != 5 || f < 1 || f > 3) return;
+    const float value = as_float(v);
+    if ((f == 1 && value >= -90 && value <= 65) ||
+        (f == 2 && value >= 0 && value <= 100) ||
+        (f == 3 && value >= 300 && value <= 1150)) {
+        e->value[f-1] = value;
+        e->mask |= 1u << (f-1);
+    }
+}
+
+static void environment_message(void *ctx, int f, int wt, uint64_t v, const uint8_t *data, size_t len)
+{
+    mt_environment_t *e = ctx;
+    if (f == 1 && wt == 5) e->time = (uint32_t)v;
+    if (f == 3 && wt == 2 && !walk(data,len,environment_field,e)) e->mask = 0;
+}
+
+bool mt_environment_decode(const uint8_t *in, size_t n, mt_environment_t *env)
+{
+    memset(env,0,sizeof(*env));
+    return walk(in,n,environment_message,env) && env->mask;
+}
 
 static void device_field(void *ctx, int f, int wt, uint64_t v, const uint8_t *data, size_t len)
 {
@@ -733,7 +760,7 @@ int mt_chset_url(const mt_chset_t *s, char *out, int cap)
     const int head = (int)sizeof(URL_HEAD) - 1;
     if (n < 0 || cap < head + (n + 2) / 3 * 4 + 1) return -1;
     memcpy(out, URL_HEAD, (size_t)head);
-    mt_b64_encode(b, n, out + head, cap - head);
+    lap_b64_encode(b, (size_t)n, out + head, cap - head);
     int j = head;                                   /* base64url, unpadded */
     for (int i = head; out[i]; i++) {
         if (out[i] == '=') continue;
@@ -756,7 +783,7 @@ bool mt_chset_parse(const char *url, mt_chset_t *s, bool *add)
     char *q = strchr(clean, '?');                   /* a query after the fragment */
     if (q) *q = 0;
     uint8_t raw[720];
-    const int n = mt_b64_decode(clean, raw, sizeof(raw));
+    const int n = lap_b64_decode(clean, raw, sizeof(raw));
     return n > 0 && mt_chset_decode(raw, (size_t)n, s);
 }
 

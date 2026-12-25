@@ -60,6 +60,32 @@ LS_CASE(finalization_preserves_pcm_metadata_and_resolves_same_second_collision)
     LS_EQ_INT(pcm[0], -400); LS_EQ_INT(pcm[799], 399); fclose(f);
     cleanup();
 }
+LS_CASE(a_descrambled_call_is_marked_and_an_older_sidecar_still_reads)
+{
+    setup();
+    call_meta_t m = {.time = 1791374400, .hz = 851000000, .talkgroup = 42,
+        .source = 123, .rate = 8000, .gps = true, .lat = 42.1, .lon = -71.2,
+        .descrambled = true};
+    int16_t pcm[800]; for (int i = 0; i < 800; ++i) pcm[i] = (int16_t)(i - 400);
+    LS_CHECK(call_recorder_begin(&r, &m, true));
+    call_recorder_pcm(&r, pcm, 800); flush();
+    call_recorder_end(&r, false); flush();
+    LS_EQ_INT(call_store_scan(root, entries, 12), 1);
+    LS_CHECK_MSG(entries[0].meta.descrambled, "the mark did not survive the card");
+
+    /* A card written before the tenth field existed: nine fields, and the
+       call reads back as one heard in the clear rather than being dropped. */
+    char side[CALL_PATH_MAX + 8];
+    snprintf(side, sizeof(side), "%s.meta", entries[0].path);
+    FILE *f = fopen(side, "w"); LS_CHECK(f);
+    fprintf(f, "%lld,%u,%u,%u,%u,%u,%u,%.8f,%.8f\n", (long long)1791374400, 100u,
+            851000000u, 42u, 123u, 8000u, 1u, 42.1, -71.2);
+    LS_EQ_INT(fclose(f), 0);
+    LS_EQ_INT(call_store_scan(root, entries, 12), 1);
+    LS_CHECK_MSG(!entries[0].meta.descrambled, "an older sidecar read as descrambled");
+    LS_EQ_INT(entries[0].meta.talkgroup, 42);
+    cleanup();
+}
 LS_CASE(encryption_and_minimum_length_remove_partial_files)
 {
     setup(); capture(1791374400, 42, 0, true); capture(1791374400, 42, 101, false);

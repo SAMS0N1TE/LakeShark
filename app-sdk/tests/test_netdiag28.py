@@ -6,12 +6,14 @@ lssim answers lap_ping/lap_dns/lap_arp/lap_net_info from its fixed LAN
 iperf2 checks talk to listeners this test opens on 127.0.0.1."""
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 SDK=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(SDK))
@@ -59,57 +61,56 @@ class NetDiag28(unittest.TestCase):
 
     def test_lan_scan_finds_the_fixture_lan_and_saves_csv(self):
         # udpdrop keeps the SSDP search off the real network.
-        text=run('lan_scan','1:udpdrop=1;900:key=w',905,folder=self.dir)
-        for ip,vendor in [('192.0.2.1','TP-Link'),('192.0.2.3','Espressif'),('192.0.2.10','Raspberry Pi'),
-                          ('192.0.2.23','Philips Hue'),('192.0.2.42','Synology')]:
-            self.assertRegex(text,r'%s\s+\d\.\d ms\s+%s'%(ip.replace('.',r'\.'),vendor))
-        self.assertIn('6 hosts',text)
-        self.assertIn('ARP 254/254  PING 253/253',text)
-        self.assertIn('24:0a:c4:4c:53:03  sim',text)          # the mDNS fixture names .3
+        text=run('lan_scan','1:udpdrop=1;1400:key=x',1405,folder=self.dir)
+        for ip in ('192.0.2.1','192.0.2.3','192.0.2.10','192.0.2.23','192.0.2.42'):
+            self.assertRegex(text,r'%s\s+\d\.\d ms'%ip.replace('.',r'\.'))
+        self.assertIn('5 HERE, 0 AWAY',text)
+        self.assertRegex(text,r'o sim\s+192\.0\.2\.3 ')        # the mDNS fixture names .3
         files=list(Path(self.dir).glob('sdcard/apps_data/lan_scan/scan_*.csv'))
         self.assertEqual(len(files),1,text[-2000:])
         rows=files[0].read_text().splitlines()
-        self.assertEqual(rows[0],'ip,mac,vendor,rtt_ms,name,ssdp_server,found_by,open_ports')
-        self.assertEqual(len(rows),7)
-        self.assertIn('192.0.2.10,dc:a6:32:4c:53:0a,Raspberry Pi,1.',rows[4])
-        self.assertIn('192.0.2.2,02:4c:53:00:00:02,this board,',rows[2])
+        self.assertEqual(rows[0],'state,name,ip,mac,maker,rtt_ms,own_name,ssdp_server,first_seen,last_seen,looks,open_ports')
+        self.assertEqual(len(rows),6)
+        self.assertIn('192.0.2.10,dc:a6:32:4c:53:0a,Raspberry Pi,1.',rows[3])
+        self.assertNotIn('192.0.2.2,','\n'.join(rows))         # the board itself is not on the list
 
     def test_lan_scan_wide_has_one_row_per_host(self):
-        text=run('lan_scan','1:udpdrop=1',900,grid='160x45',folder=self.dir)
-        self.assertRegex(text,r'192\.0\.2\.10\s+dc:a6:32:4c:53:0a\s+Raspberry Pi\s+1\.\d ms')
+        text=run('lan_scan','1:udpdrop=1',1000,grid='160x45',folder=self.dir)
+        self.assertRegex(text,r'192\.0\.2\.10\s+Raspberry Pi\s+1\.\d ms')
 
     def test_lan_scan_without_network(self):
         text=run('lan_scan','1:udpdrop=1',120,folder=self.dir,hw='sd')     # no Wi-Fi fitted
-        self.assertIn('No network: join Wi-Fi in LINK (W)',text)
-        text=run('net_diag','1:netdown=1;5:key=8',40,folder=self.dir)
-        self.assertIn('no network',text)
+        self.assertIn('NO NETWORK',text)
+        self.assertIn('Join Wi-Fi in LINK',text)
+        text=run('net_diag','1:netdown=1;5:key=0',40,folder=self.dir)
+        self.assertIn('No network',text)
         self.assertIn('Link      down',text)
 
     def test_traceroute_dns_and_info(self):
-        text=run('net_diag','10:key=3;20:key=s',200,folder=self.dir)
+        text=run('net_diag','10:key=6;20:key=s',200,folder=self.dir)
         self.assertRegex(text,r'1\s+192\.0\.2\.1\s+5\.30')
         self.assertRegex(text,r'3\s+203\.0\.113\.9\s')
         self.assertRegex(text,r'4\s+198\.51\.100\.\d+\s')
         self.assertRegex(text,r'@\s+4\s+198\.51\.100\.')           # the chain ends at the destination node
         self.assertNotRegex(text,r'[O@*o.]\s+5\s+\S')               # and stops there
         self.assertIn('TRACEROUTE  4 HOPS',text)
-        text=run('net_diag','10:key=4;20:key=s',100,folder=self.dir)        # DNS RACE: five resolvers
+        text=run('net_diag','10:key=7;20:key=s',100,folder=self.dir)        # DNS RACE: five resolvers
         self.assertIn('DNS RACE',text)
         self.assertRegex(text,r'198\.51\.100\.\d+')
-        text=run('net_diag','10:key=4;20:key=s;40:key=e;42:dialogtext=nowhere.invalid;250:key=s',400,folder=self.dir)
+        text=run('net_diag','10:key=7;20:key=s;40:key=e;42:dialogtext=nowhere.invalid;250:key=s',400,folder=self.dir)
         self.assertIn('NXDOMAIN',text)
         self.assertIn('No such name',text)
-        text=run('net_diag','5:key=2;8:key=s;100:key=8',150,folder=self.dir)
+        text=run('net_diag','5:key=5;8:key=s;100:key=0',150,folder=self.dir)
         self.assertIn('Ethernet  not available',text)
         self.assertIn('Gateway   192.0.2.1',text)
         self.assertRegex(text,r'192\.0\.2\.1\s+50:c7:bf:4c:53:01')
 
     def test_ping_counts_and_timeouts(self):
-        text=run('net_diag','10:key=2;20:key=e;22:dialogtext=192.0.2.99;24:key=s',200,folder=self.dir)
+        text=run('net_diag','10:key=5;20:key=e;22:dialogtext=192.0.2.99;24:key=s',200,folder=self.dir)
         self.assertRegex(text,r'sent \d+\s+received 0\s+lost [1-9]')
         self.assertIn('100%',text)
         self.assertIn('timeout',text)
-        text=run('net_diag','10:key=2;20:key=e;22:dialogtext=192.0.2.10;24:key=s',300,folder=self.dir)
+        text=run('net_diag','10:key=5;20:key=e;22:dialogtext=192.0.2.10;24:key=s',300,folder=self.dir)
         self.assertRegex(text,r'sent (\d+)\s+received \1\s+lost 0 ')
         self.assertRegex(text,r'seq=\d+\s+192\.0\.2\.10\s+ttl=64\s+1\.\d\d ms')
 
@@ -117,7 +118,7 @@ class NetDiag28(unittest.TestCase):
         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('127.0.0.1',0)); s.settimeout(10)
         port=s.getsockname()[1]
         try:
-            text=run('net_diag','10:key=7;20:key=e;22:dialogtext=dc-a6-32-4c-53-0a;30:key=c;32:dialogtext=127.0.0.1:%d;40:key=s'%port,
+            text=run('net_diag','10:key=9;20:key=e;22:dialogtext=dc-a6-32-4c-53-0a;30:key=c;32:dialogtext=127.0.0.1:%d;40:key=s'%port,
                      80,folder=self.dir)
             data,_=s.recvfrom(2048)
         finally:
@@ -127,31 +128,29 @@ class NetDiag28(unittest.TestCase):
 
     def test_board_keys_replace_the_softkey_line(self):
         # The board's finger-sized keys (lap_ui_keys), not a row of [KEY] text.
-        text=run('net_diag','5:key=2',20,folder=self.dir)       # PULSE opens first; 2 is PING
+        text=run('net_diag','5:key=5',20,folder=self.dir)       # 5 is PING
         self.assertNotIn('[START]',text)
         self.assertRegex(text,r'\|\W*START\W*\|')
-        self.assertRegex(text,r'\|\W*PING\W*\|')              # the < PING > tab strip
-        self.assertIn('2/8',text)
+        self.assertRegex(text,r'DROPS\s+SITE\s+PULSE\s+PING')     # the page keys, the open tool on the fourth
         text=run('throughput','',20,folder=self.dir)
         self.assertNotIn('[START]',text)
-        self.assertRegex(text,r'\|\W*RATE\W*\|')
+        self.assertRegex(text,r'\|\W*MEASURE\W*\|')
         text=run('lan_scan','1:udpdrop=1',20,folder=self.dir)
         self.assertNotIn('[SCAN]',text)
         self.assertRegex(text,r'\|\W*STOP\W*\|')              # scanning: SCAN reads STOP
 
     def test_art_panels(self):
         # Each app draws its picture inside the board's bezel, not bare text.
-        text=run('net_diag','10:key=2;20:key=s',100,folder=self.dir)
+        text=run('net_diag','10:key=5;20:key=s',100,folder=self.dir)
         self.assertIn('===PING',text)                              # the tab's bezel, title on the rule
         self.assertRegex(text,r'\| LS \|[-.<>o]+\| 192\.0\.2\.1 \|')   # the path to the host
         self.assertIn('RTT ms',text)                               # the framed braille graph
-        text=run('lan_scan','1:udpdrop=1',900,folder=self.dir)
+        text=run('lan_scan','1:udpdrop=1',300,folder=self.dir)
         self.assertIn('ROUTER',text)
-        self.assertRegex(text,r'[+`]-- 192\.0\.2\.42')            # hosts branch off the trunk
-        self.assertRegex(text,r'SWEEP [.:o@]+')                    # the subnet strip
+        self.assertRegex(text,r'[@o:]{6,}')                        # the subnet strip while it looks
         text=run('throughput','',20,folder=self.dir)
-        self.assertIn('===SPEED',text)
-        self.assertRegex(text,r'=+O=+')                            # the gauge's hub on its base
+        self.assertIn('WI-FI HERE',text)
+        self.assertIn('NO PLACE MEASURED YET',text)
 
     def test_iperf2_tcp(self):
         srv=socket.socket(); srv.bind(('127.0.0.1',0)); srv.listen(1); srv.settimeout(20)
@@ -180,6 +179,46 @@ class NetDiag28(unittest.TestCase):
         self.assertEqual(bytes(got[:24]),bytes(24))                # iperf2 client header, no flags
         self.assertEqual(bytes(got[24:34]),b'0123456789')
         self.assertRegex(text,r'TCP 10\.0 s  [\d.]+ MB  [\d.]+ Mbit/s')
+
+    def test_a_phone_measures_both_ways(self):
+        """A stand-in for the phone's page: the stream to it, a block from it that breaks off, the answer."""
+        env=lsdk.host_env()
+        for k in ('LAPSIM_DLL','LSSIM_FRAMES','LAPSIM_HW'): env.pop(k,None)
+        env.update(LAPSIM='throughput',LAPSIM_SCRIPT='2:key=t;3:key=t;4:key=t;5:key=s;12:dialogpick=1',LAPSIM_CONSENT='grant',LAPSIM_RADIO='none',LSSIM_GRID='52x70')
+        p=subprocess.Popen([str(LSSIM),'lap','-A','4','-d','-f','9000'],cwd=self.dir,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                           text=True,errors='replace',creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+        def ask(head,body=b''):
+            for _ in range(200):
+                try: s=socket.create_connection(('127.0.0.1',8080),20); break
+                except OSError: time.sleep(.02)
+            s.sendall(head.encode()+b'\r\n\r\n'+body); return s
+        def all_of(s):
+            got=b''
+            while True:
+                b=s.recv(65536)
+                if not b: s.close(); return got
+                got+=b
+        try:
+            page=all_of(ask('GET / HTTP/1.1'))
+            self.assertIn(b'How fast is it here?',page)
+            self.assertIn(b'const T=5000',page)
+            self.assertIn(b'404',all_of(ask('GET /other HTTP/1.1'))[:20])
+            self.assertIn(b'409',all_of(ask('POST /up HTTP/1.1'))[:20])     # nothing to take before the first half
+            down=len(all_of(ask('GET /down HTTP/1.1')))
+            up=ask('POST /up HTTP/1.1\r\nContent-Length: 99000000'); up.settimeout(.2); t=time.time()
+            while time.time()-t<.5:                      # the simulator's clock runs several times faster
+                try: up.sendall(b'x'*4096)
+                except OSError: pass
+            up.close()
+            told=all_of(ask('GET /end HTTP/1.1')).decode()
+        finally: text=p.communicate(timeout=120)[0]
+        self.assertEqual(p.returncode,0,text[-3000:])
+        self.assertNotIn('simulator contract:',text)
+        self.assertGreater(down,100000)
+        to,fro=re.search(r'([\d.]+) Mbit/s to the phone\n([\d.]+) Mbit/s from it',told).groups()
+        self.assertIn(' DONE ',text)
+        self.assertRegex(text,r'> to the phone\s+%s'%re.escape(to))
+        self.assertGreater(float(fro),0)
 
     def test_iperf2_udp_reads_the_server_report(self):
         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('127.0.0.1',0)); s.settimeout(30)

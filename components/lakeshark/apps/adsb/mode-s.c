@@ -31,6 +31,7 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+#include "../../core/ls_mem_plain.h"
 #include "mode-s.h"
 #include <time.h>
 #include "esp_attr.h"
@@ -43,6 +44,7 @@
 #define MODE_S_ICAO_CACHE_TTL 60
 
 static EXT_RAM_BSS_ATTR uint16_t maglut[129 * 129 * 2];
+LS_PLAIN_STATIC(maglut);
 static int maglut_initialized = 0;
 
 void mode_s_init(mode_s_t *self)

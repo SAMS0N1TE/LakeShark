@@ -21,13 +21,14 @@ if(NOT CONFIG_LS_PANEL_RUNTIME)
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/tui/desk/")
 endif()
 
-# LAKE TV's screen goes with its receiver (LS_HAS_LAKE_TV): T-Display only.
-if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4)
-    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/scr_tv\\.c$")
+# LAKE TV's screen goes with its receiver (LS_HAS_LAKE_TV): the T-Display
+# and the CoreP4X.
+if(NOT CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_BOARD_M5_COREP4X)
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_tv|ls_aim)\\.c$")
 endif()
 
 if(CONFIG_LS_LR2021_ONLY)
-    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_cell|ls_catch_ui)\.c$")
+    list(FILTER APPS_C_SRCS EXCLUDE REGEX "/(scr_cell|scr_cell_list|cell_who|cell_here|ls_catch_ui)\.c$")
 else()
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_catch_stub\.c$")
 endif()
@@ -44,13 +45,25 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND (CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_L
     list(FILTER APPS_C_SRCS EXCLUDE REGEX "/ls_font_(mono_11|mono_13|mono_14|mono_16|mono_24|cyr)\\.c$")
 endif()
 
-if(CONFIG_LS_PANEL_RUNTIME)
-    list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/apps/meshtastic/qrcodegen.c)
-endif()
+# LINK's phone code, and the desk's.
+list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/qrcodegen.c)
+# The text being edited: NOTES here, lap_edit in apps.
+list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/ls_textbuf.c)
 
 # The pure half of app-sdk/lib/lap_ids (file format, UUIDs, name lines): the
 # firmware's Bluetooth names (tui/ls_ble_names.c) read the files the apps do.
 list(APPEND APPS_C_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_ids_fmt.c)
+
+# What DRONES, SWEEP, WARDRIVE, SUB-GHZ and CELL WATCH take from app-sdk/lib: in the image where those screens are, which is
+# every board without modules and the CoreP4X (LS_APP_MODULES_SMALL). Elsewhere it goes into their modules.
+set(LS_SCREEN_LIB ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_sky.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_room.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_spot.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_press.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_bits.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_cross.c)
+ls_modules_filter(LS_SCREEN_LIB "app-sdk/lib/")
+list(APPEND APPS_C_SRCS ${LS_SCREEN_LIB})
 
 idf_component_register(
     SRCS ${APPS_C_SRCS} ${APPS_CPP_SRCS}
@@ -59,6 +72,9 @@ idf_component_register(
     REQUIRES espressif__mdns ls_textpack espressif__elf_loader mbedtls console esp_timer libcarto pmtiles meshcore esp_event esp_wifi esp_netif lwip esp_hw_support esp_app_format nvs_flash esp_mm bsp_extra esp32_p4_wifi6_touch_lcd_4b espressif__esp_lcd_touch_gt911 esp_http_client esp_http_server json vfs lakeshark esp_adc esp_driver_jpeg chmorgan__esp-file-iterator chmorgan__esp-audio-player david-cermak__libssh)
 
 target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../data/drone-watch/defaults.json" TEXT)
+if(CONFIG_LS_BOARD_M5_COREP4X)      # no Wi-Fi to fetch outlines with: the image brings its own (ls_globe.c)
+    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_LIST_DIR}/../../data/coast/coast.lsp" BINARY)
+endif()
 
 # Firmware modules: built from the same tree with the firmware's own flags,
 # before this component compiles, because the image carries their hashes,
@@ -73,12 +89,14 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LS_APP_MODULES)
         COMMAND ${LS_MOD_PY} ${CMAKE_CURRENT_LIST_DIR}/modules/build_modules.py
                 --project ${LS_MOD_PROJECT} --build ${CMAKE_BINARY_DIR}
         BYPRODUCTS ${LS_MOD_OUT}/ls_mod_exports.S ${LS_MOD_OUT}/ls_mod_table.inc ${LS_MOD_OUT}/ls_mod_config.h
+                   ${LS_MOD_OUT}/ls_mod_weak.ld
         COMMENT "Building firmware modules"
         VERBATIM)
     add_dependencies(${COMPONENT_LIB} ls_modules_gen)
     set_source_files_properties(${LS_MOD_OUT}/ls_mod_exports.S PROPERTIES GENERATED TRUE)
     target_sources(${COMPONENT_LIB} PRIVATE ${LS_MOD_OUT}/ls_mod_exports.S)
     target_include_directories(${COMPONENT_LIB} PUBLIC ${LS_MOD_OUT})
+    target_link_options(${COMPONENT_LIB} INTERFACE "-T${LS_MOD_OUT}/ls_mod_weak.ld")
 endif()
 
 # The Ukrainian table (tui/ls_i18n_uk.h, edited as it is) built into zstd
@@ -128,6 +146,20 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION AND (CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_L
     target_sources(${COMPONENT_LIB} PRIVATE ${LS_FONT_GEN_OUT})
     set_source_files_properties(${LS_FONT_GEN_OUT} PROPERTIES
         INCLUDE_DIRECTORIES ${CMAKE_CURRENT_LIST_DIR}/tui)
+endif()
+
+# The translator's 144 KB of words, packed the same way, where the image holds every app.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_LS_BOARD_M5_COREP4X)
+    set(LS_XL_DIR ${CMAKE_CURRENT_LIST_DIR}/tui/xlate)
+    set(LS_XL_OUT ${CMAKE_CURRENT_BINARY_DIR}/xlate/mt_xlate_es_en_z.h)
+    add_custom_command(OUTPUT ${LS_XL_OUT}
+        COMMAND ${LS_I18N_PY} ${LS_I18N_GEN} words ${LS_XL_DIR}/mt_xlate_es_en.h XL_POOL ${LS_XL_OUT}
+        DEPENDS ${LS_I18N_GEN} ${LS_TEXT_DIR}/gen/lszstd.py ${LS_XL_DIR}/mt_xlate_es_en.h
+        COMMENT "Packing the translator's words"
+        VERBATIM)
+    set_source_files_properties(${LS_XL_DIR}/mt_xlate.c PROPERTIES
+        COMPILE_DEFINITIONS LS_XLATE_PACKED=1 INCLUDE_DIRECTORIES ${CMAKE_CURRENT_BINARY_DIR}/xlate
+        OBJECT_DEPENDS ${LS_XL_OUT})
 endif()
 
 # The web screen's page (ls_rterm.c), its scripts inline and gzipped here so
@@ -192,11 +224,11 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
          ${CMAKE_CURRENT_LIST_DIR}/tui/lap3d/*.c)
     foreach(f ls_tui.c ls_tui_screen.c ls_tui_chrome.c ls_tui_ui.c ls_tui_touch.c ls_tui_inset.c
               ls_glyph.c ls_font_mono_11.c ls_font_mono_13.c ls_font_mono_14.c ls_font_mono_16.c ls_font_mono_24.c ls_font_cyr.c
-              ls_font_list.c ls_text.c ls_textbuf.c ls_map_ink.c ls_pixel_wf.c ls_waterfall.c
+              ls_font_list.c ls_text.c ls_map_ink.c ls_pixel_wf.c ls_waterfall.c
               ls_audio_analysis.c ls_audio_overview.c
               ls_audio_tools.c ls_audio_layers.c
               ls_wf_source.c ls_radio_panel.c ls_stroke.c ls_anim.c ls_globe.c
-              ls_cartocore.c ls_theme.c ls_i18n.c ls_map.c screens/ext/scr_map.c ls_lap_api.c)
+              ls_slide.c ls_slide_ui.c ls_slide_big.c ls_sheet.c ls_cartocore.c ls_theme.c ls_i18n.c ls_map.c screens/ext/scr_map.c ls_lap_api.c)
         list(APPEND LS_HOT_TUI ${CMAKE_CURRENT_LIST_DIR}/tui/${f})
     endforeach()
     set_source_files_properties(${LS_HOT_TUI} PROPERTIES COMPILE_OPTIONS "-O2;-mno-save-restore")
@@ -212,12 +244,32 @@ if(L3_PROFILE)
     set_property(SOURCE ${LS_LAP3D} APPEND PROPERTY COMPILE_DEFINITIONS L3_PROFILE)
 endif()
 
+# Weather snapshots change at most once a second on a stationary map.
+# Keep the size optimisation here independent of the hot basemap loops.
+if(NOT CONFIG_LS_APP_MODULES)
+    set_property(SOURCE tui/wx/ls_wx.c tui/wx/ls_wx_worker.c tui/wx/ls_wx_layer.c
+        APPEND PROPERTY COMPILE_OPTIONS -Os -msave-restore)
+    if(CONFIG_COMPILER_OPTIMIZATION_PERF)
+        set_property(SOURCE tui/screens/ext/scr_map.c tui/ls_cartocore.c tui/ls_map.c
+            APPEND PROPERTY COMPILE_OPTIONS -msave-restore)
+    endif()
+endif()
+
 # Optimize across the SDK/UI translation units without lowering the renderer's
 # -O2 setting. This component has no object-specific linker placement rules.
 # Keep the IRAM capture producer as an ordinary object, outside the LTO unit.
-if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+if((CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_BOARD_M5_COREP4X) AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+    # Keep the legacy MAP loops at -O2. Share RISC-V register save and
+    # restore sequences across the many screen and archive helpers.
+    set_property(SOURCE tui/screens/ext/scr_map.c tui/ls_cartocore.c tui/ls_map.c
+        APPEND PROPERTY COMPILE_OPTIONS -msave-restore)
     target_compile_options(${COMPONENT_LIB} PRIVATE -flto=auto)
     target_link_options(${COMPONENT_LIB} INTERFACE -flto=auto)
+    # Texts without the up to 3 bytes behind each that let the next one start on a
+    # multiple of four. Here at the link this reaches the texts of the LTO unit only.
+    # As a compile option it would also take the alignment from every byte array, and
+    # some of those are stacks and I/Q buffers.
+    target_link_options(${COMPONENT_LIB} INTERFACE -malign-data=natural)
     set_property(SOURCE ${CMAKE_CURRENT_LIST_DIR}/tui/experiments/pager_iq_radio.c
         APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
     # A weak fallback definition stays outside the LTO unit: inside it, the
@@ -235,4 +287,10 @@ if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
             endif()
         endif()
     endforeach()
+endif()
+
+# TRIAL: the DSI driver's own 2D-DMA copy (ls_slide_big.c).
+if(CONFIG_LS_SWIPE_TRIAL)
+    idf_component_get_property(ls_lcd_dir esp_lcd COMPONENT_DIR)
+    target_include_directories(${COMPONENT_LIB} PRIVATE ${ls_lcd_dir}/priv_include)
 endif()

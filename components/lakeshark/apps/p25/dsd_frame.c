@@ -259,7 +259,7 @@ processFrame(dsd_opts *opts, dsd_state *state)
            passed BCH by the time it gets here, so it is an LDU2, and ignoring
            it left its 180 ms body unread: the sync hunt then ran through it
            and usually locked on the LDU2 after the next LDU1, orphaning that
-           one too. On a 154.7850 capture of 2026-09-23, four LDU2s in a row
+           one too. On a VHF capture of 2026-09-23, four LDU2s in a row
            went that way - each LDU1 between them never found - which is 720
            ms of voice for one missed sync. Decoding it keeps the frame
            alignment, plays its nine frames and reads the ESS the next LDU1

@@ -13,7 +13,7 @@ static struct {
     TaskHandle_t receiver, writer;
     QueueHandle_t queue;
     uint64_t total, next;
-    uint32_t errors, overwritten, sd_drops, generation;
+    uint32_t errors, split, overwritten, sd_drops, generation;
     uint32_t channel_count;
     int16_t peak;
     bool scan, record;
@@ -67,7 +67,8 @@ static void zb_writer(void *arg)
             file = zb_pcap_open();
             if (!file) atomic_store(&zb_failed, session);
         }
-        if (file && (got ? !ls_154_pcap_append(file, r.wall_us, r.frame.psdu, r.frame.length)
+        if (file && (got ? !ls_154_pcap_append(file, r.wall_us, r.frame.psdu, r.frame.length,
+                                              r.frame.channel, r.frame.rssi_half_dbm, r.frame.lqi_quarter_db)
                          : fflush(file) != 0)) {
             fclose(file);
             file = NULL;
@@ -78,34 +79,64 @@ static void zb_writer(void *arg)
 
 static bool zb_active(void) { return s_exp_active && s_exp_engine == LR20XX_ENGINE_ZB; }
 
+/* One received frame into the ring and, when a card records, to its writer. */
+static void zb_take(const uint8_t *psdu, uint8_t length, const lr20xx_engine_packet_t *meta, int64_t us)
+{
+    zb_record_t r = {.generation = zb.generation};
+    lr20xx_zb_frame_t *f = &r.frame;
+    memcpy(f->psdu, psdu, length);
+    f->timestamp_us = us;
+    f->channel = s_exp_channel;
+    f->length = length;
+    if (meta) {
+        f->rssi_half_dbm = (int16_t)(meta->rssi_dbm * 2);
+        f->lqi_quarter_db = (uint8_t)(meta->snr_db * 4);
+    }
+    f->fcs_ok = ls_154_fcs_ok(f->psdu, length);
+    if (zb.total - zb.next == ZB_SLOTS) { zb.next++; zb.overwritten++; }
+    zb_ring[zb.total++ % ZB_SLOTS] = *f;
+    if (meta && (!zb.peak || f->rssi_half_dbm > zb.peak)) zb.peak = f->rssi_half_dbm;
+    zb.channel_count++;
+    if (zb.record && atomic_load(&zb_failed) != r.generation) {
+        struct timeval now;
+        gettimeofday(&now, NULL);
+        r.wall_us = (int64_t)now.tv_sec * 1000000 + now.tv_usec - (esp_timer_get_time() - us);
+        if (!xQueueSend(zb.queue, &r, 0)) zb.sd_drops++;
+    }
+}
+
+/* What the FIFO held, with the start of a frame still arriving kept for the
+   next read. Under the radio lock. */
+#define ZB_FIFO 256
+static EXT_RAM_BSS_ATTR uint8_t zb_fifo[ZB_FIFO];
+
+static void zb_unpack(size_t n, const lr20xx_engine_packet_t *meta, int64_t us)
+{
+    uint8_t len[8];
+    size_t at, rest;
+    unsigned count = ls_154_split(zb_fifo, n, meta->length, len, 8, &at, &rest);
+    if (at || !count) zb.errors++;
+    if (count > 1 || rest) zb.split++;
+    for (unsigned i = 0; i < count; i++) {
+        /* The level and LQI are the newest frame's, the last one split off. */
+        zb_take(zb_fifo + at, len[i], i + 1 == count && len[i] == meta->length ? meta : NULL, us);
+        at += len[i];
+    }
+    zb_kept = rest < 127 ? rest : 0;
+    if (zb_kept) memmove(zb_fifo, zb_fifo + at, zb_kept);
+}
+
 static void zb_receive(void *arg)
 {
     for (;;) {
         ls_lora_hw_lock();
         bool active = zb_active();
         if (active) {
-            zb_record_t r = {.generation = zb.generation};
-            lr20xx_zb_frame_t *f = &r.frame;
             lr20xx_engine_packet_t meta;
-            int n = exp_poll_locked(f->psdu, sizeof f->psdu, &meta, &f->timestamp_us);
-            if (n > 0) {
-                f->channel = s_exp_channel;
-                f->length = n;
-                f->rssi_half_dbm = (int16_t)(meta.rssi_dbm * 2);
-                f->lqi_quarter_db = (uint8_t)(meta.snr_db * 4);
-                f->fcs_ok = ls_154_fcs_ok(f->psdu, n);
-                if (zb.total - zb.next == ZB_SLOTS) { zb.next++; zb.overwritten++; }
-                zb_ring[zb.total++ % ZB_SLOTS] = *f;
-                if (!zb.channel_count || f->rssi_half_dbm > zb.peak) zb.peak = f->rssi_half_dbm;
-                zb.channel_count++;
-                if (zb.record && atomic_load(&zb_failed) != r.generation) {
-                    struct timeval now;
-                    gettimeofday(&now, NULL);
-                    r.wall_us = (int64_t)now.tv_sec * 1000000 + now.tv_usec -
-                                (esp_timer_get_time() - f->timestamp_us);
-                    if (!xQueueSend(zb.queue, &r, 0)) zb.sd_drops++;
-                }
-            } else if (n < 0) zb.errors++;
+            int64_t us = 0;
+            int n = exp_poll_locked(zb_fifo + zb_kept, sizeof zb_fifo - zb_kept, &meta, &us);
+            if (n > 0) zb_unpack(zb_kept + (size_t)n, &meta, us);
+            else if (n < 0) { zb.errors++; zb_kept = 0; }
         }
         ls_lora_hw_unlock();
         ulTaskNotifyTake(pdTRUE, active ? 1 : portMAX_DELAY);
@@ -134,7 +165,8 @@ static esp_err_t zb_start_locked(unsigned channel, bool record)
         }
     }
     zb.total = zb.next = 0;
-    zb.errors = zb.overwritten = zb.sd_drops = zb.channel_count = 0;
+    zb.errors = zb.split = zb.overwritten = zb.sd_drops = zb.channel_count = 0;
+    zb.peak = 0;
     if (++zb.generation == 0) ++zb.generation;
     atomic_store(&zb_recording, zb.record ? zb.generation : 0);
     xTaskNotifyGive(zb.receiver);
@@ -165,6 +197,7 @@ static esp_err_t zb_hop_locked(unsigned channel)
     esp_err_t err = exp_program();
     if (err != ESP_OK) (void)zb_stop_locked();
     zb.channel_count = 0;
+    zb.peak = 0;
     return err;
 }
 
@@ -173,7 +206,7 @@ esp_err_t lr20xx_zb_hop(unsigned channel)
 
 bool lr20xx_zb_read(lr20xx_zb_frame_t *out)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return false;
     bool got = out && zb.next < zb.total;
     if (got) *out = zb_ring[zb.next++ % ZB_SLOTS];
     ls_lora_hw_unlock();
@@ -183,7 +216,9 @@ bool lr20xx_zb_read(lr20xx_zb_frame_t *out)
 static void zb_print_frame(const lr20xx_zb_frame_t *f)
 {
     ls_154_header_t h;
-    printf("ch=%u rssi=%.1f len=%u ", f->channel, f->rssi_half_dbm * 0.5, f->length);
+    printf("ch=%u rssi=", f->channel);
+    if (f->rssi_half_dbm) printf("%.1f", f->rssi_half_dbm * 0.5); else putchar('-');
+    printf(" len=%u ", f->length);
     if (ls_154_parse(f->psdu, f->length, &h)) {
         static const char *const types[] = {"beacon", "data", "ack", "cmd"};
         printf("type=%s seq=", types[h.type]);
@@ -201,21 +236,26 @@ static void zb_print_frame(const lr20xx_zb_frame_t *f)
         else putchar('-');
         if (h.has_nwk) printf(" nwk=%u %04X->%04X radius=%u seq=%u", h.nwk_type, h.nwk_src,
                               h.nwk_dst, h.radius, h.nwk_seq);
+        if (h.has_aux) printf(" key=%u.%u count=%lu", h.aux_key_id, h.aux_key_seq, (unsigned long)h.aux_counter);
+        if (h.has_aux_src) printf(" by=%016llX", (unsigned long long)h.aux_src);
+        if (h.has_cmd) printf(" cmd=%u", h.cmd);
+        if (h.has_epid) printf(" epid=%016llX", (unsigned long long)h.epid);
+        if (h.has_beacon) printf(" join=%s", h.permit_join ? "open" : "closed");
     } else printf("type=? seq=- pan=- -->-");
     printf(" fcs=%s\n", f->fcs_ok ? "ok" : "bad");
 }
 
 static void zb_status(void)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) { (void)lr_busy(); return; }
     uint64_t end = zb.total;
     unsigned generation = zb.generation, channel = s_exp_channel;
     bool active = zb_active(), record = zb.record;
-    unsigned lost = zb.overwritten, errors = zb.errors, sd_drops = zb.sd_drops;
+    unsigned lost = zb.overwritten, errors = zb.errors, split = zb.split, sd_drops = zb.sd_drops;
     ls_lora_hw_unlock();
-    printf("zb %s ch=%u frames=%llu overwritten=%u errors=%u sd_drops=%u pcap=%s\n",
+    printf("zb %s ch=%u frames=%llu overwritten=%u errors=%u split=%u sd_drops=%u pcap=%s\n",
            active ? "running" : "stopped", active ? channel : 0, (unsigned long long)end,
-           lost, errors, sd_drops, !record ? "off" :
+           lost, errors, split, sd_drops, !record ? "off" :
            atomic_load(&zb_failed) == generation ? "write error" : "enabled");
     for (uint64_t i = end > 8 ? end - 8 : 0; i < end; i++) {
         lr20xx_zb_frame_t f;
@@ -229,7 +269,7 @@ static void zb_status(void)
 
 static esp_err_t zb_scan(unsigned ms)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = zb_start_locked(11, true);
     if (err == ESP_OK) zb.scan = true;
     ls_lora_hw_unlock();
@@ -249,7 +289,7 @@ static esp_err_t zb_scan(unsigned ms)
         ls_lora_hw_unlock();
         if (err != ESP_OK) break;
         printf("ch=%u frames=%u peak_rssi=", ch, count);
-        if (count) printf("%.1f\n", peak * 0.5); else puts("-");
+        if (count && peak) printf("%.1f\n", peak * 0.5); else puts("-");
     }
     ls_lora_hw_lock();
     if (zb_active()) {

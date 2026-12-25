@@ -309,6 +309,8 @@ static int read_rx(void *data, int cap, lap_packet_meta_t *m) {
     m->dropped = hw.drops;
     if (hw.drops)
         m->flags |= LAP_DATA_GAP;
+    if (hw.mod == LAP_MOD_LORA && ls_lora_rx_no_crc())
+        m->flags |= LAP_DATA_NO_CRC;
     m->rssi_tenths_dbm = level(r);
     m->snr_tenths_db = level(s);
     if (!hw.edges) {

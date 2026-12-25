@@ -326,6 +326,8 @@ def main():
         suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_p25_lr_dmr_tap.py"))
         suite.addTests(unittest.defaultTestLoader.discover(
+            str(ROOT / "bench/tests"), pattern="test_dmr_iq_take.py"))
+        suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_p25_lr_front_pick.py"))
         suite.addTests(unittest.defaultTestLoader.discover(
             str(ROOT / "bench/tests"), pattern="test_cell_worker.py"))
@@ -933,14 +935,14 @@ class ReleaseSurfaceTests(unittest.TestCase):
 
 class ImportTests(unittest.TestCase):
     def row(self, **extra):
-        return dict(name='Local', frequency_hz=154785000, mode='P25', latitude=43.4,
-                    longitude=-71.6, radius_km=30, **extra)
+        return dict(name='Local', frequency_hz=155000000, mode='P25', latitude=28.5,
+                    longitude=-81.4, radius_km=30, **extra)
 
     def test_csv_aliases_and_frequency_units(self):
-        r=module.normalize({'Frequency':'154.785','Alpha Tag':'Dispatch','Mode':'FMN'},43.4,-71.6,30)
-        self.assertEqual(r['frequency_hz'],154785000)
+        r=module.normalize({'Frequency':'155.000','Alpha Tag':'Dispatch','Mode':'FMN'},28.5,-81.4,30)
+        self.assertEqual(r['frequency_hz'],155000000)
         self.assertEqual(r['mode'],'NFM')
-        self.assertIn('Dispatch|154785000|NFM|0|43.4000000|-71.6000000|30.000|0',module.encode([r]))
+        self.assertIn('Dispatch|155000000|NFM|0|28.5000000|-81.4000000|30.000|0',module.encode([r]))
 
     def test_coordinates_and_unsupported_modes_are_not_guessed(self):
         for field,value in [('latitude',None),('longitude',float('nan')),('mode','P25 Phase II'),('mode','DMR'),('enc',1)]:

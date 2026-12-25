@@ -93,11 +93,11 @@ static double metres(double lat0, double lon0, double lat1, double lon1)
 
 LS_CASE(three_exact_bearings_cross_at_the_transmitter)
 {
-    const double tlat = 43.4510, tlon = -71.6430;
+    const double tlat = 28.5465, tlon = -81.3764;
     ls_df_bearing_t b[3] = {
-        seen(43.4400, -71.6600, tlat, tlon, 0, 6),
-        seen(43.4600, -71.6650, tlat, tlon, 0, 6),
-        seen(43.4380, -71.6300, tlat, tlon, 0, 6),
+        seen(28.5355, -81.3905, tlat, tlon, 0, 6),
+        seen(28.5555, -81.3946, tlat, tlon, 0, 6),
+        seen(28.5335, -81.3657, tlat, tlon, 0, 6),
     };
     ls_fox_fix_t f;
     LS_CHECK(ls_fox_fix(b, 3, &f));
@@ -108,7 +108,7 @@ LS_CASE(three_exact_bearings_cross_at_the_transmitter)
     /* Exact lines: the ellipse is the a priori one, about range x 3 deg. */
     LS_CHECK(f.major_m > 10 && f.major_m < 400);
     LS_CHECK(f.minor_m > 0 && f.minor_m <= f.major_m);
-    LS_NEAR(f.range_m, metres(43.4380, -71.6300, tlat, tlon), 2.0);
+    LS_NEAR(f.range_m, metres(28.5335, -81.3657, tlat, tlon), 2.0);
 }
 
 LS_CASE(two_bearings_give_an_ellipse_along_the_shallow_crossing)
@@ -116,10 +116,10 @@ LS_CASE(two_bearings_give_an_ellipse_along_the_shallow_crossing)
     /* Two places close together on an east-west line, both looking north
        at a transmitter 2 km away: the lines cross at a shallow angle, so
        the fix is far less sure north-south than east-west. */
-    const double tlat = 43.40 + 2000 / M_LAT, tlon = -71.50;
+    const double tlat = 28.4955 + 2000 / M_LAT, tlon = -81.2583;
     ls_df_bearing_t b[2] = {
-        seen(43.40, -71.50 - 300 / mlon(43.40), tlat, tlon, 0, 4),
-        seen(43.40, -71.50 + 300 / mlon(43.40), tlat, tlon, 0, 4),
+        seen(28.4955, -81.2583 - 300 / mlon(28.4955), tlat, tlon, 0, 4),
+        seen(28.4955, -81.2583 + 300 / mlon(28.4955), tlat, tlon, 0, 4),
     };
     ls_fox_fix_t f;
     LS_CHECK(ls_fox_fix(b, 2, &f));
@@ -130,13 +130,13 @@ LS_CASE(two_bearings_give_an_ellipse_along_the_shallow_crossing)
 
 LS_CASE(noisy_bearings_land_inside_their_ellipse)
 {
-    const double tlat = 43.4510, tlon = -71.6430;
+    const double tlat = 28.5465, tlon = -81.3764;
     int inside = 0, trials = 40;
     seed = 99;
     for (int t = 0; t < trials; t++) {
         ls_df_bearing_t b[5];
-        static const double P[5][2] = { { 43.4400, -71.6600 }, { 43.4600, -71.6650 }, { 43.4380, -71.6300 },
-                                        { 43.4650, -71.6350 }, { 43.4450, -71.6500 } };
+        static const double P[5][2] = { { 28.5355, -81.3905 }, { 28.5555, -81.3946 }, { 28.5335, -81.3657 },
+                                        { 28.5605, -81.3698 }, { 28.5405, -81.3822 } };
         for (int i = 0; i < 5; i++) b[i] = seen(P[i][0], P[i][1], tlat, tlon, noise(3.0f), 6.0f);
         ls_fox_fix_t f;
         LS_CHECK(ls_fox_fix(b, 5, &f));
@@ -150,12 +150,12 @@ LS_CASE(noisy_bearings_land_inside_their_ellipse)
 
 LS_CASE(a_line_pointing_away_is_left_out)
 {
-    const double tlat = 43.4510, tlon = -71.6430;
+    const double tlat = 28.5465, tlon = -81.3764;
     ls_df_bearing_t b[4] = {
-        seen(43.4400, -71.6600, tlat, tlon, 0, 6),
-        seen(43.4600, -71.6650, tlat, tlon, 0, 6),
-        seen(43.4380, -71.6300, tlat, tlon, 0, 6),
-        seen(43.4700, -71.6200, tlat, tlon, 180, 6),   /* the back of a figure eight */
+        seen(28.5355, -81.3905, tlat, tlon, 0, 6),
+        seen(28.5555, -81.3946, tlat, tlon, 0, 6),
+        seen(28.5335, -81.3657, tlat, tlon, 0, 6),
+        seen(28.5655, -81.3574, tlat, tlon, 180, 6),   /* the back of a figure eight */
     };
     ls_fox_fix_t f;
     LS_CHECK(ls_fox_fix(b, 4, &f));
@@ -167,8 +167,8 @@ LS_CASE(a_line_pointing_away_is_left_out)
 LS_CASE(parallel_or_too_few_bearings_have_no_fix)
 {
     ls_fox_fix_t f;
-    ls_df_bearing_t b[2] = { { .lat = 43.44, .lon = -71.66, .bearing = 10, .spread = 5 },
-                             { .lat = 43.45, .lon = -71.65, .bearing = 18, .spread = 5 } };
+    ls_df_bearing_t b[2] = { { .lat = 28.5355, .lon = -81.3905, .bearing = 10, .spread = 5 },
+                             { .lat = 28.5455, .lon = -81.3822, .bearing = 18, .spread = 5 } };
     LS_CHECK(!ls_fox_fix(b, 2, &f));
     LS_CHECK(!f.valid);
     LS_CHECK(!ls_fox_fix(b, 1, &f));
@@ -178,11 +178,11 @@ LS_CASE(parallel_or_too_few_bearings_have_no_fix)
 
 LS_CASE(the_hunt_round_trips_as_csv)
 {
-    ls_df_bearing_t b = { .lat = 43.4400123, .lon = -71.6600456, .bearing = 213.4f, .spread = 7.5f, .level = -81.5f };
+    ls_df_bearing_t b = { .lat = 28.5355123, .lon = -81.3905339, .bearing = 213.4f, .spread = 7.5f, .level = -81.5f };
     snprintf(b.source, sizeof(b.source), "RTL, 146.565");
     char line[160];
     ls_fox_csv_line(&b, 1790000123u, line, sizeof(line));
-    LS_EQ_STR(line, "1790000123,43.4400123,-71.6600456,213.4,7.5,-81.5,RTL  146.565\n");
+    LS_EQ_STR(line, "1790000123,28.5355123,-81.3905339,213.4,7.5,-81.5,RTL  146.565\n");
     ls_df_bearing_t back; uint32_t utc = 0;
     LS_CHECK(ls_fox_csv_parse(line, &back, &utc));
     LS_EQ_UINT(utc, 1790000123u);
@@ -211,9 +211,9 @@ LS_CASE(the_hunt_round_trips_as_csv)
 LS_CASE(a_projected_line_ends_where_it_should)
 {
     double lat, lon;
-    ls_fox_project(43.0, -71.0, 90, 1000, &lat, &lon);
-    LS_NEAR(lat, 43.0, 1e-9);
-    LS_NEAR(metres(43.0, -71.0, lat, lon), 1000, 0.5);
-    ls_fox_project(43.0, -71.0, 180, 500, &lat, &lon);
-    LS_NEAR((43.0 - lat) * M_LAT, 500, 0.01);
+    ls_fox_project(28.0955, -80.8450, 90, 1000, &lat, &lon);
+    LS_NEAR(lat, 28.0955, 1e-9);
+    LS_NEAR(metres(28.0955, -80.8450, lat, lon), 1000, 0.5);
+    ls_fox_project(28.0955, -80.8450, 180, 500, &lat, &lon);
+    LS_NEAR((28.0955 - lat) * M_LAT, 500, 0.01);
 }

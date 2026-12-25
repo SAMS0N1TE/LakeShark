@@ -12,7 +12,7 @@ Radio trials on the LoRa chip that may grow into apps of their own.
 ## What it does
 
 EXPERIMENTS lists radio trials. Each row has a badge that says how far along
-it is: IDEA, TRYING or WORKS. Open one to start it and watch its live readout.
+it is: IDEA, TRIAL or WORKS. Open one to start it and watch its live readout.
 One experiment runs at a time. Starting another stops the one that is running.
 
 A running experiment keeps going when you leave the app. When you come back,
@@ -37,17 +37,17 @@ start and say so.
 
 | Name | Badge | Listens for |
 |---|---|---|
-| AVIATION PULSES | TRYING, LR2021 only | 1030 MHz SSR interrogations, 1090 MHz replies and DME pulse pairs |
-| RADIOSONDE | TRYING | DFM-17 weather balloons at 400 to 406 MHz, with their telemetry |
-| LORA MONITOR | TRYING, LR2021 only | MeshCore or Meshtastic traffic on one US mesh frequency, four spreading factors at once |
-| LR433 | TRYING | Tyre pressure sensors, weather sensors and utility meters at 315 to 928 MHz |
-| P25 SITE FINDER | TRYING | P25 Phase 1 sites: the NAC and frame type, VHF and UHF |
-| PAGER RECON | TRYING | POCSAG paging channels: rate, polarity, signal quality and how many pagers they address |
-| RS41 SONDES | TRYING, LR2021 only | Vaisala RS41 weather balloons at 400 to 406 MHz |
-| BAND SURVEY | TRYING | What is active, band by band, across everything the chip can reach |
-| UAT 978 | TRYING, LR2021 only | 978 MHz UAT aircraft and ground uplinks, with error checks |
-| WI-SUN METERS | TRYING, LR2021 only | US Wi-SUN smart meter traffic, 2-FSK modes 1b, 2a and 3 |
-| Z-WAVE SNIFFER | TRYING, LR2021 only | US Z-Wave traffic on the R1, R2 and R3 channels |
+| AVIATION PULSES | TRIAL, LR2021 only | 1030 MHz SSR interrogations, 1090 MHz replies and DME pulse pairs |
+| RADIOSONDE | TRIAL | DFM-17 weather balloons at 400 to 406 MHz, with their telemetry |
+| LORA MONITOR | TRIAL, LR2021 only | MeshCore or Meshtastic traffic on one US mesh frequency, four spreading factors at once |
+| LR433 | TRIAL | Tyre pressure sensors, weather sensors and utility meters at 315 to 928 MHz |
+| P25 SITE FINDER | TRIAL | P25 Phase 1 sites: the NAC and frame type, VHF and UHF |
+| PAGER RECON | TRIAL | POCSAG paging channels: rate, polarity, signal quality and how many pagers they address |
+| RS41 SONDES | TRIAL, LR2021 only | Vaisala RS41 weather balloons at 400 to 406 MHz |
+| BAND SURVEY | TRIAL | What is active, band by band, across everything the chip can reach |
+| UAT 978 | TRIAL, LR2021 only | 978 MHz UAT aircraft and ground uplinks, with error checks |
+| WI-SUN METERS | TRIAL, LR2021 only | US Wi-SUN smart meter traffic, 2-FSK modes 1b, 2a and 3 |
+| Z-WAVE SNIFFER | TRIAL, LR2021 only | US Z-Wave traffic on the R1, R2 and R3 channels |
 
 BURST SCOPE, CARRIER LEVEL and IRIDIUM BURSTS are SD apps now
 (`app-sdk/apps/burst`, `carrier` and `iridium`, from the store). They read

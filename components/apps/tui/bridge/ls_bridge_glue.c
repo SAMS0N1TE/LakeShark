@@ -45,6 +45,10 @@ static BRIDGE_BSS ls_inbox_msg_t s_batch[BATCH];
 static bool s_up;
 static uint32_t s_mark, s_seen_seq;
 static const char *s_why;
+static BRIDGE_BSS ls_bridge_line_t s_line[LS_BRIDGE_LOG];
+static uint32_t s_lines, s_by[2][8];
+static bool s_live[2];
+static uint32_t s_freq[2];
 
 static void up(void)
 {
@@ -59,6 +63,8 @@ void ls_bridge_reset(void)
     s_up = false;
     s_mark = s_seen_seq = 0;
     s_why = NULL;
+    s_lines = 0;
+    memset(s_by, 0, sizeof(s_by));
     up();
     unlock();
 }
@@ -94,18 +100,46 @@ static void links(void)
         .max_text = MT_ROOM, .overhead = 22,
         .tx_on = ls_inbox_tx(LS_NODE_NET_MESHTASTIC),
     };
+    s_live[LSB_MC] = st.running;
+    s_live[LSB_MT] = ls_inbox_live(LS_NODE_NET_MESHTASTIC);
+    s_freq[LSB_MC] = r.freq_hz;
+    s_freq[LSB_MT] = c && c->freq_hz ? c->freq_hz : 906875000u;
     const bool was = s_b.armed;
     lsb_link(&s_b, LSB_MC, &mc);
     lsb_link(&s_b, LSB_MT, &mt);
     if (was && !s_b.armed) s_why = !mc.tx_on ? "MeshCore TX went off" : "MESHTASTIC TX went off";
 }
 
-static void send(const lsb_out_t *o, uint32_t now)
+static bool send(const lsb_out_t *o, uint32_t now)
 {
     bool ok;
     if (o->net == LSB_MC) ok = ls_mesh_send_text_on(o->chan, o->text) == ESP_OK;
     else ok = ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_TEXT, 0, o->chan, o->text, 0, 0) != 0;
     if (!ok) lsb_unsent(&s_b, o, now);
+    return ok;
+}
+
+static void copy(char *out, size_t n, const char *in)
+{
+    size_t i = 0;
+    for (; in[i] && i + 1 < n; i++) out[i] = in[i];
+    while (i && (in[i] & 0xC0) == 0x80 && i-- > 0) {}          /* never half a letter */
+    out[i] = 0;
+}
+
+static void keep(const lsb_in_t *in, const lsb_out_t *o, lsb_verdict_t v, uint32_t now)
+{
+    ls_bridge_line_t *l = &s_line[s_lines++ % LS_BRIDGE_LOG];
+    memset(l, 0, sizeof(*l));
+    l->at_ms = now;
+    l->net = in->net;
+    l->chan = in->chan;
+    l->verdict = (uint8_t)v;
+    if (v == LSB_RELAY) { l->to_chan = o->chan; l->airtime_ms = o->airtime_ms; }
+    else lsb_paired(&s_b, in->net, in->chan, &l->to_chan);
+    copy(l->name, sizeof(l->name), in->from ? in->from : "");
+    copy(l->text, sizeof(l->text), in->text ? in->text : "");
+    if (v < 8) s_by[in->net & 1][v]++;
 }
 
 static void scan(uint32_t now)
@@ -135,7 +169,9 @@ static void scan(uint32_t now)
             .text = m->text,
         };
         lsb_out_t o;
-        if (lsb_offer(&s_b, &in, now, &o) == LSB_RELAY) send(&o, now);
+        const lsb_verdict_t v = lsb_offer(&s_b, &in, now, &o);
+        const bool sent = v == LSB_RELAY && send(&o, now);
+        if (v != LSB_SKIP && v != LSB_OFF) keep(&in, &o, v == LSB_RELAY && !sent ? LSB_OFF : v, now);
     }
 }
 
@@ -188,6 +224,8 @@ bool ls_bridge_pair(uint8_t mt_chan, uint8_t mc_chan, bool on)
     return ok;
 }
 
+bool ls_bridge_running(void) { return s_b.armed; }
+
 bool ls_bridge_status(ls_bridge_status_t *out)
 {
     if (!out) return false;
@@ -208,6 +246,34 @@ bool ls_bridge_status(ls_bridge_status_t *out)
     out->why = s_why;
     unlock();
     return true;
+}
+
+void ls_bridge_view(ls_bridge_view_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    ls_bridge_status(&o->st);
+    lock();
+    links();
+    const uint32_t now = ls_inbox_ms();
+    o->burst = s_b.lim.burst;
+    for (int d = 0; d < 2; d++) {
+        o->live[d] = s_live[d];
+        o->tx[d] = s_b.link[d].tx_on;
+        o->freq_hz[d] = s_freq[d];
+        o->used_ms[d] = lsb_used_ms(&s_b, d, now);
+        o->budget_ms[d] = lsb_budget_ms(&s_b, d);
+        o->duty[d] = s_b.link[d].duty_pct;
+        o->tokens[d] = s_b.rate[d].tokens > 255 ? 255 : (uint8_t)s_b.rate[d].tokens;
+        memcpy(o->verdict[d], s_by[d], sizeof(o->verdict[d]));
+        const uint32_t m = now / 60000u;
+        for (int i = 0; i < LSB_MINUTES; i++) {
+            const uint32_t ago = m - s_b.rate[d].air_min[i];
+            if (s_b.rate[d].air[i] && ago < 60) o->minute_ms[d][59 - ago] = s_b.rate[d].air[i] > 65535 ? 65535 : (uint16_t)s_b.rate[d].air[i];
+        }
+    }
+    o->lines = s_lines < LS_BRIDGE_LOG ? (int)s_lines : LS_BRIDGE_LOG;
+    for (int i = 0; i < o->lines; i++) o->line[i] = s_line[(s_lines - 1u - (uint32_t)i) % LS_BRIDGE_LOG];
+    unlock();
 }
 
 static void print_status(void)

@@ -100,7 +100,7 @@ void rx_tape_draw(const rx_tape_t *t, const rx_pager_counts_t *pc, tui_surface *
     }
 
     if (!pc->tape) {
-        snprintf(buf, sizeof(buf), "%.*s", tw - 1, "tape: POCSAG on an SDR");
+        snprintf(buf, sizeof(buf), "%.*s", tw - 1, pc->chip ? "chip: whole pages only" : "FLEX: whole pages only");
         tui_put_str(sf, a, a.x + 2, a.y + 1, buf, dim);
         return;
     }

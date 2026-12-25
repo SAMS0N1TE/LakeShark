@@ -15,10 +15,30 @@ static uintptr_t allowed(const char *name) {
             return 1;
     return 0;
 }
+/* lap_inspect FILE: its names, or why not. lap_inspect --flip FILE: for each offset on stdin a line, 1 when the
+   file is still taken with that byte turned over: one start of this program for all of them. */
+static int flip(uint8_t *b, size_t n) {
+    lap_app_t m;
+    char why[128];
+    for (unsigned long at; scanf("%lu", &at) == 1;) {
+        if (at >= n)
+            return 2;
+        /* a copy of its own: the check must not lean on what is around it, nor see the one before */
+        uint8_t *one = malloc(n);
+        if (!one)
+            return 2;
+        memcpy(one, b, n);
+        one[at] ^= 0xff;
+        puts(ls_lap_manifest(one, n, &m, why, sizeof(why)) && ls_lap_preflight_resolved(one, n, allowed, why, sizeof(why)) ? "1" : "0");
+        free(one);
+    }
+    return 0;
+}
 int main(int argc, char **argv) {
-    if (argc != 2)
+    const bool flips = argc == 3 && !strcmp(argv[1], "--flip");
+    if (argc != 2 && !flips)
         return 2;
-    FILE *f = fopen(argv[1], "rb");
+    FILE *f = fopen(argv[argc - 1], "rb");
     if (!f)
         return 2;
     fseek(f, 0, SEEK_END);
@@ -39,6 +59,11 @@ int main(int argc, char **argv) {
         return 2;
     }
     fclose(f);
+    if (flips) {
+        const int rc = flip(b, (size_t)n);
+        free(b);
+        return rc;
+    }
     lap_app_t m;
     char why[128];
     bool ok = ls_lap_manifest(b, (size_t)n, &m, why, sizeof(why)) &&

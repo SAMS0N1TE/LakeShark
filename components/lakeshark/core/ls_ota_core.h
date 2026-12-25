@@ -27,6 +27,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +47,8 @@ typedef enum {
     LS_OTA_ST_RESTARTING,
     LS_OTA_ST_FAILED,
     LS_OTA_ST_UPDATED,      /* this boot is a new build, on trial then kept */
+    LS_OTA_ST_ASK,          /* a native app is in the slot: park it first? */
+    LS_OTA_ST_PARKING,      /* saving that app to the SD card */
 } ls_ota_stage_t;
 
 /* Wire and trial policies shared with the host bench. */
@@ -158,7 +163,11 @@ bool ls_ota_github_url(const char *url, char *out, size_t cap);
    other edition's folder or `out` is too small. */
 /* /tdp4u/ (T-Display-P4-U) is the universal image: one build for all four,
    which finds its radio and panel at boot. */
+#if defined(CONFIG_LS_WIFI6_DESK) && CONFIG_LS_WIFI6_DESK
+#define LS_OTA_DIRS { "/tdp4/", "/tdp4lr/", "/tdp4tft/", "/tdp4net/", "/tdp4u/", "/p4nano/", "/p4wifi6/" }
+#else
 #define LS_OTA_DIRS { "/tdp4/", "/tdp4lr/", "/tdp4tft/", "/tdp4net/", "/tdp4u/", "/p4nano/" }
+#endif
 bool ls_ota_url_to_edition(const char *url, const char *dir, char *out, size_t cap);
 /* The edition's stable URL if a saved HTTPS dev.txt URL still needs moving. */
 const char *ls_ota_stable_migration(const char *url, bool done, const char *stable_url);

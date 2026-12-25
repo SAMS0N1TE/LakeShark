@@ -171,6 +171,7 @@ int main(void) {
 #include "ls_rterm_visual.h"
 #include "ls_ws.h"
 #include "ls_ws_tx.h"
+#include "ls_rterm_log.h"
 #define MALLOC_CAP_SPIRAM 1
 #define WEB_HEAD_US 5000000
 #define MSG_DONTWAIT 123
@@ -198,12 +199,17 @@ static void ls_tui_geometry(int *cols,int *rows,void *cw,void *ch) {
     (void)cw;(void)ch;*cols=150;*rows=39;
 }
 static void update_want(void) {updates++;}
+static size_t web_out;
+void ls_rterm_log_out(ls_rdoor_t d,uint32_t n) {assert(d==LS_RDOOR_WEB);web_out+=n;}
+static void ls_desk_host_disconnect(void) {}
 ''' + session + conn + r'''
 static session_t s_web;
+static session_t *s_desk_session;
 static webconn_t s_wc[3];
 static int s_web_viewer=-1;
 static uint32_t s_web_ip;
 static bool s_input_new;
+static session_t *s_desk_session;
 static bool session_buffers(session_t *s) {(void)s;return true;}
 '''
         funcs = '\n'.join(function(x) for x in (
@@ -240,6 +246,7 @@ int main(void) {
     /* No progress disconnects a client even if it keeps sending pings. */
     blocked=1;now=WEB_HEAD_US+1;web_flush(1,now);
     assert(s_wc[1].fd==-1 && !s_web.on && s_web_viewer==-1);
+    assert(web_out==sent_n[0]+sent_n[1]+sent_n[2]); /* REMOTE counts what went out */
     puts("production web takeover, partial sends, HTTP body ordering and stall timeout: OK");
 }
 '''

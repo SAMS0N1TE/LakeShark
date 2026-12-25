@@ -149,13 +149,45 @@ int  lap_ui_frequency(int x, int y, int w, int h, uint64_t hz, const char *entry
    peak >= 0 holds a white mark. */
 void lap_ui_bargraph(int x, int y, int w, int rows, float frac, float peak);
 /* The VFO control: label and value on the title row, the travel under it,
-   - and + keys at its end. Up to 4 on a screen (slot 0..3).
+   - and + keys at its two ends. Up to 4 on a screen (slot 0..3). Give each
+   six rows or more. Two over each other are kept a fingertip apart on the
+   glass, 9 mm from middle to middle: a card too close to one already drawn
+   gives up rows, and with fewer than six left it is not drawn. Several levels
+   on one page are better off in lap_ui_levels, which finds the form that fits.
    lap_ui_vfo_hit: LAP_UI_PART_DOWN / _UP step, _VALUE opens exact entry,
    _BAR sets the value at *frac (0..1) where it was tapped; -1 a miss. */
 enum { LAP_UI_PART_DOWN = 0, LAP_UI_PART_UP, LAP_UI_PART_VALUE, LAP_UI_PART_BAR };
 void lap_ui_vfo(int slot, int x, int y, int w, int h, const char *label, const char *value,
                 float frac, uint8_t hue);
 int  lap_ui_vfo_hit(int slot, int col, int row, float *frac);
+#if defined(LAP_API_220)
+/* Volume, gain, squelch and the like as one control, the board's own. Upright
+   with room it is a card a level. Sideways, or where the room is short, the
+   levels are names with their values and one long slider belongs to the name
+   that is lit, with - and + at its ends; a tap on another name gives it the
+   slider. Sideways with the keyboard fitted the - and + are left out and two
+   rows are enough. Ask lap_ui_levels_rows every frame how many rows it wants,
+   and the page follows the keyboard as it is plugged in and taken off. */
+#define LAP_LEVELS_MAX 4
+typedef struct {
+    const char *label;          /* "VOLUME" */
+    const char *value;          /* "75%" */
+    float frac;                 /* 0..1, how far up it is */
+    uint8_t hue;
+    bool dim;                   /* cannot be set right now */
+} lap_level_t;
+int  lap_ui_levels_rows(int w);
+void lap_ui_levels(int x, int y, int w, int h, const lap_level_t *levels, int n);
+/* What a tap did, for the level put in *level: LAP_UI_PART_DOWN / _UP step it,
+   _VALUE opens exact entry, _BAR sets it to *frac. -1: nothing for the app. */
+int  lap_ui_levels_hit(int col, int row, int *level, float *frac);
+/* A finger on the slider, once a frame: 1 while it moves, use *frac now and
+   save nothing; 2 once when it lets go, save it; 0 otherwise. */
+int  lap_ui_levels_drag(int *level, float *frac);
+/* Sideways with the keyboard fitted: leave out keys on the glass that the
+   keyboard has too, and give their rows to the data. */
+bool lap_ui_real_keys(void);
+#endif
 
 /* ---- meters and history ------------------------------------------------ */
 

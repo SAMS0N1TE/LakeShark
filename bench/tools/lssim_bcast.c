@@ -33,7 +33,7 @@ static void seed_wfm(void)
     if (!none) {
         rds_info_t *r = &s.rds;
         r->synced = r->has_pi = true;
-        r->pi = 0x54A8 + 1234;          /* WBVM */
+        r->pi = 0x54A8;                 /* WAAA, the first code of the W calls */
         r->pty = 9;
         r->tp = true;
         r->music = true;
@@ -80,15 +80,25 @@ static float noise(void)
     return (float)((s_seed >> 8) % 400) / 100.0f;
 }
 
+/* Conversations: in some half minutes, more of them on a busy channel, overs
+   of two to six seconds with a breath between. */
+static bool talking(int c, int64_t now, int odds)
+{
+    const int s = (int)(now / 1000000), block = s / 30;
+    uint32_t h = (uint32_t)(block * 7919 + c * 104729 + 17) * 2654435761u;
+    h ^= h >> 15;
+    if ((int)(h % 100) >= odds) return false;
+    const int over = 3 + (int)(h >> 8 & 3), gap = 1 + (int)(h >> 11 & 1);
+    return s % 30 % (over + gap) < over;
+}
+
 static void band(uint32_t lo, int64_t now, const uint32_t *hz, const float *db,
-                 const int *period_s, int n)
+                 const int *odds, int n)
 {
     for (int i = 0; i < 512; ++i) s_db[i] = -80.0f + noise();
     s_db[256] = -45.0f;
     for (int c = 0; c < n; ++c) {
-        /* On for the first 60% of each period. */
-        const int64_t per = (int64_t)period_s[c] * 1000000;
-        if (per && (now % per) > per * 6 / 10) continue;
+        if (!talking(c, now, odds[c])) continue;
         const double off = (double)hz[c] - (double)lo;
         if (off < -128000 || off > 127000) continue;
         const int b = 256 + (int)lround(off * 512 / 256000);
@@ -99,35 +109,10 @@ static void band(uint32_t lo, int64_t now, const uint32_t *hz, const float *db,
     }
 }
 
-static void seed_air(void)
+static void fill_air(fm_air_status_t *out, int64_t now)
 {
-    const char *v = getenv("LSSIM_AIR");
-    const bool cb = v && !strcmp(v, "cb");
-    const bool idle = v && !strcmp(v, "idle");
-    FM.mode = FM_MODE_AM;
-    FM.freq_hz = 124350000u;
-    FM.iq_level = 0.31f;
-    fm_air_status_t st;
-    memset(&st, 0, sizeof(st));
-    if (idle) { fm_air_publish(&st, NULL, 0); return; }
-    static const uint32_t AIR_HZ[] = { 124350000, 118700000, 127000000, 133525000, 120900000, 135275000 };
-    static const float AIR_DB[] = { 30, 18, 24, 15, 21, 26 };
-    static const int AIR_PER[] = { 20, 13, 31, 17, 23, 41 };
-    static const uint32_t CB_HZ[] = { 27185000, 27025000, 27385000, 27065000 };
-    static const float CB_DB[] = { 28, 16, 22, 14 };
-    static const int CB_PER[] = { 15, 25, 33, 19 };
-    int64_t now = 1000000;
-    uint32_t lo = 0;
-    air_action_t a = air_scan_start(&s_air, cb ? AIR_PRESET_CB_AM : AIR_PRESET_AIR25, now);
-    if (a.tune_hz) lo = a.tune_hz;
-    for (int blk = 0; blk < 2900; ++blk) {
-        if (cb) band(lo, now, CB_HZ, CB_DB, CB_PER, 4);
-        else band(lo, now, AIR_HZ, AIR_DB, AIR_PER, 6);
-        a = air_scan_block(&s_air, s_db, 512, 256000, now);
-        if (a.tune_hz) lo = a.tune_hz;
-        now += 32000;
-    }
     const air_scan_t *s = &s_air;
+    #define st (*out)
     st.now_us = now;
     st.preset = s->preset;
     st.phase = s->phase;
@@ -149,13 +134,49 @@ static void seed_air(void)
     st.lockouts = air_scan_lockout_count(s);
     st.nhits = s->nhits;
     memcpy(st.hits, s->hits, sizeof(st.hits));
+    #undef st
+}
+
+static void seed_air(void)
+{
+    const char *v = getenv("LSSIM_AIR");
+    const bool cb = v && !strcmp(v, "cb");
+    const bool idle = v && !strcmp(v, "idle");
+    FM.mode = FM_MODE_AM;
+    FM.freq_hz = 124350000u;
+    FM.iq_level = 0.31f;
+    fm_air_status_t st;
+    memset(&st, 0, sizeof(st));
+    if (idle) { fm_air_publish(&st, NULL, 0); return; }
+    static const uint32_t AIR_HZ[] = { 124350000, 118700000, 127000000, 133525000, 120900000, 135275000 };
+    static const float AIR_DB[] = { 30, 18, 24, 15, 21, 26 };
+    static const int AIR_PER[] = { 45, 40, 22, 25, 20, 12 };   /* per cent of half minutes */
+    static const uint32_t CB_HZ[] = { 27185000, 27025000, 27385000, 27065000 };
+    static const float CB_DB[] = { 28, 16, 22, 14 };
+    static const int CB_PER[] = { 70, 25, 30, 15 };
+    /* Ten minutes and a bit, ending while somebody talks, published
+       block by block as the receive task does. */
+    const int blocks = 19500;
+    int64_t now = 1000000;
+    uint32_t lo = 0;
+    air_action_t a = air_scan_start(&s_air, cb ? AIR_PRESET_CB_AM : AIR_PRESET_AIR25, now);
+    if (a.tune_hz) lo = a.tune_hz;
+    for (int blk = 0; blk < blocks + 900 && !(blk >= blocks && s_air.phase == AIR_PH_LISTEN && s_air.carrier); ++blk) {
+        if (cb) band(lo, now, CB_HZ, CB_DB, CB_PER, 4);
+        else band(lo, now, AIR_HZ, AIR_DB, AIR_PER, 6);
+        a = air_scan_block(&s_air, s_db, 512, 256000, now);
+        if (a.tune_hz) lo = a.tune_hz;
+        now += 32000;
+        fill_air(&st, now);
+        fm_air_publish(&st, s_air.level, s_air.nch);
+    }
     if (st.listen_hz) FM.freq_hz = st.listen_hz;
-    fm_air_publish(&st, s->level, s->nch);
 }
 
 /* A picture through the real decoder: a sunset scene sent as Martin 1 at
    a slightly fast clock with some hiss, the audio cut off two thirds of
-   the way down (LSSIM_SSTV=1) or let finish (LSSIM_SSTV=done). */
+   the way down (LSSIM_SSTV=1) or let finish (LSSIM_SSTV=done); LSSIM_SSTV=wait
+   is the page before the first picture. */
 static uint16_t *s_pix;
 static int s_rows_in;
 static void sink_row(void *u, int y, const uint8_t *rgb, int w)
@@ -214,6 +235,11 @@ static void seed_sstv(void)
     FM.freq_hz = 145800000u;
     FM.squelch_open = true;
     fm_bcast_set_opt(FM_BC_SSTV, true);
+    if (v && !strcmp(v, "wait")) {
+        const fm_sstv_status_t none = { .on = true, .level = 0.1f };
+        fm_sstv_publish(&none);
+        return;
+    }
     const sstv_mode_t *m = sstv_mode_by_vis(44);
     s_pix = calloc((size_t)m->width * sstv_height(m), 2);
     const sstv_sink_t sink = { NULL, sink_row, NULL, NULL };

@@ -63,13 +63,15 @@ def main():
     source.add_argument('--exe', type=Path)
     ap.add_argument('--port', type=int, default=8815)
     ap.add_argument('--only', nargs='+', choices=('probe', 'dots', 'dice', 'level'), default=('probe', 'dots', 'dice', 'level'))
+    ap.add_argument('--local-appdata', type=Path, default=REPO / 'build_installer/sim-smoke-verified/local',
+                    help='where the simulator\'s compiler is')
     args = ap.parse_args()
     mode = 'checkout' if args.checkout else 'frozen'
     out = REPO / ('build_installer/tilt-' + mode)
     out.mkdir(parents=True, exist_ok=True)
     (out / 'profile').mkdir(exist_ok=True)
     env = dict(os.environ, USERPROFILE=str(out / 'profile'),
-               LOCALAPPDATA=str(REPO / 'build_installer/sim-smoke-verified/local'),
+               LOCALAPPDATA=str(args.local_appdata.resolve()),
                LSDK_STUDIO_SETTINGS=str(out / 'settings.json'))
     for k in ('PYTHONPATH', 'PYTHONHOME', 'LAPSIM_DLL', 'LAPSIM_SCRIPT', 'LAPSIM_RADIO'):
         env.pop(k, None)
@@ -142,7 +144,7 @@ def main():
                     def frame(tag, predicate=lambda raw, text: True, seconds=40):
                         deadline = time.monotonic() + seconds
                         while time.monotonic() < deadline:
-                            raw = screen.frame(); _, text = grid(raw)
+                            raw = screen.frame(); _, text = grid(raw, screen)
                             if predicate(raw, text):
                                 (out / (label + '-' + tag + '.cells')).write_bytes(raw)
                                 (out / (label + '-' + tag + '.txt')).write_text(text, encoding='utf-8')

@@ -1,10 +1,10 @@
 /* Native MODULES screen. The UI alone owns buttons and navigation. */
 typedef enum { B_RUN, B_SAVE, B_PIN, B_PARK, B_RESCAN, B_PREV, B_NEXT, B_BACK,
-               B_CANCEL, B_CONFIRM, B_FILE=100 } mod_button_t;
+               B_CANCEL, B_CONFIRM, B_HOME, B_FILE=100 } mod_button_t;
 static struct {
     struct { tui_rect r; int id; } hits[24];
     int n, focus, page, rows;
-    bool park, refresh, outgoing;
+    bool park, home, refresh, outgoing;
     unsigned since;
     const char *notice;
 } mui;
@@ -12,10 +12,21 @@ static struct {
 static void mod_start(mod_op_t op)
 {
     if (mod_working()) return;
-    mui.park=false;
+    mui.park=mui.home=false;
     mui.n=mui.focus=0;
     mui.notice=NULL;
     library.reviewed=false;
+    if (op==M_HOME) {
+        /* The updater's own job: it writes a slot and restarts. */
+        library.op=op;
+        mod_step(1);
+        __atomic_store_n(&mod_busy,true,__ATOMIC_RELEASE);
+        const start_t started=start_job(JOB_HOME);
+        if (started==JOB_STARTED) return;
+        __atomic_store_n(&mod_busy,false,__ATOMIC_RELEASE);
+        mui.notice=started==JOB_BUSY ? "Update busy. Try again soon." : "Not enough RAM to move";
+        return;
+    }
     if (!ls_ota_c6_acquire()) {
         /* A reset now would roll a fresh update back: never suggest one. */
         mui.notice = __atomic_load_n(&s_trial_state,__ATOMIC_ACQUIRE)!=LS_OTA_TRIAL_VALID ?
@@ -37,7 +48,7 @@ static void mod_start(mod_op_t op)
 static void mod_enter(void)
 {
     mui.page=mui.focus=mui.n=0;
-    mui.park=false;
+    mui.park=mui.home=false;
     if (!mod_working()) mod_start(M_SCAN);
 }
 
@@ -66,9 +77,11 @@ static void mod_action(int id)
     case B_RESCAN: mod_start(M_SCAN); break;
     case B_PREV: if (mui.page>0) --mui.page; break;
     case B_NEXT: if ((mui.page+1)*mui.rows<library.count) ++mui.page; break;
-    case B_CANCEL: library.reviewed=mui.park=false; break;
+    case B_HOME: if (library.away) mui.home=true; break;
+    case B_CANCEL: library.reviewed=mui.park=mui.home=false; break;
     case B_CONFIRM:
         if (mui.park) mod_start(M_PARK);
+        else if (mui.home) mod_start(M_HOME);
         else if (library.reviewed) mod_start(M_LOAD);
         break;
     case B_BACK: ls_app_open_id("home"); break;
@@ -85,7 +98,7 @@ static bool mod_key(ls_tk_t k,char c)
 {
     (void)c;
     if (mod_working()) return true;
-    if ((k==LS_TK_ESC || k==LS_TK_BACKSPACE) && (mui.park || library.reviewed)) {
+    if ((k==LS_TK_ESC || k==LS_TK_BACKSPACE) && (mui.park || mui.home || library.reviewed)) {
         mod_action(B_CANCEL);
         return true;
     }
@@ -163,16 +176,17 @@ static void mod_water(tui_surface *sf,tui_rect r,unsigned tick)
 
 /* A live SD-to-flash link. Arrows reverse while archiving the outgoing
  * image. The meter is driven by the writer, never by the animation clock. */
-static void mod_link(tui_surface *sf,tui_rect r,unsigned tick,bool saving)
+static void mod_link(tui_surface *sf,tui_rect r,unsigned tick,bool saving,bool self)
 {
-    int x=r.x,y=r.y,end=x+r.w-9;
+    int x=r.x,y=r.y,end=x+r.w-9,from=x+(self?9:8);
     const char *sd[]={"  _____ "," / ||| |","|  SD  |","|______|"};
     const char *chip[]={"  |||||  "," +-----+ ","=| P4  |="," +-----+ ","  |||||  "};
     for (int j=0;j<5;j++) {
-        if (j<4) tui_put_str(sf,r,x,y+j,sd[j],MC_TITLE);
+        if (self) tui_put_str(sf,r,x,y+j,chip[j],MC_TITLE);
+        else if (j<4) tui_put_str(sf,r,x,y+j,sd[j],MC_TITLE);
         tui_put_str(sf,r,end,y+j,chip[j],MC_TITLE);
     }
-    for (int i=x+8;i<end;i++) {
+    for (int i=from;i<end;i++) {
         unsigned k=(tick+(saving ? i-x : end-i))%11;
         tui_put_char(sf,r,i,y+2,k<2 ? (saving?'<':'>') : k<4 ? '=' : '.',
                      k<2 ? MC_WARN : k<4 ? MC_TITLE : MC_EDGE);
@@ -206,7 +220,13 @@ static void mod_slot(tui_surface *sf,tui_rect r,bool loaded,unsigned tick)
 {
     int x=r.x,y=r.y,w=r.w;
     tui_box(sf,r,"SLOT 2",MC_EDGE);
-    tui_put_str(sf,r,x+3,y+2,loaded?guest_title:library.ready?"EMPTY":"RESERVED",MC_LIT);
+    tui_put_str(sf,r,x+3,y+2,loaded?guest_title:library.spare?"SPARE LAKESHARK":
+                library.ready?"EMPTY":library.away?"LAKESHARK":"RESERVED",MC_LIT);
+    if (!loaded && library.away) {
+        tui_put_str(sf,r,x+w-13,y+2,"RUNS HERE",MC_WARN);
+        mod_button(sf,tui_rect_make(x+1,y+4,w-2,3),"MOVE TO SLOT 1",B_HOME);
+        return;
+    }
     if (!loaded) {
         tui_put_str(sf,r,x+3,y+4,library.ready ? "Pick a module from SD." :
                     library.held ? library.held : "Needs a confirmed Home slot.",MC_BODY);
@@ -240,23 +260,25 @@ static void mod_draw(tui_surface *sf,tui_rect a)
     char line[128];
     if (mod_working()) {
         const char *job[]={"Reading SD","Saving to SD","Checking module","Installing module",
-                           "Pinning","Unpinning","Parking on SD"};
+                           "Pinning","Unpinning","Parking on SD","Copying LakeShark to slot 1"};
         unsigned p=__atomic_load_n(&mod_progress,__ATOMIC_RELAXED);
         y+=a.h/2-7;
         bool out=library.op==M_SAVE || library.op==M_PARK ||
             (library.op==M_LOAD && mui.outgoing && p<25);
         tui_box(sf,tui_rect_make(x-1,y-1,w+2,14),"MODULES",MC_EDGE);
-        mod_link(sf,tui_rect_make(x+2,y+1,w-4,5),tick,out);
+        const bool self=library.op==M_HOME;
+        mod_link(sf,tui_rect_make(x+2,y+1,w-4,5),tick,out,self);
         tui_put_str(sf,a,x+2,y+7,out?"Verifying SD backup":job[library.op],MC_LIT);
         int n=w-6;
         tui_put_char(sf,a,x+2,y+9,'[',MC_TITLE);
         tui_put_char(sf,a,x+w-3,y+9,']',MC_TITLE);
         bool writing=library.op==M_LOAD && p>=35;
         for (int i=0;i<n;i++) {
-            bool lit=writing ? (unsigned)i<(p-35)*n/60 : ((unsigned)i+tick)%9<3;
+            bool lit=self ? (unsigned)i<p*n/100 : writing ? (unsigned)i<(p-35)*n/60 :
+                out ? (unsigned)i<(p ? p-1 : 0)*n/23 : ((unsigned)i+tick)%9<3;
             tui_put_char(sf,a,x+3+i,y+9,lit?'#':'.',lit?MC_TITLE:MC_EDGE);
         }
-        tui_put_str(sf,a,x+2,y+11,"Keep SD and power connected",MC_BODY);
+        tui_put_str(sf,a,x+2,y+11,self ? "Keep power connected" : "Keep SD and power connected",MC_BODY);
         return;
     }
     if (mui.refresh) {
@@ -265,14 +287,20 @@ static void mod_draw(tui_surface *sf,tui_rect a)
         if (library.present) ls_nvs_run(game_slot,NULL,0);
         else if (library.ready) strcpy(guest_title,"SLOT 2");
     }
-    if (mui.park || library.reviewed) {
+    if (mui.park || mui.home || library.reviewed) {
         int half=(w-1)/2;
         y+=(a.h-18)/2;
-        tui_box(sf,tui_rect_make(x-1,y-1,w+2,18),mui.park ? "PARK RESIDENT" : "REVIEW MODULE",MC_TITLE);
-        if (mui.park) {
+        tui_box(sf,tui_rect_make(x-1,y-1,w+2,18),mui.home ? "MOVE LAKESHARK" : mui.park ? "PARK RESIDENT" : "REVIEW MODULE",MC_TITLE);
+        if (mui.home) {
+            tui_put_str(sf,a,x+1,y+2,"SLOT 2  ->  SLOT 1",MC_WARN);
+            tui_put_str(sf,a,x+1,y+4,"LakeShark copies itself.",MC_BODY);
+            tui_put_str(sf,a,x+1,y+6,"The board restarts once.",MC_BODY);
+            tui_put_str(sf,a,x+1,y+9,"Slot 2 then takes a module.",MC_TITLE);
+        } else if (mui.park) {
             tui_put_str(sf,a,x+1,y+2,guest_title,MC_WARN);
-            tui_put_str(sf,a,x+1,y+4,"Save and verify a copy on SD.",MC_BODY);
-            tui_put_str(sf,a,x+1,y+6,"Then free slot 2 for updates.",MC_BODY);
+            const bool broken=guest_broken(&library.resident);
+            tui_put_str(sf,a,x+1,y+4,broken ? "It fails its check: no copy." : "Save and verify a copy on SD.",broken ? MC_WARN : MC_BODY);
+            tui_put_str(sf,a,x+1,y+6,broken ? "It is erased from slot 2." : "Then free slot 2 for updates.",MC_BODY);
             tui_put_str(sf,a,x+1,y+9,"Home and SD saves stay intact.",MC_TITLE);
         } else {
             tui_put_str(sf,a,x+1,y+2,library.preview.project,MC_LIT);
@@ -284,11 +312,12 @@ static void mod_draw(tui_surface *sf,tui_rect a)
             tui_put_str(sf,a,x+1,y+7,"Only load trusted firmware.",MC_WARN);
             tui_put_str(sf,a,x+1,y+9,!library.ready ? "System slot reserved" :
                 library.present && library.pinned ? "Unpin the resident first." :
-                library.present ? "Saves current module to SD." : "Installs into empty slot 2.",MC_BODY);
+                library.present ? "Saves current module to SD." :
+                library.spare ? "Replaces the spare LakeShark." : "Installs into empty slot 2.",MC_BODY);
         }
         mod_button(sf,tui_rect_make(x,y+12,half,3),"CANCEL",B_CANCEL);
-        if (library.ready && (!library.present || !library.pinned))
-            mod_button(sf,tui_rect_make(x+half+1,y+12,w-half-1,3),mui.park ? "PARK" : "LOAD + PIN",B_CONFIRM);
+        if (mui.home || (library.ready && (!library.present || !library.pinned)))
+            mod_button(sf,tui_rect_make(x+half+1,y+12,w-half-1,3),mui.home ? "MOVE" : mui.park ? "PARK" : "LOAD + PIN",B_CONFIRM);
         mod_water(sf,tui_rect_make(x,y+18,w,a.y+a.h-y-19),tick);
         return;
     }
@@ -326,7 +355,8 @@ static void mod_draw(tui_surface *sf,tui_rect a)
     }
     if (!wide) mod_water(sf,tui_rect_make(x+1,y+1,w-2,bottom-y-5),tick);
     const char *note=mui.notice ? mui.notice : library.note;
-    if (!note) note=library.full ? "Showing first 64 modules" :
+    if (library.away && note && !strcmp(note,"Reserved for system recovery")) note=NULL;
+    if (!note) note=library.away ? "Slot 1 frees slot 2 for modules." : library.full ? "Showing first 64 modules" :
         loaded && library.pinned ? "Unpin to swap or park." :
         loaded ? "Park frees slot 2 for OTA." : "Tap a file to verify it.";
     x=a.x+2; w=a.w-4;

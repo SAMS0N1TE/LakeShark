@@ -5,28 +5,37 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_freqs.h"
-#include "../../ls_freqs_learned.h"
 #include "../../ls_here.h"
 #include "../../ls_picker.h"
 #include "../../ls_drag_scroll.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_numpad.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_motion.h"
 #include "../../ls_value.h"
 #include "../../ls_app.h"
+#include "../../ls_calls.h"
 #include "ls_gps.h"
+#include "core/ls_tz.h"
 #include "core/settings.h"
+#include "ls_tz.h"
 #include "scan_import.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include "ls_textpack.h"
 #include "scr_freqs_desk.h"
+#ifdef _WIN32
+#define localtime_r(t, m) (localtime_s((m), (t)) ? NULL : (m))
+#endif
 
 #define HUE TUI_YELLOW
 /* Lines read off the card each frame: a 1000-line bank in under a second,
@@ -38,11 +47,13 @@ static EXT_RAM_BSS_ATTR ls_freq_filter_t s_f;
 static EXT_RAM_BSS_ATTR char s_say[96];
 static int s_n, s_sel, s_first, s_rows, s_per;
 static uint32_t s_built_gen = UINT32_MAX;
+static uint32_t s_view_no;     /* one up at every rebuild */
 static bool s_stale = true, s_restored, s_fix;
+static bool s_opening;         /* the bank list is being read for this visit */
 static bool s_top;             /* the next rebuild starts at the top */
 static double s_lat, s_lon, s_built_lat, s_built_lon;
 static int button_focus = -1, button_slot;
-static tui_rect s_list, s_scroll, s_head;
+static tui_rect s_list, s_scroll, s_head, s_ruler, s_days;
 /* A finger dragged on the list moves the window on its own; the selection
    stays where it was until a key or a tap moves it, and only then does the
    window go back to following it. */
@@ -72,6 +83,7 @@ static uint32_t bank_hash(int which)
 
 static void store_view(void)
 {
+    if (!s_restored) return;                /* what is kept has not been read yet */
     settings_set_freqs_view((uint32_t)s_f.band | (uint32_t)s_f.sort << 3 | (uint32_t)s_f.near << 5 |
                             bank_hash(ls_freqs_which()) << 6);
 }
@@ -116,14 +128,31 @@ static void want(const ls_freq_t *e)
     snprintf(s_want_name, sizeof(s_want_name), "%s", e ? e->name : "");
 }
 
+/* Every bank at once has no order of its own: on a square face it runs from
+   the nearest while there is a position, by band until then. */
+static uint8_t sort_now(void)
+{
+    if (!ls_tui_is_square() || s_f.sort != LS_FS_LISTED || ls_freqs_which() != LS_FREQS_ALL) return s_f.sort;
+    return s_fix ? LS_FS_NEAR : LS_FS_FREQ;
+}
+static uint8_t s_sorted;        /* the order the list is in */
+static bool s_sq_stale;        /* a square face: count the entries along the spectrum again */
 static void rebuild(void)
 {
     const uint32_t hz = s_want_hz;
     const char *name = s_want_name;
-    s_n = ls_freqs_view(&s_f, s_fix, s_lat, s_lon, s_idx, LS_FREQ_MAX);
+    ls_freq_filter_t f = s_f;
+    f.sort = s_sorted = sort_now();
+    s_n = ls_freqs_view(&f, s_fix, s_lat, s_lon, s_idx, LS_FREQ_MAX);
+    if (f.sort != s_f.sort && f.sort == LS_FS_NEAR && s_n && ls_freqs_at(s_idx[0])->lat_e5 == LS_FREQ_NOWHERE) {
+        f.sort = s_sorted = LS_FS_FREQ;         /* nothing here has a place */
+        s_n = ls_freqs_view(&f, s_fix, s_lat, s_lon, s_idx, LS_FREQ_MAX);
+    }
+    s_view_no++;
     s_built_gen = ls_freqs_generation();
     s_built_lat = s_lat; s_built_lon = s_lon;
     s_stale = false;
+    s_sq_stale = true;
     /* Keep the cursor on the same entry across a reload or a filter. */
     s_sel = s_built_sel = 0;
     s_want_pending = false;
@@ -135,8 +164,19 @@ static void rebuild(void)
     s_want_pending = hz && ls_freqs_loading();
 }
 
+static void restore_view(void);
+/* The bank list is in: the bank it was on last time, or what is new in it. */
+static void opened(void)
+{
+    if (!s_opening || ls_freqs_looking()) return;
+    s_opening = false;
+    if (!s_restored) { s_restored = true; restore_view(); s_stale = true; }
+    else if (ls_freqs_is_dirty() || !ls_freqs_count()) ls_freqs_load(ls_freqs_which());
+}
+
 static void refresh(void)
 {
+    opened();
     /* Moved by hand while a reload ran: that one is the one to keep now. */
     if (s_want_pending && s_sel != s_built_sel) s_want_pending = false;
     /* Only while the view still matches the set: after a reload has begun,
@@ -144,7 +184,9 @@ static void refresh(void)
     if (!s_want_pending && s_built_gen == ls_freqs_generation()) want(selected());
     ls_freqs_pump(PUMP_LINES);
     fix_now();
-    const bool wants_fix = s_f.near || s_f.sort == LS_FS_NEAR;
+    static bool had_fix;
+    if (had_fix != s_fix) { had_fix = s_fix; if (sort_now() != s_f.sort) s_stale = true; }
+    const bool wants_fix = s_f.near || s_sorted == LS_FS_NEAR;
     if (wants_fix && s_fix && ls_freq_km(s_lat, s_lon, s_built_lat, s_built_lon) > 0.3) s_stale = true;
     if (s_stale || s_built_gen != ls_freqs_generation()) rebuild();
     if (s_sel >= s_n) s_sel = s_n ? s_n - 1 : 0;
@@ -152,7 +194,7 @@ static void refresh(void)
 
 /* --------------------------------------------------------------- emblem -- */
 
-/* A dial with its needle. At rest the needle stands where the entry under
+/* The desk's dial with its needle. At rest the needle stands where the entry under
    the cursor sits on the radio spectrum, 1 MHz to 3 GHz on a log scale; it
    sweeps the scale only while a bank is being read off the card. */
 void ls_freqs_dial(tui_surface *sf, tui_rect clip, int x, int y, const ls_freq_t *e, bool busy)
@@ -185,13 +227,14 @@ static void distance_text(const ls_freq_t *e, char *out, size_t n)
     if (e->lat_e5 == LS_FREQ_NOWHERE) snprintf(out, n, "anywhere");
     else if (!s_fix) snprintf(out, n, "no fix");
     else {
-        /* Tenths of a km under ten, whole ones past it, in integers. */
+        /* Tenths of a mile or km under ten, whole ones past it, in integers. */
         const float lat = e->lat_e5 * 1e-5f, lon = e->lon_e5 * 1e-5f;
-        const int d = (int)(ls_freq_distance(e, s_lat, s_lon) * 10 + 0.5f);
+        const bool us = sq_miles();
+        const int d = (int)(ls_freq_distance(e, s_lat, s_lon) * (us ? 6.21371f : 10.0f) + 0.5f);
         const char *b = ls_freq_bearing(s_lat, s_lon, lat, lon);
         if (d < 1) snprintf(out, n, "here");
-        else if (d < 100) snprintf(out, n, "%d.%d km %s", d / 10, d % 10, b);
-        else snprintf(out, n, "%d km %s", (d + 5) / 10, b);
+        else if (d < 100) snprintf(out, n, "%d.%d %s %s", d / 10, d % 10, us ? "mi" : "km", b);
+        else snprintf(out, n, "%d %s %s", (d + 5) / 10, us ? "mi" : "km", b);
     }
 }
 
@@ -207,6 +250,7 @@ static const char *bank_label(int which)
     return t[k];
 }
 
+static const char *tune_value(void);
 static const char *bank_title(void)
 {
     static char t[40];
@@ -219,13 +263,12 @@ static const char *bank_title(void)
 static int header(tui_surface *sf, tui_rect a, bool wide)
 {
     const uint8_t white = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK), amber = ls_ink_hue(TUI_ATTR(HUE | TUI_BRIGHT, TUI_BLACK));
-    const int h = wide ? 10 : 11;
+    const int h = wide || a.h < 30 ? 10 : 11;    /* the square glass has the tags in the list */
     tui_rect box = tui_rect_make(a.x, a.y, a.w, h);
     s_head = box;
     ls_panel_box(sf, box, bank_title(), HUE);
     const ls_freq_t *e = selected();
     const bool busy = ls_freqs_loading();
-    ls_freqs_dial(sf, box, box.x + box.w - 13, box.y + 1, e, busy);
     char text[96];
     const ls_freq_tally_t *t = ls_freqs_tally();
     if (busy) snprintf(text, sizeof(text), "reading the card... %d", ls_freqs_count());
@@ -234,7 +277,7 @@ static int header(tui_surface *sf, tui_rect a, bool wide)
                                   t->skipped, t->skipped == 1 ? "" : "s", t->first_bad);
     else snprintf(text, sizeof(text), "%d of %d", s_n, ls_freqs_count());
     tui_put_str(sf, box, box.x + 2, box.y + 1, text, busy ? amber : t->skipped ? amber : LS_ATTR_DIM);
-    tui_rect digits = tui_rect_make(box.x + 1, box.y, box.w - 15, box.h);
+    const tui_rect digits = tui_rect_make(box.x + 1, box.y, box.w - 8, box.h);
     char mhz[16];
     if (e) {
         ls_freq_mhz_text(e->hz, mhz, sizeof(mhz));
@@ -255,7 +298,7 @@ static int header(tui_surface *sf, tui_rect a, bool wide)
     if (strstr(e->tags, "tx-ok")) x = ls_radio_chip(sf, box, x, y, "TX OK", true, TUI_GREEN);
     distance_text(e, text, sizeof(text));
     tui_put_str(sf, box, x, y, text, e->lat_e5 != LS_FREQ_NOWHERE && s_fix ? amber : LS_ATTR_DIM);
-    if (!wide) {
+    if (h > 10) {
         y++;
         char more[96];
         snprintf(more, sizeof(more), "%s%s%s%s", e->tone[0] ? "tone " : "", e->tone,
@@ -284,7 +327,7 @@ static void filters(tui_surface *sf, tui_rect r)
     };
     /* A group without a tag of its own shows its own name. */
     if (s_f.group[0] && !strcmp(b[1].value, "---")) b[1].value = s_f.group;
-    ls_btn_bar_rows_slot(sf, r, b, 5, -1, LS_BTN_SLOT_QUICK, 1);
+    ls_btn_bar_rows_slot(sf, r, b, 5, -1, LS_BTN_SLOT_QUICK, 1);      /* two rows: a word over its value, no frame */
 }
 
 static uint32_t s_lic_hz;
@@ -299,10 +342,27 @@ static const char *licence_of(const ls_freq_t *e)
         s_lic[0] = 0;
         if (ls_packs_licensees(e->hz, 1500, 120.0f, &h, 1) > 0) {
             ls_uls_words(&h, who, sizeof(who), note, sizeof(note));
-            snprintf(s_lic, sizeof(s_lic), "LIC   %s %s %.0f km%s", note, who, (double)h.km, h.others ? " +" : "");
+            snprintf(s_lic, sizeof(s_lic), "LIC   %s %s %.0f %s%s", note, who,
+                     sq_miles() ? h.km / 1.609344 : (double)h.km, sq_miles() ? "mi" : "km", h.others ? " +" : "");
         }
     }
     return s_lic;
+}
+
+/* "3 recordings, last 12 m ago", from the call archive on the card. */
+static bool heard_text(uint32_t hz, char *out, size_t n, bool words)
+{
+    int64_t last = 0;
+    bool more = false;
+    const int made = ls_calls_heard(hz, &last, &more);
+    if (!made) return false;
+    const int64_t now = (int64_t)time(NULL), s = now - last;
+    char ago[16] = "";
+    if (last > 1600000000 && s >= 0)
+        snprintf(ago, sizeof(ago), s < 3600 ? "%d m" : s < 172800 ? "%d h" : "%d d", (int)(s < 3600 ? s / 60 : s < 172800 ? s / 3600 : s / 86400));
+    if (words) snprintf(out, n, "%d%s recording%s%s%s%s", made, more ? "+" : "", made == 1 && !more ? "" : "s", ago[0] ? ", last " : "", ago, ago[0] ? " ago" : "");
+    else snprintf(out, n, "%d%s rec%s%s", made, more ? "+" : "", ago[0] ? " " : "", ago);
+    return true;
 }
 
 /* Landscape's spare column: everything about the entry under the cursor
@@ -329,6 +389,7 @@ static void detail(tui_surface *sf, tui_rect r)
         snprintf(text, sizeof(text), "HEARD ON  %s", who);
         tui_put_str(sf, in, in.x, y++, text, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
     } else if (!hears) tui_put_str(sf, in, in.x, y++, who, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    if (heard_text(e->hz, text, sizeof(text), true)) tui_put_str(sf, in, in.x, y++, text, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
     if (licence_of(e)[0]) tui_put_str(sf, in, in.x, y++, s_lic, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
     const char *label[4] = { "tags", "tone", "notes", "bank" };
     const char *value[4] = { e->tags, e->tone, e->notes, ls_freqs_bank(e->bank) };
@@ -356,7 +417,7 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
             s_f.near ? "NEAR waits for a GPS fix." : "Nothing matches the filters.";
         tui_put_str(sf, s_list, s_list.x + 1, s_list.y + 1, why, LS_ATTR_DIM);
         tui_put_str(sf, s_list, s_list.x + 1, s_list.y + 3,
-                    s_f.near ? "NEAR lists entries that have a place." : "ESC clears FIND; tap a filter to change it.", LS_ATTR_DIM);
+                    s_f.near ? "NEAR lists entries that have a place." : LS_KEYS("ESC clears FIND; tap a filter to change it.", "Tap a filter to change it."), LS_ATTR_DIM);
         return;
     }
     if (ls_drag_scroll(&s_drag, s_list, s_per, &s_first, s_n, s_rows)) s_free = true;
@@ -389,7 +450,8 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
         ls_freq_mhz_text(e->hz, dist, sizeof(dist));
         snprintf(text, sizeof(text), "%9s", dist);
         tui_put_str(sf, s_list, x0 + 4, y, text, ls_ink_hue(TUI_ATTR(on ? HUE | TUI_BRIGHT : TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
-        tui_put_str(sf, name_clip, x0 + 14, y, e->name, ls_ink_hue(TUI_ATTR(ink, TUI_BLACK)));
+        snprintf(text, sizeof(text), "%.*s", ls_fit_words(e->name, name_w), e->name);
+        tui_put_str(sf, name_clip, x0 + 14, y, text, ls_ink_hue(TUI_ATTR(ink, TUI_BLACK)));
         /* The mode in red when no radio on this board can hear the entry. */
         tui_put_str(sf, s_list, mode_x, y, ls_freq_mode_name(e->mode),
                     ls_freqs_hears(e, NULL) ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_RED, TUI_BLACK));
@@ -402,10 +464,22 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
                few letters says nothing. */
             snprintf(text, sizeof(text), "%s", placed ? dist : "");
             tui_put_str(sf, s_list, mode_x + 8, y, text, ls_ink_hue(TUI_ATTR(HUE, TUI_BLACK)));
+            const int room = s_list.x + w - (mode_x + 8 + (int)strlen(text) + (text[0] ? 1 : 0));
+            if (heard_text(e->hz, text, sizeof(text), false) && (int)strlen(text) > room) {
+                char *age = strstr(text, " rec");
+                if (age) age[4] = 0;         /* no room for the age: the count alone */
+            }
+            if ((int)strlen(text) <= room && strstr(text, " rec"))
+                tui_put_str(sf, s_list, s_list.x + w - (int)strlen(text), y, text, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
         } else {
             snprintf(text, sizeof(text), "%s%s%s  %s", e->group, placed ? "  " : "", placed ? dist : "",
                      e->tags[0] ? e->tags : e->notes);
+            char heard[24] = "";
+            heard_text(e->hz, heard, sizeof(heard), false);
+            const int hw = (int)strlen(heard);
+            text[ls_fit_words(text, w - 5 - (hw ? hw + 1 : 0))] = 0;
             tui_put_str(sf, s_list, x0 + 4, y + 1, text, LS_ATTR_DIM);
+            tui_put_str(sf, s_list, s_list.x + w - hw, y + 1, heard, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
         }
     }
     /* The scroll strip: where the window is in the whole list. */
@@ -420,6 +494,212 @@ static void list(tui_surface *sf, tui_rect panel, bool wide)
     }
 }
 
+/* ------------------------------------------------------ a square face -- */
+
+/* The list has the page. Under it, where the picked entry and all the others
+   stand on the radio spectrum, and TUNE. Sideways is the next band. */
+static tui_rect s_sq_key[2], s_sq_ruler;
+#define SQ_DOTS 88
+static int sq_dot_of(uint32_t hz)
+{
+    const float f = hz < 1000000u ? 0 : log10f(hz / 1e6f) / 3.4771f;   /* 1 MHz to 3 GHz */
+    const int x = (int)(f * (SQ_DOTS - 1));
+    return x < 0 ? 0 : x >= SQ_DOTS ? SQ_DOTS - 1 : x;
+}
+static void sq_ruler(tui_surface *sf, tui_rect r, const ls_freq_t *at)
+{
+    EXT_RAM_BSS_ATTR static struct { uint16_t n[SQ_DOTS]; uint8_t hue[SQ_DOTS]; uint16_t top; } R;
+    if (s_sq_stale) {
+        s_sq_stale = false;
+        memset(&R, 0, sizeof(R));
+        for (int i = 0; i < s_n; i++) {
+            const ls_freq_t *e = ls_freqs_at(s_idx[i]);
+            if (!e) continue;
+            const int x = sq_dot_of(e->hz);
+            if (++R.n[x] > R.top) R.top = R.n[x];
+            R.hue[x] = ls_freq_group_hue(e->group);
+        }
+    }
+    s_sq_ruler = r;
+    const int h = (r.h - 1) * 4;
+    const tui_rect g = tui_rect_make(r.x, r.y, r.w, r.h - 1);
+    for (int x = 0; x < SQ_DOTS && x < g.w * 2; x++)
+        if (R.n[x]) sq_stem(sf, g, x, h - 1, h - 1 - (R.n[x] * (h - 3)) / (R.top ? R.top : 1), SQ_BRIGHT(R.hue[x]));
+    if (at) {
+        const int x = sq_dot_of(at->hz) / 2;
+        for (int y = 0; y < g.h; y++) tui_put_char(sf, g, g.x + x, g.y + y, '|', SQ_BRIGHT(TUI_WHITE));
+    }
+    static const struct { uint32_t hz; int b; const char *t; } B[] = {{3000000, LS_FB_HF, "HF"}, {30000000, LS_FB_VHF, "VHF"}, {300000000, LS_FB_UHF, "UHF"}, {700000000, LS_FB_900, "700"}, {1600000000, LS_FB_L, "L"}};
+    for (int i = 0; i < 5; i++)
+        tui_put_str(sf, r, r.x + sq_dot_of(B[i].hz) / 2, r.y + r.h - 1, B[i].t,
+                    s_f.band == B[i].b ? SQ_BRIGHT(HUE) : s_f.band ? LS_ATTR_DIM : SQ_INK(TUI_WHITE));
+}
+/* What the strip under the list shows: the spectrum, the picked entry's day
+   from the recordings, or the rest of what is known about it. */
+enum { SQ_SPECTRUM, SQ_HOURS, SQ_FACTS, SQ_FACES };
+static uint8_t s_sq_face;
+static const char *const SQ_FACE[SQ_FACES] = { "SPECTRUM", "HOURS", "THIS ONE" };
+
+/* Dots over the hours: night, morning, day and evening have their colours.
+   The rule's title is what it adds up to. */
+static void sq_hours(tui_surface *sf, tui_rect r, const ls_freq_t *e, char *title, size_t n)
+{
+    uint8_t h[24] = {0};
+    bool more = false;
+    int top = 0;
+    ls_calls_heard(0, NULL, &more);
+    const bool any = e && ls_calls_hours(e->hz, h) > 0;
+    const tui_rect g = tui_rect_make(r.x, r.y, r.w, r.h - 1);
+    const int w = g.w * 2, tall = g.h * 4;
+    for (int i = 1; i < 24; i++) if (h[i] > h[top]) top = i;
+    for (int i = 0; i < 24; i++) {
+        const uint8_t hue = i < 6 ? TUI_BLUE : i < 12 ? TUI_YELLOW : i < 18 ? TUI_GREEN : TUI_MAGENTA;
+        const int up = h[i] ? 1 + h[i] * (tall - 2) / h[top] : 0;
+        for (int k = i * w / 24; k < (i + 1) * w / 24 - 1; k++) sq_stem(sf, g, k, tall - 1, tall - 1 - up, up ? SQ_BRIGHT(hue) : LS_ATTR_FAINT);
+    }
+    const time_t now = time(NULL);
+    struct tm tm;
+    int at = -9;
+    if (now > 1600000000 && localtime_r(&now, &tm)) at = tm.tm_hour * w / 48;
+    if (at >= 0) tui_put_char(sf, r, r.x + at, r.y + r.h - 1, '^', SQ_BRIGHT(TUI_WHITE));
+    for (int i = 0; i < 24; i += 6) {
+        char t[8];
+        const int x = i * w / 48;
+        snprintf(t, sizeof(t), "%02d", i);
+        if (at < x - 1 || at > x + 2) tui_put_str(sf, r, r.x + x, r.y + r.h - 1, t, SQ_INK(TUI_WHITE));
+    }
+    if (!any) snprintf(title, n, "%s", more ? "NOT HEARD LATELY" : "NOT RECORDED YET");
+    else if (h[top] > 1) snprintf(title, n, "HEARD MOST %02d:00 TO %02d:00", top, (top + 1) % 24);
+    else snprintf(title, n, "HEARD AT %02d:00", top);
+}
+static void sq_facts(tui_surface *sf, tui_rect r, const ls_freq_t *e)
+{
+    char rec[48] = "", tone[40], tags[48];
+    heard_text(e->hz, rec, sizeof(rec), true);
+    const char *lic = licence_of(e);
+    if (!strncmp(lic, "LIC   ", 6)) lic += 6;
+    snprintf(tone, sizeof(tone), "%s", e->tone);
+    if (e->bw) snprintf(tone + strlen(tone), sizeof(tone) - strlen(tone), "%s%u.%u kHz", tone[0] ? ", " : "", e->bw / 10u, e->bw % 10u);
+    snprintf(tags, sizeof(tags), "%s%s%s", e->group, e->tags[0] ? ", " : "", e->tags);
+    const struct { const char *k, *v; uint8_t at; } F[] = {
+        { "licence", lic, SQ_BRIGHT(TUI_YELLOW) }, { "heard", rec, SQ_BRIGHT(TUI_GREEN) }, { "tone", tone, SQ_BRIGHT(TUI_WHITE) },
+        { "group", tags, SQ_BRIGHT(ls_freq_group_hue(e->group)) }, { "notes", e->notes, SQ_BRIGHT(TUI_WHITE) },
+        { "bank", ls_freqs_bank(e->bank), SQ_INK(TUI_WHITE) } };
+    int y = r.y;
+    for (int i = 0; i < 6 && y < r.y + r.h; i++) {
+        if (!F[i].v || !F[i].v[0]) continue;
+        tui_put_str(sf, r, r.x + 1, y, F[i].k, LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 9, y++, F[i].v, F[i].at);
+    }
+}
+static void sq_list(tui_surface *sf, tui_rect r)
+{
+    s_list = r;
+    s_per = 2;
+    s_rows = r.h / 2 > 0 ? r.h / 2 : 1;
+    if (!s_n) {
+        const char *why = ls_freqs_loading() ? "reading the card" : !ls_freqs_count() ? "no frequencies saved yet" :
+            s_f.near && !s_fix ? "waiting for a GPS fix" : "nothing matches";
+        tui_put_str(sf, r, r.x + (r.w - (int)strlen(why)) / 2, r.y + r.h / 2 - 1, why, SQ_INK(TUI_WHITE));
+        return;
+    }
+    if (ls_drag_scroll(&s_drag, r, 2, &s_first, s_n, s_rows)) s_free = true;
+    if (!s_free) {
+        if (s_sel < s_first) s_first = s_sel;
+        if (s_sel >= s_first + s_rows) s_first = s_sel - s_rows + 1;
+    }
+    if (s_first > s_n - s_rows) s_first = s_n - s_rows;
+    if (s_first < 0) s_first = 0;
+    for (int i = 0; i < s_rows && s_first + i < s_n; i++) {
+        const int k = s_first + i, y = r.y + i * 2;
+        const ls_freq_t *e = ls_freqs_at(s_idx[k]);
+        if (!e) continue;
+        const bool on = k == s_sel, placed = e->lat_e5 != LS_FREQ_NOWHERE && s_fix;
+        const uint8_t hue = ls_freq_group_hue(e->group);
+        char t[96], far[24] = "";
+        ls_freq_mhz_text(e->hz, far, sizeof(far));
+        snprintf(t, sizeof(t), "%10s", far);
+        tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(on ? HUE : TUI_WHITE));
+        const int mw = (int)strlen(ls_freq_mode_name(e->mode));
+        snprintf(t, sizeof(t), "%.*s", ls_fit_words(e->name, r.w - 14 - mw), e->name);
+        tui_put_str(sf, r, r.x + 13, y, t, SQ_BRIGHT(on ? TUI_WHITE : hue));
+        tui_put_str(sf, r, r.x + r.w - mw, y, ls_freq_mode_name(e->mode), ls_freqs_hears(e, NULL) ? SQ_BRIGHT(TUI_CYAN) : SQ_INK(TUI_RED));
+        if (placed) distance_text(e, far, sizeof(far)); else far[0] = 0;
+        snprintf(t, sizeof(t), "%.10s", e->group);
+        tui_put_str(sf, r, r.x + 13 - 2 - (int)strlen(t) < r.x + 1 ? r.x + 1 : r.x + 11 - (int)strlen(t), y + 1, t, SQ_INK(hue));
+        snprintf(t, sizeof(t), "%s%s%.60s", far, far[0] ? "  " : "", e->notes[0] ? e->notes : e->tags);
+        t[ls_fit_words(t, r.w - 14)] = 0;
+        tui_put_str(sf, r, r.x + 13, y + 1, t, LS_ATTR_DIM);
+        if (on) for (int j = 0; j < 2; j++) tui_put_char(sf, r, r.x, y + j, '|', SQ_BRIGHT(HUE));
+    }
+    /* Under a short list, the rest of what is known about the picked one. */
+    const ls_freq_t *e = selected();
+    int y = r.y + s_n * 2 + 1;
+    if (!e || y + 4 > r.y + r.h) return;
+    sq_rule(sf, r, y++, e->name, NULL, HUE);
+    char where[24], bw[16] = "";
+    distance_text(e, where, sizeof(where));
+    if (e->bw) snprintf(bw, sizeof(bw), "%u.%u kHz", e->bw / 10u, e->bw % 10u);
+    char rec[48] = "";
+    heard_text(e->hz, rec, sizeof(rec), true);
+    const char *lic = licence_of(e);
+    const struct { const char *k, *v; } F[] = {{"group", e->group}, {"tags", e->tags}, {"tone", e->tone}, {"width", bw}, {"notes", e->notes}, {"where", where}, {"heard", rec}, {"licence", strncmp(lic, "LIC   ", 6) ? lic : lic + 6}, {"bank", ls_freqs_bank(e->bank)}};
+    for (int i = 0; i < 9 && y < r.y + r.h; i++) {
+        if (!F[i].v[0]) continue;
+        tui_put_str(sf, r, r.x + 2, y, F[i].k, LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 10, y++, F[i].v, SQ_BRIGHT(i == 0 ? ls_freq_group_hue(e->group) : TUI_WHITE));
+    }
+}
+static void draw_square(tui_surface *sf, tui_rect a, const ls_btn_t *bar)
+{
+    const ls_freq_t *e = selected();
+    char t[96], n[40], mhz[16];
+    static const char *const BY[LS_FS__COUNT] = { "", "by band", "by name", "nearest" };
+    const ls_freq_tally_t *bank = ls_freqs_tally();
+    s_days = s_head = s_ruler = tui_rect_make(0, -1, 0, 0);     /* the other shapes' */
+    if (ls_freqs_loading()) snprintf(n, sizeof(n), "reading %d", ls_freqs_count());
+    else if (bank->truncated) snprintf(n, sizeof(n), "%d of %d, cut", s_n, ls_freqs_count());
+    else if (bank->skipped) snprintf(n, sizeof(n), "%d of %d, %d skipped", s_n, ls_freqs_count(), bank->skipped);
+    else snprintf(n, sizeof(n), "%d of %d  %s", s_n, ls_freqs_count(), BY[s_sorted % LS_FS__COUNT]);
+    tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(n), a.y, n, SQ_INK(TUI_WHITE));
+    snprintf(t, sizeof(t), "%.*s%s%.12s%s%.10s", 18, ls_freqs_which() == LS_FREQS_ALL && !ls_freqs_banks() ? "BUILT IN" : bank_title(),
+             s_f.group[0] ? "  " : "", s_f.group, s_f.find[0] ? "  " : "", s_f.find);
+    tui_put_str(sf, tui_rect_make(a.x, a.y, a.w - 3 - (int)strlen(n), 1), a.x + 2, a.y, t, SQ_BRIGHT(HUE));
+    const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+    const int keys = a.y + a.h - 4;
+    sq_list(sf, tui_rect_make(in.x, a.y + 1, in.w, keys - 5 - a.y - 1));
+    const tui_rect strip = tui_rect_make(in.x, keys - 4, in.w, 4);
+    const int face = e ? s_sq_face : SQ_SPECTRUM;
+    char day[40] = "";
+    s_sq_ruler = tui_rect_make(0, -1, 0, 0);
+    if (face == SQ_HOURS) sq_hours(sf, strip, e, day, sizeof(day));
+    else if (face == SQ_FACTS) sq_facts(sf, strip, e);
+    else sq_ruler(sf, strip, e);
+    /* what was just done, or what this entry needs, in the rule over the ruler */
+    const char *who = NULL;
+    const bool fresh = s_say[0] && esp_timer_get_time() - s_said_us < 8000000;
+    const ls_freq_route_t r = e ? ls_freq_route(e->mode, e->hz) : (ls_freq_route_t){ LS_FR_NONE, NULL, NULL, NULL };
+    const int hears = e ? ls_freqs_hears(e, &who) : 0;
+    if (fresh) snprintf(t, sizeof(t), "%.38s", s_say);
+    else if (day[0]) snprintf(t, sizeof(t), "%s", day);
+    else if (e && hears > 0) snprintf(t, sizeof(t), "HEARD ON %.28s", who ? who : "");
+    else if (e) snprintf(t, sizeof(t), "%.38s", hears == 0 && who ? !strncmp(who, "no radio here", 13) ? "NO RADIO FOR THIS" : who : r.note ? r.note : "1 MHz TO 3 GHz");
+    else snprintf(t, sizeof(t), "1 MHz TO 3 GHz");
+    sq_rule(sf, in, keys - 5, t, NULL, fresh ? HUE : e && !hears ? TUI_RED : TUI_GREEN);
+    if (e) ls_freq_mhz_text(e->hz, mhz, sizeof(mhz));
+    if (e) snprintf(t, sizeof(t), "%s in %s", mhz, tune_value());
+    s_sq_key[0] = tui_rect_make(a.x + 1, keys, 28, 4);
+    s_sq_key[1] = tui_rect_make(a.x + 30, keys, a.w - 31, 4);
+    const bool clear = !s_n && (s_f.band || s_f.group[0] || s_f.near || s_f.find[0]);
+    if (clear) sq_key(sf, a, s_sq_key[0], "SHOW ALL", "every band and group", TUI_GREEN, false);
+    else if (!s_n) sq_key(sf, a, s_sq_key[0], "SAVE ONE", "typed or from FM", TUI_GREEN, false);
+    else sq_key(sf, a, s_sq_key[0], "TUNE", r.target == LS_FR_NONE ? "not on this board" : t, r.target == LS_FR_NONE ? TUI_BLACK : TUI_GREEN, false);
+    sq_key(sf, a, s_sq_key[1], "FIND", s_f.find[0] ? s_f.find : "any name", s_f.find[0] ? HUE : TUI_CYAN, false);
+    const ls_btn_t deck[4] = { bar[1], bar[2], bar[3], { "SHOW", SQ_FACE[s_sq_face], 'w', false, false, false } };
+    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), deck, 4, -1, LS_BTN_SLOT_SCREEN);
+    filters(sf, tui_rect_make(a.x, a.y, a.w, 0));
+}
+
 static const char *tune_value(void)
 {
     const ls_freq_t *e = selected();
@@ -430,12 +710,217 @@ static const char *tune_value(void)
     return a ? a->name : r.app;
 }
 
+/* ------------------------------------------------- the ruler and the days -- */
+
+/* Every frequency of the list on one log scale from the lowest to the
+   highest, a mark each in its group's colour, the picked one lit. A tap
+   picks the nearest; tapping a crowded place again goes through what is
+   there. */
+#define RULER_MAX 160
+static double s_ruler_lo, s_ruler_hi;      /* log10 of Hz at both ends */
+
+static int ruler_col(uint32_t hz, int w)
+{
+    const double f = (log10((double)(hz ? hz : 1)) - s_ruler_lo) / (s_ruler_hi - s_ruler_lo);
+    const int c = (int)(f * (w - 1) + 0.5);
+    return c < 0 ? 0 : c >= w ? w - 1 : c;
+}
+
+static void ruler(tui_surface *sf, tui_rect r)
+{
+    static EXT_RAM_BSS_ATTR uint8_t marks[RULER_MAX], hue[RULER_MAX];
+    static uint32_t built;
+    static int built_w;
+    s_ruler = tui_rect_make(0, -1, 0, 0);
+    if (!s_n || r.w < 20 || r.h < 3) return;
+    if (r.w > RULER_MAX) r.w = RULER_MAX;
+    if (built != s_view_no || built_w != r.w) {
+        uint32_t lo = UINT32_MAX, hi = 0;
+        for (int i = 0; i < s_n; i++) {
+            const ls_freq_t *e = ls_freqs_at(s_idx[i]);
+            if (!e || !e->hz) continue;
+            if (e->hz < lo) lo = e->hz;
+            if (e->hz > hi) hi = e->hz;
+        }
+        if (!hi) return;
+        /* Room at both ends, and never so close that a scale means nothing. */
+        s_ruler_lo = log10((double)lo) - 0.05; s_ruler_hi = log10((double)hi) + 0.05;
+        if (s_ruler_hi - s_ruler_lo < 0.3) { const double mid = (s_ruler_lo + s_ruler_hi) / 2; s_ruler_lo = mid - 0.15; s_ruler_hi = mid + 0.15; }
+        memset(marks, 0, sizeof(marks));
+        for (int i = 0; i < s_n; i++) {
+            const ls_freq_t *e = ls_freqs_at(s_idx[i]);
+            if (!e || !e->hz) continue;
+            const int c = ruler_col(e->hz, r.w);
+            if (marks[c] < 255) marks[c]++;
+            hue[c] = ls_freq_group_hue(e->group);
+        }
+        built = s_view_no; built_w = r.w;
+    }
+    s_ruler = r;
+    for (int c = 0; c < r.w; c++) {
+        tui_put_char(sf, r, r.x + c, r.y + 1, '-', LS_ATTR_FAINT);
+        if (marks[c]) tui_put_char(sf, r, r.x + c, r.y, marks[c] > 3 ? '#' : marks[c] > 1 ? 'H' : '|', ls_ink_hue(TUI_ATTR(hue[c] | TUI_BRIGHT, TUI_BLACK)));
+    }
+    /* Round figures where they fit, the unit once at the end. */
+    static const uint16_t FIG[] = { 1, 2, 3, 4, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 400, 500, 700,
+                                    1000, 1500, 2000, 3000, 5000 };
+    tui_put_str(sf, r, r.x + r.w - 3, r.y + 2, "MHz", LS_ATTR_DIM);
+    int free_at = r.x;
+    for (unsigned i = 0; i < sizeof(FIG) / sizeof(FIG[0]); i++) {
+        const double at = log10(FIG[i] * 1e6);
+        if (at < s_ruler_lo || at > s_ruler_hi) continue;
+        char t[8];
+        snprintf(t, sizeof(t), "%u", FIG[i]);
+        const int n = (int)strlen(t), x = r.x + ruler_col(FIG[i] * 1000000u, r.w);
+        if (x - n / 2 < free_at || x - n / 2 + n > r.x + r.w - 4) continue;
+        tui_put_char(sf, r, x, r.y + 1, '+', LS_ATTR_DIM);
+        tui_put_str(sf, r, x - n / 2, r.y + 2, t, LS_ATTR_DIM);
+        free_at = x - n / 2 + n + 2;
+    }
+    const ls_freq_t *e = selected();
+    if (!e) return;
+    const int x = r.x + ruler_col(e->hz, r.w);
+    tui_put_char(sf, r, x, r.y, LS_TUI_BLOCK_FULL, ls_ink_hue(TUI_ATTR(HUE | TUI_BRIGHT, TUI_BLACK)));
+    tui_put_char(sf, r, x, r.y + 1, '^', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+}
+
+static void ruler_tap(int col)
+{
+    int best = -1, off = 1000;
+    for (int i = 1; i <= s_n; i++) {                /* from the one after the picked, round to it */
+        const int k = (s_sel + i) % s_n;
+        const ls_freq_t *e = ls_freqs_at(s_idx[k]);
+        const int d = e ? abs(s_ruler.x + ruler_col(e->hz, s_ruler.w) - col) : 1000;
+        if (d < off) { off = d; best = k; }
+    }
+    if (best >= 0) { s_sel = best; s_free = false; }
+}
+
+/* Who is busy when: a strip for every entry, its recordings by the hour of
+   the day, all on one scale so they compare. `tall` rows for an entry with
+   recordings, one for the others. A long list shows the ones around the
+   picked entry. */
+#define DAYS_MAX 48
+static int s_days_first, s_days_n;
+static uint8_t s_days_y[DAYS_MAX + 1];      /* where each strip starts, and the end */
+
+static bool recorded(int k)
+{
+    const ls_freq_t *e = ls_freqs_at(s_idx[k]);
+    return e && ls_calls_heard(e->hz, NULL, NULL) > 0;
+}
+
+static void days(tui_surface *sf, tui_rect box, int rows, int tall)
+{
+    ls_panel_box(sf, box, "BUSY HOURS", HUE);
+    const tui_rect in = tui_rect_make(box.x + 1, box.y + 1, box.w - 2, box.h - 2);
+    /* Tall strips have the name over the day, which then is as wide as the
+       box; flat ones have it beside. */
+    const bool over = tall >= 4;
+    const int x0 = over ? in.x + 2 : in.x + in.w - (in.w - 18) / 24 * 24, dw = in.x + in.w - x0 - (over ? 1 : 0);
+#define HOUR_X(i) (x0 + dw * (i) / 24)
+    int first = s_sel - rows / 2;
+    if (first > s_n - rows) first = s_n - rows;
+    if (first < 0) first = 0;
+    s_days_first = first; s_days_n = rows;
+    s_days_y[0] = 0;
+    for (int r = 0; r < rows; r++) s_days_y[r + 1] = (uint8_t)(s_days_y[r] + (recorded(first + r) ? tall : 1));
+    s_days = tui_rect_make(in.x, in.y, in.w, s_days_y[rows]);
+    /* Only the newest recordings are known. With more on the card than that,
+       a channel without one was not heard lately, which is all to be said. */
+    bool more = false;
+    ls_calls_heard(0, NULL, &more);
+    uint8_t h[24];
+    char text[48];
+    int most = 1;
+    for (int r = 0; r < rows; r++) {
+        const ls_freq_t *e = ls_freqs_at(s_idx[first + r]);
+        if (!e || !ls_calls_hours(e->hz, h)) continue;
+        for (int i = 0; i < 24; i++) if (h[i] > most) most = h[i];
+    }
+    for (int r = 0; r < rows; r++) {
+        const ls_freq_t *e = ls_freqs_at(s_idx[first + r]);
+        if (!e) continue;
+        const bool on = first + r == s_sel;
+        const int y = in.y + s_days_y[r], own = s_days_y[r + 1] - s_days_y[r], base = y + own - 1, lab = over ? in.w : x0 - in.x - 1;
+        const int n = ls_calls_hours(e->hz, h), levels = own > 2 ? own - 1 : own;
+        char mhz[16];
+        ls_freq_mhz_text(e->hz, mhz, sizeof(mhz));
+        const uint8_t ink = on ? ls_ink_hue(TUI_ATTR(HUE | TUI_BRIGHT, TUI_BLACK)) : TUI_ATTR(TUI_WHITE, TUI_BLACK);
+        const tui_rect left = tui_rect_make(in.x, y, lab, own);
+        if (on) for (int k = 0; k < own; k++) tui_put_char(sf, left, in.x, y + k, LS_TUI_BLOCK_FULL, ink);
+        const bool under = !over && own > 1;        /* the name under the figure */
+        tui_put_str(sf, left, in.x + 2, under ? base - 1 : y, mhz, ink);
+        const int nx = under ? in.x + 2 : in.x + 2 + (int)strlen(mhz) + 1;
+        snprintf(text, sizeof(text), "%.*s", ls_fit_words(e->name, in.x + lab - nx), e->name);
+        tui_put_str(sf, left, nx, under ? base : y, text, on ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+        int top = 0;
+        /* Among tall days the one line has no room for the hours too. */
+        const bool words = over && own == 1;
+        if (words && !on) tui_put_str(sf, in, in.x + in.w - 13, y, more ? "  not lately" : "not recorded", LS_ATTR_FAINT);
+        for (int i = 0; i < 24 && !words; i++) {
+            /* The part of the day has the colour: night, morning, day, evening. */
+            const uint8_t hue = i < 6 ? TUI_BLUE : i < 12 ? TUI_YELLOW : i < 18 ? TUI_GREEN : TUI_MAGENTA;
+            const uint8_t at = TUI_ATTR(hue | (on ? TUI_BRIGHT : 0), TUI_BLACK);
+            const int up = h[i] ? 1 + (h[i] * levels - 1) / most : 0;
+            if (h[i] > h[top]) top = i;
+            for (int x = HOUR_X(i); x < HOUR_X(i + 1); x++) {
+                if (!n || !up) { if (x == HOUR_X(i)) tui_put_char(sf, in, x, base, '.', LS_ATTR_FAINT); continue; }
+                if (levels == 1) { tui_put_char(sf, in, x, base, h[i] * 3 > most * 2 ? '#' : h[i] * 3 > most ? '=' : ':', at); continue; }
+                for (int k = 0; k < up && k < levels; k++)
+                    tui_put_char(sf, in, x, base - k, k == up - 1 ? '=' : ':', at);
+            }
+        }
+        if (on) {
+            if (h[top] > 1) snprintf(text, sizeof(text), " HEARD MOST %02d:00 to %02d:00 ", top, (top + 1) % 24);
+            else snprintf(text, sizeof(text), n ? " HEARD AT %02d:00 " : more ? " NOT LATELY " : " NOT RECORDED YET ", top);
+            tui_put_str(sf, box, box.x + box.w - 2 - (int)strlen(text), box.y, text, n ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+        }
+    }
+    const int y = in.y + in.h - 1;
+    for (int i = 0; i < 24; i += 6) {
+        snprintf(text, sizeof(text), "%02d", i);
+        tui_put_str(sf, in, HOUR_X(i), y, text, LS_ATTR_DIM);
+    }
+    const time_t t = time(NULL);
+    struct tm tm;
+    if (t > 1600000000 && localtime_r(&t, &tm))
+        tui_put_char(sf, in, HOUR_X(tm.tm_hour), y, '^', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+#undef HOUR_X
+}
+
+/* A short list shares the pane with its days; one longer than the pane keeps
+   most of it. */
+static void list_and_days(tui_surface *sf, tui_rect r, bool wide)
+{
+    s_days = tui_rect_make(0, -1, 0, 0);
+    if (!s_n || r.h < 16) { list(sf, r, wide); return; }
+    const int need = s_n * (wide ? 1 : 2) + 2, over = r.h - need - 3;
+    int rows, tall = 1, h;
+    if (over >= s_n && s_n <= DAYS_MAX) {
+        /* The rows to spare go to the days that have something to show, and
+           what they do not need stays with the list. */
+        int busy = 0;
+        rows = s_n;
+        for (int k = 0; k < s_n; k++) busy += recorded(k);
+        if (busy) tall = 1 + (over - s_n) / busy > 8 ? 8 : 1 + (over - s_n) / busy;
+        h = r.h - 3 - s_n - busy * (tall - 1);
+    }
+    else {
+        rows = r.h >= 30 ? 5 : 3;
+        if (rows > s_n) rows = s_n;
+        h = r.h - rows - 3;             /* one line each */
+    }
+    list(sf, tui_rect_make(r.x, r.y, r.w, h), wide);
+    days(sf, tui_rect_make(r.x, r.y + h, r.w, r.h - h), rows, tall);
+}
+
 static void draw(tui_surface *sf, tui_rect a)
 {
     if (ls_here_up(&HERE)) { ls_here_draw(sf, a); return; }
 #if LS_TUI_HAS_COMPACT
     /* In a desk window FREQS is laid out as a desktop program is. */
-    if (ls_tui_compact()) { ls_freqs_desk_draw(sf, a); return; }
+    if (ls_tui_compact()) { opened(); ls_freqs_desk_draw(sf, a); return; }
 #endif
     if (a.w < 36 || a.h < 18) {
         ls_panel_notice(sf, a, NULL, "Enlarge the pane", "the list keeps its place");
@@ -455,6 +940,7 @@ static void draw(tui_surface *sf, tui_rect a)
         { "BANK", bank_label(ls_freqs_which()), 'k', false, false, false },
         { "OPTIONS", NULL, 'o', false, false, false },
     };
+    if (ls_tui_is_square()) { draw_square(sf, a, bar); return; }
     const tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - bar_h - 1);
     if (wide) {
         /* Landscape: the header and the filters on the left, the list on the
@@ -462,19 +948,21 @@ static void draw(tui_surface *sf, tui_rect a)
         const int lw = body.w * 2 / 5 < 44 ? 44 : body.w * 2 / 5;
         tui_rect left = tui_rect_make(body.x, body.y, lw, body.h);
         int y = header(sf, left, true);
-        filters(sf, tui_rect_make(left.x, y, left.w, 4));
-        detail(sf, tui_rect_make(left.x, y + 4, left.w, body.y + body.h - y - 4));
-        list(sf, tui_rect_make(body.x + lw + 1, body.y, body.w - lw - 1, body.h), true);
+        ruler(sf, tui_rect_make(left.x + 1, y, left.w - 2, 3));
+        filters(sf, tui_rect_make(left.x, y + 3, left.w, 2));
+        detail(sf, tui_rect_make(left.x, y + 5, left.w, body.y + body.h - y - 5));
+        list_and_days(sf, tui_rect_make(body.x + lw + 1, body.y, body.w - lw - 1, body.h), true);
     } else {
         int y = header(sf, body, false);
-        filters(sf, tui_rect_make(body.x, y, body.w, 4));
-        y += 4;
-        list(sf, tui_rect_make(body.x, y, body.w, body.y + body.h - y), false);
+        ruler(sf, tui_rect_make(body.x + 1, y, body.w - 2, 3));
+        filters(sf, tui_rect_make(body.x, y + 3, body.w, 2));
+        y += 5;
+        list_and_days(sf, tui_rect_make(body.x, y, body.w, body.y + body.h - y), false);
     }
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h - 1, a.w, bar_h), bar, 4, button_focus,
                            LS_BTN_SLOT_SCREEN);
     const bool fresh = s_say[0] && esp_timer_get_time() - s_said_us < 8000000;
-    ls_safe_line(sf, a, a.y + a.h - 1, fresh ? s_say : e && r.note ? r.note : "ENTER tunes; tap a row twice to tune it",
+    ls_safe_line(sf, a, a.y + a.h - 1, fresh ? s_say : e && r.note ? r.note : "",
                  fresh ? ls_ink_hue(TUI_ATTR(HUE | TUI_BRIGHT, TUI_BLACK)) : LS_ATTR_DIM);
 }
 
@@ -907,6 +1395,7 @@ static bool key(ls_tk_t k, char ch)
     }
     if (k == LS_TK_ESC && s_f.find[0]) { s_f.find[0] = 0; changed(); return true; }
     if (k != LS_TK_CHAR) return false;
+    if (ch == 'w' && ls_tui_is_square()) { s_sq_face = (uint8_t)((s_sq_face + 1) % SQ_FACES); return true; }
     const char *p = strchr("tsko", ch);
     if (p) { action((int)(p - "tsko")); return true; }
     p = strchr("bgnfh", ch);
@@ -926,6 +1415,31 @@ static bool touch(int col, int row)
     if (ls_tui_compact()) return ls_freqs_desk_touch(col, row);
 #endif
     int b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
+    if (ls_tui_is_square()) {
+        if (b == 3) { s_sq_face = (uint8_t)((s_sq_face + 1) % SQ_FACES); return true; }
+        if (b >= 0) { action(b + 1); return true; }
+        if (inside(s_sq_key[1], col, row)) { filter_action(3); return true; }
+        if (inside(s_sq_key[0], col, row)) {
+            if (s_n) tune();
+            else if (s_f.band || s_f.group[0] || s_f.near || s_f.find[0]) {
+                s_f.band = 0; s_f.group[0] = 0; s_f.near = false; s_f.find[0] = 0;
+                changed();
+            } else open_save();
+            return true;
+        }
+        if (inside(s_sq_ruler, col, row) && s_n) {      /* the entry nearest that place on the spectrum */
+            const int want_x = (col - s_sq_ruler.x) * 2;
+            int best = 0, off = 999;
+            for (int i = 0; i < s_n; i++) {
+                const ls_freq_t *e = ls_freqs_at(s_idx[i]);
+                const int d = e ? abs(sq_dot_of(e->hz) - want_x) : 999;
+                if (d < off) { off = d; best = i; }
+            }
+            s_sel = best;
+            s_free = false;
+            return true;
+        }
+    }
     if (b >= 0) { if (ls_btn_enabled(0, b)) action(b); return true; }
     b = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
     if (b >= 0) { filter_action(b); return true; }
@@ -943,8 +1457,30 @@ static bool touch(int col, int row)
         }
         return true;
     }
+    if (inside(s_ruler, col, row)) { ruler_tap(col); return true; }
+    if (inside(s_days, col, row)) {
+        int r = 0;
+        while (r < s_days_n - 1 && row - s_days.y >= s_days_y[r + 1]) r++;
+        if (s_days_first + r < s_n) { s_sel = s_days_first + r; s_free = false; }
+        return true;
+    }
     /* The big frequency is the entry: tapping it tunes it. */
     if (inside(s_head, col, row) && row > s_head.y + 1 && row < s_head.y + 7) { tune(); return true; }
+    return true;
+}
+
+/* Sideways is the next band that has anything in it. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx || ls_here_up(&HERE)) return false;
+    for (int i = 0; i < LS_FB__COUNT; i++) {
+        s_f.band = (uint8_t)((s_f.band + (dx < 0 ? 1 : LS_FB__COUNT - 1)) % LS_FB__COUNT);
+        s_top = true;
+        rebuild();
+        if (s_n || !s_f.band) break;
+    }
+    changed();
     return true;
 }
 
@@ -953,10 +1489,10 @@ static void enter(void)
     button_focus = -1;
     button_slot = 0;
     s_armed = -1;
-    if (ls_freqs_learned_write(false) > 0 && !strcasecmp(ls_freqs_bank(ls_freqs_which()), "learned")) ls_freqs_load(ls_freqs_which());
-    ls_freqs_scan();
-    if (!s_restored) { s_restored = true; restore_view(); }
-    else if (ls_freqs_is_dirty() || !ls_freqs_count()) ls_freqs_load(ls_freqs_which());
+    ls_calls_look();
+    s_opening = true;
+    ls_freqs_card_open();
+    opened();
     s_stale = true;
 #if LS_TUI_HAS_COMPACT
     ls_freqs_desk_enter();
@@ -966,6 +1502,6 @@ static void enter(void)
 const ls_tui_screen_t ls_scr_freqs = {
     .name = "FREQS",
     .hint = "T tune  S save  K bank  O options  B band  G group  N near  F find  H here",
-    .enter = enter, .draw = draw, .key = key, .touch = touch,
+    .enter = enter, .draw = draw, .key = key, .touch = touch, .swipe = swipe,
     .wheel = true,
 };

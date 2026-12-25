@@ -178,7 +178,7 @@ static bool decode_call(const char *env, p25p2_status_t st[2], sink_t pcm[2])
     const char *path = getenv(env);
     memset(st, 0, 2 * sizeof(*st));
     memset(pcm, 0, 2 * sizeof(*pcm));
-    if (!path) { ls_note("%s not set - the GopherTrunk issue 1438 archive; skipped", env); return false; }
+    if (!path) { ls_skip("no P25 Phase II I/Q recording (%s, the GopherTrunk issue 1438 archive)", env); return false; }
     cs16_t in;
     LS_CHECK_MSG(load_cs16(path, &in), "cannot read %s", path);
     if (!in.pairs) return false;

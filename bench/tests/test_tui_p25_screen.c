@@ -184,6 +184,7 @@ bool ls_tui_daylight(void) { return false; }
 static int s_grid_cols = 115, s_grid_rows = 27;
 
 /* The music waterfall's image cells; nothing in this test draws pixels. */
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
@@ -475,7 +476,7 @@ static tui_rect table_of(tui_rect pane)
     return tui_rect_make(pane.x, y, pane.w, pane.y + pane.h - y);
 }
 
-#define TUNED_HZ 154785000u
+#define TUNED_HZ 155000000u
 
 static void no_traffic(void)
 {
@@ -848,6 +849,16 @@ static bool v_deck_volume(ls_val_t *v)
     return true;
 }
 
+/* Sideways one level has the slider: a tap on another's name gives it that. */
+static bool press_text(tui_rect r, const char *needle);
+static void redraw(tui_rect pane);
+static void show_level(int card, tui_rect pane)
+{
+    if (ls_scr_p25_control_rect(card, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL)) return;
+    LS_CHECK(press_text(pane, card ? "GAIN" : "VOLUME"));
+    redraw(pane);
+}
+
 LS_CASE(the_p25_deck_bar_is_a_slider_and_the_title_value_opens_exact_entry)
 {
     no_traffic();
@@ -860,6 +871,7 @@ LS_CASE(the_p25_deck_bar_is_a_slider_and_the_title_value_opens_exact_entry)
         draw_decode_now(panes[posture]);
         for (int card = 0; card < 2; ++card) {
             int x, y, w, h;
+            show_level(card, panes[posture]);
             LS_CHECK(ls_scr_p25_control_rect(card, LS_RADIO_PART_VALUE, &x, &y, &w, &h));
             for (int cy = y; cy < y + h; ++cy)
                 for (int cx = x; cx < x + w; ++cx) {
@@ -880,6 +892,7 @@ LS_CASE(the_p25_deck_bar_is_a_slider_and_the_title_value_opens_exact_entry)
         /* Left end of the volume bar is quiet, right end is full. */
         {
             int x, y, w, h;
+            show_level(0, panes[posture]);
             LS_CHECK(ls_scr_p25_control_rect(0, LS_RADIO_PART_BAR, &x, &y, &w, &h));
             s_deck_vol = -1; LS_CHECK(ls_scr_p25.touch(x + w - 1, y));
             LS_EQ_INT(s_deck_vol, 100);
@@ -910,6 +923,8 @@ LS_CASE(the_p25_deck_bar_is_a_slider_and_the_title_value_opens_exact_entry)
 /* What a finger dragging the deck reaches while it is down: the speaker and
    the receiver, never the store. The lift goes through the actions. */
 static int s_vol_previews = 0, s_vol_preview_last = -1;
+bool audio_is_muted(void) { return false; }
+void audio_volume_set(int v) { (void)v; }
 void audio_volume_preview(int v) { s_vol_previews++; s_vol_preview_last = v; }
 static int s_gain_requests = 0, s_gain_request_last = -1;
 void p25_request_gain(int tenths) { s_gain_requests++; s_gain_request_last = tenths; }
@@ -943,6 +958,7 @@ LS_CASE(the_p25_deck_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
         for (int card = 0; card < 2; ++card) {
             ls_numpad_close();
             draw_decode_now(panes[posture]);
+            show_level(card, panes[posture]);
             int x, y, w, h;
             LS_CHECK(ls_scr_p25_control_rect(card, LS_RADIO_PART_BAR, &x, &y, &w, &h));
             if (w < 8) { LS_CHECK_MSG(false, "%s bar is %d wide", NAME[card], w); continue; }
@@ -1236,7 +1252,7 @@ LS_CASE(held_p25_keeps_a_working_hold_button_in_both_postures)
 LS_CASE(settings_and_options_share_the_same_backend_controls)
 {
     ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '1');
-    ls_scr_p25.key(LS_TK_CHAR, '4');
+    ls_scr_p25.key(LS_TK_CHAR, 'o');
     LS_CHECK(ls_picker_active()); filter_option("Trunking auto-follow");
     bool before = p25_get_auto_follow();
     ls_picker_key(LS_TK_ENTER, 0);
@@ -1259,7 +1275,7 @@ LS_CASE(waterfall_palette_shortcut_does_not_open_p25_settings)
 LS_CASE(experimental_phase2_setting_is_reachable_in_both_postures)
 {
     ls_opt_close(); p25_p2_enable(false);
-    ls_scr_p25.key(LS_TK_CHAR, '1'); ls_scr_p25.key(LS_TK_CHAR, '4');
+    ls_scr_p25.key(LS_TK_CHAR, '1'); ls_scr_p25.key(LS_TK_CHAR, 'o');
     filter_option("Phase II (exp)");
     for (int p = 0; p < 2; p++) {
         fresh(); grid_for(PANES[p]); ls_picker_draw(&g_sf, PANES[p]);
@@ -1302,6 +1318,7 @@ int audio_volume_get(void) { return 60; }
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 #include "dmr_watch.h"
 #include "dmr_gen.h"
@@ -1316,6 +1333,14 @@ static void dmr_ui_feed(const uint8_t *b, unsigned n)
         unsigned lo = (b[i/8] >> (6-i%8)) & 1;
         dmr_watch_symbol(hi ? (lo ? -3600 : -1200) : (lo ? 3600 : 1200), 0, 2400, -2400);
     }
+}
+/* The first place `text` stands in r. */
+static bool text_at(tui_rect r, const char *text, int *x, int *y)
+{
+    for (*y = r.y; *y < r.y + r.h; ++*y)
+        for (*x = r.x; *x + (int)strlen(text) <= r.x + r.w; ++*x)
+            if (rect_has(tui_rect_make(*x, *y, (int)strlen(text), 1), text)) return true;
+    return false;
 }
 LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
 {
@@ -1336,15 +1361,41 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
         fresh(); draw_pane(&ls_scr_p25, PANES[p]);
         LS_CHECK(rect_has(PANES[p], "SLOT 1"));
         LS_CHECK(rect_has(PANES[p], "SLOT 2"));
-        LS_CHECK(rect_has(PANES[p], "16777215"));
-        LS_CHECK(rect_has(PANES[p], "ENCRYPTED"));
+        /* The number stands in figures three rows high where the box has the
+           room; its caption and the caller are text either way. */
+        LS_CHECK(rect_has(PANES[p], "16777215") || rect_has(PANES[p], "TALKGROUP"));
+        LS_CHECK(rect_has(PANES[p], "FROM 1234567"));
+        LS_CHECK(rect_has(PANES[p], "ENC"));
         LS_EQ_INT(escaped(PANES[p]), 0);
-        int x,y,w,h;
-        LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_QUICK, 2, &x,&y,&w,&h));
-        LS_CHECK(ls_scr_p25.touch(x+w/2,y+h/2));
+        /* The key in the first lane holds its talkgroup, and lets it go. */
+        int x = 0, y = 0;
+        LS_CHECK(!rect_has(PANES[p], "PASSED OVER"));
+        LS_CHECK(text_at(PANES[p], "HOLD", &x, &y));
+        LS_CHECK(ls_scr_p25.touch(x + 1, y));
         fresh(); draw_pane(&ls_scr_p25, PANES[p]);
-        LS_CHECK(rect_has(tui_rect_make(x,y,w,h), "2051"));
-        ls_scr_p25.key(LS_TK_CHAR, 'h');
+        LS_CHECK(rect_has(PANES[p], "PASSED OVER"));
+        LS_CHECK(ls_scr_p25.touch(x + 1, y));
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK(!rect_has(PANES[p], "PASSED OVER"));
+        /* A lane takes the ear, a second tap gives both slots back. */
+        LS_CHECK(text_at(PANES[p], "SLOT 2", &x, &y));
+        LS_CHECK(ls_scr_p25.touch(x + 1, y));
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK(rect_has(PANES[p], "SLOT 2 / CHOSEN"));
+        LS_CHECK(ls_scr_p25.touch(x + 1, y));
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK(!rect_has(PANES[p], "CHOSEN"));
+        /* WATERFALL and TALK are DMR's too: its way back is there, and the
+           receiver goes on feeding it. */
+        for (const char *k = "24"; *k; k++) {
+            ls_scr_p25.key(LS_TK_CHAR, *k);
+            LS_CHECK(P25.lr_dmr_listen);
+            fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+            LS_CHECK(rect_has(PANES[p], "VOICE"));
+            LS_CHECK(ls_scr_p25.key(LS_TK_ESC, 0));
+            fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+            LS_CHECK(rect_has(PANES[p], "SLOT 2"));
+        }
     }
     LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, 'o'));
     LS_CHECK(ls_picker_active());
@@ -1367,15 +1418,15 @@ LS_CASE(dmr_mode_has_both_slots_touch_hold_and_layered_steppers)
     LS_CHECK(!P25.lr_dmr_listen);
 }
 /* The RADIO look (W on the DMR page): FM's glass, a keypad and real keys.
-   Portrait puts SLOT VOICE OPTIONS / VOL- HOLD VOL+ / the keypad in the
-   quick slot; landscape puts VOL- HOLD VOL+ and the keypad in the screen
-   slot. Index of a keypad key in "123456789*0#". */
+   Portrait puts SLOT VOICE OPTIONS and the keypad in the quick slot;
+   landscape puts the keypad in the screen slot. The volume is a slider over
+   the keypad, HOLD the # key. Index of a keypad key in "123456789*0#". */
 static int radio_pad_slot(bool wide, char ch, int *slot)
 {
     const char *pad = "123456789*0#";
     const int i = (int)(strchr(pad, ch) - pad);
     *slot = wide ? LS_BTN_SLOT_SCREEN : LS_BTN_SLOT_QUICK;
-    return wide ? 3 + i : 6 + i;
+    return wide ? i : 3 + i;
 }
 
 static bool radio_press(tui_rect pane, int slot, int index)
@@ -1427,9 +1478,8 @@ LS_CASE(dmr_radio_look_stays_in_its_pane_dials_holds_and_inverts)
     for (unsigned p = 0; p < 2; ++p) {
         const tui_rect pane = PANES[p];
         const bool wide = pane.w > pane.h;
-        const int hold_slot = wide ? LS_BTN_SLOT_SCREEN : LS_BTN_SLOT_QUICK;
-        const int hold_key = wide ? 1 : 4;
         int slot;
+        const int hold_key = radio_pad_slot(wide, '#', &slot), hold_slot = slot;
 
         fresh(); draw_pane(&ls_scr_p25, pane);
         LS_CHECK(rect_has(pane, "TALKGROUP"));
@@ -1453,7 +1503,7 @@ LS_CASE(dmr_radio_look_stays_in_its_pane_dials_holds_and_inverts)
         /* * with nothing dialled lets the hold go. */
         i = radio_pad_slot(wide, '*', &slot);
         LS_CHECK(radio_press(pane, slot, i));
-        LS_CHECK_MSG(radio_key_has(pane, hold_slot, hold_key, "OFF"),
+        LS_CHECK_MSG(radio_key_has(pane, hold_slot, hold_key, "HOLD"),
                      "pane %u: * did not free the hold", p);
 
         /* I inverts the glass; a second I puts it back. */
@@ -1527,7 +1577,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     P25.lora_rx = true; s_fake_lrgain = 0;
     ls_scr_p25.enter();
     ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
-    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '4');
+    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
     /* Inspect the real options picker while scrolling: the screen callback
        itself draws the app underneath the overlay, not its options rows. */
     bool saw_polarity = false;
@@ -1542,7 +1592,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     LS_CHECK(saw_polarity);
     /* The visible control must also dispatch its callback and remain usable
        after a toggle. Restore the simulated setting for subsequent tests. */
-    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '4');
+    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
     filter_option("Polarity");
     bool before_polarity = lakeshark_p25_polarity_inverted();
     ls_picker_key(LS_TK_ENTER, 0);
@@ -1550,7 +1600,7 @@ LS_CASE(lr_iq_settings_omit_fsk_gain_and_offer_phase2)
     ls_picker_key(LS_TK_ENTER, 0);
     LS_CHECK(lakeshark_p25_polarity_inverted() == before_polarity);
     LS_EQ_INT(s_fake_lrgain, 0);
-    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '4');
+    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, 'o');
     /* Phase II runs on the LR2021's I/Q since 2.21.3-rc3. */
     filter_option("Phase II (exp)"); p25_p2_enable(false);
     ls_picker_key(LS_TK_ENTER, 0); LS_CHECK(p25_p2_enabled());
@@ -1576,6 +1626,41 @@ LS_CASE(validated_nonzero_then_zero_nac_updates_the_production_snapshot)
 static void filter_option(const char *name)
 {
     for (const char *p = name; *p; p++) ls_picker_key(LS_TK_CHAR, *p);
+}
+/* VOICE and "Encrypted audio" are written down when switched, and the page
+   takes the second back when the screen is entered; the P25 app takes VOICE
+   back itself (p25_on_enter). */
+bool dmr_app_voice(void);
+bool settings_get_dmr_voice(void);
+bool settings_get_dmr_hear_encrypted(void);
+bool settings_set_dmr_hear_encrypted(bool on);
+static void toggle_encrypted_audio(void)
+{
+    ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Encrypted audio");
+    ls_picker_key(LS_TK_ENTER, 0);
+    ls_opt_close();
+}
+LS_CASE(the_dmr_voice_switches_are_kept)
+{
+    ls_opt_close(); ls_scr_p25.key(LS_TK_CHAR, '6');
+    LS_CHECK(!dmr_app_voice() && !settings_get_dmr_voice());
+    ls_scr_p25.key(LS_TK_CHAR, 'v');
+    LS_CHECK(dmr_app_voice() && settings_get_dmr_voice());
+    ls_scr_p25.key(LS_TK_CHAR, 'v');
+    LS_CHECK(!dmr_app_voice() && !settings_get_dmr_voice());
+
+    LS_CHECK(!settings_get_dmr_hear_encrypted());
+    toggle_encrypted_audio();
+    LS_CHECK(settings_get_dmr_hear_encrypted());
+    /* As after a restart: what is stored is not what the page holds. If the
+       page took it back, the next toggle switches it on. */
+    settings_set_dmr_hear_encrypted(false);
+    ls_scr_p25.leave(); ls_scr_p25.enter();
+    toggle_encrypted_audio();
+    LS_CHECK(settings_get_dmr_hear_encrypted());
+    toggle_encrypted_audio();
+    LS_CHECK(!settings_get_dmr_hear_encrypted());
+    ls_scr_p25.key(LS_TK_CHAR, '1');
 }
 LS_CASE(options_numeric_levels_step_without_opening_the_keypad)
 {
@@ -1631,12 +1716,12 @@ LS_CASE(trunk_following_is_configurable_from_options)
     ls_opt_close();
 
     /* Talkgroup policy names the system and its own follow switch. */
-    P25.here_sys = (p25_system_id_t){ .wacn = 0xBEE00, .sysid = 0x9DC, .valid = true };
+    P25.here_sys = (p25_system_id_t){ .wacn = 0xBEE00, .sysid = 0xABC, .valid = true };
     P25.roster_sys = P25.here_sys;
     P25.roster_applies = true; P25.roster_follow_off = false;
     ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
     ls_picker_key(LS_TK_ENTER, 0); filter_option("This system");
-    LS_CHECK(picker_shows("BEE00-9DC"));
+    LS_CHECK(picker_shows("BEE00-ABC"));
     ls_opt_close();
     ls_scr_p25.key(LS_TK_CHAR, 'o'); filter_option("Talkgroup policy");
     ls_picker_key(LS_TK_ENTER, 0); filter_option("Follow on this");
@@ -1875,14 +1960,15 @@ LS_CASE(p25_glass_and_thumb_keys_work_in_portrait_and_landscape)
         for (int card = 0; card < 2; ++card) {
             for (int part = LS_RADIO_PART_DOWN; part <= LS_RADIO_PART_VALUE; ++part) {
                 int x, y, w, h;
+                show_level(card, panes[posture]);
                 LS_CHECK(ls_scr_p25_control_rect(card, part, &x, &y, &w, &h));
-                LS_CHECK(w >= (part == LS_RADIO_PART_VALUE ? 3 : 8) &&
+                LS_CHECK(w >= (part == LS_RADIO_PART_VALUE ? 3 : 6) &&
                          h >= (part == LS_RADIO_PART_VALUE ? 1 : 3));
             }
         }
         LS_CHECK(press_text(panes[posture], "KEYBOARD"));
         redraw(panes[posture]);
-        for (const char *p = "154."; *p; ++p) LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, *p));
+        for (const char *p = "155."; *p; ++p) LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, *p));
         redraw(panes[posture]);
         LS_CHECK(rect_has(panes[posture], "ENTER FREQUENCY"));
         LS_CHECK(rect_has(panes[posture], "UNIT"));
@@ -1895,9 +1981,9 @@ LS_CASE(p25_glass_and_thumb_keys_work_in_portrait_and_landscape)
             for (int x = panes[posture].x; x < panes[posture].x + panes[posture].w; ++x)
                 ghosts += g_back[y * W + x].ch == LS_TUI_SHADE_25;
         LS_CHECK_MSG(ghosts > 20, "posture %d has no ghost digits in glass", posture);
-        for (const char *p = "785000"; *p; ++p) LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, *p));
+        for (const char *p = "000000"; *p; ++p) LS_CHECK(ls_scr_p25.key(LS_TK_CHAR, *p));
         redraw(panes[posture]);
-        LS_CHECK(rect_has(panes[posture], "154.785000"));
+        LS_CHECK(rect_has(panes[posture], "155.000000"));
         LS_EQ_UINT(s_tune_freq_hz, TUNED_HZ);
         LS_CHECK(ls_scr_p25.key(LS_TK_ESC, 0));
     }
@@ -1906,21 +1992,21 @@ LS_CASE(p25_glass_and_thumb_keys_work_in_portrait_and_landscape)
 LS_CASE(shared_fm_p25_lcd_ten_character_entry_has_only_its_drawn_digits)
 {
     /* MinGW has no ASan runtime: count the actual glyph cells instead.
-       1,5,4,7,8,5,0,0,0 contain 10+14+10+8+16+14+14+14+14
+       1,5,5 and six 0 contain 10+14+14+84
        lit cells, plus two for the decimal point, at horizontal scale one.
        Exclude the fourth glyph row, which also carries the MHz caption. */
     const tui_rect r = {1, 2, 62, 14};
     ls_radio_glass_t g = {0};
     fresh();
     ls_radio_glass_frequency(&g, &g_sf, r, r.y + 2, 851000000,
-                             "154.785000", 0, false);
+                             "155.000000", 0, false);
     int lit = 0, ghosts = 0;
     for (int y = r.y; y < r.y + r.h; ++y)
         for (int x = r.x; x < r.x + r.w; ++x) {
             lit += y != r.y + 6 && g_back[y * W + x].ch == LS_TUI_SHADE_FULL;
             ghosts += g_back[y * W + x].ch == LS_TUI_SHADE_25;
         }
-    LS_EQ_INT(lit, 102);
+    LS_EQ_INT(lit, 108);
     LS_EQ_INT(ghosts, 0);
     LS_EQ_INT(escaped(r), 0);
 }
@@ -1935,7 +2021,7 @@ LS_CASE(shared_vfo_full_value_and_every_bar_cell_are_exact_targets)
             ls_radio_card_t c = {.label = "VOLUME", .value = values[v],
                                  .live = true, .hue = TUI_CYAN, .frac = 0.5f};
             fresh(); ls_radio_vfo_card_draw(&g_sf, box, &c);
-            LS_EQ_INT(c.value_rect.x, box.x + 12);
+            LS_EQ_INT(c.value_rect.x + c.value_rect.w, box.x + box.w - 2);
             LS_EQ_INT(c.value_rect.y, box.y + 1);
             LS_EQ_INT(c.value_rect.w, strlen(values[v]) + 2);
             LS_EQ_INT(c.value_rect.h, 1);
@@ -2070,15 +2156,15 @@ LS_CASE(p25_vfo_cards_match_fm_height_on_all_four_panes_and_both_radios)
                 scan_engine_stop();
                 if (scanning) scan_engine_start();
                 draw_decode_now(panes[p]);
-                const int height = p == 2 ? 9 : 8;
                 for (int card = 0; card < (radio ? 1 : 2); ++card) {
                     const int parts[] = {LS_RADIO_PART_DOWN, LS_RADIO_PART_UP,
                                          LS_RADIO_PART_BAR};
                     for (int part = 0; part < 3; ++part) {
                         int x, y, w, h;
+                        if (p >= 2) show_level(card, panes[p]);
                         LS_CHECK(ls_scr_p25_control_rect(card, parts[part], &x, &y, &w, &h));
-                        LS_CHECK(w >= (part == 2 ? 1 : 8) && h >= 3);
-                        LS_EQ_INT(h, height - 3);
+                        LS_CHECK(w >= (part == 2 ? 20 : 6) && h >= 3);
+                        LS_CHECK(p < 2 || h == 5);       /* upright the rows go between the two */
                         LS_CHECK(x >= panes[p].x && y >= panes[p].y &&
                                  x + w <= panes[p].x + panes[p].w &&
                                  y + h <= panes[p].y + panes[p].h);
@@ -2121,4 +2207,42 @@ LS_CASE(p25_portrait_full_activity_keeps_all_receiver_health_fields)
                 LS_CHECK(rect_has(panes[p], fields[i]));
         }
     no_traffic(); P25.lora_rx = P25.lr_iq_active = false;
+}
+
+/* TALK with nobody talking: the page says whose channel this is, and says
+   what it waits for until that has been read. */
+#include "ls_talk.h"
+#include "p25_health.h"
+LS_CASE(talk_without_a_call_shows_the_site_and_what_it_waits_for)
+{
+    static p25_health_raw_t raw;
+    const uint64_t was = P25.control_hz;
+    ls_talk_clear();
+    p25_health_init();
+    P25.control_hz = 851112500;
+    ls_scr_p25.key(LS_TK_CHAR, '4');
+    for (unsigned p = 0; p < 2; ++p) {
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK(rect_has(PANES[p], "NETWORK"));
+        LS_CHECK(rect_has(PANES[p], "waits for the control channel"));
+        LS_CHECK(rect_has(PANES[p], "851.1125 MHz"));
+        LS_EQ_INT(escaped(PANES[p]), 0);
+    }
+    raw = (p25_health_raw_t){.net_valid = true, .rfss_valid = true, .wacn = 0xBEE00, .sysid = 0x1A2, .rfss = 2, .site = 14,
+        .neighbor_count = 1, .neighbors = {{.rfss = 2, .site = 15, .frequency_hz = 851337500}}, .tsbk_valid = 90, .msg_site = 60, .nid_valid = 40};
+    p25_health_publish(&raw, 1000);
+    for (unsigned p = 0; p < 2; ++p) {
+        ls_shim_time_advance(300000);
+        fresh(); draw_pane(&ls_scr_p25, PANES[p]);
+        LS_CHECK(rect_has(PANES[p], "BEE00  SYSTEM 1A2"));
+        LS_CHECK(rect_has(PANES[p], "2-14"));
+        LS_CHECK(rect_has(PANES[p], "2-15 851.3375"));
+        LS_CHECK(!rect_has(PANES[p], "waits for the control channel"));
+        LS_CHECK(rect_has(PANES[p], "MESSAGES"));
+        LS_EQ_INT(escaped(PANES[p]), 0);
+    }
+    p25_health_init();
+    P25.control_hz = was;
+    ls_scr_p25.key(LS_TK_CHAR, '6');
+    ls_scr_p25.key(LS_TK_CHAR, '1');
 }

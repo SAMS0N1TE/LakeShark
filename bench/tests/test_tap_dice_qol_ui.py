@@ -5,6 +5,7 @@ in landscape; TAP keeps the saved file's whole name on the handheld's title
 row and drops the Bluetooth channel note from the empty list while Bluetooth
 is absent."""
 import math
+import re
 import os
 from pathlib import Path
 import shutil
@@ -46,18 +47,18 @@ def row_with(g, word):
     return next(l for l in g.splitlines() if word in l and not l.startswith("[app "))   # a screen row, not the log
 
 
-# DICE landscape: SHAKE TO ROLL breaks onto two lines in the readout column,
-# not across the tray (the tray's near edge, away from the resting dice).
-im = shot("dice", "dice-land", 60, "-l")
-assert count(im, (200, 760, 340, 895), WHITE) == 0, "readout text over the tray in landscape"
-print("PASS DICE landscape readout stays in its column")
+# DICE landscape: words stay beside the tray, none stands on the felt.
+g = grid("dice", "dice-land", "4:key=@enter", 160, "-l")
+assert "of 100 throws" in row_with(g, "beats"), g
+for l in g.splitlines():
+    if re.match(r" {0,2}\d{1,2} ", l):     # a screen row: no log line, no column ruler
+        assert not re.search("[A-Za-z0-9]{2}", l[31:100]), "words over the tray: " + l
+print("PASS DICE landscape words stay beside the tray")
 
-# DICE with no motion sensor: the hint changes (TAP TO ROLL), it is not SHAKE TO ROLL.
-band = (0, 180, 568, 320)
-imu = shot("dice", "dice-imu", 60).crop(band).tobytes()
-none = shot("dice", "dice-noimu", 60, LAPSIM_HW="wifi,ble,sd").crop(band).tobytes()
-assert imu != none, "the hint is the same with and without a motion sensor"
-print("PASS DICE says what works with no motion sensor")
+# DICE with no motion sensor: ROLL throws, and nothing claims it was shaken.
+g = grid("dice", "dice-noimu", "4:key=@enter", 160, LAPSIM_HW="wifi,ble,sd")
+assert "beats" in g and "shaken" not in g, g
+print("PASS DICE rolls with no motion sensor")
 
 # DICE TFT landscape: no ROLL red within a few dots of the camera hole's edge.
 im = shot("dice", "dice-tft-land", 60, "-l", "--tft")

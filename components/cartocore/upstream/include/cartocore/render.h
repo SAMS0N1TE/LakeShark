@@ -13,7 +13,7 @@ typedef struct {
     int64_t left,top; cc_mode mode; cc_cell *saved;
     cc_decoded_cache *decoded_cache; /* optional; supplied and owned by caller */
     cc_cell *output_row;
-    int scene_ready;
+    int scene_ready,scene_show;
     int pixel_reuse,pixel_dx,pixel_dy; /* saved borrows 10 bytes/cell as prior pixel state */
     int encoded; /* saved holds the cells of the current raster */
     /* Zoom levels fewer to choose the drawn classes, rivers and bold roads

@@ -27,7 +27,7 @@ print("PASS no bridge line while nothing is paired")
 g, err = run("land", "-l")
 assert "send_on 0 [MT LAKE] anyone on the MeshCore side?" in err, err
 assert "bridge to MT ch 0: [MC Ana] yes, reading you through the bridge" in err, err
-top = next(ln for ln in g.splitlines() if ln.startswith("  2 "))
+top = next(ln for ln in g.splitlines() if ln.startswith("  1 "))
 assert "BRIDGE ON  relayed 2  dropped 1  limited 0" in top, top
 g, err = run("port")
 assert "BRIDGE ON  relayed 2  dropped 1  limited 0" in g, g

@@ -36,7 +36,7 @@
       banner = node('div', '', 'bar');
       banner.id = 'updater-notice';
       banner.setAttribute('role', 'status');
-      Object.assign(banner.style, { flexBasis: '100%', whiteSpace: 'nowrap', overflowX: 'auto',
+      Object.assign(banner.style, { flexBasis: '100%', whiteSpace: 'normal',
         padding: '0 1ch', background: 'var(--face, #000)', color: 'var(--text, #e9eaee)',
         borderTop: '1px solid var(--lo, #2a2e35)', font: 'inherit' });
       (desktop ? document.body : document.getElementById('toolbar')).appendChild(banner);
@@ -80,14 +80,22 @@
     busy = true;
     try {
       await request('install', { relaunch: desktop ? 'desktop' : 'studio' });
-      while (true) {
+      for (let asked = ''; ; await new Promise(resolve => setTimeout(resolve, 400)), await request('status')) {
         const j = state.job;
         if (j.state === 'error') throw new Error(j.message);
         if (j.state === 'launching') { notice('Starting LakeShark update...'); break; }
+        if (j.state === 'waiting') {
+          const text = 'Not saved yet: ' + j.unsaved.join(', ') + '. The update closes Studio.';
+          if (text === asked) continue;
+          asked = text;
+          const bar = notice(text);
+          if (window.LS_SAVE_ALL) bar.append(button('Save all and update', () => window.LS_SAVE_ALL().catch(e => notice('Not saved: ' + e.message))), ' ');
+          bar.append(button('Update without saving', () => request('without-saving', {}).catch(() => {})));
+          continue;
+        }
+        asked = '';
         const percent = j.total ? Math.floor(j.sent * 100 / j.total) : 0;
         notice('Downloading LakeShark update: ' + percent + '% (' + j.sent + '/' + j.total + ' bytes)');
-        await new Promise(resolve => setTimeout(resolve, 400));
-        await request('status');
       }
     } catch (e) {
       notice('Update stopped: ' + e.message).appendChild(button('Close', later));

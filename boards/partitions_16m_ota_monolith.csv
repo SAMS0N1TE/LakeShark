@@ -1,0 +1,11 @@
+# 16 MB with two app slots, for boards that build every app into the image
+# (no app modules): M5Stack Tab5. Storage holds the C6 image until the C6
+# takes it; store apps and settings files use the rest.
+# Name,   Type, SubType,  Offset,    Size, Flags
+nvs,      data, nvs,      0x9000,    0x6000,
+phy_init, data, phy,      0xf000,    0x1000,
+ota_0,    app,  ota_0,    0x10000,   0x720000,
+ota_1,    app,  ota_1,    0x730000,  0x720000,
+storage,  data, spiffs,   0xE50000,  0x190000,
+coredump, data, coredump, 0xFE0000,  64K,
+otadata,  data, ota,      0xFF0000,  0x2000,

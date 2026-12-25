@@ -4,6 +4,7 @@
 /* gmtime_r on the bench's MinGW as on newlib */
 #define _POSIX_THREAD_SAFE_FUNCTIONS 1
 
+#include "ls_mem_plain.h"
 #include "ls_errlog.h"
 
 #include "esp_attr.h"
@@ -88,6 +89,7 @@ static const ls_errlog_store_t *s_store;
 static uint32_t s_total;
 static bool     s_total_known;
 EXT_RAM_BSS_ATTR static ls_errlog_rec_t s_newest;
+LS_PLAIN_STATIC(s_newest);
 static int      s_newest_state;          /* 0 not read yet, 1 held, -1 none */
 
 void ls_errlog_init(const ls_errlog_store_t *store)

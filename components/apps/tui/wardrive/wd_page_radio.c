@@ -23,6 +23,7 @@
 #include "../ls_braille.h"
 #include "../ls_plate.h"
 #include "../ls_calls.h"
+#include "../screens/ext/square_key.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,10 +53,10 @@ static int s_nhit;
 
 static uint8_t job_hue(int j)
 {
-    static const uint8_t H[WD_JOBS] = { TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_MAGENTA };
+    static const uint8_t H[WD_JOBS] = { TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_MAGENTA, TUI_RED };
     return j >= 0 && j < WD_JOBS ? H[j] : TUI_WHITE;
 }
-static char job_letter(int j) { return j >= 0 && j < WD_JOBS ? "TIAM"[j] : '.'; }
+static char job_letter(int j) { return j >= 0 && j < WD_JOBS ? "TIAMC"[j] : '.'; }
 
 static void put(tui_surface *sf, tui_rect c, int x, int y, const char *s, uint8_t at) { tui_put_str(sf, c, x, y, s, at); }
 static void putc_(tui_surface *sf, tui_rect c, int x, int y, char ch, uint8_t at) { tui_put_char(sf, c, x, y, ch, at); }
@@ -158,7 +159,7 @@ static void headline(tui_surface *sf, tui_rect c, int x, int y, int w, const wd_
 {
     char t[48];
     if (v->job < 0) {
-        put(sf, c, x, y + 1, V.on ? "no job right now" : "START the drive", TEXT);
+        put(sf, c, x, y + 1, V.on ? "no job right now" : ls_tui_is_square() ? "waits for a drive" : "START the drive", TEXT);
         if (v->why[0]) put(sf, c, x, y + 3, v->why, v->state == WD_RS_YIELD || v->state == WD_RS_ABSENT ? LIT(TUI_RED) : DIM);
         return;
     }
@@ -227,9 +228,14 @@ static int jobs(tui_surface *sf, tui_rect c, int x, int y, int w, int rows, cons
 {
     int n = 0;
     char t[48], a[12];
-    for (int j = 0; j < WD_JOBS && n < rows; j++) {
+    int have = 0;
+    for (int j = 0; j < WD_JOBS; j++) have += v->jobs[j].can || v->jobs[j].runs;
+    /* No room for them all: the one running comes first. */
+    const bool first = have > rows && v->job >= 0;
+    for (int i = first ? -1 : 0; i < WD_JOBS && n < rows; i++) {
+        const int j = i < 0 ? v->job : i;
         const wd_job_view_t *J = &v->jobs[j];
-        if (!J->can && !J->runs) continue;
+        if ((!J->can && !J->runs) || (i >= 0 && first && j == v->job)) continue;
         const bool cur = v->job == j;
         snprintf(t, sizeof(t), " %-5s ", wd_radio_job_name(j));
         put(sf, c, x, y + n, t, cur ? TUI_ATTR(TUI_BLACK, job_hue(j) | TUI_BRIGHT) : J->can ? LIT(job_hue(j)) : FAINT);
@@ -282,14 +288,22 @@ static void next_line(tui_surface *sf, tui_rect c, int x, int y, const wd_radio_
 /* SWAP: AUTO and a key a job, three rows tall, heavy frames. */
 static void swap(tui_surface *sf, tui_rect c, int x, int y, int w, int h, int r, const wd_radio_view_t *v, bool focus)
 {
-    const int n = WD_JOBS + 1, gap = 1, bw = (w - gap * (n - 1)) / n;
+    /* Only the jobs this radio could ever run: fewer keys, larger ones. */
+    int8_t list[WD_JOBS + 1] = { -1 };
+    int n = 1;
+    for (int j = 0; j < WD_JOBS; j++) if (v->jobs[j].could || v->pin == j) list[n++] = (int8_t)j;
+    /* the odd columns spread over the keys, not all on the last */
+    const int gap = 1;
     for (int i = 0; i < n; i++) {
-        const int j = i - 1;
+        const int j = list[i];
         const bool can = j < 0 || v->jobs[j].can || v->pin == j;
         const bool on = (j < 0 && v->pin < 0) || (j >= 0 && v->pin == j);
-        const tui_rect b = tui_rect_make(x + i * (bw + gap), y, i == n - 1 ? x + w - (x + i * (bw + gap)) : bw, h);
-        ls_plate_key(sf, c, b, j < 0 ? "AUTO" : wd_radio_job_name(j), j < 0 ? TUI_WHITE : job_hue(j), on, can);
-        if (focus && on && b.w > 2) putc_(sf, c, b.x + 1, b.y + (b.h - 1) / 2, '>', TUI_ATTR(TUI_BLACK, (j < 0 ? TUI_WHITE : job_hue(j)) | TUI_BRIGHT));
+        const int x0 = i * (w + gap) / n, x1 = (i + 1) * (w + gap) / n - gap;
+        const tui_rect b = tui_rect_make(x + x0, y, x1 - x0, h);
+        if (ls_tui_is_square())
+            square_key(sf, b, j < 0 ? "AUTO" : wd_radio_job_name(j), NULL, !can ? TUI_BLACK : j < 0 ? TUI_WHITE : job_hue(j), on);
+        else ls_plate_key(sf, c, b, j < 0 ? "AUTO" : wd_radio_job_name(j), j < 0 ? TUI_WHITE : job_hue(j), on, can);
+        if (focus && on && b.w > 2 && !ls_tui_is_square()) putc_(sf, c, b.x + 1, b.y + (b.h - 1) / 2, '>', TUI_ATTR(TUI_BLACK, (j < 0 ? TUI_WHITE : job_hue(j)) | TUI_BRIGHT));
         if (s_nhit < (int)(sizeof(s_hit) / sizeof(s_hit[0])))
             s_hit[s_nhit++] = (hit_t){ b, (int8_t)r, (int8_t)j };
     }
@@ -302,7 +316,7 @@ static void panel(tui_surface *sf, tui_rect a, int r, uint32_t now)
     char title[32];
     uint8_t sh;
     const char *sw = state_word(v, &sh);
-    snprintf(title, sizeof(title), "%s%s %s", s_sel == r ? "> " : "", r == WD_RJ_LORA ? "LORA CHIP" : "USB SDR",
+    snprintf(title, sizeof(title), "%s%s %s", s_sel == r && !ls_tui_is_square() ? "> " : "", r == WD_RJ_LORA ? "LORA CHIP" : "USB SDR",
              v->present ? v->name : "");
     const tui_rect c = ls_plate(sf, a, a, r == WD_RJ_LORA ? TUI_MAGENTA : TUI_CYAN, title, sw, sh);
     if (c.w < 20 || c.h < 6) return;
@@ -316,13 +330,13 @@ static void panel(tui_surface *sf, tui_rect a, int r, uint32_t now)
     y += 7;
     if (!v->present) {
         put(sf, c, x, y, r == WD_RJ_SDR ? "No SDR on the USB port." : "No LoRa chip answered.", STRONG);
-        if (r == WD_RJ_SDR) put(sf, c, x, y + 1, "On battery the V1.0 board has no 5 V for it.", TEXT);
+        if (r == WD_RJ_SDR && !ls_tui_is_square()) put(sf, c, x, y + 1, "On battery the V1.0 board has no 5 V for it.", TEXT);
         return;
     }
     /* from the bottom up: SWAP, NEXT; then what fits between */
-    const int key_h = bottom - y >= 13 ? 3 : 1;
+    const int key_h = bottom - y >= (ls_tui_is_square() ? 11 : 13) ? 3 : 1;
     const int keys_y = bottom - key_h;
-    next_line(sf, c, x, keys_y - 2, v);
+    if (!ls_tui_is_square() || keys_y - 2 >= y) next_line(sf, c, x, keys_y - 2, v);
     int njobs = 0, nlast = 0;
     for (int j = 0; j < WD_JOBS; j++) njobs += v->jobs[j].can || v->jobs[j].runs;
     for (int i = 0; i < WD_LAST; i++) nlast += v->last[i][0] != 0;
@@ -357,6 +371,26 @@ static void header(tui_surface *sf, tui_rect a, int y)
     }
 }
 
+/* A square face: one radio at a time, the other a key away. */
+static square_bar_t s_sq_bar;
+static void sq_draw(tui_surface *sf, tui_rect a, uint32_t now)
+{
+    square_btn_t b[WD_RJ_N];
+    for (int r = 0; r < WD_RJ_N; r++) {
+        const bool there = V.r[r].present;
+        b[r] = (square_btn_t){ r == WD_RJ_LORA ? "LORA CHIP" : "USB SDR", there ? V.r[r].name : "not fitted",
+                               !there ? TUI_BLACK : r == WD_RJ_LORA ? TUI_MAGENTA : TUI_CYAN, 1, (char)('0' + r), s_sel == r };
+    }
+    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, WD_RJ_N, &s_sq_bar);
+    a.h -= 4;
+    if (!V.r[s_sel].present) {          /* it says so, and the other one has the rest */
+        panel(sf, tui_rect_make(a.x, a.y + 11, a.w, a.h - 11), s_sel ^ 1, now);
+        s_nhit = 0;
+        a.h = 11;
+    }
+    panel(sf, a, s_sel, now);
+}
+
 static void draw(tui_surface *sf, tui_rect a, uint32_t now)
 {
     wd_radio_view(&V);
@@ -364,6 +398,7 @@ static void draw(tui_surface *sf, tui_rect a, uint32_t now)
         if (V.r[r].hits != s_seen_hits[r]) { if (V.r[r].hits > s_seen_hits[r]) s_lamp_ms[r] = now ? now : 1; s_seen_hits[r] = V.r[r].hits; }
     }
     s_nhit = 0;
+    if (ls_tui_is_square()) { sq_draw(sf, a, now); return; }
     header(sf, a, a.y);
     const tui_rect body = tui_rect_make(a.x, a.y + 2, a.w, a.h - 2);
     const bool wide = a.w >= 2 * 54;
@@ -411,6 +446,7 @@ static bool key(ls_tk_t k, char ch, uint32_t now)
 static bool touch(int x, int y, uint32_t now)
 {
     (void)now;
+    if (ls_tui_is_square()) { const char k = square_bar_hit(&s_sq_bar, x, y); if (k) { s_sel = k - '0'; return true; } }
     for (int i = 0; i < s_nhit; i++) {
         const tui_rect b = s_hit[i].r;
         if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {

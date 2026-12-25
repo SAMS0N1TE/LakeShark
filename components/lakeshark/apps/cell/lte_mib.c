@@ -3,20 +3,26 @@
  * Bounded, single-frame PBCH decoding. No heap allocations or global state.
  */
 #include "lte_mib.h"
+#include "lte_code.h"
+#include "lte_fft.h"
 #include <math.h>
 #include <string.h>
 
 #define TAU 6.2831853071795864769f
-typedef struct { float r,i; } cx;
+typedef lte_cx cx;
 typedef struct {
-    cx fft[128], tw[64], grid[5][72], ce[4][5][72];
+    cx fft[128], tw[LTE_FFT_TABLE(128)], grid[5][72], ce[4][5][72];
     cx pilots[3][12], rx[240], h[4][240];
-    float llr[480], coded[40][3], gamma[40][8], score[2][64];
-    uint64_t trace[40];
-    uint8_t bits[40], scramble[1920], code[128];
-    int map[120];
+    float llr[480], coded[40][3];
+    lte_tail_t tail;
+    uint8_t bits[40], scramble[1920];
+    uint16_t map[120];
     lte_mib_result_t candidates[12];
     int candidate_count;
+    cx row[2][3][12];           /* pilots of both slots, for combine */
+    cx half[2][5][72];          /* both slots of subframe 0, for combine */
+    float soft[8][3][480];      /* [frame][1, 2 or 4 ports] */
+    uint8_t bin[72];            /* where the middle subcarriers come out */
 } workspace_t;
 static cx add(cx a,cx b){return (cx){a.r+b.r,a.i+b.i};}
 static cx sub(cx a,cx b){return (cx){a.r-b.r,a.i-b.i};}
@@ -24,42 +30,21 @@ static cx scale(cx a,float b){return (cx){a.r*b,a.i*b};}
 static cx mul(cx a,cx b){return (cx){a.r*b.r-a.i*b.i,a.r*b.i+a.i*b.r};}
 static cx cj(cx a){return (cx){a.r,-a.i};}
 static cx cis(float a){return (cx){cosf(a),sinf(a)};}
-static void gold(uint32_t seed,uint8_t *out,int count)
-{
-    uint32_t x1=1,x2=seed;
-    for(int n=0;n<1600+count;n++) {
-        if(n>=1600)out[n-1600]=(uint8_t)((x1^x2)&1);
-        unsigned a=(x1^(x1>>3))&1,b=(x2^(x2>>1)^(x2>>2)^(x2>>3))&1;
-        x1=(x1>>1)|(a<<30);x2=(x2>>1)|(b<<30);
-    }
-}
-static unsigned parity(unsigned x)
-{
-    x^=x>>4;x^=x>>2;x^=x>>1;return x&1;
-}
 static void initialize(workspace_t *w,int pci)
 {
-    for(int n=0;n<64;n++)w->tw[n]=cis(-TAU*n/128);
+    lte_fft_table(w->tw,128);
+    for(int sc=0;sc<72;sc++)w->bin[sc]=(uint8_t)lte_fft_at(128,sc<36?92+sc:sc-35);
     /* CRS for slot 1, symbols 0/1/4. Central 6 RBs use m'=104..115. */
     for(int t=0;t<3;t++) {
         int symbol=t==2?4:t;
-        gold((uint32_t)(1024*(14+symbol+1)*(2*pci+1)+2*pci+1),w->scramble,440);
+        lte_gold((uint32_t)(1024*(14+symbol+1)*(2*pci+1)+2*pci+1),0,w->scramble,440);
         for(int m=0;m<12;m++) {
             int b=2*(104+m);
             w->pilots[t][m]=(cx){(1-2*w->scramble[b])*.7071067812f,(1-2*w->scramble[b+1])*.7071067812f};
         }
     }
-    gold((uint32_t)pci,w->scramble,1920);
-    const int permutation[32]={1,17,9,25,5,21,13,29,3,19,11,27,7,23,15,31,0,16,8,24,4,20,12,28,2,18,10,26,6,22,14,30};
-    int n=0;
-    for(int stream=0;stream<3;stream++)for(int col=0;col<32;col++)for(int row=0;row<2;row++) {
-        int bit=32*row+permutation[col]-24;
-        if(bit>=0)w->map[n++]=3*bit+stream;
-    }
-    /* Current input is the low bit here, so reverse the specification's
-     * 7-bit generator notation (133,171,165 octal). */
-    for(unsigned r=0;r<128;r++)
-        w->code[r]=(uint8_t)(4*parity(r&0155)+2*parity(r&0117)+parity(r&0127));
+    lte_gold((uint32_t)pci,0,w->scramble,1920);
+    lte_tail_map(40,w->map);
 }
 static void transform(workspace_t *w,const uint8_t *iq,int start,int cfo,cx *out)
 {
@@ -68,15 +53,8 @@ static void transform(workspace_t *w,const uint8_t *iq,int start,int cfo,cx *out
         cx x={(float)iq[2*(start+n)]-127.5f,(float)iq[2*(start+n)+1]-127.5f};
         w->fft[n]=mul(x,phase);phase=mul(phase,step);
     }
-    for(int i=1,j=0;i<128;i++) {
-        int bit=64;for(;j&bit;bit>>=1)j^=bit;j^=bit;
-        if(i<j){cx t=w->fft[i];w->fft[i]=w->fft[j];w->fft[j]=t;}
-    }
-    for(int len=2;len<=128;len<<=1)for(int off=0;off<128;off+=len)for(int k=0;k<len/2;k++) {
-        cx a=w->fft[off+k],b=mul(w->fft[off+k+len/2],w->tw[k*128/len]);
-        w->fft[off+k]=add(a,b);w->fft[off+k+len/2]=sub(a,b);
-    }
-    for(int sc=0;sc<72;sc++)out[sc]=w->fft[sc<36?92+sc:sc-35];
+    lte_fft_forward(w->fft,128,w->tw);
+    for(int sc=0;sc<72;sc++)out[sc]=w->fft[w->bin[sc]];
 }
 static void estimate(workspace_t *w,int pci,int port,int symbol,int pilot_symbol)
 {
@@ -137,48 +115,23 @@ static void demodulate(workspace_t *w,int ports)
         for(int k=0;k<2;k++){w->llr[2*(n+k)]=d[k].r;w->llr[2*(n+k)+1]=d[k].i;}
     }
 }
-static float viterbi(workspace_t *w)
+static void take(workspace_t *w,const float *llr,int quarter)
 {
-    for(int t=0;t<40;t++)for(int c=0;c<8;c++)
-        w->gamma[t][c]=(c&4?-1:1)*w->coded[t][0]+(c&2?-1:1)*w->coded[t][1]+(c&1?-1:1)*w->coded[t][2];
-    float best=-1e30f;
-    /* Exact tail-biting maximum likelihood: same initial and final state.
-     * No CRC-based selection of alternate, lower-scoring codewords. */
-    for(int initial=0;initial<64;initial++) {
-        for(int s=0;s<64;s++)w->score[0][s]=s==initial?0:-1e30f;
-        for(int t=0;t<40;t++) {
-            float *previous=w->score[t&1],*next=w->score[(t+1)&1];uint64_t trace=0;
-            for(int s=0;s<64;s++) {
-                int p=s>>1;
-                float a=previous[p]+w->gamma[t][w->code[s]],b=previous[p+32]+w->gamma[t][w->code[s+64]];
-                next[s]=a>b?a:b;if(b>a)trace|=(uint64_t)1<<s;
-            }
-            w->trace[t]=trace;
-        }
-        if(w->score[0][initial]>best) {
-            best=w->score[0][initial];int state=initial;
-            for(int t=39;t>=0;t--) {w->bits[t]=(uint8_t)(state&1);state=(state>>1)|((int)((w->trace[t]>>state)&1)<<5);}
-        }
-    }
-    return best;
-}
-static bool decode(workspace_t *w,int quarter,int ports,lte_mib_result_t *out)
-{
-    memset(w->coded,0,sizeof(w->coded));
     for(int n=0;n<480;n++) {
         int m=w->map[n%120];
-        w->coded[m/3][m%3]+=w->llr[n]*(w->scramble[quarter*480+n]?-1:1);
+        w->coded[m/3][m%3]+=llr[n]*(w->scramble[quarter*480+n]?-1:1);
     }
-    float energy=0;
-    for(int t=0;t<40;t++)for(int s=0;s<3;s++)energy+=fabsf(w->coded[t][s]);
+}
+static bool read_message(workspace_t *w,int quarter,int ports,lte_mib_result_t *out)
+{
     /* All-zero soft input has a valid all-zero CRC. Require measured soft
      * evidence and codeword agreement, not just that algebraic coincidence. */
-    if(!isfinite(energy) || energy<1 || viterbi(w)<.55f*energy)return false;
-    uint16_t crc=0,received=0;uint32_t payload=0;
-    for(int n=0;n<24;n++) {
-        unsigned top=(crc>>15)^w->bits[n];crc=(uint16_t)(crc<<1);if(top)crc^=0x1021;
-        payload=(payload<<1)|w->bits[n];
-    }
+    float energy=0;
+    for(int t=0;t<40;t++)for(int s=0;s<3;s++)energy+=fabsf(w->coded[t][s]);
+    if(!isfinite(energy) || energy<1 ||
+       !lte_tail_decode((const float (*)[3])w->coded,40,.55f,w->bits,&w->tail))return false;
+    uint16_t crc=(uint16_t)lte_crc(w->bits,24,LTE_CRC16,16),received=0;uint32_t payload=0;
+    for(int n=0;n<24;n++)payload=(payload<<1)|w->bits[n];
     for(int n=24;n<40;n++)received=(uint16_t)((received<<1)|w->bits[n]);
     uint16_t mask=ports==1?0:ports==2?0xffff:0x5555;
     int packed=(int)(payload>>21);
@@ -187,6 +140,12 @@ static bool decode(workspace_t *w,int quarter,int ports,lte_mib_result_t *out)
     *out=(lte_mib_result_t){.n_rb=rb[packed],.antenna_ports=ports,.phich_duration=(payload>>20)&1,
         .phich_resource=(payload>>18)&3,.sfn=(int)(((payload>>10)&255)*4+quarter),.payload=payload,.frames=1};
     return true;
+}
+static bool decode(workspace_t *w,int quarter,int ports,lte_mib_result_t *out)
+{
+    memset(w->coded,0,sizeof(w->coded));
+    take(w,w->llr,quarter);
+    return read_message(w,quarter,ports,out);
 }
 size_t lte_mib_workspace_size(void){return sizeof(workspace_t);}
 bool lte_mib_crs_power(const uint8_t *iq,size_t samples,int pci,int frame_start,
@@ -264,4 +223,106 @@ bool lte_mib_confirm(const uint8_t *iq,size_t samples,int pci,int frame_start,
                      int cfo_hz,void *memory,lte_mib_result_t *out,lte_sync_yield_fn yield,void *arg)
 {
     return find(iq,samples,pci,frame_start,cfo_hz,memory,out,yield,arg,true);
+}
+/* The channel and the soft bits of one frame, from the reference signals of
+ * both slots of subframe 0. */
+static void soften(workspace_t *w,const uint8_t *iq,int start,int cfo,int pci,int frame)
+{
+    enum{REACH=12};
+    cx (*grid)[5][72]=w->half,slope={0,0};
+    for(int s=0;s<2;s++)for(int l=0;l<5;l++)if(s || l==0 || l==1 || l==4)
+        transform(w,iq,start+8+960*s+137*l,cfo,grid[s][l]);
+#define SHIFT(port,s,t) ((pci+(port<2?3*((port+(t==2))&1):3*((port+s)&1)))%6)
+#define PILOT(port,s,t,m) mul(grid[s][t==2?4:t][6*(m)+SHIFT(port,s,t)],cj(w->row[s][t][m]))
+    for(int port=0;port<2;port++)for(int s=0;s<2;s++)for(int t=0;t<3;t+=2)for(int m=1;m<12;m++)
+        if(m!=6)slope=add(slope,mul(PILOT(port,s,t,m),cj(PILOT(port,s,t,m-1))));
+    float turn=atan2f(slope.i,slope.r)/6,noise=0;int counted=0;
+    for(int s=0;s<2;s++)for(int l=0;l<5;l++)if(s || l==0 || l==1 || l==4)
+        for(int sc=0;sc<72;sc++)grid[s][l][sc]=mul(grid[s][l][sc],cis(-turn*sc));
+    for(int port=0;port<4;port++) {
+        cx raw[72],h[72];float seen[72];
+        memset(raw,0,sizeof(raw));memset(seen,0,sizeof(seen));
+        for(int s=0;s<2;s++)for(int t=0;t<3;t++)if((t==1)==(port>1))for(int m=0;m<12;m++) {
+            int k=6*m+SHIFT(port,s,t);
+            raw[k]=add(raw[k],PILOT(port,s,t,m));seen[k]++;
+        }
+        for(int k=0;k<72;k++) {
+            cx sum={0,0};float total=0;
+            for(int d=-REACH+1;d<REACH;d++)if(k+d>=0 && k+d<72 && seen[k+d]>0) {
+                float g=(float)(REACH-(d<0?-d:d));
+                sum=add(sum,scale(raw[k+d],g));total+=g*seen[k+d];
+            }
+            h[k]=scale(sum,1/total);
+        }
+        for(int s=0;s<2;s++)for(int t=0;t<3;t++)if((t==1)==(port>1) && port<2)for(int m=0;m<12;m++) {
+            cx e=sub(PILOT(port,s,t,m),h[6*m+SHIFT(port,s,t)]);
+            noise+=e.r*e.r+e.i*e.i;counted++;
+        }
+        for(int l=0,n=0;l<4;l++)for(int sc=0;sc<72;sc++) {
+            if(l<2 && sc%3==pci%3)continue;
+            w->rx[n]=grid[1][l][sc];w->h[port][n++]=h[sc];
+        }
+    }
+#undef PILOT
+#undef SHIFT
+    float weight=counted/(noise+1e-3f);
+    for(int p=0;p<3;p++) {
+        demodulate(w,1<<p);
+        for(int n=0;n<480;n++)w->soft[frame][p][n]=w->llr[n]*weight;
+    }
+}
+static bool same_cell(const lte_mib_result_t *a,const lte_mib_result_t *b)
+{
+    return a->antenna_ports==b->antenna_ports && (a->payload&0xfc03ff)==(b->payload&0xfc03ff);
+}
+bool lte_mib_combine(const uint8_t *iq,size_t samples,int pci,int frame_start,int cfo_hz,
+                     void *memory,lte_mib_result_t *out,bool *certain,lte_sync_yield_fn yield,void *arg)
+{
+    if(!out || !certain)return false;
+    memset(out,0,sizeof(*out));*certain=false;
+    if(!iq || !memory || samples<28800 || samples>153600 || pci<0 || pci>503 ||
+       frame_start<0 || frame_start>=19200 || cfo_hz<-50000 || cfo_hz>50000)return false;
+    workspace_t *w=memory;memset(w,0,sizeof(*w));initialize(w,pci);
+    for(int s=0;s<2;s++)for(int t=0;t<3;t++) {
+        int l=t==2?4:t;
+        lte_gold((uint32_t)(1024*(7*(s+1)+l+1)*(2*pci+1)+2*pci+1),0,w->scramble,440);
+        for(int m=0;m<12;m++) {
+            int b=2*(104+m);
+            w->row[s][t][m]=(cx){(1-2*w->scramble[b])*.7071067812f,(1-2*w->scramble[b+1])*.7071067812f};
+        }
+    }
+    lte_gold((uint32_t)pci,0,w->scramble,1920);
+    int frames=0;
+    for(;frames<8 && (size_t)(frame_start+19200*frames+1644)<=samples;frames++) {
+        soften(w,iq,frame_start+19200*frames,cfo_hz,pci,frames);
+        if(yield && yield(arg)){memset(out,0,sizeof(*out));return false;}
+    }
+    /* Which of the four transmissions comes first is not known: each guess
+     * splits the capture into messages, and only the right one decodes. */
+    for(int p=0;p<3;p++)for(int first=0;first<4;first++) {
+        lte_mib_result_t found[3];int got=0;
+        for(int message=0;4*message-first<frames;message++) {
+            int from=4*message-first,to=from+4;
+            if(from<0)from=0;
+            if(to>frames)to=frames;
+            if(to-from<2)continue;              /* confirm has been over single ones */
+            if(yield && yield(arg)){memset(out,0,sizeof(*out));*certain=false;return false;}
+            memset(w->coded,0,sizeof(w->coded));
+            for(int f=from;f<to;f++)take(w,w->soft[f][p],(first+f)%4);
+            lte_mib_result_t r;
+            if(!read_message(w,(first+from)%4,1<<p,&r))continue;
+            r.first_frame=from;r.frames=to-from;
+            found[got++]=r;
+        }
+        for(int n=0;n<got;n++) {
+            if(out->frames && !same_cell(out,&found[n]))continue;
+            /* Two messages of one capture count when the frame numbers go on. */
+            for(int k=0;k<n;k++)if(same_cell(&found[k],&found[n]) &&
+                (found[n].sfn-found[k].sfn+1024)%1024==found[n].first_frame-found[k].first_frame) {
+                *out=found[k];out->frames+=found[n].frames;*certain=true;return true;
+            }
+        }
+        if(got && !out->frames)*out=found[0];
+    }
+    return out->frames>0;
 }

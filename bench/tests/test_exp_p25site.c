@@ -42,8 +42,8 @@ LS_CASE(the_encoder_matches_nids_op25_decodes_clean)
 {
     static const struct { uint16_t nac; uint8_t duid; uint64_t nid; } V[] = {
         { 0x293, 0x7, 0x2937F88514ABAECCull },
-        { 0x8A1, 0x7, 0x8A17BC1ACE5EEAEEull },
-        { 0x5C2, 0x5, 0x5C258D5B695819BFull },   /* LDU1: parity bit set */
+        { 0xA51, 0x7, 0xA51705DCAFE26B28ull },
+        { 0x3C7, 0x5, 0x3C7549ACC3E13DC1ull },   /* LDU1: parity bit set. This and the one above: from the generator */
         { 0xF7E, 0x0, 0xF7E0CA9A425D42F0ull },
     };
     for (size_t i = 0; i < sizeof(V) / sizeof(V[0]); i++) {
@@ -195,7 +195,7 @@ LS_CASE(an_inner_symbol_sliced_wrong_is_a_correctable_error)
 {
     /* +600 and -600 are the ones noise pushes over zero. */
     uint8_t dibits[80], bits[80];
-    const int n = frame_dibits(p25sf_nid_encode(0x8A1, 7), 0, dibits);
+    const int n = frame_dibits(p25sf_nid_encode(0xA51, 7), 0, dibits);
     for (int i = 0; i < n; i++) bits[i] = slice(dibits[i], false);
     int turned = 0;
     for (int i = 24; i < 24 + 33 && turned < 2; i++)
@@ -205,7 +205,7 @@ LS_CASE(an_inner_symbol_sliced_wrong_is_a_correctable_error)
     LS_CHECK(radio_receive(bits, n, P25SF_SYNC_NORMAL, payload));
     p25sf_nid_t out;
     LS_CHECK(p25sf_nid_decode(p25sf_payload_signs(payload, false), &out));
-    LS_EQ_UINT(out.nac, 0x8A1u);
+    LS_EQ_UINT(out.nac, 0xA51u);
     LS_EQ_INT(out.dist, 2);
 }
 
@@ -216,20 +216,20 @@ static const char PROFILE[] =
     "version=2\r\n"
     "system=Route\r\n"
     "# ---------------------------------------------------------------------------\r\n"
-    "# --- Manchester NH -- P25 Phase 1 -- WACN BEE00, SysID 8A6, NAC 8A1 --------\r\n"
-    "# WARNING: Manchester POLICE is 100% encrypted.\r\n"
-    "control=859487500|42.9956|-71.4548|25000\r\n"
-    "control=858487500|42.9956|-71.4548|25000\r\n"
-    "# --- Nashua NH -- P25 -- WACN BEE00, SysID 5C6, NAC 5C2 --------------------\r\n"
-    "control=853450000|42.7654|-71.4676|20000\r\n"
-    "# 852.750 is listed as a control channel by one source only.\r\n"
-    "control=852750000|42.7654|-71.4676|20000\r\n"
-    "control=859487500\r\n"
-    "# --- NH State Police -- conventional VHF --------------------------------\r\n"
-    "control=154650000\r\n"
-    "control=460125000\r\n"
+    "# --- Lakeview -- P25 Phase 1 -- WACN BEE00, SysID A56, NAC A51 --------\r\n"
+    "# WARNING: Lakeview POLICE is 100% encrypted.\r\n"
+    "control=851262500|28.0956|-81.4548|25000\r\n"
+    "control=851512500|28.0956|-81.4548|25000\r\n"
+    "# --- Bayside -- P25 -- WACN BEE00, SysID 3C2, NAC 3C7 --------------------\r\n"
+    "control=851762500|27.8654|-81.4676|20000\r\n"
+    "# 852.012 is listed as a control channel by one source only.\r\n"
+    "control=852012500|27.8654|-81.4676|20000\r\n"
+    "control=851262500\r\n"
+    "# --- State Police -- conventional VHF --------------------------------\r\n"
+    "control=155250000\r\n"
+    "control=460500000\r\n"
     "# 3A2 Somewhere Else\r\n"
-    "  control=771106250\n"
+    "  control=771206250\n"
     "control=7711x\n"
     "control=\n"
     "control=860000000";
@@ -240,16 +240,16 @@ LS_CASE(a_profile_gives_its_control_channels_with_the_nac_each_section_names)
     p25sf_chan_t ch[16];
     const int n = p25sf_profile_parse(PROFILE, strlen(PROFILE), 150000000u, 1100000000u, ch, 16);
     LS_EQ_INT(n, 8);
-    LS_EQ_UINT(ch[0].hz, 859487500u); LS_EQ_INT(ch[0].nac, 0x8A1); LS_EQ_STR(ch[0].label, "Manchester NH");
-    LS_EQ_UINT(ch[1].hz, 858487500u); LS_EQ_INT(ch[1].nac, 0x8A1);
-    LS_EQ_UINT(ch[2].hz, 853450000u); LS_EQ_INT(ch[2].nac, 0x5C2); LS_EQ_STR(ch[2].label, "Nashua NH");
-    /* "852.750" in a comment is not a NAC. */
-    LS_EQ_UINT(ch[3].hz, 852750000u); LS_EQ_INT(ch[3].nac, 0x5C2);
-    /* The duplicate 859.4875 is skipped; a section without a NAC clears it,
-       and its VHF 154.650 is taken in file order. */
-    LS_EQ_UINT(ch[4].hz, 154650000u); LS_EQ_INT(ch[4].nac, -1); LS_EQ_STR(ch[4].label, "NH State Police");
-    LS_EQ_UINT(ch[5].hz, 460125000u); LS_EQ_INT(ch[5].nac, -1); LS_EQ_STR(ch[5].label, "NH State Police");
-    LS_EQ_UINT(ch[6].hz, 771106250u); LS_EQ_INT(ch[6].nac, 0x3A2); LS_EQ_STR(ch[6].label, "Somewhere Else");
+    LS_EQ_UINT(ch[0].hz, 851262500u); LS_EQ_INT(ch[0].nac, 0xA51); LS_EQ_STR(ch[0].label, "Lakeview");
+    LS_EQ_UINT(ch[1].hz, 851512500u); LS_EQ_INT(ch[1].nac, 0xA51);
+    LS_EQ_UINT(ch[2].hz, 851762500u); LS_EQ_INT(ch[2].nac, 0x3C7); LS_EQ_STR(ch[2].label, "Bayside");
+    /* "852.012" in a comment is not a NAC. */
+    LS_EQ_UINT(ch[3].hz, 852012500u); LS_EQ_INT(ch[3].nac, 0x3C7);
+    /* The duplicate 851.2625 is skipped; a section without a NAC clears it,
+       and its VHF 155.250 is taken in file order. */
+    LS_EQ_UINT(ch[4].hz, 155250000u); LS_EQ_INT(ch[4].nac, -1); LS_EQ_STR(ch[4].label, "State Police");
+    LS_EQ_UINT(ch[5].hz, 460500000u); LS_EQ_INT(ch[5].nac, -1); LS_EQ_STR(ch[5].label, "State Police");
+    LS_EQ_UINT(ch[6].hz, 771206250u); LS_EQ_INT(ch[6].nac, 0x3A2); LS_EQ_STR(ch[6].label, "Somewhere Else");
     LS_EQ_UINT(ch[7].hz, 860000000u);
     LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 150000000u, 1100000000u, ch, 2), 2);
     LS_EQ_INT(p25sf_profile_parse("", 0, 0, 1, ch, 16), 0);
@@ -260,10 +260,10 @@ LS_CASE(a_profile_parser_keeps_to_the_range_it_is_given)
 {
     p25sf_chan_t ch[16];
     LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 200000000u, 1100000000u, ch, 16), 7);
-    LS_EQ_UINT(ch[4].hz, 460125000u);
-    LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 154650000u, 154650000u, ch, 16), 1);
-    LS_EQ_UINT(ch[0].hz, 154650000u);
-    LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 154650001u, 460124999u, ch, 16), 0);
+    LS_EQ_UINT(ch[4].hz, 460500000u);
+    LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 155250000u, 155250000u, ch, 16), 1);
+    LS_EQ_UINT(ch[0].hz, 155250000u);
+    LS_EQ_INT(p25sf_profile_parse(PROFILE, strlen(PROFILE), 155250001u, 460499999u, ch, 16), 0);
 }
 
 /* ===================================================== the experiment == */
@@ -382,13 +382,13 @@ static void fresh(void)
 LS_CASE(one_frequency_finds_the_polarity_and_reads_the_nac)
 {
     fresh();
-    SITE.hz = 859487500u; SITE.nac = 0x8A1; SITE.inverted = true; SITE.noisy = 5;
-    LS_EQ_INT(console("exp p25site start 859.4875"), 0);
+    SITE.hz = 851262500u; SITE.nac = 0xA51; SITE.inverted = true; SITE.noisy = 5;
+    LS_EQ_INT(console("exp p25site start 851.2625"), 0);
     run_for(10LL * 1000000);
     dump();
     LS_CHECK(ls_exp_running() == &exp_p25site);
-    LS_CHECK(lines_have("ONE FREQ  859.4875 MHz"));
-    LS_CHECK(lines_have("859.4875 8A1    -"));
+    LS_CHECK(lines_have("ONE FREQ  851.2625 MHz"));
+    LS_CHECK(lines_have("851.2625 A51    -"));
     LS_CHECK(lines_have("  I "));
     LS_CHECK(lines_have("TSBK"));
     LS_CHECK(!lines_have("NACS"));      /* the three-error frames never named another NAC */
@@ -459,10 +459,10 @@ static void check_defaults(uint32_t hz)
 LS_CASE(the_default_run_is_4800_1800_12500_with_the_detector_off_and_both_polarities)
 {
     fresh();
-    options_one_freq(154.785);
-    site(154785000u, 0x293, false);
+    options_one_freq(155.000);
+    site(155000000u, 0x293, false);
     LS_EQ_INT(console("exp p25site start"), 0);
-    check_defaults(154785000u);
+    check_defaults(155000000u);
     /* Normal first, and the opposite way once a slice passes without a NID. */
     LS_EQ_UINT(s_cfg.sync_word, P25SF_SYNC_NORMAL << 8);
     site(0, 0, false);
@@ -475,22 +475,22 @@ LS_CASE(the_default_run_is_4800_1800_12500_with_the_detector_off_and_both_polari
     ls_exp_settle(100);
 }
 
-LS_CASE(the_frequency_floor_is_150_mhz_and_154_785_is_listened_to)
+LS_CASE(the_frequency_floor_is_150_mhz_and_155_000_is_listened_to)
 {
     static const struct { const char *arg; bool ok; uint32_t hz; } T[] = {
         { "150", true, 150000000u }, { "150.0", true, 150000000u }, { "150.0000004", true, 150000000u },
-        { "154.785", true, 154785000u },
-        { "460.125", true, 460125000u }, { "1100", true, 1100000000u }, { "1100.", true, 1100000000u },
+        { "155.000", true, 155000000u },
+        { "460.500", true, 460500000u }, { "1100", true, 1100000000u }, { "1100.", true, 1100000000u },
         { "149.999999", false, 0 }, { "149.9999", false, 0 }, { "149", false, 0 }, { "0", false, 0 },
         { "1100.000001", false, 0 }, { "1100.1", false, 0 }, { "1101", false, 0 }, { "99999999999", false, 0 },
-        { "abc", false, 0 }, { "154.785x", false, 0 }, { "1.54785e2", false, 0 }, { "0x9A", false, 0 },
-        { "-154.785", false, 0 }, { "+154.785", false, 0 }, { "154.785.1", false, 0 }, { ".", false, 0 },
-        { "", false, 0 }, { "nan", false, 0 }, { "inf", false, 0 }, { " 154.785", false, 0 },
+        { "abc", false, 0 }, { "155.000x", false, 0 }, { "1.55000e2", false, 0 }, { "0x9A", false, 0 },
+        { "-155.000", false, 0 }, { "+155.000", false, 0 }, { "155.000.1", false, 0 }, { ".", false, 0 },
+        { "", false, 0 }, { "nan", false, 0 }, { "inf", false, 0 }, { " 155.000", false, 0 },
         { "154,785", false, 0 }, { "1000000000000000000000000000", false, 0 },
     };
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
         fresh();
-        site(T[i].hz ? T[i].hz : 154785000u, 0x293, false);
+        site(T[i].hz ? T[i].hz : 155000000u, 0x293, false);
         const char *args[] = { T[i].arg };
         const int rc = console_args(args, 1);
         LS_CHECK_MSG((rc == 0) == T[i].ok, "'%s' -> %d", T[i].arg, rc);
@@ -505,15 +505,15 @@ LS_CASE(the_frequency_floor_is_150_mhz_and_154_785_is_listened_to)
     }
 }
 
-LS_CASE(a_vhf_site_at_154_785_is_read_through_the_console_run)
+LS_CASE(a_vhf_site_at_155_000_is_read_through_the_console_run)
 {
     fresh();
-    site(154785000u, 0x293, false);
-    LS_EQ_INT(console("exp p25site start 154.785"), 0);
+    site(155000000u, 0x293, false);
+    LS_EQ_INT(console("exp p25site start 155.000"), 0);
     run_for(5LL * 1000000);
     dump();
-    LS_CHECK(lines_have("ONE FREQ  154.7850 MHz"));
-    LS_CHECK(lines_have("154.7850 293"));
+    LS_CHECK(lines_have("ONE FREQ  155.0000 MHz"));
+    LS_CHECK(lines_have("155.0000 293"));
     LS_CHECK(lines_have("TSBK"));
     ls_exp_stop();
     ls_exp_settle(100);
@@ -522,10 +522,10 @@ LS_CASE(a_vhf_site_at_154_785_is_read_through_the_console_run)
 LS_CASE(the_overrides_reach_the_radio_and_last_one_run)
 {
     fresh();
-    options_one_freq(154.785);
-    site(154785000u, 0x293, true);
-    LS_EQ_INT(console("exp p25site start 154.785 I 15000 2400 16"), 0);
-    LS_EQ_UINT(s_cfg.freq_hz, 154785000u);
+    options_one_freq(155.000);
+    site(155000000u, 0x293, true);
+    LS_EQ_INT(console("exp p25site start 155.000 I 15000 2400 16"), 0);
+    LS_EQ_UINT(s_cfg.freq_hz, 155000000u);
     LS_EQ_UINT(s_cfg.bitrate, 4800u);
     LS_EQ_UINT(s_cfg.bandwidth_hz, 15000u);
     LS_EQ_UINT(s_cfg.deviation_hz, 2400u);
@@ -538,18 +538,18 @@ LS_CASE(the_overrides_reach_the_radio_and_last_one_run)
 
     /* The next start without any: the defaults, and both polarities. */
     LS_EQ_INT(console("exp p25site start"), 0);
-    check_defaults(154785000u);
+    check_defaults(155000000u);
     LS_EQ_UINT(s_cfg.sync_word, P25SF_SYNC_NORMAL << 8);
     ls_exp_stop();
     ls_exp_settle(100);
 
     /* And one with a frequency only. */
-    LS_EQ_INT(console("exp p25site start 154.785 N 9000 1200 8"), 0);
+    LS_EQ_INT(console("exp p25site start 155.000 N 9000 1200 8"), 0);
     LS_EQ_UINT(s_cfg.preamble_detect_bits, 8u);
     ls_exp_stop();
     ls_exp_settle(100);
-    LS_EQ_INT(console("exp p25site start 154.785"), 0);
-    check_defaults(154785000u);
+    LS_EQ_INT(console("exp p25site start 155.000"), 0);
+    check_defaults(155000000u);
     ls_exp_stop();
     ls_exp_settle(100);
 }
@@ -557,9 +557,9 @@ LS_CASE(the_overrides_reach_the_radio_and_last_one_run)
 LS_CASE(an_override_never_started_is_dropped_by_the_next_start_and_by_profile)
 {
     fresh();
-    options_one_freq(154.785);
+    options_one_freq(155.000);
     char why[96];
-    char a0[] = "154.785", a1[] = "I", a2[] = "20000", a3[] = "3000", a4[] = "24";
+    char a0[] = "155.000", a1[] = "I", a2[] = "20000", a3[] = "3000", a4[] = "24";
     char *good[] = { a0, a1, a2, a3, a4 };
     LS_CHECK(exp_p25site.configure(5, good, why, sizeof(why)));
     /* Asked for again with a bad detector: nothing of the first is left. */
@@ -567,7 +567,7 @@ LS_CASE(an_override_never_started_is_dropped_by_the_next_start_and_by_profile)
     char *bad[] = { a0, a1, a2, a3, b4 };
     LS_CHECK(!exp_p25site.configure(5, bad, why, sizeof(why)));
     LS_EQ_INT(console("exp p25site start"), 0);
-    check_defaults(154785000u);
+    check_defaults(155000000u);
     ls_exp_stop();
     ls_exp_settle(100);
 
@@ -584,9 +584,9 @@ LS_CASE(an_override_never_started_is_dropped_by_the_next_start_and_by_profile)
     LS_CHECK(console("exp p25site start profile") != 0);
     LS_CHECK(console("exp p25site start profile N") != 0);
     LS_CHECK(!s_open);
-    options_one_freq(154.785);
+    options_one_freq(155.000);
     LS_EQ_INT(console("exp p25site start"), 0);
-    check_defaults(154785000u);
+    check_defaults(155000000u);
     ls_exp_stop();
     ls_exp_settle(100);
 }
@@ -594,45 +594,45 @@ LS_CASE(an_override_never_started_is_dropped_by_the_next_start_and_by_profile)
 LS_CASE(polarity_and_detector_arguments_are_strict)
 {
     static const struct { const char *a[5]; int n; bool ok; } T[] = {
-        { { "154.785", "auto" }, 2, true }, { { "154.785", "AUTO" }, 2, true },
-        { { "154.785", "n" }, 2, true }, { { "154.785", "i" }, 2, true },
-        { { "154.785", "I", "12500", "1800", "0" }, 5, true },
-        { { "154.785", "I", "8400" }, 3, true },                 /* 4800 + 2*1800 is the least */
-        { { "154.785", "I", "12500", "600" }, 4, true },
-        { { "154.785", "I", "12500", "200000" }, 4, false },     /* the filter cannot hold it */
-        { { "154.785", "I", "404800", "200000" }, 4, true },
-        { { "154.785", "I", "1000000", "200000", "32" }, 5, true },
-        { { "154.785", "X" }, 2, false }, { { "154.785", "NI" }, 2, false }, { { "154.785", "" }, 2, false },
-        { { "154.785", "0" }, 2, false }, { { "154.785", "1" }, 2, false }, { { "154.785", "autox" }, 2, false },
-        { { "154.785", "I", "8399" }, 3, false }, { { "154.785", "I", "0" }, 3, false },
-        { { "154.785", "I", "" }, 3, false }, { { "154.785", "I", "-12500" }, 3, false },
-        { { "154.785", "I", "+12500" }, 3, false }, { { "154.785", "I", "12500.5" }, 3, false },
-        { { "154.785", "I", "0x30D4" }, 3, false }, { { "154.785", "I", "1e4" }, 3, false },
-        { { "154.785", "I", "1000001" }, 3, false },
-        { { "154.785", "I", "4294967296" }, 3, false }, { { "154.785", "I", "4294967297" }, 3, false },
-        { { "154.785", "I", "18446744073709551617" }, 3, false },
-        { { "154.785", "I", "99999999999999999999999" }, 3, false },
-        { { "154.785", "I", "12500", "599" }, 4, false }, { { "154.785", "I", "12500", "0" }, 4, false },
-        { { "154.785", "I", "12500", "200001" }, 4, false }, { { "154.785", "I", "12500", "-1800" }, 4, false },
-        { { "154.785", "I", "12500", "4294967296" }, 4, false },
-        { { "154.785", "I", "12500", "1800", "7" }, 5, false }, { { "154.785", "I", "12500", "1800", "4" }, 5, false },
-        { { "154.785", "I", "12500", "1800", "40" }, 5, false }, { { "154.785", "I", "12500", "1800", "33" }, 5, false },
-        { { "154.785", "I", "12500", "1800", "-8" }, 5, false }, { { "154.785", "I", "12500", "1800", "8x" }, 5, false },
-        { { "154.785", "I", "12500", "1800", "" }, 5, false },
-        { { "154.785", "I", "12500", "1800", "4294967304" }, 5, false },   /* 2^32 + 8 */
-        { { "154.785", "I", "12500", "1800", "18446744073709551624" }, 5, false },
+        { { "155.000", "auto" }, 2, true }, { { "155.000", "AUTO" }, 2, true },
+        { { "155.000", "n" }, 2, true }, { { "155.000", "i" }, 2, true },
+        { { "155.000", "I", "12500", "1800", "0" }, 5, true },
+        { { "155.000", "I", "8400" }, 3, true },                 /* 4800 + 2*1800 is the least */
+        { { "155.000", "I", "12500", "600" }, 4, true },
+        { { "155.000", "I", "12500", "200000" }, 4, false },     /* the filter cannot hold it */
+        { { "155.000", "I", "404800", "200000" }, 4, true },
+        { { "155.000", "I", "1000000", "200000", "32" }, 5, true },
+        { { "155.000", "X" }, 2, false }, { { "155.000", "NI" }, 2, false }, { { "155.000", "" }, 2, false },
+        { { "155.000", "0" }, 2, false }, { { "155.000", "1" }, 2, false }, { { "155.000", "autox" }, 2, false },
+        { { "155.000", "I", "8399" }, 3, false }, { { "155.000", "I", "0" }, 3, false },
+        { { "155.000", "I", "" }, 3, false }, { { "155.000", "I", "-12500" }, 3, false },
+        { { "155.000", "I", "+12500" }, 3, false }, { { "155.000", "I", "12500.5" }, 3, false },
+        { { "155.000", "I", "0x30D4" }, 3, false }, { { "155.000", "I", "1e4" }, 3, false },
+        { { "155.000", "I", "1000001" }, 3, false },
+        { { "155.000", "I", "4294967296" }, 3, false }, { { "155.000", "I", "4294967297" }, 3, false },
+        { { "155.000", "I", "18446744073709551617" }, 3, false },
+        { { "155.000", "I", "99999999999999999999999" }, 3, false },
+        { { "155.000", "I", "12500", "599" }, 4, false }, { { "155.000", "I", "12500", "0" }, 4, false },
+        { { "155.000", "I", "12500", "200001" }, 4, false }, { { "155.000", "I", "12500", "-1800" }, 4, false },
+        { { "155.000", "I", "12500", "4294967296" }, 4, false },
+        { { "155.000", "I", "12500", "1800", "7" }, 5, false }, { { "155.000", "I", "12500", "1800", "4" }, 5, false },
+        { { "155.000", "I", "12500", "1800", "40" }, 5, false }, { { "155.000", "I", "12500", "1800", "33" }, 5, false },
+        { { "155.000", "I", "12500", "1800", "-8" }, 5, false }, { { "155.000", "I", "12500", "1800", "8x" }, 5, false },
+        { { "155.000", "I", "12500", "1800", "" }, 5, false },
+        { { "155.000", "I", "12500", "1800", "4294967304" }, 5, false },   /* 2^32 + 8 */
+        { { "155.000", "I", "12500", "1800", "18446744073709551624" }, 5, false },
     };
     for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
         fresh();
-        options_one_freq(154.785);
-        site(154785000u, 0x293, false);
+        options_one_freq(155.000);
+        site(155000000u, 0x293, false);
         const int rc = console_args(T[i].a, T[i].n);
         LS_CHECK_MSG((rc == 0) == T[i].ok, "case %d (%s ...) -> %d", (int)i, T[i].a[1], rc);
         if (!T[i].ok) {
             LS_CHECK_MSG(!s_open, "case %d started a session", (int)i);
             /* A good frequency in front of a bad argument leaves nothing for the next bare start. */
             LS_EQ_INT(console("exp p25site start"), 0);
-            check_defaults(154785000u);
+            check_defaults(155000000u);
         }
         ls_exp_stop();
         ls_exp_settle(100);
@@ -640,8 +640,8 @@ LS_CASE(polarity_and_detector_arguments_are_strict)
 
     /* Six arguments is one too many, and a frequency alone is still fine. */
     fresh();
-    options_one_freq(154.785);
-    const char *six[] = { "154.785", "I", "12500", "1800", "0", "1" };
+    options_one_freq(155.000);
+    const char *six[] = { "155.000", "I", "12500", "1800", "0", "1" };
     LS_CHECK(console_args(six, 6) != 0);
     LS_CHECK(!s_open);
 }
@@ -649,19 +649,19 @@ LS_CASE(polarity_and_detector_arguments_are_strict)
 LS_CASE(the_filter_rung_the_part_would_use_must_hold_the_signal)
 {
     fresh();
-    options_one_freq(154.785);
-    site(154785000u, 0x293, false);
+    options_one_freq(155.000);
+    site(155000000u, 0x293, false);
     s_bw_cap = 20000;
     /* 100 kHz asked for, 20 kHz is the widest the part has: 4800 + 2*8000 does not fit. */
-    const char *wide[] = { "154.785", "N", "100000", "8000" };
+    const char *wide[] = { "155.000", "N", "100000", "8000" };
     LS_CHECK(console_args(wide, 4) != 0);
-    char why[96], a0[] = "154.785", a1[] = "N", a2[] = "100000", a3[] = "8000", a3b[] = "6000";
+    char why[96], a0[] = "155.000", a1[] = "N", a2[] = "100000", a3[] = "8000", a3b[] = "6000";
     char *wide_v[] = { a0, a1, a2, a3 }, *fits_v[] = { a0, a1, a2, a3b };
     LS_CHECK(!exp_p25site.configure(4, wide_v, why, sizeof(why)));    /* refused at the console, not at begin */
     LS_CHECK_MSG(strstr(why, "rung 20000") != NULL, "%s", why);
     LS_CHECK(exp_p25site.configure(4, fits_v, why, sizeof(why)));
     LS_CHECK(!s_open);
-    const char *fits[] = { "154.785", "N", "100000", "6000" };       /* 16800 <= 20000 */
+    const char *fits[] = { "155.000", "N", "100000", "6000" };       /* 16800 <= 20000 */
     LS_EQ_INT(console_args(fits, 4), 0);
     LS_EQ_UINT(s_cfg.bandwidth_hz, 20000u);
     ls_exp_stop();
@@ -678,8 +678,8 @@ LS_CASE(every_detector_length_the_generic_api_takes_reaches_the_radio)
     static const char *const D[] = { "0", "8", "16", "24", "32" };
     for (int i = 0; i < 5; i++) {
         fresh();
-        site(154785000u, 0x293, false);
-        const char *args[] = { "154.785", "auto", "12500", "1800", D[i] };
+        site(155000000u, 0x293, false);
+        const char *args[] = { "155.000", "auto", "12500", "1800", D[i] };
         LS_EQ_INT(console_args(args, 5), 0);
         LS_EQ_UINT(s_cfg.preamble_detect_bits, (unsigned)atoi(D[i]));
         LS_EQ_UINT(s_cfg.bandwidth_hz, 12500u);
@@ -694,8 +694,8 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
     /* Pinned the wrong way for the site: silence for a minute and more, and
        the other sync word is never tried. */
     fresh();
-    site(154785000u, 0x293, true);
-    LS_EQ_INT(console("exp p25site start 154.785 N"), 0);
+    site(155000000u, 0x293, true);
+    LS_EQ_INT(console("exp p25site start 155.000 N"), 0);
     LS_EQ_UINT(s_cfg.sync_word, P25SF_SYNC_NORMAL << 8);
     const int begins = s_begins;
     for (int t = 0; t < 80; t++) {
@@ -711,10 +711,10 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
     /* Pinned the right way: heard, then a long silence, then heard again on
        the same session. */
     fresh();
-    site(154785000u, 0x8A1, true);
-    LS_EQ_INT(console("exp p25site start 154.785 I"), 0);
+    site(155000000u, 0xA51, true);
+    LS_EQ_INT(console("exp p25site start 155.000 I"), 0);
     run_for(4LL * 1000000);
-    LS_CHECK(lines_have("154.7850 8A1"));
+    LS_CHECK(lines_have("155.0000 A51"));
     LS_CHECK(lines_have("  I "));
     const unsigned long before = syncs_seen();
     LS_CHECK(before > 0);
@@ -726,7 +726,7 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
     }
     LS_EQ_INT(s_begins, begins_i);
     LS_CHECK(lines_have("  I "));          /* still locked to the pin, not "-" */
-    site(154785000u, 0x8A1, true);
+    site(155000000u, 0xA51, true);
     run_for(4LL * 1000000);
     LS_CHECK(syncs_seen() > before);
     LS_EQ_INT(s_begins, begins_i);
@@ -736,8 +736,8 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
 
     /* The same silence in auto does give the lock up and try the other way. */
     fresh();
-    site(154785000u, 0x8A1, false);
-    LS_EQ_INT(console("exp p25site start 154.785 auto"), 0);
+    site(155000000u, 0xA51, false);
+    LS_EQ_INT(console("exp p25site start 155.000 auto"), 0);
     run_for(4LL * 1000000);
     LS_CHECK(lines_have("  N "));
     site(0, 0, false);
@@ -749,12 +749,12 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
 
     /* A pin does not outlive its run. */
     fresh();
-    options_one_freq(154.785);
-    site(154785000u, 0x8A1, true);
+    options_one_freq(155.000);
+    site(155000000u, 0xA51, true);
     LS_EQ_INT(console("exp p25site start"), 0);
     run_for(8LL * 1000000);
     LS_CHECK(lines_have("  I "));
-    LS_CHECK(lines_have("154.7850 8A1"));
+    LS_CHECK(lines_have("155.0000 A51"));
     ls_exp_stop();
     ls_exp_settle(100);
 }
@@ -762,8 +762,8 @@ LS_CASE(a_pinned_polarity_is_never_switched_not_even_on_a_channel_gone_quiet)
 LS_CASE(a_read_of_the_wrong_length_is_never_a_sync)
 {
     fresh();
-    site(154785000u, 0x293, false);
-    LS_EQ_INT(console("exp p25site start 154.785 N"), 0);
+    site(155000000u, 0x293, false);
+    LS_EQ_INT(console("exp p25site start 155.000 N"), 0);
     run_for(3LL * 1000000);
     LS_CHECK(lines_have("TSBK"));
     /* Quiet for a second so the readout has caught up, then the baseline. */
@@ -775,7 +775,7 @@ LS_CASE(a_read_of_the_wrong_length_is_never_a_sync)
        bytes after it; longer ones are not what was asked for either. */
     static const int LENS[] = { 1, 2, 3, 4, 6, 7, 8 };
     for (size_t i = 0; i < sizeof(LENS) / sizeof(LENS[0]); i++) {
-        site(154785000u, 0x293, false);
+        site(155000000u, 0x293, false);
         SITE.short_len = LENS[i];
         run_for(2LL * 1000000);
         site(0, 0, false);
@@ -783,7 +783,7 @@ LS_CASE(a_read_of_the_wrong_length_is_never_a_sync)
         LS_CHECK_MSG(syncs_seen() == base, "length %d counted: %lu vs %lu", LENS[i], syncs_seen(), base);
     }
     LS_CHECK(ls_exp_running() == &exp_p25site);
-    site(154785000u, 0x293, false);
+    site(155000000u, 0x293, false);
     run_for(3LL * 1000000);
     site(0, 0, false);
     run_for(500000);

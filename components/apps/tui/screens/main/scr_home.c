@@ -10,6 +10,7 @@
 
 #include "../../ls_tui_screen.h"
 #include "../../ls_i18n.h"
+#include "scr_home.h"
 
 #include <stdio.h>
 #include <stdint.h>
@@ -21,6 +22,7 @@
 #include "esp_timer.h"
 
 #include "../../ls_app.h"
+#include "../../ls_hills.h"
 #include "../../ls_home_layout.h"
 #include "../../ls_icons.h"
 #include "../../ls_keyboard.h"
@@ -29,12 +31,20 @@
 #include "../../ls_tui_ui.h"
 #include "../../ls_userapp.h"
 #include "../../ls_value.h"
+#include "../../ls_slide.h"
+#if LS_HAS_SLIDES
+#include "../ext/scr_sq_kit.h"
+#include "ls_lora.h"
+#include "ls_imu.h"
+#endif
 
 /* Fully qualified: a bare "perf.h" resolved to something else on this
    include path and every call fell through as an implicit declaration. */
 #include "core/perf.h"
 #include "radio/radio_health.h"
 #include "radio/radio_endpoint.h"
+#include "board/ls_gauge.h"
+#include "core/ls_vitals.h"
 
 #ifdef ESP_PLATFORM
 #include "nvs.h"
@@ -45,6 +55,7 @@ extern const ls_tui_screen_t ls_scr_home;
 /* Optional in a build: HOME works without either. */
 extern bool ls_sdcard_mounted(void) __attribute__((weak));
 extern bool ls_scr_subghz_open(int which) __attribute__((weak));
+extern bool ls_radios_holder(const char *endpoint_id, char *app, size_t n) __attribute__((weak));
 
 #define MAX_TILES LS_APP_MAX
 #define SD_LAYOUT "/sdcard/home_layout.txt"
@@ -105,6 +116,7 @@ static bool update_known(void)
    owner turned the strip off). */
 #define K_LAYOUT "layout1"
 #define K_RECENT "recent"
+#define K_SIDE   "side"      /* what the right edge does: scr_home.h */
 #ifdef ESP_PLATFORM
 typedef struct { int op; const char *key; char *buf; const char *cbuf; size_t len; } store_job_t;
 static esp_err_t store_job(void *arg)
@@ -149,12 +161,12 @@ static bool store_erase(const char *key)
 /* The host keeps them for the run, so the bench can rearrange, "reboot" and
    find them again. */
 static char s_host_saved[LS_HL_TEXT];
-static char s_host_small[3][256];      /* recent, quick, show */
+static char s_host_small[4][256];      /* recent, quick, side, show */
 static char *host_key(const char *key, size_t *cap)
 {
     if (!strcmp(key, K_LAYOUT)) { *cap = sizeof(s_host_saved); return s_host_saved; }
     *cap = sizeof(s_host_small[0]);
-    return s_host_small[!strcmp(key, "recent") ? 0 : !strcmp(key, "quick") ? 1 : 2];
+    return s_host_small[!strcmp(key, "recent") ? 0 : !strcmp(key, "quick") ? 1 : !strcmp(key, K_SIDE) ? 2 : 3];
 }
 static size_t store_load(const char *key, char *buf, size_t cap)
 {
@@ -526,6 +538,63 @@ static int build_all(void)
     return n;
 }
 
+#if LS_HAS_SLIDES
+/* The Meshnology W16 on the USB port: LAKE TV, and ears for the mesh. */
+bool ls_w16_present(void);
+#pragma weak ls_w16_present
+const char *ls_tv_tile_name(void);
+#pragma weak ls_tv_tile_name
+static bool w16_here(void) { return ls_w16_present && ls_w16_present() && !ls_lora_present(); }
+
+/* With a W16 in, LAKE TV is what the board does best: first of all tiles,
+   under the channel it was last on. Its place in SIGNALS stays. */
+static const ls_app_t *tv_first(void)
+{
+    if (s_edit || !ls_tui_is_square() || !w16_here()) return NULL;
+    const int na = ls_app_count() < LS_APP_MAX ? ls_app_count() : LS_APP_MAX;
+    for (int i = 0; i < na; i++) if (ls_app_at(i) && ls_app_at(i)->id && !strcmp(ls_app_at(i)->id, "tv")) return ls_app_at(i);
+    return NULL;
+}
+#endif
+
+/* On the small square board a tile says which part its app is waiting for. */
+static const char *tile_missing(const char *id)
+{
+#if LS_HAS_SLIDES
+    static const struct { const char *id; char part; } NEEDS[] = {
+        {"link", 'w'}, {"update", 'w'}, {"store", 'w'}, {"rtltcp", 'w'}, {"party", 'w'}, {"chat", 'w'},
+        {"compass", 'm'}, {"mesh", 'l'}, {"lorasniff", 'l'}, {"tmach", 'l'},
+    };
+    if (!id || !ls_tui_is_square()) return "";
+    for (unsigned i = 0; i < sizeof(NEEDS) / sizeof(NEEDS[0]); i++) {
+        if (strcmp(NEEDS[i].id, id)) continue;
+        if (!strcmp(id, "mesh") && w16_here()) return "W16 listens";
+        if (NEEDS[i].part == 'w') return sq_no_wifi_module() ? "no Wi-Fi card" : "";
+        if (NEEDS[i].part == 'l') return !ls_lora_present() ? "no LoRa radio" : "";
+        return !ls_imu_has_compass() ? "level only" : "";
+    }
+#else
+    (void)id;
+#endif
+    return "";
+}
+
+/* Waiting for a part this board has not got: last in its group, and dim.
+   COMPASS still tells level, so it stays where it is. */
+static bool cannot_run(const ent_t *e)
+{ return e->kind == E_APP && e->app && !strncmp(tile_missing(e->app->id), "no ", 3); }
+
+static void missing_last(int n)
+{
+    EXT_RAM_BSS_ATTR static ent_t off[MAX_TILES];
+    int keep = 0, no = 0;
+    for (int i = 0; i < n; i++) {
+        if (cannot_run(&s_ent[i])) off[no++] = s_ent[i];
+        else s_ent[keep++] = s_ent[i];
+    }
+    for (int i = 0; i < no; i++) s_ent[keep + i] = off[i];
+}
+
 static int build(void)
 {
     if (s_all_on) return build_all();
@@ -534,6 +603,9 @@ static int build(void)
     int n = 0;
     int16_t kid[LS_HL_NODES];
     const int nk = ls_hl_children(&s_hl, s_at, kid, LS_HL_NODES);
+#if LS_HAS_SLIDES
+    if (s_at < 0 && tv_first()) s_ent[n++] = (ent_t){E_APP, -1, tv_first()};
+#endif
     for (int i = 0; i < nk && n < MAX_TILES; i++) {
         const int k = kid[i];
         const ls_hl_node_t *nd = &s_hl.node[k];
@@ -548,6 +620,7 @@ static int build(void)
     const int na = ls_app_count() < LS_APP_MAX ? ls_app_count() : LS_APP_MAX;
     for (int i = 0; s_at >= 0 && i < na && n < MAX_TILES; i++)
         if (s_place[i] == s_at && !s_named[i]) s_ent[n++] = (ent_t){E_APP, -1, ls_app_at(i)};
+    if (!s_edit && ls_tui_is_square()) missing_last(n);
 
     for (int i = 0; i < n; i++) {
         const ent_t *e = &s_ent[i];
@@ -557,17 +630,22 @@ static int build(void)
             const int c = s_count[e->node];
             *t = (ls_tile_t){ nd->name, nd->sub, icon_of(e->node, 0), hue_of(e->node),
                               s_live_at[e->node], s_news_at[e->node], (uint8_t)(c > 255 ? 255 : c), false };
+            if (strstr(nd->sub, "Wi-Fi") && tile_missing("link")[0]) t->sub = "Wardrive";
         } else {
             const ls_app_t *a = e->app;
             const ls_hl_node_t *nd = e->node >= 0 ? &s_hl.node[e->node] : NULL;
             const bool link = e->kind == E_LINK;
             /* Tiles carry the main title only; the subtitle row stays blank. */
-            *t = (ls_tile_t){ link ? nd->name : a->name, "",
+            *t = (ls_tile_t){ link ? nd->name : a->name, tile_missing(a->id),
                               link && nd->icon ? nd->icon : a->icon,
                               link && nd->hue ? nd->hue : a->hue,
                               a->live && a->live(),
                               !link && a->id && !strcmp(a->id, "update") && update_known(),
                               0, a->cat == LS_APP_USER };
+            if (cannot_run(e)) t->hue = TUI_BLACK | TUI_BRIGHT;
+#if LS_HAS_SLIDES
+            if (s_at < 0) t->sub = ls_tv_tile_name && ls_tv_tile_name()[0] ? ls_tv_tile_name() : "W16 ready";
+#endif
         }
     }
     return n;
@@ -1123,26 +1201,72 @@ static void quick_list_open(void)
     ls_picker_add(ls_tr("Forget recent apps"), ls_tr("back to P25 FM ADS-B MAP"));
 }
 
+/* ------------------------------------------------- the right edge -- */
+
+#if LS_HAS_SLIDES
+static char s_side[RECENT_ID];
+static bool s_side_ready;
+static const char *const SIDE_ID[] = { LS_SIDE_LAST, LS_SIDE_HOME, LS_SIDE_PAGE, LS_SIDE_OPTIONS, LS_SIDE_MUTE, LS_SIDE_DARK, LS_SIDE_LOCK };
+
+const char *ls_home_side(void)
+{
+    if (!s_side_ready) {
+        s_side_ready = true;
+        if (!store_load(K_SIDE, s_side, sizeof(s_side))) s_side[0] = 0;
+    }
+    if (s_side[0] && s_side[0] != '@' && !ls_app_by_id(s_side)) return LS_SIDE_LAST;   /* its app is gone */
+    return s_side[0] ? s_side : LS_SIDE_LAST;
+}
+
+static void side_pick(const ls_app_t *a, int extra)
+{
+    const char *id = extra >= 0 && extra < (int)(sizeof(SIDE_ID) / sizeof(SIDE_ID[0])) ? SIDE_ID[extra] : a ? a->id : NULL;
+    if (!id || strlen(id) >= sizeof(s_side)) return;
+    snprintf(s_side, sizeof(s_side), "%s", id);
+    s_side_ready = true;
+    (void)store_save(K_SIDE, s_side, strlen(s_side));
+}
+
+void ls_home_side_choose(void)
+{
+    static const char *const XL[] = { "Last app", "HOME", "Next page", "Options", "Mute", "Screen off", "Touch lock" };
+    static const char *const XD[] = { "the one you were in before", "from anywhere", "the next main screen", "of the open app",
+                                      "sound off and on", "a touch wakes it", "for a pocket" };
+    pick_open(ls_tr("RIGHT EDGE"), side_pick, NULL, (int)(sizeof(XL) / sizeof(XL[0])), XL, XD);
+}
+
+const ls_app_t *ls_home_recent(const ls_app_t *but)
+{
+    const ls_app_t *r[RECENT_MAX];
+    const int n = recent_list(r, RECENT_MAX);
+    for (int i = 0; i < n; i++) if (r[i] != but) return r[i];
+    return NULL;
+}
+#endif
+
 /* ------------------------------------------------------------ options -- */
 
 /* Rearranging is something done once in a while, so it sits in OPTIONS on
    'o' like every other app's settings, not on a key of its own over the
    groups. */
 static void edit_toggle(void);
-enum { OA_FIND = 100, OA_EDIT, OA_QUICK };
+enum { OA_FIND = 100, OA_EDIT, OA_QUICK, OA_SIDE };
 
 static void o_act(const ls_opt_t *o)
 {
     if (o->arg == OA_FIND) find_open();
     else if (o->arg == OA_EDIT) { if (!s_edit) edit_toggle(); }
     else if (o->arg == OA_QUICK) quick_list_open();
+#if LS_HAS_SLIDES
+    else if (o->arg == OA_SIDE) ls_home_side_choose();
+#endif
     else more_do(o->arg);
 }
 
 static void o_show(const ls_opt_t *o, char *out, size_t n)
 {
     switch (o->arg) {
-    case OA_FIND: snprintf(out, n, "%s", ls_tr("A-Z  /")); return;
+    case OA_FIND: snprintf(out, n, "%s", ls_tr(LS_KEYS("A-Z  /", "A-Z"))); return;
     case OA_EDIT: snprintf(out, n, "%s", ls_tr(s_edit ? "on now" : "move, rename")); return;
     case OA_QUICK: {
         recent_ready();
@@ -1151,6 +1275,14 @@ static void o_show(const ls_opt_t *o, char *out, size_t n)
         snprintf(out, n, ls_tr("%d pinned"), pins);
         return;
     }
+#if LS_HAS_SLIDES
+    case OA_SIDE: {
+        const char *id = ls_home_side();
+        const ls_app_t *a = id[0] == '@' ? NULL : ls_app_by_id(id);
+        snprintf(out, n, "%s", a ? a->name : ls_tr(!strcmp(id, LS_SIDE_LAST) ? "last app" : id + 1));
+        return;
+    }
+#endif
     case MORE_NEW: snprintf(out, n, "%s", ls_tr(s_at < 0 ? "a group" : "a folder here")); return;
     case MORE_EXPORT: case MORE_IMPORT: snprintf(out, n, "home_layout.txt"); return;
     case MORE_RESET: snprintf(out, n, "%s", ls_tr("the shipped eight")); return;
@@ -1180,6 +1312,9 @@ static const ls_opt_t OPT_HOME[] = {
     {.label = "Receiver panel", .kind = LS_OPT_TOGGLE, .arg = SHOW_RX, .get = o_panel_get, .set = o_panel_set},
     {.label = "Quick strip", .kind = LS_OPT_TOGGLE, .arg = SHOW_QUICK, .get = o_panel_get, .set = o_panel_set},
     {.label = "Quick strip slots", .kind = LS_OPT_ACTION, .arg = OA_QUICK, .act = o_act, .show = o_show, .leaves = true},
+#if LS_HAS_SLIDES
+    {.label = "Right edge swipe", .kind = LS_OPT_ACTION, .arg = OA_SIDE, .act = o_act, .show = o_show, .leaves = true},
+#endif
     {.label = "Edit layout", .kind = LS_OPT_ACTION, .arg = OA_EDIT, .act = o_act, .show = o_show, .leaves = true},
     {.label = "New group or folder", .kind = LS_OPT_ACTION, .arg = MORE_NEW, .act = o_act, .show = o_show, .leaves = true},
     {.label = "Save layout to card", .kind = LS_OPT_ACTION, .arg = MORE_EXPORT, .act = o_act, .show = o_show, .why_not = o_card, .leaves = true},
@@ -1191,6 +1326,62 @@ static const ls_opt_ctx_t HOME_OPT = {
 };
 
 /* ------------------------------------------------------------ drawing -- */
+
+/* The pack: how full, what it is doing, and how long that lasts at the
+   current it is drawing now. Returns the row after it. */
+static int draw_battery(tui_surface *sf, tui_rect a, int row, uint8_t good, uint8_t val, uint8_t bad, uint8_t dim)
+{
+    ls_gauge_t g;
+    if (!ls_gauge_get(&g) || !g.present || !g.millivolts || a.h - 1 - row < 3) return row;
+    char buf[32];
+    const uint8_t ink = g.percent <= 15 ? bad : g.percent <= 35 ? val : good;
+    row++;
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)g.percent);
+    ls_kv(sf, a, row, "BATTERY", buf, ink);
+    const int mx = a.x + 11, mw = a.x + a.w - 2 - (int)strlen(buf) - 2 - mx;
+    if (mw >= 8) ls_meter_ascii(sf, a, mx, a.y + row, mw, g.percent / 100.0f,
+                                (g.percent <= 15 ? TUI_RED : g.percent <= 35 ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT);
+    row++;
+    /* Quarter hours: the current moves with every screen, the plan does not. */
+    const int ma = g.milliamps < 0 ? -g.milliamps : g.milliamps;
+    const int left = g.milliamps < 0 ? g.remaining_mah : g.full_mah > g.remaining_mah ? g.full_mah - g.remaining_mah : 0;
+    if (g.full) ls_kv(sf, a, row++, "POWER", "plugged in, full", good);
+    else if (ma >= 20 && left > 0) {
+        const int q = (left * 4 + ma / 2) / ma;
+        if (q < 400) {
+            if (q < 4) snprintf(buf, sizeof(buf), ls_tr("about %d min"), q ? q * 15 : 10);
+            else snprintf(buf, sizeof(buf), ls_tr("about %d h %02d min"), q / 4, q % 4 * 15);
+            ls_kv(sf, a, row++, g.milliamps < 0 ? "LASTS" : "FULL IN", buf, g.milliamps < 0 && q < 4 ? bad : val);
+        }
+    } else if (g.plugged) ls_kv(sf, a, row++, "POWER", "plugged in", dim);
+    return row;
+}
+
+/* Free fast memory over the last minutes, where the box has room for it. */
+static void draw_memory(tui_surface *sf, tui_rect a, int row, bool low)
+{
+    EXT_RAM_BSS_ATTR static float v[LS_TREND_MAX];
+    const ls_trend_t *t = ls_vitals_internal();
+    const int n = ls_trend_len(t);
+    row++;
+    tui_rect g = tui_rect_make(a.x + 2, a.y + row + 1, a.w - 4, a.h - row - 2);
+    if (n < 8 || g.h < 2) return;
+    if (g.h > 8) g.h = 8;
+    float lo = ls_trend_min(t, 0) / 16.0f, hi = ls_trend_max(t, 0) / 16.0f;
+    for (int i = 0; i < n; i++) v[i] = ls_trend_at(t, n - 1 - i) / 16.0f;
+    char buf[40];
+    const int secs = (n - 1) * (int)(LS_VITALS_INTERVAL_US / 1000000);
+    if (secs < 90) snprintf(buf, sizeof(buf), ls_tr("%d s"), secs);
+    else snprintf(buf, sizeof(buf), ls_tr("%d min"), (secs + 30) / 60);
+    tui_put_str(sf, a, g.x, g.y - 1, ls_tr("MEMORY"), ls_ink_hue(TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
+    tui_put_str(sf, a, g.x + 8, g.y - 1, buf, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    snprintf(buf, sizeof(buf), "%d..%d KB", (int)lo, (int)hi);
+    tui_put_str(sf, a, g.x + g.w - (int)strlen(buf), g.y - 1, buf, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    /* 24 KB at least from floor to top, so a flutter stays a flutter. */
+    if (hi - lo < 24) lo = hi - 24;
+    lo -= (hi - lo) * 0.35f;
+    ls_hills(sf, g, v, NULL, n, lo < 0 ? 0 : lo, hi + 2, ls_ink_hue(TUI_ATTR((low ? TUI_RED : TUI_CYAN) | TUI_BRIGHT, TUI_BLACK)));
+}
 
 static void draw_status(tui_surface *sf, tui_rect a)
 {
@@ -1219,6 +1410,8 @@ static void draw_status(tui_surface *sf, tui_rect a)
             snprintf(buf, sizeof(buf), "%u", (unsigned)h.recoveries);
             ls_kv(sf, a, row++, "RECOVER", buf, bad);
         }
+        if (ls_radios_holder && a.h >= 16 && ls_radios_holder(SDRS[i], buf, sizeof(buf)))
+            ls_kv(sf, a, row++, "IN USE BY", buf, val);
     }
     if (!present) ls_kv(sf, a, row++, "SDR", "absent", bad);
 
@@ -1252,6 +1445,8 @@ static void draw_status(tui_surface *sf, tui_rect a)
     ls_kv(sf, a, row++, "UPTIME", buf, dim);
 
     const char *e = ls_userapp_last_error();
+    row = draw_battery(sf, a, row, good, val, bad, dim);
+    if (!e) draw_memory(sf, a, row, inter_low);
     if (e && row < a.h - 1)
         tui_put_str(sf, a, a.x + 2, a.y + a.h - 2, e,
                     ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
@@ -1276,7 +1471,7 @@ static void draw_error(tui_surface *sf, tui_rect area, const char *error)
         tui_put_str(sf, area, area.x + 2, area.y + 2 + row, line, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     }
     tui_put_str(sf, area, area.x + 2, area.y + area.h - 2,
-                ls_tr(s_error_pages > 1 ? "Tap next / ESC back" : "Tap or ESC to return"), LS_ATTR_DIM);
+                ls_tr(s_error_pages > 1 ? LS_KEYS("Tap next / ESC back", "Tap for the next page") : LS_KEYS("Tap or ESC to return", "Tap to return")), LS_ATTR_DIM);
 }
 
 /* The SD-app error shows at the top and in the group holding the !user folder,
@@ -1459,13 +1654,19 @@ static int quick_fit(qent_t *list, int n, int fit)
     return k;
 }
 
-/* Rows the QUICK strip takes under the tiles: none when it is off or has
-   nothing pinned. */
-static int quick_rows(void)
+/* Rows the QUICK strip takes over the bar, the same on every page of HOME so
+   it stays put while the tiles turn: its pictures where they cost no row of
+   tiles, else a row of keys. None when it is off, has nothing pinned, or would
+   leave no room for a tile. `rows`: what the tiles and the strip share. */
+static int quick_rows(int rows)
 {
     if (!(s_show & SHOW_QUICK)) return 0;
     qent_t list[QUICK_SLOTS];
-    return quick_list(list, QUICK_SLOTS) ? LS_ICON_ROWS + 4 : 0;
+    if (!quick_list(list, QUICK_SLOTS)) return 0;
+    const int tile = LS_ICON_ROWS + 4, tall = LS_ICON_ROWS + 4, fit = (rows + 1) / tile;
+    if ((rows - tall + 1) / tile >= (fit > 1 ? fit : 1)) return tall;
+    if (rows - tall >= tile && fit > 2) return tall;
+    return rows - 3 >= tile - 1 ? 3 : 0;
 }
 
 static void draw_quick(tui_surface *sf, tui_rect r)
@@ -1581,7 +1782,7 @@ static int bar_buttons(ls_btn_t *b, uint8_t *hues, int pages)
             b[nb] = (ls_btn_t){"< BACK", "ESC", 0, false, false, false};
             hues[nb] = 0; s_bar_act[nb++] = BA_BACK;
         } else {
-            b[nb] = (ls_btn_t){"FIND", ls_tui_is_wide() ? "ALL APPS  /" : "ALL APPS", 0, false, false, false};
+            b[nb] = (ls_btn_t){"FIND", ls_tui_is_wide() ? LS_KEYS("ALL APPS  /", "ALL APPS") : "ALL APPS", 0, false, false, false};
             hues[nb] = TUI_CYAN; s_bar_act[nb++] = BA_FIND;
         }
         b[nb] = ls_opt_button(&HOME_OPT);
@@ -1636,6 +1837,10 @@ static void draw_where(tui_surface *sf, tui_rect r, int n_tiles)
         tui_put_str(sf, r, r.x + r.w - cw - 1, r.y, c, LS_ATTR_DIM);
 }
 
+#if LS_HAS_SLIDES
+static void draw_marks(tui_surface *sf, tui_rect r, int page, int pages);
+static tui_rect s_win, s_peeked;
+#endif
 static void draw(tui_surface *sf, tui_rect area)
 {
     ls_btn_bar_raised_slot(sf, tui_rect_make(0, 0, 0, 0), NULL, 0, -1, LS_BTN_SLOT_QUICK);
@@ -1661,24 +1866,33 @@ static void draw(tui_surface *sf, tui_rect area)
     }
 #endif
     const bool root = s_at < 0 && !s_edit && !s_all_on;
+#if LS_HAS_SLIDES
+    tui_rect marks = tui_rect_make(0, 0, 0, 0);
+    if (ls_btn_deck_on() && !s_edit) {
+        marks = tui_rect_make(area.x, area.y + area.h - 1, area.w, 1);
+        area.h--;
+    }
+#endif
     recent_ready();
     const bool show_rx = s_show & SHOW_RX;
     /* The rows over the tiles: where you are, an SD app's error, and what
        EDIT is doing or the last change did. */
     const int top = (root ? 0 : 1) + (error ? 3 : 0) + (s_edit || s_note[0] ? 2 : 0);
     int status_w = 0;
-    if (ls_tui_is_wide() && show_rx) {
+    /* Below 72 columns a third of the width cuts the panel's own words. */
+    if (ls_tui_is_wide() && area.w >= 72 && show_rx) {
         status_w = area.w / 3; if (status_w > 34) status_w = 34;
     }
     /* The bar is sized for the keys it carries: two, or four with the page
        keys, which a narrow pane may have to give a second row. */
     int bar_h = 0, pages = 1;
+    const int qh = quick_rows(area.h - ls_btn_raised_height(area, 2) - 1);
     for (int keys = 2; keys <= 4; keys += 2) {
         bar_h = ls_btn_raised_height(area, keys);
-        const int tw = area.w - status_w, th = area.h - bar_h - top;
+        const int tw = area.w - status_w, th = area.h - bar_h - top - qh;
         /* Preserve the icon, label and comfortable touch area on every tile. */
         int fit_cols = tw / (LS_ICON_COLS + 5);
-        int fit_rows = th / (LS_ICON_ROWS + 4);
+        int fit_rows = (th + 1) / (LS_ICON_ROWS + 4);   /* no air under the last row */
         if (fit_cols < 1) fit_cols = 1;
         if (fit_rows < 1) fit_rows = 1;
         const int previous_capacity = s_page_tiles;
@@ -1690,6 +1904,9 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     if (pages < 1) pages = 1;
     if (s_tile_page >= pages) s_tile_page = 0;
+#if LS_HAS_SLIDES
+    if (marks.w) draw_marks(sf, marks, s_tile_page, pages);
+#endif
     int first = s_tile_page * PAGE_TILES;
     int shown = n - first; if (shown > PAGE_TILES) shown = PAGE_TILES;
     if (s_sel < first || s_sel >= first + shown) s_sel = first;
@@ -1701,7 +1918,7 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     if (error) {
         s_error_banner = tui_rect_make(body.x, body.y, body.w, 3);
-        tui_put_str(sf, s_error_banner, body.x + 1, body.y, ls_tr("SD app error: tap / E"), TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, s_error_banner, body.x + 1, body.y, ls_tr(LS_KEYS("SD app error: tap / E", "SD app error: tap for why")), TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         tui_put_str(sf, s_error_banner, body.x + 1, body.y + 1, error,
                     ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
         body.y += 3; body.h -= 3;
@@ -1733,13 +1950,18 @@ static void draw(tui_surface *sf, tui_rect area)
         }
         draw_status(sf, right);
     }
-    /* The tiles take the rows they need and no more, at the top and in a
-       folder alike; what is left holds QUICK and, in portrait, the
-       receiver. */
+    /* QUICK lies on the bar and does not turn with the page. */
+    if (qh) {
+        body.h -= qh;
+        draw_quick(sf, tui_rect_make(body.x, body.y + body.h, body.w, qh));
+    }
+#if LS_HAS_SLIDES
+    s_win = body;
+#endif
+    /* The tiles take the rows they need and no more where the receiver has a
+       use for the rest (portrait); ALL APPS is every tile and nothing else. */
     tui_rect grid = body;
-    /* ALL APPS is every tile and nothing else. */
-    const bool below = !s_all_on && ((s_show & SHOW_QUICK) || (!status_w && show_rx));
-    if (pages <= 1 && shown > 0 && below) {
+    if (pages <= 1 && shown > 0 && !s_all_on && !status_w && show_rx) {
         int longest = 0;
         for (int i = 0; i < shown; i++) {
             const int len = tiles[first + i].name ? (int)strlen(tiles[first + i].name) : 0;
@@ -1752,30 +1974,15 @@ static void draw(tui_surface *sf, tui_rect area)
         if (gc > shown) gc = shown;
         const int gr = (shown + gc - 1) / gc;
         int gh = gr * (LS_ICON_ROWS + 5);
-        if (body.h - gh < 3) gh = gr * (LS_ICON_ROWS + 4);
-        if (gh < body.h) {
-            /* The tiles shrink to their rows only for a receiver panel that
-               will be drawn. With it off, or no room for its 12 rows, the
-               rows it would have had stood empty under QUICK, a third of
-               the glass blank. The tiles keep them now and
-               grow into them, and QUICK sits on the button bar. */
-            const int qh = quick_rows();
-            if (!status_w && show_rx && body.h - gh - qh - 1 >= 12) {
-                grid.h = gh;
-                tui_rect rest = tui_rect_make(body.x, body.y + gh, body.w, body.h - gh);
-                draw_quick(sf, rest);
-                const int used = s_rn ? (s_rchips ? rest.h : (rest.h < LS_ICON_ROWS + 4 ? rest.h : LS_ICON_ROWS + 4)) : 0;
-                const tui_rect left = tui_rect_make(rest.x, rest.y + used + 1, rest.w, rest.h - used - 1);
-                draw_status(sf, s_rn ? left : rest);
-            } else {
-                const int q = qh < body.h - gh ? qh : body.h - gh;
-                grid.h = body.h - q;
-                if (q) draw_quick(sf, tui_rect_make(body.x, body.y + body.h - q, body.w, q));
-            }
+        if (body.h - gh < 13) gh = gr * (LS_ICON_ROWS + 4);
+        /* Below 12 rows the panel says nothing: the tiles keep them. */
+        if (body.h - gh - 1 >= 12) {
+            grid.h = gh;
+            draw_status(sf, tui_rect_make(body.x, body.y + gh + 1, body.w, body.h - gh - 1));
         }
     }
     if (!s_rn) s_rfocus = -1;
-    ls_tile_grid(sf, grid, tiles + first, shown, s_rfocus >= 0 ? -1 : s_sel - first);
+    ls_tile_grid(sf, grid, tiles + first, shown, s_rfocus >= 0 || (ls_tui_is_square() && !ls_tui_keys_shown() && !s_edit) ? -1 : s_sel - first);
     if (!shown) {
         char p[48];
         path_of(s_at, p, sizeof(p));
@@ -1949,6 +2156,89 @@ static bool touch(int col, int row)
     else open_ent(i);
     return true;
 }
+
+#if LS_HAS_SLIDES
+/* ------------------------------------------------- pages by finger -- */
+
+/* One line of pages, left to right: the groups, then every app A-Z. Inside a
+   group: its own pages, and to the left of the first, the level above. */
+static int pages_now(void)
+{
+    const int n = build();
+    return PAGE_TILES > 0 && n > PAGE_TILES ? (n + PAGE_TILES - 1) / PAGE_TILES : 1;
+}
+
+/* Somewhere ESC comes back from. */
+bool ls_home_deep(void) { return s_at >= 0 || s_all_on || s_edit || s_error_detail; }
+bool ls_home_turns(void) { return !s_edit && !s_error_detail && !ls_tui_compact(); }
+
+bool ls_home_turn(int dir)
+{
+    if (!ls_home_turns()) return false;
+    layout_ready();
+    s_rfocus = -1;
+    s_note[0] = 0;
+    if (dir > 0) {
+        if (s_tile_page + 1 < pages_now()) s_tile_page++;
+        else if (s_at < 0 && !s_all_on) { find_open(); return true; }
+        else return false;
+    } else {
+        if (s_tile_page <= 0) return go_up();
+        s_tile_page--;
+    }
+    s_sel = s_tile_page * PAGE_TILES;
+    return true;
+}
+
+/* titled: that page has this one's title row, so only what is under it moves. */
+bool ls_home_peek(int dir, tui_surface *sf, bool *titled)
+{
+    const struct { bool all; int at, sel, page, rf, tiles, bs, bp; } was =
+        { s_all_on, s_at, s_sel, s_tile_page, s_rfocus, s_page_tiles, s_all_back_sel, s_all_back_page };
+    char note[sizeof(s_note)];
+    memcpy(note, s_note, sizeof(note));
+    const bool there = ls_home_turn(dir);
+    *titled = there && s_all_on == was.all && s_at == was.at && (s_at >= 0 || s_all_on);
+    const tui_rect win = s_win;
+    if (there) { ls_btn_unseen(true); ls_tui_router_page(sf); ls_btn_unseen(false); s_peeked = s_win; }
+    s_win = win;
+    s_all_on = was.all; s_at = was.at; s_sel = was.sel; s_tile_page = was.page; s_rfocus = was.rf;
+    s_page_tiles = was.tiles; s_all_back_sel = was.bs; s_all_back_page = was.bp;
+    memcpy(s_note, note, sizeof(note));
+    return there;
+}
+
+tui_rect ls_home_window(void) { return s_win; }
+tui_rect ls_home_peeked(void) { return s_peeked; }
+
+uint32_t ls_home_look(void)
+{
+    const int v[] = { s_all_on, s_at, s_tile_page, s_page_tiles, s_show, s_note[0], ls_app_count(), s_nrecent };
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0; i < sizeof(v) / sizeof(v[0]); i++) h = (h ^ (uint32_t)v[i]) * 16777619u;
+    return h;
+}
+
+/* Where this page is in the line: a mark a page on the last row. */
+static void draw_marks(tui_surface *sf, tui_rect r, int page, int pages)
+{
+    int before = 0, after = 0;
+    if (s_all_on) {                              /* the groups' pages */
+        int16_t kid[LS_HL_NODES];
+        before = (ls_hl_children(&s_hl, -1, kid, LS_HL_NODES) + (tv_first() != NULL) + PAGE_TILES - 1) / PAGE_TILES;
+    } else if (s_at < 0) {                       /* every app, A-Z */
+        all_sorted();
+        after = (s_nall + PAGE_TILES - 1) / PAGE_TILES;
+    }
+    const int n = before + pages + after;
+    if (n < 2) return;
+    int x = r.x + (r.w - (n * 3 - 2)) / 2;
+    for (int i = 0; i < n; i++, x += 3) {
+        const bool on = i == before + page;
+        tui_put_char(sf, r, x, r.y, on ? 'O' : 'o', on ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+    }
+}
+#endif
 
 /* Leaving HOME mid-edit keeps what was done. */
 static void leave(void)

@@ -35,6 +35,7 @@ bool ls_lap_netdiag_service(void);
 bool ls_lap_ble_service(void);
 bool ls_lap_sound_service(void);
 bool ls_lap_mic_active(void);
+bool ls_lap_sound_playing(void);     /* an app's sound went through the mixer in the last second */
 void ls_lap_av_script(const char *command);
 void ls_lap_ble_advert_push(const uint8_t *addr, uint8_t type, int rssi, bool response, const void *data,
                             size_t n, uint32_t at_ms);

@@ -1,6 +1,8 @@
 /* See ls_rterm.h. */
 
 #include "ls_rterm.h"
+#include "ls_rterm_log.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "desk/ls_desk_host.h"
 extern bool ls_desk_grid_hold(int *cols, int *rows) __attribute__((weak));   /* the desk is not in every build */
 #include "ls_input_ev.h"
@@ -341,11 +343,11 @@ static bool visual_stroke(int kind, const tui_surface *sf, tui_rect area,
         size_t n = (size_t)root->w * root->h;
         if (n != s_dot_count) {
             heap_caps_free(s_dots);
-            s_dots = heap_caps_calloc(n, sizeof(*s_dots), MALLOC_CAP_SPIRAM);
+            s_dots = ls_mem_plain(heap_caps_calloc(n, sizeof(*s_dots), MALLOC_CAP_SPIRAM));
             s_dot_count = s_dots ? n : 0;
         }
-        if (!s_lines) s_lines = heap_caps_malloc(VECTOR_CAP * sizeof(*s_lines), MALLOC_CAP_SPIRAM);
-        if (!s_frame_lines) s_frame_lines = heap_caps_malloc(VECTOR_CAP * sizeof(*s_frame_lines), MALLOC_CAP_SPIRAM);
+        if (!s_lines) s_lines = ls_mem_plain(heap_caps_malloc(VECTOR_CAP * sizeof(*s_lines), MALLOC_CAP_SPIRAM));
+        if (!s_frame_lines) s_frame_lines = ls_mem_plain(heap_caps_malloc(VECTOR_CAP * sizeof(*s_frame_lines), MALLOC_CAP_SPIRAM));
         if (s_dots) memset(s_dots, 0, s_dot_count * sizeof(*s_dots));
         s_line_count = s_line_dropped = 0;
         return false;
@@ -448,7 +450,7 @@ static void visual_capture(tui_rect r, const uint16_t *src, int w, int h,
     }
     if (vectors && s_frame_dot_count!=s_dot_count) {
         heap_caps_free(s_frame_dots);
-        s_frame_dots=heap_caps_calloc(s_dot_count,sizeof(*s_frame_dots),MALLOC_CAP_SPIRAM);
+        s_frame_dots=ls_mem_plain(heap_caps_calloc(s_dot_count,sizeof(*s_frame_dots),MALLOC_CAP_SPIRAM));
         s_frame_dot_count=s_frame_dots?s_dot_count:0;
     }
     if (vectors && !__atomic_load_n(&s_trace_new,__ATOMIC_ACQUIRE) &&
@@ -483,7 +485,7 @@ static void visual_capture(tui_rect r, const uint16_t *src, int w, int h,
         pan!=s_picture.pan || (pan && (s_picture.pan_epoch!=pan_epoch || s_picture.pan_left!=pan_left || s_picture.pan_top!=pan_top)) ||
         (ring && (s_picture.ring_epoch!=epoch || s_picture.ring_columns!=columns || s_picture.ring_rows!=rows));
     if (bytes!=s_picture.bytes) {
-        heap_caps_free(s_picture.src); s_picture.src=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM);
+        heap_caps_free(s_picture.src); s_picture.src=ls_mem_plain(heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM));
         s_picture.bytes=s_picture.src?bytes:0;
         s_picture.identity=NULL;
     }
@@ -491,8 +493,8 @@ static void visual_capture(tui_rect r, const uint16_t *src, int w, int h,
     s_picture.copy_bytes=0;
     if(pan && (!s_picture.dirty_lo || !s_picture.dirty_hi || s_picture.sh!=h)) {
         heap_caps_free(s_picture.dirty_lo);heap_caps_free(s_picture.dirty_hi);
-        s_picture.dirty_lo=heap_caps_calloc(h,sizeof(uint16_t),MALLOC_CAP_SPIRAM);
-        s_picture.dirty_hi=heap_caps_calloc(h,sizeof(uint16_t),MALLOC_CAP_SPIRAM);
+        s_picture.dirty_lo=ls_mem_plain(heap_caps_calloc(h,sizeof(uint16_t),MALLOC_CAP_SPIRAM));
+        s_picture.dirty_hi=ls_mem_plain(heap_caps_calloc(h,sizeof(uint16_t),MALLOC_CAP_SPIRAM));
     }
     if(pan && (!s_picture.dirty_lo || !s_picture.dirty_hi)) {visual_unavailable();return;}
     if(changed && pan) {
@@ -501,8 +503,8 @@ static void visual_capture(tui_rect r, const uint16_t *src, int w, int h,
             dx>-w && dx<w && dy>-h && dy<h &&
             dx>=INT16_MIN && dx<=INT16_MAX && dy>=INT16_MIN && dy<=INT16_MAX && !ring;
         unsigned palette_before=s_picture.palette_n;
-        if(!s_picture.palette_lut)s_picture.palette_lut=heap_caps_malloc(65536u*sizeof(uint16_t),MALLOC_CAP_SPIRAM);
-        if(!s_picture.palette)s_picture.palette=heap_caps_malloc(256u*sizeof(uint16_t),MALLOC_CAP_SPIRAM);
+        if(!s_picture.palette_lut)s_picture.palette_lut=ls_mem_plain(heap_caps_malloc(65536u*sizeof(uint16_t),MALLOC_CAP_SPIRAM));
+        if(!s_picture.palette)s_picture.palette=ls_mem_plain(heap_caps_malloc(256u*sizeof(uint16_t),MALLOC_CAP_SPIRAM));
         if(s_picture.palette_lut && s_picture.palette && (!reuse || !s_picture.palette_n)) {
             memset(s_picture.palette_lut,255,65536u*sizeof(uint16_t));
             s_picture.palette_n=0;s_picture.palette_overflow=false;
@@ -602,7 +604,7 @@ static void visual_capture(tui_rect r, const uint16_t *src, int w, int h,
     const size_t mask_bytes=((size_t)s_cell_w*s_cell_h+1)/2;
     const size_t n=3+count*(5+mask_bytes);
     if (n!=s_picture.masks_n) {
-        heap_caps_free(s_picture.masks);s_picture.masks=heap_caps_malloc(n,MALLOC_CAP_SPIRAM);
+        heap_caps_free(s_picture.masks);s_picture.masks=ls_mem_plain(heap_caps_malloc(n,MALLOC_CAP_SPIRAM));
         s_picture.masks_n=s_picture.masks?n:0;
     }
     if (!s_picture.masks) {visual_unavailable();return;}
@@ -1014,6 +1016,7 @@ static void net_out(void *ctx, const char *b, size_t n)
     while (n && s_client >= 0) {
         const int k = send(s_client, b, n, 0);
         if (k <= 0) { net_close(); return; }
+        ls_rterm_log_out(LS_RDOOR_TERM, (uint32_t)k);
         b += k;
         n -= (size_t)k;
     }
@@ -1257,8 +1260,20 @@ static void finger(int col, int row, bool down)
     ls_tui_touch_remote(col, row, col * cw + cw / 2, row * ch + ch / 2, down);
 }
 
+/* Whose session it is, for the ledger the REMOTE page draws. */
+static ls_rdoor_t door_of(const session_t *s)
+{
+    return s == &s_net ? LS_RDOOR_TERM : s == &s_web ? LS_RDOOR_WEB : s == &s_ssh ? LS_RDOOR_SSH : LS_RDOOR_USB;
+}
+
 static void deliver(session_t *s, const ls_vt_event *ev, int n, void (*quit)(void))
 {
+    uint32_t keys = 0, taps = 0;
+    for (int i = 0; i < n; i++) {
+        keys += ev[i].type == LS_VT_EV_KEY;
+        taps += ev[i].type == LS_VT_EV_TAP;
+    }
+    if (keys || taps) ls_rterm_log_in(door_of(s), 0, keys, taps);
     int w = 0, h = 0, col = 0, row = 0;
     for (int i = 0; i < n; i++) {
         if (ev[i].type == LS_VT_EV_FOCUS) {
@@ -1354,6 +1369,7 @@ static void ws_say(int i, const char *text);
 
 static void session_word(session_t *s, const char *verb, const char *arg, void (*quit)(void))
 {
+    if (s == &s_ser) ls_rterm_log_in(LS_RDOOR_USB, (uint32_t)(5 + strlen(verb) + (arg ? 1 + strlen(arg) : 0)), 0, 0);
     s->last_in_us = esp_timer_get_time();
     if (!strcmp(verb,"desk")&&arg) {
         unsigned f,scale; int id,result;
@@ -1370,7 +1386,16 @@ static void session_word(session_t *s, const char *verb, const char *arg, void (
         __atomic_store_n(&s_input_new,true,__ATOMIC_RELEASE);
         return;
     }
-    if (!strcmp(verb, "ev") && arg) ls_input_decode_hex(arg);
+    if (!strcmp(verb, "ev") && arg && ls_input_decode_hex(arg)) {
+        uint32_t keys = 0, taps = 0;
+        const size_t stride = 2 * (arg[1] == '2' ? LS_INPUT_WIRE2_SIZE : LS_INPUT_WIRE_SIZE), len = strlen(arg);
+        for (size_t i = 0; i + stride <= len; i += stride) {
+            const int kind = hexval(arg[i + 2]) * 16 + hexval(arg[i + 3]);
+            keys += kind == LS_IEV_KEY_DOWN;
+            taps += kind == LS_IEV_PTR_DOWN || kind == LS_IEV_CONTACT_DOWN;
+        }
+        if (keys || taps) ls_rterm_log_in(door_of(s), 0, keys, taps);
+    }
     if (!strcmp(verb, "lat") && arg) {
         int p50, p95;
         if (sscanf(arg, "%d %d", &p50, &p95) == 2) ls_input_latency_report(p50, p95);
@@ -1540,6 +1565,7 @@ static void net_password(const uint8_t *b, size_t n)
                 update_want();
                 return;
             }
+            ls_rterm_log_refused(LS_RDOOR_TERM, s_client_ip);
             vTaskDelay(pdMS_TO_TICKS(1000));
             if (++s_tries >= 3) { net_say("\r\nno\r\n"); net_close(); return; }
             net_say(LS_TEXT(t_ls_rterm_wrong_password_password, "\r\nwrong password\r\npassword: "));
@@ -1595,6 +1621,7 @@ static void net_service(int64_t now)
     const int n = recv(s_client, buf, sizeof(buf), MSG_DONTWAIT);
     if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) { net_close(); return; }
     if (n > 0) {
+        ls_rterm_log_in(LS_RDOOR_TERM, (uint32_t)n, 0, 0);
         const size_t k = ls_vt_telnet_strip(&s_tn, buf, (size_t)n);
         if (!s_authed) { net_password(buf, k); return; }
         s_net.told = s_tn.sized;
@@ -1660,6 +1687,7 @@ static int web_send_now(void *ctx, const void *b, size_t n)
     webconn_t *c = ctx;
     int k = send(c->fd, b, n, MSG_DONTWAIT);
     if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+    if (k > 0) ls_rterm_log_out(LS_RDOOR_WEB, (uint32_t)k);
     return k > 0 ? k : -1;
 }
 
@@ -1715,6 +1743,7 @@ static void web_auth(int i, const char *line, int64_t now)
     else if (!strncmp(line, "login ", 6)) right = s_pass[0] && secret_is(line + 6, s_pass, sizeof(s_pass));
     if (!right) {
         s_web_lock = now + 1000000;
+        if (line[0] == 'l') ls_rterm_log_refused(LS_RDOOR_WEB, c->ip);   /* an old token is no guess */
         ws_say(i, "no");
         if (++c->tries >= 5) c->closing = true;
         return;
@@ -1906,6 +1935,7 @@ static void web_read(int i, int64_t now)
     if (k > 0) {
         c->n += (size_t)k;
         c->last = now;
+        ls_rterm_log_in(LS_RDOOR_WEB, (uint32_t)k, 0, 0);
     }
     if (!c->ws) {
         c->rx[c->n] = 0;
@@ -2092,6 +2122,7 @@ void rterm_ssh_size(int cols, int rows)
 
 void rterm_ssh_input(const uint8_t *b, size_t n)
 {
+    ls_rterm_log_in(LS_RDOOR_SSH, (uint32_t)n, 0, 0);
     xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
     while (n) {
         const size_t k = n > 128 ? 128 : n;
@@ -2127,6 +2158,7 @@ bool rterm_ssh_take(const char **b, size_t *n)
 
 void rterm_ssh_taken(void)
 {
+    ls_rterm_log_out(LS_RDOOR_SSH, (uint32_t)s_sshq_n);
     s_sshq_n = 0;
     __atomic_store_n(&s_sshq_ready, false, __ATOMIC_RELEASE);
 }
@@ -2190,6 +2222,9 @@ static void worker(void *arg)
         }
         net_service(now);
         web_service(now);
+        ls_rterm_log_who(LS_RDOOR_TERM, s_client >= 0 && s_authed, s_client_ip);
+        ls_rterm_log_who(LS_RDOOR_WEB, s_web.on && s_web_viewer >= 0, s_web_ip);
+        ls_rterm_log_who(LS_RDOOR_USB, s_ser.on, 0);
         const bool stop_serial = s_serial_stop && s_ser.on;
         if (stop_serial) {
             s_sink = serial_stage;
@@ -2208,7 +2243,7 @@ static void worker(void *arg)
         char say[sizeof(s_say) + 2] = "";
         if (s_say[0] && s_ser.on && !stop_serial) { snprintf(say, sizeof(say), "\n%s\n", s_say); s_say[0] = 0; }
         xSemaphoreGiveRecursive(s_mu);
-        if (tx_n && s_ser_write) s_ser_write(tx, tx_n);
+        if (tx_n && s_ser_write) { s_ser_write(tx, tx_n); ls_rterm_log_out(LS_RDOOR_USB, (uint32_t)tx_n); }
         if (say[0] && s_ser_write) s_ser_write(say, strlen(say));
         xSemaphoreTakeRecursive(s_mu, portMAX_DELAY);
         if (tx != s_serial_tx) heap_caps_free(tx);

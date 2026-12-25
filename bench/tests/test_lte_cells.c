@@ -22,6 +22,7 @@ static void symbol(cx *acc,int useful_start,const cx *time128,float gain,int cfo
         acc[at].r+=v.r;acc[at].i+=v.i;
     }
 }
+static int sss_gap=137;              /* 412 on a TDD cell */
 static void add_cell(cx *acc,int pci,int offset,float gain,int cfo,int first_half)
 {
     int nid2=pci%3,id1=pci/3;
@@ -29,9 +30,9 @@ static void add_cell(cx *acc,int pci,int offset,float gain,int cfo,int first_hal
         int pos=offset+h*9600;
         int half=(h+first_half)&1;
         cx sss[128];memset(sss,0,sizeof(sss));
-        for(int k=0;k<62;k++){int bin=k<31?97+k:k-30;sss[bin]=(cx){(float)ref->sss[nid2][2*id1+half][k],0};}
-        fft(sss,128,true,ref->tw);
-        symbol(acc,pos-137,sss,gain,cfo);
+        for(int k=0;k<62;k++){int bin=lte_fft_at(128,k<31?97+k:k-30);sss[bin]=(cx){(float)ref->sss[nid2][2*id1+half][k],0};}
+        to_time(sss,128,ref->tw+3*N/4);
+        symbol(acc,pos-sss_gap,sss,gain,cfo);
         symbol(acc,pos,ref->td[nid2],gain,cfo);
     }
 }
@@ -143,5 +144,27 @@ LS_CASE(cancelling_a_multi_cell_search_publishes_nothing)
         LS_CHECK(!lte_sync_find_cells(iq,SAMPLES,w,&set,stop_after,&left,0,40000));
         LS_EQ_INT(set.count,0);
     }
+    free(w);free(iq);free(ref);
+}
+LS_CASE(tdd_cell_is_found_with_its_own_frame_boundary_and_never_as_fdd)
+{
+    ref=workspace();sequences(ref);
+    uint8_t *iq=malloc(SAMPLES*2);workspace_t *w=workspace();LS_CHECK(iq);
+    const int pci[]={411},off[]={3000};const float gain[]={260.f};
+    sss_gap=412;build(iq,pci,off,gain,1,-7000);sss_gap=137;
+    lte_sync_result_t r;
+    LS_CHECK(!lte_sync_find(iq,SAMPLES,w,&r,never,NULL));
+    LS_CHECK(!lte_sync_find_duplex(iq,SAMPLES,w,&r,never,NULL,LTE_SYNC_FDD));
+    for(unsigned kinds=LTE_SYNC_TDD;kinds<=(LTE_SYNC_TDD|LTE_SYNC_FDD);kinds++) {
+        LS_CHECK(lte_sync_find_duplex(iq,SAMPLES,w,&r,never,NULL,kinds));
+        LS_EQ_INT(r.pci,411);LS_CHECK(r.tdd);LS_CHECK(abs(r.cfo_hz+7000)<=1500);
+        /* PSS is the third symbol of subframe 1: 2204 samples in. */
+        LS_CHECK(abs(lte_sync_frame_start(w)-(3000-2204))<=3);
+    }
+    build(iq,pci,off,gain,1,-7000);
+    LS_CHECK(!lte_sync_find_duplex(iq,SAMPLES,w,&r,never,NULL,LTE_SYNC_TDD));LS_EQ_INT(r.pci,-1);
+    LS_CHECK(lte_sync_find_duplex(iq,SAMPLES,w,&r,never,NULL,LTE_SYNC_TDD|LTE_SYNC_FDD));
+    LS_EQ_INT(r.pci,411);LS_CHECK(!r.tdd);
+    LS_CHECK(!lte_sync_find_duplex(iq,SAMPLES,w,&r,never,NULL,0));
     free(w);free(iq);free(ref);
 }

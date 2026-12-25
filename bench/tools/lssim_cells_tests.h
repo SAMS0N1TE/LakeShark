@@ -29,7 +29,7 @@ static void lssim_cells_transactions(void) {
     char *end[]={"carto","upload","end"};assert(!cells_upload_command(3,end));free(data);
     if(cw.catalog>=0) { close(cw.catalog);cw.catalog=-1; }
     assert(!rename(path,CELLS_ROOT "cells/catalog.ccm.bak"));cells_recover(CELLS_ROOT "cells");assert(!stat(path,&st));assert(cells_catalog());
-    memset(cw.cover,0,CELLS_BITS);unsigned id=77*256+93;cw.cover[id/8]|=(1u<<(id&7));
+    memset(cw.cover,0,CELLS_BITS);unsigned id=75*256+96;cw.cover[id/8]|=(1u<<(id&7));
     assert(cells_record(1,"Shared A",cw.cover,false));assert(cells_record(2,"Shared B",cw.cover,false));
     char file[96],rel[64];cells_name(id+1,rel,sizeof(rel),false);snprintf(file,sizeof(file),CELLS_ROOT "%s",rel);
     f=fopen(file,"wb");assert(f);assert(fwrite("owned",1,5,f)==5);fclose(f);
@@ -40,7 +40,7 @@ static void lssim_cells_transactions(void) {
 }
 static void lssim_maps_split_transactions(void) {
     cells_init();assert(cw.direct && cells_states_count==1);
-    uint32_t id=1+77*256+93,bytes;uint8_t sha[32];struct stat st;
+    uint32_t id=1+75*256+96,bytes;uint8_t sha[32];struct stat st;
     putenv("LSSIM_MAPS_TOKEN=");
     assert(cells_id_allowed(id) && !cells_id_allowed(id+65536));
     cells_state_command(7,('C'<<8)|'O');
@@ -48,8 +48,8 @@ static void lssim_maps_split_transactions(void) {
     while(cw.queue_loaded && steps++<200) { if(dl.active)cells_download_step();else cells_queue_step(); }
     assert(!cw.queue_loaded && steps<200);
     assert(cells_entry(id,&bytes,sha) && cells_present(id,bytes));
-    assert(stat(CELLS_ROOT "cells/8-77-93.detail.ctile",&st));
-    assert(!cells_download(6,"cells/8/77/93.detail.ctile","cells/8-77-93.detail.ctile",100,sha));
+    assert(stat(CELLS_ROOT "cells/8-75-96.detail.ctile",&st));
+    assert(!cells_download(6,"cells/8/75/96.detail.ctile","cells/8-75-96.detail.ctile",100,sha));
     /* TILES is reading the list: the count runs only then. */
     cells_states_asked=true;cells_states_dirty=true;cells_states_publish();cells_publish();
     /* detail_on remains field 10; field 11 is the appended outdated count. */
@@ -73,8 +73,8 @@ static void lssim_maps_split_transactions(void) {
         (unsigned long long)cells_states[0].bytes,(unsigned long long)cells_states[0].base_bytes,
         (unsigned long long)cells_states[0].detail_bytes);
     assert(!strcmp(cells_work.states,expected));
-    cells_state_command(8,('C'<<8)|'O');assert(stat(CELLS_ROOT "cells/8-77-93.ctile",&st));
-    assert(stat(CELLS_ROOT "cells/8-77-93.detail.ctile",&st));
+    cells_state_command(8,('C'<<8)|'O');assert(stat(CELLS_ROOT "cells/8-75-96.ctile",&st));
+    assert(stat(CELLS_ROOT "cells/8-75-96.detail.ctile",&st));
     puts("PASS: split base all states, detail token gate, revoke/resume, detail publication and removal");
 }
 /* Nationwide backend fixture: no network, board or screen interaction. */
@@ -91,12 +91,12 @@ static void lssim_maps_transactions(void) {
     assert(!cells_asset_valid(CELLS_ROOT "cells/bad.ccm","cells/catalog.ccm"));unlink(CELLS_ROOT "cells/bad.ccm");
     cells_jtoken small_tokens[8];const char *invalid[]={"{", "[1,]", "{\"a\":01}", "{\"a\":1e}", "[[[[[[[[[0]]]]]]]]]"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++) { cells_jparser parser={.s=invalid[i],.n=strlen(invalid[i]),.t=small_tokens,.cap=8};assert(!cells_jparse(&parser)); }
-    uint32_t part,count;assert(cells_parts_in(false,1+77*256+93,&part,&count));assert(part==2u*1024u*1024u && count==26);
-    uint32_t size;uint8_t sha[32];assert(cells_entry(1+77*256+93,&size,sha));
+    uint32_t part,count;assert(cells_parts_in(false,1+75*256+96,&part,&count));assert(part==2u*1024u*1024u && count==26);
+    uint32_t size;uint8_t sha[32];assert(cells_entry(1+75*256+96,&size,sha));
     assert(!cells_entry(65536,&size,sha));
     putenv("LSSIM_MAPS_TOKEN=");assert(ls_cells_state_action(false,"CO"));cells_step();
     assert(cw.queue_loaded);assert(!cells_token_load());
-    assert(cells_id_allowed(1+77*256+93));assert(!cells_id_allowed(65537+77*256+93));
+    assert(cells_id_allowed(1+75*256+96));assert(!cells_id_allowed(65537+75*256+96));
     assert(cells_json_bounds("{}",2));assert(!cells_json_bounds("[[[[[[[[[0]]]]]]]]]",19));
     assert(!ls_cells_state_action(false,"../"));
     assert(ls_cells_state_action(false,"NH"));cells_step();assert(cw.queue_loaded);
@@ -123,9 +123,9 @@ static void lssim_maps_transactions(void) {
     /* Only one whole-file hash: install writes the already verified digest. */
     assert(carto_host_read_bytes-read_before>=size && carto_host_read_bytes-read_before<size+1024u*1024u);
     read_before=carto_host_read_bytes;
-    assert(cells_entry(1+77*256+93,&size,sha));assert(cells_present(1+77*256+93,size));
-    assert(cells_present(1+77*256+93,size) && carto_host_read_bytes-read_before<32768);
-    struct stat file_stat;assert(!stat(CELLS_ROOT "cells/8-77-93.ctile",&file_stat));assert(stat(CELLS_ROOT "cells/index.cci",&file_stat));
+    assert(cells_entry(1+75*256+96,&size,sha));assert(cells_present(1+75*256+96,size));
+    assert(cells_present(1+75*256+96,size) && carto_host_read_bytes-read_before<32768);
+    struct stat file_stat;assert(!stat(CELLS_ROOT "cells/8-75-96.ctile",&file_stat));assert(stat(CELLS_ROOT "cells/index.cci",&file_stat));
     /* The count runs for a reader: TILES reads the list, the worker counts, TILES reads again. */
     static char rows[8192];assert(ls_cells_maps_text(0,rows,sizeof(rows)));
     cells_states_dirty=true;cells_states_publish();cells_publish();
@@ -138,17 +138,17 @@ static void lssim_maps_transactions(void) {
     cells_state_command(7,('C'<<8)|'O');
     putenv("LSSIM_MAPS_TOKEN=fixture-entitlement");
     steps=0;while(cw.queue_loaded && steps++<10)cells_queue_step();assert(!cw.queue_loaded);
-    cells_state_command(8,('N'<<8)|'H');assert(!stat(CELLS_ROOT "cells/8-77-93.ctile",&file_stat));
-    cells_state_command(8,('C'<<8)|'O');assert(stat(CELLS_ROOT "cells/8-77-93.ctile",&file_stat));
+    cells_state_command(8,('N'<<8)|'H');assert(!stat(CELLS_ROOT "cells/8-75-96.ctile",&file_stat));
+    cells_state_command(8,('C'<<8)|'O');assert(stat(CELLS_ROOT "cells/8-75-96.ctile",&file_stat));
     /* Split metadata and detail transport use the same persisted token seam. */
     assert(cells_states[0].base_bytes && cells_states[0].detail_bytes==0);
     assert(!strcmp(cells_work.free_max_zoom,"12"));
     const char *split=CELLS_ROOT "cells/split.json";
     FILE *sf=fopen(split,"wb");assert(sf);
-    fputs("{\"free_max_zoom\":12,\"CO\":{\"name\":\"Colorado\",\"bytes\":300,\"base_bytes\":100,\"detail_bytes\":200,\"cells\":[[77,93]]}}",sf);fclose(sf);
+    fputs("{\"free_max_zoom\":12,\"CO\":{\"name\":\"Colorado\",\"bytes\":300,\"base_bytes\":100,\"detail_bytes\":200,\"cells\":[[75,96]]}}",sf);fclose(sf);
     assert(cells_states_parse(split,false));unlink(split);
     /* Corrupted second host part fails the hash of the joined whole file. */
-    char remote[1200];snprintf(remote,sizeof(remote),"%scells/8/77/93.ctile.p1",cw.server+7);
+    char remote[1200];snprintf(remote,sizeof(remote),"%scells/8/75/96.ctile.p1",cw.server+7);
     FILE *f=fopen(remote,"r+b");assert(f);int c=fgetc(f);rewind(f);fputc(c^1,f);fclose(f);
     cells_state_command(7,('N'<<8)|'H');steps=0;
     while(steps++<8000) {
@@ -161,8 +161,8 @@ static void lssim_maps_transactions(void) {
     while(steps++<8000) {
         if(dl.active)cells_download_step();else { if(!cells_retry_ready(dl.relative))break;cells_queue_step(); }
     }
-    assert(strstr(cells_work.message,"SHA256"));assert(!cells_present(1+77*256+93,size));
-    assert(stat(CELLS_ROOT "cells/8-77-93.ctile.part",&file_stat));
+    assert(strstr(cells_work.message,"SHA256"));assert(!cells_present(1+75*256+96,size));
+    assert(stat(CELLS_ROOT "cells/8-75-96.ctile.part",&file_stat));
     puts("PASS: CCMAPS2 catalog, states parse, zoom entitlement, resumable ordered part joining, whole SHA rejection, shared removal, no-index map open");
 }
 
@@ -216,20 +216,20 @@ static void lssim_maps_world_transactions(void) {
     }
     assert(!cw.queue_loaded && steps<100 && verified);
     ls_cells_world_attach(jobs);
-    assert(cells_present_in(true,1+77*256+93));
-    assert(!cells_present_in(false,1+77*256+93));
-    assert(!cells_present_in(true,65537+77*256+93));
+    assert(cells_present_in(true,1+75*256+96));
+    assert(!cells_present_in(false,1+75*256+96));
+    assert(!cells_present_in(true,65537+75*256+96));
     jobs->command(9,"LU",0);
     lssim_world_view(jobs,&view,"LU-G");
     assert(view.grid.grid[0][0]==LS_CELL_HAVE);
     assert(view.region[0].have==1 && view.region[0].owned);
-    FILE *f=cells_fopen(CELLS_ROOT CELLS_WORLD "cells/8-77-93.ctile","ab");
+    FILE *f=cells_fopen(CELLS_ROOT CELLS_WORLD "cells/8-75-96.ctile","ab");
     assert(f && fputc(0,f)!=EOF && !fclose(f));
     jobs->command(9,"LU",0);
     lssim_world_view(jobs,&view,"LU-G");
     assert(!view.region[0].have && view.region[0].outdated==1);
     assert(view.grid.grid[0][0]==LS_CELL_OLD);
     jobs->command(11,"LU-G",0);
-    assert(!cells_present_in(true,1+77*256+93));
+    assert(!cells_present_in(true,1+75*256+96));
     puts("PASS: world manifest, build status, region queue, verified install, update and removal");
 }

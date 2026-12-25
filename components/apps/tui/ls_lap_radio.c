@@ -269,6 +269,24 @@ static int check(int h) {
 }
 static void ask(unsigned bits) { atomic_fetch_or(&p4_requests, bits); wake(); }
 
+/* All apps share one I/Q session. The app that has it, when it is another than
+   the one that asks, and the radio it is on. The registry cannot tell: "lap"
+   is every app's word for itself. */
+static bool session_elsewhere(ls_lap_service_info_t *app, int *radio) {
+    const int slot = ls_lap_resource_slot(LS_LAP_LEASE_IQ);
+    if (slot < 0 || slot == (int)ls_lap_context_index() || !ls_lap_app_in(slot, app)) return false;
+    lk(); *radio = p4_mail_slots[slot].radio; ulk();
+    return true;
+}
+int ls_lap_sdr_slot(void) {
+    const int slot = ls_lap_resource_slot(LS_LAP_LEASE_IQ);
+    if (slot < 0) return ls_lap_resource_slot(LS_LAP_LEASE_PACKET);
+    lk();
+    const int r = p4_mail_slots[slot].radio;
+    const bool usb = r >= 0 && r < atomic_load(&radio_count) && ls_lap_usb_sdr(radios[r].kind);
+    ulk();
+    return usb ? slot : ls_lap_resource_slot(LS_LAP_LEASE_PACKET);
+}
 int lap_radio_list(lap_radio_info_t *out, int max) {
     if (!ls_lap_api_inside() || max < 0) return LAP_RX_EINVAL;
     if (!(atomic_load(&p4_granted) & LAP_CAP_RADIO_RX)) return LAP_RX_EACCES;
@@ -279,6 +297,14 @@ int lap_radio_list(lap_radio_info_t *out, int max) {
     if (n > max) n = max;
     if (n) memcpy(out, radios, (size_t)n * sizeof(*out));
     ulk();
+    ls_lap_service_info_t app;
+    int at;
+    if (session_elsewhere(&app, &at))
+        for (int i = 0; i < n; i++) {
+            if (!out[i].present || out[i].busy || !(out[i].features & LAP_RXF_IQ)) continue;
+            out[i].busy = i == at;
+            snprintf(out[i].why, sizeof(out[i].why), i == at ? "in use by %.15s" : "waits for %.15s", app.name);
+        }
     if (!n) ask(R_LIST);
     return n;
 }

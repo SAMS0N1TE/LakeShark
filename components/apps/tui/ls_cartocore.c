@@ -1,4 +1,5 @@
 #include "ls_board.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 /* Shared CartoCore source, console overlay and MAP rendering. */
 #include "ls_braille.h"
 #ifdef LS_CARTOCORE_HOST
@@ -55,7 +56,10 @@
 static int64_t carto_wall_us(void) { return esp_timer_get_time(); }
 #endif
 #include "ls_map_marks.h"
+#include "ls_observation.h"
+#include "ls_map_overlay.h"
 #include "ls_map.h"
+#include "ls_globe.h"
 #include "ls_cartocore_map.h"
 #include "ls_carto_sd_io.h"
 #include "ls_carto_block_cache.h"
@@ -154,10 +158,11 @@ static int cell_read(void *ctx,uint64_t offset,void *dst,size_t bytes) {
     return ls_carto_block_cached(&f->blocks,cell_read_card,f,f->size,offset,dst,bytes);
 }
 static void cell_close(void *ctx) { sd_cell_file *f=ctx;close(f->fd);source_handles_live-=sizeof(*f);heap_caps_free(f->blocks.memory);heap_caps_free(f); }
+static bool cells_file_checked(uint32_t,const char *,const struct stat *);
 static bool cells_file_current(uint32_t,const char *);
 static bool cells_file_listed(uint32_t,const char *);
 static bool cells_direct_active(void);
-static bool cells_direct_ready(void);
+static bool cells_direct_ready(void *,size_t);
 static void cells_lists_load(void);
 static void cells_overview_pick(void);
 static bool cells_overview_world;
@@ -183,10 +188,10 @@ static int cell_open(void *ctx,uint32_t id,void **handle,uint64_t *bytes) {
     if(source_handles_live>source_handles_hw)source_handles_hw=source_handles_live;
     *f=(sd_cell_file){fd,st.st_size,owner,{0}};*handle=f;*bytes=st.st_size;
     /* Without the blocks every step is a card read, as before. */
-    f->blocks.memory=heap_caps_malloc(LS_CARTO_BLOCK_SLOTS*LS_CARTO_BLOCK_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    f->blocks.memory=ls_mem_plain(heap_caps_malloc(LS_CARTO_BLOCK_SLOTS*LS_CARTO_BLOCK_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     return 1;
 }
-static double centre_lat=43.4445, centre_lon=-71.6473;
+static double centre_lat=40.7580, centre_lon=-73.9855;
 /* The view a source is being opened for: the overview pick reads it, since
    centre_lat still holds the last view drawn (usually home) until the open
    publishes. 999: none. */
@@ -206,7 +211,7 @@ typedef struct {
     int terrain_on,terrain_strength;
     char path[512];
 } carto_saved;
-static carto_saved saved={.version=1,.z=14,.lat=43.4445,.lon=-71.6473,.terrain_on=1,.terrain_strength=80};
+static carto_saved saved={.version=1,.z=14,.lat=40.7580,.lon=-73.9855,.terrain_on=1,.terrain_strength=80};
 static bool saved_loaded, saved_valid;
 static atomic_bool saved_dirty, terrain_changed;
 /* These two callbacks run only through the existing DRAM-stack dispatcher. */
@@ -231,6 +236,7 @@ LS_COLD void ls_cartocore_boot_init(void) {
     /* Boot calls this before console/UI/idle tasks exist. Never lazy-load NVS. */
     saved_loaded=true;
     (void)ls_nvs_run(load_saved_job,NULL,0);
+    ls_map_worker_start();
     ls_marks_defer_io();
 }
 LS_COLD static esp_err_t save_saved_job(void *ctx) {
@@ -310,7 +316,7 @@ LS_COLD static void stats(const char *stage, double *times, int n)
 #include "ls_cartocore_render.h"
 static render_state *shown;
 /* Retained across close/rotation; values are bytes, idle may alias cold. */
-LS_COLD void ls_carto_hw_status(bool reset) {
+static void hw_status_locked(bool reset) {
     if(!view_lock) return;
     xSemaphoreTake(view_lock,portMAX_DELAY);
     carto_hw_sample(shown);
@@ -334,6 +340,12 @@ LS_COLD void ls_carto_hw_status(bool reset) {
         shown?shown->coarse_frames:0,shown?shown->degraded_frames:0,reset?" reset":"");
     xSemaphoreGive(view_lock);
 }
+LS_COLD void ls_carto_hw_status(bool reset) {
+    if(!command_lock) return;
+    xSemaphoreTake(command_lock,portMAX_DELAY);
+    hw_status_locked(reset);
+    xSemaphoreGive(command_lock);
+}
 static atomic_bool map_owned;
 static atomic_bool map_prepared;
 static void map_service(void);
@@ -341,8 +353,8 @@ static void map_invalidate_frame(void);
 LS_COLD static int bench_one(int cols,int rows,unsigned z,cc_mode mode,cc_edges edges,int n,bool external,bool tilecache)
 {
     cc_ctile map;
-    if(!open_map(&map) && select_map(LS_TEXT(t_ls_cartocore_sdcard_maps_franklin_mini, "/sdcard/maps/franklin_mini.ctile"))) {
-        LS_PUTS(msg_ls_cartocore_carto_bench_missing_sdcard, "carto bench: missing /sdcard/maps/franklin_mini.ctile; install it on SD or open a map first");
+    if(!open_map(&map) && select_map(LS_TEXT(t_ls_cartocore_sdcard_maps_sample_mini, "/sdcard/maps/sample_mini.ctile"))) {
+        LS_PUTS(msg_ls_cartocore_carto_bench_missing_sdcard, "carto bench: missing /sdcard/maps/sample_mini.ctile; install it on SD or open a map first");
         return 0;
     }
     int ok=0; size_t before=internal_free(),dma_before=dma_free();
@@ -350,8 +362,8 @@ LS_COLD static int bench_one(int cols,int rows,unsigned z,cc_mode mode,cc_edges 
            cols,rows,z,mode==CC_BRAILLE?"braille":"quadrant",edges==CC_EDGES_CRISP?"crisp":"smooth",
            n,"split (HOT internal preferred, COLD PSRAM)",DECODED_BYTES,tilecache?CELL_BYTES:0);
     heaps("before");
-    render_state *s=create(cols,rows,z,external,tilecache);
-    double *times=heap_caps_malloc((size_t)n*(CC_STAGES+1)*sizeof(*times),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    render_state *s=create(cols,rows,z,external,tilecache,NULL);
+    double *times=ls_mem_plain(heap_caps_malloc((size_t)n*(CC_STAGES+1)*sizeof(*times),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if (!s || !times) { LS_PUTS(msg_ls_cartocore_unavailable_allocation_map_planes, "  unavailable: allocation/map/planes failed"); goto done; }
     const double ticks_per_us=esp_clk_cpu_freq()/1000000.0;
     static const char *const workload[]={"cold-first-frame","warm-same-view","1-cell-pan","zoom-change"};
@@ -430,7 +442,7 @@ done:
  * Only the tiny pointer swap waits for a reader; rendering never owns this lock. */
 typedef struct {
     tui_cell *cells; size_t capacity,count;
-    int cols,rows; double lat,lon; unsigned z,generation;
+    int cols,rows; double lat,lon; unsigned z,generation,epoch,request;
     int64_t left,top;   /* the world dot (256 a tile at z) at its top left */
     bool console,braille,labels;
     ls_carto_label names[LS_CARTO_LABEL_MAX];
@@ -447,6 +459,10 @@ static void frames_clear(void) {
     for(unsigned i=0;i<2;i++) { heap_caps_free(frames[i].cells);frames[i].cells=NULL;frames[i].capacity=0; }
     view=NULL;frame_give();
 }
+/* A publication is committed only for the latest request of this lease.
+   The command semaphore keeps source and renderer ownership on the worker. */
+static bool map_publish_begin(void);
+static unsigned render_epoch,render_request;
 static bool frame_commit(render_state *s,bool console,double lat,double lon,bool braille,bool labels,
                          const ls_carto_label *names,size_t count) {
     carto_frame *f=&frames[frame_front^1];size_t n=(size_t)s->cols*s->rows;
@@ -467,7 +483,7 @@ static bool frame_commit(render_state *s,bool console,double lat,double lon,bool
     }
 #endif
     if(f->capacity<n) {
-        tui_cell *p=heap_caps_malloc(n*sizeof(*p),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        tui_cell *p=ls_mem_plain(heap_caps_malloc(n*sizeof(*p),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         if(!p) { carto_memory_failed=true;return false; }
         heap_caps_free(f->cells);f->cells=p;f->capacity=n;
     }
@@ -478,10 +494,14 @@ static bool frame_commit(render_state *s,bool console,double lat,double lon,bool
 #ifdef LS_CARTOCORE_HOST
     if(getenv("LSSIM_CELLS_MEMORY"))LS_PRINTF(fmt_ls_cartocore_cells_render_arena_peak, "cells render: arena peak=%zu/%zu idle=%zu hot=%zu decoded=%zu frame=%zu free_psram=%zu coarse=%d detail=%u\n",s->arena.peak,s->arena.size,s->idle_memory?s->idle_arena.size:0,s->hot_arena.size,s->decoded.peak,n*sizeof(tui_cell)*2,heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT),s->coarse,s->coarse?s->coarse_map.zmax:s->map.zmax);
 #endif
+    if(!console && !map_publish_begin()) return false;
+    f->epoch=render_epoch;f->request=render_request;
     f->generation=++frame_generation;
     while(!frame_take()) vTaskDelay(1);
     frame_front^=1;view=f->cells;view_cols=f->cols;view_rows=f->rows;
-    atomic_store(&frame_valid,true);frame_give();return true;
+    atomic_store(&frame_valid,true);frame_give();
+    if(!console) xSemaphoreGive(view_lock);
+    return true;
 }
 
 bool ls_cartocore_dismiss(void)
@@ -567,10 +587,16 @@ static bool boot_scan_allowed(void) {
 static void cache_step(void) {
     static bool boot_recovered;
     static int64_t recovery_after;
+    ls_obs_step();
+    ls_map_worker_step();
     ls_marks_io_step();
     /* MAP first: a cells step can run long (catalog install, queue checks),
        and MAP sat on "opening map..." behind it with nothing allocated. */
     map_service();
+    ls_overlay_worker();
+#ifndef LS_CARTOCORE_HOST
+    ls_globe_worker_step();
+#endif
     const bool scans=boot_scan_allowed();
     if(scans) {
         const int64_t t=esp_timer_get_time();
@@ -646,7 +672,7 @@ static int show(unsigned z)
     if(restore_map()) { LS_PUTS(msg_ls_cartocore_carto_no_map_installed, "carto: no map installed; download a region in TILES"); return 1; }
     int cols,rows; ls_tui_geometry(&cols,&rows,NULL,NULL);
     if (cols<1 || rows<1 || cols>400 || rows>200) { LS_PUTS(t_ls_cartocore_carto_tui_not_ready, "carto: TUI not ready or grid too large"); return 1; }
-    render_state *s=create(cols,rows,z,true,true);
+    render_state *s=create(cols,rows,z,true,true,NULL);
     if (!s) { puts(carto_memory_failed?"carto: not enough memory for map":"carto: map unavailable"); return 1; }
     xSemaphoreTake(view_lock,portMAX_DELAY);
     atomic_store(&dismiss_pending,false);
@@ -658,7 +684,7 @@ static int show(unsigned z)
 }
 static int select_source(const char *path) { return select_map(path); }
 /* A state downloaded from TILES > STATES has a cell file under (lat,lon).
-   2026-10-20: MAP kept reopening the last single .ctile (central NH), so a
+   2026-10-20: MAP kept reopening the last single .ctile, so a
    downloaded Florida was never drawn; a downloaded cell under the view now wins. */
 static bool cells_cover(double lat,double lon) {
     struct stat st;
@@ -673,7 +699,7 @@ static bool cells_cover(double lat,double lon) {
     /* The file alone is not enough: a cell left from an older download that
        the active catalog does not list is never read, and claiming the view
        for it leaves only the national overview on screen. */
-    if(!stat(path,&st) && cells_file_current(1u+x*256u+y,path)) return true;
+    if(!stat(path,&st) && cells_file_checked(1u+x*256u+y,path,&st)) return true;
     /* World regions keep their cells in world/cells: MAP draws them too. */
     snprintf(path,sizeof(path),"/sdcard/maps/world/cells/8-%u-%u.ctile",x,y);
     return !stat(path,&st) && cells_file_listed(1u+x*256u+y,path);
@@ -684,9 +710,14 @@ static bool source_is_cells(void) {
 /* For the console's 'map covers': 2 a downloaded cell draws (lat,lon), 1 the
    map file named in out does, 0 nothing on the card, -1 busy. Asks the card. */
 int ls_carto_covers(double lat,double lon,char *out,size_t cap) {
-    if(!file_lock || xSemaphoreTake(file_lock,pdMS_TO_TICKS(2000))!=pdTRUE) return -1;
-    int result=cells_cover(lat,lon)?2:carto_file_covering("/sdcard/maps",lat,lon,22,out,cap)?1:0;
-    xSemaphoreGive(file_lock);return result;
+    /* the catalogs may be on the card: one reader of the open file at a time */
+    if(!file_lock || xSemaphoreTake(command_lock,pdMS_TO_TICKS(2000))!=pdTRUE) return -1;
+    int result=-1;
+    if(xSemaphoreTake(file_lock,pdMS_TO_TICKS(2000))==pdTRUE) {
+        result=cells_cover(lat,lon)?2:carto_file_covering("/sdcard/maps",lat,lon,22,out,cap)?1:0;
+        xSemaphoreGive(file_lock);
+    }
+    xSemaphoreGive(command_lock);return result;
 }
 #include "ls_cartocore_map_impl.h"
 static int queue_hint(void *ctx,unsigned z,uint32_t x,uint32_t y,uint64_t offset,uint32_t length) {
@@ -759,12 +790,12 @@ static double bbox_degrees(const uint8_t *p)
 static int select_map_locked(const char *requested,bool persist)
 {
     sd_source *next=NULL; size_t size=0;
-    double lat=43.4445,lon=-71.6473;
+    double lat=40.7580,lon=-73.9855;
     static EXT_RAM_BSS_ATTR char path[256];path[0]=0; /* file_lock */
     int64_t start=esp_timer_get_time();
 #ifndef LS_CARTOCORE_HOST
     /* Compatibility alias: the former embedded fixture is now an SD asset. */
-    if(requested && !strcmp(requested,"embedded")) requested="/sdcard/maps/franklin_mini.ctile";
+    if(requested && !strcmp(requested,"embedded")) requested="/sdcard/maps/sample_mini.ctile";
 #endif
     if(requested && (!strcmp(requested,"cells") || !strcmp(requested,"/sdcard/maps/cells"))) { struct stat st;requested=cells_direct_active()?"/sdcard/maps/cells/catalog.ccm":!stat("/sdcard/maps/world/cells/catalog.ccm",&st)?"/sdcard/maps/world/cells/catalog.ccm":"/sdcard/maps/cells/index.cci"; }
     if (!requested || strcmp(requested,"embedded")) {
@@ -803,14 +834,14 @@ static int select_map_locked(const char *requested,bool persist)
         snprintf(next->path,sizeof(next->path),"%s",path);
         bool direct=!strcmp(path,"/sdcard/maps/cells/catalog.ccm") || !strcmp(path,"/sdcard/maps/world/cells/catalog.ccm");
         bool cells=direct || !strcmp(path,"/sdcard/maps/cells/index.cci");
-        if(direct && !cells_direct_ready()) { close_sd(next);return 1; }
+        if(direct && !cells_direct_ready(next->bounce,next->bounce_capacity)) { close_sd(next);return 1; }
         if(direct) cells_overview_pick(); else cells_overview_world=false;
         uint8_t header_bytes[64];if(!sd_read(next,0,header_bytes,64)) { close_sd(next);return 1; }
         bool v7=direct || header_bytes[8]==7;
         size_t dirbytes=cells?4096:256u*1024u,stagingbytes=v7?1:192u*1024u;
         next->directory_bytes=dirbytes;next->staging_bytes=stagingbytes;
-        next->directory=heap_caps_aligned_alloc(16,dirbytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        next->staging=heap_caps_aligned_alloc(16,stagingbytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        next->directory=ls_mem_plain(heap_caps_aligned_alloc(16,dirbytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        next->staging=ls_mem_plain(heap_caps_aligned_alloc(16,stagingbytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         bool ok=false;
         if(next->directory && next->staging) {
             if(cells) {
@@ -828,7 +859,7 @@ static int select_map_locked(const char *requested,bool persist)
         if(!ok) { close_sd(next);LS_PUTS(msg_ls_cartocore_carto_streaming_open_failed, "carto: streaming open failed; active map retained");return 1; }
         if(!v7 && next->source.max_blob>next->source.staging_capacity) {
             heap_caps_free(next->staging);
-            next->staging=heap_caps_aligned_alloc(16,next->source.max_blob,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            next->staging=ls_mem_plain(heap_caps_aligned_alloc(16,next->source.max_blob,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
             if(!next->staging) { close_sd(next);return 1; }
             next->staging_bytes=next->source.max_blob;
             next->source.staging=next->staging;next->source.staging_capacity=next->source.max_blob;
@@ -914,31 +945,43 @@ static bool recover_maps(void) {
     xSemaphoreGive(view_lock); xSemaphoreGive(file_lock); return true;
 }
 void ls_carto_recover(void) { (void)recover_maps(); }
-static int select_map_mode(const char *requested,bool persist) {
-    /* Host fixture selection can release a retained source during recovery. */
-    if(!requested || strcmp(requested,"embedded")) ls_carto_recover();
+static int select_after_recovery(const char *requested,bool persist) {
     if(xSemaphoreTake(file_lock,pdMS_TO_TICKS(2000))!=pdTRUE) { LS_PUTS(t_ls_cartocore_carto_open_map_file, "carto open: map file lock timeout"); return 1; }
     int result=select_map_locked(requested,persist);
     xSemaphoreGive(file_lock);
     if(!result) (void)recover_maps();
     return result;
 }
+static int select_map_mode(const char *requested,bool persist) {
+    /* Host fixture selection can release a retained source during recovery. */
+    if(!requested || strcmp(requested,"embedded")) ls_carto_recover();
+    return select_after_recovery(requested,persist);
+}
 static int select_map(const char *requested) { return select_map_mode(requested,true); }
 /* The best map for the view: a downloaded state's cell under it, then a map
    file that covers it at this zoom, then the last map used, then the
    downloaded states' overview (the whole country, main roads and rivers
    only), then any map file. */
-static int prepare_source_at(double,double,unsigned);
+static int prepare_source_at(double,double,unsigned,bool);
 static int prepare_source(double lat,double lon,unsigned z) {
-    (void)recover_maps();
+    bool recovered=recover_maps();
+    ls_map_trace("recovered",recovered,0);
     if(sd_map) return 0;
     pick_lat=lat;pick_lon=lon;
-    const int result=prepare_source_at(lat,lon,z);
+    const int result=prepare_source_at(lat,lon,z,recovered);
     pick_lat=999;
     return result;
 }
-static int prepare_source_at(double lat,double lon,unsigned z) {
-    if(cells_cover(lat,lon) && !select_map_mode("cells",false)) return 0;
+static int prepare_source_at(double lat,double lon,unsigned z,bool recovered) {
+    bool covered=cells_cover(lat,lon);
+    ls_map_trace("checked",covered,0);
+    /* This request just scanned the standalone map directory. A cells
+       catalog lives in a separate directory. Keep the validation and
+       lock at open, retry recovery only if the first attempt timed out. */
+    if(covered) {
+        if(!recovered) ls_carto_recover();
+        if(!select_after_recovery("cells",false)) return 0;
+    }
     char covering[256];
     if(carto_file_covering(MAP_DIR,lat,lon,z,covering,sizeof(covering)) && !select_map_mode(covering,false)) return 0;
     if(saved.path[0] && !select_map_mode(saved.path,false)) return 0;
@@ -1037,6 +1080,28 @@ unlock:
    or run on a command; none of it draws a frame. */
 LS_COLD_BEGIN
 #include "ls_cells_worker.h"
+/* What MAP hands back for another app (ls_psram_room.c). The worker does it,
+   and only while no screen asks for a map: MAP, ADS-B, NOTES, WARDRIVE, an app:
+   whoever draws one goes through ls_carto_map_prepare. */
+bool ls_carto_in_use(void) { return atomic_load(&map_wanted); }
+/* Whether the map just left is closed; until then it holds its pictures. */
+bool ls_carto_closed(int wait_ms) {
+    for(int t=0;view_lock && __atomic_load_n(&map_worker_session,__ATOMIC_ACQUIRE) && !atomic_load(&map_wanted);t+=10) {
+        if(t>=wait_ms)return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
+}
+/* The cell catalogs' copies. */
+bool ls_carto_give_back(int wait_ms) {
+    if(!view_lock || (!cw.catalog_mem && !wcat.mem))return true;
+    atomic_store(&keep_ask,true);
+    for(int t=0;atomic_load(&keep_ask);t+=10) {
+        if(t>=wait_ms)return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return !cw.catalog_mem && !wcat.mem;
+}
 
 #ifndef LS_CARTOCORE_HOST
 #define TRANSFER_CAP (512ULL*1024*1024)
@@ -1171,7 +1236,7 @@ int ls_carto_verify(const ls_tile_region *r) {
         if(bounce) break;
         chunk/=2;
     }
-    buf=heap_caps_aligned_alloc(64,chunk,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    buf=ls_mem_plain(heap_caps_aligned_alloc(64,chunk,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!bounce || !buf) { why="Verification buffer allocation failed"; goto done; }
     if(mbedtls_sha256_starts(&ctx,0)) goto done;
     uint64_t bytes=0; int64_t last_yield=esp_timer_get_time();
@@ -1240,7 +1305,7 @@ static void fetch_worker(void *arg)
     /* P4 SDMMC can DMA aligned PSRAM directly. Avoid stdio's small buffer
      * and the driver's single-sector bounce fallback; no new internal pool.
      * Coalesce short HTTP reads so every bulk write starts at a sector boundary. */
-    buf=heap_caps_aligned_alloc(128,FETCH_CHUNK,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    buf=ls_mem_plain(heap_caps_aligned_alloc(128,FETCH_CHUNK,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if (!buf) { why="32 KB PSRAM allocation failed"; goto done; }
     /* The board's ALWAYSINTERNAL=0 keeps the larger HTTP buffer in PSRAM.
      * Match a TLS record; leave TLS allocation/window/transport pools alone. */
@@ -1374,7 +1439,7 @@ static int fetch_start_expected(int argc,char **argv,const char *sha,uint64_t ex
         if (!isalnum(*p) && *p!='.' && *p!='_' && *p!='-') goto bad;
     if (!fetch_wifi()) return 1;
     if (atomic_exchange(&fetch_running,true)) { LS_PUTS(t_ls_cartocore_carto_fetch_download_already, "carto fetch: download already running"); return 1; }
-    fetch_job *j=heap_caps_calloc(1,sizeof(*j),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    fetch_job *j=ls_mem_plain(heap_caps_calloc(1,sizeof(*j),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if (j) {
         strcpy(j->url,url); snprintf(j->path,sizeof(j->path),MAP_DIR "/%s",name); j->force=force; j->expected=expected;
         snprintf(j->sha,sizeof(j->sha),"%s",sha?sha:"");
@@ -1734,7 +1799,7 @@ static int recv_start(int argc,char **argv)
     portENTER_CRITICAL(&transfer_mux); snprintf(transfer.code,sizeof(transfer.code),"%s",j->code); portEXIT_CRITICAL(&transfer_mux);
     j->internal_before=before; j->dma_before=dma_before;
     atomic_init(&j->done,false);
-    j->buf=heap_caps_aligned_alloc(128,FETCH_CHUNK,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    j->buf=ls_mem_plain(heap_caps_aligned_alloc(128,FETCH_CHUNK,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if (!j->buf) goto fail;
     httpd_config_t cfg=HTTPD_DEFAULT_CONFIG();
     cfg.server_port=port; cfg.ctrl_port=ESP_HTTPD_DEF_CTRL_PORT+1;
@@ -1771,7 +1836,8 @@ int ls_cartocore_command(int argc, char **argv)
     if(argc==1 || (argc==2 && !strcmp(argv[1],"status")) ||
        (argc>=2 && !strcmp(argv[1],"hw"))) {
         if(argc>3 || (argc==3 && strcmp(argv[2],"reset"))) return 1;
-        ls_carto_hw_status(argc==3);
+        if(!command_lock || xSemaphoreTake(command_lock,pdMS_TO_TICKS(2000))!=pdTRUE) return 1;
+        hw_status_locked(argc==3);
         /* What MAP last asked for and from where, copied under the view lock
            (the worker may close or swap the source at any moment). */
         if(view_lock && xSemaphoreTake(view_lock,pdMS_TO_TICKS(200))==pdTRUE) {
@@ -1788,6 +1854,7 @@ int ls_cartocore_command(int argc, char **argv)
                    (unsigned long)sd_cost_last.read_us,(unsigned long)sd_cost_last.opens,(unsigned long)sd_cost_last.open_us);
             printf("carto decoded: %lu hits %lu misses %lu evictions %lu bypasses\n",dh,dm,de,db);
         } else puts("carto view: busy");
+        xSemaphoreGive(command_lock);
         return 0;
     }
 #if CONFIG_LS_DEV_CONSOLE
@@ -1823,6 +1890,29 @@ int ls_cartocore_command(int argc, char **argv)
         return 0;
     }
 #if CONFIG_LS_DEV_CONSOLE
+    if(argc==3 && !strcmp(argv[1],"nyc")) {
+        extern void ls_map_nyc(unsigned) __attribute__((weak));
+        if(!ls_map_nyc) return 1;
+        ls_map_nyc(atoi(argv[2]));
+        return 0;
+    }
+    if (argc==3 && !strcmp(argv[1],"wx")) {
+        if(ls_wx_layer()) ls_wx_layer()->replay(atoi(argv[2]));
+        else puts("weather unavailable");
+        return 0;
+    }
+    if (argc==3 && !strcmp(argv[1],"heat")) {
+        if(ls_heat()) ls_heat()->replay(atoi(argv[2]));
+        else puts("coverage unavailable");
+        return 0;
+    }
+    if (argc==3 && !strcmp(argv[1],"observations")) {
+        ls_obs_replay(atoi(argv[2]),(uint32_t)(esp_timer_get_time()/1000));
+        ls_obs_stats s=ls_obs_counts();
+        printf("observations accepted=%u unlocated=%u full=%u duplicate=%u\n",
+               s.accepted,s.unlocated,s.full,s.duplicate);
+        return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"cost")) { extern void ls_map_cost_print(void) __attribute__((weak)); if (ls_map_cost_print) ls_map_cost_print(); return 0; }
 #endif
     if (argc>=2 && !strcmp(argv[1],"recv")) return recv_start(argc,argv);
@@ -1946,6 +2036,7 @@ void ls_cartocore_register_command(void)
 
 #else
 #include "lssim_cells_tests.h"
+#include "../tests/map_worker_checks.h"
 #include "lssim_outlines_tests.h"
 static void lssim_carto_boundary_test(void) {
     unsigned lo=0,hi=0,z=14;double lat=0,lon=0;
@@ -2019,10 +2110,11 @@ void lssim_cartocore_pump(void) {
     }
     carto_host_worker=true;
     if(!view_lock) {
-        view_lock=1;command_lock=2;file_lock=4;ls_marks_defer_io();
+        view_lock=1;command_lock=2;file_lock=4;ls_map_worker_start();ls_marks_defer_io();
         const char *path=getenv("LSSIM_CTILE");
         if(path) snprintf(saved.path,sizeof(saved.path),"%s",carto_host_virtual(path));
         saved_valid=path!=NULL;
+        if(getenv("LSSIM_WORKER_CHECK")) map_worker_checks(getenv("LSSIM_WORKER_CHECK"));
         if(getenv("LSSIM_CARTO_BOUNDARY_TEST")) lssim_carto_boundary_test();
         if(getenv("LSSIM_CELLS_TEST"))lssim_cells_transactions();
         if(getenv("LSSIM_MAPS_TEST"))lssim_maps_transactions();
@@ -2039,7 +2131,7 @@ void lssim_cartocore_pump(void) {
         }
         if(getenv("LSSIM_CARTO_SD_BENCH_TEST")) {
             assert(bench_one(20,10,14,CC_QUADRANT,CC_EDGES_SMOOTH,1,true,false));
-            assert(sd_map && strstr(sd_map->path,"franklin_mini.ctile"));
+            assert(sd_map && strstr(sd_map->path,"sample_mini.ctile"));
             LS_PUTS(msg_ls_cartocore_pass_bench_loads_sd, "PASS: bench loads SD fixture without embedded map");
         }
     }
@@ -2048,10 +2140,30 @@ void lssim_cartocore_pump(void) {
         console_tested=true;lssim_carto_console_test();
     }
     static unsigned delay;
+    /* LSSIM_CARTO_FRAME_BUSY (with the slow worker): one UI frame in four
+       finds the worker publishing (the frame guard held), as the board's
+       worker on the other core does now and then. */
+    static bool guard_held;
+    if(guard_held) { frame_give();guard_held=false; }
     if(getenv("LSSIM_CARTO_SLOW_WORKER")) {
         carto_host_locks &= ~view_lock;
-        if((++delay%4)!=0 && atomic_load(&frame_valid)) {
+        if((++delay%4)!=0 && (atomic_load(&frame_valid) || pix.valid)) {
+            if(delay%4==2 && getenv("LSSIM_CARTO_FRAME_BUSY") && frame_take()) guard_held=true;
             carto_host_locks |= view_lock;carto_host_worker=false;return;
+        }
+    }
+    /* Simulated time, independent of host speed. Hold off the next worker
+       turn after a pan, leaving the previous publication available to MAP. */
+    const char *lag=getenv("LSSIM_CARTO_LAG_MS");
+    if(lag && atomic_load(&map_wanted)) {
+        static unsigned pending;
+        static int64_t start;
+        const map_request *r=&map_mail.request;
+        if((r->pixels?pix.valid:atomic_load(&frame_valid)) && r->serial!=map_mail.completed.serial) {
+            if(pending!=r->serial) { pending=r->serial;start=esp_timer_get_time(); }
+            int64_t age=(esp_timer_get_time()-start)/1000;
+            if(age<atoi(lag)) { carto_host_worker=false;return; }
+            printf("lag %s %u %lld ms z%u\n",r->pixels?"pixels":"cells",pending,(long long)age,r->z);
         }
     }
     static bool owned_last_turn;

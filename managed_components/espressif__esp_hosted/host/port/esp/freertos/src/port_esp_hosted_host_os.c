@@ -128,6 +128,9 @@ void *hosted_realloc(void *mem, size_t newsize)
 	return p;
 }
 
+/* LakeShark (core/ls_mem_plain.h): packets, no address in them but the pool's own free list. */
+extern void *ls_mem_plain(void *block) __attribute__((weak));
+
 void *hosted_malloc_align(size_t size, size_t align)
 {
 	void *ptr = NULL;
@@ -142,7 +145,7 @@ void *hosted_malloc_align(size_t size, size_t align)
 		ptr = heap_caps_aligned_alloc(align, size,
 				MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
 	}
-	return ptr;
+	return ls_mem_plain ? ls_mem_plain(ptr) : ptr;
 }
 
 void hosted_free_align(void* ptr)

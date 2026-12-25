@@ -32,6 +32,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SDK = ROOT / "app-sdk"
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+_job = None
+
+
+def end_with_me():
+    """Everything started from here on ends with this process, however it ends: also when
+    a test fails before it closes its browser, or is stopped. Edge hands itself to a
+    process of its own, so ending the one that was started is not enough."""
+    global _job
+    if os.name != "nt" or _job:
+        return
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+
+    class Limits(ctypes.Structure):                     # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("sets", ctypes.c_size_t * 2), ("count", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("classes", wintypes.DWORD * 2), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+    limits = Limits(flags=0x2000)                       # KILL_ON_JOB_CLOSE: Windows closes the handle with this process
+    job = k.CreateJobObjectW(None, None)
+    if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
+            or not k.AssignProcessToJobObject(job, k.GetCurrentProcess()):
+        raise ctypes.WinError(ctypes.get_last_error())
+    _job = job
 sys.path[:0] = [str(SDK), str(SDK / "studio"), str(SDK / "tests"), str(ROOT / "host" / "lsterm")]
 
 
@@ -115,6 +141,7 @@ def edge(profile):
     if profile.exists():
         shutil.rmtree(profile, ignore_errors=True)
     profile.mkdir(parents=True)
+    end_with_me()
     p = subprocess.Popen([EDGE, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars",
                           "--remote-debugging-port=0", "--user-data-dir=" + str(profile), "--window-size=1500,860",
                           "--force-device-scale-factor=1", "about:blank"])

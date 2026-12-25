@@ -21,9 +21,9 @@ def render(job):
         env.pop(key, None)
     if views.index(view) >= 3:
         env.update(LSSIM_CARTOCORE=view, LSSIM_CARTO_ZOOM=str(zoom),
-                   LSSIM_CTILE=str(carto / 'data/central_nh_compact.ctile'))
+                   LSSIM_CTILE=os.environ['CARTOCORE_REGION'])
         if source == 'cells':
-            cells=carto / 'data/cells-nh'
+            cells=carto / 'data/cells-region'
             if (cells/'CURRENT').exists(): cells /= (cells/'CURRENT').read_text().strip()
             env['LSSIM_CELLS'] = str(cells)
             env.pop('LSSIM_CTILE',None)
@@ -31,7 +31,7 @@ def render(job):
     with tempfile.TemporaryDirectory(dir=out, prefix='scene-') as tmp:
         env['TEMP'] = tmp
         args = [os.environ.get('MAP_VISUAL_EXE',str(root/'bench/build/lssim.exe')), 'map', '-f', '8', '-d', '-A', '24',
-                '-m', str(root/'bench/fixtures/carto/franklin_z12.pmtiles'), '-o', str(out/(name+'.bmp'))]
+                '-m', str(root/'bench/fixtures/carto/sample_z12.pmtiles'), '-o', str(out/(name+'.bmp'))]
         args += ['-D'] if theme == 'Daylight' else ['-t', theme]
         p = subprocess.run(args, cwd=root, env=env, text=True, capture_output=True, timeout=90)
         (out/(name+'.txt')).write_text(p.stdout+p.stderr)

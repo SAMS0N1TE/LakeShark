@@ -12,7 +12,9 @@ void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch) {
 /* The lap host draws app boxes as desk group boxes in a desk window; these
    tests have no desk: never compact, and the group box is never reached. */
 #include "../../components/apps/tui/ls_tui_ui.h"
+#if LS_TUI_HAS_COMPACT
 bool ls_tui_compact(void) { return false; }
+#endif
 tui_rect ls_dui_group_ink(tui_surface *sf, tui_rect r, const char *caption, uint8_t cap)
 {
     (void)sf; (void)caption; (void)cap;

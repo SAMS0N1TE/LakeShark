@@ -197,7 +197,7 @@ static QueueHandle_t     s_q;
 static StaticQueue_t     s_q_ctrl;
 static SemaphoreHandle_t s_lock;
 static StaticSemaphore_t s_lock_ctrl;
-static StackType_t       s_stack[STACK_WORDS];
+static StackType_t       s_stack[STACK_WORDS] __attribute__((aligned(16)));
 static StaticTask_t      s_tcb;
 
 /* Set by any task, cleared by the worker. Not a mutex-protected

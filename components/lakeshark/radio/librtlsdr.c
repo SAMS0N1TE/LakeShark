@@ -51,6 +51,7 @@
 #include "tuner_fc0013.h"
 #include "tuner_fc2580.h"
 #include "tuner_r82xx.h"
+#include "core/ls_mem_plain.h"
 
 typedef struct rtlsdr_tuner_iface
 {
@@ -1430,7 +1431,10 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint8_t index, usb_host_client_handle_t 
     rtlsdr_dev_t *dev = NULL;
     uint8_t reg;
 
-    dev = malloc(sizeof(rtlsdr_dev_t));
+    /* Its tuner's registers read like an address into an app (0x48f476e0 kept COMPASS in memory).
+       What it does point at is the driver's own, the USB side is found without it, and nobody
+       can give it a callback: rtlsdr_read_async is not built. */
+    dev = ls_mem_plain(malloc(sizeof(rtlsdr_dev_t)));
     if (NULL == dev)
         return -1; // Usually -ENOMEM
 

@@ -129,6 +129,10 @@ static void roll_history_one_second(void)
     s_bursts_per_sec = b;
 }
 
+#ifndef ESP_PLATFORM
+void perf_sim_second(void) { roll_history_one_second(); }   /* the simulator has no sampler task */
+#endif
+
 typedef struct {
     char     app_name[16];
     uint32_t period_ms;

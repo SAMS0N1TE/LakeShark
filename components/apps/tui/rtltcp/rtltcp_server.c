@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
@@ -55,7 +56,7 @@ static struct {
     uint8_t *ring_mem, *in_buf, *out_buf;
     int listen_fd, client_fd;
     uint16_t port;
-    bool next_rtl, rtl, streaming, held;
+    bool next_rtl, picked, rtl, streaming, held;   /* picked: the source was chosen by hand */
     rtltcp_request_t req;
     rtltcp_parser_t parser;
     rtltcp_level_t level;
@@ -67,9 +68,15 @@ static struct {
     char peer[24], last_peer[24], note[48];
     int64_t t0_us, rate_us, fill_since_us;
     uint64_t sent, rate_sent, seen_lost, epoch, dropped;
+    uint32_t peer_ip;
     uint32_t bps, refused_clients, commands;
 } s = { .listen_fd = -1, .client_fd = -1, .port = DEFAULT_PORT,
         .lr_hz = LR_DEFAULT_HZ, .rtl_hz = RTL_DEFAULT_HZ };
+
+EXT_RAM_BSS_ATTR static rtltcp_watch_t s_watch;
+static atomic_uint s_only;          /* IPv4 address let in, 0 for anyone */
+
+static uint32_t now_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
 
 static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
@@ -221,6 +228,8 @@ static void client_close(const char *why)
         ESP_LOGI(TAG, "%s disconnected (%s): %" PRIu64 " bytes sent", s.peer, why, s.sent);
         close(s.client_fd);
         s.client_fd = -1;
+        rtltcp_watch_log(&s_watch, now_s(), RTLTCP_LOG_LEFT, 0, s.peer_ip);
+        rtltcp_watch_visit(&s_watch, now_s(), s.peer_ip, (uint32_t)((esp_timer_get_time() - s.t0_us) / 1000000), s.sent);
         snprintf(s.last_peer, sizeof(s.last_peer), "%s", s.peer);
         snprintf(s.note, sizeof(s.note), "client left: %s", why);
     }
@@ -290,19 +299,24 @@ static void on_command(void *ctx, const rtltcp_command_t *c)
     (void)ctx;
     s.commands++;
     const uint32_t old_hz = s.req.hz, old_rate = s.req.rate_hz;
-    switch (rtltcp_request_apply(&s.req, c)) {
+    const rtltcp_action_t act = rtltcp_request_apply(&s.req, c);
+    switch (act) {
     case RTLTCP_ACT_TUNE: apply_tune(old_hz); break;
     case RTLTCP_ACT_RATE: apply_rate(old_rate); break;
     case RTLTCP_ACT_GAIN: apply_gain(); break;
     case RTLTCP_ACT_PPM: apply_ppm(); break;
     case RTLTCP_ACT_REFUSED:
         if (c->id == RTLTCP_SET_FREQUENCY)
-            say("%" PRIu32 " Hz is outside the %s", c->value, s.rtl ? "RTL-SDR range" : "LR2021 range (104 MHz and up)");
+            say("%" PRIu32 " Hz is outside the %s", c->value, s.rtl ? "RTL-SDR range" : "LR2021 range (84 MHz and up)");
         else
             say("rate %" PRIu32 " not offered by the %s", c->value, s.rtl ? "RTL-SDR" : "LR2021 path");
         break;
     default: break;
     }
+    /* What the radio did, not what was asked, where the two can differ. */
+    const uint32_t did = act == RTLTCP_ACT_TUNE ? s.req.hz : act == RTLTCP_ACT_RATE ? s.req.rate_hz :
+                         act == RTLTCP_ACT_GAIN && c->id == RTLTCP_SET_GAIN ? (uint32_t)s.req.gain_tenths : c->value;
+    rtltcp_watch_log(&s_watch, now_s(), c->id, (uint8_t)act, did);
 }
 
 static bool read_commands(void)
@@ -319,7 +333,9 @@ static bool read_commands(void)
 static void client_open(int fd, const struct sockaddr_in *from)
 {
     s.client_fd = fd;
-    ip_text(s.peer, sizeof(s.peer), from->sin_addr.s_addr);
+    s.peer_ip = from->sin_addr.s_addr;
+    ip_text(s.peer, sizeof(s.peer), s.peer_ip);
+    rtltcp_watch_log(&s_watch, now_s(), RTLTCP_LOG_CAME, 0, s.peer_ip);
     const struct timeval tv = { .tv_sec = 8 };
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     const int one = 1, idle = 5, intvl = 2, cnt = 3;
@@ -371,9 +387,11 @@ static void accept_pending(void)
     socklen_t fl = sizeof(from);
     const int fd = accept(s.listen_fd, (struct sockaddr *)&from, &fl);
     if (fd < 0) return;
-    if (s.client_fd >= 0) {
+    const uint32_t only = atomic_load(&s_only);
+    if (s.client_fd >= 0 || (only && only != from.sin_addr.s_addr)) {
         close(fd);
         s.refused_clients++;
+        rtltcp_watch_log(&s_watch, now_s(), RTLTCP_LOG_TURNED, 0, from.sin_addr.s_addr);
         return;
     }
     client_open(fd, &from);
@@ -399,6 +417,7 @@ static void serve_rtl(void)
         return;
     }
     rtl_lost(&rc);
+    rtltcp_watch_iq(&s_watch, s.out_buf, got);
     if (got && !send_all(s.out_buf, got & ~(size_t)1)) client_close("send failed");
 }
 
@@ -435,6 +454,7 @@ static void serve_lr(int64_t now, int64_t *check_at)
     const size_t n = rtltcp_ring_read(&s.ring, s.in_buf, take);
     if (!n) return;
     const size_t o = rtltcp_resample(&s.rs, s.in_buf, n & ~(size_t)1, s.out_buf);
+    rtltcp_watch_iq(&s_watch, s.out_buf, o);
     if (o && !send_all(s.out_buf, o)) client_close("send failed");
 }
 
@@ -519,6 +539,7 @@ static void server_task(void *arg)
             s.bps = (uint32_t)((s.sent - s.rate_sent) * 1000000ull / (uint64_t)(now - s.rate_us));
             s.rate_sent = s.sent;
             s.rate_us = now;
+            rtltcp_watch_rate(&s_watch, s.bps);
         }
         if (s.rtl) serve_rtl();
         else serve_lr(now, &check_at);
@@ -545,6 +566,17 @@ bool rtltcp_set_source(bool rtl)
 {
     if (s.client_fd >= 0) return false;
     s.next_rtl = rtl;
+    s.picked = true;
+    return true;
+}
+
+rtltcp_watch_t *rtltcp_watch(void) { return &s_watch; }
+
+bool rtltcp_set_only(const char *ip)
+{
+    struct in_addr a = { 0 };
+    if (ip && ip[0] && (!inet_aton(ip, &a) || !a.s_addr)) return false;
+    atomic_store(&s_only, a.s_addr);
     return true;
 }
 
@@ -564,6 +596,7 @@ bool rtltcp_start(uint16_t port, bool rtl, char *why, size_t why_len)
     if (!ensure_started()) { fail(why, why_len, "no memory for the server"); return false; }
     if (port) s.port = port;
     s.next_rtl = rtl;
+    s.picked = true;
     s.refused_clients = 0;
     s.note[0] = 0;
     atomic_store(&s.want, true);
@@ -598,14 +631,17 @@ void rtltcp_get_status(rtltcp_status_t *out)
     out->listening = s.listen_fd >= 0;
     out->client = s.client_fd >= 0;
     out->streaming = s.streaming || s.session;
-    out->rtl = out->client ? s.rtl : s.next_rtl;
+    /* Until someone picks, the source is one this board can have. */
+    out->rtl = out->client ? s.rtl : out->on || s.picked ? s.next_rtl : ls_lora_chip() != LS_LORA_CHIP_LR20XX;
     out->rtl_present = rtl_present();
     out->port = s.port;
     board_ip(out->ip, sizeof(out->ip));
     if (out->client) snprintf(out->peer, sizeof(out->peer), "%s", s.peer);
     snprintf(out->last_peer, sizeof(out->last_peer), "%s", s.last_peer);
+    const uint32_t only = atomic_load(&s_only);
+    if (only) ip_text(out->only, sizeof(out->only), only);
     snprintf(out->note, sizeof(out->note), "%s", s.note);
-    out->hz = out->client ? s.req.hz : (s.next_rtl ? s.rtl_hz : s.lr_hz);
+    out->hz = out->client ? s.req.hz : (out->rtl ? s.rtl_hz : s.lr_hz);
     out->rate_hz = out->client ? s.req.rate_hz : 0;
     out->gain_manual = s.req.gain_manual;
     out->gain_tenths = s.req.gain_tenths;
@@ -650,7 +686,23 @@ int rtltcp_console_command(int argc, char **argv)
         printf("rtltcp: next client gets the %s\n", s.next_rtl ? "RTL-SDR" : "LR2021");
         return 0;
     }
-    if (argc >= 2 && strcmp(argv[1], "status")) { puts("rtltcp [on [port] [lr|rtl]|off|source lr|rtl|status]"); return 1; }
+    if (argc >= 3 && !strcmp(argv[1], "only")) {
+        if (!rtltcp_set_only(strcmp(argv[2], "any") ? argv[2] : NULL)) { puts("rtltcp only ADDRESS|any"); return 1; }
+        printf("rtltcp: %s\n", strcmp(argv[2], "any") ? "only that address is let in" : "anyone on the network is let in");
+        return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "log")) {
+        rtltcp_seen_t *seen = heap_caps_malloc(sizeof(*seen), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!seen || !rtltcp_watch_read(&s_watch, seen)) { heap_caps_free(seen); puts("rtltcp: no log"); return 1; }
+        for (int i = seen->logs - 1; i >= 0; i--) {
+            char t[48];
+            const bool did = rtltcp_log_text(&seen->log[i], t, sizeof(t));
+            printf("%6" PRIu32 " s ago  %s%s\n", now_s() - seen->log[i].at_s, t, did || seen->log[i].id >= RTLTCP_LOG_CAME ? "" : "  not done");
+        }
+        heap_caps_free(seen);
+        return 0;
+    }
+    if (argc >= 2 && strcmp(argv[1], "status")) { puts("rtltcp [on [port] [lr|rtl]|off|source lr|rtl|only ADDRESS|any|log|status]"); return 1; }
     rtltcp_status_t st;
     rtltcp_get_status(&st);
     printf("rtltcp: %s %s:%u listening=%s client=%s source=%s rtl_present=%d\n", st.on ? "on" : "off",

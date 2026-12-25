@@ -16,8 +16,8 @@ static const char *TAG = "adsb_demo";
 #define DEMO_ICAO_BASE 0xF00000UL   /* unassigned; cannot collide with a real one */
 
 static int   s_n = 0;
-static float s_lat = 43.2081f;      /* the ZeroMesh default, so the two agree */
-static float s_lon = -71.5376f;
+static float s_lat = 40.7580f;      /* Times Square, as MAP starts */
+static float s_lon = -73.9855f;
 
 void adsb_demo_center(float lat, float lon)
 {

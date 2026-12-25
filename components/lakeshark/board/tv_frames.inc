@@ -1,6 +1,7 @@
 /* Single decoder writer, multiple readers. Metadata alone is protected by
  * the spinlock. Never write into a published or leased buffer. */
 #include "tv_lab.h"
+#include "../core/ls_mem_plain.h"
 #include "tv_logo.inc"
 static bool station_logo;
 static void stamp_logo(uint16_t *dst,int w,int h,int turn,int f)
@@ -29,6 +30,21 @@ static struct {
     int64_t due;
     bool pending,writing;
 } frames[10];
+/* A picture on the glass, one being drawn over it, one being written and two
+   waiting for their time. With less room than ten slots need it plays with
+   what it got; the next start asks for the rest again. */
+#define TV_SLOTS_MIN 5
+#define TV_SLOT_BYTES (576*324*2)
+/* What the first picture asks for after the start: the H.264 queue, its five
+   stages and the conversion buffer (tv_av.inc). Slots may not eat it, or the
+   station is heard and no picture comes. */
+#define TV_LATER_BYTES (1200u<<10)
+static unsigned front, frame_serial;
+/* Under frame_lock. */
+static bool slot_idle(unsigned i)
+{
+    return i!=front&&frames[i].pixels&&!frames[i].writing&&!frames[i].leases&&!frames[i].pending;
+}
 /* The lease pins the ordinary picture and its optional pre-rotated
  * copy together. Other clients still see the usual row-major RGB565. */
 const uint16_t *tv_turned_picture(const uint16_t *src,int turn)
@@ -43,7 +59,6 @@ const uint16_t *tv_turned_picture(const uint16_t *src,int turn)
 }
 static unsigned bulk_count,bulk_w,bulk_h;
 void tv_bulk_hit(int w,int h){bulk_count++;bulk_w=w;bulk_h=h;}
-static unsigned front, frame_serial;
 static bool frame_ready;
 static int staging_id=-1;
 static unsigned staging_width, staging_mask;
@@ -165,10 +180,12 @@ int tv_wait_ms(int delay)
 }
 static bool frame_buffers(void)
 {
-    if(!panel_dt)panel_dt=heap_caps_calloc(PANEL_TIMES,sizeof(uint32_t),MALLOC_CAP_SPIRAM);
+    if(!panel_dt)panel_dt=ls_mem_plain(heap_caps_calloc(PANEL_TIMES,sizeof(uint32_t),MALLOC_CAP_SPIRAM));
     for(int i=0;i<10;i++){
-        if(!frames[i].pixels)frames[i].pixels=heap_caps_aligned_alloc(128,576*324*2,MALLOC_CAP_SPIRAM);
-        if(!frames[i].pixels)return false;
+        if(frames[i].pixels)continue;
+        const bool room=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>=TV_SLOT_BYTES+TV_LATER_BYTES;
+        if(room)frames[i].pixels=ls_mem_plain(heap_caps_aligned_alloc(128,TV_SLOT_BYTES,MALLOC_CAP_SPIRAM));
+        if(!frames[i].pixels&&i<TV_SLOTS_MIN)return false;
     }
     staging_mask=0;
     return true;
@@ -225,7 +242,7 @@ static void frame_stage(int id,int part,unsigned width,unsigned height,const voi
     portENTER_CRITICAL(&frame_lock);
     if(!staging_mask){
         for(work_slot=0;work_slot<10;work_slot++)
-            if(work_slot!=front&&!frames[work_slot].writing&&!frames[work_slot].leases&&!frames[work_slot].pending)break;
+            if(slot_idle(work_slot))break;
     }
     unsigned back=work_slot;
     portEXIT_CRITICAL(&frame_lock);

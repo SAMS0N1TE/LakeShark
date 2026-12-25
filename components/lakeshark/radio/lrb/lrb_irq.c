@@ -74,7 +74,8 @@ static int pin_setup(void)
     if (ls_pin_board_own(g)) { printf("lrb irq: GPIO%d is the board's\n", g); return -1; }
     for (int id = LS_PIN_SPI_SCLK; id <= LS_PIN_LORA_IRQ; id++)
         if (ls_pin((ls_pin_id_t)id) == g) { printf("lrb irq: GPIO%d is a lora.* pin\n", g); return -1; }
-    gpio_config_t c = { .pin_bit_mask = 1ULL << g, .mode = GPIO_MODE_INPUT,
+    /* g >= 0 here; the & keeps a polled build (CONFIG_LS_LRB_IRQ -1) free of a shift warning. */
+    gpio_config_t c = { .pin_bit_mask = 1ULL << (g & 63), .mode = GPIO_MODE_INPUT,
                         .pull_down_en = GPIO_PULLDOWN_ENABLE, .intr_type = GPIO_INTR_POSEDGE };
     esp_err_t e = gpio_config(&c);
     if (e == ESP_OK) {

@@ -7,6 +7,7 @@ extern _Bool ls_lap_mic_active(void) __attribute__((weak));
    changes because a sample came in. */
 
 #include "ls_desk_priv.h"
+#include "../../../lakeshark/core/ls_mem_plain.h"
 #include "ls_desk_host.h"
 #include "../ls_deskui.h"
 
@@ -46,8 +47,13 @@ __attribute__((weak)) bool ls_input_latency(int *p50_ms, int *p95_ms)
     return false;
 }
 
-#if defined(ESP_PLATFORM) && defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
-#define DK_BOARD "ESP32-P4-NANO"
+#if defined(ESP_PLATFORM)
+#include "ls_board.h"
+#endif
+#if defined(ESP_PLATFORM) && defined(LS_BOARD_DESK_NAME)
+#define DK_BOARD LS_BOARD_DESK_NAME
+#elif defined(ESP_PLATFORM) && defined(CONFIG_LS_PANEL_RUNTIME) && CONFIG_LS_PANEL_RUNTIME
+#define DK_BOARD LS_BOARD_NAME
 #elif defined(ESP_PLATFORM)
 #define DK_BOARD "ESP32-P4"
 #else
@@ -824,13 +830,18 @@ void ls_desk_close(int id)
         dk_win_rects(w, &o, NULL);
         dk_anim_zoom(o, tui_rect_make(o.x + o.w / 2 - 1, o.y + o.h / 2 - 1, 2, 2));   /* folds to its middle */
     }
+    /* A shell underneath has no router screen to displace MAP. End the
+       selected MAP here, before forget can clear its surface identity. */
+    const bool live = dk_compat_live_id() == id;
+    const bool map = w->kind == DK_APP && w->app && w->app->id && !strcmp(w->app->id, "map");
+    if ((map || (live && native_window(w))) && ls_tui_screen_current() == w->screen)
+        ls_tui_screen_show(0);
     dk_compat_forget(w);
     /* A card app runs while its screen is the router's: closing its window
        ends it (its leave runs), as its own close button did on the glass.
        Built-in apps keep their screen as before (a receiver keeps going and
        the tray can resume it). */
-    if (native_window(w) && dk_compat_live_id() == id && ls_tui_screen_current() == w->screen) ls_tui_screen_show(0);
-    if (dk_compat_live_id() == id) dk_compat_release();
+    if (live) dk_compat_release();
     z_remove(id);
     if (s_last_front == id) s_last_front = -1;
     w->used = false;
@@ -913,11 +924,13 @@ bool ls_desk_focused(void) { return s_on && s_full && s_focus; }
 /* ------------------------------------------------------- app directory -- */
 
 static const char *const GROUP_NAMES[5] = {"Radio", "Field", "System", "User apps", "Games"};
-static const char *const GROUP_IDS[3][16] = {
+static const char *const GROUP_IDS[3][20] = {
     {"p25", "fm", "adsb", "falls", "mesh", "subghz", "digi", "labs", "experiments", "mixrf", "meters",
-     "tmach", "radio", NULL},
-    {"map", "tiles", "gps", "compass", "fox", "rfsurvey", "notes", "sweep", "drones", "cell", NULL},
-    {"set", "pins", "link", "radios", "update", "store", "chat", "diag", "terminal", "files", "music", NULL},
+     "tmach", "radio", "freqs", "lorasniff", "zigbee", "tv", NULL},
+    {"map", "tiles", "gps", "compass", "fox", "rfsurvey", "notes", "sweep", "drones", "cell",
+     "wardrive", "party", NULL},
+    {"set", "pins", "link", "radios", "update", "store", "chat", "diag", "terminal", "files", "music",
+     "packs", "routines", "rtltcp", NULL},
 };
 
 const char *dk_group_name(int g) { return g >= 0 && g < 5 ? GROUP_NAMES[g] : ""; }
@@ -1312,7 +1325,7 @@ static void draw_desktop(tui_surface *sf)
     draw_desktop_cells(sf);
     if (cells_n != n) {
         heap_caps_free(cells);
-        cells = heap_caps_malloc(n * sizeof(tui_cell), MALLOC_CAP_SPIRAM);
+        cells = ls_mem_plain(heap_caps_malloc(n * sizeof(tui_cell), MALLOC_CAP_SPIRAM));
         cells_n = 0;
     }
     if (!cells) return;
@@ -1588,7 +1601,8 @@ static void draw_window(tui_surface *sf, dk_win_t *w, bool front)
         /* The app's line, for its taskbar button. */
         const char *left = ls_tui_status_left();
         char line[sizeof(w->label)];
-        if (left && left[0]) snprintf(line, sizeof(line), "%s %s", w->title, left);
+        if (left && left[0] && !strncasecmp(left, w->title, strlen(w->title))) snprintf(line, sizeof(line), "%s", left);
+        else if (left && left[0]) snprintf(line, sizeof(line), "%s %s", w->title, left);
         else snprintf(line, sizeof(line), "%s", w->title);
         memcpy(w->label, line, sizeof(line));
     } else {
@@ -2165,7 +2179,7 @@ void ls_desk_draw(tui_surface *sf)
     else if (s_touch_layout && (s_pointer_until > now || (s_pointer_until && s_drag != DRAG_NONE)))
         ls_tui_pointer_overlay(s_ptr_col, s_ptr_row);
     dc_add(DC_REST, dc_now() - t0);
-    if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),sf->w>6?sf->w-6:0,0,"MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));
+    if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),sf->w>7?sf->w-7:0,0," MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));
 }
 
 /* The taskbar button of a window, for the zoom trails. */

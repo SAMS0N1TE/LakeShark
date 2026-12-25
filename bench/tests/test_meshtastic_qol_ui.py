@@ -79,3 +79,23 @@ assert any(ln.startswith("service id=meshtastic shown=0") for ln in got), got
 got = services("30:primary=meshtastic;200:hide;250:services;300:primary=meshcore;500:services")
 assert sum(ln.startswith("service id=meshtastic") for ln in got) == 1, got
 print("PASS the app follows the primary mesh, shown and in the background")
+
+# QUICK lists the phrases. They are the firmware's text, which the picker takes
+# only as the app's own copy: the simulator refuses the rest as the board does.
+g = subprocess.check_output([exe, "lap", "-f", "6", "-d", "-x", "44:66,~3,10:9,~3,10:9,~3,38:66,~3,+q,~3",
+                             "-o", str(out / "quick.bmp")], text=True, cwd=out, stderr=subprocess.STDOUT,
+                            env={**base, "LAPSIM": "meshtastic", "LAPSIM_CONSENT": "grant"}, errors="replace")
+assert "QUICK REPLY" in g and "of 48" in g and "Thanks" in g and "simulator contract: lap_picker_add" not in g, g
+print("PASS QUICK lists its phrases")
+
+# With TRANSMIT off the list opens all the same, and a pick says where to turn it on.
+def quick_off(keys):
+    return subprocess.check_output([exe, "lap", "-f", "4", "-d", "-x", keys, "-o", str(out / "quick_off.bmp")], text=True,
+                                   cwd=out, stderr=subprocess.STDOUT, env={**base, "LAPSIM": "meshtastic", "LAPSIM_CONSENT": "grant"},
+                                   errors="replace")
+for keys in ("+q,~3", "20:66,~3"):         # by key and by its button
+    g = quick_off(keys)
+    assert "TX ARMED" not in g and "QUICK REPLY" in g and "of 48" in g and "Thanks" in g, g
+g = quick_off("+q,~3,10:9,~2")
+assert "RX ONLY" in g and "TRANSMIT is off" in g and "TX ARMED" not in g and "MESSAGE TO EVERYONE" not in g, g
+print("PASS QUICK opens with TRANSMIT off and sends nothing")

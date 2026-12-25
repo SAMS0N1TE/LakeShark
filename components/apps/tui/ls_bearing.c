@@ -5,7 +5,8 @@
 #include <string.h>
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-static float wrap180(float a) { return fmodf(fmodf(a, 360.0f) + 540.0f, 360.0f) - 180.0f; }
+static float wrap360(float a) { return fmodf(fmodf(a, 360.0f) + 360.0f, 360.0f); }
+static float wrap180(float a) { return wrap360(a + 180.0f) - 180.0f; }
 
 /* ------------------------------------------------------------ heading -- */
 
@@ -18,7 +19,7 @@ void ls_brg_head_judge(const ls_brg_head_in_t *in, ls_brg_head_t *out)
     if (!in || !in->imu) return;
     out->why = "NO HEADING";
     if (!in->valid || !isfinite(in->deg)) return;
-    out->deg = fmodf(fmodf(in->deg, 360.0f) + 360.0f, 360.0f);
+    out->deg = wrap360(in->deg);
     const float sg = in->sigma;
     out->sigma = 90.0f;
     /* Held edge-on: neither the top nor the back points anywhere. */
@@ -144,6 +145,7 @@ bool ls_brg_add(ls_brg_map_t *m, const ls_brg_head_t *head, int motion, bool wei
     }
     if (weigh && motion == LS_BRG_WALKING) { m->kept_out++; m->why_out = 2; return false; }
     ls_df_add(&m->sw, head->deg, level, now_us);
+    if (isfinite(head->sigma)) m->head_off += (head->sigma - m->head_off) / (m->filed < 50 ? m->filed + 1 : 50);
     m->filed++;
     m->filed_us = now_us;
     m->why_out = 0;
@@ -196,7 +198,7 @@ void ls_brg_fix(ls_brg_map_t *m, int method, int64_t now_us, int64_t max_age_us,
     float sigma = 45.0f;
     if (fitted) {
         out->bearing = fit.bearing;
-        sigma = fit.sigma;
+        sigma = hypotf(fit.sigma, m->head_off);
         out->spread = fminf(90.0f, fmaxf(5.0f, 2.0f * sigma));
         out->ambiguous = fit.ambiguous;
         out->alt = fit.alt;
@@ -228,10 +230,11 @@ void ls_brg_fix(ls_brg_map_t *m, int method, int64_t now_us, int64_t max_age_us,
            and with a read or two a bin in heavy fading they are not. */
         float r2 = 0;
         int rn = 0;
+        float a = ls_df_typical(&m->sw, LS_DF_BINS - 2), b = ls_df_typical(&m->sw, LS_DF_BINS - 1);
         for (int i = 0; i < LS_DF_BINS; i++) {
-            const float a = ls_df_typical(&m->sw, (i + LS_DF_BINS - 1) % LS_DF_BINS), b = ls_df_typical(&m->sw, i),
-                        d = ls_df_typical(&m->sw, (i + 1) % LS_DF_BINS);
-            if (isfinite(a) && isfinite(b) && isfinite(d)) { const float r = b - 0.5f * (a + d); r2 += r * r; rn++; }
+            const float d = ls_df_typical(&m->sw, i), r = b - 0.5f * (a + d);
+            if (isfinite(r)) { r2 += r * r; rn++; }
+            a = b; b = d;
         }
         const float rough = rn ? sqrtf(r2 / rn) / 1.22f : 0.0f;
         c *= clamp01(1.0f - (rough / fmaxf(fit.depth, 1.0f) - 0.08f) / 0.25f);
@@ -253,7 +256,7 @@ const char *ls_brg_point(float deg)
     static const char *const P[16] = { "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
                                        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW" };
     if (!isfinite(deg)) return "--";
-    const float h = fmodf(fmodf(deg, 360.0f) + 360.0f, 360.0f);
+    const float h = wrap360(deg);
     return P[(int)(h / 22.5f + 0.5f) % 16];
 }
 

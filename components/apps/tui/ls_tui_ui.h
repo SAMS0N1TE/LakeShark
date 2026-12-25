@@ -52,6 +52,28 @@ void ls_btn_bar_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n,
 bool ls_btn_compact_fits(tui_rect bar, const ls_btn_t *btn, int n);
 
 int ls_btn_raised_height(tui_rect area, int n);
+/* The same where the keys must stay on the screen. ls_btn_raised_height is 0
+   on a board with slide controls (ls_slide.h): a deck drawn in a bar of no
+   rows moves to the bottom sheet, with its hits on rows past the screen. */
+int ls_btn_raised_height_shown(tui_rect area, int n);
+/* For a screen that sizes its own key bar: those rows, or none where the keys
+   are on the bottom sheet. */
+int ls_btn_bar_height(int rows);
+/* The same for a page that is worked from its keys: a small square keeps one
+   row of them on the glass, the first few and MORE for the sheet. */
+int ls_btn_page_height(int rows);
+#define LS_DECK_MAX 32
+#define LS_DECK_ROW 1000
+typedef struct { char label[24], value[20]; char key; bool on, dim; uint8_t hue; int16_t row; } ls_deck_key_t;
+void ls_btn_deck_set(bool on);
+bool ls_btn_deck_on(void);
+int  ls_btn_deck_count(void);
+/* A store app's keys on the square glass: a row of up to four, the last one
+   MORE when there are others, and all of them on the bottom sheet. */
+void ls_btn_bar_square(tui_surface *sf, tui_rect r, const ls_btn_t *btn, int n, int focus, int slot);
+bool ls_btn_square_more(int col, int row);
+uint32_t ls_btn_deck_hits(void);
+const ls_deck_key_t *ls_btn_deck_at(int i);
 /* Stretch each row to the usable width, insetting only its own corners. */
 void ls_btn_bar_transport(tui_surface *sf,tui_rect bar,const ls_btn_t *btn,int n,int focus);
 /* The same in a hit slot of the caller's choosing: one wide key over a bar. */
@@ -84,6 +106,7 @@ int  ls_btn_hit(int col, int row);
 bool ls_btn_navigate(ls_tk_t key, int *slot, int *focus, bool two_bars);
 bool ls_btn_enabled(int slot, int focus);
 int  ls_btn_hit_slot(int col, int row, int slot);
+bool ls_btn_in_bar(tui_rect bar, int slot, int col, int row);
 
 /* How many buttons the last draw of `slot` recorded, and where the i'th one
    landed. The hit table already knows both; this reads it out so a test can
@@ -94,6 +117,10 @@ bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h);
 /* Resolve the shortcuts actually displayed in a bar, including availability. */
 int ls_btn_shortcut(char ch, int slot);
 void ls_btn_clear_hits(void);
+/* A key lights for a moment when its value changes. Not for a page drawn off
+   the glass, and not for the keys of a screen that has only now opened. */
+void ls_btn_unseen(bool on);
+void ls_btn_forget(void);
 
 /* Which button a character matches, or -1. Case-insensitive. */
 int  ls_btn_key(char ch, const ls_btn_t *btn, int n);
@@ -121,6 +148,14 @@ static inline bool ls_tui_compact(void) { return false; }
 #define LS_TUI_HAS_COMPACT 1
 bool ls_tui_compact(void);
 #endif
+/* Whether this screen may name keys: a keyboard is attached, or this is a
+   desk, which has one. The one answer for every key letter, key name and line
+   of keys that is drawn; what a key does never depends on it. */
+static inline bool ls_tui_keys_shown(void) { return ls_tui_keyboard_mode() || ls_tui_compact(); }
+#define LS_KEYS(with_keys, by_hand) (ls_tui_keys_shown() ? (with_keys) : (by_hand))
+/* A line that says nothing but which keys to press. Not on a desk: its menus
+   name every key, and the line is one more row for the app. */
+#define LS_HINT(with_keys, by_hand) (ls_tui_compact() ? "" : LS_KEYS(with_keys, by_hand))
 /* The desk turns it on with itself and off again. A no-op without a desk. */
 void ls_tui_set_compact(bool on);
 
@@ -151,6 +186,13 @@ void ls_slider1_draw(tui_surface *sf, tui_rect r, const char *label,
                      const char *value, float frac, uint8_t hue, bool live,
                      tui_rect *down, tui_rect *up, tui_rect *value_rect,
                      tui_rect *bar);
+
+/* The full wording where it fits in w columns, the brief one where not: a
+   line is said shorter, never cut off. */
+const char *ls_fit(int w, const char *full, const char *brief);
+/* How much of `s` goes in w columns ending on a whole word (all of the w
+   when the first word alone is longer), with no loose punctuation after it. */
+int ls_fit_words(const char *s, int w);
 
 /* ------------------------------------------------------------------- tiles */
 

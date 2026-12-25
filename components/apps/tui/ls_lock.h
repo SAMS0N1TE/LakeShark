@@ -35,6 +35,7 @@ void ls_lock_when_next(void);
 void ls_lock_off_show(char *b, size_t n);
 void ls_lock_off_step(int dir);
 void ls_lock_off_next(void);
+int  ls_lock_off_secs(void);          /* after the dimming; 0 never */
 
 #ifdef __cplusplus
 }

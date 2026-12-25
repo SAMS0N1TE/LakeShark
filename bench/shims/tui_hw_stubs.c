@@ -224,6 +224,11 @@ bool ls_sdcard_mounted(void) { return ls_test_sd_mounted; }
 
 bool ls_sdcard_size(uint64_t *total, uint64_t *free_bytes)
 {
+    if (getenv("LSSIM_CARD")) {                  /* a 64 GB card, a third used */
+        if (total) *total = 63861424128ULL;
+        if (free_bytes) *free_bytes = 41203793920ULL;
+        return true;
+    }
     if (total) *total = ls_test_sd_mounted ? 1024 * 1024 : 0;
     if (free_bytes) *free_bytes = ls_test_sd_mounted ? 512 * 1024 : 0;
     return ls_test_sd_mounted && ls_test_sd_result == ESP_OK;
@@ -445,6 +450,9 @@ bool lr_wf_stop_if(lr_wf_consumer_t consume, void *ctx)
 }
 /* No live I/Q capture holds a simulated LR2021. */
 bool lr20xx_stream_source2_active(void) { return false; }
+void lr20xx_scan_wide(bool on) { (void)on; }
+bool lr20xx_scan_is_wide(void) { return false; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
 esp_err_t lr_wf_set_wide(bool on, int32_t offset_hz) { (void)on; (void)offset_hz; return ESP_OK; }
 void lr_wf_set_wide_chip(bool on) { (void)on; }
 #include "lr_wf_session.h"
@@ -459,11 +467,21 @@ __attribute__((weak)) void ls_tui_last_cost(uint32_t *us, int *cells)
 __attribute__((weak)) ls_lora_chip_t ls_lora_chip(void) { return LS_LORA_CHIP_SX126X; }
 __attribute__((weak)) uint32_t ls_lora_caps(void) { return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK; }
 static uint32_t s_fm_bcast_stub;
+/* LSSIM_V4=1: the dongle with a shortwave path of its own. */
+bool rtl_adapter_blog_v4(void) { return getenv("LSSIM_V4") != NULL; }
+static uint64_t s_fm_memory[12][2];
+uint64_t settings_get_fm_memory(int slot, int word) { return s_fm_memory[slot][word]; }
+void settings_set_fm_memory(int slot, int word, uint64_t packed) { s_fm_memory[slot][word] = packed; }
 uint32_t settings_get_fm_bcast(uint32_t fallback) { return s_fm_bcast_stub ? s_fm_bcast_stub : fallback; }
 void settings_set_fm_bcast(uint32_t value) { s_fm_bcast_stub = value; }
 static uint8_t s_dmr_bp_key_stub;
 uint8_t settings_get_dmr_bp_key(void) { return s_dmr_bp_key_stub; }
 bool settings_set_dmr_bp_key(uint8_t key) { s_dmr_bp_key_stub = key; return true; }
+static bool s_dmr_voice_stub, s_dmr_hear_stub;
+bool settings_get_dmr_voice(void) { return s_dmr_voice_stub; }
+bool settings_set_dmr_voice(bool on) { s_dmr_voice_stub = on; return true; }
+bool settings_get_dmr_hear_encrypted(void) { return s_dmr_hear_stub; }
+bool settings_set_dmr_hear_encrypted(bool on) { s_dmr_hear_stub = on; return true; }
 
 #ifdef LS_TUI_IMAGE_STUB
 void ls_tui_image_pan(tui_rect r,const uint16_t *p,int w,int h,uint32_t serial,uint32_t epoch,int32_t x,int32_t y,uint16_t ground) {

@@ -32,7 +32,8 @@ Open **HOME > FIELD > NOTES**.
 | Button | Key | Does |
 |---|---|---|
 | NEW NOTE | N | Starts a note. Type the title first |
-| FIND | F | Shows only notes whose title contains the text. Press again to show ALL |
+| FIND | F | Shows only notes with the text in the title or anywhere inside, with the line it stands in. Press again to show ALL |
+| PLACES | P | The notes that name a place, on the map. O opens the one picked, N and - step through them, + zooms, B goes back |
 | OPEN | O or Enter | Opens the selected note |
 | COMPASS APP | C | Opens COMPASS |
 

@@ -10,12 +10,16 @@
 #include "ls_anim.h"
 
 #include <string.h>
+bool ls_scr_files_show_path(const char *path, void (*done)(void)) { (void)path; (void)done; return true; }   /* LOCKER */
+/* The NXDN page reads the tuned P25 frequency. */
+uint32_t s_tune_freq_hz;
 
 /* ---------------------------------------------------------------- stubs -- */
 
 static int s_cols = 115, s_rows = 27;
 
 /* The music waterfall's image cells; nothing in this test draws pixels. */
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
@@ -80,6 +84,8 @@ static ls_tui_screen_t s_extra_screens[LS_TUI_MAX_SCREENS];
 
 static int s_rotates;
 static void on_rotate(void) { s_rotates++; }
+static int s_keylights;
+static void on_keylight(void) { s_keylights++; }
 
 static tui_cell g_back[140 * 70];
 static tui_cell g_front[140 * 70];
@@ -96,6 +102,8 @@ static void setup(int cols, int rows)
     s_consume = false;
     s_rotates = 0;
     ls_tui_screen_set_rotate_cb(on_rotate);
+    s_keylights = 0;
+    ls_tui_screen_set_keylight_cb(on_keylight);
 
     /* Registration is idempotent per process: the router keeps a static
        table, so register once and reset the selection between cases. */
@@ -187,13 +195,15 @@ LS_CASE(opening_keeps_body_input_dismiss_only_but_allows_tab_touch)
     LS_EQ_INT(s_keys_seen[0], before);
     LS_CHECK(!ls_anim_active());
 
+    /* Upright, where the tabs are. */
+    setup(54, 71);
     ls_anim_start(0, "TEST", TUI_CYAN);
     ls_tui_router_draw(&g_sf);
     /* Find a column that belongs to another visible tab. */
     bool switched = false;
-    for (int col = 0; col < 115 && !switched; col++) {
+    for (int col = 0; col < 54 && !switched; col++) {
         ls_anim_start(0, "TEST", TUI_CYAN);
-        LS_CHECK(ls_tui_router_touch(col, 1));
+        LS_CHECK(ls_tui_router_touch(col, 3));
         switched = ls_tui_screen_current() != 0;
     }
     LS_CHECK(switched);
@@ -226,9 +236,51 @@ LS_CASE(f11_rotates_too)
     LS_EQ_INT(1, s_rotates);
 }
 
-LS_CASE(tapping_a_tab_selects_that_screen)
+/* Four tabs here, so F8 is free: it toggles the keyboard light and stays
+   on the screen it was pressed on. */
+LS_CASE(f8_toggles_the_keyboard_light)
 {
     setup(115, 27);
+    ls_tui_screen_show(2);
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(1, s_keylights);
+    LS_EQ_INT(2, ls_tui_screen_current());
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(2, s_keylights);
+    /* F1..F4 are still the tabs. */
+    LS_CHECK(ls_tui_router_key(LS_TK_F2, 0));
+    LS_EQ_INT(1, ls_tui_screen_current());
+    LS_EQ_INT(2, s_keylights);
+}
+
+LS_CASE(f8_without_the_hook_changes_nothing)
+{
+    setup(115, 27);
+    ls_tui_screen_set_keylight_cb(NULL);
+    ls_tui_screen_show(3);
+    LS_CHECK(ls_tui_router_key(LS_TK_F8, 0));
+    LS_EQ_INT(0, s_keylights);
+    LS_EQ_INT(3, ls_tui_screen_current());
+}
+
+static bool grid_has(const char *needle)
+{
+    char line[160];
+    for (int y = 0; y < s_rows; y++) {
+        int k = 0;
+        for (int x = 0; x < s_cols && k + 1 < (int)sizeof(line); x++) {
+            const char c = g_back[(size_t)y * s_cols + x].ch;
+            line[k++] = (c >= 0x20 && c < 0x7F) ? c : ' ';
+        }
+        line[k] = 0;
+        if (strstr(line, needle)) return true;
+    }
+    return false;
+}
+
+LS_CASE(tapping_a_tab_selects_that_screen)
+{
+    setup(54, 71);
     /* Walk every column of the strip. Each one either selects the screen whose
        label covers it or is a gap, and no column may select the wrong one. */
     for (int want = 0; want < 4; want++) {
@@ -236,7 +288,7 @@ LS_CASE(tapping_a_tab_selects_that_screen)
         for (int x = 0; x < s_cols; x++) {
             ls_tui_screen_show(0);
             ls_tui_router_draw(&g_sf);
-            ls_tui_router_touch(x, 1);
+            ls_tui_router_touch(x, 3);
             if (ls_tui_screen_current() == want && want != 0) hits++;
         }
         if (want) LS_CHECK_MSG(hits > 0, "no column selects screen %d", want);
@@ -247,9 +299,9 @@ LS_CASE(a_tap_on_the_strip_never_reaches_the_screen)
 {
     /* A miss between two tabs must be swallowed. Letting it through would
        reach the body handler and move a selection the user was not touching. */
-    setup(115, 27);
+    setup(54, 71);
     memset(s_keys_seen, 0, sizeof(s_keys_seen));
-    for (int x = 0; x < s_cols; x++) ls_tui_router_touch(x, 1);
+    for (int x = 0; x < s_cols; x++) ls_tui_router_touch(x, 3);
     for (int i = 0; i < 4; i++)
         LS_EQ_INT(0, s_keys_seen[i]);
 }
@@ -259,14 +311,14 @@ LS_CASE(the_body_maps_to_up_enter_and_down_by_thirds)
     setup(115, 27);
     s_consume = true;
 
-    int body_top = 2, body_h = s_rows - 3;
+    int body_top = 1, body_h = s_rows - 1;
     ls_tui_screen_show(0);
 
     /* Top third. */
     ls_tui_router_touch(50, body_top);
     LS_EQ_INT(LS_TK_UP, s_last_key[0]);
 
-    /* Bottom third, one row above the hint bar. */
+    /* Bottom third: the page runs to the last row. */
     ls_tui_router_touch(50, body_top + body_h - 1);
     LS_EQ_INT(LS_TK_DOWN, s_last_key[0]);
 
@@ -275,19 +327,46 @@ LS_CASE(the_body_maps_to_up_enter_and_down_by_thirds)
     LS_EQ_INT(LS_TK_ENTER, s_last_key[0]);
 }
 
-LS_CASE(the_last_row_opens_the_key_list_and_anything_closes_it)
+LS_CASE(f10_opens_the_key_list_over_a_page_that_runs_to_the_last_row)
 {
     setup(115, 27);
+    s_consume = true;
+    memset(s_keys_seen, 0, sizeof(s_keys_seen));
     LS_CHECK(ls_tui_router_touch(10, s_rows - 1));
+    LS_EQ_INT(LS_TK_DOWN, s_last_key[0]);       /* the last row is the page's */
+
+    /* No row of key names round the page, and the list is one key away. */
+    ls_tui_router_draw(&g_sf);
+    LS_CHECK(!grid_has("F10") && !grid_has("F1 ") && !grid_has("H hint"));
+    s_consume = false;
+    LS_CHECK(ls_tui_router_key(LS_TK_F10, 0));
+    s_consume = true;
+    ls_tui_router_draw(&g_sf);
+    LS_CHECK(grid_has("TAP HERE"));
 
     memset(s_keys_seen, 0, sizeof(s_keys_seen));
     LS_CHECK(ls_tui_router_touch(50, 10));
     LS_EQ_INT(0, s_keys_seen[0]);
 
     /* And it is now closed, so the next tap behaves normally. */
-    s_consume = true;
     ls_tui_router_touch(50, 3);
     LS_CHECK(s_keys_seen[0] > 0);
+}
+
+LS_CASE(with_the_tabs_on_the_drop_down_the_page_has_every_row_but_the_status)
+{
+    static const int G[][2] = { { 118, 31 }, { 45, 27 }, { 54, 71 } };
+    for (unsigned i = 0; i < sizeof(G) / sizeof(G[0]); i++) {
+        setup(G[i][0], G[i][1]);
+        ls_tui_screen_hide_tabs(true);
+        s_consume = true;
+        ls_tui_router_draw(&g_sf);
+        LS_CHECK(ls_tui_router_touch(20, 1));
+        LS_EQ_INT(LS_TK_UP, s_last_key[0]);
+        LS_CHECK(ls_tui_router_touch(20, s_rows - 1));
+        LS_EQ_INT(LS_TK_DOWN, s_last_key[0]);
+        ls_tui_screen_hide_tabs(false);
+    }
 }
 
 LS_CASE(function_keys_select_screens_and_do_not_reach_them)
@@ -539,21 +618,6 @@ LS_CASE(the_badge_is_steady_with_or_without_unread_messages)
 
 /* Anywhere on the grid, as text, with the non-printing cells as spaces. The
    key list is drawn over the body, so this is how a case sees it open. */
-static bool grid_has(const char *needle)
-{
-    char line[160];
-    for (int y = 0; y < s_rows; y++) {
-        int k = 0;
-        for (int x = 0; x < s_cols && k + 1 < (int)sizeof(line); x++) {
-            const char c = g_back[(size_t)y * s_cols + x].ch;
-            line[k++] = (c >= 0x20 && c < 0x7F) ? c : ' ';
-        }
-        line[k] = 0;
-        if (strstr(line, needle)) return true;
-    }
-    return false;
-}
-
 LS_CASE(the_status_rows_words_start_where_the_corner_padding_ends)
 {
     /* Backgrounds and text both stay inside the physical corner margin. */
@@ -597,50 +661,30 @@ LS_CASE(status_taps_do_not_open_help_and_titles_follow_every_switch)
             ls_tui_router_draw(&g_sf);
             char row[160];
             status_row(row, sizeof(row));
-            LS_CHECK_MSG(!strncmp(row + 3, "14:32Z  LAKESHARK", 17), "%s", row);
+            /* Sideways, with no drop-down, the wordmark is the way HOME. */
+            const bool way = geom[g][0] > geom[g][1] && order[i];
+            LS_CHECK_MSG(!strncmp(row + 3, way ? "14:32Z  < HOME   " : "14:32Z  LAKESHARK", 17), "%s", row);
             LS_CHECK(strstr(row, "[?") == NULL && strchr(row, ']') == NULL);
             LS_CHECK_MSG(strstr(row, ls_tui_screen_name(order[i])),
                          "screen %d has stale title: %s", order[i], row);
             for (int c = 0; c < s_cols; c++) {
                 LS_CHECK(ls_tui_router_touch(c, 0));
                 ls_tui_router_draw(&g_sf);
-                LS_CHECK_MSG(!grid_has("KEYS"), "status tap %d opened help", c);
-                LS_EQ_INT(order[i], ls_tui_screen_current());
+                LS_CHECK_MSG(!grid_has("TAP HERE"), "status tap %d opened help", c);
+                LS_EQ_INT(way && c <= 3 + 8 + 9 ? 0 : order[i], ls_tui_screen_current());
+                ls_tui_screen_show(order[i]);
+                ls_tui_router_draw(&g_sf);
             }
         }
         LS_EQ_INT(0, s_rotates);
         LS_CHECK(ls_tui_router_key(LS_TK_F10, 0));
         ls_tui_router_draw(&g_sf);
-        LS_CHECK(grid_has("KEYS"));
+        LS_CHECK(grid_has("TAP HERE") && !grid_has("SHIFT TAB"));      /* no keyboard: what a finger does */
         LS_CHECK(ls_tui_router_key(LS_TK_ESC, 0));
         ls_tui_router_draw(&g_sf);
-        LS_CHECK(!grid_has("KEYS"));
+        LS_CHECK(!grid_has("TAP HERE"));
         ls_tui_status_set_clock("");
     }
-}
-
-LS_CASE(the_hint_row_keeps_its_words_off_the_bottom_corners)
-{
-    /* Landscape has a hint row along the bottom edge, which reaches
-       the other two corners. It kept one column clear at each end already;
-       a pad of three moves the hint and its tail in by two more, together. */
-    setup(120, 32);
-    s_corner_pad = 3;
-    ls_tui_router_draw(&g_sf);
-
-    const tui_cell *last = &g_back[(size_t)(s_rows - 1) * s_cols];
-    for (int x = 0; x < 3; x++)
-        LS_CHECK_MSG(last[x].ch == ' ' && last[s_cols - 1 - x].ch == ' ',
-                     "corner cell %d of the hint row carries '%c' / '%c'",
-                     x, last[x].ch, last[s_cols - 1 - x].ch);
-    for(int x=0;x<3;x++) {
-        LS_EQ_INT(last[x].attr,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK|TUI_BRIGHT));
-        LS_EQ_INT(last[s_cols-1-x].attr,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK|TUI_BRIGHT));
-    }
-    LS_CHECK_MSG(last[3].ch == 'H',
-                 "the hint does not start where the padding ends");
-    LS_CHECK_MSG(last[s_cols - 4].ch == 'n',
-                 "the tail does not end where the padding starts");
 }
 
 LS_CASE(the_thirteenth_app_is_reachable_and_capacity_is_bounded)
@@ -684,64 +728,6 @@ LS_CASE(screen_lock_consumes_keys_and_taps_without_changing_app)
     LS_CHECK(ls_tui_screen_current() == 0);
 }
 
-
-/* THE LANDSCAPE TAB STRIP IS CENTRED, not run out from the left edge.
-
-   This is the third time a landscape bar has ended up hugging an edge and
-   the second time on this strip, so it gets a test rather than another
-   apology. Portrait never showed it: there the tabs are boxes that divide
-   the whole width between them, so they cannot bunch. The landscape branch
-   is a plain run of words, and a run has to be PLACED - drawn from column
-   one it sat in columns 1..44 of a 118 column panel with seventy columns of
-   nothing beside it.
-
-   Measured as the gap either side of the ink, which is the thing the eye
-   actually judges, rather than as a column number that moves whenever a
-   screen is renamed. */
-LS_CASE(the_landscape_tab_strip_is_centred_not_flush_left)
-{
-    setup(118, 31);
-    s_corner_pad = 0;
-    ls_tui_router_draw(&g_sf);
-
-    /* The strip is the row the tab hit boxes were recorded on. Find the ink
-       on it and measure what is left on each side. */
-    /* The strip is the row carrying TWO tab names. The status row above it
-       contains an H in LAKESHARK, which is what a looser search found. */
-    int row = -1, first = -1, last = -1;
-    char line[160];
-    for (int y = 0; y < s_rows && row < 0; y++) {
-        int k = 0;
-        for (int x = 0; x < s_cols && k + 1 < (int)sizeof(line); x++) {
-            const char c = g_back[(size_t)y * s_cols + x].ch;
-            line[k++] = (c >= 0x20 && c < 0x7F) ? c : ' ';
-        }
-        line[k] = 0;
-        if (strstr(line, "HOME") && strstr(line, "P25")) row = y;
-    }
-    LS_CHECK_MSG(row >= 0, "no tab strip row found in landscape");
-    if (row < 0) return;
-
-    for (int x = 0; x < s_cols; x++) {
-        const char c = g_back[(size_t)row * s_cols + x].ch;
-        if (c > 0x20 && c < 0x7F) { if (first < 0) first = x; last = x; }
-    }
-    LS_CHECK_MSG(first >= 0, "the tab strip row is empty");
-    if (first < 0) return;
-
-    const int left = first;
-    const int right = s_cols - 1 - last;
-    /* Centred to within a column - an odd remainder cannot be split evenly
-       and one cell is invisible. */
-    const int skew = left > right ? left - right : right - left;
-    LS_CHECK_MSG(skew <= 1,
-                 "tab strip ink in [%d,%d] of %d: %d columns left, %d right",
-                 first, last, s_cols, left, right);
-    /* And it is genuinely a run in the middle, not one label stretched. */
-    LS_CHECK_MSG(left > 4,
-                 "the strip starts at column %d - that is flush left, which "
-                 "is the bug this case exists for", first);
-}
 
 static int s_alert_calls;
 void ls_notify_alert_hw(bool ring, bool vibe)
@@ -800,19 +786,21 @@ LS_CASE(sweep_views_mute_and_drawn_touch_bounds_in_both_orientations) {
         LS_CHECK(ls_scr_sweep.touch(3,contact));ls_sweep_settings_get(&s);LS_CHECK(!s.hunt);
         for(int mode=0;mode<2;mode++) {
             tui_fill(&g_sf,tui_surface_rect(&g_sf),' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));ls_scr_sweep.draw(&g_sf,a);
-            LS_CHECK(grid_has(mode?"HUNT /":"LIST /"));LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_SCREEN),5);
+            LS_CHECK(grid_has(mode?"HUNT /":"LIST /"));
+            /* START, FIND in HUNT only, MUTE, VIEW, ROOM, OPTIONS. */
+            const int keys=5+mode,mute=1+mode;LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_SCREEN),keys);
             int previous=-1,bar_y=-1;
-            for(int b=0;b<5;b++) {
+            for(int b=0;b<keys;b++) {
                 int x,y,w,h;LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,b,&x,&y,&w,&h));LS_CHECK(w>=6 && h>=3 && x>previous);previous=x+w-1;
                 if(bar_y<0) bar_y=y;
                 LS_EQ_INT(y,bar_y);
                 LS_EQ_INT(ls_btn_hit(x,y),b);LS_EQ_INT(ls_btn_hit(x+w-1,y+h-1),b);LS_EQ_INT(ls_btn_hit(x+w,y+h/2),-1);
             }
-            int x,y,w,h;ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,2,&x,&y,&w,&h);
+            int x,y,w,h;ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,mute,&x,&y,&w,&h);
             LS_CHECK(ls_scr_sweep.touch(x+w/2,y+h/2));ls_sweep_settings_get(&s);LS_CHECK(s.alerts_muted && s.muted==2 && s.enabled==15);
             ls_scr_sweep.draw(&g_sf,a);LS_CHECK(grid_has("MUTED"));LS_CHECK(ls_scr_sweep.key(LS_TK_CHAR,'m'));ls_sweep_settings_get(&s);LS_CHECK(!s.alerts_muted);
             if(mode) {LS_CHECK(grid_has("COLD"));LS_CHECK(grid_has("HOT"));LS_CHECK(ls_scr_sweep.key(LS_TK_CHAR,'b'));}
-            ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,3,&x,&y,&w,&h);LS_CHECK(ls_scr_sweep.touch(x+w-1,y+h-1));
+            ls_btn_rect_slot(LS_BTN_SLOT_SCREEN,mute+1,&x,&y,&w,&h);LS_CHECK(ls_scr_sweep.touch(x+w-1,y+h-1));
         }
         ls_scr_sweep.draw(&g_sf,a);LS_CHECK(grid_has("LIST /"));
         ls_sweep_clear();ls_sweep_match_t near={.category=SW_TRACKER,.state=SW_STATE_NEAR,.label="near tag"};uint8_t mac[6]={1,2,3,4,5,6};

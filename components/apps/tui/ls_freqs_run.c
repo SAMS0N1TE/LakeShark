@@ -3,15 +3,18 @@
    console does what the screen does. The model is ls_freqs.c. */
 #include "ls_freqs.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
 #include "ls_app.h"
+#include "ls_freqs_learned.h"
 #include "ls_notify.h"
 #include "ls_tui_screen.h"
 #include "ls_textpack.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "scan_engine.h"
 #include "lakeshark_backend.h"
 #include "apps/fm/fm_hf.h"
@@ -21,6 +24,7 @@
 #include "esp_console.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #endif
 
 /* The two hand-offs that open their own app, after their own checks. */
@@ -211,9 +215,49 @@ static ls_act_status_t a_save(const ls_args_t *in, ls_val_t *out)
     return ok ? LS_ACT_OK : LS_ACT_FAILED;
 }
 
+/* What the scanner learned goes to its bank; shown now, it is read again. */
+static void ls_freqs_card_learned(void)
+{
+    if (ls_freqs_learned_write(false) > 0 && !strcasecmp(ls_freqs_bank(ls_freqs_which()), "learned")) ls_freqs_dirty();
+}
+
+/* The card's work for FREQS, one task for as long as there is any. A bank of
+   two thousand lines, or a card with many files, must not hold a frame. */
+#if defined(ESP_PLATFORM) && defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+static atomic_bool s_card_runs;
+static void card_task(void *arg)
+{
+    (void)arg;
+    /* The card only: no NVS and no internal flash, so the stack may be PSRAM. */
+    if (ls_freqs_looking()) ls_freqs_card_learned();
+    /* A tick off between pieces: a bank picked meanwhile gets the lock. */
+    while (ls_freqs_card_step(48)) vTaskDelay(1);
+    atomic_store(&s_card_runs, false);      /* more asked for since: the next frame starts one */
+    vTaskDeleteWithCaps(NULL);
+}
+static bool card_start(void)
+{
+    bool off = false;
+    if (!atomic_compare_exchange_strong(&s_card_runs, &off, true)) return true;
+    if (xTaskCreateWithCaps(card_task, "freqs_card", 6144, NULL, 1, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) return true;
+    atomic_store(&s_card_runs, false);
+    return false;
+}
+#define CARD_WORKER card_start
+void ls_freqs_card_open(void) { ls_freqs_look(); }
+#else
+#define CARD_WORKER NULL
+void ls_freqs_card_open(void)
+{
+    ls_freqs_card_learned();
+    ls_freqs_look();
+}
+#endif
+
 void ls_freqs_register(void)
 {
     ls_freqs_lock_init();
+    ls_freqs_card_worker(CARD_WORKER);
     ls_action_register("freq.save", "ssss", LS_CAP_STORE, a_save,
                        LS_TEXT(t_ls_freqs_run_save_help, "keep a frequency in FREQS mine.csv: MHz, mode, name, app"));
     ls_action_register("freq.tune", "sss", LS_CAP_TUNE, a_tune,

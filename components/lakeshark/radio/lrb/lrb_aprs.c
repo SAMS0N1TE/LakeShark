@@ -27,6 +27,7 @@
      lrb aprs gate <LoRa MHz> <AFSK MHz> <GATECALL> [secs N] [dbm N] [sf N] [bw kHz]
      lrb aprs gatetest [LoRa MHz] [AFSK MHz] [n]   [dbm N] [pa N] [sf N] [bw kHz]
    The destination (tocall) is APZLSK, the experimental block. */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 
 #include <ctype.h>
@@ -1001,7 +1002,7 @@ int16_t *lrb_aprs_audio(const uint8_t *frame, size_t len, unsigned pre, bool fla
     afsk_t a;
     afsk_init(&a, &b, flat);
     const size_t cap = b.n * FS / BAUD + 64;
-    int16_t *pcm = heap_caps_malloc(cap * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t *pcm = ls_mem_plain(heap_caps_malloc(cap * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (pcm) *n = afsk_gen(&a, pcm, cap);
     heap_caps_free(b.b);
     return pcm;

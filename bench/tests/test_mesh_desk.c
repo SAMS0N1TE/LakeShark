@@ -43,15 +43,15 @@ static ls_mesh_chan_t CH[3] = { { "Public", "x", true }, { "LAKE", "abcd", false
 LS_CASE(conversations_are_channels_then_nodes)
 {
     ls_mesh_msg_t m[] = {
-        msg(100, false, NULL, 0, "NORTHFIELD: up on the hill"),
+        msg(100, false, NULL, 0, "NORTH: up on the hill"),
         msg(110, true, NULL, 0, "SHARK: copy"),
         msg(120, false, GONE, 0, "OLD: are you there"),
-        msg(130, false, NULL, 1, "TILTON: net at seven"),
-        msg(140, false, KB, 0, "KB1QWE: on the lake today"),
+        msg(130, false, NULL, 1, "HARBOR: net at seven"),
+        msg(140, false, KB, 0, "N0CALL: on the lake today"),
         msg(150, true, KB, 0, "SHARK: yes"),
     };
-    ls_mesh_peer_t p[] = { peer(NF, "NORTHFIELD", LS_MESH_ROLE_REPEATER, 90, -74, 11),
-                           peer(KB, "KB1QWE", LS_MESH_ROLE_CHAT, 95, -88, 7) };
+    ls_mesh_peer_t p[] = { peer(NF, "NORTH", LS_MESH_ROLE_REPEATER, 90, -74, 11),
+                           peer(KB, "N0CALL", LS_MESH_ROLE_CHAT, 95, -88, 7) };
     ls_meshd_conv_t c[12];
     ls_meshd_read_t read = { 0 };
     const int n = ls_meshd_convs(c, 12, m, 6, CH, 3, p, 2, &read);
@@ -65,7 +65,7 @@ LS_CASE(conversations_are_channels_then_nodes)
     LS_EQ_STR(c[1].name, "LAKE");
     LS_EQ_INT(c[1].unread, 1);
     LS_EQ_STR(c[2].id, KB);
-    LS_EQ_STR(c[2].name, "KB1QWE");
+    LS_EQ_STR(c[2].name, "N0CALL");
     LS_CHECK(c[2].heard);
     LS_EQ_INT(c[2].total, 2);
     LS_EQ_INT(c[2].unread, 1);
@@ -74,7 +74,7 @@ LS_CASE(conversations_are_channels_then_nodes)
     LS_EQ_STR(c[3].id, GONE);
     LS_EQ_STR(c[3].name, "00000000");
     LS_CHECK(!c[3].heard);
-    LS_EQ_STR(c[4].name, "NORTHFIELD");
+    LS_EQ_STR(c[4].name, "NORTH");
     LS_EQ_INT(c[4].total, 0);
     LS_EQ_INT(c[4].role, LS_MESH_ROLE_REPEATER);
     /* A message is in one conversation and no other. */
@@ -96,7 +96,7 @@ LS_CASE(unread_is_what_arrived_since_it_was_looked_at)
 {
     ls_mesh_msg_t m[8] = {
         msg(100, false, NULL, 0, "A: one"),
-        msg(110, false, KB, 0, "KB1QWE: dm one"),
+        msg(110, false, KB, 0, "N0CALL: dm one"),
         msg(120, false, NULL, 0, "A: two"),
     };
     int n = 3;
@@ -140,23 +140,23 @@ LS_CASE(unread_is_what_arrived_since_it_was_looked_at)
 LS_CASE(a_message_is_split_into_who_and_what)
 {
     char who[24];
-    ls_mesh_msg_t m = msg(1, false, NULL, 0, "NORTHFIELD: up: on the hill");
+    ls_mesh_msg_t m = msg(1, false, NULL, 0, "NORTH: up: on the hill");
     LS_EQ_STR(ls_meshd_split(&m, who, sizeof(who)), "up: on the hill");
-    LS_EQ_STR(who, "NORTHFIELD");
+    LS_EQ_STR(who, "NORTH");
     m = msg(1, false, NULL, 0, "no name in this one");
     LS_EQ_STR(ls_meshd_split(&m, who, sizeof(who)), "no name in this one");
     LS_EQ_STR(who, "");
     /* The message's own sender field wins, with or without the name still in the text. */
-    m = msg(1, false, NULL, 0, "KB1QWE: hello");
-    strcpy(m.sender, "KB1QWE");
+    m = msg(1, false, NULL, 0, "N0CALL: hello");
+    strcpy(m.sender, "N0CALL");
     LS_EQ_STR(ls_meshd_split(&m, who, sizeof(who)), "hello");
     m = msg(1, false, NULL, 0, "see: this");
-    strcpy(m.sender, "KB1QWE");
+    strcpy(m.sender, "N0CALL");
     LS_EQ_STR(ls_meshd_split(&m, who, sizeof(who)), "see: this");
-    LS_EQ_STR(who, "KB1QWE");
+    LS_EQ_STR(who, "N0CALL");
     LS_EQ_STR(ls_meshd_split(&m, NULL, 0), "see: this");
     /* Find is case-blind over both. */
-    LS_CHECK(ls_meshd_match(&m, "kb1"));
+    LS_CHECK(ls_meshd_match(&m, "n0c"));
     LS_CHECK(ls_meshd_match(&m, "THIS"));
     LS_CHECK(ls_meshd_match(&m, ""));
     LS_CHECK(!ls_meshd_match(&m, "lake"));
@@ -202,8 +202,8 @@ LS_CASE(lines_wrap_at_spaces_and_never_lose_a_character)
 LS_CASE(nodes_sort_by_any_column_and_blanks_go_last)
 {
     ls_mesh_peer_t p[] = {
-        peer("AA00000000000001", "NORTHFIELD", LS_MESH_ROLE_REPEATER, 900, -74, 11.2f),
-        peer("AA00000000000002", "KB1QWE", LS_MESH_ROLE_CHAT, 950, -88, 7.4f),
+        peer("AA00000000000001", "NORTH", LS_MESH_ROLE_REPEATER, 900, -74, 11.2f),
+        peer("AA00000000000002", "N0CALL", LS_MESH_ROLE_CHAT, 950, -88, 7.4f),
         peer("AA00000000000003", "", LS_MESH_ROLE_CHAT, 800, -113, -6.5f),
         peer("AA00000000000004", "WEIR TEMP", LS_MESH_ROLE_SENSOR, 0, 0, 0),     /* saved, never heard */
     };

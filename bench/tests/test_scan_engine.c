@@ -221,6 +221,12 @@ void vTaskDelay(TickType_t ticks)
         (nfm_open_hz == ANY_HZ || nfm_open_hz == receiver.requested_center_hz) &&
         now - last_tune_us >= 130000)
         FM.squelch_open = true;
+    if (scenario == 49 && now >= 1200000 && now < 3000000) scan_engine_hold(true);
+    if (scenario == 49 && now >= 3000000) scan_engine_hold(false);
+    if ((scenario == 48 || scenario == 49) && now >= 1500000) {        /* the call on the open channel ends */
+        nfm_open_hz = 0;
+        FM.squelch_open = false;
+    }
     if (scenario == 13 && now >= 700000)
         nfm_open_hz = channels[0].freq_hz;
     if (tune_count && !phase && scenario != 20) {
@@ -301,11 +307,11 @@ static void run(int which, int ms)
         mock_sdr_owned = which == 18;
         mock_sdr_present = mock_sdr_owned;
         if (which == 18) mock_saved_radio = LS_RSEL_SDR_RTL;
-        channels[0].freq_hz = 88000000;
+        channels[0].freq_hz = 80000000;
         channels[1].freq_hz = 162550000;
         channels[2].freq_hz = 450000000;
         if (which == 16) channels[1].freq_hz = 2800000000u;
-        if (which == 16) channels[2].freq_hz = 100000000;
+        if (which == 16) channels[2].freq_hz = 83000000;
         if (which == 19) {
             channels[1].freq_hz = 1550000000;
             channels[2].freq_hz = 3000000000u;
@@ -314,7 +320,7 @@ static void run(int which, int ms)
     if (which == 21) {
         mock_lr_radio = mock_sdr_present = mock_sdr_lora_range = true;
         mock_saved_radio = LS_RSEL_SDR_RTL;
-        channels[0].freq_hz = 88000000;
+        channels[0].freq_hz = 80000000;
         channels[1].freq_hz = 162550000;
         channels[2].freq_hz = 450000000;
     }
@@ -330,9 +336,9 @@ static void run(int which, int ms)
            reject these frequencies before the app falls through to SDR open. */
         mock_lr_radio = mock_sdr_present = mock_endpoint_metadata_unknown = true;
         mock_saved_radio = LS_RSEL_LORA;
-        channels[0].freq_hz = 90000000u;     /* outside the LR2021's 104-2740 MHz */
+        channels[0].freq_hz = 80000000u;     /* outside the LR2021's 84-2740 MHz */
         channels[1].freq_hz = 2900000000u;
-        channels[2].freq_hz = 100000000u;
+        channels[2].freq_hz = 83000000u;
     }
     s_fg_mode = -1;
     s_order_n = 0;
@@ -348,7 +354,7 @@ static void run(int which, int ms)
         mock_lr_radio = true;
         mock_saved_radio = which == 30 ? LS_RSEL_NONE : LS_RSEL_LORA;
         FM.lr_iq_active = true;
-        if (which == 30) channels[0].freq_hz = 103987500;
+        if (which == 30) channels[0].freq_hz = 83987500;
     }
     scenario = which;
     phase = tune_count = 0;
@@ -367,7 +373,7 @@ static void run(int which, int ms)
     if (which == 13) channels[0].flags |= SCAN_FLAG_PRIORITY;
     if (which == 13) scan_engine_set_priority_ms(500);
     if (which == 29) {
-        scan_engine_set_band(103987500,104025000,12500);
+        scan_engine_set_band(83987500,84025000,12500);
         scan_engine_set_source(SCAN_SRC_BAND);
     }
     if (autosq_only) s_autosq_req = true;
@@ -441,7 +447,7 @@ LS_CASE(lr_scan_skips_first_unsupported_frequency_and_wraps_supported_list)
     LS_EQ_INT(tuned[1], 450000000);
     LS_EQ_INT(tuned[2], 162550000);
     for (int i = 0; i < tune_count && i < 32; ++i)
-        LS_CHECK(tuned[i] != 88000000);
+        LS_CHECK(tuned[i] != 80000000);
     LS_CHECK(scan_engine_active());
 }
 
@@ -452,7 +458,7 @@ LS_CASE(lr_scan_mixed_list_continues_after_unsupported_entry)
     LS_EQ_INT(tuned[0], 162550000);
     LS_CHECK(tuned[1] == 450000000 || tuned[1] == 162550000);
     for (int i = 0; i < tune_count && i < 32; ++i)
-        LS_CHECK(tuned[i] != 88000000);
+        LS_CHECK(tuned[i] != 80000000);
 }
 
 LS_CASE(lr_scan_all_unsupported_idles_with_reason_and_no_tunes)
@@ -472,7 +478,7 @@ LS_CASE(sdr_scan_does_not_apply_lr_frequency_restrictions)
        not reject the channel. */
     run(18, 350);
     LS_CHECK(tune_count > 0);
-    LS_EQ_INT(tuned[0], 88000000);
+    LS_EQ_INT(tuned[0], 80000000);
 }
 
 LS_CASE(sdr_scan_skips_channels_outside_its_advertised_ranges)
@@ -481,7 +487,7 @@ LS_CASE(sdr_scan_skips_channels_outside_its_advertised_ranges)
     LS_CHECK(tune_count >= 2);
     LS_EQ_INT(tuned[0], 162550000);
     for (int i = 0; i < tune_count && i < 32; ++i)
-        LS_CHECK(tuned[i] != 88000000);
+        LS_CHECK(tuned[i] != 80000000);
 }
 
 LS_CASE(channel_capability_snapshot_reads_registry_once_per_list_pass)
@@ -520,7 +526,7 @@ LS_CASE(lr_p25_scan_uses_the_noncontiguous_receiver_ranges)
     LS_CHECK(tune_count > 0);
     LS_EQ_INT(tuned[0], 1550000000);
     for (int i = 0; i < tune_count && i < 32; ++i) {
-        LS_CHECK(tuned[i] != 88000000);
+        LS_CHECK(tuned[i] != 80000000);
         LS_CHECK(tuned[i] != 3000000000u);
     }
 }
@@ -530,7 +536,7 @@ LS_CASE(switching_to_band_source_rebuilds_after_lr_channel_filtering)
     run(20, 650);
     LS_CHECK(tune_count >= 2);
     LS_EQ_INT(scan_engine_get_source(), SCAN_SRC_BAND);
-    LS_CHECK(tuned[0] != 88000000);
+    LS_CHECK(tuned[0] != 80000000);
 }
 
 LS_CASE(explicit_unsupported_tune_skips_only_that_channel_for_the_session)
@@ -621,6 +627,36 @@ LS_CASE(nfm_scan_holds_a_channel_the_squelch_opens_on)
     LS_EQ_INT(scan_engine_current(), 0);
     LS_EQ_INT(scan_engine_phase(), SCAN_PHASE_HELD);
 }
+/* A stop is kept with its frequency and how long the call was, without the
+   hang; one that HOLD made is not a stop. */
+LS_CASE(a_stop_on_a_signal_is_kept_and_a_manual_hold_is_not)
+{
+    scan_stop_t got[SCAN_STOPS_MAX];
+    const int before = scan_engine_stops(got, SCAN_STOPS_MAX);
+    run(2, 1450);
+    LS_EQ_INT(scan_engine_stops(got, SCAN_STOPS_MAX), before);
+    const int hang = scan_engine_get_hang_ms();
+    nfm_squelch = 30; nfm_iq = 0.05f; nfm_open_hz = 150012500;
+    scan_engine_set_hang_ms(500);
+    run(48, 3500);
+    nfm_reset();
+    scan_engine_set_hang_ms(hang);
+    LS_CHECK(tune_count >= 3);
+    LS_EQ_INT(scan_engine_stops(got, SCAN_STOPS_MAX), before + 1);
+    LS_EQ_INT(got[0].hz, 150012500);
+    LS_EQ_INT(got[0].mode, SCAN_MODE_NFM);
+    LS_CHECK_MSG(got[0].held_ms > 700 && got[0].held_ms < 1500, "held %u ms", (unsigned)got[0].held_ms);
+    LS_EQ_INT(scan_engine_stops(got, 0), 0);
+    /* HOLD pressed on a stop and let go long after the call: only the call counts. */
+    nfm_squelch = 30; nfm_iq = 0.05f; nfm_open_hz = 150012500;
+    scan_engine_set_hang_ms(500);
+    run(49, 5000);
+    nfm_reset();
+    scan_engine_hold(false);
+    scan_engine_set_hang_ms(hang);
+    LS_EQ_INT(scan_engine_stops(got, SCAN_STOPS_MAX), before + 2);
+    LS_CHECK_MSG(got[0].held_ms > 700 && got[0].held_ms < 1500, "held %u ms with HOLD on", (unsigned)got[0].held_ms);
+}
 LS_CASE(nfm_scan_does_not_hold_with_the_squelch_closed)
 {
     nfm_squelch = 30; nfm_iq = 0.05f;
@@ -696,7 +732,7 @@ LS_CASE(scan_audio_is_closed_during_search_and_decoder_changes)
 
 LS_CASE(nfm_tune_restores_the_channels_receive_tone)
 {
-    scan_channel_t channel={.name="Tone",.freq_hz=154785000,.mode=SCAN_MODE_NFM,
+    scan_channel_t channel={.name="Tone",.freq_hz=155000000,.mode=SCAN_MODE_NFM,
                             .rsv=2,.flags=SCAN_FLAG_ENABLED | SCAN_FLAG_TONE_HIGH};
     scenario=0; tune_count=0;
     tune_to(&channel);
@@ -802,12 +838,12 @@ LS_CASE(lr_list_scan_stops_on_published_squelch_not_iq_level)
     LS_EQ_INT(scan_engine_phase(),SCAN_PHASE_HELD);
     nfm_reset();
 }
-LS_CASE(lr_band_scan_skips_below_104mhz_and_holds_open)
+LS_CASE(lr_band_scan_skips_below_84mhz_and_holds_open)
 {
-    nfm_reset(); nfm_open_hz=104012500;
+    nfm_reset(); nfm_open_hz=84012500;
     run(29,1200);
     LS_EQ_INT(tune_count,2);
-    LS_EQ_UINT(tuned[0],104000000); LS_EQ_UINT(tuned[1],104012500);
+    LS_EQ_UINT(tuned[0],84000000); LS_EQ_UINT(tuned[1],84012500);
     LS_EQ_INT(scan_engine_phase(),SCAN_PHASE_HELD); nfm_reset();
 }
 LS_CASE(lr_fallback_without_saved_picker_choice_filters_receive_range)
@@ -839,9 +875,9 @@ LS_CASE(lr_seek_quiet_lap_wraps_once_in_both_directions)
 LS_CASE(lr_seek_skips_below_receive_range_and_wraps_to_open_carrier)
 {
     seek_lr=true;
-    run_seek_range(-1,104000000,104012500,103987500,104012500);
+    run_seek_range(-1,84000000,84012500,83987500,84012500);
     seek_lr=false;
-    LS_EQ_INT(tune_count,1); LS_EQ_UINT(tuned[0],104012500);
+    LS_EQ_INT(tune_count,1); LS_EQ_UINT(tuned[0],84012500);
     LS_CHECK(!scan_engine_active()); LS_CHECK(seek_locked); nfm_reset();
 }
 

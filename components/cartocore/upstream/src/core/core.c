@@ -247,12 +247,42 @@ static inline void line_inside(cc_planes *p,cc_point a,cc_point b,uint8_t ink,ui
         if(twice<dx) { err+=dx; a.y+=sy; }
     }
 }
+/* Clip the sample interval, not the endpoints. Re-starting Bresenham at
+   an integer intersection changed the phase at every tile/window boundary.
+   With the strict comparisons below an exact half rounds toward a. The
+   product of two 32-bit spans plus the half-step fits in uint64_t. */
+static void clipped_line(cc_planes *p, cc_point a, cc_point b, uint8_t ink, uint8_t priority) {
+    const int sx=a.x<b.x?1:-1, sy=a.y<b.y?1:-1;
+    const int64_t dx=((int64_t)b.x-a.x)*sx, dy=((int64_t)b.y-a.y)*sy;
+    const int steep=dy>dx, step=steep?sy:sx;
+    const int64_t major=steep?dy:dx,minor=steep?dx:dy;
+    const int64_t origin=steep?a.y:a.x, limit=(steep?p->rows*4:p->cols*2)-1;
+    int64_t first=step>0?-origin:origin-limit;
+    int64_t last=step>0?limit-origin:origin;
+    if(first<0)first=0;
+    if(last>major)last=major;
+    if(first>last || !major)return;
+    uint64_t phase=(uint64_t)first*minor+(major-1)/2;
+    int64_t off=(int64_t)(phase/major);
+    phase-=off*(uint64_t)major;
+    int64_t x=(int64_t)a.x+sx*(steep?off:first);
+    int64_t y=(int64_t)a.y+sy*(steep?first:off);
+    for(int64_t k=first;k<=last;k++) {
+        dot(p,(int32_t)x,(int32_t)y,ink,priority);
+        if(steep)y+=sy;else x+=sx;
+        phase+=minor;
+        if(phase>=(uint64_t)major) {
+            phase-=major;
+            if(steep)x+=sx;else y+=sy;
+        }
+    }
+}
 void cc_line(cc_planes *p, cc_point a, cc_point b, uint8_t ink, uint8_t priority) {
     int32_t dx, dy, sx, sy, err;
     if(!p->native_unclipped_lines) {
         unsigned ca=region(a,p->cols*2,p->rows*4),cb=region(b,p->cols*2,p->rows*4);
         if(!(ca|cb)) line_inside(p,a,b,ink,priority);
-        else if(!(ca&cb) && cc_clip_line(p->cols*2,p->rows*4,&a,&b)) line_inside(p,a,b,ink,priority);
+        else if(!(ca&cb)) clipped_line(p,a,b,ink,priority);
         return;
     }
     dx = b.x > a.x ? b.x-a.x : a.x-b.x;
@@ -491,20 +521,26 @@ void (*cc_yield_hook)(void);
    state and country outlines MAP lays over (outlines.lso) carry it; motorways
    come in at 4 (trunk roads at 6, by class in ctile.c), main roads at 7, county lines (the data's
    boundaries are admin 4-8 in one class) and land-use shading at 8. */
-static int ink_shown(const cc_planes *p,uint8_t ink) {
-    if(!p->zoom) return 1;
+static int ink_at(unsigned zoom,uint8_t ink) {
+    if(!zoom) return 1;
     switch(ink) {
-    case CC_SERVICE: return p->zoom>=13;
-    case CC_MINOR: return p->zoom>=11;
-    case CC_SECONDARY: return p->zoom>=9;
-    case CC_RAIL: return p->zoom>=10;
-    case CC_BUILDING: return p->zoom>=15;
-    case CC_MOTORWAY: return p->zoom>=4;
-    case CC_MAJOR: return p->zoom>=7;
-    case CC_BOUNDARY: return p->zoom>=8;
-    case CC_PARK: case CC_WOOD: case CC_FARM: case CC_RESIDENTIAL: case CC_INDUSTRIAL: return p->zoom>=8;
+    case CC_SERVICE: return zoom>=13;
+    case CC_MINOR: return zoom>=11;
+    case CC_SECONDARY: return zoom>=9;
+    case CC_RAIL: return zoom>=10;
+    case CC_BUILDING: return zoom>=15;
+    case CC_MOTORWAY: return zoom>=4;
+    case CC_MAJOR: return zoom>=7;
+    case CC_BOUNDARY: return zoom>=8;
+    case CC_PARK: case CC_WOOD: case CC_FARM: case CC_RESIDENTIAL: case CC_INDUSTRIAL: return zoom>=8;
     default: return 1;
     }
+}
+static int ink_shown(const cc_planes *p,uint8_t ink) { return ink_at(p->zoom,ink); }
+int cc_style_shown(cc_style style,uint32_t type,unsigned zoom) {
+    if(zoom && style.minzoom>zoom) return 0;
+    if(!style.line && !style.fill) return 1;
+    return (style.fill && type==3 && ink_at(zoom,style.fill)) || (style.line && ink_at(zoom,style.line));
 }
 /* The national overview keeps every OSM river, one class: at z4 they drew a
    grey mesh over half the country. A river shows once it spans enough of the
@@ -540,7 +576,8 @@ void cc_raster(cc_planes *p, const cc_scene *scene) {
     cc_terrain_blit(p,scene); if(p->terrain_active) cc_terrain_palette(p);
     for (unsigned priority = 0; priority < 16; ++priority) {
         for (const cc_feature *f = scene->first[priority]; f; f = f->next) {
-            if(cc_yield_hook && !(++yield_n & 255u)) cc_yield_hook();
+            yield_n+=f->type==2?1+(unsigned)f->count/4:1; /* a record may hold many lines */
+            if(cc_yield_hook && yield_n>255) { yield_n=0; cc_yield_hook(); }
             if(f->terrain_feature && !p->terrain_strength) continue;
             if(p->zoom && f->style.minzoom>p->zoom) continue;
             if(f->bounds_valid && (f->bounds_max.x<0 || f->bounds_min.x>=p->cols*2 ||

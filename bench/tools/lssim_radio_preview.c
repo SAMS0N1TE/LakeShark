@@ -42,7 +42,7 @@ static const char *current_frequency(void)
 {
     static const char *fm_values[] = {"146.5200", "152.6000", "162.5500", "446.0000"};
     if (fm) return scanning ? fm_values[channel%4] : bank_b ? "152.6000" : "162.5500";
-    static const char *values[] = {"154.7700", "154.8000", "154.7850", "155.0100"};
+    static const char *values[] = {"154.9900", "155.0200", "155.0000", "155.0100"};
     return values[channel % 4];
 }
 

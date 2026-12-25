@@ -1,0 +1,12 @@
+# Waveshare ESP32-P4-WIFI6: the NANO's core board with 32 MB flash and no
+# Ethernet (board/variants/p4_wifi6.h). Layer it after
+# boards/nano_headless_ble.defaults, whose BLE, TLS and LoRa settings it
+# shares; this replaces the board choice, flash size and partition table.
+# Then p4_rev3 + nano_c5 for a rev 3 board with the C5 companion, and
+# nano_dsi for the desktop (LS_NANO_ETH stays off: no PHY on this board).
+CONFIG_LS_BOARD_P4_WIFI6=y
+CONFIG_LS_WIFI6_DESK=y
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="boards/partitions_32m.csv"

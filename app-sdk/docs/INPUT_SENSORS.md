@@ -141,8 +141,8 @@ no map capability or success-returning stub is advertised here.
 
 `apps/gamepad_tester` uses all input/device and motion calls.
 `apps/gps_sky` acquires/releases GPS, shows freshness/quality and plots the sky.
-`apps/track_viewer` pages tracks, waypoints and places into an app canvas (T/W/P);
-the track display samples every eighth point to bound app rendering memory.
+`apps/track_viewer` pages the saved track and the waypoints onto the board's own map;
+it keeps every eighth point to bound its memory.
 All three query `lap_caps` and handle absent hardware/data.
 
 Add `gps,imu,sd,desktop` to `LAPSIM_HW` as needed. Input backend flags can be

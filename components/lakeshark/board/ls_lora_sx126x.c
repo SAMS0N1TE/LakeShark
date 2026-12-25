@@ -2,6 +2,7 @@
    whole. See ls_lora.h for why BUSY and DIO1 shape it, and ls_lora_priv.h for
    what the dispatcher in ls_lora.c owns (SPI device, BUSY, packet buffer,
    reset, chip detection). */
+#include "../core/ls_mem_plain.h"
 #include "ls_lora.h"
 #include "ls_lora_priv.h"
 #include "ls_board_hw.h"
@@ -83,6 +84,7 @@ static const char *TAG = "ls_lora";
 
 /* Registers touched by hand. */
 #define REG_LORA_SYNCWORD   0x0740
+#define REG_LORA_RX_CRC     0x076B   /* bit 4: the last header announced a checksum */
 #define REG_OCP             0x08E7
 #define REG_RX_GAIN         0x08AC
 #define REG_TX_CLAMP        0x08D8
@@ -475,6 +477,9 @@ static bool sx_send_done(void)
     return false;
 }
 
+static bool s_rx_no_crc;
+static bool sx_rx_no_crc(void) { return s_rx_no_crc; }
+
 static int sx_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
 {
     if (!s_cfg_valid || s_fsk_active || !buf || !max || !ls_lora_hw_pkt()) return 0;
@@ -523,6 +528,9 @@ static int sx_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
         if (rssi_dbm) *rssi_dbm = -((float)ps[2]) / 2.0f;
         if (snr_db)   *snr_db   = ((float)(int8_t)ps[3]) / 4.0f;
     }
+    uint8_t hdr = 0;
+    s_rx_no_crc = !s_cfg.implicit_rx_bytes &&
+                  sx_read_reg(REG_LORA_RX_CRC, &hdr, 1) == ESP_OK && !(hdr & 0x10);
 
     sx_receive();
     return len;
@@ -1320,11 +1328,11 @@ int ls_lora_sx126x_probe_command(int argc, char **argv)
         puts("sxprobe: no SX126x answering");
         return 1;
     }
-    sxprobe_row_t *rows = heap_caps_malloc(points * sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    sxprobe_row_t *rows = ls_mem_plain(heap_caps_malloc(points * sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!rows) rows = malloc(points * sizeof(*rows));
     if (!rows) { puts("sxprobe: no memory"); return 1; }
 
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) { free(rows); puts("sxprobe: radio busy, another receiver holds it"); return 1; }
     if (s_fsk_active || s_scanning || s_tx_busy || s_probe_active) {
         ls_lora_hw_unlock();
         free(rows);
@@ -1438,6 +1446,7 @@ const ls_lora_ops_t ls_lora_sx126x_ops = {
     .send = sx_send,
     .send_done = sx_send_done,
     .poll = sx_poll,
+    .rx_no_crc = sx_rx_no_crc,
     .activity = sx_activity,
     .rssi_inst = sx_rssi_inst,
     .rx_retune = sx_rx_retune,

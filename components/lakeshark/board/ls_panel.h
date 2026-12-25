@@ -43,6 +43,14 @@ void ls_panel_fb_present(void);
    costs, and it is proportional to the rows handed over, so a frame that
    changed a strip should not pay for the whole 1.4 MB. */
 void ls_panel_fb_present_rows(int y0, int y1);
+/* Boards built with LS_SWIPE_TRIAL (ls_panel.c). */
+/* Where the scan is: when the last frame's fetch ended, and the frame's shape. */
+typedef struct { int64_t end_us; uint32_t frame_us; int lines, blank_lines; } ls_panel_scan_t;
+void ls_panel_scan(ls_panel_scan_t *out);
+/* The frame the apps never draw in, and which of the two the panel shows
+   from its next refresh (1: the apps' own). */
+uint16_t *ls_panel_fb_spare(void);
+void ls_panel_fb_show(int which);
 #ifdef __cplusplus
 }
 #endif

@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_field.h"
 #include "ls_labs_limits.h"
 #include "ls_trail.h"
@@ -79,6 +80,7 @@ static ls_fsk_cfg_t s_gfsk_saved;
 EXT_RAM_BSS_ATTR static ls_field_state_t s_live, s_public;
 EXT_RAM_BSS_ATTR static command s_queue[QUEUE_CAP], s_command;
 EXT_RAM_BSS_ATTR static ls_journal_entry_t s_entries[LS_JOURNAL_CAP], s_disk;
+LS_PLAIN_STATIC(s_entries);
 static unsigned s_qhead, s_qcount, s_count;
 static unsigned s_note_head, s_note_count;
 EXT_RAM_BSS_ATTR static ls_journal_entry_t s_notes[QUEUE_CAP];
@@ -577,8 +579,8 @@ static void pocsag_stop(void)
 static bool pocsag_ready(int baud)
 {
     if (s_pocsag) return rx_pocsag_prepare(s_pocsag, baud);
-    s_pocsag_state = heap_caps_calloc(1, sizeof(*s_pocsag_state),
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_pocsag_state = ls_mem_plain(heap_caps_calloc(1, sizeof(*s_pocsag_state),
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_pocsag_state) { message(LS_TEXT(t_ls_field_no_psram_for_the, "No PSRAM for the paging decoder")); return false; }
     const ls_rx_stream_t chip = { .center_hz = s_live.config.freq_hz, .front = LS_RX_FRONT_NONE,
                                   .inputs = LS_RX_BITS | LS_RX_BATCH };
@@ -989,7 +991,20 @@ void ls_field_step(void)
         s_next_sample = now + (s_live.direct && s_live.mode==LS_LAB_SPECTRUM?20000:100000);
         if (s_live.direct && !s_live.transmitting) {
             if (s_live.mode == LS_LAB_SPECTRUM) {
-                bool done=false;int bins=ls_lora_scan_pass(s_scan_work,LS_FIELD_BINS,&done);
+                /* On a wide LR2021 2.4 GHz survey each calibration segment
+                   costs a separate wakeup. Pair two short segments, never
+                   crossing a row boundary or retrying a failed pass. The
+                   driver releases the bus between passes. */
+                const int64_t pass_start = esp_timer_get_time();
+                bool done = false;
+                int bins = ls_lora_scan_pass(s_scan_work, LS_FIELD_BINS, &done);
+                if (bins == LS_FIELD_BINS && !done &&
+                    s_span_lo >= 2400000000u && s_span_hi <= 2484000000u &&
+                    s_span_hi > s_span_lo && s_span_hi - s_span_lo >= 20000000u &&
+                    (ls_lora_caps() & LS_LORA_CAP_FLRC) &&
+                    esp_timer_get_time() - pass_start < 20000) {
+                    bins = ls_lora_scan_pass(s_scan_work, LS_FIELD_BINS, &done);
+                }
                 if(bins!=LS_FIELD_BINS) {s_live.spectrum_errors++;s_live.spectrum_us=0;}
                 else if(done) {memcpy(s_live.spectrum,s_scan_work,sizeof(s_scan_work));s_live.spectrum_us=esp_timer_get_time();s_live.spectrum_sweeps++;}
             } else {
@@ -1245,7 +1260,7 @@ bool ls_field_start(void)
        DRAM.  Dynamic WithCaps creation still allocates each TCB internally;
        starting Journal beside the USB stream exhausted that heap before
        newlib could create fopen's lock. */
-    s_io_task = xTaskCreateStaticPinnedToCore(
+    if (!s_io_task) s_io_task = xTaskCreateStaticPinnedToCore(
         io_worker, "journal", FIELD_IO_STACK_WORDS, NULL, 1,
         s_io_stack, &s_io_tcb, 0);
     if (!s_io_task) {
@@ -1255,7 +1270,7 @@ bool ls_field_start(void)
         worker, "field", FIELD_STACK_WORDS, NULL, 2,
         s_field_stack, &s_field_tcb, 0);
     if (!s_task) {
-        vTaskDelete(s_io_task); s_io_task = NULL;
+        /* the journal's task stays, waiting for its first word: the next start takes it */
         s_live.ready = false; message(LS_TEXT(t_ls_field_field_worker_could_not, "Field worker could not start")); publish(); return false;
     }
     s_find_task = xTaskCreateStaticPinnedToCore(

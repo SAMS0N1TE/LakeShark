@@ -55,6 +55,7 @@ typedef struct {
        them to be seen, so the waterfall draws them through a fixed window
        instead of stretching its own around them. */
     bool     scaled;
+    bool     full_scale; /* A swept row in dB of full scale, not dBm (the W16). */
     bool     iq;        /* LR IQ levels are dBFS, not swept RSSI in dBm. */
     bool     gap;       /* Retain a capture-gap marker in this history row. */
     /* The tuned channel when it is not the centre (the LR wide span: LO in
@@ -213,6 +214,11 @@ void ls_wf_zoom_drop(void);
 /* How many rows have ever been accepted. */
 
 uint32_t ls_wf_seq(void);
+
+/* The newest row as pushed, 0 to 1 a bin, with the band it covers and its
+   ls_wf_seq number: for a screen that draws the feed its own way. False with
+   no row, or when `n` is not the row's own bin count. */
+bool ls_wf_newest(float *bins, int n, uint32_t *center_hz, uint32_t *span_hz, uint32_t *seq);
 
 void ls_wf_stats(ls_wf_stats_t *out);
 

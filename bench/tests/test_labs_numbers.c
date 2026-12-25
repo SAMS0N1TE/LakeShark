@@ -1,6 +1,7 @@
 #include "ls_test.h"
 /* Exercise the numpad callback with the production screen's narrowing path. */
 #include "../../components/apps/tui/screens/ext/scr_labs.c"
+bool ls_tui_is_square(void) { return false; }
 
 static unsigned fsk_requests, lora_requests;
 static ls_fsk_cfg_t accepted_fsk;

@@ -510,7 +510,7 @@ def test_studio(tmp, base, built):
 
 def test_first_party_still_builds(tmp, built):
     if not built:
-        print("SKIP first-party schema-1 build: no RISC-V toolchain")
+        print("SKIP: first-party schema-1 build: no RISC-V toolchain")
         return
     d = tmp / "dice"
     shutil.copytree(SDK / "apps" / "dice", d, ignore=shutil.ignore_patterns("build"))

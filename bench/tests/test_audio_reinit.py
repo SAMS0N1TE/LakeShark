@@ -42,6 +42,7 @@ class AudioReinitTest(unittest.TestCase):
         execute = body(out, 'if (__atomic_compare_exchange_n(&s_reinit_state, &pending, 2')
         rebuild = body(hw, 'esp_err_t ls_audio_hw_reinit(bool swap, int volume, bool muted)')
         harness = r'''
+#define ls_mem_plain(p) (p)
 #include <stdbool.h>
 #include <stdio.h>
 typedef int esp_err_t;
@@ -96,6 +97,7 @@ int main(void){
         source = (ROOT / 'components/lakeshark/audio/audio_out.c').read_text()
         init = body(source, 'esp_err_t audio_out_init(void)')
         harness = r'''
+#define ls_mem_plain(p) (p)
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

@@ -530,8 +530,8 @@ static void on_system(p25_scan_ctrl_t *sc, uint32_t wacn, uint16_t sysid,
     (void)p25_scan_note_system(sc, &s_sys, now_us);
 }
 
-#define FL_WACN 0xBEE00u   /* Manatee-Sarasota */
-#define FL_SYS  0x9DCu
+#define US_WACN 0xBEE00u   /* a made-up system on the usual WACN */
+#define US_SYS  0xABCu
 #define AR_WACN 0x7A1C3u   /* a made-up Argentine system */
 #define AR_SYS  0x1F2u
 
@@ -540,11 +540,11 @@ LS_CASE(scoped_roster_applies_only_on_its_own_system)
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
 
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_list_set_mode(&sc, P25_SCAN_LIST_ALLOW);
     p25_scan_allow_add(&sc, 101);
     p25_scan_lockout_add(&sc, 202);
-    LS_CHECK(sc.roster_sys.valid && sc.roster_sys.sysid == FL_SYS);
+    LS_CHECK(sc.roster_sys.valid && sc.roster_sys.sysid == US_SYS);
     store_put(&sc);
     LS_EQ_INT(feed(&sc, &f, 303, 1, 851500000ull, 2000).reason, P25_SCAN_REASON_ALLOW_LIST);
 
@@ -558,7 +558,7 @@ LS_CASE(scoped_roster_applies_only_on_its_own_system)
     p25_grant_force_return_to_control(&f);
 
     /* Home again: the Florida roster comes back from the store. */
-    on_system(&sc, FL_WACN, FL_SYS, 5000);
+    on_system(&sc, US_WACN, US_SYS, 5000);
     LS_EQ_UINT(sc.allow_count, 1);
     LS_CHECK(p25_scan_is_locked_out(&sc, 202));
     LS_EQ_INT(feed(&sc, &f, 202, 1, 851600000ull, 6000).reason, P25_SCAN_REASON_LOCKED_OUT);
@@ -568,7 +568,7 @@ LS_CASE(an_edit_abroad_lands_on_that_system_and_leaves_home_alone)
 {
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_lockout_add(&sc, 7);
     store_put(&sc);
 
@@ -578,7 +578,7 @@ LS_CASE(an_edit_abroad_lands_on_that_system_and_leaves_home_alone)
     store_put(&sc);
     LS_EQ_INT(s_store_n, 2);
 
-    on_system(&sc, FL_WACN, FL_SYS, 3000);
+    on_system(&sc, US_WACN, US_SYS, 3000);
     LS_CHECK(p25_scan_is_locked_out(&sc, 7));
     LS_CHECK(!p25_scan_is_locked_out(&sc, 99));
     on_system(&sc, AR_WACN, AR_SYS, 4000);
@@ -590,7 +590,7 @@ LS_CASE(an_unnamed_site_is_held_to_the_roster_only_for_the_grace_period)
 {
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_lockout_add(&sc, 202);
 
     /* Retuned: the decoder has not heard NET_STS_BCST yet. */
@@ -607,9 +607,9 @@ LS_CASE(a_sysid_only_site_matches_on_sysid)
 {
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_lockout_add(&sc, 202);
-    on_system(&sc, 0, FL_SYS, 2000);          /* RFSS_STS_BCST only */
+    on_system(&sc, 0, US_SYS, 2000);          /* RFSS_STS_BCST only */
     LS_CHECK(p25_scan_roster_applies(&sc, 2000));
     on_system(&sc, 0, AR_SYS, 3000);
     LS_CHECK(!p25_scan_roster_applies(&sc, 3000));
@@ -628,7 +628,7 @@ LS_CASE(an_old_unscoped_roster_is_set_aside_on_the_first_named_system)
     LS_CHECK(p25_scan_persist_load(&sc, buf, n));
     LS_CHECK(!sc.roster_sys.valid && !sc.roster_pending_bind);
 
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     LS_EQ_UINT(sc.allow_count, 0);
     LS_EQ_INT(sc.list_mode, P25_SCAN_LIST_OFF);
     LS_EQ_INT(feed(&sc, &f, 303, 1, 851500000ull, 2000).action, P25_SCAN_TUNE_TO_TRAFFIC);
@@ -637,7 +637,7 @@ LS_CASE(an_old_unscoped_roster_is_set_aside_on_the_first_named_system)
     /* A site that only ever sends RFSS_STS_BCST never swaps rosters; the
      * old list must still not hold it. */
     LS_CHECK(p25_scan_persist_load(&sc, buf, n));
-    on_system(&sc, 0, FL_SYS, 3000);
+    on_system(&sc, 0, US_SYS, 3000);
     LS_EQ_UINT(sc.allow_count, 1);
     LS_CHECK(!p25_scan_roster_applies(&sc, 3000));
     LS_EQ_INT(feed(&sc, &f, 303, 1, 851500000ull, 4000).action, P25_SCAN_TUNE_TO_TRAFFIC);
@@ -694,7 +694,7 @@ LS_CASE(a_profile_follow_off_holds_only_on_its_system)
 {
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     sc.roster_follow_off = true;             /* profile said auto_follow=false */
     LS_CHECK(!p25_scan_roster_empty(&sc));
     store_put(&sc);
@@ -709,7 +709,7 @@ LS_CASE(a_profile_follow_off_holds_only_on_its_system)
     LS_EQ_INT(feed(&sc, &f, 303, 1, 851500000ull, 4000).action, P25_SCAN_TUNE_TO_TRAFFIC);
     p25_grant_force_return_to_control(&f);
 
-    on_system(&sc, FL_WACN, FL_SYS, 5000);
+    on_system(&sc, US_WACN, US_SYS, 5000);
     LS_CHECK(sc.roster_follow_off);           /* came back with the roster */
 
     /* It survives a restart in the blob's flags word. */
@@ -725,7 +725,7 @@ LS_CASE(roster_load_keeps_follow_settings_and_identity)
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
     p25_scan_set_auto_follow(&sc, &f, false);
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     LS_CHECK(!sc.auto_follow);
     LS_CHECK(sc.current_sys.valid);
 }
@@ -734,8 +734,8 @@ LS_CASE(roster_load_keeps_follow_settings_and_identity)
 static void fl_profile_switched(p25_scan_ctrl_t *sc)
 {
     s_switched_calls++;
-    if (sc->roster_sys.valid && sc->roster_sys.sysid == FL_SYS &&
-        sc->roster_sys.wacn == FL_WACN)
+    if (sc->roster_sys.valid && sc->roster_sys.sysid == US_SYS &&
+        sc->roster_sys.wacn == US_WACN)
         (void)p25_scan_priority_set(sc, 101, 5);
 }
 
@@ -743,7 +743,7 @@ LS_CASE(profile_priorities_come_back_when_the_stored_roster_is_swapped_in)
 {
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_list_set_mode(&sc, P25_SCAN_LIST_ALLOW);
     p25_scan_allow_add(&sc, 101);
     p25_scan_allow_add(&sc, 202);
@@ -754,7 +754,7 @@ LS_CASE(profile_priorities_come_back_when_the_stored_roster_is_swapped_in)
     reset_all(&sc, &f);
     p25_scan_set_roster_switched(fl_profile_switched);
     (void)p25_scan_priority_set(&sc, 101, 5);
-    on_system(&sc, FL_WACN, FL_SYS, 2000);
+    on_system(&sc, US_WACN, US_SYS, 2000);
     LS_EQ_INT(s_switched_calls, 1);
     LS_EQ_UINT(sc.allow_count, 2);
     LS_EQ_UINT(p25_scan_priority_rank(&sc, 101), 5);
@@ -768,7 +768,7 @@ LS_CASE(profile_priorities_come_back_when_the_stored_roster_is_swapped_in)
     /* Not onto another system's roster; back again on the way home. */
     on_system(&sc, AR_WACN, AR_SYS, 5000);
     LS_EQ_UINT(p25_scan_priority_rank(&sc, 101), 0);
-    on_system(&sc, FL_WACN, FL_SYS, 6000);
+    on_system(&sc, US_WACN, US_SYS, 6000);
     LS_EQ_UINT(p25_scan_priority_rank(&sc, 101), 5);
     LS_EQ_INT(s_switched_calls, 3);
     p25_scan_set_roster_switched(NULL);
@@ -779,7 +779,7 @@ LS_CASE(a_sysid_only_profile_reload_replaces_an_older_full_key_roster)
     p25_scan_ctrl_t sc; p25_grant_follower_t f;
     reset_all(&sc, &f); store_reset();
     /* An older roster for Florida, stored under the full key. */
-    on_system(&sc, FL_WACN, FL_SYS, 1000);
+    on_system(&sc, US_WACN, US_SYS, 1000);
     p25_scan_list_set_mode(&sc, P25_SCAN_LIST_ALLOW);
     p25_scan_allow_add(&sc, 101);
     store_put(&sc);
@@ -787,22 +787,22 @@ LS_CASE(a_sysid_only_profile_reload_replaces_an_older_full_key_roster)
     /* The profile is reloaded with sysid= but no wacn= (as op_roster). */
     p25_scan_allow_clear(&sc);
     p25_scan_allow_add(&sc, 202);
-    p25_scan_roster_bind(&sc, 0, FL_SYS);
+    p25_scan_roster_bind(&sc, 0, US_SYS);
     store_put(&sc);
     LS_CHECK(!p25_scan_roster_resync(&sc));
 
     /* Upgraded in place: the profile's list, under the full key only. */
-    LS_EQ_UINT(sc.roster_sys.wacn, FL_WACN);
-    LS_EQ_UINT(sc.roster_sys.sysid, FL_SYS);
+    LS_EQ_UINT(sc.roster_sys.wacn, US_WACN);
+    LS_EQ_UINT(sc.roster_sys.sysid, US_SYS);
     LS_CHECK(p25_scan_allow_contains(&sc, 202));
     LS_CHECK(!p25_scan_allow_contains(&sc, 101));
-    LS_EQ_INT(store_find(0, FL_SYS), -1);
-    LS_CHECK(store_find(FL_WACN, FL_SYS) >= 0);
+    LS_EQ_INT(store_find(0, US_SYS), -1);
+    LS_CHECK(store_find(US_WACN, US_SYS) >= 0);
     LS_EQ_UINT(sc.roster_switches, 1);
 
     /* It is the one that comes back after a trip away. */
     on_system(&sc, AR_WACN, AR_SYS, 2000);
-    on_system(&sc, FL_WACN, FL_SYS, 3000);
+    on_system(&sc, US_WACN, US_SYS, 3000);
     LS_CHECK(p25_scan_allow_contains(&sc, 202));
     LS_CHECK(!p25_scan_allow_contains(&sc, 101));
 }

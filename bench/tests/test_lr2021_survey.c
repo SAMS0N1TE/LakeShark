@@ -10,7 +10,8 @@
 
 static int64_t now;
 static unsigned holds, releases, restores, cad_calls;
-static bool mesh_busy, locked;
+static bool mesh_busy, locked, radio_taken;
+static unsigned refusals;
 static esp_err_t failure;
 static atomic_bool s_iq_live_active;
 static lr20xx_info_t s_info = {.lr2021 = true, .fw_major = 1, .fw_minor = 24};
@@ -24,8 +25,18 @@ static int64_t esp_timer_get_time(void) { return now; }
 static void esp_rom_delay_us(unsigned us) { now += us; }
 static void vTaskDelay(unsigned ms) { now += ms * 1000; }
 ls_lora_chip_t ls_lora_chip(void) { return chip; }
-static void ls_lora_hw_lock(void) { assert(!locked); locked = true; }
-static void ls_lora_hw_unlock(void) { assert(locked); locked = false; }
+/* Another receiver may hold the radio for its whole session: then both waits
+   end with false and nothing is held. Giving back a lock never got is
+   harmless on the board, so it is here, but only right after a refusal. */
+static bool take_radio(void)
+{
+    assert(!locked);
+    if (radio_taken) { refusals++; return false; }
+    return locked = true;
+}
+static bool ls_lora_hw_lock_wait(void) { return take_radio(); }
+static bool ls_lora_hw_lock_live(void) { return take_radio(); }
+static void ls_lora_hw_unlock(void) { assert(locked || radio_taken); locked = false; }
 static bool mesh_hold(bool on)
 {
     if (on) holds++;
@@ -129,6 +140,33 @@ static void sliced_links(void)
     mesh_hold(false);
 }
 
+/* LAKE TV or a capture has the radio: every survey says so, touches nothing,
+   and the next one starts as if nothing had been asked. */
+static void radio_in_use(void)
+{
+    static lr_link_survey_t link;
+    lr_reader_detect_t reader;
+    unsigned held = holds, given = releases, put_back = restores, cads = cad_calls;
+    uint32_t hz = tuned_hz;
+    lr.rx_mode = true;
+    radio_taken = true;
+    refusals = 0;
+    assert(lr20xx_detect_readers(5, &reader) == ESP_ERR_TIMEOUT);
+    assert(lr20xx_detect_links(5, &link) == ESP_ERR_TIMEOUT);
+    assert(refusals == 2 && holds == held && releases == given);
+
+    /* The burst window, entered with the mesh already held by its caller. */
+    lr_link_cursor_t cursor = {.profile = 5};
+    lr_link_detect_t evidence;
+    lr_link_window_t window;
+    assert(lr20xx_link_window(&evidence, &cursor, now + 500000, NULL, &window) == ESP_ERR_TIMEOUT);
+    assert(refusals == 3 && cursor.bank == 0 && lr.rx_mode);
+    assert(restores == put_back && cad_calls == cads && tuned_hz == hz);
+    assert(!locked && !atomic_load(&s_iq_live_active));
+    radio_taken = lr.rx_mode = false;
+    assert(lr20xx_detect_readers(5, &reader) == ESP_OK && holds == releases);
+}
+
 int main(void)
 {
     lr_link_survey_t link;
@@ -164,5 +202,6 @@ int main(void)
     assert(holds == releases && restores == 2 && !locked && !atomic_load(&s_iq_live_active));
     assert(lr20xx_detect_command(3, rfid_command) == 0 && holds == releases);
     sliced_links();
-    puts("survey: absent radio, mesh refusal, faults, busy owner, complete banks and handback passed");
+    radio_in_use();
+    puts("survey: absent radio, radio in use, mesh refusal, faults, busy owner, complete banks and handback passed");
 }

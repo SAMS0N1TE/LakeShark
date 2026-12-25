@@ -89,3 +89,12 @@ LS_CASE(the_line_has_no_decimal_point)
     LS_CHECK(strstr(line, "gap_avg_ms=10 ") != NULL);
     LS_CHECK(strstr(line, "probe_max_ms=33") != NULL);
 }
+
+LS_CASE(one_failed_read_is_not_a_lift)
+{
+    LS_CHECK(touch_hold(true, 1, 10000));
+    LS_CHECK(touch_hold(true, 1, 900000));          /* held off by a storage write, first read fails */
+    LS_CHECK(touch_hold(true, 20, 200000));         /* many, but all within the hold */
+    LS_CHECK(!touch_hold(true, TOUCH_HOLD_FAILS, TOUCH_HOLD_US + 1));   /* the chip is gone */
+    LS_CHECK(!touch_hold(false, 1, 0));             /* and it never makes a touch */
+}

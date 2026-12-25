@@ -47,7 +47,7 @@ int main(void)
     assert(wd_begin(t, src, false));
     /* the cold start: twenty fixes at HDOP 4.5 walking north 170 m */
     for (int i = 0; i < 20; i++) {
-        wd_fix_t f = fx(43.44564 + i * 0.000078, -71.64414, 4.5f, 7, 5.0f);
+        wd_fix_t f = fx(28.54114 + i * 0.000078, -81.37739, 4.5f, 7, 5.0f);
         wd_fix_note(&f, t += 1000);
     }
     assert(wd_stats()->fix_weak);
@@ -55,20 +55,20 @@ int main(void)
     assert(!wd_stats()->origin);
     /* the GPS settles at home: HDOP 1.6, standing */
     for (int i = 0; i < 6; i++) {
-        wd_fix_t f = fx(43.44570 + (i % 2) * 0.00001, -71.64460, 1.6f, 9, 0.1f);
+        wd_fix_t f = fx(28.54120 + (i % 2) * 0.00001, -81.37780, 1.6f, 9, 0.1f);
         wd_fix_note(&f, t += 1000);
     }
     assert(!wd_stats()->fix_weak && wd_stats()->origin);
-    assert(fabs(wd_stats()->lat0 - 43.44570) < 0.0002);  /* the origin is home, not across the river */
+    assert(fabs(wd_stats()->lat0 - 28.54120) < 0.0002);  /* the origin is home, not across the river */
     assert(wd_stats()->dist_m < 30.0f);
     /* a 2 km jump in a second is a bad fix */
     const int before = wd_trail_count();
-    wd_fix_t j = fx(43.46370, -71.64460, 1.2f, 10, 15.0f);
+    wd_fix_t j = fx(28.55920, -81.37780, 1.2f, 10, 15.0f);
     wd_fix_note(&j, t += 1000);
     assert(wd_trail_count() == before && wd_stats()->dist_m < 30.0f);
     /* driving at 25 m/s keeps settling and adds the road */
     for (int i = 1; i <= 10; i++) {
-        wd_fix_t f = fx(43.44570 + i * 0.000225, -71.64460, 1.2f, 10, 25.0f);
+        wd_fix_t f = fx(28.54120 + i * 0.000225, -81.37780, 1.2f, 10, 25.0f);
         wd_fix_note(&f, t += 1000);
     }
     assert(wd_stats()->dist_m > 200.0f && wd_trail_count() > before);

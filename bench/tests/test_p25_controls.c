@@ -38,8 +38,8 @@ LS_CASE(frequency_parser_accepts_exact_channel_centres_and_limits)
     uint32_t hz = 0;
     LS_CHECK(p25_controls_parse_mhz("851.00625", &hz));
     LS_EQ_UINT(hz, 851006250UL);
-    LS_CHECK(p25_controls_parse_mhz("154.785000", &hz));
-    LS_EQ_UINT(hz, 154785000UL);
+    LS_CHECK(p25_controls_parse_mhz("155.000000", &hz));
+    LS_EQ_UINT(hz, 155000000UL);
     LS_CHECK(p25_controls_parse_mhz("24", &hz));
     LS_EQ_UINT(hz, P25_CONTROL_TUNER_MIN_HZ);
     LS_CHECK(p25_controls_parse_mhz("1766.000000", &hz));
@@ -58,9 +58,9 @@ LS_CASE(frequency_parser_rejects_malformed_overflow_and_out_of_range)
     LS_CHECK(!p25_controls_parse_mhz(".", &hz));
     LS_CHECK(!p25_controls_parse_mhz("154.", &hz));
     LS_CHECK(!p25_controls_parse_mhz("154..785", &hz));
-    LS_CHECK(!p25_controls_parse_mhz("154.785x", &hz));
-    LS_CHECK(!p25_controls_parse_mhz(" 154.785", &hz));
-    LS_CHECK(!p25_controls_parse_mhz("154.7850000", &hz));
+    LS_CHECK(!p25_controls_parse_mhz("155.000x", &hz));
+    LS_CHECK(!p25_controls_parse_mhz(" 155.000", &hz));
+    LS_CHECK(!p25_controls_parse_mhz("155.0000000", &hz));
     LS_CHECK(!p25_controls_parse_mhz("23.999999", &hz));
     LS_CHECK(!p25_controls_parse_mhz("1766.000001", &hz));
     LS_CHECK(!p25_controls_parse_mhz("429496729599999", &hz));

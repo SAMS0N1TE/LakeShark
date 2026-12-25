@@ -6,6 +6,7 @@
    LANG packs (lang-<code>.bin, an app's translator data) and DATA packs
    (<id>.bin, any app's raw data) are installed, updated and removed the same
    way but have no place: choose() and install_around() pass them by. */
+#include "core/ls_mem_plain.h"
 #include "ls_packs.h"
 #include "ls_board.h"
 #include "ls_fetch.h"
@@ -70,6 +71,7 @@ static EXT_RAM_BSS_ATTR here_t s_here[HERE_MAX];
 static int s_nhere;
 /* Two catalog lists, like s_near: the task fills the idle one and flips s_cl. */
 static EXT_RAM_BSS_ATTR cat_t s_cat[2][CAT_MAX];
+LS_PLAIN_STATIC(s_cat);
 static EXT_RAM_BSS_ATTR uint16_t s_ord[2][CAT_MAX];     /* indexes in country, state, id order */
 static int s_ncat[2];
 static volatile uint8_t s_cl;
@@ -84,6 +86,7 @@ static uint16_t s_ar_kinds;
 /* Two lists: the task fills the idle one and flips s_live, so a reader is
    never under a writer. */
 static EXT_RAM_BSS_ATTR ls_pack_sys_t s_near[2][NEAR_N];
+LS_PLAIN_STATIC(s_near);
 static uint8_t s_cnt[2][LS_PK_COUNT];
 static volatile uint8_t s_live;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -816,7 +819,7 @@ void ls_services_start(void)
 static bool print_sys(const ls_pack_sys_t *s, void *ctx)
 {
     int *left = ctx;
-    ls_pack_freq_t *f = heap_caps_malloc(8 * sizeof(*f), MALLOC_CAP_SPIRAM);
+    ls_pack_freq_t *f = ls_mem_plain(heap_caps_malloc(8 * sizeof(*f), MALLOC_CAP_SPIRAM));
     const int n = f ? ls_packs_freqs(s, f, 8) : 0;
     LS_PRINTF(t_ls_packs_sys, "%-4s %5.1f km %-15s %s", KIND[s->kind], (double)s->dist_km, s->id, s->name);
     for (int i = 0; i < n; i++) printf(" %.4f", (double)f[i].hz / 1e6);
@@ -846,7 +849,7 @@ static int packs_cmd(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "near")) {
         const int k = kind_of(argv[2], strlen(argv[2]));
         const float km = argc > 3 ? strtof(argv[3], NULL) : 50;
-        ls_pack_sys_t *s = heap_caps_malloc(12 * sizeof(*s), MALLOC_CAP_SPIRAM);
+        ls_pack_sys_t *s = ls_mem_plain(heap_caps_malloc(12 * sizeof(*s), MALLOC_CAP_SPIRAM));
         const int n = s ? ls_packs_nearest(k < 0 ? LS_PK_ALL : (uint16_t)(1u << k), km, s, 12) : 0;
         int left = 1;
         for (int i = 0; i < n; i++, left = 1) print_sys(&s[i], &left);

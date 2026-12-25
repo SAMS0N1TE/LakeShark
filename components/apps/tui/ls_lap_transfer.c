@@ -87,7 +87,7 @@ bool ls_lap_transfer_command(ls_lap_transfer_t *s, int argc, const char *const *
             goto bad;
         }
         s->active = true;
-        LS_SNPUTS(t_ls_lap_transfer_app_ok_put_chunk, reply, cap, "APP OK put chunk=72 next=0");
+        LS_SNPUTS(t_ls_lap_transfer_app_ok_put_chunk, reply, cap, "APP OK put chunk=72 next=0 bare=@");
         return true;
     }
     if (!s->active) {

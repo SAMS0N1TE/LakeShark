@@ -1,66 +1,155 @@
-/* EXPERIMENTS: the list of experiments (ls_experiments.h), and a page for
-   each with START/STOP, RADIO, OPTIONS and its live readout. */
+/* EXPERIMENTS: the list of experiments (ls_experiments.h) and the page each
+   one opens. What a page shows is its own (experiments/exp_page.h); the keys
+   every one of them has - BACK, START, OPTIONS, RADIO, NOTE - the alert, the
+   export and the line over the keys are here. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_icons.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
 #include "../../ls_motion.h"
-#include "../../ls_scan_look.h"
 #include "../../ls_experiments.h"
 #include "../../ls_notes.h"
+#include "ls_lora.h"
 #include "../../ls_notify.h"
-#include "../../ls_keyboard.h"
-#include "../../experiments/lr433_history.h"
-#include "../../experiments/rs41_store.h"
-#include "../../ls_geo.h"
+#include "../../ls_alert.h"
+#include "../../ls_app.h"
+#include "../../ls_action.h"
+#include "../../ls_map.h"
 #include "../../ls_compass_live.h"
 #include "../../ls_route_live.h"
-#include "ls_gps.h"
+#include "../../experiments/lr433_history.h"
+#include "../../experiments/exp_page.h"
 #include "esp_timer.h"
+#include "ls_location.h"
 #include "core/ls_time.h"
 #include "esp_attr.h"
+#include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#endif
 #include "ls_textpack.h"
 
 #define LIVE_MAX 24
+#define KEYS_MAX 10
+#ifndef LS_EXP_DIR
+#define LS_EXP_DIR "/sdcard/experiments"
+#endif
 
 /* -1 for the list, else the experiment open. */
 static int s_open = -1;
 static int s_sel;
 static int s_focus = -1, s_slot;
+static int s_screen;                 /* this screen, for a notice to open */
 /* What the bar drawn last holds, for keys and taps. */
-static char s_bar_keys[6];
-static bool s_bar_dim[6];
+static char s_bar_keys[KEYS_MAX];
+static bool s_bar_dim[KEYS_MAX];
 static int s_bar_n;
-/* The list's rows as drawn, for taps: two cells each. */
 static tui_rect s_rows_hit;
-static tui_rect s_page_up, s_page_down;
-static int *s_page_sel;
-static int s_page_rows, s_page_count;
-/* OPTIONS keeps a pointer to its context while its list is up. */
-static ls_opt_ctx_t s_ctx;
 static EXT_RAM_BSS_ATTR char s_live[LIVE_MAX][LS_EXP_LINE];
-static EXT_RAM_BSS_ATTR char s_feedback[64];
+static EXT_RAM_BSS_ATTR char s_said[96];
+static int64_t s_said_us;
 static EXT_RAM_BSS_ATTR char s_hint[64];
 /* A NOTE press whose write the notes worker has not finished yet. */
 static bool s_note_wait;
-static bool s_history;
-static int s_sensor_sel, s_sensor_detail = -1, s_graph;
-static uint8_t s_sensor_order[SH_SENSORS];
-static int s_sensor_count, s_sensor_first;
-static tui_rect s_sensor_hit;
-static EXT_RAM_BSS_ATTR sh_sensor_t s_sensor;
-static EXT_RAM_BSS_ATTR rs41_sonde_t s_sonde;
-static EXT_RAM_BSS_ATTR ls_gps_state_t s_sonde_gps;
-static int s_sonde_sel, s_sonde_detail = -1, s_sonde_count, s_sonde_first;
-static uint8_t s_sonde_order[RS41_SONDES];
-static tui_rect s_sonde_hit;
-static bool is_rs41(const ls_experiment_t *e) { return e && !strcmp(e->id,"rs41"); }
 
+/* ALERT, for each experiment that can find something: the mode, and how many
+   finds have been told of. Kept until the board restarts. */
+static uint8_t s_alert[LS_EXP_MAX];
+static EXT_RAM_BSS_ATTR uint32_t s_told[LS_EXP_MAX];
+/* The newest find of each, for the list: what, and when. */
+typedef struct { int64_t us; uint32_t n; char what[40]; } find_t;
+static EXT_RAM_BSS_ATTR find_t s_find[LS_EXP_MAX];
 
+/* ------------------------------------------------------- what pages use -- */
+
+static const exp_page_t *const PAGES[] = { &exp_page_offset, &exp_page_radar, &exp_page_aviation, &exp_page_uat, &exp_page_wisun, &exp_page_zwave, &exp_page_loramon, &exp_page_atemos, &exp_page_p25site, &exp_page_survey, &exp_page_rs41, &exp_page_dfm17, &exp_page_pagers, &exp_page_lr433 };
+
+const exp_page_t *exp_page_of(const ls_experiment_t *e)
+{
+    for (unsigned i = 0; e && i < sizeof(PAGES) / sizeof(PAGES[0]); i++)
+        if (!strcmp(PAGES[i]->id, e->id)) return PAGES[i];
+    return NULL;
+}
+
+void xp_say(const char *f, ...)
+{
+    va_list v; va_start(v, f); vsnprintf(s_said, sizeof(s_said), f, v); va_end(v);
+    s_said_us = esp_timer_get_time();
+}
+
+bool xp_here(double *lat, double *lon) { return ls_location_here(lat, lon) != LS_LOC_SRC_NONE; }
+
+void xp_map(double lat, double lon, const char *name)
+{
+    ls_map_follow_set(false);
+    ls_map_center(lat, lon);
+    if (!ls_app_open_id("map")) xp_say("MAP would not open for %s", name ? name : "it");
+}
+
+void xp_compass(double lat, double lon, const char *name)
+{
+    ls_route_live_clear();
+    ls_compass_set_target(lat, lon, name);
+    xp_say("COMPASS now points at %s", name ? name : "it");
+}
+
+static bool freq_action(const char *verb, int cap, const char *const *v, int n)
+{
+    ls_args_t a = { .n = n };
+    for (int i = 0; i < n; i++) { a.v[i].kind = LS_VAL_TEXT; a.v[i].s = v[i]; }
+    ls_val_t out = { LS_VAL_NONE };
+    const ls_act_status_t st = ls_action_call(verb, &a, &out, cap);
+    xp_say("%s", out.kind == LS_VAL_TEXT && out.s ? out.s : ls_act_status_str(st));
+    return st == LS_ACT_OK;
+}
+
+static const char *mhz_text(uint32_t hz)
+{
+    static char t[16];
+    snprintf(t, sizeof(t), "%lu.%06lu", (unsigned long)(hz / 1000000u), (unsigned long)(hz % 1000000u));
+    return t;
+}
+
+void xp_tune(uint32_t hz, const char *mode, const char *name)
+{
+    const char *const v[] = { mhz_text(hz), mode, name ? name : "" };
+    freq_action("freq.tune", LS_CAP_TUNE, v, 3);
+}
+
+void xp_save(uint32_t hz, const char *mode, const char *name, const char *app)
+{
+    const char *const v[] = { mhz_text(hz), mode, name ? name : "", app ? app : "" };
+    freq_action("freq.save", LS_CAP_STORE, v, 4);
+}
+
+bool xp_running(const char *id)
+{
+    const ls_experiment_t *e = ls_exp_running();
+    return e && !strcmp(e->id, id);
+}
+
+void xp_restart(const char *id)
+{
+    if (xp_running(id)) ls_exp_start(ls_exp_running());
+}
+
+void xp_listened(char *out, size_t n)
+{
+    char st[80];
+    ls_exp_state_line(ls_exp_running(), st, sizeof(st));
+    snprintf(out, n, "%s", !strncmp(st, "running ", 8) ? st + 8 : "");
+}
+
+/* --------------------------------------------------------------- alerts -- */
+
+/* LR433's own threshold alert, set for a sensor in its options. */
 static bool sensor_probe(ls_notice_t *n)
 {
     float c;
@@ -74,54 +163,109 @@ static bool sensor_probe(ls_notice_t *n)
     return true;
 }
 
-static bool is_lr433(const ls_experiment_t *e) { return e && !strcmp(e->id, "lr433"); }
+/* Something new on the experiment that runs. */
+static bool find_probe(ls_notice_t *n)
+{
+    const ls_experiment_t *e = ls_exp_running();
+    const exp_page_t *p = exp_page_of(e);
+    if (!p || !p->finds) return false;
+    int i = 0;
+    while (i < ls_exp_count() && ls_exp_at(i) != e) i++;
+    char name[40] = "";
+    const uint32_t now = p->finds(name, sizeof(name));
+    const uint32_t was = s_told[i];
+    s_told[i] = now;
+    if (now > was) {
+        s_find[i].us = esp_timer_get_time();
+        s_find[i].n = now;
+        snprintf(s_find[i].what, sizeof(s_find[i].what), "%s", name[0] ? name : "Something new");
+    }
+    const int mode = s_alert[i];
+    if (now <= was || !mode) return false;
+    snprintf(n->title, sizeof(n->title), "%s", e->name);
+    snprintf(n->body, sizeof(n->body), "%s", name[0] ? name : "Something new");
+    n->screen = s_screen;
+    n->hue = p->hue;
+    n->accent = p->hue | TUI_BRIGHT;
+    n->steady = true;
+    n->haptic_only = mode == LS_ALERT_BUZZ || mode == LS_ALERT_BOTH;
+    n->quiet = mode == LS_ALERT_BANNER;
+    n->notify_visible = true;
+    return true;
+}
+
+/* -------------------------------------------------------------- options -- */
 
 static const ls_experiment_t *opened(void) { return s_open >= 0 ? ls_exp_at(s_open) : NULL; }
 
+static int o_alert(const ls_opt_t *o) { (void)o; return s_open >= 0 ? s_alert[s_open] : 0; }
+static void o_set_alert(const ls_opt_t *o, int v) { (void)o; if (s_open >= 0 && v >= 0 && v < LS_ALERT_N) s_alert[s_open] = (uint8_t)v; }
+
+/* The page's rows to a file of its own: <id>_001.csv and up. */
+static void export_csv(const ls_opt_t *o)
+{
+    (void)o;
+    const ls_experiment_t *e = opened();
+    const exp_page_t *p = exp_page_of(e);
+    if (!p || !p->csv) return;
+    ls_opt_close();
+    mkdir(LS_EXP_DIR, 0777);
+    char path[96];
+    struct stat st;
+    int k = 1;
+    for (; k < 1000; k++) {
+        snprintf(path, sizeof(path), LS_EXP_DIR "/%s_%03d.csv", e->id, k);
+        if (stat(path, &st)) break;
+    }
+    FILE *f = k < 1000 ? fopen(path, "w") : NULL;
+    if (!f) { xp_say("NOT EXPORTED: no SD card to write to"); return; }
+    const int rows = p->csv(f);
+    const bool bad = fflush(f) != 0;
+    if (fclose(f) || bad) xp_say("NOT EXPORTED: the card would not take it");
+    else xp_say("%d row%s in experiments/%s_%03d.csv", rows, rows == 1 ? "" : "s", e->id, k);
+}
+static void o_csv_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "to the SD card"); }
+
+/* OPTIONS keeps a pointer to its context while its list is up: the
+   experiment's own rows, then the ones every page has. */
+static ls_opt_ctx_t s_ctx;
+static EXT_RAM_BSS_ATTR ls_opt_t s_opts[20];
 static const ls_opt_ctx_t *options(const ls_experiment_t *e)
 {
+    static const ls_opt_t ALERT = { .label = "ALERT", .kind = LS_OPT_CYCLE, .names = LS_ALERT_NAMES, .n = LS_ALERT_N,
+                                    .get = o_alert, .set = o_set_alert };
+    static const ls_opt_t CSV = { .label = "EXPORT CSV", .kind = LS_OPT_ACTION, .act = export_csv, .show = o_csv_show };
     /* Under OPTIONS on the button: the console name, which is short, in
        the button's capitals. */
     static char tag[12];
-    if (!e || !e->opts || e->n_opts <= 0) return NULL;
+    if (!e) return NULL;
+    const exp_page_t *p = exp_page_of(e);
+    const ls_opt_ctx_t *own = p && p->options ? p->options() : NULL;
+    if (own) return own;
+    int n = 0;
+    for (int i = 0; i < e->n_opts && n < 18; i++) s_opts[n++] = e->opts[i];
+    if (p && p->finds) s_opts[n++] = ALERT;
+    if (p && p->csv) s_opts[n++] = CSV;
+    if (!n) return NULL;
     size_t i = 0;
     for (; e->id[i] && i + 1 < sizeof(tag); i++)
         tag[i] = e->id[i] >= 'a' && e->id[i] <= 'z' ? (char)(e->id[i] - 'a' + 'A') : e->id[i];
     tag[i] = 0;
     s_ctx = (ls_opt_ctx_t){ .name = e->name, .job = e->no_radio ? -1 : LS_RSEL_EXPERIMENT,
-                            .radio = LS_RSEL_NONE, .opt = e->opts, .n = e->n_opts, .tag = tag };
+                            .radio = LS_RSEL_NONE, .opt = s_opts, .n = n, .tag = tag };
     return &s_ctx;
 }
 
-static uint8_t badge_attr(ls_exp_maturity_t m)
-{
-    switch (m) {
-    case LS_EXP_WORKS:  return ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-    case LS_EXP_TRYING: return ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
-    default:            return LS_ATTR_DIM;
-    }
-}
-
-static void open_page(int i)
-{
-    if (!ls_exp_at(i)) return;
-    s_open = i;
-    s_history = false;
-    s_focus = -1;
-    s_feedback[0] = 0;
-}
+/* ---------------------------------------------------------------- notes -- */
 
 /* NOTE: the open experiment's readout, or the running one's from the list,
    saved as a note the way COMPASS and MAP mark one. */
 static void save_note(const ls_experiment_t *e)
 {
     s_note_wait = false;
-    if (!e) { LS_SNPUTS(t_scr_experiments_nothing_running_to_save, s_feedback, sizeof(s_feedback), "Nothing running to save"); return; }
+    if (!e) { xp_say("Nothing running to save"); return; }
     const char *st = ls_notes_status();
-    if (!strncmp(st, "No SD", 5) || !strncmp(st, "SAVE FAILED", 11)) {
-        LS_SNPUTS(t_scr_experiments_notes_unavailable_no_sd, s_feedback, sizeof(s_feedback), "NOTES unavailable: no SD card");
-        return;
-    }
+    if (!strncmp(st, "No SD", 5) || !strncmp(st, "SAVE FAILED", 11)) { xp_say("NOTES unavailable: no SD card"); return; }
     EXT_RAM_BSS_ATTR static char lines[LIVE_MAX][LS_EXP_LINE];
     EXT_RAM_BSS_ATTR static char body[1200];
     char title[LS_NOTE_TITLE], stamp[LS_TIME_STAMP_MAX], state[80];
@@ -129,12 +273,8 @@ static void save_note(const ls_experiment_t *e)
     ls_exp_state_line(e, state, sizeof(state));
     ls_time_render_stamp(stamp, sizeof(stamp));
     ls_exp_note_text(e, stamp, state, (const char (*)[LS_EXP_LINE])lines, n, title, sizeof(title), body, sizeof(body));
-    if (ls_notes_mark(title, body)) {
-        s_note_wait = true;
-        snprintf(s_feedback, sizeof(s_feedback), "SAVING TO NOTES...");
-    } else {
-        LS_SNPUTS(t_scr_experiments_notes_is_busy_try, s_feedback, sizeof(s_feedback), "NOTES is busy; try again");
-    }
+    s_note_wait = ls_notes_mark(title, body);
+    xp_say("%s", s_note_wait ? "SAVING TO NOTES..." : "NOTES is busy; try again");
 }
 
 /* Settles the message once the notes worker has finished the write. */
@@ -144,10 +284,21 @@ static void note_progress(void)
     const char *st = ls_notes_status();
     if (!strncmp(st, "Saving", 6) || !strncmp(st, "Still saving", 12)) return;
     s_note_wait = false;
-    if (!strncmp(st, "SAVE FAILED", 11) || !strncmp(st, "No SD", 5))
-        LS_SNPUTS(t_scr_experiments_notes_unavailable_save_failed, s_feedback, sizeof(s_feedback), "NOTES unavailable: SAVE FAILED, check SD");
-    else
-        snprintf(s_feedback, sizeof(s_feedback), "SAVED TO NOTES");
+    xp_say("%s", !strncmp(st, "SAVE FAILED", 11) || !strncmp(st, "No SD", 5)
+                 ? "NOTES unavailable: SAVE FAILED, check SD" : "SAVED TO NOTES");
+}
+
+/* ----------------------------------------------------------------- keys -- */
+
+static void open_page(int i)
+{
+    const exp_page_t *p = exp_page_of(ls_exp_at(i));
+    if (!ls_exp_at(i)) return;
+    s_open = i;
+    s_focus = -1;
+    s_said[0] = 0;
+    xk_view_first();
+    if (p && p->enter) p->enter();
 }
 
 static void close_page(void)
@@ -155,7 +306,7 @@ static void close_page(void)
     s_sel = s_open >= 0 ? s_open : s_sel;
     s_open = -1;
     s_focus = -1;
-    s_feedback[0] = 0;
+    s_said[0] = 0;
 }
 
 /* Running, or about to be: what START/STOP shows and does. */
@@ -167,131 +318,82 @@ static bool is_running_or_starting(const ls_experiment_t *e)
 static void action(char k)
 {
     const ls_experiment_t *e = opened();
-    if (s_history && is_rs41(e)) {
-        if (k == 'b') { if (s_sonde_detail >= 0) s_sonde_detail = -1; else s_history = false; s_focus = -1; return; }
-        if (k == 'g') {
-            if (rs41_store_copy(s_sonde_detail,&s_sonde,esp_timer_get_time()) && s_sonde.fix_us) {
-                ls_route_live_clear();
-                ls_compass_set_target(s_sonde.report.lat,s_sonde.report.lon,s_sonde.report.serial);
-                LS_SNPRINTF(t_scr_experiments_compass_target_s_last, s_feedback,sizeof(s_feedback),"COMPASS target: %s / last received fix",s_sonde.report.serial);
-            }
-            return;
-        }
-        if (k == 'o') { ls_opt_open(options(e)); return; }
-    }
-    if (s_history && is_lr433(e)) {
-        if (k == 'b') { if (s_sensor_detail >= 0) s_sensor_detail = -1; else s_history = false; s_focus = -1; return; }
-        if (k == 'g') { s_graph = (s_graph + 1) % 5; return; }
-        if (k == 'o') { ls_opt_open(lr433_history_options(s_sensor_detail)); return; }
-        if (k == 'n' && lr433_history_copy(s_sensor_detail, &s_sensor)) {
-            lr433_history_options(s_sensor_detail);
-            ls_keyboard_open("NAME SENSOR", s_sensor.name, SH_NAME - 1, lr433_history_name);
-            return;
-        }
-    }
+    const exp_page_t *p = exp_page_of(e);
     for (int i = 0; i < s_bar_n; i++)
         if (s_bar_keys[i] == k && s_bar_dim[i]) {
-            if (k == 'r') LS_SNPUTS(t_scr_experiments_stop_it_to_change, s_feedback, sizeof(s_feedback), "Stop it to change the radio");
-            if (k == 'n') LS_SNPUTS(t_scr_experiments_nothing_running_to_save, s_feedback, sizeof(s_feedback), "Nothing running to save");
+            if (k == 'r') xp_say("Stop it to change the radio");
+            if (k == 'n') xp_say("Nothing running to save");
             return;
         }
-    s_feedback[0] = 0;
+    s_said[0] = 0;
     s_note_wait = false;
     switch (k) {
-    case 'h':
-        if (is_rs41(e)) { s_history = true; s_sonde_detail = -1; s_focus = -1; }
-        if (is_lr433(e)) { s_history = true; s_sensor_detail = -1; s_focus = -1; }
-        break;
-    case 'n':
-        save_note(e ? e : ls_exp_running());
-        break;
+    case 'n': save_note(e ? e : ls_exp_running()); return;
     case 'b':
+        if (p && p->back && p->back()) return;
         if (e) close_page();
         else ls_tui_screen_show(0);
-        break;
-    case 'x':
-        ls_exp_stop();
-        break;
+        return;
+    case 'x': ls_exp_stop(); return;
     case 's':
-        if (!e) break;
+        if (!e) return;
         if (is_running_or_starting(e)) ls_exp_stop();
         else ls_exp_start(e);
-        break;
-    case 'r':
-        if (e && !e->no_radio) ls_rsel_open(LS_RSEL_EXPERIMENT, NULL);
-        break;
-    case 'o':
-        ls_opt_open(options(e));
-        break;
-    default:
-        break;
+        return;
+    case 'r': if (e && !e->no_radio) ls_rsel_open(LS_RSEL_EXPERIMENT, NULL); return;
+    case 'o': ls_opt_open(options(e)); return;
+    case 'v': xk_view_next(); return;
+    default: if (p && p->act) p->act(k); return;
     }
 }
 
-/* The bar along the top: BACK first, then the page's own controls. The
-   sizing rule SUB-GHZ pages use: three rows in a wide pane when the labels
-   fit the compact form, the raised form otherwise. */
-static void page_bar(tui_surface *sf, tui_rect *a, const ls_btn_t *btn, int n)
+/* The keys along the bottom, where the thumbs are, and the line over them. */
+/* The cells ls_safe_line() has in this row, inside the round corners. */
+static int line_room(tui_surface *sf, tui_rect a, int row)
 {
-    const bool wide = a->w > a->h * 2;
-    const bool thumbs = !ls_tui_keyboard_mode() && a->h >= 22;
-    int h = wide ? (!thumbs && ls_btn_compact_fits(tui_rect_make(a->x, a->y, a->w, 3), btn, n) ? 3 : 4)
-                 : ls_btn_raised_height(*a, n);
-    if (h > a->h - 6) h = a->h > 9 ? 3 : 0;
-    s_bar_n = 0;
-    if (h <= 0) return;
-    ls_btn_bar_raised(sf, tui_rect_make(a->x, a->y, a->w, h), btn, n, s_focus);
-    s_bar_n = n < (int)sizeof(s_bar_keys) ? n : (int)sizeof(s_bar_keys);
+    const int cols = tui_surface_rect(sf).w, pad = ls_tui_corner_pad(row) + 1;
+    const int left = a.x + 1 < pad ? pad : a.x + 1;
+    const int right = a.x + a.w - 1 > cols - pad ? cols - pad : a.x + a.w - 1;
+    return right > left ? right - left : 0;
+}
+/* Too long for the row: without the maturity first, which the list shows as
+   well, then up to a mark where it can stop, else after a whole word. */
+static void fit_line(char *out, size_t cap, const char *line, int room)
+{
+    const char *what = strstr(line, " / needs ");
+    snprintf(out, cap, "%s", (int)strlen(line) > room && what ? what + 3 : line);
+    for (const char *stop = ";:,"; (int)strlen(out) > room; stop = " ") {
+        for (int i = room; (int)strlen(out) > room && i > 12; i--) if (strchr(stop, out[i])) out[i] = 0;
+        if (*stop == ' ') break;
+    }
+}
+static void bottom(tui_surface *sf, tui_rect *a, const ls_btn_t *btn, const uint8_t *hues, int n, const char *line, uint8_t at)
+{
+    const bool wide = xk_wide(*a);
+    const int rows = !wide && n > 4 ? 2 : 1;
+    int h = ls_btn_bar_height(rows * (wide ? 4 : a->h >= 48 ? 6 : a->h >= 32 ? 4 : 3));
+    if (n > 1 && btn[1].key == 's') h = ls_btn_page_height(h);           /* one trial's page, not the list of them */
+    if (h > a->h / 3) h = a->h / 3;
+    if (ls_tui_compact()) h = ls_btn_raised_height(*a, n);
+    s_bar_n = n < KEYS_MAX ? n : KEYS_MAX;
+    /* Keys three rows high have one line: the word alone, not two cut short. */
+    ls_btn_t word[KEYS_MAX];
+    if (!wide && h == 3 * rows) {
+        for (int i = 0; i < s_bar_n; i++) { word[i] = btn[i]; if (word[i].key != 'v') word[i].value = NULL; else { word[i].label = word[i].value; word[i].value = NULL; } }
+        btn = word;
+    }
+    const int y = ls_tui_compact() ? a->y : a->y + a->h - h;      /* a desk window: the toolbar, under the menu bar */
+    ls_btn_bar_grid_slot(sf, tui_rect_make(a->x, y, a->w, h), btn, s_bar_n, s_focus, LS_BTN_SLOT_SCREEN, rows, hues);
     for (int i = 0; i < s_bar_n; i++) { s_bar_keys[i] = btn[i].key; s_bar_dim[i] = btn[i].dim; }
-    a->y += h;
-    a->h -= h;
+    if (ls_tui_compact()) { a->y += h; a->h -= h; ls_tui_status_set(line ? line : "", NULL); return; }
+    a->h -= h + 1;
+    if (!line) return;
+    char fit[128];
+    fit_line(fit, sizeof(fit), line, line_room(sf, *a, a->y + a->h));
+    ls_safe_line(sf, tui_rect_make(a->x, a->y, a->w, a->h + 1), a->y + a->h, fit, at);
 }
 
-/* `text` across up to `rows` lines of `r`, broken at spaces. Returns the
-   lines used. */
-static int wrap(tui_surface *sf, tui_rect r, int y, int rows, const char *text, uint8_t attr)
-{
-    const int w = r.w;
-    int used = 0;
-    while (*text && used < rows && w > 0) {
-        int n = (int)strlen(text);
-        if (n > w) {
-            n = w;
-            while (n > 0 && text[n] != ' ') n--;
-            if (n == 0) n = w;
-        }
-        char line[LS_EXP_LINE * 2];
-        if (n >= (int)sizeof(line)) n = (int)sizeof(line) - 1;
-        memcpy(line, text, (size_t)n);
-        line[n] = 0;
-        tui_put_str(sf, r, r.x, y + used, line, attr);
-        used++;
-        text += n;
-        while (*text == ' ') text++;
-    }
-    return used;
-}
-
-/* All lists page the same selection used by keys and row taps. */
-static int list_pages(tui_surface *sf, tui_rect *in, int height, int count, int *sel)
-{
-    int rows = in->h / height;
-    if (rows < 1) rows = 1;
-    if (in->h < height + 2) return rows;
-    in->h -= 2; rows = in->h / height;
-    s_page_sel = sel; s_page_rows = rows; s_page_count = count;
-    int y = in->y + in->h, w = in->w / 3;
-    s_page_up = tui_rect_make(in->x,y,w,2);
-    s_page_down = tui_rect_make(in->x+in->w-w,y,w,2);
-    char page[40];
-    snprintf(page,sizeof(page),"%d/%d (%d)",*sel/rows+1,count ? (count+rows-1)/rows : 1,count);
-    tui_put_str(sf,s_page_up,s_page_up.x,y,w >= 11 ? "[PAGE UP]" : "UP",*sel >= rows ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-    tui_put_str(sf,tui_rect_make(in->x+w,y,in->w-2*w,2),in->x+w,y,page,LS_ATTR_DIM);
-    tui_put_str(sf,s_page_down,s_page_down.x,y,w >= 11 ? "[PAGE DOWN]" : "DOWN",(*sel/rows+1)*rows < count ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-    return rows;
-}
-
-/* ------------------------------------------------------------------ list */
+/* ------------------------------------------------------------------ list -- */
 
 /* Each trial's glyph, by what it listens to; the maturity is the hue. */
 static int exp_icon(const ls_experiment_t *e)
@@ -306,398 +408,195 @@ static int exp_icon(const ls_experiment_t *e)
     return LS_ICON_EXPERIMENT;
 }
 
-/* The trials as tiles, the way HOME shows its apps: a glyph, the name, the
-   one line under it, lit while it runs. A tap opens one; arrows walk them. */
-/* The words a page keeps on its last row: on the desk they are the window's
-   status bar instead (its keys are under Help > Keys). */
-static void hint_line(tui_surface *sf, tui_rect a, const char *text, uint8_t attr)
+static uint8_t page_hue(const ls_experiment_t *e)
 {
-    if (ls_tui_compact()) { ls_tui_status_set(text ? text : "", NULL); return; }
-    ls_safe_line(sf, a, a.y + a.h - 1, text, attr);
+    const exp_page_t *p = exp_page_of(e);
+    return p ? p->hue : e->maturity == LS_EXP_WORKS ? TUI_CYAN : e->maturity == LS_EXP_TRYING ? TUI_YELLOW : TUI_MAGENTA;
 }
+
+/* A square panel has no room for tiles that carry a whole name: two columns
+   of rows `rh` high, each a key, what it is over how far along it is. */
+#define ROW_COLS 2
+static EXT_RAM_BSS_ATTR tui_rect s_row_hit[LS_EXP_MAX];
+static ls_lora_chip_t radio_in(void) { return ls_lora_present() ? ls_lora_chip() : ls_lora_fitted(); }
+/* Under a trial's name: that it runs, else what this board lacks for it, else how far along it is. */
+static const char *trial_tag(const ls_experiment_t *e, bool run)
+{
+    if (run) return "RUNNING";
+    if (e->no_radio) return ls_exp_maturity_name(e->maturity);
+    const ls_lora_chip_t chip = radio_in();
+    if (chip == LS_LORA_CHIP_NONE) return e->lr2021_only ? "LR2021 only" : "any LoRa";
+    if (e->lr2021_only && chip != LS_LORA_CHIP_LR20XX) return "needs LR2021";
+    return ls_exp_maturity_name(e->maturity);
+}
+
+static bool s_rows_up;
+static void draw_rows(tui_surface *sf, tui_rect grid, const ls_experiment_t *run, int rh)
+{
+    const int count = ls_exp_count(), most = grid.h / rh * ROW_COLS, w = (grid.w - 1) / ROW_COLS;
+    const int page = most > 0 ? s_sel / most * most : 0;
+    memset(s_row_hit, 0, sizeof(s_row_hit));
+    for (int i = page; i < count && i < page + most && i < LS_EXP_MAX; i++) {
+        const ls_experiment_t *e = ls_exp_at(i);
+        const int k = i - page;
+        const tui_rect c = tui_rect_make(grid.x + k % ROW_COLS * (w + 1), grid.y + k / ROW_COLS * rh, w, rh);
+        const uint8_t hue = e == run ? TUI_GREEN : page_hue(e);
+        const bool on = i == s_sel;
+        const uint8_t face = ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT));
+        s_row_hit[i] = c;
+        if (on) tui_fill(sf, tui_rect_make(c.x, c.y, c.w, 2), ' ', face);
+        for (int y = 0; y < 2; y++) tui_put_char(sf, c, c.x, c.y + y, '|', on ? face : XB(hue));
+        tui_put_str(sf, c, c.x + 2, c.y, e->name, on ? face : XB(hue));
+        tui_put_str(sf, c, c.x + 2, c.y + 1, trial_tag(e, e == run), on ? face : LS_ATTR_DIM);
+    }
+}
+
+/* Under them, where a panel has the rows: what was found last, newest first,
+   and by which. A row opens its page. */
+#define FOUND_MAX 12
+static tui_rect s_found_hit[FOUND_MAX];
+static int8_t s_found_of[FOUND_MAX];
+static void draw_found(tui_surface *sf, tui_rect r)
+{
+    int order[LS_EXP_MAX], n = 0;
+    for (int i = 0; i < ls_exp_count() && i < LS_EXP_MAX; i++) {
+        if (!s_find[i].us) continue;
+        int at = n++;
+        for (; at > 0 && s_find[order[at - 1]].us < s_find[i].us; at--) order[at] = order[at - 1];
+        order[at] = i;
+    }
+    const tui_rect in = xk_plate(sf, r, TUI_YELLOW, "FOUND LAST", NULL, 0);
+    if (in.h < 1) return;
+    if (!n) { xk_put(sf, in, in.x, in.y, LS_ATTR_DIM, "Nothing found since the board started"); return; }
+    /* Two rows each while there is room: a target for a finger. */
+    const int each = in.h >= 2 * n ? 2 : 1;
+    const int64_t now = esp_timer_get_time();
+    for (int k = 0; k < n && k < FOUND_MAX && (k + 1) * each <= in.h; k++) {
+        const ls_experiment_t *e = ls_exp_at(order[k]);
+        const find_t *f = &s_find[order[k]];
+        const tui_rect c = tui_rect_make(in.x, in.y + k * each, in.w, each);
+        char age[12];
+        xk_age(age, sizeof(age), now - f->us);
+        const int w = (int)strlen(age);
+        xk_put_r(sf, c, c.x + c.w, c.y, LS_ATTR_DIM, "%s", age);
+        if (each > 1) {
+            xk_put(sf, c, c.x, c.y, XB(page_hue(e)), "%s", e->name);
+            xk_put(sf, c, c.x + 2, c.y + 1, XA(TUI_WHITE), "%s", f->what);
+        } else {
+            const int x = xk_put(sf, c, c.x, c.y, XB(page_hue(e)), "%.*s", c.w / 3, e->name) + 1;
+            xk_put(sf, tui_rect_make(x, c.y, c.x + c.w - w - 1 - x, 1), x, c.y, XA(TUI_WHITE), "%s", f->what);
+        }
+        s_found_hit[k] = c;
+        s_found_of[k] = (int8_t)order[k];
+    }
+}
+
+/* The trials as tiles, the way HOME shows its apps: a glyph, the name, how
+   far along it is, lit while it runs. A tap opens one; arrows walk them. */
 static void draw_list(tui_surface *sf, tui_rect a)
 {
     const ls_experiment_t *run = ls_exp_running();
     const ls_btn_t btn[] = {
         { "BACK", "HOME", 'b', false, false },
-        { "STOP", run ? run->name : "NOTHING ON", 'x', run != NULL, run == NULL },
-        { "NOTE", run ? "SAVE" : "NOTHING ON", 'n', false, run == NULL },
+        { "STOP", run ? run->name : NULL, 'x', run != NULL, run == NULL },
+        { "NOTE", run ? "SAVE" : NULL, 'n', false, run == NULL },
     };
-    note_progress();
-    page_bar(sf, &a, btn, 3);
+    static const uint8_t HUES[] = { TUI_CYAN, TUI_GREEN, TUI_YELLOW };
     const int count = ls_exp_count();
     if (s_sel >= count) s_sel = count ? count - 1 : 0;
-    tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - 1);
-    ls_panel_box(sf, body, run ? run->name : NULL, run ? TUI_GREEN : TUI_CYAN);
-    ls_motion_busy(sf, body, run != NULL);
-    tui_rect grid = tui_rect_make(body.x + 1, body.y + 1, body.w - 2, body.h - 2);
+    const ls_experiment_t *sel = ls_exp_at(s_sel);
+    bottom(sf, &a, btn, HUES, 3, s_said[0] ? s_said : sel && sel->sub ? sel->sub : "", s_said[0] ? XB(TUI_YELLOW) : LS_ATTR_DIM);
+    const bool deaf = !run && radio_in() == LS_LORA_CHIP_NONE;        /* said once, not under every name */
+    ls_panel_box(sf, a, run ? run->name : deaf ? "NO LORA RADIO ON THIS BOARD" : NULL, run ? TUI_GREEN : deaf ? TUI_YELLOW : TUI_CYAN);
+    ls_motion_busy(sf, a, run != NULL);
+    tui_rect grid = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
     s_rows_hit = grid;
     if (grid.w < 8 || grid.h < 4) return;
     if (!count) {
         tui_put_str(sf, grid, grid.x + 1, grid.y, "No experiments in this build", LS_ATTR_DIM);
         return;
     }
+    s_rows_up = grid.w < 50 && grid.h < 24;
+    memset(s_found_hit, 0, sizeof(s_found_hit));
+    if (s_rows_up) {
+        /* Until something is found its room is the fingers'. */
+        bool found = false;
+        for (int i = 0; i < count && i < LS_EXP_MAX; i++) found |= s_find[i].us != 0;
+        const int lines = (count + ROW_COLS - 1) / ROW_COLS, rh = !found && lines * 3 <= grid.h ? 3 : 2, used = lines * rh;
+        draw_rows(sf, grid, run, rh);
+        if (grid.h - used >= 3) draw_found(sf, tui_rect_make(grid.x, grid.y + used, grid.w, grid.h - used));
+        return;
+    }
     static EXT_RAM_BSS_ATTR ls_tile_t tiles[LS_EXP_MAX];
     int n = 0;
     for (int i = 0; i < count && n < LS_EXP_MAX; i++) {
         const ls_experiment_t *e = ls_exp_at(i);
-        tiles[n++] = (ls_tile_t){ .name = e->name, .sub = e->lr2021_only ? "LR2021 only" : ls_exp_maturity_name(e->maturity),
-                                  .icon = exp_icon(e),
-                                  .hue = e == run ? TUI_GREEN : e->maturity == LS_EXP_WORKS ? TUI_CYAN : e->maturity == LS_EXP_TRYING ? TUI_YELLOW : TUI_MAGENTA,
-                                  .live = e == run };
+        tiles[n++] = (ls_tile_t){ .name = e->name, .sub = trial_tag(e, false),
+                                  .icon = exp_icon(e), .hue = e == run ? TUI_GREEN : page_hue(e), .live = e == run };
     }
     ls_tile_grid(sf, grid, tiles, n, s_sel);
-    const ls_experiment_t *sel = ls_exp_at(s_sel);
-    char foot[LS_EXP_LINE + 24];
-    snprintf(foot, sizeof(foot), "%s%s", s_feedback[0] ? s_feedback : sel && sel->sub ? sel->sub : "", s_feedback[0] || !sel ? "" : "");
-    hint_line(sf, a, foot[0] ? foot : "Tap a trial to open it", LS_ATTR_DIM);
+    int low = grid.y + grid.h - 1;
+    while (low > grid.y && ls_tile_hit(grid.x + grid.w / 6, low) < 0) low--;
+    const int left = grid.y + grid.h - low - 2;
+    if (left >= 5) draw_found(sf, tui_rect_make(grid.x, low + 2, grid.w, left));
 }
 
-/* ------------------------------------------------------------------ page */
+/* ------------------------------------------------------------------ page -- */
 
-static float graph_value(const sh_reading_t *r, bool fahrenheit)
+/* An experiment with no page of its own: its readout in a panel. */
+static void draw_plain(tui_surface *sf, tui_rect a, const ls_experiment_t *e, bool running)
 {
-    float v = s_graph == 0 ? r->temp_c : s_graph == 1 ? r->humidity :
-        s_graph == 2 ? r->rain_mm : s_graph == 3 ? r->wind_ms : r->kpa;
-    return fahrenheit ? (s_graph == 0 ? v * 1.8f + 32 : s_graph == 4 ? v / 6.894757f : v) : v;
-}
-
-static void draw_history(tui_surface *sf, tui_rect a)
-{
-    const bool fahrenheit = lr433_history_fahrenheit();
-    bool detail = lr433_history_copy(s_sensor_detail, &s_sensor);
-    if (!detail) s_sensor_detail = -1;
-    ls_btn_t btn[4] = { { "BACK", detail ? "SENSORS" : "LR433", 'b' },
-        { "OPTIONS", detail ? "SENSOR" : "HISTORY", 'o' },
-        { "NAME", "SENSOR", 'n' }, { "GRAPH", "FIELD", 'g' } };
-    page_bar(sf, &a, btn, detail ? 4 : 2);
-    tui_rect box = tui_rect_make(a.x, a.y, a.w, a.h - 1);
-    ls_panel_box(sf, box, detail && s_sensor.name[0] ? s_sensor.name : "SENSORS / RX ONLY", TUI_CYAN);
-    ls_motion_busy(sf, box, ls_exp_running() == opened());
-    tui_rect in = tui_rect_make(box.x + 2, box.y + 1, box.w - 4, box.h - 2);
-    s_sensor_hit = tui_rect_make(0, 0, 0, 0);
+    const tui_rect in = xk_plate(sf, a, TUI_CYAN, e->name, ls_exp_maturity_name(e->maturity), TUI_YELLOW);
     if (in.w < 4 || in.h < 2) return;
-    if (!detail) {
-        s_sensor_count = lr433_history_list(s_sensor_order);
-        if (s_sensor_sel >= s_sensor_count) s_sensor_sel = s_sensor_count ? s_sensor_count - 1 : 0;
-        int rows = list_pages(sf,&in,2,s_sensor_count,&s_sensor_sel);
-        s_sensor_first = s_sensor_sel / rows * rows;
-        s_sensor_hit = in; s_sensor_hit.h = rows * 2;
-        for (int j = 0; j < rows && s_sensor_first + j < s_sensor_count; j++) {
-            int idx = s_sensor_first + j, y = in.y + 2 * j;
-            if (!lr433_history_copy(s_sensor_order[idx], &s_sensor)) continue;
-            if (idx == s_sensor_sel) ls_fill_dither(sf, tui_rect_make(in.x, y, in.w, 2), LS_DITHER_LIGHT, TUI_CYAN);
-            char line[100];
-            snprintf(line, sizeof(line), "%s / %s ch %d", s_sensor.name[0] ? s_sensor.name : s_sensor.id,
-                lr433_proto_label(s_sensor.proto), s_sensor.channel);
-            tui_put_str(sf, in, in.x, y, line, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-            long long age = lr433_history_now() - s_sensor.last_seen;
-            if (age < 0) age = 0;
-            if (lr433_proto_class(s_sensor.proto) == LR433_TPMS && !s_sensor.own)
-                LS_SNPRINTF(t_scr_experiments_my_tpms_id_off, line, sizeof(line), "MY TPMS ID off / %lldm ago", age / 60);
-            else {
-                bool f = lr433_history_fahrenheit();
-                char value[48];
-                float t = s_sensor.last.temp_c;
-                if (isfinite(s_sensor.last.kpa)) snprintf(value, sizeof(value), "%.1f %s", (double)(f ? s_sensor.last.kpa / 6.894757f : s_sensor.last.kpa), f ? "psi" : "kPa");
-                else if (isfinite(t)) snprintf(value, sizeof(value), "%.1f%c", (double)(f ? t * 1.8f + 32 : t), f ? 'F' : 'C');
-                else if (isfinite(s_sensor.last.wind_ms)) snprintf(value, sizeof(value), "%.1f m/s", (double)s_sensor.last.wind_ms);
-                else if (isfinite(s_sensor.last.rain_mm)) snprintf(value, sizeof(value), "%.1f mm", (double)s_sensor.last.rain_mm);
-                else if (isfinite(s_sensor.last.humidity)) snprintf(value, sizeof(value), "%.0f%%", (double)s_sensor.last.humidity);
-                else snprintf(value, sizeof(value), "--");
-                snprintf(line, sizeof(line), "%s / %lld%s ago%s", value, age < 60 ? age : age / 60,
-                    age < 60 ? "s" : "m", s_sensor.last.battery_ok == 0 ? " BAT LOW" : "");
-            }
-            tui_put_str(sf, in, in.x, y + 1, line, LS_ATTR_DIM);
-        }
-        if (!s_sensor_count) tui_put_str(sf, in, in.x, in.y, ls_exp_running() == opened() ? "Listening / no sensors heard yet" : "No sensors heard / START LR433", LS_ATTR_DIM);
-    } else {
-        static const char *const field[] = { "TEMPERATURE", "HUMIDITY %", "RAIN mm", "WIND m/s", "PRESSURE kPa" };
-        char line[100];
-        snprintf(line, sizeof(line), "%s / %s ch %d", lr433_proto_label(s_sensor.proto), s_sensor.id, s_sensor.channel);
-        tui_put_str(sf, in, in.x, in.y, line, LS_ATTR_DIM);
-        float lo = INFINITY, hi = -INFINITY, first = NAN, last = NAN;
-        for (unsigned i = 0; i < s_sensor.count; i++) {
-            float v = graph_value(sh_at(&s_sensor, i), fahrenheit);
-            if (!isfinite(v)) continue;
-            if (isnan(first)) first = v;
-            last = v; if (v < lo) lo = v; if (v > hi) hi = v;
-        }
-        snprintf(line, sizeof(line), "%s%s / %u points", (s_graph == 4 && fahrenheit ? "PRESSURE psi" : field[s_graph]), s_graph == 0 ? lr433_history_fahrenheit() ? " F" : " C" : "", s_sensor.count);
-        tui_put_str(sf, in, in.x, in.y + 1, line, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        if (isfinite(last)) {
-            LS_SNPRINTF(t_scr_experiments_min_1f_max_1f, line, sizeof(line), "MIN %.1f MAX %.1f TREND %+.1f", (double)lo, (double)hi, (double)(last - first));
-            tui_put_str(sf, in, in.x, in.y + 2, line, LS_ATTR_DIM);
-            tui_rect graph = tui_rect_make(in.x, in.y + 4, in.w, in.h - 5);
-            if (graph.h > 0) {
-                ls_fill_dither(sf, graph, LS_DITHER_LIGHT, TUI_CYAN);
-                unsigned count = s_sensor.count;
-                for (int x = 0; x < graph.w; x++) {
-                    /* Bucket all retained samples, widening sparse histories
-                       to the pane without inventing intermediate readings. */
-                    unsigned start = (unsigned)x * count / graph.w;
-                    unsigned end = (unsigned)(x + 1) * count / graph.w;
-                    if (end <= start) end = start + 1;
-                    float v = 0; unsigned valid = 0;
-                    for (unsigned i = start; i < end && i < count; i++) {
-                        float sample = graph_value(sh_at(&s_sensor, i), fahrenheit);
-                        if (isfinite(sample)) { v += sample; valid++; }
-                    }
-                    if (!valid) continue;
-                    v /= valid;
-                    int h = 1 + (hi > lo ? (int)((v - lo) / (hi - lo) * (graph.h - 1)) : (graph.h - 1) / 2);
-                    for (int y = 0; y < h; y++) tui_put_char(sf, graph, graph.x + x, graph.y + graph.h - 1 - y,
-                        y == h - 1 && x == graph.w - 1 ? ls_motion_pip(true) : '|', TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-                }
-                tui_put_str(sf, in, in.x, in.y + in.h - 1, "OLDER < samples > NEWER", LS_ATTR_DIM);
-            }
-        } else tui_put_str(sf, in, in.x, in.y + 2, "No readings for this field", LS_ATTR_DIM);
-        snprintf(line, sizeof(line), "%s / %.1f%c%s", s_sensor.alert_on ? "ALERT ABOVE" : "ALERT OFF",
-            (double)(lr433_history_fahrenheit() ? s_sensor.threshold_c * 1.8f + 32 : s_sensor.threshold_c),
-            lr433_history_fahrenheit() ? 'F' : 'C', s_sensor.alarm ? " / ACTIVE" : "");
-        if (in.h > 3) tui_put_str(sf, in, in.x, in.y + 3, line, LS_ATTR_DIM);
-    }
-    hint_line(sf, a, lr433_history_status(), LS_ATTR_DIM);
-}
-
-/* Retained flights share the experiment panels, selection dither and glyphs. */
-static void sonde_range(char *out, size_t cap, const rs41_sonde_t *s, int64_t now)
-{
-    ls_gps_get(&s_sonde_gps);
-    if (!s->fix_us) { LS_SNPUTS(t_scr_experiments_waiting_for_gps_position, out, cap, "waiting for GPS position"); return; }
-    if (!s_sonde_gps.fix || !s_sonde_gps.last_fix_us || now < s_sonde_gps.last_fix_us ||
-        now-s_sonde_gps.last_fix_us > 10000000 || !isfinite(s_sonde_gps.lat_deg) || !isfinite(s_sonde_gps.lon_deg)) {
-        LS_SNPUTS(t_scr_experiments_range_needs_fresh_receiver, out, cap, "range needs fresh receiver GPS"); return;
-    }
-    double bearing, metres;
-    ls_geo_bearing_range(s_sonde_gps.lat_deg,s_sonde_gps.lon_deg,s->report.lat,s->report.lon,&bearing,&metres);
-    snprintf(out,cap,"%.2f km / %03.0f %s",metres/1000,bearing,ls_geo_compass(bearing));
-}
-/* A list line. The picked entry is one solid band, every line padded to the
-   full width: text drawn over a dither punches black boxes in it, so the
-   fill appeared to stop where each line's text ended. */
-static void sonde_line(tui_surface *sf, tui_rect in, int y, const char *text, bool pick, uint8_t attr, uint8_t pick_attr)
-{
-    tui_put_str(sf, in, in.x, y, text, pick ? pick_attr : attr);
-    if (!pick) return;
-    for (int x = in.x + (int)strlen(text); x < in.x + in.w; ++x)
-        tui_put_char(sf, in, x, y, ' ', pick_attr);
-}
-
-/* A flight's altitude against time, drawn the way the SUB-GHZ analyser draws
-   a band: columns tiling the whole width, filled to the reading, coloured by
-   the shared look, partial top cells in the BARS grain. Altitude is read from
-   0, and the columns between samples are interpolated so a handful of frames
-   reads as a profile instead of a handful of stems. */
-static void draw_profile(tui_surface *sf, tui_rect g, const rs41_sonde_t *s, bool live)
-{
-    if (g.h < 3 || g.w < 8 || !s->count) return;
-    ls_scan_look_load();
-    const int rows = g.h, eighth_rows = rows * 8;
-    float top = 1;
-    unsigned peak = 0;
-    for (unsigned i = 0; i < s->count; ++i)
-        if (s->track[i].alt > s->track[peak].alt) peak = i;
-    if (s->track[peak].alt > top) top = s->track[peak].alt;
-    const int64_t first = s->track[0].us, span = s->track[s->count-1].us - first;
-    const float W = LS_SCAN_WINDOW_DB;
-
-    /* Quarter lines under the columns, labelled afterwards. */
-    for (int q = 1; q < 4; ++q) {
-        const int y = g.y + rows - 1 - (rows * q + 2) / 4;
-        for (int x = 0; x < g.w; x += 2)
-            tui_put_char(sf, g, g.x + x, y, '-', LS_ATTR_FAINT);
-    }
-    int peak_x = g.w - 1, last_h = 0;
-    unsigned j = 0;
-    for (int x = 0; x < g.w; ++x) {
-        float alt;
-        if (s->count == 1 || span <= 0) {
-            if (x != g.w - 1) continue;
-            alt = s->track[s->count-1].alt;
-        } else {
-            const int64_t t = first + span * x / (g.w - 1);
-            while (j + 2 < s->count && s->track[j+1].us < t) ++j;
-            const int64_t t0 = s->track[j].us, t1 = s->track[j+1].us;
-            float f = t1 > t0 ? (float)(t - t0) / (float)(t1 - t0) : 1.0f;
-            if (f < 0) f = 0;
-            if (f > 1) f = 1;
-            alt = s->track[j].alt + (s->track[j+1].alt - s->track[j].alt) * f;
-        }
-        float v = alt / top;
-        if (v < 0) v = 0;
-        if (v > 1) v = 1;
-        const int he = (int)(v * eighth_rows + 0.5f), h = (he + 7) / 8;
-        const float over = v * W;
-        const uint8_t hue = ls_scan_colour(over, W);
-        const int level = ls_scan_level(over, W);
-        for (int y = 0; y < rows; ++y) {
-            const int fb = rows - 1 - y;
-            char c;
-            uint8_t attr;
-            if (fb < h - 1) { c = ls_scan_glyph(level, 8); attr = ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)); }
-            else if (fb < h) {
-                const int part = he - fb * 8;
-                c = ls_scan_glyph(level, part < 1 ? 1 : part);
-                attr = ls_ink_hue(TUI_ATTR(hue, TUI_BLACK));
-            } else if (fb == 0) { c = LS_TUI_SHADE_25; attr = TUI_ATTR(TUI_CYAN, TUI_BLACK); }
-            else continue;
-            tui_put_char(sf, g, g.x + x, g.y + y, c, attr);
-        }
-        if (s->count > 1 && span > 0 &&
-            x == (int)((double)(s->track[peak].us - first) / span * (g.w - 1) + 0.5))
-            peak_x = x;
-        if (x == g.w - 1) last_h = h;
-    }
-    /* The newest sample, as the pip the other live panels use. */
-    if (last_h > 0)
-        tui_put_char(sf, g, g.x + g.w - 1, g.y + rows - last_h, ls_motion_pip(live),
-                     TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    /* Scale on the quarter lines. */
-    for (int q = 1; q < 4; ++q) {
-        char lab[12];
-        const float a = top * (float)q / 4;
-        if (a >= 1000) snprintf(lab, sizeof(lab), "%.1fk", (double)(a / 1000));
-        else snprintf(lab, sizeof(lab), "%.0f", (double)a);
-        tui_put_str(sf, g, g.x, g.y + rows - 1 - (rows * q + 2) / 4, lab, LS_ATTR_DIM);
-    }
-    /* The highest point, named beside its column, to the left if it would
-       run off the pane. */
-    char pk[16];
-    snprintf(pk, sizeof(pk), "%.0f m", (double)s->track[peak].alt);
-    const int pw = (int)strlen(pk);
-    int tx = g.x + peak_x + 2;
-    if (tx + pw > g.x + g.w) tx = g.x + peak_x - pw - 1;
-    if (tx < g.x) tx = g.x;
-    tui_put_str(sf, g, tx, g.y, pk, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
-}
-
-/* What an empty list says: START only when nothing is listening. */
-static const char *ls_exp_sonde_empty_text(bool running)
-{
-    return running ? "Listening / no flights heard yet" : "No flights heard / START RS41";
-}
-#define sonde_empty() ls_exp_sonde_empty_text(ls_exp_running() == opened())
-
-static void draw_sondes(tui_surface *sf, tui_rect a)
-{
-    int64_t now = esp_timer_get_time();
-    bool detail = rs41_store_copy(s_sonde_detail,&s_sonde,now);
-    if (!detail) s_sonde_detail = -1;
-    ls_btn_t btn[] = { { "BACK",detail ? "SONDES" : "RS41",'b' },
-        { "OPTIONS","RS41",'o' }, { "RECOVER","COMPASS",'g',false,!detail || !s_sonde.fix_us } };
-    page_bar(sf,&a,btn,detail ? 3 : 2);
-    tui_rect box = tui_rect_make(a.x,a.y,a.w,a.h-1);
-    ls_panel_box(sf,box,detail ? s_sonde.report.serial : "SONDES / RX ONLY",TUI_CYAN);
-    ls_motion_busy(sf,box,ls_exp_running() == opened());
-    tui_rect in = tui_rect_make(box.x+2,box.y+1,box.w-4,box.h-2);
-    s_sonde_hit = tui_rect_make(0,0,0,0);
-    if (in.w < 4 || in.h < 3) return;
-    char line[100], range[64];
-    if (!detail) {
-        s_sonde_count = 0;
-        for (int i = 0; i < RS41_SONDES; ++i) if (rs41_store_copy(i,&s_sonde,now)) s_sonde_order[s_sonde_count++] = (uint8_t)i;
-        if (s_sonde_sel >= s_sonde_count) s_sonde_sel = s_sonde_count ? s_sonde_count-1 : 0;
-        int rows = list_pages(sf,&in,3,s_sonde_count,&s_sonde_sel); s_sonde_first = s_sonde_sel/rows*rows; s_sonde_hit = in; s_sonde_hit.h = rows * 3;
-        for (int j = 0; j < rows && s_sonde_first+j < s_sonde_count; ++j) {
-            int idx = s_sonde_first+j, y = in.y+3*j;
-            if (!rs41_store_copy(s_sonde_order[idx],&s_sonde,now)) continue;
-            const bool pick = idx == s_sonde_sel;
-            LS_SNPRINTF(t_scr_experiments_s_frame_u_llds, line,sizeof(line),"%s / frame %u / %llds ago",s_sonde.report.serial,s_sonde.report.frame,(long long)((now-s_sonde.heard_us)/1000000));
-            sonde_line(sf,in,y,line,pick,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK,TUI_CYAN|TUI_BRIGHT)));
-            if (s_sonde.fix_us) LS_SNPRINTF(t_scr_experiments_alt_0f_m_climb, line,sizeof(line),"ALT %.0f m / CLIMB %+.1f m/s / fix %llds",s_sonde.report.alt,(double)s_sonde.report.climb,(long long)((now-s_sonde.fix_us)/1000000));
-            else snprintf(line,sizeof(line),"ALT -- / CLIMB --");
-            sonde_line(sf,in,y+1,line,pick,LS_ATTR_DIM,ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK,TUI_CYAN)));
-            sonde_range(range,sizeof(range),&s_sonde,now);
-            sonde_line(sf,in,y+2,range,pick,LS_ATTR_DIM,ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK,TUI_CYAN)));
-        }
-        if (!s_sonde_count) tui_put_str(sf,in,in.x,in.y,sonde_empty(),LS_ATTR_DIM);
-    } else {
-        sonde_range(range,sizeof(range),&s_sonde,now);
-        tui_put_str(sf,in,in.x,in.y,range,TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK));
-        /* No position yet: say so, not "FIX -1s ago". */
-        if (s_sonde.fix_us) LS_SNPRINTF(t_scr_experiments_fix_llds_ago_batt, line,sizeof(line),"FIX %llds ago / BATT %.1f V / #%u",(long long)((now-s_sonde.fix_us)/1000000),(double)s_sonde.report.battery,s_sonde.report.frame);
-        else snprintf(line,sizeof(line),"NO FIX YET / BATT %.1f V / #%u",(double)s_sonde.report.battery,s_sonde.report.frame);
-        tui_put_str(sf,in,in.x,in.y+1,line,LS_ATTR_DIM);
-        if (s_sonde.fix_us) LS_SNPRINTF(t_scr_experiments_5f_5f_0f_m, line,sizeof(line),"%.5f %.5f / %.0f m / %+.1f m/s",s_sonde.report.lat,s_sonde.report.lon,s_sonde.report.alt,(double)s_sonde.report.climb);
-        else snprintf(line,sizeof(line),"Position pending");
-        tui_put_str(sf,in,in.x,in.y+2,line,LS_ATTR_DIM);
-        float lo = INFINITY, hi = -INFINITY;
-        for (unsigned i = 0; i < s_sonde.count; ++i) { float v = s_sonde.track[i].alt; if (v < lo) lo = v; if (v > hi) hi = v; }
-        if (s_sonde.count && in.h > 6) {
-            LS_SNPRINTF(t_scr_experiments_altitude_m_0f_0f, line,sizeof(line),"ALTITUDE m / %.0f..%.0f / %u points",(double)lo,(double)hi,s_sonde.count);
-            tui_put_str(sf,in,in.x,in.y+3,line,LS_ATTR_DIM);
-            tui_rect graph = tui_rect_make(in.x,in.y+4,in.w,in.h-5);
-            draw_profile(sf,graph,&s_sonde,now-s_sonde.fix_us < 10000000);
-            const long long dur = s_sonde.count > 1 ? (long long)((s_sonde.track[s_sonde.count-1].us-s_sonde.track[0].us)/1000000) : 0;
-            tui_put_str(sf,in,in.x,in.y+in.h-1,"OLDER",LS_ATTR_DIM);
-            LS_SNPRINTF(t_scr_experiments_lldm_02llds_last_fix, line,sizeof(line),"%lldm%02llds / last fix NEWER",dur/60,dur%60);
-            if ((int)strlen(line)+8 < in.w) tui_put_str(sf,in,in.x+in.w-(int)strlen(line),in.y+in.h-1,line,LS_ATTR_DIM);
-        }
-    }
-    /* By hand a flight opens on the second tap (touch()): say that, not ENTER. */
-    const char *list_hint = !s_sonde_count ? "" : ls_tui_keyboard_mode() ? "ENTER detail / ESC back" : "Tap a flight, tap it again for detail";
-    hint_line(sf, a, s_feedback[0] ? s_feedback : detail ? "G recover in COMPASS / ESC list" : list_hint,LS_ATTR_DIM);
+    int y = in.y;
+    y += xk_wrap(sf, in, y, 2, LS_ATTR_DIM, e->sub ? e->sub : "") + 1;
+    int room = in.y + in.h - y;
+    if (room > LIVE_MAX) room = LIVE_MAX;
+    const int got = ls_exp_read_lines(e, s_live, room);
+    for (int i = 0; i < got; i++) tui_put_str(sf, in, in.x, y + i, s_live[i], running ? XB(TUI_CYAN) : LS_ATTR_DIM);
 }
 
 static void draw_page(tui_surface *sf, tui_rect a, const ls_experiment_t *e)
 {
-    if (s_history && is_rs41(e)) { draw_sondes(sf,a); return; }
-    if (s_history && is_lr433(e)) { draw_history(sf, a); return; }
+    const exp_page_t *p = exp_page_of(e);
     const bool running = ls_exp_running() == e;
     const bool live = is_running_or_starting(e);
     const ls_opt_ctx_t *ctx = options(e);
-    ls_btn_t btn[6];
+    static EXT_RAM_BSS_ATTR ls_btn_t btn[KEYS_MAX];         /* the UI task has 8 KB of stack */
+    static EXT_RAM_BSS_ATTR char state[80], line[128];
+    uint8_t hue[KEYS_MAX];
     int n = 0;
-    btn[n++] = (ls_btn_t){ "BACK", "LIST", 'b', false, false };
-    btn[n++] = (ls_btn_t){ live ? "STOP" : "START", running ? "RUNNING" : live ? "WAIT" : "STOPPED", 's', live, false };
-    if (!e->no_radio) {
+    const uint8_t own = page_hue(e);
+#define KEY(h, ...) do { if (n < KEYS_MAX) { hue[n] = (h); btn[n++] = (ls_btn_t)__VA_ARGS__; } } while (0)
+    KEY(TUI_CYAN, { "BACK", "LIST", 'b', false, false });
+    KEY(live ? TUI_RED : TUI_GREEN, { live ? "STOP" : "START", running ? "RUNNING" : live ? "WAIT" : "STOPPED", 's', live, false });
+    static char turn[28];
+    if (p && xk_views() > 1) {
+        const bool sq = ls_tui_is_square();          /* MORE is the sheet there */
+        snprintf(turn, sizeof(turn), sq ? "%d of %d" : "VIEW %d/%d", xk_view() + 1, xk_views());
+        KEY(TUI_WHITE, { sq ? "VIEW" : "MORE", turn, 'v', false, false });
+    }
+    if (p && p->keys) n += p->keys(btn + n, hue + n, 4);
+    if (ls_opt_count(ctx)) KEY(own, ls_opt_button(ctx));
+    KEY(TUI_YELLOW, { "NOTE", "SAVE", 'n', false, false });
+    /* Ten keys are too many for a square panel; OPTIONS has the radio too. */
+    if (!e->no_radio && n < (a.h < 32 && !xk_wide(a) ? 8 : KEYS_MAX)) {
+        hue[n] = TUI_MAGENTA;
         btn[n] = ls_rsel_button(LS_RSEL_EXPERIMENT);
         btn[n++].dim = live;
     }
-    if (ls_opt_count(ctx)) btn[n++] = ls_opt_button(ctx);
-    btn[n++] = (ls_btn_t){ "NOTE", "SAVE", 'n', false, false };
-    if (is_rs41(e)) btn[n++] = (ls_btn_t){ "SONDES", "FLIGHTS", 'h', false, false };
-    if (is_lr433(e)) btn[n++] = (ls_btn_t){ "SENSORS", "HISTORY", 'h', false, false };
-    note_progress();
-    page_bar(sf, &a, btn, n);
-
-    tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - 1);
-    char title[48];
-    snprintf(title, sizeof(title), "%s / %s", e->name, ls_exp_maturity_name(e->maturity));
-    ls_panel_box(sf, body, title, TUI_CYAN);
-    ls_motion_busy(sf, body, running);
-    tui_rect in = tui_rect_make(body.x + 2, body.y + 1, body.w - 4, body.h - 2);
-    if (in.w < 4 || in.h < 2) return;
-
-    int y = in.y;
-    const int last = in.y + in.h - 1;    /* the status line's row */
-    y += wrap(sf, in, y, last - y > 3 ? 2 : 1, e->sub ? e->sub : "", LS_ATTR_DIM);
-    if (e->needs && y < last - 1) {
-        char needs[160];
-        snprintf(needs, sizeof(needs), "NEEDS %s", e->needs);
-        y += wrap(sf, in, y, 2, needs, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
-    }
-    if (y < last - 1) y++;
-
-    int room = last - y - 1;
-    if (room > LIVE_MAX) room = LIVE_MAX;
-    const int got = ls_exp_read_lines(e, s_live, room);
-    const uint8_t ink = running ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM;
-    for (int i = 0; i < got; i++) tui_put_str(sf, in, in.x, y + i, s_live[i], ink);
-
-    char state[80];
+#undef KEY
     ls_exp_state_line(e, state, sizeof(state));
     const bool failed = !live && strcmp(state, "stopped") != 0;
-    const uint8_t sattr = running ? ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK))
-                        : failed  ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK))
-                                  : LS_ATTR_DIM;
-    char status[96];
-    snprintf(status, sizeof(status), "%c %s", ls_motion_pip(running), state);
-    tui_put_str(sf, in, in.x, last, status, sattr);
-
-    const char *keys = e->no_radio ? "S start/stop  O options  N note  ESC back" : "S start/stop  R radio  O options  N note  ESC back";
-    hint_line(sf, a, s_feedback[0] ? s_feedback : ls_tui_keyboard_mode() ? keys : "", LS_ATTR_DIM);
+    if (s_said[0] && esp_timer_get_time() - s_said_us > 12000000 && !s_note_wait) s_said[0] = 0;
+    if (s_said[0]) snprintf(line, sizeof(line), "%s", s_said);
+    else if (failed) snprintf(line, sizeof(line), "CANNOT START: %s", state);
+    else if (live) snprintf(line, sizeof(line), "%c %s", ls_motion_pip(running), state);
+    else if (e->needs) snprintf(line, sizeof(line), "%s / needs %s", ls_exp_maturity_name(e->maturity), e->needs);
+    else snprintf(line, sizeof(line), "%s / %s", ls_exp_maturity_name(e->maturity), e->sub ? e->sub : "");
+    bottom(sf, &a, btn, hue, n, line, s_said[0] || failed ? XB(TUI_YELLOW) : live ? XB(TUI_GREEN) : LS_ATTR_DIM);
+    if (p) p->draw(sf, a, running);
+    else draw_plain(sf, a, e, running);
 }
 
 /* ------------------------------------------------------------ the screen */
@@ -706,30 +605,26 @@ static void enter(void)
 {
     ls_exp_register_builtin();
     ls_notify_add_probe(sensor_probe);
+    ls_notify_add_probe(find_probe);
     ls_exp_hw_wake();
-    s_history = false;
     s_focus = -1;
     s_slot = 0;
-    s_feedback[0] = 0;
+    s_said[0] = 0;
     s_note_wait = false;
     ls_notes_start();
-    /* Coming back to a running experiment lands on its page. */
+    /* Coming back to a running experiment, or from an app a page opened,
+       lands on its page. */
     const ls_experiment_t *run = ls_exp_running();
-    s_open = -1;
-    for (int i = 0; run && i < ls_exp_count(); i++)
-        if (ls_exp_at(i) == run) s_open = i;
+    if (!run) return;
+    for (int i = 0; i < ls_exp_count(); i++) if (ls_exp_at(i) == run) open_page(i);
 }
 
 static void draw(tui_surface *sf, tui_rect a)
 {
-    s_page_sel = NULL;
     const ls_experiment_t *e = opened();
-    snprintf(s_hint, sizeof(s_hint), "%s", e ? "S start/stop  R radio  O options  N note  ESC back"
-                                             : "arrows pick  ENTER open  X stop  N note  ESC home");
-    /* NAME and GRAPH are a sensor's own: the list has neither button. */
-    if (s_history) snprintf(s_hint, sizeof(s_hint), is_rs41(e) ? (s_sonde_detail >= 0 ? "G recover  O options  ESC flights" : "ENTER detail  O options  ESC back")
-                                                          : s_sensor_detail >= 0 ? "N name  G graph  O options  ESC sensors"
-                                                          : "ENTER detail  O options  ESC back");
+    s_screen = ls_tui_screen_current();
+    snprintf(s_hint, sizeof(s_hint), "%s", e && e->sub ? e->sub : "");
+    note_progress();
     if (a.w < 24 || a.h < 12) {
         s_bar_n = 0;
         s_rows_hit = tui_rect_make(0, 0, 0, 0);
@@ -744,53 +639,26 @@ static bool key(ls_tk_t k, char ch)
 {
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     const ls_experiment_t *e = opened();
-    if (s_history && is_rs41(e)) {
-        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { action('b'); return true; }
-        if (s_sonde_detail < 0 && (k == LS_TK_UP || k == LS_TK_DOWN)) {
-            s_focus = -1;
-            if (k == LS_TK_UP && s_sonde_sel > 0) --s_sonde_sel;
-            if (k == LS_TK_DOWN && s_sonde_sel+1 < s_sonde_count) ++s_sonde_sel;
-            return true;
-        }
-        if (k == LS_TK_ENTER && s_focus < 0) {
-            if (s_sonde_detail < 0 && s_sonde_sel < s_sonde_count) s_sonde_detail = s_sonde_order[s_sonde_sel];
-            return true;
-        }
-        if (k == LS_TK_CHAR && ch && strchr("bog",ch)) { action(ch); return true; }
-        if (k != LS_TK_TAB && k != LS_TK_LEFT && k != LS_TK_RIGHT && !(k == LS_TK_ENTER && s_focus >= 0)) return false;
-    }
-    if (s_history && is_lr433(e)) {
-        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { action('b'); return true; }
-        if (s_sensor_detail < 0 && (k == LS_TK_UP || k == LS_TK_DOWN)) {
-            s_focus = -1;
-            if (k == LS_TK_UP && s_sensor_sel > 0) s_sensor_sel--;
-            if (k == LS_TK_DOWN && s_sensor_sel + 1 < s_sensor_count) s_sensor_sel++;
-            return true;
-        }
-        if (k == LS_TK_ENTER && s_focus < 0 && s_sensor_detail < 0 && s_sensor_sel < s_sensor_count) {
-            s_sensor_detail = s_sensor_order[s_sensor_sel]; return true;
-        }
-        if (k == LS_TK_CHAR && ch && strchr("bong", ch)) { action(ch); return true; }
-        if (k != LS_TK_TAB && k != LS_TK_LEFT && k != LS_TK_RIGHT &&
-            !(k == LS_TK_ENTER && s_focus >= 0)) return false;
-    }
-    if (k == LS_TK_TAB || ((k == LS_TK_LEFT || k == LS_TK_RIGHT) && (e || s_focus >= 0)))
+    const exp_page_t *p = exp_page_of(e);
+    if (k == LS_TK_TAB || ((k == LS_TK_LEFT || k == LS_TK_RIGHT) && s_focus >= 0))
         return ls_btn_navigate(k, &s_slot, &s_focus, false);
     if (k == LS_TK_ENTER && s_focus >= 0 && s_focus < s_bar_n) {
         action(s_bar_keys[s_focus]);
         return true;
     }
     if (e) {
-        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { close_page(); return true; }
+        if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { action('b'); return true; }
+        if (p && p->key && p->key(k, ch)) { s_focus = -1; return true; }
+        if (k == LS_TK_LEFT || k == LS_TK_RIGHT) return ls_btn_navigate(k, &s_slot, &s_focus, false);
         if (k == LS_TK_ENTER) { action('s'); return true; }
         if (k != LS_TK_CHAR || !ch) return false;
-        if (ls_opt_key(options(e), ch)) return true;
-        if (strchr("bsrnh", ch)) { action(ch); return true; }
-        return false;
+        for (int i = 0; i < s_bar_n; i++) if (s_bar_keys[i] == ch) { action(ch); return true; }
+        return ls_opt_key(options(e), ch);
     }
     const int count = ls_exp_count();
     if (k == LS_TK_UP || k == LS_TK_DOWN || k == LS_TK_LEFT || k == LS_TK_RIGHT) s_focus = -1;
-    int cols = 1, rows_ = 1; ls_tile_shape(&cols, &rows_);
+    int cols = ROW_COLS, rows_ = 1;
+    if (!s_rows_up) ls_tile_shape(&cols, &rows_);
     if (cols < 1) cols = 1;
     if (k == LS_TK_LEFT)  { if (s_sel > 0) s_sel--; return true; }
     if (k == LS_TK_RIGHT) { if (s_sel + 1 < count) s_sel++; return true; }
@@ -804,34 +672,14 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int x, int y)
 {
-    if (s_page_sel && (tui_rect_contains(s_page_up,x,y) || tui_rect_contains(s_page_down,x,y))) {
-        int first = *s_page_sel / s_page_rows * s_page_rows;
-        int next = first + (tui_rect_contains(s_page_up,x,y) ? -s_page_rows : s_page_rows);
-        if (next >= 0 && next < s_page_count) *s_page_sel = next;
-        s_focus = -1;
-        return true;
-    }
     const int i = ls_btn_hit(x, y);
     if (i >= 0 && i < s_bar_n) { action(s_bar_keys[i]); return true; }
-    if (s_history && is_rs41(opened()) && s_sonde_detail < 0 && tui_rect_contains(s_sonde_hit,x,y)) {
-        int row = s_sonde_first+(y-s_sonde_hit.y)/3;
-        if (row < s_sonde_count) {
-            if (row == s_sonde_sel) s_sonde_detail = s_sonde_order[row]; else s_sonde_sel = row;
-            s_focus = -1;
-        }
-        return true;
-    }
-    if (s_history && is_lr433(opened()) && s_sensor_detail < 0 && tui_rect_contains(s_sensor_hit, x, y)) {
-        int row = s_sensor_first + (y - s_sensor_hit.y) / 2;
-        if (row < s_sensor_count) {
-            if (row == s_sensor_sel) s_sensor_detail = s_sensor_order[row];
-            else s_sensor_sel = row;
-            s_focus = -1;
-        }
-        return true;
-    }
+    const exp_page_t *p = exp_page_of(opened());
+    if (p && p->touch && p->touch(x, y)) { s_focus = -1; return true; }
     if (s_open < 0 && s_rows_hit.w > 0 && tui_rect_contains(s_rows_hit, x, y)) {
-        const int t = ls_tile_hit(x, y);
+        int t = s_rows_up ? -1 : ls_tile_hit(x, y);
+        for (int k = 0; s_rows_up && k < LS_EXP_MAX; k++) if (s_row_hit[k].w && tui_rect_contains(s_row_hit[k], x, y)) t = k;
+        for (int k = 0; k < FOUND_MAX; k++) if (s_found_hit[k].w && tui_rect_contains(s_found_hit[k], x, y)) t = s_found_of[k];
         if (t >= 0 && t < ls_exp_count()) open_page(t);
     }
     return true;
@@ -850,3 +698,9 @@ static void leave(void)
 const ls_tui_screen_t ls_scr_experiments = {
     .name = "EXPERIMENTS", .hint = s_hint, .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };
+
+void ls_exp_screen_end(void)
+{
+    ls_notify_drop_probe(sensor_probe);
+    ls_notify_drop_probe(find_probe);
+}

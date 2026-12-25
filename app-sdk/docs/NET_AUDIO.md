@@ -79,7 +79,6 @@ void lap_audio_close(int h);
 
 - `tcp_probe`: HTTPS streaming, UDP loopback/multicast, Wi-Fi joins/scans/AP, DNS-SD and time sync. Keys are shown in the app. W asks for SSID/password; K joins the entered SSID with firmware credentials.
 - `ble_explorer`: full advertisements, manufacturer/service summary, RSSI timestamps, GATT discovery/read/write/subscriptions and value bytes. W explicitly writes 01; no automatic peripheral writes.
-- `sound_board`: channels 1/2/3, M microphone, R five-second recording, S stop/finalize, P playback. One binary handles missing mic/speaker/SD.
 
 Use LAPSIM_HW=wifi,ble,mic,speaker,sd,desktop to fit synthetic hardware, or none to remove it. The normal host starts on SIM WLAN; HTTPS uses deterministic fixtures and never contacts the URL. UDP uses actual host sockets; BLE has a synthetic battery-service peripheral.
 

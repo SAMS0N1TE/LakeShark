@@ -52,7 +52,7 @@ static int          s_ui_lang;
 static int          s_tz_zone;
 static bool         s_clock_24h;
 /* Accepted choices must be visible before the delayed write reaches NVS. */
-static int s_boot_sound = 1;
+static int s_boot_sound = LS_BOARD_BOOT_SOUND_DEFAULT;
 static int s_notification_sound = SETTINGS_NOTIFY_ALERT;
 static int s_desk_theme = -1;
 static uint32_t s_desk_wallpaper;
@@ -377,7 +377,7 @@ void settings_set_p25_step(uint32_t hz)
 
 bool settings_init(void)
 {
-    __atomic_store_n(&s_boot_sound,1,__ATOMIC_RELEASE);
+    __atomic_store_n(&s_boot_sound,LS_BOARD_BOOT_SOUND_DEFAULT,__ATOMIC_RELEASE);
     __atomic_store_n(&s_notification_sound,SETTINGS_NOTIFY_ALERT,__ATOMIC_RELEASE);
     __atomic_store_n(&s_alert_ring,true,__ATOMIC_RELEASE);
     __atomic_store_n(&s_alert_vibe,true,__ATOMIC_RELEASE);
@@ -501,7 +501,7 @@ bool settings_init(void)
     if (nvs_get_u8(s_nvs, "notify_snd", &notification_sound) == ESP_OK &&
         notification_sound < SETTINGS_NOTIFY_COUNT)
         __atomic_store_n(&s_notification_sound,notification_sound,__ATOMIC_RELEASE);
-    uint8_t boot_sound = 1, alert_ring = 1, alert_vibe = 1;
+    uint8_t boot_sound = LS_BOARD_BOOT_SOUND_DEFAULT, alert_ring = 1, alert_vibe = 1;
     if (nvs_get_u8(s_nvs, "boot_snd", &boot_sound) == ESP_OK && boot_sound <= 2)
         __atomic_store_n(&s_boot_sound,boot_sound,__ATOMIC_RELEASE);
     if (nvs_get_u8(s_nvs, "alert_ring", &alert_ring) == ESP_OK)
@@ -670,6 +670,28 @@ uint8_t settings_get_dmr_bp_key(void)
 bool settings_set_dmr_bp_key(uint8_t key)
 {
     return sput_u8("dmr_bpkey", key);
+}
+
+bool settings_get_dmr_voice(void)
+{
+    uint8_t v = 0;
+    return s_nvs_ok && nvs_get_u8(s_nvs, "dmr_voice", &v) == ESP_OK && v == 1;
+}
+
+bool settings_set_dmr_voice(bool on)
+{
+    return sput_u8("dmr_voice", on ? 1u : 0u);
+}
+
+bool settings_get_dmr_hear_encrypted(void)
+{
+    uint8_t v = 0;
+    return s_nvs_ok && nvs_get_u8(s_nvs, "dmr_hearenc", &v) == ESP_OK && v == 1;
+}
+
+bool settings_set_dmr_hear_encrypted(bool on)
+{
+    return sput_u8("dmr_hearenc", on ? 1u : 0u);
 }
 
 bool settings_get_p25_phase2_follow(void)
@@ -968,9 +990,9 @@ bool settings_set_rtl_ppm_table(uint64_t packed)
 
 int settings_get_brightness(void)
 {
-    if (!s_nvs_ok) return 80;
+    if (!s_nvs_ok) return LS_BOARD_BRIGHTNESS_DEFAULT;
     uint8_t v = 0;
-    if (nvs_get_u8(s_nvs, "brightness", &v) != ESP_OK || v < 5 || v > 100) return 80;
+    if (nvs_get_u8(s_nvs, "brightness", &v) != ESP_OK || v < 5 || v > 100) return LS_BOARD_BRIGHTNESS_DEFAULT;
     return (int)v;
 }
 void settings_set_brightness(int pct)
@@ -1059,6 +1081,17 @@ void settings_set_saver_after(int seconds)
 {
     if (!s_nvs_ok) return;
     sput_u32("saver_s", (uint32_t)(seconds < 15 ? 15 : seconds > 3600 ? 3600 : seconds));
+}
+uint32_t settings_get_swipe(void)
+{
+    uint32_t v = 0;
+    if (!s_nvs_ok || nvs_get_u32(s_nvs, "swipe", &v) != ESP_OK) return 0;
+    return v;
+}
+void settings_set_swipe(uint32_t v)
+{
+    if (!s_nvs_ok) return;
+    sput_u32("swipe", v);
 }
 /* The screen lock: its options, and a salted hash of the PIN - never the
    PIN itself (ls_lock.c). hash 0 is no PIN. */
@@ -1562,6 +1595,20 @@ void settings_set_fm_rx(uint64_t packed)
     __atomic_store_n(&s_fm_rx_valid, true, __ATOMIC_RELEASE);
     __atomic_store_n(&s_fm_rx_loaded, true, __ATOMIC_RELEASE);
     if (s_nvs_ok && s_wq) (void)sput_u64("fm_rx_v1", packed);
+}
+
+uint64_t settings_get_fm_memory(int slot, int word)
+{
+    char k[16];
+    uint64_t v = 0;
+    snprintf(k, sizeof(k), "fm_mem%d_%d", slot, word);
+    return s_nvs && nvs_get_u64(s_nvs, k, &v) == ESP_OK ? v : 0;
+}
+void settings_set_fm_memory(int slot, int word, uint64_t packed)
+{
+    char k[16];
+    snprintf(k, sizeof(k), "fm_mem%d_%d", slot, word);
+    (void)sput_u64(k, packed);
 }
 
 /* FM broadcast and listening options, packed by fm_bcast.c. */

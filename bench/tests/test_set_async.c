@@ -217,7 +217,16 @@ LS_CASE(dim_timeout_steps_clamp_and_handle_intermediate_saved_values)
     dimt_step(-1); LS_EQ_INT(15, timeout);
     timeout = 45; dimt_step(-1); LS_EQ_INT(30, timeout);
     timeout = 45; dimt_step(1); LS_EQ_INT(60, timeout);
-    LS_CHECK(DISPLAY_ITEMS[4].step == dimt_step);
+    /* The row is found by its name, rows come and go above it. Each place is
+       written out so the compiler settles it: a loop would keep the table, and
+       with it every screen function the other rows call. */
+#define HERE(i) ((i) < sizeof(DISPLAY_ITEMS) / sizeof(DISPLAY_ITEMS[0]) && \
+                 !strcmp(DISPLAY_ITEMS[(i) % (sizeof(DISPLAY_ITEMS) / sizeof(DISPLAY_ITEMS[0]))].label, "Dim after") && \
+                 DISPLAY_ITEMS[(i) % (sizeof(DISPLAY_ITEMS) / sizeof(DISPLAY_ITEMS[0]))].step == dimt_step)
+#define FOUR(i) (HERE(i) || HERE((i) + 1) || HERE((i) + 2) || HERE((i) + 3))
+    LS_CHECK(FOUR(0) || FOUR(4) || FOUR(8) || FOUR(12) || FOUR(16) || FOUR(20));
+#undef FOUR
+#undef HERE
 }
 
 LS_CASE(waterfall_preferences_are_ram_only_on_the_ui_path)

@@ -22,6 +22,8 @@ if(CONFIG_LS_LR2021_ONLY)
     list(FILTER LS_SRCS EXCLUDE REGEX "/apps/rec/rec_catch[a-z_]*\.c$")
 else()
     list(FILTER LS_SRCS EXCLUDE REGEX "/lr_only_stubs\.c$")
+    # Visit by visit what was heard at a place: CELL's book uses the SDK's own.
+    list(APPEND LS_SRCS ${CMAKE_CURRENT_LIST_DIR}/../../app-sdk/lib/lap_visits.c)
 endif()
 
 # Radio B (second LR2021 on SPI3, radio/lrb) and the vendored MIT lr2021_iq
@@ -73,6 +75,8 @@ idf_component_register(
         esp_netif
         lwip
         esp_hw_support
+        bootloader_support
+        spi_flash
         nvs_flash
         console
         espcoredump
@@ -101,13 +105,28 @@ if(NOT CONFIG_ESP_ERR_TO_NAME_LOOKUP)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_err_to_name" "-Wl,-u,__wrap_esp_err_to_name")
 endif()
 
+# IDF's two calls that list the heap keep interrupts off for all of it. Every caller,
+# IDF's own among them, gets the one that does it in slices (core/ls_heap.c).
+idf_component_get_property(ls_heap_dir heap COMPONENT_DIR)
+set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/core/ls_heap.c PROPERTIES
+    COMPILE_OPTIONS "-I${ls_heap_dir};-I${ls_heap_dir}/private_include;-I${ls_heap_dir}/tlsf/include")
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=heap_caps_get_info" "-Wl,-u,__wrap_heap_caps_get_info"
+    "-Wl,--wrap=heap_caps_get_largest_free_block" "-Wl,-u,__wrap_heap_caps_get_largest_free_block")
+
+# Keys, TLS, passwords and apps all take their random numbers through core/ls_random.c,
+# which mixes in noise read at boot.
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=esp_random" "-Wl,-u,__wrap_esp_random"
+    "-Wl,--wrap=esp_fill_random" "-Wl,-u,__wrap_esp_fill_random")
+
 # LAKE TV's H.264 decoder, tinyh264 (Apache-2.0, tinyh264/LICENSE), and its
 # Opus decoder for studio channel soundtracks, libopus (BSD-3-Clause,
-# opus/LICENSE), both prebuilt. Only the T-Display-P4 family builds the
-# receiver (LS_HAS_LAKE_TV), so only it links them, and only without modules:
-# the "tv" module carries them (components/apps/modules/modules.json,
-# board/tv_h264.h, board/tv_opus.h).
-if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND NOT CONFIG_LS_APP_MODULES AND NOT CMAKE_SCRIPT_MODE_FILE)
+# opus/LICENSE), both prebuilt. Only the T-Display-P4 family and the CoreP4X
+# build the receiver (LS_HAS_LAKE_TV) and link them, and only where TV is
+# not a module: on the T-Display-P4 the "tv" module carries them
+# (components/apps/modules/modules.json, board/tv_h264.h, board/tv_opus.h).
+if((CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_BOARD_M5_COREP4X) AND NOT (CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_LS_APP_MODULES) AND NOT CMAKE_SCRIPT_MODE_FILE)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/tinyh264/libtinyh264.a"
                           "${CMAKE_CURRENT_LIST_DIR}/opus/libopus_dec.a")
 endif()
@@ -167,6 +186,8 @@ if(CONFIG_COMPILER_OPTIMIZATION_SIZE)
         ${CMAKE_CURRENT_LIST_DIR}/radio/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/p25/*.c
         ${CMAKE_CURRENT_LIST_DIR}/apps/fm/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/adsb/*.c
         ${CMAKE_CURRENT_LIST_DIR}/apps/dmr/*.c ${CMAKE_CURRENT_LIST_DIR}/apps/acars/*.c
+        # The cell search's arithmetic (not its book, screens or files).
+        ${CMAKE_CURRENT_LIST_DIR}/apps/cell/lte_*.c
         ${CMAKE_CURRENT_LIST_DIR}/board/ls_panel.c)
     # In those folders but never on a sample or buffer path: settings and
     # profile parsing, stores, SD programs, tuner register setup, health and

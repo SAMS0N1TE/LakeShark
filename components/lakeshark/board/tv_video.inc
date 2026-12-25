@@ -1,6 +1,7 @@
 /* One producer on the radio core (the firmware's receive task fills the
  * ring, tv_rx.h), one consumer in the TUI. */
 #include "driver/jpeg_decode.h"
+#include "../core/ls_mem_plain.h"
 #include "esp_heap_caps.h"
 #include "tv_frames.inc"
 static jpeg_decoder_handle_t tv_jpeg;
@@ -15,6 +16,7 @@ static uint8_t tv_seen[256];
 static unsigned tv_fixed,tv_lost,tv_decerr,tv_full,tv_half,tv_mask,tv_dec_us;
 static int tv_h,tv_m,tv_s,tv_heat,tv_db;
 static uint32_t tv_packets,tv_missed,tv_num,tv_lastms;
+static uint32_t tv_sorts[TV_SORTS];
 #include "tv_tiles.inc"
 static int tv_dec(void)
 {
@@ -95,7 +97,7 @@ static int pixel_update(void)
         if(first>tv_size)return -1;
     }
     if((tv_size-first)%5)return -1;
-    if(!pixel_canvas)pixel_canvas=heap_caps_calloc(96*58,2,MALLOC_CAP_SPIRAM);
+    if(!pixel_canvas)pixel_canvas=ls_mem_plain(heap_caps_calloc(96*58,2,MALLOC_CAP_SPIRAM));
     if(!pixel_canvas)return -1;
     if(tv_bits[3]=='K'||tv_bits[3]=='S')memset(pixel_canvas,0,96*58*2);
     else if((tv_bits[3]!='D'&&tv_bits[3]!='s')||!pixel_sync||pixel_next!=tv_bits[4]){
@@ -250,6 +252,8 @@ static void tv_accept(struct tv_pkt *pkt)
     tv_heat=p[19];
     unsigned slot=p[10]>>4;
     if(!slot&&svc_slots==16)slot=16;
+    tv_sorts[part==5||part==6?TV_SORT_GUIDE:slot&&slot!=selected+1u?TV_SORT_OTHER:idx>=n?TV_SORT_REPAIR:
+             part==2||part==4||(slot&&services[selected].kind==TV_KIND_RADIO)?TV_SORT_SOUND:TV_SORT_PICTURE]++;
     if(slot){
         if(d!=168||slot>TV_LAB_MAX_CHANNELS)return;
         if(part==6){read_table(p+20);return;}
@@ -287,17 +291,22 @@ static void tv_accept(struct tv_pkt *pkt)
     memcpy(tv_bits+idx*d,p+20,d);tv_seen[idx]=1;
     if(idx==n+g-1){tv_finish();tv_n=0;}
 }
+/* The most the JPEG engine ever writes: a 576x320 picture, or a sheet of 720
+   tiles, 256x720. Both are the same size. */
+#define TV_RGB_BYTES (576*320*2)
+_Static_assert(256*16*((576/16*(320/16)+15)/16)*2<=TV_RGB_BYTES,"a sheet of all tiles fits");
 static bool tv_alloc(void)
 {
-    if(!meter_bins)meter_bins=heap_caps_calloc(2000,sizeof(*meter_bins),MALLOC_CAP_SPIRAM);
-    if(!meter_bins||!frame_buffers())return false;
+    if(!meter_bins)meter_bins=ls_mem_plain(heap_caps_calloc(2000,sizeof(*meter_bins),MALLOC_CAP_SPIRAM));
+    if(!meter_bins)return false;
     jpeg_decode_memory_alloc_cfg_t m={.buffer_direction=JPEG_DEC_ALLOC_INPUT_BUFFER};
     if(!tv_bits)tv_bits=jpeg_alloc_decoder_mem(65536,&m,&tv_cap);
     m.buffer_direction=JPEG_DEC_ALLOC_OUTPUT_BUFFER;
-    if(!tv_rgb)tv_rgb=jpeg_alloc_decoder_mem(576*1232*2,&m,&tv_out);
+    if(!tv_rgb)tv_rgb=jpeg_alloc_decoder_mem(TV_RGB_BYTES,&m,&tv_out);
     if(!tv_jpeg)tv_jpeg=tv_hw_jpeg();
-    if(!tv_jpeg)return false;
-    return tv_bits&&tv_rgb;
+    if(!tv_jpeg||!tv_bits||!tv_rgb)return false;
+    /* Last: the slots take what is left. */
+    return frame_buffers();
 }
 
 /* Service and mode transitions are serialized. The receiver only feeds the

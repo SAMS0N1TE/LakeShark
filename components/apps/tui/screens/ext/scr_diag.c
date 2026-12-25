@@ -1,15 +1,20 @@
 /* Diagnostics: the numbers you want when something is wrong. */
 
+#include "../../../../lakeshark/core/ls_mem_plain.h"
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "ls_vitals.h"
 #include "ls_sdcard.h"
 #include "ls_crash.h"
+#include <time.h>
+#include "ls_tz.h"
 #include "ls_errlog.h"
 #include "ls_version.h"
 #include "ls_safe_mode.h"
 #include "../../ls_tui_touch.h"
 #include "../../ls_deskui.h"
 #include "../../ls_input_ev.h"
+#include "../../ls_hills.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_radio_select.h"
@@ -47,6 +52,8 @@
 #include "../../ls_picker.h"
 #include "../../ls_netui.h"
 #include "ls_hub.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 
 /* Board profile: absent from the host bench, where the port reads as on. */
 bool ls_profile_usb_host(void) __attribute__((weak));
@@ -108,7 +115,7 @@ static void row(tui_surface *sf, tui_rect a, int y, const char *label,
     /* Inverse of whatever the row already was, so the highlight does not
        throw away what the colour was telling you. */
     const uint8_t attr = (level >= 128)
-        ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, (uint8_t)(va & 0x0F)))
+        ? ls_tui_is_square() ? SQ_BRIGHT(TUI_WHITE) : ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, (uint8_t)(va & 0x0F)))
         : va;
 
     tui_rect inside = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
@@ -241,6 +248,7 @@ typedef enum {
     D_SENSORS,
     D_ERRORS,
     D_TRIAL,
+    D_P25,          /* a page of its own only on a square screen */
     D__COUNT,
 } diag_detail_t;
 
@@ -255,6 +263,7 @@ static tui_rect      s_rep_hit  = { 0, -1, 0, 0 };   /* SEND REPORT, under the e
    errors and warnings so far. A record is read from flash when its page is
    opened, never in draw. */
 EXT_RAM_BSS_ATTR static ls_errlog_rec_t s_err_rec;
+LS_PLAIN_STATIC(s_err_rec);
 EXT_RAM_BSS_ATTR static char            s_err_live[LS_ERRLOG_TAIL_BYTES];
 static int                              s_err_page;
 static bool                             s_err_ok;
@@ -410,10 +419,17 @@ static void diag_leave(void) { boot_log_set(false); }
 EXT_RAM_BSS_ATTR static char s_hint[96];
 static void hint_follow(void)
 {
-    snprintf(s_hint, sizeof(s_hint), "%s", ls_report_sheet_active() ? LS_REPORT_SHEET_HINT : DIAG_HINT);
+    snprintf(s_hint, sizeof(s_hint), "%s", ls_report_sheet_active() ? LS_REPORT_SHEET_HINT :
+             ls_tui_is_square() ? "L errors  P report" : DIAG_HINT);   /* the blocks are tapped there */
 }
 
-static void on_enter(void) { s_detail_us = 0; dk_enter(); hint_follow(); }
+static void on_enter(void)
+{
+    s_detail_us = 0;
+    dk_enter();
+    hint_follow();
+    if (!s_sd_asked && ls_sdcard_mounted()) check_sd();      /* a card in use needs no question */
+}
 
 static bool page_key(ls_tk_t key, char ch)
 {
@@ -494,7 +510,7 @@ static bool page_touch(int col, int row)
 /* --------------------------------------------------- detail -- */
 
 static const char *const DETAIL_TITLE[D__COUNT] = {
-    "", "ENDPOINT", "MEMORY", "ALERTS", "RADIOS AND SENSORS", "ERROR LOG", "RECEIVER TRIAL",
+    "", "ENDPOINT", "MEMORY", "ALERTS", "RADIOS AND SENSORS", "ERROR LOG", "RECEIVER TRIAL", "P25 CHAIN",
 };
 
 static void group(tui_surface *sf, tui_rect a, int y, const char *t)
@@ -567,6 +583,7 @@ static int reception_check(tui_surface *sf, tui_rect a, uint8_t val,
         snprintf(buf, sizeof(buf), "%lu", (unsigned long)s->valid_count);
     else strcpy(buf, "unavailable");
     row(sf, a, y++, "valid total", buf, s->valid_count_known ? val : dim);
+    if (ls_tui_is_square()) return y + 1;       /* the trial is a key under the page */
     y += text_rows(sf, a, y, 2, LS_TEXT(t_scr_diag_totals_are_history_not, "Totals are history, not RF validation."), dim, false);
     s_trial_open_hit=tui_rect_make(0,-1,0,0);
     if (a.w>4 && y<a.h-1) {
@@ -615,7 +632,8 @@ static void detail_trial(tui_surface *sf,tui_rect a,uint8_t val,uint8_t dim)
         snprintf(after,sizeof(after),"%llu",(unsigned long long)s_trial.after.captured_us);
     snprintf(buf,sizeof(buf),"%s / %s",before,after);
     row(sf,a,y++,"uptime us",buf,dim);
-    y += text_rows(sf,a,y,2,LS_TEXT(t_scr_diag_save_baseline_wait_then, "Save baseline, wait, then compare. Receipt retains this pair until reset or a new baseline."),dim,false);
+    y += text_rows(sf,a,y,ls_tui_is_square()?4:2,LS_TEXT(t_scr_diag_save_baseline_wait_then, "Save baseline, wait, then compare. Receipt retains this pair until reset or a new baseline."),dim,false);
+    if (ls_tui_is_square()) return;
     static const char *const label[] = {"B SAVE","C COMP","X RESET"};
     const int w=(a.w-4)/3;
     for (int i=0;i<3;i++) {
@@ -702,6 +720,7 @@ static void detail_endpoint(tui_surface *sf, tui_rect a, uint8_t val,
     }
 }
 
+static void sq_memory(tui_surface *sf, tui_rect a);
 static void detail_memory(tui_surface *sf, tui_rect a, uint8_t val,
                           uint8_t good, uint8_t bad, uint8_t dim)
 {
@@ -735,6 +754,7 @@ static void detail_memory(tui_surface *sf, tui_rect a, uint8_t val,
     /* And which way each of them has been going, which is the
        question a single reading cannot answer and the reason this page was
        worth adding the DMA pool to. */
+    if (ls_tui_is_square()) { sq_memory(sf, a); return; }
     group(sf, a, 6, LS_TEXT(t_scr_diag_what_the_traces_cover, "WHAT THE TRACES COVER"));
     const int held = ls_trend_len(ls_vitals_internal());
     if (held > 1) {
@@ -767,10 +787,6 @@ static void detail_memory(tui_surface *sf, tui_rect a, uint8_t val,
     } else {
         row(sf, a, 7, "window", "nothing sampled yet", dim);
     }
-
-    group(sf, a, 11, "WHY IT MATTERS HERE");
-    row(sf, a, 12, "psram", LS_TEXT(t_scr_diag_flash_calls_need_a, "flash calls need a safe stack"), dim);
-    row(sf, a, 13, "dma", LS_TEXT(t_scr_diag_driver_buffers_need_dma, "driver buffers need DMA capable RAM"), dim);
 }
 
 /* The motor's own report, in full, and what it is being asked for.
@@ -820,7 +836,7 @@ static void detail_alerts(tui_surface *sf, tui_rect a, uint8_t val,
         (ls_notify_vibe() && ls_haptic_enabled()) ? good : dim);
     /* The measured reason the pulse length matters, on the page where
        somebody is asking why they cannot feel it. */
-    row(sf, a, 12, "note", LS_TEXT(t_scr_diag_below_20_ms_the, "below 20 ms the LRA never starts"), dim);
+    if (!ls_tui_is_square()) row(sf, a, 12, "note", LS_TEXT(t_scr_diag_below_20_ms_the, "below 20 ms the LRA never starts"), dim);
 }
 
 static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
@@ -955,7 +971,7 @@ static void detail_sensors(tui_surface *sf, tui_rect a, uint8_t val,
             row(sf, a, 18, "gauge", "no reading", dim);
         } else {
             rowf(sf, a, 18, "pack", gz.milliamps ? val : dim,
-                 "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
+                 gz.volts_only ? "%.2f V" : "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
 
             LS_SNPRINTF(t_scr_diag_u_gauge_u_1f, buf, sizeof(buf), "%u %%  (gauge %u %%)  %.1f C",
                      (unsigned)gz.percent, (unsigned)gz.learned_percent,
@@ -1025,8 +1041,8 @@ static void detail_errors(tui_surface *sf, tui_rect a, uint8_t val,
     const int n = ls_errlog_count();
     const int last = a.h - 2;                 /* the last row inside the frame */
 
-    if (s_clear_armed || s_clear_failed) {
-        row(sf, a, last, "clear", s_clear_armed ? "C again confirms; ESC cancels"
+    if ((s_clear_armed && !ls_tui_is_square()) || s_clear_failed) {
+        row(sf, a, last, "clear", s_clear_armed ? LS_KEYS("C again confirms; ESC cancels", "CLEAR again confirms")
                                               : "clear incomplete; retry", bad);
     }
     if (s_err_page >= n) {
@@ -1076,6 +1092,138 @@ static void detail_errors(tui_surface *sf, tui_rect a, uint8_t val,
     }
 }
 
+/* ------------------------------------------------------ a square face -- */
+
+/* The board part by part, two rows each: the mark and the word in its colour
+   say how it does, and a tap opens what is known about it. */
+static tui_rect s_sq_key[3], s_sq_parts;
+static char s_sq_do[3];
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+{
+    s_sq_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
+    s_sq_do[i] = what;
+    sq_key(sf, a, s_sq_key[i], label, value, hue, false);
+}
+/* A pool's last minutes, each sample a stem in the window's own scale. */
+static void sq_trend(tui_surface *sf, tui_rect g, const ls_trend_t *t, uint8_t hue)
+{
+    const int n = ls_trend_len(t), w = g.w * 2, shown = n < w ? n : w, h = g.h * 4 - 1;
+    if (n < 2) return;
+    const int lo = ls_trend_min(t, shown), hi = ls_trend_max(t, shown);
+    for (int i = 0; i < shown; i++) {
+        const int y = hi > lo ? h - (ls_trend_at(t, i) - lo) * h / (hi - lo) : h / 2, was = i ? hi > lo ? h - (ls_trend_at(t, i - 1) - lo) * h / (hi - lo) : h / 2 : y;
+        sq_stem(sf, g, w - 1 - i, y, was, SQ_BRIGHT(hue));
+    }
+}
+static void sq_memory(tui_surface *sf, tui_rect a)
+{
+    static const struct { const char *name; const ls_trend_t *(*get)(void); uint8_t hue; uint16_t unit; } G[] = {
+        {"INTERNAL", ls_vitals_internal, TUI_GREEN, 64}, {"LARGEST BLOCK", ls_vitals_largest, TUI_YELLOW, 64},
+        {"DMA", ls_vitals_dma, TUI_CYAN, 64}, {"PSRAM", ls_vitals_psram, TUI_MAGENTA, 1024}};
+    const int w = a.w - 4, each = (a.h - 6) / 4;
+    for (int i = 0; i < 4 && each >= 3; i++) {
+        const ls_trend_t *t = G[i].get();
+        const int y = a.y + 6 + i * each, shown = ls_trend_len(t) < w * 2 ? ls_trend_len(t) : w * 2;
+        char lo[24], hi[24], note[56] = "nothing sampled yet";
+        if (shown > 1) {
+            human_bytes(lo, sizeof(lo), (uint64_t)ls_trend_min(t, shown) * G[i].unit);
+            human_bytes(hi, sizeof(hi), (uint64_t)ls_trend_max(t, shown) * G[i].unit);
+            snprintf(note, sizeof(note), "%s to %s", lo, hi);
+        }
+        const tui_rect r = tui_rect_make(a.x + 2, y, w, each);
+        sq_rule(sf, r, y, G[i].name, note, G[i].hue);
+        sq_trend(sf, tui_rect_make(r.x, y + 1, w, each - 1), t, G[i].hue);
+    }
+}
+static const char *sq_alerts(void)
+{
+    const bool ring = ls_notify_ring(), buzz = ls_notify_vibe() && ls_haptic_enabled();
+    return ring && buzz ? "sound and buzz" : ring ? "sound only" : buzz ? "buzz only" : "all off";
+}
+static bool sq_detail_keys(tui_surface *sf, tui_rect a)
+{
+    char t[24];
+    const int n = ls_errlog_count();
+    memset(s_sq_key, 0, sizeof(s_sq_key));
+    switch (s_detail) {
+    case D_ERRORS:
+        if (s_err_page < n) snprintf(t, sizeof(t), "%d of %d", s_err_page + 1, n); else snprintf(t, sizeof(t), "this run");
+        sq_foot(sf, a, 0, 1, 14, 'n', "NEXT", t, TUI_CYAN);
+        snprintf(t, sizeof(t), "all %d", n);
+        sq_foot(sf, a, 1, 16, 12, 'c', "CLEAR", s_clear_armed ? "sure?" : t, s_clear_armed ? TUI_RED : TUI_YELLOW);
+        sq_foot(sf, a, 2, 29, a.w - 30, 'p', "REPORT", "to the team", TUI_MAGENTA);
+        return true;
+    case D_ENDPOINT: sq_foot(sf, a, 0, 1, a.w - 2, 'T', "TRIAL", "before and after a change", TUI_CYAN); return true;
+    case D_ALERTS:   sq_foot(sf, a, 0, 1, a.w - 2, 't', "TEST ALERT", sq_alerts(), TUI_YELLOW); return true;
+    case D_TRIAL:
+        sq_foot(sf, a, 0, 1, 14, 'b', "BEFORE", "keep now", TUI_GREEN);
+        sq_foot(sf, a, 1, 16, 14, 'c', "COMPARE", "with now", TUI_CYAN);
+        sq_foot(sf, a, 2, 31, a.w - 32, 'x', "RESET", "start over", TUI_YELLOW);
+        return true;
+    default: return false;
+    }
+}
+
+/* The P25 chain, a row for each stage. */
+static void p25_rows(tui_surface *sf, tui_rect right, uint8_t val, uint8_t good, uint8_t bad, uint8_t dim)
+{
+    char buf[48], b2[24];
+    EXT_RAM_BSS_ATTR static p25_health_snapshot_t ph;
+    memset(&ph, 0, sizeof(ph));
+    if (!p25_health_read(&ph)) {
+        row(sf, right, 2, "decoder", p25_health_running() ? "running; awaiting sample" : "not running", dim);
+    } else {
+        const uint32_t age = (uint32_t)(esp_timer_get_time() / 1000) - ph.captured_ms;
+        const bool running = p25_health_running();
+        const bool live = running && age < 3000;
+        const uint8_t pv = live ? val : dim;
+        const uint8_t pg = live ? good : dim;
+        const uint8_t pb = live ? bad : dim;
+        rowf(sf, right, 1, "capture", live ? good : running ? bad : dim,
+             "%s, %lu s ago", running ? (live ? "running" : "stalled") : "stopped", (unsigned long)(age / 1000));
+        row(sf, right, 2, "demod",
+            ph.effective_demod[0] ? ph.effective_demod : "?", pv);
+
+        rowf(sf, right, 3, "nid", ph.nid_invalid ? pv : pg,
+             "%u ok / %u bad", (unsigned)ph.nid_valid, (unsigned)ph.nid_invalid);
+
+        rowf(sf, right, 4, "tsbk", ph.tsbk_invalid ? pv : pg,
+             "%u ok / %u bad", (unsigned)ph.tsbk_valid, (unsigned)ph.tsbk_invalid);
+
+        snprintf(buf, sizeof(buf), "%u / %u", (unsigned)ph.ring_fill,
+                 (unsigned)ph.ring_size);
+        /* A ring that is nearly full is about to drop, which shows up later
+           as audio damage with no obvious cause. Flag it before it does. */
+        row(sf, right, 5, "ring", buf,
+            (ph.ring_size && ph.ring_fill * 4 > ph.ring_size * 3) ? pb : pg);
+
+        rowf(sf, right, 6, "usb errors", live ? count_attr(ph.usb_read_errors) : dim,
+             "%u", (unsigned)ph.usb_read_errors);
+
+        human_bytes(b2, sizeof(b2), ph.usb_dropped_bytes);
+        row(sf, right, 7, "usb dropped", b2,
+            live ? count_attr((uint32_t)ph.usb_dropped_bytes) : dim);
+
+        rowf(sf, right, 8, "audio", live ? count_attr(ph.audio_drops + ph.audio_underruns) : dim,
+             "%u drop / %u under", (unsigned)ph.audio_drops, (unsigned)ph.audio_underruns);
+
+        if (ph.rf_level_permille) {
+            rowf(sf, right, 9, "rf level", pv,
+                 "%u.%u %%", (unsigned)(ph.rf_level_permille / 10), (unsigned)(ph.rf_level_permille % 10));
+        }
+
+        if (ph.cpu_valid) {
+            rowf(sf, right, 10, "cpu 0/1", (ph.cpu_core0_pct > 90 || ph.cpu_core1_pct > 90) ? pb : pg,
+                 "%u %% / %u %%", (unsigned)ph.cpu_core0_pct, (unsigned)ph.cpu_core1_pct);
+        }
+
+        if (ph.unhandled_total) {
+            rowf(sf, right, 11, "unhandled", pv,
+                 "%u in %u kinds", (unsigned)ph.unhandled_total, (unsigned)ph.unhandled_distinct);
+        }
+    }
+}
+
 static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
 {
     const uint8_t frame = TUI_ATTR(TUI_CYAN, TUI_BLACK);
@@ -1087,12 +1235,15 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
     if (s_detail == D_SENSORS || s_detail == D_ALERTS || s_detail == D_ENDPOINT)
         detail_tick(now_us);
 
-    tui_box(sf, a, DETAIL_TITLE[s_detail], frame);
+    const bool square = ls_tui_is_square();
+    if (square) sq_rule(sf, tui_rect_make(a.x + 1, a.y, a.w - 2, 1), a.y, DETAIL_TITLE[s_detail], NULL, TUI_CYAN);
+    else tui_box(sf, a, DETAIL_TITLE[s_detail], frame);
 
     /* The page is drawn into the frame's interior, less the room BACK takes
        at the bottom, so a page can never reach under its own way out. */
     tui_rect body = tui_rect_make(a.x, a.y, a.w, a.h - 4);
     if (body.h < 6) body = a;
+    if (square) body = tui_rect_make(a.x, a.y, a.w, a.h - (sq_detail_keys(sf, a) ? 4 : 1));
 
     switch (s_detail) {
     case D_ENDPOINT: detail_endpoint(sf, body, val, good, bad, dim); break;
@@ -1101,9 +1252,11 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
     case D_SENSORS:  detail_sensors(sf, body, val, good, bad, dim);  break;
     case D_ERRORS:   detail_errors(sf, body, val, good, bad, dim);   break;
     case D_TRIAL:    detail_trial(sf,body,val,dim); break;
+    case D_P25:      p25_rows(sf, body, val, good, bad, dim); break;
     default: break;
     }
 
+    if (square) return;
     int w = a.w - 4 < 24 ? a.w - 4 : 24;
     if (s_detail == D_ERRORS && (a.w - 8) / 3 < w) w = (a.w - 8) / 3;  /* NEXT goes beside it */
     tui_rect b = tui_rect_make(a.x + 2, a.y + a.h - 4, w, 3);
@@ -1111,7 +1264,7 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
         ls_panel_box(sf, b, NULL, TUI_CYAN | TUI_BRIGHT);
         ls_fill_dither(sf, tui_rect_make(b.x + 1, b.y + 1, b.w - 2, b.h - 2),
                        LS_DITHER_LIGHT, TUI_CYAN);
-        const char *label = "ESC  BACK";
+        const char *label = LS_KEYS("ESC  BACK", "BACK");
         const int at = b.x + (b.w - (int)strlen(label)) / 2;
         tui_put_str(sf, b, at, b.y + 1, label,
                     TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
@@ -1127,7 +1280,7 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
         ls_panel_box(sf, nb, NULL, TUI_CYAN | TUI_BRIGHT);
         ls_fill_dither(sf, tui_rect_make(nb.x + 1, nb.y + 1, nb.w - 2, nb.h - 2),
                        LS_DITHER_LIGHT, TUI_CYAN);
-        const char *label = "N  NEXT";
+        const char *label = LS_KEYS("N  NEXT", "NEXT");
         tui_put_str(sf, nb, nb.x + (nb.w - (int)strlen(label)) / 2, nb.y + 1, label,
                     TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         s_next_hit = nb;
@@ -1141,11 +1294,167 @@ static void draw_detail(tui_surface *sf, tui_rect a, int64_t now_us)
         ls_panel_box(sf, cb, NULL, hue | TUI_BRIGHT);
         ls_fill_dither(sf, tui_rect_make(cb.x + 1, cb.y + 1, cb.w - 2, cb.h - 2),
                        LS_DITHER_LIGHT, hue);
-        const char *label = s_clear_armed ? "C CONFIRM" : "C  CLEAR";
+        const char *label = s_clear_armed ? LS_KEYS("C CONFIRM", "CONFIRM") : LS_KEYS("C  CLEAR", "CLEAR");
         tui_put_str(sf, cb, cb.x + (cb.w - (int)strlen(label)) / 2, cb.y + 1, label,
                     s_clear_armed ? val : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         s_clear_hit = cb;
     }
+}
+
+#define SQ_PARTS 11
+static const char SQ_OPENS[SQ_PARTS + 1] = "mePrrrrsaqj";
+static void sq_part(tui_surface *sf, tui_rect r, int i, const char *name, const char *value, uint8_t hue, const char *more)
+{
+    const int y = r.y + i * 2;
+    for (int k = 0; k < 2; k++) tui_put_char(sf, r, r.x, y + k, '|', hue ? SQ_BRIGHT(hue) : LS_ATTR_FAINT);
+    tui_put_str(sf, r, r.x + 2, y, name, SQ_INK(TUI_CYAN));
+    tui_put_str(sf, r, r.x + 12, y, value, hue ? SQ_BRIGHT(hue) : LS_ATTR_DIM);
+    tui_put_str(sf, r, r.x + 12, y + 1, more, LS_ATTR_DIM);
+}
+static void sq_overview(tui_surface *sf, tui_rect a)
+{
+    enum { OK = TUI_GREEN, WARN = TUI_YELLOW, BAD = TUI_RED };
+    char v[64], m[64], b[24];
+    int i = 0;
+    const tui_rect r = s_sq_parts = tui_rect_make(a.x + 1, a.y, a.w - 2, SQ_PARTS * 2);
+
+    const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    human_bytes(b, sizeof(b), heap);
+    snprintf(v, sizeof(v), "%s free", b);
+    human_bytes(b, sizeof(b), ls_vitals_internal_low());
+    snprintf(m, sizeof(m), "lowest %s", b);
+    sq_part(sf, r, i++, "MEMORY", v, heap < 32 * 1024 ? BAD : heap < 64 * 1024 ? WARN : OK, m);
+    sq_trend(sf, tui_rect_make(r.x + 30, r.y, r.w - 31, 2), ls_vitals_internal(), TUI_GREEN);
+
+    EXT_RAM_BSS_ATTR static radio_health_snapshot_t rh;
+    memset(&rh, 0, sizeof(rh));
+    const char *who = ls_tui_radio_claimed();
+    snprintf(m, sizeof(m), "%.30s", who && *who ? who : "no app is using it");
+    if (diag_radio_health(&rh)) {
+        const bool bad = rh.state == RH_FAILED || rh.state == RH_STALLED;
+        const char *state = radio_health_state_name(rh.state);
+        human_bytes(b, sizeof(b), rh.bytes_per_second);
+        snprintf(v, sizeof(v), "%.12s, %s a second", state ? state : "?", b);
+        snprintf(m, sizeof(m), "%.14s, %u recoveries", rh.endpoint_id, (unsigned)rh.recoveries);
+        sq_part(sf, r, i++, "RECEIVER", v, bad ? BAD : rh.state == RH_OK ? OK : WARN, m);
+    } else {
+        bool present = false;
+        for (size_t k = 0; k < ls_radio_endpoint_count() && !present; k++)
+            present = ls_radio_endpoint_info(k, &s_endpoint) == LS_RADIO_OK && s_endpoint.present;
+        sq_part(sf, r, i++, "RECEIVER", present ? "plugged in, resting" : "none plugged in", present ? WARN : 0, m);
+    }
+
+    EXT_RAM_BSS_ATTR static p25_health_snapshot_t ph;
+    memset(&ph, 0, sizeof(ph));
+    m[0] = 0;
+    if (p25_health_read(&ph)) {
+        const bool live = p25_health_running() && (uint32_t)(esp_timer_get_time() / 1000) - ph.captured_ms < 3000;
+        snprintf(m, sizeof(m), "%u frames good, %u bad", (unsigned)ph.nid_valid, (unsigned)ph.nid_invalid);
+        sq_part(sf, r, i++, "P25", live ? "running" : p25_health_running() ? "stalled" : "stopped", live ? OK : p25_health_running() ? BAD : 0, m);
+    } else sq_part(sf, r, i++, "P25", p25_health_running() ? "starting" : "not running", p25_health_running() ? WARN : 0, m);
+
+    ls_mesh_stats_t ms;
+    memset(&ms, 0, sizeof(ms));
+    ls_mesh_get_stats(&ms);
+    const bool lora = ls_lora_present();
+    if (ms.running) snprintf(m, sizeof(m), "%lu heard, %lu bad, %lu sent", (unsigned long)ms.rx_packets, (unsigned long)ms.rx_bad, (unsigned long)ms.tx_packets);
+    else snprintf(m, sizeof(m), "%.28s", lora ? ls_rsel_name(LS_RSEL_LORA) : "");
+    sq_part(sf, r, i++, "LORA", !lora ? "not fitted" : ls_mesh_radio_wanted() || ls_mesh_radio_bg() ? "an app has it" : ms.running ? "mesh is on" : "resting",
+            lora ? OK : 0, m);
+
+    EXT_RAM_BSS_ATTR static ls_gps_state_t g;
+    ls_gps_get(&g);
+    snprintf(v, sizeof(v), "%s, %u of %u satellites", g.fix ? "fix" : g.alive ? "searching" : "silent", (unsigned)g.sats_used, (unsigned)g.sats_visible);
+    snprintf(m, sizeof(m), "%lu lines good, %lu bad", (unsigned long)g.sentences, (unsigned long)g.checksum_errors);
+    if (ls_gps_running()) sq_part(sf, r, i++, "GPS", v, g.fix ? OK : g.alive ? WARN : BAD, m);
+    else sq_part(sf, r, i++, "GPS", "not reading", 0, "");
+
+    static const char *const POSE[] = {"lying flat", "held upright", "held upside down", "on its side", "on its other side"};
+    const ls_imu_pose_t pose = ls_imu_pose();
+    const bool imu = ls_imu_present();
+    ls_imu_sample_t is;
+    v[0] = 0;                      /* "flat" reaches a long way: say how far off it is */
+    if (imu && pose == LS_IMU_FLAT && ls_imu_read(&is)) {
+        const float tilt = atan2f(hypotf(is.ax, is.ay), fabsf(is.az)) * 57.29578f;
+        if (tilt > 5) snprintf(v, sizeof(v), "tilted %.0f degrees", tilt);
+    }
+    sq_part(sf, r, i++, "MOTION", imu ? "answering" : "not fitted", imu ? OK : 0, v[0] ? v : imu && (unsigned)pose < 5 ? POSE[pose] : "");
+
+    ls_gauge_t gz;
+    if (!ls_gauge_get(&gz) || !gz.millivolts) sq_part(sf, r, i++, "BATTERY", "no gauge", 0, "");
+    else {
+        snprintf(v, sizeof(v), "%u%%, %.2f V", (unsigned)gz.percent, gz.millivolts / 1000.0);
+        if (gz.volts_only && gz.milliamps) snprintf(m, sizeof(m), "%s", gz.milliamps < 0 ? "running from it" : "charging");
+        else if (gz.milliamps) snprintf(m, sizeof(m), "%d mA", (int)gz.milliamps); else snprintf(m, sizeof(m), "running from USB");
+        sq_part(sf, r, i++, "BATTERY", v, gz.millivolts < 3400 ? BAD : gz.millivolts < 3700 ? WARN : OK, m);
+    }
+
+    m[0] = 0;
+    if (__atomic_load_n(&s_sd_busy, __ATOMIC_ACQUIRE)) sq_part(sf, r, i++, "SD CARD", "checking", WARN, m);
+    else if (!s_sd_asked) sq_part(sf, r, i++, "SD CARD", ls_sdcard_mounted() ? "in" : "none in", ls_sdcard_mounted() ? OK : 0, ls_sdcard_mounted() ? "not checked yet" : "");
+    else if (s_sd_answer == ESP_OK) {
+        human_bytes(b, sizeof(b), s_sd_free);
+        snprintf(v, sizeof(v), "good, %s free", b);
+        human_bytes(b, sizeof(b), s_sd_total);
+        snprintf(m, sizeof(m), "of %s, checked %lu s ago", b, (unsigned long)((esp_timer_get_time() - s_sd_us) / 1000000));
+        sq_part(sf, r, i++, "SD CARD", v, s_sd_total && s_sd_free * 20 < s_sd_total ? WARN : OK, m);
+    } else {
+        snprintf(m, sizeof(m), "%.30s", esp_err_to_name(s_sd_answer));
+        sq_part(sf, r, i++, "SD CARD", s_sd_answer == ESP_ERR_NOT_SUPPORTED ? "no slot" : s_sd_answer == ESP_FAIL && s_sd_from_mount ? "not FAT32 or exFAT" : "did not answer", BAD, m);
+    }
+
+    const char *al = sq_alerts();
+    sq_part(sf, r, i++, "ALERTS", al, strcmp(al, "all off") ? OK : 0, ls_haptic_present() ? "motor fitted" : "no motor");
+
+    uint32_t us = 0, reads = 0, taps = 0;
+    int cells = 0, tc = -1, tr = -1;
+    ls_tui_last_cost(&us, &cells);
+    ls_tui_touch_stats(&reads, &taps, &tc, &tr);
+    snprintf(v, sizeof(v), "%d cells in %.1f ms", cells, us / 1000.0);
+    snprintf(m, sizeof(m), "%lu taps, last at %d,%d", (unsigned long)taps, tc, tr);
+    sq_part(sf, r, i++, "SCREEN", v, us > 8000 ? BAD : us > 4000 ? WARN : OK, m);
+
+    const ls_safe_boot_t *sb = ls_safe_boot_result();
+    ls_version_info_t ver;
+    ls_version_get(&ver);
+    snprintf(v, sizeof(v), "%.22s%s", sb ? ls_safe_reset_name(sb->reset) : "started", sb && sb->safe ? ", SAFE MODE" : "");
+    snprintf(m, sizeof(m), "%.29s", ver.version ? ver.version : "?");
+    sq_part(sf, r, i++, "THIS BOOT", v, !sb ? 0 : sb->safe || sb->reset_class == LS_SAFE_CLASS_FAULT ? BAD : sb->reset_class == LS_SAFE_CLASS_POWER ? WARN : OK, m);
+
+    const int n = ls_errlog_count();
+    const ls_errlog_rec_t *last = ls_errlog_newest();
+    const bool crash = ls_report_offer_pending();
+    memset(s_sq_key, 0, sizeof(s_sq_key));
+    snprintf(v, sizeof(v), n ? "%d: %.17s" : "none saved", n, last ? last->reason : "?");
+    sq_foot(sf, a, 0, 1, 24, 'l', "ERRORS", v, n ? TUI_RED : TUI_GREEN);
+    sq_foot(sf, a, 1, 26, a.w - 27, 'p', "SEND REPORT", crash ? "after a crash" : "to the team", crash ? TUI_YELLOW : TUI_MAGENTA);
+}
+static bool diag_nav(char ch);
+static bool sq_touch(int col, int row)
+{
+    char what = 0;
+    for (int i = 0; i < 3 && !what; i++) if (hit(s_sq_key[i], col, row)) what = s_sq_do[i];
+    if (!what && s_detail == D_NONE && hit(s_sq_parts, col, row)) what = SQ_OPENS[(row - s_sq_parts.y) / 2];
+    if (what == 'P' || what == 'T') { s_detail = what == 'P' ? D_P25 : D_TRIAL; s_detail_us = 0; }
+    else if (what == 'j') diag_nav('j');
+    else if (what == 'c' && s_detail == D_ERRORS) err_clear();
+    else if (what && what != 'q') page_key(LS_TK_CHAR, what);
+    return true;
+}
+/* Sideways: the next part's page, the next saved error, or the boot log. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx || ls_report_sheet_active()) return false;
+    if (s_boot_log) return ls_scr_bootlog.swipe(dx, dy, col, row);
+    if (s_detail == D_NONE) return dx < 0 && diag_nav('j');
+    if (s_detail == D_ERRORS) { err_step(dx < 0 ? 1 : -1); return true; }
+    static const uint8_t RING[] = {D_MEMORY, D_ENDPOINT, D_P25, D_SENSORS, D_ALERTS};
+    int at = 0;
+    for (int i = 0; i < 5; i++) if (RING[i] == s_detail || (s_detail == D_TRIAL && RING[i] == D_ENDPOINT)) at = i;
+    s_detail = (diag_detail_t)RING[(at + (dx < 0 ? 1 : 4)) % 5];
+    s_detail_us = 0;
+    return true;
 }
 
 /* The left half, as its own function.
@@ -1339,7 +1648,7 @@ static void draw_list(tui_surface *sf, tui_rect left)
             ls_panel_box(sf, b, NULL, TUI_CYAN | TUI_BRIGHT);
             ls_fill_dither(sf, tui_rect_make(b.x + 1, b.y + 1, b.w - 2, b.h - 2),
                            LS_DITHER_LIGHT, TUI_CYAN);
-            const char *label = "T  TEST ALERT";
+            const char *label = LS_KEYS("T  TEST ALERT", "TEST ALERT");
             const int at = b.x + (b.w - (int)strlen(label)) / 2;
             tui_put_str(sf, b, at, b.y + 1, label,
                         TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
@@ -1355,7 +1664,7 @@ static void draw_list(tui_surface *sf, tui_rect left)
             ls_panel_box(sf, c, NULL, TUI_CYAN | TUI_BRIGHT);
             ls_fill_dither(sf, tui_rect_make(c.x + 1, c.y + 1, c.w - 2, c.h - 2),
                            LS_DITHER_LIGHT, TUI_CYAN);
-            const char *label = "S  CHECK SD";
+            const char *label = LS_KEYS("S  CHECK SD", "CHECK SD");
             const int at = c.x + (c.w - (int)strlen(label)) / 2;
             tui_put_str(sf, c, at, c.y + 1, label,
                         TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
@@ -1424,7 +1733,7 @@ static void draw_list(tui_surface *sf, tui_rect left)
                     row(sf, left, 27, "battery", buf, dim);
                 } else {
                     rowf(sf, left, 27, "battery", gz.millivolts < 3400 ? bad : gz.millivolts < 3700 ? val : good,
-                         "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
+                         gz.volts_only ? "%.2f V" : "%.2f V  %d mA", gz.millivolts / 1000.0, (int)gz.milliamps);
 
                     const int pct = gz.percent;
                     /* The bar is the block's sixth row and only
@@ -1465,7 +1774,7 @@ static void draw_list(tui_surface *sf, tui_rect left)
             const int y = left.h - 4;
             tui_rect entry = tui_rect_make(left.x + 2, left.y + y, left.w - 4, 3);
             ls_panel_box(sf, entry, NULL, TUI_CYAN | TUI_BRIGHT);
-            tui_put_str(sf, entry, entry.x + 2, entry.y + 1, "R  SENSORS", val);
+            tui_put_str(sf, entry, entry.x + 2, entry.y + 1, LS_KEYS("R  SENSORS", "SENSORS"), val);
             s_band[D_SENSORS] = entry;
             if (y == 19) s_band[D_ALERTS].h = 5;
         }
@@ -1548,60 +1857,7 @@ static void draw_page(tui_surface *sf, tui_rect area)
     } else
     tui_box(sf, right, "P25 CHAIN", frame);
 
-    EXT_RAM_BSS_ATTR static p25_health_snapshot_t ph;
-    memset(&ph, 0, sizeof(ph));
-    if (!p25_health_read(&ph)) {
-        row(sf, right, 2, "decoder", p25_health_running() ? "running; awaiting sample" : "not running", dim);
-    } else {
-        const uint32_t age = (uint32_t)(esp_timer_get_time() / 1000) - ph.captured_ms;
-        const bool running = p25_health_running();
-        const bool live = running && age < 3000;
-        const uint8_t pv = live ? val : dim;
-        const uint8_t pg = live ? good : dim;
-        const uint8_t pb = live ? bad : dim;
-        rowf(sf, right, 1, "capture", live ? good : running ? bad : dim,
-             "%s, %lu s ago", running ? (live ? "running" : "stalled") : "stopped", (unsigned long)(age / 1000));
-        row(sf, right, 2, "demod",
-            ph.effective_demod[0] ? ph.effective_demod : "?", pv);
-
-        rowf(sf, right, 3, "nid", ph.nid_invalid ? pv : pg,
-             "%u ok / %u bad", (unsigned)ph.nid_valid, (unsigned)ph.nid_invalid);
-
-        rowf(sf, right, 4, "tsbk", ph.tsbk_invalid ? pv : pg,
-             "%u ok / %u bad", (unsigned)ph.tsbk_valid, (unsigned)ph.tsbk_invalid);
-
-        snprintf(buf, sizeof(buf), "%u / %u", (unsigned)ph.ring_fill,
-                 (unsigned)ph.ring_size);
-        /* A ring that is nearly full is about to drop, which shows up later
-           as audio damage with no obvious cause. Flag it before it does. */
-        row(sf, right, 5, "ring", buf,
-            (ph.ring_size && ph.ring_fill * 4 > ph.ring_size * 3) ? pb : pg);
-
-        rowf(sf, right, 6, "usb errors", live ? count_attr(ph.usb_read_errors) : dim,
-             "%u", (unsigned)ph.usb_read_errors);
-
-        human_bytes(b2, sizeof(b2), ph.usb_dropped_bytes);
-        row(sf, right, 7, "usb dropped", b2,
-            live ? count_attr((uint32_t)ph.usb_dropped_bytes) : dim);
-
-        rowf(sf, right, 8, "audio", live ? count_attr(ph.audio_drops + ph.audio_underruns) : dim,
-             "%u drop / %u under", (unsigned)ph.audio_drops, (unsigned)ph.audio_underruns);
-
-        if (ph.rf_level_permille) {
-            rowf(sf, right, 9, "rf level", pv,
-                 "%u.%u %%", (unsigned)(ph.rf_level_permille / 10), (unsigned)(ph.rf_level_permille % 10));
-        }
-
-        if (ph.cpu_valid) {
-            rowf(sf, right, 10, "cpu 0/1", (ph.cpu_core0_pct > 90 || ph.cpu_core1_pct > 90) ? pb : pg,
-                 "%u %% / %u %%", (unsigned)ph.cpu_core0_pct, (unsigned)ph.cpu_core1_pct);
-        }
-
-        if (ph.unhandled_total) {
-            rowf(sf, right, 11, "unhandled", pv,
-                 "%u in %u kinds", (unsigned)ph.unhandled_total, (unsigned)ph.unhandled_distinct);
-        }
-    }
+    p25_rows(sf, right, val, good, bad, dim);
 
     /* STORAGE AND FIRMWARE, in the seventeen rows this panel has been leaving empty in both postures. */
 
@@ -1727,6 +1983,374 @@ static void draw_page(tui_surface *sf, tui_rect area)
                  (unsigned long)reads);
     row(sf, right, right.h - 3 + foot, "touch", buf,
         taps ? good : reads ? val : dim);
+}
+
+/* -------------------------------------------------- the board, drawn -- */
+
+/* The handheld's page is a drawing of the board: the processor with its
+   memory in the middle, a box for each part wired to it in the colour of how
+   that part is doing. A tap on a part opens its page under (or beside) the
+   drawing, which stays. Below it: free memory over time, what is receiving,
+   the restarts on record, this screen. */
+typedef struct {
+    const char *name;
+    char    a[20], b[20];
+    uint8_t hue;                 /* 0: not there, or not running */
+    uint8_t opens;               /* the page a tap opens         */
+    int8_t  level;               /* 0..100 as a bar for line b, -1 none */
+} part_t;
+enum { P_LORA, P_GPS, P_MOTION, P_MOTOR, P_BATTERY, P_USB, P_CARD, P_SCREEN, P__COUNT };
+static EXT_RAM_BSS_ATTR part_t s_part[P__COUNT];
+static EXT_RAM_BSS_ATTR tui_rect s_part_hit[P__COUNT];
+static tui_rect s_mem_hit;
+
+static part_t *part(int i, const char *name, uint8_t hue, uint8_t opens)
+{
+    part_t *p = &s_part[i];
+    *p = (part_t){ .name = name, .hue = hue, .opens = opens, .level = -1 };
+    return p;
+}
+static void parts_read(void)
+{
+    part_t *p = part(P_LORA, "LORA", ls_lora_present() ? TUI_GREEN : 0, D_SENSORS);
+    if (p->hue) {
+        snprintf(p->a, sizeof(p->a), "%s", ls_rsel_name(LS_RSEL_LORA));
+        snprintf(p->b, sizeof(p->b), "%s", ls_mesh_radio_wanted() || ls_mesh_radio_bg() ? "in use" : ls_mesh_running() ? "mesh" : "idle");
+    } else snprintf(p->a, sizeof(p->a), "not fitted");
+
+    EXT_RAM_BSS_ATTR static ls_gps_state_t g;
+    ls_gps_get(&g);
+    const bool gps = ls_gps_running();
+    p = part(P_GPS, "GPS", !gps ? 0 : g.fix ? TUI_GREEN : g.alive ? TUI_YELLOW : TUI_RED, D_SENSORS);
+    snprintf(p->a, sizeof(p->a), "%s", !gps ? "off" : g.fix ? "fix" : g.alive ? "searching" : "silent");
+    if (gps) snprintf(p->b, sizeof(p->b), "%u of %u sats", (unsigned)g.sats_used, (unsigned)g.sats_visible);
+
+    static const char *const POSE[] = { "flat", "upright", "upside down", "sideways", "sideways" };
+    const ls_imu_pose_t pose = ls_imu_pose();
+    p = part(P_MOTION, "MOTION", ls_imu_present() ? TUI_GREEN : 0, D_SENSORS);
+    snprintf(p->a, sizeof(p->a), "%s", !p->hue ? "not fitted" : pose <= LS_IMU_RIGHT ? POSE[pose] : "?");
+
+    const bool vibe = ls_notify_vibe() && ls_haptic_enabled();
+    p = part(P_MOTOR, "ALERTS", ls_notify_ring() || vibe ? TUI_GREEN : 0, D_ALERTS);
+    snprintf(p->a, sizeof(p->a), "sound %s", ls_notify_ring() ? "on" : "off");
+    snprintf(p->b, sizeof(p->b), "%s", !ls_haptic_present() ? "no motor" : vibe ? "vibrate on" : "vibrate off");
+    if (ls_haptic_present() && s_hw_read && s_hw.lra_ohms < 1.0f) { p->hue = TUI_RED; snprintf(p->b, sizeof(p->b), "motor fault"); }
+
+    ls_gauge_t z = {0};
+    const bool gauge = ls_gauge_get(&z) && z.millivolts;
+    p = part(P_BATTERY, "BATTERY", !gauge ? 0 : z.millivolts < 3400 ? TUI_RED : z.millivolts < 3700 ? TUI_YELLOW : TUI_GREEN, D_SENSORS);
+    if (gauge) {
+        snprintf(p->a, sizeof(p->a), !z.milliamps ? "%.2fV on USB" : z.volts_only ? "%.2fV" : "%.2fV %dmA", z.millivolts / 1000.0, (int)z.milliamps);
+        p->level = (int8_t)z.percent;
+    } else snprintf(p->a, sizeof(p->a), "no reading");
+
+    const bool hackrf = strcmp(sdr_endpoint(), LS_RADIO_ENDPOINT_HACKRF_USB) == 0;
+    const ls_usba_row_t u = ls_usba_row(!ls_profile_usb_host || ls_profile_usb_host(), z.millivolts, z.milliamps, s_endpoint.present, hackrf);
+    p = part(P_USB, "USB-A", s_endpoint.present ? TUI_GREEN : u.tone == LS_USBA_BAD ? TUI_YELLOW : 0, D_ENDPOINT);
+    snprintf(p->a, sizeof(p->a), "%s", s_endpoint.present ? hackrf ? "HackRF" : "RTL-SDR" : "empty");
+    snprintf(p->b, sizeof(p->b), "%s", u.tone == LS_USBA_BAD ? "needs USB-C" : ls_profile_usb_host && !ls_profile_usb_host() ? "port off" : "5 V");
+
+    p = part(P_CARD, "CARD", 0, 0);
+    char n[24];
+    if (__atomic_load_n(&s_sd_busy, __ATOMIC_ACQUIRE)) { p->hue = TUI_YELLOW; snprintf(p->a, sizeof(p->a), "reading"); }
+    else if (!s_sd_asked) snprintf(p->a, sizeof(p->a), "%s", ls_sdcard_mounted() ? "in" : "none in");
+    else if (s_sd_answer == ESP_OK) {
+        human_bytes(n, sizeof(n), s_sd_free);
+        p->hue = s_sd_total && s_sd_free * 20 < s_sd_total ? TUI_YELLOW : TUI_GREEN;
+        snprintf(p->a, sizeof(p->a), "%.9s free", n);
+        if (s_sd_total) p->level = (int8_t)(100 - s_sd_free * 100 / s_sd_total);
+    } else {
+        p->hue = s_sd_answer == ESP_ERR_NOT_SUPPORTED ? 0 : TUI_RED;
+        snprintf(p->a, sizeof(p->a), "%s", p->hue ? "not readable" : "no slot");
+        if (p->hue) snprintf(p->b, sizeof(p->b), "%.18s", s_sd_answer == ESP_FAIL && s_sd_from_mount ? "not FAT/exFAT" : esp_err_to_name(s_sd_answer));
+    }
+
+    uint32_t us = 0, reads = 0, taps = 0;
+    int cells = 0, tc, tr;
+    ls_tui_last_cost(&us, &cells);
+    ls_tui_touch_stats(&reads, &taps, &tc, &tr);
+    p = part(P_SCREEN, "SCREEN", us > 8000 ? TUI_RED : us > 4000 ? TUI_YELLOW : TUI_GREEN, 0);
+    snprintf(p->a, sizeof(p->a), "%.1f ms", us / 1000.0);
+    snprintf(p->b, sizeof(p->b), "%lu taps", (unsigned long)taps);
+}
+
+static void meter(tui_surface *sf, tui_rect in, int x, int y, int w, int pct, uint8_t hue)
+{
+    for (int i = 0; i < w; i++)
+        tui_put_char(sf, in, x + i, y, i * 100 < pct * w ? '=' : '.', i * 100 < pct * w ? ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)) : LS_ATTR_FAINT);
+}
+
+static void draw_parts(tui_surface *sf, tui_rect a)
+{
+    static const uint8_t SIDE[2][4] = { { P_LORA, P_GPS, P_MOTION, P_MOTOR }, { P_BATTERY, P_USB, P_CARD, P_SCREEN } };
+    char t[40], n[24];
+    for (int i = 0; i < P__COUNT; i++) s_part_hit[i].h = 0;
+    s_mem_hit.h = 0;
+    int off = 0;
+    for (int i = 0; i < P__COUNT; i++) off += s_part[i].hue == TUI_RED;
+    const size_t in_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), in_big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const uint8_t mem = in_free < 32 * 1024 || in_big < 16 * 1024 ? TUI_RED : in_free < 64 * 1024 ? TUI_YELLOW : TUI_GREEN;
+    off += mem == TUI_RED;
+    ls_panel_box(sf, a, "BOARD", TUI_CYAN);
+    snprintf(t, sizeof(t), off ? " %d in trouble " : " all well ", off);
+    tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y, t, ls_ink_hue(TUI_ATTR((off ? TUI_RED : TUI_GREEN) | TUI_BRIGHT, TUI_BLACK)));
+
+    const tui_rect in = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
+    const bool middle = in.w >= 42;
+    const int cw = middle ? (in.w >= 54 ? 18 : 14) : (in.w - 1) / 2, rows = in.h / 4 < 4 ? in.h / 4 : 4;
+    for (int side = 0; side < 2; side++) for (int k = 0; k < rows; k++) {
+        const int i = SIDE[side][k];
+        const part_t *p = &s_part[i];
+        const uint8_t ink = p->hue ? ls_ink_hue(TUI_ATTR(p->hue | TUI_BRIGHT, TUI_BLACK)) : LS_ATTR_FAINT;
+        const tui_rect c = tui_rect_make(side ? in.x + in.w - cw : in.x, in.y + k * 4, cw, 4), ci = tui_rect_make(c.x + 1, c.y + 1, cw - 2, 2);
+        tui_box(sf, c, NULL, p->hue ? TUI_ATTR(p->hue, TUI_BLACK) : LS_ATTR_FAINT);
+        tui_put_str(sf, c, c.x + 1, c.y, p->name, ink);
+        if (i == P_CARD && cw >= 13 && s_sd_asked && !__atomic_load_n(&s_sd_busy, __ATOMIC_ACQUIRE)) {   /* an answer from then, not from now */
+            const unsigned long s = (unsigned long)((esp_timer_get_time() - s_sd_us) / 1000000);
+            snprintf(t, sizeof(t), "%lu%c ago", s < 100 ? s : s < 6000 ? s / 60 : s / 3600, s < 100 ? 's' : s < 6000 ? 'm' : 'h');
+            tui_put_str(sf, c, c.x + cw - 1 - (int)strlen(t), c.y, t, LS_ATTR_DIM);
+        }
+        tui_put_str(sf, ci, ci.x, ci.y, p->a, p->hue ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+        if (p->level >= 0) meter(sf, ci, ci.x, ci.y + 1, ci.w, p->level, p->hue);
+        else tui_put_str(sf, ci, ci.x, ci.y + 1, p->b, LS_ATTR_DIM);
+        if (middle) for (int x = 0; x < 2; x++)
+            tui_put_char(sf, in, side ? c.x - 1 - x : c.x + cw + x, c.y + 1, p->hue ? '=' : '.', ink);
+        s_part_hit[i] = c;
+    }
+    if (!middle) return;
+    const tui_rect m = tui_rect_make(in.x + cw + 2, in.y, in.w - 2 * cw - 4, rows * 4), mi = tui_rect_make(m.x + 1, m.y + 1, m.w - 2, m.h - 2);
+    tui_box(sf, m, NULL, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, m, m.x + 1, m.y, "ESP32-P4", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    const uint32_t up = (uint32_t)(esp_timer_get_time() / 60000000);
+    int y = mi.y;
+    snprintf(t, sizeof(t), up >= 60 ? "up %lu h %lu m" : "up %lu%.0lu min", (unsigned long)(up >= 60 ? up / 60 : up), (unsigned long)(up >= 60 ? up % 60 : 0));
+    tui_put_str(sf, mi, mi.x, y, t, LS_ATTR_DIM);
+    const struct { const char *name; size_t have, all; uint8_t hue; } M[] = {
+        { "INTERNAL", in_free, heap_caps_get_total_size(MALLOC_CAP_INTERNAL), mem },
+        { "LARGEST", in_big, in_free, in_big < 16 * 1024 ? TUI_RED : TUI_GREEN },
+        { "OUTSIDE", heap_caps_get_free_size(MALLOC_CAP_SPIRAM), heap_caps_get_total_size(MALLOC_CAP_SPIRAM), TUI_GREEN },
+    };
+    y += rows > 3 ? 2 : 1;
+    for (unsigned i = 0; i < 3 && y + 2 < mi.y + mi.h; i++, y += rows > 3 ? 4 : 3) {
+        human_bytes(n, sizeof(n) - 5, M[i].have);
+        if (i != 1) strcat(n, " free");
+        tui_put_str(sf, mi, mi.x, y, M[i].name, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        tui_put_str(sf, mi, mi.x, y + 1, n, ls_ink_hue(TUI_ATTR(M[i].hue | TUI_BRIGHT, TUI_BLACK)));
+        meter(sf, mi, mi.x, y + 2, mi.w, M[i].all ? (int)((uint64_t)M[i].have * 100 / M[i].all) : 0, M[i].hue);
+    }
+    s_mem_hit = m;
+}
+
+/* Free memory over the time watched, newest at the right, from nothing up. */
+static void draw_free(tui_surface *sf, tui_rect a)
+{
+    EXT_RAM_BSS_ATTR static float v[LS_TREND_MAX];
+    const ls_trend_t *t = ls_vitals_internal();
+    const int n = ls_trend_len(t);
+    char low[24], s[64];
+    float top = 1;
+    for (int i = 0; i < n; i++) { v[i] = ls_trend_at(t, n - 1 - i); if (v[i] > top) top = v[i]; }
+    ls_panel_box(sf, a, "FREE MEMORY", TUI_GREEN);
+    const uint32_t watched = ls_vitals_watched_s(), least = ls_vitals_internal_low();
+    human_bytes(low, sizeof(low), least);
+    if (least) {
+        snprintf(s, sizeof(s), " least %s ", low);
+        tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(s), a.y, s, ls_ink_hue(TUI_ATTR((least < 16 * 1024 ? TUI_RED : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK)));
+    }
+    const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - 4, a.h - 2);
+    ls_hills(sf, in, v, NULL, n, 0, top * 1.1f, ls_ink_hue(TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
+    if (n > 1) {
+        snprintf(s, sizeof(s), watched < 120 ? " %lu s " : " %lu min ", (unsigned long)(watched < 120 ? watched : watched / 60));
+        tui_put_str(sf, a, a.x + 2, a.y + a.h - 1, s, LS_ATTR_DIM);
+    }
+    s_band[D_MEMORY] = a;
+}
+
+/* What brought the board down before, newest first, and how it came up now. */
+static void draw_restarts(tui_surface *sf, tui_rect a)
+{
+    const int n = ls_errlog_count();
+    char t[80];
+    ls_panel_box(sf, a, "RESTARTS", n ? TUI_RED : TUI_GREEN);
+    const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - 4, a.h - 2);
+    const ls_safe_boot_t *sb = ls_safe_boot_result();
+    int y = in.y;
+    if (sb) {
+        const char *why = ls_safe_reset_name(sb->reset);
+        const uint8_t hue = sb->safe || sb->reset_class == LS_SAFE_CLASS_FAULT ? TUI_RED : sb->reset_class == LS_SAFE_CLASS_POWER ? TUI_YELLOW : TUI_GREEN;
+        tui_put_str(sf, in, in.x, y, "this time", LS_ATTR_DIM);
+        snprintf(t, sizeof(t), "%s%s", why ? why : "?", sb->safe ? "  IN SAFE MODE" : "");
+        tui_put_str(sf, in, in.x + 13, y++, t, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
+    }
+    EXT_RAM_BSS_ATTR static ls_errlog_rec_t rec;
+    LS_PLAIN_STATIC(rec);
+    for (int i = 0; i < n && y < in.y + in.h; i++, y++) {
+        if (!ls_errlog_get(i, &rec)) break;
+        char when[32];
+        struct tm at;
+        if (rec.wall > 0 && ls_tz_local((time_t)rec.wall, &at))
+            strftime(when, sizeof(when), "%m-%d %H:%M", &at);        /* the zone the clock shows */
+        else
+            ls_errlog_when(&rec, when, sizeof(when));
+        tui_put_str(sf, in, in.x, y, when, LS_ATTR_DIM);
+        tui_put_str(sf, in, in.x + 13, y, rec.reason, ls_ink_hue(TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
+    }
+    if (!n) tui_put_str(sf, in, in.x, y, "nothing on record", LS_ATTR_DIM);
+    s_err_hit = a;
+}
+
+/* What each step of the start took from internal memory, as it was measured. */
+static int start_steps(void) { const int n = ls_vitals_mark_count(); return n > 1 ? n - 1 : 0; }
+static void draw_start(tui_surface *sf, tui_rect a)
+{
+    const int n = ls_vitals_mark_count();
+    ls_vitals_mark_t was, is;
+    uint32_t top = 1;
+    char b[24];
+    for (int i = 1; i < n; i++)
+        if (ls_vitals_mark_at(i - 1, &was) && ls_vitals_mark_at(i, &is) && was.internal > is.internal + top) top = was.internal - is.internal;
+    ls_panel_box(sf, a, "TAKEN AT START", TUI_BLUE);
+    const tui_rect in = tui_rect_make(a.x + 2, a.y + 1, a.w - 4, a.h - 2);
+    for (int i = 1; i < n && i <= in.h; i++) {
+        if (!ls_vitals_mark_at(i - 1, &was) || !ls_vitals_mark_at(i, &is)) break;
+        const bool took = was.internal > is.internal;
+        const uint32_t d = took ? was.internal - is.internal : is.internal - was.internal;
+        const uint8_t hue = !took ? TUI_GREEN : d * 2 > top ? TUI_YELLOW : TUI_CYAN;
+        const int room = in.w - 24, len = (int)((uint64_t)d * room / top);
+        human_bytes(b, sizeof(b), d);
+        tui_put_str(sf, in, in.x, in.y + i - 1, is.name, LS_ATTR_DIM);
+        if (d) tui_hline(sf, in, in.x + 14, in.y + i - 1, len < 1 ? 1 : len > room ? room : len, '=', ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
+        tui_put_str(sf, in, in.x + in.w - (int)strlen(b), in.y + i - 1, b, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
+    }
+}
+
+/* The P25 decoder's last report. Only a report under 3 s old of a decoder that
+   runs is in the colours of how it does; a stalled or stopped one keeps its
+   figures, dim, with their age. */
+typedef struct { bool run, have; p25_health_snapshot_t h; } p25_seen_t;
+static bool p25_seen(p25_seen_t *p)
+{
+    memset(p, 0, sizeof(*p));
+    p->run = p25_health_running();
+    p->have = p25_health_read(&p->h);
+    return p->run || p->have;
+}
+static int ph_rows(const p25_seen_t *p) { return !p->have ? 1 : p->h.cpu_valid ? 6 : 5; }
+
+static void draw_receiver(tui_surface *sf, tui_rect a, const radio_health_snapshot_t *rh, const p25_seen_t *p)
+{
+    const uint8_t good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)), bad = ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    char b[24];
+    ls_panel_box(sf, a, !p ? "RECEIVER" : rh ? "RECEIVER AND P25" : "P25", TUI_MAGENTA);
+    int y = 1;
+    if (rh) y = radio_health_rows(sf, a, y, rh, !p);
+    if (!p) return;
+    if (!p->have) { row(sf, a, y, "decoder", "running, nothing in yet", LS_ATTR_DIM); return; }
+    const p25_health_snapshot_t *ph = &p->h;
+    const uint32_t age = (uint32_t)(esp_timer_get_time() / 1000) - ph->captured_ms;
+    const bool live = p->run && age < 3000;
+#define P25_INK(x) (live ? (x) : LS_ATTR_DIM)
+    rowf(sf, a, y++, "decoder", live ? good : p->run ? bad : LS_ATTR_DIM, "%s, %lu s ago", live ? "running" : p->run ? "stalled" : "stopped", (unsigned long)(age / 1000));
+    rowf(sf, a, y++, "frames", P25_INK(ph->nid_invalid > ph->nid_valid ? bad : good), "%u ok  %u bad  %s", (unsigned)(ph->nid_valid + ph->tsbk_valid), (unsigned)(ph->nid_invalid + ph->tsbk_invalid), ph->effective_demod);
+    rowf(sf, a, y++, "buffer", P25_INK(ph->ring_size && ph->ring_fill * 4 > ph->ring_size * 3 ? bad : good), "%u of %u", (unsigned)ph->ring_fill, (unsigned)ph->ring_size);
+    human_bytes(b, sizeof(b), ph->usb_dropped_bytes);
+    if (y < a.h - 1) rowf(sf, a, y++, "lost", P25_INK(count_attr(ph->usb_read_errors + (uint32_t)ph->usb_dropped_bytes)), "%s  %u read errors", b, (unsigned)ph->usb_read_errors);
+    if (y < a.h - 1) rowf(sf, a, y++, "audio", P25_INK(count_attr(ph->audio_drops + ph->audio_underruns)), "%u drop  %u under", (unsigned)ph->audio_drops, (unsigned)ph->audio_underruns);
+    if (ph->cpu_valid && y < a.h - 1) rowf(sf, a, y++, "cores", P25_INK(ph->cpu_core0_pct > 90 || ph->cpu_core1_pct > 90 ? bad : good), "%u %%  %u %%", (unsigned)ph->cpu_core0_pct, (unsigned)ph->cpu_core1_pct);
+#undef P25_INK
+}
+
+static void draw_about(tui_surface *sf, tui_rect a)
+{
+    const uint8_t val = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)), good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    ls_version_info_t v;
+    ls_version_get(&v);
+    ls_panel_box(sf, a, v.board ? v.board : "FIRMWARE", TUI_BLUE);
+    rowf(sf, a, 1, "firmware", ls_version_is_dirty(v.version) ? val : good, "%s", v.version ? v.version : "?");
+    uint32_t us = 0, reads = 0, taps = 0;
+    int cells = 0, tc = -1, tr = -1;
+    ls_tui_last_cost(&us, &cells);
+    ls_tui_touch_stats(&reads, &taps, &tc, &tr);
+    rowf(sf, a, 2, "last frame", us > 4000 ? val : good, "%u cells  %u us", (unsigned)cells, (unsigned)us);
+    rowf(sf, a, 3, "rebuild", ls_tui_rebuild_ms() > 200 ? val : good, "%u turns  last %u ms", (unsigned)ls_tui_rebuild_count(), (unsigned)ls_tui_rebuild_ms());
+    rowf(sf, a, 4, "touch", taps ? good : val, taps ? "%lu reads  %lu taps  last %d,%d" : "%lu reads  no taps yet", (unsigned long)reads, (unsigned long)taps, tc, tr);
+}
+
+static void draw_board(tui_surface *sf, tui_rect area)
+{
+    for (int i = 0; i < D__COUNT; i++) s_band[i].h = 0;
+    s_test_hit.h = s_sd_hit.h = s_err_hit.h = s_rep_hit.h = s_back_hit.h = 0;
+    parts_read();
+    const bool beside = area.w >= 76;
+    const int art = area.h >= 18 ? 18 : area.h;
+    tui_rect rest;
+    if (beside) {
+        const int w = (area.w - 1) / 2;
+        draw_parts(sf, tui_rect_make(area.x, area.y, w, art));
+        rest = tui_rect_make(area.x + w + 1, area.y, area.w - w - 1, area.h);
+    } else {
+        draw_parts(sf, tui_rect_make(area.x, area.y, area.w, art));
+        rest = tui_rect_make(area.x, area.y + art, area.w, area.h - art);
+    }
+    EXT_RAM_BSS_ATTR static radio_health_snapshot_t rh;
+    EXT_RAM_BSS_ATTR static p25_seen_t ph;
+    const bool have_ph = p25_seen(&ph);
+    if (s_detail != D_NONE) {
+        /* P25 stays readable next to an open page: under the drawing, or at
+           the foot when the page keeps the 33 rows it needs. */
+        const int h = have_ph ? ph_rows(&ph) + 2 : 0, under = area.h - art;
+        if (h && beside && under >= (h < 5 ? h : 5)) draw_receiver(sf, tui_rect_make(area.x, area.y + art, (area.w - 1) / 2, h < under ? h : under), NULL, &ph);
+        else if (h && !beside && rest.h >= 33 + h) {
+            rest.h -= h;
+            draw_receiver(sf, tui_rect_make(rest.x, rest.y + rest.h, rest.w, h), NULL, &ph);
+        }
+        draw_detail(sf, rest, esp_timer_get_time());
+        return;
+    }
+    memset(&rh, 0, sizeof(rh));
+    const bool have_rh = diag_radio_health(&rh);
+    const int recv = have_ph ? (have_rh ? 3 : 0) + ph_rows(&ph) + 2 : have_rh ? 8 : 0;
+
+    /* The keys at the foot, then the panels: each as tall as what it holds,
+       the graph takes what is left. */
+    const bool crash = ls_report_offer_pending();
+    const ls_btn_t keys[] = {
+        { .label = "TEST", .value = "ALERT", .key = 't' }, { .label = "CHECK", .value = "CARD", .key = 's' },
+        { .label = "ERROR", .value = "LOG", .key = 'l' }, { .label = "SEND", .value = "REPORT", .key = 'p', .on = crash },
+    };
+    tui_rect bar = tui_rect_make(rest.x, rest.y + rest.h - (rest.h >= 30 ? 6 : 4), rest.w, rest.h >= 30 ? 6 : 4);
+    if (beside && area.h - art >= 5) { bar.y = area.y + art + 1; bar.x = area.x; bar.w = (area.w - 1) / 2; bar.h = 4; }
+    else rest.h -= bar.h;
+    if (bar.y < area.y) bar.h = 0;                               /* no room for keys */
+    ls_btn_bar_raised_slot(sf, bar, keys, 4, -1, LS_BTN_SLOT_SCREEN);
+    int y = rest.y, left = rest.h;
+    const int n = ls_errlog_count(), logs = 3 + (n < 1 ? 1 : n > 4 ? 4 : n);
+    /* The graph takes what is left, up to a third of the glass; then what
+       each step of the start took has the room under it. */
+    int graph = left - (left >= logs + 6 ? logs : 0) - (left >= logs + 6 + 6 ? 6 : 0) - (left >= logs + 12 + recv ? recv : 0);
+    const int steps = start_steps() ? start_steps() + 2 : 0;
+    const int took = steps && graph >= steps + 8 ? steps : 0;
+    graph -= took;
+    if (graph >= 3) { draw_free(sf, tui_rect_make(rest.x, y, rest.w, graph)); y += graph; left -= graph; }
+    if (took) { draw_start(sf, tui_rect_make(rest.x, y, rest.w, took)); y += took; left -= took; }
+    if (recv && left >= recv + logs + 6) { draw_receiver(sf, tui_rect_make(rest.x, y, rest.w, recv), have_rh ? &rh : NULL, have_ph ? &ph : NULL); s_band[D_ENDPOINT] = tui_rect_make(rest.x, y, rest.w, recv); y += recv; left -= recv; }
+    if (left >= logs) { draw_restarts(sf, tui_rect_make(rest.x, y, rest.w, logs)); y += logs; left -= logs; }
+    if (left >= 6) draw_about(sf, tui_rect_make(rest.x, y, rest.w, 6));
+}
+
+static bool board_touch(int col, int row)
+{
+    const int k = s_detail == D_NONE ? ls_btn_hit(col, row) : -1;
+    if (k >= 0 && k < 4) return page_key(LS_TK_CHAR, "tslp"[k]);
+    for (int i = 0; i < P__COUNT; i++) if (hit(s_part_hit[i], col, row)) {
+        if (i == P_CARD) { check_sd(); return true; }
+        if (!s_part[i].opens) return true;
+        s_detail = s_detail == (diag_detail_t)s_part[i].opens ? D_NONE : (diag_detail_t)s_part[i].opens;
+        s_detail_us = 0;
+        return true;
+    }
+    if (hit(s_mem_hit, col, row)) { s_detail = s_detail == D_MEMORY ? D_NONE : D_MEMORY; return true; }
+    return page_touch(col, row);
 }
 
 /* ------------------------------------------------- the desk's layout -- */
@@ -1974,6 +2598,12 @@ static void draw(tui_surface *sf, tui_rect area)
         {.label = "OPTIONS", .key = 'k'},
     };
     s_page_nav = s_boot_log || s_detail == D_NONE;
+    if (ls_tui_is_square() && !s_boot_log) {
+        if (s_page_nav) ls_btn_page_bar(sf, area, pages);
+        if (s_detail == D_NONE) sq_overview(sf, area); else draw_detail(sf, area, esp_timer_get_time());
+        return;
+    }
+    s_page_nav |= !ls_tui_compact();
 #if LS_TUI_HAS_COMPACT
     s_dk_on = !s_boot_log && ls_tui_compact() && area.w >= 78 && area.h >= 20;
     if (s_dk_on) s_page_nav = false;
@@ -1993,7 +2623,8 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     s_dk_menu.pop.open = false;
 #endif
-    draw_page(sf, area);
+    if (ls_tui_compact()) draw_page(sf, area);
+    else draw_board(sf, area);
 }
 
 static bool on_key(ls_tk_t key, char ch)
@@ -2019,10 +2650,11 @@ static bool on_touch(int col, int row)
         if (hit >= 0) return diag_nav(hit == 0 ? 'j' : 'k');
     }
     if (s_boot_log) { ls_scr_bootlog.touch(col, row); return true; }
+    if (ls_tui_is_square()) return sq_touch(col, row);
 #if LS_TUI_HAS_COMPACT
     if (s_dk_on && dk_touch(col, row)) return true;
 #endif
-    return page_touch(col, row);
+    return ls_tui_compact() ? page_touch(col, row) : board_touch(col, row);
 }
 
 const ls_tui_screen_t ls_scr_diag = {
@@ -2037,5 +2669,6 @@ const ls_tui_screen_t ls_scr_diag = {
     .draw = draw,
     .key = on_key,
     .touch = on_touch,
+    .swipe = swipe,
     .wheel = true,
 };

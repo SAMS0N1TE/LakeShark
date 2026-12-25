@@ -43,6 +43,20 @@ if ($version -eq 'v5.5.4') {
         Markers=@('esp_timer_impl_claim_due_alarms')
         Patch='esp-idf-v5.5.4-esp-timer-dispatch.patch'
         Name='esp_timer task dispatch stall fix' }
+    # A card that stalled inside a write left the SDMMC controller waiting for
+    # that transfer for good: card, C6 (Wi-Fi, Bluetooth) and console were gone
+    # until a restart. One patch for three files; the marker is in the one that
+    # uses the other two.
+    $patches += @{ File='components/esp_driver_sdmmc/src/sdmmc_transaction.c'
+        Markers=@('sdmmc_host_recover()', 'the first error stays')
+        Patch='esp-idf-v5.5.4-sdmmc-timeout-recover.patch'
+        Name='SDMMC controller recovery after a transfer that never ended' }
+    # On top of the one above: after a data error the end is waited for 300 ms,
+    # not the command's five seconds, with the C6 waiting all the while.
+    $patches += @{ File='components/esp_driver_sdmmc/src/sdmmc_transaction.c'
+        Markers=@('after_error_ms')
+        Patch='esp-idf-v5.5.4-sdmmc-timeout-short.patch'
+        Name='SDMMC short wait after a data error' }
 }
 
 foreach($p in $patches){

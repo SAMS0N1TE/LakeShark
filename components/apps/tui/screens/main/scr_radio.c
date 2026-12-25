@@ -19,6 +19,7 @@
 #if defined(CONFIG_LS_RX_HEAD) && CONFIG_LS_RX_HEAD
 
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskui.h"
 #include "../../ls_deskframe.h"
@@ -37,6 +38,10 @@
 #include "../../ls_picker.h"
 #include "../../ls_calls.h"
 #include "../../ls_waterfall.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_wf_drag.h"
+#include "../../ls_quick.h"
+#include "../../ls_action.h"
 #include "../../ls_wf_source.h"
 #include "../../ls_app.h"
 #include "../../rx_panels/ls_rx_panel.h"
@@ -112,10 +117,13 @@ static const ls_opt_ctx_t CTX_HEAD = { .name = "RADIO", .job = LS_RSEL_FM, .radi
 
 /* ---- the rail ----------------------------------------------------------------- */
 
+static bool s_sq_gone;      /* the square face has no receiver: nothing on the glass may look live */
 static void draw_glass(tui_surface *sf, tui_rect r, const ls_rx_head_t *h)
 {
-    const bool wide = ls_tui_is_wide();
-    ls_radio_glass_bezel(sf, r, "RX HEAD");
+    const bool wide = ls_tui_is_wide() && !ls_tui_is_square();
+    const bool square = ls_tui_is_square();
+    if (square) ls_radio_bezel(sf, r, NULL);
+    else ls_radio_glass_bezel(sf, r, "RX HEAD");
     const int x0 = r.x + 2, iw = r.w - 4, last = r.y + r.h - 2;
     if (iw < 16 || r.h < 4) return;
 
@@ -131,11 +139,13 @@ static void draw_glass(tui_surface *sf, tui_rect r, const ls_rx_head_t *h)
         left[nl++] = (ls_radio_chip_t){ h->slot[i].shedding ? "SHED" : p->name, true,
                                        h->slot[i].shedding ? TUI_RED : ls_rx_plugin_hue(p) };
     }
-    if (s_shown && s_shown->chips) nl += s_shown->chips(left + nl, (int)(sizeof(left) / sizeof(left[0])) - nl);
-    const ls_radio_chip_t right[1] = { { "REC", FM.squelch_open && lakeshark_fm_squelch_get() > 0, TUI_RED } };
-    ls_radio_glass_rail(sf, r, x0, r.y + 1, iw, left, nl, right, 1);
+    if (!s_sq_gone && s_shown && s_shown->chips) nl += s_shown->chips(left + nl, (int)(sizeof(left) / sizeof(left[0])) - nl);
+    const ls_radio_chip_t right[1] = { { "REC", !s_sq_gone && FM.squelch_open && lakeshark_fm_squelch_get() > 0, TUI_RED } };
+    if (square) ls_sq_rail(sf, r, x0 - 1, r.y, iw + 2, left, nl, right, 1);
+    else ls_radio_glass_rail(sf, r, x0, r.y + 1, iw, left, nl, right, 1);
 
-    int y = ls_radio_glass_frequency(&s_glass, sf, r, r.y + 2, FM.freq_hz, NULL, s_frame, wide);
+    int y = square ? ls_radio_glass_figures(&s_glass, sf, r, r.y + 1, FM.freq_hz, NULL, s_frame, false, false)
+                   : ls_radio_glass_frequency(&s_glass, sf, r, r.y + 2, FM.freq_hz, NULL, s_frame, wide);
     ls_radio_glass_wipe(&s_glass, sf, r, r.y + 2, y, (int)FM.mode);
 
     /* The meter reads quieting where the voice runs, else the carrier. */
@@ -143,11 +153,12 @@ static void draw_glass(tui_surface *sf, tui_rect r, const ls_rx_head_t *h)
     float sig = voice ? 1.0f - FM.noise : FM.iq_level * 2.0f;
     if (sig < 0.0f) sig = 0.0f;
     if (sig > 1.0f) sig = 1.0f;
+    if (s_sq_gone) sig = 0.0f;
     ls_radio_glass_sample(&s_glass, sig);
     const int rows = last - y >= 2 ? 2 : 1;
     if (y + rows - 1 <= last)
         ls_radio_glass_meter(&s_glass, sf, r, x0, last - rows + 1, wide ? iw * 2 / 3 : iw, rows, sig,
-                             true, voice && FM.squelch_open, rows > 1,
+                             !s_sq_gone, voice && FM.squelch_open, rows > 1,
                              voice ? fm_nfm_squelch_gate(lakeshark_fm_squelch_get()) : 0.0f, voice ? "SQL" : NULL);
     if (wide) {
         char buf[48];
@@ -164,7 +175,7 @@ static void draw_glass(tui_surface *sf, tui_rect r, const ls_rx_head_t *h)
 /* ---- the screen ----------------------------------------------------------------- */
 
 static const ls_btn_t DECK[] = {
-    { "RADIO",   NULL, 'r', false, false },
+    { "RADIO",   NULL, 'r', false, false, false },
     { "MODE",    NULL, 'm', false, false },
     { "OPTIONS", NULL, 'o', false, false },
     { "CALLS",   NULL, 'c', false, false },
@@ -214,6 +225,10 @@ static void desk_fill(int which, ls_dui_menu_t *m)
 }
 static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, desk_cmd, TUI_GREEN };
 #endif
+/* The square face's bottom keys, the fix for a missing receiver, the band. */
+static ls_sq_key_t s_sq_key[4];
+static int s_sq_n;
+static tui_rect s_sq_bar, s_sq_pick, s_scope;
 static void draw_inner(tui_surface *sf, tui_rect area);
 static void draw(tui_surface *sf, tui_rect area)
 {
@@ -243,7 +258,7 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 {
     if (ls_calls_active()) { ls_wf_source_release(); ls_calls_draw(sf, area); return; }
     s_frame++;
-    const bool wide = ls_tui_is_wide();
+    const bool square = ls_tui_is_square(), wide = ls_tui_is_wide() && !square;
     const ls_rx_head_t *h = lakeshark_fm_rx_head();
     const int n = h ? h->n : 0;
     /* First look at a preset: the decoder's panel, not the voice's - the
@@ -269,6 +284,63 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 #else
     const int deck_h = desk ? 1 : wide ? 3 : 5;
 #endif
+    if (square) {
+        /* The bottom keys: what is received, then its decoders. The deck is
+           on the bottom sheet. */
+        static const uint8_t hue[] = { TUI_GREEN, TUI_CYAN, TUI_MAGENTA, TUI_BLUE };
+        s_sq_n = 0;
+        s_sq_key[s_sq_n++] = (ls_sq_key_t){ "MODE", TUI_YELLOW, false, 1, PRESETS[preset_now()].name };
+        if (n > 1) for (int i = 0; i < n && s_sq_n < 4; i++) {
+            const ls_rx_panel_t *pn = ls_rx_panel_for(h->slot[i].p);
+            s_sq_key[s_sq_n++] = (ls_sq_key_t){ pn->tab ? pn->tab : h->slot[i].p->name, hue[i & 3], i == s_focus, (int8_t)(10 + i), h->slot[i].p->name };
+        } else {
+            s_sq_key[s_sq_n++] = (ls_sq_key_t){ "CALLS", TUI_GREEN, false, 3, "recorded" };
+            s_sq_key[s_sq_n++] = (ls_sq_key_t){ "SWEEP", TUI_CYAN, false, 4, "the band" };
+        }
+        s_sq_bar = tui_rect_make(area.x, area.y + area.h - LS_SQ_KEY_H, area.w, LS_SQ_KEY_H);
+        ls_sq_keys_draw(sf, s_sq_bar, s_sq_key, s_sq_n);
+        area.h -= LS_SQ_KEY_H;
+        const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(PRESETS[preset_now()].job);
+        const bool gone = s_sq_gone = sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE;
+        s_sq_pick.h = 0;
+        /* A decoder with something to read gets the glass; the voice has the
+           big figures and the spectrum. */
+        const bool reads = n && !(h->slot[s_focus].p->needs.flags & LS_RX_F_AUDIO);
+        const int gh = reads ? 7 : 9;
+        draw_glass(sf, tui_rect_make(area.x, area.y, area.w, gh), h);
+        ls_wf_source_select(LS_WF_SRC_FM);
+        ls_wf_source_pump();
+        const char *why = reads ? NULL : gone ? sdr == LS_RSEL_SDR_GONE ? "RTL-SDR DROPPED OFF" : "NO RTL-SDR" : ls_wf_idle_reason();
+        /* The band gets every row the panel under it does not need. */
+        const int wh = reads ? 0 : why && !gone ? 1 : area.h - gh - 7;
+        if (gone) {
+            const int top = area.y + gh, h1 = area.h - gh;
+            const bool had = ls_sq_band_last(sf, tui_rect_make(area.x, top + 1, area.w, h1 - 7));
+            tui_put_str(sf, area, area.x + 2, top, why ? why : "NO RTL-SDR", TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+            s_sq_pick = had ? tui_rect_make(area.x + 1, top + h1 - 5, area.w - 2, 5) : tui_rect_make(area.x + 1, top + 2, area.w - 2, h1 - 3);
+            ls_sq_key(sf, s_sq_pick, "PICK RADIO", "RTL-SDR, HackRF or a LoRa radio", TUI_GREEN, true);
+            ls_btn_bar_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), deck, N_DECK, -1, SLOT_DECK);
+            return;
+        }
+        s_scope = tui_rect_make(0, -1, 0, 0);
+        if (reads) { }
+        else if (why) tui_put_str(sf, area, area.x + 2, area.y + gh, why, LS_ATTR_DIM);
+        else {
+            ls_wf_draw_mini(sf, tui_rect_make(area.x, area.y + gh, area.w, wh));
+            ls_sq_band_keep();
+            s_scope = tui_rect_make(area.x + 1, area.y + gh, area.w - 2, wh);
+        }
+        s_panel = tui_rect_make(area.x, area.y + gh + wh, area.w, area.h - gh - wh);
+        if (s_shown) {
+            s_shown->draw(sf, s_panel, s_frame);
+            snprintf(s_hint, sizeof(s_hint), "%s", s_shown->hint);
+        } else {
+            ls_panel_box(sf, s_panel, "RX HEAD", TUI_CYAN);
+            tui_put_str(sf, s_panel, s_panel.x + 2, s_panel.y + 2, ls_tr(ls_tui_is_square() ? "no decoder running" : "no decoder running: MODE picks one"), LS_ATTR_DIM);
+        }
+        ls_btn_bar_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), deck, N_DECK, -1, SLOT_DECK);
+        return;
+    }
     s_deck = wide ? tui_rect_make(area.x, area.y, area.w, deck_h)
                   : tui_rect_make(area.x, area.y + area.h - deck_h, area.w, deck_h);
     tui_rect body = wide ? tui_rect_make(area.x, area.y + deck_h, area.w, area.h - deck_h)
@@ -321,7 +393,7 @@ static void draw_inner(tui_surface *sf, tui_rect area)
                  n > 1 ? "  1-9 decoder" : "");
     } else {
         ls_panel_box(sf, body, "RX HEAD", TUI_CYAN);
-        tui_put_str(sf, body, body.x + 2, body.y + 2, ls_tr("no decoder running: MODE picks one"), LS_ATTR_DIM);
+        tui_put_str(sf, body, body.x + 2, body.y + 2, ls_tr(ls_tui_is_square() ? "no decoder running" : "no decoder running: MODE picks one"), LS_ATTR_DIM);
     }
 deck:
     if (deck_h > 0) ls_btn_bar_slot(sf, s_deck, deck, N_DECK, -1, SLOT_DECK);
@@ -357,6 +429,30 @@ static bool key(ls_tk_t k, char ch)
     return s_shown && s_shown->key && s_shown->key(k, ch);
 }
 
+static bool sq_tune(int64_t hz)
+{
+    if (hz < 500000 || hz > 1766000000) return false;
+    ls_args_t a = {.n = 1};
+    ls_val_t out;
+    a.v[0].kind = LS_VAL_INT; a.v[0].i = (int32_t)hz;
+    return ls_action_call("fm.freq_hz", &a, &out, ls_quick_grant_builtin()) == LS_ACT_OK;
+}
+
+/* Sideways on the band takes it along; anywhere else it is the next decoder,
+   or with one of them the next channel. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (ls_calls_active()) return ls_calls_swipe(dx);
+    if (!ls_tui_is_square() || !dx) return false;
+    (void)dy;
+    uint32_t left, span;
+    if (s_scope.h > 0 && tui_rect_contains(s_scope, col, row) && ls_wf_shown(s_scope, &left, &span))
+        return sq_tune((int64_t)FM.freq_hz + ls_wf_drag_hz(span, s_scope.w, dx, 12500));
+    const ls_rx_head_t *h = lakeshark_fm_rx_head();
+    if (h && h->n > 1) { s_focus = (s_focus + (dx < 0 ? 1 : h->n - 1)) % h->n; return true; }
+    return sq_tune((int64_t)FM.freq_hz + (dx < 0 ? 12500 : -12500));
+}
+
 static bool touch(int col, int row)
 {
     if (ls_calls_active()) return ls_calls_touch(col, row);
@@ -365,6 +461,16 @@ static bool touch(int col, int row)
 #endif
     const int d = ls_btn_hit_slot(col, row, SLOT_DECK);
     if (d >= 0) return deck_action(d);
+    if (ls_tui_is_square()) {
+        const int id = tui_rect_contains(s_sq_bar, col, row) ? ls_sq_keys_hit(s_sq_bar, s_sq_key, s_sq_n, col, row) : -1;
+        if (id >= 10) { s_focus = id - 10; return true; }
+        if (id >= 0) return deck_action(id);
+        if (s_sq_pick.h > 0) { if (tui_rect_contains(s_sq_pick, col, row)) open_radio(); return true; }
+        uint32_t left, span;
+        if (s_scope.h > 0 && tui_rect_contains(s_scope, col, row) && ls_wf_shown(s_scope, &left, &span))
+            return sq_tune(ls_wf_tap_hz(left, span, s_scope.w, col - s_scope.x, FM.freq_hz, 12500));
+        return s_shown && s_shown->touch && s_shown->touch(col, row);
+    }
     const int t = ls_btn_hit_slot(col, row, SLOT_TABS);
     if (t >= 0) { s_focus = t; return true; }
     return s_shown && s_shown->touch && s_shown->touch(col, row);
@@ -381,7 +487,7 @@ const ls_tui_screen_t ls_scr_radio = {
     .leave = leave,
     .draw = draw,
     .key = key,
-    .touch = touch,
+    .touch = touch, .swipe = swipe,
 };
 
 const ls_app_doc_t ls_doc_radio = {

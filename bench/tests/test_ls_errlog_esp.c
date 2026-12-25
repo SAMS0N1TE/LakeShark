@@ -5,7 +5,9 @@
 
 #include "ls_test.h"
 #include "ls_errlog.h"
+#include "ls_crash.h"
 #include "ls_nvs_safe.h"
+#include "ls_reset.h"
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -75,7 +77,7 @@ static int count_of(const char *hay, const char *needle)
 /* ------------------------------------------------- the rest of the chip */
 
 static esp_reset_reason_t s_reason = ESP_RST_POWERON;
-esp_reset_reason_t esp_reset_reason(void) { return s_reason; }
+esp_reset_reason_t ls_reset_reason(void) { return s_reason; }
 void esp_restart(void) {}
 
 static const esp_app_desc_t s_desc = { .version = "2.8.2-bench" };
@@ -83,6 +85,8 @@ const esp_app_desc_t *esp_app_get_description(void) { return &s_desc; }
 
 static bool s_dump;
 bool ls_crash_present(void) { return s_dump; }
+static ls_crash_record_fn s_record;
+void ls_crash_set_record(ls_crash_record_fn fn) { s_record = fn; }
 
 esp_err_t ls_nvs_run(ls_nvs_fn_t fn, void *ctx, unsigned stack_bytes)
 {
@@ -277,6 +281,11 @@ LS_CASE(a_panic_names_its_dump_and_keeps_the_crumb)
     LS_EQ_STR(r.reason, "panic");
     LS_CHECK(strstr(r.crumb, "core1 int mcause 8000001e") != NULL);
     LS_CHECK(r.dump[0] != '\0');
+    LS_CHECK(strstr(r.dump, "written") == NULL);   /* nobody has looked into it yet */
+    const char *why = "", *cr = "";
+    LS_CHECK(s_record && s_record(&why, &cr));     /* what `crash` compares the dump with */
+    LS_EQ_STR(why, "panic");
+    LS_CHECK(strstr(cr, "core1 int mcause 8000001e") != NULL);
     s_dump = false;
 }
 

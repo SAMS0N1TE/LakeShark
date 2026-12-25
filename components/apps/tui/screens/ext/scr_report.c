@@ -12,6 +12,9 @@
 #include "ls_hub.h"
 #include "ls_errlog.h"
 #include "ls_version.h"
+#include "ls_bootlog.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +47,7 @@ static const char *const ENV[7] = {
     "'-----------------'",
 };
 
+static const char *s_sq_kept;             /* what became of the log on a board with no way online */
 static void measure(void)
 {
     char *b = heap_caps_malloc(BIG, MALLOC_CAP_SPIRAM);
@@ -55,6 +59,7 @@ void ls_report_sheet_open(void)
 {
     R.open = true;
     if (R.phase != P_SENDING) R.phase = P_EDIT;
+    s_sq_kept = NULL;
     measure();
 }
 
@@ -152,31 +157,110 @@ static int buttons(ls_btn_t *b)
     return n;
 }
 
+/* ------------------------------------------------------ a square face -- */
+
+/* What goes, what happened in your words, the way up, and SEND. A board that
+   cannot get online keeps its log on the card instead. */
+static tui_rect s_sq_key[2];
+static char s_sq_do;
+static void sq_fact(tui_surface *sf, tui_rect r, int y, const char *k, const char *v, uint8_t hue)
+{
+    tui_put_str(sf, r, r.x + 1, r.y + y, k, SQ_INK(TUI_CYAN));
+    tui_put_str(sf, r, r.x + 12, r.y + y, v, SQ_BRIGHT(hue));
+}
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    char t[96], l[3][48];
+    const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+    const int keys = a.y + a.h - 4;
+    ls_hub_status_t st;
+    ls_hub_status(&st);
+    ls_version_info_t v;
+    ls_version_get(&v);
+    snprintf(t, sizeof(t), "about %lu KB", (unsigned long)((R.size + 1023) / 1024));
+    sq_rule(sf, in, a.y, "WHAT GOES", t, TUI_CYAN);
+    const tui_rect f = tui_rect_make(in.x, a.y + 1, in.w, 6);
+    snprintf(t, sizeof(t), "%.14s %.14s", v.version ? v.version : "?", v.board ? v.board : "");
+    sq_fact(sf, f, 0, "firmware", t, TUI_WHITE);
+    const uint32_t up = (uint32_t)(esp_timer_get_time() / 60000000);
+    snprintf(t, sizeof(t), "%luh %02lum, %lu kB free", (unsigned long)(up / 60), (unsigned long)(up % 60),
+             (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+    sq_fact(sf, f, 1, "running", t, TUI_WHITE);
+    const int ne = ls_errlog_count();
+    const ls_errlog_rec_t *e = ls_errlog_newest();
+    if (ne && e) snprintf(t, sizeof(t), "%d saved, last %.14s", ne, e->reason);
+    else snprintf(t, sizeof(t), "nothing saved");
+    sq_fact(sf, f, 2, "error log", t, ne ? TUI_YELLOW : TUI_GREEN);
+    sq_fact(sf, f, 3, "boot log", "start and end of this run", TUI_WHITE);
+    sq_fact(sf, f, 4, "taken out", "Wi-Fi names, keys, MAC, IP", TUI_GREEN);
+    sq_fact(sf, f, 5, "place", R.gps ? sq_miles() ? "rounded to about half a mile" : "rounded to about 1 km" : "stays here", R.gps ? TUI_YELLOW : TUI_GREEN);
+
+    snprintf(t, sizeof(t), "%d/99", (int)strlen(R.note));
+    sq_rule(sf, in, a.y + 8, "WHAT HAPPENED", t, TUI_MAGENTA);
+    R.note_hit = tui_rect_make(in.x, a.y + 8, in.w, 5);
+    const int k = R.note[0] ? ls_wrap_text(R.note, in.w - 4, l[0], sizeof(l[0]), 3) : 0;
+    for (int i = 0; i < k; i++) tui_put_str(sf, in, in.x + 1, a.y + 9 + i, l[i], SQ_BRIGHT(TUI_WHITE));
+    tui_put_char(sf, in, in.x + 1 + (k ? (int)strlen(l[k - 1]) : 0), a.y + 9 + (k ? k - 1 : 0), '_', SQ_BRIGHT(TUI_MAGENTA));
+
+    const bool gone = sq_no_wifi_module(), net = ls_hub_online(), busy = R.phase == P_SENDING;
+    float done = 0;
+    if (busy && !strcmp(st.what, "report") && st.total) done = (float)st.done / (float)st.total;
+    if (R.phase == P_SENT) done = 1;
+    if (!gone && net) draw_flight(sf, in, in.x + 1, a.y + 15, in.w - 2, done);
+    else if (ne && e) {      /* what would be reported, while it cannot go */
+        char when[24] = "";
+        if (e->wall > 0) sq_date(when, sizeof(when), (time_t)e->wall, true);
+        sq_rule(sf, in, a.y + 14, "LAST ERROR", when, TUI_YELLOW);
+        const int m = ls_wrap_text(e->reason[0] ? e->reason : e->tail, in.w - 4, l[0], sizeof(l[0]), 3);
+        for (int i = 0; i < m; i++) tui_put_str(sf, in, in.x + 1, a.y + 15 + i, l[i], SQ_INK(TUI_WHITE));
+    }
+    uint8_t hue = TUI_WHITE;
+    t[0] = 0;
+    if (busy) {
+        hue = TUI_GREEN;
+        if (st.total) snprintf(t, sizeof(t), "%lu of %lu KB sent", (unsigned long)(st.done / 1024), (unsigned long)((st.total + 1023) / 1024));
+        else snprintf(t, sizeof(t), "packing it");
+    } else if (R.phase == P_SENT) { hue = TUI_GREEN; snprintf(t, sizeof(t), "sent, its id is %s", R.id); }
+    else if (gone || !net) { hue = TUI_YELLOW; snprintf(t, sizeof(t), gone ? "NO WI-FI ADD-ON" : "NO WI-FI"); }
+    else if (R.phase == P_FAILED) { hue = TUI_RED; snprintf(t, sizeof(t), "not sent: %.30s", R.why); }
+    tui_put_str(sf, in, in.x + (in.w - (int)strlen(t)) / 2, a.y + 19, t, SQ_BRIGHT(hue));
+
+    s_sq_key[0] = tui_rect_make(a.x + 1, keys, 27, 4);
+    s_sq_key[1] = tui_rect_make(a.x + 29, keys, a.w - 30, 4);
+    s_sq_do = gone ? 'k' : !net ? 'w' : R.phase == P_SENT ? 'x' : 's';
+    if (gone) sq_key(sf, a, s_sq_key[0], "KEEP THE LOG", s_sq_kept ? s_sq_kept : "on the card", TUI_CYAN, false);
+    else if (!net) sq_key(sf, a, s_sq_key[0], "WI-FI", "join a network", TUI_YELLOW, false);
+    else if (R.phase == P_SENT) sq_key(sf, a, s_sq_key[0], "DONE", "thank you", TUI_GREEN, false);
+    else sq_key(sf, a, s_sq_key[0], "SEND", busy ? "on its way" : R.phase == P_FAILED ? "once more" : "to the team", TUI_GREEN, busy);
+    sq_key(sf, a, s_sq_key[1], "PLACE", R.gps ? "goes too" : "stays here", R.gps ? TUI_YELLOW : TUI_CYAN, R.gps);
+}
+
 void ls_report_sheet_draw(tui_surface *sf, tui_rect area)
 {
     follow();
     tui_fill(sf, area, ' ', TUI_DEFAULT_ATTR);
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
     ls_hub_status_t st;
     ls_hub_status(&st);
     ls_btn_t btn[4];
     const int nb = buttons(btn);
     const int bar_h = ls_btn_raised_height(area, nb);
     const tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
-    const int cw = area.w > 66 ? 66 : area.w, x0 = area.x + (area.w - cw) / 2;
-    const tui_rect c = tui_rect_make(x0, area.y, cw, bar.y - area.y);
+    /* sideways: what goes on the left, the note and the flight beside it */
+    const bool wide = area.w >= 96;
+    int cw = wide ? area.w / 2 - 2 : area.w > 66 ? 66 : area.w, x0 = wide ? area.x : area.x + (area.w - cw) / 2;
+    tui_rect c = tui_rect_make(x0, area.y, cw, bar.y - area.y);
     const int bottom = bar.y - 1;
     char t[96];
     int y = area.y;
 
     /* the envelope and what this is */
-    const bool art = area.h >= 44 && cw >= 44;
+    const bool art = (area.h >= 44 || (wide && area.h >= 24)) && cw >= 44;
     if (art) {
         draw_env(sf, c, x0 + 1, y);
         const tui_rect r = tui_rect_make(x0 + 22, y, cw - 22, 7);
         tui_put_str(sf, r, r.x, y + 1, "SEND A REPORT", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
         tui_put_str(sf, r, r.x, y + 2, "to the LakeShark team", ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
-        tui_put_str(sf, r, r.x, y + 4, "How the board was doing,", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x, y + 5, "never names or keys.", LS_ATTR_DIM);
         y += 8;
     } else {
         tui_put_str(sf, c, x0 + 1, y++, "SEND A REPORT to the LakeShark team", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
@@ -205,9 +289,10 @@ void ls_report_sheet_draw(tui_surface *sf, tui_rect area)
     ls_kv(sf, kv, 5, "location", R.gps ? "rounded to about 1 km" : "not sent", ls_ink_hue(A(R.gps ? TUI_YELLOW | TUI_BRIGHT : TUI_GREEN)));
     snprintf(t, sizeof(t), "about %lu KB", (unsigned long)((R.size + 1023) / 1024));
     ls_kv(sf, kv, 6, "size", t, LS_ATTR_DIM);
+    R.gps_hit = tui_rect_make(x0, kv.y + 5, cw, 2);
     y += 7;
     /* the newest saved errors themselves, when there is room to show them */
-    for (int i = 0; i < ne && i < 3 && area.h >= 50; i++) {
+    for (int i = 0; i < ne && i < (wide ? 6 : 3) && (wide ? y < bottom : area.h >= 50); i++) {
         ls_errlog_rec_t r;
         char when[32];
         if (!ls_errlog_get(i, &r)) break;
@@ -216,6 +301,7 @@ void ls_report_sheet_draw(tui_surface *sf, tui_rect area)
         tui_put_str(sf, c, x0 + 15, y++, t, ls_ink_hue(A(TUI_YELLOW)));
     }
     y++;
+    if (wide) { x0 += cw + 3; cw = area.w - cw - 3; c = tui_rect_make(x0, area.y, cw, bar.y - area.y); y = area.y; }
 
     /* the note: three lines, tap to type */
     if (y + 5 < bottom - 6) {
@@ -226,18 +312,11 @@ void ls_report_sheet_draw(tui_surface *sf, tui_rect area)
         char lines[3][72];
         const int ww = cw - 4 < 71 ? cw - 4 : 71;
         const int k = R.note[0] ? ls_wrap_text(R.note, ww, lines[0], sizeof(lines[0]), 3) : 0;
-        if (!k) tui_put_str(sf, nr, nr.x + 2, nr.y + 1, "Tap to say what you were doing (optional).", LS_ATTR_FAINT);
+        if (!k) tui_put_str(sf, nr, nr.x + 2, nr.y + 1, "What were you doing?", LS_ATTR_FAINT);
         for (int i = 0; i < k; i++) tui_put_str(sf, nr, nr.x + 2, nr.y + 1 + i, lines[i], ls_ink(LS_INK_TEXT, A(TUI_WHITE | TUI_BRIGHT)));
         R.note_hit = nr;
         y += 6;
     } else R.note_hit = tui_rect_make(0, -1, 0, 0);
-
-    /* location, off unless asked */
-    R.gps_hit = tui_rect_make(x0, y, cw, 2);
-    tui_put_str(sf, c, x0 + 1, y, R.gps ? "[x]" : "[ ]", ls_ink_hue(A(R.gps ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE)));
-    tui_put_str(sf, c, x0 + 5, y, "INCLUDE LOCATION", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
-    tui_put_str(sf, c, x0 + 5, y + 1, R.gps ? "Helps with map and GPS bugs." : "Off: no position leaves the board.", LS_ATTR_DIM);
-    y += 3;
 
     /* the flight, then what came of it, down by the buttons that start it */
     const int room = bottom - y - 7;
@@ -257,16 +336,14 @@ void ls_report_sheet_draw(tui_surface *sf, tui_rect area)
     case P_SENT:
         tui_put_str(sf, sr, sr.x, y, "SENT  report id", ls_ink_hue(A(TUI_GREEN | TUI_BRIGHT)));
         tui_put_str(sf, sr, sr.x + 16, y, R.id, ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
-        tui_put_str(sf, sr, sr.x, y + 1, "Quote the id if you write to us.", LS_ATTR_DIM);
         break;
     case P_FAILED:
         snprintf(t, sizeof(t), "Not sent: %s", R.why);
         tui_put_str(sf, sr, sr.x, y, t, ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
-        tui_put_str(sf, sr, sr.x, y + 1, "SEND tries again.", LS_ATTR_DIM);
         break;
     default:
-        if (!ls_hub_online()) tui_put_str(sf, sr, sr.x, y, "No Wi-Fi yet: connect in Settings first.", ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
-        else tui_put_str(sf, sr, sr.x, y, "Nothing leaves until you press SEND.", A(TUI_CYAN));
+        if (!ls_hub_online()) tui_put_str(sf, sr, sr.x, y, "NO WI-FI", ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
+        else tui_put_str(sf, sr, sr.x, y, "NOTHING SENT YET", A(TUI_CYAN));
         break;
     }
     ls_btn_bar_raised_row(sf, bar, btn, nb, -1);
@@ -296,6 +373,15 @@ bool ls_report_sheet_key(ls_tk_t k, char ch)
 
 bool ls_report_sheet_touch(int col, int row)
 {
+    if (ls_tui_is_square()) {
+        if (tui_rect_contains(R.note_hit, col, row)) return act('n');
+        if (tui_rect_contains(s_sq_key[1], col, row)) return act('g');
+        if (!tui_rect_contains(s_sq_key[0], col, row)) return true;
+        if (s_sq_do == 'k') s_sq_kept = ls_bootlog_save(LS_BOOTLOG_DIR) ? "saved as " LS_BOOTLOG_FILE : "no card to keep it on";
+        else if (s_sq_do == 'w') ls_app_open_id("link");
+        else act(s_sq_do);
+        return true;
+    }
     ls_btn_t btn[4];
     const int nb = buttons(btn);
     const int b = ls_btn_hit(col, row);
@@ -335,6 +421,10 @@ void ls_netui_tick(void)
     if (R.bg) follow();
     ls_chat_tile_tick();
     if (asked || esp_timer_get_time() < 8000000) return;       /* HOME first, then the question */
+    if (ls_tui_is_square()) {                                  /* it would lie on an app's keys: wait for HOME */
+        const ls_app_t *now = ls_app_current();
+        if (!now || strcmp(now->id, "home")) return;
+    }
     asked = true;
     if (!ls_report_offer_pending()) return;
     ls_notice_t n = { .accent = TUI_YELLOW, .screen = -1, .steady = true, .activate = offer_act };

@@ -27,6 +27,8 @@ typedef struct {
     bool     plugged;       /* external power: charging, full or idle     */
     bool     full;          /* external power and the charger is done    */
     uint8_t  state;         /* ls_batt_state_t                            */
+    bool     volts_only;    /* this board measures no current: milliamps is
+                               only its sign (0 on USB), never a figure to show */
 } ls_gauge_t;
 
 /* Probe and start a low-priority sampler: voltage and current every
@@ -44,9 +46,9 @@ esp_err_t ls_gauge_read(ls_gauge_t *out);
    Every screen reads its percent from here, so they all agree. */
 bool ls_gauge_get(ls_gauge_t *out);
 
-/* The cached current and how old it is, with no bus traffic, so a task
+/* The cached measured current and how old it is, with no bus traffic, so a task
    other than the one refreshing it can read it. False before the first
-   read or with no gauge. */
+   read, with no gauge or on a board that measures no current. */
 bool ls_gauge_peek(int16_t *milliamps, int64_t *age_us);
 
 void ls_gauge_diagnostics(void);

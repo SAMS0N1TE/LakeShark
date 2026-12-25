@@ -8,11 +8,23 @@
 EXT_RAM_BSS_ATTR static char s_hint[96];
 #include "../../ls_tui_screen.h"
 #include "../../ls_update_view.h"
+#include "../../ls_slide.h"
+#include "../../ls_value.h"
+#include "scr_sq_kit.h"
 
 static void enter(void) { ls_update_view_enter(); }
 
 static void draw(tui_surface *sf, tui_rect a)
 {
+    if (ls_tui_is_square() && sq_no_wifi_module()) {
+        ls_val_t v;
+        char run[48] = "";
+        if (ls_value_read("ota.running", &v, NULL)) snprintf(run, sizeof(run), "%.28s", v.s);
+        const char *const rows[][2] = { { "RUNNING", run }, { "BUILT", __DATE__ }, { "NEW ONES", "over USB for now" } };
+        sq_no_wifi_page(sf, a, rows, 3);
+        s_hint[0] = 0;
+        return;
+    }
     ls_update_view_draw(sf, a);
     snprintf(s_hint, sizeof(s_hint), "%s", ls_update_view_hint());
 }

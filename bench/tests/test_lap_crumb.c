@@ -2,7 +2,7 @@
 #include "../../components/lakeshark/core/ls_trail.c"
 #include <assert.h>
 static esp_reset_reason_t reset;
-esp_reset_reason_t esp_reset_reason(void) { return reset; }
+esp_reset_reason_t ls_reset_reason(void) { return reset; }
 uint32_t esp_log_timestamp(void) { return 100; }
 static void boot(esp_reset_reason_t why) {
     memset(&s_prev, 0, sizeof(s_prev));

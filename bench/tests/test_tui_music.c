@@ -72,6 +72,8 @@ bool ls_music_toggle(void){state=state==LS_MUSIC_PLAYING?LS_MUSIC_PAUSED:LS_MUSI
 void ls_music_stop(void){state=LS_MUSIC_STOPPED;}
 ls_music_state_t ls_music_state(void){return state;}
 int ls_music_volume(void){return volume;}
+int audio_volume_get(void){return volume;}void audio_volume_set(int v){volume=v;}void audio_volume_preview(int v){volume=v;}
+bool audio_is_muted(void){return ls_music_muted();}
 static uint32_t position_ms=73000,duration_ms=594000;
 uint32_t ls_music_position_ms(void){return position_ms;}
 uint32_t ls_music_duration_ms(void){return duration_ms;}
@@ -136,6 +138,22 @@ static void tap_label(tui_surface*sf,tui_cell*c,int w,int h,const char*text){
     int x=-1,y=-1;paint(sf,w,h);if(!strcmp(text,"TRACKS") && !locate(c,w,h,text,&x,&y))text="LIST";LS_CHECK_MSG(locate(c,w,h,text,&x,&y),"missing button %s at %dx%d",text,w,h);
     if(x>=0)LS_CHECK(ls_scr_music.touch(x,y));
 }
+/* The volume's thin - and +, at the ends of its travel (ls_level.h): beside the
+   name, or on its row. */
+static void tap_volume(tui_surface*sf,tui_cell*c,int w,int h,char sign){
+    int x=-1,y=-1;paint(sf,w,h);
+    for(int yy=h-2;yy>=0&&x<0;yy--)for(int xx=0;xx+6<=w;xx++){
+        if(c[(yy+1)*w+xx].ch!=LS_TUI_TRACE(8))continue;     /* LEVEL says VOLUME too, with no travel */
+        int j=0;while(j<6&&c[yy*w+xx+j].ch=="VOLUME"[j])j++;
+        if(j==6){x=xx;y=yy;break;}
+    }
+    LS_CHECK_MSG(x>=0,"no volume at %dx%d",w,h);if(x<0)return;
+    for(int yy=y;yy<y+2&&yy<h;yy++)for(int xx=x;xx>=0&&xx>=x-8&&xx<w;xx+=sign=='-'?-1:1){
+        if(c[yy*w+xx].ch!=sign)continue;
+        LS_CHECK(ls_scr_music.touch(xx,yy));return;
+    }
+    LS_CHECK_MSG(false,"no volume %c at %dx%d",sign,w,h);
+}
 static void exercise(int w,int h) {
     wide=w>h;volume=35;warm=false;last_play=-1;
     size_t n=(size_t)w*h;tui_cell *back=calloc(n+2,sizeof(*back)),*front=calloc(n+2,sizeof(*front));LS_CHECK(back&&front);
@@ -148,8 +166,8 @@ static void exercise(int w,int h) {
     tap_label(&sf,back+1,w,h,"PLAY");LS_EQ_INT(last_play,0);LS_EQ_INT(state,LS_MUSIC_PLAYING);
     tap_label(&sf,back+1,w,h,"PAUSE");LS_EQ_INT(state,LS_MUSIC_PAUSED);
     tap_label(&sf,back+1,w,h,"PLAY");LS_EQ_INT(state,LS_MUSIC_PLAYING);
-    tap_label(&sf,back+1,w,h,"VOL +");LS_EQ_INT(volume,40);
-    tap_label(&sf,back+1,w,h,"VOL -");LS_EQ_INT(volume,35);
+    tap_volume(&sf,back+1,w,h,'+');LS_EQ_INT(volume,40);
+    tap_volume(&sf,back+1,w,h,'-');LS_EQ_INT(volume,35);
     tap_label(&sf,back+1,w,h,"MUTE");LS_EQ_INT(volume,35);LS_CHECK(ls_music_muted());
     tap_label(&sf,back+1,w,h,"UNMUTE");LS_EQ_INT(volume,35);LS_CHECK(!ls_music_muted());
     tap_label(&sf,back+1,w,h,"TRACKS");
@@ -224,29 +242,18 @@ static bool contains(tui_cell *cells,int w,int h,const char *text){
     }
     return false;
 }
-/* Lit gauge segments on the row over the gauge's VOLUME name, scaled to 20:
-   the gauge has 5, 10 or 20 segments by its width, and lights value*n/100. */
+/* Lit steps of the volume's travel, the row under its name, scaled to 20;
+   -1 no travel, -3 lit steps that are not the volume. */
 static int gauge_lit(tui_cell *cells,int w,int h,int value){
-    /* The gauge's own VOLUME, the one with segments on the row above it
-       (LEVEL's footer says VOLUME too). */
-    int y=-1;
-    for(int yy=h-1;yy>=1&&y<0;yy--)for(int xx=0;xx+6<=w;xx++){
+    for(int yy=h-2;yy>=0;yy--)for(int xx=0;xx+6<=w;xx++){
         int j=0;while(j<6&&cells[yy*w+xx+j].ch=="VOLUME"[j])j++;
-        if(j<6||(xx+6<w&&cells[yy*w+xx+6].ch!=' '))continue;
-        bool bar=false;for(int k=0;k<w;k++)if(cells[(yy-1)*w+k].ch==LS_TUI_BLOCK_LEFT)bar=true;
-        if(bar){y=yy;break;}
+        if(j<6)continue;
+        int lit=0,steps=0;
+        for(int k=xx;k<w&&cells[(yy+1)*w+k].ch==LS_TUI_TRACE(8);k+=2){steps++;if(TUI_ATTR_FG(cells[(yy+1)*w+k].attr)!=LS_FAINT_FG)lit++;}
+        if(!steps)continue;
+        return lit==(value*steps+50)/100?value/5:-3;
     }
-    if(y<1)return -1;
-    int lit=0,segments=0;
-    for(int xx=0;xx<w;xx++){
-        tui_cell c=cells[(y-1)*w+xx];
-        if(c.ch!=LS_TUI_BLOCK_LEFT)continue;
-        segments++;
-        if(TUI_ATTR_FG(c.attr)!=LS_FAINT_FG)lit++;
-    }
-    if(segments!=5&&segments!=10&&segments!=20)return -2;
-    if(lit!=value*segments/100)return -3;
-    return value/5;
+    return -1;
 }
 static void volume_display(int w,int h){
     size_t n=(size_t)w*h;
@@ -260,7 +267,7 @@ static void volume_display(int w,int h){
     LS_CHECK(locate(back,w,h,"MUTED",&x,&y));
     LS_EQ_INT(gauge_lit(back,w,h,0),0);
     volume=50;paint(&sf,w,h);
-    LS_CHECK(contains(back,w,h,"-25.0 dB"));
+    LS_CHECK(contains(back,w,h,"-25.0 dB")||(w<100&&h<30&&contains(back,w,h,"50%")));
     LS_EQ_INT(gauge_lit(back,w,h,50),10);
     volume=100;paint(&sf,w,h);
     LS_EQ_INT(gauge_lit(back,w,h,100),20);
@@ -292,9 +299,12 @@ static void view_switch(int w,int h,int w2,int h2){
     tui_surface_setup(&sf,back,front,w,h);
     ls_scr_music.key(LS_TK_CHAR,'1');
     ls_scr_music.enter();paint(&sf,w,h);
+    /* Nothing plays: the tracks have the page. Something does: the meter has it. */
+    LS_CHECK(contains(back,w,h,"Shark After Dark"));
+    LS_CHECK(!contains(back,w,h,"PEAK LEVEL"));
+    tap_label(&sf,back,w,h,"PLAY");paint(&sf,w,h);
     LS_CHECK(contains(back,w,h,"PEAK LEVEL"));
     LS_CHECK(contains(back,w,h,"PEAK HOLD"));
-    tap_label(&sf,back,w,h,"PLAY");
     /* Only the view on screen does any analysis. */
     spectrum_calls=gram_calls=0;paint(&sf,w,h);paint(&sf,w,h);
     LS_EQ_INT(spectrum_calls,0);LS_EQ_INT(gram_calls,0);
@@ -341,7 +351,7 @@ LS_CASE(view_switch_landscape_then_portrait){view_switch(118,28,52,70);}
 LS_CASE(view_switch_portrait_then_compact){view_switch(52,70,65,20);}
 
 /* Every control carries its key while a keyboard is attached, and none do
-   without one. */
+   without one. The volume's keys are the - and + on its own faces. */
 static void badges(int w,int h){
     size_t n=(size_t)w*h;
     tui_cell *back=calloc(n,sizeof(*back)),*front=calloc(n,sizeof(*front));
@@ -349,8 +359,8 @@ static void badges(int w,int h){
     if(!back||!front){free(back);free(front);return;}
     tui_surface sf;wide=w>h;rounded_height=0;tracks=24;volume=35;
     tui_surface_setup(&sf,back,front,w,h);ls_scr_music.enter();
-    keypad=true;paint(&sf,w,h);
-    static const char *const player[]={"[B]","[P]","[N]","[-]","[M]","[+]","[L]","[V]"};
+    ls_scr_music.key(LS_TK_CHAR,'p');keypad=true;paint(&sf,w,h);
+    static const char *const player[]={"[B]","[P]","[N]","[M]","[L]","[V]"};
     for(unsigned i=0;i<sizeof(player)/sizeof(*player);i++)
         LS_CHECK_MSG(contains(back,w,h,player[i]),"missing %s at %dx%d",player[i],w,h);
     ls_scr_music.key(LS_TK_CHAR,'l');paint(&sf,w,h);
@@ -800,6 +810,6 @@ LS_CASE(portrait_track_list_under_the_visual){
     LS_CHECK(ls_scr_music.touch(x,y+1));LS_EQ_INT(last_play,3);
     paint(&sf,52,70);LS_CHECK(contains(back,52,70,"TRACKS 4/24"));
     /* The transport is still all there below it. */
-    LS_CHECK(contains(back,52,70,"PAUSE"));LS_CHECK(contains(back,52,70,"VOL +"));LS_CHECK(contains(back,52,70,"STOP"));
+    LS_CHECK(contains(back,52,70,"PAUSE"));LS_CHECK(contains(back,52,70,"VOLUME"));LS_CHECK(contains(back,52,70,"STOP"));
     ls_scr_music.key(LS_TK_CHAR,'s');ls_scr_music.leave();
 }

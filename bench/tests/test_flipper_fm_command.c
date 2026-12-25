@@ -540,11 +540,11 @@ LS_CASE(the_head_can_tell_a_gps_that_is_off_from_one_that_is_searching)
     g_gps.fix = true;
     g_gps.last_fix_us = g_gps.last_sentence_us = esp_timer_get_time();
     g_gps.sats_used = 7;
-    g_gps.lat_deg = 43.4445;
-    g_gps.lon_deg = -71.6473;
+    g_gps.lat_deg = 28.5400;
+    g_gps.lon_deg = -81.3800;
     LS_CHECK(reply_has("GPS", "fix=1"));
     LS_CHECK(reply_has("GPS", "used=7"));
-    LS_CHECK(reply_has("GPS", "43.444"));
+    LS_CHECK(reply_has("GPS", "28.540"));
 }
 
 LS_CASE(a_position_is_not_reported_without_a_fix)
@@ -558,10 +558,10 @@ LS_CASE(a_position_is_not_reported_without_a_fix)
     g_gps.alive = true;
     g_gps.fix = false;
     /* The receiver is still carrying the last position it computed. */
-    g_gps.lat_deg = 43.4445;
-    g_gps.lon_deg = -71.6473;
+    g_gps.lat_deg = 28.5400;
+    g_gps.lon_deg = -81.3800;
 
-    LS_CHECK_MSG(!reply_has("GPS", "43.444"),
+    LS_CHECK_MSG(!reply_has("GPS", "28.540"),
                  "a stale position was handed to the head with fix=0 - the "
                  "same zero-is-not-a-position mistake in a fourth place");
     LS_CHECK(reply_has("GPS", "fix=0"));
@@ -637,8 +637,8 @@ p25_state_t P25;
 static bool s_p2_follow;
 static const char *s_active_profile;
 static p25_program_t s_fake_program;
-static const char *s_card[] = { "p25_profile.txt", "p25_profile_seabrook.txt" };
-static const char *s_card_system[] = { "Home County", "Seabrook Station" };
+static const char *s_card[] = { "p25_profile.txt", "p25_profile_lakeside.txt" };
+static const char *s_card_system[] = { "Home County", "Lakeside Station" };
 static char s_load_requested[64];
 
 bool p25_get_phase2_follow(void) { return s_p2_follow; }
@@ -676,18 +676,18 @@ LS_CASE(the_head_sees_the_p25_system_state)
     P25.p25_phase2_grant_count = 3;
     P25.sync_unconfirmed_total = 4;
     P25.sync_unconfirmed_nac = 0x2E7;
-    s_active_profile = "p25_profile_seabrook.txt";
+    s_active_profile = "p25_profile_lakeside.txt";
     memset(&s_fake_program, 0, sizeof(s_fake_program));
     s_fake_program.active_valid = true;
     snprintf(s_fake_program.active.system_name,
-             sizeof(s_fake_program.active.system_name), "Seabrook Station");
+             sizeof(s_fake_program.active.system_name), "Lakeside Station");
 
     LS_CHECK(reply_has("PSYS", "+OK psys "));
     LS_CHECK(reply_has("PSYS", "p2f=1"));
     LS_CHECK(reply_has("PSYS", "p2g=3"));
-    LS_CHECK(reply_has("PSYS", "pf=p25_profile_seabrook.txt"));
+    LS_CHECK(reply_has("PSYS", "pf=p25_profile_lakeside.txt"));
     /* Free text crosses the wire with its spaces turned to underscores. */
-    LS_CHECK(reply_has("PSYS", "sys=Seabrook_Station"));
+    LS_CHECK(reply_has("PSYS", "sys=Lakeside_Station"));
     LS_CHECK(reply_has("PSYS", "geo=off"));
     LS_CHECK(reply_has("PSYS", "nu=4"));
     LS_CHECK(reply_has("PSYS", "unac=2E7"));
@@ -711,15 +711,15 @@ LS_CASE(the_head_switches_phase2_follow)
 LS_CASE(the_head_lists_and_loads_card_profiles)
 {
     LS_CHECK(reply_has("PROF 0", "%P 0 2 p25_profile.txt Home_County"));
-    LS_CHECK(reply_has("PROF 1", "%P 1 2 p25_profile_seabrook.txt Seabrook_Station"));
+    LS_CHECK(reply_has("PROF 1", "%P 1 2 p25_profile_lakeside.txt Lakeside_Station"));
     /* Past the end is an empty row, which is how the head knows to stop. */
     LS_CHECK(reply_has("PROF 2", "%P 2 2 - -"));
     LS_CHECK(reply_has("PROF x", "-ERR"));
 
     s_load_requested[0] = '\0';
-    LS_CHECK(reply_has("PROF LOAD p25_profile_seabrook.txt",
-                       "+OK prof loading p25_profile_seabrook.txt"));
-    LS_EQ_STR(s_load_requested, "p25_profile_seabrook.txt");
+    LS_CHECK(reply_has("PROF LOAD p25_profile_lakeside.txt",
+                       "+OK prof loading p25_profile_lakeside.txt"));
+    LS_EQ_STR(s_load_requested, "p25_profile_lakeside.txt");
     /* Only a profile name in the card root, never a path. */
     s_load_requested[0] = '\0';
     LS_CHECK(reply_has("PROF LOAD ../p25_profile_x.txt", "-ERR"));
@@ -791,9 +791,9 @@ LS_CASE(gps_reply_rejects_stale_and_stopped_fixes)
 {
     int64_t old=esp_timer_get_time();ls_shim_time_set(10000000);
     memset(&g_gps,0,sizeof(g_gps));g_gps_on=true;
-    g_gps.fix=g_gps.alive=true;g_gps.lat_deg=43.4445;g_gps.lon_deg=-71.6473;
+    g_gps.fix=g_gps.alive=true;g_gps.lat_deg=28.5400;g_gps.lon_deg=-81.3800;
     g_gps.last_fix_us=1000000;g_gps.last_sentence_us=10000000;
-    LS_CHECK(reply_has("GPS","fix=0"));LS_CHECK(!reply_has("GPS","43.444"));
+    LS_CHECK(reply_has("GPS","fix=0"));LS_CHECK(!reply_has("GPS","28.540"));
     g_gps.last_fix_us=10000000;g_gps_on=false;
     LS_CHECK(reply_has("GPS","fix=0"));LS_CHECK(reply_has("GPS","alive=0"));
     ls_shim_time_set(old);

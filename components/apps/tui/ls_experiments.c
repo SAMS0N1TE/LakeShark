@@ -66,7 +66,7 @@ const char *ls_exp_maturity_name(ls_exp_maturity_t m)
 {
     switch (m) {
     case LS_EXP_IDEA:   return "IDEA";
-    case LS_EXP_TRYING: return "TRYING";
+    case LS_EXP_TRYING: return "TRIAL";
     case LS_EXP_WORKS:  return "WORKS";
     }
     return "?";

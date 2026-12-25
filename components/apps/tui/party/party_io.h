@@ -44,6 +44,7 @@ bool party_io_spawn(int (*fn)(void));
 bool party_io_run(void (*job)(void));
 bool party_io_mkdir(const char *path);
 bool party_io_worker_alive(void);
+void party_io_end(void);         /* the lock goes; the next party_io_lock() makes another */
 const party_link_ops_t *party_io_link(void);
 uint32_t party_io_random(void);
 

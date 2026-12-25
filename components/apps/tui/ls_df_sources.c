@@ -1,4 +1,5 @@
 #include "ls_df_sources.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_drone_watch.h"
 #ifndef ESP_PLATFORM
 #pragma weak ls_drone_watch_read
@@ -678,7 +679,7 @@ static void step_sdr(int k, const slot_t *c, bool hackrf, bool retune)
         s_sdr_gain_us = esp_timer_get_time();
         s_sdr_flush = 2;                   /* the tuner settles after a start */
         w[k].dwell_until = esp_timer_get_time() + (int64_t)c->dwell_ms * 1000;
-        if (!s_iq) s_iq = heap_caps_malloc(2 * SDR_PAIRS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_iq) s_iq = ls_mem_plain(heap_caps_malloc(2 * SDR_PAIRS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         status(k, LS_TEXT(t_ls_df_sources_measuring_the_channel, "Measuring the channel"));
     }
     if (!s_iq) { status(k, LS_TEXT(t_ls_df_sources_no_memory_for_samples, "No memory for samples")); return; }

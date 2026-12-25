@@ -44,6 +44,14 @@ static const uint8_t gamepad[] = {
     0x05, 1,    0x09, 5,    0xa1, 1,    0x85, 1,    0x05, 9,    0x19, 1,    0x29, 16,   0x15,
     0,    0x25, 1,    0x75, 1,    0x95, 16,   0x81, 2,    0x05, 1,    0x09, 0x30, 0x09, 0x31,
     0x09, 0x32, 0x09, 0x35, 0x15, 0x81, 0x25, 0x7f, 0x75, 8,    0x95, 4,    0x81, 2,    0xc0};
+/* The same six bytes with twelve buttons and a cross in the four bits after them:
+ * 1 up, then clockwise to 8, 0 (which the logical range leaves out) not pressed. */
+static const uint8_t gamepad_hat[] = {
+    0x05, 1,    0x09, 5,    0xa1, 1,    0x85, 1,    0x05, 9,    0x19, 1,    0x29, 12,   0x15,
+    0,    0x25, 1,    0x75, 1,    0x95, 12,   0x81, 2,    0x05, 1,    0x09, 0x39, 0x15, 1,
+    0x25, 8,    0x35, 0,    0x46, 0x3b, 1,    0x65, 0x14, 0x75, 4,    0x95, 1,    0x81, 0x42,
+    0x65, 0,    0x45, 0,    0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35, 0x15, 0x81, 0x25,
+    0x7f, 0x75, 8,    0x95, 4,    0x81, 2,    0xc0};
 static int map(int kind, const uint8_t **data) {
     switch (kind) {
     case LAP_HID_KEYBOARD:
@@ -55,13 +63,22 @@ static int map(int kind, const uint8_t **data) {
     case LAP_HID_GAMEPAD:
         *data = gamepad;
         return sizeof(gamepad);
+    case LAP_HID_GAMEPAD_HAT:
+#if !LAP_DEVICE && !defined(LS_LAP_PERIPH_HOST_TEST)
+    {   /* the simulator as a firmware from before this one */
+        const char *features = getenv("LAPSIM_PERIPHERAL");
+        if (features && !strcmp(features, "nohat"))
+            return LAP_IO_EINVAL;
+    }
+#endif
+        *data = gamepad_hat;
+        return sizeof(gamepad_hat);
     default:
         return LAP_IO_EINVAL;
     }
 }
-uint32_t ls_lap_peripheral_caps(void) {
-    if (!(ls_lap_sys_caps() & LAP_HW_BLE))
-        return 0;
+/* What this firmware has built in, whether or not Bluetooth is up right now. */
+uint32_t ls_lap_peripheral_built(void) {
     uint32_t flags = (LAP_PERIPH_ADV ? LAP_HW_BLE_ADVERTISER : 0) |
                      (LAP_PERIPH_GATT ? LAP_HW_GATT_SERVER : 0) |
                      (LAP_PERIPH_HID ? LAP_HW_HID_DEVICE : 0);
@@ -75,6 +92,9 @@ uint32_t ls_lap_peripheral_caps(void) {
         return flags & ~LAP_HW_HID_DEVICE;
 #endif
     return flags;
+}
+uint32_t ls_lap_peripheral_caps(void) {
+    return ls_lap_sys_caps() & LAP_HW_BLE ? ls_lap_peripheral_built() : 0;
 }
 bool ls_lap_peripheral_reserved(void) { return atomic_load(&resource_reserved); }
 static int access(uint32_t hw, bool tx) {
@@ -717,6 +737,7 @@ bool ls_lap_peripheral_service(void) {
 
 #else /* All peripheral roles compiled out: no state, pools or lease. */
 uint32_t ls_lap_peripheral_caps(void) { return 0; }
+uint32_t ls_lap_peripheral_built(void) { return 0; }
 bool ls_lap_peripheral_reserved(void) { return false; }
 bool ls_lap_peripheral_live(int h) {
     (void)h;

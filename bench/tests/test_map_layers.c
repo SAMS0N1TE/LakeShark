@@ -73,13 +73,13 @@ LS_CASE(style_look_and_source_roundtrip_settings_without_changing_layers)
 int ls_map_tile_px(void) { return 256; }
 static int test_zoom=14;
 int ls_map_zoom(void) { return test_zoom; }
-static double test_lat=43.4445,test_lon=-71.6473;
+static double test_lat=28.5400,test_lon=-81.3800;
 void ls_map_get_center(double *lat,double *lon) { *lat=test_lat;*lon=test_lon; }
 LS_CASE(cartocore_projection_keeps_overlay_centres_and_inverse_touch_coordinates)
 {
     s_view=MAP_VIEW_CC_BRAILLE;
     double x,y,lat,lon;
-    LS_CHECK(frame_px(43.4445,-71.6473,104,240,&x,&y));
+    LS_CHECK(frame_px(28.5400,-81.3800,104,240,&x,&y));
     LS_NEAR(52,x,1e-8);LS_NEAR(120,y,1e-8);
     frame_ll(30,70,104,240,&lat,&lon);
     LS_CHECK(frame_px(lat,lon,104,240,&x,&y));
@@ -197,6 +197,7 @@ LS_CASE(labels_keep_their_slot_and_wait_after_an_overlay_collision)
 }
 
 void ls_picker_set_detail(int i,const char *text) { (void)i;(void)text; }
+bool ls_layer_menu(int base,int selected) { (void)base;(void)selected;return true; }
 static int64_t test_now=1000000000;
 int64_t esp_timer_get_time(void) { return test_now; }
 uint32_t ls_mesh_now(void) { return (uint32_t)(test_now/1000000); }
@@ -215,37 +216,37 @@ LS_CASE(saved_mesh_contacts_are_never_fresh) {
     LS_EQ_INT(TUI_MAGENTA|TUI_BRIGHT,node_hue(node_age(&peer),false));
 }
 LS_CASE(coverage_rejects_stale_relayed_and_pre_move_positions) {
-    s_receiver_fresh=true;s_receiver.lat_deg=43;s_receiver.lon_deg=-71;
+    s_receiver_fresh=true;s_receiver.lat_deg=28.0955;s_receiver.lon_deg=-80.845;
     s_cover_lat=999;memset(&test_ac,0,sizeof(test_ac));cover_update();
-    test_ac.active=test_ac.pos_valid=true;test_ac.lat=43.1;test_ac.lon=-71;
+    test_ac.active=test_ac.pos_valid=true;test_ac.lat=28.1955;test_ac.lon=-80.845;
     test_ac.pos_ts_us=test_now-1;cover_update();LS_NEAR(0,s_cover_max,0.001);
     test_now+=1000000;test_ac.pos_ts_us=test_now;test_ac.rebroadcast=true;
     cover_update();LS_NEAR(0,s_cover_max,0.001);
     test_ac.rebroadcast=false;test_ac.pos_ts_us=test_now-AIRCRAFT_SHOW_US-1;
     cover_update();LS_NEAR(0,s_cover_max,0.001);
     test_ac.pos_ts_us=test_now;cover_update();LS_CHECK(s_cover_max>0);
-    s_receiver.lat_deg=43.05;cover_update();LS_NEAR(0,s_cover_max,0.001);
+    s_receiver.lat_deg=28.1455;cover_update();LS_NEAR(0,s_cover_max,0.001);
     test_now+=1000000;test_ac.pos_ts_us=test_now;cover_update();LS_CHECK(s_cover_max>0);
 }
 LS_CASE(target_follow_recentres_before_layer_projection) {
-    s_view=MAP_VIEW_FIELD;test_zoom=14;test_lat=43.4445;test_lon=-71.6473;
+    s_view=MAP_VIEW_FIELD;test_zoom=14;test_lat=28.5400;test_lon=-81.3800;
     memset(&test_ac,0,sizeof(test_ac));test_ac.active=test_ac.pos_valid=true;
-    test_ac.icao=1;test_ac.lat=44;test_ac.lon=-72;test_ac.pos_ts_us=test_now;
+    test_ac.icao=1;test_ac.lat=29;test_ac.lon=-82;test_ac.pos_ts_us=test_now;
     s_sel=SEL_AIR;s_sel_icao=1;s_track=true;
     track_selection(200,200);
-    double x,y;LS_CHECK(frame_px(44,-72,200,200,&x,&y));
+    double x,y;LS_CHECK(frame_px(29,-82,200,200,&x,&y));
     LS_NEAR(100,x,0.001);LS_NEAR(100,y,0.001);
     s_track=true;test_follow=true;jump_to(42,-70);
     LS_CHECK(!s_track && !test_follow);LS_NEAR(42,test_lat,0.001);
-    test_lat=43.4445;test_lon=-71.6473;s_sel=SEL_NONE;
+    test_lat=28.5400;test_lon=-81.3800;s_sel=SEL_NONE;
 }
 
 LS_CASE(coordinate_navigation_is_temporary_and_validated) {
-    test_lat=43.4445;test_lon=-71.6473;s_track=true;test_follow=true;
-    coordinates_done("91, 0");LS_NEAR(43.4445,test_lat,0.0001);LS_CHECK(s_track);
+    test_lat=28.5400;test_lon=-81.3800;s_track=true;test_follow=true;
+    coordinates_done("91, 0");LS_NEAR(28.5400,test_lat,0.0001);LS_CHECK(s_track);
     coordinates_done("42, -70 trailing");LS_CHECK(s_track);
     coordinates_done("42, -70");LS_NEAR(42,test_lat,0.001);LS_NEAR(-70,test_lon,0.001);
-    LS_CHECK(!s_track && !test_follow);test_lat=43.4445;test_lon=-71.6473;
+    LS_CHECK(!s_track && !test_follow);test_lat=28.5400;test_lon=-81.3800;
 }
 
 /* 2026-10-21, T-Display-P4 CartoCore picture: a town name flashed in a still
@@ -253,7 +254,7 @@ LS_CASE(coordinate_navigation_is_temporary_and_validated) {
    out its hold the next one in rank took its cap share and went again. */
 LS_CASE(ping_rings_never_move_a_place_name)
 {
-    tui_rect a={0,0,52,40};const int64_t was=test_now;
+    tui_rect a={0,0,52,40};const int64_t was=test_now;s_ink_claimed=true; /* as after claim_ink */
     for(int k=0;k<5;k++) {
         test_now=1000000000+k*400000;
         ls_ink_begin(a);s_ntaken=0;

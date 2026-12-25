@@ -321,45 +321,6 @@ void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole)
         }
 }
 
-ls_tui_hint_layout_t ls_tui_hint_layout(int cols)
-{
-    /* Two spellings of the same reminder. The long one is what a landscape
-       row has room for; the short one keeps the two keys that are not
-       discoverable any other way. */
-    const char *LONG = ls_tr("F10 help  F11 turn");
-    static const char SHORT[] = "F10 F11";
-    const int long_len  = (int)strlen(LONG);
-    const int short_len = (int)sizeof(SHORT) - 1;
-
-    ls_tui_hint_layout_t l;
-    l.tail = LONG;
-    l.tail_x = -1;
-    l.hint_end_x = cols > 1 ? cols - 1 : 1;
-
-    /* A tail is only worth drawing if some hint text can sit beside it.
-       "1" is the hint's start column, so it needs at least a few columns of
-       its own before the tail earns its space. */
-    const int MIN_HINT = 6;
-
-    if (1 + MIN_HINT + GAP + long_len <= cols - 1) {
-        l.tail = LONG;
-        l.tail_x = cols - 1 - long_len;
-    } else if (1 + MIN_HINT + GAP + short_len <= cols - 1) {
-        l.tail = SHORT;
-        l.tail_x = cols - 1 - short_len;
-    } else {
-        /* No room for either: the hint gets the whole row. F10 is still on
-           the keyboard and the tab strip is still tappable. */
-        l.tail = SHORT;
-        l.tail_x = -1;
-        return l;
-    }
-
-    l.hint_end_x = l.tail_x - GAP;
-    if (l.hint_end_x < 1) l.hint_end_x = 1;
-    return l;
-}
-
 int ls_tui_hint_fit(const char *hint, int width)
 {
     if (!hint || width <= 0) return 0;

@@ -33,6 +33,7 @@ typedef struct {
     lap_gatt_attribute_t attrs[LAP_BLE_SERVER_ATTRS];
 } ls_lap_peripheral_command_t;
 uint32_t ls_lap_peripheral_caps(void);
+uint32_t ls_lap_peripheral_built(void);
 bool ls_lap_peripheral_service(void);
 bool ls_lap_peripheral_reserved(void);
 bool ls_lap_peripheral_live(int handle);

@@ -79,6 +79,8 @@ int mesh_fake_hops;
 int mesh_fake_hop_error;
 int ls_lora_rx_peek(void) { return receiving ? mesh_fake_peek : -1; }
 int mesh_fake_hop_us;
+bool mesh_fake_no_crc;
+bool ls_lora_rx_no_crc(void) { return mesh_fake_no_crc; }
 extern "C" void ls_shim_time_advance(int64_t us);
 esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *c) {
     ++mesh_fake_hops; ls_shim_time_advance(mesh_fake_hop_us); if (mesh_fake_hop_error) return mesh_fake_hop_error;
@@ -149,5 +151,6 @@ void mesh_fake_reset(void)
 {
     settings.clear(); logs.clear(); receiving = false;
     mesh_fake_rx_error = mesh_fake_send_error = 0; mesh_fake_send_done = true;
+    mesh_fake_no_crc = false;
     mesh_fake_peek = mesh_fake_hops = mesh_fake_hop_error = mesh_fake_frame_len = 0;
 }

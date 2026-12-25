@@ -44,7 +44,7 @@
 extern "C" {
 #endif
 
-/* How far along it is, shown as a badge: IDEA, TRYING, WORKS. */
+/* How far along it is, shown as a badge: IDEA, TRIAL, WORKS. */
 typedef enum { LS_EXP_IDEA, LS_EXP_TRYING, LS_EXP_WORKS } ls_exp_maturity_t;
 
 /* One line of a live readout, with its terminator. */
@@ -101,7 +101,7 @@ void ls_exp_register_builtin(void);
 int ls_exp_count(void);
 const ls_experiment_t *ls_exp_at(int i);
 const ls_experiment_t *ls_exp_find(const char *id);
-/* "IDEA", "TRYING", "WORKS". */
+/* "IDEA", "TRIAL", "WORKS". */
 const char *ls_exp_maturity_name(ls_exp_maturity_t m);
 /* e->lines, with the count clamped to 0..max and every line terminated.
    0 for an experiment without a readout. */
@@ -173,6 +173,9 @@ void ls_exp_hw_radio_give(void);
 /* Make sure the worker task exists and have it look at the request now.
    False when there is no worker, and whoever waits services it inline. */
 bool ls_exp_hw_wake(void);
+/* Before the module leaves memory; false: at work. The second is the screen's part. */
+bool ls_exp_release(void);
+void ls_exp_screen_end(void);
 
 #ifdef __cplusplus
 }

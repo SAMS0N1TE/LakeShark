@@ -68,7 +68,7 @@ static bool build(bundle_t *b, const char *note)
     if (!t) return false;
     size_t k = ls_safe_report(t, SCR_CAP);
     text(b, "reset", t, k);
-    k = ls_crash_format(t, SCR_CAP);
+    k = ls_crash_format_last(t, SCR_CAP);
     text(b, "crash", t, k);
     raw(b, "\"errlog\":[");
     for (int i = 0; i < ls_errlog_count(); i++) {

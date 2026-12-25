@@ -1,6 +1,7 @@
 /* MESH: a messaging app for the MeshCore node. */
 
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_text.h"
 
@@ -17,6 +18,7 @@
 #include <string.h>
 
 #include "../../ls_tui_ui.h"
+#include "../../ls_hills.h"
 #include "../../ls_icons.h"
 /* The typed-text overlay. A router concern, opened from here. */
 #include "../../ls_keyboard.h"
@@ -33,16 +35,20 @@
 #include "../../ls_app.h"
 #include "../../ls_map.h"
 #include "../../ls_map_share_ui.h"
+#include "../../ls_mesh_tell.h"
 #include "../../ls_drag_scroll.h"
+#include "scr_sq_kit.h"
 
 #include "core/settings.h"
 #include "audio/audio_events.h"
 #include "ls_gps.h"
+#include "core/ls_tz.h"
 #include "ls_mesh.h"
 #include "ls_lora.h"
 #include "esp_attr.h"
 #include "scr_mesh_desk.h"
 #include "../../ls_inbox.h"
+#include "../../../../../app-sdk/lib/ls_textbuf.h"
 #include "../../ls_inbox_mesh.h"
 #include "../../bridge/ls_bridge_run.h"
 #include "../../ls_xlate.h"
@@ -52,6 +58,9 @@
 /* ------------------------------------------------------------------ state */
 
 typedef enum { PAGE_CHAT = 0, PAGE_NODES, PAGE__COUNT } mesh_page_t;
+
+/* A square face stacks, as portrait does: a side rail took a third of it. */
+static bool mesh_wide(void) { return ls_tui_is_wide() && !ls_tui_is_square(); }
 
 static mesh_page_t s_page;
 
@@ -257,16 +266,6 @@ static void conv_leave(void)
     s_conv_chan = -1;
 }
 
-static uint32_t msg_mark(const ls_mesh_msg_t *m)
-{
-    if (m->id) return m->id;
-    uint32_t h = (2166136261u ^ m->t) * 16777619u;
-    h = (h ^ m->chan ^ (m->direct ? 0x100u : 0u)) * 16777619u;
-    for (const char *c = m->peer; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-    for (const char *c = m->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-    return h;
-}
-
 /* A reply goes where the conversation is. A private message - a DM, or a
    channel other than the public one - moves the conversation to it, but
    only out of the public channel and never under an open draft: a private
@@ -285,7 +284,7 @@ static void conv_follow(void)
     while (k >= 0 && s_msg_buf[k].mine) k--;
     if (k < 0) return;
     const ls_mesh_msg_t *m = &s_msg_buf[k];
-    const uint32_t mark = msg_mark(m);
+    const uint32_t mark = ls_mesh_tell_mark(m);
     if (mark == s_conv_mark) return;
     s_conv_mark = mark;
 
@@ -340,6 +339,7 @@ static const char *state_word(const ls_mesh_stats_t *st)
     if (!st->running)   return ls_tr("OFFLINE");
     if (st->held) return ls_tr("RADIO HELD");
     if (st->on_air) return ls_tr("ON AIR");
+    if (ls_mesh_listen_only() && !st->receiving && !st->rx_fault) return ls_tr("TUNING");   /* the W16 is on its way */
     if (st->rx_fault || !st->receiving) return ls_tr("RX FAULT");
     if (st->tx_enabled) return ls_tr("ARMED");
     return ls_tr("LISTENING");
@@ -476,6 +476,102 @@ static void draw_scope(tui_surface *sf, tui_rect r)
     }
 }
 
+/* Who we are and what the channel is doing: its level over the last samples,
+   the counts, and the last packet's signal. */
+static void draw_on_air(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st)
+{
+    const uint8_t dim = A(DIM_FG, TUI_BLACK), val = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+    char t[64];
+    ls_panel_box(sf, r, ls_mesh_name(), state_hue(st));
+    snprintf(t, sizeof(t), " %s ", ls_tr(state_word(st)));
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, A(state_hue(st) | TUI_BRIGHT, TUI_BLACK));
+    const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 3);
+    const int n = st->running ? ls_mesh_scope(s_scope_buf, in.w * 2 < LS_MESH_SCOPE_N ? in.w * 2 : LS_MESH_SCOPE_N) : 0;
+    if (n > 1) {
+        for (int i = 0; i < n; i++) if (s_scope_buf[i] == 0.0f) s_scope_buf[i] = -130.0f;   /* never sampled */
+        ls_hills(sf, tui_rect_make(in.x, in.y, in.w, in.h), s_scope_buf, NULL, n, -130.0f, -40.0f, 0);
+    } else
+        tui_put_str(sf, in, in.x, in.y + in.h - 1, ls_tr(st->running ? st->self_id : "OPTIONS starts it"), dim);
+    const int y = r.y + r.h - 2;
+    int x = r.x + 2;
+    const struct { const char *name; uint32_t v; } COUNT[] = { {"HEARD", st->rx_packets}, {"SENT", st->tx_packets} };
+    for (int i = 0; i < 2; i++) {
+        tui_put_str(sf, r, x, y, ls_tr(COUNT[i].name), dim);
+        x += (int)strlen(ls_tr(COUNT[i].name)) + 1;
+        snprintf(t, sizeof(t), "%lu", (unsigned long)COUNT[i].v);
+        tui_put_str(sf, r, x, y, st->running ? t : "--", val);
+        x += (int)strlen(t) + 2;
+    }
+    uint8_t at;
+    if (st->running && st->rx_packets) {
+        snprintf(t, sizeof(t), "%.0f dBm  SNR %.1f", (double)st->last_rssi, (double)st->last_snr);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), y, t, A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    }
+    if (bridge_line(t, sizeof(t), r.w < 46, &at)) tui_put_str(sf, r, r.x + 2, r.y + r.h - 1, t, at);
+    else if (st->running) { snprintf(t, sizeof(t), " %s ", st->self_id); tui_put_str(sf, r, r.x + 2, r.y + r.h - 1, t, dim); }
+    pulse_at(sf, r, r.x + r.w - 6, r.y + 3);
+}
+
+/* Everyone heard, stood where their signal puts them: faint on the left,
+   loud on the right, dim once they have gone quiet for an hour. */
+static void draw_ladder(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
+    char t[48];
+    ls_panel_box(sf, r, "WHO IS AROUND", TUI_MAGENTA);
+    int heard = 0;
+    for (int i = 0; i < n; i++) heard += s_peer_buf[i].last_heard != 0;
+    snprintf(t, sizeof(t), " %d ", heard);
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    const int rows = in.h - 1, base = in.y + rows;
+    tui_hline(sf, in, in.x, base, in.w, '-', LS_ATTR_FAINT);
+    for (int dbm = -120; dbm <= -40; dbm += 20) {
+        snprintf(t, sizeof(t), "%d", dbm);
+        int x = in.x + (dbm + 130) * (in.w - 1) / 100;
+        if (x + (int)strlen(t) > in.x + in.w) x = in.x + in.w - (int)strlen(t);
+        tui_put_str(sf, in, x, base, t, A(DIM_FG, TUI_BLACK));
+    }
+    if (!heard) {
+        ls_mesh_radio_t rc;
+        ls_mesh_get_radio(&rc);
+        snprintf(t, sizeof(t), ls_tr("nobody yet on %.3f MHz SF%d"), rc.freq_hz / 1e6, (int)rc.sf);
+        tui_put_str(sf, in, in.x, in.y + rows / 2, t, A(DIM_FG, TUI_BLACK));
+        return;
+    }
+    /* Loudest first, each on the lowest row its name is clear of the others. */
+    uint8_t order[LS_MESH_MAX_PEERS];
+    int k = 0, left[8];
+    for (int i = 0; i < n; i++) if (s_peer_buf[i].last_heard) {
+        int j = k++;
+        for (; j > 0 && s_peer_buf[order[j - 1]].rssi < s_peer_buf[i].rssi; j--) order[j] = order[j - 1];
+        order[j] = (uint8_t)i;
+    }
+    for (int i = 0; i < 8; i++) left[i] = in.x + in.w + 1;
+    for (int q = 0; q < k; q++) {
+        const ls_mesh_peer_t *p = &s_peer_buf[order[q]];
+        float f = (p->rssi + 130.0f) / 100.0f;
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        const int at = in.x + (int)(f * (in.w - 1) + 0.5f);
+        snprintf(t, sizeof(t), "%.12s", p->name[0] ? p->name : p->id);
+        const int len = (int)strlen(t);
+        for (int row = 0; row < rows && row < 8; row++) {
+            /* The mark stands on the signal, the name to its left; hard
+               against the left edge it goes to the right. */
+            const int x = at - len < in.x ? at + 1 : at - len, end = at - len < in.x ? at + len : at;
+            if (end + 1 >= left[row]) continue;
+            const bool quiet = now > p->last_heard && now - p->last_heard > 3600;
+            static const uint8_t KIND[] = { TUI_WHITE, TUI_CYAN, TUI_YELLOW, TUI_MAGENTA, TUI_GREEN };
+            const uint8_t c = KIND[p->type < 5 ? p->type : 0];
+            const int y = base - 1 - row;
+            tui_put_str(sf, in, x, y, t, quiet ? A(DIM_FG, TUI_BLACK) : A(c | TUI_BRIGHT, TUI_BLACK));
+            tui_put_char(sf, in, at, y, quiet ? 'o' : 'O', quiet ? A(DIM_FG, TUI_BLACK) : A(TUI_BLACK, c | TUI_BRIGHT));
+            left[row] = x < at ? x : at;
+            break;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------- chat */
 
 static const char *message_text(const ls_mesh_msg_t *m)
@@ -603,6 +699,154 @@ static void msg_row(tui_surface *sf, tui_rect r, int y, const ls_inbox_msg_t *m,
     if (m->name[0])
         tui_put_str(sf, line, x, y, m->name,
             A(mine ? TUI_YELLOW | TUI_BRIGHT : TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK));
+    const char *word = !mine ? NULL : mark == '+' ? "delivered" : mark == '*' ? "relayed" : mark == '!' ? "failed" :
+                       mark == '.' ? "sending" : mark == ':' ? "waiting" : "sent";
+    if (word && (int)strlen(text) + (int)strlen(ls_tr(word)) + 2 <= avail)
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(ls_tr(word)), y, ls_tr(word), gut);
+}
+
+/* ----------------------------------------------- a square face: the air -- */
+
+/* Which peer an event came from, or -1. s_peer_buf must be fresh. */
+static int sq_who(const ls_mesh_event_t *e, int n)
+{
+    for (int i = 0; i < n && e->id[0]; i++) if (!strcmp(s_peer_buf[i].id, e->id)) return i;
+    return -1;
+}
+
+static uint8_t sq_node_hue(int i)
+{
+    static const uint8_t H[] = { TUI_CYAN, TUI_MAGENTA, TUI_GREEN, TUI_YELLOW, TUI_BLUE, TUI_WHITE };
+    return H[(unsigned)i % sizeof(H)];
+}
+
+static uint32_t sq_event_age(const ls_mesh_event_t *e, uint32_t now) { return now > e->t ? now - e->t : 0; }
+
+/* What peer `who` was heard saying in the last `span` seconds: a mark at each
+   frame, now at the right, taller for stronger. */
+static void sq_lane(tui_surface *sf, tui_rect g, int who, int nev, int n, uint32_t span, uint32_t now, uint8_t at)
+{
+    for (int i = 0; i < nev; i++) {
+        const ls_mesh_event_t *e = &s_ev_buf[i];
+        if ((e->kind != LS_MESH_EV_ADVERT && e->kind != LS_MESH_EV_RX) || sq_who(e, n) != who) continue;
+        const uint32_t age = sq_event_age(e, now);
+        if (age > span) continue;
+        const int dx = g.w * 2 - 1 - (int)((uint64_t)age * (unsigned)(g.w * 2 - 1) / span);
+        const float f = e->rssi <= -120.0f ? 0.0f : e->rssi >= -50.0f ? 1.0f : (e->rssi + 120.0f) / 70.0f;
+        sq_stem(sf, g, dx, g.h * 4 - 1, g.h * 4 - 1 - (int)(f * (float)(g.h * 4 - 1) + 0.5f), at);
+    }
+}
+
+static uint32_t sq_ev_span(int nev, uint32_t now, const char **name)
+{
+    uint32_t far = 0;
+    for (int i = 0; i < nev; i++) {
+        const uint32_t age = sq_event_age(&s_ev_buf[i], now);
+        if (age < 31536000u && age > far) far = age;    /* a stamp from before the clock was set is no age */
+    }
+    return sq_span(far, name);
+}
+
+/* The rows a short conversation leaves: who is on the air, a line each. */
+static void sq_heard(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    const int nev = ls_mesh_events(s_ev_buf, LS_MESH_MAX_EVENTS), n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
+    if (!nev || !n || r.h < 3) return;
+    const char *over;
+    char note[32];
+    const uint32_t span = sq_ev_span(nev, now, &over);
+    snprintf(note, sizeof(note), "last %s", over);
+    int y = r.y, lanes = 0;
+    bool any[LS_MESH_MAX_PEERS] = {false};
+    for (int k = 0; k < nev; k++) {
+        const int i = sq_who(&s_ev_buf[k], n);
+        if (i >= 0 && !any[i]) { any[i] = true; lanes++; }
+    }
+    if (!lanes) return;
+    int lh = (r.h - 1) / lanes;                 /* the free rows, shared out */
+    lh = lh < 1 ? 1 : lh > 3 ? 3 : lh;
+    sq_rule(sf, r, y++, "ON THE AIR", note, TUI_BLUE);
+    for (int i = 0; i < n && y + lh <= r.y + r.h; i++) {
+        if (!any[i]) continue;
+        const uint8_t hue = sq_node_hue(i);
+        char nm[12];
+        snprintf(nm, sizeof(nm), "%.11s", s_peer_buf[i].name[0] ? s_peer_buf[i].name : s_peer_buf[i].id);
+        tui_put_str(sf, r, r.x + 1, y + lh - 1, nm, SQ_INK(hue));
+        sq_lane(sf, tui_rect_make(r.x + 13, y, r.w - 14, lh), i, nev, n, span, now, SQ_BRIGHT(hue));
+        y += lh;
+    }
+}
+
+/* How far and which way, in what a person here uses. */
+static bool sq_where(const ls_mesh_peer_t *p, char *out, size_t cap)
+{
+    double la, lo, brg, m;
+    out[0] = 0;
+    if (!p->has_loc || !mesh_here(&la, &lo)) return false;
+    ls_geo_bearing_range(la, lo, p->lat_e6 / 1e6, p->lon_e6 / 1e6, &brg, &m);
+    if (!sq_miles()) snprintf(out, cap, m < 1000 ? "%.0f m %s" : "%.1f km %s", m < 1000 ? m : m / 1000, ls_geo_compass(brg));
+    else if (m < 305.0) snprintf(out, cap, "%.0f ft %s", m * 3.28084, ls_geo_compass(brg));
+    else snprintf(out, cap, "%.1f mi %s", m / LS_GEO_M_PER_MILE, ls_geo_compass(brg));
+    return true;
+}
+
+static const char *role_word(uint8_t type);
+
+/* Nothing in the socket. A part the stopped mesh has parked still counts. */
+static bool sq_no_lora(void) { return !ls_lora_present() && ls_lora_fitted() == LS_LORA_CHIP_NONE && !ls_mesh_listen_only(); }
+/* What START will tune to, before the radio has been set. */
+static void sq_radio(ls_mesh_radio_t *rc)
+{
+    ls_mesh_get_radio(rc);
+    ls_lora_cfg_t d;
+    ls_lora_cfg_default(&d);
+    if (!rc->freq_hz) rc->freq_hz = d.freq_hz;
+    if (!rc->sf) rc->sf = d.sf;
+}
+
+/* Nothing said yet: what the radio is set to, and who this unit knows. */
+static void sq_idle(tui_surface *sf, tui_rect r, uint32_t now, bool nodes)
+{
+    ls_mesh_radio_t rc;
+    sq_radio(&rc);
+    char t[64], u[24];
+    int y = r.y;
+    tui_put_str(sf, r, r.x + 1, y, ls_tr(nodes ? "No nodes heard yet" : "No messages yet"), SQ_BRIGHT(TUI_WHITE));
+    y += 2;
+    if (!sq_no_lora()) {
+        snprintf(u, sizeof(u), "%s", ls_mesh_band_name(ls_mesh_band_current()));
+        sq_rule(sf, r, y++, "RADIO", u, TUI_GREEN);
+        snprintf(t, sizeof(t), "%.3f MHz", rc.freq_hz / 1e6);
+        tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(TUI_GREEN));
+        if (!rc.bw_hz) snprintf(t, sizeof(t), "SF%d", rc.sf);
+        else snprintf(t, sizeof(t), "SF%d  %.4g kHz  4/%d", rc.sf, rc.bw_hz / 1e3, rc.cr);
+        if (rc.bw_hz && !ls_mesh_listen_only()) snprintf(t + strlen(t), sizeof(t) - strlen(t), "  %d dBm", rc.power_dbm);
+        tui_put_str(sf, r, r.x + 14, y++, t, SQ_INK(TUI_WHITE));
+    } else sq_rule(sf, r, y++, "THIS NODE", "", TUI_GREEN);
+    tui_put_str(sf, r, r.x + 1, y, ls_tr("known as"), SQ_INK(TUI_WHITE));
+    tui_put_str(sf, r, r.x + 14, y++, ls_mesh_name(), SQ_BRIGHT(TUI_YELLOW));
+    tui_put_str(sf, r, r.x + 1, y, ls_tr("channels"), SQ_INK(TUI_WHITE));
+    const int cn = ls_mesh_channels(s_chan_buf, LS_MESH_MAX_CHANNELS);
+    for (int i = 0, x = r.x + 14; i < cn; i++) {
+        if (!s_chan_buf[i].psk[0] && !s_chan_buf[i].name[0]) continue;
+        const char *nm = s_chan_buf[i].name;
+        snprintf(t, sizeof(t), "%s%.15s", nm[0] == '#' ? "" : "#", nm);
+        tui_put_str(sf, r, x, y, t, SQ_INK(i == ls_mesh_channel_active() ? TUI_CYAN | TUI_BRIGHT : TUI_CYAN));
+        x += (int)strlen(t) + 1;
+    }
+    y += 2;
+    const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
+    if (!n) return;
+    snprintf(u, sizeof(u), "%d", n);
+    sq_rule(sf, r, y++, "KNOWN NODES", u, TUI_MAGENTA);
+    for (int i = 0; i < n && y < r.y + r.h; i++, y++) {
+        const ls_mesh_peer_t *p = &s_peer_buf[i];
+        snprintf(t, sizeof(t), "%.16s", p->name[0] ? p->name : p->id);
+        tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(sq_node_hue(i)));
+        if (sq_where(p, t, sizeof(t))) tui_put_str(sf, r, r.x + 19, y, t, SQ_INK(TUI_WHITE));
+        if (p->last_heard) age_str(u, sizeof(u), p->last_heard, now); else snprintf(u, sizeof(u), "saved");
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(u), y, u, SQ_INK(TUI_WHITE));
+    }
 }
 
 static void draw_feed(tui_surface *sf, tui_rect r, uint32_t now, bool with_box)
@@ -633,27 +877,31 @@ static void draw_feed(tui_surface *sf, tui_rect r, uint32_t now, bool with_box)
     }
     const int n = s_ib_n;
     s_mixed = th && (th->nets & (th->nets - 1));
+    if (!n && ls_tui_is_square()) { sq_idle(sf, tui_rect_make(r.x + 1, top, r.w - 2, rows), now, false); return; }
     if (!n) {
         tui_put_str(sf, r, r.x + 2, top + 1, ls_tr("no messages yet"),
                     A(DIM_FG, TUI_BLACK));
+        const int wide = r.w - 3;
         tui_put_str(sf, r, r.x + 2, top + 3,
-                    ls_tr(chat_locked()     ? "only this node can read what is sent here."
+                    ls_fit(wide, ls_tr(chat_locked() ? "only this node can read what is sent here."
                     : conv_private()  ? "only holders of this channel's key can read it."
                                       : "anything sent here is readable by"),
+                    ls_tr(chat_locked() ? "only this node can read it." : conv_private() ? "only key holders can read." : "sent here, read by every")),
                     A(DIM_FG, TUI_BLACK));
         if (!conv_private())
-            tui_put_str(sf, r, r.x + 2, top + 4, ls_tr("every MeshCore node in range."),
+            tui_put_str(sf, r, r.x + 2, top + 4, ls_fit(wide, ls_tr("every MeshCore node in range."), ls_tr("MeshCore node in range.")),
                         A(DIM_FG, TUI_BLACK));
         /* Where to start, while the feed has room for it. */
-        static const struct { const char *key, *what; } HOW[] = {
-            { "/start", "bring the mesh radio up" },
-            { "type", "a message; ENTER sends it" },
-            { "NODES", "who has been heard, and how far" },
-            { "/help", "every command" },
+        const bool kb = ls_tui_keys_shown();
+        const struct { const char *key, *what, *brief; } HOW[] = {
+            { kb ? "/start" : "OPTIONS", kb ? "bring the mesh radio up" : "start the mesh radio", "start the radio" },
+            { "type", kb ? "a message; ENTER sends it" : "a message, then send it", "a message to send" },
+            { "NODES", "who has been heard, and how far", "who has been heard" },
+            { "/help", "every command", "every command" },
         };
         for (int i = 0; i < (int)(sizeof(HOW) / sizeof(HOW[0])) && top + 6 + i < top + rows; i++) {
             tui_put_str(sf, r, r.x + 2, top + 6 + i, HOW[i].key, A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
-            tui_put_str(sf, r, r.x + 10, top + 6 + i, ls_tr(HOW[i].what), A(TUI_WHITE, TUI_BLACK));
+            tui_put_str(sf, r, r.x + 10, top + 6 + i, ls_fit(wide - 8, ls_tr(HOW[i].what), ls_tr(HOW[i].brief)), A(TUI_WHITE, TUI_BLACK));
         }
         return;
     }
@@ -689,7 +937,11 @@ static void draw_feed(tui_surface *sf, tui_rect r, uint32_t now, bool with_box)
         used += lines; first--;
         if (used >= rows) break;
     }
-    int y = top;
+    int y = with_box && used < rows ? top + rows - used : top;   /* the newest sits on the line it is answered from */
+    if (ls_tui_is_square() && used < rows) {
+        y = top + rows - used;
+        sq_heard(sf, tui_rect_make(r.x + 1, top, r.w - 2, rows - used), now);
+    }
     for (int i = first; i < end && y < top + rows; i++) {
         const char *text = line_text(&s_ibuf[i]);
         int off = feed_line(text, width, 0);
@@ -710,13 +962,6 @@ static void draw_feed(tui_surface *sf, tui_rect r, uint32_t now, bool with_box)
             tui_put_str(sf, gl, r.x + 12, y++, s_feed_line, A(DIM_FG, TUI_BLACK));
         }
     }
-    /* What the gutter marks say, on the last row while the feed leaves it
-       free: '*' and '+' read alike and nothing else on screen tells them
-       apart. ('.' and ':' are sending and queued, there a moment.) */
-    if (y < top + rows - 1)
-        tui_put_str(sf, r, r.x + 1, top + rows - 1,
-                    LS_TEXT(t_scr_mesh_feed_legend, "< in  > sent  * relayed  + acked  ! failed  @ DM"),
-                    A(FAINT_FG, TUI_BLACK));
 }
 
 static void thr_line(tui_surface *sf, int x, int y, int w, const ls_inbox_thread_t *t, bool sel)
@@ -805,13 +1050,13 @@ static void draw_compose(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st)
     tui_box(sf, r, NULL, frame);
 
     if (!app && !st->running) {
-        tui_put_str(sf, r, r.x + 2, r.y + 1, ls_tr("not running - type /start"),
+        tui_put_str(sf, r, r.x + 2, r.y + 1, ls_tr(LS_KEYS("not running - type /start", "not running - see OPTIONS")),
                     A(DIM_FG, TUI_BLACK));
         return;
     }
     if (!can) {
         tui_put_str(sf, r, r.x + 2, r.y + 1,
-                    ls_tr("disarmed - type /arm to transmit"),
+                    ls_fit(r.w - 4, ls_tr("disarmed - type /arm to transmit"), ls_tr("disarmed - type /arm")),
                     A(TUI_YELLOW, TUI_BLACK));
         return;
     }
@@ -871,7 +1116,7 @@ static void draw_compose(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st)
 
 /* A node row you can actually hit with a thumb. */
 
-static int node_row_h(bool compact) { return (compact || ls_tui_is_wide()) ? 1 : 3; }
+static int node_row_h(bool compact) { return (compact || mesh_wide()) ? 1 : 3; }
 
 /* Which node a row belongs to, from the rect the list was drawn in. Draw and
    hit test both go through this so they cannot disagree. */
@@ -879,7 +1124,7 @@ static int node_at(tui_rect r, int row)
 {
     const int rh = node_row_h(false);
     const int i = (row - r.y - 1) / rh;
-    return i >= 0 && i < (r.h - 3) / rh ? s_node_top + i : -1;
+    return i >= 0 && i < (r.h - 2) / rh ? s_node_top + i : -1;
 }
 
 static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
@@ -912,9 +1157,7 @@ static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
     }
 
     const int rh = node_row_h(compact);
-    /* The full list keeps its last interior row for the hint. The compact
-       rail has no hint and no room for one. */
-    const int rows = (r.h - (compact ? 2 : 3)) / rh;
+    const int rows = (r.h - 2) / rh;
     int first = 0;
     if (!compact && rows > 0) {
         if (n > rows &&
@@ -953,13 +1196,15 @@ static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
         if (compact) {
             /* Leave the age and signal columns clear. */
 
+            const bool slim = r.w < 18;          /* a square screen: the name and the age, no meter */
             char who[LS_MESH_PEER_NAME > 9 ? LS_MESH_PEER_NAME : 9];
             if (s_peer_buf[i].name[0])
-                snprintf(who, sizeof(who), "%.*s", r.w > 13 ? r.w - 13 : 1, s_peer_buf[i].name);
+                snprintf(who, sizeof(who), "%.*s", slim ? r.w - 7 : r.w - 13, s_peer_buf[i].name);
             else
                 snprintf(who, sizeof(who), "%.8s", s_peer_buf[i].id);
-            tui_put_str(sf, r, r.x + 2, y, who, idc);
-            tui_put_str(sf, r, r.x + r.w - 11, y, age, dim);
+            tui_put_str(sf, r, r.x + 1 + !slim, y, who, idc);
+            tui_put_str(sf, r, slim ? r.x + r.w - 1 - (int)strlen(age) : r.x + r.w - 11, y, age, dim);
+            if (slim) continue;
             sigmeter(sf, r, r.x + r.w - 6, y, 4, s_peer_buf[i].rssi, TUI_MAGENTA);
             continue;
         }
@@ -994,11 +1239,6 @@ static void draw_nodes(tui_surface *sf, tui_rect r, uint32_t now, bool compact)
             tui_put_str(sf, r, r.x + 2 + 18, y, meta, dim);
             sigmeter(sf, r, r.x + r.w - 6, y, 4, s_peer_buf[i].rssi, TUI_MAGENTA);
         }
-    }
-    if (!compact && r.h >= 4) {
-        const char *h = ls_tr(ls_tui_keyboard_mode() ? "ENTER opens the node"
-                                                : "tap a node twice to open it");
-        tui_put_str(sf, r, r.x + 2, r.y + r.h - 2, h, A(DIM_FG, TUI_BLACK));
     }
 }
 
@@ -1106,7 +1346,7 @@ static void draw_inspect(tui_surface *sf, tui_rect r)
     const ls_btn_t buttons[] = { {.label="TRACE", .value="route", .key='p'}, {.label="TELEM", .value="sensors", .key='t'},
         {.label="STATUS", .value="uptime", .key='s'}, {.label="LOGIN", .value=session ? (session->admin ? "admin" : "guest") : "guest",
         .key='l'}, {.label="OPTIONS", .value="probes", .key='o'}, {.label="BACK", .value="node", .key='b'} };
-    int bh = ls_tui_is_wide() ? 3 : 6;
+    int bh = mesh_wide() ? 3 : 6;
     s_inspect_buttons = tui_rect_make(in.x, in.y + in.h - bh, in.w, bh);
     ls_btn_bar_raised(sf, s_inspect_buttons, buttons, INSPECT_BTNS, -1);
     int bottom = s_inspect_buttons.y;
@@ -1188,10 +1428,12 @@ static void draw_inspect(tui_surface *sf, tui_rect r)
         ls_safe_line(sf, s_inspect_content, y++, line, A(DIM_FG, TUI_BLACK));
     }
     int max_scroll = y + s_inspect_scroll - bottom;
-    if (max_scroll > 0) ls_safe_line(sf, s_inspect_content, y++, ls_tr("UP/DOWN or tap top/bottom to scroll"), LS_ATTR_DIM);
     if (max_scroll < 0) max_scroll = 0;
     if (s_inspect_scroll > max_scroll) s_inspect_scroll = max_scroll;
 }
+
+/* A node's keys are three rows each: side by side where the page is short. */
+static int act_cols(int w) { return !mesh_wide() ? 1 : w >= 60 ? DETAIL_ACTS : DETAIL_ACTS / 2; }
 
 static void draw_detail(tui_surface *sf, tui_rect r, uint32_t now)
 {
@@ -1206,7 +1448,6 @@ static void draw_detail(tui_surface *sf, tui_rect r, uint32_t now)
         ls_tui_invalidate();
     }
 
-    const bool wide = ls_tui_is_wide();
     const uint8_t dim   = A(DIM_FG, TUI_BLACK);
     const uint8_t faint = A(FAINT_FG, TUI_BLACK);
     const uint8_t val   = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
@@ -1220,7 +1461,7 @@ static void draw_detail(tui_surface *sf, tui_rect r, uint32_t now)
         tui_put_str(sf, r, r.x + 2, r.y + 2, s_detail_id, val);
         tui_put_str(sf, r, r.x + 2, r.y + 4,
                     ls_tr("this node has dropped out of the list"), dim);
-        tui_put_str(sf, r, r.x + 2, r.y + 6, ls_tr("ESC goes back"), faint);
+        tui_put_str(sf, r, r.x + 2, r.y + 6, ls_tr(LS_KEYS("ESC goes back", "BACK returns")), faint);
         return;
     }
     const ls_mesh_peer_t *p = &s_peer_buf[idx];
@@ -1320,7 +1561,7 @@ static void draw_detail(tui_surface *sf, tui_rect r, uint32_t now)
            chart is the last thing on the page precisely so it can have
            them: a tall chart of the same six samples reads a great deal
            better than a short one. */
-        const int acts_h = (wide ? 1 : 3) * DETAIL_ACTS + 1;
+        const int acts_h = 3 * (DETAIL_ACTS / act_cols(r.w)) + 1;
         const int gh = (r.y + r.h - 1 - acts_h) - y - 1;
         if (gh >= 5) {
             const int nev = ls_mesh_events(s_ev_buf, LS_MESH_MAX_EVENTS);
@@ -1375,12 +1616,13 @@ static void draw_detail(tui_surface *sf, tui_rect r, uint32_t now)
         }
     }
 
-    const int ah = wide ? 1 : 3;
-    const int need = DETAIL_ACTS * ah + 1;
+    const int ah = 3, across = act_cols(r.w);
+    const int need = DETAIL_ACTS / across * ah + 1;
     int ay = r.y + r.h - 1 - need;
     if (ay < y) ay = y;
-    for (int i = 0; i < DETAIL_ACTS && ay + (i + 1) * ah < r.y + r.h; i++) {
-        const tui_rect a = tui_rect_make(r.x + 2, ay + i * ah, r.w - 4, ah);
+    const int aw = (r.w - 4 - (across - 1)) / across;
+    for (int i = 0; i < DETAIL_ACTS && ay + (i / across + 1) * ah < r.y + r.h; i++) {
+        const tui_rect a = tui_rect_make(r.x + 2 + i % across * (aw + 1), ay + i / across * ah, aw, ah);
         s_act_rect[i] = a;
         const bool live = (i != 2) || p->has_loc;
         /* A pressed button is filled and its label goes to black on
@@ -1927,10 +2169,13 @@ static void page_tabs(tui_surface *sf, tui_rect r)
     tui_fill(sf, s_opt_tab, ' ', A(TUI_WHITE, TUI_BLACK));
     tui_put_str(sf, r, x + 1, r.y, ls_tr("OPTIONS"), A(TUI_CYAN, TUI_BLACK));
     x += 9;
-    if (s_flash_ttl > 0)
-        tui_put_str(sf, r, x + 2, r.y, s_flash, A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-    else
-        tui_put_str(sf, r, x + 2, r.y, ls_tr("/help for commands"),
+    if (s_flash_ttl > 0) {
+        /* Longer than the room left: over the tabs, for the moment it shows. */
+        int at = r.x + r.w - (int)strlen(s_flash);
+        if (at > x + 2) at = x + 2;
+        tui_put_str(sf, r, at < r.x ? r.x : at, r.y, s_flash, A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    } else
+        tui_put_str(sf, r, x + 2, r.y, ls_fit(r.x + r.w - x - 2, ls_tr("/help for commands"), "/help"),
                     A(DIM_FG, TUI_BLACK));
 }
 
@@ -1949,7 +2194,7 @@ static void draw_landscape(tui_surface *sf, tui_rect area,
         /* Feed and a compact node rail. The rail is a quarter of the width -
            enough for a name and a signal meter, which is what you glance at
            while typing. */
-        const int railw = body.w / 4 < 28 ? body.w / 4 : 28;   /* 22 cut TILTON ROOM to TILTON RO */
+        const int railw = body.w < 60 ? 15 : body.w / 4 < 28 ? body.w / 4 : 28;   /* 22 cut HARBOR ROOM to HARBOR RO */
         const int scopeh = body.h >= 14 ? 5 : 0;   /* only when there is room */
         tui_rect feed = tui_rect_make(body.x, body.y, body.w - railw, body.h - 3);
         tui_rect comp = tui_rect_make(body.x, body.y + feed.h, body.w - railw, 3);
@@ -1990,14 +2235,283 @@ static void draw_landscape(tui_surface *sf, tui_rect area,
     }
 }
 
+/* ------------------------------------------------------- a square face -- */
+
+/* The conversation, or the nodes, has the glass. One row says which page and
+   how the radio is; three rows at the bottom are what a thumb wants next. The
+   rest of the keys are on the bottom sheet. */
+enum { SQ_K_PAGE, SQ_K_RUN, SQ_K_ARM, SQ_K_ADVERT, SQ_K_RADIO, SQ_K_OPT, SQ_KEYS };
+static tui_rect s_sq_tab[PAGE__COUNT];
+
+static void sq_say(tui_surface *sf, tui_rect r, int y)
+{
+    if (s_flash_ttl <= 0 || !s_flash[0]) return;
+    char l[2][64];
+    const int k = ls_wrap_text(s_flash, r.w - 6 < 60 ? r.w - 6 : 60, (char *)l, sizeof(l[0]), 2);
+    for (int i = 0; i < k; i++) {
+        char t[68];
+        snprintf(t, sizeof(t), "  %.60s  ", l[i]);
+        tui_put_str(sf, r, r.x + (r.w - (int)strlen(t)) / 2, y - k + 1 + i, t, SQ_BRIGHT(TUI_YELLOW));
+    }
+}
+
+static void sq_nodes(tui_surface *sf, tui_rect r, const ls_mesh_stats_t *st, uint32_t now)
+{
+    const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS), nev = ls_mesh_events(s_ev_buf, LS_MESH_MAX_EVENTS);
+    if (s_sel >= n) s_sel = n ? n - 1 : 0;
+    if (!n) { sq_idle(sf, r, now, true); return; }
+    const char *over;
+    char t[48], u[24];
+    const uint32_t span = sq_ev_span(nev, now, &over);
+    snprintf(t, sizeof(t), "last %s", over);
+    sq_rule(sf, r, r.y, "HEARD", nev ? t : "", TUI_MAGENTA);
+    const tui_rect list = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
+    const int rows = list.h / 3;
+    s_node_rect = list;
+    (void)ls_drag_scroll(&s_node_drag, list, 3, &s_node_top, n, rows);
+    if (s_node_top > n - rows) s_node_top = n - rows;
+    if (s_node_top < 0) s_node_top = 0;
+    int y = list.y;
+    for (int i = s_node_top; i < n && i < s_node_top + rows; i++, y += 3) {
+        const ls_mesh_peer_t *p = &s_peer_buf[i];
+        const uint8_t hue = sq_node_hue(i);
+        const int right = r.x + r.w - 1;
+        snprintf(t, sizeof(t), "%.18s", p->name[0] ? p->name : p->id);
+        tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(hue));
+        if (p->last_heard) {
+            snprintf(t, sizeof(t), "%.0f dBm", (double)p->rssi);
+            tui_put_str(sf, r, right - 6 - (int)strlen(t), y, t, SQ_BRIGHT(TUI_WHITE));
+            sigmeter(sf, r, right - 5, y, 5, p->rssi, hue);
+            age_str(u, sizeof(u), p->last_heard, now);
+        } else snprintf(u, sizeof(u), "saved");
+        tui_put_str(sf, r, r.x + 1, y + 1, role_word(p->type), SQ_INK(TUI_WHITE));
+        if (sq_where(p, t, sizeof(t))) tui_put_str(sf, r, r.x + 15, y + 1, t, SQ_INK(TUI_CYAN));
+        tui_put_str(sf, r, right - (int)strlen(u), y + 1, u, SQ_INK(TUI_WHITE));
+        sq_lane(sf, tui_rect_make(r.x + 1, y + 2, r.w - 2, 1), i, nev, n, span, now, SQ_INK(hue));
+    }
+    /* What the channel sounds like, in the rows the list leaves: ten looks a
+       second, newest at the right, on the radio's own fixed scale. */
+    const tui_rect g = tui_rect_make(r.x + 1, y + 1, r.w - 2, r.y + r.h - y - 1);
+    if (!st->running || g.h < 2) return;
+    const int want = g.w * 2 < LS_MESH_SCOPE_N ? g.w * 2 : LS_MESH_SCOPE_N;
+    const int k = ls_mesh_scope(s_scope_buf, want);
+    float last = 0;
+    int was = -1;
+    for (int i = 0; i < k; i++) {
+        const float v = s_scope_buf[i];
+        if (v == 0.0f) { was = -1; continue; }
+        const int dy = g.h * 4 - 1 - (int)((v < -130 ? 0 : v > -30 ? 100 : v + 130) / 100 * (float)(g.h * 4 - 1));
+        const int dx = g.w * 2 - k + i;
+        sq_stem(sf, g, dx, was < 0 || dy == was ? dy : was < dy ? was + 1 : was - 1, dy, SQ_BRIGHT(v > -75 ? TUI_YELLOW : TUI_GREEN));
+        was = dy;
+        last = v;
+    }
+    snprintf(t, sizeof(t), "%.0f dBm", (double)last);
+    sq_rule(sf, r, y, "CHANNEL NOW", last != 0.0f ? t : "", TUI_GREEN);
+}
+
+/* One node: how it is heard, where it is, and every frame of it in the log. */
+static void sq_detail(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS), i = detail_index(n);
+    if (i < 0) { tui_put_str(sf, r, r.x + 2, r.y + 2, ls_tr("no longer in the list"), SQ_INK(TUI_WHITE)); return; }
+    const ls_mesh_peer_t *p = &s_peer_buf[i];
+    const uint8_t hue = sq_node_hue(i);
+    char t[72], a[8], b[8];
+    int y = r.y;
+    snprintf(t, sizeof(t), "%d / %d", i + 1, n);
+    sq_rule(sf, r, y++, p->name[0] ? p->name : "UNNAMED", t, hue);
+    tui_put_str(sf, r, r.x + 1, y, p->id, SQ_BRIGHT(TUI_WHITE));
+    tui_put_str(sf, r, r.x + 19, y++, role_word(p->type), SQ_INK(TUI_WHITE));
+    if (p->last_heard) {
+        age_str(a, sizeof(a), p->last_heard, now);
+        age_str(b, sizeof(b), p->first_heard, now);
+        snprintf(t, sizeof(t), "%.0f dBm   SNR %.1f dB", (double)p->rssi, (double)p->snr);
+        tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(hue));
+        sigmeter(sf, r, r.x + r.w - 8, y++, 7, p->rssi, hue);
+        snprintf(t, sizeof(t), "heard %s ago, %lu adverts in %s", a, (unsigned long)p->adverts, b);
+        tui_put_str(sf, r, r.x + 1, y++, t, SQ_INK(TUI_WHITE));
+    } else tui_put_str(sf, r, r.x + 1, y++, ls_tr("saved, not heard yet"), SQ_INK(TUI_WHITE));
+    if (p->has_loc) {
+        const bool far = sq_where(p, t, sizeof(t));
+        if (far) tui_put_str(sf, r, r.x + 1, y, t, SQ_BRIGHT(TUI_CYAN));
+        snprintf(t, sizeof(t), "%.5f %.5f", p->lat_e6 / 1e6, p->lon_e6 / 1e6);
+        tui_put_str(sf, r, far ? r.x + 19 : r.x + 1, y++, t, SQ_INK(TUI_WHITE));
+    }
+    /* What identifies it, to check against another device. */
+    for (int k = 0; k < 2; k++, y++)
+        for (int j = 0; j < 16; j++) {
+            snprintf(t, sizeof(t), "%02x", p->pub_key[k * 16 + j]);
+            tui_put_str(sf, r, r.x + 1 + j * 2 + j / 4, y, t, LS_ATTR_FAINT);
+        }
+    const int keys = r.y + r.h - 7;
+    /* Its frames, oldest at the left, each as tall as it was strong. */
+    const int nev = ls_mesh_events(s_ev_buf, LS_MESH_MAX_EVENTS);
+    int nh = 0;
+    uint32_t oldest = 0;
+    for (int k = 0; k < nev; k++) if (sq_who(&s_ev_buf[k], n) == i) { nh++; oldest = s_ev_buf[k].t; }
+    const tui_rect g = tui_rect_make(r.x + 6, y + 1, r.w - 7, keys - y - 1);
+    if (nh && g.h > 1) {
+        age_str(a, sizeof(a), oldest, now);
+        snprintf(t, sizeof(t), "%d %s, %s", nh, nh == 1 ? "frame" : "frames", a);
+        sq_rule(sf, r, y, "SIGNAL", t, hue);
+        tui_put_str(sf, r, r.x + 1, g.y, "-40", LS_ATTR_FAINT);
+        tui_put_str(sf, r, r.x + 1, g.y + g.h - 1, "-120", LS_ATTR_FAINT);
+        const int pitch = g.w * 2 / nh > 8 ? 8 : g.w * 2 / nh;
+        for (int k = 0, at = 0; k < nev; k++) {
+            const ls_mesh_event_t *e = &s_ev_buf[k];
+            if (sq_who(e, n) != i) continue;
+            float f = (e->rssi + 120.0f) / 80.0f;
+            f = f < 0 ? 0 : f > 1 ? 1 : f;
+            const int x = g.w * 2 - 2 - at++ * pitch, top = (int)((1.0f - f) * (float)(g.h * 4 - 1));
+            const uint8_t ink = SQ_BRIGHT(f > 0.55f ? TUI_GREEN : f > 0.30f ? TUI_YELLOW : TUI_RED);
+            sq_stem(sf, g, x, g.h * 4 - 1, top, ink);
+            if (pitch > 3) sq_stem(sf, g, x + 1, g.h * 4 - 1, top, ink);
+        }
+    }
+    static const uint8_t KH[DETAIL_ACTS] = { TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA };
+    for (int k = 0; k < DETAIL_ACTS; k++) {
+        const bool dead = k == 2 && !p->has_loc;
+        const int w = k < 2 ? r.w * 3 / 5 : r.w / 2;    /* writing to it is what the page is for */
+        s_act_rect[k] = tui_rect_make(r.x + (k & 1) * w, k < 2 ? keys : keys + 4, k & 1 ? r.w - w : w - 1, k < 2 ? 4 : 3);
+        if (!k) snprintf(t, sizeof(t), "%s", ls_mesh_listen_only() ? "receive only" : ls_mesh_tx_enabled() ? "transmitter armed" : "transmitter off");
+        sq_key(sf, r, s_act_rect[k], ACT_NAME[k], !k ? t : dead ? "no position" : NULL, dead ? TUI_BLACK : KH[k],
+               k == s_act_pressed && s_act_press_ttl > 0);
+    }
+}
+
+static void draw_square(tui_surface *sf, tui_rect a, const ls_mesh_stats_t *st, uint32_t now)
+{
+    char t[48];
+    const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
+    snprintf(t, sizeof(t), "%s %d", ls_tr(PAGE_NAMES[PAGE_NODES]), n);
+    sq_tabs(sf, a, (const char *const[PAGE__COUNT]){ PAGE_NAMES[PAGE_CHAT], t }, PAGE__COUNT, (int)s_page, NULL, s_sq_tab);
+    const bool none = sq_no_lora();
+    const char *w = !none ? state_word(st) : s_page == PAGE_CHAT ? "" : "NO LORA RADIO";
+    const int meter = st->running && st->rx_packets ? 6 : 0;
+    tui_put_str(sf, a, a.x + a.w - 1 - meter - (int)strlen(w), a.y + 1, w, SQ_BRIGHT(none ? TUI_YELLOW : state_hue(st)));
+    if (meter) sigmeter(sf, a, a.x + a.w - 6, a.y + 1, 5, st->last_rssi, state_hue(st));
+
+    const ls_btn_t deck[SQ_KEYS] = {
+        { .label = s_page == PAGE_CHAT ? "NODES" : "CHAT" },
+        { .label = none ? "RADIOS" : st->running ? "STOP" : "START", .value = none ? "fitted" : "mesh", .on = st->running },
+        { .label = st->tx_enabled ? "DISARM" : "ARM TX", .on = st->tx_enabled, .dim = !st->running || ls_mesh_listen_only() },
+        { .label = "ADVERT", .value = "say hello", .dim = !st->tx_enabled },
+        { .label = "RADIO", .value = "band, SF" },
+        { .label = "OPTIONS", .key = 'o' },
+    };
+    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h, a.w, 0), deck, SQ_KEYS, -1, LS_BTN_SLOT_QUICK);
+
+    tui_rect body = tui_rect_make(a.x, a.y + 3, a.w, a.h - 3);
+    if (s_page == PAGE_NODES && s_detail) {
+        if (s_inspect_page) draw_inspect(sf, body); else sq_detail(sf, body, now);
+        sq_say(sf, a, a.y + 3);
+        return;
+    }
+    /* The bottom four rows: START, or the line to type on and its key. */
+    const bool app = dest_net() != LS_NODE_NET_MESHCORE;
+    const bool line = s_page == PAGE_CHAT && ((st->running && !ls_mesh_listen_only()) || app);
+    if (!st->running || line) body.h -= 4;
+    const tui_rect low = tui_rect_make(a.x, a.y + a.h - 4, a.w, 4);
+    if (s_page == PAGE_NODES) {
+        sq_nodes(sf, body, st, now);
+    } else {
+        if (thr_multi()) { draw_strip(sf, tui_rect_make(body.x, body.y, body.w, 1)); body.y++; body.h--; }
+        draw_feed(sf, body, now, true);
+        ls_mesh_radio_t rc;
+        sq_radio(&rc);
+        if (none) snprintf(t, sizeof(t), " NO LORA RADIO ");
+        else snprintf(t, sizeof(t), " %.3f MHz ", rc.freq_hz / 1e6);
+        tui_put_str(sf, body, body.x + body.w - 2 - (int)strlen(t), body.y, t, SQ_INK(TUI_CYAN));
+        const int foot = body.y + body.h - 1;
+        char br[64];
+        uint8_t ba = SQ_INK(TUI_WHITE);
+        if (s_flash_ttl > 0) {
+            /* what was just said has the line for its moment */
+        } else if (bridge_line(br, sizeof(br), true, &ba)) {
+            snprintf(t, sizeof(t), " %.40s ", br);
+            tui_put_str(sf, body, body.x + 2, foot, t, ba);
+        } else if (st->running) {
+            const unsigned long v[2] = { (unsigned long)st->rx_packets, (unsigned long)st->tx_packets };
+            int fx = body.x + 2;
+            for (int i = 0; i < (ls_mesh_listen_only() ? 1 : 2); i++) {
+                snprintf(t, sizeof(t), " %lu %s ", v[i], i ? "sent" : "heard");
+                tui_put_str(sf, body, fx, foot, t, SQ_BRIGHT(i ? TUI_YELLOW : TUI_GREEN));
+                fx += (int)strlen(t) + 1;
+            }
+            if (st->rx_packets) {
+                snprintf(t, sizeof(t), " %.0f dBm  SNR %.1f ", (double)st->last_rssi, (double)st->last_snr);
+                tui_put_str(sf, body, body.x + body.w - 2 - (int)strlen(t), foot, t, SQ_INK(TUI_WHITE));
+            }
+        }
+    }
+    sq_say(sf, a, body.y + body.h - 1);
+    if (!line) {
+        if (st->running) return;
+        s_tx_rect = low;
+        if (none) { sq_key(sf, a, low, "RADIOS", "what is fitted", TUI_YELLOW, false); return; }
+        ls_mesh_radio_t rc;
+        sq_radio(&rc);
+        snprintf(t, sizeof(t), "%.3f MHz SF%d%s", rc.freq_hz / 1e6, rc.sf, ls_mesh_listen_only() ? " on the W16" : "");
+        sq_key(sf, a, low, ls_mesh_listen_only() ? "LISTEN" : "START MESH", t, TUI_GREEN, false);
+        return;
+    }
+    const int kw = app ? s_compose_len ? 10 : 0 : 10;
+    const tui_rect c = tui_rect_make(low.x, low.y, low.w - kw, 4);
+    const bool can = app || st->tx_enabled;
+    s_compose_rect = c;
+    tui_fill(sf, c, ' ', SQ_INK(TUI_WHITE));
+    ls_rframe(sf, a, c, '-', SQ_BRIGHT(can ? TUI_GREEN : TUI_YELLOW));
+    s_lock_chip = tui_rect_make(0, -1, 0, 0);
+    int tx = c.x + 2;
+    uint8_t at;
+    char nm[40];
+    if (chip_label(nm, sizeof(nm), &at)) {
+        snprintf(t, sizeof(t), " %.12s ", nm);
+        tui_put_str(sf, c, c.x + 1, c.y + 1, t, at);
+        tx = c.x + 2 + (int)strlen(t);
+        s_lock_chip = tui_rect_make(c.x, c.y, (int)strlen(t) + 1, 4);
+    }
+    /* Two lines of what is being written, its end always in sight, and the
+       caret. Empty, it says where the words would go. */
+    const int room = c.x + c.w - 2 - tx > 46 ? 46 : c.x + c.w - 2 - tx;
+    int from[2] = {0, 0}, upto[2] = {0, 0}, lines = 0;
+    for (int at0 = 0; at0 < s_compose_len && room > 3;) {     /* broken at spaces, the last two kept */
+        int stop, next = ls_textbuf_line(s_compose, s_compose_len, at0, room, &stop);
+        if (lines == 2) { from[0] = from[1]; upto[0] = upto[1]; lines = 1; }
+        from[lines] = at0; upto[lines++] = stop;
+        if (next <= at0) break;
+        at0 = next;
+    }
+    if (lines) upto[lines - 1] = s_compose_len;
+    for (int i = 0; i < (lines ? lines : 1) && room > 0; i++) {
+        const char *s = s_compose + from[i];
+        if (!s_compose_len && s_lock_chip.h <= 0) {
+            const int cn = ls_mesh_channels(s_chan_buf, LS_MESH_MAX_CHANNELS), ci = ls_mesh_channel_active();
+            snprintf(nm, sizeof(nm), "#%.24s ", ci >= 0 && ci < cn ? s_chan_buf[ci].name : "public");
+            s = nm;
+        } else if (!s_compose_len) s = "";
+        snprintf(t, sizeof(t), "%.*s", lines && upto[i] - from[i] < room ? upto[i] - from[i] : room, s);
+        tui_put_str(sf, c, tx, c.y + 1 + i, t, s_compose_len ? SQ_BRIGHT(TUI_WHITE) : SQ_INK(TUI_CYAN));
+        const int len = (int)strlen(t);
+        if (i + 1 >= lines && len < room) tui_put_char(sf, c, tx + len, c.y + 1 + i, '_', SQ_BRIGHT(TUI_GREEN));
+    }
+    if (!kw) return;
+    s_tx_rect = tui_rect_make(low.x + low.w - kw, low.y, kw, 4);
+    char say[16];
+    snprintf(say, sizeof(say), "%d chars", s_compose_len);
+    if (can && s_compose_len) sq_key(sf, a, s_tx_rect, "SEND", say, TUI_GREEN, false);
+    else if (st->on_air) sq_key(sf, a, s_tx_rect, "ON AIR", "sending", TUI_RED, true);
+    else sq_key(sf, a, s_tx_rect, st->tx_enabled ? "ARMED" : "ARM TX", st->tx_enabled ? "tx on" : "tx off", st->tx_enabled ? TUI_RED : TUI_YELLOW, st->tx_enabled);
+}
+
 /* --------------------------------------------------------------- portrait */
 
 static void draw_portrait(tui_surface *sf, tui_rect area,
                           const ls_mesh_stats_t *st, uint32_t now)
 {
-    const uint8_t dim = A(DIM_FG, TUI_BLACK);
-    const uint8_t val = A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
 
+    if (ls_tui_is_square()) { draw_square(sf, area, st, now); return; }
     const int armed_rows = 4;
 
     /* Three rows, because one row of a 10x17 cell is a 3 mm target
@@ -2039,56 +2553,11 @@ static void draw_portrait(tui_surface *sf, tui_rect area,
     } else {
         int y = body.y;
 
-        /* Identity block: the icon makes the screen recognisable across a
-           bench before any of the text is legible. */
-        ls_icon_draw(sf, body, body.x + 1, y, LS_ICON_MESH,
-                     A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, body, body.x + LS_ICON_COLS + 3, y + 1,
-                    ls_mesh_name(), val);
-        tui_put_str(sf, body, body.x + LS_ICON_COLS + 3, y + 3,
-                    ls_tr(st->running ? st->self_id : "--------"), dim);
-        pulse_at(sf, body, body.x + body.w - 5, y + 3);
-        y += LS_ICON_ROWS + 1;
-
-        /* State, as the biggest thing on the screen, on a shaded band. */
-        {
-            const char *w = state_word(st);
-            tui_rect band = tui_rect_make(body.x, y, body.w, 3);
-            tui_fill(sf, band, LS_TUI_SHADE_25, A(state_hue(st), TUI_BLACK));
-            tui_put_str(sf, body, body.x + (body.w - (int)strlen(w)) / 2,
-                        y + 1, w, A(state_hue(st) | TUI_BRIGHT, TUI_BLACK));
-            y += 4;
-        }
-
-        /* Counters and signal, one line each, large. */
-        {
-            char a[24], b[24];
-            snprintf(a, sizeof(a), "%lu", (unsigned long)st->rx_packets);
-            snprintf(b, sizeof(b), "%lu", (unsigned long)st->tx_packets);
-            tui_put_str(sf, body, body.x + 2,              y, ls_tr("HEARD"), dim);
-            tui_put_str(sf, body, body.x + body.w / 2 + 1, y, ls_tr("SENT"),  dim);
-            tui_put_str(sf, body, body.x + 2,              y + 1,
-                        ls_tr(st->running ? a : "--"), val);
-            tui_put_str(sf, body, body.x + body.w / 2 + 1, y + 1,
-                        ls_tr(st->running ? b : "--"), val);
-            y += 2;
-            if (st->running && st->rx_packets) {
-                char sig[32];
-                snprintf(sig, sizeof(sig), "%.0f dBm  SNR %.1f",
-                         (double)st->last_rssi, (double)st->last_snr);
-                tui_put_str(sf, body, body.x + 2, y, sig, dim);
-                sigmeter(sf, body, body.x + body.w - 7, y, 5, st->last_rssi,
-                         TUI_GREEN);
-                y += 1;
-            }
-            char br[64];
-            uint8_t ba;
-            if (bridge_line(br, sizeof(br), body.w < 46, &ba)) {
-                tui_put_str(sf, body, body.x + 2, y, br, ba);
-                y += 1;
-            }
-            y += 1;
-        }
+        const int near = body.h >= 40 ? 8 : 0;
+        draw_on_air(sf, tui_rect_make(body.x, y, body.w, 7), st);
+        y += 7;
+        if (near) draw_ladder(sf, tui_rect_make(body.x, y, body.w, near), now);
+        y += near;
 
         /* The compose target sits at the bottom of the page, where a chat window's compose line always is, and the feed takes what is left above it. */
 
@@ -2285,7 +2754,7 @@ static void draw(tui_surface *sf, tui_rect area)
     for (int i = 0; i < DETAIL_ACTS; i++) s_act_rect[i] = tui_rect_make(0, -1, 0, 0);
 
     const uint32_t now = screen_now();
-    if (ls_tui_is_wide()) draw_landscape(sf, area, &st, now);
+    if (mesh_wide()) draw_landscape(sf, area, &st, now);
     else                  draw_portrait(sf, area, &st, now);
 }
 
@@ -2303,7 +2772,8 @@ static void act_stop(void)
 
 static void act_set_tx(bool on)
 {
-    if (!ls_mesh_running()) { flash(LS_TEXT(t_scr_mesh_not_running_start, "not running - /start")); return; }
+    if (!ls_mesh_running()) { flash(LS_KEYS(LS_TEXT(t_scr_mesh_not_running_start, "not running - /start"), "not running - see OPTIONS")); return; }
+    if (on && ls_mesh_listen_only()) { flash("receive only"); return; }
     ls_mesh_set_tx(on);
     flash(on ? "TRANSMIT ARMED" : "transmit disarmed");
 }
@@ -2323,7 +2793,7 @@ static bool act_send(void)
         s_compose_len = 0; s_compose[0] = 0;
         return true;
     }
-    if (!ls_mesh_running()) { flash(LS_TEXT(t_scr_mesh_not_running_start_draft, "not running - /start; draft kept")); return true; }
+    if (!ls_mesh_running()) { flash(LS_KEYS(LS_TEXT(t_scr_mesh_not_running_start_draft, "not running - /start; draft kept"), "not running, draft kept - see OPTIONS")); return true; }
 
     char id[17] = "";
     if (peer) snprintf(id, sizeof(id), "%016llX", (unsigned long long)peer);
@@ -2338,7 +2808,7 @@ static bool act_send(void)
     } else {
         err = ls_mesh_send_text_on(t ? t->chan : conv_chan(), s_compose);
     }
-    if (err == ESP_ERR_NOT_ALLOWED) { flash(LS_TEXT(t_scr_mesh_disarmed_type_arm, "disarmed - type /arm")); return true; }
+    if (err == ESP_ERR_NOT_ALLOWED) { flash(ls_tui_is_square() ? "kept: ARM TX, then SEND" : LS_TEXT(t_scr_mesh_disarmed_type_arm, "disarmed - type /arm")); return true; }
     if (err == ESP_ERR_NOT_FOUND)   { flash(LS_TEXT(t_scr_mesh_that_node_is_not, "that node is not in the list")); return true; }
     if (err != ESP_OK)              { flash("send failed"); return true; }
     flash("message queued");
@@ -2412,7 +2882,7 @@ static void detail_act(int which)
         chat_lock_to(p->id, p->name);
         s_detail = false; s_inspect_page = false;
         s_page = PAGE_CHAT;
-        flash(LS_TEXT(t_scr_mesh_chat_locked_esc_or, "chat locked - ESC or tap the name to leave"));
+        flash(LS_KEYS(LS_TEXT(t_scr_mesh_chat_locked_esc_or, "chat locked - ESC or tap the name to leave"), "chat locked - tap the name to leave"));
         return;
     case 1: {
         /* The backend takes the whole public key: the 16-character id
@@ -2817,11 +3287,81 @@ static bool key(ls_tk_t k, char ch)
     }
 }
 
+/* A square face. One tap opens a node: the left edge is the way back. */
+static bool sq_deck(int i)
+{
+    switch (i) {
+    case SQ_K_PAGE:
+        s_page = s_page == PAGE_CHAT ? PAGE_NODES : PAGE_CHAT;
+        s_detail = false; s_inspect_page = false;
+        break;
+    case SQ_K_RUN: if (sq_no_lora()) ls_app_open_id("radios"); else ls_mesh_running() ? act_stop() : act_start_on(); break;
+    case SQ_K_ARM: act_set_tx(!ls_mesh_tx_enabled()); break;
+    case SQ_K_ADVERT: flash(ls_mesh_advertise() == ESP_OK ? "advert queued" : "arm the transmitter first"); break;
+    case SQ_K_RADIO: mesh_radio_open(); break;
+    case SQ_K_OPT: ls_opt_open(&CTX_MESH); break;
+    default: return false;
+    }
+    return true;
+}
+
+static bool touch_square(int col, int row)
+{
+    if (row >= LS_DECK_ROW) return sq_deck(ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK));
+    if (s_detail) {
+        for (int i = 0; i < DETAIL_ACTS && !s_inspect_page; i++)
+            if (tui_rect_contains(s_act_rect[i], col, row)) { detail_act(i); return true; }
+        return true;
+    }
+    if (tui_rect_contains(s_tx_rect, col, row)) {
+        if (sq_no_lora()) ls_app_open_id("radios");
+        else if (!ls_mesh_running()) act_start_on();
+        else if (s_compose_len && (ls_mesh_tx_enabled() || dest_net() != LS_NODE_NET_MESHCORE)) (void)act_send();
+        else act_set_tx(!ls_mesh_tx_enabled());
+        return true;
+    }
+    if (tui_rect_contains(s_lock_chip, col, row) && chip_tap()) return true;
+    if (tui_rect_contains(s_compose_rect, col, row)) { open_compose(); return true; }
+    if (tui_rect_contains(s_node_rect, col, row) && !ls_drag_scroll_tap_is_lift(&s_node_drag)) {
+        const int i = s_node_top + (row - s_node_rect.y) / 3, n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS);
+        if (i < n && row < s_node_rect.y + s_node_rect.h / 3 * 3) { s_sel = i; return key(LS_TK_ENTER, 0); }
+    }
+    return true;
+}
+
+/* Sideways: the next conversation from its row, the next node from a node's
+   page, the other page from anywhere else. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy;
+    if (!dx || ls_tui_compact()) return false;
+    const int d = dx < 0 ? 1 : -1;
+    if (s_page == PAGE_NODES && s_detail) {
+        if (s_inspect_page) return false;
+        const int n = ls_mesh_peers(s_peer_buf, LS_MESH_MAX_PEERS), i = detail_index(n);
+        if (i < 0 || i + d < 0 || i + d >= n) return true;
+        s_sel = i + d;
+        snprintf(s_detail_id, sizeof(s_detail_id), "%s", s_peer_buf[s_sel].id);
+        return true;
+    }
+    if (s_page == PAGE_CHAT && s_nthr && s_strip_rect.h > 0 && row <= s_strip_rect.y + 1 && col >= 0) {
+        thr_open((s_tsel + d + s_nthr) % s_nthr);
+        return true;
+    }
+    return key(d > 0 ? LS_TK_RIGHT : LS_TK_LEFT, 0);
+}
+
 static bool touch(int col, int row)
 {
 #if LS_TUI_HAS_COMPACT
     if (desk_layout()) return ls_mesh_desk_touch(col, row);
 #endif
+    for (int i = 0; i < PAGE__COUNT && ls_tui_is_square(); i++)
+        if (tui_rect_contains(s_sq_tab[i], col, row)) {
+            s_page = (mesh_page_t)i;
+            s_detail = false; s_inspect_page = false;
+            return true;
+        }
     if (s_page == PAGE_CHAT && tui_rect_contains(s_thr_rect, col, row)) {
         const int i = s_thr_top + (row - s_thr_rect.y - 1) / 2;
         if (row > s_thr_rect.y && i < s_nthr) thr_open(i);
@@ -2850,7 +3390,8 @@ static bool touch(int col, int row)
             return true;
         }
     }
-    if (!ls_tui_is_wide()) {
+    if (ls_tui_is_square()) return touch_square(col, row);
+    if (!mesh_wide()) {
         /* The page bar first: it is drawn over everything else and is the
            only way to reach NODES and OPTIONS without a keyboard. */
         if (row >= s_page_bar.y && row < s_page_bar.y + s_page_bar.h) {
@@ -2916,7 +3457,7 @@ static bool touch(int col, int row)
         if (s_tx_rect.h > 0 && row >= s_tx_rect.y &&
             row < s_tx_rect.y + s_tx_rect.h) {
             if (!ls_mesh_running()) {
-                flash(LS_TEXT(t_scr_mesh_not_running_start_it, "not running - start it in OPTIONS or type /start"));
+                flash(LS_KEYS(LS_TEXT(t_scr_mesh_not_running_start_it, "not running - start it in OPTIONS or type /start"), "not running - start it in OPTIONS"));
                 return true;
             }
             act_set_tx(!ls_mesh_tx_enabled());
@@ -2982,10 +3523,6 @@ static bool touch(int col, int row)
     return true;        /* claimed, as in portrait: a stray tap never sends */
 }
 
-/* What MESH tells the rest of the unit while nobody is looking at it. */
-
-extern const ls_tui_screen_t ls_scr_mesh;
-static uint32_t s_told_msg;
 #if LS_TUI_HAS_COMPACT
 /* For the desk layout (scr_mesh_desk.h). */
 bool ls_scr_mesh_slash(const char *text) { return slash(text); }
@@ -3030,58 +3567,6 @@ void ls_scr_mesh_dest_get(char id[17], int *chan)
 }
 #endif
 
-static bool     s_told_init;
-static uint32_t s_told_mark;
-static uint32_t s_share_seen;
-
-const char *ls_scr_mesh_tx_status(void)
-{
-    ls_mesh_stats_t st; ls_mesh_get_stats(&st);
-    return st.running && st.tx_enabled ? (st.on_air ? "MESH TX" : "MESH ARM") : NULL;
-}
-
-bool ls_scr_mesh_notice(ls_notice_t *out)
-{
-    ls_scr_map_share_poll();
-    ls_inbox_mesh_poll();
-    ls_bridge_tick();
-    out->inbox = true;
-    const uint32_t seq = ls_mesh_incoming_seq();
-    if (!s_told_init) {
-        s_told_init = true; s_told_msg = seq;
-        int n = ls_mesh_messages(s_msg_buf, LS_MESH_MAX_MSGS);
-        if(n>0) s_share_seen=s_msg_buf[n-1].id;
-        while (n > 0 && s_msg_buf[n - 1].mine) n--;
-        if (n > 0) s_told_mark = msg_mark(&s_msg_buf[n - 1]);
-        return false;
-    }
-    if (seq == s_told_msg) return false;
-    s_told_msg = seq;
-
-    int n = ls_mesh_messages(s_msg_buf, LS_MESH_MAX_MSGS);
-    bool shared=false;
-    for(int i=0;i<n;i++) {
-        if((int32_t)(s_msg_buf[i].id-s_share_seen)<=0) continue;
-        s_share_seen=s_msg_buf[i].id;
-        if(!s_msg_buf[i].mine && ls_scr_map_receive(&s_msg_buf[i],out)) shared=true;
-    }
-    if(shared) { out->inbox = true; return true; }
-    while (n > 0 && s_msg_buf[n - 1].mine) n--;
-    if (n < 1) return false;
-    const ls_mesh_msg_t *m = &s_msg_buf[n - 1];
-    uint32_t mark = msg_mark(m);
-    if (mark == s_told_mark) return false;
-    s_told_mark = mark;
-    audio_events_mesh_message(message_text(m), m->direct);
-
-    snprintf(out->title, sizeof(out->title), "%s",
-             m->direct ? "DIRECT MESSAGE" : "MESH");
-    snprintf(out->body, sizeof(out->body), "%s", m->text);
-    out->hue = TUI_CYAN;
-    out->screen = ls_tui_screen_index_of(&ls_scr_mesh);
-    return true;
-}
-
 const ls_tui_screen_t ls_scr_mesh = {
     .name = "MESH",
     .hint = "MIC arms  LEFT/RIGHT page  CHAT: ENTER send  NODES: ENTER open",
@@ -3090,6 +3575,7 @@ const ls_tui_screen_t ls_scr_mesh = {
     .draw = draw,
     .key = key,
     .touch = touch,
+    .swipe = swipe,
 #if LS_TUI_HAS_COMPACT
     .wheel = true,
 #endif

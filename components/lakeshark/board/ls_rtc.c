@@ -16,11 +16,22 @@ static const char *TAG = "ls_rtc";
 
 #if LS_HAS_RTC
 
+#if defined(LS_BOARD_RTC_RX8130)
+/* Epson RX8130CE: seconds, minutes, hours, weekday (one bit a day), day,
+   month, year. The flag register says when its supply fell too low for the
+   time to be believed. Its battery charger is left as the board set it. */
+#define REG_SECONDS    0x10
+#define REG_FLAG       0x1D
+#define FLAG_VLF       0x02
+#define REG_CONTROL0   0x1E
+#define CONTROL0_STOP  0x40
+#else
 /* Register map, NXP PCF8563 datasheet table 4. */
 #define REG_CONTROL1   0x00
 #define REG_SECONDS    0x02   /* bit 7 is VL - oscillator stopped since set */
 
 #define VL_BIT         0x80
+#endif
 
 /* The part counts years 00..99 against a century bit in the month register.
    Only 2000..2099 is representable, which outlives the hardware. */
@@ -89,6 +100,15 @@ esp_err_t ls_rtc_start(void)
         return ESP_ERR_NOT_FOUND;
     }
 
+#if defined(LS_BOARD_RTC_RX8130)
+    uint8_t c0 = 0;
+    if (rd(REG_CONTROL0, &c0, 1) == ESP_OK && (c0 & CONTROL0_STOP)) {
+        c0 &= (uint8_t)~CONTROL0_STOP;
+        wr(REG_CONTROL0, &c0, 1);
+    }
+    s_present = true;
+    return ESP_OK;
+#else
     /* Control1: clear STOP so the counter runs. Leave everything else as it
        was - the alarm and timer are not this driver's business, and clearing
        them would throw away a wake source someone else configured. */
@@ -101,6 +121,7 @@ esp_err_t ls_rtc_start(void)
 
     s_present = true;
     return ESP_OK;
+#endif
 }
 
 bool ls_rtc_present(void) { return s_present; }
@@ -113,13 +134,20 @@ esp_err_t ls_rtc_get(time_t *out)
     esp_err_t err = rd(REG_SECONDS, r, sizeof(r));
     if (err != ESP_OK) return err;
 
-    if (r[0] & VL_BIT) return ESP_ERR_INVALID_STATE;
-
     struct tm tm = {0};
+#if defined(LS_BOARD_RTC_RX8130)
+    uint8_t flag = FLAG_VLF;
+    err = rd(REG_FLAG, &flag, 1);
+    if (err != ESP_OK) return err;
+    if (flag & FLAG_VLF) return ESP_ERR_INVALID_STATE;
+    tm.tm_mday = from_bcd(r[4] & 0x3F);
+#else
+    if (r[0] & VL_BIT) return ESP_ERR_INVALID_STATE;
+    tm.tm_mday = from_bcd(r[3] & 0x3F);
+#endif
     tm.tm_sec  = from_bcd(r[0] & 0x7F);
     tm.tm_min  = from_bcd(r[1] & 0x7F);
     tm.tm_hour = from_bcd(r[2] & 0x3F);
-    tm.tm_mday = from_bcd(r[3] & 0x3F);
     tm.tm_mon  = from_bcd(r[5] & 0x1F) - 1;
     tm.tm_year = from_bcd(r[6]) + (RTC_EPOCH_YEAR - 1900) + ((r[5] & CENTURY_BIT) ? 100 : 0);
 
@@ -154,7 +182,26 @@ esp_err_t ls_rtc_set(time_t t)
     r[5] = (uint8_t)(to_bcd((uint8_t)(tm.tm_mon + 1)) |
                      ((year >= RTC_EPOCH_YEAR + 100) ? CENTURY_BIT : 0));
     r[6] = to_bcd((uint8_t)((year - RTC_EPOCH_YEAR) % 100));
+#if defined(LS_BOARD_RTC_RX8130)
+    if (year >= RTC_EPOCH_YEAR + 100) return ESP_ERR_INVALID_ARG;      /* no century bit */
+    r[4] = r[3];
+    r[3] = (uint8_t)(1u << tm.tm_wday);
+    /* Stopped while it is written, so no second carries into half a date. */
+    uint8_t c0 = 0, flag = 0;
+    esp_err_t err = rd(REG_CONTROL0, &c0, 1);
+    if (err != ESP_OK) return err;
+    const uint8_t stop = c0 | CONTROL0_STOP, run = (uint8_t)(c0 & ~CONTROL0_STOP);
+    if ((err = wr(REG_CONTROL0, &stop, 1)) != ESP_OK) return err;
+    err = wr(REG_SECONDS, r, sizeof(r));
+    if (err == ESP_OK && (err = rd(REG_FLAG, &flag, 1)) == ESP_OK) {
+        flag &= (uint8_t)~FLAG_VLF;
+        err = wr(REG_FLAG, &flag, 1);
+    }
+    const esp_err_t on = wr(REG_CONTROL0, &run, 1);
+    return err != ESP_OK ? err : on;
+#else
     return wr(REG_SECONDS, r, sizeof(r));
+#endif
 }
 
 bool ls_rtc_seed_system_time(void)

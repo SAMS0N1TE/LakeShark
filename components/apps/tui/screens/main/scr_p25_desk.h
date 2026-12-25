@@ -29,6 +29,9 @@ void ls_p25_desk_draw_popup(tui_surface *sf);
 
 /* scr_p25.c and p25_calls_live.c: the handheld's own pieces. */
 void ls_scr_p25_health(tui_surface *sf, tui_rect r);        /* RECEIVER HEALTH / TOTALS */
+void ls_scr_p25_talk(tui_surface *sf, tui_rect r);          /* who talked and when, the TALK view's own */
+bool ls_scr_p25_talk_touch(int col, int row);
+uint32_t ls_scr_p25_talk_tg(void);                          /* the talkgroup picked in it, or 0 */
 const char *ls_scr_p25_receive_label(void);                 /* "CONTROL LOCKED", "VOICE"... */
 const char *ls_scr_p25_voice_status(void);
 void p25_calls_live_card(tui_surface *sf, tui_rect r);      /* the call on air, or the last one; ten rows */

@@ -101,7 +101,7 @@ invalid register values, indexes past a table, or overruns a buffer:
                                       and on the T-Display-P4 the HF path
                                       feeds a 2.4 GHz front-end module that
                                       LilyGO warns is damaged above +12
-  LR2021 104-2740 MHz                 what the synthesiser tunes
+  LR2021 84-2740 MHz                  what the synthesiser tunes
   LR2021 I/Q 32767 samples, 1 MS/s,   the ROM streamer's 16-bit byte count,
     under 500 s, ROM 1.24, no patch   its rate field and the 24-bit SetTx
     marker                            timeout at 32 kHz

@@ -19,6 +19,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include "core/ls_mem_plain.h"
 #include "dsd.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -82,7 +83,7 @@ void initOpts(dsd_opts *opts)
 #define DSD_KEEP(field, type, count, how)                                        \
     do {                                                                         \
         if (!state->field) {                                                     \
-            state->field = (type *)how(sizeof(type) * (count));                  \
+            state->field = (type *)ls_mem_plain(how(sizeof(type) * (count)));    \
             ESP_LOGI(TAG_DSD, #field ": %p (%d bytes)", (void *)state->field,    \
                      (int)(sizeof(type) * (count)));                             \
         }                                                                        \

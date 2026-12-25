@@ -48,7 +48,7 @@ The buttons along the top change with the radio:
 
 MODE appears with an SDR. TUNE and SWEEP appear when FM is the source. In the GPS view the buttons are RADIO, PREV (K) and NEXT (J) to step through satellites.
 
-The waterfall controls:
+Under the waterfall are ZOOM, HOLD, COLOR, TUNE and DISPLAY. DISPLAY opens the rest of the list below. With a keyboard each one has its own key:
 
 | Key | Button | Action |
 |---|---|---|
@@ -62,11 +62,12 @@ The waterfall controls:
 | H | HOLD | Freeze the picture. Enter also toggles it |
 | F | DETAIL | shade, ascii, dense or bars |
 | C | CNTRST | soft, norm, hard or max |
-| Y | TUNE MARK | Tune to the marker (TUNE in landscape) |
+| Z | ZOOM | 1x to 32x |
+| Y | TUNE | Tune to the marker |
 
-Tap a signal to place the marker, or use Left and Right. Space tunes to the marker. M shows or hides the marker. In landscape, B hides the waterfall buttons and shows them again.
+Tap a signal to place the marker, or use Left and Right. Space tunes to the marker. M shows or hides the marker. In landscape, B hides the waterfall buttons and shows them again, and so does a tap on the picture. With the keyboard attached the buttons are not drawn in landscape, each one has its key.
 
-TUNE MARK sends the frequency to the FM or P25 receiver. On a LoRa sweep it opens LORA LABS on that frequency with DIRECT on.
+TUNE sends the frequency to the FM or P25 receiver. On a LoRa sweep it opens LORA LABS on that frequency with DIRECT on.
 
 ### OPTIONS
 

@@ -302,7 +302,7 @@ class LakeShark:
             words = a["query"].lower().split()
             match = lambda s: all(w in s.lower() for w in words)
             sections = [s for s in apidoc.readme_sections() if match(s["title"] + " " + s["markdown"])]
-            api = [e for e in apidoc.entries() if match(" ".join(e.values()))]
+            api = [e for e in apidoc.entries() if match(" ".join(v for v in e.values() if isinstance(v, str)))]
             return result({"sections": sections[:8], "api": api[:60], "total_sections": len(sections), "total_api": len(api)})
         if name == "sdk_api":
             matches = [e for e in apidoc.entries() if e["name"] == a["symbol"]]

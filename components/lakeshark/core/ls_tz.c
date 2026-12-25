@@ -308,6 +308,7 @@ static bool s_applied;                      /* ls_tz_apply has run once */
 #include "ls_location.h"
 #include "ls_rtc.h"
 #include "esp_log.h"
+#include "ls_board.h"
 static const char *TAG = "ls_tz";
 static void load(void)
 {
@@ -447,18 +448,30 @@ void ls_tz_tick(void)
 #endif
 }
 
-#if LS_TIME_HOST
-bool ls_units_imperial(void) { return false; }
-#else
-bool ls_units_imperial(void)
+/* SETTINGS > SYSTEM > Units: 0 metric, 1 miles, 2 not chosen. Not chosen is
+   miles, feet and F, until the board knows it is in a metric country. */
+bool ls_units_rule(uint32_t rec, bool here, double lat, double lon)
 {
-    const uint32_t u = settings_units_rec();
-    if (u != 2) return u != 0;
-    double lat = 0, lon = 0;
-    if (ls_location_here(&lat, &lon) == LS_LOC_SRC_NONE) return false;
-    return (lat > 24 && lat < 50 && lon > -125 && lon < -66) ||      /* lower 48 */
+    if (rec != 2) return rec != 0;
+    return !here ||
+           (lat > 24 && lat < 50 && lon > -125 && lon < -66) ||      /* lower 48 */
            (lat > 51 && lat < 72 && lon > -170 && lon < -129) ||     /* Alaska */
            (lat > 18 && lat < 23 && lon > -161 && lon < -154) ||     /* Hawaii */
            (lat > 49.8 && lat < 61 && lon > -8.7 && lon < 1.9);      /* UK */
+}
+#if LS_TIME_HOST
+/* The simulator starts as a new board does; LSSIM_UNITS=m chooses metric. */
+bool ls_units_imperial(void)
+{
+    const char *e = getenv("LSSIM_UNITS");
+    return ls_units_rule(e && !strcmp(e, "m") ? 0 : 2, false, 0, 0);
+}
+#else
+bool ls_units_imperial(void)
+{
+    const uint32_t rec = settings_units_rec();
+    double lat = 0, lon = 0;
+    const bool here = rec == 2 && ls_location_here(&lat, &lon) != LS_LOC_SRC_NONE;
+    return ls_units_rule(rec, here, lat, lon);
 }
 #endif

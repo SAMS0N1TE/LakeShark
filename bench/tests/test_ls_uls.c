@@ -315,7 +315,7 @@ static int by_km(const void *a, const void *b)
 LS_CASE(uls_real_pack_known_licences)
 {
     const char *packs = getenv("LS_ULS_PACK"), *list = getenv("LS_ULS_LIST");
-    if (!packs || !list) { ls_note("LS_ULS_PACK and LS_ULS_LIST not set: skipped"); return; }
+    if (!packs || !list) LS_SKIP("no licence packs and list to check against (LS_ULS_PACK, LS_ULS_LIST)");
     char names[8][300];
     int np = 0;
     for (const char *p = packs; *p && np < 8;) {

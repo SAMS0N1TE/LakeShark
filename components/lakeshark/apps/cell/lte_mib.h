@@ -28,6 +28,16 @@ bool lte_mib_find(const uint8_t *iq, size_t samples, int pci, int frame_start,
 bool lte_mib_confirm(const uint8_t *iq, size_t samples, int pci, int frame_start,
                      int cfo_hz, void *workspace, lte_mib_result_t *out,
                      lte_sync_yield_fn yield, void *arg);
+/* For a cell confirm could not read alone: adds the up to four transmissions
+ * of one message (40 ms) before decoding, with the channel measured over the
+ * whole millisecond. cfo_hz has to be good to about 100 Hz, as
+ * lte_cells_find gives it. *certain says whether two messages, or two
+ * separate halves of one, agree; when false, out came from a single message
+ * that passed its check and needs something else to back it (the same answer
+ * from another capture, or a SIB1). */
+bool lte_mib_combine(const uint8_t *iq, size_t samples, int pci, int frame_start,
+                     int cfo_hz, void *workspace, lte_mib_result_t *out, bool *certain,
+                     lte_sync_yield_fn yield, void *arg);
 /* RSRP-like level: mean power of the port 0 cell reference signals in the
  * central six resource blocks (slot 1, symbols 0 and 4) over every whole
  * frame in the capture, per resource element, in dB relative to a full-scale

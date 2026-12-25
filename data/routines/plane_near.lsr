@@ -1,0 +1,4 @@
+ROUTINE Plane near
+WHEN aircraft within 3mi
+DO notify "Look up"
+COOLDOWN 5m

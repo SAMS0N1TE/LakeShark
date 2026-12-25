@@ -167,7 +167,17 @@ void ls_catch_save_selected(void){save();}
 bool ls_catch_running(void){catch_status_t *s=&status;rec_catch_status(s);return s->running;}
 void ls_catch_stop(void){if(ls_catch_running())rec_catch_stop();}
 const ls_opt_ctx_t *ls_catch_options(void){return &OPTION_MENU;}
-void ls_catch_enter(void){catch_watch_load();}
+/* The worker outlives this page's module: after a reload the frequency comes from there. */
+void ls_catch_enter(void)
+{
+    static bool known;
+    catch_watch_load();
+    if(known)return;
+    known=true;rec_catch_status(&status);
+    if(!status.center)return;
+    center=status.center;preset=4;
+    for(int i=0;i<4;i++)if(CENTERS[i]==center)preset=i;
+}
 void ls_catch_watch_cycle(void)
 {
     catch_watch_t w;catch_watch_get(&w);
@@ -286,7 +296,7 @@ void ls_catch_body_draw(tui_surface *sf,tui_rect a)
         tui_put_str(sf,a,a.x,a.y+a.h-3,line,LS_ATTR_DIM);
     }
     tui_put_str(sf,a,a.x,a.y+a.h-2,s->save_status[0]?s->save_status:notice,LS_ATTR_DIM);
-    tui_put_str(sf,a,a.x,a.y+a.h-1,LS_TEXT(t_ls_catch_ui_up_down_burst_h, "UP/DOWN burst  H watch  tap slice: channels"),LS_ATTR_DIM);
+    tui_put_str(sf,a,a.x,a.y+a.h-1,LS_HINT(LS_TEXT(t_ls_catch_ui_up_down_burst_h, "UP/DOWN burst  H watch  tap slice: channels"), "Tap a burst to pick it, a slice for its channels"),LS_ATTR_DIM);
 }
 bool ls_catch_key(ls_tk_t key,char c)
 {

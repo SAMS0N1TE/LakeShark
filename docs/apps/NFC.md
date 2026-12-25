@@ -28,7 +28,7 @@ searches for keys. It only tries the keys you give it.
 ## Radio
 
 NFC uses the NFC reader on the keyboard board at 13.56 MHz. There is no RADIO
-picker here. In the workbench, R means READ. Use PROBE in MIX-RF to check that
+picker here. In the workbench, R means READ. P in MIX-RF checks that
 the reader answers. Stop MONITOR and 2.4 SCAN first: SCAN, READ and SAVE are
 refused while the CC1101 or the nRF24 is running, and the status line says so.
 

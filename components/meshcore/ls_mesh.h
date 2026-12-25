@@ -41,6 +41,8 @@ typedef struct {
 esp_err_t ls_mesh_start(void);
 esp_err_t ls_mesh_stop(void);
 bool      ls_mesh_running(void);
+/* The radio in use can only listen (a W16 on the USB port): TX stays off. */
+bool ls_mesh_listen_only(void);
 
 /* Manual starts are disarmed; boot may apply the saved auto TX preference. */
 void ls_mesh_set_tx(bool enabled);
@@ -129,6 +131,9 @@ typedef struct {
    for one at a time, or a static buffer as the MESH screen does. Two stack
    overflows in this project came from exactly this call. */
 int ls_mesh_peers(ls_mesh_peer_t *out, int max);
+/* Request a refresh and copy the last owner snapshot. A busy publisher
+   returns -1, leaving the caller's previous frame untouched. */
+int ls_mesh_peers_snapshot(ls_mesh_peer_t *out, int max);
 
 /* Add a contact by its public key, without having heard it. */
 

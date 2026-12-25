@@ -1,5 +1,7 @@
 #include "ls_lap.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_lap_api.h"
+#include "ls_slide.h"
 #include "ls_lap_signature.h"
 #include "ls_lap_sys.h"
 #include "ls_lap_net.h"
@@ -9,6 +11,8 @@
 #include "ls_lap_service.h"
 #include "ls_lap_system.h"
 #include "ls_lap_kit.h"
+#include "ls_lap_menu.h"
+#include "ls_lap_cell.h"
 #include "ls_lap_pins.h"
 #include "ls_notify.h"
 #include <stdio.h>
@@ -16,6 +20,7 @@
 #include "ls_textpack.h"
 #ifdef ESP_PLATFORM
 #include "core/ls_trail.h"
+#include "core/ls_static_task.h"
 #include "esp_attr.h"
 #include "esp_elf.h"
 #include "esp_heap_caps.h"
@@ -69,6 +74,7 @@ EXT_RAM_BSS_ATTR static struct {
     tui_rect area;
 } residents[LS_LAP_CONTEXTS];
 EXT_RAM_BSS_ATTR static struct { ls_lap_info_t apps[LS_LAP_MAX_APPS]; int count; } catalog;
+LS_PLAIN_STATIC(catalog);       /* text and numbers of each app's file: ls_lap_manifest_read() leaves its functions out */
 /* load() (worker): the app's LAP_PINS roles the pin map does not have, for
    the notice the UI task posts once the app is on screen. */
 static char s_pins_note[112];
@@ -242,7 +248,7 @@ static esp_err_t slurp_run(void *ctx) {
     struct stat st;
     if (stat(j->path, &st) || st.st_size < 52 || (uint64_t)st.st_size > LS_LAP_MAX_BYTES)
         return ESP_FAIL;
-    uint8_t *data = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *data = ls_mem_plain(heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     const int fd = data ? open(j->path, O_RDONLY) : -1;
     size_t got = 0;
     while (fd >= 0 && got < (size_t)st.st_size) {
@@ -504,6 +510,14 @@ static void radio_hold(const lap_app_t *app) {
     snprintf(s_radio_held, sizeof(s_radio_held), "%s", claimed);
     ls_tui_radio_want(NULL);
 }
+bool ls_lap_wants_receiver(void) {
+    if (ls_lap_cell_wanted()) return true;
+    for (unsigned i = 0; i < LS_LAP_CONTEXTS; i++) {
+        const lap_app_t *app = residents[i].app;
+        if (residents[i].visible && app && (app->flags & LAP_CAP_RADIO_RX)) return true;
+    }
+    return false;
+}
 static void radio_release(void) {
     for(unsigned i=0;i<LS_LAP_CONTEXTS;i++) if(residents[i].radio_requested) return;
     if (!s_radio_held[0])
@@ -583,7 +597,7 @@ static void unload(void) {
 static unsigned s_link_spare;      /* stack the last link left, for the module load line */
 unsigned ls_lap_link_spare(void) { return s_link_spare; }
 typedef struct {
-    esp_elf_t *elf;
+    esp_elf_t elf;                  /* its own copy: a link that never came back goes on writing here */
     const uint8_t *data;
     int rc;
     unsigned spare;                 /* bytes of the stack never touched */
@@ -616,10 +630,10 @@ static StackType_t *reloc_stack(void) {
 }
 static void reloc_task(void *arg) {
     reloc_job *j = arg;
-    j->rc = esp_elf_relocate(j->elf, j->data);
+    j->rc = esp_elf_relocate(&j->elf, j->data);
     j->spare = (unsigned)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t));
     atomic_store_explicit(&j->done, true, memory_order_release);
-    vTaskSuspend(NULL); /* the caller deletes this task before freeing its stack */
+    ls_static_task_park(); /* not over yet: the caller waits until it has really stopped (ls_static_task_reap) */
 }
 /* What esp_elf_relocate's error means, for a status line. */
 static const char *elf_error_text(int rc) {
@@ -637,6 +651,10 @@ static const char *elf_error_text(int rc) {
    an app never depends on finding 2 KB of internal RAM in one piece later. */
 static StackType_t *s_rsv_stack;
 static StaticTask_t *s_rsv_tcb;
+void ls_lap_link_stack(const void **at, size_t *size) {
+    *at = s_rsv_stack;
+    *size = s_rsv_stack ? RELOC_STACK : 0;
+}
 void ls_lap_reserve_link_memory(bool early) {
 #if CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP
     /* At the start of boot the LP RAM is still empty: take it from there, so
@@ -654,16 +672,33 @@ void ls_lap_reserve_link_memory(bool early) {
     ESP_LOGI("lap", "app link memory %s (%u B stack at %p)", s_rsv_stack && s_rsv_tcb ? "set aside" : "not set aside, found per load",
              (unsigned)RELOC_STACK, (void *)s_rsv_stack);
 }
-/* Failures are written to why (the app's or the module's status line). */
+/* Failures are written to why (the app's or the module's status line).
+
+   The stack and the TCB serve one link after the other, so the task must be gone
+   from the kernel's lists before they are used again. "Done" does not say that: the
+   task still has to suspend itself, and its caller may see the flag from the other
+   core before it has. Deleted there and then, a task that still runs only goes on
+   the list for the idle task; it suspends itself out of that list again and hangs,
+   unowned, in the list of all tasks that wait for ever. The next link then sets up
+   the same TCB, and the ready list leads into that list: tasks run that nobody woke,
+   one goes twice into the queue it waits in, and the kernel walks a list without an
+   end (24 December, records 36 and 37). ls_static_task_reap() deletes it only once
+   it is suspended and on no core.
+
+   A link that does not come back in time may hold the heap's lock and still writes
+   its image. Nothing it touches is used or freed again: task, stack, TCB, its copy
+   of elf and data. LS_LAP_LINK_LOST tells the caller to leave data alone. */
 static int relocate_internal(esp_elf_t *elf, const uint8_t *data, char *why, size_t cap) {
     const bool own_stack = !s_rsv_stack, own_tcb = !s_rsv_tcb;   /* lap_io loads one app at a time */
     StackType_t *stack = own_stack ? reloc_stack() : s_rsv_stack;
     StaticTask_t *tcb = own_tcb ? heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : s_rsv_tcb;
     int rc = -1;
-    if (stack && tcb) {
-        reloc_job j = {.elf = elf, .data = data, .rc = -1};
-        atomic_init(&j.done, false);
-        TaskHandle_t t = xTaskCreateStaticPinnedToCore(reloc_task, "lap_reloc", RELOC_STACK / sizeof(StackType_t), &j,
+    bool gone = true;       /* no task lives in stack and tcb */
+    reloc_job *j = calloc(1, sizeof(*j));
+    if (stack && tcb && j) {
+        *j = (reloc_job){.elf = *elf, .data = data, .rc = -1};
+        atomic_init(&j->done, false);
+        TaskHandle_t t = xTaskCreateStaticPinnedToCore(reloc_task, "lap_reloc", RELOC_STACK / sizeof(StackType_t), j,
                                                        uxTaskPriorityGet(NULL), stack, tcb, xPortGetCoreID());
         if (t) {
             /* Wait on the job's own flag, never on the caller's task
@@ -674,24 +709,35 @@ static int relocate_internal(esp_elf_t *elf, const uint8_t *data, char *why, siz
                module opened after boot failed as "linking left 0 of 6144",
                "link failed" (COMPASS, 2026-11-19). */
             const TickType_t t0 = xTaskGetTickCount();
-            while (!atomic_load_explicit(&j.done, memory_order_acquire) &&
+            while (!atomic_load_explicit(&j->done, memory_order_acquire) &&
                    xTaskGetTickCount() - t0 < pdMS_TO_TICKS(10000))
                 vTaskDelay(1);
-            if (atomic_load_explicit(&j.done, memory_order_acquire)) {
-                rc = j.rc;
-                s_link_spare = j.spare;
-                if (j.spare < 512)          /* an app with far more relocations than any so far */
-                    ESP_LOGW("lap", "linking left %u of %u stack bytes", j.spare, (unsigned)RELOC_STACK);
-            }
-            else
+            if (atomic_load_explicit(&j->done, memory_order_acquire)) {
+                rc = j->rc;
+                *elf = j->elf;
+                s_link_spare = j->spare;
+                if (j->spare < 512)         /* an app with far more relocations than any so far */
+                    ESP_LOGW("lap", "linking left %u of %u stack bytes", j->spare, (unsigned)RELOC_STACK);
+                gone = ls_static_task_reap(&t, 2000);
+            } else {
                 LS_SNPUTS(t_ls_lap_elf_relocation_timed_out, why, cap, "ELF relocation timed out");
-            vTaskDelete(t);
+                rc = LS_LAP_LINK_LOST;
+                memset(elf, 0, sizeof(*elf));
+                gone = false;
+                j = NULL;
+            }
+            if (!gone) {
+                s_rsv_stack = NULL;         /* the next link finds its own */
+                s_rsv_tcb = NULL;
+                ESP_LOGE("lap", "link task %s: its stack %p and TCB %p are left alone", j ? "does not stop" : "does not come back", (void *)stack, (void *)tcb);
+            }
         } else
             snprintf(why, cap, "no task for the link");
     } else
         LS_SNPUTS(t_ls_lap_memory_is_short_stop, why, cap, "memory is short: stop a radio app (RADIOS) and open again");
-    if (own_stack) heap_caps_free(stack);
-    if (own_tcb) heap_caps_free(tcb);
+    if (own_stack && gone) heap_caps_free(stack);
+    if (own_tcb && gone) heap_caps_free(tcb);
+    free(j);
     return rc;
 }
 /* One link at a time: the loader's symbol resolver and the link stack are
@@ -740,7 +786,7 @@ static bool load(void) {
     } else if (st.st_size != (long)a->size) {
         snprintf(lap_state.work_error, sizeof(lap_state.work_error), "%s", LS_LAP_FILE_CHANGED);
         goto done;
-    } else if (!(data = heap_caps_malloc(a->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) {
+    } else if (!(data = ls_mem_plain(heap_caps_malloc(a->size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)))) {
         goto done;                                  /* the PSRAM message below is the true one */
     } else if (!(f = fopen(a->path, "rb")) || fread(data, 1, a->size, f) != a->size) {
         snprintf(lap_state.work_error, sizeof(lap_state.work_error), "cannot read the app file from the card");
@@ -778,6 +824,7 @@ static bool load(void) {
     const int link_rc = esp_elf_init(&lap_state.elf) ? -1 : relocate_internal(&lap_state.elf, data, lap_state.work_error,
                                                                               sizeof(lap_state.work_error));
     link_unlock();
+    if (link_rc == LS_LAP_LINK_LOST) data = NULL;       /* the lost link still reads it */
     if (link_rc) {
         if (!lap_state.work_error[0] && ls_lap_missing_symbol()[0])
             snprintf(lap_state.work_error, sizeof(lap_state.work_error), "%s", ls_lap_missing_symbol());
@@ -856,6 +903,7 @@ static void io_task(void *arg) {
             ls_lap_api_log_service(); io_service();
             busy=ls_lap_sys_service()||busy;
         }
+        busy = ls_lap_sys_card_idle() || busy;    /* also when the app that wrote is gone */
         ls_lap_grants_save(LS_LAP_GRANTS_PATH);   /* only when a grant changed */
     }
 }
@@ -1202,6 +1250,7 @@ static void draw_paused(tui_surface *sf) {
     LS_SNPRINTF(t_ls_lap_s_paused_until_this, line, sizeof(line), " %s PAUSED UNTIL THIS APP CLOSES ", who);
     /* A desk window says it in its status bar, not over the app's top row. */
     if (ls_tui_compact()) { ls_tui_status_set(line + 1, NULL); return; }
+    if (ls_tui_is_square()) return;     /* a row of 26: the app's own first line stays */
     const tui_rect r = tui_rect_make(lap_state.area.x, lap_state.area.y, lap_state.area.w - CLOSE_W - 1, 1);
     if (r.w < 8)
         return;
@@ -1248,6 +1297,7 @@ static bool key(ls_tk_t k, char ch) {
         if (k == LS_TK_WHEEL_UP || k == LS_TK_WHEEL_DOWN) k = k == LS_TK_WHEEL_UP ? LS_TK_UP : LS_TK_DOWN;
         return frame_act(ls_lap_ui_key(k, ch, &lap_state.status));
     }
+    if (lap_state.entered && lap_state.app && ls_lap_menu_key(k, ch)) return true;
     const bool pulse = lap_state.entered && lap_state.app && ls_lap_input_key(k, ch);
     if (lap_state.entered && lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->key && k >= LS_TK_CHAR &&
         (k <= LS_TK_WHEEL_DOWN || (lap_state.app->api_major == 2 && lap_state.app->api_minor >= 3))) {
@@ -1277,10 +1327,11 @@ static bool touch(int col, int row) {
         ls_tui_screen_show(0);
         return true;
     }
+    if (lap_state.entered && lap_state.app && ls_lap_menu_tap(col, row)) return true;
     if (lap_state.entered && lap_state.status.state == LS_LAP_RUNNING && lap_state.app && lap_state.app->touch) {
         /* Router supplies absolute cells. area from last draw owns the origin. */
-        if (!tui_rect_contains(lap_state.area, col, row))
-            return false;
+        if (!tui_rect_contains(lap_state.area, col, row) && !(ls_tui_is_square() && row >= LS_DECK_ROW))
+            return false;                 /* a key of its on the bottom sheet lies on rows no screen has */
         /* A desk window: its toolbar is the app's keys (ls_lap_kit.c), and the
            app's own cells start below it. */
         const int desk_key = ls_lap_kit_desk_key(col, row);

@@ -180,6 +180,7 @@ bool party_init(void);                 /* allocates; false when out of memory */
    party_prof_take. Until then the profiles are pending: none are listed and
    nothing saves, so an early leave cannot write an empty file over them. */
 bool party_init_deferred(void);
+bool party_end(void);                  /* gives it back; false while a party runs. Nobody else may be in here */
 const party_t *party_state(void);      /* read under party_io_lock() */
 bool party_start(void);                /* with the current profile */
 bool party_start_profile(const party_prof_t *pr); /* transient bench profile */

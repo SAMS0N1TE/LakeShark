@@ -31,8 +31,8 @@ const char *wd_feed_board(void) { return "bench"; }
 bool wd_feed_upload(const char *path) { (void)path; return false; }
 bool wd_feed_hub(char *out, size_t cap, bool *busy) { (void)out; (void)cap; (void)busy; return false; }
 
-#define LAT0 43.0
-#define LON0 (-71.0)
+#define LAT0 28.0
+#define LON0 (-81.0)
 #define MPD 111194.9266
 #define SPEED 15.0
 #define N_AP 300

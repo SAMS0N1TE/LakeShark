@@ -2,10 +2,12 @@
    clear it), a hook on the log for the error and warning lines, the records
    in NVS (namespace "errlog"), and the boot step that writes one. */
 
+#include "ls_mem_plain.h"
 #include "ls_errlog.h"
 #include "ls_crash.h"
 #include "ls_log_line.h"
 #include "ls_nvs_safe.h"
+#include "ls_reset.h"
 #include "ls_trail.h"
 
 #include <stdio.h>
@@ -30,6 +32,7 @@ RTC_NOINIT_ATTR static ls_errlog_tail_t s_rtc_tail;
 /* Internal RAM is the scarce kind here; nothing below needs it. */
 EXT_RAM_BSS_ATTR static char s_prev[LS_ERRLOG_REC_TAIL];   /* the run before's */
 EXT_RAM_BSS_ATTR static char s_line[192];
+LS_PLAIN_STATIC(s_line);
 static size_t s_line_len;
 static bool s_line_open;                /* s_line_task holds s_line_mutex */
 static TaskHandle_t s_line_task;
@@ -221,15 +224,26 @@ static const char *reset_name(esp_reset_reason_t r, bool *bad)
     }
 }
 
+static bool last_record(const char **reason, const char **crumb)
+{
+    const ls_errlog_rec_t *r = ls_errlog_newest();
+    if (!r) return false;
+    *reason = r->reason;
+    *crumb = r->crumb;
+    return true;
+}
+
 void ls_errlog_boot(bool panicked, const char *crumb)
 {
     ls_errlog_init(&s_nvs_store);
+    ls_crash_set_record(last_record);
     bool bad = false;
-    const char *why = reset_name(esp_reset_reason(), &bad);
+    const char *why = reset_name(ls_reset_reason(), &bad);
     /* the panic handler ran even if the reset reads otherwise */
     if (!bad && !panicked) return;
 
     EXT_RAM_BSS_ATTR static ls_errlog_rec_t rec;
+    LS_PLAIN_STATIC(rec);
     memset(&rec, 0, sizeof(rec));
     const time_t now = time(NULL);
     rec.wall = now > 1700000000 ? (int64_t)now : 0;      /* 0 until the RTC set the clock */
@@ -237,9 +251,11 @@ void ls_errlog_boot(bool panicked, const char *crumb)
     snprintf(rec.reason, sizeof(rec.reason), "%s", bad ? why : "panic");
     if (crumb) snprintf(rec.crumb, sizeof(rec.crumb), "%s", crumb);
     ls_trail_text(rec.trail, sizeof(rec.trail));
-    /* only a panic writes a dump; after a watchdog reset a stored one is older */
-    if (esp_reset_reason() == ESP_RST_PANIC && ls_crash_present())
-        LS_SNPUTS(t_ls_errlog_esp_coredump_written_crash_reads, rec.dump, sizeof(rec.dump), "coredump written: 'crash' reads it");
+    /* Only a panic writes a dump; after a watchdog reset a stored one is older.
+       After a panic it can be older too, when this one could not be written:
+       nothing parses a dump at boot, so `crash` tells (ls_crash_is_earlier). */
+    if (ls_reset_reason() == ESP_RST_PANIC && ls_crash_present())
+        LS_SNPUTS(t_ls_errlog_esp_coredump_written_crash_reads, rec.dump, sizeof(rec.dump), "a coredump is stored: 'crash' tells which crash it is from");
     snprintf(rec.tail, sizeof(rec.tail), "%s", s_prev);
     if (ls_errlog_save(&rec))
         ESP_LOGW(TAG, "the run before ended (%s): saved as error #%lu ('crumb log', DIAG)",
@@ -254,6 +270,7 @@ void ls_errlog_print_all(void)
     LS_PRINTF(t_ls_errlog_esp_errors_saved_d_of, "errors saved: %d of %lu since the last clear (newest first)\n", n,
            (unsigned long)ls_errlog_total());
     EXT_RAM_BSS_ATTR static ls_errlog_rec_t rec;
+    LS_PLAIN_STATIC(rec);
     EXT_RAM_BSS_ATTR static char text[1200];
     for (int i = 0; i < n; i++) {
         if (!ls_errlog_get(i, &rec)) {

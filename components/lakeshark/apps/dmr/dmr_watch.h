@@ -100,6 +100,12 @@ typedef struct {
     int8_t           polarity;      /* -1 unknown, 0 normal, 1 inverted    */
     bool             from_samples;  /* timing recovered here, not by P25   */
     uint32_t         refined;       /* bursts re-sliced at the sync's phase */
+    uint32_t         false_sync;    /* syncs made of inner symbols (dmr_watch.c
+                                       short_eye), refused or not           */
+    uint32_t         voice_lost;    /* B-F of a superframe given up part way */
+    /* Voice bursts received and not played: no slot was being listened to,
+       the other one was, or the polarity was still open. */
+    uint32_t         unheard_idle, unheard_other, unheard_open;
 
     bool             have_csbk;
     dmr_csbk_t       csbk;
@@ -127,6 +133,15 @@ void dmr_watch_symbol(int symbol, int center, int umid, int lmid);
 /* C4FM discriminator output, 48 kHz (10 samples a symbol), after the RRC
  * matched filter - what dsp_process_iq() returns in DEMOD_C4FM. */
 void dmr_watch_samples(const int16_t *samples, int count);
+
+/* Receive corrections, each on its own so one signal can be heard and
+ * counted with and without it. SYNC refuses a sync whose symbols are the
+ * inner ones; FIT cuts bursts B-F at the phase and levels of their own 144
+ * symbols instead of burst A's. SYNC is on from the start, FIT is not. */
+#define DMR_FIX_SYNC 1u
+#define DMR_FIX_FIT  2u
+void     dmr_watch_set_fix(unsigned fix);
+unsigned dmr_watch_fix(void);
 
 /* A copy of the published state. Returns false if nothing has been fed. */
 bool dmr_watch_get(dmr_watch_t *out);
@@ -157,8 +172,15 @@ typedef struct {
     /* True only for an active call whose link control was read and does
        not say encrypted, in a burst whose EMB does not either. False -
        encrypted, or nothing has named the call - is silence unless the
-       noise switch is on, and the recorder refuses it either way. */
+       noise switch is on, and the recorder refuses it on this alone. */
     bool     clear;
+    /* Voice that is not `clear` - a call that says encrypted, or one that
+       nothing has named - synthesised because the noise switch is on, with
+       a Basic Privacy key set: the PCM is whatever that key made of it.
+       Speech if the key matches, a rasp if it does not - nothing in the
+       bits says which, so a recorder keeps this only because the operator
+       asked it to. */
+    bool     descrambled;
 } dmr_voice_info_t;
 
 typedef void (*dmr_voice_fn)(const dmr_voice_info_t *info, const int16_t *pcm,
@@ -171,19 +193,22 @@ void dmr_watch_set_voice(dmr_voice_fn fn, void *ctx);
 void dmr_watch_listen_slot(unsigned slot);
 unsigned dmr_watch_listening_slot(void);
 
-/* Synthesise an encrypted call instead of writing silence for it. The
- * result is noise, not speech, and `clear` in the info stays false so a
- * recorder still refuses it. Nothing here decrypts anything: the keystream
- * is untouched and the vocoder is given the bits as they arrived. Off by
- * default; dmr_listen.h's hear_encrypted has to let the slot through too. */
+/* Synthesise an encrypted call instead of writing silence for it. `clear`
+ * in the info stays false whatever comes out, so a recorder refuses the
+ * call unless it has been told to honour `descrambled` as well. With no
+ * Basic Privacy key the result is noise: the keystream is untouched and
+ * the vocoder is given the bits as they arrived. With a key set
+ * (dmr_voice_set_bp_key) the voice path takes the BP scramble off first.
+ * Off by default; dmr_listen.h's hear_encrypted has to let the slot
+ * through too. */
 void dmr_watch_hear_encrypted(bool on);
 
 /* What the counters add up to. Only link control counts: an exact full LC
  * (24 bits of RS parity under a data-type mask) on its own, or two weaker
  * ones - embedded LCs (Hamming rows, column parity and a 5-bit checksum) or
  * full LCs that needed an RS octet fixed - which noise does not produce
- * twice. CSBK and data header CRCs are 16 bits and are reported, not
- * counted. */
+ * twice. A control channel has neither: there it is three CSBKs or data
+ * headers whose 16-bit CRC is right. */
 typedef enum {
     DMR_VERDICT_NOTHING = 0,             /* no bursts at all                */
     DMR_VERDICT_NOT_DMR,                 /* syncs, nothing checked          */

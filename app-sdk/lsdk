@@ -1,2 +1,7 @@
 #!/bin/sh
-exec python3 "$(dirname "$0")/lsdk.py" "$@"
+# On Windows python3 may be only a door to the Microsoft Store: take the first one that runs.
+for p in python3 python py; do
+    "$p" -c "" 2>/dev/null && exec "$p" "$(dirname "$0")/lsdk.py" "$@"
+done
+echo "lsdk needs Python 3.9 or newer" >&2
+exit 1

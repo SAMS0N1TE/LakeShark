@@ -1,4 +1,6 @@
 #include "ls_field.h"
+#include "ls_rid.h"
+#pragma weak ls_rid_advert            /* the smaller test programs link this file without Remote ID */
 #include "p25_acquisition.h"
 #include "esp_timer.h"
 #include <math.h>
@@ -17,9 +19,18 @@ bool ls_field_start(void)
     s.fsk = (ls_fsk_cfg_t){ .freq_hz = s.config.freq_hz, .bitrate = 1200,
         .deviation_hz = 4500, .bandwidth_hz = 11700, .sync_word = 0x7cd215d8u, .payload_bytes = 64 };
     s.sample = (ls_field_sample_t){.source=LS_FIELD_MESH, .gps_valid=true, .imu_valid=true, .radio_valid=true,
-        .lat=43.20, .lon=-71.65, .heading=72, .rssi=-88, .frequency=910525000,
+        .lat=28.2955, .lon=-81.3822, .heading=72, .rssi=-88, .frequency=910525000,
         /* Face up, as ls_imu reports it on the board: x and z reversed. */
         .imu={.ax=-.02, .ay=.06, .az=-.99, .gx=.3, .gy=-.2, .gz=.1, .mx=22, .my=31, .mz=-19, .mag_valid=true}};
+    /* LSSIM_BARE=1: a board with a motion sensor and nothing else, no
+       magnetometer, GPS or LoRa radio. 2: no motion sensor either. */
+    const char *bare = getenv("LSSIM_BARE");
+    if (bare && bare[0]) {
+        s.sample.gps_valid = s.sample.radio_valid = s.sample.signal_valid = false;
+        s.sample.lat = s.sample.lon = 0; s.sample.heading = NAN; s.sample.frequency = 0;
+        s.sample.imu.mx = s.sample.imu.my = s.sample.imu.mz = 0; s.sample.imu.mag_valid = false;
+        if (bare[0] == '2') { s.sample.imu_valid = false; memset(&s.sample.imu, 0, sizeof(s.sample.imu)); }
+    }
     snprintf(s.sample.utc, sizeof(s.sample.utc), "2026-09-12T14:20:00Z");
     snprintf(s.status, sizeof(s.status), "Mesh keeps control until DIRECT is enabled");
     snprintf(s.storage, sizeof(s.storage), "Preview fixture | /sdcard/journal");
@@ -32,11 +43,15 @@ bool ls_field_start(void)
         const int n = atoi(getenv("LSSIM_JOURNAL"));
         if (n > 1) s.journal_count = n;
     }
+    if (getenv("LSSIM_WALK")) s.journal_count = 6;
     if (getenv("LSSIM_LABS_PAGES")) {
         s.page_log_count = LS_FIELD_PAGES; s.pages = LS_FIELD_PAGES;
         for (int i = 0; i < LS_FIELD_PAGES; i++) {
             s.page_log[i].address = 1000 + i; s.page_log[i].baud = 1200;
-            snprintf(s.page_log[i].text, sizeof(s.page_log[i].text),
+            static const char *const DAY[4] = { "TABLE 14 READY AT THE FRONT DESK", "FORKLIFT 2 TO LOADING BAY 5", "ORDER 208 READY AT THE PASS", "GATE 3 LEFT OPEN, PLEASE CHECK THE YARD" };
+            s.page_log[i].ts_us = esp_timer_get_time() - (40 + 95 * i) * 1000000LL;
+            if (atoi(getenv("LSSIM_LABS_PAGES")) == 2) snprintf(s.page_log[i].text, sizeof(s.page_log[i].text), "%s", DAY[i % 4]);
+            else snprintf(s.page_log[i].text, sizeof(s.page_log[i].text),
                      "CALL THE OFFICE ON ARRIVAL, AND REPORT THE NORTH GATE STATUS TODAY. TAILVISIBLE");
         }
     }
@@ -54,12 +69,58 @@ float lssim_turn_deg(void)
     const char *e = getenv("LSSIM_TURN");
     return e ? (float)fmod(atof(e) * esp_timer_get_time() / 1e6, 360.0) : 0.0f;
 }
+/* LSSIM_RID_FLY=1: made-up drones that move, a report a second each, round
+   28.54, -81.38, where the board then stands too. A comes in from the
+   north-east and passes 90 m to the south-east of the board, B hovers, C
+   circles, D leaves, E sends neither height nor pilot. */
+#define FLY_LAT 28.54
+#define FLY_LON (-81.38)
+static void put32(uint8_t *p, int32_t v) { memcpy(p, &v, 4); }
+static void put16(uint8_t *p, float m) { const uint16_t v = isfinite(m) ? (uint16_t)((m + 1000) * 2) : 0; memcpy(p, &v, 2); }
+void lssim_rid_fly(void)
+{
+    static int64_t last;
+    const int64_t now = esp_timer_get_time();
+    if (!ls_rid_advert || !getenv("LSSIM_RID_FLY") || (last && now - last < 1000000)) return;
+    last = now;
+    const float t = (float)(now / 1000000 % 100000) - 120;
+    static const float PILOT[5][2] = { { 420, 380 }, { -60, -330 }, { 560, 60 }, { -900, 700 }, { 0, 0 } };
+    for (int i = 0; i < 5; i++) {
+        float e = 0, n = 0, up = 60, deg = 0, v = 0;
+        if (i == 0) { v = 9; deg = 225; const float m = 520 - v * t; e = m * .7071f + 64; n = m * .7071f - 64; up = 70; }
+        if (i == 1) { e = -40 + sinf(t) * 1.5f; n = -210 + cosf(t * .7f) * 1.5f; up = 95; }
+        if (i == 2) { v = 8; e = 520 + 70 * cosf(t * v / 70); n = 40 + 70 * sinf(t * v / 70); deg = fmodf(360 - t * v / 70 * 57.29578f, 360); if (deg < 0) deg += 360; up = 45; }
+        if (i == 3) { v = 13; deg = 320; e = -500 - v * t * .643f; n = 600 + v * t * .766f; up = 115; }
+        if (i == 4) { e = -260; n = -120; up = NAN; }
+        const uint8_t mac[6] = { 1, 2, 3, 4, 6, (uint8_t)i };
+        const int rssi = -45 - (int)(20 * log10f(1 + hypotf(e, n) / 40));
+        uint8_t ad[31] = { 30, 0x16, 0xfa, 0xff, 0x0d, 0, 0x02, 0x12 };
+        snprintf((char *)ad + 8, 20, "LS-DEMO-%03d", i + 1);
+        ls_rid_advert(mac, 0, rssi, ad, sizeof(ad), now);
+        memset(ad + 6, 0, 25);
+        ad[6] = 0x12; ad[7] = (uint8_t)(0x20 | (deg >= 180 ? 2 : 0)); ad[8] = (uint8_t)fmodf(deg, 180); ad[9] = (uint8_t)(v * 4);
+        put32(ad + 11, (int32_t)((FLY_LAT + n / 111195.0) * 1e7));
+        put32(ad + 15, (int32_t)((FLY_LON + e / (111195.0 * cos(FLY_LAT * .0174532925))) * 1e7));
+        put16(ad + 21, up + 3); put16(ad + 23, up);
+        if (i == 4) ad[21] = ad[22] = 0;
+        ls_rid_advert(mac, 0, rssi, ad, sizeof(ad), now);
+        if (i == 4) continue;
+        memset(ad + 6, 0, 25); ad[6] = 0x42;
+        put32(ad + 8, (int32_t)((FLY_LAT + PILOT[i][1] / 111195.0) * 1e7));
+        put32(ad + 12, (int32_t)((FLY_LON + PILOT[i][0] / (111195.0 * cos(FLY_LAT * .0174532925))) * 1e7));
+        ad[16] = 1; put16(ad + 24, 3);
+        ls_rid_advert(mac, 0, rssi, ad, sizeof(ad), now);
+    }
+}
 void ls_field_sample_snapshot(ls_field_sample_t *out)
 {
     ls_field_start();
     if (!out) return;
     *out = s.sample; out->time_us = esp_timer_get_time();
+    if (getenv("LSSIM_RID_FLY")) { out->lat = FLY_LAT; out->lon = FLY_LON; }
     if (getenv("LSSIM_RID_NOFIX")) out->gps_valid = false;
+    double la, lo;            /* the same place the GPS app is told to stand on */
+    if (getenv("LSSIM_GPS_AT") && sscanf(getenv("LSSIM_GPS_AT"), "%lf,%lf", &la, &lo) == 2) { out->lat = la; out->lon = lo; }
     const char *quality = getenv("LSSIM_COMPASS_QUALITY");
     if (quality) {
         const bool disturbed = !strcmp(quality, "DISTURBED");
@@ -73,7 +134,25 @@ void ls_field_sample_snapshot(ls_field_sample_t *out)
 }
 /* What the chip's pager engine has counted, for a screen test to set. */
 void lssim_field_pager(uint32_t rx, uint32_t pages) { s.rx = rx; s.pages = pages; }
-void ls_field_snapshot(ls_field_state_t *out) { ls_field_start(); s.sequence = (uint32_t)(esp_timer_get_time() / 100000); if (out) *out = s; }
+/* LSSIM_LABS_AIR=1: a fresh compass sample, and a packet a second while a
+   packet lab has the radio. */
+static void labs_air(void)
+{
+    static int64_t last;
+    static const char *const SAY[4] = { "relay 3 battery 87%", "gate open 14:02", "temp 61.4F hum 40", "ack 118" };
+    const int64_t now = esp_timer_get_time();
+    s.sample.time_us = now;
+    if (!s.direct || (s.mode != LS_LAB_PACKETS && s.mode != LS_LAB_GFSK) || now - last < 1000000) return;
+    last = now;
+    const char *t = SAY[s.rx % 4];
+    s.packet[0] = 0x15; s.packet[1] = (uint8_t)(0xA0 + s.rx % 3); s.packet[2] = (uint8_t)s.rx;
+    snprintf((char *)s.packet + 3, sizeof(s.packet) - 3, "%s", t);
+    s.packet_len = 3 + (int)strlen(t);
+    s.detection_count = 1;
+    s.detections[0] = (ls_field_detection_t){ .observed_us = now, .frequency = s.config.freq_hz, .rssi = -72.0f - (float)(s.rx * 17 % 40), .snr = s.mode == LS_LAB_GFSK ? NAN : 8.5f - (float)(s.rx % 7) };
+    s.rx++;
+}
+void ls_field_snapshot(ls_field_state_t *out) { ls_field_start(); if (getenv("LSSIM_LABS_AIR")) labs_air(); s.sequence = (uint32_t)(esp_timer_get_time() / 100000); if (out) *out = s; }
 bool ls_field_direct(bool on) { s_labs_direct = on; if (!on) s_falls_direct = false; s.requested = s.direct = s_labs_direct || s_falls_direct; snprintf(s.status, sizeof(s.status), "%s", s.direct ? "Direct control; mesh paused" : "Mesh control restored"); return true; }
 bool ls_field_direct_falls(bool on) { s_falls_direct = on; s.requested = s.direct = s_labs_direct || s_falls_direct; return true; }
 bool ls_field_owned(void) { return s.direct; }
@@ -116,6 +195,27 @@ bool ls_field_entry(int index, ls_journal_entry_t *out)
 {
     if (index < 0 || index >= s.journal_count) return false;
     *out = entry;
+    if (getenv("LSSIM_WALK")) {                 /* a journal worth drawing: days, places, radios */
+        static const struct { const char *t, *x, *utc; double lat, lon; int src; uint32_t f; float rssi; } W[] = {
+            { "Ridge trail / north overlook", NULL, "2026-09-12T18:20:00Z", 28.3085, -81.3930, LS_FIELD_MESH, 910525000, -88 },
+            { "Culvert under Route 9", "Dead spot. Nothing heard for two hundred steps, then the ridge node again.", "2026-09-12T17:42:00Z", 28.3023, -81.3889, LS_FIELD_MESH, 910525000, -117 },
+            { "Parked at the trailhead", "Good fix, three nodes in view.", "2026-09-12T16:58:00Z", 28.2965, -81.3832, LS_FIELD_MESH, 910525000, -71 },
+            { "Weather station by the barn", "Burst every 48 s, the same one as last week.", "2026-09-09T22:05:00Z", 28.2906, -81.3778, LS_FIELD_CC1101, 433920000, -62 },
+            { "Tower on Pine Hill", "Control channel steady at the gate, gone behind the hill.", "2026-09-09T20:31:00Z", 28.2857, -81.3989, LS_FIELD_RTL, 855462500, -79 },
+            { "Pager carrier, fire house", NULL, "2026-09-03T13:12:00Z", 28.3034, -81.3744, LS_FIELD_RTL, 152007500, -55 },
+        };
+        const int k = index % 6;
+        s.journal_count = 6;
+        if (index >= 6) return false;
+        out->id = 6u - (unsigned)k;
+        snprintf(out->title, sizeof(out->title), "%s", W[k].t);
+        if (W[k].x) snprintf(out->text, sizeof(out->text), "%s", W[k].x);
+        snprintf(out->sample.utc, sizeof(out->sample.utc), "%s", W[k].utc);
+        out->sample.lat = W[k].lat; out->sample.lon = W[k].lon; out->sample.source = (ls_field_source_t)W[k].src;
+        out->sample.frequency = W[k].f; out->sample.rssi = W[k].rssi; out->sample.signal_valid = true;
+        out->sample.heading = 40 + k * 55;
+        return true;
+    }
     if (index) { out->id = (uint32_t)index + 1; snprintf(out->title, sizeof(out->title), "Entry %02d", s.journal_count - index); }
     return true;
 }

@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-static EXT_RAM_BSS_ATTR uint8_t s_iq_data[REC_LR_IQ_BYTES];
+static EXT_RAM_BSS_ATTR uint8_t s_iq_data[REC_LR_IQ_BYTES] __attribute__((aligned(4)));   /* read as int16 */
 static atomic_bool s_iq_full, s_iq_stop;
 static size_t s_iq_used;
 static unsigned s_iq_warm;

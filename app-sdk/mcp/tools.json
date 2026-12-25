@@ -54,10 +54,18 @@
             "maxLength": 4096,
             "enum": [
               "blank",
+              "arcade2d",
               "radio",
-              "dots",
+              "cells",
               "3d",
-              "service"
+              "flight3d",
+              "catch",
+              "sky",
+              "dots",
+              "biome",
+              "service",
+              "web",
+              "map"
             ],
             "default": "blank"
           }

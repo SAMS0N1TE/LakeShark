@@ -59,7 +59,7 @@ LS_CASE(all_routes_deliver_metadata_restore_rx_and_reapply_gain_after_setrx)
     for (unsigned k = 0; k < 6; ++k) {
         start_radio();
         const lr20xx_iq_config_t c = {.route = kinds[k], .code = codes[k],
-            .frequency_hz = 154785000, .gain = 7, .path = LR20XX_PATH_LF};
+            .frequency_hz = 155000000, .gain = 7, .path = LR20XX_PATH_LF};
         delivery_t d = {.rate = rates[k], .format = k ? LR20XX_IQ8 : LR20XX_IQ16};
         lr20xx_stream_result_t r;
         LS_EQ_INT(lr20xx_stream(&c, 1000, receive_block, &d, &r), ESP_OK);
@@ -90,7 +90,7 @@ LS_CASE(overflow_discards_unpublished_batch_and_restores_ownership)
 {
     start_radio(); fk.capture_fifo_error_flags = 0x30;
     const lr20xx_iq_config_t c = {.route = LR20XX_IQ_SOURCE1, .code = 0x21,
-        .frequency_hz = 154785000, .gain = 13, .path = LR20XX_PATH_LF};
+        .frequency_hz = 155000000, .gain = 13, .path = LR20XX_PATH_LF};
     delivery_t d = {.rate = 800000, .format = LR20XX_IQ8};
     lr20xx_stream_result_t r;
     LS_EQ_INT(lr20xx_stream(&c, 1000, receive_block, &d, &r), ESP_ERR_INVALID_RESPONSE);
@@ -104,7 +104,7 @@ LS_CASE(general_api_refuses_bad_configs_and_durations_before_wire_io)
 {
     start_radio(); const int before = fk.nframes;
     lr20xx_iq_config_t c = {.route = LR20XX_IQ_SOURCE1, .code = 0x19,
-        .frequency_hz = 154785000, .gain = 13, .path = LR20XX_PATH_LF};
+        .frequency_hz = 155000000, .gain = 13, .path = LR20XX_PATH_LF};
     delivery_t d = {0}; lr20xx_stream_result_t r;
     LS_EQ_INT(lr20xx_stream(&c, 0, receive_block, &d, &r), ESP_ERR_INVALID_ARG);
     LS_EQ_INT(lr20xx_stream(&c, 120001, receive_block, &d, &r), ESP_ERR_INVALID_ARG);

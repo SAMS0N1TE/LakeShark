@@ -8,7 +8,7 @@ LS_CASE(iq_observation_unknown_is_not_known_zero_or_elapsed_coverage)
     ls_iq_observation_t s = {0}; uint64_t duration = 123;
     LS_CHECK(!ls_iq_observation_nominal_us(&s, &duration));
     LS_CHECK(!ls_iq_observation_deliver(&s, 16384, 100));
-    ls_iq_observation_begin(&s, 256000, 154785000);
+    ls_iq_observation_begin(&s, 256000, 155000000);
     LS_CHECK(s.known && s.accepting);
     LS_CHECK(ls_iq_observation_nominal_us(&s, &duration));
     LS_CHECK(duration == 0 && s.delivered_bytes == 0);
@@ -24,7 +24,7 @@ LS_CASE(iq_observation_unknown_is_not_known_zero_or_elapsed_coverage)
 LS_CASE(iq_observation_boundaries_preserve_last_segment_until_new_delivery)
 {
     ls_iq_observation_t s = {0};
-    ls_iq_observation_begin(&s, 256000, 154785000);
+    ls_iq_observation_begin(&s, 256000, 155000000);
     LS_CHECK(!ls_iq_observation_deliver(&s, 3, 1));
     LS_CHECK(!ls_iq_observation_deliver(&s, 0, 1));
     LS_CHECK(ls_iq_observation_deliver(&s, 16384, 2));

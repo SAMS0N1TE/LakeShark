@@ -60,7 +60,7 @@ typedef struct {
     float clock_ppm;    /* transmitter symbol clock error */
     /* A transmitter's synthesiser settling after PTT: the carrier opens
        keyup_hz off its final frequency and decays to it with time constant
-       keyup_tau_s. The 154.7850 capture moved ~550 Hz over ~80 ms. */
+       keyup_tau_s. One VHF capture moved ~550 Hz over ~80 ms. */
     float keyup_hz;
     float keyup_tau_s;
     float lead_s;       /* noise only, before the carrier */

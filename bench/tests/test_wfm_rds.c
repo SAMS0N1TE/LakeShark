@@ -100,7 +100,7 @@ static uint8_t s_bits[40000];
 LS_CASE(rds_bit_stream_decodes_station_card_from_mid_stream)
 {
     grp_t g[40];
-    const int ng = build_groups(g, 40, 0x54A8 + 1234, 9, "LAKESHRK",
+    const int ng = build_groups(g, 40, 0x54A8, 9, "LAKESHRK",
                                 "HELLO FROM LAKESHARK RDS TEST");
     const int nb = group_bits(g, ng, 4, s_bits, (int)sizeof(s_bits));
     rds_t r;
@@ -111,7 +111,7 @@ LS_CASE(rds_bit_stream_decodes_station_card_from_mid_stream)
     for (int i = 11; i < nb; ++i) rds_push_bit(&r, s_bits[i]);
     LS_CHECK(r.info.synced);
     LS_CHECK(r.info.has_pi);
-    LS_EQ_UINT(r.info.pi, 0x54A8 + 1234);
+    LS_EQ_UINT(r.info.pi, 0x54A8);
     LS_EQ_INT(r.info.pty, 9);
     LS_EQ_STR(r.info.ps, "LAKESHRK");
     LS_EQ_STR(r.info.rt, "HELLO FROM LAKESHARK RDS TEST");
@@ -124,7 +124,7 @@ LS_CASE(rds_bit_stream_decodes_station_card_from_mid_stream)
     LS_EQ_UINT(rds_af_khz(r.info.af[0]), 88600);
     char cs[5];
     rds_callsign(r.info.pi, cs);
-    LS_EQ_STR(cs, "WBVM");
+    LS_EQ_STR(cs, "WAAA");
     LS_EQ_STR(rds_pty_name(9, true), "TOP 40");
     LS_EQ_STR(rds_pty_name(9, false), "VARIED");
 }
@@ -288,7 +288,7 @@ LS_CASE(wfm_mono_downmix_matches_the_sum)
 LS_CASE(wfm_rds_decodes_through_the_multiplex)
 {
     grp_t gr[40];
-    const int ng = build_groups(gr, 40, 0x54A8 + 1234, 9, "LAKESHRK",
+    const int ng = build_groups(gr, 40, 0x54A8, 9, "LAKESHRK",
                                 "STEREO AND RDS ON THE BENCH");
     static uint8_t bits[20000];
     const int nb = group_bits(gr, ng, 1, bits, (int)sizeof(bits));
@@ -313,7 +313,7 @@ LS_CASE(wfm_rds_decodes_through_the_multiplex)
             (unsigned long)in->blocks_bad);
     LS_CHECK(s_mpx.stereo);
     LS_CHECK(in->synced);
-    LS_EQ_UINT(in->pi, 0x54A8 + 1234);
+    LS_EQ_UINT(in->pi, 0x54A8);
     LS_EQ_STR(in->ps, "LAKESHRK");
     LS_EQ_STR(in->rt, "STEREO AND RDS ON THE BENCH");
     LS_CHECK(in->ct_valid);

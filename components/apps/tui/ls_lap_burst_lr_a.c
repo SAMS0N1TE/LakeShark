@@ -1,4 +1,5 @@
 /* Primary LR2021 burst capture. The core 0 drain owns the radio. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_lap_burst_hw.h"
 #include "lr2021_iq_queue.h"
 #include "ls_lora_lr20xx.h"
@@ -126,7 +127,7 @@ static int burst_a_run(burst_a_stream_t *s)
 
 int ls_lap_burst_a_run(burst_hw_t *w)
 {
-    lr2021_iq_queue *queue = heap_caps_malloc(sizeof(*queue), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    lr2021_iq_queue *queue = ls_mem_plain(heap_caps_malloc(sizeof(*queue), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!queue)
         return LAP_RX_ENOMEM;
     burst_a_stream_t stream = { .w = w, .queue = queue, .config = {

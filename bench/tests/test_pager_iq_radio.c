@@ -54,6 +54,7 @@ static void *run_task(void *unused)
     return 0;
 }
 
+void *ls_mem_plain(void *block) { return block; }
 void *heap_caps_calloc(size_t n, size_t size, unsigned caps)
 {
     CHECK(caps & (MALLOC_CAP_INTERNAL | MALLOC_CAP_SPIRAM)); /* queue blocks stay in PSRAM */

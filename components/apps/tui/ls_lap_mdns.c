@@ -172,7 +172,7 @@ bool ls_lap_mdns_service(void) {
                 }
                 /* Unique per-board suffix; do not collide with rterm's host A name. */
                 uint8_t mac[6] = {0};
-                if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+                if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK) {         /* the P4 has no Wi-Fi address of its own */
                     mdns_free();
                     p4_slots[i].state = LAP_OPERATION_DONE;
                     p4_slots[i].error = LAP_IO_EIO;

@@ -12,6 +12,7 @@
  * The simulator replays the pcapng named by LAPSIM_CAPTURE. It never makes
  * frames up. */
 #include "ls_lap_capture.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "../../../app-sdk/include/lakeshark_app.h"
 #include "ls_lap_api.h"
 #include "ls_lap_context.h"
@@ -56,7 +57,7 @@ typedef struct {
     uint32_t slots;                     /* this capture's ring length */
     int32_t reason;
     /* Wi-Fi tuning */
-    uint8_t channels[LAP_WIFI_HOP_MAX], count, at, home, retuned;
+    uint8_t channels[LAP_WIFI_HOP_MAX], count, at, hold;
     uint32_t dwell_ms, hop_at;
     /* replay */
     void *file;
@@ -106,33 +107,90 @@ static void push(cap_t *c, lap_capture_meta_t *m, const uint8_t *data, size_t n)
 #include "ls_wireless.h"
 #include "../../../main/ls_wifi.h"
 static EXT_RAM_BSS_ATTR ls_wireless_snapshot_t wl;
-static void *ring_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM); }
+static void *ring_alloc(size_t n) { return ls_mem_plain(heap_caps_malloc(n, MALLOC_CAP_SPIRAM)); }
 static void ring_free(void *p) { heap_caps_free(p); }
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void nap(void) { vTaskDelay(1); }
 
-/* The hopper. A channel change is an RPC to the C6 that can take seconds
-   while the coprocessor is busy (a scan, a join, a full queue), so it never
-   runs on the app's task: the screen would stop with it. One task for the
-   life of the firmware, asleep unless a capture is tuning. */
+/* The hopper. Every word to the C6 (a channel, monitor mode on or off) is an
+   RPC that can take seconds while the coprocessor is busy (a scan, a join, a
+   full queue), and one waits for the other, so none runs on the app's task:
+   the screen would stop with it. One task for the life of the firmware,
+   asleep unless a capture is tuning. The app's side says what it wants; the
+   task makes it so, and an app that opens while the last one's radio is still
+   being put away takes it over as it is. */
 static struct {
     TaskHandle_t task;
-    volatile bool run, drop;
-    volatile uint8_t restore;          /* home channel to go back to, 0 none */
+    volatile bool want, run, drop, refilter;
+    volatile bool on;                  /* monitor mode is on                  */
+    bool proven;                       /* it worked before: no need to wait   */
+    bool away, held;                   /* off the home channel; join held off */
+    uint8_t home;
     volatile uint32_t fails;
 } hop;
+
+static void wifi_rx(void *buf, wifi_promiscuous_pkt_type_t type);
+static esp_err_t monitor_filter(void)
+{
+    const uint8_t kinds = caps[0].filter;
+    const wifi_promiscuous_filter_t f = {.filter_mask = (kinds & LAP_WIFI_MGMT ? WIFI_PROMIS_FILTER_MASK_MGMT : 0) |
+        (kinds & LAP_WIFI_CTRL ? WIFI_PROMIS_FILTER_MASK_CTRL : 0) |
+        (kinds & LAP_WIFI_DATA ? WIFI_PROMIS_FILTER_MASK_DATA : 0)};
+    return esp_wifi_set_promiscuous_filter(&f);
+}
+static esp_err_t monitor_on(void)
+{
+    esp_err_t e = esp_wifi_set_promiscuous_rx_cb(wifi_rx);
+    if (e == ESP_OK) e = monitor_filter();
+    if (e == ESP_OK) e = esp_wifi_set_promiscuous(true);
+    if (e != ESP_OK) return e;
+    uint8_t primary = 0; wifi_second_chan_t second;
+    if (esp_wifi_get_channel(&primary, &second) == ESP_OK && primary) hop.home = primary;
+    hop.on = hop.proven = true;
+    return ESP_OK;
+}
+static void monitor_off(void)
+{
+    esp_wifi_set_promiscuous(false);
+    esp_wifi_set_promiscuous_rx_cb(NULL);
+    hop.on = false;
+}
+/* The station's reconnect waits while the radio is ours: its scans and joins
+   would fight the hopper for the channel. */
+static void release(void)
+{
+    if (hop.held && !hop.want) { hop.held = false; ls_wifi_monitor_hold(false); }
+}
 
 static void hopper(void *arg)
 {
     (void)arg;
     cap_t *c = &caps[0];
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, hop.run && c->count > 1 ? pdMS_TO_TICKS(c->dwell_ms) : portMAX_DELAY);
-        if (hop.drop) { hop.drop = false; esp_wifi_disconnect(); }
-        if (hop.run && c->count) {
+        ulTaskNotifyTake(pdTRUE, hop.want && hop.run && c->count > 1 ? pdMS_TO_TICKS(c->dwell_ms) : portMAX_DELAY);
+        if (hop.want) {
+            if (c->hold && !hop.held) { hop.held = true; ls_wifi_monitor_hold(true); }
+            if (hop.drop) { hop.drop = false; esp_wifi_disconnect(); }
+            if (!hop.on) {
+                const esp_err_t e = monitor_on();
+                if (e != ESP_OK) {
+                    ESP_LOGW("lap_hop", "monitor mode: %s", esp_err_to_name(e));
+                    hop.want = hop.run = false;
+                    if (c->open) c->reason = LAP_CAPTURE_NO_RADIO;
+                    release();
+                    continue;
+                }
+            } else if (hop.refilter) monitor_filter();
+            hop.refilter = false;
+            if (!c->count) {
+                if (hop.away) { hop.away = false; esp_wifi_set_channel(hop.home ? hop.home : 1, WIFI_SECOND_CHAN_NONE); }
+                c->channel = hop.home;
+            }
+            if (!hop.run || !c->count) continue;
             const uint8_t at = (uint8_t)((c->at + 1) % c->count), ch = c->channels[at];
             c->at = at;
             const int64_t t0 = esp_timer_get_time();
+            hop.away = true;
             const esp_err_t e = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
             const uint32_t took = (uint32_t)((esp_timer_get_time() - t0) / 1000);
             if (e == ESP_OK) c->channel = ch;
@@ -146,36 +204,16 @@ static void hopper(void *arg)
             }
             /* One fixed channel: tuned once, then nothing to do until close. */
             if (c->count == 1) hop.run = false;
-        } else if (!hop.run && hop.restore) {
-            const uint8_t home = hop.restore;
-            hop.restore = 0;
-            esp_wifi_set_channel(home, WIFI_SECOND_CHAN_NONE);
-            ls_wifi_monitor_hold(false);
+        } else if (hop.on) {
+            const int64_t t0 = esp_timer_get_time();
+            if (hop.away) { hop.away = false; esp_wifi_set_channel(hop.home ? hop.home : 1, WIFI_SECOND_CHAN_NONE); }
+            if (hop.want) continue;     /* the next app has it already, and its notice waits */
+            monitor_off();
+            release();
+            const uint32_t took = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+            if (took > 400) ESP_LOGW("lap_hop", "put away in %u ms", (unsigned)took);
         }
     }
-}
-
-static void hopper_start(cap_t *c, bool drop)
-{
-    if (!hop.task && xTaskCreatePinnedToCoreWithCaps(hopper, "lap_hop", 3072, NULL, 3, &hop.task, 1,
-                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        hop.task = NULL;
-        return;
-    }
-    hop.restore = 0;
-    hop.drop = drop;
-    c->at = (uint8_t)(c->count - 1);   /* the first turn goes to channels[0] */
-    c->channel = c->channels[0];
-    hop.run = true;
-    xTaskNotifyGive(hop.task);
-}
-
-static void hopper_stop(uint8_t home)
-{
-    hop.run = false;
-    hop.restore = home ? home : 1;
-    if (hop.task) xTaskNotifyGive(hop.task);
-    else ls_wifi_monitor_hold(false);
 }
 
 static void wifi_rx(void *buf, wifi_promiscuous_pkt_type_t type)
@@ -207,36 +245,37 @@ static int wifi_open(cap_t *c, const lap_wifi_capture_config_t *cfg)
     if (cfg->channel_count && joined && !(cfg->flags & LAP_CAPTURE_DROP_LINK)) {
         c->reason = LAP_CAPTURE_LINK_IN_USE; return LAP_IO_EBUSY;
     }
-    wifi_promiscuous_filter_t f = {.filter_mask = (c->filter & LAP_WIFI_MGMT ? WIFI_PROMIS_FILTER_MASK_MGMT : 0) |
-        (c->filter & LAP_WIFI_CTRL ? WIFI_PROMIS_FILTER_MASK_CTRL : 0) |
-        (c->filter & LAP_WIFI_DATA ? WIFI_PROMIS_FILTER_MASK_DATA : 0)};
-    esp_err_t e = esp_wifi_set_promiscuous_rx_cb(wifi_rx);
-    if (e == ESP_OK) e = esp_wifi_set_promiscuous_filter(&f);
-    if (e == ESP_OK) e = esp_wifi_set_promiscuous(true);
-    if (e != ESP_OK) {
-        c->reason = e == ESP_ERR_NOT_SUPPORTED ? LAP_CAPTURE_NO_TRANSPORT : LAP_CAPTURE_NO_RADIO;
-        return LAP_IO_ENOTSUP;
-    }
-    uint8_t primary = 0; wifi_second_chan_t second;
-    if (esp_wifi_get_channel(&primary, &second) == ESP_OK) c->home = c->channel = primary;
-    if (c->count) {
-        c->retuned = 1;
-        /* The station's reconnect waits while the radio is ours: its scans
-           and joins would fight the hopper for the channel. */
-        /* The C6 refuses a channel change while the station is joining
-           (RPC answers -1, sometimes after its 5 s timeout), so the hopper
-           first stops any join, and the reconnect waits until close. */
-        const bool hold = !joined || (cfg->flags & LAP_CAPTURE_DROP_LINK);
-        if (hold) ls_wifi_monitor_hold(true);
-        hopper_start(c, hold);
-    }
+    if (!hop.task && xTaskCreatePinnedToCoreWithCaps(hopper, "lap_hop", 3072, NULL, 3, &hop.task, 1,
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+        hop.task = NULL;
+    /* The first time it is asked here, because an app must be told when the C6
+       has no monitor firmware. From then on the task does it. */
+    if (!hop.task || !hop.proven) {
+        const esp_err_t e = monitor_on();
+        if (e != ESP_OK) {
+            c->reason = e == ESP_ERR_NOT_SUPPORTED ? LAP_CAPTURE_NO_TRANSPORT : LAP_CAPTURE_NO_RADIO;
+            return LAP_IO_ENOTSUP;
+        }
+    } else hop.refilter = true;
+    c->channel = c->count ? c->channels[0] : hop.home;
+    if (!hop.task) return 0;
+    /* The C6 refuses a channel change while the station is joining (RPC
+       answers -1, sometimes after its 5 s timeout), so the hopper first stops
+       any join, and the reconnect waits until close. */
+    c->hold = c->count && (!joined || (cfg->flags & LAP_CAPTURE_DROP_LINK));
+    c->at = (uint8_t)(c->count ? c->count - 1 : 0);   /* the first turn goes to channels[0] */
+    hop.drop = c->hold;
+    hop.run = c->count != 0;
+    hop.want = true;
+    xTaskNotifyGive(hop.task);
     return 0;
 }
 static void wifi_close(cap_t *c)
 {
-    if (c->retuned) hopper_stop(c->home);
-    esp_wifi_set_promiscuous(false);
-    esp_wifi_set_promiscuous_rx_cb(NULL);
+    (void)c;
+    hop.run = hop.want = false;
+    if (hop.task) xTaskNotifyGive(hop.task);
+    else if (hop.on) monitor_off();
 }
 /* On the app's task, from its poll. Wi-Fi retunes are the hopper's. */
 static void service(cap_t *c)
@@ -492,6 +531,7 @@ static int start(int source, uint8_t filter, uint32_t snap, const lap_wifi_captu
     c->ring = ring_alloc((size_t)CAP_SLOTS * slot_bytes(c) + CAP_PEND);
     if (!c->ring) { c->reason = LAP_CAPTURE_NO_MEMORY; return LAP_IO_ELIMIT; }
     c->pend = c->ring + (size_t)CAP_SLOTS * slot_bytes(c);
+    c->reason = LAP_CAPTURE_RUNNING;                /* the hopper may find otherwise */
     c->open = true;                                 /* the callback may run before open returns */
     const int e = wifi ? wifi_open(c, wifi) : ble_open(c);
     if (e) {
@@ -501,7 +541,6 @@ static int start(int source, uint8_t filter, uint32_t snap, const lap_wifi_captu
         give(c);
         return e;
     }
-    c->reason = LAP_CAPTURE_RUNNING;
     return source;
 }
 

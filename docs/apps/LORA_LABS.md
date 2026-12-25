@@ -25,6 +25,8 @@ app on the card) for the spectrum. If RF SURVEY or COMPASS's LoRa BAND has the
 chip sweeping when LORA LABS opens, MODE reads SWEEP and the plot says so;
 MODE goes back to PACKETS.
 
+The first page has a card for each lab with what it hears or heard last: PACKETS its packets by level, or the level on the channel, GFSK the two tones inside the filter or the last frame's bits, POCSAG the last pages in full, BEARING the compass strip, HUNT the channels of its plan and ZIGBEE channels 11 to 26. A lab that needs a radio the board does not have is one line under the cards. Tap a card to open it.
+
 ## Radio
 
 LORA LABS always works the LoRa chip. RADIO on R opens the picker, which explains this for the other radios. Frequencies run from 150 to 959 MHz. On the LR2021, BAND also offers HF RX 1900-2200 MHz and HF RX 2400-2500 MHz. SEND shows RX ONLY above 960 MHz.

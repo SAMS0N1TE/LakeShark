@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_inbox.h"
 #include "ls_nodes.h"
 
@@ -49,6 +50,7 @@ typedef struct {
 } out_t;
 
 static EXT_RAM_BSS_ATTR ls_inbox_msg_t s_ring[LS_INBOX_MAX];
+LS_PLAIN_STATIC(s_ring);
 static EXT_RAM_BSS_ATTR out_t s_out[LS_INBOX_OUT];
 static int s_head, s_n;
 static uint32_t s_seq, s_stamp, s_tok;

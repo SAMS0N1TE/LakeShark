@@ -8,8 +8,11 @@
    opens as text. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_slide.h"
 #include "../../ls_picker.h"
 #include "../../ls_drag_scroll.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_motion.h"
 #include "../../ls_media_widgets.h"
@@ -19,6 +22,10 @@
 #include "../../ls_cartocore_map.h"
 #include "ls_hub.h"
 #include "scr_locker.h"
+#include "files_look.h"
+#include "scr_sq_kit.h"
+#include "../../ls_i18n.h"
+#include "../../ls_hills.h"
 #include "rec_state.h"
 #include "rec_watch.h"
 #include "rec_file_open.h"
@@ -72,6 +79,7 @@ static int s_depth;
 static EXT_RAM_BSS_ATTR entry_t s_entry[MAX_ENTRIES];
 static int s_count;
 static bool s_truncated, s_read_failed;
+static bool s_card_stale;           /* the free space is asked for after a folder is read */
 static char s_path[160] = ROOT;
 static int s_selected;
 static char s_feedback[96];
@@ -176,9 +184,47 @@ static bool passes_filter(const entry_t *e)
     }
 }
 
+/* What is in each folder of this one, for the square list: counted a few
+   entries a frame once the listing itself is in. */
+#define FOLD_MAX  48
+#define FOLD_STOP 999                       /* entries looked at in one folder */
+static EXT_RAM_BSS_ATTR struct { uint16_t files, dirs; uint32_t kb; } s_fold[FOLD_MAX];
+static DIR *s_fold_dir;
+static int s_fold_at, s_fold_seen;
+static void fold_stop(void)
+{
+    if (s_fold_dir) closedir(s_fold_dir);
+    s_fold_dir = NULL;
+    s_fold_at = 0;
+}
+static void fold_step(void)
+{
+    static char at[PATH_MAX_LEN];
+    if (s_fold_at >= FOLD_MAX || s_fold_at >= s_count || !s_entry[s_fold_at].dir) return;
+    if (!s_fold_dir) {
+        memset(&s_fold[s_fold_at], 0, sizeof(s_fold[0]));
+        s_fold_seen = 0;
+        const int n = snprintf(at, sizeof(at), "%s/%s", s_path, s_entry[s_fold_at].name);
+        if (n < 0 || (size_t)n >= sizeof(at) || !(s_fold_dir = opendir(at))) { s_fold_at++; return; }
+    }
+    for (int k = 0; k < 4; k++) {
+        const struct dirent *e = s_fold_seen < FOLD_STOP ? readdir(s_fold_dir) : NULL;
+        if (!e) { closedir(s_fold_dir); s_fold_dir = NULL; s_fold_at++; return; }
+        s_fold_seen++;
+        if (e->d_name[0] == '.') continue;
+        char full[PATH_MAX_LEN];
+        struct stat st;
+        const int n = snprintf(full, sizeof(full), "%s/%s", at, e->d_name);
+        if (n < 0 || (size_t)n >= sizeof(full) || stat(full, &st)) continue;
+        if (S_ISDIR(st.st_mode)) s_fold[s_fold_at].dirs++;
+        else { s_fold[s_fold_at].files++; s_fold[s_fold_at].kb += (uint32_t)((st.st_size + 1023) / 1024); }
+    }
+}
+
 static void load_dir(void)
 {
     job_cancel();
+    fold_stop();
     s_count = 0;
     s_first = 0;
     s_free = false;
@@ -188,6 +234,7 @@ static void load_dir(void)
     if (!d) { s_read_failed = true; return; }
     s_dir = d;
     s_job = JOB_DIR;
+    s_card_stale = true;
     s_job_bytes = 0;
     s_keep[0] = 0;
 }
@@ -605,7 +652,8 @@ static void info_open(void)
     if (stat(s_open_path, &st) != 0) { snprintf(s_feedback, sizeof(s_feedback), "Could not read it"); return; }
     char size[24], date[24];
     size_text((uint32_t)st.st_size, size, sizeof(size));
-    date_text(st.st_mtime, date, sizeof(date));
+    if (ls_tui_is_square()) sq_date(date, sizeof(date), st.st_mtime, true);
+    else date_text(st.st_mtime, date, sizeof(date));
     ls_picker_open(open_name(), info_done);
     ls_picker_add("TYPE", S_ISDIR(st.st_mode) ? "folder" : ext_of(s_open_path)[0] ? ext_of(s_open_path) : "file");
     if (!S_ISDIR(st.st_mode)) {
@@ -739,6 +787,15 @@ static void goto_path(const char *path)
     if (s_read_failed) LS_SNPRINTF(t_scr_files_s_is_not_on, s_feedback, sizeof(s_feedback), "%s is not on this card", path);
 }
 static const char *const GOTO_PATH[] = {ROOT, ROOT "/lakeshark", ROOT "/subghz", ROOT "/journal", ROOT "/maps"};
+static void refresh(void)
+{
+    s_view = VIEW_LIST;
+    if (!ls_sdcard_mounted() && ls_sdcard_mount() != ESP_OK) {
+        snprintf(s_feedback, sizeof(s_feedback), "Card mount failed"); return;
+    }
+    reload_keep(selected_name());
+    snprintf(s_feedback, sizeof(s_feedback), "%s", s_read_failed ? "Refresh failed - card or folder unreadable" : "Refreshing");
+}
 static void more_done(int i)
 {
     if (i < 0 || i >= s_menu_n) return;
@@ -761,12 +818,8 @@ static void more_done(int i)
         return;
     }
     if (id == 'R') {
-        s_view = VIEW_LIST;
-        if (!ls_sdcard_mounted() && ls_sdcard_mount() != ESP_OK) {
-            snprintf(s_feedback, sizeof(s_feedback), "Card mount failed"); return;
-        }
-        reload_keep(selected_name());
-        snprintf(s_feedback, sizeof(s_feedback), "%s", s_read_failed ? "Refresh failed - card or folder unreadable" : "Refreshing"); return;
+        refresh();
+        return;
     }
     if (id == 'C') {
         uint64_t total = 0, free_b = 0;
@@ -1098,10 +1151,178 @@ static int list_rows(void)
     return n > 0 ? n : 1;
 }
 
+static const uint8_t IS_HUE[LOOK_IS__COUNT] = { TUI_WHITE, TUI_GREEN, TUI_MAGENTA, TUI_CYAN, TUI_BLUE, TUI_WHITE, TUI_RED, TUI_YELLOW };
+static const char *const IS_NAME[LOOK_IS__COUNT] = { "OTHER", "SIGNALS", "SOUND", "PICTURES", "MAPS", "TEXT", "APPS", "FOLDERS" };
+
+static void big_size(uint64_t n, char *out, size_t len)
+{
+    if (n >= 1000000000ULL) snprintf(out, len, n >= 100000000000ULL ? "%.0f GB" : "%.1f GB", n / 1e9);
+    else if (n < 100000) snprintf(out, len, n < 1000 ? "%.0f B" : "%.0f KB", n < 1000 ? (double)n : n / 1e3);
+    else snprintf(out, len, n >= 1000000 ? "%.0f MB" : "%.1f MB", n / 1e6);
+}
+
+/* The card's room, and under it what this folder is made of. */
+static uint64_t s_card_total, s_card_free;
+static void draw_card(tui_surface *sf, tui_rect r)
+{
+    char a[16], b[16], t[48];
+    ls_panel_box(sf, r, "CARD", TUI_YELLOW);
+    const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    if (s_card_total) {
+        big_size(s_card_free, a, sizeof(a));
+        big_size(s_card_total, b, sizeof(b));
+        snprintf(t, sizeof(t), ls_tr(" %s free of %s "), a, b);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        const float used = 1.0f - (float)s_card_free / (float)s_card_total;
+        const int k = (int)(used * in.w + 0.5f);
+        const uint8_t c = used > 0.95f ? TUI_RED : used > 0.8f ? TUI_YELLOW : TUI_GREEN;
+        for (int x = 0; x < in.w; x++)
+            tui_put_char(sf, in, in.x + x, in.y, x < k ? '=' : '.', x < k ? TUI_ATTR(c | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_FAINT);
+    }
+    if (in.h < 3) return;
+    uint64_t by[LOOK_IS__COUNT] = {0}, all = 0;
+    for (int i = 0; i < s_count; i++) if (!s_entry[i].dir) { by[look_is(s_entry[i].name)] += s_entry[i].size; all += s_entry[i].size; }
+    int x = in.x, lx = in.x;
+    for (int left = in.w, turn = 0; all && turn < LOOK_IS__COUNT; turn++) {
+        int top = 0;                                  /* largest first */
+        for (int k = 1; k < LOOK_IS__COUNT; k++) if (by[k] > by[top]) top = k;
+        if (!by[top]) break;
+        int n = (int)((double)by[top] / (double)all * in.w + 0.5);
+        if (n < 1) n = 1;
+        if (n > left) n = left;
+        tui_hline(sf, in, x, in.y + 1, n, '#', TUI_ATTR(IS_HUE[top] | TUI_BRIGHT, TUI_BLACK));
+        x += n;
+        left -= n;
+        big_size(by[top], a, sizeof(a));
+        snprintf(t, sizeof(t), "%s %s", ls_tr(IS_NAME[top]), a);
+        if (lx + (int)strlen(t) <= in.x + in.w) { tui_put_str(sf, in, lx, in.y + 2, t, TUI_ATTR(IS_HUE[top] | TUI_BRIGHT, TUI_BLACK)); lx += (int)strlen(t) + 2; }
+        by[top] = 0;
+    }
+    if (!all) tui_put_str(sf, in, in.x, in.y + 2, ls_tr(s_count ? "folders only" : "nothing here"), LS_ATTR_DIM);
+}
+
+/* ------------------------------------------------------------ quick look */
+
+static EXT_RAM_BSS_ATTR look_t s_look;
+static EXT_RAM_BSS_ATTR char s_look_at[PATH_MAX_LEN];
+static uint32_t s_look_size;
+static void look_drop(void) { look_close(&s_look); s_look_at[0] = 0; }
+
+static int cmp_i32(const void *a, const void *b) { return *(const int32_t *)a - *(const int32_t *)b; }
+
+/* Pulses as they are on the air: a line that is high while a mark lasts, the
+   shortest two cells long, wrapped like text. A long gap is its length in
+   words. */
+static void draw_pulses(tui_surface *sf, tui_rect r)
+{
+    const look_t *l = &s_look;
+    static EXT_RAM_BSS_ATTR int32_t len[LOOK_PULSES_MAX];
+    for (int i = 0; i < l->pulses; i++) len[i] = l->pulse[i] < 0 ? -l->pulse[i] : l->pulse[i];
+    qsort(len, (size_t)l->pulses, sizeof(len[0]), cmp_i32);
+    const double unit = l->pulses ? len[l->pulses / 8] / 2.0 : 0;
+    if (unit <= 0 || r.h < 2) return;
+    const uint8_t hi = TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK), lo = TUI_ATTR(TUI_CYAN, TUI_BLACK);
+    int x = r.x, y = r.y;
+    bool was = false;
+    for (int i = 0; i < l->pulses; i++) {
+        const bool on = l->pulse[i] > 0;
+        const int32_t us = on ? l->pulse[i] : -l->pulse[i];
+        int n = (int)(us / unit + 0.5);
+        char gap[16] = "";
+        if (n < 2) n = 2;
+        if (n > 24) { snprintf(gap, sizeof(gap), us < 10000 ? " %.1f ms " : " %.0f ms ", us / 1000.0); n = (int)strlen(gap) + 5; }
+        for (int k = 0; k < n; k++, x++) {
+            if (x >= r.x + r.w) { x = r.x; y += r.h % 3 == 0 || r.h > 8 ? 3 : 2; }
+            if (y + 1 >= r.y + r.h) return;
+            if (!k && on != was) tui_put_char(sf, r, x, y + 1, '|', hi);
+            else if (gap[0] && k >= 3 && k < 3 + (int)strlen(gap)) tui_put_char(sf, r, x, y + 1, gap[k - 3], TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+            else tui_put_char(sf, r, x, y + !on, '_', on ? hi : lo);
+        }
+        was = on;
+    }
+}
+
+static void draw_look(tui_surface *sf, tui_rect r)
+{
+    if (s_selected >= s_count) { if (s_look_at[0]) look_drop(); return; }
+    const entry_t *e = &s_entry[s_selected];
+    const uint8_t hue = IS_HUE[e->dir ? LOOK_IS_FOLDER : look_is(e->name)];
+    char full[PATH_MAX_LEN], t[80];
+    ls_panel_box(sf, r, NULL, hue);
+    const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    int cw = 0, ch = 0;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    if (cw < 1 || ch < 1) { cw = 10; ch = 17; }
+    if (!join_path(full, sizeof(full), s_path, e->name)) return;
+    if (strcmp(full, s_look_at) || s_look_size != e->size) {
+        look_open(&s_look, full, e->dir, e->size, in.w * cw * 3 / 5, in.h * ch);
+        snprintf(s_look_at, sizeof(s_look_at), "%s", full);
+        s_look_size = e->size;
+    }
+    if (s_look.f || s_look.d) (void)look_step(&s_look);
+    fit_name(e->name, r.w - 6 - (s_look.head[0] ? (int)strlen(s_look.head) + 3 : 0), t, sizeof(t));
+    ls_panel_box(sf, r, t, hue);
+    if (s_look.head[0]) {
+        snprintf(t, sizeof(t), " %s ", s_look.head);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    }
+    char sz[16];
+    if (s_look.kind == LOOK_PICTURE && s_look.px) {
+        const int w = (s_look.pw + cw - 1) / cw, h = (s_look.ph + ch - 1) / ch;
+        const tui_rect at = tui_rect_make(in.x, in.y, w < in.w ? w : in.w, h < in.h ? h : in.h);
+        ls_tui_image(at, s_look.px, s_look.pw, s_look.ph, s_look.serial);
+        tui_fill(sf, at, LS_TUI_IMAGE_CELL, 0);
+        date_text(e->mtime, t, sizeof(t));
+        size_text(e->size, sz, sizeof(sz));
+        tui_put_str(sf, in, in.x + w + 2, in.y, sz, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, in, in.x + w + 2, in.y + 1, t, LS_ATTR_DIM);
+        return;
+    }
+    if (s_look.kind == LOOK_PULSES) { draw_pulses(sf, in); return; }
+    if (s_look.kind == LOOK_SOUND) {
+        ls_hills(sf, tui_rect_make(in.x, in.y, in.w, in.h), s_look.wave, NULL, s_look.waves_done > 1 ? s_look.waves : 0, 0, 1, 0);
+        return;
+    }
+    if (s_look.kind == LOOK_UNREADABLE) { tui_put_str(sf, in, in.x, in.y, ls_tr("cannot be read"), LS_ATTR_DIM); return; }
+    const uint8_t *q = (const uint8_t *)s_look.raw;
+    if (s_look.kind == LOOK_BYTES) {
+        const int per = in.w >= 74 ? 16 : in.w >= 40 ? 8 : 4;
+        for (int y = 0; y < in.h && y * per < s_look.raw_n; y++) {
+            snprintf(t, sizeof(t), "%04X", y * per);
+            tui_put_str(sf, in, in.x, in.y + y, t, LS_ATTR_FAINT);
+            for (int k = 0; k < per && y * per + k < s_look.raw_n; k++) {
+                const uint8_t b = q[y * per + k];
+                const uint8_t c = !b ? LS_ATTR_FAINT : b >= 32 && b < 127 ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : b == 255 ? TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_CYAN, TUI_BLACK);
+                snprintf(t, sizeof(t), "%02X", b);
+                tui_put_str(sf, in, in.x + 6 + k * 3, in.y + y, t, c);
+                tui_put_char(sf, in, in.x + 7 + per * 3 + k, in.y + y, b >= 32 && b < 127 ? (char)b : '.', c);
+            }
+        }
+        return;
+    }
+    /* Lines of a text, or a folder's names in as many columns as fit. */
+    const bool folder = s_look.kind == LOOK_FOLDER;
+    const int colw = folder ? 26 : in.w;
+    int x = in.x, y = in.y;
+    for (const char *p = s_look.raw; *p && y < in.y + in.h;) {
+        const char *nl = strchr(p, '\n');
+        const int n = nl ? (int)(nl - p) : (int)strlen(p);
+        int k = 0;
+        for (; k < n && k < colw - folder * 2; k++) {
+            const unsigned char ch1 = (unsigned char)p[k];
+            tui_put_char(sf, in, x + k, y, ch1 >= 32 && ch1 < 127 ? (char)ch1 : ' ', folder && p[n - 1] == '/' ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) :
+                         folder ? TUI_ATTR(IS_HUE[LOOK_IS_OTHER], TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        }
+        if (++y >= in.y + in.h && folder && x + 2 * colw <= in.x + in.w) { y = in.y; x += colw; }
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
+
 static void draw_list(tui_surface *sf, tui_rect p)
 {
     s_list = tui_rect_make(p.x + 2, p.y + 2, p.w - 4, p.h - 3);
-    s_tall_rows = s_list.w < 70;
+    s_tall_rows = s_list.w < 56;
     tui_put_str(sf, p, p.x + 2, p.y + 1, s_path, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
     {
         char how[40];
@@ -1112,7 +1333,8 @@ static void draw_list(tui_surface *sf, tui_rect p)
         tui_put_str(sf, p, p.x + p.w - n - 2, p.y + 1, how, LS_ATTR_DIM);
     }
     if (s_read_failed) {
-        tui_put_str(sf, p, s_list.x, s_list.y + 1, LS_TEXT(t_scr_files_no_card_or_this, "No card, or this folder cannot be read."), LS_ATTR_DIM);
+        tui_put_str(sf, p, s_list.x, s_list.y + 1, ls_sdcard_mounted() ? LS_TEXT(t_scr_files_folder_unread, "This folder cannot be read.")
+                                                                            : LS_TEXT(t_scr_files_no_card, "No card in the slot."), LS_ATTR_DIM);
         tui_put_str(sf, p, s_list.x, s_list.y + 2, LS_TEXT(t_scr_files_refresh_tries_again, "REFRESH tries again."), LS_ATTR_DIM);
         return;
     }
@@ -1132,6 +1354,8 @@ static void draw_list(tui_surface *sf, tui_rect p)
     if (s_first > span - rows) s_first = span - rows;
     if (s_first < 0) s_first = 0;
     const int first = s_first;
+    uint32_t biggest = 0;
+    for (int i = 0; i < s_count; i++) if (!s_entry[i].dir && s_entry[i].size > biggest) biggest = s_entry[i].size;
     for (int i = 0; i < rows && first + i < s_count; i++) {
         const entry_t *e = &s_entry[first + i];
         const int y = s_list.y + i * rh;
@@ -1140,8 +1364,7 @@ static void draw_list(tui_surface *sf, tui_rect p)
         char full[257], name[80];
         snprintf(full, sizeof(full), "%s%s", e->name, e->dir ? "/" : "");
         fit_name(full, rh == 2 ? s_list.w - 2 : s_list.w - 30, name, sizeof(name));
-        const bool sub = !e->dir && !strcasecmp(ext_of(e->name), "sub");
-        const uint8_t hue = e->dir ? TUI_YELLOW : sub ? TUI_GREEN : TUI_WHITE;
+        const uint8_t hue = IS_HUE[e->dir ? LOOK_IS_FOLDER : look_is(e->name)];
         const char *columns[]={name}; int widths[]={s_list.w-2};
         ls_media_row_tinted(sf,tui_rect_make(s_list.x+1,y,s_list.w-2,1),columns,widths,1,sel,hue|TUI_BRIGHT);
         char sz[16] = "", date[24], meta[48];
@@ -1150,6 +1373,11 @@ static void draw_list(tui_surface *sf, tui_rect p)
         if (rh == 2) {
             snprintf(meta, sizeof(meta), "%s%s%s", date, sz[0] ? "   " : "", sz);
             tui_put_str(sf, s_list, s_list.x + 1, y + 1, meta, LS_ATTR_DIM);
+            /* its share of the largest file here */
+            const int room = s_list.w - 32;
+            const int len = biggest && room > 4 ? (int)((double)e->size / biggest * room + 0.5) : 0;
+            if (!e->dir && e->size && room > 4)
+                tui_hline(sf, s_list, s_list.x + 31, y + 1, len < 1 ? 1 : len, '=', TUI_ATTR(hue, TUI_BLACK));
         } else {
             snprintf(meta, sizeof(meta), "%-16s %9s", date, sz);
             const int n = (int)strlen(meta);
@@ -1164,8 +1392,350 @@ static void draw_list(tui_surface *sf, tui_rect p)
     }
 }
 
+/* ------------------------------------------------------ a square face -- */
+
+/* The list has the page. A folder opens on one tap; a file shows its two keys
+   under the list, and rows the list leaves say what fills the folder. */
+enum { SQ_DIR, SQ_CAPTURE, SQ_AUDIO, SQ_IMAGE, SQ_MAP, SQ_TEXT, SQ_OTHER, SQ_TYPES };
+static const char *const SQ_TYPE[SQ_TYPES] = {"folder", "capture", "audio", "image", "map", "text", "other"};
+static const uint8_t SQ_HUE[SQ_TYPES] = {TUI_YELLOW, TUI_GREEN, TUI_MAGENTA, TUI_BLUE, TUI_RED, TUI_CYAN, TUI_WHITE};
+static tui_rect s_key[2];              /* the keys at the foot, main one first */
+static uint8_t s_key_do[2];            /* 'o' open, 'a' actions, 'r' replay, 'i' info, 'c' read the card, 'u' up, 'z' show all, 'x' stop */
+
+static int s_sq_dirs;                       /* how many folders lead the list */
+static int sq_type(const entry_t *e)
+{
+    return e->dir ? SQ_DIR : !strcasecmp(ext_of(e->name), "sub") ? SQ_CAPTURE : is_audio(e->name) ? SQ_AUDIO
+         : is_image(e->name) ? SQ_IMAGE : is_map(e->name) ? SQ_MAP : is_text(e->name) ? SQ_TEXT : SQ_OTHER;
+}
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+{
+    s_key[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
+    s_key_do[i] = (uint8_t)what;
+    sq_key(sf, a, s_key[i], label, value, hue, false);
+}
+/* What went wrong or was done, in the place of a rule. */
+static int sq_said(tui_surface *sf, tui_rect a, int y)
+{
+    if (!s_feedback[0]) return 0;
+    char t[48];
+    snprintf(t, sizeof(t), "%.*s", a.w - 3 < 47 ? a.w - 3 : 47, s_feedback);
+    tui_put_str(sf, a, a.x + 2, y, t, SQ_BRIGHT(TUI_YELLOW));
+    return 1;
+}
+/* Bytes by kind of file: one bar over the page, and a line for each kind. */
+static int sq_folder(tui_surface *sf, tui_rect g)
+{
+    uint64_t by[SQ_TYPES] = {0}, all = 0;
+    int num[SQ_TYPES] = {0}, order[SQ_TYPES], n = 0;
+    for (int i = 0; i < s_count; i++) {
+        const int t = sq_type(&s_entry[i]);
+        num[t]++; by[t] += s_entry[i].dir ? 0 : s_entry[i].size; all += s_entry[i].dir ? 0 : s_entry[i].size;
+    }
+    for (int t = SQ_CAPTURE; t < SQ_TYPES; t++) if (num[t]) order[n++] = t;
+    if (!n || !all || g.h < 4) return 0;
+    for (int i = 1; i < n; i++)
+        for (int k = i; k && by[order[k]] > by[order[k - 1]]; k--) { const int t = order[k]; order[k] = order[k - 1]; order[k - 1] = t; }
+    char t[48], sz[16];
+    size_text(all > UINT32_MAX ? UINT32_MAX : (uint32_t)all, sz, sizeof(sz));
+    sq_rule(sf, g, g.y, "IN THIS FOLDER", sz, TUI_CYAN);
+    int dx = 0;
+    uint64_t sum = 0;
+    for (int i = 0; i < n; i++) {
+        sum += by[order[i]];
+        const int to = (int)(sum * (uint64_t)(g.w * 2) / all);
+        for (; dx < to; dx++) sq_stem(sf, tui_rect_make(g.x, g.y + 1, g.w, 1), dx, 0, 3, SQ_BRIGHT(SQ_HUE[order[i]]));
+    }
+    for (int i = 0; i < n && i < (g.h - 2) * 2; i++) {
+        const int k = order[i], x = g.x + 1 + (i & 1) * (g.w / 2), y = g.y + 2 + i / 2;
+        size_text(by[k] > UINT32_MAX ? UINT32_MAX : (uint32_t)by[k], sz, sizeof(sz));
+        snprintf(t, sizeof(t), "%2d %-8s", num[k], SQ_TYPE[k]);
+        tui_put_str(sf, g, x, y, t, SQ_BRIGHT(SQ_HUE[k]));
+        tui_put_str(sf, g, x + 12, y, sz, SQ_INK(TUI_WHITE));
+    }
+    return 2 + (n + 1) / 2;
+}
+/* Every file here by when it was written and how big it is. */
+static void sq_when(tui_surface *sf, tui_rect g)
+{
+    time_t lo = 0, hi = 0;
+    uint32_t big = 1024;
+    for (int i = 0; i < s_count; i++) {
+        const entry_t *e = &s_entry[i];
+        if (e->dir || e->mtime < 946684800) continue;
+        if (!lo || e->mtime < lo) lo = e->mtime;
+        if (e->mtime > hi) hi = e->mtime;
+        if (e->size > big) big = e->size;
+    }
+    if (!lo || hi == lo || g.h < 5) return;
+    char t[24], sz[16];
+    size_text(big, sz, sizeof(sz));
+    sq_rule(sf, g, g.y, "WHEN, AND HOW BIG", sz, TUI_CYAN);
+    const tui_rect p = tui_rect_make(g.x, g.y + 1, g.w, g.h - 2);
+    int top = 1;                          /* bits in the biggest: a doubling scale */
+    for (uint32_t b = big; b > 1; b >>= 1) top++;
+    for (int i = 0; i < s_count; i++) {
+        const entry_t *e = &s_entry[i];
+        if (e->dir || e->mtime < 946684800) continue;
+        int bits = 1;
+        for (uint32_t b = e->size; b > 1; b >>= 1) bits++;
+        const int x = (int)((double)(e->mtime - lo) / (double)(hi - lo) * (p.w * 2 - 2)), h = bits * (p.h * 4 - 1) / top;
+        for (int k = 0; k < 2; k++) sq_stem(sf, p, x + k, p.h * 4 - 1 - h, p.h * 4 - 1, SQ_BRIGHT(SQ_HUE[sq_type(e)]));
+    }
+    sq_date(t, sizeof(t), lo, false);
+    tui_put_str(sf, g, g.x + 1, g.y + g.h - 1, t, LS_ATTR_DIM);
+    sq_date(t, sizeof(t), hi, false);
+    tui_put_str(sf, g, g.x + g.w - 1 - (int)strlen(t), g.y + g.h - 1, t, LS_ATTR_DIM);
+}
+static uint32_t s_free_kb, s_card_kb;
+static void card_room(void)
+{
+    uint64_t all = 0, left = 0;
+    if (esp_vfs_fat_info(ROOT, &all, &left) != ESP_OK) all = left = 0;
+    s_card_kb = (uint32_t)(all / 1024); s_free_kb = (uint32_t)(left / 1024);
+}
+static void gb_text(uint32_t kb, char *out, size_t n)
+{
+    if (kb >= 1000000) snprintf(out, n, "%.1f GB", kb * 1024.0 / 1e9);      /* as TILES and the card's own label count */
+    else snprintf(out, n, "%u MB", (unsigned)(kb / 1024));
+}
+static void sq_list(tui_surface *sf, tui_rect a)
+{
+    char t[80], full[260];
+    snprintf(t, sizeof(t), "%s%d  %s%s%s", s_truncated ? "first " : "", s_count, SORT_NAME_TEXT[s_sort], s_filter ? "  " : "", s_filter ? FILTER_LABEL[s_filter] : "");
+    const int n = (int)strlen(t);
+    if (!s_read_failed) tui_put_str(sf, a, a.x + a.w - 2 - n, a.y, t, SQ_INK(TUI_WHITE));
+    fit_name(s_path, a.w - 5 - (s_read_failed ? 0 : n), full, sizeof(full));
+    tui_put_str(sf, a, a.x + 2, a.y, full, SQ_BRIGHT(TUI_YELLOW));
+    if (s_read_failed) {
+        const bool root = at_root();
+        const char *m = root ? "no card to read" : "this folder cannot be read";
+        tui_put_str(sf, a, a.x + (a.w - (int)strlen(m)) / 2, a.y + a.h / 2 - 2, m, SQ_INK(TUI_WHITE));
+        sq_said(sf, a, a.y + a.h - 5);
+        sq_foot(sf, a, 0, 1, a.w - 2, 'c', root ? "READ THE CARD" : "BACK TO THE CARD", NULL, TUI_YELLOW);
+        return;
+    }
+    const entry_t *at = s_selected < s_count ? &s_entry[s_selected] : NULL;
+    const bool keys = at && !at->dir;
+    int end = a.y + a.h;
+    if (keys) {
+        const int ty = sq_type(at);
+        end -= 4;
+        const bool info = ty == SQ_IMAGE || ty == SQ_OTHER;
+        sq_foot(sf, a, 0, 1, 25, info ? 'i' : 'o', ty == SQ_AUDIO ? "PLAY" : ty == SQ_MAP ? "OPEN IN MAP" : info ? "INFO" : "OPEN", SQ_TYPE[ty], SQ_HUE[ty]);
+        sq_foot(sf, a, 1, 27, a.w - 28, 'a', "ACTIONS", "send, rename", TUI_CYAN);
+    }
+    end -= sq_said(sf, a, end - 1);
+    if (at_root() && s_card_kb) {        /* how full the card is */
+        const tui_rect g = tui_rect_make(a.x + 26, end - 1, a.w - 28, 1);
+        char sz[16], all[16];
+        gb_text(s_free_kb, sz, sizeof(sz)); gb_text(s_card_kb, all, sizeof(all));
+        snprintf(t, sizeof(t), "%s free of %s", sz, all);
+        tui_put_str(sf, a, a.x + 2, end - 1, t, SQ_BRIGHT(s_free_kb < s_card_kb / 10 ? TUI_RED : TUI_GREEN));
+        const int w = g.w * 2, full_to = (int)((uint64_t)(s_card_kb - s_free_kb) * (unsigned)w / s_card_kb);
+        for (int x = 0; x < w; x++) sq_stem(sf, g, x, 1, 2, x <= full_to ? SQ_BRIGHT(TUI_YELLOW) : LS_ATTR_FAINT);
+        end -= 2;
+    }
+    s_list = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, (end - a.y - 1) / 2 * 2);
+    s_tall_rows = true;
+    if (!s_count) {
+        snprintf(t, sizeof(t), s_filter ? "nothing here under %s" : "an empty folder", FILTER_LABEL[s_filter]);
+        if (s_filter) sq_foot(sf, a, 0, 1, a.w - 2, 'z', "SHOW EVERYTHING", NULL, TUI_CYAN);
+        else if (at_root()) sq_foot(sf, a, 0, 1, a.w - 2, 'c', "READ THE CARD", NULL, TUI_CYAN);
+        else sq_foot(sf, a, 0, 1, a.w - 2, 'u', "FOLDER UP", NULL, TUI_YELLOW);
+        tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, a.y + a.h / 2 - 2, t, SQ_INK(TUI_WHITE));
+        return;
+    }
+    fold_step();
+    /* folders two to a line, then a line for each file */
+    s_sq_dirs = 0;
+    while (s_sq_dirs < s_count && s_entry[s_sq_dirs].dir) s_sq_dirs++;
+    const int dl = (s_sq_dirs + 1) / 2, lines = dl + s_count - s_sq_dirs;
+    const int rows = list_rows(), last = lines > rows ? lines - rows : 0;
+    if (ls_drag_scroll(&s_drag, s_list, 2, &s_first, lines, rows)) s_free = true;
+    if (!s_free) {
+        const int on = s_selected < s_sq_dirs ? s_selected / 2 : dl + s_selected - s_sq_dirs;
+        if (on < s_first) s_first = on;
+        if (on >= s_first + rows) s_first = on - rows + 1;
+    }
+    if (s_first > last) s_first = last;
+    if (s_first < 0) s_first = 0;
+    uint32_t big = 1;
+    for (int i = 0; i < s_count; i++) if (!s_entry[i].dir && s_entry[i].size > big) big = s_entry[i].size;
+    for (int i = 0; i < rows && s_first + i < dl; i++)
+        for (int k = (s_first + i) * 2; k < (s_first + i) * 2 + 2 && k < s_sq_dirs; k++) {
+            const int x = s_list.x + (k & 1) * 22, y = s_list.y + i * 2;
+            char name[24], sz[16];
+            fit_name(s_entry[k].name, 19, name, sizeof(name));
+            tui_put_char(sf, a, x, y, '/', SQ_INK(TUI_YELLOW));
+            tui_put_str(sf, a, x + 1, y, name, SQ_BRIGHT(TUI_YELLOW));
+            if (k >= s_fold_at) continue;
+            const int nf = s_fold[k].files, nd = s_fold[k].dirs;
+            size_text(s_fold[k].kb > UINT32_MAX / 1024 ? UINT32_MAX : s_fold[k].kb * 1024, sz, sizeof(sz));
+            if (nf) snprintf(t, sizeof(t), "%d%s file%s  %s", nf, nf + nd >= FOLD_STOP - 1 ? "+" : "", nf == 1 ? "" : "s", sz);
+            else if (nd) snprintf(t, sizeof(t), "%d folder%s", nd, nd == 1 ? "" : "s");
+            else snprintf(t, sizeof(t), "empty");
+            tui_put_str(sf, a, x + 1, y + 1, t, nf || nd ? SQ_INK(TUI_WHITE) : LS_ATTR_DIM);
+        }
+    for (int i = dl > s_first ? dl - s_first : 0; i < rows && s_first + i < lines; i++) {
+        const int at_i = s_first + i - dl + s_sq_dirs;
+        const entry_t *e = &s_entry[at_i];
+        const int y = s_list.y + i * 2, ty = sq_type(e);
+        const bool sel = at_i == s_selected;
+        snprintf(full, sizeof(full), "%s", e->name);
+        char name[64], date[24], sz[16] = "";
+        fit_name(full, s_list.w - 3 < 60 ? s_list.w - 3 : 60, name, sizeof(name));
+        tui_put_str(sf, a, s_list.x + 2, y, name, sel ? SQ_BRIGHT(TUI_WHITE) : SQ_BRIGHT(SQ_HUE[ty]));
+        sq_date(date, sizeof(date), e->mtime, false);
+        tui_put_str(sf, a, s_list.x + 2, y + 1, date, LS_ATTR_DIM);
+        {                              /* its size, and the same against the biggest here */
+            size_text(e->size, sz, sizeof(sz));
+            tui_put_str(sf, a, s_list.x + 28 - (int)strlen(sz), y + 1, sz, SQ_INK(TUI_WHITE));
+            const tui_rect g = tui_rect_make(s_list.x + 30, y + 1, s_list.w - 31, 1);
+            const int w = (int)((uint64_t)e->size * (uint64_t)(g.w * 2 - 1) / big) + 1;
+            for (int x = 0; x < w; x++) sq_stem(sf, g, x, 1, 2, SQ_INK(SQ_HUE[ty]));
+        }
+        if (sel) for (int k = 0; k < 2; k++) tui_put_char(sf, a, s_list.x, y + k, '|', SQ_BRIGHT(SQ_HUE[ty]));
+    }
+    sq_place(sf, tui_rect_make(s_list.x, s_list.y, s_list.w + 1, s_list.h), s_first, lines, rows, TUI_CYAN);
+    const int used = s_list.y + (lines < rows ? lines : rows) * 2;
+    if (end - used < 5) return;
+    const int chart = sq_folder(sf, tui_rect_make(a.x + 1, used + 1, a.w - 2, end - used - 1)), at_y = used + 2 + chart;
+    if (keys && end - at_y >= 6) draw_look(sf, tui_rect_make(a.x + 1, at_y, a.w - 2, end - at_y));
+    else if (chart) sq_when(sf, tui_rect_make(a.x + 1, at_y, a.w - 2, end - at_y));
+}
+
+/* A capture as a line on a scope, folded down the page like writing. */
+static void sq_trace(tui_surface *sf, tui_rect g)
+{
+    if (!s_sub.edges || !s_sub.span_us) return;
+    const int dots = g.w * 2, lanes = g.h;
+    const double dt = (double)s_sub.span_us / ((double)dots * lanes);
+    int e = 0, was = 3;
+    double end = s_edges[0] < 0 ? -s_edges[0] : s_edges[0];
+    for (int c = 0; c < dots * lanes; c++) {
+        const double b = (c + 1) * dt;
+        bool hi = false, lo = false;
+        while (e < s_sub.edges) {
+            if (s_edges[e] > 0) hi = true; else lo = true;
+            if (end > b) break;
+            if (++e < s_sub.edges) end += s_edges[e] < 0 ? -s_edges[e] : s_edges[e];
+        }
+        const int x = c % dots, now = hi && lo ? 4 - was : hi ? 1 : 3;   /* the top dot keeps the lanes apart */
+        const tui_rect lane = tui_rect_make(g.x, g.y + c / dots, g.w, 1);
+        if (!x) was = now;
+        sq_stem(sf, lane, x, was, now, SQ_BRIGHT(TUI_GREEN));
+        was = now;
+    }
+}
+/* How long the marks (up) and spaces (down) are, on a doubling scale. */
+static void sq_lengths(tui_surface *sf, tui_rect g)
+{
+    enum { BINS = 14 };
+    uint32_t n[2][BINS] = {{0}}, top = 1;
+    for (int i = 0; i < s_sub.edges; i++) {
+        const uint32_t d = (uint32_t)(s_edges[i] < 0 ? -s_edges[i] : s_edges[i]);
+        int b = 0;
+        while (b < BINS - 1 && d >= (32u << b)) b++;
+        if (++n[s_edges[i] < 0][b] > top) top = n[s_edges[i] < 0][b];
+    }
+    const int half = (g.h - 1) / 2, dots = half * 4 - 1;
+    for (int b = 0; b < BINS; b++)
+        for (int k = 0; k < 2; k++) {
+            if (!n[k][b]) continue;
+            const int h = 1 + (int)((uint64_t)n[k][b] * (uint64_t)(dots - 1) / top);
+            const tui_rect r = tui_rect_make(g.x + b * 3, g.y + (k ? half + 1 : 0), 3, half);
+            for (int x = 0; x < 5; x++) sq_stem(sf, r, x, k ? 0 : half * 4 - h, k ? h - 1 : half * 4 - 1, SQ_BRIGHT(k ? TUI_CYAN : TUI_GREEN));
+        }
+    static const struct { int b; const char *t; } L[] = {{1, "32us"}, {4, "256us"}, {7, "2ms"}, {10, "16ms"}};
+    for (int i = 0; i < 4; i++) tui_put_str(sf, g, g.x + L[i].b * 3, g.y + half, L[i].t, SQ_INK(TUI_WHITE));
+}
+static void sq_capture(tui_surface *sf, tui_rect a)
+{
+    char t[100];
+    int y = a.y;
+    fit_name(open_name(), a.w - 4, t, sizeof(t));
+    tui_put_str(sf, a, a.x + 2, y++, t, SQ_BRIGHT(TUI_YELLOW));
+    snprintf(t, sizeof(t), "%.4f MHz", s_sub.freq_hz / 1e6);
+    tui_put_str(sf, a, a.x + 2, y, t, SQ_BRIGHT(TUI_WHITE));
+    const bool iq = !strcmp(s_sub.protocol, "LR2021_IQ");
+    if (s_sub.bitrate && s_sub.deviation_hz && !strstr(s_sub.preset, "Ook"))
+        snprintf(t, sizeof(t), "2-FSK %lu baud %.1f kHz", (unsigned long)s_sub.bitrate, s_sub.deviation_hz / 1000.0);
+    else snprintf(t, sizeof(t), "%.27s", iq ? "I/Q" : strstr(s_sub.preset, "Ook") ? "OOK" : s_sub.preset[0] ? s_sub.preset : "no preset");
+    tui_put_str(sf, a, a.x + 16, y++, t, SQ_INK(TUI_CYAN));
+    if (iq) snprintf(t, sizeof(t), "%lu S/s  %lu pairs  %.2f ms", (unsigned long)s_sub.iq_rate, (unsigned long)s_sub.iq_samples, s_sub.iq_samples * 0.008);
+    else snprintf(t, sizeof(t), "%.42s", s_decode[0] ? s_decode : "no encoding this board knows");
+    tui_put_str(sf, a, a.x + 2, y++, t, s_decode[0] && !iq ? SQ_BRIGHT(TUI_GREEN) : SQ_INK(TUI_WHITE));
+    const bool can = subghz_file_is_iq(&s_sub) || subghz_file_is_fsk(&s_sub) || subghz_file_is_cc_fsk(&s_sub) || subghz_file_is_ook(&s_sub);
+    int end = a.y + a.h - 4;
+    if (can) { sq_foot(sf, a, 0, 1, 25, 'r', "REPLAY", "on the air", TUI_GREEN); sq_foot(sf, a, 1, 27, a.w - 28, 'a', "ACTIONS", "send, rename", TUI_CYAN); }
+    else sq_foot(sf, a, 0, 1, a.w - 2, 'a', "ACTIONS", NULL, TUI_CYAN);
+    end -= sq_said(sf, a, end - 1);
+    const tui_rect in = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h);
+    const int lens = 7, lanes = end - y - lens - 2;
+    if (iq || lanes < 3) return;
+    snprintf(t, sizeof(t), "%.1f ms", s_sub.span_us / 1000.0);
+    sq_rule(sf, in, y, "THE WHOLE CAPTURE", t, TUI_GREEN);
+    sq_trace(sf, tui_rect_make(in.x, y + 1, in.w, lanes));
+    y += lanes + 1;
+    snprintf(t, sizeof(t), "%d%s", s_sub.edges_total, s_sub.edges < s_sub.edges_total ? ", first shown" : "");
+    sq_rule(sf, in, y, "PULSES UP, GAPS DOWN", t, TUI_CYAN);
+    sq_lengths(sf, tui_rect_make(in.x, y + 1, in.w, lens));
+}
+static bool s_seven;            /* all seven keys are in one bar under the list */
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    s_seven = false;
+    ls_tui_screen_title(s_page != FILE_BROWSE ? "LOCKER" : NULL);      /* SEND and RECEIVE are the LOCKER */
+    memset(s_key, 0, sizeof(s_key));
+    s_list = tui_rect_make(0, 0, 0, 0);
+    if (s_job != JOB_NONE) {
+        char t[64];
+        fit_name(s_job == JOB_DIR ? s_path : open_name(), a.w - 4, t, sizeof(t));
+        tui_put_str(sf, a, a.x + 2, a.y, t, SQ_BRIGHT(TUI_YELLOW));
+        snprintf(t, sizeof(t), "%s %lu %s", s_job == JOB_DIR ? "reading the folder," : s_job == JOB_SUB ? "reading the capture," : "copying,",
+                 s_job_bytes, s_job == JOB_DIR ? "files" : "bytes");
+        tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, a.y + a.h / 2 - 2, t, SQ_INK(TUI_WHITE));
+        sq_foot(sf, a, 0, 1, a.w - 2, 'x', "STOP", NULL, TUI_RED);
+        job_step();
+        return;
+    }
+    if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
+    const ls_btn_t pages[] = {{s_page == FILE_BROWSE ? "SEND" : "BROWSE", NULL, 'b', false, false},
+                              {s_page == FILE_RECEIVE ? "SEND" : "RECEIVE", NULL, 'i', false, false}};
+    ls_btn_page_bar(sf, a, pages);
+    if (s_page != FILE_BROWSE) {
+        ls_locker_page_draw(sf, a);
+        if (ls_hub_online()) return;          /* nobody to send to: what the card has instead */
+        const tui_rect g = tui_rect_make(a.x + 1, a.y + 5, a.w - 2, a.h - 10);
+        const int used = sq_folder(sf, g);
+        if (used) sq_when(sf, tui_rect_make(g.x, g.y + used + 1, g.w, g.h - used - 1));
+        return;
+    }
+    s_touch_nav = false;
+    const bool list = s_view == VIEW_LIST;
+    const ls_btn_t btn[] = {{list ? "FOLDER UP" : "FILES", NULL, 'u', false, !can_go_up()}, {"OPEN", NULL, 'o', false, !list || s_selected >= s_count},
+                            {"ACTIONS", NULL, 'a', false, list && s_selected >= s_count}, {"SORT", SORT_NAME_TEXT[s_sort], 's', false, !list},
+                            {"GO TO", NULL, 'm', false, false}};
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 0), btn, 5, -1);
+    if (list) sq_list(sf, a);
+    else if (s_view == VIEW_SUB) sq_capture(sf, a);
+    else {
+        char t[64];
+        const long total = s_text_total > 0 ? s_text_total : 1;
+        const long at = s_text_offset + (s_scroll_max ? (long)s_text_len * s_scroll / s_scroll_max : (long)s_text_len);
+        const int end = a.y + a.h - sq_said(sf, a, a.y + a.h - 1);
+        draw_text(sf, tui_rect_make(a.x + 1, a.y + 1, a.w - 2, end - a.y - 1));
+        fit_name(open_name(), a.w - 11, t, sizeof(t));
+        tui_put_str(sf, a, a.x + 2, a.y, t, SQ_BRIGHT(TUI_CYAN));
+        snprintf(t, sizeof(t), "%ld%%", at * 100 / total > 100 ? 100 : at * 100 / total);
+        tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y, t, SQ_BRIGHT(TUI_YELLOW));
+    }
+}
+
 static void draw(tui_surface *sf, tui_rect a)
 {
+    if (ls_tui_is_square()) { draw_square(sf, a); return; }
     if (s_job != JOB_NONE) {
         char progress[80];
         LS_SNPRINTF(t_scr_files_s_lu_s_back, progress, sizeof(progress), "%s %lu %s - BACK or tap to cancel",
@@ -1177,7 +1747,11 @@ static void draw(tui_surface *sf, tui_rect a)
         return;
     }
     if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
-    if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
+    /* The list has the top of the page: SEND and RECEIVE stand with the other
+       keys under it. A window's are in its bar. */
+    s_seven = s_page == FILE_BROWSE && s_view == VIEW_LIST && !ls_tui_compact();
+    if (s_seven) ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), NULL, 0, -1, LS_BTN_SLOT_QUICK);
+    else if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
         const ls_btn_t pages[] = {
             {s_page == FILE_BROWSE ? "SEND" : "BROWSE", NULL, 'b', false, false},
             {s_page == FILE_RECEIVE ? "SEND" : "RECEIVE", NULL, 'i', false, false},
@@ -1193,16 +1767,12 @@ static void draw(tui_surface *sf, tui_rect a)
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
         return;
     }
-    s_touch_nav = s_view == VIEW_TEXT || (a.w < 90 && a.h > 35);
+    s_touch_nav = s_view == VIEW_TEXT;
     if (s_touch_nav) {
-        const bool list = s_view == VIEW_LIST;
-        const bool sub = s_view == VIEW_SUB;   /* a capture is one page: PREV/NEXT have nothing to move */
-        const int rows = list_rows();
         ls_btn_t nav[] = {
-            {"PREV", "PAGE", 0, false, list ? s_selected < rows : sub || (s_scroll == 0 && !s_text_offset)},
-            {"NEXT", "PAGE", 0, false, list ? s_selected / rows * rows + rows >= s_count
-                                            : sub || (s_scroll >= s_scroll_max && s_text_offset + (long)s_text_len >= s_text_total)},
-            {"BACK", list ? "FOLDER" : "LIST", 0, false, !can_go_up()}};
+            {"PREV", "PAGE", 0, false, s_scroll == 0 && !s_text_offset},
+            {"NEXT", "PAGE", 0, false, s_scroll >= s_scroll_max && s_text_offset + (long)s_text_len >= s_text_total},
+            {"BACK", "LIST", 0, false, !can_go_up()}};
         ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y + a.h - 5, a.w, 5), nav, 3, -1,
                                LS_BTN_SLOT_WATERFALL);
         a.h -= 5;
@@ -1217,11 +1787,37 @@ static void draw(tui_surface *sf, tui_rect a)
         {"ACTIONS", list && s_selected < s_count && s_entry[s_selected].dir ? "FOLDER" : "FILE", 'a',
          false, list && s_selected >= s_count},
         {"SORT", SORT_NAME_TEXT[s_sort], 's', false, !list},
-        {"OPTIONS", "SHOW / GO TO", 'm', false, false}};
+        {"OPTIONS", a.w < 100 && s_seven ? "SHOW" : "SHOW / GO TO", 'm', false, false},
+        {"SEND", "TO WEB", 'b', false, false},
+        {"RECEIVE", "TO CARD", 'i', false, false}};
     (void)sel_file;
-    const int bar_h = ls_btn_raised_height(a, 5);
-    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), btn, 5, button_focus);
-    tui_rect panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
+    const int bar_h = s_seven ? (a.w < 100 ? 8 : 4) : ls_btn_raised_height(a, 5);
+    tui_rect panel;
+    if (s_seven) {
+        ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), btn, 7, button_focus, LS_BTN_SLOT_SCREEN, a.w < 100 ? 2 : 1, NULL);
+        a.h -= bar_h;
+        panel = tui_rect_make(a.x, a.y, a.w, a.h - 1);
+    } else {
+        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), btn, 5, button_focus);
+        panel = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
+    }
+    if (list && !s_feedback[0]) panel.h++;
+    if (list && s_card_stale) {
+        s_card_stale = false;
+        if (!ls_sdcard_size(&s_card_total, &s_card_free)) s_card_total = 0;
+    }
+    if (list && !s_read_failed && panel.h >= 30) {          /* upright: card, list, a look inside */
+        draw_card(sf, tui_rect_make(panel.x, panel.y, panel.w, 5));
+        const int look = panel.h / 3 > 18 ? 18 : panel.h / 3;
+        draw_look(sf, tui_rect_make(panel.x, panel.y + panel.h - look, panel.w, look));
+        panel = tui_rect_make(panel.x, panel.y + 5, panel.w, panel.h - 5 - look);
+    } else if (list && !s_read_failed && panel.w >= 90) {   /* sideways: the look beside the list */
+        const int look = panel.w * 9 / 20, x = panel.x + panel.w - look;
+        const int card = panel.h >= 16 ? 5 : 0;
+        if (card) draw_card(sf, tui_rect_make(x, panel.y, look, card));
+        draw_look(sf, tui_rect_make(x, panel.y + card, look, panel.h - card));
+        panel.w -= look;
+    }
     char title[80];
     if (list) snprintf(title, sizeof(title), "%s%d ENTRIES", s_truncated ? "FIRST " : "", s_count);
     else if (s_view == VIEW_TEXT) LS_SNPRINTF(t_scr_files_text_ld_ld_ld, title, sizeof(title), "TEXT %ld-%ld/%ld bytes", s_text_offset, s_text_offset + (long)s_text_len, s_text_total);
@@ -1231,10 +1827,7 @@ static void draw(tui_surface *sf, tui_rect a)
     else if (s_view == VIEW_TEXT)
         draw_text(sf, tui_rect_make(panel.x + 2, panel.y + 1, panel.w - 4, panel.h - 2));
     else draw_list(sf, panel);
-    ls_safe_line(sf, a, a.y + a.h - 1,
-                 s_feedback[0] ? s_feedback :
-                 list ? "Tap to select, tap again to open" : s_view == VIEW_TEXT ? "ASCII / UTF-8: unsupported glyphs shown as ?" : "ACTIONS: send, replay, delete",
-                 LS_ATTR_DIM);
+    if (s_feedback[0]) ls_safe_line(sf, a, a.y + a.h - 1, s_feedback, LS_ATTR_DIM);
 }
 
 /* ----------------------------------------------------------------- input */
@@ -1247,6 +1840,7 @@ static void enter(void)
     s_view = VIEW_LIST;
     if (ls_app_take_page(LS_APP_PAGE_RECEIVE)) set_page(FILE_RECEIVE);
     else { set_page(FILE_BROWSE); load_dir(); }
+    if (ls_tui_is_square()) card_room();
 }
 
 static void page(int dir)
@@ -1290,6 +1884,8 @@ static bool page_key(char ch)
     }
 }
 
+static void press(char ch) { if (ch == 'b' || ch == 'i') page_key(ch); else action(ch); }
+
 static bool key(ls_tk_t k, char ch)
 {
     if (s_job != JOB_NONE) {
@@ -1307,7 +1903,7 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_LEFT || k == LS_TK_RIGHT || k == LS_TK_TAB)
         return ls_btn_navigate(k, &button_slot, &button_focus, false);
     if (k == LS_TK_ENTER && button_focus >= 0) {
-        if (ls_btn_enabled(0, button_focus)) action("uoasm"[button_focus]);
+        if (ls_btn_enabled(0, button_focus) && button_focus < 7) press("uoasmbi"[button_focus]);
         return true;
     }
     if (k == LS_TK_UP || k == LS_TK_DOWN || k == LS_TK_BACKSPACE) button_focus = -1;
@@ -1330,14 +1926,58 @@ static bool key(ls_tk_t k, char ch)
     return true;
 }
 
+/* The file before or after this one that opens the same way. */
+static void sq_step(int dir)
+{
+    const int ty = s_selected < s_count ? sq_type(&s_entry[s_selected]) : SQ_OTHER;
+    for (int i = s_selected + dir; i >= 0 && i < s_count; i += dir)
+        if (sq_type(&s_entry[i]) == ty) { s_selected = i; s_free = false; open_selected(); return; }
+}
+/* Sideways: the next page of a text or the next capture; in the list, into
+   the file marked and back out of the folder. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx || s_job != JOB_NONE) return false;
+    if (s_page != FILE_BROWSE) {
+        if (dx < 0) set_page(FILE_RECEIVE);
+        else if (s_page == FILE_RECEIVE) set_page(FILE_SEND);
+        else page_key('b');
+        return true;
+    }
+    if (s_view == VIEW_SUB) sq_step(dx < 0 ? 1 : -1);
+    else if (s_view == VIEW_TEXT) page(dx < 0 ? 1 : -1);
+    else if (dx > 0) { if (!at_root()) go_up(); }
+    else open_selected();
+    return true;
+}
+
 static bool touch(int col, int row)
 {
+    for (int i = 0; i < 2 && ls_tui_is_square(); i++) {
+        if (s_key[i].h <= 0 || !tui_rect_contains(s_key[i], col, row)) continue;
+        const char c = (char)s_key_do[i];
+        if (c == 'x') { job_cancel(); snprintf(s_feedback, sizeof(s_feedback), "stopped"); }
+        else if (c == 'z') filter_done(FILTER_ALL);
+        else if (c == 'c') { if (at_root()) refresh(); else goto_path(ROOT); }
+        else if (c == 'r') { s_feedback[0] = 0; replay_open(); }
+        else if (c == 'i') { if (join_path(s_open_path, sizeof(s_open_path), s_path, s_entry[s_selected].name)) info_open(); }
+        else action(c);
+        return true;
+    }
     if (s_job != JOB_NONE) { job_cancel(); snprintf(s_feedback, sizeof(s_feedback), "Cancelled"); return true; }
-    if (s_page != FILE_BROWSE || s_view == VIEW_LIST) {
+    if (!s_seven && (s_page != FILE_BROWSE || s_view == VIEW_LIST)) {
         const int hit = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
         if (hit >= 0) return page_key(hit == 0 ? 'b' : 'i');
     }
-    if (s_page != FILE_BROWSE) return ls_locker_page_touch(col, row);
+    if (s_page != FILE_BROWSE) {
+        if (ls_tui_is_square()) {
+            const int tab = ls_locker_page_tab(col, row);
+            if (tab >= 0) { set_page(tab ? FILE_RECEIVE : FILE_SEND); return true; }
+            return ls_locker_page_touch(col, row) || page_key('b');
+        }
+        return ls_locker_page_touch(col, row);
+    }
     if (s_touch_nav) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (i == 0) { page(-1); return true; }
@@ -1345,27 +1985,32 @@ static bool touch(int col, int row)
         if (i == 2) { go_up(); return true; }
     }
     const int b = ls_btn_hit(col, row);
-    if (b >= 0) { if (ls_btn_enabled(0, b)) action("uoasm"[b]); return true; }
+    if (b >= 0) { if (ls_btn_enabled(0, b) && b < 7) press("uoasmbi"[b]); return true; }
     if (s_view != VIEW_LIST) return true;
     if (col < s_list.x || col >= s_list.x + s_list.w || row < s_list.y || row >= s_list.y + s_list.h)
         return true;
     if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
     s_free = false;
-    const int index = s_first + (row - s_list.y) / row_h();
+    int index = s_first + (row - s_list.y) / row_h();
+    if (ls_tui_is_square()) {
+        const int dl = (s_sq_dirs + 1) / 2;
+        if (index >= dl) index += s_sq_dirs - dl;
+        else if ((index = index * 2 + (col >= s_list.x + 21)) >= s_sq_dirs) return true;
+    }
     if (index < s_count) {
-        if (index == s_selected) open_selected();
-        else s_selected = index;
+        if (index == s_selected || (ls_tui_is_square() && s_entry[index].dir)) { s_selected = index; open_selected(); }
+        else { s_selected = index; if (ls_tui_is_square()) s_feedback[0] = 0; }
     }
     return true;
 }
 
 /* Leaving by any other route - the home, another app - forgets the caller,
    so opening FILES later from the directory does not jump somewhere odd. */
-static void leave(void) { job_cancel(); s_return_to = -1; s_on_return=NULL; }
+static void leave(void) { job_cancel(); fold_stop(); look_drop(); s_return_to = -1; s_on_return=NULL; }
 
 const ls_tui_screen_t ls_scr_files = {
     .name = "FILES", .hint = "B browse/send  I receive/send  M options", .wheel = true,
-    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch};
+    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch, .swipe = swipe};
 
 bool ls_scr_files_show_path(const char *path,void (*on_return)(void)) {
     const char *slash=path?strrchr(path,'/'):NULL;

@@ -1,3 +1,4 @@
+#include "../../../lakeshark/core/ls_mem_plain.h"
 #include "esp_attr.h"
 #include "pager_iq_radio.h"
 #include "pager_iq.h"
@@ -191,7 +192,7 @@ esp_err_t pgr_iq_radio_begin(uint32_t hz)
     if (!c) return ESP_ERR_NO_MEM;
     /* The producer must never wait on PSRAM cache/writeback while draining IQ.
        One block past the ring stages the wide path's small calls. */
-    c->blocks = heap_caps_calloc(QUEUE_SLOTS + 1, sizeof(*c->blocks), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c->blocks = ls_mem_plain(heap_caps_calloc(QUEUE_SLOTS + 1, sizeof(*c->blocks), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!c->blocks) { heap_caps_free(c); return ESP_ERR_NO_MEM; }
     atomic_init(&c->write_at, 0); atomic_init(&c->read_at, 0); atomic_init(&c->peak, 0);
     atomic_init(&c->stop, false); atomic_init(&c->done, true);

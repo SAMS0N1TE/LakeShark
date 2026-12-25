@@ -217,7 +217,7 @@ LS_CASE(the_list_holds_each_id_once_in_registration_order)
     LS_CHECK(ls_exp_find("charlie") == NULL);
     LS_CHECK(ls_exp_find(NULL) == NULL);
     LS_EQ_STR(ls_exp_maturity_name(LS_EXP_IDEA), "IDEA");
-    LS_EQ_STR(ls_exp_maturity_name(LS_EXP_TRYING), "TRYING");
+    LS_EQ_STR(ls_exp_maturity_name(LS_EXP_TRYING), "TRIAL");
     LS_EQ_STR(ls_exp_maturity_name(LS_EXP_WORKS), "WORKS");
 }
 
@@ -535,7 +535,7 @@ LS_CASE(note_text_is_the_readout_under_a_title_with_name_and_time)
     size_t len = ls_exp_note_text(&EXP_A, "2026-10-06T14:21:09Z", "running 5s",
                                   (const char (*)[LS_EXP_LINE])lines, n, title, sizeof(title), body, sizeof(body));
     LS_EQ_STR(title, "ALPHA 2026-10-06 14:21");
-    LS_EQ_STR(body, "> RADIO ALPHA TRYING  running 5s\npolls 0\nsecond line\n");
+    LS_EQ_STR(body, "> RADIO ALPHA TRIAL  running 5s\npolls 0\nsecond line\n");
     LS_EQ_INT((int)len, (int)strlen(body));
 
     /* No radio: a plain tag. No readout, no clock: said so, the stamp kept whole. */

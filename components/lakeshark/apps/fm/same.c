@@ -86,6 +86,29 @@ LS_COLD bool same_parse(const char *h, same_alert_t *a)
     a->test = !strcmp(a->event, "RWT") || !strcmp(a->event, "RMT") || !strcmp(a->event, "NPT");
     return true;
 }
+/* The header has a day of the year and no year: the nearest to when it was
+   heard. Stations pass an alert on within fifteen minutes, so a header that
+   is older than that when it arrives, or from the future, means the clock is
+   wrong. Then the alert runs its whole time from when it was heard: shown a
+   little too long, never too short. */
+int64_t same_issued(const same_alert_t *a, int64_t now, int64_t up_us)
+{
+    const int64_t heard = now - (up_us - a->heard_us) / 1000000;
+    if (now < 1700000000) return heard;
+    const int year = 1970 + (int)(heard / 31556952);
+    int64_t best = 0;
+    for (int y = year - 1; y <= year + 1; y++) {
+        const int64_t day = 365 * (int64_t)(y - 1970) + (y - 1969) / 4 + a->day - 1;
+        const int64_t at = day * 86400 + a->hour * 3600 + a->minute * 60;
+        if (llabs(at - heard) < llabs(best - heard)) best = at;
+    }
+    const int64_t late = heard - best;
+    return late < -600 || late > 15 * 60 || late >= a->valid_minutes * 60 ? heard : best;
+}
+int64_t same_seconds_left(const same_alert_t *a, int64_t now, int64_t up_us)
+{
+    return same_issued(a, now, up_us) + a->valid_minutes * 60 - now;
+}
 bool same_matches(const same_alert_t *a, const same_options_t *o)
 {
     if (a->test && !o->include_tests) return false;

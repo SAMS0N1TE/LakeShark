@@ -138,6 +138,9 @@ if ($rc -ne 0) {
 # replaced was unreadable, which is exactly the position three crashes were
 # lost to. One ELF is a few megabytes and a debuggable crash is worth far
 # more than that.
+#
+# esp-coredump --chip esp32p4 --gdb-timeout-sec 60 info_corefile -t raw -c dump.bin the.elf
+# Without the timeout it gives up on 60 tasks, prints none of them and the dump looks broken.
 $elf = Join-Path $root "$($c.dir)\lakeshark.elf"
 if (Test-Path $elf) {
     $sha = (Get-FileHash -Algorithm SHA256 $elf).Hash.ToLower()

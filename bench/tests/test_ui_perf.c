@@ -13,8 +13,50 @@ static int cmp(const void *a, const void *b)
     return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b;
 }
 
+/* A screen's first frames: the longest, its parts, and who had the cores. */
+static void opening(void)
+{
+    static ls_ui_open_t o;
+    static ls_ui_who_t who[2];
+    char line[340];
+    int tcb[6];
+    static const char NAMES[6][16] = {"ls_tui", "globe_load", "tiles", "IDLE1", "wifi", "a_name_16_long"};
+    uint32_t frame = 0;
+    for (int f = 1; f <= 130; f++) {
+        const uint32_t part[4] = {1000, 200, f == 7 ? 48300 : 4000, 1500};
+        frame++;
+        if (f == 7) {                       /* 51 ticks: the UI on core 0, the loader on core 1 */
+            for (int t = 0; t < 51; t++) {
+                if (t < 3) ls_ui_who_tick(&who[0], frame, NULL, NULL);
+                else ls_ui_who_tick(&who[0], frame, &tcb[0], NAMES[0]);
+                ls_ui_who_tick(&who[1], frame, &tcb[t < 30 ? 1 : t < 40 ? 2 : t < 45 ? 3 : t < 48 ? 4 : 5],
+                               NAMES[t < 30 ? 1 : t < 40 ? 2 : t < 45 ? 3 : t < 48 ? 4 : 5]);
+            }
+        } else if (f == 6) for (int t = 0; t < 5; t++) ls_ui_who_tick(&who[0], frame, &tcb[4], NAMES[4]);
+        const bool due = ls_ui_open_frame(&o, 12, part, who, frame);
+        assert(due == (f == LS_UI_OPEN_FRAMES));
+    }
+    assert(o.longest == 7 && o.frames == LS_UI_OPEN_FRAMES);
+    ls_ui_open_line(&o, "TILES", line, sizeof(line));
+    assert(!strcmp(line, "open: TILES longest frame 7 of 120, 51.0 ms: input 1.0 poll 0.2 draw 48.3 present 1.5"
+                         " | core 0 ls_tui 48 flash 3 | core 1 globe_load 30 tiles 10 IDLE1 5 wifi 3 other 3"));
+    puts(line);
+    /* A name that fills its field is ended, and a small buffer is not overrun. */
+    assert(!who[1].who[0].name[15]);
+    memset(line, 'x', sizeof(line));
+    ls_ui_open_line(&o, "TILES", line, 60);
+    assert(strlen(line) == 59 && line[60] == 'x');
+    /* Another screen starts at one, and a frame without a tick names nobody of the last one. */
+    const uint32_t one[4] = {100, 0, 300, 0};
+    assert(!ls_ui_open_frame(&o, 13, one, who, frame + 1));
+    assert(o.screen == 13 && o.frames == 1 && o.longest == 1 && o.us == 400 && !o.who[0].n && !o.who[1].n);
+    /* The same screen again after another is a new opening. */
+    assert(!ls_ui_open_frame(&o, 12, one, who, frame + 2) && o.frames == 1);
+}
+
 int main(void)
 {
+    opening();
     ls_ui_perf_snapshot(&state, 0, &snap);
     assert(!snap.fps_x10 && !ls_ui_perf_percentile(&snap.frame, 95));
     uint16_t reference[256];

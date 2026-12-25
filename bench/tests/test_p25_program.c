@@ -881,7 +881,7 @@ LS_CASE(profile_priorities_survive_reentry_once_the_system_names_itself)
     LS_EQ_UINT(p25_scan_priority_rank(&s_live_scan, 4001), 5);
 
     /* Another system gets none; home again gets them back. */
-    live_name_system(0xBEE00, 0x9DC);
+    live_name_system(0xBEE00, 0xABC);
     LS_EQ_UINT(p25_scan_priority_rank(&s_live_scan, 4001), 0);
     live_name_system(0x7A1C3, 0x1F2);
     LS_EQ_UINT(p25_scan_priority_rank(&s_live_scan, 4001), 5);
@@ -889,7 +889,7 @@ LS_CASE(profile_priorities_survive_reentry_once_the_system_names_itself)
     /* Not while a load is in flight: the active profile is the old one. */
     LS_CHECK(p25_program_claim(&program, "/sdcard/p25_profile.txt"));
     p25_scan_priority_clear(&s_live_scan);
-    live_name_system(0xBEE00, 0x9DC);
+    live_name_system(0xBEE00, 0xABC);
     live_name_system(0x7A1C3, 0x1F2);
     LS_EQ_UINT(p25_scan_priority_rank(&s_live_scan, 4001), 0);
     (void)p25_program_abandon(&program, P25_PROGRAM_ERR_NO_MEMORY);
@@ -1067,12 +1067,12 @@ static void op_phase2_follow(void *user, bool enabled)
 
 static const char PHASE2_PROFILE[] =
     "version=1\n"
-    "system=Seabrook Station\n"
-    "site=001 Seabrook Nuclear\n"
-    "control=451075000\n"
-    "control=451100000\n"
+    "system=Lakeside Station\n"
+    "site=001 Lakeside Nuclear\n"
+    "control=452075000\n"
+    "control=452100000\n"
     "phase2_follow=true\n"
-    "tg=8501|8501 Ops|true|0\n";
+    "tg=1001|1001 Ops|true|0\n";
 
 LS_CASE(phase2_follow_is_set_on_a_chosen_load_but_not_on_reapply)
 {
@@ -1086,7 +1086,7 @@ LS_CASE(phase2_follow_is_set_on_a_chosen_load_but_not_on_reapply)
     ops.set_phase2_follow = op_phase2_follow;
     s_p2_calls = 0;
 
-    LS_EQ_INT(load(&program, &file, &ops, "/sdcard/p25_profile_seabrook.txt"),
+    LS_EQ_INT(load(&program, &file, &ops, "/sdcard/p25_profile_lakeside.txt"),
               P25_PROGRAM_OK);
     LS_EQ_INT(s_p2_calls, 1);
     LS_CHECK(s_p2_last);
@@ -1121,13 +1121,13 @@ LS_CASE(a_profile_without_phase2_follow_leaves_the_switch_alone)
 
 /* ------------------------------------------------------ site by position */
 
-/* Franklin and Concord, 26 km apart, each claiming 15 km. */
+/* Two sites, 26 km apart, each claiming 15 km. */
 static const char GEO_PROFILE[] =
     "version=2\n"
     "system=Two Site Test\n"
-    "site=Merrimack\n"
-    "control=851012500|43.4406|-71.6498|15000\n"
-    "control=851287500|43.2081|-71.5376|15000\n";
+    "site=Two Towns\n"
+    "control=851012500|28.5361|-81.3821|15000\n"
+    "control=851287500|28.3036|-81.2893|15000\n";
 
 #define FIX_US   100000000LL
 #define NOW_US   (FIX_US + 1000000LL)
@@ -1151,15 +1151,15 @@ LS_CASE(geo_moves_to_the_site_the_receiver_is_inside)
     p25_program_ops_t ops;
     load_geo(&program, &radio, &ops);
 
-    /* Parked in Concord. */
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    /* Parked in the second town. */
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), 1);
     LS_EQ_UINT(program.selected_control, 1);
     LS_EQ_UINT(radio.control_hz, 851287500);
     LS_EQ_STR(radio.log, "RC");
 
     /* Still there a second later: nothing to do. */
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US + 1000000LL, NOW_US + 1000000LL,
                                    true, &ops), -1);
     LS_EQ_STR(radio.log, "RC");
@@ -1176,11 +1176,11 @@ LS_CASE(geo_waits_while_a_call_is_followed)
     p25_program_ops_t ops;
     load_geo(&program, &radio, &ops);
 
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, false, &ops), -1);
     LS_EQ_STR(radio.log, "");
     /* The call ends; the next poll decides afresh. */
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), 1);
 }
 
@@ -1191,7 +1191,7 @@ LS_CASE(geo_does_nothing_without_a_fix)
     p25_program_ops_t ops;
     load_geo(&program, &radio, &ops);
 
-    LS_EQ_INT(p25_program_geo_poll(&program, false, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, false, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), -1);
     char text[96];
     p25_program_format_geo(&program, NOW_US, text, sizeof(text));
@@ -1207,10 +1207,10 @@ LS_CASE(a_control_chosen_by_hand_pauses_geo_until_the_next_load)
     fake_file_t file = { GEO_PROFILE, P25_PROGRAM_OK, 0, NULL };
     load_geo(&program, &radio, &ops);
 
-    /* The operator steps to Concord's control while sitting in Franklin. */
+    /* The operator steps to the second control while sitting at the first. */
     LS_CHECK(p25_program_step_control(&program, +1, &ops));
     LS_EQ_UINT(program.selected_control, 1);
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.4406, -71.6498,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.5361, -81.3821,
                                    FIX_US, NOW_US, true, &ops), -1);
     LS_EQ_UINT(program.selected_control, 1);
     char text[96];
@@ -1221,7 +1221,7 @@ LS_CASE(a_control_chosen_by_hand_pauses_geo_until_the_next_load)
     LS_EQ_INT(load(&program, &file, &ops, "/sdcard/p25_profile_geo.txt"),
               P25_PROGRAM_OK);
     LS_CHECK(!program.geo_paused);
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), 1);
 }
 
@@ -1234,7 +1234,7 @@ LS_CASE(a_survey_pauses_geo)
 
     LS_CHECK(p25_program_survey_start(&program, 1000, 0, 0, &ops));
     LS_CHECK(program.geo_paused);
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), -1);
 }
 
@@ -1250,7 +1250,7 @@ LS_CASE(geo_is_off_for_a_profile_without_coordinates)
               P25_PROGRAM_OK);
     fake_radio_init(&radio, &ops);
 
-    LS_EQ_INT(p25_program_geo_poll(&program, true, 43.2081, -71.5376,
+    LS_EQ_INT(p25_program_geo_poll(&program, true, 28.3036, -81.2893,
                                    FIX_US, NOW_US, true, &ops), -1);
     LS_EQ_STR(radio.log, "");
     char text[96];

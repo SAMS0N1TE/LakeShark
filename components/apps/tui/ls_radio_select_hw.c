@@ -7,9 +7,11 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "ls_gps.h"
 #include "ls_keypad.h"
 #include "ls_lora.h"
 #include "ls_mixrf.h"
+#include "ls_pins.h"
 #include "ls_tui_screen.h"
 #include "ls_wireless.h"
 #include "link_ctl.h"
@@ -71,6 +73,9 @@ void ls_rsel_hw(ls_rsel_hw_t *out)
     /* On the board, on its own UART: whether it is switched on is the GPS
        app's business, not whether it is there. */
     out->present[LS_RSEL_GPS] = true;
+    EXT_RAM_BSS_ATTR static ls_gps_state_t gps;
+    ls_gps_get(&gps);
+    out->gps_unheard = ls_pins_runtime() && gps.last_sentence_us <= 0;
     out->lora_caps = ls_lora_present() ? ls_lora_caps() : ls_lora_fitted_caps();
     out->lora_lr20xx = ls_lora_fitted() == LS_LORA_CHIP_LR20XX;
     out->lora_name = ls_lora_fitted_name();

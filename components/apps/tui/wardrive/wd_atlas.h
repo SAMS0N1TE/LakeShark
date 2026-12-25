@@ -132,6 +132,11 @@ void wd_atlas_pins_want(void);
    lat hi, lon lo, lon hi of all of them. Read and use it under wd_lock. */
 int  wd_atlas_pins(const wd_atlas_pin_t **out, double ext[4]);
 void wd_atlas_pins_free(void);
+void wd_atlas_end(void);            /* before the module leaves memory */
+bool wd_atlas_empty(void);
+/* Cursor starts at zero. Copy under wd_lock, project after unlocking. */
+typedef struct { int32_t x, y; uint16_t visits; } wd_atlas_sample_t;
+int wd_atlas_batch(int *cursor, wd_atlas_sample_t *out, int cap);
 /* Every place cell ever driven: runs through it and the WD_AS_* bits heard
    there. Under wd_lock. How many. */
 int  wd_atlas_cells_each(void (*cb)(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *ctx), void *ctx);

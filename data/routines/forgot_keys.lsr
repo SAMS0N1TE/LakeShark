@@ -1,0 +1,4 @@
+ROUTINE Forgot my keys
+WHEN gps exit home
+IF not ble near "My Keys"
+DO alert "Your keys are not with you" vibrate

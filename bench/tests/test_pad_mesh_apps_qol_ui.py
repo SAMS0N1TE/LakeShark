@@ -1,6 +1,6 @@
-"""BOARD GAMEPAD, MESH LANGUAGES and MESHLING (store apps): quality-of-life
-checks (lssim). BOARD GAMEPAD says why a report is refused, under the link,
-and keeps 3-row D-pad keys in landscape; MESH LANGUAGES keeps a failed pack
+"""DECK (board_gamepad), MESH LANGUAGES and MESHLING (store apps): quality-of-life
+checks (lssim). DECK says why a report is refused, never shows a text that is
+meant to be dots, and has both sticks sideways; MESH LANGUAGES keeps a failed pack
 list's reason and RELOAD, with no stray (0); MESHLING answers P, S and D,
 BACK on the DEX goes to the room, and its mesh-off and no-Wi-Fi lines say
 what to do."""
@@ -31,21 +31,38 @@ def row_with(g, word):
     return next(l for l in g.splitlines() if word in l)
 
 
-# BOARD GAMEPAD: a refused report says why under the link, not clipped on the title row.
-g = grid("board_gamepad", "gp-joined", "10:periphconnect", 80)
-assert "joined, the host is not reading reports yet" in g, g
-assert "last send refuse" not in g, g
-g = grid("board_gamepad", "gp-nobond", "10:periphconnect;12:periphsubscribe=6,1", 80)
-assert "not sent: accept the pairing on the host" in g, g
-g = grid("board_gamepad", "gp-bonded", "10:periphconnect;12:periphsubscribe=6,1;14:periphbond=1;20:keydown=@right", 80)
-assert "not sent" not in g and "not reading" not in g and "joined, encrypted" in g, g
-print("PASS BOARD GAMEPAD says why a report is refused")
+# DECK: a refused report says why, in the second line.
+g = grid("board_gamepad", "gp-joined", "10:periphconnect;20:key=1", 80)
+assert "it does not read the keyboard yet" in g, g
+g = grid("board_gamepad", "gp-nobond", "10:periphconnect;12:periphsubscribe=6,1;20:key=1", 80)
+assert "not sent: accept the pairing there" in g, g
+g = grid("board_gamepad", "gp-bonded", "10:periphconnect;12:periphsubscribe=6,1;14:periphbond=1;20:key=1", 80)
+assert "not sent" not in g and "COMPUTER CONNECTED" in g and "COPY sent" in g and "CTRL+C" in g, g
+print("PASS DECK says why a report is refused")
 
-# Landscape: each D-pad key is 3 rows, the arrow inside its frame, not on it.
-g = grid("board_gamepad", "gp-land", "10:periphconnect", 80, "-l")
-assert "|          ^          |" in g and "|          <          |" in g, g
-assert "'----------^----------'" not in g, g
-print("PASS BOARD GAMEPAD landscape D-pad keys")
+# A text shown as dots never stands on the screen, and its owner is told where it lies.
+g = grid("board_gamepad", "gp-dots", "5:key==;8:dialogpick=2;12:dialogpick=1;16:dialogtext=sesame;20:dialogtext=door", 60)
+assert "DOOR" in g and "********" in g and "sesame" not in g, g
+assert "in clear" in grid("board_gamepad", "gp-sure", "5:key==;8:dialogpick=2", 30)
+g = grid("board_gamepad", "gp-land", "3:key=g;40:periphconnect", 80, "-l")
+assert "LEFT" in g and "RIGHT" in g and "COMPUTER CONNECTED" in g, g
+print("PASS DECK hides a text and pads sideways")
+
+# DECK as a gamepad: the tape has a line for what was used, with the time it was held, and none for the rest.
+joined = "3:key=g;30:periphconnect;32:periphsubscribe=6,1;34:periphbond=1;"
+g = grid("board_gamepad", "gp-tape", joined + "50:keydown=2;60:keyup=2;64:keydown=@right", 90, LAPSIM_PERIPHERAL="nohat")
+assert "PRESSED, THE LAST 5 S" in g and "L RIGHT" in g and "REPORTS" in g, g
+tape = g[g.index("PRESSED"):g.index("+- LEFT")]
+assert "400 ms" in tape and "1.0 s" in tape and "L UP" not in g and "+127 +0" in g, g
+print("PASS DECK shows what was pressed and for how long")
+
+# The arrows are the pad's cross where the firmware has one (above: the left stick where it has none), and a
+# computer that did not ask what the pad is since it was paired is told to pair again; one that asked is not.
+g = grid("board_gamepad", "gp-cross", joined + "36:periphread=3;64:keydown=@right;66:keydown=@up", 190)
+assert "CROSS R" in g and "CROSS U" in g and "L RIGHT" not in g and "+0 +0" in g and "pair once more" not in g, g
+g = grid("board_gamepad", "gp-stale", joined, 190)
+assert "no cross there? pair once more" in g, g
+print("PASS DECK sends a real cross, and says when a computer has to pair again")
 
 # MESH LANGUAGES: an empty pack list says so and keeps RELOAD after the 8 s message.
 g = grid("meshlang", "ml-empty", "", 300)
@@ -60,10 +77,10 @@ print("PASS MESH LANGUAGES keeps the pack list's reason")
 
 # MESHLING: the keyboard reaches PING, SNIFF and DEX; BACK on the DEX goes to the room.
 g = grid("meshling", "mg-dex", "", 60, "-k", "d")
-assert "+- DEX ---" in g and "--- BACK ---" in g, g
+assert "+- DEX ---" in g and "+- BACK -+" in g and "<- room" in g, g
 assert "WI-FI: NONE YET, SNIFF LOOKS" in g and "LAST SNIFF: 0" not in g, g
 g = grid("meshling", "mg-dex-back", "", 60, "-k", "d", "-x", "@esc")
-assert "+- DEX ---" not in g and "--- DEX ----" in g, g
+assert "+- DEX ---" not in g and "+- DEX --+" in g, g
 g = grid("meshling", "mg-ping", "20:key=p", 30)
 assert "THE MESH IS OFF: START IT IN MESH" in g, g
 g = grid("meshling", "mg-sniff", "20:key=s", 30)

@@ -89,6 +89,17 @@ const char *ls_notes_directory(void);
 /* Another folder than /sdcard/notes: the simulator points it at fixtures. */
 void ls_notes_use_directory(const char *dir);
 
+/* Looks for words in the whole text of every note, on the I/O worker: a note
+   is a hit when it holds all of them, in any case. "" forgets the last search.
+   ls_notes_hit: 1 with the line the first word stands in, 0 not (yet). */
+void ls_notes_search(const char *words);
+bool ls_notes_searching(void);
+int  ls_notes_hit(const char *stem, char *line, size_t cap);
+/* The beginning of a note for a glance, read on the worker: false until it is
+   there. Asking for another drops the one before. */
+#define LS_NOTE_PEEK 1200
+bool ls_notes_peek(const char *stem, char *buf, size_t cap);
+
 /* Runs one queued operation. The field module's I/O worker calls it. */
 void ls_notes_io_step(void);
 

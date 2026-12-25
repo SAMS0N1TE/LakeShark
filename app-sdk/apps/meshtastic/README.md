@@ -398,3 +398,8 @@ as words of the other. Bench: `test_mt_xlate_lang`.
   LORA_24) shows BAND NOT ON THIS RADIO and does not transmit or listen
 - A new install picks the region of its first GPS fix (a coarse map, change it in RADIO); an
   existing install keeps what it had (US by default)
+
+## QUICK (1.9.1)
+
+QUICK shows its phrases on the board. In earlier versions the list came up empty there.
+The list also opens with TRANSMIT off, for reading; picking a phrase then says where to turn it on.

@@ -1,9 +1,34 @@
 # LakeShark apps
 
 <!-- generated-api:start -->
-Current default target: **API 2.14**. Exported SDK calls: **468**.
+Current default target: **API 2.21**. Exported SDK calls: **531**.
 See the [generated API registry](docs/api.json) and [simulator coverage](docs/SIMULATOR.md).
 <!-- generated-api:end -->
+
+New here? An app is a folder with a C file in it, and becomes one `.lap` file on the board's SD card.
+Get this whole repository (the simulator is made from the firmware's own source), let `lsdk setup`
+say what your computer still lacks, and go to [your first app in 5 minutes](#your-first-app-in-5-minutes).
+Two examples to read from end to end, each under 100 lines: [catch](templates/catch/main.c), a radio
+that names what is new on the air, and [sky](templates/sky/main.c), the stars and planes over you.
+Before you write something yourself, look at [what the libraries do](docs/LIBRARIES.md): Morse, pagers,
+Bluetooth lists, charts, bearings, JSON, a web server, each with its memory and the API it needs.
+
+[A short program for every call of API 2.15 to 2.21](docs/CALLS.md), each one built and run by a test.
+
+[App, module or firmware](docs/MODULES.md): where code belongs, and checking a module without a firmware build.
+
+[C calls in an app](docs/C_CALLS.md): what the board has, what the app brings along, and what to write instead of the rest.
+
+API 2.21 how far another board is: [two LR2021 boards time a signal there and back](docs/DISTANCE.md) (`lap_range_*`).
+API 2.19 menus and pictures: [the app's menus in the desktop window's own bar](docs/MENUS.md) (`lap_menu_bar`; `apps/dissect`), and [JPEG in and out by the chip's codec](docs/JPEG.md) (`lap_jpeg_*`).
+
+API 2.18 what the board hears around it: [weather sensors, balloons, collars, pager channels, LoRa nodes and aircraft as one list](docs/HEARD.md) (`lap_hear_*`, `lap_heard`).
+
+API 2.17 the board's map, a server and chip registers: [the offline map in an app](docs/MAPS.md), [a web page for phones on the network](docs/SERVER.md), [the keyboard's radio chips](docs/CHIPS.md). The board's own marks, bars and sliding sheets are [app libraries](lib/README.md#the-boards-own-look) that run on older firmware too.
+
+API 2.16 LTE cells: [the board's cell search and list of towers](docs/CELLS.md). Example: `apps/towers`.
+
+API 2.15 the keyboard's three radios: [live sweeps, levels and pulses, 2.4 GHz activity and packets, NFC fields and cards](docs/RADIO_IO.md#api-215-the-keyboards-three-radios). Example: `apps/mix_scope`.
 
 API 2.12 bursts and raw-bit transmit: [burst queues, file capture, and dual radios](docs/RADIO_IO.md#api-212).
 
@@ -39,7 +64,10 @@ permissions, pointer ownership, worker lifecycle and the executable examples.
 
 For ESP-IDF game firmware, see the [native P4 game SDK](native/README.md) for RGB565 3D and TK21 controls.
 
-You need Python 3.9+ and Espressif's RISC-V toolchain (an ESP-IDF install has it).
+You need Python 3.9+ and Espressif's RISC-V toolchain. An ESP-IDF install has it, and on Windows
+`lsdk setup --get` or LakeShark Studio's Get the compiler brings it alone (about 700 MB). The simulator
+also needs cmake, ninja and gcc. `lsdk setup` lists all of it, with the command that gets what is missing.
+The first build makes the SDK library for the board and takes a minute or two, later ones a few seconds.
 
 ```
 python app-sdk/lap.py build app-sdk/apps/dice -o dice.lap
@@ -51,11 +79,15 @@ Every `.c` file in the folder is compiled into the app. The examples:
 | App | Shows |
 |---|---|
 | `apps/dice` | 3D in dots the way COMPASS draws, the motion sensor (tilt and shake), physics, tones and haptics |
+| `apps/sound_board` | API 2.4: SOUND BOARD, pads filled from the microphone, a station or a recording: the last sixteen seconds as a picture (`lap_wave.h`), several sounds at once that start when touched (`lap_voices.h`) |
 | `apps/tcp_probe` | API 1.3 asynchronous outbound TCP using the joined LINK network |
 | `apps/spectre` | API 2.1: a spectrum analyser on any radio (RTL-SDR, HackRF, LR2021) on the board's own controls: braille peak-hold trace, the shared waterfall, marker and delta marker, a PEAKS page that tracks the strongest signals, trace and peak CSV to the card, layered OPTIONS |
-| `apps/sentry` | API 2.1: a background service: watches a channel for a carrier after you leave it, posts a notice, puts each up and down on the board's timeline, keeps an EVENTS log with today's counts by hour and writes each carrier to a CSV on the card |
-| `apps/detector` | API 2.2: DETECTOR, rules over what the board's watchers see (`lap_seen_*`), aircraft and the mesh, with banner, sound, speech, vibration, mesh and SD log sinks, in the background |
-| `apps/morse` | API 2.0: a decoder of your own: reads I/Q, keys on the envelope, decodes Morse, plays a sidetone, keeps each message in a HISTORY page and a CSV on the card |
+| `apps/sentry` | API 2.1: a background service: watches a channel for a carrier after you leave it, posts a notice, puts each up and down on the board's timeline, learns with `lap_week` which hours of the week it is used, marks what comes at a new one, and writes each carrier to a CSV on the card |
+| `apps/detector` | API 2.2: DETECTOR, what the board's watchers see (`lap_seen_*`), aircraft and the mesh against rules, and why each did not match, with banner, sound, speech, vibration, mesh and SD log sinks, in the background |
+| `apps/timer` | API 2.6: TIMER, a countdown that goes on in the background. Rules can start it and act when it is up (`lap_rules.h`) |
+| `apps/towers` | API 2.16: TOWERS, the LTE cells around the board as a skyline by frequency and level, a lane for each operator, and a page that follows one tower: its level as you turn, and the direction it is strongest in |
+| `apps/morse` | API 2.0: up to eight Morse stations read at once from I/Q with `lap_cw.h`, each with its tape and the hand that sends, a sidetone, a HISTORY page and a CSV on the card |
+| `apps/mix_scope` | API 2.15: MIX SCOPE answers what a thing sends on. The T-Display keyboard's three radios (`lap_mixrf_*`) learn the room, then show only what is new: frequency, level over the room, and whether two presses of a remote carry the same code; tap a radio for its full screen, pulses and packets |
 
 ## Your first app in 5 minutes
 
@@ -73,26 +105,37 @@ export PATH="$PATH:$PWD/app-sdk"      # sh
 
    | Template | What you get |
    |---|---|
-   | `blank` (default) | a face in character art, one live value, the board's keys and OPTIONS |
+   | `blank` (default) | a face in character art, one live value and its last minute, the board's keys and OPTIONS |
+   | `catch` | a radio app in under 100 lines: it learns what is always on the air, names what is new, and keeps the whole sitting as one picture |
+   | `sky` | a picture out of real data in under 100 lines: the stars, sun, moon and planes over you, turning as you turn |
+   | `arcade2d` | scrolling sprites, tile collision, music and score slots |
    | `radio` | big rolling frequency, spectrum and the shared waterfall on any radio; RADIO, TUNE, OPTIONS |
    | `dots` | a picture in dots: a lit ball that rolls as the board tilts and flies when you swipe |
+   | `cells` | every LTE tower around you, strongest first, and one to follow with the antenna (API 2.16) |
    | `3d` | the 3D engine: a lit, shadowed scene you walk round with a finger |
+   | `flight3d` | a loaded mesh to fly with held keys or the mouse |
    | `biome` | an immersive RF screensaver with editable particles and live BLE and mesh inputs |
    | `service` | a background service that watches the decoded timeline and posts a notice |
+   | `web` | a page the board serves to phones on its network, a code to scan, and a level and a word both sides share |
+   | `map` | the board's offline map: drag, zoom, tap to put marks, distance and bearing to each, kept for next time |
 
 2. **Build it.** `cd demo` then `lsdk build`: `build/demo.lap`. Mistakes come
    out one a line as `main.c:69:15: error: expected ';' ...`, and a call that
    is not in the app API points at the line that makes it.
 3. **See it run.** `lsdk sim` compiles the app into the simulator (the first
-   time takes a minute or two, then seconds) and runs it live in this terminal
+   time builds the simulator too, ten minutes to most of an hour, after that
+   it takes seconds) and runs it live in this terminal
    through `lsterm --sim`: keys and the mouse work, Ctrl-] quits.
    `lsdk sim --frames 60` writes pictures to `build/frames` instead, and
    `--script "20:tilt=0.4,0;40:swipe=L"` plays the sensors.
-4. **Put it on the board.** `lsdk install --open` builds, uploads and opens it
+4. **Check it.** `lsdk check` builds it for the board and says how big it is, how
+   deep its stack goes, which boards take it, whether it holds on all three
+   screens and what the store still wants.
+5. **Put it on the board.** `lsdk install --open` builds, uploads and opens it
    in a desk window. With LakeShark Desktop's window open, the upload goes
    through its bridge, which already holds the port; otherwise straight over
    USB (`--port COMx` when more than one board is plugged in).
-5. **Change it and go again.** `lsdk logs` shows the board's console lines
+6. **Change it and go again.** `lsdk logs` shows the board's console lines
    for your app (`lap_log`); `lsdk info`, `lsdk list` and `lsdk rm demo` do
    the rest.
 
@@ -109,10 +152,31 @@ http://127.0.0.1:8790/. What it does that an editor alone cannot:
   Use Export and Import to share a 32-byte .bm file. The preview uses the
   template renderer bundled with Studio. After changing the template, rebuild
   that asset with python app-sdk/tools/build_biome.py and Zig 0.14.1.
-- **The board beside the code.** Run (F5) shows the app drawn by the
-  board's own screen code, fed by the firmware's own UI in the simulator;
-  tilt, swipe, feed it pages and packets, or take its radio away to see what
-  a Nano without an SDR shows. Pop it out into a window of its own.
+- **Save, and the running app has the new code.** The simulator takes the new
+  build between two frames and the app keeps what it had: the score, the page,
+  the place in the list. A variable that is new starts at its own value; when a
+  struct changed too much to carry over, Studio says why and starts the app
+  again. *as you type* does it half a second after a clean edit.
+- **Screens.** The app on the tall, sideways and square screens at once
+  (Alt+D). Click a word, box, meter or key: Studio shows the call that drew it.
+  Drag it, stretch it, give it other words, a color or an edge to stay on,
+  and the arguments in your C change, with their `w - 4` or `3 + i * 4` kept.
+  Add and delete pieces, paint character art and the tile icon cell by cell.
+  Words that run past an edge on one of the screens are listed. There is no
+  second file: the C is the drawing, and your edits to it show at once.
+- **Which line?** Click a cell of the running screen and its line opens. A crash
+  or a hang stops on its own line with the callers under it. Variables shows
+  every global and static live; drag a number to change it.
+- **Tests from use.** Record, use the app, keep it. See below.
+- **Check (F9)** before you publish. See below.
+- **A recording on the receiver.** Open I/Q from an RTL-SDR, a HackRF, SDR++, SDR#,
+  gqrx, rtl_433 or a SigMF set in Radio, and every radio app in the simulator hears
+  it: the spectrum, the samples, the channels and the board's own decoders. Over the
+  recording's waterfall you see where it plays and the piece the app listens to; a
+  click goes there. See below.
+- **The world around the board.** Tilt, compass, swipes, keys, pages, APRS, ships,
+  mesh, Wi-Fi, Bluetooth, a card on the reader, the LTE dongle in or out, or any
+  step by name; or no radio at all, as on a Nano without an SDR.
 - **One key to the real board.** Install (F8) builds and uploads, over USB or
   through LakeShark Desktop's bridge; Open on board shows it in a desk window.
 - **The board's own log**, next to the sim's.
@@ -131,8 +195,8 @@ several cursors (Ctrl+D), find and replace, a split view, an outline, git
 marks and format on save, a command palette (Ctrl+Shift+P), keys you can
 change, project search, an lsdk terminal, and panels you can drag, dock,
 float and save as named layouts (Code, Board and Debug come with it). It
-follows the desk's schemes, Bay 95, Classic 95, High Contrast, Teal, Amber
-and Night. On the desk it is under Start > Programs > Development >
+comes in Ink and Paper, and in the desk's schemes: Bay 95, Classic 95, High
+Contrast, Teal, Amber and Night. On the desk it is under Start > Programs > Development >
 LakeShark Studio; the bridge serves it at `/studio/`. It listens on this
 computer only.
 
@@ -358,9 +422,9 @@ LAP_APP(.id = "firstrx", .name = "FIRST RX", .sub = "my first radio app", .versi
 
 Then, step by step:
 
-1. **Build it and look at it on the PC.** `python app-sdk/lap.py build myapp -o myapp.lap`.
-   With the folder in `app-sdk/apps/`, the bench's `lssim` runs it against the
-   SIM radio: `LAPSIM=firstrx lssim lap -f 60` (add `-l` for landscape).
+1. **Build it and look at it on the PC.** `lsdk new firstrx`, put the lines above in place of its
+   `main.c`, then `lsdk build` and `lsdk sim --frames 60` in that folder. The simulator has a radio of
+   its own, and `--landscape` turns the board on its side.
 2. **Read I/Q yourself** when the board's spectrum is not enough: open without
    `LAP_RX_SPECTRUM_ONLY`, then each frame
    `while ((n = lap_rx_read(h, iq, 2048, &meta)) > 0)` and process `n` pairs.
@@ -376,9 +440,33 @@ Then, step by step:
    `lap_action("fm.freq", "162.400", NULL, 0)`; list them with `lap_action_info`.
 5. **Tell the user** with `lap_notify` for news and `lap_alert` for something
    that must not be missed.
+6. **Say what is new** instead of leaving the reader to compare two curves. Learn the
+   quiet for a few seconds, then name only what stands over it. Add this after
+   `lap_rx_spectrum` in the example above (`#include "lap_quiet.h"` and `<stdio.h>`):
 
-Old apps keep working within the supported ABI families. The current default
-target and exported calls are generated above. To keep an app running on older firmware put `#define LAP_TARGET_API_1` (2.18 / 2.19),
+```c
+    static lap_quiet_t Q;
+    int16_t v[128];
+    for (int i = 0; i < 128; i++) v[i] = (int16_t)(db[i] * 10);        /* tenths of a dB */
+    if (!Q.n) lap_quiet_clear(&Q, 128);
+    char t[48] = "learning what is always here";
+    if (Q.looks < 100) lap_quiet_learn(&Q, v);
+    else {
+        int first, last;
+        const int over = lap_quiet_over(&Q, v, 100, &first, &last);    /* 10 dB or more */
+        if (over) snprintf(t, sizeof(t), "new: steps %d to %d, %d dB over the room", first, last, over / 10);
+        else snprintf(t, sizeof(t), "nothing new");
+    }
+    lap_put_str(1, 0, t, LAP_ATTR(LAP_YELLOW | LAP_BRIGHT, LAP_BLACK));
+```
+
+   Learn again (`lap_quiet_clear`) after a change of frequency, gain or bandwidth.
+   `apps/mix_scope` is a whole app made this way.
+
+Old apps keep working within the supported ABI families. The exported calls are
+generated above. A build asks for the lowest API, 2.6 or newer, that has every
+call and type the app uses, so it installs on every firmware that can run it.
+To pick the level yourself, or to go below 2.6, put `#define LAP_TARGET_API_1` (2.18 / 2.19),
 `#define LAP_TARGET_API_20` (2.20) or `#define LAP_TARGET_API_21` (2.21)
 before the include. The examples that use
 nothing newer do (MORSE is a 2.0 app).
@@ -396,6 +484,7 @@ look changes.
 | OPTIONS | `lap_options_open` with a `lap_opt_list_t`, `lap_options_close`, `lap_options_showing` | the one layered settings list: choices step in place, numbers open the keypad, MENU rows open a level below with BACK, `LAP_OPT_DISPLAY` opens the waterfall's own settings |
 | Lists, keypads | `lap_picker_open` / `_add` / `_select`, `lap_numpad_open`, `lap_ui_freq_pad`, `lap_ui_freq_hit` | the RADIO-style list, the number keypad, FM's inline frequency keypad |
 | Radio glass | `lap_ui_bezel`, `lap_ui_chip`, `lap_ui_rail`, `lap_ui_frequency`, `lap_ui_bargraph`, `lap_ui_vfo`, `lap_ui_vfo_hit` | FM and P25's receiver face: ruled bezel, annunciator chips, big rolling figures, VFD bargraph, VFO card with its slider and +/- keys |
+| Levels | `lap_ui_levels`, `lap_ui_levels_rows`, `lap_ui_levels_hit`, `lap_ui_levels_drag`, `lap_ui_real_keys` | Volume, gain and squelch as one control: a card each upright, one long slider sideways, two rows without - and + when the keyboard is fitted (API 2.20) |
 | Meters, history | `lap_ui_meter`, `lap_ui_sparkline`, `lap_ui_history` | the ASCII meter `[===|==>--+--]`, line-character sparklines, SWEEP's braille history strips |
 | Waterfall | `lap_wf_push`, `lap_wf_draw`, `lap_wf_key`, `lap_wf_touch`, `lap_wf_marker_hz` | the shared waterfall instrument, its palettes, contrast, speed and pixel rendering |
 | Colours | `LAP_UI_TEXT`, `_DIM`, `_FAINT`, `_FRAME`, `_LIVE`, `_VALUE`, `_WARN`, `_ALARM` | the meanings the board's screens give their colours |
@@ -429,6 +518,10 @@ static bool touch(int col, int row)
     ...
 }
 ```
+
+`lap_cols()` and `lap_rows()` in `touch()` and `key()` are the size of the
+last picture from API 2.21 on. Older firmware answers 0 there: an app that
+should run on it keeps the size it had in `draw()` in a variable.
 
 How they stay safe:
 
@@ -613,6 +706,78 @@ folder anywhere else goes in with `LAPSIM_EXTRA_APPS` (what `lsdk sim` sets),
 and `lssim lap --feed` streams the screen as the board's cell feed for a
 viewer such as Studio's run panel.
 
+A state that takes days to reach can still be looked at: hand the simulator a function
+with `LAP_PREVIEW(fn)` in `enter` (inside `#ifdef LAP_PREVIEW`, the board has none), and
+`40:pet=WORDS` in the script calls `fn("WORDS")`. MESHLING reaches its nine forms that way.
+
+## Tests
+
+A test is one file, `tests/NAME.test`: what somebody did, and what the screen
+showed. Studio's Tests panel records one (Ctrl+Shift+R); by hand it is
+
+```
+# three hellos are counted
+12 tap "HELLO"
+20 key h
+34 see "last one"
+60 look
+```
+
+The number is the frame, 40 ms each on a clock that stands still between frames,
+so a test plays the same every time. `tap` finds the word wherever that screen
+puts it, the lowest first, which is why one recording plays on the tall, sideways
+and square screens. `key enter`, `drag 10,30 10,12` and `step tilt=0.3,0` do the
+rest. `see` wants words on the screen; `look` wants the app's whole screen as it
+was kept under `[tall 60]`, `[wide 60]` and `[square 60]` in the same file. Every
+play starts with an empty card, and a crash, a hang or a broken rule of the API
+fails it.
+
+`lsdk test` plays them all; `lsdk test . NAME --accept` keeps the screens as they
+are now. In Studio they play again after every save, and a difference shows what
+was kept beside what is there. Needs the Windows simulator. The store does not
+get the `tests` folder.
+
+## Recordings
+
+`APP/air/` holds I/Q (`.cu8 .cs8 .cs16 .cf32 .wav .raw .sigmf-data`) for the
+simulator's receiver to hear. The file, its name or the `.sigmf-meta` or `.TXT`
+beside it usually says its rate and frequency; Radio in Studio asks for what is
+missing and keeps it in `air/air.json`.
+
+A recording stays at the frequency it was made on: `lap_rx_open` and `lap_rx_tune`
+hear what a receiver there would have heard, filtered to the rate the app asked for,
+and nothing when tuned outside it. *Under the app* moves it to wherever the app is tuned
+instead. It plays over and over, 40 ms a frame, `LAP_IQ_GAP` where it starts again.
+`lsdk sim --air NAME` plays one, and a line `air NAME` in a test plays the test on it,
+the same every time.
+
+It is what `lap_rx_*` hears. The packet radio, raw edges, NFC and cell calls have
+simulators of their own and do not listen to it. The store does not get the folder.
+
+## The check
+
+`lsdk check`, or F9 in Studio: compiler warnings; the file against 512 KB; the
+memory loaded; the stack (below); the API it asks for against what it uses,
+since an app that asks for less runs on more boards; 50 frames on each screen and
+with no radio, with words that run off an edge; the tests; the store's form. A
+row names its file and line, and `--fix` (a button in Studio) does what can be
+done for you: ask for a lower API, take the store's screenshots. Not covered: how
+fast it draws on the board and real radio signals.
+
+## The stack
+
+An app has no stack of its own: `draw()`, `key()`, `touch()`, `enter()` and `leave()` run on the board's screen
+task, about 6.3 KB of its 8 KB are left in `draw()`, and every `lap_` call and every printf runs there too. Past
+the end the board restarts, on the first frame that goes that deep. So big buffers are `static` or come from
+`malloc`: a `static` array counts as app memory (4 MB), an array inside a function counts here.
+
+Every build adds up the deepest way down and says it, `stack: draw 2.9 KB of 6.3 KB`, with the board's own calls in
+it. Over the limit the build stops and names the function to look at; with less than 1 KB left it warns, because the
+count cannot follow a call through a pointer or a function that calls itself (the line names those) and a board with
+newer firmware can go a little deeper. What costs most: `lap_map_draw` 5.2 KB, `lap_ui_keys` 3.2 KB, the motion calls
+and `lap_choose` 3.1 KB, a printf 1.5 KB and 2.0 KB when it prints a decimal (`%f`, `%g`). They do not add up
+when called one after another, only when one is called from inside a function that holds a big array itself.
+
 ## Installing
 
 - **From the store:** terminalbay.com, LakeShark hub, APPS. Connect the board
@@ -649,6 +814,7 @@ lsdk submissions           # what became of it
   and four declarations that must all be true. `lsdk new` writes it with those
   answers empty, plus an MIT `LICENSE` in your name. At a terminal,
   `lsdk publish` asks for anything missing and saves the answers.
+- **A board without the part an app lives on:** `"needs": ["ble_advertiser"]` in app.json (or `gatt_server`, `hid_device`: sending over Bluetooth, which the T-Display-P4's firmware leaves out). From 3.7.0 the STORE marks such an app NOT HERE and does not install it. Older firmware does not know the mark, so the description's first line should name the boards too.
 - **The rules:** say how AI was used; no AI cleanroom copies of someone else's
   code or design; every dependency's license allows this use and is credited;
   nothing leaked, stolen or scraped against terms.

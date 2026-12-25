@@ -19,7 +19,7 @@
 
 #if defined(CONFIG_LS_BOARD_T_DISPLAY_P4)
 static const ls_panel_desc_t PANEL_RM69A10 = {
-    .kind = LS_PANEL_KIND_RM69A10, .name = "rm69a10", .glass = "AMOLED",
+    .kind = LS_PANEL_KIND_RM69A10, .name = "rm69a10", .glass = "AMOLED", .dpi = 331,      /* 4.1 inch */
     .w = LS_TDP4_AMOLED_H_RES, .h = LS_TDP4_AMOLED_V_RES,
     .hsync = LS_TDP4_AMOLED_HSYNC, .hbp = LS_TDP4_AMOLED_HBP, .hfp = LS_TDP4_AMOLED_HFP,
     .vsync = LS_TDP4_AMOLED_VSYNC, .vbp = LS_TDP4_AMOLED_VBP, .vfp = LS_TDP4_AMOLED_VFP,
@@ -30,7 +30,7 @@ static const ls_panel_desc_t PANEL_RM69A10 = {
     .backlight = LS_BACKLIGHT_DCS, .backlight_gpio = -1,
 };
 static const ls_panel_desc_t PANEL_HI8561 = {
-    .kind = LS_PANEL_KIND_HI8561, .name = "hi8561", .glass = "TFT",
+    .kind = LS_PANEL_KIND_HI8561, .name = "hi8561", .glass = "TFT", .dpi = 318,          /* 4.05 inch */
     .w = LS_TDP4_TFT_H_RES, .h = LS_TDP4_TFT_V_RES,
     .hsync = LS_TDP4_TFT_HSYNC, .hbp = LS_TDP4_TFT_HBP, .hfp = LS_TDP4_TFT_HFP,
     .vsync = LS_TDP4_TFT_VSYNC, .vbp = LS_TDP4_TFT_VBP, .vfp = LS_TDP4_TFT_VFP,

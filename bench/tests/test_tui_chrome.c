@@ -110,50 +110,6 @@ LS_CASE(absurd_widths_do_not_place_anything_off_the_row)
     }
 }
 
-/* ------------------------------------------------------------------ hints */
-
-LS_CASE(hint_text_never_reaches_the_tail_at_any_width)
-{
-    /* The bug this pins: the tail grew from "F10 help" to
-       "F10 help  F11 turn" while the hint's stop column stayed at a
-       hardcoded cols-11, so the two overlapped from column 29 in portrait. */
-    for (int cols = 1; cols <= 200; cols++) {
-        ls_tui_hint_layout_t l = ls_tui_hint_layout(cols);
-        LS_CHECK(l.tail != NULL);
-        if (l.tail_x < 0) continue;
-
-        int tail_end = l.tail_x + (int)strlen(l.tail);
-        LS_CHECK_MSG(l.hint_end_x <= l.tail_x,
-                     "hint runs into the tail at cols=%d (%d > %d)",
-                     cols, l.hint_end_x, l.tail_x);
-        LS_CHECK_MSG(tail_end <= cols,
-                     "tail runs off the row at cols=%d", cols);
-        LS_CHECK_MSG(l.tail_x >= 1, "tail at column %d", l.tail_x);
-    }
-}
-
-LS_CASE(both_real_geometries_keep_a_tail)
-{
-    ls_tui_hint_layout_t land = ls_tui_hint_layout(LANDSCAPE);
-    ls_tui_hint_layout_t port = ls_tui_hint_layout(PORTRAIT);
-    LS_CHECK(land.tail_x >= 0);
-    LS_CHECK(port.tail_x >= 0);
-
-    /* Landscape has room for the spelled-out version. */
-    LS_EQ_STR("F10 help  F11 turn", land.tail);
-
-    LS_CHECK_MSG(port.hint_end_x >= 20,
-                 "portrait left only %d columns for the hint", port.hint_end_x);
-}
-
-LS_CASE(a_row_too_narrow_for_a_tail_gives_the_hint_the_whole_row)
-{
-    ls_tui_hint_layout_t l = ls_tui_hint_layout(10);
-    LS_EQ_INT(-1, l.tail_x);
-    LS_CHECK(l.hint_end_x >= 1);
-    LS_CHECK(l.hint_end_x <= 10);
-}
-
 /* ------------------------------------------------------------------ split */
 
 static void split_at(int w, int h, tui_rect *a, tui_rect *b)
@@ -333,23 +289,6 @@ LS_CASE(hint_fitting_survives_the_arguments_it_should_not_get)
     LS_CHECK(ls_tui_hint_fit("  trailing", 4) == 0);
 }
 
-/* Every screen's hint against the row portrait gives it, which is the check
-   that would have caught this before it reached the panel. */
-LS_CASE(no_real_hint_is_cut_mid_word_in_portrait)
-{
-    const ls_tui_hint_layout_t l = ls_tui_hint_layout(48);
-    const int w = l.hint_end_x - 1;
-    LS_CHECK_MSG(w > 0, "portrait leaves the hint %d columns", w);
-
-    for (int i = 0; i < N_HINTS; i++) {
-        const char *h = REAL_HINTS[i];
-        const int n = ls_tui_hint_fit(h, w);
-        if (n == 0 || n == (int)strlen(h)) continue;
-        LS_CHECK_MSG(h[n] == ' ',
-                     "portrait cuts '%s' mid-word to '%.*s'", h, n, h);
-    }
-}
-
 LS_CASE(every_hint_separates_its_pairs_the_way_the_row_reads_them)
 {
     for (int i = 0; i < N_HINTS; i++) {
@@ -379,27 +318,6 @@ LS_CASE(every_hint_separates_its_pairs_the_way_the_row_reads_them)
                          h, end - start, h + start);
             start = end + 2;
         }
-    }
-}
-
-/* The row is 26 columns in portrait. A legend that drops to nothing is worse
-   than no legend at all, because the row is still there taking a row. */
-LS_CASE(every_hint_keeps_at_least_one_whole_pair_in_portrait)
-{
-    const ls_tui_hint_layout_t l = ls_tui_hint_layout(48);
-    const int w = l.hint_end_x - 1;
-
-    for (int i = 0; i < N_HINTS; i++) {
-        const char *h = REAL_HINTS[i];
-        const int n = ls_tui_hint_fit(h, w);
-        LS_CHECK_MSG(n > 0, "portrait drops all of '%s'", h);
-
-        bool has_label = false;
-        for (int j = 0; j < n; j++)
-            if (h[j] == ' ') { has_label = true; break; }
-        LS_CHECK_MSG(has_label,
-                     "portrait keeps only a bare key from '%s': '%.*s'",
-                     h, n, h);
     }
 }
 
@@ -462,35 +380,6 @@ LS_CASE(text_that_already_fits_is_left_alone)
     LS_EQ_INT(1, ls_wrap_text("short enough", 40, (char *)lines,
                               sizeof(lines[0]), 3));
     LS_CHECK(!strcmp(lines[0], "short enough"));
-}
-
-LS_CASE(no_hint_names_a_key_the_tail_already_names)
-{
-    static const int WIDTHS[] = { 48, 115, 40, 80, 200 };
-
-    for (unsigned wi = 0; wi < sizeof(WIDTHS) / sizeof(WIDTHS[0]); wi++) {
-        const ls_tui_hint_layout_t l = ls_tui_hint_layout(WIDTHS[wi]);
-        if (!l.tail || l.tail_x < 0) continue;
-
-        /* Every whitespace-separated token of the tail that looks like a key,
-           checked against every hint. Keys are the tokens the tail names
-           first in each pair, which for every tail this returns is an F-key. */
-        for (const char *t = l.tail; *t; ) {
-            while (*t == ' ') t++;
-            int n = 0;
-            while (t[n] && t[n] != ' ') n++;
-            if (n == 0) break;
-
-            if (n >= 2 && (t[0] == 'F' || t[0] == 'f') &&
-                t[1] >= '0' && t[1] <= '9') {
-                for (int i = 0; i < N_HINTS; i++)
-                    LS_CHECK_MSG(!contains_token(REAL_HINTS[i], t, n),
-                                 "'%s' names %.*s, which the tail '%s' "
-                                 "already names", REAL_HINTS[i], n, t, l.tail);
-            }
-            t += n;
-        }
-    }
 }
 
 /* ---------------------------------------------- padded status -- */

@@ -18,6 +18,7 @@ Local changes to the vendored files:
 - Bound synthesis phase and interpolate a cosine table; checked against libm
   across the working phase range (maximum absolute error below 0.00007).
 - Use single-precision constants and math in the float vocoder on the P4.
+- Leave out D-STAR's 3600x2400 parameters: nothing here receives them, and their tables take 11 KB.
 
 The C interface owns one slot, with resettable protocol and voice state. It
 requires CRC/FEC-validated clear-call metadata before audio. No decryption is

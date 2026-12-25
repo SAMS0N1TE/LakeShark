@@ -10,7 +10,7 @@ app storage (see tui/ls_mod.h). This script
   * links <id>.lsm and lists the symbols it leaves undefined; a prebuilt
     archive that is not -fPIC goes in as a relocatable image ("blobs",
     blob_link.py),
-  * writes ls_mod_exports.S (the imported names sorted, and their addresses) for the firmware,
+  * writes ls_mod_exports.S (hashes of the imported names, and their addresses) for the firmware,
   * writes ls_mod_table.inc: per module its file, size and SHA-256, and per
     screen a const proxy descriptor read out of the module ELF,
   * stages the storage partition's contents (spiffs/ + apps/<id>.lsm).
@@ -19,7 +19,7 @@ Outputs are rewritten only when they change, so an unchanged tree relinks
 nothing.  Run by the build (components/apps/CMakeLists.txt); by hand:
   python build_modules.py --project . --build build_tdp4
 """
-import argparse, ctypes, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys
+import argparse, concurrent.futures, ctypes, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,8 +31,23 @@ REF = {  # a file of each component that is always compiled: its flags are the c
 }
 # What a module asks for by one name and gets under another (see ls_mod.c).
 OVERRIDE = {'ls_tui_screen_index_of': 'ls_mod_screen_index_of'}
-SCREEN_PTRS = ('name', 'hint', 'enter', 'leave', 'draw', 'key', 'touch', 'radio')
-SCREEN_BOOLS = ('hold_auto_rotation', 'diff_switch', 'wheel')
+SCREEN_PTRS = ('name', 'hint', 'enter', 'leave', 'draw', 'key', 'touch', 'swipe', 'radio')
+SCREEN_BOOLS = ('hold_auto_rotation', 'diff_switch', 'hint_in_help', 'wheel')
+
+
+def check_screen_struct(header):
+    """screen_fields reads ls_tui_screen_t by position: the names above are its fields, in order."""
+    body = re.search(r'typedef struct ls_tui_screen_s \{(.*?)\n\} ls_tui_screen_t;', header, re.S).group(1)
+    body = re.sub(r'/\*.*?\*/', '', body, flags=re.S)
+    ptrs, bools = [], []
+    for d in filter(None, (d.strip() for d in body.split(';'))):
+        name = re.search(r'\(\*(\w+)\)', d) or re.search(r'(\w+)$', d)
+        (bools if d.startswith('bool ') and '(' not in d else ptrs).append(name.group(1))
+        if bools and ptrs and d.startswith('bool ') is False:
+            raise SystemExit('modules: ls_tui_screen_t has a pointer after its first flag: %s' % d)
+    if tuple(ptrs) != SCREEN_PTRS or tuple(bools) != SCREEN_BOOLS:
+        raise SystemExit('modules: ls_tui_screen_t is %s + %s, build_modules.py reads %s + %s'
+                         % (ptrs, bools, list(SCREEN_PTRS), list(SCREEN_BOOLS)))
 
 # A module's code and statics live in PSRAM. These patterns are wrong there unless a
 # human has looked: put "mod-lint: ok <why>" in a comment on the line or the line above.
@@ -102,7 +117,8 @@ def sdkconfig(build):
 def enabled(mod, cfg):
     need = mod.get('if')
     veto = mod.get('unless')
-    return (not need or need in cfg) and (not veto or veto not in cfg)
+    return ((not need or need in cfg) and (not veto or veto not in cfg) and
+            (mod.get('small') or 'LS_APP_MODULES_SMALL' not in cfg))
 
 
 def split_command(command):
@@ -209,6 +225,18 @@ class Elf:
                         end = data.index(b'\0', st[4] + ni)
                         self.syms[data[st[4] + ni:end].decode('latin1')] = (val, size)
 
+    def memory(self):
+        """What the loader allocates for it: from the first loaded byte to the last."""
+        load = [(s[2], s[2] + s[5]) for s in self.segments if s[0] == 1]
+        return max(e for _, e in load) - min(b for b, _ in load)
+
+    def written_in_front(self):
+        """How many addresses the loader writes before the first variable. The search for
+        pointers does not read that part of a loaded module (ls_mod.c, never_read)."""
+        own = [s for s in self.sections if s[2] & 2 and s[5]]
+        first = min((s[3] for s in own if s[2] & 1), default=0)
+        return sum(1 for a in self.rel if a < first)
+
     def at(self, vaddr, n):
         for t, off, va, _, fsz, msz, fl, al in self.segments:
             if t == 1 and va <= vaddr and vaddr + n <= va + fsz:
@@ -238,6 +266,51 @@ class Elf:
             out += c
 
 
+def name_hash(name):
+    """FNV-1a, 32 bits: the same as ls_mod_hash() in tui/ls_mod_hash.h"""
+    h = 2166136261
+    for c in name.encode():
+        h = ((h ^ c) * 16777619) & 0xffffffff
+    return h
+
+
+def export_table(names):
+    """ls_mod_exports.S for these names. Two names with one hash stop the build: the loader could not
+    tell them apart, and a module would call the wrong function."""
+    by = {}
+    for n in sorted(names):
+        h = name_hash(n)
+        if h in by:
+            raise SystemExit('modules: %s and %s have the same hash %08x; rename one of them, or change the hash in '
+                             'ls_mod_hash.h and name_hash() together' % (by[h], n, h))
+        by[h] = n
+    order = sorted(by)
+    s = ['/* generated by build_modules.py: what the modules import from the firmware */',
+         '    .section .rodata.ls_mod_exports,"a",@progbits', '    .balign 4',
+         '    .global ls_mod_exports', '    .global ls_mod_exports_count', '    .global ls_mod_hashes', 'ls_mod_exports:']
+    s += ['    .word %s' % OVERRIDE.get(by[h], by[h]) for h in order]
+    s += ['ls_mod_exports_count:', '    .word %d' % len(order), 'ls_mod_hashes:']
+    s += ['    .word 0x%08x    /* %s */' % (h, by[h]) for h in order]
+    return '\n'.join(s) + '\n'
+
+
+def imports(nm_text):
+    """(all names a module imports, those it cannot do without) from nm -D --undefined-only."""
+    rows = [ln.split() for ln in nm_text.splitlines() if ln.strip()]
+    return {r[-1] for r in rows}, {r[-1] for r in rows if r[-2:-1] not in (['w'], ['v'])}
+
+
+def weak_script(names):
+    """For the linker: what modules ask for only "if there is one" (#pragma weak) is 0 on a board without it.
+    A .weak in the table would do for that, but would no longer fetch one that is there from its library."""
+    return ''.join(['/* generated by build_modules.py */\n'] + ['PROVIDE ( %s = 0 );\n' % n for n in sorted(names)])
+
+
+def release(m):
+    """The function asked before the module leaves memory, or None."""
+    return m['unload'] if isinstance(m.get('unload'), str) else None
+
+
 def screen_fields(elf, name):
     if name not in elf.syms:
         raise SystemExit('modules: screen %s is not defined by its module' % name)
@@ -265,6 +338,7 @@ def main():
     ap.add_argument('--only', help='comma list of module ids (experiments with one module)')
     a = ap.parse_args()
     project, build = Path(a.project).resolve(), Path(a.build).resolve()
+    check_screen_struct((project / 'components/apps/tui/ls_tui_screen.h').read_text(encoding='utf-8'))
     here = Path(__file__).resolve().parent
     spec = json.loads(Path(a.json or here / 'modules.json').read_text(encoding='utf-8'))
     out = Path(a.out) if a.out else build / 'ls_modules'
@@ -272,6 +346,13 @@ def main():
     storage_root = Path(a.storage_root) if a.storage_root else build / 'storage_root'
     cfg = sdkconfig(build)
     mods = [m for m in spec['modules'] if enabled(m, cfg)]
+    # Local code-only overlays have no remote distribution metadata.
+    if not a.json or Path(a.json).resolve() == (here / 'modules.json').resolve():
+        for layer in ('geo','wx','mapkit'):
+            srcs = sorted(p.relative_to(project).as_posix()
+                          for p in (project / 'components/apps/tui' / layer).glob('*.c'))
+            mods.append(dict(id=layer, srcs=srcs, preload=True, syms=['ls_' + layer + '_module'],
+                             stays='MAP reads it from its own tasks'))
     if a.only:
         mods = [m for m in mods if m['id'] in a.only.split(',')]
     flags = ref_flags(build)
@@ -288,29 +369,40 @@ def main():
     if findings:
         raise SystemExit('modules: lint failed (add "mod-lint: ok <why>" once reviewed):\n  ' + '\n  '.join(findings))
     out.mkdir(parents=True, exist_ok=True)
-    table, undefined, built = [], set(), []
+    table, undefined, needed, built = [], set(), set(), []
     # preload loads code at boot (ls_mod.c); an init could start a service, which
     # nothing may do at boot, so the two do not go together.
+    # Each module says whether it may leave memory when that runs short: "unload"
+    # true or the function asked first, or "stays" and why it may not (ls_mod.h).
+    stays = {}
+    for m in mods:
+        if bool(m.get('unload')) == bool(m.get('stays')) and not a.json:
+            sys.exit('modules: %s needs "unload" (true, or a function that says when it may) or "stays" with the reason' % m['id'])
+        stays[m['id']] = m.get('stays') or (None if m.get('unload') else 'its module list does not say')
     for m in mods:
         if m.get('preload') and m.get('init'):
             sys.exit('modules: %s has both preload and init; a preloaded module may not run code at boot' % m['id'])
-    preload = {m['id'] for m in mods if m.get('preload')}
+    # resident: a service the user can switch on. It loads at boot, init and
+    # all, only on a board that has /spiffs/apps/<id>.on (ls_mod.c).
+    preload = {m['id']: 2 if m.get('resident') else 1 for m in mods if m.get('preload') or m.get('resident')}
+    jobs, objs_of = [], {}
     for m in mods:
         mid = m['id']
         mdir = out / mid
         mdir.mkdir(exist_ok=True)
-        objs = []
+        objs = objs_of[mid] = []
         glue = ['/* generated by build_modules.py */', '#include "%s"' % norm(project / 'components/apps/tui/ls_mod.h')]
         for s in m.get('screens', []):
             glue.append('extern const char %s[];' % s)
-        for s in m.get('syms', []) + ([m['init']] if m.get('init') else []):
+        for s in m.get('syms', []) + ([m['init']] if m.get('init') else []) + ([release(m)] if release(m) else []):
             glue.append('extern void %s(void);' % s)
         glue.append('static const void *const SCREENS[] = {%s};' % ', '.join(m.get('screens', [])) if m.get('screens')
                     else 'static const void *const SCREENS[1];')
         glue.append('static const ls_mod_sym_t SYMS[] = {%s {0, 0}};' %
                     ''.join('{"%s", (void *)%s}, ' % (s, s) for s in m.get('syms', [])))
-        glue.append('static const ls_mod_desc_t DESC = {LS_MOD_MAGIC, SCREENS, %d, %s, SYMS, %d};' %
-                    (len(m.get('screens', [])), '(void (*)(void))' + m['init'] if m.get('init') else '0', len(m.get('syms', []))))
+        glue.append('static const ls_mod_desc_t DESC = {LS_MOD_MAGIC, SCREENS, %d, %s, SYMS, %d, %s};' %
+                    (len(m.get('screens', [])), '(void (*)(void))' + m['init'] if m.get('init') else '0', len(m.get('syms', [])),
+                     '(bool (*)(void))' + release(m) if release(m) else '0'))
         glue.append('const ls_mod_desc_t *ls_mod_main(void) { return &DESC; }')
         glue_c = mdir / ('%s_glue.c' % mid)
         write_if_changed(glue_c, '\n'.join(glue) + '\n')
@@ -333,10 +425,26 @@ def main():
             cmd = [cc, *fl, opt, *extra, *m.get('cflags', []), '-MD', '-MF', norm(dep), '-c', norm(sp), '-o', norm(obj)]
             sig = ' '.join(cmd)
             if not deps_fresh(obj, dep, stamp, sig):
-                print('modules: %s <- %s' % (mid, sp.name), flush=True)
-                run(cmd, cwd=cwd)
-                stamp.write_text(sig)
+                jobs.append((mid, sp.name, cmd, cwd, stamp, sig))
             objs.append(norm(obj))
+
+    # The compiles do not depend on each other: a few at a time, the first failure ends the build.
+    def compile_one(job):
+        mid, name, cmd, cwd, stamp, sig = job
+        print('modules: %s <- %s' % (mid, name), flush=True)
+        run(cmd, cwd=cwd)
+        stamp.write_text(sig)
+    with concurrent.futures.ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) - 1))) as pool:
+        for done in [pool.submit(compile_one, j) for j in jobs]:
+            try:
+                done.result()
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+
+    for m in mods:
+        mid = m['id']
+        mdir, objs = out / mid, objs_of[mid]
         elf_path = mdir / (mid + '.elf')
         lsm = mdir / (mid + '.lsm')
         if not lsm.is_file() or any(os.stat(o).st_mtime > lsm.stat().st_mtime for o in objs):
@@ -346,28 +454,24 @@ def main():
             run([tool('strip'), '--strip-unneeded', '--remove-section=.comment', '--remove-section=.riscv.attributes',
                  norm(elf_path), '-o', norm(lsm)])
         elf = Elf(elf_path.read_bytes())
-        und = [ln.split()[-1] for ln in run([tool('nm'), '-D', '--undefined-only', norm(lsm)]).splitlines() if ln.strip()]
-        undefined.update(und)
+        und, must = imports(run([tool('nm'), '-D', '--undefined-only', norm(lsm)]))
+        undefined |= und
+        needed |= must
         blob = lsm.read_bytes()
         try:
             screens = [(s, screen_fields(elf, s)) for s in m.get('screens', [])]
         except ValueError as e:
             raise SystemExit('modules: %s: %s' % (mid, e))
+        if elf.written_in_front():
+            raise SystemExit('modules: %s: %d addresses in its read-only part; is something in it not -fPIC?'
+                             % (mid, elf.written_in_front()))
         table.append((mid, blob, screens))
         built.append('%s %d bytes, %d imports' % (mid, len(blob), len(und)))
 
-    # ---- export table: every name a module imports, sorted, in assembly so no C type is claimed
+    # ---- export table: every name a module imports, by hash, in assembly so no C type is claimed
     names = sorted(undefined)
-    s = ['/* generated by build_modules.py: what the modules import from the firmware */',
-         '    .section .rodata.ls_mod_exports,"a",@progbits', '    .balign 4',
-         '    .global ls_mod_exports', '    .global ls_mod_exports_count', 'ls_mod_exports:']
-    for n in names:
-        s.append('    .word %s' % OVERRIDE.get(n, n))
-    s += ['    .balign 4', 'ls_mod_exports_count:', '    .word %d' % len(names), '    .section .rodata.ls_mod_names,"a",@progbits',
-          '    .global ls_mod_names', 'ls_mod_names:']
-    for n in names:
-        s.append('    .asciz "%s"' % n)
-    write_if_changed(out / 'ls_mod_exports.S', '\n'.join(s) + '\n')
+    write_if_changed(out / 'ls_mod_exports.S', export_table(names))
+    write_if_changed(out / 'ls_mod_weak.ld', weak_script(undefined - needed))
     write_if_changed(out / 'ls_mod_exports.txt', '\n'.join(names) + '\n')
 
     # ---- module and screen tables
@@ -376,8 +480,9 @@ def main():
     rows, srows = [], []
     for mi, (mid, blob, screens) in enumerate(table):
         sha = hashlib.sha256(blob).digest()
-        rows.append('    {"%s", %du, {%s}, %s},' % (mid, len(blob), ','.join('0x%02x' % b for b in sha),
-                                                 'true' if mid in preload else 'false'))
+        rows.append('    {"%s", %du, {%s}, %d, %du, %s},' % (
+            mid, len(blob), ','.join('0x%02x' % b for b in sha), preload.get(mid, 0), Elf(blob).memory(),
+            cstr(stays[mid].encode()) if stays[mid] else 'NULL'))
         for k, (sname, f) in enumerate(screens):
             t.append('LS_MOD_SCREEN(%d)' % scr_index)
             live = f.get('hint_live')
@@ -385,11 +490,11 @@ def main():
                 t.append('EXT_RAM_BSS_ATTR static char ls_mod_hint_%d[LS_MOD_HINT_MAX];' % scr_index)
             fn = lambda key: ('ls_mod_s%d_%s' % (scr_index, key)) if f[key] else 'NULL'
             t.append('const ls_tui_screen_t %s = {.name = %s, .hint = %s, .enter = ls_mod_s%d_enter, .leave = ls_mod_s%d_leave, '
-                     '.draw = ls_mod_s%d_draw, .key = %s, .touch = %s, .radio = %s, .hold_auto_rotation = %s, '
-                     '.diff_switch = %s, .wheel = %s};' % (
+                     '.draw = ls_mod_s%d_draw, .key = %s, .touch = %s, .swipe = %s, .radio = %s, .hold_auto_rotation = %s, '
+                     '.diff_switch = %s, .hint_in_help = %s, .wheel = %s};' % (
                          sname, cstr(f['name'] or b''),
                          ('ls_mod_hint_%d' % scr_index) if live else cstr(f['hint']) if f['hint'] is not None else 'NULL',
-                         scr_index, scr_index, scr_index, fn('key'), fn('touch'),
+                         scr_index, scr_index, scr_index, fn('key'), fn('touch'), fn('swipe'),
                          cstr(f['radio']) if f['radio'] is not None else 'NULL',
                          *('true' if f[b] else 'false' for b in SCREEN_BOOLS)))
             srows.append('    {%d, %d, &%s, %s},' % (mi, k, sname, ('ls_mod_hint_%d' % scr_index) if live else 'NULL'))

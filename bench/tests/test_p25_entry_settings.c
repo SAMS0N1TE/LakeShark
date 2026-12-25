@@ -67,7 +67,7 @@ uint32_t settings_get_p25_linger_ms(void)
 
 static const app_t P25_TEST_APP = {
     .name = "P25",
-    .default_freq = 154785000u,
+    .default_freq = 155000000u,
     .default_gain = -1,
 };
 

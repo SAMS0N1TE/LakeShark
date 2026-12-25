@@ -20,11 +20,14 @@
 #include "wd_sig.h"
 #include "wd_track.h"
 #include "wd_names.h"
+#include "wd_place.h"
 #include "../ls_tui_ui.h"
 #include "../ls_braille.h"
 #include "../ls_notify.h"
 #include "../ls_plate.h"
 #include "../ls_calls.h"
+#include "../ls_drag_scroll.h"
+#include "../screens/ext/square_key.h"
 #include "ls_haptic.h"
 #include "core/settings.h"
 #include "esp_timer.h"
@@ -43,6 +46,7 @@
 #define LIT(c)  INK((c) | TUI_BRIGHT)
 
 void wd_hunt_attach(void);
+void wd_hunt_detach(void);
 
 /* ------------------------------------------------------------ the tags */
 
@@ -58,15 +62,15 @@ enum { C_ALPR, C_BODYCAM, C_POLICE, C_FOLLOW, C_TRACKER, C_SKIMMER, C_DRONE, C_G
 
 static const char *const ART_ALPR[] = { " .--------.  ", " | (O) ===|= ", " '---++---'  ", "     ||      ", "  ___||___   " };
 static const char *const ART_BODY[] = { "   ______    ", "  | (()) |   ", "  |  ==  |   ", "  |__**__|   ", "    |  |     " };
-static const char *const ART_POL[]  = { "    _[R][B]_ ", "  _/   ||   \\", " |_o_______o_|", "  POLICE/FLEET", "             " };
+static const char *const ART_POL[]  = { "   _[R][B]_   ", " _/   ||   \\_ ", "|_o________o_|", " POLICE/FLEET ", "              " };
 static const char *const ART_FOL[]  = { "  [YOU]>     ", "    :  :     ", "    :  [?]>  ", "    :  :     ", "  same road  " };
 static const char *const ART_TRK[]  = { "    .---.    ", "   /  o  \\   ", "   \\_____/   ", "     |_|     ", "  in a bag?  " };
 static const char *const ART_SKM[]  = { " +---------+ ", " |=[=====]=| ", " |  _____  | ", " | |CARD!| | ", " +---------+ " };
-static const char *const ART_UAS[]  = { " (x)-----(x) ", "    \\[]/     ", "    /  \\     ", " (x)     (x) ", "             " };
+static const char *const ART_UAS[]  = { " (x)-----(x) ", "    \\[_]/    ", "    /   \\    ", " (x)     (x) ", "             " };
 static const char *const ART_GLS[]  = { "  ___   ___  ", " (_o_)-(_o_) ", "  '  REC  '  ", "             ", "             " };
 static const char *const ART_HAK[]  = { " .-------.   ", " | >_ ## |   ", " | [==]  |~~ ", " '-------'   ", "             " };
 static const char *const ART_CAM[]  = { "   _____     ", "  |[O]  |>   ", "  '-----'    ", "     ||      ", "    _||_     " };
-static const char *const ART_SEN[]  = { "    .-.      ", "  ((( o )))  ", "    '-'      ", "    /|\\      ", "   / | \\     " };
+static const char *const ART_SEN[]  = { "    .-.      ", " ((( o )))   ", "    '-'      ", "    /|\\      ", "   / | \\     " };
 static const char *const ART_VEH[]  = { "    ______   ", "  _/  ||  \\_ ", " |_o______o_|", "  car radio  ", "             " };
 static const char *const ART_WAT[]  = { "   .-\"\"-.    ", "  ( (><) )   ", "   '-..-'    ", "  your list  ", "             " };
 
@@ -186,7 +190,7 @@ static void banner(int c, const char *body)
 
 /* An alert by its tag's choice, at most one a tag per 15 s and one in all
    per 4 s; what is held back is counted into the next one. */
-static void raise(int c, const char *body, uint32_t r, bool test)
+static void raise_alert(int c, const char *body, uint32_t r, bool test)
 {
     const int m = s_mode[c];
     if (m == M_OFF && !test) return;
@@ -246,7 +250,7 @@ static void poll(void)
         if (a.why == WD_AL_VEHICLE) snprintf(body, sizeof(body), "VEHICLE %u with you: %d radios, %s", a.veh, members, what);
         else if (a.why == WD_AL_FOLLOW) snprintf(body, sizeof(body), "%s %s is moving with you", wd_kind_short(a.kind), what);
         else snprintf(body, sizeof(body), "%s  %s  %d dBm", what, wd_kind_short(a.kind), a.rssi);
-        raise(c, body, r, false);
+        raise_alert(c, body, r, false);
     }
 }
 
@@ -261,13 +265,8 @@ static bool probe(ls_notice_t *out)
 
 /* Alerts while any screen is up, not only this page: the coordinator calls
    this from WARDRIVE's enter(); the page calls it too on its first frame. */
-void wd_hunt_attach(void)
-{
-    static bool done;
-    if (done) return;
-    done = true;
-    ls_notify_add_probe(probe);
-}
+void wd_hunt_attach(void) { ls_notify_add_probe(probe); }
+void wd_hunt_detach(void) { ls_notify_drop_probe(probe); }
 
 /* ------------------------------------------------------------ snapshot */
 
@@ -737,6 +736,7 @@ static void empty_state(tui_surface *sf, tui_rect r)
     y++;
     char t[96];
     put(sf, c, c.x, y++, st.running ? "Nothing on the lists yet." : "Start a drive (S) to hunt.", TEXT);
+    if (st.running) { wd_hears_text(t, sizeof(t)); put(sf, c, c.x, y, t, TEXT); }
     y++;
     snprintf(t, sizeof(t), "%d signatures: plate readers, body cams,", s_nsig);
     put(sf, c, c.x, y++, t, DIM);
@@ -937,6 +937,7 @@ static void detail(tui_surface *sf, tui_rect r, uint32_t now)
     const int nkv = (d_sig_id[0] ? 1 : 0) + 3 + (D.name[0] ? 1 : 0) + dn.n + 1 + (D.placed ? 1 + (board_placed() ? 1 : 0) : 0) +
                     (DT.placed ? 1 : 0) + (D.veh ? 1 : 0) + (DT.steps ? 1 : 0) + (air ? 2 : 0);
     const int need = (two ? (1 + nkv > 9 ? 1 + nkv : 9) : 9 + nkv) + 3;
+    if (r.h - need >= 9) { wd_place_draw(sf, tui_rect_make(r.x, r.y + need, r.w, r.h - need), D.kind, D.addr, now); }
     if (need < r.h) r.h = need;
     const tui_rect c = sub_plate(sf, r, k >= 0 ? CLS[k].word : "TARGET", hue, wd_kind_name(D.kind));
     const int lim = two ? c.x + 36 : c.x + c.w;            /* the left part's right edge */
@@ -1000,7 +1001,9 @@ static void detail(tui_surface *sf, tui_rect r, uint32_t now)
         char a[24], b2[24];
         dist_text(a, sizeof(a), DT.span_m);
         dist_text(b2, sizeof(b2), DT.with_m);
-        snprintf(t, sizeof(t), "%s apart, %s of road, %u places", a, b2, DT.places);
+        const char *s = DT.places == 1 ? "" : "s";
+        snprintf(t, sizeof(t), "%s apart, %s of road, %u place%s", a, b2, DT.places, s);
+        if (ls_tui_is_square() || two) snprintf(t, sizeof(t), "%u place%s, %s apart", DT.places, s, a);
         kv(sf, kr, &y, "HEARD ON", t, (D.tags & WD_T_FOLLOW) ? LIT(TUI_RED) : TEXT);
     }
     if (D.veh) { snprintf(t, sizeof(t), "VEHICLE %u", D.veh); kv(sf, kr, &y, "PART OF", t, LIT(TUI_CYAN)); }
@@ -1061,7 +1064,7 @@ static void vehicles(tui_surface *sf, tui_rect r, uint32_t now)
             "      ______               ______      ",
             "    _/  ||  \\_    . . .   _/  ||  \\_   ",
             "   |_o______o_|          |_o______o_|  ",
-            "  ==============================        ",
+            "  ====================================  ",
         };
         const tui_rect c = ls_plate(sf, r, r, TUI_CYAN, "VEHICLES", NULL, 0);
         if (c.w < 40 || c.h < 4) return;
@@ -1070,11 +1073,15 @@ static void vehicles(tui_surface *sf, tui_rect r, uint32_t now)
         y++;
         put(sf, c, c.x, y++, "No vehicle has come along yet.", TEXT);
         y++;
+        if (!ls_tui_is_square()) {
         put(sf, c, c.x, y++, "Radios heard together over km of road", DIM);
         put(sf, c, c.x, y++, "(a hotspot, a phone key, four TPMS) become", DIM);
         put(sf, c, c.x, y++, "one numbered vehicle here.", DIM);
+        }
         snprintf(t, sizeof(t), "%u road steps of %.0f m so far", (unsigned)steps, (double)WD_TRK_STEP_M);
+        if (ls_tui_is_square()) snprintf(t, sizeof(t), "%u steps of %.0f ft driven", (unsigned)steps, WD_TRK_STEP_M * 3.28084);
         put(sf, c, c.x, y + 1, t, DIM);
+        if (ls_tui_is_square() && s_log_n) recent(sf, c, c.x, y + 3, c.w, c.y + c.h);
         return;
     }
     int all = 2 + 5;                    /* the plate only as tall as they are when all fit */
@@ -1219,13 +1226,190 @@ static void test_alert(int c)
     char p[24], body[96];
     pat_text(c, p, sizeof(p));
     snprintf(body, sizeof(body), "TEST: %s alerts look like this  %s", CLS[c].word, p);
-    raise(c, body, real_ms(), true);
+    raise_alert(c, body, real_ms(), true);
 }
 
 static void set_mode(int c, int m)
 {
     s_mode[c] = (uint8_t)((m + M_N) % M_N);
     modes_save();
+}
+
+/* ------------------------------------------------------------ a square face
+   480x480 and a finger: the three pages on keys along the bottom, two rows to
+   a line, a finger dragged up or down carries the list. */
+
+static square_bar_t s_sq_bar;
+static ls_drag_scroll_t s_sq_drag;
+static int s_sq_top;
+
+static void sq_head(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    char t[48], u[24];
+    ls_rframe(sf, r, r, '-', LIT(TUI_RED));
+    if (st.running) {
+        span_text(u, sizeof(u), now - st.start_ms);
+        snprintf(t, sizeof(t), "%s %s", st.replay ? "REPLAY" : "DRIVE", u);
+    } else snprintf(t, sizeof(t), "%s", st.ever ? "LAST DRIVE" : "NO DRIVE YET");
+    square_edge(sf, r, r.y, true, t, st.running ? LIT(TUI_GREEN) : TEXT);
+    square_edge(sf, r, r.y, false, "TARGETS", LIT(TUI_RED));
+    scope(sf, r, r.x + 1, r.y + 1, SCOPE_W, r.h - 2);
+    const int x = r.x + SCOPE_W + 3, w = r.x + r.w - 2 - x;
+    snprintf(t, sizeof(t), "%d", nt);
+    const int fw = square_figures(sf, r, x, r.y + 1, 3, 3, t, nfollow ? LIT(TUI_RED) : TEXT);
+    snprintf(t, sizeof(t), "%d following", nfollow);
+    put(sf, r, x + fw + 1, r.y + 2, t, nfollow ? LIT(TUI_RED) : DIM);
+    snprintf(t, sizeof(t), "%d vehicle%s", nv, nv == 1 ? "" : "s");
+    put(sf, r, x + fw + 1, r.y + 3, t, nv ? LIT(TUI_CYAN) : DIM);
+    int best = -1, near = -1;
+    float nd = 1e9f;
+    for (int k = 0; k < nt; k++) {
+        if (now - T[k].last_ms < 60000 && (best < 0 || T[k].last > T[best].last)) best = k;
+        if (board_placed() && T[k].placed) { const float d = hypotf(T[k].x - st.x, T[k].z - st.z); if (d < nd) { nd = d; near = k; } }
+    }
+    for (int i = 0; i < 2; i++) {
+        const int k = i ? near : best, y = r.y + 5 + i * 2;
+        if (k < 0) continue;
+        if (i) dist_text(u, sizeof(u), nd);
+        else snprintf(u, sizeof(u), "%d dBm", T[k].last);
+        put(sf, r, x, y, i ? "nearest" : "loudest", DIM);
+        put(sf, r, x + w - (int)strlen(u), y, u, TEXT);
+        snprintf(t, sizeof(t), "%.*s", nz(w), T[k].label);
+        put(sf, r, x, y + 1, t, LIT(tags_hue(T[k].tags)));
+    }
+}
+
+/* The lines of a list: `n` of them, two rows each. Answers the first one. */
+static int sq_scroll(tui_surface *sf, tui_rect r, int n, uint8_t hue)
+{
+    char t[24];
+    const int fit = (r.h - 2) / 2;
+    (void)ls_drag_scroll(&s_sq_drag, tui_rect_make(r.x, r.y + 1, r.w, r.h - 2), 2, &s_sq_top, n, fit);
+    if (s_sq_top > n - fit) s_sq_top = n - fit;
+    if (s_sq_top < 0) s_sq_top = 0;
+    if (n > fit) { snprintf(t, sizeof(t), "%d-%d of %d", s_sq_top + 1, s_sq_top + fit, n); square_edge(sf, r, r.y, true, t, LIT(hue)); }
+    return s_sq_top;
+}
+
+static void sq_groups(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    char t[64], u[24];
+    int list[NCLS];
+    const int n = group_list(list);
+    ls_rframe(sf, r, r, '-', LIT(TUI_YELLOW));
+    if (!n) {
+        snprintf(t, sizeof(t), "%d kinds of maker and model known", s_nsig);
+        put(sf, r, r.x + 2, r.y + 2, st.ever || st.running ? "nothing on the lists yet" : "no drive yet", TEXT);
+        put(sf, r, r.x + 2, r.y + 3, t, DIM);
+        if (st.running) { wd_hears_text(t, sizeof(t)); put(sf, r, r.x + 2, r.y + 4, t, DIM); }
+        if (s_log_n) recent(sf, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2), r.x + 2, r.y + 5, r.w - 4, r.y + r.h - 1);
+        return;
+    }
+    square_edge(sf, r, r.y, false, "BY KIND", LIT(TUI_YELLOW));
+    const int top = sq_scroll(sf, r, n, TUI_YELLOW);
+    for (int i = top, y = r.y + 1; i < n && y + 1 < r.y + r.h - 1; i++, y += 2) {
+        const int k = list[i];
+        const grp_t *g = &G[k];
+        const tgt_t *s = g->strong >= 0 ? &T[g->strong] : NULL;
+        put(sf, r, r.x + 2, y, CLS[k].word, LIT(CLS[k].hue));
+        snprintf(t, sizeof(t), "%4d", g->n);
+        put(sf, r, r.x + 13, y, t, TEXT);
+        hit_add(tui_rect_make(r.x, y, r.w, 2), H_GROUP, i, k);
+        if (!s) continue;
+        const bool live = now - s->last_ms < 60000;
+        level(sf, r, r.x + 20, y, 14, live ? s->last : -100, CLS[k].hue);
+        snprintf(t, sizeof(t), "%4d", live ? s->last : s->rssi);
+        put(sf, r, r.x + r.w - 6, y, t, live ? TEXT : DIM);
+        ago_text(u, sizeof(u), now - g->last_ms);
+        snprintf(t, sizeof(t), "%.*s", nz(r.w - 6 - (int)strlen(u)), s->label);
+        put(sf, r, r.x + 3, y + 1, t, DIM);
+        put(sf, r, r.x + r.w - 2 - (int)strlen(u), y + 1, u, DIM);
+    }
+}
+
+static void sq_targets(tui_surface *sf, tui_rect r, uint32_t now)
+{
+    char t[64], u[24];
+    order_targets();
+    if (s_nord * 2 + 12 <= r.h) {       /* a few: where they are, under them */
+        sq_head(sf, tui_rect_make(r.x, r.y + r.h - 11, r.w, 11), now);
+        r.h -= 10;
+    }
+    ls_rframe(sf, r, r, '-', LIT(CLS[s_cls].hue));
+    snprintf(t, sizeof(t), "%s %d", CLS[s_cls].word, s_nord);
+    square_edge(sf, r, r.y, false, t, LIT(CLS[s_cls].hue));
+    const int top = sq_scroll(sf, r, s_nord, CLS[s_cls].hue);
+    for (int i = top, y = r.y + 1; i < s_nord && y + 1 < r.y + r.h - 1; i++, y += 2) {
+        const tgt_t *g = &T[s_ord[i]];
+        const bool live = now - g->last_ms < 60000;
+        snprintf(t, sizeof(t), "%.23s", g->label);
+        put(sf, r, r.x + 2, y, t, LIT((g->tags & WD_T_FOLLOW) ? TUI_RED : CLS[s_cls].hue));
+        level(sf, r, r.x + 27, y, 10, live ? g->last : -100, CLS[s_cls].hue);
+        snprintf(t, sizeof(t), "%4d", live ? g->last : g->rssi);
+        put(sf, r, r.x + r.w - 6, y, t, live ? TEXT : DIM);
+        if (g->sig && g->name[0]) snprintf(t, sizeof(t), "%-4s %.20s", wd_kind_tag(g->kind), g->name);
+        else snprintf(t, sizeof(t), "%-4s %02x:%02x:%02x:%02x:%02x:%02x", wd_kind_tag(g->kind), g->addr[0], g->addr[1], g->addr[2], g->addr[3], g->addr[4], g->addr[5]);
+        put(sf, r, r.x + 3, y + 1, t, DIM);
+        ago_text(u, sizeof(u), now - g->last_ms);
+        if (g->tags & WD_T_FOLLOW) snprintf(u, sizeof(u), "WITH YOU");
+        put(sf, r, r.x + r.w - 2 - (int)strlen(u), y + 1, u, (g->tags & WD_T_FOLLOW) ? LIT(TUI_RED) : DIM);
+        hit_add(tui_rect_make(r.x, y, r.w, 2), H_TGT, i, s_ord[i]);
+    }
+}
+
+/* A key a kind: a press is its next way of telling. The last one plays the
+   kind pressed before it. */
+static void sq_alerts(tui_surface *sf, tui_rect r)
+{
+    char t[64], u[24];
+    const int w = (r.w - 2) / 3;
+    for (int k = 0; k <= NCLS; k++) {
+        const tui_rect b = tui_rect_make(r.x + (k % 3) * (w + 1), r.y + (k / 3) * 4, w, 4);
+        if (k == NCLS) {
+            snprintf(t, sizeof(t), "%s", CLS[s_asel].word);
+            square_key(sf, b, "TEST", t, TUI_GREEN, true);
+            hit_add(b, H_TEST, s_asel, 0);
+            break;
+        }
+        const bool on = s_mode[k] != M_OFF;
+        square_key(sf, b, CLS[k].word, MODE[s_mode[k]], on ? CLS[k].hue : TUI_BLACK, on);
+        hit_add(b, H_MODE, k, (s_mode[k] + 1) % M_N);
+    }
+    int y = r.y + 4 * ((NCLS + 3) / 3);
+    snprintf(t, sizeof(t), "%s: %s", CLS[s_asel].word, CLS[s_asel].what);
+    put(sf, r, r.x + 1, y++, t, LIT(CLS[s_asel].hue));
+    if (s_log_n && y < r.y + r.h) {
+        const log_t *e = &s_log[(s_log_head - 1 + LOG_N) % LOG_N];
+        ago_text(u, sizeof(u), real_ms() - e->ms);
+        snprintf(t, sizeof(t), "last %s  %.*s", u, nz(r.w - 9 - (int)strlen(u)), e->text);
+        put(sf, r, r.x + 1, y, t, DIM);
+    }
+}
+
+static void sq_draw(tui_surface *sf, tui_rect a, uint32_t now)
+{
+    char n[3][16];
+    int on = 0;
+    for (int c = 0; c < NCLS; c++) on += s_mode[c] != M_OFF;
+    snprintf(n[0], sizeof(n[0]), "%d", nt);
+    snprintf(n[1], sizeof(n[1]), "%d", nv);
+    snprintf(n[2], sizeof(n[2]), "%d on", on);
+    const square_btn_t b[] = {
+        { "TARGETS", n[0], TUI_RED, 1, 't', s_tab == 0 },
+        { "VEHICLES", n[1], TUI_CYAN, 1, 'v', s_tab == 1 },
+        { "ALERTS", n[2], TUI_YELLOW, 1, 'a', s_tab == 2 },
+    };
+    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
+    a.h -= 4;
+    if (s_tab == 1) vehicles(sf, a, now);
+    else if (s_tab == 2) sq_alerts(sf, a);
+    else if (s_view == V_DETAIL) detail(sf, a, now);
+    else if (s_view == V_TARGETS && s_cls >= 0 && G[s_cls].n) sq_targets(sf, a, now);
+    else {
+        s_view = V_GROUPS;
+        sq_head(sf, tui_rect_make(a.x, a.y, a.w, 11), now);
+        sq_groups(sf, tui_rect_make(a.x, a.y + 10, a.w, a.h - 10), now);
+    }
 }
 
 /* ------------------------------------------------------------ page */
@@ -1247,6 +1431,7 @@ static void draw(tui_surface *sf, tui_rect a, uint32_t now)
     snapshot(now);
     units();
     s_nhit = 0;
+    if (ls_tui_is_square()) { sq_draw(sf, a, now); return; }
     tui_rect head, tb, body;
     const bool wide = s_wide = a.w >= 90;
     if (wide) {                         /* the HUNT plate a column; the tabs over the page */
@@ -1278,7 +1463,7 @@ static void tab(int t)
 
 static bool back(void)
 {
-    if (s_tab == 0 && s_view == V_DETAIL) { s_view = s_cls >= 0 && s_cls < NCLS ? V_TARGETS : V_GROUPS; d_on = false; return true; }
+    if (s_tab == 0 && s_view == V_DETAIL) { s_view = s_cls >= 0 && s_cls < NCLS && !(ls_tui_is_square() && G[s_cls].n < 2) ? V_TARGETS : V_GROUPS; d_on = false; return true; }
     if (s_tab == 0 && s_view == V_TARGETS) { s_view = V_GROUPS; return true; }
     if (s_tab != 0) { s_tab = 0; d_on = false; return true; }
     return false;
@@ -1332,13 +1517,20 @@ static bool key(ls_tk_t k, char ch, uint32_t now)
 static bool touch(int x, int y, uint32_t now)
 {
     (void)now;
+    if (ls_tui_is_square()) {
+        const char c = square_bar_hit(&s_sq_bar, x, y);
+        if (c) { tab(c == 't' ? 0 : c == 'v' ? 1 : 2); if (c == 't') { s_view = V_GROUPS; d_on = false; } return true; }
+        if (ls_drag_scroll_tap_is_lift(&s_sq_drag)) return true;
+    }
     for (int i = 0; i < s_nhit; i++) {
         const hit_t *h = &s_hit[i];
         if (!tui_rect_contains(h->r, x, y)) continue;
         switch (h->what) {
         case H_TAB: tab(h->a); return true;
         case H_BACK: back(); return true;
-        case H_GROUP: s_gsel = h->a; s_cls = h->b; s_view = V_TARGETS; s_tsel = s_ttop = 0; return true;
+        case H_GROUP: s_sq_top = 0; s_gsel = h->a; s_cls = h->b; s_view = V_TARGETS; s_tsel = s_ttop = 0;
+            if (ls_tui_is_square()) { order_targets(); if (s_nord == 1) open_detail(&T[s_ord[0]]); }
+            return true;
         case H_TGT: s_tsel = h->a; open_detail(&T[h->b]); return true;
         case H_VEH: s_vsel = h->a; return true;
         case H_VMEM: if (VM[h->a][h->b].idx >= 0) { tab(0); open_detail(&VM[h->a][h->b]); s_cls = C_VEHICLE; } return true;

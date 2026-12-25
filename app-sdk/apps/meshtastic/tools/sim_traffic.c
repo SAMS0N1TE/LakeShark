@@ -5,7 +5,7 @@
    from a handful of nodes around Buenos Aires, each a real frame on the
    default channel (LongFast, key AQ==), encrypted as a node would send it.
 
-     cc -O1 -I.. -o sim_traffic sim_traffic.c ../mt_proto.c ../mt_aes.c ../mt_pki.c -lm
+     cc -O1 -I.. -I../../../lib -o sim_traffic sim_traffic.c ../mt_proto.c ../../../lib/lap_crypt.c ../mt_pki.c -lm
      LAPSIM=meshtastic LAPSIM_SCRIPT="$(./sim_traffic)" lssim lap -A 40 -f 400 -o out.bmp
 
    `./sim_traffic N` stops after N steps (fewer messages), `-q` leaves the

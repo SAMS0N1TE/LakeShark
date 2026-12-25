@@ -52,11 +52,19 @@ endif()
 # decoder is never reached: build zstd with the short decoder alone (about 9 KB).
 set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
     COMPILE_DEFINITIONS ZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT=1)
+# A single Huffman decoder handles every supported frame, including tables
+# previously decoded in pairs. Do not carry the second template in flash.
+set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
+    COMPILE_DEFINITIONS HUF_FORCE_DECOMPRESS_X1=1)
 
 # Tile decode only. zstd inlines its Huffman/FSE templates into several copies
 # (-O2, forced inline); one copy at -Os is about 20 KB smaller and the tiles it
 # decodes are cached, so the slower decode is paid once per tile.
-set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
-    COMPILE_DEFINITIONS ZSTD_NO_INLINE=1)
-set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
-    COMPILE_OPTIONS -Os)
+# Large Wi-Fi 6 desk images have room for the normal -O2 decoder.
+# A dense scene pays for several hundred KB of zstd on every cold open.
+if(NOT (CONFIG_LS_BOARD_P4_WIFI6 AND CONFIG_COMPILER_OPTIMIZATION_PERF AND NOT CONFIG_LS_APP_MODULES))
+    set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS ZSTD_NO_INLINE=1)
+    set_property(SOURCE "${CC_ROOT}/src/core/zstd.c" APPEND PROPERTY
+        COMPILE_OPTIONS -Os)
+endif()

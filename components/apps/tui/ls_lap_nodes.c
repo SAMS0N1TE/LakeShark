@@ -13,6 +13,24 @@
 
 _Static_assert(sizeof(lap_node_t) == 112, "lap_node_t is app ABI");
 
+#if defined(ESP_PLATFORM) || defined(LS_CARTOCORE_HOST)
+#include "ls_lap_context.h"
+#include "ls_lap_api.h"
+#include "ls_lap_radio.h"
+#include "ls_observation.h"
+int lap_observe_v1(const lap_observation_t *in)
+{
+    if(!ls_lap_api_inside() || !ls_lap_api_readable(in,sizeof(*in))) return LAP_RX_EINVAL;
+    if(!(ls_lap_granted() & LAP_CAP_RADIO_RX)) return LAP_RX_EACCES;
+    if(!in || in->size!=sizeof(*in) ||
+       (in->source!=LAP_OBS_MT && in->source!=LAP_OBS_BEAM)) return LAP_RX_EINVAL;
+    lap_observation_t r=*in;
+    /* An app cannot confer owner-site trust on itself. */
+    r.flags=(r.flags & ~LAP_OBS_FIXED) | LAP_OBS_UNVERIFIED;
+    return ls_obs_put(&r,(uint32_t)(esp_timer_get_time()/1000));
+}
+#endif
+
 int lap_map_node(const lap_map_node_t *node)
 {
     if (!node || node->size < sizeof(lap_map_node_t) || node->version != 1) return LAP_RX_EINVAL;

@@ -17,6 +17,7 @@
  * burst's PSS channel, tested against 168 N_ID1 x 2 half-frame hypotheses
  * with the half alternating burst to burst; magnitudes summed over bursts.
  * PCI = 3 x N_ID1 + N_ID2. 36.211 6.11.1 and 6.11.2. */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -261,10 +262,10 @@ static bool ensure_mem(void)
 {
     make_tables();
     if(!raw) raw=heap_caps_malloc(MAXS*2u+4096u,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!xr) xr=heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!xi) xi=heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!win) win=heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!met) met=heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!xr) xr=ls_mem_plain(heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!xi) xi=ls_mem_plain(heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!win) win=ls_mem_plain(heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!met) met=ls_mem_plain(heap_caps_malloc(MAXS*sizeof(float),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     return raw && xr && xi && win && met;
 }
 static void print_hit(uint32_t hz,const cell_hit *h,unsigned ms)

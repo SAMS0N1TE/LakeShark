@@ -10,6 +10,10 @@ off until the user pairs a channel and arms it.
 - MESH > OPTIONS > BRIDGE: pick MESHTASTIC CHANNEL and MESHCORE CHANNEL,
   PAIR, then BRIDGE to arm. RELAYED, DROPPED and RATE LIMITED show both
   directions.
+- The BRIDGE app (also MESH > OPTIONS > BRIDGE > LINES AND AIR TIME) shows both
+  ends, the pairs between them, the last hour of air time each way against
+  its budget, and every line offered with what became of it. A arms, T and C
+  pick the channels, P pairs.
 - Console: `bridge`, `bridge pair <MT ch> <MC ch>`, `bridge unpair ...`,
   `bridge arm`, `bridge off`. Up to four pairs.
 - The MESH screen shows `BRIDGE ON  relayed N  dropped N  limited N` (top

@@ -24,6 +24,11 @@ include/cartocore/render.h (cc_renderer.detail_less), include/cartocore/core.h
 minus detail_less), src/core/core.c (rivers must span more dots when thinned;
 cc_feature_shown), src/core/cellset.c (zooms through overview_through drawn
 from the overview's z7 scaled up).
+Local changes (2026-12-24, cells after a picture):
+src/core/render.c (cells never label from a picture's scene).
+Local changes (2026-12-25, tests see a map):
+tests/cells_fixture.py (cells at 74..76/95..96, a road through the corners, streets at z9..z14),
+tests/cells.c (every view holds something), tests/decoded_cache.c (stands on the sample map).
 
 Taken: canonical embedded sources.cmake, all public include/cartocore headers,
 its firmware/core/output/media/inflate sources, P4 assembly, private header
@@ -109,7 +114,6 @@ Excluded source files (all non-selected files outside .git/build):
 - docs/ctile.md
 - docs/deferred-cache.md
 - docs/esp32p4.md
-- docs/franklin.md
 - docs/hot-arena.md
 - docs/looks-storage-p4.md
 - docs/media.md
@@ -270,12 +274,38 @@ f1e5c09fa455284dd2e4bce67820e0a8b118e3af992ac6f0956108bcb0a29453  src/media/stre
 53b01daf1cfa4a41ed1f938a01d39fe1f9ffe06858d004a5b19862fbe06615d9  src/out/out.c
 1839b6e6d8be355b1ffbdfec1711df42ab1f83c6eb68b0db0e00c8dc75377f83  src/places/fold_table.h
 6e502ad37581b20a3493d3f97c48fde30f87c7f49785d4ce37f63292b85b1ef7  src/places/places.c
-4a2d2eb690c77b2134360a3df0e7bacb0add9958813cbf9f30595ba9d8527089  tests/cells.c
-aad02103287b9c99d2669d506b6538b0b5164f77b244877623d0e1c02b3c04a1  tests/cells_fixture.py
-846fb4cdfe2cd6d0921ba1949b452aaf1b2190438fcadb9e4ab7a4f307c03fbb  tests/decoded_cache.c
+3064b2802f273386c7f1a280b230900b61f5c4b4a7e71fc2744e4c186bf49793  tests/cells.c
+d45d9c08f5352966159b9b6d5e5855ea54ac7be4ad43e6a0abb80e759d75287e  tests/cells_fixture.py
+785ffd8afa4d2fefdc8a53c6c1c9f8ad2394b7b993e5063974867d29050822f2  tests/decoded_cache.c
 fa944cb1b49a01c048d248a3c87637dd0681914c7e0584d6fde495bbfb0490d3  third_party/zstd/README.md
 5eb38abe0a7eea13674b312a006df72002d4192f0f0b4d09e6f03fb927a1f3d0  third_party/zstd/zstddeclib.c
 
 Packaging correction (2026-10-10): removed tools/build_cells.py, which had
 incorrectly contained provenance text rather than Python. No CartoCore engine
 or upstream test source modified; fixture serialization lives in LakeShark bench.
+
+Local changes (2026-12-17)
+src/out/pixels.c processes unshaded full RGB565 output by 2x4 cell so the
+worker can finish SIMPLE water edges before publishing. The dot priority,
+coverage and palette rules are shared with the shaded and pan paths.
+src/core/core.c clips strokes by sample interval to preserve the original
+Bresenham phase across tile and window edges.
+src/core/render.c skips the clipped-stroke walk for features whose cached
+bounds are entirely inside the frame.
+
+Local change (2026-12-23)
+src/core/ctile.c: a view unpacks its tiles into the decoded pool first, the
+largest first, before the scene takes the arena (warm).
+A picture's scene leaves out the feature classes that zoom never draws (core.c
+cc_style_shown, cc_ctile.show): buildings below z15, service roads and paths
+below z13, small streets below z11 filled the arena without being seen.
+It also leaves out the pieces of a line or area outside the view (ctile.c
+keep_seen).
+Neighbouring lines of one class in a tile share one record there (group_path):
+their colour, width and order are the same, so are the points drawn. A line
+keeps its own record when it carries a name the picture may show; names met
+before in the tile, and all past the first 64 of a class (CC_PICTURE_NAMES, what
+MAP takes at most), are dropped.
+A tile the decoded pool has no room for is unpacked at the upper end of the
+arena and only what the view shows of it is copied out (passing_tile).
+core.c cc_raster: a shared record counts by its paths for the yield.

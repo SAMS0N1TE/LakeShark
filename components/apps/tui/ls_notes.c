@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_notes.h"
 
 #include <ctype.h>
@@ -21,7 +22,7 @@
 #define QUEUE_CAP   6
 #define TEXT_SLOTS  3
 
-typedef enum { OP_SCAN, OP_SAVE, OP_TRASH, OP_PNG } op_kind_t;
+typedef enum { OP_SCAN, OP_SAVE, OP_TRASH, OP_PNG, OP_FIND, OP_PEEK } op_kind_t;
 typedef struct {
     op_kind_t kind;
     char stem[LS_NOTE_STEM];
@@ -31,9 +32,13 @@ typedef struct {
 } op_t;
 
 EXT_RAM_BSS_ATTR static ls_note_info_t s_index[LS_NOTES_MAX];
+LS_PLAIN_STATIC(s_index);
 EXT_RAM_BSS_ATTR static char s_slots[TEXT_SLOTS][LS_NOTE_TEXT_MAX];
+LS_PLAIN_STATIC(s_slots);
 EXT_RAM_BSS_ATTR static char s_scan_buf[LS_NOTE_TEXT_MAX];
+LS_PLAIN_STATIC(s_scan_buf);
 EXT_RAM_BSS_ATTR static uint16_t s_png[LS_NOTE_PNG_MAX_PX];
+LS_PLAIN_STATIC(s_png);
 EXT_RAM_BSS_ATTR static op_t s_queue[QUEUE_CAP];
 static bool s_slot_busy[TEXT_SLOTS], s_png_busy;
 static int s_count, s_qhead, s_qcount;
@@ -43,6 +48,11 @@ static uint32_t s_ticket;
 static struct { uint32_t ticket; int result; } s_results[QUEUE_CAP + 2];
 EXT_RAM_BSS_ATTR static char s_status[80];
 EXT_RAM_BSS_ATTR static char s_dir[96];
+typedef struct { uint32_t stem; char line[60]; } hit_t;
+EXT_RAM_BSS_ATTR static hit_t s_hits[LS_NOTES_MAX];
+EXT_RAM_BSS_ATTR static char s_words[40], s_peek[LS_NOTE_PEEK], s_peek_stem[LS_NOTE_STEM];
+static int s_nhits;
+static bool s_finding, s_peeked, s_peek_queued;
 static StaticSemaphore_t s_lock_memory;
 static SemaphoreHandle_t s_lock;
 
@@ -438,6 +448,76 @@ int ls_notes_result(uint32_t ticket)
     unlock(); return result;
 }
 
+static uint32_t name_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    return h;
+}
+
+/* The place of word (n letters) in s, any case. */
+static const char *word_in(const char *s, const char *word, size_t n)
+{
+    for (; *s; s++) {
+        size_t i = 0;
+        while (i < n && s[i] && tolower((unsigned char)s[i]) == tolower((unsigned char)word[i])) i++;
+        if (i == n) return s;
+    }
+    return NULL;
+}
+
+/* The line the first word stands in when every word is in the text. */
+static bool search_text(const char *text, const char *words, char *line, size_t cap)
+{
+    const char *first = NULL;
+    for (const char *w = words; *w;) {
+        while (*w == ' ') w++;
+        size_t n = strcspn(w, " ");
+        if (!n) break;
+        const char *at = word_in(text, w, n);
+        if (!at) return false;
+        if (!first) first = at;
+        w += n;
+    }
+    if (!first) return false;
+    const char *a = first;
+    while (a > text && a[-1] != '\n') a--;
+    size_t n = strcspn(a, "\n");
+    if (n >= cap && (size_t)(first - a) > cap / 2) a = first - cap / 3;      /* a long line: the part with the word */
+    snprintf(line, cap, "%.*s", (int)strcspn(a, "\n"), a);
+    return true;
+}
+
+static void find_all(void)
+{
+    char words[sizeof(s_words)];
+    lock(); snprintf(words, sizeof(words), "%s", s_words); unlock();
+    ls_note_info_t info;
+    for (int i = 0; words[0] && ls_notes_at(i, &info); i++) {
+        lock(); const bool stale = strcmp(words, s_words) != 0; unlock();
+        if (stale) return;                       /* another search is queued behind this one */
+        char path[160];
+        hit_t h;
+        if (!path_of(path, sizeof(path), info.stem, ".md")) continue;
+        read_file(path, s_scan_buf, sizeof(s_scan_buf));
+        if (!search_text(s_scan_buf, words, h.line, sizeof(h.line))) continue;
+        h.stem = name_hash(info.stem);
+        lock(); if (s_nhits < LS_NOTES_MAX && !strcmp(words, s_words)) { s_hits[s_nhits++] = h; s_generation++; } unlock();
+    }
+    lock(); if (!strcmp(words, s_words)) s_finding = false; unlock();
+}
+
+static void peek(void)
+{
+    char stem[LS_NOTE_STEM], path[160];
+    lock(); snprintf(stem, sizeof(stem), "%s", s_peek_stem); s_peek_queued = false; unlock();
+    if (!path_of(path, sizeof(path), stem, ".md")) return;
+    read_file(path, s_scan_buf, sizeof(s_scan_buf));
+    lock();
+    if (!strcmp(stem, s_peek_stem)) { snprintf(s_peek, sizeof(s_peek), "%s", s_scan_buf); s_peeked = true; s_generation++; }
+    unlock();
+}
+
 static void completed(uint32_t ticket, int result)
 {
     if (!ticket) return;
@@ -468,6 +548,8 @@ void ls_notes_io_step(void)
     unlock();
     if (!have) return;
     if (op.kind == OP_SCAN) scan();
+    else if (op.kind == OP_FIND) find_all();
+    else if (op.kind == OP_PEEK) peek();
     else if (op.kind == OP_SAVE) {
         bool ok = write_note(op.stem, s_slots[op.slot]);
         if (ok) {
@@ -476,6 +558,7 @@ void ls_notes_io_step(void)
             info.seq = seq_of(op.stem);
             ls_notes_summarize(s_slots[op.slot], &info);
             upsert(&info);
+            lock(); if (!strcmp(op.stem, s_peek_stem)) s_peeked = false; unlock();     /* read again */
         }
         completed(op.ticket, ok ? 1 : -1);
         give_slot(op.slot);
@@ -507,6 +590,44 @@ bool ls_notes_start(void)
     s_started = true;
     ls_notes_refresh();
     return true;
+}
+
+void ls_notes_search(const char *words)
+{
+    if (!s_lock) return;
+    lock();
+    const bool same = !strcmp(s_words, words ? words : "") && (s_finding || s_nhits);
+    if (!same) { snprintf(s_words, sizeof(s_words), "%s", words ? words : ""); s_nhits = 0; s_finding = s_words[0] != 0; }
+    const bool go = !same && s_finding;
+    unlock();
+    const op_t op = { .kind = OP_FIND };
+    if (go && !enqueue(&op)) { lock(); s_finding = false; unlock(); }
+}
+bool ls_notes_searching(void) { return s_finding; }
+int ls_notes_hit(const char *stem, char *line, size_t cap)
+{
+    if (!s_lock || !stem) return 0;
+    const uint32_t h = name_hash(stem);
+    int r = 0;
+    lock();
+    for (int i = 0; i < s_nhits; i++) if (s_hits[i].stem == h) { r = 1; if (line && cap) snprintf(line, cap, "%s", s_hits[i].line); break; }
+    unlock();
+    return r;
+}
+
+bool ls_notes_peek(const char *stem, char *buf, size_t cap)
+{
+    if (!s_lock || !stem || !buf || !cap) return false;
+    lock();
+    const bool here = !strcmp(stem, s_peek_stem) && s_peeked;
+    if (here) snprintf(buf, cap, "%s", s_peek);
+    const bool go = !here && (strcmp(stem, s_peek_stem) || !s_peeked) && !s_peek_queued;
+    if (strcmp(stem, s_peek_stem)) { snprintf(s_peek_stem, sizeof(s_peek_stem), "%s", stem); s_peeked = false; }
+    if (go) s_peek_queued = true;
+    unlock();
+    const op_t op = { .kind = OP_PEEK };
+    if (go && !enqueue(&op)) { lock(); s_peek_queued = false; unlock(); }
+    return here;
 }
 
 void ls_notes_refresh(void)

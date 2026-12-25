@@ -108,6 +108,22 @@ LS_CASE(clean_alpha_page_1200)
     LS_EQ_STR(r.text, "CODE STROKE B HALLWAY 08");
 }
 
+/* Sixteen codewords make a batch: from frame 2 the text has eleven, 31
+   letters. The rest comes after the next sync and belongs to the same page. */
+LS_CASE(a_page_longer_than_its_batch_comes_whole)
+{
+    static const char *const TEXT[2] = { "TABLE 14 READY AT THE FRONT DESK", "TABLE 14 RELEASED, PARTY OF SIX MOVED TO THE PATIO AND THE BILL IS OPEN" };
+    for (int i = 0; i < 2; i++) {
+        pocsag_tx_cfg_t cfg;
+        pocsag_tx_defaults(&cfg);
+        rx_result_t r = run_page(&cfg, 1234562, 3, TEXT[i], 1200);
+        LS_EQ_INT(r.pages, 1);
+        LS_EQ_UINT(r.cw_errs, 0);
+        LS_EQ_UINT(r.ric, 1234562u);
+        LS_EQ_STR(r.text, TEXT[i]);
+    }
+}
+
 LS_CASE(tone_only_page_is_marked_tone)
 {
     pocsag_tx_cfg_t cfg;

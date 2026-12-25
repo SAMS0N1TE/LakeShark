@@ -5,6 +5,7 @@
    Datagram: "PV" u16 seq (LE), then up to 640 int16 LE samples at 8 kHz. */
 #include "p25_net_voice.h"
 
+#include "esp_attr.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +30,7 @@ void p25_net_voice(const int16_t *pcm8k, int n)
     if (tap && pcm8k && n > 0) tap(pcm8k, n);
     const int fd = s_fd;
     if (fd < 0 || !pcm8k || n <= 0) return;
-    static uint8_t pkt[4 + CHUNK * 2];
+    static EXT_RAM_BSS_ATTR uint8_t pkt[4 + CHUNK * 2];
     for (int at = 0; at < n; at += CHUNK) {
         const int k = n - at < CHUNK ? n - at : CHUNK;
         pkt[0] = 'P'; pkt[1] = 'V';

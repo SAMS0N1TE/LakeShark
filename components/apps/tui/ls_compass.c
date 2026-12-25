@@ -10,9 +10,27 @@ static const int8_t DEFAULT_BASIS[3] = { -2, -1, -3 };
 
 void ls_compass_begin(ls_compass_fit_t *f) { memset(f, 0, sizeof(*f)); }
 
+/* The CoreP4X's own sensor (the one with no compass) already comes in screen
+   axes: flat face up it reads z +1. Turned over like the others, a board on a
+   desk read 167 degrees off level and rolled the wrong way. */
+static float reversed(void)
+{
+#if CONFIG_LS_BOARD_M5_COREP4X
+    if (!ls_imu_has_compass()) return 1;
+#endif
+    return -1;
+}
+
 void ls_compass_gravity(const ls_imu_sample_t *s, float out[3])
 {
-    out[0] = -s->ax; out[1] = s->ay; out[2] = -s->az;
+    const float k = reversed();
+    out[0] = k * s->ax; out[1] = s->ay; out[2] = k * s->az;
+}
+
+void ls_compass_turn_rate(const ls_imu_sample_t *s, float out[3])
+{
+    const float k = reversed();
+    out[0] = k * s->gx; out[1] = s->gy; out[2] = k * s->gz;
 }
 
 void ls_compass_guide_begin(ls_compass_guide_t *g)

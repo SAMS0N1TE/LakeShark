@@ -110,7 +110,7 @@ void diag_init(void)
     ESP_LOGI(TAG, "diag UART disabled - GPIO%d/%d belong to the flipper link",
              DIAG_UART_TX_PIN, DIAG_UART_RX_PIN);
 #endif
-    diag_line("BOOT", "phase=1 target_freq=154785000 expect=P25p1_NH");
+    diag_line("BOOT", "phase=1 target_freq=155000000 expect=P25p1");
 }
 
 float diag_uptime_s(void)

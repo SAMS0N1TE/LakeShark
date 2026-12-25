@@ -1,11 +1,15 @@
 """Build LakeShark.exe (lsapp.py) with PyInstaller: one windowed program with
 the screen page inside. Output: <repo>/build_app/dist/LakeShark.exe.
 
-  python host/lsterm/build_app.py
+  python host/lsterm/build_app.py [--release] [--sim-build DIR] [--jobs N]
+
+DIR is a bench build folder of this tree to take the simulator from (it is
+brought up to date there); without it build_app/sim-host is made from nothing.
 
 Needs pyinstaller, pywebview (with pythonnet and bottle) and pyserial in the
 Python that runs it. The exe uses Windows' own WebView2 (Edge's), so nothing
 else is installed on the PC it runs on."""
+import argparse
 import json
 import os
 import re
@@ -38,8 +42,14 @@ def stage_sdk():
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)
     for name in ("lsdk.py", "lap.py", "lapboard.py", "lsstore.py", "apidoc.py", "api_registry.py", "toolchain.py",
-                 "host_toolchain.py", "frozen_sim.py", "exports.txt", "README.md"):
+                 "host_toolchain.py", "simapp.py", "simhot.py", "simtest.py", "checkapp.py", "airfile.py", "condload.py", "plain.py", "stackuse.py", "stack.json", "exports.txt", "README.md"):
         shutil.copy2(os.path.join(SDK, name), dest)
+    have = {n[:-3] for n in os.listdir(dest) if n.endswith(".py")}
+    for name in sorted(have):               # a new file one of them imports, left off the list: no app would build
+        with open(os.path.join(dest, name + ".py"), encoding="utf-8") as f:
+            for found in re.findall(r"^\s*(?:import|from) (\w+)", f.read(), re.M):
+                if found not in have and os.path.exists(os.path.join(SDK, found + ".py")):
+                    raise SystemExit("%s.py imports %s.py, which is not packed: add it to stage_sdk()" % (name, found))
     for name in ("include", "templates", "studio", "lib", "docs", "native"):
         shutil.copytree(os.path.join(SDK, name), os.path.join(dest, name),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "test_*"))
@@ -49,15 +59,15 @@ def stage_sdk():
     return dest
 
 
-def stage_sim(sdk):
+def stage_sim(sdk, bdir=None, jobs=4):
     """Follow PE imports recursively, taking runtime DLLs from MinGW, not PATH."""
-    bdir = os.path.join(OUT, "sim-host")
+    bdir = os.path.abspath(bdir or os.path.join(OUT, "sim-host"))
     env = dict(os.environ, PATH=MINGW + os.pathsep + os.environ.get("PATH", ""))
     subprocess.run([os.path.join(MINGW, "cmake.exe"), "-G", "Ninja", "-S", os.path.join(REPO, "bench"),
-                    "-B", bdir, "-DLS_SANITIZE=OFF", "-DLSSIM_DYNAMIC_APPS=ON", "-DLAPSIM_EXTRA_APPS=",
+                    "-B", bdir, "-DCMAKE_BUILD_TYPE=Release", "-DLS_SANITIZE=OFF", "-DLSSIM_DYNAMIC_APPS=ON", "-DLAPSIM_EXTRA_APPS=",
                     "-DCMAKE_C_COMPILER=" + os.path.join(MINGW, "gcc.exe"),
                     "-DCMAKE_CXX_COMPILER=" + os.path.join(MINGW, "g++.exe")], check=True, env=env)
-    subprocess.run([os.path.join(MINGW, "cmake.exe"), "--build", bdir, "--target", "lssim", "-j", "8"],
+    subprocess.run([os.path.join(MINGW, "cmake.exe"), "--build", bdir, "--target", "lssim", "-j", str(jobs)],
                    check=True, env=env)
     dest = os.path.join(sdk, "sim")
     os.makedirs(dest)
@@ -73,6 +83,8 @@ def stage_sim(sdk):
             continue
         seen.add(name.lower())
         shutil.copy2(binary, os.path.join(dest, name))
+        if binary == src:            # its debug data is 33 of 48 MB and names the build folder
+            subprocess.run([os.path.join(MINGW, "strip.exe"), "--strip-debug", os.path.join(dest, name)], check=True)
         r = subprocess.run([os.path.join(MINGW, "objdump.exe"), "-p", binary], check=True,
                            capture_output=True, text=True)
         imports = re.findall(r"DLL Name:\s*(\S+)", r.stdout)
@@ -108,6 +120,12 @@ def app_icon():
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--release", action="store_true", help="leave this checkout's paths out of the exe")
+    ap.add_argument("--sim-build", metavar="DIR")
+    ap.add_argument("--jobs", type=int, default=int(os.environ.get("LS_BUILD_JOBS") or 0) or max(2, (os.cpu_count() or 4) - 2),
+                    help="compilers at once; LS_BUILD_JOBS sets it for a whole shell")
+    a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     stage = os.path.join(OUT, "web")
     shutil.rmtree(stage, ignore_errors=True)
@@ -115,12 +133,12 @@ def main():
     for name in PAGE:
         shutil.copy2(os.path.join(WEB, name), stage)
     sdk = stage_sdk()
-    stage_sim(sdk)
+    stage_sim(sdk, a.sim_build, a.jobs)
     version = re.search(r'^#define AppVersion "([^"]+)"',
                         open(os.path.join(REPO, "host", "installer", "lakeshark.iss"), encoding="utf-8").read(), re.M)[1]
     # --release contains no source checkout or Python interpreter paths.
     with open(os.path.join(stage, "build.json"), "w", encoding="utf-8") as f:
-        json.dump({"version": version} | ({} if "--release" in sys.argv else {"repo": REPO, "python": sys.executable}), f)
+        json.dump({"version": version} | ({} if a.release else {"repo": REPO, "python": sys.executable}), f)
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
            "--name", "LakeShark", "--icon", app_icon(),
            "--distpath", os.path.join(OUT, "dist"), "--workpath", os.path.join(OUT, "work"),
@@ -128,7 +146,7 @@ def main():
            "--hidden-import", "lsweb", "--hidden-import", "lsdesk", "--hidden-import", "lapboard",
            "--hidden-import", "serial.tools.list_ports",
            *sum((["--hidden-import", m] for m in ("lsdk", "lap", "lsstore", "apidoc", "api_registry", "toolchain",
-                                                 "host_toolchain", "frozen_sim", "server", "ai")), []),
+                                                 "host_toolchain", "simapp", "simhot", "simtest", "checkapp", "airfile", "server", "ai")), []),
            # Windows' WebView2 only: pywebview's Qt/GTK backends would drag in PySide6 and more.
            "--hidden-import", "webview.platforms.winforms", "--hidden-import", "webview.platforms.edgechromium",
            *sum((["--exclude-module", m] for m in EXCLUDE), []),

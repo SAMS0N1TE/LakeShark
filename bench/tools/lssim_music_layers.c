@@ -5,6 +5,7 @@
 #include "ls_decode.h"
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 static ls_audio_analysis *analysis;
 static ls_audio_overview *overview;
 static ls_audio_tools *tools;
@@ -42,3 +43,10 @@ ls_audio_overview *ls_music_overview(void){
     return overview;
 }
 ls_audio_tools *ls_music_tools(void){ls_music_analysis();return tools;}
+
+/* A track on the pretend card is measured from the file LSSIM_MUSIC_PCM names. */
+bool __real_ls_audio_overview_request(ls_audio_overview *o,const char *path,bool now);
+bool __wrap_ls_audio_overview_request(ls_audio_overview *o,const char *path,bool now){
+    const char *pcm=getenv("LSSIM_MUSIC_PCM");
+    return __real_ls_audio_overview_request(o,pcm&&!strncmp(path,"/sdcard/music/",14)?pcm:path,now);
+}

@@ -47,6 +47,6 @@ print("PASS entering MAP does not open on a coverage reset")
 
 # OPTIONS: the coverage row's detail reads whole beside its label.
 g = grid("opts", "-k", "o")
-r = next(r for _, r in rows(g) if "Reset coverage" in r)
-assert "ADS-B outline, from now" in r, r
-print("PASS Reset coverage says what it resets, whole")
+r = next(r for _, r in rows(g) if "Restart aircraft outline" in r)
+assert "from now" in r, r
+print("PASS Restart aircraft outline says what it resets, whole")

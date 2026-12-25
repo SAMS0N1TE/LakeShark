@@ -61,13 +61,13 @@ static void fixture(void)
     strcpy(journal.path, "/sdcard/lakeshark/scan/scan_native.jsonl");
     call = (call_entry_t){.duration_ms=1250, .bytes=40044, .drops=73, .kept=true};
     strcpy(call.path, "/sdcard/lakeshark/calls/20261025/FM_1.wav");
-    call.meta=(call_meta_t){.time=1792960000, .hz=154785000, .talkgroup=42,
+    call.meta=(call_meta_t){.time=1792960000, .hz=155000000, .talkgroup=42,
         .source=1234, .rate=16000, .gps=true, .lat=40.123456, .lon=-74.654321};
     call_disappeared=false; calls=1; calls_read=0;
     allocation_failed=false;
     memset(&mission, 0, sizeof(mission));
     iq=(ls_iq_observation_t){0};
-    ls_iq_observation_begin(&iq,256000,154785000);
+    ls_iq_observation_begin(&iq,256000,155000000);
     LS_CHECK(ls_iq_observation_deliver(&iq,16384,500000));
     output=(output_t){0};
 }

@@ -13,7 +13,7 @@ static void load(unsigned n,unsigned repeats)
 }
 LS_CASE(rx_plan_executes_tune_guard_dwell_repeat_and_conditional_restore)
 {
-    load(2,2);LS_CHECK(ls_rx_plan_start(&plan,154785000,100));
+    load(2,2);LS_CHECK(ls_rx_plan_start(&plan,155000000,100));
     uint64_t now=100;
     for(unsigned visit=0;visit<4;++visit) {
         LS_CHECK(ls_rx_plan_poll(&plan,now,true,&hz)==LS_RX_PLAN_ACTION_TUNE);
@@ -32,14 +32,14 @@ LS_CASE(rx_plan_executes_tune_guard_dwell_repeat_and_conditional_restore)
             now+=1100000;visit++;
         }
     }
-    LS_CHECK(ls_rx_plan_poll(&plan,now,true,&hz)==LS_RX_PLAN_ACTION_RESTORE && hz==154785000);
+    LS_CHECK(ls_rx_plan_poll(&plan,now,true,&hz)==LS_RX_PLAN_ACTION_RESTORE && hz==155000000);
     LS_CHECK(plan.status.steps[0].completed==2 && plan.status.steps[1].completed==2);
     ls_rx_plan_restore_result(&plan,true,now+10);
     LS_CHECK(!plan.status.active && plan.status.state==LS_RX_PLAN_COMPLETED && plan.status.restored);
 }
 LS_CASE(rx_plan_dwell_cannot_start_from_tune_success_or_time_alone)
 {
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,0));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,0));
     LS_CHECK(ls_rx_plan_poll(&plan,0,true,&hz)==LS_RX_PLAN_ACTION_TUNE);
     ls_rx_plan_tuned(&plan,true,1);
     LS_CHECK(ls_rx_plan_poll(&plan,1000000,true,&hz)==LS_RX_PLAN_ACTION_NONE);
@@ -50,17 +50,17 @@ LS_CASE(rx_plan_dwell_cannot_start_from_tune_success_or_time_alone)
 }
 LS_CASE(rx_plan_stop_restores_but_manual_or_ownership_loss_never_restores)
 {
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,0));LS_CHECK(ls_rx_plan_stop(&plan));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,0));LS_CHECK(ls_rx_plan_stop(&plan));
     LS_CHECK(ls_rx_plan_poll(&plan,1,true,&hz)==LS_RX_PLAN_ACTION_NONE);
     LS_CHECK(plan.status.state==LS_RX_PLAN_STOPPED && !plan.status.restore_attempted);
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,0));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,0));
     LS_CHECK(ls_rx_plan_poll(&plan,1,true,&hz)==LS_RX_PLAN_ACTION_TUNE);
     ls_rx_plan_tuned(&plan,true,2);ls_rx_plan_qualified(&plan,3);LS_CHECK(ls_rx_plan_stop(&plan));
     LS_CHECK(ls_rx_plan_poll(&plan,4,true,&hz)==LS_RX_PLAN_ACTION_RESTORE);
     LS_CHECK(plan.status.steps[0].completed==0 && plan.status.steps[0].last_dwell_ended_us==4);
     ls_rx_plan_cancel(&plan,LS_RX_PLAN_MANUAL_OVERRIDE,5);
     LS_CHECK(ls_rx_plan_poll(&plan,6,true,&hz)==LS_RX_PLAN_ACTION_NONE && !plan.status.restored);
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,0));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,0));
     LS_CHECK(ls_rx_plan_poll(&plan,1,false,&hz)==LS_RX_PLAN_ACTION_NONE);
     LS_CHECK(plan.status.state==LS_RX_PLAN_CANCELLED && plan.status.reason==LS_RX_PLAN_CONTEXT_LOST);
 }
@@ -71,10 +71,10 @@ LS_CASE(rx_plan_bounds_clock_and_control_failure_do_not_credit_completion)
     LS_CHECK(!ls_rx_plan_load(&plan,"over budget",steps,8,4));
     steps[0].dwell_ms=999;LS_CHECK(!ls_rx_plan_load(&plan,"short",steps,1,1));
     steps[0].dwell_ms=30001;LS_CHECK(!ls_rx_plan_load(&plan,"long",steps,1,1));
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,100));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,100));
     LS_CHECK(ls_rx_plan_poll(&plan,99,true,&hz)==LS_RX_PLAN_ACTION_NONE);
     LS_CHECK(plan.status.clock_invalid && plan.status.state==LS_RX_PLAN_FAILED && !plan.status.restore_attempted);
-    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,154785000,0));
+    load(1,1);LS_CHECK(ls_rx_plan_start(&plan,155000000,0));
     LS_CHECK(ls_rx_plan_poll(&plan,1,true,&hz)==LS_RX_PLAN_ACTION_TUNE);ls_rx_plan_tuned(&plan,false,2);
     LS_CHECK(plan.status.reason==LS_RX_PLAN_TUNE_FAILED && !plan.status.active && !plan.status.steps[0].completed);
 }

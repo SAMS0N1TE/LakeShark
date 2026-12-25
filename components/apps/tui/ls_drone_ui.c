@@ -14,6 +14,7 @@
 #include "ls_rid.h"
 #include "ls_options.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_desk_appbar.h"
 #include "ls_compass_art.h"
 #include "ls_braille.h"
@@ -42,7 +43,7 @@ enum { PG_WATCH, PG_BANDS, PG_RID, PG_FIND, PG_LOG, PG_N };
 /* PSRAM .bss is zeroed at boot: no initializers on these. */
 static EXT_RAM_BSS_ATTR ls_drone_watch_entry_t s_view[LS_DW_ENTRIES];
 static EXT_RAM_BSS_ATTR ls_dot_t s_dots[112 * 66];
-static int s_count, s_order[LS_DW_ENTRIES];
+static int s_count, s_links, s_order[LS_DW_ENTRIES];     /* s_links: those of s_count that may be a drone */
 static int s_page, s_pick, s_rows = 1;
 static uint64_t s_pick_id;
 static int64_t s_refreshed;
@@ -217,11 +218,11 @@ static const char *label(ls_dw_source_t s)
 }
 static uint8_t conf_hue(ls_dw_confidence_t c)
 {
-    return c == LS_DW_CONFIRMED ? TUI_MAGENTA : c == LS_DW_LIKELY ? TUI_RED : TUI_YELLOW;
+    return c == LS_DW_CONFIRMED ? TUI_MAGENTA : c == LS_DW_LIKELY ? TUI_RED : c == LS_DW_SEEN ? TUI_WHITE : TUI_YELLOW;
 }
 static const char *conf_word(ls_dw_confidence_t c)
 {
-    return ls_tr(c == LS_DW_CONFIRMED ? "CONFIRMED" : c == LS_DW_LIKELY ? "LIKELY" : "POSSIBLE");
+    return ls_tr(c == LS_DW_CONFIRMED ? "CONFIRMED" : c == LS_DW_LIKELY ? "LIKELY" : c == LS_DW_SEEN ? "SIGNAL" : "POSSIBLE");
 }
 
 /* ----------------------------------------------------------- data */
@@ -229,6 +230,7 @@ static const char *conf_word(ls_dw_confidence_t c)
 static bool closer(int a, int b)
 {
     const ls_drone_watch_entry_t *x = &s_view[a], *y = &s_view[b];
+    if ((x->confidence == LS_DW_SEEN) != (y->confidence == LS_DW_SEEN)) return x->confidence != LS_DW_SEEN;
     const bool ax = x->trend == LS_DW_APPROACHING, ay = y->trend == LS_DW_APPROACHING;
     if (ax != ay) return ax;
     if (!!x->link_rate_hz != !!y->link_rate_hz) return !x->link_rate_hz;
@@ -236,8 +238,10 @@ static bool closer(int a, int b)
     return x->rssi_dbm > y->rssi_dbm;
 }
 
+static void ears(int64_t now);
 static void cover_note(int src, uint32_t lo_mhz, uint32_t hi_mhz, int64_t now);
 static void cover_box(tui_surface *sf, tui_rect r, int64_t now);
+static bool covered(void);
 
 static void refresh(int64_t now)
 {
@@ -256,7 +260,9 @@ static void refresh(int64_t now)
     if (n != (size_t)-1) s_count = (int)(n > LS_DW_ENTRIES ? LS_DW_ENTRIES : n);
     ls_drone_watch_status_t st;
     if (ls_drone_watch_status(&st)) s_status = st;
-    for (int i = 0; i < s_count; i++) s_order[i] = i;
+    ears(now);
+    s_links = 0;
+    for (int i = 0; i < s_count; i++) { s_order[i] = i; s_links += s_view[i].confidence != LS_DW_SEEN; }
     for (int i = 1; i < s_count; i++) {
         int v = s_order[i], j = i;
         while (j > 0 && closer(v, s_order[j - 1])) { s_order[j] = s_order[j - 1]; j--; }
@@ -275,16 +281,58 @@ static const ls_drone_watch_entry_t *picked(void)
     return s_count ? &s_view[s_order[s_pick]] : NULL;
 }
 
-static int running_sources(void)
+/* What a quiet sky is worth: the sources that really listened within the last
+   round, one bit each. The bands share one radio, so a source that waits its
+   turn counts for as long as the watch keeps coming round to it. */
+#define EARS_ALL ((1u << LS_DW_SOURCES) - 1)
+static unsigned s_ears;
+static int64_t s_quiet_us;      /* since when nothing was heard with these ears */
+static void ears(int64_t now)
 {
-    int n = 0;
-    for (int i = 0; i < LS_DW_SOURCES; i++) n += s_status.running[i];
-    return n;
+    unsigned got = 0;
+    int64_t round = (int64_t)s_status.cycle_ms * 2000;
+    if (round < 5000000) round = 5000000;
+    for (int i = 0; s_status.enabled && i < LS_DW_SOURCES; i++)
+        if (s_status.running[i] || (i != LS_DW_RID && s_cur[i].us && now - s_cur_seen[i] < round)) got |= 1u << i;
+    if (got != s_ears || s_count || !s_quiet_us) s_quiet_us = now;
+    s_ears = got;
+}
+static int running_sources(void) { return __builtin_popcount(s_ears); }
+/* Why a source hears nothing, in words that name the part it needs: the watch
+   passes on what the radio layer said, which is "unavailable" for no HackRF. */
+static const char *why_silent(int src, const char *none)
+{
+    static const struct { int8_t src; const char *said, *means; } WORD[] = {
+        { LS_DW_ANALOG58, "unavailable", "no HackRF plugged in" },
+        { LS_DW_ANALOG58, "busy", "another app has the HackRF" },
+        { LS_DW_ANALOG58, "HackRF disconnected/read failed", "HackRF unplugged" },
+        { -1, "LR2021 HF RSSI input unavailable", "this LoRa radio has no 2.4 GHz" },
+        { -1, "RSSI_INST unavailable", "this LoRa radio cannot measure" },
+        { -1, "BLE hardware unavailable", "no Bluetooth receiver" },
+    };
+    const char *said = s_status.reason[src];
+    for (unsigned i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
+        if ((WORD[i].src < 0 || WORD[i].src == src) && !strcmp(said, WORD[i].said)) return ls_tr(WORD[i].means);
+    return said[0] ? ls_tr(said) : none;
+}
+/* The most that can be said of a sky without a link in it, in the colour it
+   deserves, and what is missing from it. */
+static const char *quiet_word(char *t, size_t n, const char **miss, uint8_t *ink)
+{
+    *ink = BRIGHT(TUI_YELLOW);
+    if (!s_status.enabled) { *miss = LS_KEYS("Tap WATCH or press W to listen.", "Tap WATCH to listen."); return "WATCH OFF"; }
+    *miss = "";
+    if (!s_ears) return "NO RADIO LISTENING";
+    if (s_ears == 1u << LS_DW_RID) { *miss = "Hears drones that say who they are."; return "REMOTE ID ONLY"; }
+    if (s_ears == EARS_ALL) { *miss = "No drone link heard on any band."; *ink = BRIGHT(TUI_GREEN); return "SKY QUIET"; }
+    *miss = "What the others would hear is missed.";
+    snprintf(t, n, "QUIET, %d OF %d LISTENING", running_sources(), (int)LS_DW_SOURCES);
+    return t;
 }
 static int approaching(void)
 {
     int n = 0;
-    for (int i = 0; i < s_count; i++) n += s_view[i].trend == LS_DW_APPROACHING;
+    for (int i = 0; i < s_count; i++) n += s_view[i].trend == LS_DW_APPROACHING && s_view[i].confidence != LS_DW_SEEN;
     return n;
 }
 
@@ -303,7 +351,7 @@ static void art(tui_surface *sf, tui_rect a, int x, int y, bool compact)
     const char r = spin[s_rotor & 3], r2 = spin[(s_rotor + 2) & 3];
     const uint8_t rotor = s_status.enabled ? BRIGHT(TUI_CYAN) : LS_ATTR_FAINT;
     const uint8_t arm = INK(TUI_WHITE), body = BRIGHT(TUI_YELLOW);
-    const uint8_t eye = s_count ? BRIGHT(TUI_RED) : BRIGHT(TUI_GREEN);
+    const uint8_t eye = s_links ? BRIGHT(TUI_RED) : BRIGHT(TUI_GREEN);
     char rp[4] = { '(', r, ')', 0 }, rq[4] = { '(', r2, ')', 0 };
     if (compact) {   /* landscape: three rows */
         put(sf, a, x, y, rp, rotor); put(sf, a, x + 3, y, "\\_____/", arm); put(sf, a, x + 10, y, rq, rotor);
@@ -328,14 +376,23 @@ static const char *scanning_now(int64_t now)
     for (int i = 0; i < LS_DW_SOURCES; i++)
         if (s_cur[i].us && now - s_cur_seen[i] < 3000000 && (best < 0 || s_cur_seen[i] > s_cur_seen[best])) best = i;
     static char out[40];
-    if (best < 0) return s_status.enabled ? ls_tr("waiting for a radio") : "";
+    if (best < 0) return !s_status.enabled ? "" : s_ears ? "Remote ID" : ls_tr("waiting for a radio");
     snprintf(out, sizeof(out), "%s %lu %s", label((ls_dw_source_t)best), (unsigned long)((s_cur[best].lo_mhz + s_cur[best].hi_mhz) / 2), ls_tr("MHz"));
     return out;
 }
 
-static int header(tui_surface *sf, tui_rect a, int64_t now)
+static int header(tui_surface *sf, tui_rect a, int64_t now, bool slim)
 {
     const bool wide = ls_tui_is_wide();
+    if (slim) {         /* the rows are the page's: one line for the watch, and the page's name */
+        static const char *const PAGE[] = { "WATCH", "BANDS", "REMOTE ID", "FIND", "LOG" };
+        const int ap = approaching();
+        char t[96];
+        snprintf(t, sizeof(t), ap ? "DRONE WATCH %s  %d heard  %d CLOSING" : "DRONE WATCH %s  %d heard", s_status.enabled ? "ON" : "OFF", s_links, ap);
+        put(sf, a, a.x + 1, a.y, t, ap ? BRIGHT(TUI_RED) : s_status.enabled ? BRIGHT(TUI_GREEN) : LS_ATTR_DIM);
+        if (s_page < (int)(sizeof(PAGE) / sizeof(PAGE[0])) && a.w - 2 > (int)(strlen(t) + strlen(PAGE[s_page]))) put(sf, a, a.x + a.w - 1 - (int)strlen(PAGE[s_page]), a.y, PAGE[s_page], BRIGHT(TUI_CYAN));
+        return 1;
+    }
     art(sf, a, a.x + 1, a.y, wide);
     const int tx = a.x + (wide ? 15 : 20);
     char s[96];
@@ -350,12 +407,12 @@ static int header(tui_surface *sf, tui_rect a, int64_t now)
         put(sf, a, tx, a.y + 2, scanning_now(now), INK(TUI_CYAN));
     } else {
         put(sf, a, tx, a.y + 1, ls_tr("receive only, nothing sent"), LS_ATTR_DIM);
-        put(sf, a, tx, a.y + 2, ls_tr("Tap WATCH or W to start"), INK(TUI_YELLOW));
+        put(sf, a, tx, a.y + 2, ls_tr(ls_tui_is_square() ? "not listening" : LS_KEYS("Tap WATCH or W to start", "Tap WATCH to start")), INK(TUI_YELLOW));
     }
     if (!wide) {
-        if (s_count == 1) snprintf(s, sizeof(s), "%s", ls_tr("1 link heard"));
-        else snprintf(s, sizeof(s), ls_tr("%d links heard"), s_count);
-        put(sf, a, tx, a.y + 3, s, s_count ? BRIGHT(TUI_RED) : INK(TUI_GREEN));
+        if (s_links == 1) snprintf(s, sizeof(s), "%s", ls_tr("1 link heard"));
+        else snprintf(s, sizeof(s), ls_tr("%d links heard"), s_links);
+        put(sf, a, tx, a.y + 3, s, s_links ? BRIGHT(TUI_RED) : INK(TUI_GREEN));
         const int ap = approaching();
         if (ap) { snprintf(s, sizeof(s), ls_tr("%d CLOSING"), ap); put(sf, a, tx, a.y + 4, s, BRIGHT(TUI_RED)); }
         else put(sf, a, tx, a.y + 4, ls_tr(s_status.alerts ? "alerts on" : "alerts off"), LS_ATTR_DIM);
@@ -394,29 +451,66 @@ static void trend_words(const ls_drone_watch_entry_t *e, char *out, size_t n, ui
 static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
 {
     /* The list takes the rows it needs; LISTENED, where the watch has
-       actually measured, takes what is left when that is enough to read. */
-    if (!ls_tui_is_wide() && a.w >= 40) {
+       actually measured, takes what is left when that is enough to read.
+       Nothing measured: the sources have the page to themselves. */
+    if (!covered()) {
+    } else if (!ls_tui_is_wide() && a.w >= 40) {
         const int need = s_count ? 2 + s_count * 4 : 6 + LS_DW_SOURCES * 2;
         if (a.h - need >= 15) {
             cover_box(sf, tui_rect_make(a.x, a.y + need, a.w, a.h - need), now);
             a.h = need;
         }
+    } else if (ls_tui_is_wide() && a.w >= 96 && a.h >= 15) {
+        const int w = a.w / 2;
+        cover_box(sf, tui_rect_make(a.x + w, a.y, a.w - w, a.h), now);
+        a.w = w;
     }
-    ls_panel_box(sf, a, s_count ? "LINKS HEARD / CLOSEST FIRST" : "SKY", s_count ? TUI_RED : TUI_GREEN);
+    ls_panel_box(sf, a, s_links ? "LINKS HEARD / CLOSEST FIRST" : s_count ? "2.4 GHz SIGNAL, NO DRONE BY ITSELF" : "SKY",
+                 s_links ? TUI_RED : s_count ? TUI_WHITE : TUI_GREEN);
     s_list = a;
     if (!s_count) {
-        put(sf, a, a.x + 2, a.y + 2, ls_tr(s_status.enabled ? "SKY QUIET" : "WATCH OFF"),
-            s_status.enabled ? BRIGHT(TUI_GREEN) : BRIGHT(TUI_YELLOW));
-        put(sf, a, a.x + 2, a.y + 3, ls_tr(s_status.enabled ? "No drone link heard on any band."
-                                                           : "Tap WATCH or press W to listen."), LS_ATTR_DIM);
-        /* Each source takes two rows (name, reason): both inside the box. */
-        for (int i = 0; i < LS_DW_SOURCES && 6 + i * 2 < a.h - 1; i++) {
+        static const char *const BAND[LS_DW_SOURCES] = { "902-928 MHz", "2400-2480 MHz", "902-928 MHz", "2400-2480 MHz", "5650-5925 MHz", "Wi-Fi, Bluetooth" };
+        char word[40];
+        const char *miss;
+        uint8_t ink;
+        const char *quiet = quiet_word(word, sizeof(word), &miss, &ink);    /* first: it sets the ink */
+        put(sf, a, a.x + 2, a.y + 2, ls_tr(quiet), ink);
+        put(sf, a, a.x + 2, a.y + 3, ls_tr(miss), LS_ATTR_DIM);
+        if (s_ears) {
+            const int sec = (int)((now - s_quiet_us) / 1000000);
+            snprintf(word, sizeof(word), "for %d:%02d", sec / 60, sec % 60);
+            put(sf, a, a.x + a.w - 2 - (int)strlen(word), a.y + 2, word, BRIGHT(TUI_WHITE));
+        }
+        /* Each source: its name and band, what it hears or what is missed without it, and how it stands. Two rows
+           where it is tight, one line in columns where it is wide, and with room to spare its place on a dial that is
+           the same for all of them. */
+        static const uint16_t MHZ[LS_DW_SOURCES][2] = { { 902, 928 }, { 2400, 2480 }, { 902, 928 }, { 2400, 2480 }, { 5650, 5925 }, { 2402, 2480 } };
+        static const char *const HEARS[LS_DW_SOURCES] = { "controls of long range drones", "controls of racing drones", "other controls and telemetry",
+            "wide signals, video or Wi-Fi", "analog video to FPV goggles", "number and place sent by law" };
+        const bool cols = a.w >= 96;
+        int per = (a.h - 6) / LS_DW_SOURCES;
+        per = per < 2 ? 2 : per > (cols ? 3 : 7) ? (cols ? 3 : 7) : per;
+        for (int i = 0; i < LS_DW_SOURCES; i++) {
             char s[128];
-            const bool on = s_status.running[i];
-            tui_put_char(sf, a, a.x + 2, a.y + 5 + i * 2, on ? '*' : '.', on ? BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
-            put(sf, a, a.x + 4, a.y + 5 + i * 2, label((ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
-            snprintf(s, sizeof(s), "%.*s", a.w - 8 > 0 ? a.w - 8 : 0, s_status.reason[i][0] ? ls_tr(s_status.reason[i]) : "-");
-            put(sf, a, a.x + 6, a.y + 6 + i * 2, s, LS_ATTR_DIM);
+            const int y = a.y + 5 + i * per, room = cols ? a.w - 80 : a.w - 8;
+            if (y + (cols ? 0 : 1) >= a.y + a.h - 1) break;
+            const bool on = s_ears >> i & 1;
+            tui_put_char(sf, a, a.x + 2, y, on ? '*' : '.', on ? BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
+            put(sf, a, a.x + 4, y, label((ls_dw_source_t)i), on ? BRIGHT(TUI_CYAN) : INK(TUI_WHITE));
+            put(sf, a, a.x + a.w - 2 - (int)strlen(BAND[i]), y, BAND[i], on ? INK(TUI_CYAN) : LS_ATTR_DIM);
+            if (cols || per > 2) {
+                snprintf(s, sizeof(s), "%s %s", ls_tr(on ? "hears" : "misses"), ls_tr(HEARS[i]));
+                put(sf, a, a.x + (cols ? 22 : 6), y + (cols ? 0 : 1), s, on ? INK(TUI_GREEN) : INK(TUI_YELLOW));
+            }
+            if (on && !s_status.running[i]) snprintf(s, sizeof(s), "%s %d s", ls_tr("shares the radio, last listened"), (int)((now - s_cur_seen[i]) / 1000000));
+            else snprintf(s, sizeof(s), "%.*s", room > 0 ? room : 0, why_silent(i, "-"));
+            put(sf, a, a.x + (cols ? 61 : 6), y + (cols ? 0 : per > 2 ? 2 : 1), s, LS_ATTR_DIM);
+            for (int k = 0, w = a.w - 16; per > 4 && !cols && k < w; k++) {
+                const int lo = (MHZ[i][0] - 800) * w / 5200, hi = (MHZ[i][1] - 800) * w / 5200;
+                const bool in = k >= lo && k <= hi;
+                tui_put_char(sf, a, a.x + 6 + k, y + 3, in ? '=' : '-', in ? on ? BRIGHT(TUI_CYAN) : BRIGHT(TUI_YELLOW) : LS_ATTR_FAINT);
+                if (!k) put(sf, a, a.x + 7 + w, y + 3, "6 GHz", LS_ATTR_FAINT);
+            }
         }
         s_rows = 1;
         return;
@@ -438,9 +532,11 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
         else if (where) snprintf(s, sizeof(s), "%s  %s", label(e->source), where);
         else if (e->centre_hz) snprintf(s, sizeof(s), "%s  %.1f %s", label(e->source), e->centre_hz / 1e6, ls_tr("MHz"));
         else snprintf(s, sizeof(s), "%s  %.20s", label(e->source), e->identity[0] ? e->identity : "");
-        put(sf, a, a.x + 13, y, s, BRIGHT(TUI_CYAN));
-        snprintf(s, sizeof(s), "%.0fs", (now - e->last_us) / 1e6);
-        put(sf, a, a.x + a.w - 1 - (int)strlen(s), y, s, LS_ATTR_DIM);
+        snprintf(t, sizeof(t), "%.0fs", (now - e->last_us) / 1e6);
+        const int age_x = a.x + a.w - 1 - (int)strlen(t);
+        /* A Remote ID serial is 20 letters: on 48 columns it gives way to its age. */
+        put(sf, tui_rect_make(a.x, a.y, age_x - 1 - a.x, a.h), a.x + 13, y, s, BRIGHT(TUI_CYAN));
+        put(sf, a, age_x, y, t, LS_ATTR_DIM);
         float v = (e->rssi_dbm + 110.0f) / 80.0f;
         if (e->link_rate_hz) {
             snprintf(s, sizeof(s), "%u Hz  %u ch  %u hits  %u/100", e->link_rate_hz,
@@ -460,16 +556,16 @@ static void watch_page(tui_surface *sf, tui_rect a, int64_t now)
     }
 }
 
-typedef struct { const char *title; unsigned lo, hi; ls_dw_source_t a, b; uint8_t hue; } lane_t;
+typedef struct { const char *title, *brief; unsigned lo, hi; ls_dw_source_t a, b; uint8_t hue; } lane_t;
 static const lane_t LANES[] = {
-    { "900 MHz  ELRS / HOPPERS", 860, 930, LS_DW_ELRS900, LS_DW_HOPPER900, TUI_YELLOW },
-    { "2.4 GHz  ELRS / WIDEBAND", 2400, 2484, LS_DW_ELRS24, LS_DW_WIDE24, TUI_CYAN },
-    { "5.8 GHz  ANALOG FPV", 5645, 5945, LS_DW_ANALOG58, LS_DW_ANALOG58, TUI_MAGENTA },
+    { "900 MHz  ELRS / HOPPERS", "900 MHz", 860, 930, LS_DW_ELRS900, LS_DW_HOPPER900, TUI_YELLOW },
+    { "2.4 GHz  ELRS / WIDEBAND", "2.4 GHz", 2400, 2484, LS_DW_ELRS24, LS_DW_WIDE24, TUI_CYAN },
+    { "5.8 GHz  ANALOG FPV", "5.8 GHz", 5645, 5945, LS_DW_ANALOG58, LS_DW_ANALOG58, TUI_MAGENTA },
 };
 
 static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
 {
-    ls_panel_box(sf, box, L->title, L->hue);
+    ls_panel_box(sf, box, ls_fit(box.w - 6, L->title, L->brief), L->hue);
     const int status_rows = L->b == L->a ? 1 : 2;
     tui_rect plot = tui_rect_make(box.x + 1, box.y + 1, box.w - 2, box.h - 3 - status_rows);
     const int w = plot.w * 2, h = plot.h * 3;
@@ -527,9 +623,11 @@ static void lane(tui_surface *sf, tui_rect box, const lane_t *L, int64_t now)
     for (int k = 0; k < 2; k++) {
         const ls_dw_source_t src = k ? L->b : L->a;
         if (k && L->b == L->a) break;
-        const bool on = s_status.running[src];
-        snprintf(s, sizeof(s), "%c %s %.*s", on ? '*' : '.', label(src), box.w - 18 > 0 ? box.w - 18 : 0,
-                 on ? ls_tr("scanning") : (s_status.reason[src][0] ? ls_tr(s_status.reason[src]) : ls_tr("off")));
+        const bool on = s_ears >> src & 1;
+        const char *l = label(src);
+        if ((int)strlen(l) + 4 > box.w && strchr(l, ' ')) l = strchr(l, ' ') + 1;     /* the lane names the band */
+        snprintf(s, sizeof(s), "%c %s %.*s", on ? '*' : '.', l, box.w - 18 > 0 ? box.w - 18 : 0,
+                 on ? ls_tr("scanning") : why_silent(src, ls_tr("off")));
         put(sf, box, box.x + 2, box.y + box.h - 1 - status_rows + k, s, on ? INK(TUI_GREEN) : LS_ATTR_DIM);
     }
 }
@@ -552,9 +650,9 @@ static void bands_page(tui_surface *sf, tui_rect a, int64_t now)
    screen began keeping count. A measurement is a cursor the watch reports
    (ls_drone_watch_cursor), so every dot here is a real pass of the radio
    over that slice: a braille column per slice as tall as its passes, bright
-   for the last five seconds, and beside the lanes the passes per band as
-   three oblique pillars. Links heard sit on the lane's scale in their
-   confidence colour. Nothing moves until the radio measures again. */
+   for the last five seconds. Links heard sit on the lane's scale in their
+   confidence colour. Nothing moves until the radio measures again. A band
+   nobody measured is one line. */
 #define COVER_BINS 64
 typedef struct { uint16_t hits[COVER_BINS]; int64_t last[COVER_BINS]; uint32_t passes; int64_t at; } cover_t;
 static EXT_RAM_BSS_ATTR cover_t s_cover[3];
@@ -592,45 +690,22 @@ static void cover_note(int src, uint32_t lo_mhz, uint32_t hi_mhz, int64_t now)
     s_cover_on[k] = 1;
 }
 
-/* One oblique pillar, 4 columns: a front face of ':' texture, a top and a
-   right side a cell deep. h rows of front face, standing on row `base`. */
-static void pillar(tui_surface *sf, tui_rect clip, int x, int base, int h, uint8_t hue, bool fresh)
-{
-    const uint8_t edge = BRIGHT(hue), face = fresh ? BRIGHT(hue) : INK(hue), side = INK(TUI_BLUE | TUI_BRIGHT);
-    if (h <= 0) {               /* nothing yet: a flat tile on the floor */
-        put(sf, clip, x, base, "___", LS_ATTR_FAINT);
-        return;
-    }
-    put(sf, clip, x + 1, base - h - 1, "__", edge);
-    put(sf, clip, x, base - h, "/_/", edge);
-    tui_put_char(sf, clip, x + 3, base - h, '|', side);
-    for (int r = 1; r < h; r++) {
-        tui_put_char(sf, clip, x, base - h + r, '|', edge);
-        tui_put_char(sf, clip, x + 1, base - h + r, ':', face);
-        tui_put_char(sf, clip, x + 2, base - h + r, '|', edge);
-        tui_put_char(sf, clip, x + 3, base - h + r, '|', side);
-    }
-    put(sf, clip, x, base, "|_|", edge);
-    tui_put_char(sf, clip, x + 3, base, '/', side);
-}
+static bool covered(void) { return s_cover_on[0] || s_cover_on[1] || s_cover_on[2]; }
 
 static void cover_box(tui_surface *sf, tui_rect r, int64_t now)
 {
     ls_panel_box(sf, r, "LISTENED / WHERE THE RADIO MEASURED", TUI_CYAN);
-    const int pw = 17;                         /* the pillars' column */
-    const int x = r.x + 2, w = r.w - 4 - pw - 1;
-    if (w < 20) return;
-    const int lanes_h = r.h - 2;
-    const int per = lanes_h / 3;               /* title, braille rows, scale */
+    const int x = r.x + 2, w = r.w - 4, on = s_cover_on[0] + s_cover_on[1] + s_cover_on[2];
+    if (w < 20 || !on) return;
+    const int per = (r.h - 2 - (3 - on) * 2) / on;     /* title, braille rows, scale */
     int rows = per - 3;                        /* and a blank row between lanes */
-    if (rows > 5) rows = 5;
+    if (rows > 8) rows = 8;
     if (rows < 1) rows = per - 2;
     if (rows < 1) return;
     char s[48];
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0, y = r.y + 1; k < 3; y += s_cover_on[k++] ? per : 2) {
         const lane_t *L = &LANES[k];
         const cover_t *c = &s_cover[k];
-        const int y = r.y + 1 + k * per;
         static const char *const NAME[3] = { "900 MHz", "2.4 GHz", "5.8 GHz" };
         /* the plan: where the links this lane watches for live */
         static const char *const PLAN[3] = { "ELRS/FHSS", "ELRS 2.4", "RACEBAND" };
@@ -639,10 +714,11 @@ static void cover_box(tui_surface *sf, tui_rect r, int64_t now)
         if (!s_cover_on[k]) snprintf(s, sizeof(s), "%s", ls_tr("not measured"));
         else {
             const long ago = (long)((now - c->at) / 1000000);
-            snprintf(s, sizeof(s), "%lu %s  %lds", (unsigned long)c->passes, ls_tr(c->passes == 1 ? "pass" : "passes"), ago);
+            snprintf(s, sizeof(s), "%lu %s, %ld s ago", (unsigned long)c->passes, ls_tr(c->passes == 1 ? "pass" : "passes"), ago);
         }
         put(sf, r, x + w - (int)strlen(s), y, s, s_cover_on[k] ? LS_ATTR_DIM : LS_ATTR_FAINT);
         if (x + 8 + (int)strlen(PLAN[k]) < x + w - (int)strlen(s)) put(sf, r, x + 8, y, PLAN[k], INK(L->hue));
+        if (!s_cover_on[k]) continue;
         const int dots = rows * 4;
         for (int col = 0; col < w; col++) {
             int lv[2] = { 0, 0 };
@@ -701,24 +777,6 @@ static void cover_box(tui_surface *sf, tui_rect r, int64_t now)
             tui_put_char(sf, r, x + (int)((mid - L->lo) * (unsigned)(w - 1) / (L->hi - L->lo)), sy, '^', BRIGHT(TUI_WHITE));
         }
     }
-    /* PASSES: one pillar per band, log tall. */
-    const int px = r.x + r.w - 2 - pw, base = r.y + r.h - 4;
-    int hmax = r.h - 8;
-    if (hmax > 12) hmax = 12;
-    put(sf, r, px + 1, base - hmax - 4 > r.y ? base - hmax - 4 : r.y + 1, ls_tr("PASSES"), LS_ATTR_DIM);
-    for (int x0 = px; x0 < px + pw; x0++) tui_put_char(sf, r, x0, base + 1, '~', INK(TUI_BLUE));
-    static const char *const SHORT[3] = { "900", "2.4", "5.8" };
-    for (int k = 0; k < 3; k++) {
-        const int cx = px + 1 + k * 5;
-        int h = 0;
-        if (s_cover[k].passes && hmax > 1)
-            h = 1 + (int)(1.5f * log2f((float)s_cover[k].passes));
-        if (h > hmax) h = hmax;
-        pillar(sf, r, cx, base, h, LANES[k].hue, s_cover_on[k] && now - s_cover[k].at < 5000000);
-        snprintf(s, sizeof(s), "%lu", (unsigned long)s_cover[k].passes);
-        if (h > 0) put(sf, r, cx + 2 - (int)strlen(s) / 2, base - h - 2, s, BRIGHT(LANES[k].hue));
-        put(sf, r, cx, base + 2, SHORT[k], INK(LANES[k].hue));
-    }
 }
 
 /* The tower: one row per 8 dB from -110, lit to the current level. */
@@ -745,7 +803,7 @@ static void tower(tui_surface *sf, tui_rect a, const ls_drone_watch_entry_t *e, 
     trend_words(e, t, sizeof(t), &tink);
     put(sf, a, a.x + 3, a.y + 6 + rows, t, tink);
     spark(sf, tui_rect_make(a.x + 2, a.y + 8 + rows, a.w - 4, 2), e, hue);
-    put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr("Turn slowly; stronger is closer or facing it."), LS_ATTR_DIM);
+    put(sf, a, a.x + 2, a.y + a.h - 2, ls_fit(a.w - 3, ls_tr("Turn slowly; stronger is closer or facing it."), ls_tr("Turn slowly; stronger is closer")), LS_ATTR_DIM);
 }
 
 static void brg_feed(const ls_drone_watch_entry_t *e, int64_t now)
@@ -799,7 +857,8 @@ static void find_map(tui_surface *sf, tui_rect a, int top, const ls_drone_watch_
     const int y = a.y + a.h - 8;
     ls_brg_readout(sf, a, a.x + 2, y, a.w - 4, &f, &s_live, e->calibrated ? "dBm" : "dB");
     spark(sf, tui_rect_make(a.x + 2, y + 3, a.w - 4, 2), e, hue);
-    put(sf, a, a.x + 2, a.y + a.h - 2, ls_tr(s_brg.frozen ? "HELD: H or face down again to go on" : "Turn slowly once round  H hold  C clear"),
+    put(sf, a, a.x + 2, a.y + a.h - 2, ls_tui_is_square() ? (s_brg.frozen ? "HELD" : "Turn slowly once round")
+                                          : ls_tr(s_brg.frozen ? "HELD: H or face down again to go on" : "Turn slowly once round  H hold  C clear"),
         s_brg.frozen ? BRIGHT(TUI_MAGENTA) : LS_ATTR_DIM);
 }
 
@@ -821,7 +880,7 @@ static void find_page(tui_surface *sf, tui_rect a, int64_t now)
              (unsigned)s_pick + 1, (unsigned)s_count);
     put(sf, a, a.x + 2, a.y + 2, s, BRIGHT(hue));
     /* A tap anywhere here steps to the next link (touch()): say so. */
-    if (s_count > 1) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
+    if (s_count > 1 && !ls_tui_is_square() && !ls_tui_compact()) put(sf, a, a.x + 2, a.y + a.h - 3, ls_tr("Tap for the next link  [ ] step"), INK(TUI_YELLOW));
     if (e->link_rate_hz) {
         snprintf(s, sizeof(s), "%u Hz  %u channels  %u/100", e->link_rate_hz,e->link_channels,e->link_score);
         put(sf, a, a.x + 2, a.y + 4, s, BRIGHT(hue));
@@ -890,7 +949,7 @@ static void log_page(tui_surface *sf, tui_rect a, int64_t now)
         snprintf(t, sizeof(t), " %.*s ", a.w - 6 > 60 ? 60 : (a.w - 6 > 0 ? a.w - 6 : 0), s_said);
         put(sf, a, a.x + 2, y_end, t, BRIGHT(TUI_YELLOW));
     } else {
-        snprintf(t, sizeof(t), " * live  S save  C clear  [ ] scroll ");
+        snprintf(t, sizeof(t), "%s", LS_KEYS(" * live  S save  C clear  [ ] scroll ", " * live "));
         put(sf, a, a.x + 2, y_end, t, LS_ATTR_DIM);
     }
 }
@@ -1024,8 +1083,8 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
         }
     }
     char s[24];
-    snprintf(s, sizeof(s), "%d LINK%s", s_count, s_count == 1 ? "" : "S");
-    if (g.w > 70) ls_dui_vfd(sf, tui_rect_make(g.x + g.w - 16, g.y + 1, 14, 1), s, (s_count ? LS_DUI_VFD_AMBER : LS_DUI_VFD_GREEN) | LS_DUI_VFD_SMALL);
+    snprintf(s, sizeof(s), "%d LINK%s", s_links, s_links == 1 ? "" : "S");
+    if (g.w > 70) ls_dui_vfd(sf, tui_rect_make(g.x + g.w - 16, g.y + 1, 14, 1), s, (s_links ? LS_DUI_VFD_AMBER : LS_DUI_VFD_GREEN) | LS_DUI_VFD_SMALL);
     const tui_rect body = tui_rect_make(a.x, a.y + 5, a.w, a.h - 5);
     switch (s_page) {
     case PG_BANDS: bands_page(sf, body, now); break;
@@ -1034,8 +1093,13 @@ static void desk_draw(tui_surface *sf, tui_rect a, int64_t now)
     case PG_LOG:   log_page(sf, body, now); break;
     default:       watch_page(sf, body, now); break;
     }
-    ls_tui_status_set(s_count ? (s_count == 1 ? "1 drone link heard" : "Drone links heard, closest first") :
-                      s_status.enabled ? "Sky quiet: no drone link heard" : "Watch off: receive only, nothing is sent", NULL);
+    static char word[40];       /* the status line keeps the pointer */
+    const char *miss;
+    uint8_t ink;
+    const char *quiet = quiet_word(word, sizeof(word), &miss, &ink);
+    ls_tui_status_set(s_links ? (s_links == 1 ? "1 drone link heard" : "Drone links heard, closest first") :
+                      s_count ? "A 2.4 GHz signal, no drone by itself" :
+                      s_status.enabled ? quiet : "Watch off: receive only, nothing is sent", NULL);
     ls_dab_end(sf, whole, &DAB);
 }
 #endif
@@ -1046,7 +1110,10 @@ static void draw(tui_surface *sf, tui_rect a)
     refresh(now);
     if (a.w < 30 || a.h < 16) { ls_panel_notice(sf, a, NULL, LS_TEXT(t_ls_drone_ui_more_screen_space_needed, "More screen space needed"), "Use a smaller font"); return; }
     const bool wide = ls_tui_is_wide();
-    const int bar_h = wide ? 3 : 8;   /* portrait: two rows of thumb-sized keys */
+    /* Portrait: two rows of thumb-sized keys. Square: the bottom sheet. Sideways with the keyboard on: its keys, and the
+       page has the rows. */
+    const bool typed = wide && ls_tui_keyboard_mode();
+    const int bar_h = ls_tui_is_square() || typed ? 0 : wide ? 3 : 8;
     ls_btn_t b[] = {
         {"WATCH", s_status.enabled ? "ON" : "OFF", 'w', s_page == PG_WATCH, false, false},
         {"BANDS", "900/2.4/5.8", '2', s_page == PG_BANDS, false, false},
@@ -1062,11 +1129,16 @@ static void draw(tui_surface *sf, tui_rect a)
         ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 1), b, 5, -1);
         a.y++; a.h--;
     } else {
-        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, 5, -1);
+        ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y + a.h - bar_h, a.w, bar_h), b, typed ? 0 : 5, -1);
         a.h -= bar_h;
     }
-    const int top = header(sf, a, now);
+    const int top = header(sf, a, now, typed || s_page == PG_RID);
     tui_rect body = tui_rect_make(a.x, a.y + top, a.w, a.h - top);
+    if (ls_tui_is_square() && s_page == PG_WATCH && !s_status.enabled) {
+        static const ls_btn_t go = { "START", NULL, 'w', true, false, false };
+        body.h -= 5;
+        ls_btn_bar_slot(sf, tui_rect_make(a.x + 8, body.y + body.h + 1, a.w - 16, 4), &go, 1, -1, LS_BTN_SLOT_QUICK);
+    }
     switch (s_page) {
     case PG_BANDS: bands_page(sf, body, now); break;
     case PG_RID:   ls_rid_draw_body(sf, body); break;
@@ -1086,7 +1158,7 @@ static void select_step(int d)
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     /* The Remote ID page has its own OPTIONS (sort, units, alerts, BLE
        receiver), which its own text points at: O opens those there. */
@@ -1129,6 +1201,7 @@ static bool touch(int x, int y)
 #if LS_TUI_HAS_COMPACT
     if (ls_tui_compact() && ls_dab_touch(&DAB, x, y)) return true;
 #endif
+    if (ls_tui_is_square() && s_page == PG_WATCH && !s_status.enabled && ls_btn_hit_slot(x, y, LS_BTN_SLOT_QUICK) == 0) { watch_toggle(); return true; }
     const int hit = ls_btn_hit(x, y);
     if (hit == 0) { if (s_page == PG_WATCH) watch_toggle(); s_page = PG_WATCH; return true; }
     if (hit == 1) { s_page = PG_BANDS; return true; }
@@ -1182,8 +1255,32 @@ static void leave(void)
     if (s_session_on && !s_background) { (void)ls_drone_watch_enable(false); s_session_on = false; }
 }
 
+/* Sideways turns the page. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    static const uint8_t PAGES[] = { PG_WATCH, PG_BANDS, PG_RID, PG_FIND };
+    (void)dy; (void)col; (void)row;
+    if (!dx) return false;
+    int at = 0;
+    for (int i = 0; i < 4; i++) if (PAGES[i] == s_page) at = i;
+    s_page = PAGES[(at + (dx < 0 ? 1 : 3)) % 4];
+    return true;
+}
+
 const ls_tui_screen_t ls_scr_drones = {
+    .swipe = swipe,
     .name = "DRONES",
     .hint = "W watch  2 bands  3 Remote ID  4 find  5 log  [ ] select  H hold  O options",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
 };
+
+/* Before the module leaves memory (ls_mod.c); false: it watches, or its log has contacts. */
+bool ls_drones_release(void);
+bool ls_drones_release(void)
+{
+    (void)ls_drone_watch_status(&s_status);
+    if (s_status.enabled || s_session_on || s_background || s_log_n) return false;
+    ls_drone_watch_notice_hook(NULL, NULL);
+    s_hooked = false;
+    return true;
+}

@@ -41,9 +41,9 @@ LS_CASE(summary_reads_title_badges_checklist_and_first_place)
     ls_note_info_t info = { .stem = "0007_x", .seq = 7 };
     ls_notes_summarize(
         "# Ridge survey #\n2026-09-25T14:00:00Z\n\nWalked the ridge.\n"
-        "> GPS 43.200000, -71.650000  alt 120 m\n"
-        "> RADIO P25 154.7850 MHz NAC 527 -71 dBm\n"
-        "> MAP 43.210000, -71.660000  z15  0007_x-map1.png\n"
+        "> GPS 28.295500, -81.382200  alt 120 m\n"
+        "> RADIO P25 155.0000 MHz NAC 293 -71 dBm\n"
+        "> MAP 28.305500, -81.390500  z15  0007_x-map1.png\n"
         "- [ ] check tower\n- [x] photos\n- [ ] batteries\n", &info);
     LS_EQ_STR(info.title, "Ridge survey");
     LS_EQ_STR(info.when, "2026-09-25 14:00");
@@ -57,7 +57,7 @@ LS_CASE(summary_reads_title_badges_checklist_and_first_place)
     LS_CHECK(info.badges & LS_NOTE_HAS_CHECK);
     LS_CHECK(!(info.badges & LS_NOTE_HAS_BEARING));
     LS_CHECK(info.has_place);
-    LS_NEAR(info.lat, 43.2, 1e-9); LS_NEAR(info.lon, -71.65, 1e-9);
+    LS_NEAR(info.lat, 28.2955, 1e-9); LS_NEAR(info.lon, -81.3822, 1e-9);
 }
 
 LS_CASE(an_untitled_note_is_named_after_its_first_line)
@@ -74,14 +74,14 @@ LS_CASE(places_come_from_gps_map_fix_and_the_origin_of_a_bearing)
     double lat, lon;
     LS_CHECK(ls_notes_parse_place("> GPS -33.5, 151.25 alt 3 m", &lat, &lon));
     LS_NEAR(lat, -33.5, 1e-9); LS_NEAR(lon, 151.25, 1e-9);
-    LS_CHECK(ls_notes_parse_place("> BEARING 212 T  MESH -88 dBm  from 43.1, -71.2", &lat, &lon));
-    LS_NEAR(lat, 43.1, 1e-9);
+    LS_CHECK(ls_notes_parse_place("> BEARING 212 T  MESH -88 dBm  from 28.1955, -81.0103", &lat, &lon));
+    LS_NEAR(lat, 28.1955, 1e-9);
     LS_CHECK(!ls_notes_parse_place("> BEARING 212 T  no origin", &lat, &lon));
-    LS_CHECK(!ls_notes_parse_place("> RADIO 154.785 MHz", &lat, &lon));
+    LS_CHECK(!ls_notes_parse_place("> RADIO 155.000 MHz", &lat, &lon));
     LS_CHECK(!ls_notes_parse_place("> GPS 95, 10", &lat, &lon));
     LS_CHECK(!ls_notes_parse_place("GPS 43, 10", &lat, &lon));
     int zoom; char file[64];
-    LS_CHECK(ls_notes_parse_map("> MAP 43.21, -71.66  z15  0007_x-map1.png", &lat, &lon, &zoom, file, sizeof(file)));
+    LS_CHECK(ls_notes_parse_map("> MAP 28.3055, -81.3905  z15  0007_x-map1.png", &lat, &lon, &zoom, file, sizeof(file)));
     LS_EQ_INT(zoom, 15); LS_EQ_STR(file, "0007_x-map1.png");
 }
 
@@ -162,7 +162,7 @@ LS_CASE(a_second_picture_while_one_is_pending_is_refused_not_mixed)
 LS_CASE(marks_from_other_apps_become_titled_notes)
 {
     fresh();
-    LS_CHECK(ls_notes_mark("P25 talkgroup", "> RADIO P25 NAC 527 TG 8501"));
+    LS_CHECK(ls_notes_mark("P25 talkgroup", "> RADIO P25 NAC 293 TG 1001"));
     drain();
     ls_note_info_t info;
     LS_CHECK(ls_notes_at(0, &info));

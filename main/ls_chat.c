@@ -1,4 +1,5 @@
 /* ls_chat: anonymous text chat through hub.terminalbay.com. See core/ls_hub.h. */
+#include "core/ls_mem_plain.h"
 #include "ls_hub.h"
 #include "ls_hub_int.h"
 #include "ls_location.h"
@@ -112,7 +113,7 @@ bool ls_chat_join(const char *chan)
 {
     if (!chan || !*chan || strlen(chan) >= sizeof(s_chan)) return false;
     for (const char *p = chan; *p; p++) if (!(islower((unsigned char)*p) || isdigit((unsigned char)*p) || *p == '-')) return false;
-    if (!s_ring) s_ring = heap_caps_calloc(LS_CHAT_RING, sizeof(*s_ring), MALLOC_CAP_SPIRAM);
+    if (!s_ring) s_ring = ls_mem_plain(heap_caps_calloc(LS_CHAT_RING, sizeof(*s_ring), MALLOC_CAP_SPIRAM));
     if (!s_ring) return false;
     s_chan[0] = 0;                      /* the task stops polling the old channel */
     s_n = 0;

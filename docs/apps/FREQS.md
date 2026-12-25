@@ -25,8 +25,13 @@ WATCH.
   exports the filtered list as CSV or as a scanner list, and loads the NFM
   and P25 entries in view into FM's channel scanner.
 
-The dial in the header shows where the selected entry sits on the spectrum,
-1 MHz to 3 GHz. Its needle sweeps only while a bank is being read.
+Under the header is a ruler with every entry in view on it, coloured by group,
+and a mark under the selected one. Tap it to select the nearest entry.
+
+BUSY HOURS counts the call recordings on the card by hour of the day, for the
+entries around the selected one. The mark on the hours is the time now. An
+entry with no recordings says so. When the card holds more recordings than
+FREQS reads, it says the entry was not heard lately.
 
 ## How to use it
 
@@ -50,6 +55,14 @@ Open **HOME > RADIO > FREQS**.
   old counts. Turning NEAR off puts the list back in its earlier order.
 - A save from any app shows a banner: yellow when it was written, red with
   the reason when it was not (no card, for one). Tap it to open FREQS.
+
+On a 480 x 480 screen the list has the page. One tap selects, TUNE and FIND are
+under it, and a swipe sideways goes to the next band with entries in it. With
+every bank open and no order chosen, the list runs from the nearest entry while
+there is a GPS fix, otherwise by frequency. SHOW on the bottom sheet (or W)
+changes the strip under the list: the spectrum with every entry on it, the
+hours the selected entry was recorded, or its licence, recordings, tone, group
+and notes.
 
 ### Where TUNE goes
 

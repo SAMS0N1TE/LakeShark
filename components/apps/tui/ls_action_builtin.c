@@ -246,6 +246,7 @@ static ls_act_status_t a_ui_next(const ls_args_t *in, ls_val_t *out)
     ls_tui_screen_next();
     out->kind = LS_VAL_TEXT;
     out->s = ls_tui_screen_name(ls_tui_screen_current());
+    if (!out->s) out->s = "-";
     return LS_ACT_OK;
 }
 
@@ -255,6 +256,7 @@ static ls_act_status_t a_ui_prev(const ls_args_t *in, ls_val_t *out)
     ls_tui_screen_prev();
     out->kind = LS_VAL_TEXT;
     out->s = ls_tui_screen_name(ls_tui_screen_current());
+    if (!out->s) out->s = "-";
     return LS_ACT_OK;
 }
 

@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 /* Part 3. One hardware JPEG per picture. A 90-byte bit map identifies
  * 36x20 MCU positions in row order. Deltas pack 16 MCUs per atlas row. */
 static uint16_t *tv_canvas;
@@ -21,7 +22,7 @@ static int tv_update_tiles(void)
     for(unsigned i=tiles;i<720;i++)if(map[i>>3]&(1u<<(i&7)))return -1;
     if(!key&&tv_width!=(int)width)tv_has_key=false;
     if(!key&&!tv_has_key){tv_wait_key++;return 2;}
-    if(!tv_canvas)tv_canvas=heap_caps_malloc(576*320*2,MALLOC_CAP_SPIRAM);
+    if(!tv_canvas)tv_canvas=ls_mem_plain(heap_caps_malloc(576*320*2,MALLOC_CAP_SPIRAM));
     if(!tv_canvas)return -2;
     unsigned w=key?width:256,h=key?height:16*((count+15)/16);
     int bytes=tv_size-96;

@@ -70,7 +70,8 @@ static void reset(void) {
     release();ls_dronelink_tick(false,0);ls_rid_clear();
     memset(tracks,0,sizeof(tracks));memset(evidence,0,sizeof(evidence));memset(&view,0,sizeof(view));
     mesh=foreground=background=lease=unsupported=rx=false;scan_ok=present=accept=attached=true;
-    memset(hops,0,sizeof(hops));hop_ch=0;
+    memset(&hops,0,sizeof(hops));hop_ch=elrs_turn=elrs_held=0;elrs_level=0;
+    memset(elrs_hits,0,sizeof(elrs_hits));memset(elrs_due,0,sizeof(elrs_due));memset(elrs_var,0,sizeof(elrs_var));elrs_try=0;elrs_us=0;
     dc_only=false;activity=0;notices=approaches=releases=configs=reads=radio_releases=0;
     pref=SETTINGS_DRONE_WATCH_DEFAULT|1u;turn=LS_DW_SOURCES;turn_at=cycle_at=rid_at=elrs_hop_at=legacy_poll_at=0;
     elrs_channel=elrs_sf=fpv_channel=0;fallback=false;legacy=false;notice_fn=NULL;
@@ -91,7 +92,19 @@ static void hopper(unsigned events,bool fixed,int64_t cadence) {
     }
 }
 /* One ELRS 2.4 hop: the next channel of the 80, as a real link moves. */
-static void hop24(float dbm,int64_t us) {ls_drone_watch_activity(LS_DW_ELRS24,2400400000u+(hop_ch++%80)*1000000u,dbm,us);}
+static void hop24(float dbm,int64_t us) {
+    ls_drone_watch_elrs24(2400400000u+hop_ch%80*1000000u,0,0,us-1);     /* the look between, at another factor */
+    ls_drone_watch_elrs24(2401400000u+hop_ch%80*1000000u,1,dbm,us);hop_ch+=2;
+}
+/* 250 ms looks where the rule itself wants them. */
+static void looks24(unsigned n,int64_t *us,bool (*heard)(unsigned channel,unsigned sf),float dbm) {
+    while(n--)ls_drone_watch_elrs24(2400400000u+elrs_channel*1000000u,elrs_sf,heard(elrs_channel,elrs_sf)?dbm:0,*us+=250000);
+}
+static unsigned dice;
+static bool luck(unsigned percent) {dice=dice*1103515245u+12345u;return (dice>>16)%100<percent;}
+static bool one_node(unsigned channel,unsigned sf) {return channel==12 && sf==2;}
+static bool wifi(unsigned channel,unsigned sf) {(void)channel;(void)sf;return luck(30);}
+static bool link24(unsigned channel,unsigned sf) {(void)channel;return sf==1 && luck(21);}     /* 250 Hz: heard in 21 % of the looks at its factor */
 LS_CASE(hopper_requires_bursts_cadence_and_many_channels) {
     reset();hopper(12,true,20000);LS_EQ_INT(snapshot(),0);
     reset();hopper(12,false,20000);LS_EQ_INT(snapshot(),1);
@@ -117,30 +130,61 @@ LS_CASE(wifi_beacons_and_occupied_wifi_channels_do_not_warn) {
     reset();wide(53,22,102400);LS_EQ_INT(snapshot(),0);
     reset();wide(8,15,23000);LS_EQ_INT(snapshot(),0);
 }
-LS_CASE(repeated_digital_wide_bursts_warn_as_possible_only) {
+static const ls_drone_watch_entry_t *wide_entry(void) {
+    for(size_t n=snapshot(),i=0;i<n;i++)if(entries[i].source==LS_DW_WIDE24)return &entries[i];
+    return NULL;
+}
+LS_CASE(a_wide_signal_alone_is_shown_and_warns_of_nothing) {
     reset();wide(48,18,33000);LS_EQ_INT(snapshot(),1);
-    LS_EQ_INT(entries[0].source,LS_DW_WIDE24);LS_EQ_INT(entries[0].confidence,LS_DW_POSSIBLE);
+    LS_EQ_INT(entries[0].source,LS_DW_WIDE24);LS_EQ_INT(entries[0].confidence,LS_DW_SEEN);
+    LS_EQ_STR(entries[0].channel,"near 2448 MHz");LS_EQ_INT((int)entries[0].rssi_dbm,-60);
+    LS_EQ_INT(notices,0);
+    ls_drone_watch_step(1500000);LS_EQ_INT(ls_drone_watch_count(),0);
+    /* ELRS 2.4 hears the same Wi-Fi: it is no second witness. */
+    reset();for(unsigned i=0;i<12;i++)hop24(-60,900000+i*10000);
+    LS_EQ_INT(notices,1);wide(48,18,33000);
+    LS_CHECK(wide_entry() && wide_entry()->confidence==LS_DW_SEEN);LS_EQ_INT(notices,1);
     reset();wide(48,3,33000);LS_EQ_INT(snapshot(),0);
 }
-LS_CASE(elrs24_single_channel_or_weak_hits_never_make_a_link) {
-    /* Wi-Fi bursts or one LoRa node: one channel, however often. */
-    reset();for(unsigned i=0;i<20;i++)ls_drone_watch_activity(LS_DW_ELRS24,2412400000u,-60,1000000+i*10000);
-    LS_EQ_INT(snapshot(),0);
+LS_CASE(a_wide_signal_beside_a_second_witness_counts) {
+    reset();for(unsigned i=0;i<6;i++)ls_drone_watch_lora900(915,i*5,-70,900000+i*10000);
+    LS_EQ_INT(notices,1);wide(48,18,33000);
+    LS_CHECK(wide_entry() && wide_entry()->confidence==LS_DW_POSSIBLE);LS_EQ_INT(notices,2);
+    ls_drone_watch_step(1500000);LS_EQ_INT(ls_drone_watch_count(),2);
+    reset();uint8_t ad[31]={30,0x16,0xfa,0xff,0x0d,1,0,0x12};
+    memcpy(ad+8,"AIRCRAFT-123",12);uint8_t mac[6]={1,2,3,4,5,6};
+    LS_CHECK(ls_rid_advert(mac,0,-52,ad,sizeof(ad),1000000));rid_pass(1000000);
+    LS_EQ_INT(notices,1);wide(48,18,33000);
+    LS_CHECK(wide_entry() && wide_entry()->confidence==LS_DW_POSSIBLE);LS_EQ_INT(notices,2);
+}
+LS_CASE(elrs24_one_node_or_wifi_never_makes_a_link) {
+    int64_t us=1000000;
+    reset();looks24(4000,&us,one_node,-60);LS_EQ_INT(snapshot(),0);
     /* Hopping but in the noise (the board saw -93..-97 dBm from Wi-Fi). */
-    reset();for(unsigned i=0;i<10;i++)hop24(-95,1000000+i*10000);LS_EQ_INT(snapshot(),0);
-    /* Three channels make one POSSIBLE link, six make it LIKELY. */
-    reset();for(unsigned i=0;i<3;i++)hop24(-70,1000000+i*10000);
-    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_POSSIBLE);
-    for(unsigned i=0;i<3;i++)hop24(-70,1100000+i*10000);
-    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_LIKELY);
+    reset();for(unsigned i=0;i<40;i++)hop24(-95,1000000+i*10000);LS_EQ_INT(snapshot(),0);
+    /* Answers on many channels and at every spreading factor: shown, and never a drone, an alert or a count. */
+    us=1000000;reset();dice=7;
+    for(unsigned i=0;i<100;i++) {looks24(40,&us,wifi,-60);size_t n=snapshot();if(n)LS_EQ_INT(entries[0].confidence,LS_DW_SEEN);}
+    LS_EQ_INT(snapshot(),1);LS_EQ_INT(notices,0);
+}
+LS_CASE(elrs24_answers_at_one_factor_are_a_link) {
+    int64_t us=1000000;
+    reset();dice=7;looks24(400,&us,link24,-70);
+    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_LIKELY);LS_EQ_INT(notices,1);
+    /* An hour later one answer is one answer. */
+    us+=3600000000LL;dice=7;looks24(12,&us,link24,-70);ls_drone_watch_step(us);
+    LS_EQ_INT(ls_drone_watch_count(),0);LS_EQ_INT(notices,1);
+    /* A few answers are shown as a signal at once. */
+    reset();for(unsigned i=0;i<4;i++)hop24(-70,1000000+i*10000);
+    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_SEEN);LS_EQ_INT(notices,0);
 }
 LS_CASE(elrs24_preamble_activity_and_disabled_source) {
-    reset();for(unsigned i=0;i<3;i++)hop24(-66,1000000+i*1000);LS_EQ_INT(snapshot(),1);
+    reset();for(unsigned i=0;i<4;i++)hop24(-66,1000000+i*1000);LS_EQ_INT(snapshot(),1);
     uint64_t id=entries[0].id;hop24(-60,2000000);
     LS_EQ_INT(snapshot(),1);LS_CHECK(entries[0].id==id && entries[0].peak_dbm==-60);
     LS_CHECK(entries[0].confidence!=LS_DW_CONFIRMED);
     ls_drone_watch_source_enable(LS_DW_ELRS24,false);hop24(-60,3000000);LS_EQ_INT(snapshot(),1);
-    ls_drone_watch_activity(LS_DW_ELRS24,2300000000u,-60,3000000);LS_EQ_INT(snapshot(),1);
+    ls_drone_watch_elrs24(2300000000u,1,-60,3000000);LS_EQ_INT(snapshot(),1);
 }
 LS_CASE(analog_line_rate_signature_rejects_cw_and_noise) {
     reset();float p[1024];
@@ -154,11 +198,11 @@ LS_CASE(analog_line_rate_signature_rejects_cw_and_noise) {
     p[1]=NAN;LS_CHECK(!ls_drone_watch_video(p,1024,200000));
 }
 LS_CASE(trend_history_rate_and_alert_cooldown) {
-    reset();for(unsigned i=0;i<45;i++)hop24(-100+(int)i,1000000+(int64_t)i*1000000);
+    reset();for(int i=0;i<45;i++)hop24(i<12?-80:-92+i,1000000+(int64_t)i*1000000);
     LS_EQ_INT(snapshot(),1);LS_CHECK(entries[0].db_per_10s>9 && entries[0].db_per_10s<11);
     LS_EQ_INT(entries[0].trend,LS_DW_APPROACHING);LS_EQ_INT(entries[0].history_count,LS_DW_HISTORY);
     LS_EQ_INT(notices,2);LS_EQ_INT(approaches,1);LS_CHECK(entries[0].hits_per_second>=1 && entries[0].hits_per_second<=2);
-    for(unsigned i=0;i<20;i++)hop24(-60-(int)i,50000000+(int64_t)i*1000000);
+    for(int i=0;i<20;i++)hop24(-60-i,50000000+(int64_t)i*1000000);
     LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].trend,LS_DW_RECEDING);
     LS_EQ_INT(notices,2);
 }
@@ -166,7 +210,7 @@ static unsigned hooks;
 static void hook(uint64_t id,bool approaching,void *ctx) {LS_CHECK(id && ctx==&hooks);(void)approaching;hooks++;}
 LS_CASE(alert_off_and_backpressure_retry) {
     reset();hooks=0;ls_drone_watch_notice_hook(hook,&hooks);accept=false;
-    for(unsigned i=0;i<3;i++)hop24(-60,1000000+i*1000);LS_EQ_INT(notices,0);LS_EQ_INT(hooks,0);
+    for(unsigned i=0;i<12;i++)hop24(-60,1000000+i*1000);LS_EQ_INT(notices,0);LS_EQ_INT(hooks,0);
     accept=true;hop24(-60,2000000);LS_EQ_INT(notices,1);LS_EQ_INT(hooks,1);
     ls_drone_watch_alerts(false);hop24(-60,3000000);LS_EQ_INT(notices,1);
 }
@@ -176,11 +220,13 @@ LS_CASE(worker_round_robin_restores_lease_and_yields_to_mesh) {
     activity=3;ls_drone_watch_step(10125000);ls_drone_watch_step(10375000);ls_drone_watch_step(10625000);ls_drone_watch_step(10875000);
     LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].source,LS_DW_ELRS900);
     ls_drone_watch_step(12000000);LS_CHECK(lease && radio_cfg.freq_hz==2400400000u && radio_cfg.sf==5 && radio_cfg.bw_hz==812500);
-    /* A link needs hits on three channels: three 250 ms hops of the worker. */
-    ls_drone_watch_step(12005000);ls_drone_watch_step(12255000);ls_drone_watch_step(12505000);ls_drone_watch_step(12755000);
-    LS_CHECK(snapshot()>=2);
-    foreground=true;ls_drone_watch_step(12800000);LS_CHECK(!lease && radio_cfg.freq_hz==910525000u);
-    unsigned before=configs;ls_drone_watch_step(12900000);LS_EQ_INT(configs,before);
+    /* Four answers at one factor, every other look at another: six 250 ms looks of the worker. Answered at every
+     * factor, as here, they are a signal and no more. */
+    for(unsigned i=0;i<7;i++)ls_drone_watch_step(12005000+i*250000);
+    size_t n=snapshot();LS_CHECK(n>=2);
+    for(size_t i=0;i<n;i++)if(entries[i].source==LS_DW_ELRS24)LS_EQ_INT(entries[i].confidence,LS_DW_SEEN);
+    foreground=true;ls_drone_watch_step(13800000);LS_CHECK(!lease && radio_cfg.freq_hz==910525000u);
+    unsigned before=configs;ls_drone_watch_step(13900000);LS_EQ_INT(configs,before);
     foreground=false;ls_drone_watch_step(14000000);LS_CHECK(lease && scan);
     mesh=true;ls_drone_watch_step(14005000);LS_CHECK(!lease && !scan);mesh=false;
     ls_drone_watch_enable(false);ls_drone_watch_step(14010000);LS_CHECK(!lease && !sdr);
@@ -286,7 +332,7 @@ LS_CASE(configuration_and_settings_are_closed_versioned_schemas) {
     argv[2]="invalid";LS_EQ_INT(ls_drone_watch_command(4,argv),1);
 }
 LS_CASE(table_bound_and_expiry) {
-    reset();for(unsigned i=0;i<100;i++)ls_drone_watch_activity(LS_DW_ELRS24,2400400000u+(i%80)*1000000u,-60,1000000+i*1000);
+    reset();for(unsigned i=0;i<100;i++)hop24(-60,1000000+i*1000);
     LS_CHECK(snapshot()<=LS_DW_ENTRIES);ls_drone_watch_enable(false);ls_drone_watch_step(70000000);LS_EQ_INT(snapshot(),0);
 }
 LS_CASE(rssi_fallback_requires_repeated_narrow_hops_and_stays_possible) {
@@ -297,7 +343,7 @@ LS_CASE(rssi_fallback_requires_repeated_narrow_hops_and_stays_possible) {
         quiet(r,84);ls_drone_watch_spectrum(LS_DW_ELRS24,r,84,2400000000u,2483500000u,t-1000);
         r[i*6]=-55;ls_drone_watch_spectrum(LS_DW_ELRS24,r,84,2400000000u,2483500000u,t);
     }
-    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_POSSIBLE);LS_EQ_STR(entries[0].channel,"RSSI fallback");
+    LS_EQ_INT(snapshot(),1);LS_EQ_INT(entries[0].confidence,LS_DW_SEEN);LS_EQ_STR(entries[0].channel,"RSSI fallback");LS_EQ_INT(notices,0);
 }
 LS_CASE(dc_artifact_even_with_line_modulation_is_not_analog_rf) {
     reset();dc_only=true;pref=0x10003u|(4u<<LS_DW_ANALOG58);

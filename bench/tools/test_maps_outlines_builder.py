@@ -4,7 +4,7 @@ from pathlib import Path
 builder=Path(sys.argv[1]);evidence=Path(sys.argv[2])
 with tempfile.TemporaryDirectory(prefix='outline-builder-',dir=evidence) as tmp:
     root=Path(tmp);deploy=root/'deploy';(deploy/'cells').mkdir(parents=True)
-    states={'NH':{'name':'New Hampshire','cells':[[77,93]],'tier':'free','bytes':0}}
+    states={'NH':{'name':'New Hampshire','cells':[[75,96]],'tier':'free','bytes':0}}
     (deploy/'cells/states.json').write_text(json.dumps(states))
     ring=[[-72,43],[-71,43],[-71,44],[-72,44],[-72,43]]
     geom=dict(type='Polygon',coordinates=[ring])

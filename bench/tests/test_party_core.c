@@ -26,7 +26,7 @@ static char s_dir[260];
 uint32_t party_io_ms(void) { return s_ms; }
 bool party_io_fix(party_fix_t *f)
 {
-    f->fix = s_fix; f->lat = 43.0; f->lon = -71.0; f->acc_m = 5; f->speed_mps = 0; f->course_deg = -1; f->heading_deg = -1;
+    f->fix = s_fix; f->lat = 28.0; f->lon = -81.0; f->acc_m = 5; f->speed_mps = 0; f->course_deg = -1; f->heading_deg = -1;
     return s_fix;
 }
 int party_io_batt(void) { return 50; }
@@ -44,7 +44,12 @@ int party_io_local_hour(void) { return 12; }
 const char *party_io_dir(void) { return s_dir; }
 bool party_io_card(void) { return true; }
 bool party_io_mkdir(const char *p) { return _mkdir(p) == 0; }
-void *party_io_alloc(size_t n) { return calloc(1, n); }
+static int s_allocs;
+static void *s_record;
+void *party_io_alloc(size_t n) { s_allocs++; return s_record = calloc(1, n); }
+static void *s_freed;                       /* the core gives its record back with free(): --wrap=free */
+void __real_free(void *p);
+void __wrap_free(void *p) { if (p && p == s_record) s_freed = p; __real_free(p); }
 void party_io_lock(void) { }
 void party_io_unlock(void) { }
 bool party_io_spawn(int (*fn)(void)) { (void)fn; return true; }
@@ -124,16 +129,16 @@ int main(void)
 
     /* a member arrives */
     uint8_t b[PARTY_DGRAM_MAX];
-    party_hello_t he = { "KB1QWE", '#', 1, PARTY_CAP_LORA | PARTY_CAP_GFSK, PARTY_SHARE_EXACT, 77, 0, 0xFFFF };
+    party_hello_t he = { "N0CALL", '#', 1, PARTY_CAP_LORA | PARTY_CAP_GFSK, PARTY_SHARE_EXACT, 77, 0, 0xFFFF };
     party_hdr_t h = H(0x31, 1);
     inject(b, party_enc_hello(b, sizeof(b), &h, &he));
-    party_pos_t po = { party_deg_e7(43.001), party_deg_e7(-71.0), 5, 3, 0, 0, 77, PARTY_POS_MOVING };
+    party_pos_t po = { party_deg_e7(28.001), party_deg_e7(-81.0), 5, 3, 0, 0, 77, PARTY_POS_MOVING };
     h = H(0x31, 3);                               /* seq 2 lost */
     inject(b, party_enc_pos(b, sizeof(b), &h, &po));
     run(200);
     CHECK(party_member_count() == 1);
     const party_member_t *m = &st->member[0];
-    CHECK(!strcmp(m->call, "KB1QWE") && m->pos && m->lost == 1 && m->batt == 77);
+    CHECK(!strcmp(m->call, "N0CALL") && m->pos && m->lost == 1 && m->batt == 77);
     float d, br;
     party_geo(st->lat, st->lon, m->lat, m->lon, &d, &br);
     CHECK(d > 100 && d < 120 && br < 1);
@@ -146,7 +151,7 @@ int main(void)
     party_ping_t pg;
     memset(&pg, 0, sizeof(pg));
     pg.id = 1; pg.cls = PARTY_C_ALPR; pg.kind = WD_WIFI; pg.tags = WD_T_ALPR; pg.rssi = -70;
-    pg.lat_e7 = party_deg_e7(43.002); pg.lon_e7 = party_deg_e7(-71.0); pg.unc_m = 40; pg.age_s = 10;
+    pg.lat_e7 = party_deg_e7(28.002); pg.lon_e7 = party_deg_e7(-81.0); pg.unc_m = 40; pg.age_s = 10;
     snprintf(pg.label, sizeof(pg.label), "Flock-1");
     h = H(0x31, 4);
     inject(b, party_enc_ping(b, sizeof(b), &h, &pg));
@@ -183,7 +188,7 @@ int main(void)
     he.call[0] = 'V'; he.call[1] = '7'; he.call[2] = 0;
     h = H(0x47, 1);
     inject(b, party_enc_hello(b, sizeof(b), &h, &he));
-    pg.id = 1; pg.lat_e7 = party_deg_e7(43.010);
+    pg.id = 1; pg.lat_e7 = party_deg_e7(28.010);
     h = H(0x47, 2);
     inject(b, party_enc_ping(b, sizeof(b), &h, &pg));
     run(200);
@@ -376,12 +381,12 @@ int main(void)
     pr->share = PARTY_SHARE_ROUGH;
     CHECK(party_start());
     run(200000);
-    CHECK(s_mesh >= 1 && s_mesh_lat != 43.0 && s_mesh_lat > 42.98 && s_mesh_lat < 43.02);
+    CHECK(s_mesh >= 1 && s_mesh_lat != 28.0 && s_mesh_lat > 27.98 && s_mesh_lat < 28.02);
     pr->share = PARTY_SHARE_EXACT;
     party_stop();
     CHECK(party_start());
     run(200000);
-    CHECK(s_mesh_lat == 43.0);
+    CHECK(s_mesh_lat == 28.0);
     drain(0, NULL, NULL);
     party_stop();
     pr->also_mesh = 0;
@@ -392,6 +397,16 @@ int main(void)
     CHECK(pf.n > 0 && !strcmp(pf.profs[pf.cur].name, party_prof(party_prof_cur())->name));
     party_prof_take(&pf);
     CHECK(!party_prof_pending() && party_prof_count() == pf.n);
+
+    /* PARTY leaves memory: its record goes with it, but never from under a party */
+    CHECK(party_start());
+    CHECK(!party_end() && party_running());
+    party_stop();
+    CHECK(s_allocs == 1 && !s_freed);
+    CHECK(party_end() && !party_state() && !party_running() && party_prof_count() == 0);
+    CHECK(s_freed && s_freed == s_record);
+    CHECK(party_end());
+    CHECK(party_init() && party_prof_count() == pf.n);      /* opened again: the profiles come from the card */
 
     if (fails) { printf("test_party_core: %d failed\n", fails); return 1; }
     printf("test_party_core: ok\n");

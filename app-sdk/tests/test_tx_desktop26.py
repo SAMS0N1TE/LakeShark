@@ -11,7 +11,7 @@ SDK=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(SDK))
 import lap
 import lsdk
-BUILD=SDK.parent/'bench/build'
+BUILD=Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent/'bench/build')
 BAD=re.compile(r'simulator contract:.*(?:EINVAL|permission denied|flush failed)',re.I)
 
 
@@ -59,8 +59,8 @@ class TxDesktop26(unittest.TestCase):
         for app in ('hackrf_signal','desktop_export'):
             file=lap.build(SDK/'apps'/app,BUILD/(app+'-api26.lap'),log=[])
             elf=lap.Elf(file.read_bytes())
-            # Built against today's header: the SDK's current version, still the 228-byte descriptor.
-            self.assertEqual((elf.manifest['api_major'],elf.manifest['api_minor']),lap.sdk_api_version(SDK))
+            # Nothing newer than 2.6 in them, so that is what they ask for; still the 228-byte descriptor.
+            self.assertEqual((elf.manifest['api_major'],elf.manifest['api_minor']),lap.LOWEST)
 
 
 if __name__=='__main__':unittest.main()

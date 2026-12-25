@@ -19,6 +19,14 @@ void ls_register_xfail(const char *file, const char *name, ls_case_fn fn,
 void ls_fail(const char *file, int line, const char *fmt, ...);
 void ls_note(const char *fmt, ...);
 
+/* A case whose recording, tool or simulator is not on this PC says what it
+   misses and stops. The case then counts as skipped, and a run where every
+   case was skipped ends with LS_SKIP_EXIT, which CTest and verify.ps1 count
+   apart from the passes. Returning early without this looks like a pass. */
+#define LS_SKIP_EXIT 77
+void ls_skip(const char *fmt, ...);
+#define LS_SKIP(...) do { ls_skip(__VA_ARGS__); return; } while (0)
+
 #define LS_CASE(name)                                                        \
     static void name(void);                                                  \
     static void ls_reg_##name(void) __attribute__((constructor));            \

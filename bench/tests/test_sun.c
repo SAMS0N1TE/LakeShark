@@ -22,17 +22,17 @@ LS_CASE(at_an_equinox_sunrise_the_sun_is_due_east)
 {
     ls_sun_t s;
     /* Six hours before solar noon at longitude 0. */
-    ls_sun_position(EQUINOX_NOON + 7 * 60 - 6 * 3600, 43.2, 0.0, &s);
+    ls_sun_position(EQUINOX_NOON + 7 * 60 - 6 * 3600, 28.2955, 0.0, &s);
     LS_CHECK_MSG(fabs(s.azimuth - 90) < 2.5, "azimuth %.2f", s.azimuth);
     LS_CHECK_MSG(fabs(s.elevation) < 1.5, "elevation %.2f", s.elevation);
 }
 
-LS_CASE(midsummer_noon_in_new_hampshire)
+LS_CASE(midsummer_noon_at_28_north)
 {
     ls_sun_t s;
-    /* 2026-06-21, solar noon at 71.65 W is about 16:45 UTC:
-       90 - 43.2 + 23.44 = 70.2 degrees up, due south. */
-    ls_sun_position(1782060300, 43.2, -71.65, &s);
-    LS_CHECK_MSG(fabs(s.elevation - 70.2) < 1.0, "elevation %.2f", s.elevation);
+    /* 2026-06-21, solar noon at 81.3822 W is about 17:27 UTC:
+       90 - 28.2955 + 23.44 = 85.1 degrees up, due south. */
+    ls_sun_position(1782062840, 28.2955, -81.3822, &s);
+    LS_CHECK_MSG(fabs(s.elevation - 85.1) < 1.0, "elevation %.2f", s.elevation);
     LS_CHECK_MSG(fabs(s.azimuth - 180) < 4.0, "azimuth %.2f", s.azimuth);
 }

@@ -1,3 +1,4 @@
+#include "core/ls_mem_plain.h"
 #include "sigid_channel.h"
 #include "ls_chandb.h"
 #include "ls_location.h"
@@ -43,7 +44,7 @@ static void learned_note(const ls_chan_t *c, char *out, size_t cap)
 
 static unsigned add_learned(uint64_t hz, bool have, double lat, double lon, sigid_site_t *sites, unsigned n, unsigned cap)
 {
-    ls_chan_t *rows = heap_caps_calloc(LEARNED, sizeof(*rows), PS);
+    ls_chan_t *rows = ls_mem_plain(heap_caps_calloc(LEARNED, sizeof(*rows), PS));
     if (!rows) return n;
     int got = ls_chandb_at(hz, NEAR_HZ, have, lat, lon, LEARNED_KM, rows, LEARNED);
     for (int i = 0; i < got && n < cap; i++) {
@@ -63,8 +64,8 @@ static unsigned add_learned(uint64_t hz, bool have, double lat, double lon, sigi
 
 static unsigned add_licensed(uint64_t hz, sigid_site_t *sites, unsigned n, unsigned cap)
 {
-    ls_pack_sys_t *sys = heap_caps_calloc(PER_KIND, sizeof(*sys), PS);
-    ls_pack_freq_t *fr = heap_caps_calloc(FREQS, sizeof(*fr), PS);
+    ls_pack_sys_t *sys = ls_mem_plain(heap_caps_calloc(PER_KIND, sizeof(*sys), PS));
+    ls_pack_freq_t *fr = ls_mem_plain(heap_caps_calloc(FREQS, sizeof(*fr), PS));
     for (unsigned k = 0; sys && fr && k < LS_PK_COUNT && n < cap; k++) {
         int ns = ls_packs_nearest((uint16_t)(1u << k), LICENSED_KM, sys, PER_KIND);
         for (int i = 0; i < ns && n < cap; i++) {
@@ -93,7 +94,7 @@ static unsigned add_licensed(uint64_t hz, sigid_site_t *sites, unsigned n, unsig
 
 static unsigned add_uls(uint64_t hz, sigid_site_t *sites, unsigned n, unsigned cap)
 {
-    ls_uls_hit_t *h = heap_caps_calloc(ULS, sizeof(*h), PS);
+    ls_uls_hit_t *h = ls_mem_plain(heap_caps_calloc(ULS, sizeof(*h), PS));
     const int got = h ? ls_packs_licensees(hz, NEAR_HZ, LICENSED_KM, h, ULS) : 0;
     for (int i = 0; i < got && n < cap; i++) {
         sigid_site_t *s = &sites[n++];

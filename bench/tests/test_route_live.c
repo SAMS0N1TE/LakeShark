@@ -7,6 +7,14 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The route line names its key only where a keyboard is. */
+bool ls_tui_keyboard_mode(void) { return true; }
+bool ls_tui_compact(void) { return false; }
+/* Feet and metres are named on the square glass only. */
+static bool square, imperial;
+bool ls_tui_is_square(void) { return square; }
+bool ls_units_imperial(void) { return imperial; }
+
 static ls_gps_state_t gps;
 static int64_t now;
 static int banners,buzzes;
@@ -66,4 +74,22 @@ LS_CASE(layered_options_step_distances_disable_haptics_reverse_and_clear)
     options->opt[2].act(&options->opt[2]);LS_CHECK(!ls_route_live()->valid);
     ls_route_guidance(text,sizeof(text));LS_EQ_STR("",text);
     haptic->set(haptic,1);
+}
+
+LS_CASE(the_square_glass_shows_guidance_in_the_owners_units)
+{
+    const ls_opt_t *off = &LS_ROUTE_OPTIONS.opt[0].sub->opt[0];
+    const double was = off->num(off);
+    char t[16];
+    off->set_num(off, 50);
+    off->show(off, t, sizeof(t));
+    LS_EQ_STR(t, "50");
+    square = true;
+    off->show(off, t, sizeof(t));
+    LS_EQ_STR(t, "50 m");
+    imperial = true;
+    off->show(off, t, sizeof(t));
+    LS_EQ_STR(t, "164 ft");
+    square = imperial = false;
+    off->set_num(off, was);
 }

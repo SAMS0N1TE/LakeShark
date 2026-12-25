@@ -14,6 +14,7 @@ void labs_zb_draw(tui_surface *sf, tui_rect area);
 bool labs_zb_key(ls_tk_t k, char ch);
 char labs_zb_touch(int col, int row);
 void labs_zb_summary(char *out, size_t n);
+bool labs_zb_mini(tui_surface *sf, tui_rect r);     /* its channels in a few rows; false with nothing heard */
 
 /* HUNT: every LoRa packet on up to 32 channels at once (labs_hunt.c). */
 void labs_hunt_enter(void);
@@ -22,5 +23,6 @@ void labs_hunt_draw(tui_surface *sf, tui_rect area);
 bool labs_hunt_key(ls_tk_t k, char ch);
 char labs_hunt_touch(int col, int row);
 void labs_hunt_summary(char *out, size_t n);
+bool labs_hunt_mini(tui_surface *sf, tui_rect r);
 
 #endif

@@ -134,6 +134,30 @@ LS_CASE(a_smaller_radius_never_gives_a_worse_border)
     LS_EQ_INT(72, (H - 2 * oy) / 17);
 }
 
+LS_CASE(square_glass_keeps_a_little_air_beside_its_text)
+{
+    int ox = -1, oy = -1;
+    ls_tui_edge_inset(480, 480, 10, 17, 4, 8, &ox, &oy);
+    LS_EQ_INT(5, ox); LS_EQ_INT(47, (480 - 2 * ox) / 10);
+    LS_EQ_INT(10, oy); LS_EQ_INT(27, (480 - 2 * oy) / 17);
+    static const int glass[][2] = { { 480, 480 }, { 1280, 720 }, { 720, 1280 }, { 1024, 600 }, { 800, 480 } };
+    static const int cell[][2] = { { 7, 13 }, { 8, 14 }, { 9, 16 }, { 10, 17 }, { 12, 21 }, { 15, 26 } };
+    for (int g = 0; g < 5; g++) for (int f = 0; f < 6; f++) {
+        const int w = glass[g][0], h = glass[g][1], cw = cell[f][0], ch = cell[f][1];
+        ls_tui_edge_inset(w, h, cw, ch, 4, 8, &ox, &oy);
+        const int cols = (w - 2 * ox) / cw, rows = (h - 2 * oy) / ch;
+        LS_CHECK(ox >= 4 && w - ox - cols * cw >= 4 && 2 * ox < cw + 8);
+        LS_CHECK(oy >= 8 && h - oy - rows * ch >= 8 && 2 * oy < ch + 16);
+        /* and the corner cells clear glass that is a little round after all,
+           the status row in its middle of the band above too */
+        LS_CHECK(ls_tui_corner_clear(ox, oy, 12) && ls_tui_corner_clear(ox, oy - oy / 2, 12));
+        for (int r = 0; r < rows; r++) LS_EQ_INT(0, ls_tui_grid_corner_cells(w, h, cw, ch, 0, ox, oy, cols, rows, r));
+    }
+    ox = 3; oy = 4;                                /* too small for it: as it was */
+    ls_tui_edge_inset(8, 16, 10, 17, 4, 8, &ox, &oy);
+    LS_EQ_INT(3, ox); LS_EQ_INT(4, oy);
+}
+
 LS_CASE(landscape_is_the_same_panel_turned_over)
 {
     int ox = 0, oy = 0;

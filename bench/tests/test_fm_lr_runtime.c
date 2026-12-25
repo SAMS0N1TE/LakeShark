@@ -53,7 +53,7 @@ bool scan_engine_audio_open(void) { return true; }
 LS_CASE(fm_observation_counts_only_supported_dsp_delivery_segments)
 {
     s_observation=(ls_iq_observation_t){0};
-    s_observation_rate=256000; s_observation_center=154785000;
+    s_observation_rate=256000; s_observation_center=155000000;
     s_observation_config_valid=true; FM.mode=FM_MODE_LISTEN;
     fm_observation_delivered(100);
     ls_iq_observation_t snapshot;
@@ -92,7 +92,7 @@ LS_CASE(fm_mission_allocates_only_psram_on_operator_start_and_records_owner_hook
     LS_CHECK(ls_shim_heap_call_size(1) <= 4096);
     ls_shim_heap_reset();
     s_observation = (ls_iq_observation_t){0};
-    s_observation_rate=256000; s_observation_center=154785000;
+    s_observation_rate=256000; s_observation_center=155000000;
     s_observation_config_valid=true; FM.mode=FM_MODE_LISTEN;
     fm_observation_delivered(100); /* Before the operator session. */
     ls_shim_time_set(200); LS_CHECK(fm_mission_start("field"));
@@ -137,10 +137,10 @@ static void scheduler_ready(void)
     ls_shim_time_set(1000);s_session=(ls_radio_session_t *)(uintptr_t)0x1234;s_session_endpoint=LS_RADIO_ENDPOINT_RTL_USB;
     memset(&endpoint,0,sizeof(endpoint));strcpy(endpoint.endpoint_id,LS_RADIO_ENDPOINT_RTL_USB);strcpy(endpoint.owner,"fm");
     endpoint.present=endpoint.leased=endpoint.streaming=endpoint.configured=endpoint.diagnostic_context_known=true;
-    endpoint.tuner_model_known=true;endpoint.actual_iq.center_hz=154785000;endpoint.actual_iq.sample_rate_hz=FM_RTL_RATE;
+    endpoint.tuner_model_known=true;endpoint.actual_iq.center_hz=155000000;endpoint.actual_iq.sample_rate_hz=FM_RTL_RATE;
     endpoint.diagnostic_context_epoch=10;endpoint.frequency_range_count=1;
     endpoint.frequency_ranges[0]=(ls_radio_range_t){150000000,170000000};endpoint_available=true;
-    FM.mode=FM_MODE_LISTEN;FM.freq_hz=154785000;s_mode_handoff.pending_mode=-1;
+    FM.mode=FM_MODE_LISTEN;FM.freq_hz=155000000;s_mode_handoff.pending_mode=-1;
     ls_iq_control_reset(&s_radio_control);ls_iq_control_set_initial(&s_radio_control,FM.freq_hz,200,0);
     ls_iq_control_note_tune_result(&s_radio_control,FM.freq_hz,LS_RADIO_OK,FM.freq_hz);
     ls_iq_control_set_streaming(&s_radio_control,true,LS_RADIO_OK);actual_retunes=0;
@@ -188,7 +188,7 @@ LS_CASE(fm_scheduler_executes_real_control_queue_post_guard_dwell_and_restore)
     fm_rx_plan_poll();scheduler_apply();LS_CHECK(actual_retunes==2 && endpoint.actual_iq.center_hz==162400000);
     uint64_t second=scheduler_settle(first+1000000);ls_shim_time_set((int64_t)(second+1000000));
     fm_rx_plan_poll();scheduler_apply();
-    LS_CHECK(actual_retunes==3 && endpoint.actual_iq.center_hz==154785000 && FM.freq_hz==154785000);
+    LS_CHECK(actual_retunes==3 && endpoint.actual_iq.center_hz==155000000 && FM.freq_hz==155000000);
     LS_CHECK(s_rx_plan->status.state==LS_RX_PLAN_COMPLETED && s_rx_plan->status.restored);
     LS_CHECK(!s_plan_calls_suppressed && !s_coverage->status.active && s_coverage->status.delivered_blocks==102);
     LS_CHECK(s_rx_plan->status.steps[0].delivered_blocks==101 && s_rx_plan->status.steps[1].delivered_blocks==1);
@@ -204,7 +204,7 @@ LS_CASE(fm_scheduler_manual_override_cancels_admitted_plan_control_without_resto
     ls_iq_control_request_t request;LS_CHECK(ls_iq_control_take(&s_radio_control,&request));
     lakeshark_fm_frequency_lock(true);
     LS_CHECK(!fm_rx_plan_control_allowed(&request) && actual_retunes==0);
-    LS_CHECK(FM.freq_hz==154785000 && s_radio_control.tune_state==LS_IQ_RESULT_EFFECTIVE);
+    LS_CHECK(FM.freq_hz==155000000 && s_radio_control.tune_state==LS_IQ_RESULT_EFFECTIVE);
     LS_CHECK(s_rx_plan->status.state==LS_RX_PLAN_CANCELLED && !s_rx_plan->status.restored && !s_plan_calls_suppressed);
     scheduler_cleanup();
 }
@@ -213,7 +213,7 @@ LS_CASE(fm_scheduler_cancel_before_take_removes_only_its_pending_generation)
     scheduler_ready();ls_rx_plan_step_t step={162550000,1000};
     LS_CHECK(fm_rx_plan_load("queue cancel",&step,1,1)&&fm_rx_plan_start());fm_rx_plan_poll();
     fm_rx_plan_intervene();ls_iq_control_request_t request;
-    LS_CHECK(!ls_iq_control_take(&s_radio_control,&request));LS_CHECK(actual_retunes==0 && FM.freq_hz==154785000);
+    LS_CHECK(!ls_iq_control_take(&s_radio_control,&request));LS_CHECK(actual_retunes==0 && FM.freq_hz==155000000);
     fm_rx_plan_poll();LS_CHECK(!s_plan_request_pending);
     ls_iq_control_request_tune(&s_radio_control,162400000,false);
     LS_CHECK(!ls_iq_control_cancel_tune(&s_radio_control,s_plan_request_generation,NULL));
@@ -350,9 +350,9 @@ LS_CASE(lr_callback_gap_backpressure_and_audio_cap)
 LS_CASE(manual_marker_lock_survives_an_asynchronous_sweep_exit)
 {
     FM.mode=FM_MODE_SCAN; FM.scan_start_hz=150000000; FM.scan_stop_hz=162000000;
-    FM.freq_hz=154785000; s_scan_tune_hz=154785000;
+    FM.freq_hz=155000000; s_scan_tune_hz=155000000;
     lakeshark_fm_frequency_lock(true);
-    LS_EQ_UINT(lakeshark_fm_frequency_lock_hz(),154785000);
+    LS_EQ_UINT(lakeshark_fm_frequency_lock_hz(),155000000);
     s_scan_tune_hz=0; FM.freq_hz=150012500;
     lakeshark_fm_frequency_lock(true);
     LS_EQ_UINT(lakeshark_fm_frequency_lock_hz(),156000000);

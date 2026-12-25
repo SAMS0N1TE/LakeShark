@@ -88,6 +88,7 @@ typedef struct {
 static ls_case_t s_cases[LS_MAX_CASES];
 static int       s_n_cases;
 static int       s_failed_this_case;
+static int       s_skipped_this_case;
 static int       s_n_failures;
 
 static const char *basename_of(const char *path)
@@ -180,6 +181,17 @@ void ls_note(const char *fmt, ...)
     va_end(ap);
 }
 
+void ls_skip(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    printf("SKIP: ");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    s_skipped_this_case = 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *filter = NULL;
@@ -191,12 +203,13 @@ int main(int argc, char **argv)
     for (int i = 0; i < s_n_cases; i++) s_cases[i].frank = file_rank(s_cases[i].file);
     qsort(s_cases, (size_t)s_n_cases, sizeof(s_cases[0]), case_order);
 
-    int run = 0, passed = 0, failed = 0, xfailed = 0, xpassed = 0;
+    int run = 0, passed = 0, failed = 0, xfailed = 0, xpassed = 0, skipped = 0;
     for (int i = 0; i < s_n_cases; i++) {
         if (filter && !strstr(s_cases[i].name, filter)
                    && !strstr(s_cases[i].file, filter)) continue;
         run++;
         s_failed_this_case = 0;
+        s_skipped_this_case = 0;
         ls_diag_clear();
         printf("  %-26s %s\n", s_cases[i].file, s_cases[i].name);
         fflush(stdout);
@@ -220,6 +233,8 @@ int main(int argc, char **argv)
         } else if (broke) {
             failed++;
             printf("    FAIL\n");
+        } else if (s_skipped_this_case) {
+            skipped++;
         } else {
             passed++;
         }
@@ -228,8 +243,10 @@ int main(int argc, char **argv)
 
     printf("\n%d run, %d passed, %d failed", run, passed, failed);
     if (xfailed) printf(", %d known-failing", xfailed);
+    if (skipped) printf(", %d skipped", skipped);
     if (xpassed) printf(", %d UNEXPECTEDLY FIXED", xpassed);
     printf(" (%d assertions failed)\n", s_n_failures);
     if (run == 0) { printf("no cases matched filter\n"); return 3; }
+    if (skipped == run) return LS_SKIP_EXIT;
     return failed ? 1 : 0;
 }

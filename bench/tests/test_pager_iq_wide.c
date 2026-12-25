@@ -21,6 +21,7 @@ static unsigned allocations, config_calls, tasks, delays;
 static UBaseType_t priority = 4;
 static int64_t now;
 
+void *ls_mem_plain(void *block) { return block; }
 void *heap_caps_calloc(size_t n, size_t size, unsigned caps)
 {
     (void)caps; void *p = calloc(n, size); CHECK(p); allocations++; return p;

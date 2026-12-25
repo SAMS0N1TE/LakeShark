@@ -5,9 +5,11 @@
    selection state of its own. That is worth preserving: the moment a view
    owns the selection, two views disagree about it. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +18,7 @@
 #ifdef _WIN32
 #include <direct.h>
 static struct tm *gmtime_r(const time_t *t, struct tm *m) { return gmtime_s(m, t) ? NULL : m; }
+#define localtime_r(t, m) (localtime_s((m), (t)) ? NULL : (m))
 #endif
 
 #include "esp_attr.h"
@@ -27,6 +30,11 @@ static struct tm *gmtime_r(const time_t *t, struct tm *m) { return gmtime_s(m, t
 #include "../../ls_map_motion.h"
 #include "../../ls_quick.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_tui.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_fieldkit.h"
+#include "../../ls_braille.h"
+#include "../../ls_map_ink.h"
 #include "../../ls_deskui.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
@@ -60,6 +68,8 @@ static int s_weather_slot;
 static int s_weather_line;
 static EXT_RAM_BSS_ATTR uat_weather_text_t s_weather_text;
 static bool s_detail;   /* the list, or the selected aircraft's own page   */
+static bool s_side;     /* the sky from the side, over the whole pane       */
+static tui_rect s_side_rect;
 enum { SORT_TABLE, SORT_NEAREST, SORT_LOWEST, SORT_N };
 static int s_sort;
 
@@ -89,7 +99,7 @@ static int s_rows;
 
 /* The rows draw_list spends on something other than a contact: the
    box's top border, the column header and its bottom border, and the
-   four-row TRAFFIC strip under it. ADSB_MAX_TRACKED plus these is the whole
+   traffic row under it, and three to spare for the side view. ADSB_MAX_TRACKED plus these is the whole
    table with nothing scrolled off. */
 #define LIST_CHROME_ROWS 7
 /* Below this the radar is a frame and a scale legend with no room to plot. */
@@ -284,7 +294,9 @@ static void draw_detail(tui_surface *sf, tui_rect area,
     reading(buf, sizeof(buf), a->vert_rate, "ft/min", a->vert_rate_valid, a->vert_rate_ts_us, now);
     ls_kv(sf, area, row++, "V/S", buf, vs_at);
 
-    if (a->airspeed_valid && (!a->velocity_valid || a->airspeed_ts_us > a->velocity_ts_us))
+    if (ls_tui_is_square() && !(a->airspeed_valid && (!a->velocity_valid || a->airspeed_ts_us > a->velocity_ts_us)))
+        reading(buf, sizeof(buf), (int)(a->velocity * (ls_sq_miles() ? 1.15078 : 1.852) + 0.5), ls_sq_miles() ? "mph" : "km/h", a->velocity_valid, a->velocity_ts_us, now);
+    else if (a->airspeed_valid && (!a->velocity_valid || a->airspeed_ts_us > a->velocity_ts_us))
         reading(buf, sizeof(buf), a->airspeed, a->airspeed_type ? "kt TAS" : "kt IAS",
                 true, a->airspeed_ts_us, now);
     else reading(buf, sizeof(buf), a->velocity, "kt ground", a->velocity_valid, a->velocity_ts_us, now);
@@ -485,7 +497,7 @@ static void flights_save(void)
 static void draw_flights(tui_surface *sf, tui_rect area, int64_t now)
 {
     char t[96];
-    snprintf(t, sizeof(t), "FLIGHT LOG %d / L back", s_fl_n);
+    snprintf(t, sizeof(t), "FLIGHT LOG %d", s_fl_n);
     ls_panel_box(sf, area, t, TUI_YELLOW);
     const tui_rect in = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
     if (in.w < 20 || in.h < 3) return;
@@ -533,7 +545,7 @@ static void draw_flights(tui_surface *sf, tui_rect area, int64_t now)
     if (s_fl_say[0] && now - s_fl_said_us < 5000000)
         snprintf(t, sizeof(t), " %.60s ", s_fl_say);
     else
-        snprintf(t, sizeof(t), " * live  S save  C clear  UP DOWN scroll ");
+        snprintf(t, sizeof(t), "%s", " * live ");
     tui_put_str(sf, in, in.x + 1, in.y + in.h - 1, t, s_fl_say[0] && now - s_fl_said_us < 5000000 ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
 }
 
@@ -667,7 +679,9 @@ static void follow_label(char *out, size_t n, double rx_lat, double rx_lon)
         if (t) {
             double b = 0, nm = 0;
             bearing_range_nm(rx_lat, rx_lon, t->lat, t->lon, &b, &nm);
-            snprintf(out, n, "NEAREST %s %.1fnm%s", who, nm, nudge);
+            char far[16];
+            if (ls_tui_is_square()) { ls_sq_range(far, sizeof(far), nm * 1.852); snprintf(out, n, "NEAREST %s %s%s", who, far, nudge); }
+            else snprintf(out, n, "NEAREST %s %.1fnm%s", who, nm, nudge);
         } else {
             snprintf(out, n, "NEAREST: none");
         }
@@ -732,18 +746,16 @@ static void draw_radar(tui_surface *sf, tui_rect area)
     for(int i=0;i<n && s_nplot<ADSB_MAX_TRACKED;i++)
         s_plot[s_nplot++]=(radar_plot_t){(int16_t)plots[i].x,(int16_t)plots[i].y,plots[i].icao};
     ls_map_preview_labels(sf,body);
-    /* The frame's own width and tile size: CartoCore draws two dots a cell
-       on 256-pixel tiles, the picture engine three on tiles sized to the font. */
+    /* Use the active map style's projection, including picture previews. */
     int frame_w=body.w*3,frame_tile=ls_map_tile_px();
     ls_map_preview_frame(body,&frame_w,NULL,&frame_tile);
     double width_nm=40075016.686*cos(vlat*M_PI/180.0)*frame_w/
         (ldexp(1.0,ls_map_zoom())*frame_tile*LS_GEO_M_PER_NM);
     snprintf(text,sizeof(text),ls_tr("%s z%d  %.1f NM across"),ls_tr(ls_map_render_busy()?"LOADING":"OFFLINE"),ls_map_zoom(),width_nm);
     tui_put_str(sf,area,area.x+2,area.y+area.h-3,text,LS_ATTR_DIM);
-    /* that question is the picture engine's; CartoCore's maps are not its */
-    const char *why=ls_map_cartocore_style()?NULL:ls_map_status();
+    const char *why=ls_map_status();
     tui_put_str(sf,area,area.x+2,area.y+area.h-2,
-        ls_tr(why && !ls_map_render_busy()?"No tiles here; MAPS in full map":"Tap aircraft for details"),LS_ATTR_DIM);
+        why && !ls_map_render_busy()?ls_tr("No tiles here; MAPS in full map"):"",LS_ATTR_DIM);
 }
 
 /* The dashboard band: what the last two minutes looked like. */
@@ -898,6 +910,116 @@ static void select_step_shown(int dir)
     adsb_select_set_icao(adsb_state_key(adsb_state_get(slots[next])));
 }
 
+/* The sky from the side, looking north: west on the left, east on the right,
+   the ground at the bottom with you standing on it, and each aircraft at the
+   height it reports with the way it came. A climb is a line that rises, an
+   approach one that comes down to the ground. */
+EXT_RAM_BSS_ATTR static radar_plot_t s_side_plot[ADSB_MAX_TRACKED];
+static int s_nside;
+static void draw_side(tui_surface *sf, tui_rect r, int64_t now)
+{
+    s_side_rect = tui_rect_make(0, -1, 0, 0);
+    s_nside = 0;
+    if (r.w < 24 || r.h < 6) return;
+    double lat0 = 0, lon0 = 0, lon_sum = 0, far = 0;
+    const bool here = radar_center(&lat0, &lon0, NULL);
+    int n = 0, no_place = 0, top = 0;
+    for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
+        const adsb_aircraft_t *a = adsb_state_get(i);
+        if (!a || !a->active || !a->altitude_valid) continue;
+        if (!a->pos_valid) { no_place++; continue; }
+        if (!n) { if (!here) { lat0 = a->lat; lon0 = a->lon; } }
+        lon_sum += remainder(a->lon - lon0, 360.0);
+        if (a->altitude > top) top = a->altitude;
+        n++;
+    }
+    if (!n) return;
+    if (!here) lon0 += lon_sum / n;
+    const double nm_lon = 60.0 * cos(lat0 * 0.017453292519943295);
+    for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
+        const adsb_aircraft_t *a = adsb_state_get(i);
+        if (a && a->active && a->altitude_valid && a->pos_valid) far = fmax(far, fabs(remainder(a->lon - lon0, 360.0) * nm_lon));
+    }
+    static const int TOPS[] = { 2000, 5000, 10000, 20000, 30000, 45000, 65000 };
+    int ceil_ft = 65000;
+    for (unsigned i = 0; i < sizeof(TOPS) / sizeof(TOPS[0]); i++) if (top <= TOPS[i]) { ceil_ft = TOPS[i]; break; }
+    static const double FARS[] = { 1, 2, 5, 10, 20, 40, 60, 100, 150, 200, 300 };
+    double reach = 300;
+    for (unsigned i = 0; i < sizeof(FARS) / sizeof(FARS[0]); i++) if (far <= FARS[i]) { reach = FARS[i]; break; }
+
+    tui_hline(sf, r, r.x, r.y, r.w, '-', FK_A(TUI_CYAN));
+    fk_put(sf, r, r.x + 1, r.y, FK_B(TUI_CYAN), " %s ", r.w >= (no_place ? 58 : 44) ? "FROM THE SIDE, LOOKING NORTH" : "LOOKING NORTH");
+    if (no_place && r.w >= 44) { char t[32]; snprintf(t, sizeof(t), " %d sent no place ", no_place); fk_right(sf, r, r.x + r.w - 1, r.y, LS_ATTR_DIM, t); }
+    const tui_rect in = tui_rect_make(r.x + 5, r.y + 1, r.w - 6, r.h - 3);
+    const int W = in.w * 2, H = in.h * 4;
+    #define SX(lon) (int)lround(W / 2.0 + remainder((lon) - lon0, 360.0) * nm_lon * (W / 2.0 - 3) / reach)
+    #define SY(ft) (int)lround((H - 2) - (double)((ft) < 0 ? 0 : (ft)) * (H - 5) / ceil_ft)
+    for (int k = 1; k <= (in.h >= 8 ? 4 : 2); k++) {
+        const int ft = ceil_ft * k / (in.h >= 8 ? 4 : 2), y = in.y + SY(ft) / 4;
+        fk_put(sf, r, r.x, y, FK_A(TUI_BLUE), ceil_ft >= 10000 ? "%3dk" : "%4d", ceil_ft >= 10000 ? ft / 1000 : ft);
+        for (int x = 0; x < in.w; x += 4) tui_put_char(sf, in, in.x + x, y, '.', LS_ATTR_FAINT);
+    }
+    const uint32_t chosen = adsb_select_get_icao();
+    if (ls_ink_begin_braille(in)) {
+        ls_ink_set_tint(0);
+        EXT_RAM_BSS_ATTR static adsb_trail_pt_t trail[ADSB_TRAIL_N];
+        for (int i = 0; i < ADSB_MAX_TRACKED; i++) {
+            const adsb_aircraft_t *a = adsb_state_get(i);
+            if (!a || !a->active || !a->altitude_valid || !a->pos_valid) continue;
+            const bool on = adsb_state_key(a) == chosen, alarm = emergency_word(i, now) != NULL;
+            const uint8_t c = alarm ? TUI_RED : a->altitude < 5000 ? TUI_YELLOW : a->altitude < 20000 ? TUI_GREEN : TUI_CYAN;
+            const int x = SX(a->lon), y = SY(a->altitude), m = adsb_state_trail(i, trail, ADSB_TRAIL_N);
+            int px = 0, py = 0; bool have = false;
+            for (int k = 0; k < m; k++) {
+                if (trail[k].altitude == ADSB_ALT_UNKNOWN) { have = false; continue; }
+                const int qx = SX(trail[k].lon), qy = SY(trail[k].altitude);
+                if (have) ls_ink_line(px, py, qx, qy, FK_A(c), 2, 0);
+                px = qx; py = qy; have = true;
+            }
+            if (have) ls_ink_line(px, py, x, y, FK_A(c), 2, 0);
+            /* The nose where it is going: across by its heading, up or down
+               by its rate of climb. */
+            const uint8_t at = FK_B(on ? TUI_WHITE : c);
+            const double go = a->heading_valid ? sin(a->heading * 0.017453292519943295) : 0;
+            const int vr = a->vert_rate_valid ? a->vert_rate : 0, up = vr > 200 ? 1 : vr < -200 ? -1 : 0;
+            const int nx = (int)lround(go * 5), ny = -up * 2, fin = go >= 0 ? -1 : 1;
+            for (int d = 0; d < 2; d++) ls_ink_line(x - nx, y - ny + d, x + nx, y + ny + d, at, 5, 0);
+            ls_ink_line(x - nx, y - ny, x - nx + fin, y - ny - 3, at, 5, 0);
+            if (alarm) ls_ink_ellipse(x, y, 9, 8, FK_B(TUI_RED), 4, -2);
+            if (s_nside < ADSB_MAX_TRACKED) s_side_plot[s_nside++] = (radar_plot_t){ (int16_t)(in.x + x / 2), (int16_t)(in.y + y / 4), adsb_state_key(a) };
+        }
+        ls_ink_flush(sf, tui_rect_make(0, -1, 0, 0));
+    }
+    /* The one picked and one in trouble are always named, the rest where there is room. */
+    fk_label_begin();
+    for (int i = 0; i < s_nside; i++) fk_label_keep(s_side_plot[i].x - 2, s_side_plot[i].y, 5, 1);
+    for (int pass = 0; pass < 3; pass++) for (int i = 0, k = 0; i < ADSB_MAX_TRACKED && k < s_nside; i++) {
+        const adsb_aircraft_t *a = adsb_state_get(i);
+        if (!a || !a->active || !a->altitude_valid || !a->pos_valid) continue;
+        const radar_plot_t *q = &s_side_plot[k++];
+        const bool on = q->icao == chosen, alarm = emergency_word(i, now) != NULL;
+        if (pass != (on ? 0 : alarm ? 1 : 2)) continue;
+        char t[20];
+        const int vr = a->vert_rate_valid ? a->vert_rate : 0;
+        if (a->callsign[0]) snprintf(t, sizeof(t), "%.8s%s", a->callsign, vr > 200 ? " ^" : vr < -200 ? " v" : "");
+        else snprintf(t, sizeof(t), "%06lX", (unsigned long)a->icao);
+        fk_label(sf, in, q->x, q->y, 4, on ? TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT) : alarm ? FK_B(TUI_RED) : FK_A(TUI_WHITE), t, pass < 2);
+    }
+    /* The ground, with the distances along it. */
+    const int gy = in.y + in.h;
+    tui_hline(sf, r, in.x, gy, in.w, '=', FK_A(TUI_YELLOW));
+    fk_put(sf, r, in.x + in.w / 2 - 1, gy, FK_B(here ? TUI_WHITE : TUI_YELLOW), here ? "/|\\" : " + ");
+    char t[24];
+    snprintf(t, sizeof(t), "%g nm", reach);
+    fk_put(sf, r, in.x, gy + 1, FK_A(TUI_BLUE), "W %s", t);
+    snprintf(t, sizeof(t), "%g nm E", reach);
+    fk_right(sf, r, in.x + in.w, gy + 1, FK_A(TUI_BLUE), t);
+    fk_put(sf, r, in.x + in.w / 2 - (here ? 1 : 6), gy + 1, here ? FK_B(TUI_WHITE) : FK_A(TUI_YELLOW), "%s", here ? "YOU" : "middle of them");
+    #undef SX
+    #undef SY
+    s_side_rect = r;
+}
+
 static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
 {
     const uint8_t frame  = TUI_ATTR(TUI_CYAN, TUI_BLACK);
@@ -912,7 +1034,7 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
        footer above the pane's own top - area.h - 3 goes negative - and
        tui_box drew its border on a row belonging to whatever was above.
        The renderer only pushes changed cells, so that border stayed there. */
-    int foot_h = area.h < 4 ? (area.h < 0 ? 0 : area.h) : 4;
+    int foot_h = area.h < 4 ? 0 : 1;
     int list_hh = area.h - foot_h;
     if (list_hh < 0) list_hh = 0;
 
@@ -942,8 +1064,8 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
        scroll when the selection has actually left the window. */
     const int nvis = list_h - 1;
     if (nvis > 0 && ordered > nvis &&
-        ls_drag_scroll(&s_drag, tui_rect_make(list.x + 1, list.y + 2, list.w - 2, nvis),
-                       1, &s_top, ordered, nvis)) s_free = true;
+        ls_drag_scroll(&s_drag, tui_rect_make(list.x + 1, list.y + 2, list.w - 2, nvis), 1,
+                       &s_top, ordered, nvis)) s_free = true;
     if (!s_free) {
         if (sel_index < s_top) s_top = sel_index;
         if (sel_index >= s_top + nvis) s_top = sel_index - nvis + 1;
@@ -968,7 +1090,7 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
     }
 
     int row = 0;
-    for (int k = 0; k < ordered && row < list_h - 1; k++) {
+    for (int k = 0; k < ordered && row < nvis; k++) {
         const int slot = order[k];
         const adsb_aircraft_t *a = adsb_state_get(slot);
         /* k, not a count of rows drawn: sel_index and s_top are positions
@@ -1004,6 +1126,9 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
         if (s_rows < ADSB_MAX_TRACKED) s_row_icao[s_rows++] = adsb_state_key(a);
         row++;
     }
+    /* What the aircraft leave of the list is their picture from the side. */
+    const int used = 2 + row, left = list.h - 1 - used;
+    if (active && row == ordered && left >= 7) draw_side(sf, tui_rect_make(list.x + 1, list.y + used + (left > 9), list.w - 2, left - (left > 9)), now);
     int how_y = list.y + 5;
     if (!active) {
         /* No dongle: say so plainly, with the tap onto the LoRa chip where
@@ -1043,39 +1168,43 @@ static void draw_list(tui_surface *sf, tui_rect area, int64_t now)
             "",
             "Hear further: a vertical antenna 6.9 cm long,",
             "as high and as clear of walls as it can go.",
-            "F follows the nearest   R picks the radio",
         };
+        /* The same, for a list the width of a square face. */
+        static const char *const HOW_NARROW[] = {
+            "Aircraft show here as heard on 1090 MHz;",
+            "the map plots those that send a place.",
+            "",
+            "Hear further: a 6.9 cm vertical antenna,",
+            "high up and clear of walls.",
+        };
+        const char *const *how = list.w < 50 ? HOW_NARROW : HOW;
         for (int i = 0; i < (int)(sizeof(HOW) / sizeof(HOW[0])) && how_y + i < list.y + list.h - 1; i++)
-            tui_put_str(sf, list, list.x + 2, how_y + i, ls_tr(HOW[i]),
-                        i == 5 ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            tui_put_str(sf, list, list.x + 2, how_y + i, ls_tr(how[i]), TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
 
-    /* A sparkline of message rate, from the model's own 60-sample ring - the
-       GUI kept its own copy of this and did not need to. */
-    tui_rect foot = tui_rect_make(area.x, area.y + list_hh, area.w, foot_h);
-    tui_box(sf, foot, ls_tr("TRAFFIC"), frame);
+    /* Under the list, one row: how many are heard, and the last minute of
+       messages a second against its own peak. */
+    if (!foot_h) return;
+    const tui_rect foot = tui_rect_make(area.x, area.y + list_hh, area.w, foot_h);
+    art_rows(sf, foot);
     const uint16_t *hist = perf_history_good();
-    if (hist) art_rows(sf, tui_rect_make(foot.x + 1, foot.y + 1, foot.w - 2, 1));
-    if (hist) {
-        int w = foot.w - 4;
-        if (w > 60) w = 60;
-        uint16_t peak = 1;
-        for (int i = 0; i < 60; i++) if (hist[i] > peak) peak = hist[i];
-        for (int x = 0; x < w && x < 60; x++) {
-            uint16_t v = hist[x * 59 / (w > 1 ? w - 1 : 1)];
-            int eighths = (int)((uint32_t)v * 8u / peak);
-            if (v && !eighths) eighths = 1;
-            /* A floor where nothing came in, so the strip reads as a
-               timeline of quiet, not as a missing graph. */
-            tui_put_char(sf, foot, foot.x + 2 + x, foot.y + 1,
-                         LS_TUI_TRACE(eighths ? eighths : 1),
-                         eighths ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
+    char right[32];
+    const int bad = perf_get_crc_err();
+    if (bad && foot.w >= 50) snprintf(right, sizeof(right), "%d msg/s  %d bad", perf_get_msgs_per_sec(), bad);
+    else snprintf(right, sizeof(right), "%d msg/s", perf_get_msgs_per_sec());
+    fk_right(sf, foot, foot.x + foot.w - 1, foot.y, FK_B(TUI_GREEN), right);
+    const int x0 = foot.x + 1 + fk_put(sf, foot, foot.x + 1, foot.y, FK_B(TUI_YELLOW), ls_tr("%d heard"), active) + 2;
+    const int w = foot.x + foot.w - 3 - (int)strlen(right) - x0;
+    uint16_t peak = 1;
+    for (int i = 0; hist && i < 60; i++) if (hist[i] > peak) peak = hist[i];
+    for (int x = 0; hist && x < w; x++) {
+        unsigned bits = 0;
+        for (int half = 0; half < 2; half++) {
+            const uint16_t v = hist[(x * 2 + half) * 59 / (w * 2 - 1)];
+            if (v) bits |= ls_braille_column(1u + (unsigned)v * 3u / peak, half);
         }
+        ls_braille_put(sf, foot, x0 + x, foot.y, (int16_t)(0x2800 | (bits ? bits : ls_braille_dot(0, 0))), bits ? FK_B(TUI_GREEN) : LS_ATTR_FAINT);
     }
-    snprintf(buf, sizeof(buf), ls_tr("%d active   %d msg/s   %d crc err"),
-             active, perf_get_msgs_per_sec(), perf_get_crc_err());
-    tui_put_str(sf, foot, foot.x + 2, foot.y + 2,
-                buf, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
 }
 
 /* ------------------------------------------------------------- OPTIONS -- */
@@ -1209,9 +1338,9 @@ static const ls_opt_t OPT_ADSB[] = {
 static const ls_opt_ctx_t CTX_RX = { .name = "RECEIVER", .job = LS_RSEL_ADSB, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_ADSB) };
 
 /* DISPLAY: what V, F and +/- do on the screen. */
-static const char *const VIEW[] = { "LIST + MAP", "MAP ONLY" };
-static int o_view(const ls_opt_t *o) { (void)o; return s_radar_only; }
-static void o_set_view(const ls_opt_t *o, int v) { (void)o; s_radar_only = v != 0; s_detail = false; }
+static const char *const VIEW[] = { "LIST + MAP", "MAP ONLY", "FROM THE SIDE" };
+static int o_view(const ls_opt_t *o) { (void)o; return s_side ? 2 : s_radar_only; }
+static void o_set_view(const ls_opt_t *o, int v) { (void)o; s_radar_only = v == 1; s_side = v == 2; s_detail = false; }
 static int o_follow(const ls_opt_t *o) { (void)o; return (int)follow_mode(); }
 static void o_set_follow(const ls_opt_t *o, int v) { (void)o; follow_set((ls_follow_mode_t)v); }
 /* The same step as ZOOM+ and ZOOM-, so under a picked zoom it is a step
@@ -1229,7 +1358,7 @@ static const char *const SORT[] = { "TABLE", "NEAREST", "LOWEST" };
 static int o_sort(const ls_opt_t *o) { (void)o; return s_sort; }
 static void o_set_sort(const ls_opt_t *o, int v) { (void)o; s_sort = v >= 0 && v < SORT_N ? v : SORT_TABLE; s_top = 0; s_free = false; }
 static const ls_opt_t OPT_DISPLAY[] = {
-    { .label = "VIEW", .kind = LS_OPT_TOGGLE, .names = VIEW, .get = o_view, .set = o_set_view },
+    { .label = "VIEW", .kind = LS_OPT_CYCLE, .names = VIEW, .n = 3, .get = o_view, .set = o_set_view },
     { .label = "FOLLOW", .kind = LS_OPT_CYCLE, .names = ls_follow_names, .n = LS_FOLLOW_MODES,
       .get = o_follow, .set = o_set_follow },
     { .label = "MAP ZOOM", .kind = LS_OPT_LEVEL, .num = o_zoom, .set_num = o_set_zoom,
@@ -1313,7 +1442,7 @@ static const ls_opt_ctx_t CTX_ADSB = { .name = "ADS-B", .job = LS_RSEL_ADSB, .ra
 
 static void draw_weather(tui_surface *sf, tui_rect area, int64_t now)
 {
-    tui_box(sf, area, ls_tr("FIS-B TEXT / W aircraft / LEFT RIGHT scroll"), TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    tui_box(sf, area, ls_tr("FIS-B TEXT"), TUI_ATTR(TUI_CYAN, TUI_BLACK));
     tui_rect inside = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
     if (inside.w < 8 || inside.h < 2) return;
     bool have = false;
@@ -1360,6 +1489,472 @@ static bool desk_layout(void)
 }
 #endif
 
+static bool key(ls_tk_t k, char ch);
+static bool hit(tui_rect r, int col, int row);
+/* ------------------------------------------------------ the square face --- */
+
+/* Four views a sideways swipe goes through: the map over the list, the map, the
+   list, and the flights heard since start-up. A tap on an aircraft opens its
+   page and a drag moves the list. Heights and colours are the map's: yellow
+   under 5,000 ft, green under 20,000, cyan above. */
+enum { SQ_BOTH, SQ_MAP, SQ_LIST, SQ_LOG, SQ_VIEWS };
+enum { SK_VIEW, SK_FOLLOW = 10, SK_IN, SK_OUT, SK_SORT, SK_HOME, SK_RADIO, SK_RADIOS, SK_PREV, SK_BACK, SK_NEXT, SK_SAVE, SK_CLEAR, SK_SIDE };
+static bool s_sq_list;
+static ls_sq_key_t s_sq_key[5];
+static int s_sq_n;
+static tui_rect s_sq_bar, s_sq_fix, s_sq_home, s_sq_alarm;
+static int s_sq_fix_id;
+static uint32_t s_sq_alarm_icao;
+static ls_drag_scroll_t s_log_drag;
+
+static int sq_view(void) { return s_log ? SQ_LOG : s_radar_only ? SQ_MAP : s_sq_list ? SQ_LIST : SQ_BOTH; }
+static void sq_go(int v)
+{
+    s_side = false;
+    v = (v + SQ_VIEWS) % SQ_VIEWS;
+    s_detail = s_weather = false;
+    s_log = v == SQ_LOG;
+    s_radar_only = v == SQ_MAP;
+    s_sq_list = v == SQ_LIST;
+}
+static uint8_t alt_hue(bool known, int ft) { return !known ? TUI_WHITE : ft < 5000 ? TUI_YELLOW : ft < 20000 ? TUI_GREEN : TUI_CYAN; }
+
+/* A rule with a word in its left edge and one in its right. */
+static void sq_rule(tui_surface *sf, tui_rect r, const char *left, uint8_t lat, const char *right, uint8_t rat)
+{
+    char t[48];
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    if (left) { snprintf(t, sizeof(t), " %.40s ", left); tui_put_str(sf, r, r.x + 1, r.y, t, lat); }
+    if (right && right[0]) {
+        snprintf(t, sizeof(t), " %.40s ", right);
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), r.y, t, rat);
+    }
+}
+
+static bool sq_alarm(tui_surface *sf, tui_rect r, int64_t now)
+{
+    for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
+        const adsb_aircraft_t *a = adsb_state_get(s);
+        const char *word = a && a->active ? emergency_word(s, now) : NULL;
+        if (!word) continue;
+        char t[40];
+        if (a->callsign[0]) snprintf(t, sizeof(t), " ! %.8s %s ", a->callsign, word);
+        else snprintf(t, sizeof(t), " ! %06lX %s ", (unsigned long)a->icao, word);
+        s_sq_alarm = tui_rect_make(r.x + r.w - 1 - (int)strlen(t), r.y, (int)strlen(t), 1);
+        s_sq_alarm_icao = adsb_state_key(a);
+        tui_put_str(sf, r, s_sq_alarm.x, r.y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
+        return true;
+    }
+    return false;
+}
+
+static void sq_map(tui_surface *sf, tui_rect r, int64_t now)
+{
+    const uint8_t val = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK), head = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    double lat = 0, lon = 0;
+    bool live = false;
+    char t[48], w[24] = "";
+    const bool have = radar_center(&lat, &lon, &live);
+    const tui_rect body = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
+    snprintf(t, sizeof(t), "%d %s", adsb_state_active_count(), ls_tr("AIRCRAFT"));
+    if (!have) {
+        sq_rule(sf, r, t, head, ls_tr("no place set"), LS_ATTR_DIM);
+        (void)sq_alarm(sf, r, now);
+        s_sq_fix = tui_rect_make(body.x + 1, body.y + (body.h - 5) / 2, body.w - 2, 5);
+        s_sq_fix_id = SK_HOME;
+        ls_sq_key(sf, s_sq_fix, "SET HOME", "from GPS or the map", TUI_GREEN, true);
+        return;
+    }
+    double vlat = lat, vlon = lon;
+    follow_place(body, lat, lon, &vlat, &vlon);
+    ls_map_preview(sf, body, vlat, vlon);
+    ls_map_plot_t plots[ADSB_MAX_TRACKED];
+    const int n = ls_map_preview_air(sf, body, plots, ADSB_MAX_TRACKED);
+    for (int i = 0; i < n && s_nplot < ADSB_MAX_TRACKED; i++)
+        s_plot[s_nplot++] = (radar_plot_t){ (int16_t)plots[i].x, (int16_t)plots[i].y, plots[i].icao };
+    ls_map_preview_labels(sf, body);
+    int fw = body.w * 3, ft = ls_map_tile_px();
+    ls_map_preview_frame(body, &fw, NULL, &ft);
+    ls_sq_range(w, sizeof(w) - 5, 40075.016686 * cos(vlat * M_PI / 180.0) * fw / (ldexp(1.0, ls_map_zoom()) * ft));
+    memcpy(w + strlen(w), " wide", 6);
+    sq_rule(sf, r, t, head, ls_map_render_busy() ? ls_tr("loading map") : w, val);
+    (void)sq_alarm(sf, r, now);
+    s_radar_rect = body;
+}
+
+/* The altitude an aircraft reported, newest at the right, on its own scale. */
+static void sq_climb(tui_surface *sf, tui_rect r, const adsb_aircraft_t *a, uint8_t ink)
+{
+    int lo = INT_MAX, hi = INT_MIN;
+    for (int i = 0; i < 32; i++) {
+        const int v = a->alt_history[i];
+        if (v == ALT_SENTINEL) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (hi < lo) return;
+    if (hi - lo < 300) { const int mid = (hi + lo) / 2; lo = mid - 150; hi = mid + 150; }
+    for (int x = 0; x < r.w; x++) {
+        uint8_t bits = 0;
+        for (int h = 0; h < 2; h++) {
+            const int i = 32 - 2 * r.w + 2 * x + h;
+            const int v = i < 0 ? ALT_SENTINEL : a->alt_history[(a->alt_history_head + i) % 32];
+            if (v != ALT_SENTINEL) bits |= ls_braille_dot((unsigned)((v - lo) * 3 / (hi - lo)), h);
+        }
+        if (bits) ls_braille_put(sf, r, r.x + x, r.y, (int16_t)(0x2800 | bits), ink);
+    }
+}
+
+/* What the receiver decodes, a second a step, as green columns; what it heard
+   and could not read rides over them as yellow dots on its own scale. */
+static void sq_rate(tui_surface *sf, tui_rect r)
+{
+    const uint16_t *good = perf_history_good(), *heard = perf_history_bursts();
+    char l[24], h[24];
+    snprintf(l, sizeof(l), "%d %s", perf_get_msgs_per_sec(), ls_tr("messages/s"));
+    snprintf(h, sizeof(h), "%d %s", perf_get_bursts_per_sec(), ls_tr("heard/s"));
+    sq_rule(sf, r, l, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK), h, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    if (!good || !heard || r.h < 2) return;
+    unsigned pg = 1, ph = 1;
+    for (int i = 0; i < 60; i++) { if (good[i] > pg) pg = good[i]; if (heard[i] > ph) ph = heard[i]; }
+    const unsigned dots = (unsigned)(r.h - 1) * 4;
+    for (int x = 0; x < r.w; x++) {
+        unsigned g[2], b[2];
+        for (int k = 0; k < 2; k++) {
+            const int i = (2 * x + k) * 60 / (2 * r.w);
+            g[k] = good[i] ? 1 + good[i] * (dots - 1) / pg : 0;
+            b[k] = heard[i] ? 1 + heard[i] * (dots - 1) / ph : 0;
+        }
+        for (int y = 0; y < r.h - 1; y++) {
+            const unsigned base = (unsigned)(r.h - 2 - y) * 4;
+            uint8_t bits = 0, mark = 0;
+            for (int k = 0; k < 2; k++) {
+                bits |= ls_braille_column(g[k] > base ? g[k] - base > 4 ? 4 : g[k] - base : 0, k);
+                if (b[k] > base && b[k] <= base + 4) mark |= ls_braille_dot(b[k] - base - 1, k);
+            }
+            if (bits | mark)
+                ls_braille_put(sf, r, r.x + x, r.y + 1 + y, (int16_t)(0x2800 | bits | mark),
+                               TUI_ATTR((bits ? TUI_GREEN : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
+        }
+    }
+}
+
+/* The radio is missing, or with another app. */
+static bool sq_no_radio(char *why, size_t n, bool *gone)
+{
+    const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(LS_RSEL_ADSB);
+    const char *st = adsb_receiver_status();
+    *gone = sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE;
+    if (*gone) { snprintf(why, n, "%s", sdr == LS_RSEL_SDR_GONE ? "RTL-SDR DROPPED OFF" : "NO RTL-SDR"); return true; }
+    if (!(strstr(st, "busy") && strncmp(st, "decoder", 7)) && !strstr(st, "requested elsewhere")) return false;
+    char who[24] = "";
+    if (ls_radios_holder) {
+        static const char *const ids[2] = { LS_RADIO_ENDPOINT_RTL_USB, LS_RADIO_ENDPOINT_HACKRF_USB };
+        for (int i = 0; i < 2 && !who[0]; i++) if (!ls_radios_holder(ids[i], who, sizeof(who))) who[0] = 0;
+    }
+    snprintf(why, n, who[0] ? "%.20s has the radio" : "another app has it", who);
+    return ls_radios_open != NULL;
+}
+
+/* No aircraft: the one thing that would change that, over the message rate. */
+static void sq_nobody(tui_surface *sf, tui_rect r)
+{
+    char why[48];
+    bool gone;
+    if (sq_no_radio(why, sizeof(why), &gone)) {
+        if (s_sq_fix.h > 0) return;      /* SET HOME comes first */
+        s_sq_fix = tui_rect_make(r.x + 1, r.y + r.h - 5, r.w - 2, 5);
+        s_sq_fix_id = gone ? SK_RADIO : SK_RADIOS;
+        ls_sq_key(sf, s_sq_fix, gone ? "PICK RADIO" : "RADIOS", gone && !strcmp(why, "NO RTL-SDR") ? ls_rsel_sdr_need(false) : why, TUI_GREEN, true);
+        return;
+    }
+    sq_rate(sf, r);
+    const char *st = adsb_receiver_status();
+    if (!perf_get_bursts_per_sec() && r.h > 3)
+        tui_put_str(sf, r, r.x + (r.w - (int)strlen(st)) / 2, r.y + r.h / 2, st, LS_ATTR_DIM);
+}
+
+static void sq_list(tui_surface *sf, tui_rect r, int64_t now)
+{
+    static const char DIR[8][3] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+    static const char *const BY[SORT_N] = { "by arrival", "nearest first", "lowest first" };
+    int order[ADSB_MAX_TRACKED];
+    const int n = list_order(order, now), show = (r.h - 1) / 2;
+    if (!n) { sq_nobody(sf, r); return; }
+    double hl = 0, ho = 0;
+    const bool here = radar_center(&hl, &ho, NULL);
+    const uint32_t key = adsb_select_get_icao();
+    int at = -1;
+    for (int i = 0; i < n; i++) if (adsb_state_key(adsb_state_get(order[i])) == key) at = i;
+    s_list_rect = r;
+    if (n > show && ls_drag_scroll(&s_drag, tui_rect_make(r.x, r.y + 1, r.w, show * 2), 2, &s_top, n, show)) s_free = true;
+    if (!s_free) {
+        if (at >= 0 && at < s_top) s_top = at;
+        if (at >= s_top + show) s_top = at - show + 1;
+    }
+    if (s_top > n - show) s_top = n - show;
+    if (s_top < 0) s_top = 0;
+    char t[40], u[24];
+    if (n > show) snprintf(t, sizeof(t), "%d-%d of %d", s_top + 1, s_top + show, n);
+    else snprintf(t, sizeof(t), "%d %s", n, ls_tr("in range"));
+    snprintf(u, sizeof(u), "%d messages/s", perf_get_msgs_per_sec());
+    sq_rule(sf, r, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), sq_view() == SQ_LIST ? ls_tr(BY[s_sort]) : u,
+            TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    if (sq_view() == SQ_LIST) (void)sq_alarm(sf, r, now);
+    for (int k = s_top, y = r.y + 1; k < n && k < s_top + show; k++, y += 2) {
+        const adsb_aircraft_t *a = adsb_state_get(order[k]);
+        if (!a || !a->active) continue;
+        s_row_icao[s_rows++] = adsb_state_key(a);
+        const bool sel = k == at, alarm = emergency_word(order[k], now) != NULL;
+        const bool old = a->altitude_valid && now - a->altitude_ts_us > ADSB_FIELD_STALE_US;
+        const uint8_t hue = alarm ? TUI_RED : alt_hue(a->altitude_valid, a->altitude);
+        const uint8_t ink = TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK), dim = LS_ATTR_DIM;
+        const uint8_t text = sel ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : ink;
+        for (int j = 0; sel && j < 2; j++) tui_put_char(sf, r, r.x, y + j, '|', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        if (a->callsign[0]) snprintf(t, sizeof(t), "%.8s", a->callsign);
+        else snprintf(t, sizeof(t), "%06lX", (unsigned long)a->icao);
+        tui_put_str(sf, r, r.x + 2, y, t, sel ? TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT) : ink);
+        if (a->altitude_valid) snprintf(t, sizeof(t), "%d ft", a->altitude);
+        else snprintf(t, sizeof(t), "-- ft");
+        tui_put_str(sf, r, r.x + 20 - (int)strlen(t), y, t, old ? dim : text);
+        const bool vs = a->vert_rate_valid && (a->vert_rate > 200 || a->vert_rate < -200);
+        if (vs) tui_put_char(sf, r, r.x + 21, y, a->vert_rate > 0 ? '^' : 'v', ink);
+        if (a->velocity_valid) {
+            ls_sq_speed(t, sizeof(t), a->velocity * 1.852);
+            tui_put_str(sf, r, r.x + 31 - (int)strlen(t), y, t, now - a->velocity_ts_us > ADSB_FIELD_STALE_US ? dim : text);
+        }
+        if (here && a->pos_valid) {
+            double brg = 0, nm = 0;
+            bearing_range_nm(hl, ho, a->lat, a->lon, &brg, &nm);
+            ls_sq_range(t, 16, nm * 1.852);
+            snprintf(t + strlen(t), 4, " %s", DIR[((int)(brg + 22.5) / 45) & 7]);
+        } else snprintf(t, sizeof(t), "%s", ls_tr("no place"));
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), y, t, a->pos_valid ? text : dim);
+        /* Under it: who by number, which way, the climb, and how old. */
+        snprintf(t, sizeof(t), "%06lX", (unsigned long)a->icao);
+        tui_put_str(sf, r, r.x + 2, y + 1, t, dim);
+        if (a->heading_valid) {
+            snprintf(u, sizeof(u), "%s %s", ls_tr("flying"), DIR[((a->heading + 22) / 45) & 7]);
+            tui_put_str(sf, r, r.x + 11, y + 1, u, dim);
+        }
+        sq_climb(sf, tui_rect_make(r.x + 22, y + 1, 14, 1), a, TUI_ATTR(hue, TUI_BLACK));
+        int age = (int)((now - a->last_seen_us) / 1000000);
+        snprintf(t, sizeof(t), "%ds", age < 0 ? 0 : age);
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), y + 1, t, age > 15 ? TUI_ATTR(TUI_YELLOW, TUI_BLACK) : dim);
+    }
+    const int used = 1 + (n < show ? n : show) * 2;
+    if (r.h - used >= 4) sq_rate(sf, tui_rect_make(r.x, r.y + used, r.w, r.h - used));
+}
+
+/* Every flight heard since start-up, newest first: who, how high, how near, and
+   under it a line for when it was in range, on one clock for the whole page. */
+static void sq_log(tui_surface *sf, tui_rect r, int64_t now)
+{
+    char t[64], u[24];
+    char why[48];
+    bool gone;
+    if (!s_fl_n) { sq_nobody(sf, r); return; }
+    if (!s_sq_fix.h && !adsb_state_active_count() && r.h >= 8 && sq_no_radio(why, sizeof(why), &gone)) {
+        sq_nobody(sf, r);
+        r.h -= 5;
+    }
+    int order[FL_N];
+    fl_order(order);
+    const int show = (r.h - 1) / 2;
+    s_list_rect = tui_rect_make(0, -1, 0, 0);
+    ls_drag_scroll(&s_log_drag, r, 2, &s_fl_top, s_fl_n, show);
+    if (s_fl_top > s_fl_n - show) s_fl_top = s_fl_n - show;
+    if (s_fl_top < 0) s_fl_top = 0;
+    int64_t from = now;
+    for (int i = 0; i < s_fl_n; i++) if (s_fl[i].first_us < from) from = s_fl[i].first_us;
+    const int64_t span = now - from > 60000000 ? now - from : 60000000;
+    from = now - span;
+    const int mins = (int)(span / 60000000);
+    if (mins < 120) snprintf(u, sizeof(u), "last %d min", mins);
+    else snprintf(u, sizeof(u), "last %d h %02d", mins / 60, mins % 60);
+    snprintf(t, sizeof(t), "%d %s", s_fl_n, ls_tr("FLIGHTS"));
+    const bool said = s_fl_say[0] && now - s_fl_said_us < 5000000;
+    sq_rule(sf, r, said ? s_fl_say : t, TUI_ATTR((said ? TUI_YELLOW : TUI_CYAN) | TUI_BRIGHT, TUI_BLACK), said ? NULL : u,
+            TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    for (int k = s_fl_top, y = r.y + 1; k < s_fl_n && k < s_fl_top + show; k++, y += 2) {
+        const flight_t *x = &s_fl[order[k]];
+        const uint8_t hue = alt_hue(x->alt, x->alt_hi);
+        const bool live = now - x->last_us < 30000000;
+        const uint8_t ink = TUI_ATTR(hue | (live ? TUI_BRIGHT : 0), TUI_BLACK);
+        if (x->callsign[0]) snprintf(t, sizeof(t), "%.8s", x->callsign);
+        else snprintf(t, sizeof(t), "%06lX", (unsigned long)x->icao);
+        tui_put_str(sf, r, r.x + 1, y, t, ink);
+        const time_t at = time(NULL) - (time_t)((now - x->last_us) / 1000000);
+        struct tm tm;
+        const int64_t ago = (now - x->last_us) / 60000000;
+        if (live) snprintf(t, sizeof(t), "%s", ls_tr("in range"));
+        else if (ago < 60) snprintf(t, sizeof(t), "%d min", ago ? (int)ago : 1);
+        else if (at > 1700000000) {
+            localtime_r(&at, &tm);
+            snprintf(t, sizeof(t), "%d:%02d%c", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12, tm.tm_min, tm.tm_hour < 12 ? 'a' : 'p');
+        } else snprintf(t, sizeof(t), "%d min", (int)((now - x->last_us) / 60000000));
+        tui_put_str(sf, r, r.x + 11, y, t, live ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+        if (x->alt) {
+            snprintf(t, sizeof(t), "%d ft", x->alt_hi);
+            tui_put_str(sf, r, r.x + 30 - (int)strlen(t), y, t, ink);
+        }
+        if (x->placed) {
+            ls_sq_range(t, sizeof(t), x->near_nm * 1.852);
+            tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), y, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        }
+        const int half = 2 * (r.w - 2);
+        const int a = (int)((x->first_us - from) * (half - 1) / span), b = (int)((x->last_us - from) * (half - 1) / span);
+        for (int c = 0; c < r.w - 2; c++) {
+            uint8_t bits = 0;
+            for (int h = 0; h < 2; h++) if (2 * c + h >= a && 2 * c + h <= b) bits |= ls_braille_dot(1, h) | ls_braille_dot(2, h);
+            if (bits) ls_braille_put(sf, r, r.x + 1 + c, y + 1, (int16_t)(0x2800 | bits), ink);
+        }
+    }
+    const int used = 1 + (s_fl_n < show ? s_fl_n : show) * 2;
+    if (r.h - used >= 4) sq_rate(sf, tui_rect_make(r.x, r.y + used, r.w, r.h - used));
+}
+
+/* No radio and no place either: the key for each over the flights heard before,
+   or the keys alone when there were none. */
+static bool sq_bare(tui_surface *sf, tui_rect a, int64_t now)
+{
+    double lat, lon;
+    char why[48];
+    bool gone;
+    if (adsb_state_active_count() || radar_center(&lat, &lon, NULL) || !sq_no_radio(why, sizeof(why), &gone)) return false;
+    const int h = s_fl_n ? 4 : (a.h - 1) / 2, y = a.y + a.h - h;
+    if (s_fl_n) {
+        s_sq_fix = tui_rect_make(a.x + 1, y, a.w / 2 - 2, h);
+        s_sq_home = tui_rect_make(a.x + a.w / 2 + 1, y, a.w - a.w / 2 - 2, h);
+    } else {
+        s_sq_fix = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 1 - h);
+        s_sq_home = tui_rect_make(a.x + 1, y, a.w - 2, h);
+    }
+    s_sq_fix_id = gone ? SK_RADIO : SK_RADIOS;
+    ls_sq_key(sf, s_sq_fix, gone ? "PICK RADIO" : "RADIOS", gone && !strcmp(why, "NO RTL-SDR") ? ls_rsel_sdr_need(false) : why, TUI_GREEN, true);
+    ls_sq_key(sf, s_sq_home, "SET HOME", s_fl_n ? "GPS or map" : "from GPS or the map", TUI_CYAN, false);
+    if (s_fl_n) sq_log(sf, tui_rect_make(a.x, a.y, a.w, a.h - h), now);
+    else sq_rule(sf, a, ls_tr("NO FLIGHTS"), TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), why, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
+    return true;
+}
+
+static void draw_square(tui_surface *sf, tui_rect a, const adsb_aircraft_t *sel, int64_t now)
+{
+    static char kept[12], wide[12];
+    const ls_follow_mode_t fm = follow_mode();
+    const ls_sq_key_t follow = { "FOLLOW", TUI_GREEN, fm != LS_FOLLOW_OFF, SK_FOLLOW, ls_follow_name(fm) };
+    static const char *const BY[SORT_N] = { "arrival", "nearest", "lowest" };
+    const int v = sq_view();
+    snprintf(kept, sizeof(kept), v == SQ_LOG ? "%d kept" : "%d", s_fl_n);   /* one of five keys: the number only */
+    snprintf(wide, sizeof(wide), "zoom %d", ls_map_zoom());
+    s_sq_n = 0;
+    s_sq_fix = s_sq_home = s_sq_alarm = tui_rect_make(0, -1, 0, 0);
+#define SQ_KEY(...) s_sq_key[s_sq_n++] = (ls_sq_key_t){ __VA_ARGS__ }
+    if (s_detail || s_weather) {
+        SQ_KEY("<", TUI_CYAN, false, SK_PREV, "previous");
+        SQ_KEY("BACK", TUI_YELLOW, false, SK_BACK, s_weather ? "aircraft" : v == SQ_MAP ? "map" : "list");
+        SQ_KEY(">", TUI_CYAN, false, SK_NEXT, "next");
+    } else if (v == SQ_LOG) {
+        SQ_KEY("MAP", TUI_CYAN, false, SK_VIEW + SQ_BOTH, "and list");
+        SQ_KEY("SAVE", TUI_GREEN, false, SK_SAVE, "to card");
+        SQ_KEY("CLEAR", TUI_RED, false, SK_CLEAR, kept);
+    } else if (v == SQ_MAP) {
+        SQ_KEY("LIST", TUI_CYAN, false, SK_VIEW + SQ_LIST, BY[s_sort]);
+        SQ_KEY("ZOOM -", TUI_YELLOW, false, SK_OUT, wide);
+        SQ_KEY("ZOOM +", TUI_YELLOW, false, SK_IN, wide);
+        s_sq_key[s_sq_n++] = follow;
+    } else {
+        SQ_KEY("MAP", TUI_CYAN, false, SK_VIEW + SQ_MAP, wide);
+        if (v == SQ_LIST) SQ_KEY("SORT", TUI_YELLOW, false, SK_SORT, BY[s_sort]);
+        else SQ_KEY("LIST", TUI_YELLOW, false, SK_VIEW + SQ_LIST, BY[s_sort]);
+        s_sq_key[s_sq_n++] = follow;
+        SQ_KEY("SIDE", TUI_CYAN, s_side, SK_SIDE, "height");
+        SQ_KEY("LOG", TUI_MAGENTA, false, SK_VIEW + SQ_LOG, kept);
+    }
+#undef SQ_KEY
+    s_sq_bar = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+    ls_sq_keys_draw(sf, s_sq_bar, s_sq_key, s_sq_n);
+    a.h -= LS_SQ_KEY_H;
+    /* The map's picture goes with the map, or it shows through the rows. */
+    static bool mapped;
+    const bool map = !s_weather && !s_detail && !s_side && v != SQ_LOG && v != SQ_LIST;
+    if (mapped && !map) ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
+    mapped = map;
+    if (s_weather) draw_weather(sf, a, now);
+    else if (s_detail && sel) draw_detail(sf, a, sel, now);
+    else if (sq_bare(sf, a, now)) return;
+    else if (v == SQ_LOG) sq_log(sf, a, now);
+    else if (s_side) {
+        draw_side(sf, a, now);
+        if (!s_side_rect.w) fk_mid(sf, a, a.y + a.h / 2, FK_B(TUI_YELLOW), "none with a height and a place yet");
+    }
+    else if (v == SQ_MAP) {
+        sq_map(sf, a, now);
+        if (s_nplot || s_sq_fix.h > 0) return;
+        /* Nobody to plot: the rate says whether anything is heard at all. */
+        const int h = sq_no_radio((char[48]){ 0 }, 48, &(bool){ false }) ? 5 : 8;
+        const tui_rect low = tui_rect_make(a.x, a.y + a.h - h, a.w, h);
+        tui_fill(sf, low, ' ', LS_ATTR_DIM);
+        sq_nobody(sf, low);
+    } else if (v == SQ_LIST) sq_list(sf, a, now);
+    else {
+        /* Nobody in range: the last flights take the list's place, and with
+           none of those either the map has all but the key. */
+        const bool empty = !adsb_state_active_count();
+        const int rows = empty && !s_fl_n && sq_no_radio((char[48]){ 0 }, 48, &(bool){ false }) ? a.h - 5 : 11;
+        const tui_rect low = tui_rect_make(a.x, a.y + rows, a.w, a.h - rows);
+        sq_map(sf, tui_rect_make(a.x, a.y, a.w, rows), now);
+        if (empty && s_fl_n) sq_log(sf, low, now);
+        else sq_list(sf, low, now);
+    }
+}
+
+static bool sq_do(int id)
+{
+    switch (id) {
+    case SK_FOLLOW: return key(LS_TK_CHAR, 'f');
+    case SK_IN:     return key(LS_TK_CHAR, '=');
+    case SK_OUT:    return key(LS_TK_CHAR, '-');
+    case SK_HOME:   return key(LS_TK_CHAR, 'h');
+    case SK_RADIO:  return key(LS_TK_CHAR, 'r');
+    case SK_RADIOS: if (ls_radios_open) ls_radios_open(); return true;
+    case SK_PREV:   return key(LS_TK_UP, 0);
+    case SK_NEXT:   return key(LS_TK_DOWN, 0);
+    case SK_SIDE:   return key(LS_TK_CHAR, 'g');
+    case SK_BACK:   s_detail = s_weather = false; return true;
+    case SK_SORT:   s_sort = (s_sort + 1) % SORT_N; s_top = 0; s_free = false; return true;
+    case SK_SAVE:   flights_save(); return true;
+    case SK_CLEAR:  s_fl_n = s_fl_top = 0; return true;
+    default:        if (id >= 0) sq_go(id - SK_VIEW); return true;
+    }
+}
+
+/* A tap the square face owns; the map and the list go on to touch(). */
+static bool sq_touch(int col, int row)
+{
+    if (row >= LS_DECK_ROW) return false;
+    if (hit(s_sq_bar, col, row)) return sq_do(ls_sq_keys_hit(s_sq_bar, s_sq_key, s_sq_n, col, row));
+    if (s_sq_fix.h > 0 && hit(s_sq_fix, col, row)) return sq_do(s_sq_fix_id);
+    if (s_sq_home.h > 0 && hit(s_sq_home, col, row)) return sq_do(SK_HOME);
+    if (s_sq_alarm.h > 0 && row <= s_sq_alarm.y + 1 && col >= s_sq_alarm.x) {
+        adsb_select_set_icao(s_sq_alarm_icao);
+        s_detail = adsb_select_get() != NULL;
+        return true;
+    }
+    return s_log;
+}
+
+/* Sideways: the next aircraft on its own page, otherwise the next view. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (!ls_tui_is_square()) return false;
+    (void)dy; (void)col; (void)row;
+    if (!dx) return false;
+    if (s_detail || s_weather) return key(dx < 0 ? LS_TK_DOWN : LS_TK_UP, 0);
+    sq_go(sq_view() + (dx < 0 ? 1 : -1));
+    return true;
+}
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     const int64_t now = esp_timer_get_time();
@@ -1387,6 +1982,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_radar_rect = tui_rect_make(0, -1, 0, 0);
     s_nplot = 0;
     s_rows = 0;
+    s_side_rect = tui_rect_make(0, -1, 0, 0);
     memset(s_nav, 0, sizeof(s_nav));
     s_tools=tui_rect_make(0,-1,0,0);
     s_radios_key = tui_rect_make(0, -1, 0, 0);
@@ -1400,17 +1996,23 @@ static void draw(tui_surface *sf, tui_rect area)
         {"ZOOM+",NULL,'=',false,false},{"ZOOM-",NULL,'-',false,false},
         ls_rsel_button(LS_RSEL_ADSB),ls_opt_button(&CTX_ADSB)};
     const int ntools=ls_opt_count(&CTX_ADSB)?8:7;
-    int th=ls_tui_compact()?1:ls_tui_is_wide()?3:10;
+    int th=ls_tui_compact()?1:ls_tui_is_square()?0:ls_tui_is_wide()?3:10;
     s_tools=tui_rect_make(area.x,area.y,area.w,th);
     if(!ls_tui_is_wide() && !ls_tui_compact() && s_tools.w>49) {s_tools.x+=(s_tools.w-49)/2;s_tools.w=49;}
     /* Eight across a landscape row leave no room for a value beside its
        label, which the three-row bar needs: the four-row bar gives the value
        its own line rather than cutting RADIO's in half. */
-    if(ls_tui_is_wide() && !ls_btn_compact_fits(s_tools,tools,ntools)) s_tools.h=th=4;
+    if(th && ls_tui_is_wide() && !ls_btn_compact_fits(s_tools,tools,ntools)) s_tools.h=th=4;
+    if(ls_tui_is_square()) {
+        /* The sheet: what is not already a key on the glass. */
+        const ls_btn_t more[]={tools[0],tools[1],{.label="WEATHER",.value="978 MHz",.key='w'},tools[6],tools[7]};
+        ls_btn_bar_raised_slot(sf,s_tools,more,ntools-3,-1,LS_BTN_SLOT_QUICK);
+    } else
     ls_btn_bar_raised_slot(sf,s_tools,tools,ntools,-1,LS_BTN_SLOT_QUICK);
     area.y+=th;area.h-=th;
     }
 
+    if (ls_tui_is_square()) { draw_square(sf, area, sel, now); return; }
     if (ls_tui_compact() && area.h >= 8 && area.w >= 42) {
         /* Desk: the three list keys on the window's last row. */
         const char *labels[] = {"UP prev", (s_detail || s_weather) ? "BACK" : "ENTER info", "DOWN next"};
@@ -1425,7 +2027,7 @@ static void draw(tui_surface *sf, tui_rect area)
         area.h -= 1;
     } else if (area.h >= 18 && area.w >= 42) {
         const int nav_h = ls_tui_is_wide() ? 3 : 5;
-        const bool wide=ls_tui_is_wide();
+        const bool wide=ls_tui_is_wide() && ls_tui_keys_shown();
         const char *labels[] = {wide ? "UP prev" : "PREVIOUS", (s_detail || s_weather) ? "BACK" :
                                wide ? "ENTER info" : "DETAILS", wide ? "DOWN next" : "NEXT"};
         const int step = (area.w - 1) / 3;
@@ -1448,6 +2050,15 @@ static void draw(tui_surface *sf, tui_rect area)
     if (s_weather) { draw_weather(sf, area, now); return; }
     if (s_detail && sel) { draw_detail(sf, area, sel, now); return; }
 
+    if (s_side) {
+        ls_map_preview_leave();          /* its pixels lie under the grid */
+        draw_side(sf, area, now);
+        if (!s_side_rect.w) {
+            ls_panel_box(sf, area, "FROM THE SIDE", TUI_CYAN);
+            fk_mid(sf, area, area.y + area.h / 2, FK_B(TUI_YELLOW), "no aircraft with a height and a place yet");
+        }
+        return;
+    }
     if (s_radar_only) {draw_radar(sf,area);s_radar_rect=area;return;}
 
     /* Landscape places the aircraft list beside the radar. */
@@ -1512,7 +2123,8 @@ static bool key(ls_tk_t k, char ch)
     if(k==LS_TK_CHAR && (ch=='r'||ch=='R')) {ls_rsel_open(LS_RSEL_ADSB,radio_chosen);return true;}
     if(k==LS_TK_CHAR && (ch=='x'||ch=='X') && s_radios_key.w && ls_radios_open) {ls_radios_open();return true;}
     if(k==LS_TK_CHAR && ls_opt_key(&CTX_ADSB,ch)) return true;
-    if(k==LS_TK_CHAR && (ch=='v'||ch=='V')) {s_radar_only=!s_radar_only;s_detail=false;return true;}
+    if(k==LS_TK_CHAR && (ch=='v'||ch=='V')) {s_radar_only=!s_radar_only;s_side=s_detail=false;return true;}
+    if(k==LS_TK_CHAR && (ch=='g'||ch=='G')) {s_side=!s_side;s_radar_only=s_detail=false;return true;}
     if(k==LS_TK_CHAR && (ch=='m'||ch=='M'||ch=='h'||ch=='H')) {
         ls_args_t a={0};ls_val_t out;
         ls_action_call(ch=='m'||ch=='M'?"map.here":"map.home",&a,&out,ls_quick_grant_builtin());
@@ -1585,8 +2197,10 @@ static bool touch(int col, int row)
     /* The map in the desk layout is this one: its taps are handled below. */
     if (desk_layout() && !hit(s_radar_rect, col, row)) return ls_adsb_desk_touch(col, row);
 #endif
-    if(hit(s_tools,col,row)) {
+    if (ls_tui_is_square() && sq_touch(col, row)) return true;
+    if(ls_btn_in_bar(s_tools,LS_BTN_SLOT_QUICK,col,row)) {
         int i=ls_btn_hit_slot(col,row,LS_BTN_SLOT_QUICK);
+        if(ls_tui_is_square()) return i>=0 && i<5 && key(LS_TK_CHAR,"mhwro"[i]);
         if(i>=0 && i<8) return key(LS_TK_CHAR,"mhvf=-ro"[i]);
         return true;
     }
@@ -1624,9 +2238,24 @@ static bool touch(int col, int row)
         return true;
     }
 
+    if (hit(s_side_rect, col, row)) {
+        /* The nearest one picks it, a second tap opens it; a tap on open sky
+           gives the picture the whole pane and back. */
+        int best = -1, near = 7;
+        for (int i = 0; i < s_nside; i++) {
+            const int d = (int)hypot(s_side_plot[i].x - col, (s_side_plot[i].y - row) * 1.8);
+            if (d < near) { near = d; best = i; }
+        }
+        if (best < 0) { s_side = !s_side; s_radar_only = false; return true; }
+        s_free = false;
+        if (adsb_select_get_icao() == s_side_plot[best].icao) s_detail = true;
+        else adsb_select_set_icao(s_side_plot[best].icao);
+        return true;
+    }
+
     if (hit(s_list_rect, col, row)) {
         if (ls_drag_scroll_tap_is_lift(&s_drag)) return true;   /* the end of a drag, not a choice */
-        const int index = row - s_list_rect.y - 2;
+        const int index = ls_tui_is_square() ? (row - s_list_rect.y - 1) / 2 : row - s_list_rect.y - 2;
         if (index >= 0 && index < s_rows) {
             s_free = false;
             adsb_select_set_icao(s_row_icao[index]);
@@ -1678,7 +2307,7 @@ void ls_scr_adsb_map_at(double lat, double lon)
     ls_map_center(lat, lon);
 }
 #endif
-static void leave(void) { s_detail = s_weather = s_log = false; ls_map_preview_leave(); }
+static void leave(void) { s_side = s_detail = s_weather = s_log = false; ls_map_preview_leave(); }
 
 const ls_tui_screen_t ls_scr_adsb = {
     /* an aircraft list with no receiver behind it is an empty table. */
@@ -1690,7 +2319,12 @@ const ls_tui_screen_t ls_scr_adsb = {
     .draw = draw,
     .key = key,
     .touch = touch,
+    .swipe = swipe,
 #if LS_TUI_HAS_COMPACT
     .wheel = true,
 #endif
 };
+
+/* Before the module leaves memory (ls_mod.c). */
+bool ls_adsb_release(void);
+bool ls_adsb_release(void) { ls_rsel_track(LS_RSEL_ADSB, NULL); return true; }

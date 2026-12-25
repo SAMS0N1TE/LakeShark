@@ -33,6 +33,7 @@ typedef struct {
     bool (*ook_active)(void);
     bool (*scanning)(void);
     int (*rx_peek)(void);
+    bool (*rx_no_crc)(void);    /* ls_lora_rx_no_crc for this radio */
     esp_err_t (*rx_hop)(const ls_lora_cfg_t *cfg);
 } ls_radio_lora_t;
 

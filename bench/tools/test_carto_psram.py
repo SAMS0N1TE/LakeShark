@@ -60,7 +60,7 @@ for wide in (False, True):
         for z in (8, 12, 14, 16):
             run(f'cells-{wide}-{fill}-z{z}', dict(LSSIM_CELLS=str(cells),
                 LSSIM_CARTOCORE=fill, LSSIM_CARTO_ZOOM=str(z),
-                LSSIM_CARTO_CENTER='43.45,-71.71875'), wide)
+                LSSIM_CARTO_CENTER='40.9105,-73.828125'), wide)
 run('cells-pan-zoom', dict(LSSIM_CELLS=str(cells), LSSIM_CARTOCORE='smooth',
     LSSIM_CARTO_ZOOM='12'), True, '@left,~3,@right,~3,@up,~3,10:25,~3,30:25,~3')
 run('cells-touch-tracks', dict(LSSIM_CELLS=str(cells), LSSIM_CARTOCORE='smooth',
@@ -89,7 +89,7 @@ missing = out / 'missing'
 for name in ('index.cci', 'overview.ctile', '8-77-93.ctile'):
     shutil.copyfile(cells / name, missing / 'cells' / name)
 run('cells-missing-neighbor', dict(LSSIM_CARTO_DIR=str(missing), LSSIM_CARTOCORE='braille',
-    LSSIM_CARTO_ZOOM='12', LSSIM_CARTO_CENTER='43.45,-71.71875'), True)
+    LSSIM_CARTO_ZOOM='12', LSSIM_CARTO_CENTER='40.9105,-73.828125'), True)
 run('cells-low-memory', dict(LSSIM_CELLS=str(cells), LSSIM_CARTOCORE='smooth',
     LSSIM_CARTO_PSRAM_FREE=str(6 * 1024 * 1024)), success=False)
 run('cells-fragmented', dict(LSSIM_CELLS=str(cells), LSSIM_CARTOCORE='smooth',

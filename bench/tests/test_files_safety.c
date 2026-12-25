@@ -21,6 +21,10 @@ static int test_mkdir(const char *path);
 #define ferror test_ferror
 #define rename test_rename
 #include "../../components/apps/tui/screens/ext/scr_files.c"
+
+void ls_tui_geometry(int *c, int *r, int *w, int *h) { if (c) *c = 0; if (r) *r = 0; if (w) *w = 0; if (h) *h = 0; }
+void ls_tui_image(tui_rect cells, const uint16_t *px, int w, int h, uint32_t serial) { (void)cells; (void)px; (void)w; (void)h; (void)serial; }
+bool ls_sdcard_size(uint64_t *total, uint64_t *free_bytes) { *total = 1000; *free_bytes = 400; return true; }
 #undef stat
 #undef fopen
 #undef rec_file_open_new
@@ -94,12 +98,14 @@ bool ls_scr_rec_replay_file(const char *p, const subghz_file_t *f, const int32_t
 /* Browser tests isolate the transfer page and directory router. */
 void ls_locker_page_enter(bool send, void (*options)(void)) { (void)send; (void)options; }
 void ls_locker_page_options(void) {}
+int ls_locker_page_tab(int col, int row) { (void)col; (void)row; return -1; }
 void ls_locker_page_draw(tui_surface *sf, tui_rect area) { (void)sf; (void)area; }
 bool ls_locker_page_key(ls_tk_t key, char ch) { (void)key; (void)ch; return false; }
 bool ls_locker_page_touch(int col, int row) { (void)col; (void)row; return false; }
 bool ls_app_take_page(ls_app_page_t page) { (void)page; return false; }
 static int shown_screen,returned;
 void ls_tui_screen_show(int id) {shown_screen=id; if (id == 1) enter();}
+void ls_tui_screen_title(const char *word) {(void)word;}
 int ls_tui_screen_current(void){return 0;}
 int ls_tui_screen_count(void){return 2;}
 const char *ls_tui_screen_name(int id){return id==1?"FILES":"P25";}

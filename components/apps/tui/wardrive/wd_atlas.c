@@ -175,6 +175,7 @@ static acc_t *AC;
 static struct { uint8_t kind, addr[6], named; uint32_t seen; } *FL;
 static uint32_t *DIRTY, *CHECKED;
 static uint8_t *BUF_LOAD, *BUF_KNOWN, *BUF_JOB;
+static char *s_vbuf;                    /* the import's file buffer */
 static pend_t *PD;
 static uint16_t *PH;
 static int npend;
@@ -1109,7 +1110,8 @@ static bool id_load(void)
     FILE *f = fopen(p, "r");
     if (!f && errno != ENOENT) return false;
     unsigned v = 0;
-    if (f) { if (fscanf(f, "%8x", &v) != 1) v = 0; fclose(f); }
+    char hex[9];        /* not fscanf: the image would carry newlib's whole float scanner for it */
+    if (f) { if (fgets(hex, sizeof(hex), f)) v = (unsigned)strtoul(hex, NULL, 16); fclose(f); }
     if (!v) {
         uint32_t h = entropy() * 2654435761u;
         h ^= hash_str(wd_feed_board()) ^ hash_str(A.dir) * 31u;
@@ -2125,9 +2127,8 @@ static bool imp_open(const char *ext)
     IM.f = fopen(path, "r");
     IM.size = IM.read = 0;
     if (!IM.f) return false;
-    static char *vbuf;
-    if (!vbuf) vbuf = wd_feed_alloc(16384);
-    if (vbuf) setvbuf(IM.f, vbuf, _IOFBF, 16384);
+    if (!s_vbuf) s_vbuf = wd_feed_alloc(16384);
+    if (s_vbuf) setvbuf(IM.f, s_vbuf, _IOFBF, 16384);
     struct stat st;
     if (!stat(path, &st)) IM.size = (long)st.st_size;
     return true;
@@ -2238,25 +2239,23 @@ static void import_step(void)
                 const uint8_t kind = !strcmp(ty, "drone") ? WD_DRONE : WD_CELL;
                 const char *db = strstr(desc, "strongest ");
                 uint8_t a[6] = { 0x02, kind, 0, 0, 0, 0 };
-                unsigned e, pci;
-                if (kind == WD_CELL && sscanf(nm, "LTE %u PCI %u", &e, &pci) == 2) {
-                    a[0] = a[1] = 0;
-                    a[2] = (uint8_t)(e >> 8); a[3] = (uint8_t)e; a[4] = (uint8_t)(pci >> 8); a[5] = (uint8_t)pci;
-                } else {
+                if (kind != WD_CELL || !(wd_replay_cell_addr(desc, a) || wd_replay_cell_addr(nm, a))) {
                     const uint32_t h = hash_str(nm);
                     a[2] = (uint8_t)(h >> 24); a[3] = (uint8_t)(h >> 16); a[4] = (uint8_t)(h >> 8); a[5] = (uint8_t)h;
                 }
                 imp_seen(kind, a, nm, db ? atoi(db + 10) : -90, lat, lon, u > 0 ? (uint32_t)u : 0, WD_RADIO_C6);
             } else {
                 if (!strncmp(line, "WigleWifi", 9) || !strncmp(line, "MAC,", 4)) continue;
-                char *fl[12];
-                if (wd_replay_csv_fields(line, fl, 12) < 11) continue;
+                char *fl[WD_CSV_FIELDS];
+                const int sh = wd_replay_csv_shift(wd_replay_csv_fields(line, fl, WD_CSV_FIELDS));
+                if (sh < 0) continue;
+                const char *ty = fl[sh ? 13 : 10];
                 uint8_t a[6];
                 if (!parse_mac(fl[0], a)) continue;
                 const long t = wd_replay_utc(fl[3]);
-                const double lat = strtod(fl[6], NULL), lon = strtod(fl[7], NULL);
-                const uint8_t kind = !strncmp(fl[10], "BLE", 3) || !strncmp(fl[10], "BT", 2) ? WD_BLE : WD_WIFI;
-                imp_seen(kind, a, fl[1], atoi(fl[5]), lat, lon, t > 0 ? (uint32_t)t : 0, WD_RADIO_C6);
+                const double lat = strtod(fl[6 + sh], NULL), lon = strtod(fl[7 + sh], NULL);
+                const uint8_t kind = !strncmp(ty, "BLE", 3) || !strncmp(ty, "BT", 2) ? WD_BLE : WD_WIFI;
+                imp_seen(kind, a, fl[1], atoi(fl[5 + sh]), lat, lon, t > 0 ? (uint32_t)t : 0, WD_RADIO_C6);
                 if (!IM.track) imp_point(lat, lon, t > 0 ? (uint32_t)t : 0);
             }
         }
@@ -2417,6 +2416,18 @@ void wd_atlas_pins_free(void)
 }
 
 uint32_t wd_atlas_cell_count(void) { return A.state == WD_ATLAS_READY ? A.ncells : 0; }
+
+int wd_atlas_batch(int *cursor, wd_atlas_sample_t *out, int cap)
+{
+    if (!C || A.state != WD_ATLAS_READY) return 0;
+    int n = 0;
+    while (*cursor < CELL_CAP && n < cap) {
+        const int i = (*cursor)++;
+        if (C[i].used && C[i].visits)
+            out[n++] = (wd_atlas_sample_t){ C[i].cx, C[i].cy, C[i].visits };
+    }
+    return n;
+}
 
 int wd_atlas_cells_each(void (*cb)(int32_t cx, int32_t cy, uint16_t visits, uint8_t mask, void *ctx), void *ctx)
 {
@@ -2788,5 +2799,24 @@ void wd_atlas_reload(void)
     wd_unlock();
     io_unlock();
 }
+
+/* WARDRIVE leaves memory, and nothing runs in it: every table goes back, some 900 KB.
+   If it stays after all, the next step loads the atlas again. */
+void wd_atlas_end(void)
+{
+    wd_atlas_reload();
+    wd_atlas_pins_free();
+    void *all[] = { C, RU, RT, KN, RG, AC, FL, DIRTY, CHECKED, BUF_LOAD, BUF_KNOWN, BUF_JOB, s_vbuf };
+    C = NULL; RU = NULL; RT = NULL; KN = NULL; RG = NULL; AC = NULL; FL = NULL;
+    DIRTY = CHECKED = NULL; BUF_LOAD = BUF_KNOWN = BUF_JOB = NULL; s_vbuf = NULL;
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) wd_feed_free(all[i]);
+#ifdef ESP_PLATFORM
+    if (s_io) vSemaphoreDelete(s_io);
+    s_io = NULL;
+#endif
+}
+
+/* Not loaded, or given back: nothing in it that could be lost. */
+bool wd_atlas_empty(void) { return A.state == WD_ATLAS_OFF && !C; }
 
 uint32_t wd_atlas_board(void) { return A.state == WD_ATLAS_READY ? A.id : 0; }

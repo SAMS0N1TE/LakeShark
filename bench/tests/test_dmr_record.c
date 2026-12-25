@@ -7,7 +7,9 @@
  * archive writer pumped after every burst the way its task would run. The
  * promise under test is the one the DMR screen makes: a clear call is kept,
  * and nothing of an encrypted one - or of voice that nothing has identified -
- * ever reaches the card, not even as a temporary file. */
+ * ever reaches the card, not even as a temporary file. The single exception
+ * is a call a Basic Privacy key descrambled, and only with the operator's
+ * own switch on. */
 
 #include "ls_test.h"
 
@@ -17,6 +19,7 @@
 #include "dmr_app.h"
 #include "dmr_gen.h"
 #include "dmr_listen.h"
+#include "dmr_voice.h"
 #include "dmr_watch.h"
 #include "esp_timer.h"
 
@@ -282,6 +285,7 @@ LS_CASE(a_clear_call_is_recorded_with_its_identity)
     LS_EQ_UINT(e.meta.talkgroup, TG);
     LS_EQ_UINT(e.meta.source, SRC);
     LS_EQ_UINT(e.meta.rate, 8000);
+    LS_CHECK_MSG(!e.meta.descrambled, "a clear call was marked as descrambled");
     /* Three superframes are 18 bursts of 60 ms. */
     LS_CHECK_MSG(e.duration_ms >= 900, "only %u ms kept", (unsigned)e.duration_ms);
 
@@ -369,6 +373,61 @@ LS_CASE(an_encrypted_call_never_reaches_the_card)
     }
 }
 
+LS_CASE(a_basic_privacy_call_is_kept_only_when_asked_for)
+{
+    /* The one exception to the case above, and it takes three things at
+       once: the noise switch, a key, and the operator saying to keep what
+       the key produced. Drop any of them and the promise above holds. */
+    uint8_t id[9];
+    lc9_of(TG, SRC, 0x40, id);        /* privacy in the service options */
+
+    static const struct {
+        bool hear, key, keep, written;
+        const char *what;
+    } CASES[] = {
+        { true,  true,  true,  true,  "a key, heard, and asked for" },
+        { true,  true,  false, false, "not asked for" },
+        { true,  false, true,  false, "no key" },
+        { false, true,  true,  false, "muted" },
+    };
+
+    for (unsigned i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        start();
+        hear_encrypted(CASES[i].hear);
+        dmr_voice_set_bp_key(CASES[i].key ? 42u : 0u);
+        call_archive_set_option(CALL_OPT_DMR_BP, CASES[i].keep ? 1 : 0);
+        const int before = call_archive_count();
+        const unsigned files = s_most_files;
+
+        lc_burst(1, id);
+        for (unsigned s = 0; s < 3; s++) superframe(id, true, false);
+        lc_burst(2, id);
+        quiet(20);
+        finish();
+
+        if (CASES[i].written) {
+            LS_CHECK_MSG(call_archive_count() == before + 1,
+                         "%s: the call was not kept", CASES[i].what);
+            call_entry_t e;
+            LS_CHECK(call_archive_entry(0, &e));
+            LS_EQ_UINT(e.meta.talkgroup, TG);
+            LS_EQ_UINT(e.meta.source, SRC);
+            LS_CHECK_MSG(e.meta.descrambled,
+                         "%s: kept without the mark that a key was applied",
+                         CASES[i].what);
+        } else {
+            LS_CHECK_MSG(s_most_files == files, "%s: %u file(s) appeared on the card",
+                         CASES[i].what, s_most_files - files);
+            LS_CHECK_MSG(call_archive_count() == before,
+                         "%s: the call was kept", CASES[i].what);
+        }
+    }
+
+    /* Back to the standing promise, for whatever case runs next. */
+    dmr_voice_set_bp_key(0);
+    call_archive_set_option(CALL_OPT_DMR_BP, 0);
+}
+
 LS_CASE(voice_that_nothing_has_identified_never_reaches_the_card)
 {
     /* A system that encrypts its link control: no header, garbage where the
@@ -409,6 +468,65 @@ LS_CASE(voice_that_nothing_has_identified_never_reaches_the_card)
     LS_EQ_INT(call_archive_count(), before);
 }
 
+LS_CASE(a_basic_privacy_call_with_no_readable_identity_is_kept_when_asked_for)
+{
+    /* What a live encrypted repeater sends: voice followed cleanly and heard
+       through the activity fallback, while neither the header nor the
+       embedded LC ever passes its check. Nothing names such a call, so the
+       operator's three switches are all there is to go by - and with any of
+       them off, it stays off the card like other unidentified voice. */
+    static const struct {
+        bool hear, key, keep, written;
+        const char *what;
+    } CASES[] = {
+        { true,  true,  true,  true,  "a key, heard, and asked for" },
+        { true,  true,  false, false, "not asked for" },
+        { true,  false, true,  false, "no key" },
+        { false, true,  true,  false, "muted" },
+    };
+
+    for (unsigned i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        start();
+        hear_encrypted(CASES[i].hear);
+        dmr_voice_set_bp_key(CASES[i].key ? 42u : 0u);
+        call_archive_set_option(CALL_OPT_DMR_BP, CASES[i].keep ? 1 : 0);
+        const int before = call_archive_count();
+        const unsigned files = s_most_files;
+
+        for (unsigned s = 0; s < 6; s++) superframe(NULL, true, false);
+        quiet(20);
+
+        dmr_watch_t w;
+        LS_CHECK(dmr_watch_get(&w));
+        LS_CHECK_MSG(!w.call[0].have_lc, "%s: something named the call", CASES[i].what);
+        LS_CHECK_MSG(w.voice_bursts >= 5 * 5, "%s: only %u voice bursts were followed",
+                     CASES[i].what, (unsigned)w.voice_bursts);
+        /* Closed by the voice stopping, not by the switch going off. */
+        LS_CHECK_MSG(!call_archive_busy(), "%s: the file was left open", CASES[i].what);
+        finish();
+
+        if (CASES[i].written) {
+            LS_CHECK_MSG(call_archive_count() == before + 1,
+                         "%s: %d recordings, wanted one", CASES[i].what,
+                         call_archive_count() - before);
+            call_entry_t e;
+            LS_CHECK(call_archive_entry(0, &e));
+            LS_EQ_UINT(e.meta.talkgroup, 0);
+            LS_EQ_UINT(e.meta.source, 0);
+            LS_CHECK_MSG(e.meta.descrambled, "%s: kept without the BP mark", CASES[i].what);
+            LS_CHECK_MSG(e.duration_ms >= 1500, "only %u ms kept", (unsigned)e.duration_ms);
+        } else {
+            LS_CHECK_MSG(s_most_files == files, "%s: %u file(s) appeared on the card",
+                         CASES[i].what, s_most_files - files);
+            LS_CHECK_MSG(call_archive_count() == before,
+                         "%s: the call was kept", CASES[i].what);
+        }
+    }
+
+    dmr_voice_set_bp_key(0);
+    call_archive_set_option(CALL_OPT_DMR_BP, 0);
+}
+
 /* A 3.5.4 board's saved options: everything but the DMR switch, which that
    release did not have. */
 static bool saved_before_dmr(void *context, int option, int32_t *value)
@@ -435,8 +553,14 @@ LS_CASE(nothing_is_heard_or_recorded_until_asked)
        rather than reading a key that is not there as off. */
     LS_CHECK_MSG(call_archive_option(CALL_OPT_DMR) == 1,
                  "DMR recording is not on by default, as P25 and FM are");
+    /* Keeping what a Basic Privacy key descrambled is the exception, so it
+       starts off and an older board's settings leave it off. */
+    LS_CHECK_MSG(call_archive_option(CALL_OPT_DMR_BP) == 0,
+                 "keeping BP decoded calls is on by default");
+    LS_CHECK_MSG(dmr_voice_bp_key() == 0, "a Basic Privacy key is set by default");
     call_archive_test_load_options(saved_before_dmr, NULL);
     LS_EQ_INT(call_archive_option(CALL_OPT_DMR), 1);
+    LS_EQ_INT(call_archive_option(CALL_OPT_DMR_BP), 0);
     LS_EQ_INT(call_archive_option(CALL_OPT_MIN_MS), 700);
 
     archive_start();

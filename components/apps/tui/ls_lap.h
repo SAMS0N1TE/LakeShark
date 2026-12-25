@@ -41,9 +41,15 @@ int ls_lap_scan_file(const char *path); /* boot scan, no execution */
 int ls_lap_scan_internal(void);
 /* Links a firmware module (ls_mod.c) with its own symbol resolver, sharing
    the app loader's link stack. `elf` is an esp_elf_t. 0 on success; on a
-   failure `why` says what went wrong (loader error, link memory, timeout). */
+   failure `why` says what went wrong (loader error, link memory, timeout).
+   After LS_LAP_LINK_LOST the link task is still at work somewhere: elf is
+   empty, and data must never be freed. */
+#define LS_LAP_LINK_LOST (-1000)
 int ls_lap_link_module(void *elf, const uint8_t *data, uintptr_t (*resolver)(const char *), char *why,
                        size_t cap);
+/* The memory links run on, kept between them: full of the last link's
+   addresses, which mean nothing (ls_mod_refs.h). */
+void ls_lap_link_stack(const void **at, size_t *size);
 /* Bytes of the link stack the last link never touched. */
 unsigned ls_lap_link_spare(void);
 /* Worker/console only: stream SHA256 + verify signature without executing code. */
@@ -53,6 +59,9 @@ const ls_lap_info_t *ls_lap_at(int index);
 const ls_lap_info_t *ls_lap_by_id(const char *id);
 const char (*ls_lap_icon_art(const char *id))[LAP_ICON_W + 1];
 const ls_lap_status_t *ls_lap_status(void);
+/* An app that may receive is on the screen, or a background one searches for
+   cells: whatever keeps a receiver busy by itself steps aside. Any task. */
+bool ls_lap_wants_receiver(void);
 const char *ls_lap_last_crash(void);
 /* Explicit UI confirmation; the UI supplies its own tap/ask screen. */
 bool ls_lap_confirm(const char *id);

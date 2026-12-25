@@ -5,7 +5,7 @@ LS_CASE(sd_profiles_preserve_large_lists_and_recover_backup)
 {
     ls_test_mkdir(LS_SCAN_SD_ROOT);
     static scan_channel_t rows[SCAN_MAX_CHANNELS], loaded[SCAN_MAX_CHANNELS];
-    for(int i=0;i<SCAN_MAX_CHANNELS;i++) rows[i]=(scan_channel_t){.name="Channel",.freq_hz=154785000+i,.flags=SCAN_FLAG_ENABLED};
+    for(int i=0;i<SCAN_MAX_CHANNELS;i++) rows[i]=(scan_channel_t){.name="Channel",.freq_hz=155000000+i,.flags=SCAN_FLAG_ENABLED};
     rows[0].mode=SCAN_MODE_NFM;
     rows[0].rsv=2;
     rows[0].flags |= SCAN_FLAG_TONE_HIGH;

@@ -645,9 +645,54 @@
     "reason": "Replays the pcapng named by LAPSIM_CAPTURE (LINKTYPE 127 to Wi-Fi, 256 to Bluetooth) at the file pace; LAPSIM_CAPTURE_PACE=0 delivers as fast as polled, LAPSIM_CAPTURE_JOINED=1 models a joined network. No file: NO_FILE. Never synthesises frames. Board Wi-Fi capture needs coprocessor firmware that forwards monitor frames. See CAPTURE.md."
   },
   {
+    "name": "lap_cell_bands",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_check_text",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_levels",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_operator",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
     "name": "lap_cell_px",
     "status": "limited",
     "reason": "Host theme/cell metrics fallback; glass text is rendered as ordinary cells."
+  },
+  {
+    "name": "lap_cell_serial",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_start",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_status",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cell_stop",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
+  },
+  {
+    "name": "lap_cells",
+    "status": "faked",
+    "reason": "The real book of cells (cell_book.c) filled by a made-up walk: eight cells on six channels, one look every 400 ms, levels that swing with the host compass. LAPSIM_RADIO=none or LAPSIM_SCRIPT cellrx=0 takes the RTL-SDR away. Nothing is received; the search, its timing and SIB1 need the board. See CELLS.md."
   },
   {
     "name": "lap_channels_query",
@@ -915,6 +960,11 @@
     "reason": "Shared per-app queue with the synthetic peer: MTU 247 for apps that read with buffers over 20 bytes, long reads and notifications, pairing with a number check (code 123456), write without response. LAPSIM_SCRIPT bleauth=1, blepasskey=2|4|0, blesecreq=AUTHREQ, blereadlen=N, blenotifylen=N. Real pairing, bond storage and MTU/PHY values need a peer on the board."
   },
   {
+    "name": "lap_geo_range",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
     "name": "lap_gps",
     "status": "faked",
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
@@ -943,6 +993,26 @@
     "name": "lap_haptic",
     "status": "limited",
     "reason": "Queue/count/log behavior only; no speaker, receiver PCM or haptic hardware; host drains immediately."
+  },
+  {
+    "name": "lap_hear_start",
+    "status": "faked",
+    "reason": "The shared app layer over made-up senders that move with the clock (bench/shims/ls_heard_sim.c): three weather sensors, a balloon, two dogs. LSSIM_HEARD=none refuses every start, busy is a board whose owner runs an experiment, newer one with a kind the app does not know. No RF."
+  },
+  {
+    "name": "lap_hear_status",
+    "status": "faked",
+    "reason": "The shared app layer over made-up senders that move with the clock (bench/shims/ls_heard_sim.c): three weather sensors, a balloon, two dogs. LSSIM_HEARD=none refuses every start, busy is a board whose owner runs an experiment, newer one with a kind the app does not know. No RF."
+  },
+  {
+    "name": "lap_hear_stop",
+    "status": "faked",
+    "reason": "The shared app layer over made-up senders that move with the clock (bench/shims/ls_heard_sim.c): three weather sensors, a balloon, two dogs. LSSIM_HEARD=none refuses every start, busy is a board whose owner runs an experiment, newer one with a kind the app does not know. No RF."
+  },
+  {
+    "name": "lap_heard",
+    "status": "faked",
+    "reason": "The shared app layer over made-up senders that move with the clock (bench/shims/ls_heard_sim.c): three weather sensors, a balloon, two dogs. LSSIM_HEARD=none refuses every start, busy is a board whose owner runs an experiment, newer one with a kind the app does not know. No RF."
   },
   {
     "name": "lap_hid_device_close",
@@ -1060,6 +1130,21 @@
     "reason": "Shared copied notice/launch broker, bounded topic mailboxes and per-instance storage/UI state; API 2.6 subscriptions/notices expire on unload while 2.5 persistence is retained. LAPSIM_SCRIPT desktop/pick/pickcancel/notice fixtures. FAT durability, actual viewer lifecycle and trusted launcher need board checks. PC URL/save requests negotiate desk1; bounded copied files and scripted completions; real OS dialogs/USB/RF need hardware verification."
   },
   {
+    "name": "lap_jpeg_decode",
+    "status": "limited",
+    "reason": "The board's own checks, scaling and edge handling around a software codec (bench/shims/ls_lap_jpeg_sim.c): the same pictures, other bytes and another speed than the chip. See JPEG.md."
+  },
+  {
+    "name": "lap_jpeg_encode",
+    "status": "limited",
+    "reason": "The board's own checks, scaling and edge handling around a software codec (bench/shims/ls_lap_jpeg_sim.c): the same pictures, other bytes and another speed than the chip. See JPEG.md."
+  },
+  {
+    "name": "lap_jpeg_info",
+    "status": "limited",
+    "reason": "The board's own checks, scaling and edge handling around a software codec (bench/shims/ls_lap_jpeg_sim.c): the same pictures, other bytes and another speed than the chip. See JPEG.md."
+  },
+  {
     "name": "lap_keep_awake",
     "status": "limited",
     "reason": "Host display/power stubs; immersive only with LSSIM_IMMERSIVE=1."
@@ -1105,9 +1190,54 @@
     "reason": "Synthetic SIM radio with LoRa packets, 802.15.4 frames and a deterministic RSSI sweep. See RADIO_IO.md."
   },
   {
+    "name": "lap_map_at",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_cell",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_draw",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_last",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_mark",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
     "name": "lap_map_node",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_map_path",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_ring",
+    "status": "real",
+    "reason": "MAP's own renderer over the archives in sdcard/maps beside lssim. Other bench programs have no MAP screen: LAP_RX_EUNSUPPORTED. See MAPS.md."
+  },
+  {
+    "name": "lap_map_things",
+    "status": "limited",
+    "reason": "MAP's own memory of what was heard, over whatever the simulator feeds it; LSSIM_MAPKIT=MINUTES makes up a past, LSSIM_EMPTY=1 with LSSIM_HOME=none hears nothing. Empty in other bench programs. See MAPS.md."
+  },
+  {
+    "name": "lap_map_track",
+    "status": "limited",
+    "reason": "MAP's own memory of what was heard, over whatever the simulator feeds it; LSSIM_MAPKIT=MINUTES makes up a past, LSSIM_EMPTY=1 with LSSIM_HOME=none hears nothing. Empty in other bench programs. See MAPS.md."
   },
   {
     "name": "lap_mdns_browse",
@@ -1128,6 +1258,16 @@
     "name": "lap_mdns_stop",
     "status": "limited",
     "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
+  },
+  {
+    "name": "lap_menu_bar",
+    "status": "real",
+    "reason": "The board's own menu bar and popup, in the simulator's desktop: `lsdk sim APP --desk`. Off the desktop lap_menu_bar answers LAP_SYS_EUNSUPPORTED, as on the handheld. See MENUS.md."
+  },
+  {
+    "name": "lap_menu_is_open",
+    "status": "real",
+    "reason": "The board's own menu bar and popup, in the simulator's desktop: `lsdk sim APP --desk`. Off the desktop lap_menu_bar answers LAP_SYS_EUNSUPPORTED, as on the handheld. See MENUS.md."
   },
   {
     "name": "lap_mesh_advert",
@@ -1213,6 +1353,81 @@
     "name": "lap_mixer_write",
     "status": "limited",
     "reason": "Shared mixer, PCM queues and WAV file parsing/recording; synthetic microphone; no host speaker. Hardware codec arbitration, mic indicator and real-time timing require board tests."
+  },
+  {
+    "name": "lap_mixrf_activity",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_burst",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_level",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_listen",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_nfc",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_nfc_point",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_packet",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_packets",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_row",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_spectrum",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_spi",
+    "status": "limited",
+    "reason": "The firmware's own list of what may be written (ls_mixrf_raw.h) over a register model of the CC1101, nRF24 and ST25R3916: reset values, the worker's settings, and RSSI, frequency error and power detector that follow the made-up air. No RF. See CHIPS.md."
+  },
+  {
+    "name": "lap_mixrf_spi_result",
+    "status": "limited",
+    "reason": "The firmware's own list of what may be written (ls_mixrf_raw.h) over a register model of the CC1101, nRF24 and ST25R3916: reset values, the worker's settings, and RSSI, frequency error and power detector that follow the made-up air. No RF. See CHIPS.md."
+  },
+  {
+    "name": "lap_mixrf_status",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_stop",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_mixrf_sweep",
+    "status": "limited",
+    "reason": "The shared app layer with the firmware's ownership rules and limits, over readings worked out from the clock (bench/shims/ls_mixrf_sim.c): the same run gives the same picture, no RF. LSSIM_MIXRF or LAPSIM_SCRIPT mixrf=card|reader|none|busy|blank|wait picks a state. See RADIO_IO.md."
   },
   {
     "name": "lap_motion",
@@ -1330,6 +1545,11 @@
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
   {
+    "name": "lap_observe_v1",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
     "name": "lap_operation_close",
     "status": "limited",
     "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
@@ -1373,6 +1593,11 @@
     "name": "lap_packet_status",
     "status": "limited",
     "reason": "Shared bounded radio-I/O queues, framed SD files and replay; scripted synthetic radio/NFC backend, no RF. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_pages_read",
+    "status": "limited",
+    "reason": "The board's own logs. LSSIM_TALK=p25, dmr or nxdn fills the calls and LSSIM_PAGER=2 the pages, once that page has been open. Empty in other bench programs. See RADIO_IO.md."
   },
   {
     "name": "lap_palette",
@@ -1518,6 +1743,26 @@
     "name": "lap_random",
     "status": "faked",
     "reason": "Deterministic host random/frame/virtual clock source; not hardware entropy or real-time scheduling."
+  },
+  {
+    "name": "lap_range_read",
+    "status": "faked",
+    "reason": "The shared app layer over a made-up other board that somebody carries 85 m away and back (bench/shims/ls_range_sim.c), with the scatter measured on two real boards. LSSIM_RANGE=none is a board without an LR2021, alone nobody answers, busy a taken radio. No RF."
+  },
+  {
+    "name": "lap_range_start",
+    "status": "faked",
+    "reason": "The shared app layer over a made-up other board that somebody carries 85 m away and back (bench/shims/ls_range_sim.c), with the scatter measured on two real boards. LSSIM_RANGE=none is a board without an LR2021, alone nobody answers, busy a taken radio. No RF."
+  },
+  {
+    "name": "lap_range_status",
+    "status": "faked",
+    "reason": "The shared app layer over a made-up other board that somebody carries 85 m away and back (bench/shims/ls_range_sim.c), with the scatter measured on two real boards. LSSIM_RANGE=none is a board without an LR2021, alone nobody answers, busy a taken radio. No RF."
+  },
+  {
+    "name": "lap_range_stop",
+    "status": "faked",
+    "reason": "The shared app layer over a made-up other board that somebody carries 85 m away and back (bench/shims/ls_range_sim.c), with the scatter measured on two real boards. LSSIM_RANGE=none is a board without an LR2021, alone nobody answers, busy a taken radio. No RF."
   },
   {
     "name": "lap_record_mark",
@@ -1920,6 +2165,21 @@
     "reason": "Host snapshots or scripted synthetic input; no hardware acquisition."
   },
   {
+    "name": "lap_talk_read",
+    "status": "limited",
+    "reason": "The board's own logs. LSSIM_TALK=p25, dmr or nxdn fills the calls and LSSIM_PAGER=2 the pages, once that page has been open. Empty in other bench programs. See RADIO_IO.md."
+  },
+  {
+    "name": "lap_talk_seq",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_tcp_accept",
+    "status": "limited",
+    "reason": "Real sockets on 127.0.0.1 only: a browser on this PC reaches the app. The board's question is answered with LAPSIM_SCRIPT dialogpick=1 (yes) or 0. See SERVER.md."
+  },
+  {
     "name": "lap_tcp_close",
     "status": "limited",
     "reason": "Real nonblocking host IPv4 sockets and worker lifecycle; host DNS/Wi-Fi and wall-clock timing differ."
@@ -1928,6 +2188,16 @@
     "name": "lap_tcp_connect",
     "status": "limited",
     "reason": "Real nonblocking host IPv4 sockets and worker lifecycle; host DNS/Wi-Fi and wall-clock timing differ."
+  },
+  {
+    "name": "lap_tcp_finish",
+    "status": "limited",
+    "reason": "Real sockets on 127.0.0.1 only: a browser on this PC reaches the app. The board's question is answered with LAPSIM_SCRIPT dialogpick=1 (yes) or 0. See SERVER.md."
+  },
+  {
+    "name": "lap_tcp_listen",
+    "status": "limited",
+    "reason": "Real sockets on 127.0.0.1 only: a browser on this PC reaches the app. The board's question is answered with LAPSIM_SCRIPT dialogpick=1 (yes) or 0. See SERVER.md."
   },
   {
     "name": "lap_tcp_recv",
@@ -1943,6 +2213,11 @@
     "name": "lap_tcp_state",
     "status": "limited",
     "reason": "Real nonblocking host IPv4 sockets and worker lifecycle; host DNS/Wi-Fi and wall-clock timing differ."
+  },
+  {
+    "name": "lap_tcp_unsent",
+    "status": "limited",
+    "reason": "Real sockets on 127.0.0.1 only: a browser on this PC reaches the app. The board's question is answered with LAPSIM_SCRIPT dialogpick=1 (yes) or 0. See SERVER.md."
   },
   {
     "name": "lap_text_input",
@@ -2110,6 +2385,26 @@
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
   {
+    "name": "lap_ui_levels",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_ui_levels_drag",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_ui_levels_hit",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_ui_levels_rows",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
     "name": "lap_ui_meter",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
@@ -2121,6 +2416,11 @@
   },
   {
     "name": "lap_ui_rail",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_ui_real_keys",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },
@@ -2210,6 +2510,11 @@
     "reason": "Shared bounded services; Wi-Fi/HTTPS/DNS-SD/time fixtures and real UDP host sockets. LAPSIM_SCRIPT wifierror/httperror/httpbody/wifidown inject outcomes; device TLS, radio and credential persistence require board tests."
   },
   {
+    "name": "lap_wifi_on",
+    "status": "limited",
+    "reason": "On unless LAPSIM_SCRIPT wifioff=1 says otherwise. No radio."
+  },
+  {
     "name": "lap_wifi_scan",
     "status": "limited",
     "reason": "Host snapshots/stubs; no wireless backend, real scan lease or mesh delivery."
@@ -2281,6 +2586,16 @@
   },
   {
     "name": "lap_xlate_lang_ready",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_xlate_load",
+    "status": "real",
+    "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
+  },
+  {
+    "name": "lap_xlate_loading",
     "status": "real",
     "reason": "Shared app runtime and host renderer; target ABI/timing still require board validation."
   },

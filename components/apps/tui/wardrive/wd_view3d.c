@@ -5,10 +5,10 @@
    that leans over it, rendered row by row: each screen row below the horizon
    meets the ground at one distance, so a row is one straight walk through
    the picture. On it: the route, coloured by how many new networks were
-   found along each stretch; a pillar at the place each network was heard
-   strongest, as tall as it was strong, in the colour of what it is; the
-   board as an arrow. Tap a pillar: its card, and (in a replay) every place
-   the log heard it, coloured by signal. Drag pans, the keys under the view
+   found along each stretch; a small road sign at the kerb where each find
+   was heard loudest, in the colour and shape of what it is, the loudest with
+   their names; the board as an arrow. Tap a sign: its card, and (in a
+   replay) every place the log heard it, coloured by signal. Drag pans, the keys under the view
    turn, tilt and zoom, FOLLOW rides behind the board.
 
    Nothing moves unless the drive, the camera or the picture did: a still
@@ -43,8 +43,8 @@
 #define PX_X 5                      /* render pixels a cell, across and down: about square on this font */
 #define PX_Y 8
 #define TEX 512                     /* the map picture, pixels a side: about three view-lengths of ground */
-#define MAX_PILLARS 4096
-#define DRAWN_PILLARS 700
+#define MAX_SIGNS 4096
+#define DRAWN_SIGNS 700
 #define MAX_DIST 250000.0f           /* metres: a long drive's whole route (a 3 h drive spans 120 km) */
 #define DEG (3.14159265f / 180.0f)
 
@@ -79,10 +79,7 @@ static uint32_t c_frame_ms;
    until the next one, so it moves every frame instead of fix to fix. */
 static float b_x, b_z;
 /* Street and place names in the map picture, at its pixels. */
-#define LABELS 40
-typedef struct { int16_t px, py; uint8_t cls; char text[28]; } lab_t;
-static EXT_RAM_BSS_ATTR lab_t s_lab[LABELS];
-static EXT_RAM_BSS_ATTR ls_carto_label s_lab_raw[LABELS];
+static EXT_RAM_BSS_ATTR ls_carto_label s_lab[LS_CARTO_LABEL_MAX];
 static int s_nlab;
 static uint32_t s_lab_serial;
 #define LAB_COLS (TEX / 4)                   /* the label grid the worker places names on */
@@ -95,9 +92,9 @@ static v3 c_pos, c_f, c_r, c_u;
 static float c_F, c_cx, c_cy;
 static uint32_t s_sig;
 
-/* What a tap can land on: last frame's pillar tops and bases, render pixels. */
+/* What a tap can land on: last frame's plates and feet, render pixels. */
 typedef struct { int16_t bx, by, tx, ty; uint16_t dev; } hit_t;
-static EXT_RAM_BSS_ATTR hit_t s_hits[DRAWN_PILLARS];
+static EXT_RAM_BSS_ATTR hit_t s_hits[DRAWN_SIGNS];
 static int s_nhits;
 static int s_sel = -1;                       /* device index, -1 none */
 static uint8_t s_sel_addr[6], s_sel_kind;
@@ -110,7 +107,7 @@ static int s_nahits;
 static int32_t s_asel = -1;
 static uint8_t s_asel_addr[6];
 
-/* SHOW: what the pillars are. */
+/* SHOW: which finds stand there. */
 enum { SH_ALL, SH_WIFI, SH_OPEN, SH_BT, SH_OTHER, SH_RADIO, SH_TARGET, SH_ATLAS, SH_N };
 static int s_show;
 static const char *const SHOW_N[SH_N] = { "ALL", "WI-FI", "OPEN", "BT", "CELL+UAS", "RF+AIR+LORA", "TARGETS", "ATLAS" };
@@ -258,9 +255,9 @@ static void local_of(double lat, double lon, float *x, float *z)
 /* Asks the map worker for the streets around the camera's target: the
    centre snapped to a quarter of the picture, so following the board does
    not ask for a new picture every frame. */
-static void ground_request(const wd_stats_t *st)
+static bool ground_request(const wd_stats_t *st)
 {
-    if (!st->origin) return;
+    if (!st->origin) return false;
     const float want_mpp = c_dist * 3.0f / TEX;   /* fine near the camera; the far rows go to fog past it */
     const double lat_t = st->lat0 - c_tz / st->m_lat;
     const double cl = cos(lat_t * 3.14159265 / 180);
@@ -311,7 +308,7 @@ static void ground_request(const wd_stats_t *st)
     if (!s_style_set) { ls_carto_map_pixel_style(s_light ? MAP_LIGHT : MAP_STYLE, 35); s_style_set = true; }
     double plat = lat, plon = lon;
     unsigned pz = uz;
-    (void)ls_carto_map_prepare(&plat, &plon, &pz);
+    const bool ready = ls_carto_map_prepare(&plat, &plon, &pz);
     double flat, flon;
     unsigned fz;
     const uint32_t was = s_tex_serial;
@@ -324,20 +321,18 @@ static void ground_request(const wd_stats_t *st)
     }
     /* the names that go with this picture */
     if (s_tex_have && s_lab_serial != s_tex_serial) {
-        const size_t n = ls_carto_map_labels_held(s_lab_raw, LABELS, LAB_COLS, LAB_ROWS);
-        s_nlab = 0;
-        for (size_t i = 0; i < n; i++) {
-            const ls_carto_label *l = &s_lab_raw[i];
-            const int len = (int)strlen(l->text);
-            if (len < 2) continue;
-            lab_t *o = &s_lab[s_nlab++];
-            o->px = (int16_t)(l->x * 4 + len * 2);
-            o->py = (int16_t)(l->y * 8 + 4);
-            o->cls = l->label_class;
-            snprintf(o->text, sizeof(o->text), "%.27s", l->text);
+        /* A regional name can be at the end of the worker's list. Keep the
+           whole list and convert the anchors in place to texture pixels. */
+        s_nlab = (int)ls_carto_map_labels_held(s_lab, LS_CARTO_LABEL_MAX, LAB_COLS, LAB_ROWS);
+        for (int i = 0; i < s_nlab; i++) {
+            ls_carto_label *l = &s_lab[i];
+            l->x = (int16_t)(l->x * 4 + (int)strlen(l->text) * 2);
+            l->y = (int16_t)(l->y * 8 + 4);
+            l->text[27] = 0;
         }
         s_lab_serial = s_tex_serial;
     }
+    return ready;
 }
 
 /* Row by row: where each row meets the ground, walked across in a line. */
@@ -518,43 +513,42 @@ static void route_draw(const wd_stats_t *st)
     }
 }
 
-typedef struct { float d; uint16_t i; } order_t;
-static EXT_RAM_BSS_ATTR order_t s_order[MAX_PILLARS];
+typedef struct { float d; uint16_t i, slot; } order_t;
+static EXT_RAM_BSS_ATTR order_t s_order[MAX_SIGNS];
 static int by_far(const void *a, const void *b)
 {
     const float x = ((const order_t *)a)->d, y = ((const order_t *)b)->d;
     return x > y ? -1 : x < y;
 }
 
-/* Where a pillar stands: where it was strongest, nudged a few metres by its
-   address so a dozen heard at one stop do not stand inside each other. */
-static void stand(const wd_dev_t *e, float *x, float *z)
-{
-    const uint32_t h = (uint32_t)(e->addr[5] | e->addr[4] << 8 | e->addr[3] << 16) * 2654435761u;
-    const float a = (float)(h >> 20) * (6.2831853f / 4096.0f), r = 1.5f + (h >> 8 & 7) * 0.6f;
-    *x = e->x + cosf(a) * r;
-    *z = e->z + sinf(a) * r;
-}
-
-/* Far out, a pillar per network is a hedge of lines: the networks are
-   counted in squares of ground instead, one bar per square as tall as its
-   count, in the colour of what most of it is, with the count over the
-   biggest. */
+/* Far out a sign per find is a hedge: they are counted in squares of ground
+   instead, one patch per square as wide as its count asks, in the colour of
+   what most of it is, a target's red rim round it, its count in it; a tap
+   says in words what stands there. */
 #define AGG_N 24
-typedef struct { float x, z; uint16_t n, k[WD_KINDS]; uint16_t open; } agg_t;
-static EXT_RAM_BSS_ATTR agg_t s_agg[AGG_N * AGG_N];
-typedef struct { int16_t sx, sy; uint16_t n, open; uint8_t kind; } agg_lab_t;
-#define AGG_LABELS 10
+typedef struct { float x, z; uint16_t n, k[WD_KINDS], open, alert; } agg_t;
+/* Close in, one piece of ground carries one sign, its loudest find's; the
+   others there are studs at the kerb. */
+typedef struct { uint32_t key; uint16_t i; int16_t rank; } patch_t;
+#define PATCH_N 1024
+static EXT_RAM_BSS_ATTR union { agg_t agg[AGG_N * AGG_N]; patch_t patch[PATCH_N]; } s_ground;
+typedef struct { float x, z; int16_t sx, sy; uint16_t n; uint8_t kind; } agg_lab_t;
+#define AGG_LABELS 40
 static EXT_RAM_BSS_ATTR agg_lab_t s_agg_lab[AGG_LABELS];
 static int s_nagg_lab;
 static bool s_agg_on;
+/* The patch a tap picked, by a place in it, and what stands there in words. */
+static bool s_patch;
+static float s_patch_x, s_patch_z;
+static EXT_RAM_BSS_ATTR char s_patch_text[72];
 
-static void columns_draw(void)
+static void patches_draw(void)
 {
-    memset(s_agg, 0, sizeof(s_agg));
+    agg_t *const s_agg = s_ground.agg;
+    memset(&s_ground, 0, sizeof(s_ground));
     /* squares pinned to the ground, their size a power of two metres, so a
-       pan or a small zoom does not regroup the networks (bars kept changing
-       colour and height while panning) */
+       pan or a small zoom does not regroup the networks (patches kept changing
+       colour and size while panning) */
     const float cell = exp2f(roundf(log2f(c_dist / 9.0f)));
     const float x0 = (floorf(c_tx / cell) - AGG_N / 2) * cell, z0 = (floorf(c_tz / cell) - AGG_N / 2) * cell;
     const int n = wd_dev_count();
@@ -566,54 +560,70 @@ static void columns_draw(void)
         agg_t *a = &s_agg[gz * AGG_N + gx];
         a->x += e->x; a->z += e->z;
         a->n++;
-        a->k[e->kind & 3]++;
+        if (e->kind < WD_KINDS) a->k[e->kind]++;
+        if (e->tags & ALERT_TAGS) a->alert++;
         if (e->kind == WD_WIFI && wd_sec_class(e->auth) == WD_SEC_OPEN) a->open++;
     }
     /* far to near: rows away from the camera first */
     order_t *o = s_order;
-    int m = 0, top = 1;
+    int m = 0;
     for (int i = 0; i < AGG_N * AGG_N; i++) {
         agg_t *a = &s_agg[i];
         if (!a->n) continue;
         a->x /= a->n; a->z /= a->n;
-        if (a->n > top) top = a->n;
         const v3 d = { a->x - c_pos.x, -c_pos.y, a->z - c_pos.z };
         const float zc = vdot(d, c_f);
         if (zc < 1) continue;
-        o[m++] = (order_t){ zc, (uint16_t)i };
+        o[m++] = (order_t){ zc, (uint16_t)i, 0 };
     }
     qsort(o, (size_t)m, sizeof(o[0]), by_far);
     s_nagg_lab = 0;
-    const float unit = c_dist * 0.2f;           /* short enough to stand upright at this distance */
+    s_patch_text[0] = 0;
+    const int pick = s_patch ? (int)floorf((s_patch_z - z0) / cell) * AGG_N + (int)floorf((s_patch_x - x0) / cell) : -1;
+    const float slant = sinf(c_pitch * DEG);
     for (int k = 0; k < m; k++) {
         const agg_t *a = &s_agg[o[k].i];
-        /* a fixed scale, not the biggest bar in view: a bar keeps its height
-           whatever else comes into the picture (full at 60 networks) */
-        const float h = unit * (0.08f + 0.92f * fminf(1, sqrtf(a->n / 60.0f)));
-        float bx, by, tx, ty;
-        if (!project(a->x, 0, a->z, &bx, &by, NULL) || !project(a->x, h, a->z, &tx, &ty, NULL)) continue;
+        /* a fixed scale, not the biggest one in view: a patch keeps its size
+           whatever else comes into the picture (its whole square at 60 finds) */
+        float bx, by;
+        if (!project(a->x, 0, a->z, &bx, &by, NULL)) continue;
         int best = 0;
         for (int j = 1; j < WD_KINDS; j++) if (a->k[j] > a->k[best]) best = j;
         const uint16_t c = best == WD_WIFI && a->open * 3 > a->n ? kind_rgb(WD_WIFI, WD_SEC_OPEN) : kind_rgb(best, WD_SEC_WPA2);
-        const int w = o[k].d < c_dist * 1.3f ? 5 : 3;
-        line((int)bx, (int)by, (int)tx, (int)ty, mix(c, rgb(0, 0, 0), 60), w);
-        box((int)tx, (int)ty, 2, c);
-        /* the biggest few get their count */
-        if (a->n >= 8) {                                /* a fixed bar, a fixed rule: no flicker on a pan */
-            int slot = s_nagg_lab < AGG_LABELS ? s_nagg_lab++ : -1;
-            if (slot < 0) {
-                int lo = 0;
-                for (int j = 1; j < AGG_LABELS; j++) if (s_agg_lab[j].n < s_agg_lab[lo].n) lo = j;
-                if (s_agg_lab[lo].n < a->n) slot = lo;
+        const int rx = (int)fmaxf(2, cell * 0.5f * fminf(1, sqrtf(a->n / 60.0f)) * c_F / o[k].d), ry = (int)fmaxf(1, rx * slant);
+        const uint16_t rim = o[k].i == pick ? rgb(255, 255, 255) : a->alert ? rgb(255, 40, 40) : c;
+        for (int j = -ry; j <= ry; j++) {
+            const int half = (int)(rx * sqrtf(1 - (float)(j * j) / (float)(ry * ry + 1)));
+            for (int i = -half; i <= half; i++) {
+                const int x = (int)bx + i, y = (int)by + j;
+                if ((unsigned)x < (unsigned)s_pw && (unsigned)y < (unsigned)s_ph)
+                    s_img[y * s_pw + x] = i == -half || i == half || j == -ry || j == ry ? rim : mix(c, s_img[y * s_pw + x], 110);
             }
-            if (slot >= 0) s_agg_lab[slot] = (agg_lab_t){ (int16_t)tx, (int16_t)ty, a->n, a->open, (uint8_t)best };
         }
+        if (o[k].i == pick) {
+            /* targets first, then the kinds, as many whole ones as the view is wide */
+            for (int j = -1; j < WD_KINDS; j++) {
+                char one[32] = "";
+                if (j < 0) { if (a->alert) snprintf(one, sizeof(one), " %u TARGET%s ", a->alert, a->alert == 1 ? "" : "S"); }
+                else if (a->k[j]) snprintf(one, sizeof(one), j == WD_WIFI && a->open ? " %u %s (%u OPEN) " : " %u %s ", a->k[j], wd_kind_short(j), a->open);
+                if (strlen(s_patch_text) + strlen(one) < sizeof(s_patch_text) && (int)(strlen(s_patch_text) + strlen(one)) <= s_view.w)
+                    strcat(s_patch_text, one);
+            }
+        }
+        /* its count, where there is room for one */
+        if (s_nagg_lab < AGG_LABELS && 2 * rx > (a->n > 99 ? 3 : 2) * PX_X && 2 * ry > PX_Y)
+            s_agg_lab[s_nagg_lab++] = (agg_lab_t){ a->x, a->z, (int16_t)bx, (int16_t)by, a->n, (uint8_t)best };
     }
     st_dots = (unsigned)m;
 }
 
-/* A marker's head, by what it is: Wi-Fi a square, Bluetooth a diamond, a
-   cell a triangle, a drone a cross; r pixels from the centre. */
+/* A sign's plate, by what it is: Wi-Fi a square with its arcs, Bluetooth a
+   diamond with its rune, a cell a triangle, a drone a cross; r pixels from
+   the centre. The picture on it only where there is room to read it. */
+static void on_plate(int x, int y, const uint8_t rows[7], uint16_t ink)
+{
+    for (int j = 0; j < 7; j++) for (int i = 0; i < 7; i++) if (rows[j] & (0x40 >> i)) px(x - 3 + i, y - 3 + j, ink);
+}
 static void head(int x, int y, int kind, int r, uint16_t c, uint16_t rim)
 {
     switch (kind) {
@@ -622,6 +632,7 @@ static void head(int x, int y, int kind, int r, uint16_t c, uint16_t rim)
             const int d = abs(i) + abs(j);
             if (d <= r + 1) px(x + i, y + j, d == r + 1 ? rim : c);
         }
+        if (r >= 5) on_plate(x, y, (const uint8_t[7]){ 0x08, 0x0C, 0x2A, 0x1C, 0x2A, 0x0C, 0x08 }, rgb(30, 0, 40));
         break;
     case WD_CELL:
         for (int j = 0; j <= r * 2; j++) for (int i = -j / 2; i <= j / 2; i++)
@@ -633,7 +644,7 @@ static void head(int x, int y, int kind, int r, uint16_t c, uint16_t rim)
     case WD_RF:                     /* a ring: a tyre's sensor, a remote */
         for (int j = -r - 1; j <= r + 1; j++) for (int i = -r - 1; i <= r + 1; i++) {
             const int d2 = i * i + j * j, o = (r + 1) * (r + 1), n = (r - 1) * (r - 1);
-            if (d2 <= o && d2 >= n) px(x + i, y + j, d2 > r * r ? rim : c);
+            if (d2 <= o) px(x + i, y + j, d2 > r * r || (d2 < n && d2 > 1) ? rim : c);
         }
         break;
     case WD_AIR:                    /* wings and a body */
@@ -648,23 +659,28 @@ static void head(int x, int y, int kind, int r, uint16_t c, uint16_t rim)
     default:
         for (int j = -r - 1; j <= r + 1; j++) for (int i = -r - 1; i <= r + 1; i++)
             px(x + i, y + j, abs(i) == r + 1 || abs(j) == r + 1 ? rim : c);
+        if (r >= 4) on_plate(x, y, (const uint8_t[7]){ 0x3E, 0x41, 0x1C, 0x22, 0x08, 0x08, 0x00 }, rgb(0, 20, 30));
     }
 }
 
-/* Names over the nearest markers: what it is, its name, its signal. */
-#define TAGS 10
-typedef struct { int16_t sx, sy; uint8_t kind, sec; int8_t rssi; char text[22]; } tag_t;
+/* Names beside the loudest signs, loudest first: what it is, its name, its
+   signal. A find without a name gets none, unless it is a target. */
+#define TAGS 8
+typedef struct { int16_t sx, sy, rank; uint8_t kind, sec, r; char text[22]; } tag_t;
 static EXT_RAM_BSS_ATTR tag_t s_tag[TAGS];
 static int s_ntag;
 
-/* Where each marker is drawn. A network stands where it was heard strongest,
-   so while the car closes on it every stronger reading moves it to the car:
-   drawn there at once, the markers near the car hopped forward with it and
-   new ones popped up whole. The drawn place glides to the heard one (about a
-   third of a second) and a new marker grows out of the ground (half a
-   second). Only the drawing moves; the drive's data is unchanged. */
-typedef struct { float x, z; uint32_t born, key; } disp_t;
-static EXT_RAM_BSS_ATTR disp_t s_disp[MAX_PILLARS];
+/* Where each sign stands. A find belongs where it was heard loudest, so while
+   the car closes on it every louder reading moves it to the car: drawn there
+   at once, the signs near the car hopped forward with it and new ones popped
+   up whole. The drawn place glides to the heard one (about a third of a
+   second) and a new sign grows out of the ground (half a second). Only the
+   drawing moves; the drive's data is unchanged.
+   `kerb` is the way to the kerb there, 256 steps a turn: the right-hand one,
+   seen the way the car drove. Which side of the road the find is on, one pass
+   does not tell, so none is shown on the left. */
+typedef struct { float x, z; uint32_t key, born : 24, kerb : 8; } disp_t;
+static EXT_RAM_BSS_ATTR disp_t s_disp[MAX_SIGNS];
 static uint32_t s_disp_session, s_disp_real;
 static float s_disp_k;
 
@@ -677,28 +693,51 @@ static void disp_frame(void)
     s_disp_real = real;
     s_disp_k = dt >= 1.0f ? 1.0f : 1.0f - expf(-dt / 0.12f);
 }
-static void disp_at(int i, const wd_dev_t *e, float *x, float *z, float *grow)
+/* The way to the right-hand kerb where `e` stands, from the piece of the
+   drive nearest to it while it was heard. */
+static uint8_t kerb_of(const wd_dev_t *e)
 {
-    float tx, tz;
-    stand(e, &tx, &tz);
-    *grow = 1.0f;
-    if (i < 0 || i >= MAX_PILLARS) { *x = tx; *z = tz; return; }
+    const int n = wd_trail_count();
+    if (n < 2) return 0;
+    int lo = 0, hi = n - 1;
+    while (lo < hi) { const int mid = (lo + hi) / 2; if (wd_trail_at(mid)->ms < e->first_ms) lo = mid + 1; else hi = mid; }
+    int at = lo;
+    float best = 1e30f;
+    for (int i = lo ? lo - 1 : 0; i < n && i < lo + 32; i++) {
+        const wd_pt_t *p = wd_trail_at(i);
+        const float d = (p->x - e->x) * (p->x - e->x) + (p->z - e->z) * (p->z - e->z);
+        if (d < best) { best = d; at = i; }
+        if (p->ms > e->last_ms) break;
+    }
+    const wd_pt_t *a = wd_trail_at(at ? at - 1 : 0), *b = wd_trail_at(at + 1 < n ? at + 1 : n - 1);
+    return (uint8_t)lroundf(atan2f(b->x - a->x, -(b->z - a->z)) * (128 / 3.14159265f));
+}
+static void disp_step(int i, const wd_dev_t *e)
+{
     disp_t *d = &s_disp[i];
     const uint32_t key = ((uint32_t)e->addr[2] << 24 | (uint32_t)e->addr[3] << 16 | (uint32_t)e->addr[4] << 8 | e->addr[5]) | 1u;
-    if (d->key != key) { d->key = key; d->x = tx; d->z = tz; d->born = s_disp_real; }
-    else {
-        const float dx = tx - d->x, dz = tz - d->z;
-        if (dx * dx + dz * dz > 4.0e6f) { d->x = tx; d->z = tz; }       /* over 2 km: a seek, not a glide */
-        else { d->x += dx * s_disp_k; d->z += dz * s_disp_k; }
-    }
-    const uint32_t age = s_disp_real - d->born;
-    if (age < 500) *grow = 0.15f + 0.85f * (float)age / 500.0f;
-    *x = d->x; *z = d->z;
+    const float dx = e->x - d->x, dz = e->z - d->z, far = dx * dx + dz * dz;
+    if (d->key != key) { *d = (disp_t){ e->x, e->z, key, s_disp_real & 0xFFFFFF, kerb_of(e) }; return; }
+    if (far < 0.01f) return;
+    if (far > 4) d->kerb = kerb_of(e);
+    if (far > 4.0e6f) { d->x = e->x; d->z = e->z; }         /* over 2 km: a seek, not a glide */
+    else { d->x += dx * s_disp_k; d->z += dz * s_disp_k; }
+}
+/* Its foot on the ground: at the kerb, up to six metres along it by its
+   address so a dozen heard at one stop do not stand inside each other. What
+   says its own place (an aircraft, a drone) or is a node far off stands on it. */
+static void foot(int i, const wd_dev_t *e, float *x, float *z)
+{
+    *x = s_disp[i].x; *z = s_disp[i].z;
+    if (e->kind == WD_AIR || e->kind == WD_DRONE || e->kind == WD_LORA) return;
+    const uint32_t h = (uint32_t)(e->addr[5] | e->addr[4] << 8 | e->addr[3] << 16) * 2654435761u;
+    const float a = s_disp[i].kerb * (3.14159265f / 128), side = fmaxf(7, 7 * c_dist / c_F), on = (float)(h >> 28) * 0.8f - 6;
+    *x += cosf(a) * side + sinf(a) * on;
+    *z += sinf(a) * side - cosf(a) * on;
 }
 static float disp_grow(int i)
 {
-    if (i < 0 || i >= MAX_PILLARS) return 1.0f;
-    const uint32_t age = s_disp_real - s_disp[i].born;
+    const uint32_t age = (s_disp_real - s_disp[i].born) & 0xFFFFFF;
     return age < 500 ? 0.15f + 0.85f * (float)age / 500.0f : 1.0f;
 }
 
@@ -929,86 +968,92 @@ static void atlas_fit(void)
 void wd3d_show_atlas(void) { s_show = SH_ATLAS; s_fit_atlas = true; c_follow = false; s_sig = 0; }
 bool wd3d_atlas(void) { return s_show == SH_ATLAS; }
 
-static void pillars_draw(void)
+static void signs_draw(void)
 {
     s_ntag = 0;
-    if (s_show == SH_ATLAS) { s_nhits = 0; s_agg_on = false; atlas_pins_draw(); return; }
-    s_agg_on = c_dist > 1400;
-    if (s_agg_on) { s_nhits = 0; columns_draw(); return; }
+    if (s_show == SH_ATLAS) { s_nhits = 0; atlas_pins_draw(); return; }
+    if (s_agg_on) { s_nhits = 0; return; }
     disp_frame();
     const int n = wd_dev_count();
     int m = 0;
-    for (int i = 0; i < n && m < MAX_PILLARS; i++) {
+    for (int i = 0; i < n && i < MAX_SIGNS; i++) {
         const wd_dev_t *e = wd_dev_at(i);
         if (!(e->flags & WD_F_PLACED) || (!shown(e) && i != s_sel)) continue;
-        float x, z, grow;
-        disp_at(i, e, &x, &z, &grow);
-        (void)grow;
-        const v3 d = { x - c_pos.x, -c_pos.y, z - c_pos.z };
-        const float zc = vdot(d, c_f);
-        if (zc < 1) continue;
-        s_order[m++] = (order_t){ zc, (uint16_t)i };
+        disp_step(i, e);
+        float sx, sy, zc;                               /* its foot is worked out only for what is in view */
+        if (!project(s_disp[i].x, 0, s_disp[i].z, &sx, &sy, &zc) || sx < -40 || sx > s_pw + 40 || sy < -10 || sy > s_ph + 70) continue;
+        s_order[m++] = (order_t){ zc, (uint16_t)i, 0 };
     }
     /* the nearest few hundred, drawn far to near */
-    if (m > DRAWN_PILLARS) {
-        qsort(s_order, (size_t)m, sizeof(s_order[0]), by_far);
-        memmove(s_order, s_order + (m - DRAWN_PILLARS), DRAWN_PILLARS * sizeof(s_order[0]));
-        m = DRAWN_PILLARS;
-    } else qsort(s_order, (size_t)m, sizeof(s_order[0]), by_far);
-    s_nhits = 0;
-    const float unit = c_dist * 0.36f;
-    const uint16_t black = rgb(0, 0, 0);
+    qsort(s_order, (size_t)m, sizeof(s_order[0]), by_far);
+    if (m > DRAWN_SIGNS) {
+        memmove(s_order, s_order + (m - DRAWN_SIGNS), DRAWN_SIGNS * sizeof(s_order[0]));
+        m = DRAWN_SIGNS;
+    }
+    /* who gets the sign: the loudest on each piece of ground, a target before
+       any other, the picked one always. The pieces are pinned to the ground,
+       about a plate wide, so following the car does not swap them. */
+    patch_t *const pt = s_ground.patch;
+    memset(pt, 0, sizeof(s_ground.patch));
+    const float cell = exp2f(ceilf(log2f(13 * c_dist / c_F)));
     for (int k = 0; k < m; k++) {
         const wd_dev_t *e = wd_dev_at(s_order[k].i);
-        float x, z, bx, by, tx, ty;
+        const uint32_t key = ((uint32_t)(int32_t)floorf(e->x / cell) << 16 | ((uint32_t)(int32_t)floorf(e->z / cell) & 0xFFFF)) + 1;
+        const int rank = e->rssi + ((e->tags & ALERT_TAGS) ? 300 : 0) + (s_order[k].i == s_sel ? 600 : 0);
+        uint32_t h = (key * 2654435761u) >> 22;
+        while (pt[h].key && pt[h].key != key) h = (h + 1) % PATCH_N;
+        if (!pt[h].key || rank > pt[h].rank) pt[h] = (patch_t){ key, s_order[k].i, (int16_t)rank };
+        s_order[k].slot = (uint16_t)h;
+    }
+    s_nhits = 0;
+    const uint16_t black = rgb(0, 0, 0), steel = s_light ? rgb(70, 74, 82) : rgb(150, 156, 166);
+    for (int k = 0; k < m; k++) {
         const int di = s_order[k].i;
-        if (di < MAX_PILLARS && s_disp[di].key) { x = s_disp[di].x; z = s_disp[di].z; }
-        else stand(e, &x, &z);
-        const float s = fmaxf(0, fminf(1, (e->rssi + 100) / 60.0f));
-        const float h = unit * (0.12f + 0.88f * s) * disp_grow(di);
-        if (!project(x, 0, z, &bx, &by, NULL) || !project(x, h, z, &tx, &ty, NULL)) continue;
-        const bool sel = s_order[k].i == s_sel, near = s_order[k].d < c_dist * 1.2f;
+        const wd_dev_t *e = wd_dev_at(di);
+        const float zc = s_order[k].d, scale = c_dist / zc;
+        const bool sel = di == s_sel, target = (e->tags & ALERT_TAGS) != 0;
         const int sec = e->kind == WD_WIFI ? wd_sec_class(e->auth) : 0;
-        const bool target = (e->tags & ALERT_TAGS) != 0;
-        const uint16_t c = sel ? rgb(255, 255, 255) : target ? rgb(255, 40, 40) : kind_rgb(e->kind, sec);
-        /* where it stands: a flat ring on the ground, wider the stronger */
-        {
-            float rx, ry;
-            const float rr = c_dist * (0.006f + 0.012f * s);
-            if (project(x + rr, 0, z, &rx, &ry, NULL)) {
-                const int R = (int)fmaxf(2, fabsf(rx - bx)), Ry = (int)fmaxf(1, R * sinf(c_pitch * DEG));
-                for (int t = 0; t < 24; t++) {
-                    const float a = t * 0.2618f;
-                    px((int)(bx + cosf(a) * R), (int)(by + sinf(a) * Ry), mix(c, black, 110));
-                }
-                /* a target wears a second, wider ring in full red */
-                if (target)
-                    for (int t = 0; t < 32; t++) {
-                        const float a = t * 0.19635f;
-                        px((int)(bx + cosf(a) * R * 2), (int)(by + sinf(a) * Ry * 2), rgb(255, 40, 40));
-                    }
-            }
+        const uint16_t full = sel ? rgb(255, 255, 255) : target ? rgb(255, 40, 40) : kind_rgb(e->kind, sec);
+        /* faint ones darker, so the loud ones stand out */
+        const uint16_t c = sel || target ? full : mix(full, black, e->rssi >= -65 ? 0 : e->rssi >= -82 ? 50 : 110);
+        float x, z, bx, by, tx, ty;
+        foot(di, e, &x, &z);
+        if (!project(x, 0, z, &bx, &by, NULL)) continue;
+        const int fx = (int)bx, fy = (int)by;
+        const patch_t *const own_patch = &pt[s_order[k].slot];
+        const bool sign = (own_patch->i == di && scale > 0.42f) || target || sel;
+        if (!sign || !project(x, (e->kind == WD_AIR ? 0 : 15) * c_dist / c_F * disp_grow(di), z, &tx, &ty, NULL)) {
+            box(fx, fy, scale > 0.8f ? 1 : 0, c);          /* a stud at the kerb */
+            s_hits[s_nhits++] = (hit_t){ (int16_t)fx, (int16_t)fy, (int16_t)fx, (int16_t)fy, (uint16_t)di };
+            continue;
         }
-        /* the stem, outlined so it reads against any ground */
-        const int w = sel ? 4 : near ? 3 : 2;
-        line((int)bx - 1, (int)by, (int)tx - 1, (int)ty, black, 1);
-        line((int)bx + w, (int)by, (int)tx + w, (int)ty, black, 1);
-        line((int)bx, (int)by, (int)tx, (int)ty, mix(c, black, sel ? 0 : 60), w);
-        head((int)tx + w / 2, (int)ty, e->kind, sel ? 4 : near ? 3 : 2, c, sel ? rgb(255, 230, 80) : black);
-        if (s_nhits < DRAWN_PILLARS)
-            s_hits[s_nhits++] = (hit_t){ (int16_t)bx, (int16_t)by, (int16_t)tx, (int16_t)ty, s_order[k].i };
-        /* the nearest few (drawn last) get a tag, newest list wins */
-        if (near || sel) {
-            tag_t *t = s_ntag < TAGS ? &s_tag[s_ntag++] : &s_tag[k % TAGS];
-            t->sx = (int16_t)tx; t->sy = (int16_t)ty; t->kind = e->kind; t->sec = (uint8_t)sec; t->rssi = e->rssi;
-            /* no name: the end of its address, so two of them tell apart */
-            char nm[16], lb[LS_BLE_NAMES_LEN];
-            const char *own = WD_DEV_LABEL(e, lb, NULL);       /* its name, else who made it */
-            if (own) snprintf(nm, sizeof(nm), "%.13s", own);
-            else snprintf(nm, sizeof(nm), "%s%02x:%02x", e->kind == WD_WIFI ? "hidden " : "", e->addr[4], e->addr[5]);
-            if (target) snprintf(t->text, sizeof(t->text), "! %s %s", wd_tag_word(e->tags & ALERT_TAGS), nm);
-            else snprintf(t->text, sizeof(t->text), "%c %s %d", e->kind < WD_KINDS ? "WBCDRAL"[e->kind] : '?', nm, e->rssi);
+        const int r = (int)fmaxf(2, fminf(7, 4 * scale + 0.5f + (e->rssi >= -60 || target) + sel));
+        if ((target && scale > 0.6f) || sel) {              /* a ring on the ground round a target */
+            const float R = r * 2.4f, Ry = fmaxf(1, R * sinf(c_pitch * DEG));
+            for (int t = 0; t < 40; t++) px(fx + (int)(cosf(t * 0.15708f) * R), fy + (int)(sinf(t * 0.15708f) * Ry), full);
         }
+        /* the foot, the post, the plate */
+        line(fx - 1, fy, fx + 2, fy, c, 1);
+        line(fx - 1, fy - 1, (int)tx - 1, (int)ty, black, 1);
+        line(fx + (r > 3 ? 2 : 1), fy - 1, (int)tx + (r > 3 ? 2 : 1), (int)ty, black, 1);
+        line(fx, fy, (int)tx, (int)ty, steel, r > 3 ? 2 : 1);
+        head((int)tx, (int)ty, e->kind, r, c, sel ? rgb(255, 230, 80) : black);
+        s_hits[s_nhits++] = (hit_t){ (int16_t)fx, (int16_t)fy, (int16_t)tx, (int16_t)ty, (uint16_t)di };
+        /* its name, if it is among the loudest here */
+        char lb[LS_BLE_NAMES_LEN];
+        const char *own = WD_DEV_LABEL(e, lb, NULL);       /* its name, else who made it */
+        const int rank = own_patch->i == di ? own_patch->rank : e->rssi + 300;
+        if ((!own && !target && !sel) || scale < 0.6f || tx < 0 || tx >= s_pw || ty < 0 || ty >= s_ph) continue;
+        if (s_ntag == TAGS && s_tag[TAGS - 1].rank >= rank) continue;
+        int at = s_ntag < TAGS ? s_ntag++ : TAGS - 1;
+        for (; at > 0 && s_tag[at - 1].rank < rank; at--) s_tag[at] = s_tag[at - 1];
+        tag_t *t = &s_tag[at];
+        *t = (tag_t){ .sx = (int16_t)tx, .sy = (int16_t)ty, .r = (uint8_t)(r > 4 ? r : 4), .rank = (int16_t)rank, .kind = e->kind, .sec = (uint8_t)sec };
+        char nm[16];
+        if (own) snprintf(nm, sizeof(nm), "%.13s", own);
+        else snprintf(nm, sizeof(nm), "%s%02x:%02x", e->kind == WD_WIFI ? "hidden " : "", e->addr[4], e->addr[5]);
+        if (target) snprintf(t->text, sizeof(t->text), "! %s %s", wd_tag_word(e->tags & ALERT_TAGS), nm);
+        else snprintf(t->text, sizeof(t->text), "%c %s %d", e->kind < WD_KINDS ? "WBCDRAL"[e->kind] : '?', nm, e->rssi);
     }
     st_dots = (unsigned)m;
 }
@@ -1024,8 +1069,10 @@ static void sighting(double lat, double lon, int rssi, void *ctx)
 /* The car: the same size on the screen at any zoom, a filled arrow along
    its heading inside a white ring, outlined in black so it shows over any
    map, and a short line down to where it is on the ground. */
+static int s_car_x = -99, s_car_y = -99;      /* where it stands in the picture, or off it */
 static void board_draw(const wd_stats_t *st)
 {
+    s_car_x = s_car_y = -99;
     if (!st->origin) return;
     const float h = (st->heading >= 0 ? st->heading : c_yaw) * DEG;
     float gx, gy, hx, hy, ux, uy;
@@ -1041,6 +1088,7 @@ static void board_draw(const wd_stats_t *st)
     if (!project(b_x, lift, b_z, &ux, &uy, NULL)) { ux = gx; uy = gy; }
     const uint16_t white = rgb(255, 255, 255), red = rgb(255, 64, 48), black = rgb(0, 0, 0);
     line((int)gx, (int)gy, (int)ux, (int)uy, white, 1);
+    s_car_x = (int)ux; s_car_y = (int)uy;
     const int R = 9;
     for (int t = 0; t < 48; t++) {
         const float a = t * 0.1309f;
@@ -1172,7 +1220,7 @@ void wd3d_leave(void)
     V3_FREE(s_tex); s_tex = NULL;
     rt_free();
     atlas_free();
-    s_tex_have = false; s_tex_serial = 0; s_style_set = false;
+    s_tex_have = false; s_tex_serial = s_lab_serial = 0; s_nlab = 0; s_style_set = false;
     ls_carto_map_leave();
     c_init = false;
     d_on = false;
@@ -1192,8 +1240,8 @@ static void card(tui_surface *sf, tui_rect a, int sightings)
     char l[4][56], lb[LS_BLE_NAMES_LEN];
     const char *own = WD_DEV_LABEL(e, lb, NULL);
     snprintf(l[0], sizeof(l[0]), " %.30s ", own ? own : e->kind == WD_WIFI ? "<hidden>" : "(no name)");
-    snprintf(l[1], sizeof(l[1]), " %02x:%02x:%02x:%02x:%02x:%02x  %s ", e->addr[0], e->addr[1], e->addr[2], e->addr[3],
-             e->addr[4], e->addr[5], e->kind == WD_WIFI ? wd_auth_short(e->auth) : e->kind == WD_BLE ? "BT" : e->kind == WD_CELL ? "LTE" : "UAS");
+    char at[24];
+    snprintf(l[1], sizeof(l[1]), " %s  %s ", wd_addr_text(at, sizeof(at), e->kind, e->addr), e->kind == WD_WIFI ? wd_auth_short(e->auth) : e->kind == WD_BLE ? "BT" : e->kind == WD_CELL ? "LTE" : "UAS");
     snprintf(l[2], sizeof(l[2]), " best %d dBm  heard %lux%s ", e->rssi, (unsigned long)e->seen,
              e->kind == WD_WIFI && e->channel ? "" : "");
     if (sightings > 0) snprintf(l[3], sizeof(l[3]), " %d places in the log  (dots) ", sightings);
@@ -1203,72 +1251,89 @@ static void card(tui_surface *sf, tui_rect a, int sightings)
     for (int i = 1; i < 4; i++) put(sf, a, a.x, a.y + 1 + i, l[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
+/* What the view's cells hold already. A text goes where its whole box fits
+   with a cell of air at both ends, or nowhere: never a cut one. */
+enum { NCOL = 168, NROW = 80 };                 /* the widest view, a desk window, and the tallest */
+static EXT_RAM_BSS_ATTR uint8_t s_used[NCOL][NROW];
+static bool text_box(tui_rect a, int cc, int rr, int len)
+{
+    if (rr < 1 || rr >= a.h - 1 || rr >= NROW || cc < 0 || cc + len > a.w || cc + len > NCOL) return false;
+    for (int k = cc > 0 ? cc - 1 : 0; k <= cc + len && k < NCOL; k++) if (s_used[k][rr]) return false;
+    for (int k = 0; k < len; k++) s_used[cc + k][rr] = 1;
+    return true;
+}
+
 /* The map's names where they lie on the ground, near ones first, none on
    top of another; drawn as glass so the map shows round the letters. */
 static void names(tui_surface *sf, tui_rect a)
 {
-    static EXT_RAM_BSS_ATTR uint8_t used[96][48];
-    memset(used, 0, sizeof(used));
-    /* the markers' tags first: they are what the view is for */
+    memset(s_used, 0, sizeof(s_used));
+    /* no text on a sign's plate, nor on the board */
+    for (int i = -1; i < s_nhits; i++) {
+        const int x = i < 0 ? s_car_x : s_hits[i].tx, y = i < 0 ? s_car_y : s_hits[i].ty, rx = i < 0 ? 10 : 4, ry = i < 0 ? 9 : 3;
+        if (i >= 0 && y >= s_hits[i].by) continue;                      /* a stud */
+        for (int c = (x - rx) / PX_X; c <= (x + rx) / PX_X; c++)
+            for (int v = (y - ry) / PX_Y; v <= (y + ry) / PX_Y; v++)
+                if (c >= 0 && c < NCOL && v >= 0 && v < NROW) s_used[c][v] = 1;
+    }
+    /* the signs' names first, the loudest before the rest: they are what the view is for */
     static const uint8_t TAG_HUE[WD_KINDS] = { TUI_GREEN, TUI_MAGENTA, TUI_WHITE, TUI_RED, TUI_YELLOW, TUI_CYAN, TUI_GREEN };
-    for (int i = s_ntag - 1; i >= 0; i--) {
+    for (int i = 0; i < s_ntag; i++) {
         const tag_t *t = &s_tag[i];
-        const int len = (int)strlen(t->text);
-        const int row = a.y + t->sy / PX_Y - 1, col = a.x + t->sx / PX_X + 1;
-        if (row < a.y + 1 || row >= a.y + a.h - 1 || col < a.x || col + len > a.x + a.w) continue;
-        const int rr = row - a.y, cc = col - a.x;
-        if (rr >= 48 || cc + len > 96) continue;
-        bool clash = false;
-        for (int k = -1; k <= len && !clash; k++) if (cc + k >= 0 && cc + k < 96 && used[cc + k][rr]) clash = true;
-        if (clash) continue;
-        for (int k = 0; k < len; k++) used[cc + k][rr] = 1;
+        const int len = (int)strlen(t->text), at = t->sy / PX_Y, right = (t->sx + t->r) / PX_X + 2, left = (t->sx - t->r) / PX_X - 1 - len;
+        /* beside its plate, else a row or two over or under it, else on the left */
+        const struct { int8_t row; int16_t col; } TRY[] = { { 0, right }, { -1, right }, { 1, right }, { -2, right - 1 }, { 0, left } };
+        int k = 0;
+        while (k < 5 && !text_box(a, TRY[k].col, at + TRY[k].row, len)) k++;
+        if (k == 5) continue;
+        const int row = a.y + at + TRY[k].row, col = a.x + TRY[k].col;
         uint8_t hue = TAG_HUE[t->kind < WD_KINDS ? t->kind : 0];
         if (t->text[0] == '!') hue = TUI_RED;          /* a target */
         else if (t->kind == WD_WIFI) hue = t->sec == WD_SEC_OPEN ? TUI_GREEN : t->sec <= WD_SEC_WPA ? TUI_YELLOW : t->sec == WD_SEC_WPA3 ? TUI_BLUE : TUI_CYAN;
-        ls_tui_put_glass(sf, a, col, row, t->text[0], TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT));
-        for (int k = 1; k < len; k++) ls_tui_put_glass(sf, a, col + k, row, t->text[k], TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        put(sf, a, col, row, t->text, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        tui_put_char(sf, a, col, row, t->text[0], TUI_ATTR(TUI_BLACK, hue | TUI_BRIGHT));
+    }
+    /* the counts when the view is far out, the biggest first */
+    for (int left = s_agg_on ? s_nagg_lab : 0; left > 0; left--) {
+        int big = 0;
+        for (int i = 1; i < left; i++) if (s_agg_lab[i].n > s_agg_lab[big].n) big = i;
+        const agg_lab_t l = s_agg_lab[big];
+        s_agg_lab[big] = s_agg_lab[left - 1];
+        s_agg_lab[left - 1] = l;                        /* kept: a still view draws them again */
+        char t[8];
+        const int len = snprintf(t, sizeof(t), "%u", l.n);
+        const int row = l.sy / PX_Y, col = (l.sx - len * PX_X / 2 + PX_X / 2) / PX_X;
+        if (text_box(a, col, row, len))
+            put(sf, a, a.x + col, a.y + row, t, TUI_ATTR(TUI_BLACK, (l.kind == WD_WIFI ? TUI_CYAN : TAG_HUE[l.kind]) | TUI_BRIGHT));
+    }
+    if (s_agg_on && s_patch_text[0]) {
+        put(sf, a, a.x, a.y + 1, s_patch_text, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        for (int k = 0; k < (int)strlen(s_patch_text) && k < NCOL; k++) s_used[k][1] = 1;
     }
     if (!s_tex_have) return;
     float tx0, tz0;
     local_of(s_tex_lat, s_tex_lon, &tx0, &tz0);
     int drawn = 0;
-    for (int pass = 0; pass < 2 && drawn < 14; pass++)
+    for (int pass = 0; pass < 3 && drawn < 14; pass++)
         for (int i = 0; i < s_nlab && drawn < 14; i++) {
-            const lab_t *l = &s_lab[i];
-            if ((pass == 0) != (l->cls <= 2)) continue;          /* places first, then the rest */
-            const float gx = tx0 + (l->px - TEX / 2) * s_tex_mpp, gz = tz0 + (l->py - TEX / 2) * s_tex_mpp;
+            const ls_carto_label *l = &s_lab[i];
+            if (pass != (!l->label_class ? 0 : l->label_class <= 2 ? 1 : 2)) continue;
+            if (!l->text[0] || !l->text[1]) continue;
+            const float gx = tx0 + (l->x - TEX / 2) * s_tex_mpp, gz = tz0 + (l->y - TEX / 2) * s_tex_mpp;
             float sx, sy, d;
             if (!project(gx, 0, gz, &sx, &sy, &d) || d > c_dist * 3.2f) continue;
             const int len = (int)strlen(l->text);
-            const int row = a.y + (int)(sy / PX_Y), col = a.x + (int)(sx / PX_X) - len / 2;
-            if (row < a.y + 1 || row >= a.y + a.h - 1 || col < a.x || col + len > a.x + a.w) continue;
-            const int rr = row - a.y, cc = col - a.x;
-            if (rr >= 48 || cc + len > 96) continue;
+            const int rr = (int)(sy / PX_Y), cc = (int)(sx / PX_X) - len / 2, row = a.y + rr, col = a.x + cc;
+            /* street names keep a free row between them as well */
             bool clash = false;
-            for (int k = -1; k <= len && !clash; k++)
-                if (cc + k >= 0 && cc + k < 96 && (used[cc + k][rr] || (rr > 0 && used[cc + k][rr - 1]) || used[cc + k][rr + 1 < 48 ? rr + 1 : rr]))
-                    clash = true;
-            if (clash) continue;
-            for (int k = 0; k < len; k++) used[cc + k][rr] = 1;
+            for (int k = 0; k < len && !clash; k++)
+                if (cc + k >= 0 && cc + k < NCOL && ((rr > 0 && rr <= NROW && s_used[cc + k][rr - 1]) || (rr + 1 >= 0 && rr + 1 < NROW && s_used[cc + k][rr + 1]))) clash = true;
+            if (clash || !text_box(a, cc, rr, len)) continue;
             /* names in ink on the light map, in white on the dark one */
             const uint8_t at = s_light ? TUI_ATTR(TUI_BLACK, TUI_BLACK)
-                             : l->cls <= 2 ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK);
+                             : l->label_class <= 2 ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK);
             for (int k = 0; k < len; k++) ls_tui_put_glass(sf, a, col + k, row, (int16_t)(unsigned char)l->text[k], at);
             drawn++;
-        }
-    /* the column counts when the view is far out */
-    if (s_agg_on)
-        for (int i = 0; i < s_nagg_lab; i++) {
-            static const char *const KN[WD_KINDS] = { "WiFi", "BT", "LTE", "UAS" };
-            char t[24];
-            if (s_agg_lab[i].kind == WD_WIFI && s_agg_lab[i].open)
-                snprintf(t, sizeof(t), "%u WiFi %u open", s_agg_lab[i].n, s_agg_lab[i].open);
-            else snprintf(t, sizeof(t), "%u %s", s_agg_lab[i].n, KN[s_agg_lab[i].kind & 3]);
-            const int len = (int)strlen(t);
-            const int row = a.y + s_agg_lab[i].sy / PX_Y - 1, col = a.x + s_agg_lab[i].sx / PX_X - len / 2;
-            if (row < a.y + 1 || row >= a.y + a.h - 1 || col < a.x || col + len > a.x + a.w) continue;
-            const uint8_t hue = s_agg_lab[i].kind == WD_BLE ? TUI_MAGENTA : s_agg_lab[i].kind == WD_WIFI ? TUI_GREEN : TUI_WHITE;
-            for (int k = 0; k < len; k++) ls_tui_put_glass(sf, a, col + k, row, t[k], TUI_ATTR(s_light ? (hue == TUI_WHITE ? TUI_BLACK : hue) : hue | TUI_BRIGHT, TUI_BLACK));
         }
 }
 
@@ -1311,8 +1376,8 @@ static void atlas_card(tui_surface *sf, tui_rect a)
     if (!ok) { s_asel = -1; s_sig = 0; return; }
     char l[4][56];
     snprintf(l[0], sizeof(l[0]), " %.30s ", p.name[0] ? p.name : p.kind == WD_WIFI ? "<hidden>" : "(no name)");
-    snprintf(l[1], sizeof(l[1]), " %02x:%02x:%02x:%02x:%02x:%02x  %s ", p.addr[0], p.addr[1], p.addr[2], p.addr[3],
-             p.addr[4], p.addr[5], wd_kind_short(p.kind));
+    char at[24];
+    snprintf(l[1], sizeof(l[1]), " %s  %s ", wd_addr_text(at, sizeof(at), p.kind, p.addr), wd_kind_short(p.kind));
     snprintf(l[2], sizeof(l[2]), " best %d dBm  on %u drive%s ", p.rssi, (unsigned)p.drives, p.drives == 1 ? "" : "s");
     snprintf(l[3], sizeof(l[3]), " %.5f, %.5f ", p.lat * 1e-7, p.lon * 1e-7);
     const uint8_t hue = p.kind == WD_WIFI ? TUI_GREEN : p.kind == WD_BLE ? TUI_MAGENTA : TUI_WHITE;
@@ -1335,7 +1400,7 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     drag(now);
     if (c_pitch > 89.5f) c_pitch = 89.5f;      /* straight down, as near as the maths allows */
     basis();
-    ground_request(&st);
+    const bool ready = ground_request(&st);
     /* a still view is not redrawn */
     uint32_t sig = sq(c_tx * 7) ^ sq(c_tz * 13) << 3 ^ sq(c_yaw * 101) << 7 ^ sq(c_pitch * 3) << 11 ^
                    sq(c_dist) << 13 ^ s_tex_serial * 2654435761u ^ (uint32_t)wd_dev_count() << 17 ^
@@ -1353,9 +1418,11 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
         rate_bins(&st);
         if (s_show == SH_ATLAS) atlas_cells_draw();    /* on the ground, under the drive */
         t_bins = esp_timer_get_time();
+        s_agg_on = c_dist > 1400 && s_show != SH_ATLAS;
+        if (s_agg_on) patches_draw();                  /* under the drive too */
         route_draw(&st);
         t_route = esp_timer_get_time();
-        pillars_draw();
+        signs_draw();
         sightings = s_sel >= 0 && wd_replay_on() ? wd_replay_sightings(s_sel_addr, s_sel_kind, sighting, NULL) : 0;
         board_draw(&st);
         wd_unlock();
@@ -1366,6 +1433,10 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
         for (int x = 0; x < s_view.w; x++) tui_put_char(sf, s_view, s_view.x + x, s_view.y + y, LS_TUI_IMAGE_CELL, 0);
     ls_tui_image(s_view, s_img, s_pw, s_ph, s_img_serial);
     names(sf, s_view);
+    if (st.origin && !s_tex_have && !strncmp(ls_carto_map_status(), "opening", 7))
+        ls_map_loading(sf, tui_rect_make(s_view.x, s_view.y, s_view.w, s_view.h / 2), ready);
+    else if (st.origin && !s_tex_have && !strncmp(ls_carto_map_status(), "Making room", 11))
+        tui_put_str(sf, s_view, s_view.x + 1, s_view.y + 1, " MAKING ROOM FOR THE MAP ", TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
     if (s_show == SH_ATLAS) atlas_card(sf, s_view);
     else card(sf, s_view, sightings);
     legend(sf, s_view);
@@ -1379,10 +1450,11 @@ bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now)
     return true;
 }
 
-static void sel_none(void) { s_sel = -1; s_asel = -1; s_sig = 0; }
+static void sel_none(void) { s_sel = -1; s_asel = -1; s_patch = false; s_sig = 0; }
 
-/* The whole drive in view: the route and every placed network, from above
-   at a slant, north up. */
+/* The whole drive in view: the route and what was heard within a mile of it
+   (one aircraft 40 miles off made the drive a dot), from above at a slant,
+   north up. */
 static float f_lx, f_hx, f_lz, f_hz;
 static void fit_point(double lat, double lon, uint32_t secs, void *ctx)
 {
@@ -1403,20 +1475,21 @@ static void fit_all(void)
         const wd_pt_t *p = wd_trail_at(i);
         lx = fminf(lx, p->x); hx = fmaxf(hx, p->x); lz = fminf(lz, p->z); hz = fmaxf(hz, p->z);
     }
+    const bool road = lx <= hx;
+    const float l0 = lx - 1609, h0 = hx + 1609, l1 = lz - 1609, h1 = hz + 1609;
     for (int i = 0; i < wd_dev_count(); i++) {
         const wd_dev_t *e = wd_dev_at(i);
-        if (!(e->flags & WD_F_PLACED)) continue;
+        if (!(e->flags & WD_F_PLACED) || (road && (e->x < l0 || e->x > h0 || e->z < l1 || e->z > h1))) continue;
         lx = fminf(lx, e->x); hx = fmaxf(hx, e->x); lz = fminf(lz, e->z); hz = fmaxf(hz, e->z);
     }
     wd_unlock();
     if (lx > hx) return;
-    /* the view's width at the target is about the distance (F ~ 0.95 width);
-       its depth is longer, foreshortened by the slant */
-    /* at a 62 degree slant the ground in view from the target's row to the
-       edges is about 0.55 of the distance either way north-south (the far
-       half foreshortened), the width about 0.5 each side */
-    const float need_w = (hx - lx) * 1.15f, need_h = (hz - lz) * 1.25f;
-    const float span = fmaxf(fmaxf(need_w, need_h), 250.0f);
+    /* The whole of it inside what one can see at a 62 degree slant: under the
+       four rows an alert's card takes at the top, over the legend's row. The
+       near edge is the wide one, the far edge the low one. */
+    const float sp = 0.883f, cp = 0.469f, F = s_pw * 0.95f, L = (hz - lz) * 0.54f, W = (hx - lx) * 0.54f;
+    const float above = fmaxf(16, s_ph * 0.56f - 4.5f * PX_Y), below = fmaxf(16, s_ph * 0.44f - 1.5f * PX_Y);
+    const float span = fmaxf(fmaxf(L * (sp * F / below + cp), L * (sp * F / above - cp)), fmaxf(W * F / (s_pw * 0.48f) + L * cp, 250));
     c_follow = false; g_pan = true;
     g_tx = (lx + hx) / 2; g_tz = (lz + hz) / 2;
     g_yaw = c_yaw + wrap180(0 - c_yaw);
@@ -1461,7 +1534,10 @@ bool wd3d_key(ls_tk_t k, char ch, uint32_t now)
     if (ch == 'f' || ch == 'F') { wd3d_act(WD3D_FOLLOW); return true; }
     if (ch == 't' || ch == 'T') { wd3d_act(WD3D_TILT); return true; }
     if (ch == 'v' || ch == 'V') { wd3d_act(WD3D_SHOW); return true; }
-    if (k == LS_TK_ESC && (s_sel >= 0 || s_asel >= 0)) { sel_none(); return true; }
+    if (ch == 'a' || ch == 'A') { wd3d_act(WD3D_FIT); return true; }
+    if (ch == 'c' || ch == 'C') { wd3d_act(WD3D_CHASE); return true; }
+    if (ch == 'l' || ch == 'L') { wd3d_act(WD3D_LIGHT); return true; }
+    if (k == LS_TK_ESC && (s_sel >= 0 || s_asel >= 0 || (s_agg_on && s_patch))) { sel_none(); return true; }
     return false;
 }
 
@@ -1469,7 +1545,7 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
 {
     (void)a;
     if (col < s_view.x || col >= s_view.x + s_view.w || row < s_view.y || row >= s_view.y + s_view.h) return false;
-    /* the pillar nearest the tap: its top or anywhere down its line */
+    /* the sign nearest the tap: its plate or anywhere down its post */
     const int x = (col - s_view.x) * PX_X + PX_X / 2, y = (row - s_view.y) * PX_Y + PX_Y / 2;
     if (s_show == SH_ATLAS) {
         int32_t pick = -1;
@@ -1489,6 +1565,16 @@ bool wd3d_tap(int col, int row, tui_rect a, uint32_t now)
         s_sel = -1;
         s_sig = 0;
         return true;                /* a miss on the view clears; it never reaches the router as a key */
+    }
+    if (s_agg_on) {                                     /* far out: the patch under the finger, a miss clears */
+        int pd = 24 * 24;
+        s_patch = false;
+        for (int i = 0; i < s_nagg_lab; i++) {
+            const int dx = x - s_agg_lab[i].sx, dy = y - s_agg_lab[i].sy, d = dx * dx + dy * dy;
+            if (d < pd) { pd = d; s_patch = true; s_patch_x = s_agg_lab[i].x; s_patch_z = s_agg_lab[i].z; }
+        }
+        s_sig = 0;
+        return true;
     }
     int best = -1, bd = 14 * 14;
     for (int i = s_nhits - 1; i >= 0; i--) {             /* nearest drawn last */

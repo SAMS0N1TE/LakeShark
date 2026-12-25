@@ -36,6 +36,7 @@
      lrb fmtx tone <MHz> [Hz] [dev Hz] [secs] [dbm N] [ctcss Hz]
      lrb fmtx test [MHz] [Hz] [dev Hz] [dbm N]
      lrb fmtx relay <in MHz> <out MHz> [secs] [dbm N] [ctcss Hz] [sq dB] */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 
 #include <math.h>
@@ -820,7 +821,7 @@ static void grade(const char *label, const int16_t *iq, size_t pairs, uint32_t t
 {
     spectrum(iq, pairs);
     const size_t n = pairs / 5;
-    float *fr = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_SPIRAM);
+    float *fr = ls_mem_plain(heap_caps_malloc(n * sizeof(float), MALLOC_CAP_SPIRAM));
     if (!fr) { printf("  %s: no memory\n", label); return; }
     fmdemod_t d;
     fmdemod_init(&d, DM_OFF_HZ);

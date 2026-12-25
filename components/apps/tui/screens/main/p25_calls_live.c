@@ -58,6 +58,29 @@ static int64_t s_trace_due;
 static uint8_t s_trace_bin;
 static ls_fresh_t s_arrival;
 
+static EXT_RAM_BSS_ATTR p25_call_log_t s_log[P25_CALL_LOG_N];
+static uint32_t s_log_n;      /* ever added */
+
+void p25_call_log_add(const p25_call_log_t *c)
+{
+    if (!c || !c->tg) return;
+    s_log[s_log_n++ % P25_CALL_LOG_N] = *c;
+}
+int p25_call_log_count(void) { return s_log_n < P25_CALL_LOG_N ? (int)s_log_n : P25_CALL_LOG_N; }
+bool p25_call_log_at(int back, p25_call_log_t *out)
+{
+    if (back < 0 || back >= p25_call_log_count() || !out) return false;
+    *out = s_log[(s_log_n - 1 - (uint32_t)back) % P25_CALL_LOG_N];
+    return true;
+}
+/* The card's call is over: it becomes the last one, and a line in the log. */
+static void call_done(void)
+{
+    s_last = s_now;
+    p25_call_log_add(&(p25_call_log_t){ .tg = s_now.tg, .enc = s_now.enc, .emergency = s_now.emergency,
+        .unit = s_now.unit, .ms = (uint32_t)((s_now.last_us - s_now.start_us) / 1000), .start_us = s_now.start_us });
+}
+
 static uint16_t live_tg(void)
 {
     if (P25.grant_on_traffic && P25.grant_talkgroup) return P25.grant_talkgroup;
@@ -90,7 +113,7 @@ void p25_calls_live_tick(void)
 
     if (on && tg) {
         if (!s_now.on || s_now.tg != tg) {
-            if (s_now.on) s_last = s_now;
+            if (s_now.on) call_done();
             memset(&s_now, 0, sizeof(s_now));
             s_now.on = true;
             s_now.tg = tg;
@@ -115,7 +138,7 @@ void p25_calls_live_tick(void)
         if (P25.p25_lcw_alias_ready && P25.p25_lcw_alias[0])
             snprintf(s_now.talker, sizeof(s_now.talker), "%s", P25.p25_lcw_alias);
     } else if (s_now.on && now - s_now.last_us > CALL_END_US) {
-        s_last = s_now;
+        call_done();
         s_last.on = false;
         s_now.on = false;
     }
@@ -512,18 +535,20 @@ static void live_press(int index)
    moves on decoded frames and a second is finer than anyone reads ages. */
 typedef struct {
     uint16_t tg;
-    uint32_t recent, last_ms;
-    uint8_t  minute[P25_TG_OBSERVED_MINUTES];   /* [0] oldest .. newest */
+    uint32_t recent, hour, last_ms;             /* hits in the last 16 minutes, and in the hour */
+    uint8_t  minute[P25_TG_OBSERVED_HOUR];      /* [0] oldest .. newest */
 } strip_row_t;
 static EXT_RAM_BSS_ATTR p25_tg_observed_snapshot_t s_seen;
 static EXT_RAM_BSS_ATTR strip_row_t s_strip[P25_TG_OBSERVED_MAX];
 static int s_strip_n;
+static int s_strip_pitch = 1;       /* rows a talkgroup: over 1 the last hour is drawn under its line */
 static int64_t s_strip_read_us;
 static tui_rect s_strip_area;
 /* Badge, age and hits, from the right edge in. */
 #define STRIP_TAIL 16
 static int s_strip_first_row, s_strip_shown;
 
+static uint32_t strip_hits(const strip_row_t *r) { return s_strip_pitch > 1 ? r->hour : r->recent; }
 static void strip_refresh(int64_t now_us)
 {
     if (s_strip_read_us && now_us >= s_strip_read_us && now_us - s_strip_read_us < 1000000)
@@ -543,20 +568,21 @@ static void strip_refresh(int64_t now_us)
         }
         strip_row_t *row = &s_strip[k];
         if (o->last_seen_ms > row->last_ms) row->last_ms = o->last_seen_ms;
-        for (unsigned ago = 0; ago < P25_TG_OBSERVED_MINUTES; ago++) {
+        for (unsigned ago = 0; ago < P25_TG_OBSERVED_HOUR; ago++) {
             const unsigned h = p25_tg_observed_minute_hits(o, now_ms, ago);
-            const unsigned slot = P25_TG_OBSERVED_MINUTES - 1 - ago;
+            const unsigned slot = P25_TG_OBSERVED_HOUR - 1 - ago;
             const unsigned sum = row->minute[slot] + h;
             row->minute[slot] = (uint8_t)(sum > 255 ? 255 : sum);
-            row->recent += h;
+            if (ago < P25_TG_OBSERVED_MINUTES) row->recent += h;
+            row->hour += h;
         }
     }
-    /* Busiest first; a tie goes to the more recent. Thirty-two rows. */
+    /* Busiest first, by the hits shown; a tie goes to the more recent. Thirty-two rows. */
     for (int i = 1; i < s_strip_n; i++) {
         strip_row_t t = s_strip[i];
         int j = i - 1;
-        while (j >= 0 && (s_strip[j].recent < t.recent ||
-               (s_strip[j].recent == t.recent && s_strip[j].last_ms < t.last_ms))) {
+        while (j >= 0 && (strip_hits(&s_strip[j]) < strip_hits(&t) ||
+               (strip_hits(&s_strip[j]) == strip_hits(&t) && s_strip[j].last_ms < t.last_ms))) {
             s_strip[j + 1] = s_strip[j];
             j--;
         }
@@ -564,14 +590,44 @@ static void strip_refresh(int64_t now_us)
     }
 }
 
-static int strip_rows(int w, int most)
+static int strip_rows(int w, int most, bool hour)
 {
     if (w < 36 || most < 3) return 0;
     strip_refresh(esp_timer_get_time());
     int n = s_strip_n ? s_strip_n : 1;
+    s_strip_pitch = 1;
+    if (hour && s_strip_n) {
+        /* As tall as they all fit, four rows at most; never fewer talkgroups for it. */
+        const int each = (most - 1) / (n > 8 ? 8 : n);
+        s_strip_pitch = each > 4 ? 4 : each < 1 ? 1 : each;
+        if (n > (most - 1) / s_strip_pitch) n = (most - 1) / s_strip_pitch;
+        return n * s_strip_pitch + 1;
+    }
     if (n > 8) n = 8;
     if (n > most - 1) n = most - 1;
     return n + 1;
+}
+
+/* A talkgroup's last hour across the row, now at the right: two dots a cell,
+   four to a row high, a tick on the ground every quarter of an hour. */
+static void hour_draw(tui_surface *sf, tui_rect r, const strip_row_t *row, unsigned top, uint8_t hue)
+{
+    const int cols = r.w * 2, high = r.h * 4;
+    for (int c = 0; c < r.w; c++)
+        for (int k = 0; k < r.h; k++) {
+            unsigned bits = 0;
+            for (int d = 0; d < 2; d++) {
+                const int m = (c * 2 + d) * P25_TG_OBSERVED_HOUR / cols;
+                if (!row->minute[m]) continue;
+                const int h = (int)ceilf(sqrtf((float)row->minute[m] / (float)top) * (float)high) - (r.h - 1 - k) * 4;
+                if (h > 0) bits |= ls_braille_column(h > 4 ? 4 : (unsigned)h, d);
+            }
+            if (bits) ls_braille_put(sf, r, r.x + c, r.y + k, (int16_t)(0x2800 | bits), TUI_ATTR(hue, TUI_BLACK));
+            else if (k == r.h - 1) {
+                const bool tick = c == r.w - 1 || (c * 4) / r.w != ((c - 1) * 4) / r.w;
+                ls_braille_put(sf, r, r.x + c, r.y + k, (int16_t)(0x2800 | ls_braille_dot(0, 0) | (tick ? ls_braille_column(2, 0) : 0)), LS_ATTR_FAINT);
+            }
+        }
 }
 
 static void strip_draw(tui_surface *sf, tui_rect r)
@@ -581,7 +637,8 @@ static void strip_draw(tui_surface *sf, tui_rect r)
     s_strip_area = r;
     s_strip_first_row = r.y + 1;
     s_strip_shown = 0;
-    band(sf, r, r.y, "BUSIEST / 16 MIN", TUI_CYAN, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    const int pitch = s_strip_pitch;
+    band(sf, r, r.y, pitch > 1 ? "BUSIEST / LAST HOUR" : "BUSIEST / 16 MIN", TUI_CYAN, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     {
         int x0, x1;
         row_span(r, r.y, &x0, &x1);
@@ -597,13 +654,13 @@ static void strip_draw(tui_surface *sf, tui_rect r)
     }
     unsigned top = 1;
     for (int i = 0; i < s_strip_n; i++)
-        for (int m = 0; m < P25_TG_OBSERVED_MINUTES; m++)
+        for (int m = pitch > 1 ? 0 : P25_TG_OBSERVED_HOUR - P25_TG_OBSERVED_MINUTES; m < P25_TG_OBSERVED_HOUR; m++)
             if (s_strip[i].minute[m] > top) top = s_strip[i].minute[m];
     const uint32_t now_ms = (uint32_t)(now_us / 1000);
     const uint16_t on_tg = s_now.on ? s_now.tg : 0;
-    for (int i = 0; i < s_strip_n && r.y + 1 + i < r.y + r.h; i++) {
+    for (int i = 0; i < s_strip_n && r.y + (i + 1) * pitch < r.y + r.h; i++) {
         const strip_row_t *row = &s_strip[i];
-        const int y = r.y + 1 + i;
+        const int y = r.y + 1 + i * pitch;
         int x0, x1;
         row_span(r, y, &x0, &x1);
         const uint32_t age_ms = now_ms - row->last_ms;
@@ -632,19 +689,21 @@ static void strip_draw(tui_surface *sf, tui_rect r)
         age_text(text, sizeof(text), (int64_t)age_ms * 1000);
         tui_put_str(sf, r, x1 - 6 - (int)strlen(text), y, text,
                     hot ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-        snprintf(text, sizeof(text), "%lu", (unsigned long)row->recent);
+        snprintf(text, sizeof(text), "%lu", (unsigned long)strip_hits(row));
         tui_put_str(sf, r, x1 - 11 - (int)strlen(text), y, text,
                     TUI_ATTR(TUI_YELLOW | (hot ? TUI_BRIGHT : 0), TUI_BLACK));
         /* One cell a minute, newest at the right: as many minutes as the
            width leaves after a ten-letter name, sixteen at most. */
         int minutes = right - x - 12;
         if (minutes > P25_TG_OBSERVED_MINUTES) minutes = P25_TG_OBSERVED_MINUTES;
-        if (minutes >= 6) {
+        if (pitch > 1)
+            hour_draw(sf, tui_rect_make(x0 + 2, y + 1, x1 - x0 - 3, pitch > 2 ? pitch - 2 : 1), row, top, hot ? hue | TUI_BRIGHT : hue);
+        else if (minutes >= 6) {
             right -= minutes;
             const uint8_t ink = TUI_ATTR(hot ? hue | TUI_BRIGHT : warm ? hue : LS_FAINT_FG,
                                          TUI_BLACK);
             for (int cell = 0; cell < minutes; cell++) {
-                const unsigned v = row->minute[P25_TG_OBSERVED_MINUTES - minutes + cell];
+                const unsigned v = row->minute[P25_TG_OBSERVED_HOUR - minutes + cell];
                 unsigned bits;
                 if (v) {
                     unsigned h = (unsigned)ceilf(sqrtf((float)v / (float)top) * 4.0f);
@@ -670,7 +729,7 @@ static void strip_draw(tui_surface *sf, tui_rect r)
 static uint32_t strip_hit(int col, int row)
 {
     (void)col;
-    const int i = row - s_strip_first_row;
+    const int i = row < s_strip_first_row ? -1 : (row - s_strip_first_row) / s_strip_pitch;
     if (!tui_rect_contains(s_strip_area, col, row) || i < 0 || i >= s_strip_shown) return 0;
     return s_strip[i].tg;
 }

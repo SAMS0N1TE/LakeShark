@@ -1,6 +1,7 @@
 /* lssim: the STORE backend's platform calls. Catalogs come from
    bench/fixtures/store (catalog.json, community.json); "installed" apps are
    a small table; downloads and installs succeed at once.
+     LSSIM_STORE_DIR=folder     other catalogs than the fixtures
      LSSIM_STORE_OFFLINE=1      no network (the kept-list / no Wi-Fi views)
      LSSIM_STORE_JOB=id:got:total   a download under way, to look at it */
 #include "ls_fetch.h"
@@ -44,7 +45,8 @@ ls_fetch_result_t ls_fetch_run(const ls_fetch_req_t *q, uint32_t *got, int *http
         return LS_FETCH_OK;
     }
     char path[512];
-    snprintf(path, sizeof(path), "%s/%s", LS_STORE_FIXTURES, strstr(q->url, "apps.terminalbay") ? "community.json" : "catalog.json");
+    const char *dir = getenv("LSSIM_STORE_DIR");
+    snprintf(path, sizeof(path), "%s/%s", dir ? dir : LS_STORE_FIXTURES, strstr(q->url, "apps.terminalbay") ? "community.json" : "catalog.json");
     FILE *f = fopen(path, "rb");
     if (!f) return LS_FETCH_UNREACHABLE;
     const size_t n = fread(q->buf, 1, q->cap - 1, f);

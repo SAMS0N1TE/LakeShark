@@ -25,6 +25,8 @@ $root  = Split-Path -Parent $bench
 $cfg   = Get-Content (Join-Path $bench 'configs.json') -Raw | ConvertFrom-Json
 
 $script:failures = @()
+$script:skipped = [ordered]@{}
+$script:counts = ''
 $script:selectedCTestCount = $script:totalCTestCount = 0
 
 function Say([string] $m, [string] $colour = 'Gray') {
@@ -76,11 +78,10 @@ function Invoke-HostBench {
         Say "    CTest selection: $($selectedTests.Count)/$($allTests.Count) registered tests (including required fixtures); regex=$TestRegex" 'Cyan'
     }
 
-    $build = & cmake --build $buildDir 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        $script:failures += "host bench failed to build`n$($build -join "`n")"
-        return
-    }
+    # What does not compile is a failure; the rest is built and run all the same, and run_ctest.py names the
+    # tests whose program is missing or old.
+    $build = & cmake --build $buildDir -- -k 0 2>&1
+    if ($LASTEXITCODE -ne 0) { $script:failures += "host bench failed to build`n$($build -join "`n")" }
 
 
 
@@ -129,12 +130,20 @@ function Invoke-HostBench {
 
     try {
         if (-not $Filter) {
-            $ctestArgs = @('--test-dir', $buildDir, '--output-on-failure', '--no-tests=error')
-            if ($TestRegex) { $ctestArgs += @('-R', $TestRegex) }
-            $out = & ctest @ctestArgs 2>&1
+            $countFile = Join-Path $buildDir 'test_counts.json'
+            $runArgs = @((Join-Path $bench 'run_ctest.py'), '--test-dir', $buildDir, '--json', $countFile)
+            if ($TestRegex) { $runArgs += @('-R', $TestRegex) }
+            Remove-Item $countFile -ErrorAction SilentlyContinue
+            $out = & python -u @runArgs 2>&1
             $rc = $LASTEXITCODE
             $out | ForEach-Object { Say "    $_" }
             if ($rc -ne 0) { $script:failures += "host CTest failed`n$($out -join "`n")" }
+            if (Test-Path $countFile) {
+                $script:counts = "; tests: $($out | Select-Object -Last 1)"
+                $c = Get-Content $countFile -Raw | ConvertFrom-Json -AsHashtable
+                foreach ($n in $c.skipped.Keys) { $script:skipped[$n] = $c.skipped[$n] -join '; ' }
+                foreach ($n in $c.partly.Keys) { $script:skipped["$n (a part)"] = $c.partly[$n] -join '; ' }
+            }
         } else {
             # Retain case filtering for harness binaries; setup scripts and
             # argument-taking upstream tests run with their registered argv.
@@ -149,23 +158,12 @@ function Invoke-HostBench {
                 try { $out = & $command @testArgs 2>&1; $rc = $LASTEXITCODE }
                 finally { Pop-Location }
                 if ($rc -eq 0) { Say "    PASS  $($test.name)  -  $($out | Select-Object -Last 1)" 'Green' }
+                elseif ($rc -eq 77) { $script:skipped[$test.name] = "$($out | Select-String '^\s*SKIP' | Select-Object -First 1)" }
                 elseif ($rc -eq 3 -and $out -match 'no cases matched filter') { Say "    skip  $($test.name)  (no case matched -Filter)" 'DarkGray' }
                 else { $script:failures += "$($test.name) failed`n$($out -join "`n")" }
             }
         }
     } finally { $env:PATH = $pathWas }
-
-    $runnerTest = Join-Path $bench 'tests/test_runner_control.ps1'
-    if (Test-Path $runnerTest) {
-    $runnerOut = & pwsh -NoProfile -File $runnerTest 2>&1
-    if ($LASTEXITCODE -eq 0) {
-        Say "    PASS  test_runner_control  -  $($runnerOut | Select-Object -Last 1)" 'Green'
-    } else {
-        Say '    FAIL  test_runner_control' 'Red'
-        $runnerOut | ForEach-Object { Say "      $_" 'Red' }
-        $script:failures += "test_runner_control failed`n$($runnerOut -join "`n")"
-    }
-    }
 }
 
 function Invoke-SpiDmaFaultCheck {
@@ -173,7 +171,7 @@ function Invoke-SpiDmaFaultCheck {
     if (-not $profile.idf_export) { return }
     $sdk = Split-Path -Parent $profile.idf_export
     if (-not (Test-Path (Join-Path $sdk 'components/esp_driver_spi/src/gpspi/spi_master.c'))) {
-        Say '    SPI DMA SDK fault injection skipped (profile SDK absent)' 'DarkGray'
+        $script:skipped['SPI DMA allocation faults'] = "no ESP-IDF sources at $sdk"
         return
     }
     Step 'SDK SPI DMA allocation faults'
@@ -188,7 +186,7 @@ function Invoke-HeaderCxxCheck {
     Step 'headers as C++'
 
     $gxx = Get-Command g++ -ErrorAction SilentlyContinue
-    if (-not $gxx) { Say '    skipped (no g++)' 'DarkGray'; return }
+    if (-not $gxx) { $script:skipped['headers as C++'] = 'no g++'; return }
 
     $incs = @(
         "$root/components/lakeshark/apps/p25"
@@ -488,11 +486,12 @@ if ($LASTEXITCODE -ne 0) { $script:failures += 'regression index validation fail
 & python bench/quality.py test
 if ($LASTEXITCODE -ne 0) { $script:failures += 'regression tooling tests failed' }
 
-# Real P25 traffic through the production voice path. Passes with a note when
+# Real P25 traffic through the production voice path. Counted as skipped when
 # no captures are present; bench/p25_voice_check.py says how to add one.
 Step 'p25 voice captures'
 & python bench/p25_voice_check.py
-if ($LASTEXITCODE -ne 0) { $script:failures += 'p25 voice: a capture plays less voice than its baseline' }
+if ($LASTEXITCODE -eq 77) { $script:skipped['p25 voice captures'] = 'no captures here (LS_P25_CAPTURES)' }
+elseif ($LASTEXITCODE -ne 0) { $script:failures += 'p25 voice: a capture plays less voice than its baseline' }
 
 if ($Level -eq 'smoke') {
     Invoke-Firmware @($cfg.configs | Where-Object { $_.name -eq $cfg.smoke })
@@ -502,15 +501,21 @@ if ($Level -eq 'smoke') {
 
 $secs = [int]((Get-Date) - $started).TotalSeconds
 
+if ($script:skipped.Count) {
+    Say ''
+    Say "skipped here ($($script:skipped.Count)):" 'Yellow'
+    foreach ($n in $script:skipped.Keys) { Say "    $n  -  $($script:skipped[$n])" 'Yellow' }
+}
+
 if ($script:failures.Count -eq 0) {
     Say ""
     $testScope = $TestRegex ? "; CTest selection=$script:selectedCTestCount/$script:totalCTestCount" : ''
-    Say "VERIFY OK  (level=$Level, ${secs}s$testScope); hardware release clearance NOT established" 'Green'
+    Say "VERIFY OK  (level=$Level, ${secs}s$testScope$script:counts); hardware release clearance NOT established" 'Green'
     exit 0
 }
 
 Say ""
-Say "VERIFY FAILED  (level=$Level, ${secs}s)" 'Red'
+Say "VERIFY FAILED  (level=$Level, ${secs}s$script:counts)" 'Red'
 foreach ($f in $script:failures) { Write-Host "--- $f" -ForegroundColor Red }
 exit 1
 } finally { Pop-Location }

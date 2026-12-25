@@ -52,19 +52,19 @@
       "file": "adsb-land.png",
       "sha256": "f7e826db725b8d608e0ef90fb813549ce360d40aa898835a2fe312975a86f860",
       "bytes": 40759,
-      "location": "Example saved home 43.00000, -71.00000; not the receiver position"
+      "location": "Example saved home; not the receiver position"
     },
     {
       "file": "adsb-port.png",
       "sha256": "9e32a363f78021662a2570894025e7c5f486893b46d59b43c151575731c87005",
       "bytes": 38391,
-      "location": "Example saved home 43.00000, -71.00000; not the receiver position"
+      "location": "Example saved home; not the receiver position"
     },
     {
       "file": "adsb-set-home-port.png",
       "sha256": "f3ca7911b8ca66b96b46dcc020529aa9b33ca8e8ccdf3727c6db942c2db7fcea",
       "bytes": 20999,
-      "location": "Example saved home 43.00000, -71.00000; not the receiver position"
+      "location": "Example saved home; not the receiver position"
     }
   ]
 }

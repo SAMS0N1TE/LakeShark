@@ -79,3 +79,44 @@ bool lorafam_wisun_mac(const uint8_t *p, size_t n, uint8_t *type)
     *type = fcf & 7;
     return true;
 }
+void lorafam_meshcore_name(const uint8_t *p, size_t n, char *out, size_t size)
+{
+    if (!size) return;
+    out[0] = 0;
+    lorafam_mesh_t m;
+    if (!lorafam_meshcore(p, n, &m) || m.type != 4 || !m.source_known) return;
+    const size_t path_at = (m.route == 0 || m.route == 3) ? 5 : 1;
+    size_t at = path_at + 1 + (p[path_at] & 63) * ((p[path_at] >> 6) + 1u);
+    at += 32 + 4 + 64;                 /* key, time, signature */
+    if (at >= n) return;
+    const uint8_t flags = p[at++];
+    if (!(flags & 0x80)) return;       /* no name in it */
+    at += (flags & 0x10 ? 8 : 0) + (flags & 0x20 ? 2 : 0) + (flags & 0x40 ? 2 : 0);
+    size_t k = 0;
+    while (at < n && k + 1 < size && p[at]) { out[k++] = p[at] >= 32 && p[at] < 127 ? (char)p[at] : '?'; at++; }
+    out[k] = 0;
+}
+uint32_t lorafam_lora_ms(unsigned sf, uint32_t bw_hz, unsigned cr, unsigned bytes, unsigned preamble)
+{
+    if (sf < 5 || sf > 12 || !bw_hz) return 0;
+    if (cr < 1 || cr > 4) cr = 1;
+    const uint64_t symbol_us = ((uint64_t)1000000 << sf) / bw_hz;
+    const unsigned low = symbol_us > 16000 ? 2 : 0;
+    const int bits = 8 * (int)bytes - 4 * (int)sf + 28 + 16;
+    const unsigned per = 4 * (sf - low);
+    const unsigned body = 8 + (bits > 0 ? ((unsigned)bits + per - 1) / per * (cr + 4) : 0);
+    return (uint32_t)((symbol_us * (4 * preamble + 17 + 4 * body) / 4 + 500) / 1000);
+}
+uint32_t lorafam_zwave_ms(uint8_t rate, unsigned bytes)
+{
+    /* 9.6, 40 and 100 kbps, their shortest preambles and the start byte. */
+    static const struct { uint32_t bps, extra; } R[] = {{9600, 11}, {40000, 11}, {100000, 26}};
+    if (rate < 1 || rate > 3) return 0;
+    return ((bytes + R[rate - 1].extra) * 8000 + R[rate - 1].bps / 2) / R[rate - 1].bps;
+}
+uint32_t lorafam_wisun_ms(unsigned mode, bool fec, unsigned bytes)
+{
+    static const uint32_t BPS[] = {50000, 100000, 150000};
+    if (mode > 2) return 0;
+    return ((10 + (bytes + 2) * (fec ? 2 : 1)) * 8000 + BPS[mode] / 2) / BPS[mode];
+}

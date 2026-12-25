@@ -1,0 +1,45 @@
+# LakeShark P25 profile - an example route
+# Format version 2: control lines may carry coordinates, so the receiver can
+# follow the route from GPS instead of being surveyed by hand.
+#
+# Every system, site, frequency, NAC and talkgroup in this file is made up.
+# Copy it, put your own systems in, and load it from the P25 PROGRAM tab.
+#
+# control=frequency in Hz|latitude|longitude|radius in metres
+# Order the sites the way they are driven. A radius of 12 to 25 km hands the
+# receiver from one site to the next without holding on to the last one.
+
+version=2
+system=Example Route
+site=Route (GPS followed)
+
+# --- River -- P25 Phase 1 -- SysID A56, NAC A51 ----------------------------
+control=851262500|39.5550|-98.8150|25000
+control=851512500|39.5550|-98.8150|25000
+control=851787500|39.5550|-98.8150|25000
+control=852037500|39.5550|-98.8150|25000
+
+# --- Hill -- P25 -- SysID 3C2, NAC 3C7 -------------------------------------
+control=852262500|39.3248|-98.8271|20000
+control=852512500|39.3248|-98.8271|20000
+control=852787500|39.3248|-98.8271|20000
+control=853037500|39.3248|-98.8271|20000
+
+# --- Field -- SysID E14, NAC E14 -------------------------------------------
+control=853262500|39.0294|-98.6574|20000
+control=853512500|39.0294|-98.6574|20000
+
+# --- Four single sites with tight circles -- P25 Phase 2, NAC 3A2 ----------
+control=854262500|39.0194|-98.7144|12000
+control=854512500|38.8384|-98.7779|12000
+control=854787500|38.6774|-98.6914|12000
+control=855037500|38.5494|-98.3587|12000
+
+# --- Talkgroups: number|name|enabled|priority ------------------------------
+tg=1001|River Dispatch|true|9
+tg=1002|River Second|true|5
+tg=1003|River Works|true|0
+tg=1004|River Buses|true|0
+tg=2001|Hill Dispatch|true|9
+tg=2002|Hill Medical|true|8
+tg=2003|Hill Works|true|0

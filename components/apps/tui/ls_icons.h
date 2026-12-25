@@ -69,6 +69,7 @@ typedef enum {
     LS_ICON_LOCKER,     /* LOCKER: two doors and a padlock                 */
     LS_ICON_CHAT,       /* CHAT: two speech bubbles, one typing            */
     LS_ICON_RTLTCP,
+    LS_ICON_ROUTINES,   /* ROUTINES: a trigger, a choice, two things it does */
     LS_ICON_LORASNIFF,  /* LORA SNIFF: up-chirps over the packet they carry */
     LS_ICON_ZIGBEE,     /* ZIGBEE: the ring and its Z                      */
     /* HOME's groups: each its own picture, none an app's. */
@@ -84,6 +85,8 @@ typedef enum {
     LS_ICON_SPEAKER,    /* a speaker and its waves                         */
     LS_ICON_MUTED,      /* the speaker crossed out                         */
     LS_ICON_TV,         /* LAKE TV: a 90s set, rabbit ears, a picture on   */
+    LS_ICON_BRIDGE,     /* BRIDGE: a span between two shores                */
+    LS_ICON_XLATE,      /* XLATE: a line in one language, then in another   */
     LS_ICON__COUNT
 } ls_icon_t;
 

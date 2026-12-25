@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 #include "ls_cc_capture.h"
 #include "ls_board.h"
 #ifdef LS_BOARD_MIX_CC_GDO0
@@ -61,8 +62,8 @@ bool ls_cc_capture_start(void) {
   ls_cc_capture_stop();
   symbols = heap_caps_malloc(SYMBOLS * sizeof(*symbols),
                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  pulses = heap_caps_malloc(SYMBOLS * 2 * sizeof(*pulses),
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  pulses = ls_mem_plain(heap_caps_malloc(SYMBOLS * 2 * sizeof(*pulses),
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   rmt_rx_channel_config_t cfg = {.gpio_num = LS_BOARD_MIX_CC_GDO0,
                                  .clk_src = RMT_CLK_SRC_DEFAULT,
                                  .resolution_hz = 1000000,
@@ -81,7 +82,8 @@ fail:
   ls_cc_capture_stop();
   return false;
 }
-bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows) {
+bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows,
+                        void (*preview)(const int32_t *, unsigned)) {
   unsigned count = atomic_load_explicit(&completed, memory_order_acquire);
   if (!count)
     return true;
@@ -94,7 +96,7 @@ bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows) {
       unsigned duration[] = {symbols[i].duration0, symbols[i].duration1};
       bool level[] = {symbols[i].level0, symbols[i].level1};
       for (int j = 0; j < 2; j++) {
-        if (!duration[j] || (!n && !level[j]))
+        if (!duration[j] || (!preview && !n && !level[j]))
           continue;
         int32_t value = level[j] ? (int32_t)duration[j] : -(int32_t)duration[j];
         if (n && (pulses[n - 1] > 0) == level[j])
@@ -102,6 +104,15 @@ bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows) {
         else
           pulses[n++] = value;
       }
+    }
+    /* Keep the unfiltered demodulator timings for MIXRF. The recorder's
+       OOK deglitch threshold would discard short FSK symbols. */
+    if (preview) {
+      if (n >= 6) {
+        preview(pulses, n);
+        (*captures)++;
+      }
+      return arm();
     }
     n=rec_watch_filter_pulses(pulses,n,REC_MIN_PULSE_US);
     if (n >= 6) {
@@ -122,10 +133,12 @@ void ls_cc_capture_clear(void){}
 int ls_cc_capture_read(int32_t *out,int max,unsigned *dropped){(void)out;(void)max;*dropped=0;return 0;}
 bool ls_cc_capture_start(void) { return false; }
 void ls_cc_capture_stop(void) {}
-bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows) {
+bool ls_cc_capture_poll(uint32_t hz, uint32_t *captures, uint32_t *overflows,
+                        void (*preview)(const int32_t *, unsigned)) {
   (void)hz;
   (void)captures;
   (void)overflows;
+  (void)preview;
   return false;
 }
 #endif

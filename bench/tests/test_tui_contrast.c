@@ -103,22 +103,6 @@ LS_CASE(the_furniture_grey_stays_out_of_the_way_in_every_theme)
     }
 }
 
-LS_CASE(the_hint_row_reads_on_its_own_bar)
-{
-
-    const int n = palette_count();
-    for (int i = 0; i < n; i++) {
-        const ls_tui_theme_t *t = palette_at(i);
-        if (!t) continue;
-
-        const double c = contrast(t->palette[IDX_BR_WHITE], t->palette[IDX_BR_BLACK]);
-        LS_CHECK_MSG(c >= 4.5,
-                     "theme '%s': the hint row is %.1f:1 - a bar of text "
-                     "nobody can read is a row of the screen spent on nothing",
-                     t->name, c);
-    }
-}
-
 LS_CASE(the_grey_this_was_reported_about_really_was_too_dark)
 {
 
@@ -214,4 +198,18 @@ LS_CASE(daylight_bright_is_the_stronger_ink)
     for (int c = 0; c < 8; c++)
         LS_CHECK_MSG(luminance(d->palette[c + 8]) < luminance(d->palette[c]),
                      "Daylight colour %d is lighter bright than normal", c);
+}
+
+LS_CASE(daylight_words_on_a_coloured_face_are_light)
+{
+    /* A key, a warning, a badge: bright white on a colour. In Daylight that
+       ink is black and the colours are dark, so those words take the paper. */
+    const uint16_t *p = ls_theme_daylight.palette;
+    for (int bg = 0; bg < 16; bg++)
+        for (int fg = 0; fg < 16; fg++) {
+            const uint8_t at = TUI_ATTR(fg, bg);
+            const bool face = (fg & 7) == 7 && (bg & 7) != 0 && (bg & 7) != 7;
+            LS_CHECK_MSG(ls_theme_on_colour(at) == face, "ink %d on %d", fg, bg);
+            if (face) LS_CHECK_MSG(contrast(p[IDX_BLACK], p[bg]) >= 3.0, "colour %d: %.1f:1", bg, contrast(p[IDX_BLACK], p[bg]));
+        }
 }

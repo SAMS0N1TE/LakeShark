@@ -1,3 +1,4 @@
+#include "core/ls_mem_plain.h"
 #include "sx1262_console.h"
 #include "ls_lora.h"
 #include "ls_mesh.h"
@@ -81,7 +82,7 @@ int sx1262_receive_command(int argc, char **argv)
     fm_state_t *state = nullptr;
     pocsag_ctx_t *decoder = nullptr;
     if (paging) {
-        if (!native) state = (fm_state_t *)heap_caps_calloc(1, sizeof(*state), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!native) state = (fm_state_t *)ls_mem_plain(heap_caps_calloc(1, sizeof(*state), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (native || state) decoder = pocsag_create(state, (int)baud);
         if (!decoder) { heap_caps_free(state); printf("lora: no memory\n"); return 1; }
     }

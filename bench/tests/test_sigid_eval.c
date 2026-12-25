@@ -158,7 +158,7 @@ static void site_checks(const char *pack, size_t pack_n, void *work)
     const case_t pg = {"pocsag", G_FSK2, 152.2400, 1200, 4500, 0, 0, 0, 0, "US"};
     sigid_site_t sites[4] = {
         {.hz = 853500000, .km = 0, .mode = "P25", .name = "", .note = "NAC 293 SYS 1A2", .learned = 1},
-        {.hz = 155475000, .km = 12, .mode = "NFM", .name = "Lee County Fire", .note = "WQAB123"},
+        {.hz = 155475000, .km = 12, .mode = "NFM", .name = "North County Fire", .note = "WQAB123"},
         {.hz = 173237500, .km = 4, .mode = "DMR", .name = "Acme Utilities", .note = "ch"},
         {.hz = 152240000, .km = 7, .mode = "PAGER", .name = "Gulf Paging", .note = "KNKA200"},
     };
@@ -175,7 +175,7 @@ static void site_checks(const char *pack, size_t pack_n, void *work)
     ctx.frequency_hz = 155475000;
     sigid_classify(iq, PAIRS, RATE, ctx.frequency_hz, &ctx, pack, pack_n, work, &r);
     c = r.count ? &r.top[0] : NULL;
-    check(c && (c->evidence & SIGID_LICENSED) && !strcmp(c->who, "Lee County Fire") && strstr(c->why, "licensed WQAB123 12 km"),
+    check(c && (c->evidence & SIGID_LICENSED) && !strcmp(c->who, "North County Fire") && strstr(c->why, "licensed WQAB123 12 km"),
           "licensed FM site names its licensee");
     if (c) printf("   %s %u [%s] who [%s]\n", c->id, c->confidence, c->why, c->who);
 

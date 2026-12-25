@@ -44,16 +44,16 @@ void ls_vitals_tick(int64_t now_us)
                   as_units(hi.largest_free_block, VITALS_INTERNAL_UNIT));
     s_internal_low = (uint32_t)hi.minimum_free_bytes;
 
-    heap_caps_get_info(&hi, MALLOC_CAP_SPIRAM);
-    ls_trend_push(&s_psram, as_units(hi.total_free_bytes, VITALS_PSRAM_UNIT));
-    s_psram_low = (uint32_t)hi.minimum_free_bytes;
+    /* Not heap_caps_get_info: it goes through every block, and PSRAM has thousands.
+       The heap keeps these two sums itself. */
+    ls_trend_push(&s_psram, as_units(heap_caps_get_free_size(MALLOC_CAP_SPIRAM), VITALS_PSRAM_UNIT));
+    s_psram_low = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
 
     /* In the internal unit, because that is what it is: DMA-capable
        memory is a subset of internal RAM with its own placement rules, and
        it is measured in the same kilobytes. */
-    heap_caps_get_info(&hi, MALLOC_CAP_DMA);
-    ls_trend_push(&s_dma, as_units(hi.total_free_bytes, VITALS_INTERNAL_UNIT));
-    s_dma_low = (uint32_t)hi.minimum_free_bytes;
+    ls_trend_push(&s_dma, as_units(heap_caps_get_free_size(MALLOC_CAP_DMA), VITALS_INTERNAL_UNIT));
+    s_dma_low = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA);
 
     if (s_samples < 0xFFFFFFFFu) s_samples++;
 }
@@ -87,13 +87,9 @@ void ls_vitals_mark(const char *name)
     ls_vitals_mark_t *m = &s_marks[s_mark_n];
     snprintf(m->name, sizeof(m->name), "%s", name);
 
-    multi_heap_info_t hi;
-    heap_caps_get_info(&hi, MALLOC_CAP_INTERNAL);
-    m->internal = (uint32_t)hi.total_free_bytes;
-    heap_caps_get_info(&hi, MALLOC_CAP_DMA);
-    m->dma = (uint32_t)hi.total_free_bytes;
-    heap_caps_get_info(&hi, MALLOC_CAP_SPIRAM);
-    m->psram_kb = (uint32_t)(hi.total_free_bytes / 1024u);
+    m->internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    m->dma = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_DMA);
+    m->psram_kb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
 
     s_mark_n++;
 }

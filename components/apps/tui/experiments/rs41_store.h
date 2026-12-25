@@ -13,6 +13,11 @@ typedef struct {
 } rs41_sonde_t;
 void rs41_store_put(const rs41_report_t *r, int64_t now);
 bool rs41_store_copy(int slot, rs41_sonde_t *out, int64_t now);
+/* All but the track, for a list. */
+bool rs41_store_head(int slot, rs41_sonde_t *out, int64_t now);
+/* Sondes filed since boot, and the newest one's serial. */
+unsigned rs41_store_seen(char serial[9]);
+bool rs41_store_any(void);
 void rs41_store_clear(void);
 int rs41_keep_hours(void);
 void rs41_set_keep_hours(int hours);

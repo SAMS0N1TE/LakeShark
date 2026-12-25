@@ -4,6 +4,7 @@
 
 #include "ls_bootlog.h"
 #include "ls_log_line.h"
+#include "ls_reset.h"
 #include "ls_task_reap.h"
 #include "ls_version.h"
 
@@ -111,7 +112,8 @@ void ls_bootlog_start(void)
     ls_bootlog_add(line, (size_t)n);
     n = ls_version_line(line, sizeof(line) - 1);
     if (n > 0) { line[n++] = '\n'; ls_bootlog_add(line, (size_t)n); }
-    n = snprintf(line, sizeof(line), "reset: %s (%d)\n", reset_text(esp_reset_reason()), (int)esp_reset_reason());
+    n = snprintf(line, sizeof(line), "reset: %s (%d%s)\n", reset_text(ls_reset_reason()), (int)esp_reset_reason(),
+                 ls_reset_power_cut() ? ", power was off" : "");
     ls_bootlog_add(line, (size_t)n);
     const vprintf_like_t prev = esp_log_set_vprintf(bootlog_vprintf);
     if (prev != bootlog_vprintf) H.next = prev;

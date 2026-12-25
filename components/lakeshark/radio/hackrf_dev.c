@@ -2,6 +2,7 @@
    LakeShark original. Not librtlsdr - see UPSTREAM.md in this
    directory for which files here are third-party and which are ours. */
 #include "hackrf_adapter_private.h"
+#include "../core/ls_mem_plain.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -359,7 +360,7 @@ LS_COLD static ls_radio_err_t hackrf_iq_configure(
         /* Diagnostics only: without it, 'hackrf snap' has nothing to send. */
         s_ring_w = 0;
         s_ring_full = false;
-        s_ring = heap_caps_malloc(RING, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_ring = ls_mem_plain(heap_caps_malloc(RING, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
     const uint32_t hw_rate = requested->sample_rate_hz * decim;
     ls_radio_err_t error = set_sample_rate(dev, hw_rate);

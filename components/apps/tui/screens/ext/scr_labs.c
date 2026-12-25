@@ -1,10 +1,15 @@
+#include "../../ls_hills.h"
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
+#include "square_key.h"
+#include "../../ls_drag_scroll.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskframe.h"
 #include "../../ls_field.h"
 #include "../../ls_app.h"
 #include "../../ls_labs_limits.h"
 #include "../../ls_compass.h"
+#include "../../ls_compass_art.h"
 #include "../../ls_motion.h"
 #include "../../ls_keyboard.h"
 #include "../../ls_numpad.h"
@@ -12,6 +17,7 @@
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
 #include "../../ls_freqs.h"
+#include "../../ls_lora_watch.h"
 #include "ls_lora.h"
 #include "labs_modes.h"
 #include "esp_attr.h"
@@ -59,9 +65,10 @@ static void x_leave(void)
 }
 static void result(bool ok);
 static void go_home(void);
-static void result(bool ok) { snprintf(s_feedback, sizeof(s_feedback), "%s", ok ? "Request queued" : "Not accepted; check value or wait for worker"); }
+static void result(bool ok) { if (ls_tui_is_square()) snprintf(s_feedback, sizeof(s_feedback), "%s", ok ? "" : "The radio refused that; try again"); else snprintf(s_feedback, sizeof(s_feedback), "%s", ok ? "Request queued" : "Not accepted; check value or wait for worker"); }
 static void expand_compass(bool open)
 {
+    if (ls_tui_is_square()) open = false;      /* BEARING is the whole face there */
     s_full_compass = open; s_full_open_us = esp_timer_get_time();
     button_focus = -1; button_slot = 0;
 }
@@ -184,7 +191,8 @@ static void pages_list(tui_surface *sf, tui_rect r)
     if (s_page_sel < 0) s_page_sel = 0;
 
     const int text_rows = ((int)sizeof(s.page_log[0].text) - 1 + r.w - 1) / r.w;
-    int rows = r.h - text_rows - 2;
+    const int nav_h = r.h >= text_rows + 8 ? 3 : 1;     /* a finger needs three rows */
+    int rows = r.h - text_rows - 1 - nav_h;
     if (rows > count) rows = count;
     if (rows < 1) rows = 1;
     int top = s_page_sel - rows + 1;
@@ -192,9 +200,15 @@ static void pages_list(tui_surface *sf, tui_rect r)
 
     s_page_top = top;
     s_page_hit = tui_rect_make(r.x, r.y, r.w, rows);
-    s_page_nav = tui_rect_make(r.x, r.y + rows, r.w, 1);
-    tui_put_str(sf, s_page_nav, r.x, s_page_nav.y, "< PREVIOUS", LS_ATTR_DIM);
-    tui_put_str(sf, s_page_nav, r.x + r.w / 2, s_page_nav.y, "NEXT >", LS_ATTR_DIM);
+    s_page_nav = tui_rect_make(r.x, r.y + rows, r.w, nav_h);
+    for (int i = 0; i < 2; i++) {
+        const bool live = i ? s_page_sel < count - 1 : s_page_sel > 0;
+        const tui_rect key = i ? tui_rect_make(r.x + r.w / 2, s_page_nav.y, r.w - r.w / 2, nav_h)
+                               : tui_rect_make(r.x, s_page_nav.y, r.w / 2 - 1, nav_h);
+        ls_fill_dither(sf, key, LS_DITHER_LIGHT, live ? TUI_CYAN : TUI_BLACK);
+        ls_dither_label(sf, key, nav_h / 2, i ? "NEXT >" : "< PREVIOUS",
+                        live ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
+    }
     char row[96];
     for (int i = 0; i < rows && top + i < count; i++) {
         const ls_field_page_t *p = &s.page_log[top + i];
@@ -208,12 +222,12 @@ static void pages_list(tui_surface *sf, tui_rect r)
     snprintf(row, sizeof(row), "%d of %d | addr %lu | f%u | %u bd",
              s_page_sel + 1, count, (unsigned long)sel->address,
              sel->function, sel->baud);
-    tui_put_str(sf, r, r.x, r.y + rows + 1, row, LS_ATTR_DIM);
+    tui_put_str(sf, r, r.x, r.y + rows + nav_h, row, LS_ATTR_DIM);
     for (int i = 0; i < text_rows; i++) {
         const size_t offset = (size_t)i * r.w;
         if (offset >= strlen(sel->text)) break;
         snprintf(row, sizeof(row), "%.*s", r.w, sel->text + offset);
-        tui_put_str(sf, r, r.x, r.y + rows + 2 + i, row,
+        tui_put_str(sf, r, r.x, r.y + rows + nav_h + 1 + i, row,
                     TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     }
 }
@@ -502,7 +516,7 @@ static void action(int i)
         if (!s.direct || s.transmitting || s.mode == LS_LAB_SPECTRUM || LS_LAB_IS_FSK(s.mode) ||
             s.config.freq_hz >= LS_LORA_RX_NARROW_MAX_HZ) { result(false); return; }
         ls_keyboard_open("SEND ONE LORA PACKET", "", 64, send_text);
-    } else if (i == 5) result(ls_field_mark_lora());
+    } else if (i == 5) { result(ls_field_mark_lora()); if (ls_tui_is_square() && !s_feedback[0]) snprintf(s_feedback, sizeof(s_feedback), "Marked in the journal"); }
     /* The survey log: samples.csv, one row per sample, carrying RSSI, SNR,
        frequency and packet counts alongside GPS and the IMU. It is what
        BEARING is worth keeping - not packet payloads, which
@@ -618,6 +632,15 @@ static void hint_line(tui_surface *sf, tui_rect a, const char *text, uint8_t att
     if (ls_tui_compact()) { ls_tui_status_set(text ? text : "", NULL); return; }
     ls_safe_line(sf, a, a.y + a.h - 1, text, attr);
 }
+/* What the LoRa radio has done since it was started. */
+static const char *tally(void)
+{
+    static char t[80];
+    snprintf(t, sizeof(t), "%lu heard, %lu damaged, %lu sent, last at %.0f dBm", (unsigned long)s.rx, (unsigned long)s.bad, (unsigned long)s.tx, (double)s.sample.rssi);
+    if (s.pages) snprintf(t, sizeof(t), "%lu page%s, %lu packets, %lu sent", (unsigned long)s.pages, s.pages == 1 ? "" : "s", (unsigned long)s.rx, (unsigned long)s.tx);
+    else if (!s.rx && !s.bad) snprintf(t, sizeof(t), "Nothing heard yet, %lu sent", (unsigned long)s.tx);
+    return t;
+}
 static bool key(ls_tk_t k, char ch);
 #if LS_TUI_HAS_COMPACT
 /* The compass guide and the full compass in a desk window: each its own
@@ -662,7 +685,7 @@ static void calibration_draw(tui_surface *sf, tui_rect a, int64_t now)
                        {"RESTART","GUIDE",'r',false,false}};
     int bh=ls_btn_raised_height(a,2);
     ls_btn_bar_raised(sf,tui_rect_make(a.x,a.y,a.w,bh),buttons,2,-1);
-    p=tui_rect_make(a.x,a.y+bh,a.w,a.h-bh-2);
+    p=tui_rect_make(a.x,a.y+bh,a.w,a.h-bh-(ls_tui_is_square()?0:2));
     ls_panel_box(sf,p,"COMPASS SETUP",TUI_CYAN);
     }
     tui_rect inside=tui_rect_make(p.x+2,p.y+1,p.w-4,p.h-2);
@@ -688,7 +711,7 @@ static void calibration_draw(tui_surface *sf, tui_rect a, int64_t now)
             picture=tui_rect_make(inside.x,inside.y+2,34,inside.h-3);
             words=tui_rect_make(inside.x+36,inside.y+3,inside.w-36,inside.h-4);
         } else {
-            int h=inside.h-12; if(h>22)h=22; if(h<0)h=0;
+            int h=inside.h-(ls_tui_is_square()?10:12); if(h>22)h=22; if(h<0)h=0;
             picture=tui_rect_make(inside.x,inside.y+2,inside.w,h);
             words=tui_rect_make(inside.x,picture.y+picture.h+1,inside.w,inside.h-h-3);
         }
@@ -705,7 +728,7 @@ static void calibration_draw(tui_surface *sf, tui_rect a, int64_t now)
         const int filled=eight?s.calibration_cover*20/LS_COMPASS_COVER_NEEDED:s.calibration_hold;
         for(int i=0;i<filled && i<20;i++)bar[i+1]='#';
         cal_center(sf,words,words.y+5,bar,green);
-        cal_center(sf,words,words.y+7,"Next step is automatic. No tapping needed.",LS_ATTR_DIM);
+        if(!ls_tui_is_square())cal_center(sf,words,words.y+7,"Next step is automatic. No tapping needed.",LS_ATTR_DIM);
         if(words.h>=22) {
             cal_center(sf,words,words.y+10,"YOUR PROGRESS",LS_ATTR_DIM);
             for(unsigned i=0;i<steps;i++) {
@@ -715,7 +738,7 @@ static void calibration_draw(tui_surface *sf, tui_rect a, int64_t now)
         } else {
             char progress[60]; int n=0;
             for(unsigned i=0;i<steps;i++)n+=snprintf(progress+n,sizeof(progress)-n,"%s%u:%s",i?"  ":"",i+1,i<step?"OK":i==step?">>":"--");
-            cal_center(sf,words,words.y+9,progress,LS_ATTR_DIM);
+            cal_center(sf,words,words.y+(ls_tui_is_square()?6:9),progress,LS_ATTR_DIM);
         }
     }
 #if LS_TUI_HAS_COMPACT
@@ -725,8 +748,9 @@ static void calibration_draw(tui_surface *sf, tui_rect a, int64_t now)
         return;
     }
 #endif
+    if(ls_tui_is_square())return;
     ls_safe_line(sf,a,a.y+a.h-2,s.direct?"Mesh paused: DIRECT is still on":"Mesh stays active during calibration",LS_ATTR_DIM);
-    hint_line(sf, a, "Q / ESC cancel    R restart",LS_ATTR_DIM);
+    hint_line(sf, a, s.compass_status, LS_ATTR_DIM);
 }
 static void graph(tui_surface *sf, tui_rect r, const float *values)
 {
@@ -805,8 +829,10 @@ static void polar(tui_surface *sf, tui_rect r)
     tui_put_char(sf, r, cx, cy, '+', LS_ATTR_DIM);
     if (!valid) tui_put_str(sf, r, cx - 4, cy + 1, "NO MAG", LS_ATTR_DIM);
 }
+static void square_compass(tui_surface *sf, tui_rect a);
 static void full_compass_draw(tui_surface *sf, tui_rect a)
 {
+    if (ls_tui_is_square()) { square_compass(sf, a); return; }
     ls_panel_box(sf,a,"COMPASS / MAGNETIC",TUI_CYAN);
     const bool wide = a.w > a.h * 2;
     tui_rect dial = tui_rect_make(a.x+2,a.y+2,wide ? a.w/2-3 : a.w-4,
@@ -1116,25 +1142,27 @@ static void desk_draw(tui_surface *sf, tui_rect a)
 /* ------------------------------------------------------------------ LABS --
    Every lab on one page. HUNT and ZIGBEE sat behind five presses of MODE and
    nobody found them, so LORA LABS opens here: each lab is a large card with
-   its own picture, what it is for and what it has heard. LABS (M) or BACK in
+   its own picture and what it hears or heard last. LABS (M) or BACK in
    a lab comes back to this page. */
 enum { C_PACKETS, C_GFSK, C_POCSAG, C_BEARING, C_HUNT, C_ZIGBEE, C_N };
-typedef struct { const char *name, *what; const char *art[3]; uint8_t hue; bool lr; } lab_card_t;
+typedef struct { const char *name; const char *art[3]; uint8_t hue; bool lr; } lab_card_t;
 static const lab_card_t CARDS[C_N] = {
-    { "PACKETS", "LoRa on one channel: every packet's bytes, RSSI and SNR",
+    { "PACKETS",
       { " /| /| /| ", "/ |/ |/ | ", "~~~~~~~~~~" }, TUI_CYAN, false },
-    { "GFSK", "FSK frames with your sync word: bytes and level",
+    { "GFSK",
       { " _   _   _", "| |_| |_| ", "0 1 0 1 0 " }, TUI_GREEN, false },
-    { "POCSAG", "Pager messages on one channel, newest first",
+    { "POCSAG",
       { ".--------.", "|[ 1234 ]|", "'-o----o-'" }, TUI_YELLOW, false },
-    { "BEARING", "Turn with the board: which way the signal is loudest",
+    { "BEARING",
       { "    N     ", " W--+--E> ", "    S     " }, TUI_MAGENTA, false },
-    { "HUNT", "Every LoRa packet on up to 32 channels at once",
+    { "HUNT",
       { " |  ||   |", " || |||| |", "_||_||||_|" }, TUI_RED, true },
-    { "ZIGBEE", "802.15.4 networks on 2.4 GHz as a live map",
+    { "ZIGBEE",
       { " o---o    ", "  \\ / \\   ", "   o---o  " }, TUI_BLUE, true },
 };
 static bool s_home = true;
+static int s_sq_top;                        /* the square face's list */
+static bool s_sq_packet;                    /* and one packet filling the page */
 static int s_card;
 static tui_rect s_card_hit[C_N];
 
@@ -1176,7 +1204,7 @@ static void plog_pump(void)
     p->kind = (uint8_t)s.mode;
     p->len = (uint8_t)(s.packet_len < 64 ? s.packet_len : 64);
     memcpy(p->b, s.packet, p->len);
-    if (s_plog_sel) s_plog_sel = s_plog_sel + 1 < s_plog_n ? s_plog_sel + 1 : s_plog_n - 1;  /* stay on the one picked */
+    if (s_plog_sel || s_sq_packet) s_plog_sel = s_plog_sel + 1 < s_plog_n ? s_plog_sel + 1 : s_plog_n - 1;  /* stay on the one picked */
 }
 static void plog_move(int d)
 {
@@ -1197,7 +1225,7 @@ static void open_card(int c)
     if (c < 0 || c >= C_N) return;
     s_card = c;
     if (!card_ok(c)) { snprintf(s_feedback, sizeof(s_feedback), "%s needs the LR2021 radio", CARDS[c].name); return; }
-    s_home = false; s_feedback[0] = 0; button_focus = -1; button_slot = 0;
+    s_home = false; s_sq_packet = false; s_sq_top = 0; s_feedback[0] = 0; button_focus = -1; button_slot = 0;
     if (c == C_HUNT || c == C_ZIGBEE) {
         const int want = c == C_HUNT ? X_HUNT : X_ZIGBEE;
         if (s_x == want) return;
@@ -1223,9 +1251,10 @@ static void go_home(void)
     s_feedback[0] = 0;
 }
 
-static void put_wrapped(tui_surface *sf, tui_rect clip, int x, int y, int w, int lines, const char *t, uint8_t at)
+static int put_wrapped(tui_surface *sf, tui_rect clip, int x, int y, int w, int lines, const char *t, uint8_t at)
 {
-    for (int line = 0; line < lines && *t; line++) {
+    int line = 0;
+    for (; line < lines && *t; line++) {
         while (*t == ' ') t++;
         int take = (int)strlen(t);
         if (take > w) { take = w; while (take > 0 && t[take] != ' ') take--; if (!take) take = w; }
@@ -1234,6 +1263,7 @@ static void put_wrapped(tui_surface *sf, tui_rect clip, int x, int y, int w, int
         tui_put_str(sf, clip, x, y + line, buf, at);
         t += take;
     }
+    return line;
 }
 
 /* What a card says it has: real figures from that lab, never a placeholder. */
@@ -1257,7 +1287,8 @@ static bool card_live(int c, char *out, size_t n)
     }
     case C_POCSAG:
         if (s.page_log_count) {
-            snprintf(out, n, "%lu page%s: %s", (unsigned long)s.pages, s.pages == 1 ? "" : "s", s.page_log[0].text);
+            age(t, sizeof(t), s.page_log[0].ts_us, now);
+            snprintf(out, n, "%lu page%s, last %s ago", (unsigned long)s.pages, s.pages == 1 ? "" : "s", t);
             return true;
         }
         snprintf(out, n, "%.4f MHz, no pages yet", s.config.freq_hz / 1e6);
@@ -1266,7 +1297,7 @@ static bool card_live(int c, char *out, size_t n)
         static const char *const dirs[] = {"N","NE","E","SE","S","SW","W","NW"};
         if (!s.sample.imu_valid || !isfinite(s.sample.heading)) { snprintf(out, n, "Waiting for the compass"); return false; }
         snprintf(out, n, "Facing %03u %s%s", (unsigned)lroundf(s.sample.heading) % 360,
-                 dirs[(unsigned)((s.sample.heading + 22.5f) / 45) % 8], s.calibrated ? "" : ", needs calibration");
+                 dirs[(unsigned)((s.sample.heading + 22.5f) / 45) % 8], s.calibrated ? "" : ", not calibrated");
         return s.calibrated;
     }
     case C_HUNT: labs_hunt_summary(out, n); return card_ok(c) && strstr(out, "packet");
@@ -1274,11 +1305,189 @@ static bool card_live(int c, char *out, size_t n)
     }
 }
 
+/* The level on the channel the chip sits on, as it was read last. */
+static bool card_level(tui_surface *sf, tui_rect r)
+{
+    float top = -140;
+    for (int i = 0; i < LS_FIELD_BINS; i++) if (isfinite(s.trace[i]) && s.trace[i] > top) top = s.trace[i];
+    if (top <= -139) return false;
+    char t[24];
+    const int k = snprintf(t, sizeof(t), "%.0f dBm", s.trace[LS_FIELD_BINS - 1]);
+    ls_hills(sf, tui_rect_make(r.x, r.y, r.w - k - 1, r.h), s.trace, NULL, LS_FIELD_BINS, -140, top > -70 ? top + 5 : -65, 0);
+    tui_put_str(sf, r, r.x + r.w - k, r.y + r.h - 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    return true;
+}
+/* What it listens with: the two tones inside the filter, to scale. */
+static bool card_tones(tui_surface *sf, tui_rect r)
+{
+    if (!s.fsk.bandwidth_hz || r.h < 2) return false;
+    const int mid = r.x + r.w / 2, half = r.w / 2 - 1;
+    int off = (int)((uint64_t)s.fsk.deviation_hz * 2u * (unsigned)half / s.fsk.bandwidth_hz);
+    if (off > half) off = half;
+    for (int x = mid - half; x <= mid + half; x++) tui_put_char(sf, r, x, r.y + 1, x == mid - half ? '[' : x == mid + half ? ']' : '_', TUI_ATTR(TUI_GREEN, TUI_BLACK));
+    for (int k = -1; k <= 1; k += 2) for (int y = 0; y < 2; y++) tui_put_char(sf, r, mid + k * off, r.y + y, '|', TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_char(sf, r, mid, r.y + 1, '+', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    char t[48];
+    snprintf(t, sizeof(t), "+-%.1f kHz in %.0f kHz", s.fsk.deviation_hz / 1000.0, s.fsk.bandwidth_hz / 1000.0);
+    if (r.h > 2) tui_put_str(sf, r, mid - (int)strlen(t) / 2, r.y + 2, t, LS_ATTR_DIM);
+    return true;
+}
+
+/* What the lab heard, drawn in the card: its packets by level with the
+   newest at the right, the last frame's bits, the last pages, the compass
+   and where it was loudest, the channels. Before that, what the radio reads
+   on its channel now. */
+static bool card_picture(tui_surface *sf, tui_rect r, int c)
+{
+    char t[96];
+    const uint8_t hue = TUI_ATTR(CARDS[c].hue | TUI_BRIGHT, TUI_BLACK);
+    if (r.h < 2 || r.w < 16) return false;
+    switch (c) {
+    case C_PACKETS: {
+        int k = 0;
+        for (int i = 0; i < s_plog_n && k * 2 < r.w; i++) {
+            const plog_t *p = plog_at(i);
+            if (p->kind != LS_LAB_PACKETS || !isfinite(p->rssi)) continue;
+            float f = (p->rssi + 130) / 90;
+            f = f < 0 ? 0 : f > 1 ? 1 : f;
+            const int h = 1 + (int)(f * (r.h - 1) + 0.5f), x = r.x + r.w - 1 - k++ * 2;
+            for (int y = 0; y < h; y++) tui_put_char(sf, r, x, r.y + r.h - 1 - y, y == h - 1 ? 'o' : '|', y == h - 1 ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK) : hue);
+        }
+        for (int i = 0; !s_plog_n && i < s.detection_count && k * 2 < r.w; i++) {      /* none here: what the mesh heard on this radio */
+            float f = (s.detections[i].rssi + 130) / 90;
+            f = f < 0 ? 0 : f > 1 ? 1 : f;
+            const int h = 1 + (int)(f * (r.h - 1) + 0.5f), x = r.x + r.w - 1 - k++ * 2;
+            for (int y = 0; y < h; y++) tui_put_char(sf, r, x, r.y + r.h - 1 - y, y == h - 1 ? 'o' : ':', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        }
+        return k > 0 || card_level(sf, r);
+    }
+    case C_GFSK: {
+        const plog_t *p = NULL;
+        for (int i = 0; i < s_plog_n && !p; i++) if (plog_at(i)->kind == LS_LAB_GFSK) p = plog_at(i);
+        if (!p) return card_tones(sf, r);
+        for (int x = 0; x < r.w && x < p->len * 8; x++) {
+            const bool b = p->b[x / 8] >> (7 - x % 8) & 1, was = x ? p->b[(x - 1) / 8] >> (7 - (x - 1) % 8) & 1 : b;
+            tui_put_char(sf, r, r.x + x, b ? r.y : r.y + 1, b != was ? '|' : b ? '-' : '_', hue);
+        }
+        for (int i = 0, x = r.x; i < p->len && r.h > 2 && x + 2 < r.x + r.w; i++, x += 3) { snprintf(t, sizeof(t), "%02X", p->b[i]); tui_put_str(sf, r, x, r.y + 2, t, TUI_ATTR(TUI_WHITE, TUI_BLACK)); }
+        return true;
+    }
+    case C_POCSAG:
+        for (int i = 0, y = 0; i < s.page_log_count && y < r.h; i++) {      /* whole pages, as many as fit */
+            const char *p = s.page_log[i].text[0] ? s.page_log[i].text : "(tone)";
+            const int w = r.w - 9, need = ((int)strlen(p) + w - 1) / w + ((int)strlen(p) > w);
+            if (y && y + need > r.h) break;
+            snprintf(t, sizeof(t), "%7lu", (unsigned long)s.page_log[i].address);
+            tui_put_str(sf, r, r.x, r.y + y, t, hue);
+            y += put_wrapped(sf, r, r.x + 9, r.y + y, w, r.h - y, p, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        }
+        return s.page_log_count > 0 || card_level(sf, r);
+    case C_BEARING: {
+        if (!s.sample.imu_valid || !isfinite(s.sample.heading)) return false;
+        static const char *const W[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+        const int mid = r.x + r.w / 2;
+        float lo = 0, hi = -200;
+        for (int i = 0; i < 36; i++) if (s.bearing_count[i]) { if (s.bearing[i] < lo) lo = s.bearing[i]; if (s.bearing[i] > hi) hi = s.bearing[i]; }
+        for (int x = r.x; x < r.x + r.w; x++) {              /* a tape of the horizon, 180 degrees wide */
+            const float at = s.sample.heading + (x - mid) * 180.0f / r.w;
+            const int d = ((int)lroundf(at) % 360 + 360) % 360, b = d / 10 % 36;
+            if (s.bearing_count[b] && r.h > 2) {
+                const int h = hi > lo + 1 ? (int)((s.bearing[b] - lo) / (hi - lo) * (r.h - 2) + 0.5f) : 0;
+                for (int y = 0; y <= h; y++) tui_put_char(sf, r, x, r.y + r.h - 2 - y, '|', s.bearing[b] >= hi - 0.5f ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : hue);
+            } else tui_put_char(sf, r, x, r.y + r.h - 2, d % 45 < 180 / r.w + 1 ? '+' : '-', TUI_ATTR(TUI_MAGENTA, TUI_BLACK));
+        }
+        for (int i = 0; i < 8; i++) {
+            float off = i * 45 - s.sample.heading;
+            while (off > 180) off -= 360;
+            while (off < -180) off += 360;
+            const int x = mid + (int)lroundf(off * r.w / 180.0f) - (int)strlen(W[i]) / 2;
+            if (x > r.x && x + (int)strlen(W[i]) < r.x + r.w) tui_put_str(sf, r, x, r.y + r.h - 1, W[i], TUI_ATTR(TUI_WHITE | (i % 2 ? 0 : TUI_BRIGHT), TUI_BLACK));
+        }
+        tui_put_char(sf, r, mid, r.y, 'v', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        return true;
+    }
+    case C_HUNT: return labs_hunt_mini(sf, r);
+    default: return labs_zb_mini(sf, r);
+    }
+}
+
+static void deck_missing(tui_surface *sf, tui_rect r)
+{
+    for (int c = 0, y = r.y; c < C_N && y < r.y + r.h; c++) {
+        if (card_ok(c)) continue;
+        s_card_hit[c] = tui_rect_make(r.x, y, r.w, 1);
+        tui_put_str(sf, r, r.x + 2, y, CARDS[c].name, c == s_card ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)) : LS_ATTR_DIM);
+        tui_put_str(sf, r, r.x + 14, y++, "needs the LR2021 radio", TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+    }
+}
+/* ---------------------------------------------------------- the square face -- */
+static square_bar_t s_sq_bar;
+static tui_rect s_sq_head, s_sq_list, s_sq_none;
+static ls_drag_scroll_t s_sq_drag;
+#define SQ_INK(h) TUI_ATTR((h) | TUI_BRIGHT, TUI_BLACK)
+#define SQ_WHITE  TUI_ATTR(TUI_WHITE, TUI_BLACK)
+
+static const char *sq_owner(uint8_t *ink)
+{
+    *ink = SQ_INK(s.direct ? TUI_GREEN : s.requested ? TUI_YELLOW : TUI_CYAN);
+    return s.transmitting ? "SENDING" : s.direct ? "LISTENING" : s.requested ? "TAKING THE RADIO" : "MESH HAS THE RADIO";
+}
+static void sq_settings(char *out, size_t n)
+{
+    if (s.mode == LS_LAB_POCSAG) snprintf(out, n, "%lu bd%s", (unsigned long)s.fsk.bitrate, s.config.invert_iq ? " inverted" : "");
+    else if (s.mode == LS_LAB_GFSK) snprintf(out, n, "%lu bd dev %.1fk", (unsigned long)s.fsk.bitrate, s.fsk.deviation_hz / 1000.0);
+    else snprintf(out, n, "SF%u %.4gk 4/%u", s.config.sf, s.config.bw_hz / 1000.0, s.config.cr);
+}
+/* The labs: the channel and its level over them, three rows a lab. A lab the
+   fitted chip cannot run is one line at the end, and the others get its rows
+   for a picture of what they heard. */
+static void square_deck(tui_surface *sf, tui_rect a)
+{
+    char line[100];
+    uint8_t ink;
+    const bool none = square_no_lora();
+    const char *who = none ? "NO LORA RADIO" : sq_owner(&ink);
+    const tui_rect h = s_sq_head = tui_rect_make(a.x, a.y, a.w, 8);
+    ls_panel_box(sf, h, NULL, none ? TUI_RED : s.direct ? TUI_GREEN : TUI_CYAN);
+    square_edge(sf, h, h.y, false, who, none ? SQ_INK(TUI_RED) : ink);
+    if (!none) square_edge(sf, h, h.y, true, ls_rsel_name(LS_RSEL_LORA), SQ_WHITE);
+    snprintf(line, sizeof(line), "%.3f", s.config.freq_hz / 1e6);
+    const int x = h.x + 2 + square_figures(sf, h, h.x + 2, h.y + 1, 3, 3, line, none ? LS_ATTR_DIM : SQ_INK(TUI_CYAN));
+    tui_put_str(sf, h, x, h.y + 3, "MHz", SQ_WHITE);
+    s_sq_none = none ? tui_rect_make(h.x + h.w - 17, h.y + 2, 16, SQUARE_KEY_H) : tui_rect_make(0, 0, 0, 0);
+    if (none) square_key(sf, s_sq_none, "RADIOS", "plugged in", TUI_YELLOW, true);
+    else tui_put_str(sf, h, x + 5, h.y + 1, band_now(), SQ_INK(TUI_YELLOW));
+    if (!none) graph(sf, tui_rect_make(h.x + 2, h.y + 4, h.w - 4, 3), s_trace);
+    sq_settings(line, sizeof(line));
+    square_edge(sf, h, h.y + 7, false, s_feedback[0] ? s_feedback : line, s_feedback[0] ? SQ_INK(TUI_YELLOW) : SQ_WHITE);
+    if (!s_feedback[0] && !none) {
+        snprintf(line, sizeof(line), "%.0f dBm, %lu heard", (double)s_trace[LS_FIELD_BINS - 1], (unsigned long)s.rx);
+        square_edge(sf, h, h.y + 7, true, line, SQ_INK(TUI_GREEN));
+    }
+    int live = 0, y = h.y + h.h;
+    for (int c = 0; c < C_N; c++) live += none || card_ok(c);
+    int each = (a.y + a.h - y - (C_N - live)) / live;
+    each = each < 3 || none ? 3 : each > 6 ? 6 : each;
+    for (int c = 0; c < C_N; c++) {
+        if (!none && !card_ok(c)) continue;
+        const tui_rect r = s_card_hit[c] = tui_rect_make(a.x, y, a.w, each);
+        y += each;
+        const bool has = card_live(c, line, sizeof(line)), ok = none ? has || c == C_BEARING : true;
+        const uint8_t hue = CARDS[c].hue, on = TUI_ATTR(hue | (ok ? TUI_BRIGHT : 0), TUI_BLACK);
+        for (int i = 0; i < 3; i++) tui_put_str(sf, r, r.x + 1, r.y + i, CARDS[c].art[i], on);
+        tui_put_str(sf, r, r.x + 14, r.y, CARDS[c].name, on);
+        for (int k = r.x + 15 + (int)strlen(CARDS[c].name); k < r.x + r.w - 1; k++) tui_put_char(sf, r, k, r.y, '-', TUI_ATTR(hue, TUI_BLACK));
+        const bool pic = each >= 4 && card_picture(sf, tui_rect_make(r.x + 14, r.y + 1, r.w - 15, each - 2), c);
+        put_wrapped(sf, r, r.x + 14, r.y + (pic ? each - 1 : 1), r.w - 15, pic ? 1 : 2, line, !ok ? LS_ATTR_DIM : has ? SQ_INK(TUI_GREEN) : SQ_WHITE);
+    }
+    if (live < C_N) deck_missing(sf, tui_rect_make(a.x, y, a.w, a.y + a.h - y));
+}
 static void deck_draw(tui_surface *sf, tui_rect a)
 {
     const bool lr = ls_lora_chip() == LS_LORA_CHIP_LR20XX;
     const uint8_t cyan = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
     char line[100];
+    if (ls_tui_is_square() && a.h >= 26) { square_deck(sf, a); return; }
     /* The header: an antenna, the radio, who has it. */
     static const char *const ant[3] = { "\\ | /", " \\|/ ", "  |  " };
     for (int i = 0; i < 3; i++) tui_put_str(sf, a, a.x + 1, a.y + i, ant[i], TUI_ATTR(TUI_CYAN, TUI_BLACK));
@@ -1288,11 +1497,41 @@ static void deck_draw(tui_surface *sf, tui_rect a)
     snprintf(line, sizeof(line), "%.4f MHz  %s", s.config.freq_hz / 1e6,
              s.direct ? "DIRECT: Mesh paused" : "Mesh has the radio");
     tui_put_str(sf, a, a.x + 8, a.y + 1, line, TUI_ATTR(s.direct ? TUI_YELLOW : TUI_GREEN, TUI_BLACK));
-    tui_put_str(sf, a, a.x + 8, a.y + 2, "Six labs. Tap one; BACK comes here.", LS_ATTR_DIM);
 
     const int top = a.y + 4, bottom = a.y + a.h - 2;
-    const int cols = a.w >= 96 ? 2 : 1, rows = (C_N + cols - 1) / cols;
-    if ((bottom - top) / rows < 5 || a.w < 40) {
+    /* A lab this board has no radio for is one line under the others. */
+    int live = 0;
+    for (int c = 0; c < C_N; c++) live += card_ok(c);
+    const int dead = C_N - live;
+    const int cols = a.w >= 96 ? 2 : 1, rows = (live + cols - 1) / cols;
+    if (ls_tui_is_square() && (bottom + 1 - top - dead) / rows >= 3) {
+        /* Its picture, its name, what it hears and what it has. */
+        int each = (bottom + 1 - top - dead) / rows;
+        if (each > 6) each = 6;
+        for (int c = 0, k = 0; c < C_N; c++) {
+            if (!card_ok(c)) continue;
+            const tui_rect r = tui_rect_make(a.x, top + k++ * each, a.w, each);
+            s_card_hit[c] = r;
+            const bool sel = c == s_card, ok = card_ok(c);
+            const uint8_t hue = ok ? CARDS[c].hue : TUI_BLUE;
+            const uint8_t ink = TUI_ATTR(hue | (ok ? TUI_BRIGHT : 0), TUI_BLACK);
+            for (int i = 0; i < 3; i++) {
+                tui_put_char(sf, r, r.x, r.y + i, sel ? '|' : ':', TUI_ATTR(hue | (sel ? TUI_BRIGHT : 0), TUI_BLACK));
+                tui_put_str(sf, r, r.x + 2, r.y + i, CARDS[c].art[i], ink);
+            }
+            const bool has = card_live(c, line, sizeof(line));
+            tui_put_str(sf, r, r.x + 14, r.y, CARDS[c].name, ink);
+            for (int x = r.x + 15 + (int)strlen(CARDS[c].name); x < r.x + r.w - 1; x++)
+                tui_put_char(sf, r, x, r.y, '-', TUI_ATTR(hue, TUI_BLACK));
+            if (each >= 4) card_picture(sf, tui_rect_make(r.x + 14, r.y + 1, r.w - 15, each - 2), c);
+            tui_put_str(sf, r, r.x + 14, r.y + (each >= 4 ? each - 1 : 1), line,
+                        !ok ? TUI_ATTR(TUI_YELLOW, TUI_BLACK) : has ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        }
+        deck_missing(sf, tui_rect_make(a.x, top + live * each, a.w, dead));
+        if (s_feedback[0]) hint_line(sf, a, s_feedback, LS_ATTR_DIM);
+        return;
+    }
+    if ((bottom - top - dead) / rows < 5 || a.w < 40) {
         /* A small pane: one row a lab, its name and what it has. */
         for (int c = 0; c < C_N && top + c < bottom; c++) {
             const tui_rect r = tui_rect_make(a.x, top + c, a.w, 1);
@@ -1304,15 +1543,17 @@ static void deck_draw(tui_surface *sf, tui_rect a)
             tui_put_str(sf, r, r.x + 1, r.y, row, sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN))
                                                      : TUI_ATTR((ok ? CARDS[c].hue : TUI_BLUE) | TUI_BRIGHT, TUI_BLACK));
         }
-        hint_line(sf, a, s_feedback[0] ? s_feedback : "Tap a lab   BACK leaves", LS_ATTR_DIM);
+        hint_line(sf, a, s_feedback[0] ? s_feedback : tally(), LS_ATTR_DIM);
         return;
     }
-    int ch = (bottom - top) / rows;
-    if (ch > 10) ch = 10;
+    int ch = (bottom - top - dead) / rows;
+    if (ch > 13) ch = 13;
     if (ch < 5) ch = 5;
     const int cw = a.w / cols;
-    for (int c = 0; c < C_N; c++) {
-        const tui_rect r = tui_rect_make(a.x + (c % cols) * cw, top + (c / cols) * ch, cw - (cols > 1), ch - 1);
+    for (int c = 0, k = 0; c < C_N; c++) {
+        if (!card_ok(c)) continue;
+        const tui_rect r = tui_rect_make(a.x + (k % cols) * cw, top + (k / cols) * ch, cw - (cols > 1), ch - 1);
+        k++;
         s_card_hit[c] = r;
         const bool sel = c == s_card, ok = card_ok(c);
         const uint8_t hue = ok ? CARDS[c].hue : TUI_BLUE;
@@ -1326,13 +1567,13 @@ static void deck_draw(tui_surface *sf, tui_rect a)
         const tui_rect tc = tui_rect_make(x1, r.y + 1, tw, inner);
         tui_put_str(sf, tc, x1, r.y + 1, CARDS[c].name, TUI_ATTR((ok ? hue : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK));
         if (CARDS[c].lr) tui_put_str(sf, tc, x1 + tw - 6, r.y + 1, "LR2021", ok ? LS_ATTR_DIM : TUI_ATTR(TUI_YELLOW, TUI_BLACK));
-        const int what_lines = inner - 2 > 2 ? 2 : inner - 2;
-        put_wrapped(sf, tc, x1, r.y + 2, tw, what_lines, CARDS[c].what, ok ? TUI_ATTR(TUI_WHITE, TUI_BLACK) : LS_ATTR_DIM);
+        card_picture(sf, tui_rect_make(x1, r.y + 2, tw, inner - 2 > 8 ? 8 : inner - 2), c);
         const bool has = card_live(c, line, sizeof(line));
         tui_put_str(sf, tc, x1, r.y + r.h - 2, line,
                     !ok ? TUI_ATTR(TUI_YELLOW, TUI_BLACK) : has ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
     }
-    hint_line(sf, a, s_feedback[0] ? s_feedback : "Tap a lab   UP/DOWN + ENTER   BACK leaves", LS_ATTR_DIM);
+    deck_missing(sf, tui_rect_make(a.x, top + rows * ch, a.w, dead));
+    hint_line(sf, a, s_feedback[0] ? s_feedback : tally(), LS_ATTR_DIM);
 }
 
 /* PACKETS and GFSK under the level strip: the log, then the picked packet
@@ -1345,14 +1586,31 @@ static void packets_body(tui_surface *sf, tui_rect area)
     char line[100], t[12];
     if (!s_plog_n) {
         const uint8_t y = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK);
-        if (!s.direct) {
-            tui_put_str(sf, area, area.x + 1, area.y + 1, "DIRECT is off: the mesh has the radio.", y);
-            tui_put_str(sf, area, area.x + 1, area.y + 2, "DIRECT (D) listens on this channel.", LS_ATTR_DIM);
+        snprintf(line, sizeof(line), s.direct ? "Listening on %.4f MHz" : "DIRECT is off: the mesh has %.4f MHz", s.config.freq_hz / 1e6);
+        tui_put_str(sf, area, area.x + 1, area.y + 1, line, y);
+        /* What a packet has to be to land here. */
+        char v[6][40];
+        const char *n[6] = { "SPREADING", "WIDTH", "SYNC", "CODING", "50 BYTES", "FAINTEST" };
+        if (fsk) {
+            n[0] = "RATE"; n[1] = "DEVIATION"; n[4] = "64 BYTES"; n[3] = "LENGTH"; n[5] = "TONES";
+            snprintf(v[0], sizeof(v[0]), "%lu bits a second", (unsigned long)s.fsk.bitrate);
+            snprintf(v[1], sizeof(v[1]), "%.1f kHz in %.1f kHz", s.fsk.deviation_hz / 1000.0, s.fsk.bandwidth_hz / 1000.0);
+            snprintf(v[2], sizeof(v[2]), "%08lX", (unsigned long)s.fsk.sync_word);
+            snprintf(v[3], sizeof(v[3]), "%u bytes", (unsigned)s.fsk.payload_bytes);
+            snprintf(v[4], sizeof(v[4]), "%.0f ms on air", s.fsk.bitrate ? 64 * 8000.0 / s.fsk.bitrate : 0.0);
+            snprintf(v[5], sizeof(v[5]), "index %.2f", s.fsk.bitrate ? 2.0 * s.fsk.deviation_hz / s.fsk.bitrate : 0.0);
         } else {
-            snprintf(line, sizeof(line), "Listening on %.4f MHz", s.config.freq_hz / 1e6);
-            tui_put_str(sf, area, area.x + 1, area.y + 1, line, y);
-            tui_put_str(sf, area, area.x + 1, area.y + 2, fsk ? "Frames need this rate and sync word (S setup)"
-                                                            : "Packets need this SF, bandwidth and sync (S)", LS_ATTR_DIM);
+            const float bw = s.config.bw_hz ? s.config.bw_hz : 125000;
+            snprintf(v[0], sizeof(v[0]), "SF%u", s.config.sf);
+            snprintf(v[1], sizeof(v[1]), "%.1f kHz", s.config.bw_hz / 1000.0);
+            snprintf(v[2], sizeof(v[2]), "%02X", s.config.sync_word);
+            snprintf(v[3], sizeof(v[3]), "4/%u, preamble %u", s.config.cr, s.config.preamble);
+            snprintf(v[4], sizeof(v[4]), "%.0f ms on air", ls_lw_air_us(s.config.sf, s.config.bw_hz, s.config.cr - 4, s.config.preamble, 50) / 1000.0);
+            snprintf(v[5], sizeof(v[5]), "about %.0f dBm", (double)(-174 + 10 * log10f(bw) + 6 + ls_lw_snr_floor(s.config.sf)));
+        }
+        for (int i = 0; i < 6 && 3 + i < area.h; i++) {
+            tui_put_str(sf, area, area.x + 1, area.y + 3 + i, n[i], LS_ATTR_DIM);
+            tui_put_str(sf, area, area.x + 12, area.y + 3 + i, v[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
         }
         return;
     }
@@ -1410,6 +1668,214 @@ static void packets_body(tui_surface *sf, tui_rect area)
     }
 }
 
+static void sq_packet_page(tui_surface *sf, tui_rect r, uint8_t hue)
+{
+    const plog_t *p = plog_at(s_plog_sel);
+    char line[96], t[12];
+    ls_panel_box(sf, r, NULL, hue);
+    snprintf(line, sizeof(line), "PACKET %d OF %d", s_plog_sel + 1, s_plog_n);
+    square_edge(sf, r, r.y, false, line, SQ_INK(hue));
+    age(t, sizeof(t), p->us, esp_timer_get_time());
+    snprintf(line, sizeof(line), "%s ago", t);
+    square_edge(sf, r, r.y, true, line, SQ_WHITE);
+    snprintf(line, sizeof(line), "%.0f", (double)p->rssi);
+    int x = r.x + 2 + square_figures(sf, r, r.x + 2, r.y + 1, 3, 3, line, SQ_INK(p->rssi >= -80 ? TUI_YELLOW : p->rssi >= -110 ? TUI_GREEN : TUI_CYAN));
+    tui_put_str(sf, r, x, r.y + 3, "dBm", SQ_WHITE);
+    x += 6;
+    snprintf(line, sizeof(line), "%.4f MHz", p->hz / 1e6);
+    tui_put_str(sf, r, x, r.y + 1, line, SQ_INK(TUI_WHITE));
+    if (isfinite(p->snr)) { snprintf(line, sizeof(line), "SNR %+.1f dB", (double)p->snr); tui_put_str(sf, r, x, r.y + 2, line, SQ_INK(TUI_GREEN)); }
+    snprintf(line, sizeof(line), "%u bytes%s", p->len, p->len == 64 ? ", the first" : "");
+    tui_put_str(sf, r, x, r.y + 3, line, SQ_WHITE);
+    /* Up to four rows of eight stand broad, what a byte says under it. */
+    const bool broad = p->len <= 32;
+    for (int b = 0; broad && b < p->len; b++) {
+        const bool text = p->b[b] >= 32 && p->b[b] < 127;
+        const int x0 = r.x + 3 + b % 8 * 5, y = r.y + 5 + b / 8 * 3;
+        snprintf(line, sizeof(line), "%02X", p->b[b]);
+        tui_put_str(sf, r, x0, y, line, text ? SQ_INK(hue) : SQ_WHITE);
+        if (text) { snprintf(line, sizeof(line), p->b[b] == 32 ? "sp" : "%c", p->b[b]); tui_put_str(sf, r, x0, y + 1, line, p->b[b] == 32 ? LS_ATTR_DIM : SQ_INK(TUI_YELLOW)); }
+        else { snprintf(line, sizeof(line), "%u", p->b[b]); tui_put_str(sf, r, x0, y + 1, line, TUI_ATTR(TUI_BLUE | TUI_BRIGHT, TUI_BLACK)); }
+    }
+    for (int b = 0; !broad && b < p->len; b++) {
+        const int y = r.y + 5 + b / 8, k = b % 8;
+        if (y >= r.y + r.h - 1) break;
+        const bool text = p->b[b] >= 32 && p->b[b] < 127;
+        if (!k) { snprintf(line, sizeof(line), "%02X", b); tui_put_str(sf, r, r.x + 2, y, line, TUI_ATTR(TUI_BLUE | TUI_BRIGHT, TUI_BLACK)); }
+        snprintf(line, sizeof(line), "%02X", p->b[b]);
+        tui_put_str(sf, r, r.x + 6 + k * 3, y, line, text ? SQ_INK(hue) : SQ_WHITE);
+        tui_put_char(sf, r, r.x + 32 + k, y, text ? (char)p->b[b] : '.', text ? SQ_INK(TUI_YELLOW) : LS_ATTR_DIM);
+    }
+    /* every packet caught here, this one marked: how loud, newest right */
+    const int top = r.y + (broad ? 5 + (p->len + 7) / 8 * 3 : 6 + (p->len + 7) / 8), foot = r.y + r.h - 3;
+    if (foot - top < 3) return;
+    int step = (r.w - 5) / (s_plog_n < 1 ? 1 : s_plog_n);
+    if (step > 3) step = 3;
+    if (step < 1) step = 1;
+    for (int i = 0; i < s_plog_n; i++) {
+        const plog_t *q = plog_at(i);
+        const int cx = r.x + r.w - 3 - i * step, tall = (int)((q->rssi + 140) / 110 * (foot - top) + .5f);
+        const uint8_t at = i == s_plog_sel ? SQ_INK(TUI_WHITE) : TUI_ATTR(q->rssi >= -80 ? TUI_YELLOW : q->rssi >= -110 ? TUI_GREEN : TUI_CYAN, TUI_BLACK);
+        for (int k = 0; k < tall && k <= foot - top; k++) tui_put_char(sf, r, cx, foot - k, '|', at);
+        if (i == s_plog_sel) tui_put_char(sf, r, cx, foot + 1, '^', SQ_INK(TUI_YELLOW));
+    }
+    tui_put_str(sf, r, r.x + 2, foot + 1, "CAUGHT", LS_ATTR_DIM);
+}
+/* What this lab caught: packets two rows each, pages three. */
+static void sq_list(tui_surface *sf, tui_rect r, uint8_t hue)
+{
+    const bool pages = s.mode == LS_LAB_POCSAG;
+    const int n = pages ? s.page_log_count : s_plog_n, rows = pages ? 3 : 2, seen = (r.h - 2) / rows;
+    const int64_t now = esp_timer_get_time();
+    char line[96], t[12];
+    ls_panel_box(sf, r, NULL, hue);
+    snprintf(line, sizeof(line), pages ? "%lu PAGES" : "%lu CAUGHT", (unsigned long)(pages ? s.pages : (uint32_t)n));
+    square_edge(sf, r, r.y, false, line, SQ_INK(hue));
+    s_sq_list = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, seen * rows);
+    ls_drag_scroll(&s_sq_drag, s_sq_list, rows, &s_sq_top, n, seen);
+    if (s_sq_top > n - seen) s_sq_top = n - seen;
+    if (s_sq_top < 0) s_sq_top = 0;
+    if (n > seen) { snprintf(line, sizeof(line), "%d-%d of %d", s_sq_top + 1, s_sq_top + seen, n); square_edge(sf, r, r.y, true, line, SQ_WHITE); }
+    for (int i = 0; i < seen && s_sq_top + i < n; i++) {
+        const int y = s_sq_list.y + i * rows, x = s_sq_list.x + 1;
+        if (pages) {
+            const ls_field_page_t *p = &s.page_log[s_sq_top + i];
+            snprintf(line, sizeof(line), "%07lu", (unsigned long)p->address);
+            tui_put_str(sf, r, x, y, line, SQ_INK(TUI_YELLOW));
+            snprintf(line, sizeof(line), "f%u  %u bd", p->function, p->baud);
+            tui_put_str(sf, r, x + 9, y, line, SQ_WHITE);
+            if (p->ts_us) { age(t, sizeof(t), p->ts_us, now); tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), y, t, SQ_WHITE); }
+            put_wrapped(sf, r, x, y + 1, r.w - 4, 2, p->text, SQ_INK(TUI_GREEN));
+            continue;
+        }
+        const plog_t *p = plog_at(s_sq_top + i);
+        const uint8_t at = SQ_INK(p->rssi >= -80 ? TUI_YELLOW : p->rssi >= -110 ? TUI_GREEN : TUI_CYAN);
+        const int lit = (int)((p->rssi + 140) / 110 * 20 + .5f);
+        for (int k = 0; k < lit && k < 20; k++) tui_put_char(sf, r, x + k, y, '=', at);
+        snprintf(line, sizeof(line), "%.0f", (double)p->rssi);
+        tui_put_str(sf, r, x + 21, y, line, at);
+        snprintf(line, sizeof(line), "%uB", p->len);
+        tui_put_str(sf, r, x + 27, y, line, SQ_WHITE);
+        age(t, sizeof(t), p->us, now);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), y, t, SQ_WHITE);
+        int u = 0;
+        for (int b = 0; b < p->len && b < 9; b++) u += snprintf(line + u, sizeof(line) - (size_t)u, "%02X ", p->b[b]);
+        tui_put_str(sf, r, x + 1, y + 1, line, TUI_ATTR(hue, TUI_BLACK));
+        for (int b = 0; b < p->len && b < 13; b++) {
+            const bool text = p->b[b] >= 32 && p->b[b] < 127;
+            tui_put_char(sf, r, x + 28 + b, y + 1, text ? (char)p->b[b] : '.', text ? SQ_INK(TUI_WHITE) : LS_ATTR_DIM);
+        }
+    }
+}
+static void sq_bearing(tui_surface *sf, tui_rect r)
+{
+    char line[64];
+    const bool ok = s.sample.imu_valid && isfinite(s.sample.heading);
+    int best = -1;
+    for (int i = 0; i < 36; i++) if (s_bearing_count[i] && (best < 0 || s_bearing[i] > s_bearing[best])) best = i;
+    /* COMPASS's own dial, how loud each way lying on the card */
+    EXT_RAM_BSS_ATTR static float lobe[72];
+    float low = INFINITY;
+    for (int i = 0; i < 36; i++) if (s_bearing_count[i] && s_bearing[i] < low) low = s_bearing[i];
+    for (int i = 0; i < 72; i++) {
+        const int b = i / 2;
+        const float span = best < 0 ? 0 : fmaxf(s_bearing[best] - low, 6);
+        lobe[i] = s_bearing_count[b] ? .15f + .85f * (s_bearing[b] - low) / span : 0;
+    }
+    const ls_compass_scene_t sc = { .valid = ok && isfinite(s_heading), .heading = isfinite(s_heading) ? s_heading : 0,
+        .degraded = !s.calibrated, .target = NAN, .sun = NAN, .lock = NAN, .df = best < 0 ? NAN : best * 10, .df_spread = 5,
+        .lobe = best < 0 ? NULL : lobe, .seconds = esp_timer_get_time() / 1e6f, .simple = r.h > 22 };
+    ls_compass_art_draw(sf, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 5), &sc);
+    if (ok) {
+        snprintf(line, sizeof(line), "%03u", (unsigned)lroundf(s.sample.heading) % 360);
+        square_figures(sf, r, r.x + 2, r.y + r.h - 4, 3, 3, line, SQ_INK(TUI_YELLOW));
+    }
+    if (best >= 0) {
+        tui_put_str(sf, r, r.x + r.w - 9, r.y + r.h - 4, "LOUDEST", SQ_INK(TUI_CYAN));
+        snprintf(line, sizeof(line), "%d deg", best * 10);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(line), r.y + r.h - 3, line, SQ_INK(TUI_WHITE));
+        snprintf(line, sizeof(line), "%.0f dBm", (double)s_bearing[best]);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(line), r.y + r.h - 2, line, SQ_WHITE);
+    }
+}
+/* The compass on its own, as COMPASS draws it. */
+static void square_compass(tui_surface *sf, tui_rect a)
+{
+    ls_panel_box(sf, a, NULL, TUI_MAGENTA);
+    square_edge(sf, a, a.y, false, "MAGNETIC NORTH", SQ_INK(TUI_MAGENTA));
+    square_edge(sf, a, a.y, true, s.calibrated ? "calibrated" : "not calibrated", SQ_INK(s.calibrated ? TUI_GREEN : TUI_YELLOW));
+    sq_bearing(sf, a);
+}
+static void square_lab(tui_surface *sf, tui_rect a)
+{
+    static const uint8_t hues[] = { [LS_LAB_PACKETS] = TUI_CYAN, [LS_LAB_BEARING] = TUI_MAGENTA, [LS_LAB_GFSK] = TUI_GREEN, [LS_LAB_POCSAG] = TUI_YELLOW };
+    const bool bearing = s.mode == LS_LAB_BEARING, pages = s.mode == LS_LAB_POCSAG, none = square_no_lora();
+    const uint8_t hue = (unsigned)s.mode < sizeof(hues) && hues[s.mode] ? hues[s.mode] : TUI_CYAN;
+    const int n = pages ? s.page_log_count : bearing ? 0 : s_plog_n;
+    tui_rect r = tui_rect_make(a.x, a.y, a.w, a.h - SQUARE_KEY_H);
+    char line[64], set[40];
+    uint8_t ink;
+    s_sq_list = tui_rect_make(0, 0, 0, 0);
+    square_btn_t b[3] = { { "BAND", band_now(), TUI_YELLOW, 13, 'b', false },
+                          { s.recording ? "SAVING" : "SAVE", s.recording ? rec_face() : "to card", TUI_RED, 10, s.ready ? 'e' : 0, s.recording },
+                          { s.direct || s.requested ? "STOP" : "LISTEN", s.direct ? "mesh is paused" : s.requested ? "waiting for it" : "pauses the mesh", TUI_GREEN, 20, 'd', s.direct } };
+    if (bearing) {
+        b[0] = (square_btn_t){ "CALIBRATE", s.calibrated ? "done" : "needed", s.calibrated ? TUI_CYAN : TUI_YELLOW, 13, 'k', false };
+        b[1] = (square_btn_t){ "MARK", "journal", TUI_MAGENTA, 11, 'j', false };
+    }
+    if (none) b[bearing ? 2 : 0] = (square_btn_t){ "RADIOS", "what is plugged in", TUI_YELLOW, 20, 'N', true };
+    square_bar(sf, tui_rect_make(a.x, r.y + r.h, a.w, SQUARE_KEY_H), b, none && !bearing ? 1 : 3, &s_sq_bar);
+    if (s_sq_packet && n && !pages) { sq_packet_page(sf, r, hue); return; }
+    if (n) r.h = 7;
+    ls_panel_box(sf, r, NULL, hue);
+    snprintf(line, sizeof(line), "%s", modes[s.mode]);
+    square_edge(sf, r, r.y, false, line, SQ_INK(hue));
+    const char *who = sq_owner(&ink);
+    if (none) { who = "NO LORA RADIO"; ink = SQ_INK(TUI_RED); }
+    tui_put_str(sf, r, r.x + 3 + (int)strlen(line), r.y, who, ink);
+    snprintf(line, sizeof(line), "%.4f", s.config.freq_hz / 1e6);
+    square_edge(sf, r, r.y, true, line, SQ_INK(TUI_WHITE));
+    if (bearing) sq_bearing(sf, r);
+    else if (none) {
+        snprintf(line, sizeof(line), "%.3f", s.config.freq_hz / 1e6);
+        const int y = r.y + (r.h - 5) / 2, x = r.x + 5 + square_figures(sf, r, r.x + 5, y, n ? 3 : 4, n ? 3 : 5, line, LS_ATTR_DIM);
+        tui_put_str(sf, r, x, y + (n ? 2 : 4), "MHz", LS_ATTR_DIM);
+    } else graph(sf, tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2), s_trace);
+    sq_settings(set, sizeof(set));
+    snprintf(line, sizeof(line), "%s  %lu ok %lu bad", set, (unsigned long)s.rx, (unsigned long)s.bad);
+    square_edge(sf, r, r.y + r.h - 1, false, s_feedback[0] ? s_feedback : line, s_feedback[0] ? SQ_INK(TUI_YELLOW) : SQ_WHITE);
+    if (!s_feedback[0] && !none) {
+        snprintf(line, sizeof(line), "%.0f dBm", (double)s_trace[LS_FIELD_BINS - 1]);
+        square_edge(sf, r, r.y + r.h - 1, true, line, SQ_INK(TUI_GREEN));
+    }
+    if (n) sq_list(sf, tui_rect_make(a.x, r.y + r.h, a.w, a.h - SQUARE_KEY_H - r.h), hue);
+}
+static bool sq_on(void) { return ls_tui_is_square() && !s_home && !s_x && !s.calibrating && !s_guide_visible && !s_full_compass; }
+static bool sq_touch(int col, int row)
+{
+    const char c = square_bar_hit(&s_sq_bar, col, row);
+    if (c == 'N') { square_radios(LS_RSEL_LABS); return true; }
+    if (c) { key(LS_TK_CHAR, c); return true; }
+    if (s_sq_packet) { s_sq_packet = false; return true; }
+    if (s.mode != LS_LAB_POCSAG && tui_rect_contains(s_sq_list, col, row) && !ls_drag_scroll_tap_is_lift(&s_sq_drag)) {
+        const int i = s_sq_top + (row - s_sq_list.y) / 2;
+        if (i < s_plog_n) { s_plog_sel = i; s_sq_packet = true; }
+    }
+    return true;
+}
+/* Sideways: the next packet while one is open, else the next lab. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx || s_home) return false;
+    const int d = dx < 0 ? 1 : -1;
+    if (s_x) return (s_x == X_HUNT ? labs_hunt_key : labs_zb_key)(d > 0 ? LS_TK_RIGHT : LS_TK_LEFT, 0);
+    if (!sq_on()) return false;
+    if (s_sq_packet) { plog_move(d); return true; }
+    s_sq_top = 0;
+    open_card((card_now() + d + C_HUNT) % C_HUNT);
+    return true;
+}
 static void draw(tui_surface *sf, tui_rect a)
 {
     if (a.h < 14 || a.w < 24) {
@@ -1417,7 +1883,13 @@ static void draw(tui_surface *sf, tui_rect a)
         tui_put_str(sf, a, a.x + 1, a.y + 1, "Enlarge the pane", LS_ATTR_DIM);
         return;
     }
-    if (s_home) { ls_field_snapshot(&s); plog_pump(); deck_draw(sf, a); return; }
+    if (s_home) {
+        ls_field_snapshot(&s);
+        plog_pump();
+        if (ls_tui_is_square()) memcpy(s_trace, s.trace, sizeof(s_trace));
+        deck_draw(sf, a);
+        return;
+    }
     if (s_x == X_HUNT) { labs_hunt_draw(sf, a); return; }
     if (s_x == X_ZIGBEE) { labs_zb_draw(sf, a); return; }
     ls_field_snapshot(&s);
@@ -1438,6 +1910,7 @@ static void draw(tui_surface *sf, tui_rect a)
     if (s_full_compass && ls_dui_desk() && a.w >= 60 && a.h >= 18) { desk_compass(sf, a); return; }
 #endif
     if (s_full_compass) { full_compass_draw(sf,a); return; }
+    if (ls_tui_is_square() && s.mode != LS_LAB_SPECTRUM && a.h >= 20) { square_lab(sf, a); return; }
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk() && a.w >= 60 && a.h >= 18) { desk_draw(sf, a); ls_df_end(sf); return; }
 #endif
@@ -1450,7 +1923,16 @@ static void draw(tui_surface *sf, tui_rect a)
         /* REC is E: R is RADIO, as in every app. */
         {"REC", rec_face(), 'e', s.recording, !s.ready},
         ls_opt_button(labs_options())};
-    const int bar_h = ls_btn_raised_height(a, 5);
+    int bar_h = ls_btn_raised_height(a, 5);
+    if (ls_tui_is_square()) {
+        /* DIRECT is what makes a lab listen: under the thumb, not in the
+           sheet. OPTIONS is there. */
+        static const uint8_t hue[4] = { TUI_GREEN, TUI_CYAN, TUI_YELLOW, TUI_RED };
+        for (int i = 0; i < 4; i++) if (i == 1 || i == 2) buttons[i].value = NULL;
+        a.h -= 3;
+        bar_h = 0;
+        ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y + a.h, a.w, 3), buttons, 4, -1, LS_BTN_SLOT_SCREEN, 1, hue);
+    } else
     ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, bar_h), buttons, 5, button_slot==0?button_focus:-1);
     const int top = bar_h;
     tui_rect panel = tui_rect_make(a.x, a.y + top, a.w, a.h - top - 2);
@@ -1480,7 +1962,9 @@ static void draw(tui_surface *sf, tui_rect a)
     int plot_h = panel.h - 9;
     if (plot_h > 18) plot_h = 18;
     const bool pkt_lab = s.mode == LS_LAB_PACKETS || s.mode == LS_LAB_GFSK;
-    if (pkt_lab && plot_h > 8) plot_h = 8;   /* the log and the bytes get the room */
+    /* the log and the bytes get the room; until there are any, the channel's level does */
+    if (pkt_lab && s_plog_n && plot_h > 8) plot_h = 8;
+    else if (pkt_lab && !s_plog_n) { plot_h = panel.h - 18; if (plot_h < 5) plot_h = panel.h - 9 < 5 ? panel.h - 9 : 5; }
     tui_rect plot = tui_rect_make(panel.x + 2, panel.y + 4, panel.w - 4, plot_h);
     if (s.mode == LS_LAB_BEARING) polar(sf, plot);
     else if (s.mode == LS_LAB_SPECTRUM) {
@@ -1491,7 +1975,7 @@ static void draw(tui_surface *sf, tui_rect a)
     } else if (s.mode == LS_LAB_POCSAG) pages_list(sf, plot);
     else graph(sf, plot, s_trace);
     const char *caption = s.mode == LS_LAB_BEARING ? "Yellow: board top | Red N: north" :
-        s.mode == LS_LAB_POCSAG ? "Tap pages or PREVIOUS/NEXT | UP/DOWN" :
+        s.mode == LS_LAB_POCSAG ? s.page_log_count ? "Newest first" : "The last 6.4 seconds of the channel" :
         s.direct ? "6.4 seconds | channel RSSI -140..-30 dBm" : "Last mesh packet RSSI | -140..-30 dBm";
     panel_note(sf, panel, plot.y + plot.h + 1, caption);
     if (s.mode == LS_LAB_BEARING) {
@@ -1529,10 +2013,15 @@ static void draw(tui_surface *sf, tui_rect a)
         packets_body(sf, tui_rect_make(panel.x + 1, y0, panel.w - 2, panel.y + panel.h - 1 - y0));
     }
     ls_safe_line(sf, a, a.y + a.h - 2, s.status, LS_ATTR_DIM);
-    hint_line(sf, a, s.calibrating && s.compass_status[0] ? s.compass_status : s_feedback[0] ? s_feedback : "Leaving Labs returns the radio to Mesh", LS_ATTR_DIM);
+    hint_line(sf, a, s.calibrating && s.compass_status[0] ? s.compass_status : s_feedback[0] ? s_feedback : tally(), LS_ATTR_DIM);
     if (s.mode == LS_LAB_BEARING) {
         s_expand_hit=tui_rect_make(a.x+3,a.y+a.h-6,a.w-6,4);
         ls_btn_t expand={"EXPAND","COMPASS",'v',false,false};
+        if (ls_tui_is_square()) {   /* beside the rose, clear of its words */
+            s_expand_hit = tui_rect_make(panel.x + panel.w - 11, panel.y + 4, 10, 3);
+            expand.value = NULL;
+            ls_btn_bar_grid_slot(sf,s_expand_hit,&expand,1,-1,LS_BTN_SLOT_QUICK,1,NULL);
+        } else
         ls_btn_bar_raised_slot(sf,s_expand_hit,&expand,1,-1,LS_BTN_SLOT_QUICK);
     }
 }
@@ -1567,11 +2056,13 @@ static void enter_marker(void)
     result(ls_field_configure(&cfg) && ls_field_mode(LS_LAB_PACKETS) && ls_field_direct(true));
 }
 static void enter(void) { s_home = true; s_card = card_now(); expand_compass(false); button_focus=-1;button_slot=0; s_guide_visible = false; s_hold = false; s_heading = NAN; s_heading_us = 0; s_feedback[0] = 0; if (!ls_field_start()) snprintf(s_feedback, sizeof(s_feedback), "Field worker could not start"); ls_field_watch(true); enter_guide(); enter_marker(); }
-static void leave(void) { x_leave(); s_guide_visible = false; ls_field_direct(false); ls_field_calibrate(2); ls_field_watch(false); }
+static void leave(void) { x_leave(); s_sq_packet = false; s_guide_visible = false; ls_field_direct(false); ls_field_calibrate(2); ls_field_watch(false); }
 static const int BAR_ACT[5] = { 0, 1, 3, 6, 8 };
 static bool in_rect(tui_rect r, int col, int row) { return col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h; }
 static bool touch(int col, int row) {
     if (s_home) {
+        if (ls_tui_is_square() && s_sq_none.w && in_rect(s_sq_none, col, row)) { square_radios(LS_RSEL_LABS); return true; }
+        if (ls_tui_is_square() && in_rect(s_sq_head, col, row)) { open_band_picker(); return true; }
         for (int c = 0; c < C_N; c++) if (in_rect(s_card_hit[c], col, row)) { open_card(c); break; }
         return true;
     }
@@ -1593,6 +2084,7 @@ static bool touch(int col, int row) {
         i = -1;     /* no handheld bar in a desk window */
     }
 #endif
+    if (sq_on() && s.mode != LS_LAB_SPECTRUM) return sq_touch(col, row);
     if (s_full_compass) { if(i==0)expand_compass(false);else if(i==1)s_show_signal=!s_show_signal;else if(i==2)action(5);else if(i==3){expand_compass(false);switch_action(5);}return true; }
     if (col>=s_expand_hit.x && col<s_expand_hit.x+s_expand_hit.w &&
         row>=s_expand_hit.y && row<s_expand_hit.y+s_expand_hit.h) { expand_compass(true);return true; }
@@ -1601,7 +2093,7 @@ static bool touch(int col, int row) {
             row >= s_page_hit.y && row < s_page_hit.y + s_page_hit.h) {
             s_page_sel = s_page_top + row - s_page_hit.y; return true;
         }
-        if (col >= s_page_nav.x && col < s_page_nav.x + s_page_nav.w && row == s_page_nav.y) {
+        if (in_rect(s_page_nav, col, row)) {
             page_move(col < s_page_nav.x + s_page_nav.w / 2 ? -1 : 1); return true;
         }
     }
@@ -1630,6 +2122,7 @@ static bool key(ls_tk_t k, char ch) {
     if (s_full_compass && ls_df_on(&DESK_CMP) && ls_df_key(k, ch)) return true;
 #endif
     if (s_x) {
+        if (ls_tui_is_square() && (k == LS_TK_ESC || k == LS_TK_BACKSPACE) && (s_x == X_HUNT ? labs_hunt_key(k, ch) : labs_zb_key(k, ch))) return true;
         if ((k == LS_TK_CHAR && ch == 'm') || k == LS_TK_ESC || k == LS_TK_BACKSPACE) { go_home(); return true; }
         return s_x == X_HUNT ? labs_hunt_key(k, ch) : labs_zb_key(k, ch);
     }
@@ -1650,7 +2143,10 @@ static bool key(ls_tk_t k, char ch) {
         if (k==LS_TK_ENTER) { if(button_focus==0)expand_compass(false);else if(button_focus==1)s_show_signal=!s_show_signal;else if(button_focus==2)action(5);else if(button_focus==3){expand_compass(false);switch_action(5);}return true; }
         return false;
     }
-    if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) { go_home(); return true; }
+    if (k == LS_TK_ESC || k == LS_TK_BACKSPACE) {
+        if (s_sq_packet) s_sq_packet = false; else go_home();
+        return true;
+    }
     if ((s.mode == LS_LAB_PACKETS || s.mode == LS_LAB_GFSK) && s_plog_n && (k == LS_TK_UP || k == LS_TK_DOWN)) {
         plog_move(k == LS_TK_DOWN ? 1 : -1);
         return true;
@@ -1668,4 +2164,4 @@ static bool key(ls_tk_t k, char ch) {
     const char *p = strchr("dmsbtjero", ch); if (p) { action((int)(p - "dmsbtjero")); return true; }
     p = strchr("ciphxk", ch); if (!p) return false; switch_action((int)(p - "ciphxk")); return true;
 }
-const ls_tui_screen_t ls_scr_labs = {.name="LORA LABS", .hint="D direct  M labs  B band  E record  S setup  R radio  K calibrate  O options", .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch, .hold_auto_rotation=true};
+const ls_tui_screen_t ls_scr_labs = {.name="LORA LABS", .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch, .swipe=swipe, .hold_auto_rotation=true};

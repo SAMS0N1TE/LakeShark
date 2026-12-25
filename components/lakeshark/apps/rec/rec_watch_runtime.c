@@ -1,3 +1,4 @@
+#include "../../core/ls_mem_plain.h"
 #include "esp_log.h"
 #include "rec_watch.h"
 #include "hackrf_radio.h"
@@ -8,6 +9,7 @@
 #include "ls_fsk_capture.h"
 #include "rec_lr_ook.h"
 #include "rec_scan_live.h"
+#include "rec_scan_w16.h"
 #include "ls_floor.h"
 #include "rec_scope.h"
 #include "lr_wf_session.h"
@@ -789,11 +791,11 @@ bool rec_watch_start(void)
         portEXIT_CRITICAL(&s_lock);
         if(saved==REC_SOURCE_CC1101) ls_mixrf_start();
     }
-    s_catalog=heap_caps_calloc(1,sizeof(*s_catalog),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    s_catalog=ls_mem_plain(heap_caps_calloc(1,sizeof(*s_catalog),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     s_pulse_lock=xSemaphoreCreateMutexStatic(&s_pulse_lock_storage);
     if(!s_wake)s_wake=xSemaphoreCreateBinaryStatic(&s_wake_storage);
-    s_checkpoint=heap_caps_malloc(sizeof(*s_checkpoint),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    capture_t *pool=heap_caps_calloc(2,sizeof(*pool),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    s_checkpoint=ls_mem_plain(heap_caps_malloc(sizeof(*s_checkpoint),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    capture_t *pool=ls_mem_plain(heap_caps_calloc(2,sizeof(*pool),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     s_free=xQueueCreate(2,sizeof(capture_t*));s_pending=xQueueCreate(2,sizeof(capture_t*));
     bool ok=s_catalog && s_checkpoint && pool && s_free && s_pending;
     if(ok) {
@@ -1150,7 +1152,11 @@ static bool lr_ook_session(bool on)
 #define LRF_QUIET    625u             /* 5 ms under the gate ends the burst             */
 #define LRF_MIN      250u             /* a burst shorter than 2 ms is not a packet      */
 #define LRF_EDGES    4096u
-static EXT_RAM_BSS_ATTR int16_t s_lrf_buf[2][LRF_PAIRS*2];
+/* 1 MB, held while the stream runs and until the worker has had the last
+   burst: the worker frees it. */
+static int16_t (*s_lrf_buf)[LRF_PAIRS*2];
+static bool s_lrf_drop;
+static portMUX_TYPE s_lrf_mux=portMUX_INITIALIZER_UNLOCKED;
 static EXT_RAM_BSS_ATTR int16_t s_lrf_pre[LRF_PRE*2];
 static EXT_RAM_BSS_ATTR int32_t s_lrf_edges[LRF_EDGES];
 static EXT_RAM_BSS_ATTR fsk_pkt_t s_lrf_pkts[4];
@@ -1171,6 +1177,22 @@ static struct {
 } s_lrf;
 static bool s_lrf_run;
 static TaskHandle_t s_lrf_task;
+static bool lr_fsk_room(void)
+{
+    portENTER_CRITICAL(&s_lrf_mux);
+    s_lrf_drop=false;
+    const bool have=s_lrf_buf!=NULL;
+    portEXIT_CRITICAL(&s_lrf_mux);
+    if(!have)s_lrf_buf=ls_mem_plain(heap_caps_malloc(2*sizeof(*s_lrf_buf),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    return s_lrf_buf!=NULL;
+}
+static void lr_fsk_room_drop(void)
+{
+    portENTER_CRITICAL(&s_lrf_mux);
+    s_lrf_drop=true;
+    portEXIT_CRITICAL(&s_lrf_mux);
+    if(s_lrf_task)xTaskNotifyGive(s_lrf_task);
+}
 /* LEARN on the LR2021: a packet heard whole, instead of a capture. One that
    proves itself is taken from the one burst: a CRC that checks, or a radio
    chip's default sync word. Anything else is only a preamble-like run and
@@ -1338,6 +1360,11 @@ static void lr_fsk_worker(void *arg)
                 lr_fsk_decode(s_lrf_buf[b],s_lrf_len[b],s_lrf_peakv[b],s_lrf_airv[b],s_lrf_tailed[b]);
                 atomic_store(&s_lrf_full[b],0);
             }
+        void *old=NULL;
+        portENTER_CRITICAL(&s_lrf_mux);
+        if(s_lrf_drop) {old=s_lrf_buf;s_lrf_buf=NULL;s_lrf_drop=false;}
+        portEXIT_CRITICAL(&s_lrf_mux);
+        heap_caps_free(old);
     }
 }
 static void lr_fsk_reset(void)
@@ -1420,9 +1447,15 @@ static bool lr_fsk_iq_session(bool on)
             s_lrf_task=xTaskCreateStaticPinnedToCore(lr_fsk_worker,"subghz_lrfsk",
                 LRF_STACK_WORDS,NULL,3,s_lrf_stack,&s_lrf_tcb,1);
         if(!watch_lease_take())return false;
+        if(!lr_fsk_room()) {
+            watch_lease_drop();
+            snprintf(s_fsk_error,sizeof(s_fsk_error),"Not enough memory; close another app first");
+            return false;
+        }
         memset(&s_lrf,0,sizeof(s_lrf));
         s_lrf.floor=8;s_lrf.floor_acc=8<<6;
         if(lr_wf_start_consumer(rec_get_freq(),lr_fsk_consume,NULL)!=ESP_OK) {
+            lr_fsk_room_drop();
             watch_lease_drop();
             LS_SNPUTS(t_rec_watch_runtime_lr2021_stream_busy_close, s_fsk_error, sizeof(s_fsk_error), "LR2021 stream busy; close its waterfall first");
             return false;
@@ -1435,6 +1468,7 @@ static bool lr_fsk_iq_session(bool on)
     lr_wf_stop();
     s_took_stream_us+=esp_timer_get_time()-t0;
     s_lrf_run=false;
+    lr_fsk_room_drop();
     watch_lease_drop();
     return true;
 }
@@ -2316,7 +2350,8 @@ bool rec_watch_request_scan(uint32_t min_hz,uint32_t max_hz,uint32_t seconds,
 {
     /* 150-960 MHz, or as far as the part says it sweeps: the LR2021's two
        inputs reach 1100 MHz and 1500-2500 MHz. */
-    if(max_hz<=min_hz || !ls_lora_rx_range_ok(ls_lora_caps(),min_hz,max_hz))return false;
+    if(max_hz<=min_hz || (rec_scan_w16()?max_hz-min_hz<W16_SPEC_MIN_HZ || max_hz-min_hz>W16_SPEC_MAX_HZ:
+                                       !ls_lora_rx_range_ok(ls_lora_caps(),min_hz,max_hz)))return false;
     /* 0 means run until stopped. */
     if(seconds>180)return false;
     if(bins<4 || bins>REC_SCAN_BINS)bins=REC_SCAN_BINS;
@@ -2348,20 +2383,22 @@ static void scan_band(uint32_t min_hz,uint32_t max_hz,uint32_t secs,int nb,char 
 {
     s_scan_n=0;
     stage("Taking the radio",0);
+    const bool w16=rec_scan_w16();
+    uint32_t w16_serial=0;
     const int64_t deadline=esp_timer_get_time()+1000000;
-    while(!s_scan_stop_req && !ls_mesh_radio_hold(true) && esp_timer_get_time()<deadline)
+    while(!w16 && !s_scan_stop_req && !ls_mesh_radio_hold(true) && esp_timer_get_time()<deadline)
         vTaskDelay(pdMS_TO_TICKS(10));
     if(s_scan_stop_req) {
         ls_mesh_radio_hold(false);
         snprintf(result,len,"%s stopped",s_scan_busy?"Scan":"Learn");
         return;
     }
-    if(!ls_mesh_radio_held()) {
+    if(!w16 && !ls_mesh_radio_held()) {
         ls_mesh_radio_hold(false);
         LS_SNPUTS(t_rec_watch_runtime_scan_mesh_would_not, result, len, "Scan: mesh would not release the radio");
         return;
     }
-    if(ls_lora_scan_begin(min_hz,max_hz)!=ESP_OK) {
+    if(!w16 && ls_lora_scan_begin(min_hz,max_hz)!=ESP_OK) {
         ls_mesh_radio_hold(false);
         LS_SNPUTS(t_rec_watch_runtime_scan_the_receiver_refused, result, len, "Scan: the receiver refused that range");
         return;
@@ -2399,7 +2436,7 @@ static void scan_band(uint32_t min_hz,uint32_t max_hz,uint32_t secs,int nb,char 
        killed for it. */
     while(esp_timer_get_time()<end && !s_scan_stop_req) {
         bool row_done=false;
-        const int got=ls_lora_scan_pass(row,nb,&row_done);
+        const int got=w16?rec_scan_w16_pass(min_hz,max_hz,&w16_serial,row,nb,&row_done):ls_lora_scan_pass(row,nb,&row_done);
         if(got<=0)break;
         if(row_done) {
             for(int i=0;i<nb;i++) if(row[i]>peak[i]) peak[i]=row[i];
@@ -2526,9 +2563,9 @@ static void scan_band(uint32_t min_hz,uint32_t max_hz,uint32_t secs,int nb,char 
         stage(what,(int)(((now-start)/1000000)%100));
         vTaskDelay(pdMS_TO_TICKS(2));
     }
-    ls_lora_scan_end();
+    if(w16)rec_scan_w16_end(); else ls_lora_scan_end();
     stage("",0);
-    ls_mesh_radio_hold(false);
+    if(!w16)ls_mesh_radio_hold(false);
 
     if(!passes) {
         snprintf(result,len,"%s",s_scan_stop_req?"Scan stopped":"Scan: no sweep completed");

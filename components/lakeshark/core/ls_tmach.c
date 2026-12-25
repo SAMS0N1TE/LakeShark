@@ -766,7 +766,7 @@ void ls_tm_service(int64_t now)
         if (s_ring_mem && !s_save.active && !s_play.active) {
             const uint32_t kb = s_ring_kb;
             teardown();
-            snprintf(s_why, sizeof(s_why), "Idle: memory lent to an app, back on the next receiver");
+            snprintf(s_why, sizeof(s_why), "Idle: an app has the memory for now");
             TM_LOG("ring %u KB + stage given back to an app", (unsigned)kb);
         }
     }
@@ -794,7 +794,7 @@ void ls_tm_service(int64_t now)
            receiver's first block brings it back (that block is not kept). */
         const uint32_t kb = s_ring_kb;
         teardown();
-        snprintf(s_why, sizeof(s_why), "Idle: memory freed, back on the next receiver");
+        snprintf(s_why, sizeof(s_why), "Idle: starts with the next receiver");
         TM_LOG("idle %d s: ring %u KB + stage freed", IDLE_FREE_US / 1000000, (unsigned)kb);
     }
     if (s_ring_mem) {

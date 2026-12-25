@@ -288,6 +288,40 @@ LS_CASE(a_receive_hop_changes_preset_without_calibrating_and_peek_never_clears)
     LS_EQ_INT(ls_lora_rx_hop(&mt), ESP_ERR_INVALID_STATE);
 }
 
+static uint8_t pkt_hdr;
+static void respond_pkt(const uint8_t *tx, uint8_t *rx, size_t n, void *ctx)
+{
+    respond(tx, rx, n, ctx);
+    if (!rx || !n) return;
+    if (tx[0] == 0x12 && n == 4) { rx[2] = 0; rx[3] = 2; }                        /* RxDone */
+    if (tx[0] == 0x13 && n == 4) { rx[2] = 3; rx[3] = 0; }
+    if (tx[0] == 0x1E) for (size_t i = 3; i < n; i++) rx[i] = (uint8_t)i;
+    if (tx[0] == 0x1D && tx[1] == 0x07 && tx[2] == 0x6B) rx[4] = pkt_hdr;
+}
+
+LS_CASE(a_packet_that_says_it_has_no_checksum_is_delivered_marked)
+{
+    bring_up(0x22, 0x14, 0x24);
+    ls_lora_cfg_t c; ls_lora_cfg_default(&c);
+    LS_EQ_INT(ls_lora_configure(&c), ESP_OK);
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    ls_shim_spi_on_transfer(respond_pkt, &s_part);
+    uint8_t buf[16];
+    s_dio1_level = true;
+    pkt_hdr = 0x00;
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 3);
+    LS_CHECK(ls_lora_rx_no_crc());
+    pkt_hdr = 0x10;
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 3);
+    LS_CHECK(!ls_lora_rx_no_crc());
+    c.implicit_rx_bytes = 3; pkt_hdr = 0x00;
+    LS_EQ_INT(ls_lora_configure(&c), ESP_OK);
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 3);
+    LS_CHECK(!ls_lora_rx_no_crc());
+    s_dio1_level = false;
+}
+
 LS_CASE(short_radio_frames_use_inline_dma_and_failures_preserve_the_reply)
 {
     bring_up(0x22, 0x14, 0x24);

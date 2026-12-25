@@ -113,7 +113,11 @@ bool esp_ptr_in_dram(const void *p) { return p != NULL; }
 unsigned uxTaskPriorityGet(TaskHandle_t task) { (void)task; return 2; }
 int xPortGetCoreID(void) { return 0; }
 void vTaskSuspend(TaskHandle_t task) { (void)task; }
-void vTaskDelete(TaskHandle_t task) { (void)task; }
+/* The link task has set its flag but is still running when its caller looks: only after two
+   looks is it suspended. Deleting it before that is the race of 24 December (ls_lap.c). */
+static int link_runs;
+eTaskState eTaskGetState(TaskHandle_t task) { (void)task; return link_runs && link_runs-- ? eRunning : eSuspended; }
+void vTaskDelete(TaskHandle_t task) { (void)task; assert(!link_runs); }
 int64_t esp_timer_get_time(void) { return 1000000; }
 uint32_t esp_random(void) { return 42; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
@@ -137,8 +141,8 @@ TaskHandle_t xTaskCreateStaticPinnedToCore(void (*fn)(void *), const char *name,
     (void)mem;
     (void)tcb;
     (void)core;
-    if (!strcmp(name, "lap_reloc")) { assert(stack == 2048 / sizeof(StackType_t)); fn(arg); }
-    else assert(stack == 6144);
+    if (!strcmp(name, "lap_reloc")) { assert(stack == 3072 / sizeof(StackType_t)); link_runs = 2; fn(arg); }
+    else assert(stack == 12288);
     return (void *)2;
 }
 void ls_trail_native_callback(const char *id) {

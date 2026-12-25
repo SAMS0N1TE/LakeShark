@@ -90,9 +90,9 @@ LS_CASE(system_ids_parse_as_published_hex_and_as_decimal)
     p25_profile_diagnostic_t diagnostic;
     static const char *const ok[][3] = {
         /* wacn=, sysid=, nac= lines as people write them */
-        { "wacn=BEE00\n", "sysid=9DC\n", "nac=9d1\n" },
-        { "wacn=0xBEE00\n", "sysid=0x9DC\n", "nac=0X9D1\n" },
-        { "wacn=781824\n", "sysid=2524\n", "nac=2513\n" },
+        { "wacn=BEE00\n", "sysid=ABC\n", "nac=ab1\n" },
+        { "wacn=0xBEE00\n", "sysid=0xABC\n", "nac=0XAB1\n" },
+        { "wacn=781824\n", "sysid=2748\n", "nac=2737\n" },
     };
     for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
         char text[512];
@@ -101,8 +101,8 @@ LS_CASE(system_ids_parse_as_published_hex_and_as_decimal)
         LS_CHECK_MSG(parse_text(&profile, &scratch, text, &diagnostic),
                      "case %u rejected: %s", (unsigned)i, diagnostic.reason);
         LS_EQ_UINT(profile.wacn, 0xBEE00);
-        LS_EQ_UINT(profile.sysid, 0x9DC);
-        LS_EQ_UINT(profile.nac, 0x9D1);
+        LS_EQ_UINT(profile.sysid, 0xABC);
+        LS_EQ_UINT(profile.nac, 0xAB1);
         LS_CHECK(profile.wacn_set && profile.sysid_set && profile.nac_set);
     }
     static const char *const bad[] = { "sysid=0x\n", "sysid=9DG\n", "sysid=0x1000\n", "sysid=4096\n",

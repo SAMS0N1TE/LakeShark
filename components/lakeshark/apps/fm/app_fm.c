@@ -1,4 +1,5 @@
 #include "call_archive.h"
+#include "../../core/ls_mem_plain.h"
 #include "fm_app.h"
 #include "fm_state.h"
 #include "fm_mode_handoff.h"
@@ -947,7 +948,7 @@ static bool fm_lr_wanted(void)
 {
     const ls_rsel_job_t job = fm_radio_job();
     /* The whole AM family included: plain AM on fm_lr_demod_am, the rest on
-       hf_demod (fm_lr_hf_demod). Below 104 MHz the LR2021 hears nothing. */
+       hf_demod (fm_lr_hf_demod). Below 84 MHz the LR2021 hears nothing. */
     return fm_lr_supported(FM.freq_hz, FM.mode) &&
         ls_lora_chip() == LS_LORA_CHIP_LR20XX &&
         (ls_rsel_saved(job) == LS_RSEL_LORA || !ls_rsel_sdr_endpoint(job));
@@ -1013,7 +1014,7 @@ static void fm_rx_run_once(void)
 {
     /* PSRAM, not internal. */
 
-    uint8_t *iq = heap_caps_malloc(FM_IQ_BLOCK_BYTES, MALLOC_CAP_SPIRAM);
+    uint8_t *iq = ls_mem_plain(heap_caps_malloc(FM_IQ_BLOCK_BYTES, MALLOC_CAP_SPIRAM));
     if (!iq) iq = heap_caps_malloc(FM_IQ_BLOCK_BYTES,
                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 

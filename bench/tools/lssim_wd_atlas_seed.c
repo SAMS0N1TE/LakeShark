@@ -124,8 +124,8 @@ static void one_run(uint32_t board, uint16_t no, int k, const bool src[WD_KINDS]
             if (!a) continue;
             /* on the part of the loop the live drive covers: just off its first streets */
             const double e = 80 + g * 95.0, nn = 30 + g * 3.0;
-            a->lat = 43.4445 + nn / 111194.9266;
-            a->lon = -71.6473 + e / (111194.9266 * cos(43.4445 * M_PI / 180));
+            a->lat = 40.9047 + nn / 111194.9266;
+            a->lon = -73.7567 + e / (111194.9266 * cos(40.9047 * M_PI / 180));
             a->rssi = -58; a->seen = 6; a->first = u0 + 10 + (uint32_t)g * 15; a->last = a->first + 20;
             snprintf(a->name, sizeof(a->name), "%s", NAMES[g]);
         }

@@ -1,4 +1,6 @@
 #include "ls_test.h"
+#include "../../components/apps/tui/ls_mapkit.h"
+#define ls_kit() ((const ls_mapkit *)0)   /* MAP without its module */
 #include "../../components/apps/tui/screens/ext/scr_map.c"
 static bool armed;
 static int sends;
@@ -9,6 +11,7 @@ static char sent_id[17];
 static int sent_chan;
 static double latitude,longitude;
 static ls_notice_t last_notice;
+bool ls_tui_is_square(void) { return false; }
 bool ls_mesh_tx_enabled(void) { return armed; }
 esp_err_t ls_mesh_send_dm_id(const char *id,const char *text) {
     strcpy(sent_id,id);snprintf(sent[sends++],sizeof(sent[0]),"%s",text);return ESP_OK;
@@ -18,6 +21,8 @@ esp_err_t ls_mesh_send_text_on(int chan,const char *text) {
 }
 void ls_notify_post(const ls_notice_t *n) { last_notice=*n; }
 void ls_tui_invalidate(void) {}
+bool ls_tui_keyboard_mode(void) { return false; }
+bool ls_tui_compact(void) { return false; }
 void ls_tui_screen_set_bare(bool on) { (void)on; }
 void ls_map_get_center(double *lat,double *lon) { *lat=latitude;*lon=longitude; }
 void ls_map_center(double lat,double lon) { latitude=lat;longitude=lon; }
@@ -34,7 +39,7 @@ void ls_picker_close(void) { picker_open=false; }
 void ls_picker_empty_reason(const char *s) { (void)s; }
 bool ls_mesh_peer_at(int i,ls_mesh_peer_t *p) {
     if(i) return false;
-    memset(p,0,sizeof(*p));strcpy(p->id,"1234567890abcdef");strcpy(p->name,"KB1QWE");return true;
+    memset(p,0,sizeof(*p));strcpy(p->id,"1234567890abcdef");strcpy(p->name,"N0CALL");return true;
 }
 int ls_mesh_channels(ls_mesh_chan_t *p,int max) { (void)max;memset(p,0,sizeof(*p));p->fixed=true;strcpy(p->name,"Public");return 1; }
 static void reset(void) {
@@ -44,14 +49,14 @@ static void reset(void) {
     sends=0;s_send_part=0;armed=false;memset(&last_notice,0,sizeof(last_notice));
 }
 LS_CASE(map_send_requires_destination_and_rechecks_disarm_between_parts) {
-    reset();int i=ls_marks_add(43.12345,-71.54321,0,"Camp");select_mark(SEL_MARK,i);
+    reset();int i=ls_marks_add(28.21895,-81.29397,0,"Camp");select_mark(SEL_MARK,i);
     send_selected();LS_EQ_INT(s_send_part,0);LS_EQ_INT(sends,0);
     LS_CHECK(picker_open);LS_CHECK(strstr(picker_note,"disarmed"));
     destination_pick(0);LS_CHECK(picker_open);LS_EQ_INT(sends,0);
     armed=true;send_selected();LS_EQ_INT(sends,0);LS_EQ_INT(s_ndest,2);
     destination_pick(0);ls_scr_map_share_poll();LS_EQ_INT(sends,1);
     LS_EQ_STR(sent_id,"1234567890abcdef");LS_CHECK(strstr(sent[0],"WPT Camp"));
-    ls_sketch_begin();for(int k=0;k<12;k++) ls_sketch_add_point(43+k*.00001,-71);
+    ls_sketch_begin();for(int k=0;k<12;k++) ls_sketch_add_point(28+k*.00001,-81);
     i=ls_sketch_finish();select_mark(SEL_LINE,i);send_selected();destination_pick(1);
     ls_scr_map_share_poll();LS_EQ_INT(sends,2);LS_EQ_INT(sent_chan,0);
     LS_CHECK(strstr(sent[1],"1/3]"));armed=false;s_send_after=0;ls_scr_map_share_poll();
@@ -60,15 +65,15 @@ LS_CASE(map_send_requires_destination_and_rechecks_disarm_between_parts) {
 }
 LS_CASE(map_channel_and_dm_receipts_open_exact_item_without_sending) {
     reset();ls_mesh_msg_t m={.direct=false,.chan=2};ls_notice_t notice={0};
-    strcpy(m.text,"KB1QWE: WPT Camp [LS1 1234abcd 1/1] 43.12345,-71.54321");
+    strcpy(m.text,"N0CALL: WPT Camp [LS1 1234abcd 1/1] 28.21895,-81.29397");
     LS_CHECK(ls_scr_map_receive(&m,&notice));LS_EQ_INT(sends,0);LS_CHECK(notice.open!=NULL);
-    LS_CHECK(strstr(notice.body,"KB1QWE sent a marker"));LS_EQ_INT(notice.screen,5);
-    notice.open(notice.item);LS_NEAR(latitude,43.12345,.000001);LS_NEAR(longitude,-71.54321,.000001);
+    LS_CHECK(strstr(notice.body,"N0CALL sent a marker"));LS_EQ_INT(notice.screen,5);
+    notice.open(notice.item);LS_NEAR(latitude,28.21895,.000001);LS_NEAR(longitude,-81.29397,.000001);
     LS_EQ_INT(s_sel,SEL_MARK);LS_CHECK(ls_marks_at(s_sel_index)->origin.received);
     LS_CHECK(!ls_scr_map_receive(&m,&notice));
     m.direct=true;strcpy(m.peer,"1234567890abcdef");strcpy(m.sender,"KB1ABC");
-    strcpy(m.text,"WPT Other [LS1 1234abcd 1/1] 44.00000,-72.00000");
-    LS_CHECK(ls_scr_map_receive(&m,&notice));notice.open(notice.item);LS_NEAR(latitude,44,0);
+    strcpy(m.text,"WPT Other [LS1 1234abcd 1/1] 29.09550,-81.67150");
+    LS_CHECK(ls_scr_map_receive(&m,&notice));notice.open(notice.item);LS_NEAR(latitude,29.0955,1e-9);
     LS_EQ_STR(ls_marks_at(s_sel_index)->origin.sender,"KB1ABC");LS_EQ_INT(sends,0);
     reset();
 }
@@ -96,7 +101,7 @@ void tui_put_char(tui_surface *sf,tui_rect clip,int x,int y,char ch,uint8_t attr
     if(ch=='+') { cross_x=x;cross_y=y;cross_count++;target_centre_attr=attr; }
 }
 LS_CASE(marker_target_is_visible_with_controls_hidden_and_delete_confirms) {
-    reset();latitude=43.12345;longitude=-71.54321;
+    reset();latitude=28.21895;longitude=-81.29397;
     s_controls_hidden=true;cross_count=0;target_cells=0;
     centre_reticle(NULL,(tui_rect){2,3,52,60});
     LS_EQ_INT(target_cells,7);LS_EQ_INT(target_centre_attr,TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
@@ -117,7 +122,7 @@ LS_CASE(three_part_route_queues_in_order_and_received_route_opens_start) {
     for(int p=0;p<3;p++) { s_send_after=0;ls_scr_map_share_poll(); }
     LS_EQ_INT(sends,3);LS_EQ_INT(s_send_part,0);
     LS_CHECK(strstr(last_notice.body,"Queued 3/3"));
-    ls_mesh_msg_t m={.direct=true};strcpy(m.peer,"1234567890abcdef");strcpy(m.sender,"KB1QWE");
+    ls_mesh_msg_t m={.direct=true};strcpy(m.peer,"1234567890abcdef");strcpy(m.sender,"N0CALL");
     ls_notice_t n={0};
     strcpy(m.text,sent[2]);LS_CHECK(!ls_scr_map_receive(&m,&n));
     strcpy(m.text,sent[0]);LS_CHECK(!ls_scr_map_receive(&m,&n));
@@ -142,8 +147,8 @@ static const ls_quick_t *button(const char *label) {
     return NULL;
 }
 LS_CASE(context_bar_tracks_selection_draw_and_received_states) {
-    reset();LS_CHECK(button("MARK"));LS_CHECK(button("SELECT"));
-    int a=ls_marks_add(43,-71,0,"A"),b=ls_marks_add(44,-72,0,"B");
+    reset();LS_CHECK(button("MARK"));LS_CHECK(!button("MEASURE"));LS_CHECK(!button("REPLAY"));   /* no map module here */
+    int a=ls_marks_add(28,-81,0,"A"),b=ls_marks_add(29,-82,0,"B");
     select_mark(SEL_MARK,a);LS_CHECK(button("MOVE HERE"));LS_CHECK(button("SEND"));
     command("v");LS_CHECK(button("SURE?")->danger);LS_EQ_INT(ls_marks_count(),2);
     command("j");LS_EQ_INT(s_sel_index,b);LS_CHECK(!s_delete_armed);
@@ -155,9 +160,9 @@ LS_CASE(context_bar_tracks_selection_draw_and_received_states) {
     int line=ls_sketch_finish();select_mark(SEL_LINE,line);
     LS_CHECK(button("RENAME"));LS_CHECK(!button("MOVE HERE"));
     command("q");select_node("1234567890abcdef");
-    LS_CHECK(button("CENTRE"));LS_CHECK(button("MESSAGE"));LS_CHECK(button("DONE"));
+    LS_CHECK(!button("CENTRE"));LS_CHECK(button("MESSAGE"));LS_CHECK(button("DONE"));
     ls_mesh_msg_t m={.direct=true};ls_notice_t notice={0};
-    strcpy(m.peer,"1234567890abcdef");strcpy(m.text,"WPT CAMP [LS1 4321abcd 1/1] 43.12345,-71.54321");
+    strcpy(m.peer,"1234567890abcdef");strcpy(m.text,"WPT CAMP [LS1 4321abcd 1/1] 28.21895,-81.29397");
     LS_CHECK(ls_scr_map_receive(&m,&notice));notice.open(notice.item);
     LS_CHECK(button("SAVE"));LS_CHECK(button("DELETE"));LS_CHECK(button("DONE"));
     LS_CHECK(!button("SEND"));command("w");LS_CHECK(button("SEND"));LS_CHECK(!button("SAVE"));
@@ -188,8 +193,8 @@ LS_CASE(map_drag_pans_with_the_finger_and_never_selects) {
     finger=true;finger_sc=20;finger_sr=20;finger_c=21;finger_r=21;
     drag_pan();LS_CHECK(!s_dragging);LS_EQ_INT(panned_x,0);      /* a wobble is still a tap */
     finger_c=24;finger_r=22;drag_pan();LS_CHECK(s_dragging);
-    LS_EQ_INT(panned_x,-4*SUB_X);LS_EQ_INT(panned_y,-2*sub_y()); /* the map follows the finger */
-    finger_c=23;drag_pan();LS_EQ_INT(panned_x,-3*SUB_X);
+    LS_EQ_INT(panned_x,-4*sub_x());LS_EQ_INT(panned_y,-2*sub_y()); /* the map follows the finger */
+    finger_c=23;drag_pan();LS_EQ_INT(panned_x,-3*sub_x());
     finger=false;LS_CHECK(s_dragging);                           /* the release is swallowed */
     drag_pan();LS_CHECK(!s_dragging);
     finger=true;finger_sc=finger_c=5;finger_sr=finger_r=5;      /* above the map: not a drag */

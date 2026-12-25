@@ -12,6 +12,8 @@
 
 #include "ls_pins.h"
 #include "ls_board.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
 #include "ls_gps.h"
 #include "ls_lora.h"
@@ -70,9 +72,14 @@ static void enter(void)
     load_saved();
     s_typed[0] = 0;
     if (!ls_pins_runtime()) say("This board's pins are fixed: read only.", TUI_YELLOW);
-    else if (ls_pins_rejected()) say("Saved pins not used this boot: board defaults running. Fix and save.", TUI_RED | TUI_BRIGHT);
+    else if (ls_pins_rejected() && ls_tui_is_square()) {
+        char t[72];
+        snprintf(t, sizeof(t), "Not in use: %s", ls_pins_rejected());
+        say(t, TUI_RED | TUI_BRIGHT);
+    } else if (ls_pins_rejected()) say("Saved pins not used this boot: board defaults running. Fix and save.", TUI_RED | TUI_BRIGHT);
+    else if (ls_tui_is_square()) s_msg[0] = 0;
     else if (ls_pins_pending()) say("Saved changes wait for a reboot (B).", TUI_YELLOW | TUI_BRIGHT);
-    else say("Arrows pick and step, digits type a GPIO, N = none.", LS_DIM_FG);
+    else say(LS_HINT("Arrows pick and step, digits type a GPIO, N = none.", "Tap a pin, then - and + change it."), LS_DIM_FG);
 }
 
 static bool staged_dirty(void)
@@ -150,13 +157,13 @@ static void save(void)
             ls_lora_port_save(&p, why, sizeof(why));
         }
     }
-    say("Saved. B reboots to apply.", TUI_GREEN | TUI_BRIGHT);
+    say(ls_tui_is_square() ? "Saved. REBOOT puts it to use." : "Saved. B reboots to apply.", TUI_GREEN | TUI_BRIGHT);
 }
 
 static void reboot(void)
 {
 #ifdef ESP_PLATFORM
-    if (staged_dirty()) { say("Unsaved edits: S first, or U to drop them.", TUI_YELLOW | TUI_BRIGHT); return; }
+    if (staged_dirty()) { say(LS_KEYS("Unsaved edits: S first, or U to drop them.", "Unsaved edits: SAVE or UNDO first."), TUI_YELLOW | TUI_BRIGHT); return; }
     printf("pins: reboot to apply the pin table\n");
     vTaskDelay(pdMS_TO_TICKS(150));
     esp_restart();
@@ -171,7 +178,7 @@ static bool activate(int i)
     case 2:
         for (int k = 0; k < LS_PIN_COUNT; k++) s_stage[k] = ls_pin_default((ls_pin_id_t)k);
         s_imu = 0x68;
-        say("Board defaults staged: S to save.", TUI_YELLOW | TUI_BRIGHT);
+        say(LS_KEYS("Board defaults staged: S to save.", "Board defaults staged: SAVE keeps them."), TUI_YELLOW | TUI_BRIGHT);
         return true;
     case 3: reboot(); return true;
     default: return false;
@@ -315,8 +322,10 @@ static void draw_map(tui_surface *sf, tui_rect r)
           ls_ink_hue(TUI_ATTR(rej ? TUI_RED | TUI_BRIGHT : ls_pins_pending() ? TUI_YELLOW | TUI_BRIGHT : TUI_CYAN, TUI_BLACK)));
 }
 
+static void draw_square(tui_surface *sf, tui_rect a);
 static void draw(tui_surface *sf, tui_rect area)
 {
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
     const int bar_h = ls_btn_raised_height(area, N_BUTTONS);
     tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
     tui_rect msg = tui_rect_make(area.x, bar.y - 1, area.w, 1);
@@ -344,6 +353,134 @@ static void draw(tui_surface *sf, tui_rect area)
     tui_fill(sf, msg, ' ', LS_ATTR_DIM);
     ls_safe_line(sf, msg, msg.y, s_msg, s_msg_attr ? s_msg_attr : LS_ATTR_DIM);
     ls_btn_bar_raised_row(sf, bar, BUTTONS, N_BUTTONS, -1);
+}
+
+/* ------------------------------------------------------ a square face -- */
+
+/* The four parts with what each says right now, the open part's lines as
+   cards, and the pins the chosen line may move to. */
+static const char *const PART[] = { "GPS", "LORA", "IMU", "LINK" };
+static tui_rect s_sq_card[8], s_sq_foot[2];
+static int s_sq_at[8], s_sq_n, s_sq_part_y = -1;
+static sq_grid_t s_sq_grid;
+EXT_RAM_BSS_ATTR static sq_pin_t s_sq_pin[GPIO_TOP + 2];
+
+static const char *group_at(int i) { return i == ROW_IMU_ADDR ? "IMU" : ls_pin_info((ls_pin_id_t)i)->group; }
+static int part_now(void)
+{
+    int p = 0;
+    while (p < 3 && strcmp(PART[p], group_at(s_sel))) p++;
+    return p;
+}
+static void part_open(int p)
+{
+    s_msg[0] = 0;
+    for (int i = 0; i < ROWS; i++) if (!strcmp(group_at(i), PART[p])) { s_sel = i; return; }
+}
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    static const ls_btn_t DECK[] = { { .label = "UNDO", .value = "edits" }, { .label = "DEFAULTS", .value = "board" } };
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 0), DECK, 2, -1);
+    const int cur = part_now();
+    char t[72], v[12];
+
+    ls_gps_state_t gs;
+    ls_gps_get(&gs);
+    const ls_lora_chip_t chip = ls_lora_fitted();
+    const char *say_of[4] = {
+        !ls_gps_running() ? "off" : gs.fix ? "fix" : gs.alive ? "no fix" : "silent",
+        chip == LS_LORA_CHIP_NONE ? "none" : ls_lora_fitted_name(), ls_imu_present() ? "found" : "none", "Flipper",
+    };
+    s_sq_part_y = a.y;
+    for (int p = 0; p < 4; p++)
+        sq_key(sf, a, tui_rect_make(a.x + 1 + p * 11, a.y, 10, 4), PART[p], say_of[p], group_hue(PART[p]) & 7, p == cur);
+
+    int y = a.y + 4;
+    s_sq_n = 0;
+    for (int i = 0; i < ROWS; i++) if (!strcmp(group_at(i), PART[cur])) s_sq_at[s_sq_n++] = i;
+    const int per = s_sq_n > 4 ? 4 : s_sq_n;
+    for (int k = 0; k < s_sq_n; k++) {
+        const int i = s_sq_at[k], w = (a.w - 1) / per;
+        const tui_rect c = s_sq_card[k] = tui_rect_make(a.x + 1 + k % per * w, y + k / per * 4, w - 1, 4);
+        if (i == ROW_IMU_ADDR) {
+            snprintf(v, sizeof(v), "0x%02X", s_imu);
+            sq_pin_card(sf, a, c, "ADDRESS", v, "on the bus", TUI_MAGENTA, s_imu != ls_pins_imu_addr() ? TUI_YELLOW : TUI_GREEN, i == s_sel);
+            continue;
+        }
+        const char *lb = ls_pin_info((ls_pin_id_t)i)->label, *in = strchr(lb, '(');
+        char nm[12], what[20];
+        snprintf(nm, sizeof(nm), "%.*s", (int)(strstr(lb, "  ") ? strcspn(lb, " ") : strlen(lb)), lb);
+        snprintf(what, sizeof(what), "%.*s", in ? (int)strcspn(in + 1, ")") : 0, in ? in + 1 : "");
+        const bool bad = !ls_pins_check_in(s_stage, (ls_pin_id_t)i, t, sizeof(t));
+        const bool changed = s_stage[i] != ls_pin((ls_pin_id_t)i);
+        snprintf(v, sizeof(v), s_stage[i] < 0 ? "no pin" : changed ? "G%d *" : "G%d", s_stage[i]);
+        sq_pin_card(sf, a, c, nm, v, what, group_hue(PART[cur]) & 7,
+                    bad ? TUI_RED : changed ? TUI_YELLOW : s_stage[i] < 0 ? TUI_WHITE : TUI_GREEN, i == s_sel);
+        if (bad && i == s_sel && !s_msg[0]) say(t, TUI_RED | TUI_BRIGHT);
+    }
+    y += (s_sq_n + per - 1) / per * 4;
+
+    const uint8_t hue = group_hue(PART[cur]) & 7;
+    const int foot = a.y + a.h - 4;
+    const bool addr = s_sel == ROW_IMU_ADDR;
+    int n = 0;
+    if (addr) {
+        /* what nine-axis parts answer on, and whatever is set now */
+        static const uint8_t AT[] = { 0x68, 0x69, 0x6A, 0x6B };
+        for (int i = 0; i < 4; i++) s_sq_pin[n++] = (sq_pin_t){ AT[i], TUI_WHITE, "" };
+        if (s_imu < 0x68 || s_imu > 0x6B) s_sq_pin[n++] = (sq_pin_t){ s_imu, TUI_WHITE, "" };
+    } else {
+        if (ls_pin_info((ls_pin_id_t)s_sel)->optional) s_sq_pin[n++] = (sq_pin_t){ LS_PIN_NONE, TUI_WHITE, "none" };
+        const bool bus = s_sel == LS_PIN_IMU_SDA || s_sel == LS_PIN_IMU_SCL;
+        for (int g = 0; g <= GPIO_TOP; g++) {
+            if (ls_pin_board_own(g) && !(bus && g == ls_pin_default((ls_pin_id_t)s_sel))) continue;
+            const int who = owner_of(g);
+            sq_pin_t *c = &s_sq_pin[n++];
+            *c = (sq_pin_t){ g, who >= 0 ? group_hue(group_at(who)) & 7 : TUI_WHITE, "" };
+            if (who >= 0) snprintf(c->mark, sizeof(c->mark), "%.4s", group_at(who));
+        }
+    }
+    tui_fill(sf, tui_rect_make(a.x, y, a.w, 1), ' ', SQ_INK(TUI_WHITE));
+    const char *rej = ls_pins_rejected();
+    if (s_msg[0]) ls_safe_line(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), y, s_msg, s_msg_attr);
+    else {
+        snprintf(t, sizeof(t), addr ? "Address" : "Pins for %.*s", (int)strcspn(ls_pin_info((ls_pin_id_t)(addr ? 0 : s_sel))->label, "("), addr ? "" : ls_pin_info((ls_pin_id_t)s_sel)->label);
+        while (t[0] && t[strlen(t) - 1] == ' ') t[strlen(t) - 1] = 0;
+        sq_rule(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), y, t, rej ? "saved pins not in use" : "", hue);
+    }
+    s_sq_grid = sq_pins(sf, tui_rect_make(a.x + 1, y + 1, a.w - 1, foot - y - 1), s_sq_pin, n, addr ? s_imu : s_stage[s_sel], hue, addr);
+
+    s_sq_foot[0] = tui_rect_make(a.x + 1, foot, 25, 4);
+    s_sq_foot[1] = tui_rect_make(a.x + 27, foot, a.w - 28, 4);
+    const bool edits = staged_dirty(), wait = ls_pins_pending();
+    sq_key(sf, a, s_sq_foot[0], "SAVE", edits ? "changed" : rej ? "not in use" : wait ? "saved" : "in use", edits ? TUI_GREEN : rej ? TUI_RED : TUI_WHITE, edits);
+    sq_key(sf, a, s_sq_foot[1], "REBOOT", wait ? "to use them" : "no need", wait && !edits ? TUI_YELLOW : TUI_WHITE, wait && !edits);
+}
+static bool sq_touch(int x, int y)
+{
+    const int b = ls_btn_hit(x, y);
+    if (b == 0 || b == 1) { activate(b + 1); s_msg[0] = 0; return true; }
+    s_msg[0] = 0;
+    if (y >= s_sq_part_y && y < s_sq_part_y + 4) { const int p = (x - 1) / 11; part_open(p < 0 ? 0 : p > 3 ? 3 : p); return true; }
+    for (int k = 0; k < s_sq_n; k++) if (tui_rect_contains(s_sq_card[k], x, y)) { s_sel = s_sq_at[k]; return true; }
+    const int c = sq_pins_hit(&s_sq_grid, x, y);
+    if (c >= 0) {
+        if (s_sel == ROW_IMU_ADDR) s_imu = (uint8_t)s_sq_pin[c].g;
+        else s_stage[s_sel] = s_sq_pin[c].g;
+        return true;
+    }
+    if (tui_rect_contains(s_sq_foot[0], x, y)) { if (staged_dirty()) save(); return true; }
+    if (tui_rect_contains(s_sq_foot[1], x, y)) { if (ls_pins_pending() || staged_dirty()) reboot(); return true; }
+    return true;
+}
+/* Sideways: the next part; false past either end. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    const int p = part_now() + (dx < 0 ? 1 : -1);
+    if (!dx || p < 0 || p > 3) return false;
+    part_open(p);
+    return true;
 }
 
 /* --------------------------------------------------------------- input -- */
@@ -384,6 +521,7 @@ static bool key(ls_tk_t k, char ch)
 
 static bool touch(int col, int row)
 {
+    if (ls_tui_is_square()) return sq_touch(col, row);
     const int b = ls_btn_hit(col, row);
     if (b >= 0) return activate(b);
     if (row >= s_list.y && row < s_list.y + s_list.h && col >= s_list.x && col < s_list.x + s_list.w) {
@@ -401,7 +539,7 @@ static bool touch(int col, int row)
 
 const ls_tui_screen_t ls_scr_pins = {
     .name = "PINS", .hint = "arrows pick/step  0-9 GPIO  n none  s save  b reboot",
-    .enter = enter, .draw = draw, .key = key, .touch = touch,
+    .enter = enter, .draw = draw, .key = key, .touch = touch, .swipe = swipe,
     .diff_switch = true,
 };
 #endif /* LS_BOARD_PINS_RUNTIME */

@@ -142,6 +142,8 @@ int lap_radio_info2(int index, lap_radio_info2_t *out, size_t size) {
     lk();
     if (index<0 || index>=atomic_load(&radio_count)) { ulk(); return LAP_RX_ENODEV; }
     lap_radio_info2_t a=rx24_radios[index]; ulk();
+    ls_lap_service_info_t app; int at;
+    if (!a.busy && session_elsewhere(&app,&at) && at==index) { a.busy=true; snprintf(a.owner,sizeof(a.owner),"%s",app.name); }
     if (n<sizeof(a)) { a.size=(uint16_t)v1; a.version=1; }
     memcpy(out,&a,n); return 0;
 }

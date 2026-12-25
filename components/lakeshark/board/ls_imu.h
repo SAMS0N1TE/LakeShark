@@ -49,6 +49,13 @@ esp_err_t ls_imu_start(void);
 /* True once the identity register has answered with the right value. Nothing
    else in this header is meaningful until it does. */
 bool ls_imu_present(void);
+/* False where the sensor that answered has no magnetometer: it can tell level
+   and turning, never north. */
+#if defined(ESP_PLATFORM)
+bool ls_imu_has_compass(void);
+#else
+static inline bool ls_imu_has_compass(void) { return true; }
+#endif
 
 /* One reading, straight off the part. Returns false when the sensor is
    absent or the bus refused. Cached briefly: the bus is shared with the

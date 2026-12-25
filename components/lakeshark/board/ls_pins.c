@@ -113,12 +113,17 @@ static const int OWN[] = {
 #ifdef LS_BOARD_LCD_BL_GPIO
     LS_BOARD_LCD_BL_GPIO,
 #endif
-#if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
+#if defined(LS_BOARD_OWN_GPIOS)
+    LS_BOARD_OWN_GPIOS,                       /* the variant's own list of fixed lines */
+#elif defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
     37, 38,                                   /* the console UART: the PC link and the desktop */
-    28, 29, 30, 31, 34, 35, 49, 50, 51, 52,   /* Ethernet RMII, MDC/MDIO, PHY reset, REF_CLK */
+    34, 35,                                   /* boot straps (Ethernet RMII on the NANO) */
 #endif
-    -1,
+#if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME && defined(LS_BOARD_ETH_RMII)
+    28, 29, 30, 31, 49, 50, 51, 52,           /* Ethernet RMII, MDC/MDIO, PHY reset, REF_CLK */
+#endif
 };
+#define N_OWN ((int)(sizeof(OWN) / sizeof(OWN[0])))
 
 static int8_t  s_now[LS_PIN_COUNT];
 static int8_t  s_next[LS_PIN_COUNT];
@@ -272,8 +277,11 @@ bool ls_pin_check(ls_pin_id_t id, int g, char *why, size_t n)
         return true;
     }
     if (g < 0 || g > GPIO_MAX) { snprintf(why, n, "GPIO 0-%d", GPIO_MAX); return false; }
-    for (int i = 0; OWN[i] >= 0; i++)
-        if (OWN[i] == g) { snprintf(why, n, "GPIO%d is the board's own", g); return false; }
+    /* The IMU may sit on the board's I2C pair, which a variant also lists as
+       its own: refusing it threw away every saved map on the CoreP4X. */
+    const bool imu_line = id == LS_PIN_IMU_SDA || id == LS_PIN_IMU_SCL, shared = imu_line && is_board_bus(g);
+    for (int i = 0; i < N_OWN && !shared; i++)          /* a variant's -1 (no such pin) never matches */
+        if (OWN[i] >= 0 && OWN[i] == g) { snprintf(why, n, "GPIO%d is the board's own", g); return false; }
 #if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME && CONFIG_IDF_TARGET_ESP32P4
     /* A boot strap read at every reset: a radio BUSY or any output holding it
        low turns UART download into SDIO download, and the board can no longer
@@ -286,7 +294,6 @@ bool ls_pin_check(ls_pin_id_t id, int g, char *why, size_t n)
         return false;
     }
 #endif
-    const bool imu_line = id == LS_PIN_IMU_SDA || id == LS_PIN_IMU_SCL;
     if (is_board_bus(g) && !imu_line) { snprintf(why, n, "GPIO%d is the board I2C bus", g); return false; }
     for (int i = 0; i < LS_PIN_COUNT; i++) {
         if (i == (int)id || s_next[i] != g) continue;
@@ -370,7 +377,7 @@ bool ls_pins_check_in(const int *table, ls_pin_id_t id, char *why, size_t n)
 bool ls_pin_board_own(int g)
 {
     if (g < 0) return false;
-    for (int i = 0; OWN[i] >= 0; i++) if (OWN[i] == g) return true;
+    for (int i = 0; i < N_OWN; i++) if (OWN[i] >= 0 && OWN[i] == g) return true;
 #if defined(LS_BOARD_VBUS_EN_GPIO)
     if (LS_BOARD_VBUS_EN_GPIO >= 0 && g == LS_BOARD_VBUS_EN_GPIO) return true;
 #endif

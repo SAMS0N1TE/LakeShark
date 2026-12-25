@@ -10,6 +10,7 @@
 #include "esp_app_desc.h"
 #include <sys/stat.h>
 #include "ble_link.h"
+#include "ls_flash_task.h"
 #include "ls_task_reap.h"
 #include "tui/ls_action.h"
 #include "tui/ls_value.h"
@@ -36,6 +37,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ls_textpack.h"
+
+/* The image the firmware carries in its own storage partition
+   (CONFIG_LS_C6_IMAGE_IN_STORAGE), used when the card holds none. */
+#define C6_STORAGE_PATH "/spiffs/c6/ls_c6_net.bin"
+/* SPIFFS turns the flash cache off for reads and writes. Use cache-safe DRAM
+   on boards whose file workers can read or remove the storage copy. */
+static BaseType_t create_file_worker(TaskFunction_t fn, const char *name, uint32_t stack_bytes,
+                                     UBaseType_t priority)
+{
+#if CONFIG_LS_C6_IMAGE_IN_STORAGE
+    return ls_flash_task_create(fn, name, stack_bytes, NULL, priority, NULL, tskNO_AFFINITY);
+#else
+    return xTaskCreateWithCaps(fn, name, stack_bytes, NULL, priority, NULL,
+                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
+}
 
 static bool s_busy, s_latched, s_auto, s_restart_after;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -94,13 +111,21 @@ static int power(void *ctx)
     return ESP_OK;
 }
 
+/* Major version of the image the C6 last reported, 0 unknown. ESP-Hosted
+   1.x has no activate request: its OTA end selects the new slot and restarts
+   the C6 itself 5 s later (its request 266 is another call). */
+static uint32_t s_cp_major;
+
 static int version(void *ctx, char out[32])
 {
     (void)ctx;
     esp_hosted_coprocessor_fwver_t v = {0};
     int e = esp_hosted_get_coprocessor_fwversion(&v);
-    if (!e) snprintf(out, 32, "%lu.%lu.%lu", (unsigned long)v.major1,
-                     (unsigned long)v.minor1, (unsigned long)v.patch1);
+    if (!e) {
+        s_cp_major = v.major1;
+        snprintf(out, 32, "%lu.%lu.%lu", (unsigned long)v.major1,
+                 (unsigned long)v.minor1, (unsigned long)v.patch1);
+    }
     return e;
 }
 
@@ -121,10 +146,22 @@ static int write_chunk(void *ctx, const uint8_t *data, size_t size)
     (void)ctx;
     return esp_hosted_slave_ota_write((uint8_t *)data, (uint32_t)size);
 }
-static int end(void *ctx) { (void)ctx; return esp_hosted_slave_ota_end(); }
+static bool legacy_cp(void) { return s_cp_major >= 1 && s_cp_major < 2; }
+static int end(void *ctx)
+{
+    (void)ctx;
+    if (legacy_cp()) s_before_activate = __atomic_load_n(&s_boots, __ATOMIC_ACQUIRE);
+    return esp_hosted_slave_ota_end();
+}
 static int activate(void *ctx)
 {
     (void)ctx;
+    if (legacy_cp()) {
+        /* Already selected by its OTA end; let its own restart happen
+           before the link is rebuilt. */
+        vTaskDelay(pdMS_TO_TICKS(6000));
+        return ESP_OK;
+    }
     s_before_activate = __atomic_load_n(&s_boots, __ATOMIC_ACQUIRE);
     return esp_hosted_slave_ota_activate();
 }
@@ -277,7 +314,12 @@ static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_le
         s_path[0] = 0;
     } else {
         if (!path || !*path) path = LS_C6_DEFAULT_PATH;
-        if (strlen(path) >= sizeof(s_path) || strncmp(path, "/sdcard/", 8) || strstr(path, "/../")) {
+        if (strlen(path) >= sizeof(s_path) || strstr(path, "/../") ||
+            (strncmp(path, "/sdcard/", 8)
+#if CONFIG_LS_C6_IMAGE_IN_STORAGE
+             && strcmp(path, C6_STORAGE_PATH)
+#endif
+            )) {
             preflight_failure("Use a /sdcard/ path under 192 bytes, without ..");
             __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
             return LS_ACT_BADARG;
@@ -297,10 +339,9 @@ static ls_act_status_t start_image(const char *path, uint8_t *mem, size_t mem_le
                                                      : "Reading SD image; validating before C6 writes");
     report(NULL, &r);
     s_mem = mem; s_mem_len = mem_len;
-    if (xTaskCreateWithCaps(worker, "c6_update", 6144, NULL, 3, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    if (create_file_worker(worker, "c6_update", 6144, 3) != pdPASS) {
         s_mem = NULL; s_mem_len = 0;
-        preflight_failure("Cannot allocate PSRAM worker");
+        preflight_failure("Cannot allocate the C6 update worker");
         ls_ota_c6_release();
         __atomic_store_n(&s_busy, false, __ATOMIC_RELEASE);
         return LS_ACT_FAILED;
@@ -356,14 +397,14 @@ static bool hex32(const char *h, uint8_t out[32])
     }
     return true;
 }
-/* Version of the validated image on the card, "" when none or not valid. */
-static void sd_image_version(char out[32])
+/* Version of the validated image at path, "" when none or not valid. */
+static void image_version_at(const char *path, char out[32])
 {
     out[0] = 0;
     struct stat st;
-    if (stat(LS_C6_DEFAULT_PATH, &st) || st.st_size < 24 || st.st_size > (long)LS_C6_SLOT_SIZE) return;
+    if (stat(path, &st) || st.st_size < 24 || st.st_size > (long)LS_C6_SLOT_SIZE) return;
     uint8_t *d = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    FILE *f = d ? fopen(LS_C6_DEFAULT_PATH, "rb") : NULL;
+    FILE *f = d ? fopen(path, "rb") : NULL;
     if (f && fread(d, 1, (size_t)st.st_size, f) == (size_t)st.st_size) {
         ls_c6_image_t img;
         if (!ls_c6_validate(d, (size_t)st.st_size, LS_C6_SLOT_SIZE, hash, &img)) snprintf(out, 32, "%s", img.version);
@@ -371,6 +412,18 @@ static void sd_image_version(char out[32])
     if (f) fclose(f);
     free(d);
 }
+/* The card's image, else the one in storage: its path, "" target when none. */
+static const char *local_image(char out[32])
+{
+    image_version_at(LS_C6_DEFAULT_PATH, out);
+    if (out[0]) return LS_C6_DEFAULT_PATH;
+#if CONFIG_LS_C6_IMAGE_IN_STORAGE
+    image_version_at(C6_STORAGE_PATH, out);
+    if (out[0]) return C6_STORAGE_PATH;
+#endif
+    return LS_C6_DEFAULT_PATH;
+}
+static void sd_image_version(char out[32]) { (void)local_image(out); }
 static const char *manifest_field(const char *m, const char *key, char *out, size_t cap)
 {
     size_t k = strlen(key);
@@ -406,7 +459,7 @@ static void auto_worker(void *arg)
     memcpy(s_result.old_version, run, sizeof(run));
     portEXIT_CRITICAL(&s_mux);
     auto_say(LS_C6_VALIDATE, 0, 0, "Checking the C6 radio firmware");
-    sd_image_version(target);
+    const char *img_path = local_image(target);
     bool have_sd = target[0] != 0;
     if (!have_sd) {
         if (!ls_fetch_online()) {
@@ -428,8 +481,12 @@ static void auto_worker(void *arg)
         if (ls_hosted_promisc_present()) { auto_say(LS_C6_IDLE, 0, 0, "C6 radio firmware is up to date"); goto out; }
         force = true; /* same version without the monitor forwarder: the LakeShark image replaces it */
     } else if (!ls_c6_version_allowed(target, run, false)) {
+#if !defined(LS_BOARD_C6_VENDOR_FW)
         if (plain_version(run)) { auto_say(LS_C6_IDLE, 0, 0, "C6 radio firmware is newer than the bundled image; left alone"); goto out; }
-        force = true; /* factory or unnumbered build: the bundled image replaces it */
+#endif
+        /* factory or unnumbered build, or a vendor build of another
+           ESP-Hosted than this host's: the bundled image replaces it */
+        force = true;
     }
     if (!have_sd && !ls_sdcard_mounted()) {
         img = heap_caps_malloc((size_t)size + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -456,7 +513,7 @@ static void auto_worker(void *arg)
     }
     /* Image is whole and verified, on the card or in PSRAM. Hand over to the install. */
     ls_act_status_t rc = img ? start_image(NULL, img, size, force, false, true)
-                             : start(LS_C6_DEFAULT_PATH, force, false, true);
+                             : start(have_sd ? img_path : LS_C6_DEFAULT_PATH, force, false, true);
     if (rc == LS_ACT_OK) {
         img = NULL;                 /* the worker owns it now */
 #if LS_HAS_C6_OTA
@@ -483,8 +540,7 @@ static ls_act_status_t auto_start(void)
 #else
     if (s_busy || s_auto || __atomic_load_n(&s_latched, __ATOMIC_ACQUIRE)) return LS_ACT_BUSY;
     s_auto = true;
-    if (xTaskCreateWithCaps(auto_worker, "c6_auto", 12288, NULL, 3, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    if (create_file_worker(auto_worker, "c6_auto", 12288, 3) != pdPASS) {
         s_auto = false;
         return LS_ACT_FAILED;
     }
@@ -580,6 +636,10 @@ static void boot_worker(void *arg)
     ls_nvs_run(tries_nvs, &t, 3072);
     if (forwarder_answers()) {
         if (t.tries) { t.tries = 0; t.write = true; ls_nvs_run(tries_nvs, &t, 3072); }
+#if CONFIG_LS_C6_IMAGE_IN_STORAGE
+        /* The C6 runs the LakeShark image: the copy in storage is spent. */
+        if (remove(C6_STORAGE_PATH) == 0) ESP_LOGI("c6", "C6 is current; storage copy of its image removed");
+#endif
         goto out;
     }
     if (t.tries >= C6_AUTO_TRIES) {
@@ -607,8 +667,7 @@ out:
 static void boot_check_start(void)
 {
     ls_notify_add_probe(c6_notice);
-    if (xTaskCreateWithCaps(boot_worker, "c6_boot", 6144, NULL, 2, NULL,
-                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+    if (create_file_worker(boot_worker, "c6_boot", 6144, 2) != pdPASS)
         ESP_LOGW("c6", "boot check: no memory for its task");
 }
 #endif

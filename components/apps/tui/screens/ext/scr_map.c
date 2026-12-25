@@ -1,7 +1,9 @@
+#include "../../../../lakeshark/core/ls_mem_plain.h"
 #include "../../ls_cells.h"
 #include "../../ls_tiles.h"
 #include "../../ls_cartocore_map.h"
 #include "ls_textpack.h"
+#include "ls_tz.h"
 #ifdef LS_MAP_AUDIT
 static size_t s_carto_audit_count;
 static int s_carto_audit_bad,s_carto_low_masked;
@@ -42,6 +44,10 @@ static int s_carto_audit_bad,s_carto_low_masked;
 #include "../../ls_notify.h"
 #include "../../ls_picker.h"
 #include "../../ls_quick.h"
+#include "scr_sq_kit.h"
+#include "../../ls_slide.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_square_list.h"
 #include "../../ls_theme.h"
 #include "../../ls_tui.h"
 #include "../../ls_tui_touch.h"
@@ -57,7 +63,11 @@ static int s_carto_audit_bad,s_carto_low_masked;
 #include "esp_attr.h"
 #include "ls_mesh.h"
 #include "../../ls_extnodes.h"
+#include <stdatomic.h>
 #include "ls_nodes.h"
+#include "../../ls_map_layer.h"
+#include "../../ls_map_overlay.h"
+#include "../../ls_mapkit.h"
 #include "ls_gps.h"
 #include "apps/fm/aprs_store.h"
 #include "apps/fm/ais_store.h"
@@ -147,6 +157,8 @@ static bool layer_shown(uint32_t bit) { return layer(bit) != ((bit & (L_RF_HIDE 
    (STYLE). Bit 23 marks a save in this layout; one without it is from before
    the source setting and takes the defaults. */
 #define STYLE_V2 (1u << 23)
+#define STYLE_CRISP (1u << 31) /* older saves default to smooth */
+static bool s_crisp;
 typedef enum { SRC_AUTO = 0, SRC_LOCAL, SRC_ONLINE, SRC__COUNT } map_source_t;
 /* DETAILED is the newest and keeps the saved numbers of the others; STYLE
    lists it second (LOOK_ORDER). */
@@ -164,6 +176,8 @@ static int s_mf_fill;       /* map cells the outlines stood in for */
 static char s_mf_sw;        /* the engine changed: why (a letter), else 0 */
 static bool s_mf_pan;       /* a finger moved the view */
 static int s_mf_lc;         /* place names the engine handed over this frame */
+static bool s_mf_held;      /* CartoCore repeated the frame on show (its worker was publishing) */
+static int s_mf_off;        /* the last frame's off: a repeated frame is that far off too */
 /* The card's engine holds the view's middle (engine_update, from the worker's
    list of catalogued cells and map files). */
 static bool s_card_covers;
@@ -213,10 +227,13 @@ static const ls_quick_t QUICK[] = {
     /* Two words a line where the box is narrow (min_rows), one line wide. */
     { .label = "GOTO GPS", .min_rows = 5, .kind = LS_QUICK_ACTION, .action = "map.gps", .key = 'p' },
     { .label = "MARK", .kind = LS_QUICK_ACTION, .action = "map.mark", .key = 'k' },
+    { .label = "MEASURE", .kind = LS_QUICK_ACTION, .action = "map.context",
+      .choices = (const char *const[]){ "y" }, .nchoices = 1, .key = 'y' },
+    { .label = "REPLAY", .kind = LS_QUICK_ACTION, .action = "map.context",
+      .choices = (const char *const[]){ "w" }, .nchoices = 1, .key = 'w' },
     { .label = "DRAW", .kind = LS_QUICK_ACTION, .action = "map.draw", .key = 'd' },
     { .label = "LAYERS", .kind = LS_QUICK_ACTION, .action = "map.layers", .key = 'l' },
     { .label = "SET HOME", .min_rows = 5, .kind = LS_QUICK_ACTION, .action = "map.home", .key = 'h' },
-    /* The label is the look now shown (quick_table). */
     { .label = "LOOK", .min_rows = 5, .kind = LS_QUICK_ACTION, .action = "map.view", .key = 'v' },
     { .label = "STYLE", .kind = LS_QUICK_ACTION, .action = "map.style", .key = 's' },
 };
@@ -235,33 +252,14 @@ static const ls_quick_t QUICK_DRAW[] = {
 };
 #define N_QUICK_DRAW ((int)(sizeof(QUICK_DRAW) / sizeof(QUICK_DRAW[0])))
 
+/* On the bar, by its key: one row upright and sideways, zoom being on the map
+   itself. A desk's toolbar and the square's sheet have room for more. The rest
+   are in OPTIONS, and every key works. */
+static const char BAR[] = "gkywo", BAR_LONG[] = "=-fgpkywlo";
+
 static const ls_quick_t *quick_table(int *n);
 
 /* ---------------------------------------------------------------- entry -- */
-
-static bool find_archive(char *out, size_t cap)
-{
-    DIR *d = opendir(MAP_DIR);
-    if (!d) return false;
-
-    bool found = false;
-    const struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        const size_t n = strlen(e->d_name);
-        if (n < 9) continue;
-        if (strcasecmp(e->d_name + n - 8, ".pmtiles") != 0) continue;
-        char path[128];
-        if (n + sizeof(MAP_DIR) + 1 > sizeof(path)) continue;
-        snprintf(path, sizeof(path), "%s/%.*s", MAP_DIR, (int)n, e->d_name);
-        if (strlen(path) >= cap || ls_map_check_archive(path)) continue;
-        if (!found || strcasecmp(path, out) < 0) {
-            snprintf(out, cap, "%s", path);
-            found = true;
-        }
-    }
-    closedir(d);
-    return found;
-}
 
 /* Defined with the action it registers, further down; declared here because
    this is where it is called. */
@@ -288,27 +286,6 @@ static int archive_order(const void *a, const void *b)
     return strcasecmp((const char *)a, (const char *)b);
 }
 
-static void archive_view(const char *path)
-{
-    double lat, lon;
-    ls_map_get_center(&lat, &lon);
-    if (ls_map_zoom_covering(lat, lon) < 0) {
-        FILE *f = fopen(path, "rb");
-        uint8_t h[127];
-        if (f) {
-            if (fread(h, 1, sizeof(h), f) == sizeof(h)) {
-                const uint32_t x = (uint32_t)h[119] | (uint32_t)h[120] << 8 |
-                    (uint32_t)h[121] << 16 | (uint32_t)h[122] << 24;
-                const uint32_t y = (uint32_t)h[123] | (uint32_t)h[124] << 8 |
-                    (uint32_t)h[125] << 16 | (uint32_t)h[126] << 24;
-                ls_map_center((int32_t)y / 1e7, (int32_t)x / 1e7);
-                ls_map_zoom_by((int)h[118] - ls_map_zoom());
-            }
-            fclose(f);
-        }
-    }
-}
-
 static void pick_archive(int i)
 {
     if (i < 0 || i >= s_archive_n) return;
@@ -325,7 +302,7 @@ static void pick_archive(int i)
     layers_set(s_layers);
     s_file_error = NULL;
     s_have_archive = true;
-    archive_view(s_archives[i]);
+
 }
 
 static ls_act_status_t a_map_files(const ls_args_t *in, ls_val_t *out)
@@ -374,7 +351,7 @@ static ls_act_status_t a_map_files(const ls_args_t *in, ls_val_t *out)
 
 /* Where MAP opens. Nothing has placed it yet this boot (a node's MAP button):
    the view it was left at, else the saved home. Until 2026-11-14 it was the
-   compiled Franklin NH every boot, home or not.
+   compiled place every boot, home or not.
 
    The mini maps (ADS-B, notes) borrow the same map and frame it their own
    way. That framing is not MAP's: coming back with nothing else having
@@ -445,17 +422,27 @@ static void style_load(void)
     if (s_layers_loaded) return;
     s_layers_loaded = true;
     s_layers = settings_get_map_layers(LAYERS_DEFAULT) & LAYER_BITS;
+#ifdef LS_MAP_AUDIT
+    if(getenv("LSSIM_MAP_QUIET")) s_layers=L_PLACES|L_RF_HIDE|L_FOX_HIDE|L_DRONE_HIDE;
+#endif
     palette_load();
 }
 
 bool ls_map_cartocore_style(void) { engine_update(); return cartocore_view(); }
 
 static void drag_reset(void);
+#if defined(LS_CARTOCORE_HOST) || CONFIG_LS_DEV_CONSOLE
+static void ny_start(void);
+#endif
 static void enter(void)
 {
     drag_reset();
     ls_carto_map_scan_request();  /* the card may have new cells since */
+    ls_overlay_want();
     view_enter();
+#if defined(LS_CARTOCORE_HOST) || CONFIG_LS_DEV_CONSOLE
+    ny_start();
+#endif
     register_view_action();
     s_notice_screen=ls_tui_screen_current();
     ls_notify_add_probe(marks_notice);
@@ -489,33 +476,24 @@ static void rescan(void)
         ls_carto_map_leave();return;
     }
     if (world_source()) {
-        s_file_error = ls_map_open_world() ? NULL : ls_map_open_error();
+        s_file_error = ls_map_world_request(s_source==SRC_ONLINE) ? NULL : ls_map_open_error();
         s_have_archive = ls_map_world();
         return;
     }
-    char path[128];
-    if (!find_archive(path, sizeof(path))) {
-        s_file_error = "no compatible map found; choose MAPS";
-        return;
-    }
-    s_file_error = ls_map_open(path) ? NULL : ls_map_open_error();
-    s_have_archive = ls_map_archive() != NULL;
-    if(!s_file_error && s_have_archive) archive_view(path);
+    s_file_error=ls_map_open_default()?NULL:ls_map_open_error();
+    s_have_archive=!s_file_error || ls_map_archive()!=NULL;
 }
 
 static void picture_release(void);
 static void leave(void)
 {
     ls_place_search_close();
+    ls_globe_flat_release();
     picture_release();
 #ifdef LS_MAP_AUDIT
     s_carto_audit_count=0;s_carto_audit_bad=0;s_carto_low_masked=0;
 #endif
-    ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-    /* Hand the pixels back, or the map stays on the glass under the next
-       screen: the cell renderer only pushes cells that changed, and none of
-       the cells under a borrowed rectangle did. */
-    ls_tui_reserve(tui_rect_make(0, 0, 0, 0));
+    ls_tui_release_layers();
     s_map_cells = tui_rect_make(0, -1, 0, 0);
     s_pad_rect = tui_rect_make(0, -1, 0, 0);
     s_card_rect = tui_rect_make(0, -1, 0, 0);
@@ -523,7 +501,7 @@ static void leave(void)
     ls_carto_map_leave();
     /* The world tile store can be megabytes; the next app may need them. */
     ls_map_trim();
-    ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
+    if(ls_map_worker_active()) s_opened=false;
     if (s_pv_leaving) return;      /* a mini map's framing is neither kept nor MAP's */
     view_keep(true);
     ls_map_get_center(&s_own.lat, &s_own.lon); s_own.zoom = ls_map_zoom(); s_own.valid = true;
@@ -552,9 +530,13 @@ static void draw_placeholder(tui_surface *sf, tui_rect area, const char *why)
 /* Picture pixels per text cell. CartoCore's text views put one braille dot
    (2x4 a cell) on one world pixel; its picture view draws six across a cell,
    twice FIELD's three, and as many down as keeps the pixels square. */
-#define SUB_X (cc_picture() ? 6 : cartocore_view() ? 2 : 3)
 static bool cartocore_view(void);
 static bool cc_picture(void);
+/* Share the view choice across projection, drawing and input. */
+static __attribute__((noinline)) int sub_x(void)
+{
+    return cc_picture() ? 6 : cartocore_view() ? 2 : 3;
+}
 
 static int sub_y(void)
 {
@@ -562,7 +544,7 @@ static int sub_y(void)
     int cw = 10, ch = 17;
     ls_tui_geometry(NULL, NULL, &cw, &ch);
     if (cw < 1) cw = 10;
-    int sy = (SUB_X * ch + cw / 2) / cw;
+    int sy = (sub_x() * ch + cw / 2) / cw;
     if (sy < 3) sy = 3;
     if (sy > (cc_picture() ? 16 : 8)) sy = cc_picture() ? 16 : 8;
     return sy;
@@ -575,11 +557,11 @@ static int sub_y(void)
 static tui_rect s_near_rect;
 static float s_near_lat, s_near_lon;
 /* World pixels (256 a tile) a cell covers: CartoCore draws 256-pixel tiles
-   SUB_X across a cell; FIELD scales its tiles to the font instead. */
+   sub_x() across a cell; FIELD scales its tiles to the font instead. */
 static void flat_scale(double *ppx, double *ppy)
 {
     const double k = cartocore_view() ? 1.0 : 256.0 / (ls_map_tile_px() > 0 ? ls_map_tile_px() : 256);
-    *ppx = SUB_X * k; *ppy = sub_y() * k;
+    *ppx = sub_x() * k; *ppy = sub_y() * k;
 }
 /* Off the card's maps under a CartoCore style: the way to the nearest cell
    or map file it holds, anywhere in the world, or that it holds none. The
@@ -589,6 +571,9 @@ static bool near_chip(tui_surface *sf, tui_rect body, int y)
 {
     static double at_lat, at_lon, to_lat, to_lon; static int found = -1;
     double lat, lon; ls_map_get_center(&lat, &lon);
+    static unsigned scanned;
+    unsigned serial=ls_carto_map_scan_serial();
+    if (serial!=scanned) { found=-1;scanned=serial; }
     if (found < 0 || lat != at_lat || lon != at_lon) {
         double la = 0, lo = 0;
         const int r = ls_carto_map_nearest(lat, lon, &la, &lo);
@@ -613,6 +598,33 @@ static void sub_mark(const char *what, int64_t since)
     const int64_t u = esp_timer_get_time() - since;
     if (u > 15000) ls_map_trace(what, (int32_t)(u / 1000), 0);
 }
+/* The square glass: the colours' names in their colours, and only the ones
+   there are; no plates over the coast. */
+static bool flat_words(tui_surface *sf, tui_rect body, int y, double lat, double lon)
+{
+    char code[8]; float la, lo; bool inside = false;
+    const bool some = ls_globe_nearest(lat, lon, ls_maps_region_fill, NULL, code, &la, &lo, &inside);
+    int x = body.x;
+    if (some) {
+        tui_put_str(sf, body, x, y, "ON CARD", TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, body, x + 9, y, "PART", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        x += 15;
+    } else {
+        double a0, o0;
+        const int on = ls_carto_map_nearest(lat, lon, &a0, &o0);      /* 0 the card has none, 1 elsewhere, below 0 not read yet */
+        tui_put_str(sf, body, x, y, on > 0 ? "NO MAP OF THIS PLACE" : on < 0 ? "READING THE CARD" : "NO MAPS ON THE CARD", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    }
+    if (outline_zoom()) return true;
+    if (some && inside) tui_put_str(sf, body, x, y, "NOT THIS PART", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    else if (some) {
+        static const char *const DIR[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+        const double dy = (la - lat) * 69.0, dx = (fmod(lo - lon + 540.0, 360.0) - 180.0) * 69.0 * cos(lat * M_PI / 180.0);
+        char b[32]; snprintf(b, sizeof(b), "GO TO %s %.0f mi %s", strncmp(code, "US-", 3) ? code : code + 3, sqrt(dx * dx + dy * dy), DIR[(int)lrint(atan2(dx, dy) / (M_PI / 4)) & 7]);
+        s_near_rect = tui_rect_make(x, y - 1, (int)strlen(b), 2); s_near_lat = la; s_near_lon = lo;
+        tui_put_str(sf, body, x, y, b, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    }
+    return true;
+}
 /* opening: the map is still loading its first frame, so the outlines stand in
    for it and nothing claims the card has no tiles here. */
 static bool map_flat(tui_surface *sf, tui_rect body, bool opening)
@@ -627,14 +639,10 @@ static bool map_flat(tui_surface *sf, tui_rect body, bool opening)
         (opening || !ls_globe_flat(sf, body, lat, lon, ls_map_zoom(), ppx, ppy, ls_maps_region_fill, NULL))) return false;
     sub_mark("flat outlines", tf); tf = esp_timer_get_time();
     const int y = body.y + body.h - 1;
-    if (opening) {
-        static const char SPIN[4] = { '|', '/', '-', '\\' };
-        char b[24]; snprintf(b, sizeof(b), " OPENING MAP %c ", SPIN[(esp_timer_get_time() / 250000) & 3]);
-        tui_put_str(sf, body, body.x, y, b, TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
-        return true;
-    }
+    if (opening) return true;
     /* Zoomed out the outlines are the map, not a stand-in for a missing one:
        only the key to the colours, and the card's maps return at z8. */
+    if (ls_tui_is_square()) return flat_words(sf, body, y, lat, lon);
     const int k = outline_zoom() ? 0 : 16;
     if (k) tui_put_str(sf, body, body.x, y, " NO TILES HERE ", TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
     tui_put_str(sf, body, body.x + k, y, " ON CARD ", TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT));
@@ -691,7 +699,6 @@ static const char *const LOOK_WHAT[LOOK__COUNT] = {
 static const char *const LOOK_WORD[LOOK__COUNT] = { "SIMPLE", "FILLED", "BLOCKS", "DOTS", "DETAILED" };
 static const char *look_word(map_look_t l) { return l < LOOK__COUNT ? LOOK_WORD[l] : "?"; }
 /* What the picture is made from right now, for the header. */
-static const char *source_word(void) { return cartocore_view() ? "cells" : ls_map_world() ? "world" : "file"; }
 
 /* The map's colours. Each names what every class libcarto draws becomes,
    whether water and parks are filled or only outlined, which roads are
@@ -773,11 +780,19 @@ static uint16_t s_map_colours[16];
    open-water blue), and land has to read as land: forest a clear green,
    water a clear blue, both still well under the overlay colours. */
 static uint16_t s_cc_colours[16];
-static carto_rgb rgb565(uint16_t c) {
+/* Only rebuilt on a palette change. Sharing the arithmetic keeps the
+   theme ramps from expanding into dozens of RGB conversions in flash. */
+static __attribute__((noinline)) carto_rgb rgb565(uint16_t c) {
     return (carto_rgb){((c>>11)&31)*255/31,((c>>5)&63)*255/63,(c&31)*255/31};
 }
-static carto_rgb rgb_mix(carto_rgb a,carto_rgb b,int n,int d) {
+static __attribute__((noinline)) carto_rgb rgb_mix(carto_rgb a,carto_rgb b,int n,int d) {
     return (carto_rgb){a.r+(b.r-a.r)*n/d,a.g+(b.g-a.g)*n/d,a.b+(b.b-a.b)*n/d};
+}
+
+static __attribute__((noinline)) uint16_t ramp_ink(carto_rgb ground, uint16_t colour, int n, int keep)
+{
+    carto_rgb ink=rgb_mix(ground,rgb565(colour),n,16);
+    return carto_rgb565(rgb_mix(ground,ink,keep,4));
 }
 
 /* The line look's inks, one per class, each set by its contrast on the
@@ -901,20 +916,18 @@ static const map_palette_t *palette(void)
     } else {
         const uint16_t *tp=t->palette;
         const int keep=s_basemap_busy?3:4;   /* of 4: overlays present dim it */
-        #define CC_MIX(colour,n,d) carto_rgb565(rgb_mix(p.ground,rgb_mix(p.ground,rgb565(colour),n,d),keep,4))
         for(int i=0;i<16;i++) s_cc_colours[i]=carto_rgb565(p.ground);
-        s_cc_colours[2]=CC_MIX(tp[TUI_GREEN],9,16);              /* forest, park       */
-        s_cc_colours[10]=CC_MIX(tp[TUI_GREEN|TUI_BRIGHT],13,16); /* lit slopes         */
-        s_cc_colours[4]=s_cc_colours[6]=CC_MIX(tp[TUI_BLUE],10,16);           /* water */
-        s_cc_colours[12]=s_cc_colours[14]=CC_MIX(tp[TUI_BLUE|TUI_BRIGHT],14,16); /* rivers, shores */
-        s_cc_colours[8]=CC_MIX(tp[TUI_WHITE],7,16);              /* local roads        */
-        s_cc_colours[7]=CC_MIX(tp[TUI_WHITE],12,16);             /* secondary roads    */
-        s_cc_colours[15]=CC_MIX(tp[TUI_WHITE|TUI_BRIGHT],14,16);
-        s_cc_colours[3]=CC_MIX(tp[TUI_YELLOW],12,16);            /* highways           */
-        s_cc_colours[11]=CC_MIX(tp[TUI_YELLOW|TUI_BRIGHT],14,16);/* motorways, names   */
-        s_cc_colours[5]=s_cc_colours[13]=CC_MIX(tp[TUI_MAGENTA],9,16); /* rail, borders */
-        s_cc_colours[1]=s_cc_colours[9]=CC_MIX(tp[TUI_RED],9,16);
-        #undef CC_MIX
+        s_cc_colours[2]=ramp_ink(p.ground,tp[TUI_GREEN],9,keep);              /* forest, park       */
+        s_cc_colours[10]=ramp_ink(p.ground,tp[TUI_GREEN|TUI_BRIGHT],13,keep); /* lit slopes         */
+        s_cc_colours[4]=s_cc_colours[6]=ramp_ink(p.ground,tp[TUI_BLUE],10,keep);           /* water */
+        s_cc_colours[12]=s_cc_colours[14]=ramp_ink(p.ground,tp[TUI_BLUE|TUI_BRIGHT],14,keep); /* rivers, shores */
+        s_cc_colours[8]=ramp_ink(p.ground,tp[TUI_WHITE],7,keep);              /* local roads        */
+        s_cc_colours[7]=ramp_ink(p.ground,tp[TUI_WHITE],12,keep);             /* secondary roads    */
+        s_cc_colours[15]=ramp_ink(p.ground,tp[TUI_WHITE|TUI_BRIGHT],14,keep);
+        s_cc_colours[3]=ramp_ink(p.ground,tp[TUI_YELLOW],12,keep);            /* highways           */
+        s_cc_colours[11]=ramp_ink(p.ground,tp[TUI_YELLOW|TUI_BRIGHT],14,keep);/* motorways, names   */
+        s_cc_colours[5]=s_cc_colours[13]=ramp_ink(p.ground,tp[TUI_MAGENTA],9,keep); /* rail, borders */
+        s_cc_colours[1]=s_cc_colours[9]=ramp_ink(p.ground,tp[TUI_RED],9,keep);
     }
     return &p;
 }
@@ -979,19 +992,11 @@ static bool cells_fit(int w, int h)
     if (w <= 0 || h <= 0) return false;
     if (s_cc_glyph && s_cc_w == w && s_cc_h == h) return true;
 
-    /* PSRAM, not the internal heap. */
-
-    heap_caps_free(s_cc_glyph);
-    heap_caps_free(s_cc_attr);
-    const size_t need = (size_t)w * (size_t)h;
-    s_cc_glyph = (char *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_cc_attr = (uint8_t *)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_cc_glyph || !s_cc_attr) {
-        heap_caps_free(s_cc_glyph);  s_cc_glyph = NULL;
-        heap_caps_free(s_cc_attr);   s_cc_attr = NULL;
-        s_cc_w = s_cc_h = 0;
-        return false;
-    }
+    const size_t need=(size_t)w*h;
+    char *pair=ls_map_buffer(LS_MAP_CELLS,2*need);
+    if(!pair) return false;
+    ls_map_buffer_return(s_cc_glyph);
+    s_cc_glyph=pair;s_cc_attr=(uint8_t *)pair+need;
     s_cc_w = w;
     s_cc_h = h;
     s_cc_valid = false;
@@ -1002,21 +1007,20 @@ static uint16_t *s_world_view;
 static int s_wv_w, s_wv_h;
 static void cells_free(void)
 {
-    heap_caps_free(s_field_pixels); s_field_pixels = NULL;
+    ls_map_buffer_release(LS_MAP_FIELD); s_field_pixels = NULL;
     s_field_valid = false;
-    heap_caps_free(s_world_view); s_world_view = NULL; s_wv_w = s_wv_h = 0;
-    heap_caps_free(s_cc_glyph);  s_cc_glyph = NULL;
-    heap_caps_free(s_cc_attr);   s_cc_attr = NULL;
+    ls_map_buffer_release(LS_MAP_WARP); s_world_view = NULL; s_wv_w = s_wv_h = 0;
+    ls_map_buffer_release(LS_MAP_CELLS);s_cc_glyph=NULL;s_cc_attr=NULL;
     s_cc_w = s_cc_h = 0;
     s_cc_valid = false;
 }
 
 /* A finished row of accumulators becomes a finished row of cells. */
-static void flush_row(int cy, int w, bool mono)
+static void flush_row(int cy, int left, int w, bool mono)
 {
     if (cy < 0 || cy >= s_cc_h) return;
-    char    *g  = s_cc_glyph + (size_t)cy * s_cc_w;
-    uint8_t *at = s_cc_attr  + (size_t)cy * s_cc_w;
+    char    *g  = s_cc_glyph + (size_t)cy * s_cc_w + left;
+    uint8_t *at = s_cc_attr  + (size_t)cy * s_cc_w + left;
 
     for (int cx = 0; cx < w; cx++) {
         if (mono) {
@@ -1044,20 +1048,16 @@ static void flush_row(int cy, int w, bool mono)
 
 /* The framebuffer, walked once, in the order it is stored. */
 
-static void build_cells(tui_rect a, const uint16_t *px, int pw, int ph)
+static void build_strip(tui_rect a, const uint16_t *px, int pw, int ph, int start, int w)
 {
     const bool mono = (s_view == MAP_VIEW_MONO);
-    const int  sy_n = sub_y();
-    const int  qx = (SUB_X + 1) / 2;      /* first sub-column of the right half */
+    const int  sx_n = sub_x(), sy_n = sub_y();
+    const int  qx = (sx_n + 1) / 2;      /* first sub-column of the right half */
     const int  qy = (sy_n + 1) / 2;
 
-    int w = a.w;
-    if (w > CELL_COLS_MAX) w = CELL_COLS_MAX;
-
-    int xmax = w * SUB_X;
-    if (xmax > pw) xmax = pw;
-
-    memset(s_cc_glyph, 0, (size_t)s_cc_w * (size_t)s_cc_h);
+    const int offset = start * sx_n;
+    const int xmax = w * sx_n < pw - offset ? w * sx_n : pw - offset;
+    if (xmax <= 0) return;
     memset(s_acc, 0, sizeof s_acc);
     memset(s_ink, 0, sizeof s_ink);
     memset(s_prev, 0, sizeof s_prev);
@@ -1066,23 +1066,24 @@ static void build_cells(tui_rect a, const uint16_t *px, int pw, int ph)
     for (int y = 0; y < ph; y++) {
         const int ncy = y / sy_n;
         if (ncy != cy) {
-            flush_row(cy, w, mono);
+            flush_row(cy, start, w, mono);
             memset(s_acc, 0, sizeof s_acc);
             memset(s_ink, 0, sizeof s_ink);
             cy = ncy;
             if (cy >= a.h) break;
         }
         const int qh = ((y % sy_n) >= qy) ? 2 : 0;
-        const uint16_t *row = px + (size_t)y * (size_t)pw;
+        const uint16_t *row = px + (size_t)y * (size_t)pw + offset;
 
         /* One call for the row. See ls_map_classify_row. */
         ls_map_classify_row(row, s_cur, xmax);
 
         uint8_t left = LS_MAP_GROUND;
+        if (mono && offset) ls_map_classify_row(row - 1, &left, 1);
         for (int x = 0; x < xmax; x++) {
             const uint8_t k = s_cur[x];
-            const int cx = x / SUB_X;
-            const int q  = qh + (((x % SUB_X) >= qx) ? 1 : 0);
+            const int cx = x / sx_n;
+            const int q  = qh + (((x % sx_n) >= qx) ? 1 : 0);
 
             uint8_t *slot = &s_acc[cx * 4 + q];
             if (k > *slot) *slot = k;
@@ -1090,7 +1091,7 @@ static void build_cells(tui_rect a, const uint16_t *px, int pw, int ph)
             if (mono) {
                 /* Mono is a LINE DRAWING, which is not colour turned off and is not shading either. */
 
-                const bool edge = (x > 0 && k != left) ||
+                const bool edge = (offset + x > 0 && k != left) ||
                                   (y > 0 && k != s_prev[x]);
                 if (k == LS_MAP_ROAD || edge) s_ink[cx * 4 + q] = 1;
             }
@@ -1100,7 +1101,16 @@ static void build_cells(tui_rect a, const uint16_t *px, int pw, int ph)
         /* The row just walked becomes the row above. */
         memcpy(s_prev, s_cur, (size_t)xmax);
     }
-    flush_row(cy, w, mono);
+    flush_row(cy, start, w, mono);
+}
+
+static void build_cells(tui_rect a, const uint16_t *px, int pw, int ph)
+{
+    memset(s_cc_glyph, 0, (size_t)s_cc_w * (size_t)s_cc_h);
+    for (int start = 0; start < a.w; start += CELL_COLS_MAX) {
+        const int w = a.w - start;
+        build_strip(a, px, pw, ph, start, w < CELL_COLS_MAX ? w : CELL_COLS_MAX);
+    }
 }
 
 /* The field picture, through the palette. Each pixel is first named by
@@ -1170,29 +1180,33 @@ static void field_paint(const map_palette_t *pal, const uint16_t *px, uint16_t *
     }
     const uint16_t edge = carto_rgb565(pal->edge);
     const bool edges = (pal->fill & (PF_EDGE_WATER | PF_EDGE_PARK)) != 0;
-    if (pw > CELL_COLS_MAX * 3) pw = CELL_COLS_MAX * 3;
-
-    /* Row y's names live in s_krow[y % 3]; the row below is named before
-       the row is painted, over the one two above that is done with. */
-    for (int x = 0; x < pw; x++) s_krow[0][x] = field_kind(px[x]);
-    for (int y = 0; y < ph; y++) {
-        const uint8_t *up = y > 0 ? s_krow[(y + 2) % 3] : NULL;
-        const uint8_t *cur = s_krow[y % 3];
-        uint8_t *down = s_krow[(y + 1) % 3];
-        if (y + 1 < ph) for (int x = 0; x < pw; x++) down[x] = field_kind(px[(size_t)(y + 1) * pw + x]);
-        uint16_t *o = out + (size_t)y * pw;
-        for (int x = 0; x < pw; x++) {
-            const uint8_t k = cur[x];
-            uint16_t c = k == K_OTHER ? ink[K_BUILDING] : ink[k];
-            /* Borders are dashed, whichever way they run. */
-            if (k == K_BORDER && (((x + 2 * y) >> 1) & 1)) c = ground;
-            if (edges && ((k == K_WATER && (pal->fill & PF_EDGE_WATER)) ||
-                          (k == K_PARK && (pal->fill & PF_EDGE_PARK)))) {
-                const bool rim = (x > 0 && cur[x - 1] != k) || (x + 1 < pw && cur[x + 1] != k) ||
-                                 (up && up[x] != k) || (y + 1 < ph && down[x] != k);
-                if (rim) c = k == K_WATER ? edge : mix565(pal->ground, pal->edge, 1, 2);
+    /* Only the core is emitted. Classify a pixel on either side so a
+       shoreline crossing a strip uses the same neighbours as a short row.
+       pw is always the source and destination stride, including padding. */
+    const int span = CELL_COLS_MAX * 3 - 2;
+    for (int start = 0; start < pw; start += span) {
+        const int stop = start + span < pw ? start + span : pw;
+        const int left = start ? start - 1 : 0, right = stop < pw ? stop + 1 : pw;
+        for (int x = left; x < right; x++) s_krow[0][x-left] = field_kind(px[x]);
+        for (int y = 0; y < ph; y++) {
+            const uint8_t *up = y > 0 ? s_krow[(y + 2) % 3] : NULL;
+            const uint8_t *cur = s_krow[y % 3];
+            uint8_t *down = s_krow[(y + 1) % 3];
+            if (y + 1 < ph) for (int x = left; x < right; x++) down[x-left] = field_kind(px[(size_t)(y + 1) * pw + x]);
+            uint16_t *o = out + (size_t)y * pw;
+            for (int x = start; x < stop; x++) {
+                const int i = x - left;
+                const uint8_t k = cur[i];
+                uint16_t c = k == K_OTHER ? ink[K_BUILDING] : ink[k];
+                if (k == K_BORDER && (((x + 2 * y) >> 1) & 1)) c = ground;
+                if (edges && ((k == K_WATER && (pal->fill & PF_EDGE_WATER)) ||
+                              (k == K_PARK && (pal->fill & PF_EDGE_PARK)))) {
+                    const bool rim = (x > 0 && cur[i - 1] != k) || (x + 1 < pw && cur[i + 1] != k) ||
+                                     (up && up[i] != k) || (y + 1 < ph && down[i] != k);
+                    if (rim) c = k == K_WATER ? edge : mix565(pal->ground, pal->edge, 1, 2);
+                }
+                o[x] = c;
             }
-            o[x] = c;
         }
     }
 }
@@ -1224,8 +1238,9 @@ static const uint16_t *world_view(const uint16_t *px, int pw, int ph, uint32_t k
     s_wv_on = false; s_world_warp = WARP_NONE; s_wv_blank = 0;
     if (!ls_map_render_view(&flat, &flon, &fz) || (flat == lat && flon == lon && fz == z)) return px;
     if (!s_world_view || s_wv_w != pw || s_wv_h != ph) {
-        heap_caps_free(s_world_view);
-        s_world_view = heap_caps_malloc((size_t)pw * ph * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint16_t *next=ls_map_buffer(LS_MAP_WARP,(size_t)pw*ph*sizeof(uint16_t));
+        if(!next) return px;
+        ls_map_buffer_return(s_world_view);s_world_view=next;
         s_wv_w = s_world_view ? pw : 0; s_wv_h = s_world_view ? ph : 0; s_wv_src = UINT32_MAX;
         if (!s_world_view) return px;
     }
@@ -1252,9 +1267,9 @@ static void draw_cells(tui_surface *sf, tui_rect a,
         const map_palette_t *pal = palette();
         const int pal_i = s_palette_key;
         if (!s_field_pixels || s_field_w != pw || s_field_h != ph) {
-            heap_caps_free(s_field_pixels);
-            s_field_pixels = heap_caps_malloc((size_t)pw * ph * sizeof(uint16_t),
-                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            uint16_t *next=ls_map_buffer(LS_MAP_FIELD,(size_t)pw*ph*sizeof(uint16_t));
+            if(!next) return;
+            ls_map_buffer_return(s_field_pixels);s_field_pixels=next;
             s_field_w = pw; s_field_h = ph; s_field_valid = false;
         }
         if (s_field_pixels && (!s_field_valid || s_field_serial != serial || s_field_pal != pal_i)) {
@@ -1354,7 +1369,7 @@ static void picture_style(void)
     }
     if (s_look == LOOK_LINES) {
         /* Lines: nothing filled. Water comes back in a key one step off the
-           ground, and water_rims() keeps only its shore. */
+           ground, and the worker keeps only its shore. */
         uint32_t ink[LS_ATLAS__COUNT];
         const uint32_t ground = pack_rgb(p->ground);
         for (int i = 0; i < LS_ATLAS__COUNT; i++) ink[i] = ground;
@@ -1400,6 +1415,16 @@ static unsigned s_pic_epoch_z;
    where the overlays put the view (999: another view entirely); blank: per
    mille of it that is ground fill, not map; fresh: rendered for this view. */
 static int s_probe_err, s_probe_blank, s_probe_labels;
+#ifdef LS_CARTOCORE_HOST
+static unsigned live_placed,live_wanted;
+void ls_map_nyc_stats(void)
+{
+    printf("NYC labels live %u/%u map %d/%d\n",live_placed,live_wanted,s_probe_labels,s_mf_lc);
+}
+#define LIVE_COUNT(action) do { action; } while(0)
+#else
+#define LIVE_COUNT(action) do {} while(0)
+#endif
 static bool s_probe_fresh;
 
 /* dst: src, a pw x ph picture drawn for (slat, slon) at zoom sz, moved and
@@ -1467,36 +1492,21 @@ static void view_dot(double lat, double lon, unsigned z)
     ls_carto_map_view_dot(lat, lon, z, (lon + 180.0) / 360.0 * world, merc_y(lat) * world);
 }
 
-/* Lines on CartoCore: water arrives in its key colour; the pixels of it
-   that touch bare ground become the shore, the rest ground. Two passes, so
-   the first only ever reads keys and ground it has not changed. */
-static void water_rims(uint16_t *px, int pw, int ph)
-{
-    const carto_rgb g = palette()->ground;
-    const uint16_t ground = carto_rgb565(g), key = carto_rgb565((carto_rgb){g.r, g.g, (uint8_t)(g.b ^ 0x08)});
-    const uint16_t shore = carto_rgb565(s_line[LI_WATER]);
-    for (int y = 0; y < ph; y++) {
-        uint16_t *row = px + (size_t)y * pw;
-        for (int x = 0; x < pw; x++) {
-            if (row[x] != key) continue;
-            if ((x > 0 && row[x - 1] == ground) || (x + 1 < pw && row[x + 1] == ground) ||
-                (y > 0 && row[x - pw] == ground) || (y + 1 < ph && row[x + pw] == ground)) row[x] = shore;
-        }
-    }
-    for (size_t i = 0, n = (size_t)pw * ph; i < n; i++) if (px[i] == key) px[i] = ground;
-}
-
 static bool picture_prepare(double lat, double lon, unsigned z, int pw, int ph, int tw, int th, bool labels)
 {
     if (pw != s_pic_w || ph != s_pic_h || !s_pic || !s_pic_view) {
-        /* The image layer still points at the old picture until told otherwise. */
-        ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-        uint16_t *old = s_pic;
-        const int ow = s_pic_w, oh = s_pic_h;
-        const bool keep = old && s_pic_have;
-        heap_caps_free(s_pic_view);
-        s_pic = heap_caps_malloc((size_t)pw * ph * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_pic_view = heap_caps_malloc((size_t)pw * ph * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint16_t *pair=ls_map_buffer(LS_MAP_PICTURE,(size_t)pw*ph*4);
+        if(!pair) {
+            /* Post the new grid immediately. Keep the previous lease for
+               presentation until the worker supplies replacement storage. */
+            ls_carto_map_pixels(lat,lon,z,pw,ph,tw,th,labels,NULL,NULL,NULL,NULL,NULL);
+            return s_pic_have;
+        }
+        ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
+        uint16_t *old=s_pic;
+        const int ow=s_pic_w,oh=s_pic_h;
+        const bool keep=old && s_pic_have;
+        s_pic=pair;s_pic_view=pair+(size_t)pw*ph;
         s_pic_epoch++;s_pic_w = pw; s_pic_h = ph; s_pic_built = false;
         if (keep && s_pic) {
             /* A new size (a window resized, focused mode): the old picture,
@@ -1514,14 +1524,12 @@ static bool picture_prepare(double lat, double lon, unsigned z, int pw, int ph, 
             }
             s_pic_serial ^= 0x80000000u;         /* not the render's serial: its next frame replaces this */
         } else { s_pic_serial = 0; s_pic_have = false; }
-        heap_caps_free(old);
+        ls_map_buffer_return(old);
         if (!s_pic || !s_pic_view) { s_pic_have = false; return false; }
     }
     double flat, flon; unsigned fz;
-    const uint32_t was = s_pic_serial;
     if (ls_carto_map_pixels(lat, lon, z, pw, ph, tw, th, labels, s_pic, &s_pic_serial, &flat, &flon, &fz)) {
         s_pic_have = true; s_pic_lat = flat; s_pic_lon = flon; s_pic_z = fz;
-        if (s_pic_serial != was && s_look == LOOK_LINES) water_rims(s_pic, pw, ph);
     }
     if (!s_pic_have) return false;
     const uint16_t ground = carto_rgb565(palette()->ground);
@@ -1556,19 +1564,18 @@ static bool picture_prepare(double lat, double lon, unsigned z, int pw, int ph, 
 static void picture_release(void)
 {
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-    heap_caps_free(s_pic); heap_caps_free(s_pic_view);
+    ls_map_buffer_release(LS_MAP_PICTURE);
     s_pic = s_pic_view = NULL; s_pic_w = s_pic_h = 0; s_pic_have = false; s_pic_serial = 0;
     s_pic_built = false;s_pic_epoch++;
 }
 
 static void picture_present(tui_surface *sf, tui_rect a, int pw, int ph)
 {
-    if (!s_pic_view || pw != s_pic_w || ph != s_pic_h) return;
+    if (!s_pic_view) return;
+    pw=s_pic_w;ph=s_pic_h;
     ls_tui_image_pan(a,s_pic_view,pw,ph,0xC0000000u ^ s_pic_shown,
                      s_pic_epoch,s_pic_left,s_pic_top,s_pic_built_ground);
-    for (int y = a.y; y < a.y + a.h; y++)
-        for (int x = a.x; x < a.x + a.w; x++)
-            tui_put_char(sf, a, x, y, LS_TUI_IMAGE_CELL, 0);
+    tui_fill(sf,a,LS_TUI_IMAGE_CELL,0);
 }
 
 /* The outlines under the map where it has nothing to draw: CartoCore draws
@@ -1577,12 +1584,32 @@ static void picture_present(tui_surface *sf, tui_rect a, int pw, int ph)
    among the borders around them; closer in, only a view with nothing in it
    at all, so outlines never lie over streets the card holds. Which cells of
    a picture are empty is worked out once per picture. PSRAM. */
-#define UNDER_MAX (160 * 100)
-EXT_RAM_BSS_ATTR static tui_cell s_under_keep[UNDER_MAX];
-EXT_RAM_BSS_ATTR static uint8_t s_under_empty[UNDER_MAX];
+EXT_RAM_BSS_ATTR static uint8_t s_under_empty[LS_INK_MASK];
 static uint32_t s_under_shown = UINT32_MAX;
 static int s_under_w, s_under_h, s_under_n;
 static bool map_flat(tui_surface *sf, tui_rect body, bool opening);
+/* The notice and the key to the outlines are words on a coloured ground. Rings
+   and trails go over the whole view and broke them ("OUTLINES ONL  o map"), so
+   those cells are kept before the symbols and put back after, but not where a
+   card lies. Rows: the top one and the two at the foot. */
+enum { PLATE_COLS = 160 };             /* wider windows: the words end long before */
+static EXT_RAM_BSS_ATTR tui_cell s_plate[3][PLATE_COLS];
+static void plates(tui_surface *sf, tui_rect body, tui_rect card, tui_rect strip, bool keep)
+{
+    const int row[3] = { body.y, body.y + body.h - 2, body.y + body.h - 1 };
+    const int w = body.w < PLATE_COLS ? body.w : PLATE_COLS;
+    for (int i = 0; i < 3; i++)
+        for (int c = 0; c < w; c++) {
+            const int x = body.x + c, y = row[i];
+            if (x < 0 || x >= sf->w || y < 0 || y >= sf->h) continue;
+            tui_cell *at = &sf->back[y * sf->w + x];
+            if (keep) { s_plate[i][c] = *at; continue; }
+            /* the square glass writes its foot on black */
+            const bool word = i > 0 && ls_tui_is_square() && s_plate[i][c].ch > ' ' && s_plate[i][c].ch < 0x7F;
+            if ((TUI_ATTR_BG(s_plate[i][c].attr) == TUI_BLACK && !word) || tui_rect_contains(card, x, y) || tui_rect_contains(strip, x, y)) continue;
+            *at = s_plate[i][c];
+        }
+}
 /* reach: the part of the view the picture reaches (mf_reach); cells beyond it
    wait for the render and never take outlines, so a pan never paints the
    coarse world over its new edge for the detail to replace a moment later.
@@ -1592,7 +1619,7 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
                        const double reach[4], bool fresh)
 {
     const int n = body.w * body.h;
-    if (n <= 0 || n > UNDER_MAX) return;
+    if (n <= 0 || n > LS_INK_MASK * 8) return;
     const tui_rect a = tui_rect_intersect(body, tui_surface_rect(sf));
     if (a.w != body.w || a.h != body.h) return;
     /* Pictures only (CartoCore's and FIELD's): the text views draw a lake or a
@@ -1603,6 +1630,7 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
     int64_t tu = esp_timer_get_time();
     if (s_under_shown != serial || s_under_w != body.w || s_under_h != body.h) {
         s_under_n = 0;
+        memset(s_under_empty, 0, (size_t)(n + 7) / 8);
         for (int r = 0; r < body.h; r++)
             for (int c = 0; c < body.w; c++) {
                 bool e = (double)c / body.w >= reach[0] && (double)(c + 1) / body.w <= reach[1] + 1e-9 &&
@@ -1611,7 +1639,11 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
                 for (int y = y0; e && y < y1; y++)
                     for (int x = x0; x < x1; x++)
                         if (pix[(size_t)y * pw + x] != ground) { e = false; break; }
-                s_under_empty[r * body.w + c] = e; s_under_n += e;
+                if (e) {
+                    const int i = r * body.w + c;
+                    s_under_empty[i >> 3] |= 1u << (i & 7);
+                    s_under_n++;
+                }
             }
         s_under_shown = serial; s_under_w = body.w; s_under_h = body.h;
     }
@@ -1635,46 +1667,42 @@ static void flat_under(tui_surface *sf, tui_rect body, int pw, int ph, const uin
         sub_mark("under nearest", tu);
         if (got && inside && ls_maps_region_fill(code, NULL) == TUI_GREEN) return;
     }
-    for (int r = 0; r < body.h; r++) memcpy(&s_under_keep[r * body.w], &sf->back[(body.y + r) * sf->w + body.x], (size_t)body.w * sizeof(tui_cell));
-    if (all) { if (map_flat(sf, body, false)) { s_mf_fill = n; return; } }
-    else {
+    if (all) {
+        if (map_flat(sf, body, false)) s_mf_fill = n;
+    } else {
         double lat, lon, ppx, ppy; ls_map_get_center(&lat, &lon); flat_scale(&ppx, &ppy);
-        if (ls_globe_flat_lazy(sf, body, lat, lon, ls_map_zoom(), ppx, ppy, true, ls_maps_region_fill, NULL)) {
-            for (int i = 0; i < n; i++)
-                if (!s_under_empty[i]) sf->back[(body.y + i / body.w) * sf->w + body.x + i % body.w] = s_under_keep[i];
+        if (ls_globe_flat_under(sf, body, lat, lon, ls_map_zoom(), ppx, ppy, ls_maps_region_fill, NULL, s_under_empty))
             s_mf_fill = s_under_n;
-            return;
-        }
     }
-    for (int r = 0; r < body.h; r++) memcpy(&sf->back[(body.y + r) * sf->w + body.x], &s_under_keep[r * body.w], (size_t)body.w * sizeof(tui_cell));
 }
 
 /* ------------------------------------------------------- reservations -- */
 
-/* ONE reservation list for the whole overlay pass: symbols claim their
-   cells first, then every label steps around every symbol and every other
-   label. Cells are relative to the pane. PSRAM: only the draw path uses it. */
+/* Symbols own a bit per cell. The separate list holds furniture and labels
+   with their spacing rules. Both are pane-relative and UI-owned. */
 typedef struct { int16_t x0, x1, y; uint8_t hair, vair; } lbox;
 #define OVERLAY_BOXES_MAX 1024
 EXT_RAM_BSS_ATTR static lbox s_taken[OVERLAY_BOXES_MAX];
 static int  s_ntaken;
 
-/* How much room a name asks for. 0: a clear cell either side and a clear row
-   above and below, so two names never read as one. 1: no clear row above and
-   below. 2: only never on top of anything. A label tries every spot at one
-   tier before it relaxes to the next, so it is dropped only when there is
-   truly no free cell for it. */
+/* Same-row names always need a separator. Only symbol padding and
+   inter-row spacing can be relaxed. */
 static int s_tier;
+static bool s_cluster_caption, s_reports_few;
+static bool s_ink_claimed;
 
 static bool box_free(int x0, int x1, int y)
 {
+    const int pad = s_tier < 2;
+    if (s_ntaken >= OVERLAY_BOXES_MAX) return false;
+    if (s_ink_claimed && ls_ink_reserved(x0 - pad, x1 + pad, y)) return false;
     for (int i = 0; i < s_ntaken; i++) {
         const int dy = s_taken[i].y - y;
         if (dy < -1 || dy > 1) continue;
         /* A name is not read next to another name, nor a symbol, without a
            cell of air; the row above and below counts for names only. */
         if (dy != 0 && (!s_taken[i].vair || s_tier > 0)) continue;
-        const int hair = s_tier >= 2 ? 0 : s_taken[i].hair;
+        const int hair = s_taken[i].hair;
         if (x0 <= s_taken[i].x1 + hair && x1 >= s_taken[i].x0 - hair) return false;
     }
     return true;
@@ -1711,7 +1739,7 @@ static bool in_rect(tui_rect r, int x, int y)
 #define AUDIT_LABELS_MAX 160
 static struct { int16_t x, y, w; } s_audit_lab[AUDIT_LABELS_MAX];
 static int s_audit_n;
-static uint8_t s_audit_sym[160 * 100 / 8 + 1];
+static uint8_t s_audit_sym[LS_INK_MASK];
 static int s_audit_w, s_audit_h;
 static void audit_label(int x, int y, int w)
 {
@@ -1728,8 +1756,8 @@ int ls_map_label_audit(int *labels)
     for (int i = 0; i < s_audit_n; i++) {
         for (int j = i + 1; j < s_audit_n; j++)
             if (s_audit_lab[i].y == s_audit_lab[j].y &&
-                s_audit_lab[i].x < s_audit_lab[j].x + s_audit_lab[j].w &&
-                s_audit_lab[j].x < s_audit_lab[i].x + s_audit_lab[i].w) bad++;
+                s_audit_lab[i].x <= s_audit_lab[j].x + s_audit_lab[j].w &&
+                s_audit_lab[j].x <= s_audit_lab[i].x + s_audit_lab[i].w) bad++;
         for (int x = s_audit_lab[i].x; x < s_audit_lab[i].x + s_audit_lab[i].w; x++) {
             if (x < 0 || x >= s_audit_w || s_audit_lab[i].y < 0 || s_audit_lab[i].y >= s_audit_h) continue;
             const int k = s_audit_lab[i].y * s_audit_w + x;
@@ -1741,37 +1769,30 @@ int ls_map_label_audit(int *labels)
 }
 #endif
 
-/* Every cell the canvas holds a symbol in (marks, nodes, aircraft, the
-   receiver and above: lines, trails and rings sit lower) is taken, exactly
-   as drawn, whatever drew it. A cell of air either side, none above and
-   below: a label may sit right over a symbol's top or bottom row. */
+/* The dot pass has already marked all priority cells, including sparse
+   runs beyond the old reservation-list limit. Only the host audits a copy. */
 static void claim_ink(tui_rect a)
 {
+    s_ink_claimed = true;
 #ifdef LS_MAP_AUDIT
     memset(s_audit_sym, 0, sizeof(s_audit_sym));
-    s_audit_w = a.w <= 160 ? a.w : 160;
-    s_audit_h = a.h <= 100 ? a.h : 100;
-#endif
-    for (int y = 0; y < a.h; y++) {
-        int run = -1;
-        for (int x = 0; x <= a.w; x++) {
-            const bool on = x < a.w && ls_ink_cell_prio(x, y) >= 5;
-#ifdef LS_MAP_AUDIT
-            if (on && x < s_audit_w && y < s_audit_h) {
-                const int k = y * s_audit_w + x;
-                s_audit_sym[k >> 3] |= (uint8_t)(1u << (k & 7));
-            }
-#endif
-            if (on && run < 0) run = x;
-            if (!on && run >= 0) { box_take_air(run, x - 1, y, 1, 0); run = -1; }
+    s_audit_w = a.w <= LS_INK_COLS ? a.w : LS_INK_COLS;
+    s_audit_h = a.h <= LS_INK_ROWS ? a.h : LS_INK_ROWS;
+    for (int y = 0; y < s_audit_h; y++)
+        for (int x = 0; x < s_audit_w; x++) if (ls_ink_reserved(x, x, y)) {
+            const int i = y * s_audit_w + x;
+            s_audit_sym[i >> 3] |= (uint8_t)(1u << (i & 7));
         }
-    }
+#else
+    (void)a;
+#endif
 }
 
 /* The pad and the card are already-taken ground. */
 static void overlay_reset(tui_rect a, tui_rect pad, tui_rect card)
 {
     s_ntaken = 0;
+    s_ink_claimed = false;
 #ifdef LS_MAP_AUDIT
     s_audit_n = 0;
 #endif
@@ -1801,10 +1822,11 @@ static bool live_label_slot_free(void *context,int x,int y,int w,int rows) {
     return free;
 }
 
+static bool nearby_slot(tui_rect,int,int,int,int,int,int *,int *);
 static bool basemap_label_slot_free(void *context,int x,int y,int w,int rows) {
     if(!label_slot_free(context,x,y,w,rows)) return false;
     for(int r=0;r<rows;r++) for(int c=0;c<w;c++)
-        if(ls_ink_cell_used(x+c,y+r)) return false;
+        if(s_ink_claimed && ls_ink_cell_used(x+c,y+r)) return false;
     return true;
 }
 
@@ -1862,7 +1884,10 @@ static void draw_labels(tui_surface *sf, tui_rect a, int sx, int sy,
         s_tier = 1;
         const bool dot_free = box_free(cx, cx, cy) && !ls_ink_cell_used(cx,cy);
         s_tier = 0;
-        if (!dot_free) continue;
+        /* FIELD has a separate MVT place list. Its leading name
+           survives a covered anchor just like the regional city. */
+        const bool lead=k==0 && zoom==8;
+        if (!dot_free && !lead) continue;
 
         /* Names in the tiles are UTF-8; everything below measures and cuts
            by bytes, so it works on the name as one byte a cell. */
@@ -1887,10 +1912,16 @@ static void draw_labels(tui_surface *sf, tui_rect a, int sx, int sy,
         int x0=0,y=0;s_tier=1;
         bool placed=map_label_choose(&s_label_history,map_label_key(text,1+s_view),
             cx,cy,len,1,spot,2,6,esp_timer_get_time(),basemap_label_slot_free,&a,&x0,&y);
+        if(!placed && lead) {
+            s_tier=2;
+            placed=nearby_slot(a,cx,cy,len,1,a.w+a.h,&x0,&y);
+        }
         s_tier=0;if(!placed) continue;
 
-        glass(sf, a, a.x + cx, a.y + cy, '.', dot);
-        box_take(cx, cx, cy);
+        if(dot_free && (cy!=y || cx<x0 || cx>=x0+len)) {
+            glass(sf, a, a.x + cx, a.y + cy, '.', dot);
+            box_take(cx, cx, cy);
+        }
         ls_ink_text(sf, a, a.x + x0, a.y + y, text, len, attr);
         box_take(x0, x0 + len - 1, y);
 #ifdef LS_MAP_AUDIT
@@ -1935,7 +1966,21 @@ static size_t labels_warped(ls_carto_label *l,size_t n,tui_rect a,int pw,int ph,
     }
     return kept;
 }
-static void draw_carto_labels(tui_surface *sf,tui_rect a) {
+static void carto_name(tui_surface *sf,tui_rect a,ls_carto_label *l,int x,int y,int len) {
+    l->attr=TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK);
+    for(int k=0;k<len;k++) {
+#ifdef LS_MAP_AUDIT
+        int prio=ls_ink_cell_prio(x+k,y);if(prio>0 && prio<5) s_carto_low_masked++;
+#endif
+        tui_put_char(sf,a,a.x+x+k,a.y+y,l->text[k],l->attr);
+    }
+    box_take(x,x+len-1,y);s_probe_labels++;
+#ifdef LS_MAP_AUDIT
+    audit_label(x,y,len);l->x=a.x+x;l->y=a.y+y;
+#endif
+}
+
+static void prepare_carto_labels(tui_surface *sf,tui_rect a) {
     size_t n=ls_carto_map_labels(s_carto_labels,LS_CARTO_LABEL_MAX,a.w,a.h);
     map_warp_t held;
     if(!n && cc_picture() && s_pic_have && s_pic_built && s_pic_w>0 && s_pic_h>0) {
@@ -1951,46 +1996,87 @@ static void draw_carto_labels(tui_surface *sf,tui_rect a) {
     s_carto_audit_count=n;
 #endif
     s_mf_lc=(int)n;
-    /* Engine classes 1/2 are places, 3 water, 4/5 roads. Stable ordering
-     * keeps place names ahead of minor labels regardless of scanline order. */
-    int order[LS_CARTO_LABEL_MAX];
+    /* Reserve regional names after mandatory tags, before ordinary
+       captions. Keep symbols and the card clear even in dense traffic. */
     for(size_t i=0;i<n;i++) {
-        int j=i;while(j>0 && s_carto_labels[order[j-1]].label_class>s_carto_labels[i].label_class) {
-            order[j]=order[j-1];j--;
-        }
-        order[j]=i;
+        ls_carto_label *l=&s_carto_labels[i];
+        if(l->label_class) continue;
+        int len=strlen(l->text),x,y;
+        s_tier=2;
+        if(len<=a.w && nearby_slot(a,l->x+len/2,l->y,len,1,a.w+a.h,&x,&y))
+            carto_name(sf,a,l,x,y,len);
+        else l->text[0]=0;
+        s_tier=0;
     }
-    int drawn=0,minor=0,cap=map_label_cap(a);
+}
+
+static void draw_carto_labels(tui_surface *sf,tui_rect a) {
+    size_t n=s_mf_lc;
+    /* Rank once per publication. Former winners get first choice within
+       their class, then a stable name key breaks ties across tile order.
+       A held crop can drop candidates, so it has no reusable ordering. */
+    static EXT_RAM_BSS_ATTR uint32_t keys[LS_CARTO_LABEL_MAX], prior[LABELS_DRAWN_MAX];
+    LS_PLAIN_STATIC(keys);
+    LS_PLAIN_STATIC(prior);
+    static EXT_RAM_BSS_ATTR uint8_t rank[LS_CARTO_LABEL_MAX], order[LS_CARTO_LABEL_MAX];
+    static uint32_t serial;
+    static int previous, count, view;
+    const uint32_t frame=ls_carto_map_fresh() ?
+        (cc_picture()?s_pic_serial:ls_carto_map_frame_serial()) : 0;
+    if(!frame || serial!=frame || count!=(int)n || view!=(int)s_view) {
+        serial=frame;count=(int)n;view=s_view;
+        for(size_t i=0;i<n;i++) {
+            keys[i]=map_label_key(s_carto_labels[i].text,1+s_view);
+            rank[i]=2*s_carto_labels[i].label_class+1;
+            for(int k=0;k<previous;k++) if(prior[k]==keys[i]) {rank[i]--;break;}
+            int j=i;
+            while(j>0) {
+                int p=order[j-1];
+                if(rank[p]<rank[i] || (rank[p]==rank[i] && keys[p]<=keys[i])) break;
+                order[j--]=p;
+            }
+            order[j]=i;
+        }
+    }
+    const int64_t now=esp_timer_get_time();
+    if(frame) previous=0;
+    int drawn=s_probe_labels,minor=0,cap=map_label_cap(a);
+    /* At regional scale leave room in the six-name budget on both
+       sides of the centre rather than filling it from one corner. */
+    uint8_t sides[3]={0};
+    const bool wide=ls_map_zoom()==8 && a.w>=2*a.h && cap==6;
     for(size_t i=0;i<n;i++) {
         ls_carto_label *l=&s_carto_labels[order[i]];
+        if(!l->label_class) continue;
         int len=(int)strlen(l->text),x=0,y=0;
-        if(drawn>=cap || (l->label_class>=3 && minor>=(s_basemap_busy?2:4))) { l->text[0]=0;continue; }
+        if(drawn>=cap || (l->label_class>=4 && minor>=(s_basemap_busy?2:4))) { l->text[0]=0;continue; }
+        int side=(l->x+len/2)*3/a.w;
+        if(side<0 || side>2) side=1;
+        if(wide && sides[side]>=2) { l->text[0]=0;continue; }
         int room=a.w/(s_basemap_busy?3:2);
         if(len>room) { len=room;while(len>4 && l->text[len]!=' ') len--;l->text[len]=0; }
         int spots[9][2]={{l->x,l->y},{l->x,l->y+1},{l->x,l->y-1},
             {l->x,l->y+2},{l->x,l->y-2},{l->x+2,l->y},{l->x-2,l->y},
             {l->x+1,l->y+1},{l->x-1,l->y-1}};
         s_tier=1;
-        const uint32_t key=map_label_key(l->text,1+s_view);
+        const uint32_t key=keys[order[i]];
         bool placed=map_label_choose(&s_label_history,key,
-            l->x,l->y,len,1,spots,2,9,esp_timer_get_time(),basemap_label_slot_free,&a,&x,&y);
+            l->x,l->y,len,1,spots,2,9,now,
+            l->label_class<=3 ? label_slot_free : basemap_label_slot_free,&a,&x,&y);
+        /* Town and water names may cross faint range rings. Protected
+           symbols and live text remain hard exclusions. */
+        if(!placed && l->label_class<=3)
+            placed=nearby_slot(a,l->x+len/2,l->y,len,1,5,&x,&y);
         s_tier=0;
+        const bool retained=placed || map_label_held(&s_label_history,key);
+        if(frame && retained) prior[previous++]=key;
         if(!placed) {
             /* Held names keep their share: a lesser one must not flash in. */
-            if(map_label_held(&s_label_history,key)) { drawn++;if(l->label_class>=3) minor++; }
+            if(retained) { drawn++;if(l->label_class>=4) minor++; }
             l->text[0]=0;continue;
         }
-        l->attr=TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK);
-        for(int k=0;k<len;k++) {
-#ifdef LS_MAP_AUDIT
-            int prio=ls_ink_cell_prio(x+k,y);if(prio>0 && prio<5) s_carto_low_masked++;
-#endif
-            tui_put_char(sf,a,a.x+x+k,a.y+y,l->text[k],l->attr);
-        }
-        box_take(x,x+len-1,y);drawn++;s_probe_labels++;if(l->label_class>=3) minor++;
-#ifdef LS_MAP_AUDIT
-        audit_label(x,y,len);l->x=a.x+x;l->y=a.y+y;
-#endif
+        carto_name(sf,a,l,x,y,len);
+        sides[side]++;drawn++;if(l->label_class>=4) minor++;
     }
 }
 
@@ -2021,12 +2107,14 @@ static bool frame_px(double lat, double lon, int pw, int ph, double *fx, double 
     if (!isfinite(lat) || !isfinite(lon) || fabs(lat) > 85 || fabs(lon) > 180) return false;
     double clat = 0, clon = 0;
     ls_map_get_center(&clat, &clon);
+    static double last_lat = 999, centre_y;
+    if (last_lat != clat) { centre_y = merc_y(clat); last_lat = clat; }
     const double world = world_px();
     double delta = (lon - clon) / 360.0;
     if (delta > 0.5) delta -= 1;
     if (delta < -0.5) delta += 1;
     *fx = pw / 2.0 + delta * world;
-    *fy = ph / 2.0 + (merc_y(lat) - merc_y(clat)) * world;
+    *fy = ph / 2.0 + (merc_y(lat) - centre_y) * world;
     return true;
 }
 
@@ -2058,7 +2146,7 @@ static double frame_mpp(void)
 /* Frame pixels to canvas dots: two across and three down per cell. */
 static void px_dot(double fx, double fy, int *dx, int *dy)
 {
-    *dx = (int)floor(fx * 2.0 / SUB_X);
+    *dx = (int)floor(fx * 2.0 / sub_x());
     *dy = (int)floor(fy * 3.0 / sub_y());
 }
 
@@ -2070,7 +2158,7 @@ static bool map_cell_of(double lat, double lon, tui_rect a, int pw, int ph,
     double fx, fy;
     if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return false;
     if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) return false;
-    *cx = (int)(fx / SUB_X);
+    *cx = (int)(fx / sub_x());
     *cy = (int)(fy / sub_y());
     return (*cx >= 0 && *cy >= 0 && *cx < a.w && *cy < a.h);
 }
@@ -2106,20 +2194,22 @@ static void range_words(char *out, size_t cap, double lat0, double lon0, double 
 {
     double brg = 0, m = 0;
     ls_geo_bearing_range(lat0, lon0, lat1, lon1, &brg, &m);
-    const double nm = m / LS_GEO_M_PER_NM;
+    const bool miles = ls_units_imperial();
+    const double far = m / (miles ? LS_GEO_M_PER_MILE : 1000);
     if (m < 50) snprintf(out, cap, "here");
-    else if (nm < 10) snprintf(out, cap, "%.1fnm %s %03d", nm, ls_geo_compass(brg), (int)lround(brg) % 360);
-    else snprintf(out, cap, "%.0fnm %s %03d", nm, ls_geo_compass(brg), (int)lround(brg) % 360);
+    else if (ls_tui_is_square()) snprintf(out, cap, far < 10 ? "%.1f %s %s" : "%.0f %s %s", far, miles ? "mi" : "km", ls_geo_compass(brg));
+    else snprintf(out, cap, far < 10 ? "%.1f%s %s %03d" : "%.0f%s %s %03d", far, miles ? "mi" : "km", ls_geo_compass(brg), (int)lround(brg) % 360);
 }
 
 /* ------------------------------------------------------------ selection -- */
 
-typedef enum { SEL_NONE = 0, SEL_AIR, SEL_NODE, SEL_MARK, SEL_LINE } sel_kind_t;
+typedef enum { SEL_NONE = 0, SEL_AIR, SEL_NODE, SEL_MARK, SEL_LINE, SEL_REPORT, SEL_KIT } sel_kind_t;
 
 static sel_kind_t s_sel;
 static uint32_t   s_sel_icao;
 static char       s_sel_node[17];
 static int        s_sel_index;          /* marker or line */
+static mk_ref     s_sel_ref;            /* SEL_KIT: anything else on the map, or a place */
 static int64_t    s_lock_us;            /* when the lock-on began */
 static bool       s_track;              /* keep the selection in view */
 static bool       s_card_hidden;
@@ -2154,6 +2244,19 @@ static void select_node(const char *id)
     s_lock_us = esp_timer_get_time();
 }
 
+static void select_ref(const mk_ref *r)
+{
+    if (r->kind == MK_AIR) { select_air((uint32_t)r->id); return; }
+    if (r->kind == MK_NONE) { select_none(); return; }
+    s_delete_armed=false;
+    s_controls_hidden=false;
+    s_card_hidden=false;
+    if (s_sel != SEL_KIT || s_sel_ref.kind != r->kind || s_sel_ref.id != r->id) s_track = false;
+    s_sel = SEL_KIT;
+    s_sel_ref = *r;
+    s_lock_us = esp_timer_get_time();
+}
+
 static void select_mark(sel_kind_t kind, int index)
 {
     s_delete_armed=false;
@@ -2167,6 +2270,7 @@ static void select_mark(sel_kind_t kind, int index)
  * current context is materialised; no extra screen or persistent UI table. */
 static EXT_RAM_BSS_ATTR ls_quick_t s_context[16];
 static EXT_RAM_BSS_ATTR const char *s_context_args[16];
+static char s_sheet_keys[16];        /* the bottom sheet's keys, in its order */
 static int s_context_n;
 static void context_add(const char *label,const char *command,char shortcut)
 {
@@ -2182,10 +2286,37 @@ static bool selected_received(void)
     const ls_sketch_t *l=s_sel==SEL_LINE ? ls_sketch_at(s_sel_index) : NULL;
     return (m && m->origin.received) || (l && l->origin.received);
 }
+static mk_ref sel_ref(void);
+/* The square glass: a line being drawn, a thing picked, a ruler or a time has
+   its keys in sight; the rest are on the sheet. */
+static bool square_keys(void)
+{
+    return ls_sketch_drawing() || s_sel != SEL_NONE || (ls_kit() && ls_kit()->title());
+}
+static void zoom_add(void)
+{
+    if(!s_desk_window) return;
+    s_context[s_context_n++]=QUICK[0];
+    s_context[s_context_n++]=QUICK[1];
+}
 static const ls_quick_t *quick_table(int *n)
 {
-    if(ls_sketch_drawing()) { *n=N_QUICK_DRAW;return QUICK_DRAW; }
+    if(ls_sketch_drawing()) { *n=N_QUICK_DRAW-(ls_tui_is_square() && !s_desk_window?2:0);return QUICK_DRAW; }
     s_context_n=0;
+    const ls_mapkit *kit=ls_kit();
+    if(kit) {
+        /* What the kit has open, or has keys for: a time, a ruler, a card. */
+        static EXT_RAM_BSS_ATTR mk_key keys[8];
+        static EXT_RAM_BSS_ATTR char cmd[8][2];
+        const mk_ref r=sel_ref();
+        const int k=kit->keys(&r,keys,8);
+        for(int i=0;i<k;i++) {
+            if(i==k-1) zoom_add();            /* the way out stays last */
+            cmd[i][0]=keys[i].cmd;cmd[i][1]=0;
+            context_add(keys[i].label,cmd[i],keys[i].cmd);
+        }
+        if(k) { *n=s_context_n;return s_context; }
+    }
     if(s_sel==SEL_MARK || s_sel==SEL_LINE) {
         if(selected_received()) context_add("SAVE","w",'w');
         else {
@@ -2196,16 +2327,29 @@ static const ls_quick_t *quick_table(int *n)
         context_add(s_delete_armed ? "SURE?" : "DELETE","v",'v');
         if(!selected_received()) context_add("SEND","s",'s');
         context_add("DONE","q",'q');
+    } else if(s_sel==SEL_REPORT) {
+        context_add("DONE","q",'q');
     } else if(s_sel==SEL_NODE) {
-        context_add("CENTRE","z",'z');context_add("MESSAGE","c",'c');
+        context_add("MESSAGE","c",'c');
+        if(kit) context_add("MEASURE","y",'y');
+        zoom_add();
+        context_add("DONE","q",'q');
+    } else if(s_sel==SEL_AIR) {
+        context_add("FOLLOW","g",'g');
+        if(kit) context_add("MEASURE","y",'y');
+        zoom_add();
         context_add("DONE","q",'q');
     } else {
-        memcpy(s_context,QUICK,sizeof(QUICK));s_context_n=N_QUICK;
-        static char look[16];
-        snprintf(look,sizeof(look),"LOOK %s",look_word(s_look));
-        for(int i=0;i<N_QUICK;i++) if(!strcmp(s_context[i].action,"map.view")) s_context[i].label=look;
-        context_add("SELECT","j",'j');
-        context_add("HIDE","x",'x');
+        int gc=0,gr,gw,gh;
+        ls_tui_geometry(&gc,&gr,&gw,&gh);
+        /* Under 50 columns five names do not fit; MARK is on a tapped place's card. */
+        const char *bar=s_desk_window || ls_tui_is_square() ? BAR_LONG + (s_desk_window ? 0 : 2) : gc && gc<50 && kit ? "gywo" : BAR;
+        /* The square has + and - on the glass. */
+        for(const char *p=bar;*p;p++) {
+            if(!kit && (*p=='y' || *p=='w')) continue;
+            for(int i=0;i<N_QUICK;i++) if(QUICK[i].key==*p) { s_context[s_context_n]=QUICK[i];s_context[s_context_n++].min_rows=5; }
+        }
+        if(ls_tui_is_square() && !s_desk_window) context_add("SELECT","j",'j');
     }
     *n=s_context_n;return s_context;
 }
@@ -2221,9 +2365,13 @@ static void jump_to(double lat, double lon)
 
 /* What the last frame drew and where, so a tap selects what is on the
    glass. Cells are absolute. */
-typedef enum { HIT_AIR = 1, HIT_NODE, HIT_MARK, HIT_LINE, HIT_EDGE = 0x80 } hit_kind_t;
+typedef enum { HIT_AIR = 1, HIT_NODE, HIT_MARK, HIT_LINE, HIT_REPORT, HIT_KIT = 0x20, HIT_EDGE = 0x80 } hit_kind_t;
 typedef struct { int16_t x, y, x1, y1; uint8_t kind; uint32_t id; double lat, lon; } hit_t;
+#if defined(LS_CARTOCORE_HOST) || CONFIG_LS_DEV_CONSOLE
+#define HITS_MAX 320
+#else
 #define HITS_MAX 96
+#endif
 EXT_RAM_BSS_ATTR static hit_t s_hits[HITS_MAX];
 static int s_nhits;
 
@@ -2269,6 +2417,28 @@ static void silhouette(int cx, int cy, const pt_t *half, int n, double deg, doub
 {
     int cw = 10, ch = 17;
     ls_tui_geometry(NULL, NULL, &cw, &ch);
+    /* The silhouette is independent of position, selection and ink.
+       Reuse the exact supersampled offsets for steady courses. A larger
+       future shape just falls through and is never kept partially. */
+    typedef struct {
+        const pt_t *shape;
+        double heading,scale;
+        int cw,ch,n,count;
+        int8_t dx[80],dy[80];
+    } stamp;
+    static EXT_RAM_BSS_ATTR stamp stamps[4];
+    static unsigned next;
+    for(unsigned i=0;i<4;i++) {
+        const stamp *m=stamps+i;
+        if(m->shape!=half || m->n!=n || m->heading!=deg || m->scale!=scale ||
+           m->cw!=cw || m->ch!=ch) continue;
+        for(int k=0;k<m->count;k++)
+            ls_ink_dot(cx+m->dx[k],cy+m->dy[k],attr,prio);
+        return;
+    }
+    stamp *out=stamps+(next++%4);
+    out->shape=half; out->heading=deg; out->scale=scale;
+    out->cw=cw; out->ch=ch; out->n=n; out->count=0;
     /* A dot is cw/2 wide and ch/3 tall; the outline is in dot widths.
        Single precision throughout: this part has no double FPU. */
     const float asp = (ch > 0 && cw > 0) ? (ch / 3.0f) / (cw / 2.0f) : 1.1f;
@@ -2299,7 +2469,11 @@ static void silhouette(int cx, int cy, const pt_t *half, int n, double deg, doub
                         x < (ox[b] - ox[a]) * (y - oy[a]) / (oy[b] - oy[a]) + ox[a]) in = !in;
                 if (in) hits++;
             }
-            if (hits >= 2) ls_ink_dot(cx + i, cy + j, attr, prio);
+            if (hits >= 2) {
+                ls_ink_dot(cx+i,cy+j,attr,prio);
+                if(out->count>=80 || i<-128 || i>127 || j<-128 || j>127) out->shape=NULL;
+                else { out->dx[out->count]=i; out->dy[out->count++]=j; }
+            }
         }
 }
 
@@ -2361,7 +2535,7 @@ static void claim_dots(int cx, int cy, int r, int aw, int ah)
     if (y0 < 0) y0 = 0;
     if (x1 >= aw) x1 = aw - 1;
     if (y1 >= ah) y1 = ah - 1;
-    for (int y = y0; y <= y1; y++) box_take_air(x0, x1, y, 1, 0);
+    for (int y = y0; y <= y1; y++) ls_ink_reserve(x0, x1, y);
 }
 
 /* A ring that grows outward from a fresh report, then starts again. A
@@ -2429,8 +2603,9 @@ static void brackets_canvas(void)
 
 /* Where full size symbols already are, this frame: aircraft and nodes
    both, so one never sits full size on the other. */
-#define PLACED_MAX (ADSB_MAX_TRACKED + LS_MESH_MAX_PEERS)
-static int16_t s_placed_x[PLACED_MAX], s_placed_y[PLACED_MAX];
+#include "map_nyc.h"
+#define PLACED_MAX (MAP_AIR_CAP + LS_MESH_MAX_PEERS)
+static EXT_RAM_BSS_ATTR int16_t s_placed_x[PLACED_MAX], s_placed_y[PLACED_MAX];
 static int     s_nplaced;
 
 static bool crowded_at(int dx, int dy)
@@ -2460,8 +2635,8 @@ typedef struct {
     int      squawk;
 } air_view_t;
 
-EXT_RAM_BSS_ATTR static air_view_t     s_air[ADSB_MAX_TRACKED];
-EXT_RAM_BSS_ATTR static ls_map_glide_t s_air_glide[ADSB_MAX_TRACKED];
+EXT_RAM_BSS_ATTR static air_view_t     s_air[MAP_AIR_CAP];
+EXT_RAM_BSS_ATTR static ls_map_glide_t s_air_glide[MAP_AIR_CAP];
 EXT_RAM_BSS_ATTR static adsb_trail_pt_t s_trail[ADSB_TRAIL_N];
 
 /* A trail's dots, kept until the trail or the view changes: projecting
@@ -2525,7 +2700,7 @@ static int vector_seconds(void)
     const double mpp = frame_mpp();
     if (!(mpp > 0)) return 60;
     const double px_per_s = 300.0 * LS_GEO_M_PER_NM / 3600.0 / mpp;
-    const double want = 6.0 * SUB_X / px_per_s;
+    const double want = 6.0 * sub_x() / px_per_s;
     static const int NICE[] = { 10, 15, 30, 60, 120, 180, 300, 600, 900 };
     int best = NICE[0];
     for (unsigned i = 0; i < sizeof(NICE) / sizeof(NICE[0]); i++)
@@ -2533,20 +2708,76 @@ static int vector_seconds(void)
     return best;
 }
 
+/* Reuse projected coordinates only within an identical viewport. The live
+ * radio has a moving clock, while a recorded snapshot has one sample time. */
+typedef struct {
+    double lat,lon,world;
+    int pw,ph,sx,sy;
+    int64_t revision;
+    uint32_t selected;
+} projection_key;
+static bool same_projection(projection_key *last,int pw,int ph,int64_t revision)
+{
+    double lat,lon,world=world_px();
+    ls_map_get_center(&lat,&lon);
+    int sx=sub_x(),sy=sub_y();
+    uint32_t selected=s_sel==SEL_AIR?s_sel_icao:0;
+    if(last->revision==revision && last->selected==selected &&
+       last->lat==lat && last->lon==lon && last->world==world &&
+       last->pw==pw && last->ph==ph && last->sx==sx && last->sy==sy) return true;
+    *last=(projection_key){lat,lon,world,pw,ph,sx,sy,revision,selected};
+    return false;
+}
+static int s_air_count, s_air_inside;
+/* Aircraft off each side: how many, and the nearest. */
+static EXT_RAM_BSS_ATTR struct { double d; int slot, n; } away[4];
+/* Compact per-projection indices. Only changed projections need to walk
+ * every target. Keep off-screen IDs for sticky history, even with air off. */
+static EXT_RAM_BSS_ATTR struct {
+    uint16_t inside[MAP_AIR_CAP], outside[MAP_AIR_CAP];
+    int nout;
+    uint32_t id[2*MAP_AIR_CAP+1];
+} tracks;
+static uint32_t *track_key(uint32_t id)
+{
+    const unsigned size=sizeof tracks.id / sizeof *tracks.id;
+    unsigned index=id%size;
+    while(tracks.id[index] && tracks.id[index]!=id)
+        if(++index==size) index=0;
+    return &tracks.id[index];
+}
+/* Cache geometry, never attributes. Reuse only when all inputs to
+ * dead reckoning and projection match, including on slot recycling. */
+static EXT_RAM_BSS_ATTR struct {
+    double lat,lon;
+    int ns,ew,kt,hdg,seconds,x,y;
+} vectors[MAP_AIR_CAP];
+
 static void air_prepare(tui_rect a, int pw, int ph, int64_t now)
 {
+#if MAP_NYC
+    static EXT_RAM_BSS_ATTR projection_key view;
+    if(ny_scene==1) {
+        now=ny_air[0].pos_ts_us;
+        if(same_projection(&view,pw,ph,now)) return;
+    } else view.pw=0;
+#endif
+    memset(away,0,sizeof away);
+    tracks.nout=0;
+    memset(tracks.id,0,sizeof tracks.id);
+    s_air_count = s_air_inside = 0;
     const uint32_t sel = s_sel == SEL_AIR ? s_sel_icao : 0;
-    for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
+    for (int slot = 0; slot < MAP_AIR_COUNT; slot++) {
         air_view_t *v = &s_air[slot];
         v->on = v->inside = false;
-        const adsb_aircraft_t *ac = adsb_state_get(slot);
+        const adsb_aircraft_t *ac = map_air(slot);
         if (!ac || !ac->active || !ac->pos_valid || ac->pos_ts_us <= 0) continue;
         const int64_t age = now - ac->pos_ts_us;
         if (age < 0 || age > AIRCRAFT_SHOW_US) continue;
 
         double lat = ac->lat, lon = ac->lon;
         int ns = ac->ns_velocity, ew = ac->ew_velocity;
-        if (!ns && !ew && ac->velocity > 0) {
+        if (age && !ns && !ew && ac->velocity > 0) {
             ns = (int)lround(ac->velocity * cos(ac->heading * M_PI / 180.0));
             ew = (int)lround(ac->velocity * sin(ac->heading * M_PI / 180.0));
         }
@@ -2556,12 +2787,22 @@ static void air_prepare(tui_rect a, int pw, int ph, int64_t now)
 
         if (!frame_px(v->lat, v->lon, pw, ph, &v->fx, &v->fy)) continue;
         v->on = true;
+        s_air_count++;
         v->slot = slot;
         v->inside = v->fx >= 0 && v->fy >= 0 && v->fx < pw && v->fy < ph;
+        if (v->inside) tracks.inside[s_air_inside++]=slot;
         px_dot(v->fx, v->fy, &v->dx, &v->dy);
         v->fresh = age <= AIRCRAFT_FRESH_US;
-        v->squawk = adsb_state_squawk(slot);
+        v->squawk = map_squawk(slot);
         v->emergency = squawk_emergency(v->squawk);
+        uint32_t id=adsb_state_key(ac);
+        *track_key(id)=id;
+        if(!v->inside && (v->emergency || id==sel)) tracks.outside[tracks.nout++]=slot;
+        if(!v->inside && !v->emergency && id!=sel) {
+            const double x=v->fx-pw*.5,y=v->fy-ph*.5,d=x*x+y*y;
+            const int side=fabs(x)*ph>fabs(y)*pw?x>0:2+(y>0);
+            if(!away[side].n++ || d<away[side].d) { away[side].d=d;away[side].slot=slot; }
+        }
         const uint8_t band = air_band(ac->altitude);
         v->hue = v->emergency ? (uint8_t)(TUI_RED | TUI_BRIGHT)
                : adsb_state_key(ac) == sel ? (uint8_t)(TUI_WHITE | TUI_BRIGHT)
@@ -2577,11 +2818,24 @@ static void air_canvas(tui_rect a, int pw, int ph, int64_t now)
     const int vec_s = s_vector_s;
 
     /* Trails and leaders first, so the symbols sit on them. */
-    for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
+    static EXT_RAM_BSS_ATTR projection_key geometry;
+    if(!same_projection(&geometry,pw,ph,0)) memset(vectors,0,sizeof vectors);
+    bool trails=layer(L_TRAILS);
+#if MAP_NYC
+    /* A snapshot has positions and velocities, no previous fixes. */
+    if(ny_scene==1) trails=false;
+#endif
+    bool leaders_only=s_map_crowded && !trails;
+    for (int idx=0;idx<(leaders_only?s_air_inside+tracks.nout:MAP_AIR_COUNT);idx++) {
+        int slot=!leaders_only ? idx : idx<s_air_inside ? tracks.inside[idx] : tracks.outside[idx-s_air_inside];
         const air_view_t *v = &s_air[slot];
         if (!v->on) continue;
-        const adsb_aircraft_t *ac = adsb_state_get(slot);
-        if (layer(L_TRAILS) || adsb_state_key(ac) == sel) {
+        const adsb_aircraft_t *ac = map_air(slot);
+        if (
+#if MAP_NYC
+            ny_scene!=1 &&
+#endif
+            (trails || adsb_state_key(ac)==sel)) {
             const trail_dots_t *t = trail_dots(slot, adsb_state_key(ac), pw, ph);
             const int n = s_trail_kept[slot];
             int px = v->dx, py = v->dy;
@@ -2595,7 +2849,17 @@ static void air_canvas(tui_rect a, int pw, int ph, int64_t now)
                 px = qx; py = qy;
             }
         }
+        if (s_map_crowded && !v->emergency && adsb_state_key(ac)!=sel) continue;
+        if (!v->inside && (v->dx < -24 || v->dy < -24 ||
+                           v->dx > 2*a.w+24 || v->dy > 3*a.h+24)) continue;
         if (layer(L_VECTORS) && v->fresh && ac->velocity > 30 && vec_s > 0) {
+            if(vectors[slot].seconds==vec_s && vectors[slot].lat==v->lat &&
+               vectors[slot].lon==v->lon && vectors[slot].ns==ac->ns_velocity &&
+               vectors[slot].ew==ac->ew_velocity && vectors[slot].kt==ac->velocity &&
+               vectors[slot].hdg==ac->heading) {
+                ls_ink_line(v->dx,v->dy,vectors[slot].x,vectors[slot].y,radar_attr(),3,2);
+                continue;
+            }
             int ns = ac->ns_velocity, ew = ac->ew_velocity;
             if (!ns && !ew) {
                 ns = (int)lround(ac->velocity * cos(ac->heading * M_PI / 180.0));
@@ -2613,6 +2877,11 @@ static void air_canvas(tui_rect a, int pw, int ph, int64_t now)
                     qx = v->dx + (int)lround((qx - v->dx) * cap / len);
                     qy = v->dy + (int)lround((qy - v->dy) * cap / len);
                 }
+                vectors[slot].x=qx; vectors[slot].y=qy;
+                vectors[slot].seconds=vec_s;
+                vectors[slot].lat=v->lat; vectors[slot].lon=v->lon;
+                vectors[slot].ns=ac->ns_velocity; vectors[slot].ew=ac->ew_velocity;
+                vectors[slot].kt=ac->velocity; vectors[slot].hdg=ac->heading;
                 ls_ink_line(v->dx, v->dy, qx, qy, radar_attr(), 3, 2);
             }
         }
@@ -2623,12 +2892,19 @@ static void air_canvas(tui_rect a, int pw, int ph, int64_t now)
        selection is always full size. */
     const bool wide = ls_map_zoom() < 10;
     for (int pass = 0; pass < 2; pass++) {
-        for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
+        for (int k=0;k<s_air_inside;k++) {
+        int slot=tracks.inside[k];
             air_view_t *v = &s_air[slot];
             if (!v->on || !v->inside) continue;
-            const adsb_aircraft_t *ac = adsb_state_get(slot);
+            const adsb_aircraft_t *ac = map_air(slot);
             /* The selection last, so it is on top of anything it crosses. */
             if ((adsb_state_key(ac) == sel) != (pass == 1)) continue;
+            if(s_map_crowded && !v->emergency && !pass) {
+                v->compact=true;
+                ls_ink_dot(v->dx,v->dy,TUI_ATTR(v->hue,TUI_BLACK),7);
+                hit_add(a.x+v->dx/2,a.y+v->dy/3,HIT_AIR,adsb_state_key(ac),v->lat,v->lon);
+                continue;
+            }
             v->compact = adsb_state_key(ac) != sel && (wide || crowded_at(v->dx, v->dy));
             const bool blink_off = v->emergency && ls_motion_phase(2, 500) == 1;
             uint8_t hue = blink_off ? (uint8_t)TUI_RED : v->hue;
@@ -2724,6 +3000,29 @@ static int label_spots(int cx, int cy, int gap, int w, int rows, int a_w, int sp
     return m;
 }
 
+/* Search outward beyond the sticky slots when symbols form a solid
+   cluster. Try each row near the anchor before moving farther away.
+   Required labels own the first pass, so this never displaces a peer. */
+static bool nearby_slot(tui_rect a,int cx,int cy,int w,int rows,int limit,int *x,int *y)
+{
+    for(int d=0;d<=limit;d++) {
+        for(int k=-d;k<=d;k++) {
+            int r=cy+k;
+            if(r<0 || r+rows>a.h) continue;
+            int dx=d-abs(k);
+            for(int side=-1;side<=1;side+=2) {
+                int c=cx-w/2+side*dx;
+                if(label_slot_free(&a,c,r,w,rows)) {
+                    *x=c; *y=r;
+                    return true;
+                }
+                if(!dx) break;
+            }
+        }
+    }
+    return false;
+}
+
 /* Put a one or two line label next to a symbol at cell (cx, cy), the nearest
    spot that is clear with air round it, then the nearest at all. Dropped only
    when no spot is free of every symbol and every other label. */
@@ -2731,8 +3030,12 @@ static bool place_label_key(tui_surface *sf, tui_rect a, int cx, int cy, int gap
                         const char *l1, const char *l2, uint8_t attr, bool solid,
                         uint64_t key, int preferred)
 {
+    /* Weather dots are painted separately from symbol ink. Reserve
+       their anchor and separator as well as the reading itself. */
+    if((key>>32)==LS_MAP_WX_SITE) box_take(cx-solid,cx+solid,cy);
+    LIVE_COUNT(live_wanted++);
     s_label_rect=tui_rect_make(0,-1,0,0);
-    if(layer(L_NOLABEL)) return false;
+    if(!solid && layer(L_NOLABEL)) return false;
     /* Node names and marks can be UTF-8; placement measures in bytes, so it
        works on the names as one byte a cell. */
     char b1[64], b2[64];
@@ -2746,12 +3049,33 @@ static bool place_label_key(tui_surface *sf, tui_rect a, int cx, int cy, int gap
     const int w = n1 > n2 ? n1 : n2;
     const int rows = n2 ? 2 : 1;
     s_label_rect = tui_rect_make(0, -1, 0, 0);
-    int spot[LABEL_SPOTS_MAX][3];
-    const int ns = label_spots(cx, cy, gap, w, rows, a.w, spot);
-    int x0=0,y0=0;s_tier=1;
-    bool placed=map_sticky_choose(s_live_history,key,preferred,
-        cx,cy,w,rows,a.w,a.h,spot,3,ns,esp_timer_get_time(),live_label_slot_free,&a,&x0,&y0);
+    static EXT_RAM_BSS_ATTR int spot[LABEL_SPOTS_MAX][3]; /* UI scratch */
+    int x0=0,y0=0;
+    s_tier=1;
+    /* Check the previous slot before sorting alternate positions in PSRAM.
+       Both attempts share the same clock for blocked/dwell accounting. */
+    int64_t now=esp_timer_get_time();
+    bool placed=false;
+    for(int pass=0;pass<2 && !placed;pass++) {
+        int ns=pass ? label_spots(cx,cy,gap,w,rows,a.w,spot) : 0;
+        placed=map_sticky_choose(s_live_history,key,preferred,
+            cx,cy,w,rows,a.w,a.h,spot,3,ns,now,live_label_slot_free,&a,&x0,&y0);
+    }
+    /* Aircraft and node reports look further for room, unless the map is full of them. */
+    const uint32_t kind=key>>32;
+    const bool wide=kind==1 ? !s_map_crowded || s_air_inside<=8 : kind>=32 && kind<40 && s_reports_few;
+    if(!placed && (solid || wide)) {
+        s_tier=2;
+        placed=nearby_slot(a,cx,cy,w,rows,solid ? a.w+a.h : 12,&x0,&y0);
+    }
     s_tier=0;if(!placed) return false;
+    /* Keep the pins and hit targets. Omit a second cluster caption
+       if its rows would read as part of the first one. */
+    if(s_cluster_caption) for(int i=0;i<s_ntaken;i++) {
+        const lbox *b=s_taken+i;
+        if(b->vair==2 && b->y>=y0-1 && b->y<=y0+rows &&
+           x0<=b->x1+1 && x0+w>=b->x0) return false;
+    }
             for (int r = 0; r < rows; r++) {
                 const char *s = r ? l2 : l1;
                 const int n = r ? n2 : n1;
@@ -2761,20 +3085,21 @@ static bool place_label_key(tui_surface *sf, tui_rect a, int cx, int cy, int gap
                 } else {
                     ls_ink_text(sf, a, a.x + x0, a.y + y0 + r, s, n, attr);
                 }
-                box_take(x0, x0 + w - 1, y0 + r);
+                box_take_air(x0, x0 + w - 1, y0 + r,1,s_cluster_caption?2:1);
 #ifdef LS_MAP_AUDIT
                 audit_label(x0, y0 + r, w);
 #endif
             }
+    LIVE_COUNT(live_placed++);
     s_label_rect=tui_rect_make(a.x+x0,a.y+y0,w,rows);
     return true;
 }
 
 #ifdef LS_MAP_AUDIT
-static int s_air_label_audit[ADSB_MAX_TRACKED][6];
+static int s_air_label_audit[MAP_AIR_CAP][6];
 bool ls_map_air_label_trace(uint32_t icao,int out[6]) {
-    for(int i=0;i<ADSB_MAX_TRACKED;i++) {
-        const adsb_aircraft_t *ac=adsb_state_get(i);
+    for(int i=0;i<MAP_AIR_COUNT;i++) {
+        const adsb_aircraft_t *ac=map_air(i);
         if(ac && ac->icao==icao && s_air[i].on) {
             memcpy(out,s_air_label_audit[i],sizeof(s_air_label_audit[i]));return true;
         }
@@ -2782,44 +3107,48 @@ bool ls_map_air_label_trace(uint32_t icao,int out[6]) {
     return false;
 }
 #endif
-static void air_text(tui_surface *sf, tui_rect a)
+static void air_text(tui_surface *sf, tui_rect a, bool priority)
 {
-    if (!layer(L_AIR) || layer(L_NOLABEL)) return;
+    if (!layer(L_AIR) || (!priority && layer(L_NOLABEL))) return;
+    /* Saturated views retain every symbol and hit. Bound ordinary
+       candidates separately from the mandatory emergency/selection pass. */
+    int budget=s_air_inside<=8 ? 8 : a.w*a.h/720+2; /* a handful all keep their names */
     const uint32_t sel = s_sel == SEL_AIR ? s_sel_icao : 0;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
-            const air_view_t *v = &s_air[slot];
-            if (!v->on || !v->inside) continue;
-            const adsb_aircraft_t *ac = adsb_state_get(slot);
-            /* The selection first this time, so its label gets the best spot. */
-            if ((adsb_state_key(ac) == sel) != (pass == 0)) continue;
-            char l1[12], l2[12];
-            air_block_lines(ac, v, l1, l2, sizeof(l1));
-            const bool full = (layer(L_BLOCKS) && !s_map_crowded) || adsb_state_key(ac) == sel || v->emergency;
-            const int cx = v->dx / 2, cy = v->dy / 3;
-            const int gap = v->compact ? 2 : 3;
-            if (adsb_state_key(ac) == sel || v->emergency) {
-                const uint8_t tag = v->emergency ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED)
-                                                 : TUI_ATTR(TUI_BLACK, air_band(ac->altitude) | TUI_BRIGHT);
-                place_label_key(sf, a, cx, cy, gap, l1, full ? l2 : NULL, tag, true,
-                    map_object_key(1,adsb_state_key(ac)),map_air_label_side(ac->heading));
-            } else {
-                place_label_key(sf, a, cx, cy, gap, l1, full ? l2 : NULL, TUI_ATTR(v->hue, TUI_BLACK), false,
-                    map_object_key(1,adsb_state_key(ac)),map_air_label_side(ac->heading));
-            }
-            hit_label(HIT_AIR, adsb_state_key(ac), v->lat, v->lon);
-#ifdef LS_MAP_AUDIT
-            int *trace=s_air_label_audit[slot];
-            trace[0]=a.x+cx;trace[1]=a.y+cy;
-            trace[2]=s_label_rect.x;trace[3]=s_label_rect.y;
-            trace[4]=s_label_rect.w;trace[5]=s_label_rect.h;
-#endif
+    for (int k=0;k<s_air_inside;k++) {
+        int slot=tracks.inside[k];
+        const air_view_t *v = &s_air[slot];
+        if (!v->on || !v->inside) continue;
+        const adsb_aircraft_t *ac = map_air(slot);
+        /* The selection first this time, so its label gets the best spot. */
+        if ((v->emergency || adsb_state_key(ac) == sel) != priority) continue;
+        if(!priority && s_map_crowded && budget--<=0) {
+            LIVE_COUNT(live_wanted++);
+            continue;
         }
+        char l1[12], l2[12];
+        const bool full = priority || (layer(L_BLOCKS) && !s_map_crowded);
+        if(full || !ac->callsign[0]) air_block_lines(ac,v,l1,l2,sizeof(l1));
+        else { memcpy(l1,ac->callsign,sizeof(ac->callsign)); l1[sizeof(ac->callsign)]=0; }
+        const int cx = v->dx / 2, cy = v->dy / 3;
+        const int gap = v->compact ? 2 : 3;
+        uint8_t tag = TUI_ATTR(v->hue, TUI_BLACK);
+        if (priority) tag = v->emergency ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED)
+                                         : TUI_ATTR(TUI_BLACK, air_band(ac->altitude) | TUI_BRIGHT);
+        place_label_key(sf, a, cx, cy, gap, l1, full ? l2 : NULL, tag, priority,
+                        map_object_key(1,adsb_state_key(ac)),map_air_label_side(ac->heading));
+        hit_label(HIT_AIR, adsb_state_key(ac), v->lat, v->lon);
+#ifdef LS_MAP_AUDIT
+        int *trace=s_air_label_audit[slot];
+        trace[0]=a.x+cx;trace[1]=a.y+cy;
+        trace[2]=s_label_rect.x;trace[3]=s_label_rect.y;
+        trace[4]=s_label_rect.w;trace[5]=s_label_rect.h;
+#endif
     }
 }
 
 /* APRS shares the map's symbol reservations, age colours and receive rings. */
 static EXT_RAM_BSS_ATTR aprs_packet_t s_aprs_points[APRS_STATIONS];
+LS_PLAIN_STATIC(s_aprs_points);
 static int s_aprs_count;
 static void aprs_prepare_map(int64_t now)
 {
@@ -2853,6 +3182,7 @@ static void aprs_canvas(tui_rect a, int pw, int ph, int64_t now)
         uint8_t attr = TUI_ATTR(aprs_hue(p, now), TUI_BLACK);
         if (now-p->heard_us < 2500000) ping_ring(dx, dy, attr, 2000);
         claim_dots(dx, dy, 2, a.w, a.h);
+        hit_add(a.x + dx / 2, a.y + dy / 3, HIT_KIT | MK_APRS, (uint32_t)i, p->lat, p->lon);
     }
 }
 static void aprs_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
@@ -2862,9 +3192,11 @@ static void aprs_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
         if (!frame_px(p->lat, p->lon, pw, ph, &fx, &fy) || fx < 0 || fy < 0 || fx >= pw || fy >= ph) continue;
         int dx, dy; px_dot(fx, fy, &dx, &dy);
         uint8_t attr = TUI_ATTR(aprs_hue(p, now), TUI_BLACK);
-        tui_put_char(sf, a, a.x+dx/2, a.y+dy/3, p->symbol, attr);
+        if (ls_ink_cell_prio(dx/2, dy/3) < 3)
+            tui_put_char(sf, a, a.x+dx/2, a.y+dy/3, p->symbol, attr);
         place_label_key(sf, a, dx/2, dy/3, 2, p->call, p->name[0] ? p->name : NULL, attr, false,
             map_object_key(3,map_label_key(p->call,0)),MAP_LABEL_RIGHT);
+        hit_label(HIT_KIT | MK_APRS, (uint32_t)i, p->lat, p->lon);
     }
 }
 
@@ -2900,6 +3232,7 @@ static void sonde_canvas(tui_rect a, int pw, int ph, int64_t now)
         s_sonde_labels[k].lat = s_map_sonde.report.lat; s_sonde_labels[k].lon = s_map_sonde.report.lon;
         s_sonde_labels[k].us = s_map_sonde.fix_us;
         memcpy(s_sonde_labels[k].serial,s_map_sonde.report.serial,9);
+        hit_add(a.x+dx/2,a.y+dy/3,HIT_KIT|MK_SONDE,(uint32_t)k,s_sonde_labels[k].lat,s_sonde_labels[k].lon);
     }
 }
 static void sonde_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
@@ -2912,6 +3245,7 @@ static void sonde_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
         place_label_key(sf,a,dx/2,dy/3,3,s_sonde_labels[i].serial,"RS41",
             TUI_ATTR(now-s_sonde_labels[i].us < 300000000 ? TUI_YELLOW|TUI_BRIGHT : LS_DIM_FG,TUI_BLACK),false,
             map_object_key(5,map_label_key(s_sonde_labels[i].serial,0)),MAP_LABEL_RIGHT);
+        hit_label(HIT_KIT|MK_SONDE,(uint32_t)i,s_sonde_labels[i].lat,s_sonde_labels[i].lon);
     }
 }
 
@@ -2954,6 +3288,7 @@ static void drone_canvas(tui_rect a, int pw, int ph, int64_t now)
         ls_ink_line(dx, dy + 3, dx - 2, dy, attr, 5, 0);
         if (now - d->location_us < 2500000) ping_ring(dx, dy, attr, 2000);
         claim_dots(dx, dy, 3, a.w, a.h);
+        hit_add(a.x + dx / 2, a.y + dy / 3, HIT_KIT | MK_DRONE, (uint32_t)i, d->lat, d->lon);
     }
 }
 static void drone_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
@@ -2967,15 +3302,18 @@ static void drone_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
         const char *id = d->uas_id[0] ? d->uas_id : d->self_id[0] ? d->self_id : "DRONE";
         char name[16], high[16];
         snprintf(name, sizeof(name), "%.12s", id);
-        if (d->height_m > -999.0f && d->height_m < 9999.0f) snprintf(high, sizeof(high), "%dm", (int)lroundf(d->height_m));
+        if (d->height_m > -999.0f && d->height_m < 9999.0f)
+            snprintf(high, sizeof(high), ls_units_imperial() ? "%dft" : "%dm", (int)lroundf(d->height_m * (ls_units_imperial() ? 3.28084f : 1)));
         else snprintf(high, sizeof(high), "DRONE");
         place_label_key(sf, a, dx / 2, dy / 3, 3, name, high, TUI_ATTR(drone_hue(d, now), TUI_BLACK), false,
                         map_object_key(9, map_label_key(id, 0)), MAP_LABEL_RIGHT);
+        hit_label(HIT_KIT | MK_DRONE, (uint32_t)i, d->lat, d->lon);
     }
 }
 
 /* Vessel positions expire independently of static identity reports. */
 static EXT_RAM_BSS_ATTR ais_vessel_t s_ais_points[AIS_VESSELS];
+LS_PLAIN_STATIC(s_ais_points);
 static int s_ais_count;
 static const pt_t SHAPE_VESSEL[] = { { 0, -3.5f }, { 1.8f, -0.8f }, { 1.8f, 2.8f }, { 0, 2.8f } };
 static uint8_t ais_hue(const ais_vessel_t *p, int64_t now)
@@ -3019,6 +3357,7 @@ static void ais_canvas(tui_rect a, int pw, int ph, int64_t now)
         else silhouette(dx, dy, SIL(SHAPE_DIAMOND), 0, 1, attr, 7);
         if (now-p->heard_us < 2500000) ping_ring(dx, dy, attr, 2000);
         claim_dots(dx, dy, 4, a.w, a.h);
+        hit_add(a.x + dx / 2, a.y + dy / 3, HIT_KIT | MK_SHIP, (uint32_t)i, p->lat, p->lon);
     }
 }
 static void ais_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
@@ -3034,6 +3373,7 @@ static void ais_text(tui_surface *sf, tui_rect a, int pw, int ph, int64_t now)
         place_label_key(sf, a, dx/2, dy/3, 3, p->name[0] ? p->name : mmsi, NULL,
                     TUI_ATTR(ais_hue(p, now), TUI_BLACK), false,
                     map_object_key(4,p->mmsi),MAP_LABEL_RIGHT);
+        hit_label(HIT_KIT | MK_SHIP, (uint32_t)i, p->lat, p->lon);
     }
 }
 
@@ -3093,15 +3433,77 @@ static void node_symbol(int cx, int cy, uint8_t type, uint8_t attr, uint8_t prio
 static bool s_node_compact[LS_MESH_MAX_PEERS];
 
 static EXT_RAM_BSS_ATTR ls_node_t s_mapn[LS_NODES_MAX];
+LS_PLAIN_STATIC(s_mapn);
 static EXT_RAM_BSS_ATTR ls_extnode_t s_marks[LS_EXTNODES_MAX];
 static EXT_RAM_BSS_ATTR uint64_t s_live_ids[LS_MESH_MAX_PEERS];
 static int s_nmapn, s_nmarks;
 static uint32_t s_mapn_rev = UINT32_MAX;
 
+static EXT_RAM_BSS_ATTR ls_map_layer reports;
+static uint64_t selected_report;
+static uint8_t selected_source;
+
+#if CONFIG_LS_DEV_CONSOLE
+/* Cumulative 25 us buckets for the offline board replay. */
+static EXT_RAM_BSS_ATTR atomic_uint report_cost[81];
+static atomic_uint first_report_ms, latest_report_ms;
+static uint32_t report_revision;
+static uint32_t report_draw_us;
+static atomic_uint report_parts[3];
+#define REPORT_TIME(action) do { int64_t start_=esp_timer_get_time(); action; \
+    report_draw_us+=(uint32_t)(esp_timer_get_time()-start_); } while(0)
+#else
+#define REPORT_TIME(action) do { action; } while(0)
+#endif
+
+static int report_for(uint8_t source,uint64_t id)
+{
+    for(int i=0;i<reports.count;i++) {
+        const lap_observation_t *r=&reports.point[i].sample;
+        if(r->source==source && r->reporter==id) return i;
+    }
+    return -1;
+}
+
+static const char *save_or_say(void);
 static void nodes_prepare(void)
 {
-    s_npeers = ls_mesh_peers(s_map_peers, LS_MESH_MAX_PEERS);
-    if (s_npeers < 0) s_npeers = 0;
+#if CONFIG_LS_DEV_CONSOLE
+    report_draw_us=0;
+#endif
+    REPORT_TIME(ls_map_layer_refresh(&reports));
+#if CONFIG_LS_DEV_CONSOLE
+    if(reports.count) report_parts[0]+=report_draw_us;
+#endif
+    if(s_sel==SEL_REPORT && (s_sel_index=report_for(selected_source,selected_report))<0) select_none();
+#if MAP_NYC
+    /* The isolated scene must not inherit the four inbox demo peers,
+       even though none of them lands inside the Midtown viewport. */
+    if(ny_scene==2) {
+        s_npeers=s_nmarks=s_nmapn=0;
+        s_mapn_rev=UINT32_MAX-2;
+        return;
+    }
+    if(ny_scene==1) {
+        s_npeers=s_nmarks=0;
+        if(s_mapn_rev!=UINT32_MAX-1) {
+            s_mapn_rev=UINT32_MAX-1;
+            s_nmapn=0;
+            for(int i=0;i<60;i++) {
+                if(!ny_nodes[i].located) continue;
+                ls_node_t *p=s_mapn+s_nmapn++;
+                *p=(ls_node_t){.net=i%2?LS_NODE_NET_MESHCORE:LS_NODE_NET_MESHTASTIC,
+                    .id=((uint64_t)(i+1)<<32)|(i+1),.flags=LS_NODE_F_POS,.seq=1,.rssi_tenths=LS_NODE_SIG_UNKNOWN,
+                    .lat_e7=ny_nodes[i].lat,.lon_e7=ny_nodes[i].lon,.hops=ny_nodes[i].hops,
+                    .heard_us=esp_timer_get_time()-ny_nodes[i].age*1000000LL};
+                memcpy(p->name,ny_nodes[i].name,sizeof ny_nodes[i].name);
+            }
+        }
+        return;
+    }
+#endif
+    int n = ls_mesh_peers_snapshot(s_map_peers, LS_MESH_MAX_PEERS);
+    if (n >= 0) s_npeers = n;
     for (int i = 0; i < s_npeers; i++) s_live_ids[i] = ls_node_id_from_hex(s_map_peers[i].id);
     const uint32_t rev = ls_nodes_rev();
     if (rev != s_mapn_rev) {
@@ -3113,6 +3515,7 @@ static void nodes_prepare(void)
 
 static bool mapn_live(const ls_node_t *n)
 {
+    if (n->net==LS_NODE_NET_MESHTASTIC && report_for(LAP_OBS_MT,n->id)>=0) return true;
     if (n->net != LS_NODE_NET_MESHCORE) return false;
     for (int i = 0; i < s_npeers; i++)
         if (s_live_ids[i] == n->id && s_map_peers[i].has_loc) return true;
@@ -3147,6 +3550,11 @@ static void ext_dot(tui_rect a, int pw, int ph, bool have_rx, int rdx, int rdy,
     if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return;
     int dx, dy;
     px_dot(fx, fy, &dx, &dy);
+    if(s_map_crowded) {
+        if(fx>=0 && fy>=0 && fx<pw && fy<ph)
+            ls_ink_dot(dx,dy,TUI_ATTR(ext_hue(colour,age),TUI_BLACK),6);
+        return;
+    }
     if (layer(L_LINKS) && have_rx && age < 600)
         ls_ink_line(rdx, rdy, dx, dy, TUI_ATTR(colour, TUI_BLACK), 1, 1);
     if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) return;
@@ -3156,18 +3564,46 @@ static void ext_dot(tui_rect a, int pw, int ph, bool have_rx, int rdx, int rdy,
     claim_dots(dx, dy, compact ? 2 : 3, a.w, a.h);
 }
 
+/* The node directory changes on publication. Share its projection
+ * between canvas and labels, including positions outside the viewport. */
+static EXT_RAM_BSS_ATTR struct { int16_t dx,dy; uint16_t index,age; } visible[LS_NODES_MAX];
+static int nvisible;
 static void ext_canvas(tui_rect a, int pw, int ph, bool have_rx, int rdx, int rdy)
 {
     for (int i = 0; i < s_nmarks; i++) {
         const ls_extnode_t *n = &s_marks[i];
-        if (n->has_pos) ext_dot(a, pw, ph, have_rx, rdx, rdy, n->lat, n->lon, TUI_GREEN, 0, mark_age(n));
+        if (!n->has_pos) continue;
+        ext_dot(a, pw, ph, have_rx, rdx, rdy, n->lat, n->lon, TUI_GREEN, 0, mark_age(n));
+        int cx, cy;
+        if (map_cell_of(n->lat, n->lon, a, pw, ph, &cx, &cy)) hit_add(a.x + cx, a.y + cy, HIT_KIT | MK_HEARD, (uint32_t)i, n->lat, n->lon);
     }
-    for (int i = 0; i < s_nmapn; i++) {
-        const ls_node_t *n = &s_mapn[i];
-        if (mapn_live(n)) continue;
-        const uint8_t role = n->role <= LS_NODE_ROLE_SENSOR ? n->role : 0;
-        ext_dot(a, pw, ph, have_rx, rdx, rdy, n->lat_e7 / 1e7, n->lon_e7 / 1e7, net_colour(n->net), role,
-                ls_nodes_age_s(n));
+    static EXT_RAM_BSS_ATTR projection_key view;
+    if(!same_projection(&view,pw,ph,s_mapn_rev)) {
+        nvisible=0;
+        for(int i=0;i<s_nmapn;i++) {
+            const ls_node_t *n=s_mapn+i;
+            double x,y;
+            if(!frame_px(n->lat_e7/1e7,n->lon_e7/1e7,pw,ph,&x,&y) ||
+               x<0 || y<0 || x>=pw || y>=ph) continue;
+            int dx,dy;
+            px_dot(x,y,&dx,&dy);
+            visible[nvisible].index=i;
+            visible[nvisible].dx=dx;
+            visible[nvisible++].dy=dy;
+        }
+    }
+    for(int i=0;i<nvisible;i++) {
+        const ls_node_t *n=s_mapn+visible[i].index;
+        if(mapn_live(n)) continue;
+        uint32_t age=ls_nodes_age_s(n);
+        visible[i].age=age>65535?65535:age;
+        hit_add(a.x+visible[i].dx/2,a.y+visible[i].dy/3,HIT_KIT|MK_NODE,visible[i].index,n->lat_e7/1e7,n->lon_e7/1e7);
+        if(s_map_crowded) {
+            ls_ink_dot(visible[i].dx,visible[i].dy,TUI_ATTR(ext_hue(net_colour(n->net),age),TUI_BLACK),6);
+            continue;
+        }
+        const uint8_t role=n->role<=LS_NODE_ROLE_SENSOR?n->role:0;
+        ext_dot(a,pw,ph,have_rx,rdx,rdy,n->lat_e7/1e7,n->lon_e7/1e7,net_colour(n->net),role,age);
     }
 }
 
@@ -3175,6 +3611,7 @@ static void ext_label(tui_surface *sf, tui_rect a, int pw, int ph, double lat, d
                       const char *l1, const char *l2, const char *key, uint8_t attr)
 {
     double fx, fy;
+    s_label_rect = tui_rect_make(0, -1, 0, 0);
     if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return;
     if (fx < 0 || fy < 0 || fx >= pw || fy >= ph) return;
     int dx, dy;
@@ -3185,6 +3622,7 @@ static void ext_label(tui_surface *sf, tui_rect a, int pw, int ph, double lat, d
 
 static void ext_text(tui_surface *sf, tui_rect a, int pw, int ph)
 {
+    int budget=a.w*a.h/800+1;
     char l1[26], l2[40], ago[12], key[24];
     for (int i = 0; i < s_nmarks; i++) {
         const ls_extnode_t *n = &s_marks[i];
@@ -3193,10 +3631,22 @@ static void ext_text(tui_surface *sf, tui_rect a, int pw, int ph)
         snprintf(l2, sizeof(l2), "%s", n->src);
         snprintf(key, sizeof(key), "wp%08lx", (unsigned long)n->id);
         ext_label(sf, a, pw, ph, n->lat, n->lon, l1, l2, key, TUI_ATTR(ext_hue(TUI_GREEN, mark_age(n)), TUI_BLACK));
+        hit_label(HIT_KIT | MK_HEARD, (uint32_t)i, n->lat, n->lon);
     }
-    for (int i = 0; i < s_nmapn; i++) {
-        const ls_node_t *n = &s_mapn[i];
-        if (mapn_live(n)) continue;
+    for(int i=0;i<nvisible;i++) {
+        const ls_node_t *n=s_mapn+visible[i].index;
+        if(mapn_live(n)) continue;
+        if(s_map_crowded) {
+            if(budget--<=0) { LIVE_COUNT(live_wanted++); continue; }
+            if(n->name[0]) {
+                uint32_t id=(uint32_t)(n->id+31*(n->id>>32));
+                place_label_key(sf,a,visible[i].dx/2,visible[i].dy/3,2,n->name,NULL,
+                    TUI_ATTR(ext_hue(net_colour(n->net),visible[i].age),TUI_BLACK),false,
+                    map_object_key(40+n->net,id),MAP_LABEL_RIGHT);
+                hit_label(HIT_KIT|MK_NODE,visible[i].index,n->lat_e7/1e7,n->lon_e7/1e7);
+                continue;
+            }
+        }
         const uint32_t age = ls_nodes_age_s(n);
         if (n->name[0]) snprintf(l1, sizeof(l1), "%.12s", n->name);
         else if (n->short_name[0]) snprintf(l1, sizeof(l1), "%.8s", n->short_name);
@@ -3214,6 +3664,120 @@ static void ext_text(tui_surface *sf, tui_rect a, int pw, int ph)
         else snprintf(key, sizeof(key), "%s%016llx", ls_node_net_tag(n->net), (unsigned long long)n->id);
         ext_label(sf, a, pw, ph, n->lat_e7 / 1e7, n->lon_e7 / 1e7, l1, l2, key,
                   TUI_ATTR(ext_hue(net_colour(n->net), age), TUI_BLACK));
+        hit_label(HIT_KIT | MK_NODE, visible[i].index, n->lat_e7 / 1e7, n->lon_e7 / 1e7);
+    }
+}
+
+static uint32_t report_age(const ls_obs_point *p)
+{
+    return ((uint32_t)(esp_timer_get_time()/1000)-p->received_ms)/1000;
+}
+
+/* A ring belongs to a reporting receiver, not to the device it heard.
+   Cycle coincident reports by tapping the same point. Keep the selected
+   member's own name and anchor even inside a cluster. */
+static void report_project(tui_rect a,int pw,int ph)
+{
+    static EXT_RAM_BSS_ATTR struct {
+        unsigned revision;
+        int pw,ph,w,h,sy;
+        double lat,lon,world;
+    } last;
+    double lat0,lon0,world=world_px();
+    ls_map_get_center(&lat0,&lon0);
+    int sy=sub_y();
+    if(last.revision==reports.revision && last.pw==pw && last.ph==ph &&
+       last.w==a.w && last.h==a.h && last.sy==sy &&
+       last.lat==lat0 && last.lon==lon0 && last.world==world) return;
+    last.revision=reports.revision;
+    last.pw=pw; last.ph=ph; last.w=a.w; last.h=a.h; last.sy=sy;
+    last.lat=lat0; last.lon=lon0; last.world=world;
+    for(int i=0;i<reports.count;i++) {
+        const ls_obs_point *p=&reports.point[i];
+        const lap_observation_t *r=&p->sample;
+        reports.pin[i].members=0;
+        if(r->source==LAP_OBS_MC && !(r->flags&LAP_OBS_REPLAY)) continue; /* native peer symbol */
+        int x,y;
+        double lat=r->lat_e7/1e7,lon=r->lon_e7/1e7;
+        if(!map_cell_of(lat,lon,a,pw,ph,&x,&y)) continue;
+        reports.pin[i].x=x; reports.pin[i].y=y; reports.pin[i].next=i;
+        int j=0;
+        for(;j<i;j++) if(reports.pin[j].members && reports.pin[j].x==x && reports.pin[j].y==y) break;
+        if(j<i) {
+            reports.pin[i].next=reports.pin[j].next;
+            reports.pin[j].next=i;
+            reports.pin[j].members++;
+            continue;
+        }
+        reports.pin[i].members=1;
+        reports.pin[i].lat=lat;
+        reports.pin[i].lon=lon;
+    }
+}
+
+static void report_canvas(tui_rect a,int pw,int ph)
+{
+    if(!layer(L_MESH) || !reports.count) return;
+    report_project(a,pw,ph);
+    for(int i=0;i<reports.count;i++) {
+        if(!reports.pin[i].members) continue;
+        int x=reports.pin[i].x,y=reports.pin[i].y;
+        int dx=x*2+1,dy=y*3+1;
+        uint8_t colour=TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK);
+        if(s_map_crowded && s_sel!=SEL_REPORT && reports.pin[i].members==1) {
+            ls_ink_dot(dx,dy,colour,7);
+            ls_ink_dot(dx,dy-1,colour,7);
+        } else {
+            node_symbol(dx,dy,LS_MESH_ROLE_SENSOR,colour,7,1.0);
+            claim_dots(dx,dy,3,a.w,a.h);
+        }
+        hit_add(a.x+x,a.y+y,HIT_REPORT,i,reports.pin[i].lat,reports.pin[i].lon);
+    }
+}
+
+static void report_text(tui_surface *sf,tui_rect a,bool priority,const ls_weather *weather)
+{
+    if(!layer(L_MESH)) return;
+    int budget=a.w*a.h/1100+1;
+    for(int i=0;i<reports.count;i++) {
+        if(!reports.pin[i].members) continue;
+        int j=i;
+        do {
+            if(s_sel==SEL_REPORT && s_sel_index==j) break;
+            j=reports.pin[j].next;
+        } while(j!=i);
+        if(priority!=(s_sel==SEL_REPORT && s_sel_index==j)) continue;
+        const ls_obs_point *p=&reports.point[j];
+        const lap_observation_t *r=&p->sample;
+        /* A placed WX label identifies the same station. Preserve the
+           report's hit target, selected card and multi-reporter clusters. */
+        if(weather && !priority && reports.pin[i].members==1 && r->source==LAP_OBS_BEAM &&
+           weather->captioned(r->reporter)) continue;
+        bool compact=s_map_crowded && !priority && reports.pin[i].members==1;
+        if(compact && budget--<=0) { LIVE_COUNT(live_wanted++); continue; }
+        unsigned seconds=report_age(p);
+        bool stale=seconds+r->fix_age>15 && !(r->flags&LAP_OBS_FIXED);
+        ls_report_caption *cap=&reports.caption[j];
+        if(!cap->label[0] || cap->revision!=reports.revision || cap->seconds!=seconds ||
+           cap->members!=reports.pin[i].members || cap->selected!=priority) {
+            cap->revision=reports.revision;
+            cap->seconds=seconds;
+            cap->members=reports.pin[i].members;
+            cap->selected=priority;
+            char age[12];
+            age_words(age,sizeof(age),seconds);
+            if(cap->members>1 && !priority)
+                snprintf(cap->label,sizeof(cap->label),"+%d NODES",cap->members);
+            else snprintf(cap->label,sizeof(cap->label),"%.11s",r->name[0]?r->name:"NODE");
+            snprintf(cap->detail,sizeof(cap->detail),"%s %s",stale?"STALE":r->error_m?"GPS":"REPORTED",age);
+        }
+        uint8_t attr=priority ? TUI_ATTR(TUI_BLACK,TUI_CYAN|TUI_BRIGHT) :
+                       TUI_ATTR(stale?TUI_YELLOW:TUI_CYAN|TUI_BRIGHT,TUI_BLACK);
+        s_cluster_caption=!priority && cap->members>1;
+        place_label_key(sf,a,reports.pin[i].x,reports.pin[i].y,3,cap->label,compact && !stale?NULL:cap->detail,attr,priority,
+                        map_object_key(32+r->source,(uint32_t)r->reporter),MAP_LABEL_RIGHT);
+        s_cluster_caption=false;
+        hit_label(HIT_REPORT,i,reports.pin[i].lat,reports.pin[i].lon);
     }
 }
 
@@ -3255,10 +3819,10 @@ static void nodes_canvas(tui_rect a, int pw, int ph)
     }
 }
 
-static void nodes_text(tui_surface *sf, tui_rect a, int pw, int ph)
+static void nodes_text(tui_surface *sf, tui_rect a, int pw, int ph, bool priority)
 {
     if (!layer(L_MESH)) return;
-    ext_text(sf, a, pw, ph);
+    if (!priority) ext_text(sf, a, pw, ph);
     for (int i = 0; i < s_npeers; i++) {
         const ls_mesh_peer_t *p = &s_map_peers[i];
         if (!p->has_loc) continue;
@@ -3269,6 +3833,7 @@ static void nodes_text(tui_surface *sf, tui_rect a, int pw, int ph)
         px_dot(fx, fy, &dx, &dy);
         const uint32_t age = node_age(p);
         const bool selected = s_sel == SEL_NODE && !strcmp(p->id, s_sel_node);
+        if (selected != priority) continue;
         char l1[LS_MESH_PEER_NAME], l2[24], ago[12];
         if (p->name[0]) snprintf(l1, sizeof(l1), "%.12s", p->name);
         else snprintf(l1, sizeof(l1), "%.8s", p->id);
@@ -3346,11 +3911,8 @@ static void receiver_text(tui_surface *sf, tui_rect a, int pw, int ph)
         map_object_key(8,2),MAP_LABEL_RIGHT);
 }
 
-static double s_ring_nm;
-
 static void rings_canvas(tui_surface *sf, tui_rect a, int pw, int ph, bool text)
 {
-    s_ring_nm = 0;
     if(text && layer(L_NOLABEL)) return;
     if (!layer(L_RINGS)) return;
     double lat, lon;
@@ -3359,12 +3921,13 @@ static void rings_canvas(tui_surface *sf, tui_rect a, int pw, int ph, bool text)
     if (!frame_px(lat, lon, pw, ph, &fx, &fy)) return;
     const double mpp = frame_mpp();
     if (!(mpp > 0)) return;
-    const double half_nm = (pw > ph ? pw : ph) / 2.0 * mpp / LS_GEO_M_PER_NM;
+    const bool miles = ls_units_imperial();
+    const double unit = miles ? LS_GEO_M_PER_MILE : 1000;
+    const double half = (pw > ph ? pw : ph) / 2.0 * mpp / unit;
     static const double NICE[] = { 0.25, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250 };
     double step = NICE[0];
     for (unsigned i = 0; i < sizeof(NICE) / sizeof(NICE[0]); i++)
-        if (NICE[i] <= half_nm / 3.0) step = NICE[i];
-    s_ring_nm = step;
+        if (NICE[i] <= half / 2.0) step = NICE[i];
     /* The farthest corner: a ring past it has no dot on the map, and each
        costs up to 1200 plotting steps (the old bound, the whole diagonal
        plus the offset, plotted ~half the rings for nothing). */
@@ -3374,16 +3937,15 @@ static void rings_canvas(tui_surface *sf, tui_rect a, int pw, int ph, bool text)
     px_dot(fx, fy, &dx, &dy);
     const uint8_t at = radar_attr();
     for (int k = 1; k <= 12; k++) {
-        const double r_px = k * step * LS_GEO_M_PER_NM / mpp;
+        const double r_px = k * step * unit / mpp;
         if (r_px > diag) break;
-        const int rx = (int)lround(r_px * 2.0 / SUB_X), ry = (int)lround(r_px * 3.0 / sub_y());
+        const int rx = (int)lround(r_px * 2.0 / sub_x()), ry = (int)lround(r_px * 3.0 / sub_y());
         if (!text) {
             ls_ink_ellipse(dx, dy, rx, ry, at, 1, -3);
             continue;
         }
         char lab[12];
-        if (step < 1) snprintf(lab, sizeof(lab), "%.2gnm", k * step);
-        else snprintf(lab, sizeof(lab), "%.0fnm", k * step);
+        snprintf(lab, sizeof(lab), "%g %s", k * step, miles ? "mi" : "km");
         const int n = (int)strlen(lab);
         const int cx = dx / 2 - n / 2, cy = (dy - ry) / 3;
         if (cx >= 0 && cx + n <= a.w && cy >= 0 && cy < a.h && box_free(cx, cx + n - 1, cy)) {
@@ -3419,8 +3981,8 @@ static void cover_update(void)
         s_cover_epoch=now;
         s_cover_lat = lat; s_cover_lon = lon; s_cover_max = 0;
     }
-    for (int slot = 0; slot < ADSB_MAX_TRACKED; slot++) {
-        const adsb_aircraft_t *ac = adsb_state_get(slot);
+    for (int slot = 0; slot < MAP_AIR_COUNT; slot++) {
+        const adsb_aircraft_t *ac = map_air(slot);
         if (!ac || !ac->active || !ac->pos_valid || ac->rebroadcast ||
             ac->pos_ts_us<=s_cover_epoch || ac->pos_ts_us>now ||
             now-ac->pos_ts_us>AIRCRAFT_SHOW_US) continue;
@@ -3561,7 +4123,7 @@ static void marks_canvas(tui_rect a, int pw, int ph, int64_t now)
     if (open) sketch_canvas(open, pw, ph, true);
 }
 
-static void marks_text(tui_surface *sf, tui_rect a, int pw, int ph)
+static void marks_text(tui_surface *sf, tui_rect a, int pw, int ph, bool priority)
 {
     if (!layer(L_MARKS)) return;
     for (int i = 0; i < ls_marks_count(); i++) {
@@ -3569,8 +4131,9 @@ static void marks_text(tui_surface *sf, tui_rect a, int pw, int ph)
         int cx, cy;
         if (!map_cell_of(m->lat, m->lon, a, pw, ph, &cx, &cy)) continue;
         const uint8_t hue = (m->origin.received ? TUI_MAGENTA|TUI_BRIGHT : mark_hue(m->icon));
-        glass(sf, a, a.x + cx, a.y + cy, ls_mark_icon_char(m->icon), TUI_ATTR(hue, TUI_BLACK));
         const bool sel = s_sel == SEL_MARK && s_sel_index == i;
+        if (sel != priority) continue;
+        glass(sf, a, a.x + cx, a.y + cy, ls_mark_icon_char(m->icon), TUI_ATTR(hue, TUI_BLACK));
         place_label_key(sf, a, cx, cy, 3, m->name, NULL,
                     sel ? TUI_ATTR(TUI_BLACK, hue) : TUI_ATTR(hue, TUI_BLACK), sel,map_object_key(6,m->id),MAP_LABEL_RIGHT);
         hit_label(HIT_MARK, (uint32_t)i, m->lat, m->lon);
@@ -3581,12 +4144,15 @@ static void marks_text(tui_surface *sf, tui_rect a, int pw, int ph)
         int cx, cy;
         if (!map_cell_of(s->lat[s->n - 1], s->lon[s->n - 1], a, pw, ph, &cx, &cy)) continue;
         char len[24];
-        snprintf(len, sizeof(len), "%.2fmi", ls_sketch_length_m(s) / LS_GEO_M_PER_MILE);
+        const bool miles = ls_units_imperial();
+        snprintf(len, sizeof(len), "%.2f%s", ls_sketch_length_m(s) / (miles ? LS_GEO_M_PER_MILE : 1000), miles ? "mi" : "km");
         const bool sel = s_sel == SEL_LINE && s_sel_index == i;
+        if (sel != priority) continue;
         place_label_key(sf, a, cx, cy, 2, s->name, len,
                     sel ? TUI_ATTR(TUI_BLACK, s->hue | TUI_BRIGHT) : TUI_ATTR(s->origin.received ? TUI_MAGENTA|TUI_BRIGHT : s->hue | TUI_BRIGHT, TUI_BLACK), sel,map_object_key(7,s->id),MAP_LABEL_RIGHT);
         hit_label(HIT_LINE, (uint32_t)i, s->lat[s->n - 1], s->lon[s->n - 1]);
     }
+    if (priority) return;
     double tlat, tlon;
     char tname[24];
     if (ls_compass_target(&tlat, &tlon, tname, sizeof(tname))) {
@@ -3605,7 +4171,7 @@ static void marks_text(tui_surface *sf, tui_rect a, int pw, int ph)
 /* Something worth finding that is not in view gets an arrow on the edge of
    the pane pointing at it, with its name and how far. Tapping the arrow
    goes there. */
-typedef struct { double fx, fy, lat, lon; uint8_t kind; uint32_t id; char name[12]; uint8_t hue; } edge_t;
+typedef struct { double fx, fy, lat, lon, ex, ey; uint8_t kind; uint32_t id; char name[12]; uint8_t hue, count; int squawk; bool priority; } edge_t;
 #define EDGES_MAX 8
 EXT_RAM_BSS_ATTR static edge_t s_edges[EDGES_MAX];
 static int    s_nedges;
@@ -3616,6 +4182,8 @@ static void edge_add(double fx, double fy, double lat, double lon, uint8_t kind,
     if (s_nedges >= EDGES_MAX) return;
     edge_t *e = &s_edges[s_nedges++];
     e->fx = fx; e->fy = fy; e->lat = lat; e->lon = lon; e->kind = kind; e->id = id; e->hue = hue;
+    e->squawk=0;
+    e->priority=true;
     snprintf(e->name, sizeof(e->name), "%.10s", name);
 }
 
@@ -3624,9 +4192,10 @@ static void edges_collect(int pw, int ph)
     s_nedges = 0;
     /* The selection always, then the nearest aircraft out of view. */
     if (s_sel == SEL_AIR) {
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
+        for(int k=0;k<tracks.nout;k++) {
+            int s=tracks.outside[k];
             const air_view_t *v = &s_air[s];
-            const adsb_aircraft_t *ac = adsb_state_get(s);
+            const adsb_aircraft_t *ac = map_air(s);
             if (v->on && !v->inside && adsb_state_key(ac) == s_sel_icao)
                 edge_add(v->fx, v->fy, v->lat, v->lon, HIT_AIR, adsb_state_key(ac),
                          ac->callsign[0] ? ac->callsign : "selected", TUI_WHITE | TUI_BRIGHT);
@@ -3636,6 +4205,14 @@ static void edges_collect(int pw, int ph)
         double fx, fy;
         if (m && frame_px(m->lat, m->lon, pw, ph, &fx, &fy) && (fx < 0 || fy < 0 || fx >= pw || fy >= ph))
             edge_add(fx, fy, m->lat, m->lon, HIT_MARK, (uint32_t)s_sel_index, m->name, (m->origin.received ? TUI_MAGENTA|TUI_BRIGHT : mark_hue(m->icon)));
+    } else if (s_sel == SEL_LINE) {
+        const ls_sketch_t *line=ls_sketch_at(s_sel_index);
+        double fx,fy;
+        if(line && line->n>=2) {
+            int i=line->n-1;
+            if(frame_px(line->lat[i],line->lon[i],pw,ph,&fx,&fy) && (fx<0 || fy<0 || fx>=pw || fy>=ph))
+                edge_add(fx,fy,line->lat[i],line->lon[i],HIT_LINE,s_sel_index,line->name,line->hue);
+        }
     } else if (s_sel == SEL_NODE) {
         for (int i = 0; i < s_npeers; i++) {
             const ls_mesh_peer_t *p = &s_map_peers[i];
@@ -3648,26 +4225,26 @@ static void edges_collect(int pw, int ph)
         }
     }
     if (!layer(L_AIR)) return;
-    for (int k = 0; k < 4; k++) {
-        int best = -1;
-        double best_d = 0;
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
-            const air_view_t *v = &s_air[s];
-            if (!v->on || v->inside || !v->fresh) continue;
-            const adsb_aircraft_t *ac = adsb_state_get(s);
-            bool dup = false;
-            for (int e = 0; e < s_nedges; e++) if (s_edges[e].kind == HIT_AIR && s_edges[e].id == adsb_state_key(ac)) dup = true;
-            if (dup) continue;
-            const double d = hypot(v->fx - pw / 2.0, v->fy - ph / 2.0);
-            if (best < 0 || d < best_d) { best = s; best_d = d; }
-        }
-        if (best < 0) break;
-        const adsb_aircraft_t *ac = adsb_state_get(best);
+    for (int k=0;k<tracks.nout && s_nedges<EDGES_MAX;k++) {
+        int i=tracks.outside[k];
+        const air_view_t *v=&s_air[i];
+        if(!v->on || v->inside || !v->emergency) continue;
+        const adsb_aircraft_t *ac=map_air(i);
+        if(s_sel!=SEL_AIR || s_sel_icao!=adsb_state_key(ac))
+            edge_add(v->fx,v->fy,v->lat,v->lon,HIT_AIR,adsb_state_key(ac),
+                     ac->callsign[0]?ac->callsign:"EMERG",TUI_RED|TUI_BRIGHT);
+        s_edges[s_sel==SEL_AIR && s_sel_icao==adsb_state_key(ac)?0:s_nedges-1].squawk=v->squawk;
+    }
+    /* The rest as a count at the side they are off, pointing at the nearest
+       of them; a tap goes to that one. */
+    for (int i = 0; i < 4 && s_nedges < EDGES_MAX; i++) {
+        if (!away[i].n) continue;
+        const air_view_t *v = &s_air[away[i].slot];
         char name[12];
-        if (ac->callsign[0]) snprintf(name, sizeof(name), "%.8s", ac->callsign);
-        else snprintf(name, sizeof(name), "%06lX", (unsigned long)ac->icao);
-        edge_add(s_air[best].fx, s_air[best].fy, s_air[best].lat, s_air[best].lon, HIT_AIR, adsb_state_key(ac),
-                 name, air_band(ac->altitude) | TUI_BRIGHT);
+        snprintf(name, sizeof name, "%d AIR", away[i].n);
+        edge_add(v->fx, v->fy, v->lat, v->lon, HIT_AIR, adsb_state_key(map_air(away[i].slot)), name, TUI_YELLOW);
+        s_edges[s_nedges - 1].priority = false;
+        s_edges[s_nedges - 1].count = (uint8_t)(i + 1);
     }
 }
 
@@ -3690,9 +4267,16 @@ static void edge_point(int pw, int ph, double fx, double fy, double margin, doub
 static void edges_canvas(tui_rect a, int pw, int ph)
 {
     for (int i = 0; i < s_nedges; i++) {
-        const edge_t *e = &s_edges[i];
+        edge_t *e = &s_edges[i];
         double ex, ey;
-        edge_point(pw, ph, e->fx, e->fy, 2.0 * SUB_X, &ex, &ey);
+        edge_point(pw, ph, e->fx, e->fy, 2.0 * sub_x(), &ex, &ey);
+        /* Two that way: the second stands beside the first, not on it. */
+        for (int j = 0; j < i; j++) {
+            if (fabs(ex - s_edges[j].ex) >= 12 * sub_x() || fabs(ey - s_edges[j].ey) >= 4 * sub_y()) continue;
+            if (ex < 3 * sub_x() || ex > pw - 3 * sub_x()) ey = s_edges[j].ey + (ey > ph / 2.0 ? -4 : 4) * sub_y();
+            else ex = s_edges[j].ex + (ex > pw / 2.0 ? -12 : 12) * sub_x();
+        }
+        e->ex = ex; e->ey = ey;
         int tx, ty;
         px_dot(ex, ey, &tx, &ty);
         const double ang = atan2(e->fy - ph / 2.0, e->fx - pw / 2.0);
@@ -3708,25 +4292,29 @@ static void edges_canvas(tui_rect a, int pw, int ph)
     }
 }
 
-static void edges_text(tui_surface *sf, tui_rect a, int pw, int ph)
+static void edges_text(tui_surface *sf, tui_rect a, int pw, int ph, bool priority)
 {
     double rlat = 0, rlon = 0, clat = 0, clon = 0;
     const bool have_rx = receiver_at(&rlat, &rlon, NULL);
     ls_map_get_center(&clat, &clon);
     for (int i = 0; i < s_nedges; i++) {
         const edge_t *e = &s_edges[i];
-        double ex, ey;
-        edge_point(pw, ph, e->fx, e->fy, 2.0 * SUB_X, &ex, &ey);
-        const int cx = (int)(ex / SUB_X), cy = (int)(ey / sub_y());
+        if (e->priority != priority) continue;
+        const double ex = e->ex, ey = e->ey;
+        const int cx = (int)(ex / sub_x()), cy = (int)(ey / sub_y());
         char dist[24];
         range_words(dist, sizeof(dist), have_rx ? rlat : clat, have_rx ? rlon : clon, e->lat, e->lon);
         char *sp = strchr(dist, ' ');
         if (sp && strchr(sp + 1, ' ')) *strchr(sp + 1, ' ') = 0;   /* "12nm NE" */
-        uint32_t identity=e->id;
+        uint32_t identity=e->count ? e->count : e->id;
         if(e->kind==HIT_NODE && e->id<(uint32_t)s_npeers)
             identity=map_label_key(s_map_peers[e->id].id,0);
-        place_label_key(sf, a, cx, cy, 3, e->name, dist, TUI_ATTR(e->hue, TUI_BLACK), false,
-            map_object_key(16+e->kind,identity),MAP_LABEL_RIGHT);
+        if (e->squawk) snprintf(dist,sizeof(dist),"SQ%04d",e->squawk);
+        tui_rect in = a;
+        in.w -= 2;                                       /* clear of the glass's edge */
+        place_label_key(sf, in, cx, cy, 3, e->name, e->count ? NULL : dist,
+            e->squawk ? TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_RED) : TUI_ATTR(e->hue, TUI_BLACK), priority,
+            map_object_key(e->count ? 48 : 16+e->kind,identity),cx > a.w / 2 ? MAP_LABEL_LEFT : MAP_LABEL_RIGHT);
         hit_label((uint8_t)(e->kind | HIT_EDGE), e->id, e->lat, e->lon);
     }
 }
@@ -3735,14 +4323,15 @@ static void edges_text(tui_surface *sf, tui_rect a, int pw, int ph)
  * Only absent identities are evicted; changing a view cannot reset dwell. */
 static void live_labels_begin(bool preview) {
     map_sticky_begin(s_live_history);
-    const int64_t now=esp_timer_get_time();
-    for(int i=0;i<ADSB_MAX_TRACKED;i++) {
-        const adsb_aircraft_t *ac=adsb_state_get(i);
-        if(!ac || !ac->active || !ac->pos_valid || ac->pos_ts_us<=0 ||
-           now<ac->pos_ts_us || now-ac->pos_ts_us>AIRCRAFT_SHOW_US) continue;
-        uint32_t id=adsb_state_key(ac);
-        map_sticky_retain(s_live_history,map_object_key(1,id));
-        map_sticky_retain(s_live_history,map_object_key(16+HIT_AIR,id));
+#ifdef LS_MAP_AUDIT
+    if (getenv("LSSIM_STICKY_FULL")) s_live_history->count=MAP_STICKY_MEMORY;
+#endif
+    for(int i=0;i<s_live_history->count;i++) {
+        map_sticky_entry *entry=s_live_history->at+i;
+        unsigned domain=entry->key>>32;
+        if(domain!=1 && domain!=16+HIT_AIR) continue;
+        uint32_t id=(uint32_t)entry->key;
+        entry->seen=id && *track_key(id)==id;
     }
     if(preview) return;
     for(int i=0;i<s_npeers;i++) {
@@ -3764,78 +4353,34 @@ static void live_labels_begin(bool preview) {
 
 /* ---------------------------------------------------------------- card -- */
 
-/* What is known about the selection, in a panel over the corner of the map. */
+/* A report's card. Every other card is the kit's (ls_mapkit.h). */
 static int card_lines(char lines[][40], int max, char *title, size_t tcap)
 {
     int n = 0;
-    double rlat = 0, rlon = 0;
-    const bool have_rx = receiver_at(&rlat, &rlon, NULL);
-    char rng[28];
-    if (s_sel == SEL_AIR) {
-        const adsb_aircraft_t *ac = NULL;
-        int slot = -1;
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
-            const adsb_aircraft_t *c = adsb_state_get(s);
-            if (c && c->active && adsb_state_key(c) == s_sel_icao) { ac = c; slot = s; }
-        }
-        if (!ac) return 0;
-        snprintf(title, tcap, "%.8s", ac->callsign[0] ? ac->callsign : "AIRCRAFT");
-        snprintf(lines[n++], 40, "%06lX q%u %s", (unsigned long)ac->icao, ac->address_qualifier, adsb_state_source_label(ac, esp_timer_get_time()));
-        snprintf(lines[n++], 40, "ALT  %d ft %+d", ac->altitude, ac->vert_rate);
-        LS_SNPRINTF(t_scr_map_spd_d_kt_hdg, lines[n++], 40, "SPD  %d kt  HDG %03d", ac->velocity, ac->heading);
-        const int sq = adsb_state_squawk(slot);
-        if (sq) snprintf(lines[n++], 40, "SQK  %04d%s", sq, squawk_emergency(sq) ? " EMERGENCY" : "");
-        if (ac->pos_valid && have_rx) {
-            range_words(rng, sizeof(rng), rlat, rlon, s_air[slot].lat, s_air[slot].lon);
-            snprintf(lines[n++], 40, "RNG  %s", rng);
-        }
-        const int64_t now = esp_timer_get_time();
-        const int age = ac->pos_valid ? (int)((now - ac->pos_ts_us) / 1000000) : -1;
-        if (age >= 0) snprintf(lines[n++], 40, "POS  %ds ago%s", age, age > 20 ? " (held)" : "");
-        snprintf(lines[n++], 40, "%s", s_track ? "FOLLOWING  G stops" : "ENTER go  G follow");
-    } else if (s_sel == SEL_NODE) {
-        const ls_mesh_peer_t *p = NULL;
-        for (int i = 0; i < s_npeers; i++) if (!strcmp(s_map_peers[i].id, s_sel_node)) p = &s_map_peers[i];
-        if (!p) return 0;
-        snprintf(title, tcap, "%.16s", p->name[0] ? p->name : "NODE");
-        static const char *const TYPES[] = { "node", "chat", "repeater", "room", "sensor" };
-        snprintf(lines[n++], 40, "ID   %.8s %s", p->id, TYPES[p->type <= 4 ? p->type : 0]);
-        char ago[12];
-        age_words(ago, sizeof(ago), node_age(p));
-        snprintf(lines[n++], 40, p->last_heard ? "HEARD %s ago" : "saved contact", ago);
-        if(p->last_heard) LS_SNPRINTF(t_scr_map_sig_0f_dbm_snr, lines[n++], 40, "SIG  %.0f dBm  SNR %.1f", (double)p->rssi, (double)p->snr);
-        if (p->has_loc && have_rx) {
-            range_words(rng, sizeof(rng), rlat, rlon, p->lat_e6 / 1e6, p->lon_e6 / 1e6);
-            snprintf(lines[n++], 40, "RNG  %s", rng);
-        }
-        snprintf(lines[n++],40,"%.5f,%.5f",p->lat_e6/1e6,p->lon_e6/1e6);
-        snprintf(lines[n++], 40, "%s",ls_mesh_tx_enabled() ? "ENTER centre  C DM" : "C DM: TRANSMIT disarmed");
-    } else if (s_sel == SEL_MARK) {
-        const ls_mark_t *m = ls_marks_at(s_sel_index);
-        if (!m) return 0;
-        snprintf(title, tcap, "%.20s", m->name);
-        snprintf(lines[n++], 40, "%c %s", ls_mark_icon_char(m->icon), ls_mark_icon_name(m->icon));
-        snprintf(lines[n++], 40, "%.5f, %.5f", m->lat, m->lon);
-        if (have_rx) {
-            range_words(rng, sizeof(rng), rlat, rlon, m->lat, m->lon);
-            snprintf(lines[n++], 40, "RNG  %s", rng);
-        }
-        if(m->origin.sender[0]) snprintf(lines[n++],40,"FROM %.23s%s",m->origin.sender,m->origin.received ? " (RX)" : "");
-        time_t stamp=time(NULL);
-        if(m->origin.created && stamp>=m->origin.created) snprintf(lines[n++],40,"AGE %lus%s",(unsigned long)(stamp-m->origin.created),m->origin.received ? " UNSAVED" : "");
-        else snprintf(lines[n++],40,"AGE unknown%s",m->origin.received ? " UNSAVED" : "");
-        snprintf(lines[n++], 40, "%s", selected_received() ? "W SAVE  V DELETE  Q DONE" : "E RENAME  S SEND  Q DONE");
-    } else if (s_sel == SEL_LINE) {
-        const ls_sketch_t *s = ls_sketch_at(s_sel_index);
-        if (!s) return 0;
-        snprintf(title, tcap, "%.20s", s->name);
-        snprintf(lines[n++], 40, "%d points", s->n);
-        snprintf(lines[n++], 40, "%.2f mi  %.2f km", ls_sketch_length_m(s) / LS_GEO_M_PER_MILE,
-                 ls_sketch_length_m(s) / 1000.0);
-        if(s->origin.sender[0]) snprintf(lines[n++],40,"FROM %.23s",s->origin.sender);
-        snprintf(lines[n++],40,"%s",s->origin.received ? "RECEIVED / UNSAVED" : "saved line");
-        snprintf(lines[n++], 40, "%s", selected_received() ? "W SAVE  V DELETE  Q DONE" : "E RENAME  S SEND  Q DONE");
-    }
+    if (s_sel != SEL_REPORT) return 0;
+    const ls_obs_point *p=&reports.point[s_sel_index];
+    const lap_observation_t *r=&p->sample;
+    static const char *const metric[]={"","Position","WiFi dBm","BLE dBm","Floor dBFS","Burst","Temp C","RH %","Pa","LoRa dBm","SNR dB"};
+    unsigned age=report_age(p);
+    snprintf(title,tcap,"%s",r->name[0]?r->name:"REPORT");
+    snprintf(lines[n++],40,"%s %llX",r->source==LAP_OBS_BEAM?"BLE":r->source==LAP_OBS_MT?"MT":"MC",
+             (unsigned long long)r->reporter);
+    const bool imperial=ls_units_imperial();
+    if(imperial && r->metric==LAP_OBS_TEMP)
+        snprintf(lines[n++],40,"Temp %.1f F",r->value*.018+32);
+    else if(r->metric==LAP_OBS_PRESSURE)
+        snprintf(lines[n++],40,imperial?"%.2f inHg":"%.1f hPa",r->value*(imperial?.0002952998:.01));
+    else if(r->metric!=LAP_OBS_FIX)
+        snprintf(lines[n++],40,"%s %.2f",metric[r->metric],r->value/
+            (r->metric==LAP_OBS_TEMP || r->metric==LAP_OBS_HUM?100.0:
+             r->metric==LAP_OBS_BURST?1.0:10.0));
+    snprintf(lines[n++],40,"Age %us   n=%u",age,(unsigned)p->count);
+    snprintf(lines[n++],40,"Fix %us  %s",age+r->fix_age,age+r->fix_age>15?"STALE":"reported");
+    if(r->error_m) snprintf(lines[n++],40,imperial?"Error %.0f ft":"Error %.0f m",r->error_m*(imperial?3.28084:1.));
+    if(r->flags&LAP_OBS_UNVERIFIED) snprintf(lines[n++],40,"Unverified");
+    int here=1;
+    for(int j=reports.pin[s_sel_index].next;j!=s_sel_index && here<reports.count;j=reports.pin[j].next) here++;
+    if(here>1) snprintf(lines[n++],40,"%d reports here  >",here);
     return n < max ? n : max;
 }
 
@@ -3866,14 +4411,9 @@ static void draw_card(tui_surface *sf, tui_rect r)
     title[0] = 0;
     const int n = card_lines(lines, 8, title, sizeof(s_card_title));
     tui_fill(sf, r, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    const uint8_t hue = s_sel == SEL_AIR ? TUI_YELLOW : s_sel == SEL_NODE ? TUI_MAGENTA
-                      : s_sel == SEL_LINE ? TUI_GREEN : TUI_CYAN;
-    ls_panel_box(sf, r, title, hue);
-    for (int i = 0; i < n && i < r.h - 2; i++) {
-        const bool hint = i == n - 1;
-        tui_put_str(sf, r, r.x + 2, r.y + 1 + i, lines[i],
-                    hint ? LS_ATTR_DIM : TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    }
+    ls_panel_box(sf, r, title, TUI_CYAN);
+    for (int i = 0; i < n && i < r.h - 2; i++)
+        tui_put_str(sf, r, r.x + 2, r.y + 1 + i, lines[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
 /* Pickers, marker and line editing, sharing and the actions: each runs on
@@ -3945,12 +4485,12 @@ static ls_act_status_t a_map_find(const ls_args_t *in, ls_val_t *out)
     char detail[LS_PICKER_DETAIL], label[LS_PICKER_TEXT], rng[28];
 
     /* Aircraft by range from here. */
-    EXT_RAM_BSS_ATTR static int order[ADSB_MAX_TRACKED];
-    EXT_RAM_BSS_ATTR static double dist[ADSB_MAX_TRACKED];
+    EXT_RAM_BSS_ATTR static int order[MAP_AIR_CAP];
+    EXT_RAM_BSS_ATTR static double dist[MAP_AIR_CAP];
     int m = 0;
     const int64_t now = esp_timer_get_time();
-    for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
-        const adsb_aircraft_t *ac = adsb_state_get(s);
+    for (int s = 0; s < MAP_AIR_COUNT; s++) {
+        const adsb_aircraft_t *ac = map_air(s);
         if (!ac || !ac->active || !ac->pos_valid || now - ac->pos_ts_us > AIRCRAFT_SHOW_US) continue;
         double b, d;
         ls_geo_bearing_range(rlat, rlon, ac->lat, ac->lon, &b, &d);
@@ -3959,7 +4499,7 @@ static ls_act_status_t a_map_find(const ls_args_t *in, ls_val_t *out)
         dist[j] = d; order[j] = s;
     }
     for (int k = 0; k < m; k++) {
-        const adsb_aircraft_t *ac = adsb_state_get(order[k]);
+        const adsb_aircraft_t *ac = map_air(order[k]);
         if (ac->callsign[0]) snprintf(label, sizeof(label), "AIR %.8s", ac->callsign);
         else snprintf(label, sizeof(label), "AIR %06lX", (unsigned long)ac->icao);
         range_words(rng, sizeof(rng), rlat, rlon, ac->lat, ac->lon);
@@ -4228,7 +4768,7 @@ static void dm_done(const char *text)
 }
 static void dm_selected(void)
 {
-    if(s_sel!=SEL_NODE) { say(LS_TEXT(t_scr_map_b_selects_a_mesh, "B selects a mesh peer first"));return; }
+    if(s_sel!=SEL_NODE) { say(LS_KEYS(LS_TEXT(t_scr_map_b_selects_a_mesh, "B selects a mesh peer first"), "Tap a mesh peer first"));return; }
     snprintf(s_dm_id,sizeof(s_dm_id),"%s",s_sel_node);
     ls_keyboard_open("MESH DM", "",LS_SHARE_TEXT,dm_done);
 }
@@ -4348,6 +4888,7 @@ static const struct { uint32_t bit; const char *name; const char *what; } LAYER_
 
 static void layer_pick(int i)
 {
+    if(i>=N_LAYER_ROWS) { ls_layer_menu(N_LAYER_ROWS,i);return; }
     if (i < 0 || i >= N_LAYER_ROWS) return;
     layers_set(s_layers ^ LAYER_ROWS[i].bit);
     char d[LS_PICKER_DETAIL];
@@ -4366,14 +4907,15 @@ static ls_act_status_t a_map_layers(const ls_args_t *in, ls_val_t *out)
         ls_picker_add(LAYER_ROWS[i].name, d);
     }
     out->kind = LS_VAL_TEXT;
-    out->s = "tap a layer to switch it";
+    ls_layer_menu(N_LAYER_ROWS,-1);
+    out->s = "";
     return LS_ACT_OK;
 }
 
 /* STYLE: the map's palette, and how the picture is filled. */
 static uint32_t style_bits(void)
 {
-    return STYLE_V2 | ((uint32_t)s_source << 21) | ((uint32_t)(s_palette & 0x0F) << 24) | ((uint32_t)s_look << 28);
+    return STYLE_V2 | (s_crisp ? STYLE_CRISP : 0) | ((uint32_t)s_source << 21) | ((uint32_t)(s_palette & 0x0F) << 24) | ((uint32_t)s_look << 28);
 }
 
 void ls_scr_map_force_view(int view) { s_force_view = view >= 0 && view < MAP_VIEW__COUNT ? view : -1; }
@@ -4508,13 +5050,14 @@ static void palette_load(void)
     const uint32_t v = settings_get_map_layers(LAYERS_DEFAULT);
     const int p = (int)((v >> 24) & 0x0F), src = (int)((v >> 21) & 3);
     const bool v2 = (v & STYLE_V2) != 0;
+    s_crisp = v2 && (v & STYLE_CRISP);
+    ls_carto_map_crisp(s_crisp);
     s_palette = p < STYLE__COUNT && p != STYLE_THEME_OUTLINES ? p : STYLE_THEME;
     s_look = v2 && ((v >> 28) & 7) < LOOK__COUNT ? (map_look_t)((v >> 28) & 7) : LOOK_LINES;
     s_source = v2 && src < SRC__COUNT ? (map_source_t)src : SRC_AUTO;
 }
 
-/* STYLE rows: the theme twice (fills, outlines), every palette, every fill,
-   then the map file. */
+/* Theme, palettes, five drawing styles, then the local edge mode. */
 enum { ROW_PALETTES = 1, ROW_LOOKS = ROW_PALETTES + N_PALETTES, ROW_END = ROW_LOOKS + LOOK__COUNT };
 
 static void style_pick(int i)
@@ -4529,6 +5072,10 @@ static void style_pick(int i)
     } else if (i >= ROW_LOOKS && i < ROW_END) {
         s_look = (map_look_t)LOOK_ORDER[i - ROW_LOOKS];
         what = LOOK_WHAT[s_look];
+    } else if (i == ROW_END) {
+        s_crisp = !s_crisp;
+        ls_carto_map_crisp(s_crisp);
+        what = s_crisp ? "Local map edges: crisp" : "Local map edges: smooth";
     } else return;
     layers_set(s_layers);
     engine_update();
@@ -4554,6 +5101,8 @@ static ls_act_status_t a_map_style(const ls_args_t *in, ls_val_t *out)
         snprintf(d, sizeof(d), "%s%s", i == (int)s_look ? "[ON] " : "", LOOK_WHAT[i]);
         ls_picker_add(lab, d);
     }
+    ls_picker_add(s_crisp ? "Edges: Crisp" : "Edges: Smooth",
+                  s_crisp ? "Switch local maps to smooth" : "Switch local maps to crisp");
     out->kind = LS_VAL_TEXT;
     out->s = "colours, and how the map is drawn";
     return LS_ACT_OK;
@@ -4586,7 +5135,7 @@ static ls_act_status_t a_map_draw(const ls_args_t *in, ls_val_t *out)
     (void)in;
     ls_sketch_begin();
     if (!layer(L_MARKS)) layers_set(s_layers | L_MARKS);
-    say(LS_TEXT(t_scr_map_draw_tap_map_or, "DRAW: tap map or A ADD POINT; O FINISH; C CANCEL"));
+    if (ls_tui_is_square()) say("DRAW: tap the map for each point");
     out->kind = LS_VAL_TEXT;
     out->s = "drawing a line";
     return LS_ACT_OK;
@@ -4637,7 +5186,7 @@ static ls_act_status_t a_map_track(const ls_args_t *in, ls_val_t *out)
 {
     (void)in;
     out->kind = LS_VAL_TEXT;
-    if (s_sel == SEL_AIR || s_sel == SEL_NODE) {
+    if (s_sel == SEL_AIR || s_sel == SEL_NODE || (s_sel == SEL_KIT && s_sel_ref.kind != MK_PLACE)) {
         s_track = !s_track;
         if (s_track) ls_map_follow_set(false);
         out->s = s_track ? "following the selection" : "follow off";
@@ -4750,7 +5299,7 @@ static void open_lines(void) {
         const ls_sketch_t *l=ls_sketch_at(i);
         ls_picker_add(l->name,l->origin.received ? "RECEIVED / unsaved" : "edit / send");
     }
-    ls_picker_empty_reason(LS_TEXT(t_scr_map_d_draws_a_line, "D draws a line; ENTER adds points; O finishes"));
+    ls_picker_empty_reason(LS_KEYS(LS_TEXT(t_scr_map_d_draws_a_line, "D draws a line; ENTER adds points; O finishes"), "DRAW starts a line; a tap adds a point"));
 }
 /* SOURCE: where the map comes from, and keeping an area for offline use. */
 static const char *const SOURCE_NAME[SRC__COUNT] = { "Auto", "Local only", "Online only" };
@@ -4824,30 +5373,45 @@ static void open_source(void)
     ls_picker_add(LS_TEXT(t_scr_map_map_file_on_the, "Map file on the card"), leaf ? leaf + 1 : "choose a file");
     ls_picker_add("Tile manager", "what is on the card, clear saved tiles");
 }
-static void options_pick(int i) {
+static void go_home_set(void)
+{
     ls_val_t out;
-    if(i==0) a_map_layers(NULL,&out);
-    if(i==1) open_style();
-    if(i==2) open_source();
-    if(i==3) { ls_opt_open(ls_route_options());ls_opt_back(open_options); }
-    if(i==4) save_or_say();
-    if(i==5) { s_cover_lat=999;cover_update();open_options(); }
-    if(i==6) open_marks();
-    if(i==7) open_lines();
-    if(i==8) confirm_delete(true);
+    ls_action_call("map.home",&(ls_args_t){0},&out,LS_CAP_TUNE|LS_CAP_POWER);
+}
+static void open_guidance(void) { ls_opt_open(ls_route_options());ls_opt_back(open_options); }
+static void clear_marks(void) { confirm_delete(true); }
+static void save_marks(void) { save_or_say(); }
+static void cover_again(void) { s_cover_lat=999;cover_update();open_options(); }
+/* Going somewhere first, then what is drawn, then what is kept. */
+static const struct { const char *name,*what; void (*go)(void); ls_act_fn act; } OPTIONS[]={
+    {"Go to","aircraft, nodes, marks, places",NULL,a_map_find},
+    {"Layers","what is drawn over the map",NULL,a_map_layers},
+    {"Go to my position","the GPS fix, once",NULL,a_map_gps},
+    {"Route","a GPX file, or back the way you came",NULL,a_map_route},
+    {"Draw a line","point by point on the map",NULL,a_map_draw},
+    {"Look",NULL,NULL,a_map_view},
+    {"Style","colours and fill",open_style,NULL},
+    {"Source",NULL,open_source,NULL},
+    {"Markers","select, edit, send",open_marks,NULL},
+    {"Lines","select, send",open_lines,NULL},
+    {"Set home","GPS, typed, or the middle of the map",go_home_set,NULL},
+    {"Route guidance","turns, arrival, how far off",open_guidance,NULL},
+    {"Restart aircraft outline","from now",cover_again,NULL},
+    {"Save markers again",NULL,save_marks,NULL},
+    {"Clear all markers","asks once; lines stay",clear_marks,NULL},
+};
+static void options_pick(int i) {
+    if(i<0 || i>=(int)(sizeof OPTIONS/sizeof *OPTIONS)) return;
+    ls_val_t out;
+    if(OPTIONS[i].go) OPTIONS[i].go();
+    else OPTIONS[i].act(NULL,&out);
 }
 static void options_nav(int i,int dir) { if(dir>0) options_pick(i);else ls_picker_close(); }
 static void open_options(void) {
     ls_picker_open("MAP OPTIONS",options_pick);
-    ls_picker_add("Layers","overlay switches");
-    ls_picker_add("Style","map rendering");
-    ls_picker_add("Source",SOURCE_WHAT[s_source]);
-    ls_picker_add("Guidance","route settings");
-    ls_picker_add("Retry saving marks",ls_marks_save_status());
-    ls_picker_add("Reset coverage",LS_TEXT(t_scr_map_fresh_direct_receptions_from, "ADS-B outline, from now"));
-    ls_picker_add("Markers", LS_TEXT(t_scr_map_select_edit_send, "select / edit / send"));
-    ls_picker_add("Lines / routes", "select / send");
-    ls_picker_add("Clear all markers", LS_TEXT(t_scr_map_confirm_once_lines_kept, "confirm once; lines kept"));
+    for(unsigned i=0;i<sizeof OPTIONS/sizeof *OPTIONS;i++)
+        ls_picker_add(OPTIONS[i].name,OPTIONS[i].what ? OPTIONS[i].what : OPTIONS[i].act ? look_word(s_look) :
+                      OPTIONS[i].go==open_source ? SOURCE_WHAT[s_source] : ls_marks_save_status());
     ls_picker_navigation(options_nav);
 }
 static ls_act_status_t a_route_options(const ls_args_t *in, ls_val_t *out)
@@ -4884,60 +5448,163 @@ static void register_view_action(void)
 
 LS_COLD_END
 
+static bool prepare_ground(int pw, int ph, bool outline)
+{
+    static bool outline_was;
+    if (outline && !outline_was && cartocore_view()) ls_carto_map_leave();
+    outline_was = outline;
+    if (!outline && !cartocore_view()) {
+        if (!s_opened) { rescan(); s_opened = true; }
+        return ls_map_begin(pw, ph);
+    }
+    /* Both outlines and CartoCore borrow the view with world-sized limits.
+       Reopen the previous source when the user returns to local detail. */
+    ls_map_external_view(pw, ph);
+    s_have_archive = s_opened = false;
+    if (outline) return true;
+    s_file_error = NULL;
+    cells_free();
+    double lat, lon;
+    ls_map_get_center(&lat, &lon);
+    unsigned z = ls_map_zoom();
+    if (!ls_carto_map_prepare(&lat, &lon, &z)) return false;
+    ls_map_center(lat, lon);
+    ls_map_zoom_by((int)z - ls_map_zoom());
+    return true;
+}
+
+/* Use the same frame geometry for terrain and overlays, even in a pane.
+   A picture projected at six samples per cell cannot be replaced by a
+   two-dot text frame: it changes the scale and loses the ink under a pulse. */
+static bool carto_ground(tui_surface *sf, tui_rect a, int pw, int ph)
+{
+    double lat, lon;
+    ls_map_get_center(&lat, &lon);
+    const unsigned z = ls_map_zoom();
+    if (z <= 11) {
+        double dx = 0, dy = 0;
+        if (s_receiver_fresh) frame_px(s_receiver.lat_deg, s_receiver.lon_deg, 0, 0, &dx, &dy);
+        if (abs((int)dx) > pw/2 || abs((int)dy) > ph/2) dx = dy = 0;
+        ls_carto_map_receiver((int)dx, (int)dy);
+    }
+    const bool names = layer(L_PLACES) && !layer(L_NOLABEL);
+    const bool picture = cc_picture();
+    if (picture) {
+        picture_style();
+        if (picture_prepare(lat, lon, z, pw, ph, a.w, a.h, names)) return true;
+    }
+    ls_tui_image((tui_rect){0}, NULL, 0, 0, 0);
+    if (picture) return false;
+    ls_carto_map_style(palette()->tint, palette_own() == PAL_PAPER ? 2 : 1);
+    view_dot(lat, lon, z);
+    return ls_carto_map_draw(sf, a, lat, lon, z, s_view == MAP_VIEW_CC_BRAILLE, names);
+}
+
+static void present_ground(tui_surface *sf, tui_rect a, const uint16_t *px, int pw, int ph, bool outline)
+{
+    if (outline) {
+        ls_tui_release_layers();
+        if (map_flat(sf, a, false)) {
+            s_mf_fill = a.w * a.h;
+            ls_tui_basemap(sf, a, ls_tui_active_theme()->palette);
+        }
+        return;
+    }
+    if (!cartocore_view()) draw_cells(sf, a, px, pw, ph);
+    if (cc_picture()) {
+        picture_present(sf, a, pw, ph);
+        ls_tui_basemap(NULL, (tui_rect){0}, NULL);
+    } else ls_tui_basemap(sf, a, cartocore_view() ? s_cc_colours : s_map_colours);
+}
+
 /* --------------------------------------------------------- the preview -- */
+
+static tui_rect s_pv_loading;
+static bool s_pv_names;
 
 void ls_map_preview_frame(tui_rect area, int *pw, int *ph, int *tile_px)
 {
     int cw=10;
     style_load();
     ls_tui_geometry(NULL,NULL,&cw,NULL);
-    if (pw) *pw=area.w*SUB_X;
+    if (pw) *pw=area.w*sub_x();
     if (ph) *ph=area.h*sub_y();
-    if (tile_px) *tile_px=cartocore_view()?256:256*SUB_X/(cw>0?cw:10);
+    if (tile_px) *tile_px=cartocore_view()?256:256*sub_x()/(cw>0?cw:10);
 }
 
 static void preview_draw(tui_surface *sf, tui_rect area, double lat, double lon);
+static bool s_pv_drawn;
+static void preview_live(void)
+{
+    if (!s_pv_live) {
+        s_pv_live = true;
+#if MAP_NYC
+        ny_scene = 0; /* the full MAP replay must not replace ADS-B's tracker */
+#endif
+        if (s_pv_back && s_pv_zoom >= 0) ls_map_zoom_by(s_pv_zoom - ls_map_zoom());
+        s_pv_back = false;
+    }
+}
 void ls_map_preview(tui_surface *sf, tui_rect area, double lat, double lon)
 {
     if (area.w<1 || area.h<1) return;
     ls_ink_keep(area);                   /* the mini map stays on the map's ground in a desk window */
-    if (!s_pv_live) {
-        s_pv_live = true;
-        if (s_pv_back && s_pv_zoom >= 0) ls_map_zoom_by(s_pv_zoom - ls_map_zoom());
-        s_pv_back = false;
-    }
+    preview_live();
     preview_draw(sf, area, lat, lon);
     s_pv_serial = ls_map_center_serial();
 }
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why)
+{
+    preview_live();
+    if (zoom > 0) ls_map_zoom_by(zoom - ls_map_zoom());
+    ls_map_preview(sf, area, lat, lon);
+    const bool cc = cartocore_view();
+    *why = s_pv_drawn ? NULL : cc ? ls_carto_map_status() : ls_map_status();
+    if (names) ls_map_preview_labels(sf, area);
+    ls_ink_begin(area);
+    ls_ink_set_tint(palette()->tint);
+    if (!s_pv_drawn && *why) return 0;
+    ls_map_stats_t st = {0};
+    if (!cc) ls_map_stats(&st);
+    return s_pv_drawn && (cc ? ls_carto_map_fresh() : !ls_map_render_busy() && !st.tiles_waiting) ? 2 : 1;
+}
 static void preview_draw(tui_surface *sf, tui_rect area, double lat, double lon)
 {
+    s_pv_drawn = false;
     engine_update();
-    if (!cartocore_view() && !s_opened) { s_opened=true; rescan(); }
     /* The room the labels over this take starts empty every frame, picture
        or not: with no archive there is nothing to draw, but the aircraft and
        their callsigns still come, and the last frame's list would leave them
        nowhere to go after a few frames. */
-    overlay_reset(area,tui_rect_make(0,0,0,0),tui_rect_make(0,0,0,0));
-    ls_map_center(lat,lon);
-    int pw=0,ph=0,tile=256;
-    ls_map_preview_frame(area,&pw,&ph,&tile);
+    overlay_reset(area, (tui_rect){0}, (tui_rect){0});
+    ls_map_center(lat, lon);
+    int pw, ph, tile;
+    ls_map_preview_frame(area, &pw, &ph, &tile);
     ls_map_set_tile_px(tile);
-    if(cartocore_view()) {
-        ls_map_external_view(pw,ph);s_opened=s_have_archive=false;
-        unsigned z=ls_map_zoom();
-        if(ls_carto_map_prepare(&lat,&lon,&z)) {
-            ls_map_center(lat,lon);ls_map_zoom_by((int)z-ls_map_zoom());
-        }
-        palette();
-        ls_carto_map_style(palette()->tint,palette_own()==PAL_PAPER?2:1);
-        view_dot(lat,lon,z);
-        if(ls_carto_map_draw(sf,area,lat,lon,z,s_view==MAP_VIEW_CC_BRAILLE,layer(L_PLACES) && !layer(L_NOLABEL)))
-            ls_tui_basemap(sf,area,s_cc_colours);
+    ls_map_set_thin(look_lines());
+    s_probe_labels = 0;
+    s_pv_names = false;
+    s_pv_loading = (tui_rect){0};
+    s_basemap_busy = true;
+    refresh_receiver(esp_timer_get_time());
+    const bool outline = outline_zoom();
+    const bool ready = prepare_ground(pw, ph, outline);
+    const uint16_t *px = NULL;
+    ls_map_hold(true);
+    const bool ground = outline || (cartocore_view() ? carto_ground(sf, area, pw, ph)
+                                                     : ready && (px = ls_map_render(&pw, &ph)));
+    ls_map_hold(false);
+    if (ground) {
+        s_pv_drawn = outline || cartocore_view() || !ls_map_status();
+        s_pv_names = !outline && layer(L_PLACES) && !layer(L_NOLABEL);
+        present_ground(sf, area, px, pw, ph, outline);
         return;
     }
-    if (!ls_map_begin(pw,ph)) return;
-    const uint16_t *px=ls_map_render(&pw,&ph);
-    if (px) { draw_cells(sf,area,px,pw,ph);ls_tui_basemap(sf,area,s_map_colours); }
+    ls_tui_release_layers();
+    if (cartocore_view() ? !strncmp(ls_carto_map_status(), "opening", 7) : ls_map_render_busy()) {
+        s_pv_loading = ls_map_loading(sf, area, ready);
+        box_take_rect(area, s_pv_loading);
+    }
 }
 
 void ls_map_preview_reserve(tui_rect area,int x,int y,int width)
@@ -4947,13 +5614,19 @@ void ls_map_preview_reserve(tui_rect area,int x,int y,int width)
 
 void ls_map_preview_labels(tui_surface *sf,tui_rect area)
 {
-    if(!cartocore_view()) draw_labels(sf,area,SUB_X,sub_y(),tui_rect_make(0,0,0,0));
+    if (!s_pv_names) return;
+    if (cartocore_view()) {
+        /* ADS-B already placed regional names after its priority plates. */
+        if (!s_ink_claimed) prepare_carto_labels(sf, area);
+        draw_carto_labels(sf, area);
+    } else
+        draw_labels(sf, area, sub_x(), sub_y(), (tui_rect){0});
 }
 
 bool ls_map_preview_point(double lat,double lon,tui_rect area,int *x,int *y)
 {
     int cx,cy;
-    if (!map_cell_of(lat,lon,area,area.w*SUB_X,area.h*sub_y(),&cx,&cy)) return false;
+    if (s_pv_loading.w || !map_cell_of(lat,lon,area,area.w*sub_x(),area.h*sub_y(),&cx,&cy)) return false;
     *x=area.x+cx;*y=area.y+cy;
     return true;
 }
@@ -4963,9 +5636,8 @@ bool ls_map_preview_point(double lat,double lon,tui_rect area,int *x,int *y)
    aircraft so the screen can hit-test them. */
 int ls_map_preview_air(tui_surface *sf, tui_rect area, ls_map_plot_t *plots, int max)
 {
-    const int pw = area.w * SUB_X, ph = area.h * sub_y();
+    const int pw = area.w * sub_x(), ph = area.h * sub_y();
     const int64_t now = esp_timer_get_time();
-    refresh_receiver(now);
     const uint32_t keep_icao = s_sel_icao;
     const sel_kind_t keep_sel = s_sel;
     const uint32_t keep_layers = s_layers;
@@ -4976,22 +5648,27 @@ int ls_map_preview_air(tui_surface *sf, tui_rect area, ls_map_plot_t *plots, int
     s_vector_s = vector_seconds();
     s_nhits = 0;
     ls_ink_begin(area);
+    ls_ink_protect_symbols();
     ls_ink_set_tint(palette()->tint);
     s_nplaced = 0;
     receiver_canvas(area, pw, ph);
     air_prepare(area, pw, ph, now);
+    s_map_crowded = s_air_inside > area.w * area.h / 160 + 1;
     air_canvas(area, pw, ph, now);
     s_npeers = 0;
     edges_collect(pw, ph);
     if (s_nedges > 1) s_nedges = 1;      /* the selection only: the pane is small */
     edges_canvas(area, pw, ph);
     brackets_canvas();
-    ls_ink_flush(sf, tui_rect_make(0, -1, 0, 0));
+    ls_ink_flush(sf, s_pv_loading);
     claim_ink(area);
-    receiver_text(sf, area, pw, ph);
     s_live_history=&s_preview_labels;live_labels_begin(true);
-    air_text(sf, area);
-    edges_text(sf, area, pw, ph);
+    air_text(sf, area, true);
+    edges_text(sf, area, pw, ph, true);
+    if (s_pv_names && cartocore_view()) prepare_carto_labels(sf, area);
+    receiver_text(sf, area, pw, ph);
+    air_text(sf, area, false);
+    edges_text(sf, area, pw, ph, false);
     map_sticky_end(s_live_history);s_live_history=&s_live_labels;
     int n = 0;
     for (int i = 0; i < s_nhits && n < max; i++)
@@ -5012,39 +5689,184 @@ void ls_map_preview_leave(void)
 
 /* A pad, because a drag is not reachable here. */
 
+/* + over -, or beside it where the map is low. */
+#define ZOOM_W 9
+#define ZOOM_H 5
 static tui_rect pad_rect_for(tui_rect body)
 {
-    /* Below this the box would crowd whatever else is in the corner, and a
-       pane this small has nowhere to put a control that does not sit on top
-       of something else anyway. */
-    if (body.w < 16 || body.h < 8) return tui_rect_make(0, -1, 0, 0);
-    return tui_rect_make(body.x + body.w - 3, body.y + body.h - 3, 3, 3);
+    /* The square board's own two keys, above a line's or a thing's keys. */
+    if (ls_tui_is_square() && !s_desk_window && body.w >= 16 && body.h >= 8)
+        return tui_rect_make(body.x + body.w - 7, body.y + body.h - (square_keys() ? 11 : 7), 6, 6);
+    /* The desk has zoom on its toolbar and a wheel. */
+    if (s_desk_window || body.w < 26 || body.h < 14) return tui_rect_make(0, -1, 0, 0);
+    const int w = ls_tui_is_wide() ? 2 * ZOOM_W : ZOOM_W, h = ls_tui_is_wide() ? ZOOM_H : 2 * ZOOM_H;
+    /* Clear of the round corner, which would cut the key that sits in it. */
+    int cols = 0, rows, cw, ch, cut = 0;
+    ls_tui_geometry(&cols, &rows, &cw, &ch);
+    for (int y = body.y + body.h - h; y < body.y + body.h; y++) {
+        const int in = ls_tui_corner_pad(y) - (cols - body.x - body.w);
+        if (in > cut) cut = in;
+    }
+    if (cut > body.w - w) cut = body.w - w;
+    return tui_rect_make(body.x + body.w - w - cut, body.y + body.h - h, w, h);
 }
 
-static void draw_pan_pad(tui_surface *sf, tui_rect r)
+static void draw_zoom(tui_surface *sf, tui_rect r)
 {
     if (r.h <= 0) return;
-    const int cx = r.x + 1, cy = r.y + 1;
-    const uint8_t attr = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
-    tui_put_char(sf, r, cx,     cy - 1, '^', attr);
-    tui_put_char(sf, r, cx - 1, cy,     '<', attr);
-    tui_put_char(sf, r, cx + 1, cy,     '>', attr);
-    tui_put_char(sf, r, cx,     cy + 1, 'v', attr);
+    if (r.h == 6) {
+        ls_sq_key(sf, tui_rect_make(r.x, r.y, 6, 3), "+", NULL, TUI_CYAN, false);
+        ls_sq_key(sf, tui_rect_make(r.x, r.y + 3, 6, 3), "-", NULL, TUI_CYAN, false);
+        return;
+    }
+    static const ls_btn_t key[2] = { { .label = "+" }, { .label = "-" } };
+    tui_fill(sf, r, ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    for (int k = 0; k < 2; k++)
+        ls_btn_bar_raised_slot(sf, tui_rect_make(r.x + (r.w > ZOOM_W && !k ? ZOOM_W : 0), r.y + (r.h > ZOOM_H ? k * ZOOM_H : 0), ZOOM_W, ZOOM_H),
+                               &key[k], 1, -1, LS_BTN_SLOT_WATERFALL);
+}
+static bool zoom_in_at(int col, int row)
+{
+    if (s_pad_rect.h == 6) return row < s_pad_rect.y + 3;
+    return s_pad_rect.w > ZOOM_W ? col >= s_pad_rect.x + ZOOM_W : row < s_pad_rect.y + ZOOM_H;
 }
 
 /* ---------------------------------------------------------------- draw -- */
 
 /* Keep the followed target in view: recentre only when it leaves the middle
    third, so a render is not thrown away every frame. */
+/* What is selected, as the kit says it. */
+static mk_ref sel_ref(void)
+{
+    mk_ref r = { 0 };
+    if (s_sel == SEL_KIT) return s_sel_ref;
+    if (s_sel == SEL_AIR) { r.kind = MK_AIR; r.id = s_sel_icao; }
+    else if (s_sel == SEL_NODE) {
+        for (int i = 0; i < s_npeers; i++) if (!strcmp(s_map_peers[i].id, s_sel_node)) { r.kind = MK_PEER; r.index = (uint16_t)i; }
+    } else if (s_sel == SEL_MARK || s_sel == SEL_LINE) { r.kind = s_sel == SEL_MARK ? MK_MARK : MK_LINE; r.index = (uint16_t)s_sel_index; }
+    return r;
+}
+static bool sel_where(double *lat, double *lon)
+{
+    const ls_mapkit *kit = ls_kit();
+    const mk_ref r = sel_ref();
+    return kit && r.kind != MK_NONE && kit->where(&r, lat, lon);
+}
+
+/* What the kit borrows. */
+static const void *kit_air(int slot) { return map_air(slot); }
+static int kit_air_max(void) { return MAP_AIR_COUNT; }
+static bool kit_air_at(int slot, double *lat, double *lon)
+{
+    const adsb_aircraft_t *a = map_air(slot);
+    if (s_air[slot].on) { *lat = s_air[slot].lat; *lon = s_air[slot].lon; return true; }
+    if (!a || !a->active || !a->pos_valid) return false;
+    *lat = a->lat; *lon = a->lon;
+    return true;
+}
+static const void *kit_list(int kind, int *n)
+{
+    switch (kind) {
+    case MK_PEER: *n = s_npeers; return s_map_peers;
+    case MK_NODE: *n = s_nmapn; return s_mapn;
+    case MK_HEARD: *n = s_nmarks; return s_marks;
+    case MK_SHIP: *n = s_ais_count; return s_ais_points;
+    case MK_APRS: *n = s_aprs_count; return s_aprs_points;
+    case MK_DRONE: *n = s_map_rid_n; return s_map_rid;
+    default: *n = 0; return NULL;
+    }
+}
+static bool kit_dot(double lat, double lon, int *dx, int *dy)
+{
+    double fx, fy;
+    if (!frame_px(lat, lon, s_pw, s_ph, &fx, &fy)) { *dx = *dy = -9999; return false; }
+    px_dot(fx, fy, dx, dy);
+    return fx >= 0 && fy >= 0 && fx < s_pw && fy < s_ph;
+}
+static bool kit_view(double *lat, double *lon, float *kx, float *ky)
+{
+    ls_map_get_center(lat, lon);
+    const double deg = world_px() / 360;
+    *kx = (float)(deg * 2 / sub_x()); *ky = (float)(deg * 3 / sub_y());
+    return ls_map_zoom() >= 8;
+}
+static void kit_place(int col, int row, double *lat, double *lon)
+{
+    frame_ll((col - s_map_cells.x + 0.5) * sub_x(), (row - s_map_cells.y + 0.5) * sub_y(), s_pw, s_ph, lat, lon);
+}
+static void kit_mark(double lat, double lon, const char *name)
+{
+    const int i = ls_marks_add(lat, lon, LS_MARK_STAR, name);
+    if (i < 0) { say("marker list is full"); return; }
+    select_mark(SEL_MARK, i);
+    if (!layer(L_MARKS)) layers_set(s_layers | L_MARKS);
+    save_or_say();
+}
+/* All of it on the map, with room at the edges for names. */
+static void kit_fit(double south, double west, double north, double east)
+{
+    jump_to((south + north) / 2, (west + east) / 2);
+    const double deg = world_px() / 360, c = cos((south + north) * M_PI / 360);
+    const double w = (east - west) * deg, h = (north - south) * deg / (c < .1 ? .1 : c);
+    const double k = fmin(s_pw * .75 / (w > 1 ? w : 1), s_ph * .6 / (h > 1 ? h : 1));
+    int by = (int)floor(log2(k)), lo, hi;
+    ls_map_zoom_limits(&lo, &hi);
+    if (ls_map_zoom() + by > 12) by = 12 - ls_map_zoom();       /* one thing alone: its neighbourhood */
+    if (ls_map_zoom() + by > hi) by = hi - ls_map_zoom();
+    if (ls_map_zoom() + by < lo) by = lo - ls_map_zoom();
+    if (by) ls_map_zoom_by(by);
+}
+static void kit_home(double lat, double lon)
+{
+    settings_set_home((float)lat, (float)lon);
+    say("Home is here now");
+}
+static const mk_host KIT_HOST = {
+    kit_air, map_squawk, kit_air_max, kit_air_at, kit_list, receiver_at, kit_dot, kit_view, kit_place,
+    place_label_key, say, jump_to, kit_mark, kit_home, kit_fit,
+};
+/* The hit of a drawn thing, or the spot itself. */
+static bool hit_ref(const hit_t *h, mk_ref *r)
+{
+    *r = (mk_ref){ .lat = h->lat, .lon = h->lon };
+    const unsigned i = h->id;
+    switch (h->kind & 0x7F) {
+    case HIT_AIR: r->kind = MK_AIR; r->id = h->id; return true;
+    case HIT_NODE: r->kind = MK_PEER; r->index = (uint16_t)i; return (int)i < s_npeers;
+    case HIT_MARK: r->kind = MK_MARK; r->index = (uint16_t)i; return true;
+    case HIT_LINE: r->kind = MK_LINE; r->index = (uint16_t)i; return true;
+    case HIT_KIT | MK_NODE:
+        if ((int)i >= s_nmapn) return false;
+        r->kind = MK_NODE; r->sub = s_mapn[i].net; r->id = s_mapn[i].id; return true;
+    case HIT_KIT | MK_HEARD:
+        if ((int)i >= s_nmarks) return false;
+        r->kind = MK_HEARD; r->sub = (uint8_t)s_marks[i].src[0]; r->id = s_marks[i].id; return true;
+    case HIT_KIT | MK_SHIP:
+        if ((int)i >= s_ais_count) return false;
+        r->kind = MK_SHIP; r->id = s_ais_points[i].mmsi; return true;
+    case HIT_KIT | MK_APRS: case HIT_KIT | MK_SONDE: {
+        const bool sonde = (h->kind & 0x7F) == (HIT_KIT | MK_SONDE);
+        if ((int)i >= (sonde ? s_sonde_labels_n : s_aprs_count)) return false;
+        uint32_t k = 2166136261u;
+        for (const char *p = sonde ? s_sonde_labels[i].serial : s_aprs_points[i].call; *p; p++) k = (k ^ (uint8_t)*p) * 16777619u;
+        r->kind = sonde ? MK_SONDE : MK_APRS; r->id = k; return true;
+    }
+    case HIT_KIT | MK_DRONE:
+        if ((int)i >= s_map_rid_n) return false;
+        r->kind = MK_DRONE; r->id = s_map_rid[i].serial; return true;
+    default: return false;
+    }
+}
+
 static void track_selection(int pw, int ph)
 {
     if (!s_track || ls_map_render_busy() || pw<=0 || ph<=0) return;
     double lat = 0, lon = 0, fx, fy;
     bool have = false;
     if (s_sel == SEL_AIR) {
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++)
+        for (int s = 0; s < MAP_AIR_COUNT; s++)
             {
-                const adsb_aircraft_t *ac=adsb_state_get(s);
+                const adsb_aircraft_t *ac=map_air(s);
                 if(ac && ac->active && ac->pos_valid && adsb_state_key(ac)==s_sel_icao &&
                     esp_timer_get_time()-ac->pos_ts_us<=AIRCRAFT_SHOW_US) {
                     lat=ac->lat;lon=ac->lon;have=true;
@@ -5055,7 +5877,7 @@ static void track_selection(int pw, int ph)
             if (s_map_peers[i].has_loc && !strcmp(s_map_peers[i].id, s_sel_node)) {
                 lat = s_map_peers[i].lat_e6 / 1e6; lon = s_map_peers[i].lon_e6 / 1e6; have = true;
             }
-    }
+    } else if (s_sel == SEL_KIT) have = sel_where(&lat, &lon);
     if (!have || !frame_px(lat, lon, pw, ph, &fx, &fy)) return;
     if (fabs(fx - pw / 2.0) > pw / 6.0 || fabs(fy - ph / 2.0) > ph / 6.0) ls_map_center(lat, lon);
 }
@@ -5065,19 +5887,31 @@ static void track_selection(int pw, int ph)
 static void check_selection(void)
 {
     if (s_sel == SEL_AIR) {
-        bool found = false;
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
-            const adsb_aircraft_t *ac = adsb_state_get(s);
-            if (ac && ac->active && adsb_state_key(ac) == s_sel_icao) found = true;
+        /* Slots can be recycled between polls. Revalidate by key. */
+        static int hint;
+        bool found=false;
+        for(int i=0;i<MAP_AIR_COUNT;i++) {
+            int slot=(hint+i)%MAP_AIR_COUNT;
+            const adsb_aircraft_t *ac=map_air(slot);
+            if(ac && ac->active && adsb_state_key(ac)==s_sel_icao) {
+                hint=slot;
+                found=true;
+                break;
+            }
         }
         if (!found) select_none();
     } else if (s_sel == SEL_MARK && !ls_marks_at(s_sel_index)) select_none();
     else if (s_sel == SEL_LINE && !ls_sketch_at(s_sel_index)) select_none();
+    else if (s_sel == SEL_KIT && s_sel_ref.kind != MK_SONDE && s_sel_ref.kind != MK_WX) {
+        double lat, lon;
+        if (!sel_where(&lat, &lon) && !(ls_kit() && ls_kit()->past())) select_none();
+    }
 }
 
 /* A cell a symbol or a name holds this frame, in body cells. */
 static bool cell_taken(int x, int y)
 {
+    if (s_ink_claimed && ls_ink_reserved(x, x, y)) return true;
     for (int i = 0; i < s_ntaken; i++)
         if (s_taken[i].y == y && x >= s_taken[i].x0 && x <= s_taken[i].x1) return true;
     return false;
@@ -5098,13 +5932,6 @@ static void centre_reticle(tui_surface *sf, tui_rect body)
         const char c=dy ? '|' : dx ? '-' : '+';
         ls_ink_text(sf,body,x+dx,y+dy,&c,1,TUI_ATTR((dx||dy ? TUI_WHITE : TUI_YELLOW)|TUI_BRIGHT,TUI_BLACK));
     }
-}
-
-static int count_air_positions(void)
-{
-    int n = 0;
-    for (int s = 0; s < ADSB_MAX_TRACKED; s++) if (s_air[s].on) n++;
-    return n;
 }
 
 /* Clip in floating point before converting map pixels to ink dots. A long,
@@ -5130,8 +5957,12 @@ static int s_rf_pw, s_rf_ph;
 static tui_rect s_rf_legend;
 /* MAKE ROOM: the map was short of memory. Give back what MAP holds that the
    CartoCore view does not draw from (the world tile store, megabytes on a
-   busy view) and ask the worker to try again now. Automatic every few
-   seconds while it stays short; a tap on the notice does it at once. */
+   busy view), ask the closed apps for theirs, from the second try on TIME
+   MACHINE too, and have the worker try again now. Nobody is waited for: what
+   they give is there for the next try. Automatic every few seconds while it
+   stays short; a tap on the notice does it at once. */
+extern void ls_psram_ask(bool radio_too) __attribute__((weak));     /* ls_psram_room.h; not in every host build */
+#define ROOM_TRIES 4        /* so many without success, about ten seconds: say that there is not enough */
 static tui_rect s_room_rect;
 static int64_t s_room_us;
 static unsigned s_room_tries;
@@ -5147,10 +5978,21 @@ static void make_room(bool now_please)
     ls_map_trim();
     cells_free();
 #ifdef ESP_PLATFORM
-    printf("map: make room %u: psram %zu -> %zu\n", s_room_tries, before,
-           heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    printf("map: make room %u: psram %zu -> %zu, largest %zu\n", s_room_tries, before,
+           heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+           heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #endif
+    if (ls_psram_ask) ls_psram_ask(s_room_tries > 1);
     ls_carto_map_retry();
+}
+/* What the map says while it is short, on the row at y; a tap on it tries at once. */
+static void room_note(tui_surface *sf, tui_rect body, int x, int y)
+{
+    char note[56];
+    if (s_room_tries > ROOM_TRIES) snprintf(note, sizeof(note), " NOT ENOUGH MEMORY FOR THE MAP  TAP TO RETRY ");
+    else snprintf(note, sizeof(note), " MAKING ROOM FOR THE MAP (%u)  TAP TO TRY NOW ", s_room_tries);
+    tui_put_str(sf, body, x, y, note, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
+    s_room_rect = tui_rect_make(x, y, (int)strlen(note), 1);
 }
 static bool rf_dot(double lat, double lon, int *x, int *y)
 {
@@ -5169,16 +6011,47 @@ static void rf_canvas(tui_rect a, int pw, int ph, int64_t now)
     if (!layer(L_FOX_HIDE)) ls_rfmap_fox(&f);
 }
 
+/* Choose the nearest copy of a crossing. A route straddling 180 degrees
+   behind the viewer must not draw a chord through Greenwich. */
+static void route_unwrap(double *x0,double *x1,int pw,double period)
+{
+    if (fabs(*x1-*x0)<=period/2) return;
+    const double shift=*x0<*x1?period:-period;
+    if (fabs(*x0-pw/2.0)>fabs(*x1-pw/2.0)) *x0+=shift;
+    else *x1-=shift;
+}
+
+#if defined(LS_MAP_AUDIT) && defined(LS_CARTOCORE_HOST)
+/* Supply production coordinates and FIELD output to the host seam oracle. */
+void ls_map_audit_span(double centre,double west,double east,int w,double *a,double *b,double *world)
+{
+    ls_map_center(0,centre);
+    double y;
+    frame_px(0,west,w,40,a,&y);
+    frame_px(0,east,w,40,b,&y);
+    *world=world_px();
+    route_unwrap(a,b,w,*world);
+}
+void ls_map_audit_field(const uint16_t *src,uint16_t *dst,int w,int h)
+{
+    map_palette_t pal=PALETTES[0];
+    pal.fill |= PF_WATER | PF_EDGE_WATER | PF_PARK | PF_EDGE_PARK;
+    field_paint(&pal,src,dst,w,h);
+}
+#endif
+
 static void route_canvas(int pw,int ph)
 {
     const ls_route_t *r=ls_route_live();
     if (!r->valid || !layer(L_ROUTE) || pw<1 || ph<1) return;
     const uint8_t bright=TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK),dim=LS_ATTR_DIM;
+    const double period=world_px();
     for (size_t i=1;i<r->n;i++) {
         const ls_route_point_t *a=&r->point[i-1],*b=&r->point[i];
         double x0,y0,x1,y1;
         if (b->start || !frame_px(a->lat,a->lon,pw,ph,&x0,&y0) ||
             !frame_px(b->lat,b->lon,pw,ph,&x1,&y1)) continue;
+        route_unwrap(&x0,&x1,pw,period);
         if (r->arrived || b->along_m<=r->walked_m) route_line(x0,y0,x1,y1,pw,ph,dim);
         else if (a->along_m<r->walked_m && b->along_m>a->along_m) {
             double f=(r->walked_m-a->along_m)/(b->along_m-a->along_m);
@@ -5229,7 +6102,7 @@ static void drag_pan(void)
                 (abs(x/cw-x0/cw)>=2 || abs(y/ch-y0/ch)>=2)) {
                 s_dragging=true; s_drag_x=x0; s_drag_y=y0;
             }
-            if (s_dragging) pan((s_drag_x-x)*(double)SUB_X/cw,
+            if (s_dragging) pan((s_drag_x-x)*(double)sub_x()/cw,
                                 (s_drag_y-y)*(double)sub_y()/ch);
         }
         s_drag_seen=finished; s_dragging=false;
@@ -5246,7 +6119,7 @@ static void drag_pan(void)
         s_drag_since = since;
     }
     if (x == s_drag_x && y == s_drag_y) return;
-    pan((s_drag_x-x)*(double)SUB_X/cw, (s_drag_y-y)*(double)sub_y()/ch);
+    pan((s_drag_x-x)*(double)sub_x()/cw, (s_drag_y-y)*(double)sub_y()/ch);
     s_drag_x=x;
     s_drag_y=y;
 }
@@ -5254,10 +6127,10 @@ static void drag_pan(void)
 /* 'carto cost': where a MAP frame's draw goes, per stage: average (1/8)
    and the worst since the last read. */
 enum { MC_PREP, MC_RENDER, MC_NODES, MC_HEAD, MC_PICTURE, MC_RINGS, MC_COVER, MC_RF, MC_ROUTE_SONDE, MC_AIR,
-       MC_INK, MC_LIVE, MC_CLABELS, MC_TEXT, MC_TAIL, MC_N };
+       MC_INK, MC_LIVE, MC_CLABELS, MC_TEXT, MC_TAIL, MC_PROBES, MC_N };
 static const char *const MC_NAME[MC_N] = { "prepare", "render/picture", "air+nodes", "header",
                                            "present+under", "rings", "cover", "rf", "route..sonde", "receiver+air",
-                                           "edges+flush", "live labels", "carto labels", "rings2+card", "tail" };
+                                           "edges+flush", "live labels", "carto labels", "rings2+card", "tail", "probes" };
 static uint32_t s_mc_avg[MC_N], s_mc_max[MC_N];
 static int64_t s_mc_t;
 static void mc_mark(int k)
@@ -5272,6 +6145,22 @@ static void mc_mark(int k)
 }
 void ls_map_cost_print(void)
 {
+    if(ls_heat()) ls_heat()->cost();
+    if(ls_wx_layer()) ls_wx_layer()->cost();
+#if CONFIG_LS_DEV_CONSOLE
+    unsigned total=0,prior=0;
+    for(int i=0;i<=80;i++) total+=report_cost[i];
+    for(int i=0;total && i<=80;i++) {
+        prior+=report_cost[i];
+        if(prior*100>=total*95) {
+            printf("reports mean snapshot=%u canvas=%u label=%u us\n",report_parts[0]/total,
+                   (report_parts[1]-report_parts[0])/total,(report_parts[2]-report_parts[1])/total);
+            printf("reports latest view=%u ms\n",latest_report_ms);
+            printf("report draw n=%u first=%u ms p95 bin=%d us\n",total,first_report_ms,i*25);
+            break;
+        }
+    }
+#endif
     for (int k = 0; k < MC_N; k++) {
         printf("map cost %-15s avg %6lu us  max %6lu us\n", MC_NAME[k], (unsigned long)s_mc_avg[k], (unsigned long)s_mc_max[k]);
         s_mc_max[k] = 0;
@@ -5355,7 +6244,8 @@ static void probe_frame(int64_t now)
    committed frame that kept less than half their map (detail went back).
    wait/under: world tiles still coming, and drawn from a coarser tile (on
    cells: tiles of the picture drawn coarser, 1000 all). sw: the engine
-   changed this frame, and why (engine_update). fl: 1 a pan, 2 a finger down.
+   changed this frame, and why (engine_update). fl: 1 a pan, 2 a finger down,
+   4 CartoCore repeated the frame on show (its worker was publishing).
    lc: place names the engine handed over (lab of them were drawn).
    PSRAM; nothing is measured while it is off. */
 typedef struct {
@@ -5367,6 +6257,7 @@ typedef struct {
 } mf_rec;
 #define MF_N 1024
 EXT_RAM_BSS_ATTR static mf_rec s_mf[MF_N];
+LS_PLAIN_STATIC(s_mf);
 static unsigned s_mf_n, s_mf_shown;   /* written, and printed so far */
 static bool s_mf_force;               /* keep the next frame whatever it shows */
 
@@ -5374,8 +6265,8 @@ static bool s_mf_force;               /* keep the next frame whatever it shows *
    against the last one wherever the view has moved: 0..250 of the block is
    map, 255 not measured (the picture does not reach it yet). */
 #define MF_B 4
-#define MF_BX (CELL_COLS_MAX / MF_B)
-#define MF_BY 40
+#define MF_BX (LS_INK_COLS / MF_B)
+#define MF_BY (LS_INK_ROWS / MF_B)
 EXT_RAM_BSS_ATTR static uint8_t s_mfd[2][MF_BY][MF_BX];
 static double s_mfd_x[2], s_mfd_y[2], s_mfd_w[2], s_mfd_h[2];
 static int s_mfd_nx[2], s_mfd_ny[2], s_mfd_z[2] = { -1, -1 }, s_mfd_at;
@@ -5410,6 +6301,10 @@ static void mf_measure(tui_surface *sf, tui_rect body, const uint16_t *pix, int 
         if (nx < 2 || ny < 2) return;
         s_mfd_w[at] = bw * unit; s_mfd_h[at] = bh * unit;
         s_mfd_x[at] = (double)(gx0 * bw) * unit; s_mfd_y[at] = (double)(gy0 * bh) * unit;
+        int step = 2;                       /* every second point, for time */
+#ifndef ESP_PLATFORM
+        if (getenv("LSSIM_MF_ALL")) step = 1;
+#endif
         for (int by = 0; by < ny; by++)
             for (int bx = 0; bx < nx; bx++) {
                 const int x0 = (int)((gx0 + bx) * bw - L), y0 = (int)((gy0 + by) * bh - T);
@@ -5417,8 +6312,8 @@ static void mf_measure(tui_surface *sf, tui_rect body, const uint16_t *pix, int 
                     s_mfd[at][by][bx] = 255; continue;
                 }
                 int ink = 0, all = 0;
-                for (int y = y0; y < y0 + bh; y += 2)
-                    for (int x = x0; x < x0 + bw; x += 2, all++) ink += pix[(size_t)y * pw + x] != ground;
+                for (int y = y0; y < y0 + bh; y += step)
+                    for (int x = x0; x < x0 + bw; x += step, all++) ink += pix[(size_t)y * pw + x] != ground;
                 s_mfd[at][by][bx] = (uint8_t)(all ? ink * 250 / all : 0);
             }
     } else {
@@ -5489,7 +6384,7 @@ static void mf_shown(tui_surface *sf, tui_rect body, int pw, int ph, bool cc, ui
     map_warp_t w;
     if (flat) mf_measure(sf, body, NULL, -1, 0, 0, reach, NULL, 1);
     else if (cc && cc_picture()) {
-        if (!s_pic_view || !s_pic_have) return;
+        if (!s_pic_view || !s_pic_have || s_pic_w!=pw || s_pic_h!=ph) return;
         mf_reach(s_pic_warp, pw, ph, reach);
         /* the picture's own corner, moved as it is shown */
         const double world = 256.0 * ldexp(1.0, (int)s_pic_z);
@@ -5505,6 +6400,7 @@ static void mf_shown(tui_surface *sf, tui_rect body, int pw, int ph, bool cc, ui
         static uint16_t raw_ground;
         if (!raw_ground) { carto_style st; carto_style_default(&st); raw_ground = carto_rgb565(st.bg); }
         const bool field = s_view == MAP_VIEW_FIELD;
+        if (field && (pw != s_field_w || ph != s_field_h)) return;
         const uint16_t *p = s_wv_on ? s_world_view : field ? s_field_pixels : px;
         double flat_, flon; int fz;
         if (!p || !ls_map_render_view(&flat_, &flon, &fz)) return;
@@ -5551,9 +6447,16 @@ static int mf_pic(bool cc, uint32_t *pic)
     } else if (cc) {
         *pic = ls_carto_map_frame_serial();
         double ax, ay, k;
-        if (ls_carto_map_fresh()) return 0;
-        if (!ls_carto_map_held_warp(&ax, &ay, &k) || k != 1.0) return 9999;
-        return (int)(fabs(ax) + fabs(ay));
+        static double was_x, was_y; static int was_z = -1;
+        const double world = 256.0 * ldexp(1.0, z), vx = (lon + 180.0) / 360.0 * world, vy = merc_y(lat) * world;
+        int off;
+        /* a repeated frame: the last one, as far off as it was plus the move since */
+        if (s_mf_held) off = was_z != z || s_mf_off >= 9999 ? 9999 : s_mf_off + (int)(fabs(vx - was_x) + fabs(vy - was_y) + 0.5);
+        else if (ls_carto_map_fresh()) off = 0;
+        else if (!ls_carto_map_held_warp(&ax, &ay, &k) || k != 1.0) off = 9999;
+        else off = (int)(fabs(ax) + fabs(ay));
+        if (!s_mf_held) { s_mf_off = off; was_x = vx; was_y = vy; was_z = z; }
+        return off;
     } else {
         *pic = ls_map_render_serial();
         if (!ls_map_render_view(&plat, &plon, &pz)) return 9999;
@@ -5582,7 +6485,7 @@ static void mf_frame(int64_t now, bool cc, uint32_t pic, int off)
     else { ls_map_stats_t ms; ls_map_stats(&ms); m.wait = (int16_t)ms.tiles_waiting; m.under = (int16_t)ms.tiles_under; }
     m.view = (uint8_t)s_view; m.look = (uint8_t)s_look; m.z = (uint8_t)z; m.sw = s_mf_sw;
     int sc, sr, c, r;
-    m.flags = (uint8_t)((s_mf_pan ? 1 : 0) | (ls_tui_touch_held(&sc, &sr, &c, &r) ? 2 : 0));
+    m.flags = (uint8_t)((s_mf_pan ? 1 : 0) | (ls_tui_touch_held(&sc, &sr, &c, &r) ? 2 : 0) | (s_mf_held ? 4 : 0));
     s_mf_sw = 0; s_mf_pan = false; s_mf_lost = -1;
     static mf_rec last;
     mf_rec cmp = m; cmp.ms = last.ms; cmp.flags = last.flags; cmp.lost = last.lost;
@@ -5597,7 +6500,8 @@ static void draw(tui_surface *sf, tui_rect area)
 {
     s_mc_t = esp_timer_get_time();
     s_probe_labels = 0;
-    s_mf_fill = 0; s_mf_lc = 0;
+    LIVE_COUNT(live_placed=live_wanted=0);
+    s_mf_fill = 0; s_mf_lc = 0; s_mf_held = false;
     static const char *previous_save;
     const char *save_status=ls_marks_save_status();
     if(save_status && (save_status!=previous_save || strstr(save_status,"NOT SAVED"))) say(save_status);
@@ -5621,7 +6525,7 @@ static void draw(tui_surface *sf, tui_rect area)
     const bool desk = ls_tui_compact() && area.h >= 12;
     s_desk_window = desk;
     /* a desk window always keeps its one toolbar: no HIDE KEYS there */
-    const int ctl_h = desk ? 1
+    const int ctl_h = desk ? 1 : ls_tui_is_square() ? 0
                     : (!s_controls_hidden && area.h > want + 10) ? want : 0;
     const bool guidance=ls_route_live()->valid;
     /* What is downloading, from TILES or a search: said here too, so a
@@ -5631,7 +6535,8 @@ static void draw(tui_surface *sf, tui_rect area)
     /* The download strip lies over the map's top row rather than taking a
        header row of its own: a row coming and going resized the map, which
        threw the picture away and blinked it. */
-    s_header_h = (desk ? 1 : ls_tui_is_wide() ? 3 : 4)+(guidance ? 1 : 0);
+    const bool square = !desk && ls_tui_is_square();
+    s_header_h = (desk || square || ls_tui_is_wide() ? 1 : 2)+(guidance ? 1 : 0);
     tui_rect body = tui_rect_make(area.x, area.y + s_header_h, area.w, area.h - (desk ? 0 : ctl_h) - s_header_h);
 
     s_quick_rect = ctl_h
@@ -5641,71 +6546,39 @@ static void draw(tui_surface *sf, tui_rect area)
 
     /* The tile shrinks with the buffer, or the same rectangle covers
        a fifth of the ground and the map is silently five zoom steps in. */
-    int cw = 10;
-    ls_tui_geometry(NULL, NULL, &cw, NULL);
-    ls_map_set_tile_px(cartocore_view()?256:256 * SUB_X / (cw > 0 ? cw : 10));
+    int tile;
+    ls_map_preview_frame(body, NULL, NULL, &tile);
+    ls_map_set_tile_px(tile);
     ls_map_set_thin(look_lines());
-    bool cc_ready=true;
-    const bool outline=outline_zoom();
-    static bool outline_was;
-    if(outline) {
-        /* The engine is let go once and asked again at z8; the view keeps
-           world-sized limits so nothing pulls the zoom back in. */
-        if(!outline_was && cartocore_view()) ls_carto_map_leave();
-        ls_map_external_view(body.w*SUB_X,body.h*sub_y());
-        /* external_view closed any archive or world source: open it again
-           at z8, as after the CartoCore view */
-        s_have_archive=false;s_opened=false;
-    } else if(cartocore_view()) {
-        ls_map_external_view(body.w*SUB_X,body.h*sub_y());
-        s_have_archive=false;s_opened=false;s_file_error=NULL;cells_free();
-        double lat,lon;ls_map_get_center(&lat,&lon);unsigned z=ls_map_zoom();
-        cc_ready=ls_carto_map_prepare(&lat,&lon,&z);
-        if(cc_ready) { ls_map_center(lat,lon);ls_map_zoom_by((int)z-ls_map_zoom()); }
-    } else {
-        if(!s_opened) { rescan();s_opened=true; }
-        ls_map_begin(body.w*SUB_X,body.h*sub_y());
-    }
-    outline_was=outline;
+    const bool outline = outline_zoom();
+    const bool cc_ready = prepare_ground(body.w * sub_x(), body.h * sub_y(), outline);
     mc_mark(MC_PREP);
 
     nodes_prepare();
-    track_selection(body.w*SUB_X,body.h*sub_y());
-    s_basemap_busy=(layer(L_AIR) && count_air_positions()>0) ||
+    track_selection(body.w*sub_x(),body.h*sub_y());
+    /* All consumers, including the busy palette, use this frame's snapshot. */
+    const bool cc=cartocore_view();
+    air_prepare(body,body.w*sub_x(),body.h*sub_y(),now);
+    s_basemap_busy=(layer(L_AIR) && s_air_count>0) ||
         (layer(L_MESH) && s_npeers>0) || (layer(L_MARKS) && ls_marks_count()>0) ||
         s_receiver_fresh || ls_route_live()->valid;
     palette();
     /* Render FIRST, then ask what is wrong. The other order asks a map that
        has not been started why it is not drawable. */
     int pw = 0, ph = 0;
-    const bool cc=cartocore_view();
     const uint16_t *px = cc || outline?NULL:ls_map_render(&pw, &ph);
     bool cc_ok=false;
 #ifdef LS_MAP_AUDIT
     s_carto_audit_count=0;s_carto_audit_bad=0;s_carto_low_masked=0;
 #endif
-    if(outline) {
-        /* the frame the markers are placed in is the view itself */
-        pw=body.w*SUB_X; ph=body.h*sub_y();
-        ls_tui_reserve(tui_rect_make(0,0,0,0));
-    } else if(cc && cc_picture()) {
-        double lat,lon; ls_map_get_center(&lat,&lon);
-        pw=body.w*SUB_X; ph=body.h*sub_y();
-        ls_tui_reserve(tui_rect_make(0,0,0,0));
-        picture_style();
-        cc_ok=picture_prepare(lat,lon,ls_map_zoom(),pw,ph,body.w,body.h,layer(L_PLACES) && !layer(L_NOLABEL));
-        if(!cc_ok) ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
-    } else if(cc) {
-        double lat,lon; ls_map_get_center(&lat,&lon);
-        pw=body.w*2; ph=body.h*4;
-        ls_tui_reserve(tui_rect_make(0,0,0,0));
-        ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
-        ls_carto_map_style(palette()->tint,palette_own()==PAL_PAPER?2:1);
-        view_dot(lat,lon,ls_map_zoom());
-        cc_ok=ls_carto_map_draw(sf,body,lat,lon,ls_map_zoom(),s_view==MAP_VIEW_CC_BRAILLE,layer(L_PLACES) && !layer(L_NOLABEL));
+    if (outline || cc) {
+        pw = body.w * sub_x();
+        ph = body.h * sub_y();
+        ls_tui_reserve((tui_rect){0});
+        if (!outline) cc_ok = carto_ground(sf, body, pw, ph);
     }
     const char *why = outline?NULL:cc?(cc_ok?NULL:ls_carto_map_status()):ls_map_status();
-    if (cc && ls_carto_map_short()) make_room(false);
+    if (cc ? ls_carto_map_short() : ls_map_buffers_short()) make_room(false);
     else if (cc && cc_ok) s_room_tries = 0;
     s_room_rect = tui_rect_make(0, -1, 0, 0);
     double held_ax, held_ay, held_k;
@@ -5717,67 +6590,139 @@ static void draw(tui_surface *sf, tui_rect area)
     mc_mark(MC_RENDER);
 
     s_vector_s = vector_seconds();
-    air_prepare(body, pw, ph, now);
     int demand=1;
-    if(layer(L_AIR)) for(int i=0;i<ADSB_MAX_TRACKED;i++) if(s_air[i].inside && s_air[i].on) demand++;
-    if(layer(L_MESH)) demand+=s_npeers;
+    if(layer(L_AIR)) demand+=s_air_inside;
+    if(layer(L_MESH)) {
+        demand+=s_nmapn+reports.count;
+        for(int i=0;i<s_npeers;i++) demand+=s_map_peers[i].has_loc; /* the rest are not on the map */
+    }
     if(layer(L_MARKS)) demand+=ls_marks_count();
     int capacity=body.w*body.h/160;
-    if(demand>capacity+2) s_map_crowded=true;
+    s_reports_few=reports.count<=8;
+    if(demand>capacity+2 || (layer(L_AIR) && s_air_count>capacity*3)) s_map_crowded=true;
     else if(demand<capacity-2) s_map_crowded=false;
-    nodes_prepare();
     cover_update();
     mc_mark(MC_NODES);
 
+    /* A camera hole over the map keeps labels off it, and splits the
+       header's second row. */
+    tui_rect hole={0};
+    if(!desk) ls_tui_cutout(&hole);
+    const int split=hole.h && hole.y<area.y+2 && hole.y+hole.h>area.y+1 ? hole.x+hole.w+1 : 0;
     /* The header: what is on the map and what the marks mean. */
     const uint8_t head = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
     /* The button's own rows only: the download and route strips under it
        take their own taps. */
-    s_controls_hit = desk ? tui_rect_make(0, -1, 0, 0) : tui_rect_make(area.x + area.w - 13, area.y, 13, ls_tui_is_wide() ? 3 : 4);
-    tui_rect heading = area;
-    heading.w -= 14;
+    s_controls_hit = desk || square ? tui_rect_make(0, -1, 0, 0) : tui_rect_make(area.x + area.w - 13, area.y, 13, ls_tui_is_wide() ? 3 : 4);
     const char *gps = s_track ? "TRACK" : !s_receiver_fresh ? "WAIT" : ls_map_following() ? "FOLLOW" : "LIVE";
-    char title[128];
-    int nmesh = 0;
+    int nmesh = s_nmapn;
     for (int i = 0; i < s_npeers; i++) if (s_map_peers[i].has_loc) nmesh++;
-    char rings[16] = "";
-    if (s_ring_nm > 0) snprintf(rings, sizeof(rings), "  rings %gnm", s_ring_nm);
-    if (desk) {
-        /* the toolbar has the row; the counts are in the status bar */
-    } else if (ls_tui_is_wide()) {
-        LS_SNPRINTF(t_scr_map_s_s_s_air, title, sizeof(title), "[%s %s/S]  AIR %d  MESH %d  MARK %d%s  vec %ds  GPS %s",
-                 palette()->name, source_word(), count_air_positions(), nmesh, ls_marks_count(),
-                 rings, s_vector_s, gps);
-        tui_put_str(sf, heading, area.x, area.y, title, head);
-    } else {
-        snprintf(title, sizeof(title), "[ %s %s ]  %s", palette()->name, source_word(),
-                 ls_sketch_drawing() ? "DRAWING" : "MAP");
-        tui_put_str(sf, heading, area.x, area.y, title, head);
+    /* The answer to a key has the header for a moment, not the map. */
+    const bool toast = s_toast[0] && now-s_toast_us<4000000;
+    if (square) {
+        /* One row: what is on the map, then where its middle is; the answer to
+           a key has it for a moment. */
+        const uint8_t good = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        const ls_mapkit *kit = ls_kit();
+        const struct { const char *name; int n; uint8_t hue; } COUNT[] = {
+            { "AIR", s_air_count, TUI_YELLOW }, { "MESH", nmesh, TUI_MAGENTA }, { "SHIP", s_ais_count, TUI_CYAN },
+            { "APRS", s_aprs_count, TUI_GREEN }, { "DRONE", s_map_rid_n, TUI_RED }, { "MARK", ls_marks_count(), TUI_WHITE } };
+        char t[48], at[24];
+        double clat = 0, clon = 0;
+        ls_map_get_center(&clat, &clon);
+        const ls_sketch_t *line = ls_sketch_drawing() ? ls_sketch_at(ls_sketch_count() - 1) : NULL;
+        if (line) snprintf(at, sizeof at, "%d POINTS  z%d", line->n, ls_map_zoom());
+        else snprintf(at, sizeof at, "%.4f,%.4f", clat, clon);
+        const int right = area.x + area.w - 1 - (int)strlen(at);
+        int x = area.x + 1;
+        if (toast) {
+            snprintf(t, sizeof t, "%.*s", ls_fit_words(s_toast, area.w - 2), s_toast);
+            tui_put_str(sf, area, x, area.y, t, good);
+        } else {
+            tui_put_str(sf, area, right, area.y, at, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+            if (line) { tui_put_str(sf, area, x, area.y, "DRAWING", ls_ink_hue(TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK))); x += 8; }
+            else if (kit && kit->past()) { tui_put_str(sf, area, x, area.y, "REPLAY", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)); x += 7; }
+            else for (unsigned i = 0; i < sizeof COUNT / sizeof *COUNT; i++) {
+                if (!COUNT[i].n) continue;
+                const int n = snprintf(t, sizeof t, "%s %d", COUNT[i].name, COUNT[i].n);
+                if (x + n >= right) break;
+                tui_put_str(sf, area, x, area.y, t, ls_ink_hue(TUI_ATTR(COUNT[i].hue | TUI_BRIGHT, TUI_BLACK)));
+                x += n + 1;
+            }
+            snprintf(t, sizeof t, "GPS %s", s_receiver_fresh ? gps : "no fix");
+            if (x + (int)strlen(t) < right) tui_put_str(sf, area, x, area.y, t, head);
+        }
+    } else if (!desk && toast) {
+        const uint8_t good = ls_ink(LS_INK_ACCEL, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        const int room = area.w - 15, n = ls_fit_words(s_toast, room);
+        const char *rest = s_toast + n;
+        char line[64];
+        snprintf(line, sizeof line, "%.*s", n, s_toast);
+        tui_put_str(sf, area, area.x + 1, area.y, line, good);
+        while (*rest == ' ') rest++;
+        snprintf(line, sizeof line, "%.*s", ls_fit_words(rest, room), rest);
+        if (!ls_tui_is_wide()) tui_put_str(sf, area, area.x + 1, area.y + 1, line, good);
+    } else if (!desk) {
+        /* What is on the map, each count in the colour of its kind; a kind
+           with nothing to show takes no room. */
+        const struct { const char *name; int n; uint8_t hue; } HAVE[] = {
+            { "AIR", s_air_count, TUI_YELLOW | TUI_BRIGHT }, { "MESH", nmesh, TUI_MAGENTA | TUI_BRIGHT },
+            { "SHIP", s_ais_count, TUI_CYAN | TUI_BRIGHT }, { "APRS", s_aprs_count, TUI_GREEN | TUI_BRIGHT },
+            { "DRONE", s_map_rid_n, TUI_RED | TUI_BRIGHT }, { "MARK", ls_marks_count(), TUI_WHITE | TUI_BRIGHT },
+        };
         char b[24];
-        snprintf(b, sizeof(b), "AIR %d", count_air_positions());
-        tui_put_str(sf, area, area.x, area.y + 1, b, ls_ink_hue(TUI_ATTR(TUI_YELLOW, TUI_BLACK)));
-        snprintf(b, sizeof(b), "MESH %d", nmesh);
-        tui_put_str(sf, area, area.x + 8, area.y + 1, b, TUI_ATTR(TUI_MAGENTA, TUI_BLACK));
-        snprintf(b, sizeof(b), "MARK %d", ls_marks_count());
-        tui_put_str(sf, area, area.x + 16, area.y + 1, b, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
-        snprintf(b, sizeof(b), "GPS %s", gps);
-        tui_put_str(sf, area, area.x + 24, area.y + 1, b, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+        const ls_mapkit *kit = ls_kit();
+        const bool past = kit && kit->past();
+        int x = area.x + 1;
+        const int right = area.x + area.w - 14;
+        const bool wide = ls_tui_is_wide();
+        for (unsigned i = 0; i < sizeof HAVE / sizeof *HAVE && !past; i++) {
+            if (!HAVE[i].n && i > 1) continue;
+            const int n = snprintf(b, sizeof b, "%s %d", HAVE[i].name, HAVE[i].n);
+            if (x + n > right - (wide ? 12 : 0)) break;
+            tui_put_str(sf, area, x, area.y, HAVE[i].name, LS_ATTR_DIM);
+            tui_put_str(sf, area, x + (int)strlen(HAVE[i].name) + 1, area.y, b + strlen(HAVE[i].name) + 1, ls_ink_hue(TUI_ATTR(HAVE[i].hue, TUI_BLACK)));
+            x += n + 2;
+        }
+        if (past) tui_put_str(sf, area, area.x + 1, area.y, area.w < 50 ? "REPLAY" : "WHAT WAS HEARD BEFORE", TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+        snprintf(b, sizeof b, "GPS %s", gps);
+        const uint8_t gps_ink = TUI_ATTR(s_receiver_fresh ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW, TUI_BLACK);
+        if (wide) tui_put_str(sf, area, right - (int)strlen(b) - 1, area.y, b, gps_ink);
+        else {
+            tui_put_str(sf, area, area.x + 1, area.y + 1, b, gps_ink);
+            /* How far it is across the glass. */
+            double lat = 0, lon = 0;
+            ls_map_get_center(&lat, &lon);
+            const double far = 40075016.7 * cos(lat * M_PI / 180) * pw / world_px() / (ls_units_imperial() ? LS_GEO_M_PER_MILE : 1000);
+            snprintf(b, sizeof b, far < 10 ? "%.1f %s wide" : "%.0f %s wide", far, ls_units_imperial() ? "mi" : "km");
+            if (!ls_sketch_drawing()) tui_put_str(sf, area, split ? split : area.x + 13, area.y + 1, b, LS_ATTR_DIM);
+            else tui_put_str(sf, area, split ? split : area.x + 13, area.y + 1, "DRAWING A LINE", head);
+        }
     }
-    if (!desk)
-        tui_put_str(sf, area, s_controls_hit.x, area.y, s_controls_hidden ? "[SHOW KEYS]" : "[HIDE KEYS]",
-                    ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN)));
+    if (!desk && !square) {
+        const bool wide = ls_tui_is_wide();
+        const char *word = ls_btn_bar_height(1) ? s_controls_hidden ? "SHOW KEYS" : "HIDE KEYS" : s_controls_hidden ? "SHOW BARS" : "FULL MAP";
+        const uint8_t face = ls_ink(LS_INK_KEY, TUI_ATTR(TUI_BLACK, TUI_CYAN));
+        tui_fill(sf, tui_rect_make(s_controls_hit.x, area.y, 13, wide ? 1 : 2), ' ', face);
+        tui_put_str(sf, area, s_controls_hit.x + (13 - (int)strlen(word)) / 2, area.y, word, face);
+    }
 
     mc_mark(MC_HEAD);
     s_nhits = 0;
     s_ntaken = 0;
+    s_ink_claimed = false;
+    s_show_rect = tui_rect_make(0,-1,0,0);
     s_near_rect = tui_rect_make(0, -1, 0, 0);
     s_rf_legend = tui_rect_make(0, -1, 0, 0);
     /* No frame, or a frame with nothing in it: the outlines, with the pan
        pad, instead of a notice that leaves nowhere to go. */
-    const bool flat_ok = outline || cc || s_view == MAP_VIEW_FIELD;
     bool noted = false;                 /* the map's top row carries a notice */
+    bool outlined = false;              /* outlines and their key: nobody's tiles on the glass */
+    bool over = false;                  /* the symbols, names and the picked thing's card go on top */
     const bool opening = outline ? false : cc ? why && !strncmp(why, "opening", 7) : ls_map_render_busy();
-    if (!outline && flat_ok && ((!px && !cc_ok) || (why && !ls_map_render_busy())) && map_flat(sf, body, opening)) {
+    if (!outline && ((!px && !cc_ok) || (why && !ls_map_render_busy())) && map_flat(sf, body, opening)) {
+        outlined = true;
+        over = !opening;                 /* a place without a map still has what was put or heard there */
         ls_ink_keep(body);               /* the map stays on its own ground in a desk window */
         ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
         ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
@@ -5785,22 +6730,34 @@ static void draw(tui_surface *sf, tui_rect area)
         s_card_rect = tui_rect_make(0, -1, 0, 0);
         s_map_cells = body;
         if (s_mf_on) { s_mf_fill = body.w * body.h; mf_shown(sf, body, pw, ph, cc, 0, true, px); }
-        draw_pan_pad(sf, s_pad_rect);
+        draw_zoom(sf, s_pad_rect);
         /* Say it: outlines in place of the map read as the map having changed
            its look, when it is a map that could not be drawn. */
         if (why && !opening && body.w >= 20) {
             noted = true;
             char note[80];
-            if (cc && ls_carto_map_short())
-                snprintf(note, sizeof(note), " MAKING ROOM FOR THE MAP (%u)  TAP TO TRY NOW ", s_room_tries);
+            const bool short_of_memory = cc && ls_carto_map_short();
             /* The way to a map: a tap on the note opens TILES. */
-            else snprintf(note, sizeof(note), " OUTLINES ONLY: %.*s  TILES > ", body.w > 87 ? 60 : body.w > 27 ? body.w - 27 : 0, why);
+            snprintf(note, sizeof(note), " OUTLINES ONLY: %.*s  TILES >", body.w > 87 ? 60 : body.w > 26 ? body.w - 26 : 0, why);
+            if (short_of_memory) room_note(sf, body, body.x + 1, body.y);
+            else if (square && sq_no_wifi_module()) {
+                /* No way to fetch any here. The outlines are drawn from far
+                   out, so the first look is from there. */
+                static bool stepped;
+                if (!stepped && ls_map_zoom() >= MAP_DETAIL_Z) ls_map_zoom_by(MAP_DETAIL_Z - 1 - ls_map_zoom());
+                stepped = true;
+            } else if (square && !ls_sketch_drawing() && s_sel == SEL_NONE) {
+                /* a thumb's key for the one thing that fixes it */
+                s_room_rect = tui_rect_make(body.x + 1, body.y + body.h - 4, 16, 3);
+                ls_sq_key(sf, s_room_rect, "GET MAPS", NULL, TUI_YELLOW, false);
+            } else if (!square) {
             tui_put_str(sf, body, body.x + 1, body.y, note, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT));
             s_room_rect = tui_rect_make(body.x + 1, body.y, (int)strlen(note), 1);
+            }
         }
     } else if (!outline && !px && !cc_ok) {
         ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
-        draw_placeholder(sf, body, why ? why : "the map has not been started");
+        if(!opening) draw_placeholder(sf, body, why ? why : "the map has not been started");
         if (s_mf_on) mf_shown(sf, body, pw, ph, cc, 0, true, px);
         s_pad_rect = tui_rect_make(0, -1, 0, 0);
         s_card_rect = tui_rect_make(0, -1, 0, 0);
@@ -5813,6 +6770,18 @@ static void draw(tui_surface *sf, tui_rect area)
         s_pad_rect = tui_rect_make(0, -1, 0, 0);
         s_card_rect = tui_rect_make(0, -1, 0, 0);
     } else if(outline || !cc || cc_picture() || ls_carto_map_fresh() || cc_moved) {
+        over = true;
+    } else if (cc && cc_ok) {
+        /* The worker was publishing: CartoCore repeated what is on show, the
+           last frame with its markers and names. In a desk window it keeps
+           the map's own colours too; the scheme's remap of those cells was a
+           second look of the map for that frame. Measured like any frame. */
+        ls_ink_keep(body);
+        s_map_cells = body;
+        s_mf_held = true;
+        if (s_mf_on) mf_shown(sf, body, pw, ph, cc, 0xE1D00000u ^ ls_carto_map_frame_serial(), false, px);
+    }
+    if (over) {
         /* cc_moved: the last text frame moved to this view (held_moved) is a
            map the markers and names belong on, not a frame to skip them in. */
         /* In a desk window the map, and the rings, names and symbols over it,
@@ -5821,21 +6790,36 @@ static void draw(tui_surface *sf, tui_rect area)
         ls_ink_keep(body);
         s_pad_rect = s_controls_hidden ? tui_rect_make(0, -1, 0, 0) : pad_rect_for(body);
         s_card_rect = card_rect_for(body);
-        if(outline) {
-            /* zoomed out: the outlines are the map, with everything over them */
-            ls_tui_image(tui_rect_make(0,0,0,0),NULL,0,0,0);
-            ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
-            if(map_flat(sf, body, false)) s_mf_fill = body.w * body.h;
-        } else {
-            if(!cc) draw_cells(sf, body, px, pw, ph);
-            if(cc_picture()) {
-                picture_present(sf, body, pw, ph);
-                ls_tui_basemap(NULL,tui_rect_make(0,0,0,0),NULL);
-            } else ls_tui_basemap(sf,body,cc?s_cc_colours:s_map_colours);
+        const ls_mapkit *kit = ls_kit();
+        const mk_ref chosen = sel_ref();
+        tui_rect strip = tui_rect_make(0, -1, 0, 0);
+        if (kit) {
+            tui_rect c;
+            kit->bind(&KIT_HOST);
+            kit->begin(sf, body, square && square_keys() ? 4 : 0, &chosen, s_card_hidden, &c, &strip);
+            if (c.h > 0) s_card_rect = c;
+            /* the card lies on the notice: what sticks out goes, and so does its tap */
+            const tui_rect under = tui_rect_intersect(s_card_rect, s_room_rect);
+            if (outlined && s_card_rect.h > 0 && s_room_rect.h > 0 && under.w > 0 && under.h > 0) {
+                tui_fill(sf, tui_rect_intersect(body, s_room_rect), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+                s_room_rect = tui_rect_make(0, -1, 0, 0);
+                noted = false;
+            }
+            const int low = strip.h > 0 ? strip.h : 0;
+            if (s_pad_rect.h > 0) {
+                s_pad_rect.y -= low;
+                if (c.h > 0 && c.x + c.w > s_pad_rect.x && c.y + c.h > s_pad_rect.y) s_pad_rect.y = c.y - s_pad_rect.h;
+                /* Little map left: it is worth more than the keys on it. */
+                if (s_pad_rect.y + s_pad_rect.h - body.y < (square ? 8 : 14)) s_pad_rect = tui_rect_make(0, -1, 0, 0);
+            }
         }
+        if (outlined) plates(sf, body, s_card_rect, strip, true);
+        const bool past = kit && kit->past();
+        if (!outlined) present_ground(sf, body, px, pw, ph, outline);
         int64_t t_under = esp_timer_get_time();
         sub_mark("cells+picture", s_mc_t);
-        if(!outline && cc_picture() && s_pic_view && pw == s_pic_w && ph == s_pic_h) {
+        if(outlined) ;                      /* no picture under them */
+        else if(!outline && cc_picture() && s_pic_view && pw == s_pic_w && ph == s_pic_h) {
             double reach[4], vlat, vlon; mf_reach(s_pic_warp, pw, ph, reach); ls_map_get_center(&vlat, &vlon);
             const bool fresh = s_pic_have && s_pic_z == (unsigned)ls_map_zoom() && s_pic_lat == vlat && s_pic_lon == vlon;
             flat_under(sf, body, pw, ph, s_pic_view, s_pic_shown, reach, fresh);
@@ -5850,19 +6834,44 @@ static void draw(tui_surface *sf, tui_rect area)
                        reach, !s_wv_on && !unfinished);
         }
         sub_mark("flat under", t_under); t_under = esp_timer_get_time();
-        if (s_mf_on)
+        if (s_mf_on && !outlined)
             mf_shown(sf, body, pw, ph, cc, cc_picture() ? s_pic_shown : cc ? ls_carto_map_frame_serial() ^ (uint32_t)cc_moved << 31
                      : s_wv_on ? 0x5EED0000u ^ s_wv_shown : ls_map_render_serial(), false, px);
         sub_mark("mf shown", t_under);
         mc_mark(MC_PICTURE);
         overlay_reset(body, s_pad_rect, s_card_rect);
+        box_take_rect(body,tui_rect_intersect(body,hole));
+        /* The SHOW key is glass, but its lettering and border still
+           occupy eight cells. Reserve it before any label is placed. */
+        s_show_rect = s_controls_hidden && body.w >= 10 && body.h >= 4
+            ? tui_rect_make(body.x + body.w - 9,body.y + body.h - 4,8,3)
+            : tui_rect_make(0,-1,0,0);
+        box_take_rect(body,s_show_rect);
+        box_take_rect(body,strip);
+        if (outlined) box_take_rect(body,s_room_rect);     /* the way to a map */
+        const ls_overlay *cover=ls_active_overlay();
+        const ls_weather *weather=cover && cover==ls_wx_layer()?(const ls_weather *)cover:NULL;
+        bool weather_ranges=weather && weather->ranges();
+        if(cover && cover->active()) {
+            static EXT_RAM_BSS_ATTR ls_overlay_frame frame;
+            double lat,lon;
+            ls_map_get_center(&lat,&lon);
+            frame.sf=sf; frame.body=body; frame.pad=s_pad_rect; frame.card=s_card_rect;
+            frame.cx=(lon+180.)/360.; frame.cy=merc_y(lat);
+            frame.world=world_px(); frame.pw=pw; frame.ph=ph;
+            frame.dx=sub_x(); frame.dy=sub_y(); frame.z=ls_map_zoom();
+            tui_rect taken[2];
+            ls_overlay_paint(&frame,taken);
+            box_take_rect(body,taken[0]);box_take_rect(body,taken[1]);
+        }
 
         /* Underneath to on top: rings and coverage, lines and trails, then
            symbols, then every label stepping around every symbol. */
         ls_ink_begin(body);
+        ls_ink_protect_symbols();
         ls_ink_set_tint(palette()->tint);
         s_nplaced = 0;
-        rings_canvas(sf, body, pw, ph, false);
+        if(!weather_ranges) rings_canvas(sf, body, pw, ph, false);
         mc_mark(MC_RINGS);
         cover_canvas(pw, ph);
         mc_mark(MC_COVER);
@@ -5870,54 +6879,104 @@ static void draw(tui_surface *sf, tui_rect area)
         mc_mark(MC_RF);
         route_canvas(pw,ph);
         marks_canvas(body, pw, ph, now);
-        nodes_canvas(body, pw, ph);
-        aprs_canvas(body, pw, ph, now);
-        ais_canvas(body, pw, ph, now);
-        sonde_canvas(body, pw, ph, now);
-        drone_canvas(body, pw, ph, now);
+        if (!past) REPORT_TIME(report_canvas(body,pw,ph));
+#if CONFIG_LS_DEV_CONSOLE
+        if(reports.count) report_parts[1]+=report_draw_us;
+#endif
+        if (!past) {
+            nodes_canvas(body, pw, ph);
+            aprs_canvas(body, pw, ph, now);
+            ais_canvas(body, pw, ph, now);
+            sonde_canvas(body, pw, ph, now);
+            drone_canvas(body, pw, ph, now);
+        }
         mc_mark(MC_ROUTE_SONDE);
         receiver_canvas(body, pw, ph);
-        air_canvas(body, pw, ph, now);
-        mc_mark(MC_AIR);
-        edges_collect(pw, ph);
-        edges_canvas(body, pw, ph);
-        brackets_canvas();
+        if (!past) {
+            air_canvas(body, pw, ph, now);
+            mc_mark(MC_AIR);
+            edges_collect(pw, ph);
+            edges_canvas(body, pw, ph);
+            brackets_canvas();
+        }
+        if (kit) kit->canvas();
         ls_ink_flush(sf, s_card_rect);
         claim_ink(body);
         mc_mark(MC_INK);
 
         s_live_history=&s_live_labels;live_labels_begin(false);
+        static int names_w, names_h;
+        if (body.w != names_w || body.h != names_h) {
+            names_w = body.w; names_h = body.h;
+            map_sticky_loosen(s_live_history, esp_timer_get_time());
+        }
+        if (kit) kit->text();
+        if (!past) {
+            air_text(sf, body, true);
+            edges_text(sf, body, pw, ph, true);
+        }
+        if (s_sel==SEL_NODE && !past) nodes_text(sf,body,pw,ph,true);
+        if (s_sel==SEL_MARK || s_sel==SEL_LINE) marks_text(sf,body,pw,ph,true);
+        if (s_sel==SEL_REPORT) REPORT_TIME(report_text(sf,body,true,NULL));
+        const bool names=!outline && !outlined && cc && layer(L_PLACES) && !layer(L_NOLABEL);
+        if(names) prepare_carto_labels(sf,body);
         receiver_text(sf, body, pw, ph);
-        air_text(sf, body);
-        nodes_text(sf, body, pw, ph);
-        aprs_text(sf, body, pw, ph, now);
-        ais_text(sf, body, pw, ph, now);
-        sonde_text(sf, body, pw, ph, now);
-        drone_text(sf, body, pw, ph, now);
-        marks_text(sf, body, pw, ph);
-        edges_text(sf, body, pw, ph);
+        if(weather)weather->labels(sf,body,place_label_key,MAP_LABEL_RIGHT);
+        if (reports.count && !past) {
+            REPORT_TIME(report_text(sf,body,false,weather));
+#if CONFIG_LS_DEV_CONSOLE
+            if(reports.revision!=report_revision && reports.pin[0].members) {
+                report_revision=reports.revision;
+                latest_report_ms=(uint32_t)(esp_timer_get_time()/1000)-reports.point[0].received_ms;
+                if(!first_report_ms) first_report_ms=latest_report_ms;
+            }
+            report_parts[2]+=report_draw_us;
+            unsigned bin=report_draw_us/25;
+            report_cost[bin<80?bin:80]++;
+#endif
+        }
+        if (!past) {
+            air_text(sf, body, false);
+            nodes_text(sf, body, pw, ph, false);
+            aprs_text(sf, body, pw, ph, now);
+            ais_text(sf, body, pw, ph, now);
+            sonde_text(sf, body, pw, ph, now);
+            drone_text(sf, body, pw, ph, now);
+        }
+        marks_text(sf, body, pw, ph, false);
+        if (!past) edges_text(sf, body, pw, ph, false);
         map_sticky_end(s_live_history);
         mc_mark(MC_LIVE);
-        if(!outline && cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_carto_labels(sf,body);
+        if(names) draw_carto_labels(sf,body);
         /* The view could not be drawn and an older picture stands in for it:
            say so, where it used to sit frozen with nothing on the screen. */
-        if(cc && cc_ok && !ls_carto_map_fresh() && ls_carto_map_failed())
+        if(cc && cc_ok && !ls_carto_map_fresh() && ls_carto_map_short()) room_note(sf,body,body.x,body.y);
+        else if((!cc || outline) && ls_map_buffers_short()) room_note(sf,body,body.x,body.y);
+        else if(cc && cc_ok && !ls_carto_map_fresh() && ls_carto_map_failed())
             tui_put_str(sf,body,body.x,body.y," TOO MUCH MAP TO DRAW AT THIS ZOOM: ZOOM IN ",TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
         /* the text styles have no outline view to fall back on */
-        if(cc && !cc_picture() && cc_ok && ls_map_zoom()>7) near_chip(sf,body,body.y+body.h-1);
+        if(cc && !outlined && !cc_picture() && cc_ok && ls_map_zoom()>7) near_chip(sf,body,body.y+body.h-1);
         mc_mark(MC_CLABELS);
-        rings_canvas(sf, body, pw, ph, true);
-        if (!outline && !cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_labels(sf, body, SUB_X, sub_y(), s_pad_rect);
-        draw_card(sf, s_card_rect);
+        if(!weather_ranges) rings_canvas(sf, body, pw, ph, true);
+        if (!outline && !outlined && !cc && layer(L_PLACES) && !layer(L_NOLABEL)) draw_labels(sf, body, sub_x(), sub_y(), s_pad_rect);
+        ls_overlay_legends(sf,body);
+        if (s_sel == SEL_REPORT) draw_card(sf, s_card_rect);
+        if (outlined) plates(sf, body, s_card_rect, strip, false);
+        if (outlined && s_room_rect.h == 3) ls_sq_key(sf, s_room_rect, "GET MAPS", NULL, TUI_YELLOW, false);
+        if (kit) kit->finish();
         s_rf_legend = ls_rfmap_legend(sf, body, !layer(L_RF_HIDE) && ls_rfmap_has_heat(),
                                       !layer(L_FOX_HIDE) && ls_rfmap_has_fox());
 
         s_map_cells = body;
 
 
-        draw_pan_pad(sf, s_pad_rect);
+        draw_zoom(sf, s_pad_rect);
         mc_mark(MC_TEXT);
     }
+
+    /* Show progress on the first draw, even before a flat outline is
+       ready. A held picture remains unobscured during a pan or resize. */
+    if (opening && !cc_ok && !px) ls_map_loading(sf, body, cc_ready);
 
     /* World tiles: who the map is by, or how many tiles are still coming. */
     if (!outline && !cc && ls_map_world() && body.h > 6 && body.w > 34) {
@@ -5925,7 +6984,7 @@ static void draw(tui_surface *sf, tui_rect area)
         ls_map_stats(&ms);
         char w[40];
         if (ms.tiles_waiting) snprintf(w, sizeof(w), " GETTING %d TILES ", ms.tiles_waiting);
-        else snprintf(w, sizeof(w), "%s", LS_MAPTILES_ATTRIBUTION);
+        else snprintf(w, sizeof(w), "%s", outlined ? "" : LS_MAPTILES_ATTRIBUTION);     /* no tiles of theirs on the glass */
         tui_put_str(sf, body, body.x + body.w - (int)strlen(w), body.y + body.h - 1, w, LS_ATTR_DIM);
     }
     s_detail_rect = tui_rect_make(0, -1, 0, 0);
@@ -5934,37 +6993,34 @@ static void draw(tui_surface *sf, tui_rect area)
         s_detail_rect = tui_rect_make(body.x, body.y + (noted ? 1 : 0), (int)strlen(chip), 1);
         tui_put_str(sf, body, body.x, s_detail_rect.y, chip, TUI_ATTR(TUI_BLACK, TUI_CYAN | TUI_BRIGHT));
     }
-    centre_reticle(sf,body);
+    if(!opening || cc_ok || px) centre_reticle(sf,body);
     double lat = 0, lon = 0;
     ls_map_get_center(&lat, &lon);
     const ls_sketch_t *open = ls_sketch_open();
-    snprintf(s_note,sizeof(s_note),"MARK HERE %.5f,%.5f",lat,lon);
-    if(open) snprintf(s_note+strlen(s_note),sizeof(s_note)-strlen(s_note),"  %d POINTS",open->n);
-    const bool toast = s_toast[0] && now-s_toast_us<4000000;
-    if (desk) {
-        char line[64];
-        int nm = 0;
-        for (int i = 0; i < s_npeers; i++) if (s_map_peers[i].has_loc) nm++;
-        snprintf(line, sizeof(line), "%s  AIR %d  MESH %d", s_note, count_air_positions(), nm);
-        ls_tui_status_set(toast ? s_toast : line, NULL);
-    } else ls_tui_status_set(toast ? s_toast : s_note, NULL);
-    int coord_row=area.y+(ls_tui_is_wide() ? 1 : 2);
-    if (!desk) {
-    tui_put_str(sf,area,area.x,coord_row,s_note,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
-    const char *hint=ls_sketch_drawing() ? "A ADD  U UNDO  O FINISH  C CANCEL  +/- ZOOM" :
-        selected_received() ? "W SAVE  V DELETE  Q DONE" :
-        s_sel==SEL_MARK ? "P PREV J NEXT E NAME M MOVE V DEL S SEND Q DONE" :
-        s_sel==SEL_LINE ? "P PREV J NEXT E RENAME V DELETE S SEND Q DONE" :
-        s_sel==SEL_NODE ? "Z CENTRE  C MESSAGE  Q DONE" : "K MARK  J SELECT  D DRAW  B PEER  O OPTIONS";
-    /* The answer to a key takes the browsing hint row for a moment: the
-       portrait status row has no room for it, and LOOK or GOTO GPS said
-       nothing. A selection's or a drawing's keys stay. */
-    if (toast && !ls_sketch_drawing() && s_sel == SEL_NONE)
-        tui_put_str(sf,area,area.x,coord_row+1,s_toast,ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK)));
-    else tui_put_str(sf,area,area.x,coord_row+1,hint,LS_ATTR_DIM);
+    /* P4 formats doubles in software. The coordinates and counts usually
+       survive many desk frames, even with a live receiver underneath. */
+    static double note_lat, note_lon;
+    static int points = -2, air_count, mesh_count;
+    static char line[64];
+    const int npt = open ? open->n : -1;
+    if (lat != note_lat || lon != note_lon || npt != points) {
+        note_lat = lat; note_lon = lon; points = npt;
+        if (open) snprintf(s_note, sizeof(s_note), "LINE: %d POINTS  %.2f %s", open->n, ls_sketch_length_m(open) / (ls_units_imperial() ? LS_GEO_M_PER_MILE : 1000), ls_units_imperial() ? "mi" : "km");
+        else snprintf(s_note, sizeof(s_note), "%.5f, %.5f", lat, lon);
+        line[0] = 0;
     }
-
-
+    if (desk) {
+        int nm = nmesh;
+        const int air = s_air_count;
+        if (!line[0] || air != air_count || nm != mesh_count) {
+            air_count = air; mesh_count = nm;
+            snprintf(line, sizeof(line), "%s  AIR %d  MESH %d", s_note, air, nm);
+        }
+        ls_tui_status_set(toast ? s_toast : line, NULL);
+    } else ls_tui_status_set(square && !open ? "" : s_note, NULL);   /* the square has the place in its own row */
+#ifdef LS_MAP_AUDIT
+    s_carto_audit_bad=carto_audit_cells(sf); /* before a word over the map or a modal */
+#endif
     s_dl_row = -1;
     if (downloading) {
         /* The percent and the way to TILES are placed first, from the right;
@@ -5984,11 +7040,24 @@ static void draw(tui_surface *sf, tui_rect area)
         tui_put_str(sf,area,area.x,area.y+s_header_h-1,strip,
             ls_ink_hue(TUI_ATTR(ls_route_live()->off_route ? TUI_YELLOW|TUI_BRIGHT : TUI_CYAN|TUI_BRIGHT,TUI_BLACK)));
     }
+    if (ls_tui_is_square()) {                /* the map keeps the glass, the keys go on the bottom sheet */
+        ls_btn_t keys[16];
+        int n = 0;
+        for (int i = 0; i < nq && n < 16; i++)
+            if (quick[i].key != 'x') s_sheet_keys[n] = quick[i].key, keys[n++] = (ls_btn_t){ .label = quick[i].label, .key = quick[i].key, .on = quick[i].danger };
+#if LS_HAS_SLIDES
+        /* A line being drawn or a thing picked has its keys in sight. */
+        if (n && square_keys()) {
+            tui_fill(sf, tui_rect_make(area.x, area.y + area.h - 4, area.w, 4), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            ls_btn_bar_square(sf, tui_rect_make(area.x + 1, area.y + area.h - 4, area.w - 2, 4), keys, n, -1, LS_BTN_SLOT_SCREEN);
+        } else
+#endif
+        ls_btn_bar_raised(sf, tui_rect_make(area.x, area.y, area.w, 0), keys, n, -1);
+    }
     if (ctl_h) ls_quick_draw_posture(sf, s_quick_rect, ls_tui_is_wide(), quick, nq);
     /* The tab strip follows the controls (a selection can bring the controls
        back without going through the toggle). */
     ls_tui_screen_set_bare(s_controls_hidden);
-    s_show_rect = tui_rect_make(0, -1, 0, 0);
     if (s_controls_hidden && body.w >= 10 && body.h >= 4) {
         /* Glass: the map shows through everything but the outline and word. */
         static const char *const CHIP[3] = { "+------+", "| SHOW |", "+------+" };
@@ -5999,13 +7068,11 @@ static void draw(tui_surface *sf, tui_rect area)
                 if (CHIP[r][c] != ' ') ls_tui_put_glass(sf, area, x + c, y + r, CHIP[r][c], at);
         s_show_rect = tui_rect_make(x, y, 8, 3);
     }
-#ifdef LS_MAP_AUDIT
-    s_carto_audit_bad=carto_audit_cells(sf); /* before an external modal covers MAP */
-#endif
+    mc_mark(MC_TAIL);
     probe_view(cc, cc_ok, px, pw, ph);
     probe_frame(now);
     if (s_mf_on) { uint32_t pic = 0; const int off = mf_pic(cc, &pic); mf_frame(now, cc, pic, off); }
-    mc_mark(MC_TAIL);
+    mc_mark(MC_PROBES);
 }
 
 /* Input handlers: one call per key or tap. */
@@ -6014,7 +7081,7 @@ LS_COLD_BEGIN
 
 static int pan_step(void)
 {
-    const int px = (s_map_cells.w * SUB_X) / PAN_FRACTION;
+    const int px = (s_map_cells.w * sub_x()) / PAN_FRACTION;
     return px > 0 ? px : 32;
 }
 
@@ -6035,7 +7102,7 @@ static bool wheel_zoom(ls_tk_t k)
     int col,row;
     double lat=0,lon=0;
     const bool anchored=ls_tui_pointer_cell(&col,&row) && in_rect(s_map_cells,col,row);
-    const double fx=anchored ? (col-s_map_cells.x+0.5)*SUB_X : 0;
+    const double fx=anchored ? (col-s_map_cells.x+0.5)*sub_x() : 0;
     const double fy=anchored ? (row-s_map_cells.y+0.5)*sub_y() : 0;
     if (anchored) frame_ll(fx,fy,s_pw,s_ph,&lat,&lon);
     const int before=ls_map_zoom();
@@ -6052,13 +7119,14 @@ static bool wheel_zoom(ls_tk_t k)
    go to each one. */
 static void cycle_air(int dir)
 {
-    int order[ADSB_MAX_TRACKED], m = 0;
-    double dist[ADSB_MAX_TRACKED];
+    static EXT_RAM_BSS_ATTR int order[MAP_AIR_CAP];
+    static EXT_RAM_BSS_ATTR double dist[MAP_AIR_CAP];
+    int m = 0;
     double clat, clon;
     ls_map_get_center(&clat, &clon);
     double rlat = clat, rlon = clon;
     receiver_at(&rlat, &rlon, NULL);
-    for (int s = 0; s < ADSB_MAX_TRACKED; s++) {
+    for (int s = 0; s < MAP_AIR_COUNT; s++) {
         if (!s_air[s].on) continue;
         double b, d;
         ls_geo_bearing_range(rlat, rlon, s_air[s].lat, s_air[s].lon, &b, &d);
@@ -6068,19 +7136,25 @@ static void cycle_air(int dir)
     }
     if (!m) { say(LS_TEXT(t_scr_map_no_aircraft_with_a, "no aircraft with a position")); return; }
     int at = -1;
-    for (int k = 0; k < m; k++) if (s_sel == SEL_AIR && adsb_state_key(adsb_state_get(order[k])) == s_sel_icao) at = k;
+    for (int k = 0; k < m; k++) if (s_sel == SEL_AIR && adsb_state_key(map_air(order[k])) == s_sel_icao) at = k;
     const int next = at < 0 ? (dir > 0 ? 0 : m - 1) : (at + dir + m) % m;
     const int s = order[next];
-    select_air(adsb_state_key(adsb_state_get(s)));
+    select_air(adsb_state_key(map_air(s)));
     jump_to(s_air[s].lat, s_air[s].lon);
 }
 
 /* ENTER: go to what is selected. */
 static bool go_selected(void)
 {
+    if (s_sel == SEL_KIT) {
+        double lat, lon;
+        if (!sel_where(&lat, &lon)) return false;
+        jump_to(lat, lon);
+        return true;
+    }
     if (s_sel == SEL_AIR) {
-        for (int s = 0; s < ADSB_MAX_TRACKED; s++)
-            if (s_air[s].on && adsb_state_key(adsb_state_get(s)) == s_sel_icao) { jump_to(s_air[s].lat, s_air[s].lon); return true; }
+        for (int s = 0; s < MAP_AIR_COUNT; s++)
+            if (s_air[s].on && adsb_state_key(map_air(s)) == s_sel_icao) { jump_to(s_air[s].lat, s_air[s].lon); return true; }
     } else if (s_sel == SEL_NODE) {
         for (int i = 0; i < s_npeers; i++)
             if (s_map_peers[i].has_loc && !strcmp(s_map_peers[i].id, s_sel_node)) {
@@ -6103,6 +7177,12 @@ static ls_act_status_t a_map_context(const ls_args_t *in,ls_val_t *out)
     const char cmd=in->v[0].s[0];
     const bool confirmed=s_delete_armed;
     s_delete_armed=false;
+    const ls_mapkit *kit=ls_kit();
+    if(kit) {
+        const mk_ref r=sel_ref();
+        if(kit->key(cmd,&r)) { ls_tui_invalidate();return LS_ACT_OK; }
+    }
+    if(cmd=='g') { ls_val_t v;return a_map_track(NULL,&v); }
     if(cmd=='x') { controls_toggle();return LS_ACT_OK; }
     if(cmd=='q') { select_none();return LS_ACT_OK; }
     if(cmd=='z') { go_selected();return LS_ACT_OK; }
@@ -6138,6 +7218,7 @@ static ls_act_status_t a_map_context(const ls_args_t *in,ls_val_t *out)
 
 static bool key(ls_tk_t k, char ch)
 {
+    if (k == LS_TK_CHAR && ch == '+') ch = '=';     /* the glass says + */
     if(ls_place_search_active())return ls_place_search_key(k,ch);
     if (wheel_zoom(k)) return true;
     if (k == LS_TK_CHAR && (ch == 'x' || ch == 'X')) {
@@ -6201,6 +7282,14 @@ static bool key(ls_tk_t k, char ch)
     if (k == LS_TK_TAB || (k == LS_TK_CHAR && ch == ']')) { cycle_air(+1); return true; }
     if (k == LS_TK_CHAR && ch == '[') { cycle_air(-1); return true; }
     if (k == LS_TK_ENTER) return go_selected();
+    if (k == LS_TK_CHAR && ls_kit()) {
+        const mk_ref r = sel_ref();
+        if (ls_kit()->key(ch >= 'A' && ch <= 'Z' ? (char)(ch + 32) : ch, &r)) return true;
+    }
+    if (k == LS_TK_ESC && ls_kit()) {
+        const mk_ref r = sel_ref();
+        if (ls_kit()->title() && ls_kit()->key('q', &r)) return true;
+    }
     if (k == LS_TK_ESC && s_sel != SEL_NONE) { select_none(); return true; }
     switch (k) {
     case LS_TK_LEFT:  pan(-pan_step(), 0); return true;
@@ -6239,6 +7328,8 @@ static int nearest_hit(int col, int row)
 
 static bool hit_is_selected(const hit_t *h)
 {
+    mk_ref r;
+    if (h->kind & HIT_KIT) return s_sel == SEL_KIT && hit_ref(h, &r) && r.kind == s_sel_ref.kind && r.sub == s_sel_ref.sub && r.id == s_sel_ref.id;
     switch (h->kind & 0x7F) {
     case HIT_AIR:  return s_sel == SEL_AIR && s_sel_icao == h->id;
     case HIT_NODE: return s_sel == SEL_NODE && (int)h->id < s_npeers && !strcmp(s_map_peers[h->id].id, s_sel_node);
@@ -6248,9 +7339,32 @@ static bool hit_is_selected(const hit_t *h)
     }
 }
 
+static void select_report(int i)
+{
+    select_mark(SEL_REPORT,i);
+    s_card_hidden=false;
+    selected_report=reports.point[i].sample.reporter;
+    selected_source=reports.point[i].sample.source;
+}
+
 static void select_hit(const hit_t *h)
 {
+    s_card_hidden = false;
+    mk_ref r;
+    if (h->kind & HIT_KIT) { if (hit_ref(h, &r)) select_ref(&r); return; }
     switch (h->kind & 0x7F) {
+    case HIT_REPORT: {
+        int i=h->id;
+        if(s_sel==SEL_REPORT) {
+            int j=i;
+            do {
+                if(j==s_sel_index) { i=reports.pin[j].next; break; }
+                j=reports.pin[j].next;
+            } while(j!=i);
+        }
+        select_report(i);
+        break;
+    }
     case HIT_AIR:  select_air(h->id); break;
     case HIT_NODE: if ((int)h->id < s_npeers) select_node(s_map_peers[h->id].id); break;
     case HIT_MARK: select_mark(SEL_MARK, (int)h->id); break;
@@ -6266,6 +7380,16 @@ static bool touch(int col, int row)
 {
     if(ls_place_search_active())return ls_place_search_touch(col,row);
     if (s_dragging) { drag_pan(); s_dragging = false; return true; }
+    if (ls_tui_is_square() && (row >= LS_DECK_ROW || (square_keys() && ls_btn_hit(col, row) >= 0))) {
+        const int i = ls_btn_hit(col, row);
+        return i >= 0 && i < (int)sizeof(s_sheet_keys) && key(LS_TK_CHAR, s_sheet_keys[i]);
+    }
+    /* Before the keys' own key, whose reach goes below what is drawn of it. */
+    if (s_room_rect.h > 0 && in_rect(s_room_rect, col, row)) {
+        if (cartocore_view() ? ls_carto_map_short() : ls_map_buffers_short()) make_room(true);
+        else open_app("tiles");
+        return true;
+    }
     if (in_rect(s_controls_hit, col, row) || in_rect(s_show_rect, col, row)) return key(LS_TK_CHAR, 'x');
     if (in_rect(s_detail_rect, col, row)) { open_app("tiles"); return true; }
     if (in_rect(s_near_rect, col, row)) {
@@ -6278,16 +7402,11 @@ static bool touch(int col, int row)
         if (t) ls_tui_screen_show(ls_tui_screen_index_of(t->screen));
         return true;
     }
-    if (s_room_rect.h > 0 && in_rect(s_room_rect, col, row)) {
-        if (cartocore_view() && ls_carto_map_short()) make_room(true);
-        else open_app("tiles");
-        return true;
-    }
     if (s_rf_legend.h > 0 && in_rect(s_rf_legend, col, row)) { ls_rfmap_pick(); return true; }
     if (s_map_cells.h > 0 && row >= s_map_cells.y - s_header_h && row < s_map_cells.y &&
-        col >= s_map_cells.x && col < s_map_cells.x + 20) {
+        col >= s_map_cells.x && col < s_map_cells.x + 24) {
         ls_val_t out;
-        a_map_style(NULL, &out);
+        a_map_layers(NULL, &out);
         return true;
     }
     int nq = 0;
@@ -6297,28 +7416,23 @@ static bool touch(int col, int row)
         ls_quick_touch(col, row, quick, nq, ls_quick_grant_builtin(), NULL))
         return true;
 
-    /* Whole pad box claimed, its blank corners included: a tap a pixel off a
-       glyph should not fall through to recentring. */
     if (in_rect(s_pad_rect, col, row)) {
-        const int dx = col - (s_pad_rect.x + 1);
-        const int dy = row - (s_pad_rect.y + 1);
-        if      (dx == 0 && dy == -1) pan(0, -pan_step());
-        else if (dx == 0 && dy ==  1) pan(0,  pan_step());
-        else if (dx == -1 && dy == 0) pan(-pan_step(), 0);
-        else if (dx ==  1 && dy == 0) pan( pan_step(), 0);
+        ls_map_zoom_by(zoom_in_at(col, row) ? 1 : -1);
         return true;
     }
-    /* The card: tapping it edits a marker or line, and goes to anything else. */
+    /* The card: tapping it edits a marker or line, shows the next of several
+       reports in one place, and goes to anything else. */
     if (in_rect(s_card_rect, col, row)) {
         if (s_sel == SEL_MARK || s_sel == SEL_LINE) open_edit();
-        else go_selected();
+        else if (s_sel == SEL_REPORT && reports.pin[s_sel_index].next != s_sel_index) select_report(reports.pin[s_sel_index].next);
+        else if (!(ls_kit() && ls_kit()->title())) go_selected();
         return true;
     }
 
     if (!in_rect(s_map_cells, col, row)) return false;
 
     s_delete_armed=false;
-    const double fx = (col - s_map_cells.x + 0.5) * SUB_X;
+    const double fx = (col - s_map_cells.x + 0.5) * sub_x();
     const double fy = (row - s_map_cells.y + 0.5) * sub_y();
     if (ls_sketch_drawing()) {
         double lat, lon;
@@ -6328,6 +7442,17 @@ static bool touch(int col, int row)
     }
 
     const int h = nearest_hit(col, row);
+    const ls_mapkit *kit = ls_kit();
+    if (kit) {
+        mk_ref spot = { .kind = MK_PLACE }, r = sel_ref();
+        const mk_ref was = r;
+        kit_place(col, row, &spot.lat, &spot.lon);
+        if (h >= 0) { mk_ref on; if (hit_ref(&s_hits[h], &on)) spot = on; }
+        if (kit->tap(col, row, &spot, &r)) {
+            if (memcmp(&was, &r, sizeof r)) select_ref(&r);
+            return true;
+        }
+    }
     if (h >= 0) {
         const hit_t *hit = &s_hits[h];
         if (hit->kind & HIT_EDGE) {
@@ -6341,7 +7466,23 @@ static bool touch(int col, int row)
         return true;
     }
 
-    const int dx = (col - s_map_cells.x - s_map_cells.w / 2) * SUB_X;
+    if(ls_overlay_tap(col,row)) {
+        const ls_overlay *o = ls_wx_layer();
+        mk_ref r = { .kind = MK_WX };
+        if (kit && o && (r.id = ((const ls_weather *)o)->picked(&r.lat, &r.lon))) select_ref(&r);
+        return true;
+    }
+    if (kit) {
+        /* A bare spot: what is known of it. The same spot again goes there. */
+        mk_ref r = { .kind = MK_PLACE };
+        kit_place(col, row, &r.lat, &r.lon);
+        int px, py;
+        if (s_sel == SEL_KIT && s_sel_ref.kind == MK_PLACE && map_cell_of(s_sel_ref.lat, s_sel_ref.lon, s_map_cells, s_pw, s_ph, &px, &py) &&
+            abs(px - (col - s_map_cells.x)) <= 3 && abs(py - (row - s_map_cells.y)) <= 2) jump_to(s_sel_ref.lat, s_sel_ref.lon);
+        else select_ref(&r);
+        return true;
+    }
+    const int dx = (col - s_map_cells.x - s_map_cells.w / 2) * sub_x();
     const int dy = (row - s_map_cells.y - s_map_cells.h / 2) * sub_y();
     pan(dx, dy);
     return true;
@@ -6355,7 +7496,6 @@ LS_COLD_END
 
 const ls_tui_screen_t ls_scr_map = {
     .name = "MAP",
-    .hint = "K MARK  J SELECT  D DRAW  O OPTIONS  B PEER  C DM",
     .enter = enter,
     .leave = leave,
     .draw = draw,

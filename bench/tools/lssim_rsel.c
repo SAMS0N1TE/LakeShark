@@ -11,6 +11,7 @@
 #include "ls_radio_select.h"
 #include "ls_lora.h"
 #include "ls_mixrf.h"
+#include "esp_timer.h"
 void ls_exp_fake_lora_chip(ls_lora_chip_t chip) __attribute__((weak));   /* bench/shims/ls_exp_fake.c, when linked */
 
 static ls_rsel_hw_t s_board;
@@ -32,6 +33,7 @@ static void board_default(void)
         s_board.sdr_seen[0] = !strcmp(rtl, "gone");
     }
     const char *chip = getenv("LSSIM_LORA");
+    if (chip && !strcmp(chip, "none")) s_board.present[LS_RSEL_LORA] = false;
     if (chip && !strcmp(chip, "lr2021")) {
         s_board.lora_lr20xx = true;
         s_board.lora_name = "LR2021";
@@ -45,6 +47,13 @@ static void board_default(void)
         s_board.lora_name = "SX126x";
         s_board.lora_caps = LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_OOK_RX |
                             LS_LORA_CAP_RSSI_INST;
+    }
+    /* LSSIM_NO_LORA=1: nothing answers in the LoRa socket, as on a CoreP4X. */
+    if (getenv("LSSIM_NO_LORA")) { s_board.present[LS_RSEL_LORA] = false; s_board.lora_caps = 0; s_board.lora_lr20xx = false; s_board.lora_name = "none"; }
+    if (getenv("LSSIM_BARE")) {     /* and none of the rest a small board leaves out */
+        s_board.present[LS_RSEL_LORA] = false;
+        s_board.gps_unheard = true;     /* a socket with nothing in it, which an app may still start */
+        s_board.lora_caps = 0; s_board.lora_lr20xx = false; s_board.lora_name = "none";
     }
     s_board_set = true;
 }
@@ -66,6 +75,8 @@ void lssim_rsel_clear_choices(void)
 void ls_rsel_hw(ls_rsel_hw_t *out)
 {
     if (!s_board_set) board_default();
+    /* LSSIM_RTL=pull: a dongle that is pulled out a second in. */
+    if (getenv("LSSIM_RTL") && !strcmp(getenv("LSSIM_RTL"), "pull") && esp_timer_get_time() > 1000000) { s_board.present[LS_RSEL_SDR_RTL] = false; s_board.sdr_seen[0] = true; }
     *out = s_board;
     if (s_board_fixed) return;
     ls_mixrf_status_t m;

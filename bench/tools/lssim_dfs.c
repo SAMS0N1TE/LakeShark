@@ -45,6 +45,9 @@ const char *ls_dfs_unavailable(ls_dfs_t s)
     if (s == LS_DFS_NFC) return "Reaches a few cm: hold it to the tag";
     if (s == LS_DFS_GPS) return "Not a DF radio: GPS places bearings";
     if (s == LS_DFS_HACKRF) return "Plug a HackRF into the USB-A port";
+    if (s == LS_DFS_LORA && getenv("LSSIM_NO_LORA")) return "No LoRa chip in the socket";
+    const char *rtl = getenv("LSSIM_RTL");
+    if (s == LS_DFS_RTL && rtl && strcmp(rtl, "pull")) return "Plug an RTL-SDR into the USB-A port";
     return NULL;
 }
 static bool tunable(ls_dfs_t s) { return s == LS_DFS_LORA || s == LS_DFS_RTL || s == LS_DFS_CC1101 || s == LS_DFS_NRF24; }

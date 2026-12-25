@@ -19,7 +19,10 @@
 #include "ls_options.h"
 #include "ls_picker.h"
 #include "ls_radio_panel.h"
+#include "ls_level.h"
+#include "ls_slider_drag.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_waterfall.h"
 #include "tuilib/tui_controls.h"
 #include <stdio.h>
@@ -46,7 +49,7 @@
 #define VFO_SLOTS 4
 
 typedef struct {
-    char label[TEXT], unit[12];
+    char label[TEXT], unit[28];
     char names[OPT_NAMES][14];
     const char *name_ptr[OPT_NAMES];
     double (*get)(int);
@@ -69,6 +72,11 @@ EXT_RAM_BSS_ATTR static struct {
     tui_rect pad_keys[12], pad_actions[3];
     bool pad;
     tui_rect vfo[VFO_SLOTS][4];          /* down, up, value, bar */
+    tui_rect vfo_box[VFO_SLOTS];         /* where each card stands, of the frame */
+    uint32_t vfo_frame[VFO_SLOTS];
+    ls_levels_t lv;
+    tui_rect lv_rect[LAP_LEVELS_MAX][4], lv_bar[LAP_LEVELS_MAX];
+    ls_slider_drag_t lv_drag;
     ls_radio_glass_t glass;
     void (*picker_done)(int);
     void (*numpad_done)(double);
@@ -161,12 +169,21 @@ int lap_text_input(const char *prompt, const char *initial, int max, unsigned fl
     else ls_keyboard_open(title, value, max, dialog_text_done);
     return id;
 }
+static int ask(const char *title, const char *text);
 int lap_confirm(const char *message) {
     char text[160];
     if (!dialog_string(text, sizeof(text), message)) return LAP_RX_EINVAL;
+    return ask("CONFIRM", text);
+}
+int ls_lap_dialog_serve(int port) {
+    char text[160];
+    snprintf(text, sizeof(text), "Let phones and computers on your network open this app? It answers on port %d until you close it.", port);
+    return ask("NETWORK", text);
+}
+static int ask(const char *title, const char *text) {
     int id = dialog_begin(2); if (id < 0) return id;
     p4_dialog.max = 2;
-    ls_picker_open("CONFIRM", dialog_picked);
+    ls_picker_open(title, dialog_picked);
     if (WIDGET_AVAILABLE(ls_picker_note)) ls_picker_note(text);
     ls_picker_add("NO", NULL); ls_picker_add("YES", NULL);
     ls_picker_select(0);
@@ -256,7 +273,10 @@ int lap_ui_keys_rows(int n) {
     tui_rect a;
     if (!canvas(&sf, &a)) return 0;
     if (ls_lap_api_desk_bar(NULL)) return 0;     /* a desk window: they are its toolbar, above the app */
-    return ls_btn_raised_height(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
+#if LS_HAS_SLIDES
+    if (ls_tui_is_square()) return 4;            /* one thumb-high row; the rest are on the sheet */
+#endif
+    return ls_btn_raised_height_shown(a, n > LAP_KEYS_MAX ? LAP_KEYS_MAX : n);
 }
 /* A desk window: the keys go on the toolbar row above the app, wherever the
    app asked for them; a second call in the same frame adds to the row. */
@@ -274,6 +294,8 @@ static void desk_keys(tui_surface *sf, tui_rect bar, const lap_btn_t *keys, int 
         p4_k.desk_btn[k] = (ls_btn_t){p4_k.desk_text[k][0], b.value ? p4_k.desk_text[k][1] : NULL,
                                       b.key >= 32 && b.key < 127 ? b.key : 0, b.on, b.dim, b.badge};
     }
+    ls_lap_api_desk_keys_drawn();
+    if (!bar.h) return;
 #if LS_TUI_HAS_COMPACT
     const bool ink = ls_ink_on;
     ls_ink_on = true;                    /* the toolbar is the window's: the scheme's colours */
@@ -287,7 +309,7 @@ static void desk_keys(tui_surface *sf, tui_rect bar, const lap_btn_t *keys, int 
 }
 int ls_lap_kit_desk_key(int col, int row) {
     tui_rect bar;
-    if (!ls_lap_api_desk_bar(&bar) || row != bar.y || col < bar.x || col >= bar.x + bar.w) return -1;
+    if (!ls_lap_api_desk_bar(&bar) || !bar.h || row != bar.y || col < bar.x || col >= bar.x + bar.w) return -1;
     const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
     return i >= 0 && i < p4_k.desk_n ? (unsigned char)p4_k.desk_btn[i].key : 0;
 }
@@ -305,6 +327,12 @@ void lap_ui_keys(int x, int y, int w, int h, const lap_btn_t *keys, int n, int f
         p4_k.btn[i] = (ls_btn_t){p4_k.btn_text[i][0], b.value ? p4_k.btn_text[i][1] : NULL,
                               b.key >= 32 && b.key < 127 ? b.key : 0, b.on, b.dim, b.badge};
     }
+#if LS_HAS_SLIDES
+    if (ls_tui_is_square() && r.h >= 3) {
+        ls_btn_bar_square(sf, r, p4_k.btn, n, focus, LS_BTN_SLOT_SCREEN);
+        return;
+    }
+#endif
     if (focus == LAP_KEYS_FILL)
         ls_btn_bar_grid_slot(sf, r, p4_k.btn, n, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
     else
@@ -374,6 +402,10 @@ static int add_list(opt_tree_t *t, const lap_opt_list_t *l, double (*pget)(int),
         opt_row_t *m = &t->meta[first + i];
         if (!text(m->label, sizeof(m->label), R.label)) return -1;
         text(m->unit, sizeof(m->unit), R.unit);
+        if (strlen(m->unit) == sizeof(m->unit) - 1) {       /* cut: end on a whole word */
+            char *gap = strrchr(m->unit, ' ');
+            if (gap) *gap = 0;
+        }
         m->get = get;
         m->set = set;
         m->id = R.id;
@@ -580,6 +612,31 @@ void lap_ui_bargraph(int x, int y, int w, int rows, float frac, float peak) {
     const tui_rect r = box(a, x, y, w, rows);
     if (!empty(r)) ls_radio_bargraph(sf, r, r.x, r.y, r.w, r.h, frac, peak);
 }
+/* Cards over each other keep the distance the board's own levels keep
+   (ls_level.h): one too close gives up rows on that side, and one with fewer
+   than six left is not drawn, so it can never be hit by mistake either. */
+static tui_rect vfo_apart(int slot, tui_rect r) {
+    const uint32_t frame = ls_lap_api_frame();
+    const int dead = 2, apart = ls_tui_rows_mm(LS_LEVEL_APART) - dead, pitch = 2 * ls_tui_rows_mm(LS_LEVEL_PITCH);
+    for (int i = 0; i < VFO_SLOTS && !ls_tui_compact(); i++) {
+        const tui_rect o = p4_k.vfo_box[i];
+        if (i == slot || p4_k.vfo_frame[i] != frame || empty(o) || o.x >= r.x + r.w || r.x >= o.x + o.w) continue;
+        const int mid = 2 * o.y + o.h, end = r.y + r.h;          /* twice the middle */
+        if (r.y >= o.y) {
+            int y = o.y + o.h + (apart > 0 ? apart : 0);
+            if (y < mid + pitch - end) y = mid + pitch - end;
+            if (y > r.y) r = tui_rect_make(r.x, y, r.w, end - y);
+        } else {
+            int e = o.y - (apart > 0 ? apart : 0);
+            if (e > mid - pitch - r.y) e = mid - pitch - r.y;
+            if (e < end) r.h = e - r.y;
+        }
+        if (r.h < 6) return tui_rect_make(0, 0, 0, 0);
+    }
+    p4_k.vfo_box[slot] = r;
+    p4_k.vfo_frame[slot] = frame;
+    return r;
+}
 void lap_ui_vfo(int slot, int x, int y, int w, int h, const char *label, const char *value, float frac, uint8_t hue) {
     tui_surface *sf;
     tui_rect a;
@@ -587,10 +644,11 @@ void lap_ui_vfo(int slot, int x, int y, int w, int h, const char *label, const c
     if (slot < 0 || slot >= VFO_SLOTS || !canvas(&sf, &a) || !text(l, sizeof(l), label) || !text(v, sizeof(v), value))
         return;
     memset(p4_k.vfo[slot], 0, sizeof(p4_k.vfo[slot]));
-    const tui_rect r = box(a, x, y, w, h);
+    p4_k.vfo_box[slot] = tui_rect_make(0, 0, 0, 0);
+    const tui_rect r = vfo_apart(slot, box(a, x, y, w, h));
     if (r.w < 16 || r.h < 3) return;
     ls_radio_card_t c = {.label = l, .value = v, .frac = frac, .hue = (uint8_t)(hue & 15), .live = true,
-                         .settable = true, .thumb_keys = true};
+                         .settable = true};
     ls_radio_vfo_card_draw(sf, r, &c);
     p4_k.vfo[slot][0] = c.down;
     p4_k.vfo[slot][1] = c.up;
@@ -608,6 +666,59 @@ int lap_ui_vfo_hit(int slot, int col, int row, float *frac) {
                        (int)LAP_UI_PART_VALUE == (int)LS_RADIO_PART_VALUE && (int)LAP_UI_PART_BAR == (int)LS_RADIO_PART_BAR,
                    "the SDK's parts are the panel's");
     return part;
+}
+
+bool lap_ui_real_keys(void) { return ls_lap_api_inside() && ls_tui_real_keys(); }
+int lap_ui_levels_rows(int w) { return ls_lap_api_inside() ? ls_levels_rows(w) : 0; }
+void lap_ui_levels(int x, int y, int w, int h, const lap_level_t *levels, int n) {
+    _Static_assert((int)LAP_LEVELS_MAX == (int)LS_LEVELS_MAX, "the SDK's levels are the panel's");
+    tui_surface *sf;
+    tui_rect a;
+    ls_radio_card_t c[LAP_LEVELS_MAX];
+    char word[LAP_LEVELS_MAX][2][TEXT];
+    memset(p4_k.lv_rect, 0, sizeof(p4_k.lv_rect));
+    memset(p4_k.lv_bar, 0, sizeof(p4_k.lv_bar));
+    if (n < 1 || n > LAP_LEVELS_MAX || !canvas(&sf, &a) || !ls_lap_api_readable(levels, sizeof(*levels) * (size_t)n)) return;
+    const tui_rect r = box(a, x, y, w, h);
+    if (r.w < 16 || r.h < 1) return;
+    for (int i = 0; i < n; i++) {
+        const lap_level_t l = levels[i];
+        if (!text(word[i][0], TEXT, l.label) || !text(word[i][1], TEXT, l.value)) return;
+        c[i] = (ls_radio_card_t){.label = word[i][0], .value = word[i][1], .frac = l.frac, .hue = (uint8_t)(l.hue & 15),
+                                 .live = !l.dim, .settable = true};
+    }
+    ls_levels_draw(&p4_k.lv, sf, r, c, n);
+    for (int i = 0; i < n; i++) {
+        if (levels[i].dim) continue;
+        p4_k.lv_rect[i][0] = c[i].down;
+        p4_k.lv_rect[i][1] = c[i].up;
+        p4_k.lv_rect[i][2] = c[i].value_rect;
+        p4_k.lv_rect[i][3] = p4_k.lv_bar[i] = c[i].bar;
+    }
+}
+static void level_out(int i, float f, int *level, float *frac) {
+    if (level && ls_lap_api_readable(level, sizeof(*level))) *level = i;
+    if (frac && ls_lap_api_readable(frac, sizeof(*frac))) *frac = f;
+}
+int lap_ui_levels_hit(int col, int row, int *level, float *frac) {
+    if (!ls_lap_api_inside() || ls_slider_drag_tap_is_lift(&p4_k.lv_drag)) return -1;
+    const int ax = p4_k.area.x + col, ay = p4_k.area.y + row;
+    if (ls_levels_pick(&p4_k.lv, ax, ay)) return -1;
+    for (int i = 0; i < LAP_LEVELS_MAX; i++) {
+        const tui_rect *v = p4_k.lv_rect[i];
+        const int part = ls_radio_vfo_card_hit(v[0], v[1], v[2], v[3], ax, ay);
+        if (part < 0) continue;
+        level_out(i, part == LS_RADIO_PART_BAR ? ls_radio_vfo_card_bar_frac(v[3], ax) : 0, level, frac);
+        return part;
+    }
+    return -1;
+}
+int lap_ui_levels_drag(int *level, float *frac) {
+    if (!ls_lap_api_inside()) return 0;
+    const int ev = ls_slider_drag(&p4_k.lv_drag, p4_k.lv_bar, LAP_LEVELS_MAX);
+    if (ev == LS_SLIDER_IDLE) return 0;
+    level_out(p4_k.lv_drag.bar, ls_radio_vfo_card_bar_frac(p4_k.lv_drag.rect, p4_k.lv_drag.col), level, frac);
+    return ev == LS_SLIDER_MOVE ? 1 : 2;
 }
 
 /* ---- meters and history -------------------------------------------------------------- */

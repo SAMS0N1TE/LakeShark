@@ -13,6 +13,7 @@ Track aircraft heard directly on 1090 MHz, as a list and on an offline mini map.
 - Lists up to 16 aircraft with their identity, altitude, speed, direction and age.
 - Draws them on an offline mini map around your home or your GPS position.
 - Follows the traffic on the map: all aircraft, the selected one, or the nearest one.
+- Draws the sky from the side: how high and how far out each aircraft is.
 - Shows full details for one aircraft, with a short altitude history.
 - Can announce new and lost aircraft with a tone or a spoken callout.
 
@@ -61,17 +62,18 @@ O opens the list. BACK goes up one level.
 
 - **RECEIVER**: GAIN on an SDR (0 to 49.6 dB on the RTL-SDR, 0 is automatic; 0 to 113 on the HackRF). On the LR2021: GAIN STEP, BOOST, RX BANDWIDTH, DETECTION (AUTO or FIXED) and DETECT LEVEL.
 - **VOICE**: NEW AIRCRAFT, LOST AIRCRAFT and POSITION, each OFF, TONE or SPOKEN, plus VOICE, VOICE LEVEL, SPEAKER and TEST.
-- **DISPLAY**: VIEW (LIST + MAP or MAP ONLY), FOLLOW and MAP ZOOM.
+- **DISPLAY**: VIEW (LIST + MAP, MAP ONLY or FROM THE SIDE), FOLLOW and MAP ZOOM.
 - **QUALITY**: STATUS, SOURCE, RATES and VERDICTS for the receiver, and RESET QUALITY.
 
 ## What the screen shows
 
 - **AIRCRAFT (\* stale)**: ICAO address, callsign, altitude, speed, direction, age and message count. A star marks an aircraft that has not been heard for a while.
-- **TRAFFIC**: active aircraft, messages per second and CRC errors.
+- **FROM THE SIDE**: height against distance, with each aircraft's track and climb. G gives it the whole page; a small one sits under the list when there is room. The picked aircraft and any in an emergency are always named, the others where there is room.
+- The row under the list: aircraft heard, the last minute of messages per second, and messages that failed their check.
 - **MINI MAP**: home or your GPS position, the aircraft coloured by altitude (yellow under 5000 ft, green under 20000 ft, cyan above) with trails, and the zoom and width of the view.
 - Details: CALLSIGN, CATEGORY, SQUAWK, ALTITUDE, vertical rate, SPEED, HEADING or TRACK, POSITION, LAST SEEN, RX CRC and a recent altitude graph.
 
-In landscape the list and the map sit side by side, with a traffic history along the bottom when there is room.
+In landscape the list and the map sit side by side.
 
 ## Tips and limits
 

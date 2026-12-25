@@ -12,6 +12,7 @@
 
 #include "ls_tui_screen.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_app.h"
 #include "ls_value.h"
 #include "ls_notify.h"
@@ -412,6 +413,22 @@ static void draw(tui_surface *sf, tui_rect area)
         a.y += d; a.h -= d;
     }
     /* A third of the spare room above the clock, the rest over the keys. */
+#if LS_HAS_SLIDES
+    if (ls_tui_is_square() && (s_hash || setup())) {
+        /* Clock and keys do not both fit: the time in a line, the keys whole. */
+        time_t t0 = time(NULL);
+        struct tm at;
+        char hm[12], line[32];
+        if (ls_tz_local(t0, &at)) {
+            ls_tz_clock_text(hm, sizeof(hm), at.tm_hour, at.tm_min, ls_tz_24h());
+            strftime(line, sizeof(line), "%a %b %d", &at);
+            tui_put_str(sf, a, a.x, a.y, hm, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+            tui_put_str(sf, a, a.x + a.w - (int)strlen(line), a.y, line, LS_ATTR_DIM);
+        }
+        draw_pad(sf, tui_rect_make(a.x, a.y + 1, a.w, a.h - 1));
+        return;
+    }
+#endif
     const int ih = 13;
     int sp = (a.h - ih - 2 - 36) / 3;
     if (sp < 0) sp = 0;
@@ -528,3 +545,4 @@ void ls_lock_off_step(int dir)
 }
 
 void ls_lock_off_next(void) { ls_lock_off_step(+1); }
+int ls_lock_off_secs(void) { return off_after(); }

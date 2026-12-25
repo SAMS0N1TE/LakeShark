@@ -5,6 +5,8 @@
 /* See ls_lap_api.h. API calls have no effect outside a host callback. */
 #include "ls_deskui.h"
 #include "ls_lap_api.h"
+#include "ls_lap_menu.h"
+#include "ls_slide.h"
 #include "ls_lap_ble_peripheral.h"
 #include "../../../app-sdk/include/lap3d.h"
 #include "../../../app-sdk/include/lakeshark_ui.h"
@@ -50,6 +52,7 @@
 #ifdef ESP_PLATFORM
 #include "audio/tone.h"
 #include "core/settings.h"
+#include "core/ls_tz.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
@@ -159,6 +162,9 @@ ls_lap_instance_t *ls_lap_resource_owner(unsigned kind) {
     unsigned owner=kind<LS_LAP_LEASE_COUNT?atomic_load(&leases[kind]):0;
     return owner?instances[owner-1]:NULL;
 }
+int ls_lap_resource_slot(unsigned kind) {
+    return kind<LS_LAP_LEASE_COUNT?(int)atomic_load(&leases[kind])-1:-1;
+}
 bool ls_lap_radio_control_allowed(void) {
     unsigned own=ls_lap_instance_slot()+1;
     const unsigned kinds[]={LS_LAP_LEASE_IQ,LS_LAP_LEASE_PACKET,LS_LAP_LEASE_LEGACY_RADIO};
@@ -239,7 +245,18 @@ static uint32_t now(void) {
 #ifdef ESP_PLATFORM
     return (uint32_t)(esp_timer_get_time() / 1000);
 #else
-    return ls_lap_api_host_clock ? ls_lap_api_host_clock() : 0;
+    const uint32_t frame = ls_lap_api_host_clock ? ls_lap_api_host_clock() : 0;
+    /* Time goes on within a frame as on a board. The first reads each find it a
+       millisecond later, a loop that works by the clock then gets 64 turns out of
+       each. LAPSIM_CLOCK=frame: a frame's clock stands. */
+    static int runs = -1;
+    static uint32_t at, reads;
+    if (runs < 0) { const char *e = getenv("LAPSIM_CLOCK"); runs = !e || strcmp(e, "frame"); }
+    if (!runs) return frame;
+    if (frame != at) { at = frame; reads = 0; }
+    const uint32_t gone = reads < 4 ? reads : 4 + (reads - 4) / 64;
+    reads++;
+    return frame + (gone < 15 ? gone : 15);
 #endif
 }
 static bool inside(void) {
@@ -360,6 +377,7 @@ void ls_lap_input_event(const ls_input_ev_t *ev, int ox, int oy) {
         ls_lap_lifecycle(ev->kind, ev->px, ev->py); return;
     }
     if ((runtime_input.paused || ls_lap_dialog_active()) && ev->kind != LS_IEV_RELEASE_ALL) return;
+    if ((ev->kind == LS_IEV_PTR_DOWN || ev->kind == LS_IEV_WHEEL) && ls_lap_menu_down()) return;    /* the menu's, not the app's */
     if (ev->kind == LS_IEV_RELEASE_ALL) {
         input25_clear();
         memset(runtime_input.state.keys, 0, sizeof(runtime_input.state.keys));
@@ -472,6 +490,12 @@ int lap_caps(lap_caps_t *out, size_t size) {
     lap_caps_t c = {.size = sizeof(c), .version = 1, .hardware = ls_lap_sys_caps(), .granted = ls_lap_granted()};
     if (!ls_lap_net_allowed()) c.granted &= ~LAP_CAP_NETWORK;
     ls_lap_radio_caps(&c);
+#if defined(ESP_PLATFORM) && !defined(LS_LAP_HOST_TEST)
+    c.display_flags = ls_units_imperial() ? LAP_DISPLAY_IMPERIAL : LAP_DISPLAY_METRIC;
+#else
+    const char *units = getenv("LAPSIM_UNITS");
+    c.display_flags = units && !strcmp(units, "metric") ? LAP_DISPLAY_METRIC : LAP_DISPLAY_IMPERIAL;
+#endif
     c.hardware |= ls_lap_io_caps() | ls_lap_input_hardware() | ls_lap_peripheral_caps();
     if (LAP_WORKER_DSP) c.hardware |= LAP_HW_WORKER_DSP;
     if (LAP_MDNS && (c.hardware & LAP_HW_WIFI)) c.hardware |= LAP_HW_MDNS;
@@ -528,13 +552,23 @@ void ls_lap_api_callback(bool on) {
    its area is kept for them and the app draws below it (ls_lap_kit.c puts
    every lap_ui_keys there). The handheld's area is the app's, as before. */
 static bool s_desk_bar;
-static tui_rect s_desk_bar_row;
+static tui_rect s_desk_bar_row, s_desk_key_row;
+/* An app with menus of its own (ls_lap_menu.c) has them in that row, and its
+   keys in a second one below. What a frame used says how many rows the next
+   one keeps. */
+enum { ROW_MENU = 1, ROW_KEYS = 2 };
+static uint8_t s_desk_used;
+static bool s_desk_two;
 void ls_lap_api_draw_begin(tui_surface *sf, tui_rect area) {
     s_desk_bar = ls_dui_desk() && area.h >= 8 && area.w >= 20;
+    s_desk_two = s_desk_bar && s_desk_used == (ROW_MENU | ROW_KEYS) && area.h >= 10;
+    s_desk_used = 0;
     if (s_desk_bar) {
         s_desk_bar_row = tui_rect_make(area.x, area.y, area.w, 1);
-        area.y++;
-        area.h--;
+        s_desk_key_row = s_desk_bar_row;
+        if (s_desk_two) s_desk_key_row.y++;
+        area.y += 1 + s_desk_two;
+        area.h -= 1 + s_desk_two;
     }
     if (runtime_state.area.w != area.w || runtime_state.area.h != area.h) {
         int cw = 0, ch = 0; ls_tui_geometry(NULL, NULL, &cw, &ch);
@@ -554,6 +588,10 @@ void ls_lap_api_draw_begin(tui_surface *sf, tui_rect area) {
 void ls_lap_api_draw_end(void) {
 #if LS_TUI_HAS_COMPACT
     if (s_desk_bar) ls_dui_art_end();
+    if (runtime_state.surface) ls_lap_menu_frame_end(runtime_state.surface);
+#ifndef LS_LAP_NO_DESK
+    if (s_desk_bar && (s_desk_used == (ROW_MENU | ROW_KEYS)) != s_desk_two) ls_tui_invalidate();
+#endif
 #endif
     if (runtime_state.surface && runtime_state.image_active && !runtime_state.image_called) {
         ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
@@ -648,6 +686,8 @@ void ls_lap_api_cleanup(void) {
     ls_lap_audio_reap();
     ls_lap_system_end();
     ls_lap_api_draw_end();
+    ls_lap_menu_forget();
+    s_desk_used = 0;
     runtime_state.callback = false;
     while (runtime_state.blocks)
         ls_lap_free(runtime_state.blocks + 1);
@@ -660,8 +700,18 @@ void ls_lap_api_cleanup(void) {
 }
 static bool draw(void) { return inside() && runtime_state.surface; }
 bool ls_lap_api_desk_bar(tui_rect *bar) {
-    if (s_desk_bar && bar) *bar = s_desk_bar_row;
+    if (s_desk_bar && bar) {
+        *bar = s_desk_key_row;
+        if (s_desk_used & ROW_MENU && !s_desk_two) bar->h = 0;
+    }
     return s_desk_bar;
+}
+void ls_lap_api_desk_keys_drawn(void) { s_desk_used |= ROW_KEYS; }
+bool ls_lap_api_desk_menu_row(tui_rect *bar) {
+    if (!draw() || !s_desk_bar) return false;
+    s_desk_used |= ROW_MENU;
+    *bar = s_desk_bar_row;
+    return true;
 }
 uint32_t ls_lap_api_frame(void) { return runtime_state.frame; }
 tui_rect ls_lap_api_area(void) { return runtime_state.area; }
@@ -678,8 +728,9 @@ static int16_t cell(int16_t c) {
                ? c
                : '?';
 }
-int lap_cols(void) { return draw() ? runtime_state.area.w : 0; }
-int lap_rows(void) { return draw() ? runtime_state.area.h : 0; }
+/* Outside draw() the last picture's: a tap lands on what was drawn there. */
+int lap_cols(void) { return inside() ? runtime_state.area.w : 0; }
+int lap_rows(void) { return inside() ? runtime_state.area.h : 0; }
 void lap_put_cell(int x, int y, int16_t c, uint8_t attr) {
     if (!draw() || x < 0 || y < 0 || x >= runtime_state.area.w || y >= runtime_state.area.h)
         return;
@@ -698,6 +749,9 @@ void lap_put_str(int x, int y, const char *str, uint8_t attr) {
 void lap_fill(int x, int y, int w, int h, int16_t c, uint8_t a) {
     if (!draw() || w <= 0 || h <= 0)
         return;
+    /* The square glass is black behind its keys: a light grain laid under a
+       word there reads as a patch. */
+    if (h > 1 && c == LAP_SHADE_25 && ls_tui_is_square()) c = ' ';
     int64_t x1 = (int64_t)x + w, y1 = (int64_t)y + h;
     int l = x < 0 ? 0 : x, t = y < 0 ? 0 : y, r = x1 > runtime_state.area.w ? runtime_state.area.w : (int)x1,
         b = y1 > runtime_state.area.h ? runtime_state.area.h : (int)y1;
@@ -716,6 +770,10 @@ void lap_box(int x, int y, int w, int h, const char *title, uint8_t a) {
         /* In a desk window every app's box is an etched group box with its
            caption on the top line, the way the desk's own programs are. */
         if (ls_tui_compact()) ls_dui_group_ink(runtime_state.surface, r, title, a);
+        else if (h >= 3 && ls_tui_is_square()) {     /* lines, as the board's own boxes and keys are */
+            ls_rframe(runtime_state.surface, r, r, '-', a);
+            if (title && title[0] && w > 4) tui_put_str(runtime_state.surface, tui_rect_make(r.x + 2, r.y, w - 4, 1), r.x + 2, r.y, title, a);
+        }
         else tui_box(runtime_state.surface, r, title, a);
         return;
     }
@@ -772,6 +830,11 @@ void lap_image(int x, int y, int w, int h, const uint16_t *p, int pw, int ph, ui
     runtime_state.image_h = ph;
     runtime_state.image_serial = serial;
     tui_fill(runtime_state.surface, rct, LS_TUI_IMAGE_CELL, TUI_DEFAULT_ATTR);
+}
+void ls_lap_api_pictured(tui_rect cells) {
+    runtime_state.image_called = runtime_state.image_active = true;
+    runtime_state.image_area = cells;
+    runtime_state.image_pixels = NULL;
 }
 /* COMPASS's packing (ls_dots_blit): each cell keeps its two commonest
    colours, the commonest as ink, ties to the brighter index. */

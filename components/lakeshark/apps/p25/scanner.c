@@ -1,5 +1,6 @@
 
 #include "scanner.h"
+#include "../../core/ls_mem_plain.h"
 #include "p25_state.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -77,7 +78,7 @@ uint32_t scanner_run_sweep(ls_radio_session_t *session,
     sys_log(2, "Sweep %.3f-%.3f MHz  %d bins",
             SCAN.start_freq / 1e6, SCAN.stop_freq / 1e6, SCAN.num_bins);
 
-    uint8_t *iq = heap_caps_malloc(SCAN_IQ_SAMPLES * 2, MALLOC_CAP_SPIRAM);
+    uint8_t *iq = ls_mem_plain(heap_caps_malloc(SCAN_IQ_SAMPLES * 2, MALLOC_CAP_SPIRAM));
     if (!iq) iq = malloc(SCAN_IQ_SAMPLES * 2);
     if (!iq) {
         sys_log(4, "Sweep OOM");

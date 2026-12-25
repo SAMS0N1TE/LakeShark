@@ -23,16 +23,15 @@ def meter_rows(g):
     return lines[a + 2:b]
 
 
-# Idle, the LEVEL meters are dotted rails on black: no block glyphs (the
-# grid prints those as '?') where nothing is lit.
-rows = meter_rows(grid("idle"))
-body = "\n".join(r[4:] for r in rows)
-assert "?" not in body and "...." in body, body
+# Idle, there is no level: the rows of the meters list every track instead.
+g = grid("idle")
+assert "VISUAL: LEVEL" not in g and "PEAK HOLD" not in g, g
+assert g.count("TRACKS 1/4") == 1 and "  4  " in g, g
 # Playing, the lit part is still drawn in blocks, the rest stays dotted.
 rows = meter_rows(grid("play", "-k", " ", "-f", "40", "-A", "50"))
-lrow = next(r for r in rows if " L " in r and "OVER" in r)
-assert "?" in lrow and "...." in lrow, lrow
-print("PASS idle meter segments are dots, not grey blocks")
+body = "\n".join(r[4:] for r in rows)
+assert "?" in body and " . " in body, body
+print("PASS idle lists the tracks, playing has the meters")
 
 
 def band_rows(g):

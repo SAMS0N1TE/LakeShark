@@ -167,6 +167,9 @@ lap_key_down
 lap_load
 lap_log
 lap_map_node
+lap_map_mark
+lap_map_things
+lap_map_track
 lap_mesh_advert
 lap_mesh_channel_private
 lap_mesh_dm
@@ -249,9 +252,14 @@ lap_ui_key_find
 lap_ui_key_hit
 lap_ui_keys
 lap_ui_keys_rows
+lap_ui_levels
+lap_ui_levels_drag
+lap_ui_levels_hit
+lap_ui_levels_rows
 lap_ui_meter
 lap_ui_overlay
 lap_ui_rail
+lap_ui_real_keys
 lap_ui_sparkline
 lap_ui_vfo
 lap_ui_vfo_hit
@@ -521,6 +529,7 @@ lap_tx_bits_result
 
 # API 2.13 one node table
 lap_node_put
+lap_observe_v1
 lap_nodes
 
 # API 2.14 one inbox and the shared translator
@@ -565,3 +574,61 @@ lap_bearing_hold
 lap_bearing_fix
 lap_bearing_bins
 lap_motion_state
+# API 2.15 the keyboard radios, live
+lap_mixrf_sweep
+lap_mixrf_listen
+lap_mixrf_activity
+lap_mixrf_packets
+lap_mixrf_nfc
+lap_mixrf_stop
+lap_mixrf_spectrum
+lap_mixrf_level
+lap_mixrf_burst
+lap_mixrf_row
+lap_mixrf_packet
+lap_mixrf_nfc_point
+lap_mixrf_status
+# API 2.16 the LTE cells around the board
+lap_cell_bands
+lap_cell_start
+lap_cell_stop
+lap_cell_status
+lap_cell_serial
+lap_cells
+lap_cell_levels
+lap_cell_check_text
+lap_cell_operator
+# API 2.17 a map in the app, a server, the keyboard chips' registers
+lap_map_draw
+lap_map_cell
+lap_map_at
+lap_map_path
+lap_map_ring
+lap_map_last
+lap_geo_range
+lap_tcp_listen
+lap_tcp_accept
+lap_tcp_finish
+lap_tcp_unsent
+lap_mixrf_spi
+lap_mixrf_spi_result
+# API 2.18 what the board hears around it
+lap_hear_start
+lap_hear_stop
+lap_hear_status
+lap_heard
+lap_menu_bar
+lap_menu_is_open
+lap_jpeg_info
+lap_jpeg_decode
+lap_jpeg_encode
+lap_talk_seq
+lap_talk_read
+lap_pages_read
+lap_xlate_load
+lap_xlate_loading
+lap_range_start
+lap_range_stop
+lap_range_status
+lap_range_read
+lap_wifi_on

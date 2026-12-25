@@ -4,7 +4,7 @@
 
    The outlines come from /sdcard/maps/outlines.lso (LSOUT1, written by
    bench/maps/make_outlines.py from Natural Earth and fetched with the map
-   state list), loaded into PSRAM by a one-shot task so the UI never waits on
+   state list), loaded into PSRAM by the map worker so the UI never waits on
    the card. Projection is redone only when the view moves; fills are redone
    a few rows per frame, the last view's still drawn meanwhile, so they lag a
    move instead of blanking.
@@ -26,9 +26,22 @@ enum { LS_GLOBE_NONE = 0, LS_GLOBE_LOADING, LS_GLOBE_READY, LS_GLOBE_FAILED };
    newer than what is; returns the state. Cheap to call every frame. */
 int  ls_globe_load(const char *path);
 int  ls_globe_state(void);
+void ls_globe_worker_step(void);
+void ls_globe_flat_release(void);
 /* Outlines are in memory and drawable. Stays true while a newer file loads:
    the old shapes are kept until the new ones are swapped in. */
 bool ls_globe_has_shapes(void);
+/* The outlines take 1.7 MB and are a copy of the file. They go when another
+   app needs the room (ls_psram_room.h; any task, freed on the UI task) and a
+   minute after they were last drawn or asked; the next ls_globe_load brings
+   them back. poll: once a UI frame; keep: a map is open that may draw them. */
+bool ls_globe_give_back(int wait_ms);
+void ls_globe_poll(bool keep);
+/* For MAP's worker, whose own map comes before its stand-in. bytes: what the outlines hold, 1 while
+   they are being loaded, 0 when there are none. away: they go at the next UI frame and are not
+   loaded again for so long; 0 lets them come back. Any task. */
+size_t ls_globe_bytes(void);
+void ls_globe_away(unsigned ms);
 
 /* Where the globe is looking: latitude, longitude of the centre and a zoom,
    1 the whole globe in the rectangle, larger closer. The drawn view eases
@@ -68,6 +81,9 @@ bool ls_globe_flat(tui_surface *sf, tui_rect a, double lat, double lon, unsigned
 /* The same under a map that is moving: the last outlines shifted with a pan,
    none during a zoom, a full draw once the view has been still 250 ms (only
    when full_ok: false keeps it to cheap shifts, as while MAP opens). */
+/* A set bit permits a cached outline in this cell. Never touch pending edges. */
+bool ls_globe_flat_under(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy,
+                         ls_globe_fill_fn fill, void *ctx, const uint8_t *mask);
 bool ls_globe_flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy, bool full_ok,
                         ls_globe_fill_fn fill, void *ctx);
 /* The filled region (one on the card) whose centre is nearest lat/lon;

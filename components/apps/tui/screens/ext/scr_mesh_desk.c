@@ -3,11 +3,11 @@
        Mesh  Chat  View  Node                  SHARK 62E29FE6  LISTENING
        [Chats] [Nodes]  [Stop] [Arm] [Advert]  [Find] [Options]
        +CHATS--------+ +# Public---------- 7 messages-+ +ON THIS CHANNEL-+
-       | CHANNELS    | | 20:31 NORTHFIELD  repeater...| | who spoke, the |
+       | CHANNELS    | | 20:31 NORTH       repeater...| | who spoke, the |
        | # Public  2 | | 20:32 SHARK  copy    relayed | | radio, or the  |
        | DIRECT      | | ------------ new ----------- | | node you are   |
-       | @ KB1QWE  1 | | 20:36 KB1QWE  are you on...  | | writing to     |
-       | ^ NORTHFIELD| |------------------------------| |                |
+       | @ N0CALL  1 | | 20:36 N0CALL  are you on...  | | writing to     |
+       | ^ NORTH     | |------------------------------| |                |
        | ...         | | To # Public [type here] [Send]| |                |
        +-------------+ +------------------------------+ +----------------+
        status: chats, unread, nodes, the last thing said

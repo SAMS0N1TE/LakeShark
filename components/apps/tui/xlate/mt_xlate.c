@@ -16,7 +16,11 @@
    lives in the static buffers below, so one caller at a time. */
 #include "mt_xlate.h"
 #include "mt_xlate_int.h"
+#ifdef LS_XLATE_PACKED
+#include "mt_xlate_es_en_z.h"       /* the same, its words packed (textpack_gen.py words) */
+#else
 #include "mt_xlate_es_en.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

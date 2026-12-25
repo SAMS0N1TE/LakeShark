@@ -111,6 +111,19 @@ void ls_rfs_shown(int *ch, ls_rfs_metric_t *m);
 
 /* The heat and the track, held while drawn. Never NULL. Keep it short. */
 const ls_rfs_grid_t *ls_rfs_grid_lock(void);
+/* Compact copy of the selected channel. MAP keeps the last complete
+   snapshot if the recorder is publishing a pass. */
+typedef struct {
+    uint32_t serial;
+    int count, track;
+    ls_rfs_metric_t metric;
+    char label[12], unit[8];
+    double lat0, lon0, dy, dx;
+    float lo, hi;
+    struct { int16_t x, y; float value; } cell[LS_RFS_CELLS];
+    double lat[LS_RFS_TRACK], lon[LS_RFS_TRACK];
+} ls_rfs_heat_t;
+void ls_rfs_heat_snapshot(ls_rfs_heat_t *out);
 void ls_rfs_grid_unlock(void);
 /* Kept rows' places, oldest first, while the grid is locked. */
 int  ls_rfs_track(double *lat, double *lon, int max);

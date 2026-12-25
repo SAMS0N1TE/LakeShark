@@ -52,7 +52,7 @@ for mode in ('smooth','braille'):
             bmp=out/(name+'.bmp')
             args=[str(root/'bench/build/lssim.exe'),'map','-o',str(bmp),'-f','8','-d']
             if layout=='landscape':args+=['-l']
-            p=subprocess.run(args+extra,cwd=root,env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CARTO_CENTER='43.45,-71.65',LSSIM_CARTO_ZOOM=str(zoom)),
+            p=subprocess.run(args+extra,cwd=root,env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CARTO_CENTER='40.9105,-73.7594',LSSIM_CARTO_ZOOM=str(zoom)),
                              capture_output=True,text=True,check=True)
             assert 'CartoCore '+mode in p.stdout and 'unavailable' not in p.stdout
             (out/(name+'.txt')).write_text(p.stdout)

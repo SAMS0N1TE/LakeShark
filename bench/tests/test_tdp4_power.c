@@ -44,11 +44,20 @@ esp_err_t ls_xl9535_init(ls_i2c_bus_id_t bus, uint8_t address)
 }
 bool ls_xl9535_ready(void) { return ready; }
 
-/* The antenna switch takes the radio's lock and waits for no transmission;
-   this test has no radio, so the lock is free and nothing is sending. */
-void ls_lora_hw_lock(void) {}
-void ls_lora_hw_unlock(void) {}
-bool ls_lora_send_done(void) { return true; }
+/* The antenna switch takes the radio's lock and waits for no transmission.
+   There is no radio here: these say who has it and whether it sends. */
+static bool radio_taken, receiving, sending;
+static int radio_locks;
+bool ls_lora_hw_lock_for(uint32_t ms)
+{
+    LS_CHECK(ms && ms <= 1000);     /* a touch waits for this */
+    if (radio_taken) return false;
+    radio_locks++;
+    return true;
+}
+void ls_lora_hw_unlock(void) { radio_locks--; }
+bool ls_lora_hw_session_active(void) { return receiving; }
+bool ls_lora_send_done(void) { return !sending; }
 ls_lora_chip_t ls_lora_fitted(void) { return LS_LORA_CHIP_NONE; }
 esp_err_t ls_xl9535_set(int pin, bool high)
 { levels[pin] = high; return ESP_OK; }
@@ -113,6 +122,32 @@ LS_CASE(c6_control_uses_bank_one_bit_four)
     LS_CHECK(!levels[14]);
     LS_EQ_INT(ls_board_hw_c6_enable(false), ESP_OK);
     LS_EQ_INT(ls_board_hw_c6_state(), 0);
+}
+
+LS_CASE(antenna_switch_waits_for_a_transmit_but_not_for_a_receiver)
+{
+    const int sw = LS_BOARD_XL_RF_SW_VCTL;      /* high: the internal antenna */
+    ready = true;
+    LS_EQ_INT(ls_board_hw_antenna_external(false), ESP_OK);
+    LS_CHECK(levels[sw] && !ls_board_hw_antenna_is_external());
+
+    sending = true;                             /* never moved under a transmit */
+    LS_EQ_INT(ls_board_hw_antenna_external(true), ESP_ERR_INVALID_STATE);
+    LS_CHECK(levels[sw] && !ls_board_hw_antenna_is_external());
+    sending = false;
+
+    radio_taken = true;                         /* one long command: gives up */
+    LS_EQ_INT(ls_board_hw_antenna_external(true), ESP_ERR_TIMEOUT);
+    LS_CHECK(levels[sw] && !ls_board_hw_antenna_is_external());
+
+    receiving = true;                           /* LAKE TV keeps the lock and only listens */
+    LS_EQ_INT(ls_board_hw_antenna_external(true), ESP_OK);
+    LS_CHECK(!levels[sw] && ls_board_hw_antenna_is_external());
+    receiving = radio_taken = false;
+
+    LS_EQ_INT(ls_board_hw_antenna_external(false), ESP_OK);
+    LS_CHECK(levels[sw] && !ls_board_hw_antenna_is_external());
+    LS_EQ_INT(radio_locks, 0);
 }
 
 LS_CASE(expander_failure_is_returned_before_enabling_rails)

@@ -20,6 +20,12 @@ void ls_tui_corner_inset(int screen_w, int screen_h,
                          int cell_w, int cell_h, int radius,
                          int *ox, int *oy);
 
+/* The inset of a glass with square corners: the most whole cells that leave
+   `edge_x` clear at the sides and `edge_y` above and below. Leaves *ox and *oy
+   alone when the screen is too small for that. */
+void ls_tui_edge_inset(int screen_w, int screen_h, int cell_w, int cell_h,
+                       int edge_x, int edge_y, int *ox, int *oy);
+
 /* The first pixel column drawable on scanline `y` of a panel `screen_h` tall
    with corners of `radius`.
 

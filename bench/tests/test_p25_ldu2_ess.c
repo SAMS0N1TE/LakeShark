@@ -26,7 +26,7 @@ void contribute_to_heuristics(int r, P25Heuristics *h, AnalogSignal *a, int n)
 { (void)r;(void)h;(void)a;(void)n; }
 void update_error_stats(P25Heuristics *h, int b, int e) { (void)h;(void)b;(void)e; }
 /* A damaged ESS in a call a valid ESS already proved clear keeps the call
-   clear and keeps the nine frames just decoded. Measured on 154.7850,
+   clear and keeps the nine frames just decoded. Measured on air,
    clearing here cost a third of one call's voice: each failure dropped its
    own 180 ms and muted the LDU1 after it. The corrupt word is still never
    published - the ESS stays what the good one said. */

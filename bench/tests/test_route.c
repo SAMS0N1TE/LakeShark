@@ -21,7 +21,7 @@ static void straight(void)
 }
 LS_CASE(gpx_tracks_routes_namespaces_and_optional_elevation)
 {
-    LS_CHECK(parse("<?xml version='1.0'?><g:gpx xmlns:g='http://www.topografix.com/GPX/1/1'><g:trk><g:name>walk</g:name><g:trkseg><g:trkpt lon='-71' lat='43'><g:ele>12</g:ele></g:trkpt><g:trkpt lat='43.001' lon='-71'/></g:trkseg></g:trk></g:gpx>",LS_ROUTE_CAP));
+    LS_CHECK(parse("<?xml version='1.0'?><g:gpx xmlns:g='http://www.topografix.com/GPX/1/1'><g:trk><g:name>walk</g:name><g:trkseg><g:trkpt lon='-81' lat='28'><g:ele>12</g:ele></g:trkpt><g:trkpt lat='28.001' lon='-81'/></g:trkseg></g:trk></g:gpx>",LS_ROUTE_CAP));
     LS_EQ_INT(2,r.n);LS_NEAR(111.195,r.length_m,.1);
     LS_CHECK(parse("\xef\xbb\xbf<gpx><!-- metadata > stays text --><rte><rtept lat=\"0\" lon=\"0\"/><rtept lat=\"0\" lon=\".01\"/></rte></gpx>",LS_ROUTE_CAP));
     straight();LS_EQ_INT(3,r.n);LS_NEAR(2223.902,r.length_m,.2);

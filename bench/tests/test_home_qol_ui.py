@@ -17,7 +17,7 @@ def screen(name, *args):
 
 def title(g):
     row0 = next(l for l in g.splitlines() if l.lstrip().startswith("0 "))
-    return row0.split("LAKESHARK", 1)[1].strip()
+    return row0.split("0 ", 1)[1].replace("LAKESHARK", "").replace("< HOME", "").strip()  # a long title takes the brand's place
 
 
 # RADIO opens with RECEIVER selected. R jumps to RADIO, wraps back to
@@ -34,6 +34,8 @@ g = screen("find-app", "-x", "+1,+f,@enter,~3")
 assert title(g) == "FREQS", title(g)
 print("PASS an initial lands on an app too")
 
-g = screen("hint", "-l")
-assert "A-Z jump" in g, g
-print("PASS the landscape hint names A-Z")
+base["LSSIM_KEYPAD"] = "1"
+g = screen("keys", "-l", "-x", "@f10")
+del base["LSSIM_KEYPAD"]
+assert "KEYS" in g and "A-Z" in g, g
+print("PASS F10 names A-Z")

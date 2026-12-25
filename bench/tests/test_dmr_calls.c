@@ -326,6 +326,17 @@ LS_CASE(csbk_and_data_header_are_decoded_but_are_not_evidence)
     LS_CHECK_MSG(strstr(text, "last CSBK: UU voice request") != NULL, "%s", text);
     LS_CHECK_MSG(strstr(text, "last data header: unconfirmed") != NULL, "%s", text);
     LS_CHECK_MSG(strstr(text, "verdict: no DMR") != NULL, "%s", text);
+
+    /* A control channel sends nothing else: the third one settles it. */
+    dmr_gen_data_burst(b, BS_DATA, CC, 3, csbk);
+    slot_burst(2, b);
+    idle_burst(1);
+    w = snap();
+    LS_EQ_UINT(w.csbk_ok, 2);
+    LS_EQ_UINT(w.lc_ok, 0);
+    LS_EQ_INT((int)dmr_watch_verdict(&w), (int)DMR_VERDICT_DMR);
+    dmr_watch_format(&w, esp_timer_get_time(), text, sizeof(text));
+    LS_CHECK_MSG(strstr(text, "2 control and 1 data burst(s) checked") != NULL, "%s", text);
 }
 
 LS_CASE(an_rs_corrected_lc_is_used_but_needs_a_second_to_count)

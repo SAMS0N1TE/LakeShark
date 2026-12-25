@@ -1,7 +1,7 @@
 # SD reads on T-Display-P4 LR2021
 
 Run `carto sdbench [MB]` in the firmware console (default 8 MiB, range
-1..256). It reads `/sdcard/maps/central_nh_compact.ctile`, or the first
+1..256). It reads `/sdcard/maps/state_compact.ctile`, or the first
 existing `.ctile` in that directory, without writing anything. The file must
 be at least 128 KiB. Sequential samples stop at the smaller of MB and file size.
 The full matrix can take several minutes on a slow card.
@@ -57,7 +57,7 @@ Evidence inspected:
 
 `python bench/tools/test_carto_sd.py` passes production-reader byte equality,
 unaligned boundaries, EOF, short reads, EINTR, I/O failure, loader retention,
-allocation cleanup, central-NH renders at z10..15 (warm blob reads zero), the
+allocation cleanup, state map renders at z10..15 (warm blob reads zero), the
 benchmark matrix/checksum failure guard, and existing transfer regressions.
 
 The t-display-p4-lr2021 IDF 5.5.4 build passes with the regenerated 40000 setting.

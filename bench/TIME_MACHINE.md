@@ -49,7 +49,7 @@ CS8 is CU8 minus 128, so an undecimated clip plays back byte for byte.
 7. `tm off`: ring freed (`tm status` ring 0 KB); `tm on` comes back on the next read
    (ring 4096 KB plus 512 KB of stage, PSRAM).
 8. Stop every receiver for a minute: the log says `tmach: idle 60 s: ring 4096 KB + stage freed`,
-   `tm status` shows ring 0 KB and "Idle: memory freed"; start FM again and it comes back
+   `tm status` shows ring 0 KB and "Idle: starts with the next receiver"; start FM again and it comes back
    (`tmach: ring 4096 KB + stage 512 KB allocated`). 4096 KB stays the default: at the LR rate
    (62500 S/s cs16, 250 KB/s) 2048 KB would hold only 8 s.
 

@@ -139,6 +139,8 @@ static void map_fill(uint8_t *m, const ls_tui_theme_t *t, uint8_t fbg, uint8_t f
             /* a band as light as the face: the dark band of this scheme */
             nb = band;
             nf = readable(t, fg == TUI_BLACK || fg == (TUI_BLACK | TUI_BRIGHT) ? (TUI_WHITE | TUI_BRIGHT) : fg, nb, TUI_WHITE | TUI_BRIGHT);
+        } else if (fg == TUI_BLACK && apart(t, fg, bg) < MAP_NEED) {
+            nf = TUI_WHITE | TUI_BRIGHT;     /* black words on a hue this palette has dark */
         }
         m[a] = TUI_ATTR(nf, nb);
     }
@@ -290,10 +292,11 @@ static bool kept(const ls_ink_keep_t *k, int y, int w)
     return any;
 }
 
-static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at, tui_rect clip, bool still,
+static tui_rect blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at, tui_rect clip, bool still,
                  const ls_ink_keep_t *keep)
 {
     clip = tui_rect_intersect(clip, tui_surface_rect(sf));
+    int last=clip.y;
     ink_build();
     const bool same = s_map_key.same, wsame = s_map_key.wsame;
     if (keep && !keep->n) keep = NULL;
@@ -308,6 +311,26 @@ static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at
     for (int y = 0; y < h && y < at.h; y++) {
         const int gy = at.y + y;
         if (gy < clip.y || gy >= clip.y + clip.h) continue;
+        /* A live map keeps its own palette. A full row whose last
+           covering mark is glass needs neither colour translation nor
+           per-cell clipping. Light themes still adjust their contrast. */
+        if(!still && !glass_fix && keep && w<=(int)sizeof(s_cls)) {
+            int i=keep->n;
+            while(i>0) {
+                --i;
+                if(y<keep->r[i].y || y>=keep->r[i].y+keep->r[i].h) continue;
+                if(keep->kind[i]==LS_INK_K_GLASS && keep->r[i].x<=0 && keep->r[i].x+keep->r[i].w>=w) {
+                    int first=clip.x>at.x?clip.x-at.x:0;
+                    int end=w<at.w?w:at.w;
+                    if(end>clip.x+clip.w-at.x) end=clip.x+clip.w-at.x;
+                    if(end>first) memcpy(sf->back+(size_t)gy*sf->w+(at.x+first),
+                                         src+(size_t)y*w+first,(size_t)(end-first)*sizeof(tui_cell));
+                    goto copied;
+                }
+                break;
+            }
+        }
+        last=gy+1;
         const bool row_kept = keep && kept(keep, y, w);
         for (int x = 0; x < w && x < at.w; x++) {
             const int gx = at.x + x;
@@ -332,6 +355,7 @@ static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at
                 if (glass_fix) {
                     const uint8_t fg = TUI_ATTR_FG(c.attr), bg = TUI_ATTR_BG(c.attr);
                     if (fg >= TUI_RED && fg <= TUI_CYAN && dk_contrast(fg, bg) < 30) c.attr = TUI_ATTR(fg | TUI_BRIGHT, bg);
+                    else if (fg == TUI_BLACK && bg >= TUI_RED && bg <= TUI_CYAN) c.attr = TUI_ATTR(fg, bg | TUI_BRIGHT);
                 }
                 break;
             case G_VFD:                      /* its own black; its ghosts as dim as the palette goes */
@@ -344,7 +368,12 @@ static void blit(tui_surface *sf, const tui_cell *src, int w, int h, tui_rect at
             if (mono && g != G_GLASS && g != G_VFD && !image) c.attr = mono_fold(c.attr);
             sf->back[(size_t)gy * sf->w + gx] = c;
         }
+        copied: ;
     }
+    /* Only translated rows can change an app's recorded colours. The
+       caller still consumes the flags when the whole window was copied. */
+    clip.h=last-clip.y;
+    return clip;
 }
 
 /* Card apps share one host screen, so the app can change while the screen
@@ -408,6 +437,16 @@ void dk_compat_draw_live(tui_surface *sf, dk_win_t *w, tui_rect client, tui_rect
         dk_compat_draw_snapshot(sf, w, client, clip);
         return;
     }
+    /* The live surface's front is the frame this window showed last, as on
+       the glass: an app that repeats what is on screen while its picture is
+       busy (MAP's CartoCore cells while the worker publishes) reads it. Left
+       blank it was a black map body for a frame, every few pan steps. A
+       window coming back to the front starts from its own last frame. */
+    if (s_live_id != w->id) {
+        const size_t n = (size_t)s_live_w * s_live_h * sizeof(tui_cell);
+        if (w->snap && w->sw == s_live_w && w->sh == s_live_h) memcpy(s_live_front, w->snap, n);
+        else memset(s_live_front, 0, n);
+    }
     ls_tui_screen_set_full(true);
     ls_tui_set_origin(&s_live, client.x, client.y);
     ink_build();
@@ -432,7 +471,8 @@ void dk_compat_draw_live(tui_surface *sf, dk_win_t *w, tui_rect client, tui_rect
     ls_tui_set_origin(NULL, 0, 0);
     s_live_id = w->id;
     pending_tap(w);
-    blit(sf, s_live.back, s_live_w, s_live_h, client, clip, false, &s_live_keep);
+    clip = blit(sf, s_live.back, s_live_w, s_live_h, client, clip, false, &s_live_keep);
+    memcpy(s_live_front, s_live_back, (size_t)s_live_w * s_live_h * sizeof(tui_cell));   /* now on show */
     ls_tui_follow_copy(&s_live, client, clip);   /* glass over the map stays glass in the scheme's colours */
 }
 

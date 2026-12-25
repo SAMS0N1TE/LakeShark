@@ -1,5 +1,6 @@
 /* See ls_pixel_wf.h. */
 #include "ls_pixel_wf.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
@@ -9,7 +10,7 @@
 static void *ps_alloc(size_t bytes)
 {
 #ifdef ESP_PLATFORM
-    return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return ls_mem_plain(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #else
     return malloc(bytes);
 #endif

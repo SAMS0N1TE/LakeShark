@@ -10,6 +10,7 @@
    the transport drawn as pictures when a key is tall enough to carry one. */
 #include "../../ls_music_backend.h"
 #include "../../ls_audio_view.h"
+#include "../../ls_braille.h"
 #include "../../ls_audio_layers.h"
 #include "../../ls_music_options.h"
 #include "../../ls_icons.h"
@@ -20,6 +21,11 @@
 #include "../../ls_spectro.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_slide.h"
+#include "../../ls_drag_scroll.h"
+#include "../../ls_slider_drag.h"
+#include "../../ls_level.h"
+#include "scr_sq_kit.h"
 #include "../../ls_deskframe.h"
 #include "../../ls_deskui.h"
 #include "esp_attr.h"
@@ -93,7 +99,7 @@ static tui_rect rows_rect, progress_rect;
 static tui_rect next_rect;
 static int next_top;
 #define NEXT_ROW 2
-static bool ready, library;
+static bool ready, library, bare;      /* bare: no track on the card nor on the board */
 static int selected, current = -1, top, source, focus = -1, row_height = 3,
                      visible_rows;
 /* A file FILES handed over, and the name of the one playing from outside
@@ -448,9 +454,18 @@ static void enter(void) {
   ready = ls_music_open();
   if (ready)
     ls_music_scan(source);
+  /* Nothing on the card: the tunes on the board, playing, and their picture.
+     Muted stays muted. */
+  bare = false;
+  if (ready && ls_tui_is_square() && !handed[0] && !source && !ls_music_count()) {
+    if (ls_music_scan(1) && ls_music_count()) { source = 1; start(0); }
+    else { ls_music_scan(0); bare = true; }      /* none on the board either */
+  }
   play_handed();
 }
+static EXT_RAM_BSS_ATTR ls_level_t SPEAKER;
 static void leave(void) {
+  ls_volume_leave(&SPEAKER);
   ls_music_close();
   ls_audio_view_close();
   ls_audio_layers_free(layers);layers=NULL;
@@ -754,6 +769,136 @@ static void output_line(tui_surface *sf, tui_rect clip, int x, int y) {
   seg(sf, clip, &x, y, ls_music_warm() ? "WARM" : "FLAT",
       ls_music_warm() ? ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : white);
 }
+/* ---------------------------------------------------- the song's own shape --
+   The backend measures a whole track in the background when it is played, and
+   keeps the result on the card. The same figures draw the seek bar and, with
+   nothing playing, the picture. A track that is only selected is measured
+   too, once it has been left selected for a moment. */
+static int song_for = -1, song_want = -1;
+static int64_t song_since;
+static tui_rect song_rect;
+static int song_shown(void) { return outside[0] ? -2 : current >= 0 ? current : selected; }
+static bool song_ours(void) {
+  return ls_music_mic_state() == LS_MIC_OFF && (on_track() || (song_for >= 0 && song_for == selected));
+}
+static bool song_ready(void) { return song_ours() && ls_audio_overview_ready(ls_music_overview()); }
+/* The length: the player's, else the one measured with the shape. */
+static uint32_t track_ms(void) {
+  return on_track() ? (uint32_t)ls_music_duration_ms() : song_ready() ? ls_audio_overview_duration_ms(ls_music_overview()) : 0;
+}
+/* 1..99 while a track is being measured, else 0. */
+static unsigned song_progress(void) {
+  if (!song_ours() || ls_audio_overview_ready(ls_music_overview()))
+    return 0;
+  const unsigned pc = ls_audio_overview_progress(ls_music_overview());
+  return pc > 99 ? 99 : pc;
+}
+static void song_ask(void) {
+  if (on_track()) { song_for = -1; return; }
+  if (!ready || source || selected < 0 || selected == song_for || ls_music_mic_state() != LS_MIC_OFF)
+    return;
+  const int64_t now = esp_timer_get_time();
+  if (song_want != selected) { song_want = selected; song_since = now; return; }
+  if (now - song_since < 1200000)
+    return;
+  char path[300];
+  const int n = snprintf(path, sizeof(path), "/sdcard/music/%s", ls_music_name(selected));
+  if (n > 0 && n < (int)sizeof(path) && ls_audio_overview_request(ls_music_overview(), path, false))
+    song_for = selected;
+}
+/* The least and most the song reaches between two of its 1024 marks. */
+static void song_span(int from, int to, int *lo, int *hi) {
+  const ls_audio_overview *o = ls_music_overview();
+  *lo = *hi = 0;
+  for (int i = from; i <= to && i < (int)LS_OV_WAVE; i++) {
+    int16_t a, b;
+    if (!ls_audio_overview_wave(o, (unsigned)i, &a, &b))
+      continue;
+    if (a < *lo) *lo = a;
+    if (b > *hi) *hi = b;
+  }
+}
+static float song_db(int v) { return v > 0 ? 20.0f * log10f((float)v / 32768.0f) : -90.0f; }
+/* The song over r, as tall as its loudest moment lets it be: two marks a
+   column, coloured by how far from the middle they reach, dim past `at`. */
+static void song_wave(tui_surface *sf, tui_rect r, int at) {
+  int lo, hi, peak = 1;
+  song_span(0, LS_OV_WAVE - 1, &lo, &hi);
+  if (hi > peak) peak = hi;
+  if (-lo > peak) peak = -lo;
+  const int cols = r.w * 2, dots = r.h * 4;
+  for (int c = 0; c < r.w; c++) {
+    uint8_t bits[24] = {0};
+    for (int h = 0; h < 2; h++) {
+      const int k = c * 2 + h;
+      song_span(k * (int)LS_OV_WAVE / cols, (k + 1) * (int)LS_OV_WAVE / cols - 1 > k * (int)LS_OV_WAVE / cols
+                    ? (k + 1) * (int)LS_OV_WAVE / cols - 1 : k * (int)LS_OV_WAVE / cols, &lo, &hi);
+      int y0 = (int)((int64_t)(peak - hi) * (dots - 1) / (2 * peak)), y1 = (int)((int64_t)(peak - lo) * (dots - 1) / (2 * peak));
+      for (int y = y0; y <= y1 && y < dots; y++)
+        if (y >= 0 && y / 4 < (int)sizeof(bits))
+          bits[y / 4] |= ls_braille_dot((unsigned)(3 - y % 4), h);
+    }
+    const bool now = c == at, past = at < 0 || c < at;
+    for (int y = 0; y < r.h && y < (int)sizeof(bits); y++) {
+      const int off = abs(2 * y + 1 - r.h) * 100 / r.h;     /* 0 the middle, 100 the edge */
+      const uint8_t hue = off >= 78 ? TUI_RED | TUI_BRIGHT : off >= 50 ? TUI_YELLOW | TUI_BRIGHT : off >= 22 ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN | TUI_BRIGHT;
+      if (now)
+        tui_put_char(sf, r, r.x + c, r.y + y, '|', TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+      else if (bits[y])
+        ls_braille_put(sf, r, r.x + c, r.y + y, (int16_t)(0x2800 | bits[y]), past ? TUI_ATTR(hue, TUI_BLACK) : LS_ATTR_DIM);
+    }
+  }
+}
+/* The picture while nothing sounds: the whole song, its clock along the
+   bottom, how loud it gets, and where. */
+static bool song_picture(tui_surface *sf, tui_rect r) {
+  song_rect.w = 0;
+  if (r.h < 9 || r.w < 30 || !song_ready())
+    return false;
+  const uint32_t total = ls_audio_overview_duration_ms(ls_music_overview());
+  int most = 0, where = 0, lo, hi;
+  double sum = 0;
+  for (int i = 0; i < (int)LS_OV_WAVE; i++) {
+    song_span(i, i, &lo, &hi);
+    const int v = hi > -lo ? hi : -lo;
+    sum += (double)v * v;
+    if (v > most) { most = v; where = i; }
+  }
+  const float peak = song_db(most), mean = song_db((int)sqrt(sum / LS_OV_WAVE));
+  const uint32_t at_s = (uint32_t)((uint64_t)total * (uint32_t)where / LS_OV_WAVE / 1000);
+  char t[64];
+  int x = r.x + 1;
+  seg(sf, r, &x, r.y, "PEAK ", LS_ATTR_DIM);
+  snprintf(t, sizeof(t), "%.1f dB", (double)peak);
+  seg(sf, r, &x, r.y, t, TUI_ATTR((peak > -0.3f ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
+  snprintf(t, sizeof(t), " at %u:%02u", (unsigned)(at_s / 60), (unsigned)(at_s % 60));
+  seg(sf, r, &x, r.y, t, white);
+  seg(sf, r, &x, r.y, "   SWING ", LS_ATTR_DIM);
+  snprintf(t, sizeof(t), "%.1f dB", (double)(peak - mean));
+  seg(sf, r, &x, r.y, t, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+  song_rect = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+  if (song_rect.h > 24) {
+    song_rect.y += (song_rect.h - 24) / 2;
+    song_rect.h = 24;
+  }
+  const int at = ls_music_state() != LS_MUSIC_STOPPED && total
+                     ? (int)((uint64_t)ls_music_position_ms() * (uint32_t)(song_rect.w - 1) / total) : -1;
+  song_wave(sf, song_rect, at);
+  /* the clock under it, a mark every round step */
+  static const uint16_t STEP[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3600};
+  const int y = song_rect.y + song_rect.h, secs = (int)(total / 1000);
+  int step = STEP[11];
+  for (int i = 0; i < 12; i++)
+    if (secs / STEP[i] * 7 <= song_rect.w) { step = STEP[i]; break; }
+  for (int k = 0; secs > 0 && k <= secs; k += step) {
+    const int cx = song_rect.x + (int)((int64_t)k * 1000 * (song_rect.w - 1) / (total ? total : 1));
+    snprintf(t, sizeof(t), "%d:%02d", k / 60, k % 60);
+    if (cx + (int)strlen(t) <= r.x + r.w)
+      tui_put_str(sf, r, cx, y, t, LS_ATTR_DIM);
+  }
+  return true;
+}
+
 static void panel(tui_surface *sf, tui_rect p, bool playing, bool boxed) {
   int pad = ls_tui_corner_pad(p.y);
   if (ls_tui_corner_pad(p.y + p.h - 1) > pad)
@@ -795,15 +940,20 @@ static void panel(tui_surface *sf, tui_rect p, bool playing, bool boxed) {
     /* A held reading says so, with the way back to following playback. */
     if (ls_audio_layers_pinned(layers) && body.w >= 30)
       button(sf, LIVE, tui_rect_make(body.x + body.w - 10, body.y, 10, 3), "LIVE", false, true);
-    LS_SNPRINTF(t_scr_music_v_view_h_s_strip, layer_footer,sizeof(layer_footer),"H %s  Z zoom  strip: seek  %.1fx varispeed",wf_hold?"HELD":"hold",ls_music_speed_get()/1000.0);
+    snprintf(layer_footer,sizeof(layer_footer),"%s%.1fx",wf_hold?"HELD  ":"",ls_music_speed_get()/1000.0);
     ls_safe_line(sf,in,in.y+in.h-1,layer_footer,LS_ATTR_DIM);
     return;
+  }
+  if (!playing && (ls_music_state() == LS_MUSIC_STOPPED || ls_music_state() == LS_MUSIC_PAUSED)) {
+    ls_ink_keep(body);
+    if (song_picture(sf, body))
+      return;
   }
   switch (view) {
   case VIEW_LEVEL:
     ls_ink_keep(body);   /* the picture stays on black in any scheme */
     ls_audio_view_draw(sf, body, view, palette, span_step, playing);
-    LS_SNPUTS(t_scr_music_output_dbfs_after_volume, line, sizeof(line), "OUTPUT dBFS AFTER VOLUME  <> SOURCE BEFORE IT");
+    LS_SNPUTS(t_scr_music_output_dbfs_after_volume, line, sizeof(line), "OUTPUT dBFS  <> SOURCE");
     break;
   case VIEW_BANDS:
     ls_ink_keep(body);   /* the picture stays on black in any scheme */
@@ -905,27 +1055,39 @@ static void clock_text(char *out, size_t n, uint32_t elapsed_ms,
            (unsigned)(elapsed_ms / 1000 % 60), (unsigned)(total_ms / 60000),
            (unsigned)(total_ms / 1000 % 60));
 }
-/* A thick bar to tap: played part bright, a knob where playback is, and
-   the rest dim. progress_rect is its row; touch takes a row either side. */
+/* A bar to tap: the song itself where its overview is ready (what has been
+   played lit, the rest dim), a plain line until then. progress_rect is its
+   rows; touch takes a row either side. */
 static void seek_bar(tui_surface *sf, tui_rect r, bool show, uint32_t elapsed, uint32_t total) {
   progress_rect = r;
   if (!show || r.w < 4)
     return;
   int knob = total ? (int)((uint64_t)(elapsed > total ? total : elapsed) * (r.w - 1) / total) : 0;
+  if (r.h >= 3 && song_ready()) {
+    song_wave(sf, r, total && (elapsed || ls_music_state() != LS_MUSIC_STOPPED) ? knob : -1);
+    return;
+  }
+  const int y = r.y + r.h / 2;
   for (int x = 0; x < r.w; x++) {
     bool done = x < knob;
-    tui_put_char(sf, r, r.x + x, r.y, x == knob ? LS_TUI_BLOCK_FULL : done ? LS_TUI_BLOCK_LOWER : '-',
+    tui_put_char(sf, r, r.x + x, y, x == knob ? LS_TUI_BLOCK_FULL : done ? LS_TUI_BLOCK_LOWER : '-',
                  x == knob ? TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)
                  : done    ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)
                            : TUI_ATTR(TUI_CYAN, TUI_BLACK));
   }
+  const unsigned pc = song_progress();
+  if (r.h >= 3 && pc) {
+    char t[24];
+    snprintf(t, sizeof(t), "measuring %u%%", pc);
+    tui_put_str(sf, r, r.x + r.w - (int)strlen(t), y + 1, t, LS_ATTR_DIM);
+  }
 }
 /* The roomy form: a box titled with the state, the cassette in its colour,
-   the track beside it and the seek bar under both. Twelve rows with the
-   keys under it. */
-static void info_boxed(tui_surface *sf, tui_rect r, bool playing) {
+   the track beside it and the seek bar, wh rows of it, under both. wh + 11
+   rows with the keys under it. */
+static void info_boxed(tui_surface *sf, tui_rect r, bool playing, int wh) {
   int pad = 0;
-  for (int y = r.y; y < r.y + 12; y++)
+  for (int y = r.y; y < r.y + 11 + wh; y++)
     if (ls_tui_corner_pad(y) > pad)
       pad = ls_tui_corner_pad(y);
   int cols = tui_surface_rect(sf).w;
@@ -936,7 +1098,7 @@ static void info_boxed(tui_surface *sf, tui_rect r, bool playing) {
   if (r.x + r.w > cols - pad)
     r.w = cols - pad - r.x;
   const uint8_t hue = state_hue(playing);
-  tui_rect box = tui_rect_make(r.x, r.y, r.w, 9);
+  tui_rect box = tui_rect_make(r.x, r.y, r.w, 8 + wh);
   char title[24];
   snprintf(title, sizeof(title), " %s ", state_name(playing));
   ls_panel_box(sf, box, title, hue);
@@ -975,7 +1137,7 @@ static void info_boxed(tui_surface *sf, tui_rect r, bool playing) {
     tui_put_str(sf, text, tx, text.y + 1, *song ? scrolled(song, tw) : "Choose a track",
                 TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     elapsed = on_track() ? ls_music_position_ms() / 1000 : 0;
-    total = on_track() ? ls_music_duration_ms() / 1000 : 0;
+    total = track_ms() / 1000;
   }
   format_line(sf, text, tx, text.y + 2);
   if (*error)
@@ -992,21 +1154,23 @@ static void info_boxed(tui_surface *sf, tui_rect r, bool playing) {
   tui_put_str(sf, text, tx, text.y + 4, clock, white);
   /* The seek bar: the whole width of the box under the cassette. A tap on
      it, the row above or the frame below moves playback there. */
-  seek_bar(sf, tui_rect_make(box.x + 2, box.y + 7, box.w - 4, 1), mic == LS_MIC_OFF, elapsed * 1000,
+  seek_bar(sf, tui_rect_make(box.x + 2, box.y + 7, box.w - 4, wh), mic == LS_MIC_OFF, elapsed * 1000,
            total * 1000);
   if (ls_tui_compact())
     return;
   int bw = (r.w - 3) / 4;
-  top_keys(sf, r.x + (r.w - (4 * bw + 3)) / 2, r.y + 9, bw, 3);
+  top_keys(sf, r.x + (r.w - (4 * bw + 3)) / 2, r.y + 8 + wh, bw, 3);
 }
 /* The tight form, for a narrow side pane: status, title, clock and
    progress in eight rows, the keys across the top. */
-static void info_flat(tui_surface *sf, tui_rect r, bool playing) {
+static void info_flat(tui_surface *sf, tui_rect r, bool playing, int wh) {
   ls_music_mic_t mic = ls_music_mic_state();
   const int keys = 4;
   int bw = (r.w - 3) / 4;
   if (bw > 9)
     bw = 9;
+  if (keys * bw + keys + 9 > r.w && bw > 7)     /* the state keeps its word */
+    bw = 7;
   int x = r.x + r.w - keys * bw - (keys - 1);
   tui_rect left = tui_rect_make(r.x, r.y, x - r.x, r.h);
   const uint8_t hue = state_hue(playing);
@@ -1033,7 +1197,7 @@ static void info_flat(tui_surface *sf, tui_rect r, bool playing) {
     ls_safe_line(sf, r, r.y + 4, *song ? scrolled(song, r.w - 2) : "Choose a track",
                  TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
     elapsed = on_track() ? ls_music_position_ms() / 1000 : 0;
-    total = on_track() ? ls_music_duration_ms() / 1000 : 0;
+    total = track_ms() / 1000;
   }
   if (*error)
     ls_safe_line(sf, r, r.y + 5, error, ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK)));
@@ -1055,7 +1219,7 @@ static void info_flat(tui_surface *sf, tui_rect r, bool playing) {
     tui_put_str(sf, r, r.x + r.w - 2 - len, r.y + 6, n,
                 ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
   }
-  seek_bar(sf, tui_rect_make(r.x + 2, r.y + 7, r.w - 4, 1), true, elapsed * 1000, total * 1000);
+  seek_bar(sf, tui_rect_make(r.x + 2, r.y + 7, r.w - 4, wh), mic == LS_MIC_OFF, elapsed * 1000, total * 1000);
 }
 /* The width a row of keys from y to y+h-1 can use: clear of the rounded
    corner on those rows only, so the rows above the corner keep the full
@@ -1082,7 +1246,7 @@ static void key_split(tui_surface *sf, tui_rect row, int n, int wide_at, int wid
 /* The player keys, the whole width: PREV, PLAY and NEXT; the volume row; then
    back 5 s, STOP and forward 5 s, the row the corner narrows. h+8 rows. */
 /* Rows the keys take out of `avail`: the full set, or the short form. */
-static int controls_rows(int h, int avail) { return avail >= h + 8 ? h + 8 : h + 6; }
+static int controls_rows(int h, int avail) { return avail >= h + 8 ? h + 8 : h + 4; }
 static void controls(tui_surface *sf, tui_rect r, bool playing, int h) {
   const bool can = ready && ls_music_count() > 0, going = on_track() && ls_music_state() != LS_MUSIC_STOPPED;
   int y = r.y;
@@ -1093,61 +1257,17 @@ static void controls(tui_surface *sf, tui_rect r, bool playing, int h) {
     key_split(sf, key_row(sf, r, y, h), 3, 1, 2, ids, labels, on, ok);
   }
   y += h + 1;
-  /* The volume row, clear of the corner: VOL -, the gauge, VOL +. */
+  /* The volume row, clear of the corner; short of rows, MUTE beside it and no
+     seek row ([ and ] still seek). */
   tui_rect row = key_row(sf, r, y, 3);
-  int value = ls_music_volume();
-  if (value < 0) value = 0;
-  if (value > 100) value = 100;
   if (r.h < h + 8) {
-    /* Short: VOL -, MUTE and VOL + in one row, the gauge on the two rows
-       under it, no seek row ([ and ] still seek). h+6 rows. */
-    const bool muted = ls_music_muted();
-    const int ids[3] = {QUIETER, SILENCE, LOUDER};
-    const char *const labels[3] = {"VOL -", muted ? "UNMUTE" : "MUTE", "VOL +"};
-    const bool on[3] = {false, muted, false}, ok[3] = {value > 0, true, value < 100};
-    key_split(sf, row, 3, 1, 1, ids, labels, on, ok);
-    tui_rect g = key_row(sf, r, y + 3, 2);
-    char vol[24];
-    if (value)
-      snprintf(vol, sizeof(vol), "%d%% %.1f dB", value, (double)ls_music_volume_db());
-    else
-      snprintf(vol, sizeof(vol), "MUTED");
-    int segs = g.w - (int)strlen(vol) - 2 >= 10 ? 10 : 5, gx = g.x + 1;
-    for (int i = 0; i < segs; i++)
-      tui_put_char(sf, g, gx + i, g.y, LS_TUI_BLOCK_LEFT,
-                   i < value * segs / 100 ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)
-                                          : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
-    tui_put_str(sf, g, gx + segs + 1, g.y, vol, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, g, gx, g.y + 1, "VOLUME", LS_ATTR_DIM);
+    const int mw = 10;
+    button(sf, SILENCE, tui_rect_make(row.x, row.y, mw, 3), ls_music_muted() ? "UNMUTE" : "MUTE", ls_music_muted(), true);
+    row.x += mw + 1; row.w -= mw + 1;
+    ls_volume_draw(&SPEAKER, sf, row, TUI_CYAN);
     return;
   }
-  int unit = (row.w - 2) / 4, x = row.x;
-  button(sf, QUIETER, tui_rect_make(x, row.y, unit, 3), "VOL -", false, value > 0);
-  x += unit + 1;
-  tui_rect gauge = tui_rect_make(x, row.y, row.w - 2 * unit - 2, 3);
-  button(sf, LOUDER, tui_rect_make(row.x + row.w - unit, row.y, unit, 3), "VOL +", false, value < 100);
-  /* The gauge: level and dB, a segment per 5, 10 or 20 points under them,
-     and its name. */
-  char vol[32];
-  if (value)
-    snprintf(vol, sizeof(vol), "%d%%  %.1f dB", value, (double)ls_music_volume_db());
-  else
-    snprintf(vol, sizeof(vol), "0%%  MUTED");
-  if ((int)strlen(vol) > gauge.w) {
-    if (value)
-      snprintf(vol, sizeof(vol), "%.1f dB", (double)ls_music_volume_db());
-    else
-      snprintf(vol, sizeof(vol), "MUTED");
-  }
-  int len = (int)strlen(vol);
-  tui_put_str(sf, gauge, gauge.x + (gauge.w - len) / 2, gauge.y, vol, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-  int segs = gauge.w - 2 >= 20 ? 20 : gauge.w - 2 >= 10 ? 10 : 5, gx = gauge.x + (gauge.w - segs) / 2;
-  for (int i = 0; i < segs; i++)
-    tui_put_char(sf, gauge, gx + i, gauge.y + 1, LS_TUI_BLOCK_LEFT,
-                 i < value * segs / 100 ? TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)
-                                        : TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
-  if (gauge.w >= 6)
-    tui_put_str(sf, gauge, gauge.x + (gauge.w - 6) / 2, gauge.y + 2, "VOLUME", LS_ATTR_DIM);
+  ls_volume_draw(&SPEAKER, sf, row, TUI_CYAN);
   /* The row the corner narrows: back 5 s, STOP, forward 5 s and MUTE, the
      labels as long as the keys allow. */
   row = key_row(sf, r, y + 4, 3);
@@ -1179,11 +1299,7 @@ static void draw_library(tui_surface *sf, tui_rect r) {
   int count = ls_music_count();
   ls_safe_line(sf, r, r.y + 1, source ? "FLASH / MUSIC" : "SD / MUSIC",
                TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-  if (ls_tui_keyboard_mode())
-    ls_safe_line(sf, tui_rect_make(r.x, r.y, r.w - 13, r.h), r.y + 2,
-                 LS_TEXT(t_scr_music_up_down_select_enter, "UP/DOWN select  ENTER play  LEFT/RIGHT prev/next"),
-                 LS_ATTR_DIM);
-  else {
+  {
     char n[32];
     snprintf(n, sizeof(n), "%d TRACK%s", count, count == 1 ? "" : "S");
     ls_safe_line(sf, tui_rect_make(r.x, r.y, r.w - 13, r.h), r.y + 2, n, LS_ATTR_DIM);
@@ -1359,7 +1475,7 @@ static void draw_desk(tui_surface *sf, tui_rect r, bool playing, bool live) {
     split = body.w - 36;
   panel(sf, tui_rect_make(body.x, body.y, split, body.h), live, true);
   const tui_rect side = tui_rect_make(body.x + split + 1, body.y, body.w - split - 1, body.h);
-  info_boxed(sf, side, playing);
+  info_boxed(sf, side, playing, 1);
   int y = side.y + 9;
   /* Seek and mute, then the volume as a slider. */
   const bool muted = ls_music_muted();
@@ -1428,14 +1544,279 @@ static void desk_fill(int which, ls_dui_menu_t *m) {
 }
 static const ls_df_app_t DESK = {DESK_MENUS, 3, desk_fill, key, desk_cmd, TUI_CYAN};
 #endif
+/* ------------------------------------------------------ a square face -- */
+
+/* The sound in the middle, the track under it to drag along, and three keys a
+   thumb finds. Everything else the player does is on the bottom sheet. */
+#define SQ_BARS 21
+#define SQ_FLOOR 66.0f
+#pragma weak ls_audio_hw_has_mic
+bool ls_audio_hw_has_mic(void);
+EXT_RAM_BSS_ATTR static struct {
+  float level[SQ_BARS], cap[SQ_BARS]; /* dots lit, and where each bar's peak hangs */
+  int64_t last_us;
+  tui_rect view, list;
+  ls_slider_drag_t seek;
+  ls_drag_scroll_t drag;
+  int first, seen, pitch;             /* the list: its top track, the one it last followed, cells a track */
+  bool picked;                        /* the bars were made the first view once */
+} SQ;
+static const uint8_t SQ_HUE[7] = {TUI_RED, TUI_YELLOW, TUI_GREEN, TUI_CYAN, TUI_BLUE, TUI_MAGENTA, TUI_WHITE};
+
+/* 40 Hz to 16 kHz in bars of dots, the mark over each its last peak falling
+   back. They stand on what was last sent to the speaker, so quiet is empty. */
+static void sq_bars(tui_surface *sf, tui_rect g, bool live) {
+  const int64_t now = esp_timer_get_time();
+  float dt = SQ.last_us ? (float)(now - SQ.last_us) / 1e6f : 0;
+  if (dt < 0 || dt > .5f) dt = .5f;
+  SQ.last_us = now;
+  tui_rect plot = tui_rect_make(g.x, g.y, g.w, g.h - 1);
+  const int top = plot.h * 4;
+  float db[SQ_BARS];
+  const int n = live ? ls_music_spectrum(40, 16000, SQ_BARS, db) : 0;
+  const int pitch = g.w / SQ_BARS, x0 = (g.w - pitch * SQ_BARS + 1) / 2;
+  for (int b = 0; b < SQ_BARS; b++) {
+    float to = b < n && db[b] > -SQ_FLOOR ? (db[b] + SQ_FLOOR) / SQ_FLOOR * top : 0;
+    if (to > top) to = (float)top;
+    const float fall = SQ.level[b] - dt * top * 1.6f;
+    SQ.level[b] = to > fall ? to : fall;
+    const float drop = SQ.cap[b] - dt * top * .35f;
+    SQ.cap[b] = SQ.level[b] > drop ? SQ.level[b] : drop;
+    const uint8_t at = SQ_BRIGHT(SQ_HUE[b * 7 / SQ_BARS]);
+    const int lit = (int)SQ.level[b], cap = (int)SQ.cap[b];
+    for (int d = 0; d < pitch * 2 - 1; d++) {
+      const int dx = (x0 + b * pitch) * 2 + d;
+      if (lit > 0) sq_stem(sf, plot, dx, top - lit, top - 1, at);
+      if (cap > lit) sq_dot(sf, plot, dx, top - 1 - cap, SQ_INK(TUI_WHITE));
+    }
+  }
+  static const struct { float hz; const char *t; } F[] = {{40, "40"}, {100, "100"}, {300, "300"}, {1000, "1k"}, {3000, "3k"}, {8000, "8k"}, {16000, "16k"}};
+  for (int i = 0; i < 7; i++) {
+    int x = g.x + (int)(logf(F[i].hz / 40) / logf(400) * (g.w - 2));
+    if (x > g.x + g.w - (int)strlen(F[i].t)) x = g.x + g.w - (int)strlen(F[i].t);
+    tui_put_str(sf, g, x, g.y + g.h - 1, F[i].t, LS_ATTR_DIM);
+  }
+}
+
+/* Where the track is, as wide as the glass and four rows tall: the whole
+   recording's own shape when it has been read, a line until then. */
+static void sq_position(tui_surface *sf, tui_rect a, tui_rect r) {
+  const uint32_t total = ls_music_duration_ms();
+  const bool can = on_track() && ls_music_state() != LS_MUSIC_STOPPED && total;
+  const ls_music_mic_t mic = ls_music_mic_state();
+  progress_rect = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h);
+  tui_rect none = tui_rect_make(0, 0, 0, 0);
+  const int ev = ls_slider_drag(&SQ.seek, can ? &progress_rect : &none, 1);
+  const bool held = ls_slider_drag_moving(&SQ.seek);
+  const int64_t want = (int64_t)(SQ.seek.col - progress_rect.x) * total / (progress_rect.w - 1);
+  if (ev == LS_SLIDER_DONE && can) seek_to(want);
+  uint32_t at = !can ? 0 : held || ev == LS_SLIDER_DONE ? (uint32_t)want : ls_music_position_ms();
+  if (at > total) at = total;
+  const uint8_t hue = mic != LS_MIC_OFF ? state_hue(false) : held ? TUI_YELLOW : TUI_CYAN;
+  ls_rframe(sf, a, r, '-', SQ_INK(hue));
+  const tui_rect in = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+  char t[32];
+  if (mic != LS_MIC_OFF) {              /* a microphone has no end: how long, and how loud */
+    const uint32_t s = ls_music_mic_ms() / 1000;
+    if (mic == LS_MIC_RECORDING) snprintf(t, sizeof(t), " %u:%02u ", (unsigned)(s / 60), (unsigned)(s % 60));
+    else snprintf(t, sizeof(t), " LEVEL ");
+    tui_put_str(sf, a, r.x + 2, r.y, t, SQ_BRIGHT(hue));
+    for (int ch = 0; ch < 2; ch++) {
+      const unsigned p = ls_music_peak(ch);
+      const float db = p ? 20 * log10f(p / 32768.0f) : -SQ_FLOOR;
+      int w = db > -SQ_FLOOR ? (int)((db + SQ_FLOOR) / SQ_FLOOR * in.w * 2) : 0;
+      for (int x = 0; x < w; x++) sq_stem(sf, in, x, ch * 4 + 1, ch * 4 + 2, SQ_BRIGHT(x > in.w * 9 / 5 ? TUI_RED : hue));
+    }
+    return;
+  }
+  if (!can) return;
+  snprintf(t, sizeof(t), " %u:%02u ", (unsigned)(at / 60000), (unsigned)(at / 1000 % 60));
+  tui_put_str(sf, a, r.x + 2, r.y, t, SQ_BRIGHT(hue));
+  snprintf(t, sizeof(t), " %u:%02u ", (unsigned)(total / 60000), (unsigned)(total / 1000 % 60));
+  tui_put_str(sf, a, r.x + r.w - 2 - (int)strlen(t), r.y, t, SQ_INK(TUI_WHITE));
+  const int dots = in.w * 2, now = (int)((uint64_t)at * (dots - 1) / total), mid = in.h * 2;
+  ls_audio_overview *o = ls_music_overview();
+  const bool shape = ls_audio_overview_ready(o);
+  int peak = 1;
+  for (unsigned i = 0; shape && i < LS_OV_WAVE; i++) {
+    int16_t lo, hi;
+    if (!ls_audio_overview_wave(o, i, &lo, &hi)) continue;
+    if (hi > peak) peak = hi;
+    if (-lo > peak) peak = -lo;
+  }
+  for (int x = 0; x < dots; x++) {
+    int up = 0;
+    if (shape)
+      for (unsigned i = (unsigned)x * LS_OV_WAVE / dots; i < (unsigned)(x + 1) * LS_OV_WAVE / dots; i++) {
+        int16_t lo, hi;
+        if (!ls_audio_overview_wave(o, i, &lo, &hi)) continue;
+        const int m = hi > -lo ? hi : -lo;
+        if (m * (mid - 1) / peak > up) up = m * (mid - 1) / peak;
+      }
+    sq_stem(sf, in, x, mid - 1 - up, mid + up, x <= now ? SQ_BRIGHT(hue) : LS_ATTR_DIM);
+  }
+  for (int y = 0; y < in.h; y++)        /* where it is now */
+    tui_put_char(sf, a, in.x + now / 2, in.y + y, '|', SQ_BRIGHT(TUI_WHITE));
+}
+
+static void sq_transport(tui_surface *sf, tui_rect a, int id, tui_rect r, uint8_t hue, const char *const *pic, const char *word) {
+  sq_key(sf, a, r, pic ? "" : word, NULL, hue, false);
+  if (pic) art(sf, a, r.x + (r.w - ((int)strlen(pic[0]) + 1) / 2) / 2, r.y + (r.h - 3) / 2, pic, 9, SQ_BRIGHT(hue));
+  hits[id] = r;
+  enabled[id] = true;
+}
+
+static void sq_list(tui_surface *sf, tui_rect r) {
+  const int count = ls_music_count();
+  SQ.list = r;
+  /* A short list has taller rows, not a hole under it. */
+  SQ.pitch = count > 0 && r.h / count > 2 ? r.h / count : 2;
+  if (SQ.pitch > 4) SQ.pitch = 4;
+  const int rows = r.h / SQ.pitch, at = current >= 0 ? current : selected;
+  if (SQ.seen != at + 1) { SQ.seen = at + 1; SQ.first = ls_media_top(at, count, rows, SQ.first); }
+  ls_drag_scroll(&SQ.drag, r, SQ.pitch, &SQ.first, count, rows);
+  if (SQ.first > count - rows) SQ.first = count - rows;
+  if (SQ.first < 0) SQ.first = 0;
+  if (!count) {
+    char t[64];
+    static const char *const TAPE[] = { ".------------------------.", "|  ____________________  |", "| |   ___        ___   | |", "| |  /   \\______/   \\  | |",
+                                        "| |  \\___/------\\___/  | |", "| |____________________| |", "|      ____________      |", "'-----/____________\\-----'" };
+    for (int i = 0; i < 8; i++) tui_put_str(sf, r, r.x + (r.w - 26) / 2, r.y + r.h / 2 - 6 + i, TAPE[i], SQ_INK(i < 2 || i > 5 ? TUI_CYAN : TUI_MAGENTA));
+    snprintf(t, sizeof(t), "no tracks in %s/music", source ? "/flash" : "/sdcard");
+    tui_put_str(sf, r, r.x + (r.w - (int)strlen(t)) / 2, r.y + r.h / 2 + 4, t, SQ_BRIGHT(TUI_WHITE));
+  }
+  for (int i = 0; i < rows && SQ.first + i < count; i++) {
+    const int n = SQ.first + i, y = r.y + i * SQ.pitch;
+    const uint8_t hue = SQ_HUE[(n % 5) + 1];
+    char num[12], name[96], cut[64];
+    snprintf(num, sizeof(num), "%3d", n + 1);
+    snprintf(name, sizeof(name), "%s", ls_music_name(n));
+    char *dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    char *split = strstr(name, " - ");
+    const char *song = split ? split + 3 : name;
+    if (split) *split = 0;
+    const bool now = n == current, sel = n == at;
+    tui_put_str(sf, r, r.x, y, num, SQ_BRIGHT(hue));
+    snprintf(cut, sizeof(cut), "%.*s", r.w - 6 < 60 ? r.w - 6 : 60, song);
+    tui_put_str(sf, r, r.x + 6, y, cut, sel ? SQ_BRIGHT(now ? TUI_GREEN : TUI_WHITE) : SQ_INK(TUI_WHITE));
+    if (split) tui_put_str(sf, tui_rect_make(r.x, y, r.w - (now ? 4 : 0), 2), r.x + 6, y + 1, name, SQ_INK(hue));
+    if (now) tui_put_str(sf, r, r.x + r.w - 3, y + 1, "NOW", SQ_BRIGHT(TUI_GREEN));
+    if (sel) for (int k = 0; k < 2; k++) tui_put_char(sf, r, r.x + 4, y + k, '|', SQ_BRIGHT(now ? TUI_GREEN : TUI_CYAN));
+  }
+}
+
+static int sq_deck(ls_btn_t *b) {
+  const ls_music_mic_t mic = ls_music_mic_state();
+  int n = 0;
+  b[n++] = (ls_btn_t){library ? "PLAYER" : "TRACKS", NULL, 'l', library, false, false};
+  b[n++] = (ls_btn_t){"VISUAL", on_track() || mic != LS_MIC_OFF ? VIEW_NAME[view] : NULL, 'v', false, false, false};
+  b[n++] = (ls_btn_t){mic == LS_MIC_LIVE ? "MIC OFF" : "LISTEN", NULL, 'i', mic == LS_MIC_LIVE, false, false};
+  b[n++] = (ls_btn_t){"RECORD", NULL, 'w', mic == LS_MIC_RECORDING, false, true};
+  b[n++] = (ls_btn_t){"MUTE", NULL, 'm', ls_music_muted(), false, false};
+  b[n++] = (ls_btn_t){"OPTIONS", NULL, 'o', false, false, false};
+  return n;
+}
+
+static void draw_square(tui_surface *sf, tui_rect r, bool playing, bool live) {
+  const ls_music_mic_t mic = ls_music_mic_state();
+  const bool open = on_track() || mic != LS_MIC_OFF, list = library || !open;
+  if (!SQ.picked) { SQ.picked = true; if (view == VIEW_LEVEL) view = VIEW_BANDS; }
+  const tui_rect a = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h);
+  const int keys = r.y + r.h - 5, bar = keys - 4;
+  SQ.view = SQ.list = tui_rect_make(0, 0, 0, 0);
+  char text[96], side[24];
+  const char *artist, *song;
+  title_text(text, sizeof(text), &artist, &song);
+  if (mic != LS_MIC_OFF) { artist = "MICROPHONE"; song = state_name(playing); }
+  if (list) {
+    sq_list(sf, tui_rect_make(a.x + 1, a.y, a.w - 2, (open ? bar : keys) - a.y));
+  } else {
+    snprintf(side, sizeof(side), "%d/%d", current + 1, ls_music_count());
+    if (current < 0) side[0] = 0;
+    const int sw = (int)strlen(side);
+    tui_put_str(sf, a, a.x + 1, a.y, scrolled(song, a.w - 3 - sw), SQ_BRIGHT(TUI_WHITE));
+    tui_put_str(sf, a, a.x + a.w - 1 - sw, a.y, side, SQ_BRIGHT(TUI_YELLOW));
+    snprintf(side, sizeof(side), "%s", ls_music_muted() ? "MUTED" : ls_music_state() == LS_MUSIC_PAUSED ? "PAUSED" : "");
+    if (side[0]) tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(side), a.y + 1, side, SQ_BRIGHT(TUI_YELLOW));
+    ls_music_format_t f = {0};          /* beside or in place of the artist, what the recording is */
+    if (mic == LS_MIC_OFF && ls_music_format(&f) && f.rate_hz) {
+      const bool named = strcmp(artist, "SD MUSIC") && strcmp(artist, "FROM FILES");
+      snprintf(side, sizeof(side), "%u.%u kHz %s", f.rate_hz / 1000, f.rate_hz % 1000 / 100, f.channels > 1 ? "stereo" : "mono");
+      const int x = a.x + 1 + (named ? (int)strlen(artist) + 2 : 0);
+      if (x + (int)strlen(side) < a.x + a.w - 8) tui_put_str(sf, a, x, a.y + 1, side, SQ_INK(TUI_CYAN));
+      if (!named) artist = "";
+    }
+    tui_put_str(sf, tui_rect_make(a.x, a.y, a.w - 8, 2), a.x + 1, a.y + 1, artist, SQ_INK(state_hue(playing)));
+    const tui_rect v = tui_rect_make(a.x, a.y + 2, a.w, bar - a.y - 2);
+    SQ.view = v;
+    if (view == VIEW_BANDS) sq_bars(sf, v, live);
+    else if (view >= VIEW_WAVE)
+      ls_audio_layers_draw(layers, sf, v, view - VIEW_WAVE, ls_music_analysis(), ls_music_overview(), ls_music_tools(), ls_music_position_ms(), wf_hold);
+    else {
+      if (view == VIEW_WATERFALL) push_waterfall();
+      ls_audio_view_draw(sf, v, view, palette, span_step, live);
+    }
+  }
+  if (open) sq_position(sf, a, tui_rect_make(r.x, bar, r.w, 4));
+  const int half = (r.w - 3) / 2;                /* two keys side by side */
+  if (mic != LS_MIC_OFF)
+    sq_transport(sf, a, STOP, tui_rect_make(r.x + 1, keys, r.w - 2, 5), TUI_RED, NULL, mic == LS_MIC_RECORDING ? "STOP AND KEEP" : "STOP LISTENING");
+  else if (!ls_music_count() && !on_track()) {
+    const bool mic_too = ls_audio_hw_has_mic && ls_audio_hw_has_mic();
+    sq_transport(sf, a, RESCAN, tui_rect_make(r.x + 1, keys, bare && !mic_too ? r.w - 2 : half, 5), TUI_CYAN, NULL, "SCAN AGAIN");
+    if (!bare) sq_transport(sf, a, SOURCE, tui_rect_make(r.x + r.w - 1 - half, keys, half, 5), TUI_YELLOW, NULL, source ? "SD CARD" : "BUILT IN");
+    else if (mic_too) sq_transport(sf, a, MIC, tui_rect_make(r.x + r.w - 1 - half, keys, half, 5), TUI_GREEN, NULL, "LISTEN");
+  } else {
+    sq_transport(sf, a, PREV, tui_rect_make(r.x + 1, keys, 11, 5), TUI_CYAN, ART_PREV, "PREVIOUS");
+    sq_transport(sf, a, PLAY, tui_rect_make(r.x + 13, keys, r.w - 26, 5), playing ? TUI_YELLOW : TUI_GREEN, playing ? ART_PAUSE : ART_PLAY, "PLAY");
+    sq_transport(sf, a, NEXT, tui_rect_make(r.x + r.w - 12, keys, 11, 5), TUI_CYAN, ART_NEXT, "NEXT");
+  }
+  ls_btn_t b[8];
+  ls_btn_bar_raised(sf, tui_rect_make(r.x, r.y, r.w, 0), b, sq_deck(b), -1);
+}
+
+static bool touch_square(int x, int y) {
+  if (y >= LS_DECK_ROW) {
+    const int i = ls_btn_hit(x, y);
+    if (i < 0) return false;
+    if (i == 0) { library = !library; SQ.seen = 0; return true; }
+    static const uint8_t A[] = {0, VIEW_PICK, MIC, REC, SILENCE, OPTIONS};
+    act(A[i < 6 ? i : 5]);
+    return true;
+  }
+  if (ls_slider_drag_tap_is_lift(&SQ.seek) || ls_drag_scroll_tap_is_lift(&SQ.drag)) return true;
+  for (int i = 0; i < ACTIONS; i++)
+    if (enabled[i] && tui_rect_contains(hits[i], x, y)) { act(i); return true; }
+  if (on_track() && progress_rect.w > 1 && tui_rect_contains(progress_rect, x, y))
+    seek_to((int64_t)(x - progress_rect.x) * ls_music_duration_ms() / (progress_rect.w - 1));
+  else if (tui_rect_contains(SQ.list, x, y)) {
+    const int i = SQ.first + (y - SQ.list.y) / SQ.pitch;
+    if (i < ls_music_count()) start(i);
+  } else if (tui_rect_contains(SQ.view, x, y)) act(VIEW_NEXT);
+  return true;
+}
+
+/* Sideways is the next track, except along the position bar, which is a
+   slider; up and down over the picture is the next way to see it. */
+static bool swipe(int dx, int dy, int x, int y) {
+  if (tui_rect_contains(SQ.list, x, y) && dy) return true;
+  if (progress_rect.w > 1 && tui_rect_contains(progress_rect, x, y)) return true;
+  if (dx && ls_music_mic_state() == LS_MIC_OFF) act(dx < 0 ? NEXT : PREV);
+  else if (dy && tui_rect_contains(SQ.view, x, y)) act(dy < 0 ? VIEW_NEXT : VIEW_PREV);
+  else return false;
+  return true;
+}
+
 static void draw(tui_surface *sf, tui_rect r) {
 #if LS_TUI_HAS_COMPACT
   const bool framed = ls_dui_desk() && !library && r.w >= 60 && r.h >= 16;
   if (framed) { r = ls_df_begin(sf, r, &DESK, false); r = tui_rect_make(r.x + 1, r.y, r.w - 2, r.h); }
 #endif
   memset(hits, 0, sizeof(hits));
-  next_rect = tui_rect_make(0, 0, 0, 0);
+  next_rect = song_rect = tui_rect_make(0, 0, 0, 0);
   memset(enabled, 0, sizeof(enabled));
+  ls_level_hide(&SPEAKER);
   bool playing = ls_music_state() == LS_MUSIC_PLAYING;
   if (playing)
     frame++;
@@ -1444,10 +1825,16 @@ static void draw(tui_surface *sf, tui_rect r) {
     selected = count - 1;
   if (selected < 0 && count)
     selected = 0;
+  if (ls_tui_is_square()) {
+    progress_rect = tui_rect_make(0, 0, 0, 0);
+    draw_square(sf, r, playing, ls_music_live());
+    return;
+  }
   if (library) {
     draw_library(sf, r);
     return;
   }
+  song_ask();
   bool live = ls_music_live();
   if (ls_tui_compact()) {
     draw_desk(sf, r, playing, live);
@@ -1457,42 +1844,64 @@ static void draw(tui_surface *sf, tui_rect r) {
     return;
   }
 
+  /* With nothing sounding and no shape of a song to show, the visual would
+     be an empty scale: its rows go to the tracks. */
+  const bool listing = view == VIEW_LEVEL && !live && !outside[0] && ls_music_mic_state() == LS_MIC_OFF &&
+                       ls_music_state() == LS_MUSIC_STOPPED && ls_music_count() > 0 && !song_ready();
   bool wide = r.w > r.h * 2;
   if (wide) {
     int split = r.w * (r.w >= 100 ? 62 : 55) / 100;
     tui_rect side = tui_rect_make(r.x + split, r.y, r.w - split, r.h);
     bool boxed = side.w >= 40 && r.h >= 26;
-    int info_h = boxed ? 12 : 8;
+    /* the song's shape has the rows the keys do not need */
+    int wh = r.h - (boxed ? 11 : 7) - 15;
+    if (wh > 5) wh = 5;
+    if (wh < 3) wh = 1;
+    int info_h = (boxed ? 11 : 7) + wh;
     int h = r.h - info_h - 9;
     if (h > 7)
       h = 7;
     if (h < 3)
       h = 3;
-    panel(sf, tui_rect_make(r.x, r.y, split - 1, r.h), live, false);
-    if (boxed)
-      info_boxed(sf, side, playing);
+    /* the tracks around this one, until something plays: then the picture has every row */
+    const int list_h = view < VIEW_WAVE && !live && !outside[0] && ls_music_count() > 1 && r.h >= 28 ? 2 + 3 * NEXT_ROW : 0;
+    if (listing)
+      up_next(sf, tui_rect_make(r.x, r.y, split - 1, r.h));
     else
-      info_flat(sf, side, playing);
+      panel(sf, tui_rect_make(r.x, r.y, split - 1, r.h - list_h), live, false);
+    if (list_h && !listing)
+      up_next(sf, tui_rect_make(r.x, r.y + r.h - list_h, split - 1, list_h));
+    if (boxed)
+      info_boxed(sf, side, playing, wh);
+    else
+      info_flat(sf, side, playing, wh);
     controls(sf, tui_rect_make(side.x, side.y + side.h - controls_rows(h, side.h - info_h), side.w,
                                controls_rows(h, side.h - info_h)),
              playing, h);
   } else {
     const int h = 5;
     bool boxed = r.w >= 40 && r.h >= 60;
-    int info_h = boxed ? 12 : 8;
+    /* a square has no room for a visual: the song's shape takes what is left */
+    int left = r.h - 8 - controls_rows(h, r.h - 8) - 1;
+    int wh = boxed ? 5 : left - 2 < 12 && left > 1 ? left + 1 : 1;
+    if (wh > 9) wh = 9;
+    int info_h = (boxed ? 11 : 7) + wh;
     if (boxed)
-      info_boxed(sf, r, playing);
+      info_boxed(sf, r, playing, wh);
     else
-      info_flat(sf, r, playing);
+      info_flat(sf, r, playing, wh);
     int bottom = r.y + r.h - controls_rows(h, r.h - info_h);
     /* A tall screen has room for the tracks around this one between the
        visual and the keys; the visual keeps at least 26 rows. */
     int list_h = 2 + 4 * NEXT_ROW;
     if (outside[0] || ls_music_count() <= 0 || bottom - r.y - info_h - 2 - list_h - 1 < 26)
       list_h = 0;
-    panel(sf, tui_rect_make(r.x, r.y + info_h + 1, r.w, bottom - r.y - info_h - 2 - (list_h ? list_h + 1 : 0)),
-          live, boxed);
-    if (list_h)
+    if (listing)
+      up_next(sf, tui_rect_make(r.x, r.y + info_h + 1, r.w, bottom - r.y - info_h - 2));
+    else
+      panel(sf, tui_rect_make(r.x, r.y + info_h + 1, r.w, bottom - r.y - info_h - 2 - (list_h ? list_h + 1 : 0)),
+            live, boxed);
+    if (list_h && !listing)
       up_next(sf, tui_rect_make(r.x, bottom - 1 - list_h, r.w, list_h));
     controls(sf, tui_rect_make(r.x, bottom, r.w, controls_rows(h, r.h - info_h)), playing, h);
   }
@@ -1635,6 +2044,8 @@ static bool key(ls_tk_t key, char ch) {
   return true;
 }
 static bool touch(int x, int y) {
+  if (ls_tui_is_square()) return touch_square(x, y);
+  if (!library && ls_volume_touch(&SPEAKER, x, y)) return true;
 #if LS_TUI_HAS_COMPACT
   if (ls_df_on(&DESK) && !library && ls_df_touch(x, y))
     return true;
@@ -1647,11 +2058,16 @@ static bool touch(int x, int y) {
   /* The seek bar, with a row of slack above and below: a finger is wider
      than a cell. Taps a little past either end go to the start or end. */
   if (!library && on_track() && progress_rect.w > 1 && y >= progress_rect.y - 1 &&
-      y <= progress_rect.y + 1 && x >= progress_rect.x - 2 && x < progress_rect.x + progress_rect.w + 2) {
+      y <= progress_rect.y + progress_rect.h && x >= progress_rect.x - 2 && x < progress_rect.x + progress_rect.w + 2) {
     int at = x - progress_rect.x;
     if (at < 0) at = 0;
     if (at > progress_rect.w - 1) at = progress_rect.w - 1;
     seek_to((int64_t)at * ls_music_duration_ms() / (progress_rect.w - 1));
+    return true;
+  }
+  if (!library && song_rect.w > 1 && tui_rect_contains(song_rect, x, y)) {
+    if (ls_music_state() == LS_MUSIC_STOPPED) act(PLAY);
+    else seek_to((int64_t)(x - song_rect.x) * ls_music_duration_ms() / (song_rect.w - 1));
     return true;
   }
   /* The analysis views' whole-track strip moves playback too. */
@@ -1688,6 +2104,7 @@ const ls_tui_screen_t ls_scr_music = {
     .leave = leave,
     .draw = draw,
     .key = key,
+    .swipe = swipe,
     .touch = touch};
 
 /* FILES' PLAY: open the player on a WAV wherever it is on the card. */
@@ -1702,3 +2119,8 @@ bool ls_scr_music_play_file(const char *path) {
     ls_tui_screen_show(index);
   return true;
 }
+
+/* Before the module leaves memory (ls_mod.c): the codecs live in it too, so not
+   while anything plays. */
+bool ls_music_release(void);
+bool ls_music_release(void) { return ls_music_state() == LS_MUSIC_STOPPED; }

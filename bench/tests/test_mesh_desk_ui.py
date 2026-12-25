@@ -43,21 +43,21 @@ assert ' Mesh  Chat  View  Node' in c[1] and 'LISTENING' in c[1]
 assert '[Chats 1]' in c[2] and '[Nodes 6]' in c[2] and '[Arm]' in c[2]
 top = row_of(c, 'CHATS')
 assert '1 unread' in c[top] and '# public' in c[top] and 'ON THIS CHANNEL' in c[top]
-kb = row_of(c, '@ KB1QWE')
-assert next(s for s in c[kb].split('|') if 'KB1QWE' in s).rstrip().endswith(' 1')   # the DM that has not been read
-assert '^ NORTHFIELD' in c[kb + 1] and has(c, '~ WEIR TEMP')
+kb = row_of(c, '@ N0CALL')
+assert next(s for s in c[kb].split('|') if 'N0CALL' in s).rstrip().endswith(' 1')   # the DM that has not been read
+assert '^ NORTH' in c[kb + 1] and has(c, '~ WEIR TEMP')
 send = row_of(c, 'To # public')
 assert '[Send]' in c[send] and 'testing the new firmware now' in c[send - 2] and 'sending' in c[send - 2]
 assert 'relayed x3' in c[row_of(c, 'copy, hearing you at -74')]
 assert '1 unread' in c[send + 2] and 'Disarmed' in c[send + 2]
-kb_x = c[kb].index('KB1QWE')
+kb_x = c[kb].index('N0CALL')
 
 # A click on a chat opens it: the new line, the node beside it, nothing unread.
 c, _ = run('dm', OPEN + ',C%d:%d,~2' % (kb_x, kb), LSSIM_MESH_LAST='dm')
-assert '@ KB1QWE' in c[top] and '2 messages' in c[top] and 'NODE' in c[top]
+assert '@ N0CALL' in c[top] and '2 messages' in c[top] and 'NODE' in c[top]
 assert ' new ' in c[row_of(c, 'are you on the lake today') - 1]
 assert 'delivered' in c[row_of(c, 'bringing the handheld')]
-assert '0 unread' in c[send + 2] and '17BC5E90A3D46F82' in c[top + 2] and '775 m' in c[row_of(c, 'range ')]
+assert '0 unread' in c[send + 2] and '17BC5E90A3D46F82' in c[top + 2] and '806 m' in c[row_of(c, 'range ')]
 
 # Disarmed, a typed line stays a draft; armed it goes where the chat is.
 c, err = run('draft', OPEN + ',+hello_all,@enter,~2')
@@ -72,23 +72,23 @@ nodes = c[2].index('Nodes')
 c, _ = run('nodes', OPEN + ',C%d:2,~2' % nodes)
 head = row_of(c, ' NAME ')
 assert all(t in c[head] for t in ('NAME', 'ID', 'ROLE', 'HEARD', 'RSSI', 'SNR', 'RANGE', 'ADVERTS'))
-assert 'NORTHFIELD' in c[head + 1] and 'KB1QWE' in c[head + 2]          # the most recently heard first
+assert 'NORTH' in c[head + 1] and 'N0CALL' in c[head + 2]          # the most recently heard first
 name_x, rssi_x = c[head].index('NAME'), c[head].index('RSSI')
 c, _ = run('sort', OPEN + ',C%d:2,~2,C%d:%d,~2' % (nodes, rssi_x, head))
-assert 'NORTHFIELD' in c[head + 1] and 'TILTON ROOM' in c[head + 2] and 'KB1QWE' in c[head + 3]
+assert 'NORTH' in c[head + 1] and 'HARBOR ROOM' in c[head + 2] and 'N0CALL' in c[head + 3]
 assert '9E7A410B' in c[head + 6]                                        # the weakest last
 c, _ = run('sort2', OPEN + ',C%d:2,~2,C%d:%d,~1,C%d:%d,~2' % (nodes, rssi_x, head, rssi_x, head))
-assert '9E7A410B' in c[head + 1] and 'NORTHFIELD' in c[head + 6]
+assert '9E7A410B' in c[head + 1] and 'NORTH' in c[head + 6]
 c, _ = run('nodemenu', OPEN + ',C%d:2,~2,R%d:%d,~2' % (nodes, name_x + 2, head + 2))
 assert all(has(c, t) for t in ('Message', 'Show on MAP', 'Inspect: ping, trace, telemetry', 'Copy id', 'Copy position'))
 map_y = row_of(c, 'Show on MAP')
 map_x = c[map_y].index('Show on MAP')
 # Message, the row above Show on MAP: the chat with that node opens.
 c, _ = run('nodedm', OPEN + ',C%d:2,~2,R%d:%d,~2,C%d:%d,~2' % (nodes, name_x + 2, head + 2, map_x, map_y - 1))
-assert '@ KB1QWE' in c[top] and 'To @ KB1QWE' in c[send]
+assert '@ N0CALL' in c[top] and 'To @ N0CALL' in c[send]
 # Enter on a row is the keyboard's way to the same place.
 c, _ = run('nodeenter', OPEN + ',C%d:2,~2,@down,@enter,~2' % nodes)
-assert 'To @ KB1QWE' in c[send]
+assert 'To @ N0CALL' in c[send]
 
 # The right button on a message, copy, and paste into the line of another chat.
 c, _ = run('again', OPEN)
@@ -96,7 +96,7 @@ msg = row_of(c, 'anyone near the dam')
 c, _ = run('msgmenu', OPEN + ',R60:%d,~2' % msg)
 assert all(has(c, t) for t in ('Copy text', 'Copy sender', 'Quote in the reply', 'Message the sender'))
 c, _ = run('paste', OPEN + ',C60:%d,~1,M4,+c,M0,~1,C%d:%d,~2,M4,+v,M0,~2' % (msg, kb_x, kb))
-assert 'To @ KB1QWE [anyone near the dam this afternoon' in c[send]
+assert 'To @ N0CALL [anyone near the dam this afternoon' in c[send]
 
 # Find narrows the chat; Esc gives it back.
 c, _ = run('find', OPEN + ',M4,+f,M0,+DAM,~2')
@@ -133,7 +133,7 @@ c, _ = run('menu', OPEN + ',R%d:%d,~2' % (kb_x, kb + 1))
 insp = row_of(c, 'Inspect: ping')
 insp_x = c[insp].index('Inspect')
 c, _ = run('inspect', OPEN + ',R%d:%d,~2,C%d:%d,~3' % (kb_x, kb + 1, insp_x, insp))
-assert ' File  View  Window  Help' in c[1] and 'INSPECT' in c[3] and 'NORTHFIELD' in c[4] and has(c, 'TRACE route')
+assert ' File  View  Window  Help' in c[1] and 'INSPECT' in c[3] and 'NORTH' in c[4] and has(c, 'TRACE route')
 c, _ = run('inspectback', OPEN + ',R%d:%d,~2,C%d:%d,~3,@esc,@esc,~2' % (kb_x, kb + 1, insp_x, insp))
 assert ' Mesh  Chat  View  Node' in c[1]
 

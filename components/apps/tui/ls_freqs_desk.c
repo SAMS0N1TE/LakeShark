@@ -1,4 +1,5 @@
 /* See ls_freqs_desk.h. Nothing here draws and nothing here moves a radio. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_freqs_desk.h"
 
 #include <ctype.h>
@@ -426,13 +427,13 @@ static ls_freq_t *gather(const uint16_t *idx, int n, const char *bank, bool skip
 {
     *count = *same = *dups = 0;
     if (n < 1) return NULL;
-    ls_freq_t *list = heap_caps_malloc((size_t)n * sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ls_freq_t *list = ls_mem_plain(heap_caps_malloc((size_t)n * sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!list) return NULL;
     const int to = ls_freqs_bank_find(bank);
     keys_t keys = { NULL, 0, 0 };
     if (skip_dups) {
         keys.cap = LS_FREQ_MAX + n;
-        keys.key = heap_caps_malloc((size_t)keys.cap * sizeof(chan_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        keys.key = ls_mem_plain(heap_caps_malloc((size_t)keys.cap * sizeof(chan_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!keys.key) keys.cap = 0;
         char path[96];
         bank_path(bank, path, sizeof(path));
@@ -485,7 +486,7 @@ int ls_freqd_move(const uint16_t *idx, int n, const char *bank, char *why, size_
 {
     int count, same, dups;
     if (n < 1) { snprintf(why, wn, "Nothing selected"); return 0; }
-    uint16_t *took = heap_caps_malloc((size_t)n * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint16_t *took = ls_mem_plain(heap_caps_malloc((size_t)n * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     ls_freq_t *list = took ? gather(idx, n, bank, false, took, &count, &same, &dups) : NULL;
     if (!list) { heap_caps_free(took); snprintf(why, wn, "No memory for that many"); return 0; }
     int moved = 0;

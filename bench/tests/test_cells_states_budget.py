@@ -22,6 +22,7 @@ code = r'''
 #include <dirent.h>
 #include <sys/stat.h>
 #define EXT_RAM_BSS_ATTR
+#define LS_PLAIN_STATIC(v) _Static_assert(sizeof(v) > 0, "a variable")
 #define CELLS_BITS 8192
 #define CELLS_ROOT ""
 #define FREE_MAX_ZOOM 12

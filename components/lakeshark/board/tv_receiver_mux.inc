@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 /* In-band service information. The low four bits of byte 10 are a
  * component type. The upper four name an entry in the station table. */
 /* Cold tables in PSRAM: internal RAM is the DMA pool on the P4. */
@@ -15,7 +16,7 @@ static unsigned last_sound_size;
 static uint32_t audio_due;
 static void sound_output(int16_t *p,int count,bool begin)
 {
-    if(!last_sound)last_sound=heap_caps_malloc(8000,MALLOC_CAP_SPIRAM);
+    if(!last_sound)last_sound=ls_mem_plain(heap_caps_malloc(8000,MALLOC_CAP_SPIRAM));
     if(begin)last_sound_size=0;
     if(last_sound&&last_sound_size+count<=4000){
         memcpy(last_sound+last_sound_size,p,count*2);last_sound_size+=count;
@@ -72,13 +73,24 @@ static void read_table(const uint8_t *d)
     uint32_t t[3];memcpy(t,d+141,12);
     s->now_elapsed_s=t[0];s->now_length_s=t[1];s->next_in_s=t[2];
     memcpy(mux_date,d+153,10);mux_date[10]=0;
+    /* A station with a GPS clock sets a board that has no time of its own. */
+    struct tm tm={0};
+    if(mux_gps&&!ls_time_is_synced()&&tv_h<24&&tv_m<60&&tv_s<60&&
+       sscanf(mux_date,"%d-%d-%d",&tm.tm_year,&tm.tm_mon,&tm.tm_mday)==3&&
+       tm.tm_year>2024&&tm.tm_mon>0&&tm.tm_mon<13&&tm.tm_mday>0&&tm.tm_mday<32){
+        static const uint16_t before[12]={0,31,59,90,120,151,181,212,243,273,304,334};
+        const int y=tm.tm_year,leaps=(y-1)/4-(y-1)/100+(y-1)/400-477;
+        const long days=(y-1970)*365L+leaps+before[tm.tm_mon-1]+tm.tm_mday-1+
+                        (tm.tm_mon>2&&(y%4==0&&(y%100||y%400==0)));
+        ls_time_offer_gps((time_t)days*86400+tv_h*3600+tv_m*60+tv_s,0);
+    }
 }
 static void read_text(const uint8_t *d)
 {
     if(memcmp(d,"TXT1",4)||d[4]<100||d[4]>199||d[5]>20||(d[5]&1))return;
     int i=d[4]-100;
     if(!txt[i]){
-        txt[i]=heap_caps_calloc(1,sizeof(tv_lab_text_t),MALLOC_CAP_SPIRAM);
+        txt[i]=ls_mem_plain(heap_caps_calloc(1,sizeof(tv_lab_text_t),MALLOC_CAP_SPIRAM));
         if(!txt[i])return;
         memset(txt[i]->ch,' ',sizeof(txt[i]->ch));txt[i]->page=d[4];
     }

@@ -22,6 +22,7 @@
 #include "lakeshark_ui.h"
 #include "lap_scroll.h"
 #include "mt_pki.h"
+#include "lap_crypt.h"
 #include "mt_proto.h"
 #include "mt_scan.h"
 #include "mt_lang.h"
@@ -277,6 +278,7 @@ typedef struct {
 } msg_t;
 typedef struct {
     uint32_t num, last_ms, packets, asked_ms;
+    uint32_t fix_ms, fix_time; /* live session only */
     uint32_t heard_unix;    /* when it was last heard, if the clock was set */
     int16_t rssi, snr;
     uint8_t hops, battery, ch, hw, role, unread;
@@ -753,7 +755,7 @@ static void apply_channel(void)
 static void key_text(int c, char *out, int cap)
 {
     if (chans[c].psk_len == 0 || (chans[c].psk_len == 1 && chans[c].psk[0] == 0)) snprintf(out, (size_t)cap, "none");
-    else mt_b64_encode(chans[c].psk, chans[c].psk_len, out, cap);
+    else lap_b64_encode(chans[c].psk, chans[c].psk_len, out, cap);
 }
 
 static lap_packet_config_t lora_cfg(void)
@@ -958,6 +960,36 @@ static uint8_t role_class(const node_t *n)
     }
 }
 
+/* MT_NO_MAP_REPORTS (lsdk build --define) leaves MAP's reports out: they need
+   API 2.20, and the app then installs on firmware from API 2.14 on (3.6.0). */
+#ifdef MT_NO_MAP_REPORTS
+#define LAP_OBS_FIX 0                   /* names the older headers do not have */
+#define LAP_OBS_TEMP 0
+#endif
+static void observe_node(const node_t *n, uint32_t seq, uint32_t utc, int metric, int32_t value)
+{
+#ifdef MT_NO_MAP_REPORTS
+    (void)n; (void)seq; (void)utc; (void)metric; (void)value;
+#else
+    lap_observation_t r = {.size=sizeof(r), .version=1, .source=LAP_OBS_MT, .reporter=n->num,
+                           .metric=metric, .seq=seq, .utc=utc, .value=value};
+    snprintf(r.name,sizeof(r.name),"%.11s",n->long_name[0]?n->long_name:n->short_name);
+    uint32_t age = (lap_millis()-n->fix_ms)/1000;
+    if (utc && n->fix_time && utc-n->fix_time > age) age = utc-n->fix_time;
+    if (utc) {
+        lap_time_t clock;
+        lap_time(&clock);
+        if (clock.synced && (clock.unix > utc+15LL || clock.unix+2LL < utc)) age=16;
+    }
+    if (n->has_pos && n->fix_ms && age<=15 && n->lat>=-90 && n->lat<=90 && n->lon>=-180 && n->lon<=180) {
+        r.flags=LAP_OBS_LOCATED;
+        r.fix_age=(uint16_t)age;
+        r.lat_e7=(int32_t)(n->lat*1e7); r.lon_e7=(int32_t)(n->lon*1e7);
+    }
+    lap_observe_v1(&r);
+#endif
+}
+
 static void node_put(const node_t *n, uint8_t how)
 {
     lap_node_t m;
@@ -969,7 +1001,7 @@ static void node_put(const node_t *n, uint8_t how)
     snprintf(m.name, sizeof(m.name), "%.23s", n->long_name[0] ? n->long_name : n->short_name);
     snprintf(m.short_name, sizeof(m.short_name), "%s", n->short_name);
     if (n->has_key) memcpy(m.key, n->pubkey, sizeof(m.key));
-    m.lat = n->lat; m.lon = n->lon;
+    m.lat = n->lat; m.lon = n->lon; m.fix_unix = n->fix_time;
     const bool saved = (how & LAP_NODE_SAVED) != 0;
     m.rssi_tenths = saved ? INT16_MIN : n->rssi;
     m.snr_tenths = saved ? INT16_MIN : n->snr;
@@ -2012,10 +2044,17 @@ static void on_packet(uint8_t *buf, int n, const lap_packet_meta_t *meta)
         mt_position_t p;
         if (mt_position_decode(d.payload, d.payload_len, &p) && (p.lat != 0 || p.lon != 0)) {
             nd->has_pos = true; nd->lat = p.lat; nd->lon = p.lon;
+            nd->fix_ms=lap_millis(); nd->fix_time=p.time;
+            observe_node(nd,h.id,p.time,LAP_OBS_FIX,0);
             nodes_dirty();
         }
         if (d.want_response && to_me && cfg.tx_on) { reply_delay = 800u + lap_random() % 600u; send_on = ch; send_position(h.from, h.id); }
     } else if (d.portnum == MT_PORT_TELEMETRY) {
+        mt_environment_t env;
+        if (mt_environment_decode(d.payload,d.payload_len,&env)) {
+            for (int field=0;field<3;field++) if (env.mask & (1u<<field))
+                observe_node(nd,h.id,env.time,LAP_OBS_TEMP+field,(int32_t)(env.value[field]*100));
+        }
         mt_device_t dev;
         if (mt_telemetry_decode(d.payload, d.payload_len, &dev)) {
             nd->has_dev = true; nd->battery = (uint8_t)(dev.battery > 101 ? 101 : dev.battery);
@@ -2088,7 +2127,7 @@ static void tx_service(void)
     const uint32_t now = lap_millis();
     const bool quiet = role_quiet();
     if (nodeinfo_due) { nodeinfo_due = false; reply_delay = 900u + lap_random() % 1200u; send_nodeinfo(false); }
-    if (cfg.tx_on && !quiet && last_nodeinfo_ms && now - last_nodeinfo_ms > NI_MIN[ext.ni_every % 5] * 60000u)
+    else if (cfg.tx_on && !quiet && last_nodeinfo_ms && now - last_nodeinfo_ms > NI_MIN[ext.ni_every % 5] * 60000u)
         send_nodeinfo(false);
     /* position: on its interval (a TRACKER twice as often), and with SMART
        when it has moved far enough, not sooner than the smart time */
@@ -2331,6 +2370,7 @@ static void poll(void)
             meta.size = sizeof(meta);
             const int n = lap_packet_read(rxh, buf, sizeof(buf), &meta);
             if (n <= 0) break;
+            if (meta.flags & LAP_DATA_NO_CRC) continue;     /* Meshtastic always sends one: noise, or damage */
             if (!scan_on) on_packet(buf, n, &meta);
             else if (mt_scan_heard(&scan, buf, n, meta.rssi_tenths_dbm, meta.snr_tenths_db, lap_millis()))
                 last_rx_ms = lap_millis();          /* the header's figures flicker for it too */
@@ -3647,7 +3687,7 @@ static void strip(int x, int y, int w, int h, const char *label, const char *val
     for (int i = 0; i < 3; i++) {
         const int x0 = x + i * w / 3, x1 = x + (i + 1) * w / 3, bx = x0 + (i ? 1 : 0), bwid = x1 - x0 - (i ? 1 : 0) - (i < 2 ? 1 : 0);
         lap_box(bx, y, bwid, h, NULL, fr);
-        lap_fill(bx + 1, y + 1, bwid - 2, h - 2, LAP_SHADE_25, fill);
+        lap_fill(bx + 1, y + 1, bwid - 2, h - 2, compact ? ' ' : LAP_SHADE_25, compact ? A(LAP_WHITE) : fill);
         char t[40];
         if (i != 1) {
             snprintf(t, sizeof(t), " %s ", i ? ">" : "<");
@@ -5136,7 +5176,7 @@ static void set_keys(void)
         } else {
             snprintf(v0, sizeof(v0), "%.9s", conv_kind == CONV_ALL ? ch_name(send_ch) : conv_title());
             keys[0] = (lap_btn_t){ "SEND", v0, 's', false, !can, false };
-            keys[1] = (lap_btn_t){ "QUICK", LANG_UP[quick_lang()], 'q', false, !can, false };
+            keys[1] = (lap_btn_t){ "QUICK", LANG_UP[quick_lang()], 'q', false, scan_on, false };     /* the list is there to read with TRANSMIT off */
             const int u = unread_total();
             if (u) snprintf(v2, sizeof(v2), "%d NEW", u);
             else snprintf(v2, sizeof(v2), "%s", conv_title());
@@ -5283,9 +5323,9 @@ static void open_try(void)
     dialog_kind = DLG_TRY;
 }
 static void quick_done(int index) { pending_quick = index; }
+/* The list opens with TRANSMIT off too; phrase_send() refuses the pick then. */
 static void open_quick(void)
 {
-    if (!cfg.tx_on) { say("TRANSMIT is off: MORE > OPTIONS > TRANSMIT"); return; }
     const mt_lang_t ql = quick_lang();
     char title[40];
     if (ql == MT_LANG_EN) snprintf(title, sizeof(title), "QUICK REPLY");
@@ -5294,7 +5334,14 @@ static void open_quick(void)
     const int n = mt_phrase_count();
     for (int i = 0; i < n && i < 48; i++) {
         const mt_phrase_t p = mt_phrase(i);
-        if (p.en[0]) lap_picker_add(ql == MT_LANG_EN ? p.en : scr(mt_phrase_in(i, ql), ql), ql == MT_LANG_EN ? scr(mt_phrase_in(i, (mt_lang_t)xl_first()), xl_first()) : p.en);
+        if (!p.en[0]) continue;
+        /* The phrases lie in the board's language module, and the picker takes
+           text from the app's own memory only: copies, or the list stays empty. */
+        const mt_lang_t other = ql == MT_LANG_EN ? (mt_lang_t)xl_first() : ql;
+        char en[48], in[48];
+        snprintf(en, sizeof(en), "%s", p.en);
+        snprintf(in, sizeof(in), "%s", scr(mt_phrase_in(i, other), other));
+        lap_picker_add(ql == MT_LANG_EN ? en : in, ql == MT_LANG_EN ? in : en);
     }
 }
 static void phrase_send(int i)
@@ -5627,7 +5674,7 @@ static bool parse_key(const char *t, chan_cfg_t *c)
     while (*t == ' ') t++;
     if (!*t) { c->psk_len = 0; return true; }
     uint8_t k[40];
-    const int n = mt_b64_decode(t, k, sizeof(k));
+    const int n = lap_b64_decode(t, k, sizeof(k));
     if (n != 0 && n != 1 && n != 16 && n != 32) return false;
     memset(c->psk, 0, sizeof(c->psk));
     if (n == 0) { c->psk_len = 0; return true; }
@@ -5889,7 +5936,7 @@ static void draw(void)
     else if (radio < 0) {
         clip0 = iy; clip1 = iy + ih;
         put(ix + 1, iy + 1, iw - 2, A(LAP_UI_ALARM), "No LoRa radio on this board.");
-        put(ix + 1, iy + 2, iw - 2, LAP_UI_DIM, "MESHTASTIC needs the LR2021 or the SX1262.");
+        put(ix + 1, iy + 2, iw - 2, LAP_UI_DIM, iw < 44 ? "It needs the LR2021 or the SX1262." : "MESHTASTIC needs the LR2021 or the SX1262.");
     } else {
         switch (tab) {
         case TAB_CHAT: draw_chat(ix, iy, iw, ih); break;
@@ -6080,8 +6127,8 @@ static bool touch(int col, int row)
             const int d = col * 4 / W;
             if (d < 0 || d > 3 || !keys[d].dim) return true;
             const bool tx = strchr("sqredn", keys[d].key) != NULL;
-            say("%s: %s", keys[d].label, !tx ? "nothing for it yet" : !cfg.tx_on ? "TRANSMIT is off: MORE > OPTIONS > TRANSMIT"
-                : radio < 0 ? "no LoRa radio" : scan_on ? "SCAN is listening: STOP it on SCAN" : "not now");
+            say("%s: %s", keys[d].label, !tx ? "nothing for it yet" : radio < 0 ? "no LoRa radio" : !cfg.tx_on && keys[d].key != 'q' ? W < 50 ? "TRANSMIT is off in OPTIONS" : "TRANSMIT is off: MORE > OPTIONS > TRANSMIT"
+                : scan_on ? "SCAN is listening: STOP it on SCAN" : "not now");
         }
         return true;
     }
@@ -6184,7 +6231,7 @@ LAP_ICON_PX("....................", "....................", "...................
             "...aa2..aa.......aa2", "..aa2..aa.........aa", "..aa2..aa.........aa", ".aa2..aa...........a",
             "....................", "....................");
 
-LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.8",
+LAP_APP(.id = "meshtastic", .name = "MESHTASTIC", .sub = "be a Meshtastic node", .version = "1.9.2",
         .author = "LakeShark", .color = LAP_GREEN,
         .icon_art = { "   /\\     ", "  /  \\ ((o", " / /\\ \\/  ", "/_/  \\_/\\_", "  ~ ~ ~ ~ ", "          " },
         .flags = LAP_CAP_RADIO_RX | LAP_CAP_RADIO_TX | LAP_CAP_SERVICE,

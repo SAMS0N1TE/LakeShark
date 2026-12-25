@@ -1,4 +1,5 @@
 /* SSTV glue for the FM receive task. See fm_sstv.h. */
+#include "../../core/ls_mem_plain.h"
 #include "fm_sstv.h"
 
 #include <errno.h>
@@ -176,7 +177,7 @@ static bool ensure(void)
             sstv_init(s_dec, &sink);
         }
     }
-    if (!s_pix) s_pix = heap_caps_calloc((size_t)SSTV_MAX_W * MAX_H, 2, caps);
+    if (!s_pix) s_pix = ls_mem_plain(heap_caps_calloc((size_t)SSTV_MAX_W * MAX_H, 2, caps));
     if (s_dec && s_pix) return true;
     ESP_LOGE(TAG, "no PSRAM for SSTV");
     return false;

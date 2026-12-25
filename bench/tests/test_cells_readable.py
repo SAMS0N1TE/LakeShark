@@ -40,6 +40,7 @@ opening = reader[reader.index('static int cell_open('):reader.index('static doub
 opening = opening.replace('/sdcard/maps/', 'maps/')
 u32 = worker[worker.index('static uint32_t cells_u32('):worker.index('\n', worker.index('static uint32_t cells_u32('))]
 code = r'''
+#define ls_mem_plain(p) (p)
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>

@@ -96,7 +96,7 @@ static number_result_t parse_u64(const char *text, uint64_t *value)
 }
 
 /* WACN, SYSID and NAC are written in hex everywhere they are published
- * (RadioReference, the decoder's own readouts: BEE00, 9DC). Accept 0x-hex,
+ * (RadioReference, the decoder's own readouts: BEE00, ABC). Accept 0x-hex,
  * and bare hex when it has a letter, which never parsed before. Bare digits
  * stay decimal, as they always were. */
 static number_result_t parse_id(const char *text, uint64_t *value)
@@ -232,7 +232,7 @@ static bool parse_control(p25_profile_t *profile, char *value,
     /* Two shapes, and the short one is still the whole of version 1:
 
            control=851012500
-           control=851012500|43.4406|-71.6498|25000
+           control=851012500|40.0000|-99.0000|25000
 
        The long one says where the site is and how far it reaches, so the
        receiver can pick it from a position instead of from a survey. All

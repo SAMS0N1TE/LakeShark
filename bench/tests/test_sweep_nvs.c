@@ -2,6 +2,7 @@
 #include "ls_sweep_app.h"
 #include "ls_nvs_safe.h"
 #include "nvs.h"
+void *ls_mem_plain(void *block) { return block; }
 static bool safe,fail_save;
 static unsigned jobs,commits;
 static ls_sweep_settings_t saved;

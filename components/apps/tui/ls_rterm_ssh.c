@@ -35,6 +35,7 @@ int rterm_ssh_console(int argc, char **argv)
 }
 #else
 
+#include "ls_rterm_log.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,6 +253,7 @@ static int on_auth_password(ssh_session ses, const char *user, const char *pass,
 {
     (void)user; (void)ud;
     if (!rterm_pass_ok(pass)) {
+        ls_rterm_log_refused(LS_RDOOR_SSH, s_client_ip);
         vTaskDelay(pdMS_TO_TICKS(1000));
         if (++s_tries >= 3) ssh_disconnect(ses);
         return SSH_AUTH_DENIED;
@@ -303,6 +305,7 @@ static int on_shell(ssh_session ses, ssh_channel ch, void *ud)
     /* The size question goes from the loop: no writes from inside a callback. */
     s_want_ask = rterm_ssh_begin(s_pty_cols, s_pty_rows);
     s_viewing = true;
+    ls_rterm_log_who(LS_RDOOR_SSH, true, s_client_ip);
     return 0;
 }
 
@@ -412,6 +415,7 @@ static void serve(ssh_session ses)
 out:
     if (s_viewing) {
         rterm_ssh_end();
+        ls_rterm_log_who(LS_RDOOR_SSH, false, 0);
         if (!s_end) ls_vt_leave(chan_out, NULL);
     }
     if (s_chan && ssh_channel_is_open(s_chan)) {

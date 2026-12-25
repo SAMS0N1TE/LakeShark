@@ -1,6 +1,7 @@
 /* The radio runs on core 0. On core 1 the TUI drains the packet
  * queue, then the lower-priority AVC worker decodes without the TV lock. */
 #include "driver/ppa.h"
+#include "../core/ls_mem_plain.h"
 #include "../tinyh264/h264bsd_decoder.h"
 #include "tv_h264.h"
 static ppa_client_handle_t av_ppa;
@@ -73,7 +74,7 @@ static void __attribute__((optimize("O3"))) av_interleave(uint8_t *dst,const uin
 static esp_err_t av_convert(uint8_t *src,uint16_t *out)
 {
     if(!av_buffers())return ESP_ERR_NO_MEM;
-    if(!av_yuv)av_yuv=heap_caps_aligned_alloc(128,384*224*3/2,MALLOC_CAP_SPIRAM);
+    if(!av_yuv)av_yuv=ls_mem_plain(heap_caps_aligned_alloc(128,384*224*3/2,MALLOC_CAP_SPIRAM));
     if(!av_yuv)return ESP_ERR_NO_MEM;
     if(av_order<0){
         bool small=av_small;av_small=false;
@@ -175,7 +176,7 @@ static int av_rotate(int slot)
     int turn=ls_tui_native_turn();
     if(!av_turn_on||!turn)return 0;
     int64_t mark=esp_timer_get_time();
-    if(!frames[slot].turned)frames[slot].turned=heap_caps_aligned_alloc(128,576*324*2,MALLOC_CAP_SPIRAM);
+    if(!frames[slot].turned)frames[slot].turned=ls_mem_plain(heap_caps_aligned_alloc(128,576*324*2,MALLOC_CAP_SPIRAM));
     if(!frames[slot].turned){av_turn_fail++;return 0;}
     ppa_srm_oper_config_t cfg={
         .in={.buffer=av_yuv,.pic_w=384,.pic_h=224,.block_w=384,.block_h=216,
@@ -199,7 +200,7 @@ static int av_publish(av_stage *img)
         if(img->epoch!=__atomic_load_n(&av_epoch,__ATOMIC_ACQUIRE))return 0;
         portENTER_CRITICAL(&frame_lock);
         for(slot=0;slot<10;slot++){
-            if(slot==front||frames[slot].pending||frames[slot].leases||frames[slot].writing)continue;
+            if(!slot_idle(slot))continue;
             frames[slot].writing=true;break;
         }
         portEXIT_CRITICAL(&frame_lock);
@@ -262,8 +263,17 @@ static int av_picture(void *hd,av_unit *u,uint8_t *src,int bytes,int64_t due,int
     int rc=av_decode(hd,src,bytes,&pic);
     if(rc)return rc;
     unsigned w=__atomic_load_n(&av_producer,__ATOMIC_RELAXED);
-    if(w-__atomic_load_n(&av_consumer,__ATOMIC_ACQUIRE)>=AV_STAGE){
-        av_over++;return 0;
+    /* The sound can be SND_AHEAD_US in front, longer than the pictures that
+       fit decoded: wait for room rather than drop every second one. The
+       compressed units behind hold a second more, and once those run short
+       (they carry the sound too) the picture is the one to go. */
+    while(w-__atomic_load_n(&av_consumer,__ATOMIC_ACQUIRE)>=AV_STAGE){
+        if(u->epoch!=__atomic_load_n(&av_epoch,__ATOMIC_ACQUIRE))return 0;
+        if(__atomic_load_n(&av_quit,__ATOMIC_ACQUIRE)||
+           __atomic_load_n(&av_head,__ATOMIC_ACQUIRE)-__atomic_load_n(&av_tail,__ATOMIC_RELAXED)>=AV_Q-1){
+            av_over++;return 0;
+        }
+        vTaskDelay(1);
     }
     av_stage *img=av_images+w%AV_STAGE;
     img->start=start;img->due=due;img->epoch=u->epoch;
@@ -345,9 +355,9 @@ static void av_loop(void *unused)
 static bool av_submit(void)
 {
     if(tv_size<12||tv_size>AV_BYTES||tv_bits[0]!=3||(tv_period!=100&&tv_period!=125))return false;
-    if(!av_q)av_q=heap_caps_calloc(AV_Q,sizeof(av_unit),MALLOC_CAP_SPIRAM);
+    if(!av_q)av_q=ls_mem_plain(heap_caps_calloc(AV_Q,sizeof(av_unit),MALLOC_CAP_SPIRAM));
     if(!av_q)return false;
-    if(!av_images)av_images=heap_caps_malloc(AV_STAGE*sizeof(av_stage),MALLOC_CAP_SPIRAM);
+    if(!av_images)av_images=ls_mem_plain(heap_caps_malloc(AV_STAGE*sizeof(av_stage),MALLOC_CAP_SPIRAM));
     if(!av_images)return false;
     /* A task that ended after tv_lab_release gave up waiting is started again. */
     if(__atomic_exchange_n(&av_output_gone,false,__ATOMIC_ACQ_REL))av_output=NULL;

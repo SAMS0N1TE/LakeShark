@@ -1,4 +1,5 @@
 #include "ls_ui_perf.h"
+#include <stdio.h>
 #include <string.h>
 
 static void push(ls_ui_perf_ring_t *r, uint64_t us)
@@ -70,4 +71,42 @@ uint16_t ls_ui_perf_percentile(ls_ui_perf_ring_t *r, unsigned percent)
         r->value[j] = v;
     }
     return r->value[(r->count * percent + 99) / 100 - 1];
+}
+
+bool ls_ui_open_frame(ls_ui_open_t *o, int screen, const uint32_t part_us[4], const ls_ui_who_t who[2],
+                      uint32_t frame)
+{
+    if (o->screen != screen || !o->frames) { memset(o, 0, sizeof(*o)); o->screen = screen; }
+    if (o->frames >= LS_UI_OPEN_FRAMES) return false;
+    o->frames++;
+    const uint32_t us = part_us[0] + part_us[1] + part_us[2] + part_us[3];
+    if (us > o->us) {
+        o->us = us;
+        o->longest = o->frames;
+        memcpy(o->part_us, part_us, sizeof(o->part_us));
+        for (int c = 0; c < 2; c++) {
+            if (who[c].frame == frame) o->who[c] = who[c];
+            else memset(&o->who[c], 0, sizeof(o->who[c]));    /* not one tick in it */
+        }
+    }
+    return o->frames == LS_UI_OPEN_FRAMES;
+}
+
+void ls_ui_open_line(const ls_ui_open_t *o, const char *screen, char *out, size_t cap)
+{
+    /* whole numbers: %f takes stack the UI task has better use for */
+#define MS(v) (unsigned)((v) / 1000u), (unsigned)((v) / 100u % 10u)
+    int n = snprintf(out, cap, "open: %s longest frame %u of %u, %u.%u ms: input %u.%u poll %u.%u draw %u.%u present %u.%u",
+                     screen, o->longest, o->frames, MS(o->us), MS(o->part_us[0]), MS(o->part_us[1]),
+                     MS(o->part_us[2]), MS(o->part_us[3]));
+#undef MS
+    for (int c = 0; c < 2; c++) {
+        const ls_ui_who_t *w = &o->who[c];
+#define PUT(...) do { if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, __VA_ARGS__); } while (0)
+        PUT(" | core %d", c);
+        for (unsigned i = 0; i < w->n && i < LS_UI_WHO_N; i++) PUT(" %.15s %u", w->who[i].name, w->who[i].ms);
+        if (w->other_ms) PUT(" other %u", w->other_ms);
+        if (w->flash_ms) PUT(" flash %u", w->flash_ms);
+#undef PUT
+    }
 }

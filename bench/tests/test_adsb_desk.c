@@ -17,7 +17,7 @@ static ls_adsbd_row_t ac(uint32_t icao, const char *call, int alt, int spd, floa
     r.brg = nm >= 0 ? 90 : -1;
     if (alt) { r.alt = alt; r.have |= LS_AF_ALT; }
     if (spd) { r.spd = (int16_t)spd; r.have |= LS_AF_SPD; }
-    if (nm >= 0) { r.have |= LS_AF_POS; r.lat = 43.5f; r.lon = -71.5f; }
+    if (nm >= 0) { r.have |= LS_AF_POS; r.lat = 28.5955f; r.lon = -81.2583f; }
     return r;
 }
 
@@ -143,7 +143,7 @@ LS_CASE(a_row_goes_out_as_one_csv_line)
     rows(r);
     LS_CHECK(strstr(LS_ADSBD_CSV_HEAD, "icao,callsign,altitude_ft") == LS_ADSBD_CSV_HEAD);
     ls_adsbd_csv(&r[1], line, sizeof(line));
-    LS_EQ_STR(line, "A77000,N911MD,2400,,118,,43.50000,-71.50000,6.2,90,7700,EMERGENCY,1090,3,40");
+    LS_EQ_STR(line, "A77000,N911MD,2400,,118,,28.59550,-81.25830,6.2,90,7700,EMERGENCY,1090,3,40");
     ls_adsbd_csv(&r[2], line, sizeof(line));
     LS_EQ_STR(line, "4CA2D1,,,,,,,,,,,,1090,40,2");
     /* As many commas as the header, whatever is known. */

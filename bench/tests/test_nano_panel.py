@@ -28,14 +28,20 @@ static void *heap_caps_calloc(size_t n, size_t sz, int caps) { (void)caps; retur
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
+#define LS_TERM_PIXEL_MAX (4u * 1024u * 1024u)
 #define TMAP_SET 0x80
 #define TAG "panel"
 typedef int esp_err_t;
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(x) ((void)(x))
+#define portEXIT_CRITICAL(x) ((void)(x))
 typedef struct { bool swap_xy, mirror_x, mirror_y; } ls_panel_ws_touch_map_t;
 '''
 catalog=s[s.index('typedef enum { CTL_NONE'):s.index('static const ws_panel_t *find_panel')]
 stubs=r'''
-typedef struct { bool write; char model[12]; uint8_t tmap; uint16_t mbps; } saved_t;
+typedef struct { bool write; char model[12]; uint8_t tmap; uint16_t mbps; uint16_t tcols; uint8_t trows; uint32_t wb; } saved_t;
+static volatile uint32_t s_wb;
 typedef struct { void *on_refresh_done; } esp_lcd_dpi_panel_event_callbacks_t;
 static saved_t saved;
 static int bridge_error, touch_error, init_error, fb_error, saves, probes;
@@ -53,7 +59,7 @@ static int saved_write(saved_t *sv) { saved=*sv; saves++; return 0; }
 static int bridge_open(void) { probes++; return bridge_error; }
 static int bridge_power_up(const ws_panel_t *p) { assert(p); return 0; }
 static int ls_touch_gt911_info(uint8_t *a,char *id,uint16_t *x,uint16_t *y) { *x=rx; *y=ry; return touch_error; }
-static int bring_up(const ws_panel_t *p, unsigned mbps) { assert(p); return init_error; }
+static int bring_up(const ws_panel_t *p, unsigned mbps, int madctl) { (void)madctl; assert(p); return init_error; }
 static int esp_lcd_dpi_panel_get_frame_buffer(void *p,int n,void **a,void **b) { *a=pixels; *b=pixels+1; return fb_error; }
 static int esp_lcd_dpi_panel_register_event_callbacks(void *p,const void *cb,void *ctx) { return 0; }
 static void release_all(void) {}
@@ -69,7 +75,7 @@ int main(void) {
  reset(); rx=123; ry=456; assert(ls_panel_start()==0 && saves==0 && s_model==&VIRTUAL);
  reset(); rx=720; ry=1280; assert(ls_panel_start()==0 && saves==0 && s_model==&VIRTUAL);
  reset(); init_error=2; assert(ls_panel_start()==0 && saves==0 && s_model==&VIRTUAL);
- reset(); strcpy(saved.model,"term"); assert(ls_panel_start()==0 && probes==0 && saves==0 && s_model==&VIRTUAL && s_frames[1]);
+ reset(); strcpy(saved.model,"term"); assert(ls_panel_start()==0 && probes==0 && saves==0 && s_model==&VIRTUAL && !s_frames[1]);
  reset(); fb_error=2; assert(ls_panel_start()==2 && saves==0 && !s_frames[1]);
  reset(); strcpy(saved.model,"none"); assert(ls_panel_start()!=0 && probes==0 && saves==0);
  reset(); strcpy(saved.model,"4a"); touch_error=1; assert(ls_panel_start()==0 && probes==0 && saves==0);
@@ -91,9 +97,9 @@ with tempfile.TemporaryDirectory(prefix='nano-panel-') as tmp:
         subprocess.run(['python',str(gen),str(root.parent/'vendor-ref/ws-components'),str(regenerated)],check=True)
         assert regenerated.read_bytes()==(root/'components/lakeshark/board/ls_panel_ws_tables.h').read_bytes(), 'Panel tables are stale'
     else:
-        print('SKIP stale-table check: tools/gen_ws_panels.py and its vendor folder are not in this tree')
+        print('SKIP: stale-table check: tools/gen_ws_panels.py and its vendor folder are not in this tree')
     source=Path(tmp)/'test.c'; exe=Path(tmp)/'test.exe'
-    source.write_text(prefix+'\n#include "ls_panel_ws_tables.h"\n'+catalog+function('static const ws_panel_t *find_panel')+stubs+function('static esp_err_t virtual_up(void)')+function('esp_err_t ls_panel_start(void)')+tests)
+    source.write_text(prefix+'\n#include "ls_panel_ws_tables.h"\n'+catalog+function('static const ws_panel_t *find_panel')+stubs+function('static void term_fit_pixels(')+function('static esp_err_t virtual_up(void)')+function('esp_err_t ls_panel_start(void)')+tests)
     for revision in [1,300]:
         subprocess.run(['gcc','-std=c11',f'-DCONFIG_ESP32P4_REV_MIN_FULL={revision}','-I'+str(root/'components/lakeshark/board'),str(source),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)

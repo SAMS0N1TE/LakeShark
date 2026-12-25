@@ -21,16 +21,14 @@ def grid(name, *args):
 # A refusal names the key that clears it: F during a sweep says N stops it.
 for land in ([], ["-l"]):
     g = grid("refusal" + ("-land" if land else ""), *land, "-k", "4nf")
-    assert "Stop SCAN before retuning (N)" in g, g
+    assert "Stop SCAN before retuning" in g and "(N)" not in g, g
     # and N does stop it
     assert "START" in grid("refusal-n", *land, "-k", "4nfn"), "N did not stop the sweep"
 print("PASS a refusal names the key that clears it")
 
-# The player's key row lists the pulse keys it answers.
-g = grid("player-land", "-l", "-r", SUB)
-assert "< > pulse" in g, g
-assert "#3 HIGH" in grid("player-right", "-l", "-r", SUB, "-K", "right,right")
-print("PASS the player's key row lists < > for the pulse")
+# The player steps through the pulses with < and >.
+assert "#3 ON" in grid("player-right", "-l", "-r", SUB, "-K", "right,right")
+print("PASS the player steps through the pulses")
 
 base["LSSIM_SUBGHZ_CARD"] = "1"
 g = grid("capture-wrapped", "-k", "6")
@@ -47,7 +45,7 @@ match = re.search(r"< 1-(\d+) / 300 >", start)
 assert match, start
 page = int(match[1])
 end = grid("wrapped-file-end", "-r", str(long_sub), "-k", ">" * 6)
-assert f"< {299 // page * page + 1}-300 / 300 >" in end and "#300 LOW" in end, end
+assert f"< {299 // page * page + 1}-300 / 300 >" in end and "#300 OFF" in end, end
 back = grid("wrapped-file-back", "-r", str(long_sub), "-k", ">" * 6 + "<" * 6)
 assert match[0] in back, back
 print("PASS portrait trace shows all 61 capture edges and pages to the last file edge")
@@ -97,3 +95,34 @@ base["LSSIM_SUBGHZ_AIR"] = "failure"
 failed = grid("air-failure", "-A", "5", "-x", air + "+1,+c,+t,~30")
 assert "NOT SENT" in failed and "Replay timed out" in failed and "SENT x1" not in failed, failed
 print("PASS TX view, fixture airtime, persistent SEND, dismissal, BACK, resend and failure")
+
+# SAVED CODES compares the presses kept of one remote: never "rolling" from less than three different codes, and
+# what a few changed bits are is not guessed.
+def presses(kind, *args):
+    env = dict(base, LSSIM_SUBGHZ_PRESSES=kind)
+    return subprocess.check_output([exe, "subghz", "-d", *args, "-o", str(out / f"presses-{kind}.bmp")], env=env, text=True, cwd=bench)
+
+
+SAYS = {"rolling": "ROLLING CODE", "buttons": "A FEW BITS CHANGE", "same": "THE SAME CODE EACH TIME"}
+for kind, says in SAYS.items():
+    assert says in presses(kind, "-k", "6"), kind       # the card says it in a word
+    g = presses(kind, "-k", "6I")                       # and INFO why
+    assert says in g and not any(o in g for o in SAYS.values() if o != says), (kind, g)
+    assert ("nothing changed" in g) == (kind == "same") and ("none came back" in g) == (kind == "rolling"), (kind, g)
+# Two rolling remotes of one kind: the opened one's three presses, and the other one's two are not laid over them.
+g = presses("two", "-k", "6I")
+assert "ROLLING CODE" in g and "3 CODES" in g and "2 captures from others of the same kind" in g, g
+assert "numbered in a row" in g and "numbered in a row" not in presses("two", "-k", "6"), g
+assert 34 <= int(re.search(r"(\d+)/66 bits stay", g).group(1)) < 56, g       # 34 fixed, the rest agree by chance
+g = presses("two", "--corep4x", "-k", "6I")              # the square still puts two presses under each other
+assert "numbered in a row" in g and len(re.findall(r"#\d+ x\d", g)) >= 6, g
+assert "BAUD" not in g and "DEVIATION" not in g, g          # on/off keying has neither
+print("PASS the presses of one remote are held against each other, another remote's are left out")
+
+# Sideways with the keyboard on, no key stands on the glass and every letter still does what it says on it without.
+for keys, title in (("6I", "CAPTURE INFO"), ("6N", "RENAME"), ("6n", "RENAME")):
+    for keyboard in ({}, {"LSSIM_KEYPAD": "1"}):
+        g = subprocess.check_output([exe, "subghz", "-l", "-d", "-k", keys, "-o", str(out / "keyboard.bmp")],
+                                    env=dict(base, LSSIM_SUBGHZ_PRESSES="rolling", **keyboard), text=True, cwd=bench)
+        assert title in g, (keys, keyboard, g)
+print("PASS the keyboard has every key of a page that draws none")

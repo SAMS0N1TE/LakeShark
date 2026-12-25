@@ -1,9 +1,7 @@
-/* WARDRIVE's 3D page: the drive as a ribbon over a ground grid, a pillar
-   where each network was heard (colour: what it is, height: how strong), the
-   board as an arrow with a ring that goes out with every finished Wi-Fi scan.
-   The camera rides behind the board while it moves, swings round it for half
-   a minute after it stops, then rests, so a still scene redraws only what
-   changed (lap3d's dirty regions). */
+/* WARDRIVE's 3D page: the drive over MAP's own streets, a small road sign at
+   the kerb where each find was heard loudest (shape and colour: what it is),
+   the board as an arrow. The camera rides behind the board; a still view is
+   not drawn again. */
 #ifndef WD_VIEW3D_H
 #define WD_VIEW3D_H
 
@@ -18,9 +16,9 @@ extern "C" {
 
 /* Draws into `a`; false when the scene could not be made (memory). */
 bool wd3d_draw(tui_surface *sf, tui_rect a, uint32_t now_ms);
-/* LEFT/RIGHT turn, UP/DOWN tilt, + and - zoom, F follow. */
+/* LEFT/RIGHT turn, UP/DOWN tilt, + and - zoom, F follow, A all, C chase, L light map. */
 bool wd3d_key(ls_tk_t k, char ch, uint32_t now_ms);
-/* A tap in the 3D area: the outer thirds turn, the middle goes back to following. */
+/* A tap picks the sign there; beside every sign it clears the pick. */
 bool wd3d_tap(int col, int row, tui_rect a, uint32_t now_ms);
 /* The view's controls; the screen lays them out (a D-pad: UP/DOWN tilt,
    LEFT/RIGHT turn, FOLLOW in the middle). SHOW is the chip on the top row,

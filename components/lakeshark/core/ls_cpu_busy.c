@@ -9,7 +9,9 @@ bool ls_cpu_busy_from_samples(uint32_t previous_idle,
                               uint64_t elapsed_us,
                               int *busy_pct)
 {
-    if (!busy_pct || elapsed_us == 0) return false;
+    /* Past one turn of the counter (71.6 minutes) the turns are lost and an
+       idle core would read as a busy one. */
+    if (!busy_pct || elapsed_us == 0 || elapsed_us > UINT32_MAX) return false;
 
     /* FreeRTOS's run-time counter is uint32_t. Unsigned subtraction
        deliberately gives the correct idle delta across one counter wrap. */

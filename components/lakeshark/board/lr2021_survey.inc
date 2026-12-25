@@ -50,12 +50,12 @@ static esp_err_t survey_take(void)
         atomic_flag_clear(&survey_busy);
         return ESP_ERR_NOT_SUPPORTED;
     }
-    ls_lora_hw_lock();
+    const bool held = ls_lora_hw_lock_wait();
     bool supported = s_bound && s_info.lr2021 && s_info.fw_major == 1 && s_info.fw_minor == 24;
     ls_lora_hw_unlock();
-    if (!supported) {
+    if (!held || !supported) {
         atomic_flag_clear(&survey_busy);
-        return ESP_ERR_NOT_SUPPORTED;
+        return held ? ESP_ERR_NOT_SUPPORTED : ESP_ERR_TIMEOUT;
     }
     if (ls_mesh_radio_hold) {
         for (unsigned i = 0; i < 300; i++) {
@@ -110,8 +110,7 @@ static esp_err_t survey_energy(const survey_band_t *band, lr_link_detect_t *link
 {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_iq_live_active, &idle, true)) return ESP_ERR_INVALID_STATE;
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
+    esp_err_t err = ls_lora_hw_lock_live() ? cop_state_ok_locked() : ESP_ERR_TIMEOUT;
     const bool touched = err == ESP_OK, rx = lr.rx_mode || lr.rearm;
     uint32_t middle = band->energy_first + (band->energy_channels / 2) * 500000;
     if (touched) {

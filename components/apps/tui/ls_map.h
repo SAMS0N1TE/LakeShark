@@ -15,6 +15,26 @@ extern "C" {
 #endif
 
 bool ls_map_begin(int px_w, int px_h);
+/* carto-idle owns FIELD and services UI scratch requests between frames. */
+void ls_map_worker_start(void);
+void ls_map_worker_step(void);
+bool ls_map_worker_active(void);
+enum { LS_MAP_PICTURE, LS_MAP_FIELD, LS_MAP_WARP, LS_MAP_CELLS, LS_MAP_OUTLINE, LS_MAP_BUFFERS };
+void *ls_map_buffer(unsigned slot, size_t bytes);
+void ls_map_buffer_release(unsigned slot);
+void ls_map_buffer_return(void *old);
+/* On the worker, before it takes a large piece of memory for itself: hands out what the page
+   has asked for. False: a page goes without, whichever slot it is. */
+bool ls_map_buffers_now(void);
+/* On the worker: the bytes a slot waits for, 0 when none; and what lies ready is given back. */
+size_t ls_map_buffer_wants(unsigned slot);
+void ls_map_buffers_drop(void);
+void ls_map_buffer_put(unsigned slot, void *block, size_t bytes);    /* a block of that many bytes for it */
+/* A page has waited for one for a third of a second: there is no piece that long. The
+   worker asks the closed apps and TIME MACHINE by itself then. Any task. */
+bool ls_map_buffers_short(void);
+/* On the worker, for as long as there is not enough: asks them every three seconds. */
+void ls_map_ask_room(void);
 /* UI-task only: shared offline basemap for the ADS-B pane. */
 void ls_map_preview(tui_surface *sf, tui_rect area, double lat, double lon);
 /* The frame ls_map_preview draws `area` in: its size in map pixels and the
@@ -24,6 +44,10 @@ bool ls_map_preview_point(double lat, double lon, tui_rect area, int *x, int *y)
 void ls_map_preview_reserve(tui_rect area, int x, int y, int width);
 void ls_map_preview_labels(tui_surface *sf, tui_rect area);
 void ls_map_preview_leave(void);
+/* The preview for an app: at a zoom of its own (0: as it is), with place names
+   or not, its canvas open for lines (ls_map_ink.h). 0 nothing here and *why
+   says so, 1 still coming, 2 all there. */
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why);
 /* The full map's aircraft layer over the preview: symbols, trails and
    callsigns, with ADS-B's own selection. Returns how many were plotted. */
 typedef struct { int x, y; uint32_t icao; } ls_map_plot_t;
@@ -42,6 +66,8 @@ void ls_map_external_view(int px_w,int px_h);
 
 /* Failed opens preserve the current archive. */
 bool ls_map_open(const char *path);
+bool ls_map_open_default(void);
+bool ls_map_world_request(bool online);
 /* The world source instead of an archive: tiles from the card's cache, and
    from tiles.terminalbay.com when Wi-Fi is up (ls_maptiles.h). */
 bool ls_map_open_world(void);
@@ -92,6 +118,10 @@ void ls_map_pan(double dx_px, double dy_px);
 /* The rendered frame, redrawn only when the view has moved. */
 
 const uint16_t *ls_map_render(int *w, int *h);
+/* On around a render: the picture is of one given place and the centre stays
+   there, also when the archive has nothing for it. Off, a fresh archive that
+   does not cover the view moves the centre to its own middle. */
+void ls_map_hold(bool on);
 
 /* Which of the five things a pixel is, so a caller drawing into a character
    grid can pick a colour and a glyph without knowing libcarto's palette.

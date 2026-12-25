@@ -3,6 +3,10 @@
 #include "rx_pages.h"
 #include "../ls_i18n.h"
 #include "../ls_text.h"
+#include "../ls_slide.h"
+#include "../ls_braille.h"
+#include "esp_timer.h"
+#include "esp_attr.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -96,7 +100,7 @@ int rx_pages_row_h(void) { return ls_tui_is_wide() ? 1 : 3; }
    they cannot disagree about where a row is. */
 int rx_pages_at_row(const rx_pages_t *v, tui_rect r, int row)
 {
-    const int i = (row - r.y - 1) / rx_pages_row_h();
+    const int i = (row - r.y - 1) / (v->row_h ? v->row_h : rx_pages_row_h());
     return i >= 0 ? v->top + i : -1;
 }
 
@@ -267,18 +271,223 @@ void rx_pages_list(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tu
         }
     }
 
-    /* Where you are in the list, and how to open one. A count that only
-       appears when something is off screen: a list that fits has nothing to
-       say about its own position. */
-    char hint[64];
-    if (count > rows)
-        snprintf(hint, sizeof(hint), "%d-%d of %d   %s", v->top + 1,
-                 v->top + rows, count,
-                 ls_tui_is_wide() ? "ENTER opens it" : "tap twice to open");
-    else
-        snprintf(hint, sizeof(hint), "%s",
-                 ls_tui_is_wide() ? "ENTER opens it" : "tap a page twice to open it");
-    tui_put_str(sf, area, area.x + 2, area.y + area.h - 2, hint, dim);
+    /* Where you are in the list, only when something is off screen. */
+    if (count > rows) {
+        char at[32];
+        snprintf(at, sizeof(at), "%d-%d of %d", v->top + 1, v->top + rows, count);
+        tui_put_str(sf, area, area.x + 2, area.y + area.h - 2, at, dim);
+    }
+}
+
+/* ------------------------------------------------------ the square face --- */
+
+#define SQ_ROW 3
+static const char *sq_type(char t, uint8_t *hue)
+{
+    *hue = t == 'A' ? TUI_GREEN : t == 'N' ? TUI_CYAN : t == 'T' ? TUI_MAGENTA : TUI_RED;
+    return t == 'A' ? "text" : t == 'N' ? "number" : t == 'T' ? "tone" : "unsure";
+}
+static void sq_ago(int64_t ts_us, char out[12])
+{
+    const long s = (long)((esp_timer_get_time() - ts_us) / 1000000);
+    if (s < 60) snprintf(out, 12, "%lds", s < 0 ? 0L : s);
+    else if (s < 3600) snprintf(out, 12, "%ld min", s / 60);
+    else snprintf(out, 12, "%ld h", s / 3600 > 9999 ? 9999L : s / 3600);
+}
+static int sq_word(tui_surface *sf, tui_rect r, int x, int y, const char *t, uint8_t hue)
+{
+    tui_put_str(sf, r, x, y, t, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    return x + (int)strlen(t);
+}
+
+/* The decoder's codewords, newest at the right: full for an address, less for
+   text, red for one that would not decode, nothing for an idle one. */
+static void sq_tape(tui_surface *sf, tui_rect r, const rx_tape_t *t, const rx_pager_counts_t *pc)
+{
+    char b[24];
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    int x = sq_word(sf, r, r.x + 1, r.y, pc->sync ? " SYNC" : pc->chip ? " LISTENING" : " NO SYNC", pc->sync || pc->chip ? TUI_GREEN : TUI_RED);
+    if (pc->baud) { snprintf(b, sizeof(b), " %d bd", pc->baud); x = sq_word(sf, r, x, r.y, b, TUI_WHITE); }
+    tui_put_char(sf, r, x, r.y, ' ', LS_ATTR_DIM);
+    const struct { uint32_t n; const char *w; uint8_t hue; } c[3] = {
+        { pc->addr, "calls", TUI_YELLOW }, { pc->msg, "text", TUI_WHITE }, { pc->errs, "bad", TUI_RED } };
+    x = r.x + r.w - 1;
+    for (int i = 2; i >= 0 && pc->tape; i--) {
+        const int w = snprintf(b, sizeof(b), " %lu %s ", (unsigned long)c[i].n, c[i].w);
+        x -= w;
+        (void)sq_word(sf, r, x, r.y, b, c[i].hue);
+    }
+    const int w = r.w - 2, cap = w * (r.h - 1);
+    if (!pc->tape || !t) return;
+    const int start = t->n > cap ? t->n - cap : 0;
+    for (int i = start; i < t->n; i++) {
+        static const uint8_t DOTS[4] = { 0, 4, 3, 4 }, HUE[4] = { 0, TUI_YELLOW, TUI_WHITE, TUI_RED };
+        const int at = cap - (t->n - i), k = t->mark[i] & 3;
+        if (!k) continue;
+        ls_braille_put(sf, r, r.x + 1 + at % w, r.y + 1 + at / w,
+                       (int16_t)(0x2800 | ls_braille_column(DOTS[k], 0) | ls_braille_column(DOTS[k], 1)),
+                       TUI_ATTR(HUE[k] | TUI_BRIGHT, TUI_BLACK));
+    }
+}
+
+/* One page, whole, and under it the others its address has had. */
+static void sq_open(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tui_rect r)
+{
+    static char pos[16];
+    static EXT_RAM_BSS_ATTR char wrap[10][48];
+    const int count = src->count();
+    v->back = tui_rect_make(0, -1, 0, 0);
+    v->sq_bar = tui_rect_make(r.x, r.y + r.h - LS_SQ_KEY_H, r.w, LS_SQ_KEY_H);
+    snprintf(pos, sizeof(pos), "%d of %d", v->sel + 1, count);
+    v->sq_key[0] = (ls_sq_key_t){ "NEWER", TUI_CYAN, false, 0, v->sel > 0 ? "<" : "newest" };
+    v->sq_key[1] = (ls_sq_key_t){ "ALL PAGES", TUI_GREEN, false, 1, pos };
+    v->sq_key[2] = (ls_sq_key_t){ "OLDER", TUI_CYAN, false, 2, v->sel + 1 < count ? ">" : "oldest" };
+    ls_sq_keys_draw(sf, v->sq_bar, v->sq_key, 3);
+    r.h -= LS_SQ_KEY_H;
+    const fm_page_t *pg = v->missing ? NULL : src->at(v->sel);
+    if (!pg) { tui_put_str(sf, r, r.x + 1, r.y + 1, ls_tr("that page is gone"), LS_ATTR_DIM); return; }
+    char b[64], ago[12];
+    uint8_t hue;
+    const uint32_t from = pg->address;
+    const char *type = sq_type(pg->type, &hue);
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(hue, TUI_BLACK));
+    snprintf(b, sizeof(b), " %lu ", (unsigned long)from);
+    (void)sq_word(sf, r, r.x + 1, r.y, b, TUI_YELLOW);
+    sq_ago(pg->ts_us, ago);
+    snprintf(b, sizeof(b), " %s ago ", ago);
+    (void)sq_word(sf, r, r.x + r.w - 1 - (int)strlen(b), r.y, b, TUI_WHITE);
+    int x = sq_word(sf, r, r.x + 1, r.y + 1, type, hue);
+    snprintf(b, sizeof(b), "  %s", pg->protocol == FM_PAGE_PROTOCOL_FLEX ? "FLEX" : "POCSAG");
+    x = sq_word(sf, r, x, r.y + 1, b, TUI_CYAN);
+    if (pg->baud) { snprintf(b, sizeof(b), " %u", (unsigned)pg->baud); x = sq_word(sf, r, x, r.y + 1, b, TUI_CYAN); }
+    snprintf(b, sizeof(b), "  function %u", (unsigned)pg->function);
+    (void)sq_word(sf, r, x, r.y + 1, b, TUI_BLUE);
+    const int lines = ls_wrap_text(pg->text[0] ? pg->text : "(no text)", r.w - 2 < 47 ? r.w - 2 : 47, (char *)wrap, sizeof(wrap[0]), 10);
+    int y = r.y + 3;
+    for (int i = 0; i < lines && y < r.y + r.h; i++, y++)
+        tui_put_str(sf, r, r.x + 1, y, wrap[i], TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    int more = 0;
+    for (int i = 0; i < count; i++) { const fm_page_t *p = src->at(i); if (i != v->sel && p && p->address == from) more++; }
+    if (++y + 1 >= r.y + r.h) return;
+    tui_hline(sf, r, r.x, y, r.w, '-', TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+    if (more) snprintf(b, sizeof(b), " %d more to %lu ", more, (unsigned long)from);
+    else snprintf(b, sizeof(b), " nothing else to %lu ", (unsigned long)from);
+    (void)sq_word(sf, r, r.x + 1, y++, b, TUI_YELLOW);
+    for (int i = 0; i < count && y < r.y + r.h; i++) {
+        const fm_page_t *p = src->at(i);
+        if (i == v->sel || !p || p->address != from) continue;
+        sq_ago(p->ts_us, ago);
+        (void)sq_word(sf, r, r.x + 1, y, ago, TUI_CYAN);
+        snprintf(b, sizeof(b), "%.*s", r.w - 11, p->text);
+        tui_put_str(sf, r, r.x + 9, y++, b, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+    }
+    /* Room left: what the channel carried just before it. */
+    if (y + 2 >= r.y + r.h || v->sel + 1 >= count) return;
+    tui_hline(sf, r, r.x, y, r.w, '-', TUI_ATTR(TUI_BLUE, TUI_BLACK));
+    (void)sq_word(sf, r, r.x + 1, y++, " before it ", TUI_BLUE);
+    for (int i = v->sel + 1; i < count && y < r.y + r.h; i++) {
+        const fm_page_t *p = src->at(i);
+        if (!p) break;
+        (void)sq_type(p->type, &hue);
+        snprintf(b, sizeof(b), "%-9lu", (unsigned long)p->address);
+        tui_put_str(sf, r, r.x + 1, y, b, TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+        snprintf(b, sizeof(b), "%.*s", r.w - 13, p->text);
+        tui_put_str(sf, r, r.x + 11, y++, b, TUI_ATTR(hue, TUI_BLACK));
+    }
+}
+
+void rx_pages_square(rx_pages_t *v, const rx_pages_src_t *src, const rx_tape_t *tape, const rx_pager_counts_t *pc,
+                     tui_surface *sf, tui_rect r, const char *empty)
+{
+    memset(v->hit, 0, sizeof(v->hit));
+    v->sq_bar = v->list = v->back = v->free = tui_rect_make(0, -1, 0, 0);
+    if (v->open) { sq_open(v, src, sf, r); return; }
+    const int count = src->count();
+    if (pc && (r.h >= 18 || !count)) {
+        const int th = pc->tape && tape ? 2 : 1;
+        sq_tape(sf, tui_rect_make(r.x, r.y, r.w, th), tape, pc);
+        r.y += th; r.h -= th;
+    }
+    if (!count && pc && pc->chip) {
+        char heard[40];
+        snprintf(heard, sizeof(heard), "%lu packets heard, no page yet", (unsigned long)pc->heard);
+        tui_put_str(sf, r, r.x + 1, r.y, heard, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        v->free = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
+        return;
+    }
+    if (!count) { v->free = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1); tui_put_str(sf, r, r.x + 1, r.y, ls_tr(empty ? empty : "no page yet"), TUI_ATTR(empty ? TUI_YELLOW | TUI_BRIGHT : TUI_WHITE, TUI_BLACK)); return; }
+
+    /* Scrolled down, the row under the eye stays while newer pages land. */
+    if (v->top > 0) for (int i = v->top; i < count; i++) {
+        const fm_page_t *p = src->at(i);
+        if (p && p->ts_us == v->top_ts && p->address == v->top_addr) { v->top = i; break; }
+    }
+    v->list = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
+    v->rows = v->list.h / SQ_ROW;
+    ls_drag_scroll(&v->drag, v->list, SQ_ROW, &v->top, count, v->rows);
+    if (v->top > count - v->rows) v->top = count - v->rows;
+    if (v->top < 0) v->top = 0;
+    const int used = count < v->rows ? count * SQ_ROW : v->list.h;
+    v->free = tui_rect_make(r.x, v->list.y + used, r.w, v->list.h - used);
+    const fm_page_t *p = src->at(v->top);
+    if (p) { v->top_ts = p->ts_us; v->top_addr = p->address; }
+
+    char b[64], ago[12];
+    static const char TYPE[4] = { 'A', 'N', 'T', '?' };
+    int kinds[4] = { 0 };
+    for (int i = 0; i < count; i++) if ((p = src->at(i))) kinds[p->type == 'A' ? 0 : p->type == 'N' ? 1 : p->type == 'T' ? 2 : 3]++;
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_YELLOW, TUI_BLACK));
+    int x = r.x + r.w - 1;
+    for (int k = 3; k >= 0; k--) {
+        uint8_t hue;
+        const char *t = sq_type(TYPE[k], &hue);
+        if (!kinds[k]) continue;
+        x -= snprintf(b, sizeof(b), " %d %s ", kinds[k], t);
+        (void)sq_word(sf, r, x, r.y, b, hue);
+    }
+    snprintf(b, sizeof(b), " %d %s ", count, count == 1 ? "page" : "pages");
+    if (r.x + 1 + (int)strlen(b) > x) snprintf(b, sizeof(b), " %d ", count);
+    (void)sq_word(sf, r, r.x + 1, r.y, b, TUI_YELLOW);
+    static EXT_RAM_BSS_ATTR char wrap[2][48];
+    for (int k = 0; k < v->rows && (p = src->at(v->top + k)); k++) {
+        const int y = v->list.y + k * SQ_ROW;
+        uint8_t hue;
+        const char *t = sq_type(p->type, &hue);
+        snprintf(b, sizeof(b), "%-9lu", (unsigned long)p->address);
+        x = sq_word(sf, r, r.x + 1, y, b, TUI_YELLOW);
+        x = sq_word(sf, r, x + 1, y, t, hue);
+        if (p->baud) { snprintf(b, sizeof(b), "%u", (unsigned)p->baud); tui_put_str(sf, r, r.x + 20, y, b, TUI_ATTR(TUI_CYAN, TUI_BLACK)); }
+        sq_ago(p->ts_us, ago);
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(ago), y, ago, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        const int lines = ls_wrap_text(p->text, r.w - 4 < 47 ? r.w - 4 : 47, (char *)wrap, sizeof(wrap[0]), 2);
+        for (int i = 0; i < lines; i++)
+            tui_put_str(sf, r, r.x + 3, y + 1 + i, wrap[i], TUI_ATTR(p->type == '?' ? TUI_WHITE : TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        for (int i = 0; i < lines; i++) tui_put_char(sf, r, r.x + 1, y + 1 + i, '|', TUI_ATTR(hue, TUI_BLACK));
+    }
+}
+
+bool rx_pages_swipe(rx_pages_t *v, const rx_pages_src_t *src, int dx)
+{
+    if (!v->open || !dx) return false;
+    rx_pages_move(v, src, dx < 0 ? 1 : -1);
+    return true;
+}
+
+static bool sq_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row)
+{
+    if (v->open) {
+        const int id = tui_rect_contains(v->sq_bar, col, row) ? ls_sq_keys_hit(v->sq_bar, v->sq_key, 3, col, row) : -1;
+        if (id == 1) v->open = false;
+        else if (id >= 0) rx_pages_move(v, src, id - 1);
+        return true;
+    }
+    if (!tui_rect_contains(v->list, col, row)) return false;
+    const int i = v->top + (row - v->list.y) / SQ_ROW;
+    if (ls_drag_scroll_tap_is_lift(&v->drag) || i >= v->top + v->rows || i >= src->count()) return true;
+    v->sel = i;
+    v->missing = false;
+    v->open = true;
+    return true;
 }
 
 /* The open page owns its keys while it is up: UP/DOWN walk to the next
@@ -298,6 +507,7 @@ bool rx_pages_key(rx_pages_t *v, const rx_pages_src_t *src, ls_tk_t k)
 
 bool rx_pages_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row)
 {
+    if (ls_tui_is_square()) return sq_touch(v, src, col, row);
     for (int i = 0; i < 4; ++i) {
         if (!tui_rect_contains(v->hit[i], col, row)) continue;
         if (i == 0) rx_pages_move(v, src, -1);

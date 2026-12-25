@@ -7,8 +7,8 @@ core=Path(os.environ.get('CARTOCORE_DIR',root.parent/'CartoCore-wip'))
 out=root/'bench/out/cartomap';out.mkdir(parents=True,exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='carto-startup-') as temp:
     temp=Path(temp);maps=temp/'maps';maps.mkdir()
-    mini=root/'data/franklin_mini.ctile';compact=core/'data/franklin_compact.ctile'
-    shutil.copyfile(mini,maps/'mini.ctile');shutil.copyfile(compact,maps/'franklin_compact.ctile')
+    mini=root/'data/sample_mini.ctile';compact=Path(os.environ['CARTOCORE_REGION'])
+    shutil.copyfile(mini,maps/'mini.ctile');shutil.copyfile(compact,maps/'town_compact.ctile')
     # Include-order regression: sdkconfig is the ONLY source of the board define.
     (temp/'sdkconfig.h').write_text('#define CONFIG_LS_BOARD_T_DISPLAY_P4 1\n')
     (temp/'header.c').write_text('''#include "ls_cartocore_map.h"
@@ -29,7 +29,7 @@ bool ls_carto_map_draw(tui_surface *s,tui_rect a,double x,double y,unsigned z,bo
 int main(int argc,char **argv) {
     assert(argc==2);char path[512];
     assert(carto_choose_file(argv[1],0,0,path,sizeof(path)) && strstr(path,"cover.ctile"));
-    assert(carto_choose_file(argv[1],70,70,path,sizeof(path)) && strstr(path,"franklin_compact.ctile"));
+    assert(carto_choose_file(argv[1],70,70,path,sizeof(path)) && strstr(path,"town_compact.ctile"));
 }
 ''')
     subprocess.run(['gcc','-std=c11','-I'+str(core/'include'),'-I'+str(root/'components/apps/tui'),
@@ -71,7 +71,7 @@ int main(int argc,char **argv) {
                 # opening on its own never moves the view onto the map (2026-11-14)
                 assert 'carto MAP: recentred' not in text,text
                 assert 'carto arenas' in text,text
-                if case!='embedded':assert 'carto open /sdcard/maps/franklin_compact.ctile' in text,text
+                if case!='embedded':assert 'carto open /sdcard/maps/town_compact.ctile' in text,text
                 if case=='internal-fail':assert 'rejected internal allocation' in text and 'PSRAM fallback' in text,text
             im=Image.open(bmp).convert('RGB').transpose(Image.Transpose.ROTATE_270)
             im.save(out/(name+'.png'));bmp.unlink()
@@ -84,5 +84,5 @@ int main(int argc,char **argv) {
             if script:args+=['-x',script]
             p=subprocess.run(args,cwd=root,env=env,capture_output=True,text=True,check=True)
             if script:assert 'carto open /sdcard/maps/mini.ctile' in p.stdout,p.stdout
-            else:assert 'CTILE MAPS' in p.stdout and 'franklin_compact.ctile' in p.stdout,p.stdout
+            else:assert 'CTILE MAPS' in p.stdout and 'town_compact.ctile' in p.stdout,p.stdout
 print('PASS: firmware header, covering/largest SD selection, empty saved selection, outside centre, zoom clamp, internal fallback, bounded diagnostics and CTILE placeholder')

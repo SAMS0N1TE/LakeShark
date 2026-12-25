@@ -2,15 +2,13 @@
 #include "esp_timer.h"
 #include "rec_watch.h"
 #include "ls_mesh.h"
-#include "ls_mixrf.h"
-#include "ls_mixrf_control.h"
+#include "subghz_file.h"
 #include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 static rec_watch_status_t state;
-static int32_t sim_pulses[REC_WATCH_SLOTS][100];
-static ls_mixrf_status_t mix;
+static int32_t sim_pulses[REC_WATCH_SLOTS][512];
 static rec_source_t source;
 /* LSSIM_SUBGHZ_SRC=lora or cc1101 starts READ on that receiver, so a shot of
    something only one of them has (LEARN on the LoRa chip) needs no picker
@@ -27,16 +25,7 @@ rec_source_t rec_watch_source(void)
     return source;
 }
 bool rec_watch_select_source(rec_source_t next){if(state.enabled)return false;source_read=true;source=next;return true;}
-bool ls_mixrf_capture(bool on,uint32_t hz){if(!ls_mixrf_cc_request(&mix,LS_MIXRF_OWNER_REC,on,hz,false))return false;mix.capturing=on;mix.frequency=hz;return true;}
 static uint32_t frequency=433920000;
-bool ls_mixrf_start(void){mix.ready=mix.keyboard=mix.power=mix.cc=mix.nfc=mix.nrf=true;mix.cc_version=0x14;mix.nfc_identity=0x2a;strcpy(mix.status,"SIMULATED keyboard radios");return true;}
-void ls_mixrf_snapshot(ls_mixrf_status_t *out){if(mix.receiving)mix.samples=(uint32_t)(esp_timer_get_time()/100000);if(out)*out=mix;}
-bool ls_mixrf_receive_owned(ls_mixrf_owner_t owner,bool on,uint32_t hz){if(!ls_mixrf_cc_request(&mix,owner,on,hz,false))return false;mix.receiving=on;mix.frequency=hz;mix.rssi=-78;return true;}
-bool ls_mixrf_receive(bool on,uint32_t hz){return ls_mixrf_receive_owned(LS_MIXRF_OWNER_MONITOR,on,hz);}
-void ls_mixrf_diagnostics(void){}
-bool ls_mixrf_scan_owned(ls_mixrf_owner_t owner,bool on){if(!ls_mixrf_claim(&mix.scan_owner,owner,on))return false;mix.scanning=mix.scan_requested=on;mix.sweeps=12;mix.energy_hits=82;for(int i=0;i<84;i++)mix.occupancy[i]=(i>=10&&i<22)?160:(i>=55&&i<62)?90:0;return true;}
-bool ls_mixrf_scan(bool on){return ls_mixrf_scan_owned(LS_MIXRF_OWNER_MONITOR,on);}
-bool ls_mixrf_nfc_watch(bool on){mix.nfc_watching=mix.nfc_requested=on;return true;}
 static int threshold=0,gap=30,minimum_edges=6;
 static uint32_t min_pulse=40,max_span=8000000;
 int rec_get_thresh(void){return threshold;}
@@ -109,6 +98,43 @@ static void sim_air_frame(bool tx,bool packet,int index,int dbm)
     rec_watch_sim_air(&v);
 }
 
+/* LSSIM_SUBGHZ_PRESSES: the presses of one made-up remote, oldest first, 4 minutes
+   apart. rolling: 32 of 66 bits are new with each; buttons: a 24-bit code whose last
+   four differ; same: one code, heard again later; two: rolling, and the second and
+   fourth press are another remote's. */
+static void sim_presses(const char *how)
+{
+    static const uint32_t HOP[5]={0x5C1E93A7,0xE20D7B48,0x19F6C35D,0xA4B8026E,0x6D73F1C9};
+    static const uint8_t KEY[4]={1,2,4,8};
+    const bool two=!strcmp(how,"two"),rolling=two || !strcmp(how,"rolling");
+    state.count=rolling?5:!strcmp(how,"buttons")?4:1;
+    for(int i=0;i<state.count;i++) {
+        int32_t *p=sim_pulses[i];
+        int n=0;
+        for(int f=0;f<3;f++) {
+            if(rolling) {
+                for(int k=0;k<23;k++)p[n++]=k&1?-400:400;
+                p[n++]=-4000;
+                for(int k=0;k<66;k++) {
+                    const bool one=k<32?HOP[i]>>k&1:k<64?(two && i&1?0xD6A83F12u:0x2914C5B7u)>>(k-32)&1:true;
+                    p[n++]=one?400:800;p[n++]=one?-800:-400;
+                }
+                p[n-1]=-15600;
+            } else {
+                for(int k=23;k>=0;k--) {
+                    const bool one=(0xA53C10u|KEY[i])>>k&1;
+                    p[n++]=one?1050:350;p[n++]=one?-350:-1050;
+                }
+                p[n++]=350;p[n++]=-10850;
+            }
+        }
+        memcpy(state.preview[i],p,sizeof(state.preview[i]));
+        state.event[i]=(rec_watch_event_t){.id=(uint32_t)i+1,.frequency=433920000,.count=rolling?1:3,.edges=(uint16_t)n,
+            .span_us=(uint32_t)subghz_span_us(p,n),.first_ms=1000u+i*240000u,.last_ms=state.count==1?700000:1200u+i*240000u,
+            .order=(uint32_t)i+1,.peak=-61-i,.first_boot=state.boot_id,.last_boot=state.boot_id};
+        rec_decode_ook24(p,n,&state.decoded[i]);
+    }
+}
 bool rec_watch_start(void)
 {
     state.ready=true;
@@ -151,6 +177,7 @@ bool rec_watch_start(void)
         e->span_us=(uint32_t)subghz_span_us(sim_pulses[2],e->edges);
         memcpy(state.preview[2],sim_pulses[2],sizeof(state.preview[2]));
     }
+    if(getenv("LSSIM_SUBGHZ_PRESSES")) {sim_presses(getenv("LSSIM_SUBGHZ_PRESSES"));return true;}
     memcpy(sim_pulses[0],pulse,sizeof(pulse));
     memcpy(state.preview[0],pulse,sizeof(state.preview[0]));
     rec_decode_ook24(pulse,100,&state.decoded[0]);
@@ -355,7 +382,9 @@ static void sim_scope(void)
 {
     static int64_t at;
     const int64_t now=esp_timer_get_time();
-    if(!state.enabled){at=now;return;}
+    /* LSSIM_SUBGHZ_LIVE: the level is there with nothing listening, as
+       RECORD RAW's monitor and an SDR that only streams give it. */
+    if(!state.enabled && !getenv("LSSIM_SUBGHZ_LIVE")){at=now;return;}
     if (getenv("LSSIM_SUBGHZ_ARRIVAL") && !state.received) {
         state.received++;
         state.event[0].last_ms=(uint64_t)now/1000;
@@ -389,8 +418,6 @@ bool rec_watch_request_pin(uint32_t id,bool pin)
 {for(int i=0;i<state.count;i++)if(state.event[i].id==id){state.event[i].pinned=pin;return true;}return false;}
 bool rec_watch_alert_target(const char *peer)
 {if(!peer)return false;strncpy(state.peer,peer,16);state.peer[16]=0;state.alerts=peer[0]!=0;return true;}
-
-bool ls_mixrf_card_scan(bool on){mix.card_requested=mix.card_scanning=on;mix.card_polls=12;mix.card_tx=12;return true;}
 
 /* Standalone watch fixtures have no finger; lssim has its own (lssim_input.c).
    Not weak: a weak definition is not found across objects by the MinGW linker. */

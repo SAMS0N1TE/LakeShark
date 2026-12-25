@@ -141,6 +141,8 @@ class Updater:
         self.version = app_version()
         self.available = None
         self.job = {"state": "idle", "sent": 0, "total": 0}
+        self.unsaved = {}                       # Studio page -> (when it said so, its unsaved files)
+        self.go = False                         # the user chose to update without saving them
         try:
             cached = validate_manifest(self._load().get("latest"))
             if version_key(cached["version"]) > version_key(self.version):
@@ -237,17 +239,47 @@ class Updater:
                 return self.status() | {"checked": True}
             return self.status() | {"offline": True}
 
+    def report(self, page, files):
+        """A Studio page says which of its files are not on the disk yet; it repeats that every few seconds."""
+        if not isinstance(page, str) or not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+            raise ValueError("page and a list of files are needed")
+        with self.lock:
+            self.unsaved.pop(page[:40], None)
+            if files:
+                self.unsaved[page[:40]] = (time.time(), [f[:200] for f in files[:50]])
+        return {"ok": True}
+
+    def _unsaved(self):
+        """Every page's, without one that went away and does not repeat it any more."""
+        with self.lock:
+            return [f for at, files in self.unsaved.values() if time.time() - at < 90 for f in files]
+
+    def without_saving(self):
+        with self.lock:
+            self.go = True
+        return self.status()
+
+    def _wait_saved(self):
+        """The update ends this program, so text that is only in an editor would be lost."""
+        while not self.go:
+            files = self._unsaved()
+            if not files:
+                return
+            with self.lock:
+                self.job.update(state="waiting", unsaved=files)
+            time.sleep(0.2)
+
     def start(self, relaunch):
         if not getattr(sys, "frozen", False):
             raise ValueError("installer updates require the installed LakeShark exe")
         if relaunch not in ("studio", "desktop"):
             raise ValueError("invalid relaunch window")
         with self.lock:
-            if self.job["state"] in ("downloading", "launching"):
+            if self.job["state"] in ("downloading", "waiting", "launching"):
                 return self.status()
             if not self.available:
                 raise ValueError("check for a newer version first")
-            meta = dict(self.available)
+            meta, self.go = dict(self.available), False
             self.job = {"state": "downloading", "sent": 0, "total": meta["size"]}
             threading.Thread(target=self._install, args=(meta, relaunch), daemon=True).start()
             return self.status()
@@ -259,13 +291,16 @@ class Updater:
                 with self.lock:
                     self.job.update(sent=sent, total=total)
             path = download_verified(meta, progress)
+            self._wait_saved()
             # Defense in depth: verify again immediately before starting any process.
             verify_file(path, meta)
             with self.lock:
                 self.job["state"] = "launching"
+            # The installer starts the new program: without this its loader takes this one's temporary folder.
+            env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
             subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/CLOSEAPPLICATIONS",
                               "/RESTARTAPPLICATIONS", "/CURRENTUSER", "/RELAUNCH=" + relaunch],
-                             close_fds=True)
+                             close_fds=True, env=env)
             os._exit(0)
         except Exception as e:
             if path:

@@ -93,7 +93,7 @@ void ls_gps_get(ls_gps_state_t *g)
 {
     memset(g,0,sizeof(*g));
     if(feed_fix) {
-        g->fix=true;g->lat_deg=43;g->lon_deg=-71;g->last_fix_us=esp_timer_get_time();
+        g->fix=true;g->lat_deg=28;g->lon_deg=-81;g->last_fix_us=esp_timer_get_time();
         s_stop=true;
     }
 }
@@ -158,7 +158,7 @@ LS_CASE(unfinished_append_is_rolled_back_on_open)
 LS_CASE(export_fails_on_each_write_flush_or_close_and_removes_partial_file)
 {
     clean();LS_CHECK(ls_rlog_open(&s_log,TRACK_PATH,sizeof(ls_track_pt_t),4));
-    ls_track_pt_t a={.t=7,.lat_e7=430000000,.lon_e7=-710000000};
+    ls_track_pt_t a={.t=7,.lat_e7=280000000,.lon_e7=-810000000};
     LS_CHECK(ls_rlog_append(&s_log,&a));
     char path[64]="";
     for(int i=1;i<=5;i++) {

@@ -198,7 +198,7 @@ LR_CMD lrbleconn_command(int argc, char **argv)
     }
     uint8_t *frames = malloc(256);
     if (!frames) return 1;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) { free(frames); return lr_busy(); }
     esp_err_t err = lr20xx_exp_begin(LR20XX_ENGINE_BLE, 0, ch, 0);
     if (err != ESP_OK) { ls_lora_hw_unlock(); free(frames); printf("lrbleconn: start %s\n", esp_err_to_name(err)); return 1; }
     printf("lrbleconn: armed printer ch=%lu\n", (unsigned long)ch);

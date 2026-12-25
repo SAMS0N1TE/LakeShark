@@ -21,6 +21,7 @@
 #define LS_RADIO_SELECT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "radio_choice.h"
@@ -37,6 +38,12 @@ const char *ls_rsel_name(ls_rsel_radio_t r);
 
 /* NULL when the radio is fitted and answering, else why it is not. */
 const char *ls_rsel_absent(ls_rsel_radio_t r);
+
+/* The radio is really there. ls_rsel_absent says whether an app may start it,
+   and a board with a socket for a GPS may always be asked to; this is false
+   until that socket has spoken since power on, so that a page can say
+   "nothing heard" and not "searching". A soldered receiver is always there. */
+bool ls_rsel_heard(ls_rsel_radio_t r);
 
 /* NULL when the radio can do the job in this firmware, else why not. Says
    nothing about whether it is fitted: that is ls_rsel_absent. */
@@ -70,6 +77,10 @@ ls_rsel_radio_t ls_rsel_hears(ls_rsel_job_t job, uint32_t hz, bool narrow);
    disagree with it. While set, ls_rsel_effective returns what it returns,
    unless that is LS_RSEL_NONE. NULL removes it. */
 void ls_rsel_track(ls_rsel_job_t job, ls_rsel_radio_t (*in_use)(void));
+/* Removes those that lie in these n bytes: an app about to leave memory (ls_mod.c). */
+void ls_rsel_untrack_in(const void *at, size_t n);
+/* No list up: lets go of the last owner's functions. */
+void ls_rsel_let_go(void);
 
 /* The one picker, titled RADIO. `done` is called with the radio chosen, and
    only when it can be used. Choosing one that cannot leaves the list open
@@ -117,6 +128,9 @@ typedef enum {
 ls_rsel_sdr_state_t ls_rsel_sdr_rule(bool present, bool seen, int64_t now_us, int64_t *since);
 /* The rule for a job: HERE unless the job's radio is the RTL-SDR. */
 ls_rsel_sdr_state_t ls_rsel_sdr_missing(ls_rsel_job_t job);
+/* What to plug in for a page that is an SDR's alone: "RTL-SDR or HackRF",
+   and with a W16 on the port that it is not the one that is meant. */
+const char *ls_rsel_sdr_need(bool hackrf);
 /* The message, in up to `rows` rows of width `w` at x,y inside `a`; the rows
    it used, 0 when there is nothing to say. What is missing, then "or tap
    here to use the LR2021" - or, where the chip cannot take the job as it is
@@ -140,6 +154,7 @@ typedef struct {
     char sdr_owner[2][16];       /* who holds the RTL-SDR, the HackRF; "" for nobody */
     bool sdr_seen[2];            /* the RTL-SDR, the HackRF was plugged in at some point this boot */
     bool mixrf_unknown;          /* the keyboard board not probed yet, or probing */
+    bool gps_unheard;            /* the GPS is an add-on, and nothing has come from it since power on */
     bool mixrf_seen;             /* the keyboard board is on, or was at some point this boot */
 } ls_rsel_hw_t;
 void ls_rsel_hw(ls_rsel_hw_t *out);

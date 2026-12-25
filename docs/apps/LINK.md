@@ -15,7 +15,8 @@ LINK has three tabs (WI-FI, BLUETOOTH, REMOTE) and two shortcuts:
 
 - **WI-FI**: scan for networks, join one, and manage up to eight saved
   networks. UPDATE and TILES use this connection.
-- **BLUETOOTH**: link a Flipper running the LakeShark app as a control head.
+- **BLUETOOTH**: what is around and how near, pair a keyboard or a mouse, and
+  link a Flipper running the LakeShark app as a control head.
   It sends commands to the board and receives radio telemetry.
 - **REMOTE**: the web page, terminal and SSH ways in from a phone or PC.
 - **DRONES** (G): opens the DRONES app.
@@ -42,11 +43,12 @@ RADIOS > OPTIONS sets whether Wi-Fi and Bluetooth start at boot.
 | Key | Touch | Action |
 |---|---|---|
 | S | SCAN | Scan for nearby networks |
+| A | WATCH | Scan again every 10 seconds, so the strength of each network draws a line |
 | Up, Down | | Select a network |
 | Enter, J | Tap a network, or JOIN | Join it. A secured network asks for its password |
 | [ ] | PREV, NEXT | Page through nearby networks |
-| R | AUTO | Join a saved network in range. Reads CONNECT when a saved network is selected |
-| M | MANUAL | Type a network name, for a hidden network |
+| R | OPTIONS > CONNECT SAVED | Join a saved network in range, or the saved one selected |
+| M | OPTIONS > HIDDEN NETWORK | Type a network name, for a hidden network |
 | D | LEAVE | Disconnect |
 | K | Tap a saved network | Select a saved network |
 | P, N | < PREV saved, NEXT saved > | Page through saved networks |
@@ -58,7 +60,10 @@ A password must be 8 to 63 characters. Leave it empty for an open network.
 
 | Key | Touch | Action |
 |---|---|---|
-| S | SCAN | Search for LakeShark heads |
+| A | AROUND | Listen to everything near: name or maker, strength now and over time |
+| Up, Down | Tap one | Follow one device, for finding it by its strength |
+| | PAIR | On a keyboard or a mouse that is in pairing mode. The digits to type are shown large |
+| S | SCAN HEADS | Search for LakeShark heads |
 | D | STOP | Stop Bluetooth |
 | O | OPTIONS | Open BLUETOOTH options |
 
@@ -79,13 +84,19 @@ a `_summary.csv` beside each). See the app's README.
 ## What the screen shows
 
 **WI-FI** shows the connection state, the IP address, signal and channel when
-connected, the nearby networks (name, dBm, channel, PASSWORD or OPEN, SAVED),
-a signal trace for the last 60 seconds and the saved list. The connected saved
-network is marked with `*`.
+connected, and the air as a picture: every network on 2.4 and 5 GHz standing on
+its channel at its strength, as wide as the channels it covers, with the
+quietest channel named. Under it are the networks (name, dBm, channel, PASSWORD
+or OPEN, SAVED), their strength over the last scans and the saved list. The
+connected saved network is marked with `*`.
 
-**BLUETOOTH** shows the link state and the linked head, a FLIPPER CONTROL HEAD
-panel that reads LINKED once connected, counts of commands received, frames
-sent and drops, a signal trace and a control traffic trace.
+**BLUETOOTH** shows the devices around, nearest first, the one followed with its
+strength over time, the keyboards and mice paired, and the linked head with the
+commands received and frames sent.
+
+**REMOTE** shows the four ways in (WEB, TERMINAL, SSH and USB) with who is on
+each, the bytes a second going in and out, and what came and went last. The web
+page's address is also a code a phone can read.
 
 ## Tips and limits
 

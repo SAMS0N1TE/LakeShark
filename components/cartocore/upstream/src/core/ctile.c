@@ -360,12 +360,105 @@ static void append(cc_scene *s,cc_feature *f) {
     }
     s->labels_indexed=1;
 }
-static int scene3(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_scene *s) {
+/* Every point of a piece on the outer side of the view and its 8-dot margin.
+   Nothing of a line shows then, and a ring's crossings cancel out in pairs. */
+static int path_outside(const cc_path *p,int w,int h) {
+    cc_point lo={INT32_MAX,INT32_MAX},hi={INT32_MIN,INT32_MIN};
+    for(size_t i=0;i<p->count;i++) {
+        cc_point q=cc_path_point(p,i);
+        if(q.x<lo.x) lo.x=q.x;
+        if(q.x>hi.x) hi.x=q.x;
+        if(q.y<lo.y) lo.y=q.y;
+        if(q.y>hi.y) hi.y=q.y;
+        if(hi.x>=-8 && lo.x<=w+8 && hi.y>=-8 && lo.y<=h+8) return 0;
+    }
+    return 1;
+}
+/* Leaves out the pieces of f outside the view: a road or a shore is one feature
+   across its tile, and a view holds a corner of it. The pieces are the last
+   thing in the arena, so their space goes back. The first stays for a name
+   (labels hang on it) and for a phase table. 0 when nothing is left. */
+static int keep_seen(cc_feature *f,int w,int h,cc_arena *a) {
+    size_t kept=0; const size_t all=f->count;
+    for(size_t j=0;j<all;j++)
+        if((!j && (f->label_class || f->raster || f->type==1)) || !path_outside(f->paths+j,w,h)) f->paths[kept++]=f->paths[j];
+    f->count=kept; a->used-=(all-kept)*sizeof(cc_path);
+    return kept!=0;
+}
+/* A picture's lines of one class share a record: a town's streets are ten
+   thousand pieces of a few points, and a record each took more room than the
+   lines. Which piece comes first within one ink makes no difference to a dot.
+   Rivers keep their own far out, where each is measured (line_big_enough). */
+#define GROUP 64
+static int groups(unsigned cls,unsigned type,unsigned show) {
+    const cc_style t=cc_ctile_style(cls);
+    return show && type==2 && t.line && (t.line!=CC_WATER || (show&127)>=10);
+}
+/* Names seen in this tile, for a line to give its name up when no caller would
+   place it: another piece of the road, sure to be in view, came first with it. */
+typedef struct { uint32_t key[256]; uint16_t sure[256]; } name_seen;
+static int near_dots(cc_point p,int w,int h,int d) { return p.x>=d && p.y>=d && p.x<w-d && p.y<h-d; }
+static int name_wanted(name_seen *seen,uint32_t name,unsigned cls,unsigned rank,cc_point anchor,cc_point mid,
+                       cc_point lo,cc_point hi,int w,int h,unsigned show) {
+    if(!rank || !name) return 0;
+    /* Placed at its middle point, unless a clip still moves that. */
+    if(!(show&CC_SHOW_CLIPPED) && !near_dots(mid,w,h,-9)) return 0;
+    if((show&127)<=8) return 1; /* far out a name can be passed over for its neighbour */
+    const uint32_t key=name<<8 ^ cls<<3 ^ rank,at=(name*2654435761u ^ cls*40503u)>>8&255;
+    if(seen->key[at]==key || seen->sure[cls]>=CC_PICTURE_NAMES) return 0;
+    if(near_dots(mid,w,h,9) && near_dots(anchor,w,h,9) && near_dots(lo,w,h,1) && near_dots(hi,w,h,1)) { seen->key[at]=key; seen->sure[cls]++; }
+    return 1;
+}
+/* One more piece of a shared record; the array grows at the arena's end. */
+static int group_path(cc_feature *f,cc_path path,int w,int h,cc_arena *a) {
+    if(path_outside(&path,w,h)) return 1;
+    cc_path *q=cc_arena_alloc(a,sizeof(*q),_Alignof(cc_path)); if(!q) return 0;
+    if(!f->count) f->paths=q;
+    f->paths[f->count++]=path; return 1;
+}
+static void group_bounds(cc_feature *f,cc_point lo,cc_point hi) {
+    if(!f->bounds_valid) { f->bounds_min=lo; f->bounds_max=hi; f->bounds_valid=1; return; }
+    if(lo.x<f->bounds_min.x) f->bounds_min.x=lo.x;
+    if(lo.y<f->bounds_min.y) f->bounds_min.y=lo.y;
+    if(hi.x>f->bounds_max.x) f->bounds_max.x=hi.x;
+    if(hi.y>f->bounds_max.y) f->bounds_max.y=hi.y;
+}
+static cc_feature *group_open(unsigned cls,cc_arena *a) {
+    cc_feature *f=cc_arena_alloc(a,sizeof(*f),_Alignof(cc_feature)); if(!f) return 0;
+    memset(f,0,sizeof(*f)); f->type=2; f->style=cc_ctile_style(cls); f->terrain_feature=cls>=CT_CONTOUR;
+    return f;
+}
+static int scene3(cc_str tile,int64_t ox,int64_t oy,int w,int h,unsigned show,cc_arena *a,cc_scene *s) {
     const uint8_t *b=tile.data; uint32_t nf=u32(b+8),np=u32(b+12),nv=u32(b+16),fo=u32(b+24),po=u32(b+28);
     const uint8_t *xs=b+po+np*8,*ys=xs+nv*2;
     if(ox<INT32_MIN+1073741824LL || ox>INT32_MAX-1073741824LL || oy<INT32_MIN+1073741824LL || oy>INT32_MAX-1073741824LL) return 0;
+    name_seen seen; if(show) memset(&seen,0,sizeof(seen));
+    uint64_t alone=0; uint32_t block=0,end=0;
     for(uint32_t i=0;i<nf;i++) {
         const uint8_t *p=b+fo+i*40;
+        if(show && !cc_style_shown(cc_ctile_style(p[0]),p[1],show&127)) continue;
+        if(i>=end && w && groups(p[0],p[1],show)) {
+            const size_t was=a->used; cc_feature *g=group_open(p[0],a); if(!g) return 0;
+            alone=0; block=i;
+            for(end=i;end<nf && end-i<GROUP;end++) {
+                const uint8_t *m=b+fo+end*40; if(m[0]!=p[0] || m[1]!=p[1]) break;
+                cc_point lo={(int32_t)ox+i16(m+24),(int32_t)oy+i16(m+26)},hi={(int32_t)ox+i16(m+28),(int32_t)oy+i16(m+30)};
+                if(hi.x<0 || lo.x>=w || hi.y<0 || lo.y>=h) continue;
+                const uint32_t np0=u32(m+12); if(!np0) continue;
+                const uint8_t *q=b+po+u32(m+8)*8; const uint32_t first=u32(q),n=u32(q+4);
+                const cc_path path={0,n,0,xs+first*2,ys+first*2,(int32_t)ox,(int32_t)oy};
+                if(n && name_wanted(&seen,u32(m+4),m[0],m[2],(cc_point){(int32_t)(ox+(int32_t)u32(m+16)),(int32_t)(oy+(int32_t)u32(m+20))},
+                                    cc_path_point(&path,n/2),lo,hi,w,h,show)) { alone|=UINT64_C(1)<<(end-i); continue; }
+                group_bounds(g,lo,hi);
+                for(uint32_t j=0;j<np0;j++) {
+                    const uint8_t *r=q+j*8; const uint32_t at=u32(r);
+                    if(!group_path(g,(cc_path){0,u32(r+4),0,xs+at*2,ys+at*2,(int32_t)ox,(int32_t)oy},w,h,a)) return 0;
+                    s->points+=u32(r+4);
+                }
+            }
+            if(g->count) append(s,g); else a->used=was;
+        }
+        if(i<end && !(alone>>(i-block)&1)) continue;
         cc_point lo={(int32_t)ox+i16(p+24),(int32_t)oy+i16(p+26)},hi={(int32_t)ox+i16(p+28),(int32_t)oy+i16(p+30)};
         /* Off-screen polygon/point labels only matter when their independent
            anchor can reserve an interior label row/cell. */
@@ -374,6 +467,7 @@ static int scene3(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_s
             int64_t ax=ox+(int32_t)u32(p+16),ay=oy+(int32_t)u32(p+20);
             if(ax<2 || ax>=w-2 || ay<4 || ay>=h-4) continue;
         }
+        const size_t before=a->used;
         cc_feature *f=cc_arena_alloc(a,sizeof(*f),_Alignof(cc_feature)); if(!f) return 0;
         memset(f,0,sizeof(*f)); f->type=p[1]; f->label_class=p[2]; f->style=cc_ctile_style(p[0]);
         f->bounds_min=lo; f->bounds_max=hi; f->bounds_valid=1;
@@ -388,11 +482,12 @@ static int scene3(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_s
             f->paths[j]=(cc_path){0,n,f->type==3,xs+first*2,ys+first*2,(int32_t)ox,(int32_t)oy}; s->points+=n;
         }
         if(u32(p+32)) f->raster=b+u32(p+32);
+        if(show && w && f->count && !keep_seen(f,w,h,a)) { a->used=before; continue; }
         append(s,f);
     }
     return 1;
 }
-static int scene4(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_scene *s) {
+static int scene4(cc_str tile,int64_t ox,int64_t oy,int w,int h,unsigned show,cc_arena *a,cc_scene *s) {
     const uint8_t *b=tile.data; uint32_t nf=u32(b+8),np=u32(b+12),fo=u32(b+24),po=u32(b+28);
     if(ox<INT32_MIN+1073741824LL || ox>INT32_MAX-1073741824LL || oy<INT32_MIN+1073741824LL || oy>INT32_MAX-1073741824LL) return 0;
     const uint8_t *coords=b+po+np*4; cc_point *points=0;
@@ -408,8 +503,38 @@ static int scene4(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_s
             }
         }
     }
+    name_seen seen; if(show) memset(&seen,0,sizeof(seen));
+    uint64_t alone=0; uint32_t block=0,end=0;
     for(uint32_t i=0;i<nf;i++) {
         const uint8_t *p=b+fo+i*24;
+        if(show && !cc_style_shown(cc_ctile_style(p[0]),p[1],show&127)) continue;
+        if(i>=end && w && groups(p[0],p[1],show)) {
+            const size_t was=a->used; cc_feature *g=group_open(p[0],a); if(!g) return 0;
+            alone=0; block=i;
+            for(end=i;end<nf && end-i<GROUP;end++) {
+                const uint8_t *m=b+fo+end*24; if(m[0]!=p[0] || m[1]!=p[1]) break;
+                cc_point lo={(int32_t)ox+bound4(m,0),(int32_t)oy+bound4(m,1)},hi={(int32_t)ox+bound4(m,2),(int32_t)oy+bound4(m,3)};
+                if(hi.x<0 || lo.x>=w || hi.y<0 || lo.y>=h) continue;
+                const unsigned np0=(uint16_t)i16(m+8); if(!np0) continue;
+                const uint8_t *q=b+po+(size_t)(uint16_t)i16(m+6)*4;
+                for(unsigned j=0;j<np0;j++) {
+                    const unsigned at=(uint16_t)i16(q+j*4),n=(uint16_t)i16(q+j*4+2);
+                    const cc_path path=points?(cc_path){points+at,n,0,0,0,0,0}:(cc_path){0,n,0,coords+at*3,0,(int32_t)ox,(int32_t)oy};
+                    if(!j) {
+                        cc_point anchor={0,0};
+                        if(m[2]) { const uint8_t *v=b+u32(m+20); anchor=(cc_point){(int32_t)(ox+(int32_t)u32(v)),(int32_t)(oy+(int32_t)u32(v+4))}; }
+                        if(n && name_wanted(&seen,(uint16_t)i16(m+4),m[0],m[2],anchor,cc_path_point(&path,n/2),lo,hi,w,h,show)) {
+                            alone|=UINT64_C(1)<<(end-i); break;
+                        }
+                        group_bounds(g,lo,hi);
+                    }
+                    if(!group_path(g,path,w,h,a)) return 0;
+                    s->points+=n;
+                }
+            }
+            if(g->count) append(s,g); else a->used=was;
+        }
+        if(i<end && !(alone>>(i-block)&1)) continue;
         cc_point lo={(int32_t)ox+bound4(p,0),(int32_t)oy+bound4(p,1)},hi={(int32_t)ox+bound4(p,2),(int32_t)oy+bound4(p,3)};
         if(w && (hi.x<0 || lo.x>=w || hi.y<0 || lo.y>=h)) {
             if(!p[2] || p[1]==2) continue;
@@ -417,6 +542,7 @@ static int scene4(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_s
             int64_t ax=ox+(int32_t)u32(anchor),ay=oy+(int32_t)u32(anchor+4);
             if(ax<2 || ax>=w-2 || ay<4 || ay>=h-4) continue;
         }
+        const size_t before=a->used;
         cc_feature *f=cc_arena_alloc(a,sizeof(*f),_Alignof(cc_feature)); if(!f) return 0;
         memset(f,0,sizeof(*f)); f->type=p[1]; f->label_class=p[2]; f->style=cc_ctile_style(p[0]); f->terrain_feature=p[0]>=CT_CONTOUR; f->bounds_min=lo; f->bounds_max=hi; f->bounds_valid=1;
         if(p[2]) {
@@ -432,15 +558,16 @@ static int scene4(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_s
             f->paths[j]=points?(cc_path){points+first,n,f->type==3,0,0,0,0}:(cc_path){0,n,f->type==3,coords+first*3,0,(int32_t)ox,(int32_t)oy}; s->points+=n;
         }
         if(u32(p+16)) { f->raster=b+u32(p+16); f->raster_format=p[3]; }
+        if(show && w && f->count && !keep_seen(f,w,h,a)) { a->used=before; continue; }
         append(s,f);
     }
     return 1;
 }
-static int scene6(cc_str tile,int64_t ox,int64_t oy,int w,int h,cc_arena *a,cc_scene *s) {
+static int scene6(cc_str tile,int64_t ox,int64_t oy,int w,int h,unsigned show,cc_arena *a,cc_scene *s) {
     uint32_t ng=u32(tile.data+4),nc=u32(tile.data+8);
     cc_str g={tile.data+16,ng};
-    if(!expand(&g,a) || !(v4(g)?scene4(g,ox,oy,w,h,a,s):scene3(g,ox,oy,w,h,a,s))) return 0;
-    if(nc && !scene4((cc_str){tile.data+16+ng,nc},ox,oy,w,h,a,s)) return 0;
+    if(!expand(&g,a) || !(v4(g)?scene4(g,ox,oy,w,h,show,a,s):scene3(g,ox,oy,w,h,show,a,s))) return 0;
+    if(nc && !scene4((cc_str){tile.data+16+ng,nc},ox,oy,w,h,show,a,s)) return 0;
     const uint8_t *r=tile.data+16+ng+nc;
     if(!memcmp(r,"SH1\0",4) && r[6]==2) return 1;
     cc_terrain *t=cc_arena_alloc(a,sizeof(*t),_Alignof(cc_terrain)); if(!t) return 0;
@@ -462,10 +589,10 @@ int cc_ctile_tile_scene(cc_str tile,int64_t ox,int64_t oy,cc_arena *a,cc_scene *
     if(ox<INT32_MIN+1073741824LL || ox>INT32_MAX-1073741824LL ||
        oy<INT32_MIN+1073741824LL || oy>INT32_MAX-1073741824LL) return 0;
     if(zstd_tile(tile) && !cc_ctile_decode_tile(tile,a,&tile)) return 0;
-    if(v6(tile)) return validate6(tile) && scene6(tile,ox,oy,0,0,a,s);
+    if(v6(tile)) return validate6(tile) && scene6(tile,ox,oy,0,0,0,a,s);
     if(!expand(&tile,a)) return 0;
-    if(v4(tile)) return validate4(tile) && scene4(tile,ox,oy,0,0,a,s);
-    if(v3(tile)) return validate3(tile) && scene3(tile,ox,oy,0,0,a,s);
+    if(v4(tile)) return validate4(tile) && scene4(tile,ox,oy,0,0,0,a,s);
+    if(v3(tile)) return validate3(tile) && scene3(tile,ox,oy,0,0,0,a,s);
     cc_wire r=cc_wire_init(tile.data,tile.size); uint64_t n,v,strings;
     if(!native_var(&r,&n) || n>tile.size) return 0;
     strings=n;
@@ -599,7 +726,29 @@ int cc_ctile_decode_tile(cc_str tile,cc_arena *a,cc_str *out) {
 fail:
     a->used=mark; *out=(cc_str){0,0}; return 0;
 }
+/* Unpacks the tiles of a view into the decoded pool while the arena holds
+   nothing else, the largest first: a dense view has more than the pool takes,
+   and what is left over then needs the least room and time on top of the scene.
+   The same ones stay in the pool from one redraw to the next. */
+static void warm(const cc_ctile *f,unsigned z,int64_t x0,int64_t y0,int64_t x1,int64_t y1,cc_arena *a,cc_decoded_cache *cache) {
+    struct { uint64_t off; uint32_t len; } t[64]; unsigned n=0;
+    if((x1-x0+1)*(y1-y0+1)>64) return;
+    for(int64_t x=x0;x<=x1;x++) for(int64_t y=y0;y<=y1;y++) {
+        uint64_t off; uint32_t len;
+        if(cc_ctile_locate(f,z,(uint32_t)x,(uint32_t)y,&off,&len)!=1) continue;
+        unsigned at=n++;
+        for(;at && t[at-1].len<len;at--) t[at]=t[at-1];
+        t[at].off=off; t[at].len=len;
+    }
+    for(unsigned i=0;i<n;i++) {
+        const size_t at=a->used,full=cache->bypasses,fails=a->fails; cc_str tile;
+        const int ok=cc_ctile_source_tile(f,t[i].off,t[i].len,a,cache,&tile);
+        a->used=at; a->fails=fails;
+        if(!ok || cache->bypasses!=full) return;
+    }
+}
 int cc_ctile_scene_cached(const cc_ctile *f,unsigned z,int64_t left,int64_t top,int32_t cols,int32_t rows,cc_arena *a,cc_scene *s,cc_decoded_cache *cache) {
+    if(f->cellset) f->cellset->map.show=f->show;
     if(f->cellset) return cc_cellset_scene(f->cellset,z,left,top,cols,rows,a,s,cache);
     size_t mark=a->used; int64_t x0,y0,x1,y1,limit;
     if(cache) cc_decoded_cache_begin(cache);
@@ -625,6 +774,7 @@ int cc_ctile_scene_cached(const cc_ctile *f,unsigned z,int64_t left,int64_t top,
        hold is drawn from a coarser zoom and the rest are still tried in full. */
     cc_scene *part=cc_arena_alloc(a,sizeof(*part),_Alignof(cc_scene));
     if(!part) return 0;
+    if(f->source && cache) warm(f,z,x0,y0,x1,y1,a,cache);
     for(int64_t x=x0;x<=x1;x++) for(int64_t y=y0;y<=y1;y++) {
         size_t at=a->used,fails=a->fails; memset(part,0,sizeof(*part));
         int ok=cc_ctile_tile_window(f,z,(uint32_t)x,(uint32_t)y,x*256-left,y*256-top,cols*2,rows*4,a,cache,part);
@@ -641,6 +791,54 @@ int cc_ctile_scene_cached(const cc_ctile *f,unsigned z,int64_t left,int64_t top,
     }
     return 1;
 }
+static int within(const void *p,const uint8_t *lo,const uint8_t *hi) { return p && (const uint8_t*)p>=lo && (const uint8_t*)p<hi; }
+/* Copies what a picture's scene still points at in an unpacked tile, so the
+   tile can go: a view shows a corner of it, and none of its hidden classes.
+   Fills without their phase table take the general path. */
+static int take_out(cc_scene *s,const uint8_t *lo,const uint8_t *hi,cc_arena *a) {
+    for(unsigned k=0;k<16;k++) for(cc_feature *f=s->first[k];f;f=f->next) {
+        if(within(f->raster,lo,hi)) f->raster=0;
+        if(within(f->name.data,lo,hi)) {
+            uint8_t *n=cc_arena_alloc(a,f->name.size,1); if(!n) return 0;
+            memcpy(n,f->name.data,f->name.size); f->name.data=n;
+        }
+        for(size_t j=0;j<f->count;j++) {
+            cc_path *p=f->paths+j; if(!within(p->xs,lo,hi)) continue;
+            const size_t n=p->count*(p->ys?2:3); uint8_t *q=cc_arena_array(a,n,p->ys?2:1,1); if(!q) return 0;
+            memcpy(q,p->xs,n); p->xs=q;
+            if(p->ys) { memcpy(q+n,p->ys,n); p->ys=q+n; }
+        }
+    }
+    for(cc_terrain *t=s->terrain;t;t=t->next) if(within(t->runs,lo,hi)) { /* relief is the tail of its tile */
+        const size_t n=(size_t)(hi-t->runs); uint8_t *q=cc_arena_alloc(a,n,4); if(!q) return 0;
+        memcpy(q,t->runs,n); t->runs=q;
+    }
+    return 1;
+}
+/* A picture's tile the pool has no room for: unpacked at the arena's upper end
+   and left there only until its lines are copied out. Half of what is free is
+   for that, a dense tile gets more. -1: not one of those. */
+static int passing_tile(const cc_ctile *f,uint64_t off,uint32_t len,int64_t ox,int64_t oy,int32_t w,int32_t h,
+                        cc_arena *a,cc_decoded_cache *cache,cc_scene *s) {
+    const size_t mark=a->used,size=a->size; size_t half=0;
+    cc_arena top; cc_str tile; int have=0;
+    for(unsigned share=2;share<=8 && !have;share*=2) {
+        half=(a->used+(size-a->used)/share+15)&~(size_t)15;
+        if(half>=size) return -1;
+        cc_arena_init(&top,a->data+half,size-half);
+        have=cc_ctile_source_tile(f,off,len,&top,cache,&tile);
+    }
+    if(!have) return -1;
+    const uint8_t *lo=tile.data,*hi=lo+tile.size; const int here=within(lo,a->data+half,a->data+size);
+    if(here) a->size=half;
+    int ok=v6(tile)?scene6(tile,ox,oy,w,h,f->show,a,s):v4(tile)?scene4(tile,ox,oy,w,h,f->show,a,s):
+           v3(tile)?scene3(tile,ox,oy,w,h,f->show,a,s):-1;
+    if(ok==1 && here) ok=take_out(s,lo,hi,a);
+    a->size=size;
+    if(ok==1 && here && a->used+top.used>a->peak) a->peak=a->used+top.used;
+    if(ok<0) { a->used=mark; memset(s,0,sizeof(*s)); }
+    return ok;
+}
 int cc_ctile_tile_window(const cc_ctile *f,unsigned z,uint32_t x,uint32_t y,int64_t ox,int64_t oy,int32_t w,int32_t h,
                          cc_arena *a,cc_decoded_cache *cache,cc_scene *s) {
     cc_str tile; int found;
@@ -648,11 +846,15 @@ int cc_ctile_tile_window(const cc_ctile *f,unsigned z,uint32_t x,uint32_t y,int6
     if(f->source) {
         uint64_t off; uint32_t len;
         found=cc_ctile_locate(f,z,x,y,&off,&len);
+        if(found==1 && f->show && cache) {
+            const int ok=passing_tile(f,off,len,ox,oy,w,h,a,cache,s);
+            if(ok>=0) { if(cc_profiling) cc_profiling->ticks[CC_DECODE]+=cc_ticks()-stamp; return ok; }
+        }
         if(found==1 && !cc_ctile_source_tile(f,off,len,a,cache,&tile)) found=-1;
     } else found=cc_ctile_find(f,z,x,y,&tile);
     if(cc_profiling) { cc_profiling->ticks[CC_LOOKUP]+=cc_ticks()-stamp; stamp=cc_ticks(); }
     int ok=found<0?0:!found?2:(f->source || (cache?cc_decoded_cache_get(cache,tile,a,&tile):expand(&tile,a))) &&
-        (v6(tile)?scene6(tile,ox,oy,w,h,a,s):v4(tile)?scene4(tile,ox,oy,w,h,a,s):v3(tile)?scene3(tile,ox,oy,w,h,a,s):cc_ctile_tile_scene(tile,ox,oy,a,s));
+        (v6(tile)?scene6(tile,ox,oy,w,h,f->show,a,s):v4(tile)?scene4(tile,ox,oy,w,h,f->show,a,s):v3(tile)?scene3(tile,ox,oy,w,h,f->show,a,s):cc_ctile_tile_scene(tile,ox,oy,a,s));
     if(cc_profiling) cc_profiling->ticks[CC_DECODE]+=cc_ticks()-stamp;
     return ok;
 }

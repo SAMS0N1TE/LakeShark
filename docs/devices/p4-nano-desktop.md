@@ -36,12 +36,12 @@
 screen, mouse and keyboard over one USB cable.</p>
 
 <p align="center">
-  <img src="../screenshots/desktop/desk-p25-20261101.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
+  <img src="../screenshots/desktop/desk-p25-20261224.png" width="49%" alt="P25 in a desktop window, receiver health and signal" />
   <img src="../screenshots/desktop/studio-20261101.png" width="49%" alt="LakeShark Studio with an app running in the simulator" />
 </p>
 <p align="center">
   <img src="../screenshots/desktop/music-20261101b.gif" width="49%" alt="MUSIC playing on the desktop, meters and waterfall" />
-  <img src="../screenshots/desktop/focus-map-20261101.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
+  <img src="../screenshots/desktop/focus-map-20261224.png" width="49%" alt="Focused mode: MAP alone at the full frame rate" />
 </p>
 <p align="center">
   <img src="../screenshots/desktop/desk-dissect-20261205.png" width="98%" alt="DISSECT listening on 433.92 MHz: captures, envelope and decoded rows" />

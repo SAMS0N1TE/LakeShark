@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "ls_static_task.h"
 #include "sdkconfig.h"
 #include <stdlib.h>
 #endif
@@ -404,11 +405,13 @@ static void bench_task(void *arg)
 
 void p25_os4_nn_bench(void)
 {
+    static TaskHandle_t t;
     if (!s_bench_done) s_bench_done = xSemaphoreCreateBinaryStatic(&s_bench_done_buf);
-    TaskHandle_t t = xTaskCreateStaticPinnedToCore(bench_task, "nnbench", sizeof(s_bench_stack) / sizeof(StackType_t),
+    if (!ls_static_task_reap(&t, 0)) { printf("P25LR nnbench: the last one still runs\n"); return; }
+    xSemaphoreTake(s_bench_done, 0);
+    t = xTaskCreateStaticPinnedToCore(bench_task, "nnbench", sizeof(s_bench_stack) / sizeof(StackType_t),
                                                    NULL, 2, s_bench_stack, &s_bench_tcb, 0);
     if (!t) { printf("P25LR nnbench: no task\n"); return; }
-    xSemaphoreTake(s_bench_done, pdMS_TO_TICKS(30000));
-    vTaskDelete(t);
+    if (xSemaphoreTake(s_bench_done, pdMS_TO_TICKS(30000))) ls_static_task_reap(&t, 1000);
 }
 #endif

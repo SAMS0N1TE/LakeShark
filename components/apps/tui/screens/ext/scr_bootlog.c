@@ -16,6 +16,9 @@
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "ls_bootlog.h"
+#include "../../ls_slide.h"
+#include "../../ls_text.h"
+#include "scr_sq_kit.h"
 
 #define LINES_MAX 4096
 #define GUTTER 5
@@ -270,12 +273,107 @@ static void draw_strip(tui_surface *sf, tui_rect r)
         for (int i = a; i < b && worst != 'E'; i++)
             if (S.lvl[i] == 'E' || S.lvl[i] == 'W') worst = S.lvl[i];
         const bool in_view = S.n > 0 && a < S.top + S.rows && (b > S.top || a == S.top);
-        const uint8_t bg = in_view ? TUI_BLUE : TUI_BLACK;
+        const uint8_t bg = in_view && !ls_tui_is_square() ? TUI_BLUE : TUI_BLACK;
         const uint8_t fg = worst == 'E' ? (TUI_RED | TUI_BRIGHT) : worst == 'W' ? (TUI_YELLOW | TUI_BRIGHT)
                          : in_view ? (TUI_WHITE | TUI_BRIGHT) : LS_FAINT_FG;
         tui_put_char(sf, r, r.x, r.y + y, worst == 'E' ? '!' : worst == 'W' ? '*' : in_view ? '|' : ':',
                      TUI_ATTR(fg, bg));
     }
+}
+
+/* ------------------------------------------------------ a square face -- */
+
+/* The log without its brackets. A touched line opens where it stands, whole
+   and with the rows it needs; the errors are one key apart. */
+#define OPEN_ROWS 6
+static tui_rect s_sq_key[2], s_sq_tab[2];
+static int16_t s_sq_line[48];           /* which line a row of the glass shows */
+static void sq_first_problem(void)
+{
+    if (S.hit >= 0) return;
+    int warn = -1;
+    for (int i = 0; i < S.n; i++) {
+        if (S.lvl[i] == 'E') { S.hit = i; return; }
+        if (S.lvl[i] == 'W' && warn < 0) warn = i;
+    }
+    S.hit = warn;
+}
+/* "I (1310) codec: x" is 1.31 s and "codec: x". */
+static const char *sq_said(int i, char *at, size_t cap)
+{
+    const char *s = S.text + S.line[i], *end = strchr(s, ')');
+    at[0] = 0;
+    if (!s[0] || s[1] != ' ' || s[2] != '(' || !end) return s;
+    unsigned long ms = 0;
+    sscanf(s + 3, "%lu", &ms);
+    snprintf(at, cap, "%6.2f", ms / 1000.0);
+    return end + 1 + (end[1] == ' ');
+}
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    char t[64], l[OPEN_ROWS][64], at[12];
+    static const char *const BOOT[2] = {"THIS BOOT", "THE ONE BEFORE"};
+    snprintf(t, sizeof(t), "%d lines", S.n);
+    sq_tabs(sf, a, BOOT, 2, S.tab, t, s_sq_tab);
+    const int keys = a.y + a.h - 4;
+    if (S.n_err + S.n_warn) snprintf(t, sizeof(t), "%d bad, %d warnings", S.n_err, S.n_warn);
+    else snprintf(t, sizeof(t), S.n ? "nothing went wrong" : "nothing to read");
+    s_sq_key[0] = tui_rect_make(a.x + 1, keys, S.n ? 25 : a.w - 2, 4);
+    s_sq_key[1] = !S.n ? (tui_rect){0} : tui_rect_make(a.x + 27, keys, a.w - 28, 4);
+    sq_key(sf, a, s_sq_key[0], S.n ? "NEXT PROBLEM" : "THIS BOOT", S.n ? t : "what it has said so far", S.n_err ? TUI_RED : S.n_warn ? TUI_YELLOW : TUI_GREEN, false);
+    sq_key(sf, a, s_sq_key[1], "SAVE", S.tab ? "on the card" : !S.msg[0] ? "to the card" : (S.msg_attr & 7) == TUI_RED ? "no card" : "saved", TUI_CYAN, false);
+    S.body = tui_rect_make(a.x + 1, a.y + 3, a.w - 3, keys - a.y - 4);
+    sq_first_problem();
+    int open = 0;
+    if (S.hit >= 0 && S.hit < S.n) {
+        const char *s = sq_said(S.hit, at, sizeof(at));
+        open = ls_wrap_text(s, S.body.w - (at[0] ? 9 : 2), l[0], sizeof(l[0]), OPEN_ROWS);
+        if (open < 1) open = 1;
+    }
+    S.rows = S.body.h - (open > 1 ? open - 1 : 0);
+    ls_drag_scroll(&S.drag, S.body, 1, &S.top, S.n, S.rows);
+    clamp();
+    for (int r = 0; r < (int)(sizeof(s_sq_line) / sizeof(s_sq_line[0])); r++) s_sq_line[r] = -1;
+    if (!S.n) {
+        const char *why = S.tab ? "no log of it on the card" : "nothing logged yet";
+        tui_put_str(sf, a, a.x + (a.w - (int)strlen(why)) / 2, a.y + 8, why, SQ_INK(TUI_WHITE));
+        return;
+    }
+    for (int i = S.top, r = 0; i < S.n && r < S.body.h; i++) {
+        const char *s = sq_said(i, at, sizeof(at));
+        const bool on = i == S.hit;
+        const int tx = S.body.x + 1 + (at[0] ? 7 : 0), w = S.body.x + S.body.w - tx;
+        tui_put_str(sf, S.body, S.body.x + 1, S.body.y + r, at, LS_ATTR_DIM);
+        if (!on) {
+            tui_put_str(sf, S.body, tx, S.body.y + r, s, line_attr(S.lvl[i]));
+            if ((int)strlen(s) > w) tui_put_char(sf, S.body, tx + w - 1, S.body.y + r, '>', LS_ATTR_DIM);
+        }
+        for (int k = 0; k < (on ? open : 1) && r < S.body.h; k++, r++) {
+            if (r < (int)(sizeof(s_sq_line) / sizeof(s_sq_line[0]))) s_sq_line[r] = (int16_t)i;
+            if (!on) continue;
+            tui_put_str(sf, S.body, tx, S.body.y + r, l[k], SQ_BRIGHT(TUI_WHITE));
+            tui_put_char(sf, S.body, S.body.x, S.body.y + r, '|', line_attr(S.lvl[i]));
+        }
+    }
+    draw_strip(sf, tui_rect_make(a.x + a.w - 2, S.body.y, 1, S.body.h));
+}
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx) return false;
+    set_tab(!S.tab);
+    return true;
+}
+static bool sq_touch(int col, int row)
+{
+    for (int i = 0; i < 2; i++) if (tui_rect_contains(s_sq_tab[i], col, row)) { set_tab(i); return true; }
+    if (tui_rect_contains(s_sq_key[0], col, row)) { if (S.n) next_problem(); else if (S.tab) set_tab(0); else load(false); }
+    else if (tui_rect_contains(s_sq_key[1], col, row)) save_card();
+    else if (tui_rect_contains(S.body, col, row)) {
+        const int r = row - S.body.y;
+        if (r < (int)(sizeof(s_sq_line) / sizeof(s_sq_line[0])) && s_sq_line[r] >= 0) S.hit = s_sq_line[r];
+    }
+    return true;
 }
 
 /* The boot before is on the card already, under its own name. */
@@ -296,6 +394,7 @@ static void draw(tui_surface *sf, tui_rect area)
         }
     }
 
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
     const ls_btn_t boots[] = {
         {.label = "THIS ONE", .key = 'c', .on = S.tab == 0},
         {.label = "BEFORE", .key = 'b', .on = S.tab == 1},
@@ -378,6 +477,7 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
     if (ls_drag_scroll_tap_is_lift(&S.drag)) return true;
+    if (ls_tui_is_square()) return sq_touch(col, row);
     const int button = ls_btn_hit(col, row);
     if (button < 0 || button > 1) return false;
     set_tab(button);
@@ -386,5 +486,5 @@ static bool touch(int col, int row)
 
 const ls_tui_screen_t ls_scr_bootlog = {
     .name = "BOOT LOG",
-    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
+    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch, .swipe = swipe,
 };

@@ -126,6 +126,11 @@ void party_io_lock(void)
     xSemaphoreTake(mutex, portMAX_DELAY);
 }
 void party_io_unlock(void) { if (s_mutex) xSemaphoreGive(s_mutex); }
+void party_io_end(void)
+{
+    if (s_mutex) vSemaphoreDelete(s_mutex);
+    s_mutex = NULL;
+}
 
 static void worker(void *arg)
 {

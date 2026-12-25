@@ -5,6 +5,7 @@
 #include "ls_tx_unlock.h"
 #include "ls_mesh.h"
 #include "ls_radios.h"
+#include "w16_lora.h"
 #include "ls_mesh_pacing.h"
 #include "ls_tshare.h"
 
@@ -58,6 +59,8 @@ extern "C" {
 #include "ls_gauge.h"
 #include "ls_rlog.h"
 #include "ls_nodes.h"
+#include "ls_observation.h"
+#include "../apps/tui/geo/ls_geo.h"
 #include "ls_track.h"
 #include "ls_track_log.h"
 }
@@ -183,7 +186,22 @@ static ls_radio_t *mesh_radio(void)
     ls_radio_t *r = ls_radio_for_job(LS_RADIO_JOB_MESHCORE);
     return r ? r : ls_radio_main();
 }
-static const ls_radio_lora_t *ML(void) { return ls_radio_lora(mesh_radio()); }
+/* A W16 on the USB port, on a board with no LoRa part: it listens, never sends. */
+#if defined(LS_TV_RX_USB) && LS_TV_RX_USB
+static const ls_radio_lora_t *W16(void) { return ls_w16_lora(); }
+#else
+static const ls_radio_lora_t *W16(void) { return nullptr; }
+#endif
+static const ls_radio_lora_t *ML(void) { const ls_radio_lora_t *w = W16(); return w ? w : ls_radio_lora(mesh_radio()); }
+extern "C" bool ls_mesh_listen_only(void) { return W16() != nullptr; }
+/* MeshCore and Meshtastic nodes always send a checksum. A packet that says it
+   has none went through the chip unchecked, so it is noise or damage: it counts
+   as a bad one and goes no further. */
+static int mesh_poll(uint8_t *buf, size_t max, float *rssi, float *snr)
+{
+    const int n = ML()->poll(buf, max, rssi, snr);
+    return n > 0 && ML()->rx_no_crc && ML()->rx_no_crc() ? -1 : n;
+}
 static bool radio_away(void)
 {
     ls_radio_t *r = mesh_radio();
@@ -583,10 +601,9 @@ class LsRng : public mesh::RNG {
 public:
     void random(uint8_t *dest, size_t sz) override
     {
-        /* esp_fill_random draws from the hardware RNG, which on the P4 is
-           only truly random once RF or the ADC is running. The SX1262 is up
-           by the time this is used, and this is a mesh node's key material,
-           so it matters. */
+        /* This makes the node's identity key. The P4's generator alone does
+           not promise enough for that: core/ls_random.h mixes in noise read at
+           boot, for every caller. */
         esp_fill_random(dest, sz);
     }
 };
@@ -771,7 +788,7 @@ public:
         if (now < _poll_due) return 0;
         _poll_due = now + (int64_t)ms * 1000;
         float rssi = 0, snr = 0;
-        int n = ML()->poll(bytes, (size_t)sz, &rssi, &snr);
+        int n = mesh_poll(bytes, (size_t)sz, &rssi, &snr);
         if (n > 0) {
             _rssi = rssi; _snr = snr; _rx++;
             note_event(LS_MESH_EV_RX, NULL, rssi, snr, (uint16_t)n);
@@ -876,7 +893,7 @@ static LsRadio *s_radio;
 static void share_fetch(share_box_t *b)
 {
     float rssi = 0, snr = 0;
-    const int n = ML()->poll(b->buf, sizeof(b->buf) - 1, &rssi, &snr);
+    const int n = mesh_poll(b->buf, sizeof(b->buf) - 1, &rssi, &snr);
     ls_tshare_got(&b->s, n);
     if (n == 0) (void)ML()->receive();
     if (n <= 0) return;
@@ -973,6 +990,18 @@ public:
         float snr  = packet ? packet->getSNR() : 0.0f;
         float rssi = s_radio ? s_radio->getLastRSSI() : 0.0f;
         note_peer(id, hex, &adv, rssi, snr);
+#ifdef ESP_PLATFORM
+        if (adv.isValid() && adv.hasLatLon() && adv.getLat()>=-90000000 && adv.getLat()<=90000000 &&
+            adv.getLon()>=-180000000 && adv.getLon()<=180000000) {
+            lap_observation_t r = {};
+            r.size=sizeof(r); r.version=1; r.source=LAP_OBS_MC; r.metric=LAP_OBS_FIX;
+            r.reporter=ls_node_id_from_hex(hex); r.seq=timestamp;
+            r.flags=LAP_OBS_LOCATED|LAP_OBS_UNVERIFIED;
+            r.lat_e7=adv.getLat()*10; r.lon_e7=adv.getLon()*10;
+            snprintf(r.name,sizeof(r.name),"%.11s",adv.hasName()?adv.getName():hex);
+            ls_obs_put(&r,(uint32_t)(esp_timer_get_time()/1000));
+        }
+#endif
         nodes_feed(peer_index(hex), true, packet ? (packet->isRouteFlood() ? packet->getPathHashCount() : 0) : -1);
         if (packet && packet->isRouteFlood())
             inspect_route_save(hex, packet->path, packet->path_len, true);
@@ -1005,6 +1034,14 @@ public:
                 pkt->path_len > bytes / width) return ACTION_RELEASE;
         }
         check_own_echo(pkt);
+#if defined(ESP_PLATFORM) && (CONFIG_LS_BOARD_T_DISPLAY_P4 || CONFIG_LS_PANEL_RUNTIME)
+        if(pkt && s_radio) {
+            const unsigned band=s_mesh_lora_cfg.freq_hz/100000;
+            const unsigned via=pkt->getPathHashCount()!=0;
+            ls_geo_feed(GEO_SERIES(via?GEO_RELAY:GEO_MESH,0,band),0,0,s_radio->getLastRSSI(),GEO_LISTENER);
+            ls_geo_feed(GEO_SERIES(GEO_SNR,via,band),0,0,pkt->getSNR(),GEO_LISTENER);
+        }
+#endif
         /* Say what arrived, before the stack decides what to do with
            it. A frame that passes CRC and then vanishes is the hardest thing
            to diagnose from the outside - "rx=3, peers=0" says something was
@@ -2463,7 +2500,7 @@ extern "C" void ls_mesh_set_tx(bool on)
         mesh_call([&]() -> int { ls_mesh_set_tx(on); return 0; });
         return;
     }
-    if (s_radio) s_radio->setTxEnabled(on && !s_stop);
+    if (s_radio) s_radio->setTxEnabled(on && !s_stop && !W16());
 }
 
 extern "C" bool ls_mesh_tx_enabled(void)
@@ -2473,12 +2510,35 @@ extern "C" bool ls_mesh_tx_enabled(void)
 
 static portMUX_TYPE s_stats_lock = portMUX_INITIALIZER_UNLOCKED;
 static ls_mesh_stats_t s_stats_pub;
+static MESH_TABLE ls_mesh_peer_t s_peer_pub[LS_MESH_MAX_PEERS];
+static int s_peer_pub_count;
+static bool s_peer_requested, s_peer_copy;
+
+extern "C" int ls_mesh_peers_snapshot(ls_mesh_peer_t *out, int max)
+{
+    if (!out || max <= 0 || s_stop || !s_task) return 0;
+    __atomic_store_n(&s_peer_requested, true, __ATOMIC_RELEASE);
+    if (__atomic_test_and_set(&s_peer_copy, __ATOMIC_ACQUIRE)) return -1;
+    int n = __atomic_load_n(&s_peer_pub_count, __ATOMIC_ACQUIRE);
+    if (n > max) n = max;
+    memcpy(out, s_peer_pub, n * sizeof(*out));
+    __atomic_clear(&s_peer_copy, __ATOMIC_RELEASE);
+    return n;
+}
 
 static void mesh_stats_fill(ls_mesh_stats_t *out);
 
 /* Owner only: what other tasks read. */
 static void mesh_stats_publish()
 {
+    /* Publish on demand, on the owner task. Neither side spins and the
+       PSRAM copy never runs with interrupts disabled. */
+    if (__atomic_load_n(&s_peer_requested, __ATOMIC_ACQUIRE) &&
+        !__atomic_test_and_set(&s_peer_copy, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_peer_requested, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_peer_pub_count, ls_mesh_peers(s_peer_pub, LS_MESH_MAX_PEERS), __ATOMIC_RELEASE);
+        __atomic_clear(&s_peer_copy, __ATOMIC_RELEASE);
+    }
     ls_mesh_stats_t st;
     mesh_stats_fill(&st);
     portENTER_CRITICAL(&s_stats_lock);
@@ -2488,6 +2548,7 @@ static void mesh_stats_publish()
 
 static void mesh_stats_clear()
 {
+    __atomic_store_n(&s_peer_pub_count, 0, __ATOMIC_RELEASE);
     portENTER_CRITICAL(&s_stats_lock);
     memset(&s_stats_pub, 0, sizeof(s_stats_pub));
     portEXIT_CRITICAL(&s_stats_lock);
@@ -3389,12 +3450,14 @@ extern "C" esp_err_t ls_mesh_telem_allow(const char *, bool) { return ESP_ERR_NO
 extern "C" esp_err_t ls_mesh_start(void) { return ESP_ERR_NOT_SUPPORTED; }
 extern "C" esp_err_t ls_mesh_stop(void) { return ESP_OK; }
 extern "C" bool ls_mesh_running(void) { return false; }
+extern "C" bool ls_mesh_listen_only(void) { return false; }
 extern "C" void ls_mesh_set_tx(bool on) { (void)on; }
 extern "C" bool ls_mesh_tx_enabled(void) { return false; }
 extern "C" void ls_mesh_get_stats(ls_mesh_stats_t *o) { if (o) memset(o, 0, sizeof(*o)); }
 extern "C" esp_err_t ls_mesh_advertise(void) { return ESP_ERR_NOT_SUPPORTED; }
 
 extern "C" int ls_mesh_peers(ls_mesh_peer_t *o, int m) { (void)o; (void)m; return 0; }
+extern "C" int ls_mesh_peers_snapshot(ls_mesh_peer_t *, int) { return 0; }
 extern "C" esp_err_t ls_mesh_add_contact(const char *h, const char *n)
 { (void)h; (void)n; return ESP_ERR_NOT_SUPPORTED; }
 extern "C" int ls_mesh_messages(ls_mesh_msg_t *o, int m) { (void)o; (void)m; return 0; }

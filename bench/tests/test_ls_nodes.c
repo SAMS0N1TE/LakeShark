@@ -76,10 +76,10 @@ static ls_node_t mt(uint32_t num, const char *name, const char *shrt, double lat
 LS_CASE(both_networks_in_one_table_newest_first)
 {
     reset(1765000000u);
-    ls_node_t a = mc(0x1122334455667788ull, "tbeam-mc", 42.70, -71.40);
+    ls_node_t a = mc(0x1122334455667788ull, "tbeam-mc", 40.1300, -73.5094);
     ls_nodes_heard(&a);
     step(5);
-    ls_node_t b = mt(0xA1B2C3D4u, "heltec-mt", "HLT", 42.71, -71.41);
+    ls_node_t b = mt(0xA1B2C3D4u, "heltec-mt", "HLT", 40.1404, -73.5194);
     ls_nodes_heard(&b);
     step(5);
     ls_node_t c;
@@ -167,8 +167,8 @@ LS_CASE(nodes_heard_without_a_clock_age_by_uptime)
 LS_CASE(save_and_reload_keeps_both_networks_links_and_favourites)
 {
     reset(1765000000u);
-    ls_node_t a = mc(0xAAAAull, "tbeam-mc", 42.70, -71.40);
-    ls_node_t b = mt(0xBBBBu, "heltec-mt", "HLT", 42.71, -71.41);
+    ls_node_t a = mc(0xAAAAull, "tbeam-mc", 40.1300, -73.5094);
+    ls_node_t b = mt(0xBBBBu, "heltec-mt", "HLT", 40.1404, -73.5194);
     ls_nodes_heard(&a);
     step(2);
     ls_nodes_heard(&b);
@@ -195,7 +195,7 @@ LS_CASE(save_and_reload_keeps_both_networks_links_and_favourites)
     LS_CHECK(ls_nodes_get(LS_NODE_NET_MESHTASTIC, 0xBBBBull, &g));
     LS_EQ_STR("HLT", g.short_name);
     LS_EQ_INT(LS_NODE_NET_MESHCORE, g.link_net);
-    LS_EQ_INT(427100000, g.lat_e7);
+    LS_EQ_INT(401404000, g.lat_e7);
     LS_EQ_INT(120, g.alt_m);
     ls_node_t out[4];
     LS_EQ_INT(2, ls_nodes_copy(out, 4, LS_NODE_F_POS));
@@ -349,7 +349,7 @@ LS_CASE(extnode_put_is_a_shim_and_waypoints_stay_marks)
     snprintf(n.name, sizeof(n.name), "Heltec V3");
     snprintf(n.short_name, sizeof(n.short_name), "HV3");
     n.lat = 42.5;
-    n.lon = -71.25;
+    n.lon = -73.3594;
     n.has_pos = true;
     n.rssi_tenths = -950;
     n.snr_tenths = 40;
@@ -371,7 +371,7 @@ LS_CASE(extnode_put_is_a_shim_and_waypoints_stay_marks)
     LS_CHECK(ls_nodes_get(LS_NODE_NET_MESHTASTIC, 0xDEADBEEFu, &g));
     LS_EQ_STR("Heltec V3", g.name);
     LS_EQ_INT(425000000, g.lat_e7);
-    LS_EQ_INT(-712500000, g.lon_e7);
+    LS_EQ_INT(-733594000, g.lon_e7);
     LS_EQ_INT(2, g.hops);
     LS_EQ_INT(0, g.via);
     LS_EQ_INT(LS_NODE_SRC_APP, g.src);
@@ -414,8 +414,8 @@ LS_CASE(lap_node_put_keeps_saved_apart_and_forgets)
     m.id = 0x11223344u;
     snprintf(m.name, sizeof(m.name), "Lake Base");
     m.flags = LAP_NODE_POS | LAP_NODE_SAVED;
-    m.lat = 43.44;
-    m.lon = -71.65;
+    m.lat = 28.5355;
+    m.lon = -81.3822;
     m.hops = 0xFF;
     m.rssi_tenths = m.snr_tenths = INT16_MIN;
     m.heard_unix = 1800000000u - 7200u;
@@ -441,7 +441,7 @@ LS_CASE(lap_node_put_keeps_saved_apart_and_forgets)
     LS_EQ_INT(LAP_RX_EINVAL, lap_node_put(&m));
     m.size = sizeof(m);
     step(5);
-    ls_node_t c = mc(0x0102030405060708ull, "Ridge", 43.4, -71.6);
+    ls_node_t c = mc(0x0102030405060708ull, "Ridge", 28.4955, -81.3409);
     ls_nodes_heard(&c);
     struct { lap_node_t n; uint8_t extra[16]; } rows[4];
     memset(rows, 0xAA, sizeof(rows));
@@ -449,7 +449,7 @@ LS_CASE(lap_node_put_keeps_saved_apart_and_forgets)
     LS_EQ_INT(LAP_NET_MESHCORE, rows[0].n.net);
     LS_EQ_INT(LAP_NET_MESHTASTIC, rows[1].n.net);
     LS_EQ_UINT(0xAA, rows[0].extra[0]);
-    LS_CHECK(fabs(rows[1].n.lat - 43.44) < 1e-6);
+    LS_CHECK(fabs(rows[1].n.lat - 28.5355) < 1e-6);
     LS_EQ_STR("Lake Base", rows[1].n.name);
     LS_EQ_INT(LAP_RX_EINVAL, lap_nodes(&rows[0].n, 4, sizeof(lap_node_t) - 1, 0));
     m.flags = LAP_NODE_FORGET;

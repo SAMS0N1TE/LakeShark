@@ -5,6 +5,11 @@ typedef enum { CALL_P25, CALL_FM, CALL_P25_P2, CALL_DMR, CALL_INPUTS } call_inpu
 /* Appended, never reordered: the stored keys are "opt<index>". */
 typedef enum { CALL_OPT_P25, CALL_OPT_FM, CALL_OPT_MIN_MS, CALL_OPT_DAYS,
                CALL_OPT_FILTER, CALL_OPT_UTC_QUARTERS, CALL_OPT_DMR,
+               /* Keep a DMR call the Basic Privacy key descrambled. Off by
+                  default: the standing promise is that a call flagged
+                  encrypted is never written, and only an operator who set a
+                  key and heard speech come out can say this one is not. */
+               CALL_OPT_DMR_BP,
                CALL_OPTIONS } call_option_t;
 typedef struct {
     uint64_t total, free, archive;
@@ -21,6 +26,11 @@ bool call_archive_fm_saved_option(bool *enabled);
 /* Decoder-owned entry points: no filesystem access or waiting. */
 void call_archive_audio(call_input_t input, uint32_t hz, uint32_t tg,
                         uint32_t source, bool clear, const int16_t *pcm, unsigned n);
+/* How the audio that follows was come by, for the metadata of recordings
+ * opened from here on: true once a key had to be applied to it. Read when a
+ * recording opens, so a decoder sets it before the audio of a call, and it
+ * stays what it was set to until that decoder says otherwise. */
+void call_archive_descrambled(call_input_t input, bool on);
 void call_archive_gate(call_input_t input, uint32_t hz, bool open);
 void call_archive_end(call_input_t input, bool discard);
 int call_archive_option(call_option_t option);

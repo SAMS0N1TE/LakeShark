@@ -77,16 +77,8 @@ void ls_tui_status_brand(const char *tx, int unread, int width,
    text included, is blanked; pictures are left alone. */
 void ls_tui_cutout_runaround(tui_surface *sf, tui_rect hole);
 
-typedef struct {
-    const char *tail;      /* the fixed global-key reminder, never NULL */
-    int tail_x;            /* -1 when even the short tail does not fit  */
-    int hint_end_x;        /* exclusive: hint text must stop before this */
-} ls_tui_hint_layout_t;
-
-ls_tui_hint_layout_t ls_tui_hint_layout(int cols);
-
-/* How much of a hint string to draw, in characters. */
-
+/* How much of a line to draw in `width` characters: whole "KEY label" groups
+   first, then whole words. */
 int ls_tui_hint_fit(const char *hint, int width);
 
 #ifdef __cplusplus

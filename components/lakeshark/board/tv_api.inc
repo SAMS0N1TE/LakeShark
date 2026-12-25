@@ -95,6 +95,8 @@ esp_err_t tv_lab_start(tv_lab_band_t band,uint32_t freq_hz)
     if(err||!tv_running)tv_screen=false;
     else tv_amp(true);
     tv_ungate();
+    /* Refused for want of room: what it had got goes back to the other apps. */
+    if(err==ESP_ERR_NO_MEM)(void)tv_lab_release();
     return err?err:tv_running?ESP_OK:ESP_FAIL;
 }
 esp_err_t tv_lab_retune(tv_lab_band_t band,uint32_t freq_hz)
@@ -131,6 +133,11 @@ void tv_lab_stats(tv_lab_stats_t *out)
 
 void tv_lab_tape(tv_lab_tape_t *out){if(out){tv_gate();*out=tv_history;tv_ungate();}}
 uint32_t tv_lab_fixed_frames(void){return tv_repaired;}
+bool tv_lab_air(tv_lab_air_t *out){
+    tv_rx_counts_t rx;tv_rx_counts(&rx);
+    *out=rx.air;return rx.air.serial!=0;
+}
+void tv_lab_sorts(uint32_t out[TV_SORTS]){memcpy(out,tv_sorts,sizeof(tv_sorts));}
 uint32_t tv_lab_tune_ms(void){return tv_first_ms?tv_first_ms-tv_started:0;}
 /* TV's own mute. The board's mute is read live at every write: taken in
  * here, unmuting the board while TV played left it silent. */

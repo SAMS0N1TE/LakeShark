@@ -15,12 +15,16 @@
 #include "desk/ls_desk.h"
 #include "desk/ls_desk_priv.h"
 #include "desk/ls_desk_host.h"
+#include "esp_timer.h"
 
 #include <string.h>
+/* The NXDN page reads the tuned P25 frequency. */
+uint32_t s_tune_freq_hz;
 
 /* ---------------------------------------------------------------- stubs -- */
 
 static int s_cols = 160, s_rows = 45;
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial) { (void)cells; (void)src; (void)w; (void)h; (void)serial; return false; }
 void ls_tui_image_ring(tui_rect cells, const uint16_t *src, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) { (void)cells; (void)src; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial; }
@@ -187,6 +191,9 @@ static const char *lbl(int level, int row)
 #define LABEL_IS(level, row, want) LS_CHECK_MSG(!strcmp(lbl(level, row), want), "menu %d row %d is '%s', want '%s'", level, row, lbl(level, row), want)
 
 /* -------------------------------------------------------------- cases -- */
+
+/* The app runtime (ls_lap_api.c) is not in here; its clock is. */
+uint32_t lap_millis(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 LS_CASE(the_router_lays_out_in_a_window_and_its_hit_rects_move_with_it)
 {

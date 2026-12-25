@@ -9,9 +9,13 @@
 #include "ls_panel.h"
 #include "ls_mesh.h"
 bool ls_mesh_peer_at(int index, ls_mesh_peer_t *out) { (void)index; (void)out; return false; }
+bool ls_radios_who(const char *owner, const char **app) { (void)owner; (void)app; return false; }   /* SETTINGS > RADIO */
+bool ls_scr_files_show_path(const char *path, void (*done)(void)) { (void)path; (void)done; return true; }   /* LOCKER */
 #include "ls_theme.h"
 #include "p25_state.h"
 #include "radio_endpoint.h"
+size_t ls_radio_endpoint_count(void) { return 0; }
+ls_radio_err_t ls_radio_endpoint_info(size_t index, ls_radio_endpoint_info_t *out) { (void)index; (void)out; return LS_RADIO_ERR_UNAVAILABLE; }
 #include "apps/p25/p25_spectrum.h"
 #include "apps/rec/rec_state.h"
 #include "ls_experiments.h"
@@ -27,13 +31,16 @@ void ls_shim_gauge(const ls_gauge_t *g);
 #include <string.h>
 
 #include "ls_lora.h"
+#include "ls_wireless.h"
 /* An SX1262: the SUB-GHZ sweep list is the 150-960 MHz one. */
+void ls_wireless_get(ls_wireless_snapshot_t *out) { memset(out, 0, sizeof(*out)); }
 uint32_t ls_lora_caps(void) { return LS_LORA_CAP_LORA | LS_LORA_CAP_FSK | LS_LORA_CAP_RSSI_INST; }
 
 /* ---------------------------------------------------------- panel stub -- */
 
 #define NATIVE_W 568
 #define NATIVE_H 1232
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 static uint16_t g_fb[NATIVE_W * NATIVE_H];
 
 bool ls_panel_fb(ls_panel_fb_t *out)
@@ -312,6 +319,8 @@ static void sensor_pixels(const char *name, bool wide)
     fclose(f);
 }
 
+void sensor_fixture_heard(const lr433_msg_t *m);
+void sensor_fixture_quiet(void);
 LS_CASE(sensor_history_list_detail_options_and_touch_render)
 {
     extern const ls_tui_screen_t ls_scr_experiments;
@@ -321,71 +330,68 @@ LS_CASE(sensor_history_list_detail_options_and_touch_render)
     lr433_history_start();
     lr433_msg_t m = { .proto = LR433_P_ACURITE_TOWER, .channel = 1, .battery_ok = 1,
         .humidity = 62, .kpa = NAN, .rain_mm = NAN, .wind_ms = NAN };
-    strcpy(m.id, "001");
-    for (int i = 0; i < 48; i++) { m.temp_c = -18 + 0.12f * i + sinf(i * .45f); lr433_history_receive(&m); }
-    uint8_t order[SH_SENSORS]; LS_CHECK(lr433_history_list(order) > 0);
-    lr433_history_options(order[0]); lr433_history_name("FREEZER");
+    strcpy(m.id, "001"); sensor_fixture_quiet();
+    for (int i = 0; i < 48; i++) { m.temp_c = -18 + 0.12f * i + sinf(i * .45f); sensor_fixture_heard(&m); }
+    uint8_t order[SH_SENSORS]; const int kept = lr433_history_list(order);
+    static sh_sensor_t one;
+    int slot = -1;
+    for (int i = 0; i < kept; i++) if (lr433_history_copy(order[i], &one) && !strcmp(one.id, "001")) slot = order[i];
+    LS_CHECK(slot >= 0);
+    lr433_history_options(slot); lr433_history_name("FREEZER");
     for (int wide = 0; wide < 2; wide++) {
         LS_CHECK(ls_tui_begin(wide ? 1232 : 568, wide ? 568 : 1232));
         ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_experiments));
-        for (int i = 0; i < ls_exp_count(); i++) {
-            const ls_experiment_t *e = ls_exp_at(i);
-            if (!strcmp(e->id, "lr433")) break;
-            ls_scr_experiments.key(LS_TK_RIGHT, 0);   /* tiles: RIGHT is the next trial */
-        }
         ls_scr_experiments.key(LS_TK_ENTER, 0); frame(2);
-        LS_CHECK(grid_has("SENSORS"));
-        ls_scr_experiments.key(LS_TK_CHAR, 'h'); frame(2);
-        LS_CHECK(grid_has("FREEZER")); sensor_pixels("list", wide);
-        ls_scr_experiments.key(LS_TK_ENTER, 0); frame(3);
-        LS_CHECK(grid_has("MIN")); LS_CHECK(grid_has("TREND")); sensor_pixels("graph", wide);
+        LS_CHECK(grid_has("HEARD NEARBY")); LS_CHECK(grid_has("001")); sensor_pixels("list", wide);
+        ls_scr_experiments.key(LS_TK_CHAR, 'e'); frame(3);
+        LS_CHECK(grid_has("FREEZER")); LS_CHECK(grid_has("WHAT IT HAS SAID"));
+        LS_CHECK(grid_has("LOW")); LS_CHECK(grid_has("MOVED")); sensor_pixels("graph", wide);
         ls_scr_experiments.key(LS_TK_CHAR, 'o'); frame(2);
         LS_CHECK(grid_has("NAME")); LS_CHECK(grid_has("THRESHOLD")); sensor_pixels("options", wide);
         LS_CHECK(!grid_has("RTL-SDR"));
         ls_opt_close();
         ls_scr_experiments.key(LS_TK_ESC, 0); frame(2);
+        LS_CHECK(!grid_has("WHAT IT HAS SAID"));
         /* The row chosen by the keyboard opens through its real touch hit. */
-        bool opened = false;
         int cols, rows; ls_tui_geometry(&cols, &rows, NULL, NULL);
-        for (int y = 0; y < rows; y++) if (row_has(y, "FREEZER")) {
-            ls_scr_experiments.touch(cols / 2, y); frame(2); opened = grid_has("MIN"); break;
+        for (int y = 0; y < rows; y++) if (row_has(y, "001 ch 1")) {
+            char text[200]; row_text(y, text, sizeof(text));      /* sideways the list is one column of two */
+            ls_scr_experiments.touch((int)(strstr(text, "001 ch 1") - text), y); frame(2); break;
         }
-        LS_CHECK(opened);
-        ls_scr_experiments.key(LS_TK_ESC, 0);
+        LS_CHECK(grid_has("WHAT IT HAS SAID"));
         ls_scr_experiments.key(LS_TK_ESC, 0);
         ls_scr_experiments.key(LS_TK_ESC, 0);
         ls_tui_end();
     }
 }
 
-LS_CASE(sensor_history_touch_pages_keep_key_selection)
+LS_CASE(sensor_list_scrolls_by_key_and_keeps_the_chosen_one_in_view)
 {
     extern const ls_tui_screen_t ls_scr_experiments;
     register_once(); ls_tui_screen_register(&ls_scr_experiments);
-    ls_exp_register_builtin(); lr433_history_start();
+    ls_exp_register_builtin(); lr433_history_start(); sensor_fixture_quiet();
     lr433_msg_t m = { .proto = LR433_P_ACURITE_TOWER, .channel = 1, .battery_ok = 1,
         .temp_c = 12, .humidity = 62, .kpa = NAN, .rain_mm = NAN, .wind_ms = NAN };
     for (int i = 0; i < 24; ++i) {
-        snprintf(m.id,sizeof(m.id),"page-%02d",i); lr433_history_receive(&m);
+        snprintf(m.id,sizeof(m.id),"page-%02d",i); sensor_fixture_heard(&m);
     }
     LS_CHECK(ls_tui_begin(1232,568));
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_experiments));
     ls_scr_experiments.key(LS_TK_ENTER,0); frame(2);
-    ls_scr_experiments.key(LS_TK_CHAR,'h'); frame(2);
-    int cols, rows, page_y = -1; ls_tui_geometry(&cols,&rows,NULL,NULL);
-    for (int y = 0; y < rows; ++y) if (row_has(y,"[PAGE DOWN]")) page_y = y;
-    LS_CHECK(page_y >= 0);
-    if (page_y >= 0) {
-        ls_scr_experiments.touch(cols*3/4,page_y); frame(2);
-        LS_CHECK(!grid_has("page-00")); sensor_pixels("page-two",true);
-        ls_scr_experiments.key(LS_TK_UP,0); frame(2);
-        LS_CHECK(grid_has("page-00"));
-        ls_scr_experiments.touch(cols*3/4,page_y); frame(2);
-        ls_scr_experiments.touch(5,page_y); frame(2);
-        LS_CHECK(grid_has("page-00"));
-    }
-    ls_scr_experiments.key(LS_TK_ESC,0); ls_scr_experiments.key(LS_TK_ESC,0);
-    ls_scr_experiments.key(LS_TK_ESC,0); ls_tui_end();
+    LS_CHECK(grid_has("page-")); LS_CHECK(!(grid_has("page-00") && grid_has("page-23")));
+    for (int i = 0; i < 40; ++i) ls_scr_experiments.key(LS_TK_UP,0);
+    frame(2);
+    char first[8] = "", id[8];
+    for (int i = 0; i < 24; ++i) { snprintf(id,sizeof(id),"page-%02d",i); if (grid_has(id)) { strcpy(first,id); break; } }
+    LS_CHECK(first[0]);
+    for (int i = 0; i < 40; ++i) ls_scr_experiments.key(LS_TK_DOWN,0);
+    frame(2);
+    LS_CHECK(grid_has("page-") || grid_has("001"));
+    LS_CHECK(!grid_has(first)); sensor_pixels("page-two",true);
+    for (int i = 0; i < 40; ++i) ls_scr_experiments.key(LS_TK_UP,0);
+    frame(2);
+    LS_CHECK(grid_has(first));
+    ls_scr_experiments.key(LS_TK_ESC,0); ls_scr_experiments.key(LS_TK_ESC,0); ls_tui_end();
 }
 
 LS_CASE(sensor_history_threshold_uses_haptics_without_audio_or_volume_change)
@@ -430,31 +436,25 @@ LS_CASE(landscape_renders_a_screen_worth_looking_at)
     printf("\n===== LANDSCAPE, P25 SIGNAL =====\n");
     ls_tui_dump();
 
-    /* Row 0 is the status bar, row 1 the tab strip, the last the hints. */
-    LS_CHECK_MSG(row_has(0, "LAKESHARK"), "no wordmark on the status row");
+    /* Row 0 is the status bar, whose wordmark is the way HOME, the rest the page. */
+    LS_CHECK_MSG(row_has(0, "< HOME"), "no way home on the status row");
     LS_CHECK_MSG(row_has(0, "KBD"), "the right status is missing");
-    LS_CHECK_MSG(row_has(1, "P25"), "the tab strip does not name P25");
-    LS_CHECK_MSG(row_has(1, "HOME"), "the tab strip does not name HOME");
+    LS_CHECK_MSG(!row_has(1, "HOME"), "a tab strip over a sideways page");
 
     int cols, rows;
     ls_tui_geometry(&cols, &rows, NULL, NULL);
-    LS_CHECK_MSG(row_has(rows - 1, "F10"), "no key hints on the last row");
+    LS_CHECK_MSG(!row_has(rows - 1, "F10"), "key names on the last row");
 
-    /* Landscape reaches the two top corners with the status row and
-       the two bottom ones with the hint row. Both keep their words out of
-       the corner cells - and on this panel there are corner cells to keep
-       out of, because a pad of zero would let this case prove nothing. */
-    const int worded[2] = { 0, rows - 1 };
-    for (int i = 0; i < 2; i++) {
-        const int r = worded[i], pad = ls_tui_corner_pad(r);
-        LS_CHECK_MSG(pad > 0,
-                     "row %d has no corner padding on a rounded panel", r);
-        char t[200];
-        row_text(r, t, sizeof(t));
-        for (int x = 0; x < pad; x++)
-            LS_CHECK_MSG(t[x] == ' ' && t[cols - 1 - x] == ' ',
-                         "a word in corner cell %d of row %d: '%s'", x, r, t);
-    }
+    /* Landscape reaches the two top corners with the status row, which keeps
+       its words out of the corner cells - and on this panel there are corner
+       cells to keep out of, because a pad of zero would let this case prove
+       nothing. */
+    const int pad = ls_tui_corner_pad(0);
+    LS_CHECK_MSG(pad > 0, "the status row has no corner padding on a rounded panel");
+    char t[200];
+    row_text(0, t, sizeof(t));
+    for (int x = 0; x < pad; x++)
+        LS_CHECK_MSG(t[x] == ' ' && t[cols - 1 - x] == ' ', "a word in corner cell %d: '%s'", x, t);
     ls_tui_end();
 }
 
@@ -647,8 +647,8 @@ LS_CASE(the_help_overlay_fits_the_screen_it_is_drawn_on)
     ls_tui_dump();
 
     bool found = false;
-    for (int y = 0; y < rows && !found; y++) found = row_has(y, "KEYS");
-    LS_CHECK_MSG(found, "the key list did not appear");
+    for (int y = 0; y < rows && !found; y++) found = row_has(y, "TAP HERE");
+    LS_CHECK_MSG(found, "the help did not appear");
 
     ls_tui_router_touch(1, 1);          /* close it */
     ls_tui_end();
@@ -669,8 +669,7 @@ static bool grid_has(const char *needle)
 
    The grid keeps its words out of the rounded corners; the bar behind those
    words has to run back out past them to the glass, or it reads as a border
-   that has been pulled inside a black frame. Two pieces, and both used to be
-   claimed for landscape only:
+   that has been pulled inside a black frame. Two pieces:
 
      - the END CAPS beside the bar's row, from the arc to where the words are
        allowed to start. These lie over real grid cells, which is why the
@@ -680,11 +679,11 @@ static bool grid_has(const char *needle)
        Filling the caps and not the strip above them leaves the bar floating
        a cell below the top edge, which is the same defect one axis over.
 
-   Portrait has no hint row - its last row belongs to whatever screen is up -
-   so only the top bar exists there. Everything this does NOT claim still has
+   Only the top bar exists: the last row belongs to whatever screen is up.
+   Everything this does NOT claim still has
    to be plain ground, including the invisible corners, so the two checks
    below catch it if this and paint_bar_ends ever drift apart. */
-static bool bar_pixel(int x,int y,int *which)
+static bool bar_end_pixel(int x,int y)
 {
     int cols,rows,cw,ch;ls_tui_geometry(&cols,&rows,&cw,&ch);
     const bool wide=ls_tui_is_wide();
@@ -696,47 +695,31 @@ static bool bar_pixel(int x,int y,int *which)
     const int ox=(sw-cols*cw)/2, oy=(sh-rows*ch)/2;
     const int radius=ls_tui_corner_radius();
 
-    for(int end=0;end<2;end++) {
-        if(end && !wide) continue;
-        const int row=end?rows-1:0;
-        /* The bar rows rasterise centred in the taller band painted for
-           them, so the words do not start at the row's nominal top. Derived
-           here independently of ls_tui.c on purpose: if the two ever drift
-           apart that is the bug this check exists to catch. */
-        const int below=sh-oy-rows*ch;
-        const int shift=end?below/2:-(oy/2);
-        const int top=oy+row*ch+shift, bottom=top+ch;
-        const int y0=end?oy+row*ch:0, y1=end?sh:oy+ch;
-        if(ly<y0 || ly>=y1) continue;
-        /* Past the arc is off the glass, and nothing paints there. */
-        const int inset=ls_tui_row_inset(ly,sh,radius);
-        if(lx<inset || lx>=sw-inset) return false;
-        /* Inside the bar's own row the words own the middle. */
-        if(ly>=top && ly<bottom) {
-            const int pad=ls_tui_corner_pad(row);
-            if(lx>=ox+pad*cw && lx<ox+(cols-pad)*cw) return false;
-        }
-        if(which)*which=end;
-        return true;
-    }
-    return false;
+    /* The status row rasterises centred in the taller band painted for it, so
+       the words do not start at the row's nominal top. Derived here
+       independently of ls_tui.c on purpose: if the two ever drift apart that
+       is the bug this check exists to catch. */
+    const int top=oy-oy/2, bottom=top+ch;
+    if(ly<0 || ly>=oy+ch) return false;
+    /* Past the arc is off the glass, and nothing paints there. */
+    const int inset=ls_tui_row_inset(ly,sh,radius);
+    if(lx<inset || lx>=sw-inset) return false;
+    /* Inside the bar's own row the words own the middle. */
+    const int pad=ls_tui_corner_pad(0);
+    return !(ly>=top && ly<bottom && lx>=ox+pad*cw && lx<ox+(cols-pad)*cw);
 }
-
-static bool bar_end_pixel(int x,int y){return bar_pixel(x,y,NULL);}
 
 static void check_bar_ends(void)
 {
     int checked=0,wrong=0;
     const ls_tui_theme_t *theme=ls_tui_active_theme();
     for(int y=0;y<NATIVE_H;y++) for(int x=0;x<NATIVE_W;x++) {
-        int end=0;
-        if(!bar_pixel(x,y,&end)) continue;
-        const uint16_t want=theme->palette[end?(TUI_BLACK|TUI_BRIGHT):TUI_CYAN];
+        if(!bar_end_pixel(x,y)) continue;
+        const uint16_t want=theme->palette[TUI_CYAN];
         checked++;
         if(g_fb[(size_t)y*NATIVE_W+x]!=want) wrong++;
     }
-    /* Portrait has one bar rather than two, so it claims fewer pixels - but
-       a posture that claimed none at all is exactly the bug, and a floor of
+    /* A posture that claimed none at all is exactly the bug, and a floor of
        zero would not have noticed it. */
     LS_CHECK_MSG(checked>500,"only %d chrome pixels outside the words",checked);
     LS_EQ_INT(wrong,0);
@@ -939,7 +922,7 @@ LS_CASE(the_blitter_keeps_the_chosen_theme_under_daylight)
 }
 
 /* Immersive pictures own the first and last rows, including pixels that
-   normally separate a centered status or hint label from the next row. */
+   normally separate a centered status label from the next row. */
 LS_CASE(immersive_image_uses_contiguous_rows_in_both_postures)
 {
     for (int posture = 0; posture < 3; ++posture) {
@@ -1152,6 +1135,7 @@ void audio_toggle_mute(void) {}
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 LS_CASE(all_braille_patterns_render_eight_unicode_dots_in_both_postures)
 {
@@ -1296,15 +1280,6 @@ LS_CASE(bar_end_caps_are_drawn_in_the_bar_colour_not_black)
             }
             LS_CHECK_MSG(black == 0, "%s screen %d: %d end-cap cells of the status row are not bar coloured",
                          wide ? "landscape" : "portrait", d, black);
-            if (wide) {
-                const int row = sf->h - 1, hp = ls_tui_corner_pad(row);
-                int off = 0;
-                for (int x = 0; x < sf->w; x++) {
-                    if (x >= hp && x < sf->w - hp) continue;
-                    if (TUI_ATTR_BG(sf->back[(size_t)row * sf->w + x].attr) != (TUI_BLACK | TUI_BRIGHT)) off++;
-                }
-                LS_CHECK_MSG(off == 0, "landscape screen %d: %d hint end-cap cells are not bar coloured", d, off);
-            }
         }
         ls_tui_end();
     }

@@ -8,8 +8,8 @@ masked=0
 for mode in ('smooth','braille'):
     for layout in ('portrait','landscape'):
         for z in (12,13):
-            env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=os.getenv('LSSIM_CTILE',str(core/'data/franklin_compact.ctile')),
-                     LSSIM_CARTO_CENTER='43.45,-71.65',LSSIM_CARTO_ZOOM=str(z))
+            env=dict(os.environ,LSSIM_CARTOCORE=mode,LSSIM_CTILE=os.getenv('LSSIM_CTILE',str(root/'data/sample_mini.ctile')),
+                     LSSIM_CARTO_CENTER='40.9105,-73.7594',LSSIM_CARTO_ZOOM=str(z))
             for home in (False,True):
                 name=f'overlay-labels-{mode}-{layout}-z{z}'+('-home' if home else '');bmp=out/(name+'.bmp')
                 args=[str(root/'bench/build/lssim.exe'),'map','-f','8','-d','-o',str(bmp)]
@@ -25,7 +25,7 @@ for mode in ('smooth','braille'):
                 # Minor names now share a quota and shorten at word boundaries.
                 # Keep at least one real water name, plus the strict
                 # complete-plate and collision audits above.
-                assert any(name in text for name in ('Winnipesaukee','Pemigewasset','Cate Brook')),text
+                assert any(name in text for name in ('New Rochelle','Larchmont','Pelham','City Island')),text
                 if home:assert 'HOME' in text and 'GPS WAIT' in text,text
                 (out/(name+'.txt')).write_text('\n'.join(line.rstrip() for line in text.splitlines())+'\n')
                 im=Image.open(bmp).convert('RGB')

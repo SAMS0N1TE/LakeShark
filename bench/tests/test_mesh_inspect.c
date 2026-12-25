@@ -370,18 +370,18 @@ LS_CASE(location_is_sent_only_when_the_caller_says_it_is_shared)
     ls_inspect_allow_set(&allow, peer, true);
     size_t plain = ls_inspect_answer(&allow, 0, peer, req_telem, 13, &me, -92, 6.5f, out, sizeof(out));
     LS_EQ_INT(plain, 23);
-    loc.has_loc = true; loc.lat_e6 = 43458200; loc.lon_e6 = -71651100;
+    loc.has_loc = true; loc.lat_e6 = 28553700; loc.lon_e6 = -81383100;
     uint8_t req2[13]; memcpy(req2, req_telem, 13); req2[0] = 43;
     size_t n = ls_inspect_answer(&allow, 60000, peer, req2, 13, &loc, -92, 6.5f, out, sizeof(out));
     LS_EQ_INT(n, plain + 11);
-    const uint8_t gps[] = {1,136, 0x06,0xA1,0x96, 0xF5,0x11,0x21, 0,0,0};
+    const uint8_t gps[] = {1,136, 0x04,0x5B,0x61, 0xF3,0x94,0xF9, 0,0,0};
     LS_CHECK(!memcmp(out + plain, gps, sizeof(gps)));
     ls_inspect_init(&t);
     ls_inspect_begin(&t, 0, 43, peer, LS_INSPECT_TELEMETRY, true);
     LS_CHECK(ls_inspect_telemetry(&t, 10, peer, out, n, -90, 4));
     LS_EQ_INT(t.result.field_count, 6);
-    LS_NEAR(t.result.fields[5].value, 43.4582f, 0.0001f);
-    LS_NEAR(t.result.fields[5].value2, -71.6511f, 0.0001f);
+    LS_NEAR(t.result.fields[5].value, 28.5537f, 0.0001f);
+    LS_NEAR(t.result.fields[5].value2, -81.3831f, 0.0001f);
 }
 LS_CASE(answers_are_rate_limited_and_repeat_tags_are_ignored)
 {

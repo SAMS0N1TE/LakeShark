@@ -84,6 +84,30 @@ static inline void pixels_render(const cc_planes *p,const cc_pixel_style *s,uint
     uint16_t solid[CC_INK_COUNT];
     for (unsigned k = 0; k < CC_INK_COUNT; k++) solid[k] = rgb565(s->rgb[k]);
     const uint16_t river = rgb565(s->river);
+    /* The unshaded full image has one set of priorities per 2x4 cell.
+       Read its planes once, including the exact edge and line masks. */
+    if (!previous && !relief) {
+        uint8_t bit[8];
+        for (int j = 0; j < 8; j++) bit[j] = cc_dot_bit(j & 1, j >> 1);
+        for (int y = 0; y < p->rows; y++) for (int x = 0; x < p->cols; x++) {
+            const size_t i = (size_t)y * p->cols + x;
+            uint16_t *row = out + (size_t)y * 4 * w + x * 2;
+            const uint8_t dots = p->dot_priority[i] >= p->fill_priority[i] ? p->dots[i] : 0;
+            const int edge = p->edges_mode != CC_EDGES_CRISP && p->coverage_ink[i] &&
+                             p->dot_priority[i] < p->coverage_priority[i];
+            const uint16_t bg = solid[edge ? p->coverage_bg[i] : p->fill[i]];
+            if (!dots && !edge) {
+                for (int j = 0; j < 4; j++) row[j*w] = row[j*w+1] = bg;
+                continue;
+            }
+            const uint8_t mask = edge ? p->coverage[i] : 0;
+            const uint16_t fg = edge ? solid[p->coverage_ink[i]] : bg;
+            const uint16_t line = !dots ? bg : p->ink[i] == CC_WATER ? river : solid[p->ink[i]];
+            for (int j = 0; j < 8; j++)
+                row[(j >> 1) * w + (j & 1)] = dots & bit[j] ? line : mask & bit[j] ? fg : bg;
+        }
+        return;
+    }
     for (int y = 0; y < h; y++) {
         uint16_t *row = out + (size_t)y * w;
         for (int x = 0; x < w; x++) {

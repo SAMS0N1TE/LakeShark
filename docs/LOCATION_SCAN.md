@@ -29,7 +29,7 @@ and radius can be per-channel fields or explicit command-line defaults.
 
 ```json
 {"channels": [
-  {"name": "Example P25", "frequency_hz": 154785000, "mode": "P25",
+  {"name": "Example P25", "frequency_hz": 155000000, "mode": "P25",
    "latitude": 0.0, "longitude": 0.0, "radius_km": 25, "zone": 0},
   {"name": "Example FM", "frequency_hz": 154400000, "mode": "NFM",
    "latitude": 0.0, "longitude": 0.0, "radius_km": 25, "zone": 0}

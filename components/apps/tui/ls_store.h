@@ -33,18 +33,20 @@ typedef enum {
     LS_ST_UPDATE,       /* the catalog has a newer one */
     LS_ST_NEEDS_FW,     /* min_firmware is newer than this firmware */
     LS_ST_BUILTIN,      /* the id is a built-in app's */
+    LS_ST_NOT_HERE,     /* it needs something this board's firmware does not have */
 } ls_store_state_t;
 
 typedef struct {
     char id[32], name[16], sub[32], ver[16], author[24];
     char minfw[16], cat[12], license[16], publisher[24];
-    char desc[200];
+    char desc[400];
     char credits[112];      /* third_party: "name (licence); ..." */
     char file[80];
     char art[6][11];        /* the app's own tile picture */
     char px[18][20];        /* its colour icon (icon_px): '0'-'f' a colour, '.' clear; px[0][0] 0 without */
     uint8_t sha[32];
     uint32_t size;
+    uint32_t hardware;      /* LAP_HW_* bits it cannot do without, 0 when the catalog does not say */
     uint8_t group;          /* LS_APP_GROUP_*: declared, else by caps/category */
     uint8_t caps;           /* LAP_CAP_* bits; 0xFF when the catalog does not say */
     uint8_t src;            /* 0 LakeShark, 1 community */
@@ -78,6 +80,8 @@ int  ls_store_find(const char *id);
 void ls_store_status(ls_store_status_t *out);
 
 /* State of entry i, and what is on the card (ver "" when not installed). */
+/* What a board lacks for an LS_ST_NOT_HERE app: "Bluetooth sending". */
+const char *ls_store_lacks(const ls_store_app_t *a);
 ls_store_state_t ls_store_state(int i, char *have, int cap);
 /* This firmware's version, as min_firmware is compared against it. */
 const char *ls_store_fw(void);

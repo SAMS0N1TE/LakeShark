@@ -4,20 +4,32 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('lap',ROOT/'app-sdk/lap.py')
 lap=importlib.util.module_from_spec(spec);spec.loader.exec_module(lap)
 INSPECT=Path(sys.argv.pop(1)).resolve()
-BUILD=Path(sys.argv.pop(1)).resolve()
-VERIFY=Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 else None
+BUILD=Path(tempfile.mkdtemp(prefix='ls-lap-sdk-'))      # its own: ctest runs the parts side by side
+VERIFY=Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 and not sys.argv[1].startswith('NativeSDK') else None
+
+def each(numbers,*command):
+    """One start of a checker for many mutants: a bool for each."""
+    numbers=list(numbers)
+    r=subprocess.run([str(c) for c in command],input='\n'.join(map(str,numbers)),capture_output=True,text=True)
+    assert r.returncode==0 and len(r.stdout.split())==len(numbers),(r.returncode,len(numbers),r.stdout[-200:],r.stderr)
+    return [x=='1' for x in r.stdout.split()]
 
 class NativeSDK(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.file=lap.build(ROOT/'bench/fixtures/lap',BUILD/'sdk-probe.lap')
         cls.data=cls.file.read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(BUILD,True)
 
     def test_exports(self):
         text=(ROOT/'components/apps/tui/ls_lap_exports.inc').read_text()
@@ -43,14 +55,14 @@ class NativeSDK(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
         self.assertEqual(r.stdout.splitlines(),['probe','PROBE','1.0'])
         # Header and section-table mutations must agree between implementations.
-        for pos in [*range(52),*range(int.from_bytes(self.data[32:36],'little'),len(self.data))]:
+        places=[*range(52),*range(int.from_bytes(self.data[32:36],'little'),len(self.data))]
+        exports=set((ROOT/'app-sdk/exports.txt').read_text().splitlines())
+        for pos,c_ok in zip(places,each(places,INSPECT,'--flip',self.file)):
             b=bytearray(self.data);b[pos]^=0xff
-            f=BUILD/'mutant.lap';f.write_bytes(b)
             try:
-                candidate=lap.Elf(b);candidate.check(set((ROOT/'app-sdk/exports.txt').read_text().splitlines()));py_ok=True
+                candidate=lap.Elf(b);candidate.check(exports);py_ok=True
             except (ValueError,UnicodeError,IndexError):py_ok=False
-            c=subprocess.run([str(INSPECT),str(f)],capture_output=True)
-            self.assertEqual(py_ok,c.returncode==0,f'offset {pos}: {c.stdout!r}')
+            self.assertEqual(py_ok,c_ok,f'offset {pos}')
 
     def test_relocations_and_compiler_helpers(self):
         e=lap.Elf(self.data);exports=set((ROOT/'app-sdk/exports.txt').read_text().splitlines());e.check(exports)
@@ -68,13 +80,13 @@ class NativeSDK(unittest.TestCase):
     def test_network_capability_and_example(self):
         f=lap.build(ROOT/'app-sdk/apps/tcp_probe',BUILD/'tcp_probe.lap')
         raw=f.read_bytes();e=lap.Elf(raw)
-        self.assertEqual((e.manifest['api_major'],e.manifest['api_minor']),(2,14))
+        self.assertEqual((e.manifest['api_major'],e.manifest['api_minor']),(2, 6))
         self.assertEqual(e.manifest['flags'],1)
         self.assertEqual(subprocess.run([str(INSPECT),str(f)],capture_output=True).returncode,0)
         offset=e.sections[e.names.index('.lap_app')][4]
         # MIC (bit 4) starts at API 2.4; unknown capability bits remain invalid.
         for major,minor,flags,valid in [(2,4,1,True),(2,3,1,True),(2,4,16,True),
-                                      (2,3,16,False),(2,4,128,False),(2,5,0,True),(2,6,0,True),(2,7,0,True),(2,8,0,True),(2,9,0,True),(2,10,0,True),(2,11,0,True),(2,12,0,True),(2,13,0,True),(2,14,0,True),(2,15,0,False),(2,0,0,True),
+                                      (2,3,16,False),(2,4,128,False),(2,5,0,True),(2,6,0,True),(2,7,0,True),(2,8,0,True),(2,9,0,True),(2,10,0,True),(2,11,0,True),(2,12,0,True),(2,13,0,True),(2,14,0,True),(2,15,0,True),(2,16,0,True),(2,17,0,True),(2,18,0,True),(2,19,0,True),(2,20,0,True),(2,21,0,True),(2,22,0,False),(2,0,0,True),
                                       (1,3,1,True),(1,2,1,False),(1,3,2,False)]:
             b=bytearray(raw);lap.struct.pack_into('<HH',b,offset+4,major,minor);b[offset+130]=flags
             path=BUILD/'network-manifest.lap';path.write_bytes(b)
@@ -115,9 +127,8 @@ class NativeSDK(unittest.TestCase):
         for pos in (100,len(raw)-8,len(raw)-6,len(raw)-1):
             mutant=bytearray(raw);mutant[pos]^=1;bad=BUILD/'bad-signature.lap';bad.write_bytes(mutant)
             self.assertNotEqual(subprocess.run([str(VERIFY),str(bad),str(pub)],capture_output=True).returncode,0)
-        for size in range(len(self.data)+1,len(raw)):
-            bad=BUILD/'bad-signature.lap';bad.write_bytes(raw[:size])
-            self.assertNotEqual(subprocess.run([str(VERIFY),str(bad),str(pub)],capture_output=True).returncode,0)
+        self.assertEqual(each([len(raw)],VERIFY,signed,pub,'--cut'),[True])
+        self.assertFalse(any(each(range(len(self.data)+1,len(raw)),VERIFY,signed,pub,'--cut')))
         wrong=ec.generate_private_key(ec.SECP256R1());pub.write_bytes(wrong.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
         self.assertNotEqual(subprocess.run([str(VERIFY),str(signed),str(pub)],capture_output=True).returncode,0)
 

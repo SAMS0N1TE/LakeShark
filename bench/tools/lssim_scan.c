@@ -192,6 +192,21 @@ void scan_engine_autosquelch(int margin)
 }
 int scan_engine_autosquelch_floor(void) { return autosq_floor; }
 
+/* No radio, so no stops, but for LSSIM_SCAN_STOPS=1 and the tests: made-up ones. */
+static scan_stop_t stops[SCAN_STOPS_MAX];
+static int stops_n;
+void lssim_scan_stops(const scan_stop_t *s, int n)
+{
+    stops_n = n > SCAN_STOPS_MAX ? SCAN_STOPS_MAX : n;
+    if (stops_n > 0) memcpy(stops, s, sizeof(*s) * (size_t)stops_n);
+}
+int scan_engine_stops(scan_stop_t *out, int max)
+{
+    int n = stops_n < max ? stops_n : max;
+    if (n > 0) memcpy(out, stops, sizeof(*out) * (size_t)n);
+    return n;
+}
+
 static int seek_dir;
 bool scan_engine_seek(uint32_t from, uint32_t step_hz, int dir, uint32_t low, uint32_t high)
 { (void)from; (void)step_hz; (void)low; (void)high; seek_dir=dir; active=true; return true; }

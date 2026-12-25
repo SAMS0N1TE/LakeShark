@@ -107,6 +107,7 @@ typedef struct {
     uint8_t last_head;      /* the heading state of the latest level */
     uint8_t why_out;        /* 0 filed, 1 heading, 2 walking, 3 held */
     bool frozen;            /* held: nothing filed, nothing ages */
+    float head_off;         /* the compass's own 1-sigma over the levels filed, degrees */
 } ls_brg_map_t;
 
 /* The map forgets a direction not heard for this long. */
@@ -126,7 +127,7 @@ int ls_brg_trend(const ls_brg_map_t *m, int64_t now_us, float *heat);
 typedef struct {
     bool valid;             /* one direction stands out */
     bool ambiguous;         /* a second lobe nearly as tall, over 60 degrees away */
-    float bearing, spread;  /* true degrees (when headings were true), +/- degrees */
+    float bearing, spread;  /* true degrees (when headings were true), +/- degrees, the compass's own error in it */
     float contrast;         /* strongest minus weakest direction, dB */
     float alt;              /* the second lobe, NAN none */
     int coverage;           /* degrees of the circle heard */

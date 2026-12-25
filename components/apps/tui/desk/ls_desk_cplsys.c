@@ -344,14 +344,14 @@ static const dk_sh_ctl_t NET_WIFI[] = {
     FACT("Address", ip_show),
     CHECK("&Join Wi-Fi at start-up", wifiboot_get, wifiboot_set),
     GROUP("Networks"),
-    OPEN("Join, scan, forget", "Open WIRELESS...", "wireless"),
+    OPEN("Join, scan, forget", "Open LINK...", "link"),
 };
 static const dk_sh_ctl_t NET_AP[] = {
     GROUP("Hotspot"),
     FACT("Hotspot", ap_show),
     FACT_IF("Password", appass_show, no_ap),
     NOTE("The hotspot is switched on and off in WIRELESS."),
-    OPEN("Hotspot switch", "Open WIRELESS...", "wireless"),
+    OPEN("Hotspot switch", "Open LINK...", "link"),
 };
 static const dk_sh_ctl_t NET_REMOTE[] = {
     GROUP("Watching now"),
@@ -554,6 +554,7 @@ static void batt_show(char *b, size_t n)
 {
     ls_gauge_t g;
     if (!ls_gauge_get(&g) || !g.present) { snprintf(b, n, "no battery gauge on this board"); return; }
+    if (g.volts_only) { snprintf(b, n, "%d %%  %d.%02d V", g.percent, g.millivolts / 1000, g.millivolts / 10 % 100); return; }
     snprintf(b, n, "%d %%  %d.%02d V  %s%d mA", g.percent, g.millivolts / 1000, g.millivolts / 10 % 100,
              g.charging ? "charging +" : "", g.milliamps);
 }
@@ -719,7 +720,7 @@ static const dk_sh_ctl_t SYS_TOOLS[] = {
     GROUP("Tools"),
     OPEN("Task Manager", "Windows and memory...", "@tasks"),
     OPEN("MY BOARD", "Health, logs, tests...", "diag"),
-    OPEN("Boot log", "This boot and the last...", "bootlog"),
+    OPEN("Boot log: type bootlog", "Open TERMINAL...", "terminal"),
     OPEN("About", "Keys and credits...", "@about"),
 };
 static const dk_sh_page_t SYS_PAGES[] = {PAGE("&General", SYS_GENERAL), PAGE("&Tools", SYS_TOOLS)};
@@ -735,7 +736,7 @@ static const dk_cpl_applet_t APPLETS[] = {
     {"Mouse & Keyboard", "Double-click, keyboards, keypad", TUI_YELLOW,
      {"┌┬┬┬┬┐", "├┴┴┴┴┤", "└────┘"}, input_sum, NULL},
     {"Network", "Wi-Fi, hotspot, remote screens", TUI_BLUE,
-     {" ╭──╮ ", "╭─••─╮", "  ╲╱  "}, net_sum, "wireless"},
+     {" ╭──╮ ", "╭─••─╮", "  ╲╱  "}, net_sum, "link"},
     {"Radios", "Receiver, LoRa, what is fitted", TUI_RED,
      {"╲ │ ╱ ", " ╲│╱  ", "──┴── "}, radios_sum, "radios"},
     {"Date, Time & GPS", "Clock, its source, GPS receiver", TUI_GREEN,

@@ -1,6 +1,7 @@
 # DETECTOR
 
-Rules over what the board already sees. When Remote ID drones, SWEEP
+Lists what the board's watchers see, says why each thing did or did not match
+one of your rules, and alerts when it does. When Remote ID drones, SWEEP
 categories, aircraft emergencies, pagers, P25 calls, sub-GHz patterns or mesh
 events match a rule you choose, DETECTOR raises a banner, a sound, speech, a
 vibration, a mesh message or an SD log line.
@@ -11,6 +12,13 @@ vibration, a mesh message or an SD log line.
 | Radio | None of its own. Uses what SWEEP, Remote ID, ADS-B and the other apps receive |
 
 ## What it does
+
+**NOW** is the first page: every camera, tracker, drone, aircraft, page or call
+seen, newest first, with the rule that came nearest and the one condition it
+failed on, such as "-83 under -70 dBm" or "is NEW". In **RULES** you try a
+threshold on what was already seen before you use it. Where there is room, both
+draw how loud or how far each thing was over time, with the threshold as a dotted
+line.
 
 DETECTOR is an SD card app: a `.lap` file that shows up under USER on HOME.
 To install it, use the store in the LakeShark hub, or copy the file into
@@ -54,13 +62,18 @@ DETECTOR has no RADIO picker. What it sees depends on the other apps.
 
 | Key | Touch | Action |
 |---|---|---|
-| R | RUN | Start or stop watching |
-| V | VIEW | Switch ALERTS, AIRCRAFT and RULES |
-| T | TEST (TOGGLE in RULES) | Send a test alert to every sink that is on. In RULES, switch the selected rule on or off |
-| L | RELOAD | Read the rules file again |
+| R | CLOSED | Go on watching after you leave the screen (GOES ON), or stop with it (STOPS) |
+| V | VIEW | Switch NOW, ALERTS, AIRCRAFT and RULES |
+| H | HOLD | Freeze the list. RESUME lets it run again |
 | O | OPTIONS | Open OPTIONS |
 | Up, Down | Tap a row | Select a row |
-| Enter | Tap the selected rule | In RULES, switch the selected rule on or off |
+| Enter | Tap the selected thing | In NOW, open the rule that came nearest to it |
+| T | TOGGLE, or tap the selected rule | In RULES, switch the selected rule on or off. On the other pages, test the sinks |
+| Left, Right | Tap the scale | In RULES, try another threshold |
+| K, Enter | KEEP | Use the tried value from now on |
+| U | UNDO | Forget the tried value |
+| D | DROP | Go back to the value in the rules file |
+| L | | Read the rules file again |
 | Esc | | Back to HOME |
 
 Switching a rule in RULES lasts until the file is read again. It is not
@@ -79,6 +92,10 @@ OPTIONS holds:
 - **MESH SHARE**: CHANNEL SLOT 1, 2 or 3, and which sinks an alert from
   another board uses: RECEIVED BANNER, VIBRATE, SPEECH and CHIRP. Banner and
   chirp are on at first.
+- **TEST THE SINKS**: send a test alert to every sink that is on.
+- **HISTORY**: 15 minutes or 8 hours along the source lanes.
+- **DISTANCES**: miles or kilometers.
+- **DROP ALL KEPT VALUES**: every threshold back to what the rules file says.
 - **RELOAD RULES**: read `/sdcard/detector/rules.json` again.
 - **CLEAR ALERTS**: empty the alert list on screen.
 
@@ -86,11 +103,21 @@ OPTIONS choices are remembered. In a list, Esc or BACK goes up one level.
 
 ## What the screen shows
 
-**The top row** shows WATCHING (the service is running), ON SCREEN (watching
-only while open) or STOPPED, then QUIET when quiet hours are holding sound
+**The top row** shows WATCHING (it goes on after you leave) or ON SCREEN
+(watching only while open), then QUIET when quiet hours are holding sound
 back, MESH when SHARE ON MESH is on, and the view. The line under it counts
-rules, matches, held alerts, dropped sightings and sightings seen. A line
-below that shows a rules file problem or an SD log failure.
+rules, sightings, matches, held alerts and dropped sightings. A line below that
+shows a rules file problem or a card failure.
+
+**NOW** lists the last 48 things seen. Green means it raised an alert, cyan
+that a cooldown holds it, yellow that one condition kept it out (or the rule
+that fits is off), grey that more than one did. The box shows the selected
+thing against every rule for its source. A number such as `BLE #A6B9` tells two
+devices apart until the next restart, it is no address. The words of a page are
+checked and then forgotten.
+
+**SOURCES** has a lane for each source a rule listens to: dots while it was
+quiet, marks when something was heard, `!` where a rule matched.
 
 **ALERTS** lists the last 24 alerts, newest first, with their age and a line
 such as the source label, the facts and the rule that matched. The selected
@@ -103,7 +130,13 @@ sender when both ends have a position. Emergencies are red.
 the rules each one matches. Squawk 7500, 7600, 7700 and any emergency status
 show in red.
 
-**RULES** lists every rule with `[x]` when it is on, its id and its sources.
+**RULES** lists every rule with `[x]` when it is on, its alerts and its
+sources. The selected rule shows what was seen on a scale: signal strength, or
+distance or altitude for aircraft. Move the marker and it says how many of them
+the rule would take. KEEP writes the value to `/sdcard/detector/tuned.txt`,
+which wins over the rules file until you DROP it. The rules file itself is
+never changed. A rule with a signal scale can be given a minimum even if the
+file has none.
 
 ## The rules file
 

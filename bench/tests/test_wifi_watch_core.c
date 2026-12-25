@@ -390,3 +390,124 @@ LS_CASE(quiet_hours_across_midnight)
     p.quiet_until = 9;
     LS_CHECK(watch_quiet(&p, 3));                         /* from == until: all day */
 }
+
+/* ---- the guard of one network ---------------------------------------------- */
+
+/* lap_lanes draws through these; nothing is drawn here. */
+void lap_put_cell(int x, int y, int16_t ch, uint8_t attr) { (void)x; (void)y; (void)ch; (void)attr; }
+void lap_put_str(int x, int y, const char *s, uint8_t attr) { (void)x; (void)y; (void)s; (void)attr; }
+
+static size_t data(const uint8_t *from, const uint8_t *to, const uint8_t *ap, bool up)
+{
+    const size_t at = up ? hdr(0x88, 0x41, ap, from, to) : hdr(0x88, 0x42, to, ap, from);
+    return at + 40;
+}
+static const uint8_t AP2[6] = {0x02, 0xaa, 0, 0, 0, 2}, OTHER[6] = {0x02, 0xcc, 0, 0, 0, 9}, TV[6] = {0x02, 0xbb, 0, 0, 0, 0x11},
+                     PHONE[6] = {0x02, 0xbb, 0, 0, 0, 0x12};
+static watch_t gw;
+static guard_t g;
+static uint32_t at_ms;
+static int air(size_t n) { return watch_frame(&gw, f, n, -50, 6, at_ms += 3); }
+static void seconds(int n, bool net)
+{
+    for (int i = 0; i < n; i++) { at_ms += 1000; if (net) air(beacon(AP, "TEST-Mine", 6, 1, false, false)); watch_second(&gw, at_ms); }
+}
+static void guard_begin(void)
+{
+    watch_init(&gw);
+    guard_set(&g, "TEST-Mine");
+    gw.guard = &g;
+    at_ms = 5000;
+}
+
+LS_CASE(guard_learns_then_names_what_is_new)
+{
+    guard_begin();
+    air(data(STA, OTHER, AP, false));
+    LS_EQ_INT(g.ndevs, 0);                                /* the access point is not known yet */
+    air(beacon(AP, "TEST-Mine", 6, 1, false, false));
+    air(beacon(OTHER, "TEST-Neighbour", 6, 1, false, false));
+    LS_EQ_INT(g.naps, 1);
+    air(data(STA, OTHER, AP, false));                    /* STA > OTHER, sent on by the access point: OTHER is here */
+    LS_EQ_INT(g.ndevs, 1);
+    LS_CHECK(!memcmp(g.dev[0].mac, OTHER, 6) && g.dev[0].known && g.dev[0].rssi == 0);
+    air(data(OTHER, STA, AP, true));
+    LS_EQ_INT(g.dev[0].rssi, -50);
+    LS_EQ_UINT(gw.nalerts, 0);                            /* learning: all of it is mine */
+    seconds(G_LEARN_S + 1, true);
+    LS_EQ_INT(g.learn_s, 0);
+    LS_EQ_UINT(air(data(OTHER, TV, AP, false)), 1);
+    LS_EQ_UINT(gw.by_kind[K_NEWDEV], 1);
+    LS_EQ_UINT(air(data(OTHER, TV, AP, false)), 0);      /* once */
+    LS_EQ_UINT(air(beacon(AP2, "TEST-Mine", 6, 1, false, false)), 1);
+    LS_EQ_UINT(gw.by_kind[K_NEWAP], 1);                   /* the same protection: no TWIN, but not mine */
+    LS_EQ_UINT(gw.by_kind[K_TWIN], 0);
+    LS_EQ_INT(guard_strangers(&g), 2);
+    guard_accept(&g, NULL);
+    LS_EQ_INT(guard_strangers(&g), 0);
+}
+
+LS_CASE(guard_is_not_fooled_by_loose_frames)
+{
+    guard_begin();
+    air(beacon(AP, "TEST-Mine", 6, 1, false, false));
+    g.learn_s = 0;
+    air(data(PHONE, STA, AP, true));                     /* a frame thrown at the access point that nobody answers */
+    LS_EQ_INT(g.ndevs, 0);
+    static const uint8_t many[6] = {1, 0, 0x5e, 0, 0, 1};
+    air(data(STA, many, AP, false));                     /* a group is no device */
+    air(data(STA, BC, AP, false));
+    air(data(STA, PHONE, OTHER, false));                 /* another network */
+    LS_EQ_INT(g.ndevs, 0);
+    /* an open twin says TWIN, and not NEW AP on top of it */
+    LS_EQ_UINT(air(beacon(AP2, "TEST-Mine", 6, 0, false, false)), 1);
+    LS_EQ_UINT(gw.by_kind[K_TWIN], 1);
+    LS_EQ_UINT(gw.by_kind[K_NEWAP], 0);
+    LS_EQ_INT(g.naps, 2);
+    LS_CHECK(!g.ap[1].known);
+    /* kicks at my network, by whom ever; not those at others */
+    air(kick(AP, STA, 7, false)); air(kick(AP, BC, 7, true)); air(kick(OTHER, STA, 7, false));
+    LS_EQ_UINT(g.kicks, 2);
+}
+
+LS_CASE(guard_misses_an_access_point_and_sees_it_back)
+{
+    guard_begin();
+    seconds(30, true);
+    LS_EQ_UINT(gw.by_kind[K_GONE], 0);
+    seconds(119, false);
+    LS_EQ_UINT(gw.by_kind[K_GONE], 0);
+    seconds(5, false);
+    LS_EQ_UINT(gw.by_kind[K_GONE], 1);
+    LS_EQ_INT(watch_alert(&gw, 0)->sev, SEV_WARN);
+    seconds(3, true);
+    LS_EQ_UINT(gw.by_kind[K_GONE], 2);
+    LS_EQ_INT(watch_alert(&gw, 0)->sev, SEV_INFO);
+}
+
+LS_CASE(guard_room_and_file)
+{
+    guard_begin();
+    air(beacon(AP, "TEST-Mine", 6, 1, false, false));
+    for (int i = 0; i < G_DEVS; i++) { uint8_t m[6] = {2, 1, 0, 0, 0, (uint8_t)i}; air(data(STA, m, AP, false)); }
+    LS_EQ_INT(g.ndevs, G_DEVS);
+    air(data(STA, PHONE, AP, false));                    /* full of mine: a stranger never pushes one out */
+    LS_EQ_UINT(g.over, 1);
+    g.dev[7].known = 0;
+    g.learn_s = 0;
+    LS_EQ_UINT(air(data(STA, PHONE, AP, false)), 1);
+    LS_CHECK(!memcmp(g.dev[7].mac, PHONE, 6));
+    static guard_save_t v;
+    static guard_t b;
+    guard_pack(&g, &v);
+    LS_CHECK(guard_unpack(&b, &v, sizeof(v)));
+    LS_EQ_STR(b.ssid, "TEST-Mine");
+    LS_EQ_INT(b.ndevs, G_DEVS); LS_EQ_INT(b.naps, 1); LS_EQ_INT(b.learn_s, 0);
+    LS_CHECK(!b.dev[7].known && b.dev[8].known && !b.dev[8].here);
+    LS_CHECK(!guard_unpack(&b, &v, sizeof(v) - 1));
+    v.ndevs = 200;
+    LS_CHECK(!guard_unpack(&b, &v, sizeof(v)));
+    guard_forget(&g, &g.dev[7]);
+    LS_EQ_INT(g.ndevs, G_DEVS - 1);
+    LS_EQ_INT(guard_strangers(&g), 0);
+}

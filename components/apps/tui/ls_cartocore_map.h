@@ -8,18 +8,31 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+static inline tui_rect ls_map_loading(tui_surface *sf, tui_rect body, bool ready)
+{
+    if (body.w < 20 || body.h < 3) return (tui_rect){0};
+    int x = body.x + (body.w - 18) / 2, y = body.y + body.h / 2;
+    tui_put_str(sf, body, x, y, "   LOADING MAP    ", TUI_ATTR(TUI_BLACK,TUI_CYAN|TUI_BRIGHT));
+    tui_put_str(sf, body, x, y+1, ready ? "  Drawing tiles   " : "  Reading tiles   ", TUI_WHITE|TUI_BRIGHT);
+    return tui_rect_make(x, y, 18, 2);
+}
+
 /* The Detailed look: one 0xRRGGBB per class of ground and line, in this order.
    Declared for every build: MAP's palette code names the classes either way. */
 enum { LS_ATLAS_LAND, LS_ATLAS_RESIDENTIAL, LS_ATLAS_INDUSTRIAL, LS_ATLAS_FARM, LS_ATLAS_PARK, LS_ATLAS_WOOD,
        LS_ATLAS_WATER, LS_ATLAS_RIVER, LS_ATLAS_BUILDING, LS_ATLAS_SERVICE, LS_ATLAS_MINOR, LS_ATLAS_SECONDARY,
        LS_ATLAS_MAJOR, LS_ATLAS_MOTORWAY, LS_ATLAS_RAIL, LS_ATLAS_BOUNDARY, LS_ATLAS_CONTOUR, LS_ATLAS_INDEX, LS_ATLAS__COUNT };
 #define LS_CARTO_LABEL_MAX 64
+/* label_class zero is reserved for regional names placed before live captions. */
 typedef struct { int16_t x,y; uint8_t attr, label_class; char text[128]; } ls_carto_label;
 #if (defined(ESP_PLATFORM) && LS_HAS_CARTOCORE) || defined(LS_CARTOCORE_HOST)
 #define LS_CARTOCORE_AVAILABLE 1
 bool ls_carto_map_draw(tui_surface *,tui_rect,double,double,unsigned,bool,bool);
 /* STYLE over CartoCore frames: tint 0 or a TUI colour; ground 0 theme, 1 dark, 2 light. */
 void ls_carto_map_style(uint8_t tint,uint8_t ground);
+void ls_carto_map_crisp(bool crisp);
+/* Receiver offset from the centre, in world pixels, for regional names. */
+void ls_carto_map_receiver(int dx,int dy);
 void ls_carto_map_leave(void);
 bool ls_carto_map_prepare(double *,double *,unsigned *);
 bool ls_carto_map_fresh(void);
@@ -98,6 +111,8 @@ static inline void ls_carto_hw_status(bool reset) { (void)reset; }
 static inline const char *ls_carto_map_status(void) { return "CartoCore map unavailable"; }
 static inline bool ls_carto_map_fresh(void) { return false; }
 static inline void ls_carto_map_leave(void) {}
+static inline void ls_carto_map_crisp(bool c) { (void)c; }
+static inline void ls_carto_map_receiver(int x,int y) { (void)x; (void)y; }
 static inline void ls_carto_map_style(uint8_t t,uint8_t g) { (void)t;(void)g; }
 static inline bool ls_carto_map_prepare(double *a,double *b,unsigned *z) { (void)a;(void)b;(void)z;return false; }
 static inline bool ls_carto_map_select(const char *p) { (void)p;return false; }

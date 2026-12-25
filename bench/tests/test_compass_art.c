@@ -49,6 +49,26 @@ LS_CASE(cached_art_matches_fresh_pose_and_layout)
         }
     }
 }
+/* The pointer stands clear of the figures round the bezel at every heading. */
+LS_CASE(the_pointer_never_covers_a_figure)
+{
+    ls_compass_scene_t sc=scene();
+    static const struct {int w,h,cw,ch;} on[]={{50,34,10,17},{54,34,10,17},{44,30,9,16},{60,28,10,17},{42,24,15,26}};
+    for(unsigned i=0;i<sizeof(on)/sizeof(on[0]);i++) for(int tilt=0;tilt<3;tilt++) for(int deg=0;deg<360;deg++) {
+        tui_surface a={.w=120,.h=70,.back=actual};
+        font_w=on[i].cw; font_h=on[i].ch; sc.heading=deg; sc.pitch=tilt*7; sc.roll=tilt*4;
+        tui_frame_begin(&a); s_pose_valid=false; art_draw(&a,tui_rect_make(2,6,on[i].w,on[i].h),&sc);
+        int seen=0;
+        for(int c=1;c<120*70-1;c++) if(actual[c].ch=='v') {
+            seen++;
+            LS_CHECK_MSG(!(actual[c-1].ch>='0' && actual[c-1].ch<='9') && !(actual[c+1].ch>='0' && actual[c+1].ch<='9'),
+                         "on a figure at %d, %dx%d, tilt %d",deg,on[i].w,on[i].h,tilt);
+        }
+        LS_EQ_INT(seen,1);
+    }
+    font_w=10; font_h=17; s_pose_valid=false;
+}
+
 LS_CASE(static_cache_and_yaw_trig_budget)
 {
     font_w=10; font_h=17;

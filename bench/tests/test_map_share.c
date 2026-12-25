@@ -9,12 +9,12 @@ static char text[LS_SHARE_TEXT+1],parts[LS_SHARE_PARTS][LS_SHARE_TEXT+1];
 static void seed(int n) {
     memset(&rx,0,sizeof(rx));memset(&item,0,sizeof(item));
     item.line=n>1;item.n=n;item.id=0x1234abcd;strcpy(item.name,"Trail Camp");
-    for(int i=0;i<n;i++) { item.lat[i]=43.12345+i*.00001;item.lon[i]=-71.54321-i*.00001; }
+    for(int i=0;i<n;i++) { item.lat[i]=28.21895+i*.00001;item.lon[i]=-81.29397-i*.00001; }
 }
 LS_CASE(marker_roundtrip_and_precision) {
     seed(1);LS_EQ_INT(ls_share_parts(&item),1);
     LS_CHECK(ls_share_encode(&item,1,text,sizeof(text)));
-    LS_EQ_STR(text,"WPT Trail Camp [LS1 1234abcd 1/1] 43.12345,-71.54321");
+    LS_EQ_STR(text,"WPT Trail Camp [LS1 1234abcd 1/1] 28.21895,-81.29397");
     LS_CHECK(ls_share_decode(text,&part));LS_CHECK(!part.item.line);
     LS_EQ_UINT(part.item.id,item.id);LS_EQ_STR(part.item.name,item.name);
     LS_NEAR(part.item.lat[0],item.lat[0],.000001);
@@ -25,10 +25,10 @@ LS_CASE(marker_roundtrip_and_precision) {
 LS_CASE(three_parts_out_of_order_and_timeout) {
     seed(12);LS_EQ_INT(ls_share_parts(&item),3);
     for(int i=0;i<3;i++) LS_CHECK(ls_share_encode(&item,i+1,parts[i],sizeof(parts[i])));
-    LS_EQ_INT(ls_share_receive(&rx,"C0:KB1QWE",parts[2],10,&out),0);
-    LS_EQ_INT(ls_share_receive(&rx,"C0:KB1QWE",parts[0],11,&out),0);
-    LS_EQ_INT(ls_share_receive(&rx,"C0:KB1QWE",parts[0],12,&out),0);
-    LS_EQ_INT(ls_share_receive(&rx,"C0:KB1QWE",parts[1],13,&out),1);
+    LS_EQ_INT(ls_share_receive(&rx,"C0:N0CALL",parts[2],10,&out),0);
+    LS_EQ_INT(ls_share_receive(&rx,"C0:N0CALL",parts[0],11,&out),0);
+    LS_EQ_INT(ls_share_receive(&rx,"C0:N0CALL",parts[0],12,&out),0);
+    LS_EQ_INT(ls_share_receive(&rx,"C0:N0CALL",parts[1],13,&out),1);
     LS_EQ_INT(out.n,12);
     for(int i=0;i<12;i++) { LS_NEAR(out.lat[i],item.lat[i],.000001);LS_NEAR(out.lon[i],item.lon[i],.000001); }
     memset(&rx,0,sizeof(rx));
@@ -52,20 +52,20 @@ LS_CASE(maximum_route_and_buffer_limits) {
     item.lat[0]=NAN;LS_EQ_INT(ls_share_parts(&item),0);
 }
 LS_CASE(malformed_packets_never_import) {
-    const char *bad[]={"", "WPT X [LS2 1234abcd 1/1] 43.00000,-71.00000",
-        "WPT X [LS1 1234abcd 0/1] 43.00000,-71.00000",
-        "WPT X [LS1 1234abcd 1/17] 43.00000,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] nan,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] 43e00000,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] 85.00001,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] 43.00000,180.00001",
-        "WPT X [LS1 1234abcd 1/1] 43.000000,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] 43.00000,-71.00000;",
-        "WPT X [LS1 1234abcd 1/1] 43.00000,-71.00000 junk",
-        "WPT X [LS1 1234abcd 1/1] 43.00000,-71.00000;44.00000,-72.00000",
-        "RTE X [LS1 1234abcd 1/2] 43.00000,-71.00000",
-        "RTE X [LS1 1234abcd 1/1] 43.00000,-71.00000",
-        "WPT X [LS1 1234abcd 1/1] 43.00000,-71.00000\n"};
+    const char *bad[]={"", "WPT X [LS2 1234abcd 1/1] 28.09550,-80.84500",
+        "WPT X [LS1 1234abcd 0/1] 28.09550,-80.84500",
+        "WPT X [LS1 1234abcd 1/17] 28.09550,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] nan,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] 28e00000,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] 85.00001,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] 28.09550,180.00001",
+        "WPT X [LS1 1234abcd 1/1] 28.095500,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] 28.09550,-80.84500;",
+        "WPT X [LS1 1234abcd 1/1] 28.09550,-80.84500 junk",
+        "WPT X [LS1 1234abcd 1/1] 28.09550,-80.84500;29.09550,-81.67150",
+        "RTE X [LS1 1234abcd 1/2] 28.09550,-80.84500",
+        "RTE X [LS1 1234abcd 1/1] 28.09550,-80.84500",
+        "WPT X [LS1 1234abcd 1/1] 28.09550,-80.84500\n"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) LS_CHECK(!ls_share_decode(bad[i],&part));
     seed(1);LS_CHECK(ls_share_encode(&item,1,text,sizeof(text)));
     /* Every truncated prefix is invalid, including inside the tag. */
@@ -95,19 +95,19 @@ static void fresh(void) {
     ls_marks_use_file("share_marks.txt");
 }
 LS_CASE(received_lifecycle_does_not_autosave) {
-    fresh();seed(1);int m=ls_share_import(&item,"KB1QWE");LS_EQ_INT(m,0);
-    LS_CHECK(ls_marks_at(m)->origin.received);LS_EQ_STR(ls_marks_at(m)->origin.sender,"KB1QWE");
+    fresh();seed(1);int m=ls_share_import(&item,"N0CALL");LS_EQ_INT(m,0);
+    LS_CHECK(ls_marks_at(m)->origin.received);LS_EQ_STR(ls_marks_at(m)->origin.sender,"N0CALL");
     LS_CHECK(ls_marks_save());ls_marks_reload();LS_EQ_INT(ls_marks_count(),0);
-    m=ls_share_import(&item,"KB1QWE");LS_CHECK(ls_marks_accept(false,m));LS_CHECK(ls_marks_save());
+    m=ls_share_import(&item,"N0CALL");LS_CHECK(ls_marks_accept(false,m));LS_CHECK(ls_marks_save());
     ls_marks_reload();LS_EQ_INT(ls_marks_count(),1);LS_CHECK(!ls_marks_at(0)->origin.received);
-    LS_EQ_STR(ls_marks_at(0)->origin.sender,"KB1QWE");
+    LS_EQ_STR(ls_marks_at(0)->origin.sender,"N0CALL");
     LS_CHECK(ls_marks_delete(0));LS_CHECK(ls_marks_save());ls_marks_reload();LS_EQ_INT(ls_marks_count(),0);
     ls_sketch_begin();ls_sketch_add_point(1,2);
-    seed(9);int line=ls_share_import(&item,"KB1QWE");LS_EQ_INT(line,0);
+    seed(9);int line=ls_share_import(&item,"N0CALL");LS_EQ_INT(line,0);
     LS_CHECK(ls_sketch_drawing());LS_EQ_INT(ls_sketch_open()->n,1);ls_sketch_cancel();
     LS_CHECK(ls_sketch_at(line)->origin.received);LS_EQ_INT(ls_sketch_at(line)->n,9);
     LS_CHECK(ls_marks_accept(true,line));LS_CHECK(ls_marks_save());ls_marks_reload();
-    LS_EQ_STR(ls_sketch_at(0)->origin.sender,"KB1QWE");LS_EQ_INT(ls_sketch_at(0)->n,9);
+    LS_EQ_STR(ls_sketch_at(0)->origin.sender,"N0CALL");LS_EQ_INT(ls_sketch_at(0)->n,9);
     LS_CHECK(ls_sketch_delete(0));LS_CHECK(ls_marks_save());ls_marks_reload();LS_EQ_INT(ls_sketch_count(),0);
     fresh();
 }

@@ -1,3 +1,4 @@
+#include "ls_mem_plain.h"
 #include "scan_import.h"
 #include "scan_engine.h"
 #include "ls_nvs_safe.h"
@@ -9,12 +10,20 @@
 #include "ls_textpack.h"
 
 typedef struct { const char *path; char *message; size_t capacity; } request_t;
-static EXT_RAM_BSS_ATTR scan_channel_t staged[SCAN_MAX_CHANNELS];
+static scan_channel_t *staged;     /* from scan_import_begin to the commit or abort */
 static int staged_count;
 static bool staged_valid;
 static int64_t staged_until;
-void scan_import_begin(void) { staged_count = 0; staged_valid = true; staged_until = esp_timer_get_time() + 60000000; }
-void scan_import_abort(void) { staged_valid = false; staged_count = 0; }
+void scan_import_begin(void)
+{
+    if (!staged) staged = ls_mem_plain(heap_caps_malloc(SCAN_MAX_CHANNELS * sizeof(*staged), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    staged_count = 0; staged_valid = staged != NULL; staged_until = esp_timer_get_time() + 60000000;
+}
+void scan_import_abort(void)
+{
+    staged_valid = false; staged_count = 0;
+    heap_caps_free(staged); staged = NULL;
+}
 bool scan_import_add(const char *line)
 {
     if (!staged_valid || esp_timer_get_time() > staged_until || staged_count >= SCAN_MAX_CHANNELS ||
@@ -45,7 +54,7 @@ static esp_err_t import_worker(void *arg)
     if (fseek(f, 0, SEEK_END) || ftell(f) > 4 * 1024 * 1024 || ftell(f) <= 0 || fseek(f, 0, SEEK_SET)) {
         fclose(f); LS_SNPUTS(t_scan_import_file_import_must_be_1, r->message, r->capacity, "Import must be 1 byte..4 MB"); return ESP_FAIL;
     }
-    scan_channel_t *rows = heap_caps_calloc(SCAN_MAX_CHANNELS, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    scan_channel_t *rows = ls_mem_plain(heap_caps_calloc(SCAN_MAX_CHANNELS, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!rows) { fclose(f); snprintf(r->message, r->capacity, "No import memory"); return ESP_ERR_NO_MEM; }
     char line[192]; int count = 0, number = 0; bool ok = true;
     long offset = ftell(f);

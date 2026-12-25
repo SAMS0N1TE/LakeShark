@@ -6,6 +6,7 @@
  * Native panel bring-up and the TUI's framebuffer. Color bars remain the
  * diagnostic fallback until the TUI takes the framebuffer.
  */
+#include "core/ls_mem_plain.h"
 #include "ls_panel.h"
 #include "ls_board.h"
 #include "ls_textpack.h"
@@ -126,6 +127,24 @@ void ls_panel_fb_present_rows(int y0, int y1)
         last_report_ms = now_ms;
     }
 }
+
+#if defined(LS_SWIPE_TRIAL)
+void ls_panel_scan(ls_panel_scan_t *out)
+{
+    const uint32_t last = __atomic_load_n(&s_last_refresh_us, __ATOMIC_ACQUIRE);
+    const int64_t now = esp_timer_get_time();
+    out->end_us = now - (uint32_t)((uint32_t)now - last);
+    out->frame_us = s_frame_us;
+    out->blank_lines = s_pd ? s_pd->vfp + s_pd->vsync + s_pd->vbp : 0;
+    out->lines = s_pd ? s_pd->h + out->blank_lines : 1;
+}
+uint16_t *ls_panel_fb_spare(void) { return s_frames[!s_back]; }
+void ls_panel_fb_show(int which)
+{
+    if (s_panel && s_pd && s_frames[which & 1])
+        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, s_pd->w, 1, s_frames[which & 1]);
+}
+#endif
 
 /* The refresh count is the one number that says the scan is running
    at all: a panel showing a frozen picture and a panel whose DMA has stopped
@@ -473,6 +492,8 @@ esp_err_t ls_panel_start(void)
         ESP_LOGE(PANEL_TAG, "no framebuffers: %s", esp_err_to_name(err));
         return err;
     }
+    ls_mem_plain(s_frames[0]);      /* pixels */
+    ls_mem_plain(s_frames[1]);
     const esp_lcd_dpi_panel_event_callbacks_t callbacks = {
         .on_refresh_done = refresh_done,
     };

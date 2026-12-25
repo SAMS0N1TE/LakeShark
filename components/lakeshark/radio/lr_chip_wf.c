@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 #include "lr_chip_wf.h"
 #include "ls_lora.h"
 #include "ls_lora_lr20xx.h"
@@ -38,6 +39,7 @@ static atomic_int s_error;
 static session_t *session;
 /* Power of each half-dB code: 10^(code / 20). */
 static EXT_RAM_BSS_ATTR float s_pow[256];
+LS_PLAIN_STATIC(s_pow);
 static bool s_pow_ready;
 
 static void publish(session_t *s, uint32_t now_ms)
@@ -144,7 +146,7 @@ esp_err_t lr_chip_wf_start(uint32_t hz)
             for (unsigned i = 0; i < 256; i++) s_pow[i] = powf(10.0f, (float)i / 20.0f);
             s_pow_ready = true;
         }
-        session_t *s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        session_t *s = ls_mem_plain(heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!s) err = ESP_ERR_NO_MEM;
         else {
             atomic_init(&s->stop, false);

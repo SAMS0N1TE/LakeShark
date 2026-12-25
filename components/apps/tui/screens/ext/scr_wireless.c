@@ -9,9 +9,14 @@
    (a hidden network, forgetting a saved one, passwords, ports, SSH keys)
    is in OPTIONS, where every app keeps that kind of thing. DRONES was a
    fifth tab that was not a tab at all but a jump to the DRONES app; it is
-   on HOME, on G here, and a row in Wi-Fi's OPTIONS. */
+   on HOME, on G here, and a row in Wi-Fi's OPTIONS.
+
+   The pictures (the air with every network on its channel, strength over
+   time, the Bluetooth neighbours, the traffic of the remote doors) are
+   ls_link_view.c, a module; this file asks the radios and answers. */
 #include "../../ls_rid_ui.h"
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_desk_appbar.h"
 #include "../../ls_keyboard.h"
@@ -19,6 +24,11 @@
 #include "../../ls_app.h"
 #include "../../ls_options.h"
 #include "../../ls_motion.h"
+#include "../../ls_braille.h"
+#include "../../ls_hills.h"
+#include "../../ls_link_view.h"
+#include "../../../../../main/ble_hid.h"
+#include "../../../../../app-sdk/lib/qrcodegen.h"
 #include "../../ls_rterm.h"
 #include "esp_attr.h"
 #include <stdio.h>
@@ -32,6 +42,14 @@
 #define CYAN INK(TUI_CYAN | TUI_BRIGHT)
 
 enum { TAB_WIFI, TAB_BT, TAB_REMOTE };
+
+/* Bluetooth keyboards and mice: not in every build. */
+extern void hid_keyboard_observe(bool) __attribute__((weak));
+extern size_t hid_list_desktop_devices(hid_device_t *, size_t) __attribute__((weak));
+extern uint32_t hid_pair(uint32_t, bool) __attribute__((weak));
+extern uint32_t hid_forget(uint32_t) __attribute__((weak));
+extern bool hid_events_next(uint32_t *, hid_event_t *) __attribute__((weak));
+extern uint32_t hid_pairing_passkey(uint32_t *) __attribute__((weak));
 
 typedef struct { tui_rect rect; char key; int ap; } hit_t;
 #define HIT_MAX 32
@@ -49,6 +67,7 @@ static char s_bar_keys[6];
 static int s_bar_n, s_focus = -1, s_slot;
 
 static void act(char ch);
+static bool s_listen = true;       /* the Bluetooth page hears its neighbours */
 
 static tui_rect inset(tui_rect a)
 {
@@ -65,7 +84,8 @@ static void button(tui_surface *sf, tui_rect r, const char *label, char key,
                    bool on, bool dim, int ap)
 {
     uint8_t hue = dim ? LS_FAINT_FG : on ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN;
-    ls_fill_dither(sf, inset(r), on ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
+    if (!ls_tui_is_square()) ls_fill_dither(sf, inset(r), on ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
+    if (ls_tui_is_square()) r.w--;                 /* a gap between neighbours */
     ls_panel_box(sf, r, "", hue);
     char text[48];
     if (ls_tui_keyboard_mode() && (key == '[' || key == ']'))
@@ -78,10 +98,33 @@ static void button(tui_surface *sf, tui_rect r, const char *label, char key,
         s_hits[s_hit_count++] = (hit_t){r, dim ? 0 : key, ap};
 }
 
+/* The radios take one thing at a time. What is asked for during a scan is
+   kept and goes out when the scan is over, so no tap is lost to it. */
+static ls_wireless_op_t s_wait_op;
+static char s_wait_name[33], s_wait_pass[65];
+static bool s_watch;                 /* scan again and again while the page is open */
+#define WATCH_MS 10000u
+
+static void wait_clear(void)
+{
+    s_wait_op = LS_WIRELESS_NONE;
+    volatile char *p = s_wait_pass;
+    for (size_t i = 0; i < sizeof(s_wait_pass); i++) p[i] = 0;
+}
+static bool scanning(void) { return s_view.busy && s_view.operation == LS_WIRELESS_SCAN; }
 static void request(ls_wireless_op_t op, const char *ssid, const char *pass)
 {
-    if (ls_wireless_request(op, ssid, pass)) s_note[0] = 0;
-    else LS_SNPUTS(t_scr_wireless_a_connection_update_is, s_note, sizeof(s_note), "A connection update is already running");
+    if (ls_wireless_request(op, ssid, pass)) { s_note[0] = 0; wait_clear(); return; }
+    if (op == LS_WIRELESS_SCAN) return;                       /* one is running or a change is: it will come round */
+    s_wait_op = op;
+    snprintf(s_wait_name, sizeof(s_wait_name), "%s", ssid ? ssid : "");
+    snprintf(s_wait_pass, sizeof(s_wait_pass), "%s", pass ? pass : "");
+    LS_SNPUTS(t_scr_wireless_a_connection_update_is, s_note, sizeof(s_note), "Next, when the radio is free");
+}
+static void request_waiting(void)
+{
+    if (!s_wait_op || s_view.busy) return;
+    if (ls_wireless_request(s_wait_op, s_wait_name, s_wait_pass)) { s_note[0] = 0; wait_clear(); }
 }
 
 static void password_open(bool retry);
@@ -130,7 +173,7 @@ static void ssid_done(const char *ssid)
 
 static void join_ap(int index)
 {
-    if (s_view.busy || index < 0 || index >= s_view.ap_count) return;
+    if (index < 0 || index >= s_view.ap_count) return;
     s_selected = index;
     const ls_wireless_ap_t *ap = &s_view.aps[index];
     snprintf(s_join_ssid, sizeof(s_join_ssid), "%s", ap->ssid);
@@ -147,11 +190,12 @@ static void wifi_saved_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     snprintf(out, n, "%s", s_saved_selected >= 0 ? s_saved_name : s_view.saved_count ? "any saved" : "none saved");
 }
+static void wifi_watch_show(const ls_opt_t *o, char *out, size_t n) { (void)o; snprintf(out, n, "%s", s_watch ? "every 10 s" : "off"); }
 static const char *wifi_why(const ls_opt_t *o)
 {
     (void)o; ls_wireless_get(&s_view);
-    if (!s_view.wifi_available) return "Wi-Fi unavailable";
-    if (s_view.busy) return "Connection update running";
+    if (!s_view.wifi_available) return s_view.no_module ? "Wi-Fi add-on not fitted" : "Wi-Fi unavailable";
+    if (s_view.busy && !scanning()) return "Connection update running";
     return NULL;
 }
 static const char *wifi_forget_why(const ls_opt_t *o)
@@ -161,6 +205,7 @@ static const char *wifi_forget_why(const ls_opt_t *o)
     return s_saved_selected >= 0 ? NULL : "Tap a saved network first";
 }
 static const ls_opt_t WIFI_OPTIONS[] = {
+    {.label="WATCH THE AIR", .kind=LS_OPT_ACTION, .arg='a', .act=wifi_opt, .show=wifi_watch_show, .why_not=wifi_why},
     {.label="CONNECT SAVED", .kind=LS_OPT_ACTION, .arg='r', .act=wifi_opt, .show=wifi_saved_show, .why_not=wifi_why},
     {.label="HIDDEN NETWORK", .kind=LS_OPT_ACTION, .arg='m', .act=wifi_opt, .leaves=true, .why_not=wifi_why},
     {.label="FORGET SAVED", .kind=LS_OPT_ACTION, .arg='f', .act=wifi_opt, .show=wifi_saved_show, .leaves=true, .why_not=wifi_forget_why},
@@ -179,7 +224,7 @@ static const char *bt_why(const ls_opt_t *o)
 {
     ls_wireless_get(&s_view);
     if (s_view.busy) return "Connection update running";
-    if (!s_view.bt_available) return "Not in this build";
+    if (!s_view.bt_available) return s_view.no_module ? "Add-on not fitted" : "Not in this build";
     if (!o->arg && !s_view.bt_ready) return "Connect a head first";
     return NULL;
 }
@@ -341,165 +386,60 @@ static const ls_opt_t REMOTE_OPTIONS[] = {
 };
 static const ls_opt_ctx_t REMOTE_CTX = {.name="REMOTE", .job=-1, .radio=LS_RSEL_NONE, LS_OPT_ROWS(REMOTE_OPTIONS), .refresh_ms=250};
 
-static void remote_panels(tui_surface *sf, tui_rect area, const ls_rterm_status_t *st, bool wide)
+/* The web screen's address for a phone's camera. A version 2 code holds the
+   longest address there is, and the four light modules around it belong to it. */
+#define QR_VERSION 2
+#define QR_SIDE (QR_VERSION * 4 + 17 + 8)
+static void phone_code(tui_surface *sf, tui_rect a, const char *url)
 {
-    char text[96];
-    const uint8_t *ip = (const uint8_t *)&st->client_ip;
-    /* Wide: the web screen and the terminal on the left, SSH and USB on the
-       right; there is no height for four panels in a column. */
-    tui_rect left = area, right = area;
-    if (wide) ls_tui_split(area, &left, &right);
-    int y = left.y;
+    EXT_RAM_BSS_ATTR static uint16_t px[QR_SIDE * QR_SIDE];
+    static char made[40];
+    static uint32_t serial;
+    int cw = 0, ch = 0;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    if (cw <= 0 || ch <= 0 || a.h < 11) return;
+    if (strcmp(url, made)) {
+        uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)], qr[qrcodegen_BUFFER_LEN_FOR_VERSION(QR_VERSION)];
+        if (!qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_LOW, QR_VERSION, QR_VERSION, qrcodegen_Mask_AUTO, true)) return;
+        for (int y = 0; y < QR_SIDE; y++)
+            for (int x = 0; x < QR_SIDE; x++) px[y * QR_SIDE + x] = qrcodegen_getModule(qr, x - 4, y - 4) ? 0 : 0xffff;
+        snprintf(made, sizeof(made), "%s", url);
+        serial++;
+    }
+    ls_panel_box(sf, a, "OPEN ON A PHONE", TUI_GREEN);
+    int h = a.h - 2, w = (h * ch + cw / 2) / cw;
+    if (w > a.w - 22) { w = a.w - 22; h = w * cw / ch; }
+    const tui_rect box = tui_rect_make(a.x + 2, a.y + 1 + (a.h - 2 - h) / 2, w, h);
+    tui_fill(sf, box, LS_TUI_IMAGE_CELL, TUI_DEFAULT_ATTR);
+    ls_tui_image(box, px, QR_SIDE, QR_SIDE, serial);
+    static const char *const PHONE[] = { ".----------.", "|    ..    |", "|          |", "| [LAKE  ] |", "| [ SHARK] |", "| \\/\\/\\/\\/ |", "|          |", "|    ()    |", "'----------'" };
+    const int x = box.x + w + (a.x + a.w - 1 - box.x - w - 12) / 2, y = a.y + (a.h - 9) / 2;
+    for (int i = 0; i < 9; i++) {
+        tui_put_str(sf, a, x, y + i, PHONE[i], INK(TUI_CYAN));
+        if (i >= 3 && i <= 5) tui_put_str(sf, tui_rect_make(x + 2, y + i, 8, 1), x + 2, y + i, PHONE[i] + 2, INK(i == 5 ? TUI_GREEN | TUI_BRIGHT : TUI_WHITE | TUI_BRIGHT));
+    }
+}
 
-    /* The web screen first: the way in for a phone, no app and real touch. */
-    tui_rect web = tui_rect_make(left.x, y, left.w, 6);
-    if (web.y + web.h > left.y + left.h) return;
-    ls_panel_box(sf, web, "WEB SCREEN", st->web_on ? TUI_GREEN : TUI_CYAN);
-    const bool web_built = st->web_port != 0;
-    if (!web_built) {
-        line(sf, web, 1, "Unavailable in this build", LS_ATTR_DIM);
-        line(sf, web, 2, "Use NETWORK TERMINAL or USB SCREEN", WHITE);
-    } else if (!st->web_on) {
-        line(sf, web, 1, "OFF", LS_ATTR_DIM);
-        line(sf, web, 2, LS_TEXT(t_scr_wireless_the_screen_in_a, "The screen in a browser: real touch, no app"), WHITE);
-    } else if (!s_view.wifi_connected) {
-        line(sf, web, 1, LS_TEXT(t_scr_wireless_on_waiting_for_wi, "ON  waiting for Wi-Fi (WI-FI tab)"), INK(TUI_YELLOW | TUI_BRIGHT));
-    } else {
-        /* The name first: it is what to save to a home screen, and it
-           outlives the address the router gives out today. */
-        int row = 1;
-        if (st->web_named) {
-            line(sf, web, row++, "ON   http://" LS_RTERM_WEB_NAME ".local/", INK(TUI_GREEN | TUI_BRIGHT));
-            snprintf(text, sizeof(text), "  or http://%s/", s_view.ip);
-            line(sf, web, row++, text, WHITE);
-        } else {
-            snprintf(text, sizeof(text), "ON   http://%s/", s_view.ip);
-            line(sf, web, row++, text, INK(TUI_GREEN | TUI_BRIGHT));
+/* The doors with what runs through them; the phone's code beside or under. */
+static bool s_show_code;             /* a square face shows one of the two */
+static void remote_page(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool wide)
+{
+    char url[48] = "";
+    if (st->web_port && st->web_on && s_view.wifi_connected) {
+        if (st->web_named) snprintf(url, sizeof(url), "http://" LS_RTERM_WEB_NAME ".local/");
+        else snprintf(url, sizeof(url), "http://%s/", s_view.ip);
+    }
+    tui_rect doors = a, code = tui_rect_make(a.x, a.y, a.w, 0);
+    if (ls_tui_is_square()) {
+        if (url[0]) {
+            doors.h -= 3;
+            button(sf, tui_rect_make(a.x, a.y + a.h - 3, a.w, 3), s_show_code ? "WAYS IN" : "CODE FOR A PHONE", '~', s_show_code, false, -1);
+            if (s_show_code) { code = doors; doors.h = 0; }
         }
-    }
-    if (st->web_on) {
-        const uint8_t *wip = (const uint8_t *)&st->web_ip;
-        if (st->web_client) LS_SNPRINTF(t_scr_wireless_u_u_u_u, text, sizeof(text), "%u.%u.%u.%u is watching", wip[0], wip[1], wip[2], wip[3]);
-        else snprintf(text, sizeof(text), "Nobody watching");
-        line(sf, web, 3, text, st->web_client ? CYAN : LS_ATTR_DIM);
-    }
-    if (web_built)
-        line(sf, web, 4, LS_TEXT(t_scr_wireless_the_terminal_s_password, "The terminal's password, asked once"), LS_ATTR_DIM);
-    y += web.h;
-
-    tui_rect box = tui_rect_make(left.x, y, left.w, 6);
-    if (box.y + box.h > left.y + left.h) return;
-    ls_panel_box(sf, box, "NETWORK TERMINAL", st->net_on ? TUI_GREEN : TUI_CYAN);
-    if (!st->net_on) {
-        line(sf, box, 1, "OFF", LS_ATTR_DIM);
-        line(sf, box, 2, LS_TEXT(t_scr_wireless_turn_it_on_to, "Turn it on to use the board from a phone"), WHITE);
-    } else if (!s_view.wifi_connected) {
-        line(sf, box, 1, LS_TEXT(t_scr_wireless_on_waiting_for_wi, "ON  waiting for Wi-Fi (WI-FI tab)"), INK(TUI_YELLOW | TUI_BRIGHT));
-    } else {
-        snprintf(text, sizeof(text), "ON   %s   port %d", s_view.ip, st->port);
-        line(sf, box, 1, text, INK(TUI_GREEN | TUI_BRIGHT));
-    }
-    if (st->pass[0]) {
-        if (s_show_pass) snprintf(text, sizeof(text), "PASSWORD  %s", st->pass);
-        else {
-            int n = snprintf(text, sizeof(text), "PASSWORD  ");
-            for (size_t i = 0; i < strlen(st->pass) && n < (int)sizeof(text) - 1; i++) text[n++] = '*';
-            text[n] = 0;
-        }
-        line(sf, box, st->net_on ? 2 : 3, text, s_show_pass ? INK(TUI_YELLOW | TUI_BRIGHT) : WHITE);
-    }
-    if (st->net_on) {
-        if (st->client)
-            snprintf(text, sizeof(text), "%u.%u.%u.%u %s", ip[0], ip[1], ip[2], ip[3],
-                     st->authed ? "is watching" : "is at the password");
-        else snprintf(text, sizeof(text), "Nobody connected");
-        line(sf, box, 3, text, st->client ? CYAN : LS_ATTR_DIM);
-    }
-    line(sf, box, 4, LS_TEXT(t_scr_wireless_telnet_is_not_encrypted, "Telnet is not encrypted: your own network only"), LS_ATTR_DIM);
-    y += box.h;
-
-    if (wide) y = right.y;
-    tui_rect ssh = tui_rect_make(right.x, y, right.w, 6);
-    if (ssh.y + ssh.h > right.y + right.h) return;
-    ls_panel_box(sf, ssh, "SSH", st->ssh_on ? TUI_GREEN : TUI_CYAN);
-    const bool ssh_built = st->ssh_port != 0;   /* port 0: built without SSH (the T-Display's app slot) */
-    if (!ssh_built) {
-        line(sf, ssh, 1, "Not in this build: use the terminal above", LS_ATTR_DIM);
-    } else if (!st->ssh_on) {
-        line(sf, ssh, 1, LS_TEXT(t_scr_wireless_off_encrypted_a_saved, "OFF   encrypted; a saved key needs no password"), LS_ATTR_DIM);
-    } else if (!s_view.wifi_connected || !st->ssh_listening) {
-        LS_SNPRINTF(t_scr_wireless_on_port_d_waiting, text, sizeof(text), "ON  port %d, waiting for Wi-Fi", st->ssh_port);
-        line(sf, ssh, 1, text, INK(TUI_YELLOW | TUI_BRIGHT));
-    } else {
-        snprintf(text, sizeof(text), "ON   %s   port %d", s_view.ip, st->ssh_port);
-        line(sf, ssh, 1, text, INK(TUI_GREEN | TUI_BRIGHT));
-    }
-    const uint8_t *sip = (const uint8_t *)&st->ssh_ip;
-    if (st->ssh_client)
-        snprintf(text, sizeof(text), "%u.%u.%u.%u %s", sip[0], sip[1], sip[2], sip[3],
-                 st->ssh_authed ? "is in" : "is logging in");
-    else snprintf(text, sizeof(text), "Nobody connected");
-    if (st->ssh_on) line(sf, ssh, 2, text, st->ssh_client ? CYAN : LS_ATTR_DIM);
-    if (st->ssh_learn_s)
-        LS_SNPRINTF(t_scr_wireless_keys_d_of_d, text, sizeof(text), "KEYS %d of %d   LEARNING %ds: log in now", st->ssh_keys, st->ssh_keys_max,
-                 st->ssh_learn_s);
-    else snprintf(text, sizeof(text), "KEYS %d of %d%s", st->ssh_keys, st->ssh_keys_max,
-                  st->ssh_keys ? "" : "   OPTIONS: LEARN, then log in once");
-    if (ssh_built) {
-        line(sf, ssh, 3, text, st->ssh_learn_s ? INK(TUI_YELLOW | TUI_BRIGHT) : WHITE);
-        line(sf, ssh, 4, st->ssh_fp[0] ? st->ssh_fp : "Host key: made when first turned on", LS_ATTR_DIM);
-    }
-    y += ssh.h;
-
-    tui_rect usb = tui_rect_make(right.x, y, right.w, 4);
-    if (usb.y + usb.h > right.y + right.h) return;
-    ls_panel_box(sf, usb, "USB SCREEN", st->serial_on ? TUI_GREEN : TUI_CYAN);
-    if (st->serial_on) {
-        line(sf, usb, 1, st->serial_z ? "ON   the website is watching (compressed)" : "ON   a PC is watching (lsterm)",
-             INK(TUI_GREEN | TUI_BRIGHT));
-        line(sf, usb, 2, LS_TEXT(t_scr_wireless_ends_by_itself_when, "Ends by itself when the cable or page goes"), LS_ATTR_DIM);
-    } else {
-        line(sf, usb, 1, "Idle", LS_ATTR_DIM);
-        line(sf, usb, 2, LS_TEXT(t_scr_wireless_terminalbay_com_connect_in, "terminalbay.com: CONNECT in the sidebar"), WHITE);
-    }
-    y += usb.h;
-
-    int help_h = right.y + right.h - y;
-    if (help_h > 10) help_h = 10;
-    tui_rect help = tui_rect_make(right.x, y, right.w, help_h);
-    if (help.h < 4) return;
-    /* The web screen's steps when it is on, Termius's when only telnet is. */
-    static const char *const web_steps[] = {
-        "Safari: http://" LS_RTERM_WEB_NAME ".local/",
-        "The password once: the phone keeps it",
-        "Share, Add to Home Screen: an app",
-        "Tap the screen as you would the glass",
-        "Swipe to scroll; keys on the bar",
-        "The keyboard key raises the keyboard",
-    };
-    static const char *const telnet_steps[] = {
-        "New Host: the address above",
-        "SSH on, port as above (Telnet: 2323)",
-        "Password in the host, or LEARN its key",
-        "Charset UTF-8",
-        "The bar on the last row moves the view",
-        "Hide the keyboard with its own key",
-    };
-    const bool by_web = web_built && (st->web_on || !st->net_on);
-    const char *const *steps = by_web ? web_steps : telnet_steps;
-    ls_panel_box(sf, help, by_web ? "PHONE SETUP / SAFARI" : "PHONE SETUP / TERMIUS", TUI_MAGENTA);
-    for (int i = 0; i < 6 && i + 1 < help.h - 2; i++) {
-        const char *step = steps[i];
-        if (!by_web && !ssh_built) {
-            if (i == 1) step = "Choose Telnet, port 2323";
-            if (i == 2) step = "Use the terminal password";
-        }
-        snprintf(text, sizeof(text), "%d %s", i + 1, step);
-        line(sf, help, i + 1, text, i == (by_web ? 1 : 2) ? INK(TUI_YELLOW | TUI_BRIGHT) : WHITE);
-    }
-    if (help.h >= 9)
-        line(sf, help, 7, by_web ? "PC: the same address in any browser" :
-             ssh_built ? "PC: ssh <address>, or telnet <address> 2323" : "PC: telnet <address> 2323", LS_ATTR_DIM);
+    } else if (url[0] && wide) { code.w = a.w >= 100 ? 46 : 40; code.x = a.x + a.w - code.w; code.h = a.h; doors.w -= code.w; }
+    else if (url[0] && a.h >= 36) { code.h = a.h >= 46 ? 17 : 14; code.y = a.y + a.h - code.h; doors.h -= code.h; }
+    if (doors.h > 0) ls_link_doors(sf, doors, st, s_view.wifi_connected ? s_view.ip : "");
+    if (url[0] && code.h > 0) phone_code(sf, code, url);
 }
 
 static void act(char ch)
@@ -532,9 +472,9 @@ static void act(char ch)
     }
     /* OPTIONS opens while a scan runs: its rows say why they will wait. */
     if (ch == LS_OPT_KEY) { ls_opt_open(s_tab == TAB_BT ? &BT_CTX : &WIFI_CTX); return; }
-    if (s_view.busy) return;
     if (s_tab == TAB_BT) {
         if (!s_view.bt_available) return;
+        if (ch == 'a') { s_listen = !s_listen; return; }
         if (ch == 's') request(LS_WIRELESS_BT_RESCAN, NULL, NULL);
         if (ch == 'd') request(LS_WIRELESS_BT_STOP, NULL, NULL);
         return;
@@ -542,6 +482,7 @@ static void act(char ch)
     if (!s_view.wifi_available) return;
     switch (ch) {
     case 's': request(LS_WIRELESS_SCAN, NULL, NULL); break;
+    case 'a': s_watch = !s_watch; break;
     case 'r': request(LS_WIRELESS_SAVED, s_saved_selected >= 0 ? s_saved_name : NULL, NULL); break;
     case 'm': ls_keyboard_open_lower("NETWORK NAME", "", 32, ssid_done); break;
     case 'j': join_ap(s_selected); break;
@@ -631,7 +572,7 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
         /* A refusal says why and what to do; it wraps rather than being
            cut, over up to four rows in portrait, ahead of the BT and
            REMOTE lines - while it shows, it is the thing to read. */
-        const char *state = s_view.wifi_available ? s_view.wifi_status : "not in this build";
+        const char *state = s_view.wifi_available ? s_view.wifi_status : s_view.no_module ? "add-on not fitted" : "not in this build";
         const int limit = wide ? 1 : 4;
         for (int k = 0; *state && k < limit && tw > 0; k++) {
             int n = (int)strlen(state);
@@ -659,7 +600,7 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
     if ((!wide && row < 5) || (wide && !message[0])) {
         char t[96];
         if (s_view.bt_ready) snprintf(t, sizeof(t), "BT  LINKED  %.24s", s_view.peer);
-        else snprintf(t, sizeof(t), "BT  %.40s", s_view.bt_available ? s_view.bt_status : "not in this build");
+        else snprintf(t, sizeof(t), "BT  %.40s", s_view.bt_available ? s_view.bt_status : s_view.no_module ? "add-on not fitted" : "not in this build");
         tui_put_str(sf, clip, tx, a.y + row++, t, s_view.bt_ready ? INK(TUI_GREEN | TUI_BRIGHT) : LS_ATTR_DIM);
     }
     if (!wide && row < 5) {
@@ -677,77 +618,113 @@ static int header(tui_surface *sf, tui_rect a, const ls_rterm_status_t *st, bool
     return 4;
 }
 
+/* The last minute as hills. A second nobody measured is a gap, not a zero
+   drawn as a line. Traffic is two: heard above, sent below. */
 static void trace(tui_surface *sf, tui_rect a, bool bt, bool traffic)
 {
     ls_panel_box(sf, a, traffic ? "CONTROL TRAFFIC / SEC" : "SIGNAL / dBm", TUI_CYAN);
-    tui_rect g = tui_rect_make(a.x + 5, a.y + 2, a.w - 7, a.h - 4);
+    tui_rect g = tui_rect_make(a.x + 6, a.y + 2, a.w - 8, a.h - 4);
     if (g.w < 4 || g.h < 2) return;
-    line(sf, a, 1, traffic ? "RX commands +  TX telemetry *" : "Fixed scale  -100 to -20", LS_ATTR_DIM);
-    /* the plot and its scale are art: black, their own colours, on the desk */
-    ls_dab_art_strip(sf, tui_rect_make(a.x + 1, a.y + 2, a.w - 2, a.h - 3));
-    int top = traffic ? 10 : -20, bottom = traffic ? 0 : -100;
     const ls_wireless_history_t *h = &s_view.history;
-    if (traffic) {
-        for (unsigned i = 0; i < h->count; i++) {
-            const ls_wireless_sample_t *p = &h->samples[i];
-            if (!(p->valid & LS_WIRELESS_RATE_VALID)) continue;
-            while (top < p->rx || top < p->tx) top *= 2;
-        }
-    }
-    char text[20];
-    snprintf(text, sizeof(text), "%d", top);
-    tui_put_str(sf, a, a.x + 1, g.y, text, LS_ATTR_DIM);
-    snprintf(text, sizeof(text), "%d", bottom);
-    tui_put_str(sf, a, a.x + 1, g.y + g.h - 1, text, LS_ATTR_DIM);
-    for (int x = 0; x < g.w; x += 2)
-        tui_put_char(sf, g, g.x + x, g.y + g.h / 2, '.', INK(TUI_CYAN));
+    const unsigned mask = traffic ? LS_WIRELESS_RATE_VALID : bt ? LS_WIRELESS_BT_VALID : LS_WIRELESS_WIFI_VALID;
+    const unsigned oldest = (h->next + LS_WIRELESS_SAMPLES - h->count) % LS_WIRELESS_SAMPLES;
+    int top = traffic ? 10 : -20, bottom = traffic ? 0 : -100, best = -200, worst = 200, rx = 0, tx = 0;
     bool any = false;
-    unsigned oldest = (h->next + LS_WIRELESS_SAMPLES - h->count) % LS_WIRELESS_SAMPLES;
+    EXT_RAM_BSS_ATTR static float v[2][LS_WIRELESS_SAMPLES];
+    for (int i = 0; i < LS_WIRELESS_SAMPLES; i++) v[0][i] = v[1][i] = (float)bottom;
     for (unsigned i = 0; i < h->count; i++) {
         const ls_wireless_sample_t *p = &h->samples[(oldest + i) % LS_WIRELESS_SAMPLES];
-        unsigned mask = traffic ? LS_WIRELESS_RATE_VALID : bt ? LS_WIRELESS_BT_VALID : LS_WIRELESS_WIFI_VALID;
         if (!(p->valid & mask)) continue;
         any = true;
-        int x = g.x + (int)(LS_WIRELESS_SAMPLES - h->count + i) * (g.w - 1) / (LS_WIRELESS_SAMPLES - 1);
-        for (int series = 0; series < (traffic ? 2 : 1); series++) {
-            int value = traffic ? (series ? p->tx : p->rx) : bt ? p->bt : p->wifi;
-            if (value < bottom) value = bottom;
-            if (value > top) value = top;
-            int y = g.y + (top - value) * (g.h - 1) / (top - bottom);
-            tui_put_char(sf, g, x, y, series ? '*' : '+',
-                INK(series ? TUI_YELLOW | TUI_BRIGHT : TUI_GREEN | TUI_BRIGHT));
+        const unsigned at = LS_WIRELESS_SAMPLES - h->count + i;
+        if (traffic) {
+            v[0][at] = p->rx; v[1][at] = p->tx; rx = p->rx; tx = p->tx;
+            while (top < p->rx || top < p->tx) top *= 2;
+        } else {
+            const int level = bt ? p->bt : p->wifi;
+            v[0][at] = (float)level;
+            if (level > best) best = level;
+            if (level < worst) worst = level;
         }
     }
+    char text[64];
+    if (any) {
+        if (traffic) snprintf(text, sizeof(text), "heard %d   sent %d", rx, tx);
+        else snprintf(text, sizeof(text), "best %d   weakest %d", best, worst);
+        line(sf, a, 1, text, LS_ATTR_DIM);
+    }
+    /* the plot and its scale are art: black, their own colours, on the desk */
+    ls_dab_art_strip(sf, tui_rect_make(a.x + 1, a.y + 2, a.w - 2, a.h - 3));
+    const int half = traffic ? g.h / 2 : g.h;
+    for (int k = 0; k <= traffic; k++) {
+        const tui_rect r = tui_rect_make(g.x, g.y + k * half, g.w, half);
+        snprintf(text, sizeof(text), "%4d", top);
+        tui_put_str(sf, a, a.x + 1, r.y, text, LS_ATTR_DIM);
+        if (r.h > 1) {
+            snprintf(text, sizeof(text), "%4d", bottom);
+            tui_put_str(sf, a, a.x + 1, r.y + r.h - 1, text, LS_ATTR_DIM);
+        }
+        for (int x = 0; x < r.w; x += 2)
+            tui_put_char(sf, r, r.x + x, r.y + r.h / 2, '.', INK(TUI_BLUE));
+        if (any) ls_hills(sf, r, v[k], NULL, LS_WIRELESS_SAMPLES, (float)bottom, (float)top,
+                          traffic ? INK(k ? TUI_YELLOW | TUI_BRIGHT : TUI_CYAN | TUI_BRIGHT) : 0);
+    }
     if (!any) ls_dither_label(sf, g, g.h / 2,
-        traffic ? "Waiting for link traffic" : "Connect to measure signal", WHITE);
-    line(sf, a, a.h - 2, "60s ago", LS_ATTR_DIM);
+        traffic ? "Waiting for link traffic" : bt ? "No head linked" : "Not on a network", WHITE);
+    line(sf, a, a.h - 2, "a minute ago", LS_ATTR_DIM);
     tui_put_str(sf, a, a.x + a.w - 5, a.y + a.h - 2, "now", LS_ATTR_DIM);
     ls_dab_art_end();
 }
 
-/* A tap picks a saved network; a second tap on the picked one connects. */
+static uint8_t level_hue(int rssi)
+{
+    return rssi >= -55 ? TUI_GREEN | TUI_BRIGHT : rssi >= -70 ? TUI_YELLOW | TUI_BRIGHT : TUI_RED | TUI_BRIGHT;
+}
+static float level_part(int rssi) { return rssi <= -100 ? 0 : rssi >= -30 ? 1 : (rssi + 100) / 70.0f; }
+
+/* A tap picks a saved network and shows what the second one does. In a
+   finger's layout each is a tile of two rows, side by side: its name, and
+   how strong the last scan heard it. */
 static void saved_networks(tui_surface *sf, tui_rect a)
 {
     char title[48];
-    if (ls_dui_desk()) snprintf(title, sizeof(title), "Saved  %d", s_view.saved_count);   /* twice on a row connects */
-    else snprintf(title, sizeof(title), "SAVED / %d / TAP TWICE TO CONNECT", s_view.saved_count);
+    const bool desk = ls_dui_desk(), square = ls_tui_is_square();
+    snprintf(title, sizeof(title), desk ? "Saved  %d" : "SAVED / %d", s_view.saved_count);
     ls_panel_box(sf, a, title, TUI_CYAN);
-    int rows = a.h - 3;
+    const int tall = square ? 3 : desk ? 1 : 2, cols = tall == 2 && a.w >= 40 ? 2 : 1;
+    int rows = (a.h - 2) / tall;
+    const bool nav = !square && s_view.saved_count > rows * cols;
+    if (nav) rows = (a.h - 3) / tall;
     if (rows <= 0) return;
-    s_saved_page_size = rows;
-    int start = s_saved_selected >= 0 ? s_saved_selected / rows * rows : 0;
+    const int page = rows * cols, w = (a.w - 2) / cols;
+    s_saved_page_size = page;
+    int start = s_saved_selected >= 0 ? s_saved_selected / page * page : 0;
     if (!s_view.saved_count) line(sf, a, 1, "No saved networks", LS_ATTR_DIM);
-    for (int i = start; i < s_view.saved_count && i < start + rows; ++i) {
-        bool connected = s_view.wifi_connected && !strcmp(s_view.saved[i], s_view.ssid);
+    for (int i = start; i < s_view.saved_count && i < start + page; ++i) {
+        const bool connected = s_view.wifi_connected && !strcmp(s_view.saved[i], s_view.ssid), picked = i == s_saved_selected;
+        const tui_rect r = tui_rect_make(a.x + 1 + (i - start) % cols * w, a.y + 1 + (i - start) / cols * tall, w, tall);
         char text[48]; snprintf(text, sizeof(text), "%c%c %.32s",
-            i == s_saved_selected ? '>' : ' ', connected ? '*' : ' ', s_view.saved[i]);
-        int y = a.y + 1 + i - start;
-        if (i == s_saved_selected) ls_fill_dither(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), LS_DITHER_LIGHT, TUI_CYAN);
-        line(sf, a, 1 + i - start, text, connected ? INK(TUI_GREEN | TUI_BRIGHT) : WHITE);
-        if (s_hit_count < HIT_MAX) s_hits[s_hit_count++] = (hit_t){
-            tui_rect_make(a.x + 1, y, a.w - 2, 1), 0, -2 - i};
+            picked ? '>' : ' ', connected ? '*' : ' ', s_view.saved[i]);
+        if (picked) ls_fill_dither(sf, r, LS_DITHER_LIGHT, TUI_CYAN);
+        line(sf, r, tall == 3, text, connected ? INK(TUI_GREEN | TUI_BRIGHT) : WHITE);
+        if (tall == 3) {
+            const char *say = connected ? "ONLINE" : picked ? "[ CONNECT ]" : "";
+            tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(say), r.y + 1, say, INK((connected ? TUI_GREEN : TUI_YELLOW) | TUI_BRIGHT));
+        }
+        if (tall == 2) {
+            int heard = 0;
+            for (int k = 0; k < s_view.ap_count; k++)
+                if (!strcmp(s_view.aps[k].ssid, s_view.saved[i]) && (!heard || s_view.aps[k].rssi > heard)) heard = s_view.aps[k].rssi;
+            if (connected) heard = s_view.wifi_rssi;
+            if (picked && !connected) tui_put_str(sf, r, r.x + 4, r.y + 1, " CONNECT ", ls_ink_hue(TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT)));
+            else if (heard) {
+                snprintf(text, sizeof(text), "%d dBm", heard);
+                tui_put_str(sf, r, r.x + 4, r.y + 1, text, INK(level_hue(heard)));
+            } else tui_put_str(sf, r, r.x + 4, r.y + 1, s_view.ap_count ? "not in range" : "", LS_ATTR_DIM);
+        }
+        if (s_hit_count < HIT_MAX) s_hits[s_hit_count++] = (hit_t){r, 0, -2 - i};
     }
-    if (s_view.saved_count > rows) {
+    if (nav) {
         int y = a.y + a.h - 2, half = (a.w - 2) / 2;
         line(sf, a, a.h - 2, "< PREV saved", CYAN);
         tui_put_str(sf, a, a.x + 1 + half, y, "NEXT saved >", CYAN);
@@ -764,32 +741,56 @@ static void networks(tui_surface *sf, tui_rect a)
        Network menu, [ and ] page; a click joins). */
     const bool desk = ls_dui_desk();
     char cap[40];
-    if (desk) snprintf(cap, sizeof(cap), "Nearby  %d", s_view.ap_count);
-    ls_panel_box(sf, a, desk ? cap : LS_TEXT(t_scr_wireless_nearby_tap_to_join, "NEARBY / TAP TO JOIN"), TUI_CYAN);
-    int row_h = desk ? 2 : ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
+    snprintf(cap, sizeof(cap), desk ? "Nearby  %d" : "NEARBY / %d", s_view.ap_count);
+    ls_panel_box(sf, a, cap, TUI_CYAN);
+    int row_h = desk ? 2 : 3;
     int nav_h = desk ? 0 : ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
     s_page_size = (a.h - 3 - nav_h) / row_h;
+    if (ls_tui_is_square()) { row_h = 3; nav_h = 0; s_page_size = (a.h - 2) / 3; }
     if (s_page_size < 1) s_page_size = 1;
     if (s_page_size > 5 && !desk) s_page_size = 5;
     int start = s_selected / s_page_size * s_page_size;
     if (!s_view.ap_count) {
-        line(sf, a, 3, (s_view.busy && s_view.operation == LS_WIRELESS_SCAN) ? "Scanning..." : "Press SCAN to find networks", WHITE);
+                const int room = a.h - 2 - nav_h, bh = room >= 9 ? 5 : 3, bw = a.w - 6 < 28 ? a.w - 6 : 28;
+        if (scanning() || desk || room < bh) line(sf, a, room > 4 ? 3 : 1, scanning() ? "Scanning..." : "No networks yet", WHITE);
+        else button(sf, tui_rect_make(a.x + (a.w - bw) / 2, a.y + 1 + (room - bh) / 2, bw, bh), "SCAN FOR NETWORKS", 's', false, s_view.busy, -1);
     }
     for (int i = 0; i < s_page_size && start + i < s_view.ap_count; i++) {
         const ls_wireless_ap_t *ap = &s_view.aps[start + i];
-        tui_rect r = tui_rect_make(a.x + 1, a.y + 2 + i * row_h, a.w - 2, row_h);
-        if (r.y + r.h > a.y + a.h - nav_h - 1) break;
+        tui_rect r = tui_rect_make(a.x + 1, a.y + (nav_h || desk ? 2 : 1) + i * row_h, a.w - 2, row_h);
+        if (r.y + r.h > a.y + a.h - nav_h - (nav_h || desk)) break;
         bool selected = start + i == s_selected;
         if (selected) ls_fill_dither(sf, r, LS_DITHER_LIGHT, TUI_CYAN);
         char text[64];
         snprintf(text, sizeof(text), "%c %.32s", selected ? '>' : ' ', ap->ssid);
         line(sf, r, 0, text, WHITE);
-        LS_SNPRINTF(t_scr_wireless_d_dbm_ch_d, text, sizeof(text), "  %d dBm  CH %d  %s%s", ap->rssi, ap->channel,
-                 ap->secure ? "PASSWORD" : "OPEN", ap->saved ? " / SAVED" : "");
-        line(sf, r, 1, text, INK(TUI_YELLOW | TUI_BRIGHT));
+        if (row_h < 3 || ls_tui_is_square()) {
+            LS_SNPRINTF(t_scr_wireless_d_dbm_ch_d, text, sizeof(text), "  %d dBm  CH %d  %s%s", ap->rssi, ap->channel,
+                     ap->secure ? "PASSWORD" : "OPEN", ap->saved ? " / SAVED" : "");
+            line(sf, r, 1, text, INK(TUI_YELLOW | TUI_BRIGHT));
+        } else {
+            snprintf(text, sizeof(text), "%d dBm", ap->rssi);
+            tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(text), r.y, text, INK(level_hue(ap->rssi)));
+            ls_meter_ascii(sf, r, r.x + 3, r.y + 1, r.w - 4, level_part(ap->rssi), level_hue(ap->rssi));
+            snprintf(text, sizeof(text), "  CH %d  %s%s", ap->channel, ap->secure ? "PASSWORD" : "OPEN", ap->saved ? " / SAVED" : "");
+            line(sf, r, 2, text, ap->saved ? INK(TUI_GREEN) : ap->secure ? LS_ATTR_DIM : INK(TUI_YELLOW | TUI_BRIGHT));
+        }
+        if (ls_tui_is_square()) {
+            /* how strong, from -100 to -30 dBm, and who shares the channel */
+            int same = 0;
+            for (int k = 0; k < s_view.ap_count; k++) same += k != start + i && s_view.aps[k].channel == ap->channel;
+            const int w = r.w - 16, lit = (ap->rssi + 100) * 2 * w / 70;
+            for (int k = 0; k < w; k++) {
+                const int d = lit - 2 * k;
+                ls_braille_put(sf, r, r.x + 2 + k, r.y + 2, (int16_t)(0x2800 | (d > 1 ? 0x36 : d == 1 ? 0x06 : 0x20)),
+                               d > 0 ? INK((k * 3 < w ? TUI_RED : k * 3 < 2 * w ? TUI_YELLOW : TUI_GREEN) | TUI_BRIGHT) : LS_ATTR_DIM);
+            }
+            if (same) snprintf(text, sizeof(text), "%d share it", same); else snprintf(text, sizeof(text), "alone");
+            tui_put_str(sf, r, r.x + r.w - 12, r.y + 2, text, LS_ATTR_DIM);
+        }
         if (s_hit_count < HIT_MAX) s_hits[s_hit_count++] = (hit_t){r, 'j', start + i};
     }
-    if (desk) return;
+    if (desk || !nav_h) return;
     int width = (a.w - 2) / 2;
     int y = a.y + a.h - nav_h - 1;
     button(sf, tui_rect_make(a.x + 1, y, width, nav_h), "PREV", '[', false,
@@ -798,53 +799,137 @@ static void networks(tui_surface *sf, tui_rect a)
            s_view.ap_count <= s_page_size, -1);
 }
 
-static void activity(tui_surface *sf, tui_rect a)
+/* ---- Bluetooth: who is around, a keyboard to pair, the control head -------- */
+
+#define HIDS 8
+EXT_RAM_BSS_ATTR static hid_device_t s_hid_raw[HIDS];
+EXT_RAM_BSS_ATTR static ls_link_hid_t s_hid[HIDS];
+static int s_hids;
+static uint32_t s_pair_op, s_pair_cursor;
+static bool s_hearing;
+
+/* Every frame: the radio listens while the page is open and AROUND is on. */
+static void bt_listen(bool on)
 {
-    ls_panel_box(sf, a, LS_TEXT(t_scr_wireless_flipper_control_head, "FLIPPER CONTROL HEAD"), TUI_CYAN);
-    bool moving = s_view.bt_state > 0 && !s_view.bt_ready;
-    const ls_wireless_history_t *h = &s_view.history;
-    if (h->count) {
-        const ls_wireless_sample_t *p = &h->samples[(h->next + LS_WIRELESS_SAMPLES - 1) % LS_WIRELESS_SAMPLES];
-        moving |= s_view.bt_ready && (p->rx || p->tx) && s_view.now_ms - h->last_ms < 2000;
+    if (on != s_hearing) {
+        s_hearing = on;
+        ls_wireless_find_ble(on);
+        if (hid_keyboard_observe) hid_keyboard_observe(on);
     }
-    unsigned phase = moving ? s_view.now_ms / 180 % 4 : 0;
-    int cx = a.x + a.w / 2, cy = a.y + a.h / 2;
-    for (int n = 1; n <= 3; n++) {
-        uint8_t attr = INK((unsigned)n == phase ? TUI_YELLOW | TUI_BRIGHT : TUI_CYAN);
-        tui_put_char(sf, a, cx - 4 - n * 3, cy, '(', attr);
-        tui_put_char(sf, a, cx + 4 + n * 3, cy, ')', attr);
+    s_hids = 0;
+    if (!on || !hid_list_desktop_devices) return;
+    const int n = (int)hid_list_desktop_devices(s_hid_raw, HIDS);
+    for (int i = 0; i < n && i < HIDS; i++) {
+        const hid_device_t *v = &s_hid_raw[i];
+        ls_link_hid_t *h = &s_hid[s_hids++];
+        *h = (ls_link_hid_t){ .id = v->id, .saved = v->saved, .ready = v->state == HID_READY,
+                              .mouse = v->saved ? v->mouse && !v->keyboard : v->appearance == 0x03c2 };
+        memcpy(h->addr, v->address, 6);
+        snprintf(h->name, sizeof(h->name), "%.23s", v->name);
     }
-    tui_put_str(sf, a, cx - 3, cy, s_view.bt_ready ? "LINKED" : "  BT  ", WHITE);
-    line(sf, a, a.h - 2, s_view.bt_ready ? "Live commands + radio telemetry" :
-         !s_view.bt_available ? "No Bluetooth in this build: no head to find" :
-         s_view.stock_head_seen ? "Open LakeShark on the Flipper" : "SCAN searches for LakeShark heads", LS_ATTR_DIM);
+    hid_event_t e;
+    for (int k = 0; hid_events_next && k < 16 && hid_events_next(&s_pair_cursor, &e); k++) {
+        if (!s_pair_op || e.operation != s_pair_op) continue;
+        if (e.kind == HID_EV_ERROR) {
+            snprintf(s_note, sizeof(s_note), "%s", e.error == HID_AUTHENTICATION_FAILED ? "Wrong digits: pair again" :
+                     e.error == HID_NO_CONNECTION_SLOT ? "Two devices are connected already" :
+                     e.error == HID_BOND_STORE_FULL ? "Four are paired already: forget one" :
+                     e.error == HID_TIMEOUT || e.error == HID_NOT_FOUND ? "It went to sleep: wake it, pair again" :
+                     e.error == HID_CANCELLED ? "Pairing called off" : "Pairing failed: try again");
+            s_pair_op = 0;
+        } else if (e.kind == HID_EV_STATE && e.state == HID_READY) {
+            snprintf(s_note, sizeof(s_note), "Paired and in use");
+            s_pair_op = 0;
+        }
+    }
 }
 
-static void bt_page(tui_surface *sf, tui_rect content, bool wide)
+static void bt_page(tui_surface *sf, tui_rect a, bool wide)
 {
-    tui_rect first, second;
-    ls_tui_split(content, &first, &second);
-    if (wide) activity(sf, first);
-    else {
-        int h = first.h > 14 ? 7 : 5;
-        activity(sf, tui_rect_make(first.x, first.y, first.w, h));
-        trace(sf, tui_rect_make(first.x, first.y + h, first.w, first.h - h), true, false);
+    const bool head = s_view.bt_ready;
+    if (head && a.h >= 20) {                 /* a head is on: its traffic keeps a panel */
+        tui_rect t = a;
+        if (wide) { t.w = a.w / 3; a.x += t.w; a.w -= t.w; }
+        else { t.h = 9; a.y += t.h; a.h -= t.h; }
+        trace(sf, t, true, true);
     }
-    if (wide) {
-        int h = second.h / 2;
-        trace(sf, tui_rect_make(second.x, second.y, second.w, h), true, false);
-        trace(sf, tui_rect_make(second.x, second.y + h, second.w, second.h - h), true, true);
-    } else trace(sf, second, true, true);
+    ls_link_ble_t b = {
+        .available = s_view.bt_available, .listening = s_listen, .hid = s_hid, .hids = s_hids, .pairing = s_pair_op,
+        .why = !s_view.bt_available ? (s_view.no_module ? "The Bluetooth add-on is not fitted" : "No Bluetooth in this build") :
+               s_view.bt_failed ? "Bluetooth did not start: LEAVE and come back" : NULL,
+    };
+    uint32_t digits = 0;
+    const uint32_t op = hid_pairing_passkey ? hid_pairing_passkey(&digits) : 0;
+    if (op) { b.pairing = op; b.passkey = digits; }
+    ls_link_ble(sf, a, &b);
 }
 
-static void wifi_page(tui_surface *sf, tui_rect content)
+static void bt_act(ls_link_act_t what, uint32_t id)
 {
-    tui_rect first, second;
-    ls_tui_split(content, &first, &second);
-    networks(sf, first);
-    int h = second.h / 2;
-    trace(sf, tui_rect_make(second.x, second.y, second.w, h), false, false);
-    saved_networks(sf, tui_rect_make(second.x, second.y + h, second.w, second.h - h));
+    if (what == LS_LINK_PAIR && hid_pair) {
+        bool mouse = false;
+        for (int i = 0; i < s_hids; i++) if (s_hid[i].id == id) mouse = s_hid[i].mouse;
+        s_pair_op = hid_pair(id, mouse);
+        snprintf(s_note, sizeof(s_note), "%s", s_pair_op ? "Pairing: keep it awake" : "Bluetooth is busy: tap again");
+    } else if (what == LS_LINK_FORGET && hid_forget) {
+        hid_forget(id);
+        snprintf(s_note, sizeof(s_note), "Forgotten: it can pair again");
+    }
+}
+
+/* A square face shows one list at a time, a thumb to a network: what is in
+   range once there is any, else what is saved. */
+enum { SQ_NEAR, SQ_AIR, SQ_SAVED };
+static int s_square;
+static bool s_was_found, s_ask_scan;
+static void wifi_square(tui_surface *sf, tui_rect a)
+{
+    const bool found = s_view.ap_count > 0;
+    if (found != s_was_found) { s_was_found = found; if (!found || s_square == SQ_SAVED) s_square = found ? SQ_NEAR : SQ_SAVED; }
+    if (!found && !scanning()) s_square = SQ_SAVED;
+    const tui_rect list = tui_rect_make(a.x, a.y, a.w, a.h - 3);
+    if (s_square == SQ_SAVED) saved_networks(sf, list);
+    else if (s_square == SQ_AIR) {
+        const int h = list.h >= 14 ? list.h * 3 / 5 : list.h;
+        ls_link_air(sf, tui_rect_make(list.x, list.y, list.w, h), &s_view, s_selected);
+        if (list.h > h) ls_link_trend(sf, tui_rect_make(list.x, list.y + h, list.w, list.h - h), &s_view, s_selected);
+    } else networks(sf, list);
+    const bool more = s_square == SQ_SAVED ? s_view.saved_count > s_saved_page_size : s_square == SQ_NEAR && s_view.ap_count > s_page_size;
+    const int y = a.y + a.h - 3, w = a.w / 4;
+    button(sf, tui_rect_make(a.x, y, w, 3), "SCAN", 's', false, s_view.busy || !s_view.wifi_available, -1);
+    button(sf, tui_rect_make(a.x + w, y, w, 3), s_square == SQ_NEAR ? "AIR" : "NEARBY", s_square == SQ_NEAR ? '^' : '~', false, !found, -1);
+    button(sf, tui_rect_make(a.x + 2 * w, y, w, 3), "SAVED", '_', s_square == SQ_SAVED, !s_view.saved_count, -1);
+    button(sf, tui_rect_make(a.x + 3 * w, y, a.w - 3 * w, 3), "MORE", s_square == SQ_SAVED ? 'n' : ']', false, !more, -1);
+}
+
+static void wifi_page(tui_surface *sf, tui_rect a)
+{
+    if (s_ask_scan && s_view.wifi_available && !s_view.busy) {      /* what is in range, without a tap */
+        s_ask_scan = false;
+        /* A scan leaves the channel for a moment: not while a network is in use on the big glass. */
+        if (!s_view.ap_count && (ls_tui_is_square() || !s_view.wifi_connected)) request(LS_WIRELESS_SCAN, NULL, NULL);
+    }
+    if (ls_tui_is_square()) { wifi_square(sf, a); return; }
+    if (ls_tui_is_wide()) {
+        const int w = a.w * 2 / 5, h = a.h >= 16 ? a.h * 11 / 20 : a.h / 2;
+        networks(sf, tui_rect_make(a.x, a.y, w, a.h));
+        const tui_rect right = tui_rect_make(a.x + w, a.y, a.w - w, a.h);
+        ls_link_air(sf, tui_rect_make(right.x, right.y, right.w, h), &s_view, s_selected);
+        const int half = right.w >= 64 ? right.w * 3 / 5 : 0;
+        if (half) ls_link_trend(sf, tui_rect_make(right.x, right.y + h, half, a.h - h), &s_view, s_selected);
+        saved_networks(sf, tui_rect_make(right.x + half, right.y + h, right.w - half, a.h - h));
+        return;
+    }
+    /* Upright: the air on top, the lists where the thumb is. */
+    int air = a.h >= 40 ? 13 : a.h >= 30 ? 10 : 8, old = a.h >= 40 ? 9 : 0;
+    int saved = 2 + 2 * ((s_view.saved_count + 1) / 2);
+    if (saved < 5) saved = 5;
+    if (saved > a.h / 4) saved = a.h / 4;
+    const int near = a.h - air - old - saved;
+    ls_link_air(sf, tui_rect_make(a.x, a.y, a.w, air), &s_view, s_selected);
+    if (old) ls_link_trend(sf, tui_rect_make(a.x, a.y + air, a.w, old), &s_view, s_selected);
+    networks(sf, tui_rect_make(a.x, a.y + air + old, a.w, near));
+    saved_networks(sf, tui_rect_make(a.x, a.y + a.h - saved, a.w, saved));
 }
 
 #if LS_TUI_HAS_COMPACT
@@ -866,6 +951,7 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
     } else if (s_tab == TAB_WIFI) {
         const int busy = s_view.busy || !s_view.wifi_available ? LS_DUI_OFF : 0;
         ls_dui_menu_item(m, "Scan", "S", LS_DAB_CH('s'), busy);
+        ls_dui_menu_item(m, "Watch the air", "A", LS_DAB_CH('a'), (s_watch ? LS_DUI_CHECK : 0) | (s_view.wifi_available ? 0 : LS_DUI_OFF));
         ls_dui_menu_item(m, "Join the chosen one", "J", LS_DAB_CH('j'), busy | (s_view.ap_count ? 0 : LS_DUI_OFF));
         ls_dui_menu_item(m, "Leave", "D", LS_DAB_CH('d'), busy);
         ls_dui_menu_rule(m);
@@ -873,6 +959,7 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
         ls_dui_menu_item(m, "Next page", "]", LS_DAB_CH(']'), s_view.ap_count > s_page_size ? 0 : LS_DUI_OFF);
     } else if (s_tab == TAB_BT) {
         const int busy = s_view.busy || !s_view.bt_available ? LS_DUI_OFF : 0;
+        ls_dui_menu_item(m, "Listen around", "A", LS_DAB_CH('a'), (s_listen ? LS_DUI_CHECK : 0) | (s_view.bt_available ? 0 : LS_DUI_OFF));
         ls_dui_menu_item(m, "Scan for heads", "S", LS_DAB_CH('s'), busy);
         ls_dui_menu_item(m, "Stop", "D", LS_DAB_CH('d'), busy);
     } else {
@@ -883,6 +970,45 @@ static void desk_fill(int menu, ls_dui_menu_t *m)
 }
 static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 #endif
+
+/* The board takes its Wi-Fi and Bluetooth as an add-on, and it is not on it:
+   the empty socket, what that leaves off, and the networks it will know. */
+static void no_module_square(tui_surface *sf, tui_rect a)
+{
+    static const char *const ART[] = {
+        "   (  ( ( o ) )  )   ",
+        "  .-----------------.",
+        "  | : : : : : : : : |",
+        "  |                 |",
+        "  |     NO CARD     |",
+        "  |                 |",
+        "  | : : : : : : : : |",
+        "  '-----------------'",
+    };
+    const int n = (int)(sizeof(ART) / sizeof(ART[0])), x = a.x + (a.w - 21) / 2;
+    for (int i = 0; i < n; i++)
+        tui_put_str(sf, a, x, a.y + 1 + i, ART[i], i == 0 ? TUI_ATTR(LS_FAINT_FG, TUI_BLACK) : i == 4 ? INK(TUI_YELLOW | TUI_BRIGHT) : INK(TUI_CYAN));
+    int y = a.y + n + 2;
+    const char *t = "NO WI-FI ADD-ON";
+    tui_put_str(sf, a, a.x + (a.w - (int)strlen(t)) / 2, y, t, WHITE);
+    static const struct { const char *k, *v; uint8_t hue; } OFF[] = {
+        { "WI-FI", "off", TUI_YELLOW }, { "BLUETOOTH", "off", TUI_BLUE }, { "WEB SCREEN", "off", TUI_MAGENTA }, { "TERMINAL, SSH", "off", TUI_GREEN },
+    };
+    y += 2;
+    for (int i = 0; i < 4; i++, y++) {
+        tui_put_str(sf, a, a.x + 3, y, OFF[i].k, INK(OFF[i].hue));
+        for (int c = a.x + 4 + (int)strlen(OFF[i].k); c < a.x + a.w - 7; c++) tui_put_char(sf, a, c, y, '.', TUI_ATTR(LS_FAINT_FG, TUI_BLACK));
+        tui_put_str(sf, a, a.x + a.w - 6, y, OFF[i].v, LS_ATTR_DIM);
+    }
+    y++;
+    char s[48];
+    snprintf(s, sizeof(s), "%d saved network%s", s_view.saved_count, s_view.saved_count == 1 ? "" : "s");
+    if (s_view.saved_count) tui_put_str(sf, a, a.x + 3, y++, s, INK(TUI_CYAN | TUI_BRIGHT));
+    for (int i = 0; i < s_view.saved_count && y < a.y + a.h; i++, y++) {
+        snprintf(s, sizeof(s), "%.32s", s_view.saved[i]);
+        tui_put_str(sf, a, a.x + 5, y, s, WHITE);
+    }
+}
 
 static void draw(tui_surface *sf, tui_rect area)
 {
@@ -899,7 +1025,13 @@ static void draw(tui_surface *sf, tui_rect area)
             if (!strcmp(selected, s_view.aps[i].ssid)) { s_selected = i; break; }
     }
     if (s_selected >= s_view.ap_count) s_selected = 0;
+    request_waiting();
+    ls_link_feed(&s_view);
+    bt_listen(s_tab == TAB_BT && s_listen && s_view.bt_available);
+    if (s_tab == TAB_WIFI && s_watch && s_view.wifi_available && !s_view.busy && !s_wait_op &&
+        s_view.now_ms - s_view.scan_ms >= WATCH_MS) request(LS_WIRELESS_SCAN, NULL, NULL);
     s_hit_count = 0; s_bar_n = 0;
+    if (ls_tui_is_square() && s_view.no_module) { no_module_square(sf, area); return; }
     if (area.w < 32 || area.h < 22) {
         ls_panel_notice(sf, area, NULL, LS_TEXT(t_scr_wireless_more_screen_space_needed, "More screen space needed"), LS_TEXT(t_scr_wireless_use_a_smaller_display, "Use a smaller display font"));
         return;
@@ -937,25 +1069,27 @@ static void draw(tui_surface *sf, tui_rect area)
     tui_rect body = tui_rect_make(area.x, y, area.w, area.y + area.h - y);
 
     /* The big keys, under the thumb: what is done on the move. */
-    ls_btn_t bar[4];
+    ls_btn_t bar[5];
     int n = 0;
     char selected_ap[12] = "", found[12] = "";
     if (s_tab == TAB_REMOTE) {
         if (st.web_port)
             bar[n++] = (ls_btn_t){"WEB", st.web_on ? "ON" : "OFF", 'm', st.web_on, false};
         bar[n++] = (ls_btn_t){"TERMINAL", st.net_on ? "ON" : "OFF", 't', st.net_on, false};
-        bar[n++] = (ls_btn_t){"SSH", st.ssh_on ? "ON" : "OFF", 's', st.ssh_on, !st.ssh_port};   /* dim when not built */
+        if (st.ssh_port) bar[n++] = (ls_btn_t){"SSH", st.ssh_on ? "ON" : "OFF", 's', st.ssh_on, false};
         bar[n++] = ls_opt_button(&REMOTE_CTX);
     } else if (s_tab == TAB_BT) {
         const bool dim = s_view.busy || !s_view.bt_available;
+        bar[n++] = (ls_btn_t){"AROUND", s_listen ? "ON" : "OFF", 'a', s_listen, !s_view.bt_available};
         bar[n++] = (ls_btn_t){"SCAN", "HEADS", 's', false, dim};
         bar[n++] = (ls_btn_t){"STOP", NULL, 'd', false, dim};
         bar[n++] = ls_opt_button(&BT_CTX);
     } else {
-        const bool dim = s_view.busy || !s_view.wifi_available;
+        const bool dim = (s_view.busy && !scanning()) || !s_view.wifi_available;
         if (s_view.ap_count) snprintf(found, sizeof(found), "%d FOUND", s_view.ap_count);
         if (s_selected < s_view.ap_count) snprintf(selected_ap, sizeof(selected_ap), "%.11s", s_view.aps[s_selected].ssid);
-        bar[n++] = (ls_btn_t){"SCAN", found[0] ? found : NULL, 's', false, dim};
+        bar[n++] = (ls_btn_t){"SCAN", found[0] ? found : NULL, 's', scanning(), dim};
+        bar[n++] = (ls_btn_t){"WATCH", s_watch ? "10 s" : "OFF", 'a', s_watch, !s_view.wifi_available};
         bar[n++] = (ls_btn_t){"JOIN", selected_ap[0] ? selected_ap : NULL, 'j', false, dim || !s_view.ap_count};
         /* LEAVE stays live while disconnected: it is how a join that is
            taking too long is called off. */
@@ -964,9 +1098,10 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     for (int i = 0; i < n; i++) s_bar_keys[i] = bar[i].key;
     s_bar_n = n;
-    const int bar_h = desk ? 0 : ls_btn_raised_height(body, n);
-    tui_rect content = tui_rect_make(body.x, body.y, body.w, body.h - bar_h - (desk ? 0 : 1));
-    if (s_tab == TAB_REMOTE) remote_panels(sf, content, &st, wide);
+    const bool thumb = ls_tui_is_square() && s_tab != TAB_WIFI;   /* Wi-Fi has keys of its own */
+    const int bar_h = desk ? 0 : thumb ? 3 : ls_btn_raised_height(body, n);
+    tui_rect content = tui_rect_make(body.x, body.y, body.w, body.h - bar_h - (desk || !bar_h ? 0 : 1));
+    if (s_tab == TAB_REMOTE) remote_page(sf, content, &st, wide);
     else if (s_tab == TAB_BT) bt_page(sf, content, wide);
     else wifi_page(sf, content);
 #if LS_TUI_HAS_COMPACT
@@ -978,13 +1113,14 @@ static void draw(tui_surface *sf, tui_rect area)
 #else
     (void)dab; (void)whole;
 #endif
-    ls_btn_bar_raised(sf, desk ? tool : tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), bar, n, s_focus);
+    if (thumb) ls_btn_bar_grid_slot(sf, tui_rect_make(body.x, body.y + body.h - 3, body.w, 3), bar, n, s_focus, LS_BTN_SLOT_SCREEN, 1, NULL);
+    else ls_btn_bar_raised(sf, desk ? tool : tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), bar, n, s_focus);
 }
 
 static bool key(ls_tk_t k, char ch)
 {
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (k == LS_TK_TAB) {
         static const char NEXT[] = { 'b', 'e', 'w' };   /* the tabs, left to right */
@@ -1001,13 +1137,14 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_CHAR && ch && strchr("tThHnNpPkKsSrRlLfFoOxXmM", ch)) { act(ch); return true; }
         return false;
     }
+    if (s_tab == TAB_BT && ls_link_ble_key(k)) return true;
     if (s_tab == TAB_WIFI && (k == LS_TK_UP || k == LS_TK_DOWN)) {
         s_focus = -1;
         if (s_view.ap_count) s_selected = (s_selected + s_view.ap_count + (k == LS_TK_UP ? -1 : 1)) % s_view.ap_count;
         return true;
     }
     if (s_tab == TAB_WIFI && k == LS_TK_ENTER) { join_ap(s_selected); return true; }
-    if (k == LS_TK_CHAR && ch && strchr("sSrRmMjJdDfFkKpPnNoO[]", ch)) { act(ch); return true; }
+    if (k == LS_TK_CHAR && ch && strchr("aAsSrRmMjJdDfFkKpPnNoO[]", ch)) { act(ch); return true; }
     return false;
 }
 
@@ -1033,8 +1170,23 @@ static bool touch(int x, int y)
                 snprintf(s_saved_name, sizeof(s_saved_name), "%s", s_view.saved[s_saved_selected]);
             }
         } else if (hit.ap >= 0) join_ap(hit.ap);
+        else if (hit.key == '~') { if (s_tab == TAB_REMOTE) s_show_code = !s_show_code; else s_square = SQ_NEAR; }
+        else if (hit.key == '^') s_square = SQ_AIR;
+        else if (hit.key == '_') s_square = SQ_SAVED;
         else if (hit.key) act(hit.key);
         return true;
+    }
+    if (s_tab == TAB_WIFI) {
+        const int ap = ls_link_air_touch(x, y);
+        if (ap >= 0 && ap < s_view.ap_count) { if (ap == s_selected) join_ap(ap); else s_selected = ap; }      /* the first tap picks, the next joins */
+    } else if (s_tab == TAB_BT) {
+        uint32_t id = 0;
+        const ls_link_act_t what = ls_link_ble_touch(x, y, &id);
+        if (what) bt_act(what, id);
+    } else {
+        static const char DOOR_KEY[] = { 'm', 't', 's' };
+        const int d = ls_link_doors_touch(x, y);
+        if (d >= 0 && d < 3) act(DOOR_KEY[d]);
     }
     return true;
 }
@@ -1043,9 +1195,10 @@ static void enter(void) {
     s_show_pass = false;
     s_hit_count = 0; s_bar_n = 0; s_focus = -1; s_slot = 0;
     s_note[0] = 0; s_saved_name[0] = 0; s_saved_selected = -1;
+    s_ask_scan = true;
     ls_wireless_set_active(true);
 }
-static void leave(void) { s_hit_count = 0; ls_wireless_set_active(false); }
+static void leave(void) { s_hit_count = 0; bt_listen(false); wait_clear(); ls_wireless_set_active(false); }
 
 const ls_tui_screen_t ls_scr_wireless = {
     .name = "LINK", .hint = "W Wi-Fi  B Bluetooth  E Remote  O options  G Drones  V Survey (WIFI SURVEY)",

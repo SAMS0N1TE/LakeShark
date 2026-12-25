@@ -124,6 +124,10 @@ bool mt_position_decode(const uint8_t *in, size_t n, mt_position_t *p);
 int  mt_position_encode(double lat, double lon, int32_t alt, uint32_t time, int precision_bits,
                         uint8_t *out, size_t cap);
 
+/* Port 67, field 3. Presence is independent for each environment value. */
+typedef struct { uint32_t time; float value[3]; unsigned mask; } mt_environment_t;
+bool mt_environment_decode(const uint8_t *in, size_t n, mt_environment_t *env);
+
 /* Telemetry: device metrics only. has false when the packet carries none. */
 typedef struct { uint32_t battery, uptime; float voltage, ch_util, air_util; bool has; } mt_device_t;
 bool mt_telemetry_decode(const uint8_t *in, size_t n, mt_device_t *d);

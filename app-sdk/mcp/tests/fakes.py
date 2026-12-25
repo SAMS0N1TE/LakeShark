@@ -100,7 +100,7 @@ def child(mode, workspace):
     original_run = subprocess.run
     stub = Path(__file__).with_name("stub_lssim.py")
 
-    def fake_build(app, output=None, log=None):
+    def fake_build(app, output=None, log=None, defines=(), stack=None):
         source = next(Path(app).glob("*.c"))
         if "INVALID" in source.read_text():
             raise lap.CompileError(str(source) + ":7:3: error: fake compiler failure\n")

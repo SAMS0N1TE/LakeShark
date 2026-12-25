@@ -50,6 +50,7 @@ static uint32_t *s_top,*s_bot;
 static ls_vt_cell *s_now;
 static char *s_serial_tx,*s_serial_inflight,*s_sshq,*s_frame;
 static size_t s_serial_n,s_serial_cap,s_sshq_n,s_sshq_cap;
+static bool s_snap_live;
 static bool s_serial_over,s_sshq_ready,s_sshq_over,s_ready;
 static void *s_z,*s_zpay;
 static int s_now_cols,s_now_rows;

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -444,6 +445,81 @@ LS_CASE(store_load_reads_whole_while_another_task_scans_and_saves)
     load(mine);
     LS_EQ_INT(ls_freqs_count(), RACE_SAVES);
     LS_EQ_INT(ls_freqs_tally()->skipped, 0);
+}
+
+/* The card's worker beside the screen's task, as on the board. */
+static atomic_bool worker_on, worker_ok;
+static atomic_int worker_starts;
+static void *card_work(void *arg)
+{
+    (void)arg;
+    while (ls_freqs_card_step(5)) usleep(200);
+    atomic_store(&worker_on, false);
+    return NULL;
+}
+static bool card_start(void)
+{
+    if (!atomic_load(&worker_ok)) return false;
+    bool off = false;
+    if (!atomic_compare_exchange_strong(&worker_on, &off, true)) return true;
+    pthread_t t;
+    LS_CHECK(pthread_create(&t, NULL, card_work, NULL) == 0);
+    pthread_detach(t);
+    atomic_fetch_add(&worker_starts, 1);
+    return true;
+}
+static int frames_until_read(void)
+{
+    static uint16_t idx[LS_FREQ_MAX];
+    const ls_freq_filter_t all = { .sort = LS_FS_NAME };
+    int frames = 0;
+    const time_t end = time(NULL) + 20;         /* by the clock: a short usleep may not sleep at all */
+    while ((ls_freqs_pump(7) || ls_freqs_loading()) && time(NULL) < end) {
+        const int n = ls_freqs_view(&all, false, 0, 0, idx, LS_FREQ_MAX);
+        for (int i = 0; i < n; i++) if (!ls_freqs_at(idx[i]) || !ls_freqs_at(idx[i])->hz) return -1;
+        frames++;
+        usleep(100);
+    }
+    return frames;
+}
+LS_CASE(a_worker_reads_the_card_and_the_screen_only_asks)
+{
+    const char *dir = card();
+    char path[128];
+    snprintf(path, sizeof(path), "%s/wide.csv", dir);
+    FILE *f = fopen(path, "wb");
+    LS_CHECK(f != NULL);
+    fputs("freq_mhz,mode,name\n", f);
+    for (int i = 0; i < 700; i++) fprintf(f, "%d.%03d,AM,CH %d\n", 118 + i / 100, i % 100, i);
+    fclose(f);
+    atomic_store(&worker_ok, true);
+    ls_freqs_card_worker(card_start);
+    ls_freqs_look();
+    LS_CHECK(frames_until_read() >= 0);
+    LS_CHECK(ls_freqs_bank_find("wide") >= 0);
+    for (int k = 0; k < 8; k++) {
+        ls_freqs_load(ls_freqs_bank_find("wide"));
+        if (k & 1) { ls_freqs_pump(7); ls_freqs_load(ls_freqs_bank_find("wide")); }     /* picked again half way */
+        LS_CHECK(frames_until_read() >= 0);
+        LS_EQ_INT(ls_freqs_count(), 700);
+        LS_EQ_INT(ls_freqs_tally()->skipped, 0);
+    }
+    /* Something saved from another task: read again, once. */
+    const int before = atomic_load(&worker_starts);
+    ls_freqs_dirty();
+    LS_CHECK(frames_until_read() >= 0);
+    LS_EQ_INT(ls_freqs_count(), 700);
+    LS_CHECK(atomic_load(&worker_starts) - before <= 2);
+    LS_CHECK(!ls_freqs_is_dirty());
+    /* No memory for a task: the screen reads it, as it did. */
+    while (atomic_load(&worker_on)) usleep(500);
+    atomic_store(&worker_ok, false);
+    ls_freqs_look();
+    LS_CHECK(!ls_freqs_looking());
+    ls_freqs_load(ls_freqs_bank_find("wide"));
+    LS_CHECK(frames_until_read() >= 0);
+    LS_EQ_INT(ls_freqs_count(), 700);
+    ls_freqs_card_worker(NULL);
 }
 
 LS_CASE(store_saves_edits_deletes_and_keeps_comments)

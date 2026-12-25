@@ -91,3 +91,26 @@ void ls_inbox_mesh_poll(void)
         ls_inbox_put(&o);
     }
 }
+
+const char *ls_inbox_answer(const ls_inbox_msg_t *to, const char *text, bool *ok)
+{
+    const bool dm = (to->flags & LS_INBOX_DM) != 0;
+    const uint64_t who = to->peer ? to->peer : to->from;
+    *ok = false;
+    if (to->net != LS_NODE_NET_MESHCORE) {
+        if (!ls_inbox_queue(to->net, LS_INBOX_OUT_TEXT, dm ? who : 0, dm ? 0 : to->chan, text, 0, 0)) return "Outbox full: try again";
+        *ok = true;
+        if (to->net == LS_NODE_NET_PARTY) return ls_inbox_live(to->net) ? "Handed to PARTY" : "Waits for PARTY to run";
+        return ls_inbox_live(to->net) ? "Handed to MESHTASTIC" : "Waits for MESHTASTIC to run";
+    }
+    if (!ls_mesh_running()) return "MeshCore is not running: START it in MESH";
+    esp_err_t e;
+    if (dm) {
+        char id[17];
+        snprintf(id, sizeof(id), "%016llX", (unsigned long long)who);
+        if (!ls_mesh_peer_known(id)) return "Not heard since the start: waiting for its advert";
+        e = ls_mesh_send_dm_id(id, text);
+    } else e = ls_mesh_send_text_on(to->chan, text);
+    *ok = e == ESP_OK;
+    return *ok ? "Queued on MeshCore" : e == ESP_ERR_NOT_ALLOWED ? "MeshCore has transmit off: arm it in MESH" : "Could not send it";
+}

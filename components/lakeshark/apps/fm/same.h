@@ -12,7 +12,8 @@ typedef struct {
     uint8_t location_count;
     uint16_t valid_minutes, day;
     uint8_t hour, minute;
-    bool test, ended;
+    bool test, ended;       /* ended: the message is over, the alert runs on */
+    int64_t heard_us;       /* uptime when it came, from the store */
 } same_alert_t;
 typedef struct {
     uint32_t fips[6]; /* SSCCC; zero clears a slot. */
@@ -21,6 +22,11 @@ typedef struct {
 typedef struct same_ctx same_ctx_t;
 typedef void (*same_callback_t)(const same_alert_t *, void *);
 bool same_parse(const char *header, same_alert_t *out);
+/* When it was issued, UTC, and the seconds it still has to run (0 or less: it
+   has run out). `now` is the clock and `up_us` uptime. With no clock, or one
+   that cannot be right, it counts from when it was heard. */
+int64_t same_issued(const same_alert_t *a, int64_t now, int64_t up_us);
+int64_t same_seconds_left(const same_alert_t *a, int64_t now, int64_t up_us);
 bool same_matches(const same_alert_t *a, const same_options_t *o);
 const char *same_event_name(const char *code);
 same_ctx_t *same_create(same_callback_t callback, void *user);

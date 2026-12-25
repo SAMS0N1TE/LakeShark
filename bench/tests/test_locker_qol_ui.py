@@ -48,3 +48,17 @@ assert "rec_2026-11-18_1402.wav" in g and "lake_map_z14.pmtiles" not in g, g
 g = grid("browse", "+b")
 assert "ENTRIES" in g and "ACTIONS" in g, g
 print("PASS legacy locker opens FILES / RECEIVE and both directions are reachable")
+
+# The list has the top of the page in both tall shapes; SEND and RECEIVE are
+# with the other keys under it, by touch and by letter.
+for shape in ([], ["-l"]):
+    g = subprocess.check_output([exe, "files", "-d", "-f", "4", *shape, "-o", str(out / "list.bmp")], env=base, text=True, cwd=str(out)).splitlines()
+    top = next(i for i, ln in enumerate(g) if "ENTRIES" in ln)
+    keys = next(i for i, ln in enumerate(g) if "RECEIVE" in ln)
+    assert top < keys and top < 14, "\n".join(g)
+    if shape:
+        assert g[top].startswith("  1 "), "\n".join(g)
+    y, x = int(g[keys][:4]), g[keys].index("RECEIVE") - 2
+    got = subprocess.check_output([exe, "files", "-d", "-f", "4", *shape, "-x", "%d:%d,~3" % (x, y), "-o", str(out / "tap.bmp")], env=base, text=True, cwd=str(out))
+    assert "lake_map_z14.pmtiles" in got, got
+print("PASS FILES: the list first, every key under it")

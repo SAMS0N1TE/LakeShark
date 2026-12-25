@@ -51,6 +51,8 @@ int ls_text_snputs(unsigned id, char *buf, size_t n)
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+/* core/ls_mem_plain.h, a component that needs this one: "no address in this block". */
+extern void *ls_mem_plain(void *block) __attribute__((weak));
 static void *big_alloc(size_t n)
 {
     void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -101,6 +103,9 @@ const char *ls_text_frame(const ls_text_frame_t *f, const char **slot)
         return p;
     }
     char *out = big_alloc(f->raw_len);
+#ifdef ESP_PLATFORM
+    if (out && ls_mem_plain) ls_mem_plain(out);
+#endif
     const size_t cap = (size_t)f->raw_len + cc_zstd_context_bytes() + 64u;
     void *work = big_alloc(cap);
     bool ok = false;

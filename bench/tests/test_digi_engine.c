@@ -47,6 +47,40 @@ LS_CASE(bands_have_standard_dials)
     for (int i = 0; i < n; ++i) LS_EQ_STR(digi_band_names[i], digi_band(i)->band);
 }
 
+LS_CASE(a_dial_names_its_band)
+{
+    for (int i = 0; i < digi_band_count(); ++i)
+        for (int m = 0; m < DIGI_MODE_COUNT; ++m) {
+            const uint64_t hz = digi_band_dial(i, (digi_mode_t)m);
+            if (hz) LS_EQ_INT(i, digi_band_of(hz));
+        }
+    LS_EQ_STR("40m", digi_band_names[digi_band_of(7100000u)]);
+    LS_EQ_INT(-1, digi_band_of(9500000u));
+    LS_EQ_INT(-1, digi_band_of(0));
+}
+
+/* Another screen left the receiver on 40 m: the header says 40 m, not the band
+   picked last time. A band picked here stands until the receiver gets there. */
+LS_CASE(the_band_is_where_the_receiver_is)
+{
+    static digi_view_t v;
+    const int b20 = digi_band_of(14074000u), b40 = digi_band_of(7074000u);
+    digi_start(); digi_set_mode(DIGI_MODE_FT8); digi_set_band(b20);
+    digi_sink_push(NULL, 0, 16000, 7074000u);
+    digi_view(&v);
+    LS_EQ_INT(b40, v.band); LS_EQ_UINT(7074000u, v.dial_hz); LS_EQ_INT(b40, digi_band_index());
+    digi_set_band(b20);
+    digi_sink_push(NULL, 0, 16000, 7074000u);           /* not there yet */
+    LS_EQ_INT(b20, digi_band_index());
+    digi_sink_push(NULL, 0, 16000, 14074000u);
+    digi_view(&v);
+    LS_EQ_INT(b20, v.band); LS_EQ_UINT(14074000u, v.dial_hz);
+    digi_sink_push(NULL, 0, 16000, 9500000u);           /* no band of its own: the dial says so */
+    digi_view(&v);
+    LS_EQ_INT(b20, v.band); LS_EQ_UINT(9500000u, v.dial_hz);
+    digi_stop(); digi_set_test_source(false);
+}
+
 LS_CASE(the_list_is_newest_first_with_rising_sequence)
 {
     digi_clear();

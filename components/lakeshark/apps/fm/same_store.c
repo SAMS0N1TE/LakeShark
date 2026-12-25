@@ -1,4 +1,5 @@
 #include "same_store.h"
+#include "esp_timer.h"
 #include <string.h>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -101,6 +102,7 @@ void same_store_receive(const same_alert_t *a, void *user)
         unlock(); return;
     }
     history[head] = *a;
+    history[head].heard_us = esp_timer_get_time();
     if (same_matches(a, &options)) pending = head;
     head = (head + 1) % SAME_HISTORY; if (count < SAME_HISTORY) ++count;
     bool log = options.log_sd; unlock();

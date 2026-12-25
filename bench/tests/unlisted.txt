@@ -1,0 +1,52 @@
+# Files named like a test that no run starts, and why. test_every_test_is_listed.py fails when a test file is
+# neither registered nor here, or when a line here names a file that is registered or gone.
+# path | reason
+
+# Built or read by another test or tool
+app-sdk/apps/tbeam_node/test/test_handover.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_hour.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_node_core.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_node_mesh.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_node_modes.c | built by run_tests.py beside it, which is test_node_app
+app-sdk/apps/tbeam_node/test/test_node_supreme.c | built by run_tests.py beside it, which is test_node_app
+bench/tests/test_ws_desktop.c | the C half of test_desk_eth.py
+bench/tests/test_screen_visual.js | the page half of bench/tools/test_rterm_visual.py, which makes the old page it compares with
+
+# Started by bench/verify.ps1 or bench/quality.py, outside CTest
+bench/tests/test_dmr_iq_take.py | bench/quality.py test
+tools/test_check_board_identity.py | the board rule step of bench/verify.ps1
+
+# By hand: they want something a run does not have
+bench/tests/test_c6_idf_compile.py | by hand: wants the compile database of a finished C6 build
+bench/tests/test_sd_native.py | by hand: wants a trusted diagnostic image
+app-sdk/tests/test_calls_doc.py | by hand: builds and runs a program for every call in docs/CALLS.md, over five minutes
+app-sdk/tests/test_example_contracts.py | by hand: builds every template and app for the board, about a quarter of an hour
+app-sdk/tests/test_games_assets.py | by hand, after test_example_contracts.py: reads the apps that one builds
+host/link/test_link.mjs | by hand: wants the website's transport from its own repository
+bench/lr2021sdr/bridge_test.py | by hand: talks to a board over its serial port
+bench/lr2021sdr/tx_test.py | by hand: transmits from a board
+bench/lr2021sdr/ustream_test.py | by hand: talks to a board over its serial port
+host/installer/smoke_test.py | by hand: wants a built installer and the compiler to put in it
+host/installer/test_updater_browser.js | by hand: drives a browser
+
+# By hand: they build the SDK's own simulator (bench/build-lsdk), a second host build
+app-sdk/tests/test_templates.py | by hand: the SDK's own simulator
+app-sdk/tests/test_air.py | by hand: the SDK's own simulator
+app-sdk/tests/test_all_apps.py | by hand: the SDK's own simulator
+app-sdk/tests/test_live_swap.py | by hand: the SDK's own simulator
+app-sdk/tests/test_proof.py | by hand: the SDK's own simulator
+app-sdk/tests/test_sim_face.py | by hand: the SDK's own simulator
+app-sdk/tests/test_touch_size.py | by hand: the SDK's own simulator
+app-sdk/tests/test_studio_page.py | by hand: the SDK's own simulator and Edge
+app-sdk/tests/test_studio_two_apps.py | by hand: the SDK's own simulator and Edge
+
+# By hand: they set up the build folder anew for a fixture app and build lssim in it, under the feet of a run
+app-sdk/tests/test_burst212_sim.py | by hand: builds lssim with a fixture app
+app-sdk/tests/test_dissect_sim.py | by hand: builds lssim with a fixture app
+app-sdk/tests/test_sim_runtime.py | by hand: builds lssim with a fixture app
+
+# Replaced
+bench/tests/test_character_mix.py | replaced by test_character_mix_helpers.c; this one draws pictures to look at
+bench/tests/test_lssim_survey.py | replaced by test_rfsurvey_qol_ui.py; reads words the page no longer has
+bench/tests/test_lakeshark_upgrade.py | the tool it tests, tools/lakeshark_upgrade.py, is not in the tree
+bench/tests/test_package_lcd43_app.py | the tool it tests, tools/package_lcd43_app.py, is not in the tree

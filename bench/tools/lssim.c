@@ -14,8 +14,10 @@ extern const ls_tui_screen_t ls_scr_meters;
 #include "call_archive.h"
 #ifdef _WIN32
 #include <direct.h>
+#include <process.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #define _mkdir(p) mkdir((p), 0755)
 #endif
 #include "ls_tui_density.h"
@@ -34,10 +36,13 @@ extern const ls_tui_screen_t ls_scr_meters;
 
 /* ls_shim_time_live: see below. */
 #include "esp_timer.h"
+#include "ls_vitals.h"
 
 #include "ls_tui.h"
 #include "ls_tui_idle.h"
 #include "ls_tui_touch.h"
+#include "ls_slide_ui.h"
+#include "ls_slide_big.h"
 #include "ls_tui_screen.h"
 #include "ls_gauge.h"
 #include "ls_gauge_soc.h"
@@ -103,6 +108,7 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "bridge/ls_bridge_run.h"
 #include <math.h>
 #include "ls_notes.h"
+#include "lssim_exp_air.h"
 #include "ls_experiments.h"
 #include "apps/adsb/adsb_state.h"
 #include "apps/adsb/uat_stream.h"
@@ -114,7 +120,10 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 #include "apps/fm/aprs_store.h"
 #include "apps/fm/ais_store.h"
 #include "dmr_watch.h"
+#include "scan_channels.h"
+#include "scan_engine.h"
 #include "dmr_gen.h"
+#include "ls_level.h"
 #include "ls_tmach.h"
 #include "ls_decoded.h"
 
@@ -129,6 +138,30 @@ uint32_t hid_pairing_passkey(uint32_t *passkey)
 
 static int NATIVE_W = 568, NATIVE_H = 1232, CORNER_R = 72;
 static bool s_tft;
+/* --tab5: M5Stack Tab5 720x1280, landscape; -p for portrait. */
+static bool s_tab5;
+/* --corep4x: M5Stack CoreP4X 480x480. */
+static bool s_corep4x;
+/* LSSIM_CLIPPED=1: every string that ran out of its box or off the grid. */
+void __real_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr);
+void __wrap_tui_put_str(tui_surface *sf, tui_rect clip, int x, int y, const char *str, uint8_t attr)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("LSSIM_CLIPPED") != NULL;
+    if (on && str && y >= clip.y && y < clip.y + clip.h) {
+        int len = (int)strlen(str);
+        while (len && str[len - 1] == ' ') len--;
+        int cols, rows, cw, ch;
+        ls_tui_geometry(&cols, &rows, &cw, &ch);
+        const int end = clip.x + clip.w < cols ? clip.x + clip.w : cols, from = clip.x > 0 ? clip.x : 0;
+        if (len && x < end && (x + len > end || x < from))
+            fprintf(stderr, "clipped %d of %d at %d,%d: %s\n", x + len > end ? x + len - end : from - x, len, x, y, str);
+    }
+    __real_tui_put_str(sf, clip, x, y, str, attr);
+}
+
+static bool s_slide_held;      /* a finger rests half way: no more frames */
+static int s_slide_steps;      /* `=N: the next slide a frame starts is caught after N moves */
 static uint16_t g_fb[384 * 15 * 112 * 26];     /* the biggest LSSIM_GRID, 384x112; the T-Display is 568 x 1232 */
 
 bool ls_panel_fb(ls_panel_fb_t *out)
@@ -142,6 +175,15 @@ bool ls_panel_fb(ls_panel_fb_t *out)
 }
 void ls_panel_fb_present(void) { }
 void ls_panel_fb_present_rows(int y0, int y1) { (void)y0; (void)y1; }
+#if defined(LS_SWIPE_TRIAL)
+/* The board has two frames and scans the one it was last shown. */
+static uint16_t g_spare[568 * 1232];
+static const uint16_t *s_scan = g_fb;
+uint16_t *ls_panel_fb_spare(void) { return (size_t)NATIVE_W * NATIVE_H <= sizeof(g_spare) / 2 ? g_spare : NULL; }
+void ls_panel_fb_show(int which) { s_scan = which ? g_fb : g_spare; }
+#else
+#define s_scan g_fb
+#endif
 
 /* ------------------------------------------------------------ writing -- */
 
@@ -210,7 +252,7 @@ static int write_bmp(const char *path)
                    the reason the mask is here. */
                 r = 200; g = 0; b = 160;
             } else {
-                const uint16_t p = g_fb[(size_t)y * w + x];
+                const uint16_t p = s_scan[(size_t)y * w + x];
                 r = (uint8_t)(((p >> 11) & 0x1F) * 255 / 31);
                 g = (uint8_t)(((p >> 5) & 0x3F) * 255 / 63);
                 b = (uint8_t)((p & 0x1F) * 255 / 31);
@@ -233,6 +275,46 @@ static void i18n_miss(const char *en)
 {
     fputs(en, s_i18n_misses);
     fputc(0, s_i18n_misses);
+}
+
+/* LSSIM_LEVELS=1: what a finger can hit of every level on the last frame, in
+   micrometres of the emulated glass, one line a part:
+   LEVEL <name>;<down|up|bar>;x;y;w;h */
+static int s_glass_dpi = 331;
+static struct { char name[24]; tui_rect r[3]; bool px; } s_levels_seen[24];
+static int s_levels_n;
+static void level_seen(const char *name, tui_rect down, tui_rect up, tui_rect bar, bool px)
+{
+    if (s_levels_n >= 24) return;
+    snprintf(s_levels_seen[s_levels_n].name, sizeof(s_levels_seen[0].name), "%s", name ? name : "?");
+    s_levels_seen[s_levels_n].r[0] = down;
+    s_levels_seen[s_levels_n].r[1] = up;
+    s_levels_seen[s_levels_n].r[2] = bar;
+    s_levels_seen[s_levels_n++].px = px;
+}
+static void dump_levels(FILE *f)
+{
+    static const char *const PART[3] = { "down", "up", "bar" };
+    int cw = 10, ch = 17;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    /* The drop-down lays its parts out when it opens, a page every frame. */
+    if (!s_levels_n || !s_levels_seen[s_levels_n - 1].px) {
+        s_levels_n = 0;
+        ls_tui_router_draw(ls_tui_surface());
+    }
+    const bool px = s_levels_n && s_levels_seen[s_levels_n - 1].px;
+    for (int i = 0; i < s_levels_n; i++) {
+        bool again = s_levels_seen[i].px != px;
+        for (int k = i + 1; k < s_levels_n; k++) again |= !strcmp(s_levels_seen[k].name, s_levels_seen[i].name) && px;
+        if (again) continue;
+        const int w = px ? 1 : cw, h = px ? 1 : ch;
+        for (int p = 0; p < 3; p++) {
+            const tui_rect r = s_levels_seen[i].r[p];
+            if (r.w < 1 || r.h < 1) continue;
+            fprintf(f, "LEVEL %s;%s;%d;%d;%d;%d\n", s_levels_seen[i].name, PART[p], r.x * w * 25400 / s_glass_dpi,
+                    r.y * h * 25400 / s_glass_dpi, r.w * w * 25400 / s_glass_dpi, r.h * h * 25400 / s_glass_dpi);
+        }
+    }
 }
 
 static void dump_grid(FILE *f)
@@ -279,6 +361,8 @@ extern const ls_tui_screen_t ls_scr_home, ls_scr_p25, ls_scr_fm, ls_scr_adsb,
                              ls_scr_terminal, ls_scr_update, ls_scr_packs, ls_scr_tiles, ls_scr_rfsurvey, ls_scr_fox,
                              ls_scr_store, ls_scr_files, ls_scr_chat;
 extern const ls_app_doc_t ls_doc_tiles;
+void lssim_seed_pages(void);
+void lssim_seed_vdl2(void);
 extern const ls_tui_screen_t ls_scr_digi;
 extern const ls_app_doc_t ls_doc_digi;
 extern const ls_tui_screen_t ls_scr_radio;
@@ -297,6 +381,11 @@ extern const ls_tui_screen_t ls_scr_party;
 bool ls_party_running(void);
 extern const ls_tui_screen_t ls_scr_rtltcp;
 bool ls_rtltcp_running(void);
+extern const ls_tui_screen_t ls_scr_routines;
+extern const ls_tui_screen_t ls_scr_bridge;
+extern const ls_tui_screen_t ls_scr_xlate;
+extern bool ls_bridge_running(void);
+bool ls_routines_running(void);
 extern const ls_tui_screen_t ls_scr_tv;
 bool ls_tv_running(void);
 #include "ls_freqs.h"
@@ -375,6 +464,12 @@ static const ls_app_t APPS[] = {
       LS_APP_EXTRA, &ls_scr_party, ls_party_running, &ls_doc_party },
     { "rtltcp", "RTL_TCP", "network SDR", LS_ICON_RTLTCP, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_rtltcp, ls_rtltcp_running, &ls_doc_rtltcp },
+    { "routines", "ROUTINES", "when this, do that", LS_ICON_ROUTINES, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_routines, ls_routines_running, &ls_doc_routines },
+    { "bridge", "BRIDGE", "two meshes, one talk", LS_ICON_BRIDGE, TUI_MAGENTA,
+      LS_APP_EXTRA, &ls_scr_bridge, ls_bridge_running, &ls_doc_bridge },
+    { "xlate", "XLATE", "other languages", LS_ICON_XLATE, TUI_CYAN,
+      LS_APP_EXTRA, &ls_scr_xlate, NULL, &ls_doc_xlate },
     { "tv", "LAKE TV", "FLRC television", LS_ICON_TV, TUI_CYAN,
       LS_APP_EXTRA, &ls_scr_tv, ls_tv_running, &ls_doc_tv },
     { "meters", "METERS", "utility meters", LS_ICON_METER, TUI_YELLOW,
@@ -403,9 +498,14 @@ static const ls_app_t APPS[] = {
    taps, stage, ring and tape - a noise floor, three bursts (two decoded,
    one not), a retune - then what the decoders said, and one clip saved
    into TEMP the way WHAT WAS THAT? saves it. LSSIM_TMACH=saving stops the
-   clip half written. */
+   clip half written; =quiet keeps the air and leaves out the decoders and the
+   clip, =start the same with the receiver on for nine seconds, =idle before
+   any receiver ran, =off the same with recording off. */
+static int64_t s_tmach_now;     /* the worker goes on at this time, frame by frame */
 static void seed_tmach(void)
 {
+    const char *how = getenv("LSSIM_TMACH");
+    const bool start = !strcmp(how, "start"), quiet = start || !strcmp(how, "quiet");
     char dir[200];
     snprintf(dir, sizeof(dir), "%s/lssim_tmach", getenv("TEMP") ? getenv("TEMP") : ".");
     _mkdir(dir);
@@ -417,20 +517,31 @@ static void seed_tmach(void)
             remove(p);
         }
     }
+    char cfg[240];
+    snprintf(cfg, sizeof(cfg), "%s/config.json", dir);      /* an earlier run's choices */
+    remove(cfg);
     ls_tm_set_clip_dir(dir);
     ls_tm_init();
     const int64_t now = esp_timer_get_time();
     ls_tm_service(now);
+    if (!strcmp(how, "idle") || !strcmp(how, "off")) {
+        ls_tm_config_t c;
+        ls_tm_config_get(&c);
+        c.enabled = strcmp(how, "off") != 0;
+        ls_tm_config_set(&c);
+        s_tmach_now = now;
+        return;
+    }
     static uint8_t buf[16384];
     const uint32_t rate = 256000;
     const int pairs = (int)sizeof(buf) / 2;
     const struct { double from, to, amp; } burst[] = { {-25.9, -25.1, 70}, {-18.6, -18.1, 40}, {-7.8, -6.9, 90} };
     uint32_t noise = 12345;
     double phase = 0;
-    int64_t t = now - 30000000;
+    int64_t t = now - (start ? 9000000 : 30000000);
     while (t < now) {
         const double ts = (t - now) / 1e6;
-        const ls_tm_src_t src = { .center_hz = ts < -12.0 ? 152600000 : 152840000, .rate_hz = rate,
+        const ls_tm_src_t src = { .center_hz = ts < -12.0 ? 444333000 : 444444000, .rate_hz = rate,
                                   .gain_tenths = 400, .fmt = LS_TM_FMT_CU8, .radio = LS_TM_RADIO_RTL };
         for (int k = 0; k < pairs; k++) {
             const double tk = ts + (double)k / rate;
@@ -457,7 +568,7 @@ static void seed_tmach(void)
         { LS_DECODED_P25, 15, 4512, 851012500, LS_TM_RADIO_HACKRF, "TG 4512", "unit 1704" },
         { LS_DECODED_PAGE, 7.3, 1234568, 0, 0, "POCSAG 1200", "CALL 555 0142 RE TEST" },
     };
-    for (unsigned i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) {
+    for (unsigned i = 0; !quiet && i < sizeof(ev) / sizeof(ev[0]); i++) {
         ls_decoded_t d;
         memset(&d, 0, sizeof(d));
         d.kind = ev[i].kind; d.address = ev[i].address; d.freq_hz = ev[i].hz; d.radio = ev[i].radio;
@@ -481,7 +592,8 @@ static void seed_tmach(void)
     ls_tm_service(now);
     /* WHAT WAS THAT?, as the key does it. */
     const bool half = !strcmp(getenv("LSSIM_TMACH"), "saving");
-    if (ls_tm_what_was_that())
+    if (!half) s_tmach_now = now;
+    if (!quiet && ls_tm_what_was_that())
         for (int k = 0; k < (half ? 2 : 200); k++) ls_tm_service(now);
     ls_tm_status_t st;
     if (ls_tm_status(&st)) printf("lssim: tmach %.1f s held, %lu ticks, %lu rows, %s\n", st.held_s,
@@ -566,11 +678,11 @@ static void feed_waterfall(void)
         ls_wf_source_pump();
 }
 
-/* The archive the host tests use. Franklin, New Hampshire, at z12 - the same
+/* The archive the host tests use. A small town at z12 - the same
    place lssim_state.c puts the GPS fix, so the two screens agree about where
    this imaginary radio is standing. */
 #ifndef LSSIM_PMTILES
-#define LSSIM_PMTILES "fixtures/carto/franklin_z12.pmtiles"
+#define LSSIM_PMTILES "fixtures/carto/sample_z12.pmtiles"
 #endif
 
 static void seed_node(uint8_t net, uint64_t id, const char *name, const char *sn, double dlat, double dlon,
@@ -668,6 +780,68 @@ static void seed_bridge(void)
     }
     ls_bridge_tick();
     while (ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o)) fprintf(stderr, "bridge to MT ch %u: %s\n", o.chan, o.text);
+}
+
+/* LSSIM_BRIDGE=busy: an hour of two paired channels, some lines held back. */
+static uint32_t s_busy_ms;
+static uint32_t busy_clock(void) { return s_busy_ms; }
+static void seed_bridge_busy(void)
+{
+    static const struct { uint8_t net, chan; const char *name, *text; } L[] = {
+        { LS_NODE_NET_MESHTASTIC, 0, "LAKE", "net starts in ten minutes" },
+        { LS_NODE_NET_MESHCORE, 0, "Ana", "copy, at the north ramp" },
+        { LS_NODE_NET_MESHTASTIC, 1, "BEN", "truck is loaded" },
+        { LS_NODE_NET_MESHCORE, 1, "Ridge Repeater", "battery 81 percent, sun on the panel" },
+        { LS_NODE_NET_MESHTASTIC, 0, "LAKE", "wind is up on the water, keep off the point" },
+        { LS_NODE_NET_MESHTASTIC, 0, "BRB", "[MC Ana] copy, at the north ramp" },
+        { LS_NODE_NET_MESHTASTIC, 3, "KLO", "test test" },
+        { LS_NODE_NET_MESHCORE, 0, "Ana", "bring the spare battery" },
+    };
+    ls_inbox_out_t o;
+    s_busy_ms = 4000000u;
+    ls_inbox_clock(busy_clock);
+    ls_mesh_set_tx(true);
+    ls_inbox_tx_note(LS_NODE_NET_MESHTASTIC, true);
+    ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o);
+    ls_bridge_pair(0, 0, true);
+    ls_bridge_pair(1, 1, true);
+    const char *why = ls_bridge_arm(true);
+    if (why) { fprintf(stderr, "bridge: %s\n", why); return; }
+    unsigned r = 7;
+    for (int i = 0; i < 70; i++) {
+        r = r * 1103515245u + 12345u;
+        s_busy_ms += i % 9 < 3 ? 1500u : 20000u + (r >> 16) % 70000u;
+        const int k = i % 8;
+        ls_inbox_msg_t m;
+        memset(&m, 0, sizeof(m));
+        m.net = L[k].net; m.chan = L[k].chan; m.id = 7100u + (uint32_t)i; m.unix = ls_inbox_now();
+        snprintf(m.chan_name, sizeof(m.chan_name), "%s", m.net == LS_NODE_NET_MESHCORE ? "PUBLIC" : m.chan == 1 ? "Lake Crew" : "LongFast");
+        snprintf(m.name, sizeof(m.name), "%s", L[k].name);
+        if (k == 5 || i < 8) snprintf(m.text, sizeof(m.text), "%s", L[k].text);
+        else snprintf(m.text, sizeof(m.text), "%s (%d)", L[k].text, i / 8 + 1);
+        ls_inbox_put(&m);
+        ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o);
+        ls_bridge_tick();
+        while (ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o)) {}
+    }
+    s_busy_ms += 1200;
+}
+
+/* LSSIM_XLATE: a mesh with five languages on it. */
+static void seed_xlate(void)
+{
+    static const struct { uint8_t net, chan; const char *cn, *name, *text; uint16_t ago; uint8_t dm; } L[] = {
+        { LS_NODE_NET_MESHTASTIC, 0, "LongFast", "LAKE", "relay is back up on the hill", 5400, 0 },
+        { LS_NODE_NET_MESHTASTIC, 0, "LongFast", "PEPE", "buenos dias a todos, hace mucho viento en el lago hoy", 4100, 0 },
+        { LS_NODE_NET_MESHCORE, 0, "PUBLIC", "Joana", "Bom dia, alguem me ouve? Estou na estrada perto da ponte", 3000, 0 },
+        { LS_NODE_NET_MESHTASTIC, 1, "Lake Crew", "KLO", "Guten Morgen, wir sind auf dem Weg zum Treffpunkt", 2200, 0 },
+        { LS_NODE_NET_MESHTASTIC, 0, "LongFast", "MARC", "Bonjour, est-ce que quelqu'un a de l'eau pour nous ?", 1500, 0 },
+        { LS_NODE_NET_MESHCORE, 0, "PUBLIC", "Oksana", "\xD0\x94\xD0\xBE\xD0\xB1\xD1\x80\xD0\xB8\xD0\xB9 \xD0\xB4\xD0\xB5\xD0\xBD\xD1\x8C, \xD0\xBC\xD0\xB5\xD0\xBD\xD0\xB5 \xD1\x87\xD1\x83\xD1\x82\xD0\xBD\xD0\xBE?", 900, 0 },
+        { LS_NODE_NET_MESHTASTIC, 0, "LongFast", "PEPE", "necesito ayuda con la antena, no tengo agua", 420, 0 },
+        { LS_NODE_NET_MESHTASTIC, 0, "", "ANA", "estoy en la plaza, donde estas?", 60, 1 },
+    };
+    for (unsigned i = 0; i < sizeof(L) / sizeof(L[0]); i++)
+        seed_line(L[i].net, 0xA1B2C300ull + i, L[i].chan, L[i].cn, L[i].name, L[i].text, L[i].ago, L[i].dm ? LS_INBOX_DM : 0, LS_INBOX_IN);
 }
 
 /* LSSIM_MAP_STRESS=N: MAP with every store full around the view, then N
@@ -894,6 +1068,10 @@ static void carto_perf(void)
     serial = lssim_carto_picture(&z, &raster, &paint, &reads, &bytes) + lssim_carto_frame_serial();
     printf("carto perf (%s): host us\n zoom | cold worker raster paint reads kB  ui_take | pan worker raster paint reads  ui_take ui_idle\n", picture ? "picture" : "cells");
     for (size_t k = 0; k < sizeof(zooms) / sizeof(zooms[0]); k++) {
+        if(getenv("LSSIM_NYC")) {
+            if(zooms[k]!=15 && !getenv("LSSIM_CARTO_PERF_ALL")) continue;
+            ls_map_center(40.7549,-73.984);
+        }
         ls_map_zoom_by(zooms[k] - ls_map_zoom());
         if (!carto_perf_wait(&serial, &worker)) { printf(" z%-3d | no picture\n", zooms[k]); continue; }
         lssim_carto_picture(&z, &raster, &paint, &reads, &bytes);
@@ -902,7 +1080,8 @@ static void carto_perf(void)
         serial = lssim_carto_picture(&z, &raster, &paint, &reads, &bytes) + lssim_carto_frame_serial();
         uint32_t w[16], ra[16], pa[16], ui[16], idle[16], rd = 0; int n = 0;
         for (int i = 0; i < 16; i++) {
-            ls_tui_router_key(i & 1 ? LS_TK_DOWN : LS_TK_RIGHT, 0);
+            if(getenv("LSSIM_NYC")) ls_tui_router_key(i & 1 ? LS_TK_LEFT : LS_TK_RIGHT,0);
+            else ls_tui_router_key(i & 1 ? LS_TK_DOWN : LS_TK_RIGHT, 0);
             if (!carto_perf_wait(&serial, &worker)) break;
             lssim_carto_picture(&z, &raster, &paint, &reads, &bytes);
             w[n] = worker; ra[n] = raster; pa[n] = paint; ui[n] = s_cp_ui_us; rd += reads;
@@ -929,19 +1108,29 @@ static const char *s_map_archive = LSSIM_PMTILES;
 
 /* Fixed synthetic fixture, scaled only for the requested still-image scene. */
 double lssim_map_scene_coord(double v,bool latitude) {
-    const char *z=getenv("LSSIM_MAP_ZOOM");
+    const char *z=getenv("LSSIM_MAP_ZOOM"),*here=getenv("LSSIM_HERE");
+    double centre=latitude?40.9047:-73.7567;
+    /* The whole scene stands somewhere else: LSSIM_HERE=lat,lon. */
+    double lat,lon;
+    if(here && sscanf(here,"%lf,%lf",&lat,&lon)==2) return v-centre+(latitude?lat:lon);
     if(!z || !getenv("LSSIM_MAP_BUSY")) return v;
-    double centre=latitude?43.4445:-71.6473;
     double scale=ldexp(1.0,(getenv("LSSIM_CARTOCORE")?11:12)-atoi(z));
     return centre+(v-centre)*scale;
 }
 static void feed_map(void)
 {
+    if(getenv("LSSIM_NYC")) {
+        if(!getenv("LSSIM_MAP_SOURCE") && !getenv("LSSIM_CARTOCORE") && !ls_map_open(s_map_archive)) exit(85);
+        ls_map_center(40.7549,-73.984);
+        return;
+    }
     /* LSSIM_MAP_START: leave the map unplaced, as after a boot */
     const bool placed = !getenv("LSSIM_MAP_START");
-    if (getenv("LSSIM_CARTOCORE")) { if (placed) ls_map_center(43.4445,-71.6473); }
+    if (getenv("LSSIM_CARTOCORE")) { if (placed) ls_map_center(lssim_map_scene_coord(40.9047,true),lssim_map_scene_coord(-73.7567,false)); }
+    else if (getenv("LSSIM_FIELD_GUARD") && !strcmp(getenv("LSSIM_FIELD_GUARD"),"missing"))
+        ls_map_open("missing-archive.pmtiles");
     else if (ls_map_open(s_map_archive))
-        { if (placed) ls_map_center(43.4445, -71.6473); }
+        { if (placed) ls_map_center(lssim_map_scene_coord(40.9047,true), lssim_map_scene_coord(-73.7567,false)); }
     else
         printf("lssim: no map archive at %s\n", s_map_archive);
     /* Markers and a drawn line, in a scratch file so a render never writes
@@ -950,15 +1139,16 @@ static void feed_map(void)
     const char *tmp = getenv("TEMP");
     snprintf(marks, sizeof(marks), "%s/lssim_marks.txt", tmp ? tmp : ".");
     remove(marks);
+    { char bak[520]; snprintf(bak, sizeof(bak), "%s.bak", marks); remove(bak); }     /* or the last simulator's marks come back */
     ls_marks_use_file(marks);
-    ls_marks_add(lssim_map_scene_coord(43.4520,true), lssim_map_scene_coord(-71.6620,false), LS_MARK_CAMP, "BASE CAMP");
-    ls_marks_add(lssim_map_scene_coord(43.4380,true), lssim_map_scene_coord(-71.6300,false), LS_MARK_HAZARD, "WASHOUT");
-    ls_marks_add(lssim_map_scene_coord(43.4300,true), lssim_map_scene_coord(-71.6750,false), LS_MARK_WATER, NULL);
+    ls_marks_add(lssim_map_scene_coord(40.9126,true), lssim_map_scene_coord(-73.7714,false), LS_MARK_CAMP, "BASE CAMP");
+    ls_marks_add(lssim_map_scene_coord(40.8980,true), lssim_map_scene_coord(-73.7394,false), LS_MARK_HAZARD, "WASHOUT");
+    ls_marks_add(lssim_map_scene_coord(40.8897,true), lssim_map_scene_coord(-73.7844,false), LS_MARK_WATER, NULL);
     ls_sketch_begin();
-    ls_sketch_add_point(lssim_map_scene_coord(43.4520,true), lssim_map_scene_coord(-71.6620,false));
-    ls_sketch_add_point(lssim_map_scene_coord(43.4470,true), lssim_map_scene_coord(-71.6500,false));
-    ls_sketch_add_point(lssim_map_scene_coord(43.4410,true), lssim_map_scene_coord(-71.6420,false));
-    ls_sketch_add_point(lssim_map_scene_coord(43.4380,true), lssim_map_scene_coord(-71.6300,false));
+    ls_sketch_add_point(lssim_map_scene_coord(40.9126,true), lssim_map_scene_coord(-73.7714,false));
+    ls_sketch_add_point(lssim_map_scene_coord(40.9074,true), lssim_map_scene_coord(-73.7594,false));
+    ls_sketch_add_point(lssim_map_scene_coord(40.9011,true), lssim_map_scene_coord(-73.7514,false));
+    ls_sketch_add_point(lssim_map_scene_coord(40.8980,true), lssim_map_scene_coord(-73.7394,false));
     ls_sketch_finish();
 }
 
@@ -967,8 +1157,8 @@ static void feed_pages(void)
     static const struct {
         uint32_t ric; uint8_t func; char type; uint16_t baud; const char *text;
     } SEED[] = {
-        { 1234568, 0, 'A', 1200, "From: <clinician> Re: <ward 4> please call switchboard on 2211 when free, no rush" },
-        { 1180224, 3, 'A', 1200, "CODE STROKE B HALLWAY 08" },
+        { 1234568, 0, 'A', 1200, "From: kitchen Re: table 9 the order is ready at the pass, please send someone over" },
+        { 1180224, 3, 'A', 1200, "ORDER 208 READY AT THE PASS" },
         {  921604, 1, 'N', 1200, "5551234" },
         { 1234568, 0, '?',  512, "649(UU-*301(6  )4UU3-3)478--)3094U" },
         { 2201100, 2, 'T', 2400, "(tone)" },
@@ -1023,6 +1213,43 @@ static void replay_uat(void)
         (unsigned long)s_uat_replay.stats.uplink_frames);
 }
 
+/* MAP's 150-aircraft replay is private to that screen. Exercise the real
+   ADS-B tracker with the same NYC traffic, including both priority tracks. */
+static void feed_nyc_adsb(void)
+{
+    static const struct { char name[9]; int32_t lat, lon; int track, alt, kt, heli; } flights[] = {
+#include "../nyc_air.inc"
+    };
+    adsb_state_init();
+    const int64_t now = esp_timer_get_time();
+    const int count = sizeof(flights) / sizeof(*flights);
+    for (int i = count - ADSB_MAX_TRACKED; i < count; i++) {
+        adsb_aircraft_t *a = adsb_state_find_or_create(0xc00100u + i);
+        assert(a);
+        snprintf(a->callsign, sizeof(a->callsign), "%s", flights[i].name);
+        a->altitude = flights[i].alt;
+        a->velocity = flights[i].kt;
+        a->heading = flights[i].track;
+        a->emitter_tc = 4;
+        a->emitter_ca = flights[i].heli ? 7 : 3;
+        a->altitude_valid = a->heading_valid = a->velocity_valid = a->heading_is_track = a->pos_valid = true;
+        a->sources = 1;
+        a->source_seen_us[0] = a->last_seen_us = now;
+        const double angle = a->heading * M_PI / 180., lat = flights[i].lat / 1e7;
+        for (int k = 12; k >= 0; k--) {
+            const double degrees = a->velocity * (k * 5.) / (3600 * 60);
+            a->lat = lat - degrees * cos(angle);
+            a->lon = flights[i].lon / 1e7 - degrees * sin(angle) / cos(lat * M_PI / 180.);
+            a->pos_ts_us = now - k * 5000000LL;
+            adsb_state_push_position(a);
+        }
+        const int sq = i == count - 2 ? 7700 : 1200;
+        adsb_state_set_squawk(a, sq);
+        adsb_state_set_squawk(a, sq);
+        if (i == count - 1) adsb_select_set_icao(a->icao);
+    }
+}
+
 static void feed_adsb(void)
 {
     static const struct {
@@ -1033,13 +1260,13 @@ static void feed_adsb(void)
         bool pos_valid;
         int age_s;
     } SEED[] = {
-        { 0xA1B2C3u, "UAL442",  34000, 460,  270,   0,  43.49f, -71.67f, true,   0 },
-        { 0xA4C5D6u, "N914QT",   5500, 140,  185, -600,  43.41f, -71.69f, true,  12 },
-        { 0xAABBCCu, "DAL118",  28000, 480,   95, 1200,  43.40f, -71.60f, true,  40 },
+        { 0xA1B2C3u, "UAL442",  34000, 460,  270,   0,  40.9521f, -73.7794f, true,   0 },
+        { 0xA4C5D6u, "N914QT",   5500, 140,  185, -600,  40.8688f, -73.7994f, true,  12 },
+        { 0xAABBCCu, "DAL118",  28000, 480,   95, 1200,  40.8584f, -73.7094f, true,  40 },
         { 0xA00777u, "",        1800,  90,   30,    0,   0.0f,    0.0f, false,   3 },
-        { 0xA7E001u, "LIFE1",   1200, 110,  320,    0,  43.455f, -71.705f, true,  1 },
-        { 0xA5FD03u, "FDX903",  21000, 390,  40, 1800,  43.425f, -71.585f, true,  2 },
-        { 0xA77000u, "N55EM",   3500, 120,  140, -900,  43.465f, -71.625f, true,  1 },
+        { 0xA7E001u, "LIFE1",   1200, 110,  320,    0,  40.9157f, -73.8144f, true,  1 },
+        { 0xA5FD03u, "FDX903",  21000, 390,  40, 1800,  40.8844f, -73.6944f, true,  2 },
+        { 0xA77000u, "N55EM",   3500, 120,  140, -900,  40.9261f, -73.7344f, true,  1 },
     };
     /* Emitter categories, for the symbols: rotorcraft, heavy, light. */
     static const struct { uint32_t icao; uint8_t tc, ca; } CAT[] = {
@@ -1086,12 +1313,19 @@ static void feed_adsb(void)
                 a->lat = lat - (float)(nm * cos(hdg) / 60.0);
                 a->lon = lon - (float)(nm * sin(hdg) / 60.0 / cos(lat * M_PI / 180.0));
                 a->pos_ts_us = ts - (int64_t)k * 5000000LL;
+                a->altitude = SEED[i].alt - SEED[i].vs * k * 5 / 60;
                 adsb_state_push_position(a);
             }
+            a->altitude = SEED[i].alt;
             a->lat = lat; a->lon = lon; a->pos_ts_us = ts;
             adsb_state_push_position(a);
         }
-        if (a->icao == 0xA77000u) { adsb_state_set_squawk(a, 7700); adsb_state_set_squawk(a, 7700); }
+        if (a->icao == 0xA77000u) {
+            const char *code = getenv("LSSIM_SQUAWK");
+            int sq = code ? atoi(code) : 7700;
+            adsb_state_set_squawk(a, sq);
+            adsb_state_set_squawk(a, sq);
+        }
         else if (a->pos_valid) { adsb_state_set_squawk(a, 1200 + (int)i); adsb_state_set_squawk(a, 1200 + (int)i); }
     }
     /* LSSIM_ADSB_FILL: every slot tracked, for a list that has to scroll. */
@@ -1109,6 +1343,15 @@ static void feed_adsb(void)
         }
     }
     adsb_select_set_icao(SEED[0].icao);
+    /* LSSIM_ADSB_RATE: a minute of a receiver that hears and decodes. */
+    if (getenv("LSSIM_ADSB_RATE")) {
+        extern const uint16_t *perf_history_bursts(void), *perf_history_good(void);
+        uint16_t *b = (uint16_t *)perf_history_bursts(), *g = (uint16_t *)perf_history_good();
+        for (int i = 0; i < 60; i++) {
+            g[i] = (uint16_t)(20 + 14 * sin(i * 0.21) + (i * 7919) % 11);
+            b[i] = (uint16_t)(300 + 90 * sin(i * 0.09) + (i * 104729) % 80);
+        }
+    }
 }
 
 /* Receive metadata fixtures reach the same symbol observer as firmware. */
@@ -1161,6 +1404,9 @@ static int64_t s_step_us;
 /* Reproducible 1 Hz moving-label regression, using the production ADS-B
  * store, projection, symbol/trail renderer and both map screens. */
 static void label_track_tick(void) {
+    /* LSSIM_ADSB_LEFT=1: five seconds in, every aircraft has flown out of range. */
+    static bool left;
+    if(getenv("LSSIM_ADSB_LEFT") && !left && esp_timer_get_time()>125000000) { left=true;adsb_state_init(); }
     if(!getenv("LSSIM_LABEL_TRACK")) return;
     static int64_t last;
     int64_t now=esp_timer_get_time();
@@ -1170,7 +1416,7 @@ static void label_track_tick(void) {
     last=now;
     adsb_aircraft_t *a=adsb_state_find_or_create(0xABC123);
     snprintf(a->callsign,sizeof(a->callsign),"STICKY1");
-    a->lat=43.449f;a->lon=-71.638f-step*0.0005f;
+    a->lat=40.9094f;a->lon=-73.7474f-step*0.0005f;
     a->heading=260+(step%21);a->velocity=80;a->altitude=3000;
     a->pos_valid=true;a->pos_ts_us=a->last_seen_us=now;
     adsb_state_push_position(a);
@@ -1220,8 +1466,48 @@ static const char *sim_copy(const char *from_dir, const char *dir)
     return dir;
 }
 
-static bool calls_fixture;
-static const char *calls_root="bench/build/calls-fixture";
+/* Each run has its notes to itself: two at the same time used to empty the
+   folder under each other. LSSIM_NOTES_DIR names a folder that stays. */
+static char s_notes_own[64];
+static void sim_rmdir(const char *dir, int deep)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char path[512]; snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (remove(path) && deep) sim_rmdir(path, deep - 1);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+static void sim_notes_end(void) { sim_rmdir(s_notes_own, 2); }
+static const char *sim_notes_dir(void)
+{
+    const char *named = getenv("LSSIM_NOTES_DIR");
+    if (named && *named) return named;
+    snprintf(s_notes_own, sizeof(s_notes_own), "build/lssim_notes_%ld", (long)getpid());
+    atexit(sim_notes_end);
+    return s_notes_own;
+}
+
+/* The FREQS card and the recordings are a run's own as well. LSSIM_FREQS_DIR
+   names a folder that stays, for a test that reads the banks afterwards. */
+static char s_freqs_own[64], s_calls_own[64];
+static void sim_freqs_end(void) { sim_rmdir(s_freqs_own, 2); }
+static void sim_calls_end(void) { sim_rmdir(s_calls_own, 2); }
+static const char *sim_freqs_dir(void)
+{
+    const char *named = getenv("LSSIM_FREQS_DIR");
+    if (named && *named) return named;
+    snprintf(s_freqs_own, sizeof(s_freqs_own), "build/lssim_freqs_%ld", (long)getpid());
+    atexit(sim_freqs_end);
+    return s_freqs_own;
+}
+
+static bool calls_fixture, calls_only;
+static int calls_spread=1;      /* FREQS spreads them over the day */
 bool call_archive_card_space(uint64_t *total,uint64_t *free) {
     *total=8000000000ULL;*free=getenv("LSSIM_CALLS_LOW")?100000000ULL:3900000000ULL;return true;
 }
@@ -1229,8 +1515,9 @@ static void seed_calls(bool empty) {
     /* Optional fixed epoch for reproducible before/after pixel comparisons. */
     const char *epoch=getenv("LSSIM_CALLS_TIME");
     const time_t fixture_time=epoch?(time_t)strtoll(epoch,NULL,10):time(NULL);
-    if(empty)calls_root="bench/build/calls-empty";
-    _mkdir(calls_root);char dir[256];snprintf(dir,sizeof(dir),"%s/20261008",calls_root);_mkdir(dir);
+    if(!*s_calls_own) { snprintf(s_calls_own,sizeof(s_calls_own),"build/lssim_calls_%ld",(long)getpid());atexit(sim_calls_end); }
+    const char *calls_root=s_calls_own;
+    _mkdir("build");_mkdir(calls_root);char dir[256];snprintf(dir,sizeof(dir),"%s/20261008",calls_root);_mkdir(dir);
     call_archive_init();call_archive_set_option(CALL_OPT_DAYS,0);
     /* A small trunked system's last hour and a half, newest first, with one
        NOAA weather recording from FM among them. */
@@ -1248,15 +1535,25 @@ static void seed_calls(bool empty) {
         for(unsigned n=0;n<bytes;n++)fputc(0,f);
         fclose(f);
         char meta[328];snprintf(meta,sizeof(meta),"%s.meta",path);f=fopen(meta,"w");
-        if(f){fprintf(f,"%lld,%u,%u,%u,%u,%u,0,0,0",(long long)fixture_time-CALLS[i].ago_s,CALLS[i].ms,fm?162550000:851262500,CALLS[i].tg,CALLS[i].unit,rate);fclose(f);}
+        if(f){fprintf(f,"%lld,%u,%u,%u,%u,%u,0,0,0",(long long)fixture_time-(long long)CALLS[i].ago_s*calls_spread,CALLS[i].ms,fm?162550000:851262500,CALLS[i].tg,CALLS[i].unit,rate);fclose(f);}
     }
     for(int i=0;i<3;i++)call_archive_test_pump(calls_root);
+    if(calls_only)return;
     void lssim_seed_p25_calls(void);
     if(!empty)lssim_seed_p25_calls();
     ls_calls_open("P25");calls_fixture=true;
 }
+/* The recordings on the card, with no page open on them. */
+void lssim_seed_saved(void) { calls_only=true; seed_calls(false); }
 /* Capture every presented frame, including worker stalls and failed renders. */
 static void capture_frame(void) {
+    if (getenv("LSSIM_LAYER_TRACE")) {
+        tui_rect r = {0};
+        bool pixels = ls_tui_image_now(&r, NULL, NULL, NULL, NULL);
+        printf("layer %s %s %d %d %d %d\n", ls_tui_screen_name(ls_tui_screen_current()),
+               ls_tui_image_ring_state(NULL, NULL, NULL) ? "ring" : pixels ? "image" : "cells",
+               r.x, r.y, r.w, r.h);
+    }
     /* Every presented frame as a picture, for looking at animation. */
     {
         const char *d = getenv("LSSIM_FRAMES");
@@ -1297,7 +1594,7 @@ static void capture_frame(void) {
             fclose(t);
         }
     }
-    snprintf(path,sizeof(path),"%s/%04u.bmp",dir,number);assert(!write_bmp(path));
+    snprintf(path,sizeof(path),"%s/%04u.bmp",dir,number);if(write_bmp(path)) { fprintf(stderr,"cannot write %s\n",path); exit(1); }
     snprintf(path,sizeof(path),"%s/%04u.cells",dir,number++);
     FILE *f=fopen(path,"wb");assert(f);
     fprintf(f,"%d %d %u %u %d %d %d %d\n",ready,fresh,z,generation,area.x,area.y,area.w,area.h);
@@ -1450,8 +1747,25 @@ static void perf_frame(int64_t draw_us, int64_t present_us)
     fwrite(&iser, 4, 1, s_perf_file);
     fwrite(sf->front, sizeof(tui_cell), n, s_perf_file);
 }
+/* LSSIM_HEAP: a start's record of what each step took, then the sampler. */
+static void lssim_heap_tick(void)
+{
+    static const char *const STEP[] = { "reset", "nvs", "display", "storage", "radio", "usb", "wireless", "ui" };
+    if (!ls_vitals_mark_count()) for (unsigned i = 0; i < sizeof(STEP) / sizeof(STEP[0]); i++) ls_vitals_mark(STEP[i]);
+    ls_vitals_tick(esp_timer_get_time());
+    /* LSSIM_PACK="percent,mA,left mAh,full mAh": a battery to draw. */
+    extern void ls_shim_gauge(const ls_gauge_t *g);
+    int pc, ma, left, full;
+    const char *pack = getenv("LSSIM_PACK");
+    if (pack && sscanf(pack, "%d,%d,%d,%d", &pc, &ma, &left, &full) == 4) {
+        const ls_gauge_t g = { .present = true, .millivolts = 3960, .milliamps = (int16_t)ma, .percent = (uint8_t)pc,
+                               .remaining_mah = (uint16_t)left, .full_mah = (uint16_t)full, .charging = ma > 0, .plugged = ma > 0 };
+        ls_shim_gauge(&g);
+    }
+}
 static void frame(int n)
 {
+    if (s_slide_held) return;
     tui_surface *sf = ls_tui_surface();
     static bool perf_asked;
     if (!perf_asked) {
@@ -1462,9 +1776,11 @@ static void frame(int n)
     }
     if (s_perf_on) {
         for (int i = 0; i < n; i++) {
+        if (getenv("LSSIM_HEAP")) lssim_heap_tick();
             if (s_step_us) ls_shim_time_advance(s_step_us);
             lssim_cartocore_pump();
             lssim_tick_state();
+            if (s_tmach_now) ls_tm_service(s_tmach_now);
             label_track_tick();
             for (int k = 0; k < 4; k++) ls_notes_io_step();
             ls_exp_service();
@@ -1484,19 +1800,26 @@ static void frame(int n)
     }
     for (int i = 0; i < n; i++) {
         if (s_step_us) ls_shim_time_advance(s_step_us);
+        if (getenv("LSSIM_HEAP")) lssim_heap_tick();
         lssim_cartocore_pump();
         lssim_tick_state();
+        if (s_tmach_now) ls_tm_service(s_tmach_now);
         label_track_tick();
         /* The notes store's worker, which on the board is the field I/O task. */
         for (int k = 0; k < 4; k++) ls_notes_io_step();
         /* The experiments worker, which on the board is its own task. */
         ls_exp_service();
+        air_skip();
+        { void lssim_rfs_tick(void); lssim_rfs_tick(); }
         ls_lap_poll();
         ls_input_drain();
         tui_frame_begin(sf);
         if (ls_desk_enabled()) ls_desk_draw(sf);
         else ls_tui_router_draw(sf);
-        ls_tui_present();capture_frame();
+        ls_tui_present();
+        ls_slide_tick();
+        while (ls_slide_step()) if (s_slide_steps && !--s_slide_steps) { s_slide_held = true; break; }
+        capture_frame();
     }
 }
 
@@ -1661,6 +1984,14 @@ static void time_frames(int n, bool moving)
         }
         uint32_t h = 2166136261u;
         for (size_t k = 0; k < (size_t)sf->w * sf->h; k++) { h = (h ^ sf->front[k].ch) * 16777619u; h = (h ^ sf->front[k].attr) * 16777619u; }
+#ifdef LS_CARTOCORE_HOST
+        if(getenv("LSSIM_NYC")) {
+            extern void ls_map_nyc_stats(void);
+            extern size_t lssim_peak_psram(void);
+            ls_map_nyc_stats();
+            printf("NYC carto PSRAM peak %zu\n",lssim_peak_psram());
+        }
+#endif
         printf("COST %s grid %dx%d draw_med %.0f draw_p95 %.0f pres_med %.0f pres_p95 %.0f chg_med %.0f chg_p95 %.0f same_pct %.0f wasted_pct %.0f hash %08x\n",
                costrow, sf->w, sf->h, med[0], p95[0], med[1], p95[1], med[2], p95[2],
                100.0 * c_same / n, c_all_us > 0 ? 100.0 * c_same_us / c_all_us : 0.0, h);
@@ -1702,6 +2033,7 @@ static bool named_key(const char *name, ls_tk_t *out)
         { "tab",   LS_TK_TAB   }, { "mic",   LS_TK_MIC   },
         { "backspace", LS_TK_BACKSPACE },
         { "f1", LS_TK_F1 }, { "f2", LS_TK_F2 }, { "f3", LS_TK_F3 }, { "f4", LS_TK_F4 }, { "f5", LS_TK_F5 },
+        { "f8", LS_TK_F8 }, { "f9", LS_TK_F9 }, { "f10", LS_TK_F10 }, { "f11", LS_TK_F11 },
         { "home", LS_TK_HOME }, { "end", LS_TK_END }, { "pgup", LS_TK_PGUP }, { "pgdn", LS_TK_PGDN },
         { "ins", LS_TK_INSERT }, { "del", LS_TK_DELETE },
     };
@@ -1740,6 +2072,9 @@ static void usage(void)
     printf("  -l        clockwise landscape (default portrait)\n");
     printf("  --ccw     counter-clockwise landscape\n");
     printf("  --tft     HI8561 panel with camera hole\n");
+    printf("  --tab5    M5Stack Tab5 720x1280, landscape (add -p for portrait)\n");
+    printf("  --no-tabs the old top tabs hidden, as the board ships\n");
+    printf("  --corep4x M5Stack CoreP4X 480x480 with slide controls (-x `t `b `l `r `t120 `pX:Y `-)\n");
     printf("  -t NAME   theme by name\n");
     printf("  -D        Daylight: black on white over the theme\n");
     printf("  --ev HEX one term ev batch (24-byte records), delivered before -k\n");
@@ -1769,12 +2104,14 @@ static void usage(void)
     printf("  LSSIM_LANG=uk draws the interface in Ukrainian\n");
     printf("  LSSIM_ACARS=1 seeds FM with decoded ACARS messages\n");
     printf("  LSSIM_SAME=1 seeds FM with a quiet test and a tornado warning\n");
+    printf("  LSSIM_NXDN=1|enc a call on NXDN48 (P25 key 6, n)  LSSIM_CHANNELS=1 a saved scan list\n");
     printf("  LSSIM_DMR=1 seeds clear/encrypted repeater calls (P25 key 6)\n");
     printf("  LSSIM_JOURNAL=N seeds JOURNAL with N entries\n");
     printf("  LSSIM_TONE=1..258 seeds a detected receive tone in FM\n");
     printf("  LSSIM_HF=usb|lsb|am|sam|cw seeds shortwave in FM (AM mode on the HF chain)\n");
     printf("  LSSIM_UAT_IQ=FILE.cu8 decodes recorded/synthetic 978 IQ before rendering\n");
     printf("  LSSIM_RS41=1 seeds EXPERIMENTS and MAP with sonde flight tracks\n");
+    printf("  LSSIM_AIR=<seconds> gives the experiments made-up signals to decode, and runs that long before the shot\n");
     printf("  LSSIM_AIS=1 seeds FM and MAP with receive-only vessels\n");
     printf("  LSSIM_APRS=1 seeds FM and MAP with stations, weather and messages\n");
 }
@@ -1783,7 +2120,8 @@ static void usage(void)
    tools/ls_record.py) drawn frame by frame through this same renderer, as
    raw RGB24 at the panel's native size, for ffmpeg. The file is a text
    line "LSREC1 cols rows landscape font theme daylight", then each frame as
-   cols*rows pairs of (character, attribute) bytes; LSREC2 (see
+   cols*rows pairs of (character, attribute) bytes; LSREC3 follows them with
+   the upper half of every character code; LSREC2 (see
    tools/ls_record.py) adds the map pictures and each frame's glass bits.
    Off the glass is black. */
 static int play(const char *in, const char *out)
@@ -1795,7 +2133,7 @@ static int play(const char *in, const char *out)
     int cols, rows, landscape, font, daylight, version = 0, nimages = 0;
     char theme[40];
     if (sscanf(head, "LSREC%d %d %d %d %d %39s %d", &version, &cols, &rows, &landscape, &font, theme,
-               &daylight) != 7 || (version != 1 && version != 2)) {
+               &daylight) != 7 || version < 1 || version > 3) {
         printf("lssim: %s is not a recording\n", in);
         fclose(f);
         return 1;
@@ -1805,7 +2143,7 @@ static int play(const char *in, const char *out)
     typedef struct { tui_rect r; int w, h; uint16_t *px; } rec_image_t;
     rec_image_t *images = NULL;
     const char *ni = strstr(head, " images ");
-    if (version == 2 && ni) nimages = atoi(ni + 8);
+    if (version >= 2 && ni) nimages = atoi(ni + 8);
     if (nimages > 0) images = calloc((size_t)nimages, sizeof(*images));
     for (int i = 0; i < nimages && images; i++) {
         int16_t d[6];
@@ -1847,7 +2185,11 @@ static int play(const char *in, const char *out)
     int frames = 0;
     while (raw && rgb && glass && fread(raw, 1, cells * 2, f) == cells * 2) {
         for (size_t i = 0; i < cells; i++) { sf->back[i].ch = (char)raw[2 * i]; sf->back[i].attr = raw[2 * i + 1]; }
-        if (version == 2) {
+        if (version >= 3) {                 /* the codes' upper halves: dots and box lines */
+            if (fread(raw, 1, cells, f) != cells) break;
+            for (size_t i = 0; i < cells; i++) sf->back[i].ch = (int16_t)((sf->back[i].ch & 0xFF) | raw[i] << 8);
+        }
+        if (version >= 2) {
             int32_t pic = -1;
             if (fread(glass, 1, gbytes, f) != gbytes || fread(&pic, sizeof(pic), 1, f) != 1) break;
             if (pic >= 0 && pic < nimages) {
@@ -2042,9 +2384,29 @@ static int font_atlas(const char *out)
     return 0;
 }
 
+#if defined(LS_SWIPE_TRIAL)
+/* What the board's `slide` says of a menu on its way out. */
+static void say_stray(void)
+{
+    if (ls_big_looked) printf("stray %lu of %lu\n", (unsigned long)ls_big_stray, (unsigned long)ls_big_looked);
+}
+#endif
+
+/* lssim_unload.c: every app module out of memory and back. */
+void lssim_unload_begin(void);
+int lssim_unload_run(void (*frame)(int));
 int main(int argc, char **argv)
 {
+    void ls_lap_sim_loader_check(void);
+    ls_lap_sim_loader_check();
+    lssim_unload_begin();
     if (argc < 2) { usage(); return 1; }
+#ifdef LS_CARTOCORE_HOST
+    if (argc == 3 && !strcmp(argv[1], "atlas-check")) {
+        extern int lssim_atlas_checks(const char *);
+        return lssim_atlas_checks(argv[2]);
+    }
+#endif
     if (!strcmp(argv[1], "play")) {
         if (argc < 4) { printf("lssim play REC OUT.rgb\n"); return 1; }
         return play(argv[2], argv[3]);
@@ -2061,6 +2423,7 @@ int main(int argc, char **argv)
     const char *replay_path = NULL;
     bool landscape = false;
     bool clockwise = true;
+    bool portrait_forced = false;
     bool dump = false;
     bool term = false;
     bool feed = false;
@@ -2087,6 +2450,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-l")) landscape = true;
         else if (!strcmp(argv[i], "--ccw")) { landscape = true; clockwise = false; }
         else if (!strcmp(argv[i], "--tft")) s_tft = true;
+        else if (!strcmp(argv[i], "--tab5")) { s_tab5 = true; landscape = true; }
+        else if (!strcmp(argv[i], "--corep4x")) s_corep4x = true;
+        else if (!strcmp(argv[i], "--no-tabs")) ls_tui_screen_hide_tabs(true);
+        else if (!strcmp(argv[i], "-p")) portrait_forced = true;
         else if (!strcmp(argv[i], "-d")) dump = true;
         else if (!strcmp(argv[i], "--term")) term = true;
         else if (!strcmp(argv[i], "--feed")) feed = true;
@@ -2141,6 +2508,23 @@ int main(int argc, char **argv)
         NATIVE_H = 1560;
         CORNER_R = 0;
     }
+    s_glass_dpi = s_corep4x ? 257 : s_tab5 ? 294 : desk_touch ? 275 : s_tft ? 318 : 331;
+    ls_tui_set_dpi(s_glass_dpi);
+    if (getenv("LSSIM_LEVELS")) ls_level_probe = level_seen;
+    if (s_corep4x) {
+        NATIVE_W = NATIVE_H = 480;
+        CORNER_R = 0;
+        landscape = false;
+    }
+    if (s_tab5) {
+        NATIVE_W = 720;
+        NATIVE_H = 1280;
+        CORNER_R = 0;
+        if (portrait_forced) landscape = false;
+    }
+    /* LSSIM_GLASS=1024x600: a square glass that size, the way it stands. */
+    const char *glass = getenv("LSSIM_GLASS");
+    if (glass && sscanf(glass, "%dx%d", &NATIVE_W, &NATIVE_H) == 2) { CORNER_R = 0; landscape = false; }
     /* LSSIM_GRID=160x45: a grid like a Nano's terminal panel ('panel term',
        40-384 x 12-112), for a desktop window. */
     const char *grid = getenv("LSSIM_GRID");
@@ -2153,11 +2537,17 @@ int main(int argc, char **argv)
     }
     ls_tui_set_rotation_cw(clockwise);
     ls_tui_set_corner_radius(CORNER_R);
+    if ((s_corep4x || s_tab5 || glass) && !gc) ls_tui_set_edge(LS_TUI_EDGE_X, LS_TUI_EDGE_Y);
     if (!ls_tui_begin(landscape ? NATIVE_H : NATIVE_W,
                       landscape ? NATIVE_W : NATIVE_H)) {
         printf("lssim: ls_tui_begin failed\n");
         return 1;
     }
+#if defined(LS_SWIPE_TRIAL)
+    if (!getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
+    atexit(say_stray);
+#endif
+    if (s_corep4x && !getenv("LSSIM_NO_SLIDES") && !ls_slide_start()) { printf("lssim: no slide controls\n"); return 1; }
     {
         tui_rect hole;
         if (ls_tui_cutout(&hole))
@@ -2181,9 +2571,10 @@ int main(int argc, char **argv)
     lssim_seed_state();
     { void lssim_rfs_seed(void); lssim_rfs_seed(); }
     /* WARDRIVE: five minutes of a drive before the first frame (LSSIM_WD=idle: none). */
-    if (!strcmp(want, "wardrive")) { void lssim_wardrive_seed(void); lssim_wardrive_seed(); }
+    if (!strcmp(want, "wardrive") || (getenv("LSSIM_WD") && getenv("LSSIM_DESK_OPEN"))) { void lssim_wardrive_seed(void); lssim_wardrive_seed(); }
     /* PARTY: six minutes of a party with three others (LSSIM_PARTY=new|lobby: none). */
     if (!strcmp(want, "party")) { void lssim_party_seed(void); lssim_party_seed(); }
+    if (!strcmp(want, "routines")) { void lssim_routines_seed(const char *mode); lssim_routines_seed(getenv("LSSIM_ROUTINES")); }
     if (!strcmp(want, "rtltcp")) { void lssim_rtltcp_seed(const char *mode); lssim_rtltcp_seed(getenv("LSSIM_RTLTCP")); }
     /* LAKE TV: LSSIM_TV=live|rough|nosignal|off, LSSIM_TV_CH=n, LSSIM_TV_FRAME=a raw 576x320 RGB565 picture. */
     if (!strcmp(want, "tv")) { void lssim_tv_seed(const char *mode); lssim_tv_seed(getenv("LSSIM_TV")); }
@@ -2196,6 +2587,32 @@ int main(int argc, char **argv)
         if (s_i18n_misses) ls_i18n_set_miss_hook(i18n_miss);
     }
     if (getenv("LSSIM_DMR")) seed_dmr();
+    if (getenv("LSSIM_TALK")) { void lssim_seed_talk(const char *); lssim_seed_talk(getenv("LSSIM_TALK")); }
+    if (getenv("LSSIM_NXDN")) {
+        void lssim_seed_nxdn(const char *how);
+        lssim_seed_nxdn(getenv("LSSIM_NXDN"));
+    }
+    if (getenv("LSSIM_CHANNELS")) {
+        /* A saved list for the scanner: six channels, one off, one skipped. */
+        static const struct { const char *name; uint32_t hz; int p25, zone; } CH[] = {
+            {"NOAA WEATHER", 162550000, 0, 0}, {"COUNTY FIRE", 154430000, 0, 1}, {"MARINE 16", 156800000, 0, 2},
+            {"RAIL 1", 160920000, 0, 1}, {"STATE POLICE", 851012500, 1, 1}, {"PUBLIC WORKS", 852437500, 1, 1},
+            {"SCHOOL BUSES", 453125000, 0, 3}, {"CITY DISPATCH", 853762500, 1, 0}, {"MEDIC NORTH", 154340000, 0, 1} };
+        for (int i = 0; i < 9; i++) scan_channel_add(CH[i].name, CH[i].hz, CH[i].p25 ? SCAN_MODE_P25 : SCAN_MODE_NFM, (uint8_t)CH[i].zone);
+        scan_channel_set_enabled(3, false);
+        scan_channel_set_lockout(5, true);
+    }
+    /* LSSIM_SCAN_STOPS=1: a band scan that has stopped here and there, for the picture of it. */
+    if (getenv("LSSIM_SCAN_STOPS")) {
+        extern void lssim_scan_stops(const scan_stop_t *, int);
+        static const struct { float mhz; int n; } AT[] = { {155.175f, 7}, {151.94f, 2}, {158.76f, 4}, {154.28f, 1}, {160.62f, 3}, {152.24f, 5}, {157.05f, 1}, {150.815f, 2} };
+        static scan_stop_t st[SCAN_STOPS_MAX];
+        int n = 0;
+        for (int r = 0; r < 7; r++) for (int i = 0; i < 8; i++)
+            if (AT[i].n > r && n < SCAN_STOPS_MAX) { st[n] = (scan_stop_t){ (uint32_t)(AT[i].mhz * 1000.0f + 0.5f) * 1000u, 0, (uint32_t)(1300 + 900 * ((i * 3 + r) % 7)), SCAN_MODE_NFM }; n++; }
+        scan_engine_set_source(SCAN_SRC_BAND);
+        lssim_scan_stops(st, n);
+    }
     if (getenv("LSSIM_HF")) {
         /* A band with a voice in the passband, in the demod named. */
         void lssim_seed_hf(const char *demod);
@@ -2212,14 +2629,15 @@ int main(int argc, char **argv)
     if (getenv("LSSIM_AIS")) {
         ais_store_clear(); FM.mode = FM_MODE_AIS; FM.freq_hz = AIS_CENTER_HZ;
         static ais_vessel_t v;
+        static const char *const NAMES[4] = { "GREY HERON", "SEA TEST", "BULK MERIDIAN", "LITTLE TERN" };
         for (int i = 0; i < 4; ++i) {
             memset(&v, 0, sizeof(v)); v.mmsi = 366123450+i;
             v.fields = AIS_POSITION | AIS_MOTION | AIS_NAME | AIS_STATIC | AIS_VOYAGE;
             v.message = i&1 ? 18 : 1; v.channel = i&1; v.position = true;
-            v.lat = 43.448+0.002*i; v.lon = -71.656+0.004*i;
-            v.sog = 75+30*i; v.cog = 450+700*i; v.heading = v.cog/10;
+            v.lat = lssim_map_scene_coord(40.9084+0.002*i,true); v.lon = lssim_map_scene_coord(-73.7654+0.004*i,false);
+            v.sog = i ? 75+30*i : 0; v.cog = 450+700*i; v.heading = v.cog/10;
             v.ship_type = i&1 ? 37 : 70; v.nav_status = i ? 0 : 5;
-            snprintf(v.name, sizeof(v.name), "%s", i&1 ? "SEA TEST" : "LAKESHARK");
+            snprintf(v.name, sizeof(v.name), "%s", NAMES[i]);
             snprintf(v.callsign, sizeof(v.callsign), "WDC123%d", i);
             snprintf(v.destination, sizeof(v.destination), "BOSTON");
             ais_store_receive(&v, NULL);
@@ -2229,9 +2647,9 @@ int main(int argc, char **argv)
        pager + voice preset. */
     if (getenv("LSSIM_PAGER")) {
         static const struct { uint32_t ric; char type; uint16_t baud; const char *text; } P[] = {
-            { 1234560, 'A', 1200, "ENGINE 7 RESPOND 114 MAPLE ST SMOKE SHOWING" },
+            { 1234560, 'A', 1200, "TABLE 14 READY AT THE FRONT DESK" },
             { 1847203, 'N', 1200, "555-0142" },
-            { 1234567, 'A', 512,  "MEDIC 3 TRANSPORT COMPLETE, BACK IN SERVICE" },
+            { 1234567, 'A', 512,  "FORKLIFT 2 TO LOADING BAY 5" },
             { 2044161, 'T', 2400, "(tone)" },
             { 1500002, 'A', 1200, "DPW CREW 2 WATER MAIN BREAK RT 3 AND ELM" },
         };
@@ -2252,6 +2670,8 @@ int main(int argc, char **argv)
             if (FM.page_count < FM_PAGE_LOG_MAX) FM.page_count++;
         }
         FM.pocsag_pages = (uint32_t)FM.page_count;
+        /* LSSIM_PAGER=2: a working day's channel behind them, made-up text. */
+        if (atoi(getenv("LSSIM_PAGER")) == 2) { FM.page_head = FM.page_count = 0; lssim_seed_pages(); }
     }
     if (getenv("LSSIM_ACARS")) {
         FM.mode = FM_MODE_ACARS;
@@ -2262,6 +2682,9 @@ int main(int argc, char **argv)
         acars_state_t *state = acars_app_state_mut();
         state->n_synced = 5;
         state->n_bad_crc = 3;
+        /* LSSIM_ACARS=2: a VDL2 channel, made-up aircraft sent as bursts and
+           read by the board's decoder. */
+        if (atoi(getenv("LSSIM_ACARS")) == 2) { FM.freq_hz = 136975000; lssim_seed_vdl2(); }
     }
     if (getenv("LSSIM_APRS")) {
         static aprs_packet_t p;
@@ -2272,11 +2695,12 @@ int main(int argc, char **argv)
             ":ANYONE   :Meet at the trailhead{12",
             ">Listening on 144.390 MHz"
         };
-        static const char *const calls[] = { "N0CALL-7", "WX1BOX", "N1OBJ", "N2MSG", "N3STAT" };
+        static const char *const calls[] = { "N0CALL-7", "WX0XYZ", "N1OBJ", "N2MSG", "N3STAT" };
         aprs_store_clear();
         FM.mode = FM_MODE_APRS; FM.freq_hz = 144390000;
         for (int i = 0; i < 5; ++i) {
             aprs_parse(calls[i], "APRS", (const uint8_t *)packets[i], strlen(packets[i]), &p);
+            if (p.position) { p.lat = lssim_map_scene_coord(p.lat,true); p.lon = lssim_map_scene_coord(p.lon,false); }
             aprs_store_receive(&p, NULL);
         }
     }
@@ -2286,11 +2710,23 @@ int main(int argc, char **argv)
         FM.mode = FM_MODE_SAME;
         same_options_t o = {.include_tests = true};
         same_options_set(&o);
-        same_parse("ZCZC-WXR-RWT-025017+0015-2801400-KBOX/NWS-", &a);
+        /* Issued two hours and twelve minutes before the picture. */
+        char head[80], when[2][8];
+        for (int i = 0; i < 2; ++i) {
+            const time_t at = time(NULL) - (i ? 12 * 60 : 2 * 3600);
+            strftime(when[i], sizeof(when[i]), "%j%H%M", gmtime(&at));
+        }
+        snprintf(head, sizeof(head), "ZCZC-WXR-RWT-020901+0015-%s-KZZZ/NWS-", when[0]);
+        same_parse(head, &a);
         same_store_receive(&a, NULL);
         a.ended = true; same_store_receive(&a, NULL);
-        same_parse("ZCZC-WXR-TOR-025017-025021+0030-2801430-KBOX/NWS-", &a);
+        ls_shim_time_advance(108 * 60000000LL);
+        snprintf(head, sizeof(head), "ZCZC-WXR-TOR-020901-020902+0030-%s-KZZZ/NWS-", when[1]);
+        same_parse(head, &a);
         same_store_receive(&a, NULL);
+        /* The message has long been read out; the alert still runs. */
+        a.ended = true; same_store_receive(&a, NULL);
+        ls_shim_time_advance(12 * 60000000LL);
         /* Fixtures start with the list visible, without a banner obscuring it. */
         same_store_notice(&a);
     }
@@ -2310,12 +2746,12 @@ int main(int argc, char **argv)
             snprintf((char *)ad+8,20,"LS-DEMO-%03d",i+1);
             ls_rid_advert(mac,0,-42-i*9,ad,sizeof(ad),esp_timer_get_time());
             memset(ad+6,0,25); ad[6]=0x12; ad[7]=0x20; ad[8]=40+i*20; ad[9]=20+i*10;
-            put_u32(ad+11,(uint32_t)(432005000+i*9000));
-            put_u32(ad+15,(uint32_t)(-716499000+i*13000));
+            put_u32(ad+11,(uint32_t)(406507518+i*9000));
+            put_u32(ad+15,(uint32_t)(-737592750+i*13000));
             put_u16(ad+19,2200+i*30); put_u16(ad+21,2220+i*30); put_u16(ad+23,2100+i*30);
             ls_rid_advert(mac,0,-42-i*9,ad,sizeof(ad),esp_timer_get_time()-(getenv("LSSIM_RID_STALE")?61000000:0));
             memset(ad+6,0,25); ad[6]=getenv("LSSIM_RID_V0")?0x40:0x42; ad[7]=5;
-            put_u32(ad+8,432000000); put_u32(ad+12,(uint32_t)-716500000);
+            put_u32(ad+8,406502518); put_u32(ad+12,(uint32_t)-737593750);
             put_u16(ad+16,1); ad[18]=10; put_u16(ad+19,2400); put_u16(ad+21,2000); ad[23]=0x12;
             put_u16(ad+24,2050);
             ls_rid_advert(mac,0,-42-i*9,ad,sizeof(ad),esp_timer_get_time()-(getenv("LSSIM_RID_STALE")?61000000:0));
@@ -2380,10 +2816,12 @@ int main(int argc, char **argv)
         ls_notify_add_probe(ls_scr_mesh_notice);
     }
 
+    /* LSSIM_EMPTY=1: as -e, and no mesh nodes: a board that has heard nothing yet. */
+    if (getenv("LSSIM_EMPTY")) { empty = true; putenv("LSSIM_MESH_EMPTY=1"); }
     void lssim_set_empty(bool on);
     lssim_set_empty(empty);
     if (maparc) s_map_archive = maparc;
-    ls_notes_use_directory(sim_copy("fixtures/notes", "build/lssim_notes"));
+    ls_notes_use_directory(sim_copy("fixtures/notes", sim_notes_dir()));
     { extern void ls_mesh_desk_export_dir(const char *dir); ls_mesh_desk_export_dir("build/lssim_mesh");
       extern void ls_adsb_desk_export_dir(const char *dir); ls_adsb_desk_export_dir("build/lssim_adsb");
       extern void ls_p25_desk_export_dir(const char *dir); ls_p25_desk_export_dir("build/lssim_p25");
@@ -2395,15 +2833,17 @@ int main(int argc, char **argv)
     if (getenv("LSSIM_FREQS_EMPTY")) ls_freqs_set_root("build/lssim_no_card");
     else {
         const char *from = getenv("LSSIM_FREQS_FROM");
-        ls_freqs_set_root(sim_copy(from && *from ? from : "fixtures/freqs", "build/lssim_sdcard/freqs"));
-        sim_copy_file("fixtures/freqs_test/cordoba.csv", "build/lssim_sdcard/freqs/cordoba.csv");
+        const char *root = sim_copy(from && *from ? from : "fixtures/freqs", sim_freqs_dir());
+        char bank[320]; snprintf(bank, sizeof(bank), "%s/cordoba.csv", root);
+        ls_freqs_set_root(root);
+        sim_copy_file("fixtures/freqs_test/cordoba.csv", bank);
     }
     if (!empty) {
         feed_waterfall();
         feed_map();
-        feed_adsb();
-        replay_uat();
-        feed_pages();
+        if(!getenv("LSSIM_NYC")) { feed_adsb(); replay_uat(); }
+        else if (getenv("LSSIM_NYC_ADSB")) feed_nyc_adsb();
+        if (!getenv("LSSIM_PAGER") || atoi(getenv("LSSIM_PAGER")) != 2) feed_pages();
     }
 
 #ifdef LS_CARTOCORE_HOST
@@ -2414,7 +2854,7 @@ int main(int argc, char **argv)
         extern void ls_scr_map_force_view(int);
         (void)settings_get_map_layers;(void)settings_set_map_layers;
         ls_scr_map_force_view(!strcmp(cc_fill,"braille")?4:!strcmp(cc_fill,"picture")?5:3);
-        double lat=43.4445,lon=-71.6473;
+        double lat=40.9047,lon=-73.7567;
         const char *center=getenv("LSSIM_CARTO_CENTER");if(center) sscanf(center,"%lf,%lf",&lat,&lon);
         if(center || !getenv("LSSIM_MAP_START")) ls_map_center(lat,lon);
         const char *zoom=getenv("LSSIM_CARTO_ZOOM");
@@ -2442,7 +2882,7 @@ int main(int argc, char **argv)
         uint32_t bits=settings_get_map_layers(0x7ff7)&0x0f1fffffU;
         /* LSSIM_MAP_PALETTE: the STYLE colours as saved (0 theme, 8 NIGHT, 1..7 the others). */
         const char *pal=getenv("LSSIM_MAP_PALETTE");
-        settings_set_map_layers(bits|(1u<<23)|((uint32_t)(src?atoi(src):0)<<21)|((uint32_t)(look?atoi(look):0)<<28)|
+        settings_set_map_layers(bits|(getenv("LSSIM_MAP_CRISP")?1u<<31:0)|(1u<<23)|((uint32_t)(src?atoi(src):0)<<21)|((uint32_t)(look?atoi(look):0)<<28)|
                                 ((uint32_t)(pal?atoi(pal)&15:0)<<24));
     }
     { const char *at=getenv("LSSIM_MAP_AT"); double la,lo; if(at && sscanf(at,"%lf,%lf",&la,&lo)==2) ls_map_center(la,lo); }
@@ -2463,6 +2903,8 @@ int main(int argc, char **argv)
                 LS_VALUE_MAX - nv < SPARE || LS_ACTION_MAX - na < SPARE) ? 1 : 0;
     }
 
+    if (getenv("LSSIM_UNLOAD")) return lssim_unload_run(frame);
+
     /* -a: what an SD app's lap_action does (READ granted, one text argument),
        before the first frame, e.g. -a "store.open dice". */
     if (act_line) {
@@ -2480,6 +2922,17 @@ int main(int argc, char **argv)
     if (route_path && !ls_route_live_load(route_path,false)) {
         fprintf(stderr,"lssim: cannot load route %s\n",route_path);return 1;
     }
+    /* A fixture route is drawn round 28.54, -81.38: set it down where the
+       scene stands, on the map file, the same length and the same way round. */
+    ls_route_t *fixture = route_path ? (ls_route_t *)ls_route_live() : NULL;
+    if (fixture && fixture->n && fabs(fixture->point[0].lat - 28.54) < 0.05 && fabs(fixture->point[0].lon + 81.38) < 0.05) {
+        const double lat = lssim_map_scene_coord(40.9047, true), lon = lssim_map_scene_coord(-73.7567, false);
+        const double wide = cos(28.54 * M_PI / 180) / cos(lat * M_PI / 180);
+        for (size_t i = 0; i < fixture->n; i++) {
+            fixture->point[i].lat += lat - 28.54;
+            fixture->point[i].lon = lon + (fixture->point[i].lon + 81.38) * wide;
+        }
+    }
     /* LSSIM_COMPASS_TARGET=lat,lon: a GO TO target, as SET leaves one. */
     if (getenv("LSSIM_COMPASS_TARGET")) {
         extern void ls_compass_set_target(double lat, double lon, const char *name);
@@ -2496,8 +2949,21 @@ int main(int argc, char **argv)
         }
     }
     lssim_cartocore_pump();
+#ifdef LS_CARTOCORE_HOST
+    if(getenv("LSSIM_NYC")) {
+        extern void ls_map_nyc(unsigned);
+        ls_map_nyc(atoi(getenv("LSSIM_NYC")));
+    }
+#endif
     ls_app_request_alias(want);
     ls_tui_screen_show(ls_tui_screen_index_of(APPS[idx].screen));
+    /* MAP restores its saved camera on entry. For deterministic screenshots
+       and timing traces apply an explicit fixture zoom after that restore. */
+    if (!strcmp(want,"map") && getenv("LSSIM_MAP_ENTRY_ZOOM")) {
+        int z = atoi(getenv("LSSIM_MAP_ENTRY_ZOOM"));
+        ls_map_zoom_by(z - ls_map_zoom());
+        printf("lssim: MAP entered z%d\n", ls_map_zoom());
+    }
     /* LSSIM_BATT=<pct>[c|u|f]: a battery gauge, discharging, or charging,
        on USB idle, or on USB full. LSSIM_CLOCK=<text>: the status clock. */
     if (getenv("LSSIM_BATT")) {
@@ -2528,18 +2994,40 @@ int main(int argc, char **argv)
         } else if (!strcmp(want, "lockset")) ls_lock_pin_edit();
         else ls_tui_set_locked(true);
     }
+#ifdef LS_OFFLINE_LAYERS
+    if(getenv("LSSIM_WX")) {
+        extern void wx_replay(int);
+        wx_replay(atoi(getenv("LSSIM_WX")));
+    }
+    if(getenv("LSSIM_HEAT")) {
+        extern void heat_replay(int);
+        heat_replay(atoi(getenv("LSSIM_HEAT")));
+    }
+    if(getenv("LSSIM_MAPKIT")) {
+        extern void mk_seed(int);
+        mk_seed(atoi(getenv("LSSIM_MAPKIT")));
+    }
+#endif
+    if(getenv("LSSIM_OBSERVATIONS")) {
+        extern void ls_obs_replay(unsigned, uint32_t);
+        ls_obs_replay(atoi(getenv("LSSIM_OBSERVATIONS")),(uint32_t)(esp_timer_get_time()/1000));
+    }
     if(!strcmp(want,"map") && getenv("LSSIM_MAP_NODES")) seed_nodes();
     if(getenv("LSSIM_INBOX")) seed_inbox();
-    if(getenv("LSSIM_BRIDGE")) seed_bridge();
+    if(getenv("LSSIM_BRIDGE")) { if (!strcmp(getenv("LSSIM_BRIDGE"), "busy")) seed_bridge_busy(); else seed_bridge(); }
+    if(getenv("LSSIM_XLATE")) seed_xlate();
     if(getenv("LSSIM_MESH_TX")) ls_mesh_set_tx(true);
+    if(getenv("LSSIM_MESH_EMPTY")) ls_mesh_stop();       /* radio off, nobody heard */
     if(!strcmp(want,"map") && getenv("LSSIM_MAP_RECEIVED")) {
         ls_mesh_msg_t msg={.direct=true};ls_notice_t notice={0};
         snprintf(msg.peer,sizeof(msg.peer),"1234567890abcdef");
-        snprintf(msg.sender,sizeof(msg.sender),"KB1QWE");
-        snprintf(msg.text,sizeof(msg.text),"WPT RECEIVED CAMP [LS1 1234abcd 1/1] 43.44450,-71.64730");
+        snprintf(msg.sender,sizeof(msg.sender),"N0CALL");
+        snprintf(msg.text,sizeof(msg.text),"WPT RECEIVED CAMP [LS1 1234abcd 1/1] 40.76440,-73.97300");
         if(ls_scr_map_receive(&msg,&notice) && notice.open) notice.open(notice.item);
     }
     if(!strcmp(want,"calls"))seed_calls(empty);
+    /* LSSIM_FREQS_HEARD: recordings on the card, so FREQS has channels heard. */
+    if(!strcmp(want,"freqs") && getenv("LSSIM_FREQS_HEARD")) { calls_spread=9; seed_calls(false); ls_calls_leave(); }
     /* LSSIM_P25_TGS: the P25 page with heard talkgroups in ACTIVITY. */
     if((!strcmp(want,"p25") || desk) && getenv("LSSIM_P25_TGS")) {
         void lssim_seed_p25_calls(void);
@@ -2738,7 +3226,10 @@ int main(int argc, char **argv)
                 if (!found && key[1] && !named_key(key, &k)) { printf("lssim: no key '%s'\n", key); return 1; }
                 e.key = (uint16_t)k;
                 if (k == LS_TK_CHAR) e.ch = key[0] == '_' ? ' ' : key[0];
-                ls_desk_input(&e); frame(1);
+                ls_tui_input_now(e.mods, 1);                    /* as ls_input.c does on the board */
+                ls_desk_input(&e);
+                ls_tui_input_now(0, 0);
+                frame(1);
                 continue;
             }
             if (desk && tok[0] == 'U' && (tok[1] == 'c' || tok[1] == 'a') && !tok[2]) {
@@ -2747,6 +3238,14 @@ int main(int argc, char **argv)
                 continue;
             }
             if (tok[0] == '!') {
+                if (!desk) {
+                    const ls_app_t *app = ls_app_by_id(tok + 1);
+                    if (!app || !app->screen) return 1;
+                    ls_app_request_alias(tok + 1);
+                    ls_tui_screen_show(ls_tui_screen_index_of(app->screen));
+                    frame(1);
+                    continue;
+                }
                 if (!strcmp(tok + 1, "about")) ls_desk_open_about();
                 else if (!strcmp(tok + 1, "run")) ls_desk_shell_open("run", -1);
                 else if (!strcmp(tok + 1, "tasks")) ls_desk_shell_open("tasks", -1);
@@ -2781,6 +3280,73 @@ int main(int argc, char **argv)
                 e.kind = LS_IEV_PTR_UP; e.buttons = 0; desk_in(&e); frame(1);
                 continue;
             }
+            /* `t `b `l `r: a finger slides that edge's sheet out; with a
+               number it stops that many px in and stays. `-: shut it.
+               `p x:y a tap at that pixel, through the slide layer; `=N
+               before it: hold what it sets off after N moves. */
+            /* `k names every key on the app's bottom sheet, one to a line. */
+            if (tok[0] == '`' && tok[1] == 'k') {
+                const ls_deck_key_t *k;
+                for (int i = 0; (k = ls_btn_deck_at(i)); i++) printf("sheet: %s\n", k->label);
+                continue;
+            }
+            /* `dN presses the app's Nth deck key and says whether it answered. */
+            if (tok[0] == '`' && tok[1] == 'd') {
+                const ls_deck_key_t *k = ls_btn_deck_at(atoi(tok + 2));
+                if (!k) { printf("deck: no key\n"); continue; }
+                const ls_deck_key_t was = *k;
+                const uint32_t hits = ls_btn_deck_hits();
+                const bool took = ls_tui_router_deck(was.row);
+                const char *say = was.dim ? "dim" : ls_btn_deck_hits() == hits ? "NEVER LOOKED UP" : took ? "answered" : "NOT ANSWERED";
+                printf("deck: %s %s\n", was.label, say);
+                frame(1);
+                continue;
+            }
+            if (tok[0] == '`' && tok[1] && strchr("tblrp-=", tok[1])) {
+                if (!ls_slide_on()) { printf("lssim: slides need --corep4x\n"); return 1; }
+#if defined(LS_SWIPE_TRIAL)
+                int W, H;
+                (void)ls_tui_turned(&W, &H);
+#define FINGER(x, y) ls_slide_raw(&(x), &(y))
+#else
+                const int W = NATIVE_W, H = NATIVE_H;
+#define FINGER(x, y) ((void)0)
+#endif
+                if (tok[1] == '=') { s_slide_steps = atoi(tok + 2); continue; }
+                if (tok[1] == '-') { ls_slide_go(LS_SLIDE_NONE); while (ls_slide_step()) { } frame(1); continue; }
+                if (tok[1] == 'p') {
+                    int tx = 0, ty = 0;
+                    if (sscanf(tok + 2, "%d:%d", &tx, &ty) != 2) { printf("lssim: `p wants x:y\n"); return 1; }
+                    int vx = tx, vy = ty, up = 0;     /* `pX:Y^N: and N px up before it lifts; `pX:Y>X:Y: over to there */
+                    int ex = tx, ey = ty;
+                    if (strchr(tok, '^')) { up = atoi(strchr(tok, '^') + 1); ey -= up; }
+                    if (strchr(tok, '>') && sscanf(strchr(tok, '>') + 1, "%d:%d", &ex, &ey) == 2) up = 1;
+                    FINGER(tx, ty);
+                    if (ls_slide_down(tx, ty, 1000)) {
+                        for (int k = 1; up && k <= 5; k++) { int mx = vx + (ex - vx) * k / 5, my = vy + (ey - vy) * k / 5; FINGER(mx, my); (void)ls_slide_move(mx, my, 1000 + k * 10000); }
+                        (void)ls_slide_up(60000);
+                    }
+                    while (ls_slide_step()) { }
+                    frame(1);
+                    continue;
+                }
+                const int side = tok[1] == 't' ? LS_SLIDE_TOP : tok[1] == 'b' ? LS_SLIDE_BOTTOM : tok[1] == 'l' ? LS_SLIDE_LEFT : LS_SLIDE_RIGHT;
+                const int far = tok[2] ? atoi(tok + 2) : ls_slide_extent(side);
+                for (int k = 0; k <= 10; k++) {
+                    const int d = 2 + (far - 2) * k / 10;
+                    int x = side == LS_SLIDE_LEFT ? d : side == LS_SLIDE_RIGHT ? W - 1 - d : W / 2;
+                    int y = side == LS_SLIDE_TOP ? d : side == LS_SLIDE_BOTTOM ? H - 1 - d : H / 2;
+                    FINGER(x, y);
+                    if (k) (void)ls_slide_move(x, y, 1000 + k * 10000);
+                    else if (!ls_slide_down(x, y, 1000)) { printf("lssim: the slide layer did not take %d,%d\n", x, y); return 1; }
+                    while (ls_slide_more()) { }           /* the UI task's, between a finger's moves */
+                }
+                if (tok[2] && !strchr(tok, '^')) { s_slide_held = true; continue; }      /* `l30^ lets go there */
+                (void)ls_slide_up(tok[2] ? 600000 : 120000);      /* stood still first: no flick */
+                while (ls_slide_step()) { }
+                frame(1);
+                continue;
+            }
             /* S c:r>c:r: a finger on an app screen goes down, moves in four
                frames and lifts (a trailing ? keeps it down). */
             if (tok[0] == 'S' && tok[1] >= '0' && tok[1] <= '9') {
@@ -2794,6 +3360,9 @@ int main(int argc, char **argv)
                 }
                 if (tok[strlen(tok) - 1] != '?') {
                     ls_tui_touch_remote(c, d, c * cw + cw / 2, d * chh + chh / 2, false);
+                    int x0, y0, x1, y1;
+                    (void)ls_tui_touch_drags(&x0, &y0, &x1, &y1);
+                    if (c != a || d != b) (void)ls_tui_router_drag(x0, y0, x1, y1);
                     frame(1);
                 }
                 continue;
@@ -2811,11 +3380,16 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (got < 4) { printf("lssim: a drag wants D c:r>c:r\n"); return 1; }
+                /* grid pixels too, as the page sends them: a map follows the finger by its pixels */
+                int dcw = 10, dch = 17;
+                ls_tui_geometry(NULL, NULL, &dcw, &dch);
+                e.px = (int16_t)(a * dcw + dcw / 2); e.py = (int16_t)(b * dch + dch / 2);
                 e.kind = LS_IEV_PTR_DOWN; e.button = LS_IBTN_LEFT; e.buttons = 1;
                 desk_in(&e); frame(1);
                 for (int k = 1; k <= 4; k++) {
                     e.kind = LS_IEV_PTR_MOVE;
                     e.col = (int16_t)(a + (c - a) * k / 4); e.row = (int16_t)(b + (d - b) * k / 4);
+                    e.px = (int16_t)(e.col * dcw + dcw / 2); e.py = (int16_t)(e.row * dch + dch / 2);
                     desk_in(&e); frame(1);
                 }
                 if (tok[strlen(tok) - 1] != '?') { e.kind = LS_IEV_PTR_UP; e.buttons = 0; desk_in(&e); frame(1); }
@@ -2874,10 +3448,14 @@ int main(int argc, char **argv)
     if (splash) {
         int cols, rows;
         ls_tui_geometry(&cols, &rows, NULL, NULL);
-        /* LSSIM_SPLASH_FRAME=N draws frame N of 93, the board's count;
+        /* LSSIM_SPLASH_MS is how long the globe has been turning.
+           LSSIM_SPLASH_FRAME=N draws frame N of 93, the board's count;
            LSSIM_SPLASH_CAPTION is the version line under it. */
         const char *at = getenv("LSSIM_SPLASH_FRAME"), *caption = getenv("LSSIM_SPLASH_CAPTION");
-        ls_splash_set_caption(caption ? caption : "2.18.0-g0000000");
+        const char *ms = getenv("LSSIM_SPLASH_MS"), *said = getenv("LSSIM_SPLASH_STATUS");
+        if (ms) ls_shim_time_advance((int64_t)atoi(ms) * 1000);
+        ls_splash_set_status(said);
+        ls_splash_set_caption(caption ? caption : "3.6.1-g0000000");
         ls_splash_draw(ls_tui_surface(), cols, rows, at ? atoi(at) : 93, 93);
         ls_tui_present();capture_frame();
     }
@@ -2931,6 +3509,7 @@ int main(int argc, char **argv)
     }
     if (dump) {
         dump_grid(stdout);
+        if (ls_level_probe) dump_levels(stdout);
 #if defined(CONFIG_LS_EXAMPLE_APP) && CONFIG_LS_EXAMPLE_APP
         if (!strcmp(want, "example")) {
             for (int i = 0; i < ls_btn_count_slot(LS_BTN_SLOT_SCREEN); ++i) {
@@ -2963,6 +3542,7 @@ int main(int argc, char **argv)
 
     int cols, rows;
     ls_tui_geometry(&cols, &rows, NULL, NULL);
+    if (s_corep4x) printf("on: %s\n", ls_tui_screen_name(ls_tui_screen_current()));
     printf("lssim: %s %s %dx%d cells -> %s\n", want,
            landscape ? "landscape" : "portrait", cols, rows, out);
     return 0;

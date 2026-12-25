@@ -34,16 +34,16 @@ static void prepare(int view,int width,int height)
     glass_down=false;ls_tui_touch_poll(NULL);
     drag_reset();s_view=(map_view_t)view;
     s_map_cells=(tui_rect){3,5,width,height};
-    s_pw=width*SUB_X;s_ph=height*sub_y();
+    s_pw=width*sub_x();s_ph=height*sub_y();
     ls_map_external_view(s_pw,s_ph);
-    ls_map_set_tile_px(cartocore_view()?256:256*SUB_X/cell_w);
-    ls_map_zoom_by(14-ls_map_zoom());ls_map_center(43.4445,-71.6473);
+    ls_map_set_tile_px(cartocore_view()?256:256*sub_x()/cell_w);
+    ls_map_zoom_by(14-ls_map_zoom());ls_map_center(28.5400,-81.3800);
 }
 static void check_pointer(double lat,double lon,int x,int y)
 {
     double fx,fy;
     LS_CHECK(frame_px(lat,lon,s_pw,s_ph,&fx,&fy));
-    LS_NEAR((x/(double)cell_w-s_map_cells.x)*SUB_X,fx,1e-7);
+    LS_NEAR((x/(double)cell_w-s_map_cells.x)*sub_x(),fx,1e-7);
     LS_NEAR((y/(double)cell_h-s_map_cells.y)*sub_y(),fy,1e-7);
 }
 LS_CASE(every_view_follows_grid_pixels_on_glass_and_in_a_window)
@@ -55,7 +55,7 @@ LS_CASE(every_view_follows_grid_pixels_on_glass_and_in_a_window)
         prepare(view,window?115:52,window?20:56);
         const int x0=43*cell_w+3,y0=15*cell_h+2;
         double lat,lon;
-        frame_ll((x0/(double)cell_w-s_map_cells.x)*SUB_X,
+        frame_ll((x0/(double)cell_w-s_map_cells.x)*sub_x(),
                  (y0/(double)cell_h-s_map_cells.y)*sub_y(),s_pw,s_ph,&lat,&lon);
         finger(window,x0,y0,true);drag_pan();LS_CHECK(!s_dragging);
         int x=x0-20*cell_w,y=y0-6*cell_h;
@@ -88,16 +88,16 @@ LS_CASE(wheel_direction_and_pointer_anchor_work_for_every_view)
     for(int view=0;view<MAP_VIEW__COUNT;view++) {
         prepare(view,115,20);
         int c=29,r=12;double lat,lon;
-        frame_ll((c-s_map_cells.x+0.5)*SUB_X,(r-s_map_cells.y+0.5)*sub_y(),s_pw,s_ph,&lat,&lon);
+        frame_ll((c-s_map_cells.x+0.5)*sub_x(),(r-s_map_cells.y+0.5)*sub_y(),s_pw,s_ph,&lat,&lon);
         ls_tui_pointer_set(c,r);
         LS_CHECK(wheel_zoom(LS_TK_WHEEL_UP));LS_EQ_INT(15,ls_map_zoom());
         /* Check the exact cell centre for odd cell heights as well. */
         double x,y;frame_px(lat,lon,s_pw,s_ph,&x,&y);
-        LS_NEAR((c-s_map_cells.x+0.5)*SUB_X,x,1e-7);
+        LS_NEAR((c-s_map_cells.x+0.5)*sub_x(),x,1e-7);
         LS_NEAR((r-s_map_cells.y+0.5)*sub_y(),y,1e-7);
         LS_CHECK(wheel_zoom(LS_TK_WHEEL_DOWN));LS_EQ_INT(14,ls_map_zoom());
         double clat,clon;ls_map_get_center(&clat,&clon);
-        LS_NEAR(43.4445,clat,1e-9);LS_NEAR(-71.6473,clon,1e-9);
+        LS_NEAR(28.5400,clat,1e-9);LS_NEAR(-81.3800,clon,1e-9);
         ls_tui_pointer_set(-1,-1);
         LS_CHECK(wheel_zoom(LS_TK_WHEEL_UP));
         double a,b;ls_map_get_center(&a,&b);LS_NEAR(clat,a,1e-12);LS_NEAR(clon,b,1e-12);
@@ -136,7 +136,7 @@ LS_CASE(release_applies_the_last_pixels_once_even_between_frames)
     for(int drawn=0;drawn<2;drawn++) {
         prepare(view,115,20);
         int x0=433,y0=257;double lat,lon;
-        frame_ll((x0/10.0-s_map_cells.x)*SUB_X,(y0/17.0-s_map_cells.y)*sub_y(),s_pw,s_ph,&lat,&lon);
+        frame_ll((x0/10.0-s_map_cells.x)*sub_x(),(y0/17.0-s_map_cells.y)*sub_y(),s_pw,s_ph,&lat,&lon);
         finger(window,x0,y0,true);
         if(drawn) {
             finger(window,x0-40,y0-34,true);drag_pan();

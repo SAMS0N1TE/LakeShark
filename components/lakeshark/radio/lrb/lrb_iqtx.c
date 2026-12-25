@@ -26,6 +26,7 @@
      lrb iqtx probe [MHz] [secs] [len L] [n N] [fmt F] [rate R]
         [ram | scan BASE WORDS]   snapshots at 0.5/1.5/2.5 s, steady counters listed
         [kick ADDR VAL MS] [kop 4] rewrite a register (0xF30xxx or RAM) during the run */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 
@@ -535,12 +536,12 @@ int lrb_iqtx_command(int argc, char **argv)
             if (s_kick_op == 0x012D && !lrb_poke_loaded()) { printf("lrb iqtx: `lrb poke load` first\n"); return 1; }
         }
         else if (!strcmp(argv[i], "ram")) {
-            if (!s_rs) s_rs = heap_caps_malloc(RS_N * RS_WORDS * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!s_rs) s_rs = ls_mem_plain(heap_caps_malloc(RS_N * RS_WORDS * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (!s_rs) { printf("lrb iqtx: out of memory\n"); return 1; }
             s_ram = true;
         }
         else if (!strcmp(argv[i], "scan") && i + 2 < argc) {   /* scan BASE(hex) WORDS: a block instead of RAM */
-            if (!s_rs) s_rs = heap_caps_malloc(RS_N * RS_WORDS * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!s_rs) s_rs = ls_mem_plain(heap_caps_malloc(RS_N * RS_WORDS * 4, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (!s_rs) { printf("lrb iqtx: out of memory\n"); return 1; }
             s_rs_base = (uint32_t)strtoul(argv[++i], NULL, 16) & ~3u;
             s_rs_words = (unsigned)strtoul(argv[++i], NULL, 0);

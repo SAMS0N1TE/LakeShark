@@ -9,6 +9,7 @@ extern "C" {
 /* Minutes of per-row activity kept for sparklines: a ring of hit counts, one
    bucket per minute of the record clock, each saturating at 255. */
 #define P25_TG_OBSERVED_MINUTES 16
+#define P25_TG_OBSERVED_HOUR    60      /* what the ring holds: MINUTES is the part the small sparklines show */
 enum { P25_TG_SEEN_LCW = 1, P25_TG_SEEN_HDU = 2, P25_TG_SEEN_GRANT = 4 };
 typedef struct {
     uint64_t channel_hz;
@@ -17,10 +18,10 @@ typedef struct {
     uint16_t nac;
     uint16_t talkgroup;
     uint8_t sources;
-    /* minute[m % MINUTES] is minute m's hits, for the MINUTES minutes up to
+    /* minute[m % HOUR] is minute m's hits, for the sixty minutes up to
        and including newest_minute (now_ms / 60000 of the last record). */
     uint32_t newest_minute;
-    uint8_t minute[P25_TG_OBSERVED_MINUTES];
+    uint8_t minute[P25_TG_OBSERVED_HOUR];
 } p25_tg_observed_row_t;
 typedef struct {
     uint32_t generation;

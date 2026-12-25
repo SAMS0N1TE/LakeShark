@@ -114,6 +114,17 @@ map used. All maps use report ID 1, which is not included in send payloads:
 | Keyboard | 8 | modifiers, reserved, six USB keyboard usages |
 | Mouse | 4 | three button bits, signed relative X/Y/wheel |
 | Gamepad | 6 | little-endian buttons16, signed absolute X/Y/Z/Rz |
+| Gamepad with a cross (`LAP_HID_GAMEPAD_HAT`) | 6 | buttons 1-12 in bits 0-11, cross in bits 12-15, signed absolute X/Y/Z/Rz |
+
+The cross is a hat switch: 0 not pressed, 1 up, 2 up and right, clockwise to 8.
+Firmware before 3.7.0 does not know this kind and answers `LAP_IO_EINVAL`, so ask
+for the map first and fall back to the plain gamepad:
+
+    int kind = LAP_HID_GAMEPAD_HAT;
+    if (lap_hid_device_report_map(kind, map, sizeof(map)) < 0) kind = LAP_HID_GAMEPAD;
+
+A computer that was paired with one of the two may keep the layout it read then.
+It has to be paired again to see the other.
 
 Keyboard LED output uses report ID 1/type output and arrives as WRITE on ID 8.
 Input report characteristic ID is 6, report map ID 3. ID 5 is report protocol
@@ -175,7 +186,8 @@ budgets. Disabling a feature clears the corresponding `lap_caps` bit.
 
 The same copied-state service runs in bench; a synthetic peer replaces the
 controller. `LAPSIM_HW=none` removes Bluetooth. `LAPSIM_PERIPHERAL=none`,
-`advertiser`, `gatt` or `hid` limits peripheral build features (default all).
+`advertiser`, `gatt` or `hid` limits peripheral build features (default all). `nohat` leaves only the gamepad
+with a cross out, as firmware before 3.7.0 does.
 `LAPSIM_SCRIPT` steps use `frame:command`, separated by semicolons:
 
 - `periphbusy=1|0`, `peripherror=<negative code>`: lease/backend failure.
@@ -186,7 +198,7 @@ controller. `LAPSIM_HW=none` removes Bluetooth. `LAPSIM_PERIPHERAL=none`,
 - `periphack=0|1`: stall/resume indication confirmation; close still completes.
 
 Examples: `ble_beacon`, `gatt_sensor` (battery + standard Location/Speed GPS),
-`board_gamepad` (also selectable keyboard/mouse). The firmware adapter bench
+`board_gamepad` (DECK: keyboard, mouse or gamepad). The firmware adapter bench
 harness compiles the actual main backend against bounded NimBLE test doubles;
 it checks database lifetime, GAP callbacks, power, allocation failure, early
 close, reset contention and 32 repeated opens without resource-count growth. Public coverage is generated through

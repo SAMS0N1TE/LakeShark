@@ -361,6 +361,10 @@ LS_CASE(radio_b_poll_reads_a_frame_and_clears_only_what_it_saw)
     LS_EQ_INT(memcmp(buf, "hello", 5), 0);
     LS_CHECK(rssi == -80.5f);
     LS_CHECK(snr == -2.0f);
+    LS_CHECK(lrb_mesh_ops.rx_no_crc());                    /* bit 4 of the status is clear */
+    pst[0] = 0x11;
+    LS_EQ_INT(lrb_mesh_ops.poll(buf, sizeof(buf), &rssi, &snr), 5);
+    LS_CHECK(!lrb_mesh_ops.rx_no_crc());
     const uint8_t seen[4] = { 0x00, 0x04, 0x00, 0x20 };
     LS_EQ_INT(fr[0].op, 0x0116);
     eq_bytes(&fr[0], seen, 4);

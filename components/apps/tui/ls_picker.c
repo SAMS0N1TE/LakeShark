@@ -7,6 +7,7 @@
 #include "ls_tui_ui.h"
 #include "ls_drag_scroll.h"
 #include "ls_i18n.h"
+#include "ls_slide.h"
 #include "esp_attr.h"
 
 #define A(fg, bg) TUI_ATTR((fg), (bg))
@@ -42,7 +43,7 @@ static ls_picker_done_t s_done;
 static void (*s_on_back)(void);
 static void (*s_on_step)(int index, int dir);
 static void (*s_navigate)(int index, int dir);
-static EXT_RAM_BSS_ATTR bool s_stepper[LS_PICKER_MAX];
+static EXT_RAM_BSS_ATTR bool s_stepper[LS_PICKER_MAX], s_off[LS_PICKER_MAX];
 
 #define FILTER_MAX 16
 static char s_filter[FILTER_MAX + 1];
@@ -114,6 +115,7 @@ void ls_picker_open(const char *title, ls_picker_done_t on_done)
     s_on_step = NULL;
     s_navigate = NULL;
     memset(s_stepper, 0, sizeof(s_stepper));
+    memset(s_off, 0, sizeof(s_off));
     s_n = 0;
     s_flen = 0;
     s_filter[0] = 0;
@@ -168,6 +170,11 @@ void ls_picker_set_detail(int index, const char *detail)
     snprintf(s_detail[index], LS_PICKER_DETAIL, "%s", detail ? ls_tr(detail) : "");
 }
 
+void ls_picker_off(int index, bool off)
+{
+    if (index >= 0 && index < LS_PICKER_MAX) s_off[index] = off;
+}
+
 void ls_picker_back(void (*on_back)(void)) { s_on_back = on_back; }
 
 void ls_picker_stepper(int index, void (*on_step)(int index, int dir))
@@ -180,6 +187,9 @@ void ls_picker_stepper(int index, void (*on_step)(int index, int dir))
 void ls_picker_navigation(void (*navigate)(int index, int dir)) { s_navigate=navigate; }
 
 void ls_picker_close(void) { s_form = NULL; s_navigate=NULL; s_open = false; s_done = NULL; s_on_back = NULL; s_on_step = NULL; }
+/* What a closed list still points at belongs to the app that opened it, and that
+   may be a module about to go (ls_mod.c). */
+void ls_picker_forget(void) { if (!s_open) { s_header = NULL; s_preview = NULL; } }
 void ls_picker_keep_open(void) { s_keep_open=true; }
 
 static void go_back(void)
@@ -496,6 +506,121 @@ static void draw_compact(tui_surface *sf, tui_rect area)
         tui_put_str(sf, box, kx + 1, ky, ls_tr("type to filter"), dim);
 }
 
+/* The note, at most two lines of w, broken at a space. The row under it. */
+static int draw_note(tui_surface *sf, tui_rect inner, int x, int y, int w)
+{
+    const int n = (int)strlen(s_note);
+    int cut = n;
+    if (n > w) {
+        cut = w;
+        while (cut > 0 && s_note[cut] != ' ') cut--;
+        if (cut <= 0) cut = w;
+    }
+    char line[sizeof(s_note)];
+    snprintf(line, sizeof(line), "%.*s", cut, s_note);
+    const uint8_t warn = A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK);
+    tui_put_str(sf, inner, x, y++, line, warn);
+    if (cut < n)
+        tui_put_str(sf, inner, x, y++, s_note + cut + (s_note[cut] == ' '), warn);
+    return y;
+}
+
+/* THE SQUARE FACE: ruled rows, 51 pixels or more each, the name over its
+   value or its reason, a level's < and > as outlined keys. The rows are
+   dragged, so there are no paging keys: a bar down the right edge shows
+   where the window is. */
+#define SQ_ROW 3
+static void sq_key(tui_surface *sf, tui_rect r, const char *name, uint8_t hue, bool on)
+{
+    ls_rframe(sf, r, r, on ? '=' : '-', A(hue | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, r, r.x + (r.w - (int)strlen(name)) / 2, r.y + r.h / 2, name, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+}
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    char t[48];
+    ls_ink_unkeep(a);
+    tui_fill(sf, a, ' ', A(TUI_WHITE, TUI_BLACK));
+    tui_hline(sf, a, a.x, a.y, a.w, '=', A(TUI_CYAN, TUI_BLACK));
+    tui_rect b = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1 - SQ_ROW);
+    if (s_flen > 0) {
+        snprintf(t, sizeof(t), "/%s", s_filter);
+        tui_put_str(sf, b, b.x + 1, b.y++, t, A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        b.h--;
+    } else if (s_note[0]) {
+        const int y = draw_note(sf, b, b.x + 1, b.y, b.w - 2);
+        b.h -= y - b.y; b.y = y;
+    }
+    int step = SQ_ROW;
+    if (!s_fixed_rows && s_shown > 0 && b.h / s_shown > step) step = b.h / s_shown < 5 ? b.h / s_shown : 5;
+    const int nvis = b.h / step < ROWS_MAX ? b.h / step : ROWS_MAX;
+    if (nvis < 1) return;
+    const bool more = s_shown > nvis;
+    s_nvis = nvis;
+    if (more && ls_drag_scroll(&s_drag, b, step, &s_top, s_shown, nvis)) s_free = true;
+    if (!s_free) {
+        if (s_cur < s_top) s_top = s_cur;
+        if (s_cur >= s_top + nvis) s_top = s_cur - nvis + 1;
+    }
+    if (s_top > s_shown - nvis) s_top = s_shown - nvis;
+    if (s_top < 0) s_top = 0;
+
+    int left = a.w - 2;
+    if (more || s_flen > 0) {
+        snprintf(t, sizeof(t), " %d-%d of %d ", s_shown ? s_top + 1 : 0, more ? s_top + nvis : s_shown, s_shown);
+        left -= (int)strlen(t) + 1;
+        tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(t), a.y, t, A(TUI_WHITE, TUI_BLACK));
+    }
+    snprintf(t, sizeof(t), " %.*s ", left - 2, s_title);
+    tui_put_str(sf, a, a.x + 1, a.y, t, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+
+    if (!s_shown) tui_put_str(sf, b, b.x + 2, b.y + 1, s_why[0] ? s_why : ls_tr("nothing here"), LS_ATTR_DIM);
+    const int x = b.x + 2, end = b.x + b.w - (more ? 2 : 0);
+    for (int i = 0; i < nvis && s_top + i < s_shown; i++) {
+        const int oi = s_top + i, idx = s_order[oi], y = b.y + i * step;
+        const bool on = oi == s_cur, deep = !strcmp(s_detail[idx], ">");
+        const bool two = s_detail[idx][0] && !deep;
+        const uint8_t v = value_attr(s_detail[idx]);
+        const uint8_t name = s_off[idx] ? LS_ATTR_DIM : A((on ? TUI_GREEN : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK);
+        const uint8_t said = s_off[idx] || v == A(TUI_WHITE, TUI_BLACK | TUI_BRIGHT) ? LS_ATTR_DIM
+                           : A((v == A(TUI_WHITE, TUI_BLACK) && strcmp(s_detail[idx], "selected") ? TUI_CYAN : TUI_GREEN) | TUI_BRIGHT, TUI_BLACK);
+        int stop = end;
+        s_hit_dec[i].w = s_hit_inc[i].w = 0;
+        if (s_stepper[idx]) {
+            const tui_rect inc = tui_rect_make(end - 8, y + (step - SQ_ROW) / 2, 8, SQ_ROW);
+            const tui_rect dec = tui_rect_make(inc.x - 9, inc.y, 8, SQ_ROW);
+            sq_key(sf, dec, "<", TUI_CYAN, false);
+            sq_key(sf, inc, ">", TUI_CYAN, false);
+            s_hit_dec[i] = tui_rect_make(dec.x - 1, y, 9, step);
+            s_hit_inc[i] = tui_rect_make(inc.x, y, 9, step);
+            stop = dec.x - 1;
+        }
+        const int ty = y + (step - 1 - (two ? 2 : 1)) / 2;
+        const tui_rect words = tui_rect_make(b.x, y, stop - b.x, step);
+        if (on) for (int k = 0; k < step - 1; k++) tui_put_char(sf, b, b.x, y + k, '|', A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, words, x, ty, s_label[idx], name);
+        if (two) tui_put_str(sf, words, x, ty + 1, s_detail[idx], said);
+        if (deep) tui_put_char(sf, words, stop - 3, ty, '>', A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        tui_hline(sf, b, b.x, y + step - 1, stop - b.x, '-', LS_ATTR_FAINT);
+        s_hit_row[i] = tui_rect_make(b.x, y, b.w, step);
+        s_hit_row_at[i] = oi;
+        s_hit_rows = i + 1;
+    }
+    if (more) {
+        const int h = nvis * step, len = h * nvis / s_shown > 1 ? h * nvis / s_shown : 1;
+        const int at = s_top * (h - len) / (s_shown - nvis);
+        for (int k = 0; k < h; k++)
+            tui_put_char(sf, b, b.x + b.w - 1, b.y + k, '|', k >= at && k < at + len ? A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_FAINT);
+    }
+    const tui_rect keys = tui_rect_make(a.x, a.y + a.h - SQ_ROW, a.w, SQ_ROW);
+    s_hit_close = keys;
+    if (s_on_back) {
+        s_hit_back = tui_rect_make(keys.x, keys.y, keys.w / 2, keys.h);
+        s_hit_close = tui_rect_make(keys.x + keys.w / 2 + 1, keys.y, keys.w - keys.w / 2 - 1, keys.h);
+        sq_key(sf, s_hit_back, ls_tr("< BACK"), TUI_GREEN, true);
+    }
+    sq_key(sf, s_hit_close, ls_tr("CLOSE"), TUI_CYAN, false);
+}
+
 void ls_picker_draw(tui_surface *sf, tui_rect area)
 {
     if (!s_open || area.w < 16 || area.h < 12) return;
@@ -510,6 +635,7 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
     const uint8_t dim = A(DIM_FG, TUI_BLACK);
     s_hit_rows = 0;
     s_hit_prev.w = s_hit_next.w = s_hit_close.w = s_hit_back.w = 0;
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
 
     ls_ink_unkeep(area);                 /* over a scope the picker is still the scheme's */
     tui_fill(sf, area, ' ', A(TUI_WHITE, TUI_BLACK));
@@ -545,20 +671,7 @@ void ls_picker_draw(tui_surface *sf, tui_rect area)
     /* --- the note, at most two lines, broken at a space ---------------- */
     if (s_note[0] && s_flen == 0) {
         const tui_rect inner = tui_rect_make(area.x + 1, area.y + 1, area.w - 2, area.h - 2);
-        const int w = area.w - 4;
-        const int n = (int)strlen(s_note);
-        int cut = n;
-        if (n > w) {
-            cut = w;
-            while (cut > 0 && s_note[cut] != ' ') cut--;
-            if (cut <= 0) cut = w;
-        }
-        char line[sizeof(s_note)];
-        snprintf(line, sizeof(line), "%.*s", cut, s_note);
-        const uint8_t warn = A(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK);
-        tui_put_str(sf, inner, area.x + 2, y++, line, warn);
-        if (cut < n)
-            tui_put_str(sf, inner, area.x + 2, y++, s_note + cut + (s_note[cut] == ' '), warn);
+        y = draw_note(sf, inner, area.x + 2, y, area.w - 4);
     }
 
     /* --- the buttons, anchored to the bottom --------------------------- */

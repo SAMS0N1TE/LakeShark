@@ -17,12 +17,14 @@ def grid(name, *args):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True, cwd=bench)
 
 
-# The key row says what the keys do, O options included, and O opens them.
-g = grid("land", "-l")
-row = [ln for ln in g.splitlines() if "F10 help" in ln][0]
-assert "ENTER acts" in row and "UP/DOWN pick" in row and "O options" in row, row
+# F10 says what the keys do, O options included, and O opens them.
+assert "F10 help" not in grid("land", "-l")
+base["LSSIM_KEYPAD"] = "1"
+row = " ".join(" ".join(ln[4:].strip(" |") for ln in grid("keys", "-l", "-x", "@f10").splitlines()).split())
+del base["LSSIM_KEYPAD"]
+assert "ENTER acts" in row and "UP/DOWN pick" in row and " O " in row and " options " in row, row
 assert "RADIOS OPTIONS" in grid("land-o", "-l", "-k", "o")
-print("PASS the RADIOS key row names O options")
+print("PASS the RADIOS key list names O options")
 
 # A key that cannot act says why instead of repeating the state above it.
 for land in ([], ["-l"]):
@@ -32,16 +34,26 @@ for land in ([], ["-l"]):
     assert not re.search(r"\|\.+ (unavailable|none) \.+\|", g), g
 print("PASS absent SDRs and an idle service say why their key is dim")
 
-# Large font, paged: < PREV, OPTIONS and NEXT > are three-row keys that
-# page and open, not a line of text.
-g = grid("f2", "-F", "2")
-row = next(i for i, ln in enumerate(g.splitlines()) if "< PREV" in ln)
-lines = g.splitlines()
-assert "OPTIONS" in lines[row] and "NEXT >" in lines[row], lines[row]
-assert "+---" in lines[row - 1] and "+---" in lines[row + 1], g
-assert "+ CC1101" in grid("f2-next", "-F", "2", "-x", "26:43")
-assert "+ RTL-SDR" in grid("f2-prev", "-F", "2", "-x", "26:43,5:43")
-assert "RADIOS OPTIONS" in grid("f2-opt", "-F", "2", "-x", "16:43")
-g = grid("f2-land", "-F", "2", "-l")
-assert any("< PREV" in ln and "OPTIONS" in ln and "NEXT >" in ln for ln in g.splitlines()), g
-print("PASS paged RADIOS has PREV and NEXT keys beside OPTIONS")
+# Large font: everything still on one page, with ALL OFF and OPTIONS as
+# three-row keys under it.
+for land, tap in (([], "30:43"), (["-l"], "60:18")):
+    tag = "-land" if land else ""
+    g = grid("f2" + tag, "-F", "2", *land)
+    lines = g.splitlines()
+    row = next(i for i, ln in enumerate(lines) if "ALL OFF" in ln)
+    assert "OPTIONS" in lines[row] and "+---" in lines[row - 1] and "+---" in lines[row + 2], g
+    assert all(n in g for n in ("LORA", "GPS", "ANTENNA", "WI-FI", "NRF24", "NFC")) and "NEXT >" not in g, g
+    assert "RADIOS OPTIONS" in grid("f2-opt" + tag, "-F", "2", *land, "-x", tap), tap
+print("PASS a large font keeps every radio on one page, both ways up")
+
+# Upright there is room for the map: a bar for each radio, fitted or not.
+g = grid("map")
+at = g.index("10 MHz TO 6 GHz")
+assert all(n in g[at:] for n in ("LORA", "RTL-SDR", "HackRF", "NFC", "PLANES", "1G")), g
+print("PASS the spectrum map shows every radio")
+
+# ALL OFF turns off what runs and offers it back.
+g = grid("quiet", "-k", "a")
+assert "BACK ON" in g and "0 of" in g, g
+assert "ALL OFF" in grid("quiet-back", "-k", "aa")
+print("PASS ALL OFF and BACK ON")

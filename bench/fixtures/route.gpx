@@ -1,9 +1,9 @@
 <?xml version="1.0"?>
 <gpx version="1.1" creator="LakeShark bench" xmlns="http://www.topografix.com/GPX/1/1">
-  <rte><name>Franklin walk</name>
-    <rtept lat="43.44450" lon="-71.64930"/>
-    <rtept lat="43.44450" lon="-71.64730"/>
-    <rtept lat="43.44520" lon="-71.64730"/>
-    <rtept lat="43.44520" lon="-71.64550"/>
+  <rte><name>Lake walk</name>
+    <rtept lat="28.54000" lon="-81.38165"/>
+    <rtept lat="28.54000" lon="-81.38000"/>
+    <rtept lat="28.54070" lon="-81.38000"/>
+    <rtept lat="28.54070" lon="-81.37851"/>
   </rte>
 </gpx>

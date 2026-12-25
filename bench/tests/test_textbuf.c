@@ -1,5 +1,5 @@
 #include "ls_test.h"
-#include "ls_textbuf.h"
+#include "../../app-sdk/lib/ls_textbuf.h"
 #include <string.h>
 
 static char store[256];

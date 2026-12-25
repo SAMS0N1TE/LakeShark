@@ -150,11 +150,11 @@ static ls_df_bearing_t seen_from(double lat, double lon, double tlat, double tlo
 
 LS_CASE(three_bearings_cross_at_the_transmitter)
 {
-    const double tlat = 43.4500, tlon = -71.6500;
+    const double tlat = 28.5455, tlon = -81.3822;
     ls_df_bearing_t b[3] = {
-        seen_from(43.4400, -71.6600, tlat, tlon, 5),
-        seen_from(43.4420, -71.6380, tlat, tlon, 5),
-        seen_from(43.4580, -71.6620, tlat, tlon, 5),
+        seen_from(28.5355, -81.3905, tlat, tlon, 5),
+        seen_from(28.5375, -81.3723, tlat, tlon, 5),
+        seen_from(28.5535, -81.3921, tlat, tlon, 5),
     };
     ls_df_fix_t f;
     LS_CHECK(ls_df_triangulate(b, 3, &f));
@@ -167,11 +167,11 @@ LS_CASE(three_bearings_cross_at_the_transmitter)
 
 LS_CASE(an_error_in_one_bearing_moves_the_fix_but_not_far)
 {
-    const double tlat = 43.4500, tlon = -71.6500;
+    const double tlat = 28.5455, tlon = -81.3822;
     ls_df_bearing_t b[3] = {
-        seen_from(43.4400, -71.6600, tlat, tlon, 8),
-        seen_from(43.4420, -71.6380, tlat, tlon, 8),
-        seen_from(43.4580, -71.6620, tlat, tlon, 8),
+        seen_from(28.5355, -81.3905, tlat, tlon, 8),
+        seen_from(28.5375, -81.3723, tlat, tlon, 8),
+        seen_from(28.5535, -81.3921, tlat, tlon, 8),
     };
     b[1].bearing += 6;
     ls_df_fix_t f;
@@ -183,12 +183,12 @@ LS_CASE(an_error_in_one_bearing_moves_the_fix_but_not_far)
 
 LS_CASE(parallel_or_diverging_bearings_are_not_a_fix)
 {
-    ls_df_bearing_t b[2] = { { .lat = 43.44, .lon = -71.66, .bearing = 10, .spread = 5 },
-                             { .lat = 43.44, .lon = -71.65, .bearing = 15, .spread = 5 } };
+    ls_df_bearing_t b[2] = { { .lat = 28.5355, .lon = -81.3905, .bearing = 10, .spread = 5 },
+                             { .lat = 28.5355, .lon = -81.3822, .bearing = 15, .spread = 5 } };
     ls_df_fix_t f;
     LS_CHECK(!ls_df_triangulate(b, 2, &f));             /* 5 degrees apart */
     b[0].bearing = 300; b[1].bearing = 60;              /* crossing behind both */
-    b[0].lat = 43.44; b[1].lat = 43.44;
+    b[0].lat = 28.5355; b[1].lat = 28.5355;
     LS_CHECK(!ls_df_triangulate(b, 2, &f));
     LS_CHECK(!ls_df_triangulate(b, 1, &f));
 }

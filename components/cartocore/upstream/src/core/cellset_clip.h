@@ -25,7 +25,15 @@ static int clip_scene(cc_scene *s,int32_t x0,int32_t y0,int32_t x1,int32_t y1,cc
         }
         if(fx1<x0 || fy1<y0 || fx0>=x1 || fy0>=y1) { f->count=0;f->raster=0;continue; }
         if(fx0>=x0 && fy0>=y0 && fx1<x1 && fy1<y1)continue;
-        size_t count=0;for(size_t j=0;j<f->count;j++) count+=f->paths[j].closed?1:f->paths[j].count;
+        /* Only a line that crosses the edge comes apart into its segments. */
+        size_t count=0;for(size_t j=0;j<f->count;j++) {
+            const cc_path *p=f->paths+j;int in=1,out[4]={1,1,1,1};
+            for(size_t i=0;i<p->count;i++) { cc_point q=cc_feature_point(f,p,i);
+                out[0]&=q.x<x0;out[1]&=q.y<y0;out[2]&=q.x>=x1;out[3]&=q.y>=y1;
+                in&=q.x>=x0 && q.y>=y0 && q.x<x1 && q.y<y1;
+            }
+            count+=!p->count || out[0] || out[1] || out[2] || out[3]?0:in || p->closed?1:p->count;
+        }
         cc_path *paths=cc_arena_array(a,count,sizeof(*paths),_Alignof(cc_path));if(count && !paths) return 0;
         size_t used=0;
         for(size_t j=0;j<f->count;j++) {

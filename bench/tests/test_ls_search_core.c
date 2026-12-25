@@ -15,7 +15,7 @@
 
 #define N_BINS    800
 #define BIN_HZ    5000u
-#define START_HZ  154700000ull
+#define START_HZ  154915000ull
 
 /* LOUD is +20 dB over dead air at -60: a strong one. weak() below is the
    other kind. */
@@ -101,9 +101,9 @@ static void settle(int n)
 
 LS_CASE(snap_lands_on_the_2500_hz_raster)
 {
-    LS_EQ_UINT(ls_search_snap(154786100ull), 154785000ull);
-    LS_EQ_UINT(ls_search_snap(154786300ull), 154787500ull);
-    LS_EQ_UINT(ls_search_snap(154785000ull), 154785000ull);
+    LS_EQ_UINT(ls_search_snap(155001100ull), 155000000ull);
+    LS_EQ_UINT(ls_search_snap(155001300ull), 155002500ull);
+    LS_EQ_UINT(ls_search_snap(155000000ull), 155000000ull);
     LS_EQ_UINT(ls_search_snap(162550000ull), 162550000ull);
 }
 
@@ -255,8 +255,8 @@ LS_CASE(bins_with_a_quiet_one_between_are_two_hits)
 LS_CASE(the_centre_is_weighted_and_snapped_to_the_raster)
 {
     /* Two bins, the upper one 4 dB hotter (so a strong hit on the first
-       look). The centroid is 154.78608 MHz, and the hit is reported on the
-       raster at 154.785000. Constant dead air so the arithmetic is exact. */
+       look). The centroid is 155.00108 MHz, and the hit is reported on the
+       raster at 155.000000. Constant dead air so the arithmetic is exact. */
     fresh();
     for (int p = 1; p <= SETTLE + 2; p++) {
         memset(g_db, -60, sizeof(g_db));
@@ -264,7 +264,7 @@ LS_CASE(the_centre_is_weighted_and_snapped_to_the_raster)
         pass();
     }
     LS_EQ_UINT(g_s.n_hits, 1u);
-    LS_EQ_UINT(g_s.hit[0].freq_hz, 154785000u);
+    LS_EQ_UINT(g_s.hit[0].freq_hz, 155000000u);
 }
 
 LS_CASE(a_signal_that_comes_back_is_reported_again_a_flicker_is_not)

@@ -13,7 +13,8 @@
    shows the video channels, RADIO the sound-only ones with their real
    levels, TEXT the LAKETEXT pages drawn in the grid. GUIDE is the grid guide
    with the live picture above it, SCAN looks for stations on both bands, and
-   OPTIONS holds every knob, saved over a reboot.
+   OPTIONS holds every knob, saved over a reboot. FULL gives the whole glass
+   to the picture, either way round; a tap or Z brings the set back.
 
    The receiver (tv_lab.h) owns the radio and the decoder; this screen reads
    its numbers, borrows its newest picture, and asks it to tune. Parts of the
@@ -21,11 +22,16 @@
    screen says what is missing instead of drawing it. */
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_deskui.h"
 #include "../../ls_tui.h"
 #include "../../ls_plate.h"
 #include "../../ls_calls.h"
 #include "../../ls_braille.h"
+#include "../../ls_aim.h"
 #include "../../ls_options.h"
+#include "../../ls_slide.h"
+#include "ls_board.h"
+#include "ls_caps.h"
 #include "settings.h"
 #include "ls_tz.h"
 #include "tv_lab.h"
@@ -36,6 +42,7 @@
 #ifndef TV_LAB_UI_EXTRAS
 #define TV_LAB_UI_EXTRAS 0
 #endif
+#include <dirent.h>
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -49,7 +56,7 @@
 
 enum { M_TV = TV_UI_TV, M_RADIO = TV_UI_RADIO, M_TEXT = TV_UI_TEXT, M_COUNT = TV_UI_MODES };
 static const char *const MODE_NAME[M_COUNT] = { "TV", "RADIO", "TEXT" };
-enum { V_WATCH, V_GUIDE, V_SCAN };
+enum { V_WATCH, V_GUIDE, V_SCAN, V_AIM };
 
 static int view, focus = -1, slot, band, mode;
 static char feedback[64];
@@ -58,12 +65,23 @@ static int16_t hist[HIST];
 static int hist_n;
 static uint32_t hist_ms, lock_ms, osd_until, surf_ms;
 static bool was_locked, surfing;
+EXT_RAM_BSS_ATTR static tv_rate_t rate;      /* a square face: what arrived, under the picture */
 static int guide_sel;
 static char page_entry[4], dial[3];
 static uint32_t dial_ms;
 static uint16_t text_page;
 static uint32_t page_ms;
 static void open_guide(void);
+static void start(void);
+
+/* FULL SCREEN: asked for with FULL, kept until TV closes. It shows while
+   watching; the guide, a scan and OPTIONS bring their own controls and it
+   returns after them. full_mine: this screen took the status row, so this
+   screen gives it back (a desk window has none to take). */
+static bool full, full_mine;
+static tv_weak_t weak;
+static tui_rect set_hit;             /* a square face: the picture itself is the FULL key */
+static uint32_t full_ms;
 
 /* ------------------------------------------------------------ options */
 
@@ -120,8 +138,10 @@ typedef struct {
     bool running, locked, clock_ok, sound_on, sound_live;
     uint8_t hh, mm, ss;                     /* station time, UTC */
     int16_t rssi_dbm;                       /* INT16_MIN when unknown */
+    int16_t air_dbm;                        /* the channel with no station on it, INT16_MIN when unknown */
+    bool weak;                              /* packets come, all of them broken: a station too weak to show */
     uint16_t loss_pm, fps10, width, height;
-    uint32_t freq_hz, bitrate, since_ms, pkts, pkts_s, fec_fixed, tune_ms;
+    uint32_t freq_hz, bitrate, since_ms, pkts, missed, pkts_s, fec_fixed, tune_ms;
     uint32_t frames_full, frames_fixed, frames_lost;
     float sound_level;                      /* 0..1 */
     char programme[64];
@@ -131,6 +151,7 @@ typedef struct {
 
 #ifdef TV_LAB_MAX_CHANNELS
 EXT_RAM_BSS_ATTR static tv_lab_channel_t s_line[MAX_CH];
+EXT_RAM_BSS_ATTR static tv_lab_found_t s_found[8];
 #endif
 /* The picture on the glass is the receiver's buffer, read when the panel is
    presented after draw, so the lease is held until the next draw. */
@@ -143,11 +164,42 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static void say(const char *t) { snprintf(feedback, sizeof(feedback), "%s", t); feedback_ms = now_ms(); }
 
+/* What the last start was refused with: the page says it for as long as nothing runs. */
+static esp_err_t s_refused;
+static uint32_t s_try_ms;
+static uint8_t s_tries;
+static bool radio_missing(void) { return s_refused == ESP_ERR_NOT_FOUND || s_refused == ESP_ERR_NOT_SUPPORTED; }
+#if LS_TV_RX_USB
+#include "w16_tv.h"
+#endif
+/* once each time it is plugged in, so a receiver that will not start is not tried every frame */
+static bool radio_came(void)
+{
+#if LS_TV_RX_USB
+    static bool was;
+    const bool here = ls_w16_present(), came = here && !was;
+    was = here;
+    return came && radio_missing();
+#else
+    return false;   /* its radio is on the board */
+#endif
+}
+
+static const char *no_radio(void) { return ls_tui_is_square() ? "The W16 radio is not plugged in" : "No LAKE TV radio is fitted"; }
+static const char *why_off(void)
+{
+    if (radio_missing()) return no_radio();
+    if (s_refused == ESP_ERR_NO_MEM) return "No memory free for the picture";
+    if (s_refused == ESP_ERR_TIMEOUT || s_refused == ESP_ERR_INVALID_STATE) return "Another app has the radio";
+    if (s_refused) return "The receiver did not start";
+    return ls_tui_is_square() ? "the receiver is stopped" : "Off. CH + tunes in";
+}
 static void say_err(const char *what, esp_err_t e)
 {
     if (e != ESP_OK) {
         char t[64];
-        snprintf(t, sizeof(t), "%s: %s", what, esp_err_to_name(e));
+        if (e == ESP_ERR_NOT_FOUND) snprintf(t, sizeof(t), "%s", no_radio());
+        else snprintf(t, sizeof(t), "%s: %s", what, esp_err_to_name(e));
         say(t);
     }
 }
@@ -187,9 +239,15 @@ static void read_view(view_t *v)
     const uint32_t now = now_ms();
     v->since_ms = s.last_packet_ms && now >= s.last_packet_ms ? now - s.last_packet_ms : UINT32_MAX;
     v->pkts = s.packets;
+    v->missed = s.missed;
     v->pkts_s = (uint32_t)(s.packets_per_s + 0.5f);
     v->fec_fixed = s.fec_fixes;
-    v->rssi_dbm = v->locked ? (int16_t)(s.rssi_dbm - 0.5f) : INT16_MIN;
+    v->rssi_dbm = v->locked && s.rssi_dbm > -190.0f ? (int16_t)(s.rssi_dbm - 0.5f) : INT16_MIN;
+    v->air_dbm = INT16_MIN;
+#if TV_LAB_HAS_AIR
+    tv_lab_air_t air;
+    if (v->running && !v->locked && tv_lab_air(&air)) { v->air_dbm = air.mean_dbm; v->weak = air.broken >= 3; }
+#endif
     v->loss_pm = (uint16_t)(s.loss_pct * 10.0f + 0.5f);
     v->fps10 = (uint16_t)(s.fps * 10.0f + 0.5f);
     v->sound_on = !s.muted;
@@ -255,7 +313,7 @@ static void right(tui_surface *sf, tui_rect c, int y, const char *s, uint8_t at)
 }
 
 /* Taps that are not buttons: guide rows, scan finds, text page edges. */
-enum { H_CHANNEL, H_FOUND, H_PAGE_PREV, H_PAGE_NEXT, H_PAGE };
+enum { H_CHANNEL, H_FOUND, H_PAGE_PREV, H_PAGE_NEXT, H_PAGE, H_START, H_SCAN, H_AIM };
 EXT_RAM_BSS_ATTR static struct { tui_rect r; int kind, arg; } hits[MAX_HITS];
 static int nhits;
 static void hit(tui_rect r, int kind, int arg)
@@ -296,13 +354,27 @@ static uint8_t mode_hue(int m) { return m == M_RADIO ? TUI_MAGENTA : m == M_TEXT
 
 static uint32_t sample_ms(void) { static const uint32_t ms[3] = { 1250, 2500, 6250 }; return ms[o.span % 3]; }
 
+static void tile_note(const view_t *st);
 static void sample(const view_t *st)
 {
     const uint32_t now = now_ms();
     if (st->locked && !was_locked) lock_ms = now;
+    if (st->running) {
+        uint32_t by[TV_RATE_LANES] = { st->pkts };
+#if TV_LAB_HAS_SORTS
+        uint32_t k[TV_SORTS];
+        tv_lab_sorts(k);
+        by[TV_RATE_MINE] = k[TV_SORT_PICTURE] + k[TV_SORT_SOUND];
+        by[TV_RATE_OTHER] = k[TV_SORT_OTHER];
+        by[TV_RATE_GUIDE] = k[TV_SORT_GUIDE];
+        by[TV_RATE_REPAIR] = k[TV_SORT_REPAIR];
+#endif
+        (void)tv_rate_add(&rate, by, st->missed, st->fec_fixed, now);
+    }
     was_locked = st->locked;
     if (hist_n && now - hist_ms < sample_ms()) return;
     hist_ms = now;
+    if (st->locked && st->cur >= 0) tile_note(st);
     memmove(hist + 1, hist, sizeof(hist) - sizeof(hist[0]));
     hist[0] = st->running && st->locked && st->rssi_dbm != INT16_MIN ? st->rssi_dbm : INT16_MIN;
     if (hist_n < HIST) hist_n++;
@@ -321,6 +393,11 @@ static const char *service_name(int i)
     (void)i;
     return "LAKE TV";
 }
+
+/* HOME's tile: the channel this set was last on, "" until there is one. */
+static char s_tile[14];
+const char *ls_tv_tile_name(void) { return s_tile; }
+static void tile_note(const view_t *st) { snprintf(s_tile, sizeof(s_tile), "%d %.10s", shown_number(st, st->cur), service_name(st->cur)); }
 
 /* What the LED window and the on-screen number read now. */
 static void number_text(const view_t *st, char *out, size_t n)
@@ -348,7 +425,7 @@ static void draw_ears(tui_surface *sf, tui_rect c, int x, int y, const view_t *s
 
 static void draw_header(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
 {
-    const char *chip = !st->running ? "OFF" : st->locked ? "ON AIR" : "NO SIGNAL";
+    const char *chip = !st->running ? "OFF" : st->locked ? "ON AIR" : st->weak ? "WEAK" : "NO SIGNAL";
     const uint8_t chip_hue = !st->running ? TUI_WHITE : st->locked ? TUI_GREEN : TUI_RED;
     const tui_rect in = ls_plate(sf, a, r, TUI_CYAN, "LAKE TV", chip, chip_hue);
     if (in.w <= 0) return;
@@ -382,6 +459,77 @@ static int picture_rows(int cols, int w, int h)
     return rows < 4 ? 4 : rows;
 }
 
+/* What there is to say of LAKE TV without its radio: the channel seen last,
+   kept in one line on the card, and what was recorded. */
+#ifdef ESP_PLATFORM
+#define TV_DIR "/sdcard/tv"
+#else
+#define TV_DIR "sdcard/tv"
+#endif
+static struct { long at; unsigned mhz; int number, recs, pics; char name[24]; bool read, seen; } known;
+static void known_read(void)
+{
+    if (known.read) return;
+    known.read = true;
+    FILE *f = fopen(TV_DIR "/last.txt", "r");
+    char line[64];
+    if (f) {
+        if (fgets(line, sizeof(line), f) && sscanf(line, "%ld %u %d %23[^\n]", &known.at, &known.mhz, &known.number, known.name) != 4) known.name[0] = 0;
+        fclose(f);
+    }
+    known.recs = known.pics = 0;
+    DIR *d = opendir(TV_DIR);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        if (!strncmp(e->d_name, "rec-", 4)) known.recs++;
+        else if (!strncmp(e->d_name, "snap-", 5)) known.pics++;
+    }
+    closedir(d);
+}
+static void known_note(const view_t *st)
+{
+    const time_t t = time(NULL);
+    if (!st->locked || st->cur < 0 || t < 1700000000) return;
+    known.at = (long)t;
+    known.mhz = (unsigned)(st->freq_hz / 1000000u);
+    known.number = shown_number(st, st->cur);
+    snprintf(known.name, sizeof(known.name), "%s", service_name(st->cur));
+    known.seen = true;
+}
+static void known_keep(void)
+{
+    if (!known.seen) return;
+    known.seen = false;
+    FILE *f = fopen(TV_DIR "/last.txt", "w");
+    if (!f) return;         /* no card, or nothing was ever recorded on it */
+    fprintf(f, "%ld %u %d %s\n", known.at, known.mhz, known.number, known.name);
+    fclose(f);
+}
+static void draw_known(tui_surface *sf, tui_rect r)
+{
+    static const char MON[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    known_read();
+    int y = r.y;
+    if (!known.name[0] && !(known.recs + known.pics)) put(sf, r, r.x, y, "No station seen yet, nothing recorded", DIM);
+    struct tm at;
+    if (known.name[0] && y + 1 < r.y + r.h) {
+        put(sf, r, r.x, y, "SEEN LAST", DIM);
+        putf(sf, r, r.x + 12, y++, BRIGHT(TUI_CYAN), "CH %d  %s", known.number, known.name);
+        char when[24] = "", clock[12];
+        const time_t t = (time_t)known.at;
+        if (ls_tz_local(t, &at)) {
+            ls_tz_clock_text(clock, sizeof(clock), at.tm_hour, at.tm_min, ls_tz_24h());
+            snprintf(when, sizeof(when), ", %.3s %d, %s", MON + at.tm_mon % 12 * 3, at.tm_mday, clock);
+        }
+        putf(sf, r, r.x + 12, y++, TXT, "%u MHz%s", known.mhz, when);
+        y++;
+    }
+    if (known.recs + known.pics && y < r.y + r.h) {
+        put(sf, r, r.x, y, "ON THE CARD", DIM);
+        putf(sf, r, r.x + 12, y, BRIGHT(TUI_WHITE), "%d recording%s, %d picture%s", known.recs, known.recs == 1 ? "" : "s", known.pics, known.pics == 1 ? "" : "s");
+    }
+}
+
 /* No picture: blue raster lines on black, as a set with nothing on the
    input, and the channel number in green. Still; nothing here moves. */
 static void blue_screen(tui_surface *sf, tui_rect a, tui_rect pic, const view_t *st, const char *word, const char *line)
@@ -390,21 +538,30 @@ static void blue_screen(tui_surface *sf, tui_rect a, tui_rect pic, const view_t 
         for (int x = pic.x + 1; x < pic.x + pic.w - 1; x++) tui_put_char(sf, a, x, y, '-', A(TUI_BLUE));
     char num[8];
     number_text(st, num, sizeof(num));
-    const int mid = pic.y + pic.h / 2;
+    const int mid = pic.y + pic.h / 2 - (ls_tui_is_square() && !full && !st->locked ? 2 : 0);
     const int bw = (int)strlen(line) + 4 > 22 ? (int)strlen(line) + 4 : 22, bx = pic.x + (pic.w - bw) / 2;
     tui_fill(sf, tui_rect_make(bx, mid - 4, bw, 8), ' ', TXT);
     ls_rframe(sf, a, tui_rect_make(bx, mid - 4, bw, 8), '-', A(TUI_BLUE));
     const int nw = (int)strlen(num) * 4 - 1;
     if (st->running) segments(sf, a, bx + (bw - nw) / 2, mid - 3, num, OSD, false);
-    put(sf, a, pic.x + (pic.w - (int)strlen(word)) / 2, mid + 1, word, st->running ? OSD : BRIGHT(TUI_WHITE));
+    put(sf, a, pic.x + (pic.w - (int)strlen(word)) / 2, mid + 1, word, !st->running ? BRIGHT(TUI_WHITE) : st->weak ? BRIGHT(TUI_YELLOW) : OSD);
     put(sf, a, bx + (bw - (int)strlen(line)) / 2, mid + 2, line, DIM);
+    if (!ls_tui_is_square() || full || st->locked || (!st->running && radio_missing())) return;
+    /* the one key that gets a picture back, on the glass itself */
+    const char *k = st->running ? "FIND STATIONS" : "START";
+    const tui_rect key = tui_rect_make(pic.x + (pic.w - 19) / 2, pic.y + pic.h - 3, 19, 3);
+    tui_fill(sf, key, ' ', TXT);
+    ls_rframe(sf, a, key, '-', BRIGHT(TUI_GREEN));
+    put(sf, a, key.x + (key.w - (int)strlen(k)) / 2, key.y + 1, k, BRIGHT(TUI_WHITE));
+    hit(key, st->running ? H_SCAN : H_START, 0);
 }
 
 /* The green on-screen number, top right, and MUTE top left, as glass. */
 static void draw_osd(tui_surface *sf, tui_rect a, tui_rect pic, const view_t *st)
 {
     const bool show = dial[0] || o.osd == 3 || (o.osd && now_ms() < osd_until);
-    if (show) {
+    /* the radio page has its number and name above the set on the square glass */
+    if (show && !(ls_tui_is_square() && !full && !dial[0] && mode == M_RADIO)) {
         char num[8];
         number_text(st, num, sizeof(num));
         const int w = (int)strlen(num) * 4 - 1;
@@ -438,9 +595,9 @@ static void draw_picture_area(tui_surface *sf, tui_rect a, tui_rect pic, const v
     }
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
     char t[48];
-    if (st->running) snprintf(t, sizeof(t), "listening on %u MHz", (unsigned)(st->freq_hz / 1000000u));
-    else snprintf(t, sizeof(t), "Off. CH + tunes in");
-    blue_screen(sf, a, pic, st, st->running ? (st->locked ? "TUNING" : "NO SIGNAL") : "OFF", t);
+    if (st->running) snprintf(t, sizeof(t), st->weak ? "only broken packets on %u MHz" : "listening on %u MHz", (unsigned)(st->freq_hz / 1000000u));
+    else snprintf(t, sizeof(t), "%s", why_off());
+    blue_screen(sf, a, pic, st, st->running ? (st->locked ? "TUNING" : st->weak ? "TOO WEAK" : "NO SIGNAL") : "OFF", t);
 }
 
 /* RADIO: the station's real sound levels, 50 ms each, as a mirrored braille
@@ -456,7 +613,7 @@ static void draw_radio_area(tui_surface *sf, tui_rect a, tui_rect pic, const vie
     tui_put_char(sf, a, x + 16, pic.y + 3, 'o', st->sound_live ? BRIGHT(TUI_GREEN) : FAINT);
     const int tx = x + 22;
     putf(sf, a, tx, pic.y + 1, BRIGHT(TUI_WHITE), "%.*s", pic.x + pic.w - tx - 1, st->programme[0] ? st->programme : "No programme name");
-    putf(sf, a, tx, pic.y + 2, st->sound_on ? A(TUI_MAGENTA) : DIM, "%s", !st->sound_on ? "muted (U)" : st->sound_live ? "sound on" : "no sound yet");
+    putf(sf, a, tx, pic.y + 2, st->sound_on ? A(TUI_MAGENTA) : DIM, "%s", !st->sound_on ? LS_KEYS("muted (U)", "muted") : st->sound_live ? "sound on" : "no sound yet");
 #ifdef TV_LAB_MAX_CHANNELS
     if (st->cur >= 0 && s_line[st->cur].next[0])
         putf(sf, a, tx, pic.y + 3, DIM, "next  %.*s", pic.x + pic.w - tx - 7, s_line[st->cur].next);
@@ -504,22 +661,34 @@ static void draw_text_area(tui_surface *sf, tui_rect a, tui_rect pic, const view
 #ifdef TV_LAB_TEXT_COLS
     EXT_RAM_BSS_ATTR static tv_lab_text_t page;
     const bool have = tv_lab_text(text_page, &page);
+    const bool sq = ls_tui_is_square() && !full;     /* its number and the clock are above the set */
     char head[64];
     if (page_entry[0]) snprintf(head, sizeof(head), "P%-3s", page_entry);
     else snprintf(head, sizeof(head), "P%u", (unsigned)text_page);
-    put(sf, a, pic.x + 1, pic.y, head, OSD);
-    put(sf, a, pic.x + 7, pic.y, "LAKETEXT", BRIGHT(TUI_YELLOW));
+    if (!sq) {
+        put(sf, a, pic.x + 1, pic.y, head, OSD);
+        put(sf, a, pic.x + 7, pic.y, "LAKETEXT", BRIGHT(TUI_YELLOW));
+    }
     struct tm lt;
     char abbr[12] = "";
-    if (local_clock(st, &lt, abbr, sizeof(abbr))) {
+    if (!sq && local_clock(st, &lt, abbr, sizeof(abbr))) {
         char c[24];
         snprintf(c, sizeof(c), "%02d:%02d:%02d", lt.tm_hour, lt.tm_min, lt.tm_sec);
         right(sf, tui_rect_make(pic.x, pic.y, pic.w - 1, 1), pic.y, c, BRIGHT(TUI_WHITE));
     }
-    const int x0 = pic.x + (pic.w - TV_LAB_TEXT_COLS) / 2, y0 = pic.y + 1;
+    int x0 = pic.x + (pic.w - TV_LAB_TEXT_COLS) / 2;
+    if (sq && have) {
+        int lo = TV_LAB_TEXT_COLS, hi = 0;
+        for (int r = 0; r < TV_LAB_TEXT_ROWS; r++)
+            for (int c = 0; c < TV_LAB_TEXT_COLS; c++)
+                if (page.ch[r][c] > ' ' && page.ch[r][c] <= '~') { if (c < lo) lo = c; if (c > hi) hi = c; }
+        if (lo <= hi) x0 = pic.x + (hi - lo + 1 < pic.w ? 1 : 0) - lo;
+    } else if (sq) x0 = pic.x + 1;
+    const int y0 = pic.y + !sq;
     if (have) {
         for (int r = 0; r < TV_LAB_TEXT_ROWS && y0 + r < pic.y + pic.h; r++)
-            for (int c = 0; c < TV_LAB_TEXT_COLS && c < pic.w; c++) {
+            for (int c = 0; c < TV_LAB_TEXT_COLS; c++) {
+                if (x0 + c < pic.x || x0 + c >= pic.x + pic.w) continue;
                 const char ch = page.ch[r][c];
                 if (ch <= ' ' || ch > '~') continue;
                 const uint8_t h = page.hue[r][c] & 15;
@@ -554,7 +723,7 @@ static void draw_text_area(tui_surface *sf, tui_rect a, tui_rect pic, const view
 static void draw_box(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
 {
     ls_rframe(sf, a, r, '-', A(TUI_WHITE));
-    put(sf, a, r.x + 2, r.y, " LAKESHARK CABLE ", BRIGHT(TUI_WHITE));
+    put(sf, a, r.x + 2, r.y, r.w >= 40 ? " LAKESHARK CABLE " : " CABLE ", BRIGHT(TUI_WHITE));
     bool rec = false;
 #if TV_LAB_HAS_RECORD
     rec = tv_lab_recording();
@@ -581,6 +750,8 @@ static void draw_box(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
     } else putf(sf, a, tx, r.y + 2, TXT, "%.*s", tw, st->programme[0] ? st->programme : "-");
     char info[48];
     if (!st->locked) snprintf(info, sizeof(info), "%u MHz", (unsigned)((st->running ? st->freq_hz : (band ? 2445000000u : 915000000u)) / 1000000u));
+    else if (mode == M_TV && tw < 18) snprintf(info, sizeof(info), "%ux%u %u fps", (unsigned)st->width, (unsigned)st->height,
+                                          (st->fps10 + 5u) / 10u);
     else if (mode == M_TV) snprintf(info, sizeof(info), "%ux%u  %u.%u fps", (unsigned)st->width, (unsigned)st->height,
                                st->fps10 / 10u, st->fps10 % 10u);
     else snprintf(info, sizeof(info), "%u.%02u Mbit/s", (unsigned)(st->bitrate / 1000000u), (unsigned)(st->bitrate / 10000u % 100u));
@@ -591,13 +762,320 @@ static void draw_box(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
     }
 }
 
+static void full_apply(bool on)
+{
+    if (on && !ls_tui_screen_is_full()) { ls_tui_screen_set_full(true); ls_tui_screen_keep_edges(); full_mine = true; }
+    else if (!on && full_mine) { ls_tui_screen_set_full(false); full_mine = false; }
+}
+
+static void full_set(bool on)
+{
+    full = on;
+    full_ms = now_ms();
+    focus = -1;
+    full_apply(on && view == V_WATCH);
+}
+
+/* Nothing but what is on: the picture as large as the glass takes it, sound
+   levels over all of it, or the text page in the middle. The way out shows
+   for the first seconds only. On a square glass a weak signal is said once,
+   for five seconds, when it begins or when the picture is made full. */
+static void draw_full(tui_surface *sf, tui_rect a, const view_t *st)
+{
+    tui_rect pic = a, hole;
+    /* words and levels keep clear of the camera; a picture's bars already do */
+    if (ls_tui_cutout(&hole)) {
+        if (hole.y <= a.y) { pic.y = hole.y + hole.h; pic.h -= pic.y - a.y; }
+        else if (hole.x > a.x + a.w / 2) pic.w = hole.x - a.x;
+        else { pic.x = hole.x + hole.w; pic.w -= pic.x - a.x; }
+    }
+    if (st->running && st->locked && mode == M_RADIO) draw_radio_area(sf, a, pic, st);
+    else if (st->running && st->locked && mode == M_TEXT) {
+        if (pic.h > 24) { pic.y += (pic.h - 24) / 2; pic.h = 24; }
+        draw_text_area(sf, a, pic, st);
+    } else {
+        pic = a;
+        pic.h = picture_rows(a.w, st->width, st->height);
+        if (pic.h > a.h) {
+            pic.h = a.h;
+            pic.w = (a.h * 17 * st->width + st->height * 5) / (st->height * 10);
+            if (pic.w > a.w) pic.w = a.w;
+        }
+        pic.x += (a.w - pic.w) / 2;
+        pic.y += (a.h - pic.h) / 2;
+        draw_picture_area(sf, a, pic, st);
+        if (st->locked && s_frame.pixels) ls_tui_image_fit();
+    }
+    const char *t = feedback[0] ? feedback : now_ms() - full_ms < 3000 && !ls_tui_is_square() ? LS_KEYS("Tap or Z: controls", "Tap: controls") : "";
+    char tag[32];
+    if (!t[0] && ls_tui_is_square() && weak.on && (now_ms() - weak.since_ms < 5000 || now_ms() - full_ms < 5000)) {
+        snprintf(tag, sizeof(tag), " WEAK SIGNAL  %u%% lost ", st->loss_pm / 10u);
+        t = tag;
+    }
+    int n = (int)strlen(t);
+    if (n > pic.w - 2) n = pic.w - 2;
+    /* one row under MUTE and SURF, which keep their corner */
+    for (int i = 0; i < n; i++)
+        ls_tui_put_glass(sf, a, pic.x + (pic.w - n) / 2 + i, pic.y + pic.h - 1, t[i], OSD);
+}
+
 static void draw_set(tui_surface *sf, tui_rect a, tui_rect bez, const view_t *st)
 {
     ls_rframe(sf, a, bez, '=', BRIGHT(mode_hue(mode)));
     const tui_rect pic = tui_rect_make(bez.x + 1, bez.y + 1, bez.w - 2, bez.h - 2);
+#if LS_TUI_HAS_COMPACT
+    if (ls_dui_desk()) ls_dui_art_ground(sf, pic);          /* the glass is black in a grey window too */
+#endif
     if (st->running && st->locked && mode == M_RADIO) draw_radio_area(sf, a, pic, st);
     else if (st->running && st->locked && mode == M_TEXT) draw_text_area(sf, a, pic, st);
     else draw_picture_area(sf, a, pic, st);
+}
+
+/* A square face: two rows above the set, so the picture gets the rest.
+   Channel, name, strength and frequency; then what is on and how far in. */
+static void draw_strip(tui_surface *sf, tui_rect a, const view_t *st)
+{
+    char t[48];
+    const unsigned mhz = (unsigned)((st->running ? st->freq_hz : (band ? 2445000000u : 915000000u)) / 1000000u);
+    if (mode == M_TEXT) snprintf(t, sizeof(t), "P%-3.3s", page_entry[0] ? page_entry : "");
+    else if (dial[0]) snprintf(t, sizeof(t), "CH %s-", dial);
+    else if (st->cur >= 0) snprintf(t, sizeof(t), "%s %d", mode == M_RADIO ? "RADIO" : "CH", shown_number(st, st->cur));
+    else snprintf(t, sizeof(t), "%s", mode == M_RADIO ? "RADIO" : "TV");
+    if (mode == M_TEXT && !page_entry[0]) snprintf(t, sizeof(t), "P%u", (unsigned)text_page);
+    put(sf, a, a.x + 1, a.y, t, BRIGHT(mode_hue(mode)));
+    int x = a.x + 2 + (int)strlen(t);
+    snprintf(t, sizeof(t), "%u MHz", mhz);
+    const int fx = a.x + a.w - 1 - (int)strlen(t);
+    put(sf, a, fx, a.y, t, A(TUI_CYAN));
+    /* five steps of strength, 10 dB each from -100: an old set's meter in lines */
+    static const char step[] = ".:|||";
+    const bool known = st->locked && st->rssi_dbm != INT16_MIN;
+    const int lit = !known ? 0 : st->rssi_dbm >= -60 ? 5 : st->rssi_dbm <= -100 ? 1 : (st->rssi_dbm + 110) / 10;
+    for (int i = 0; i < 5 && known; i++)          /* a receiver that sends no level has no meter */
+        tui_put_char(sf, a, fx - 7 + i, a.y, step[i], i < lit ? BRIGHT(level_hue(st->rssi_dbm)) : FAINT);
+    const char *nm = mode == M_TEXT ? "LAKETEXT" : st->locked ? service_name(st->cur) : !st->running ? "off" : st->weak ? "too weak" : "no signal";
+    putf(sf, a, x, a.y, st->locked ? BRIGHT(TUI_WHITE) : st->running ? BRIGHT(TUI_RED) : DIM, "%.*s", fx - (known ? 8 : 1) - x, nm);
+    t[0] = 0;
+    int room = a.w - 2;
+#ifdef TV_LAB_MAX_CHANNELS
+    if (mode == M_TEXT) {
+        uint16_t p[100];
+        const int n = st->locked ? tv_lab_text_index(p, 100) : 0;
+        if (n > 0) snprintf(t, sizeof(t), "%d pages heard", n);
+    } else if (st->locked && st->cur >= 0 && s_line[st->cur].now_length_s) {
+        const tv_lab_channel_t *c = &s_line[st->cur];
+        const unsigned at = c->now_elapsed_s, of = c->now_length_s;
+        snprintf(t, sizeof(t), "%u:%02u / %u:%02u", at / 60u, at % 60u, of / 60u, of % 60u);
+    }
+#endif
+    if (t[0]) { right(sf, tui_rect_make(a.x, a.y, a.w - 1, 2), a.y + 1, t, A(mode_hue(mode))); room -= (int)strlen(t) + 1; }
+    if (st->locked) putf(sf, a, a.x + 1, a.y + 1, mode == M_TEXT ? DIM : TXT, "%.*s", room, mode == M_TEXT ? "" : st->programme);
+    else if (st->running && st->pkts && st->since_ms != UINT32_MAX) putf(sf, a, a.x + 1, a.y + 1, DIM, "last heard %" PRIu32 " s ago", st->since_ms / 1000u);
+}
+
+/* The link's numbers, set into the lower edge of the bezel. */
+static void draw_link(tui_surface *sf, tui_rect a, int x, int y, const view_t *st)
+{
+    if (!st->running) return;
+    const bool on = st->locked;
+    char t[4][20];
+    snprintf(t[0], sizeof(t[0]), " %u kbps ", tv_rate_all(&rate));
+    if (mode == M_TV) snprintf(t[1], sizeof(t[1]), " %u.%u fps ", st->fps10 / 10u, st->fps10 % 10u);
+    else snprintf(t[1], sizeof(t[1]), " %u pkt/s ", (unsigned)st->pkts_s);
+    snprintf(t[2], sizeof(t[2]), " %u.%u%% lost ", st->loss_pm / 10u, st->loss_pm % 10u);
+    if (st->rssi_dbm != INT16_MIN) snprintf(t[3], sizeof(t[3]), " %d dBm ", st->rssi_dbm);
+    else if (mode == M_TV) snprintf(t[3], sizeof(t[3]), " %u pkt/s ", (unsigned)st->pkts_s);
+    else t[3][0] = 0;
+    const uint8_t at[4] = { BRIGHT(TUI_CYAN), BRIGHT(TUI_WHITE), BRIGHT(loss_hue(st->loss_pm)),
+                            st->rssi_dbm != INT16_MIN ? BRIGHT(level_hue(st->rssi_dbm)) : BRIGHT(TUI_MAGENTA) };
+    for (int i = 0; i < 4; i++) { put(sf, a, x, y, t[i], on ? at[i] : DIM); x += (int)strlen(t[i]); }
+}
+
+/* One line of the link, newest at the right, on a scale of its own. */
+static void draw_lane(tui_surface *sf, tui_rect a, tui_rect r, int lane, uint8_t hue)
+{
+    static const uint8_t bit[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
+    const int dots = r.h * 4;
+    const uint16_t *v = rate.kbps[lane];
+    unsigned lo, hi;
+    tv_rate_span(&rate, lane, 2 * r.w, &lo, &hi);
+    for (int col = 0; col < r.w; col++) {
+        int a0[2] = { -1, -1 }, a1[2] = { -1, -1 };
+        for (int k = 0; k < 2; k++) {
+            const int i = (r.w - 1 - col) * 2 + (1 - k), p = i + 1;
+            if (i >= rate.n || i >= TV_RATE_N) continue;
+            const int h = v[i] <= lo ? 0 : (int)((v[i] - lo) * (unsigned)(dots - 1) / (hi - lo));
+            const int was = p >= rate.n || p >= TV_RATE_N ? h : v[p] <= lo ? 0 : (int)((v[p] - lo) * (unsigned)(dots - 1) / (hi - lo));
+            a0[k] = h < was ? h : was;
+            a1[k] = h > was ? h : was;
+            if (a0[k] < h) a0[k]++;                /* the earlier column has that dot */
+        }
+        for (int row = 0; row < r.h; row++) {
+            int bits = 0;
+            for (int k = 0; k < 2; k++)
+                for (int d = 0; d < 4; d++) {
+                    const int level = (r.h - 1 - row) * 4 + (3 - d);
+                    if (a0[k] >= 0 && level >= a0[k] && level <= a1[k]) bits |= bit[k][d];
+                }
+            if (bits) ls_braille_put(sf, a, r.x + col, r.y + row, (int16_t)(0x2800 | bits), hue);
+        }
+    }
+}
+
+/* What the air carried in the last seconds, a line for each: this channel,
+   the others that share the carrier, the guide and pages, and the repair
+   packets. On top the packets that went missing hang down in red, and in
+   yellow those the repair brought back. */
+static void draw_rate(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
+{
+    static const uint8_t bit[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
+    static const uint8_t hue[TV_RATE_LANES] = { TUI_CYAN, TUI_MAGENTA, TUI_GREEN, TUI_YELLOW };
+    static const char *const name[TV_RATE_LANES] = { "", "others", "guide", "repair" };
+    enum { LABEL = 13 };
+    if (r.h < 5) return;
+    const tui_rect g = tui_rect_make(r.x + LABEL, r.y, r.w - LABEL, r.h);
+    const unsigned lost = tv_rate_sum(rate.lost, 2 * g.w), mended = tv_rate_sum(rate.mended, 2 * g.w);
+    int from = 0;
+    if (weak.on) {                       /* the reason first, then as much of the marks as fits */
+        putf(sf, a, r.x + 1, r.y, BRIGHT(TUI_YELLOW), "WEAK SIGNAL");
+        putf(sf, a, r.x + 13, r.y, BRIGHT(TUI_RED), "%u lost", lost > 9999 ? 9999 : lost);
+        from = 11;
+    } else putf(sf, a, r.x + 1, r.y, lost ? BRIGHT(TUI_RED) : DIM, "lost   %4u", lost > 9999 ? 9999 : lost);
+    (void)mended;
+    for (int col = from; col < g.w; col++) {
+        int bits = 0;
+        bool red = false;
+        for (int k = 0; k < 2; k++) {
+            const int i = (g.w - 1 - col) * 2 + (1 - k);
+            if (i >= rate.n || i >= TV_RATE_N) continue;
+            const int m = tv_rate_mark(rate.lost[i] ? rate.lost[i] : rate.mended[i]);
+            if (rate.lost[i]) red = true;
+            for (int d = 0; d < m; d++) bits |= bit[k][d];
+        }
+        if (bits) ls_braille_put(sf, a, g.x + col, r.y, (int16_t)(0x2800 | bits), BRIGHT(red ? TUI_RED : TUI_YELLOW));
+    }
+    /* this channel gets every row the other three do not need */
+    const int other = r.h >= 8 ? 2 : 1, mine = r.h - 1 - other - 2;
+    const int h[TV_RATE_LANES] = { mine, other, 1, 1 };
+    int y = r.y + 1;
+    for (int l = 0; l < TV_RATE_LANES; l++) {
+        const int at = y + (h[l] - 1) / 2;
+        put(sf, a, r.x + 1, at, l ? name[l] : mode == M_RADIO ? "sound" : "picture", A(hue[l]));
+        putf(sf, a, r.x + 8, at, BRIGHT(hue[l]), "%4u", tv_rate_now(&rate, l));
+        draw_lane(sf, a, tui_rect_make(g.x, y, g.w, h[l]), l, BRIGHT(hue[l]));
+        y += h[l];
+    }
+}
+
+/* No station: the channel's own level, a look every few seconds, each as the
+   span from its quietest reading to its loudest. A station too weak to lock
+   lifts it, and so do the packets that came in broken. */
+static void draw_air(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
+{
+    enum { N = 96 };
+    static int16_t lo[N], hi[N];
+    static int n;
+    static uint32_t seen;
+    static tv_lab_air_t air;
+#if TV_LAB_HAS_AIR
+    if (!tv_lab_air(&air)) memset(&air, 0, sizeof(air));
+#endif
+    if (air.serial < seen || !air.serial) { n = 0; seen = 0; }
+    if (air.serial > seen) {
+        memmove(lo + 1, lo, sizeof(lo) - sizeof(lo[0]));
+        memmove(hi + 1, hi, sizeof(hi) - sizeof(hi[0]));
+        lo[0] = air.lo_dbm; hi[0] = air.hi_dbm;
+        if (n < N) n++;
+        seen = air.serial;
+    }
+    char f[16];
+    snprintf(f, sizeof(f), "%u MHz", (unsigned)(st->freq_hz / 1000000u));
+    put(sf, a, r.x + 1, r.y, f, A(TUI_CYAN));
+    if (!n) { put(sf, a, r.x + 10, r.y, "measuring", DIM); return; }
+    putf(sf, a, r.x + 10, r.y, BRIGHT(TUI_WHITE), "%d dBm", air.mean_dbm);
+    putf(sf, a, r.x + 20, r.y, A(TUI_MAGENTA), "peak %d", air.hi_dbm);
+    if (air.broken) putf(sf, a, r.x + 31, r.y, BRIGHT(TUI_YELLOW), "%u broken", (unsigned)(air.broken > 9999 ? 9999 : air.broken));
+    static const uint8_t bit[2][4] = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } };
+    const tui_rect g = tui_rect_make(r.x, r.y + 1, r.w, r.h - 1);
+    int bot = 0, top = -200;
+    for (int i = 0; i < n && i < 2 * g.w; i++) { if (lo[i] < bot) bot = lo[i]; if (hi[i] > top) top = hi[i]; }
+    bot -= 3; top += 3;
+    if (top - bot < 24) top = bot + 24;
+    const int dots = g.h * 4;
+    for (int col = 0; col < g.w; col++) {
+        for (int row = 0; row < g.h; row++) {
+            int bits = 0;
+            for (int k = 0; k < 2; k++) {
+                const int i = (g.w - 1 - col) * 2 + (1 - k);
+                if (i >= n) continue;
+                const int y0 = (lo[i] - bot) * (dots - 1) / (top - bot), y1 = (hi[i] - bot) * (dots - 1) / (top - bot);
+                for (int d = 0; d < 4; d++) {
+                    const int level = (g.h - 1 - row) * 4 + (3 - d);
+                    if (level >= y0 && level <= y1) bits |= bit[k][d];
+                }
+            }
+            if (bits) ls_braille_put(sf, a, g.x + col, g.y + row, (int16_t)(0x2800 | bits),
+                                     BRIGHT(row < g.h / 3 ? TUI_YELLOW : row < 2 * g.h / 3 ? TUI_GREEN : TUI_CYAN));
+        }
+    }
+}
+
+/* A square face, watching: the strip, the set, and the link drawn live. */
+static void draw_square(tui_surface *sf, tui_rect a, const view_t *st)
+{
+    draw_strip(sf, a, st);
+    int ph = picture_rows(a.w - 2, st->width, st->height);
+#ifdef TV_LAB_TEXT_COLS
+    if (mode == M_TEXT && st->locked) ph = TV_LAB_TEXT_ROWS;
+#endif
+    if (ph > a.h - 4) ph = a.h - 4;
+    const tui_rect bez = tui_rect_make(a.x, a.y + 2, a.w, ph + 2);
+#ifdef TV_LAB_TEXT_COLS
+    if (mode == M_TEXT && st->locked) {
+        /* a page is as wide as the glass: rules above and below, no sides */
+        for (int x = a.x; x < a.x + a.w; x++) {
+            tui_put_char(sf, a, x, bez.y, '=', A(TUI_YELLOW));
+            tui_put_char(sf, a, x, bez.y + bez.h - 1, '=', A(TUI_YELLOW));
+        }
+        draw_text_area(sf, a, tui_rect_make(a.x, bez.y + 1, a.w, ph), st);
+    } else
+#endif
+    draw_set(sf, a, bez, st);
+    const int edge = bez.y + bez.h - 1, gy = edge + 1, gh = a.y + a.h - gy;
+    if (mode != M_TEXT && st->locked) set_hit = bez;
+    draw_link(sf, a, bez.x + 1, edge, st);
+    if (st->locked) draw_rate(sf, a, tui_rect_make(a.x, gy, a.w, gh), st);
+    else if (st->running && gh >= 3) {
+        draw_air(sf, a, tui_rect_make(a.x, gy, a.w, gh), st);
+    } else if (!st->running && s_refused) { draw_known(sf, tui_rect_make(a.x + 1, gy + 1, a.w - 2, gh - 1)); return; }
+    if (feedback[0] && now_ms() - feedback_ms < 4000) {
+        char t[48];
+        snprintf(t, sizeof(t), "  %.*s  ", a.w - 6 < 43 ? a.w - 6 : 43, feedback);
+        put(sf, a, a.x + (a.w - (int)strlen(t)) / 2, gh >= 3 ? gy + gh / 2 : edge, t, BRIGHT(TUI_YELLOW));
+    }
+}
+
+static int bar_keys(ls_btn_t *k, const view_t *st);
+/* A square face has no rows for the box or the bar: their keys are on the
+   bottom sheet, FULL with them, whether or not the set is showing. */
+static void draw_sheet_keys(tui_surface *sf, tui_rect a, const view_t *st)
+{
+    ls_btn_t keys[5];
+    const int nk = bar_keys(keys, st);
+    const ls_btn_t k = { full ? "SHOW BAR" : "FULL SCREEN", NULL, 'z', full, false, false };
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 0), keys, nk, -1);
+    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), &k, 1, -1, LS_BTN_SLOT_WATERFALL);
+}
+
+/* Under the picture: the cable box, and FULL beside it in a hit slot of its
+   own, so the five keys of the bar keep their size. */
+#define FULL_SLOT LS_BTN_SLOT_WATERFALL
+static void draw_box_row(tui_surface *sf, tui_rect a, tui_rect r, int fw, const view_t *st)
+{
+    static const ls_btn_t k = { "FULL", "SCREEN", 'z', false, false, false };
+    draw_box(sf, a, tui_rect_make(r.x, r.y, r.w - fw - 1, r.h), st);
+    ls_btn_bar_raised_slot(sf, tui_rect_make(r.x + r.w - fw, r.y, fw, r.h), &k, 1,
+                           slot == FULL_SLOT ? focus : -1, FULL_SLOT);
 }
 
 /* Measured levels as braille, newest at the right; gaps stay empty. */
@@ -634,16 +1112,18 @@ static void draw_signal(tui_surface *sf, tui_rect a, tui_rect r, const view_t *s
 {
     const bool known = st->running && st->locked && st->rssi_dbm != INT16_MIN;
     char chip[16];
-    if (known) snprintf(chip, sizeof(chip), "%d dBm", st->rssi_dbm);
+    const int dbm = known ? st->rssi_dbm : st->air_dbm;
+    if (dbm != INT16_MIN) snprintf(chip, sizeof(chip), "%d dBm", dbm);
     else snprintf(chip, sizeof(chip), "-- dBm");
     const tui_rect in = ls_plate(sf, a, r, TUI_GREEN, "SIGNAL", chip, known ? level_hue(st->rssi_dbm) : TUI_WHITE);
     if (in.w <= 0) return;
-    const float f = known ? (float)(st->rssi_dbm + 110) / 70.0f : 0.0f;
+    if (st->running) hit(r, H_AIM, 0);
+    const float f = dbm != INT16_MIN && dbm > -110 ? (float)(dbm + 110) / 70.0f : 0.0f;
     ls_plate_meter(sf, in, in.x, in.y, in.w, f, known ? level_hue(st->rssi_dbm) : TUI_BLUE);
     if (known) {
         putf(sf, in, in.x, in.y + 1, BRIGHT(level_hue(st->rssi_dbm)), "%s", level_word(st->rssi_dbm));
         right(sf, in, in.y + 1, "-110 ... -40", FAINT);
-    } else put(sf, in, in.x, in.y + 1, st->running ? "searching" : "off", DIM);
+    } else put(sf, in, in.x, in.y + 1, !st->running ? "off" : st->weak ? "too weak" : dbm != INT16_MIN ? "no station" : "searching", DIM);
     const int hrows = in.h - 4 > 1 ? in.h - 4 : 1;
     draw_history(sf, in, in.x, in.y + 2, in.w, hrows);
     char t[40];
@@ -651,7 +1131,7 @@ static void draw_signal(tui_surface *sf, tui_rect a, tui_rect r, const view_t *s
         const uint32_t s = (now_ms() - lock_ms) / 1000u;
         snprintf(t, sizeof(t), "locked %" PRIu32 ":%02" PRIu32, s / 60u, s % 60u);
     } else if (st->running && st->pkts && st->since_ms != UINT32_MAX) snprintf(t, sizeof(t), "lost %" PRIu32 " s ago", st->since_ms / 1000u);
-    else snprintf(t, sizeof(t), "%s", st->running ? "no packets yet" : "");
+    else snprintf(t, sizeof(t), "%s", st->running ? st->weak ? "no whole packet yet" : "no packets yet" : "");
     put(sf, in, in.x, in.y + in.h - 1, t, st->locked ? A(TUI_GREEN) : DIM);
     if (st->tune_ms) {
         snprintf(t, sizeof(t), "tune %" PRIu32 ".%" PRIu32 " s", st->tune_ms / 1000u, st->tune_ms / 100u % 10u);
@@ -723,9 +1203,41 @@ static void draw_picture(tui_surface *sf, tui_rect a, tui_rect r, const view_t *
 }
 
 /* Each row one frame as it arrived, newest on top: every fragment in place. */
+static void draw_quiet(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
+{
+    int nf = 0;
+#ifdef TV_LAB_MAX_CHANNELS
+    nf = tv_lab_scan_found(s_found, 8);
+    if (nf < 0) nf = 0;
+#endif
+    char chip[24] = "";
+    if (nf) snprintf(chip, sizeof(chip), "%d FOUND BEFORE", nf);
+    const tui_rect in = ls_plate(sf, a, r, TUI_YELLOW, st->weak ? "TOO WEAK" : "NO STATION", chip, TUI_GREEN);
+    if (in.w <= 0) return;
+    int y = in.y;
+#ifdef TV_LAB_MAX_CHANNELS
+    /* what the last search heard, a tap tunes to it */
+    for (int k = 0; k < nf && y + 1 < in.y + in.h; k++, y += 2) {
+        putf(sf, in, in.x, y, BRIGHT(TUI_MAGENTA), "%.12s", s_found[k].station);
+        putf(sf, in, in.x + 13, y, BRIGHT(TUI_WHITE), "%7.1f MHz", s_found[k].freq_hz / 1e6);
+        putf(sf, in, in.x + 26, y, BRIGHT(level_hue((int)s_found[k].rssi_dbm)), "%4d dBm", (int)s_found[k].rssi_dbm);
+        hit(tui_rect_make(in.x, y, in.w, 2), H_FOUND, k);
+    }
+#endif
+    const int left = in.y + in.h - y;
+    if (st->air_dbm != INT16_MIN && left >= 4) draw_air(sf, a, tui_rect_make(in.x, y, in.w, left), st);
+    else if (!nf) put(sf, in, in.x, y, "No packet from a station yet", DIM);
+}
+
 static void draw_tape(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
 {
+    if (st->running && !st->locked) { draw_quiet(sf, a, r, st); return; }
     char chip[24];
+    if (!st->running && s_refused) {
+        const tui_rect in = ls_plate(sf, a, r, TUI_YELLOW, "SEEN BEFORE", "", TUI_YELLOW);
+        if (in.w > 0) draw_known(sf, in);
+        return;
+    }
     snprintf(chip, sizeof(chip), "%" PRIu32 " FRAMES", st->frames_full + st->frames_fixed + st->frames_lost);
     const tui_rect in = ls_plate(sf, a, r, TUI_YELLOW, "STREAM", chip, TUI_YELLOW);
     if (in.w <= 0) return;
@@ -736,8 +1248,7 @@ static void draw_tape(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
     const int rows = 0;
 #endif
     if (!rows) {
-        put(sf, in, in.x, in.y, st->running ? "Each frame lands here as a row of fragments" : "Nothing received", DIM);
-        put(sf, in, in.x, in.y + 1, ": arrived   + rebuilt   x lost", FAINT);
+        put(sf, in, in.x, in.y, "Nothing received", DIM);
         return;
     }
 #if TV_LAB_UI_EXTRAS
@@ -919,7 +1430,7 @@ static void draw_guide(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st
             put(sf, side, tx, in.y + 5, t, DIM);
             if (ch->next[0]) putf(sf, side, tx, in.y + 6, DIM, "then %.*s", side.w - 5, ch->next);
         } else put(sf, side, tx, in.y + 4, ch->kind == TV_KIND_TEXT ? "pages all the time" : "on all the time", DIM);
-        put(sf, side, tx, in.y + box.h - 1, sel == st->cur ? "watching now" : "ENTER or tap to watch", sel == st->cur ? A(TUI_GREEN) : A(TUI_YELLOW));
+        if (sel == st->cur) put(sf, side, tx, in.y + box.h - 1, "watching now", A(TUI_GREEN));
     }
 #else
     (void)side;
@@ -929,7 +1440,6 @@ static void draw_guide(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st
 
 /* Station scan: both bands as rulers, one mark per step heard. */
 #ifdef TV_LAB_MAX_CHANNELS
-EXT_RAM_BSS_ATTR static tv_lab_found_t s_found[8];
 #endif
 static void draw_scan(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
 {
@@ -972,7 +1482,7 @@ static void draw_scan(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
         put(sf, in, end - (int)strlen(hi), y + 1, hi, FAINT);
     }
     if (busy) putf(sf, in, in.x, y, A(TUI_YELLOW), "listening on %.1f MHz", f / 1e6);
-    else put(sf, in, in.x, y, done ? "Done. Tap a station to tune to it." : "SCAN AGAIN looks on both bands.", DIM);
+    else put(sf, in, in.x, y, done ? "Both bands searched" : "Not searched yet", DIM);
     y += 2;
     if (nf) { put(sf, in, in.x, y, "STATION        MHz      SIGNAL   CHANNELS", FAINT); y++; }
     for (int k = 0; k < nf && y < in.y + in.h; k++, y++) {
@@ -988,6 +1498,35 @@ static void draw_scan(tui_surface *sf, tui_rect a, tui_rect r, const view_t *st)
     const tui_rect in = ls_plate(sf, a, r, TUI_GREEN, "SCAN", "NOT YET", TUI_WHITE);
     if (in.w > 0) put(sf, in, in.x, in.y, "This receiver build cannot scan yet.", DIM);
 #endif
+}
+
+/* AIM (ls_aim.h): the levels this receiver measures while the board is
+   turned: a packet's with a station on the air, the channel's own without. */
+static void draw_aim(tui_surface *sf, tui_rect r, const view_t *st)
+{
+    tv_lab_stats_t s = { 0 };
+    tv_lab_stats(&s);
+    const int64_t t = esp_timer_get_time();
+    char q[48];
+    if (st->locked && st->since_ms < 1500 && s.rssi_dbm > -190.0f) {
+        /* ten a second are enough for a turn, however many packets came */
+        ls_aim_level(s.rssi_dbm, t - (int64_t)st->since_ms * 1000, 0x40000000u | (uint32_t)(t / 100000));
+        snprintf(q, sizeof(q), "Station heard, %u.%u %% of its packets lost", st->loss_pm / 10u, st->loss_pm % 10u);
+    } else {
+#if TV_LAB_HAS_AIR
+        tv_lab_air_t air;
+        if (st->running && tv_lab_air(&air)) ls_aim_level(air.mean_dbm, t, air.serial);
+#endif
+        snprintf(q, sizeof(q), st->running ? "%u MHz, no station heard" : "%u MHz", (unsigned)(st->freq_hz / 1000000u));
+    }
+    ls_aim_draw(sf, r, q, st->running ? "No level yet: nothing came in on this channel" : s_refused ? why_off() : "The receiver is off");
+}
+static void aim(void)
+{
+    if (!ls_tv_running()) start();
+    ls_aim_clear();
+    view = V_AIM;
+    focus = -1;
 }
 
 /* The lineup of this mode in one row each, for the space below the set. */
@@ -1027,7 +1566,8 @@ static tv_lab_band_t band_of(int i) { return i ? TV_LAB_2445 : TV_LAB_915; }
 
 static void start(void)
 {
-    say_err("Could not start", tv_lab_start(band_of(band), o.freq));
+    s_refused = tv_lab_start(band_of(band), o.freq);
+    s_try_ms = now_ms();
 }
 
 static void retune(void)
@@ -1330,6 +1870,7 @@ static void o_act(const ls_opt_t *op)
     case 3: defaults(); band = 0; hist_n = 0; changed(); retune(); say("LAKE TV settings back to how they came"); break;
     case 4: open_guide(); break;
     case 5: view = V_WATCH; toggle_surf(); break;
+    case 6: aim(); break;
     default: break;
     }
 }
@@ -1376,11 +1917,12 @@ static const ls_opt_ctx_t CTX_CHANNELS = { .name = "CHANNELS", .job = -1, .radio
 
 static const ls_opt_t OPT_TUNING[] = {
     { .label = "Scan for stations", .kind = LS_OPT_ACTION, .arg = 0, .act = o_act, .show = o_act_show, .leaves = true },
+    { .label = "Aim the antenna", .kind = LS_OPT_ACTION, .arg = 6, .act = o_act, .show = o_act_show, .leaves = true },
     CYC("Band", K_BAND, N_BAND),
     { .label = "Frequency (0 = band centre)", .kind = LS_OPT_NUMBER, .arg = N_FREQ, .num = o_num, .set_num = o_set_num,
       .lo = 0, .hi = 0, .unit = "MHz: 904..926 or 2402..2481.5", .show = o_freq_show },
     TOG("Look on the other band when lost", K_OTHER),
-    LVL("Call the signal lost after", L_LOCK, 400, 5000, 200, "ms"),
+    LVL("Signal lost after", L_LOCK, 400, 5000, 200, "ms"),
 };
 static const ls_opt_ctx_t CTX_TUNING = { .name = "TUNING", .job = -1, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_TUNING) };
 
@@ -1435,15 +1977,20 @@ static void enter(void)
     slot = 0;
     feedback[0] = 0;
     hist_n = 0;
+    memset(&rate, 0, sizeof(rate));
     was_locked = false;
     surfing = false;
+    full = full_mine = false;           /* the router clears its side on a screen switch */
     page_entry[0] = dial[0] = 0;
     load();
     mode = o.mode;
     text_page = o.start_page;
     view = o.start_on == 2 ? V_GUIDE : V_WATCH;
     apply();
+    s_tries = 0;
+    s_refused = ESP_OK;
     if (!ls_tv_running()) start();
+    ls_aim_open();
 #ifdef TV_LAB_MAX_CHANNELS
     if (o.start_on == 0 && o.last_ch && mode == M_TV) (void)tv_lab_channel(o.last_ch);
     else if (o.start_on == 1) (void)tv_lab_channel(0);
@@ -1452,6 +1999,10 @@ static void enter(void)
 
 static void leave(void)
 {
+    known_keep();
+    known.read = false;
+    full_apply(false);
+    ls_aim_close();
     ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
     drop_frame();
 #if TV_LAB_HAS_RECORD
@@ -1462,7 +2013,20 @@ static void leave(void)
 
 static int bar_keys(ls_btn_t *k, const view_t *st)
 {
-    (void)st;
+    if (view == V_WATCH && st->running && !st->locked) {      /* no channels to step through: what gets one */
+        k[0] = (ls_btn_t){ "SCAN", "STATIONS", 'n', true, false, false };
+        k[1] = (ls_btn_t){ "AIM", "WHICH WAY", 'a', false, false, false };
+        k[2] = (ls_btn_t){ "MODE", MODE_NAME[mode], 'm', false, false, false };
+        k[3] = ls_opt_button(&CTX_TV);
+        return 4;
+    }
+    if (view == V_AIM) {
+        k[0] = (ls_btn_t){ "WATCH", NULL, 'w', false, false, false };
+        k[1] = (ls_btn_t){ "START OVER", NULL, 'c', false, false, false };
+        k[2] = (ls_btn_t){ "SCAN", "STATIONS", 'n', false, false, false };
+        k[3] = ls_opt_button(&CTX_TV);
+        return 4;
+    }
     if (view == V_WATCH) {
         const bool text = mode == M_TEXT;
         k[0] = (ls_btn_t){ text ? "PAGE -" : "CH -", NULL, '-', false, false, false };
@@ -1487,10 +2051,15 @@ static int bar_keys(ls_btn_t *k, const view_t *st)
 static void draw(tui_surface *sf, tui_rect a)
 {
     view_t st;
+    if (radio_came()) start();          /* plugged in while the page said it is missing */
     read_view(&st);
+    /* No room when it opened: other apps may have closed since. A try takes a second or two of this task, so a few, far apart. */
+    if (!st.running && s_refused == ESP_ERR_NO_MEM && s_tries < 5 && now_ms() - s_try_ms > 10000) { s_tries++; start(); }
+    known_note(&st);
     sample(&st);
     nhits = 0;
     const uint32_t now = now_ms();
+    tv_weak_step(&weak, st.running && st.locked, st.loss_pm, now);
     if (st.running && st.freq_hz) band = st.freq_hz > 1000000000u;
     if (dial[0] && now - dial_ms > 1500) dial_commit();
     if (surfing && view == V_WATCH) {
@@ -1508,11 +2077,27 @@ static void draw(tui_surface *sf, tui_rect a)
         const int n = of_mode(&st, mode, idx);
         if (guide_sel >= n) guide_sel = 0;
     }
+    full_apply(full && view == V_WATCH);
+    ls_btn_clear_hits();
+    set_hit.h = 0;
+    if (full && view == V_WATCH) {
+        draw_full(sf, a, &st);
+        if (ls_tui_is_square()) draw_sheet_keys(sf, a, &st);
+        return;
+    }
     const bool portrait = a.w < 90;
+    const int bar_focus = slot == 0 ? focus : -1;
     ls_btn_t keys[5];
     const int nk = bar_keys(keys, &st);
-    const int kh = ls_btn_raised_height(a, nk);
-    const int bottom = a.y + a.h - 2 - kh;
+    /* sideways with the keyboard on, its keys do what the bar does */
+    const bool typed = !portrait && !ls_tui_is_square() && ls_tui_keyboard_mode();
+    const int kh = typed ? 0 : ls_btn_raised_height(a, nk);
+    const int foot = ls_tui_is_square() ? 0 : 1, bottom = a.y + a.h - foot - kh;
+    if (ls_tui_is_square() && view == V_WATCH) {
+        draw_square(sf, a, &st);
+        draw_sheet_keys(sf, a, &st);
+        return;
+    }
     if (portrait) {
         int y = a.y;
         if (view == V_GUIDE) {
@@ -1521,6 +2106,11 @@ static void draw(tui_surface *sf, tui_rect a)
             draw_header(sf, a, tui_rect_make(a.x, y, a.w, 7), &st);
             ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
             draw_scan(sf, a, tui_rect_make(a.x, y + 7, a.w, bottom - y - 7), &st);
+        } else if (view == V_AIM) {
+            const int hh = ls_tui_is_square() ? 0 : 7;
+            if (hh) draw_header(sf, a, tui_rect_make(a.x, y, a.w, hh), &st);
+            ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
+            draw_aim(sf, tui_rect_make(a.x, y + hh, a.w, bottom - y - hh), &st);
         } else {
             draw_header(sf, a, tui_rect_make(a.x, y, a.w, 7), &st);
             y += 7;
@@ -1528,7 +2118,7 @@ static void draw(tui_surface *sf, tui_rect a)
             if (mode == M_TEXT && st.locked) ph = 23;          /* a whole page and its title row */
             draw_set(sf, a, tui_rect_make(a.x, y, a.w, ph + 2), &st);
             y += ph + 2;
-            draw_box(sf, a, tui_rect_make(a.x + 1, y, a.w - 2, 5), &st);
+            draw_box_row(sf, a, tui_rect_make(a.x + 1, y, a.w - 2, 5), 11, &st);
             y += 5;
             const int lw = a.w / 2, left = bottom - y;
             const int ph2 = left >= 22 ? 10 : 9;
@@ -1550,19 +2140,22 @@ static void draw(tui_surface *sf, tui_rect a)
                 else draw_tape(sf, a, tui_rect_make(a.x, y, a.w, rest), &st);
             }
         }
-        ls_btn_bar_raised(sf, tui_rect_make(a.x, bottom, a.w, kh), keys, nk, focus);
+        ls_btn_bar_raised(sf, tui_rect_make(a.x, bottom, a.w, kh), keys, nk, bar_focus);
     } else {
         /* the set on the left as large as the height allows, plates right */
-        const int ph = a.h - 9;
+        const int ph = a.h - 7 - foot;
         int pw = (ph * 17 * st.width + st.height * 5) / (st.height * 10);
         if (pw > a.w - 46) pw = a.w - 46;
         if (view == V_WATCH) {
             draw_set(sf, a, tui_rect_make(a.x, a.y, pw + 2, ph + 2), &st);
-            draw_box(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), &st);
+            if (typed) draw_box(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), &st);
+            else draw_box_row(sf, a, tui_rect_make(a.x + 1, a.y + ph + 2, pw, 5), 14, &st);
         } else {
             ls_tui_image(tui_rect_make(0, 0, 0, 0), NULL, 0, 0, 0);
-            if (view == V_GUIDE) draw_guide(sf, a, tui_rect_make(a.x, a.y, pw + 2, a.h - 2), &st);
-            else draw_scan(sf, a, tui_rect_make(a.x, a.y, pw + 2, a.h - 2), &st);
+            const tui_rect big = tui_rect_make(a.x, a.y, pw + 2, a.h - foot);
+            if (view == V_GUIDE) draw_guide(sf, a, big, &st);
+            else if (view == V_AIM) draw_aim(sf, big, &st);
+            else draw_scan(sf, a, big, &st);
         }
         const int rx = a.x + pw + 3, rw = a.x + a.w - rx;
         int y = a.y;
@@ -1570,17 +2163,23 @@ static void draw(tui_surface *sf, tui_rect a)
         y += 7;
         const int h2 = (bottom - y) / 2;
         draw_signal(sf, a, tui_rect_make(rx, y, rw, h2), &st);
-        draw_picture(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
-        ls_btn_bar_raised(sf, tui_rect_make(rx, bottom, rw, kh), keys, nk, focus);
+        if (st.running && !st.locked) draw_quiet(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
+        else if (!st.running && s_refused) draw_tape(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
+        else draw_picture(sf, a, tui_rect_make(rx, y + h2, rw, bottom - y - h2), &st);
+        if (!typed) ls_btn_bar_raised(sf, tui_rect_make(rx, bottom, rw, kh), keys, nk, bar_focus);
     }
-    ls_safe_line(sf, a, a.y + a.h - 2, feedback[0] ? feedback : "Receive only. The station is the T-Beam 1W2.",
-                 feedback[0] ? BRIGHT(TUI_YELLOW) : DIM);
-    const char *hint = view == V_GUIDE ? "Up/Down: pick | Enter: watch | W: back"
-                     : view == V_SCAN ? "N: scan again | tap a station | W: back"
-                     : mode == M_TEXT ? "0-9 or -/+: page | M: mode | G: guide"
-                     : portrait ? "0-9: ch | F: surf | U: mute | G: guide"
-                     : "-/+: channel | 0-9: go to | F: surf | U: mute | S: snap | R: record";
-    ls_safe_line(sf, a, a.y + a.h - 1, hint, DIM);
+    if (ls_tui_is_square()) {                /* no rows to spare: a message sits on the lowest frame line */
+        if (!feedback[0]) return;
+        char t[72];
+        snprintf(t, sizeof(t), " %.*s ", a.w - 6 < 68 ? a.w - 6 : 68, feedback);
+        put(sf, a, a.x + (a.w - (int)strlen(t)) / 2, bottom - 1, t, BRIGHT(TUI_YELLOW));
+        return;
+    }
+    /* how it is coming in, once there is anything to say */
+    char live[64] = "";
+    if (st.running && st.pkts) snprintf(live, sizeof(live), "%u.%u fps   %u.%u%% lost   %" PRIu32 " packets", st.fps10 / 10u, st.fps10 % 10u, st.loss_pm / 10u, st.loss_pm % 10u, st.pkts);
+    ls_safe_line(sf, a, a.y + a.h - 1, feedback[0] ? feedback : live,
+                 feedback[0] ? BRIGHT(TUI_YELLOW) : loss_hue(st.loss_pm));
 }
 
 /* The guide opens on the channel being watched, as a cable box's did. */
@@ -1604,9 +2203,12 @@ static void key_action(char c)
     else if (c == 'g') { if (view == V_GUIDE) { view = V_WATCH; focus = -1; } else open_guide(); }
     else if (c == 'w') { view = V_WATCH; focus = -1; }
     else if (c == 'n') scan();
+    else if (c == 'a') aim();
+    else if (c == 'c') { if (view == V_AIM) ls_aim_clear(); }
     else if (c == 's') snap();
     else if (c == 'r') record();
     else if (c == 'f') toggle_surf();
+    else if (c == 'z') full_set(!(full && view == V_WATCH));
     else if (c == 'u') { o.mute = !o.mute; changed(); }
 }
 
@@ -1624,9 +2226,10 @@ static void press(int i)
 static bool key(ls_tk_t k, char c)
 {
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    if (k == LS_TK_CHAR && ls_opt_key(&CTX_TV, c)) return true;
+    if (k == LS_TK_CHAR && ls_opt_key(&CTX_TV, c)) { full_apply(false); return true; }
     /* any key ends SURF, as a real remote's would */
     if (surfing && !(k == LS_TK_CHAR && c == 'f')) { surfing = false; say("SURF stopped"); }
+    if (full && view == V_WATCH && (k == LS_TK_ESC || k == LS_TK_ENTER || k == LS_TK_TAB)) { full_set(false); return true; }
     view_t st;
     read_view(&st);
     int idx[MAX_CH];
@@ -1642,9 +2245,12 @@ static bool key(ls_tk_t k, char c)
     if (k == LS_TK_ESC && view != V_WATCH) { view = V_WATCH; focus = -1; return true; }
     if (view == V_WATCH && (k == LS_TK_UP || k == LS_TK_DOWN)) { key_action(k == LS_TK_UP ? '+' : '-'); return true; }
     if (mode == M_TEXT && view == V_WATCH && (k == LS_TK_LEFT || k == LS_TK_RIGHT)) { turn_page(k == LS_TK_RIGHT ? 1 : -1); return true; }
-    if (k == LS_TK_TAB) { ls_btn_navigate(k, &slot, &focus, false); return true; }
+    if (k == LS_TK_TAB) { ls_btn_navigate(k, &slot, &focus, view == V_WATCH); return true; }
     if (k == LS_TK_ENTER) {
-        if (focus >= 0 && ls_btn_enabled(0, focus)) press(focus);
+        if (focus >= 0 && ls_btn_enabled(slot, focus)) {
+            if (slot == FULL_SLOT) full_set(true);
+            else press(focus);
+        }
         return true;
     }
     if (k == LS_TK_BACKSPACE && page_entry[0]) { page_entry[strlen(page_entry) - 1] = 0; return true; }
@@ -1671,13 +2277,15 @@ static bool key(ls_tk_t k, char c)
         return true;
     }
     if (mode == M_TEXT && (c == '<' || c == '>')) { turn_page(c == '>' ? 1 : -1); return true; }
-    if (strchr("-,+=.mgwnsrfu", c)) { key_action(c); return true; }
+    if (strchr("-,+=.mgwnsrfuzac", c)) { key_action(c); return true; }
     return false;
 }
 
 static bool touch(int x, int y)
 {
     if (surfing) { surfing = false; say("SURF stopped"); }
+    if (full && view == V_WATCH && y < LS_DECK_ROW) { full_set(false); return true; }
+    if (ls_btn_hit_slot(x, y, FULL_SLOT) >= 0) { full_set(!full); return true; }
     const int i = ls_btn_hit(x, y);
     if (i >= 0) {
         if (ls_btn_enabled(0, i)) press(i);
@@ -1697,6 +2305,9 @@ static bool touch(int x, int y)
             view = V_WATCH;
 #endif
             break;
+        case H_START: start(); break;
+        case H_SCAN: scan(); break;
+        case H_AIM: aim(); break;
         case H_PAGE_PREV: turn_page(-1); break;
         case H_PAGE_NEXT: turn_page(1); break;
         case H_PAGE: text_page = (uint16_t)hits[h].arg; page_ms = now_ms(); break;
@@ -1704,7 +2315,23 @@ static bool touch(int x, int y)
         }
         return true;
     }
+    if (set_hit.h > 0 && tui_rect_contains(set_hit, x, y)) full_set(true);
     return true;
 }
 
-const ls_tui_screen_t ls_scr_tv = { .name = "LAKE TV", .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch };
+/* A finger drawn across the picture goes to the next one, as a page is
+   turned: to the left is on, to the right is back. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx || view != V_WATCH) return false;
+    if (surfing) { surfing = false; say("SURF stopped"); }
+    key_action(dx < 0 ? '+' : '-');
+    return true;
+}
+
+const ls_tui_screen_t ls_scr_tv = { .name = "LAKE TV", .swipe = swipe,
+    /* HELP lists these; no row of the screen does */
+    .hint_in_help = true,
+    .hint = "-/+: channel | 0-9: go to | M: mode | G: guide | N: scan | A: aim the antenna | Z: full screen | F: surf | U: mute | S: snap | R: record",
+    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch };

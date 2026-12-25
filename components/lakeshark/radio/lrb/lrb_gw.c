@@ -18,6 +18,7 @@
          A records N s of the input; B sends the ID and that audio; A
          demodulates B's SSB back: the ID decoded, the audio compared.
    Defaults: in 162.550, out 903.100 USB, 0 dBm, 30 s (test: 5 s). */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 
@@ -317,7 +318,7 @@ static void gw_task(void *arg)
     const uint32_t rate = lrb_ssb_rate();
     const size_t L = rate / AU;
     void *mod = lrb_ssbmod_new(o->usb);
-    float *scratch = heap_caps_malloc(2 * BLK * L * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    float *scratch = ls_mem_plain(heap_caps_malloc(2 * BLK * L * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     int8_t *iq = heap_caps_malloc(2 * BLK * L, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     cw_t *cw = heap_caps_calloc(1, sizeof(cw_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t pcm[BLK];
@@ -534,7 +535,7 @@ static int gw_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool us
     gw_in_stop(g, &st);
     const float in_db = g->pwr_n ? 10 * log10f((float)(g->pwr_sum / g->pwr_n)) : -99;
     const size_t id_max = 12 * AU;
-    au = heap_caps_malloc((id_max + AU / 2 + n_in) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    au = ls_mem_plain(heap_caps_malloc((id_max + AU / 2 + n_in) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!au) { printf("lrb gw test: out of memory\n"); goto out; }
     const size_t n_id = cw_render(id, au, id_max), n_gap = AU * 3 / 10;
     memset(au + n_id, 0, n_gap * 2);
@@ -550,7 +551,7 @@ static int gw_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool us
     const size_t L = rate / AU, n_pairs = n_au * L;
     void *mod = lrb_ssbmod_new(usb);
     iq = heap_caps_malloc(n_pairs * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    scratch = heap_caps_malloc(2 * BLK * L * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    scratch = ls_mem_plain(heap_caps_malloc(2 * BLK * L * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (c) {
         c->cap = (unsigned)((n_au / (double)AU + 1.0) * A_RATE);
@@ -593,11 +594,11 @@ static int gw_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool us
            usb ? "USB" : "LSB", out_hz / 1e6, dbm, berr, na);
     if (berr || na < A_RATE) goto out;
     /* 3: A demodulates B's SSB */
-    z = heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    z = ls_mem_plain(heap_caps_malloc((size_t)(na / 5 + 1) * 2 * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!z) { printf("lrb gw test: out of memory\n"); goto out; }
     const size_t nz = lrb_ssb_to_z(c->iq, na, z);
     free(c->iq); c->iq = NULL;
-    d = heap_caps_malloc(nz * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    d = ls_mem_plain(heap_caps_malloc(nz * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!d) { printf("lrb gw test: out of memory\n"); goto out; }
     /* the voice band on the sent side only: complex band-pass 100..3500 Hz */
     enum { BN = 127 };

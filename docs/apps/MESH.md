@@ -30,6 +30,8 @@ The node starts disarmed. It listens, but it does not transmit until you arm it.
 - The MIC key arms and disarms. Holding MIC turns auto transmit on or off, which arms the node at every boot.
 - Start the mesh from OPTIONS > MESH, or type `/start`.
 
+Two apps work on the same messages: **BRIDGE** relays between a Meshtastic and a MeshCore channel and shows what became of every line, and **XLATE** reads lines in other languages in English.
+
 ### CHAT
 
 Tap TAP TO WRITE A MESSAGE to open the keyboard. With a keyboard attached, type and press Enter. Up and Down scroll the messages. Esc clears the draft, then leaves a private chat.

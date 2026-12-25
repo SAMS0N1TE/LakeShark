@@ -17,8 +17,8 @@ RECEIVER is one receiver with several modes. The mode strip on the VFO page has 
 |---|---|
 | NFM | Narrow FM voice, with squelch and optional tone squelch |
 | WFM | Broadcast FM |
-| AM | AM voice, such as airband, CB and shortwave broadcast |
-| SAM | Synchronous AM: locks to the carrier, steadier on fading shortwave |
+| AM | AM voice, such as airband and CB |
+| SAM | Synchronous AM: locks to the carrier, steadier when a signal fades |
 | USB | Upper sideband: ham voice above 10 MHz, FT8 and other digital modes |
 | LSB | Lower sideband: ham voice below 10 MHz |
 | CW | Morse, heard as a tone at the CW pitch. CW again picks the lower side (CW-L) |
@@ -36,7 +36,17 @@ Calls that pass squelch can be recorded to the SD card and played back in CALLS.
 
 ## Radio
 
-RADIO on R opens the radio picker. RECEIVER runs on an RTL-SDR or a HackRF in the USB-A port, at any frequency the radio tunes; on the RTL-SDR below 24 MHz that is direct sampling. On an LR2021 board it also runs on the chip from 104 to 2740 MHz: NFM, AM, SAM, USB, LSB, CW and DSB, but not WFM. The chip tunes exactly; what puts SSB or CW slightly off is its crystal (a fraction of a ppm, about 200 Hz at 915 MHz), so use CLARIFIER to put them exactly on. In POCSAG mode the picker also offers the LoRa chip, which decodes POCSAG by itself.
+RADIO on R opens the radio picker. RECEIVER runs on an RTL-SDR or a HackRF in the USB-A port, at any frequency the radio tunes. A common RTL-SDR hears nothing below 24 MHz, so the page says that the dongle cannot do shortwave; a dongle with its own converter or a HackRF can. On an LR2021 board it also runs on the chip from 84 to 2740 MHz: NFM, AM, SAM, USB, LSB, CW and DSB, but not WFM. The chip tunes exactly; what puts SSB or CW slightly off is its crystal (a fraction of a ppm, about 200 Hz at 915 MHz), so use CLARIFIER to put them exactly on. In POCSAG mode the picker also offers the LoRa chip, which decodes POCSAG by itself.
+
+## The band
+
+The VFO page shows the band around the frequency: a live spectrum over a waterfall that stays put in frequency, so a signal keeps its place when you tune past it.
+
+- Tap a signal to tune to it. Drag the band sideways to slide it under the marker; it tunes when you let go.
+- The filter is drawn on the band. Drag an edge that has a grip to make it wider or narrower.
+- SPAN - and SPAN + zoom from the whole width down to 1/32 of it.
+- LEVEL is the last two or eight minutes of signal on a clock, with the squelch as a line you can drag. Time the receiver was off stays blank.
+- MEMORY opens 12 memories kept in the board, with no card needed: tap one to go there, STORE or ERASE and then a slot to change it. They show as marks on the band.
 
 ## Mode, filter and step
 
@@ -54,9 +64,9 @@ In landscape the strip and FILTER sit beside TUNE.
 FM opens on the VFO page. The page tabs are:
 
 - **VFO** (1): the receiver, with a waterfall below it when there is room.
-- **PAGER** (2): the decoded list. It reads MESSAGES in ACARS, ALERTS in SAME, STATIONS in APRS and VESSELS in AIS. It only appears in a decoder mode.
+- **PAGER** (2): the decoded list. It reads MESSAGES in ACARS, ALERTS in SAME, STATIONS in APRS and VESSELS in AIS, and AIRBAND or CB when that scanner runs. It only appears when there is something decoding or scanning.
 - **SPECTRUM** (3): the waterfall. Opening it does not start a sweep.
-- **SCANNER** (0): the channel scanner and saved lists. Esc or MORE returns to the VFO.
+- **SCANNER** (0): the channel scanner and saved lists. Esc or MORE returns to the VFO. In landscape it shows where the scan stopped: a bar at each frequency, taller the more often it stopped there. Tap a bar for the number of stops, the time on air and how long ago the last one was. SAVE adds that frequency to your channels. The list is kept until the board restarts.
 
 The control row:
 
@@ -76,7 +86,7 @@ On the VFO page the quick controls are TUNE (T), VOLUME (+ / -), GAIN (U / J) an
 
 On VFO and SPECTRUM, Left and Right move the waterfall marker and Space tunes to it. A tap on the waterfall marks a signal.
 
-On a decoded list, Up and Down move through it and Enter opens the selected entry. With touch, the first tap selects and a second tap opens. APRS, AIS and SAME have UP, OPEN / BACK and DOWN buttons.
+On a decoded list, Up and Down move through it and Enter opens the selected entry. With touch, the first tap selects and a second tap opens. APRS and AIS draw what they heard on a chart around you, and CLOSER and WIDER change how much of it shows.
 
 ### OPTIONS
 
@@ -98,7 +108,22 @@ GAIN runs from 0 to 49.6 dB on an SDR. 0 is automatic. MAX DISTANCE needs a fres
 - **RECEIVER**: the frequency, CARRIER (OPEN or CLOSED), squelch, volume and gain.
 - **SIGNAL**: a signal meter with the squelch point, and decoder counts in a pager mode.
 - The waterfall with a marker readout and its display buttons.
-- The decoded list for the mode: pages, ACARS messages, alerts, stations or vessels.
+- **AIS**: a chart of the vessels around you with six minutes of travel ahead of each, and how near each one passes.
+- **APRS**: a chart of the stations with wind and temperature, a page for a weather station, and the messages.
+- **SAME**: the seven weather transmitters by strength, and an alert with its time left and counties.
+- **AIRBAND and CB**: who is talking now, the band with every channel heard marked on it, and ten minutes of talk for each channel. A channel takes its name from FREQS, from an airport in the packs near you, or from NAME. LAST goes back to the last one heard and REPLAY plays its newest recording when calls are kept.
+- **PAGES** in POCSAG and FLEX, once a page has come: arrivals on a clock, the
+  addresses paged most as lanes on the same clock, and every page by time with
+  its whole text. The same words sent to several addresses read as one page
+  with all of them named. Tap an address or a page to see only that address.
+  CLOCK is 5 or 15 minutes, 1 or 4 hours, SHOW picks text, numbers or tones,
+  FIND looks for a word or an address, NEWER and OLDER page through the last
+  200. The list starts over at a restart.
+- **VDL2** (ACARS mode between 136.600 and 137.000 MHz, with an SDR): above the
+  messages, each aircraft and ground station on the channel has a lane for the
+  last ten minutes. Green frames carry data, yellow ones set up the link, short
+  ones confirm.
+- The decoded list for the other modes: pages and ACARS messages.
 
 ## Tips and limits
 

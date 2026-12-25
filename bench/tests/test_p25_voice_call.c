@@ -207,7 +207,7 @@ static void make_voice(void)
 
 static p25_call_t clear_call(void)
 {
-    p25_call_t c = { .nac = 0x527, .talkgroup = 101, .source = 4242,
+    p25_call_t c = { .nac = 0x293, .talkgroup = 101, .source = 4242,
                      .algid = 0x80, .kid = 0, .hdu = 1, .tdu = 1 };
     return c;
 }
@@ -529,7 +529,7 @@ LS_CASE(frames_that_needed_many_fixes_are_replaced_not_played)
 
 LS_CASE(a_carrier_that_arrives_off_frequency_is_heard_from_its_first_ldu)
 {
-    /* The 154.7850 failure: DC from the carrier's offset still settling
+    /* The failure heard on air: DC from the carrier's offset still settling
        while the first frames arrive, sliced at zero, and every call lost the
        LDU1 after its HDU. A transmission opens with its HDU, so the first
        LDU1 is 82 ms into the carrier - the case that broke. (A carrier that
@@ -568,7 +568,7 @@ LS_CASE(a_transmitter_clock_off_by_100_ppm_is_heard_whole)
 LS_CASE(voice_quality_under_noise_does_not_fall_below_its_measured_floor)
 {
     /* noise_sd 0.3 / 0.5 / 0.7 / 1.0 are about 20 / 16 / 13 / 10 dB in the
-       12.5 kHz channel; the 154.7850 capture sits between 12 and 19. Floors
+       12.5 kHz channel; the VHF capture sits between 12 and 19. Floors
        are the measured exact-frame share over 5 calls, less a margin: 97 /
        91 / 84 / 62% now, 69 / 56 / 45 / 30% before the symbol clock was
        fixed. Raising them is how an improvement is kept. */

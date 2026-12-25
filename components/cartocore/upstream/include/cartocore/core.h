@@ -43,6 +43,8 @@ uint8_t cc_palette16(uint8_t ink);
 uint8_t cc_palette16_line(uint8_t ink);
 /* RGB stays in bits 0..23; optional semantic ANSI index in bits 24..27. */
 uint32_t cc_style_colour(uint8_t ink, int colors16);
+/* A feature of this style can show in a picture at a zoom (0: any). */
+int cc_style_shown(cc_style style,uint32_t type,unsigned zoom);
 static inline uint32_t cc_rgb(uint32_t colour) { return colour & 0xffffff; }
 static inline uint8_t cc_index16(uint32_t colour) { return (uint8_t)(colour >> 24) & 15; }
 /* Optional cooperative yield, NULL unless the host sets it: called once per

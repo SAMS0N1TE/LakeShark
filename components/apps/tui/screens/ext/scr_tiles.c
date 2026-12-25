@@ -4,6 +4,9 @@ bool ls_scr_map_download_view(void);
 /* TILES: a region library and live transfers, with no I/O in draw. */
 #include "../../ls_tiles.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_slide.h"
+#include "../../ls_square_list.h"
+#include "../../ls_keyboard.h"
 #include "../../ls_desk_appbar.h"
 #include "../../ls_deskui.h"
 #include "../../ls_radio_panel.h"
@@ -21,6 +24,8 @@ bool ls_scr_map_download_view(void);
 #include "../../ls_map_ink.h"
 #include "../../ls_braille.h"
 #include "../../ls_calls.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #include <stdlib.h>
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -39,6 +44,7 @@ static int64_t seen_transfer;
 static char active_file[128];
 static char hint[96]="UP/DOWN pick  ENTER manage  M get maps  S search  BACK";
 static tui_rect list_area,content_area,get_maps_key;
+static bool no_back;                     /* the key row starts at OPTIONS */
 static int visible;
 static const char *const STATES[]={"NOT INSTALLED","INSTALLED","PARTIAL","UPDATE AVAILABLE"};
 #define INK TUI_ATTR(TUI_CYAN|TUI_BRIGHT,TUI_BLACK)
@@ -227,6 +233,7 @@ static int us_index(const char *st) {
 /* A read that fails (the worker publishing at that instant) keeps what the
    last good read said: blanking it drew one empty frame and the map flashed. */
 static bool us_listed;
+static int64_t us_read_at;      /* TILES' last look; 0 asks for one now */
 static bool us_load(void) {
     ls_val_t v; bool any=false;
     if(ls_value_read("maps.progress",&v,NULL)) {
@@ -242,10 +249,10 @@ static bool us_load(void) {
     if(ls_value_read("maps.states",&v,NULL) && v.kind==LS_VAL_TEXT && v.s && v.s[0]) rows=v.s;
 #ifdef LS_TILES_HOST
     /* lssim has no map host: a sample list so the page can be looked at. */
-    if(!rows) { rows="NH|New Hampshire|free|7|248000000|7|2|79000000|169000000|1\nVT|Vermont|free|7|190000000|3|3|61000000|129000000|0\n"
-        "ME|Maine|free|16|300000000|0|9|96000000|204000000|0\nMA|Massachusetts|free|7|260000000|7|3|83000000|177000000|0\n"
+    if(!rows) { rows="NY|New York|free|7|248000000|7|2|79000000|169000000|1\nVT|Vermont|free|7|190000000|3|3|61000000|129000000|0\n"
+        "ME|Maine|free|16|300000000|0|9|96000000|204000000|0\nGA|Georgia|free|7|260000000|7|3|83000000|177000000|0\n"
         "CO|Colorado|plus|30|900000000|0|10|288000000|612000000|0\nTX|Texas|plus|57|2100000000|0|20|672000000|1428000000|0\n"
-        "CA|California|plus|43|1900000000|0|18|608000000|1292000000|0\nNY|New York|plus|21|800000000|0|9|256000000|544000000|0\n";
+        "CA|California|plus|43|1900000000|0|18|608000000|1292000000|0\nNH|New Hampshire|plus|21|800000000|0|9|256000000|544000000|0\n";
         us_progress=0.42f; us_plus=getenv("LSSIM_MAPS_TOKEN")!=NULL;
     }
 #endif
@@ -291,6 +298,7 @@ uint8_t ls_maps_region_fill(const char *code,void *ctx) {
 static void us_call(const char *act,const char *st) {
     ls_args_t a={.n=st?1:0}; if(st) { a.v[0].kind=LS_VAL_TEXT; a.v[0].s=st; }
     ls_val_t out; (void)ls_action_call(act,&a,&out,ls_quick_grant_builtin());
+    us_read_at=0;
 }
 #include "scr_tiles_world.h"
 
@@ -364,7 +372,9 @@ static void card_build(void) {
     /* A read that lost the worker's lock keeps the last list, which is still
        true; emptying it made places vanish for a second. */
     if(!places_at || now-places_at>1000000) { places_at=now; (void)ls_cells_snapshot(&card_places); }
-    card_listed=us_load();
+    /* The states are text to read through, 51 lines: twice a second, and at
+       once after a key asked for something. */
+    if(!card_listed || !us_read_at || now-us_read_at>500000) { us_read_at=now; card_listed=us_load(); }
     card_n=card_states=card_place_n=card_files=0;
     for(int i=0;i<US_N;i++) if(us_state[i].known && (us_state[i].have || us_state[i].outdated)) { card[card_n++]=(card_row_t){'s',i}; card_states++; }
     for(unsigned i=0;i<card_places.library_count && i<LS_CELLS_PLACES;i++) {
@@ -381,6 +391,15 @@ static void card_build(void) {
         us_call("maps.state.get",card_update[0]); card_update_at=now;
         memmove(card_update,card_update+1,sizeof(card_update[0])*(size_t)(--card_update_n));
     }
+}
+/* The card against the server, in words: what a region's file on it lacks. */
+static bool card_matches(char *t, size_t n) {
+    int older=0, part=0;
+    for(int i=0;i<catalog.count;i++) if(catalog.region[i].local_bytes) { older+=catalog.region[i].status==3; part+=catalog.region[i].status==2; }
+    if(older) snprintf(t,n,"%d file%s older than the server",older,older==1?" is":"s are");
+    else if(part) snprintf(t,n,"%d file%s only part there",part,part==1?" is":"s are");
+    else snprintf(t,n,"all match the server");
+    return !older && !part;
 }
 static void card_update_all(void) {
     card_update_n=0;
@@ -435,11 +454,11 @@ static void card_server_draw(tui_surface *sf,tui_rect body,int *y) {
     char text[160]; char shown[64]; snprintf(shown,sizeof(shown),"%.*s",(int)strcspn(host,"/"),host);
     card_server_row=-1;
     if(!url[0]) return;
-    if(!strcmp(url,LIVE_MAP_SERVER)) { snprintf(text,sizeof(text),"Maps from %s",shown); line(sf,body,(*y)++,text,LS_ATTR_DIM); return; }
+    if(!strcmp(url,LIVE_MAP_SERVER)) return;      /* as it should be: nothing to say */
     snprintf(text,sizeof(text),"NOT LIVE: maps from %s",shown);
     line(sf,body,(*y)++,text,ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
     card_server_row=*y;
-    line(sf,body,(*y)++,"> TAP HERE or L: use the live map server",TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
+    line(sf,body,(*y)++,"  USE THE LIVE MAP SERVER  ",TUI_ATTR(TUI_BLACK,TUI_YELLOW|TUI_BRIGHT));
 }
 /* ---- THE HERO PANEL -----------------------------------------------------
    The top of ON THIS CARD, readable from arm's length: what is happening to
@@ -712,8 +731,10 @@ static int hero_draw(tui_surface *sf, tui_rect body, int y) {
         ls_calls_big_text(sf, tr, tx, box.y + 1, "READY", ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
         snprintf(text, sizeof(text), "%d region%s %d place%s %d file%s", card_states, card_states == 1 ? "" : "s",
                  card_place_n, card_place_n == 1 ? "" : "s", card_files, card_files == 1 ? "" : "s");
+        text[ls_fit_words(text, tr.w)] = 0;
         tui_put_str(sf, tr, tx, box.y + 4, text, INK);
-        tui_put_str(sf, tr, tx, box.y + 5, "all match the server", LS_ATTR_DIM);
+        const bool same = card_matches(text, sizeof(text));
+        tui_put_str(sf, tr, tx, box.y + 5, text, same ? LS_ATTR_DIM : yel);
     } else {
         ls_panel_box(sf, box, "NO MAPS YET", TUI_CYAN);
         hero_art(sf, box, ax, box.y + 1, HERO_GLOBE, TUI_CYAN);
@@ -791,7 +812,12 @@ static int desk_hero(tui_surface *sf, tui_rect body, int y) {
         tui_put_str(sf, g, g.x + 1, g.y, text, white);
         ls_dui_key(sf, g, g.x + (int)strlen(text) + 3, g.y, "Update all  U", false, false, TUI_YELLOW, NULL);
         card_update_row = g.y;
-    } else if (card_n) tui_put_str(sf, g, g.x + 1, g.y, "No download running. Every region matches the server.", LS_ATTR_DIM);
+    } else if (card_n) {
+        char how[48];
+        const bool same = card_matches(how, sizeof(how));
+        snprintf(text, sizeof(text), "No download running. %s.", same ? "Every region matches the server" : how);
+        tui_put_str(sf, g, g.x + 1, g.y, text, same ? LS_ATTR_DIM : ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+    }
     else tui_put_str(sf, g, g.x + 1, g.y, "No download running. Get maps fetches whole regions; Search, one place.", LS_ATTR_DIM);
     return y + 4;
 }
@@ -854,6 +880,227 @@ static void desk_card_rows(tui_surface *sf, tui_rect area) {
 }
 #endif /* LS_TUI_HAS_COMPACT */
 
+/* ---- WHERE THEY ARE -----------------------------------------------------
+   The globe over the list, every region the card holds filled in by how it
+   stands. A finger turns it, a tap on a region picks its row, and a tap on
+   one the card has not got opens it under GET MAPS. */
+static tui_rect planet, planet_in, planet_out;
+static struct { bool held,moved; float lat,lon; int64_t lift; } planet_drag;
+static int planet_aimed=-2;
+static uint32_t planet_sum;
+
+static bool card_code(const card_row_t *r,char code[8]) {
+    code[0]=0;
+    if(r->kind=='s') snprintf(code,8,"US-%s",us_state[r->index].code);
+    else if(r->kind=='w') {
+        const char *name=card_places.library[r->index];
+        if(!strncmp(name,"[queued] ",9)) name+=9;
+        snprintf(code,8,"%.*s",(int)strcspn(name," "),name);
+    }
+    return code[0]!=0;
+}
+/* whole green, with detail magenta, part of it yellow, older than the server bright yellow */
+static uint8_t card_hue(const card_row_t *r) {
+    if(r->kind=='s') {
+        const us_state_t *s=&us_state[r->index];
+        if(s->outdated) return TUI_YELLOW|TUI_BRIGHT;
+        if(!s->cells || s->have<s->cells) return TUI_YELLOW;
+        return s->detail?TUI_MAGENTA|TUI_BRIGHT:TUI_GREEN|TUI_BRIGHT;
+    }
+    if(r->kind=='r') { const int st=catalog.region[r->index].status; return st==1?TUI_GREEN|TUI_BRIGHT:st==3?TUI_YELLOW|TUI_BRIGHT:TUI_YELLOW; }
+    return !strncmp(card_places.library[r->index],"[queued] ",9)?TUI_YELLOW:TUI_GREEN|TUI_BRIGHT;
+}
+/* Asked for every run of cells on the globe, so the card's list is worked out
+   once before the drawing (planet_draw). */
+static EXT_RAM_BSS_ATTR struct { char code[8]; uint8_t hue; } planet_card[sizeof(card)/sizeof(card[0])];
+static uint8_t planet_fill(const char *code,void *ctx) {
+    (void)ctx;
+    for(int i=0;i<card_n;i++) if(planet_card[i].code[0] && !strcmp(planet_card[i].code,code)) return planet_card[i].hue;
+    return 0;
+}
+static void planet_draw(tui_surface *sf,tui_rect box) {
+    char code[8]="",t[48];
+    const bool have=card_sel<card_n && card_code(&card[card_sel],code);
+    ls_panel_box(sf,box,NULL,TUI_BLUE);
+    const tui_rect in=tui_rect_make(box.x+1,box.y+1,box.w-2,box.h-2);
+    planet=in; planet_in.w=planet_out.w=0;
+    const int state=ls_globe_load(NULL);
+    if(!ls_globe_has_shapes()) {
+        planet.w=0;
+        if(state==LS_GLOBE_LOADING) line(sf,in,in.y+in.h/2,"reading the outlines",LS_ATTR_DIM);
+        else globe(sf,in,1);                     /* no outlines on this card yet: the built-in land */
+        return;
+    }
+    uint32_t sum=(uint32_t)card_n;
+    for(int i=0;i<card_n;i++) {
+        (void)card_code(&card[i],planet_card[i].code);
+        planet_card[i].hue=card_hue(&card[i]);
+        sum=sum*31u+planet_card[i].hue+(uint32_t)card[i].index*7u;
+    }
+    if(sum!=planet_sum || planet_aimed==-2) { planet_sum=sum; ls_globe_refill(); }
+    if(card_sel!=planet_aimed) {
+        float la,lo;
+        if(have && ls_globe_region(code,NULL,0,&la,&lo)) ls_globe_target(la,lo,code[2]?10.0f:2.0f);
+        else if(planet_aimed==-2) { double a,b; ls_map_get_center(&a,&b); ls_globe_target((float)a,(float)b,3.0f); }
+        planet_aimed=card_sel;
+    }
+    const int zx=in.x+in.w-11;
+    planet_in=tui_rect_make(zx,in.y,5,2); planet_out=tui_rect_make(zx+6,in.y,5,2);
+    int sc,sr,c,r; const int64_t now=esp_timer_get_time();
+    if(ls_tui_touch_held(&sc,&sr,&c,&r)) {
+        if(!planet_drag.held && tui_rect_contains(in,sc,sr) && !tui_rect_contains(planet_in,sc,sr) && !tui_rect_contains(planet_out,sc,sr)) {
+            planet_drag.held=true; planet_drag.moved=false;
+            ls_globe_view(&planet_drag.lat,&planet_drag.lon,NULL);
+        }
+        if(planet_drag.held && (planet_drag.moved || c!=sc || r!=sr)) {
+            planet_drag.moved=true; ls_globe_drag(planet_drag.lat,planet_drag.lon,c-sc,r-sr);
+        }
+    } else {
+        if(planet_drag.held && planet_drag.moved) planet_drag.lift=now;
+        planet_drag.held=planet_drag.moved=false;
+    }
+    ls_globe_draw(sf,in,planet_fill,NULL,have?code:NULL,LS_GLOBE_PACKS);
+    const uint8_t kc=ls_ink(LS_INK_KEY,TUI_ATTR(TUI_BLACK,TUI_WHITE));
+    tui_fill(sf,planet_in,' ',kc); tui_fill(sf,planet_out,' ',kc);
+    tui_put_char(sf,in,zx+2,in.y,'+',kc); tui_put_char(sf,in,zx+8,in.y,'-',kc);
+    if(have) {
+        char name[32]="";
+        (void)ls_globe_region(code,name,sizeof(name),NULL,NULL);
+        snprintf(t,sizeof(t)," %.32s ",name[0]?name:code);
+        tui_put_str(sf,box,box.x+1,box.y,t,ls_ink(LS_INK_CAPTION,TUI_ATTR(TUI_BLACK,TUI_BLUE|TUI_BRIGHT)));
+    }
+    /* what the colours are, with how many of each */
+    static const struct { uint8_t hue; const char *word; } KIND[]={{TUI_GREEN|TUI_BRIGHT,"whole"},{TUI_MAGENTA|TUI_BRIGHT,"detail"},{TUI_YELLOW,"part"},{TUI_YELLOW|TUI_BRIGHT,"update"}};
+    int x=box.x+2;
+    for(int k=0;k<4;k++) {
+        int n=0; for(int i=0;i<card_n;i++) n+=card_hue(&card[i])==KIND[k].hue;
+        if(!n) continue;
+        snprintf(t,sizeof(t)," %d %s ",n,KIND[k].word);
+        if(x+(int)strlen(t)>box.x+box.w-1) break;
+        tui_put_str(sf,box,x,box.y+box.h-1,t,ls_ink_hue(TUI_ATTR(KIND[k].hue,TUI_BLACK)));
+        x+=(int)strlen(t);
+    }
+}
+static void planet_zoom(bool in) {
+    float la,lo,z; ls_globe_view(&la,&lo,&z); ls_globe_target(la,lo,in?z*1.6f:z/1.6f);
+}
+static bool planet_touch(int col,int row) {
+    if(tui_rect_contains(planet_in,col,row)) { planet_zoom(true); return true; }
+    if(tui_rect_contains(planet_out,col,row)) { planet_zoom(false); return true; }
+    if(!planet.w || !tui_rect_contains(planet,col,row)) return false;
+    if(esp_timer_get_time()-planet_drag.lift<300000) return true;       /* the lift that ended a turn */
+    char code[8]="",c[8];
+    const int level=ls_globe_hit(col,row,code,NULL,NULL);
+    if(level<0) return true;
+    for(int i=0;i<card_n;i++) if(card_code(&card[i],c) && !strcmp(c,code)) {
+        if(i==card_sel) card_manage(); else card_sel=i;
+        return true;
+    }
+    char cc[3]={code[0],code[1],0};
+    if(level>0) { picker_manage(cc,!strcmp(cc,"US")?code+3:code); return true; }
+    const int i=picker_country_index(cc);
+    if(i>=0) { picker_start(); picker_open_country(i); }
+    return true;
+}
+
+/* The card as one bar: maps, everything else on it, what is free. */
+static void card_storage(tui_surface *sf,tui_rect r) {
+    if(!catalog.sd || !catalog.total) { line(sf,r,r.y,"NO SD CARD",LS_ATTR_DIM); return; }
+    double maps=0; for(int i=0;i<card_n;i++) {
+        const card_row_t *c=&card[i];
+        if(c->kind=='s') { const us_state_t *s=&us_state[c->index]; if(s->cells) maps+=(double)(s->base+(s->detail?s->extra:0))*(s->have+s->outdated)/s->cells; }
+        else if(c->kind=='r') maps+=(double)catalog.region[c->index].local_bytes;
+    }
+    const double total=(double)catalog.total,used=total-(double)catalog.free;
+    if(maps>used) maps=used;
+    const struct { double b; const char *word; char ch; uint8_t at; } P[3]={
+        {maps,"MAPS",'#',ls_ink_hue(TUI_ATTR(TUI_GREEN|TUI_BRIGHT,TUI_BLACK))},
+        {used-maps,"OTHER",'=',ls_ink_hue(TUI_ATTR(TUI_BLUE|TUI_BRIGHT,TUI_BLACK))},
+        {(double)catalog.free,"FREE",'.',LS_ATTR_DIM}};
+    char t[32]; const int w=r.w-4; int x=r.x+2,bx=r.x+2;
+    tui_put_char(sf,r,r.x+1,r.y+1,'[',LS_ATTR_DIM); tui_put_char(sf,r,r.x+r.w-2,r.y+1,']',LS_ATTR_DIM);
+    for(int i=0;i<3;i++) {
+        int n=(int)lround(P[i].b/total*w); if(P[i].b>0 && n<1) n=1;
+        if(i==2) n=r.x+2+w-bx;
+        for(int k=0;k<n && bx<r.x+2+w;k++) tui_put_char(sf,r,bx++,r.y+1,P[i].ch,P[i].at);
+        if(P[i].b>=1e9) snprintf(t,sizeof(t),"%s %.1f GB",P[i].word,P[i].b/1e9); else snprintf(t,sizeof(t),"%s %.0f MB",P[i].word,P[i].b/1e6);
+        const int tx=i==2?r.x+r.w-2-(int)strlen(t):x;
+        tui_put_str(sf,r,tx,r.y,t,P[i].at); x=tx+(int)strlen(t)+3;
+    }
+}
+
+#if LS_HAS_SLIDES
+/* ON THIS CARD on the square glass: the room left, what the card holds with
+   how much of each is there, three keys. A download takes the top. */
+static ls_sq_key_t sq_k[3]; static tui_rect sq_keys_at,sq_tab[2]; static bool sq_globe;
+static void card_square(tui_surface *sf,tui_rect a) {
+    char t[96];
+    hero_job_t j; hero_job(&j);
+    int stale=0; for(int i=0;i<US_N;i++) if(us_state[i].known && us_state[i].outdated) stale++;
+    tui_rect b=tui_rect_make(a.x+1,a.y,a.w-2,a.h-5);
+    const bool shapes=ls_globe_load(NULL)==LS_GLOBE_READY || ls_globe_has_shapes();
+    memset(sq_tab,0,sizeof(sq_tab)); planet.w=0;
+    if(shapes) { static const char *const TAB[2]={"LIST","GLOBE"}; sq_tabs(sf,a,TAB,2,sq_globe,NULL,sq_tab); b.y+=3; b.h-=3; }
+    int y=b.y;
+    sq_k[0]=(ls_sq_key_t){"GET MAPS",TUI_GREEN,false,'m',"world"};
+    sq_k[1]=stale?(ls_sq_key_t){"UPDATE",TUI_MAGENTA,false,'u',"all"}:(ls_sq_key_t){"SEARCH",TUI_YELLOW,false,'s',"a place"};
+    sq_k[2]=(ls_sq_key_t){"MAP",TUI_CYAN,false,'a',"open"};
+    sq_keys_at=tui_rect_make(a.x+1,a.y+a.h-4,a.w-2,4);
+    ls_sq_keys_draw(sf,sq_keys_at,sq_k,3);
+    if(shapes && sq_globe) {
+        card_row_h=3; card_area=tui_rect_make(0,0,0,0);
+        planet_draw(sf,tui_rect_make(b.x,b.y,b.w,b.h-2));
+        card_storage(sf,tui_rect_make(b.x,b.y+b.h-2,b.w,2));
+        return;
+    }
+    if(catalog.sd) snprintf(t,sizeof(t),"%.1f GB free",catalog.free/1e9); else snprintf(t,sizeof(t),"NO SD CARD");
+    tui_put_str(sf,b,b.x,y,t,SQ_BRIGHT(catalog.sd?TUI_GREEN:TUI_RED));
+    if(!catalog.sd) t[0]=0;
+    else if(!card_listed && !card_n) snprintf(t,sizeof(t),"reading the card");
+    else snprintf(t,sizeof(t),card_place_n?"%d region%s, %d place%s":"%d region%s",card_states+card_files,card_states+card_files==1?"":"s",card_place_n,card_place_n==1?"":"s");
+    tui_put_str(sf,b,b.x+b.w-(int)strlen(t),y++,t,SQ_BRIGHT(TUI_CYAN));
+    card_server_draw(sf,b,&y);
+    if(j.on) y=hero_draw(sf,b,y)-1;
+    else if(stale) { snprintf(t,sizeof(t),"%d region%s newer on the server",stale,stale==1?" is":"s are"); tui_put_str(sf,b,b.x,y++,t,SQ_BRIGHT(TUI_YELLOW)); }
+    y++;
+    card_row_h=3;
+    card_area=tui_rect_make(b.x,y,b.w,b.y+b.h-y-1);
+    card_visible=card_area.h/3; if(card_visible<1) card_visible=1;
+    if(card_first>card_n-card_visible) card_first=card_n-card_visible;
+    if(card_first<0) card_first=0;
+    if(!card_n && catalog.sd && card_listed && !j.on) tui_put_str(sf,card_area,b.x,y+1,"No maps on the card yet",SQ_BRIGHT(TUI_YELLOW));
+    for(int i=card_first;i<card_n && i<card_first+card_visible;i++) {
+        const card_row_t r=card[i]; const tui_rect w=tui_rect_make(b.x,y+(i-card_first)*3,b.w,3);
+        char name[64],right[24]="",low[64]=""; uint8_t hue=TUI_CYAN; unsigned have=0,all=0;
+        if(r.kind=='s') {
+            const us_state_t *s=&us_state[r.index]; have=s->have; all=s->cells;
+            hue=s->outdated?TUI_MAGENTA:have>=all?TUI_GREEN:TUI_YELLOW;
+            snprintf(name,sizeof(name),"%s  %s",s->code,s->name);
+            snprintf(right,sizeof(right),"%.0f MB",(s->base+(s->detail?s->extra:0))/1e6);
+            if(s->outdated) { have=s->outdated; snprintf(low,sizeof(low),"%u older",s->outdated); }
+            else snprintf(low,sizeof(low),have>=all?"all of it":"%u of %u",have,all);
+        } else if(r.kind=='p' || r.kind=='w') {
+            const char *n=card_places.library[r.index]; const bool q=!strncmp(n,"[queued] ",9);
+            snprintf(name,sizeof(name),"%.60s",q?n+9:n); hue=q?TUI_YELLOW:TUI_GREEN;
+            snprintf(low,sizeof(low),"%s%s",r.kind=='w'?"region":"place",q?", waiting to download":", on the card");
+        } else {
+            const ls_tile_region *g=&catalog.region[r.index];
+            snprintf(name,sizeof(name),"%.60s",g->name); snprintf(right,sizeof(right),"%.1f MB",g->local_bytes/1e6);
+            hue=g->status==1?TUI_GREEN:TUI_YELLOW;
+            snprintf(low,sizeof(low),"file z%d-%d, %s%s",g->zmin,g->zmax,g->status==1?"on the card":g->status==3?"an older one":"part of it",!strcmp(g->file,active_file)?", in MAP":"");
+        }
+        tui_put_str(sf,tui_rect_make(w.x,w.y,w.w-10,1),w.x,w.y,name,SQ_BRIGHT(TUI_WHITE));
+        tui_put_str(sf,w,w.x+w.w-(int)strlen(right),w.y,right,SQ_BRIGHT(hue));
+        if(all) {                        /* a mark a cell while they fit, else their share */
+            const int room=w.w-12, n=all<=(unsigned)room/2?(int)all*2:room, lit=(int)((uint64_t)have*(unsigned)n/all);
+            for(int k=0;k<n;k++) { if(n<room && (k&1)) continue; tui_put_char(sf,w,w.x+k,w.y+1,k<lit?'#':'-',k<lit?SQ_BRIGHT(hue):LS_ATTR_FAINT); }
+            tui_put_str(sf,w,w.x+w.w-(int)strlen(low),w.y+1,low,SQ_INK(hue));
+        } else tui_put_str(sf,w,w.x,w.y+1,low,SQ_INK(hue));
+    }
+    sq_place(sf,tui_rect_make(a.x,card_area.y,a.w,card_area.h),card_first,card_n,card_visible,TUI_CYAN);
+}
+#endif
+
 static void card_draw(tui_surface *sf,tui_rect body) {
     card_build();
     if(card_open_to>=0) {                     /* an OPEN waiting for the outlines; no file: give up */
@@ -862,8 +1109,26 @@ static void card_draw(tui_surface *sf,tui_rect body) {
     }
     int y=body.y;
     card_update_row=-1;
+#if LS_HAS_SLIDES
+    if(ls_tui_is_square() && !card_n && sq_no_wifi_module()) {       /* nothing to manage and no way to fetch: the world this board carries */
+        char t[64];
+        card_row_h=2;card_visible=1;card_area=tui_rect_make(0,0,0,0);card_server_row=-1;
+        tui_put_str(sf,body,body.x+1,y,"NO WI-FI ADD-ON",TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK));
+        snprintf(t,sizeof(t),catalog.sd?"SD %.1f GB free":"NO SD CARD",catalog.free/1e9);
+        tui_put_str(sf,body,body.x+body.w-1-(int)strlen(t),y,t,TUI_ATTR(catalog.sd?TUI_GREEN:TUI_YELLOW,TUI_BLACK));
+        (void)ls_globe_load(NULL);
+        if(ls_globe_has_shapes()) ls_globe_draw(sf,tui_rect_make(body.x,y+2,body.w,body.h-5),NULL,NULL,NULL,LS_GLOBE_PACKS);
+        snprintf(t,sizeof(t),"coastlines built in, 0 maps on the card");
+        tui_put_str(sf,body,body.x+(body.w-(int)strlen(t))/2,body.y+body.h-2,t,INK);
+        return;
+    }
+#endif
+#if LS_HAS_SLIDES
+    if(ls_tui_is_square()) { card_square(sf,body); return; }
+#endif
     card_server_draw(sf,body,&y);
-    card_row_h=2;
+    card_row_h=2; planet.w=planet_in.w=planet_out.w=0;
+    const int need=card_n*2+1;
 #if LS_TUI_HAS_COMPACT
     if(ls_dui_desk()) y=desk_hero(sf,body,y); else
 #endif
@@ -871,12 +1136,24 @@ static void card_draw(tui_surface *sf,tui_rect body) {
         /* landscape: the panel on the left and the list beside it; full
            width, a download left room for one region */
         const int top=y, hw=body.w/2-1;
-        hero_draw(sf,tui_rect_make(body.x,y,hw,body.h),y);
+        const int hy=hero_draw(sf,tui_rect_make(body.x,y,hw,body.h),y)-1, ph=body.y+body.h-hy;
+        if(ph>=8) planet_draw(sf,tui_rect_make(body.x,hy,hw,ph));
         body.x+=hw+2; body.w-=hw+2; y=top;
-    } else y=hero_draw(sf,body,y);
+    } else if(!ls_tui_compact() && body.h<34) {
+        /* a square: the globe stands in for the READY panel; news still has its own */
+        bool news=!card_n || card_update_n; hero_job_t j; hero_job(&j);
+        for(int i=0;i<US_N;i++) news|=us_state[i].known && us_state[i].outdated;
+        if(news || j.on) y=hero_draw(sf,body,y);
+        else { const int ph=body.h-3-1-6<14?body.h-3-1-6:14; if(ph>=6) { planet_draw(sf,tui_rect_make(body.x,y,body.w,ph)); y+=ph; } }
+    } else {
+        y=hero_draw(sf,body,y)-(ls_tui_compact()?0:1);
+        const int room=body.y+body.h-4-y;
+        int ph=room-need; if(ph<14) ph=14; if(ph>30) ph=30;
+        if(!ls_tui_compact() && room-ph>=9) { planet_draw(sf,tui_rect_make(body.x,y,body.w,ph)); y+=ph; }
+    }
     char text[160];
     if(catalog.sd && !card_listed) snprintf(text,sizeof(text),"ON THIS CARD   checking the region maps...");
-    else snprintf(text,sizeof(text),"ON THIS CARD   %d region%s  %d place%s  %d file%s",card_states,card_states==1?"":"s",
+    else snprintf(text,sizeof(text),body.w<46?"ON CARD  %d region%s  %d place%s  %d file%s":"ON THIS CARD   %d region%s  %d place%s  %d file%s",card_states,card_states==1?"":"s",
              card_place_n,card_place_n==1?"":"s",card_files,card_files==1?"":"s");
     line(sf,body,y++,text,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
     tui_rect storage=tui_rect_make(body.x,body.y+body.h-3,body.w,3);
@@ -896,10 +1173,6 @@ static void card_draw(tui_surface *sf,tui_rect body) {
     if(card_sel>=card_first+card_visible) card_first=card_sel-card_visible+1;
     if(!card_n) {
         line(sf,card_area,card_area.y+1,catalog.sd?"No maps on the card yet.":"No SD card. Insert a card to install maps.",LS_ATTR_DIM);
-        if(catalog.sd) {
-            line(sf,card_area,card_area.y+3,"GET MAPS: worldwide regions, free to z12.",LS_ATTR_DIM);
-            line(sf,card_area,card_area.y+4,"SEARCH: the area around one place.",LS_ATTR_DIM);
-        }
     }
     for(int i=card_first;i<card_n && i<card_first+card_visible;i++) {
         const card_row_t r=card[i]; const int ry=card_area.y+(i-card_first)*2;
@@ -918,8 +1191,12 @@ static void card_draw(tui_surface *sf,tui_rect body) {
                 continue;
             }
             snprintf(text,sizeof(text),"%s%s  %s",mark,us_state[r.index].code,s->name); line(sf,row,ry,text,band?bd:(INK));
-            snprintf(text,sizeof(text),"    MAPS z0-%d%s%s  %.0f MB  %u/%u cells",us_free_z,all?"":" PART",s->detail?" + DETAIL":"",
+            snprintf(text,sizeof(text),"    z0-%d%s  %.0f MB  %u/%u",us_free_z,s->detail?" + DETAIL":"",
                      (s->base+(s->detail?s->extra:0))/1e6,s->have,s->cells);
+            if(!band && row.w>=(int)strlen(text)+12) {      /* a mark a cell, as they lie on the card */
+                const int cw=s->cells<14?(int)s->cells:14;
+                hero_cells(sf,row,row.x+row.w-cw-1,ry+1,cw,1,s->have,s->cells,false,all?s->detail?TUI_MAGENTA:TUI_GREEN:TUI_YELLOW);
+            }
             line(sf,row,ry+1,text,band?bd:(all?(s->detail?TUI_ATTR(TUI_MAGENTA|TUI_BRIGHT,TUI_BLACK):GOOD):ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK))));
         } else if(r.kind=='p' || r.kind=='w') {
             const char *name=card_places.library[r.index]; const bool queued=!strncmp(name,"[queued] ",9);
@@ -937,12 +1214,15 @@ static void card_draw(tui_surface *sf,tui_rect body) {
         const int py=card_area.y+card_area.h;
         snprintf(text,sizeof(text),"%d-%d of %d",card_first+1,card_first+card_visible<card_n?card_first+card_visible:card_n,card_n);
         tui_put_str(sf,body,body.x+(body.w-(int)strlen(text))/2,py,text,LS_ATTR_DIM);
+        if(!ls_tui_is_square()) {
         tui_put_str(sf,body,body.x+1,py,"< PREV",card_first?INK:LS_ATTR_FAINT);
         tui_put_str(sf,body,body.x+body.w-7,py,"NEXT >",card_first+card_visible<card_n?INK:LS_ATTR_FAINT);
+        }
     }
 #if LS_TUI_HAS_COMPACT
 storage_line:
 #endif
+    if(!ls_tui_compact()) { card_storage(sf,storage); return; }
     snprintf(text,sizeof(text),"SD %.2f GB free / %.2f GB used",catalog.free/1e9,(catalog.total-catalog.free)/1e9);
     line(sf,storage,storage.y,catalog.sd?text:"SD unavailable",LS_ATTR_DIM);
     ls_bar(sf,storage,1,storage.x+1,storage.w-2,catalog.total?(float)(catalog.total-catalog.free)/catalog.total:0);
@@ -978,6 +1258,7 @@ static const ls_dab_t DAB = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN };
 #endif
 
 static void draw(tui_surface *sf,tui_rect a) {
+    if(page!=0) planet_aimed=-2;                 /* another page turned the globe: aim it again on the way back */
     if(ls_place_search_active()) { snprintf(hint,sizeof(hint),"%s",ls_place_search_hint());ls_place_search_draw(sf,a);return; }
     snprintf(hint,sizeof(hint),"%s",page==0?"UP/DOWN pick  ENTER manage  A open in MAP  M get maps  S search  O options":
              page==3?"Y confirm  BACK keep":page==2?transfer.state==1?"BACK cancel (asks first)":"A open in MAP  BACK":
@@ -996,21 +1277,26 @@ static void draw(tui_surface *sf,tui_rect a) {
     if(page==2 && transfer.state==0 && !catalog.busy) page=0;
     if(page==4) { picker_draw(sf,a);return; }
     const bool desk=ls_tui_compact();
+    const bool sq0=ls_tui_is_square() && page==0;
     if(desk) tui_fill(sf,a,' ',TUI_ATTR(TUI_WHITE,TUI_BLACK));
-    else
+    else if(!sq0)
     ls_panel_box(sf,a,page==1?"TILES / REGION INFO":page==2?transfer.verifying?"TILES / VERIFY":transfer.receiving?"TILES / RECEIVE":"TILES / TRANSFER":page==3?"TILES / CONFIRM":page==5?"TILES / REGION FILES":"TILES / ON THIS CARD",TUI_CYAN);
     ls_btn_t btn[5]={{.label="BACK",.key='b'},{.label="OPTIONS",.value=page==5?"REGIONS":"TILES",.key='o'},
         {.label="OPEN",.value=page==0?"IN MAP":"SELECTED MAP",.key='a',.dim=page==0?card_sel>=card_n:catalog.busy || !catalog.count || !catalog.region[selected].local_bytes},{.label="SEARCH",.value="PLACES",.key='s'}};
     btn[4]=(ls_btn_t){.label="GET MAPS",.value="WORLD",.key='m'};
     int nb=5;
+    const bool wide_key=a.h>=40 || a.w>=100;     /* GET MAPS across its own row, or with the rest on a square */
     get_maps_key=(tui_rect){0};
     if(page==1) { btn[1]=(ls_btn_t){.label="OPEN",.value="SELECTED MAP",.key='a',.dim=!catalog.count || !catalog.region[selected].local_bytes}; btn[2]=(ls_btn_t){.label="OPTIONS",.value="REGION",.key='o'}; nb=3; }
     if(page==2) { nb=1; btn[0].label="BACK";
         if(transfer.state==2) { btn[1]=(ls_btn_t){.label="OPEN",.value="SELECTED MAP",.key='a',.dim=catalog.busy}; nb=2; } }
     if(page==3) { btn[0].value=confirm==1?"KEEP GOING":"KEEP IT"; btn[1]=(ls_btn_t){.label="CONFIRM",.value=confirm==1?"CANCEL":"DELETE",.key='y'}; nb=2; }
+    no_back=!desk && !wide_key && (page==0 || page==5);
+    if(no_back) { for(int i=1;i<5;i++) btn[i-1]=btn[i]; nb=4; for(int i=0;i<4;i++) btn[i].value=NULL; }   /* a swipe is BACK here */
     int bh=ls_btn_raised_height(a,nb); tui_rect bar=tui_rect_make(a.x+1,a.y+a.h-bh-1,a.w-2,bh);
     tui_rect body=tui_rect_make(a.x+1,a.y+2,a.w-2,a.h-bh-4);
-    if(!desk && (page==0 || page==5)) {
+    if(sq0) body=a;
+    if(!desk && !sq0 && wide_key && (page==0 || page==5)) {
         --nb;
         get_maps_key=tui_rect_make(a.x+2,bar.y-bh,a.w-4,bh);
         body.h-=bh;
@@ -1029,13 +1315,15 @@ static void draw(tui_surface *sf,tui_rect a) {
     }
     /* Chips under the title: the card, how many regions, which map is
        open, and a transfer while one runs - the state before the page. */
-    if(!ls_dui_desk()) {
+    if(!ls_dui_desk() && !sq0) {
         const tui_rect in=tui_rect_make(a.x+1,a.y,a.w-2,a.h);
         char chip[32];int cx=a.x+2;const int cy=a.y+1;
         if(catalog.sd)snprintf(chip,sizeof(chip),"SD %.1f GB FREE",catalog.free/1e9);else snprintf(chip,sizeof(chip),"NO SD");
         cx=ls_radio_chip(sf,in,cx,cy,chip,catalog.sd,catalog.sd?TUI_GREEN:TUI_RED)+1;
-        snprintf(chip,sizeof(chip),"%d %s",catalog.count,catalog.count==1?"REGION":"REGIONS");
-        cx=ls_radio_chip(sf,in,cx,cy,chip,catalog.count>0,TUI_CYAN)+1;
+        if(page!=0) {       /* the card's own page counts what is on it, in words under this */
+            snprintf(chip,sizeof(chip),"%d %s",catalog.count,catalog.count==1?"REGION":"REGIONS");
+            cx=ls_radio_chip(sf,in,cx,cy,chip,catalog.count>0,TUI_CYAN)+1;
+        }
         if(active_file[0])cx=ls_radio_chip(sf,in,cx,cy,"MAP OPEN",true,TUI_YELLOW)+1;
         if(transfer.state==1||transfer.state==2)cx=ls_radio_chip(sf,in,cx,cy,transfer.verifying?"VERIFYING":transfer.receiving?"RECEIVING":"TRANSFER",true,TUI_MAGENTA)+1;
         if(catalog.busy)cx=ls_radio_chip(sf,in,cx,cy,"BUSY",true,TUI_YELLOW)+1;
@@ -1085,6 +1373,9 @@ static void draw(tui_surface *sf,tui_rect a) {
         ls_bar(sf,storage,1,storage.x+1,storage.w-2,catalog.total?(float)(catalog.total-catalog.free)/catalog.total:0);
         LS_SNPRINTF(t_scr_tiles_maps_2f_mb_d, text,sizeof(text),"MAPS %.2f MB  |  %d regions",catalog.maps/1e6,catalog.count); line(sf,storage,storage.y+3,text,INK);
     } else if(page==1 && catalog.count) {
+        /* where it is, beside the facts or under them */
+        if(!desk && body.w>90) { globe(sf,tui_rect_make(body.x+body.w/2,body.y,body.w/2,body.h),catalog.region[selected].status==1?1:0); body.w=body.w/2-1; }
+        else if(!desk && body.h>=44) { globe(sf,tui_rect_make(body.x,body.y+body.h-22,body.w,22),catalog.region[selected].status==1?1:0); body.h-=23; }
         ls_tile_region *r=&catalog.region[selected]; int y=body.y-info_scroll; char text[200];
         line(sf,body,y++,r->name,INK); line(sf,body,y++,STATES[r->status],r->status==1?GOOD:LS_ATTR_DIM); y++;
         line(sf,body,y++,r->verified?"SHA256 verified":"SHA256 unverified",r->verified?GOOD:LS_ATTR_DIM);
@@ -1131,7 +1422,7 @@ static void draw(tui_surface *sf,tui_rect a) {
         else LS_SNPUTS(t_scr_tiles_waiting_for_bytes, text, sizeof(text), "Waiting for bytes...");
         line(sf,details,y++,text,INK);
         snprintf(text,sizeof(text),"%llu bytes",(unsigned long long)transfer.bytes); line(sf,details,y++,text,LS_ATTR_DIM);
-        line(sf,details,y++,transfer.message[0]?transfer.message:"BACK to cancel (confirmation)",transfer.state==3?ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
+        line(sf,details,y++,transfer.message,transfer.state==3?ls_ink(LS_INK_BAD, TUI_ATTR(TUI_RED|TUI_BRIGHT,TUI_BLACK)):LS_ATTR_DIM);
         if(transfer.total && y<details.y+details.h) {
             int w=details.w-2,lit=(int)(progress*w);
             for(int i=0;i<w;i++) tui_put_char(sf,details,details.x+1+i,y,i<lit?'#':'.',i<lit?GOOD:LS_ATTR_FAINT);
@@ -1145,9 +1436,18 @@ static void draw(tui_surface *sf,tui_rect a) {
         }
 
     } else if(page==3) {
-        line(sf,body,body.y+3,confirm==1?"Cancel this transfer?":"Delete this region and its partial file?",INK);
-        line(sf,body,body.y+5,confirm==1?"Cancelled transfers remove their partial file.":"This removes the files from the SD card.",LS_ATTR_DIM);
-        if(catalog.count) line(sf,body,body.y+7,catalog.region[selected].name,LS_ATTR_DIM);
+        /* the region on its globe, filled as far as it has come, over the question */
+        const float got=confirm==1?transfer.total?(float)transfer.bytes/transfer.total:0:1;
+        tui_rect q=body;
+        if(!desk && body.w>90) { globe(sf,tui_rect_make(body.x,body.y,body.w/2,body.h),got>1?1:got); q.x+=body.w/2+1; q.w-=body.w/2+1; }
+        else if(!desk && body.h>=16) { const int gh=body.h-9<24?body.h-9:24; globe(sf,tui_rect_make(body.x,body.y+1,body.w,gh),got>1?1:got); q.y+=gh+1; q.h-=gh+1; }
+        const char *name=confirm==1&&transfer.file[0]?transfer.file:catalog.count?catalog.region[selected].name:"";
+        char text[64];
+        line(sf,q,q.y+2,name,INK);
+        const double mb=(confirm==1?transfer.bytes:catalog.count?catalog.region[selected].local_bytes:0)/1e6;
+        snprintf(text,sizeof(text),confirm==1?"%.1f MB here":"%.1f MB on the card",mb);
+        line(sf,q,q.y+4,text,TUI_ATTR(TUI_WHITE|TUI_BRIGHT,TUI_BLACK));
+        line(sf,q,q.y+5,confirm==1?"Cancelling removes it.":"Deleting removes the files.",ls_ink(LS_INK_WARN,TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK)));
     }
 #if LS_TUI_HAS_COMPACT
     if(ls_dui_desk()) {
@@ -1174,7 +1474,7 @@ static void draw(tui_surface *sf,tui_rect a) {
 static bool key(ls_tk_t k,char ch) {
     if(ls_place_search_active())return ls_place_search_key(k,ch);
 #if LS_TUI_HAS_COMPACT
-    if(ls_dui_desk() && ls_dab_key(&DAB,k,ch)) return true;
+    if(ls_tui_compact() && ls_dab_key(&DAB,k,ch)) return true;
 #endif
     if(page==4)return picker_key(k,ch);
     if(k==LS_TK_CHAR && ch=='s') { ls_place_search_open(false);return true; }
@@ -1212,7 +1512,7 @@ static bool key(ls_tk_t k,char ch) {
     if(k==LS_TK_TAB) { focus=focus<0?0:-1; return true; }
     if(focus>=0 && ls_btn_navigate(k,&slot,&focus,false)) return true;
     if(k==LS_TK_ENTER) {
-        if(focus>=0) { const char *keys=page==0||page==5?"boasm":page==1?"bao":page==3?"by":"ba"; if(focus<(int)strlen(keys)) return key(LS_TK_CHAR,keys[focus]); }
+        if(focus>=0) { const char *keys=page==0||page==5?&"boasm"[no_back]:page==1?"bao":page==3?"by":"ba"; if(focus<(int)strlen(keys)) return key(LS_TK_CHAR,keys[focus]); }
         else if(page==0) card_manage();
         else if(page==5 && catalog.count) { page=1; info_from=5; info_scroll=0; }
         return true;
@@ -1225,10 +1525,18 @@ static bool touch(int col,int row) {
     if(ls_tui_compact() && ls_dab_touch(&DAB,col,row)) return true;
 #endif
     if(page==4)return picker_touch(col,row);
-    if(tui_rect_contains(get_maps_key,col,row))return key(LS_TK_CHAR,'m');
+    if(ls_btn_in_bar(get_maps_key,LS_BTN_SLOT_WATERFALL,col,row))return key(LS_TK_CHAR,'m');
     int b=ls_btn_hit(col,row);
     if(b>=0 && page==0 && ls_tui_compact()) b++;          /* the desk's first page has no BACK */
-    if(b>=0) { const char *keys=page==0||page==5?"boasm":page==1?"bao":page==3?"by":"ba"; if(b<(int)strlen(keys)) key(LS_TK_CHAR,keys[b]); return true; }
+    if(b>=0) { const char *keys=page==0||page==5?&"boasm"[no_back]:page==1?"bao":page==3?"by":"ba"; if(b<(int)strlen(keys)) key(LS_TK_CHAR,keys[b]); return true; }
+#if LS_HAS_SLIDES
+    if(page==0 && ls_tui_is_square() && sq_k[0].label && card_row_h==3) {
+        const int id=ls_sq_keys_hit(sq_keys_at,sq_k,3,col,row);
+        if(id>=0) return key(LS_TK_CHAR,(char)id);
+        const int tab=sq_tab_hit(sq_tab,2,col,row);
+        if(tab>=0) { sq_globe=tab==1; return true; }
+    }
+#endif
     if(page==0 && card_server_row>=0 && row==card_server_row) { card_use_live_server(); return true; }
     if(page==0 && card_update_row>=0 && row==card_update_row) { card_update_all(); return true; }
     if(page==0 && card_n>card_visible && row==card_area.y+card_area.h && col>=card_area.x) {
@@ -1237,6 +1545,7 @@ static bool touch(int col,int row) {
         if(card_first<0) card_first=0;
         card_sel=card_first; return true;
     }
+    if(page==0 && planet_touch(col,row)) return true;
     if(page==0 && tui_rect_contains(card_area,col,row)) {
         const int i=card_first+(row-card_area.y)/card_row_h; if(i<card_n) { card_sel=i; card_manage(); } return true;
     }
@@ -1252,4 +1561,17 @@ static bool touch(int col,int row) {
     if(page==1 && info_max) return key(row<content_area.y+content_area.h/2?LS_TK_UP:LS_TK_DOWN,0);
     return true;
 }
-const ls_tui_screen_t ls_scr_tiles={.name="TILES",.hint=hint,.enter=enter,.leave=ls_place_search_close,.draw=draw,.key=key,.touch=touch};
+/* Sideways is the next page of what is on the card. */
+static bool swipe(int dx,int dy,int col,int row)
+{
+    (void)dy;(void)col;(void)row;
+#if LS_HAS_SLIDES
+    if(dx && page==0 && sq_tab[1].w && (sq_globe || card_n<=card_visible)) {      /* a finger on the globe turns it */
+        if(!sq_globe || !tui_rect_contains(planet,col,row)) sq_globe=!sq_globe;
+        return true;
+    }
+#endif
+    if(!dx || card_n<=card_visible || card_area.w<1) return false;
+    return touch(dx<0?card_area.x+card_area.w-1:card_area.x,card_area.y+card_area.h);
+}
+const ls_tui_screen_t ls_scr_tiles={.swipe=swipe,.name="TILES",.hint=hint,.enter=enter,.leave=ls_place_search_close,.draw=draw,.key=key,.touch=touch};

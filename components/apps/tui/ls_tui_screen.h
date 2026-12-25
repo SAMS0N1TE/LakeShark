@@ -62,6 +62,12 @@ typedef struct ls_tui_screen_s {
        and hit-tests the same rects it drew. */
     bool (*touch)(int col, int row);
 
+    /* A square face: a finger that crossed the app and lifted, in cells, dx
+       right and dy down, with the cell it began on. Only the longer way is
+       given, the other is 0. Not called for the edge sheets, nor for a tap.
+       Sideways is the app's own next (left) and previous (right). */
+    bool (*swipe)(int dx, int dy, int col, int row);
+
     /* Which receiver this screen needs running, by the name the firmware's mode table uses: "P25", "ADS-B", "FM", "REC". */
 
     const char *radio;
@@ -70,8 +76,13 @@ typedef struct ls_tui_screen_s {
        reservation is released on leave). Two such screens can diff across
        a switch; direct framebuffer writers retain the full repaint. */
     bool diff_switch;
+    bool hint_in_help;       /* the hint is for HELP alone, not the footer */
     bool wheel;              /* takes LS_TK_WHEEL_* rather than UP/DOWN for the mouse wheel */
 } ls_tui_screen_t;
+
+/* Another word than its name in the bar for the open screen, from its own
+   draw; NULL, or another screen, brings the name back. A literal. */
+void ls_tui_screen_title(const char *word);
 
 /* Registration is by pointer and the descriptor must outlive the program -
    these are static tables, not allocations. Returns the index, or -1 if full. */
@@ -100,7 +111,20 @@ typedef struct {
 int ls_tui_transitions(ls_tui_transition_t out[8]);
 void ls_tui_transition_present(uint32_t present_us, int cells, uint32_t sync_us);
 
+/* Slide controls (ls_slide.h): press a key of the app's deck by its row; the
+   screen showing; and whether something covers it or has it locked. */
+bool ls_tui_router_deck(int row);
+const ls_tui_screen_t *ls_tui_screen_now(void);
+bool ls_tui_router_over(void);
+/* The current screen and its chrome, no overlay, into any surface. */
+void ls_tui_router_page(tui_surface *sf);
+
 void ls_tui_screen_show(int index);
+/* The row of tabs off the glass; whoever asks has them somewhere else. */
+void ls_tui_screen_hide_tabs(bool hide);
+/* Told which screen is about to open, before the open one leaves and the new
+   one asks for its memory. */
+void ls_tui_screen_on_move(void (*fn)(const ls_tui_screen_t *to));
 /* The same, made at the start of the next frame's draw: for a switch asked
    from inside the screen that would leave (an SD app's callback, through
    lap_action), so that screen is not closed while its own code runs. */
@@ -116,6 +140,11 @@ void ls_tui_screen_set_bare(bool on);
 /* Bare and no status or hint row either: every cell to the screen. */
 void ls_tui_screen_set_full(bool on);
 bool ls_tui_screen_is_full(void);
+/* After set_full: a full screen that is only looked at, so the slide sheets
+   keep the reach they have in any app. Without it a full screen is a game and
+   keeps all but a thin edge. Goes when full does. */
+void ls_tui_screen_keep_edges(void);
+bool ls_tui_screen_owns_edges(void);
 bool ls_tui_screen_is_bare(void);
 
 /* "Run this receiver", or NULL for "nothing here needs one". */
@@ -171,8 +200,12 @@ const char *ls_tui_status_clock(void);
 /* Feed a key. The active screen sees it first; the router handles what is
    left over. Returns true when anything consumed it. */
 bool ls_tui_router_key(ls_tk_t key, char ch);
+/* Something lying over the app that keys go to first: true took it. */
+void ls_tui_over_key_set(bool (*fn)(ls_tk_t key));
 
 bool ls_tui_router_touch(int col, int row);
+/* A finished drag, start and end in grid pixels (ls_tui_touch_drags). */
+bool ls_tui_router_drag(int x0, int y0, int x1, int y1);
 
 /* Pocket lock, inside any app: the app keeps running and drawing, but
    touch (taps, drags, a store app's own touch) does nothing. A tap shows an
@@ -192,6 +225,8 @@ void ls_tui_screen_set_tab_count(int n);
 /* Name the strip's destinations outright. */
 
 void ls_tui_screen_set_tabs(const int *indices, int n);
+/* The screen a place on the strip opens, -1 past its end. */
+int ls_tui_screen_tab(int slot);
 
 /* Where a registered screen sits in the register, or -1. The tab list is
    written in screen indices and everything else names apps; this is how a
@@ -218,6 +253,11 @@ bool ls_tui_keyboard_mode(void);
    the rotation lives in the display layer, which this component deliberately
    knows nothing about. F11 lands here; took the status-row tap out. */
 void ls_tui_screen_set_rotate_cb(void (*cb)(void));
+
+/* F8, where it is not a tab: the keyboard light, the same step as
+   SET > POWER > Keyboard light. The board's UI sets it; unset, F8 stays a
+   tab key and nothing else. */
+void ls_tui_screen_set_keylight_cb(void (*cb)(void));
 
 /*"Stop the session and start it again."
 

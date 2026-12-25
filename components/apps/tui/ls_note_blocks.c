@@ -73,6 +73,10 @@ size_t ls_note_fmt_sensors(char *out, size_t cap, float ax, float ay, float az,
 {
     char bat[20] = "";
     if (isfinite(battery_v) && battery_v > 0) snprintf(bat, sizeof(bat), "  battery %.2f V", battery_v);
+    if (!isfinite(field_ut)) {              /* no magnetometer: say nothing of it */
+        const int n = snprintf(out, cap, "> SENSORS accel %+.2f %+.2f %+.2f g  %.0f C%s\n", ax, ay, az, temp_c, bat);
+        return done(out, cap, n);
+    }
     return done(out, cap, LS_SNPRINTF(t_ls_note_blocks_sensors_accel_2f_2f, out, cap,
         "> SENSORS accel %+.2f %+.2f %+.2f g  field %.0f uT  %.0f C%s\n",
         ax, ay, az, field_ut, temp_c, bat));
@@ -106,6 +110,7 @@ size_t ls_note_live_radio(char *out, size_t cap, const char *group)
     for (int i = 0; i < ls_value_count() && n < cap; i++) {
         const char *name = ls_value_name(i);
         if (!name || strncmp(name, group, prefix) || name[prefix] != '.') continue;
+        if (strchr(name + prefix + 1, '.')) continue;           /* geo.enabled, pack.state: the app's own switches */
         ls_val_t v; const char *unit = NULL;
         if (!ls_value_read(name, &v, &unit)) continue;
         char text[48];

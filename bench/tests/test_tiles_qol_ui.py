@@ -28,31 +28,56 @@ def grid(name, *args, **env):
 
 many = {"LSSIM_CARTO_DIR": str(sd)}
 
-# Landscape: the idle maps panel sits beside the card list.
+def at(g, text):
+    """COL:ROW inside `text` where the page shows it."""
+    ln = next(ln for ln in g.splitlines() if text in ln and ln[:3].strip().isdigit())
+    return "%d:%d" % (ln.index(text) - 4 + 2, int(ln[:3]))
+
+
+# Sideways: the maps panel and the globe beside the card list, no pager for a list that fits.
 g = grid("land", "-l")
-assert "MAPS READY" in g and "Coastal Maine" in g and " of 5" not in g, g
+assert "MAPS READY" in g and "Vermont" in g and " of 5" not in g, g
 row = next(ln for ln in g.splitlines() if "MAPS READY" in ln)
 assert "ON THIS CARD" in row, row
-print("PASS landscape lists every region beside the maps panel")
+assert "MAPS " in g and "FREE " in g and "[#" in g, g
+print("PASS sideways lists every region beside the maps panel")
 
 # A longer list pages with PREV and NEXT taps.
 g = grid("many-land", "-l", **many)
-assert "< PREV" in g and "1-5 of 17" in g and "NEXT >" in g, g
-g = grid("many-next-land", "-l", "-x", "110:16", **many)
-assert "6-10 of 17" in g and "Place 04" in g, g
-g = grid("many-next", "-x", "44:50", **many)
-assert "2-17 of 17" in g and "Coastal Maine" in g, g
+assert "< PREV" in g and "1-6 of 17" in g and "NEXT >" in g, g
+g = grid("many-next-land", "-l", "-x", at(g, "NEXT >"), **many)
+assert "7-12 of 17" in g and "Place 04" in g, g
+g = grid("many", **many)
+assert "of 17" in g, g
+first = next(ln for ln in g.splitlines() if "of 17" in ln)
+g = grid("many-next", "-x", at(g, "NEXT >"), **many)
+assert "17 of 17" in g and first not in g, g
 print("PASS ON THIS CARD pages by touch")
 
-# Each page's key row names its own keys; BACK on a question says what it keeps.
+# A file older than the server's is said in the panel too upright.
+for name, args in (("old-port", ()),):
+    g = grid(name, *args)
+    assert "older than the server" in g, (name, g)
+    assert "all match the server" not in g and "Every region matches" not in g, (name, g)
+print("PASS an older file is not called up to date")
+
+# The square has its own list: how much of each region is here, and which file is an older one.
+g = grid("square", "--corep4x")
+for word in ("GB free", "5 regions", "Vermont", "3 of 7", "all of it", ", on the card", ", an older one"):
+    assert word in g, (word, g)
+g = grid("square-keys", "--corep4x", "-x", "`k")
+for word in ("OPEN", "SEARCH", "GET MAPS", "OPTIONS"):
+    assert "sheet: " + word in g, (word, g)
+print("PASS the square holds the list, the card's room")
+
+# A question names the region and how much of it is there; the keys say what each does.
 g = grid("confirm-land", "-l", "-x", "+b", LSSIM_TILES="download35")
-assert "Y confirm  BACK keep" in g and "KEEP GOING" in g and "M states" not in g, g
+assert "KEEP GOING" in g and "6.3 MB here" in g and "M states" not in g, g
 g = grid("transfer-land", "-l", LSSIM_TILES="download35")
-assert "BACK cancel (asks first)" in g, g
+assert "6.30 / 18.00 MB" in g and "BACK to cancel" not in g, g
 g = grid("info-land", "-l", LSSIM_TILES="info")
-assert "UP/DOWN scroll" in g, g
-assert "O options" in grid("card-land", "-l")
-print("PASS key rows and KEEP GOING")
+assert "SHA256 verified" in g, g
+print("PASS the transfer, its question and the region page")
 
 # BACK on a place's delete question returns to INSTALLED.
 g = grid("delete-land", "-l", "-x", "+s,@f2,@f2", **many)

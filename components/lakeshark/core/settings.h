@@ -90,6 +90,9 @@ uint32_t settings_get_saver(void);
 void     settings_set_saver(uint32_t id_hash);
 int      settings_get_saver_after(void);
 void     settings_set_saver_after(int seconds);
+/* SETTINGS > SCROLL (ls_slide_ui.c packs it); 0 is as shipped. */
+uint32_t settings_get_swipe(void);
+void     settings_set_swipe(uint32_t v);
 /* The screen lock's record (ls_lock.c): one blob, so the length, salt and
    hash can never be half written. set writes it through to flash before it
    returns and says whether it stuck. */
@@ -240,6 +243,9 @@ void settings_set_fm_hf(uint32_t packed);
    words them (checked by fm_hf_unpack_rx); `fallback` when none was saved. */
 uint64_t settings_get_fm_rx(uint64_t fallback);
 void settings_set_fm_rx(uint64_t packed);
+/* A receiver memory's two words (fm_memory.c packs them); 0 when empty. */
+uint64_t settings_get_fm_memory(int slot, int word);
+void settings_set_fm_memory(int slot, int word, uint64_t packed);
 /* FM broadcast/listening options as fm_bcast.c packs them; `fallback`
    when none was saved. */
 uint32_t settings_get_fm_bcast(uint32_t fallback);
@@ -384,12 +390,18 @@ bool     settings_set_p25_skip_encrypted(bool enabled);
 /* DMR Basic Privacy key, 0..255; 0 is off. */
 uint8_t  settings_get_dmr_bp_key(void);
 bool     settings_set_dmr_bp_key(uint8_t key);
+/* The DMR page's VOICE switch and its "play encrypted" option. Both off until
+   switched on, then kept across restarts. */
+bool     settings_get_dmr_voice(void);
+bool     settings_set_dmr_voice(bool on);
+bool     settings_get_dmr_hear_encrypted(void);
+bool     settings_set_dmr_hear_encrypted(bool on);
 /* Phase II grant following: off until switched on, then kept across restarts. */
 bool     settings_get_p25_phase2_follow(void);
 bool     settings_set_p25_phase2_follow(bool enabled);
 uint32_t settings_get_p25_encrypted_skip_ms(void);
 bool     settings_set_p25_encrypted_skip_ms(uint32_t ms);
-/* Measured on Manatee-Sarasota: the next over comes at 250-500 ms (re-key)
+/* Measured on one busy system: the next over comes at 250-500 ms (re-key)
  * or 1-1.5 s (reply); 1.5 s catches both. */
 #define P25_FOLLOW_LINGER_DEFAULT_MS 1500u
 #define P25_FOLLOW_LINGER_MAX_MS     5000u

@@ -94,6 +94,18 @@ static size_t build_bits_raw(uint32_t ric, int func,
     push_word(bits, &n, bits_cap, FSC);
     for (int i = 0; i < 16; i++) push_word(bits, &n, bits_cap, words[i]);
 
+    /* A page longer than its batch goes on in the next, after the sync. */
+    while (consumed < n_msg_bits) {
+        push_word(bits, &n, bits_cap, FSC);
+        for (int i = 0; i < 16; i++) {
+            if (consumed >= n_msg_bits) { push_word(bits, &n, bits_cap, IDLE); continue; }
+            uint32_t data20 = 0;
+            for (int b = 0; b < 20; b++, consumed++)
+                data20 = (data20 << 1) | (consumed < n_msg_bits ? msg_bits[consumed] : 0);
+            push_word(bits, &n, bits_cap, pocsag_encode_message(data20));
+        }
+    }
+
     push_word(bits, &n, bits_cap, FSC);
     for (int i = 0; i < 16; i++) push_word(bits, &n, bits_cap, IDLE);
 

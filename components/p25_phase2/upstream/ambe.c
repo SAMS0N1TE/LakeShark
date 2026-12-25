@@ -23,8 +23,11 @@
 #include "ambe3600x2400_const.h"
 
 static int
-ls_p2_mbe_dequantizeAmbeParms (ls_p2_mbe_parms* cur_mp, ls_p2_mbe_parms* prev_mp, ls_p2_mbe_errs* errs, const int *b, int dstar)
+ls_p2_mbe_dequantizeAmbeParms (ls_p2_mbe_parms* cur_mp, ls_p2_mbe_parms* prev_mp, ls_p2_mbe_errs* errs, const int *b)
 {
+  /* D-STAR's 3600x2400 speech: no receiver here calls for it, and a branch the
+     compiler can see is never taken leaves its 11 KB of tables out of the image. */
+  enum { dstar = 0 };
 
   int ji, i, j, k, l, L, m, am, ak;
   int intkl[57];
@@ -467,13 +470,6 @@ ls_p2_mbe_dequantizeAmbeTone(ls_p2_mbe_tone* tone, ls_p2_mbe_errs* errs, const i
 }
 
 int
-ls_p2_mbe_dequantizeAmbe2400Parms (ls_p2_mbe_parms* cur_mp, ls_p2_mbe_parms* prev_mp, ls_p2_mbe_errs* errs, const int *b){
-	int dstar = 1;
-	return (ls_p2_mbe_dequantizeAmbeParms (cur_mp, prev_mp, errs, b, dstar));
-}
-
-int
 ls_p2_mbe_dequantizeAmbe2250Parms (ls_p2_mbe_parms* cur_mp, ls_p2_mbe_parms* prev_mp, ls_p2_mbe_errs* errs, const int *b){
-	int dstar = 0;
-	return (ls_p2_mbe_dequantizeAmbeParms (cur_mp, prev_mp, errs, b, dstar));
+	return (ls_p2_mbe_dequantizeAmbeParms (cur_mp, prev_mp, errs, b));
 }

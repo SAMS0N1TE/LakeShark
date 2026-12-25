@@ -55,13 +55,13 @@ static EXT_RAM_BSS_ATTR int s_nrow, s_n, s_sel;
 static EXT_RAM_BSS_ATTR uint16_t s_sel_tg, s_now_tg;
 static EXT_RAM_BSS_ATTR int64_t s_read_us, s_said_us;
 static EXT_RAM_BSS_ATTR uint32_t s_now_ms, s_shown;
-static EXT_RAM_BSS_ATTR bool s_have, s_on_air, s_desc, s_free, s_classic, s_find_focus, s_show_card, s_show_health, s_only_heard;
+static EXT_RAM_BSS_ATTR bool s_have, s_on_air, s_desc, s_free, s_classic, s_find_focus, s_show_card, s_show_health, s_show_talk, s_only_heard;
 static EXT_RAM_BSS_ATTR int s_sort;
 static EXT_RAM_BSS_ATTR ls_dui_edit_t s_find;
 static EXT_RAM_BSS_ATTR ls_dui_table_t s_t;
 static EXT_RAM_BSS_ATTR ls_dui_menu_t s_menu;
 static EXT_RAM_BSS_ATTR ls_dui_hits_t s_hits;
-static EXT_RAM_BSS_ATTR tui_rect s_area, s_r_menu, s_r_tools, s_r_table, s_r_card, s_r_health, s_r_status, s_r_find, s_r_tabs;
+static EXT_RAM_BSS_ATTR tui_rect s_area, s_r_menu, s_r_tools, s_r_table, s_r_card, s_r_health, s_r_talk, s_talk_in, s_r_status, s_r_find, s_r_tabs;
 tui_rect ls_p25_desk_tabs(void) { return s_r_tabs; }
 static bool s_drawn;            /* the last draw laid the table out */
 static EXT_RAM_BSS_ATTR int16_t s_bar_x[6];
@@ -81,7 +81,7 @@ static const ls_dui_col_t COLS[LS_PT__COUNT] = {
 
 enum {
     C_FOLLOW, C_HOLD, C_LOCK, C_ALLOW, C_ALLOW_ONLY, C_SKIP_ENC, C_FIND, C_EXPORT, C_CLEAR_TABLE, C_ONLY_HEARD,
-    C_RADIO, C_OPTIONS, C_CALLS, C_PROFILE, C_CLASSIC, C_PANE_CARD, C_PANE_HEALTH, C_COPY_TG, C_COPY_CHAN, C_COPY_ROW,
+    C_RADIO, C_OPTIONS, C_CALLS, C_PROFILE, C_CLASSIC, C_PANE_CARD, C_PANE_HEALTH, C_PANE_TALK, C_COPY_TG, C_COPY_CHAN, C_COPY_ROW,
     C_VIEW_WF, C_VIEW_SCAN, C_VIEW_DMR, C_HERE,
     C_COL = 100, C_SORT = 120,
 };
@@ -211,6 +211,7 @@ static void build_menu(int which)
         ls_dui_menu_rule(&s_menu);
         ls_dui_menu_item(&s_menu, "Now playing", NULL, C_PANE_CARD, s_show_card ? LS_DUI_CHECK : 0);
         ls_dui_menu_item(&s_menu, "Receiver health", NULL, C_PANE_HEALTH, s_show_health ? LS_DUI_CHECK : 0);
+        ls_dui_menu_item(&s_menu, "Who talked", NULL, C_PANE_TALK, s_show_talk ? LS_DUI_CHECK : 0);
         ls_dui_menu_rule(&s_menu);
         ls_dui_menu_item(&s_menu, "Receiver view (the dial)", "Ctrl+L", C_CLASSIC, 0);
         ls_dui_menu_item(&s_menu, "Waterfall", "2", C_VIEW_WF, 0);
@@ -355,6 +356,7 @@ static void run(int cmd)
     case C_CLASSIC: s_classic = true; s_menu.pop.open = false; break;
     case C_PANE_CARD: s_show_card = !s_show_card; break;
     case C_PANE_HEALTH: s_show_health = !s_show_health; break;
+    case C_PANE_TALK: s_show_talk = !s_show_talk; break;
     case C_COPY_TG: if (tg) { snprintf(text, sizeof(text), "%u", tg); copy(text); } break;
     case C_COPY_CHAN: if (r && r->heard && r->hz) { snprintf(text, sizeof(text), "%.4f", (double)r->hz / 1e6); copy(text); } break;
     case C_COPY_ROW: if (r) { ls_p25d_csv(r, s_now_ms, text, sizeof(text)); copy(text); } break;
@@ -376,15 +378,23 @@ static void layout(tui_rect a)
     s_r_status = tui_rect_make(0, -1, 0, 0);
     const tui_rect body = tui_rect_make(a.x + 1, y, a.w - 2, a.y + a.h - y);   /* a cell clear of the frame */
     int rw = 0;
-    if ((s_show_card || s_show_health) && a.w >= 100) { rw = a.w * 2 / 5; if (rw > 72) rw = 72; if (rw < 44) rw = 44; }
-    s_r_card = s_r_health = none;
+    if ((s_show_card || s_show_health || s_show_talk) && a.w >= 100) { rw = a.w * 2 / 5; if (rw > 72) rw = 72; if (rw < 44) rw = 44; }
+    s_r_card = s_r_health = s_r_talk = none;
     int th = body.h;
     if (rw) {
         const int rx = body.x + body.w - rw;
         const int ch = s_show_card && body.h >= 12 ? 12 : 0;
         if (ch) s_r_card = tui_rect_make(rx, body.y, rw, ch);
-        if (s_show_health && body.h - ch >= 6) s_r_health = tui_rect_make(rx, body.y + ch, rw, body.h - ch);
-        if (!ch && !s_r_health.h) rw = 0;
+        /* Health keeps the rows it fills; who talked has the rest. */
+        const int hh = rw >= 50 ? 6 : 9;
+        int left = body.h - ch;
+        const bool talk = s_show_talk && left >= (s_show_health ? hh : 0) + 10;
+        if (s_show_health && left >= 6) {
+            s_r_health = tui_rect_make(rx, body.y + ch, rw, talk ? hh : left);
+            left -= s_r_health.h;
+        }
+        if (talk) s_r_talk = tui_rect_make(rx, body.y + body.h - left, rw, left);
+        if (!ch && !s_r_health.h && !talk) rw = 0;
         else rw--;                      /* the table and the column share the line between them */
     } else if (s_show_card && body.h >= 22) {
         /* No room beside: the call under the table. */
@@ -553,6 +563,10 @@ void ls_p25_desk_draw(tui_surface *sf, tui_rect a)
         LS_DF_ART(sf, in, p25_calls_live_card(sf, in));   /* the call card is art for the black screen: its own glass */
     }
     if (s_r_health.h) ls_scr_p25_health(sf, s_r_health);
+    if (s_r_talk.h) {
+        s_talk_in = ls_dui_pane(sf, s_r_talk, "WHO TALKED", NULL, HUE, false);
+        LS_DF_ART(sf, s_talk_in, ls_scr_p25_talk(sf, s_talk_in));
+    }
     draw_status(sf);
 }
 
@@ -666,6 +680,14 @@ bool ls_p25_desk_touch(int col, int row)
     const int cmd = ls_dui_hits_at(&s_hits, col, row);
     if (cmd >= 0) { run(cmd); return true; }
     s_find_focus = false;
+    if (s_r_talk.h && tui_rect_contains(s_r_talk, col, row)) {
+        /* A talkgroup picked in the lanes is the one chosen in the table. */
+        if (ls_scr_p25_talk_touch(col, row)) {
+            const uint32_t tg = ls_scr_p25_talk_tg();
+            for (int k = 0; tg && k < s_n; k++) if (at(k)->tg == tg) { move_to(k); break; }
+        }
+        return true;
+    }
     int what = 0;
     switch (ls_dui_table_hit(&s_t, LS_PT__COUNT, col, row, &what)) {
     case LS_DUI_T_HEAD: run(C_SORT + what); break;
@@ -725,7 +747,7 @@ void ls_p25_desk_enter(void)
         ls_dui_edit_set(&s_find, "", 16);
         s_sort = LS_PT_LAST;
         s_shown = (1u << LS_PT__COUNT) - 1;
-        s_show_card = s_show_health = true;
+        s_show_card = s_show_health = s_show_talk = true;
     }
 }
 

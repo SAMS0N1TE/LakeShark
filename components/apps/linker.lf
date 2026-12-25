@@ -31,3 +31,18 @@ entries:
         pager_iq_radio (default)
     else:
         * (default)
+
+# LS_PLAIN_STATIC (lakeshark/core/ls_mem_plain.h): the variables that hold no address, in one row.
+[sections:ls_plain_statics]
+entries:
+    .ls_plain_statics+
+
+[scheme:ls_plain_statics_default]
+entries:
+    ls_plain_statics -> flash_rodata
+
+[mapping:ls_plain_statics]
+archive: *
+entries:
+    * (ls_plain_statics_default);
+        ls_plain_statics -> flash_rodata KEEP() SURROUND(ls_plain_statics)

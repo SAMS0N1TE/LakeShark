@@ -164,8 +164,22 @@ enum { LR20XX_MODE_SLEEP = 0, LR20XX_MODE_STBY_RC = 1, LR20XX_MODE_STBY_XOSC = 2
 /* Synthesiser range (Table 3-8) and the point where the HF input takes over
    (RFI_LF is specified 150-960 MHz, RFI_HF 1500-2500 MHz; the datasheet says
    using either path outside its range is "not forbidden"). */
-#define LR20XX_FREQ_MIN_HZ         104000000u   /* measured, ls_lora.h */
+#define LR20XX_FREQ_MIN_HZ         84000000u    /* measured, ls_lora.h */
 #define LR20XX_FREQ_MAX_HZ         2740000000u
+/* SetRfFrequency refuses anything lower (ROM 1.24). Below it the driver asks
+   for this frequency, which leaves the divider at 32 where the low end needs
+   it, and writes the frequency word itself. SetRxPath writes the ROM's word
+   back, so ours goes out last, right before each SetRx. */
+#define LR20XX_ROM_TUNE_MIN_HZ     100000000u
+/* On-chip programs and the chip's own scans tune and start the receiver
+   themselves, past the driver, so they stay above this. */
+#define LR20XX_CHIP_RX_MIN_HZ      104000000u
+#define LR20XX_REG_SYNTH_STATUS    0xF40138u    /* bit 31 = locked, in Rx */
+#define LR20XX_REG_SYNTH_WORD      0xF40144u    /* MHz x 2^20 */
+/* The lowest 4 MHz cell CalibFE takes; lower tunes use it. */
+#define LR20XX_CALIB_FE_MIN_HZ     104000000u
+/* Transmit starts at 104 MHz on an unlocked build, lower was not tested. */
+#define LR20XX_TX_UNLOCKED_MIN_HZ  104000000u
 /* Transmit starts where the LF PA and its matching are specified. Tuning
    below it is receive only. */
 #define LR20XX_TX_FREQ_MIN_HZ      150000000u
@@ -450,6 +464,16 @@ typedef struct {
 } lr20xx_chip_sweep_cfg_t;
 /* RSSI in dBm for every point into dbm[]; out->frames is the points done. */
 esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20xx_chip_result_t *out);
+/* The next ls_lora_scan_begin draws its band from the chip's own FFT, 8 MHz at
+   a look (lr_wide.h), instead of sweeping RSSI point by point: a view for
+   bands of 5 to 88 MHz, for a caller that shows levels over the noise and not
+   in dBm (they are about right only). Anything else is swept as before, and so
+   is the rest of the boot once the chip refuses. Off again after use. */
+void lr20xx_scan_wide(bool on);
+bool lr20xx_scan_is_wide(void);
+/* How long a frequency goes unheard between two looks, lately: what is
+   shorter on the air can be missed. */
+uint32_t lr20xx_scan_wide_gap_ms(void);
 /* Many LoRa channels on one radio (lr2021-re's scan.bin): the chip hops the
  * table with CAD and parks on the first real preamble. The caller pauses the
  * mesh first; the radio lock is free between polls. Up to 32 channels, one
@@ -677,6 +701,7 @@ typedef struct {
     float   snr_db;
     uint8_t detector, cr, length;
     int32_t fei_hz;
+    bool    crc;             /* the header says the packet carries a checksum */
 } lr20xx_lora_pkt_status_t;
 esp_err_t lr20xx_get_lora_packet_status(lr20xx_lora_pkt_status_t *out);
 esp_err_t lr20xx_get_rx_pkt_length(uint16_t *len);
@@ -813,8 +838,8 @@ esp_err_t lr20xx_exp_end(void);
 
 typedef struct {
     int64_t timestamp_us;           /* RX done observed, microseconds since boot */
-    int16_t rssi_half_dbm;
-    uint8_t lqi_quarter_db;
+    int16_t rssi_half_dbm;          /* 0: not measured. The chip keeps the level */
+    uint8_t lqi_quarter_db;         /* of the newest frame only, not of one an ACK overtook */
     uint8_t channel, length;
     bool fcs_ok;
     uint8_t psdu[127];              /* PHR excluded, received FCS included */

@@ -52,6 +52,10 @@ void lap_immersive(bool b) { (void)b; }
 void lap_exit(void) {}
 void lap_hold_rotation(bool b) { (void)b; }
 void lap_keep_awake(bool b) { (void)b; }
+int lap_aircraft(lap_aircraft_t *o, int max) { (void)o; (void)max; return 0; }
+bool lap_mesh_self(lap_mesh_self_t *o) { (void)o; return false; }
+int lap_mesh_nodes(lap_mesh_node_t *o, int max) { (void)o; (void)max; return 0; }
+void lap_time(lap_time_t *t) { memset(t, 0, sizeof(*t)); }
 static lap_touch_t finger;
 bool lap_touch(lap_touch_t *t) { *t = finger; return finger.down; }
 bool lap_motion(lap_motion_t *m) { (void)m; return false; }

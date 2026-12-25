@@ -13,6 +13,8 @@ void fm_rds_draw(tui_surface *sf, tui_rect area);
 /* The VFO glass's one-line station name and type, "" with no RDS. */
 void fm_rds_glass_line(char *out, int n);
 /* Stereo pilot locked, for the glass rail. */
+/* The station's own name from RDS, trimmed; "" without one. */
+void fm_rds_station(char *out, int n);
 bool fm_rds_stereo(void);
 bool fm_rds_synced(void);
 extern const ls_opt_ctx_t fm_wfm_options;

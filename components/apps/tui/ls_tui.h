@@ -26,6 +26,12 @@ tui_surface *ls_tui_surface(void);
 /* Grid size in cells, and the cell size in pixels. */
 void ls_tui_geometry(int *cols, int *rows, int *cell_w, int *cell_h);
 
+/* The glass in millimetres: a fingertip is the same size on every board, a row
+   is not. `dpi` is the panel's (0 leaves it as it is); the rows that cover at
+   least `tenths` of a millimetre, with the font in use. */
+void ls_tui_set_dpi(int dpi);
+int  ls_tui_rows_mm(int tenths);
+
 /* Draw the desktop pointer over the current frame at this cell. */
 void ls_tui_pointer_overlay(int col, int row);
 
@@ -33,6 +39,28 @@ void ls_tui_pointer_overlay(int col, int row);
    Returns the number of cells actually redrawn, which is the number that
    matters: it is what separates this from a full repaint. */
 int ls_tui_present(void);
+/* Slide controls (ls_slide.h), on the boards that have them: present into
+   another picture, with rows() told what changed; NULL is the panel again. */
+void ls_tui_set_target(uint16_t *pixels, void (*rows)(int y0, int y1));
+/* The glass already shows these cells: the next present starts from them. */
+void ls_tui_front_set(const tui_cell *cells);
+void ls_tui_front_set_rect(const tui_cell *cells, tui_rect r);
+int ls_tui_turned(int *w, int *h);
+bool ls_tui_paint_cells(uint16_t *px, int w, int h, const tui_cell *back, tui_cell *front, tui_rect r, int *y0, int *y1);
+uint16_t ls_tui_ink565(int colour);
+/* Dark glass with nothing behind it, as this panel shows it. */
+uint16_t ls_tui_glass565(void);
+#if defined(LS_SWIPE_TRIAL)
+/* The status bar looks like the front of the drop-down: its glass, its line,
+   the bar to pull it by. is_glass: that is what is on the panel now. */
+void ls_tui_bar_glass(bool on);
+bool ls_tui_bar_glass_on(void);
+bool ls_tui_bar_is_glass(void);
+#endif
+void ls_tui_inset(int *ox, int *oy);
+/* Words on a picture (ls_sheet.h), its own pixels left between the letters. */
+struct ls_sheet;
+void ls_tui_letters(const struct ls_sheet *s, int x, int y, const tui_cell *cells, int n, uint16_t ink);
 
 /* How many presents have finished, for anything that wants to line its own
    cache-off work up with the screen's frames. */
@@ -80,6 +108,12 @@ bool ls_tui_pixels_off(void);
 #define LS_TUI_IMAGE_CELL   ((char)0xB0)
 /* Caller-owned image behind IMAGE_CELL cells; normal text can cover it. */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial);
+/* Right after ls_tui_image, on a full screen (ls_tui_screen_set_full): draw
+   the picture as large as the glass takes it, shape kept, centred, black
+   around it, past the margin the grid leaves for the round corners. It holds
+   while the other cells are blank; glass marks still draw over it, and the
+   cells given to ls_tui_image are where it goes when something else is up. */
+void ls_tui_image_fit(void);
 /* A scrolling picture kept as a ring, for a waterfall. Column x0 and row y0
    of `src` are the picture's left and top edges, and since the last call it
    has moved dx pixels left or dy pixels down (one or the other) with the new
@@ -173,6 +207,11 @@ void ls_tui_set_orientation_listener(void (*fn)(int ux, int uy));
    Zero for a square panel. Takes effect on the next begin(). */
 void ls_tui_set_corner_radius(int px);
 int  ls_tui_corner_radius(void);
+/* Pixels a glass with square corners keeps clear at its sides, and at its top
+   and bottom. Nothing by default; takes effect on the next begin(). */
+#define LS_TUI_EDGE_X 4
+#define LS_TUI_EDGE_Y 8
+void ls_tui_set_edge(int x, int y);
 
 int  ls_tui_corner_pad(int row);
 
@@ -208,6 +247,9 @@ void ls_tui_shot_print(const ls_tui_shot_t *shot);
 void ls_tui_remote_geometry(void);
 
 /* ---------------------------------------------------- borrowed pixels -- */
+
+/* End the outgoing screen's ownership before the next screen draws. */
+void ls_tui_release_layers(void);
 
 /* A rectangle of the grid whose pixels somebody else owns. */
 

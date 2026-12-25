@@ -8,12 +8,14 @@
    float array the sweep writes into - so the spectrum needs no widget, no
    canvas and no allocation, only a loop that maps bins to columns. */
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_deskui.h"
 #include "../../ls_tui_touch.h"
 #include "../../ls_input_ev.h"
 #include "../../ls_slider_drag.h"
+#include "../../ls_level.h"
 #include "../../ls_numpad.h"
 #include "../../ls_box.h"
 #include "../../ls_options.h"
@@ -29,6 +31,9 @@
 #include "fm_rds_view.h"
 #include "fm_air_view.h"
 #include "fm_sstv_view.h"
+#include "fm_band.h"
+#include "../../ls_app.h"
+#include "apps/fm/fm_memory.h"
 #include "apps/fm/fm_bcast.h"
 #include "apps/fm/fm_wx.h"
 
@@ -43,6 +48,8 @@
 #include "apps/fm/fm_hf.h"
 #include "apps/fm/fm_spectrum.h"
 #include "radio/ls_radio_hf.h"
+#include "../../ls_fieldkit.h"
+#include "rtlsdr_dev.h"
 #include "hf_demod.h"
 #include "../../ls_braille.h"
 #include "audio/audio_out.h"
@@ -58,9 +65,14 @@
 #include "esp_timer.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_waterfall.h"
+#include "../../ls_wf_drag.h"
+#include "../../ls_square_tune.h"
 #include "../../ls_glyph.h"
 #include "../../ls_wf_source.h"
 #include "../../rx_panels/rx_pages.h"
+#include "../../ls_pager_log.h"
+#include "../../ls_pager_view.h"
+#include "../../ls_vdl2_view.h"
 #include "../../rx_panels/rx_tape.h"
 
 static bool s_details;
@@ -77,6 +89,7 @@ static int s_page;          /* 0 vfo, 1 pages, 2 sweep */
    stayed open - a burst and a held carrier looked identical at a glance,
    which is the one distinction a squelch light exists to make. */
 static uint32_t s_blink;
+static ls_sq_falls_t s_falls;
 
 /* What a thumb can reach without leaving the screen. */
 
@@ -232,6 +245,18 @@ static const char *lr_offer(void)
 }
 static void lr_offer_take(void) { if (lr_offer()) choose_mode(FM_MODE_LISTEN); }
 
+/* The square glass without its receiver: why, else NULL. */
+static const char *square_gone(void)
+{
+    if (ls_tui_is_square() && s_lora_pager && ls_rsel_absent(LS_RSEL_LORA)) return "NO RADIO";
+    const ls_rsel_sdr_state_t s = ls_tui_is_square() && !s_lora_pager ? ls_rsel_sdr_missing(fm_job()) : LS_RSEL_SDR_HERE;
+    return s == LS_RSEL_SDR_GONE ? "RTL-SDR DROPPED OFF" : s == LS_RSEL_SDR_NONE ? "NO RTL-SDR" : NULL;
+}
+static const char *square_need(void)
+{
+    const char *need = ls_rsel_sdr_need(true);
+    return strstr(need, "W16") ? need : "RTL-SDR, HackRF or a LoRa radio";
+}
 static void open_radio(void) { ls_rsel_fm_context(FM.freq_hz, fm_lr_mode(FM.mode)); ls_rsel_open(fm_job(), radio_chosen); }
 
 
@@ -244,6 +269,19 @@ static bool hf_on(void)
     return FM.freq_hz >= LS_HF_MIN_HZ &&
            fm_hf_chain(FM.mode == FM_MODE_AM, FM.freq_hz, fm_hf_get()->demod);
 }
+
+/* The one place that says what shortwave is on the radio in use. A common
+   RTL-SDR below 24 MHz is on direct sampling, and measured on the bench
+   (2026-12-23) it hears nothing there: so the page says so and shows no
+   band, rather than the converter's own noise as if it were one. When a
+   driver path is shown to hear, this is what changes. */
+static bool no_shortwave(void)
+{
+    return ls_rsel_effective(fm_job()) == LS_RSEL_SDR_RTL &&
+           ls_rtl_path_for(LS_HF_MIN_HZ, rtl_adapter_blog_v4()) == LS_RTL_PATH_DIRECT_Q;
+}
+static bool shortwave_deaf(void) { return FM.freq_hz < LS_RTL_TUNER_MIN_HZ && no_shortwave(); }
+#define SHORTWAVE_DEAF "THIS DONGLE CANNOT DO SHORTWAVE"
 
 /* The receiver's mode (fm_hf.h's one list: NFM WFM AM SAM USB LSB CW DSB),
    or -1 in a decoder mode or a sweep. */
@@ -273,11 +311,14 @@ static const char *mode_word(void)
     return rx >= 0 ? fm_rx_label_now(rx) : fm_mode_label(FM.mode);
 }
 
-/* The band the dial is in, for the BAND key; "HF" between bands. */
+/* The band the dial is in, for the BAND key; between bands, the part of the
+   spectrum it is. */
 static const char *hf_band_word(void)
 {
     const int b = fm_hf_band_find(FM.freq_hz);
-    return b >= 0 ? fm_hf_band(b)->name : "HF";
+    if (b >= 0) return fm_hf_band(b)->name;
+    const uint32_t mhz = FM.freq_hz / 1000000u;
+    return mhz < 30 ? "HF" : mhz >= 118 && mhz < 137 ? "AIR" : mhz < 300 ? "VHF" : "UHF";
 }
 
 static void hf_band_picked(int index)
@@ -399,7 +440,8 @@ static void open_mode_picker(void)
                       i == rx ? (i == FM_RX_CW ? "selected - again for the other side" : "selected")
                               : "on this frequency");
     /* Last, so every mode keeps its row: HF opens straight onto the bands. */
-    ls_picker_add("SHORTWAVE", "HF bands: AM SSB CW");
+    const bool deaf = no_shortwave();
+    ls_picker_add("SHORTWAVE", deaf ? "this dongle cannot" : "HF bands: AM SSB CW");
 }
 
 static const ls_quick_t QUICK[] = {
@@ -448,10 +490,9 @@ static void tune_step_label(char *out, size_t n)
     ls_radio_tune_step_label(tune_step_hz(), out, n);
 }
 
-static bool tune_step(int direction)
+static bool tune_to(int64_t hz)
 {
     scan_engine_stop();
-    int64_t hz = (int64_t)FM.freq_hz + direction * (int64_t)tune_step_hz();
     /* Every receiver mode tunes down into HF (direct sampling, or the
        HackRF); the decoders keep the tuner's floor. */
     const int64_t floor_hz = rx_now() >= 0 ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
@@ -470,6 +511,11 @@ static bool tune_step(int direction)
                                    ls_quick_grant_builtin()) == LS_ACT_OK;
     if (ok) lakeshark_fm_frequency_lock(true);
     return ok;
+}
+
+static bool tune_step(int direction)
+{
+    return tune_to((int64_t)FM.freq_hz + direction * (int64_t)tune_step_hz());
 }
 
 static void cycle_tune_step(void)
@@ -551,7 +597,7 @@ static sig_kind_t sig_kind(void)
 {
     /* POCSAG on the LoRa chip has handed the SDR back: nothing here is
        measuring, so there is nothing to read. */
-    if (s_lora_pager || receiver_text()) return SIG_NONE;
+    if (s_lora_pager || receiver_text() || square_gone() || shortwave_deaf()) return SIG_NONE;
     switch (FM.mode) {
     case FM_MODE_LISTEN: case FM_MODE_WFM:  case FM_MODE_POCSAG:
     case FM_MODE_FLEX:   case FM_MODE_APRS: case FM_MODE_SAME:
@@ -769,7 +815,7 @@ static void draw_level(tui_surface *sf, tui_rect box, int x0, int y, int w,
                  TUI_ATTR(open ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN | TUI_BRIGHT,
                           TUI_BLACK));
     tui_put_str(sf, box, x0, y + 1, ls_tr("SQL"),
-                TUI_ATTR(TUI_BLACK | TUI_BRIGHT, TUI_BLACK));
+                TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
 }
 
 /* The frequency, spinning over a retune. A retune is not instant, so neither
@@ -839,6 +885,7 @@ static int draw_extra(tui_surface *sf, tui_rect box, int x, int y, bool step_too
 static void draw_vfo(tui_surface *sf, tui_rect r)
 {
     const char *receiver = s_lora_pager ? NULL : receiver_text();
+    if (!receiver) receiver = square_gone();
     const sig_kind_t kind = sig_kind();
     const carrier_t car  = carrier_state(kind);
     const bool     open  = car.open;
@@ -876,12 +923,13 @@ static void draw_vfo(tui_surface *sf, tui_rect r)
     if (y > last) return;
 
     /* CARRIER blinks while open, so a burst and a held carrier differ. */
-    x = kv(sf, r, x, y, receiver ? "CARRIER" : car.key, receiver ? receiver : car.word,
+    x = kv(sf, r, x, y, receiver ? ls_tui_is_square() ? "" : "CARRIER" : car.key, receiver ? receiver : car.word,
            receiver ? warn : car.lit ? good : dim);
     if (open && ((s_blink / 12) & 1))
         tui_put_char(sf, r, x - 2, y, LS_TUI_SHADE_FULL, good);
-    snprintf(buf, sizeof(buf), "%lu B/s", (unsigned long)FM.iq_bytes_sec);
-    x = kv(sf, r, x, y, "IQ", buf, val);
+    if (ls_tui_is_square()) snprintf(buf, sizeof(buf), "%lu kB/s", (unsigned long)FM.iq_bytes_sec / 1000);
+    else snprintf(buf, sizeof(buf), "%lu B/s", (unsigned long)FM.iq_bytes_sec);
+    if (!receiver || !ls_tui_is_square()) x = kv(sf, r, x, y, "IQ", buf, val);
     if (wide) draw_extra(sf, r, x, y, true);
     y++;
 
@@ -1236,11 +1284,75 @@ static bool free_sdr(void)
     return true;
 }
 
+/* POCSAG and FLEX keep the page log; the other modes on this tab draw their own. */
+static bool pager_page(void)
+{
+    return s_lora_pager || FM.mode == FM_MODE_POCSAG || FM.mode == FM_MODE_FLEX;
+}
+
+/* The square face's decoder pages. Without a receiver, or with another app on
+   it, the key that fixes it goes under what was heard already. */
+static tui_rect s_pick_key;
+static bool s_sq_dead;
+static tui_rect square_fix(tui_surface *sf, tui_rect a)
+{
+    char why[64];
+    const char *gone = square_gone();
+    s_sq_dead = gone || sdr_held(why, sizeof(why));
+    if (!s_sq_dead) return a;
+    const int h = page_count() || FM.mode == FM_MODE_SAME || FM.mode == FM_MODE_AIS || FM.mode == FM_MODE_APRS ? 4 : 7;
+    const tui_rect k = tui_rect_make(a.x + 1, a.y + a.h - h, a.w - 2, h);
+    if (gone) { s_pick_key = k; ls_sq_key(sf, k, "PICK RADIO", gone, TUI_GREEN, true); }
+    else { s_free = k; ls_sq_key(sf, k, "FREE THE RADIO", why, TUI_YELLOW, true); }
+    a.h -= h;
+    return a;
+}
+static void draw_pages_square(tui_surface *sf, tui_rect a)
+{
+    const pager_counts_t pc = pager_counts();
+    const bool flex_sdr = FM.mode == FM_MODE_FLEX && ls_rsel_saved(LS_RSEL_PAGER) == LS_RSEL_LORA && ls_lora_chip() != LS_LORA_CHIP_LR20XX;
+    rx_pages_square(&s_pv, &FM_PAGES, &s_tape, s_sq_dead ? NULL : &pc, sf, a, flex_sdr ? "FLEX needs an SDR" : NULL);
+}
+
+/* Which radio reads the pages and how it is doing, over the list: without it
+   a list that stands still could be a quiet channel or a deaf receiver. */
+static void pages_state(tui_surface *sf, tui_rect r)
+{
+    char box[40], t[64], why[64];
+    if (s_lora_pager) snprintf(box, sizeof(box), "DECODED PAGES / %s", ls_rsel_name(LS_RSEL_LORA));
+    else snprintf(box, sizeof(box), "DECODED PAGES");
+    tui_put_str(sf, r, r.x, r.y, box, FK_A(TUI_CYAN));
+    const pager_counts_t c = pager_counts();
+    uint8_t at = LS_ATTR_DIM;
+    if (sdr_held(why, sizeof(why))) { snprintf(t, sizeof(t), "%s", why); at = FK_B(TUI_YELLOW); }
+    else if (!c.on) return;
+    else if (c.chip) snprintf(t, sizeof(t), "%lu pg  %lu rx", (unsigned long)c.pages, (unsigned long)c.heard);
+    else {
+        snprintf(t, sizeof(t), "%lu pg  %lu err  %s", (unsigned long)c.pages, (unsigned long)c.errs, c.sync ? "SYNC" : "no sync");
+        if (c.sync) at = FK_B(TUI_GREEN);
+    }
+    const int room = r.w - (int)strlen(box) - 2;
+    if (room > 8) { if ((int)strlen(t) > room) t[room] = 0; tui_put_str(sf, r, r.x + r.w - (int)strlen(t), r.y, t, at); }
+}
+
 static void draw_pages(tui_surface *sf, tui_rect whole)
 {
     rx_pages_refind(&s_pv, &FM_PAGES);
     traffic_take();
     tape_sample();
+    /* Once something came: every page by time with its whole text. The tape
+       and the empty list below are what there is to see before that. */
+    ls_pager_take(page_count(), page_at);
+    tui_rect log = whole;
+    if (whole.h >= 14) { log.y++; log.h--; }
+    if (!s_pv.open && ls_pager_draw(sf, log)) {
+        if (log.h < whole.h) pages_state(sf, whole);
+        if (!ls_tui_is_square()) s_free = tui_rect_make(0, 0, 0, 0);     /* there the key under the pages keeps its place */
+        s_pv.list = s_pv.back = tui_rect_make(0, -1, 0, 0);
+        memset(s_pv.hit, 0, sizeof(s_pv.hit));
+        return;
+    }
+    if (ls_tui_is_square()) { draw_pages_square(sf, whole); return; }
 
     s_pv.list = tui_rect_make(0, -1, 0, 0);
     s_pv.back = tui_rect_make(0, -1, 0, 0);
@@ -1303,6 +1415,11 @@ static void draw_pages(tui_surface *sf, tui_rect whole)
     if (!page_count()) draw_free(sf, area);
 }
 
+/* The square VFO page: the dial, the plot under it and what the plot's left
+   edge and width are; with no receiver, the key that picks one. */
+static tui_rect s_dial, s_scope_plot;
+static uint32_t s_scope_left, s_scope_span;
+
 static void draw_sweep(tui_surface *sf, tui_rect area)
 {
     ls_ink_keep(area);              /* a scope stays on black in any scheme */
@@ -1312,6 +1429,26 @@ static void draw_sweep(tui_surface *sf, tui_rect area)
 
     const char *why = ls_wf_idle_reason();
     /* Keep HOLD reachable while the shared display is paused. */
+    s_pick_key = tui_rect_make(0, -1, 0, 0);
+    if (square_gone() || (ls_tui_is_square() && s_lora_pager && ls_rsel_sdr_missing(fm_job()) != LS_RSEL_SDR_HERE)) {
+        /* What was heard last, dated, over the key that fixes it. */
+        const bool had = ls_sq_band_last(sf, tui_rect_make(area.x, area.y, area.w, area.h - 7));
+        s_pick_key = tui_rect_make(area.x + 1, had ? area.y + area.h - 6 : area.y + 1, area.w - 2, had ? 5 : area.h - 2);
+        ls_sq_key(sf, s_pick_key, "PICK RADIO", square_need(), TUI_GREEN, true);
+        return;
+    }
+    if (why && !ls_wf_cfg()->paused && ls_tui_is_square()) {
+        char line[40];
+        if (FM.mode == FM_MODE_SCAN && FM.scan_tunes > 0)
+            snprintf(line, sizeof(line), ls_tr("sweeping: tune %d of %d"), FM.scan_idx + 1, FM.scan_tunes);
+        else snprintf(line, sizeof(line), "%s", why);
+        tui_put_str(sf, area, area.x + 2, area.y + 1, line, LS_ATTR_DIM);
+        if (receiver_text()) {
+            s_pick_key = tui_rect_make(area.x + 1, area.y + area.h - 6, area.w - 2, 5);
+            ls_sq_key(sf, s_pick_key, "PICK RADIO", NULL, TUI_GREEN, true);
+        }
+        return;
+    }
     if (why && !ls_wf_cfg()->paused) {
         ls_panel_box(sf, area, "SWEEP", TUI_CYAN);
         tui_put_str(sf, area, area.x + 2, area.y + 2, why,
@@ -1325,61 +1462,157 @@ static void draw_sweep(tui_surface *sf, tui_rect area)
             LS_SNPRINTF(t_scr_fm_sweeping_tune_d_of, line, sizeof(line), "sweeping: tune %d of %d",
                      FM.scan_idx + 1, FM.scan_tunes);
         else
-            snprintf(line, sizeof(line), "%s", ls_tui_is_wide() ? "W starts the band sweep" : "Tap RUN SWEEP to start");
+            snprintf(line, sizeof(line), "%s", ls_tui_is_square() ? "" : ls_tui_is_wide() && ls_tui_keys_shown() ? "W starts the band sweep" : "Tap RUN SWEEP to start");
         tui_put_str(sf, area, area.x + 2, area.y + 4, line, LS_ATTR_DIM);
         return;
     }
-    ls_wf_draw(sf, area);
+    if (ls_tui_is_square()) ls_sq_falls_draw(&s_falls, sf, area, NULL, 0, FM.mode == FM_MODE_SCAN ? 0 : FM.freq_hz, tune_step_hz());
+    else ls_wf_draw(sf, area);
 }
 
+/* ACARS on the square glass: each message under its aircraft, tapped open. */
+static ls_sq_list_t s_acars;
+static uint8_t acars_hue(const acars_msg_out_t *m)
+{
+    static const uint8_t HUE[] = { TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA };
+    return HUE[((uint8_t)m->label[0] + (uint8_t)m->label[1]) & 3];
+}
+static void acars_row(int i, ls_sq_row_t *w)
+{
+    const acars_msg_out_t *m = acars_at(i);
+    w->km = -1; w->brg = 0; w->kind = "message";
+    w->name[0] = w->right[0] = w->line[0] = 0;
+    if (!m) return;
+    char ago[16];
+    ls_sq_ago(m->ts_us, ago, sizeof(ago));
+    w->hue = acars_hue(m);
+    snprintf(w->name, sizeof(w->name), "%s", m->reg);
+    snprintf(w->right, sizeof(w->right), "%s  %s", m->label, ago);
+    snprintf(w->line, sizeof(w->line), "%.150s", m->text[0] ? m->text : "(no words)");
+}
+static void draw_acars_square(tui_surface *sf, tui_rect a)
+{
+    const acars_state_t *st = acars_app_state();
+    char b[40], good[40];
+    if (s_pv.open) {
+        const acars_msg_out_t *m = s_pv.missing ? NULL : acars_at(s_pv.sel);
+        if (!m) { s_pv.open = false; return; }
+        ls_sq_kv_t kv[4] = { { "HEARD", TUI_WHITE, "" }, { "LABEL", acars_hue(m), "" }, { "BLOCK", TUI_WHITE, "" }, { "DAMAGED", TUI_RED, "" } };
+        ls_sq_ago(m->ts_us, kv[0].v, sizeof(kv[0].v));
+        snprintf(kv[1].v, sizeof(kv[1].v), "%s", m->label);
+        snprintf(kv[2].v, sizeof(kv[2].v), "%c", m->block_id > 32 ? m->block_id : '-');
+        if (m->parity_errors) snprintf(kv[3].v, sizeof(kv[3].v), "%d characters", m->parity_errors);
+        snprintf(b, sizeof(b), "AIRCRAFT %s", m->reg);
+        ls_sq_open_draw(&s_acars, sf, a, b, acars_hue(m), kv, 4, m->text, s_pv.sel, page_count());
+        return;
+    }
+    /* On a VDL2 channel most frames carry no message: who is on the link. */
+    if (FM.freq_hz >= 136600000u && FM.freq_hz <= 137000000u && a.h >= 16) {
+        const int used = ls_vdl2_draw(sf, tui_rect_make(a.x, a.y, a.w, a.h * 2 / 5));
+        if (used) { a.y += used + 1; a.h -= used + 1; }
+    }
+    snprintf(b, sizeof(b), "%d %s", page_count(), page_count() == 1 ? "message" : "messages");
+    snprintf(good, sizeof(good), "%lu good  %lu bad", (unsigned long)st->n_delivered, (unsigned long)st->n_bad_crc);
+    ls_sq_list_draw(&s_acars, sf, a, b, good, TUI_CYAN, page_count(), acars_row, "no message yet");
+}
+static bool acars_square_touch(int col, int row)
+{
+    const int hit = s_pv.open ? ls_sq_open_hit(&s_acars, col, row) : ls_sq_list_hit(&s_acars, col, row);
+    if (s_pv.open) { if (!hit) s_pv.open = false; else if (hit < 2) rx_pages_move(&s_pv, &FM_PAGES, hit); }
+    else if (hit >= 0) { s_pv.sel = hit; s_pv.missing = false; s_pv.open = true; }
+    return true;
+}
+
+/* What a message is about, from its label. */
+static const char *acars_about(const char *l)
+{
+    static const char *const A[][2] = {
+        { "Q0", "link test" }, { "H1", "flight computer" }, { "SA", "link status" }, { "QP", "left the gate" }, { "QQ", "took off" },
+        { "QR", "landed" }, { "QS", "at the gate" }, { "5U", "weather request" }, { "5Z", "airline message" }, { "_d", "acknowledged" },
+    };
+    for (unsigned i = 0; i < sizeof(A) / sizeof(A[0]); i++) if (!strcmp(A[i][0], l)) return A[i][1];
+    return NULL;
+}
+/* A teleprinter roll: each message torn off under the last, the aircraft and
+   its flight first, then what it said. */
 static void draw_acars(tui_surface *sf, tui_rect area)
 {
     rx_pages_refind(&s_pv, &FM_PAGES);
-    const uint8_t val = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
-    const uint8_t lab = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
-    char buf[96];
+    if (ls_tui_is_square()) { draw_acars_square(sf, area); return; }
+    char buf[96], fl[12];
     const acars_state_t *state = acars_app_state();
     s_pv.list = s_pv.back = tui_rect_make(0, -1, 0, 0);
     area.h -= rx_pages_controls(&s_pv, &FM_PAGES, sf, area);
-    ls_panel_box(sf, area, "MESSAGES", TUI_CYAN);
-    LS_SNPRINTF(t_scr_fm_delivered_lu_bad_crc, buf, sizeof(buf), "DELIVERED %lu  BAD CRC %lu",
-             (unsigned long)state->n_delivered, (unsigned long)state->n_bad_crc);
-    tui_put_str(sf, area, area.x + 2, area.y + 1, buf, lab);
-    snprintf(buf, sizeof(buf), "SYNC %lu", (unsigned long)state->n_synced);
-    tui_put_str(sf, area, area.x + 2, area.y + 2, buf, lab);
+    const tui_rect in = fk_glass(sf, area, s_pv.open ? "MESSAGE" : "AIRCRAFT MESSAGES");
+    static EXT_RAM_BSS_ATTR char wrap[16][96];
+    const int64_t now = esp_timer_get_time();
     if (s_pv.open) {
-        const acars_msg_out_t *msg = s_pv.missing ? NULL : acars_at(s_pv.sel);
-        s_pv.back = tui_rect_make(area.x + 1, area.y + area.h - 4, area.w - 2, 3);
-        tui_box(sf, s_pv.back, ls_tr("BACK"), lab);
-        if (!msg) {
-            tui_put_str(sf, area, area.x + 2, area.y + 4, ls_tr("that message is gone"), val);
-            return;
-        }
-        LS_SNPRINTF(t_scr_fm_s_label_s_block, buf, sizeof(buf), "%s  LABEL %s  BLOCK %c", msg->reg, msg->label, msg->block_id);
-        tui_put_str(sf, area, area.x + 2, area.y + 4, buf, lab);
-        static EXT_RAM_BSS_ATTR char wrap[16][96];
-        int width = area.w - 4;
-        if (width > 95) width = 95;
-        const int lines = ls_wrap_text(msg->text, width, (char *)wrap, 96, 16);
-        for (int i = 0; i < lines && area.y + 6 + i < s_pv.back.y; ++i)
-            tui_put_str(sf, area, area.x + 2, area.y + 6 + i, wrap[i], val);
+        const acars_msg_out_t *m = s_pv.missing ? NULL : acars_at(s_pv.sel);
+        s_pv.back = tui_rect_make(in.x, in.y + in.h - 3, in.w, 3);
+        tui_box(sf, s_pv.back, ls_tr("BACK"), FK_B(TUI_CYAN));
+        if (!m) { fk_put(sf, in, in.x, in.y, FK_B(TUI_YELLOW), "%s", ls_tr("that message is gone")); return; }
+        acars_flight_from_text(m->text, fl, sizeof(fl));
+        fk_put(sf, in, in.x, in.y, FK_B(TUI_WHITE), "%s", m->reg);
+        if (fl[0]) fk_put(sf, in, in.x + 10, in.y, FK_B(TUI_YELLOW), "FLIGHT %s", fl);
+        LS_SNPRINTF(t_scr_fm_s_label_s_block, buf, sizeof(buf), "LABEL %s  BLOCK %c", m->label, m->block_id ? m->block_id : '-');
+        fk_put(sf, in, in.x, in.y + 1, FK_B(TUI_CYAN), "%s", buf);
+        const char *about = acars_about(m->label);
+        if (about) fk_right(sf, in, in.x + in.w, in.y + 1, FK_B(TUI_GREEN), about);
+        tui_hline(sf, in, in.x, in.y + 2, in.w, '-', LS_ATTR_FAINT);
+        const int lines = ls_wrap_text(m->text, in.w > 95 ? 95 : in.w, (char *)wrap, 96, 16);
+        int y = in.y + 3;
+        for (int i = 0; i < lines && y < s_pv.back.y - 1; ++i) fk_put(sf, in, in.x, y++, FK_B(TUI_WHITE), "%s", wrap[i]);
+        if (y + 1 < s_pv.back.y) fk_put(sf, in, in.x, y + 1, m->parity_errors ? FK_A(TUI_YELLOW) : FK_A(TUI_GREEN), "check passed, %d character%s with bad parity", m->parity_errors, m->parity_errors == 1 ? "" : "s");
         return;
     }
-    s_pv.list = tui_rect_make(area.x, area.y + 3, area.w, area.h - 3);
-    const int rows = (s_pv.list.h - 2) / rx_pages_row_h();
+    /* What was heard, and how much of it held together. */
+    const unsigned long good = state->n_delivered, bad = state->n_bad_crc, sync = state->n_synced > good + bad ? state->n_synced : good + bad;
+    if (sync) for (int x = 0; x < in.w; x++) {
+        const unsigned long at = (unsigned long)x * sync / (unsigned long)in.w;
+        tui_put_char(sf, in, in.x + x, in.y, at < good ? '=' : at < good + bad ? 'x' : '.', at < good ? FK_B(TUI_GREEN) : at < good + bad ? FK_B(TUI_RED) : LS_ATTR_DIM);
+    } else tui_hline(sf, in, in.x, in.y, in.w, '.', LS_ATTR_FAINT);
+    fk_put(sf, in, in.x, in.y + 1, FK_B(TUI_GREEN), "DELIVERED %lu", good);
+    snprintf(buf, sizeof(buf), "BAD CRC %lu", bad);
+    fk_mid(sf, in, in.y + 1, bad ? FK_B(TUI_RED) : LS_ATTR_DIM, buf);
+    snprintf(buf, sizeof(buf), "SYNC %lu", (unsigned long)state->n_synced);
+    fk_right(sf, in, in.x + in.w, in.y + 1, FK_A(TUI_CYAN), buf);
+    /* rx_pages_at_row counts from the row under the list's top edge. */
+    s_pv.list = tui_rect_make(in.x, in.y + 2, in.w, in.h - 2);
+    /* On a VDL2 channel most frames carry no message: who is on the link. */
+    if (FM.freq_hz >= 136600000u && FM.freq_hz <= 137000000u && in.h >= 16) {
+        const int used = ls_vdl2_draw(sf, tui_rect_make(in.x, in.y + 3, in.w, in.h * 2 / 5));
+        if (used) { s_pv.list.y += used + 1; s_pv.list.h -= used + 1; }
+    }
+    const int rh = s_pv.row_h > 0 ? s_pv.row_h : 5, rows = (s_pv.list.h - 1) / rh;
     if (s_pv.sel < s_pv.top) s_pv.top = s_pv.sel;
     if (s_pv.sel >= s_pv.top + rows) s_pv.top = s_pv.sel - rows + 1;
     if (s_pv.top < 0) s_pv.top = 0;
-    if (!page_count()) tui_put_str(sf, area, area.x + 2, area.y + 4, ls_tr("no messages yet"), val);
+    if (!page_count()) {
+        static const char *const ART[] = { "            __        ", "            \\  \\      ", " __     _____\\  \\____ ", " \\ \\___/  o o o o o  )", "  \\____         ____/ ", "           /  /       ", "          /__/        " };
+        const int y = in.y + 3 + (in.h > 16 ? (in.h - 14) / 2 : 0);
+        for (int i = 0; i < 7 && in.h > 12; i++) fk_mid(sf, in, y + i, FK_A(TUI_CYAN), ART[i]);
+        snprintf(buf, sizeof(buf), "%s on %.3f MHz", ls_tr("no messages yet"), FM.freq_hz / 1e6);
+        fk_mid(sf, in, in.h > 12 ? y + 8 : in.y + 3, FK_B(TUI_WHITE), buf);
+    }
     for (int row = 0; row < rows; ++row) {
-        const int index = s_pv.top + row;
-        const acars_msg_out_t *msg = acars_at(index);
-        if (!msg) break;
-        snprintf(buf, sizeof(buf), "%s %s %s", msg->reg, msg->label, msg->text);
-        /* Inside the box: a long message stops short of its right edge. */
-        tui_put_str(sf, tui_rect_make(area.x + 1, area.y, area.w - 3, area.h), area.x + 2,
-                    s_pv.list.y + 1 + row * rx_pages_row_h(),
-                    buf, index == s_pv.sel ? ls_ink(LS_INK_SELECT, TUI_ATTR(TUI_BLACK, TUI_CYAN)) : val);
+        const int index = s_pv.top + row, y = s_pv.list.y + 1 + row * rh;
+        const acars_msg_out_t *m = acars_at(index);
+        if (!m) break;
+        const bool on = index == s_pv.sel;
+        const uint8_t bg = on ? TUI_BLUE : TUI_BLACK;
+        if (on) tui_fill(sf, tui_rect_make(in.x, y, in.w, 1), ' ', TUI_ATTR(TUI_WHITE, TUI_BLUE));
+        fk_put(sf, in, in.x, y, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, bg), "-=>");
+        int x = in.x + 4;
+        x += fk_put(sf, in, x, y, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg), "%s", m->reg) + 1;
+        acars_flight_from_text(m->text, fl, sizeof(fl));
+        if (fl[0]) x += fk_put(sf, in, x, y, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, bg), "%s", fl) + 1;
+        const char *about = acars_about(m->label);
+        fk_put(sf, in, x, y, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, bg), "%s %s", m->label, about ? about : "");
+        char age[16];
+        fk_right(sf, in, in.x + in.w, y, TUI_ATTR(TUI_WHITE, bg), fk_span((uint32_t)ls_age_q((long)((now - m->ts_us) / 1000000)), age, sizeof(age)));
+        const int lines = ls_wrap_text(m->text, in.w - 4 > 95 ? 95 : in.w - 4, (char *)wrap, 96, rh - 2 > 0 ? rh - 2 : 1);
+        for (int i = 0; i < lines && i < rh - 1; ++i) fk_put(sf, in, in.x + 4, y + 1 + i, FK_A(TUI_WHITE), "%s", wrap[i]);
+        if (rh >= 4) for (int k = 0; k < in.w; k += 2) tui_put_char(sf, in, in.x + k, y + rh - 1, '-', LS_ATTR_FAINT);
     }
 }
 
@@ -1414,6 +1647,7 @@ static bool sstv_page(void)
     fm_air_status(&air);
     return air.preset == AIR_PRESET_OFF;
 }
+static void go_rx(int rx, uint32_t hz);
 static bool own_page(void)
 {
     return FM.mode == FM_MODE_WFM || FM.mode == FM_MODE_AM || sstv_page();
@@ -1425,7 +1659,7 @@ static const char *own_tab(void)
 }
 static void own_draw(tui_surface *sf, tui_rect body)
 {
-    if (sstv_page()) { fm_sstv_draw(sf, body); return; }
+    if (sstv_page()) { fm_sstv_draw(sf, body, FM.freq_hz, no_shortwave()); return; }
     if (FM.mode == FM_MODE_AM) fm_air_draw(sf, body);
     else fm_rds_draw(sf, body);
 }
@@ -1435,7 +1669,12 @@ static bool own_key(ls_tk_t k, char ch)
 }
 static bool own_touch(int col, int row)
 {
-    if (!sstv_page() && FM.mode == FM_MODE_AM) return fm_air_touch(col, row);
+    uint32_t hz; bool usb;
+    if (sstv_page()) {
+        if (fm_sstv_touch(col, row, &hz, &usb)) go_rx(usb ? FM_RX_USB : FM_RX_NFM, hz);
+        return true;
+    }
+    if (FM.mode == FM_MODE_AM) return fm_air_touch(col, row);
     return true;
 }
 
@@ -1456,7 +1695,8 @@ static tui_rect s_controls;
    bar drops OPTIONS for a mode with nothing to set, so a slot is not an
    action until this says which. */
 enum { CTL_MODE, CTL_BAND, CTL_VOLUME, CTL_SQUELCH, CTL_LOCK,
-       CTL_RADIO, CTL_OPTIONS, CTL_CALLS, CTL_MUTE, CTL_HERE, CTL__COUNT };
+       CTL_RADIO, CTL_OPTIONS, CTL_CALLS, CTL_MUTE, CTL_HERE,
+       CTL_MEMORY, CTL_NARROW, CTL_WIDEN, CTL__COUNT };
 static uint8_t  s_ctl_id[CTL__COUNT];
 /* HERE: stations near you from the data packs (ls_here.c); a tap tunes. */
 static const ls_here_cfg_t HERE = { .kinds = LS_PK_FM | LS_PK_AIR | LS_PK_WX | LS_PK_MAR | LS_PK_BC,
@@ -1477,6 +1717,12 @@ static tui_rect s_agc_key;
 /* Portrait: the strip's three rows and the filter's three. */
 #define RX_STRIP_ROWS 6
 static tui_rect s_quick_rect;
+/* The band view: on the VFO page wherever there is room for it, and beside
+   the glass rather than under it in landscape. */
+static bool s_band_on, s_band_beside;
+static bool s_mem_open;          /* the memories have the deck */
+static void mem_toggle(void);
+static tui_rect s_lcd_rect;
 static tui_rect s_step_box[N_STEP];
 static tui_rect s_step_down[N_STEP], s_step_value[N_STEP], s_step_up[N_STEP];
 /* The bar itself, live cards only - set by draw_step_card and read by a tap.
@@ -1565,10 +1811,9 @@ static bool freq_keyboard_touch(int col, int row)
 
 static void band_picked(int index)
 {
-    /* Choosing a named band is an explicit replacement for a custom carrier
-       lock.  The next sweep follows that band exactly. */
-    if (!ls_wf_preset_apply(LS_WF_SRC_FM, index)) return;
-    lakeshark_fm_frequency_lock(false);
+    /* The saved-channel scan owns the tuner too, and would leave the band again. */
+    scan_engine_stop();
+    ls_wf_preset_apply(LS_WF_SRC_FM, index);
 }
 
 static void open_band_picker(void)
@@ -1930,7 +2175,7 @@ static const ls_opt_t OPT_ACARS[] = {
 
 static const ls_opt_ctx_t CTX_NFM    = { .name = "NFM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_NFM) };
 static const ls_opt_ctx_t CTX_AM     = { .name = "AM", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_AM) };
-static const ls_opt_ctx_t CTX_HF     = { .name = "HF", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HF) };
+static const ls_opt_ctx_t CTX_HF     = { .name = "AM/SSB", .job = LS_RSEL_FM, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_HF) };
 static const ls_opt_ctx_t CTX_POCSAG = { .name = "POCSAG", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_POCSAG) };
 static const ls_opt_ctx_t CTX_FLEX   = { .name = "FLEX", .job = LS_RSEL_PAGER, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_GAIN_ONLY) };
 static const ls_opt_ctx_t CTX_ACARS  = { .name = "ACARS", .job = LS_RSEL_ACARS, .radio = LS_RSEL_NONE, LS_OPT_ROWS(OPT_ACARS) };
@@ -1964,7 +2209,7 @@ static int ctl_count(bool vfo)
     const int opts = ls_opt_count(fm_options()) ? 1 : 0;
     /* The keyboard/keypad toggle moved to its own button beside the view
        tabs (see draw_kbd_toggle); it no longer takes a slot here. */
-    return vfo ? 7 + opts : 9 + opts;
+    return (vfo ? 7 + opts : 9 + opts) + (vfo && ls_tui_is_square() ? 3 : 0);
 }
 
 static int draw_controls(tui_surface *sf, tui_rect area, bool vfo)
@@ -2004,6 +2249,11 @@ static int draw_controls(tui_surface *sf, tui_rect area, bool vfo)
     CTL(CTL_CALLS, {"CALLS", NULL, '5', false, false, false});
     CTL(CTL_HERE, {"HERE", ls_here_count(&HERE), '7', false, false, false});
     CTL(CTL_MUTE, {"MUTE", audio_is_muted() ? "ON" : "OFF", 'b', audio_is_muted(), false, false});
+    if (vfo && ls_tui_is_square()) {
+        CTL(CTL_MEMORY, {"MEMORY", NULL, 'y', s_mem_open, false, false});
+        CTL(CTL_NARROW, {"SPAN -", NULL, 'z', false, !fm_band_span_can(-1), false});
+        CTL(CTL_WIDEN, {"SPAN +", NULL, 'Z', false, !fm_band_span_can(1), false});
+    }
 #undef CTL
     s_controls = area;
     ls_btn_bar_raised(sf, s_controls, buttons, s_ctl_n, -1);
@@ -2061,6 +2311,7 @@ static void open_gain_entry(void)
    draw_controls() no longer carries a CTL_TUNE slot. */
 static void toggle_freq_keyboard(void)
 {
+    if (s_mem_open && !s_freq_keyboard) { s_mem_open = false; if (!ls_tui_is_square()) return; }
     if (s_freq_keyboard) s_freq_keyboard = false;
     else { scan_engine_stop(); freq_entry_clear(); s_freq_invalid = false; s_freq_keyboard = true; }
 }
@@ -2079,6 +2330,9 @@ static bool control_action(int slot)
     case CTL_CALLS:   ls_calls_open("FM"); ls_wf_source_release(); return true;
     case CTL_MUTE:    audio_toggle_mute(); return true;
     case CTL_HERE:    here_open(); return true;
+    case CTL_MEMORY:  mem_toggle(); return true;
+    case CTL_NARROW:  fm_band_span_step(-1); return true;
+    case CTL_WIDEN:   fm_band_span_step(1); return true;
     default:          return false;
     }
 }
@@ -2160,7 +2414,8 @@ static void lcd_rail(tui_surface *sf, tui_rect r, int x0, int y, int iw)
         { "STEREO", fm_rds_stereo(), TUI_GREEN },
         { "RDS", fm_rds_synced(), TUI_CYAN }
     };
-    if (FM.mode == FM_MODE_WFM) ls_radio_glass_rail(sf, r, x0, y, iw, left, 2, wfm, 4);
+    if (ls_tui_is_square()) ls_sq_rail(sf, r, x0 - 1, y, iw + 2, left, 2, FM.mode == FM_MODE_WFM ? wfm : right, FM.mode == FM_MODE_WFM ? 4 : 3);
+    else if (FM.mode == FM_MODE_WFM) ls_radio_glass_rail(sf, r, x0, y, iw, left, 2, wfm, 4);
     else ls_radio_glass_rail(sf, r, x0, y, iw, left, 2, right, 3);
 }
 
@@ -2209,14 +2464,19 @@ static int draw_hf_line(tui_surface *sf, tui_rect r, int x, int y, int w)
 /* PSRAM: internal RAM is the DMA pool. */
 EXT_RAM_BSS_ATTR static float s_hf_bins[FM_SPECTRUM_BINS];
 EXT_RAM_BSS_ATTR static float s_hf_cols[2 * 96];
+static int hf_scope_half(void)
+{
+    const uint8_t d = fm_hf_get()->demod;
+    return d == FM_HF_CW ? 3000 : d == FM_HF_USB || d == FM_HF_LSB ? 6000 : 12000;
+}
+
 static void draw_hf_scope(tui_surface *sf, tui_rect r, int x0, int y0, int w, int h)
 {
     if (w < 16 || h < 2) return;
     const fm_hf_settings_t *st = fm_hf_get();
     /* Wide enough to see the neighbours, narrow enough that the passband
        is more than a few columns: +-12 kHz for AM, 6 for SSB, 3 for CW. */
-    const int half = st->demod == FM_HF_CW ? 3000
-                          : st->demod == FM_HF_USB || st->demod == FM_HF_LSB ? 6000 : 12000;
+    const int half = hf_scope_half();
     const int base = y0 + h - 1;          /* the skirt row */
     const int rows = h - 1;               /* braille rows above it */
     int32_t lo, hi;
@@ -2314,11 +2574,110 @@ static void draw_hf_scope(tui_surface *sf, tui_rect r, int x0, int y0, int w, in
     }
 }
 
+/* The square glass, with rows to spare under what a decoder heard: how strong
+   the channel has been, half a second a dot, on the range it moved over.
+   Green is a carrier, yellow the half second a message landed in. */
+#define SQ_LEVELS 88
+EXT_RAM_BSS_ATTR static struct { uint8_t v[SQ_LEVELS], how[SQ_LEVELS]; int head, n, heard; int64_t at; uint8_t peak, hit; bool chip; fm_mode_t mode; } s_lvl;
+static void sq_level_sample(void)
+{
+    const sig_kind_t kind = sig_kind();
+    const int64_t now = esp_timer_get_time();
+    const int heard = page_count();
+    /* The chip that pages reads its own signal in dBm: -130 to -50 here. */
+    const float dbm = s_field.trace[LS_FIELD_BINS - 1];
+    const bool chip = s_lora_pager && dbm < 0.0f && dbm > -139.0f, none = !chip && kind == SIG_NONE;
+    if (none || chip != s_lvl.chip || FM.mode != s_lvl.mode || now - s_lvl.at > 2000000) {
+        memset(&s_lvl, 0, sizeof(s_lvl));
+        s_lvl.mode = FM.mode; s_lvl.at = now; s_lvl.heard = heard; s_lvl.chip = chip;
+        if (none) return;
+    }
+    float level = chip ? (dbm + 130.0f) / 80.0f : sig_level(kind);
+    if (level < 0.0f) level = 0.0f;
+    if (level > 1.0f) level = 1.0f;
+    const float gate = chip || kind == SIG_CARRIER ? 0.0f : carrier_gate(kind);
+    const uint8_t v = (uint8_t)(level * 255.0f);
+    if (v >= s_lvl.peak) s_lvl.peak = v;
+    if (gate > 0.0f && level > gate && !s_lvl.hit) s_lvl.hit = 1;
+    if (heard != s_lvl.heard) { s_lvl.hit = 2; s_lvl.heard = heard; }
+    if (now - s_lvl.at < 500000) return;
+    s_lvl.at = now;
+    s_lvl.v[s_lvl.head] = s_lvl.peak;
+    s_lvl.how[s_lvl.head] = s_lvl.hit;
+    s_lvl.head = (s_lvl.head + 1) % SQ_LEVELS;
+    if (s_lvl.n < SQ_LEVELS) s_lvl.n++;
+    s_lvl.peak = s_lvl.hit = 0;
+}
+static void sq_level_word(int v, char t[16])
+{
+    if (s_lvl.chip) snprintf(t, 16, " %d dBm ", v * 80 / 255 - 130);
+    else snprintf(t, 16, " %d%% ", v * 100 / 255);
+}
+static void sq_level_draw(tui_surface *sf, tui_rect r)
+{
+    if (r.h < 3 || !s_lvl.n) return;
+    static const uint8_t HUE[3] = { TUI_CYAN, TUI_GREEN | TUI_BRIGHT, TUI_YELLOW | TUI_BRIGHT };
+    char t[32];
+    const int w = r.w - 9, h = r.h - 1, last = (s_lvl.head - 1 + SQ_LEVELS) % SQ_LEVELS;
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    snprintf(t, sizeof(t), " %.4f MHz, %d s ", FM.freq_hz / 1e6, (s_lvl.n < 2 * w ? s_lvl.n : 2 * w) / 2);
+    tui_put_str(sf, r, r.x + 1, r.y, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    sq_level_word(s_lvl.v[last], t);
+    tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), r.y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    int lo = 255, hi = 0;
+    for (int i = 0; i < s_lvl.n; i++) {
+        const int v = s_lvl.v[(last - i + SQ_LEVELS) % SQ_LEVELS];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    /* The figure and the bars are on one scale, its ends written beside it. */
+    const int top = hi <= 64 ? 64 : hi <= 128 ? 128 : 255, clear = lo + 20 + (hi - lo < 40 ? 40 : hi - lo) / 4;
+    for (int c = 0; c < w; c++) {
+        int up[2] = { 0, 0 }, how = 0;
+        for (int k = 0; k < 2; k++) {
+            const int back = 2 * (w - 1 - c) + 1 - k;
+            if (back >= s_lvl.n) continue;
+            const int at = (last - back + 2 * SQ_LEVELS) % SQ_LEVELS;
+            up[k] = 1 + s_lvl.v[at] * (4 * h - 1) / top;
+            const int was = s_lvl.how[at] ? s_lvl.how[at] : s_lvl.v[at] > clear;
+            if (was > how) how = was;
+        }
+        for (int y = 0; y < h; y++) {
+            const uint8_t b = (up[0] > 4 * y ? ls_braille_column((unsigned)(up[0] - 4 * y), 0) : 0) |
+                              (up[1] > 4 * y ? ls_braille_column((unsigned)(up[1] - 4 * y), 1) : 0);
+            if (b) ls_braille_put(sf, r, r.x + 1 + c, r.y + h - y, (int16_t)(0x2800 | b), TUI_ATTR(HUE[how], TUI_BLACK));
+        }
+    }
+    sq_level_word(top, t);
+    tui_put_str(sf, r, r.x + r.w - 8, r.y + 1, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    sq_level_word(0, t);
+    tui_put_str(sf, r, r.x + r.w - 8, r.y + h, t, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+}
+
+/* With no radio: the band as it was last heard, or what this page reads and
+   where, so the choice of a radio can be made. */
+static void sq_dead_draw(tui_surface *sf, tui_rect r)
+{
+    if (r.h < 4 || ls_sq_band_last(sf, r)) return;
+    const char *what = FM.mode == FM_MODE_POCSAG ? "POCSAG pagers" : FM.mode == FM_MODE_FLEX ? "FLEX pagers"
+                     : FM.mode == FM_MODE_ACARS ? "messages from aircraft" : FM.mode == FM_MODE_AIS ? "ships and their course"
+                     : FM.mode == FM_MODE_APRS ? "ham stations and trackers" : "weather and civil alerts";
+    char t[40];
+    tui_put_str(sf, r, r.x + 1, r.y + 1, "READS", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, r, r.x + 11, r.y + 1, ls_tr(what), TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, r, r.x + 1, r.y + 2, "ON", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    snprintf(t, sizeof(t), "%.4f MHz", FM.freq_hz / 1e6);
+    tui_put_str(sf, r, r.x + 11, r.y + 2, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    if (r.h < 5) return;
+    tui_put_str(sf, r, r.x + 1, r.y + 3, "WITH", TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, r, r.x + 11, r.y + 3, FM.mode == FM_MODE_POCSAG ? "RTL-SDR, HackRF or a LoRa radio" : "RTL-SDR or HackRF", TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+}
+
 /* Portrait stacks the glass; landscape has width to spare and no height, so
    the readouts stand in a column beside the figures instead of under them. */
 static void draw_lcd(tui_surface *sf, tui_rect r)
 {
-    const bool wide = ls_tui_is_wide();
+    const bool wide = ls_tui_is_wide() && !ls_tui_is_square() && !s_band_beside;
     const char *receiver = s_lora_pager ? NULL : receiver_text();
     const sig_kind_t kind = sig_kind();
     const carrier_t car = carrier_state(kind);
@@ -2354,16 +2713,17 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
        the meter's row under them, so landscape never had them. Here the
        meter's row, then the gate's, are kept under the figures, and the blank
        row goes before the figures do. Short of six rows it keeps the one-line
-       dial. HF keeps it too: its passband scope needs those rows more. */
+       dial. */
     int below = 0;
     bool gap = true;
-    if (wide && !hf_on()) {
+    if (wide) {
         const int rows = last - y + 1;
         if (rows >= LS_RADIO_FIG_H + 1) {
             below = rows >= LS_RADIO_FIG_H + 2 ? 2 : 1;
             gap = rows >= LS_RADIO_FIG_H + below + 1;
         }
     }
+    if (ls_tui_is_square() || (s_band_on && r.h < 14)) gap = false;
     const tui_rect fig_r = tui_rect_make(r.x, r.y, r.w, r.h - below);
     y = ls_radio_glass_figures(&s_glass, sf, fig_r, y, hz,
                                s_freq_keyboard ? s_freq_entry : NULL, s_blink, wide, gap);
@@ -2378,7 +2738,7 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
     int rx = wide ? x0 + fig_w + 2 : x0;
     int ry = wide ? r.y + 2 : y;
     const int rw = wide ? x0 + iw - rx : iw;
-    if (rw >= 16) {
+    if (rw >= 16 && ry <= last) {
         if (s_freq_keyboard) {
             snprintf(buf, sizeof(buf), "%u.%04u MHz",
                      (unsigned)(hz / 1000000u), (unsigned)((hz % 1000000u) / 100u));
@@ -2413,8 +2773,8 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
            quieting finds a carrier, or that nothing is gated (carrier_state). */
         const char *carrier_key = receiver ? "CARRIER" : car.key;
         const char *carrier = receiver ? receiver : car.word;
-        /* HF: the meter and the scope say what CARRIER would, so the row goes
-           to the passband scope - unless the receiver has something wrong to
+        /* HF: the meter and the band say what CARRIER would, so the row goes -
+           unless the receiver has something wrong to
            report, which always gets its row. */
         /* No dongle: say so where CARRIER OFFLINE was, and offer the LoRa
            chip when it can take this mode and frequency. */
@@ -2462,8 +2822,7 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
     /* The meter last, against the bottom rule, where the eye expects an
        instrument on a radio, with the trace in whatever is left between the
        readouts and it. */
-    /* HF gives the meter's second row to the scope above it. */
-    const int meter_rows = (last - y) >= 5 && !hf_on() ? 2 : 1;
+    const int meter_rows = (last - y) >= 5 ? 2 : 1;
     /* The row under it is the squelch gate's. A landscape glass that gave
        that row to the figures puts the meter on its last row instead. */
     const bool gate_room = below != 1 && last - y >= meter_rows;
@@ -2475,14 +2834,8 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
     int trace_h = meter_y - y - 1;
     /* The desk's glass is tall: the activity trace keeps more history rows. */
     if (trace_h > (ls_tui_compact() ? 16 : 6)) trace_h = ls_tui_compact() ? 16 : 6;
-    /* The scope takes every row down to the meter: on HF it is the
-       instrument, and landscape has only two to give it. */
-    const int scope_h = meter_y - y > 7 ? 7 : meter_y - y;
-    if (hf_on() && scope_h >= 2 && iw > 26) {
-        int tw = wide ? fig_w : iw;
-        if (tw > 96) tw = 96;
-        draw_hf_scope(sf, r, x0, y, tw, scope_h);
-    } else if (trace_h >= 2 && iw > 26) {
+    /* With the band view up, the history under it says this and more. */
+    if (!s_band_on && trace_h >= 2 && iw > 26) {
         int tw = (wide ? fig_w : iw) - 10;
         if (tw > LS_RADIO_TRACE_N) tw = LS_RADIO_TRACE_N;
         const int ty = y;
@@ -2515,14 +2868,13 @@ static void draw_lcd(tui_surface *sf, tui_rect r)
    five columns by however many rows the card has, which is a thumb and not a
    slab. Nothing floats: the bar fills the width between the label and the
    keys, so there is no empty middle for the eye to fall into. */
-static void draw_step_card(tui_surface *sf, tui_rect b, int i, uint8_t hue)
+static void step_card(ls_radio_card_t *out, char value[16], int i, uint8_t hue)
 {
     static const char *const NAME[N_STEP] = { "VOLUME", "GAIN dB", "SQUELCH" };
     static const int ITEM[N_STEP] = { 1, 2, 3 };
-    char value[16];
-    step_value(i, value, sizeof(value));
+    step_value(i, value, 16);
     const ls_quick_t *q = &QUICK[ITEM[i]];
-    ls_radio_card_t card = {
+    *out = (ls_radio_card_t){
         .label = NAME[i], .value = value, .hue = hue,
         .live = i == 2 ? mode_has_squelch() : i == 1 ? fm_gain_live() : true,
         /* Every card's bar sets its value (step_touch, step_follow). The
@@ -2535,9 +2887,51 @@ static void draw_step_card(tui_surface *sf, tui_rect b, int i, uint8_t hue)
         .flash_down = s_step_flash == i && !s_step_flash_up && s_step_flash_ttl > 0,
         .flash_up = s_step_flash == i && s_step_flash_up && s_step_flash_ttl > 0
     };
+}
+static void step_rects(int i, const ls_radio_card_t *card)
+{
+    s_step_down[i] = card->down; s_step_up[i] = card->up;
+    s_step_value[i] = card->value_rect; s_step_bar[i] = card->bar;
+}
+static void draw_step_card(tui_surface *sf, tui_rect b, int i, uint8_t hue)
+{
+    ls_radio_card_t card;
+    char value[16];
+    step_card(&card, value, i, hue);
     ls_radio_vfo_card_draw(sf, b, &card);
-    s_step_down[i] = card.down; s_step_up[i] = card.up;
-    s_step_value[i] = card.value_rect; s_step_bar[i] = card.bar;
+    step_rects(i, &card);
+}
+/* The three as one strip with one slider (ls_levels_draw). */
+static ls_levels_t s_levels;
+static void draw_step_strip(tui_surface *sf, tui_rect a, const uint8_t hue[N_STEP])
+{
+    ls_radio_card_t c[N_STEP];
+    char value[N_STEP][16];
+    for (int i = 0; i < N_STEP; i++) step_card(&c[i], value[i], i, hue[i]);
+    ls_levels_draw(&s_levels, sf, a, c, N_STEP);
+    for (int i = 0; i < N_STEP; i++) step_rects(i, &c[i]);
+    s_step_box[s_levels.sel] = a;
+}
+
+/* Upright: a framed card each, a fingertip apart (ls_level_stack). Where not
+   all of them have room for that, the volume and the squelch stay, or the gain
+   in a mode with no squelch, and OPTIONS has the other. */
+static bool s_gain_away;                 /* the last page drew no GAIN */
+static bool s_gain_key;                  /* so the key under the band picture, idle without an AGC, has it */
+static void draw_step_stack(tui_surface *sf, tui_rect a, const uint8_t hue[N_STEP])
+{
+    int order[N_STEP] = { 0, 2, 1 };
+    if (!mode_has_squelch()) { order[1] = 1; order[2] = 2; }
+    int h, gap;
+    const int n = ls_level_stack(a.h, N_STEP, 9, &h, &gap);
+    const int y = a.y + (a.h - n * h - (n - 1) * gap) / 2;
+    s_gain_away = fm_gain_live();
+    for (int k = 0; k < n; k++) {
+        const int i = order[k];
+        if (i == 1) s_gain_away = false;
+        s_step_box[i] = tui_rect_make(a.x, y + k * (h + gap), a.w, h);
+        draw_step_card(sf, s_step_box[i], i, hue[i]);
+    }
 }
 
 /* The keypad that takes the deck's place. Keys carry the same dithered
@@ -2553,15 +2947,14 @@ static void draw_key(tui_surface *sf, tui_rect k, const char *cap, char badge,
 
 /* The relocated keyboard/keypad toggle: a key like any other, filled and
    bordered the same way, in its own colour so it is not mistaken for a view
-   tab or a control. CONTROLS, heavier-filled, is the active state - the way
-   back, the same visual weight the keypad's own TUNE key uses. */
+   tab or a control. The keypad's CANCEL and the memories' DONE are the way
+   back, so it is not drawn while either is open. */
+static bool deck_taken(void) { return s_freq_keyboard || s_mem_open; }
 static void draw_kbd_toggle(tui_surface *sf, tui_rect r)
 {
     if (r.w < 4 || r.h < 1) { s_kbd_btn = tui_rect_make(0, -1, 0, 0); return; }
     s_kbd_btn = r;
-    const bool active = s_freq_keyboard;
-    const char *label = active ? "CONTROLS" : r.w >= 10 ? "KEYBOARD" : "KEYPAD";
-    draw_key(sf, r, label, 0, active ? TUI_GREEN : TUI_MAGENTA, active);
+    draw_key(sf, r, r.w >= 10 ? "KEYBOARD" : "KEYPAD", 0, TUI_MAGENTA, false);
 }
 
 static void draw_keypad(tui_surface *sf, tui_rect area)
@@ -2721,8 +3114,8 @@ static void draw_rx_wide(tui_surface *sf, tui_rect r)
     if (r.w < 40 || r.h < 4) return;
     const int fw = r.w * 3 / 10;
     const uint8_t title = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
-    tui_put_str(sf, r, r.x, r.y, ls_tr("MODE  D NEXT"), title);
-    tui_put_str(sf, r, r.x + r.w - fw, r.y, ls_tr("FILTER  F"), title);
+    tui_put_str(sf, r, r.x, r.y, ls_tr("MODE"), title);
+    tui_put_str(sf, r, r.x + r.w - fw, r.y, ls_tr("FILTER"), title);
     draw_rx_modes(sf, tui_rect_make(r.x, r.y + 1, r.w - fw - 1, r.h - 1));
     draw_rx_filter(sf, tui_rect_make(r.x + r.w - fw, r.y + 1, fw, r.h - 1), false);
 }
@@ -2786,6 +3179,251 @@ static void rx_strip_forget(void)
     s_agc_key = tui_rect_make(0, -1, 0, 0);
 }
 
+/* ====================================================== THE BAND VIEW == */
+
+/* Where the demodulator listens with filter width `w`, from the dial. */
+static void rx_passband(int rx, uint32_t w, int32_t *lo, int32_t *hi)
+{
+    const fm_hf_settings_t *h = fm_hf_get();
+    *lo = *hi = 0;
+    if (rx == FM_RX_WFM) { *lo = -100000; *hi = 100000; }
+    else if (rx == FM_RX_NFM) { *hi = lr_in_use() ? (int32_t)w / 2 : 10000; *lo = -*hi; }   /* the SDR's one filter, fm_dsp.c */
+    else if (rx >= FM_RX_AM) {
+        hf_demod_passband((hf_demod_mode_t)fm_rx_demod(rx), w, lo, hi);
+        *lo += h->rit_hz; *hi += h->rit_hz;
+    }
+}
+
+EXT_RAM_BSS_ATTR static fm_band_mark_t s_marks[FM_MEMORIES];
+static fm_band_rx_t band_rx(void)
+{
+    const int rx = rx_now();
+    fm_band_rx_t b = { .dial_hz = FM.freq_hz, .hue = rx >= 0 ? RX_HUE[rx] : TUI_YELLOW, .mode = mode_word(),
+                       .snap_hz = tune_step_hz(), .lr = lr_in_use(), .marks = s_marks };
+    if (shortwave_deaf()) { b.deaf = SHORTWAVE_DEAF; b.way_out = "It hears 24 MHz and up. Tap for its bands."; }
+    if (rx >= 0) rx_passband(rx, fm_rx_filter_hz(rx), &b.lo, &b.hi);
+    if (!filter_why_not(rx)) {
+        /* An edge has a grip where another width would move it. */
+        int32_t l0, h0, l1, h1;
+        rx_passband(rx, fm_rx_filter_at(rx, 0), &l0, &h0);
+        rx_passband(rx, fm_rx_filter_at(rx, fm_rx_filter_count(rx) - 1), &l1, &h1);
+        b.grip_lo = l0 != l1; b.grip_hi = h0 != h1;
+    }
+    for (int i = 0; i < FM_MEMORIES; i++) {
+        const fm_memory_t *m = fm_memory_at(i);
+        if (m->hz) s_marks[b.n_marks++] = (fm_band_mark_t){ m->hz, (uint8_t)(i + 1), RX_HUE[m->rx] };
+    }
+    return b;
+}
+
+/* The listed width whose edge is nearest where the finger holds it. */
+static void band_edge(int32_t at)
+{
+    const int rx = rx_now();
+    if (filter_why_not(rx)) return;
+    int best = -1;
+    int64_t near = INT64_MAX;
+    for (int i = 0; i < fm_rx_filter_count(rx); i++) {
+        int32_t e[2];
+        rx_passband(rx, fm_rx_filter_at(rx, i), &e[0], &e[1]);
+        for (int k = 0; k < 2; k++) {
+            const int64_t d = e[k] > at ? (int64_t)e[k] - at : (int64_t)at - e[k];
+            if ((e[k] < 0) == (at < 0) && d < near) { near = d; best = i; }
+        }
+    }
+    if (best >= 0 && best != fm_rx_filter_index(rx)) fm_rx_set_filter_index(rx, best);
+}
+
+static void band_act(fm_band_act_t a)
+{
+    if (a.did == FM_BAND_TUNE && a.done) {
+        const uint32_t floor_hz = rx_now() >= 0 ? LS_HF_MIN_HZ : LS_RTL_TUNER_MIN_HZ;
+        const uint32_t hz = (uint32_t)a.hz;
+        scan_engine_stop();
+        if (hz != FM.freq_hz) (void)tune_to(hz < floor_hz ? floor_hz : hz > 1766000000u ? 1766000000u : hz);
+    } else if (a.did == FM_BAND_EDGE && !a.done) band_edge(a.hz);
+    else if (a.did == FM_BAND_GATE && !a.done && mode_has_squelch()) set_squelch((int)(a.level * 100.0f + 0.5f));
+}
+
+/* Its title rule, the picture, and the history under it where it fits. */
+static void draw_band(tui_surface *sf, tui_rect r)
+{
+    const fm_band_rx_t b = band_rx();
+    const uint8_t rule = TUI_ATTR(TUI_CYAN, TUI_BLACK);
+    char t[24];
+    for (int x = 0; x < r.w; x++) tui_put_char(sf, r, r.x + x, r.y, '=', rule);
+    tui_put_str(sf, r, r.x + 3, r.y, ls_tr(" BAND "), TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    const uint32_t span = fm_band_span();
+    snprintf(t, sizeof(t), span < 10000 ? " %.1f kHz " : " %.0f kHz ", span / 1e3);
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(t), r.y, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    const int hist = r.h >= 17 ? 5 : r.h >= 13 ? 4 : 0;
+    fm_band_draw(sf, tui_rect_make(r.x, r.y + 1, r.w, r.h - 1 - hist), &b);
+    if (!hist) return;
+    char sql[16];
+    squelch_text(sql, sizeof(sql));
+    fm_band_history(sf, tui_rect_make(r.x, r.y + r.h - hist, r.w, hist), b.hue, mode_has_squelch(),
+                    lakeshark_fm_squelch_get() * 0.01f, sql);
+}
+
+/* ------------------------------------------------------------ memories -- */
+
+enum { MEM_RECALL, MEM_STORE, MEM_ERASE };
+static uint8_t s_mem_do;
+static tui_rect s_mem_key[FM_MEMORIES], s_mem_act[4];
+static tui_rect s_band_key[5];           /* span down, span up, filter, AGC, memory */
+
+static void mem_keep(int i)
+{
+    const int rx = rx_now();
+    if (rx < 0) return;
+    fm_memory_t m = { .hz = FM.freq_hz, .rx = (uint8_t)rx, .filter = (uint8_t)fm_rx_filter_index(rx),
+                      .cw_lower = fm_hf_get()->cw_lower };
+    /* What the station calls itself, or the band it is in. */
+    const int b = fm_hf_band_find(FM.freq_hz);
+    char said[32] = "";
+    if (rx == FM_RX_WFM) fm_rds_station(said, sizeof(said));
+    else if (b >= 0) snprintf(said, sizeof(said), "%s", fm_hf_band(b)->name);
+    snprintf(m.name, sizeof(m.name), "%.8s", said);
+    fm_memory_set(i, &m);
+}
+
+static void mem_recall(int i)
+{
+    const fm_memory_t *m = fm_memory_at(i);
+    if (!m || !m->hz) return;
+    scan_engine_stop();
+    fm_rx_set_filter_index(m->rx, m->filter);
+    if (rx_now() != m->rx) (void)choose_rx(m->rx);
+    if (m->rx == FM_RX_CW) fm_hf_set_cw_lower(m->cw_lower);
+    (void)tune_to(m->hz);
+}
+
+/* A mode and a frequency together, as a memory sets them. */
+static void go_rx(int rx, uint32_t hz)
+{
+    scan_engine_stop();
+    if (rx_now() != rx) (void)choose_rx(rx);
+    (void)tune_to(hz);
+}
+
+static void mem_press(int i)
+{
+    const fm_memory_t *m = fm_memory_at(i);
+    if (!m) return;
+    if (s_mem_do == MEM_ERASE) { if (m->hz) fm_memory_set(i, NULL); }
+    else if (s_mem_do == MEM_STORE || !m->hz) mem_keep(i);
+    else mem_recall(i);
+    s_mem_do = MEM_RECALL;
+}
+
+static void draw_memories(tui_surface *sf, tui_rect r)
+{
+    const bool small = ls_tui_compact();
+    const int cols = r.w >= 90 ? 6 : r.w >= 40 ? 3 : 2, rows = (FM_MEMORIES + cols - 1) / cols;
+    const int act_h = small ? 1 : 3;
+    int kh = (r.h - act_h - (small ? 0 : 1)) / rows;
+    if (kh > 6) kh = 6;
+    if (kh < 1) return;
+    for (int i = 0; i < FM_MEMORIES; i++) {
+        const fm_memory_t *m = fm_memory_at(i);
+        const int x0 = r.x + r.w * (i % cols) / cols, x1 = r.x + r.w * (i % cols + 1) / cols;
+        const tui_rect k = tui_rect_make(x0, r.y + i / cols * kh, x1 - x0 - 1, kh);
+        s_mem_key[i] = k;
+        const bool here = m->hz && m->hz == FM.freq_hz && m->rx == rx_now();
+        const uint8_t hue = m->hz ? RX_HUE[m->rx] : TUI_BLACK | TUI_BRIGHT;
+        char f[24], w[24];
+        if (m->hz >= 30000000u) snprintf(f, sizeof(f), "%.4f", m->hz / 1e6);
+        else snprintf(f, sizeof(f), "%.2f", m->hz / 1e3);
+        snprintf(w, sizeof(w), "%s %s", fm_rx_label(m->rx), m->name);
+        if (small || kh < 4) {
+            char one[40];
+            snprintf(one, sizeof(one), "M%d %s", i + 1, m->hz ? f : ls_tr("empty"));
+            draw_key(sf, k, one, 0, hue, here);
+            continue;
+        }
+        draw_key(sf, k, "", 0, hue, here);
+        char n[8];
+        snprintf(n, sizeof(n), " M%d ", i + 1);
+        tui_put_str(sf, k, k.x + 1, k.y, n, TUI_ATTR((m->hz ? hue : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK));
+        const int y = k.y + (kh - 2) / 2;
+        if (!m->hz) { tui_put_str(sf, k, k.x + (k.w - 5) / 2, y, ls_tr("empty"), LS_ATTR_DIM); continue; }
+        tui_put_str(sf, k, k.x + (k.w - (int)strlen(f)) / 2, y, f, TUI_ATTR(here ? TUI_BLACK : TUI_WHITE | TUI_BRIGHT, here ? hue | TUI_BRIGHT : TUI_BLACK));
+        tui_put_str(sf, k, k.x + (k.w - (int)strlen(w)) / 2, y + 1, w, TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    }
+    static const char *const ACT[4] = { "STORE", "ERASE", "FREQS", "DONE" };
+    static const uint8_t HUE[4] = { TUI_GREEN, TUI_RED, TUI_YELLOW, TUI_CYAN };
+    const int y = r.y + r.h - act_h;
+    for (int i = 0; i < 4; i++) {
+        const int x0 = r.x + r.w * i / 4, x1 = r.x + r.w * (i + 1) / 4;
+        s_mem_act[i] = tui_rect_make(x0, y, x1 - x0 - 1, act_h);
+        rx_key(sf, s_mem_act[i], ACT[i], HUE[i], (i == 0 && s_mem_do == MEM_STORE) || (i == 1 && s_mem_do == MEM_ERASE), true);
+    }
+}
+
+static void mem_act(int i)
+{
+    if (i == 0) s_mem_do = s_mem_do == MEM_STORE ? MEM_RECALL : MEM_STORE;
+    else if (i == 1) s_mem_do = s_mem_do == MEM_ERASE ? MEM_RECALL : MEM_ERASE;
+    else if (i == 2) (void)ls_app_open_id("freqs");
+    else s_mem_open = false;
+}
+
+static void mem_toggle(void)
+{
+    s_mem_open = !s_mem_open;
+    s_mem_do = MEM_RECALL;
+    s_freq_keyboard = false;
+}
+
+static bool mem_touch(int col, int row)
+{
+    for (int i = 0; i < FM_MEMORIES; i++) if (tui_rect_contains(s_mem_key[i], col, row)) { mem_press(i); return true; }
+    for (int i = 0; i < 4; i++) if (tui_rect_contains(s_mem_act[i], col, row)) { mem_act(i); return true; }
+    return true;
+}
+
+/* Under the picture: how much of the band, the filter, the AGC, the memories. */
+static void draw_band_keys(tui_surface *sf, tui_rect r, bool filter)
+{
+    const int rx = rx_now();
+    char w[16], f[24], a[16], m[16];
+    filter_word(rx, w, sizeof(w));
+    snprintf(f, sizeof(f), "FILTER %s", w);
+    agc_word(rx, a, sizeof(a));
+    s_gain_key = filter && s_gain_away && !agc_live(rx);
+    if (s_gain_key) snprintf(a, sizeof(a), "GAIN %.1f", FM.gain_tenths / 10.0);
+    snprintf(m, sizeof(m), "MEMORY %d", fm_memory_count());
+    const char *cap[5] = { "SPAN -", "SPAN +", f, a, m };
+    /* A filter that is fixed gives its place to the gain, which can be set. */
+    const int part[5] = { 8, 8, filter && !(s_gain_key && filter_why_not(rx)) ? 14 : 0, s_gain_key ? 14 : 10, 11 };
+    const uint8_t hue = rx >= 0 ? RX_HUE[rx] : TUI_WHITE;
+    int sum = 0, at = 0;
+    for (int i = 0; i < 5; i++) sum += part[i];
+    for (int i = 0; i < 5; i++) {
+        const int x0 = r.x + r.w * at / sum, x1 = r.x + r.w * (at + part[i]) / sum;
+        at += part[i];
+        if (!part[i]) continue;
+        s_band_key[i] = tui_rect_make(x0, r.y, x1 - x0 - 1, r.h);
+        const bool live = i == 0 ? fm_band_span_can(-1) : i == 1 ? fm_band_span_can(1)
+                        : i == 2 ? !filter_why_not(rx) : i == 3 ? s_gain_key || agc_live(rx) : true;
+        rx_key(sf, s_band_key[i], cap[i], i < 2 ? TUI_CYAN : i == 2 ? hue : i == 3 ? s_gain_key ? TUI_MAGENTA : TUI_WHITE : TUI_YELLOW, i == 4 && s_mem_open, live);
+    }
+}
+
+static bool band_key_touch(int col, int row)
+{
+    for (int i = 0; i < 5; i++) {
+        if (!tui_rect_contains(s_band_key[i], col, row)) continue;
+        if (i < 2) fm_band_span_step(i ? 1 : -1);
+        else if (i == 2) open_filter_picker();
+        else if (i == 3 && s_gain_key) ls_opt_open(fm_options());
+        else if (i == 3) agc_cycle();
+        else mem_toggle();
+        return true;
+    }
+    return false;
+}
+
 static uint32_t tune_frequency(void) { return FM.freq_hz; }
 /* Not EXT_RAM_BSS_ATTR: that section is zeroed at boot and drops the callbacks. */
 static ls_radio_tune_t s_tune = {
@@ -2798,16 +3436,30 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
     static const uint8_t HUE[N_STEP] = { TUI_GREEN, TUI_MAGENTA, TUI_CYAN };
     if (s_step_flash_ttl > 0 && --s_step_flash_ttl == 0) s_step_flash = -1;
     memset(s_step_box, 0, sizeof(s_step_box));
+    memset(s_levels.name, 0, sizeof(s_levels.name));     /* another shape drew them elsewhere */
     memset(s_step_down, 0, sizeof(s_step_down));
     memset(s_step_up, 0, sizeof(s_step_up));
     memset(s_step_value, 0, sizeof(s_step_value));
     memset(s_step_bar, 0, sizeof(s_step_bar));
     memset(s_tune.keys, 0, sizeof(s_tune.keys));
     rx_strip_forget();
+    for (int i = 0; i < 5; i++) s_band_key[i] = tui_rect_make(0, -1, 0, 0);
     if (s_freq_keyboard) { draw_keypad(sf, area); return; }
+    if (s_mem_open) { draw_memories(sf, area); return; }
+    if (s_band_on && !ls_tui_is_wide() && !ls_tui_compact()) {
+        /* The band view has the middle of the page: this is what is under it. */
+        const int y = area.y;
+        /* The levels first: the keys have the gain when they do not. */
+        draw_step_stack(sf, tui_rect_make(area.x, y + 13, area.w, area.h - 13), HUE);
+        draw_band_keys(sf, tui_rect_make(area.x, y, area.w, 3), true);
+        ls_radio_tune_draw(&s_tune, sf, tui_rect_make(area.x, y + 3, area.w, 7));
+        draw_rx_modes(sf, tui_rect_make(area.x, y + 9, area.w + 1, 3));
+        return;
+    }
     /* Five-row keys leave three filled rows between their rules. Shorten
        the lower cards' bar travel to pay for the portrait TUNE enclosure. */
     const bool compact = ls_tui_compact();
+    if (ls_tui_real_keys()) { draw_step_strip(sf, area, HUE); return; }
     const int tune_h = compact ? 1 : ls_tui_is_wide() ? TUNE_ROWS_WIDE : 7;
     tui_rect tune_r = tui_rect_make(area.x, area.y, area.w, tune_h);
     /* Landscape: MODE and FILTER share TUNE's rows, on its right. TUNE's
@@ -2818,9 +3470,7 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
                                        area.w - tune_r.w - 1, tune_h));
     }
     ls_radio_tune_draw(&s_tune, sf, tune_r);
-    /* The row of air under TUNE is the last thing landscape gives the glass
-       (see draw): it goes before the cards drop under eight rows. */
-    const int air = compact || (ls_tui_is_wide() && area.h < tune_h + 1 + 8) ? 0 : 1;
+    const int air = compact || ls_tui_is_wide() ? 0 : 1;
     area.y += tune_h + air; area.h -= tune_h + air;
     memset(s_freq_key, 0, sizeof(s_freq_key));
     memset(s_freq_action, 0, sizeof(s_freq_action));
@@ -2837,11 +3487,14 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
         area.y += RX_STRIP_ROWS; area.h -= RX_STRIP_ROWS;
     }
 
-    if (ls_tui_is_wide() || compact) {
-        int h = area.h;
-        if (h > 9) h = 9;
-        if (compact) h = 1;            /* desk: three one-row sliders */
-        const int y = area.y + (area.h - h) / 2;
+    if (ls_tui_is_wide() && !compact) {
+        const int h = area.h < ls_levels_rows(area.w) ? area.h : ls_levels_rows(area.w), kw = area.w >= 60 ? 12 : 0;
+        draw_step_strip(sf, tui_rect_make(area.x, area.y, area.w - (kw ? kw + 1 : 0), h), HUE);
+        s_kbd_btn = kw ? tui_rect_make(area.x + area.w - kw, area.y, kw, h) : tui_rect_make(0, -1, 0, 0);
+        return;
+    }
+    if (compact) {
+        const int h = 1, y = area.y + (area.h - h) / 2;     /* desk: three one-row sliders */
         for (int i = 0; i < N_STEP; ++i) {
             const int x0 = area.x + area.w * i / N_STEP;
             const int x1 = area.x + area.w * (i + 1) / N_STEP;
@@ -2851,52 +3504,7 @@ static void draw_quick_controls(tui_surface *sf, tui_rect area)
         return;
     }
 
-    /* A pane too short for cards keeps the one-line controls: a value, and a
-       minus and plus beside it, which still sets everything the cards do. */
-    if (area.h < 15) {
-        static const char *const NAME[N_STEP] = { "VOLUME", "GAIN", "SQUELCH" };
-        for (int i = 0; i < N_STEP; ++i) {
-            const bool live = i == 2 ? mode_has_squelch() : i == 1 ? fm_gain_live() : true;
-            char v[16]; step_value(i, v, sizeof(v));
-            const int y = area.y + i * area.h / N_STEP;
-            /* The slot has rows this single line never uses; the tap target
-               takes all of them instead of leaving the rest dead. */
-            const int y1 = area.y + (i + 1) * area.h / N_STEP;
-            const int slot_h = y1 > y ? y1 - y : 1;
-            const int right = area.x + area.w - 2;
-            s_step_box[i] = tui_rect_make(area.x + 1, y, area.w - 2, slot_h);
-            s_step_down[i] = tui_rect_make(right - 7, y, 3, slot_h);
-            s_step_up[i] = tui_rect_make(right - 3, y, 3, slot_h);
-            s_step_value[i] = tui_rect_make(area.x + 1, y, right - 8 - area.x, slot_h);
-            const bool flash_dn = live && s_step_flash == i && !s_step_flash_up && s_step_flash_ttl > 0;
-            const bool flash_up = live && s_step_flash == i && s_step_flash_up && s_step_flash_ttl > 0;
-            char edit[20];
-            snprintf(edit, sizeof(edit), "[%s]", v);
-            tui_put_str(sf, area, area.x + 1, y, NAME[i],
-                        live ? TUI_ATTR(HUE[i] | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-            tui_put_str(sf, area, area.x + 2 + (int)strlen(NAME[i]), y, edit,
-                        live ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-            tui_put_str(sf, area, s_step_down[i].x, y, ls_tr("[-]"),
-                        flash_dn ? TUI_ATTR(TUI_BLACK, TUI_WHITE | TUI_BRIGHT)
-                                 : live ? TUI_ATTR(HUE[i] | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-            tui_put_str(sf, area, s_step_up[i].x, y, ls_tr("[+]"),
-                        flash_up ? TUI_ATTR(TUI_BLACK, TUI_WHITE | TUI_BRIGHT)
-                                 : live ? TUI_ATTR(HUE[i] | TUI_BRIGHT, TUI_BLACK) : LS_ATTR_DIM);
-        }
-        return;
-    }
-    /* Spend the separating blank rows before reducing a key's filled face:
-       eight-row cards retain five-row +/- keys on the shorter TFT. */
-    const int gap = area.h >= N_STEP * 8 + (N_STEP - 1) ? 1 : 0;
-    int card_h = (area.h - gap * (N_STEP - 1)) / N_STEP;
-    if (card_h > 9) card_h = 9;
-    const int group_h = card_h * N_STEP + gap * (N_STEP - 1);
-    const int group_y = area.y + (area.h - group_h) / 2;
-    for (int i = 0; i < N_STEP; ++i) {
-        s_step_box[i] = tui_rect_make(area.x + 1, group_y + i * (card_h + gap),
-                                      area.w - 2, card_h);
-        draw_step_card(sf, s_step_box[i], i, HUE[i]);
-    }
+    draw_step_stack(sf, tui_rect_make(area.x + 1, area.y, area.w - 2, area.h), HUE);
 }
 
 /* What a column on card i's bar stands for, in its setter's own units. */
@@ -2950,8 +3558,11 @@ static bool step_touch(int col, int row)
     /* The finger that just dragged a bar, coming up within a tap's reach of
        where it went down: the drag already set the value. */
     if (ls_slider_drag_tap_is_lift(&s_step_drag)) return true;
+    if (s_mem_open) return mem_touch(col, row);
     if (ls_radio_tune_touch(&s_tune, col, row)) return true;
+    if (band_key_touch(col, row)) return true;
     if (rx_touch(col, row)) return true;
+    if (ls_levels_pick(&s_levels, col, row)) return true;
     for (int i = 0; i < N_STEP; i++) {
         const tui_rect b = s_step_box[i];
         if (b.h <= 0 || row < b.y || row >= b.y + b.h ||
@@ -3019,6 +3630,7 @@ static void show_page(int i)
            which is where a decision like that belongs. */
     } else {
         ls_wf_source_release();
+        s_scope_plot = tui_rect_make(0, -1, 0, 0);
         if (i == 0 && FM.mode == FM_MODE_SCAN) { ls_wf_fm_sweep(false); s_mode_requested = true; }
         /* PAGER no longer reaches over and changes the receiver. A tab is a
            view; picking what the radio does is what MODE is for, and this
@@ -3110,6 +3722,7 @@ static void set_squelch(double value)
 static void radio_action(char c)
 {
     if(c=='M') {s_details=true;return;}
+    if(c=='r') {open_radio();return;}
     if(c=='Q') {ls_numpad_open("SQUELCH",squelch_hint(),lakeshark_fm_squelch_get(),set_squelch);return;}
     if(c=='A') {
         scan_engine_stop();
@@ -3136,7 +3749,7 @@ static void radio_action(char c)
    canvas. The VFO itself remains a dedicated quick-control page. */
 static void draw_spectrum_page(tui_surface *sf, tui_rect body)
 {
-    const int vfo_h = ls_tui_is_wide() ? STATUS_ROWS_WIDE + (FM.lr_iq_active ? 1 : 0) : STATUS_ROWS;
+    const int vfo_h = ls_tui_is_wide() ? STATUS_ROWS_WIDE + (FM.lr_iq_active ? 1 : 0) - (mode_has_squelch() ? 0 : 1) : STATUS_ROWS;
     if (body.h < vfo_h + 6) {
         draw_sweep(sf, body);
         return;
@@ -3167,14 +3780,297 @@ static int build_tabs(ls_btn_t *b)
     return nb;
 }
 
+/* ============================================================ SQUARE === */
+
+/* THE VFO ON A SMALL SQUARE GLASS (45 x 26).
+
+   The dial, the level and the live band fill it; tuning is five thumb keys and
+   the finger: a tap on the dial types a frequency, a swipe on it moves a step,
+   a tap on the band tunes there and a drag carries the band. Band, squelch,
+   lock and the rest are on the bottom sheet. */
+#define SQ_MODE   10
+#define SQ_KEYPAD 11
+static ls_sq_key_t s_sq_key[N_PAGES + 1];
+static int s_sq_n;
+
+static void draw_square_keys(tui_surface *sf, tui_rect r)
+{
+    static const uint8_t HUE[] = { TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA };
+    ls_btn_t b[N_PAGES];
+    s_sq_n = build_tabs(b);
+    for (int i = 0; i < s_sq_n; ++i) {
+        const int id = s_tab_page[i];
+        s_sq_key[i] = (ls_sq_key_t){ id == 3 ? "SCAN" : b[i].label, HUE[id & 3], b[i].on, (int8_t)id, NULL };
+    }
+    /* Each says how the thing it opens stands. */
+    static char dial[16], chans[12];
+    snprintf(dial, sizeof(dial), "%.3f", FM.freq_hz / 1e6);
+    snprintf(chans, sizeof(chans), "%d ch", scan_channels_count());
+    for (int i = 0; i < s_sq_n; ++i) if (s_sq_key[i].id == 1) s_sq_key[i].now = mode_word();
+    s_sq_key[0].now = dial;
+    s_sq_key[s_sq_n - 1].now = scan_engine_active() ? "running" : chans;
+    s_sq_key[s_sq_n - 2].now = square_gone() ? "no radio" : s_lora_pager ? "needs SDR" : FM.mode == FM_MODE_SCAN ? "sweep" : "live";
+    if (s_page == 0 && s_details) {
+        /* You are on the VFO: its key is worth more as the mode, and typing a
+           frequency gets one of its own. */
+        s_sq_key[0] = (ls_sq_key_t){ "MODE", TUI_GREEN, false, SQ_MODE, mode_word() };
+        s_sq_key[s_sq_n++] = (ls_sq_key_t){ "KEYPAD", TUI_BLUE, false, SQ_KEYPAD, "MHz" };
+    }
+    s_bar = r;
+    ls_sq_keys_draw(sf, r, s_sq_key, s_sq_n);
+}
+
+/* Where a finger dragging the band would leave the dial; 0 with none. */
+static uint32_t square_drag_hz(void)
+{
+    int sc, sr, c, r;
+    if (!s_scope_span || !ls_tui_touch_held(&sc, &sr, &c, &r) || !tui_rect_contains(s_scope_plot, sc, sr) ||
+        c == sc) return 0;
+    const int64_t hz = (int64_t)FM.freq_hz + ls_wf_drag_hz(s_scope_span, s_scope_plot.w, c - sc, tune_step_hz());
+    return hz > 0 ? (uint32_t)hz : 0;
+}
+
+/* The scale under the band: its two edges, and between them the width that is
+   heard, drawn as wide as it is. */
+static void draw_square_scale(tui_surface *sf, tui_rect a, int y, tui_rect plot, uint32_t moving)
+{
+    char lo[16], hi[16];
+    snprintf(lo, sizeof(lo), "%.3f", s_scope_left / 1e6);
+    snprintf(hi, sizeof(hi), "%.3f", (s_scope_left + (double)s_scope_span) / 1e6);
+    tui_put_str(sf, a, plot.x, y, lo, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    tui_put_str(sf, a, plot.x + plot.w - (int)strlen(hi), y, hi, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    const int rx = rx_now();
+    const uint8_t hue = TUI_ATTR((rx >= 0 ? RX_HUE[rx] : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK);
+    if (moving) {
+        char to[24];
+        snprintf(to, sizeof(to), "> %.4f <", moving / 1e6);
+        tui_put_str(sf, a, plot.x + (plot.w - (int)strlen(to)) / 2, y, to, hue);
+        return;
+    }
+    const int at = (int)(((int64_t)FM.freq_hz - s_scope_left) * plot.w / s_scope_span);
+    const uint32_t width = rx >= 0 ? fm_rx_filter_hz(rx) : 12500;
+    int half = (int)((int64_t)width * plot.w / s_scope_span / 2);
+    if (half < 1) half = 1;
+    const int l = plot.x + (int)strlen(lo) + 1, r = plot.x + plot.w - (int)strlen(hi) - 2;
+    for (int x = -half; x <= half; ++x) {
+        const int cx = plot.x + at + x;
+        if (cx < l || cx > r) continue;
+        tui_put_char(sf, a, cx, y, x == 0 ? '|' : x == -half ? '/' : x == half ? '\\' : '=', hue);
+    }
+}
+
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    memset(s_step_box, 0, sizeof(s_step_box));
+    memset(s_levels.name, 0, sizeof(s_levels.name));     /* another shape drew them elsewhere */
+    memset(s_tune.keys, 0, sizeof(s_tune.keys));
+    rx_strip_forget();
+    /* Against the plot the finger went down on: the last frame's. */
+    const uint32_t moving = square_drag_hz();
+    s_dial = s_scope_plot = s_pick_key = s_kbd_btn = tui_rect_make(0, -1, 0, 0);
+    s_scope_span = 0;
+
+    const uint8_t edge = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
+    const uint8_t warn = TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK);
+    char buf[24];
+    const int x0 = a.x + 2, iw = a.w - 4;
+
+    if (s_freq_keyboard) {
+        s_quick_rect = tui_rect_make(a.x, a.y + 6, a.w, a.h - 6);
+        s_bar = tui_rect_make(0, -1, 0, 0);
+        ls_sq_pad_draw(sf, a, FM.freq_hz, s_freq_entry, s_freq_invalid, s_blink, s_freq_key, s_freq_action);
+        (void)draw_controls(sf, tui_rect_make(a.x, a.y, a.w, 0), true);
+        return;
+    }
+
+    const int keys_y = a.y + a.h - LS_SQ_KEY_H, tune_y = keys_y - LS_SQ_KEY_H;
+    const char *receiver = s_lora_pager ? NULL : receiver_text();
+    const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(fm_job());
+    const bool gone = sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE;
+    const sig_kind_t kind = sig_kind();
+    const carrier_t car = carrier_state(kind);
+
+    /* The glass: figures, what the receiver hears, the level and its gate. */
+    const tui_rect g = tui_rect_make(a.x, a.y, a.w, 9);
+    ls_radio_bezel(sf, g, NULL);
+    lcd_rail(sf, g, x0, a.y, iw);
+    if (receiver || kind != s_sig_kind) s_glass.hold = 0.0f;
+    s_sig_kind = kind;
+    ls_radio_glass_sample(&s_glass, gone || receiver || kind == SIG_NONE ? 0.0f : sig_level(kind));
+    s_dial = tui_rect_make(a.x, a.y, a.w, 7);
+    int y = ls_radio_glass_figures(&s_glass, sf, g, a.y + 1, moving ? moving : FM.freq_hz, NULL, s_blink, false, false);
+    ls_radio_glass_wipe(&s_glass, sf, g, a.y + 1, y, (int)FM.mode);
+    if (gone || receiver) {
+        tui_put_str(sf, g, x0, y, sdr == LS_RSEL_SDR_GONE ? ls_tr("RTL-SDR DROPPED OFF") :
+                    gone ? ls_tr("NO RTL-SDR") : ls_tr(receiver), warn);
+    } else if (hf_on()) (void)draw_hf_line(sf, g, x0, y, iw);
+    else {
+        int x = kv(sf, g, x0, y, car.key, car.word,
+                   car.lit ? TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        const int x1 = draw_extra(sf, g, x, y, false);
+        if (FM.lr_iq_active && FM.lr_gaps) snprintf(buf, sizeof(buf), "%lu gaps", (unsigned long)FM.lr_gaps);
+        else snprintf(buf, sizeof(buf), "%u.%04u", (unsigned)(s_standby / 1000000u), (unsigned)((s_standby % 1000000u) / 100u));
+        const int bx = x0 + iw - (int)strlen(buf) - 2;
+        if (bx > x1) {
+            if (!FM.lr_iq_active || !FM.lr_gaps) tui_put_str(sf, g, bx, y, "B", edge);
+            tui_put_str(sf, g, bx + 2, y, buf, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        }
+    }
+    ls_radio_glass_meter(&s_glass, sf, g, x0, y + 1, iw, 1, kind == SIG_NONE ? 0.0f : sig_level(kind),
+                         kind != SIG_NONE && !gone, car.open, mode_has_squelch(), sig_gate(kind), "SQL");
+
+    /* The band, live. */
+    const int top = a.y + g.h, scale_y = tune_y - 1;
+    bool have = false;
+    if (hf_on() && !gone && !receiver) {
+        draw_hf_scope(sf, a, a.x + 1, top, a.w - 2, scale_y - top + 1);
+        have = true;
+        s_scope_plot = tui_rect_make(a.x + 1, top, a.w - 2, scale_y - top + 1);
+        s_scope_span = 2 * hf_scope_half();
+        s_scope_left = FM.freq_hz > s_scope_span / 2 ? FM.freq_hz - s_scope_span / 2 : 0;
+    } else {
+        ls_wf_source_select(LS_WF_SRC_FM);
+        ls_wf_source_pump();
+        have = !gone && !ls_wf_idle_reason();
+        const int bottom = scale_y;
+        if (have) {
+            ls_sq_band_keep();
+            const tui_rect band = tui_rect_make(a.x, top, a.w, bottom - top);
+            ls_wf_draw_mini(sf, band);
+            s_scope_plot = tui_rect_make(band.x + 1, band.y, band.w - 2, band.h);
+            if (ls_wf_shown(s_scope_plot, &s_scope_left, &s_scope_span)) draw_square_scale(sf, a, bottom, s_scope_plot, moving);
+        }
+    }
+    if (gone) {
+        /* The band as it was, dim and dated; then the key that fixes it. */
+        const bool had = ls_sq_band_last(sf, tui_rect_make(a.x, top, a.w, scale_y - top - 4));
+        s_pick_key = tui_rect_make(a.x + 1, had ? scale_y - 4 : top + 1, a.w - 2, had ? 5 : scale_y - top - 1);
+        ls_sq_key(sf, s_pick_key, "PICK RADIO", square_need(), TUI_GREEN, true);
+    } else if (!have) tui_put_str(sf, a, x0, top + 1, ls_tr(receiver ? receiver : "waiting for the band"), LS_ATTR_DIM);
+
+    s_quick_rect = tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H);
+    ls_sq_tune_draw(&s_tune, sf, s_quick_rect);
+    draw_square_keys(sf, tui_rect_make(a.x, keys_y, a.w, LS_SQ_KEY_H));
+    (void)draw_controls(sf, tui_rect_make(a.x, a.y, a.w, 0), true);
+}
+
+/* A tap on what only the square glass has. */
+static bool square_touch(int col, int row)
+{
+    if (tui_rect_contains(s_bar, col, row)) {
+        const int id = ls_sq_keys_hit(s_bar, s_sq_key, s_sq_n, col, row);
+        if (id == SQ_MODE) open_mode_picker();
+        else if (id == SQ_KEYPAD) toggle_freq_keyboard();
+        else if (id >= 0) show_page(id);
+        return true;
+    }
+    if (!s_freq_keyboard && tui_rect_contains(s_pick_key, col, row)) { open_radio(); return true; }
+    if (s_page != 0 || s_freq_keyboard) return false;
+    if (tui_rect_contains(s_dial, col, row)) { toggle_freq_keyboard(); return true; }
+    if (s_scope_span && tui_rect_contains(s_scope_plot, col, row)) {
+        const int64_t hz = ls_wf_tap_hz(s_scope_left, s_scope_span, s_scope_plot.w, col - s_scope_plot.x,
+                                        FM.freq_hz, tune_step_hz());
+        if (hz != FM.freq_hz) (void)tune_to(hz);
+        return true;
+    }
+    return false;
+}
+
+/* Sideways: on the band the band goes with the finger, on the dial one step,
+   left for up. On the full spectrum page the same drag tunes; on a decoder's
+   page it does what its own list does. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (!ls_tui_is_square()) return false;
+    (void)dy;
+    if (ls_calls_active()) return ls_calls_swipe(dx);
+    if (!dx || !s_details || s_freq_keyboard || ls_here_up(&HERE)) return false;
+    if (s_page == 0 && s_scope_span && tui_rect_contains(s_scope_plot, col, row))
+        return tune_to((int64_t)FM.freq_hz + ls_wf_drag_hz(s_scope_span, s_scope_plot.w, dx, tune_step_hz()));
+    if (s_page == 0) return tune_step(dx < 0 ? 1 : -1);
+    if (s_page == 2 && FM.mode != FM_MODE_SCAN) return tune_to(ls_sq_falls_drag(&s_falls, FM.freq_hz, dx, tune_step_hz()));
+    if (s_page == 1 && FM.mode == FM_MODE_AIS) return fm_ais_swipe(dx);
+    if (s_page == 1 && FM.mode == FM_MODE_APRS) return fm_aprs_swipe(dx);
+    if (s_page == 1 && FM.mode == FM_MODE_SAME) return fm_same_swipe(dx);
+    if (s_page == 1 && s_pv.open) {
+        rx_pages_refind(&s_pv, &FM_PAGES);
+        const bool used = rx_pages_swipe(&s_pv, &FM_PAGES, dx);
+        rx_pages_remember(&s_pv, &FM_PAGES);
+        return used;
+    }
+    return false;
+}
+
+static void draw_page(tui_surface *sf, tui_rect area);
 static void draw_body(tui_surface *sf, tui_rect area)
 {
+    s_pick_key = tui_rect_make(0, -1, 0, 0);
     s_free = tui_rect_make(0, 0, 0, 0);    /* set again below only where the page list shows it */
     /* Every frame, whatever is shown, so a drag always sees its finger lift;
        then the bars are forgotten until the deck draws them again, so a
        page without the deck has none for a finger to take. */
     step_follow();
     memset(s_step_bar, 0, sizeof(s_step_bar));
+    {
+        static int seen = -2;
+        const int rx = rx_now();
+        if (rx != seen) { seen = rx; fm_band_span_for(rx); }
+        const fm_band_rx_t b = band_rx();
+        band_act(fm_band_follow(&b));
+        const sig_kind_t kind = sig_kind();
+        fm_band_level(kind == SIG_NONE ? 0.0f : sig_level(kind), kind != SIG_NONE);
+    }
+    const bool had_band = s_band_on;
+    s_band_on = s_band_beside = false;
+    draw_page(sf, area);
+    if (had_band && !s_band_on) fm_band_release();
+}
+
+/* Sideways: the levels, and TUNE with MODE over them where no key does it. */
+static int wide_deck_rows(int w) { return ls_levels_rows(w) + (ls_tui_real_keys() ? 0 : TUNE_ROWS_WIDE); }
+
+/* The VFO page around the band view, in each shape it is held in. False where
+   the page is too small for one: the older layout takes it. */
+static bool band_layout(tui_rect *body, tui_rect *band, tui_rect *keys, bool compact, bool square, bool wide, bool pad)
+{
+    const tui_rect b = *body;
+    if (square) {
+        if (b.h < 22) return false;
+        const int glass = 8, deck = pad ? b.h - glass : 7;
+        *body = tui_rect_make(b.x, b.y, b.w, glass);
+        s_quick_rect = tui_rect_make(b.x, b.y + b.h - deck, b.w, deck);
+        if (pad) return true;
+        *band = tui_rect_make(b.x, b.y + glass, b.w, b.h - glass - deck);
+    } else if (compact) {
+        return false;
+    } else if (wide) {
+        const int deck = pad ? 13 : wide_deck_rows(b.w), top = b.h - deck;
+        if (top < 11 || b.w < 90) return false;
+        const int gw = b.w * 2 / 5;
+        s_band_beside = true;
+        *body = tui_rect_make(b.x, b.y, gw, top);
+        *band = tui_rect_make(b.x + gw + 1, b.y, b.w - gw - 1, top - 3);
+        *keys = tui_rect_make(b.x + gw + 1, b.y + top - 3, b.w - gw - 1, 3);
+        s_quick_rect = tui_rect_make(b.x, b.y + top, b.w, deck);
+    } else {
+        /* Under the picture: its keys, TUNE, the modes, a free row and as many
+           levels as stand a fingertip apart and leave the picture eight rows. */
+        const int glass = 13, room = b.h - glass - 13 - 8;
+        int h, gap;
+        const int n = ls_level_stack(room, N_STEP, 6, &h, &gap);
+        const int deck = pad ? 26 : 13 + n * h + (n > 1 ? (n - 1) * gap : 0);
+        if (!pad && !n) return false;
+        if (b.h - glass - deck < (pad ? 0 : 8)) return false;
+        *body = tui_rect_make(b.x, b.y, b.w, glass);
+        *band = tui_rect_make(b.x, b.y + glass, b.w, b.h - glass - deck);
+        s_quick_rect = tui_rect_make(b.x, b.y + b.h - deck, b.w, deck);
+    }
+    s_band_on = band->h >= 6;
+    return true;
+}
+
+static void draw_page(tui_surface *sf, tui_rect area)
+{
     ls_rsel_fm_context(FM.freq_hz, fm_lr_mode(FM.mode));
     if (ls_here_up(&HERE)) {
         LS_SNPUTS(t_scr_fm_here_hint, s_hint, sizeof(s_hint), "UP/DOWN move  ENTER open/tune  G GPS  P packs  ESC back");
@@ -3202,7 +4098,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
         (unsigned long)FM.lr_audio_drops);
     if (ls_rsel_saved(LS_RSEL_FM) == LS_RSEL_LORA &&
         !ls_lora_rx_range_ok(ls_lora_caps(), FM.freq_hz, FM.freq_hz))
-        LS_SNPUTS(t_scr_fm_lr2021_104_2740_mhz, s_hint, sizeof(s_hint), "LR2021: 104-2740 MHz; below 104 MHz needs an SDR");
+        LS_SNPUTS(t_scr_fm_lr2021_84_2740_mhz, s_hint, sizeof(s_hint), "LR2021: 84-2740 MHz; below 84 MHz needs an SDR");
     if (!s_details && ls_tui_compact() && area.h >= 12) {
         /* Desk: the scanner keeps the window's toolbar and view tabs. */
         radio_view();
@@ -3216,6 +4112,11 @@ static void draw_body(tui_surface *sf, tui_rect area)
                             tui_rect_make(area.x, area.y + 2, area.w, area.h - 2));
         return;
     }
+    if (!s_details && ls_tui_is_square()) {
+        draw_square_keys(sf, tui_rect_make(area.x, area.y + area.h - LS_SQ_KEY_H, area.w, LS_SQ_KEY_H));
+        (void)draw_controls(sf, tui_rect_make(area.x, area.y, area.w, 0), false);
+        area.h -= LS_SQ_KEY_H;
+    }
     if (!s_details) { radio_view(); ls_radio_panel_draw(&s_radio,&s_view,sf,area); return; }
     s_blink++;
     if (s_last_mode != (int)FM.mode) {
@@ -3225,12 +4126,14 @@ static void draw_body(tui_surface *sf, tui_rect area)
         if (s_mode_requested) s_mode_requested = false;
         else s_page = mode_page(FM.mode);
     }
+    if (ls_tui_is_square() && s_page == 0) { draw_square(sf, area); return; }
     /* The desk lays out as landscape does, at one row a bar. */
     const bool compact = ls_tui_compact();
-    const bool wide = ls_tui_is_wide() || compact;
+    const bool square = ls_tui_is_square();
+    const bool wide = (ls_tui_is_wide() && !square) || compact;
     /* Three rows in portrait: a two row bar with one line of text has no middle row to put it on. */
 
-    const int bar_h = compact ? 1 : wide ? 3 : 5;
+    const int bar_h = compact ? 1 : square ? LS_SQ_KEY_H : wide ? 3 : 5;
     const int bar_pad = 0;
 
     /* Portrait puts the page bar at the bottom, where the thumb is.
@@ -3288,33 +4191,27 @@ static void draw_body(tui_surface *sf, tui_rect area)
        the pane and the controls stay on the bar above - which is the only
        posture where nothing is lost by it. */
     memset(s_step_box, 0, sizeof(s_step_box));
+    memset(s_levels.name, 0, sizeof(s_levels.name));     /* another shape drew them elsewhere */
     s_kbd_btn = tui_rect_make(0, -1, 0, 0);
     tui_rect deck_frame = tui_rect_make(0, -1, 0, 0);
-    if (vfo) {
+    tui_rect band_r = tui_rect_make(0, -1, 0, 0), band_keys = band_r;
+    s_lcd_rect = band_r;
+    const bool pad = s_freq_keyboard || s_mem_open;
+    if (vfo && band_layout(&body, &band_r, &band_keys, compact, square, wide, pad)) {
+        /* laid out around the band view */
+    } else if (vfo) {
         /* Short landscape panes still need the deck: seven glass rows
            suffice when the meter stays in the frequency column. */
         const int lcd_min  = compact ? 5 : wide ? 7 : 12;
         /* Desk: a tune row, the mode strip and a slider row, or the
            frequency field. */
-        const int deck_min = compact ? 5 : wide ? 11 : 23;   /* desk: three rows in a group box */
+        const int deck_min = compact ? 5 : !wide ? 23 : pad ? 11 : wide_deck_rows(body.w);   /* desk: three rows in a group box */
         int lcd_h = compact ? body.h - deck_min
                   : wide ? (body.h < 19 ? 7 : 8)
                          : (s_freq_keyboard ? 14 : body.h * 7 / 20);
-        /* Landscape: nine rows hold the rail, the big figures and the meter
-           under them, ten the squelch gate under the meter as well, eleven a
-           row of air over the figures. They come from the deck's spare rows
-           first, then from its cards down to eight rows - five-row keys, three
-           of them filled - and from the gap under the TUNE row
-           (draw_quick_controls). Short of nine the glass keeps its one-line
-           dial, and so does HF, whose passband scope wants those rows more
-           (draw_lcd). */
-        if (wide && !compact && !hf_on()) {
-            const int deck_full = TUNE_ROWS_WIDE + 1 + 9, deck_tight = TUNE_ROWS_WIDE + 8;
-            int want = body.h - deck_full;
-            if (want > 11) want = 11;
-            if (want < 10) want = body.h - deck_tight < 10 ? body.h - deck_tight : 10;
-            if (want >= 9) lcd_h = want;
-        }
+        /* Landscape: the glass has every row the deck does not need. */
+        if (wide && !compact && !pad)
+            lcd_h = body.h >= lcd_min + deck_min ? body.h - deck_min : body.h;
         if (!wide && lcd_h > 24) lcd_h = 24;
         if (lcd_h > body.h) lcd_h = body.h;
         if (body.h - lcd_h < deck_min) {
@@ -3334,22 +4231,15 @@ static void draw_body(tui_surface *sf, tui_rect area)
                                              deck_frame.w - 2, deck_frame.h - 2);
                 /* The toggle is a key at the right end of the tune row. */
                 const int kw = 14;
-                if (s_quick_rect.w - kw >= 60)
+                if (s_quick_rect.w - kw >= 60 && !deck_taken())
                     s_kbd_btn = tui_rect_make(s_quick_rect.x + s_quick_rect.w - kw,
                                               s_quick_rect.y, kw, 1);
-            } else if (wide) {
-                int kw = s_quick_rect.w / 8;
-                if (kw < 10) kw = 10;
-                if (kw > 14) kw = 14;
-                if (s_quick_rect.w - kw >= 40) {
-                    s_kbd_btn = tui_rect_make(s_quick_rect.x + s_quick_rect.w - kw,
-                                              s_quick_rect.y, kw, s_quick_rect.h);
-                    s_quick_rect.w -= kw;
-                }
             }
         } else s_quick_rect = tui_rect_make(0, -1, 0, 0);
     } else s_quick_rect = tui_rect_make(0, -1, 0, 0);
 
+    if (s_page == 1 && ls_tui_is_square() && !s_freq_keyboard) body = square_fix(sf, body);
+    s_pv.row_h = FM.mode == FM_MODE_ACARS ? body.h >= 24 ? 5 : 3 : 0;
     if (s_page == 1 && FM.mode == FM_MODE_ACARS) draw_acars(sf, body);
     else if (s_page == 1 && FM.mode == FM_MODE_AIS) fm_ais_draw(sf, body);
     else if (s_page == 1 && FM.mode == FM_MODE_APRS) fm_aprs_draw(sf, body);
@@ -3357,13 +4247,25 @@ static void draw_body(tui_surface *sf, tui_rect area)
     else if (s_page == 1 && own_page()) own_draw(sf, body);
     else if (s_page == 1) draw_pages(sf, body);
     else if (s_page == 2) draw_spectrum_page(sf, body);
-    else draw_lcd(sf, body);
+    else {
+        s_lcd_rect = body;
+        draw_lcd(sf, body);
+        if (s_band_on) draw_band(sf, band_r);
+    }
+    if (s_page == 1 && ls_tui_is_square() && !s_freq_keyboard && !own_page()) {
+        sq_level_sample();
+        const tui_rect free = FM.mode == FM_MODE_ACARS ? s_acars.free : FM.mode == FM_MODE_AIS ? fm_ais_free()
+                            : FM.mode == FM_MODE_APRS ? fm_aprs_free() : FM.mode == FM_MODE_SAME ? fm_same_free() : s_pv.free;
+        if (s_sq_dead) sq_dead_draw(sf, free);
+        else sq_level_draw(sf, free);
+    }
     /* The picture's colours belong to its own cells: off its page the grid
        has the theme's back. */
     if (!(s_page == 1 && sstv_page())) fm_sstv_view_idle();
     if (deck_frame.h > 0)
         ls_dui_group(sf, deck_frame, s_freq_keyboard ? "Frequency" : "Tuning and audio");
     if (s_quick_rect.h > 0) draw_quick_controls(sf, s_quick_rect);
+    if (s_band_on && band_keys.h > 0) draw_band_keys(sf, band_keys, false);
     if (wide && s_kbd_btn.h > 0) draw_kbd_toggle(sf, s_kbd_btn);
 
     /* Draw navigation after the waterfall so each bar keeps a distinct hit
@@ -3375,7 +4277,7 @@ static void draw_body(tui_surface *sf, tui_rect area)
     /* Portrait's view tabs already sit at the screen's bottom - the toggle's
        corner comes out of their bar instead, right where "beside the view
        controls" and "screen bottom-right" are the same place. */
-    if (!wide && vfo) {
+    if (!wide && vfo && !deck_taken()) {
         int kw = tabs_bar.w / 5;
         if (kw < 8) kw = 8;
         if (kw > 14) kw = 14;
@@ -3385,7 +4287,9 @@ static void draw_body(tui_surface *sf, tui_rect area)
                                       kw, tabs_bar.h);
         }
     }
-    if (compact) ls_btn_tabs_flat_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
+    if (nb == N_PAGES && tabs_bar.w < 40) { b[2].label = "SPECT"; b[3].label = "SCAN"; }
+    if (square) draw_square_keys(sf, s_bar);
+    else if (compact) ls_btn_tabs_flat_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
     else ls_btn_bar_slot(sf, tabs_bar, b, nb, -1, LS_BTN_SLOT_QUICK);
     if (!wide && s_kbd_btn.h > 0) draw_kbd_toggle(sf, s_kbd_btn);
     (void)draw_controls(sf, ctl_rect, vfo);
@@ -3398,6 +4302,8 @@ static void leave(void)
     s_freq_keyboard = false;
     s_freq_invalid = false;
     fm_sstv_view_idle();
+    s_mem_open = s_band_on = false;
+    fm_band_release();
     ls_calls_leave(); ls_wf_source_release(); lora_pager_stop(false);
 }
 
@@ -3434,6 +4340,14 @@ static bool key_in(ls_tk_t k, char ch)
         if (k == LS_TK_BACKSPACE) { freq_entry_delete(); s_freq_invalid = false; return true; }
         if (k == LS_TK_CHAR && freq_key_char(ch)) return true;
     }
+    if (s_details && s_page == 0 && s_mem_open) {
+        static const char SLOT[] = "1234567890-=";
+        const char *at = k == LS_TK_CHAR && ch ? strchr(SLOT, ch) : NULL;
+        if (at) { mem_press((int)(at - SLOT)); return true; }
+        if (k == LS_TK_ESC || (k == LS_TK_CHAR && (ch == 'd' || ch == 'D' || ch == 'y' || ch == 'Y'))) { s_mem_open = false; return true; }
+        if (k == LS_TK_CHAR && (ch == 's' || ch == 'S')) { mem_act(0); return true; }
+        if (k == LS_TK_CHAR && (ch == 'e' || ch == 'E')) { mem_act(1); return true; }
+    }
     if (k == LS_TK_CHAR && ch == '5') { ls_calls_open("FM"); ls_wf_source_release(); return true; }
     if(k>=LS_TK_F1) return false;
     if(k==LS_TK_CHAR && ch>='1' && ch<='3') {s_details=true;show_page(ch-'1');return true;}
@@ -3454,21 +4368,16 @@ static bool key_in(ls_tk_t k, char ch)
         radio_view(); radio_action(ls_radio_panel_key(&s_radio,&s_view,k,ch)); return true;
     }
     if (s_page == 1 && FM.mode == FM_MODE_AIS) {
-        if (fm_ais_key(k)) return true;
-        if (k == LS_TK_CHAR && (ch == 'u' || ch == 'a' || ch == 'd'))
-            return fm_ais_key(ch == 'u' ? LS_TK_UP : ch == 'd' ? LS_TK_DOWN : LS_TK_ENTER);
+        if (fm_ais_key(k, ch)) return true;
     }
     if (s_page == 1 && FM.mode == FM_MODE_APRS) {
-        if (fm_aprs_key(k)) return true;
-        if (k == LS_TK_CHAR && (ch == 'u' || ch == 'a' || ch == 'd'))
-            return fm_aprs_key(ch == 'u' ? LS_TK_UP : ch == 'd' ? LS_TK_DOWN : LS_TK_ENTER);
+        if (fm_aprs_key(k, ch)) return true;
     }
     if (s_page == 1 && FM.mode == FM_MODE_SAME) {
-        if (fm_same_key(k)) return true;
-        if (k == LS_TK_CHAR && (ch == 'u' || ch == 'a' || ch == 'd'))
-            return fm_same_key(ch == 'u' ? LS_TK_UP : ch == 'd' ? LS_TK_DOWN : LS_TK_ENTER);
+        if (fm_same_key(k, ch)) return true;
     }
     if (s_page == 1 && own_page() && own_key(k, ch)) return true;
+    if (s_page == 1 && pager_page() && ls_pager_key(k, ch)) return true;
     /* An open page is closed before ESC does anything else. */
     if (k==LS_TK_ESC && s_page==1 && s_pv.open) { s_pv.open=false; return true; }
     if (k==LS_TK_ESC) return false;
@@ -3496,6 +4405,8 @@ static bool key_in(ls_tk_t k, char ch)
             if (ch == 'f') { filter_cycle(); return true; }
             if (ch == 'F') { filter_step(-1); return true; }
             if (ch == 'g' || ch == 'G') { agc_cycle(); return true; }
+            if (s_page == 0 && (ch == 'z' || ch == 'Z')) { fm_band_span_step(ch == 'z' ? -1 : 1); return true; }
+            if (s_page == 0 && (ch == 'y' || ch == 'Y')) { mem_toggle(); return true; }
         }
         if (ch == 't' || ch == 'T') {
             if (s_page == 0) {
@@ -3547,23 +4458,33 @@ static bool touch_in(int col, int row)
     if (ls_calls_active()) return ls_calls_touch(col, row);
     if (!s_details && ls_tui_compact()) {
         /* Desk: the toolbar and the view tabs drawn over the scanner. */
-        if (tui_rect_contains(s_controls, col, row))
+        if (ls_btn_in_bar(s_controls, LS_BTN_SLOT_SCREEN, col, row))
             return control_action(ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN));
-        if (tui_rect_contains(s_bar, col, row)) {
+        if (ls_btn_in_bar(s_bar, LS_BTN_SLOT_QUICK, col, row)) {
             const int slot = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
             if (slot >= 0 && slot < s_tab_count) { s_details = true; show_page(s_tab_page[slot]); }
             return true;
         }
     }
+    if (!s_details && ls_tui_is_square()) {
+        if (tui_rect_contains(s_bar, col, row)) {
+            const int id = ls_sq_keys_hit(s_bar, s_sq_key, s_sq_n, col, row);
+            if (id >= 0) { s_details = true; show_page(id); }
+            return true;
+        }
+        if (row >= LS_DECK_ROW) return control_action(ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN));
+    }
     if (!s_details) { radio_view(); radio_action(ls_radio_panel_touch(&s_radio,&s_view,col,row)); return true; }
     /* Checked first: it shares a row band with s_bar in portrait and with
        s_quick_rect in landscape, and both of those claim their whole band
        regardless of column. */
-    if (s_page == 0 && tui_rect_contains(s_kbd_btn, col, row)) {
+    if (ls_tui_is_square() && square_touch(col, row)) return true;
+    if (s_page == 0 && (tui_rect_contains(s_kbd_btn, col, row) ||
+                        (ls_tui_is_square() && tui_rect_contains(s_lcd_rect, col, row) && !s_freq_keyboard))) {
         toggle_freq_keyboard();
         return true;
     }
-    if (tui_rect_contains(s_controls, col, row))
+    if (ls_btn_in_bar(s_controls, LS_BTN_SLOT_SCREEN, col, row))
         return control_action(ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN));
     /* The no-dongle line is drawn by draw_lcd only; its last spot must not
        take a tap on a page that does not show it. */
@@ -3574,6 +4495,13 @@ static bool touch_in(int col, int row)
         if (slot >= 0 && slot < s_tab_count) { show_page(s_tab_page[slot]); return true; }
         return true;
     }
+    if (s_page == 0 && s_band_on) {
+        const fm_band_rx_t b = band_rx();
+        const fm_band_act_t a = fm_band_touch(&b, col, row);
+        if (a.did == FM_BAND_TUNE && b.deaf) { open_band_picker(); return true; }
+        if (a.did != FM_BAND_NONE) { band_act(a); return true; }
+        if (band_key_touch(col, row)) return true;
+    }
     if (s_quick_rect.h > 0 && row >= s_quick_rect.y &&
         row < s_quick_rect.y + s_quick_rect.h) {
         if (s_page == 0 && s_freq_keyboard) return freq_keyboard_touch(col, row);
@@ -3581,12 +4509,17 @@ static bool touch_in(int col, int row)
         return true;
     }
     /* Spectrum is the sole FM plot view; VFO rows belong to the quick controls. */
-    if (s_page == 2) return ls_wf_touch(col, row);
+    if (s_page == 2) {
+        const char id = ls_tui_is_square() && row < LS_DECK_ROW ? ls_sq_falls_hit(&s_falls, col, row) : 0;
+        return id ? ls_wf_key(LS_TK_CHAR, id) : ls_wf_touch(col, row);
+    }
 
     if (s_page == 1 && FM.mode == FM_MODE_AIS) return fm_ais_touch(col, row);
     if (s_page == 1 && FM.mode == FM_MODE_APRS) return fm_aprs_touch(col, row);
     if (s_page == 1 && FM.mode == FM_MODE_SAME) return fm_same_touch(col, row);
     if (s_page == 1 && own_page()) return own_touch(col, row);
+    if (s_page == 1 && pager_page() && ls_pager_touch(col, row)) return true;
+    if (s_page == 1 && FM.mode == FM_MODE_ACARS && ls_tui_is_square()) return acars_square_touch(col, row);
     if (s_page == 1 && rx_pages_touch(&s_pv, &FM_PAGES, col, row)) return true;
     return false;
 }
@@ -3766,4 +4699,5 @@ const ls_tui_screen_t ls_scr_fm = {
     .draw = draw,
     .key = key,
     .touch = touch,
+    .swipe = swipe,
 };

@@ -45,17 +45,17 @@ const char LS_HL_DEFAULT_TEXT[] =
     "= COMMS|Mesh + chat|@cat_comms|#magenta\n"
     " mesh\n meshtastic\n chat\n party\n meshlang\n"
     "= SYSTEM|Device setup|@cat_system|#white\n"
-    " set\n radios\n link\n update\n store\n files\n packs\n pins\n"
+    " set\n radios\n routines\n link\n update\n store\n files\n packs\n pins\n"
     " + ADVANCED|Health, shell|!builtin\n"
     "  diag\n  terminal\n"
     "= USER|Games + yours|@cat_user|#blue|!user\n"
-    " music\n reminder\n"
+    " music\n sound_board\n reminder\n"
     " + GAMES|Play\n"
     "  modules\n  halflife\n  native_slot\n  carrier\n  pinball\n  fishnoid\n  dice\n  dice3d\n  meshling\n  board_gamepad\n"
     " + DEV & TEST|SDK samples|!dev\n"
     "  example\n  custom_decoder\n  decoder-viewer\n  desktop_export\n  hackrf_signal\n"
     "  tcp_probe\n  service_logger\n  service_notifier\n  lora_hunt_demo\n  topic_reader\n"
-    "  topic_writer\n  scoped_files\n  sound_board\n  morse\n  sentry\n";
+    "  topic_writer\n  scoped_files\n  audio_probe\n  morse\n  sentry\n";
 
 /* ------------------------------------------------------------ names -- */
 
@@ -74,12 +74,12 @@ static const char *const ICON_NAMES[LS_ICON__COUNT] = {
     [LS_ICON_RADIO] = "radio", [LS_ICON_FREQS] = "freqs", [LS_ICON_METER] = "meter",
     [LS_ICON_PINS] = "pins", [LS_ICON_BOOTLOG] = "bootlog", [LS_ICON_STORE] = "store",
     [LS_ICON_PACKS] = "packs", [LS_ICON_WARDRIVE] = "wardrive", [LS_ICON_PARTY] = "party",
-    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat", [LS_ICON_RTLTCP] = "rtltcp", [LS_ICON_LORASNIFF] = "lorasniff", [LS_ICON_ZIGBEE] = "zigbee",
+    [LS_ICON_LOCKER] = "locker", [LS_ICON_CHAT] = "chat", [LS_ICON_RTLTCP] = "rtltcp", [LS_ICON_ROUTINES] = "routines", [LS_ICON_LORASNIFF] = "lorasniff", [LS_ICON_ZIGBEE] = "zigbee",
     [LS_ICON_CAT_RADIO] = "cat_radio", [LS_ICON_CAT_SURVEY] = "cat_survey",
     [LS_ICON_CAT_NET] = "cat_net", [LS_ICON_CAT_FIELD] = "cat_field",
     [LS_ICON_CAT_COMMS] = "cat_comms", [LS_ICON_CAT_SYSTEM] = "cat_system",
     [LS_ICON_CAT_USER] = "cat_user", [LS_ICON_CAT_SIGNALS] = "cat_signals",
-    [LS_ICON_TV] = "tv",
+    [LS_ICON_TV] = "tv", [LS_ICON_BRIDGE] = "bridge", [LS_ICON_XLATE] = "xlate",
 };
 
 int ls_hl_icon_by_name(const char *name)

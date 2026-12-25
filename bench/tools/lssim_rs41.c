@@ -14,7 +14,7 @@ void lssim_seed_rs41(void)
         rs41_report_t r = {.status=true,.position=true,.battery=3.1f,.sats=9};
         snprintf(r.serial,sizeof(r.serial),"N123456%d",slot);
         r.frame = (uint16_t)(400+i);
-        r.lat = 43.448+0.001*slot+0.00004*i; r.lon = -71.656+0.002*slot+0.00006*i;
+        r.lat = 40.9084+0.001*slot+0.00004*i; r.lon = -73.7654+0.002*slot+0.00006*i;
         r.alt = 200+30000*sin(i*3.141592653589793/110); r.climb = i < 55 ? 5.2f : -8.1f;
         rs41_store_put(&r,now-(95-i)*1000000LL-1);
     }

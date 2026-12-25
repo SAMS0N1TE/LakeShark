@@ -11,7 +11,7 @@ bool ls_tiles_refresh(bool online) {
     (void)online; if(seeded) return true; seeded=true;
     catalog=(ls_tiles_catalog){.count=4,.sd=true,.total=32000000000ULL,.free=24300000000ULL,.maps=47000000};
     strcpy(catalog.message,"Catalog refreshed");
-    const char *names[]={"Central New Hampshire","Cape Cod","White Mountains","Coastal Maine"};
+    const char *names[]={"Central Florida","East Coast","Green Swamp","Gulf Coast"};
     const int states[]={1,0,2,3};
     for(int i=0;i<4;i++) {
         ls_tile_region *r=&catalog.region[i]; snprintf(r->name,sizeof(r->name),"%s",names[i]);
@@ -19,7 +19,7 @@ bool ls_tiles_refresh(bool online) {
         r->local_bytes=states[i]==1 || states[i]==3?r->bytes:0;
         r->status=states[i]; r->zmin=8; r->zmax=16; r->catalog=true;
         r->verified=i==0;
-        r->bbox[0]=-72.1; r->bbox[1]=43.1; r->bbox[2]=-71.2; r->bbox[3]=44.2;
+        r->bbox[0]=-82.0; r->bbox[1]=28.0; r->bbox[2]=-81.1; r->bbox[3]=29.1;
         strcpy(r->description,"Roads, water, trails and place labels for offline field navigation.");
         memset(r->sha256,'a'+i,64); r->sha256[64]=0;
     }
@@ -53,7 +53,7 @@ void ls_carto_transfer_snapshot(ls_carto_transfer *out) {
         transfer=(ls_carto_transfer){.state=1,.start_us=esp_timer_get_time()+1,.total=18000000,.bytes=6300000,
                                    .receiving=!strcmp(state,"external-receive"),.port=8080,.has_bbox=true,.code="0123456789abcdef0123456789abcdef"};
         memcpy(transfer.bbox,catalog.region[0].bbox,sizeof(transfer.bbox));
-        strcpy(transfer.file,"console_nh.ctile");
+        strcpy(transfer.file,"console_fl.ctile");
     }
     *out=transfer;
 }

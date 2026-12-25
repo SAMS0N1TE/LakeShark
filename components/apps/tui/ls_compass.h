@@ -72,6 +72,8 @@ const char *ls_compass_cal_upgrade(const ls_compass_cal_t *candidate,
    reads x +1); auto-rotation is built on that, so it is corrected here, for
    the compass only, as measured on the board. */
 void ls_compass_gravity(const ls_imu_sample_t *sample, float out[3]);
+/* The gyroscope in the same axes. */
+void ls_compass_turn_rate(const ls_imu_sample_t *sample, float out[3]);
 /* The corrected field in screen axes (x right, y up, z out of the glass). */
 bool ls_compass_field(const ls_imu_sample_t *sample, const ls_compass_cal_t *cal, float out[3]);
 /* The raw sensor change that moves ls_compass_field's result by `screen`:

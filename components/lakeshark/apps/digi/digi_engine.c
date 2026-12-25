@@ -85,6 +85,17 @@ uint64_t digi_band_dial(int i, digi_mode_t m)
     return m == DIGI_MODE_FT8 ? b->ft8_hz : m == DIGI_MODE_FT4 ? b->ft4_hz : b->wspr_hz;
 }
 
+/* A dial within 200 kHz of one of the band's own is in that band: no two are nearer. */
+int digi_band_of(uint64_t hz)
+{
+    for (int i = 0; i < DIGI_BAND_COUNT; ++i)
+        for (int m = 0; m < DIGI_MODE_COUNT; ++m) {
+            const int64_t own = (int64_t)digi_band_dial(i, (digi_mode_t)m), off = (int64_t)hz - own;
+            if (own && off > -200000 && off < 200000) return i;
+        }
+    return -1;
+}
+
 const char *digi_mode_name(digi_mode_t m)
 {
     static const char *const N[] = {"FT8", "FT4", "WSPR"};
@@ -236,6 +247,17 @@ void digi_view(digi_view_t *out)
     }
 }
 
+/* Tuned elsewhere, by whoever: the band is where the dial is. Once a move, so
+   a band just picked is not turned back before the radio got there. Locked. */
+static uint64_t s_dial_seen;
+static void follow_dial(uint64_t hz)
+{
+    const int b = hz != s_dial_seen ? digi_band_of(hz) : -1;
+    s_view.dial_hz = hz;
+    if (b >= 0) s_view.band = s_band = b;
+    s_dial_seen = hz;
+}
+
 #ifndef ESP_PLATFORM
 /* The simulator and the host tests drive the view directly. */
 bool digi_start(void) { s_view.running = true; retune(); return true; }
@@ -244,7 +266,10 @@ bool digi_running(void) { return s_view.running; }
 void digi_set_mode(digi_mode_t m) { if (m < DIGI_MODE_COUNT) { s_mode = m; retune(); } }
 void digi_set_test_source(bool on) { s_test = on; s_view.source = on ? DIGI_SRC_TEST : DIGI_SRC_NONE; }
 void digi_sink_push(const int16_t *pcm, int n, int rate_hz, uint64_t dial_hz)
-{ (void)pcm; (void)n; (void)rate_hz; (void)dial_hz; }
+{
+    (void)pcm; (void)n; (void)rate_hz;
+    if (dial_hz && !s_test) { s_view.source = DIGI_SRC_RADIO; follow_dial(dial_hz); }
+}
 void digi_console_register(void) {}
 #else
 
@@ -458,6 +483,7 @@ static void publish(digi_mode_t m, uint32_t slot_utc, int n, uint64_t dial, uint
         digi_row_t *r = &s_batch[k++];
         memset(r, 0, sizeof(*r));
         r->slot_utc = slot_utc;
+        r->dial_hz = dial;
         r->mode = m;
         if (m == DIGI_MODE_WSPR) {
             const digi_wspr_result_t *w = &s_wres[i];
@@ -625,7 +651,8 @@ static void worker(void *arg)
         s_view.drops = s_drops;
         s_view.have_pos = s_have_pos;
         if (s_have_pos) digi_ll_to_grid(s_lat, s_lon, s_view.my_grid);
-        if (s_dial_in && !s_test) s_view.dial_hz = s_dial_in;
+        const uint64_t dial_in = s_dial_in;
+        if (dial_in && !s_test) follow_dial(dial_in);
         s_view.source = s_test ? DIGI_SRC_TEST : s_view.audio_age_ms >= 0 && s_view.audio_age_ms < 2000 ? DIGI_SRC_RADIO : DIGI_SRC_NONE;
         UNLOCK();
         uint32_t avail = s_wr - s_rd;
@@ -780,9 +807,9 @@ bool digi_running(void) { return s_task != NULL && !s_stop; }
 bool digi_start(void)
 {
     if (s_task) return !s_stop;   /* still winding down from a stop: try again */
-    if (!s_done) s_done = xSemaphoreCreateBinary();
     s_stop = false;
     s_rd = s_wr;
+    s_dial_in = s_dial_seen = 0;
     s_anchor_ok = false;
     time_refresh();
     if (xTaskCreatePinnedToCoreWithCaps(worker, "digi", 12288, NULL, 2, &s_task, 1,
@@ -1040,3 +1067,17 @@ void digi_console_register(void)
     esp_console_cmd_register(&c);
 }
 #endif
+
+/* Before the module leaves memory (tui/ls_mod.c); false: it receives, or a test does. */
+bool digi_release(void);
+bool digi_release(void)
+{
+#ifdef ESP_PLATFORM
+    if (s_task || s_test_task) return false;
+    if (s_vmux) vSemaphoreDelete(s_vmux);
+    s_vmux = NULL;                      /* the next LOCK makes another */
+    return true;
+#else
+    return true;
+#endif
+}

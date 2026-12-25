@@ -29,6 +29,7 @@
 #include "../ls_braille.h"
 #include "../ls_plate.h"
 #include "../ls_calls.h"
+#include "../screens/ext/square_key.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -305,7 +306,7 @@ static void route_plate(tui_surface *sf, tui_rect r, int cur, uint32_t now)
         }
         cv_draw(sf, c, c.x, y);
     } else {
-        put(sf, c, c.x, y + sh / 2 - 1, "no cells yet", TEXT);
+        put(sf, c, c.x, y + sh / 2 - 1, "no squares yet", TEXT);
         put(sf, c, c.x, y + sh / 2, "waiting for a GPS fix", DIM);
     }
     char t[32];
@@ -339,7 +340,7 @@ static void route_plate(tui_surface *sf, tui_rect r, int cur, uint32_t now)
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, "NEW HERE", nw, best ? best->nnew : -1, false, live ? V_NEW : -1, now, TUI_YELLOW);
     ty += step;
-    row_cmp(sf, c, c.x, ty, c.w, "CELLS", cells, best ? best->ncells : -1, false, live ? V_CELLS : -1, now, TUI_WHITE);
+    row_cmp(sf, c, c.x, ty, c.w, "SQUARES", cells, best ? best->ncells : -1, false, live ? V_CELLS : -1, now, TUI_WHITE);
     ty += step;
     row_cmp(sf, c, c.x, ty, c.w, mi ? "MILES" : "KM", km, best ? best->dist_m / per : -1, true, -1, now, TUI_GREEN);
 }
@@ -353,7 +354,7 @@ static void coverage_plate(tui_surface *sf, tui_rect r, int cur)
     const bool have = cur >= 0 && wd_atlas_route_info(cur, &rt);
     const int n = have ? wd_atlas_route_cells(cur, s_rc, MAX_RC) : s_in.live ? wd_atlas_run_cells(s_rc, MAX_RC) : 0;
     char chip[16] = "";
-    if (n) snprintf(chip, sizeof(chip), "%d CELLS", n);
+    if (n) snprintf(chip, sizeof(chip), "%d SQUARES", n);
     const tui_rect c = ls_plate(sf, r, r, TUI_GREEN, "COVERAGE", chip, TUI_WHITE);
     if (c.w < 20 || c.h < 2) return;
     if (!n) { put(sf, c, c.x, c.y + 1, "drive a route to fill this in", DIM); return; }
@@ -422,6 +423,7 @@ static void coverage_plate(tui_surface *sf, tui_rect r, int cur)
 
 static const char *const LIST_NAME[WD_ATLAS_LISTS] = { "NEW", "MISSING", "MOVED", "REGULAR" };
 static const char *const LIST_SHORT[WD_ATLAS_LISTS] = { "NEW", "MISS", "MOVED", "REG" };
+static const char *const LIST_SQ[WD_ATLAS_LISTS] = { "NEW", "MISSING", "MOVED", "KNOWN" };
 static const uint8_t LIST_HUE[WD_ATLAS_LISTS] = { TUI_YELLOW, TUI_RED, TUI_MAGENTA, TUI_GREEN };
 
 /* The lists: a tab a list (solid when chosen), then the list. */
@@ -430,7 +432,8 @@ static void lists_plate(tui_surface *sf, tui_rect r)
     const tui_rect c = ls_plate(sf, r, r, LIST_HUE[s_list], s_in.live ? "THIS RUN" : s_in.recent ? "LAST DRIVE" : "EACH RUN", NULL, 0);
     if (c.w < 20 || c.h < 3) return;
     const int counts[WD_ATLAS_LISTS] = { (int)s_in.run_new, (int)s_in.run_missing, (int)s_in.run_moved, (int)s_in.run_reg };
-    const int kh = c.h >= 8 ? 3 : 1, gap = 1, ty = c.y + (c.h >= 9 ? 1 : 0);
+    const bool sq = ls_tui_is_square();
+    const int kh = sq ? 4 : c.h >= 8 ? 3 : 1, gap = 1, ty = c.y + (c.h >= 9 && !sq ? 1 : 0);
     const int tw = (c.w - gap * (WD_ATLAS_LISTS - 1)) / WD_ATLAS_LISTS;
     for (int k = 0; k < WD_ATLAS_LISTS; k++) {
         char t[24];
@@ -439,11 +442,13 @@ static void lists_plate(tui_surface *sf, tui_rect r)
         if ((int)strlen(t) > room) snprintf(t, sizeof(t), "%s %d", LIST_SHORT[k], counts[k]);
         if ((int)strlen(t) > room) snprintf(t, sizeof(t), "%s", LIST_SHORT[k]);
         const tui_rect b = tui_rect_make(x, ty, w, kh);
-        ls_plate_key(sf, c, b, t, LIST_HUE[k], k == s_list, true);
+        if (sq) { snprintf(t, sizeof(t), "%d", counts[k]); square_key(sf, b, LIST_SQ[k], t, LIST_HUE[k], k == s_list); }
+        else ls_plate_key(sf, c, b, t, LIST_HUE[k], k == s_list, true);
         s_tab[k] = kh >= 3 ? b : tui_rect_make(b.x, b.y, b.w, 2);
     }
     const int ly = ty + kh + 1;
     s_list_r = tui_rect_make(c.x, ly, c.w, c.y + c.h - ly);
+    if (!s_in.live && !s_in.recent && sq) { put(sf, c, c.x, ly, "no drive since the board started", DIM); return; }
     if (!s_in.live && !s_in.recent) {
         put(sf, c, c.x, ly, "START a drive: what is new here,", TEXT);
         put(sf, c, c.x, ly + 1, "which regulars are missing and", TEXT);
@@ -556,7 +561,7 @@ static void empty_plate(tui_surface *sf, tui_rect r)
         "fills in what the others missed,",
         "whatever radios that run listened with.",
     };
-    for (int i = 0; i < 6 && y < c.y + c.h; i++, y++) put(sf, c, c.x + (c.w - (int)strlen(T[i])) / 2, y, T[i], i ? DIM : TEXT);
+    for (int i = 0; i < 6 && y < c.y + c.h && !ls_tui_is_square(); i++, y++) put(sf, c, c.x + (c.w - (int)strlen(T[i])) / 2, y, T[i], i ? DIM : TEXT);
 }
 
 /* The top row: what the atlas holds over all time. */
@@ -567,7 +572,7 @@ static void header(tui_surface *sf, tui_rect a)
     int x = a.x + ls_plate_tab(sf, a, a.x, a.y, "ATLAS", TUI_CYAN) + 1;
     const struct { unsigned v; const char *w; } F[] = {
         { s_in.devices, "DEV" }, { s_in.runs, "RUNS" }, { (unsigned)s_in.routes, s_in.routes == 1 ? "ROUTE" : "ROUTES" },
-        { wd_units_mph() ? (unsigned)(s_in.km / 1.609344 + 0.5) : s_in.km, wd_units_mph() ? "MI" : "KM" }, { s_in.cells, "CELLS" },
+        { wd_units_mph() ? (unsigned)(s_in.km / 1.609344 + 0.5) : s_in.km, wd_units_mph() ? "MI" : "KM" }, { s_in.cells, "SQUARES" },
     };
     for (size_t i = 0; i < sizeof(F) / sizeof(F[0]); i++) {
         snprintf(t, sizeof(t), "%u", F[i].v);
@@ -580,6 +585,38 @@ static void header(tui_surface *sf, tui_rect a)
 }
 
 /* ------------------------------------------------------------ the page */
+
+/* A square face: the route, or what the road has heard and what is new on
+   it; the keys along the bottom. */
+static square_bar_t s_sq_bar;
+static bool s_sq_seen;
+static void sq_draw(tui_surface *sf, tui_rect a, int cur, uint32_t now)
+{
+    char m[16], n[16], i[16];
+    const bool busy = s_in.job != WD_ATLAS_JOB_NONE, any = s_in.routes || s_in.live, imp = !(busy || s_in.live || !s_in.import_left);
+    snprintf(m, sizeof(m), "%u cells", (unsigned)s_in.cells);
+    snprintf(n, sizeof(n), "%u", (unsigned)s_in.run_new);
+    if (busy) snprintf(i, sizeof(i), "%d%%", s_in.job_pct);
+    else if (s_in.import_left > 0) snprintf(i, sizeof(i), "%d drive%s", s_in.import_left, s_in.import_left == 1 ? "" : "s");
+    else snprintf(i, sizeof(i), "%s", s_in.import_left ? "drives" : "all in");
+    const square_btn_t b[] = {
+        { "ON MAP", m, s_in.cells ? TUI_GREEN : TUI_BLACK, 1, s_in.cells ? 'm' : 0, false },
+        { s_sq_seen ? "ROUTE" : "NEW HERE", s_sq_seen ? "its road" : n, any ? TUI_YELLOW : TUI_BLACK, 1, any ? 'x' : 0, s_sq_seen },
+        { "IMPORT", i, imp || busy ? TUI_CYAN : TUI_BLACK, 1, imp ? 'i' : 0, busy },
+    };
+    square_bar(sf, tui_rect_make(a.x, a.y + a.h - 4, a.w, 4), b, 3, &s_sq_bar);
+    a.h -= 4;
+    if (!any) { empty_plate(sf, a); return; }
+    header(sf, a);
+    a.y++; a.h--;
+    if (s_sq_seen) {
+        coverage_plate(sf, tui_rect_make(a.x, a.y, a.w, 7), cur);
+        lists_plate(sf, tui_rect_make(a.x, a.y + 7, a.w, a.h - 7));
+        return;
+    }
+    if (s_in.routes >= 2) { picker(sf, tui_rect_make(a.x, a.y, a.w, 3), cur); a.y += 3; a.h -= 3; }
+    route_plate(sf, a, cur, now);
+}
 
 static void draw(tui_surface *sf, tui_rect a, uint32_t now)
 {
@@ -607,6 +644,7 @@ static void draw(tui_surface *sf, tui_rect a, uint32_t now)
     }
     if (s_sel >= s_in.routes) s_sel = s_in.routes - 1;
     const int cur = s_sel >= 0 ? s_sel : s_in.live ? s_in.route : s_in.routes ? 0 : -1;
+    if (ls_tui_is_square()) { sq_draw(sf, a, cur, now); return; }
     header(sf, a);
     const tui_rect body = tui_rect_make(a.x, a.y + 2, a.w, a.h - 2);
     const int act_h = 3;
@@ -672,6 +710,11 @@ static bool key(ls_tk_t k, char ch, uint32_t now)
 static bool touch(int x, int y, uint32_t now)
 {
     (void)now;
+    if (ls_tui_is_square()) {
+        const char c = square_bar_hit(&s_sq_bar, x, y);
+        if (c == 'x') { s_sq_seen = !s_sq_seen; return true; }
+        if (c) return key(LS_TK_CHAR, c, now);
+    }
     for (int i = 0; i < s_ncard; i++)
         if (in(s_card[i], x, y)) { s_sel = s_card_route[i] == s_sel && s_in.live ? -1 : s_card_route[i]; return true; }
     for (int k = 0; k < WD_ATLAS_LISTS; k++)

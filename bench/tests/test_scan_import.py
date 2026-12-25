@@ -8,14 +8,14 @@ spec.loader.exec_module(module)
 
 class ImportTests(unittest.TestCase):
     def row(self, **extra):
-        return dict(name='Local', frequency_hz=154785000, mode='P25', latitude=43.4,
-                    longitude=-71.6, radius_km=30, **extra)
+        return dict(name='Local', frequency_hz=155000000, mode='P25', latitude=28.4955,
+                    longitude=-81.3409, radius_km=30, **extra)
 
     def test_csv_aliases_and_frequency_units(self):
-        r=module.normalize({'Frequency':'154.785','Alpha Tag':'Dispatch','Mode':'FMN'},43.4,-71.6,30)
-        self.assertEqual(r['frequency_hz'],154785000)
+        r=module.normalize({'Frequency':'155.000','Alpha Tag':'Dispatch','Mode':'FMN'},28.4955,-81.3409,30)
+        self.assertEqual(r['frequency_hz'],155000000)
         self.assertEqual(r['mode'],'NFM')
-        self.assertIn('Dispatch|154785000|NFM|0|43.4000000|-71.6000000|30.000|0',module.encode([r]))
+        self.assertIn('Dispatch|155000000|NFM|0|28.4955000|-81.3409000|30.000|0',module.encode([r]))
 
     def test_coordinates_and_unsupported_modes_are_not_guessed(self):
         for field,value in [('latitude',None),('longitude',float('nan')),('mode','P25 Phase II'),('mode','DMR'),('enc',1)]:

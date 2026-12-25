@@ -1,6 +1,8 @@
 /* The one waterfall. See ls_waterfall.h for why there is only one. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_waterfall.h"
 #include "ls_options.h"
+#include "ls_i18n.h"
 #include "ls_rffe_ui.h"
 #include "ls_motion.h"
 #include "settings.h"
@@ -13,6 +15,7 @@
 #include "esp_attr.h"
 
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_deskui.h"
 /* ls_tui_daylight: which way round the ground is. */
 #include "ls_theme.h"
@@ -25,6 +28,7 @@
 static bool s_pending_gap;
 static EXT_RAM_BSS_ATTR bool s_row_gap[LS_WF_ROWS_MAX];
 static EXT_RAM_BSS_ATTR uint8_t s_history[LS_WF_ROWS_MAX][LS_WF_BINS_MAX];
+LS_PLAIN_STATIC(s_history);
 static uint8_t (*s_hist)[LS_WF_BINS_MAX];
 static int      s_head;                  /* newest row index                */
 static int      s_filled;                /* rows written since the claim    */
@@ -36,6 +40,7 @@ static char s_tune_note[64];
 static int64_t s_tune_note_until;
 void ls_wf_set_tuner(ls_wf_tune_fn tuner) {s_tuner=tuner;}
 static char          s_label[16];
+LS_PLAIN_STATIC(s_label);
 
 static ls_wf_feed_t  s_feed;
 static bool          s_have_feed;
@@ -90,7 +95,7 @@ LS_COLD static void cfg_load(void)
         .range = (v >> 12) & 31, .palette = (v >> 17) & 3,
         .avg = (v >> 19) & 15, .decim = (v >> 23) & 15,
         .peak_hold = (v >> 27) & 1, .grain = ((v >> 28) & 3) | ((v >> 31) << 2),
-        .paused = (v >> 30) & 1,
+        .paused = false,        /* what was held is gone after a restart; the page would open black */
     };
     if (cfg.split_pct > 100 || cfg.split_pct % 25 || cfg.ref < -8 || cfg.ref > 8
         || cfg.range < 4 || cfg.range > 16
@@ -499,6 +504,16 @@ void ls_wf_push(ls_wf_owner_t owner, const float *bins, int n,
 
 /* -------------------------------------------------------------------- draw */
 
+bool ls_wf_newest(float *bins, int n, uint32_t *center_hz, uint32_t *span_hz, uint32_t *seq)
+{
+    if (!bins || !s_hist || s_filled <= 0 || !s_have_feed || n != s_nbins) return false;
+    for (int i = 0; i < n; i++) bins[i] = s_hist[s_head][i] / 255.0f;
+    if (center_hz) *center_hz = s_feed.center_hz;
+    if (span_hz) *span_hz = s_feed.span_hz;
+    if (seq) *seq = s_seq;
+    return s_feed.span_hz > 0;
+}
+
 uint8_t ls_wf_zoom(void) { return s_zoom; }
 
 static void visible_band(uint32_t *center_hz, uint32_t *span_hz);
@@ -629,7 +644,7 @@ static void draw_power_axis(tui_surface *sf, tui_rect r)
             tui_put_str(sf, axis, axis.x, axis.y + y, label, attr);
         }
         tui_put_str(sf, axis, axis.x, axis.y + 1,
-                    s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq ? "dBm" : "dBFS", attr);
+                    s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq && !s_feed.full_scale ? "dBm" : "dBFS", attr);
     }
 }
 
@@ -719,6 +734,12 @@ static uint32_t stall_after_ms(void)
     return own > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)own;
 }
 
+/* Sideways with a keyboard every key of the strip is there, not on the glass. */
+static bool keys_fitted(void)
+{
+    return ls_tui_is_wide() && ls_tui_keyboard_mode() && !ls_tui_compact() && !ls_tui_is_square();
+}
+
 static void draw_stall(tui_surface *sf, tui_rect r)
 {
     if (r.h < 1 || r.w < 12) return;
@@ -726,7 +747,7 @@ static void draw_stall(tui_surface *sf, tui_rect r)
     char msg[48];
     uint8_t at;
     if (s_cfg.paused) {
-        LS_SNPUTS(t_ls_waterfall_held_press_hold_to, msg, sizeof(msg), " HELD - press HOLD to run ");
+        snprintf(msg, sizeof(msg), " %s ", ls_tr("HELD"));
         at = TUI_ATTR(TUI_BLACK, TUI_YELLOW);
     } else if (s_last_push_us &&
                (esp_timer_get_time() - s_last_push_us) / 1000 >
@@ -865,7 +886,7 @@ static int draw_level_meter(tui_surface *sf, tui_rect r, int x)
     if (s_have_feed && s_feed.top_db > s_feed.floor_db) {
         const float db = s_feed.floor_db +
             (s_feed.top_db - s_feed.floor_db) * ((float)raw / 255.0f);
-        snprintf(val, sizeof(val), "%d %s", (int)db, s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq ? "dBm" : "dBFS");
+        snprintf(val, sizeof(val), "%d %s", (int)db, s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq && !s_feed.full_scale ? "dBm" : "dBFS");
     } else {
         snprintf(val, sizeof(val), "%d%%", raw * 100 / 255);
     }
@@ -909,14 +930,13 @@ static void draw_readout(tui_surface *sf, tui_rect r)
         if (s_have_feed && s_feed.top_db > s_feed.floor_db) {
             const float db = s_feed.floor_db +
                 (s_feed.top_db - s_feed.floor_db) * ((float)raw / 255.0f);
-            snprintf(lvl, sizeof(lvl), "%d %s", (int)db, s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq ? "dBm" : "dBFS");
+            snprintf(lvl, sizeof(lvl), "%d %s", (int)db, s_feed.over_floor ? "dB" : s_owner == LS_WF_OWNER_LORA && !s_feed.iq && !s_feed.full_scale ? "dBm" : "dBFS");
         } else {
             snprintf(lvl, sizeof(lvl), "%d%%", raw * 100 / 255);
         }
         char mhz[16];
         fmt_mhz(mhz, sizeof(mhz), hz);
-        if (ls_dui_desk()) snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);   /* the keys are under Help */
-        else LS_SNPRINTF(t_ls_waterfall_mark_s_mhz_s, buf, sizeof(buf), "MARK %s MHz  %s  SPACE tune", mhz, lvl);
+        snprintf(buf, sizeof(buf), "MARK %s MHz  %s", mhz, lvl);
         tui_put_str(sf, r, r.x, r.y, buf, hot);
         text_end += (int)strlen(buf);
     } else if (s_have_feed && s_feed.note) {
@@ -1199,10 +1219,33 @@ LS_COLD bool ls_wf_key(ls_tk_t key, char ch)
     }
 }
 
+/* A square face: the keys used while watching, a thumb high. Every key is on
+   the bottom sheet. */
+/* The tall panel has the same four and DISPLAY, which opens the rest of the
+   list as OPTIONS rows; -1 is that one. */
+#define THUMBS 5
+static const int8_t THUMB_ACT[THUMBS] = { 11, 7, 3, 10, -1 };   /* ZOOM HOLD COLOR TUNE DISPLAY */
+static tui_rect s_thumb[THUMBS];
+static void thumb_draw(tui_surface *sf, tui_rect k, const char *cap, uint8_t hue, bool on)
+{
+    ls_fill_dither(sf, k, on ? LS_DITHER_HEAVY : LS_DITHER_LIGHT, hue);
+    tui_hline(sf, k, k.x, k.y, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
+    tui_hline(sf, k, k.x, k.y + k.h - 1, k.w, '=', TUI_ATTR(hue, TUI_BLACK));
+    char t[24];
+    snprintf(t, sizeof(t), " %s ", cap);
+    tui_put_str(sf, k, k.x + (k.w - (int)strlen(t)) / 2, k.y + k.h / 2, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+}
+
 bool ls_wf_touch(int col, int row)
 {
-    if (s_bar_rect.h > 0 &&
-        row >= s_bar_rect.y && row < s_bar_rect.y + s_bar_rect.h) {
+    for (int i = 0; i < THUMBS; i++)
+        if (s_thumb[i].h > 0 && tui_rect_contains(s_thumb[i], col, row)) {
+            if (THUMB_ACT[i] < 0) ls_opt_open(ls_wf_options());
+            else if (THUMB_ACT[i] != 10 || (s_tuner && ls_wf_marker_hz())) act(THUMB_ACT[i]);
+            return true;
+        }
+    if (row >= LS_DECK_ROW || (s_bar_rect.h > 0 &&
+        row >= s_bar_rect.y && row < s_bar_rect.y + s_bar_rect.h)) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
         if (i >= 0) { act(i); s_focus = i; return true; }
         return true;
@@ -1257,10 +1300,13 @@ static inline bool smooth_on(void) { return s_cfg.grain == LS_WF_GRAIN_SMOOTH; }
 /* Pixel rows per history row: a band sweep is a row every second or more
    and gets a thick one, a fast FFT feed thin ones, and never so thin that the
    rows the history holds would leave the picture part empty. */
+static int pix_rows_base(void)
+{
+    return s_have_feed && s_feed.period_ms >= 1000 ? 8 : s_st.row_ms && s_st.row_ms < 120 ? 2 : 4;
+}
 static int pix_rows_per_row(void)
 {
-    int k = s_have_feed && s_feed.period_ms >= 1000 ? 8
-          : s_st.row_ms && s_st.row_ms < 120 ? 2 : 4;
+    const int k = pix_rows_base();
     const int fill = (s_pix.h + LS_WF_ROWS_MAX - 1) / LS_WF_ROWS_MAX;
     return k > fill ? k : fill;
 }
@@ -1385,6 +1431,8 @@ static int      s_sm_done;       /* lines emitted toward it, 0..k            */
 static int64_t  s_sm_t0;         /* when it arrived (as far as pacing knows) */
 static bool     s_sm_gap;
 static EXT_RAM_BSS_ATTR uint8_t s_sm_prev[LS_WF_BINS_MAX], s_sm_next[LS_WF_BINS_MAX];
+LS_PLAIN_STATIC(s_sm_prev);
+LS_PLAIN_STATIC(s_sm_next);
 
 /* Row `push` (1 = the first since the claim) as colour codes through the
    window it was written under; false when the history no longer holds it. */
@@ -1536,6 +1584,17 @@ static bool draw_pixels(tui_surface *sf, tui_rect r)
     return true;
 }
 
+/* How many of `room` rows the picture's history covers. Four cell rows at a
+   time: each step lays the picture out afresh. */
+static int pix_rows_ready(int room)
+{
+    int ch = 0;
+    ls_tui_geometry(NULL, NULL, NULL, &ch);
+    if (ch <= 0 || s_filled >= LS_WF_ROWS_MAX) return room;
+    const int have = s_filled * pix_rows_base() / ch;
+    return have >= room ? room : have < 8 ? (room < 4 ? room : 4) : have / 4 * 4;
+}
+
 static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
 {
     const int64_t t0 = esp_timer_get_time();
@@ -1545,7 +1604,7 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     if (!s_hist || (s_filled == 0 && !s_have_preview)) {
         const uint8_t dim = LS_ATTR_DIM;
         tui_put_str(sf, area, area.x + 2, area.y + 1,
-                    s_cfg.paused ? "HELD - press HOLD to run" :
+                    s_cfg.paused ? "HELD" :
                     s_hist ? "waiting for the receiver"
                            : "no PSRAM for the waterfall", dim);
         if (!chrome) return;
@@ -1554,24 +1613,30 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     tui_rect body = area;
     /* Landscape can put the buttons away. */
 
-    if (chrome && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused) {
+    const bool square = chrome && ls_tui_is_square() && area.h >= 12;
+    memset(s_thumb, 0, sizeof(s_thumb));
+    if (chrome && !square && ls_tui_is_wide() && s_bar_hidden && !s_cfg.paused && !keys_fitted()) {
         chrome = false;
         s_bar_rect = tui_rect_make(0, -1, 0, 0);
         tui_put_str(sf, area, area.x + 2, area.y + area.h - 1,
-                    LS_TEXT(t_ls_waterfall_b_shows_the_controls, "B shows the controls"),
+                    ls_tr("Tap the picture for its controls"),
                     LS_ATTR_DIM);
         body = tui_rect_make(area.x, area.y, area.w, area.h - 1);
     }
     if (chrome) {
         const bool wide = ls_tui_is_wide();
         /* Three portrait rows keep the marker control touchable. */
-        int bar_h = wide ? 2 : 12;
+        int bar_h = wide ? 3 : 4;
         /* A desk window: the keys are a group of controls under the scope,
            in an etched box, not a second toolbar. */
         const bool group = ls_tui_compact() && ls_dui_desk() && area.h >= 14;
         if (group) bar_h = 4;
         if (bar_h > area.h / 3 && !group) bar_h = area.h / 3;
         if (bar_h < 1) bar_h = 1;
+        const bool tall = !square && !group && !ls_tui_compact();
+        if (square || (tall && bar_h < 3)) bar_h = 3;
+        const bool fitted = keys_fitted();              /* the picture has the rows */
+        if (fitted) bar_h = 0;
 
         s_bar_rect = tui_rect_make(area.x, area.y + area.h - bar_h,
                                    area.w, bar_h);
@@ -1588,7 +1653,25 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
         ls_btn_t b[LS_WF_BTNS];
         char v[LS_WF_BTNS][12];
         build_buttons(b, v);
-        if(wide) ls_btn_bar_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
+        if (fitted) s_bar_rect = tui_rect_make(0, -1, 0, 0);
+        else if (square || tall) {
+            static const uint8_t hue[THUMBS] = { TUI_CYAN, TUI_RED, TUI_MAGENTA, TUI_YELLOW, TUI_GREEN };
+            const ls_btn_t display = { "DISPLAY", "", 0, false, false };
+            const int n = square ? 4 : THUMBS;
+            for (int i = 0; i < n; i++) {
+                const int a = THUMB_ACT[i];
+                const ls_btn_t *k = a < 0 ? &display : &b[a];
+                const int x0 = s_bar_rect.x + s_bar_rect.w * i / n, x1 = s_bar_rect.x + s_bar_rect.w * (i + 1) / n;
+                char cap[24];
+                snprintf(cap, sizeof(cap), "%s %s", a == 10 ? "TUNE" : k->label, a < 0 ? "" : v[a]);
+                if (a < 0 || (i && (square || (int)strlen(cap) + 3 > x1 - x0 || k->dim))) snprintf(cap, sizeof(cap), "%s", a == 10 && !square ? "TUNE" : k->label);
+                s_thumb[i] = tui_rect_make(x0, s_bar_rect.y, x1 - x0 - (i < n - 1), s_bar_rect.h);
+                thumb_draw(sf, s_thumb[i], cap, k->dim ? TUI_BLUE : hue[i], k->on);
+            }
+            s_bar_rect.h = 0;
+            if (square) ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
+        }
+        else if(wide) ls_btn_bar_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
         else ls_btn_bar_raised_slot(sf,s_bar_rect,b,LS_WF_BTNS,s_focus,LS_BTN_SLOT_WATERFALL);
 
         draw_scale(sf, tui_rect_make(area.x + 1, chrome_y - 2,
@@ -1604,7 +1687,13 @@ static void layout_and_draw(tui_surface *sf, tui_rect area, bool chrome)
     int spec_h = body.h * s_cfg.split_pct / 100;
     if (s_cfg.split_pct > 0 && spec_h < 2) spec_h = 2;
     if (spec_h > body.h) spec_h = body.h;
-    if (spec_h > 0 && s_have_feed && s_feed.period_ms >= 1000) {
+    /* Until the history reaches the frequency line the trace has some of the
+       rest, half its own height at most: it is drawn in cells, and a slow feed
+       fills for over a minute. */
+    if (spec_h > 0 && s_hist && s_filled > 0 && (s_cfg.grain == LS_WF_GRAIN_PIXEL || smooth_on()) && ls_tui_has_images()) {
+        const int most = spec_h * 3 / 2, rest = body.h - pix_rows_ready(body.h - spec_h);
+        spec_h = rest > most ? most : rest;
+    } else if (spec_h > 0 && s_have_feed && s_feed.period_ms >= 1000) {
         int history_rows = s_filled;
         if (s_cfg.grain == LS_WF_GRAIN_DENSE) history_rows = (history_rows + 1) / 2;
         if (history_rows < body.h - spec_h) spec_h = body.h - history_rows;
@@ -1680,7 +1769,7 @@ const char *ls_wf_idle_reason(void)
     /* HELD before empty, because held is WHY it is empty. */
 
     if (s_cfg.paused)
-        return "HELD - press HOLD to run";
+        return "HELD";
     if (s_st.hist_rows == 0 && !s_have_preview)
         return "waiting for the receiver";
     return NULL;

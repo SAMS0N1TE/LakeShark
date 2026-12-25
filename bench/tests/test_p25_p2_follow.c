@@ -195,6 +195,8 @@ static uint32_t voice_heard;
 
 static void quiet(const int16_t *pcm, size_t n, void *ctx) { (void)pcm; (void)n; (void)ctx; }
 
+#define NO_RECORDING "no P25 Phase II symbol recording (LS_P25P2_CAPTURE, bench/tools/check_p25p2_sample.py)"
+
 static bool load(void)
 {
     if (capture) return true;
@@ -241,10 +243,7 @@ static const struct { double grant, first, last; unsigned frames; } calls[] = {
 
 LS_CASE(every_call_in_the_public_recording_is_heard_to_its_end_and_left_after_it)
 {
-    if (!load()) {
-        printf("  (LS_P25P2_CAPTURE not set: recording cases skipped)\n");
-        return;
-    }
+    if (!load()) LS_SKIP(NO_RECORDING);
     voice_heard = 0;
     for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
         p25_p2f_verdict_t v;
@@ -262,7 +261,7 @@ LS_CASE(every_call_in_the_public_recording_is_heard_to_its_end_and_left_after_it
 
 LS_CASE(the_recordings_idle_slot_is_left_within_a_burst_or_two)
 {
-    if (!load()) return;
+    if (!load()) LS_SKIP(NO_RECORDING);
     p25_p2f_verdict_t v;
     double left = follow(20.0, 1, WACN, &v);
     printf("  idle slot: left %.3f s (%s)\n", left, p25_p2_follow_verdict_name(v));
@@ -272,7 +271,7 @@ LS_CASE(the_recordings_idle_slot_is_left_within_a_burst_or_two)
 
 LS_CASE(the_wrong_system_does_not_hold_the_recordings_longest_call)
 {
-    if (!load()) return;
+    if (!load()) LS_SKIP(NO_RECORDING);
     p25_p2f_verdict_t v;
     double left = follow(31.6, 0, 0x12345, &v);
     printf("  wrong system: left %.3f s (%s)\n", left, p25_p2_follow_verdict_name(v));

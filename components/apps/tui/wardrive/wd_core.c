@@ -1,12 +1,14 @@
 /* WARDRIVE's session (wd_core.h). Plain C and stdio: the same file runs on
    the board's worker task and in the simulator's frame. */
 #include "wd_core.h"
+#include "../geo/ls_geo.h"
 #include "wd_feed.h"
 #include "wd_sig.h"
 #include "wd_track.h"
 #include "wd_atlas.h"
 #include <math.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <dirent.h>
@@ -59,6 +61,14 @@ static int req;
 static FILE *csv_f;
 static uint32_t csv_flush_ms;
 static bool gpx_pending, gpx_sent;
+/* How loud each was along the road: an entry for about every 8 m it was heard on, chained back from the device. The ring
+   takes the oldest away, so a chain ends where an entry is another's or younger than the one before. */
+#define HEARD_CAP 8192
+#define HEARD_M   8.0f
+typedef struct { int16_t x, z; uint16_t dev, prev, s; int8_t rssi; uint8_t n; } heard_t;     /* x, z: 2 m */
+static heard_t *L;
+static uint16_t *LH;
+static int l_next;
 static bool s_saving;            /* under wd_lock: the worker is writing the stopped drive's export */
 
 /* ------------------------------------------------------------ helpers */
@@ -167,6 +177,16 @@ const char *wd_kind_tag(int k)
 {
     static const char *const N[WD_KINDS] = { "WIFI", "BT", "LTE", "UAS", "RF", "AIR", "LRA" };
     return k >= 0 && k < WD_KINDS ? N[k] : "?";
+}
+
+uint32_t wd_cell_earfcn(const uint8_t a[6]) { return (uint32_t)a[1] << 16 | (uint32_t)a[2] << 8 | a[3]; }
+unsigned wd_cell_pci(const uint8_t a[6]) { return (unsigned)a[4] << 8 | a[5]; }
+
+char *wd_addr_text(char *out, size_t cap, int kind, const uint8_t a[6])
+{
+    if (kind == WD_CELL) snprintf(out, cap, "%lu PCI %u", (unsigned long)wd_cell_earfcn(a), wd_cell_pci(a));
+    else snprintf(out, cap, "%02x:%02x:%02x:%02x:%02x:%02x", a[0], a[1], a[2], a[3], a[4], a[5]);
+    return out;
 }
 
 const char *wd_tag_word(uint16_t t)
@@ -412,10 +432,10 @@ int wd_drive_summarize(const char *stem, size_t budget, wd_drive_info_t *out)
         case 1:
             if (!fgets(line, sizeof(line), SM.f)) { fclose(SM.f); SM.f = NULL; SM.phase = 2; break; }
             used += strlen(line);
-            if (++SM.ln <= 2 || strlen(line) < 17) break;
+            if (++SM.ln <= 2 || !strchr(line, ',')) break;
             {
                 uint32_t h = 2166136261u;
-                for (int i = 0; i < 17; i++) h = (h ^ (uint8_t)line[i]) * 16777619u;
+                for (int i = 0; line[i] && line[i] != ','; i++) h = (h ^ (uint8_t)line[i]) * 16777619u;
                 h = (h ^ h >> 16) & 0xFFFF;
                 if (!(sm_seen[h >> 3] & (1u << (h & 7)))) { sm_seen[h >> 3] |= (uint8_t)(1u << (h & 7)); SM.o.finds++; }
             }
@@ -477,6 +497,7 @@ int wd_drive_summarize(const char *stem, size_t budget, wd_drive_info_t *out)
    (wd_atlas_locate): it moves the board and the track, never places a find
    (a find placed from the atlas would feed the atlas its own guesses). */
 static void trail_add(double lat, double lon, float x, float z, float alt, uint32_t now);
+static void road_on(void);
 static void wifi_fix(double lat, double lon, float err, int used, uint32_t now)
 {
     if (!S.origin) return;
@@ -496,6 +517,7 @@ static void wifi_fix(double lat, double lon, float err, int used, uint32_t now)
     }
     trail_add(lat, lon, x, z, S.fix.alt_m, now);
     S.x = x; S.z = z;
+    road_on();
 }
 
 /* ------------------------------------------------------------ session */
@@ -508,15 +530,17 @@ bool wd_begin(uint32_t now, const bool src[WD_KINDS], bool only_fix)
         say("saving the last drive; START again in a moment");
         return false;
     }
-    if (!D) {
-        D = wd_feed_alloc(sizeof(wd_dev_t) * WD_CAP);
-        H = wd_feed_alloc(sizeof(uint16_t) * BUCKETS);
-        T = wd_feed_alloc(sizeof(wd_pt_t) * WD_TRAIL);
-        rows = wd_feed_alloc(WD_ROWS_BUF);
-        if (!D || !H || !T || !rows) { say("not enough memory for a session"); return false; }
-    }
+    /* Each by itself: a START that got only some of them is followed by another. */
+    if (!D) D = wd_feed_alloc(sizeof(wd_dev_t) * WD_CAP);
+    if (!H) H = wd_feed_alloc(sizeof(uint16_t) * BUCKETS);
+    if (!T) T = wd_feed_alloc(sizeof(wd_pt_t) * WD_TRAIL);
+    if (!rows) rows = wd_feed_alloc(WD_ROWS_BUF);
+    if (!D || !H || !T || !rows) { say("not enough memory for a session"); return false; }
+    if (!LH) LH = wd_feed_alloc(sizeof(uint16_t) * WD_CAP);     /* without these two a find has no estimated place */
+    if (LH && !L) L = wd_feed_alloc(sizeof(heard_t) * HEARD_CAP);
     memset(H, 0, sizeof(uint16_t) * BUCKETS);
-    nd = nt = 0;
+    if (L) { memset(LH, 0, sizeof(uint16_t) * WD_CAP); memset(L, 0, sizeof(heard_t) * HEARD_CAP); }
+    nd = nt = l_next = 0;
     t_step = 5.0f;
     r_head = r_count = 0;
     rows_n = 0;
@@ -601,6 +625,83 @@ unsigned wd_new_in_minute(uint32_t now, int ago)
     const uint32_t m = now / 60000 - (uint32_t)ago;
     const int slot = (int)(m % 30);
     return ago >= 0 && ago < 30 && S.min_stamp[slot] == m + 1 ? S.min_new[slot] : 0;
+}
+
+static bool heard_kept(int kind) { return kind == WD_WIFI || kind == WD_BLE || kind == WD_RF || kind == WD_LORA; }
+
+static void heard_note(int i, int rssi, uint32_t now)
+{
+    const float x = S.x / 2, z = S.z / 2;
+    if (!L || !S.origin || fabsf(x) > 32000 || fabsf(z) > 32000) return;
+    heard_t *h = LH[i] ? &L[LH[i] - 1] : NULL;
+    if (h && h->dev != i) h = NULL;
+    if (h && hypotf(h->x - x, h->z - z) * 2 < HEARD_M) {        /* the same place: the middle of what was heard there */
+        if (h->n < 8) h->n++;
+        h->rssi = (int8_t)lroundf(h->rssi + (float)(rssi - h->rssi) / h->n);
+        return;
+    }
+    L[l_next] = (heard_t){ (int16_t)lroundf(x), (int16_t)lroundf(z), (uint16_t)i, h ? LH[i] : 0, (uint16_t)(now / 1000), (int8_t)rssi, 1 };
+    LH[i] = (uint16_t)(l_next + 1);
+    l_next = (l_next + 1) % HEARD_CAP;
+}
+
+int wd_heard(int i, float (*out)[3], int most, int *heard)
+{
+    *heard = 0;
+    if (!L || i < 0 || i >= nd || most < 8) return 0;
+    if (!heard_kept(D[i].kind)) return -1;
+    static EXT_RAM_BSS_ATTR uint16_t at[256];
+    const uint32_t s_now = D[i].last_ms / 1000;
+    int n = 0, loud = 0;
+    uint32_t last = 0;                                          /* seconds back; a chain only goes back */
+    for (uint16_t k = LH[i]; k && n < 256; k = L[k - 1].prev) {
+        const heard_t *h = &L[k - 1];
+        const uint32_t back = (uint16_t)(s_now - h->s);
+        if (h->dev != i || (n && back < last)) break;
+        last = back;
+        if (!n || h->rssi > L[at[loud] - 1].rssi) loud = n;
+        at[n++] = k;
+    }
+    const bool gaps = !S.replay && (D[i].kind == WD_WIFI || D[i].kind == WD_BLE);      /* a log keeps no silence, and a sensor sends once a minute */
+    const int keep = n < (gaps ? most * 5 / 8 : most) ? n : gaps ? most * 5 / 8 : most;
+    for (int k = 0; k < keep; k++) {
+        int j = keep > 1 ? k * (n - 1) / (keep - 1) : 0;
+        if (keep < n && abs(j - loud) <= n / keep / 2) j = loud;                       /* never thin the loudest away */
+        const heard_t *h = &L[at[j] - 1];
+        out[k][0] = h->x * 2.0f; out[k][1] = h->z * -2.0f; out[k][2] = h->rssi;
+    }
+    *heard = keep;
+    if (!gaps || !n) return keep;
+    /* the road from half a minute before it was first heard to half a minute after the last */
+    const uint32_t from = D[i].last_ms - last * 1000 - 30000, to = D[i].last_ms + 30000;
+    int a = 0, b = nt;
+    while (a < b) { const int m = (a + b) / 2; if ((int32_t)(T[m].ms - from) < 0) a = m + 1; else b = m; }
+    b = a;
+    while (b < nt && (int32_t)(T[b].ms - to) < 0) b++;
+    int m = 0;
+    const int step = (b - a) / 160 + 1;
+    for (int t = a; t < b && m < 160; t += step) {
+        float near = 1e30f;
+        for (int k = 0; k < n; k++) { const heard_t *h = &L[at[k] - 1]; near = fminf(near, hypotf(h->x * 2.0f - T[t].x, h->z * 2.0f - T[t].z)); }
+        if (near > 16 && near < 250) at[m++] = (uint16_t)t;     /* the hearings are done with: their list is free */
+    }
+    const int room = most - keep < m ? most - keep : m;
+    for (int k = 0; k < room; k++) {
+        const wd_pt_t *t = &T[at[room > 1 ? k * (m - 1) / (room - 1) : 0]];
+        out[keep + k][0] = t->x; out[keep + k][1] = -t->z; out[keep + k][2] = NAN;
+    }
+    return keep + room;
+}
+
+static void road_on(void)
+{
+    const uint32_t at = (uint32_t)(S.dist_m / WD_ROAD_M);
+    for (uint32_t k = at - S.road_at > WD_ROAD ? at - WD_ROAD : S.road_at; k < at;) {
+        k++;
+        memset(S.road[k % WD_ROAD], 0, WD_KINDS);
+        S.road_tags[k % WD_ROAD] = 0;
+    }
+    S.road_at = at;
 }
 
 static void count_new(uint32_t now)
@@ -688,6 +789,7 @@ void wd_fix_note(const wd_fix_t *f, uint32_t now)
         }
     }
     S.x = x; S.z = z;
+    road_on();
 }
 
 /* ------------------------------------------------------------ CSV */
@@ -719,10 +821,10 @@ static void quoted(sink_t *k, const char *s)
 int wd_csv_header(char *out, size_t cap, const char *board)
 {
     sink_t k = { out, cap, 0, !cap };
-    put(&k, "WigleWifi-1.4,appRelease=WARDRIVE-1.0,model=ESP32-P4,release=ESP-IDF,device=LakeShark,"
+    put(&k, "WigleWifi-1.6,appRelease=WARDRIVE-1.0,model=ESP32-P4,release=ESP-IDF,device=LakeShark,"
             "display=TUI,board=%s,brand=LakeShark\n"
-            "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,"
-            "AccuracyMeters,Type\n", board && *board ? board : "LakeShark");
+            "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,"
+            "AccuracyMeters,RCOIs,MfgrId,Type\n", board && *board ? board : "LakeShark");
     return k.over ? -1 : (int)k.n;
 }
 
@@ -732,17 +834,36 @@ static int row(char *out, size_t cap, const wd_dev_t *e, int rssi, double lat, d
     char when[20];
     const long first = S.utc_base + (long)(e->first_ms / 1000);
     if (S.utc_base < UTC_MIN / 2 || first < UTC_MIN || !wd_utc_text(when, (uint32_t)first)) return -1;
-    const bool wifi = e->kind == WD_WIFI;
+    const bool wifi = e->kind == WD_WIFI, cell = e->kind == WD_CELL;
     sink_t k = { out, cap, 0, false };
-    put(&k, "%02x:%02x:%02x:%02x:%02x:%02x,", e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5]);
-    quoted(&k, e->name);
-    put(&k, ",%s,%s,%u,%d,%.7f,%.7f,", wifi ? wd_auth_name(e->auth) : "Misc [LE]", when,
-        wifi ? (unsigned)e->channel : 0u, rssi, lat, lon);
+    if (cell) {
+        /* The network's digits, area and cell number for an address; the
+           operator for a name; EARFCN for a frequency. */
+        char op[sizeof(e->name)];
+        snprintf(op, sizeof(op), "%s", e->name);
+        char *sp = strrchr(op, ' ');
+        if (!sp || (op[0] >= '0' && op[0] <= '9')) op[0] = 0; else *sp = 0;
+        char net[8];
+        snprintf(net, sizeof(net), "%03u%0*u", e->mcc % 1000u, e->mnc_digits == 3 ? 3 : 2, e->mnc % 1000u);
+        put(&k, "%s_%u_%lu,", net, e->tac, (unsigned long)e->cell_id);
+        quoted(&k, op);
+        put(&k, ",LTE;%s,%s,,%lu,", net, when, (unsigned long)(e->earfcn ? e->earfcn : wd_cell_earfcn(e->addr)));
+    } else {
+        put(&k, "%02x:%02x:%02x:%02x:%02x:%02x,", e->addr[0], e->addr[1], e->addr[2], e->addr[3], e->addr[4], e->addr[5]);
+        quoted(&k, e->name);
+        put(&k, ",%s,%s,%u,", wifi ? wd_auth_name(e->auth) : "Misc [LE]", when, wifi ? (unsigned)e->channel : 0u);
+        const unsigned ch = wifi ? e->channel : 0;
+        if (ch) put(&k, "%u", ch == 14 ? 2484u : ch < 14 ? 2407u + 5 * ch : 5000u + 5 * ch);
+        put(&k, ",");
+    }
+    put(&k, "%d,%.7f,%.7f,", rssi, lat, lon);
     if (isfinite(alt)) put(&k, "%.1f", (double)alt);
     put(&k, ",");
     /* HDOP is dimensionless; 5 m a unit is an assumption, not a measurement. */
     if (isfinite(hdop) && hdop > 0) put(&k, "%.1f", (double)hdop * 5.0);
-    put(&k, ",%s\n", wifi ? "WIFI" : "BLE");
+    put(&k, ",,");
+    if (e->kind == WD_BLE && (e->ad_have & 1)) put(&k, "%u", e->company);
+    put(&k, ",%s\n", wifi ? "WIFI" : cell ? "LTE" : "BLE");
     return k.over ? -1 : (int)k.n;
 }
 
@@ -836,6 +957,11 @@ int wd_note(const wd_obs_t *o, uint32_t now)
     if (!S.running || !D || o->kind >= WD_KINDS || !S.src[o->kind]) return -1;
     const bool fresh = S.fix_ms && S.fix.fix && !S.fix_weak && now - S.fix_ms <= FRESH_MS;   /* never place a find at a weak fix */
     if (S.only_fix && !fresh) return -1;
+    if (fresh && !S.replay && o->radio!=WD_RADIO_PEER && o->rssi>-127 &&
+        (o->kind==WD_WIFI || o->kind==WD_BLE || o->kind==WD_LORA)) {
+        ls_geo_feed(GEO_SERIES(o->kind==WD_WIFI?GEO_WIFI:o->kind==WD_BLE?GEO_BLE:GEO_LORA,
+                               o->radio,o->kind==WD_LORA?o->freq_khz/100:o->channel),S.fix.lat,S.fix.lon,o->rssi,GEO_RECEIVER);
+    }
     int i = find(o->kind, o->addr);
     bool added = false;
     wd_dev_t *e;
@@ -861,6 +987,9 @@ int wd_note(const wd_obs_t *o, uint32_t now)
         e->next = H[b];
         H[b] = (uint16_t)(i + 1);
         S.total[o->kind]++;
+        if (L) LH[i] = 0;
+        if (S.road[S.road_at % WD_ROAD][o->kind] < 255) S.road[S.road_at % WD_ROAD][o->kind]++;
+        S.road_tags[S.road_at % WD_ROAD] |= t & WD_HIT_TAGS;
         if (o->kind == WD_WIFI) S.sec[wd_sec_class(o->auth)]++;
         count_new(now);
         wd_drop_t *d = &R[r_head];
@@ -893,6 +1022,11 @@ int wd_note(const wd_obs_t *o, uint32_t now)
         ad_note(e, o);
         if (o->kind == WD_WIFI && o->auth != WD_AUTH_UNKNOWN) e->auth = o->auth;
         if (o->channel) e->channel = o->channel;
+        if (o->mcc && !e->mcc) snprintf(e->name, sizeof(e->name), "%s", o->name);     /* its broadcast, read since */
+    }
+    if (o->mcc) {
+        e->mcc = o->mcc; e->mnc = o->mnc; e->mnc_digits = o->mnc_digits;
+        e->tac = o->tac; e->cell_id = o->cell_id; e->earfcn = o->earfcn;
     }
     e->sample_ms = e->last_ms = now;
     e->last_rssi = o->rssi;
@@ -908,8 +1042,9 @@ int wd_note(const wd_obs_t *o, uint32_t now)
         e->flags |= WD_F_PLACED;
     }
     if (stronger) e->rssi = o->rssi;
+    if (fresh && !o->own_pos && o->radio != WD_RADIO_PEER && heard_kept(o->kind)) heard_note(i, o->rssi, now);
     /* WiGLE rows are what this board heard: a party member's report is not one */
-    if ((o->kind == WD_WIFI || o->kind == WD_BLE) && o->radio != WD_RADIO_PEER && fresh && S.utc_base && !S.replay) {
+    if ((o->kind == WD_WIFI || o->kind == WD_BLE || (o->kind == WD_CELL && o->mcc)) && o->radio != WD_RADIO_PEER && fresh && S.utc_base && !S.replay) {
         bool want = !(e->flags & WD_F_ROW) || o->rssi >= e->row_rssi + 6;
         if (!want) {
             float ax, az, bx, bz;
@@ -1044,7 +1179,7 @@ static bool gpx_write(void)
           "<gpx version=\"1.1\" creator=\"LakeShark WARDRIVE\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n", f);
     iso(when, S.utc_base + (long)(S.start_ms / 1000));
     fprintf(f, "<metadata><name>%s</name>%s%s%s</metadata>\n", S.stamp, when[0] ? "<time>" : "", when, when[0] ? "</time>" : "");
-    /* Cells and drones have no WiGLE row: they are waypoints here. */
+    /* Cells and drones are waypoints here: few of them have a WiGLE row. */
     for (int base = 0;; base += 32) {
         wd_lock();
         const int count = nd;
@@ -1056,8 +1191,12 @@ static bool gpx_write(void)
             if (when[0]) fprintf(f, "<time>%s</time>", when);
             fputs("<name>", f);
             xml_text(f, e->name[0] ? e->name : e->kind == WD_CELL ? "cell" : "drone");
-            fprintf(f, "</name><desc>%s, strongest %d dBm, heard %lu times</desc><type>%s</type></wpt>\n",
-                    e->kind == WD_CELL ? "LTE cell" : "drone link", e->rssi, (unsigned long)e->seen,
+            /* "LTE 5045 PCI 235" is a cell's address: the readers look for it. */
+            if (e->kind == WD_CELL) {
+                fprintf(f, "</name><desc>LTE %lu PCI %u", (unsigned long)wd_cell_earfcn(e->addr), wd_cell_pci(e->addr));
+                if (e->mcc) fprintf(f, " area %u", e->tac);
+            } else fputs("</name><desc>drone link", f);
+            fprintf(f, ", strongest %d dBm, heard %lu times</desc><type>%s</type></wpt>\n", e->rssi, (unsigned long)e->seen,
                     e->kind == WD_CELL ? "cell" : "drone");
         }
         wd_unlock();

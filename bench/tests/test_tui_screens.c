@@ -1,5 +1,6 @@
 /* LS_TEST_SOURCES: the three screens plus tui_core, with the state they read faked */
 
+#include "ls_pager_log.h"
 #include "ls_test.h"
 #include "rec_scope.h"
 void ls_shim_keypad(int present);
@@ -18,6 +19,7 @@ void ls_shim_keypad(int present);
 #include "ls_icons.h"
 /* ls_tile_grid and ls_tile_shape: the layout under test. */
 #include "ls_tui_ui.h"
+#include "ls_notify.h"
 #include "ls_deskui.h"
 #include "ls_radio_panel.h"
 #include "ls_numpad.h"
@@ -26,6 +28,7 @@ void ls_shim_keypad(int present);
 #include "apps/p25/p25_health.h"
 #include "p25_state.h"
 p25_state_t P25;
+uint32_t s_tune_freq_hz = 851012500;
 #include "radio/radio_health.h"
 #include "radio/receiver_diagnostics.h"
 #include "apps/fm/fm_state.h"
@@ -33,6 +36,7 @@ p25_state_t P25;
 #include "apps/acars/acars_app.h"
 #include "apps/fm/fm_mode_label.h"
 #include "apps/fm/aprs_store.h"
+#include "apps/fm/same_store.h"
 #include "screens/main/fm_aprs_view.h"
 #include "ls_action.h"
 #include "ls_follow.h"
@@ -42,6 +46,9 @@ p25_state_t P25;
 #include "ls_gps.h"
 #include "ls_mesh.h"
 #include "ls_lora.h"
+bool ls_radios_who(const char *owner, const char **app) { (void)owner; (void)app; return false; }   /* SETTINGS > RADIO */
+bool ls_scr_files_show_path(const char *path, void (*done)(void)) { (void)path; (void)done; return true; }   /* LOCKER */
+bool ls_lora_rx_no_crc(void) { return false; }   /* LORA LABS */
 #include "ls_gauge.h"
 #include "ls_errlog.h"
 #include "ls_sdcard.h"
@@ -233,8 +240,8 @@ void settings_set_haptics(bool on) { (void)on; }
    gives for aircraft. */
 bool settings_get_home(float *lat, float *lon)
 {
-    if (lat) *lat = 43.4445f;
-    if (lon) *lon = -71.6473f;
+    if (lat) *lat = 28.54f;
+    if (lon) *lon = -81.3800f;
     return true;
 }
 
@@ -253,15 +260,15 @@ void ls_map_preview_leave(void) {}
 void ls_map_follow_set(bool enable) {(void)enable;}
 void ls_map_preview_reserve(tui_rect a,int x,int y,int w) {(void)a;(void)x;(void)y;(void)w;}
 void ls_map_preview_labels(tui_surface *sf,tui_rect a) {(void)sf;(void)a;}
-void ls_map_get_center(double *lat,double *lon) {if(lat)*lat=43.4445;if(lon)*lon=-71.6473;}
+void ls_map_get_center(double *lat,double *lon) {if(lat)*lat=28.54;if(lon)*lon=-81.38;}
 void ls_map_pan(double dx,double dy) {(void)dx;(void)dy;}
 const uint16_t *ls_map_render(int *w,int *h) {if(w)*w=0;if(h)*h=0;return NULL;}
 void ls_map_preview(tui_surface *sf,tui_rect a,double lat,double lon)
 {(void)sf;(void)a;(void)lat;(void)lon;}
 bool ls_map_preview_point(double lat,double lon,tui_rect a,int *x,int *y)
 {
-    *x=a.x+a.w/2+(int)lround((lon+71.6473)*20);
-    *y=a.y+a.h/2-(int)lround((lat-43.4445)*20);
+    *x=a.x+a.w/2+(int)lround((lon+81.38)*20);
+    *y=a.y+a.h/2-(int)lround((lat-28.54)*20);
     return *x>=a.x && *x<a.x+a.w && *y>=a.y && *y<a.y+a.h;
 }
 /* The aircraft layer, reduced to one mark per contact on the same
@@ -288,7 +295,7 @@ int ls_map_preview_air(tui_surface *sf,tui_rect a,ls_map_plot_t *plots,int max)
 
 static bool s_gps_fix = false;
 static bool s_gps_sat_view;
-static double s_gps_lat = 43.60, s_gps_lon = -71.30;
+static double s_gps_lat = 28.6955, s_gps_lon = -81.0930;
 void ls_gps_get(ls_gps_state_t *out)
 {
     if (!out) return;
@@ -307,7 +314,10 @@ void ls_gps_get(ls_gps_state_t *out)
 static bool s_lora_fitted, s_lora_fg, s_lora_bg;
 static ls_mesh_stats_t s_mesh_stats;
 bool ls_lora_present(void) { return s_lora_fitted; }
+ls_lora_chip_t ls_lora_fitted(void) { return s_lora_fitted ? LS_LORA_CHIP_LR20XX : LS_LORA_CHIP_NONE; }
 #include "ls_lora_lr20xx.h"
+
+uint32_t s_tune_freq_hz;   /* where P25 is tuned; its voice log asks */
 bool lr20xx_chip_health(lr20xx_health_t *out) { (void)out; return false; }
 bool ls_mesh_radio_wanted(void) { return s_lora_fg; }
 bool ls_mesh_radio_bg(void) { return s_lora_bg; }
@@ -352,6 +362,7 @@ void ls_mesh_get_stats(ls_mesh_stats_t *o) { if (o) *o = s_mesh_stats; }
 /* ls_gauge_get is in bench/shims/tui_hw_stubs.c, which every one of
    these links - and it already answers "no gauge", which is the branch
    worth rendering. */
+bool ls_mesh_listen_only(void) { return false; }
 bool ls_mesh_running(void) { return false; }
 
 /* What SET stored, so a case can check that a press persisted what
@@ -430,6 +441,7 @@ int lakeshark_fm_squelch_get(void){return FM.squelch_tenths;}
 extern int ls_test_wf_pumps, ls_test_wf_releases;
 const char *ls_wf_source_label(ls_wf_src_t src) { static const char *names[]={"AUTO","P25","FM","LORA"}; return names[src]; }
 const char *ls_wf_source_blocked(ls_wf_src_t src) { (void)src; return NULL; }
+bool ls_wf_source_w16(void) { return false; }
 const char *ls_wf_source_progress(void) { return NULL; }
 ls_wf_idle_t ls_wf_source_idle(void) { return LS_WF_IDLE_WAITING; }
 const char *ls_wf_source_idle_reason(void) { return "Waiting for the first spectrum row"; }
@@ -473,6 +485,8 @@ static int s_fm_gain_live_calls;
 void lakeshark_fm_set_gain_live(int tenths) { s_fm_gain_live_calls++; FM.gain_tenths = tenths; }
 
 static bool s_adsb_rising_history;
+const uint16_t *perf_history_good(void);
+const uint16_t *perf_history_bursts(void) { return perf_history_good(); }
 const uint16_t *perf_history_good(void)
 {
 
@@ -552,7 +566,7 @@ void ls_tui_last_cost(uint32_t *us, int *cells)
 /* ------------------------------------------------------------- fixtures -- */
 
 #define W 130
-#define H 70
+#define H 92
 #define SENTINEL '#'
 
 static tui_cell g_back[W * H];
@@ -644,6 +658,7 @@ static const uint16_t *s_fake_image_src;
 static int s_fake_image_w, s_fake_image_h;
 static uint32_t s_fake_image_serial;
 bool ls_tui_has_images(void) { return s_fake_images; }
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial)
 { s_fake_image_cells=cells; s_fake_image_src=src; s_fake_image_w=w; s_fake_image_h=h; s_fake_image_serial=serial; }
 bool ls_tui_image_now(tui_rect *cells, const uint16_t **src, int *w, int *h, uint32_t *serial)
@@ -1078,10 +1093,13 @@ LS_CASE(shared_waterfall_zoom_remaps_retained_rows_and_marker_band)
 
     tui_frame_begin(&g_sf);
     ls_wf_draw(&g_sf, pane);
-    LS_EQ_INT(12, ls_btn_count_slot(LS_BTN_SLOT_WATERFALL));
-    int bx, by, bw, bh;
-    LS_CHECK(ls_btn_rect_slot(LS_BTN_SLOT_WATERFALL, 11, &bx, &by, &bw, &bh));
-    LS_CHECK(bw > 0 && bh > 0);
+    /* Five large keys; the rest of the settings are DISPLAY's. */
+    int bx, by;
+    static const char *const KEYS[] = { "HOLD", "COLOR", "TUNE", "DISPLAY", "ZOOM 1x" };
+    for (int i = 0; i < 5; ++i) LS_CHECK_MSG(find_text(KEYS[i], &bx, &by), "no %s key", KEYS[i]);
+    LS_CHECK(ls_wf_touch(bx, by));
+    LS_EQ_INT(2, ls_wf_zoom());
+    while (ls_wf_zoom() != 1) LS_CHECK(ls_wf_key(LS_TK_CHAR, 'z'));
     LS_CHECK(ls_wf_touch(2, 2)); /* select the left edge of the plotted band */
     const uint32_t hz_1x = ls_wf_marker_hz();
     LS_CHECK(s_fake_image_src != NULL);
@@ -1508,7 +1526,11 @@ LS_CASE(lora_sniff_lists_names_and_opens_a_packet_on_the_sx1262)
         uint8_t mt[24] = { 0xFF, 0xFF, 0xFF, 0xFF, 0x78, 0x56, 0x34, 0x12, 1, 2, 3, 4, 0x63, 0x08, 0, 0 };
         LS_CHECK(lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
         const bool big = PANES[p].w >= 24 && PANES[p].h >= 14;
-        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        for (char page = '1'; page <= '3'; page++) {
+            ls_scr_lorasniff.key(LS_TK_CHAR, page);
+            fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+            LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff page %c escaped %dx%d", page, PANES[p].w, PANES[p].h);
+        }
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff list escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(!big || grid_has("!12345678"), "sniff list names no Meshtastic sender on %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK(ls_scr_lorasniff.key(LS_TK_ENTER, 0));
@@ -1516,12 +1538,13 @@ LS_CASE(lora_sniff_lists_names_and_opens_a_packet_on_the_sx1262)
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "sniff detail escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(!big || (grid_has("FROM") && grid_has("everyone")), "sniff detail lacks its fields on %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK(ls_scr_lorasniff.key(LS_TK_ESC, 0));
-        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
-        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        /* one sender's packets alone, and everyone's again */
         ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
         fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
-        LS_CHECK_MSG(!big || grid_has("nothing passes the filter"), "LORAWAN filter still shows a Meshtastic packet on %dx%d", PANES[p].w, PANES[p].h);
-        for (int i = 0; i < 3; i++) ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        LS_CHECK_MSG(!big || grid_has("ONLY !12345678"), "ONLY does not name the sender on %dx%d", PANES[p].w, PANES[p].h);
+        ls_scr_lorasniff.key(LS_TK_CHAR, 'f');
+        fresh(); draw_pane(&ls_scr_lorasniff, PANES[p]);
+        LS_CHECK_MSG(!big || !grid_has("ONLY !12345678"), "ONLY stayed on %dx%d", PANES[p].w, PANES[p].h);
         ls_scr_lorasniff.leave();
         LS_CHECK(!lssim_field_packet(mt, sizeof(mt), -92.0f, 6.5f));
     }
@@ -1534,6 +1557,11 @@ LS_CASE(zigbee_alone_says_it_needs_the_lr2021_and_stays_inside)
         fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
         LS_CHECK_MSG(escaped(PANES[p]) == 0, "zigbee escaped %dx%d", PANES[p].w, PANES[p].h);
         LS_CHECK_MSG(PANES[p].w < 24 || PANES[p].h < 14 || grid_has("LR2021"), "zigbee does not say what it needs on %dx%d", PANES[p].w, PANES[p].h);
+        for (char page = '1'; page <= '3'; page++) {
+            ls_scr_zigbee.key(LS_TK_CHAR, page);
+            fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
+            LS_CHECK_MSG(escaped(PANES[p]) == 0, "zigbee page %c escaped %dx%d", page, PANES[p].w, PANES[p].h);
+        }
         ls_scr_zigbee.key(LS_TK_ENTER, 0);
         ls_scr_zigbee.key(LS_TK_CHAR, 'w');
         fresh(); draw_pane(&ls_scr_zigbee, PANES[p]);
@@ -1572,6 +1600,30 @@ LS_CASE(drones_log_keeps_links_after_they_fade_and_takes_alerts_while_closed)
     ls_scr_drones.key(LS_TK_CHAR, 'c');
     ls_scr_drones.key(LS_TK_CHAR, '1');
     ls_scr_drones.leave();
+}
+
+/* A signal that is no drone by itself: named as one, and nowhere counted as a link. */
+LS_CASE(drones_shows_a_lone_wide_signal_as_a_signal)
+{
+    extern const ls_tui_screen_t ls_scr_drones;
+    extern bool ls_drone_watch_enable(bool on);
+    putenv((char *)"LSSIM_DW=wide");
+    for (int i = 0; i < N_PANES; i++) {
+        ls_scr_drones.enter();
+        ls_drone_watch_enable(true);
+        ls_scr_drones.key(LS_TK_CHAR, '1');
+        ls_shim_time_advance(300000);
+        fresh(); draw_pane(&ls_scr_drones, PANES[i]);
+        const bool big = PANES[i].w >= 48 && PANES[i].h >= 30;
+        LS_CHECK(escaped(PANES[i]) == 0);
+        LS_CHECK_MSG(!big || (grid_has("SIGNAL") && grid_has("near 2434 MHz") && grid_has("NO DRONE BY ITSELF")), "%dx%d", PANES[i].w, PANES[i].h);
+        LS_CHECK_MSG(!grid_has("LINKS HEARD") && !grid_has("1 link heard") && !grid_has("POSSIBLE"), "%dx%d", PANES[i].w, PANES[i].h);
+        ls_drone_watch_enable(false);
+        ls_scr_drones.key(LS_TK_CHAR, '5'); ls_scr_drones.key(LS_TK_CHAR, 'c');       /* the log is the next case's */
+        ls_scr_drones.key(LS_TK_CHAR, '1');
+        ls_scr_drones.leave();
+    }
+    putenv((char *)"LSSIM_DW=");
 }
 
 LS_CASE(adsb_flight_log_keeps_aircraft_after_they_leave_the_list)
@@ -1797,8 +1849,8 @@ LS_CASE(adsb_radar_does_not_merge_two_close_labels)
     snprintf(a1->callsign, sizeof(a1->callsign), "AAA111");
     snprintf(a2->callsign, sizeof(a2->callsign), "BB22");
     a1->pos_valid = a2->pos_valid = true;
-    a1->lat = a2->lat = 43.50f;
-    a1->lon = a2->lon = -71.50f;
+    a1->lat = a2->lat = 28.5955f;
+    a1->lon = a2->lon = -81.2583f;
     a1->altitude = a2->altitude = 10000;
     a1->last_seen_us = a2->last_seen_us = esp_timer_get_time();
 
@@ -1888,9 +1940,9 @@ LS_CASE(adsb_radar_tap_picks_the_nearest_contact_and_a_second_opens_it)
     snprintf(n->callsign, sizeof(n->callsign), "NORTH1");
     snprintf(s->callsign, sizeof(s->callsign), "SOUTH2");
     n->pos_valid = s->pos_valid = true;
-    n->lat = 43.60f;                          /* home is 43.4445, -71.6473 */
-    s->lat = 43.30f;
-    n->lon = s->lon = -71.6473f;
+    n->lat = 28.6955f;                          /* home is 28.54, -81.38 */
+    s->lat = 28.3955f;
+    n->lon = s->lon = -81.3800f;
     n->altitude = s->altitude = 3000;
     n->last_seen_us = s->last_seen_us = esp_timer_get_time();
     adsb_select_set_icao(n->icao);
@@ -1988,14 +2040,14 @@ static void seed_follow_traffic(void)
     if (esp_timer_get_time() <= 0) ls_shim_time_set(10000000);
     const int64_t now = esp_timer_get_time();
     static const struct { uint32_t icao; const char *call; float lat; } T[] = {
-        { 0xD00001u, "NORTH1", 43.60f }, { 0xD00002u, "SOUTH2", 43.40f },
+        { 0xD00001u, "NORTH1", 28.6955f }, { 0xD00002u, "SOUTH2", 28.4955f },
     };
     for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
         adsb_aircraft_t *a = adsb_state_find_or_create(T[i].icao);
         if (!a) continue;
         snprintf(a->callsign, sizeof(a->callsign), "%s", T[i].call);
         a->lat = T[i].lat;
-        a->lon = -71.6473f;
+        a->lon = -81.3800f;
         a->pos_valid = true;
         a->pos_ts_us = a->last_seen_us = now;
         a->altitude = 5000;
@@ -2548,47 +2600,7 @@ static bool find_text(const char *text, int *col, int *row)
     return false;
 }
 
-LS_CASE(pager_touch_and_arrow_navigation_work_in_list_and_detail)
-{
-    for (int orientation = 0; orientation < 2; ++orientation) {
-        seed_fm();
-        FM.mode = FM_MODE_POCSAG;
-        FM.page_count = 3;
-        FM.page_head = 3;
-        ls_scr_fm.enter();
-        for (int i = 0; i < FM_PAGE_LOG_MAX; ++i)
-            ls_scr_fm.key(LS_TK_UP, 0);
-        int x, y;
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 1/3", &x, &y));
-        LS_CHECK(find_text("DOWN", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 2/3", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("LIST 2/3", &x, &y));
-        LS_CHECK(find_text("DOWN", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        LS_CHECK(ls_scr_fm.key(LS_TK_DOWN, 0));
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("LIST 3/3", &x, &y));
-        LS_CHECK(find_text("UP", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        LS_CHECK(ls_scr_fm.key(LS_TK_UP, 0));
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("LIST 1/3", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        fresh();
-        draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 1/3", &x, &y));
-    }
-}
+
 
 extern void lssim_field_pager(uint32_t rx, uint32_t pages);
 
@@ -2610,11 +2622,45 @@ static bool pair_value(const char *label, char *out, int n)
     return i > 0;
 }
 /* Compact VFO controls align their value immediately after the label. */
+/* Sideways the levels are names over their values, one of them with the
+   slider: a tap on the name gives it that. */
+static bool level_strip(const char *label, int *x, int *y)
+{
+    if (!find_text(label, x, y) || *y + 1 >= H) return false;
+    for (int c = *x; c < *x + (int)strlen(label); c++) {
+        if (g_back[*y * W + c + (int)strlen(label)].ch == '[') return false;
+        if (g_back[(*y + 1) * W + c].ch >= '0' && g_back[(*y + 1) * W + c].ch <= '9') return true;
+    }
+    return false;
+}
+/* Sideways one slider serves all the levels: hand it to this one. */
+extern bool ls_scr_fm_control_rect(int card, int part, int *x, int *y, int *w, int *h);
+static void fm_light(int card, const char *label, tui_rect pane)
+{
+    int x, y;
+    if (ls_scr_fm_control_rect(card, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL)) return;
+    LS_CHECK_MSG(level_strip(label, &x, &y) && ls_scr_fm.touch(x, y), "%s cannot be lit", label);
+    fresh();
+    draw_pane(&ls_scr_fm, pane);
+}
+/* The cell its sign is painted on, inside the key the page reports. */
+static bool stepper_key(int card, int part, char sign, int *tx, int *ty)
+{
+    int x, y, w, h;
+    if (!ls_scr_fm_control_rect(card, part, &x, &y, &w, &h)) return false;
+    for (*ty = y; *ty < y + h; ++*ty)
+        for (*tx = x; *tx < x + w; ++*tx)
+            if (g_back[*ty * W + *tx].ch == (unsigned char)sign) return true;
+    return false;
+}
 static bool stepper_value(const char *label, char *out, int n)
 {
     int x, y;
     if (!find_text(label, &x, &y)) return false;
     int c = x + (int)strlen(label) + 1;
+    /* Upright the value is bracketed two rows under its label. */
+    if (y + 2 < H && g_back[(y + 2) * W + x].ch == '[') { y += 2; c = x + 1; }
+    else if (level_strip(label, &x, &y)) { y += 1; c = x; }
     while (c < s_grid_cols && !((g_back[y * W + c].ch >= '0' && g_back[y * W + c].ch <= '9') ||
                                 g_back[y * W + c].ch == '-' || g_back[y * W + c].ch == '.')) c++;
     int len = 0;
@@ -2626,28 +2672,6 @@ static bool stepper_value(const char *label, char *out, int n)
     }
     out[len] = 0;
     return len > 0;
-}
-static bool stepper_button(const char *label, char sign, int *tx, int *ty)
-{
-    int x, y;
-    *tx = -1;
-    *ty = -1;
-    if (!find_text(label, &x, &y)) return false;
-    const int first = x + (int)strlen(label) + 1;
-    /* The label is on the card's first content row and the minus and plus
-       keys stand to its right, under it, as tall as the card allows - so the
-       caption is centred somewhere in the rows below the label rather than at
-       a fixed one. Nothing else on a card can be mistaken for a caption: the
-       card and the keys are ruled with '=' and '|' and have no '+' corners,
-       and the travel bar beside them is drawn in trace cells, so the only
-       '-' and the only '+' are the two a thumb is meant to press. */
-    for (int row = y + 1; row < y + 9 && row < H; row++)
-        for (int col = first; col < s_grid_cols; col++)
-            if (g_back[row * W + col].ch == (unsigned char)sign) {
-                *tx = col; *ty = row;
-                return true;
-            }
-    return false;
 }
 static bool keypad_char_after_header(char ch, const char *header, tui_rect pane,
                                     int *tx, int *ty)
@@ -2704,8 +2728,8 @@ LS_CASE(fm_vfo_shows_squelch_and_signal_only_in_the_modes_that_have_them)
     LS_CHECK_MSG(!strcmp(v, "-83"), "AM squelch reads '%s'", v);
     LS_CHECK(count_char('^') >= 1);
 
-    /* WFM and the decoders have no squelch, and say so, rather than show the
-       "--" that read as a dead receiver. Their quieting still says whether a
+    /* WFM and the decoders have no squelch: no card for one, the gain has its
+       place under the volume. Their quieting still says whether a
        carrier is there, and the meter reads it; there is no gate to mark. */
     const fm_mode_t quiet[] = {FM_MODE_WFM, FM_MODE_POCSAG, FM_MODE_FLEX, FM_MODE_SAME, FM_MODE_APRS};
     for (unsigned i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++) {
@@ -2713,7 +2737,8 @@ LS_CASE(fm_vfo_shows_squelch_and_signal_only_in_the_modes_that_have_them)
         FM.squelch_open = true;
         FM.noise = 0.2f;
         fm_page_drawn(quiet[i], 0, PANES[1]);
-        LS_CHECK_MSG(find_text("[NONE]", &x, &y), "mode %d squelch is not NONE", (int)quiet[i]);
+        LS_CHECK_MSG(!find_text("SQUELCH", &x, &y), "mode %d has a squelch card", (int)quiet[i]);
+        LS_CHECK_MSG(find_text("GAIN dB", &x, &y), "mode %d has no gain card", (int)quiet[i]);
         LS_CHECK(pair_value("CARRIER", v, 8));
         LS_CHECK_MSG(!strcmp(v, "PRESENT"), "mode %d carrier reads '%s'", (int)quiet[i], v);
         LS_CHECK(pair_value("SIG", v, 8) && strcmp(v, "--"));
@@ -2731,7 +2756,7 @@ LS_CASE(fm_vfo_shows_squelch_and_signal_only_in_the_modes_that_have_them)
         int x, y;
         FM.noise = 0.2f;
         fm_page_drawn(FM_MODE_ACARS, 0, PANES[1]);
-        LS_CHECK(find_text("[NONE]", &x, &y));
+        LS_CHECK(find_text("GAIN dB", &x, &y));
         LS_CHECK(!find_text("CARRIER", &x, &y));
         LS_CHECK(pair_value("SQUELCH", v, 8));
         LS_CHECK_MSG(!strcmp(v, "NONE"), "ACARS readout says SQUELCH '%s'", v);
@@ -2788,13 +2813,17 @@ LS_CASE(fm_landscape_glass_draws_the_frequency_in_block_figures)
             LS_CHECK_MSG(sy >= first + 5, "meter on row %d inside the figures from %d", sy, first);
             if (nfm && GRID[g].rows >= 31)
                 LS_CHECK_MSG(count_char('^') >= 1, "%dx%d NFM lost its gate", GRID[g].cols, GRID[g].rows);
-            /* The deck: TUNE, and three cards whose keys are three filled rows. */
+            /* The deck: TUNE, and the levels with one slider. */
             LS_CHECK(find_text("TUNE", &x, &y));
+            LS_CHECK(find_text("VOLUME", &x, &y) && find_text("GAIN dB", &x, &y));
+            int sliders = 0;
             for (int card = 0; card < 3; ++card) {
-                int kx, ky, kw, kh;
-                LS_CHECK(ls_scr_fm_control_rect(card, LS_RADIO_PART_UP, &kx, &ky, &kw, &kh));
-                LS_CHECK_MSG(kh >= 5, "%dx%d card %d keys %d rows", GRID[g].cols, GRID[g].rows, card, kh);
+                int bx, by, bw, bh;
+                if (!ls_scr_fm_control_rect(card, LS_RADIO_PART_BAR, &bx, &by, &bw, &bh)) continue;
+                sliders++;
+                LS_CHECK_MSG(bw >= 36, "%dx%d slider is %d wide", GRID[g].cols, GRID[g].rows, bw);
             }
+            LS_EQ_INT(sliders, 1);
             ls_scr_fm.leave();
         }
     }
@@ -2821,7 +2850,7 @@ LS_CASE(fm_wfm_with_iq_flowing_reads_a_live_meter_and_a_carrier)
         LS_CHECK(pair_value("SIG", v, sizeof(v)));
         LS_CHECK_MSG(strcmp(v, "--"), "orientation %d meter is blank", orientation);
         LS_CHECK_MSG(find_text(" 93%", &x, &y), "orientation %d meter does not read 93%%", orientation);
-        LS_CHECK(find_text("[NONE]", &x, &y));
+        LS_CHECK(find_text(orientation ? "GAIN dB" : "NONE", &x, &y));
         /* Off the station: the meter falls and CARRIER says none, but it is
            still a reading, not a blank. */
         FM.noise = 0.96f;
@@ -2843,13 +2872,18 @@ LS_CASE(fm_vfo_steppers_and_keyboard_toggle_answer_touch_in_both_postures)
     ls_value_publish("fm.sql", "%", fm_test_sql_value);
     for (int orientation = 0; orientation < 2; ++orientation) {
         FM.squelch_tenths = 40;
-        int x, y, minus_x = -1, minus_y = -1, plus_x = -1, plus_y = -1;
+        int x, y, w, h, minus_x = -1, minus_y = -1, plus_x = -1, plus_y = -1;
         fm_page_drawn(FM_MODE_LISTEN, 0, PANES[orientation]);
-        /* The squelch is not repeated in the bar above or in the panel. */
-        LS_CHECK(!find_text("SQL 40%", &x, &y));
+        /* The squelch is not repeated in the bar above or in the panel: the
+           only other place is the name on its line in the level history. */
+        int mx, my;
+        LS_CHECK(find_text("SIG", &mx, &my));
+        if (find_text("SQL 40%", &x, &y))
+            LS_CHECK_MSG(y > my + 1, "the squelch value is repeated on row %d", y);
         LS_CHECK(find_text("SQUELCH", &x, &y));
-        LS_CHECK(stepper_button("SQUELCH", '-', &minus_x, &minus_y));
-        LS_CHECK(stepper_button("SQUELCH", '+', &plus_x, &plus_y));
+        fm_light(2, "SQUELCH", PANES[orientation]);
+        LS_CHECK(stepper_key(2, LS_RADIO_PART_DOWN, '-', &minus_x, &minus_y));
+        LS_CHECK(stepper_key(2, LS_RADIO_PART_UP, '+', &plus_x, &plus_y));
 
         s_sql_calls = 0; s_sql_seen = -1.0f;
         LS_CHECK(ls_scr_fm.touch(minus_x, minus_y));
@@ -2859,7 +2893,7 @@ LS_CASE(fm_vfo_steppers_and_keyboard_toggle_answer_touch_in_both_postures)
         LS_EQ_INT(2, s_sql_calls);
         LS_CHECK_MSG(s_sql_seen > 40.0f, "plus asked for %.1f", (double)s_sql_seen);
         /* Hit the painted value, not the spacing before its aligned column. */
-        LS_CHECK(find_text("[40%]", &x, &y));
+        LS_CHECK(ls_scr_fm_control_rect(2, LS_RADIO_PART_VALUE, &x, &y, &w, &h));
         LS_CHECK(ls_scr_fm.touch(x, y));
         LS_CHECK(ls_numpad_active());
         ls_numpad_close();
@@ -2896,12 +2930,13 @@ LS_CASE(fm_vfo_volume_bar_is_a_slider_and_paint_is_read_only)
         s_audio_vol_calls = 0;
         fm_page_drawn(FM_MODE_LISTEN, 0, pane);
 
-        int label_x, label_y, x, y;
-        LS_CHECK(find_text("VOLUME", &label_x, &label_y));
-        LS_CHECK(find_text("[25%]", &x, &y));
+        int x, y, w, h;
+        fm_light(0, "VOLUME", pane);
+        LS_CHECK(find_text("25%", &x, &y));
+        LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_BAR, &x, &y, &w, &h));
         /* A tap on the bar sets the volume where it lands, at once, and
            never opens an editor. Painting afterwards must not apply again. */
-        LS_CHECK(ls_scr_fm.touch(label_x + 4, label_y + 1));
+        LS_CHECK(ls_scr_fm.touch(x + w * 3 / 4, y + h / 2));
         LS_CHECK(!ls_numpad_active());
         LS_EQ_INT(s_audio_vol_calls, 1);
         const int tapped_volume = audio_volume_get();
@@ -2912,10 +2947,12 @@ LS_CASE(fm_vfo_volume_bar_is_a_slider_and_paint_is_read_only)
             LS_EQ_INT(audio_volume_get(), tapped_volume);
         }
 
-        /* Only the bracketed value opens exact entry. Cancelling it leaves
+        /* Only the value opens exact entry. Cancelling it leaves
            the volume alone. */
-        LS_CHECK(find_text("VOLUME", &label_x, &label_y));
-        LS_CHECK(ls_scr_fm.touch(label_x + 11, label_y));
+        char now_text[8];
+        snprintf(now_text, sizeof(now_text), "%d%%", audio_volume_get());
+        LS_CHECK(find_text(now_text, &x, &y));
+        LS_CHECK(ls_scr_fm.touch(x, y));
         LS_CHECK(ls_numpad_active());
         LS_EQ_INT(s_audio_vol_calls, 1);
         ls_numpad_close();
@@ -2946,7 +2983,6 @@ LS_CASE(fm_radio_panel_volume_key_reaches_the_audio_volume_action)
 /* -------------------------------------------- dragging a slider's bar -- */
 
 void rec_watch_sim_finger(bool down, int sc, int sr, int c, int r);
-extern bool ls_scr_fm_control_rect(int card, int part, int *x, int *y, int *w, int *h);
 
 /* fm.gain and fm.sql the way the board's actions behave: a gain is moved AND
    saved (one call is one store), a squelch is moved and never saved. */
@@ -3010,7 +3046,8 @@ static void fm_drag_fixture(void)
    once, when it lifts, not once a frame. The lift, which the glass reports
    as a tap on the cell it went down on when the finger moved less than its
    slop, must not put the value back; and the VFO page under the deck stays
-   where it was: nothing opens, nothing moves. Both postures, every card. */
+   where it was: nothing opens, nothing moves. Both postures, every card:
+   upright two stand a fingertip apart, and WFM has the gain for its second. */
 LS_CASE(fm_vfo_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
 {
     static const char *const NAME[3] = { "VOLUME", "GAIN dB", "SQUELCH" };
@@ -3019,8 +3056,9 @@ LS_CASE(fm_vfo_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
         const tui_rect pane = PANES[orientation];
         for (int i = 0; i < 3; ++i) {
             fm_drag_fixture();
-            fm_page_drawn(FM_MODE_LISTEN, 0, pane);
+            fm_page_drawn(orientation && i == 1 ? FM_MODE_WFM : FM_MODE_LISTEN, 0, pane);
             int x, y, w, h;
+            fm_light(i, NAME[i], pane);
             LS_CHECK(ls_scr_fm_control_rect(i, LS_RADIO_PART_BAR, &x, &y, &w, &h));
             if (w < 8) { LS_CHECK_MSG(false, "%s bar is %d wide", NAME[i], w); continue; }
             const int row = y + h / 2, start = x + 1;
@@ -3090,6 +3128,44 @@ LS_CASE(fm_vfo_bars_follow_a_dragging_finger_and_save_once_when_it_lifts)
     s_audio_vol = 60;
 }
 
+/* Sideways one slider serves the three levels: a tap on a name gives it that
+   level, and so does a level moved from elsewhere. With the keyboard on, what
+   it has keys for is not drawn, and the page follows while it is open. */
+LS_CASE(fm_sideways_one_slider_and_the_keyboard_takes_its_keys_off_the_glass)
+{
+    extern void ls_shim_keypad(int present);
+    const tui_rect pane = PANES[0];
+    int x, y, w, h, bx, by, bw;
+    ls_shim_keypad(0);
+    fm_drag_fixture();
+    fm_page_drawn(FM_MODE_LISTEN, 0, pane);
+    fm_light(1, "GAIN dB", pane);
+    LS_CHECK(ls_scr_fm_control_rect(1, LS_RADIO_PART_BAR, &x, &y, &w, &h));
+    LS_CHECK_MSG(w >= 40 && h >= 4, "the slider is %dx%d", w, h);
+    LS_CHECK(ls_scr_fm_control_rect(1, LS_RADIO_PART_UP, &bx, &by, &bw, &h));
+    LS_CHECK_MSG(bw <= 8, "+ is %d wide", bw);
+    LS_CHECK(!ls_scr_fm_control_rect(0, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
+    s_audio_vol = 40;                       /* the volume moved from elsewhere */
+    fm_frame(pane);
+    LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
+    LS_CHECK(find_text("KEYBOARD", &x, &y) && find_text("TUNE", &x, &y));
+
+    ls_shim_keypad(1);
+    fm_frame(pane);
+    LS_CHECK(!ls_scr_fm_control_rect(0, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL));
+    LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_BAR, NULL, &y, NULL, &h));
+    LS_CHECK_MSG(h == 2 && y + h == pane.y + pane.h, "levels on rows %d to %d", y, y + h);
+    LS_CHECK(!find_text("KEYBOARD", &x, &y) && !find_text("TUNE", &x, &y));
+
+    ls_shim_keypad(0);
+    fm_frame(pane);
+    LS_CHECK(find_text("KEYBOARD", &x, &y) && find_text("TUNE", &x, &y));
+    LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL));
+    ls_scr_fm.leave();
+    ls_shim_keypad(-1);
+    s_audio_vol = 60;
+}
+
 /* The desk draws FM's deck as one-row sliders. They are sliders there too:
    a tap on the travel sets the value (the card says it can), and a finger
    dragged along it carries the value and stores it once, at the lift. */
@@ -3140,6 +3216,7 @@ LS_CASE(fm_a_drag_that_starts_off_the_bar_moves_no_bar)
         s_audio_vol = 40;
         fm_page_drawn(FM_MODE_LISTEN, 0, pane);
         int x, y, w, h, kx, ky, kw, kh;
+        fm_light(0, "VOLUME", pane);
         LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_BAR, &x, &y, &w, &h));
         LS_CHECK(ls_scr_fm_control_rect(0, LS_RADIO_PART_DOWN, &kx, &ky, &kw, &kh));
         const int from[2][2] = { { kx + kw / 2, ky + kh / 2 }, { x + w / 2, y - 4 } };
@@ -3181,7 +3258,7 @@ LS_CASE(fm_scanner_deck_bars_follow_a_drag_and_set_once_when_it_lifts)
         fm_frame(PANES[1]);
         LS_EQ_INT(s_audio_previews, k);
         LS_EQ_INT(s_audio_vol_calls, 0);
-        LS_EQ_INT(audio_volume_get(), 25 * k);
+        LS_CHECK(abs(audio_volume_get() - 25 * k) <= 2);       /* a column is two or three percent */
     }
     LS_CHECK(find_text("[100%]", &x, &y));
     rec_watch_sim_finger(false, 0, 0, 0, 0);
@@ -3190,24 +3267,29 @@ LS_CASE(fm_scanner_deck_bars_follow_a_drag_and_set_once_when_it_lifts)
     LS_EQ_INT(settings_get_volume(), 100);
     ls_shim_time_advance(300000);
 
-    /* HANG: the card follows, the scanner is set once the finger lets go. */
+    /* HANG, sideways under the one slider: its value follows, the scanner is
+       set once the finger lets go. Upright it is in SETUP. */
+    const tui_rect wide = {1, 2, 113, 29};
+    LS_CHECK(!ls_radio_panel_control_rect(2, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
+    fm_frame(wide);
+    LS_CHECK(find_text("HANG", &x, &y));
+    LS_CHECK(ls_scr_fm.touch(x + 1, y));
+    fm_frame(wide);
     int hang = -1;
     for (int slot = 0; slot < 4 && hang < 0; ++slot) {
-        if (!ls_radio_panel_control_rect(slot, LS_RADIO_PART_BAR, &x, &y, &w, &h)) continue;
-        int lx, ly;
-        if (find_text("HANG", &lx, &ly) && ly >= y - 2 && ly < y) hang = slot;
+        if (ls_radio_panel_control_rect(slot, LS_RADIO_PART_BAR, &x, &y, &w, &h)) hang = slot;
     }
-    LS_CHECK_MSG(hang >= 0, "no HANG card on the scanner deck");
-    if (hang >= 0) {
+    LS_EQ_INT(hang, 2);
+    if (hang == 2) {
         rec_watch_sim_finger(true, x, y, x, y);
-        fm_frame(PANES[1]);
+        fm_frame(wide);
         rec_watch_sim_finger(true, x, y, x + w - 1, y);
-        fm_frame(PANES[1]);
+        fm_frame(wide);
         LS_EQ_INT(scan_engine_get_hang_ms(), 2000);
         int lx, ly;
-        LS_CHECK_MSG(find_text("[30.0s]", &lx, &ly), "the HANG card does not show the finger's value");
+        LS_CHECK_MSG(find_text("30.0s", &lx, &ly), "HANG does not show the finger's value");
         rec_watch_sim_finger(false, 0, 0, 0, 0);
-        fm_frame(PANES[1]);
+        fm_frame(wide);
         LS_EQ_INT(scan_engine_get_hang_ms(), 30000);
     }
     ls_shim_time_advance(300000);
@@ -3216,18 +3298,22 @@ LS_CASE(fm_scanner_deck_bars_follow_a_drag_and_set_once_when_it_lifts)
     s_audio_vol = 60;
 }
 
-LS_CASE(fm_lcd_activity_trace_has_a_heading_and_quiet_baseline)
+LS_CASE(fm_level_history_has_a_clock_under_it_and_a_squelch_line)
 {
-    fm_page_drawn(FM_MODE_LISTEN, 0, PANES[1]);
-    int ax, ay, sx, sy;
-    LS_CHECK(find_text("ACT", &ax, &ay));
+    /* The history is there from a small font on: the levels come first. */
+    const tui_rect pane = {1, 2, 57, 82};
+    fm_page_drawn(FM_MODE_LISTEN, 0, pane);
+    int ax, ay, nx, ny, sx, sy;
+    LS_CHECK(find_text("2 min ago", &ax, &ay));
+    LS_CHECK(find_text(" now", &nx, &ny));
+    LS_EQ_INT(ay, ny);
     LS_CHECK(find_text("SIG", &sx, &sy));
-    LS_CHECK_MSG(ay < sy, "ACT heading at row %d should precede signal meter row %d", ay, sy);
-    bool baseline = false;
-    for (int row = ay + 1; row < sy; ++row)
-        for (int col = ax; col < PANES[1].x + PANES[1].w; ++col)
-            if (g_back[row * W + col].ch == '-') baseline = true;
-    LS_CHECK_MSG(baseline, "activity trace has no visible baseline between ACT and SIG");
+    LS_CHECK_MSG(sy < ay, "the meter at row %d should be over the history at row %d", sy, ay);
+    bool line = false;
+    for (int row = sy + 2; row < ay; ++row)
+        for (int col = ax; col < pane.x + pane.w; ++col)
+            if (g_back[row * W + col].ch == '-') line = true;
+    LS_CHECK_MSG(line, "no squelch line over the history");
 }
 
 static int s_fm_freq_apply_calls;
@@ -3389,6 +3475,9 @@ LS_CASE(fm_pager_counters_come_from_the_decoder_that_is_running)
     fm_page_drawn(FM_MODE_POCSAG, 1, PANES[1]);
     LS_CHECK(find_text("12 pg", &x, &y));
     LS_CHECK(find_text("SYNC", &x, &y));
+    /* Before the first page the tape is what there is to see. */
+    FM.page_count = 0; ls_pager_clear();
+    fm_page_drawn(FM_MODE_POCSAG, 1, PANES[1]);
     LS_CHECK(find_text("no codewords yet", &x, &y));
 
     /* POCSAG on the chip: its own page and packet counts, never the SDR's. */
@@ -3415,6 +3504,7 @@ static void fm_pages_seed(int n)
 {
     memset(FM.pages, 0, sizeof(FM.pages));
     FM.page_head = FM.page_count = 0;
+    ls_pager_clear();                       /* the log keeps pages past the ring */
     for (int i = 0; i < n; i++) {
         fm_page_t *p = &FM.pages[FM.page_head];
         p->ts_us = 1000 + i;
@@ -3438,62 +3528,93 @@ static void fm_page_arrives(int address)
     if (FM.page_count < FM_PAGE_LOG_MAX) FM.page_count++;
 }
 
-LS_CASE(pager_selection_stays_on_its_message_as_pages_arrive)
-{
-    for (int orientation = 0; orientation < 2; ++orientation) {
-        seed_fm();
-        FM.mode = FM_MODE_POCSAG;
-        fm_pages_seed(4);
-        ls_scr_fm.enter();
-        for (int i = 0; i < FM_PAGE_LOG_MAX; ++i) ls_scr_fm.key(LS_TK_UP, 0);
-        int x, y;
-
-        /* On the newest, the selection stays on the newest. */
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 1/4", &x, &y));
-        fm_page_arrives(104);
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 1/5", &x, &y));
-
-        /* Anywhere else it stays on the message, so its place moves down. */
-        LS_CHECK(ls_scr_fm.key(LS_TK_DOWN, 0));
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 2/5", &x, &y));        /* msg-103 */
-        fm_page_arrives(105);
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 3/6", &x, &y));
-
-        /* And the page being read does not change under the reader. */
-        LS_CHECK(ls_scr_fm.key(LS_TK_ENTER, 0));
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("msg-103", &x, &y));
-        fm_page_arrives(106);
-        fm_page_arrives(107);
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("msg-103", &x, &y));
-        LS_CHECK(find_text("LIST 5/8", &x, &y));
-        LS_CHECK(ls_scr_fm.key(LS_TK_UP, 0));
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("msg-104", &x, &y));
-    }
-}
-
-LS_CASE(esc_closes_an_open_pager_page_before_anything_else)
+LS_CASE(pager_pages_are_whole_and_an_address_shows_its_own)
 {
     for (int orientation = 0; orientation < 2; ++orientation) {
         seed_fm();
         FM.mode = FM_MODE_POCSAG;
         fm_pages_seed(3);
         ls_scr_fm.enter();
-        for (int i = 0; i < FM_PAGE_LOG_MAX; ++i) ls_scr_fm.key(LS_TK_UP, 0);
         int x, y;
-        LS_CHECK(ls_scr_fm.key(LS_TK_ENTER, 0));
         fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("LIST 1/3", &x, &y));
+        LS_CHECK(find_text("msg-102", &x, &y));
+        LS_CHECK(find_text("msg-101", &x, &y));
+        LS_CHECK(find_text("msg-100", &x, &y));
+        /* A tap on a page leaves its address's pages, a second one all. */
+        LS_CHECK(find_text("msg-101", &x, &y) && ls_scr_fm.touch(x, y));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("msg-101", &x, &y));
+        LS_CHECK(!find_text("msg-100", &x, &y));
+        LS_CHECK(!find_text("msg-102", &x, &y));
+        LS_CHECK(find_text("msg-101", &x, &y) && ls_scr_fm.touch(x, y));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("msg-102", &x, &y));
+        LS_CHECK(find_text("OLDER", &x, &y) && ls_scr_fm.touch(x, y));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("newer above", &x, &y));
+        LS_CHECK(!find_text("msg-102", &x, &y));
+        LS_CHECK(find_text("NEWER", &x, &y) && ls_scr_fm.touch(x, y));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(!find_text("newer above", &x, &y));
+        LS_CHECK(find_text("msg-102", &x, &y));
+        LS_EQ_INT(escaped(PANES[orientation]), 0);
+    }
+}
+
+LS_CASE(pager_place_stays_on_its_message_as_pages_arrive)
+{
+    for (int orientation = 0; orientation < 2; ++orientation) {
+        seed_fm();
+        FM.mode = FM_MODE_POCSAG;
+        fm_pages_seed(4);
+        ls_scr_fm.enter();
+        int x, y;
+
+        /* At the newest it stays at the newest. */
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("msg-103", &x, &y));
+        fm_page_arrives(104);
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("msg-104", &x, &y));
+        LS_CHECK(!find_text("newer above", &x, &y));
+
+        /* Anywhere else the page at the top keeps its place, and what came
+           after it is counted, not pushed in. */
+        LS_CHECK(ls_scr_fm.key(LS_TK_DOWN, 0));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("1 newer above", &x, &y));
+        LS_CHECK(find_text("msg-103", &x, &y));
+        LS_CHECK(!find_text("msg-104", &x, &y));
+        fm_page_arrives(105);
+        fm_page_arrives(106);
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("3 newer above", &x, &y));
+        LS_CHECK(find_text("msg-103", &x, &y));
+        LS_CHECK(!find_text("msg-106", &x, &y));
+        LS_CHECK(ls_scr_fm.key(LS_TK_UP, 0));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("2 newer above", &x, &y));
+        LS_CHECK(find_text("msg-104", &x, &y));
+        LS_CHECK(ls_scr_fm.key(LS_TK_ESC, 0));
+    }
+}
+
+LS_CASE(esc_gives_all_pages_back_before_anything_else)
+{
+    for (int orientation = 0; orientation < 2; ++orientation) {
+        seed_fm();
+        FM.mode = FM_MODE_POCSAG;
+        fm_pages_seed(3);
+        ls_scr_fm.enter();
+        int x, y;
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("msg-102", &x, &y) && ls_scr_fm.touch(x, y));
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(!find_text("msg-100", &x, &y));
 
         LS_CHECK(ls_scr_fm.key(LS_TK_ESC, 0));
         fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("OPEN 1/3", &x, &y));
+        LS_CHECK(find_text("msg-100", &x, &y));
         LS_CHECK(find_text("DECODED PAGES", &x, &y));
 
         /* Root ESC is left to the shell, which returns HOME. */
@@ -3529,7 +3650,7 @@ LS_CASE(every_setting_has_a_box_in_both_postures)
         { "SOUND",   { "BACK", "Boot sound", "Voice", "Alert sound", "Vibrate" } },
         { "POWER",   { "BACK", "Power mode", "Watch keeps", "Keyboard light", "Keyboard dim" } },
         { "RADIO",   { "BACK", "LoRa radio", "LoRa module" } },
-        { "NETWORK", { "BACK", "Hotspot", "Update", "Check for updates" } },
+        { "NETWORK", { "BACK", "Hotspot", "Update", "Update check" } },
         { "SYSTEM",  { "BACK", "Language", "USB autoreboot" } },
     };
     static const int PANE_IDX[] = { 0, 1, 3 };
@@ -3611,6 +3732,32 @@ static int find_on_row(char ch, int row, int from, int dir)
     return -1;
 }
 
+/* SET's slider called `name` (ls_level.h): - and + at the ends, name and value
+   over the travel, which runs from *x0 to *x1 on row *r. */
+typedef struct { int r, down, up, x0, x1; char value[8]; } set_level_t;
+static bool set_level(const char *name, set_level_t *l)
+{
+    int c, t;
+    if (!find_text(name, &c, &t)) return false;
+    l->r = -1;
+    for (int y = t; y <= t + 3 && l->r < 0; y++) {
+        l->down = find_on_row('-', y, c, -1);
+        l->up = l->down < 0 ? -1 : find_on_row('+', y, c, 1);
+        if (l->up > 0) l->r = y;
+    }
+    if (l->r < 0) return false;
+    if (l->r == t) l->r++;
+    l->x0 = l->down + 4;
+    l->x1 = l->up - 4;
+    int n = 0;
+    for (int x = l->x1 - 5; x <= l->x1; x++) {
+        const char ch = (char)g_back[t * W + x].ch;
+        if ((ch >= '0' && ch <= '9') || ch == '%') l->value[n++] = ch;
+    }
+    l->value[n] = 0;
+    return n > 0;
+}
+
 LS_CASE(the_volume_box_moves_the_volume_the_speaker_uses)
 {
     /* The box used to write only the saved setting, so the number on the
@@ -3627,18 +3774,12 @@ LS_CASE(the_volume_box_moves_the_volume_the_speaker_uses)
         s_audio_vol_calls = 0;
 
         settings_open(NULL, pane);
-        int c, t;
-        /* the radio screens' slider card: the value in its title, upright
-           bars under it and the - and + keys at the right */
-        LS_CHECK(find_text("[60%]", &c, &t));
-        int r = -1, up = -1, down = -1;
-        for (int y = t + 1; y <= t + 5 && r < 0; y++) {
-            const int u = find_on_row('+', y, W - 1, -1);
-            const int d = u > 0 ? find_on_row('-', y, u - 1, -1) : -1;
-            if (u > 0 && d > 0) { r = y; up = u; down = d; }
-        }
-        LS_CHECK_MSG(r >= 0, "the volume card has no - and + keys");
-        if (r < 0) continue;
+        set_level_t l;
+        const bool drawn = set_level("Volume", &l);
+        LS_CHECK_MSG(drawn, "the volume slider has no - and + keys");
+        if (!drawn) continue;
+        LS_CHECK(!strcmp(l.value, "60%"));
+        const int r = l.r, up = l.up, down = l.down;
         LS_CHECK(ls_scr_settings.touch(up, r));
         LS_CHECK_MSG(s_audio_vol_calls == 1 && audio_volume_get() == 65,
                      "+ left the live volume at %d after %d call(s)",
@@ -3647,14 +3788,14 @@ LS_CASE(the_volume_box_moves_the_volume_the_speaker_uses)
 
         fresh();
         draw_pane(&ls_scr_settings, pane);
-        LS_CHECK_MSG(find_text("[65%]", &c, &t), "the card does not show the live volume");
+        LS_CHECK_MSG(set_level("Volume", &l) && !strcmp(l.value, "65%"), "the slider does not show the live volume");
         LS_CHECK(ls_scr_settings.touch(down, r));
         LS_CHECK(ls_scr_settings.touch(down, r));
         LS_EQ_INT(audio_volume_get(), 55);
 
         /* A bar is a level: the first sets it low, one further right sets
            it higher, straight there and not a step at a time. */
-        const int bar0 = c - 10;
+        const int bar0 = l.x0 + 1;
         LS_CHECK(ls_scr_settings.touch(bar0, r));
         const int low = audio_volume_get();
         LS_CHECK_MSG(low > 0 && low <= 15, "the first bar set %d", low);
@@ -3706,19 +3847,13 @@ LS_CASE(settings_volume_slider_follows_a_drag_and_saves_once)
         s_vol = 10;
         s_audio_vol_calls = s_audio_previews = 0;
         settings_open(NULL, pane);
-        /* The bar runs from ten left of the bracketed value to five left of
-           the minus key's sign (ls_radio_vfo_card_draw). */
         int c, t;
-        LS_CHECK(find_text("[10%]", &c, &t));
-        int r = -1, down = -1;
-        for (int yy = t + 1; yy <= t + 5 && r < 0; yy++) {
-            const int u = find_on_row('+', yy, W - 1, -1);
-            const int d = u > 0 ? find_on_row('-', yy, u - 1, -1) : -1;
-            if (u > 0 && d > 0) { r = yy; down = d; }
-        }
-        LS_CHECK(r >= 0);
-        if (r < 0) continue;
-        const int lo = c - 10, hi = down - 6;
+        set_level_t l;
+        const bool drawn = set_level("Volume", &l);
+        LS_CHECK(drawn);
+        if (!drawn) continue;
+        LS_CHECK(!strcmp(l.value, "10%"));
+        const int r = l.r, lo = l.x0, hi = l.x1;
         rec_watch_sim_finger(true, lo, r, lo, r);
         fresh(); draw_pane(&ls_scr_settings, pane);
         int last = audio_volume_get();
@@ -3732,7 +3867,7 @@ LS_CASE(settings_volume_slider_follows_a_drag_and_saves_once)
             LS_EQ_INT(settings_get_volume(), 10);
         }
         LS_EQ_INT(audio_volume_get(), 100);
-        LS_CHECK(find_text("[100%]", &c, &t));
+        LS_CHECK(set_level("Volume", &l) && !strcmp(l.value, "100%"));
         rec_watch_sim_finger(true, lo, r, lo + (hi - lo) / 2, r);
         fresh(); draw_pane(&ls_scr_settings, pane);
         const int middle = audio_volume_get();
@@ -4017,6 +4152,7 @@ LS_CASE(diag_reception_reason_and_action_fit_portrait_and_landscape)
     ls_scr_diag.key(LS_TK_ESC, 0);
 }
 
+#include "ls_ota_core.h"
 extern bool ls_test_sd_mounted;
 extern esp_err_t ls_test_sd_result;
 extern unsigned ls_test_sd_mount_calls, ls_test_sd_check_calls;
@@ -4035,11 +4171,15 @@ LS_CASE(diag_sd_worker_rechecks_mounted_media_and_caches_failure)
     LS_EQ_INT(mounts, ls_test_sd_mount_calls);
     LS_EQ_INT(checks + 1, ls_test_sd_check_calls);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "ok 0 s ago"));
+    LS_CHECK(diag_has(DIAG_PANE, " free"));
+    LS_CHECK(diag_has(DIAG_PANE, "0s ago"));
     ls_test_sd_result = ESP_FAIL;
     ls_scr_diag.key(LS_TK_CHAR, 's');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "failed 0 s ago"));
+    LS_CHECK(diag_has(DIAG_PANE, "not readable"));
+    ls_shim_time_advance(200000000);
+    fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
+    LS_CHECK(diag_has(DIAG_PANE, "3m ago"));          /* the answer ages, it is not asked again */
     LS_EQ_INT(mounts, ls_test_sd_mount_calls);
     const unsigned after = ls_test_sd_check_calls;
     for (int i = 0; i < 5; i++) { fresh(); draw_pane(&ls_scr_diag, DIAG_PANE); }
@@ -4081,14 +4221,16 @@ LS_CASE(diag_p25_distinguishes_stopped_stalled_and_live)
     p25_health_set_running(false);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     LS_CHECK(diag_has(DIAG_PANE, "stopped, 6 s ago"));
-    LS_CHECK(diag_has(DIAG_PANE, "1200 ok / 7 bad"));
+    LS_CHECK(diag_has(DIAG_PANE, "1540 ok  9 bad"));
     p25_health_init();
     p25_health_set_running(true);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "awaiting sample"));
+    LS_CHECK(diag_has(DIAG_PANE, "running, nothing in yet"));
     p25_health_set_running(false);
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK(diag_has(DIAG_PANE, "not running"));
+    /* Never ran: no P25 panel, and no state from before. */
+    LS_CHECK(!diag_has(DIAG_PANE, "P25"));
+    LS_CHECK(!diag_has(DIAG_PANE, "nothing in yet"));
 }
 
 LS_CASE(diag_landscape_sensors_remain_touch_accessible)
@@ -4097,7 +4239,7 @@ LS_CASE(diag_landscape_sensors_remain_touch_accessible)
     diag_fresh();
     fresh(); draw_pane(&ls_scr_diag, pane);
     int c, r;
-    LS_CHECK(find_text("R  SENSORS", &c, &r));
+    LS_CHECK(find_text("MOTION", &c, &r));
     LS_CHECK(ls_scr_diag.touch(c, r));
     fresh(); draw_pane(&ls_scr_diag, pane);
     LS_CHECK(diag_has(pane, "IMU ICM20948"));
@@ -4109,7 +4251,7 @@ LS_CASE(diag_lora_owner_and_mesh_budget_have_separate_validity)
     s_lora_fitted = true;
     s_lora_fg = true;
     diag_fresh();
-    LS_CHECK(diag_has(DIAG_PANE, "foreground session"));
+    LS_CHECK(diag_has(DIAG_PANE, "in use"));    /* who has it is on the page behind the part */
     ls_scr_diag.key(LS_TK_CHAR, 'r');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     LS_CHECK(diag_has(DIAG_PANE, "foreground session"));
@@ -4139,7 +4281,7 @@ LS_CASE(diag_clear_requires_confirmation_and_reloads_records)
     ls_scr_diag.key(LS_TK_CHAR, 'c');
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
     int c, r;
-    LS_CHECK(find_text("C CONFIRM", &c, &r));
+    LS_CHECK(find_text("CONFIRM", &c, &r));
     LS_CHECK(ls_scr_diag.touch(c, r));
     LS_EQ_INT(0, ls_errlog_count());
     fresh(); draw_pane(&ls_scr_diag, DIAG_PANE);
@@ -4167,9 +4309,9 @@ LS_CASE(diag_opens_the_detail_behind_a_block_and_esc_closes_it)
     imu_fitted(true);
     diag_fresh();
 
-    /* The list is up: the sensor block's one-line form is on it. */
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "imu icm20948"),
-                 "the sensor list is not on the screen to open");
+    /* The drawing is up: the motion sensor's box is on it, and fitted. */
+    LS_CHECK_MSG(diag_has(DIAG_PANE, "MOTION"),
+                 "the motion sensor is not on the screen to open");
     LS_CHECK_MSG(!diag_has(DIAG_PANE, "gyro dps"),
                  "the detail is showing before anything was opened");
 
@@ -4189,8 +4331,8 @@ LS_CASE(diag_opens_the_detail_behind_a_block_and_esc_closes_it)
     LS_CHECK(ls_scr_diag.key(LS_TK_ESC, 0));
     fresh();
     draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "imu icm20948"),
-                 "ESC did not bring the list back");
+    LS_CHECK_MSG(diag_has(DIAG_PANE, "FREE MEMORY"),
+                 "ESC did not bring the front page back");
     LS_CHECK_MSG(!diag_has(DIAG_PANE, "gyro dps"),
                  "the detail is still drawn under the list");
 
@@ -4255,19 +4397,28 @@ LS_CASE(every_diag_block_opens_something_different)
 
 LS_CASE(a_diag_detail_keeps_the_other_half_of_the_diagnosis)
 {
-    /* The detail replaces the LEFT panel, not the screen. In portrait
-       the split is top and bottom, so the decode chain sits under it and has
-       to still be there - the page whose job is "what exactly is not working"
-       should not make you close one answer to read another. */
+    /* The drawing of the board stays while a page is open, and so do the
+       figures of the P25 decoder: at the foot in portrait, under the drawing
+       in landscape. The page whose job is "what exactly is not working" should
+       not make you close one answer to read another. */
+    static const tui_rect LAND = { 0, 4, 118, 27 };
     seed_health();
+    p25_health_set_running(true);
     diag_fresh();
-    LS_CHECK(diag_has(DIAG_PANE, "P25 CHAIN"));
+    LS_CHECK(diag_has(DIAG_PANE, "RECEIVER AND P25"));
+    LS_CHECK(diag_has(DIAG_PANE, "1540 ok  9 bad"));
 
     LS_CHECK(ls_scr_diag.key(LS_TK_CHAR, 'e'));
-    fresh();
-    draw_pane(&ls_scr_diag, DIAG_PANE);
-    LS_CHECK_MSG(diag_has(DIAG_PANE, "P25 CHAIN"),
-                 "opening a detail took the decode chain off the screen");
+    for (int i = 0; i < 2; i++) {
+        const tui_rect pane = i ? LAND : DIAG_PANE;
+        fresh();
+        draw_pane(&ls_scr_diag, pane);
+        LS_CHECK(diag_has(pane, "HEALTH RECORD"));
+        LS_CHECK(diag_has(pane, "BOARD"));
+        LS_CHECK_MSG(diag_has(pane, "1540 ok  9 bad"), "opening a detail took the P25 figures off the screen");
+        LS_EQ_INT(0, escaped(pane));
+    }
+    p25_health_set_running(false);
     ls_scr_diag.key(LS_TK_ESC, 0);
 }
 
@@ -4308,6 +4459,9 @@ LS_CASE(journal_distinguishes_saved_entry_sensors_from_live_sensors)
 }
 
 void ls_map_center(double lat, double lon) { (void)lat; (void)lon; }
+int ls_map_preview_app(tui_surface *sf, tui_rect area, double lat, double lon, int zoom, bool names, const char **why)
+{ (void)sf; (void)area; (void)lat; (void)lon; (void)zoom; (void)names; *why = NULL; return 2; }
+void ls_map_stats(ls_map_stats_t *out) { memset(out, 0, sizeof(*out)); }
 
 LS_CASE(compact_controls_keep_values_and_keyboard_focus)
 {
@@ -4331,6 +4485,13 @@ LS_CASE(compact_controls_keep_values_and_keyboard_focus)
     LS_CHECK(!ls_btn_enabled(0,1));
     LS_CHECK(diag_has(a,"FIRST ON"));
     LS_CHECK(diag_has(a,"LAST OFF"));
+
+    /* TAB goes round; with no key on the page it stays, and comes back. */
+    for (int i = 0; i < 9; i++) LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,false));
+    LS_CHECK(focus >= 0);
+    ls_btn_forget();
+    LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,false));
+    LS_CHECK(ls_btn_navigate(LS_TK_TAB,&slot,&focus,true));
 }
 
 LS_CASE(fm_waterfall_shortcuts_do_not_tune_or_change_receiver_gain)
@@ -4436,7 +4597,8 @@ LS_CASE(large_portrait_exposes_all_settings_and_maps_last_touch_correctly)
 {
     const tui_rect pane = {0,5,34,41};
     settings_open(NULL, pane);
-    const char *labels[] = {"Volume", "Brightness", "Mute", "Screen lock", "Rotate lock",
+    /* The two locks by their first word: nothing is cut in the middle. */
+    const char *labels[] = {"Volume", "Brightness", "Mute", "Screen", "Rotate",
         "DISPLAY", "SOUND", "POWER", "SYSTEM"};
     int x,y;
     for (unsigned i=0; i<sizeof(labels)/sizeof(labels[0]); i++)
@@ -4456,11 +4618,11 @@ LS_CASE(rotate_lock_on_the_first_page_holds_the_screen_where_it_is)
     settings_set_auto_rotate(true);
     settings_open(NULL, pane);
     int x, y;
-    LS_CHECK(find_text("Rotate lock", &x, &y));
+    LS_CHECK(find_text("Rotate", &x, &y));
     LS_CHECK(ls_scr_settings.touch(x, y));
     LS_CHECK_MSG(!settings_get_auto_rotate(), "rotate lock on left auto-rotate running");
     settings_open(NULL, pane);
-    LS_CHECK(find_text("Rotate lock", &x, &y));
+    LS_CHECK(find_text("Rotate", &x, &y));
     LS_CHECK(ls_scr_settings.touch(x, y));
     LS_CHECK(settings_get_auto_rotate());
     LS_EQ_INT(escaped(pane), 0);
@@ -4632,6 +4794,10 @@ LS_CASE(the_scanner_deck_sets_volume_and_squelch_in_every_posture)
         int x, y, w, h;
         LS_CHECK_MSG(ls_radio_panel_control_rect(0, LS_RADIO_PART_UP, &x, &y, &w, &h),
                      "no volume key at %dx%d", panes[i].w, panes[i].h);
+        /* One level or two: where two would be under one finger SETUP has the
+           squelch, and the volume stays. */
+        const bool two = ls_radio_panel_control_rect(1, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL);
+        LS_CHECK_MSG(two || i, "no squelch on the tall pane");
         LS_CHECK_MSG(w >= 3, "volume key only %d cells wide at %dx%d", w, panes[i].w,
                      panes[i].h);
 
@@ -4641,11 +4807,13 @@ LS_CASE(the_scanner_deck_sets_volume_and_squelch_in_every_posture)
         LS_CHECK(deck_press(&panel, &view, 0, LS_RADIO_PART_DOWN, NULL));
         LS_EQ_INT(s_deck_vol, 45);
 
-        s_deck_sql = -1;
-        LS_CHECK(deck_press(&panel, &view, 1, LS_RADIO_PART_UP, NULL));
-        LS_EQ_INT(s_deck_sql, 32);
-        LS_CHECK(deck_press(&panel, &view, 1, LS_RADIO_PART_DOWN, NULL));
-        LS_EQ_INT(s_deck_sql, 28);
+        if (two) {
+            s_deck_sql = -1;
+            LS_CHECK(deck_press(&panel, &view, 1, LS_RADIO_PART_UP, NULL));
+            LS_EQ_INT(s_deck_sql, 32);
+            LS_CHECK(deck_press(&panel, &view, 1, LS_RADIO_PART_DOWN, NULL));
+            LS_EQ_INT(s_deck_sql, 28);
+        }
 
         /* And a tap on a card is never a tap on the bar underneath it. */
         LS_CHECK(!panel.lists && !panel.scan_choice);
@@ -4676,14 +4844,27 @@ LS_CASE(each_card_travel_sets_its_own_range_and_never_opens_the_keypad)
 
     for (int card = 0; card < 4; card++) {
         int bx, by, bw, bh, vx, vy, vw, vh;
+        const bool strip = card >= 2;           /* set once a month: sideways, under the one slider */
+        if (strip) {
+            const tui_rect wide = {1, 2, 113, 29};
+            for (int i = 0; i < 2; i++) {
+                fresh();
+                grid_for(wide);
+                ls_radio_panel_draw(&panel, &view, &g_sf, wide);
+                if (!i) {
+                    LS_CHECK(find_text(card == 2 ? "HANG" : "OPEN AT", &vx, &vy));
+                    ls_radio_panel_touch(&panel, &view, vx + 1, vy);
+                }
+            }
+        }
         LS_CHECK_MSG(ls_radio_panel_control_rect(card, LS_RADIO_PART_BAR,
                                                  &bx, &by, &bw, &bh),
                      "card %d has no travel to press", card);
         LS_CHECK_MSG(ls_radio_panel_control_rect(card, LS_RADIO_PART_VALUE,
                                                  &vx, &vy, &vw, &vh),
                      "card %d has no number to type", card);
-        LS_EQ_INT(vh, 1);
-        LS_CHECK_MSG(by > vy, "card %d: the travel is on the header row", card);
+        if (!strip) LS_EQ_INT(vh, 1);
+        if (!strip) LS_CHECK_MSG(by > vy, "card %d: the travel is on the header row", card);
         LS_CHECK_MSG(bh >= 1 && bw >= 8, "card %d travel is %dx%d", card, bw, bh);
 
         const int at[3] = {bx, bx + (bw - 1) / 2, bx + bw - 1};
@@ -4731,8 +4912,6 @@ LS_CASE(a_card_without_a_setter_offers_no_slider_and_no_entry)
 
     LS_CHECK(!ls_radio_panel_control_rect(0, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
     LS_CHECK(!ls_radio_panel_control_rect(1, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
-    LS_CHECK(ls_radio_panel_control_rect(2, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
-    LS_CHECK(ls_radio_panel_control_rect(3, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL));
 
     ls_radio_view_t mute = deck_view(true);
     mute.has_squelch = false;
@@ -4741,17 +4920,10 @@ LS_CASE(a_card_without_a_setter_offers_no_slider_and_no_entry)
     grid_for(pane);
     ls_radio_panel_draw(&panel, &mute, &g_sf, pane);
     /* 2026-10-19: no squelch, no SQUELCH card at all (P25 gates on sync);
-       slot 1 is HANG, a live card, and nothing reaches the squelch setter. */
-    int x, y, w, h;
-    LS_CHECK(ls_radio_panel_control_rect(1, LS_RADIO_PART_UP, &x, &y, &w, &h));
-    s_deck_sql = -1;
-    /* From a known value: an earlier case can leave HANG at its ceiling. */
-    scan_engine_set_hang_ms(2000);
-    const int hang = scan_engine_get_hang_ms();
-    ls_radio_panel_touch(&panel, &mute, x + w / 2, y + h / 2);
-    LS_EQ_INT(s_deck_sql, -1);
-    LS_EQ_INT(scan_engine_get_hang_ms(), hang + 500);
-    LS_CHECK(!ls_numpad_active());
+       the volume has the deck to itself, and no other level takes its place. */
+    int x, y;
+    LS_CHECK(ls_radio_panel_control_rect(0, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL));
+    LS_CHECK(!ls_radio_panel_control_rect(1, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL));
     for (int c = 0; c < 4; c++) {
         int vx, vy;
         if (!ls_radio_panel_control_rect(c, LS_RADIO_PART_VALUE, &vx, &vy, NULL, NULL)) continue;
@@ -4777,6 +4949,7 @@ LS_CASE(the_compact_and_landscape_decks_keep_the_targets_apart)
 
         for (int card = 0; card < 2; card++) {
             int vx, vy, vw, vh;
+            if (card && !ls_radio_panel_control_rect(card, LS_RADIO_PART_VALUE, NULL, NULL, NULL, NULL)) continue;
             LS_CHECK_MSG(ls_radio_panel_control_rect(card, LS_RADIO_PART_VALUE,
                                                      &vx, &vy, &vw, &vh),
                          "no number on card %d at %dx%d", card, panes[i].w, panes[i].h);
@@ -4803,6 +4976,84 @@ LS_CASE(the_compact_and_landscape_decks_keep_the_targets_apart)
             LS_CHECK(card == 0 ? s_deck_vol >= 0 : s_deck_sql >= 0);
         }
     }
+}
+
+/* Sideways all four levels are there with one slider between them, and over
+   them is where the scan stopped: a bar a frequency, a tap for its figures,
+   and SAVE for one that is no channel yet. The keyboard takes - and + away. */
+extern void lssim_scan_stops(const scan_stop_t *s, int n);
+LS_CASE(the_sideways_scanner_has_every_level_and_shows_where_it_stopped)
+{
+    extern void ls_shim_keypad(int present);
+    const tui_rect pane = {1, 2, 113, 29};
+    ls_radio_view_t view = deck_view(true);
+    int x, y, w, h;
+    ls_numpad_close();
+    ls_shim_keypad(0);
+    scan_engine_stop();
+    scan_channels_clear();
+    scan_engine_set_source(SCAN_SRC_BAND);
+    scan_engine_set_band(150000000, 160000000, 12500);
+    const scan_stop_t stops[] = {
+        { 152000000, 9000, 4000, SCAN_MODE_NFM }, { 158000000, 7000, 2000, SCAN_MODE_NFM },
+        { 158000000, 5000, 1500, SCAN_MODE_NFM }, { 158000000, 3000, 1000, SCAN_MODE_NFM },
+        { 462000000, 1000, 9000, SCAN_MODE_NFM },              /* another band's */
+    };
+    lssim_scan_stops(NULL, 0);
+    ls_radio_panel_t panel = {.focus = -1};
+    #define SCAN_FRAME() do { fresh(); grid_for(pane); ls_radio_panel_draw(&panel, &view, &g_sf, pane); LS_EQ_INT(escaped(pane), 0); } while (0)
+    SCAN_FRAME();
+    LS_CHECK(find_text("STOPS  none yet", &x, &y));
+    static const char *const NAME[4] = { "VOLUME", "SQUELCH", "HANG", "OPEN AT" };
+    for (int i = 0; i < 4; i++) {
+        LS_CHECK_MSG(find_text(NAME[i], &x, &y), "no %s sideways", NAME[i]);
+        if (!ls_radio_panel_control_rect(i, LS_RADIO_PART_BAR, NULL, NULL, NULL, NULL)) {
+            ls_radio_panel_touch(&panel, &view, x + 1, y);
+            SCAN_FRAME();
+        }
+        LS_CHECK_MSG(ls_radio_panel_control_rect(i, LS_RADIO_PART_BAR, &x, &y, &w, &h), "%s has no slider", NAME[i]);
+        LS_CHECK_MSG(w >= 40, "%s slider is %d wide", NAME[i], w);
+        LS_CHECK(ls_radio_panel_control_rect(i, LS_RADIO_PART_UP, NULL, NULL, &w, &h));
+        LS_CHECK_MSG(w >= 3 && h >= 3, "%s + is %dx%d", NAME[i], w, h);
+    }
+
+    lssim_scan_stops(stops, 5);
+    SCAN_FRAME();
+    LS_CHECK(find_text("152.0000", &x, &y) && find_text("1 stop, 4.0 s", &x, &y));
+    LS_CHECK(!find_text("462.0000", &x, &y));
+    int tall = 0, at = -1;
+    for (int c = 0; c < s_grid_cols; c++) {
+        int n = 0;
+        for (int r = y + 1; r < y + 12 && r < H; r++) n += g_back[r * W + c].ch == '|' || g_back[r * W + c].ch == '^';
+        if (n > tall && c > pane.x + pane.w / 2) { tall = n; at = c; }
+    }
+    LS_CHECK_MSG(tall >= 2, "the tallest bar is %d rows", tall);
+    int row = y + 1;
+    while (row < H - 1 && g_back[row * W + at].ch != '|') row++;
+    ls_radio_panel_touch(&panel, &view, at, row);
+    SCAN_FRAME();
+    LS_CHECK(find_text("158.0000", &x, &y) && find_text("3 stops, 4.5 s", &x, &y));
+    LS_CHECK(find_text("SAVE", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x + 1, y);
+    LS_EQ_INT(scan_channels_count(), 1);
+    LS_CHECK(scan_channel_get(0) && scan_channel_get(0)->freq_hz == 158000000 && scan_channel_get(0)->mode == SCAN_MODE_NFM);
+    SCAN_FRAME();
+    LS_CHECK(!find_text("SAVE", &x, &y));
+
+    ls_shim_keypad(1);
+    SCAN_FRAME();
+    int bars = 0;
+    for (int i = 0; i < 4; i++) {
+        LS_CHECK(!ls_radio_panel_control_rect(i, LS_RADIO_PART_UP, NULL, NULL, NULL, NULL));
+        if (ls_radio_panel_control_rect(i, LS_RADIO_PART_BAR, NULL, NULL, NULL, &h)) { bars++; LS_EQ_INT(h, 2); }
+    }
+    LS_EQ_INT(bars, 1);
+    #undef SCAN_FRAME
+    ls_shim_keypad(-1);
+    lssim_scan_stops(NULL, 0);
+    scan_channels_clear();
+    scan_engine_set_source(SCAN_SRC_CHANNELS);
+    scan_engine_set_band(150000000, 162000000, 12500);
 }
 
 /* The meter's gate row is a slider; the value field is exact entry. They are
@@ -4854,15 +5105,17 @@ LS_CASE(the_deck_sets_the_hang_time_and_the_threshold_on_the_engine)
     scan_engine_set_threshold_pct(10);
     ls_radio_panel_t panel = {.focus = -1};
     ls_radio_view_t view = deck_view(true);
-    const tui_rect pane = {1, 2, 46, 63};
-    fresh();
-    grid_for(pane);
-    ls_radio_panel_draw(&panel, &view, &g_sf, pane);
-
+    const tui_rect pane = {1, 2, 113, 29};      /* sideways; upright they are in SETUP */
+    int x, y;
+    #define PICK(name) do { for (int i = 0; i < 2; i++) { fresh(); grid_for(pane); ls_radio_panel_draw(&panel, &view, &g_sf, pane); \
+        if (!i) { LS_CHECK(find_text(name, &x, &y)); ls_radio_panel_touch(&panel, &view, x + 1, y); } } } while (0)
+    PICK("HANG");
     LS_CHECK(deck_press(&panel, &view, 2, LS_RADIO_PART_UP, NULL));
     LS_EQ_INT(scan_engine_get_hang_ms(), 3500);
     LS_CHECK(deck_press(&panel, &view, 2, LS_RADIO_PART_DOWN, NULL));
     LS_EQ_INT(scan_engine_get_hang_ms(), 3000);
+    PICK("OPEN AT");
+    #undef PICK
     LS_CHECK(deck_press(&panel, &view, 3, LS_RADIO_PART_UP, NULL));
     LS_EQ_INT(scan_engine_get_threshold_pct(), 12);
     LS_CHECK(deck_press(&panel, &view, 3, LS_RADIO_PART_VALUE, NULL));
@@ -6197,7 +6450,12 @@ LS_CASE(subghz_record_raw_arms_on_its_page_and_lands_in_saved)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'f'));
     LS_CHECK(!ls_picker_active());
     subghz_draw(pane);
+    LS_CHECK(find_text("Stop RECORD first",&x,&y));
+    LS_CHECK(!find_text("(D)",&x,&y));            /* the key only with a keyboard */
+    ls_shim_keypad(1);
+    subghz_draw(pane);
     LS_CHECK(find_text("Stop RECORD first (D)",&x,&y));
+    ls_shim_keypad(-1);
     /* The chip opens REC's full view, which BACK leaves for RECORD RAW,
        still armed. */
     LS_CHECK(find_text("RECORDING",&x,&y));
@@ -6601,26 +6859,22 @@ LS_CASE(subghz_capture_page_sends_now_and_info_opens_power)
 
 /* ROWS SPENT ON CONTROLS VERSUS ROWS SPENT ON THE SIGNAL.
 
-   A landscape pane has a third of the rows a portrait one does. The page's
-   keys take the compact form there - one line of text in a frame, with the
-   primary key at the end of the same row and no bar along the bottom - and
-   the captures keep most of the pane. Measured as a share, because the
-   point is the proportion. */
+   A landscape pane has a third of the rows a portrait one does. With the
+   keyboard attached its keys do the page's work, so none are drawn and the
+   rows go to the captures. Without it the keys take the compact form, one
+   row of frames above the list and no bar along the bottom. */
 LS_CASE(subghz_landscape_spends_its_rows_on_the_signal)
 {
     subghz_home();
     const tui_rect pane={1,2,113,24};
     ls_shim_keypad(1);
     subghz_settle(pane);
-    const int bar=find_row_text("FREQUENCY");
     const int body=find_row_text("READ / RTL");
-    LS_CHECK_MSG(bar>=0 && body>bar,"landscape READ: bar=%d body=%d",bar,body);
-    LS_CHECK_MSG(body-bar<=5,"landscape READ: %d rows from bar to captures",body-bar);
-    /* BACK, the frequency and START are one row; nothing is under the list. */
-    LS_EQ_INT(find_row_text("BACK"),bar);
-    LS_EQ_INT(find_row_text("START"),bar);
+    LS_CHECK_MSG(body>=0 && body-pane.y<=3,"landscape READ: captures start on row %d",body);
+    LS_EQ_INT(find_row_text("BACK"),-1);
+    LS_EQ_INT(find_row_text("START"),-1);
     LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_WATERFALL),0);
-    LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_SCREEN),5);
+    LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_SCREEN),0);
     LS_CHECK_MSG((pane.y+pane.h-body)*2>pane.h,"only %d of %d rows left for the captures",
                  pane.y+pane.h-body,pane.h);
     /* Without a keyboard on the full landscape pane the keys may take one
@@ -6628,7 +6882,9 @@ LS_CASE(subghz_landscape_spends_its_rows_on_the_signal)
     ls_shim_keypad(0);
     const tui_rect full={1,2,113,28};
     subghz_draw(full);
+    LS_CHECK(find_row_text("FREQUENCY")>=0 && find_row_text("START")>=0);
     LS_CHECK(find_row_text("READ / RTL")-find_row_text("FREQUENCY")<=5);
+    LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_SCREEN),5);
     LS_EQ_INT(ls_btn_count_slot(LS_BTN_SLOT_WATERFALL),0);
     ls_shim_keypad(-1);
     ls_scr_subghz.leave();
@@ -6804,11 +7060,14 @@ LS_CASE(subghz_read_draws_a_live_braille_trace_while_listening)
         LS_CHECK(find_text("SIGNAL",&x,&y));
         /* The list is still there under it. */
         LS_CHECK(find_text("this boot",&x,&y));
-        /* Stopped: no trace. */
+        /* Stopped: only the captures' own bursts stand there, and a carrier now changes nothing. */
         LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'w'));
         LS_CHECK(!rec_watch_enabled());
         subghz_draw(PANE[p]);
-        LS_EQ_INT(braille_cells(PANE[p],&green),0);
+        const int still=braille_cells(PANE[p],&green);
+        for(int i=0;i<30;i++)rec_scope_level(-38.0f,REC_SCOPE_BUCKET_US);
+        subghz_draw(PANE[p]);
+        LS_EQ_INT(braille_cells(PANE[p],&green),still);
         LS_CHECK(!find_text("SIGNAL",&x,&y));
         ls_scr_subghz.leave();
     }
@@ -7098,7 +7357,7 @@ LS_CASE(subghz_record_raw_lists_the_recording_without_leaving_the_page)
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'2'));
     subghz_settle(SG_PORTRAIT);
     int x,y;
-    LS_CHECK(find_text("No recordings on the card yet",&x,&y));
+    LS_CHECK(!find_text("FILES ON THE CARD",&x,&y) && !find_text("LS_915000",&x,&y));
     LS_CHECK(ls_scr_subghz.key(LS_TK_CHAR,'d'));
     subghz_draw(SG_PORTRAIT);
     LS_CHECK(find_text("RECORDING",&x,&y));
@@ -7119,7 +7378,7 @@ LS_CASE(subghz_record_raw_lists_the_recording_without_leaving_the_page)
     ls_shim_time_advance(600000);
     subghz_settle(SG_PORTRAIT);
     LS_EQ_INT(ls_scr_subghz_page(),2);                 /* never left RECORD RAW */
-    LS_CHECK_MSG(!find_text("No recordings on the card yet",&x,&y),"the list was not read again");
+    LS_CHECK_MSG(find_text("FILES ON THE CARD",&x,&y),"the list was not read again");
     LS_CHECK(find_text("LS_915000",&x,&y));
     ls_scr_subghz.leave();
     s_rec=saved_hub;
@@ -7732,6 +7991,22 @@ LS_CASE(home_places_installed_card_apps_in_their_named_groups_and_folders)
     home_group(1);
 }
 
+LS_CASE(a_folded_tile_name_keeps_both_lines_on_a_short_tile)
+{
+    /* The square handheld's HOME: seven rows inside a tile, none for a subtitle. */
+    static const ls_tile_t t[]={{"MESH","lora",LS_ICON_MESH,TUI_CYAN,false},
+        {"MESH LANGUAGES","translator",LS_ICON_WAVE,TUI_MAGENTA,false},
+        {"BLE EXPLORER","who is near",LS_ICON_CHIP,TUI_BLUE,false},
+        {"NOTES","pages",LS_ICON_GEAR,TUI_YELLOW,false},{"MAP","charts",LS_ICON_MAP,TUI_GREEN,false},{"FM","",LS_ICON_WAVE,TUI_YELLOW,false}};
+    int x,y,x2,y2;
+    fresh();
+    ls_tile_grid(&g_sf,tui_rect_make(0,0,42,20),t,6,-1);
+    LS_CHECK(find_text("LANGUAGES",&x,&y));
+    LS_CHECK(find_text("EXPLORER",&x,&y) && find_text("BLE",&x2,&y2) && y2==y-1);
+    LS_CHECK(!find_text("lora",&x,&y));                     /* a short name has no second line there */
+    LS_CHECK(find_text("NOTES",&x,&y));
+}
+
 LS_CASE(home_card_app_sits_in_the_group_it_names)
 {
     apps_once();
@@ -8139,7 +8414,7 @@ LS_CASE(record_replay_loads_without_tx_and_waits_for_real_completion)
         enum { DIGIT_W=42, DIGIT_H=5 };
         tui_cell digit_cells[DIGIT_W*DIGIT_H];
         tui_surface digits={.w=DIGIT_W,.h=DIGIT_H,.back=digit_cells};
-        ls_dui_vfd(&digits,tui_rect_make(0,0,DIGIT_W,DIGIT_H),"433.920 MHz",LS_DUI_VFD_CYAN);
+        ls_dui_vfd(&digits,tui_rect_make(0,0,DIGIT_W,DIGIT_H),"433.920 MHz",LS_DUI_VFD_CYAN|LS_DUI_VFD_BARE);
         bool matches=true;
         for(int row=0;row<DIGIT_H;row++)for(int col=0;col<DIGIT_W;col++) {
             const tui_cell expected=digit_cells[row*DIGIT_W+col];
@@ -8163,7 +8438,7 @@ LS_CASE(record_replay_loads_without_tx_and_waits_for_real_completion)
     ls_shim_time_advance(175000);
     fresh();draw_pane(&ls_scr_subghz,pane);
     LS_CHECK(!memcmp(before_trace,&g_back[trace_row*W],sizeof(before_trace)));
-    LS_CHECK(find_text("#1 HIGH 300 us",&x,&y));
+    LS_CHECK(find_text("#1 ON 300 us",&x,&y));
     rec_watch_sim_file_done("Sent file once on CC1101");
     fresh();draw_pane(&ls_scr_subghz,pane);LS_CHECK(find_text("Sent file once",&x,&y));
     LS_CHECK(!memcmp(before_trace,&g_back[trace_row*W],sizeof(before_trace)));
@@ -8206,8 +8481,22 @@ static ls_act_status_t fake_ota_step(const ls_args_t *in, ls_val_t *out)
     return LS_ACT_OK;
 }
 
+static int  s_ota_parks, s_ota_keeps;
+static bool fake_ota_guest(ls_val_t *o)   { o->kind = LS_VAL_TEXT; o->s = "HALF-LIFE"; return true; }
+static bool fake_ota_saved(ls_val_t *o)   { o->kind = LS_VAL_INT; o->i = 40; return true; }
+static ls_act_status_t fake_ota_park(const ls_args_t *in, ls_val_t *out)
+{
+    (void)out;
+    if (in->v[0].i) s_ota_parks++;
+    else s_ota_keeps++;
+    return LS_ACT_OK;
+}
+
 static void fake_ota_publish(void)
 {
+    ls_value_publish("ota.guest", NULL, fake_ota_guest);
+    ls_value_publish("ota.saved", "%", fake_ota_saved);
+    ls_action_register("ota.park", "i", LS_CAP_STORE | LS_CAP_POWER, fake_ota_park, "test");
     ls_value_publish("ota.stage", NULL, fake_ota_stage);
     ls_value_publish("ota.got", "B", fake_ota_got);
     ls_value_publish("ota.size", "B", fake_ota_size);
@@ -8321,6 +8610,81 @@ LS_CASE(the_update_app_draws_every_stage_inside_its_pane_and_its_button_installs
     s_ota_stage = 0;
 }
 
+/* An app in the slot the update needs: the page asks, and only a press on one
+   of the two answers counts. */
+LS_CASE(update_asks_before_parking_the_app_in_the_slot)
+{
+    fake_ota_publish();
+    const int64_t old_time = esp_timer_get_time();
+    const bool old_card = ls_test_sd_mounted;
+    for (unsigned p = 0; p < 4; p++) {
+        const tui_rect pane = PANES[p];
+        int c, r, pc, pr;
+        ls_shim_time_set(20000000);
+        ls_test_sd_mounted = true;
+        s_ota_stage = LS_OTA_ST_ASK;
+        s_ota_got = 0;
+        const int steps = s_ota_steps;
+        int parks = s_ota_parks, keeps = s_ota_keeps;
+
+        ls_scr_update.enter();                           /* opening the page answers nothing */
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK_MSG(escaped(pane) == 0, "the question left a %dx%d pane", pane.w, pane.h);
+        LS_CHECK_MSG(find_text("then install", &pc, &pr), "no PARK on a %dx%d pane", pane.w, pane.h);
+
+        /* the second tap of a double tap on INSTALL */
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_EQ_INT(s_ota_keeps, keeps);
+
+        ls_shim_time_advance(700000);
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_EQ_INT(s_ota_parks, ++parks);
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, ++parks);
+
+        /* KEEP: the button on the page, the one in the bar, N and ESC */
+        const bool page = find_text("no update", &c, &r);
+        LS_CHECK_MSG(page, "no KEEP on a %dx%d pane", pane.w, pane.h);
+        LS_CHECK(ls_scr_update.touch(c, r));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        LS_CHECK(ls_scr_update.key(LS_TK_CHAR, 'n'));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+
+        /* no card: PARK says so and does nothing, KEEP still works */
+        ls_test_sd_mounted = false;
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK(find_text("no SD card", &c, &r));
+        LS_CHECK(ls_scr_update.touch(pc, pr));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_CHECK(ls_scr_update.key(LS_TK_ESC, 0));
+        LS_EQ_INT(s_ota_keeps, ++keeps);
+        ls_test_sd_mounted = true;
+
+        /* saving: nothing to press */
+        s_ota_stage = LS_OTA_ST_PARKING;
+        fresh();
+        draw_pane(&ls_scr_update, pane);
+        LS_CHECK_MSG(escaped(pane) == 0, "the save left a %dx%d pane", pane.w, pane.h);
+        LS_CHECK(!find_text("then install", &c, &r));
+        LS_CHECK(ls_scr_update.key(LS_TK_ENTER, 0));
+        LS_EQ_INT(s_ota_parks, parks);
+        LS_EQ_INT(s_ota_steps, steps);
+    }
+    ls_test_sd_mounted = old_card;
+    ls_shim_time_set(old_time);
+    s_ota_stage = 0;
+}
+
 LS_CASE(update_transfer_motion_stops_without_received_bytes)
 {
     fake_ota_publish();
@@ -8353,7 +8717,7 @@ LS_CASE(update_idle_available_and_success_effects_stay_still)
     fake_ota_publish();
     const int64_t old_time = esp_timer_get_time();
     static tui_cell before[W * H];
-    const long stages[] = { 0, 3, 4, 9 };
+    const long stages[] = { 0, 3, 4, 9, 10 };
     for (int p = 1; p <= 2; p++) {
         for (unsigned i = 0; i < sizeof(stages) / sizeof(stages[0]); i++) {
             s_ota_stage = stages[i];
@@ -8394,7 +8758,7 @@ LS_CASE(update_pending_or_failed_validation_blocks_keys_and_touch)
     s_ota_stage = 0;
 }
 
-LS_CASE(update_is_an_app_that_settings_opens_and_back_leaves_for_home)
+LS_CASE(update_is_an_app_that_settings_opens_and_the_shell_takes_home)
 {
     fake_ota_publish();
     apps_once();
@@ -8408,9 +8772,8 @@ LS_CASE(update_is_an_app_that_settings_opens_and_back_leaves_for_home)
 
     fresh();
     draw_pane(&ls_scr_update, PANES[1]);
-    LS_CHECK_MSG(find_text("BACK", &c, &r), "no BACK on the update page");
-    LS_CHECK(ls_scr_update.touch(c, r));
-    LS_EQ_INT(ls_tui_screen_current(), ls_tui_screen_index_of(&ls_scr_home));
+    LS_CHECK_MSG(!find_text("BACK", &c, &r), "the shell has the way home, not the page");
+    LS_CHECK(!ls_scr_update.key(LS_TK_ESC, 0));
     ls_scr_settings.enter();
     s_ota_stage = 0;
 }
@@ -8465,20 +8828,20 @@ LS_CASE(aprs_station_list_detail_and_touch_fit_portrait_and_landscape)
     LS_CHECK(aprs_parse("N3STAT", "APRS", (const uint8_t *)">ready", 6, &p));
     aprs_store_receive(&p, NULL);
     const char *info = "!4903.50N/07201.75W_180/010g020t072h50b10132";
-    LS_CHECK(aprs_parse("WX1BOX", "APRS", (const uint8_t *)info, strlen(info), &p));
+    LS_CHECK(aprs_parse("WX0XYZ", "APRS", (const uint8_t *)info, strlen(info), &p));
     aprs_store_receive(&p, NULL);
     for (int pane = 0; pane < 2; ++pane) {
         FM.mode = FM_MODE_APRS; ls_scr_fm.enter();
         fresh(); draw_pane(&ls_scr_fm, PANES[pane]);
         int x, y;
-        LS_CHECK(find_text("HEARD STATIONS", &x, &y));
-        LS_CHECK(find_text("PACKET HEARD", &x, &y));
-        LS_CHECK(find_text("WX1BOX", &x, &y));
+        LS_CHECK(find_text("STATIONS", &x, &y));
+        LS_CHECK(find_text(" HEARD ", &x, &y));      /* the badge while one just came in */
+        LS_CHECK(find_text("WX0XYZ", &x, &y));
         LS_EQ_INT(0, escaped(PANES[pane]));
         LS_CHECK(ls_scr_fm.touch(x, y));
         fresh(); draw_pane(&ls_scr_fm, PANES[pane]);
         LS_CHECK(find_text("WEATHER", &x, &y));
-        LS_CHECK(find_text("72 F", &x, &y));
+        LS_CHECK(find_text("50%", &x, &y));          /* the temperature is in large figures */
         LS_EQ_INT(0, escaped(PANES[pane]));
         LS_CHECK(ls_scr_fm.key(LS_TK_DOWN, 0));
         fresh(); draw_pane(&ls_scr_fm, PANES[pane]);
@@ -8488,13 +8851,13 @@ LS_CASE(aprs_station_list_detail_and_touch_fit_portrait_and_landscape)
         LS_CHECK(find_text("WEATHER", &x, &y));
         LS_CHECK(ls_scr_fm.key(LS_TK_ESC, 0));
         fresh(); draw_pane(&ls_scr_fm, PANES[pane]);
-        LS_CHECK(find_text("HEARD STATIONS", &x, &y));
+        LS_CHECK(find_text("HEARD  2", &x, &y));
         ls_scr_fm.leave();
     }
     ls_shim_time_advance(3000000);
     FM.mode = FM_MODE_APRS; ls_scr_fm.enter();
     fresh(); draw_pane(&ls_scr_fm, PANES[1]);
-    int x, y; LS_CHECK(find_text("LISTENING", &x, &y)); LS_CHECK(!find_text("PACKET HEARD", &x, &y));
+    int x, y; LS_CHECK(find_text("HEARD  2", &x, &y)); LS_CHECK(!find_text(" HEARD ", &x, &y));
     ls_scr_fm.leave(); aprs_store_clear();
 }
 
@@ -8508,7 +8871,7 @@ LS_CASE(aprs_layered_options_step_presets_limits_and_honour_frequency_lock)
     LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0)); aprs_options_get(&o); LS_EQ_INT(35, o.keep_minutes);
     LS_CHECK(ls_picker_key(LS_TK_LEFT, 0)); aprs_options_get(&o); LS_EQ_INT(30, o.keep_minutes);
     ls_picker_select(2); LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0));
-    aprs_options_get(&o); LS_EQ_INT(10, o.max_km);
+    aprs_options_get(&o); LS_EQ_INT(16, o.max_km);    /* one step is 10 miles */
     ls_picker_select(0); LS_CHECK(ls_picker_key(LS_TK_ENTER, 0));
     LS_CHECK(ls_picker_key(LS_TK_RIGHT, 0)); aprs_options_get(&o);
     LS_EQ_INT(1, o.preset); LS_EQ_INT(144800000, FM.freq_hz);
@@ -8581,7 +8944,7 @@ LS_CASE(adsb_detail_labels_unknown_zero_stale_and_receiver_crc)
     if (ls_scr_adsb.leave) ls_scr_adsb.leave();
 }
 
-LS_CASE(adsb_traffic_keeps_newest_on_right_and_figures_on_another_row)
+LS_CASE(adsb_traffic_keeps_newest_on_right_between_its_two_figures)
 {
     apps_once();
     adsb_state_init();
@@ -8590,38 +8953,52 @@ LS_CASE(adsb_traffic_keeps_newest_on_right_and_figures_on_another_row)
     fresh();
     const tui_rect pane = {1, 2, 70, 18};
     draw_pane(&ls_scr_adsb, pane);
-    int x, y;
-    LS_CHECK(find_text("TRAFFIC", &x, &y));
-    LS_EQ_INT(LS_TUI_TRACE(1), g_back[(y + 1) * W + pane.x + 2].ch);   /* the floor where nothing came in */
-    LS_EQ_INT(LS_TUI_TRACE(8), g_back[(y + 1) * W + pane.x + 2 + 59].ch);
-    int figures_y;
-    LS_CHECK(find_text("active", &x, &figures_y));
-    LS_EQ_INT(y + 2, figures_y);
+    int x, y, rx, ry;
+    LS_CHECK(find_text("msg/s", &rx, &ry));
+    /* "heard" is also in the empty list's words, so look on the strip's row. */
+    y = ry;
+    for (x = pane.x; x < rx && (g_back[y * W + x].ch != 'h' || g_back[y * W + x + 4].ch != 'd'); ++x) { }
+    LS_CHECK_MSG(x < rx, "no count of aircraft heard on the strip's row");
+    int first = -1, last = -1, dots[2] = {0, 0};
+    for (int col = x + 5; col < rx; ++col) {
+        const int ch = g_back[y * W + col].ch;
+        if (ch < 0x2800 || ch > 0x28ff) continue;
+        if (first < 0) first = col;
+        last = col;
+    }
+    LS_CHECK(first > 0 && last > first + 20);
+    for (int k = 0; k < 2 && first > 0; ++k)
+        for (int bits = g_back[y * W + (k ? last : first)].ch & 0xff; bits; bits >>= 1) dots[k] += bits & 1;
+    LS_EQ_INT(1, dots[0]);                          /* the floor where nothing came in */
+    LS_CHECK_MSG(dots[1] >= 7, "the newest second has %d dots", dots[1]);
     s_adsb_rising_history = false;
     if (ls_scr_adsb.leave) ls_scr_adsb.leave();
 }
 
 
-LS_CASE(fm_evicted_open_page_never_becomes_another_message)
+LS_CASE(fm_pages_outlive_the_receivers_ring_and_a_lost_place_goes_to_the_newest)
 {
     for (int orientation = 0; orientation < 2; ++orientation) {
         seed_fm(); FM.mode = FM_MODE_POCSAG;
         fm_pages_seed(FM_PAGE_LOG_MAX);
         ls_scr_fm.enter();
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        fm_page_arrives(999);                   /* msg-100 left the receiver's ring */
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
         for (int i = 0; i < FM_PAGE_LOG_MAX; ++i) ls_scr_fm.key(LS_TK_DOWN, 0);
-        LS_CHECK(ls_scr_fm.key(LS_TK_ENTER, 0));
-        fm_page_arrives(999);
         fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
         int x, y;
-        LS_CHECK(find_text("that page is gone", &x, &y));
-        LS_CHECK(ls_scr_fm.key(LS_TK_CHAR, 'r'));
-        ls_picker_close();
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(find_text("that page is gone", &x, &y));
-        LS_CHECK(find_text("BACK", &x, &y));
-        LS_CHECK(ls_scr_fm.touch(x, y));
-        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
-        LS_CHECK(!find_text("that page is gone", &x, &y));
+        LS_CHECK(find_text("msg-100", &x, &y));
+        LS_CHECK(find_text("newer above", &x, &y));
+        /* So many since that the log let it go as well. */
+        for (int i = 0; i < LS_PAGER_MAX; ++i) {
+            fm_page_arrives(2000 + i);
+            fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        }
+        char last[16]; snprintf(last, sizeof(last), "msg-%d", 2000 + LS_PAGER_MAX - 1);
+        LS_CHECK(!find_text("msg-100", &x, &y));
+        LS_CHECK(!find_text("newer above", &x, &y));
+        LS_CHECK(find_text(last, &x, &y));
         ls_scr_fm.leave();
     }
 }
@@ -8656,6 +9033,49 @@ LS_CASE(fm_acars_messages_counters_detail_and_eviction)
         ls_scr_fm.leave();
     }
     acars_app_clear();
+}
+
+/* An alert outlasts its message. NNNN ends what the station reads out; the
+   page goes on until the header's time is up. */
+LS_CASE(fm_same_alert_outlasts_its_message)
+{
+    same_options_t all = { .include_tests = true };
+    same_options_set(&all);
+    for (int orientation = 0; orientation < 2; ++orientation) {
+        static same_alert_t a;
+        char head[80], when[8];
+        const time_t at = time(NULL);
+        strftime(when, sizeof(when), "%j%H%M", gmtime(&at));
+        snprintf(head, sizeof(head), "ZCZC-WXR-TOR-020901+0030-%s-TEST/NWS-", when);
+        LS_CHECK(same_parse(head, &a));
+        same_store_receive(&a, NULL);
+        a.ended = true; same_store_receive(&a, NULL);
+        FM.mode = FM_MODE_SAME; ls_scr_fm.enter();
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        int x, y;
+        /* The minute the header was cut in may be nearly over. */
+        LS_CHECK(find_text("0:30 left", &x, &y) || find_text("0:29 left", &x, &y));
+        LS_CHECK((g_back[y * W + x].attr & 7) == TUI_RED);
+        LS_CHECK(!find_text("ended", &x, &y) && (orientation || !find_text("expired", &x, &y)));
+        /* A second one for the same place, twenty minutes later. */
+        ls_shim_time_advance(20 * 60000000LL);
+        snprintf(head, sizeof(head), "ZCZC-WXR-SVR-020901+0100-%s-TEST/NWS-", when);
+        LS_CHECK(same_parse(head, &a));
+        same_store_receive(&a, NULL);
+        /* The host's own clock stands: twenty minutes behind the header now,
+           which is a clock that is wrong, so both count from when they came. */
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("0:10 left", &x, &y) && (find_text("1:00 left", &x, &y) || find_text("0:59 left", &x, &y)));
+        /* The first runs out with the page open. */
+        ls_shim_time_advance(12 * 60000000LL);
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(find_text("expired", &x, &y) && find_text("0:48 left", &x, &y));
+        LS_CHECK(find_text("TOR", &x, &y) && find_text("SVR", &x, &y));
+        ls_shim_time_advance(3600 * 1000000LL);
+        fresh(); draw_pane(&ls_scr_fm, PANES[orientation]);
+        LS_CHECK(!find_text(" left", &x, &y));
+        ls_scr_fm.leave();
+    }
 }
 
 LS_CASE(fm_vfo_reports_receiver_loss_stall_and_failed_tune)
@@ -8759,36 +9179,80 @@ LS_CASE(falls_marker_handoff_opens_labs_and_its_direct_control_can_stop)
     ls_tui_screen_show(ls_tui_screen_index_of(&ls_scr_home));
 }
 
-LS_CASE(mixrf_marks_detector_instead_of_opening_cards)
+#include "ls_mixrf.h"
+int ls_mixrf_sim_sends(void);
+static void mixrf_frame(tui_rect pane) { ls_shim_time_advance(300000); fresh(); ls_scr_mixrf.draw(&g_sf, pane); }
+/* Opening the page starts all three radios; leaving rests them. */
+LS_CASE(mixrf_runs_with_its_page)
 {
-    board_full();ls_rsel_set(LS_RSEL_MIXRF,LS_RSEL_NFC);ls_scr_mixrf.enter();
-    const tui_rect pane={1,2,46,63};grid_for(pane);fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'n'));LS_CHECK(ls_picker_active());
-    picker_row(1);LS_CHECK(ls_picker_key(LS_TK_ENTER,0));
-    fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'j'));
-    ls_journal_entry_t note;LS_CHECK(ls_field_entry(0,&note));
-    LS_EQ_STR(note.title,"NFC card observation");
-    int x,y;fresh();ls_scr_mixrf.draw(&g_sf,pane);
-    LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-    LS_CHECK(find_text("MARK",&x,&y));LS_CHECK(ls_scr_mixrf.touch(x,y));
-    LS_CHECK(ls_field_entry(0,&note));LS_EQ_STR(note.title,"NFC card observation");
-    ls_scr_mixrf.key(LS_TK_CHAR,'x');ls_scr_mixrf.leave();board_usual();
+    board_full();
+    for (int layout = 0; layout < 2; layout++) {
+        const tui_rect pane = PANES[layout]; grid_for(pane);
+        ls_mixrf_status_t s;
+        ls_rsel_set(LS_RSEL_MIXRF, LS_RSEL_CC1101);
+        ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '1');
+        mixrf_frame(pane);
+        ls_mixrf_snapshot(&s);
+        LS_CHECK(s.sweeping && s.scanning && s.nfc_requested);
+        int x, y;
+        LS_CHECK(find_text("RECEIVE", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && !s.scanning && !s.nfc_requested);
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'x'));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(s.sweeping && s.scanning);
+        /* a page runs only its own radio */
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, '3'));
+        mixrf_frame(pane); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && s.scanning && !s.nfc_requested);
+        LS_EQ_INT(ls_rsel_get(LS_RSEL_MIXRF), LS_RSEL_NRF24);
+        ls_scr_mixrf.leave(); ls_mixrf_snapshot(&s);
+        LS_CHECK(!s.sweeping && !s.scanning && !s.nfc_requested);
+    }
+    board_usual();
+}
+/* A radio's glass opens its page; a tap on the band stays on that spot; SEND
+   sends what was caught, once a press. */
+LS_CASE(mixrf_touch_holds_and_sends)
+{
+    board_full();
+    const tui_rect pane = PANES[1]; grid_for(pane);
+    ls_mixrf_status_t s; int x, y;
+    ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '1');
+    mixrf_frame(pane);
+    LS_CHECK(find_text("CC1101", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+    mixrf_frame(pane); mixrf_frame(pane);
+    LS_CHECK(find_text("SWEEPING", &x, &y));
+    int ax, ay; LS_CHECK(find_text("[PEAK]", &ax, &ay)); LS_CHECK(ls_scr_mixrf.touch(pane.x + pane.w / 2, ay + 3));
+    mixrf_frame(pane); ls_mixrf_snapshot(&s);
+    LS_CHECK(s.receive_requested && !s.sweeping);
+    LS_EQ_INT(s.frequency / 1000000, 433);
+    LS_CHECK(find_text("SEND", &x, &y));
+    const int before = ls_mixrf_sim_sends();
+    LS_CHECK(ls_scr_mixrf.touch(x, y)); LS_EQ_INT(ls_mixrf_sim_sends(), before + 1);
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'j'));
+    ls_journal_entry_t note; LS_CHECK(ls_field_entry(0, &note));
+    LS_EQ_STR(note.title, "Sub-GHz observation");
+    /* ESC lets go of the spot, then of the page */
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_ESC, 0)); mixrf_frame(pane); ls_mixrf_snapshot(&s); LS_CHECK(s.sweeping);
+    LS_CHECK(ls_scr_mixrf.key(LS_TK_ESC, 0)); mixrf_frame(pane); LS_CHECK(find_text("NRF24", &x, &y));
+    ls_scr_mixrf.leave(); board_usual();
 }
 LS_CASE(mixrf_restores_view_and_workbench_back_in_both_layouts)
 {
     board_full();
-    for(int layout=0;layout<2;layout++) {
-        const tui_rect pane=PANES[layout];grid_for(pane);
-        ls_rsel_set(LS_RSEL_MIXRF,LS_RSEL_NFC);ls_scr_mixrf.enter();
-        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'c'));
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);
-        int x,y;LS_CHECK(find_text("BACK",&x,&y));LS_CHECK(ls_scr_mixrf.touch(x,y));
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-        ls_scr_mixrf.key(LS_TK_CHAR,'c');ls_scr_mixrf.leave();ls_scr_mixrf.enter();
-        fresh();ls_scr_mixrf.draw(&g_sf,pane);LS_CHECK(find_text("KEYBOARD RADIOS",&x,&y));
-        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR,'v'));
-        LS_EQ_INT(ls_rsel_get(LS_RSEL_MIXRF),LS_RSEL_CC1101);ls_scr_mixrf.leave();
+    for (int layout = 0; layout < 2; layout++) {
+        const tui_rect pane = PANES[layout]; grid_for(pane);
+        ls_rsel_set(LS_RSEL_MIXRF, LS_RSEL_NFC); ls_scr_mixrf.enter(); ls_scr_mixrf.key(LS_TK_CHAR, '4');
+        mixrf_frame(pane);
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'c'));
+        fresh(); ls_scr_mixrf.draw(&g_sf, pane);
+        int x, y; LS_CHECK(find_text("BACK", &x, &y)); LS_CHECK(ls_scr_mixrf.touch(x, y));
+        mixrf_frame(pane); LS_CHECK(find_text("ST25R3916", &x, &y));
+        ls_scr_mixrf.key(LS_TK_CHAR, 'c'); ls_scr_mixrf.leave(); ls_scr_mixrf.enter();
+        mixrf_frame(pane); LS_CHECK(find_text("ST25R3916", &x, &y));
+        LS_CHECK(ls_scr_mixrf.key(LS_TK_CHAR, 'v'));
+        ls_scr_mixrf.leave();
     }
     board_usual();
 }
@@ -8835,24 +9299,34 @@ LS_CASE(dim_timeout_keys_and_touch_are_bounded_in_both_postures)
         s_dimt = 240;
         settings_open("DISPLAY", pane);
         int c, r;
-        LS_CHECK(find_text("240 s", &c, &r));
-        const int up = find_on_row('>', r, c, 1);
-        const int down = find_on_row('<', r, c, -1);
-        LS_CHECK(up >= 0 && down >= 0);
-        if (up < 0 || down < 0) continue;
-        LS_CHECK(ls_scr_settings.touch(up, r));
-        LS_EQ_INT(240, s_dimt);
+        /* every time is a key of its own, and sets itself */
+        static const struct { const char *t; int s; } T[] = {
+            { "15 s", 15 }, { "30 s", 30 }, { "1 min", 60 }, { "2 min", 120 }, { "4 min", 240 } };
+        int at[5][2];
+        for (int i = 0; i < 5; i++) {
+            /* the panel's axis carries the same words, so look right of the box's own label */
+            int lc = 0, lr = 0, k = 0;
+            LS_CHECK(find_text("Dim after", &lc, &lr));
+            const int n = (int)strlen(T[i].t);
+            for (r = lr; r < lr + 6 && k < n; r++)
+                for (c = lc - 1; c + n < W; c++) {
+                    for (k = 0; k < n && g_back[r * W + c + k].ch == T[i].t[k]; k++) {}
+                    if (k == n) { r--; break; }
+                }
+            LS_CHECK_MSG(k == n, "no key for %s", T[i].t);
+            at[i][0] = c; at[i][1] = r;
+        }
+        for (int i = 0; i < 5; i++) {
+            LS_CHECK(ls_scr_settings.touch(at[i][0], at[i][1]));
+            LS_EQ_INT(T[i].s, s_dimt);
+        }
         LS_CHECK(ls_scr_settings.key(LS_TK_ENTER, 0));
         LS_EQ_INT(240, s_dimt);
         LS_CHECK(ls_scr_settings.key(LS_TK_LEFT, 0));
         LS_EQ_INT(120, s_dimt);
         LS_CHECK(ls_scr_settings.key(LS_TK_RIGHT, 0));
         LS_EQ_INT(240, s_dimt);
-        LS_CHECK(ls_scr_settings.touch(down, r));
-        LS_EQ_INT(120, s_dimt);
         s_dimt = 15;
-        LS_CHECK(ls_scr_settings.touch(down, r));
-        LS_EQ_INT(15, s_dimt);
         LS_CHECK(ls_scr_settings.key(LS_TK_LEFT, 0));
         LS_EQ_INT(15, s_dimt);
     }
@@ -9081,8 +9555,9 @@ LS_CASE(notes_bar_carries_the_keys_used_on_the_move)
         ls_scr_notes.enter();
         fresh(); ls_scr_notes.draw(&g_sf, pane);
         int x, y;
-        LS_EQ_INT(ls_btn_count_slot(0), 3);
+        LS_EQ_INT(ls_btn_count_slot(0), 4);
         LS_CHECK(find_text("NEW", &x, &y));
+        LS_CHECK(find_text("PLACES", &x, &y));
         LS_CHECK(!find_text("COMPASS", &x, &y));
         ls_scr_notes.leave();
     }
@@ -9091,8 +9566,13 @@ LS_CASE(notes_bar_carries_the_keys_used_on_the_move)
 
 /* ---------------------------------------------------------------- FREQS -- */
 
+/* The heat steps of the RF maps, without the survey that ls_rfmap.c draws. */
+uint8_t ls_rfmap_hue(int s) { static const uint8_t hue[5] = { 12, 6, 10, 14, 9 }; return hue[s < 0 ? 0 : s > 4 ? 4 : s]; }
+char ls_rfmap_glyph(int s) { return ".:+*#"[s < 0 ? 0 : s > 4 ? 4 : s]; }
 #include "ls_freqs.h"
 #include "ls_notify.h"
+#include "ls_wireless.h"
+void ls_wireless_get(ls_wireless_snapshot_t *out) { memset(out, 0, sizeof(*out)); }
 #include <dirent.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -9190,6 +9670,40 @@ LS_CASE(freqs_face_carries_header_filters_list_and_four_keys)
     }
 }
 
+/* The ruler has a mark for every place on the band and a tap on it picks what
+   is there; every entry shown has a line of hours, recorded or not, and a tap
+   on one picks it. */
+LS_CASE(freqs_ruler_and_busy_hours_pick_entries)
+{
+    freqs_card();
+    s_gps_fix = false;
+    for (int layout = 0; layout < 2; layout++) {
+        const tui_rect pane = PANES[layout];
+        freqs_open(pane);
+        int x, y, lit = -1, first = -1, bx, by;
+        LS_CHECK(find_text("BAND", &x, &y));
+        const int marks = y - 3;                          /* marks, scale, figures, then the filters */
+        for (int c = pane.x; c < pane.x + pane.w * (layout ? 1 : 0) + (layout ? 0 : 44); c++) {
+            const tui_cell *at = &g_back[marks * W + c];      /* '#' is the test's own empty cell */
+            if (at->ch == LS_TUI_BLOCK_FULL) lit = c;
+            else if ((at->ch == '|' || at->ch == 'H') && first < 0) first = c;
+        }
+        LS_CHECK_MSG(lit >= 0 && first >= 0, "ruler: lit %d, first %d", lit, first);
+        LS_CHECK(find_text("NOT RECORDED YET", &bx, &by));
+        LS_CHECK(ls_scr_freqs.touch(first, marks));
+        fresh(); ls_scr_freqs.draw(&g_sf, pane);
+        LS_CHECK_MSG(g_back[marks * W + first].ch == LS_TUI_BLOCK_FULL, "the tapped mark is not the lit one");
+        LS_CHECK(find_text("BUSY HOURS", &bx, &by));
+        LS_CHECK(find_text("NOT RECORDED YET", &x, &y));
+        LS_EQ_INT(y, by);                                 /* same place for every entry */
+        LS_CHECK(ls_scr_freqs.touch(bx + 4, by + 1));     /* the strip on top: an entry before the picked */
+        fresh(); ls_scr_freqs.draw(&g_sf, pane);
+        for (int i = 0; i < 40; i++) ls_scr_freqs.key(LS_TK_UP, 0);     /* the cursor is kept: leave it at the top */
+        fresh(); ls_scr_freqs.draw(&g_sf, pane);
+        LS_EQ_INT(escaped(pane), 0);
+    }
+}
+
 /* NEAR without a fix says NO FIX and hides nothing; with one it keeps what
    has a place within reach, nearest first. */
 LS_CASE(freqs_near_says_no_fix_honestly_and_filters_with_one)
@@ -9214,7 +9728,7 @@ LS_CASE(freqs_near_says_no_fix_honestly_and_filters_with_one)
     fresh(); ls_scr_freqs.draw(&g_sf, pane);
     LS_CHECK(find_text("21 of 21", &x, &y));
     LS_CHECK(find_text("AS LISTED", &x, &y));            /* the order it had */
-    s_gps_fix = false; s_gps_lat = 43.60; s_gps_lon = -71.30;
+    s_gps_fix = false; s_gps_lat = 28.6955; s_gps_lon = -81.0930;
 }
 
 /* FIND narrows by name, tag, group or MHz; ESC clears it. */
@@ -9460,4 +9974,153 @@ LS_CASE(freqs_load_into_scanner_asks_twice_and_loads_nfm_p25)
     fresh(); ls_scr_freqs.draw(&g_sf, pane);
     int x, y;
     LS_CHECK(find_text("Imported 6 channels", &x, &y));
+}
+
+static int notice_acted;
+static void notice_act(uint32_t item, int action) { (void)item; notice_acted = action; }
+
+LS_CASE(a_square_face_keeps_a_notice_to_two_rows_under_the_bar)
+{
+    static tui_cell cells[45 * 27];
+    tui_surface sf = { .w = 45, .h = 27, .back = cells };
+    ls_notice_t n = { .screen = -1, .accent = TUI_YELLOW, .steady = true, .activate = notice_act };
+    snprintf(n.title, sizeof(n.title), "AFTER A CRASH");
+    snprintf(n.body, sizeof(n.body), "LakeShark restarted after a crash. Send the report so it gets fixed?");
+    snprintf(n.actions[0], sizeof(n.actions[0]), "SEND");
+    snprintf(n.actions[1], sizeof(n.actions[1]), "NOT NOW");
+    const tui_rect area = tui_rect_make(0, 1, 45, 26);
+    ls_btn_deck_set(true);
+    const struct { int col, row, action; bool taken; } tap[] = {
+        { 4, 2, 0, true }, { 14, 2, 1, true }, { 14, 3, 1, true },
+        { 4, 0, -9, false }, { 4, 4, -9, false }, { 41, 2, -9, true },   /* the status bar; the tiles; [X] */
+    };
+    for (unsigned i = 0; i < sizeof(tap) / sizeof(tap[0]); i++) {
+        ls_notify_clear();
+        ls_notify_post_quiet(&n);
+        ls_notify_draw(&sf, area);
+        notice_acted = -9;
+        LS_EQ_INT(tap[i].taken, ls_notify_touch(tap[i].col, tap[i].row));
+        LS_EQ_INT(tap[i].action, notice_acted);
+    }
+    ls_btn_deck_set(false);
+    ls_notify_clear();
+}
+
+/* The square receiver pages: a heard station's range reads in miles with its
+   age, and pages that land while the list is scrolled leave the row under the
+   eye where it was. */
+#include "ls_square_tune.h"
+#include "rx_panels/rx_pages.h"
+static fm_page_t sq_pages[24];
+static int sq_page_n;
+static int sq_count(void) { return sq_page_n; }
+static const fm_page_t *sq_at(int i) { return i >= 0 && i < sq_page_n ? &sq_pages[sq_page_n - 1 - i] : NULL; }
+LS_CASE(square_pages_hold_their_place_and_ranges_are_miles)
+{
+    char t[24];
+    ls_shim_time_set(400000000);
+    ls_sq_where(t, sizeof(t), 1.609344, 315.0, 400000000 - 185000000LL);
+    LS_CHECK_MSG(!strcmp(t, "1.0 mi NW  3 min"), "%s", t);
+    ls_sq_where(t, sizeof(t), -1, 0, 400000000 - 5000000LL);
+    LS_CHECK_MSG(!strcmp(t, "5s"), "%s", t);
+    putenv("LSSIM_METRIC=1");
+    ls_sq_range(t, sizeof(t), 1.44); LS_CHECK_MSG(!strcmp(t, "1.4 km"), "%s", t);
+    putenv("LSSIM_METRIC=");
+    ls_sq_speed(t, sizeof(t), 100); LS_CHECK_MSG(!strcmp(t, "62 mph"), "%s", t);
+
+    static const rx_pages_src_t SRC = { sq_count, sq_at };
+    rx_pages_t v = { 0 };
+    for (sq_page_n = 0; sq_page_n < 20; sq_page_n++)
+        sq_pages[sq_page_n] = (fm_page_t){ .ts_us = 1000000LL * sq_page_n, .address = 100 + sq_page_n, .type = 'A' };
+    fresh();
+    const tui_rect r = tui_rect_make(0, 1, 45, 22);
+    rx_pages_square(&v, &SRC, NULL, NULL, &g_sf, r, NULL);
+    LS_EQ_INT(v.top, 0);
+    v.top = 5; v.top_ts = sq_at(5)->ts_us; v.top_addr = sq_at(5)->address;
+    const uint32_t under = sq_at(5)->address;
+    for (int k = 0; k < 2; k++, sq_page_n++)
+        sq_pages[sq_page_n] = (fm_page_t){ .ts_us = 1000000LL * sq_page_n, .address = 100 + sq_page_n, .type = 'N' };
+    rx_pages_square(&v, &SRC, NULL, NULL, &g_sf, r, NULL);
+    LS_EQ_INT(v.top, 7);
+    LS_EQ_INT(sq_at(v.top)->address, under);
+    LS_EQ_INT(v.free.h, 0);
+
+    /* An idle codeword is no mark: the row under the title is empty until an
+       address or words come. */
+    static rx_tape_t tape = { .n = 43 };
+    const rx_pager_counts_t pc = { .sync = true, .tape = true };
+    const int had = sq_page_n;
+    sq_page_n = 0;
+    for (int k = 0; k < 2; k++) {
+        tape.mark[42] = (uint8_t)k;
+        fresh();
+        v = (rx_pages_t){ 0 };
+        rx_pages_square(&v, &SRC, &tape, &pc, &g_sf, r, NULL);
+        int marks = 0;
+        for (int c = 0; c < 45; c++) marks += g_back[2 * W + c].ch != SENTINEL;
+        LS_EQ_INT(marks, k);
+    }
+    sq_page_n = had;
+
+    /* Few pages, or none, leave rows for the channel's level. */
+    for (sq_page_n = 0; sq_page_n < 3; sq_page_n++) {
+        v = (rx_pages_t){ 0 };
+        rx_pages_square(&v, &SRC, NULL, NULL, &g_sf, r, NULL);
+        LS_CHECK_MSG(v.free.h >= 10 && v.free.y + v.free.h == r.y + r.h, "%d pages leave %d", sq_page_n, v.free.h);
+    }
+    /* Today is the time alone, an older day carries its date. */
+    ls_sq_when(t, sizeof(t), time(NULL));
+    LS_CHECK_MSG(strchr(t, ':') && !strchr(t, ' '), "%s", t);
+    ls_sq_when(t, sizeof(t), time(NULL) - 40 * 86400);
+    LS_CHECK_MSG(strchr(t, ' ') && strlen(t) <= 13, "%s", t);
+}
+/* The scanner on the square glass: what it will visit with a key that starts
+   it, a tap on a channel leaves it out, and the running keys take over. */
+LS_CASE(the_square_scanner_starts_and_stops_under_a_thumb)
+{
+    scan_channels_clear();
+    scan_engine_set_source(SCAN_SRC_CHANNELS);
+    ls_radio_panel_t panel = { .focus = -1 };
+    ls_radio_view_t view = { .fm = true, .frequency = 154785000, .mode = "NFM" };
+    view.receiver.receiver_streaming = true;
+    const tui_rect pane = { 0, 1, 45, 22 };
+    int x, y;
+    ls_btn_deck_set(true);
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_CHECK(!find_text("TAP SCAN", &x, &y));
+    LS_CHECK(find_text("no saved channels", &x, &y));
+    LS_CHECK(find_text("SAVE", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_EQ_INT(scan_channels_count(), 1);
+    LS_CHECK(!panel.lists);
+    scan_channel_add("COUNTY FIRE", 154430000, SCAN_MODE_NFM, 1);
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_CHECK(find_text("2 channels", &x, &y));
+    LS_CHECK(find_text("COUNTY FIRE", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_CHECK(!(scan_channel_get(1)->flags & SCAN_FLAG_ENABLED));
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_CHECK(find_text("1 channel ", &x, &y));
+    LS_CHECK(find_text("BAND", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_EQ_INT(scan_engine_get_source(), SCAN_SRC_BAND);
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_CHECK(find_text("START", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_CHECK(scan_engine_active());
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_CHECK(!find_text("START", &x, &y));
+    LS_CHECK(find_text("HOLD", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_CHECK(scan_engine_manual_hold());
+    LS_CHECK(find_text("STOP", &x, &y));
+    ls_radio_panel_touch(&panel, &view, x, y);
+    LS_CHECK(!scan_engine_active());
+    /* More channels than the panel can hold a row for stay inside it. */
+    for (int i = 0; i < 90; i++) scan_channel_add("MANY", 150000000 + 12500 * i, SCAN_MODE_NFM, 0);
+    scan_engine_set_source(SCAN_SRC_CHANNELS);
+    fresh(); ls_radio_panel_draw(&panel, &view, &g_sf, pane);
+    LS_EQ_INT(panel.count, (int)(sizeof(panel.visible) / sizeof(panel.visible[0])));
+    scan_channels_clear();
+    ls_btn_deck_set(false);
 }

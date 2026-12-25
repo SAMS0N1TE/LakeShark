@@ -270,8 +270,8 @@ LS_CASE(trail_keeps_one_point_per_gap_and_resets_with_the_slot)
     adsb_aircraft_t *a = adsb_state_find_or_create(0xABCDEF);
     a->pos_valid = true;
     for (int i = 0; i < 20; i++) {
-        a->lat = 43.0f + i * 0.01f;
-        a->lon = -71.0f;
+        a->lat = 28.0f + i * 0.01f;
+        a->lon = -81.0f;
         a->pos_ts_us = 100000000 + (int64_t)i * 1000000;   /* one a second */
         adsb_state_push_position(a);
     }

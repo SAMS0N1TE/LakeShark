@@ -1,5 +1,6 @@
 /* Radio fixtures exercised together through the production simulator. */
 #include "ls_test.h"
+#include "lssim_drawn.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,21 +81,27 @@ LS_CASE(dmr_fixture_survives_with_fm_tone_enabled)
 {
     for (int wide = 0; wide < 2; ++wide) {
         run("p25", "-k 6", wide, "13");
-        LS_CHECK(strstr(output, "TG 2051"));
-        LS_CHECK(strstr(output, "SRC 1234567"));
+        /* Both slots at once, each on its lane. */
+        LS_CHECK(strstr(output, "DMR / RECEIVER"));
+        LS_CHECK(strstr(output, "SLOT 1 / LISTENING"));
+        LS_CHECK(strstr(output, wide ? "TALKGROUP 2051" : "TG 2051"));
+        LS_CHECK(strstr(output, "FROM 1234567"));
+        LS_CHECK(strstr(output, wide ? "TALKGROUP 16777215" : "TG 16777215"));
+        LS_CHECK(strstr(output, "FROM 1234568"));
+        /* One of the two is encrypted, the other is not. */
         LS_CHECK(strstr(output, "CLEAR"));
-        LS_CHECK(strstr(output, "TG 16777215"));
-        LS_CHECK(strstr(output, "SRC 1234568"));
-        LS_CHECK(strstr(output, "ENCRYPTED / MUTED"));
+        const char *enc = strstr(output, "SLOT 2");
+        LS_CHECK(enc && strstr(enc, "ENCRYPTED"));
     }
 }
 
 LS_CASE(sonde_fixture_survives_with_dmr_and_fm_tone_enabled)
 {
     for (int wide = 0; wide < 2; ++wide) {
-        run("experiments", "-k h", wide, "13");
-        LS_CHECK(strstr(output, "SONDES / RX ONLY"));
-        LS_CHECK(strstr(output, "N1234560"));
+        /* The one it shows heads the page; the list of all has a row for each. */
+        run("experiments", "", wide, "13");
+        LS_CHECK(strstr(output, "RS41  N1234560"));
+        LS_CHECK(strstr(output, "O N1234560") && strstr(output, "O N1234561") && strstr(output, "O N1234562"));
         run("map", "", wide, "13");
         LS_CHECK(strstr(output, "N123456"));
         LS_CHECK(strstr(output, "RS41"));
@@ -131,15 +138,24 @@ LS_CASE(labs_page_history_wraps_the_suffix_and_touch_reaches_oldest_page)
         LS_CHECK(strstr(output, "8 of 8"));
         LS_CHECK(strstr(output, "TAILVISIBLE"));
     }
-    /* NEXT > seven times reaches the last page; a tap on a page's row
-       picks it. Positions as LORA LABS lays them out now: NEXT under the
-       list (portrait row 25, landscape row 18), the pages from row 17. */
-    run("labs", "-k 3 -x 28:25,28:25,28:25,28:25,28:25,28:25,28:25", false, "13");
-    LS_CHECK(strstr(output, "8 of 8"));
-    run("labs", "-k 3 -x 61:18,61:18,61:18,61:18,61:18,61:18,61:18", true, "13");
-    LS_CHECK(strstr(output, "8 of 8"));
-    run("labs", "-k 3 -x 5:18", false, "13");
-    LS_CHECK(strstr(output, "2 of 8"));
+    /* NEXT > seven times, on each row of the key in turn, reaches the last
+       page, PREVIOUS goes one back, and a tap on a page's row picks it. */
+    for (int wide = 0; wide < 2; wide++) {
+        char taps[160];
+        int c = 0, r = 0, pc = 0, pr = 0, lc = 0, lr = 0;
+        run("labs", "-k 3", wide, "13");
+        LS_CHECK(drawn_at(output, "NEXT >", &c, &r) && drawn_at(output, "< PREVIOUS", &pc, &pr) && drawn_at(output, "1001", &lc, &lr));
+        snprintf(taps, sizeof(taps), "-k 3 -x %d:%d,%d:%d,%d:%d,%d:%d,%d:%d,%d:%d,%d:%d", c, r - 1, c, r, c, r + 1, c, r - 1, c, r, c, r + 1, c, r);
+        run("labs", taps, wide, "13");
+        LS_CHECK(strstr(output, "8 of 8"));
+        const size_t n = strlen(taps);
+        snprintf(taps + n, sizeof(taps) - n, ",%d:%d", pc, pr);
+        run("labs", taps, wide, "13");
+        LS_CHECK(strstr(output, "7 of 8"));
+        snprintf(taps, sizeof(taps), "-k 3 -x %d:%d", lc, lr);
+        run("labs", taps, wide, "13");
+        LS_CHECK(strstr(output, "2 of 8"));
+    }
 #ifdef _WIN32
     _putenv_s("LSSIM_LABS_PAGES", "");
 #else

@@ -138,6 +138,7 @@ float ls_rfs_floor_update(ls_rfs_floor_t *f, int ch, float level_db);
 /* ---- the HEAT grid ------------------------------------------------------ */
 
 #define LS_RFS_CELLS 1024
+#define LS_RFS_M_PER_DEG_LAT 111132.0
 
 typedef enum { LS_RFS_MAX = 0, LS_RFS_MEAN, LS_RFS_OCC, LS_RFS_OVER, LS_RFS_METRICS } ls_rfs_metric_t;
 const char *ls_rfs_metric_name(int m);

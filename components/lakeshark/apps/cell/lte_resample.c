@@ -10,13 +10,15 @@
 #define TAPS (2*HALF+1)
 #define PHASES 96
 #define TAU 6.2831853071795864769f
-typedef struct {float h[PHASES][TAPS];} filter_t;
+typedef struct {float h[PHASES][TAPS],scale;} filter_t;
 size_t lte_resample_workspace_size(void){return sizeof(filter_t);}
 size_t lte_resample_count(size_t n,uint32_t rate)
 {
     if(rate<2000000 || rate>20000000 || n<=2*HALF || n>2000000)return 0;
     return (size_t)((uint64_t)(n-2*HALF)*OUTPUT_RATE/rate);
 }
+float lte_resample_scale(const void *memory){return ((const filter_t *)memory)->scale;}
+double lte_resample_input_position(double index,uint32_t rate){return index*rate/OUTPUT_RATE+HALF;}
 size_t lte_resample_u8(const uint8_t *input,size_t n,uint32_t rate,
                        uint8_t *output,size_t capacity,void *memory,
                        lte_sync_yield_fn yield,void *arg)
@@ -61,6 +63,7 @@ size_t lte_resample_u8(const uint8_t *input,size_t n,uint32_t rate,
     float mi=(float)((double)si/n),mq=(float)((double)sq/n);
     float peak=fmaxf(fmaxf(max_i-mi,mi-min_i),fmaxf(max_q-mq,mq-min_q));
     float gain=80.f/fmaxf(peak,1.f);
+    f->scale=gain;
     for(size_t i=0;i<count;i++) {
         uint64_t position=(uint64_t)i*rate;
         size_t start=(size_t)(position/OUTPUT_RATE);

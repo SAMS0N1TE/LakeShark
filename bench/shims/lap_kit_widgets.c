@@ -40,8 +40,10 @@ int ls_btn_hit_slot(int col, int row, int slot) {
 int ls_btn_shortcut(char ch, int slot) { (void)slot; return ch == 'o' ? 0 : -1; }
 /* No desk here: the app's keys stay where it draws them (ls_lap_api_desk_bar). */
 bool ls_dui_desk(void) { return false; }
+#ifndef ls_ink_keep      /* ls_tui_ui.h has none of it for a test of the loader alone */
 bool ls_ink_on;
 void ls_ink_keep(tui_rect r) { (void)r; }
+#endif
 void ls_dui_art_begin(tui_surface *sf, tui_rect r, bool clear) { (void)sf; (void)r; (void)clear; }
 void ls_dui_art_end(void) {}
 void ls_btn_bar_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot) {
@@ -132,6 +134,21 @@ int ls_radio_vfo_card_hit(tui_rect down, tui_rect up, tui_rect value, tui_rect b
     if (tui_rect_contains(bar, col, row)) return LS_RADIO_PART_BAR;
     return -1;
 }
+/* Names of five columns, the lit one's slider in what is left. */
+bool ls_tui_real_keys(void) { return false; }
+int ls_levels_rows(int w) { return w < 80 ? 8 : 5; }
+bool ls_levels_pick(ls_levels_t *s, int col, int row) {
+    for (int i = 0; i < LS_LEVELS_MAX; i++)
+        if (i != s->sel && s->name[i].w && tui_rect_contains(s->name[i], col, row)) { s->sel = (int8_t)i; return true; }
+    return false;
+}
+void ls_levels_draw(ls_levels_t *s, tui_surface *sf, tui_rect a, ls_radio_card_t *c, int n) {
+    for (int i = 0; i < n; i++) {
+        s->name[i] = tui_rect_make(a.x + i * 5, a.y, 5, a.h);
+        c[i].down = c[i].up = c[i].value_rect = c[i].bar = tui_rect_make(0, -1, 0, 0);
+    }
+    ls_radio_vfo_card_draw(sf, tui_rect_make(a.x + n * 5, a.y, a.w - n * 5, a.h), &c[s->sel]);
+}
 float ls_radio_vfo_card_bar_frac(tui_rect bar, int col) { return bar.w > 1 ? (float)(col - bar.x) / (float)(bar.w - 1) : 0; }
 void ls_meter_ascii(tui_surface *sf, tui_rect clip, int x, int y, int w, float fraction, uint8_t hue) {
     (void)sf; (void)x; (void)y; (void)w; (void)fraction; (void)hue;
@@ -163,3 +180,10 @@ void ls_wf_draw_mini(tui_surface *sf, tui_rect area) { (void)sf; saw("wf-mini", 
 bool ls_wf_key(ls_tk_t key, char ch) { (void)key; (void)ch; return false; }
 bool ls_wf_touch(int col, int row) { lap_kit_seen.last = tui_rect_make(col, row, 1, 1); return true; }
 uint32_t ls_wf_marker_hz(void) { return 0; }
+int ls_btn_raised_height_shown(tui_rect area, int n) { return ls_btn_raised_height(area, n); }
+
+/* the square face's kit, not linked here: these run a tall glass */
+bool ls_tui_is_square(void) { return false; }
+int ls_tui_rows_mm(int tenths) { return (tenths * 331 + 254 * 17 - 1) / (254 * 17); }     /* the T-Display */
+void ls_rframe(tui_surface *sf, tui_rect clip, tui_rect r, char h, uint8_t attr) { (void)sf; (void)clip; (void)r; (void)h; (void)attr; }
+void ls_btn_bar_square(tui_surface *sf, tui_rect r, const ls_btn_t *btn, int n, int focus, int slot) { (void)sf; (void)r; (void)btn; (void)n; (void)focus; (void)slot; }

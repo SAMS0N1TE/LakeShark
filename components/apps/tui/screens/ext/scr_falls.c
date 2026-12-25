@@ -10,6 +10,9 @@
 #include "../../ls_deskframe.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
+#include "w16_spec.h"
+#include "../../ls_slide.h"
+#include "../../ls_radio_panel.h"
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
 #include "../../ls_options.h"
@@ -26,6 +29,12 @@
 #include "ls_lora.h"
 #include "ls_sigid_live.h"
 #include "../../ls_freqs.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_i18n.h"
+#include "lakeshark_backend.h"
+#include "../../ls_wf_drag.h"
+#include "../../ls_drag_scroll.h"
+#include "../../ls_braille.h"
 
 /* The SDRs and the LoRa chip draw a spectrum; the other radios use honest
    passive data views until their spectrum adapters are available. */
@@ -65,6 +74,17 @@ static ls_rsel_radio_t in_use(void)
     ls_rsel_radio_t r = ls_rsel_sdr_held_by("fm");
     if (r == LS_RSEL_NONE) r = ls_rsel_sdr_held_by("p25");
     return r != LS_RSEL_NONE ? r : s_sdr;
+}
+
+static const char *radio_name(void)
+{
+    return in_use() == LS_RSEL_LORA && ls_wf_source_w16() ? "W16" : ls_rsel_name(in_use());
+}
+static ls_btn_t radio_button(void)
+{
+    ls_btn_t b = ls_rsel_button(LS_RSEL_WATERFALL);
+    if (in_use() == LS_RSEL_LORA && ls_wf_source_w16()) b.value = "W16";
+    return b;
 }
 
 static bool show_data(int data)
@@ -203,7 +223,7 @@ static void id_draw(tui_surface *sf, tui_rect body)
     if (s_id == ID_FAIL) {
         snprintf(t, sizeof(t), "could not listen: %s", ls_sigid_reason(s_id_err));
         tui_put_str(sf, in, in.x + 1, in.y, t, TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, in, in.x + 1, in.y + 1, "tap to close", LS_ATTR_DIM);
+        if (!ls_tui_is_square()) tui_put_str(sf, in, in.x + 1, in.y + 1, "tap to close", LS_ATTR_DIM);
         return;
     }
     const sigid_result_t *res = &s_id_res;
@@ -243,7 +263,7 @@ static void id_draw(tui_surface *sf, tui_rect body)
         snprintf(t, sizeof(t), "%s  %lu burst%s  longest %.0f ms  duty %.0f%%", f->continuous ? "continuous" : "bursty",
                  (unsigned long)f->bursts, f->bursts == 1 ? "" : "s", (double)f->burst_ms, (double)(f->duty * 100.0f));
     tui_put_str(sf, in, in.x + 1, in.y + 6, t, LS_ATTR_DIM);
-    snprintf(t, sizeof(t), "%s pack, %u signatures%s%s  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows,
+    snprintf(t, sizeof(t), ls_tui_is_square() ? "%s pack, %u signatures%s%s" : "%s pack, %u signatures%s%s  -  tap to close", res->custom_pack ? "card" : "built-in", res->pack_rows,
              res->context.cc[0] ? ", " : "", res->context.cc);
     tui_put_str(sf, in, in.x + 1, in.y + 7, t, LS_ATTR_DIM);
 }
@@ -340,7 +360,7 @@ static const char *source_detail(ls_wf_src_t src)
     switch (src) {
     case LS_WF_SRC_P25:
     case LS_WF_SRC_FM:   return ls_rsel_name(in_use());
-    case LS_WF_SRC_LORA: return ls_rsel_name(LS_RSEL_LORA);
+    case LS_WF_SRC_LORA: return radio_name();
     default:             return "any running";
     }
 }
@@ -429,6 +449,7 @@ static void open_preset_picker(void)
 }
 
 static void open_radio_picker(void) { ls_rsel_open(LS_RSEL_WATERFALL, picked); }
+static tui_rect s_radio_key;   /* a square face with nothing to show: the way out */
 
 /* How many of the buttons below apply: RADIO alone for a data view, BAND
    for a spectrum, MODE for an SDR, and FM's TUNE and SWEEP when FM is it. */
@@ -446,7 +467,7 @@ static int button_count(void) { return base_count() + (id_button() ? 1 : 0); }
 static void keep_marker(void)
 {
     const uint32_t hz = ls_wf_marker_hz();
-    if (!hz) { flash("No marker: tap the waterfall first"); return; }
+    if (!hz) { flash(ls_tui_is_square() ? "No mark on the picture" : "No marker: tap the waterfall first"); return; }
     ls_freq_t e;
     memset(&e, 0, sizeof(e));
     e.hz = hz;
@@ -469,7 +490,7 @@ static void keep_marker(void)
 }
 
 static void o_keep(const ls_opt_t *o) { (void)o; keep_marker(); }
-static const char *o_keep_why(const ls_opt_t *o) { (void)o; return ls_wf_marker_hz() ? NULL : "no marker: tap the waterfall first"; }
+static const char *o_keep_why(const ls_opt_t *o) { (void)o; return ls_wf_marker_hz() ? NULL : ls_tui_is_square() ? "no mark on the picture" : "no marker: tap the waterfall first"; }
 static void o_keep_show(const ls_opt_t *o, char *out, size_t n)
 {
     (void)o;
@@ -504,7 +525,7 @@ static void draw_buttons(tui_surface *sf, tui_rect r)
 {
     const ls_wf_src_t src = ls_wf_source_get();
     ls_btn_t buttons[] = {
-        ls_rsel_button(LS_RSEL_WATERFALL),
+        radio_button(),
         {"BAND", ls_wf_preset_current(src), 'n', false, ls_wf_preset_count(src) == 0},
         {"MODE", mode_face(), 'e', false, false},
         {"TUNE", "MHz", 't', false, false},
@@ -562,6 +583,11 @@ static void draw_data(tui_surface *sf, tui_rect area)
 {
     char line[96];
     const data_source_t *source=&data_sources[s_data];
+    if(source->field==LS_FIELD_NONE && ls_tui_is_square()) {
+        ls_gps_get(&s_gps);
+        ls_skyview_draw(sf,area,&s_gps,s_satellite);
+        return;
+    }
     ls_kv(sf,area,1,"VIEW",source->detail,LS_ATTR_DIM);
     if(source->field==LS_FIELD_NONE) {
         ls_gps_get(&s_gps);
@@ -626,7 +652,7 @@ static const ls_df_app_t DESK = { DESK_MENUS, 2, desk_fill, key, NULL, TUI_CYAN 
 static void desk_tools(tui_surface *sf)
 {
     const ls_wf_src_t src = ls_wf_source_get();
-    const ls_btn_t radio = ls_rsel_button(LS_RSEL_WATERFALL);
+    const ls_btn_t radio = radio_button();
     char t[48];
     snprintf(t, sizeof(t), "%s %s", radio.label ? radio.label : "RADIO", radio.value ? radio.value : "");
     ls_df_tool(sf, t, 'r', false, radio.dim, TUI_CYAN);
@@ -647,6 +673,158 @@ static void desk_tools(tui_surface *sf)
     if (falls_options()) ls_df_tool(sf, "Options", 'o', false, false, TUI_CYAN);
 }
 #endif
+
+/* ------------------------------------------------------ the square face --- */
+
+/* The picture is the page. Dragged, it takes the dial with it; tapped, it
+   marks. With nothing to show the bands are listed on one scale of frequency,
+   and a tap on one starts the receiver there. */
+static ls_sq_falls_t s_falls;
+static tui_rect s_bands;
+static int s_band_first, s_band_rows;
+static ls_drag_scroll_t s_band_drag;
+
+static uint32_t sq_step(void)
+{
+    if (ls_wf_source_get() == LS_WF_SRC_P25) return 12500;
+    return FM.mode == FM_MODE_WFM ? 100000 : FM.mode == FM_MODE_AM ? 25000 : 12500;
+}
+static uint32_t sq_dial(void)
+{
+    const ls_wf_src_t src = ls_wf_source_get();
+    if (src == LS_WF_SRC_P25) return s_tune_freq_hz;
+    return src == LS_WF_SRC_FM && FM.mode != FM_MODE_SCAN ? FM.freq_hz : 0;
+}
+static bool sq_tune(int64_t hz)
+{
+    if (hz < 500000 || hz > 1766000000) return false;
+    const bool p25 = ls_wf_source_get() == LS_WF_SRC_P25;
+    ls_args_t a = {.n = 1};
+    ls_val_t out;
+    if (p25) { a.v[0].kind = LS_VAL_FLOAT; a.v[0].f = (float)hz / 1e6f; }
+    else { a.v[0].kind = LS_VAL_INT; a.v[0].i = (int32_t)hz; }
+    id_close();
+    if (!p25) lakeshark_fm_frequency_lock(false);
+    const bool ok = ls_action_call(p25 ? "p25.freq" : "fm.freq_hz", &a, &out, ls_quick_grant_builtin()) == LS_ACT_OK;
+    if (!p25 && ok) lakeshark_fm_frequency_lock(true);
+    return ok;
+}
+static ls_wf_src_t sq_band_src(void) { return ls_wf_source_get() == LS_WF_SRC_LORA ? LS_WF_SRC_LORA : LS_WF_SRC_FM; }
+static bool sq_gone(void)
+{
+    const ls_rsel_sdr_state_t s = ls_rsel_sdr_missing(LS_RSEL_WATERFALL);
+    return sq_band_src() == LS_WF_SRC_FM && (s == LS_RSEL_SDR_NONE || s == LS_RSEL_SDR_GONE);
+}
+static bool sq_band_pick(int i)
+{
+    if (sq_gone()) { open_radio_picker(); return true; }
+    const ls_wf_src_t src = sq_band_src();
+    if (ls_wf_source_get() != src || ls_wf_source_idle() != LS_WF_IDLE_NONE || ls_wf_idle_reason()) pick(src);
+    preset_picked(i);
+    return true;
+}
+static bool sq_band_step(int d)
+{
+    const ls_wf_src_t src = sq_band_src();
+    const int n = ls_wf_preset_count(src);
+    int at = d > 0 ? -1 : n;
+    for (int i = 0; i < n; i++) if (!strcmp(ls_wf_preset_label(src, i), ls_wf_preset_current(src))) at = i;
+    if (n) preset_picked((at + d + n) % n);
+    return n > 0;
+}
+
+/* The bands, each a line on a scale from 25 MHz to 3 GHz, an octave a step. */
+static void sq_bands(tui_surface *sf, tui_rect r, const char *state, bool bad)
+{
+    const ls_wf_src_t src = sq_band_src();
+    const int n = ls_wf_preset_count(src);
+    s_band_rows = (r.h - 1) / 2;
+    s_bands = r;
+    ls_drag_scroll(&s_band_drag, r, 2, &s_band_first, n, s_band_rows);
+    if (s_band_first > n - s_band_rows) s_band_first = n > s_band_rows ? n - s_band_rows : 0;
+    char t[48];
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    snprintf(t, sizeof(t), " %d %s ", n, ls_tr("BANDS"));
+    tui_put_str(sf, r, r.x + 1, r.y, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    snprintf(t, sizeof(t), " %.30s ", state);
+    tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), r.y, t, TUI_ATTR((bad ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
+    const char *now = ls_wf_preset_current(src);
+    for (int k = 0; k < s_band_rows && s_band_first + k < n; k++) {
+        const int i = s_band_first + k, y = r.y + 1 + 2 * k;
+        static const uint8_t HUE[5] = { TUI_GREEN, TUI_YELLOW, TUI_CYAN, TUI_MAGENTA, TUI_BLUE };
+        double lo = 0, hi = 0;
+        const char *d = ls_wf_preset_detail(src, i);
+        const int got = sscanf(d, "%lf-%lf", &lo, &hi);
+        if (got < 2) hi = lo;
+        const int oct = lo > 0 ? (int)log2(lo / 25.0) : 0;
+        const uint8_t hue = HUE[oct < 0 ? 0 : oct % 5];
+        const char *name = ls_wf_preset_label(src, i);
+        const bool on = !strcmp(name, now);
+        tui_put_str(sf, r, r.x + 1, y, name, TUI_ATTR(on ? TUI_BLACK : hue | TUI_BRIGHT, on ? hue | TUI_BRIGHT : TUI_BLACK));
+        snprintf(t, sizeof(t), strstr(d, "MHz") ? "%s" : "%s MHz", d);
+#if LS_HAS_SLIDES
+        if (src == LS_WF_SRC_LORA && ls_wf_source_w16() && hi > lo)       /* how long the W16 takes over it */
+            snprintf(t + strlen(t), sizeof(t) - strlen(t), " %2lu s", (unsigned long)(w16_spec_pass_ms((uint32_t)((hi - lo) * 1e6)) + 500) / 1000);
+#endif
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), y, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        const int half = 2 * (r.w - 2);
+        int a = lo > 25 ? (int)(log2(lo / 25.0) / log2(120.0) * half) : 0, b = hi > 25 ? (int)(log2(hi / 25.0) / log2(120.0) * half) : 0;
+        if (a > half - 1) a = half - 1;
+        if (b > half - 1) b = half - 1;
+        for (int c = 0; c < r.w - 2; c++) {
+            uint8_t bits = 0;
+            for (int h = 0; h < 2; h++) if (2 * c + h >= a && 2 * c + h <= b) bits |= ls_braille_dot(1, h) | ls_braille_dot(2, h);
+            if (bits) ls_braille_put(sf, r, r.x + 1 + c, y + 1, (int16_t)(0x2800 | bits), TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        }
+    }
+}
+
+/* Nothing runs yet. The RADIO key names the receiver chosen last, so this
+   says what that one is doing and does not claim that none was chosen. */
+static const char *not_started(void)
+{
+    static char t[40];
+    snprintf(t, sizeof(t), "%s is not started", radio_name());
+    return t;
+}
+
+static void sq_idle(tui_surface *sf, tui_rect a, const char *state)
+{
+    const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(LS_RSEL_WATERFALL);
+    const ls_wf_idle_t idle = ls_wf_source_idle();
+    const bool gone = sq_gone(), bad = gone || idle == LS_WF_IDLE_BUSY || idle == LS_WF_IDLE_FAILED;
+    s_radio_key = tui_rect_make(a.x + 1, a.y + a.h - 5, a.w - 2, 5);
+    ls_sq_key(sf, s_radio_key, "PICK RADIO", gone ? "RTL-SDR, HackRF or a LoRa radio" : radio_name(), TUI_GREEN, true);
+    sq_bands(sf, tui_rect_make(a.x, a.y, a.w, a.h - 5), gone ? sdr == LS_RSEL_SDR_GONE ? "RTL-SDR dropped off" : "no RTL-SDR" : state, bad);
+}
+
+static void sq_falls(tui_surface *sf, tui_rect a)
+{
+    char band[14];
+    const ls_wf_src_t src = ls_wf_source_get();
+    snprintf(band, sizeof(band), "%.12s", ls_wf_preset_current(src));
+    ls_sq_key_t k[4];
+    int n = 0;
+    k[n++] = (ls_sq_key_t){ .id = 'z' };
+    if (ls_wf_preset_count(src)) k[n++] = (ls_sq_key_t){ "BAND", TUI_MAGENTA, false, 'n', band };
+    else k[n++] = (ls_sq_key_t){ .id = 'p' };
+    if (id_button()) k[n++] = (ls_sq_key_t){ "IDENTIFY", TUI_GREEN, s_id == ID_RUN, 'i', s_id == ID_RUN ? "listening" : "the mark" };
+    else k[n++] = (ls_sq_key_t){ .id = 'h' };
+    k[n++] = (ls_sq_key_t){ .id = 'y' };
+    ls_sq_falls_draw(&s_falls, sf, a, k, n, sq_dial(), sq_step());
+}
+
+/* The picture under the finger: the dial, a LoRa sweep's own band, or with no
+   dial the next band; a data view goes to the next satellite. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (!ls_tui_is_square() || !dx) return false;
+    (void)dy;
+    if (s_data >= 0) return key(LS_TK_CHAR, dx < 0 ? 'j' : 'k');
+    if (!tui_rect_contains(s_falls.plot, col, row)) return false;
+    if (sq_dial()) return sq_tune(ls_sq_falls_drag(&s_falls, sq_dial(), dx, sq_step()));
+    return sq_band_step(dx < 0 ? 1 : -1);
+}
 
 static void draw_inner(tui_surface *sf, tui_rect area)
 {
@@ -675,12 +853,13 @@ static void draw_inner(tui_surface *sf, tui_rect area)
 #endif
     {
     int want = ls_btn_raised_height(area, bar_count());
-    if (want > 4 && !ls_tui_compact()) want = 4;
+    if (want > 4 && !ls_tui_compact()) want = ls_tui_is_wide() && ls_tui_keyboard_mode() ? 3 : 4;
     draw_buttons(sf, tui_rect_make(area.x, area.y, area.w, want));
     body = tui_rect_make(area.x, area.y + want, area.w, area.h - want);
     }
 
-    if (s_flash[0] && s_flash_ttl > 0) {
+    if (ls_tui_is_square() && s_flash_ttl > 0) s_flash_ttl--;     /* said over the picture, which keeps its size */
+    else if (s_flash[0] && s_flash_ttl > 0) {
         s_flash_ttl--;
         tui_put_str(sf, body, body.x + 1, body.y, s_flash, LS_ATTR_DIM);
         body = tui_rect_make(body.x, body.y + 1, body.w, body.h - 1);
@@ -688,6 +867,22 @@ static void draw_inner(tui_surface *sf, tui_rect area)
         s_flash[0] = 0;
     }
 
+    if(s_data>=0 && ls_tui_is_square()) {
+        const bool sats = data_sources[s_data].field == LS_FIELD_NONE;
+        static char count[12];
+        int n = 0;
+        ls_sq_key_t *k = s_falls.k;
+        snprintf(count, sizeof(count), "%d heard", s_gps.sat_count);
+        if (sats) k[n++] = (ls_sq_key_t){ "<", TUI_CYAN, false, 'k', count };
+        k[n++] = (ls_sq_key_t){ "RADIO", TUI_GREEN, false, 'r', radio_name() };
+        if (sats) k[n++] = (ls_sq_key_t){ ">", TUI_CYAN, false, 'j', count };
+        s_falls.n = n;
+        s_falls.bar = tui_rect_make(body.x, body.y + body.h - LS_SQ_KEY_H, body.w, LS_SQ_KEY_H);
+        ls_sq_keys_draw(sf, s_falls.bar, k, n);
+        body.h -= LS_SQ_KEY_H;
+        draw_data(sf, body);
+        return;
+    }
     if(s_data>=0) { draw_data(sf,body); return; }
 
     const char *why = ls_wf_idle_reason();
@@ -703,9 +898,14 @@ static void draw_inner(tui_surface *sf, tui_rect area)
     if ((why || status_kind == LS_WF_IDLE_BUSY || status_kind == LS_WF_IDLE_FAILED ||
          status_kind == LS_WF_IDLE_STARTING) && !ls_wf_cfg()->paused) {
         const char *progress = ls_wf_source_progress();
-        const char *status = ls_wf_source_idle_reason();
+        const char *status = status_kind == LS_WF_IDLE_NONE ? not_started() : ls_wf_source_idle_reason();
+        if (ls_tui_is_square()) {
+            sq_idle(sf, body, progress ? progress : status ? status : why ? why : "waiting");
+            id_draw(sf, body);
+            return;
+        }
         ls_panel_notice(sf, body, "WATERFALL", progress ? progress : status ? status : why,
-                        ls_wf_source_idle() == LS_WF_IDLE_NONE ? "Tap RADIO to pick a receiver" :
+                        ls_wf_source_idle() == LS_WF_IDLE_NONE ? "Tap RADIO to start it or another" :
                         ls_wf_source_idle() == LS_WF_IDLE_BUSY ? "Stop owner or change RADIO" :
                         ls_wf_source_idle() == LS_WF_IDLE_FAILED ? "Choose another RADIO or retry" :
                         "Wait, or tap RADIO to change");
@@ -713,13 +913,21 @@ static void draw_inner(tui_surface *sf, tui_rect area)
         return;
     }
 
-    ls_wf_draw(sf, body);
+    if (ls_tui_is_square()) sq_falls(sf, body);
+    else ls_wf_draw(sf, body);
     id_draw(sf, body);
 }
 
 static void draw(tui_surface *sf, tui_rect area)
 {
+    s_radio_key.h = s_bands.h = 0;
+    if (ls_tui_is_square() && s_data >= 0) s_falls.bar.h = s_falls.plot.h = 0;
     draw_inner(sf, area);
+    if (ls_tui_is_square() && s_flash[0] && s_flash_ttl > 0) {
+        char t[72];
+        snprintf(t, sizeof(t), " %s ", s_flash);
+        tui_put_str(sf, area, area.x + 1, area.y, t, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    }
 #if LS_TUI_HAS_COMPACT
     if (ls_dui_desk() && area.w >= 50 && area.h >= 16) ls_df_end(sf);
 #endif
@@ -780,6 +988,17 @@ static bool touch(int col, int row)
         return s_data < 0 && ls_wf_touch(col, row);
     }
 #endif
+    if (s_radio_key.h > 0 && tui_rect_contains(s_radio_key, col, row)) { open_radio_picker(); return true; }
+    if (ls_tui_is_square() && row < LS_DECK_ROW) {
+        if (s_bands.h > 0 && tui_rect_contains(s_bands, col, row)) {
+            const int k = (row - s_bands.y - 1) / 2;
+            if (ls_drag_scroll_tap_is_lift(&s_band_drag) || row == s_bands.y || k >= s_band_rows) return true;
+            if (s_band_first + k < ls_wf_preset_count(sq_band_src())) return sq_band_pick(s_band_first + k);
+            return true;
+        }
+        const char id = s_radio_key.h <= 0 ? ls_sq_falls_hit(&s_falls, col, row) : 0;
+        if (id) return key(LS_TK_CHAR, id);
+    }
     int i = ls_btn_hit(col, row);
     if (i >= 0 && id_button() && i == base_count()) { identify(); return true; }
     if (i >= 0 && i < base_count()) {
@@ -805,4 +1024,9 @@ const ls_tui_screen_t ls_scr_falls = {
     .draw = draw,
     .key = key,
     .touch = touch,
+    .swipe = swipe,
 };
+
+/* Before the module leaves memory (ls_mod.c). */
+bool ls_falls_release(void);
+bool ls_falls_release(void) { ls_rsel_track(LS_RSEL_WATERFALL, NULL); return true; }

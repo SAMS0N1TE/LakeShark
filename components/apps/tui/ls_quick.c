@@ -1,5 +1,6 @@
 /* See ls_quick.h for what a control is and why it is a description. */
 #include "ls_quick.h"
+#include "ls_slide.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -292,7 +293,7 @@ static void draw_field(tui_surface *sf, tui_rect area, int x, int y,
 {
     for (int r = 0; r < h; r++)
         for (int c = 0; c < w; c++)
-            tui_put_char(sf, area, x + c, y + r, LS_TUI_SHADE_25,
+            tui_put_char(sf, area, x + c, y + r, ls_tui_is_square() ? ' ' : LS_TUI_SHADE_25,
                          ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
 }
 
@@ -336,7 +337,7 @@ static void draw_cap(tui_surface *sf, tui_rect area, int x, int y,
 {
     for (int r = 0; r < h; r++)
         for (int c = 0; c < w; c++)
-            tui_put_char(sf, area, x + c, y + r, LS_TUI_SHADE_25, field);
+            tui_put_char(sf, area, x + c, y + r, ls_tui_is_square() ? ' ' : LS_TUI_SHADE_25, field);
 
     const int n = (int)strlen(word);
     const char *space=strchr(word,' ');

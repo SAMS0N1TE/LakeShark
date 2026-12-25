@@ -1,11 +1,12 @@
 /* Simulator fixture for DIGI: a 20 m FT8 band a moment after a slot decode,
-   or mid-slot with LSSIM_DIGI=mid, or stopped with LSSIM_DIGI=idle, or
+   or mid-slot with LSSIM_DIGI=mid, or stopped with LSSIM_DIGI=idle, or no receiver on with none, or
    with a list longer than the page with LSSIM_DIGI=busy. The
    screen and the engine's view are the production ones. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "digi_engine.h"
+#include "fm_state.h"
 #include "esp_timer.h"
 
 typedef struct { const char *text, *call, *to, *grid; int snr; float dt, freq; bool cq; } fx_t;
@@ -40,6 +41,8 @@ static void put(digi_view_t *v, const fx_t *f, uint32_t slot, uint32_t seq, uint
     }
 }
 
+void lakeshark_select_fm(void) {}
+
 void lssim_digi_seed(void)
 {
     static digi_view_t v;
@@ -54,6 +57,8 @@ void lssim_digi_seed(void)
     strcpy(v.tuner, "HF USB");
     v.band = 5;
     v.dial_hz = 14074000;
+    if (phase && !strcmp(phase, "none")) v.source = DIGI_SRC_NONE;      /* listening, no receiver on */
+    else if (phase) FM.freq_hz = 14074000;      /* the receiver on this dial */
     v.tsrc = DIGI_TIME_GPS;
     v.time_ok = true;
     v.slot_ms = 15000;

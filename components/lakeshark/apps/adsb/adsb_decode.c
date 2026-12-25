@@ -1,4 +1,5 @@
 
+#include "../../core/ls_mem_plain.h"
 #include "adsb_decode.h"
 #include "adsb_state.h"
 #include "mode-s.h"
@@ -538,8 +539,8 @@ void adsb_on_sample(uint8_t *iq, int len)
     int total = s_mag_carry + mag_len;
 
     if (!s_mag_buf || s_mag_buf_len < total) {
-        uint16_t *next = heap_caps_malloc((mag_len + ADSB_MAG_TAIL) * sizeof(uint16_t),
-                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint16_t *next = ls_mem_plain(heap_caps_malloc((mag_len + ADSB_MAG_TAIL) * sizeof(uint16_t),
+                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!next) next = malloc((mag_len + ADSB_MAG_TAIL) * sizeof(uint16_t));
         if (!next) {
             ESP_LOGE(TAG, "OOM mag buffer");
@@ -683,8 +684,8 @@ LS_COLD void adsb_inject_fake_aircraft(void)
     snprintf(a->callsign, sizeof(a->callsign), "TEST%04u",
              (unsigned)(s_test_seq % 10000));
 
-    a->lat = 43.5286f + 0.005f * ((float)((s_test_seq * 7) % 21) - 10.0f);
-    a->lon = -71.4703f + 0.005f * ((float)((s_test_seq * 11) % 21) - 10.0f);
+    a->lat = 40.7580f + 0.005f * ((float)((s_test_seq * 7) % 21) - 10.0f);
+    a->lon = -73.9855f + 0.005f * ((float)((s_test_seq * 11) % 21) - 10.0f);
     a->pos_valid = true;
     
     a->pos_ts_us = esp_timer_get_time();

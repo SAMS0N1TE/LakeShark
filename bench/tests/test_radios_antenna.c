@@ -2,6 +2,9 @@
 #include "lora_fakes.h"
 #include "ls_board_hw.h"
 #include "ls_lora_lr20xx.h"
+#include "ls_lora_priv.h"
+#include <pthread.h>
+#include <time.h>
 
 /* ls_board_hw.c reads Settings > GPS for the wake pin at bring-up. */
 bool settings_peek_gps_on(void) { return true; }
@@ -121,6 +124,44 @@ LS_CASE(transmitting_socket_refuses_route_changes)
     LS_EQ_INT(ls_board_hw_antenna_external(false), ESP_OK);
     LS_CHECK(!ls_board_hw_antenna_is_external());
     LS_CHECK(!ls_lora_is_transmitting());
+}
+
+/* `ant int` while LAKE TV played hung the console: TV holds the lock until it
+   ends. The switch is on another bus and TV never transmits, so it moves; a
+   holder that is no receiver session gets a short wait and then a refusal. */
+static struct { int err; long ms; } ant_got;
+static void *ant_caller(void *arg)
+{
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    ant_got.err = ls_board_hw_antenna_external(*(bool *)arg);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    __atomic_store_n(&ant_got.ms, (b.tv_sec - a.tv_sec) * 1000L + (b.tv_nsec - a.tv_nsec) / 1000000L + 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+LS_CASE(antenna_never_waits_without_a_limit)
+{
+    for (int tv = 1; tv >= 0; --tv) {
+        radio_up(FK_LR);
+        bool ext = true;
+        ant_got.ms = 0;
+        ls_lora_hw_lock();
+        if (tv) ls_lora_hw_session(true);
+        const int mark = fk_xl_log_n;
+        pthread_t t;
+        LS_EQ_INT(pthread_create(&t, NULL, ant_caller, &ext), 0);
+        const struct timespec wait = { 1, 200000000 };
+        nanosleep(&wait, NULL);
+        const long ms = __atomic_load_n(&ant_got.ms, __ATOMIC_ACQUIRE);
+        const int moved = vctl_since(mark);
+        ls_lora_hw_session(false);
+        ls_lora_hw_unlock();
+        pthread_join(t, NULL);
+        LS_CHECK_MSG(ms > 0, "antenna_select still waits for the lock");
+        LS_EQ_INT(ant_got.err, tv ? ESP_OK : ESP_ERR_TIMEOUT);
+        LS_EQ_INT(moved, tv ? 0 : -1);
+        LS_EQ_INT(ls_board_hw_antenna_is_external(), tv);
+    }
 }
 
 LS_CASE(parking_stops_receiver_and_preserves_state_on_reset_failure)

@@ -1,5 +1,33 @@
 # Tests and builds
 
+## Tab5 touch
+
+Run the controller and UI tests before sending a Tab5 build to a device owner.
+The ST7121 fixture keeps a pending press on the bus until the reader reaches
+the last of ten slots. It also exercises a failed read, a finger in slot
+nine, a quiet poll during a hold, and a diagnostic snapshot while a lift is
+waiting. The ST7123 fixture exercises a five-slot controller.
+
+```sh
+cmake -S bench -B bench/build
+cmake --build bench/build --target test_m5_tab5_touch test_touch_contacts test_tui_touch
+ctest --test-dir bench/build -R "^test_(m5_tab5_touch|touch_contacts|tui_touch)$" --output-on-failure
+```
+
+For one hardware check, capture USB-C output from startup. Leave the glass
+untouched for one heartbeat. With the screen awake, tap a visible app button,
+lift, then tap Back. Record which screens appeared and keep the next heartbeat.
+The boot line gives the controller firmware and slot count. The heartbeat's
+`st_down` and `st_up` count single-point transitions, `rest` counts contacts
+set aside, and `ui_taps` counts taps accepted by the UI. A press used to wake
+the display can increase the driver counters without adding a UI tap.
+
+If a tap misses, enter `tui touch` in the same USB-C session for the press,
+release and grid position. For raw data enter `panel touchraw 50`, hold a
+finger for a second and lift. This shows five seconds of sampler snapshots.
+Unchanged sequence numbers refer to the same snapshot. Both commands work
+on the running image.
+
 Run from the repository root with PowerShell 7, Python 3, CMake and a C/C++ compiler available.
 
 ```powershell
@@ -9,6 +37,13 @@ pwsh -NoProfile -File bench/verify.ps1 -Level full
 ```
 
 The host gate runs decoder and UI tests, C++ header checks and source guards. The smoke gate also builds T-Display-P4. The full gate builds every enabled configuration in `bench/configs.json`.
+
+A test whose recording, tool or simulator is not on the PC ends with exit code 77 and is counted apart:
+the last line reads "x passed, y skipped", and the skipped ones are named with what they miss. A test whose program
+is missing or no longer compiles is "not built" and fails the run, also when an old copy of it is there. A folder of
+your own is named in `test-inputs.txt` beside the checkout (or the file `LS_TEST_INPUTS` points to), one
+`NAME=path` a line, for example `LS_P25P2_CAPTURE=D:/recordings/p25p1andp2.bin`. Test files that no run
+starts stand in `bench/tests/unlisted.txt` with the reason.
 
 Use `-Filter pocsag` for harness case filtering, or `-TestRegex '^test_music_analysis$'`
 to select registered CTest names (including required fixtures). The latter reports

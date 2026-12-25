@@ -104,7 +104,7 @@ LS_CASE(a_survey_file_round_trips)
     for (int r = 0; r < 3; r++) {
         memset(&rows[r], 0, sizeof(rows[r]));
         rows[r].t_ms = 1000u * r; rows[r].utc_s = h.start_utc + r;
-        rows[r].lat = 43.2081234 + r * 1e-4; rows[r].lon = -71.5376543 - r * 1e-4;
+        rows[r].lat = 28.3036234 + r * 1e-4; rows[r].lon = -81.2893811 - r * 1e-4;
         rows[r].flags = LS_RFS_ROW_FIX; rows[r].pass = (uint16_t)(65534 + r); rows[r].occ = 0x15u >> r;
         for (int c = 0; c < 7; c++) { rows[r].level[c] = (int16_t)(-9000 + 37 * c - r); rows[r].floor[c] = (int16_t)(-10500 + c); }
         rows[r].level[3] = LS_RFS_NO_LEVEL;
@@ -177,7 +177,7 @@ static ls_rfs_row_t row_at(double lat, double lon, int16_t level0, uint32_t occ)
 LS_CASE(heat_bins_rows_into_square_cells)
 {
     ls_rfs_grid_reset(&g, 25, 2);
-    const double lat0 = 43.2, lon0 = -71.5;
+    const double lat0 = 28.2955, lon0 = -81.2583;
     const double dlat = 25.0 / 111132.0, dlon = 25.0 / (111132.0 * cos(lat0 * M_PI / 180));
     ls_rfs_row_t r = row_at(lat0 + 0.2 * dlat, lon0 + 0.2 * dlon, -6000, 1);
     const int a = ls_rfs_grid_add(&g, &r);
@@ -223,7 +223,7 @@ LS_CASE(a_full_grid_drops_new_places_and_says_so)
     ls_rfs_grid_reset(&g, 10, 1);
     int kept = 0;
     for (int i = 0; i < LS_RFS_CELLS + 20; i++) {
-        ls_rfs_row_t r = row_at(43.0 + (i / 40) * 15.0 / 111132.0, -71.0 + (i % 40) * 15.0 / 81000.0, -5000, 0);
+        ls_rfs_row_t r = row_at(28.0955 + (i / 40) * 15.0 / 111132.0, -80.8450 + (i % 40) * 15.0 / 98200.0, -5000, 0);
         if (ls_rfs_grid_add(&g, &r) >= 0) kept++;
     }
     LS_EQ_INT(g.count, LS_RFS_CELLS);
@@ -245,15 +245,15 @@ LS_CASE(export_writes_csv_and_geojson)
 {
     ls_rfs_header_t h;
     header(&h, 3);
-    ls_rfs_row_t r = row_at(43.25, -71.5, -6512, 1);
+    ls_rfs_row_t r = row_at(28.3455, -81.2583, -6512, 1);
     r.utc_s = 1790000001u; r.t_ms = 1500; r.flags = LS_RFS_ROW_FIX;
     char line[512];
     ls_rfs_csv_header(line, sizeof(line));
     LS_CHECK(!strncmp(line, "utc_s,t_ms,lat,lon,fix,channel", 30));
     ls_rfs_csv_line(&h, &r, 0, true, line, sizeof(line));
-    LS_EQ_STR(line, "1790000001,1500,43.2500000,-71.5000000,gps,0,C0,152000000,12500,-65.12,-100.00,1\n");
+    LS_EQ_STR(line, "1790000001,1500,28.3455000,-81.2583000,gps,0,C0,152000000,12500,-65.12,-100.00,1\n");
     ls_rfs_csv_line(&h, &r, 2, false, line, sizeof(line));
-    LS_EQ_STR(line, "1790000001,1500,43.2500000,-71.5000000,gps,2,C2,152050000,12500,,,0\n");
+    LS_EQ_STR(line, "1790000001,1500,28.3455000,-81.2583000,gps,2,C2,152050000,12500,,,0\n");
 
     static char doc[4096];
     int n = ls_rfs_geojson_begin(&h, doc, sizeof(doc));
@@ -262,7 +262,7 @@ LS_CASE(export_writes_csv_and_geojson)
     n += ls_rfs_geojson_feature(&h, &r, false, doc + n, sizeof(doc) - n);
     n += ls_rfs_geojson_end(doc + n, sizeof(doc) - n);
     LS_CHECK(strstr(doc, "\"type\":\"FeatureCollection\"") != NULL);
-    LS_CHECK(strstr(doc, "\"coordinates\":[-71.5000000,43.2500000]") != NULL);
+    LS_CHECK(strstr(doc, "\"coordinates\":[-81.2583000,28.3455000]") != NULL);
     LS_CHECK(strstr(doc, "\"level_db\":[-65.12,-95.00,null]") != NULL);
     LS_CHECK(strstr(doc, "\"occupied\":[1,0,0]") != NULL);
     LS_CHECK(strstr(doc, "\"fix\":\"sim\"") != NULL);

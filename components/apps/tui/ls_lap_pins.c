@@ -5,6 +5,7 @@
 #include "ls_lap_pins.h"
 #include "ls_lap_context.h"
 #include "ls_board.h"
+#include "esp_timer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,10 @@
 /* The ADC driver is 5.6 KB the universal image does not have room for; there
    this file is a firmware module (modules.json "pins") and can only call
    what the image already links, so lap_pin_adc answers LAP_PIN_ENOTSUP. */
-#if !(defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES)
+#if defined(CONFIG_LS_APP_MODULES) && CONFIG_LS_APP_MODULES && __has_include("ls_mod_config.h")
+#include "ls_mod_config.h"
+#endif
+#ifndef LS_MOD_HAS_PINS
 #define UPIN_ADC 1
 #include "esp_adc/adc_oneshot.h"
 #endif
@@ -286,6 +290,14 @@ int ls_upin_test_level(int g, int level, int pull)
 #else
     /* the simulator: an output reads back what it drives, an input its pull */
     if (g < 0) return LAP_PIN_EINVAL;
+    if (level < 0 && getenv("LSSIM_PINS")) {
+        /* wires to look at: a button on 26, data on 32, a slow square on 53 */
+        static uint32_t n;
+        const uint32_t s = (uint32_t)(esp_timer_get_time() / 50000);
+        if (g == 26) return s % 40 < 34;
+        if (g == 32) return s % 23 < 9 ? (n = n * 1103515245u + 12345u) >> 30 & 1 : 1;
+        if (g == 53) return s / 10 & 1;
+    }
     return level >= 0 ? level : pull == LAP_PIN_PULLUP;
 #endif
 }

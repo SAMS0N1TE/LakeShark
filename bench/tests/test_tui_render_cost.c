@@ -23,6 +23,7 @@
 #define NATIVE_W 568
 #define NATIVE_H 1232
 
+void ls_slide_want(int side) { (void)side; }          /* the slide sheets, not linked here */
 static uint16_t g_fb[NATIVE_W * NATIVE_H];
 static bool g_cells_only;
 
@@ -55,6 +56,7 @@ static int s_phase;
 
 #define BINS 120
 
+static uint32_t s_period_ms;      /* what the feed says of itself; 0 is a live receiver */
 static void feed_row(void)
 {
     ls_wf_claim(LS_WF_OWNER_P25, "P25");
@@ -71,6 +73,7 @@ static void feed_row(void)
         .top_db = -20.0f,
         .live = true,
         .note = NULL,
+        .period_ms = s_period_ms,
     };
     ls_wf_push(LS_WF_OWNER_P25, bins, BINS, &f);
 }
@@ -297,6 +300,8 @@ LS_CASE(bottom_controls_do_not_accept_taps_in_rounded_corners)
 /* The radio panel shows system volume; this screen test does not run audio. */
 int audio_volume_get(void) { return 60; }
 void audio_volume_preview(int v) { (void)v; }
+void audio_volume_set(int v) { (void)v; }
+bool audio_is_muted(void) { return false; }
 /* A slider drag on P25's GAIN moves the receiver through this. */
 void p25_request_gain(int tenths) { (void)tenths; }
 
@@ -309,6 +314,7 @@ void p25_request_gain(int tenths) { (void)tenths; }
 const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 LS_CASE(sweep_real_contacts_have_zero_settled_frame_cost) {
     ls_sweep_init();ls_sweep_clear();ls_sweep_defaults();ls_sweep_start(true);
@@ -341,6 +347,15 @@ LS_CASE(sweep_real_contacts_have_zero_settled_frame_cost) {
     ls_sweep_clear();
 }
 
+static bool sweep_loudest_title(const tui_surface *sf,tui_rect a,int y) {
+    static const char title[]=" LOUDEST ";
+    for(int x=a.x;x+9<=a.x+a.w;x++) {
+        int k=0;while(k<9 && sf->back[y*sf->w+x+k].ch==title[k]) k++;
+        if(k==9) return true;
+    }
+    return false;
+}
+
 LS_CASE(sweep_category_rows_history_and_hunt_heat_in_both_orientations) {
     int64_t saved=esp_timer_get_time();ls_shim_time_set(120000000);
     const uint8_t hues[]={TUI_YELLOW,TUI_MAGENTA,TUI_CYAN,TUI_GREEN,TUI_RED};
@@ -362,8 +377,11 @@ LS_CASE(sweep_category_rows_history_and_hunt_heat_in_both_orientations) {
                 for(int y=a.y;y<a.y+a.h;y++) for(int x=a.x;x<a.x+a.w-10;x++) {
                     int at=y*sf->w+x;
                     if(sf->back[at].ch!='C' || sf->back[at+8].ch!='-' || sf->back[at+9].ch!='0'+c) continue;
-                    found=true;
                     for(int k=0;k<10;k++) LS_EQ_INT(sf->back[at+k].attr, TUI_ATTR(hues[c]|TUI_BRIGHT,TUI_BLACK));
+                    /* The panel under a short list names the loudest contact
+                       in its top edge. That line is no row of the list. */
+                    if(sweep_loudest_title(sf,a,y)) {LS_EQ_INT(c,4);continue;}
+                    found=true;
                     /* Category spine in the same hue at the row's left edge. */
                     bool spine=false;
                     for(int k=a.x;k<x;k++) {
@@ -407,38 +425,64 @@ LS_CASE(sweep_category_rows_history_and_hunt_heat_in_both_orientations) {
     ls_sweep_clear();ls_shim_time_set(saved);
 }
 
-/* The same busiest page with the history in panel pixels, a row a frame and
-   the clock moving at the board's 40 ms cadence: the panel moves what it
-   shows, so a frame pushes the new rows' cells and the chrome that changed,
-   a fraction of the 1701 the cells cost. */
-LS_CASE(the_landscape_signal_page_in_pixels_pushes_a_fraction)
+/* The same busiest page with the history in panel pixels, from an empty
+   history to a full one, the clock moving at the board's 40 ms cadence. The
+   panel moves what it shows, so a frame pushes the new rows' cells and the
+   chrome that changed, a fraction of the 1701 the cells cost.
+
+   While the picture fills, the trace above it is up to half as tall again and
+   costs that much more, under the same limit. The few frames that hand rows
+   from the trace to the picture lay the page out afresh, about 2000 cells
+   each, so those are counted and not measured. */
+static void pixels_from_empty(int row_ms, uint32_t period_ms)
 {
+    enum { FRAME_MS = 40 };
     LS_CHECK(ls_tui_begin(1232, 568));
     ls_scr_p25.key(LS_TK_CHAR, '2');
     pin_grain(LS_WF_GRAIN_PIXEL);
+    ls_wf_claim(LS_WF_OWNER_NONE, NULL);        /* a change of owner clears the history */
+    s_period_ms = period_ms;
     tui_surface *sf = ls_tui_surface();
     int cols, rows;
     ls_tui_geometry(&cols, &rows, NULL, NULL);
     tui_rect area = { 1, 2, cols - 2, rows - 3 };
-    int worst = 0;
+    int filling = 0, settled = 0, layouts = 0, shown = -1, due = row_ms, after = 0;
     uint32_t serial0 = 0, serial = 0;
-    for (int i = 0; i < 60; i++) {
-        feed_row();
-        ls_shim_time_advance(40000);
+    for (int i = 0; after < 60 * row_ms / FRAME_MS; i++) {
+        for (due += FRAME_MS; due >= row_ms; due -= row_ms) feed_row();
+        ls_shim_time_advance(FRAME_MS * 1000);
         tui_frame_begin(sf);
         ls_scr_p25.draw(sf, area);
         const int cells = ls_tui_present();
-        if (i >= 10 && cells > worst) worst = cells;
+        ls_wf_stats_t st;
+        ls_wf_stats(&st);
+        const bool layout = st.rows != shown;
+        shown = st.rows;
+        if (st.hist_rows >= LS_WF_ROWS_MAX) after++;
         const uint16_t *src = NULL;
         LS_CHECK(ls_tui_image_now(NULL, &src, NULL, NULL, i == 10 ? &serial0 : &serial));
+        if (i < 10) continue;                   /* the page opening */
+        if (layout) layouts++;
+        else if (after < 2) filling = cells > filling ? cells : filling;
+        else settled = cells > settled ? cells : settled;
     }
-    printf("    landscape signal page in pixels: worst %d cells a frame\n", worst);
+    printf("    landscape signal page in pixels, a row in %d ms: worst %d cells a frame filling (%d layouts), %d settled\n",
+           row_ms, filling, layouts, settled);
     LS_CHECK_MSG(serial != serial0, "the pixel history did not move");
-    LS_CHECK_MSG(worst > 0 && worst < 600, "pushed %d cells a frame", worst);
+    LS_CHECK_MSG(settled > 0 && settled < 600, "pushed %d cells a frame", settled);
+    LS_CHECK_MSG(filling > 0 && filling < 600, "pushed %d cells a frame while filling", filling);
+    LS_CHECK_MSG(layouts > 0 && layouts <= 3, "laid out %d times while filling", layouts);
+    s_period_ms = 0;
     pin_grain(LS_WF_GRAIN_ASCII);
     ls_scr_p25.key(LS_TK_CHAR, '2'); /* SPECTRUM toggles: put it back */
     ls_tui_end();
 }
+LS_CASE(the_landscape_signal_page_in_pixels_pushes_a_fraction)
+{
+    pixels_from_empty(40, 0);           /* a receiver's own rows */
+    pixels_from_empty(1000, 1000);      /* a sweep's */
+}
+
 /* Virtual geometry remains available without a persistent pixel reservation. */
 LS_CASE(cells_only_panel_presents_and_samples_without_framebuffer)
 {

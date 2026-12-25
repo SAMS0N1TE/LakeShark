@@ -79,8 +79,8 @@ int p25sf_duid_slot(uint8_t duid);
 
 /* CONTROL CHANNELS FROM A P25 PROFILE (P25_PROFILE_FORMAT.md). Each
    control= line gives one, its Hz before any '|'. A comment that opens a
-   section, "# --- Manchester NH -- ... NAC 8A1 ---", names the site and the
-   NAC every control after it should carry; a comment "# 8A1 Manchester"
+   section, "# --- Lakeview -- ... NAC A51 ---", names the site and the
+   NAC every control after it should carry; a comment "# A51 Lakeview"
    does the same. A section header without a NAC clears it. */
 #define P25SF_LABEL 18
 typedef struct {

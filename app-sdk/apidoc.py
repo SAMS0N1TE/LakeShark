@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 
 SDK = Path(sys._MEIPASS) / "app-sdk" if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-HEADERS = ["lakeshark_app.h", "lakeshark_ui.h", "lap_canvas.h", "lap3d.h"]
+FIRST = ["lakeshark_app.h", "lakeshark_ui.h", "lap_canvas.h", "lap3d.h"]
+# Every public header, so what a newer API adds is offered without touching this file.
+HEADERS = FIRST + sorted(p.name for p in (SDK / "include").glob("*.h") if p.name not in FIRST)
 PREFIX = re.compile(r"\b(lap_|l3_|lc_|l3v\b)")
 DECL = re.compile(r"^\s*(?:static\s+inline\s+)?(?:const\s+)?[A-Za-z_][\w\s\*]*?\b((?:lap|l3|lc)[a-z0-9_]*|l3v)\s*\(")
 
@@ -81,7 +83,7 @@ def parse(path):
         m = re.match(r"#define\s+((?:LAP|L3|LC)_[A-Z0-9_]+)(\([^)]*\))?\s*(.*)$", s)
         if m:
             name, args, value = m.group(1), m.group(2) or "", _strip_comments(m.group(3)).strip()
-            if not name.endswith("_H") and name not in ("LAP_API_21", "LAP_API_22"):
+            if not name.endswith("_H") and not re.fullmatch(r"LAP_API_\d+", name):
                 add(name, "macro", name + args + ("  " + value if value and len(value) < 60 and not args else ""),
                     trailing or doc_above)
             i += 1
@@ -107,7 +109,9 @@ def parse(path):
                 stmt += " " + lines[j].strip()
             sig = re.split(r"[;{]", _strip_comments(stmt), maxsplit=1)[0]
             sig = re.sub(r"\s+", " ", sig.replace("static inline ", "")).strip()
-            m2 = re.search(r"/\*(.*?)\*/", stmt)
+            bare = re.sub(r"/\*.*?\*/", lambda c: " " * len(c[0]), stmt)
+            bare = bare.split("{", 1)[0]
+            m2 = re.search(r"/\*(.*?)\*/", stmt[bare.rfind(")") + 1:])          # one by a parameter is about that
             add(m.group(1), "function", sig, (m2.group(1).strip() if m2 else "") or doc_above)
             i = j + 1
             continue
@@ -115,13 +119,49 @@ def parse(path):
     return out
 
 
+def _told(name, src, comments):
+    """What a header says about a call that has no comment of its own: the paragraph
+    that opens with its name ("lap_cell_start: a band by ..."), else the first that
+    names it, else what stands over the group of calls it is in. comments is every
+    comment of src as (start, text)."""
+    word, best = re.compile(r"\b%s\b" % name), None
+    first = lambda c: src[src.rfind("\n", 0, c[0]) + 1:c[0]].strip() != ""      # beside a constant or a field: last
+    for _, whole in sorted(comments, key=first):
+        if name not in whole or not word.search(whole):
+            continue
+        for para in re.split(r"\n[ \t*]*\n", whole):
+            if not word.search(para):
+                continue
+            text = re.sub(r"^-+ .*? -+\s*", "", _clean("/*" + para.strip().removeprefix("/*").removesuffix("*/") + "*/"))
+            own = re.search(r"(?:^|[.;] )(?:\w+, )*%s(?:\([^)]*\))?(?:,? (?:and )?\w+)*:" % name, text)
+            if own:
+                return text[own.start():].lstrip(".; ")
+            if re.match(r"%s(?:\([^)]*\))? [a-z]" % name, text):
+                return text
+            best = best or text
+    if best:
+        return best
+    decl = re.search(r"(?m)^(?![ \t]*(?:\*|/\*))[^\n]*\b%s\s*\(" % name, src)
+    at = decl.start() if decl else 0
+    part = max(src.rfind("\n/* ----", 0, at), 0)          # not from another part of the header
+    over = [c for k, c in comments if part <= k < at and "\n" in c and (k == 0 or src[k - 1] == "\n")]
+    return re.sub(r"^-+ .*? -{3,}\s*", "", _clean(over[-1])) if over else ""
+
+
 def entries():
     out = []
     for h in HEADERS:
         p = SDK / "include" / h
         if p.exists():
-            out += parse(p)
+            part, src = parse(p), p.read_text(encoding="utf-8")
+            comments = [(m.start(), m.group(0)) for m in re.finditer(r"/\*.*?\*/", src, re.S)]
+            for e in part:
+                if e["kind"] == "function" and not e["doc"]:
+                    e["doc"] = _told(e["name"], src, comments)
+            out += part
     for p in sorted((SDK / "lib").glob("*.h")):
+        if p.stem.endswith("_private"):          # one library file talking to another
+            continue
         for entry in parse(p):
             entry["library"] = True
             entry["doc"] += " Pure SDK library (lib/%s); compiled into the app, no firmware export." % p.name
@@ -138,6 +178,30 @@ def readme_sections():
     for p in parts[1:]:
         title, _, body = p.partition("\n")
         out.append({"title": title.strip(), "markdown": body})
+    return out
+
+
+def programs():
+    """docs/CALLS.md: {call: {"note", "code", "shows", "app"}}, `app` being the whole main.c."""
+    p = SDK / "docs" / "CALLS.md"
+    if not p.exists():
+        return {}
+    text = p.read_text(encoding="utf-8")
+    frame = re.search(r"```text\n(.*?)```", text, re.S)
+    if not frame:
+        return {}
+    head, tail = frame[1].split("LAP_APP(", 1)
+    out = {}
+    for part in re.split(r"(?m)^### ", text)[1:]:
+        names, _, body = part.partition("\n")
+        code = re.search(r"```c\n(.*?)```", body, re.S)
+        if not code:
+            continue
+        shows = re.search(r"\*\*Shows\*\* `([^`]*)`", body)
+        for name in names.split(", "):
+            out[name.strip()] = {"note": " ".join(body[:code.start()].split()), "code": code[1],
+                                 "shows": shows[1] if shows else "",
+                                 "app": head.rstrip() + "\n\n" + code[1].rstrip() + "\n\nLAP_APP(" + tail}
     return out
 
 

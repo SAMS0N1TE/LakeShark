@@ -20,7 +20,7 @@ LS_CASE(a_typed_channel_tunes_to_the_hz_it_names)
     static const struct { float mhz; uint32_t hz; } T[] = {
         { 851.0125f, 851012500u },     /* 800 MHz trunking  */
         { 935.0125f, 935012500u },     /* 900 MHz trunking  */
-        { 154.785f,  154785000u },     /* VHF conventional  */
+        { 155.0025f, 155002500u },     /* VHF conventional  */
         { 462.5625f, 462562500u },     /* UHF, 12.5k raster */
         { 769.40625f, 769406250u },    /* 700 MHz, 6.25k    */
         { 162.55f,   162550000u },     /* NOAA weather      */

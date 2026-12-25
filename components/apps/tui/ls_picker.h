@@ -57,6 +57,8 @@ int  ls_picker_current(void);
 /* Say something else beside the row added at `index`, for a list whose
    values change while it is up. */
 void ls_picker_set_detail(int index, const char *detail);
+/* The row added at `index` cannot be used now: a square face dims it. */
+void ls_picker_off(int index, bool off);
 
 /* For a list opened from another list: a BACK button beside CLOSE, and ESC
    (or BACKSPACE with nothing typed) goes back instead of shutting. The list
@@ -74,6 +76,7 @@ void ls_picker_navigation(void (*navigate)(int index, int dir));
 void ls_picker_keep_open(void);
 void ls_picker_close(void);
 bool ls_picker_active(void);
+void ls_picker_forget(void);   /* closed: lets go of the last owner's functions */
 /* Whether the list up now is the one opened with `on_done`. */
 bool ls_picker_is(ls_picker_done_t on_done);
 

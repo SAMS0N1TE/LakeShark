@@ -20,3 +20,7 @@ CONFIG_LS_NANO_RAM_BUDGET=y
 CONFIG_ETH_DMA_BUFFER_SIZE=512
 CONFIG_ETH_DMA_RX_BUFFER_NUM=6
 CONFIG_ETH_DMA_TX_BUFFER_NUM=4
+
+# The desktop has every app: compiled in, the image passes 9 MB. The apps in
+# modules.json go to the internal app storage, as on the T-Display.
+CONFIG_LS_APP_MODULES=y

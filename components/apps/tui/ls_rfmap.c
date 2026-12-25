@@ -14,7 +14,7 @@
 #include "ls_tui_ui.h"
 #include "ls_textpack.h"
 
-#define M_PER_DEG_LAT 111132.0
+
 
 uint8_t ls_rfmap_hue(int step)
 {
@@ -33,21 +33,8 @@ int ls_rfmap_step(float v, float lo, float hi)
 
 /* The colour scale: the data's own span, never less than 12 dB so a quiet
    band is not stretched into false contrast. Busy percent is always 0..100. */
-static bool scale(const ls_rfs_grid_t *g, int ch, ls_rfs_metric_t m, float *lo, float *hi)
-{
-    if (!ls_rfs_grid_range(g, ch, m, lo, hi)) return false;
-    if (m == LS_RFS_OCC) { *lo = 0; *hi = 100; return true; }
-    if (*hi - *lo < 12) *lo = *hi - 12;
-    return true;
-}
-
-bool ls_rfmap_has_heat(void)
-{
-    const ls_rfs_grid_t *g = ls_rfs_grid_lock();
-    const bool any = g->count > 0;
-    ls_rfs_grid_unlock();
-    return any;
-}
+EXT_RAM_BSS_ATTR static ls_rfs_heat_t heat_view;
+bool ls_rfmap_has_heat(void) { return heat_view.track || heat_view.count; }
 
 bool ls_rfmap_has_fox(void) { return ls_fox_count() > 0; }
 
@@ -72,22 +59,19 @@ void ls_rfmap_extra(const ls_rfmap_frame_t *f) { if (f && f->dot && s_extra) s_e
 void ls_rfmap_heat(const ls_rfmap_frame_t *f)
 {
     if (!f || !f->dot) return;
-    int ch; ls_rfs_metric_t m;
-    ls_rfs_shown(&ch, &m);
-    EXT_RAM_BSS_ATTR static double tlat[LS_RFS_TRACK], tlon[LS_RFS_TRACK];
-    const ls_rfs_grid_t *g = ls_rfs_grid_lock();
-    float lo = 0, hi = 0;
-    if (g->count && scale(g, ch, m, &lo, &hi)) {
-        const double half_lat = g->cell_m / 2 / M_PER_DEG_LAT, half_lon = g->cell_m / 2 / g->m_per_deg_lon;
+    ls_rfs_heat_t *g = &heat_view;
+    ls_rfs_heat_snapshot(g);
+    if (g->count) {
+        if (g->metric == LS_RFS_OCC) { g->lo = 0; g->hi = 100; }
+        else if (g->hi - g->lo < 12) g->lo = g->hi - 12;
+        const double half_lat = g->dy / 2, half_lon = g->dx / 2;
         for (int i = 0; i < g->count; i++) {
-            float v;
-            if (!ls_rfs_grid_value(g, i, ch, m, &v)) continue;
-            double clat, clon;
-            ls_rfs_grid_centre(g, i, &clat, &clon);
+            const double clat = g->lat0 + (g->cell[i].y + 0.5) * g->dy;
+            const double clon = g->lon0 + (g->cell[i].x + 0.5) * g->dx;
             int x0, y0, x1, y1;
             if (!f->dot(clat + half_lat, clon - half_lon, &x0, &y0) || !f->dot(clat - half_lat, clon + half_lon, &x1, &y1)) continue;
             if (x1 < 0 || y1 < 0 || x0 >= f->w || y0 >= f->h) continue;
-            const int step = ls_rfmap_step(v, lo, hi);
+            const int step = ls_rfmap_step(g->cell[i].value, g->lo, g->hi);
             const uint8_t at = TUI_ATTR(ls_rfmap_hue(step), TUI_BLACK);
             if (x1 - x0 < 2 && y1 - y0 < 2) { ls_ink_dot((x0 + x1) / 2, (y0 + y1) / 2, at, 2); continue; }
             if (x0 < 0) x0 = 0;
@@ -102,13 +86,12 @@ void ls_rfmap_heat(const ls_rfmap_frame_t *f)
                     if (stipple(x / stride, y / stride, step)) ls_ink_dot(x, y, at, 2);
         }
     }
-    const int n = ls_rfs_track(tlat, tlon, LS_RFS_TRACK);
-    ls_rfs_grid_unlock();
+    const int n = g->track;
     int px = 0, py = 0; bool have = false;
     const uint8_t trail = TUI_ATTR(TUI_MAGENTA, TUI_BLACK);
     for (int i = 0; i < n; i++) {
         int x, y;
-        if (!f->dot(tlat[i], tlon[i], &x, &y)) { have = false; continue; }
+        if (!f->dot(g->lat[i], g->lon[i], &x, &y)) { have = false; continue; }
         if (have && (px != x || py != y)) ls_ink_line(px, py, x, y, trail, 1, 2);
         px = x; py = y; have = true;
     }
@@ -126,7 +109,7 @@ void ls_rfmap_fox(const ls_rfmap_frame_t *f)
         const ls_df_bearing_t *b = &h.b[i];
         double reach = 3000;
         if (have) {
-            const double d = hypot((fix.lat - b->lat) * M_PER_DEG_LAT, (fix.lon - b->lon) * M_PER_DEG_LAT * cos(b->lat * M_PI / 180));
+            const double d = hypot((fix.lat - b->lat) * LS_RFS_M_PER_DEG_LAT, (fix.lon - b->lon) * LS_RFS_M_PER_DEG_LAT * cos(b->lat * M_PI / 180));
             reach = d * 1.6 > 300 ? d * 1.6 : 300;
         }
         double lat2, lon2;
@@ -144,7 +127,7 @@ void ls_rfmap_fox(const ls_rfmap_frame_t *f)
     /* Two sigma: about nine fixes in ten land inside. */
     const uint8_t red = TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK);
     const double a = 2 * fix.major_m, bb = 2 * fix.minor_m, t = fix.major_deg * M_PI / 180;
-    const double mlon = M_PER_DEG_LAT * cos(fix.lat * M_PI / 180);
+    const double mlon = LS_RFS_M_PER_DEG_LAT * cos(fix.lat * M_PI / 180);
     int fx = 0, fy = 0, px = 0, py = 0;
     bool prev = false;
     for (int k = 0; k <= 48; k++) {
@@ -152,7 +135,7 @@ void ls_rfmap_fox(const ls_rfmap_frame_t *f)
         /* Major axis along bearing t (east sin t, north cos t), minor at t + 90. */
         const double e = p * sin(t) + q * cos(t), n = p * cos(t) - q * sin(t);
         int x, y;
-        if (!f->dot(fix.lat + n / M_PER_DEG_LAT, fix.lon + e / mlon, &x, &y)) { prev = false; continue; }
+        if (!f->dot(fix.lat + n / LS_RFS_M_PER_DEG_LAT, fix.lon + e / mlon, &x, &y)) { prev = false; continue; }
         if (prev) ls_ink_line(px, py, x, y, red, 4, 1);
         px = x; py = y; prev = true;
     }
@@ -177,15 +160,11 @@ tui_rect ls_rfmap_legend(tui_surface *sf, tui_rect body, bool heat, bool fox)
         row++;
     }
     if (heat) {
-        EXT_RAM_BSS_ATTR static ls_rfs_view_t v;
-        ls_rfs_view(&v);
-        int ch; ls_rfs_metric_t m; ls_rfs_shown(&ch, &m);
-        float lo = 0, hi = 0;
-        const ls_rfs_grid_t *g = ls_rfs_grid_lock();
-        const bool any = scale(g, ch, m, &lo, &hi);
-        ls_rfs_grid_unlock();
+        const ls_rfs_metric_t m = heat_view.metric;
+        const float lo = heat_view.lo, hi = heat_view.hi;
+        const bool any = heat_view.count > 0;
         for (int x = 0; x < w; x++) { tui_put_char(sf, body, body.x + x, row, ' ', ink); tui_put_char(sf, body, body.x + x, row + 1, ' ', ink); }
-        snprintf(line, sizeof(line), "RF HEAT %.8s %s", ch >= 0 && ch < v.nch ? v.ch[ch].label : "ALL", ls_rfs_metric_name(m));
+        snprintf(line, sizeof(line), "RF HEAT %.8s %s", heat_view.label, ls_rfs_metric_name(m));
         tui_put_str(sf, body, body.x, row, line, TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK));
         tui_put_str(sf, body, body.x + w - 5, row, "[CH]", TUI_ATTR(TUI_BLACK, TUI_CYAN));
         row++;
@@ -194,7 +173,7 @@ tui_rect ls_rfmap_legend(tui_surface *sf, tui_rect body, bool heat, bool fox)
             snprintf(line, sizeof(line), "%.0f ", lo);
             tui_put_str(sf, body, x, row, line, dim); x += (int)strlen(line);
             for (int s = 0; s < 5; s++) { tui_put_char(sf, body, x++, row, ls_rfmap_glyph(s), TUI_ATTR(ls_rfmap_hue(s), TUI_BLACK)); x++; }
-            snprintf(line, sizeof(line), "%.0f %s", hi, m == LS_RFS_OCC ? "%" : m == LS_RFS_OVER ? "dB" : v.unit);
+            snprintf(line, sizeof(line), "%.0f %s", hi, m == LS_RFS_OCC ? "%" : m == LS_RFS_OVER ? "dB" : heat_view.unit);
             tui_put_str(sf, body, x, row, line, dim);
         } else tui_put_str(sf, body, body.x, row, "no rows for this channel", dim);
         row++;

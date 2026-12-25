@@ -35,7 +35,7 @@ static inline bool fm_lr_mode(int mode) {
 }
 static inline bool fm_lr_supported(uint32_t hz, int mode) {
     /* The LR2021's measured receive range (LS_LORA_RX_EXT_*, ls_lora.h). */
-    return fm_lr_mode(mode) && hz >= 104000000u && hz <= 2740000000u;
+    return fm_lr_mode(mode) && hz >= 84000000u && hz <= 2740000000u;
 }
 void fm_lr_reset(fm_lr_dsp_t *s);
 void fm_lr_init(fm_lr_dsp_t *s, unsigned channel_hz);

@@ -20,7 +20,7 @@ maps = out / "maps"
 maps.mkdir(parents=True, exist_ok=True)
 for name in ("fetch.ctile", "fetch.ctile.part"):
     (maps / name).unlink(missing_ok=True)
-data = (root / "data/franklin_mini.ctile").read_bytes()
+data = (root / "data/sample_mini.ctile").read_bytes()
 (maps / "valid.ctile").write_bytes(data)
 (maps / "bad.ctile").write_bytes(b"invalid!" + data[8:])
 (maps / "truncated.ctile").write_bytes(data[:-1])
@@ -28,9 +28,9 @@ bad_bbox = bytearray(data)
 bad_bbox[16:20] = (900000000).to_bytes(4, "little", signed=True)
 (maps / "bbox.ctile").write_bytes(bad_bbox)
 (maps / "ignore.txt").write_bytes(b"ignored")
-region = Path(os.getenv("CARTOCORE_REGION", engine / "data/central_nh_compact.ctile"))
+region = Path(os.getenv("CARTOCORE_REGION", engine / "data/state_compact.ctile"))
 if not region.exists() and not os.getenv("CARTOCORE_REGION"):
-    region = engine / "data/franklin_compact.ctile"
+    region = engine / "data/town_compact.ctile"
 if not region.exists() and not os.getenv("CARTOCORE_REGION"):
     # Standalone public bench: real v7 decoding at every streaming-test zoom,
     # using upstream's deterministic geometry/label/terrain fixture, no map download.
@@ -45,8 +45,8 @@ if not region.exists() and not os.getenv("CARTOCORE_REGION"):
         # Cover the host viewport and make this larger than the embedded map,
         # exercising default SD selection and bounded streaming residency.
         scale = 1 << zoom
-        cx = int((-71.6473 + 180) / 360 * scale)
-        cy = int((1 - math.asinh(math.tan(math.radians(43.4445))) / math.pi) / 2 * scale)
+        cx = int((-73.7567 + 180) / 360 * scale)
+        cy = int((1 - math.asinh(math.tan(math.radians(40.9047))) / math.pi) / 2 * scale)
         entries.extend((zoom, x, y) for x in range(cx - 12, cx + 13)
                        for y in range(cy - 12, cy + 13))
     struct.pack_into('<I', header, 32, len(entries))
@@ -59,7 +59,7 @@ if not region.exists() and not os.getenv("CARTOCORE_REGION"):
     region = fixture / "streaming.ctile"
     region.write_bytes(header + directory + tile * len(entries))
     print("Using deterministic v7 streaming fixture (zooms 10..15)")
-shutil.copyfile(region, maps / "central_nh_compact.ctile")
+shutil.copyfile(region, maps / "state_compact.ctile")
 source = (root / "components/apps/tui/ls_cartocore.c").read_text()
 loader = source[source.index('#define MAP_DIR'):source.index('#include "ls_cells_worker.h"')] + source[source.index('static int goto_view('):source.index('/* Detached downloads')]
 projection = source[source.index('static int open_map('):source.index('static int cmp_double(')]
@@ -113,7 +113,7 @@ static bool map_owned,map_prepared,source_refreshing;
 static bool cells_file_current(uint32_t id,const char *p) { (void)id;(void)p;return true; }
 static int publish_locked(const char *,const char *,bool,const char *);
 static bool recover_maps(void);
-static double centre_lat=43.4445,centre_lon=-71.6473;
+static double centre_lat=40.9047,centre_lon=-73.7567;
 static const uint8_t *mini_start,*mini_end;
 typedef struct { int cols,rows; unsigned z; int64_t left,top; } render_state;
 static render_state *shown;
@@ -173,12 +173,12 @@ main = r'''
 #undef unlink
 #undef rename
 int main(void) {
-    FILE *f=fopen("data/franklin_mini.ctile","rb"); assert(f);
+    FILE *f=fopen("data/sample_mini.ctile","rb"); assert(f);
     fseek(f,0,SEEK_END); size_t size=ftell(f); rewind(f);
     uint8_t *embedded=malloc(size); assert(fread(embedded,1,size,f)==size); fclose(f);
     mini_start=embedded; mini_end=embedded+size;
     assert(!prepare_source(0,0)); /* Fresh NVS, outside mini: largest valid SD map. */
-    assert(sd_map && strstr(saved.path,"central_nh_compact.ctile"));
+    assert(sd_map && strstr(saved.path,"state_compact.ctile"));
     assert(!nvs_calls && atomic_load(&saved_dirty)); /* actual select_map -> save_view */
     flush_saved();assert(nvs_calls>0 && dispatches && !allow_nvs);
     close_hidden();saved.path[0]=0;saved_valid=false;
@@ -233,8 +233,8 @@ int main(void) {
     assert(centre_lat==43 && centre_lon== -71 && shown->left==left && shown->top==top);
     assert(!select_map("embedded")); assert(!sd_map && !shown && !view && !live_allocations);
     assert(!atomic_load(&view_active) && open_map(&map) && map.bytes.data==embedded);
-    assert(centre_lat==43.4445 && centre_lon== -71.6473);
-    assert(!select_map("central_nh_compact.ctile")); struct stat compact_st; assert(!stat(host_path("/sdcard/maps/central_nh_compact.ctile"),&compact_st));
+    assert(centre_lat==40.9047 && centre_lon== -73.7567);
+    assert(!select_map("state_compact.ctile")); struct stat compact_st; assert(!stat(host_path("/sdcard/maps/state_compact.ctile"),&compact_st));
     assert(sd_map_size==(size_t)compact_st.st_size);
     assert(sd_map->source.resident);
     /* v7 decodes directly from the reader; older formats stage whole blobs. */
@@ -252,7 +252,7 @@ int main(void) {
     cc_arena_init(&arena,arena_storage,2*1024*1024);
     assert(cc_renderer_init(&renderer,&arena,240,67,cells));
     assert(cc_decoded_cache_init(&cache,cache_storage,2*1024*1024)); renderer.decoded_cache=&cache; renderer.colors16=1;
-    centre_lat=43.4445; centre_lon=-71.6473;
+    centre_lat=40.9047; centre_lon=-73.7567;
     for(unsigned z=10;z<=15;z++) {
         cc_renderer_invalidate(&renderer); origin(240,67,z,&left,&top);
         assert(cc_render(&renderer,&map,z,left,top,CC_QUADRANT,1,cells));
@@ -260,7 +260,7 @@ int main(void) {
         cc_renderer_invalidate(&renderer);
         assert(cc_render(&renderer,&map,z,left,top,CC_QUADRANT,1,cells));
         assert(sd_map->source.blob_reads==reads);
-        printf("PASS central NH z%u arena_peak=%zu decoded=%zu warm reads=0\n",z,arena.peak,cache.used);
+        printf("PASS state map z%u arena_peak=%zu decoded=%zu warm reads=0\n",z,arena.peak,cache.used);
     }
     free(cells); free(cache_storage); free(arena_storage);
     assert(!select_map("embedded")); assert(!live_allocations);

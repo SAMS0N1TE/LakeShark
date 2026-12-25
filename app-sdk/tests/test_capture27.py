@@ -122,13 +122,13 @@ class Capture27(unittest.TestCase):
         self.assertIn('BLE 5',text)
         self.assertIn('SOURCES',text)                    # the source panel's title on its rule
         # the board's finger-sized keys: one row of four, labels in their middle
-        self.assertRegex(text,r'\| PAUSE \|.*\|FILTER \|.*\| STATS \|.*\| MENU')
+        self.assertRegex(text,r'\| PAUSE \|.*\| TALK .\|.*\| STATS \|.*\| MENU')
     def test_handheld_taps_open_detail_and_step(self):
-        # tap packet 11 twice for its tree, then NEXT on the key bar
-        text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:25,20:25,30:66'))
-        self.assertIn('Packet 12: EAPOL',text)
+        # tap packet 13 twice for its tree, then NEXT on the key bar
+        text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:17,20:17,30:66'))
+        self.assertIn('Packet 14: EAPOL',text)
         self.assertRegex(text,r'\| BACK .\| +\| PREV .\| +\| NEXT .\|')
-        self.assertIn('Key information: 0x010a',text)
+        self.assertIn('Key information: 0x030a',text)
     def test_handheld_menu_soft_key(self):
         text,_=self.run_tap('',landscape=False,frames=120,args=('-x','40:66'))
         self.assertIn('SOURCES AND DROPS',text)
@@ -138,7 +138,7 @@ class Capture27(unittest.TestCase):
         self.assertIn('5 of 35',text)
     def test_handheld_statistics_fit(self):
         text,_=self.run_tap('60:key=s;61:key=@right',landscape=False)
-        self.assertRegex(text,r' ENDPOINTS .*\n.* 2/7 ')   # the strip's middle key: name over n/7
+        self.assertRegex(text,r' ENDPOINTS .*\n.* 2/8 ')   # the strip's middle key: name over n/7
         self.assertIn('02:aa:00:00:00:01 WIFI',text)
         self.assertIn('TEST-LakeNet',text)
     def test_handheld_without_transport_says_how(self):
@@ -151,10 +151,22 @@ class Capture27(unittest.TestCase):
         self.assertIn('BLUETOOTH LE   RUNNING',text)
         self.assertIn('advertising channels 37, 38 and 39',text)
         self.assertIn('STORE (PSRAM)',text)
+    def test_talk_is_who_talks_to_whom(self):
+        """The tree adds up with what was heard, and the pair picked in it filters the list."""
+        for args in ((),('-l',)):
+            text,_=self.run_tap('100:key=y',landscape=False,frames=110,args=args)
+            m=re.search(r'(\d+) in pairs, (\d+) to all, (\d+) name no pair',text)
+            self.assertTrue(m,text)
+            self.assertIn('EVERYONE',text)
+            self.assertIn('THIS PAIR',text)
+            text,_=self.run_tap('100:key=y;104:key=@enter',landscape=False,frames=120,args=args)
+            self.assertRegex(text,r'Filter: (\S+ <-> \S+|addr == "02:)')   # its short name where the whole one has no room
+            listed,total=map(int,re.search(r'(\d+) of (\d+)',text).groups())
+            self.assertTrue(0<listed<=int(m[1]) and int(m[1])+int(m[2])+int(m[3])<=total,(m.groups(),listed,total))
     def test_handheld_link_in_use_says_how(self):
         text,_=self.run_tap('50:key=o;52:key=@enter;54:key=@down;55:key=@down;56:key=@enter',landscape=False,LAPSIM_CAPTURE_JOINED='1')
         self.assertIn('WIFI n/a 30',text)
-        self.assertIn('802.11: the board is on a Wi-Fi network; hopping',text)
+        self.assertIn('the board is on a Wi-Fi network; hopping',text)
         self.assertIn('Allow that under CAPTURE > ALLOW',text)
     def test_heavy_traffic_is_bounded_and_counted(self):
         """Ten thousand frames a second for three seconds: the store keeps its
@@ -435,19 +447,19 @@ class Capture27(unittest.TestCase):
         self.assertRegex(text,r' 12:00:0\d\.\d\d\d ')
         text,_=self.run_tap('60:key=t')
         self.assertIn('Delta',text)
-        text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:25,20:25'))
+        text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:17,20:17'))
         self.assertIn('Colouring rule: EAPOL (eapol)',text)
         self.assertIn('Arrival: 2026-10-23 12:00:0',text)
         self.assertIn('frame.len 146',text)
         # the handheld's third column: a tap on the heading
         text,_=self.run_tap('',landscape=False,frames=120,args=('-x','20:14,~3'))
-        self.assertRegex(text,r'No\. Proto +Time +dBm Info')
+        self.assertRegex(text,r'No\. Proto +Time +dBm')
     def test_statistics_like_wireshark(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
             path=Path(d)/'mixed.pcapng';mixed().save(path)
             more=dict(capture=path,landscape=False,frames=100,LAPSIM_CAPTURE_PACE='0')
             text,_=self.run_tap('80:key=s;81:key=@right;82:key=@right;83:key=@right',**more)
-            self.assertRegex(text,r' I/O GRAPH .*\n.* 4/7 ')
+            self.assertRegex(text,r' I/O GRAPH .*\n.* 4/8 ')
             self.assertIn('Packets a second, one dot 1 s',text)
             self.assertRegex(text,r'WIFI +262 packets +peak +68/s')
             self.assertRegex(text,r'BLE +47 packets')
@@ -469,7 +481,7 @@ class Capture27(unittest.TestCase):
         turn it into UP, ENTER or DOWN: no menu, no list, no detail may open."""
         for landscape in (False,True):
             spot='20:56' if not landscape else '60:22'
-            for name,before,stay in (('list','','Filter: (none)'),('detail','20:25,20:25,~3' if not landscape else '+m,@enter,~3','Packet '),
+            for name,before,stay in (('list','','Filter: (none)'),('detail','20:17,20:17,~3' if not landscape else '+m,@enter,~3','Packet '),
                                      ('statistics','+s,~3','Protocol'),('expert','+s,~3,+e,~3','Errors 0'),('sources','+i,~3','frames heard'),('help','+h,~3','TAP listens')):
                 if landscape and name=='detail':continue
                 steps=','.join(x for x in ('~30',before,spot,'~2',spot,'~2','3:40' if not landscape else '100:20','~3') if x)
@@ -480,9 +492,9 @@ class Capture27(unittest.TestCase):
         # The rule over the tree is nobody's: a tap there once fell through and the
         # board made it UP, which moved the tree's pick (seen here as the long
         # line above the picked one unfolding onto a second row).
-        text,_=self.run_tap('',landscape=False,frames=100,args=('-x','20:25,20:25,~3,20:25,~3,20:14,~3'))
+        text,_=self.run_tap('',landscape=False,frames=100,args=('-x','20:17,20:17,~3,20:25,~3,20:14,~3'))
         self.assertIn('source 02:aa:00:>',text)
-        self.assertIn('Packet 11: EAPOL',text)
+        self.assertIn('Packet 13: EAPOL',text)
         # an empty list too: nothing heard, nothing to open
         text,_=self.run_tap('',capture=None,landscape=False,frames=100,args=('-x','~30,20:40,~2,20:56,~3'))
         self.assertIsNone(MENU.search(text),text)

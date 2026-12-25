@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_rfs_run.h"
 #include "ls_rfsim.h"
 #include "ls_fox_run.h"
@@ -25,6 +26,7 @@
 #include "ls_mesh.h"
 #include "ls_radio_select.h"
 #include "ls_time.h"
+#include "geo/ls_geo.h"
 #include "lr_iq_spectrum.h"
 #include "lr_wf_session.h"
 #include "ls_textpack.h"
@@ -59,6 +61,7 @@ typedef enum { REQ_NONE, REQ_START, REQ_STOP, REQ_REPLAY, REQ_EXPORT, REQ_CLEAR 
 
 /* Shared: written under the lock. */
 EXT_RAM_BSS_ATTR static ls_rfs_grid_t s_grid;
+LS_PLAIN_STATIC(s_grid);
 EXT_RAM_BSS_ATTR static ls_rfs_view_t s_view;
 EXT_RAM_BSS_ATTR static ls_rfs_settings_t s_want;
 EXT_RAM_BSS_ATTR static double s_track_lat[LS_RFS_TRACK], s_track_lon[LS_RFS_TRACK];
@@ -271,6 +274,36 @@ void ls_rfs_show(int ch, ls_rfs_metric_t m)
     unlock();
 }
 void ls_rfs_shown(int *ch, ls_rfs_metric_t *m) { if (ch) *ch = s_show_ch; if (m) *m = s_show_m; }
+
+void ls_rfs_heat_snapshot(ls_rfs_heat_t *out)
+{
+    if (__atomic_load_n(&s_lock_once, __ATOMIC_ACQUIRE) != 2 || !xSemaphoreTake(s_lock, 0)) return;
+    const ls_rfs_grid_t *g = &s_grid;
+    if (out->serial != g->serial) {
+        out->serial = g->serial;
+        out->count = 0;
+        out->metric = s_show_m;
+        const int ch = s_show_ch;
+        snprintf(out->label, sizeof(out->label), "%.8s", ch >= 0 && ch < s_view.nch ? s_view.ch[ch].label : "ALL");
+        memcpy(out->unit, s_view.unit, sizeof(out->unit));
+        out->lat0 = g->lat0;
+        out->lon0 = g->lon0;
+        out->dy = g->cell_m / LS_RFS_M_PER_DEG_LAT;
+        out->dx = g->count ? g->cell_m / g->m_per_deg_lon : 0;
+        for (int i = 0; i < g->count; i++) {
+            float v;
+            if (!ls_rfs_grid_value(g, i, ch, s_show_m, &v)) continue;
+            const int n = out->count++;
+            out->cell[n].x = g->cell[i].ix;
+            out->cell[n].y = g->cell[i].iy;
+            out->cell[n].value = v;
+            if (!n || v < out->lo) out->lo = v;
+            if (!n || v > out->hi) out->hi = v;
+        }
+        out->track = ls_rfs_track(out->lat, out->lon, LS_RFS_TRACK);
+    }
+    unlock();
+}
 
 const ls_rfs_grid_t *ls_rfs_grid_lock(void) { lock(); return &s_grid; }
 void ls_rfs_grid_unlock(void) { unlock(); }
@@ -593,6 +626,10 @@ static void keep_row(void)
     float moved = 0;
     if (where) {
         row.lat = lat; row.lon = lon; row.flags = fl;
+        if(fl==LS_RF_WHERE_FIX && w.set.src!=LS_RFS_SRC_SIM)
+            for(int i=0;i<n;i++) if(isfinite(floor[i]))
+                ls_geo_feed(GEO_SERIES(unit_of(w.set.src)[2]=='F'?GEO_DBFS:GEO_SURVEY,
+                    w.set.src+16*w.set.wide,w.set.plan.ch[i].hz/100000),lat,lon,floor[i],GEO_RECEIVER);
         if (w.have_prev) moved = (float)ls_rfs_distance_m(w.prev_lat, w.prev_lon, lat, lon);
         if (moved > 500) moved = 0;                 /* a jump, not a walk */
         w.prev_lat = lat; w.prev_lon = lon; w.have_prev = true;

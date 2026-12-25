@@ -22,6 +22,7 @@ ls_lap_instance_t *ls_lap_instance_at(unsigned slot);
 /* Producer/worker binding: no callbacks or app pointers are enabled by this. */
 ls_lap_instance_t *ls_lap_instance_bind(ls_lap_instance_t *instance);
 ls_lap_instance_t *ls_lap_resource_owner(unsigned kind);
+int ls_lap_resource_slot(unsigned kind);        /* the slot of the app that has it, -1 for nobody */
 bool ls_lap_radio_control_allowed(void);
 bool ls_lap_instance_service_info(unsigned slot, lap_service_info_t *out);
 void *ls_lap_instance_service_context(unsigned slot);
@@ -49,10 +50,16 @@ const char *ls_lap_api_error(void);
 bool ls_lap_api_inside(void); /* on the screen task, inside an app callback */
 /* Inside draw(): the surface and the app's area (absolute cells), for the shared controls. */
 bool ls_lap_api_canvas(tui_surface **sf, tui_rect *area);
+void ls_lap_api_pictured(tui_rect cells);        /* this frame has a picture that lap_image did not draw; the first one without gives the cells back */
 /* A desk window: the row above the app's area that holds its keys as a
-   toolbar (false off the desk). The frame count, and the area the app draws
-   in (below that row), for the host's own hit tests. */
+   toolbar (false off the desk; the row has no height in the one frame after
+   an app shows menus and keys together for the first time). The frame count,
+   and the area the app draws in (below that row), for the host's own hit
+   tests. */
 bool ls_lap_api_desk_bar(tui_rect *bar);
+void ls_lap_api_desk_keys_drawn(void);
+/* The window's bar row, for the app's own menus (ls_lap_menu.c). */
+bool ls_lap_api_desk_menu_row(tui_rect *bar);
 uint32_t ls_lap_api_frame(void);
 tui_rect ls_lap_api_area(void);
 /* The loaded image, for ls_lap_api_owns; kept across begin/cleanup. */

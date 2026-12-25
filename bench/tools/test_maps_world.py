@@ -25,11 +25,11 @@ def main():
         sd = root / "maps"
         server = root / "server"
         (sd / "world/cells").mkdir(parents=True)
-        (server / "cells/8/77").mkdir(parents=True)
+        (server / "cells/8/75").mkdir(parents=True)
         overview = (fixture / "overview.ctile").read_bytes()
-        cell = (fixture / "8-77-93.ctile").read_bytes()
+        cell = (fixture / "8-75-96.ctile").read_bytes()
         record = dict(name="Grevenmacher", code="LU-G", country="LU", complete=True,
-                      bbox=[6.1, 49.4, 6.5, 49.8], cells=[[77, 93]], partial=[[77, 93]],
+                      bbox=[6.1, 49.4, 6.5, 49.8], cells=[[75, 96]], partial=[[75, 96]],
                       base_bytes=len(cell), detail_bytes=0, bytes=len(cell))
         manifest = dict(version=2, free_max_zoom=12,
                         countries={"BR": {"regions": ["BR-AC"]},
@@ -41,7 +41,7 @@ def main():
         catalog[:8] = b"CCMAPS2\0"
         struct.pack_into("<I", catalog, 8, 3)
         struct.pack_into("<I", catalog, 48, 128)
-        cid = 1 + 77 * 256 + 93
+        cid = 1 + 75 * 256 + 96
         for cell_id, data in [(0, overview), (cid, cell), (cid + 65536, cell)]:
             catalog.extend(struct.pack("<II32sII", cell_id, len(data), hashlib.sha256(data).digest(), 0, 1))
         for target in (sd / "world", server):
@@ -55,8 +55,8 @@ def main():
                 {"status": "paused", "now": [{"cc": "DE", "step": "build"}]}), encoding="utf8")
         (sd / "bad-world.json").write_text('{"version":2,"countries":{}}', encoding="utf8")
         (server / "cells/overview.ctile").write_bytes(overview)
-        (server / "cells/8/77/93.ctile").write_bytes(cell)
-        (server / "cells/8/77/93.detail.ctile").write_bytes(cell)
+        (server / "cells/8/75/96.ctile").write_bytes(cell)
+        (server / "cells/8/75/96.detail.ctile").write_bytes(cell)
         env = dict(os.environ, LSSIM_CARTO_DIR=str(sd), LSSIM_WORLD_SERVER="file://" + server.as_posix() + "/")
         output = root / "screen.bmp"
         result = run(exe, dict(env, LSSIM_WORLD_TEST="1", LSSIM_MAPS_TOKEN="fixture"), output)

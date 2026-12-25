@@ -501,9 +501,16 @@ static void art_draw(tui_surface *sf, tui_rect area, const ls_compass_scene_t *s
     /* Degrees round the outside of the bezel as solid chips of colour, one
        colour per quarter: a filled block reads far stronger than coloured
        strokes on this palette. */
+    tui_rect under = tui_rect_make(0, 0, 0, 0);         /* the chip nearest the pointer */
     if (v.rpx > 90)
         for (int deg = 30; deg < 360; deg += 30) {
             if (deg % 90 == 0) continue;
+            if (fabsf(fmodf(deg - sc->heading + 540.0f, 360.0f) - 180.0f) <= 15.0f) {
+                float px, py;
+                project(&v, (float)deg, BEZEL_OUT + 0.13f, H_BEZEL, &px, &py);
+                const int n = deg < 100 ? 4 : 5;
+                under = tui_rect_make((int)floorf(px / cw) - n / 2, (int)floorf(py / ch), n, 1);
+            }
             char t[8]; snprintf(t, sizeof(t), " %d ", deg);
             label(sf, area, &v, (float)deg, BEZEL_OUT + 0.13f, H_BEZEL, t,
                   sc->valid ? TUI_ATTR(TUI_BLACK, quarter_colour(deg)) : TUI_ATTR(TUI_BLACK | TUI_BRIGHT, TUI_BLACK));
@@ -518,7 +525,12 @@ static void art_draw(tui_surface *sf, tui_rect area, const ls_compass_scene_t *s
     {
         float px, py;
         project(&v, sc->heading, BEZEL_OUT + 0.08f, H_BEZEL, &px, &py);
-        tui_put_char(sf, area, area.x + (int)(px / cw), area.y + (int)(py / ch), 'v',
+        /* over a degree chip that has come round under it, never on its figures */
+        const int col = (int)(px / cw);
+        int row = (int)(py / ch);
+        if (under.w && col >= under.x && col < under.x + under.w && row >= under.y - 1 && row <= under.y + 1)
+            row = under.y ? under.y - 1 : 1;
+        tui_put_char(sf, area, area.x + col, area.y + row, 'v',
                      ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
     }
 }

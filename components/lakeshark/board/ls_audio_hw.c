@@ -106,6 +106,16 @@ uint32_t ls_audio_hw_starved(int64_t *first_us, int64_t *last_us)
     if (last_us) *last_us = s_tx_starved_last_us;
     return s_tx_starved;
 }
+/* What the microphone's DMA threw away: the driver keeps five buffers (80 ms at
+   16 kHz) and drops the oldest when nobody has read them. */
+static volatile uint32_t s_rx_lost;
+static IRAM_ATTR bool on_rx_lost(i2s_chan_handle_t h, i2s_event_data_t *ev, void *ctx)
+{
+    (void)h; (void)ctx;
+    s_rx_lost += ev->size;
+    return false;
+}
+uint32_t ls_audio_hw_read_lost(void) { return s_rx_lost; }
 /* The receive half. NULL on a board with no microphone declared, and
    on this one it was NULL for a different reason: nobody had asked for it. */
 static i2s_chan_handle_t s_rx;
@@ -172,6 +182,21 @@ static bool s_amp_on = true;
 #ifdef LS_BOARD_XL_AUDIO_PWR_EN
 #include "ls_xl9535.h"
 static void amp(bool on) { (void)ls_xl9535_out(LS_BOARD_XL_AUDIO_PWR_EN, on); s_amp_on = on; }
+#elif defined(LS_BOARD_PIO_SPK_EN)
+/* The Tab5's speaker amplifier enable is an expander line. */
+#include "ls_pio.h"
+#ifdef LS_BOARD_SPK_OFF_MUTED
+/* Its rail follows the system mute as well, and stays down from power-on
+   until audio_out applies the saved setting. */
+static bool s_amp_muted = true;
+#else
+#define s_amp_muted false
+#endif
+static void amp(bool on)
+{
+    (void)ls_pio_drive(LS_BOARD_PIO_SPK_EN, on && !s_amp_muted);
+    s_amp_on = on;
+}
 #else
 static void amp(bool on) { (void)on; }
 #endif
@@ -285,6 +310,8 @@ static esp_err_t hw_init(bool speaker_only)
            differently is how a capture ends up half a sample out. */
         err = i2s_channel_init_std_mode(s_rx, &cfg);
         if (err != ESP_OK) goto fail;
+        const i2s_event_callbacks_t rx_cbs = { .on_recv_q_ovf = on_rx_lost };
+        (void)i2s_channel_register_event_callback(s_rx, &rx_cbs, NULL);
         err = i2s_channel_enable(s_rx);
         if (err != ESP_OK) goto fail;
     }
@@ -300,6 +327,16 @@ static esp_err_t hw_init(bool speaker_only)
     s_gpio = audio_codec_new_gpio();
     err = ESP_ERR_NO_MEM;
     if (!s_data || !s_ctrl || !s_gpio) goto fail;
+#if defined(LS_BOARD_CODEC_ES8388)
+    /* ES8388: I2S slave, DAC only; amp() switches the amplifier. */
+    es8388_codec_cfg_t codec_cfg = {
+        .ctrl_if = s_ctrl, .gpio_if = s_gpio,
+        .codec_mode = s_rx ? ESP_CODEC_DEV_WORK_MODE_BOTH : ESP_CODEC_DEV_WORK_MODE_DAC,
+        .master_mode = false, .pa_pin = -1,
+        .hw_gain = { .pa_voltage = 5.0, .codec_dac_voltage = 3.3 },
+    };
+    s_codec = es8388_codec_new(&codec_cfg);
+#else
     es8311_codec_cfg_t codec_cfg = {
         .ctrl_if = s_ctrl, .gpio_if = s_gpio,
         /* BOTH when there is a microphone to listen to, so the
@@ -312,6 +349,7 @@ static esp_err_t hw_init(bool speaker_only)
         .hw_gain = { .pa_voltage = 3.3, .codec_dac_voltage = 3.3 },
     };
     s_codec = es8311_codec_new(&codec_cfg);
+#endif
     if (!s_codec) { err = ESP_FAIL; goto fail; }
     esp_codec_dev_cfg_t dev_cfg = {
         .dev_type = s_rx ? ESP_CODEC_DEV_TYPE_IN_OUT : ESP_CODEC_DEV_TYPE_OUT,
@@ -376,6 +414,17 @@ static esp_err_t hw_read(void *data, size_t len, size_t *got)
     return ESP_OK;
 }
 
+/* Past the codec layer, which has no way to ask without waiting. */
+static esp_err_t hw_read_waiting(void *data, size_t len, size_t *got)
+{
+    if (!got) return ESP_ERR_INVALID_ARG;
+    *got = 0;
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    if (!s_rx)  return ESP_ERR_NOT_SUPPORTED;
+    esp_err_t err = i2s_channel_read(s_rx, data, len, got, 0);
+    return err == ESP_ERR_TIMEOUT ? ESP_OK : err;       /* less than asked for is the usual answer */
+}
+
 /* Microphone gain in dB. The ES8311's PGA runs 0 to 42 dB in 6 dB steps; an
    electret into a handheld wants most of it. */
 static esp_err_t hw_in_gain(float db)
@@ -398,6 +447,11 @@ static esp_err_t hw_volume(int volume, int *actual)
        The default curve is -50..0 dB and this board's hw_gain is zero:
        register 191 is 0 dB, matching LilyGO's SetDacVolume(191). No boost.
        Without readback, a failed write can leave 15% audible while UI says 100. */
+#if defined(LS_BOARD_CODEC_ES8388)
+    /* No ES8311 register to read back on this codec. */
+    if (actual) *actual = volume;
+    return ESP_OK;
+#endif
     int reg = -1;
     int expected = volume == 0 ? 0 : 91 + volume;
     if (!s_codec->get_reg ||
@@ -411,6 +465,14 @@ static esp_err_t hw_mute(bool mute)
 {
     if (!s_dev) return ESP_ERR_INVALID_STATE;
     s_out_mute = mute;
+#ifdef LS_BOARD_SPK_OFF_MUTED
+    if (mute != s_amp_muted) {
+        if (!s_parked) dac_mute(true);         /* the rail moves with the DAC quiet */
+        s_amp_muted = mute;
+        if (s_amp_on) amp(true);
+        if (!s_parked) vTaskDelay(pdMS_TO_TICKS(DAC_MUTE_MS));
+    }
+#endif
     if (s_parked) return ESP_OK;   /* applied by the unpark */
     return esp_codec_dev_set_out_mute(s_dev, mute) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
@@ -485,7 +547,7 @@ esp_err_t ls_audio_hw_write(void *data, size_t len, size_t *written, uint32_t ti
     data_unlock(s_tx_lock);
     return err;
 }
-esp_err_t ls_audio_hw_read(void *data, size_t len, size_t *got)
+static esp_err_t read_with(esp_err_t (*from)(void *, size_t, size_t *), void *data, size_t len, size_t *got)
 {
     if (!data_lock(&s_rx_lock)) return ESP_ERR_TIMEOUT;
     if (ls_audio_hw_parked()) {
@@ -495,11 +557,13 @@ esp_err_t ls_audio_hw_read(void *data, size_t len, size_t *got)
         if (!data_lock(&s_rx_lock)) return ESP_ERR_TIMEOUT;
     }
     s_last_read_us = esp_timer_get_time();
-    esp_err_t err = hw_read(data, len, got);
+    esp_err_t err = from(data, len, got);
     s_last_read_us = esp_timer_get_time();
     data_unlock(s_rx_lock);
     return err;
 }
+esp_err_t ls_audio_hw_read(void *data, size_t len, size_t *got) { return read_with(hw_read, data, len, got); }
+esp_err_t ls_audio_hw_read_waiting(void *data, size_t len, size_t *got) { return read_with(hw_read_waiting, data, len, got); }
 esp_err_t ls_audio_hw_in_gain(float db)
 {
     if (!ctrl_lock()) return ESP_ERR_TIMEOUT;
@@ -576,6 +640,8 @@ esp_err_t ls_audio_hw_read(void *data, size_t len, size_t *got)
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+esp_err_t ls_audio_hw_read_waiting(void *data, size_t len, size_t *got) { return ls_audio_hw_read(data, len, got); }
+uint32_t ls_audio_hw_read_lost(void) { return 0; }
 esp_err_t ls_audio_hw_in_gain(float db) { (void)db; return ESP_ERR_NOT_SUPPORTED; }
 esp_err_t ls_audio_hw_park(bool park) { (void)park; return ESP_ERR_NOT_SUPPORTED; }
 bool ls_audio_hw_parked(void) { return false; }

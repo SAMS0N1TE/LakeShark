@@ -151,7 +151,8 @@ def frames_of(head, text, images):
     to images as (x, y, w, h, pixels wide, high, RGB565 little-endian bytes),
     one for each frame that changed it."""
     cols, rows = int(head.group(1)), int(head.group(2))
-    grid = bytearray(cols * rows * 2)
+    n2 = cols * rows * 2
+    grid = bytearray(n2 + cols * rows)      # code and colour of every cell, then the codes' upper halves
     nglass = (cols * rows + 7) // 8
     glass, pic, building = bytes(nglass), -1, None
     # The picture as it stands; a frame may move and mend it several times
@@ -265,6 +266,17 @@ def frames_of(head, text, images):
                 if not (0 <= r < rows and 0 <= k < rows):
                     raise ValueError
                 grid[r * row:(r + 1) * row] = prev[k * row:(k + 1) * row]
+                grid[n2 + r * cols:n2 + (r + 1) * cols] = prev[n2 + k * cols:n2 + (k + 1) * cols]
+            except ValueError:
+                bad += 1
+        elif line.startswith("~U ") and t is not None:
+            # Codes over 255 (dots, box lines): the upper halves of the run just read.
+            try:
+                _, r, c, hexes = line.split(" ", 3)
+                high, i = bytes.fromhex(hexes), n2 + int(r) * cols + int(c)
+                if not (0 <= int(r) < rows and 0 <= int(c) and int(c) + len(high) <= cols):
+                    raise ValueError
+                grid[i:i + len(high)] = high
             except ValueError:
                 bad += 1
         elif line == "~E":
@@ -281,9 +293,10 @@ def frames_of(head, text, images):
                 r, c = int(r), int(c)
                 cells = bytes.fromhex(hexes)
                 i = (r * cols + c) * 2
-                if r >= rows or i + len(cells) > len(grid):
+                if r >= rows or i + len(cells) > n2:
                     raise ValueError
                 grid[i:i + len(cells)] = cells
+                grid[n2 + i // 2:n2 + (i + len(cells)) // 2] = bytes(len(cells) // 2)
             except ValueError:
                 bad += 1
     return cols, rows, frames, bad
@@ -366,10 +379,10 @@ def main():
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     work = tempfile.mkdtemp(prefix="lsrec_")
     rec = args.keep or os.path.join(work, "take.lsrec")
-    # LSREC2: the header line, the pictures (six little-endian int16s, then
+    # LSREC3: the header line, the pictures (six little-endian int16s, then
     # the pixels), then each frame's cells, glass bits and int32 picture index.
     with open(rec, "wb") as f:
-        f.write(("LSREC2 %d %d %d %s %s %s fps %d images %d\n" % (cols, rows, int(landscape), head0.group(5),
+        f.write(("LSREC3 %d %d %d %s %s %s fps %d images %d\n" % (cols, rows, int(landscape), head0.group(5),
                                                                   head0.group(6).replace(" ", "_"), head0.group(7),
                                                                   args.fps, len(images))).encode())
         for x, y, w, h, iw, ih, px in images:

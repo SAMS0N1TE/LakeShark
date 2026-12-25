@@ -21,10 +21,12 @@ types += service[service.index('typedef struct {'):service.index('} ls_cells_wor
 public = source[source.index('static EXT_RAM_BSS_ATTR struct {'):source.index('static EXT_RAM_BSS_ATTR struct {\n    cc_places')]
 progress = source[source.index('static EXT_RAM_BSS_ATTR uint8_t cells_credited'):source.index('static uint32_t cells_u32(')]
 queue = source[source.index('static void cells_queue_step('):source.index('static void cells_metadata_activate(')]
-catalog = source[source.index('static bool cells_catalog('):source.index('static bool cells_entry_checked(')]
+catalog = source[source.index('static bool cells_catalog_load('):source.index('static bool cells_entry_checked(')]
 pause = source[source.index('static void cells_pause('):source.index('static EXT_RAM_BSS_ATTR struct {')]
 dispatch = source[source.index('static void cells_step('):source.index('    if(cells_request.serial!=cw.serial)')]+ '\n}\n'
 code = r'''
+#define ls_mem_plain(p) (p)
+#define LS_PLAIN_STATIC(v) _Static_assert(sizeof(v) > 0, "a variable")
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -110,9 +112,9 @@ typedef struct { char code[3],name[64];bool plus,partial;uint8_t cover[CELLS_BIT
 static cells_state_row cells_states[52] __attribute__((unused));
 static unsigned cells_states_count;
 static bool cells_token_load(void) { cells_plus_work=false;return cells_plus_work; }
-static bool cells_asset_valid(const char *path,const char *relative) { (void)path;(void)relative;return true; }
+static __attribute__((unused)) bool cells_asset_valid(const char *path,const char *relative) { (void)path;(void)relative;return true; }
 static void cells_state_command(unsigned action,uint32_t key) { (void)action;(void)key; }
-static uint32_t cells_u32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static __attribute__((unused)) uint32_t cells_u32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static bool carto_sd_read_at(int fd,uint64_t size,uint64_t off,void *dst,size_t n,void *unused,int zero) {
     (void)size;(void)unused;(void)zero;return lseek(fd,(long)off,SEEK_SET)>=0 && read(fd,dst,n)==(int)n;
 }

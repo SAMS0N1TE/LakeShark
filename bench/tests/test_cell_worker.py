@@ -36,7 +36,7 @@ typedef void *TaskHandle_t;
 static TaskHandle_t worker;
 static StaticTask_t worker_tcb;
 static bool endpoint_subscribed;
-static int subscriptions, allocations, releases, creates, sub_fail, alloc_fail, task_fail;
+static int subscriptions, allocations, releases, creates, sub_fail, alloc_fail, task_fail, wakes;
 static size_t depth;
 static unsigned caps;
 static void *retained;
@@ -47,6 +47,7 @@ static char error[80];
 #define pdPASS 1
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 2;} } while(0)
 static void task(void *p) {(void)p;}
+static void xTaskNotifyGive(TaskHandle_t t) {(void)t;wakes++;}
 static void receiver_event(void *p) {(void)p;}
 static void message(const char *s) {snprintf(error,sizeof(error),"%s",s);}
 static int ls_radio_endpoint_subscribe(void (*fn)(void*),void *arg) {
@@ -83,6 +84,7 @@ int main(void) {
     CHECK(depth==8192 && caps==(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     for(int i=0;i<10;i++)cell_monitor_init();
     CHECK(allocations==3 && creates==2 && subscriptions==2 && releases==1);
+    CHECK(wakes==10);     /* one that is there is only woken */
     free(retained);puts("subscription failure, allocation failure, task failure, retry and idempotence passed");
     return 0;
 }

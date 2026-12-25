@@ -18,9 +18,9 @@ for state in ("GOOD", "DISTURBED", "UNCALIBRATED"):
         grid = run([], f"{state.lower()}-{orientation}.bmp")
         assert f"FIELD {state}" in grid, grid
         if state != "GOOD":
-            assert "RECALIBRATE" in grid
+            assert "MAG BAD" in grid if state == "DISTURBED" else "MAG CAL" in grid, grid
             if state == "DISTURBED":
-                assert "magnet or metal nearby," in grid and "or recalibrate (K)" in grid
+                assert "magnet or metal nearby" in grid, grid
             tap = "73:25" if landscape else "41:61"
             changed = run(["-A", "40", "-x", tap + ",~30"], f"tap-{state.lower()}-{orientation}.bmp")
             assert "CALIBRAT" in changed.upper() and "FIELD " + state not in changed, changed
@@ -39,7 +39,7 @@ for row, word in ((24, "No lock to clear"), (29, "No target to clear"),
 print("PASS clear rows")
 
 # GO TO waiting for a fix offers GPS (tap or p); with a fix, p is nothing.
-nofix = dict(env, LSSIM_COMPASS_TARGET="43.46,-71.62", LSSIM_RID_NOFIX="1")
+nofix = dict(env, LSSIM_GPS_AT="28.54,-81.38", LSSIM_COMPASS_TARGET="28.5555,-81.3574", LSSIM_RID_NOFIX="1")
 def goto(extra, name, e):
     return subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "8", *extra, "-o", str(out / name)],
                                    env=e, text=True).splitlines()
@@ -48,6 +48,18 @@ y = next(i for i, l in enumerate(grid) if "GPS: see the fix  p" in l)
 assert any("Waiting for a GPS fix" in l for l in grid)
 assert "GPS" in goto(["-k", "3", "-x", "%d:%d,~3" % (grid[y].index("GPS") - 4, int(grid[y][:4]))], "goto-tap.bmp", nofix)[2]
 assert "GPS" in goto(["-k", "3p"], "goto-p.bmp", nofix)[2]
-fix = dict(env, LSSIM_COMPASS_TARGET="43.46,-71.62")
+fix = dict(env, LSSIM_GPS_AT="28.54,-81.38", LSSIM_COMPASS_TARGET="28.5555,-81.3574")
 assert "COMPASS" in goto(["-k", "3p"], "goto-fix-p.bmp", fix)[2]
 print("PASS GO TO no fix")
+
+# A square: the dial has the page, the heading and the readings under it.
+grid = subprocess.check_output([exe, "compass", "--corep4x", "-d", "-A", "100", "-f", "12", "-o", str(out / "square.bmp")],
+                               env=env, text=True)
+for word in ("UNCALIBRATED", "TRUE", "DECL", "BACK", " uT"):
+    assert word in grid, (word, grid)
+grid = subprocess.check_output([exe, "compass", "--corep4x", "-d", "-x", "`k", "-o", str(out / "square.bmp")], env=env, text=True)
+for word in ("FIND", "GO TO", "LEVEL", "OPTIONS", "LOCK", "MARK"):
+    assert "sheet: " + word in grid, (word, grid)
+grid = subprocess.check_output([exe, "compass", "-d", "-A", "100", "-f", "40", "-o", str(out / "trace.bmp")], env=env, text=True)
+assert "due " in grid and " uT" in grid, grid
+print("PASS square, and the field over time")

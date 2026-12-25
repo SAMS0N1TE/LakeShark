@@ -3,6 +3,7 @@
    semantics as ls_lora_sx126x.c. Only ls_lora_read_reg answers
    ESP_ERR_NOT_SUPPORTED. See ls_lora_lr20xx.h for the protocol notes and the
    transmit rule. */
+#include "core/ls_mem_plain.h"
 #include "ls_tx_unlock.h"
 #include "ls_lora.h"
 #include "ls_lora_priv.h"
@@ -84,6 +85,7 @@ static lr20xx_engine_t s_exp_engine;
 /* Owned by the background receiver, outside the public experiment API. */
 #define LR20XX_ENGINE_ZB ((lr20xx_engine_t)0x7e)
 static unsigned s_exp_preset, s_exp_channel, s_exp_fec;
+static size_t zb_kept;          /* bytes of an 802.15.4 frame still arriving; its rest dies with the FIFO */
 
 /* ------------------------------------------------------------------ pure -- */
 
@@ -107,6 +109,7 @@ uint16_t lr20xx_calib_fe_word(uint32_t hz, lr20xx_rx_path_t path)
        MHz), so it is the step below. Rounding to the nearest step calibrated
        the neighbouring cell: measured on the LR2021, 910.525 MHz lost 18 dB
        and 315 MHz raised RXFREQ_NO_FE_CAL on every poll. */
+    if (hz < LR20XX_CALIB_FE_MIN_HZ && hz >= LR20XX_FREQ_MIN_HZ) hz = LR20XX_CALIB_FE_MIN_HZ;
     const uint32_t steps = hz / 4000000u;
     if (steps == 0 || steps > 0x7FFFu) return 0;
     return (uint16_t)(steps | (path == LR20XX_PATH_HF ? 0x8000u : 0u));
@@ -198,7 +201,11 @@ static esp_err_t LORA_HOT frame(uint8_t *io, size_t n)
    frame from another task in that gap is read back as the answer; the Stat the
    composite commands judge afterwards is s_stat, which any frame overwrites. */
 #define LOCKED_RET(type, expr)                                                \
-    do { ls_lora_hw_lock(); type r_ = (expr); ls_lora_hw_unlock(); return r_; } while (0)
+    do { if (!ls_lora_hw_lock_wait()) return LOCKED_BUSY_##type;              \
+         type r_ = (expr); ls_lora_hw_unlock(); return r_; } while (0)
+
+/* A console command that found the part in another receiver's hands. */
+static int lr_busy(void) { puts("lora: radio busy, another receiver holds it"); return 1; }
 
 static esp_err_t write_locked(uint16_t op, const uint8_t *args, size_t n)
 {
@@ -224,7 +231,7 @@ extern void ls_lap_lr_tx_key(uint64_t us) __attribute__((weak));
 
 esp_err_t lr20xx_write(uint16_t op, const uint8_t *args, size_t n)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const bool mark = op == LR20XX_OP_SET_TX && ls_lap_lr_tx_key;
     const uint64_t us = mark ? esp_timer_get_time() : 0;
     esp_err_t e = write_locked(op, args, n);
@@ -529,6 +536,26 @@ static void put_rf_hz(uint8_t a[4], uint32_t nominal_hz)
     a[2] = (uint8_t)(hz >> 8);  a[3] = (uint8_t)hz;
 }
 
+/* The frequency word of a tune below LR20XX_ROM_TUNE_MIN_HZ, 0 for any
+   other: what set_rx_locked writes before it starts the receiver. */
+static uint32_t s_low_word;
+
+/* SetRfFrequency with these four bytes, or the lowest one it takes and our
+   word kept for the receiver's start. */
+static esp_err_t send_rf_hz(const uint8_t a[4])
+{
+    const uint32_t hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
+    s_low_word = 0;
+    if (hz >= LR20XX_ROM_TUNE_MIN_HZ) return lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, 4);
+    /* The registers are known on this ROM only. */
+    if (!s_info.lr2021 || s_info.fw_major != 1 || s_info.fw_minor != 24) return ESP_ERR_NOT_SUPPORTED;
+    const uint32_t m = LR20XX_ROM_TUNE_MIN_HZ;
+    const uint8_t b[4] = { (uint8_t)(m >> 24), (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m };
+    const esp_err_t err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, b, sizeof(b));
+    if (err == ESP_OK) s_low_word = (uint32_t)((((uint64_t)hz << 20) + 500000u) / 1000000u);
+    return err;
+}
+
 /* Lock held, the part tuned (s_rf_hz) and in standby, about to key: the
    carrier onto the grid line nearest s_rf_hz. *line_prog (if given) gets
    that line in programmed hertz, for an I/Q stream to rotate the rest off. */
@@ -543,7 +570,7 @@ static esp_err_t tx_grid_tune_locked(double *line_prog)
     esp_err_t err = ESP_OK;
     if (p != cur) {
         const uint8_t a[4] = { (uint8_t)(p >> 24), (uint8_t)(p >> 16), (uint8_t)(p >> 8), (uint8_t)p };
-        err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+        err = send_rf_hz(a);
         if (err == ESP_OK) { s_prog_hz = p; s_tx_retuned = true; }
         else line = lr20xx_tx_grid_floor_hz(cur);
     }
@@ -560,7 +587,7 @@ static esp_err_t rx_tune_back_locked(void)
     if (!s_tx_retuned || !s_rf_hz) return ESP_OK;
     uint8_t a[4];
     put_rf_hz(a, s_rf_hz);
-    const esp_err_t err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+    const esp_err_t err = send_rf_hz(a);
     if (err == ESP_OK) {
         s_tx_retuned = false;
         s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
@@ -579,7 +606,7 @@ static esp_err_t rx_tune_back_locked(void)
    noise figure dB in 6.2. SetRssiCalibration 0x0205: a byte saying which
    tables follow (bit 0 LF, bit 1 HF), then 3 bytes a step.
 
-   Measured at three places; the part tunes 104 MHz - 2.74 GHz. Across the
+   Measured at three places; the part tunes 84 MHz - 2.74 GHz. Across the
    LF path (to 1.5 GHz) each step is a straight line between the 490 MHz
    table and the 868/915 one (taken as 890 MHz), carried on at the same slope
    to 300 MHz and to 1 GHz and held flat past them: an estimate that never
@@ -669,7 +696,7 @@ static uint8_t *rssi_cal_put(uint8_t *at, const rssi_cal_step_t *t)
    buffer, as the FIFO writes do: 165 bytes is past FRAME_MAX. */
 static esp_err_t rssi_cal_send(const rssi_cal_step_t *lf, const rssi_cal_step_t *hf)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = ESP_OK;
     uint8_t *pkt = ls_lora_hw_pkt();
     if (!pkt) err = ESP_ERR_INVALID_STATE;
@@ -731,7 +758,7 @@ esp_err_t lr20xx_set_rf_frequency(uint32_t hz)
     s_rf_hz = 0;
     s_prog_hz = 0;
     s_tx_retuned = false;
-    const esp_err_t err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+    const esp_err_t err = send_rf_hz(a);
     if (err == ESP_OK) {
         s_rf_hz = hz;
         if (ls_board_hw_antenna_follow) ls_board_hw_antenna_follow(hz);
@@ -774,6 +801,29 @@ esp_err_t lr20xx_calib_fe_hz(uint32_t hz, lr20xx_rx_path_t path)
 #define CALIB_FE_TRIES            3
 static uint32_t s_calfe_saturated;
 
+/* CalibFE holds BUSY while it measures. On the board (2026-12-23) a search
+   over the cellular bands found it held past the 20 ms every command waits,
+   and the sweep it belonged to failed. */
+#define CALIB_FE_BUSY_MS  200
+#define CALIB_FE_USUAL_US 20000
+static uint32_t s_calfe_long, s_calfe_max_us;
+static esp_err_t calib_fe_wait(void)
+{
+    const int64_t t0 = esp_timer_get_time();
+    const esp_err_t err = lr20xx_wait_ready(CALIB_FE_BUSY_MS);
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    if (us > s_calfe_max_us) s_calfe_max_us = us;
+    if (us > CALIB_FE_USUAL_US) {
+        s_calfe_long++;
+        ESP_LOGD(TAG, "CalibFE held BUSY %lu us", (unsigned long)us);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "busy stuck high %d ms after CalibFE", CALIB_FE_BUSY_MS);
+        s_fail_run++;
+    }
+    return err;
+}
+
 esp_err_t lr20xx_calib_fe_checked(const uint16_t words[3])
 {
     esp_err_t err = ESP_ERR_INVALID_RESPONSE;
@@ -790,6 +840,7 @@ esp_err_t lr20xx_calib_fe_checked(const uint16_t words[3])
             vTaskDelay(pdMS_TO_TICKS(5) ? pdMS_TO_TICKS(5) : 1);
         }
         err = lr20xx_calib_fe(words);
+        if (err == ESP_OK) err = calib_fe_wait();
         if (err == ESP_OK) err = lr20xx_check_last_ok();
         if (err != ESP_ERR_INVALID_RESPONSE) return err;   /* accepted, or the bus failed */
         uint16_t errors = 0;
@@ -811,11 +862,29 @@ esp_err_t lr20xx_calib_fe_hz_checked(uint32_t hz, lr20xx_rx_path_t path)
     return lr20xx_calib_fe_checked(words);
 }
 
+/* In Rx on a hand-written word: is the synthesiser on it? Without the lock
+   bit the receiver hears some other frequency, so stop it and say so. */
+static esp_err_t low_lock_wait(void)
+{
+    uint32_t v = 0;
+    esp_err_t err = ESP_OK;
+    for (int i = 0; i < 20 && err == ESP_OK; i++) {
+        err = lr20xx_read_reg32(LR20XX_REG_SYNTH_STATUS, &v);
+        if (err == ESP_OK && (v >> 31)) return ESP_OK;
+        esp_rom_delay_us(100);
+    }
+    (void)lr20xx_set_standby(true);
+    ESP_LOGW(TAG, "no synthesiser lock at %lu Hz (%08lX)", (unsigned long)s_rf_hz, (unsigned long)v);
+    return err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
+}
+
 static esp_err_t set_rx_locked(uint32_t timeout)
 {
     const uint8_t a[3] = { (uint8_t)(timeout >> 16), (uint8_t)(timeout >> 8), (uint8_t)timeout };
     esp_err_t err = rx_tune_back_locked();
+    if (err == ESP_OK && s_low_word) err = lr20xx_write_reg32(LR20XX_REG_SYNTH_WORD, s_low_word);
     if (err == ESP_OK) err = lr20xx_write(LR20XX_OP_SET_RX, a, sizeof(a));
+    if (err == ESP_OK && s_low_word) err = low_lock_wait();
     return err;
 }
 
@@ -1148,7 +1217,7 @@ static bool LORA_HOT read_stat_ok(void);
 
 #define FIFO_READ_MAX 257   /* the 259-byte packet buffer less the two Stat bytes */
 
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 /* LAKE TV's receive session sets this while it holds the bus at the fast
    capture clock: shorter FIFO reads there keep FLRC reception from
    stalling. 0 leaves every other session as it was. */
@@ -1163,7 +1232,7 @@ static esp_err_t LORA_HOT read_rx_fifo_locked(uint8_t *dst, size_t n)
     /* Two opcode/status bytes leave 62 payload bytes in the CPU SPI FIFO.
        Keep caller/sink block sizes and continuity accounting unchanged. */
     size_t max_payload = ls_lora_hw_capture_active() ? 62u : FIFO_READ_MAX;
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (s_rx_chunk) max_payload = s_rx_chunk;
 #endif
     while (n) {
@@ -1210,7 +1279,7 @@ esp_err_t lr20xx_read_reg32(uint32_t addr, uint32_t *value)
     if (addr > 0xFFFFFFu) return ESP_ERR_INVALID_ARG;
     const uint8_t a[4] = { (uint8_t)(addr >> 16), (uint8_t)(addr >> 8), (uint8_t)addr, 1 };
     uint8_t d[4] = { 0, 0, 0, 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_READ_REG, a, sizeof(a), d, sizeof(d));
     const uint16_t s = lr20xx_last_stat();
     ls_lora_hw_unlock();
@@ -1433,7 +1502,7 @@ static bool LORA_HOT read_stat_ok(void)
 esp_err_t lr20xx_get_lora_packet_status(lr20xx_lora_pkt_status_t *out)
 {
     uint8_t d[9] = { 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_GET_LORA_PKT_ST, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1442,7 +1511,7 @@ esp_err_t lr20xx_get_lora_packet_status(lr20xx_lora_pkt_status_t *out)
         /* SNR in quarter dB; the packet RSSI is byte 3 with its half-dB bit in
            bit 1 of byte 5. */
         out->snr_db = (float)(int8_t)d[2] / 4.0f;
-        out->length = d[1]; out->cr = d[0] & 15;
+        out->length = d[1]; out->cr = d[0] & 15; out->crc = d[0] & 0x10;
         out->detector = (d[5] >> 2) & 15;
         const uint32_t raw = ((uint32_t)d[6] << 16) | ((uint32_t)d[7] << 8) | d[8];
         out->fei_hz = (int32_t)(raw & 0x7fffff) - (int32_t)(raw & 0x800000);
@@ -1454,7 +1523,7 @@ esp_err_t lr20xx_get_lora_packet_status(lr20xx_lora_pkt_status_t *out)
 esp_err_t lr20xx_get_rx_pkt_length(uint16_t *len)
 {
     uint8_t d[2] = { 0, 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_GET_RX_PKT_LEN, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1503,7 +1572,7 @@ esp_err_t lr20xx_zwave_scan_config(const lr20xx_zwave_channel_t *channels, size_
     if (!channels || count < 2 || count > 3 || filter > 2) return ESP_ERR_INVALID_ARG;
     uint8_t d[19] = { (uint8_t)(count << 4), 0, filter, fifo_fcs };
     for (size_t i = 0; i < count; i++) {
-        if (channels[i].hz < LR20XX_FREQ_MIN_HZ || channels[i].hz > LR20XX_FSK_RX_MAX_HZ ||
+        if (channels[i].hz < LR20XX_CHIP_RX_MIN_HZ || channels[i].hz > LR20XX_FSK_RX_MAX_HZ ||
             channels[i].rate > 3 || !channels[i].dwell) return ESP_ERR_INVALID_ARG;
         d[1] |= channels[i].rate << (2 * i);
         const uint32_t hz = channels[i].hz;
@@ -1531,7 +1600,7 @@ esp_err_t lr20xx_engine_stats(bool wisun, lr20xx_engine_stats_t *out)
 {
     if (!out) return ESP_ERR_INVALID_ARG;
     uint8_t d[6];
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(wisun ? LR20XX_OP_GET_WISUN_STATS : LR20XX_OP_GET_ZWAVE_STATS, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1545,7 +1614,7 @@ esp_err_t lr20xx_engine_status(bool wisun, lr20xx_engine_packet_t *out)
 {
     if (!out) return ESP_ERR_INVALID_ARG;
     uint8_t d[8];
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(wisun ? LR20XX_OP_GET_WISUN_STATUS : LR20XX_OP_GET_ZWAVE_STATUS, NULL, 0, d, wisun ? 8 : 7);
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1668,7 +1737,7 @@ esp_err_t lr20xx_gfsk_set_syncword(uint32_t sync_word, uint8_t bits)
 esp_err_t lr20xx_get_gfsk_packet_status(lr20xx_gfsk_pkt_status_t *out)
 {
     uint8_t d[6] = { 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_GET_GFSK_PKT_ST, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1686,7 +1755,7 @@ esp_err_t lr20xx_get_gfsk_packet_status(lr20xx_gfsk_pkt_status_t *out)
 esp_err_t lr20xx_get_gfsk_rx_stats(lr20xx_gfsk_rx_stats_t *out)
 {
     uint8_t d[14] = { 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_GET_GFSK_RX_STATS, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1736,7 +1805,7 @@ esp_err_t lr20xx_flrc_set_syncword(uint8_t slot, uint32_t sync_word)
 esp_err_t lr20xx_get_flrc_packet_status(lr20xx_flrc_pkt_status_t *out)
 {
     uint8_t d[8] = { 0 };
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = lr20xx_read(LR20XX_OP_GET_FLRC_PKT_ST, NULL, 0, d, sizeof(d));
     if (err == ESP_OK && !read_stat_ok()) err = ESP_ERR_INVALID_RESPONSE;
     ls_lora_hw_unlock();
@@ -1854,8 +1923,8 @@ lr20xx_pa_lf_t lr20xx_pa_lf_for_dbm(int dbm)
 
 static bool tx_hz_ok(uint32_t hz)
 {
-    if (LS_TX_UNLOCKED_BUILD) return hz >= LR20XX_FREQ_MIN_HZ && hz <= LR20XX_FREQ_MAX_HZ;
-    if (LS_TX_UNLOCKED) return hz >= LR20XX_FREQ_MIN_HZ && hz < LR20XX_TX_FREQ_LIMIT_HZ;
+    if (LS_TX_UNLOCKED_BUILD) return hz >= LR20XX_TX_UNLOCKED_MIN_HZ && hz <= LR20XX_FREQ_MAX_HZ;
+    if (LS_TX_UNLOCKED) return hz >= LR20XX_TX_UNLOCKED_MIN_HZ && hz < LR20XX_TX_FREQ_LIMIT_HZ;
     return hz >= LR20XX_TX_FREQ_MIN_HZ && hz < LR20XX_TX_FREQ_LIMIT_HZ;
 }
 
@@ -1942,6 +2011,8 @@ static esp_err_t set_tx_locked(void)
 {
     if (!lr20xx_tx_allowed() || !s_pa_lf || s_pa_hf != (s_rf_hz >= LR20XX_HF_PATH_MIN_HZ)) {
         ESP_LOGE(TAG, "transmit refused at %lu Hz%s", (unsigned long)s_rf_hz,
+                 LS_TX_UNLOCKED && s_rf_hz < LR20XX_TX_UNLOCKED_MIN_HZ ?
+                 ": transmit starts at 104 MHz, lower was not tested" :
                  s_pa_lf ? "" : " (LF PA not programmed)");
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -3140,6 +3211,9 @@ static void rx_stat_ok(const lr20xx_lora_pkt_status_t *ps, size_t len)
              s_rxs.fcorr_ppb / 1000.0);
 }
 
+static bool s_rx_no_crc;
+static bool lr_rx_no_crc(void) { return s_rx_no_crc; }
+
 static int lr_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
 {
     if (!lr.cfg_valid || lr.fsk_active || lr.scanning || s_exp_active || lr20xx_modes_active() ||
@@ -3210,7 +3284,9 @@ static int lr_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
         return 0;
     }
     lr20xx_lora_pkt_status_t ps;
+    s_rx_no_crc = false;
     if (lr20xx_get_lora_packet_status(&ps) == ESP_OK) {
+        s_rx_no_crc = !ps.crc && !lr.cfg.implicit_rx_bytes;
         if (rssi_dbm) *rssi_dbm = ps.rssi_dbm;
         if (snr_db)   *snr_db   = ps.snr_db;
         rx_stat_ok(&ps, n);
@@ -3415,7 +3491,7 @@ static esp_err_t fsk_program(void)
    sync word and the session's PA setting) is let past the sub-GHz limit. */
 static bool flrc_tv_band(const ls_fsk_cfg_t *cfg)
 {
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     return cfg->freq_hz >= 2402000000u && cfg->freq_hz <= 2481500000u &&
            cfg->sync_word == 0x5ac3e19du && cfg->power_dbm == -9;
 #else
@@ -3893,8 +3969,11 @@ static int lr_scan_pass(float *dbm, int n, bool *row_done)
         s_reset_seen = false;
         lr.scan_plan_n = 0;
     }
-    /* A bin count the plan was not made for is planned again, once. */
+    /* A bin count the plan was not made for is planned again, once. The wide
+       view has no plan in it: any count up to 256 only starts a new row. */
+    if (n != lr.scan_plan_n && lr20xx_scan_is_wide() && n <= 256) { lr.scan_plan_n = n; lr.scan_bin = 0; }
     if (n != lr.scan_plan_n && scan_configure(n) != ESP_OK) return 0;
+    if (!lr.scan_plan_n) return 0;       /* the wide view was refused just now */
     /* Turned off mid-sweep (lora lrchip scan off): the reset, then a host plan. */
     if (s_cop_scan && s_cop_off) { cop_scan_stop_locked(); lr.scan_plan_n = 0; return 0; }
     if (s_cop_scan) return cop_scan_pass_locked(dbm, n, row_done);
@@ -3925,7 +4004,7 @@ static int lr_scan_pass(float *dbm, int n, bool *row_done)
         t_tune += (uint32_t)(esp_timer_get_time() - mark);
 
         float v = 0;
-        if (s_scan_cca) {
+        if (s_scan_cca && !s_low_word) {
             /* The chip's clear-channel measurement: it receives for the
                window and keeps the peak itself, so a burst anywhere in the
                window counts, not only one at the instant of a read. */
@@ -3975,14 +4054,14 @@ static int lr_scan_sweep(float *dbm, int n)
     if (!lr.scanning || !dbm || n <= 0) return 0;
     /* Every look of one row, the lock taken a pass at a time, as on the
        SX126x: between passes another task may use the part. */
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return 0;
     lr.scan_look = 0;
     lr.scan_bin = 0;
     ls_lora_hw_unlock();
     bool done = false;
     int got = 0;
     while (!done) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return 0;
         got = lr_scan_pass(dbm, n, &done);
         ls_lora_hw_unlock();
         if (got < n) break;
@@ -4045,6 +4124,7 @@ static esp_err_t exp_arm(void)
 {
     esp_err_t err = step_ok(lr20xx_set_standby(false), "SetStandby");
     if (err == ESP_OK) err = step_ok(lr20xx_clear_rx_fifo(), "ClearRxFifo");
+    zb_kept = 0;
     if (err == ESP_OK) err = step_ok(lr20xx_clear_irq(LR20XX_IRQ_ALL), "ClearIrq");
     if (err == ESP_OK && s_exp_engine == LR20XX_ENGINE_LORAMON) lora_cr_latch_clear();
     if (err == ESP_OK) err = step_ok(s_exp_engine == LR20XX_ENGINE_ZWAVE ?
@@ -4175,6 +4255,7 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     }
     if (rx_us) *rx_us = esp_timer_get_time();
     esp_err_t err;
+    uint16_t zb_level = 0;
     memset(out, 0, sizeof(*out));
     if (s_exp_engine == LR20XX_ENGINE_LORAMON) {
         lr20xx_lora_pkt_status_t p;
@@ -4193,10 +4274,12 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
             out->length = (uint16_t)((d[1] << 8) | d[2]);
             if (d[0] != out->length || out->length < 2 || out->length > 127)
                 err = ESP_ERR_INVALID_SIZE;
-            /* Only the newest PHR survives a missed IRQ. Discard an ambiguous FIFO. */
-            uint16_t level = 0;
-            if (err == ESP_OK) err = get_rx_fifo_level_locked(&level);
-            if (err == ESP_OK && level != out->length) err = ESP_ERR_INVALID_SIZE;
+            /* Only the newest PHR survives a missed IRQ, and an ACK follows the
+               frame it answers within half a millisecond. Hand over all the
+               FIFO holds: zb_receive splits it on the FCS (ls_154_split). */
+            if (err == ESP_OK) err = get_rx_fifo_level_locked(&zb_level);
+            if (err == ESP_OK && !zb_level) return 0;   /* drained with the frame before it */
+            if (err == ESP_OK && zb_level > size) err = ESP_ERR_INVALID_SIZE;
             out->rssi_dbm = -((int)d[3] * 2 + ((d[5] >> 2) & 1)) * 0.5f;
             out->snr_db = d[6] * 0.25f;  /* OQPSK LQI */
         }
@@ -4214,7 +4297,9 @@ static int exp_poll_locked(uint8_t *buf, size_t size, lr20xx_engine_packet_t *ou
     if (err == ESP_OK) {
         /* The DMA FIFO is 256 bytes. Longer Wi-SUN PSDUs are counted with
            their PHR, then dropped; they must not be parsed as complete MACs. */
-        if (out->length > size || out->length > 255) n = -2;
+        if (s_exp_engine == LR20XX_ENGINE_ZB) {
+            if (lr20xx_read_rx_fifo(buf, zb_level) == ESP_OK) n = zb_level;
+        } else if (out->length > size || out->length > 255) n = -2;
         else if (out->length && lr20xx_read_rx_fifo(buf, out->length) == ESP_OK) n = out->length;
     }
     if (s_exp_engine == LR20XX_ENGINE_ZB && n > 0) return n;
@@ -4323,7 +4408,7 @@ static void lr_diagnostics(void)
 {
     /* Gather with the bus held, print with it free: a console that is slow to
        drain must not stall the Mode S session's polls behind a printf. */
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) { (void)lr_busy(); return; }
     const bool experimental = s_exp_active;
     const bool session = lr20xx_modes_active() || experimental;
     lr20xx_status_t st = { 0, 0 };
@@ -4488,7 +4573,7 @@ LR_CMD memory_probe_command(int argc, char **argv)
        happens after unlock. These sequential words are not an atomic IQ capture. */
     uint32_t words[16];
     unsigned done = 0;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = s_bound ? ESP_OK : ESP_ERR_INVALID_STATE;
     while (err == ESP_OK && done < count) {
         err = lr20xx_read_reg32(addr + done * 4u, &words[done]);
@@ -4523,7 +4608,7 @@ LR_CMD pram_proof_command(int argc)
     uint32_t saved[25], marker = 0, observed = 0, recovered_signature = 0;
     const char *phase = "preflight";
     esp_err_t restore = ESP_OK, recovery = ESP_OK;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     /* This proof is tied to the inspected 1.24 ROM and the ordinary LoRa
        owner. Never disturb a transmit, scanner, or alternate modem session. */
     esp_err_t err = s_bound && s_info.lr2021 && s_info.fw_major == 1 &&
@@ -4612,8 +4697,7 @@ esp_err_t lr20xx_capture_source2(uint32_t *captured, uint32_t *saved,
     unsigned done = 0, count = 0;
     esp_err_t restore = ESP_OK, recovery = ESP_OK;
     const char *phase = "preflight";
-    ls_lora_hw_lock();
-    esp_err_t err = s_bound && s_info.lr2021 && s_info.fw_major == 1 &&
+    esp_err_t err = !ls_lora_hw_lock_live() ? ESP_ERR_TIMEOUT : s_bound && s_info.lr2021 && s_info.fw_major == 1 &&
         s_info.fw_minor == 24 && lr.cfg_valid && !lr.tx_busy && !lr.scanning &&
         !lr.fsk_active && !ms.active && !s_exp_active ? ESP_OK : ESP_ERR_INVALID_STATE;
     const bool rx = lr.rx_mode || lr.rearm;
@@ -5166,7 +5250,7 @@ static esp_err_t probe_program_locked(void)
         s_rf_hz = 0;
         s_prog_hz = 0;
         s_tx_retuned = false;
-        err = lr20xx_write(LR20XX_OP_SET_RF_FREQUENCY, a, sizeof(a));
+        err = send_rf_hz(a);
         if (err == ESP_OK) {
             s_rf_hz = hz;
             s_prog_hz = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
@@ -5291,8 +5375,7 @@ static esp_err_t stream_start(const lr20xx_iq_config_t *config, unsigned duratio
         (void)ulTaskNotifyTake(pdTRUE, 0);
     }
     uint8_t *pending = data + 1024;
-    ls_lora_hw_lock();
-    esp_err_t err = s_bound && s_info.lr2021 && s_info.fw_major == 1 &&
+    esp_err_t err = !ls_lora_hw_lock_live() ? ESP_ERR_TIMEOUT : s_bound && s_info.lr2021 && s_info.fw_major == 1 &&
         s_info.fw_minor == 24 && lr.cfg_valid && !lr.tx_busy && !lr.scanning &&
         !lr.fsk_active && !ms.active && !s_exp_active ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (err == ESP_OK && !config && lr.cfg.bw_hz != 31250 && !s_probe.active) err = ESP_ERR_NOT_SUPPORTED;
@@ -5845,7 +5928,7 @@ LR_CMD lrprobe_command(int argc, char **argv)
     if (!data) data = malloc(capacity);
     if (!data) { puts("lrprobe: no capture memory"); return 1; }
 
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) { free(data); return lr_busy(); }
     s_probe = (__typeof__(s_probe)){ .active = true, .hz = hz, .bw_hz = bw, .bw_code = b.code,
         .gain = (uint8_t)gain, .path = path,
         .boost = (uint8_t)(boost >= 0 ? boost : (path == LR20XX_PATH_HF ? 4 : 0)),
@@ -6031,7 +6114,9 @@ LR_CMD lrbleiq_command(int argc, char **argv)
 #include "lr2021_coproc.inc"
 #ifdef ESP_PLATFORM
 #include "lr2021_survey.inc"
+#if CONFIG_LS_LR_LAB_CMDS
 #include "lr2021_ft8tx.inc"
+#endif
 #endif
 #if LS_TX_UNLOCKED_BUILD   /* bench probes: never in a release image */
 #include "lr2021_lab.inc"
@@ -6128,7 +6213,7 @@ static int fcorr_learn(int secs)
     const int32_t start_ppb = settings_get_lr_fcorr_ppb();
     int32_t fei[FCORR_LEARN_MAX];
     int n = 0;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     uint32_t seen = s_rxs.ok;
     ls_lora_hw_unlock();
     const esp_err_t rxe = ls_lora_receive();
@@ -6141,7 +6226,7 @@ static int fcorr_learn(int secs)
         float prssi, psnr;
         (void)ls_lora_poll(pkt, sizeof(pkt), &prssi, &psnr);   /* drives the receive and its stats */
         vTaskDelay(pdMS_TO_TICKS(20));
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         const typeof(s_rxs) r = s_rxs;
         ls_lora_hw_unlock();
         if (r.ok == seen) continue;
@@ -6167,7 +6252,7 @@ static int fcorr_learn(int secs)
                want / 1000.0, LS_LR_FCORR_MAX_PPB / 1000);
         return 1;
     }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = ESP_OK;
     if (lr.tx_busy) err = ESP_ERR_INVALID_STATE;
     else if (!settings_set_lr_fcorr_ppb((int32_t)want)) err = ESP_ERR_INVALID_STATE;
@@ -6193,7 +6278,7 @@ LR_CMD fcorr_command(int argc, char **argv)
                LS_LR_FCORR_MAX_PPB / 1000, LS_LR_FCORR_MAX_PPB / 1000);
         return 1;
     }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = ESP_OK;
     if (lr.tx_busy) err = ESP_ERR_INVALID_STATE;
     else if (ppb != settings_get_lr_fcorr_ppb()) {
@@ -6267,14 +6352,14 @@ LR_CMD irq_gate_command(int argc, char **argv)
 LR_CMD rxstat_command(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[2], "reset")) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         memset(&s_rxs, 0, sizeof(s_rxs));
         ls_lora_hw_unlock();
         puts("lora: lrrx counters cleared");
         return 0;
     }
     if (argc != 2) { puts("usage: lora lrrx [reset]"); return 1; }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     const typeof(s_rxs) r = s_rxs;
     ls_lora_hw_unlock();
     printf("lora: lrrx ok %lu, header errors %lu, crc errors %lu, length errors %lu, correction now %+.3f ppm\n",
@@ -6294,7 +6379,7 @@ LR_CMD clock_reg_command(int argc, char **argv)
     const bool clock = argc > 1 && !strcmp(argv[1], "lrclk");
     const bool reg = argc > 1 && !strcmp(argv[1], "lrreg");
     if (!clock && !reg && !(argc > 1 && !strcmp(argv[1], "lrstat"))) return -1;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     if (!s_bound) {
         ls_lora_hw_unlock();
         puts("lora: LR20xx is not initialized");
@@ -6359,7 +6444,7 @@ LR_CMD lrreads_command(int argc, char **argv)
     puts("lrreads: answers by command status since boot (dat: CMD_DAT; early: default stream first,"
          " clocked again; refused: never answered; other: any other status)");
     for (int i = 0; i < READ_STAT_SLOTS; i++) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         const read_stat_t r = s_read_stat[i];
         ls_lora_hw_unlock();
         if (!r.op) break;
@@ -6367,11 +6452,13 @@ LR_CMD lrreads_command(int argc, char **argv)
                (unsigned long)r.dat, (unsigned long)r.early,
                (unsigned long)r.refused, (unsigned long)r.other);
     }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     const uint32_t saturated = s_calfe_saturated;
-    if (argc == 3) { memset(s_read_stat, 0, sizeof(s_read_stat)); s_calfe_saturated = 0; }
+    const uint32_t held = s_calfe_long, held_us = s_calfe_max_us;
+    if (argc == 3) { memset(s_read_stat, 0, sizeof(s_read_stat)); s_calfe_saturated = s_calfe_long = s_calfe_max_us = 0; }
     ls_lora_hw_unlock();
     printf("lrreads: CalibFE saturated and repeated %lu times\n", (unsigned long)saturated);
+    printf("lrreads: CalibFE busy past 20 ms %lu times, longest %lu us\n", (unsigned long)held, (unsigned long)held_us);
     return 0;
 }
 
@@ -6414,8 +6501,10 @@ static int lrrssical_command(int argc, char **argv)
 
 #ifdef ESP_PLATFORM
 #include "lr2021_zb.inc"
+#if CONFIG_LS_LR_LAB_CMDS
 #include "lr2021_cell.inc"
-#if LS_HAS_LAKE_TV
+#endif
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
 #include "lr2021_tv.inc"
 #endif
 #endif
@@ -6424,12 +6513,12 @@ int lr20xx_clock_command(int argc, char **argv)
 {
 #ifdef ESP_PLATFORM
     if (argc > 1 && !strcmp(argv[1], "zb")) return zb_command(argc, argv);
-#if LS_HAS_LAKE_TV
+#if LS_HAS_LAKE_TV && !LS_TV_RX_USB
     if (argc > 1 && !strcmp(argv[1], "tv")) return tv_console(argc, argv);
 #endif
 #endif
     if (argc > 1 && !strcmp(argv[1], "lrrssical")) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         const int rc = lrrssical_command(argc, argv);
         ls_lora_hw_unlock();
         return rc;
@@ -6499,7 +6588,7 @@ int lr20xx_clock_command(int argc, char **argv)
                          (n != 256 && n != 1024))) {
             puts("usage: lora lrfifo-size [256|1024]"); return 1;
         }
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         if (argc == 3) s_iq_fifo_capacity = n;
         printf("lrfifo-size: %u (next raw-IQ session)\n", s_iq_fifo_capacity);
         ls_lora_hw_unlock();
@@ -6540,8 +6629,10 @@ int lr20xx_clock_command(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "lrchipskip")) return lrchipskip_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrcap")) return capture_probe_command(argc);
 #ifdef ESP_PLATFORM
+#if CONFIG_LS_LR_LAB_CMDS
     if (argc > 1 && !strcmp(argv[1], "lrft8")) return lrft8_command(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "lrcell")) return lrcell_command(argc, argv);
+#endif
 #endif
 #if LS_TX_UNLOCKED_BUILD
     if (argc > 1 && !strcmp(argv[1], "lrx")) return lrx_command(argc, argv);
@@ -6588,6 +6679,7 @@ const ls_lora_ops_t ls_lora_lr20xx_ops = {
     .send = lr_send,
     .send_done = lr_send_done,
     .poll = lr_poll,
+    .rx_no_crc = lr_rx_no_crc,
     .activity = lr_activity,
     .rssi_inst = lr_rssi_inst,
     .airtime_ms = lr_airtime_ms,
@@ -6652,6 +6744,9 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
     if (out) { memset(out, 0, sizeof(*out)); out->error = ESP_ERR_NOT_SUPPORTED; }
     return ESP_ERR_NOT_SUPPORTED;
 }
+void lr20xx_scan_wide(bool on) { (void)on; }
+bool lr20xx_scan_is_wide(void) { return false; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return 0; }
 void lr20xx_chip_stats(lr20xx_chip_stats_t *out) { if (out) memset(out, 0, sizeof(*out)); }
 bool lr20xx_chip_health(lr20xx_health_t *out) { (void)out; return false; }
 esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc_sink_t sink, void *ctx,

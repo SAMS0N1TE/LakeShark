@@ -40,3 +40,6 @@ CONFIG_BT_NIMBLE_GATT_MAX_PROCS=8
 # Ethernet over a USB adapter (CDC-ECM, RNDIS) on the OTG port. Off until
 # `eth on`; needs the USB host (on an LR2021 board: `board usb on`).
 CONFIG_LS_USB_ETH=y
+
+# The drop-down, HOME page swipes and swipe back (SETTINGS > SCROLL).
+CONFIG_LS_SWIPE_TRIAL=y

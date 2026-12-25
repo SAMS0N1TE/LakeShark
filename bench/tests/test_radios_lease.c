@@ -40,6 +40,7 @@ bool ls_lora_modes_active(void) { return false; }
 bool ls_lora_ook_active(void) { return false; }
 bool ls_lora_scanning(void) { return false; }
 int ls_lora_rx_peek(void) { return -1; }
+bool ls_lora_rx_no_crc(void) { return false; }
 esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *c) { (void)c; return ESP_ERR_NOT_SUPPORTED; }
 
 #ifndef LS_RADIOS_LOCAL

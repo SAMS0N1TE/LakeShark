@@ -439,6 +439,81 @@ static void sound(void) {
     tick(1);
     CHECK(lap_mic_read(mic, pcm, 2048, &state) == LAP_IO_ECLOSED);
 }
+/* Passes of so many ms: 80 ms are kept between two, what is lost is counted, and the file played in goes on in time. */
+static void late(unsigned ms, unsigned passes) {
+    static int16_t ramp[32000], pcm[4096];
+    uint8_t head[44] = { 0 };
+    for (int i = 0; i < 32000; i++)
+        ramp[i] = i;
+    FILE *f = fopen("net-audio-fixture/ramp.wav", "wb");
+    CHECK(f != NULL && fwrite(head, 1, 44, f) == 44 && fwrite(ramp, 2, 32000, f) == 32000);
+    fclose(f);
+    ls_lap_av_begin();
+    tick(1);
+    ls_lap_av_script("micwav=net-audio-fixture/ramp.wav");
+    const int mic = lap_mic_open(), r = lap_audio_record_start(mic, "late.wav", 1000);
+    CHECK(mic > 0 && r > 0);
+    tick(1);
+    lap_operation_t state, taken;
+    unsigned got = 0, want = 0, holes = 0;
+    int n;
+    for (unsigned i = 0; i < passes; i++) {
+        tick(ms);
+        while ((n = lap_mic_read(mic, pcm, 4096, &state)) > 0)
+            for (int j = 0; j < n; j++, got++) {
+                holes += pcm[j] - want;
+                want = pcm[j] + 1;
+            }
+    }
+    const unsigned lost = ms > 80 ? passes * (ms - 80) * 16 : 0;
+    CHECK(got == passes * ms * 16 - lost && state.dropped == lost && holes == lost);
+    CHECK(!lap_audio_operation(r, &taken) && taken.dropped == (lost && taken.state == LAP_OPERATION_DONE ? taken.dropped : lost));
+    CHECK(!lost || taken.dropped > 0);         /* a recording with gaps says so too */
+    ls_lap_av_end();
+    tick(1);
+}
+/* Five seconds of sound take five seconds, whatever the passes are, from a file and from the app, and come out whole. */
+static void lasts(unsigned ms, bool file) {
+    static int16_t ramp[80000], heard[90000];
+    uint8_t h[44] = "RIFF....WAVEfmt \20\0\0\0\1\0\1\0\200\76\0\0\0\175\0\0\2\0\20\0data";
+    const uint32_t bytes = sizeof(ramp), all = bytes + 36;
+    memcpy(h + 4, &all, 4);
+    memcpy(h + 40, &bytes, 4);
+    for (int i = 0; i < 80000; i++)
+        ramp[i] = i % 30000 + 1;
+    FILE *f = fopen("net-audio-fixture/five.wav", "wb");
+    CHECK(f != NULL && fwrite(h, 1, 44, f) == 44 && fwrite(ramp, 1, bytes, f) == bytes);
+    fclose(f);
+    ls_lap_av_begin();
+    tick(1);
+    ls_lap_av_script("mixpcm=net-audio-fixture/mixed.pcm");
+    CHECK(!lap_mixer_config(1, 100, 100));
+    lap_operation_t state;
+    const int r = file ? lap_sample_play(1, "five.wav") : 0;
+    CHECK(!file || r > 0);
+    unsigned given = 0, passes = 0;
+    do {
+        if (!file && given < 80000) {
+            const unsigned left = 80000 - given;
+            const int n = lap_mixer_write(1, ramp + given, left < 2048 ? left : 2048);
+            CHECK(n >= 0);
+            given += n;
+        }
+        tick(ms);
+        CHECK(!lap_mixer_status(1, &state) && ++passes < 1000);
+    } while (state.transferred < 80000);
+    const unsigned length = (passes - 1) * ms;         /* from the pass it began in to the one that ended it */
+    CHECK(length >= 5000 - ms && length <= 5000 + ms);
+    CHECK(state.state == LAP_OPERATION_DONE && !state.dropped);
+    if (file)
+        lap_audio_close(r);
+    ls_lap_av_script("mixpcm=net-audio-fixture/none.pcm");
+    f = fopen("net-audio-fixture/mixed.pcm", "rb");
+    CHECK(f != NULL && fread(heard, 2, 90000, f) >= 80000 && !memcmp(heard, ramp, bytes));
+    fclose(f);
+    ls_lap_av_end();
+    tick(1);
+}
 int main(void) {
     mkdir_one("net-audio-fixture");
     ls_lap_av_begin();
@@ -447,6 +522,12 @@ int main(void) {
     udp_mdns();
     ble();
     sound();
+    late(20, 40);
+    late(40, 40);
+    late(80, 20);
+    late(100, 15);
+    for (int i = 0; i < 8; i++)
+        lasts((unsigned[]){ 20, 40, 80, 100 }[i / 2], i & 1);
     inside = false;
     CHECK(lap_ble_scan_start() == LAP_IO_EINVAL);
     inside = true;

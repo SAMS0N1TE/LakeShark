@@ -37,7 +37,7 @@ static ls_tm_clip_meta_t sample_meta(void)
     m.center_hz = 5800000000ull;     /* above 32 bits: HackRF's top end */
     m.pairs = 1920000;
     m.start_us = 120000000; m.end_us = 150000000; m.saved_us = 150100000;
-    m.fix = true; m.lat = 43.444512; m.lon = -71.647301; m.alt_m = 132.5f;
+    m.fix = true; m.lat = 28.540012; m.lon = -81.380001; m.alt_m = 132.5f;
     snprintf(m.decoder, sizeof(m.decoder), "POCSAG");
     snprintf(m.sigid.label, sizeof(m.sigid.label), "Local \"FSK\"");
     m.sigid.confidence = 81;
@@ -68,8 +68,8 @@ LS_CASE(sidecar_round_trips_and_rec_reads_its_own_half)
     LS_CHECK(back.pairs == 1920000);
     LS_CHECK(back.start_us == 120000000 && back.end_us == 150000000 && back.saved_us == 150100000);
     LS_CHECK(back.fix);
-    LS_NEAR(back.lat, 43.444512, 1e-6);
-    LS_NEAR(back.lon, -71.647301, 1e-6);
+    LS_NEAR(back.lat, 28.540012, 1e-6);
+    LS_NEAR(back.lon, -81.380001, 1e-6);
     LS_NEAR(back.alt_m, 132.5, 0.05);
     LS_EQ_STR(back.decoder, "POCSAG");
     LS_EQ_STR(back.sigid.label, m.sigid.label);

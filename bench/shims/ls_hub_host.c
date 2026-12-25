@@ -95,7 +95,7 @@ int  ls_locker_ready(void) { return is("offline") ? -1 : is("community") ? -2 : 
 /* ---- chat ---- */
 static const struct { const char *h, *x; int ago; } MSG[] = {
     { "amber-lynx-0c3f", "anyone else hearing the county fire dispatch on P25 tonight? control channel is busy", 2400 },
-    { "steady-crane-91aa", "yes, phase 1 here, clear audio from 40 km out", 2280 },
+    { "steady-crane-91aa", "yes, phase 1 here, clear audio from 25 miles out", 2280 },
     { "quiet-heron-77c1", "same on mine, the T-Display picked it up with the stock antenna", 2100 },
     { "bold-marten-5e02", "first time on here. this is neat", 1500 },
     { "amber-lynx-0c3f", "welcome! try #area too, it is just people near you", 1420 },

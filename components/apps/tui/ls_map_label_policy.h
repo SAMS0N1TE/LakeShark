@@ -69,20 +69,37 @@ typedef struct {
     int16_t dx, dy, width;
     bool placed, blocked, seen;
 } map_sticky_entry;
-typedef struct { map_sticky_entry at[MAP_STICKY_MEMORY]; } map_sticky_history;
+typedef struct { map_sticky_entry at[MAP_STICKY_MEMORY]; int count; } map_sticky_history;
 static inline uint64_t map_object_key(unsigned domain, uint32_t id) {
     return ((uint64_t)domain << 32) | id;
 }
 static inline void map_sticky_begin(map_sticky_history *h) {
-    for(int i=0;i<MAP_STICKY_MEMORY;i++) h->at[i].seen=false;
+    for(int i=0;i<h->count;i++) h->at[i].seen=false;
 }
 static inline void map_sticky_end(map_sticky_history *h) {
-    for(int i=0;i<MAP_STICKY_MEMORY;i++)
-        if(!h->at[i].seen) memset(&h->at[i],0,sizeof(h->at[i]));
+    /* Keep live entries packed. Most views have only a few live objects,
+       so neither retaining them nor retiring them needs a full table scan. */
+    int n=0;
+    for(int i=0;i<h->count;i++) if(h->at[i].seen) {
+        if(i!=n) h->at[n]=h->at[i];
+        n++;
+    }
+    if(n<h->count) memset(h->at+n,0,(h->count-n)*sizeof(*h->at));
+    h->count=n;
 }
 static inline void map_sticky_retain(map_sticky_history *h,uint64_t key) {
-    for(int i=0;i<MAP_STICKY_MEMORY;i++)
+    for(int i=0;i<h->count;i++)
         if(h->at[i].key==key) { h->at[i].seen=true;return; }
+}
+/* The picture itself changed (the map got more or fewer rows): a name stays
+ * where it still fits and one that does not moves now, without the waits that
+ * keep names calm while other objects pass. */
+static inline void map_sticky_loosen(map_sticky_history *h,int64_t now) {
+    for(int i=0;i<h->count;i++) {
+        h->at[i].blocked=true;
+        h->at[i].blocked_since=now-MAP_STICKY_BLOCK_US;
+        h->at[i].moved_at=now-MAP_STICKY_DWELL_US;
+    }
 }
 static inline int map_label_side(int dx,int dy,int w) {
     return dx>0 ? MAP_LABEL_RIGHT : dx+w<=0 ? MAP_LABEL_LEFT :
@@ -103,13 +120,15 @@ static inline bool map_sticky_choose(map_sticky_history *h,uint64_t key,
         int preferred,int ax,int ay,int w,int rows,int cols,int height,
         const void *spots,int stride,int count,int64_t now,
         map_label_free_fn free_at,void *ctx,int *x,int *y) {
-    map_sticky_entry *m=NULL,*empty=NULL;
-    for(int i=0;i<MAP_STICKY_MEMORY;i++) {
+    map_sticky_entry *m=NULL;
+    for(int i=0;i<h->count;i++) {
         if(h->at[i].key==key) { m=&h->at[i];break; }
-        if(!h->at[i].key && !empty) empty=&h->at[i];
     }
     /* Saturation suppresses a new label instead of evicting a live object. */
-    if(!m) { if(!empty) return false;m=empty;m->key=key; }
+    if(!m) {
+        if(h->count==MAP_STICKY_MEMORY) return false;
+        m=&h->at[h->count++];m->key=key;
+    }
     m->seen=true;
     if(m->placed) {
         int dx=m->dx;

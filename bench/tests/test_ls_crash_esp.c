@@ -205,6 +205,46 @@ LS_CASE(a_stored_elf_dump_names_the_crash_without_the_idf_parser)
     LS_CHECK(!strstr(buf, "more"));
     LS_EQ_INT(erases, 0);
 }
+/* A crash whose dump could not be written leaves the one before in flash. */
+static const char *s_reason, *s_crumb;
+static bool last_record(const char **reason, const char **crumb)
+{
+    *reason = s_reason; *crumb = s_crumb;
+    return s_reason != NULL;
+}
+
+LS_CASE(a_dump_of_an_earlier_crash_is_not_taken_for_the_last_one)
+{
+    char all[1200], report[1200];
+    reset(); build_dump(); ls_crash_boot_setup();
+    ls_crash_set_record(last_record);
+#define LOOK(why, text) do { s_reason = why; s_crumb = text; ls_crash_format(all, sizeof(all)); \
+                             ls_crash_format_last(report, sizeof(report)); } while (0)
+#define EARLIER "crash: the stored dump is from an earlier crash, not the last one\n"
+    /* its own record, on either core, then with nothing to compare with */
+    LOOK("panic", "core0 'ls_tui' exc mcause 7 pc 4200abcc tval 0 ra 4ff0c210 sp 4ff4e7b0\ntext ok\nticks: core0 stopped first: 'ls");
+    LS_CHECK(!strstr(all, "earlier") && !strcmp(all, report) && strstr(report, "task \"ls_tui\""));
+    LOOK("interrupt watchdog", "core0 'IDLE0' int mcause 8000001e pc 4ff07868 tval 0 ra 1 sp 4ff35b60\n"
+         "core1 'ls_tui' int mcause 8000001e pc 4200abcc tval 0 ra 4ff0c210 sp 4ff4e7b0\n");
+    LS_CHECK(!strstr(all, "earlier") && !strcmp(all, report));
+    LOOK("panic", "");
+    LS_CHECK(!strstr(all, "earlier") && !strcmp(all, report));
+    LOOK(NULL, NULL);
+    LS_CHECK(!strstr(all, "earlier") && !strcmp(all, report));
+    /* another crash: the same place on another stack, another place, and a reset that writes no dump */
+    LOOK("panic", "core0 'lap_io' exc mcause 7 pc 4200abcc tval 0 ra 4ff0c210 sp 481c3f00\ntext ok\n");
+    LS_EQ_STR(report, EARLIER);
+    LS_CHECK(!strncmp(all, EARLIER, strlen(EARLIER)) && strstr(all, "task \"ls_tui\" pc=0x4200abcc"));
+    LOOK("panic", "core1 'fm_rx' exc mcause 5 pc 400d1234 tval 4 ra 400d1200 sp 4ff4e7b0\n");
+    LS_EQ_STR(report, EARLIER);
+    LOOK("hardware watchdog", "");
+    LS_EQ_STR(report, EARLIER);
+    /* the record ran out of room inside the second core's line: it cannot say */
+    LOOK("panic", "core0 'IDLE0' exc mcause 7 pc 400d1234 tval 0 ra 1 sp 4ff35b60\ncore1 'ls_tui' exc mcause 7 pc 42");
+    LS_CHECK(!strstr(all, "earlier") && !strcmp(all, report));
+    ls_crash_set_record(NULL);
+}
+
 LS_CASE(a_dump_whose_checksum_fails_is_kept_and_not_believed)
 {
     reset(); const uint32_t len = build_dump();

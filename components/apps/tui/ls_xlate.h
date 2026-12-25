@@ -6,6 +6,11 @@ extern "C" {
 #endif
 
 int lap_xlate_ready(void);
+/* A language's dictionary from the card (/sdcard/meshtastic/lang/<code>.bin
+   or lang-<code>.bin), read in the background; then lap_xlate_lang_ready. */
+void lap_xlate_load(int lang);
+int lap_xlate_loading(int lang);     /* being read now */
+int lap_xlate_missing(int lang);     /* looked for, not there */
 int lap_xlate_detect(const char *utf8, unsigned langs, int *conf);
 int lap_xlate_gist(const char *utf8, unsigned langs, char *out, size_t cap, int *lang);
 int lap_xlate_to_en(int lang, const char *utf8, char *out, size_t cap);

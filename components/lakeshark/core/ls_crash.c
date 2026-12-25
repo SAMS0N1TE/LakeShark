@@ -12,6 +12,7 @@
 static const ls_crash_source_t *s_src;
 static char                     s_running[64];
 static bool                     s_present_cache;
+static ls_crash_record_fn       s_record;
 
 static uint32_t read_le32(const uint8_t *p)
 {
@@ -188,7 +189,7 @@ static const char *cd_parse(cd_t *d, uint8_t *buf, const ls_crash_range_t *code,
             const uint32_t take = dsz < CD_CHUNK ? dsz : CD_CHUNK;
             if (!have_regs && type == CD_NOTE_PRSTATUS && !strcmp(name, "CORE") && dsz >= CD_PR_REG + 12) {
                 if (!cd_read(d, desc + CD_PR_REG, buf, 12)) return "read failed";
-                out->pc = read_le32(buf); out->ra = read_le32(buf + 4); sp = read_le32(buf + 8);
+                out->pc = read_le32(buf); out->ra = read_le32(buf + 4); out->sp = sp = read_le32(buf + 8);
                 have_regs = true;
             } else if (type == CD_NOTE_INFO && !strcmp(name, "ESP_CORE_DUMP_INFO") && dsz > 4) {
                 if (!cd_read(d, desc, buf, take)) return "read failed";
@@ -320,7 +321,28 @@ static size_t append(char *buf, size_t buflen, size_t used, const char *fmt, ...
     return used + added;
 }
 
-size_t ls_crash_format(char *buf, size_t buflen)
+void ls_crash_set_record(ls_crash_record_fn fn) { s_record = fn; }
+
+bool ls_crash_is_earlier(const ls_crash_summary_t *s, const char *reason, const char *crumb)
+{
+    if (!s || !s->sp || !crumb || !reason) return false;
+    /* both cores can be in it; the same three numbers are the same crash */
+    char pc[16], rest[32];
+    snprintf(pc, sizeof(pc), " pc %08lx ", (unsigned long)s->pc);
+    snprintf(rest, sizeof(rest), " ra %08lx sp %08lx", (unsigned long)s->ra, (unsigned long)s->sp);
+    bool any = false;
+    for (const char *line = crumb; *line;) {
+        const size_t n = strcspn(line, "\n");
+        const char *a = strstr(line, " mcause "), *p = strstr(line, pc), *r = strstr(line, rest);
+        if (a && a < line + n) any = true;
+        if (p && p < line + n && r && r < line + n) return false;
+        if (!line[n] && !strncmp(line, "core", 4)) return false;    /* cut off: it may have been this one */
+        line += n + (line[n] == '\n');
+    }
+    return any || strcmp(reason, "panic") != 0;
+}
+
+static size_t format(char *buf, size_t buflen, bool last_only)
 {
     if (!buf || buflen == 0) return 0;
     buf[0] = '\0';
@@ -339,7 +361,7 @@ size_t ls_crash_format(char *buf, size_t buflen)
             "partition address=0x%08lx size=0x%08lx; raw declared size=%lu "
             "version=0x%08lx (%s; checksum NOT checked)\n"
             "Export FULL coredump partition using a host flash reader; decode "
-            "offline with ESP-IDF esp-coredump and matching crash ELF. "
+            "offline with ESP-IDF esp-coredump --gdb-timeout-sec 60 and matching crash ELF. "
             "Back up before 'crash clear'.\n",
             (unsigned long)s.partition_address, (unsigned long)s.partition_size,
             (unsigned long)s.declared_size, (unsigned long)s.core_dump_version,
@@ -364,6 +386,11 @@ size_t ls_crash_format(char *buf, size_t buflen)
 
     size_t n = 0;
 
+    const char *reason = NULL, *crumb = NULL;
+    if (s_record && s_record(&reason, &crumb) && ls_crash_is_earlier(&s, reason, crumb)) {
+        n = append(buf, buflen, n, "crash: the stored dump is from an earlier crash, not the last one\n");
+        if (last_only) return n;
+    }
     n = append(buf, buflen, n,
                "crash: task \"%s\" pc=0x%08lx ra=0x%08lx\n",
                s.task[0] ? s.task : "", (unsigned long)s.pc, (unsigned long)s.ra);
@@ -406,6 +433,9 @@ size_t ls_crash_format(char *buf, size_t buflen)
                    "lines; dump preserved, back up before 'crash clear'\n");
     return n;
 }
+
+size_t ls_crash_format(char *buf, size_t buflen) { return format(buf, buflen, false); }
+size_t ls_crash_format_last(char *buf, size_t buflen) { return format(buf, buflen, true); }
 
 size_t ls_crash_boot_notice(char *buf, size_t buflen)
 {

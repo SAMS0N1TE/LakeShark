@@ -18,8 +18,8 @@ measures the thing the operator hears - IMBE frames that reach the speaker,
 out of the frames on the air - on traffic that really happened, so the next
 regression is a number on the bench instead of a report from the field.
 
-With no captures present it says so and passes: the bench must still run on
-a checkout that has none.
+With no captures present it says so and ends with 77, which the runner counts
+as skipped: the bench must still run on a checkout that has none.
 """
 import argparse
 import json
@@ -73,8 +73,8 @@ def main():
 
     names = sorted(f[:-3] for f in os.listdir(a.dir) if f.endswith(".iq")) if os.path.isdir(a.dir) else []
     if not names:
-        print("p25 voice: no captures in %s - nothing to check" % a.dir)
-        return 0
+        print("SKIP: no P25 captures in %s" % a.dir)
+        return 77
     if not os.path.exists(TOOL):
         print("p25 voice: %s is not built" % TOOL)
         return 1

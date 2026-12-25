@@ -38,6 +38,10 @@ typedef struct {
     uint32_t heard, hz;
     float rssi;                      /* NAN when the radio does not say    */
     uint8_t head, count;             /* hist ring                          */
+#ifdef LR433_METER_DETAIL
+    uint8_t leak_now, leak_history, backflow;
+    lr433_ert_t ert;
+#endif
     lsm_point_t hist[LSM_HIST];
 } lsm_meter_t;
 
@@ -97,6 +101,7 @@ int lsm_pins_load(lsm_store_t *s, const char *json);
 /* Start collecting: every meter rec_ism publishes, from any radio. Safe to
    call again. */
 void ls_meters_begin(void);
+void ls_meters_end(void);     /* hears no more until the next begin */
 /* File one message, as the sink does; for the console and the simulator. */
 void ls_meters_inject(const lr433_msg_t *msg, uint32_t hz, float rssi, uint8_t source, int64_t now_s);
 /* Copy the store when it has changed since `*seq`; true when it did. */

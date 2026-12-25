@@ -1,6 +1,7 @@
 """REC (SUB-GHZ's recorder and player): quality-of-life checks (lssim)."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -17,10 +18,17 @@ def grid(name, *args):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True, cwd=bench)
 
 
-# The player advertises pulse navigation and LEFT/RIGHT selects individual runs.
-for land in ([], ["-l"]):
-    g = grid("player" + ("-land" if land else ""), *land)
-    assert "< > pulse" in g, g
-    assert "#1 HIGH" in g, g
-    assert "#3 HIGH" in grid("player-right", *land, "-K", "right,right")
-print("PASS the player names the keys that move the pulse")
+# The page does not write the keys any more; they still step through the pulses,
+# there and back, and the page says which one is marked.
+def pulse(name, *args):
+    g = grid(name, *args)
+    found = re.findall(r"#(\d+) (ON|OFF)\b", g)
+    assert len(found) == 1, (found, g)
+    return found[0]
+
+
+for tag, land in (("", []), ("-land", ["-l"])):
+    assert pulse("player" + tag, *land) == ("1", "ON")
+    assert pulse("player-right" + tag, *land, "-K", "right,right") == ("3", "ON")
+    assert pulse("player-left" + tag, *land, "-K", "right,right,left") == ("2", "OFF")
+print("PASS LEFT and RIGHT step through the pulses in both orientations")

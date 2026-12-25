@@ -2,6 +2,7 @@
 #include "ls_freqs.h"
 #include "ls_chandb.h"
 #include "ls_location.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include <stdio.h>
@@ -15,33 +16,21 @@ static uint32_t s_rev = UINT32_MAX;
 static int s_count = -1;
 static int64_t s_at;
 
-static int freq_mode(uint8_t mode)
-{
-    switch (mode) {
-    case LS_CH_P25: case LS_CH_P25P2: return ls_freq_mode_parse("P25");
-    case LS_CH_DMR: return ls_freq_mode_parse("DMR");
-    case LS_CH_NXDN: return ls_freq_mode_parse("NXDN");
-    case LS_CH_WFM: return ls_freq_mode_parse("WFM");
-    case LS_CH_AM: return ls_freq_mode_parse("AM");
-    case LS_CH_USB: return ls_freq_mode_parse("USB");
-    case LS_CH_LSB: return ls_freq_mode_parse("LSB");
-    case LS_CH_POCSAG: return ls_freq_mode_parse("POCSAG");
-    case LS_CH_FLEX: return ls_freq_mode_parse("FSK");
-    case LS_CH_ADSB: return ls_freq_mode_parse("ADSB");
-    case LS_CH_MESHCORE: case LS_CH_MESHTASTIC: case LS_CH_LORA: return ls_freq_mode_parse("LORA");
-    case LS_CH_AIS: return ls_freq_mode_parse("AIS");
-    case LS_CH_ACARS: return ls_freq_mode_parse("ACARS");
-    case LS_CH_APRS: return ls_freq_mode_parse("APRS");
-    default: return ls_freq_mode_parse("NFM");
-    }
-}
+/* NFM for what is not named here. */
+static const uint8_t MODE[LS_CH_COUNT] = {
+    [LS_CH_P25] = LS_FM_P25, [LS_CH_P25P2] = LS_FM_P25, [LS_CH_DMR] = LS_FM_DMR, [LS_CH_NXDN] = LS_FM_NXDN,
+    [LS_CH_WFM] = LS_FM_WFM, [LS_CH_AM] = LS_FM_AM, [LS_CH_USB] = LS_FM_USB, [LS_CH_LSB] = LS_FM_LSB,
+    [LS_CH_POCSAG] = LS_FM_POCSAG, [LS_CH_FLEX] = LS_FM_FSK, [LS_CH_ADSB] = LS_FM_ADSB,
+    [LS_CH_MESHCORE] = LS_FM_LORA, [LS_CH_MESHTASTIC] = LS_FM_LORA, [LS_CH_LORA] = LS_FM_LORA,
+    [LS_CH_AIS] = LS_FM_AIS, [LS_CH_ACARS] = LS_FM_ACARS, [LS_CH_APRS] = LS_FM_APRS,
+};
+_Static_assert(LS_FM_NFM == 0, "a mode not listed is NFM");
 
 static void entry(const ls_chan_t *c, ls_freq_t *e)
 {
     memset(e, 0, sizeof(*e));
     e->hz = (uint32_t)c->hz;
-    int m = freq_mode(c->mode);
-    e->mode = (uint8_t)(m >= 0 ? m : 0);
+    e->mode = c->mode < LS_CH_COUNT ? MODE[c->mode] : LS_FM_NFM;
     if (c->label[0]) snprintf(e->name, sizeof(e->name), "%s", c->label);
     else snprintf(e->name, sizeof(e->name), "%s %.4f", ls_chandb_mode_name(c->mode), c->hz/1e6);
     snprintf(e->group, sizeof(e->group), "LEARNED");
@@ -69,7 +58,7 @@ int ls_freqs_learned_write(bool force)
     const int64_t now = esp_timer_get_time();
     if (count <= 0) return 0;
     if (!force && count == s_count && (rev == s_rev || now - s_at < EVERY_US)) return 0;
-    ls_chan_t *rows = heap_caps_calloc(ROWS, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ls_chan_t *rows = ls_mem_plain(heap_caps_calloc(ROWS, sizeof(*rows), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!rows) return -1;
     const int n = ls_chandb_near(false, 0, 0, 0, 0, rows, ROWS);
     char path[96], tmp[100];
@@ -78,7 +67,7 @@ int ls_freqs_learned_write(bool force)
     FILE *f = fopen(tmp, "w");
     int wrote = -1;
     if (f) {
-        bool ok = fputs("freq_mhz,mode,bw_khz,name,group,tags,lat,lon,radius_km,tone,notes\n", f) >= 0;
+        bool ok = fprintf(f, "%s\n", LS_FREQ_CSV_HEADER) > 0;
         char line[256];
         for (int i = 0; ok && i < n; i++) {
             ls_freq_t e;

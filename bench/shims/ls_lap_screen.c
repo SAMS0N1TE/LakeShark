@@ -1,3 +1,4 @@
+#include "ls_rt_hook.h"
 #include "ls_lap_net_audio.h"
 #include "ls_lap_dsp.h"
 /* lssim's APP screen. With LAPSIM=<id> it runs that example app, compiled
@@ -10,16 +11,22 @@
  * LAPSIM_SCRIPT drives the sensors by frame, ';' between steps:
  *   N:tilt=AX,AY[,AZ]   the board's up vector from frame N on
  *   N:heading=DEG       the compass heading lap_motion reports
+ *   N:gyro=GX,GY,GZ    degrees a second about x, y, z; turning clockwise lying flat is -GZ
+ *   N:gps=LAT,LON       a position fix there, nine satellites (gps=off loses it)
+ *   N:planes=LAT,LON    the made-up planes circle around that place
  *   N:down=X,Y          a finger at app pixel X,Y (held until up)
  *   N:up                lift it
+ *   N:tap=X,Y           a finished tap there (lifts a held finger too)
  *   N:swipe=U|D|L|R     a finished swipe
  *   N:mesh              the mesh is up, transmit armed, three nodes heard
  *   N:rx=K              K more packets heard
  *   N:ble=K             K Bluetooth devices about
  *   N:hour=H            the clock reads H:00 (default noon)
+ *   N:airat=SECONDS     a place in the recording on the air (LAPSIM_AIR, ls_lap_air.c)
  *   N:radio=none|sim    the board has no radio (a Nano without an SDR), or the SIM one
  *   N:page=TEXT         a pager decode on the board's timeline (aprs=, ais=, mesh= too)
- *   N:key=C             a key: a letter, or @up @down @left @right @enter @tab
+ *   N:key=C             a key: a letter, or @up @down @left @right @enter @tab @esc
+ *                       @backspace, @f1 to @f9
  *   N:keydown=C / N:keyup=C   held key edges; named keys use @left, @enter, etc.
  *   N:dialogtext=TEXT / N:dialogpick=INDEX / N:dialogcancel
  * LAPSIM_HW=wifi,ble,gps,imu,sd,desktop sets the exact hardware inventory.
@@ -36,7 +43,10 @@
 #include "ls_lap_service.h"
 #include "ls_mesh.h"
 #include "ls_lap_net.h"
+#include "ls_lap_hot.h"
+#include "ls_lap_air.h"
 #include "ls_lap_kit.h"
+#include "ls_lap_menu.h"
 #include "ls_tui_screen.h"
 #include "ls_app.h"
 #include "ls_icons.h"
@@ -56,11 +66,13 @@
 #endif
 
 typedef const lap_app_t *(*lap_main_fn)(void);
+extern int (*ls_lap_radio_sim_air)(int16_t *, uint64_t, uint32_t, uint32_t);
 extern bool ls_lap_radio_sim_absent;
 typedef struct { const char *id; lap_main_fn main; const lap_icon_px_t *icon; } lapsim_app_t;
 extern const lapsim_app_t lapsim_apps[];
 extern const int lapsim_app_count;
 extern uint32_t (*ls_lap_api_host_clock)(void);
+bool ls_mixrf_sim_command(const char *c);   /* ls_mixrf_sim.c */
 
 static const lap_app_t *resident_apps[LS_LAP_CONTEXTS];
 #define app resident_apps[ls_lap_context_index()]
@@ -87,11 +99,24 @@ static void shutdown_app(void);
 static void hide_app(void);
 static void show_app(void);
 static double profile_us(void);
+static double worked_us(void);
 static uint32_t clock_ms(void);
 static bool measuring_service;
 static double service_anchor;
+/* A tick is charged the time it computed, not the time the PC kept it waiting:
+   on a busy PC one slow file write stopped an app's service as too slow.
+   LAPSIM_STALL=ms makes the PC that slow. */
 static int64_t service_clock(void) {
-    return (int64_t)clock_ms()*1000 + (measuring_service ? (int64_t)(profile_us()-service_anchor) : 0);
+    if (!measuring_service) return (int64_t)clock_ms()*1000;
+    const char *stall = getenv("LAPSIM_STALL");
+    if (stall) for (const double until = profile_us() + 1000.0*atoi(stall); profile_us() < until;) {
+#ifdef _WIN32
+        Sleep(1);
+#else
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+#endif
+    }
+    return (int64_t)clock_ms()*1000 + (int64_t)(worked_us()-service_anchor);
 }
 static void worker_pass(void) {
     ls_lap_instance_t *old=ls_lap_instance_current();
@@ -104,15 +129,42 @@ static void worker_pass(void) {
 /* Diagnostics wrap the shared firmware validators: readable accepts the
    active callback stack; owns is reserved for retained SD destinations. */
 extern const char *ls_lap_sim_call;
+/* Text the firmware returned (lap_xlate_phrase, lap_cell_operator). On the
+   board it lies outside the app's memory and every call that takes text
+   refuses it. An app compiled into this program shares one image with the
+   firmware, so those pieces are remembered here. An app DLL has its own image
+   and needs no list. Elf linkers share equal strings between files, which
+   would refuse the app's own: Windows only. */
+static struct { const char *at; size_t n; } board_text[512];
+static unsigned board_texts;
+void ls_lap_sim_board_text(const char *text) {
+#ifdef _WIN32
+    if (!text) return;
+    for (unsigned i = 0; i < board_texts; i++) if (board_text[i].at == text) return;
+    if (board_texts < 512) { board_text[board_texts].at = text; board_text[board_texts++].n = strlen(text) + 1; }
+#else
+    (void)text;
+#endif
+}
+static bool from_board(const void *p, size_t n) {
+    const uintptr_t a = (uintptr_t)p;
+    for (unsigned i = 0; i < board_texts; i++)
+        if (a < (uintptr_t)board_text[i].at + board_text[i].n && a + n > (uintptr_t)board_text[i].at) return true;
+    return false;
+}
 bool __real_ls_lap_api_owns(const void *, size_t);
 bool __wrap_ls_lap_api_owns(const void *p, size_t n) {
-    bool ok = __real_ls_lap_api_owns(p, n);
+    bool ok = __real_ls_lap_api_owns(p, n) || ls_lap_hot_owns(p, n);
     if (!ok) fprintf(stderr, "simulator contract: %s EINVAL: pointer is outside app image/tracked allocation (stack storage is not owned)\n", ls_lap_sim_call);
     return ok;
 }
 bool __real_ls_lap_api_readable(const void *, size_t);
 bool __wrap_ls_lap_api_readable(const void *p, size_t n) {
-    bool ok = __real_ls_lap_api_readable(p, n);
+    if (board_texts && from_board(p, n)) {
+        fprintf(stderr, "simulator contract: %s EINVAL: text that the board returned is not the app's memory: copy it first\n", ls_lap_sim_call);
+        return false;
+    }
+    bool ok = __real_ls_lap_api_readable(p, n) || ls_lap_hot_owns(p, n);
     if (!ok) fprintf(stderr, "simulator contract: %s EINVAL: synchronous pointer outside app image/tracked allocation/active stack\n", ls_lap_sim_call);
     return ok;
 }
@@ -136,7 +188,7 @@ static bool set_app_image(void) {
 static void poll_selected(void) {
     if (!app) return;
     worker_pass();
-    service_anchor = profile_us(); measuring_service = true;
+    service_anchor = worked_us(); measuring_service = true;
     int r = ls_lap_service_poll();
     measuring_service = false;
     if (r < 0 || ls_lap_service_take_stop()) {
@@ -164,9 +216,9 @@ static void shutdown_all(void) {
 #if defined(_WIN32) && defined(LSSIM_DYNAMIC_APPS)
 /* One app per host process. Keep its DLL loaded until process exit: service
    callbacks and renderer-owned pointers can outlive the APP screen. */
+static const lap_app_t *loaded;
 static const lap_app_t *dynamic_app(void)
 {
-    static const lap_app_t *loaded;
     wchar_t wide[32768];
     DWORD n = GetEnvironmentVariableW(L"LAPSIM_DLL", wide, 32768);
     if (!n) return NULL;
@@ -184,10 +236,36 @@ static const lap_app_t *dynamic_app(void)
         fprintf(stderr, "Invalid app DLL\n");
         exit(2);
     }
+    ls_lap_hot_image(dll);
     return loaded;
 }
+/* Studio's save: the app goes on from its new code (ls_lap_hot.c). */
+const char *ls_lap_sim_refuses(const lap_app_t *next)
+{
+    const lap_app_t *a = resident_apps[0];
+    if (!a) return "the app is not running";
+    if (strcmp(a->id, next->id)) return "the app has a new id";
+    if (a->flags != next->flags) return "it asks for other permissions";
+    if (strcmp(a->radio, next->radio)) return "it names another receiver";
+    return NULL;
+}
+void ls_lap_sim_swapped(const lap_app_t *next, void *module, size_t size)
+{
+    loaded = resident_apps[0] = next;
+    ls_lap_api_set_image(module, size);
+}
+void ls_lap_sim_loader_check(void) { }
 #else
 static const lap_app_t *dynamic_app(void) { return NULL; }
+/* Studio and lsdk name their app here: another app on the screen would be taken for it. */
+void ls_lap_sim_loader_check(void)
+{
+    const char *dll = getenv("LAPSIM_DLL");
+    if (!dll || !*dll) return;
+    fprintf(stderr, "This simulator cannot load an app, so LAPSIM_DLL (%s) would be ignored. "
+                    "Build it on Windows with -DLSSIM_DYNAMIC_APPS=ON.\n", dll);
+    exit(2);
+}
 #endif
 
 static double profile_us(void)
@@ -200,6 +278,26 @@ static double profile_us(void)
 #else
     struct timespec ts;
     timespec_get(&ts, TIME_UTC);
+    return ts.tv_sec * 1000000.0 + ts.tv_nsec / 1000.0;
+#endif
+}
+/* Processor time of this thread alone. */
+static double worked_us(void)
+{
+#ifdef _WIN32
+    static double per_us;
+    if (per_us == 0) {              /* the counter runs at the processor's base clock: measure it once */
+        const double t0 = profile_us();
+        const unsigned long long c0 = __rdtsc();
+        while (profile_us() - t0 < 2000) { }
+        per_us = (double)(__rdtsc() - c0) / (profile_us() - t0);
+    }
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return (double)cycles / per_us;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return ts.tv_sec * 1000000.0 + ts.tv_nsec / 1000.0;
 #endif
 }
@@ -275,9 +373,21 @@ static lap_key_t script_key(const char *s) {
     return LAP_KEY_CHAR;
 }
 /* One LAPSIM_SCRIPT step, the part after "N:". */
+bool ls_lap_cell_sim_step(const char *c);
+static void rules_said(const char *who, uint32_t type, const void *data, size_t len)
+{
+    printf("rules heard %u from %s: %.*s\n", (unsigned)type, who, (int)len, (const char *)data);
+}
+/* An app's own way to show a state that takes days to reach (LAP_PREVIEW). */
+static void (*preview_fn)(const char *);
+void ls_lap_preview(void (*fn)(const char *)) { preview_fn = fn; }
 static void step(const char *c)
 {
     if (!app) return;
+    if (!strncmp(c, "pet=", 4)) {
+        if (!preview_fn) { fprintf(stderr, "simulator: this app has no LAP_PREVIEW for %s\n", c); return; }
+        ls_lap_call_begin(); preview_fn(c + 4); ls_lap_call_end(); return;
+    }
     if(ls_lap_dsp_script(c)) return;
     if(!strcmp(c,"services")) {
         ls_lap_service_info_t rows[LS_LAP_CONTEXTS]; int n=ls_lap_services(rows,LS_LAP_CONTEXTS);
@@ -287,10 +397,18 @@ static void step(const char *c)
     }
     if(!strncmp(c,"service_stop=",13)) { ls_lap_service_request_stop(c+13); return; }
     if(!strncmp(c,"primary=",8)) { ls_mesh_set_primary(!strcmp(c+8,"meshtastic")); return; }
+    if (!strcmp(c, "rules")) { ls_rt_hook.said = rules_said; return; }     /* ROUTINES is on this board */
+    if (!strncmp(c, "rule=", 5)) {
+        const char *id = getenv("LAPSIM");
+        printf("rule: %s for %s: %s\n", c + 5, id ? id : "?", id && ls_lap_rule_send(id, c + 5) ? "taken" : "nobody listens");
+        return;
+    }
     if (ls_lap_system_script(c)) return;
     if (ls_lap_sensors_script(c)) return;
+    if (ls_lap_cell_sim_step(c)) return;
     if (ls_lap_rx24_sim_step(c)) return;
     if (ls_lap_io_sim_command(c)) return;
+    if (ls_mixrf_sim_command(c)) return;    /* mixrf=card, reader, none, busy, blank, wait */
     if (!strncmp(c,"caps=",5)) { hardware(c+5); return; }
     if (!strncmp(c,"dialogtext=",11)) { ls_lap_dialog_answer(c+11,0,false); return; }
     if (!strncmp(c,"dialogpick=",11)) { ls_lap_dialog_answer(NULL,atoi(c+11),false); return; }
@@ -374,12 +492,33 @@ static void step(const char *c)
                 h->motion = true;
                 h->m.heading = h->m.true_heading = ax;
                 h->m.mag_valid = true;
+            } else if (sscanf(c, "gyro=%f,%f,%f", &ax, &ay, &az) == 3) {   /* deg/s about the glass' x, y, z */
+                h->motion = true;
+                h->m.gx = ax; h->m.gy = ay; h->m.gz = az;
+            } else if (!strncmp(c, "planes=", 7)) {
+                float lat = 0, lon = 0;
+                if (sscanf(c + 7, "%f,%f", &lat, &lon) == 2) adsb_demo_center(lat, lon);
+            } else if (!strncmp(c, "gps=", 4)) {
+                double lat = 0, lon = 0;
+                const bool fix = sscanf(c + 4, "%lf,%lf", &lat, &lon) == 2;
+                h->gps = true;
+                h->g = fix ? (lap_gps_t){ .fix = true, .lat = lat, .lon = lon, .alt_m = 120, .hdop = 1.1f, .sats_used = 9, .sats_visible = 14 } : (lap_gps_t){ 0 };
             } else if (sscanf(c, "down=%d,%d", &x, &y) == 2) {
                 if (!h->down) { h->x0 = x; h->y0 = y; h->held_ms = 0; }
                 h->down = true; h->x = x; h->y = y;
             } else if (!strncmp(c, "up", 2)) {
                 h->down = false;
-            } else if (!strncmp(c, "key=", 4)) {   /* key=q a letter; key=@up @down @left @right @enter @tab */
+            } else if (sscanf(c, "tap=%d,%d", &x, &y) == 2) {
+                int cw = 0, ch = 0;
+                h->down = false;
+                ls_tui_geometry(NULL, NULL, &cw, &ch);
+                const lap_app_t *a = app;
+                if (a && a->touch && cw > 0 && ch > 0) {
+                    ls_lap_api_callback(true);
+                    a->touch(x / cw, y / ch);
+                    ls_lap_api_callback(false);
+                }
+            } else if (!strncmp(c, "key=", 4)) {   /* key=q a letter; key=@up and the others above */
                 lap_key_t k = LAP_KEY_CHAR;
                 if (!strncmp(c + 4, "@tab", 4)) k = LAP_KEY_TAB;
                 else if (!strncmp(c + 4, "@up", 3)) k = LAP_KEY_UP;
@@ -387,6 +526,9 @@ static void step(const char *c)
                 else if (!strncmp(c + 4, "@left", 5)) k = LAP_KEY_LEFT;
                 else if (!strncmp(c + 4, "@right", 6)) k = LAP_KEY_RIGHT;
                 else if (!strncmp(c + 4, "@enter", 6)) k = LAP_KEY_ENTER;
+                else if (!strncmp(c + 4, "@backspace", 10)) k = LAP_KEY_BACKSPACE;
+                else if (c[4] == '@' && c[5] == 'f' && c[6] >= '1' && c[6] <= '9') k = (lap_key_t)(LAP_KEY_F1 + c[6] - '1');
+                else if (!strncmp(c + 4, "@esc", 4)) k = LAP_KEY_BACK;     /* the swipe in from the left edge too */
                 ls_lap_api_callback(true);
 #if defined(LAP_API_23)
                 const bool pulse = ls_lap_input_key(k, k == LAP_KEY_CHAR ? c[4] : 0);
@@ -425,6 +567,8 @@ static void step(const char *c)
                     h->aps[i].rssi = AP[i].rssi; h->aps[i].channel = AP[i].ch; h->aps[i].secure = AP[i].secure;
                 }
                 h->wifi_seq++;
+            } else if (sscanf(c, "wifioff=%d", &x) == 1) {
+                h->wifi_off = x != 0;
             } else if (sscanf(c, "wifiwalk=%d", &x) == 1) {
                 for (int i = 0; i < h->wifi_count; i++) h->aps[i].rssi = (int8_t)(h->aps[i].rssi + (i & 1 ? -x : x));
                 h->wifi_seq++;
@@ -433,6 +577,8 @@ static void step(const char *c)
                 for (int i = 0; i < h->ble_count; i++) h->ble[i] = (lap_ble_dev_t){ .addr = { 1, 2, 3, 4, 5, (uint8_t)i }, .rssi = -70, .age_ms = 1000 };
             } else if (sscanf(c, "hour=%d", &x) == 1) {
                 h->t.hour = x;
+            } else if (!strncmp(c, "airat=", 6)) {
+                ls_lap_air_seek(atof(c + 6));
             } else if (!strncmp(c, "radio=", 6)) {
                 ls_lap_radio_sim_absent = !strncmp(c + 6, "none", 4);
             } else if (!strncmp(c, "page=", 5) || !strncmp(c, "aprs=", 5) || !strncmp(c, "ais=", 4) ||
@@ -479,6 +625,10 @@ static void script(int frame)
 void ls_lap_sim_step(const char *spec)
 {
     if (!app || !spec) return;
+    if (!strncmp(spec, "air=", 4)) {                /* its path may hold what step() splits on */
+        if (!ls_lap_air_open(spec + 4)) fprintf(stderr, "simulator: that recording cannot be played\n");
+        return;
+    }
     step(spec);
 }
 
@@ -527,6 +677,8 @@ static void start_current(const char *want,bool dynamic)
     ls_lap_api_host_clock = clock_ms;
     ls_lap_service_host_clock = service_clock;
     ls_lap_radio_sim_absent = getenv("LAPSIM_RADIO") && !strcmp(getenv("LAPSIM_RADIO"), "none");
+    ls_lap_radio_sim_air = ls_lap_air_fill;
+    if (!ls_lap_air_open(getenv("LAPSIM_AIR"))) fprintf(stderr, "simulator: that recording cannot be played\n");
     ls_lap_sys_host()->motion = true;
     ls_lap_sys_host()->m = (lap_motion_t){ .az = 1, .heading = -1, .true_heading = -1 };
     ls_lap_sys_host()->t = (lap_time_t){ 2026, 10, 23, 12, 0, 0, 5, 1792756800, true };
@@ -618,7 +770,7 @@ static void shutdown_app(void) {
     for (int i=0; i<8; i++) worker_pass();
     if (!ls_lap_api_files_flush()) fprintf(stderr, "simulator contract: file flush failed: %s\n", ls_lap_api_error());
     ls_lap_api_cleanup();
-    app = NULL; hidden_screen = left_screen = false;
+    app = NULL; hidden_screen = left_screen = false; preview_fn = NULL;
 }
 static void leave(void) { hide_app(); }
 
@@ -639,6 +791,7 @@ static void draw(tui_surface *sf, tui_rect area)
     if (adsb_demo_count() && (demo_now - demo_last >= 1000000 || demo_now < demo_last)) {
         adsb_demo_tick(); demo_last = demo_now;
     }
+    ls_lap_air_frame();
     ls_lap_sys_frame(area);
 
     ls_lap_api_draw_begin(sf, area);
@@ -666,6 +819,7 @@ static void draw(tui_surface *sf, tui_rect area)
 static bool key(ls_tk_t k, char ch)
 {
     if (!app || k < LS_TK_CHAR || k > LS_TK_MUTE) return false;
+    if (ls_lap_menu_key(k, ch)) return true;
     ls_lap_api_callback(true);
 #if defined(LAP_API_23)
     const bool pulse = ls_lap_input_key(k, ch);
@@ -681,6 +835,7 @@ static bool key(ls_tk_t k, char ch)
 static tui_rect last_area;
 static bool touch(int col, int row)
 {
+    if (app && ls_lap_menu_tap(col, row)) return true;
     if (!app || !app->touch) return false;
     /* A desk window: as ls_lap.c, the toolbar is the app's keys. */
     const int desk_key = ls_lap_kit_desk_key(col, row);

@@ -8,6 +8,7 @@ static void picture_header(cell_sink *k,int op,int row,int rows) {
     cs_u16(k,s_picture.w);cs_u16(k,s_picture.h);cs_u16(k,row);cs_u16(k,rows);
     cs_u16(k,s_picture.sw);cs_u16(k,s_picture.sh);cs_u16(k,s_picture.x0);cs_u16(k,s_picture.y0);
 }
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_rterm_picture_patch.h"
 /* What the picture layer sent, for `tui cost`: raw bytes before deflate and
    picture lines (rows or columns), every viewer together. */
@@ -115,7 +116,7 @@ static void visual_render(session_t *s,cell_sink *k,bool full,bool input) {
             heap_caps_free(v->hash);heap_caps_free(v->valid);heap_caps_free(v->columns_valid);
             v->hash=NULL;v->valid=NULL;v->columns_valid=NULL;
             if(s_picture.sh) {
-                v->hash=heap_caps_calloc(s_picture.sh,sizeof(*v->hash),MALLOC_CAP_SPIRAM);
+                v->hash=ls_mem_plain(heap_caps_calloc(s_picture.sh,sizeof(*v->hash),MALLOC_CAP_SPIRAM));
                 v->valid=heap_caps_calloc(s_picture.sh,1,MALLOC_CAP_SPIRAM);
                 v->columns_valid=heap_caps_calloc(s_picture.sw,1,MALLOC_CAP_SPIRAM);
                 if(v->columns_valid) memset(v->columns_valid,1,s_picture.sw);

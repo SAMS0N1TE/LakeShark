@@ -58,6 +58,12 @@ eTaskState subghz_task_state(TaskHandle_t task){(void)task;return s_fsk_exited?e
 uint32_t rec_get_freq(void){return frequency;}
 bool rec_set_freq(uint32_t hz){if(refuse_tune || s_status.enabled)return false;frequency=hz;return true;}
 uint32_t ls_lora_caps(void){return LS_LORA_CAP_RX_WIDE|LS_LORA_CAP_BAND_1G5_2G5;}
+bool ls_lora_present(void){return true;}
+/* no W16 here: radio/w16_spec.h */
+bool ls_w16_present(void){return false;}
+w16_spec_state_t ls_w16_spec_ask(uint32_t lo,uint32_t hi){(void)lo;(void)hi;return W16_SPEC_NO_W16;}
+void ls_w16_spec_stop(void){}
+bool ls_w16_spec_read(w16_spec_row_t *out,uint32_t last){(void)out;(void)last;return false;}
 const char *ls_lora_chip_name(void){return "LR2021";}
 esp_err_t ls_lora_scan_begin(uint32_t lo,uint32_t hi){(void)lo;(void)hi;scan_begins++;return ESP_OK;}
 esp_err_t ls_lora_scan_end(void){scan_ends++;return ESP_OK;}
@@ -311,6 +317,7 @@ static int lrf_decodes,lrf_wait;
 static void lrf_begin(void)
 {
     reset();
+    LS_CHECK(lr_fsk_room());
     memset(&s_lrf,0,sizeof(s_lrf));s_lrf.floor=8;s_lrf.floor_acc=8<<6;
     atomic_store(&s_lrf_full[0],0);atomic_store(&s_lrf_full[1],0);
     s_lrf_task=NULL;s_lrf_learning=s_lrf_learned=false;

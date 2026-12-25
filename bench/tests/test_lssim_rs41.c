@@ -46,24 +46,44 @@ static void run(const char *app,const char *options,bool landscape)
     int rc=pclose(pipe);
     LS_CHECK_MSG(rc==0,"simulator failed (%d): %s",rc,output);
 }
-LS_CASE(sonde_list_detail_and_recovery_in_both_postures)
+/* The third argument of a -x tap: the column and row where `text` starts. */
+static void tap_at(const char *text, char *out, size_t n)
 {
-    for (int wide = 0; wide < 2; ++wide) {
-        run("experiments","-k h",wide);
-        LS_CHECK(strstr(output,"SONDES / RX ONLY")); LS_CHECK(strstr(output,"N1234560"));
-        LS_CHECK(strstr(output,"N1234561")); LS_CHECK(strstr(output,"N1234562"));
-        LS_CHECK(strstr(output,"CLIMB -8.1")); LS_CHECK(strstr(output,"km / 343"));
-        run("experiments","-k h -x @enter",wide);
-        LS_CHECK(strstr(output,"ALTITUDE m")); LS_CHECK(strstr(output,"RECOVER")); LS_CHECK(strstr(output,"BATT 3.1"));
-        run("experiments","-k h -x @enter,+g",wide);
-        LS_CHECK(strstr(output,"COMPASS target: N1234560"));
-        LS_CHECK(strstr(output,"SONDE TARGET N1234560 43.451800 -71.650300 / ROUTE off"));
+    out[0] = 0;
+    for (const char *line = output; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+        const char *end = strchr(line, '\n'), *at = strstr(line, text);
+        int row;
+        if (!at || (end && at > end) || sscanf(line, " %d", &row) != 1) continue;
+        snprintf(out, n, "-x %d:%d", (int)(at - line) - 4, row);
+        return;
     }
 }
-LS_CASE(touch_opens_a_sonde_detail_in_both_postures)
+LS_CASE(the_sonde_page_shows_the_flight_and_where_it_lands_in_both_postures)
 {
-    run("experiments","-k h -x 5:15",false); LS_CHECK(strstr(output,"ALTITUDE m"));
-    run("experiments","-k h -x 5:7",true); LS_CHECK(strstr(output,"ALTITUDE m"));
+    for (int wide = 0; wide < 2; ++wide) {
+        run("experiments","",wide);
+        LS_CHECK(strstr(output,"RS41  N1234560")); LS_CHECK(strstr(output,"N1234561")); LS_CHECK(strstr(output,"N1234562"));
+        LS_CHECK(strstr(output,"FALLS 1,594 ft/min")); LS_CHECK(strstr(output,"FROM HERE")); LS_CHECK(strstr(output,"BATTERY 3.1 V"));
+        LS_CHECK(strstr(output,"THE SKY FROM ABOVE")); LS_CHECK(strstr(output,"WHERE IT COMES DOWN"));
+        LS_CHECK(strstr(output,"BURST AT 98,080 ft"));
+        /* A falling one is met where it lands. */
+        run("experiments","-x +g",wide);
+        LS_CHECK(strstr(output,"SONDE TARGET N1234560 LANDING 41.008076 -73.615771 / ROUTE off"));
+    }
+}
+LS_CASE(touch_picks_another_sonde_in_both_postures)
+{
+    for (int wide = 0; wide < 2; ++wide) {
+        char tap[24];
+        run("experiments","",wide);
+        LS_CHECK(!strstr(output,"RS41  N1234561"));
+        tap_at("O N1234561",tap,sizeof(tap));
+        LS_CHECK(tap[0]);
+        run("experiments",tap,wide);
+        LS_CHECK(strstr(output,"RS41  N1234561"));
+        run("experiments","-x @down,@down",wide);
+        LS_CHECK(strstr(output,"RS41  N1234562"));
+    }
 }
 LS_CASE(layered_frequency_uses_ten_khz_steps)
 {
@@ -82,61 +102,39 @@ LS_CASE(sonde_map_labels_and_layer_toggle)
     LS_CHECK(!strstr(output,"N123456")); LS_CHECK(strstr(output,"UAL442"));
 }
 
-LS_CASE(range_requires_a_fresh_receiver_fix)
-{
-    run("experiments","-e -k h -x @enter",false);
-    LS_CHECK(strstr(output,"range needs fresh receiver GPS"));
-    LS_CHECK(strstr(output,"ALTITUDE m"));
-}
-
 LS_CASE(recovery_replaces_active_route_guidance)
 {
-    run("experiments","-g \"" RS41_ROUTE "\" -k h -x @enter,+g",false);
-    LS_CHECK(strstr(output,"SONDE TARGET N1234560 43.451800 -71.650300 / ROUTE off"));
+    run("experiments","-g \"" RS41_ROUTE "\" -x +g",false);
+    LS_CHECK(strstr(output,"SONDE TARGET N1234560 LANDING 41.008076 -73.615771 / ROUTE off"));
 }
 
-LS_CASE(empty_sonde_list_says_listening_while_running_and_start_only_when_stopped)
+LS_CASE(with_no_sonde_yet_the_page_shows_the_band_and_the_next_launch)
 {
     seed_empty = true;
     for (int wide = 0; wide < 2; ++wide) {
         /* lssim starts the receiver, so it is running here. */
-        run("experiments","-k h",wide);
-        LS_CHECK(strstr(output,"Listening / no flights heard yet"));
-        LS_CHECK(!strstr(output,"START RS41"));
-        /* S stops it on the page, then H opens the list. */
-        run("experiments","-k sh",wide);
-        LS_CHECK(strstr(output,"No flights heard / START RS41"));
-        LS_CHECK(!strstr(output,"Listening / no flights"));
+        run("experiments","",wide);
+        LS_CHECK(strstr(output,"No balloon on this channel yet")); LS_CHECK(strstr(output,"LISTENING"));
+        LS_CHECK(strstr(output,"THE BAND, MHz")); LS_CHECK(strstr(output,"NEXT LAUNCH"));
+        run("experiments","-k s",wide);
+        LS_CHECK(!strstr(output,"LISTENING"));
     }
     seed_empty = false;
 }
-LS_CASE(sonde_detail_shows_its_own_keys)
-{
-    for (int wide = 0; wide < 2; ++wide) {
-        run("experiments","-k h",wide);
-        /* No keypad in lssim: the list names the taps (keys with LSSIM_KEYPAD). */
-        LS_CHECK(strstr(output,"Tap a flight, tap it again for detail"));
-        run("experiments","-k h -x @enter",wide);
-        LS_CHECK(strstr(output,"G recover in COMPASS / ESC list"));
-        LS_CHECK(!strstr(output,"ENTER detail / G recover"));
-    }
-}
 
-LS_CASE(experiment_touch_pages_and_list_recovery_hint)
+LS_CASE(the_grid_opens_a_page_by_tap_and_esc_comes_back)
 {
-    /* The trials are tiles on one screen, first to last, so there are no
-       pages to walk: the last one is a tap away from the first, and ESC
-       from an opened trial lands back on the grid. A landscape tile is
-       too short for a subtitle row, so a long name shows its first word. */
-    run("experiments","-k b",true);
-    LS_CHECK(strstr(output,"AVIATION")); LS_CHECK(strstr(output,"Z-WAVE"));
-    LS_CHECK(!strstr(output,"(13)"));
-    run("experiments","-k b -x 106:21",true);
-    LS_CHECK(strstr(output,"Z-WAVE SNIFFER / TRYING")); LS_CHECK(!strstr(output,"RADIOSONDE"));
-    run("experiments","-k b -x 106:21,@esc,9:11",true);
-    LS_CHECK(strstr(output,"DOG COLLARS / ")); LS_CHECK(!strstr(output,"Z-WAVE SNIFFER"));
+    char tap[40];
     for (int wide = 0; wide < 2; ++wide) {
-        run("experiments","-k h",wide);
-        LS_CHECK(!strstr(output,"G recover")); LS_CHECK(strstr(output,"tap it again for detail"));
+        run("experiments","-k b",wide);
+        LS_CHECK(strstr(output,"AVIATION")); LS_CHECK(strstr(output,"Z-WAVE")); LS_CHECK(!strstr(output,"(13)"));
+        tap_at("Z-WAVE",tap + 6,sizeof(tap) - 6);
+        LS_CHECK(tap[6]);
+        memcpy(tap,"-k b  ",6);
+        run("experiments",tap,wide);
+        LS_CHECK(strstr(output,"Z-WAVE FRAMES")); LS_CHECK(strstr(output,"WHAT A PACKET SAYS OPENLY")); LS_CHECK(!strstr(output,"AVIATION"));
+        strcat(tap,",@esc");
+        run("experiments",tap,wide);
+        LS_CHECK(strstr(output,"AVIATION")); LS_CHECK(!strstr(output,"WHAT A PACKET SAYS OPENLY"));
     }
 }

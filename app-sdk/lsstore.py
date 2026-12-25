@@ -81,7 +81,7 @@ MAX_SCREENS = 4
 MAX_SCREEN = 300 * 1024
 MAX_CLIP = 1536 * 1024
 ALLOWED_EXT = {".c", ".h", ".json", ".md", ".txt", ".png", ".gif"}
-QUIET_SKIP = {"build", ".vscode", ".git", ".gitignore", "__pycache__", ".studio-trash", ".DS_Store"}
+QUIET_SKIP = {"build", "tests", "air", ".vscode", ".git", ".gitignore", "__pycache__", ".studio-trash", ".DS_Store"}
 ID_RE = re.compile(r"^[a-z0-9_.-]{1,31}$")
 
 
@@ -393,7 +393,13 @@ def check_meta(meta, source_id=None):
             missing.append("declarations." + k)
     if "status" in meta and meta["status"] not in ("wip", "", None):
         errors.append("status: \"wip\" or left out")
+    needs = meta.get("needs", [])
+    if not isinstance(needs, list) or any(n not in NEEDS for n in needs):
+        errors.append("needs: a list out of %s" % ", ".join(NEEDS))
     return errors, missing
+
+
+NEEDS = ("ble_advertiser", "gatt_server", "hid_device")   # lap.py has their bits; parts some boards' firmware leaves out
 
 
 def guess_license(text):

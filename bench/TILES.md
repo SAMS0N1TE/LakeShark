@@ -46,10 +46,10 @@ In the simulator `LSSIM_TILE_CACHE` names the cache folder and
   "version": 1,
   "regions": [
     {
-      "name": "Central New Hampshire",
-      "file": "central_nh.ctile",
+      "name": "Central Florida",
+      "file": "central_fl.ctile",
       "bytes": 123456,
-      "bbox": [-72.1, 43.1, -71.2, 44.2],
+      "bbox": [-82.0, 28.0, -81.1, 29.1],
       "zmin": 8,
       "zmax": 16,
       "description": "Offline roads, trails and water.",
@@ -73,7 +73,7 @@ python tools/carto_catalog.py path/to/maps --metadata descriptions.json -o catal
 ```
 
 Metadata is keyed by filename, e.g.
-`{"central_nh.ctile":{"name":"Central NH","description":"Roads and trails"}}`.
+`{"central_fl.ctile":{"name":"Central FL","description":"Roads and trails"}}`.
 The generator checks header magic/version/declared size/bbox/zooms and streams
 SHA256 over each file. It does not rebuild tiles or copy any engine code.
 
@@ -83,7 +83,7 @@ Connect WiFi and insert SD, then choose RECEIVE. It starts the existing one-shot
 HTTP PUT server at the displayed board IP, port 8080, for five minutes:
 
 ```powershell
-curl.exe --fail --upload-file central_nh.ctile "http://BOARD_IP:8080/maps/central_nh.ctile"
+curl.exe --fail --upload-file central_fl.ctile "http://BOARD_IP:8080/maps/central_fl.ctile"
 ```
 
 Append `?f=1` to replace an existing file. BACK opens cancellation confirmation.
@@ -128,7 +128,7 @@ remain unverified without running on hardware.
 Verified replacement transfers that cannot publish while an SD map is open
 remain as `<name>.ctile.pending`. Closing that source or boot recovery installs
 the verified pending file. Active-map selection is retained in NVS across
-reboots; a missing file falls back to the embedded Franklin mini map. The MAP
+reboots; a missing file falls back to the embedded mini map. The MAP
 app offers CartoCore smooth and CartoCore braille alongside its libcarto fills.
 
 

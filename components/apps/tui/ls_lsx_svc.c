@@ -932,6 +932,6 @@ void ls_lsx_console_register(void)
     };
     esp_console_cmd_register(&cmd);
     load();
-    if (S.autorole) xTaskCreate(auto_start, "lsx_auto", 3072, NULL, 3, NULL);
+    if (S.autorole) xTaskCreate(auto_start, "lsx_auto", 5120, NULL, 3, NULL);
 #endif
 }

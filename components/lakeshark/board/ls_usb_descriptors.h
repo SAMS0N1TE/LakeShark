@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include "../core/ls_mem_plain.h"
 
 /* Two host frame lists, and two lists per endpoint (control, RX, TX).
  * Reserve aligned storage before task stacks can fragment the DMA heap. */
@@ -17,6 +18,9 @@
 #define LS_USB_DESCRIPTOR_BYTES 512
 static uint8_t s_ls_usb_descriptors[LS_USB_DESCRIPTOR_SLOTS]
     [LS_USB_DESCRIPTOR_BYTES] __attribute__((aligned(512)));
+/* They name USB sample buffers only, and those of a list that was given back until the slot is used
+   again. PACKS was loaded where such a buffer had been, and never left memory (2026-12-25). */
+LS_PLAIN_STATIC(s_ls_usb_descriptors);
 static uint32_t s_ls_usb_descriptor_used;
 
 static inline void *ls_usb_descriptor_calloc(size_t alignment, size_t n,

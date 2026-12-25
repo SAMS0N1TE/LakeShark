@@ -7,6 +7,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "ls_reset.h"
 #include "ls_textpack.h"
 
 #define TRAIL_MAGIC 0x54524132u   /* "TRA2": includes native callback id */
@@ -58,7 +59,7 @@ const char *ls_trail_last_native(void)
 
 void ls_trail_boot(void)
 {
-    const esp_reset_reason_t r = esp_reset_reason();
+    const esp_reset_reason_t r = ls_reset_reason();
     /* Only a reset nobody asked for leaves a trail worth reading; a power-on
        leaves RTC memory as noise. */
     const bool unasked = r == ESP_RST_WDT || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT ||

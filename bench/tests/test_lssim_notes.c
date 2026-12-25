@@ -32,6 +32,7 @@ static void fresh(const char *text)
 
 static void run(const char *opts, const char *image)
 {
+    putenv("LSSIM_NOTES_DIR=build/lssim_notes");      /* read again after the run */
     char cmd[2048];
     snprintf(cmd, sizeof(cmd), "\"%s\" notes -d -o %s %s 2>&1", LSSIM_EXE, image, opts);
     FILE *p = popen(cmd, "r"); LS_CHECK(p != NULL);
@@ -122,7 +123,7 @@ LS_CASE(list_touch_can_reach_notes_beyond_the_initial_page)
         char leaf[100]; snprintf(leaf, sizeof(leaf), "fixtures/notes/%04d_test.md", 9000 - i);
         FILE *f = fopen(leaf, "wb"); LS_CHECK(f != NULL); fprintf(f, "# Item %d\n", i); fclose(f);
     }
-    run("-x 48:60,48:60,48:60", "touch-list.bmp");
+    run("-x 48:50,48:50,48:50,48:50,48:50", "touch-list.bmp");
     LS_CHECK_MSG(said("Item 25"), "%s", s_out);
 }
 

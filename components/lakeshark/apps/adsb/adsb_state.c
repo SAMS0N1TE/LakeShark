@@ -280,10 +280,23 @@ void adsb_select_index(int *out_index, int *out_total)
     if (out_total) *out_total = total;
 }
 
+#include "../../../apps/tui/geo/ls_geo.h"
 void adsb_state_push_position(adsb_aircraft_t *a)
 {
     const int slot = a ? slot_of(a) : -1;
     if (slot < 0 || !a->pos_valid) return;
+#if defined(ESP_PLATFORM) && (CONFIG_LS_BOARD_T_DISPLAY_P4 || CONFIG_LS_PANEL_RUNTIME)
+    /* Positions enter here after decode, before trail thinning. */
+    if(a->pos_ts_us>0 && a->sources) {
+        static EXT_RAM_BSS_ATTR int64_t sampled[ADSB_MAX_TRACKED];
+        if(sampled[slot]!=a->pos_ts_us) {
+            sampled[slot]=a->pos_ts_us;
+            ls_geo_feed(GEO_SERIES(GEO_AIR,a->altitude/5000,
+                        a->source_seen_us[1]>a->source_seen_us[0]?978:1090),
+                        a->lat,a->lon,0,GEO_TARGET);
+        }
+    }
+#endif
     adsb_extra_t *e = &s_extra[slot];
     if (e->icao != a->icao) extra_reset(slot, a->icao);
     if (e->n > 0) {

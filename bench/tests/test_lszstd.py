@@ -9,6 +9,7 @@ window. The C side (CartoCore's decoder) is test_ls_textpack."""
 
 import os
 import random
+import subprocess
 import sys
 import unittest
 
@@ -63,4 +64,13 @@ class Lszstd(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    # CMake may have picked an older Python than the newest one here: hand over to one that has libzstd.
+    if libzstd is None and 'LS_ZSTD_ASKED' not in os.environ:
+        for python in (['py', '-3'], ['python'], ['python3'], ['python3.14']):
+            try:
+                ok = subprocess.run(python + ['-c', 'import compression.zstd'], capture_output=True).returncode == 0
+            except OSError:
+                continue
+            if ok:
+                sys.exit(subprocess.run(python + ['-B'] + sys.argv, env={**os.environ, 'LS_ZSTD_ASKED': '1'}).returncode)
     unittest.main()

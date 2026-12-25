@@ -10,7 +10,7 @@ static size_t count;
 static void reset(void)
 {
     memset(&mission, 0, sizeof(mission)); observation = (ls_iq_observation_t){0};
-    ls_iq_observation_begin(&observation, 256000, 154785000);
+    ls_iq_observation_begin(&observation, 256000, 155000000);
 }
 static void snapshot(void)
 { LS_CHECK(ls_iq_mission_snapshot(&mission, &status, entries, LS_IQ_MISSION_CAPACITY, &count)); }
@@ -59,7 +59,7 @@ LS_CASE(mission_overwrites_oldest_entries_without_losing_session_totals)
         deliver(10 + 2 * i);
         ls_iq_observation_close(&observation, LS_IQ_OBS_MODE);
         ls_iq_mission_boundary(&mission, &observation, 11 + 2 * i);
-        ls_iq_observation_begin(&observation, 256000, 154785000);
+        ls_iq_observation_begin(&observation, 256000, 155000000);
     }
     LS_CHECK(ls_iq_mission_stop(&mission, 200)); snapshot();
     LS_CHECK(count == 32 && status.retained_entries == 32 && status.overwritten_entries == 70);

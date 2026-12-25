@@ -1,6 +1,7 @@
 /* Included by ls_cartocore.c: single-owner SD/network service on carto-idle.
  * All large state and buffers are PSRAM. Public entry points only copy mail. */
 #include "ls_cells.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "cartocore/places.h"
 #include "mbedtls/sha256.h"
 #include "ls_cells_json.h"
@@ -19,6 +20,8 @@ static EXT_RAM_BSS_ATTR struct {
     char query[64],url[256];unsigned serial,pick,radius,action;uint32_t key;
 } cells_mail,cells_request;
 static EXT_RAM_BSS_ATTR ls_cells_view cells_pub,cells_work;
+LS_PLAIN_STATIC(cells_pub);
+LS_PLAIN_STATIC(cells_work);
 static bool cells_plus,cells_plus_work;
 enum { CELLS_QUEUED=1, CELLS_BASE_ONLY=2 };
 #define CELLS_ACTIONS 4
@@ -86,6 +89,7 @@ static EXT_RAM_BSS_ATTR struct {
     int64_t queue_wait_until,catalog_auto_at;      /* a stopped queue sleeps; a stale catalog refreshes once */
     char path[256],temp[272],backup[280];
 } cw;
+LS_PLAIN_STATIC(cw.buf);
 static EXT_RAM_BSS_ATTR uint8_t cells_credited[2*CELLS_BITS],cells_detail_needed[CELLS_BITS];
 static bool cells_credit_has(unsigned at) {
     return cells_credited[at/8]&(1u<<(at&7));
@@ -192,8 +196,17 @@ static void cells_catalog_close(void) {
 /* Catalog rows from PSRAM when it fits there. A state count looks up every
    cell of all 52 states twice; from the card each lookup was a dozen reads,
    about 30 ms a cell, and a count took over a minute of carto-idle. */
+#include "ls_cells_keep.h"
+#ifdef LS_CARTOCORE_HOST
+static bool cells_owner(void) { return true; }
+#else
+static TaskHandle_t cells_task;        /* carto-idle */
+static bool cells_owner(void) { return xTaskGetCurrentTaskHandle()==cells_task; }
+#endif
 static bool cells_cat_read(bool world,uint64_t offset,void *dst,size_t n) {
-    uint8_t *mem=world?wcat.mem:cw.catalog_mem;uint64_t bytes=world?wcat.bytes:cw.catalog_bytes;
+    uint64_t bytes=world?wcat.bytes:cw.catalog_bytes;
+    const uint8_t *mem=keep_rows(world?&wcat.mem:&cw.catalog_mem,world?wcat.fd:cw.catalog,bytes,(world?4u:2u)<<20,
+                                 cells_owner(),atomic_load(&map_wanted));
     if(mem) {
         if(offset>bytes || n>bytes-offset)return false;
         memcpy(dst,mem+offset,n);return true;
@@ -242,7 +255,7 @@ static bool world_catalog(void) {
     if(fstat(fd,&st) || !carto_sd_read_at(fd,st.st_size,0,h,128,NULL,0) || memcmp(h,"CCMAPS2",8) ||
        cells_u32(h+8)>131073 || (uint64_t)st.st_size!=128+(uint64_t)cells_u32(h+8)*48) { close(fd);return false; }
     /* Filled before it is published: MAP's reader may look a cell up meanwhile. */
-    uint8_t *mem=st.st_size<=4*1024*1024?heap_caps_malloc((size_t)st.st_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    uint8_t *mem=st.st_size<=4*1024*1024?ls_mem_plain(heap_caps_malloc((size_t)st.st_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):NULL;
     if(mem && !carto_sd_read_at(fd,st.st_size,0,mem,(size_t)st.st_size,NULL,0)) { heap_caps_free(mem);mem=NULL; }
     wcat.fd=fd;wcat.mem=mem;wcat.entries=cells_u32(h+8);wcat.bytes=(uint64_t)st.st_size;
     if(cw.queue_loaded && LS_WORLD_KEY(cw.queue_key)) { cells_progress_reset();cw.next_cell=0; }
@@ -265,24 +278,40 @@ static bool cells_find(bool world,uint32_t id,uint32_t *size,uint8_t sha[32],boo
 }
 /* Header: CCMAPS1\0, count, index size/hash, base size/hash, edition, padding.
  * Sorted 40-byte entries: cell id (0 overview), size, SHA256. Bounded paging. */
+/* FatFs sharing locks exclude replacement while this descriptor is
+   live. cells_install closes it before every swap. Reuse the validated
+   rows only for a fully loaded direct table on that mounted volume.
+   On POSIX a rename can replace an open file, so always reopen there. */
+static bool cells_direct_locked(void) {
+#if defined(ESP_PLATFORM) && CONFIG_FATFS_FS_LOCK > 0
+    struct stat st;
+    return cw.initialized && cw.direct && cw.catalog_mem && cw.catalog>=0 &&
+           !fstat(cw.catalog,&st) && (uint64_t)st.st_size==cw.catalog_bytes;
+#else
+    return false;
+#endif
+}
 static bool cells_direct_active(void) {
+    if(cells_direct_locked())return true;
     FILE *f=cells_fopen(CELLS_ROOT "cells/catalog.ccm","rb");if(!f)return false;char magic[8];bool ok=fread(magic,1,8,f)==8 && !memcmp(magic,"CCMAPS2",8);fclose(f);return ok;
 }
-static bool cells_catalog(void) {
+static bool cells_catalog_load(void *bounce,size_t capacity) {
     /* Catalog replacement revalidates queued ownership in its own domain. */
     if(!cw.queue_loaded || !LS_WORLD_KEY(cw.queue_key)) { cells_progress_reset();cw.next_cell=0; }
     cells_catalog_close();
-    if(!cells_asset_valid(CELLS_ROOT "cells/catalog.ccm","cells/catalog.ccm"))return false;
+    /* Validate the exact rows being installed. Previously the entire
+       catalog was read and checked twice under two separate opens. */
     cw.catalog=open(CELLS_ROOT "cells/catalog.ccm",O_RDONLY);struct stat st;
     if(cw.catalog<0)return false;
     uint8_t h[128];
     if(fstat(cw.catalog,&st) || !carto_sd_read_at(cw.catalog,st.st_size,0,h,128,NULL,0) ||
        (memcmp(h,"CCMAPS1",8) && memcmp(h,"CCMAPS2",8)) || (cw.entries=cells_u32(h+8))>131073 || (uint64_t)st.st_size!=128+(uint64_t)cw.entries*(!memcmp(h,"CCMAPS2",8)?48:40)) goto bad;
+    if(!cw.entries) goto bad;
     cw.catalog_bytes=(uint64_t)st.st_size;
     /* 2281 cells today is 109 KB; past 2 MB the card keeps serving it */
     if(st.st_size<=2*1024*1024) {
-        cw.catalog_mem=heap_caps_malloc((size_t)st.st_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if(cw.catalog_mem && !carto_sd_read_at(cw.catalog,st.st_size,0,cw.catalog_mem,(size_t)st.st_size,NULL,0)) {
+        cw.catalog_mem=ls_mem_plain(heap_caps_malloc((size_t)st.st_size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+        if(cw.catalog_mem && !carto_sd_read_at(cw.catalog,st.st_size,0,cw.catalog_mem,(size_t)st.st_size,bounce,capacity)) {
             heap_caps_free(cw.catalog_mem);cw.catalog_mem=NULL;
         }
     }
@@ -293,12 +322,23 @@ static bool cells_catalog(void) {
     uint32_t prior=0;int64_t since=esp_timer_get_time();
     for(uint32_t i=0;i<cw.entries;i++) {
         cells_pause(&since);
-        uint8_t r[40];if(!cells_catalog_read(128+(uint64_t)i*cw.stride,r,40))goto bad;
-        uint32_t id=cells_u32(r);if(id>131072 || (i && id<=prior) || cells_u32(r+4)<64)goto bad;prior=id;
+        uint8_t row[48];
+        uint64_t off=128+(uint64_t)i*cw.stride;
+        const uint8_t *r=cw.catalog_mem?cw.catalog_mem+off:row;
+        if(!cw.catalog_mem && !cells_catalog_read(off,row,cw.stride))goto bad;
+        uint32_t id=cells_u32(r),bytes=cells_u32(r+4);
+        if(id>131072 || (i && id<=prior) || bytes<64)goto bad;
+        if(cw.direct) {
+            uint32_t part=cells_u32(r+40),count=cells_u32(r+44);
+            if(part ? part>=24u*1024u*1024u || count!=1+(bytes-1)/part :
+                      count!=1 || bytes>24u*1024u*1024u)goto bad;
+        }
+        prior=id;
     }
     return true;
 bad:cells_catalog_close();cells_message("Invalid cells catalog");return false;
 }
+static bool cells_catalog(void) { return cells_catalog_load(NULL,0); }
 static bool cells_entry_checked(uint32_t id,uint32_t *size,uint8_t sha[32],bool *error) {
     return cells_find(false,id,size,sha,error);
 }
@@ -527,12 +567,19 @@ static bool cells_matches(const char *path,uint64_t size,const uint8_t sha[32]) 
 }
 /* Direct cells carry their own offsets; keep old roads until UPDATE replaces
  * them. A new index must never address offsets in an older cell revision. */
-static bool cells_file_current(uint32_t id,const char *path) {
+static bool cells_file_checked(uint32_t id,const char *path,const struct stat *known) {
     if(!cw.initialized || cw.catalog<0)return !cells_direct_active(); /* locally copied indexed legacy set */
     if((!cw.direct && !cells_matches(CELLS_ROOT "cells/index.cci",cw.index_size,cw.index_sha)))return false;
     uint32_t size;uint8_t sha[32];if(!cells_entry(id,&size,sha) && !(cw.direct && world_entry(id,&size,sha)))return false;
-    if(cw.direct) { struct stat st;return !stat(path,&st) && S_ISREG(st.st_mode) && st.st_size>=64; }
+    if(cw.direct) {
+        struct stat st;
+        if(!known) { if(stat(path,&st))return false;known=&st; }
+        return S_ISREG(known->st_mode) && known->st_size>=64;
+    }
     return cells_matches(path,size,sha);
+}
+static bool cells_file_current(uint32_t id,const char *path) {
+    return cells_file_checked(id,path,NULL);
 }
 /* The same question for a file about to be opened, where the open answers
    what the stat would. In a folder of a thousand cells each lookup of a
@@ -895,10 +942,10 @@ static void cells_init(void) {
     snprintf(cells_work.server,sizeof(cells_work.server),"%s",cw.server);cells_work.radius=25;
     snprintf(cells_work.outlines,sizeof(cells_work.outlines),"missing");cells_catalog();if(!cells_states_parse(CELLS_ROOT "cells/states.json",true) && cw.direct)cw.catalog_refresh=true;cells_library();if(!cells_work.message[0])cells_message(cw.catalog>=0?"Maps ready":"Refresh maps to load states");cells_states_publish();cells_publish();
 }
-static bool cells_direct_ready(void) {
+static bool cells_direct_ready(void *bounce,size_t capacity) {
     cells_init();if(!cw.initialized)return false;
     if(!wcat.bytes)(void)world_catalog();
-    return (cells_catalog() && cw.direct) || wcat.bytes;
+    return cells_direct_locked() || (cells_catalog_load(bounce,capacity) && cw.direct) || wcat.bytes;
 }
 /* MAP asks whether a downloaded cell lies under a view before any cells
    source is open. The world catalog loads only with a cells source, so a MAP
@@ -1323,7 +1370,12 @@ static void cells_step(void) {
 }
 static void cells_service(void) {
     if(xSemaphoreTake(command_lock,0)!=pdTRUE)return;
+#ifndef LS_CARTOCORE_HOST
+    cells_task=xTaskGetCurrentTaskHandle();
+#endif
     cells_step();
+    if(keep_due(cw.catalog_mem || wcat.mem,atomic_load(&map_wanted) || atomic_load(&view_active) || dl.active || cells_work.downloading))
+        keep_free(&cw.catalog_mem,&wcat.mem);
     if(cells_overview_both && sd_map && sd_map->set && !source_refreshing && esp_timer_get_time()-cells_overview_at>2000000) {
         const int d=cells_domain(centre_lat,centre_lon);cells_overview_at=esp_timer_get_time();
         if(d>=0 && d!=(int)cells_overview_world)(void)cells_release_source();

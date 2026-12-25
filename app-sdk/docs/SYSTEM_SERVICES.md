@@ -27,6 +27,13 @@ payload; SNOOZE schedules five seconds later. Closing its screen retains its
 service. Opening another native app still stops that service, but the posted
 notice can reopen the reminder.
 
+## Units
+
+`lap_caps` tells an app which units the owner reads: `display_flags` holds
+`LAP_DISPLAY_IMPERIAL` or `LAP_DISPLAY_METRIC`. Neither bit means older
+firmware: show imperial. Keep data in SI and convert only for the screen. In
+the simulator set `LAPSIM_UNITS=metric`.
+
 ## Scoped streaming and picker
 
 Query `lap_caps` and `LAP_HW_SD` before opening storage. Scope 0 refers to
@@ -94,6 +101,9 @@ identity. Publish returns delivered mailbox count. Queue-full drops newest;
 the next message reports the accumulated drop count. Publishing with no
 subscriber returns zero. Duplicate subscriptions are idempotent; unsubscribe
 also clears that topic's queued data. Topics are public and provide no secrecy.
+
+When all eight are taken, the next app gets one that holds nothing: no
+subscription, no message, and a second since its app last posted.
 
 Mailboxes and subscriptions intentionally survive native-app unload until
 unsubscribe or reboot. They contain no ELF addresses. Run TOPIC READER once,

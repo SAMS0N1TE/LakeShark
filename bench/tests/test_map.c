@@ -12,12 +12,12 @@
 #include <string.h>
 
 #ifndef PMTILES_FIXTURE
-#define PMTILES_FIXTURE "fixtures/carto/franklin_z12.pmtiles"
+#define PMTILES_FIXTURE "fixtures/carto/sample_z12.pmtiles"
 #endif
 
-/* Franklin, New Hampshire: inside the archive. */
-#define LAT 43.4445
-#define LON (-71.6473)
+/* Inside the archive. */
+#define LAT 40.9047
+#define LON (-73.7567)
 
 #define W 256
 #define H 256
@@ -51,6 +51,57 @@ static int painted(const uint16_t *px)
 }
 
 /* ---------------------------------------------------------------- cases -- */
+
+/* One frame as MAP and the small maps draw it, then the worker's turn. */
+static void frame(bool held)
+{
+    LS_CHECK(ls_map_begin(W, H));
+    ls_map_hold(held); ls_map_render(NULL, NULL); ls_map_hold(false);
+    ls_map_worker_step();
+}
+
+/* The harness runs a file from its last case to its first, and once the worker
+   is on it stays on for this program: so this one stands first. */
+LS_CASE(a_map_drawn_for_one_place_stays_there_when_the_archive_does_not_reach_it)
+{
+    static const double FAR_LAT = 47.0, FAR_LON = 8.0;
+    /* The fixture, with its middle written in its header as real files have it. */
+    static uint8_t file[512 * 1024];
+    const char *path = "map_with_middle.pmtiles";
+    FILE *f = fopen(PMTILES_FIXTURE, "rb");
+    LS_CHECK(f != NULL); if (!f) return;
+    const size_t size = fread(file, 1, sizeof(file), f);
+    LS_CHECK(feof(f) && size > 127);
+    fclose(f);
+    const int32_t middle[2] = { (int32_t)(LON * 1e7), (int32_t)(LAT * 1e7) };
+    file[118] = 12; memcpy(file + 119, middle, sizeof(middle));
+    f = fopen(path, "wb");
+    LS_CHECK(f && fwrite(file, 1, size, f) == size); if (!f) return;
+    fclose(f);
+    ls_map_end();
+    ls_map_worker_start();
+    LS_CHECK(ls_map_open(path));
+    double lat, lon;
+    ls_map_center(FAR_LAT, FAR_LON);
+    for (int i = 0; i < 8; i++) {             /* as NOTES does: each frame is of the centre it reads */
+        ls_map_get_center(&lat, &lon); ls_map_center(lat, lon);
+        frame(true);
+    }
+    LS_CHECK_MSG(ls_map_status() != NULL, "the archive was not read, so the next check says nothing");
+    ls_map_get_center(&lat, &lon);
+    LS_CHECK_MSG(fabs(lat - FAR_LAT) < 1e-9 && fabs(lon - FAR_LON) < 1e-9, "the note's place became %.4f, %.4f", lat, lon);
+    for (int i = 0; i < 40; i++) frame(false);      /* MAP opens on the same archive */
+    ls_map_get_center(&lat, &lon);
+    LS_CHECK_MSG(fabs(lat - LAT) < 1e-6 && fabs(lon - LON) < 1e-6, "MAP stays at %.4f, %.4f where its archive has nothing", lat, lon);
+    /* The user picks a file that names no middle: the view stays where it is. */
+    ls_map_center(FAR_LAT, FAR_LON);
+    LS_CHECK(ls_map_open(PMTILES_FIXTURE));
+    for (int i = 0; i < 40; i++) frame(false);
+    ls_map_get_center(&lat, &lon);
+    LS_CHECK_MSG(fabs(lat - FAR_LAT) < 1e-9 && fabs(lon - FAR_LON) < 1e-9, "a file without a middle moved MAP to %.4f, %.4f", lat, lon);
+    ls_map_end(); ls_map_worker_step();
+    remove(path);
+}
 
 LS_CASE(a_map_that_has_not_started_is_not_a_map_that_ran_out_of_memory)
 {
@@ -448,7 +499,7 @@ LS_CASE(no_two_place_labels_carry_the_same_text)
 
     bool have_trimmed = false;
     for (int i = 0; i < n; i++)
-        if (strcmp(L[i].text, "Franklin Falls Historic") == 0)
+        if (strcmp(L[i].text, "Sound Shores Historic") == 0)
             have_trimmed = true;
 
     LS_CHECK_MSG(have_trimmed,

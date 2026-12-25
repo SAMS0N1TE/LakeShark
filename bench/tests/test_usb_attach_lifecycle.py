@@ -11,6 +11,7 @@ class UsbAttachTest(unittest.TestCase):
         source = (ROOT / 'components/esp32_p4_wifi6_touch_lcd_4b/esp32_p4_wifi6_touch_lcd_4b.c').read_text()
         start = body(source, 'esp_err_t bsp_usb_host_start(')
         harness = r'''
+#define ls_mem_plain(p) (p)
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -87,6 +88,7 @@ static int xTaskCreate(void(*fn)(void *),const char *n,int stack,void *p,int pri
 static void removed_tx_cleanup(void *p){(void)p;}
 #define pdPASS 1
 static bool s_adapter_streaming;
+static bool s_standby,s_have_last;
 static unsigned s_alloc_fail_count;
 static int s_path;
 enum {LS_RTL_PATH_NONE,LS_RFFE_RTL,LS_RFFE_HACKRF,LS_RADIO_FE_BIAS_T,LS_RADIO_FE_PPM,LS_RADIO_FE_AMP,LS_RADIO_FE_LNA_DB,LS_RADIO_FE_VGA_DB,HACKRF_REQ_ANTENNA_ENABLE};

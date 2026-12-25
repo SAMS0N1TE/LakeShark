@@ -16,10 +16,12 @@ dmr_verdict_t dmr_watch_verdict(const dmr_watch_t *w)
        against a data-type mask, which noise does not pass. An RS-corrected
        LC passes about one random word in 5500 and an embedded LC rests on
        a 5-bit checksum behind its Hamming rows, so one of those is not
-       enough - two are. CSBK and data header CRCs are 16 bits: reported,
-       not counted. */
+       enough - two are. A control channel sends no link control at all, only
+       CSBKs and data headers with 16-bit CRCs under masks of their own:
+       three of those are as good. */
     if (w->lc_ok) return DMR_VERDICT_DMR;
     if (w->lc_fixed + w->emb_lc_ok >= 2) return DMR_VERDICT_DMR;
+    if (w->csbk_ok + w->data_hdr_ok >= 3) return DMR_VERDICT_DMR;
     return DMR_VERDICT_NOT_DMR;
 }
 
@@ -98,6 +100,10 @@ size_t dmr_watch_format(const dmr_watch_t *w, int64_t now_us, char *buf, size_t 
         (unsigned long)w->lc_fixed, (unsigned long)w->emb_lc_ok,
         (unsigned long)w->emb_lc_fail, (unsigned long)w->csbk_ok,
         (unsigned long)w->data_hdr_ok, (unsigned long)w->voice_bursts);
+    put(&o, "false syncs=%lu voice B-F lost=%lu unheard: idle=%lu other slot=%lu polarity open=%lu\n",
+        (unsigned long)w->false_sync, (unsigned long)w->voice_lost,
+        (unsigned long)w->unheard_idle, (unsigned long)w->unheard_other,
+        (unsigned long)w->unheard_open);
     put(&o, "last burst: %s errors=%u cc=%u polarity=%s timing=%s",
         class_name(w->last_class), (unsigned)w->last_sync_errors,
         (unsigned)w->colour_code,
@@ -140,6 +146,9 @@ size_t dmr_watch_format(const dmr_watch_t *w, int64_t now_us, char *buf, size_t 
         if (w->lc_ok)
             put(&o, "verdict: DMR - %lu link control block(s) decoded\n",
                 (unsigned long)w->lc_ok);
+        else if (w->lc_fixed + w->emb_lc_ok < 2)
+            put(&o, "verdict: DMR - %lu control and %lu data burst(s) checked, no call yet\n",
+                (unsigned long)w->csbk_ok, (unsigned long)w->data_hdr_ok);
         else
             put(&o, "verdict: DMR - %lu embedded and %lu RS-corrected link "
                     "control block(s), no exact one yet\n",

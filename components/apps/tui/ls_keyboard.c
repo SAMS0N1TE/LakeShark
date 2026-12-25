@@ -1,6 +1,9 @@
 /* See ls_keyboard.h. The keyboard, and the box that shows what you have
    typed into it. */
 #include "ls_keyboard.h"
+#include "ls_box.h"
+#include "ls_square_keys.h"
+#include "ls_slide.h"
 #include "esp_attr.h"
 #include "ls_keypad.h"
 
@@ -277,7 +280,7 @@ static void draw_compact(tui_surface *sf, tui_rect full)
     snprintf(count, sizeof(count), "%d/%d", s_len, s_max);
     tui_put_str(sf, box, box.x + 2, box.y + 3, count, A(DIM_FG, TUI_BLACK));
     tui_put_str(sf, box, box.x + 4 + (int)strlen(count), box.y + 3,
-                ls_tr("ENTER accepts, ESC cancels"), A(DIM_FG, TUI_BLACK));
+                ls_tr(LS_HINT("ENTER accepts, ESC cancels", "")), A(DIM_FG, TUI_BLACK));
     const int y = box.y + box.h - 2;
     const ls_btn_t ok = { .label = "OK", .on = true }, cancel = { .label = "CANCEL" },
                    show = { .label = s_reveal ? "HIDE" : "SHOW" };
@@ -294,11 +297,89 @@ static void draw_compact(tui_surface *sf, tui_rect full)
     s_hit_n = N_SLOTS;
 }
 
+/* THE SQUARE FORM: the name and the count on a line, CANCEL and OK either
+   side of what is typed, and the keys. */
+#define SQ_KEY_H LS_SQ_KEY_H
+#define SQ_KB_H (1 + SQ_KEY_H + 4 * SQ_KEY_H)
+
+static void sq_kb_key(tui_surface *sf, tui_rect a, int y, int u0, int u1, const char *label, uint8_t hue, int slot)
+{ s_hit[slot] = ls_sq_key(sf, a, y, u0, u1, label, hue, slot == s_flash_slot && s_flash_frames > 0); }
+
+/* What is typed, broken at the spaces, the last three lines of it. */
+static void sq_kb_text(tui_surface *sf, tui_rect r)
+{
+    int from[3] = { 0 }, len[3] = { 0 }, n = 0;
+    for (int at = 0; at <= s_len;) {
+        int take = s_len - at;
+        if (take >= r.w) {
+            take = r.w - 1;
+            for (int k = take; k > r.w / 3; k--) if (s_buf[at + k - 1] == ' ') { take = k; break; }
+        }
+        if (n == 3) { from[0] = from[1]; len[0] = len[1]; from[1] = from[2]; len[1] = len[2]; n = 2; }
+        from[n] = at; len[n++] = take;
+        at += take;
+        if (at >= s_len) break;
+    }
+    const int y = r.y + (r.h - n) / 2;
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < len[i]; k++)
+            tui_put_char(sf, r, r.x + k, y + i, s_secret && !s_reveal ? '*' : s_buf[from[i] + k], A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    if ((s_blink / 12) & 1)
+        tui_put_char(sf, r, r.x + (n ? len[n - 1] : 0), y + (n ? n - 1 : 0), '_', A(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+}
+
+static void draw_square(tui_surface *sf, tui_rect full)
+{
+    tui_rect a = tui_rect_make(full.x, full.y + full.h - SQ_KB_H, full.w, SQ_KB_H);
+    s_hit_n = 0;
+    memset(s_hit, 0, sizeof(s_hit));
+    ls_ink_unkeep(a);
+    tui_fill(sf, a, ' ', A(TUI_WHITE, TUI_BLACK));
+    /* the name of the field, and how much of it is used */
+    char t[48];
+    const uint8_t rule = A(TUI_CYAN, TUI_BLACK);
+    for (int x = a.x; x < a.x + a.w; x++) ls_box_put(sf, a, x, a.y, LS_BOX_H, rule);
+    snprintf(t, sizeof(t), " %.28s ", s_title);
+    tui_put_str(sf, a, a.x + 2, a.y, t, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    snprintf(t, sizeof(t), " %d/%d ", s_len, s_max);
+    tui_put_str(sf, a, a.x + a.w - 2 - (int)strlen(t), a.y, t, A(DIM_FG, TUI_BLACK));
+
+    int y = a.y + 1;
+    a = ls_sq_keys_mid(a);
+    const struct { const char *name; uint8_t hue; int slot, x; } ENDS[2] = {
+        { "CANCEL", TUI_RED, SLOT_CANCEL, a.x }, { "OK", TUI_GREEN, SLOT_OK, a.x + a.w - 9 } };
+    for (int i = 0; i < 2; i++) {
+        const tui_rect r = tui_rect_make(ENDS[i].x, y, 9, SQ_KEY_H);
+        s_hit[ENDS[i].slot] = r;
+        ls_rframe(sf, a, r, i ? '=' : '-', A(ENDS[i].hue | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, a, r.x + (9 - (int)strlen(ENDS[i].name)) / 2, y + 1, ENDS[i].name, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    }
+    sq_kb_text(sf, tui_rect_make(a.x + 10, y, a.w - 20, SQ_KEY_H));
+
+    static const uint8_t HUE[4] = { TUI_CYAN, TUI_BLUE, TUI_MAGENTA, TUI_YELLOW };
+    y += SQ_KEY_H;
+    for (int row = 0; row < 3; row++, y += SQ_KEY_H)
+        for (int c = 0; c < KEY_COLS; c++) {
+            const int slot = row * KEY_COLS + c;
+            const char one[2] = { slot_char(slot), 0 };
+            if (slot == SLOT_SHIFT)
+                sq_kb_key(sf, a, y, c, c + 1, s_layer == LAYER_MORE ? "2/2" : s_layer == LAYER_SYM ? "1/2" : s_layer == LAYER_UPPER ? "ABC" : "abc", TUI_YELLOW, slot);
+            else if (slot == SLOT_DEL) sq_kb_key(sf, a, y, c, c + 1, "DEL", TUI_RED, slot);
+            else sq_kb_key(sf, a, y, c, c + 1, one, HUE[row], slot);
+        }
+    sq_kb_key(sf, a, y, 0, 2, s_layer >= LAYER_SYM ? "abc" : "123", HUE[3], SLOT_LAYER);
+    sq_kb_key(sf, a, y, 2, s_secret ? 8 : 10, "SPACE", TUI_CYAN, SLOT_SPACE);
+    if (s_secret) sq_kb_key(sf, a, y, 8, 10, s_reveal ? "HIDE" : "SHOW", TUI_GREEN, SLOT_REVEAL);
+    s_hit_n = N_SLOTS;
+    if (s_flash_frames > 0) s_flash_frames--;
+}
+
 void ls_keyboard_draw(tui_surface *sf, tui_rect full)
 {
     if (!s_open) return;
     s_blink++;
     if (ls_tui_compact()) { draw_compact(sf, full); return; }
+    if (ls_tui_is_square() && !ls_keypad_present() && ls_sq_keys_fit(full.w) && full.h >= SQ_KB_H) { draw_square(sf, full); return; }
     if (full.w < 20 || full.h < 8) return;
 
     s_hit_n = 0;

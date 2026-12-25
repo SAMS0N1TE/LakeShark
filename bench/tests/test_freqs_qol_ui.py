@@ -1,6 +1,7 @@
 """FREQS: quality-of-life checks (lssim). Rows without a fix, the SORT list."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -19,8 +20,9 @@ def grid(name, *args, **env):
 def rows(g):
     """The list panel's rows: from its title to the key bar."""
     lines = g.splitlines()
-    top = next(i for i, l in enumerate(lines) if "-AS LISTED" in l)
-    col = lines[top].index("-AS LISTED") - 1          # landscape: the header panel sits to its left
+    title = re.compile("-(AS LISTED|NAME|FREQUENCY) ")
+    top = next(i for i, l in enumerate(lines) if title.search(l))
+    col = title.search(lines[top]).start() - 1          # landscape: the header panel sits to its left
     return "\n".join(l[col:] for l in lines[top + 1:top + 30])
 
 
@@ -33,7 +35,7 @@ print("PASS rows without a fix carry no distance")
 
 # With a fix the rows keep their distance.
 g = grid("fix")
-assert " km " in rows(g), rows(g)
+assert " mi " in rows(g), rows(g)          # a new board shows miles
 print("PASS rows with a fix keep their distance")
 
 # OPTIONS > SORT lists the four orders, and picking one sorts in one trip.
@@ -41,6 +43,15 @@ g = grid("sort", "-x", "+o,~2,@enter,~3")
 for name in ("AS LISTED", "FREQUENCY", "NAME", "NEAREST"):
     assert name in g, (name, g)
 assert "needs a GPS fix" in g, g
-g = grid("sort-name", "-x", "+o,~2,@enter,~3,@down,@down,@enter,~3")
-assert "-NAME  " in g, g
-print("PASS SORT lists the orders and picks one")
+def listed(g):
+    """(MHz, name) of the rows on the glass, from the top."""
+    got = [re.match(r"[^A-Z]*[A-Z]{3}[ :]+(\d+\.\d+)[ :](.*?)(?:  |::)", l) for l in rows(g).splitlines()]
+    return [(float(m[1]), m[2]) for m in got if m]
+plain = listed(grid("as-listed"))
+assert len(plain) >= 8, plain
+for name, down, key in (("NAME", 2, lambda r: r[1]), ("FREQUENCY", 1, lambda r: r[0])):
+    g = grid("sort-" + name.lower(), "-x", "+o,~2,@enter,~3," + "@down," * down + "@enter,~3")
+    got = listed(g)
+    assert "-%s  " % name in g and len(got) >= 8, (name, g)
+    assert got == sorted(got, key=key) and got != plain, (name, got)
+print("PASS SORT lists the orders, and picking one puts the rows in it")

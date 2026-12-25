@@ -9,12 +9,14 @@ typedef struct {
     unsigned count;
     uint32_t allow[DMR_ALLOW_MAX];
     char text[128];
-    /* Let an encrypted call become the audio slot. What comes out is noise,
-       not speech: AMBE+2 bits that have been through a keystream synthesise
-       as a rasp, which is what a DMR handset makes of a call it holds no key
-       for. Nothing is decrypted and nothing is recorded; this only exists so
-       an operator can hear that a channel is busy and encrypted. Off unless
-       asked for, because the default promise is silence. */
+    /* Let an encrypted call become the audio slot. With no Basic Privacy
+       key what comes out is noise, not speech: AMBE+2 bits that have been
+       through a keystream synthesise as a rasp, which is what a DMR handset
+       makes of a call it holds no key for. With a key the voice path takes
+       the BP scramble off first, and such a call is archived only if the
+       operator also switched on "Record BP decoded". Nothing else here is
+       decrypted. Off unless asked for, because the default promise is
+       silence. */
     bool hear_encrypted;
 } dmr_listen_t;
 void dmr_listen_init(dmr_listen_t *p);

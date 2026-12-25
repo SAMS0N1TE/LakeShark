@@ -45,6 +45,7 @@ typedef struct {
     int peak;
     long long sum, span_us;
     unsigned sync_short, sync_long, sync_spi, sync_idle, sync_gap, sync_outages;
+    tv_lab_air_t air;
 } tv_rx_counts_t;
 void tv_rx_counts(tv_rx_counts_t *out);
 /* `TVLAB fifo big backlog_max multi overflows resyncs big_fail service_max_us`:

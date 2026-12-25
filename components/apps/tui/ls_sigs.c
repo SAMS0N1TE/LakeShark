@@ -11,6 +11,7 @@
    classifying with it; now firmware, with its own lock and allocator, and
    WARDRIVE's card directory reached through a weak reference. */
 #include "ls_sigs.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -398,7 +399,7 @@ static int build(const char *extra, size_t elen, const char *user, size_t len)
     const size_t nb = sizeof(BUILTIN) - 1, total = nb + 1 + elen + 1 + len + 1;
     table_t t;
     memset(&t, 0, sizeof(t));
-    t.text = sig_alloc(total);
+    t.text = ls_mem_plain(sig_alloc(total));
     if (!t.text) { snprintf(s_note, sizeof(s_note), "no memory for the signatures"); return -1; }
     char *part[3];
     part[0] = t.text;

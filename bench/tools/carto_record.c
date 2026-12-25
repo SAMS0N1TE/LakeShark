@@ -25,8 +25,8 @@ int main(int argc, char **argv)
     if (!cc_ctile_open((cc_str){data,length},&map) || !cc_renderer_init(&renderer,&arena,cols,rows,cells)) return 1;
     renderer.colors16=1; renderer.edges_mode=CC_EDGES_CRISP;
     double pi=3.14159265358979323846,scale=256.0*(1u<<z);
-    int64_t left=(int64_t)llround((-71.6473+180)/360*scale)-cols;
-    int64_t top=(int64_t)llround((1-log(tan(pi/4+43.4445*pi/360))/pi)/2*scale)-rows*2;
+    int64_t left=(int64_t)llround((-73.7567+180)/360*scale)-cols;
+    int64_t top=(int64_t)llround((1-log(tan(pi/4+40.9047*pi/360))/pi)/2*scale)-rows*2;
     left-=left%2; top-=top%4;
     if (!cc_render(&renderer,&map,z,left,top,CC_QUADRANT,1,cells)) return 1;
     f=fopen(argv[2],"wb"); if (!f) return 1;

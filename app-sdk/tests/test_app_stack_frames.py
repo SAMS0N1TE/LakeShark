@@ -1,10 +1,11 @@
-"""No store app function may take a large share of the app worker's stack.
+"""No store app function may have a frame larger than any board could give it.
 
-Apps run on a 12 KB worker stack (components/apps/tui/ls_lap.c worker_stack) and nothing checks it at run time:
+Apps run on the screen task (8 KB) and nothing checks it at run time. stackuse.py adds up the whole way down when an
+app is built for the board; this one needs only a PC compiler and sees single frames:
 BLE EXPLORER 2.2 put 64 notification records (~11.5 KB) on it in save_begin, overran it on S (save JSON) and the
 board panicked with the PC in text. Every app source is compiled for the host with -fstack-usage; any function
 whose frame is over LIMIT bytes fails. Host frames are a little larger than RISC-V ones (64-bit pointers), so
-the limit is half the stack, with room left for the callers and the API underneath.
+the limit is what draw() has left there.
 """
 import os
 import re
@@ -58,7 +59,7 @@ class AppStackFrames(unittest.TestCase):
                         if m and int(m.group(4)) > LIMIT:
                             big.append("%s %s:%s %s bytes" % (app.name, Path(m.group(1)).name, m.group(2) + " " + m.group(3), m.group(4)))
         self.assertEqual(failed, [], "app sources that do not compile for the host")
-        self.assertEqual(big, [], "stack frames over %d bytes (app worker stack is 12 KB)" % LIMIT)
+        self.assertEqual(big, [], "stack frames over %d bytes (the screen task has 8 KB in all)" % LIMIT)
 
 
 if __name__ == "__main__":

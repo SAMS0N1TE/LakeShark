@@ -109,6 +109,19 @@ LS_CASE(a_missing_radio_says_why_and_a_fitted_one_says_nothing)
     LS_CHECK(ls_rsel_absent(LS_RSEL_GPS) == NULL);
 }
 
+/* A socket for a GPS may always be started; it is there once it has spoken. */
+LS_CASE(a_gps_socket_is_offered_and_not_heard_until_it_speaks)
+{
+    board(true, false, 1);
+    LS_CHECK(ls_rsel_heard(LS_RSEL_GPS) && ls_rsel_heard(LS_RSEL_SDR_RTL));
+    LS_CHECK(!ls_rsel_heard(LS_RSEL_SDR_HACKRF));
+    s_board.gps_unheard = true;
+    ls_rsel_forget();
+    LS_CHECK(!ls_rsel_absent(LS_RSEL_GPS));
+    LS_CHECK(!ls_rsel_heard(LS_RSEL_GPS));
+    LS_CHECK(ls_rsel_heard(LS_RSEL_LORA));
+}
+
 LS_CASE(the_keyboard_radios_count_as_there_until_the_board_is_probed)
 {
     fresh(true, false, 1);
@@ -135,6 +148,23 @@ LS_CASE(p25_on_the_lora_chip_is_the_lr2021s)
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_SDR_RTL);
     ls_rsel_set(LS_RSEL_P25, LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_effective(LS_RSEL_P25), LS_RSEL_LORA);
+}
+
+LS_CASE(cells_run_on_the_rtl_or_the_lr2021)
+{
+    /* No dongle and an LR2021: CELL is on it without being told. */
+    fresh(false, false, 2);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_LORA) == NULL);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_LORA);
+    /* Both: the dongle first, and the choice holds. */
+    fresh(true, false, 2);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_SDR_RTL);
+    ls_rsel_set(LS_RSEL_CELL, LS_RSEL_LORA);
+    LS_EQ_INT(ls_rsel_effective(LS_RSEL_CELL), LS_RSEL_LORA);
+    /* An SX1262 gives packets, not samples. */
+    fresh(false, true, 1);
+    LS_EQ_STR(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_LORA), "Cells need the LR2021 or an RTL-SDR");
+    LS_CHECK(ls_rsel_cant(LS_RSEL_CELL, LS_RSEL_SDR_HACKRF) != NULL);
 }
 
 LS_CASE(retired_fsk_split_is_unavailable_even_with_both_radios)
@@ -444,16 +474,18 @@ LS_CASE(lr_fm_picker_range_modes_and_no_dongle)
     ls_rsel_set(LS_RSEL_FM, LS_RSEL_LORA);
     LS_EQ_INT(ls_rsel_resolved(LS_RSEL_FM), LS_RSEL_LORA);
     ls_rsel_fm_context(144000000, true);
-    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* 2 m: inside 104-2740 */
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* 2 m: inside 84-2740 */
     ls_rsel_fm_context(91000000, true);
+    LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) == NULL);   /* below the ROM's 100 MHz */
+    ls_rsel_fm_context(81000000, true);
     const char *why = ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA);
-    LS_CHECK(why && strstr(why, "104-2740") != NULL);
+    LS_CHECK(why && strstr(why, "84-2740") != NULL);
     LS_EQ_INT(ls_rsel_resolved(LS_RSEL_FM), LS_RSEL_SDR_RTL);
     ls_rsel_fm_context(91000000, false);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
     ls_rsel_fm_context(162550000, false);
     LS_CHECK(ls_rsel_cant(LS_RSEL_FM, LS_RSEL_LORA) != NULL);
-    ls_rsel_fm_context(154785000, true);
+    ls_rsel_fm_context(155000000, true);
 }
 
 /* ----------------------------------------------- dongles nobody plugged -- */
@@ -752,5 +784,5 @@ LS_CASE(no_rtl_offers_the_lr2021_with_one_tap_where_it_can_do_the_job)
     /* Plugged in: nothing. */
     board(true, false, 2);
     LS_EQ_INT(ls_rsel_sdr_missing(LS_RSEL_FM), LS_RSEL_SDR_HERE);
-    ls_rsel_fm_context(154785000, true);
+    ls_rsel_fm_context(155000000, true);
 }

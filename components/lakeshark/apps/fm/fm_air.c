@@ -1,4 +1,5 @@
 /* Airband / CB scanner glue for the FM receive task. See fm_air.h. */
+#include "../../core/ls_mem_plain.h"
 #include "fm_air.h"
 
 #include <stdio.h>
@@ -55,7 +56,7 @@ int fm_air_ssb(int demod, fm_dsp_t *dsp, const uint8_t *iq, int iq_len,
 {
     if (demod != AIR_DEMOD_USB && demod != AIR_DEMOD_LSB) return -1;
     if (!s_ssb && !s_ssb_failed) {
-        s_ssb = heap_caps_calloc(1, sizeof(*s_ssb), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_ssb = ls_mem_plain(heap_caps_calloc(1, sizeof(*s_ssb), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!s_ssb) {
             s_ssb_failed = true;
             ESP_LOGE(TAG, "no PSRAM for the SSB demodulator: CB USB/LSB play as AM");
@@ -92,10 +93,10 @@ static bool ensure(void)
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     if (!s_air) s_air = heap_caps_calloc(1, sizeof(*s_air), caps);
     if (!s_spec) {
-        s_spec = heap_caps_calloc(1, sizeof(*s_spec), caps);
+        s_spec = ls_mem_plain(heap_caps_calloc(1, sizeof(*s_spec), caps));
         if (s_spec) spectrum_context_init(s_spec);
     }
-    if (!s_db) s_db = heap_caps_calloc(SPEC_FFT_N, sizeof(float), caps);
+    if (!s_db) s_db = ls_mem_plain(heap_caps_calloc(SPEC_FFT_N, sizeof(float), caps));
     if (!s_rot) s_rot = heap_caps_malloc(16384, caps);
     if (s_air && s_spec && s_db && s_rot) return true;
     ESP_LOGE(TAG, "no PSRAM for the channel scanner");

@@ -54,25 +54,66 @@ void heap_caps_free(void *ptr)
     if (s_heap_outstanding != 0) --s_heap_outstanding;
 }
 
+/* The simulator may stand in for the allocator (LSSIM_HEAP); which: 0 free,
+   1 the largest block, 2 the lowest ever. NULL reports zeros, as below. */
+size_t (*ls_shim_heap_report)(unsigned caps, int which);
+
+/* Zeros: there is no heap here to report on, and a fabricated figure would be
+   a measurement. LSSIM_HEAP asks the preview for the figures of a board at
+   work, so the pages that draw them can be looked at. */
+static void heap_shown(multi_heap_info_t *info, unsigned caps)
+{
+    static unsigned n;
+    memset(info, 0, sizeof(*info));
+    if (!getenv("LSSIM_HEAP")) return;
+    const bool out = (caps & MALLOC_CAP_SPIRAM) != 0;
+    const size_t k = 1024;
+    info->total_free_bytes = out ? 14 * k * k : n < 8 ? (412 - (n > 1 ? 38 : 0) - (n > 2 ? 21 : 0) - (n > 3 ? 74 : 0) - (n > 4 ? 46 : 0) - (n > 5 ? 118 : 0) - (n > 6 ? 27 : 0)) * k : (62 + (n / 6 % 5) * 9 - (n / 30 % 2) * 21) * k;
+    info->largest_free_block = out ? 11 * k * k : 31 * k;
+    info->minimum_free_bytes = out ? 9 * k * k : 29 * k;
+    info->total_allocated_bytes = (out ? 32 * k * k : 480 * k) - info->total_free_bytes;
+    if (!out) n++;
+}
+
 size_t heap_caps_get_free_size(unsigned caps)
 {
-    (void)caps;
-    return 0;
+    if (ls_shim_heap_report) return ls_shim_heap_report(caps, 0);
+    multi_heap_info_t i;
+    heap_shown(&i, caps);
+    return i.total_free_bytes;
+}
+
+size_t heap_caps_get_minimum_free_size(unsigned caps)
+{
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, caps);
+    return info.minimum_free_bytes;
 }
 
 size_t heap_caps_get_largest_free_block(unsigned caps)
 {
-    (void)caps;
-    return 0;
+    if (ls_shim_heap_report) return ls_shim_heap_report(caps, 1);
+    multi_heap_info_t i;
+    heap_shown(&i, caps);
+    return i.largest_free_block;
 }
 
-/* zeros, like the two above - there is no heap here to report on,
-   and a fabricated figure would be a measurement. What matters is that the
-   call exists, so code that reads the allocator's watermark links and runs. */
+size_t heap_caps_get_total_size(unsigned caps)
+{
+    multi_heap_info_t i;
+    heap_shown(&i, caps);
+    return i.total_free_bytes + i.total_allocated_bytes;
+}
+
 void heap_caps_get_info(multi_heap_info_t *info, unsigned caps)
 {
-    (void)caps;
-    if (info) memset(info, 0, sizeof(*info));
+    if (!info) return;
+    heap_shown(info, caps);
+    if (ls_shim_heap_report) {
+        info->total_free_bytes = ls_shim_heap_report(caps, 0);
+        info->largest_free_block = ls_shim_heap_report(caps, 1);
+        info->minimum_free_bytes = ls_shim_heap_report(caps, 2);
+    }
 }
 
 void ls_shim_heap_reset(void)

@@ -430,7 +430,7 @@ class Tests(unittest.TestCase):
         try:
             target.symlink_to(outside)
         except OSError:
-            return  # Path cases above remain tested without Windows symlink privilege.
+            self.skipTest('the path cases ran; a symlink out of the bundle needs Windows symlink privilege')
         with self.assertRaises(catalog.Invalid):
             catalog.verify_bundle(out)
 

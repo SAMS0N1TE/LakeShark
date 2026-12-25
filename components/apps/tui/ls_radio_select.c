@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "ls_lora.h"
 #include "ls_picker.h"
+#include "ls_slide.h"
 #include "settings.h"
 
 /* ------------------------------------------------------------ the board -- */
@@ -64,6 +65,11 @@ const char *ls_rsel_name(ls_rsel_radio_t r)
     if (!h->present[LS_RSEL_LORA]) return "LoRa";
     if (h->lora_lr20xx && h->lora_name && h->lora_name[0]) return h->lora_name;
     return "SX1262";
+}
+
+bool ls_rsel_heard(ls_rsel_radio_t r)
+{
+    return !ls_rsel_absent(r) && !(r == LS_RSEL_GPS && hw()->gps_unheard);
 }
 
 const char *ls_rsel_absent(ls_rsel_radio_t r)
@@ -124,7 +130,7 @@ static bool lora_has(uint32_t cap)
     return !h->present[LS_RSEL_LORA] || (h->lora_caps & cap);
 }
 
-static uint32_t s_fm_hz = 154785000;
+static uint32_t s_fm_hz = 155000000;
 static bool s_fm_nfm = true;
 void ls_rsel_fm_context(uint32_t hz, bool nfm) { s_fm_hz = hz; s_fm_nfm = nfm; }
 const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
@@ -140,7 +146,7 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
             if (hw()->lora_lr20xx
                     ? (s_fm_hz < LS_LORA_RX_EXT_MIN_HZ || s_fm_hz > LS_LORA_RX_EXT_MAX_HZ)
                     : (s_fm_hz < LS_LORA_RX_MIN_HZ || s_fm_hz > LS_LORA_RX_NARROW_MAX_HZ))
-                return hw()->lora_lr20xx ? "LR tunes 104-2740 MHz" : "LoRa tunes 150-960 MHz";
+                return hw()->lora_lr20xx ? "LR tunes 84-2740 MHz" : "LoRa tunes 150-960 MHz";
             if (!s_fm_nfm) return "LR IQ: NFM AM pager APRS SAME ACARS";
             return hw()->lora_lr20xx ? NULL : "NFM IQ needs LR2021";
         }
@@ -184,7 +190,7 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         return NULL;
     case LS_RSEL_LABS:
         /* SPECTRUM on the other radios (and the LoRa chip) is the RF LAB app. */
-        return r == LS_RSEL_LORA ? NULL : "LoRa Labs drives the LoRa chip; spectrum: RF LAB";
+        return r == LS_RSEL_LORA ? NULL : "LoRa only; RF LAB shows other bands";
     case LS_RSEL_JOURNAL:
         /* GPS is the entry with no radio attached: position and motion. */
         return NULL;
@@ -195,7 +201,10 @@ const char *ls_rsel_cant(ls_rsel_job_t job, ls_rsel_radio_t r)
         return NULL;
     case LS_RSEL_CELL:
         if (r == LS_RSEL_SDR_RTL) return NULL;
-        if (r == LS_RSEL_SDR_HACKRF) return "RTL-SDR surveys; HackRF is HIGH RATE";
+        if (r == LS_RSEL_SDR_HACKRF) return "Use HIGH RATE for the HackRF";
+        /* An LR2021 hands over the middle 513 kHz of a carrier as samples:
+           enough for the cell search. The other LoRa chips give packets only. */
+        if (r == LS_RSEL_LORA) return !strcmp(ls_rsel_name(LS_RSEL_LORA), "LR2021") ? NULL : "Cells need the LR2021 or an RTL-SDR";
         return kind ? kind : "Cannot hear the LTE bands";
     case LS_RSEL_MIXRF:
         if (r == LS_RSEL_CC1101 || r == LS_RSEL_NRF24 || r == LS_RSEL_NFC) return NULL;
@@ -234,8 +243,8 @@ static bool unlisted(ls_rsel_radio_t r)
     return false;
 }
 
-/* Whether any radio at all can do the job now. When none can - CELL is
-   the SDRs' alone, ACARS too without an LR2021, MIX-RF the keyboard
+/* Whether any radio at all can do the job now. When none can - CELL and
+   ACARS are the SDRs' without an LR2021, MIX-RF the keyboard
    board's - the absent rows are the only sentence that helps, so they stay. */
 static bool job_has_radio(ls_rsel_job_t job)
 {
@@ -271,7 +280,7 @@ static const order_t ORDER[LS_RSEL_JOBS] = {
                                     LS_RSEL_NRF24, LS_RSEL_WIFI, LS_RSEL_BLE } },
     [LS_RSEL_FIND2]        = { 7, { LS_RSEL_SDR_RTL, LS_RSEL_SDR_HACKRF, LS_RSEL_LORA, LS_RSEL_CC1101,
                                     LS_RSEL_NRF24, LS_RSEL_WIFI, LS_RSEL_BLE } },
-    [LS_RSEL_CELL]         = { 1, { LS_RSEL_SDR_RTL } },
+    [LS_RSEL_CELL]         = { 2, { LS_RSEL_SDR_RTL, LS_RSEL_LORA } },
     [LS_RSEL_MIXRF]        = { 3, { LS_RSEL_CC1101, LS_RSEL_NRF24, LS_RSEL_NFC } },
     [LS_RSEL_EXPERIMENT]   = { 1, { LS_RSEL_LORA } },
 };
@@ -337,6 +346,12 @@ void ls_rsel_track(ls_rsel_job_t job, ls_rsel_radio_t (*in_use)(void))
     if (job_ok(job)) s_track[job] = in_use;
 }
 
+void ls_rsel_untrack_in(const void *at, size_t n)
+{
+    for (int i = 0; i < LS_RSEL_JOBS; i++)
+        if (s_track[i] && (uintptr_t)s_track[i] - (uintptr_t)at < n) s_track[i] = NULL;
+}
+
 ls_rsel_radio_t ls_rsel_sdr_held_by(const char *owner)
 {
     if (!owner || !owner[0]) return LS_RSEL_NONE;
@@ -349,7 +364,10 @@ ls_rsel_radio_t ls_rsel_sdr_held_by(const char *owner)
 
 ls_btn_t ls_rsel_button(ls_rsel_job_t job)
 {
-    return (ls_btn_t){ "RADIO", ls_rsel_name(ls_rsel_effective(job)), 'r', false, false };
+    const ls_rsel_radio_t r = ls_rsel_effective(job);
+    /* a square face never names a radio that is not there */
+    const bool gone = ls_tui_is_square() && r != LS_RSEL_P25_SPLIT && ls_rsel_absent(r);
+    return (ls_btn_t){ "RADIO", gone ? ls_tui_is_square() ? "NO RADIO" : "none here" : ls_rsel_name(r), 'r', false, false };
 }
 
 void ls_rsel_restart_sdr(void) { ls_rsel_hw_restart(); }
@@ -377,8 +395,13 @@ static void fill(ls_rsel_job_t job)
         const ls_rsel_radio_t r = (ls_rsel_radio_t)i;
         if (r == LS_RSEL_ADSB_DUAL && (job != LS_RSEL_ADSB || ls_rsel_absent(r))) continue;
         if (hide_absent && unlisted(r)) continue;
+        if (r == LS_RSEL_P25_SPLIT && ls_tui_is_square() && ls_rsel_absent(r)) continue;
+        /* the keyboard board they live on does not fit this glass */
+        if (is_mixrf(r) && job != LS_RSEL_MIXRF && ls_tui_is_square() && ls_rsel_absent(r)) continue;
         const char *why = why_not(job, r);
         if (!ls_picker_add(ls_rsel_name(r), why ? why : r == now ? "selected" : "ready")) break;
+        ls_picker_off(s_visible_radios, why != NULL);
+        if (r == now && ls_tui_is_square()) ls_picker_select(s_visible_radios);
         s_row_radio[s_visible_radios++] = (uint8_t)r;
     }
 }
@@ -429,6 +452,13 @@ void ls_rsel_open_with(ls_rsel_job_t job, void (*done)(ls_rsel_radio_t chosen),
 
 static ls_rsel_radio_t s_fixed_radio;
 static void (*s_fixed_done)(ls_rsel_radio_t);
+void ls_rsel_let_go(void)
+{
+    if (ls_picker_active()) return;
+    s_open_done = NULL;
+    s_extra = NULL; s_extra_n = 0; s_extra_done = NULL;
+    s_fixed_done = NULL;
+}
 static uint8_t s_fixed_row[LS_RSEL_RADIOS];
 static int s_fixed_n;
 static void fixed_picked(int index)
@@ -455,6 +485,7 @@ void ls_rsel_open_fixed(ls_rsel_radio_t radio, void (*done)(ls_rsel_radio_t))
         const char *why = ls_rsel_absent((ls_rsel_radio_t)i);
         if (!ls_picker_add(ls_rsel_name((ls_rsel_radio_t)i), why ? why :
             i == (int)radio ? "protocol radio" : "not used by this protocol")) break;
+        ls_picker_off(s_fixed_n, why || i != (int)radio);
         if (i == (int)radio) at = s_fixed_n;
         s_fixed_row[s_fixed_n++] = (uint8_t)i;
     }
@@ -486,6 +517,14 @@ ls_rsel_sdr_state_t ls_rsel_sdr_missing(ls_rsel_job_t job)
 static tui_rect s_missing_hit;
 static ls_rsel_job_t s_missing_job = LS_RSEL_JOBS;
 static bool s_missing_offered;
+
+const char *ls_rsel_sdr_need(bool hackrf)
+{
+    const ls_rsel_hw_t *h = hw();
+    const bool w16 = h->present[LS_RSEL_LORA] && h->lora_name && !strcmp(h->lora_name, "W16");
+    if (hackrf) return w16 ? "RTL-SDR or HackRF, not the W16" : "RTL-SDR or HackRF";
+    return w16 ? "needs an RTL-SDR, not the W16" : "RTL-SDR";
+}
 
 int ls_rsel_sdr_missing_draw(tui_surface *sf, tui_rect a, int x, int y, int w, int rows,
                              ls_rsel_job_t job, const char *offer)

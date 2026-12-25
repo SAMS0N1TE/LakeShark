@@ -4,6 +4,7 @@
 
 static int alerts, rings, vibrations;
 void ls_tui_invalidate(void) {}
+bool ls_tui_is_square(void) { return false; }
 void ls_notify_alert_hw(bool ring, bool vibe)
 { alerts++; rings += ring; vibrations += vibe; }
 
@@ -122,6 +123,19 @@ LS_CASE(map_save_notice_survives_other_registered_sources_and_leaving_map) {
     LS_EQ_UINT(63,probed);LS_CHECK(ls_notify_showing());LS_EQ_INT(7,s_now.screen);
     LS_CHECK(strstr(s_now.body,"NOT SAVED"));LS_EQ_INT(0,alerts);
     s_probes=0;ls_notify_clear();
+}
+
+/* Everything open once: the six from the boot, RECEIVER, MAP, WARDRIVE, PARTY,
+   EXPERIMENTS' two. Each must still be asked. */
+#define SRC(n) static bool src##n(ls_notice_t *out) { (void)out; probed |= 1u << n; return false; }
+SRC(0) SRC(1) SRC(2) SRC(3) SRC(4) SRC(5) SRC(6) SRC(7) SRC(8) SRC(9) SRC(10) SRC(11)
+LS_CASE(every_source_of_the_firmware_has_a_place) {
+    static const ls_notify_probe_t all[] = { src0, src1, src2, src3, src4, src5, src6, src7, src8, src9, src10, src11 };
+    s_probes=0;probed=0;
+    for (int again=0; again<2; again++) for (unsigned i=0;i<sizeof(all)/sizeof(all[0]);i++) ls_notify_add_probe(all[i]);
+    ls_notify_poll(3);
+    LS_EQ_UINT(0xfff,probed);LS_EQ_INT(12,s_probes);
+    s_probes=0;
 }
 
 static int opened_screen;

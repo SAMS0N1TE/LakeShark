@@ -1,4 +1,6 @@
+#include "core/ls_mem_plain.h"
 #include "ls_wifi.h"
+#include "ls_board_hw.h"
 #include "rec_state.h"   /* rec_dir() */
 #include "rec_watch.h"
 #include "ls_wifi_sta_core.h"
@@ -22,6 +24,7 @@
 #include "nvs_flash.h"
 #include "ls_nvs_safe.h"
 #include "ls_wifi_ap_pass.h"
+#include "tui/ls_rt_hook.h"
 #include "tui/ls_value.h"
 #include "tui/ls_action.h"
 #include "esp_random.h"
@@ -238,7 +241,7 @@ static esp_err_t h_dl(httpd_req_t *r)
        than the scarce internal heap; the small static is the fallback when
        PSRAM cannot serve it. */
     enum { DL_CHUNK = 16 * 1024 };
-    static char small[2048];
+    static EXT_RAM_BSS_ATTR char small[2048];
     char  *buf = heap_caps_malloc(DL_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     size_t cap = buf ? (size_t)DL_CHUNK : sizeof(small);
     if (!buf) buf = small;
@@ -486,6 +489,16 @@ static ls_act_status_t a_ap_renew(const ls_args_t *in, ls_val_t *out)
     return ls_wifi_ap_password_renew() == ESP_OK ? LS_ACT_OK : LS_ACT_FAILED;
 }
 
+/* The network joined, "" while there is none. */
+static bool v_link(ls_val_t *o)
+{
+    static ls_wifi_link_status_t st;
+    ls_wifi_link_status(&st);
+    o->kind = LS_VAL_TEXT;
+    o->s = st.connected ? st.ssid : "";
+    return true;
+}
+
 void ls_wifi_publish(void)
 {
     static bool done;
@@ -494,6 +507,7 @@ void ls_wifi_publish(void)
     ls_value_publish("wifi.ap_ssid", NULL, v_ap_ssid);
     ls_value_publish("wifi.ap_pass", NULL, v_ap_pass);
     ls_value_publish("wifi.ap_on", NULL, v_ap_on);
+    ls_value_publish("wifi.link", NULL, v_link);
     ls_action_register("wifi.ap_renew", "", LS_CAP_STORE, a_ap_renew,
                        "give the file hotspot a new random password");
 }
@@ -695,6 +709,7 @@ static esp_err_t ensure_stack(void)
 #elif !defined(CONFIG_LS_C6_LINK)
     return ESP_ERR_NOT_SUPPORTED;
 #endif
+    if (!ls_board_hw_c6_fitted()) return ESP_ERR_NOT_SUPPORTED;
     if (s_stack_up) return ESP_OK;
 
     esp_err_t e = esp_netif_init();
@@ -1152,8 +1167,8 @@ static esp_err_t sta_autojoin_excluding_locked(const char *excluded)
     if (count > 1 && !s_autojoin_noscan) {
         /* Scan also reduces ALL results to the strongest BSSID per saved
          * SSID, even when that SSID is beyond the UI's first 16 rows. */
-        ls_wifi_scan_ap_t *aps = heap_caps_malloc(16 * sizeof(*aps),
-                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ls_wifi_scan_ap_t *aps = ls_mem_plain(heap_caps_malloc(16 * sizeof(*aps),
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!aps) return ESP_ERR_NO_MEM;
         int n = sta_scan_locked(aps, 16);
         choice = ls_wifi_saved_candidate(s_saved, LS_WIFI_SAVED_MAX,
@@ -1220,6 +1235,10 @@ static int sta_scan_locked(ls_wifi_scan_ap_t *out, int cap)
     }
 
     wifi_scan_config_t sc = {0};
+    if (ls_rt_hook.quiet_scan) {        /* a routine asked: listen, send nothing */
+        sc.scan_type = WIFI_SCAN_TYPE_PASSIVE;
+        sc.scan_time.passive = 120;
+    }
     esp_err_t e = esp_wifi_scan_start(&sc, /* block=*/true);
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(e));
@@ -1242,8 +1261,8 @@ static int sta_scan_locked(ls_wifi_scan_ap_t *out, int cap)
     }
     /* the console scan overflowed its 4 KiB stack in esp_log's
      * formatter with the AP record array live. Keep scan records off stacks. */
-    wifi_ap_record_t *recs = heap_caps_malloc(
-        sizeof(*recs) * n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    wifi_ap_record_t *recs = ls_mem_plain(heap_caps_malloc(
+        sizeof(*recs) * n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!recs) {
         esp_wifi_clear_ap_list();
         if (started_for_scan) esp_wifi_stop();

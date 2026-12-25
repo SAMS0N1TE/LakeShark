@@ -12,12 +12,16 @@ static EXT_RAM_BSS_ATTR uat_weather_text_t s_text[UAT_WX_TEXT_SLOTS];
 static EXT_RAM_BSS_ATTR uat_weather_block_t s_blocks[UAT_WX_BLOCK_SLOTS];
 static EXT_RAM_BSS_ATTR uat_ground_station_t s_stations[UAT_WX_STATION_SLOTS];
 static uat_weather_stats_t s_stats;
+static uint32_t s_revision=1;
 
 void uat_weather_reset(void)
 {
     /* Called only with the receive task stopped. */
     memset(s_text, 0, sizeof(s_text));
+    portENTER_CRITICAL(&s_lock);
     memset(s_blocks, 0, sizeof(s_blocks));
+    ++s_revision;
+    portEXIT_CRITICAL(&s_lock);
     memset(s_stations, 0, sizeof(s_stations));
     memset(&s_stats, 0, sizeof(s_stats));
 }
@@ -60,6 +64,24 @@ bool uat_weather_station_get(int slot, int64_t now, uat_ground_station_t *out)
     if (ok) *out = s_stations[slot];
     portEXIT_CRITICAL(&s_lock);
     return ok;
+}
+
+int uat_weather_snapshot(uint32_t *revision,uat_weather_block_t *out)
+{
+    portENTER_CRITICAL(&s_lock);
+    uint32_t rev=s_revision;
+    portEXIT_CRITICAL(&s_lock);
+    if(*revision==rev) return -1;
+    int n=0;
+    for(int i=0;i<UAT_WX_BLOCK_SLOTS;i++) {
+        portENTER_CRITICAL(&s_lock);
+        bool changed=rev!=s_revision;
+        if(!changed && s_blocks[i].valid) out[n++]=s_blocks[i];
+        portEXIT_CRITICAL(&s_lock);
+        if(changed) return -2;
+    }
+    *revision=rev;
+    return n;
 }
 
 int uat_weather_blocks_at(double lat, double lon, int64_t now,
@@ -182,18 +204,31 @@ static void save_block(uat_weather_block_t *b, int64_t now)
         }
         if (s_blocks[i].received_us < s_blocks[slot].received_us) slot = i;
     }
+    const uat_weather_block_t *old=s_blocks+slot;
+    if(old->valid && old->number==b->number && old->product==b->product &&
+       old->south==b->south && old->scale==b->scale &&
+       now-old->received_us<=UAT_RADAR_MAX_AGE_US) {
+        /* At midnight 00:02 follows 23:58. Identical retransmissions
+           cannot extend freshness. Keep same-minute corrections and clears. */
+        int dt=(1440+60*(b->hour-old->hour)+b->minute-old->minute)%1440;
+        if(now<old->received_us || dt>720 || (!dt && !memcmp(b->pixels,old->pixels,128))) {
+            portEXIT_CRITICAL(&s_lock);
+            return;
+        }
+    }
+    ++s_revision;
     s_blocks[slot] = *b;
     s_stats.radar_blocks++;
     portEXIT_CRITICAL(&s_lock);
 }
 
 static bool radar_product(const uint8_t *p, size_t n, unsigned product,
-                          unsigned hour, unsigned minute, int64_t now)
+                          unsigned hour, unsigned minute, unsigned date, int64_t now, uat_weather_block_t *fixture)
 {
     if (n < 4) return false;
     uat_weather_block_t b = {.number = ((uint32_t)(p[0] & 15) << 16) | ((uint32_t)p[1] << 8) | p[2],
         .product = product, .scale = (p[0] >> 4) & 3, .south = (p[0] & 64) != 0,
-        .hour = hour, .minute = minute};
+        .hour = hour, .minute = minute, .month=date>>5, .day=date&31};
     if (!bounds(&b)) return false;
     if (p[0] & 128) {
         unsigned used = 0;
@@ -204,8 +239,10 @@ static bool radar_product(const uint8_t *p, size_t n, unsigned product,
             used += run;
         }
         if (used != 128) return false;
+        if(fixture) { b.valid=true; b.received_us=now; *fixture=b; return true; }
         save_block(&b, now);
     } else {
+        if(fixture) return false;
         unsigned extra = p[3] & 15;
         if (n != 4 + extra) return false;
         /* Base block is empty. Bitmap bits describe following blocks,
@@ -223,6 +260,17 @@ static bool radar_product(const uint8_t *p, size_t n, unsigned product,
     }
     return true;
 }
+
+#if !defined(ESP_PLATFORM) || CONFIG_LS_DEV_CONSOLE
+/* Replay uses unsegmented HH:MM APDUs in a private view. */
+bool uat_weather_fixture(const uint8_t *p,size_t n,int64_t now,uat_weather_block_t *out)
+{
+    if(!out || n<8 || n>422 || (p[0]&224) || (p[1]&3) || (p[2]&128)) return false;
+    unsigned product=bits(p,3,11), h=bits(p,17,5),m=bits(p,22,6);
+    return (product==63 || product==64) && h<24 && m<60 &&
+           radar_product(p+4,n-4,product,h,m,0,now,out);
+}
+#endif
 
 bool uat_weather_apdu(const uint8_t *p, size_t n, int64_t now)
 {
@@ -244,7 +292,12 @@ bool uat_weather_apdu(const uint8_t *p, size_t n, int64_t now)
         return true;
     }
     if (product == 63 || product == 64) {
-        bool ok = radar_product(p + header, n - header, product, hour, minute, now);
+        unsigned date=opt>=2?bits(p,17,9):0;
+        if(opt>=2 && (!(date&31) || !(date>>5) || (date>>5)>12)) {
+            count(&s_stats.malformed);
+            return false;
+        }
+        bool ok = radar_product(p + header, n - header, product, hour, minute, date, now, NULL);
         if (!ok) count(&s_stats.malformed);
         return ok;
     }

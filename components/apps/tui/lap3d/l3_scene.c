@@ -75,6 +75,16 @@ bool l3_reserve(l3_scene *s, int commands, int vertices, int triangles) {
     s->valid = false; s->have_frame = false;
     return true;
 }
+#ifdef ESP_PLATFORM
+/* Fast memory for a tile, only where the Wi-Fi link and the panel keep room
+   for theirs: with the link up a scene took the DMA pool down to 551 bytes
+   on the CoreP4X. In PSRAM a tile stays in the cache while it is drawn. */
+#define L3_DMA_KEEP (24 * 1024)
+static void *l3_fast(size_t bytes) {
+    if (heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) < bytes + L3_DMA_KEEP) return NULL;
+    return heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+#endif
 LS_COLD bool l3_resize(l3_scene *s, int w, int h) {
     if (!s || s->recording || w < 1 || h < 1 || w > 1024 || h > 1024)
         return false;
@@ -100,7 +110,7 @@ LS_COLD bool l3_resize(l3_scene *s, int w, int h) {
     for (int i = 0; i < 2; i++) {
 #ifdef ESP_PLATFORM
         if (tile_bytes * 2 <= 24 * 1024 && staged_internal + tile_bytes <= 24 * 1024) {
-            scratch[i] = heap_caps_malloc(tile_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            scratch[i] = l3_fast(tile_bytes);
             internal[i] = scratch[i] != NULL;
         }
 #else
@@ -142,7 +152,7 @@ LS_COLD bool l3_resize(l3_scene *s, int w, int h) {
      * temporarily consuming two scenes' worth of internal RAM. */
     for (int i = 0; i < 2; i++) if (!internal[i] && tile_bytes*2 <= 24*1024) {
 #ifdef ESP_PLATFORM
-        void *local = heap_caps_malloc(tile_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        void *local = l3_fast(tile_bytes);
 #else
         void *local = malloc(tile_bytes);
 #endif
@@ -162,7 +172,7 @@ LS_COLD bool l3_resize(l3_scene *s, int w, int h) {
         void *local = NULL;
         if (s->internal_bytes + s->lighting_internal + bytes <= 24*1024) {
 #ifdef ESP_PLATFORM
-            local = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            local = l3_fast(bytes);
 #else
             local = malloc(bytes);
 #endif

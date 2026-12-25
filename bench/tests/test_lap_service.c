@@ -28,6 +28,7 @@ int ls_icon_px(int slot, const uint8_t px[LS_ICON_ROWS * 3][LS_ICON_COLS * 2], i
 const char *ls_tui_radio_claimed(void) { return NULL; }
 void ls_tui_radio_want(const char *id) { (void)id; }
 bool ls_tui_screen_is_bare(void) { return false; }
+bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
 void ls_tui_screen_set_full(bool on) { (void)on; }
 void ls_lap_ui_draw(tui_surface *sf, tui_rect area, const ls_lap_info_t *app, const ls_lap_status_t *st,
                     const char *error, bool crashed) {
@@ -80,7 +81,11 @@ bool esp_ptr_in_dram(const void *p) { return p != NULL; }
 unsigned uxTaskPriorityGet(TaskHandle_t task) { (void)task; return 2; }
 int xPortGetCoreID(void) { return 0; }
 void vTaskSuspend(TaskHandle_t task) { (void)task; }
-void vTaskDelete(TaskHandle_t task) { (void)task; }
+/* The link task has set its flag but is still running when its caller looks: only after two
+   looks is it suspended. Deleting it before that is the race of 24 December (ls_lap.c). */
+static int link_runs;
+eTaskState eTaskGetState(TaskHandle_t task) { (void)task; return link_runs && link_runs-- ? eRunning : eSuspended; }
+void vTaskDelete(TaskHandle_t task) { (void)task; assert(!link_runs); }
 int64_t esp_timer_get_time(void) { return clock_us; }
 uint32_t esp_random(void) { return 42; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
@@ -90,7 +95,7 @@ void xTaskNotifyGive(TaskHandle_t task) { assert(task); }
 TaskHandle_t xTaskCreateStaticPinnedToCore(void (*fn)(void *), const char *name, unsigned stack, void *arg,
                                            unsigned priority, StackType_t *mem, StaticTask_t *tcb, int core) {
     (void)stack; (void)priority; (void)mem; (void)tcb; (void)core;
-    if (!strcmp(name, "lap_reloc")) fn(arg);
+    if (!strcmp(name, "lap_reloc")) { link_runs = 2; fn(arg); }
     return (void *)2;
 }
 void ls_trail_native_callback(const char *id) { snprintf(crumb, sizeof(crumb), "%s", id ? id : ""); }

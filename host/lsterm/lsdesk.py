@@ -166,11 +166,11 @@ def finder(cfg):
         if not ports:
             return None
         pick = ports[0] if len(ports) == 1 else None
-        if not pick:                             # several: the one that says it is a Nano
+        if not pick:                             # several: the one that says it is a desk board
             for p in ports:
                 if p.serial_number not in asked:
                     asked[p.serial_number] = answers_as(p.device)
-                if (asked[p.serial_number] or "").startswith("ESP32-P4-NANO"):
+                if (asked[p.serial_number] or "").startswith(("ESP32-P4-NANO", "ESP32-P4-WIFI6")):
                     pick = p
                     break
         if not pick:

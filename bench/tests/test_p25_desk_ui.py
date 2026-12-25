@@ -137,6 +137,27 @@ assert has(c, 'PROFILE') and '1 locked out' not in c[ST]
 c = run('views', OPEN + ',+3,~3,+1,~3')
 assert ' Receiver  View  Talkgroup' in c[1]
 
+# Who talked, on a clock, under the receiver's health: a lane tapped there is the
+# talkgroup chosen in the table, and the View menu takes the pane away.
+c = run('talk', OPEN, LSSIM_TALK='p25')
+pane = row_of(c, 'WHO TALKED')
+assert pane > row_of(c, 'Receiver health') and 'FRAMES OK' in c[pane - 2] + c[pane - 1]
+right = c[pane].index('WHO TALKED')
+# One call is on one channel, and every channel of the site has its box.
+live = [c[y][right - 2:] for y in sorted(c) if y > pane and ' now ' in c[y][right - 2:right + 5]]
+assert len(live) == 2 and sum('FIRE DISP' in l for l in live) == 1, live
+board = ' '.join(c[y][right - 2:] for y in range(pane + 1, pane + 7))
+assert '2 OF 6 IN USE' in board and all(f in board for f in ('851.0125', '851.1125', '851.2625', '851.5125', '851.7625', '852.0125', '852.2625')), board
+lane = next(y for y in sorted(c) if y > pane and '2104' in c[y][right - 2:])
+assert not any('h ago' in c[y] for y in c if y > pane)      # the calls end minutes ago
+assert '[Hold 1041]' in c[2]
+c = run('talk-pick', OPEN + ',C%d:%d,~3' % (c[lane].index('2104', right - 2), lane), LSSIM_TALK='p25')
+assert '[Hold 2104]' in c[2], c[2]
+c = run('talk-menu', OPEN + ',C%d:1,~2' % o[1].index('View'))
+y = row_of(c, 'Who talked')
+c = run('talk-off', OPEN + ',C%d:1,~2,C%d:%d,~3' % (o[1].index('View'), c[y].index('Who talked'), y))
+assert not has(c, 'WHO TALKED') and has(c, 'Receiver health')
+
 # A narrower window drops the side column and keeps the table.
 c = run('narrow', '!p25,~10', grid='100x34')    # opens maximized at this size (11-20 presets); no ^
 assert 'Maximized 98x28' in c[30]

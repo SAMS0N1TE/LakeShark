@@ -171,9 +171,21 @@ int  ls_freqs_bank_find(const char *name);
 #define LS_FREQS_BUILTIN (-2)
 #define LS_FREQ_BANK_BUILTIN 0xFE
 void ls_freqs_load(int which);
-/* Read up to `lines` more; true while there is more to read. */
+/* The UI task's, once a frame; true while there is more to read. With a card
+   worker it only starts a reload and never waits for the card; without one
+   it reads up to `lines` more itself. */
 bool ls_freqs_pump(int lines);
 bool ls_freqs_loading(void);
+/* The worker, run by `start`: it answers true when one runs already or was
+   started. The worker calls ls_freqs_card_step until that answers false. */
+void ls_freqs_card_worker(bool (*start)(void));
+bool ls_freqs_card_step(int lines);
+/* Read the card's bank list again, by the worker where there is one. The
+   list and what is loaded are as they were until ls_freqs_looking is false. */
+void ls_freqs_look(void);
+bool ls_freqs_looking(void);
+/* FREQS opens: what the scanner learned goes to its bank, then ls_freqs_look. */
+void ls_freqs_card_open(void);
 int  ls_freqs_which(void);
 /* Bumps every time the loaded set changes, for views to rebuild. */
 uint32_t ls_freqs_generation(void);
@@ -247,7 +259,7 @@ bool ls_freqs_tune(const ls_freq_t *e, char *msg, size_t n);
 /* Whether a radio on this board hears the entry where TUNE sends it:
    1 yes (*who the radio's name), 0 no (*who why, and what would), -1 the
    app it goes to picks its own radio (SUB-GHZ, LABS, ADS-B ...). The LR2021
-   hears NFM and AM 104-2740 MHz, the SX1262 no audio at all; WFM, SSB and
+   hears NFM and AM 84-2740 MHz, the SX1262 no audio at all; WFM, SSB and
    CW need an RTL-SDR or a HackRF. */
 int ls_freqs_hears(const ls_freq_t *e, const char **who);
 /* Keep `e` in mine.csv and say so in a banner. */

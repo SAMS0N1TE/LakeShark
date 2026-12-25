@@ -138,7 +138,7 @@ static int nac_at(const char *s, size_t n, bool need_digit)
     return v;
 }
 
-/* "NAC 8A1" anywhere in the comment. */
+/* "NAC A51" anywhere in the comment. */
 static int nac_named(const char *s, size_t n)
 {
     for (size_t i = 0; i + 4 < n; i++) {
@@ -197,7 +197,7 @@ int p25sf_profile_parse(const char *text, size_t len, uint32_t lo_hz, uint32_t h
             }
             int v = nac_named(s, l);
             if (v >= 0) { nac = v; continue; }
-            /* "# 8A1 Manchester": a bare NAC with at least one digit in it,
+            /* "# A51 Lakeview": a bare NAC with at least one digit in it,
                so a word such as BAD is not read as one. */
             v = nac_at(s, l, true);
             if (v >= 0 && l > 4 && s[3] == ' ') {

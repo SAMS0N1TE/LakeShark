@@ -199,7 +199,7 @@ static void wk_display(tui_surface *sf, tui_rect r, unsigned selected, int64_t n
     }
     if (y <= last) {
         const unsigned on_air = dmr_app_slot();
-        snprintf(line, sizeof(line), "AMBE+2 %s%s", dmr_app_voice() ? "ON" : "OFF  press V",
+        snprintf(line, sizeof(line), "AMBE+2 %s%s", dmr_app_voice() ? "ON" : LS_KEYS("OFF  press V", "OFF"),
                  on_air ? (on_air == 1 ? "  playing S1" : "  playing S2") : "");
         tui_put_str(sf, r, x, y, line, dmr_app_voice() ? WK_GREEN : WK_GREY);
         const int vol = wk_volume();
@@ -247,52 +247,46 @@ static const char WK_PAD[] = "123456789*0#";
 /* The twelve keys, as house buttons: figures plain, * and # in amber. */
 static void wk_pad_keys(ls_btn_t *k, uint8_t *hue)
 {
+    static char held[12];
+    snprintf(held, sizeof(held), "%u", (unsigned)s_dmr_filter.hold);
     static const char *const FIG[10] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
     for (int i = 0; i < 12; ++i) {
         const char ch = WK_PAD[i];
         k[i] = (ls_btn_t){.label = ch == '*' ? "*" : ch == '#' ? "#" : FIG[ch - '0'],
-                          .value = ch == '*' ? (s_wk_dial[0] ? "BACK" : "FREE") : ch == '#' ? "HOLD" : NULL};
+                          .value = ch == '*' ? (s_wk_dial[0] ? "BACK" : "FREE") : ch == '#' ? (s_dmr_filter.hold ? held : "HOLD") : NULL,
+                          .on = ch == '#' && s_dmr_filter.hold};
         hue[i] = ch == '*' || ch == '#' ? TUI_YELLOW : TUI_CYAN;
     }
 }
 
-/* VOL -, HOLD, VOL +: the row over the keypad, in both orientations. */
-static const char WK_VOL_KEYS[] = {'-', 'h', '+'};
-static void wk_vol_keys(ls_btn_t *k, uint8_t *hue, char *hold, size_t n)
-{
-    snprintf(hold, n, "%u", (unsigned)s_dmr_filter.hold);
-    k[0] = (ls_btn_t){.label = "VOL -", .key = '-'};
-    k[1] = (ls_btn_t){.label = "HOLD", .value = s_dmr_filter.hold ? hold : "OFF", .key = 'h',
-                      .on = s_dmr_filter.hold != 0};
-    k[2] = (ls_btn_t){.label = "VOL +", .key = '+'};
-    hue[0] = hue[2] = TUI_GREEN;
-    hue[1] = TUI_YELLOW;
-}
+/* The volume over the keypad, in both orientations. HOLD is the # key. */
+static ls_level_t s_wk_volume;
 
 /* Portrait: the glass across the top, then one grid of keys to the bottom
-   bar - SLOT VOICE OPTIONS, VOL - HOLD VOL +, and the keypad. No scope:
+   bar - the volume, SLOT VOICE OPTIONS, and the keypad. No scope:
    the keys are worth the rows more. */
 static const char WK_SOFT_KEYS[] = {'s', 'v', 'o'};
 static const char WK_BAR_KEYS[] = {'1', 'r', 'n', 'w'};
 static tui_rect wk_handheld(tui_surface *sf, tui_rect area, unsigned selected, int64_t now, bool have)
 {
-    /* Six rows of keys share what the glass leaves; the rows that do not
-       divide go to the glass, never to a black band under the keys. */
-    const int kh = area.h >= 36 ? (area.h - 3 - 14) / 6 : 0;
-    const int gh = kh ? area.h - 3 - 6 * kh : area.h - 4;
+    /* Five rows of keys and the volume share what the glass leaves; the rows
+       that do not divide go to the glass, never to a black band under the keys. */
+    const int vh = 4, fit = area.h >= 36 ? (area.h - 3 - vh - 14) / 5 : 0;
+    const int kh = fit > 7 ? 7 : fit;       /* as tall as a grid key is drawn */
+    const int gh = kh ? area.h - 3 - vh - 5 * kh : area.h - 4;
     wk_display(sf, tui_rect_make(area.x, area.y, area.w, gh), selected, now, have);
 
-    ls_btn_t k[18];
-    uint8_t hue[18] = {TUI_CYAN, TUI_CYAN, TUI_CYAN};
-    char hold[16];
+    ls_btn_t k[15];
+    uint8_t hue[15] = {TUI_CYAN, TUI_CYAN, TUI_CYAN};
     k[0] = (ls_btn_t){.label = "SLOT", .value = dmr_slots[s_dmr_filter.slot], .key = 's'};
     k[1] = (ls_btn_t){.label = "VOICE", .value = dmr_app_voice() ? "ON" : "OFF", .key = 'v', .on = dmr_app_voice()};
     k[2] = ls_opt_button(&CTX_DMR);
-    wk_vol_keys(k + 3, hue + 3, hold, sizeof(hold));
-    wk_pad_keys(k + 6, hue + 6);
-    const int gy = area.y + gh, gb = area.y + area.h - 3;
+    wk_pad_keys(k + 3, hue + 3);
+    const int gy = area.y + gh + (kh ? vh : 0), gb = area.y + area.h - 3;
     if (gb - gy >= 12)
-        ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, gy, area.w, gb - gy), k, 18, -1, LS_BTN_SLOT_QUICK, 6, hue);
+        ls_btn_bar_grid_slot(sf, tui_rect_make(area.x, gy, area.w, gb - gy), k, 15, -1, LS_BTN_SLOT_QUICK, 5, hue);
+    ls_level_hide(&s_wk_volume);
+    if (kh) ls_volume_draw(&s_wk_volume, sf, tui_rect_make(area.x + 1, area.y + gh, area.w - 2, vh - 1), TUI_GREEN);
 
     const ls_btn_t bar[] = {
         {.label = "P25", .key = '1'}, ls_rsel_button(LS_RSEL_P25), {.label = "NXDN", .key = 'n'},
@@ -303,7 +297,7 @@ static tui_rect wk_handheld(tui_surface *sf, tui_rect area, unsigned selected, i
     return tui_rect_make(0, 0, 0, 0);
 }
 
-/* Landscape: the glass beside the keypad (VOL - HOLD VOL + over it), the
+/* Landscape: the glass beside the keypad (the volume over it), the
    key row under them, and the waterfall in what is left. */
 static const char WK_FACE_KEYS[] = {'1', 's', 'v', 'r', 'o', 'n', 'w'};
 static tui_rect wk_mobile(tui_surface *sf, tui_rect area, unsigned selected, int64_t now, bool have)
@@ -312,13 +306,13 @@ static tui_rect wk_mobile(tui_surface *sf, tui_rect area, unsigned selected, int
     const int padw = area.w >= 100 ? 39 : 30;
     wk_display(sf, tui_rect_make(area.x, area.y, area.w - padw, H), selected, now, have);
 
-    ls_btn_t pad[15];
-    uint8_t hue[15];
-    char hold[16];
-    wk_vol_keys(pad, hue, hold, sizeof(hold));
-    wk_pad_keys(pad + 3, hue + 3);
-    ls_btn_bar_grid_slot(sf, tui_rect_make(area.x + area.w - padw, area.y, padw, H), pad, 15, -1,
-                         LS_BTN_SLOT_SCREEN, 5, hue);
+    ls_btn_t pad[12];
+    uint8_t hue[12];
+    wk_pad_keys(pad, hue);
+    const int px = area.x + area.w - padw;
+    ls_btn_bar_grid_slot(sf, tui_rect_make(px, area.y + 3, padw, H - 3), pad, 12, -1, LS_BTN_SLOT_SCREEN, 4, hue);
+    ls_level_hide(&s_wk_volume);
+    ls_volume_draw(&s_wk_volume, sf, tui_rect_make(px + 1, area.y, padw - 1, 3), TUI_GREEN);
 
     const ls_btn_t keys[] = {
         {.label = "P25", .key = '1'}, {.label = "SLOT", .value = dmr_slots[s_dmr_filter.slot], .key = 's'},
@@ -355,15 +349,14 @@ static bool wk_fits(tui_rect area)
 static bool dmr_radio_touch(int col, int row, bool (*key)(ls_tk_t, char))
 {
     const int q = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK), s = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
+    if (ls_volume_touch(&s_wk_volume, col, row)) return true;
     if (ls_tui_is_wide()) {
         if (q >= 0 && q < 7) return key(LS_TK_CHAR, WK_FACE_KEYS[q]);
-        if (s >= 0 && s < 3) return key(LS_TK_CHAR, WK_VOL_KEYS[s]);
-        if (s >= 3 && s < 15) { wk_keypad(WK_PAD[s - 3]); return true; }
+        if (s >= 0 && s < 12) { wk_keypad(WK_PAD[s]); return true; }
         return false;
     }
     if (q >= 0 && q < 3) return key(LS_TK_CHAR, WK_SOFT_KEYS[q]);
-    if (q >= 3 && q < 6) return key(LS_TK_CHAR, WK_VOL_KEYS[q - 3]);
-    if (q >= 6 && q < 18) { wk_keypad(WK_PAD[q - 6]); return true; }
+    if (q >= 3 && q < 15) { wk_keypad(WK_PAD[q - 3]); return true; }
     return s >= 0 && s < 4 && key(LS_TK_CHAR, WK_BAR_KEYS[s]);
 }
 #endif

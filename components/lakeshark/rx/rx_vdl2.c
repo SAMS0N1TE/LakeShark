@@ -2,6 +2,7 @@
 #include "fm_state.h"
 #include "fm_lifecycle.h"
 #include "vdl2.h"
+#include "vdl2_air.h"
 #include "acars_app.h"
 #include "adsb_state.h"
 #include "ls_decoded.h"
@@ -112,6 +113,12 @@ static void station_seen(rx_vdl2_t *r, const vdl2_pos_t *p)
     ls_decoded_publish(&d);
 }
 
+static void on_frame(void *user, const vdl2_frame_t *f)
+{
+    (void)user;
+    vdl2_air_note(f->src.addr, f->src.type, f->dst.addr, f->dst.type, f->control, f->info_len, esp_timer_get_time());
+}
+
 static void on_position(void *user, const vdl2_pos_t *p)
 {
     if (p->kind == VDL2_POS_STATION) {
@@ -151,7 +158,7 @@ static void *vdl2_attach(struct ls_rx_head *h, const ls_rx_stream_t *s, char *wh
         if (why && n) strncpy(why, sz ? "VDL2: no PSRAM" : "VDL2: decoder module missing", n - 1);
         return NULL;
     }
-    const vdl2_sink_t sink = { .acars = on_acars, .position = on_position, .user = r };
+    const vdl2_sink_t sink = { .frame = on_frame, .acars = on_acars, .position = on_position, .user = r };
     r->v = vdl2_init(mem, &sink);
     if (!r->v) {
         heap_caps_free(mem);

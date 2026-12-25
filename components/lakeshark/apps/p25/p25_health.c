@@ -169,6 +169,9 @@ void p25_health_publish(const p25_health_raw_t *raw, uint32_t now_ms)
     s->tsbk_valid = since(raw->tsbk_valid, s_store.baseline.tsbk_valid);
     s->tsbk_invalid = since(raw->tsbk_invalid, s_store.baseline.tsbk_invalid);
     s->tsbk_vendor = since(raw->tsbk_vendor, s_store.baseline.tsbk_vendor);
+    s->msg_site = since(raw->msg_site, s_store.baseline.msg_site);
+    s->msg_units = since(raw->msg_units, s_store.baseline.msg_units);
+    s->msg_data = since(raw->msg_data, s_store.baseline.msg_data);
     for (size_t i = 0; i < P25_HEALTH_OPCODE_COUNT; ++i) {
         s->unhandled[i] = since16(raw->unhandled[i],
                                   s_store.baseline.unhandled[i]);
@@ -251,6 +254,7 @@ void p25_health_reset_counters(void)
         p25_health_snapshot_t *s = &s_store.snapshot;
         s->nid_valid = s->nid_invalid = 0;
         s->tsbk_valid = s->tsbk_invalid = s->tsbk_vendor = 0;
+        s->msg_site = s->msg_units = s->msg_data = 0;
         s->unhandled_total = 0;
         s->unhandled_distinct = 0;
         memset(s->unhandled, 0, sizeof(s->unhandled));

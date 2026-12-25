@@ -12,8 +12,8 @@ LS_CASE(scan_journal_formats_versioned_validity_and_escaped_text)
     r.unix_time = 1700000000;
     r.mode = 1;
     r.power_pct = 42;
-    r.requested_hz = 154785000;
-    r.effective_hz = 154784900;
+    r.requested_hz = 155000000;
+    r.effective_hz = 154999900;
     r.effective_known = true;
     r.gps_valid = false;
     snprintf(r.channel, sizeof(r.channel), "A\"B\\C");

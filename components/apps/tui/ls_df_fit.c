@@ -14,6 +14,12 @@
 #define SIGMA_K  2.0f
 
 static float wrap360(float a) { a = fmodf(a, 360.0f); return a < 0 ? a + 360.0f : a; }
+/* How far from the middle one of three samples the parabola through them peaks, in samples. */
+static __attribute__((noinline)) float between(float l, float m, float r)
+{
+    const float den = l - 2 * m + r;
+    return fabsf(den) > 1e-9f ? fmaxf(-0.5f, fminf(0.5f, 0.5f * (l - r) / den)) : 0;
+}
 
 /* Gauss-Jordan with partial pivoting on an n x (n+1) row-major system. */
 static bool solve(float *a, int n)
@@ -127,11 +133,7 @@ static bool fit_pattern(const heard_t *h, const ls_df_pattern_t *p, ls_df_fit_t 
         if (rho[k] > best) { best = rho[k]; best_at = k; }
     }
     const int k = (int)best_at;
-    const float l = rho[(k + 179) % 180], r = rho[(k + 1) % 180];
-    float off = 0;
-    const float den = l - 2 * rho[k] + r;
-    if (fabsf(den) > 1e-6f) off = fmaxf(-0.5f, fminf(0.5f, 0.5f * (l - r) / den));
-    const float truth = wrap360((k + off) * 2.0f);
+    const float truth = wrap360((k + between(rho[(k + 179) % 180], rho[k], rho[(k + 1) % 180])) * 2.0f);
     float gain = 0, resid2 = 0;
     out->match = match_at(h, p, truth, &gain, &resid2);
     out->bearing = truth;
@@ -201,9 +203,7 @@ bool ls_df_fit(const ls_df_sweep_t *s, ls_df_method_t method, const ls_df_patter
         if (y[d] < lo) { lo = y[d]; ilo = d; }
     }
     const int e = null ? ilo : ihi;
-    const float l = y[(e + 359) % 360], r = y[(e + 1) % 360], den = l - 2 * y[e] + r;
-    const float off = fabsf(den) > 1e-9f ? fmaxf(-0.5f, fminf(0.5f, 0.5f * (l - r) / den)) : 0;
-    float aim = (float)e + off;
+    float aim = (float)e + between(y[(e + 359) % 360], y[e], y[(e + 1) % 360]);
     if (null) aim += 180.0f;
     out->bearing = wrap360(aim);
     out->depth = hi - lo;
@@ -226,6 +226,15 @@ bool ls_df_fit(const ls_df_sweep_t *s, ls_df_method_t method, const ls_df_patter
     out->sigma = fmaxf(0.5f, fminf(180.0f, out->sigma));
     const float a1 = sqrtf(c[1] * c[1] + c[2] * c[2]), a2 = terms == 5 ? sqrtf(c[3] * c[3] + c[4] * c[4]) : 0;
     if (a2 > a1) { out->ambiguous = true; out->alt = wrap360(out->bearing + 180.0f); }
+    else if (method == LS_DF_FIT) {
+        /* The first harmonic's axis, not the curve's peak: reflections pull the peak to a side. How far the two are
+           apart is how bent the lobe is, which the scatter does not show; without it the +- held the true way one
+           time in two (test_ls_aim). */
+        aim = atan2f(c[2], c[1]) * DEGF;
+        const float bent = wrap360(out->bearing - aim + 180.0f) - 180.0f;
+        out->bearing = wrap360(aim);
+        out->sigma = fminf(180.0f, hypotf(out->sigma, 0.5f * bent));
+    }
     out->valid = out->depth >= 3.0f;
     return out->valid;
 }

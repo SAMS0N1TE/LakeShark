@@ -2,6 +2,7 @@
    LakeShark original. Not librtlsdr - see UPSTREAM.md in this
    directory for which files here are third-party and which are ours. */
 #include "usb/usb_host.h"
+#include "../core/ls_mem_plain.h"
 #include "esp_log.h"
 #include "esp_libusb_private.h"
 #include "rtl_adapter_private.h"
@@ -578,7 +579,7 @@ LS_COLD int esp_libusb_stream_start(class_driver_t *driver_obj, unsigned char en
     }
 
     if (!s_sring) {
-        s_sring = heap_caps_malloc(STREAM_RING_SIZE, MALLOC_CAP_SPIRAM);
+        s_sring = ls_mem_plain(heap_caps_malloc(STREAM_RING_SIZE, MALLOC_CAP_SPIRAM));
         if (!s_sring) {
             ESP_LOGE(TAG_ADSB, "stream ring alloc failed");
             return ESP_LIBUSB_ERR_NO_MEM;

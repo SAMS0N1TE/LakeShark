@@ -76,6 +76,17 @@ LS_CASE(two_converging_aircraft_do_not_ping_pong_even_when_snapshot_order_change
     }
     LS_CHECK(changes[0]<=1);LS_CHECK(changes[1]<=1);
 }
+LS_CASE(a_new_map_size_moves_a_blocked_name_at_once_and_leaves_the_others) {
+    map_sticky_history h={0};scene s={0};int x,y,x1;
+    LS_CHECK(choose(&h,1,270,30,10,0,&s,&x1,&y));
+    s.obstacle=1;
+    LS_CHECK(!choose(&h,1,270,30,10,1000000,&s,&x,&y));      /* a passing object: the name waits */
+    map_sticky_loosen(&h,1000000);
+    LS_CHECK(choose(&h,1,270,30,10,1000000,&s,&x,&y));LS_CHECK(x!=x1);
+    s.obstacle=0;map_sticky_loosen(&h,1100000);
+    const int kept=x;
+    LS_CHECK(choose(&h,1,270,30,10,1100000,&s,&x,&y));LS_EQ_INT(kept,x);
+}
 LS_CASE(offscreen_overrides_dwell_and_absent_objects_are_evicted) {
     map_sticky_history h={0};scene s={0};int x,y;
     LS_CHECK(choose(&h,1,270,85,10,0,&s,&x,&y));

@@ -1,4 +1,5 @@
 /* See ls_icons.h. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_icons.h"
 #include <stdbool.h>
 #include "esp_attr.h"
@@ -34,6 +35,7 @@ static bool unpack(int icon, uint8_t attr, uint8_t out[PX_H][PX_W])
 
 /* App art lives in PSRAM: zero-initialised, so no initialiser here. */
 static EXT_RAM_BSS_ATTR char s_art[LS_ICON_ART_MAX][LS_ICON_ROWS][LS_ICON_COLS];
+LS_PLAIN_STATIC(s_art);
 static EXT_RAM_BSS_ATTR bool s_art_set[LS_ICON_ART_MAX];
 static EXT_RAM_BSS_ATTR uint8_t s_px[LS_ICON_ART_MAX][LS_ICON_ROWS * 3][LS_ICON_COLS * 2];
 static EXT_RAM_BSS_ATTR bool s_px_set[LS_ICON_ART_MAX];

@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 /* The board's radios behind lap_rx_* (see ls_lap_radio.h): the USB SDRs
  * through the endpoint lease (radio_endpoint.h), the LR2021 through its I/Q
  * session (lr_wf_session.h). Every function here runs on the lap_io worker,
@@ -47,6 +48,8 @@ typedef enum { K_NONE, K_RTL, K_HACKRF, K_LORA, K_LRB } kind_t;
 static kind_t kinds[LAP_RADIOS_MAX];     /* worker: index -> radio, from the last list */
 static kind_t open_kind;
 
+bool ls_radios_who(const char *owner, const char **app) __attribute__((weak));
+
 /* ---- the list ----------------------------------------------------------- */
 
 static int sdr_entry(lap_radio_info_t *r, const char *id, uint8_t kind, const char *name) {
@@ -77,7 +80,11 @@ static int sdr_entry(lap_radio_info_t *r, const char *id, uint8_t kind, const ch
     r->gain_min = 0;
     r->gain_max = kind == LAP_RADIO_KIND_HACKRF ? 1130 : 496;   /* radio_choice.h's limits */
     if (!r->present) snprintf(r->why, sizeof(r->why), "unplugged");
-    else if (r->busy) snprintf(r->why, sizeof(r->why), "in use by %.20s", info.owner);
+    else if (r->busy) {                         /* the page's name, as RADIOS has it */
+        const char *app = NULL;
+        if (!ls_radios_who || !ls_radios_who(info.owner, &app) || !app) app = info.owner;
+        snprintf(r->why, sizeof(r->why), "in use by %.20s", app);
+    }
     last[k] = *r;
     seen[k] = true;
     return 1;
@@ -305,7 +312,7 @@ static void sdr_close(void) {
 }
 static int sdr_open(kind_t k, const lap_rx_config_t *cfg, ls_lap_rx_actual_t *actual) {
     if (!sdr.task) {
-        cap_t *c = heap_caps_calloc(1, sizeof(cap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        cap_t *c = ls_mem_plain(heap_caps_calloc(1, sizeof(cap_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!c) return LAP_RX_ENOMEM;
         c->kind = k;
         c->want = *cfg;

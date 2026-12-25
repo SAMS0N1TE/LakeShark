@@ -29,6 +29,7 @@ int main(int argc,char **argv) {
     cc_pixels_rgb565_prepare(&style,shades);style.shades=(const uint16_t (*)[256])shades;
 #endif
     const int moves[][2]={{0,0},{90,0},{-90,0},{0,32},{0,-32},{18,12},{-24,-16},{1,3},{2,4},{4,8},{800,480}};
+    unsigned views=0,filled=0;
     for(int terrain=0;terrain<=60;terrain+=60) for(unsigned z=13;z<=15;z++) {
         for(int k=0;k<2;k++) {
             cc_arena_init(&a[k],memory[k],sizeof(memory[k]));
@@ -36,7 +37,7 @@ int main(int argc,char **argv) {
             assert(cc_decoded_cache_init(&dc[k],cache[k],sizeof(cache[k])));
             r[k].decoded_cache=&dc[k];r[k].terrain_strength=terrain;r[k].edges_mode=CC_EDGES_SMOOTH;
         }
-        int64_t left=(INT64_C(1262080)<<(z-13))/2,top=(INT64_C(1533952)<<(z-13))/2;
+        int64_t left=(INT64_C(1237504)<<(z-13))/2,top=(INT64_C(1573888)<<(z-13))/2;
         double reuse=0,full=0;
         for(unsigned j=0;j<sizeof(moves)/sizeof(*moves);j++) {
             left+=moves[j][0];top+=moves[j][1];
@@ -45,6 +46,7 @@ int main(int argc,char **argv) {
                 if(k)cc_renderer_invalidate(&r[k]);
                 double start=ticks();
                 assert(cc_render(&r[k],&map,z,left,top,CC_QUADRANT,0,NULL));
+                if(k) { views++; filled+=r[k].scene.features!=0; }
 #ifndef MAPFAST_BASELINE
                 if(!k && r[k].pixel_reuse)cc_pixels_rgb565_pan(&r[k].planes,&style,pixels[k],previous,r[k].saved,r[k].pixel_dx,r[k].pixel_dy);
                 else
@@ -62,7 +64,7 @@ int main(int argc,char **argv) {
             }
         }
         reuse=full=0;double fresh=0;
-        left=(INT64_C(1262080)<<(z-13))/2;top=(INT64_C(1533952)<<(z-13))/2;
+        left=(INT64_C(1237504)<<(z-13))/2;top=(INT64_C(1573888)<<(z-13))/2;
         for(int sample=0;sample<40;sample++) {
             r[0].edges_mode=CC_EDGES_SMOOTH;
             cc_renderer_invalidate(&r[0]);
@@ -86,5 +88,6 @@ int main(int argc,char **argv) {
         printf("z%u terrain=%d pan mean %.3f ms full %.3f ms fresh-cached %.3f ms identical\n",z,terrain,reuse/40,full/40,fresh/40);
     }
 
+    assert(filled*10>=views*9); /* two empty pictures are always equal; a few views lie past the edge of the small map */
     free(data);return 0;
 }

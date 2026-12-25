@@ -112,6 +112,65 @@ static esp_err_t sdcard_dma_info(int slot, esp_dma_mem_info_t *info)
 static esp_ldo_channel_handle_t s_sd_ldo;
 #endif
 
+#if defined(LS_BOARD_SD_SPI_CS_GPIO)
+/* The card is wired to plain GPIOs, one data line: SPI, on the host the LoRa
+   and LR bridge drivers leave alone on this board. */
+#include "driver/sdspi_host.h"
+#include "driver/spi_master.h"
+#ifdef LS_BOARD_PIO_SD_DET_N
+#include "ls_pio.h"
+#endif
+#define SD_WHERE "SPI"
+
+static esp_err_t mount_at(const char *path, int *freq_khz, sdmmc_card_t **out)
+{
+    *out = NULL;
+#ifdef LS_BOARD_PIO_SD_DET_N
+    bool empty = false;
+    if (ls_pio_release(LS_BOARD_PIO_SD_DET_N, true) == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+        if (ls_pio_read(LS_BOARD_PIO_SD_DET_N, &empty) == ESP_OK && empty) return ESP_ERR_NOT_FOUND;
+    }
+#endif
+    static bool s_spi;
+    esp_err_t err;
+    if (!s_spi) {
+        const spi_bus_config_t bus = {
+            .mosi_io_num = LS_BOARD_SD_SPI_MOSI_GPIO, .miso_io_num = LS_BOARD_SD_SPI_MISO_GPIO,
+            .sclk_io_num = LS_BOARD_SD_SPI_SCLK_GPIO, .quadwp_io_num = -1, .quadhd_io_num = -1,
+            .max_transfer_sz = 16 * 1024,
+        };
+        if ((err = spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO)) != ESP_OK) return err;
+        gpio_pullup_en((gpio_num_t)LS_BOARD_SD_SPI_MISO_GPIO);
+        s_spi = true;
+    }
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI3_HOST;
+    host.max_freq_khz = *freq_khz > 0 ? *freq_khz : SDMMC_FREQ_DEFAULT;
+    sdspi_device_config_t dev = SDSPI_DEVICE_CONFIG_DEFAULT();
+    dev.gpio_cs = LS_BOARD_SD_SPI_CS_GPIO;
+    dev.host_id = SPI3_HOST;
+    const esp_vfs_fat_mount_config_t mount = {
+        .format_if_mount_failed = false,                 /* never */
+        .max_files = 8,
+        .allocation_unit_size = 16 * 1024,
+    };
+    sdmmc_card_t *card = NULL;
+    for (int khz = host.max_freq_khz; ; khz = 10000) {
+        host.max_freq_khz = khz;
+        err = esp_vfs_fat_sdspi_mount(path, &host, &dev, &mount, &card);
+        if (err == ESP_OK) err = verify_card(card);
+        if (err == ESP_OK) break;
+        if (card) { esp_vfs_fat_sdcard_unmount(path, card); card = NULL; }
+        if (err == ESP_FAIL || khz <= 10000) break;      /* no filesystem: speed will not help */
+        ESP_LOGW(TAG, "SD %d kHz init/verify failed (%s); retrying 10 MHz", khz, esp_err_to_name(err));
+    }
+    *freq_khz = host.max_freq_khz;
+    *out = card;
+    return err;
+}
+#else
+#define SD_WHERE "SDIO1"
 /* Background card commands run on their own task, sd_txn.
 
    The card shares the SDMMC host with the ESP32-C6 link, and IDF serialises
@@ -147,7 +206,7 @@ static void sd_txn(void *arg)
     }
 }
 
-static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
+static esp_err_t sd_send(int slot, sdmmc_command_t *cmd)
 {
     if (!s_txn_task) return sdmmc_host_do_transaction(slot, cmd);
     /* Base priority: a background task lent the UI's priority still holds
@@ -164,6 +223,13 @@ static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
     const esp_err_t err = s_txn_err;
     xSemaphoreGive(s_txn_one);
     return err;
+}
+
+#include "ls_sd_again.h"
+static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
+{
+    const sdmmc_card_t *card = s_card;               /* none while mounting: a card that is not up yet is not asked twice */
+    return ls_sd_again(slot, cmd, card ? card->rca : 0, sd_send);
 }
 
 static void sd_txn_start(void)
@@ -250,6 +316,7 @@ static esp_err_t mount_at(const char *path, int *freq_khz, sdmmc_card_t **out)
     *out = card;
     return err;
 }
+#endif
 
 /* The first mount at boot lands straight on the real path; later ones prove
    the card on the probe path first (see s_tried). */
@@ -324,10 +391,15 @@ static esp_err_t mount_locked(void)
         if (err == ESP_FAIL)
             ESP_LOGE(TAG, "card found but no readable filesystem on it - "
                           "NOT formatting; mount it elsewhere and look");
+#if defined(LS_BOARD_SD_SPI_CS_GPIO)
+        else
+            ESP_LOGW(TAG, "no card on SPI (cs %d): %s", LS_BOARD_SD_SPI_CS_GPIO, esp_err_to_name(err));
+#else
         else
             ESP_LOGE(TAG, "no card on SDIO1 (clk %d cmd %d d0 %d): %s",
                      LS_BOARD_SDIO_CLK_GPIO, LS_BOARD_SDIO_CMD_GPIO,
                      LS_BOARD_SDIO_D0_GPIO, esp_err_to_name(err));
+#endif
         return err;
     }
 
@@ -405,10 +477,15 @@ void ls_sdcard_diagnostics(void)
         const esp_err_t err = ls_sdcard_mount();
         if (err != ESP_OK) {
             LS_PRINTF(t_ls_sdcard_sd_not_mounted_s, "sd: not mounted (%s)\n", esp_err_to_name(err));
+#if defined(LS_BOARD_SD_SPI_CS_GPIO)
+            printf("sd: SPI cs %d sclk %d mosi %d miso %d\n", LS_BOARD_SD_SPI_CS_GPIO,
+                   LS_BOARD_SD_SPI_SCLK_GPIO, LS_BOARD_SD_SPI_MOSI_GPIO, LS_BOARD_SD_SPI_MISO_GPIO);
+#else
             LS_PRINTF(t_ls_sdcard_sd_sdio1_clk_d, "sd: SDIO1 clk %d cmd %d d0-d3 %d %d %d %d\n",
                    LS_BOARD_SDIO_CLK_GPIO, LS_BOARD_SDIO_CMD_GPIO,
                    LS_BOARD_SDIO_D0_GPIO, LS_BOARD_SDIO_D1_GPIO,
                    LS_BOARD_SDIO_D2_GPIO, LS_BOARD_SDIO_D3_GPIO);
+#endif
             return;
         }
     }
@@ -419,6 +496,12 @@ void ls_sdcard_diagnostics(void)
     LS_PRINTF(t_ls_sdcard_sd_llu_mb_free, "sd: %llu MB free of %llu MB\n",
            freeb / (1024 * 1024), total / (1024 * 1024));
     sdmmc_card_print_info(stdout, s_card);
+#ifndef LS_BOARD_SD_SPI_CS_GPIO
+    printf("sd: %lu transfers failed since power-up, %lu went through the second time", (unsigned long)s_sd_errors.failed,
+           (unsigned long)s_sd_errors.healed);
+    if (s_sd_errors.failed) printf("; last: command %d, %d bytes, 0x%x", s_sd_errors.last_op, s_sd_errors.last_bytes, s_sd_errors.last_err);
+    printf("\n");
+#endif
     if (call_archive_debug_print) call_archive_debug_print();
 }
 

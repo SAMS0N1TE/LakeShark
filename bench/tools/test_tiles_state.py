@@ -27,6 +27,7 @@ typedef int *SemaphoreHandle_t;
 #define pdMS_TO_TICKS(n) (n)
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
+#define ls_mem_plain(block) (block)
 #define ESP_ERR_NO_MEM 257
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)

@@ -17,6 +17,8 @@ scratch --site). The website's store sorts by it.
 import argparse, hashlib, json, os, sys, tempfile, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools'))
+import all_apps  # noqa: E402
 import lap  # noqa: E402
 
 CATEGORIES = {'games', 'tools', 'radio', 'maps', 'utilities'}
@@ -50,6 +52,7 @@ def main():
     dates = previous_dates(a.previous or os.path.join(a.site, 'apps', 'catalog.json'))
     here = os.path.dirname(os.path.abspath(__file__))
     dirs = a.apps or sorted(os.path.join(here, 'apps', d) for d in os.listdir(os.path.join(here, 'apps')))
+    if all_apps.table(all_apps.look(dirs)): sys.exit('nothing signed: an app does not build for the board')
     out_dir = os.path.join(a.site, 'apps', 'files')
     os.makedirs(out_dir, exist_ok=True)
     entries = []
@@ -78,8 +81,13 @@ def main():
             })
             if m.get('icon_px'):                 # LAP_ICON_PX: the store shows the tile in colour
                 entries[-1]['icon_px'] = m['icon_px']
+            if meta.get('needs'):                # the board's STORE marks the app on a board without it
+                entries[-1]['hardware'] = lap.hardware(meta['needs'])
             if meta.get('status') == 'wip':      # the store badges it EARLY ACCESS
                 entries[-1]['status'] = 'wip'
+            for k in ('license', 'ai', 'third_party', 'references'):    # the page's Details, when app.json has them
+                if meta.get(k) and not (k == 'ai' and not meta[k].get('use')):
+                    entries[-1][k] = meta[k]
             for k in ('thumb', 'screens', 'clip'):  # the app page's pictures, paths in the site
                 if meta.get(k):
                     entries[-1][k] = meta[k]

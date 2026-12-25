@@ -62,6 +62,7 @@ extern const char *const digi_band_names[DIGI_BAND_COUNT];   /* "160m" .. "2m" *
 int digi_band_count(void);
 const digi_band_t *digi_band(int i);
 uint64_t digi_band_dial(int i, digi_mode_t m);
+int digi_band_of(uint64_t hz);          /* the band a dial frequency lies in, -1 for none */
 
 /* ---- control --------------------------------------------------------------- */
 
@@ -100,6 +101,7 @@ typedef struct {
     digi_mode_t mode;
     int8_t snr;
     float dt, freq;
+    uint64_t dial_hz;       /* what the receiver stood on, 0 unknown        */
     char text[40];
     char call[14];          /* the sender, where the message has one        */
     char to[14];

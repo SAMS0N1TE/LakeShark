@@ -39,6 +39,10 @@ static portMUX_TYPE s_trans_mux = portMUX_INITIALIZER_UNLOCKED;
 #include "ls_textpack.h"
 #include "ls_theme.h"
 #include "ls_cold.h"
+#include "ls_slide.h"
+#if LS_HAS_SLIDES
+#include "ls_slide_ui.h"
+#endif
 
 #define MAX_SCREENS LS_TUI_MAX_SCREENS
 
@@ -68,7 +72,7 @@ bool ls_tui_locked(void) { return s_locked; }
 /* A screen can ask for the tab strip to go, to give its picture the room
    (MAP with its controls hidden). Cleared on every screen switch. */
 static bool s_bare;
-static bool s_full;
+static bool s_full, s_edges;
 bool ls_tui_screen_is_bare(void) { return s_bare; }
 
 void ls_tui_screen_set_bare(bool on)
@@ -81,7 +85,7 @@ void ls_tui_screen_set_bare(bool on)
     ls_tui_invalidate();
 }
 
-/* Full: bare, and the status row and hint row go too - the screen owns
+/* Full: bare, and the status row goes too - the screen owns
    every cell (an immersive app). Cleared on every screen switch. */
 bool ls_tui_screen_is_full(void) { return s_full; }
 void ls_tui_screen_set_full(bool on)
@@ -89,30 +93,32 @@ void ls_tui_screen_set_full(bool on)
     if (s_full == on && s_bare == on) return;
     s_full = on;
     s_bare = on;
+    s_edges = false;
     ls_tui_invalidate();
 }
+void ls_tui_screen_keep_edges(void) { s_edges = s_full; }
+bool ls_tui_screen_owns_edges(void) { return s_full && !s_edges; }
 static int status_rows(void) { return s_full ? 0 : 1; }
+
+static bool s_tabs_off;
+void ls_tui_screen_hide_tabs(bool hide) { s_tabs_off = hide; }
+
+/* The strip is for a board held upright with no drop-down to hold its names.
+   Sideways the page has every row under the status one. */
+static bool tabs_wanted(void)
+{
+    if (s_bare || s_tabs_off) return false;
+#if LS_HAS_SLIDES && !defined(LS_SWIPE_TRIAL)
+    if (ls_btn_deck_on()) return false;      /* they are keys on the STATUS sheet */
+#endif
+    return true;
+}
 
 static int tab_rows(void)
 {
-    if (s_bare) return 0;
-    /* Odd in portrait, so the strip HAS a middle row to sit a label on.
-
-       Four rows is a border, two interior rows and a border, and one line of
-       text in an even interior can only be above or below the middle. It was
-       below, hard against the bottom border, and no centring arithmetic
-       fixes a box with no centre. Five leaves three interior rows, the label
-       lands on the middle one, and the touch target grows a row rather than
-       losing one. */
-
-    return ls_tui_is_wide() ? 1 : 5;
-}
-
-/* Portrait has no hint row. */
-
-static int hint_rows(void)
-{
-    return ls_tui_is_wide() && !s_full ? 1 : 0;
+    /* Odd, so the strip HAS a middle row to sit a label on: a border, three
+       interior rows and a border. */
+    return tabs_wanted() && !ls_tui_is_wide() ? 5 : 0;
 }
 
 static const ls_tui_screen_t *s_screens[MAX_SCREENS];
@@ -170,6 +176,7 @@ static int tab_screen(int slot)
         return (slot >= 0 && slot < s_tab_list_n) ? s_tab_list[slot] : 0;
     return slot;
 }
+int ls_tui_screen_tab(int slot) { return slot >= 0 && slot < tab_count() ? tab_screen(slot) : -1; }
 static int  s_current;
 /* A desk window's status bar shows up to 99 characters of the left text
    (an app's counts and its last word, a saved file's name); the handheld's
@@ -181,6 +188,7 @@ static char s_status_right[48];
 /* Help is a router concern, not a screen. */
 
 static bool s_help_open;
+static int s_help_at, s_help_next;   /* the first row shown; where a tap goes on to, 0 to close */
 
 /* Where each tab landed this frame, so a tap can be resolved back to a
    screen without recomputing the label widths and getting a different
@@ -297,6 +305,22 @@ static bool ls_tui_radio_window_open(void)
 #endif
 }
 
+static void (*s_moving)(const ls_tui_screen_t *to);
+void ls_tui_screen_on_move(void (*fn)(const ls_tui_screen_t *to)) { s_moving = fn; }
+/* Cell-only benches have no pixel layer. */
+extern void ls_tui_release_layers(void) __attribute__((weak));
+
+/* Outside memory for the next app, once this one has let go of its own
+   (ls_psram_room.h). */
+extern void ls_psram_open(int close_ms) __attribute__((weak));
+
+static void entry_close(void)
+{
+    if (ls_keyboard_active()) ls_keyboard_close();
+    if (ls_numpad_active()) ls_numpad_close();
+    if (ls_picker_active()) ls_picker_close();
+}
+
 LS_COLD void ls_tui_screen_show(int index)
 {
     if (index < 0 || index >= s_count) return;
@@ -304,14 +328,22 @@ LS_COLD void ls_tui_screen_show(int index)
     /* A console switch must not release a radio during draw. */
     if (s_dispatch_cb && s_dispatch_cb(index)) return;
     if (index == s_current) return;
+    if (s_moving) s_moving(s_screens[index]);
     s_bare = false;
-    s_full = false;
+    s_full = s_edges = false;
     s_hold_rotation = false;
+    /* What was being typed or picked was the old screen's, and so is the code
+       it would report to: the tabs, the drop-down, a routine or a notice can
+       lead away from under an open keyboard. */
+    entry_close();
     const ls_tui_screen_t *previous = s_screens[s_current];
     if (s_screens[s_current] && s_screens[s_current]->leave)
         s_screens[s_current]->leave();
+    if (ls_tui_release_layers) ls_tui_release_layers();
     s_current = index;
+    if (ls_psram_open) ls_psram_open(200);
     ls_btn_clear_hits();
+    ls_btn_forget();
 
 
     /* The left status belongs to the screen, so it goes with it. */
@@ -417,8 +449,10 @@ static void draw_battery(tui_surface *sf, tui_rect all, int x, uint8_t bar)
     const uint8_t fill = TUI_ATTR(hue, TUI_CYAN);
 
     tui_put_char(sf, all, x, 0, '[', bar);
-    /* Two cells, four quadrants each, so eight steps across 0..100. */
-    const int eighths = (g.percent * 8 + 50) / 100;
+    /* Two cells, four quadrants each, so eight steps across 0..100. The last
+       one stays to the end: below 6 % the red is what must be seen. */
+    int eighths = (g.percent * 8 + 50) / 100;
+    if (eighths < 1) eighths = 1;
     for (int c = 0; c < 2; c++) {
         const int here = eighths - c * 4;
         char glyph;
@@ -449,6 +483,18 @@ static void status_span(int cols, int *x0, int *x1)
     const int pad = ls_tui_corner_pad(0);
     *x0 = pad;
     *x1 = cols - pad;
+}
+
+/* While an app listens the end of the row says so, inside the round corner and
+   with air before it: the rest of the row moves over (status_place). */
+#define MIC_W 7
+static bool mic_on(void) { return ls_lap_mic_active && ls_lap_mic_active(); }
+static void draw_mic(tui_surface *sf, int cols)
+{
+    int x0, x1;
+    if (!mic_on()) return;
+    status_span(cols, &x0, &x1);
+    tui_put_str(sf, tui_surface_rect(sf), x1 > 6 ? x1 - 6 : 0, 0, "MIC ON", TUI_ATTR(TUI_WHITE, TUI_RED));
 }
 
 /* What the clock slot shows. Set by whoever knows the time; empty
@@ -488,20 +534,37 @@ static const char BRAND[] = "LAKESHARK";
 #define BRAND_LEN ((int)sizeof(BRAND) - 1)
 #endif
 
+extern const char *ls_scr_mesh_tx_status(void) __attribute__((weak));
+
 /* Where everything on the status row goes. */
+/* What the bar calls this screen. The apps from the store share one, "APP":
+   they go by their own names. */
+static const char *s_title;
+static const ls_tui_screen_t *s_title_of;
+void ls_tui_screen_title(const char *word) { s_title = word; s_title_of = s_screens[s_current]; }
+static const char *screen_says(void)
+{
+    const ls_tui_screen_t *s = s_screens[s_current];
+    if (s_locked) return ls_tr("LOCKED");
+    if (!s || !s->name) return "";
+    const ls_app_t *app = strcmp(s->name, "APP") ? NULL : ls_app_current();
+    if (app && app->screen == s && app->name && app->name[0] && strlen(app->name) <= 14) return ls_tr(app->name);
+    return ls_tr(s_title && s_title_of == s ? s_title : s->name);
+}
+
 static ls_tui_status_layout_t status_place(int cols, int *x0, int *x1,
                                            int *batt_x)
 {
     status_span(cols, x0, x1);
     const int batt_w = 9;
-    int right_edge = *x1 - 1;
+    const int lim = *x1 - (mic_on() ? MIC_W : 0);
+    int right_edge = lim - 1, h0, h1;
     *batt_x = -1;
-    if (ls_gauge_present()) {
-        *batt_x = *x1 - batt_w;
-        right_edge = *x1 - batt_w - 1;
+    if (ls_gauge_present() && !(mic_on() && hole_gap(0, 1, &h0, &h1) && lim - batt_w < h1 && lim > h0)) {
+        *batt_x = lim - batt_w;
+        right_edge = lim - batt_w - 1;
     }
-    const ls_tui_screen_t *s = s_screens[s_current];
-    const char *name = s_locked ? ls_tr("LOCKED") : (s && s->name) ? ls_tr(s->name) : "";
+    const char *name = screen_says();
     const int brand = BRAND_LEN, nl = (int)strlen(name);
     int ll = (int)strlen(s_status_left);
     if (ll > STATUS_GRID_MAX) ll = STATUS_GRID_MAX;
@@ -514,10 +577,42 @@ static ls_tui_status_layout_t status_place(int cols, int *x0, int *x1,
         right_edge + 1 - g1 >= 4)
         return ls_tui_status_layout_split(*x0, g0, g1, right_edge + 1, brand,
                                           nl, ll, rl, s_status_left);
-    return ls_tui_status_layout_at(*x0, right_edge + 1 - *x0, brand, nl, ll, rl);
+    ls_tui_status_layout_t l = ls_tui_status_layout_at(*x0, right_edge + 1 - *x0, brand, nl, ll, rl);
+#if defined(LS_SWIPE_TRIAL)
+    /* Over the bar that pulls it down, in the middle; what is only a name
+       makes room for it, a warning or a count in its place does not. */
+    if (ls_tui_bar_glass_on() && nl && l.name_x >= 0) {
+        const int nx = (cols - nl) / 2, more = l.left_x < 0 ? 0 : 2 + (l.left_n ? l.left_n : ll);
+        const int end = (l.right_x >= 0 && l.right_x < right_edge + 1 ? l.right_x : right_edge + 1) - more;
+        const bool under = l.brand_x >= 0 && l.brand_x + brand >= nx;
+        const bool said = (ls_scr_mesh_tx_status && ls_scr_mesh_tx_status()) || ls_notify_unread() > 0;
+        if (nx + nl < end && nx > *x0 + LS_TUI_CLOCK_W && !(under && said)) {
+            l.name_x = nx;
+            if (more) l.left_x = nx + nl + 2;
+            if (under) l.brand_x = -1;
+        }
+    }
+#endif
+    /* On the small square the words stand in the middle of the glass, or as
+       near to it as the field on the right lets them. */
+    if (cols < 50 && l.brand_x >= 0 && l.name_x > l.brand_x) {
+        const int end = l.left_x >= 0 ? l.left_x + (l.left_n ? l.left_n : ll) : l.name_x + nl;
+        const int middle = (cols - (l.name_x + nl - l.brand_x)) / 2;
+        const int last = (l.right_x >= 0 ? l.right_x : right_edge + 1) - 2 - (end - l.brand_x);
+        const int by = (middle < last ? middle : last) - l.brand_x;
+        if (by > 0) {
+            l.brand_x += by;
+            l.name_x += by;
+            if (l.left_x >= 0) l.left_x += by;
+        }
+    }
+    return l;
 }
 
-extern const char *ls_scr_mesh_tx_status(void) __attribute__((weak));
+
+/* Sideways with no drop-down the wordmark is the way HOME, and says so. The
+   last column that goes there, -1 when nothing does. */
+static int s_home_x1 = -1;
 
 static void draw_status(tui_surface *sf, int cols)
 {
@@ -534,14 +629,15 @@ static void draw_status(tui_surface *sf, int cols)
     tui_fill(sf, tui_rect_make(x0, 0, x1-x0, 1), ' ', bar);
     if (batt_x >= 0) draw_battery(sf, all, batt_x, bar);
 
-    const ls_tui_screen_t *s = s_screens[s_current];
-    const char *name = s_locked ? ls_tr("LOCKED") : (s && s->name) ? ls_tr(s->name) : "";
+    const char *name = screen_says();
 
     /* The clock uses the status band's own colours. */
     if (l.clock_x >= 0 && s_status_clock[0])
         tui_put_str(sf, all, l.clock_x, 0, s_status_clock, bar);
 
-    if (l.brand_x >= 0) tui_put_str(sf, all, l.brand_x, 0, BRAND, bar);
+    const bool home = tabs_wanted() && ls_tui_is_wide() && !s_locked && s_current != tab_screen(0);
+    s_home_x1 = !home ? -1 : l.brand_x >= 0 ? l.brand_x + BRAND_LEN : x0 + 12;
+    if (l.brand_x >= 0) tui_put_str(sf, all, l.brand_x, 0, home ? "< HOME" : BRAND, bar);
     if (l.name_x  >= 0) tui_put_str(sf, all, l.name_x,  0, name, bar);
     if (l.left_x  >= 0)
         tui_put_str(sf, tui_rect_make(l.left_x, 0, l.left_n ? l.left_n : STATUS_GRID_MAX, 1),
@@ -570,7 +666,7 @@ static void draw_status(tui_surface *sf, int cols)
         }
     }
 
-    if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),cols>6?cols-6:0,0,"MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));
+    draw_mic(sf, cols);
 }
 
 /* The tab strip doubles as the touch target row in portrait, which is why the
@@ -623,16 +719,9 @@ static void tab_box(tui_surface *sf, tui_rect r, bool on,
 
 static void draw_tabs(tui_surface *sf, int cols, int row, int height)
 {
-    tui_rect all = tui_surface_rect(sf);
-    /* Narrow grids get the number only. The name is a convenience; the number
-       is the function key and the touch target, so it is the part that must
-       survive. */
-    const bool wide = cols >= 60;
-
     const int ntab = tab_count();
 
-    if (!wide && ntab > 0) {
-        const int cw = cols / ntab;
+    if (ntab > 0) {
         /* The two lines sit in the middle of the tab, not at its top.
 
            Portrait gives this strip four rows and it drew the number on the
@@ -676,110 +765,7 @@ static void draw_tabs(tui_surface *sf, int cols, int row, int height)
             s_tab_x1[i] = (int16_t)((i == ntab - 1 || side_end) ? x0 + w - 1
                                                                 : x0 + w - 2);
         }
-        (void)cw;
-        (void)all;
-        return;
     }
-
-    /* Landscape gets one row, so there is no box to draw and no
-       interior to dither. The language survives anyway: black ground like
-       every other row on the screen, the current app filled in green because
-       green is what this interface means by "this is the live one", and the
-       rest plain. What it must NOT be is a blue band, which is the only
-       thing it had in common with the old strip. */
-    const uint8_t plain = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
-    const uint8_t here  = TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT);
-    tui_fill(sf, tui_rect_make(0, row, cols, height), ' ',
-             TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    const int ly = row + (height - 1) / 2;   /* centred, same reason */
-
-    /* MEASURE THE RUN, THEN CENTRE IT.
-
-       Drawn from column one it started hard against the left edge and ran
-       right, which on the 118 column landscape panel left the four tabs
-       occupying columns one to forty-four and SEVENTY columns of nothing
-       beside them. Portrait never showed it because there the tabs are boxes
-       that divide the whole width between them; this branch is a plain run
-       of words and a run has to be placed.
-
-       Two passes over the same formatting, because the width cannot be known
-       until the labels exist and the labels depend on which screen is
-       current. Cheap: four to six short snprintfs, once a frame. */
-    int total = 0;
-    for (int i = 0; i < ntab; i++) {
-        const int scr = tab_screen(i);
-        char label[24];
-        if(s_current==0) snprintf(label,sizeof(label)," %s ",ls_tr(s_screens[scr]->name));
-        else snprintf(label, sizeof(label), " F%d %s ", i + 1, ls_tr(s_screens[scr]->name));
-        total += (int)strlen(label) + 1;
-    }
-    if (total > 0) total--;            /* no gap after the last one */
-
-    /* Inside the rounded corners on both sides, and never left of column
-       one even when the run is wider than the panel - a centred thing that
-       does not fit is drawn from the start and clipped, not from a negative
-       column. */
-    const int pad = ls_tui_corner_pad(row);
-    const int lo = pad > 1 ? pad : 1;
-    const int hi = cols - lo;
-    int x = lo + (hi - lo - total) / 2;
-    if (x < lo) x = lo;
-
-    for (int i = 0; i < ntab && x < cols - 4; i++) {
-        const int scr = tab_screen(i);
-        char label[24];
-        if(s_current==0) snprintf(label,sizeof(label)," %s ",ls_tr(s_screens[scr]->name));
-        else snprintf(label, sizeof(label), " F%d %s ", i + 1, ls_tr(s_screens[scr]->name));
-        uint8_t a = (scr == s_current) ? here : plain;
-        tui_put_str(sf, all, x, ly, label, a);
-        s_tab_x0[i] = (int16_t)x;
-        s_tab_x1[i] = (int16_t)(x + (int)strlen(label) - 1);
-        x += (int)strlen(label) + 1;
-    }
-}
-
-static void draw_hints(tui_surface *sf, int cols, int row)
-{
-    tui_rect all = tui_surface_rect(sf);
-    /* The hint row is the one place BR_BLACK is a BACKGROUND, and
-       muted white on it is about 3.5:1 - still short for a row of small
-       text. Bright white on the same bar is 7.5:1 and the bar still reads
-       as a bar. */
-    const uint8_t bg  = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, (TUI_BLACK | TUI_BRIGHT));
-    const uint8_t key = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, (TUI_BLACK | TUI_BRIGHT));
-    const int pad = ls_tui_corner_pad(row);
-    tui_fill(sf, tui_rect_make(0, row, cols, 1), ' ', bg); /* caps too: see draw_status */
-    tui_fill(sf, tui_rect_make(pad, row, cols-2*pad, 1), ' ', bg);
-
-    const ls_tui_screen_t *s = s_screens[s_current];
-    const char *hint = (s && s->hint) ? ls_tr(s->hint) : "";
-
-    /* The hint string is a run of "KEY label" pairs separated by two spaces.
-       Colouring the key differently from its label is what makes the row
-       scannable instead of a wall of text, and it is why the separator is two
-       spaces: one would be ambiguous with the space inside a label. */
-    /* The stop column comes from the same arithmetic that places the
-       tail, so lengthening the tail cannot leave the two overlapping. The
-       hardcoded `cols - 11` stopped the hint eight columns past the start of
-       an eighteen character tail, and the renderer only pushes changed cells,
-       so whichever wrote last stayed on the panel. */
-
-    const int in = pad > 1 ? pad - 1 : 0;
-    ls_tui_hint_layout_t hl = ls_tui_hint_layout(cols - 2 * in);
-
-    /* Whole groups, never half a word. See ls_tui_hint_fit. */
-    const int fit = ls_tui_hint_fit(hint, hl.hint_end_x - 1);
-
-    int x = 1 + in;
-    bool in_key = true;
-    for (int i = 0; i < fit; i++) {
-        const char *p = hint + i;
-        if (p[0] == ' ' && p[1] == ' ') in_key = true;
-        else if (p[0] == ' ' && in_key)  in_key = false;
-        tui_put_char(sf, all, x++, row, *p, in_key ? key : bg);
-    }
-    if (hl.tail_x >= 0)
-        tui_put_str(sf, all, hl.tail_x + in, row, hl.tail, key);
 }
 
 /* The [?] overlay. It used to print the same nine global keys in every app,
@@ -864,8 +850,10 @@ static void draw_help(tui_surface *sf, int cols, int rows)
         n = help_wrapped(lbl, val, ind, n, "", ls_text_str(doc->purpose), w - 4, 0);
         n = help_row(lbl, val, ind, n, "", "", 0);
         /* The screen's own hint line, not a second copy of it. */
-        if (app->screen && app->screen->hint && app->screen->hint[0]) {
-            n = help_wrapped(lbl, val, ind, n, "KEYS", app->screen->hint,
+        const char *keys = doc->keys ? ls_text_str(doc->keys)
+                                     : app->screen ? app->screen->hint : NULL;
+        if (ls_tui_keys_shown() && keys && keys[0]) {
+            n = help_wrapped(lbl, val, ind, n, "KEYS", keys,
                              wrapw, (uint8_t)lblw);
             n = help_row(lbl, val, ind, n, "", "", 0);
         }
@@ -887,41 +875,66 @@ static void draw_help(tui_surface *sf, int cols, int rows)
 
     /* Global keys last: still true everywhere, no longer the only thing said. */
     static const char *const K[][2] = {
-        { "F1..F4",   "the numbered tabs along the top" },
+        { "F1..F4",   "HOME  MESH  RADIOS  SETTINGS" },
         { "TAB",      "next page in this app" },
         { "SHIFT TAB","previous page" },
         { "UP DOWN",  "move the selection" },
         { "ENTER",    "act on the selection" },
         { "ESC",      "back, or close this" },
+        { "F8",       "keyboard light on or off" },
         { "F9",       "next colour theme" },
         { "F10",      "this list" },
         { "F11",      "rotate the screen" },
     };
-    for (unsigned i = 0; i < sizeof(K) / sizeof(K[0]); i++)
+    static const char *const HAND[][2] = {
+        { "TAP",      "act on what is under it" },
+        { "TAP HERE", "close this" },
+    };
+#if LS_HAS_SLIDES
+    static const char *const EDGES[][2] = {
+#if !defined(LS_SWIPE_TRIAL)
+        { "FROM LEFT",  "back" },
+        { "FROM RIGHT", "your pick (set at the top)" },
+#endif
+        { "FROM BELOW", "this app's own keys" },
+        { "FROM ABOVE", "HOME, MESH, volume, light" },
+        { "ON HOME",    "sideways turns the page" },
+    };
+    for (unsigned i = 0; ls_btn_deck_on() && i < sizeof(EDGES) / sizeof(EDGES[0]); i++)
+        n = help_row(lbl, val, ind, n, EDGES[i][0], EDGES[i][1], (uint8_t)lblw);
+#endif
+    for (unsigned i = 0; !ls_tui_keys_shown() && i < sizeof(HAND) / sizeof(HAND[0]); i++)
+        n = help_row(lbl, val, ind, n, HAND[i][0], HAND[i][1], (uint8_t)lblw);
+    for (unsigned i = 0; ls_tui_keys_shown() && i < sizeof(K) / sizeof(K[0]); i++)
         n = help_row(lbl, val, ind, n, K[i][0], K[i][1], (uint8_t)lblw);
 
     /* Height is the content, clipped to the glass. The app's own answer is
        first, so a short screen loses global keys the operator can press F10
        from anywhere to see, not the part that is only here. */
-    int h = n + 3;
+    if (s_help_at >= n) s_help_at = 0;
+    const int left = n - s_help_at;
+    int h = left + 3;
     if (h > rows - 2) h = rows - 2;
     int body = h - 3;
     if (body < 1) body = 1;
-    const bool clipped = body < n;
+    const bool clipped = body < left;
     if (clipped && body > 1) body--;   /* room for the "more" line */
+    /* A finger reads on; with keys, F10 is anywhere and the rest is known. */
+    s_help_next = clipped && !ls_tui_keys_shown() ? s_help_at + body : 0;
 
     const int x = (cols - w) / 2;
     const int y = (rows - h) / 2;
     tui_fill(sf, tui_rect_make(x, y, w, h), ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK));
-    tui_box(sf, tui_rect_make(x, y, w, h), app && app->name ? app->name : "KEYS",
+    tui_box(sf, tui_rect_make(x, y, w, h), app && app->name ? app->name : "HELP",
             frame);
 
-    for (int i = 0; i < body && i < n; i++) {
-        if (lbl[i][0]) tui_put_str(sf, all, x + 2, y + 2 + i, lbl[i], key);
-        tui_put_str(sf, all, x + 2 + ind[i], y + 2 + i, val[i], text);
+    for (int i = 0; i < body && i < left; i++) {
+        const int at = s_help_at + i;
+        if (lbl[at][0]) tui_put_str(sf, all, x + 2, y + 2 + i, lbl[at], key);
+        tui_put_str(sf, all, x + 2 + ind[at], y + 2 + i, val[at], text);
     }
     if (clipped)
-        tui_put_str(sf, all, x + 2, y + h - 2, ls_tr("F10 again for the global keys"),
+        tui_put_str(sf, all, x + 2, y + h - 2, ls_tr(LS_KEYS("F10 again for the global keys", "Tap for more")),
                     text);
 }
 
@@ -986,7 +999,7 @@ void ls_tui_router_draw(tui_surface *sf)
     if (sr) draw_status(sf, cols);
     if (th) draw_tabs(sf, cols, 1, th);
 
-    tui_rect area = tui_rect_make(0, sr + th, cols, rows - sr - th - hint_rows());
+    tui_rect area = tui_rect_make(0, sr + th, cols, rows - sr - th);
 
     /* The opening animation draws instead of the screen, not over it.
        A screen half-visible behind an animation is worse than either, and
@@ -995,7 +1008,6 @@ void ls_tui_router_draw(tui_surface *sf)
     tui_rect hole;
     const bool has_hole = on_grid && ls_tui_cutout(&hole);
     if (area.h > 0 && ls_anim_draw(sf, area)) {
-        if (hint_rows()) draw_hints(sf, cols, rows - 1);
         if (has_hole) ls_tui_cutout_runaround(sf, hole);
         return;
     }
@@ -1005,7 +1017,6 @@ void ls_tui_router_draw(tui_surface *sf)
     if (!ls_opt_covers_screen() && area.h > 0 && s_screens[s_current] && s_screens[s_current]->draw)
         s_screens[s_current]->draw(sf, area);
 
-    if (hint_rows()) draw_hints(sf, cols, rows - 1);
     if (s_help_open) draw_help(sf, cols, rows);
     /* After the screen, which is what an OPTIONS row reads its value from,
        and before the overlays, one of which it may open again. */
@@ -1033,7 +1044,7 @@ void ls_tui_router_draw(tui_surface *sf)
     TRANS_LOCK();
     s_trans_body = true;
     TRANS_UNLOCK();
-    if (ls_lap_mic_active && ls_lap_mic_active()) tui_put_str(sf,tui_surface_rect(sf),cols>6?cols-6:0,0,"MIC ON",TUI_ATTR(TUI_WHITE,TUI_RED));
+    draw_mic(sf, cols);
     /* Last, over everything: nothing is drawn where the glass has a hole. */
     if (has_hole) ls_tui_cutout_runaround(sf, hole);
 }
@@ -1041,6 +1052,9 @@ void ls_tui_router_draw(tui_surface *sf)
 static void (*s_rotate_cb)(void);
 
 void ls_tui_screen_set_rotate_cb(void (*cb)(void)) { s_rotate_cb = cb; }
+
+static void (*s_keylight_cb)(void);
+void ls_tui_screen_set_keylight_cb(void (*cb)(void)) { s_keylight_cb = cb; }
 
 static void (*s_regrid_cb)(void);
 void ls_tui_screen_set_regrid_cb(void (*cb)(void)) { s_regrid_cb = cb; }
@@ -1212,6 +1226,37 @@ static void pocket_draw(tui_surface *sf, int cols, tui_rect area)
     }
 }
 
+#if LS_HAS_SLIDES
+/* A key of the bottom sheet: the app's own deck key, answered by the app. */
+bool ls_tui_router_deck(int row)
+{
+    const ls_tui_screen_t *s = s_screens[s_current];
+    s_pk_last = pk_now();
+    if (s_locked || s_pocket || !s || !s->touch) return false;
+    const bool took = s->touch(0, row);
+    if (took && s_tap_cb) s_tap_cb();
+    return took;
+}
+const ls_tui_screen_t *ls_tui_screen_now(void) { return s_count ? s_screens[s_current] : NULL; }
+/* The screen on its own, with the chrome round it and nothing over it: what a
+   page beside this one looks like (ls_home_peek). */
+void ls_tui_router_page(tui_surface *sf)
+{
+    const ls_tui_screen_t *s = s_count ? s_screens[s_current] : NULL;
+    if (!sf || !s || !s->draw) return;
+    const int th = tab_rows(), sr = status_rows();
+    tui_frame_begin(sf);
+    ls_btn_clear_hits();
+    if (sr) draw_status(sf, sf->w);
+    if (th) draw_tabs(sf, sf->w, 1, th);
+    s->draw(sf, tui_rect_make(0, sr + th, sf->w, sf->h - sr - th));
+}
+bool ls_tui_router_over(void)
+{
+    return s_locked || s_pocket || s_help_open || ls_numpad_active() || ls_keyboard_active() || ls_picker_active();
+}
+#endif
+
 LS_COLD bool ls_tui_router_touch(int col, int row)
 {
     s_pk_last = pk_now();
@@ -1228,6 +1273,24 @@ LS_COLD bool ls_tui_router_touch(int col, int row)
     if (ls_cartocore_dismiss()) return true;
 #endif
     const bool took = router_touch_dispatch(col, row);
+    if (took && s_tap_cb) s_tap_cb();
+    return took;
+}
+
+LS_COLD bool ls_tui_router_drag(int x0, int y0, int x1, int y1)
+{
+    const ls_tui_screen_t *s = s_screens[s_current];
+    if (!ls_tui_is_square() || !s || !s->swipe || s_locked || s_pocket || s_touch_hook || s_help_open ||
+        ls_numpad_active() || ls_keyboard_active() || ls_picker_active()) return false;
+    int cw = 10, ch = 17, cols, rows;
+    ls_tui_geometry(NULL, NULL, &cw, &ch);
+    drawn_size(&cols, &rows);
+    if (y0 / ch < status_rows()) return false;
+    const int dx = x1 - x0, dy = y1 - y0, ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    /* four cells across or three down, and clearly one way */
+    const bool across = ax >= 4 * cw && ax * 2 > ay * 3, down = ay >= 3 * ch && ay * 2 > ax * 3;
+    if (!across && !down) return false;
+    const bool took = s->swipe(across ? dx / cw : 0, down ? dy / ch : 0, x0 / cw, y0 / ch);
     if (took && s_tap_cb) s_tap_cb();
     return took;
 }
@@ -1254,11 +1317,19 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
        taps that land ON it are taken; everything else falls through to what
        it is covering. */
     if (ls_notify_touch(col, row)) return true;
-    if (ls_numpad_active()) return ls_numpad_touch(col, row);
-    if (ls_keyboard_active()) return ls_keyboard_touch(col, row);
-    if (ls_picker_active()) return ls_picker_touch(col, row);
+    /* These stand under the title and the tabs, which stay on the glass and
+       keep working: HOME is the way out of anything. */
+    if (row >= status_rows() + tab_rows() || row < 0) {
+        if (ls_numpad_active()) return ls_numpad_touch(col, row);
+        if (ls_keyboard_active()) return ls_keyboard_touch(col, row);
+        if (ls_picker_active()) return ls_picker_touch(col, row);
+    }
 
-    if (s_help_open) { s_help_open = false; return true; }
+    if (s_help_open) {
+        s_help_at = s_help_next;
+        s_help_open = s_help_next > 0;
+        return true;
+    }
     int cols, rows;
     drawn_size(&cols, &rows);
     const int th = tab_rows();
@@ -1266,22 +1337,25 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
         ls_anim_cancel();
         /* The chrome was drawn during the opening. Body hit rectangles have
            not been drawn yet, so a body tap only dismisses decoration. */
-        if (row >= status_rows() + th && (!hint_rows() || row != rows - 1)) return true;
+        if (row >= status_rows() + th) return true;
     }
 
-    if (row == 0 && status_rows()) return true; /* The status row has no touch controls. */
+    if (row == 0 && status_rows()) {
+        if (col <= s_home_x1) { entry_close(); ls_tui_screen_show(tab_screen(0)); }
+        return true;
+    }
     if (row >= 1 && row < 1 + th) {
         for (int i = 0; i < tab_count(); i++)
             if (col >= s_tab_x0[i] && col <= s_tab_x1[i]) {
+                entry_close();          /* also when it is this very app's tab */
                 ls_tui_screen_show(tab_screen(i));
                 return true;
             }
         return true;                    /* a miss on the strip is not a tap
                                            that should reach the screen */
     }
-    if (hint_rows() && row == rows - 1) { s_help_open = true; return true; }
 
-    const int body_top = status_rows() + th, body_h = rows - status_rows() - th - hint_rows();
+    const int body_top = status_rows() + th, body_h = rows - status_rows() - th;
     if (row < body_top || row >= body_top + body_h) return false;
 
     /* A screen that drew controls hit-tests its own rects. Only a
@@ -1289,6 +1363,9 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
        deliberately crude: it is for lists, and anything richer than a list
        should be answering for itself. */
     const ls_tui_screen_t *s = s_screens[s_current];
+#if LS_HAS_SLIDES
+    if (ls_btn_square_more(col, row)) { ls_slide_want(LS_SLIDE_BOTTOM); return true; }
+#endif
     if (s && s->touch && s->touch(col, row)) return true;
 
     if (s && s->key && body_h > 2) {
@@ -1301,9 +1378,13 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     return false;
 }
 
+static bool (*s_over_key)(ls_tk_t key);
+void ls_tui_over_key_set(bool (*fn)(ls_tk_t key)) { s_over_key = fn; }
+
 LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
 {
     s_pk_last = pk_now();
+    if (s_over_key && !s_locked && s_over_key(key)) return true;
     /* Ctrl+L: one chord on a USB or BLE keyboard (ch 12); on the T-Display's
        own keyboard CTRL is a key of its own, so CTRL then L within 1.5 s. */
     static uint32_t ctrl_ms;
@@ -1384,6 +1465,12 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
         /* The function keys ARE the numbers printed on the strip. */
 
         const int slot = key - LS_TK_F1;
+        /* F8 past the last tab is the keyboard light, one key from
+           anywhere instead of a trip to SET > POWER. */
+        if (key == LS_TK_F8 && slot >= tab_count() && s_keylight_cb) {
+            s_keylight_cb();
+            return true;
+        }
         if (slot < tab_count()) ls_tui_screen_show(tab_screen(slot));
         return true;
     }
@@ -1399,6 +1486,7 @@ LS_COLD bool ls_tui_router_key(ls_tk_t key, char ch)
         if (s_rotate_cb) s_rotate_cb();
         return true;
     case LS_TK_F10:
+        s_help_at = 0;
         s_help_open = true;
         return true;
     case LS_TK_TAB:

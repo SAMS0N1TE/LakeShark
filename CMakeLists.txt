@@ -47,10 +47,10 @@ add_compile_options(
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-enum-enum-conversion")
 
-set(LS_PRODUCT_VERSION "3.6.0")
+set(LS_PRODUCT_VERSION "3.7.0")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_build_identity.cmake")
 set(PROJECT_VER "${LS_PRODUCT_VERSION}")
-set(LS_PROJECT_VERSION "3.6.0")
+set(LS_PROJECT_VERSION "3.7.0")
 project(lakeshark VERSION ${LS_PROJECT_VERSION})
 
 # IDF 5.5 ships FatFs with exFAT off. 64 GB and larger cards come formatted
@@ -60,7 +60,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/app-sdk/native/waveshare_p4_sd/fatfs-exfat.cm
 # The selected task-only components use LTO; the SDK's unconditional driver flag
 # suppresses the linker plugin even when a later -flto is present. Keep the
 # cache-disabled and driver placement unchanged.
-if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+if((CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_BOARD_M5_COREP4X) AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
     get_target_property(ls_app_link_options ${CMAKE_PROJECT_NAME}.elf LINK_OPTIONS)
     list(REMOVE_ITEM ls_app_link_options "-fno-lto")
     set_property(TARGET ${CMAKE_PROJECT_NAME}.elf PROPERTY LINK_OPTIONS ${ls_app_link_options})
@@ -81,12 +81,36 @@ if(CONFIG_IDF_TARGET_ESP32P4 AND CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH)
     endforeach()
 endif()
 
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/ls_spiffs_tune.cmake")
+
 if(CONFIG_IDF_TARGET_ESP32P4 AND CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM)
     idf_component_get_property(ls_usb_dir usb COMPONENT_DIR)
     idf_component_get_property(ls_usb_lib usb COMPONENT_LIB)
     set_property(SOURCE "${ls_usb_dir}/hcd_dwc.c"
         TARGET_DIRECTORY ${ls_usb_lib} APPEND PROPERTY COMPILE_OPTIONS
         "-include${CMAKE_CURRENT_LIST_DIR}/components/lakeshark/board/ls_usb_descriptors.h")
+endif()
+
+# Printing over USB Serial/JTAG must not eat what is being received. The
+# finished image is searched for the old way of writing the register, so an
+# SDK update cannot bring it back.
+if(CONFIG_IDF_TARGET_ESP32P4)
+    foreach(ls_usj_user "esp_driver_usb_serial_jtag/src/usb_serial_jtag.c" "esp_driver_usb_serial_jtag/src/usb_serial_jtag_vfs.c"
+            "esp_system/panic.c" "esp_gdbstub/src/gdbstub_transport.c")
+        string(REGEX REPLACE "/.*" "" ls_usj_component "${ls_usj_user}")
+        if(TARGET __idf_${ls_usj_component})
+            set_property(SOURCE "$ENV{IDF_PATH}/components/${ls_usj_user}"
+                TARGET_DIRECTORY __idf_${ls_usj_component} APPEND PROPERTY COMPILE_OPTIONS
+                "-include${CMAKE_CURRENT_LIST_DIR}/cmake/ls_usj_txfifo.h")
+        endif()
+    endforeach()
+    # and a late USB beat must not read as "unplugged"
+    set_property(SOURCE "$ENV{IDF_PATH}/components/esp_driver_usb_serial_jtag/src/usb_serial_jtag_connection_monitor.c"
+        TARGET_DIRECTORY __idf_esp_driver_usb_serial_jtag APPEND PROPERTY COMPILE_OPTIONS
+        "-include${CMAKE_CURRENT_LIST_DIR}/cmake/ls_usj_sof.h")
+    add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
+        COMMAND ${PYTHON} "${CMAKE_CURRENT_LIST_DIR}/cmake/ls_usj_check.py" "${CMAKE_OBJDUMP}" "$<TARGET_FILE:${CMAKE_PROJECT_NAME}.elf>"
+        VERBATIM)
 endif()
 
 if(CONFIG_APP_PROJECT_VER_FROM_CONFIG OR CONFIG_APP_EXCLUDE_PROJECT_VER_VAR)
@@ -192,7 +216,9 @@ endif()
 # about 40 KB of strings. Nothing reads them: packing goes by number and
 # protobuf-c's unpack error macro is built empty. The library compiles a copy
 # with the names blank (cmake/ls_pb_strip_names.py); the RpcId value names
-# stay, because rpc_core.c logs them on a timeout.
+# stay, because rpc_core.c logs them on a timeout. The messages of parts that
+# are switched off have no code either; only the table of all messages names
+# them, 11 KB of descriptions.
 idf_component_get_property(ls_hosted_lib espressif__esp_hosted COMPONENT_LIB)
 if(ls_hosted_lib)
     get_target_property(ls_hosted_srcs ${ls_hosted_lib} SOURCES)
@@ -203,8 +229,25 @@ if(ls_hosted_lib)
         set(ls_pb_tool "${CMAKE_CURRENT_LIST_DIR}/cmake/ls_pb_strip_names.py")
         set(ls_pb_out "${CMAKE_BINARY_DIR}/ls_hosted/esp_hosted_rpc.pb-c.c")
         idf_build_get_property(ls_python PYTHON)
+        set(ls_pb_unused)
+        if(NOT CONFIG_ESP_WIFI_REMOTE_EAP_ENABLED)
+            list(APPEND ls_pb_unused "eap_\\w+|wifi_sta_enterprise_\\w+|wifi_set_okc_support")
+        endif()
+        if(NOT CONFIG_ESP_HOSTED_ENABLE_DPP)
+            list(APPEND ls_pb_unused "(?:supp|wifi)_dpp_\\w+")
+        endif()
+        if(NOT CONFIG_ESP_HOSTED_ENABLE_ITWT)
+            list(APPEND ls_pb_unused "wifi_sta_i?twt_\\w+")
+        endif()
+        if(NOT CONFIG_ESP_HOSTED_ENABLE_GPIO_EXPANDER)
+            list(APPEND ls_pb_unused "gpio_\\w+")
+        endif()
+        if(NOT CONFIG_ESP_HOSTED_CP_EXT_COEX)
+            list(APPEND ls_pb_unused "ext_coex")
+        endif()
+        list(JOIN ls_pb_unused "|" ls_pb_unused)
         execute_process(COMMAND ${ls_python} ${ls_pb_tool} ${ls_pb_src} ${ls_pb_out}
-                rpc_id__enum_values_by_number
+                rpc_id__enum_values_by_number "${ls_pb_unused}"
             RESULT_VARIABLE ls_pb_rc)
         if(NOT ls_pb_rc EQUAL 0)
             message(FATAL_ERROR "ls_pb_strip_names.py failed on ${ls_pb_src}")
@@ -216,12 +259,77 @@ if(ls_hosted_lib)
     endif()
 endif()
 
+# IDF writes down at every start how to bring the clocks back after a light
+# sleep that switches the chip's top half off. Nothing here sleeps, and nothing
+# in the image asks for that record: 10.6 KB of code for a list never made.
+if(NOT CONFIG_PM_ENABLE)
+    idf_component_get_property(ls_hw_lib esp_hw_support COMPONENT_LIB)
+    get_target_property(ls_hw_all ${ls_hw_lib} SOURCES)
+    list(FILTER ls_hw_all EXCLUDE REGEX "/sleep_clock\\.c$")
+    set_property(TARGET ${ls_hw_lib} PROPERTY SOURCES ${ls_hw_all})
+endif()
+
+# The codec library knows three I2S modes, the boards use one (cmake/ls_i2s_std_only.h).
+idf_component_get_property(ls_codec_lib espressif__esp_codec_dev COMPONENT_LIB)
+if(ls_codec_lib)
+    target_compile_options(${ls_codec_lib} PRIVATE "SHELL:-include \"${CMAKE_CURRENT_LIST_DIR}/cmake/ls_i2s_std_only.h\"")
+endif()
+
+# libssh's 109 KB curve table, one byte a limb (cmake/ls_ge25519_pack.py): 82 KB
+# back, for the board whose image holds every app.
+if(CONFIG_LS_BOARD_M5_COREP4X AND TARGET __idf_david-cermak__libssh)
+    idf_component_get_property(ls_ssh_lib david-cermak__libssh COMPONENT_LIB)
+    get_target_property(ls_ssh_all ${ls_ssh_lib} SOURCES)
+    set(ls_ge_src ${ls_ssh_all})
+    list(FILTER ls_ge_src INCLUDE REGEX "/ge25519\\.c$")
+    list(LENGTH ls_ge_src ls_ge_n)
+    if(NOT ls_ge_n EQUAL 1)
+        message(FATAL_ERROR "libssh: ge25519.c not found once in its sources")
+    endif()
+    get_filename_component(ls_ge_src "${ls_ge_src}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}/managed_components/david-cermak__libssh")
+    set(ls_ge_tool "${CMAKE_CURRENT_LIST_DIR}/cmake/ls_ge25519_pack.py")
+    set(ls_ge_out "${CMAKE_BINARY_DIR}/ls_libssh/ge25519.c")
+    idf_build_get_property(ls_python PYTHON)
+    execute_process(COMMAND ${ls_python} ${ls_ge_tool} ${ls_ge_src} ${ls_ge_out} RESULT_VARIABLE ls_ge_rc)
+    if(NOT ls_ge_rc EQUAL 0)
+        message(FATAL_ERROR "ls_ge25519_pack.py failed on ${ls_ge_src}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ls_ge_tool} ${ls_ge_src})
+    list(TRANSFORM ls_ssh_all REPLACE "^.*/ge25519\\.c$" "${ls_ge_out}")
+    set_property(TARGET ${ls_ssh_lib} PROPERTY SOURCES ${ls_ssh_all})
+endif()
+
 idf_component_get_property(ls_p2_lib p25_phase2 COMPONENT_LIB)
 if(ls_p2_lib)
     target_compile_definitions(${ls_p2_lib} PRIVATE EZPWD_NO_EXCEPTS)
 endif()
 
-if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
+# --wrap reaches only a name that is still open when the linker looks. With caller and function both
+# in the shared optimizer the call can be closed by then, and which ones are changes with every build:
+# the two Bluetooth guards of main/ were in no image from 2.20.0 on. So either the callers name the
+# guard, as here, or the file that defines the function stays out (ls_hci_cmd, ls_ecdsa below).
+# bench/tools/wrap_check.py refuses anything else before the link.
+if(CONFIG_LS_BLE_HEAD)
+    idf_component_get_property(ls_hosted_dir espressif__esp_hosted COMPONENT_DIR)
+    set_property(SOURCE "${ls_hosted_dir}/host/drivers/transport/sdio/sdio_drv.c"
+        TARGET_DIRECTORY ${ls_hosted_lib} APPEND PROPERTY COMPILE_DEFINITIONS hci_rx_handler=__wrap_hci_rx_handler)
+    foreach(ls_caller api/src/esp_hosted_api.c drivers/bt/vhci_drv.c)
+        set_property(SOURCE "${ls_hosted_dir}/host/${ls_caller}" TARGET_DIRECTORY ${ls_hosted_lib}
+            APPEND PROPERTY COMPILE_DEFINITIONS transport_drv_reconfigure=__wrap_transport_drv_reconfigure)
+    endforeach()
+    idf_component_get_property(ls_bt_lib bt COMPONENT_LIB)
+    idf_component_get_property(ls_bt_dir bt COMPONENT_DIR)
+    set_property(SOURCE "${ls_bt_dir}/host/nimble/nimble/nimble/host/src/ble_hs_hci_evt.c"
+        TARGET_DIRECTORY ${ls_bt_lib} APPEND PROPERTY COMPILE_DEFINITIONS ble_gap_rx_adv_report=__wrap_ble_gap_rx_adv_report)
+endif()
+if(CMAKE_GENERATOR MATCHES "Ninja" AND EXISTS "${CMAKE_SOURCE_DIR}/bench/tools/wrap_check.py")
+    idf_build_get_property(ls_python PYTHON)
+    add_custom_target(ls_wrap_sources COMMAND "${ls_python}" -I "${CMAKE_SOURCE_DIR}/bench/tools/wrap_check.py"
+        --sources "${CMAKE_BINARY_DIR}" COMMENT "Can the optimizer take a guard away" VERBATIM)
+    add_dependencies(${CMAKE_PROJECT_NAME}.elf ls_wrap_sources)
+endif()
+
+if((CONFIG_LS_BOARD_T_DISPLAY_P4 OR CONFIG_LS_BOARD_M5_COREP4X) AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
     # Protocol/TLS task code has no noflash linker mappings. Keep the hosted
     # wake ISR outside LTO; no USB, SPI, kernel, DMA or cache-off code joins it.
     target_compile_options(${ls_hosted_lib} PRIVATE -flto=auto)
@@ -233,6 +341,12 @@ if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
             target_compile_options(${ls_tls_lib} PRIVATE -flto=auto)
         endif()
     endforeach()
+    # ls_ecdsa: the SDK wraps its four checks of a signature, to do them in the P4's hardware.
+    idf_component_get_property(ls_tls_dir mbedtls COMPONENT_DIR)
+    if(TARGET mbedcrypto)
+        set_property(SOURCE "${ls_tls_dir}/mbedtls/library/ecdsa.c"
+            TARGET_DIRECTORY mbedcrypto APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+    endif()
     foreach(ls_protocol_comp esp_http_client esp_http_server esp-tls tcp_transport
             http_parser json nvs_flash)
         idf_component_get_property(ls_protocol_lib ${ls_protocol_comp} COMPONENT_LIB)
@@ -252,6 +366,9 @@ if(CONFIG_LS_BOARD_T_DISPLAY_P4 AND CONFIG_COMPILER_OPTIMIZATION_SIZE)
             set_property(SOURCE "${ls_bt_dir}/host/nimble/nimble/porting/nimble/src/${ls_bt_iram}.c"
                 TARGET_DIRECTORY ${ls_bt_lib} APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
         endforeach()
+        # ls_hci_cmd: ble_link_legacy.c stands in front of ble_hs_hci_cmd_tx, which eight files call.
+        set_property(SOURCE "${ls_bt_dir}/host/nimble/nimble/nimble/host/src/ble_hs_hci.c"
+            TARGET_DIRECTORY ${ls_bt_lib} APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
         foreach(ls_bt_iram common/hci_log/bt_hci_log.c porting/mem/bt_osi_mem.c
                 common/ble_log/ble_log_spi_out.c common/ble_log/ble_log_uhci_out.c)
             set_property(SOURCE "${ls_bt_dir}/${ls_bt_iram}"

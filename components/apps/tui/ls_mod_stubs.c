@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include "esp_console.h"
 #include "experiments/rs41_store.h"
 #include "ls_experiments.h"
@@ -21,18 +22,12 @@
 #include "ls_tui_screen.h"
 #include "vdl2.h"
 
-/* The address of `sym` in module `mod`, looked up once it is loaded. */
-#define MOD_FN(mod, sym, load)                           \
-    ({                                                   \
-        static void *p_;                                 \
-        if (!p_)                                         \
-            p_ = ls_mod_sym(mod, #sym, load);            \
-        p_;                                              \
-    })
+#define MOD_FN(mod, sym, load) LS_MOD_FN(mod, sym, load)
 #define MOD_ABSENT(name) printf("%s: its app is not on the board yet (see 'mod')\n", name)
 
 #ifdef LS_MOD_HAS_SUBGHZ
 #include "ls_radio_select.h"
+#include "ls_rec_replay.h"
 extern const ls_tui_screen_t ls_scr_subghz;
 bool ls_scr_subghz_open(int page) {
     bool (*f)(int) = MOD_FN("subghz", ls_scr_subghz_open, true);
@@ -54,6 +49,10 @@ bool ls_scr_subghz_choose_source(ls_rsel_radio_t radio) {
 void ls_scr_subghz_host(void (*radio)(void), void (*files)(void)) {
     void (*f)(void (*)(void), void (*)(void)) = MOD_FN("subghz", ls_scr_subghz_host, radio != NULL);
     if (f) f(radio, files);
+}
+bool ls_scr_rec_replay_file(const char *path, const subghz_file_t *file, const int32_t *edges) {
+    bool (*f)(const char *, const subghz_file_t *, const int32_t *) = MOD_FN("subghz", ls_scr_rec_replay_file, true);
+    return f && f(path, file, edges);
 }
 void ls_scr_subghz_show(int page) {
     void (*f)(int) = MOD_FN("subghz", ls_scr_subghz_show, true);
@@ -195,6 +194,11 @@ void digi_sink_push(const int16_t *pcm, int n, int rate_hz, uint64_t dial_hz) {
 #ifdef LS_MOD_HAS_NXDN
 #include "ls_nxdn_view.h"
 #include "nxdn_app.h"
+#include "nxdn_watch.h"
+bool nxdn_watch_get(nxdn_watch_t *out) {
+    bool (*f)(nxdn_watch_t *) = MOD_FN("nxdn", nxdn_watch_get, false);
+    return f && f(out);
+}
 void nxdn_samples(const int16_t *samples, int count) {
     void (*f)(const int16_t *, int) = MOD_FN("nxdn", nxdn_samples, false);
     if (f)
@@ -203,6 +207,96 @@ void nxdn_samples(const int16_t *samples, int count) {
 bool nxdn_view_draw(tui_surface *sf, tui_rect area, char *hint, size_t cap, bool voice, tui_rect *wf) {
     bool (*f)(tui_surface *, tui_rect, char *, size_t, bool, tui_rect *) = MOD_FN("nxdn", nxdn_view_draw, true);
     return f && f(sf, area, hint, cap, voice, wf);
+}
+#endif
+
+#ifdef LS_MOD_HAS_TALK
+#include "ls_talk_view.h"
+bool ls_talk_draw(tui_surface *sf, tui_rect r, const ls_talk_ask_t *ask) {
+    bool (*f)(tui_surface *, tui_rect, const ls_talk_ask_t *) = MOD_FN("talk", ls_talk_draw, true);
+    return f && f(sf, r, ask);
+}
+bool ls_talk_key(ls_tk_t k, char ch, const ls_talk_ask_t *ask) {
+    bool (*f)(ls_tk_t, char, const ls_talk_ask_t *) = MOD_FN("talk", ls_talk_key, false);
+    return f && f(k, ch, ask);
+}
+bool ls_talk_touch(int col, int row, const ls_talk_ask_t *ask) {
+    bool (*f)(int, int, const ls_talk_ask_t *) = MOD_FN("talk", ls_talk_touch, false);
+    return f && f(col, row, ask);
+}
+int ls_talk_site(tui_surface *sf, tui_rect r, const ls_talk_ask_t *ask) {
+    int (*f)(tui_surface *, tui_rect, const ls_talk_ask_t *) = MOD_FN("talk", ls_talk_site, true);
+    return f ? f(sf, r, ask) : 0;
+}
+int ls_talk_slots(tui_surface *sf, tui_rect r, const void *watch, const void *filter, unsigned sel) {
+    int (*f)(tui_surface *, tui_rect, const void *, const void *, unsigned) = MOD_FN("talk", ls_talk_slots, true);
+    return f ? f(sf, r, watch, filter, sel) : 0;
+}
+#include "ls_vdl2_view.h"
+int ls_vdl2_draw(tui_surface *sf, tui_rect r) {
+    int (*f)(tui_surface *, tui_rect) = MOD_FN("talk", ls_vdl2_draw, true);
+    return f ? f(sf, r) : 0;
+}
+#include "ls_pager_view.h"
+bool ls_pager_draw(tui_surface *sf, tui_rect r) {
+    bool (*f)(tui_surface *, tui_rect) = MOD_FN("talk", ls_pager_draw, true);
+    return f && f(sf, r);
+}
+bool ls_pager_key(ls_tk_t k, char ch) {
+    bool (*f)(ls_tk_t, char) = MOD_FN("talk", ls_pager_key, false);
+    return f && f(k, ch);
+}
+bool ls_pager_touch(int col, int row) {
+    bool (*f)(int, int) = MOD_FN("talk", ls_pager_touch, false);
+    return f && f(col, row);
+}
+uint32_t ls_talk_picked(void) {
+    uint32_t (*f)(void) = MOD_FN("talk", ls_talk_picked, false);
+    return f ? f() : 0;
+}
+void ls_talk_lane(tui_surface *sf, tui_rect r, unsigned sys, int slot, uint32_t span_ms) {
+    void (*f)(tui_surface *, tui_rect, unsigned, int, uint32_t) = MOD_FN("talk", ls_talk_lane, false);
+    if (f) f(sf, r, sys, slot, span_ms);
+}
+#endif
+
+#ifdef LS_MOD_HAS_LINKVIEW
+#include "ls_link_view.h"
+bool ls_link_feed(const ls_wireless_snapshot_t *v) {
+    bool (*f)(const ls_wireless_snapshot_t *) = MOD_FN("linkview", ls_link_feed, true);
+    return f && f(v);
+}
+void ls_link_air(tui_surface *sf, tui_rect r, const ls_wireless_snapshot_t *v, int selected) {
+    void (*f)(tui_surface *, tui_rect, const ls_wireless_snapshot_t *, int) = MOD_FN("linkview", ls_link_air, false);
+    if (f) f(sf, r, v, selected);
+}
+void ls_link_trend(tui_surface *sf, tui_rect r, const ls_wireless_snapshot_t *v, int selected) {
+    void (*f)(tui_surface *, tui_rect, const ls_wireless_snapshot_t *, int) = MOD_FN("linkview", ls_link_trend, false);
+    if (f) f(sf, r, v, selected);
+}
+int ls_link_air_touch(int col, int row) {
+    int (*f)(int, int) = MOD_FN("linkview", ls_link_air_touch, false);
+    return f ? f(col, row) : -1;
+}
+void ls_link_ble(tui_surface *sf, tui_rect r, const ls_link_ble_t *b) {
+    void (*f)(tui_surface *, tui_rect, const ls_link_ble_t *) = MOD_FN("linkview", ls_link_ble, false);
+    if (f) f(sf, r, b);
+}
+ls_link_act_t ls_link_ble_touch(int col, int row, uint32_t *hid) {
+    ls_link_act_t (*f)(int, int, uint32_t *) = MOD_FN("linkview", ls_link_ble_touch, false);
+    return f ? f(col, row, hid) : LS_LINK_NOTHING;
+}
+bool ls_link_ble_key(int k) {
+    bool (*f)(int) = MOD_FN("linkview", ls_link_ble_key, false);
+    return f && f(k);
+}
+void ls_link_doors(tui_surface *sf, tui_rect r, const ls_rterm_status_t *st, const char *ip) {
+    void (*f)(tui_surface *, tui_rect, const ls_rterm_status_t *, const char *) = MOD_FN("linkview", ls_link_doors, false);
+    if (f) f(sf, r, st, ip);
+}
+int ls_link_doors_touch(int col, int row) {
+    int (*f)(int, int) = MOD_FN("linkview", ls_link_doors_touch, false);
+    return f ? f(col, row) : -1;
 }
 #endif
 
@@ -239,6 +333,45 @@ void ls_tiles_search_globe(tui_surface *sf, tui_rect a, float progress, double l
 /* cell.* values and actions exist once CELL WATCH has been opened: the
    module's init publishes them. */
 void ls_cell_publish(void) {}
+/* The LTE decoder. The search worker (cell_monitor.c) asks for the room first,
+   before it takes a receiver, and only that brings the module in: the calls
+   that follow come with a capture in hand and load nothing. The module stays. */
+#include "cell_iq.h"
+#include "cell_look.h"
+#include "lte_upsample.h"
+size_t cell_look_workspace_size(uint32_t rate) {
+    size_t (*f)(uint32_t) = MOD_FN("cell", cell_look_workspace_size, true);
+    return f ? f(rate) : 0;
+}
+bool cell_look(const uint8_t *iq, size_t samples, uint32_t rate, uint32_t hz, unsigned duplex, int cfo_centre,
+               int cfo_span, void *workspace, cell_look_memory_t *memory, const cell_look_io_t *io, cell_look_t *out) {
+    bool (*f)(const uint8_t *, size_t, uint32_t, uint32_t, unsigned, int, int, void *, cell_look_memory_t *,
+              const cell_look_io_t *, cell_look_t *) = MOD_FN("cell", cell_look, false);
+    if (f) return f(iq, samples, rate, hz, duplex, cfo_centre, cfo_span, workspace, memory, io, out);
+    memset(out, 0, sizeof(*out));
+    return false;
+}
+size_t lte_upsample_workspace_size(void) {
+    size_t (*f)(void) = MOD_FN("cell", lte_upsample_workspace_size, false);
+    return f ? f() : 0;
+}
+size_t lte_upsample_s8(const int8_t *input, size_t pairs, uint8_t *output, size_t capacity, void *workspace, float *dbfs,
+                       lte_sync_yield_fn yield, void *arg) {
+    size_t (*f)(const int8_t *, size_t, uint8_t *, size_t, void *, float *, lte_sync_yield_fn, void *) =
+        MOD_FN("cell", lte_upsample_s8, false);
+    return f ? f(input, pairs, output, capacity, workspace, dbfs, yield, arg) : 0;
+}
+void cell_iq_get_status(cell_iq_status_t *out) {
+    void (*f)(cell_iq_status_t *) = MOD_FN("cell", cell_iq_get_status, false);
+    if (f) f(out);
+    else memset(out, 0, sizeof(*out));      /* no capture ever ran */
+}
+int cell_iq_command(int argc, char **argv) {
+    int (*f)(int, char **) = MOD_FN("cell", cell_iq_command, true);
+    if (f) return f(argc, argv);
+    MOD_ABSENT("celliq");
+    return 1;
+}
 #endif
 
 #ifdef LS_MOD_HAS_NOTES
@@ -346,6 +479,10 @@ bool ls_bridge_pair(uint8_t mt_chan, uint8_t mc_chan, bool on) {
     bool (*f)(uint8_t, uint8_t, bool) = MOD_FN("bridge", ls_bridge_pair, true);
     return f && f(mt_chan, mc_chan, on);
 }
+bool ls_bridge_running(void) {
+    bool (*f)(void) = MOD_FN("bridge", ls_bridge_running, false);
+    return f && f();
+}
 const void *ls_bridge_options(void) {
     const void *(*f)(void) = MOD_FN("bridge", ls_bridge_options, true);
     return f ? f() : NULL;
@@ -380,11 +517,27 @@ static int rtltcp_cmd(int argc, char **argv) {
     return f(argc, argv);
 }
 void rtltcp_console_register(void) {
-    const esp_console_cmd_t c = { .command = "rtltcp", .help = "rtl_tcp server: on [port] [lr|rtl], off, source lr|rtl, status", .func = &rtltcp_cmd };
+    const esp_console_cmd_t c = { .command = "rtltcp", .help = "rtl_tcp server: on [port] [lr|rtl], off, source lr|rtl, only ADDRESS|any, log, status", .func = &rtltcp_cmd };
     esp_console_cmd_register(&c);
 }
 bool ls_rtltcp_running(void) {
     bool (*f)(void) = MOD_FN("rtltcp", ls_rtltcp_running, false);
+    return f && f();
+}
+#endif
+
+#ifdef LS_MOD_HAS_ROUTINES
+static int routine_cmd(int argc, char **argv) {
+    int (*f)(int, char **) = MOD_FN("routines", routine_console_command, true);
+    if (!f) { MOD_ABSENT("routines"); return 1; }
+    return f(argc, argv);
+}
+void routine_console_register(void) {
+    const esp_console_cmd_t c = { .command = "routine", .help = "ROUTINES: list | on | off | show | fire | dry | log | new | place", .func = &routine_cmd };
+    esp_console_cmd_register(&c);
+}
+bool ls_routines_running(void) {
+    bool (*f)(void) = MOD_FN("routines", ls_routines_running, false);
     return f && f();
 }
 #endif
@@ -463,6 +616,32 @@ const uint16_t *tv_turned_picture(const uint16_t *src, int turn) {
 void tv_bulk_hit(int w, int h) {
     void (*f)(int, int) = MOD_FN("tv", tv_bulk_hit, false);
     if (f) f(w, h);
+}
+#endif
+#include "ls_map_overlay.h"
+const ls_weather *ls_wx_bind(void)
+{
+    const ls_weather *(*get)(void)=MOD_FN("wx",ls_wx_module,false);
+    return get ? get() : NULL;
+}
+
+#include "ls_mapkit.h"
+const ls_mapkit *ls_mapkit_bind(void)
+{
+    const ls_mapkit *(*get)(void)=MOD_FN("mapkit",ls_mapkit_module,false);
+    return get ? get() : NULL;
+}
+
+const ls_overlay *ls_geo_bind(void)
+{
+    const ls_overlay *(*get)(void)=MOD_FN("geo",ls_geo_module,false);
+    return get ? get() : NULL;
+}
+
+#ifdef LS_MOD_HAS_FM
+void ls_scr_fm_show_page(int page) {
+    void (*f)(int) = MOD_FN("fm", ls_scr_fm_show_page, true);
+    if (f) f(page);
 }
 #endif
 

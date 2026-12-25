@@ -1,6 +1,8 @@
 /* The globe: see ls_globe.h. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_globe.h"
 
+#include "esp_attr.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,6 +11,9 @@
 #include <sys/stat.h>
 
 #include "ls_map_ink.h"
+#include "ls_psram_room.h"
+#include "ls_map.h"
+#include "ls_splash_world.h"
 #include "ls_tui_ui.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -62,6 +67,8 @@ static atomic_int s_next_ready;
 static bool s_loading, s_check_shapes;
 static char s_path[96];
 static long s_loaded_size, s_check_size, s_next_size;
+static time_t s_loaded_time, s_next_time;
+static char s_loaded_path[sizeof(s_path)];
 
 /* view: drawn (eases) and target */
 static float s_lat = 38.5f, s_lon = -96.0f, s_zoom = 1.0f;
@@ -89,6 +96,7 @@ static struct {
 } s_cover;
 static void fill_forget(void);
 
+static void rough_free(void);
 static void bundle_free(bundle_t *b)
 {
     heap_caps_free(b->reg); heap_caps_free(b->ring); heap_caps_free(b->pt);
@@ -293,18 +301,98 @@ static void shade_countries(bundle_t *b)
 static const char *TAG = "globe";
 static int64_t s_retry_us;
 
+/* The world this image carries, for a card without the file: the same outlines
+   as steps (bench/maps/pack_outlines.py). NULL where the image has none. */
+#if defined(ESP_PLATFORM) && defined(CONFIG_LS_BOARD_M5_COREP4X)
+extern const uint8_t coast_start[] asm("_binary_coast_lsp_start"), coast_end[] asm("_binary_coast_lsp_end");
+static const uint8_t *packed(size_t *n) { *n = (size_t)(coast_end - coast_start); return coast_start; }
+#elif !defined(ESP_PLATFORM)
+static const uint8_t *packed(size_t *n)
+{
+    static uint8_t *d;
+    static size_t len;
+    const char *path = getenv("LSSIM_COAST");
+    FILE *f = !d && path ? fopen(path, "rb") : NULL;
+    if (f) { d = malloc(512 * 1024); len = d ? fread(d, 1, 512 * 1024, f) : 0; fclose(f); }
+    *n = len;
+    return d;
+}
+#else
+static const uint8_t *packed(size_t *n) { *n = 0; return NULL; }
+#endif
+
+/* Steps back to an LSOUT1 file in PSRAM, so one parser checks both. */
+LS_COLD static uint8_t *unpack(const uint8_t *p, size_t n, size_t *size)
+{
+    if (!p || n < 20 || memcmp(p, "LSOUTP1", 8)) return NULL;
+    const uint8_t *const end = p + n;
+    const uint32_t nr = u32(p + 8), ng = u32(p + 12), np = u32(p + 16);
+    if (nr > 4096 || ng > 65536 || np > 400000) return NULL;
+    *size = 20 + (size_t)nr * 58 + (size_t)ng * 8 + (size_t)np * 4;
+    uint8_t *const d = ps(*size);
+    if (!d) return NULL;
+    memcpy(d, p, 20);
+    memcpy(d, "LSOUT1\0\0", 8);
+    p += 20;
+    uint8_t *q = d + 20;
+    uint32_t ring = 0, pt = 0;
+    for (uint32_t i = 0; i < nr; i++, q += 58) {
+        for (int k = 0; p < end && *p; k++, p++) if (k < 7) q[k] = *p;
+        if (end - p < 13) goto bad;
+        p++;
+        q[8] = *p++;
+        memcpy(q + 10, p, 8); p += 8;
+        memcpy(q + 18, &ring, 4);
+        memcpy(q + 22, p, 2);
+        ring += (uint32_t)(p[0] | p[1] << 8); p += 2;
+        for (int k = 0; p < end && *p; k++, p++) if (k < 31) q[26 + k] = *p;
+        if (p++ >= end) goto bad;
+    }
+    if (ring != ng || (size_t)(end - p) < 2 * (size_t)ng) goto bad;
+    const uint8_t *len = p;
+    p += 2 * ng;
+    uint8_t *xy = q + 8 * ng;
+    for (uint32_t i = 0; i < ng; i++, len += 2, q += 8) {
+        const uint32_t c = (uint32_t)(len[0] | len[1] << 8);
+        if (pt + c > np) goto bad;
+        memcpy(q, &pt, 4); memcpy(q + 4, &c, 4);
+        pt += c;
+        int32_t at[2] = { 0, 0 };
+        for (uint32_t k = 0; k < 2 * c; k++, xy += 2) {
+            uint32_t v = 0;
+            int sh = 0;
+            do {
+                if (p >= end || sh > 21) goto bad;
+                v |= (uint32_t)(*p & 127) << sh;
+                sh += 7;
+            } while (*p++ & 128);
+            at[k & 1] += (int32_t)(v >> 1) ^ -(int32_t)(v & 1);
+            const int16_t o = (int16_t)at[k & 1];
+            memcpy(xy, &o, 2);
+        }
+    }
+    if (pt == np) return d;
+bad:
+    heap_caps_free(d);
+    return NULL;
+}
+
 static void merc_table(void);
 static void load_work(void)
 {
     (void)atomic_load_explicit(&s_next_ready, memory_order_acquire);
     merc_table();
     struct stat st;
-    if (stat(s_path, &st) != 0) { atomic_store_explicit(&s_next_ready, 3, memory_order_release); return; }
-    if (s_check_shapes && st.st_size == s_check_size) { atomic_store_explicit(&s_next_ready, 4, memory_order_release); return; }
+    size_t pn;
+    const uint8_t *const own = packed(&pn);
+    const bool card = stat(s_path, &st) == 0;
+    if (!card && (s_check_shapes || !own)) { atomic_store_explicit(&s_next_ready, 3, memory_order_release); return; }
+    if (!card) st.st_size = 0;
+    if (s_check_shapes && st.st_size == s_check_size && st.st_mtime == s_loaded_time) { atomic_store_explicit(&s_next_ready, 4, memory_order_release); return; }
     bundle_t b = {0};
     bool ok = false;
     const char *why = "cannot open";
-    FILE *f = fopen(s_path, "rb");
+    FILE *f = card ? fopen(s_path, "rb") : NULL;
     if (f) {
         fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
         uint8_t *d = n > 0 && n < 4 * 1024 * 1024 ? ps((size_t)n) : NULL;
@@ -312,10 +400,21 @@ static void load_work(void)
         if (d && fread(d, 1, (size_t)n, f) == (size_t)n) {
             ok = parse(d, (size_t)n, &b);
             why = "not an LSOUT1 file";
-            if (ok) s_next_size = n;
+            if (ok) { s_next_size = n; s_next_time = st.st_mtime; }
         }
         heap_caps_free(d);
         fclose(f);
+    }
+    if (!ok && own && !s_check_shapes) {     /* the card's file, if any, is asked for again once its size changes */
+        bundle_free(&b);
+        memset(&b, 0, sizeof(b));
+        size_t un = 0;
+        uint8_t *d = unpack(own, pn, &un);
+        ok = d && parse(d, un, &b);
+        why = "the packed outlines do not open";
+        heap_caps_free(d);
+        s_next_size = st.st_size;
+        s_next_time = 0;
     }
     if (ok) {
         for (uint32_t i = 0; i < b.nreg; i++) {
@@ -338,19 +437,92 @@ static void load_work(void)
 }
 LS_COLD static void loader(void *arg) { (void)arg; load_work(); vTaskDeleteWithCaps(NULL); }
 
+/* A cold outline pack may take seconds to parse. Never queue the first
+   catalog picture behind it. Only a changed file needs a loader task. */
+void ls_globe_worker_step(void)
+{
+    int pending = -1;
+    if (!atomic_compare_exchange_strong(&s_next_ready, &pending, -2)) return;
+    struct stat st = {0};
+    size_t pn;
+    if (stat(s_path, &st) != 0 && (s_check_shapes || !packed(&pn))) atomic_store(&s_next_ready, 3);
+    else if (s_check_shapes && st.st_size == s_check_size && st.st_mtime == s_loaded_time)
+        atomic_store(&s_next_ready, 4);
+    else if (xTaskCreatePinnedToCoreWithCaps(loader, "globe_load", 6144, NULL, 2, NULL, tskNO_AFFINITY,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+        atomic_store(&s_next_ready, 2);
+}
+
 int ls_globe_state(void) { return s_state; }
 bool ls_globe_has_shapes(void) { return s_b.nreg > 0; }
+
+static uint32_t s_used_ms;           /* last drawn or asked; UI task */
+static TaskHandle_t s_ui;
+static atomic_bool s_asked;          /* another task needs the room */
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static atomic_uint s_away_ms;        /* until then they stay away; 0: they may come */
+static bool away(void)
+{
+    const uint32_t until = atomic_load(&s_away_ms);
+    return until && (int32_t)(until - now_ms()) > 0;
+}
+void ls_globe_away(unsigned ms) { atomic_store(&s_away_ms, ms ? (now_ms() + ms) | 1u : 0); }
+size_t ls_globe_bytes(void)
+{
+    if (s_b.nreg) return s_b.nreg * sizeof(*s_b.reg) + s_b.nring * sizeof(*s_b.ring) + LAND_W * LAND_H * sizeof(*s_b.land) +
+                         (size_t)s_b.npt * (4 * sizeof(int16_t) + sizeof(trig_t));
+    return atomic_load(&s_next_ready) != 0;
+}
+
+/* UI task. A load that is still running keeps its memory until it is done;
+   the result goes the same way if nobody has come for it by then. */
+LS_COLD static bool drop(void)
+{
+    const int ready = atomic_load_explicit(&s_next_ready, memory_order_acquire);
+    if (!s_b.nreg && ready != 1) return ready >= 0;
+    if (ready == 1) {
+        bundle_free(&s_next);
+        s_loading = false;
+        atomic_store_explicit(&s_next_ready, 0, memory_order_release);
+    }
+    bundle_free(&s_b);
+    s_loaded_size = 0; s_state = LS_GLOBE_LOADING;      /* what the next load says until it is back */
+    s_proj_ok = false; fill_forget(); s_gen++;
+    return ready >= 0;
+}
+void ls_globe_poll(bool keep)
+{
+    s_ui = xTaskGetCurrentTaskHandle();
+    if (keep) s_used_ms = now_ms();
+    if (away() || ls_keep_over(now_ms(), s_used_ms, atomic_load(&s_asked))) (void)drop();
+    atomic_store(&s_asked, false);
+}
+LS_COLD bool ls_globe_give_back(int wait_ms)
+{
+    if (!s_ui || xTaskGetCurrentTaskHandle() == s_ui) return drop();
+    atomic_store(&s_asked, true);
+    for (int t = 0; atomic_load(&s_asked); t += 10) {
+        if (t >= wait_ms) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return !ls_globe_has_shapes();
+}
 
 LS_COLD int ls_globe_load(const char *path)
 {
 #ifndef ESP_PLATFORM
     if (!path) path = getenv("LSSIM_OUTLINES");   /* lssim: the outlines from the host */
 #endif
+    s_used_ms = now_ms();
     const int ready = atomic_load_explicit(&s_next_ready, memory_order_acquire);
     if (ready > 0) {           /* consume the loader's complete result on the UI task */
         if (ready == 1) {
             bundle_free(&s_b); s_b = s_next; memset(&s_next, 0, sizeof(s_next));
+            rough_free();
             s_loaded_size = s_next_size;
+            s_loaded_time = s_next_time;
+            memcpy(s_loaded_path, s_path, sizeof(s_path));
             s_state = LS_GLOBE_READY; s_proj_ok = false; fill_forget(); s_gen++;
         } else if (ready == 2) {
             s_state = s_b.nreg ? LS_GLOBE_READY : LS_GLOBE_FAILED;
@@ -359,7 +531,7 @@ LS_COLD int ls_globe_load(const char *path)
         s_loading = false;
         atomic_store_explicit(&s_next_ready, 0, memory_order_release);
     }
-    if (s_loading) return s_state;
+    if (s_loading || away()) return s_state;
     /* Probe the card on the loader, at most once every two seconds. */
     static int64_t s_stat_us;
     const int64_t now = esp_timer_get_time();
@@ -367,7 +539,7 @@ LS_COLD int ls_globe_load(const char *path)
     if (s_stat_us && now - s_stat_us < 2000000) return s_state;
     s_stat_us = now;
     snprintf(s_path, sizeof(s_path), "%s", path ? path : LS_GLOBE_PATH);
-    s_check_shapes = s_b.nreg != 0; s_check_size = s_loaded_size;
+    s_check_shapes = s_b.nreg != 0 && !strcmp(s_loaded_path, s_path); s_check_size = s_loaded_size;
     s_loading = true;
     if (!s_b.nreg) s_state = LS_GLOBE_LOADING;
     atomic_store_explicit(&s_next_ready, -1, memory_order_release);
@@ -375,10 +547,7 @@ LS_COLD int ls_globe_load(const char *path)
     load_work();                  /* lssim: no tasks run, load in place */
     return ls_globe_load(path);
 #endif
-    if (xTaskCreatePinnedToCoreWithCaps(loader, "globe_load", 6144, NULL, 2, NULL, tskNO_AFFINITY,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
-    { ESP_LOGW(TAG, "no task for the loader"); s_loading = false; s_state = s_b.nreg ? LS_GLOBE_READY : LS_GLOBE_FAILED; s_retry_us = esp_timer_get_time() + 15000000;
-      atomic_store_explicit(&s_next_ready, 0, memory_order_release); }
+    if (!ls_map_worker_active()) ls_globe_worker_step();
     return s_state;
 }
 
@@ -417,7 +586,17 @@ bool ls_globe_moving(void)
 }
 /* Redo the fills from the top, still drawing the old ones meanwhile. */
 void ls_globe_refill(void) { s_fill_row = 0; s_gen++; }
-/* Forget them: they name regions of a bundle that is gone. */
+/* The boot splash's one degree world, for a globe with no outlines yet: a
+   continent a byte, held only until the outlines arrive. */
+static uint8_t *s_rough;
+static bool rough_ready(void)
+{
+    if (!s_rough && (s_rough = ps(LS_SPLASH_WORLD_W * LS_SPLASH_WORLD_H_))) ls_splash_world_unpack(s_rough);
+    return s_rough != NULL;
+}
+static void rough_free(void) { heap_caps_free(s_rough); s_rough = NULL; }
+
+/* Forget the fills: they name regions of a bundle that is gone. */
 static void fill_forget(void) { s_fill_row = 0; s_fill_valid = false; s_cover.h = 0; }
 
 /* One step of easing toward the target: a quarter of the way each frame,
@@ -587,6 +766,11 @@ static unsigned coverage_sample(const center_t *c, float x, float y, int selecte
     float lon = s_lon + atan2f(x, z * c->cl0 - y * c->sl0) * (180.0f / (float)M_PI);
     if (lon >= 180.0f) lon -= 360.0f;
     if (lon < -180.0f) lon += 360.0f;
+    if (!s_b.nreg) {
+        int row = (int)(90.0f - lat), col = (int)(lon + 180.0f);
+        if (row >= LS_SPLASH_WORLD_H_) row = LS_SPLASH_WORLD_H_ - 1;
+        return s_rough[row * LS_SPLASH_WORLD_W + (col < LS_SPLASH_WORLD_W ? col : 0)];
+    }
     if (s_b.land && !exact) {
         int row = (int)((lat + 90.0f) * 2.0f);
         if (row >= LAND_H) row = LAND_H - 1;
@@ -611,7 +795,7 @@ static void sample_coverage(tui_rect a, const center_t *c, int selected)
     }
     /* Close views are exact only once the globe is still: while it eases
        or is dragged, every frame draws the whole view from the samples. */
-    const bool exact = !s_b.land || (s_zoom >= 2.6f && !ls_globe_moving());
+    const bool exact = s_b.nreg && (!s_b.land || (s_zoom >= 2.6f && !ls_globe_moving()));
     const bool changed = s_cover.w != a.w || s_cover.h != a.h || s_cover.selected != selected;
     const bool moved = s_cover.lat != s_lat || s_cover.lon != s_lon || s_cover.zoom != s_zoom;
     if (changed || moved || s_cover.exact != exact) {
@@ -637,6 +821,10 @@ static uint8_t coverage_ink(unsigned sample, bool world)
 {
     const unsigned id = sample & ~EAST_ASIA;
     if (!id) return 0;
+    if (!s_b.nreg) {
+        static const uint8_t HUE[8] = { 0, TUI_GREEN, TUI_RED, TUI_MAGENTA, TUI_BLUE, TUI_YELLOW, TUI_CYAN, TUI_WHITE };
+        return HUE[id & 7];
+    }
     const region_t *r = &s_b.reg[id - 1];
     if (r->country) r = &s_b.reg[r->country - 1];
     uint8_t ink = r->ink;
@@ -660,7 +848,7 @@ static void draw_coverage(tui_surface *sf, tui_rect a, const center_t *c, ls_glo
         if (!r->level || !r->country) r->ink = fill ? fill(r->code, ctx) & 7 : TUI_WHITE;
         if (selected && !strcmp(r->code, selected)) pick = (int)i + 1;
     }
-    if (s_b.nreg && a.w * a.h <= MAX_CELLS) sample_coverage(a, c, pick);
+    if ((s_b.nreg || rough_ready()) && a.w * a.h <= MAX_CELLS) sample_coverage(a, c, pick);
 
     /* Use the globe's ink canvas for the limb, and land masks above it. */
     if (s_zoom < 1.5f && ls_ink_begin_braille(a)) {
@@ -725,8 +913,8 @@ void ls_globe_draw(tui_surface *sf, tui_rect a, ls_globe_fill_fn fill, void *ctx
     s_R = (r < rv ? r : rv) * 0.94f * s_zoom;
     s_cx = wd / 2.0f; s_cy = hd / 2.0f;
     const center_t c = center_now();
-    if (mode != LS_GLOBE_PACKS) {
-        draw_coverage(sf, a, &c, fill, ctx, selected, mode == LS_GLOBE_WORLD);
+    if (mode != LS_GLOBE_PACKS || !s_b.nreg) {
+        draw_coverage(sf, a, &c, fill, ctx, selected, mode == LS_GLOBE_WORLD || !s_b.nreg);
         return;
     }
     const bool admin = s_zoom >= 1.8f;
@@ -782,13 +970,15 @@ void ls_globe_draw(tui_surface *sf, tui_rect a, ls_globe_fill_fn fill, void *ctx
             if (project(&c, sinf(fl), cosf(fl), sinf(fo), cosf(fo), &x, &y)) ls_ink_dot((int)x, (int)y, LS_FAINT_FG, 1);
         }
     /* Fills: a dot texture in each region's colour, with denser selection. */
+    int asked = -1;                       /* neighbours are one region: ask for its colour once a run */
+    uint8_t hue = 0;
     if (s_cellreg && fill && a.w * a.h <= MAX_CELLS)
         for (int row = 0; row < (s_fill_valid ? a.h : s_fill_row) && row < a.h; row++)
             for (int col = 0; col < a.w; col++) {
                 const int reg = s_cellreg[row * a.w + col] - 1;
                 if (reg < 0) continue;
                 const region_t *rg = &s_b.reg[reg];
-                const uint8_t hue = fill(rg->code, ctx);
+                if (reg != asked) { hue = fill(rg->code, ctx); asked = reg; }
                 if (!hue) continue;
                 const bool sel = selected && !strcmp(selected, rg->code);
                 const uint8_t at = TUI_ATTR(sel ? TUI_WHITE | TUI_BRIGHT : hue | TUI_BRIGHT, TUI_BLACK);
@@ -836,6 +1026,7 @@ int ls_globe_hit(int col, int row, char code[8], float *plat, float *plon)
 
 bool ls_globe_region(const char *code, char *name, int cap, float *lat, float *lon)
 {
+    s_used_ms = now_ms();
     for (uint32_t i = 0; i < s_b.nreg; i++) {
         const region_t *r = &s_b.reg[i];
         if (strcmp(r->code, code)) continue;
@@ -875,7 +1066,7 @@ static float *s_merc;
 static void merc_table(void)
 {
     if (__atomic_load_n(&s_merc, __ATOMIC_ACQUIRE)) return;
-    float *t = heap_caps_malloc(MERC_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    float *t = ls_mem_plain(heap_caps_malloc(MERC_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!t) return;
     for (int i = 0; i < MERC_N; i++) t[i] = (float)(flat_merc((i - 9000) * 0.01) - 0.5);
     __atomic_store_n(&s_merc, t, __ATOMIC_RELEASE);
@@ -921,18 +1112,36 @@ static double flat_step(unsigned z)
            z <= 11 ? 0.2 : z <= 12 ? 0.1 : z <= 13 ? 0.05 : z <= 14 ? 0.02 : 0.01;
 }
 
-static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsigned z, ls_globe_fill_fn fill, void *ctx)
+/* The flat view is drawn from an app's draw() too, on what is left of the UI
+   task's 8 KB. Its lines, names and figures each take a frame of their own,
+   one after the other, and no figure goes through printf: a decimal there
+   costs 1.9 KB, and it ran past the end in an app (2026-12-24). */
+#define FLAT_PART static __attribute__((noinline))
+typedef struct { double la0, lo0, la1, lo1; } flat_box_t;   /* the view's corners */
+FLAT_PART void flat_box(const flat_view_t *v, flat_box_t *b)
 {
-    if (!ls_ink_begin_braille(a)) return;
+    const double wx0 = v->cwx - v->wd / 2.0 * v->sx, wx1 = v->cwx + v->wd / 2.0 * v->sx;
+    b->lo0 = wx0 / v->world * 360.0 - 180.0; b->lo1 = wx1 / v->world * 360.0 - 180.0;
+    const double my0 = (v->cwy - v->hd / 2.0 * v->sy) / v->world, my1 = (v->cwy + v->hd / 2.0 * v->sy) / v->world;
+    b->la0 = atan(sinh((0.5 - my1) * 2 * M_PI)) * 180.0 / M_PI; b->la1 = atan(sinh((0.5 - my0) * 2 * M_PI)) * 180.0 / M_PI;
+}
+/* "45N", "0.05W": what "%g%c" gives for a whole number of hundredths. */
+static void flat_figure(char t[12], double deg, char plus, char minus)
+{
+    unsigned n = (unsigned)(fabs(deg) * 100 + 0.5), k = 0, whole = n / 100;
+    char d[8]; int m = 0;
+    do d[m++] = (char)('0' + whole % 10); while ((whole /= 10) && m < 7);
+    while (m) t[k++] = d[--m];
+    if (n % 100) { t[k++] = '.'; t[k++] = (char)('0' + n / 10 % 10); if (n % 10) t[k++] = (char)('0' + n % 10); }
+    t[k++] = !n ? ' ' : deg > 0 ? plus : minus; t[k] = 0;
+}
+
+FLAT_PART void flat_lines(tui_surface *sf, tui_rect a, const flat_view_t *v, unsigned z, ls_globe_fill_fn fill, void *ctx)
+{
     /* the graticule, faint, every `step` degrees */
     const double step = flat_step(z);
-    double la0, lo0, la1, lo1;   /* the view's corners */
-    {
-        const double wx0 = v->cwx - v->wd / 2.0 * v->sx, wx1 = v->cwx + v->wd / 2.0 * v->sx;
-        lo0 = wx0 / v->world * 360.0 - 180.0; lo1 = wx1 / v->world * 360.0 - 180.0;
-        const double my0 = (v->cwy - v->hd / 2.0 * v->sy) / v->world, my1 = (v->cwy + v->hd / 2.0 * v->sy) / v->world;
-        la0 = atan(sinh((0.5 - my1) * 2 * M_PI)) * 180.0 / M_PI; la1 = atan(sinh((0.5 - my0) * 2 * M_PI)) * 180.0 / M_PI;
-    }
+    flat_box_t b; flat_box(v, &b);
+    const double la0 = b.la0, lo0 = b.lo0, la1 = b.la1, lo1 = b.lo1;
     const uint8_t grid = TUI_ATTR(TUI_BLUE, TUI_BLACK);
     for (double lo = floor(lo0 / step) * step; lo <= lo1 && lo - lo0 < 720; lo += step) {
         double x, y0, y1, d; flat_xy(v, la1 < 85 ? la1 : 85, lo, &x, &y0); flat_xy(v, la0 > -85 ? la0 : -85, lo, &d, &y1);
@@ -980,7 +1189,7 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
                 /* Every dot of a row is at one latitude: the region's edges
                    are crossed once a row, not once a dot. Per dot, a whole
                    state under a z8 view cost most of a 465 ms frame. */
-                static float xs[512];
+                static EXT_RAM_BSS_ATTR float xs[512];
                 for (int row = r0; row <= r1 && (r1 - r0) * (c1 - c0) < 4000; row++) {
                     if (row % 2) continue;
                     const double my = (v->cwy + ((row * 4 + 2) - v->hd / 2.0) * v->sy) / v->world;
@@ -1001,8 +1210,13 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
                 }
             }
         }
-    ls_ink_flush(sf, tui_rect_make(0, -1, 0, 0));
-    /* names: regions on the card always, countries while they are big enough */
+    ls_ink_flush_cache(sf);
+}
+
+/* names: regions on the card always, countries while they are big enough */
+FLAT_PART void flat_names(tui_surface *sf, tui_rect a, const flat_view_t *v, ls_globe_fill_fn fill, void *ctx)
+{
+    flat_fast_t ff; flat_fast(v, &ff);
     for (uint32_t i = 0; i < s_b.nreg; i++) {
         const region_t *r = &s_b.reg[i];
         const uint8_t f = fill && r->level == 1 ? fill(r->code, ctx) : 0;
@@ -1017,55 +1231,89 @@ static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsig
         if (row < a.y || row >= a.y + a.h || col < a.x || col + len > a.x + a.w) continue;
         tui_put_str(sf, a, col, row, name, f ? TUI_ATTR(TUI_BLACK, f | TUI_BRIGHT) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
     }
-    /* figures for the graticule on the left and top edges */
+}
+
+/* figures for the graticule on the left and top edges */
+FLAT_PART void flat_figures(tui_surface *sf, tui_rect a, const flat_view_t *v, unsigned z)
+{
+    const double step = flat_step(z);
+    flat_box_t b; flat_box(v, &b);
+    const double la0 = b.la0, lo0 = b.lo0, la1 = b.la1, lo1 = b.lo1;
     char t[12];
     for (double la = floor(la0 / step) * step; la <= la1; la += step) {
         if (la < -85 || la > 85) continue;
         double x, y; flat_xy(v, la, lo0, &x, &y);
-        snprintf(t, sizeof(t), "%g%c", fabs(la), la > 0 ? 'N' : la < 0 ? 'S' : ' ');
+        flat_figure(t, la, 'N', 'S');
         const int row = a.y + (int)y / 4;
         if (row > a.y && row < a.y + a.h - 1) tui_put_str(sf, a, a.x, row, t, LS_ATTR_FAINT);
     }
     for (double lo = floor(lo0 / step) * step; lo <= lo1 && lo - lo0 < 720; lo += step) {
         double x, y; flat_xy(v, la1, lo, &x, &y);
         double l = fmod(lo + 540.0, 360.0) - 180.0;
-        snprintf(t, sizeof(t), "%g%c", fabs(l), l > 0 ? 'E' : l < 0 ? 'W' : ' ');
+        flat_figure(t, l, 'E', 'W');
         const int col = a.x + (int)x / 2 + 1;
         if (col > a.x + 4 && col + (int)strlen(t) < a.x + a.w) tui_put_str(sf, a, col, a.y, t, LS_ATTR_FAINT);
     }
 }
 
-bool ls_globe_flat(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy,
-                   ls_globe_fill_fn fill, void *ctx)
+static void flat_render(tui_surface *sf, tui_rect a, const flat_view_t *v, unsigned z, ls_globe_fill_fn fill, void *ctx)
+{
+    if (!ls_ink_begin_braille(a)) return;
+    flat_lines(sf, a, v, z, fill, ctx);
+    flat_names(sf, a, v, fill, ctx);
+    flat_figures(sf, a, v, z);
+}
+
+void ls_globe_flat_release(void)
+{
+    ls_map_buffer_release(LS_MAP_OUTLINE);
+    s_flat = NULL;
+}
+
+static bool flat_cache(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy,
+                       ls_globe_fill_fn fill, void *ctx, const uint8_t *mask)
 {
     ls_globe_load(NULL);
     /* without outlines on the card the graticule alone still gives a way around */
     if (a.w < 8 || a.h < 4 || ppx < 1 || ppy < 1) return false;
     if (!s_flat || s_flat_w != a.w || s_flat_h != a.h) {
-        heap_caps_free(s_flat);
-        s_flat = heap_caps_malloc((size_t)a.w * a.h * sizeof(tui_cell), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        tui_cell *next = ls_map_buffer(LS_MAP_OUTLINE, (size_t)a.w * a.h * sizeof(tui_cell));
+        if (!next) return false;
+        ls_map_buffer_return(s_flat);
+        s_flat = next;
         s_flat_w = a.w; s_flat_h = a.h; s_flat_lat = 999;
-        if (!s_flat) return false;
     }
     a = tui_rect_intersect(a, tui_surface_rect(sf));
     if (a.w != s_flat_w || a.h != s_flat_h) return false;
     const bool same = s_flat_lat == lat && s_flat_lon == lon && s_flat_z == z && s_flat_ppx == ppx &&
                       s_flat_ppy == ppy && s_flat_gen == s_gen;
     if (!same) {
-        for (int r = 0; r < a.h; r++)
-            for (int c = 0; c < a.w; c++) sf->back[(a.y + r) * sf->w + a.x + c] = (tui_cell){ ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK) };
+        for (int i = 0; i < a.h * a.w; i++) s_flat[i] = (tui_cell){ ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK) };
+        tui_surface cache = { .w = a.w, .h = a.h, .back = s_flat };
         const double world = 256.0 * ldexp(1.0, (int)z);
         const flat_view_t v = { (lon + 180.0) / 360.0 * world, flat_merc(lat) * world, world,
                                 ppx / 2.0, ppy / 4.0, a.w * 2, a.h * 4 };
         const int64_t t0 = esp_timer_get_time();
-        flat_render(sf, a, &v, z, fill, ctx);
+        flat_render(&cache, tui_surface_rect(&cache), &v, z, fill, ctx);
         const int64_t ms = (esp_timer_get_time() - t0) / 1000;
         if (ms >= 50) ESP_LOGW(TAG, "outlines took %lld ms at z%u", (long long)ms, z);
-        for (int r = 0; r < a.h; r++) memcpy(&s_flat[r * a.w], &sf->back[(a.y + r) * sf->w + a.x], (size_t)a.w * sizeof(tui_cell));
         s_flat_lat = lat; s_flat_lon = lon; s_flat_z = z; s_flat_ppx = ppx; s_flat_ppy = ppy; s_flat_gen = s_gen;
-    } else
-        for (int r = 0; r < a.h; r++) memcpy(&sf->back[(a.y + r) * sf->w + a.x], &s_flat[r * a.w], (size_t)a.w * sizeof(tui_cell));
+    }
+    for (int r = 0; r < a.h; r++) {
+        tui_cell *out = sf->back + (a.y + r) * sf->w + a.x;
+        if (!mask) memcpy(out, &s_flat[r * a.w], (size_t)a.w * sizeof(tui_cell));
+        else for (int c = 0; c < a.w; c++) {
+            const int i = r * a.w + c;
+            if (mask[i >> 3] & (1u << (i & 7))) out[c] = s_flat[i];
+        }
+    }
     return true;
+}
+
+bool ls_globe_flat(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy,
+                   ls_globe_fill_fn fill, void *ctx)
+{
+    return flat_cache(sf, a, lat, lon, z, ppx, ppy, fill, ctx, NULL);
 }
 
 /* ls_globe_flat for the outlines under a moving map: a full draw costs
@@ -1074,8 +1322,8 @@ bool ls_globe_flat(tui_surface *sf, tui_rect a, double lat, double lon, unsigned
    every click behind it. While the view keeps changing, the last outlines are
    moved by whole cells to follow a pan (a zoom gets none for the moment); a
    view still for 250 ms is drawn properly, once. */
-bool ls_globe_flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy, bool full_ok,
-                        ls_globe_fill_fn fill, void *ctx)
+static bool flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy, bool full_ok,
+                      ls_globe_fill_fn fill, void *ctx, const uint8_t *mask)
 {
     static double req_lat = 999, req_lon;
     static unsigned req_z;
@@ -1086,26 +1334,40 @@ bool ls_globe_flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, uns
     const bool cached = s_flat && s_flat_w == a.w && s_flat_h == a.h && c.w == a.w && c.h == a.h && s_flat_lat != 999 &&
                         s_flat_ppx == ppx && s_flat_ppy == ppy && s_flat_gen == s_gen;
     const bool same = cached && s_flat_lat == lat && s_flat_lon == lon && s_flat_z == z;
-    if (same || (full_ok && now - req_us >= 250000)) return ls_globe_flat(sf, a, lat, lon, z, ppx, ppy, fill, ctx);
+    if (same || (full_ok && now - req_us >= 250000)) return flat_cache(sf, a, lat, lon, z, ppx, ppy, fill, ctx, mask);
     if (!cached || s_flat_z != z) return false;
     const double world = 256.0 * ldexp(1.0, (int)z);
-    const int dc = (int)llround(((lon - s_flat_lon) / 360.0 * world) / ppx);
+    const int dc = (int)llround((remainder(lon - s_flat_lon, 360.0) / 360.0 * world) / ppx);
     const int dr = (int)llround(((flat_merc(lat) - flat_merc(s_flat_lat)) * world) / ppy);
     const tui_cell blank = { ' ', TUI_ATTR(TUI_WHITE, TUI_BLACK) };
     for (int r = 0; r < a.h; r++) {
         tui_cell *out = &sf->back[(a.y + r) * sf->w + a.x];
         const int sr = r + dr;
-        if (sr < 0 || sr >= a.h) { for (int col = 0; col < a.w; col++) out[col] = blank; continue; }
         for (int col = 0; col < a.w; col++) {
+            const int i = r * a.w + col;
+            if (mask && !(mask[i >> 3] & (1u << (i & 7)))) continue;
             const int sc = col + dc;
-            out[col] = sc >= 0 && sc < a.w ? s_flat[sr * a.w + sc] : blank;
+            out[col] = sr >= 0 && sr < a.h && sc >= 0 && sc < a.w ? s_flat[sr * a.w + sc] : blank;
         }
     }
     return true;
 }
 
+bool ls_globe_flat_lazy(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy, bool full_ok,
+                        ls_globe_fill_fn fill, void *ctx)
+{
+    return flat_lazy(sf, a, lat, lon, z, ppx, ppy, full_ok, fill, ctx, NULL);
+}
+
+bool ls_globe_flat_under(tui_surface *sf, tui_rect a, double lat, double lon, unsigned z, double ppx, double ppy,
+                         ls_globe_fill_fn fill, void *ctx, const uint8_t *mask)
+{
+    return flat_lazy(sf, a, lat, lon, z, ppx, ppy, true, fill, ctx, mask);
+}
+
 bool ls_globe_at(double lat, double lon, unsigned level, char code[8])
 {
+    s_used_ms = now_ms();
     for(uint32_t i=0;i<s_b.nreg;i++) {
         const region_t *r=&s_b.reg[i];
         if(r->level==level && in_region(r,(float)lat,(float)lon)) {

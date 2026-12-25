@@ -24,6 +24,7 @@
          record. Test options stay set for later runs.
    Defaults: in 162.550 (NOAA weather may be relayed, 97.113), out 910.000,
    0 dBm, 30 s (test: 3 s). */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 #include "lr_wf_session.h"
 
@@ -379,8 +380,8 @@ static void xp_task(void *arg)
     xp_t *x = arg;
     lev_t *a = x->lev;
     fe_t *fe = fe_new();
-    int16_t *raw = heap_caps_malloc(CH * 4, PS);
-    float *z = heap_caps_malloc((CH + 2) * 2 * sizeof(float), PS);
+    int16_t *raw = ls_mem_plain(heap_caps_malloc(CH * 4, PS));
+    float *z = ls_mem_plain(heap_caps_malloc((CH + 2) * 2 * sizeof(float), PS));
     int8_t *q = heap_caps_malloc((CH + 4) * 2, PS);
     const char *call = lrb_gw_call();
     x->err = (!fe || !raw || !z || !q) ? -4 : 0;
@@ -558,7 +559,7 @@ static float out_of_band_db(fftw_t *w, const float *z, size_t n)
 static void dump_wf(const char *tag, fftw_t *w, const float *z, size_t n)
 {
     const size_t rows = n / 1024;
-    float *db = heap_caps_malloc(rows * 128 * sizeof(float), PS);
+    float *db = ls_mem_plain(heap_caps_malloc(rows * 128 * sizeof(float), PS));
     uint8_t *u = heap_caps_malloc(rows * 128, PS);
     if (!db || !u) { free(db); free(u); return; }
     float p[128], top = -1e9f;
@@ -628,7 +629,7 @@ static int xp_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool in
     a_stop(r, &st);
     const unsigned nraw = atomic_load(&r->wr);
     fe = fe_new();
-    rec = heap_caps_malloc((nraw + 2) * 2 * sizeof(float), PS);   /* halved or not (rate 125000) */
+    rec = ls_mem_plain(heap_caps_malloc((nraw + 2) * 2 * sizeof(float), PS));   /* halved or not (rate 125000) */
     if (!fe || !rec) { printf("lrb xp test: out of memory\n"); goto out; }
     const size_t nrec = fe_run(fe, r->raw, nraw, rec);
     free(fe); fe = NULL;
@@ -704,14 +705,14 @@ static int xp_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool in
     if (berr || nraw2 < A_RATE) goto out;
     /* 4: A's record of B through the same front end */
     fe = fe_new();
-    rx = heap_caps_malloc((nraw2 + 2) * 2 * sizeof(float), PS);
-    txf = heap_caps_malloc(ntx * 2 * sizeof(float), PS);
+    rx = ls_mem_plain(heap_caps_malloc((nraw2 + 2) * 2 * sizeof(float), PS));
+    txf = ls_mem_plain(heap_caps_malloc(ntx * 2 * sizeof(float), PS));
     if (!fe || !rx || !txf) { printf("lrb xp test: out of memory\n"); goto out; }
     const size_t nrx = fe_run(fe, r->raw, nraw2, rx);
     /* B's splatter needs A's record before the low-pass: shifted only, 125k, bins of 977 Hz */
     float raw_oob = -99;
     fw = heap_caps_malloc(sizeof(fftw_t), PS);
-    float *zz = heap_caps_malloc(384 * sizeof(float), PS);
+    float *zz = ls_mem_plain(heap_caps_malloc(384 * sizeof(float), PS));
     if (fw && zz) {
         fftw_init(fw);
         float *p = zz + 256;
@@ -753,8 +754,8 @@ static int xp_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool in
         }
     }
     /* 5: line up by instantaneous frequency (12500/s), B's offset from the mean difference */
-    ft = heap_caps_malloc((ntx / 5 + 1) * sizeof(float), PS);
-    fr = heap_caps_malloc((nrx / 5 + 1) * sizeof(float), PS);
+    ft = ls_mem_plain(heap_caps_malloc((ntx / 5 + 1) * sizeof(float), PS));
+    fr = ls_mem_plain(heap_caps_malloc((nrx / 5 + 1) * sizeof(float), PS));
     if (!ft || !fr) { printf("lrb xp test: out of memory\n"); goto out; }
     const size_t nft = ifreq5(txf, ntx, ft), nfr = ifreq5(rx, nrx, fr);
     const size_t s0 = 2500;
@@ -821,7 +822,7 @@ static int xp_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool in
     long lag = 5 * (L_best - (long)s0);
     {
         const size_t n0 = 5 * s0, nn = ((size_t)RATE / 4 < ntx - n0 ? (size_t)RATE / 4 : ntx - n0) & ~7u, nb = nn / 8;
-        float *pb = heap_caps_malloc(nb * 2 * sizeof(float), PS);
+        float *pb = ls_mem_plain(heap_caps_malloc(nb * 2 * sizeof(float), PS));
         if (!pb) { printf("lrb xp test: out of memory\n"); goto out; }
         double best = -1;
         long lb = lag;
@@ -862,16 +863,16 @@ static int xp_test(uint32_t in_hz, uint32_t out_hz, float secs, int dbm, bool in
     size_t nw = 0;
     while ((nw + 1) * WN <= ntx && (long)((nw + 1) * WN) + lag <= (long)nrx) nw++;
     if (lag < 0 || nw < 50) { printf("lrb xp test: overlap too short (lag %ld)\n", lag); goto out; }
-    snr = heap_caps_malloc(nw * sizeof(float), PS);
-    ph = heap_caps_malloc(nw * sizeof(float), PS);
-    srt = heap_caps_malloc(nw * sizeof(float), PS);
-    fhz = heap_caps_malloc(nw * sizeof(float), PS);
-    ftm = heap_caps_malloc(nw * sizeof(float), PS);
+    snr = ls_mem_plain(heap_caps_malloc(nw * sizeof(float), PS));
+    ph = ls_mem_plain(heap_caps_malloc(nw * sizeof(float), PS));
+    srt = ls_mem_plain(heap_caps_malloc(nw * sizeof(float), PS));
+    fhz = ls_mem_plain(heap_caps_malloc(nw * sizeof(float), PS));
+    ftm = ls_mem_plain(heap_caps_malloc(nw * sizeof(float), PS));
     if (!snr || !ph || !srt || !fhz || !ftm) { printf("lrb xp test: out of memory\n"); goto out; }
     double f0 = 0, f1 = 0;   /* B's extra offset (Hz) = f0 + f1 t, over the base dw */
     unsigned seams = 0, slips = 0;
     long slip_pairs = 0;
-    float *tw = heap_caps_malloc(2 * WN * sizeof(float), PS);
+    float *tw = ls_mem_plain(heap_caps_malloc(2 * WN * sizeof(float), PS));
     if (!tw) { printf("lrb xp test: out of memory\n"); goto out; }
     for (int pass = 0; pass < 2; pass++) {
         /* B's stream pauses at its run seams and comes back late: each window takes the

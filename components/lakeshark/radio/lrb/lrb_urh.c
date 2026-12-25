@@ -17,6 +17,7 @@
    `lrb urh test` makes it a two-radio check: radio A (LakeShark's main
    LR2021) sends one known FSK packet at 915 MHz, -9 dBm, while B listens,
    and the measured values are compared with what was sent. */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 
 #include <math.h>
@@ -286,10 +287,10 @@ static int analyze(urh_res_t *r)
     if (bytes > URH_RING - 4096) bytes = URH_RING - 4096;
     const int n = (int)(bytes / 2);
     if (n < 256) return -1;
-    float *pw = heap_caps_malloc((size_t)n * sizeof(float) * 3, MALLOC_CAP_SPIRAM);
+    float *pw = ls_mem_plain(heap_caps_malloc((size_t)n * sizeof(float) * 3, MALLOC_CAP_SPIRAM));
     if (!pw) return -2;
     float *fq = pw + n, *tmp = fq + n;
-    float *iq = heap_caps_malloc((size_t)n * 2 * sizeof(float), MALLOC_CAP_SPIRAM);
+    float *iq = ls_mem_plain(heap_caps_malloc((size_t)n * 2 * sizeof(float), MALLOC_CAP_SPIRAM));
     if (!iq) { heap_caps_free(pw); return -2; }
     double mi = 0, mq = 0;
     for (int i = 0; i < 2 * n; i++) {
@@ -434,7 +435,7 @@ static int analyze(urh_res_t *r)
         int k3 = 0;
         for (int i = 1; i + 1 < m; i++)
             if (!isnan(fq[i - 1]) && !isnan(fq[i]) && !isnan(fq[i + 1])) f3[k3++] = (fq[i - 1] + fq[i] + fq[i + 1]) / 3.0f;
-        float *t3 = heap_caps_malloc((size_t)m * sizeof(float), MALLOC_CAP_SPIRAM);
+        float *t3 = ls_mem_plain(heap_caps_malloc((size_t)m * sizeof(float), MALLOC_CAP_SPIRAM));
         if (t3 && k2 > 64 && k3 > 64) {
             const bool up = np > 3 * nn, down = nn > 3 * np;
             float med = pct(sl, k2, up ? 0.6f : 0.4f, t3);
@@ -470,7 +471,7 @@ static int analyze(urh_res_t *r)
     static const int DECIM[] = { 1, 4, 16 };
     int nr = 0, bestL = 3, bestD = 1;
     float best_t = 0;
-    float *fqd = r->ook ? NULL : heap_caps_malloc((size_t)(m / 4 + 2) * sizeof(float), MALLOC_CAP_SPIRAM);
+    float *fqd = r->ook ? NULL : ls_mem_plain(heap_caps_malloc((size_t)(m / 4 + 2) * sizeof(float), MALLOC_CAP_SPIRAM));
     for (unsigned di = 0; di < (r->ook || !fqd ? 1u : sizeof(DECIM) / sizeof(DECIM[0])); di++) {
         const int D = DECIM[di];
         const float *src = fq;

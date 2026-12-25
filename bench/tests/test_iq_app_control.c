@@ -152,10 +152,10 @@ LS_CASE(preserves_fast_and_ordinary_retune_flags)
     ls_iq_control_t control = {0};
     ls_iq_control_request_t request;
 
-    ls_iq_control_request_tune(&control, 154785000, false);
+    ls_iq_control_request_tune(&control, 155000000, false);
     LS_CHECK(ls_iq_control_take(&control, &request));
     LS_EQ_UINT(request.flags, LS_IQ_CONTROL_TUNE);
-    LS_EQ_UINT(request.center_hz, 154785000);
+    LS_EQ_UINT(request.center_hz, 155000000);
     LS_CHECK(!request.fast_retune);
 
     ls_iq_control_request_tune(&control, 155250000, true);

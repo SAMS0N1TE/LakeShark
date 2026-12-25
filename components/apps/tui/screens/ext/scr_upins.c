@@ -12,15 +12,20 @@
 #include "../../ls_options.h"
 #include "../../ls_lap_pins.h"
 #include "../../../../app-sdk/include/lakeshark_app.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #include "ls_board.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "esp_timer.h"
+#include "esp_attr.h"
+#include "../../ls_calls.h"
 
 #if defined(LS_BOARD_PINS_RUNTIME) && LS_BOARD_PINS_RUNTIME
 #define WIRING 1
+#include "ls_pins.h"
 extern const ls_tui_screen_t ls_scr_pins;
 #else
 #define WIRING 0
@@ -33,6 +38,7 @@ static char s_typed[4];
 static char s_msg[96];
 static uint8_t s_msg_attr;
 static tui_rect __attribute__((unused)) s_tabs;
+static int __attribute__((unused)) s_tab_x;     /* a square face: where the second tab begins */
 static tui_rect s_cards, s_minus, s_plus;
 /* what was drawn where, for taps: the role cards and the header's pins */
 static struct { int16_t y, h; int8_t role; } s_card[4];
@@ -46,6 +52,13 @@ static int s_nhist, s_mv, s_mv_lo, s_mv_hi;
 static int64_t s_next_us;
 static uint8_t s_found[16];
 static int s_nfound;
+static bool s_blink;
+/* WATCH: every pin the board leaves free, read at once. A bit a sample,
+   newest last: was it seen high, was it seen low; both is a line at work. */
+static bool s_watch;
+EXT_RAM_BSS_ATTR static struct { uint64_t hi, lo; uint32_t edges; int64_t us; uint8_t v; } s_w[LS_UPIN_GPIO_MAX + 1];
+static int s_moved = -1;
+static int64_t s_watch_next;
 
 enum { G_I2C, G_UART, G_SPI, G_BTN, G_OUT, G_PWM, G_ADC };
 static int group_of(int r)
@@ -79,6 +92,8 @@ static bool dirty(void) { return memcmp(&s_stage, ls_upin_live(), sizeof(s_stage
 static void test_stop(void)
 {
     if (s_test_g >= 0) ls_upin_test_end();
+    if (s_watch) ls_upin_test_end();
+    s_watch = s_blink = false;
     s_test_g = -1;
     s_test_out = -1;
     s_pad = -1;
@@ -97,8 +112,15 @@ static void enter(void)
            status row; a "pins.txt left out:" prefix pushed the reason off it */
         snprintf(t, sizeof(t), "%.*s", (int)strcspn(e, "\n"), e);
         say(t, TUI_RED | TUI_BRIGHT);
-    } else
-        say("Arrows pick, 0-9 types a pin, N none, T tests.", LS_DIM_FG);
+    } else if (ls_tui_is_square()) {
+        s_msg[0] = 0;
+    } else {
+        char t[48];
+        int n = 0;
+        for (int r = 0; r < LS_UPIN_ROLES; r++) n += s_stage.g[r] >= 0;
+        snprintf(t, sizeof(t), "%d of %d roles have a pin", n, (int)LS_UPIN_ROLES);
+        say(t, n ? TUI_GREEN | TUI_BRIGHT : LS_DIM_FG);
+    }
 #if WIRING
     if (s_page && ls_scr_pins.enter) ls_scr_pins.enter();
 #endif
@@ -166,18 +188,18 @@ static void test_start(void)
     if (k == LS_UPK_OUT || k == LS_UPK_TX || k == LS_UPK_PWM) {
         rc = s_pad = ls_upin_test_level(g, 0, 0);
         s_test_out = 0;
-        say("Output test: SPACE toggles the pin, T stops.", TUI_GREEN | TUI_BRIGHT);
+        say("Driving the pin.", TUI_GREEN | TUI_BRIGHT);
     } else if (k == LS_UPK_SDA || k == LS_UPK_SCL) {
         const int sda = s_stage.g[LS_UP_I2C_SDA], scl = s_stage.g[LS_UP_I2C_SCL];
         if (sda < 0 || scl < 0) { s_test_g = -1; say("Map both i2c2.sda and i2c2.scl to scan.", TUI_YELLOW | TUI_BRIGHT); return; }
         rc = s_nfound = ls_upin_test_i2c_scan(sda, scl, s_found, (int)sizeof(s_found));
-        say("I2C scan done: SPACE scans again.", TUI_CYAN | TUI_BRIGHT);
+        say("Scanned the bus.", TUI_CYAN | TUI_BRIGHT);
     } else if (k == LS_UPK_ADC && ls_upin_test_adc(g) == LAP_PIN_ENOTSUP) {
         s_test_g = -1;
         say("This image has no ADC driver (no room): adc roles can be mapped, not read.", TUI_YELLOW | TUI_BRIGHT);
         return;
     } else
-        say(k == LS_UPK_ADC ? "Reading the ADC: T stops." : "Reading the pin: SPACE changes the pull, T stops.",
+        say(k == LS_UPK_ADC ? "Reading the ADC." : "Reading the pin.",
             TUI_GREEN | TUI_BRIGHT);
     if (rc < 0) {
         s_test_g = -1;
@@ -201,13 +223,59 @@ static void test_space(void)
     }
 }
 
+/* Every free pin with its pull-up on, 16 quick looks each 50 ms: a wire
+   touched to ground, a button, a line with data on it all show themselves,
+   and the pin they are on says so. Never an output, never a pin the board
+   keeps. */
+static void watch_start(void)
+{
+    test_stop();
+    memset(s_w, 0, sizeof(s_w));
+    s_moved = -1;
+    s_watch_next = 0;
+    s_watch = true;
+}
+
+static void watch_sample(void)
+{
+    const int64_t now = esp_timer_get_time();
+    if (!s_watch || now < s_watch_next) return;
+    s_watch_next = now + 50000;
+    int8_t pins[LS_UPIN_GPIO_MAX + 1];
+    const int n = ls_upin_header_pins(pins, (int)sizeof(pins));
+    for (int i = 0; i < n; i++) {
+        const int g = pins[i];
+        if (ls_upin_blocked(g, LS_UP_BTN1)) continue;
+        bool hi = false, lo = false;
+        const bool first = !(s_w[g].hi | s_w[g].lo);
+        for (int k = 0; k < 16; k++) {
+            const int v = ls_upin_test_level(g, -1, LAP_PIN_PULLUP);
+            if (v < 0) {
+                test_stop();
+                say(v == LAP_PIN_EBUSY ? "An app holds the pins." : "The pins said no.", TUI_RED | TUI_BRIGHT);
+                return;
+            }
+            if (!first || k) if (v != s_w[g].v) { s_w[g].edges++; s_w[g].us = now; s_moved = g; }
+            s_w[g].v = (uint8_t)v;
+            if (v) hi = true; else lo = true;
+        }
+        s_w[g].hi = s_w[g].hi << 1 | hi;
+        s_w[g].lo = s_w[g].lo << 1 | lo;
+    }
+}
+
 /* One reading every 50 ms while it is on: the trace is what the pin did. */
 static void test_sample(void)
 {
+    const int64_t now = esp_timer_get_time();
+    if (s_blink && s_test_out >= 0 && now >= s_next_us) {
+        s_next_us = now + 500000;
+        s_test_out = !s_test_out;
+        s_pad = ls_upin_test_level(s_test_g, s_test_out, 0);
+    }
     if (s_test_g < 0 || s_test_out >= 0) return;
     const ls_upin_kind_t k = ls_upin_kind(s_sel);
     if (k == LS_UPK_SDA || k == LS_UPK_SCL) return;
-    const int64_t now = esp_timer_get_time();
     if (now < s_next_us) return;
     s_next_us = now + 50000;
     if (k == LS_UPK_ADC) {
@@ -228,7 +296,7 @@ static void test_sample(void)
 /* ------------------------------------------------------------- options -- */
 
 static void opt_undo(const ls_opt_t *o) { (void)o; test_stop(); s_stage = *ls_upin_live(); say("Back to the card's map.", LS_DIM_FG); }
-static void opt_clear(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_clear(&s_stage); say("Every role unmapped: S to save.", TUI_YELLOW | TUI_BRIGHT); }
+static void opt_clear(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_clear(&s_stage); say(LS_KEYS("Every role unmapped: S to save.", "Every role unmapped: SAVE keeps it."), TUI_YELLOW | TUI_BRIGHT); }
 static void opt_reload(const ls_opt_t *o) { (void)o; test_stop(); ls_upin_load(); enter(); }
 static int pull_get(const ls_opt_t *o) { (void)o; return s_pull; }
 static void pull_set(const ls_opt_t *o, int v) { (void)o; s_pull = v; s_nhist = 0; }
@@ -251,7 +319,7 @@ static const ls_opt_ctx_t CTX = { .name = "PINS", .job = -1, .radio = LS_RSEL_NO
 static ls_btn_t s_btn[4];
 static void buttons(void)
 {
-    s_btn[0] = (ls_btn_t){ .label = "BACK", .value = "HOME", .key = 'b' };
+    s_btn[0] = (ls_btn_t){ .label = "WATCH", .value = s_watch ? "STOP" : "ALL PINS", .key = 'v', .on = s_watch };
     s_btn[1] = (ls_btn_t){ .label = "SAVE", .value = dirty() ? "CHANGED" : "ON CARD", .key = 's', .on = dirty() };
     s_btn[2] = (ls_btn_t){ .label = "TEST", .value = s_test_g >= 0 ? "STOP" : "THIS PIN", .key = 't', .on = s_test_g >= 0 };
     s_btn[3] = ls_opt_button(&CTX);
@@ -260,7 +328,7 @@ static void buttons(void)
 static bool activate(int i)
 {
     switch (i) {
-    case 0: test_stop(); ls_tui_screen_show(0); return true;
+    case 0: if (s_watch) test_stop(); else watch_start(); return true;
     case 1: save(); return true;
     case 2: if (s_test_g >= 0) { test_stop(); say("Test stopped, pin put back.", LS_DIM_FG); } else test_start(); return true;
     case 3: ls_opt_open(&CTX); return true;
@@ -303,6 +371,10 @@ static void draw_parts(tui_surface *sf, tui_rect r)
 }
 
 /* What the role is for, under its name. */
+static const char *const BRIEF[] = {
+    [LS_UPK_SDA] = "bus 2, data", [LS_UPK_SCL] = "bus 2, clock", [LS_UPK_RX] = "serial in", [LS_UPK_TX] = "serial out",
+    [LS_UPK_OUT] = "output", [LS_UPK_IN] = "to ground", [LS_UPK_PWM] = "servo, dim", [LS_UPK_ADC] = "0-3.3 V in",
+};
 static const char *const KIND[] = {
     [LS_UPK_SDA] = "I2C bus 2, data", [LS_UPK_SCL] = "I2C bus 2, clock",
     [LS_UPK_RX] = "serial in (their TX)", [LS_UPK_TX] = "serial out (their RX)",
@@ -352,7 +424,7 @@ static void draw_cards(tui_surface *sf, tui_rect r)
         const int mid = y + (ch >= 3 ? ch - 2 : ch - 1) / 2;
         tui_put_str(sf, text, r.x + 1, y, sel ? ">" : " ", TUI_ATTR(TUI_WHITE | TUI_BRIGHT, bg));
         tui_put_str(sf, text, r.x + 3, y, ls_upin_name(i), TUI_ATTR(sel ? TUI_WHITE | TUI_BRIGHT : hue, bg));
-        if (ch >= 3) tui_put_str(sf, text, r.x + 3, y + 1, KIND[ls_upin_kind(i)], TUI_ATTR(sel ? TUI_WHITE : LS_DIM_FG, bg));
+        if (ch >= 3) tui_put_str(sf, text, r.x + 3, y + 1, ls_fit(text.w - 3, KIND[ls_upin_kind(i)], BRIEF[ls_upin_kind(i)]), TUI_ATTR(sel ? TUI_WHITE : LS_DIM_FG, bg));
         tui_put_str(sf, text, ch >= 2 ? r.x + 3 : r.x + 13, ch >= 2 ? y + ch - 1 : y, st, ls_ink_hue(TUI_ATTR(sa, bg)));
         /* the pin, in a chip the role's colour; red when it cannot be */
         if (sel && s_typed[0]) snprintf(v, sizeof(v), "%s_", s_typed);
@@ -383,6 +455,22 @@ static void draw_cards(tui_surface *sf, tui_rect r)
    mapped pin wears its role's chip in the role's colour, a pin the board
    keeps wears a red chip with the reason, a free one says so. The
    selected role's pin is marked, the pin under test has a live lead. */
+/* A pin's last seconds along its row: '-' high, '_' low, '|' where it
+   changed, 'X' while it was both. */
+static void draw_trace(tui_surface *sf, tui_rect cell, int x, int y, int w, int g)
+{
+    if (w > 64) { x += w - 64; w = 64; }
+    for (int i = 0; i < w; i++) {
+        const int age = w - 1 - i;
+        const bool h = s_w[g].hi >> age & 1, l = s_w[g].lo >> age & 1;
+        if (!h && !l) continue;
+        const bool ph = age < 63 ? s_w[g].hi >> (age + 1) & 1 : h, pl = age < 63 ? s_w[g].lo >> (age + 1) & 1 : l;
+        const bool turn = !(h && l) && (ph || pl) && (h != ph || l != pl) && !(ph && pl);
+        tui_put_char(sf, cell, x + i, y, h && l ? 'X' : turn ? '|' : h ? '-' : '_',
+                     ls_ink_hue(TUI_ATTR(h && l ? TUI_MAGENTA | TUI_BRIGHT : turn ? TUI_WHITE | TUI_BRIGHT : h ? TUI_GREEN : TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
+    }
+}
+
 static void draw_header(tui_surface *sf, tui_rect r)
 {
     int8_t pins[LS_UPIN_GPIO_MAX + 1];
@@ -446,32 +534,103 @@ static void draw_header(tui_surface *sf, tui_rect r)
             if (body) tui_put_str(sf, cell, cx + (int)strlen(t) + 1, y, GROUP[group_of(who)], TUI_ATTR(hue_of(who), TUI_BLACK));
         } else if (own) {
             /* "boot strap, blocks flashing": the chip says what, the rest why */
-            const size_t head = strcspn(own, ",:");
+            size_t head = strcspn(own, ",:");
+            if ((int)head + 2 > x + cw - cx) {       /* a narrow cell keeps a whole word */
+                if (!strncmp(own, "keyboard", 8)) { own = "keys"; head = 4; }
+                else head = strcspn(own, " ,:");
+            }
             snprintf(t, sizeof(t), " %.*s ", (int)(head < 12 ? head : 12), own);
             tui_put_str(sf, cell, cx, y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_RED));
             if (body && own[head]) tui_put_str(sf, cell, cx + (int)strlen(t) + 1, y, own + head + 2, TUI_ATTR(TUI_RED, TUI_BLACK));
-        } else
-            tui_put_str(sf, cell, cx, y, body ? "free: tap to use" : "free", LS_ATTR_DIM);
+        } else if (!s_watch)
+            tui_put_str(sf, cell, cx, y, "free", LS_ATTR_DIM);
+        if (s_watch && !ls_upin_blocked(g, LS_UP_BTN1)) {
+            const bool now = g == s_moved && esp_timer_get_time() - s_w[g].us < 1500000;
+            if (now) { snprintf(t, sizeof(t), "%2d", g); tui_put_str(sf, cell, cx - 3, y, t, TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT)); }
+            const int tx = cx + (who >= 0 ? (int)strlen(ls_upin_name(who)) + 3 : 0), tw = x + cw - tx - 7;
+            if (tw > 4) draw_trace(sf, cell, tx, y, tw, g);
+            snprintf(t, sizeof(t), s_w[g].edges < 100000 ? "%5u" : "%4uk", (unsigned)(s_w[g].edges < 100000 ? s_w[g].edges : s_w[g].edges / 1000));
+            tui_put_str(sf, cell, x + cw - 6, y, t, s_w[g].edges ? ls_ink_hue(TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)) : LS_ATTR_FAINT);
+        }
         y += per;
         in_col++;
     }
     if (body && y < r.y + r.h) tui_put_str(sf, r, r.x + 2, y++, "'----'", housing);
-    /* what the marks mean, where there is room for it */
-    if (body && y + 3 <= r.y + r.h) {
-        y = r.y + r.h - 2;
-        tui_put_str(sf, r, r.x + 1, y, "()", TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, r.x + 4, y, "free", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x + 10, y, "><", TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, r.x + 13, y, "kept by board", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x + 28, y, "~~~", TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, r.x + 32, y, "under test", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x + 1, y + 1, ">", TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-        tui_put_str(sf, r, r.x + 3, y + 1, "the selected role's pin; tap a pin to give it", LS_ATTR_DIM);
+}
+
+/* What usually answers at an I2C address, for a scan. */
+static const char *i2c_name(int a)
+{
+    static const struct { uint8_t a; const char *n; } T[] = {
+        { 0x0D, "QMC5883 compass" }, { 0x1E, "HMC5883 compass" }, { 0x20, "PCF8574 / MCP23017 pins" }, { 0x23, "BH1750 light" },
+        { 0x27, "LCD backpack" }, { 0x29, "VL53L0X distance" }, { 0x38, "AHT20 humidity" }, { 0x39, "TSL2561 / APDS9960 light" },
+        { 0x3C, "SSD1306 OLED" }, { 0x3D, "SSD1306 OLED" }, { 0x40, "INA219 current / HTU21" }, { 0x44, "SHT3x humidity" },
+        { 0x48, "ADS1115 ADC / TMP102" }, { 0x50, "EEPROM" }, { 0x53, "ADXL345 motion" }, { 0x57, "MAX30102 pulse / EEPROM" },
+        { 0x58, "SGP30 air" }, { 0x5A, "MLX90614 heat / CCS811" }, { 0x60, "Si5351 clock / ATECC" }, { 0x62, "SCD41 CO2" },
+        { 0x68, "MPU6050 motion / DS3231 clock" }, { 0x69, "MPU6050 motion" }, { 0x6A, "LSM6DS motion" }, { 0x70, "TCA9548 switch" },
+        { 0x76, "BME280 weather" }, { 0x77, "BME280 / BMP weather" } };
+    for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (T[i].a == a) return T[i].n;
+    return "";
+}
+
+/* The keys a running test has, along the bottom of its panel. */
+static const char *const TEST_OUT[] = { "HIGH", "LOW", "BLINK" };
+static int test_keys(void)
+{
+    const ls_upin_kind_t k = ls_upin_kind(s_sel);
+    return s_test_g < 0 || k == LS_UPK_ADC ? 0 : s_test_out >= 0 ? 3 : k == LS_UPK_SDA || k == LS_UPK_SCL ? 1 : 3;
+}
+static void test_key(int i)
+{
+    if (i < 0 || i >= test_keys()) return;
+    if (s_test_out >= 0) {
+        s_blink = i == 2;
+        s_next_us = 0;
+        if (!s_blink) s_pad = ls_upin_test_level(s_test_g, s_test_out = i == 0, 0);
+    } else if (test_keys() == 1) test_space();
+    else { s_pull = i; s_nhist = 0; }
+}
+
+/* WATCH's panel: the pin that moved last, big. */
+static void draw_watch(tui_surface *sf, tui_rect r)
+{
+    char t[48];
+    if (s_moved < 0) {
+        tui_put_str(sf, r, r.x + 1, r.y, "nothing has moved", LS_ATTR_DIM);
+        return;
     }
+    const int64_t ago = esp_timer_get_time() - s_w[s_moved].us;
+    const uint8_t hue = ago < 1500000 ? TUI_YELLOW : TUI_WHITE;
+    int x = r.x + 2;
+    snprintf(t, sizeof(t), "GPIO %d", s_moved);
+    if (r.h >= 3) x = ls_calls_big_text(sf, r, x, r.y, t, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK))) + 2;
+    else { tui_put_str(sf, r, x, r.y, t, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK))); x += (int)strlen(t) + 2; }
+    const bool both = (s_w[s_moved].hi & 15) && (s_w[s_moved].lo & 15);
+    tui_put_str(sf, r, x, r.y, both ? "at work" : s_w[s_moved].v ? "HIGH" : "LOW, to ground", ls_ink_hue(TUI_ATTR(both ? TUI_MAGENTA | TUI_BRIGHT : s_w[s_moved].v ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
+    if (ago < 1500000) snprintf(t, sizeof(t), "%s%u edges", r.x + r.w - x < 16 ? "" : "now, ", (unsigned)s_w[s_moved].edges);
+    else snprintf(t, sizeof(t), "%d s ago, %u edges", (int)(ago / 1000000), (unsigned)s_w[s_moved].edges);
+    if (r.h > 1) tui_put_str(sf, r, x, r.y + 1, t, LS_ATTR_DIM);
+    const int who = owner_of(s_moved);
+    if (r.h > 2) tui_put_str(sf, r, x, r.y + 2, who >= 0 ? ls_upin_name(who) : "no role", who >= 0 ? TUI_ATTR(hue_of(who), TUI_BLACK) : LS_ATTR_FAINT);
 }
 
 static void draw_test(tui_surface *sf, tui_rect r)
 {
+    if (s_watch) { draw_watch(sf, r); return; }
+    const int nk = test_keys();
+    if (nk && r.h >= 4) {
+        const int kh = r.h >= 6 ? 3 : 2;
+        const bool out = s_test_out >= 0;
+        ls_btn_t b[3];
+        uint8_t hues[3] = { TUI_GREEN, TUI_CYAN, TUI_YELLOW };
+        for (int i = 0; i < nk; i++) {
+            static const char *const PK[] = { "NO PULL", "PULL UP", "PULL DOWN" };
+            b[i] = (ls_btn_t){ .label = nk == 1 ? "SCAN AGAIN" : out ? TEST_OUT[i] : PK[i],
+                               .on = nk > 1 && (out ? (s_blink ? i == 2 : i == !s_test_out) : i == s_pull) };
+        }
+        ls_btn_bar_grid_slot(sf, tui_rect_make(r.x, r.y + r.h - kh, r.w, kh), b, nk, -1, LS_BTN_SLOT_WATERFALL, 1, hues);
+        r.h -= kh;
+    }
     char t[96], why[64];
     const int g = s_stage.g[s_sel];
     const uint8_t hue = hue_of(s_sel);
@@ -484,7 +643,14 @@ static void draw_test(tui_surface *sf, tui_rect r)
           ls_ink_hue(TUI_ATTR(g < 0 ? LS_DIM_FG : strncmp(t, "GPIO", 4) ? TUI_RED | TUI_BRIGHT : hue, TUI_BLACK)));
     if (y >= r.h) return;
     if (s_test_g < 0) {
-        ls_kv(sf, r, y, "TEST", g >= 0 ? "T works this pin for real" : "map a pin first", TUI_ATTR(LS_DIM_FG, TUI_BLACK));
+        /* the pins this role could be on */
+        int8_t pins[LS_UPIN_GPIO_MAX + 1];
+        const int np = ls_upin_header_pins(pins, (int)sizeof(pins));
+        int n = 0;
+        t[0] = 0;
+        for (int i = 0; i < np && n < (int)sizeof(t) - 4; i++)
+            if (pins[i] != g && owner_of(pins[i]) < 0 && !ls_upin_blocked(pins[i], s_sel)) n += snprintf(t + n, sizeof(t) - n, "%d ", pins[i]);
+        ls_kv(sf, r, y, "COULD USE", n ? t : "no pin left", TUI_ATTR(n ? TUI_WHITE | TUI_BRIGHT : TUI_YELLOW, TUI_BLACK));
         return;
     }
     const ls_upin_kind_t k = ls_upin_kind(s_sel);
@@ -499,12 +665,17 @@ static void draw_test(tui_surface *sf, tui_rect r)
         if (y < r.h) ls_kv(sf, r, y++, "PAD READS", t,
                            ls_ink_hue(TUI_ATTR(s_pad >= 0 && s_pad != s_test_out ? TUI_RED | TUI_BRIGHT
                                                 : s_pad ? TUI_GREEN | TUI_BRIGHT : TUI_CYAN, TUI_BLACK)));
-        if (y < r.h) ls_kv(sf, r, y, "KEY", "SPACE toggles", TUI_ATTR(LS_DIM_FG, TUI_BLACK));
     } else if (k == LS_UPK_SDA || k == LS_UPK_SCL) {
         int n = 0;
         n += snprintf(t, sizeof(t), s_nfound < 0 ? "scan failed" : s_nfound ? "" : "nothing answered");
         for (int i = 0; i < s_nfound && n < (int)sizeof(t) - 6; i++) n += snprintf(t + n, sizeof(t) - n, "%02X ", s_found[i]);
-        ls_kv(sf, r, y, "ANSWERED", t, ls_ink_hue(TUI_ATTR(s_nfound > 0 ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW, TUI_BLACK)));
+        ls_kv(sf, r, y++, "ANSWERED", t, ls_ink_hue(TUI_ATTR(s_nfound > 0 ? TUI_GREEN | TUI_BRIGHT : TUI_YELLOW, TUI_BLACK)));
+        for (int i = 0; i < s_nfound && y < r.h; i++) {
+            if (!i2c_name(s_found[i])[0]) continue;
+            snprintf(t, sizeof(t), "%02X", s_found[i]);
+            tui_put_str(sf, r, r.x + 1, r.y + y, t, ls_ink_hue(TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK)));
+            tui_put_str(sf, r, r.x + 5, r.y + y++, i2c_name(s_found[i]), TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        }
     } else if (k == LS_UPK_ADC) {
         snprintf(t, sizeof(t), "%4d mV  lo %d  hi %d", s_mv, s_mv_lo > s_mv_hi ? 0 : s_mv_lo, s_mv_hi < 0 ? 0 : s_mv_hi);
         ls_kv(sf, r, y++, "ADC", t, ls_ink_hue(TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK)));
@@ -545,6 +716,7 @@ static void draw_roles(tui_surface *sf, tui_rect area)
         ls_tui_status_set(s_msg[0] ? s_msg : "Add-on roles by header pin; SAVE writes pins.txt", NULL);
     }
     test_sample();
+    watch_sample();
     /* Portrait: roles, the header drawing, the test, top to bottom.
        Landscape: roles over the test on the left, the header on the right. */
     const bool wide = body.w >= 90;
@@ -553,7 +725,9 @@ static void draw_roles(tui_surface *sf, tui_rect area)
         left.w = body.w * 46 / 100;
         right.x += left.w; right.w -= left.w;
     }
-    const int want = wide ? 18 : 20;        /* parts, and four 3-row cards in portrait */
+    int in_part = 0;
+    for (int i = 0; i < LS_UPIN_ROLES; i++) in_part += group_of(i) == group_of(s_sel);
+    const int all = wide ? 18 : 20, want = 7 + in_part * 3 < all ? 7 + in_part * 3 : all;   /* the parts, and a card a role */
     const int roles_h = left.h < want + 6 ? left.h - 6 : want;
     const tui_rect roles = tui_rect_make(left.x, left.y, left.w, roles_h);
     const tui_rect in = panel(sf, roles, "01 / ROLES", TUI_CYAN | TUI_BRIGHT);
@@ -566,17 +740,217 @@ static void draw_roles(tui_surface *sf, tui_rect area)
         test = tui_rect_make(left.x, roles.y + roles.h, left.w, left.h - roles.h);
         map = right;
     } else {
-        const int test_h = body.h - roles_h >= 30 ? 8 : 6;
+        const int test_h = body.h - roles_h >= 30 ? 9 : 6;
         test = tui_rect_make(body.x, body.y + body.h - test_h, body.w, test_h);
         map = tui_rect_make(body.x, roles.y + roles.h, body.w, test.y - roles.y - roles.h);
     }
     draw_header(sf, panel(sf, map, "02 / HEADER", TUI_BLUE | TUI_BRIGHT));
-    draw_test(sf, panel(sf, test, "03 / LIVE TEST", TUI_GREEN | TUI_BRIGHT));
+    draw_test(sf, panel(sf, test, s_watch ? "03 / LAST TO MOVE" : "03 / LIVE TEST", TUI_GREEN | TUI_BRIGHT));
     if (!desk) {
         tui_fill(sf, msg, ' ', LS_ATTR_DIM);
         ls_safe_line(sf, msg, msg.y, s_msg, s_msg_attr ? s_msg_attr : LS_ATTR_DIM);
     }
     ls_btn_bar_raised_row(sf, bar, s_btn, nb, -1);
+}
+
+/* ------------------------------------------------------ a square face -- */
+
+/* The parts with how many of their roles have a pin, the open part's roles
+   as cards, and under them only the pins the chosen role may have. A test
+   takes the pins' place while it runs. */
+static tui_rect s_sq_part, s_sq_card[4], s_sq_foot[2];
+static sq_grid_t s_sq_grid;
+EXT_RAM_BSS_ATTR static sq_pin_t s_sq_pin[LS_UPIN_GPIO_MAX + 2];
+
+static int part_len(int p)
+{
+    int n = 0;
+    for (int i = 0; i < LS_UPIN_ROLES; i++) n += group_of(i) == p;
+    return n;
+}
+static void sq_test(tui_surface *sf, tui_rect r)
+{
+    const ls_upin_kind_t k = ls_upin_kind(s_sel);
+    char t[64];
+    const int mid = r.y + r.h / 2;
+    if (s_test_out >= 0) {
+        const bool fought = s_pad >= 0 && s_pad != s_test_out;
+        tui_put_str(sf, r, r.x + 1, mid - 2, "driving", SQ_INK(TUI_WHITE));
+        tui_put_str(sf, r, r.x + 14, mid - 2, s_test_out ? "HIGH  3.3 V" : "LOW   0 V", SQ_BRIGHT(s_test_out ? TUI_GREEN : TUI_CYAN));
+        tui_put_str(sf, r, r.x + 1, mid, "pin reads", SQ_INK(TUI_WHITE));
+        snprintf(t, sizeof(t), "%s%s", s_pad < 0 ? "?" : s_pad ? "HIGH" : "LOW", fought ? "  something holds it" : "");
+        tui_put_str(sf, r, r.x + 14, mid, t, SQ_BRIGHT(fought ? TUI_RED : s_pad ? TUI_GREEN : TUI_CYAN));
+    } else if (k == LS_UPK_SDA || k == LS_UPK_SCL) {
+        if (s_nfound <= 0) { tui_put_str(sf, r, r.x + 1, mid - 1, s_nfound < 0 ? "The scan failed" : "Nothing answered", SQ_BRIGHT(TUI_YELLOW)); return; }
+        snprintf(t, sizeof(t), "%d answered", s_nfound);
+        tui_put_str(sf, r, r.x + 1, r.y + 1, t, SQ_BRIGHT(TUI_GREEN));
+        const int step = s_nfound * 2 <= r.h - 2 ? 2 : 1;
+        for (int i = 0; i < s_nfound && i < 16 && 3 + i * step < r.h; i++) {
+            snprintf(t, sizeof(t), "0x%02X", s_found[i]);
+            tui_put_str(sf, r, r.x + 1, r.y + 3 + i * step, t, SQ_BRIGHT(TUI_CYAN));
+            tui_put_str(sf, r, r.x + 7, r.y + 3 + i * step, i2c_name(s_found[i]), SQ_INK(TUI_WHITE));
+        }
+    } else if (k == LS_UPK_ADC) {
+        snprintf(t, sizeof(t), "%d.%03d V", s_mv / 1000, s_mv % 1000);
+        tui_put_str(sf, r, r.x + 1, mid - 2, t, SQ_BRIGHT(TUI_WHITE));
+        if (s_mv_hi >= 0) {
+            snprintf(t, sizeof(t), "low %d.%03d   high %d.%03d", s_mv_lo / 1000, s_mv_lo % 1000, s_mv_hi / 1000, s_mv_hi % 1000);
+            tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), mid - 2, t, SQ_INK(TUI_CYAN));
+        }
+        ls_meter_ascii(sf, r, r.x + 1, mid, r.w - 2, (float)s_mv / 3300.0f, TUI_GREEN | TUI_BRIGHT);
+    } else {
+        /* what the pin did, one reading every 50 ms, newest right */
+        const bool hi = s_nhist && (s_hist & 1);
+        tui_put_str(sf, r, r.x + 1, r.y, !s_nhist ? "..." : hi ? "HIGH" : "LOW", SQ_BRIGHT(hi ? TUI_GREEN : TUI_CYAN));
+        const tui_rect g = tui_rect_make(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        const int w = g.w * 2, h = g.h * 4 - 1;
+        int was = -1;
+        for (int x = w - 1; x >= 0; x--) {
+            const int age = (w - 1 - x) * 64 / w;
+            if (age >= s_nhist) break;
+            const int v = (int)((s_hist >> age) & 1), y = v ? 0 : h;
+            if (was >= 0 && was != y) sq_stem(sf, g, x, was, y, SQ_INK(TUI_WHITE));
+            sq_dot(sf, g, x, y, SQ_BRIGHT(v ? TUI_GREEN : TUI_CYAN));
+            was = y;
+        }
+    }
+}
+/* Two columns, a pin a row: its number, its last seconds, how often it moved. */
+static void sq_watch(tui_surface *sf, tui_rect r)
+{
+    int8_t pins[LS_UPIN_GPIO_MAX + 1], use[LS_UPIN_GPIO_MAX + 1];
+    const int all = ls_upin_header_pins(pins, (int)sizeof(pins));
+    int n = 0;
+    for (int i = 0; i < all; i++) if (!ls_upin_blocked(pins[i], LS_UP_BTN1)) use[n++] = pins[i];
+    const int cols = n > r.h ? 2 : 1, rows = (n + cols - 1) / cols, cw = r.w / cols, step = rows * 2 <= r.h ? 2 : 1;
+    const int64_t now = esp_timer_get_time();
+    for (int i = 0; i < n; i++) {
+        const int g = use[i], x = r.x + i / rows * cw, y = r.y + i % rows * step, who = owner_of(g);
+        const tui_rect cell = tui_rect_make(x, y, cw - 1, 1);
+        const bool lit = g == s_moved && now - s_w[g].us < 1500000;
+        char t[12];
+        snprintf(t, sizeof(t), " %2d ", g);
+        tui_put_str(sf, cell, x, y, t, lit ? TUI_ATTR(TUI_BLACK, TUI_YELLOW | TUI_BRIGHT) : SQ_BRIGHT(who >= 0 ? hue_of(who) & 7 : TUI_WHITE));
+        draw_trace(sf, cell, x + 5, y, cw - 11, g);
+        snprintf(t, sizeof(t), s_w[g].edges < 10000 ? "%4u" : "%3uk", (unsigned)(s_w[g].edges < 10000 ? s_w[g].edges : s_w[g].edges / 1000));
+        tui_put_str(sf, cell, x + cw - 5, y, t, s_w[g].edges ? SQ_BRIGHT(TUI_YELLOW) : SQ_INK(TUI_WHITE));
+    }
+}
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    static const ls_btn_t DECK[] = {
+        { .label = "UNDO", .value = "edits" }, { .label = "RELOAD", .value = "card" }, { .label = "CLEAR", .value = "all roles" },
+        { .label = "WATCH", .value = "every pin" },
+    };
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y, a.w, 0), DECK, 4, -1);
+    test_sample();
+    watch_sample();
+    const int cur = group_of(s_sel), n = part_len(cur), first = first_of(cur);
+    char t[64], v[12];
+
+    s_sq_part = tui_rect_make(a.x + 1, a.y, 42, 4);
+    for (int p = 0; p < 7; p++) {
+        int m = 0;
+        for (int i = 0; i < LS_UPIN_ROLES; i++) m += group_of(i) == p && s_stage.g[i] >= 0;
+        snprintf(v, sizeof(v), "%d/%d", m, part_len(p));
+        sq_key(sf, a, tui_rect_make(s_sq_part.x + p * 6, a.y, 6, 4), GROUP[p], v, GHUE[p], p == cur);
+    }
+
+    int y = a.y + 4;
+    for (int i = 0; i < 4; i++) {
+        s_sq_card[i] = tui_rect_make(0, 0, 0, 0);
+        if (i >= n) continue;
+        const int r = first + i, g = s_stage.g[r];
+        s_sq_card[i] = tui_rect_make(a.x + 1 + i % 2 * ((a.w - 1) / 2), y + i / 2 * 4, (a.w - 1) / 2 - 1, 4);
+        const bool bad = g >= 0 && !ls_upin_check(&s_stage, r, g, NULL, 0), changed = g != ls_upin_live()->g[r];
+        snprintf(v, sizeof(v), g < 0 ? "no pin" : changed ? "G%d *" : "G%d", g);
+        sq_pin_card(sf, a, s_sq_card[i], ls_upin_name(r), v, BRIEF[ls_upin_kind(r)], hue_of(r) & 7,
+                    bad ? TUI_RED : changed ? TUI_YELLOW : g < 0 ? TUI_WHITE : TUI_GREEN, r == s_sel);
+    }
+    y += (n + 1) / 2 * 4;
+
+    const int foot = a.y + a.h - 4;
+    const uint8_t hue = hue_of(s_sel) & 7;
+    const tui_rect body = tui_rect_make(a.x + 1, y + 1, a.w - 1, foot - y - 1);
+    int np = 0;
+    if (s_test_g < 0) {
+        s_sq_pin[np++] = (sq_pin_t){ LS_UPIN_NONE, TUI_WHITE, "none" };
+        int8_t pins[LS_UPIN_GPIO_MAX + 1];
+        const int all = ls_upin_header_pins(pins, (int)sizeof(pins));
+        for (int i = 0; i < all; i++) {
+            if (ls_upin_blocked(pins[i], s_sel)) continue;
+#if WIRING
+            /* the board's own lines, but for the I2C pair any part may share */
+            if (ls_pin_board_own(pins[i]) && pins[i] != LS_BOARD_I2C_SDA_GPIO && pins[i] != LS_BOARD_I2C_SCL_GPIO) continue;
+#endif
+            const int who = owner_of(pins[i]);
+            sq_pin_t *c = &s_sq_pin[np++];
+            *c = (sq_pin_t){ pins[i], who >= 0 ? hue_of(who) & 7 : TUI_WHITE, "" };
+            if (who >= 0) { const char *nm = ls_upin_name(who), *dot = strchr(nm, '.'); snprintf(c->mark, sizeof(c->mark), "%.4s", dot ? dot + 1 : nm); }
+        }
+    }
+    tui_fill(sf, tui_rect_make(a.x, y, a.w, 1), ' ', SQ_INK(TUI_WHITE));
+    if (s_msg[0]) tui_put_str(sf, a, a.x + 2, y, s_msg, s_msg_attr);
+    else if (s_watch) { snprintf(t, sizeof(t), s_moved < 0 ? "none has moved" : "last GPIO%d", s_moved); sq_rule(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), y, "EVERY FREE PIN", t, TUI_YELLOW); }
+    else if (s_test_g >= 0) { snprintf(t, sizeof(t), "GPIO%d now", s_test_g); sq_rule(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), y, t, KIND[ls_upin_kind(s_sel)], TUI_GREEN); }
+    else { snprintf(t, sizeof(t), "Pins for %s", ls_upin_name(s_sel)); snprintf(v, sizeof(v), "%d", np - 1); sq_rule(sf, tui_rect_make(a.x + 1, y, a.w - 2, 1), y, t, v, hue); }
+    if (s_watch) { sq_watch(sf, body); s_sq_grid.cw = 0; }
+    else if (s_test_g >= 0) { s_sq_grid.cw = 0; sq_test(sf, body); }
+    else s_sq_grid = sq_pins(sf, body, s_sq_pin, np, s_stage.g[s_sel], hue, false);
+
+    s_sq_foot[0] = tui_rect_make(a.x + 1, foot, 25, 4);
+    s_sq_foot[1] = tui_rect_make(a.x + 27, foot, a.w - 28, 4);
+    const ls_upin_kind_t k = ls_upin_kind(s_sel);
+    if (s_watch) {
+        sq_key(sf, a, s_sq_foot[0], "STOP", "watching", TUI_YELLOW, true);
+        sq_key(sf, a, s_sq_foot[1], "FROM ZERO", "", TUI_CYAN, false);
+        return;
+    }
+    if (s_test_g >= 0) {
+        const bool bus = k == LS_UPK_SDA || k == LS_UPK_SCL;      /* a scan is over as soon as it ran */
+        sq_key(sf, a, s_sq_foot[0], bus ? "PINS" : "STOP", bus ? "choose again" : "test", bus ? TUI_GREEN : TUI_YELLOW, !bus);
+        if (s_test_out >= 0) sq_key(sf, a, s_sq_foot[1], "FLIP", s_test_out ? "to LOW" : "to HIGH", TUI_CYAN, false);
+        else if (bus) sq_key(sf, a, s_sq_foot[1], "SCAN", "again", TUI_CYAN, false);
+        else if (k == LS_UPK_ADC) sq_key(sf, a, s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, false);
+        else sq_key(sf, a, s_sq_foot[1], "PULL", PULLS[s_pull], TUI_CYAN, false);
+        return;
+    }
+    if (s_stage.g[s_sel] >= 0) snprintf(t, sizeof(t), "GPIO%d", s_stage.g[s_sel]);
+    else snprintf(t, sizeof(t), "no pin yet");
+    sq_key(sf, a, s_sq_foot[0], k == LS_UPK_SDA || k == LS_UPK_SCL ? "SCAN THE BUS" : "TEST", t, s_stage.g[s_sel] >= 0 ? TUI_CYAN : TUI_WHITE, false);
+    sq_key(sf, a, s_sq_foot[1], "SAVE", dirty() ? "changed" : "saved", dirty() ? TUI_GREEN : TUI_WHITE, dirty());
+}
+static void part(int p);
+static void pick(int g);
+static bool sq_touch(int x, int y)
+{
+    const int b = ls_btn_hit(x, y);
+    if (b == 0) { opt_undo(NULL); return true; }
+    if (b == 1) { opt_reload(NULL); return true; }
+    if (b == 2) { opt_clear(NULL); return true; }
+    if (b == 3) { watch_start(); if (s_watch) s_msg[0] = 0; return true; }
+    const bool said = s_msg[0];
+    s_msg[0] = 0;
+    if (tui_rect_contains(s_sq_part, x, y)) { part((x - s_sq_part.x) / 6); return true; }
+    const int first = first_of(group_of(s_sel));
+    for (int i = 0; i < 4; i++)
+        if (tui_rect_contains(s_sq_card[i], x, y)) { if (first + i != s_sel) { test_stop(); s_sel = first + i; } return true; }
+    const int c = sq_pins_hit(&s_sq_grid, x, y);
+    if (c == 0) { test_stop(); s_stage.g[s_sel] = LS_UPIN_NONE; return true; }
+    if (c > 0) { pick(s_sq_pin[c].g); if (s_stage.g[s_sel] == s_sq_pin[c].g) s_msg[0] = 0; return true; }
+    if (s_watch && tui_rect_contains(s_sq_foot[0], x, y)) { test_stop(); return true; }
+    if (s_watch && tui_rect_contains(s_sq_foot[1], x, y)) { watch_start(); return true; }
+    if (tui_rect_contains(s_sq_foot[0], x, y)) {
+        if (s_test_g >= 0) test_stop();
+        else { test_start(); if (s_test_g >= 0) s_msg[0] = 0; }
+        return true;
+    }
+    if (tui_rect_contains(s_sq_foot[1], x, y)) {
+        if (s_test_g >= 0 && ls_upin_kind(s_sel) != LS_UPK_ADC) test_space();
+        else if (dirty()) { save(); if ((s_msg_attr & 7) == TUI_GREEN) s_msg[0] = 0; }
+        return true;
+    }
+    return said;
 }
 
 static void draw(tui_surface *sf, tui_rect area)
@@ -590,9 +964,17 @@ static void draw(tui_surface *sf, tui_rect area)
     tui_put_str(sf, s_tabs, area.x + 12, area.y, s_page ? "[ WIRING ]" : "  WIRING  ",
                 ls_ink_hue(TUI_ATTR(s_page ? TUI_GREEN | TUI_BRIGHT : LS_DIM_FG, TUI_BLACK)));
     tui_put_str(sf, s_tabs, area.x + 24, area.y, "W switches", LS_ATTR_FAINT);
+    if (ls_tui_is_square()) {
+        tui_fill(sf, s_tabs, ' ', SQ_INK(TUI_WHITE));
+        tui_rect hit[2];
+        sq_tabs(sf, area, (const char *const[2]){"ROLES", "WIRING"}, 2, s_page ? 1 : 0, NULL, hit);
+        s_tab_x = hit[1].x;
+        area.y += 2; area.h -= 2;
+    }
     area.y++; area.h--;
     if (s_page) { ls_scr_pins.draw(sf, area); return; }
 #endif
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
     draw_roles(sf, area);
 }
 
@@ -677,14 +1059,21 @@ static bool key(ls_tk_t k, char ch)
 static bool touch(int col, int row)
 {
 #if WIRING
+    if (ls_tui_is_square() && row >= s_tabs.y && row < s_tabs.y + 3) {
+        if ((col >= s_tab_x) != (s_page != 0)) page_flip();
+        return true;
+    }
     if (row == s_tabs.y && col >= s_tabs.x && col < s_tabs.x + 22) {
         if ((col >= s_tabs.x + 12) != (s_page != 0)) page_flip();
         return true;
     }
     if (s_page) return ls_scr_pins.touch(col, row);
 #endif
+    if (ls_tui_is_square()) return sq_touch(col, row);
     const int b = ls_btn_hit(col, row);
     if (b >= 0) return activate(b);
+    const int tk = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
+    if (tk >= 0 && test_keys()) { test_key(tk); return true; }
     const int p = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
     if (p >= 0) { part(p); return true; }
     if (col >= s_cards.x && col < s_cards.x + s_cards.w)
@@ -705,8 +1094,26 @@ static bool touch(int col, int row)
     return false;
 }
 
+/* Sideways: the next part, and past the last one the board's own wiring. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (!dx) return false;
+#if WIRING
+    if (s_page) {
+        if (!ls_scr_pins.swipe(dx, dy, col, row) && dx > 0) page_flip();
+        return true;
+    }
+#endif
+    (void)dy; (void)col; (void)row;
+    s_msg[0] = 0;
+    const int p = group_of(s_sel) + (dx < 0 ? 1 : -1);
+    if (p >= 0 && p < 7) part(p);
+    else if (p == 7 && WIRING) page_flip();
+    return true;
+}
+
 const ls_tui_screen_t ls_scr_upins = {
-    .name = "PINS", .hint = "arrows role/pin  tab part  0-9 GPIO  n none  s save  t test  o options",
-    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
+    .name = "PINS", .hint = "arrows role/pin  tab part  0-9 GPIO  n none  s save  t test  v watch  o options",
+    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch, .swipe = swipe,
     .diff_switch = true,
 };

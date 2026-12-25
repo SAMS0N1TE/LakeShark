@@ -1,8 +1,10 @@
 #include "ls_xlate.h"
 #include "xlate/mt_xlate_api.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 
 #ifdef ESP_PLATFORM
@@ -63,6 +65,7 @@ static void bind_locked(const mt_xlate_api_t *a)
 #include "ls_task_reap.h"
 static atomic_int s_loading;
 static uint32_t s_retry_ms;
+static uint32_t s_used_ms;
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void load_task(void *arg)
 {
@@ -86,8 +89,10 @@ static void load_task(void *arg)
 }
 static const mt_xlate_api_t *api(void)
 {
-    if (s_api)
-        return s_api;
+    const mt_xlate_api_t *have = s_api;
+    s_used_ms = now_ms();
+    if (have)
+        return have;
     if (s_retry_ms && (int32_t)(now_ms() - s_retry_ms) < 0)
         return NULL;
     int idle = 0;
@@ -117,6 +122,62 @@ static const mt_xlate_api_t *api(void)
 #endif
 
 int lap_xlate_ready(void) { return api() ? 1 : 0; }
+
+static volatile unsigned s_want, s_missing;
+static void load_card(void)
+{
+    static const char *const AT[] = { "/sdcard/meshtastic/lang/%s.bin", "/sdcard/meshtastic/lang-%s.bin" };
+    while (s_want) {
+        int l = MT_LANG_FIRST_CARD;
+        while (l < MT_LANG_COUNT && !(s_want & MT_LANG_BIT(l))) l++;
+        if (l == MT_LANG_COUNT) { s_want = 0; break; }
+        bool got = false;
+        for (unsigned k = 0; k < 2 && !got; k++) {
+            char path[64];
+            snprintf(path, sizeof(path), AT[k], mt_lang_code((mt_lang_t)l));
+            FILE *f = fopen(path, "rb");
+            if (!f) continue;
+            fseek(f, 0, SEEK_END);
+            const long n = ftell(f);
+            void *b = n > 127 && n <= 1024 * 1024 ? XL_ALLOC((size_t)n) : NULL;
+            rewind(f);
+            if (b && fread(b, 1, (size_t)n, f) == (size_t)n) got = lap_xlate_lang_attach(l, b, (size_t)n) == 0;
+            if (b) XL_FREE(b);
+            fclose(f);
+        }
+        if (got) s_missing &= ~MT_LANG_BIT(l); else s_missing |= MT_LANG_BIT(l);
+        s_want &= ~MT_LANG_BIT(l);
+    }
+}
+
+#if defined(ESP_PLATFORM) && defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY
+#include "ls_task_reap.h"
+static volatile bool s_reading;
+static void card_task(void *arg)
+{
+    (void)arg;
+    load_card();
+    s_reading = false;
+    ls_task_retire_self();
+}
+void lap_xlate_load(int lang)
+{
+    if (lang < MT_LANG_FIRST_CARD || lang >= MT_LANG_COUNT) return;
+    s_want |= MT_LANG_BIT(lang);
+    if (s_reading) return;
+    s_reading = true;
+    if (xTaskCreateWithCaps(card_task, "xlate_card", 6144, NULL, 1, NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) s_reading = false;
+}
+#else
+void lap_xlate_load(int lang)
+{
+    if (lang < MT_LANG_FIRST_CARD || lang >= MT_LANG_COUNT) return;
+    s_want |= MT_LANG_BIT(lang);
+    load_card();
+}
+#endif
+int lap_xlate_loading(int lang) { return (s_want & MT_LANG_BIT(lang)) != 0; }
+int lap_xlate_missing(int lang) { return (s_missing & MT_LANG_BIT(lang)) != 0; }
 
 int lap_xlate_detect(const char *utf8, unsigned langs, int *conf)
 {
@@ -273,3 +334,21 @@ const char *lap_xlate_category(int c)
 const char *lap_xlate_lang_code(int lang) { return mt_lang_code((mt_lang_t)lang); }
 const char *lap_xlate_lang_name(int lang) { return mt_lang_name((mt_lang_t)lang); }
 int lap_xlate_lang_from_code(const char *code) { return (int)mt_lang_from_code(code); }
+
+/* The translator is about to leave memory (ls_mod.c, xlate/mt_xlate_api.c).
+   False when it was asked for something in the last minute. */
+bool ls_xlate_let_go(void)
+{
+    lock();
+#if defined(XL_MODULE)
+    const bool idle = now_ms() - s_used_ms > 60000u;
+#else
+    const bool idle = true;
+#endif
+    if (idle) {
+        s_api = NULL;
+        memset(s_bound, 0, sizeof(s_bound));    /* the languages are attached again with the next one */
+    }
+    unlock();
+    return idle;
+}

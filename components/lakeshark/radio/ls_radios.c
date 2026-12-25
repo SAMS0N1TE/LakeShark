@@ -60,7 +60,7 @@ static const ls_radio_lora_t s_socket = {
     .rssi_inst = ls_lora_rssi_inst, .airtime_ms = ls_lora_airtime_ms, .park = ls_lora_park,
     .present = ls_lora_present, .chip_name = ls_lora_chip_name, .fsk_active = ls_lora_fsk_active,
     .modes_active = ls_lora_modes_active, .ook_active = ls_lora_ook_active, .scanning = ls_lora_scanning,
-    .rx_peek = ls_lora_rx_peek, .rx_hop = ls_lora_rx_hop,
+    .rx_peek = ls_lora_rx_peek, .rx_no_crc = ls_lora_rx_no_crc, .rx_hop = ls_lora_rx_hop,
 };
 #endif
 

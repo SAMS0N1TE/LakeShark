@@ -24,6 +24,8 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class Screen:
+    seen = None                 # columns, rows and cells of the last update
+
     def __init__(self, port):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
         self.file = self.sock.makefile("rb")
@@ -75,13 +77,20 @@ class Screen:
         self.sock.close()
 
 
-def grid(raw):
-    """Decode the same full G/P/C/X records consumed by screen.js."""
-    assert raw[0] == ord("G")
-    cols, rows = struct.unpack_from("<HH", raw, 1)
-    cells, at = [None] * (cols * rows), 8
+def grid(raw, screen):
+    """Decode the G/P/C/X/L records consumed by screen.js. An update without G
+    changes some cells of the picture this screen had before it."""
+    if raw[0] == ord("G"):
+        cols, rows = struct.unpack_from("<HH", raw, 1)
+        cells, at = [None] * (cols * rows), 8
+    else:
+        assert screen.seen, raw[:60]
+        (cols, rows, cells), at = screen.seen, 0
     while at < len(raw):
         t, at = raw[at], at + 1
+        if t == ord("L"):
+            at += 4
+            continue
         if t == ord("P"):
             at += 32
             continue
@@ -93,13 +102,14 @@ def grid(raw):
             cells[first+i] = struct.unpack_from("<H", raw, at)[0]
             at += size
     assert all(c is not None for c in cells)
+    screen.seen = cols, rows, cells
     # Exclude the board chrome; require visible content inside the app area.
     body = cells[cols*3:cols*(rows-3)]
     visible = sum(c not in (0, 32) for c in body)
     assert visible > 20, visible
     text = "\n".join("".join(chr(c) for c in cells[y*cols:(y+1)*cols]) for y in range(rows))
     return {"cols": cols, "rows": rows, "visible_app_cells": visible,
-            "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}, text
+            "bytes": len(raw), "sha256": hashlib.sha256(text.encode()).hexdigest()}, text
 
 
 def main():
@@ -183,7 +193,7 @@ def main():
             try:
                 for i in range(6):
                     raw = screen.frame()
-                    f, text = grid(raw)
+                    f, text = grid(raw, screen)
                     frames.append(f)
                     texts.append(text)
                     (evidence / (template + "-%d.cells" % i)).write_bytes(raw)
@@ -225,7 +235,7 @@ def main():
                 assert rebuilt["ok"] and rebuilt["started"], rebuilt
                 screen = Screen(args.port)
                 try:
-                    _, text = grid(screen.frame())
+                    _, text = grid(screen.frame(), screen)
                     assert "DLL RELOAD" in text, text
                     (evidence / "blank-rebuilt.txt").write_text(text, encoding="utf-8")
                 finally:

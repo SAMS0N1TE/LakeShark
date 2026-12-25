@@ -225,9 +225,9 @@ an NDEF text fixture. Existing `radio=none`/`LAPSIM_RADIO=none` removes the radi
 Synthetic receive metadata is tagged; scripted TX never accesses RF hardware.
 The simulator uses the same queues, file format, profiles and protection ledger.
 
-Examples: `packet_io` (LoRa/FSK/OOK sniff/send, record, mark, seek, local/RF replay,
-IQ8 send), `scanner_db` (paged database, explicit named-bank replacement, dwell,
-squelch hits, hold/skip), and `nfc_tags` (UID/NDEF read and explicit bounded write).
+Examples: `packet_io` (LoRa/FSK/OOK receive, what the bytes mean, record, mark, local
+playback, sending after a question), `scanner_db` (which channels of the board's list are alive,
+and a shorter list for SCAN), and `nfc_tags` (what is on a tag, a drawer of earlier ones, writing with a question first).
 
 ## Board verification still required
 
@@ -291,7 +291,9 @@ returns `LAP_IO_ENOTSUP`.
   `lap_zb_next` returns frames in arrival order, including any queued before
   the hop. A frame carries the receive channel, timestamp in microseconds
   since boot, RSSI in half-dBm units, LQI in quarter-dB units, FCS result
-  and up to 127 PSDU bytes including FCS. `lap_zb_stop` releases the
+  and up to 127 PSDU bytes including FCS. RSSI and LQI are 0 when an ACK
+  overtook the frame: the chip keeps them for the newest one only.
+  `lap_zb_stop` releases the
   session. The app queue holds eight frames and drops new arrivals when full.
 * **RSSI sweep.** `lap_sweep_start(start_hz, stop_hz, step_hz)` queues
   measurements from 104 to 2740 MHz. It includes each point at or below
@@ -399,3 +401,74 @@ duration limits. Radio B OOK and LR2021 FSK/GFSK use the packet engine.
 HackRF, when enabled, modulates an IQ8 waveform of
 up to 32767 pairs per repeat. `lap_tx_bits_result` reports the backend,
 carrier, bitrate, and charged airtime for the completed send.
+
+## API 2.15: the keyboard's three radios
+
+`lap_mixrf_*` gives an app what the MIXRF screens show: the keyboard's CC1101
+(sub-GHz), nRF24 (2.4 GHz) and NFC front end, all three at once, one job each.
+Example: `apps/mix_scope`, which sweeps six sub-GHz bands in turn, listens where
+something new appears, and reads the press with `lib/lap_press.h`.
+
+| Job | Call | Read |
+|---|---|---|
+| Level sweep, 2 to 64 steps | `lap_mixrf_sweep(first_hz, step_hz, bins, profile)` | `lap_mixrf_spectrum`: the newest whole sweep |
+| One frequency | `lap_mixrf_listen(hz, pulses, profile)` | `lap_mixrf_level(age)`: 128, ten a second. `lap_mixrf_burst`: the newest pulse capture, 256 edges of up to 1024 |
+| 2400 to 2483 MHz activity | `lap_mixrf_activity()` | `lap_mixrf_row(age)`: 32 rows of 84 channels |
+| nRF24 packets | `lap_mixrf_packets(channel, address, width, crc)` | `lap_mixrf_packet(age)`: 16 |
+| Readers' fields, NFC-A cards | `lap_mixrf_nfc(cards)` | `lap_mixrf_nfc_point(age)`: 64 |
+| Who has what, and how it goes | | `lap_mixrf_status` |
+
+A profile is OOK or 2-FSK, 102, 203, 406 or 650 kHz wide, at 1200, 3800, 9600
+or 38400 bit/s. NULL is OOK, 650 kHz, 3800 bit/s. The CC1101 covers 300-348,
+387-464 and 779-928 MHz; a sweep stays inside one of the three.
+
+**Permission.** Every call but `lap_mixrf_stop` needs `LAP_CAP_RADIO_RX`.
+Nothing here transmits, but for the card poll's own 13.56 MHz field. Send with
+`lap_tx_*` and read or write whole tags with `lap_nfc_*`. Sending wants the
+CC1101 free and a tag reader all three radios: `lap_mixrf_stop` them first.
+
+**Ownership.** Each radio has one owner, and an app never takes one from REC,
+FIND, the MIXRF screen, a tag reader, a transmission or another app: the start
+call answers EBUSY and `lap_mixrf_status` says who has it. While an app has one,
+the screens are refused the same way. `lap_edges_*` on `LAP_RADIO_KIND_MIXRF`
+uses the same CC1101 and counts as another user, even in the same app. One app
+at a time holds these radios. They stop when it closes, for whatever reason; a
+background service keeps them while its screen is hidden.
+
+**Starting.** A start call returns at once. The first one has the keyboard
+looked for and answers EAGAIN until that is done, so start from the poll and
+repeat while `lap_mixrf_status_t.mine` lacks the bit. A second start changes
+the job. A radio that stops answering lets go by itself and leaves the reason
+in `text`; the next start tries again.
+
+**Reading.** Reads copy one sample into the app's struct and never wait: 1
+copied, 0 nothing that old. Only what the current job heard is there, so a
+stop or a new start empties it; copy what you want to keep. `ms` is on the
+`lap_millis` clock and is the way to tell a new sample from one already seen.
+Levels are tenths of a dBm as the CC1101 reports them, not calibrated against
+the antenna. The 2.4 GHz rows are the nRF24's one-bit detector (about -64 dBm),
+not a level. A packet received with `crc` false is unchecked and often noise.
+
+**Simulator.** `bench/shims/ls_mixrf_sim.c` lists what is on the air; all of it
+follows from the clock, so a scripted run always reads the same.
+`mixrf=card`, `reader`, `none`, `busy`, `blank` or `wait` as a `LAPSIM_SCRIPT`
+step (or `LSSIM_MIXRF` for the whole run) picks a state.
+
+Not checked on a keyboard: sweep speed with all three radios busy, and levels
+against a known source.
+
+## API 2.20: the voice and pager logs
+
+The board keeps the last 192 calls of its P25, DMR and NXDN receivers and the
+last 200 pages, until a restart. An app reads copies, newest first, with
+`LAP_CAP_RADIO_RX`:
+
+- `lap_talk_read(out, max, sizeof(out[0]), systems)`: talkgroup, radio, channel,
+  slot, flags, the share received, and how long ago the call began and ended.
+  `systems` is a set of `LAP_TALK_P25`, `LAP_TALK_DMR` and `LAP_TALK_NXDN`, 0 for all.
+  `lap_talk_seq()` changes when there is something new.
+- `lap_pages_read(out, max, sizeof(out[0]), skip)`: address, kind, rate, age and text.
+
+The logs fill while the receiver's own page is open; an app with its own
+session (`lap_rx_open`) does not add to them. P25 calls the board was only told
+about by the control channel are in the log without `LAP_TALK_HEARD`.

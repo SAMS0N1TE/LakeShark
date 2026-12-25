@@ -1,5 +1,6 @@
 /* CATCH owns an RTL endpoint and, only while useful, a background socket
    lease. Two workers keep USB reception independent of SPI retunes and SD. */
+#include "../../core/ls_mem_plain.h"
 #include "rec_catch.h"
 #include "ls_det_signal.h"
 #pragma weak ls_seen_signal
@@ -37,6 +38,7 @@ static EXT_RAM_BSS_ATTR catch_detector_t s_detector;
 static EXT_RAM_BSS_ATTR catch_status_t s_status;
 static EXT_RAM_BSS_ATTR catch_result_t s_result[CATCH_RESULTS];
 static EXT_RAM_BSS_ATTR int32_t s_edges[CATCH_RESULTS][CAP_EDGES];
+LS_PLAIN_STATIC(s_edges);
 static EXT_RAM_BSS_ATTR uint8_t s_iq[32768], s_bits[256];
 static EXT_RAM_BSS_ATTR lr433_work_t s_decode;
 static EXT_RAM_BSS_ATTR lr433_msg_t s_messages[8];
@@ -598,7 +600,7 @@ int rec_catch_command(int argc,char **argv)
         return 0;
     }
     if(argc==2 && !strcmp(argv[1],"stats")) {
-        catch_status_t *st=heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        catch_status_t *st=ls_mem_plain(heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         if(!st) {LS_PUTS(t_rec_catch_catch_diagnostic_snapshot_allocation, "catch: diagnostic snapshot allocation failed");return 1;}
         rec_catch_status(st);
         LS_PRINTF(t_rec_catch_catch_s_6f_mhz, "catch: %s %.6f MHz detected %lu captures %lu decoded %lu dropped %lu handoffs %lu max latency %lu us\n%s; %s\n",
@@ -655,7 +657,7 @@ int rec_catch_command(int argc,char **argv)
         heap_caps_free(st);return 0;
     }
     if(argc==2 && !strcmp(argv[1],"spurs")) {
-        catch_status_t *st=heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        catch_status_t *st=ls_mem_plain(heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         if(!st)return 1;
         rec_catch_status(st);
         LS_PRINTF(t_rec_catch_learned_spurs_lu_capacity, "learned spurs %lu (capacity %u; +10 dB override, quiet decay 3 s)\n",(unsigned long)st->spur_count,CATCH_SPUR_GROUPS);
@@ -664,7 +666,7 @@ int rec_catch_command(int argc,char **argv)
         heap_caps_free(st);return 0;
     }
     if(argc==2 && !strcmp(argv[1],"peaks")) {
-        catch_status_t *st=heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        catch_status_t *st=ls_mem_plain(heap_caps_malloc(sizeof(*st),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         if(!st) {LS_PUTS(t_rec_catch_catch_diagnostic_snapshot_allocation, "catch: diagnostic snapshot allocation failed");return 1;}
         rec_catch_status(st);
         /* A snapshot and local index sort keep console locks short. */

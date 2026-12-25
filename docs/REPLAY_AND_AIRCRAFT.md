@@ -43,9 +43,9 @@ Open **SET HOME** and choose a GPS fix, decimal latitude/longitude, a place on t
 
 The on-screen legend identifies home, aircraft, selected aircraft and stale positions.
 
-![ADS-B mini map](screenshots/tdp4/development-20260923/adsb-land.png)
+![ADS-B mini map](screenshots/tdp4/development-20260923/adsb-land-20261224.png)
 
-<img src="screenshots/tdp4/development-20260923/adsb-port.png" width="280" alt="ADS-B portrait mini map"> <img src="screenshots/tdp4/development-20260923/adsb-set-home-port.png" width="280" alt="Four ways to set and remember home">
+<img src="screenshots/tdp4/development-20260923/adsb-port-20261224.png" width="280" alt="ADS-B portrait mini map"> <img src="screenshots/tdp4/development-20260923/adsb-set-home-port-20261224.png" width="280" alt="Four ways to set and remember home">
 
 ## Wi-Fi and Bluetooth
 

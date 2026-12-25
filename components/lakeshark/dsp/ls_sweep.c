@@ -1,6 +1,7 @@
 /* Radio side of the sweep. See ls_sweep.h. */
 
 #include "ls_sweep.h"
+#include "../core/ls_mem_plain.h"
 #include "spectrum.h"
 
 #include <string.h>
@@ -47,8 +48,8 @@ ls_radio_err_t ls_sweep_run_rails(const ls_sweep_plan_t *plan, int gain_tenths,
     if (error != LS_RADIO_OK) return error;
 
     size_t   iq_bytes = (size_t)dwell_ffts * IQ_BYTES_PER_FFT;
-    uint8_t *iq = heap_caps_malloc(iq_bytes, MALLOC_CAP_SPIRAM);
-    float   *db = heap_caps_malloc(sizeof(float) * SPEC_FFT_N, MALLOC_CAP_SPIRAM);
+    uint8_t *iq = ls_mem_plain(heap_caps_malloc(iq_bytes, MALLOC_CAP_SPIRAM));
+    float   *db = ls_mem_plain(heap_caps_malloc(sizeof(float) * SPEC_FFT_N, MALLOC_CAP_SPIRAM));
     if (!iq) iq = malloc(iq_bytes);
     if (!db) db = malloc(sizeof(float) * SPEC_FFT_N);
     if (!iq || !db) {

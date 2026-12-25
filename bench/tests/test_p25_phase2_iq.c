@@ -108,10 +108,7 @@ LS_CASE(phase2_voice_survives_the_trip_through_iq_and_the_front_end)
 {
     size_t n = 0;
     uint8_t *d = load(&n);
-    if (!d) {
-        ls_note("LS_P25P2_CAPTURE not set - run bench/tools/check_p25p2_sample.py; skipped");
-        return;
-    }
+    if (!d) LS_SKIP("no P25 Phase II symbol recording (LS_P25P2_CAPTURE, bench/tools/check_p25p2_sample.py)");
     LS_EQ_INT((int)n, SPAN_SYMBOLS);
 
     static int16_t ref_pcm[SPAN_SYMBOLS * 2], iq_pcm[SPAN_SYMBOLS * 2];

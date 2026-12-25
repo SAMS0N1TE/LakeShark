@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #ifdef ESP_PLATFORM
 #include "ls_haptic.h"
 #endif
@@ -23,7 +24,9 @@ static int s_total;
    in the way of the screen it is covering. */
 #define SHOW_FRAMES 150
 
-#define MAX_PROBES 8
+/* Six sign in at boot, RECEIVER and MAP stay once opened, then WARDRIVE, PARTY
+   and two of EXPERIMENTS: twelve. At eight the last ones were never asked. */
+#define MAX_PROBES 16
 static ls_notify_probe_t s_probe[MAX_PROBES];
 static int               s_probes;
 
@@ -39,6 +42,7 @@ static int         s_unread;
 static int         s_unread_screen = -1;
 static tui_rect    s_rect = { 0, -1, 0, 0 };
 static tui_rect    s_close = { 0, -1, 0, 0 };
+static int         s_split;      /* a square face: where the second key begins */
 
 static bool s_ring = true;
 static bool s_vibe = true;
@@ -58,12 +62,22 @@ static uint32_t s_frame;
 
 /* ------------------------------------------------------------- sources -- */
 
+static bool no_probe(ls_notice_t *n) { (void)n; return false; }
 void ls_notify_add_probe(ls_notify_probe_t probe)
 {
     if (!probe || s_probes >= MAX_PROBES) return;
-    for (int i = 0; i < s_probes; i++)
+    int at = s_probes;
+    for (int i = 0; i < s_probes; i++) {
         if (s_probe[i] == probe) return;
-    s_probe[s_probes++] = probe;
+        if (s_probe[i] == no_probe) at = i;
+    }
+    s_probe[at] = probe;
+    if (at == s_probes) s_probes++;
+}
+void ls_notify_drop_probe(ls_notify_probe_t probe)
+{
+    for (int i = 0; probe && i < s_probes; i++)
+        if (s_probe[i] == probe) s_probe[i] = no_probe;
 }
 
 static void post(const ls_notice_t *n, bool alert)
@@ -212,11 +226,55 @@ static int wrap_lines(const char *msg, int width, int maxl, int *st, int *ln)
     return n ? n : 1;
 }
 
+/* A square face has no rows to give: two, under the status bar. What happened, and the keys with it. */
+static void draw_strip(tui_surface *sf, tui_rect area, const char *title, const char *body)
+{
+    const uint8_t hue = s_now.accent ? s_now.accent : TUI_RED;
+    /* under the status bar: at the foot it lay on the page's own keys */
+    const tui_rect r = tui_rect_make(area.x, area.y, area.w, 2);
+    s_rect = r;
+    tui_fill(sf, r, ' ', A(TUI_WHITE, TUI_BLACK));
+    for (int i = 0; i < r.w; i++) tui_put_char(sf, r, r.x + i, r.y, '-', A(hue, TUI_BLACK));
+    const int in = 2, tl = (int)strlen(title);
+    tui_put_char(sf, r, r.x + in - 1, r.y, ' ', A(hue, TUI_BLACK));
+    tui_put_str(sf, r, r.x + in, r.y, title, A(hue | TUI_BRIGHT, TUI_BLACK));
+    tui_put_char(sf, r, r.x + in + tl, r.y, ' ', A(hue, TUI_BLACK));
+    s_close = tui_rect_make(r.x + r.w - 7, r.y, 7, 2);
+    tui_put_str(sf, r, s_close.x + 2, r.y + 1, "[X]", A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    if (s_now.activate && s_now.actions[0][0]) {
+        int x = r.x + in;
+        for (int i = 0; i < 2 && s_now.actions[i][0]; i++) {
+            char k[LS_NOTIFY_TITLE + 4];
+            snprintf(k, sizeof(k), "[ %s ]", ls_tr(s_now.actions[i]));
+            tui_put_str(sf, r, x, r.y + 1, k, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+            x += (int)strlen(k) + 2;
+            if (!i) s_split = x - 1;
+        }
+    } else {
+        char line[LS_NOTIFY_BODY];
+        const int room = r.w - in - 9;
+        snprintf(line, sizeof(line), (int)strlen(body) > room ? "%.*s..." : "%.*s", (int)strlen(body) > room ? room - 3 : room, body);
+        tui_put_str(sf, r, r.x + in, r.y + 1, line, A(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    }
+}
+
 void ls_notify_draw(tui_surface *sf, tui_rect area)
 {
     s_rect = tui_rect_make(0, -1, 0, 0);
     s_close = tui_rect_make(0, -1, 0, 0);
     if (s_ttl <= 0 || area.w < 20 || area.h < 5) return;
+#if LS_TUI_HAS_COMPACT
+    /* A desk window: a box in its lower right corner, clear of the menu bar
+       and the toolbar, which a full width banner covered for as long as the
+       alert was up. */
+    const bool corner = ls_tui_compact();
+    if (corner) {
+        const int w = area.w - 2 < 64 ? area.w - 2 : 64;
+        area = tui_rect_make(area.x + area.w - w - 1, area.y, w, area.h - 1);
+    }
+#else
+    const bool corner = false;
+#endif
 
     /* Four rows at the TOP of the screen's area, under the chrome: that is
        where every device anyone has held puts one, and the bottom of this
@@ -230,6 +288,7 @@ void ls_notify_draw(tui_surface *sf, tui_rect area)
        last cut short with "..."); nothing slides, so a notice that is not
        changing lets the screen go to the slow tick. */
     const char *body = ls_tr(s_now.body), *title = ls_tr(s_now.title);
+    if (ls_tui_is_square()) { draw_strip(sf, area, title, body); return; }
     const char *msg = body;
     char head[LS_NOTIFY_TITLE + LS_NOTIFY_BODY + 8];
     const char *colon = strstr(body, ": ");
@@ -270,7 +329,7 @@ void ls_notify_draw(tui_surface *sf, tui_rect area)
     }
     if (x1 - x0 < 20) return;
 
-    tui_rect r = tui_rect_make(x0, area.y, x1 - x0, h);
+    tui_rect r = tui_rect_make(x0, corner ? area.y + area.h - h : area.y, x1 - x0, h);
     s_rect = r;
 
     /* Messages are red; a system notice (UPDATE) brings its own colour. */
@@ -335,7 +394,10 @@ bool ls_notify_badge_inverted(void)
 bool ls_notify_touch(int col, int row)
 {
     if (s_ttl <= 0 || s_rect.h <= 0) return false;
-    if (row < s_rect.y || row >= s_rect.y + s_rect.h) return false;
+    /* two rows are thin for a thumb: the row below them counts too. Above them
+       is the status bar, where a tap must not answer the question. */
+    const bool strip = ls_tui_is_square();
+    if (row < s_rect.y || row >= s_rect.y + s_rect.h + strip) return false;
     if (col < s_rect.x || col >= s_rect.x + s_rect.w) return false;
 
     const bool close = (s_close.h > 0 && col >= s_close.x &&
@@ -345,7 +407,8 @@ bool ls_notify_touch(int col, int row)
     ls_tui_invalidate();
     if (!close && s_now.activate) {
         int action=-1;
-        if (s_rect.h>=5 && row==s_rect.y+s_rect.h-2) {
+        if (strip) action = s_now.actions[0][0] ? (col >= s_split && s_now.actions[1][0] ? 1 : 0) : -1;
+        else if (s_rect.h>=5 && row==s_rect.y+s_rect.h-2) {
             int aw=(s_rect.w-9)/2;
             action=col>=s_rect.x+2+aw?1:0;
             if (!s_now.actions[action][0]) action=-1;

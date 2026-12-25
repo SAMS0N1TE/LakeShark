@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "air_scan.h"
 #include "settings.h"
 
 static uint32_t s_opts;
@@ -145,8 +146,75 @@ static EXT_RAM_BSS_ATTR uint8_t s_air_levels[AIR_MAX_CH];
 static int s_air_nlevels;
 static uint32_t s_air_lock;
 
+/* Row 0 is the scanner itself; the others are channels that talked, the one
+   quiet longest giving way. Milliseconds in each slot. */
+static EXT_RAM_BSS_ATTR uint16_t s_talk[AIR_HITS + 1][FM_AIR_SLOTS];
+static EXT_RAM_BSS_ATTR int64_t s_talk_last[AIR_HITS + 1];
+static EXT_RAM_BSS_ATTR int16_t s_talk_ch[AIR_HITS + 1];
+static EXT_RAM_BSS_ATTR uint8_t s_trace[FM_AIR_TRACE];
+static uint32_t s_trace_n;
+static int64_t s_talk_slot, s_talk_us, s_trace_us;
+static int s_talk_preset;
+
+static void talk_log(const fm_air_status_t *s, const uint8_t *levels, int n)
+{
+    if (!s->preset) return;
+    const int64_t slot = s->now_us / FM_AIR_SLOT_US;
+    if (s->preset != s_talk_preset || slot < s_talk_slot || slot - s_talk_slot >= FM_AIR_SLOTS) {
+        memset(s_talk, 0, sizeof(s_talk));
+        memset(s_trace, 0, sizeof(s_trace));
+        for (int i = 0; i <= AIR_HITS; ++i) { s_talk_ch[i] = -1; s_talk_last[i] = 0; }
+        s_talk_preset = s->preset; s_talk_slot = slot; s_talk_us = s->now_us;
+    }
+    while (s_talk_slot < slot) {
+        ++s_talk_slot;
+        for (int i = 0; i <= AIR_HITS; ++i) s_talk[i][s_talk_slot % FM_AIR_SLOTS] = 0;
+    }
+    int64_t ms = (s->now_us - s_talk_us) / 1000;
+    if (ms < 0 || ms > 1000) ms = 1000;      /* stopped for a while: that is a gap */
+    s_talk_us = s->now_us;
+    s_talk[0][slot % FM_AIR_SLOTS] += (uint16_t)ms;
+    const bool on = s->phase == AIR_PH_LISTEN && s->listen_ch >= 0;
+    if (s->now_us - s_trace_us >= 100000 || s->now_us < s_trace_us) {
+        s_trace_us = s->now_us;
+        s_trace[s_trace_n % FM_AIR_TRACE] = on && levels && s->listen_ch < n ? levels[s->listen_ch] : 0;
+        __atomic_store_n(&s_trace_n, s_trace_n + 1, __ATOMIC_RELEASE);
+    }
+    if (!on || !s->carrier) return;
+    int row = 1;
+    for (int i = 1; i <= AIR_HITS; ++i) {
+        if (s_talk_ch[i] == s->listen_ch) { row = i; break; }
+        if (s_talk_last[i] < s_talk_last[row]) row = i;
+    }
+    if (s_talk_ch[row] != s->listen_ch) {
+        memset(s_talk[row], 0, sizeof(s_talk[row]));
+        s_talk_ch[row] = (int16_t)s->listen_ch;
+    }
+    s_talk[row][slot % FM_AIR_SLOTS] += (uint16_t)ms;
+    s_talk_last[row] = s->now_us;
+}
+
+void fm_air_talk(int ch, uint8_t out[FM_AIR_SLOTS])
+{
+    int row = 0;
+    for (int i = 1; i <= AIR_HITS; ++i) if (s_talk_ch[i] == ch && s_talk_last[i]) row = i;
+    for (int k = 0; k < FM_AIR_SLOTS; ++k) {
+        const int at = (int)((s_talk_slot + 1 + k) % FM_AIR_SLOTS);
+        const int talk = row ? s_talk[row][at] : 0;
+        const int v = talk * FM_AIR_FULL / 5000;
+        out[k] = (uint8_t)(talk ? (v < 2 ? 2 : v > FM_AIR_FULL ? FM_AIR_FULL : v) : s_talk[0][at] ? 1 : 0);
+    }
+}
+
+void fm_air_trace(uint8_t out[FM_AIR_TRACE])
+{
+    const uint32_t n = __atomic_load_n(&s_trace_n, __ATOMIC_ACQUIRE);
+    for (uint32_t k = 0; k < FM_AIR_TRACE; ++k) out[k] = s_trace[(n + k) % FM_AIR_TRACE];
+}
+
 void fm_air_publish(const fm_air_status_t *s, const uint8_t *levels, int n)
 {
+    talk_log(s, levels, n);
     __atomic_add_fetch(&s_air_lock, 1, __ATOMIC_ACQ_REL);
     const uint32_t pubs = s_air.pubs + 1;
     memcpy(&s_air, s, sizeof(s_air));

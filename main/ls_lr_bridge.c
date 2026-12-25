@@ -419,7 +419,7 @@ static void tx_begin(const lr2021_bridge_frame *f)
        2.4 GHz module a high power would damage). Timed starts are not
        offered. The ROM counts a burst's samples in 16 bits. */
     else if (b.pa == 1 || b.start_time) st = LR2021_BRIDGE_EUNSUPPORTED;
-    else if (b.frequency_hz < LR20XX_FREQ_MIN_HZ || b.frequency_hz >= LR20XX_TX_FREQ_LIMIT_HZ ||
+    else if (b.frequency_hz < LR20XX_TX_UNLOCKED_MIN_HZ || b.frequency_hz >= LR20XX_TX_FREQ_LIMIT_HZ ||
              b.bytes / 2u * b.repeats > 32767u || !b.rate_hz || b.rate_hz > 1000000u)
         st = LR2021_BRIDGE_ERANGE;
     if (!st) { s.tx = b; s.tx_next = 0; s.tx_dbm = tx_dbm(b.power_half_db); atomic_store(&s.tx_state, 1); }

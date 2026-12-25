@@ -5,11 +5,12 @@
 #include <string.h>
 static bool wide = true;
 bool ls_tui_is_wide(void) { return wide; }
-bool ls_tui_keyboard_mode(void) { return false; }
+static bool fitted;
+bool ls_tui_keyboard_mode(void) { return fitted; }
 bool ls_tui_daylight(void) { return false; }
 /* Preferences from a previous boot, using non-default values. */
 static uint32_t stored = 75u | (12u << 7) | (8u << 12) | (2u << 17)
-    | (4u << 19) | (8u << 23) | (1u << 27) | (1u << 28);
+    | (4u << 19) | (8u << 23) | (1u << 27) | (1u << 28) | (1u << 30);
 uint32_t settings_get_waterfall(uint32_t fallback) { (void)fallback; return stored; }
 void settings_set_waterfall(uint32_t value) { stored = value; }
 LS_CASE(preferences_load_and_level_rows_stop_at_both_ends)
@@ -19,6 +20,7 @@ LS_CASE(preferences_load_and_level_rows_stop_at_both_ends)
     LS_EQ_INT(8, cfg->range); LS_EQ_INT(2, cfg->palette);
     LS_EQ_INT(4, cfg->avg); LS_EQ_INT(8, cfg->decim);
     LS_CHECK(cfg->peak_hold); LS_EQ_INT(1, cfg->grain);
+    LS_CHECK(!cfg->paused);     /* HOLD was stored; after a restart there is nothing left to hold */
     const ls_opt_ctx_t *ctx = ls_wf_options();
     const int rows[] = {0, 1, 5, 6, 8};
     for (int i = 0; i < 5; i++) {
@@ -75,7 +77,7 @@ static void readout(int width, bool landscape, ls_wf_owner_t owner, bool marker)
     if (!marker && owner != LS_WF_OWNER_LORA) ls_wf_key(LS_TK_CHAR, 'm');
     tui_frame_begin(&sf);
     ls_wf_draw(&sf, area);
-    int row = area.y + area.h - (landscape ? 2 : 12) - 1;
+    int row = area.y + area.h - (landscape ? (fitted ? 0 : 3) : 4) - 1;     /* the keys, then the readout over them */
     char line[141];
     for (int x = 0; x < 140; x++) line[x] = back[row * 140 + x].ch;
     line[140] = 0;
@@ -83,10 +85,10 @@ static void readout(int width, bool landscape, ls_wf_owner_t owner, bool marker)
     LS_CHECK_MSG(strstr(line, unit) != NULL, "missing unit: %s", line);
     if (marker) {
         LS_CHECK_MSG(strstr(line, "MARK 851.") != NULL && strstr(line, " MHz  -50 ") != NULL, "%s", line);
-        LS_CHECK_MSG(strstr(line, "SPACE tune") != NULL, "%s", line);
+        LS_CHECK_MSG(strstr(line, "SPACE") == NULL, "%s", line);     /* no keyboard, no key named */
     }
     const char *pk = strstr(line, "PK");
-    if (marker && pk) LS_CHECK(pk > strstr(line, "SPACE tune") + 10);
+    if (marker && pk) LS_CHECK(pk > strstr(line, " MHz  -50 ") + 10);
     if (!marker) LS_CHECK(pk != NULL);
     ls_wf_cfg_set(&saved);
 }
@@ -99,5 +101,8 @@ LS_CASE(readout_units_and_meter_do_not_overwrite_marker_or_stats)
             readout(widths[i], l, LS_WF_OWNER_LORA, true);
             readout(widths[i], l, LS_WF_OWNER_P25, false);
             readout(widths[i], l, LS_WF_OWNER_LORA, false);
+            fitted = l;                       /* a keyboard sideways: the keys go, the readout stays */
+            readout(widths[i], l, LS_WF_OWNER_LORA, false);
+            fitted = false;
         }
 }

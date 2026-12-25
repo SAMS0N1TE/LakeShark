@@ -64,24 +64,24 @@ static void test_roundtrip(void)
     party_hdr_t h = { 0, 0x21, PARTY_ALL, 7, 0xBEEF }, g;
     party_msg_t m;
 
-    party_hello_t he = { "KB1QWE", '#', 3 | 8, PARTY_CAP_LORA | PARTY_CAP_FLRC, PARTY_SHARE_ROUGH, 77, 0, 0x8123 };
+    party_hello_t he = { "N0CALL", '#', 3 | 8, PARTY_CAP_LORA | PARTY_CAP_FLRC, PARTY_SHARE_ROUGH, 77, 0, 0x8123 };
     int n = party_enc_hello(buf, sizeof(buf), &h, &he);
     CHECK(n == PARTY_HDR + 16);
     CHECK(party_decode(buf, n, 0xBEEF, &g, &m) == PARTY_HELLO);
     CHECK(g.src == 0x21 && g.dst == PARTY_ALL && g.seq == 7);
-    CHECK(!strcmp(m.hello.call, "KB1QWE") && m.hello.glyph == '#' && m.hello.want == 0x8123 && m.hello.batt == 77);
+    CHECK(!strcmp(m.hello.call, "N0CALL") && m.hello.glyph == '#' && m.hello.want == 0x8123 && m.hello.batt == 77);
     CHECK(party_decode(buf, n, 0xBEEE, &g, &m) == PARTY_E_PARTY);
     CHECK(party_decode(buf, n - 1, 0xBEEF, &g, &m) == PARTY_E_BODY);
     CHECK(party_decode(buf, 3, 0xBEEF, &g, &m) == PARTY_E_SHORT);
     buf[0] = (uint8_t)((2 << 5) | PARTY_HELLO);
     CHECK(party_decode(buf, n, 0xBEEF, &g, &m) == PARTY_E_VERSION);
 
-    party_pos_t po = { party_deg_e7(43.4445123), party_deg_e7(-71.6473456), 12, 9, 64, 200, 55, PARTY_POS_MOVING | PARTY_POS_COURSE };
+    party_pos_t po = { party_deg_e7(28.5400123), party_deg_e7(-81.3800377), 12, 9, 64, 200, 55, PARTY_POS_MOVING | PARTY_POS_COURSE };
     n = party_enc_pos(buf, sizeof(buf), &h, &po);
     CHECK(n == PARTY_HDR + 15);
     CHECK(party_decode(buf, n, 0xBEEF, &g, &m) == PARTY_POS);
     CHECK(m.pos.lat_e7 == po.lat_e7 && m.pos.lon_e7 == po.lon_e7 && m.pos.course == 64 && m.pos.flags == po.flags);
-    CHECK(party_e7_deg(m.pos.lon_e7) < -71.64734 && party_e7_deg(m.pos.lon_e7) > -71.64735);
+    CHECK(party_e7_deg(m.pos.lon_e7) < -81.38003 && party_e7_deg(m.pos.lon_e7) > -81.38004);
 
     party_ping_t pi;
     memset(&pi, 0, sizeof(pi));
@@ -149,7 +149,7 @@ static void test_classes(void)
     CHECK(party_class_of(0, "Ring Doorbell", kw, 3) == -1);
     CHECK(party_class_of(0, "Ring Doorbell", NULL, 0) == -1);
     CHECK(!strcmp(party_class_tag(PARTY_C_DRONE), "UAS"));
-    CHECK(party_rough(43.4445, 0.01) > 43.444 && party_rough(43.4445, 0.01) < 43.446);
+    CHECK(party_rough(28.5445, 0.01) > 28.544 && party_rough(28.5445, 0.01) < 28.546);
     CHECK(party_chunk_size(255) == 180 && party_chunk_size(64) == 64 && party_chunk_size(120) == 109);
 }
 

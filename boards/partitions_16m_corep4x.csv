@@ -1,0 +1,11 @@
+# M5Stack CoreP4X: 16 MB, two app slots, most apps built into the image, two in storage. Its
+# receiver-side LAKE TV makes that image larger than the Tab5's slots, and no
+# C6 image waits in storage, so the slots take the room.
+# Name,   Type, SubType,  Offset,    Size, Flags
+nvs,      data, nvs,      0x9000,    0x6000,
+phy_init, data, phy,      0xf000,    0x1000,
+ota_0,    app,  ota_0,    0x10000,   0x780000,
+ota_1,    app,  ota_1,    0x790000,  0x780000,
+storage,  data, spiffs,   0xF10000,  0xD0000,
+coredump, data, coredump, 0xFE0000,  64K,
+otadata,  data, ota,      0xFF0000,  0x2000,

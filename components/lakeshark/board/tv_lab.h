@@ -54,6 +54,20 @@ typedef struct {
 void tv_lab_tape(tv_lab_tape_t *out);
 uint32_t tv_lab_fixed_frames(void);  /* complete pictures that needed parity, part of full_frames */
 uint32_t tv_lab_tune_ms(void);       /* start or retune to first full picture, 0 until then */
+/* The channel with no station heard on it: its level over the last short
+   look, and the packets that came in broken before it. False where the
+   receiver cannot say. */
+#define TV_LAB_HAS_AIR 1
+typedef struct {
+    int16_t lo_dbm, hi_dbm, mean_dbm;
+    uint32_t broken;
+    uint32_t serial;          /* a new one a look; 0 none yet */
+} tv_lab_air_t;
+bool tv_lab_air(tv_lab_air_t *out);
+/* Every packet since the receiver started, by what it carried. */
+#define TV_LAB_HAS_SORTS 1
+enum { TV_SORT_PICTURE, TV_SORT_SOUND, TV_SORT_OTHER, TV_SORT_GUIDE, TV_SORT_REPAIR, TV_SORTS };
+void tv_lab_sorts(uint32_t out[TV_SORTS]);
 void tv_lab_mute(bool on);           /* TV sound only */
 
 /* Channels: one station, several channels on one carrier. */

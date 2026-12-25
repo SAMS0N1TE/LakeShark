@@ -156,11 +156,71 @@ LS_CASE(set_rf_frequency_is_a_32_bit_value_in_hertz)
     LS_EQ_INT(lr20xx_set_rf_frequency(868100000u), ESP_OK);
     FK_FRAME(1, 0x02, 0x00, 0x33, 0xBE, 0x27, 0xA0);
 
-    /* Outside the measured 104-2740 MHz synthesiser range nothing is sent. */
-    LS_EQ_INT(lr20xx_set_rf_frequency(103999999u), ESP_ERR_INVALID_ARG);
+    /* Outside the measured 84-2740 MHz synthesiser range nothing is sent. */
+    LS_EQ_INT(lr20xx_set_rf_frequency(83999999u), ESP_ERR_INVALID_ARG);
     LS_EQ_INT(lr20xx_set_rf_frequency(2740000001u), ESP_ERR_INVALID_ARG);
     LS_EQ_INT(fk.nframes, 2);
     rssi_cal_hold(false);
+}
+
+/* Below 100 MHz SetRfFrequency refuses, so the driver asks for 100 MHz and
+   writes the synthesiser's word itself, after everything that puts the ROM's
+   word back, and believes only the lock bit. */
+#define WORD_OF(hz) ((uint32_t)((((uint64_t)(hz) << 20) + 500000u) / 1000000u))
+LS_CASE(below_100_mhz_the_driver_writes_the_frequency_word_and_checks_the_lock)
+{
+    lr_up();
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    LS_EQ_INT(lr20xx_set_standby(true), ESP_OK);
+    const uint32_t low[] = { 84000000u, 88500000u, 94100000u, 99999999u };
+    for (unsigned i = 0; i < sizeof(low) / sizeof(low[0]); i++) {
+        LS_EQ_INT(lr20xx_tune_rx(low[i], -1), ESP_OK);         /* tune, then the input: the ROM's word is back */
+        LS_EQ_UINT(fk.last_freq_hz, 100000000u);
+        LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_OK);
+        LS_EQ_UINT(fk.synth_word, WORD_OF(low[i]));
+        LS_CHECK(fk.synth_locked);
+        LS_EQ_INT(fk.mode, 4);
+        LS_CHECK(!lr20xx_tx_allowed());
+        LS_EQ_INT(lr20xx_set_standby(true), ESP_OK);
+    }
+    /* At and above 100 MHz the ROM's own tune, and no word of ours left over. */
+    const uint32_t high[] = { 100000000u, 103999999u, 162550000u };
+    for (unsigned i = 0; i < sizeof(high) / sizeof(high[0]); i++) {
+        LS_EQ_INT(lr20xx_tune_rx(high[i], -1), ESP_OK);
+        LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_OK);
+        LS_EQ_UINT(fk.last_freq_hz, high[i]);
+        LS_EQ_UINT(fk.synth_word, fk.synth_rom);
+        LS_EQ_INT(lr20xx_set_standby(true), ESP_OK);
+    }
+    LS_EQ_INT(fk.bad_reg, 0);
+    LS_EQ_INT(fk.violations, 0);
+}
+
+LS_CASE(a_part_that_does_not_lock_down_there_is_an_error_and_stops_receiving)
+{
+    lr_up();
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    LS_EQ_INT(lr20xx_set_standby(true), ESP_OK);
+    fk.synth_dead = true;
+    LS_EQ_INT(lr20xx_tune_rx(88500000u, -1), ESP_OK);
+    LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_ERR_NOT_FOUND);
+    LS_CHECK(fk.mode != 4);
+    /* The radio is not lost with it. */
+    LS_EQ_INT(lr20xx_tune_rx(162550000u, -1), ESP_OK);
+    LS_EQ_INT(lr20xx_set_rx(0xFFFFFFu), ESP_OK);
+    LS_CHECK(fk.synth_locked);
+    fk.synth_dead = false;
+}
+
+LS_CASE(another_rom_is_not_tuned_below_100_mhz)
+{
+    fk_install(FK_LR);
+    fk.fw_major = 2; fk.fw_minor = 0;
+    LS_EQ_INT(ls_lora_start(), ESP_OK);
+    LS_EQ_INT(lr20xx_set_standby(true), ESP_OK);
+    fk.nframes = 0;
+    LS_EQ_INT(lr20xx_set_rf_frequency(88500000u), ESP_ERR_NOT_SUPPORTED);
+    LS_EQ_UINT(fk.synth_word, fk.synth_rom);
 }
 
 LS_CASE(frequency_correction_scales_every_programmed_frequency)
@@ -2125,6 +2185,47 @@ LS_CASE(a_received_lora_packet_is_read_with_its_level_and_the_fifo_left_empty)
     LS_EQ_INT(fk.violations, 0);
 }
 
+LS_CASE(a_packet_that_says_it_has_no_checksum_is_delivered_marked)
+{
+    lora_up(NULL);
+    uint8_t p[6] = { 1, 2, 3, 4, 5, 6 }, buf[32];
+    fk_push_packet(p, 6);
+    fk.lora_no_crc = true;
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 6);
+    LS_CHECK(ls_lora_rx_no_crc());
+    fk_push_packet(p, 6);                                  /* and the next good one is not */
+    fk.lora_no_crc = false;
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 6);
+    LS_CHECK(!ls_lora_rx_no_crc());
+
+    /* An implicit header is not sent, so it cannot say anything. */
+    ls_lora_cfg_t c = *ls_lora_cfg();
+    c.implicit_rx_bytes = 6;
+    LS_EQ_INT(ls_lora_configure(&c), ESP_OK);
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    fk_push_packet(p, 6);
+    fk.lora_no_crc = true;
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 6);
+    LS_CHECK(!ls_lora_rx_no_crc());
+}
+
+/* A send leaves its session and comes back to receive: bytes that were in the
+   Rx FIFO from before must not lead the next packet. */
+LS_CASE(bytes_left_in_the_rx_fifo_never_lead_the_next_packet)
+{
+    lora_up(NULL);
+    uint8_t old[9] = { 9, 9, 9, 9, 9, 9, 9, 9, 9 }, p[5] = { 1, 2, 3, 4, 5 }, buf[32];
+    LS_EQ_INT(ls_lora_send(p, sizeof(p)), ESP_OK);
+    for (int i = 0; i < 9; i++) fk.fifo[fk.fifo_n++] = old[i];
+    fk_tx_complete();
+    LS_CHECK(ls_lora_send_done());
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    LS_EQ_INT(fk.fifo_n, 0);
+    fk_push_packet(p, 5);
+    LS_EQ_INT(ls_lora_poll(buf, sizeof(buf), NULL, NULL), 5);
+    LS_CHECK(memcmp(buf, p, 5) == 0);
+}
+
 LS_CASE(a_crc_or_header_error_is_negative_and_the_receiver_keeps_listening)
 {
     lora_up(NULL);
@@ -2252,7 +2353,7 @@ LS_CASE(nothing_transmits_at_or_above_1_ghz_and_the_hf_pa_is_never_touched)
     ls_lora_cfg_t cfg; ls_lora_cfg_default(&cfg);
     cfg.freq_hz = 3000000000u; /* past where the synthesiser locks */
     LS_EQ_INT(ls_lora_configure(&cfg), ESP_ERR_NOT_SUPPORTED);
-    cfg.freq_hz = 100000000u;  /* below where image calibration works */
+    cfg.freq_hz = 83000000u;   /* below where the synthesiser locks */
     LS_EQ_INT(ls_lora_configure(&cfg), ESP_ERR_INVALID_ARG);
     LS_EQ_INT(fk.nframes, 0);                              /* refused before a frame */
     LS_CHECK(ls_lora_cfg() == NULL);
@@ -2261,7 +2362,7 @@ LS_CASE(nothing_transmits_at_or_above_1_ghz_and_the_hf_pa_is_never_touched)
 
     /* The measured receive reach configures, and never transmits: under
        150 MHz, at 1 GHz and in the aviation band, and on the HF input. */
-    static const uint32_t rx_only[] = { 120000000u, 1000000000u, 1090000000u, 2300000000u };
+    static const uint32_t rx_only[] = { 88500000u, 120000000u, 1000000000u, 1090000000u, 2300000000u };
     for (unsigned i = 0; i < sizeof(rx_only) / sizeof(rx_only[0]); i++) {
         cfg.freq_hz = rx_only[i];
         LS_EQ_INT(ls_lora_configure(&cfg), ESP_OK);
@@ -2463,7 +2564,7 @@ LS_CASE(an_fsk_session_refuses_what_the_sx126x_backend_refuses_and_holds_the_par
     lora_up(NULL);
     ls_fsk_cfg_t f;
     f = FSK_868; f.freq_hz = 2740000001u;     LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);
-    f = FSK_868; f.freq_hz = 103999999u;      LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);
+    f = FSK_868; f.freq_hz = 83999999u;       LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);
     f = FSK_868; f.bitrate = 499;             LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);
     f = FSK_868; f.bandwidth_hz = 9000;       LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);  /* 2400 + 9600 */
     f = FSK_868; f.bandwidth_hz = 4000000;    LS_EQ_INT(ls_lora_fsk_begin(&f), ESP_ERR_INVALID_ARG);
@@ -2540,6 +2641,22 @@ LS_CASE(an_fsk_session_receives_fixed_length_frames_and_transmits_on_the_lf_pa)
     no_hf_transmit();
 }
 
+LS_CASE(a_sweep_covers_the_whole_fm_band)
+{
+    lora_up(NULL);
+    LS_EQ_INT(ls_lora_scan_begin(88000000u, 108000000u), ESP_OK);
+    fk.rssi_hi = 75; fk.rssi_lo = 0;
+    float bins[LS_LORA_SCAN_BINS];
+    for (int i = 0; i < LS_LORA_SCAN_BINS; i++) bins[i] = 0;
+    fk.nframes = 0;
+    LS_EQ_INT(ls_lora_scan_sweep(bins, LS_LORA_SCAN_BINS), LS_LORA_SCAN_BINS);
+    for (int i = 0; i < LS_LORA_SCAN_BINS; i++) LS_NEAR(bins[i], -75.0, 0.001);
+    LS_EQ_INT(count_frames_with(0x02, 0x18), 0);           /* no clear channel reads on our own word */
+    LS_EQ_INT(fk.bad_reg, 0);
+    LS_EQ_INT(fk.bad_mode, 0);
+    LS_EQ_INT(ls_lora_scan_end(), ESP_OK);
+}
+
 LS_CASE(a_sweep_fills_every_bin_and_gives_lora_back_as_it_found_it)
 {
     lora_up(NULL);
@@ -2600,7 +2717,7 @@ LS_CASE(a_sweep_refuses_what_the_sx126x_backend_refuses)
     LS_EQ_INT(ls_lora_scan_begin(902000000u, 928000000u), ESP_ERR_INVALID_STATE);  /* no LoRa yet */
     lora_up(NULL);
     LS_EQ_INT(ls_lora_scan_begin(928000000u, 902000000u), ESP_ERR_INVALID_ARG);
-    LS_EQ_INT(ls_lora_scan_begin(100000000u, 200000000u), ESP_ERR_INVALID_ARG);
+    LS_EQ_INT(ls_lora_scan_begin(80000000u, 200000000u), ESP_ERR_INVALID_ARG);
     LS_EQ_INT(ls_lora_scan_begin(902000000u, 1500000001u), ESP_ERR_INVALID_ARG);
     /* One input or the other, never across the gap between them. */
     LS_EQ_INT(ls_lora_scan_begin(1000000000u, 1600000000u), ESP_ERR_INVALID_ARG);
@@ -2990,7 +3107,7 @@ LS_CASE(an_ook_session_refuses_what_the_engine_cannot_do_and_sends_nothing)
         c.field = value;                                                        \
         LS_CHECK_MSG(ls_lora_ook_begin(&c) == ESP_ERR_INVALID_ARG, #field " = " #value " taken"); \
     } while (0)
-    REFUSED(freq_hz, 103000000u);
+    REFUSED(freq_hz, 83000000u);
     REFUSED(freq_hz, 1500000000u);
     REFUSED(bitrate, 599);
     REFUSED(bitrate, 2000001);
@@ -3304,7 +3421,7 @@ LS_CASE(fsk_diagnostics_leave_a_restart_for_the_poll_and_do_not_read_stats_throu
 /* P25 on the LR2021: C4FM sampled at 19200 bps behind an 8-bit trigger
    word, with no packet length of its own. */
 static const ls_fsk_cfg_t FSK_STREAM = {
-    .freq_hz = 154785000, .bitrate = 19200, .deviation_hz = 1800, .bandwidth_hz = 12019,
+    .freq_hz = 155000000, .bitrate = 19200, .deviation_hz = 1800, .bandwidth_hz = 12019,
     .sync_word = 0xCC000000, .sync_bits = 8, .stream = true,
 };
 
@@ -3568,13 +3685,13 @@ LS_CASE(p25_receive_trim_reaches_the_frequency_the_fsk_session_tunes_to)
 LS_CASE(an_fsk_session_far_from_the_mesh_calibrates_once_in_its_setup)
 {
     lora_up(NULL);                                         /* the mesh, at 910.525 MHz */
-    LS_EQ_INT(ls_lora_fsk_begin(&FSK_STREAM), ESP_OK);     /* 154.785 MHz */
+    LS_EQ_INT(ls_lora_fsk_begin(&FSK_STREAM), ESP_OK);     /* 155.000 MHz */
 
     /* The setup's own calibration, ahead of the tune, and no second pass
        behind it: P25 on the LR2021 was measured at its best this way. */
     int tune = -1;
     for (int i = 0; i < fk.nframes && tune < 0; i++) {
-        static const uint8_t hz[4] = { 0x09, 0x39, 0xD4, 0xE8 };     /* 154785000 */
+        static const uint8_t hz[4] = { 0x09, 0x3D, 0x1C, 0xC0 };     /* 155000000 */
         if (!fk.frames[i].read2 && fk.frames[i].b[0] == 0x02 && fk.frames[i].b[1] == 0x00 &&
             memcmp(&fk.frames[i].b[2], hz, sizeof(hz)) == 0) tune = i;
     }
@@ -3583,7 +3700,7 @@ LS_CASE(an_fsk_session_far_from_the_mesh_calibrates_once_in_its_setup)
     const int first = frame_from(0x01, 0x22, 0);
     LS_EQ_UINT(fk.frames[first].b[2], 0x6F);
     LS_CHECK(in_order(first, tune));
-    LS_EQ_UINT(fk.last_freq_hz, 154785000u);
+    LS_EQ_UINT(fk.last_freq_hz, 155000000u);
     LS_EQ_UINT(fk.mode, LR20XX_MODE_RX);
     LS_EQ_INT(ls_lora_fsk_end(), ESP_OK);
     LS_EQ_INT(fk.bad_mode, 0);
@@ -3954,7 +4071,7 @@ LS_CASE(lr2021_hf_lora_and_fsk_receive_but_every_transmit_layer_refuses)
 
 LS_CASE(hf_lora_band_gaps_and_other_lr_chips_remain_refused)
 {
-    /* The LR2021 receives continuously 104-2740 MHz; only outside that. */
+    /* The LR2021 receives continuously 84-2740 MHz; only outside that. */
     const uint32_t bad[] = {3000000000u, 2740000001u, 2900000000u};
     session_up();
     ls_lora_cfg_t c; ls_lora_cfg_default(&c);

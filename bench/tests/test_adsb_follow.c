@@ -12,28 +12,28 @@
 #define PW   150
 #define PH   105
 #define TILE 76
-#define HOME_LAT 43.4445
-#define HOME_LON -71.6473
+#define HOME_LAT 28.5400
+#define HOME_LON -81.3800
 #define FRAME_US 40000          /* 25 frames a second */
 #define FIT  0.70               /* the share of the frame a fit fills */
 
-/* lssim's traffic round Franklin, about five miles across. */
+/* lssim's traffic round its own scene, about five miles across. */
 static const ls_follow_pt_t NEAR_HOME[] = {
-    { 0xA1B2C3u, 43.490, -71.670 },
-    { 0xA4C5D6u, 43.410, -71.690 },
-    { 0xAABBCCu, 43.400, -71.600 },
-    { 0xA7E001u, 43.455, -71.705 },
-    { 0xA5FD03u, 43.425, -71.585 },
-    { 0xA77000u, 43.465, -71.625 },
+    { 0xA1B2C3u, 28.5855, -81.3988 },
+    { 0xA4C5D6u, 28.5055, -81.4153 },
+    { 0xAABBCCu, 28.4955, -81.3409 },
+    { 0xA7E001u, 28.5505, -81.4277 },
+    { 0xA5FD03u, 28.5205, -81.3285 },
+    { 0xA77000u, 28.5605, -81.3616 },
 };
 #define N_NEAR ((int)(sizeof(NEAR_HOME) / sizeof(NEAR_HOME[0])))
 
 /* Four spread over about fifty miles: a fit well short of the cap. */
 static const ls_follow_pt_t SPREAD[] = {
-    { 0x000001u, 43.90, -71.65 },
-    { 0x000002u, 43.10, -71.20 },
-    { 0x000003u, 43.60, -72.10 },
-    { 0x000004u, 43.30, -71.80 },
+    { 0x000001u, 28.9955, -81.3822 },
+    { 0x000002u, 28.1955, -81.0103 },
+    { 0x000003u, 28.6955, -81.7541 },
+    { 0x000004u, 28.3955, -81.5062 },
 };
 #define N_SPREAD ((int)(sizeof(SPREAD) / sizeof(SPREAD[0])))
 
@@ -260,7 +260,7 @@ LS_CASE(fit_all_zooms_out_for_a_newcomer_and_back_in_only_with_room_to_spare)
 {
     ls_follow_pt_t air[N_NEAR + 1];
     for (int i = 0; i < N_NEAR; i++) air[i] = NEAR_HOME[i];
-    air[N_NEAR] = (ls_follow_pt_t){ 0xC0FFEEu, 44.00, -71.65 };   /* 33 miles north */
+    air[N_NEAR] = (ls_follow_pt_t){ 0xC0FFEEu, 29.0955, -81.3822 };   /* 33 miles north */
     ls_follow_view_t v;
     ls_follow_clear(&v);
     ls_follow_in_t in = input(LS_FOLLOW_ALL, air, N_NEAR);
@@ -287,7 +287,7 @@ LS_CASE(a_render_still_arriving_holds_a_move_nobody_asked_for)
 {
     ls_follow_pt_t air[N_NEAR + 1];
     for (int i = 0; i < N_NEAR; i++) air[i] = NEAR_HOME[i];
-    air[N_NEAR] = (ls_follow_pt_t){ 0xC0FFEEu, 44.00, -71.65 };
+    air[N_NEAR] = (ls_follow_pt_t){ 0xC0FFEEu, 29.0955, -81.3822 };
     ls_follow_view_t v;
     ls_follow_clear(&v);
     ls_follow_in_t in = input(LS_FOLLOW_ALL, air, N_NEAR);

@@ -6,9 +6,10 @@ import subprocess
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
-OUT=Path(os.environ.get('LSSIM_TEST_OUT',ROOT/'bench/build-blocks/c6-ui-test'))
+BUILD=Path(os.environ.get('LS_BENCH_BUILD') or ROOT/'bench/build-blocks')
+OUT=Path(os.environ.get('LSSIM_TEST_OUT',BUILD/'c6-ui-test'))
 OUT.mkdir(parents=True,exist_ok=True)
-EXE=Path(os.environ.get('LSSIM_TEST_EXE',ROOT/'bench/build-blocks/lssim.exe'))
+EXE=Path(os.environ.get('LSSIM_TEST_EXE',BUILD/('lssim.exe' if os.name=='nt' else 'lssim')))
 MARK='C6 FIXTURE: confirmed action (no transport)'
 
 class C6View(unittest.TestCase):
@@ -27,7 +28,7 @@ class C6View(unittest.TestCase):
             text,_=self.run_view('ci',wide=wide)
             self.assertIn('CONFIRM C6 INSTALL',text)
             self.assertNotIn(MARK,text)
-            for phrase in ('INSTALL PLAN','Wi-Fi/BLE stay OFF','USB-UART recovery'):
+            for phrase in ('INSTALL PLAN','Wi-Fi/BLE;','KEEP POWER ON','Cable recovery'):
                 self.assertIn(phrase,text)
     def test_enter_cannot_accept_confirmation(self):
         text,_=self.run_view('c',script='@enter,@enter,@enter')

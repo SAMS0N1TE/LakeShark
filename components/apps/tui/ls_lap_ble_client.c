@@ -3,7 +3,9 @@
 #include "ls_lap_ble_peripheral.h"
 #include "ls_input_ev.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static atomic_flag lock = ATOMIC_FLAG_INIT;
 static unsigned serial;
 static LS_LAP_POOL atomic_int p4_canceled_scan_slots[LS_LAP_CONTEXTS], p4_canceled_conn_slots[LS_LAP_CONTEXTS], p4_closed_slots[LS_LAP_CONTEXTS], p4_scan_published_slots[LS_LAP_CONTEXTS], p4_conn_published_slots[LS_LAP_CONTEXTS];
@@ -549,6 +551,9 @@ static void sim_paired(int h, bool authenticated) {
     sim_waiting = false;
     sim_security(h, sim_pair_op, LAP_BLE_SECURITY, 0, 0, 0);
 }
+#ifndef LS_LAP_BLE_NO_SIM
+static struct { uint8_t who; char path[128]; } sim_peers[8];
+#endif
 void ls_lap_ble_script(const char *c) {
     if (!strncmp(c, "gatterror=", 10)) {
         sim_error = atoi(c + 10);
@@ -607,6 +612,18 @@ void ls_lap_ble_script(const char *c) {
         ls_lap_ble_event(&e, &s, sizeof(s));
         return;
     }
+#ifndef LS_LAP_BLE_NO_SIM
+    if (!strncmp(c, "blepeer=", 8)) {
+        const char *p = strchr(c, ',');
+        for (int i = 0; p && i < 8; i++)
+            if (!sim_peers[i].path[0]) {
+                sim_peers[i].who = (uint8_t)atoi(c + 8);
+                snprintf(sim_peers[i].path, sizeof(sim_peers[i].path), "%s", p + 1);
+                break;
+            }
+        return;
+    }
+#endif
     if (!strncmp(c, "blead=", 6)) {
         int rssi = atoi(c + 6);
         const char *p = strchr(c + 6, ',');
@@ -616,10 +633,97 @@ void ls_lap_ble_script(const char *c) {
         uint8_t payload[LAP_BLE_AD_MAX];
         size_t n = sim_hex(p, payload, sizeof(payload));
         uint8_t addr[] = {1, 2, 3, 4, 5, (uint8_t)(ls_lap_av_now() / 1000)};
+        const char *who = strchr(p, ',');          /* a third field names the peer: its last address byte */
+        if (who) addr[5] = (uint8_t)atoi(who + 1);
         ls_lap_ble_advert_push(addr, 1, rssi, false, payload, n, ls_lap_av_now());
+    }
+    if (!strncmp(c, "bleflood=", 9)) {
+        /* A busy room: N adverts from 12 phones and tags that change their
+           address every advert, 4 named devices on fixed addresses and a
+           beacon, levels wandering. The app sees the newest few a frame. */
+        static uint32_t seq;
+        const int n = atoi(c + 9);
+        for (int i = 0; i < n; i++, seq++) {
+            const unsigned who = (seq * 7u) % 17u;
+            uint8_t a[6] = {(uint8_t)seq, (uint8_t)(seq >> 8), (uint8_t)who, 0x22, 0x11, 0x40};
+            uint8_t p[LAP_BLE_AD_MAX];
+            size_t k = 0;
+            int rssi = -50 - (int)(who * 3) - (int)(seq % 9);
+            uint8_t type = 1;
+            if (who < 12) { /* Apple continuity (nearby info / Find My), varying bytes */
+                const uint8_t kind = who < 6 ? 0x10 : 0x12;
+                const uint8_t ad[] = {2, 1, 0x1a, 11, 0xff, 0x4c, 0x00, kind, 6, (uint8_t)who, (uint8_t)seq, (uint8_t)(seq >> 3), 1, 2, 3};
+                memcpy(p, ad, k = sizeof(ad));
+            } else if (who < 16) { /* named, fixed address */
+                static const char *const names[] = {"Desk Lamp", "Pixel Buds", "Polar H10", "Kitchen Scale"};
+                const char *nm = names[who - 12];
+                a[0] = a[1] = 0;
+                a[5] = 0xC0 | (uint8_t)who;
+                p[k++] = 2; p[k++] = 1; p[k++] = 6;
+                p[k++] = (uint8_t)(strlen(nm) + 1); p[k++] = 9;
+                memcpy(p + k, nm, strlen(nm));
+                k += strlen(nm);
+                if (who == 14) { const uint8_t hr[] = {3, 3, 0x0d, 0x18}; memcpy(p + k, hr, sizeof(hr)); k += sizeof(hr); }
+            } else { /* iBeacon on a public address */
+                const uint8_t ib[] = {2, 1, 6, 26, 0xff, 0x4c, 0x00, 2, 21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0, 1, 0, 2, 0xc5};
+                memcpy(p, ib, k = sizeof(ib));
+                a[0] = a[1] = 0;
+                type = 0;
+            }
+            ls_lap_ble_advert_push(a, type, rssi, false, p, k, ls_lap_av_now());
+        }
     }
 }
 #ifndef LS_LAP_BLE_NO_SIM
+/* A peer that answers. blepeer=N,FILE: the peer whose last address byte is N
+   replies to a write from FILE: a line "> words" opens the answer to every
+   command that starts with those words, the lines under it are the answer,
+   and the longest match wins. A line is a notification, SIM_BURST of them
+   between two frames: a peer does not wait for the app, so a longer answer
+   than its queue holds loses lines here as it does on a board. */
+#define SIM_BURST 20
+static char sim_tx[16384];
+static size_t sim_tx_n, sim_tx_at;
+static void sim_answer(const uint8_t *data, size_t n) {
+    char cmd[128], line[512];
+    const char *path = NULL;
+    for (int i = 0; i < 8; i++)
+        if (sim_peers[i].path[0] && sim_peers[i].who == sim_peer[5]) path = sim_peers[i].path;
+    FILE *f = path ? fopen(path, "r") : NULL;
+    if (!f) return;
+    if (n >= sizeof(cmd)) n = sizeof(cmd) - 1;
+    memcpy(cmd, data, n);
+    cmd[n] = 0;
+    size_t best = 0, from = sim_tx_n;
+    if (getenv("LAPSIM_BLE_LOG"))
+        fprintf(stderr, "ble %lu peer %u: %.*s\n", (unsigned long)ls_lap_av_now(), sim_peer[5], (int)strcspn(cmd, "\r\n"), cmd);
+    bool take = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '>') {
+            const char *w = line + 1 + (line[1] == ' ');
+            const size_t l = strcspn(w, "\r\n");
+            take = l > best && !strncmp(cmd, w, l);
+            if (take) { best = l; sim_tx_n = from; }
+        } else if (take && sim_tx_n + strlen(line) + 1 < sizeof(sim_tx)) {
+            memcpy(sim_tx + sim_tx_n, line, strlen(line));
+            sim_tx_n += strlen(line);
+        }
+    }
+    fclose(f);
+}
+static void sim_transmit(void) {
+    if (!p4_b.connection || !sim_subscribed) { sim_tx_n = sim_tx_at = 0; return; }
+    for (int k = 0; k < SIM_BURST && sim_tx_at < sim_tx_n; k++) {
+        const char *end = memchr(sim_tx + sim_tx_at, '\n', sim_tx_n - sim_tx_at);
+        size_t n = end ? (size_t)(end + 1 - (sim_tx + sim_tx_at)) : sim_tx_n - sim_tx_at;
+        if (n > sim_mtu - 3u) n = sim_mtu - 3u;
+        if (n > LAP_GATT_VALUE_MAX) n = LAP_GATT_VALUE_MAX;
+        lap_ble_event_t e = {.connection = p4_b.connection, .kind = LAP_GATT_NOTIFY, .attribute = 3};
+        ls_lap_ble_event(&e, sim_tx + sim_tx_at, n);
+        sim_tx_at += n;
+    }
+    if (sim_tx_at == sim_tx_n) sim_tx_n = sim_tx_at = 0;
+}
 static void simulate(void) {
     ls_lap_ble_command_t c;
     if (!ls_lap_ble_command(&c))
@@ -677,7 +781,7 @@ static void simulate(void) {
         if (c.attribute == 4 && c.len == 2) {
             sim_subscribed = c.data[0] != 0;
             p4_b.notify_at = ls_lap_av_now();
-        }
+        } else sim_answer(c.data, c.len);
         ev.kind = LAP_GATT_WRITTEN;
         ls_lap_ble_event(&ev, NULL, 0);
         break;
@@ -685,6 +789,7 @@ static void simulate(void) {
         ev.kind = LAP_GATT_WRITTEN;
         ev.error = c.len > sim_mtu - 3u ? LAP_IO_ELIMIT : 0;
         ls_lap_ble_event(&ev, NULL, 0);
+        if (!ev.error) sim_answer(c.data, c.len);
         break;
     case LS_BLE_CMD_PAIR:
         sim_pair_op = c.operation;
@@ -762,7 +867,8 @@ bool ls_lap_ble_service(void) {
     }
 #if !LAP_DEVICE && !defined(LS_LAP_BLE_NO_SIM)
     simulate();
-    if (sim_subscribed && p4_b.connected && ls_lap_av_now() - p4_b.notify_at >= 1000) {
+    sim_transmit();
+    if (sim_subscribed && !sim_peers[0].path[0] && p4_b.connected && ls_lap_av_now() - p4_b.notify_at >= 1000) {
         p4_b.notify_at = ls_lap_av_now();
         uint8_t level = 86;
         lap_ble_event_t e = {.connection = p4_b.connection, .kind = LAP_GATT_NOTIFY, .attribute = 3};

@@ -54,8 +54,20 @@ print("PASS PgUp and PgDn page a long OPTIONS list")
 # starts past it, whole. Nothing is drawn under the glass.
 for turn in ("-l", "--ccw"):
     g = grid("hole" + turn, "+o,~2", "--tft", turn)
-    y = int(re.search(r"camera covers cells \d+,(\d+) ", g).group(1))
-    under = next(ln for ln in g.splitlines() if ln.split()[:1] == [str(y)])   # the third row's text
-    assert "| PARTY NAME " in under and " NIGHT OWLS |" in under, (turn, under)
+    under = next(ln for ln in g.splitlines() if "| PARTY NAME " in ln)
+    assert " NIGHT OWLS |" in under and "......      |" not in under, (turn, under)
     assert "| PARTY CODE " in g and " fox den 7 |" in g, g
 print("PASS OPTIONS rows go round the TFT camera in both landscapes")
+
+# A square: the radar has the page and says which way is up, the four letters turned with the heading. The pages are on the glass, leaving and the lock on the bottom sheet; distances in the board's unit.
+g = grid("square", "~3", "--corep4x")
+for word in ("RADAR", "heading up", "#N#", "#E##", "N0CA", "WHO", "FINDS", "TALK", "FILES", "MARK", "FIND"):
+    assert word in g, (word, g)
+g = grid("square-keys", "`k", "--corep4x")
+for word in ("LEAVE", "LOCK"):
+    assert "sheet: " + word in g, (word, g)
+assert "PARTY OPTIONS" in grid("square-opt", "+o,~2", "--corep4x")
+feet = subprocess.check_output([exe, "party", "-d", "-f", "6", "-x", "~3", "-o", str(out / "feet.bmp")],
+                               env=dict(base, LSSIM_UNITS="ft"), text=True, cwd=bench)
+assert " mi" in feet and " km" not in feet, feet
+print("PASS PARTY on a square, and in feet and miles")

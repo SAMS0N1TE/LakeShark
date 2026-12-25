@@ -38,15 +38,15 @@ LS_CASE(track_rejects_stale_and_unrepresentable_positions)
     LS_CHECK(!ls_track_fix_usable(true,43,-71,40000,1000000,1000000));
 }
 
-#define LAT_E7  432000000
-#define LON_E7 (-714000000)
+#define LAT_E7  282955000
+#define LON_E7 (-811756000)
 
 LS_CASE(a_degree_of_longitude_is_shorter_than_one_of_latitude)
 {
     /* The whole reason the cosine is there. At 43 north a degree of
        longitude is about 73 percent of a degree of latitude, so an east-west
        step must measure SHORTER than the same step north-south. Without the
-       correction an east-west walk reads about 37 percent long and the
+       correction an east-west walk reads about 14 percent long and the
        movement threshold fires early going one way and late going the
        other. */
     const float north = ls_track_distance_m(LAT_E7, LON_E7,
@@ -54,8 +54,8 @@ LS_CASE(a_degree_of_longitude_is_shorter_than_one_of_latitude)
     const float east  = ls_track_distance_m(LAT_E7, LON_E7,
                                             LAT_E7, LON_E7 + 1000000);
     LS_CHECK(east < north);
-    /* cos(43 deg) is 0.731. Allow a little either side of it. */
-    LS_CHECK(east > north * 0.70f && east < north * 0.76f);
+    /* cos(28.5 deg) is 0.879. Allow a little either side of it. */
+    LS_CHECK(east > north * 0.85f && east < north * 0.91f);
 }
 
 LS_CASE(a_tenth_of_a_degree_of_latitude_is_about_eleven_kilometres)
@@ -125,8 +125,8 @@ LS_CASE(a_point_carries_seven_decimals_and_both_signs)
     LS_CHECK(ls_track_gpx_point(buf, sizeof(buf), &p) > 0);
     /* Seven decimals. Six is 11 cm and shows as stair-stepping on a drawn
        track; this is the resolution every interchange format uses. */
-    LS_CHECK(strstr(buf, "lat=\"43.2000000\"") != NULL);
-    LS_CHECK(strstr(buf, "lon=\"-71.4000000\"") != NULL);
+    LS_CHECK(strstr(buf, "lat=\"28.2955000\"") != NULL);
+    LS_CHECK(strstr(buf, "lon=\"-81.1756000\"") != NULL);
     LS_CHECK(strstr(buf, "<ele>103</ele>") != NULL);
     LS_CHECK(strstr(buf, "<sat>9</sat>") != NULL);
 }
@@ -251,8 +251,8 @@ LS_CASE(a_waypoint_names_the_node_and_carries_its_place)
 
     LS_CHECK(ls_track_gpx_waypoint(buf, sizeof(buf), &p,
                                    "TBAY", "-39 dBm, 14:22") > 0);
-    LS_CHECK(strstr(buf, "lat=\"43.2000000\"") != NULL);
-    LS_CHECK(strstr(buf, "lon=\"-71.4000000\"") != NULL);
+    LS_CHECK(strstr(buf, "lat=\"28.2955000\"") != NULL);
+    LS_CHECK(strstr(buf, "lon=\"-81.1756000\"") != NULL);
     LS_CHECK(strstr(buf, "<name>TBAY</name>") != NULL);
     LS_CHECK(strstr(buf, "<desc>-39 dBm, 14:22</desc>") != NULL);
 

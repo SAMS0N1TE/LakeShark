@@ -21,8 +21,11 @@ static ls_mesh_stats_t s_stats = {
     .self_id = "62E29FE68B1A3DC9",
 };
 
-void ls_mesh_get_stats(ls_mesh_stats_t *o) { if (o) *o = s_stats; }
-bool ls_mesh_running(void) { return s_stats.running; }
+/* LSSIM_NO_LORA=1: nothing in the socket, so it never ran. */
+static bool no_lora(void) { return getenv("LSSIM_NO_LORA") != NULL; }
+void ls_mesh_get_stats(ls_mesh_stats_t *o) { if (o) { *o = s_stats; if (no_lora()) *o = (ls_mesh_stats_t){0}; } }
+bool ls_mesh_listen_only(void) { return getenv("LSSIM_W16") != NULL; }
+bool ls_mesh_running(void) { return s_stats.running && !no_lora(); }
 /* The sim has MeshCore only: nothing holds the chip. */
 void ls_mesh_radio_front(bool on) { (void)on; }
 static int s_primary;
@@ -54,24 +57,24 @@ esp_err_t ls_mesh_set_name(const char *n)
 /* ---------------------------------------------------------------- peers -- */
 
 static const ls_mesh_peer_t PEERS[] = {
-    { .id = "A41F09D7C2B8E350", .name = "NORTHFIELD",
+    { .id = "A41F09D7C2B8E350", .name = "NORTH",
       .type = LS_MESH_ROLE_REPEATER, .has_loc = true,
-      .lat_e6 = 43458200, .lon_e6 = -71651100,
+      .lat_e6 = 40918961, .lon_e6 = -73760500,
       .first_heard = 41200, .last_heard = 44380, .adverts = 61,
       .rssi = -74.0f, .snr = 11.2f },
     /* A real public key on one of them, because the node page prints all 32
        bytes and a peer of zeros renders sixty-four noughts, which is exactly
        the wrong thing to check a wrapped hex dump against. */
-    { .id = "17BC5E90A3D46F82", .name = "KB1QWE",
+    { .id = "17BC5E90A3D46F82", .name = "N0CALL",
       .pub_key = { 0x17, 0xbc, 0x5e, 0x90, 0xa3, 0xd4, 0x6f, 0x82,
                    0x11, 0x4c, 0x09, 0xe7, 0x5a, 0x30, 0xd8, 0x6b,
                    0xf2, 0x28, 0x91, 0x40, 0xcd, 0x77, 0x3e, 0xa5,
                    0x06, 0xbb, 0x1f, 0x94, 0x62, 0xe0, 0x8d, 0x53 },
       .type = LS_MESH_ROLE_CHAT, .has_loc = true,
-      .lat_e6 = 43441900, .lon_e6 = -71638400,
+      .lat_e6 = 40901993, .lon_e6 = -73747800,
       .first_heard = 42010, .last_heard = 44361, .adverts = 24,
       .rssi = -88.0f, .snr = 7.4f },
-    { .id = "0C3D82A5619FE7B4", .name = "TILTON ROOM",
+    { .id = "0C3D82A5619FE7B4", .name = "HARBOR ROOM",
       .type = LS_MESH_ROLE_ROOM, .has_loc = false,
       .first_heard = 40118, .last_heard = 44290, .adverts = 88,
       .rssi = -81.0f, .snr = 9.1f },
@@ -81,12 +84,12 @@ static const ls_mesh_peer_t PEERS[] = {
       .rssi = -113.0f, .snr = -6.5f },
     { .id = "3B60F1D8492AC7E5", .name = "WEIR TEMP",
       .type = LS_MESH_ROLE_SENSOR, .has_loc = true,
-      .lat_e6 = 43429700, .lon_e6 = -71659900,
+      .lat_e6 = 40889293, .lon_e6 = -73769300,
       .first_heard = 39004, .last_heard = 44118, .adverts = 142,
       .rssi = -97.0f, .snr = 2.8f },
     { .id = "D5824C7E30F91BA6", .name = "MOBILE-7",
       .type = LS_MESH_ROLE_CHAT, .has_loc = true,
-      .lat_e6 = 43472400, .lon_e6 = -71601200,
+      .lat_e6 = 40933743, .lon_e6 = -73710600,
       .first_heard = 43880, .last_heard = 44002, .adverts = 9,
       .rssi = -104.0f, .snr = -1.2f },
 };
@@ -116,6 +119,19 @@ static void copy_peer(int rank, ls_mesh_peer_t *out)
 
 int ls_mesh_peers(ls_mesh_peer_t *out, int max)
 {
+    if (getenv("LSSIM_MESH_STALLED")) abort();
+    return ls_mesh_peers_snapshot(out, max);
+}
+
+int ls_mesh_peers_snapshot(ls_mesh_peer_t *out, int max)
+{
+    if (getenv("LSSIM_MESH_STALLED")) {
+        extern int64_t esp_timer_get_time(void);
+        static int64_t start;
+        if(!start) { start=esp_timer_get_time();puts("peer snapshot held"); }
+        if(esp_timer_get_time()-start < 500000) return -1;
+    }
+    if (getenv("LSSIM_MESH_EMPTY")) return 0;
     if (lssim_is_empty()) return 0;
     int n = (max < n_peers()) ? max : n_peers();
     for (int i = 0; i < n; i++) copy_peer(i, &out[i]);
@@ -145,7 +161,7 @@ esp_err_t ls_mesh_add_contact(const char *hex, const char *name)
 
 /* --------------------------------------------------------------- events -- */
 
-/* KB1QWE gets a run of its own, walking from -71 down to -88.
+/* N0CALL gets a run of its own, walking from -71 down to -88.
 
    The node detail page draws a signal history from this log, and a fixture
    with two frames per node renders "no trend yet" on every node - which is
@@ -173,7 +189,7 @@ static const ls_mesh_event_t EVENTS[] = {
 int ls_mesh_events(ls_mesh_event_t *out, int max)
 {
     int n = (max < N_EVENTS) ? max : N_EVENTS;
-    for (int i = 0; i < n; i++) out[i] = EVENTS[i];
+    for (int i = 0; i < n; i++) { out[i] = EVENTS[i]; out[i].t += ls_mesh_now() - 44382u; }   /* the peers' clock */
     return n;
 }
 
@@ -182,27 +198,28 @@ uint32_t ls_mesh_event_seq(void) { return 1174; }
 /* ------------------------------------------------------------- messages -- */
 
 static const ls_mesh_msg_t MSGS[] = {
-    { 44120, false, false, "", LS_MSG_IN,      0, "NORTHFIELD: repeater is up on the hill again", 0 },
+    { 44120, false, false, "", LS_MSG_IN,      0, "NORTH: repeater is up on the hill again", 0 },
     { 44166, true,  false, "", LS_MSG_HEARD,   3, "SHARK: copy, hearing you at -74", 0 },
-    { 44203, false, false, "", LS_MSG_IN,      0, "KB1QWE: anyone near the dam this afternoon", 0 },
+    { 44203, false, false, "", LS_MSG_IN,      0, "N0CALL: anyone near the dam this afternoon", 0 },
     { 44255, true,  false, "", LS_MSG_SENT,    0, "SHARK: heading that way around four", 0 },
-    { 44301, false, false, "", LS_MSG_IN,      0, "TILTON ROOM: net at 1900 local, usual channel", 0 },
+    { 44301, false, false, "", LS_MSG_IN,      0, "HARBOR ROOM: net at 1900 local, usual channel", 0 },
     { 44340, true,  true,  "17BC5E90A3D46F82", LS_MSG_ACKED, 0, "SHARK: bringing the handheld", 0 },
     { 44366, true,  false, "", LS_MSG_SENDING, 0, "SHARK: testing the new firmware now", 0 },
 };
 #define N_MSGS ((int)(sizeof(MSGS) / sizeof(MSGS[0])))
 
 /* LSSIM_MESH_LAST=dm or =chan ends the feed with a private message - a DM
-   from KB1QWE, or one on the LAKE channel - for the reply-routing tests. */
+   from N0CALL, or one on the LAKE channel - for the reply-routing tests. */
 static const ls_mesh_msg_t LAST_DM =
     { 44370, false, true, "17BC5E90A3D46F82", LS_MSG_IN, 0,
-      "KB1QWE: are you on the lake today", 0 };
+      "N0CALL: are you on the lake today", 0 };
 static const ls_mesh_msg_t LAST_CHAN =
     { 44370, false, false, "", LS_MSG_IN, 0,
-      "TILTON ROOM: net moved to 2000", 1 };
+      "HARBOR ROOM: net moved to 2000", 1 };
 
 int ls_mesh_messages(ls_mesh_msg_t *out, int max)
 {
+    if (getenv("LSSIM_MESH_EMPTY")) return 0;
     int n = (max < N_MSGS) ? max : N_MSGS;
     for (int i = 0; i < n; i++) out[i] = MSGS[i];
     if (fill()) {
@@ -211,7 +228,7 @@ int ls_mesh_messages(ls_mesh_msg_t *out, int max)
         for (int i = n - 1; i >= 0; i--) out[i + extra] = out[i];
         for (int i = 0; i < extra; i++) {
             out[i] = (ls_mesh_msg_t){ .t = 43000u + (uint32_t)i * 40u, .state = LS_MSG_IN };
-            snprintf(out[i].text, sizeof(out[i].text), "NORTHFIELD: earlier message %02d", i + 1);
+            snprintf(out[i].text, sizeof(out[i].text), "NORTH: earlier message %02d", i + 1);
         }
         n += extra;
     }
@@ -221,7 +238,7 @@ int ls_mesh_messages(ls_mesh_msg_t *out, int max)
         if (!strcmp(last, "chan")) out[n++] = LAST_CHAN;
         if (!strcmp(last, "long")) {
             ls_mesh_msg_t m = {.t = 44370, .state = LS_MSG_IN};
-            snprintf(m.text, sizeof(m.text), "NORTHFIELD: %s", "A long incoming message keeps every protocol byte in history and wraps across the feed so the end remains readable in both postures. FINALTAIL");
+            snprintf(m.text, sizeof(m.text), "NORTH: %s", "A long incoming message keeps every protocol byte in history and wraps across the feed so the end remains readable in both postures. FINALTAIL");
             out[n++] = m;
         }
     }
@@ -285,11 +302,11 @@ static ls_mesh_radio_t s_radio = {
     .role = LS_MESH_ROLE_CHAT,
     .repeat = 0,
     .share_loc = 1,
-    .lat_e6 = 43444500,
-    .lon_e6 = -71647300,
+    .lat_e6 = 40904700,
+    .lon_e6 = -73756700,
 };
 
-void ls_mesh_get_radio(ls_mesh_radio_t *o) { if (o) *o = s_radio; }
+void ls_mesh_get_radio(ls_mesh_radio_t *o) { if (o) { *o = s_radio; if (no_lora()) *o = (ls_mesh_radio_t){0}; } }
 esp_err_t ls_mesh_set_radio(const ls_mesh_radio_t *c) { if (c) s_radio = *c; return 0; }
 
 static int s_band = LS_MESH_BAND_US915;
@@ -358,6 +375,7 @@ int ls_mesh_scope(float *out, int max)
 
 /* --------------------------------------------------------------- airtime -- */
 
+bool ls_lora_rx_no_crc(void) { return false; }
 uint32_t ls_lora_airtime_ms(int len)
 {
     if (len < 0 || !s_radio.bw_hz) return 0;
@@ -396,6 +414,9 @@ bool ls_mesh_radio_blocked(void) { return false; }
 
 bool ls_lora_present(void) { return getenv("LSSIM_LRIQ") != NULL; }   /* the sim's LR I/Q stand-in */
 #include "ls_lora_lr20xx.h"
+/* What is in the socket: an LR2021, or nothing with LSSIM_NO_LORA=1. */
+ls_lora_chip_t ls_lora_fitted(void) { return getenv("LSSIM_NO_LORA") ? LS_LORA_CHIP_NONE : LS_LORA_CHIP_LR20XX; }
+const char *ls_lora_fitted_name(void) { return getenv("LSSIM_NO_LORA") ? "none" : "LR2021"; }
 /* DIAG's LR2021 temperature and supply: a plausible reading with the LR stand-in. */
 bool lr20xx_chip_health(lr20xx_health_t *out)
 {
@@ -404,14 +425,16 @@ bool lr20xx_chip_health(lr20xx_health_t *out)
     return true;
 }
 bool ls_lora_fsk_active(void) { return false; }
-bool ls_lora_scanning(void) { return false; }
+#include "lssim_exp_air.h"     /* LSSIM_AIR: something for the experiments to hear */
+static bool s_scanning;
+bool ls_lora_scanning(void) { return s_scanning; }
 esp_err_t ls_lora_scan_begin(uint32_t a, uint32_t b)
-{ (void)a; (void)b; return -1; }
-int ls_lora_scan_sweep(float *d, int n) { (void)d; (void)n; return 0; }
+{ if (!air_on()) return -1; air_scan_begin(a, b); s_scanning = true; return 0; }
+int ls_lora_scan_sweep(float *d, int n) { return s_scanning ? air_scan(d, n) : 0; }
 /* The waterfall sweeps a pass at a time now. Nothing here either. */
 int ls_lora_scan_pass(float *d, int n, bool *done)
-{ (void)d; (void)n; if (done) *done = false; return 0; }
-esp_err_t ls_lora_scan_end(void) { return 0; }
+{ const int got = s_scanning ? air_scan(d, n) : 0; if (done) *done = got > 0; return got; }
+esp_err_t ls_lora_scan_end(void) { s_scanning = false; return 0; }
 
 /* Host inspector uses the production bookkeeping; no RF is involved. */
 #include "esp_timer.h"

@@ -34,7 +34,7 @@ void dsd_set_symbol_observer(dsd_symbol_observer_t fn) { s_symbol_observer = fn;
    The pattern is 24 outer symbols; a real sync is still recognised with a few
    of them wrong, and a false one is caught next by the NID's BCH check in
    processFrame, which rejects it before anything is decoded. Exact match was
-   upstream's rule and it lost the start of every transmission on 154.7850
+   upstream's rule and it lost the start of every transmission on a VHF channel
    (2026-09-23 capture): the first LDU1 of each call arrived with 2-3 symbols
    off while the demodulator settled, and was hunted past. On that capture 0
    errors found 6 of 9 LDU1s, 3 found all 9; 4 began locking on a false sync
@@ -141,7 +141,7 @@ getFrameSync(dsd_opts *opts, dsd_state *state)
         /* Between two frames the next sync is at symbol 24 of this hunt;
            a hunt that has gone past that is acquiring, and its symbol clock
            must move at every crossing (getSymbol). So is one that has not
-           yet found two frames back to back: a transmitter on 154.7850 opens
+           yet found two frames back to back: one VHF transmitter opens
            with a 72-symbol frame and then its HDU, so the HDU arrives on
            time after only 15 ms of carrier - too soon for a patient clock,
            which found 1 of its 3 HDUs where an eager one found 3. */

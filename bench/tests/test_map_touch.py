@@ -6,7 +6,7 @@ root=Path(__file__).resolve().parents[2]
 exe=Path(sys.argv[1]).resolve()
 out=Path(os.environ.get('LSSIM_TEST_OUT',root/'bench/build-blocks/map-touch'))
 out.mkdir(parents=True,exist_ok=True)
-def run(name,wide,script='',received=False):
+def run(name,wide,script='',received=False,extra=(),**more):
     tag=name+('-landscape' if wide else '-portrait')
     with tempfile.TemporaryDirectory(prefix='map-touch-') as tmp:
         env=dict(os.environ,TEMP=tmp,TMP=tmp)
@@ -14,6 +14,7 @@ def run(name,wide,script='',received=False):
         if received: env['LSSIM_MAP_RECEIVED']='1'
         args=[str(exe),'map','--tft','-f','8','-d','-o',str(out/(tag+'.bmp'))]
         if wide: args+=['-l']
+        args+=extra; env.update(more)
         if script: args+=['-x',script]
         p=subprocess.run(args,cwd=root,env=env,text=True,capture_output=True,check=True)
     text=p.stdout+p.stderr
@@ -42,9 +43,9 @@ def tap(text,label):
 
 for wide in (False,True):
     browse=run('browse',wide)
-    peer_script=map_tap(browse,'NORTHFIELD')
+    peer_script=map_tap(browse,'NORTH')
     peer=run('peer-selected',wide,peer_script)
-    assert 'CENTRE' in peer and 'MESSAGE' in peer
+    assert 'MEASURE' in peer and 'MESSAGE' in peer
     message=run('peer-message',wide,peer_script+','+tap(peer,'MESSAGE'))
     assert 'MESH DM' in message
     marker_tap=run('marker-tapped',wide,map_tap(browse,'MARK 1'))
@@ -53,13 +54,28 @@ for wide in (False,True):
     selected=run('marker-selected',wide,mark)
     assert all(x in selected for x in ('PREV','NEXT','RENAME','MOVE HERE','DELETE','SEND','DONE'))
     renamed=run('rename',wide,mark+','+tap(selected,'RENAME'))
-    assert 'RENAME' in renamed and 'DONE' in renamed
+    assert 'CANCEL' in renamed and 'SPACE' in renamed and ' OK ' in renamed
     moved=run('move-here',wide,mark+',@right,'+tap(selected,'MOVE HERE'))
     assert 'MOVE HERE' in moved
-    select_script=tap(browse,'SELECT')
+    # The rarer ones are in OPTIONS.
+    menu=tap(browse,'OPTIONS')
+    options=run('options',wide,menu)
+    select_script=menu
+    for page in range(2,5):                     # sideways it is further on
+        if 'Markers' in options: break
+        select_script+=','+tap(options,'PAGE DN')
+        options=run('options-%d'%page,wide,select_script)
+    select_script+=','+tap(options,'Markers')
+    markers=run('markers',wide,select_script)
+    select_script+=','+tap(markers,'MARK 1')
+    item=run('marker-item',wide,select_script)
+    assert all(x in item for x in ('Go to it','Rename'))
+    if not wide: assert all(x in item for x in ('DELETE','MOVE HERE','SEND over MeshCore'))
+    select_script+=','+tap(item,'Go to it')
     selection=run('select',wide,select_script)
     assert 'RENAME' in selection
-    for step in range(3):
+    for step in range(5):                       # past the marks, to the line
+        if 'MOVE HERE' not in selection: break
         select_script+=','+tap(selection,'NEXT')
         selection=run('next',wide,select_script)
     assert 'MOVE HERE' not in selection and 'SEND' in selection
@@ -67,19 +83,24 @@ for wide in (False,True):
     confirm=run('delete-confirm',wide,delete)
     assert 'SURE?' in confirm
     deleted=run('deleted',wide,delete+','+tap(confirm,'SURE?'))
-    assert 'ZOOM+' in deleted and 'SURE?' not in deleted
+    assert 'FOLLOW' in deleted and 'SURE?' not in deleted
     send=run('send-picker',wide,mark+','+tap(selected,'SEND'))
     assert 'SEND TO' in send and 'TRANSMIT disarmed' in send
     send_script=mark+','+tap(selected,'SEND')
-    refused=run('send-refused',wide,send_script+','+tap(send,'NORTHFIELD'))
+    refused=run('send-refused',wide,send_script+','+tap(send,'NORTH'))
     assert 'SEND TO' in refused and 'TRANSMIT disarmed' in refused
     channels=run('send-channels',wide,send_script+','+tap(send,'PAGE DN')) if wide else send
     assert 'CHANNEL' in channels
-    draw_script=tap(browse,'DRAW')
+    draw_script=menu; options=run('options',wide,menu)
+    for page in range(2,5):
+        if 'Draw a line' in options: break
+        draw_script+=','+tap(options,'PAGE DN')
+        options=run('options-%d'%page,wide,draw_script)
+    draw_script+=','+tap(options,'Draw a line')
     draw=run('draw-empty',wide,draw_script)
     draw_script+=','+tap(draw,'ADD')
     draw=run('draw-mode',wide,draw_script)
-    assert '1 POINTS' in draw and all(x in draw for x in ('UNDO','FINISH','CANCEL','ZOOM+'))
+    assert '1 POINTS' in draw and all(x in draw for x in ('UNDO','FINISH','CANCEL'))
     undone=run('draw-undo',wide,draw_script+','+tap(draw,'UNDO'))
     assert '0 POINTS' in undone
     # A map tap adds a second, distinct point; FINISH selects the line.
@@ -89,9 +110,15 @@ for wide in (False,True):
     finished=run('line-selected',wide,two_script+','+tap(two,'FINISH'))
     assert 'SEND' in finished and 'MOVE HERE' not in finished
     cancelled=run('draw-cancel',wide,draw_script+','+tap(draw,'CANCEL'))
-    assert 'SELECT' in cancelled
+    assert 'FOLLOW' in cancelled and 'UNDO' not in cancelled
     received=run('received-item',wide,received=True)
     assert all(x in received for x in ('SAVE','DELETE','DONE','RECEIVED CAMP'))
     saved=run('received-saved',wide,tap(received,'SAVE'),True)
     assert 'SEND' in saved and 'MOVE HERE' in saved
-print('PASS: touch SELECT/NEXT, RENAME, MOVE, FINISH, MARK, DELETE/SURE?, SEND refusal, DRAW/ADD/UNDO/CANCEL, received SAVE in both postures')
+# No map for this place: what was put, heard and driven there is shown all the same, in every look.
+for view in '012':
+    bare=run('nomap-'+view,False,extra=['-m','no-such.pmtiles'],LSSIM_MAP_VIEW=view,LSSIM_MAP_AT='40.9,-73.78',LSSIM_MAP_ZOOM='12')
+    for word in ('OUTLINES ONLY: no map archive loaded  TILES >','NO TILES HERE','ON CARD','BASE CAMP','WASHOUT','LINE 1','NORTH','UAL442','N55EM'):
+        assert word in bare,(view,word,bare)
+
+print('PASS: touch OPTIONS, Markers/NEXT, RENAME, MOVE, FINISH, MARK, DELETE/SURE?, SEND refusal, DRAW/ADD/UNDO/CANCEL, received SAVE in both postures')

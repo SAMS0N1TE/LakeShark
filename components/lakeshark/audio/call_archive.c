@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <time.h>
 #include "ls_cold.h"
+#include "../core/ls_mem_plain.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -32,8 +33,10 @@ static char group_text[192], deletion[CALL_PATH_MAX];
 #endif
 static call_writer_t *writers;
 static call_entry_t *recent, *scanning;
-static atomic_int options[CALL_OPTIONS] = {1, 1, 500, 30, 0, 0, 1};
+static atomic_int options[CALL_OPTIONS] = {1, 1, 500, 30, 0, 0, 1, 0};
 static atomic_uint groups[CALL_TGS], group_count, group_generation, peak, errors;
+/* Per input, what call_archive_descrambled() was last told. */
+static atomic_bool descrambled_in[CALL_INPUTS];
 #ifdef ESP_PLATFORM
 static EXT_RAM_BSS_ATTR char protection[CALL_PATH_MAX];
 #else
@@ -161,11 +164,16 @@ static uint32_t now_ms(void)
     return (uint32_t)((uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000);
 #endif
 }
+void call_archive_descrambled(call_input_t input, bool on)
+{
+    if ((unsigned)input < CALL_INPUTS) atomic_store(&descrambled_in[input], on);
+}
 static call_meta_t metadata(call_input_t input, uint32_t hz, uint32_t tg, uint32_t source)
 {
     call_meta_t m = {.hz = hz, .talkgroup = tg, .source = source,
         .rate = input == CALL_FM ? 16000 : 8000,
-        .minimum_ms = (uint32_t)call_archive_option(CALL_OPT_MIN_MS)};
+        .minimum_ms = (uint32_t)call_archive_option(CALL_OPT_MIN_MS),
+        .descrambled = atomic_load(&descrambled_in[input])};
 #ifdef ESP_PLATFORM
     if (ls_time_is_synced()) m.time = time(NULL);
     ls_gps_state_t gps; ls_gps_get(&gps);
@@ -498,7 +506,7 @@ LS_COLD void call_archive_init(void)
     scanning = allocate(sizeof(*scanning) * CALL_RECENT_MAX);
     bool ok = writers && recent && scanning;
     for (unsigned i = 0; i < CALL_INPUTS; ++i) {
-        call_block_t *blocks = allocate(sizeof(*blocks) * CALL_SLOTS);
+        call_block_t *blocks = ls_mem_plain(allocate(sizeof(*blocks) * CALL_SLOTS));     /* sound and numbers */
         call_recorder_init(&recorders[i], blocks, CALL_SLOTS); ok &= blocks != NULL;
     }
 #ifdef ESP_PLATFORM

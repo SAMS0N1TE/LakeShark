@@ -3,6 +3,7 @@
    views; the voice has a speaker of its own. */
 #include "ls_rx_panel.h"
 #include "rx_pages.h"
+#include "../ls_slide.h"
 #include "rx_tape.h"
 #include "rx_exp.h"
 #include "../ls_i18n.h"
@@ -43,6 +44,13 @@ static rx_pager_counts_t pocsag_counts(void)
 static void pages_body(tui_surface *sf, tui_rect whole, bool tape)
 {
     rx_pages_refind(&s_pv, &FM_RING);
+    if (ls_tui_is_square()) {
+        const rx_pager_counts_t c = pocsag_counts();
+        if (tape) rx_tape_sample(&s_tape, &c);
+        rx_pages_square(&s_pv, &FM_RING, &s_tape, tape ? &c : NULL, sf, whole, NULL);
+        rx_pages_remember(&s_pv, &FM_RING);
+        return;
+    }
     s_pv.list = s_pv.back = tui_rect_make(0, -1, 0, 0);
     whole.h -= rx_pages_controls(&s_pv, &FM_RING, sf, whole);
     if (s_pv.open) { rx_pages_detail(&s_pv, &FM_RING, sf, whole); return; }

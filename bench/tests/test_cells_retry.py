@@ -41,6 +41,7 @@ code = r'''
 #endif
 #include "ls_carto_digest.h"
 #define EXT_RAM_BSS_ATTR
+#define LS_PLAIN_STATIC(v) _Static_assert(sizeof(v) > 0, "a variable")
 #define CELLS_ROOT "maps/"
 #define CELLS_WORLD "world/"
 #define CELLS_BITS 8192

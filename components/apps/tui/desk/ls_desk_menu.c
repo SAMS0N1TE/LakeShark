@@ -3,6 +3,7 @@
    there is no room below; the deepest open menu takes the keys. */
 
 #include "ls_desk_priv.h"
+#include "../../../lakeshark/core/ls_mem_plain.h"
 #include "../ls_braille.h"
 
 #include <stdio.h>
@@ -827,7 +828,7 @@ static void draw_unfolding(tui_surface *sf, const dk_menu_t *m)
     const int shown = 2 + (int)((m->h - 2) * t / UNFOLD_US);
     const tui_rect r = tui_rect_intersect(tui_surface_rect(sf), tui_rect_make(m->x, m->y, m->w, m->h));
     if (r.w <= 0 || r.h <= 0) return;
-    tui_cell *keep = heap_caps_malloc((size_t)r.w * r.h * sizeof(tui_cell), MALLOC_CAP_SPIRAM);   /* not the Nano's scarce internal RAM, each unfold frame */
+    tui_cell *keep = ls_mem_plain(heap_caps_malloc((size_t)r.w * r.h * sizeof(tui_cell), MALLOC_CAP_SPIRAM));   /* not the Nano's scarce internal RAM, each unfold frame */
     if (!keep) { draw_one(sf, m); return; }
     for (int y = 0; y < r.h; y++) memcpy(&keep[(size_t)y * r.w], &sf->back[(size_t)(r.y + y) * sf->w + r.x], (size_t)r.w * sizeof(tui_cell));
     draw_one(sf, m);

@@ -35,6 +35,7 @@ def extract(source, signature):
 
 
 PREAMBLE = r'''
+#define ls_mem_plain(p) (p)
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

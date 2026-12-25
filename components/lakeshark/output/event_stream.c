@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "ls_nvs_safe.h"
+#include "core/ls_mem_plain.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -156,7 +157,7 @@ bool event_stream_enabled(void) { return s_enabled; }
 void event_stream_init(void)
 {
     if (!s_queue) {
-        s_queue = xQueueCreate(STREAM_QUEUE_DEPTH, sizeof(stream_msg_t));
+        s_queue = ls_mem_plain(xQueueCreate(STREAM_QUEUE_DEPTH, sizeof(stream_msg_t)));     /* lines of text */
     }
     if (s_queue && !s_tx_task) {
         xTaskCreatePinnedToCore(tx_task, "cartotui_tx", STREAM_TX_STACK,

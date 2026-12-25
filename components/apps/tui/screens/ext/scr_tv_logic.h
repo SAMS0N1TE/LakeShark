@@ -133,4 +133,107 @@ static inline int tv_ui_guide_span(const tv_lab_channel_t *line, const int *idx,
 static inline int tv_ui_guide_name_w(int cols) { return cols >= 56 ? 12 : 10; }
 static inline int tv_ui_guide_grid_w(int cols) { return cols - (tv_ui_guide_name_w(cols) + 5); }
 
+/* What arrived, a quarter second a sample, newest first, split by what it
+   carried: the graph under a square face's picture. From the receiver's own
+   running totals, so a stall in the drawing shows as its true average and
+   never as a gap or a spike. */
+#define TV_RATE_N 96                 /* two a cell */
+#define TV_RATE_MS 250
+#define TV_RATE_WIRE 192             /* bytes a packet is on the air */
+enum { TV_RATE_MINE, TV_RATE_OTHER, TV_RATE_GUIDE, TV_RATE_REPAIR, TV_RATE_LANES };
+typedef struct {
+    uint32_t pkts[TV_RATE_LANES], missed, fixed, at_ms;     /* the totals last read, and when */
+    int n;
+    bool primed;
+    uint16_t kbps[TV_RATE_LANES][TV_RATE_N];
+    uint8_t lost[TV_RATE_N], mended[TV_RATE_N];
+} tv_rate_t;
+
+static inline uint8_t tv_rate_share(uint32_t d, uint32_t k, uint32_t step)
+{
+    const uint32_t v = (uint32_t)((uint64_t)d * (k + 1) / step - (uint64_t)d * k / step);
+    return (uint8_t)(v > 255 ? 255 : v);
+}
+/* True when samples were added. Totals that went back (a new channel, a
+   restarted receiver) count from nothing, not as four billion packets. */
+static inline bool tv_rate_add(tv_rate_t *g, const uint32_t pkts[TV_RATE_LANES], uint32_t missed, uint32_t fixed, uint32_t now_ms)
+{
+    const uint32_t dt = now_ms - g->at_ms;
+    if (g->primed && dt < TV_RATE_MS) return false;
+    const bool was = g->primed;
+    uint32_t dp[TV_RATE_LANES];
+    for (int l = 0; l < TV_RATE_LANES; l++) { dp[l] = pkts[l] >= g->pkts[l] ? pkts[l] - g->pkts[l] : 0; g->pkts[l] = pkts[l]; }
+    const uint32_t dm = missed >= g->missed ? missed - g->missed : 0, df = fixed >= g->fixed ? fixed - g->fixed : 0;
+    g->primed = true;
+    g->missed = missed; g->fixed = fixed; g->at_ms = now_ms;
+    if (!was) return false;
+    uint32_t step = (dt + TV_RATE_MS / 2) / TV_RATE_MS;
+    if (step > TV_RATE_N) step = TV_RATE_N;
+    for (int l = 0; l < TV_RATE_LANES; l++) {
+        const uint64_t kb = (uint64_t)dp[l] * TV_RATE_WIRE * 8 / dt;    /* bits a millisecond is kbit/s */
+        memmove(g->kbps[l] + step, g->kbps[l], (TV_RATE_N - step) * sizeof(g->kbps[0][0]));
+        for (uint32_t k = 0; k < step; k++) g->kbps[l][k] = (uint16_t)(kb > 65535 ? 65535 : kb);
+    }
+    memmove(g->lost + step, g->lost, TV_RATE_N - step);
+    memmove(g->mended + step, g->mended, TV_RATE_N - step);
+    for (uint32_t k = 0; k < step; k++) {
+        g->lost[k] = tv_rate_share(dm, k, step);
+        g->mended[k] = tv_rate_share(df, k, step);
+    }
+    g->n = g->n + (int)step > TV_RATE_N ? TV_RATE_N : g->n + (int)step;
+    return true;
+}
+/* Over the last second, for the number beside the line. */
+static inline unsigned tv_rate_now(const tv_rate_t *g, int lane)
+{
+    unsigned sum = 0;
+    const int n = g->n < 4 ? g->n : 4;
+    for (int i = 0; i < n; i++) sum += g->kbps[lane][i];
+    return n ? sum / (unsigned)n : 0;
+}
+static inline unsigned tv_rate_all(const tv_rate_t *g)
+{
+    unsigned sum = 0;
+    for (int l = 0; l < TV_RATE_LANES; l++) sum += tv_rate_now(g, l);
+    return sum;
+}
+/* A line's own scale over the last n samples. It starts at nothing unless
+   the line never comes down that far: then its swings get the rows, and the
+   number beside it says how much it is. */
+static inline void tv_rate_span(const tv_rate_t *g, int lane, int n, unsigned *lo, unsigned *hi)
+{
+    unsigned a = 65535, b = 0;
+    if (n > g->n) n = g->n;
+    for (int i = 0; i < n; i++) {
+        if (g->kbps[lane][i] < a) a = g->kbps[lane][i];
+        if (g->kbps[lane][i] > b) b = g->kbps[lane][i];
+    }
+    if (a > b) a = 0;
+    if (b < 16) b = 16;
+    if (a * 2 < b) a = 0;
+    else { const unsigned room = (b - a) / 2 > b / 16 ? (b - a) / 2 : b / 16; a = a > room ? a - room : 0; }
+    *lo = a / 8 * 8;
+    *hi = (b + 7) / 8 * 8;
+}
+static inline unsigned tv_rate_sum(const uint8_t *v, int n)
+{
+    unsigned sum = 0;
+    for (int i = 0; i < n; i++) sum += v[i];
+    return sum;
+}
+/* 1, 2-3, 4-9, 10 or more packets: one to four dots. */
+static inline int tv_rate_mark(unsigned n) { return n >= 10 ? 4 : n >= 4 ? 3 : n >= 2 ? 2 : (int)n; }
+
+/* A weak signal: more than 5 % of the packets missing for two seconds, until
+   less than 3 % have been for two. `since_ms` is when it last changed. */
+typedef struct { bool on, turning; uint32_t turn_ms, since_ms; } tv_weak_t;
+static inline bool tv_weak_step(tv_weak_t *w, bool locked, unsigned loss_pm, uint32_t now)
+{
+    if (!locked) { w->on = w->turning = false; return false; }
+    if (w->on ? loss_pm >= 30 : loss_pm <= 50) { w->turning = false; return w->on; }
+    if (!w->turning) { w->turning = true; w->turn_ms = now; }
+    else if (now - w->turn_ms >= 2000) { w->on = !w->on; w->turning = false; w->since_ms = now; }
+    return w->on;
+}
+
 #endif

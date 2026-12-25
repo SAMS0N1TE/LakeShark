@@ -45,7 +45,7 @@ LR_CMD lrx_own_command(int argc, char **argv)
         puts("usage: lora lrx own on|off"); return 1;
     }
     const bool on = !strcmp(argv[3], "on");
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = ESP_OK;
     if (on) {
         if (!s_bound || !s_info.lr2021) err = ESP_ERR_NOT_SUPPORTED;
@@ -87,7 +87,7 @@ LR_CMD lrx_rc_command(int argc, char **argv)
     }
     uint8_t out[14] = {0};
     lr20xx_status_t st = {0};
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = s_bound ? ESP_OK : ESP_ERR_INVALID_STATE;
     if (err == ESP_OK && m) err = read_locked((uint16_t)op, args, n, out, m);
     else if (err == ESP_OK) err = write_locked((uint16_t)op, args, n);
@@ -113,7 +113,7 @@ LR_CMD lrx_rw_command(int argc, char **argv)
         !probe_number(argv[4], 0xFFFFFFFFu, &mask) || !probe_number(argv[5], 0xFFFFFFFFu, &value)) {
         puts("usage: lora lrx rw <aligned address> <mask> <value>"); return 1;
     }
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = s_bound ? lr20xx_write_reg_mask32(addr, mask, value) : ESP_ERR_INVALID_STATE;
     if (err == ESP_OK) err = lr20xx_check_last_ok();
     if (err == ESP_OK) err = lr20xx_read_reg32(addr, &after);
@@ -162,7 +162,7 @@ LR_CMD lrx_pram_command(int argc, char **argv)
         puts("usage: lora lrx pram state|semtech|marker|proof|none"); return 1;
     }
     uint32_t mark = 0, ver = 0, first = 0;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = s_bound ? ESP_OK : ESP_ERR_INVALID_STATE;
     const bool owned = lrx_owned();
     if (err == ESP_OK && !state && !owned &&
@@ -198,7 +198,7 @@ LR_CMD lrx_pram_command(int argc, char **argv)
 LR_CMD lrx_sys_command(void)
 {
     uint8_t t_vbe[2] = {0}, t_xo[2] = {0}, vb[2] = {0}, r[3][4] = {{0}};
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = !lrx_owned() ? ESP_ERR_INVALID_STATE : lr20xx_set_standby(false);
     const uint8_t a_vbe = (0u << 4) | (1u << 3) | 5u, a_xo = (1u << 4) | (1u << 3) | 5u, a_vb = (1u << 3) | 5u;
     if (err == ESP_OK) err = read_locked(0x0125, &a_vbe, 1, t_vbe, 2);
@@ -235,7 +235,7 @@ LR_CMD lrx_cca_command(int argc, char **argv)
     float rmin = 0, rmax = -200, rsum = 0;
     unsigned looks = 0;
     int64_t cca_us = 0;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = !lrx_owned() ? ESP_ERR_INVALID_STATE : setup_radio(LR20XX_PKT_TYPE_LORA, khz * 1000u);
     if (err == ESP_OK && boost <= 7)
         err = step_lr(lr20xx_set_rx_path(lr20xx_path_for_hz(khz * 1000u), (uint8_t)boost), "SetRxPath");
@@ -291,7 +291,7 @@ LR_CMD lrx_pllrx_command(int argc, char **argv)
     unsigned n[2] = {0, 0};
     uint32_t before = 0, after = 0;
     int64_t write_us = 0;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = !lrx_owned() ? ESP_ERR_INVALID_STATE : setup_radio(LR20XX_PKT_TYPE_LORA, khz * 1000u);
     if (err == ESP_OK) err = lr20xx_set_rx(0xFFFFFFu);
     if (err == ESP_OK) err = lr20xx_read_reg32(0xF40144u, &before);
@@ -330,7 +330,7 @@ LR_CMD lrx_pllrx_command(int argc, char **argv)
 LR_CMD lrx_step_command(int argc, char **argv)
 {
     const char *w = argc == 4 ? argv[3] : "";
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return lr_busy();
     esp_err_t err = lrx_owned() ? ESP_OK : ESP_ERR_INVALID_STATE;
     const int64_t t0 = esp_timer_get_time();
     if (err != ESP_OK) {

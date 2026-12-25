@@ -1,6 +1,7 @@
 /**/
 
 #include "ls_static_task.h"
+#include "../../core/ls_mem_plain.h"
 #include "rec_scope.h"
 #include <math.h>
 #include <stdio.h>
@@ -474,7 +475,7 @@ static bool rec_radio_open(void)
 static void rec_rx_task(void *arg)
 {
     (void)arg;
-    uint8_t *iq = heap_caps_malloc(REC_IQ_READ_BYTES, MALLOC_CAP_SPIRAM);
+    uint8_t *iq = ls_mem_plain(heap_caps_malloc(REC_IQ_READ_BYTES, MALLOC_CAP_SPIRAM));
     if (!iq) iq = malloc(REC_IQ_READ_BYTES);
     if (!iq) {
         ESP_LOGE(TAG, "OOM iq buf");
@@ -675,7 +676,7 @@ static void rec_on_enter(void)
     }
 
     if (!s_edge) {
-        s_edge = heap_caps_malloc(REC_MAX_EDGES * sizeof(int32_t), MALLOC_CAP_SPIRAM);
+        s_edge = ls_mem_plain(heap_caps_malloc(REC_MAX_EDGES * sizeof(int32_t), MALLOC_CAP_SPIRAM));
         if (!s_edge) {
             ESP_LOGE(TAG, "edge buffer alloc failed");
             return;
@@ -1615,7 +1616,7 @@ static int snap_cmp(const void *a, const void *b)
 int rec_files_snapshot(void)
 {
     if (!s_snap) {
-        s_snap = heap_caps_calloc(REC_SNAP_MAX, sizeof(*s_snap), MALLOC_CAP_SPIRAM);
+        s_snap = ls_mem_plain(heap_caps_calloc(REC_SNAP_MAX, sizeof(*s_snap), MALLOC_CAP_SPIRAM));
         if (!s_snap) { s_snap_n = 0; return 0; }
     }
     s_snap_n = 0;

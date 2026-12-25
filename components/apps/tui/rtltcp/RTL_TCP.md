@@ -8,7 +8,7 @@ Two sources, one at a time, picked before a client connects:
 
 | Source | What the client gets |
 |---|---|
-| LR2021 | The LR2021 I/Q path, 125 kHz of RF, 104 MHz to 2.74 GHz. Native 125 kS/s; any other rate from 8 kS/s to 3.2 MS/s is a linear resample of the same 125 kHz, so a wider rate shows the same signal, not more spectrum. |
+| LR2021 | The LR2021 I/Q path, 125 kHz of RF, 84 MHz to 2.74 GHz. Native 125 kS/s; any other rate from 8 kS/s to 3.2 MS/s is a linear resample of the same 125 kHz, so a wider rate shows the same signal, not more spectrum. |
 | RTL-SDR | The RTL-SDR on the USB host port, passed through at the real rate, gain and tuning (24 to 1766 MHz). |
 
 ## Off by default
@@ -60,7 +60,7 @@ unsigned 8-bit interleaved I/Q, 128 is zero.
 
 | Id | Command | LR2021 | RTL-SDR |
 |---|---|---|---|
-| 0x01 | frequency | 104 MHz to 2.74 GHz, outside is refused and the tuning stays | 24 to 1766 MHz |
+| 0x01 | frequency | 84 MHz to 2.74 GHz, outside is refused and the tuning stays | 24 to 1766 MHz |
 | 0x02 | sample rate | 8 kS/s to 3.2 MS/s (resampled) | 225..300 kS/s and 0.9..3.2 MS/s, else refused |
 | 0x03 | gain mode | ignored (chip AGC) | manual or auto |
 | 0x04 | gain, tenths of dB | ignored | applied |

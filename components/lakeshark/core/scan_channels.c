@@ -1,8 +1,10 @@
+#include "ls_mem_plain.h"
 #include "scan_channels.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "ls_nvs_safe.h"
 #include "scan_sd_store.h"
 #include <stdio.h>
@@ -14,13 +16,18 @@ static const char  *NS     = "sdr-tool";
 static const char  *BLOBK  = "scanlist";
 
 static EXT_RAM_BSS_ATTR scan_channel_t s_ch[SCAN_MAX_CHANNELS];
+LS_PLAIN_STATIC(s_ch);
 static int            s_count = 0;
 static nvs_handle_t   s_nvs   = 0;
 static bool           s_ok    = false;
 
-#define SCAN_STORE_BYTES (sizeof(scan_store_hdr_t) + \
-                          SCAN_MAX_CHANNELS * sizeof(scan_channel_t))
-static EXT_RAM_BSS_ATTR uint8_t s_blob[SCAN_STORE_BYTES];
+/* Room for one load or save, 590 KB at the most: held only while it runs. */
+static void *scratch(size_t bytes)
+{
+    void *p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) ESP_LOGE(TAG, "no memory for the channel list (%u bytes)", (unsigned)bytes);
+    return p;
+}
 
 void scan_channels_init(void)
 {
@@ -35,11 +42,11 @@ void scan_channels_init(void)
 
     int sd_count = scan_sd_read("active", s_ch);
     if (sd_count >= 0) { s_count = sd_count; ESP_LOGI(TAG, "loaded %d channels from SD", s_count); return; }
-    size_t sz = sizeof(s_blob);
-    esp_err_t err = nvs_get_blob(s_nvs, BLOBK, s_blob, &sz);
+    size_t sz = 0;
     scan_store_hdr_t hdr;
-    bool ok = (err == ESP_OK && sz >= sizeof(hdr));
-    if (ok) memcpy(&hdr, s_blob, sizeof(hdr));
+    uint8_t *blob = nvs_get_blob(s_nvs, BLOBK, NULL, &sz) == ESP_OK && sz >= sizeof(hdr) ? scratch(sz) : NULL;
+    bool ok = blob && nvs_get_blob(s_nvs, BLOBK, blob, &sz) == ESP_OK && sz >= sizeof(hdr);
+    if (ok) memcpy(&hdr, blob, sizeof(hdr));
     if (ok && hdr.magic == SCANLIST_MAGIC && (hdr.ver == SCANLIST_VER || hdr.ver == 1) &&
         hdr.build == SCANLIST_BUILD) {
         size_t stride = hdr.ver == 1 ? 24 : sizeof(scan_channel_t);
@@ -50,13 +57,14 @@ void scan_channels_init(void)
         if (n < 0)                n = 0;
         s_count = n;
         for (int i = 0; i < n; ++i) {
-            memcpy(&s_ch[i], s_blob + sizeof(hdr) + (size_t)i * stride, stride);
+            memcpy(&s_ch[i], blob + sizeof(hdr) + (size_t)i * stride, stride);
             s_ch[i].name[SCAN_NAME_LEN - 1] = 0;
         }
         ESP_LOGI(TAG, "loaded %d channels", s_count);
     } else {
         ESP_LOGI(TAG, "no stored channel list");
     }
+    heap_caps_free(blob);
 }
 
 int scan_channels_count(void) { return s_count; }
@@ -88,9 +96,12 @@ static bool save_on_worker(void)
         .build = SCANLIST_BUILD,
     };
     size_t nbytes = (size_t)s_count * sizeof(scan_channel_t);
-    memcpy(s_blob, &hdr, sizeof(hdr));
-    memcpy(s_blob + sizeof(hdr), s_ch, nbytes);
-    esp_err_t err = nvs_set_blob(s_nvs, BLOBK, s_blob, sizeof(hdr) + nbytes);
+    uint8_t *blob = scratch(sizeof(hdr) + nbytes);
+    if (!blob) return false;
+    memcpy(blob, &hdr, sizeof(hdr));
+    memcpy(blob + sizeof(hdr), s_ch, nbytes);
+    esp_err_t err = nvs_set_blob(s_nvs, BLOBK, blob, sizeof(hdr) + nbytes);
+    heap_caps_free(blob);
     if (err != ESP_OK) { ESP_LOGW(TAG, "save blob: %d", err); return false; }
     return nvs_commit(s_nvs) == ESP_OK;
 }
@@ -128,9 +139,11 @@ bool scan_channels_batch_end(void)
 /**/
 bool scan_channels_batching(void) { return s_batch > 0; }
 
-static esp_err_t replace_job(void *len)
+typedef struct { const uint8_t *blob; size_t len; } replace_t;
+static esp_err_t replace_job(void *arg)
 {
-    if (nvs_set_blob(s_nvs, BLOBK, s_blob, *(size_t *)len) != ESP_OK) return ESP_FAIL;
+    const replace_t *r = arg;
+    if (nvs_set_blob(s_nvs, BLOBK, r->blob, r->len) != ESP_OK) return ESP_FAIL;
     return nvs_commit(s_nvs);
 }
 
@@ -147,14 +160,19 @@ bool scan_channels_replace(const scan_channel_t *channels, int count)
             return false;
     }
     scan_store_hdr_t hdr = {SCANLIST_MAGIC, SCANLIST_VER, (uint16_t)count, SCANLIST_BUILD};
-    memcpy(s_blob, &hdr, sizeof(hdr));
-    memcpy(s_blob + sizeof(hdr), channels, (size_t)count * sizeof(*channels));
     if (scan_sd_available()) {
         if (!scan_sd_write("active", channels, count)) return false;
     } else {
         /* The SD app worker calls this with a PSRAM stack: flash goes through ls_nvs_call. */
         size_t len = sizeof(hdr) + (size_t)count * sizeof(*channels);
-        if (count > SCAN_FLASH_CHANNELS || ls_nvs_call(replace_job, &len, 0) != ESP_OK) return false;
+        uint8_t *blob = count <= SCAN_FLASH_CHANNELS ? scratch(len) : NULL;
+        if (!blob) return false;
+        memcpy(blob, &hdr, sizeof(hdr));
+        memcpy(blob + sizeof(hdr), channels, len - sizeof(hdr));
+        replace_t r = { blob, len };
+        const bool ok = ls_nvs_call(replace_job, &r, 0) == ESP_OK;
+        heap_caps_free(blob);
+        if (!ok) return false;
     }
     s_count = 0;
     memcpy(s_ch, channels, (size_t)count * sizeof(*channels));
@@ -288,14 +306,18 @@ bool scan_channels_save_profile(const char *name)
 }
 static esp_err_t load_profile_job(void *name)
 {
-    int count = scan_sd_read((const char *)name, (scan_channel_t *)s_blob);
-    if (count < 1) return ESP_FAIL;
-    /* s_blob is scratch storage; persist before publishing the replacement. */
-    if (!scan_sd_write("active", (scan_channel_t *)s_blob, count)) return ESP_FAIL;
-    s_count = 0;
-    memcpy(s_ch, s_blob, (size_t)count * sizeof(*s_ch));
-    s_count = count;
-    return ESP_OK;
+    scan_channel_t *rows = scratch(sizeof(s_ch));
+    if (!rows) return ESP_ERR_NO_MEM;
+    int count = scan_sd_read((const char *)name, rows);
+    /* Persist before publishing the replacement. */
+    const bool ok = count >= 1 && scan_sd_write("active", rows, count);
+    if (ok) {
+        s_count = 0;
+        memcpy(s_ch, rows, (size_t)count * sizeof(*s_ch));
+        s_count = count;
+    }
+    heap_caps_free(rows);
+    return ok ? ESP_OK : ESP_FAIL;
 }
 bool scan_channels_load_profile(const char *name)
 {

@@ -1,6 +1,7 @@
 #include "ls_test.h"
 #include "ls_sweep_app.h"
 #include "ls_sweep_scope.h"
+#include "ls_sweep_history.h"
 #include "ls_rid.h"
 #include "ls_sigs.h"
 #include "ls_tail.h"
@@ -441,4 +442,27 @@ LS_CASE(one_with_you_setting_for_sweep_and_wardrive) {
     ls_tail_get(&r);LS_CHECK(r.minutes==15 && r.metres==700);
     char *badset[]={"sweep","withyou","15","7"};LS_CHECK(ls_sweep_command(4,badset)==1);
     ls_tail_defaults();
+}
+
+LS_CASE(a_session_graph_keeps_its_start_and_its_end)
+{
+    static sweep_history_t h;
+    const unsigned order[SWH_KINDS]={3,0,1,2,4};
+    unsigned n[SWH_KINDS]={2,0,0,1,0};
+    sweep_history_begin(&h,1000000);
+    /* a step a second; a second contact kind joins half way */
+    for(int s=0;s<200;s++) {n[4]=s>=100;sweep_history_add(&h,n,s,1000000+s*1000000LL);}
+    LS_CHECK(h.used<=SWH_COLS && h.step_us==2000000 && h.used==100);
+    LS_EQ_INT(h.n[0][0],2);LS_EQ_INT(h.n[0][4],0);LS_EQ_INT(h.n[h.used-1][4],1);
+    LS_CHECK(h.rate[h.used-1]>h.rate[0]);
+    LS_EQ_INT(sweep_history_top(&h),4);
+    /* stacked in order, trackers at the foot: 1, 2 and 1 of 4 over 8 dots */
+    LS_EQ_INT(sweep_history_dot(h.n[h.used-1],order,0,8,4),3);
+    LS_EQ_INT(sweep_history_dot(h.n[h.used-1],order,2,8,4),0);
+    LS_EQ_INT(sweep_history_dot(h.n[h.used-1],order,7,8,4),4);
+    LS_EQ_INT(sweep_history_dot(h.n[0],order,7,8,4),-1);
+    /* nobody looked for a while: the columns between are gaps, not zeros */
+    sweep_history_begin(&h,0);sweep_history_add(&h,n,1,0);sweep_history_add(&h,n,1,5000000);
+    LS_EQ_INT(h.used,6);LS_EQ_INT(h.n[2][0],SWH_GAP);LS_EQ_INT(h.n[5][0],2);
+    LS_EQ_INT(sweep_history_dot(h.n[2],order,0,8,4),-1);
 }

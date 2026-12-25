@@ -314,9 +314,7 @@ static void meters_across(tui_surface *sf, tui_rect a) {
     return;
   int span = pitch * SEGS,
       x0 = a.x + label + (a.w - label - readout - span) / 2;
-  int thick = (a.h - 7) / 2;
-  if (thick > 6)
-    thick = 6;
+  int thick = (a.h - 7) / 2;      /* the bars have all the height there is */
   if (thick < 1)
     thick = 1;
   int block = 2 * thick + 1 + (a.h >= 2 * thick + 6 ? 4 : 0);

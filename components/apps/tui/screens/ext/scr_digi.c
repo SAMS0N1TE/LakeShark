@@ -27,10 +27,16 @@
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
 #include "../../ls_deskframe.h"
+#include "../../ls_slide.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_radio_select.h"
+#include "lakeshark_backend.h"
+#include "fm_hf.h"
 #include "digi_engine.h"
 #include "digi_ftx_tables.h"
 #include "esp_timer.h"
 #include "ls_textpack.h"
+#include "ls_tz.h"
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #else
@@ -50,6 +56,9 @@
 #define DIGI_ART(r, call) LS_DF_ART(sf, r, call)
 #endif
 
+/* Distances as the owner reads them; the engine keeps kilometres. */
+static double far_num(float km) { return ls_units_imperial() ? km / 1.609344 : km; }
+static const char *far_unit(void) { return ls_units_imperial() ? "mi" : "km"; }
 EXT_RAM_BSS_ATTR static digi_view_t s_v;
 static uint32_t s_seen;
 static int s_scroll;
@@ -95,6 +104,8 @@ static void adif_add(char *rec, size_t cap, int *k, const char *name, const char
     *k = n < 0 ? -1 : *k + n;
 }
 
+/* Where the receiver stood when this was heard. */
+static uint64_t row_dial(const digi_row_t *d) { return d->dial_hz ? d->dial_hz : digi_band_dial(s_v.band, d->mode); }
 static void export_adif(void)
 {
     int calls = 0;
@@ -115,7 +126,6 @@ static void export_adif(void)
     FILE *f = fopen(path, "w");
     if (!f) { note(errno == ENOENT ? "EXPORT needs the SD card" : "The card would not take the file"); return; }
     fputs("LakeShark DIGI: stations heard, receive only\n<ADIF_VER:5>3.1.4 <PROGRAMID:9>LakeShark <EOH>\n", f);
-    const char *band = s_v.band >= 0 && s_v.band < DIGI_BAND_COUNT ? digi_band_names[s_v.band] : "";
     for (int i = s_v.n - 1; i >= 0; --i) {
         const digi_row_t *d = &s_v.row[i];
         if (!d->call[0]) continue;
@@ -127,12 +137,13 @@ static void export_adif(void)
             adif_add(rec, sizeof(rec), &k, "MODE", "MFSK");
             adif_add(rec, sizeof(rec), &k, "SUBMODE", "FT4");
         } else adif_add(rec, sizeof(rec), &k, "MODE", digi_mode_name(d->mode));
-        const uint64_t dial = digi_band_dial(s_v.band, d->mode);
+        const uint64_t dial = row_dial(d);
+        const int band = digi_band_of(dial);
         if (dial) {
             snprintf(v, sizeof(v), "%.6f", ((double)dial + (double)d->freq) / 1e6);
             adif_add(rec, sizeof(rec), &k, "FREQ", v);
         }
-        if (band[0]) adif_add(rec, sizeof(rec), &k, "BAND", band);
+        if (band >= 0) adif_add(rec, sizeof(rec), &k, "BAND", digi_band_names[band]);
         const time_t at = (time_t)d->slot_utc;
         const struct tm *t = d->slot_utc > 1600000000u ? gmtime_r(&at, &tm_buf) : NULL;
         if (t) {
@@ -173,6 +184,25 @@ static void note_arrivals(void)
 
 /* ---- OPTIONS -------------------------------------------------------------------- */
 
+/* While the receiver is on this app's dial, a new band or mode takes it along. Without it the header said one band and the radio heard another. */
+static bool on_dial(void)
+{
+    const uint64_t hz = lakeshark_fm_get_freq();
+    return s_v.source == DIGI_SRC_RADIO && (hz == s_v.dial_hz || hz == digi_band_dial(s_v.band, s_v.mode));
+}
+static bool follows(void) { digi_view(&s_v); return on_dial(); }
+static void take_along(bool follow)
+{
+    const uint64_t dial = digi_band_dial(digi_band_index(), digi_mode());
+    if (follow && dial) fm_hf_tune((uint32_t)dial, FM_HF_USB);
+}
+static void band_back(void)
+{
+    const bool follow = follows();
+    digi_set_band((digi_band_index() + digi_band_count() - 1) % digi_band_count());
+    take_along(follow);
+}
+
 enum { O_MODE, O_BAND, O_TEST, O_LOG, O_TRIM, O_LAG, O_APPLY, O_CLEAR, O_ADIF };
 static const char *const MODE_NAMES[] = {"FT8", "FT4", "WSPR"};
 static const char *const ONOFF[] = {"OFF", "ON"};
@@ -189,12 +219,14 @@ static int o_get(const ls_opt_t *o)
 }
 static void o_set(const ls_opt_t *o, int v)
 {
+    const bool follow = follows();
     switch (o->arg) {
     case O_MODE: digi_set_mode((digi_mode_t)v); break;
     case O_BAND: digi_set_band(v); break;
     case O_TEST: digi_set_test_source(v != 0); break;
     case O_LOG: digi_set_logging(v != 0); break;
     }
+    if (o->arg == O_MODE || o->arg == O_BAND) take_along(follow);
 }
 static double o_num(const ls_opt_t *o) { return o->arg == O_TRIM ? digi_time_trim() : digi_gps_lag_ms(); }
 static void o_set_num(const ls_opt_t *o, double v)
@@ -251,6 +283,7 @@ enum { A_RUN, A_BAND, A_MODE, A_TEST, A_OPT, A_UP, A_DOWN, A_BACK, A_NEWER, A_OL
 
 static void act(int a)
 {
+    const bool follow = follows();
     switch (a) {
     case A_RUN: if (digi_running()) digi_stop(); else digi_start(); break;
     case A_BAND: digi_set_band((digi_band_index() + 1) % digi_band_count()); break;
@@ -267,6 +300,7 @@ static void act(int a)
     case A_OLDER: sel_move(1); break;
     case A_ADIF: export_adif(); break;
     }
+    if (a == A_BAND || a == A_MODE) take_along(follow);
 }
 
 static void enter(void)
@@ -405,7 +439,7 @@ static void head(tui_surface *sf, tui_rect r)
 /* Live audio spectrum 0..3 kHz in braille, the last slot's calls under it. */
 static void band(tui_surface *sf, tui_rect r)
 {
-    ls_panel_box(sf, r, "BAND 0-3 kHz", TUI_BLUE | TUI_BRIGHT);
+    if (!ls_tui_is_square()) ls_panel_box(sf, r, "BAND 0-3 kHz", TUI_BLUE | TUI_BRIGHT);
     const int x0 = r.x + 2, w = r.w - 4, rows = r.h >= 9 ? 4 : 3;
     if (w < 8) return;
     const int base = r.y + 1 + rows - 1;    /* bottom braille row */
@@ -527,8 +561,8 @@ static void list(tui_surface *sf, tui_rect r)
     }
     const bool wide = w >= 56;
     char hdr[96];
-    snprintf(hdr, sizeof(hdr), wide ? " dB   DT    Hz  %-*s    km BRG" : " dB   DT   Hz  %-*s  km  BRG",
-             w - (wide ? 30 : 29), "MESSAGE");
+    snprintf(hdr, sizeof(hdr), wide ? " dB   DT    Hz  %-*s    %s BRG" : " dB   DT   Hz  %-*s  %s  BRG",
+             w - (wide ? 30 : 29), "MESSAGE", far_unit());
     tui_put_str(sf, r, x, y++, hdr, LS_ATTR_FAINT);
     /* A finger moving up shows older decodes, down newer; a row per cell. */
     ls_drag_scroll(&s_drag, tui_rect_make(r.x + 1, y, r.w - 2, y_end - y), 1, &s_scroll, s_v.n, 1);
@@ -558,7 +592,7 @@ static void list(tui_surface *sf, tui_rect r)
         char dist[16] = "";
         if (d->has_pos) {
             static const char *const C8[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-            snprintf(dist, sizeof(dist), "%5.0f %-2s", (double)d->km, C8[((int)lroundf(d->bearing / 45.0f)) & 7]);
+            snprintf(dist, sizeof(dist), "%5.0f %-2s", far_num(d->km), C8[((int)lroundf(d->bearing / 45.0f)) & 7]);
         } else if (d->grid[0]) snprintf(dist, sizeof(dist), "%8s", d->grid);
         int msg_w = w - (wide ? 17 : 16) - 9;
         if (msg_w < 8) msg_w = 8;
@@ -650,7 +684,7 @@ static void ring(tui_surface *sf, tui_rect r)
         char t[40];
         snprintf(t, sizeof(t), "%-7.7s", d->call);
         tui_put_str(sf, r, tx, ty, t, ATTR(TUI_WHITE | TUI_BRIGHT));
-        snprintf(t, sizeof(t), "%5.0fkm %-2s", (double)d->km, C8[((int)lroundf(d->bearing / 45.0f)) & 7]);
+        snprintf(t, sizeof(t), "%5.0f%s %-2s", far_num(d->km), far_unit(), C8[((int)lroundf(d->bearing / 45.0f)) & 7]);
         tui_put_str(sf, r, tx + 7, ty, t, ATTR(TUI_YELLOW));
         snprintf(t, sizeof(t), "%+d", d->snr);
         tui_put_str(sf, r, tx + 18, ty++, t, ATTR(snr_ink(d->snr)));
@@ -658,7 +692,7 @@ static void ring(tui_surface *sf, tui_rect r)
     if (far[0] < 0)
         tui_put_str(sf, r, tx, ty, s_v.have_pos ? "no grids heard yet" : "needs a GPS fix", LS_ATTR_DIM);
     else if (ty + 1 < r.y + r.h - 1)
-        tui_put_str(sf, r, tx, ty + 1, "rings 3k / 20k km", LS_ATTR_FAINT);
+        tui_put_str(sf, r, tx, ty + 1, ls_units_imperial() ? "rings 1900 / 12400 mi" : "rings 3k / 20k km", LS_ATTR_FAINT);
 }
 
 /* ACTIVITY, under a list with rows to spare: the recent slots as a row of
@@ -844,12 +878,12 @@ static void station(tui_surface *sf, tui_rect r)
     } else kv(sf, r, x, y++, "GRID", "not sent", LS_ATTR_FAINT);
     if (g->has_pos) {
         static const char *const C8[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-        snprintf(v, sizeof(v), "%.0f km  %s %03.0f", (double)g->km, C8[((int)lroundf(g->bearing / 45.0f)) & 7], (double)g->bearing);
+        snprintf(v, sizeof(v), "%.0f %s  %s %03.0f", far_num(g->km), far_unit(), C8[((int)lroundf(g->bearing / 45.0f)) & 7], (double)g->bearing);
         kv(sf, r, x, y++, "RANGE", v, ATTR(TUI_YELLOW | TUI_BRIGHT));
     } else kv(sf, r, x, y++, "RANGE", g->grid[0] ? "needs a GPS fix" : "no grid", LS_ATTR_FAINT);
     snprintf(v, sizeof(v), "%s  %+d dB  %+.1f s", digi_mode_name(d->mode), d->snr, (double)d->dt);
     kv(sf, r, x, y++, "SIGNAL", v, ATTR(snr_ink(d->snr)));
-    const uint64_t dial = digi_band_dial(s_v.band, d->mode);
+    const uint64_t dial = row_dial(d);
     if (dial) snprintf(v, sizeof(v), "%.3f MHz +%.0f Hz", (double)dial / 1e6, (double)d->freq);
     else snprintf(v, sizeof(v), "+%.0f Hz audio", (double)d->freq);
     kv(sf, r, x, y++, "FREQ", v, ATTR(TUI_WHITE));
@@ -897,6 +931,213 @@ static void note_line(tui_surface *sf, tui_rect r)
     tui_put_str(sf, r, r.x + 2, r.y + r.h - 1, t, ATTR(TUI_YELLOW | TUI_BRIGHT));
 }
 
+/* ---- the square glass ------------------------------------------------------------ */
+
+/* The slot as a line of seconds under the band it is recording, then every
+   decode at two rows each under a finger. WHERE gives the list the band's rows
+   and opens it with where they are. */
+static EXT_RAM_BSS_ATTR ls_sq_list_t s_sq;
+static bool s_sq_where;
+static tui_rect s_sq_fix, s_sq_bar;
+static ls_sq_key_t s_sq_key[4];
+static int s_sq_n;
+static bool s_sq_bands;                 /* no radio and nothing heard: the bands, to choose from */
+static int64_t s_sq_asked_us;           /* LISTEN pressed: the audio takes a moment */
+
+static void sq_listen(void)
+{
+    if (!digi_running()) digi_start();
+    lakeshark_select_fm();
+    fm_hf_tune((uint32_t)s_v.dial_hz, FM_HF_USB);
+    s_sq_asked_us = now_us();
+}
+static void sq_picked(ls_rsel_radio_t got) { (void)got; digi_view(&s_v); sq_listen(); }
+static void sq_retune(int a)
+{
+    if (a == A_BAND + 100) band_back();
+    else act(a);
+    digi_view(&s_v);
+}
+
+static void sq_band_row(int i, ls_sq_row_t *w)
+{
+    static const uint8_t HUE[4] = {TUI_CYAN, TUI_GREEN, TUI_YELLOW, TUI_MAGENTA};
+    const digi_band_t *b = digi_band(i);
+    const bool on = i == s_v.band;
+    memset(w, 0, sizeof(*w));
+    w->kind = ""; w->km = -1;
+    w->hue = on ? TUI_WHITE : HUE[i & 3];
+    snprintf(w->name, sizeof(w->name), "%s %s", on ? ">" : " ", b ? b->band : "?");
+    snprintf(w->right, sizeof(w->right), "%.3f MHz", (double)digi_band_dial(i, s_v.mode) / 1e6);
+}
+static void sq_row(int i, ls_sq_row_t *w)
+{
+    const digi_row_t *d = &s_v.row[i];
+    char ago[16];
+    ls_sq_ago((int64_t)d->at_ms * 1000, ago, sizeof(ago));
+    snprintf(w->name, sizeof(w->name), "%s", d->call[0] ? d->call : "?");
+    char range[16] = "";
+    if (d->has_pos) {
+        static const char C8[8][3] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        ls_sq_range(range, sizeof(range) - 4, (double)d->km);
+        snprintf(range + strlen(range), 4, " %s", C8[((int)lroundf(d->bearing / 45.0f)) & 7]);
+    }
+    snprintf(w->right, sizeof(w->right), "%s%5d dB", range, d->snr);
+    snprintf(w->line, sizeof(w->line), "%-7s%s", ago, d->text);
+    w->kind = d->to_me ? "to you" : d->cq ? "calling CQ" : "in contact";
+    w->hue = d->to_me ? TUI_MAGENTA : d->cq ? TUI_GREEN : TUI_CYAN;
+    w->km = d->has_pos ? d->km : -1;
+    w->brg = d->bearing;
+}
+
+static void sq_station(tui_surface *sf, tui_rect r, int at)
+{
+    const digi_row_t *d = &s_v.row[at], *g = d;
+    for (int i = 0; i < s_v.n && !g->grid[0] && d->call[0]; ++i)
+        if (s_v.row[i].grid[0] && !strcmp(s_v.row[i].call, d->call)) g = &s_v.row[i];
+    ls_sq_kv_t kv[7] = {{"GRID", TUI_YELLOW, ""}, {"RANGE", TUI_YELLOW, ""}, {"SIGNAL", TUI_GREEN, ""},
+                        {"ON", TUI_WHITE, ""}, {"SLOT", TUI_WHITE, ""}, {"CALLING", TUI_GREEN, ""}, {"HEARD", TUI_CYAN, ""}};
+    snprintf(kv[0].v, sizeof(kv[0].v), "%s", g->grid[0] ? g->grid : "not sent");
+    if (g->has_pos) {
+        ls_sq_range(kv[1].v, 16, (double)g->km);
+        snprintf(kv[1].v + strlen(kv[1].v), sizeof(kv[1].v) - 16, " at %03.0f degrees", (double)g->bearing);
+    }
+    snprintf(kv[2].v, sizeof(kv[2].v), "%s  %+d dB  %+.1f s", digi_mode_name(d->mode), d->snr, (double)d->dt);
+    snprintf(kv[3].v, sizeof(kv[3].v), "%.3f MHz +%.0f Hz", (double)row_dial(d) / 1e6, (double)d->freq);
+    fmt_clock(kv[4].v, sizeof(kv[4].v), (int64_t)d->slot_utc * 1000);
+    if (d->to[0]) snprintf(kv[5].v, sizeof(kv[5].v), "%s", d->cq ? "anyone (CQ)" : d->to);
+    int heard = 0, best = -99, far = 0, lines = 0;
+    static EXT_RAM_BSS_ATTR char said[336];
+    said[0] = 0;
+    for (int i = 0; i < s_v.n; ++i) {
+        const digi_row_t *e = &s_v.row[i];
+        const bool mine = i == at || (d->call[0] && !strcmp(e->call, d->call));
+        if (!mine && (!d->call[0] || strcmp(e->to, d->call))) continue;
+        if (mine) { ++heard; if (e->snr > best) best = e->snr; }
+        char ago[16];
+        ls_sq_ago((int64_t)e->at_ms * 1000, ago, sizeof(ago));
+        /* Both sides of its contact, as far as they were heard. */
+        if (lines++ < 7) far += snprintf(said + far, sizeof(said) - (size_t)far, "%s%-7s%+3d dB  %.28s", far ? "\n" : "", ago, e->snr, e->text);
+    }
+    snprintf(kv[6].v, sizeof(kv[6].v), "%d time%s, best %+d dB", heard, heard == 1 ? "" : "s", best);
+    ls_sq_open_draw(&s_sq, sf, r, d->call[0] ? d->call : "?", snr_ink(d->snr) & 7, kv, 7, said, at, s_v.n);
+}
+
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    char t[48], clk[16];
+    const digi_band_t *bd = digi_band(s_v.band);
+    const bool live = s_v.running && s_v.source != DIGI_SRC_NONE;
+    s_sq_fix = tui_rect_make(0, -1, 0, 0);
+    const ls_btn_t sheet[3] = {{.label = "SAVE LOG", .value = "ADIF", .key = 'a'},
+                               {.label = "TEST", .value = digi_test_source() ? "ON" : "OFF", .key = 't', .on = digi_test_source()},
+                               ls_opt_button(&CTX_DIGI)};
+    ls_btn_bar_raised(sf, tui_rect_make(a.x, a.y + a.h, a.w, 0), sheet, 3, -1);
+
+    /* What is received and the clock its slots go by. */
+    uint8_t ink;
+    const char *src = source_text(&ink);
+    const ls_rsel_sdr_state_t sdr = live ? LS_RSEL_SDR_HERE : ls_rsel_sdr_missing(LS_RSEL_FM);
+    const bool gone = s_v.source != DIGI_SRC_TEST && (sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE);
+    if (gone) { src = sdr == LS_RSEL_SDR_NONE ? "NO RTL-SDR" : "RTL-SDR GONE"; ink = ATTR(TUI_RED | TUI_BRIGHT); }
+    snprintf(t, sizeof(t), "%.3f USB", s_v.dial_hz / 1e6);
+    tui_put_str(sf, a, a.x + 1, a.y, t, ATTR(TUI_WHITE | TUI_BRIGHT));
+    snprintf(t, sizeof(t), live ? "%s %.0f dB" : "%s", src, (double)s_v.level_db);
+    tui_put_str(sf, a, a.x + 13, a.y, t, ink);
+    fmt_clock(clk, sizeof(clk), s_v.utc_ms);
+    snprintf(t, sizeof(t), "%s %s", clk, digi_time_name(s_v.tsrc));
+    tui_put_str(sf, a, a.x + a.w - 1 - (int)strlen(t), a.y, t, ATTR(s_v.tsrc == DIGI_TIME_NONE ? TUI_RED | TUI_BRIGHT : s_v.tsrc == DIGI_TIME_RTC ? TUI_YELLOW | TUI_BRIGHT : TUI_CYAN | TUI_BRIGHT));
+
+    /* The one thing in the way, over the keys. */
+    s_sq_bar = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+    static char on[24], where[16];
+    int placed = 0;
+    for (int i = 0; i < s_v.n; ++i) placed += s_v.row[i].has_pos;
+    snprintf(where, sizeof(where), "%d placed", placed);
+    /* STOP only while something is heard, START only with a radio to start on. */
+    s_sq_n = 0;
+    if (live) s_sq_key[s_sq_n++] = (ls_sq_key_t){"STOP", TUI_RED, false, A_RUN, "hearing"};
+    else if (!s_v.running && !gone) s_sq_key[s_sq_n++] = (ls_sq_key_t){"START", TUI_GREEN, true, A_RUN, "stopped"};
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){"BAND", TUI_CYAN, false, A_BAND, bd ? bd->band : "?"};
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){"MODE", TUI_YELLOW, false, A_MODE, digi_mode_name(s_v.mode)};
+    if (s_v.n) s_sq_key[s_sq_n++] = (ls_sq_key_t){"WHERE", TUI_MAGENTA, s_sq_where, 99, where};
+    ls_sq_keys_draw(sf, s_sq_bar, s_sq_key, s_sq_n);
+    tui_rect r = tui_rect_make(a.x, a.y + 1, a.w, a.h - 1 - LS_SQ_KEY_H);
+    if (gone || (s_v.running && s_v.source != DIGI_SRC_TEST && !on_dial())) {
+        const bool asked = s_sq_asked_us && now_us() - s_sq_asked_us < 6000000;
+        s_sq_fix = tui_rect_make(r.x + 1, r.y + r.h - LS_SQ_KEY_H, r.w - 2, LS_SQ_KEY_H);
+        snprintf(on, sizeof(on), "%.3f MHz USB", s_v.dial_hz / 1e6);
+        if (gone) ls_sq_key(sf, s_sq_fix, "PICK RADIO", ls_rsel_sdr_need(true), TUI_GREEN, true);
+        else ls_sq_key(sf, s_sq_fix, asked ? "STARTING" : "LISTEN", on, TUI_GREEN, true);
+        r.h -= LS_SQ_KEY_H;
+    }
+    const int at = s_station ? sel_index() : -1;
+    s_station = at >= 0;
+    if (s_station) { sq_station(sf, r, at); return; }
+
+    /* The slot, a mark a second, and what this one or the last one held. */
+    const int secs = s_v.slot_ms / 1000 > 0 ? s_v.slot_ms / 1000 : 15, w = r.w - 2 - 18;
+    if (live) {
+        for (int c = 0; c < w; ++c)
+            tui_put_char(sf, r, r.x + 1 + c, r.y, '|', c * s_v.slot_ms < s_v.slot_pos_ms * w ? ATTR(s_v.decoding ? TUI_YELLOW | TUI_BRIGHT : TUI_GREEN | TUI_BRIGHT) : LS_ATTR_FAINT);
+        if (s_v.decoding) snprintf(t, sizeof(t), "decoding");
+        else snprintf(t, sizeof(t), "%d of %d s", s_v.slot_pos_ms / 1000, secs);
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), r.y, t, ATTR(TUI_GREEN | TUI_BRIGHT));
+        r.y++; r.h--;
+    }
+    if (live && !s_sq_where) {
+        band(sf, tui_rect_make(r.x - 1, r.y - 1, r.w + 2, 10));
+        r.y += 8; r.h -= 8;
+    }
+    char title[24], state[40];
+    snprintf(title, sizeof(title), "HEARD %u", (unsigned)s_v.total);
+    if (s_note[0] && now_us() - s_note_us < 5000000) snprintf(state, sizeof(state), "%.26s", s_note);
+    else if (!s_v.n && live) snprintf(state, sizeof(state), "first in %d s", (s_v.slot_ms - s_v.slot_pos_ms + 999) / 1000);
+    else if (s_v.clock_off_n >= 3 && fabsf(s_v.clock_off_s) > 1.0f) snprintf(state, sizeof(state), "CLOCK OFF %+.1f s", (double)s_v.clock_off_s);
+    else snprintf(state, sizeof(state), live ? "%d last slot" : "", s_v.last_decodes);
+    s_sq_bands = !live && !s_v.n;
+    if (s_sq_bands) {
+        snprintf(title, sizeof(title), "%d BANDS", digi_band_count());
+        ls_sq_list_draw(&s_sq, sf, r, title, digi_mode_name(s_v.mode), TUI_CYAN, digi_band_count(), sq_band_row, "");
+        return;
+    }
+    ls_sq_list_draw(&s_sq, sf, r, title, state[0] ? state : NULL, TUI_GREEN, s_v.n, sq_row, "none yet");
+}
+
+static bool sq_swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!ls_tui_is_square() || !dx) return false;
+    if (s_station) sel_move(dx < 0 ? 1 : -1);
+    else sq_retune(dx < 0 ? A_BAND : A_BAND + 100);
+    return true;
+}
+
+static bool sq_touch(int col, int row)
+{
+    if (tui_rect_contains(s_sq_fix, col, row)) {
+        const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(LS_RSEL_FM);
+        if (sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE) ls_rsel_open(LS_RSEL_FM, sq_picked);
+        else sq_listen();
+        return true;
+    }
+    const int k = ls_sq_keys_hit(s_sq_bar, s_sq_key, s_sq_n, col, row);
+    if (k == 99) { s_sq_where = !s_sq_where; s_station = false; }
+    else if (k == A_RUN) act(k);
+    else if (k >= 0) sq_retune(k);
+    if (k >= 0) return true;
+    if (s_station) {
+        const int m = ls_sq_open_hit(&s_sq, col, row);
+        if (m == 0) act(A_BACK);
+        else if (m != 2) sel_move(m);
+        return true;
+    }
+    const int i = ls_sq_list_hit(&s_sq, col, row);
+    if (i >= 0 && s_sq_bands) { digi_set_band(i); digi_view(&s_v); }
+    else if (i >= 0) { s_sel_seq = s_v.row[i].seq; s_station = true; }
+    return true;
+}
+
 static tui_rect s_list_r;
 static bool key(ls_tk_t k, char ch);
 #if LS_TUI_HAS_COMPACT
@@ -924,6 +1165,7 @@ static void draw(tui_surface *sf, tui_rect area)
 {
     digi_view(&s_v);
     note_arrivals();
+    if (ls_tui_is_square()) { draw_square(sf, area); return; }
     wf_take();
     const bool wide = area.w > area.h * 2;
     /* Four keys at the house height: five in a fixed five rows cut every
@@ -1053,7 +1295,7 @@ static bool key(ls_tk_t k, char ch)
     switch (ch) {
     case 's': case 'S': act(A_RUN); return true;
     case 'b': act(A_BAND); return true;
-    case 'B': digi_set_band((digi_band_index() + digi_band_count() - 1) % digi_band_count()); return true;
+    case 'B': band_back(); return true;
     case 'm': case 'M': act(A_MODE); return true;
     case 't': case 'T': act(A_TEST); return true;
     case 'a': case 'A': act(A_ADIF); return true;
@@ -1066,7 +1308,14 @@ static bool touch(int col, int row)
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK) && ls_df_touch(col, row)) return true;
 #endif
+    if (ls_tui_is_square() && row < LS_DECK_ROW) return sq_touch(col, row);
     int i = ls_btn_hit(col, row);
+    if (ls_tui_is_square()) {
+        static const int SHEET_ACT[3] = { A_ADIF, A_TEST, A_OPT };
+        if (i < 0 || i > 2) return false;
+        act(SHEET_ACT[i]);
+        return true;
+    }
 #if LS_TUI_HAS_COMPACT
     if (ls_df_on(&DESK)) i = -1;     /* no handheld bar in a desk window */
 #endif
@@ -1089,7 +1338,7 @@ static bool touch(int col, int row)
 const ls_tui_screen_t ls_scr_digi = {
     .name = "DIGI",
     .hint = "s Start/Stop  b Band  m Mode  Up/Down pick  Enter station  a ADIF  o Options",
-    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
+    .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch, .swipe = sq_swipe,
 };
 
 /* ls_doc_digi is in ls_app_docs.c with the other built-in docs. */

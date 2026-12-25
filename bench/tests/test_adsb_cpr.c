@@ -179,7 +179,7 @@ LS_CASE(an_even_odd_pair_decodes_to_where_the_aircraft_is)
     
     static const struct { double lat, lon; } sky[] = {
         { 42.36, -71.06 },   /* Boston */
-        { 43.20, -71.50 },   /* Concord */
+        { 28.30, -81.26 },
         { 42.00, -73.00 },
         { 43.64, -70.30 },   /* Portland */
         { 44.47, -73.15 },   /* Burlington */
@@ -255,16 +255,16 @@ LS_CASE(one_frame_carries_a_track_when_the_pair_has_gone_stale)
     
     reset();
     ls_shim_time_set(1000000);
-    send_pair(43.20, -71.50);
+    send_pair(28.30, -81.26);
 
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     LS_CHECK_MSG(a->pos_valid, "the pair did not give a position to start from");
 
     
     ls_shim_time_advance(11000000);
-    send_one(43.35, -71.25, 1);
+    send_one(28.45, -81.05, 1);
 
-    const double off = nm_apart(a->lat, a->lon, 43.35, -71.25);
+    const double off = nm_apart(a->lat, a->lon, 28.45, -81.05);
     LS_CHECK_MSG(off < 1.0,
                  "the track sat at %.4f, %.4f, %.1f nm behind the frame the "
                  "aircraft just sent", a->lat, a->lon, off);
@@ -274,7 +274,7 @@ LS_CASE(one_frame_alone_is_not_a_position)
 {
     
     reset();
-    send_one(43.20, -71.50, 0);
+    send_one(28.30, -81.26, 0);
 
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     LS_CHECK_MSG(!a->pos_valid,
@@ -289,11 +289,11 @@ LS_CASE(a_fresh_pair_reacquires_after_the_local_anchor_expires)
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     a->pos_valid = true;
     a->pos_ts_us = esp_timer_get_time();
-    a->lat = 43.20f;
-    a->lon = -71.50f + 360.0f / 43.0f;
+    a->lat = 28.30f;
+    a->lon = -81.26f + 360.0f / 52.0f;
     ls_shim_time_advance(60000000);
-    send_pair(43.20, -71.50);
-    LS_CHECK_MSG(nm_apart(a->lat, a->lon, 43.20, -71.50) < 0.1,
+    send_pair(28.30, -81.26);
+    LS_CHECK_MSG(nm_apart(a->lat, a->lon, 28.30, -81.26) < 0.1,
                  "valid pair retained alias %.5f, %.5f", a->lat, a->lon);
 }
 
@@ -301,9 +301,9 @@ LS_CASE(local_tracking_crosses_the_dateline)
 {
     reset();
     ls_shim_time_set(1000000);
-    send_pair(43.20, 179.95);
+    send_pair(28.30, 179.95);
     ls_shim_time_advance(11000000);
-    send_one(43.20, -179.95, 1);
+    send_one(28.30, -179.95, 1);
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     LS_CHECK_MSG(fabs(a->lon + 179.95) < 0.001,
                  "dateline crossing stuck at %.5f", a->lon);
@@ -367,22 +367,22 @@ LS_CASE(invalid_global_latitude_is_rejected)
 LS_CASE(local_anchor_age_is_bounded)
 {
     reset(); ls_shim_time_set(1000000);
-    send_pair(43.20, -71.50);
+    send_pair(28.30, -81.26);
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     int64_t ts = a->pos_ts_us;
     ls_shim_time_advance(60000001);
-    send_one(43.35, -71.25, 1);
+    send_one(28.45, -81.05, 1);
     LS_EQ_INT(a->pos_ts_us, ts);
 }
 
 LS_CASE(local_displacement_is_bounded)
 {
     reset(); ls_shim_time_set(1000000);
-    send_pair(43.20, -71.50);
+    send_pair(28.30, -81.26);
     adsb_aircraft_t *a = adsb_state_find_or_create(SENDER);
     int64_t ts = a->pos_ts_us;
     ls_shim_time_advance(11000000);
-    send_one(44.30, -71.50, 1);
+    send_one(29.40, -81.26, 1);
     LS_EQ_INT(a->pos_ts_us, ts);
 }
 
@@ -477,8 +477,8 @@ static void two_tracks(bool rtl, double base_lat)
     const uint32_t ids[] = { SENDER, colliding_sender() };
     LS_CHECK(ids[1] != 0);
     LS_EQ_UINT(icao_cache_has_addr(ids[0]), icao_cache_has_addr(ids[1]));
-    receive_position(ids[0], base_lat, -71.50, 0, false, rtl);
-    receive_position(ids[0], base_lat, -71.50, 1, false, rtl);
+    receive_position(ids[0], base_lat, -81.26, 0, false, rtl);
+    receive_position(ids[0], base_lat, -81.26, 1, false, rtl);
     adsb_select_set_icao(ids[0]);
     ls_follow_view_t selected, all;
     ls_follow_clear(&selected); ls_follow_clear(&all);
@@ -490,7 +490,7 @@ static void two_tracks(bool rtl, double base_lat)
         const int n = step >= 6 ? 2 : 1; /* newcomer starts exactly 30 s later */
         for (int i = 0; i < n; i++) {
             const double lat = base_lat + step * 0.002 - i * 0.03;
-            const double lon = -71.50 + step * 0.008 - i * 0.03;
+            const double lon = -81.26 + step * 0.008 - i * 0.03;
             adsb_aircraft_t peer = *adsb_state_get(1 - i);
             /* Do not refresh A's clean-address evidence after B arrives:
                its weak position reports must stand on its earlier evidence. */
@@ -527,7 +527,7 @@ static void two_tracks(bool rtl, double base_lat)
             if (step > 0 && (i == 0 || step > 6)) {
                 LS_CHECK(a->pos_ts_us > previous[i]);
                 LS_NEAR(a->lat, base_lat + step * 0.002 - i * 0.03, 0.0001);
-                LS_NEAR(a->lon, -71.50 + step * 0.008 - i * 0.03, 0.001);
+                LS_NEAR(a->lon, -81.26 + step * 0.008 - i * 0.03, 0.001);
             }
             previous[i] = a->pos_ts_us;
             adsb_trail_pt_t trail[ADSB_TRAIL_N];
@@ -561,8 +561,8 @@ static void two_tracks(bool rtl, double base_lat)
     LS_EQ_INT(trail_count[1], ADSB_TRAIL_N);
 }
 
-LS_CASE(lr_chip_interleaved_colliding_aircraft_keep_both_tracks) { two_tracks(false, 43.20); }
-LS_CASE(rtl_interleaved_colliding_aircraft_keep_both_tracks) { two_tracks(true, 43.20); }
+LS_CASE(lr_chip_interleaved_colliding_aircraft_keep_both_tracks) { two_tracks(false, 28.30); }
+LS_CASE(rtl_interleaved_colliding_aircraft_keep_both_tracks) { two_tracks(true, 28.30); }
 /* Both cross NL=44/43 at 42.80914012, starting a few km apart. */
 LS_CASE(lr_chip_two_tracks_cross_cpr_zone_boundary) { two_tracks(false, 42.792); }
 LS_CASE(rtl_two_tracks_cross_cpr_zone_boundary) { two_tracks(true, 42.792); }

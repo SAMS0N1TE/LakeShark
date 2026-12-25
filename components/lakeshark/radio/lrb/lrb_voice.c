@@ -36,6 +36,7 @@
 #include "lrb.h"
 #include "lr_wf_session.h"
 
+#include "esp_attr.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -195,7 +196,7 @@ static size_t upsample(voice_t *v, const int16_t *in, size_t n, int16_t *out)
 static void udp_task(void *arg)
 {
     voice_t *v = arg;
-    static uint8_t pkt[4 + 1280];
+    static EXT_RAM_BSS_ATTR uint8_t pkt[4 + 1280];
     while (!v->stop) {
         const int n = recv(v->fd, pkt, sizeof pkt, 0);
         if (n <= 0) continue;                              /* timeout: look at stop */

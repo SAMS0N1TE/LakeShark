@@ -3,8 +3,8 @@
 #define LS_MAP_SHARE_H
 #include "ls_map_marks.h"
 /* Examples (ASCII, coordinates always at five decimals):
-   WPT Camp [LS1 1234abcd 1/1] 43.12345,-71.54321
-   RTE Trail [LS1 1234abcd 1/3] 43.12345,-71.54321;...
+   WPT Camp [LS1 1234abcd 1/1] 40.12345,-73.54321
+   RTE Trail [LS1 1234abcd 1/3] 40.12345,-73.54321;...
    MeshCore.h: 184-byte packet, 16-byte cipher blocks. The channel sender
    prefix is at most 18 bytes: 5 + 18 + 144 + 1 + 15 <= 184.
    DM's 5 + 144 + 2-byte MAC + 15 also fits. No opaque delta encoding. */

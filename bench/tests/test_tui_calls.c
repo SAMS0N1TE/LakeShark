@@ -1,11 +1,14 @@
+#include "esp_timer.h"
 #include "ls_test.h"
 #include "ls_calls.h"
+#include "core/ls_tz.h"
 #include "call_archive.h"
 #include "ls_picker.h"
 #include <stdlib.h>
 #include <string.h>
 #include "ls_music_backend.h"
 #include "ls_media_widgets.h"
+#include "ls_slide.h"
 
 static bool wide, mixed;
 static int protects;
@@ -18,6 +21,7 @@ static int added;
 static const ls_opt_ctx_t *opened_options;
 bool ls_tui_is_wide(void) { return wide; }
 bool ls_tui_keyboard_mode(void) { return false; }
+bool ls_tui_touch_held(int *sc, int *sr, int *c, int *r) { (void)sc; (void)sr; (void)c; (void)r; return false; }
 #ifndef CALLS_RENDER_TEST
 int ls_tui_corner_pad(int row) { (void)row; return 0; }
 void ls_tui_geometry(int *cols, int *rows, int *cw, int *ch)
@@ -30,9 +34,10 @@ void ls_tui_radio_want(const char *mode){(void)mode;}
 /* The desk window's status bar: CALLS feeds it in compact mode only. */
 void ls_tui_status_set(const char *left, const char *right) { (void)left; (void)right; }
 bool call_archive_protect(const char *path,bool protect){(void)protect;protects++;snprintf(protected_path,sizeof(protected_path),"%s",path);return true;}
+static bool card_out, card_ok;
 void call_archive_storage(call_archive_storage_t *out)
 { *out = (call_archive_storage_t){.total = 8000000000ULL, .free = 900000000ULL,
-    .archive = 1200000, .valid = true, .paused = true}; }
+    .archive = 1200000, .valid = !card_out, .paused = !card_out && !card_ok}; }
 bool call_archive_busy(void) { return true; }
 unsigned call_archive_peak(void) { return 22000; }
 unsigned call_archive_drops(void) { return 13; }
@@ -144,6 +149,77 @@ LS_CASE(empty_archive_cannot_delete_a_stale_selection)
     ls_calls_leave(); tracks = 2;
 }
 
+/* RECORD is lit only while a call would be kept, and with none recorded the
+   live call stands over that. */
+static int live_rows(int w) { (void)w; return 6; }
+static void live_draw(tui_surface *sf, tui_rect r) { tui_put_str(sf, r, r.x, r.y + 1, "FIRE DISP", TUI_ATTR(TUI_WHITE, TUI_BLACK)); }
+LS_CASE(square_record_says_what_is_true_and_the_live_call_is_first)
+{
+    static tui_cell back[45 * 26], front[45 * 26]; tui_surface sf;
+    const tui_rect all = tui_rect_make(0, 0, 45, 26);
+    static const ls_calls_live_t live = { .hue = TUI_CYAN, .card_rows = live_rows, .card_draw = live_draw };
+    static const char *const SAYS[4] = { "card full", "no card", "on", "off" };
+    tui_cell edge[4];
+    int x, y, ry, ly;
+    wide = false; option[CALL_OPT_P25] = 1; tracks = 0;
+    ls_btn_deck_set(true);
+    ls_calls_set_live("P25", &live);
+    ls_calls_open("P25");
+    tui_surface_setup(&sf, back, front, 45, 26);
+    for (int i = 0; i < 4; i++) {
+        card_out = i == 1; card_ok = i > 1; option[CALL_OPT_P25] = i < 3;
+        tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+        LS_CHECK(locate(back, 45, 26, "RECORD", &x, &ry));
+        LS_CHECK_MSG(locate(back, 45, 26, SAYS[i], &x, &y), "%s", SAYS[i]);
+        edge[i] = back[(ry - 1) * 45 + 10];
+    }
+    /* Its edge is the double one only when it records. */
+    LS_CHECK(!memcmp(&edge[0], &edge[1], sizeof(edge[0])) && !memcmp(&edge[0], &edge[3], sizeof(edge[0])));
+    LS_CHECK(memcmp(&edge[0], &edge[2], sizeof(edge[0])));
+    LS_CHECK(locate(back, 45, 26, "FIRE DISP", &x, &ly));
+    LS_CHECK(locate(back, 45, 26, "none recorded", &x, &y));
+    LS_CHECK(ly < y);
+    LS_CHECK(!locate(back, 45, 26, "none yet", &x, &y));
+    ls_calls_set_live("P25", NULL); ls_calls_leave();
+    card_out = card_ok = false; tracks = 2; option[CALL_OPT_P25] = 1;
+    ls_btn_deck_set(false);
+}
+
+/* The square glass: one tap on a call opens it, a swipe walks, ALL goes back. */
+LS_CASE(square_lists_calls_and_opens_one_on_a_tap)
+{
+    static tui_cell back[45 * 26], front[45 * 26]; tui_surface sf;
+    const tui_rect all = tui_rect_make(0, 0, 45, 26);
+    int x, y;
+    wide = false; mixed = true;
+    option[CALL_OPT_P25] = 1;
+    ls_btn_deck_set(true);
+    LS_CHECK(ls_tui_is_square());
+    ls_calls_open("P25");
+    tui_surface_setup(&sf, back, front, 45, 26); tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+    LS_CHECK(locate(back, 45, 26, "2 calls", &x, &y));
+    LS_CHECK(locate(back, 45, 26, "RECORD", &x, &y));
+    ls_calls_touch(x, y); LS_EQ_INT(option[CALL_OPT_P25], 0);
+    ls_calls_touch(x, y); LS_EQ_INT(option[CALL_OPT_P25], 1);
+    LS_CHECK(locate(back, 45, 26, "FM 162.550", &x, &y));
+    ls_calls_touch(x, y);
+    tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+    LS_CHECK(locate(back, 45, 26, "162.5500 MHz", &x, &y));
+    LS_CHECK(locate(back, 45, 26, "2 of 2", &x, &y));
+    LS_CHECK(ls_calls_swipe(9));
+    tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+    LS_CHECK(locate(back, 45, 26, "1 of 2", &x, &y));
+    ls_calls_touch(x, y);
+    tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+    LS_CHECK(ls_calls_active());
+    LS_CHECK(locate(back, 45, 26, "2 calls", &x, &y));
+    LS_CHECK(ls_calls_swipe(-9));                  /* ALL to P25 */
+    tui_frame_begin(&sf); ls_calls_draw(&sf, all);
+    LS_CHECK(locate(back, 45, 26, "1 P25 call", &x, &y));
+    ls_calls_leave();
+    ls_btn_deck_set(false); mixed = false;
+}
+
 #ifdef CALLS_RENDER_TEST
 #include "ls_panel.h"
 static uint16_t pixels[568 * 1232];
@@ -194,6 +270,12 @@ static void tap_calls(tui_surface *sf,tui_cell *grid,int w,int h,const char *lab
     LS_CHECK_MSG(x>=0,"missing touch button %s",label);
     if(x>=0)ls_calls_touch(x+n/2,y);
 }
+/* The volume's +, at the right end of its travel. */
+static void louder(tui_surface *sf,tui_cell *grid,int w,int h) {
+    int x,y;paint_calls(sf,w,h);LS_CHECK(locate(grid,w,h,"VOLUME",&x,&y));
+    for(int yy=y;yy<y+2;yy++)for(int xx=x;xx<w;xx++)if(grid[yy*w+xx].ch=='+'){ls_calls_touch(xx,yy);return;}
+    LS_CHECK_MSG(false,"no volume +");
+}
 LS_CASE(embedded_player_touch_pause_seek_volume_stop_and_back) {
     tui_cell back[52*70],front[52*70];tui_surface sf;wide=false;
     tui_surface_setup(&sf,back,front,52,70);ls_calls_open("P25");
@@ -205,7 +287,7 @@ LS_CASE(embedded_player_touch_pause_seek_volume_stop_and_back) {
     ls_calls_key(LS_TK_CHAR,'[');LS_EQ_INT(ls_music_position_ms(),0);
     paint_calls(&sf,52,70);int px,py;LS_CHECK(locate(back,52,70,"00:00 / 00:08",&px,&py));
     ls_calls_touch(26,py+1);LS_EQ_INT(ls_music_position_ms(),4000);LS_EQ_INT(ls_music_state(),LS_MUSIC_PAUSED);
-    tap_calls(&sf,back,52,70,"VOL +");LS_EQ_INT(ls_music_volume(),45);
+    louder(&sf,back,52,70);LS_EQ_INT(ls_music_volume(),45);
     tap_calls(&sf,back,52,70,"MUTE");LS_EQ_INT(ls_music_volume(),0);
     tap_calls(&sf,back,52,70,"UNMUTE");LS_EQ_INT(ls_music_volume(),45);
     tap_calls(&sf,back,52,70,"NEXT");LS_EQ_INT(ls_music_state(),LS_MUSIC_PLAYING);
@@ -247,5 +329,31 @@ LS_CASE(local_offset_is_explicit_and_applies_to_dates) {
     int x,y;LS_CHECK(locate(back,52,70,"2026-10-07 08:00:00 local",&x,&y));
     utc->set_num(utc,5.75);paint_calls(&sf,52,70);
     LS_CHECK(locate(back,52,70,"2026-10-07 17:45:00 local",&x,&y));
-    utc->set_num(utc,0);ls_calls_leave();
+    /* Nothing saved here: the zone in SETTINGS, on the summer side of its rule. */
+    utc->set_num(utc,0);
+    int zone=0;while(zone<ls_tz_count() && strcmp(ls_tz_name(zone),"US Eastern"))zone++;
+    LS_CHECK(zone<ls_tz_count());ls_tz_set_choice(zone);ls_tz_apply();
+    paint_calls(&sf,52,70);
+    LS_CHECK(locate(back,52,70,"2026-10-07 08:00:00 local",&x,&y));
+    char says[32];utc->show(utc,says,sizeof(says));LS_CHECK(!strcmp(says,"US Eastern"));
+    ls_tz_set_choice(LS_TZ_AUTO);ls_tz_apply();ls_calls_leave();
+}
+
+/* What FREQS shows: recordings of one channel, the newest, and the hours they
+   were made in. Channels do not mix, and 0 is every channel. */
+LS_CASE(recordings_are_counted_by_channel_and_hour) {
+    const int was = tracks; const bool mix = mixed;
+    tracks = 3; mixed = true; ls_calls_look();
+    ls_shim_time_advance(5000000);                       /* the last look has aged */
+    int64_t newest = 0; bool more = true; uint8_t hour[24]; int sum = 0;
+    LS_EQ_INT(ls_calls_heard(851000000, &newest, &more), 2);
+    LS_CHECK(!more); LS_CHECK(llabs(newest - (int64_t)time(NULL)) < 5);
+    LS_EQ_INT(ls_calls_heard(162550000, &newest, NULL), 1);
+    LS_EQ_INT(ls_calls_heard(121500000, &newest, NULL), 0); LS_EQ_INT(newest, 0);
+    LS_EQ_INT(ls_calls_hours(162550000, hour), 1);
+    LS_EQ_INT(ls_calls_hours(0, hour), 3);
+    for (int i = 0; i < 24; i++) sum += hour[i];
+    LS_EQ_INT(sum, 3);
+    LS_EQ_INT(ls_calls_hours(121500000, hour), 0);
+    tracks = was; mixed = mix; ls_shim_time_advance(5000000);
 }

@@ -1,5 +1,6 @@
 #include "ls_test.h"
 #include "ls_wireless.h"
+#include "ls_ble_heard.h"
 #include "ls_tui_screen.h"
 #include "ls_keyboard.h"
 #include "ls_options.h"
@@ -11,6 +12,14 @@
 #include <string.h>
 
 extern const ls_tui_screen_t ls_scr_wireless;
+/* The phone code goes down as a picture; the bench keeps what it was given. */
+static const uint16_t *picture;
+static int picture_side;
+void ls_tui_image(tui_rect cells, const uint16_t *src, int w, int h, uint32_t serial)
+{
+    (void)cells; (void)serial;
+    picture = src; picture_side = w == h ? w : -1;
+}
 static const ls_opt_ctx_t *opened_options;   /* the list the screen opened last */
 static bool opt_row(const char *label);
 static ls_wireless_snapshot_t model;
@@ -23,6 +32,12 @@ static int width, height;
 
 void ls_wireless_get(ls_wireless_snapshot_t *out) { *out = model; }
 void ls_wireless_set_active(bool value) { active = value; }
+static bool finding;
+void ls_wireless_find_ble(bool on) { finding = on; }
+/* The finder's large figures are ls_calls.c's; plain ones will do here. */
+int ls_calls_big_width(const char *text) { return (int)strlen(text); }
+int ls_calls_big_text(tui_surface *sf, tui_rect clip, int x, int y, const char *text, uint8_t attr)
+{ tui_put_str(sf, clip, x, y, text, attr); return (int)strlen(text); }
 bool ls_wireless_request(ls_wireless_op_t op, const char *ssid, const char *pass)
 {
     operation = op;
@@ -123,7 +138,10 @@ LS_CASE(paged_network_tap_joins_the_name_that_was_drawn)
         char expected[33] = "";
         for (int i = 1; i < 16; i++) {
             char name[33]; snprintf(name, sizeof(name), "Network%02d", i);
-            if (tap(name)) { snprintf(expected, sizeof(expected), "%s", name); break; }
+            if (tap(name)) {               /* in the picture: once picks, again joins */
+                draw(); if (!ls_keyboard_active()) tap(name);
+                snprintf(expected, sizeof(expected), "%s", name); break;
+            }
         }
         LS_CHECK(expected[0]);
         LS_CHECK(ls_keyboard_active());
@@ -265,6 +283,40 @@ static bool on_screen(const char *text)
     return false;
 }
 
+LS_CASE(remote_shows_the_web_address_as_a_code_only_while_it_answers)
+{
+    setup(false);
+    model.wifi_connected = true;
+    ls_rterm_web_set(true);
+    ls_scr_wireless.key(LS_TK_CHAR, 'e');
+    picture = NULL; draw();
+    LS_CHECK(on_screen("OPEN ON A PHONE"));
+    LS_CHECK(picture); LS_EQ_INT(picture_side, 33);
+    /* A quiet zone of four light modules, then the corner square. */
+    for (int i = 0; i < 4 * 33; i++) LS_EQ_INT(picture[i], 0xffff);
+    for (int i = 0; i < 7; i++) LS_EQ_INT(picture[4 * 33 + 4 + i], 0);
+    model.wifi_connected = false; picture = NULL; draw();
+    LS_CHECK(!picture && !on_screen("OPEN ON A PHONE"));
+    model.wifi_connected = true; ls_rterm_web_set(false); draw();
+    LS_CHECK(!picture);
+    ls_rterm_web_set(true);
+    ls_scr_wireless.key(LS_TK_CHAR, 'w');
+    ls_scr_wireless.leave();
+}
+
+LS_CASE(channels_name_the_quiet_one)
+{
+    setup(false);
+    model.ap_count = 3;
+    for (int i = 0; i < 3; i++) { model.aps[i].channel = i == 2 ? 11 : 1; model.aps[i].rssi = i == 2 ? -40 : -50; }
+    draw(); LS_CHECK(on_screen("6 IS QUIETEST"));
+    model.aps[2].channel = 6;
+    draw(); LS_CHECK(on_screen("11 IS QUIETEST"));
+    model.aps[1].channel = 36;
+    draw(); LS_CHECK(on_screen("1 on 5 GHz"));
+    ls_scr_wireless.leave();
+}
+
 LS_CASE(saved_network_selection_forgets_one_in_both_orientations)
 {
     for (int landscape = 0; landscape < 2; ++landscape) {
@@ -354,6 +406,41 @@ LS_CASE(bluetooth_options_queue_named_pin_filter_and_telemetry) {
     opened_options->opt[3].set_num(&opened_options->opt[3],0);
     LS_EQ_INT(operation,LS_WIRELESS_BT_TELEMETRY); LS_CHECK(!strcmp(joined,"0"));
 }
+static bool on_glass(const char *text)
+{
+    for (int y = 0; y < height; y++) {
+        char row[129];
+        for (int x = 0; x < width; x++) row[x] = back[y * width + x].ch;
+        row[width] = 0;
+        if (strstr(row, text)) return true;
+    }
+    return false;
+}
+static void adverts(int n)
+{
+    static const uint8_t addr[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    for (int i = 0; i < n; i++) ls_ble_heard_note(addr, NULL, 0, -60, esp_timer_get_time());
+    ls_ble_heard_note_type(addr, 1);
+}
+LS_CASE(bluetooth_rate_survives_a_new_scan_and_a_pause)
+{
+    ls_shim_time_set(500000000);
+    ls_ble_heard_clear();
+    setup(false); model.bt_running = true;
+    ls_scr_wireless.key(LS_TK_CHAR, 'b');
+    adverts(30); draw();
+    /* The scan starts over: the device counts from nothing again. */
+    ls_ble_heard_clear();
+    ls_shim_time_advance(1000000);
+    adverts(3); draw();
+    LS_CHECK(on_glass(" 3/s")); LS_CHECK(!on_glass("42949"));
+    LS_CHECK(on_glass("private address"));
+    /* Ten seconds without a look at the page, ten adverts: one a second. */
+    ls_shim_time_advance(10000000);
+    adverts(10); draw();
+    LS_CHECK(on_glass(" 1/s")); LS_CHECK(!on_glass("10/s"));
+    ls_ble_heard_clear();
+}
 LS_CASE(long_status_wraps_inside_border_and_notes_stay_on_their_tab) {
     for(int landscape=0;landscape<2;++landscape) {
         setup(landscape); model.ap_count=0;
@@ -372,6 +459,7 @@ LS_CASE(long_status_wraps_inside_border_and_notes_stay_on_their_tab) {
 }
 LS_CASE(password_title_keeps_ssid_through_validation_retry) {
     setup(false); LS_CHECK(tap("Network00")); draw();
+    if (!ls_keyboard_active()) { LS_CHECK(tap("Network00")); draw(); }
     ls_keyboard_draw(&surface,tui_rect_make(0,0,width,height));
     LS_CHECK(on_screen("Network00 / PASSWORD"));
     ls_keyboard_key(LS_TK_ENTER,0); draw();

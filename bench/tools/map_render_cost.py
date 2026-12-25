@@ -26,10 +26,10 @@ for stage in ('before','after'):
                 env.update(LSSIM_MAP_VIEW=str(view),LSSIM_MAP_ZOOM=str(z),LSSIM_MAP_BUSY='1')
                 if view>=3:
                     env.update(LSSIM_CARTOCORE='smooth' if view==3 else 'braille',
-                        LSSIM_CARTO_ZOOM=str(z),LSSIM_CTILE=str(carto/'data/central_nh_compact.ctile'))
+                        LSSIM_CARTO_ZOOM=str(z),LSSIM_CTILE=os.environ['CARTOCORE_REGION'])
                 with tempfile.TemporaryDirectory(dir=out) as tmp:
                     env['TEMP']=tmp
-                    args=[str(exe),'map','-f','8','-m',str(root/'bench/fixtures/carto/franklin_z12.pmtiles'),
+                    args=[str(exe),'map','-f','8','-m',str(root/'bench/fixtures/carto/sample_z12.pmtiles'),
                           '-P' if moving else '-T','120','-o',str(Path(tmp)/'frame.bmp')]
                     p=subprocess.run(args,cwd=root,env=env,capture_output=True,text=True,check=True,timeout=30)
                     us=int(re.search(r'(\d+) us/frame',p.stdout)[1])

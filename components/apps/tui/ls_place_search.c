@@ -3,6 +3,7 @@
 #include "ls_keyboard.h"
 #include "ls_map.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "esp_attr.h"
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +23,8 @@ static void typed(const char *s) { snprintf(query,sizeof(query),"%s",s);ls_cells
 static void server(const char *s) { ls_cells_server(s); }
 void ls_place_search_open(bool go) {
     navigate=NULL;focus=-1;notice[0]=0;opened=true;jump=go;page=selected=0;query[0]=0;typing=false;ls_cells_query("");
+    /* the square glass has no keys of its own to type on */
+    if(ls_tui_is_square()) { typing=true;ls_keyboard_open("SEARCH PLACES",query,63,typed); }
 }
 void ls_place_search_goto(void (*go)(double,double)) { ls_place_search_open(true);navigate=go; }
 void ls_place_search_close(void) { opened=false;if(typing)ls_keyboard_close();typing=false; }
@@ -105,7 +108,8 @@ void ls_place_search_draw(tui_surface *sf,tui_rect a) {
     ls_cells_snapshot(&view);
     if(view.action_done!=notice_done)notice[0]=0;
     if(typing) { const char *s=ls_keyboard_text();if(s && strcmp(s,query))typed(s);typing=ls_keyboard_active(); }
-    ls_panel_box(sf,a,jump?"MAP / SEARCH PLACES":page==2||page==4?"TILES / INSTALLED":page==3?"TILES / INFO":page==5?"TILES / DOWNLOAD PROGRESS":"TILES / SEARCH PLACES",TUI_CYAN);
+    if(ls_tui_is_square())a.y--,a.h++;      /* the title is on the status bar */
+    else ls_panel_box(sf,a,jump?"MAP / SEARCH PLACES":page==2||page==4?"TILES / INSTALLED":page==3?"TILES / INFO":page==5?"TILES / DOWNLOAD PROGRESS":"TILES / SEARCH PLACES",TUI_CYAN);
     const uint8_t ink=TUI_ATTR(TUI_YELLOW|TUI_BRIGHT,TUI_BLACK);
     ls_btn_t btn[8]={{.label="BACK"},{.label="KEYBOARD",.value="F1"},{.label="INSTALLED",.value="F2"},{.label="SERVER",.value="F3"},{.label="INFO",.value="F4"},{.label="PROGRESS",.value="F5"},{.label="PREV"},{.label="NEXT"}};
     int nb=8;
@@ -113,7 +117,9 @@ void ls_place_search_draw(tui_surface *sf,tui_rect a) {
     if(page==2) { nb=5;btn[3]=(ls_btn_t){.label="PREV"};btn[4]=(ls_btn_t){.label="NEXT"};btn[1]=(ls_btn_t){.label="UPDATE",.value="F1"};btn[2]=(ls_btn_t){.label="DELETE",.value="F2"}; }
     if(page==3 || page==5)nb=1;
     if(page==4) { nb=2;btn[0].value="KEEP IT";btn[1]=(ls_btn_t){.label="CONFIRM DELETE",.value="F1"}; }
-    int bh=ls_btn_raised_height(a,nb);
+    const bool sq=ls_tui_is_square();
+    if(sq && page!=4)for(int i=0;i<nb;i++)btn[i].value=NULL;
+    int bh=sq?4:ls_btn_raised_height(a,nb);
     tui_rect body=tui_rect_make(a.x+1,a.y+2,a.w-2,a.h-bh-4);
     unsigned count=page==2?view.library_count:view.count;
     if(selected>=count)selected=count?count-1:0;
@@ -123,12 +129,16 @@ void ls_place_search_draw(tui_surface *sf,tui_rect a) {
         int prev=page==0?6:3,next=prev+1;
         btn[prev].dim=first_row==0;btn[next].dim=first_row+visible>=count;
     }
+#if LS_HAS_SLIDES
+    if(sq)ls_btn_bar_square(sf,tui_rect_make(a.x+1,a.y+a.h-bh,a.w-2,bh),btn,nb,focus,LS_BTN_SLOT_SCREEN);
+    else
+#endif
     ls_btn_bar_raised(sf,tui_rect_make(a.x+1,a.y+a.h-bh-1,a.w-2,bh),btn,nb,focus);
     int y=body.y;rows=tui_rect_make(0,0,0,0);
 #define LINE(s,at) ls_safe_line(sf,body,y++,(s),(at))
     if(page==0) {
         snprintf(text,sizeof(text),"> %s%s",query,view.busy?"  ...":"");LINE(text,ink);
-        LINE(strlen(query)<2?"Type at least 2 letters. F1 opens keyboard.":notice[0]?notice:view.message,LS_ATTR_DIM);y++;
+        LINE(strlen(query)<2?sq?"Type at least 2 letters":LS_KEYS("Type at least 2 letters. F1 opens keyboard.", "Type at least 2 letters. Tap KEYBOARD."):notice[0]?notice:view.message,LS_ATTR_DIM);y++;
         rows=tui_rect_make(body.x,y,body.w,(int)visible*3);
         for(unsigned i=first_row;i<view.count && i<first_row+visible && y+2<body.y+body.h;i++) {
             snprintf(text,sizeof(text),"%c %s",i==selected?'>':' ',view.hits[i].name);LINE(text,ink);

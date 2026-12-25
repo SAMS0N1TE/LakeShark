@@ -44,6 +44,15 @@ static void snap(void) { fm_wfm_status(&s_st); }
 bool fm_rds_stereo(void) { snap(); return s_st.running && s_st.stereo; }
 bool fm_rds_synced(void) { snap(); return s_st.running && s_st.rds.synced; }
 
+void fm_rds_station(char *out, int n)
+{
+    snap();
+    const char *ps = s_st.running ? s_st.rds.ps : "";
+    while (*ps == ' ') ps++;
+    snprintf(out, (size_t)n, "%s", ps);
+    for (int i = (int)strlen(out); i > 0 && out[i - 1] == ' '; i--) out[i - 1] = 0;
+}
+
 void fm_rds_glass_line(char *out, int n)
 {
     snap();

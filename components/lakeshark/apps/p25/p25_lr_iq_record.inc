@@ -1,3 +1,4 @@
+#include "../../core/ls_mem_plain.h"
 /* A bounded tap of the same checked IQ16 blocks sent to the live decoder. */
 /* Development only: define LS_P25_LR_IQ_RECORD to build it. The hex dump is
    too heavy for the console while receiving, so releases leave it out. */
@@ -46,7 +47,7 @@ int p25_lr_iq_record_command(int argc, char **argv)
     unsigned state = atomic_load_explicit(&s_lr_rec_state, memory_order_acquire);
     if (argc == 1 && !strcmp(argv[0], "arm")) {
         if (!P25.lr_iq_active || state == 1 || state == 2) return 1;
-        if (!s_lr_rec) s_lr_rec = heap_caps_malloc(LR_REC_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_lr_rec) s_lr_rec = ls_mem_plain(heap_caps_malloc(LR_REC_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!s_lr_rec) return 1;
         s_lr_rec_pos = s_lr_rec_fill = s_lr_rec_post = 0;
         s_lr_rec_voice0 = P25.dsd_voice_count;

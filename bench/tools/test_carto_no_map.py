@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(dir=root/'bench/build',prefix='no-map-') as tmp
         assert 'PASS: no-map console and missing SD bench fixture' in log
         assert ('No downloaded places yet' if app=='tiles' else 'No map installed') in log and 'Download a region in TILES > SEARCH' in log,(name,log)
         Image.open(out/(name+'.bmp')).save(out/(name+'.png'))
-    shutil.copyfile(root/'data/franklin_mini.ctile',sd/'franklin_mini.ctile')
+    shutil.copyfile(root/'data/sample_mini.ctile',sd/'sample_mini.ctile')
     env.pop('LSSIM_CARTO_NO_MAP_TEST');env['LSSIM_CARTO_SD_BENCH_TEST']='1'
     p=subprocess.run([str(root/'bench/build/lssim.exe'),'map','-f','2'],cwd=root,env=env,capture_output=True,text=True,timeout=90)
     (out/'sd-bench.log').write_text(p.stdout+p.stderr)

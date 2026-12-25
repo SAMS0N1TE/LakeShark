@@ -8,7 +8,7 @@ bool scan_channels_replace(const scan_channel_t *c,int n) {
 }
 void scan_engine_stop(void) { ++stopped; }
 esp_err_t ls_nvs_call(ls_nvs_fn_t fn,void *ctx,unsigned stack) { return fn(ctx); }
-static const char *valid="Test|154785000|P25|0|43.4|-71.6|25|0";
+static const char *valid="Test|155000000|P25|0|28.4955|-81.3409|25|0";
 LS_CASE(upload_rejects_the_whole_transaction_after_a_bad_row)
 {
     saved_count=7; stopped=0; scan_import_begin();

@@ -10,7 +10,7 @@ sys.path.insert(0,str(SDK))
 import apidoc
 import lap
 import lsdk
-BUILD=SDK.parent/'bench/build'
+BUILD=Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent/'bench/build')
 EXE=BUILD/('lssim.exe' if os.name=='nt' else 'lssim')
 
 class System25(unittest.TestCase):
@@ -64,6 +64,6 @@ class System25(unittest.TestCase):
                     [('lap_notification_t',316),('lap_launch_data_t',144),('lap_dir_entry_t',76),('lap_ipc_message_t',272),('lap_desktop_event_t',28)])
   (folder/'main.c').write_text(base+asserts+'\nLAP_APP(.id="system25",.name="SYSTEM",.version="1.0");\n')
   path=lap.build(folder,folder/'system25.lap',log=[])
-  self.assertEqual(lap.Elf(path.read_bytes()).manifest['api_minor'],lap.sdk_api_version(SDK)[1])
+  self.assertEqual(lap.Elf(path.read_bytes()).manifest['api_minor'],lap.LOWEST[1])
 
 if __name__=='__main__':unittest.main()

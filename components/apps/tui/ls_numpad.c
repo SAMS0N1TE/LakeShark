@@ -6,6 +6,7 @@
 
 #include "ls_glyph.h"
 #include "ls_tui_ui.h"
+#include "ls_slide.h"
 #include "ls_textpack.h"
 
 #define A(fg, bg) TUI_ATTR((fg), (bg))
@@ -108,7 +109,7 @@ static void draw_key(tui_surface *sf, tui_rect a, const char *label,
     ls_panel_box(sf, a, NULL, hue);
     tui_rect field = tui_rect_make(a.x + 1, a.y + 1, a.w - 2, a.h - 2);
     if (field.w > 0 && field.h > 0) {
-        ls_fill_dither(sf, field, loud ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
+        if (!ls_tui_is_square()) ls_fill_dither(sf, field, loud ? LS_DITHER_MEDIUM : LS_DITHER_LIGHT, hue);
         /* A single digit or the point gets the figure; a word - DEL, OK,
            CANCEL - stays lettering, because a word has no figure and does
            not need one to be read. */
@@ -139,7 +140,7 @@ static void draw_compact(tui_surface *sf, tui_rect area)
     snprintf(line, sizeof(line), "%s", s_buf);
     ls_field1_draw(sf, box, fx, box.y + 2, 18, line, true, TUI_GREEN | TUI_BRIGHT);
     tui_put_str(sf, box, fx + 19, box.y + 2, s_unit, A(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
-    tui_put_str(sf, box, fx, box.y + 3, LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"),
+    tui_put_str(sf, box, fx, box.y + 3, LS_HINT(LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), ""),
                 A(DIM_FG, TUI_BLACK));
     const ls_btn_t ok = { .label = "OK", .on = true }, cancel = { .label = "CANCEL" };
     const int y = box.y + box.h - 2;
@@ -222,7 +223,7 @@ void ls_numpad_draw(tui_surface *sf, tui_rect area)
 
     if (area.h > 20)
         tui_put_str(sf, area, area.x + 2, area.y + area.h - 2,
-                    LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), dim);
+                    LS_HINT(LS_TEXT(t_ls_numpad_type_it_or_esc, "type it, or ESC to go back"), ""), dim);
 }
 
 /* ----------------------------------------------------------------- input -- */

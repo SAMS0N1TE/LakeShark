@@ -5,6 +5,7 @@
 #define WD_PAGE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "../ls_tui_screen.h"
 
@@ -22,10 +23,15 @@ typedef struct {
 extern const wd_page_t wd_page_hunt, wd_page_radio, wd_page_atlas;
 /* HUNT's alerts on any screen (an ls_notify probe); once, from WARDRIVE's enter. */
 void wd_hunt_attach(void);
+void wd_hunt_detach(void);
 /* MAP with the whole atlas on it (scr_wardrive.c), from ATLAS's ON MAP. */
 void wd_open_atlas_map(void);
 /* The speed unit WARDRIVE shows (OPTIONS > UNITS, or mph in the US/UK): true mph. */
 bool wd_units_mph(void);
+/* Whether anything on this drive listens for the kind (scr_wardrive.c): a
+   count of 0 says nothing where nobody listened. And all of them in words. */
+bool wd_hears(int kind);
+void wd_hears_text(char *out, size_t n);
 
 #ifdef __cplusplus
 }

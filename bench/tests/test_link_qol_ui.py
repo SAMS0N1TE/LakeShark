@@ -16,9 +16,9 @@ def grid(name, *args):
                                     "-o", str(out / (name + ".bmp"))], env=base, text=True)
 
 
-# The fixture's message is a Wi-Fi tip: it shows on WI-FI, not on REMOTE
+# The fixture's message is about Wi-Fi: it shows on WI-FI, not on REMOTE
 # or BLUETOOTH, in either orientation.
-TIP = "Tap a saved network twice"
+TIP = "2 networks saved"
 for land in ([], ["-l"]):
     sfx = "-land" if land else ""
     assert TIP in grid("wifi" + sfx, *land)

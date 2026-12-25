@@ -1,0 +1,6 @@
+ROUTINE Battery low
+WHEN battery below 20%
+IF not charging
+DO alert "Battery is under 20%"
+ON EXIT
+DO notify "Battery is fine again"

@@ -10,6 +10,9 @@
 
 #include "../ls_tui_ui.h"
 #include "apps/fm/fm_state.h"
+#include "../ls_drag_scroll.h"
+#include "../ls_square_tune.h"
+#include "rx_tape.h"
 
 typedef struct {
     int  (*count)(void);
@@ -26,6 +29,15 @@ typedef struct {
     int64_t  sel_ts;          /* the selected message, held across arrivals */
     uint32_t sel_addr;
     bool held, missing;
+    /* The square glass: the finger carrying the list, the page its top row
+       holds while newer ones arrive, the open page's keys. */
+    ls_drag_scroll_t drag;
+    int64_t  top_ts;
+    uint32_t top_addr;
+    int rows;
+    tui_rect sq_bar, free;     /* free: the rows with nothing in them */
+    ls_sq_key_t sq_key[3];
+    int  row_h;               /* rows a message takes in a list the caller draws; 0 the usual */
 } rx_pages_t;
 
 int  rx_pages_row_h(void);
@@ -41,6 +53,13 @@ void rx_pages_detail(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, 
    "listening..." while there is nothing yet. */
 void rx_pages_list(rx_pages_t *v, const rx_pages_src_t *src, tui_surface *sf, tui_rect area,
                    const char *title, const char *empty);
+/* The square glass's whole page: the codewords as they come (tape and counts
+   may be NULL), the pages three rows each under a finger, one tap to open;
+   the open page over the others from its address. */
+void rx_pages_square(rx_pages_t *v, const rx_pages_src_t *src, const rx_tape_t *tape, const rx_pager_counts_t *pc,
+                     tui_surface *sf, tui_rect area, const char *empty);
+/* Sideways on an open page: the next one. */
+bool rx_pages_swipe(rx_pages_t *v, const rx_pages_src_t *src, int dx);
 /* Keys and taps the list takes; false for anything else. */
 bool rx_pages_key(rx_pages_t *v, const rx_pages_src_t *src, ls_tk_t k);
 bool rx_pages_touch(rx_pages_t *v, const rx_pages_src_t *src, int col, int row);

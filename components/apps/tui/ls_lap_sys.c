@@ -1,4 +1,7 @@
 #include "ls_lap_capture.h"
+#include "ls_lap_cell.h"
+#include "ls_lap_heard.h"
+#include "ls_lap_range.h"
 #include "ls_lap_ble_peripheral.h"
 #include "ls_lap_context.h"
 /* See ls_lap_sys.h. */
@@ -10,12 +13,16 @@
 #include "ls_lap_radio.h"
 #include "ls_lap_kit.h"
 #include "ls_lap_service.h"
+#include "ls_lap_map.h"
 #include "ls_lap_sensors.h"
 #include "ls_lap_usage.h"
 #ifdef ESP_PLATFORM
 void ls_lap_pins_end(void);           /* ls_lap_pins.c */
+void ls_lap_mixrf_end(void);          /* ls_lap_mixrf.c */
 #else
 void ls_lap_pins_end(void) __attribute__((weak));   /* not in every bench target */
+void ls_lap_mixrf_end(void) __attribute__((weak));
+void ls_lap_map_end(void) __attribute__((weak));
 #endif
 #include <errno.h>
 #include <math.h>
@@ -27,10 +34,11 @@ void ls_lap_pins_end(void) __attribute__((weak));   /* not in every bench target
 #define TONES 32
 #define SD_JOBS 4
 #define SD_MAX (64u * 1024u)
+#define STAGE_ALIGN 128u        /* the P4's cache line */
 #define SD_LIST_MAX 256
 
 static void (*wake_io)(void);
-void ls_lap_sys_set_wake(void (*wake)(void)) { wake_io = wake; ls_lap_net_set_wake(wake); ls_lap_av_set_wake(wake); ls_lap_system_wake(wake); }
+void ls_lap_sys_set_wake(void (*wake)(void)) { wake_io = wake; ls_lap_net_set_wake(wake); ls_lap_cell_set_wake(wake); ls_lap_heard_set_wake(wake); ls_lap_av_set_wake(wake); ls_lap_system_wake(wake); }
 
 /* ---- paths -------------------------------------------------------------- */
 
@@ -90,7 +98,8 @@ typedef struct {
     char path[128];
     uint32_t offset, len;
     void *out;                  /* the app's buffer, filled on poll */
-    void *stage;                /* ours, PSRAM */
+    void *stage;                /* ours, PSRAM: where the data lies in base */
+    void *base;                 /* what was allocated */
 } job_t;
 static LS_LAP_POOL job_t p4_jobs_slots[LS_LAP_CONTEXTS][SD_JOBS];
 #define p4_jobs (p4_jobs_slots[ls_lap_context_index()])
@@ -132,8 +141,13 @@ static int job_start(int op, const char *path, uint32_t offset, void *out, uint3
     j->max = max > SD_LIST_MAX ? SD_LIST_MAX : max;
     size_t need = op == OP_LIST ? (size_t)j->max * sizeof(lap_sd_entry_t) : (op == OP_READ || op == OP_WRITE) ? len : 0;
     if (need) {
-        j->stage = stage_alloc(need);
-        if (!j->stage) return LAP_SD_EBUSY;
+        /* The data lies as far off a cache line as its place in the file is off a sector: the
+           whole sectors in it then go to the card in one piece. Anything else is written and
+           read 512 bytes at a time. */
+        const size_t off = (op == OP_READ || op == OP_WRITE) && offset != LAP_SD_APPEND ? offset % STAGE_ALIGN : 0;
+        j->base = stage_alloc(need + off);
+        if (!j->base) return LAP_SD_EBUSY;
+        j->stage = (uint8_t *)j->base + off;
         if (op == OP_WRITE) memcpy(j->stage, data, len);
     }
     j->serial = ++job_serial & 0xFFFF;
@@ -170,8 +184,8 @@ int lap_sd_poll(int id)
         if (ls_lap_api_owns(j->out, (size_t)r * sizeof(lap_sd_entry_t))) memcpy(j->out, j->stage, (size_t)r * sizeof(lap_sd_entry_t));
         else r = LAP_SD_EINVAL;
     }
-    stage_free(j->stage);
-    j->stage = NULL;
+    stage_free(j->base);
+    j->stage = j->base = NULL;
     __atomic_store_n(&j->state, JOB_FREE, __ATOMIC_RELEASE);
     return r;
 }
@@ -179,39 +193,81 @@ int lap_sd_poll(int id)
 static int err(void) { return errno == ENOENT ? LAP_SD_ENOENT : errno == EACCES || errno == EPERM ? LAP_SD_EACCES : LAP_SD_EIO; }
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef _WIN32
 #include <direct.h>
 #define MAKE_DIR(p) _mkdir(p)
+#define fsync(f) 0
 #else
 #define MAKE_DIR(p) mkdir(p, 0777)
 #endif
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 
+#if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
+int ls_lap_test_card_gone;                 /* the test pulls the card: every write fails */
+#define CARD_WRITE(f, p, n) (ls_lap_test_card_gone ? -1 : (int)write(f, p, n))
+#else
+#define CARD_WRITE(f, p, n) (int)write(f, p, n)
+#endif
+/* A tape is one file written in many jobs. Opening it for each one means walking its whole length on
+   the card every time, slower the longer it gets, so the last file written stays open: until another
+   job wants the card for something else, or half a second without a write. Synced every two seconds. */
+static struct { int f; uint32_t at; int64_t used_us, synced_us; char path[128]; } kept = { .f = -1 };
+static int64_t now_us(void);
+static bool kept_drop(void)
+{
+    if (kept.f < 0) return true;
+    const int f = kept.f;
+    kept.f = -1;
+    return close(f) == 0;
+}
+bool ls_lap_sys_card_idle(void)
+{
+    if (kept.f >= 0 && now_us() - kept.used_us > 500000) kept_drop();
+    return kept.f >= 0;
+}
 /* Worker: one job, start to finish. */
 static void job_run(job_t *j)
 {
+    const bool more = j->op == OP_WRITE && j->offset && j->offset != LAP_SD_APPEND && kept.f >= 0 && !strcmp(kept.path, j->path);
+    if (!more) kept_drop();
     switch (j->op) {
     case OP_FLUSH:
         j->result = ls_lap_api_files_flush() ? 0 : LAP_SD_EIO;
         ls_lap_api_flush_release();
         break;
     case OP_READ: {
-        FILE *f = fopen(j->path, "rb");
-        if (!f) { j->result = err(); break; }
-        if (fseek(f, (long)j->offset, SEEK_SET)) { j->result = LAP_SD_EIO; fclose(f); break; }
-        j->result = (int)fread(j->stage, 1, j->len, f);
-        if (ferror(f)) j->result = LAP_SD_EIO;
-        fclose(f);
+        const int f = open(j->path, O_RDONLY | O_BINARY);
+        if (f < 0) { j->result = err(); break; }
+        j->result = lseek(f, (off_t)j->offset, SEEK_SET) < 0 ? LAP_SD_EIO : 0;
+        while (j->result >= 0 && j->result < (int)j->len) {
+            const int n = (int)read(f, (uint8_t *)j->stage + j->result, j->len - (uint32_t)j->result);
+            if (n < 0) j->result = LAP_SD_EIO;
+            if (n <= 0) break;
+            j->result += n;
+        }
+        close(f);
         break;
     }
     case OP_WRITE: {
-        const char *mode = j->offset == 0 ? "wb" : j->offset == LAP_SD_APPEND ? "ab" : "r+b";
-        FILE *f = fopen(j->path, mode);
-        if (!f) { j->result = err(); break; }
-        if (j->offset && j->offset != LAP_SD_APPEND && fseek(f, (long)j->offset, SEEK_SET)) { j->result = LAP_SD_EIO; fclose(f); break; }
-        j->result = (int)fwrite(j->stage, 1, j->len, f);
-        if (fclose(f) || j->result != (int)j->len) j->result = LAP_SD_EIO;
+        const int how = j->offset == 0 ? O_CREAT | O_TRUNC : j->offset == LAP_SD_APPEND ? O_CREAT | O_APPEND : 0;
+        const int f = more ? kept.f : open(j->path, O_WRONLY | O_BINARY | how, 0666);
+        if (f < 0) { j->result = err(); break; }
+        const bool there = !j->offset || j->offset == LAP_SD_APPEND || (more && kept.at == j->offset) || lseek(f, (off_t)j->offset, SEEK_SET) >= 0;
+        j->result = there && (!j->len || CARD_WRITE(f, j->stage, j->len) == (int)j->len) ? (int)j->len : LAP_SD_EIO;
+        const int64_t t = now_us();
+        if (j->result >= 0 && j->offset != LAP_SD_APPEND && j->len >= 16384) {
+            if (!more) { kept.f = f; kept.synced_us = t; snprintf(kept.path, sizeof(kept.path), "%s", j->path); }
+            kept.at = j->offset + j->len; kept.used_us = t;
+            if (t - kept.synced_us > 2000000) { kept.synced_us = t; if (fsync(f)) j->result = LAP_SD_EIO; }
+        } else {
+            kept.f = -1;
+            if (close(f)) j->result = LAP_SD_EIO;
+        }
         break;
     }
     case OP_LIST: {
@@ -263,8 +319,8 @@ static bool jobs_service(void)
             continue;
         job_run(j);
         if (__atomic_load_n(&j->orphan, __ATOMIC_ACQUIRE)) {
-            stage_free(j->stage);
-            j->stage = NULL;
+            stage_free(j->base);
+            j->stage = j->base = NULL;
             __atomic_store_n(&j->state, JOB_FREE, __ATOMIC_RELEASE);
         } else
             __atomic_store_n(&j->state, JOB_DONE, __ATOMIC_RELEASE);
@@ -282,15 +338,15 @@ static void jobs_abandon(void)
         int expect = JOB_QUEUED;
         if (__atomic_compare_exchange_n(&j->state, &expect, JOB_FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             if (j->op == OP_FLUSH) ls_lap_api_flush_release();
-            stage_free(j->stage);
-            j->stage = NULL;
+            stage_free(j->base);
+            j->stage = j->base = NULL;
             continue;
         }
         __atomic_store_n(&j->orphan, true, __ATOMIC_RELEASE);
         expect = JOB_DONE;
         if (__atomic_compare_exchange_n(&j->state, &expect, JOB_FREE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            stage_free(j->stage);
-            j->stage = NULL;
+            stage_free(j->base);
+            j->stage = j->base = NULL;
         }
     }
 }
@@ -358,7 +414,7 @@ static int swipe_of(int dx, int dy, int cw, int ch)
 #include "ls_sdcard.h"
 #include "ls_rterm.h"
 
-static void *stage_alloc(size_t n) { return heap_caps_malloc(n ? n : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+static void *stage_alloc(size_t n) { return heap_caps_aligned_alloc(STAGE_ALIGN, n ? n : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 static void stage_free(void *p) { heap_caps_free(p); }
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
@@ -429,8 +485,9 @@ bool lap_motion(lap_motion_t *out)
     }
     /* ls_compass_gravity's screen axes (x right, y top, z out of the glass),
        turned to the edge that is up in the picture now. */
-    float a[3], g[3] = { -imu.s.gx, imu.s.gy, -imu.s.gz };
+    float a[3], g[3];
     ls_compass_gravity(&imu.s, a);
+    ls_compass_turn_rate(&imu.s, g);
     int ux = 0, uy = 1;
     ls_compass_view_up(&ux, &uy);
     memset(out, 0, sizeof(*out));
@@ -537,7 +594,7 @@ bool lap_battery(lap_battery_t *out)
 {
     ls_gauge_t g;
     if (!ls_lap_api_inside() || !out || !ls_gauge_get(&g) || !g.present) return false;
-    *out = (lap_battery_t){ g.percent, g.millivolts, g.milliamps, g.temp_c10 / 10.0f, g.charging };
+    *out = (lap_battery_t){ g.percent, g.millivolts, g.volts_only ? 0 : g.milliamps, g.temp_c10 / 10.0f, g.charging };
     return true;
 }
 
@@ -733,6 +790,7 @@ static bool mesh_service(void)
 }
 
 /* ---- Wi-Fi and Bluetooth ------------------------------------------------- */
+#include "../../../main/ls_wifi.h"
 
 EXT_RAM_BSS_ATTR static ls_wireless_snapshot_t wl;
 EXT_RAM_BSS_ATTR static ls_ble_heard_t heard[24];
@@ -743,6 +801,7 @@ bool lap_wifi_scan(void)
     if (!p4_sys.wifi) { p4_sys.wifi = true; ls_wireless_set_active(true); }
     return ls_wireless_request(LS_WIRELESS_SCAN, NULL, NULL);
 }
+bool lap_wifi_on(void) { return ls_lap_api_inside() && (ls_wifi_running() || ls_wifi_sta_running()); }
 int lap_wifi_aps(lap_wifi_ap_t *out, int max)
 {
     if (!ls_lap_api_inside() || !out || max <= 0) return 0;
@@ -869,6 +928,7 @@ void ls_lap_sys_hide(void)
     ls_lap_peripheral_release_inputs();
     ls_lap_system_hide();
     ls_lap_kit_end();
+    ls_lap_map_end();
     ls_lap_input_enable(false);
     if (!p4_sys.open) return;
     if (p4_sys.bright_set) display_ctl_reapply();
@@ -890,9 +950,14 @@ void ls_lap_sys_end(void)
     const bool shown=ls_lap_service_shown();
     ls_lap_sensors_end();
     ls_lap_kit_end();
+    ls_lap_map_end();                    /* the map it was showing */
     ls_lap_input_enable(false);
     ls_lap_net_end(); ls_lap_av_end(); ls_lap_capture_end();
     ls_lap_pins_end();                   /* the pin map's GPIO, PWM, I2C and UART */
+    ls_lap_mixrf_end();                  /* the keyboard's CC1101, nRF24 and NFC */
+    ls_lap_cell_end();                   /* its cell search */
+    ls_lap_heard_end();                  /* and what it listens for */
+    ls_lap_range_end();                  /* the distance to another board */
     ls_lap_radio_end();                  /* the worker closes the session and frees the radio */
     if (!p4_sys.open) return;
     p4_sys.open = false;
@@ -925,13 +990,16 @@ bool ls_lap_sys_service(void)
     const bool net = ls_lap_net_service();
     const bool a = jobs_service();
     const bool b = mesh_service();
+    const bool cell = ls_lap_cell_service() | ls_lap_heard_service();
     const bool radio = ls_lap_radio_service();
-    return system || sensors || av || net || a || b || radio;
+    return system || sensors || av || net || a || b || cell || radio;
 }
 
 /* ====================================================================== */
 #else  /* the bench */
 
+#include <time.h>
+static int64_t now_us(void) { struct timespec s; clock_gettime(CLOCK_MONOTONIC, &s); return (int64_t)s.tv_sec * 1000000 + s.tv_nsec / 1000; }
 static ls_lap_sys_host_t host;
 ls_lap_sys_host_t *ls_lap_sys_host(void) { return &host; }
 uint32_t ls_lap_sys_caps(void) { return host.hardware | (host.motion ? LAP_HW_IMU : 0) | (host.gps ? LAP_HW_GPS : 0); }
@@ -1004,6 +1072,7 @@ int lap_wifi_aps(lap_wifi_ap_t *out, int max)
     return n;
 }
 uint32_t lap_wifi_seq(void) { return host.wifi_seq; }
+bool lap_wifi_on(void) { return ls_lap_api_inside() && !host.wifi_off; }
 void lap_ble_scan(bool on) { (void)on; }
 int lap_ble_devices(lap_ble_dev_t *out, int max)
 {
@@ -1044,18 +1113,22 @@ void ls_lap_sys_frame(tui_rect area)
     ls_lap_input_touch(host.x, host.y, host.down);
     if (host.swipe) { p4_finger.swipe = host.swipe; host.swipe = 0; }
     p4_tones.tail = p4_tones.head;                    /* the bench has no speaker */
+    ls_lap_cell_service();
+    ls_lap_heard_service();
+    ls_lap_range_service();
     ls_lap_radio_service();                     /* no worker here: one pass a frame */
 }
-void ls_lap_sys_end(void) { ls_lap_system_hide(); ls_lap_system_detach(); ls_lap_sensors_end(); ls_lap_kit_end(); ls_lap_input_enable(false); ls_lap_net_end(); ls_lap_av_end(); if (ls_lap_capture_end) ls_lap_capture_end(); if (ls_lap_pins_end) ls_lap_pins_end(); ls_lap_radio_end(); jobs_abandon(); }
-void ls_lap_sys_hide(void) { ls_lap_peripheral_release_inputs(); ls_lap_system_hide(); ls_lap_kit_end(); ls_lap_input_enable(false); }
+void ls_lap_sys_end(void) { ls_lap_system_hide(); ls_lap_system_detach(); ls_lap_sensors_end(); ls_lap_kit_end(); if (ls_lap_map_end) ls_lap_map_end(); ls_lap_input_enable(false); ls_lap_net_end(); ls_lap_av_end(); if (ls_lap_capture_end) ls_lap_capture_end(); if (ls_lap_pins_end) ls_lap_pins_end(); if (ls_lap_mixrf_end) ls_lap_mixrf_end(); ls_lap_cell_end(); ls_lap_heard_end(); ls_lap_range_end(); ls_lap_radio_end(); jobs_abandon(); }
+void ls_lap_sys_hide(void) { ls_lap_peripheral_release_inputs(); ls_lap_system_hide(); ls_lap_kit_end(); if (ls_lap_map_end) ls_lap_map_end(); ls_lap_input_enable(false); }
 bool ls_lap_sys_service(void)
 {
     const bool system = ls_lap_system_service();
     const bool sensors = ls_lap_sensors_service();
     const bool av = ls_lap_av_service();
     const bool net = ls_lap_net_service();
+    const bool cell = ls_lap_cell_service() | ls_lap_heard_service();
     const bool radio = ls_lap_radio_service();
-    return jobs_service() || system || sensors || av || net || radio;
+    return jobs_service() || system || sensors || av || net || cell || radio;
 }
 #endif
 

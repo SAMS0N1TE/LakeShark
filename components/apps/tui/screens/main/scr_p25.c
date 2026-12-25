@@ -4,6 +4,7 @@
 /* P25 screen. */
 
 #include "../../ls_tui_screen.h"
+#include "../../ls_slide.h"
 #include "../../ls_i18n.h"
 #include "../../ls_radio_panel.h"
 #include "../../ls_slider_drag.h"
@@ -27,6 +28,10 @@
 #include "../../ls_tui_ui.h"
 #include "../../ls_waterfall.h"
 #include "../../ls_wf_source.h"
+#include "../../ls_wf_drag.h"
+#include "../../ls_square_tune.h"
+#include "../../ls_drag_scroll.h"
+#include "scan_channels.h"
 #include "../../ls_text.h"
 #include "../../ls_picker.h"
 #include "../../ls_radio_select.h"
@@ -41,6 +46,10 @@
 
 #include <dirent.h>
 #include <strings.h>
+#include <time.h>
+#ifdef _WIN32
+#define localtime_r(t, m) (localtime_s((m), (t)) ? NULL : (m))
+#endif
 #include "ls_textpack.h"
 
 static char s_hint[80] = "LEFT/RIGHT tune  1/2/3 views  +/- volume";
@@ -49,7 +58,10 @@ static ls_radio_view_t s_view;
 #include "../../ls_p25_settings.h"
 static uint8_t s_nxdn;
 #include "../../ls_nxdn_view.h"
+#include "../../ls_level.h"
 #include "../../ls_dmr_view.h"
+#include "../../ls_talk.h"
+#include "../../ls_talk_view.h"
 #include "scr_p25_desk.h"
 #include "../../ls_deskui.h"
 
@@ -62,17 +74,15 @@ static int s_page;   /* 0 decode, 1 signal, 2 scanner */
    of the call - a live conversation and its own five-second-old tail end
    looked identical. */
 static uint32_t s_blink;
+static ls_sq_falls_t s_falls;
+enum { PV_VFO, PV_WATERFALL, PV_SCANNER, PV_TALK, N_VIEWS };
 EXT_RAM_BSS_ATTR static ls_radio_glass_t s_glass;
 static bool s_keypad;
+/* DMR on P25's own frame: the glass, the dial, the keypad and the deck. */
+static bool dmr_face(void) { return s_page == 5 && !(s_nxdn & 1) && !s_wk_shown; }
+static bool vfo_face(void) { return s_page == PV_VFO || dmr_face(); }
 static bool s_entry_bad;
 static char s_entry[16];
-
-static void field(tui_surface *sf, tui_rect a, int row, const char *label,
-                  const char *value, uint8_t lattr, uint8_t vattr)
-{
-    tui_put_str(sf, a, a.x + 2, a.y + row, label, lattr);
-    tui_put_str(sf, a, a.x + 10, a.y + row, value, vattr);
-}
 
 /* What else has been talking, which the firmware has always known and this screen has never said. */
 
@@ -91,7 +101,7 @@ static void tg_refresh(int64_t now_us)
 
 /* Clipping share worth showing. Peaks pin a few samples on any strong
    signal; a fifth of them means the gain is past what the ADC can hold.
-   Measured on 154.7850 at 49.6 dB: 5792 of 16384 components, which is what
+   Measured on a VHF P25 channel at 49.6 dB: 5792 of 16384 components, which is what
    too much gain looks like on this receiver. */
 #define P25_CLIP_SHOW_PCT     20
 
@@ -99,11 +109,23 @@ static void tg_refresh(int64_t now_us)
    its name when the card has one, the last minutes of hits as a braille
    sparkline, then hits, age and where it was seen. Newest first, because a
    scanner's list is read from the top. Brightness is freshness. */
-static void draw_activity(tui_surface *sf, tui_rect r, bool sync, int64_t now_us)
+static void draw_signal_history(tui_surface *sf, tui_rect r);
+/* `traced`: the level has a box of its own on this page already. */
+static void draw_activity(tui_surface *sf, tui_rect r, bool sync, int64_t now_us, bool traced)
 {
     const uint8_t frame = TUI_ATTR(TUI_CYAN, TUI_BLACK);
     const uint8_t head  = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK);
 
+    /* Nobody heard yet in a tall window: three rows say it, the level gets the rest. */
+    if (!(s_tg_have && s_tg.count) && r.h >= 12 && !ls_tui_is_wide() && !ls_tui_compact()) {
+        draw_signal_history(sf, tui_rect_make(r.x, r.y + 5, r.w, r.h - 5));
+        r.h = 5;
+    }
+    /* Sideways the two stand side by side: 26 columns hold either sentence. */
+    if (!traced && !(s_tg_have && s_tg.count) && r.h >= 5 && r.w >= 54 && ls_tui_is_wide() && !ls_tui_compact()) {
+        draw_signal_history(sf, tui_rect_make(r.x + 31, r.y, r.w - 31, r.h));
+        r.w = 30;
+    }
     tui_box(sf, r, ls_tr("ACTIVITY"), frame);
     if (r.h < 3 || r.w < 24) return;
 
@@ -121,21 +143,22 @@ static void draw_activity(tui_surface *sf, tui_rect r, bool sync, int64_t now_us
                     ls_tr(sync ? "synced, nothing heard yet"
                          : "no sync - nothing to hear"),
                     LS_ATTR_DIM);
-        /* What to do about it, while there is room: a quiet panel that only
-           says "nothing" leaves a newcomer with nowhere to go. */
-        static const struct { const char *key, *what; } HOW[] = {
-            { "< >", "step the channel, << >> seek" },
-            { "T", "type a frequency" },
-            { "SCANNER", "search a list of channels" },
-            { "R", "pick the radio it listens with" },
-            { "GAIN", "raise it until SIG moves, not past CLIP" },
-        };
-        /* The LR2021 runs its own gain and has no GAIN card to raise. */
-        const int how_n = (int)(sizeof(HOW) / sizeof(HOW[0])) - (P25.lr_iq_active ? 1 : 0);
-        for (int i = 0; i < how_n && r.y + 3 + i < r.y + r.h - 1; i++) {
-            const int y = r.y + 3 + i;
-            tui_put_str(sf, r, r.x + 2, y, HOW[i].key, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
-            tui_put_str(sf, r, r.x + 12, y, ls_tr(HOW[i].what), TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        /* What the decoder is doing about it: how often it has looked, and how
+           near the best look came to the 24 symbols every frame opens with. */
+        p25_acquisition_status_t acq;
+        p25_get_acquisition_status(&acq);
+        const uint32_t near_n = acq.hunt.best_normal_hd < acq.hunt.best_inverted_hd ? acq.hunt.best_normal_hd : acq.hunt.best_inverted_hd;
+        char t[64];
+        if (!sync && acq.hunt.attempts && r.h >= 5) {
+            snprintf(t, sizeof(t), ls_tr("looked %lu times, %lu near"), (unsigned long)acq.hunt.attempts, (unsigned long)acq.gate.accepted_syncs);
+            tui_put_str(sf, r, r.x + 2, r.y + 2, t, TUI_ATTR(TUI_WHITE, TUI_BLACK));
+            if (near_n <= 24) {
+                tui_put_str(sf, r, r.x + 2, r.y + 3, ls_tr("BEST"), head);
+                const float fit = (24 - near_n) / 24.0f;
+                snprintf(t, sizeof(t), "%2lu/24", (unsigned long)(24 - near_n));
+                tui_put_str(sf, r, r.x + r.w - 7, r.y + 3, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+                ls_radio_bargraph(sf, r, r.x + 8, r.y + 3, r.w - 17, 1, fit, fit);
+            }
         }
         return;
     }
@@ -499,7 +522,106 @@ static void draw_merged(tui_surface *sf, tui_rect r, int nac, int tg, int src,
     #undef ROW_OK
 }
 
+/* The same window for DMR. */
+static void draw_dmr_merged(tui_surface *sf, tui_rect r, float level, bool rx)
+{
+    const dmr_watch_t *w = &s_dmr_snapshot;
+    const uint8_t value = ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t good  = ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    const uint8_t idle  = TUI_ATTR(TUI_WHITE, TUI_BLACK);
+    const int x0 = r.x + 2, step = r.h >= 13 ? 2 : 1, last = r.y + r.h - 2;
+    char a[24], b[24];
+    tui_box(sf, r, ls_tr("DECODE / SIGNAL"), TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    int y = r.y + 1, x;
+    if (r.w < 20 || y > last) return;
+    if (w->bursts) snprintf(a, sizeof(a), "%u", w->colour_code); else snprintf(a, sizeof(a), "--");
+    x = kv(sf, r, x0, y, "CC", a, w->bursts ? value : idle);
+    kv(sf, r, x, y, "SLOT", dmr_slots[s_dmr_filter.slot], value);
+    if ((y += step) > last) return;
+    const dmr_verdict_t v = dmr_watch_verdict(w);
+    kv(sf, r, x0, y, "SYNC", !s_dmr_have ? "NOTHING FROM THE RECEIVER" : s_dmr_sync ? w->inverted ? "DMR, INVERTED" : "DMR"
+       : v == DMR_VERDICT_DMR ? "LOST" : v == DMR_VERDICT_NOT_DMR ? "LIKE DMR, NOTHING CHECKS" : "LISTENING", s_dmr_sync ? good : idle);
+    if ((y += step) > last) return;
+    if (r.h >= 8) {
+        draw_iq_gauge(sf, tui_rect_make(x0, y, r.w - 4, 1), level);
+        if ((y += step) > last) return;
+    }
+    const uint32_t ok = w->bptc_ok + w->emb_lc_ok, bad = w->bptc_fail + w->emb_lc_fail;
+    if (w->bursts) {
+        snprintf(a, sizeof(a), "%lu", (unsigned long)w->bursts);
+        x = kv(sf, r, x0, y, "BURSTS", a, value);
+        snprintf(b, sizeof(b), "%lu%%", (unsigned long)(ok + bad ? ok * 100u / (ok + bad) : 0u));
+        if (ok + bad) kv(sf, r, x, y, "GOOD", b, ok * 5u >= (ok + bad) * 4u ? good : value);
+    } else {
+        /* The symbols counting up say the receiver is listening. */
+        snprintf(a, sizeof(a), "%luk", (unsigned long)(w->symbols / 1000u));
+        kv(sf, r, x0, y, "SYMBOLS", a, value);
+    }
+    if ((y += step) > last) return;
+    x = kv(sf, r, x0, y, "RX", rx ? "STREAMING" : "STOPPED", rx ? good : idle);
+    if (w->sync_hi - w->sync_lo > 0) {
+        snprintf(a, sizeof(a), "%+d %+d", (int)w->sync_hi, (int)w->sync_lo);
+        if (x + 4 + (int)strlen(a) < r.x + r.w - 1) kv(sf, r, x, y, "EYE", a, idle);
+    }
+    if ((y += step) > last) return;
+    const unsigned key = dmr_voice_bp_key();
+    if (!s_dmr_filter.hear_encrypted) snprintf(a, sizeof(a), "MUTED");
+    else if (key) snprintf(a, sizeof(a), "BP KEY %u", key);
+    else snprintf(a, sizeof(a), "NO KEY, AS IT COMES");
+    x = kv(sf, r, x0, y, "ENCRYPTED", a, idle);
+    const char *rec = !call_archive_option(CALL_OPT_DMR) ? "OFF" : call_archive_option(CALL_OPT_DMR_BP) ? "ON +BP" : "ON";
+    if (x + 7 + (int)strlen(rec) < r.x + r.w) kv(sf, r, x, y, "RECORD", rec, rec[1] == 'N' ? good : idle);
+    /* Where the box has rows left: what the bursts were, and what went. */
+    if ((y += step) > last || !w->bursts) return;
+    snprintf(a, sizeof(a), "%lu", (unsigned long)w->voice_bursts);
+    x = kv(sf, r, x0, y, "VOICE", a, idle);
+    snprintf(a, sizeof(a), "%lu", (unsigned long)w->voice_lost);
+    x = kv(sf, r, x, y, "LOST", a, w->voice_lost ? value : idle);
+    snprintf(a, sizeof(a), "%lu", (unsigned long)w->csbk_ok);
+    x = kv(sf, r, x, y, "CONTROL", a, idle);
+    if ((y += step) > last) return;
+    snprintf(a, sizeof(a), "%lu", (unsigned long)w->false_sync);
+    x = kv(sf, r, x0, y, "FALSE SYNC", a, idle);
+    snprintf(a, sizeof(a), "%lu", (unsigned long)w->unknown_slot);
+    if (w->unknown_slot) kv(sf, r, x, y, "NO SLOT", a, idle);
+}
+
 static void tune_draw(tui_surface *sf, tui_rect area);
+
+/* The call that runs, on seven rows of the glass from y: who or what on top,
+   the talkgroup in the big figures and its own hue, and the frequency small
+   beside it. `call` is DMR's, NULL on P25. */
+static void call_face(tui_surface *sf, tui_rect g, int y, uint32_t tg, const dmr_call_t *call, unsigned slot, uint32_t freq, bool voice)
+{
+    const uint8_t hue = TUI_ATTR(ls_calls_tg_hue(tg) | TUI_BRIGHT, TUI_BLACK), white = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK);
+    const bool enc = call ? call->encrypted && !s_dmr_filter.hear_encrypted : P25.p25_enc_muted;
+    const char *who = call ? call->alias.text[0] ? call->alias.text : call->group ? NULL : "PRIVATE CALL TO" : p25_calls_alias((uint16_t)tg);
+    const int x0 = g.x + 2;
+    char buf[24];
+    if (call) voice = true;
+    snprintf(buf, sizeof(buf), "%u", (unsigned)tg);
+    const int nw = ls_radio_glass_number_w(buf, 1), col = nw + 3 > 27 ? nw + 3 : 27, x = x0 + col;
+    tui_put_str(sf, tui_rect_make(x0, y, 26, 1), x0, y, who ? who : ls_tr("TALKGROUP"), who && call ? white : hue);
+    ls_radio_glass_number(sf, g, x0, y + 1, buf, 1, hue, NULL);
+    tui_put_str(sf, g, x0 + 27, y, ls_tr(enc ? "ENCRYPTED" : voice ? "VOICE" : "CONTROL"),
+                TUI_ATTR((enc ? TUI_RED : TUI_GREEN) | (voice ? TUI_BRIGHT : 0), TUI_BLACK));
+    if (col + 13 > g.w - 3) return;      /* a radio's own number takes the row */
+    char v[4][12];
+    snprintf(v[0], sizeof(v[0]), "%u", call ? (unsigned)call->lc.source : (unsigned)P25.dsd_src);
+    if (call) {
+        snprintf(v[1], sizeof(v[1]), "%u", s_dmr_snapshot.colour_code);
+        snprintf(v[2], sizeof(v[2]), "%u", slot);
+    } else {
+        snprintf(v[1], sizeof(v[1]), "%03X", P25.dsd_nac);
+        snprintf(v[2], sizeof(v[2]), "%.7s", P25.dsd_modulation);
+    }
+    snprintf(v[3], sizeof(v[3]), "%u.%04u", (unsigned)(freq / 1000000u), (unsigned)(freq % 1000000u / 100u));
+    const char *const k[4] = {"UNIT", call ? "CC" : "NAC", call ? "SLOT" : "MOD", "RX"};
+    for (int i = 0; i < 4; i++) {
+        tui_put_str(sf, g, x, y + 2 + i, k[i], TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+        tui_put_str(sf, g, x + 5, y + 2 + i, v[i], TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+    }
+}
 
 static void draw_decode(tui_surface *sf, tui_rect area)
 {
@@ -507,7 +629,8 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     const int      nac   = P25.dsd_nac;
     const int      tg    = P25.dsd_tg;
     const int      src   = P25.dsd_src;
-    const bool     sync  = P25.dsd_has_sync;
+    const bool     dmr   = dmr_face();
+    const bool     sync  = dmr ? s_dmr_sync : P25.dsd_has_sync;
     const float    level = P25.iq_level;
     const uint32_t freq  = s_tune_freq_hz;
     const bool     voice = P25.voice_active_until_us > esp_timer_get_time();
@@ -540,7 +663,8 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     }
 
     tg_refresh(esp_timer_get_time());
-    const int held = (s_tg_have && s_tg.count) ? (int)s_tg.count : 0;
+    /* DMR's two lanes ask for ten rows where P25 lists its talkgroups. */
+    const int held = dmr ? 7 : (s_tg_have && s_tg.count) ? (int)s_tg.count : 0;
     const int fits = held ? 3 + held : 3;
     const bool wide = area.w >= 60;
     /* The same stacked glass as FM, with a side column for digital decode.
@@ -591,18 +715,20 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     /* THE GLASS. The scanner's bezel and its rail of lit annunciators, so the
        two pages of one radio read as one instrument. The title keeps its
        words - they are what a test and a thumb both look for. */
-    ls_radio_glass_bezel(sf, dial, s_keypad ? "ENTER FREQUENCY"
+    ls_radio_glass_bezel(sf, dial, s_keypad ? "ENTER FREQUENCY" : dmr ? "DMR / RECEIVER"
                                : p25_p2_enabled() ? "PHASE II EXP / RECEIVER"
                                                   : "RECEIVER");
     char buf[64];
     if (dial.h >= 7) {
-        ls_radio_chip_t chips[5];
-        int n = 0;
+        ls_radio_chip_t chips[6];
+        int n = dmr ? dmr_chips(chips) : 0;
+        if (!dmr) {
         chips[n++] = (ls_radio_chip_t){ p25_p2_enabled() ? "P2" : "P1", true,
                                       p25_p2_enabled() ? TUI_MAGENTA : TUI_BLUE };
         chips[n++] = (ls_radio_chip_t){ sync ? "SYNC" : "NO SYNC", sync, TUI_GREEN };
         if (P25.p25_enc_muted)
             chips[n++] = (ls_radio_chip_t){ "ENC", true, TUI_RED };
+        }
         if (scan_engine_active())
             chips[n++] = (ls_radio_chip_t){ scan_engine_manual_hold() ? "HOLD" : "SCAN",
                                           true, TUI_YELLOW };
@@ -614,10 +740,16 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     /* Animate requested retunes, never receiver centre-estimate jitter. */
     tui_rect figures = dial;
     figures.h -= 2; /* reserve receiver line and meter below the figures */
-    int below = ls_radio_glass_frequency(&s_glass, sf, figures, dial.y + 2,
+    unsigned slot = 0;
+    const dmr_call_t *call = dmr && !s_keypad && dial.h >= 10 && dial.w >= 44 ? dmr_live(&slot) : NULL;
+    int below = dial.y + 8;
+    if (call) call_face(sf, dial, dial.y + 2, call->lc.destination, call, slot, freq, true);
+    else {
+        below = ls_radio_glass_frequency(&s_glass, sf, figures, dial.y + 2,
                                          freq, s_keypad ? s_entry : NULL,
                                          s_blink, false);
-    ls_radio_glass_wipe(&s_glass, sf, dial, dial.y + 2, below, p25_p2_enabled() ? 2 : 0);
+        ls_radio_glass_wipe(&s_glass, sf, dial, dial.y + 2, below, p25_p2_enabled() ? 2 : 0);
+    }
     if (below <= dial.y + dial.h - 2) {
         if (scan_engine_active()) scan_engine_status(buf, sizeof(buf));
         else if (P25.lr_iq_active)
@@ -665,8 +797,27 @@ static void draw_decode(tui_surface *sf, tui_rect area)
     tui_rect mbox = wide ? detail
         : tui_rect_make(detail.x, detail.y, detail.w,
                         detail.h < MERGED_ROWS ? detail.h : !s_keypad && area.h < 25 ? MERGED_ROWS - 1 : MERGED_ROWS);
-    if (mbox.h >= 3)
-        draw_merged(sf, mbox, nac, tg, src, mod, sync, level, voice, &st);
+    /* A pane too low for the slots under the glass gives them this window. */
+    const bool low_pane = dmr && wide && area.h - top_h < 7;
+    if (low_pane) { dmr_lanes(sf, mbox); return; }
+    if (mbox.h >= 3) {
+        if (dmr) draw_dmr_merged(sf, mbox, level, st.receiver_streaming);
+        else draw_merged(sf, mbox, nac, tg, src, mod, sync, level, voice, &st);
+    }
+    if (dmr) {
+        /* Where P25 has its talkgroups and its health: the two time slots. */
+        tui_rect low = wide ? tui_rect_make(area.x, area.y + top_h, area.w, area.h - top_h)
+                            : tui_rect_make(area.x, mbox.y + mbox.h, area.w, detail.y + detail.h - mbox.y - mbox.h);
+        if (ls_tui_compact() && low.w >= 120 && low.h >= 11) {
+            /* A desk window has room for who spoke when beside them. */
+            const ls_talk_ask_t ask = dmr_ask();
+            const int half = low.w * 11 / 20;
+            if (ls_talk_draw(sf, tui_rect_make(low.x + half + 1, low.y, low.w - half - 1, low.h), &ask)) low.w = half;
+        }
+        if (low.h > 0) dmr_lanes(sf, low);
+        return;
+    }
+    bool traced = false;
     if (wide) {
         /* Share a frame rule; health pairs counters before activity or
            receiver rows are squeezed further. All six decode lines stay. */
@@ -678,7 +829,8 @@ static void draw_decode(tui_surface *sf, tui_rect area)
             /* The counters take the rows they fill; the trace gets the rest. */
             const int hh = hw >= 50 && ah >= 11 ? 7 : ah;
             draw_receiver_health(sf, tui_rect_make(hx, activity.y, hw, hh));
-            if (ah - hh >= 4) draw_signal_history(sf, tui_rect_make(hx, activity.y + hh, hw, ah - hh));
+            traced = ah - hh >= 4;
+            if (traced) draw_signal_history(sf, tui_rect_make(hx, activity.y + hh, hw, ah - hh));
         }
     } else {
         const int ah = detail.h - mbox.h;
@@ -692,8 +844,220 @@ static void draw_decode(tui_surface *sf, tui_rect area)
         }
     }
 
-    if (activity.h > 0) draw_activity(sf, activity, sync, esp_timer_get_time());
+    if (activity.h > 0) draw_activity(sf, activity, sync, esp_timer_get_time(), traced);
 
+}
+
+/* THE SQUARE FACE (ls_tui_is_square): who is talking in the big figures and
+   the talkgroup's own hue, then the calls that were, then the keys. With
+   nobody heard the figures are the channel's. A tap on the glass types a
+   frequency, a swipe on it moves a step; the calls scroll under the finger and
+   a tap on one opens CALLS. */
+static tui_rect s_bar;          /* the view tabs                         */
+static tui_rect s_dial, s_call_list, s_pick_key;
+static int s_call_first;
+static ls_drag_scroll_t s_call_drag;
+static ls_sq_key_t s_sq_key[5];
+static int s_sq_n;
+#define SQ_CALLS  10
+#define SQ_KEYPAD 11
+
+static void sq_span(char *out, size_t n, uint32_t ms)
+{
+    const unsigned sec = ms / 1000u;
+    if (sec >= 3600) snprintf(out, n, "%u:%02u:%02u", sec / 3600, sec / 60 % 60, sec % 60);
+    else snprintf(out, n, "%u:%02u", sec / 60, sec % 60);
+}
+
+/* When a call started: the clock's time once it is set, how long ago until then. */
+static void sq_when(char *out, size_t n, int64_t start_us, int64_t now_us)
+{
+    const int64_t ago = (now_us - start_us) / 1000000;
+    const time_t then = time(NULL) - (time_t)ago;
+    struct tm t;
+    if (ago < 60) snprintf(out, n, "%ds", (int)ago);
+    else if (then > 1700000000) {
+        localtime_r(&then, &t);
+        snprintf(out, n, "%d:%02d%c", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min, t.tm_hour < 12 ? 'a' : 'p');
+    } else if (ago < 3600) snprintf(out, n, "%dm", (int)(ago / 60));
+    else snprintf(out, n, "%dh%02d", (int)(ago / 3600), (int)(ago / 60 % 60));
+}
+
+/* One call a row: when, who, how long, and the length again as a line, so the
+   long ones stand out. */
+static void sq_calls(tui_surface *sf, tui_rect r, int64_t now_us)
+{
+    p25_call_log_t c;
+    uint16_t live_tg = 0;
+    uint32_t live_unit = 0, live_ms = 0;
+    bool on = false;
+    if (!p25_calls_live_now(&live_tg, &live_unit, &on, &live_ms) || !on) live_tg = 0;
+    const int kept = p25_call_log_count(), n = kept + (live_tg ? 1 : 0), rows = r.h - 1;
+    s_call_list = r;
+    ls_drag_scroll(&s_call_drag, r, 1, &s_call_first, n, rows);
+    if (s_call_first > n - rows) s_call_first = n > rows ? n - rows : 0;
+    uint64_t air = live_ms * (live_tg ? 1u : 0u);
+    uint32_t top = live_tg ? live_ms : 1;
+    for (int i = 0; i < kept; i++) {
+        (void)p25_call_log_at(i, &c);
+        air += c.ms;
+        if (c.ms > top) top = c.ms;
+    }
+    char buf[40], len[12];
+    tui_hline(sf, r, r.x, r.y, r.w, '=', TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    snprintf(buf, sizeof(buf), " %d CALLS ", n);
+    tui_put_str(sf, r, r.x + 2, r.y, buf, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    sq_span(len, sizeof(len), (uint32_t)air);
+    snprintf(buf, sizeof(buf), " %s ON AIR ", len);
+    tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(buf), r.y, buf, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK));
+
+    for (int k = 0; k < rows && s_call_first + k < n; k++) {
+        const int i = s_call_first + k, y = r.y + 1 + k;
+        const bool live = live_tg && i == 0;
+        if (live) c = (p25_call_log_t){ .tg = live_tg, .unit = live_unit, .ms = live_ms, .start_us = now_us,
+                                        .enc = P25.p25_enc_muted };
+        else if (!p25_call_log_at(i - (live_tg ? 1 : 0), &c)) break;
+        const uint8_t hue = ls_calls_tg_hue(c.tg);
+        const uint8_t ink = TUI_ATTR(c.enc ? TUI_RED : hue | TUI_BRIGHT, TUI_BLACK);
+        if (live) snprintf(buf, sizeof(buf), (s_blink / 12) & 1 ? "> now" : "  now");
+        else sq_when(buf, sizeof(buf), c.start_us, now_us);
+        tui_put_str(sf, r, r.x + 1, y, buf, live ? TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK) : TUI_ATTR(TUI_WHITE, TUI_BLACK));
+        snprintf(buf, sizeof(buf), "%5u", (unsigned)c.tg);
+        tui_put_str(sf, r, r.x + 8, y, buf, ink);
+        const char *who = p25_calls_alias(c.tg);
+        if (who) snprintf(buf, sizeof(buf), "%.12s", who);
+        else snprintf(buf, sizeof(buf), "unit %lu", (unsigned long)c.unit);
+        tui_put_str(sf, r, r.x + 14, y, buf, TUI_ATTR(who ? TUI_WHITE | TUI_BRIGHT : LS_DIM_FG, TUI_BLACK));
+        sq_span(len, sizeof(len), c.ms);
+        tui_put_str(sf, r, r.x + 32 - (int)strlen(len), y, c.emergency ? "SOS" : len,
+                    TUI_ATTR((c.emergency ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
+        const int span = r.w - 34;
+        int half = (int)((uint64_t)c.ms * (unsigned)(2 * span) / (top ? top : 1));
+        if (half < 1) half = 1;
+        for (int x = 0; x < span && 2 * x < half; x++)
+            ls_braille_put(sf, r, r.x + 33 + x, y, (int16_t)(2 * x + 1 < half ? 0x2836 : 0x2806), ink);
+    }
+}
+
+static void sq_keys(tui_surface *sf, tui_rect r)
+{
+    static char chans[12];
+    snprintf(chans, sizeof(chans), "%d ch", scan_channels_count());
+    s_sq_n = 0;
+    if (vfo_face()) s_sq_key[s_sq_n++] = (ls_sq_key_t){ "CALLS", TUI_GREEN, false, SQ_CALLS, "listen" };
+    else s_sq_key[s_sq_n++] = (ls_sq_key_t){ s_dmr ? "DMR" : "VFO", TUI_GREEN, false, s_dmr ? 5 : PV_VFO,
+                                             (s_dmr ? s_dmr_sync : P25.dsd_has_sync) ? "sync" : "no sync" };
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){ "FALLS", TUI_CYAN, s_page == PV_WATERFALL, PV_WATERFALL, "band" };
+    if (s_dmr) s_sq_key[s_sq_n++] = (ls_sq_key_t){ "VOICE", TUI_MAGENTA, dmr_app_voice(), 'v', dmr_app_voice() ? "on" : "off" };
+    else s_sq_key[s_sq_n++] = (ls_sq_key_t){ "SCAN", TUI_MAGENTA, s_page == PV_SCANNER, PV_SCANNER,
+                                        scan_engine_active() ? "running" : chans };
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){ "TALK", TUI_YELLOW, s_page == PV_TALK, PV_TALK, "who" };
+    if (vfo_face()) s_sq_key[s_sq_n++] = (ls_sq_key_t){ "KEYPAD", TUI_BLUE, false, SQ_KEYPAD, "MHz" };
+    ls_sq_keys_draw(sf, r, s_sq_key, s_sq_n);
+}
+
+static void dmr_voice_flip(void)
+{
+    dmr_app_set_voice(!dmr_app_voice());
+    settings_set_dmr_voice(dmr_app_voice());
+}
+
+/* NXDN: the same thumb keys. */
+static void decode_keys(tui_surface *sf, tui_rect a)
+{
+    const bool voice = !(s_nxdn & 2);
+    s_sq_n = 0;
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){ "P25", TUI_GREEN, false, '1', "back" };
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){ "DMR", TUI_CYAN, false, 'n', "decoder" };
+    s_sq_key[s_sq_n++] = (ls_sq_key_t){ "VOICE", TUI_MAGENTA, voice, 'v', voice ? "on" : "off" };
+    s_bar = tui_rect_make(a.x, a.y + a.h - LS_SQ_KEY_H, a.w, LS_SQ_KEY_H);
+    ls_sq_keys_draw(sf, s_bar, s_sq_key, s_sq_n);
+    const ls_btn_t sheet = ls_rsel_button(LS_RSEL_P25);
+    ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, 0), &sheet, 1, -1, LS_BTN_SLOT_SCREEN);
+}
+
+static void sq_tune_draw(tui_surface *sf, tui_rect area);
+static void draw_square(tui_surface *sf, tui_rect a)
+{
+    const bool dmr = dmr_face();
+    const bool sync = dmr ? s_dmr_sync : P25.dsd_has_sync;
+    unsigned slot = 0;
+    const dmr_call_t *call = dmr ? dmr_live(&slot) : NULL;
+    const uint8_t warn = TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK);
+    const uint32_t freq = s_tune_freq_hz;
+    const int64_t now_us = esp_timer_get_time();
+    char buf[48];
+    tg_refresh(now_us);
+    ls_iq_control_status_t st;
+    p25_get_receiver_status(&st);
+    const ls_rsel_sdr_state_t sdr = ls_rsel_sdr_missing(LS_RSEL_P25);
+    const bool chip = P25.lora_rx || P25.lora_wait || P25.lr_iq_active;
+    const bool gone = !chip && (sdr == LS_RSEL_SDR_NONE || sdr == LS_RSEL_SDR_GONE);
+
+    ls_radio_chip_t chips[6];
+    int n = dmr ? dmr_chips(chips) : 0;
+    if (!dmr) chips[n++] = (ls_radio_chip_t){ p25_p2_enabled() ? "P2" : "P1", true, p25_p2_enabled() ? TUI_MAGENTA : TUI_BLUE };
+    if (!gone && !dmr) chips[n++] = (ls_radio_chip_t){ sync ? "SYNC" : "NO SYNC", sync, TUI_GREEN };
+    if (!gone && !dmr && P25.p25_enc_muted) chips[n++] = (ls_radio_chip_t){ "ENC", true, TUI_RED };
+    if (scan_engine_active()) chips[n++] = (ls_radio_chip_t){ scan_engine_manual_hold() ? "HOLD" : "SCAN", true, TUI_YELLOW };
+    const ls_btn_t radio = ls_rsel_button(LS_RSEL_P25);
+    const ls_radio_chip_t on[] = { { radio.value ? radio.value : "RADIO", !gone, TUI_BLUE } };
+
+    /* The glass: nine rows, the chips in its edge. */
+    const uint32_t tg = dmr ? call ? call->lc.destination : 0 : sync ? (uint32_t)P25.dsd_tg : 0;
+    const tui_rect g = tui_rect_make(a.x, a.y, a.w, 9);
+    const int x0 = g.x + 2;
+    ls_radio_bezel(sf, g, NULL);
+    ls_sq_rail(sf, g, x0, g.y, g.w - 4, chips, n, on, 1);
+    s_dial = g;
+    const bool voice = P25.voice_active_until_us > now_us;
+    if (tg > 0) {
+        call_face(sf, g, g.y + 1, tg, call, slot, freq, voice);
+    } else {
+        ls_radio_glass_figures(&s_glass, sf, g, g.y + 1, freq, NULL, s_blink, false, false);
+        if (scan_engine_active()) scan_engine_status(buf, sizeof(buf));
+        else snprintf(buf, sizeof(buf), "%s", ls_tr(sdr == LS_RSEL_SDR_GONE && gone ? "RTL-SDR DROPPED OFF" : gone ? "NO RTL-SDR"
+                                                    : !st.receiver_streaming && !chip ? "receiver starting"
+                                                    : sync ? "in sync, no call yet" : dmr ? "no DMR signal on this channel" : "no P25 signal on this channel"));
+        tui_put_str(sf, g, x0, g.y + 6, buf, gone ? warn : LS_ATTR_DIM);
+    }
+    const float level = P25.iq_level < 0.0f ? 0.0f : P25.iq_level > 1.0f ? 1.0f : P25.iq_level;
+    const bool hears = (st.receiver_streaming || chip) && !gone;
+    ls_radio_glass_sample(&s_glass, hears ? level : 0.0f);
+    ls_radio_glass_meter(&s_glass, sf, g, x0, g.y + 7, g.w - 4, 1, level, hears, sync, false, 0.0f, NULL);
+
+    /* The calls; before the first one, the level as it moves, so a carrier
+       that comes and goes shows before anything decodes. */
+    const int keys_y = a.y + a.h - LS_SQ_KEY_H, tune_y = keys_y - LS_SQ_KEY_H;
+    tui_rect list = tui_rect_make(a.x, g.y + 8, a.w, tune_y - g.y - 8);
+    s_pick_key = s_call_list = tui_rect_make(0, -1, 0, 0);
+    if (gone) {
+        list.h -= 5;
+        s_pick_key = tui_rect_make(a.x + 1, list.y + list.h, a.w - 2, 5);
+        ls_sq_key(sf, s_pick_key, "PICK RADIO", sdr == LS_RSEL_SDR_GONE ? "RTL-SDR DROPPED OFF" : ls_rsel_sdr_need(false), TUI_GREEN, true);
+    }
+    if (dmr) {
+        dmr_lanes(sf, list);
+        sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
+        return;
+    }
+    uint16_t live_tg = 0;
+    bool live = false;
+    if (!p25_calls_live_now(&live_tg, NULL, &live, NULL)) live = false;
+    if (p25_call_log_count() || live) {
+        const int calls = p25_call_log_count() + live, spare = list.h - 1 - calls;
+        /* A short log leaves rows for the talkgroups heard, or the level. */
+        const bool more = spare >= 4 && !gone;
+        tui_rect top = list;
+        if (more) top.h = calls + 1;
+        sq_calls(sf, top, now_us);
+        const tui_rect rest = tui_rect_make(list.x, list.y + top.h, list.w, list.h - top.h);
+        if (more && s_tg_have && s_tg.count) draw_activity(sf, rest, sync, now_us, true);
+        else if (more) draw_signal_history(sf, rest);
+    } else if (s_tg_have && s_tg.count) draw_activity(sf, list, sync, now_us, true);
+    else draw_signal_history(sf, list);
+
+    sq_tune_draw(sf, tui_rect_make(a.x, tune_y, a.w, LS_SQ_KEY_H));
 }
 
 /* A level, since landscape has nowhere else to put one. */
@@ -751,7 +1115,8 @@ static void draw_signal(tui_surface *sf, tui_rect area)
         return;
     }
 
-    ls_wf_draw(sf, area);
+    if (ls_tui_is_square()) ls_sq_falls_draw(&s_falls, sf, area, NULL, 0, s_tune_freq_hz, 12500);
+    else ls_wf_draw(sf, area);
 }
 
 /* Pages are buttons, not a key you have to know about.
@@ -1155,6 +1520,16 @@ static void o_p25_freqs_show(const ls_opt_t *o, char *out, size_t n)
     (void)o;
     snprintf(out, n, "%.4f MHz", s_tune_freq_hz / 1e6);
 }
+/* Issue 36: load the last profile when P25 opens. The card is read once,
+   then the cached value is shown; a tap flips it and saves. */
+static int s_last_auto = -1;
+static void o_last_show(const ls_opt_t *o, char *out, size_t n)
+{
+    (void)o;
+    if (s_last_auto < 0) s_last_auto = p25_program_last_auto(-1);
+    snprintf(out, n, "%s", s_last_auto ? "ON" : "OFF");
+}
+static void o_last_act(const ls_opt_t *o) { (void)o; s_last_auto = p25_program_last_auto(s_last_auto == 0); }
 static const ls_opt_t OPT_P25[] = {
     LS_CALLS_MENU,
     { .label = "Save to FREQS", .kind = LS_OPT_ACTION, .act = o_p25_freqs, .show = o_p25_freqs_show },
@@ -1179,19 +1554,23 @@ static const ls_opt_t OPT_P25[] = {
     { .label = "Phase II (exp)",        .kind = LS_OPT_ACTION, .arg = 15, .act = o_p25_act, .show = o_p25_show },
     { .label = "Phase II follow (exp)", .kind = LS_OPT_ACTION, .arg = 17, .act = o_p25_act, .show = o_p25_show },
     { .label = "Profile from card",     .kind = LS_OPT_ACTION, .arg = 16, .act = o_p25_act, .show = o_p25_show },
+    { .label = "Last profile at start", .kind = LS_OPT_ACTION, .act = o_last_act, .show = o_last_show },
     { .label = "CQPSK timing gain", .kind = LS_OPT_ACTION, .arg = 10, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
     { .label = "CQPSK carrier gain", .kind = LS_OPT_ACTION, .arg = 11, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
     { .label = "Reset CQPSK tuning", .kind = LS_OPT_ACTION, .arg = 12, .act = o_p25_act, .show = o_p25_show, .radios = LS_OPT_SDR },
 };
 static const ls_opt_ctx_t CTX_P25 = { .name = "P25", .job = LS_RSEL_P25, .radio = LS_RSEL_NONE,
     .refresh_ms = 250, .covers_screen = true, LS_OPT_ROWS(OPT_P25) };
-static void open_options(void) { ls_wf_source_release(); ls_opt_open(&CTX_P25); }
+static void open_options(void) { ls_wf_source_release(); ls_opt_open(s_dmr ? &CTX_DMR : &CTX_P25); }
 
+static const char *s_said;      /* the name last given to the bar, NULL the screen's own */
 static void enter(void)
 {
+    s_said = NULL;              /* other screens have named themselves since */
     register_p25_actions();
     p25_calls_live_register();
-    P25.lr_dmr_listen = s_page == 5;
+    P25.lr_dmr_listen = s_dmr;
+    s_dmr_filter.hear_encrypted = settings_get_dmr_hear_encrypted();
     ls_rsel_track(LS_RSEL_P25, p25_in_use);
 #if LS_TUI_HAS_COMPACT
     ls_p25_desk_enter();
@@ -1202,11 +1581,11 @@ static void enter(void)
    way FM carries its own: at the bottom of portrait, under the thumb, and on
    every view, so the way back from the waterfall is the tab that says VFO
    rather than a toggle that has to be pressed again. */
-enum { PV_VFO, PV_WATERFALL, PV_SCANNER, N_VIEWS };
 static const ls_btn_t VIEWS[N_VIEWS] = {
     { "VFO", NULL, '1', false, false },
     { "WATERFALL", NULL, '2', false, false },
     { "SCANNER", NULL, '3', false, false },
+    { "TALK", NULL, '4', false, false },
 };
 /* Everything else P25 is told, on FM's control row. */
 enum { PC_CALLS, PC_DMR, PC_HERE, PC_RADIO, PC_OPTIONS, N_CTLS };
@@ -1214,11 +1593,33 @@ enum { PC_CALLS, PC_DMR, PC_HERE, PC_RADIO, PC_OPTIONS, N_CTLS };
 static void set_page(int page)
 {
     if (page != PV_WATERFALL) ls_wf_source_release();
+    /* The keys of another page are new ones, not old ones that changed. */
+    if (page != s_page) ls_btn_forget();
     s_page = page;
-    P25.lr_dmr_listen = page == 5;
+    /* WATERFALL and TALK are views of whichever decoder is up. */
+    if (page == 5) s_dmr = true;
+    else if (page == PV_VFO || page == PV_SCANNER) s_dmr = false;
+    P25.lr_dmr_listen = s_dmr;
 }
 
-static tui_rect s_bar;          /* the view tabs                         */
+/* TALK: the site's channels, then who spoke when (ls_talk_view.h). */
+static void talk_hold(uint32_t tg) { p25_ui_policy(P25_UI_HOLD_SET, (uint16_t)tg); }
+static void talk_lockout(uint32_t tg) { p25_ui_policy(P25_UI_LOCKOUT_ADD, (uint16_t)tg); }
+static const char *talk_name(uint32_t tg) { return tg <= 0xffff ? p25_calls_alias((uint16_t)tg) : NULL; }
+static ls_talk_ask_t talk_ask(void)
+{
+    if (s_dmr) return dmr_ask();
+    return (ls_talk_ask_t){.sys = LS_TALK_P25, .name = talk_name, .hold = talk_hold, .lockout = talk_lockout,
+                           .held = P25.hold_tg, .control_hz = (uint32_t)P25.control_hz};
+}
+static void draw_talk(tui_surface *sf, tui_rect r)
+{
+    const ls_talk_ask_t ask = talk_ask();
+    const int used = !s_dmr && r.h >= 16 ? ls_talk_site(sf, tui_rect_make(r.x, r.y, r.w, r.h / 3), &ask) : 0;
+    r.y += used; r.h -= used;
+    if (!ls_talk_draw(sf, r, &ask))
+        ls_panel_notice(sf, r, "TALK", "The TALK module is not on the board", "UPDATE brings it");
+}
 static tui_rect s_ctl_rect;     /* CALLS DMR RADIO OPTIONS, portrait     */
 static tui_rect s_quick_rect;   /* the deck, or the keypad in its place  */
 static tui_rect s_deck_frame;   /* desk: the group box round the deck    */
@@ -1265,6 +1666,7 @@ static int quick_count(void) { return lr_receiver() ? 2 : N_QUICK; }
    an editable gain dial. */
 enum { P25_CARD_VOL, P25_CARD_GAIN, P25_N_CARD };
 static ls_radio_card_t s_deck[P25_N_CARD];
+static ls_levels_t s_levels;
 static int  s_deck_n;
 static ls_slider_drag_t s_deck_drag;   /* a finger carrying a card's bar */
 static int  s_deck_flash = -1;
@@ -1340,15 +1742,18 @@ static uint32_t tune_low(void)
     return lr_receiver() && ls_lora_chip() == LS_LORA_CHIP_LR20XX
            ? 104000000u : 24000000u;
 }
-static bool tune_step(int direction)
+static bool tune_to(int64_t hz)
 {
     scan_engine_stop();
-    int64_t hz = (int64_t)s_tune_freq_hz + direction * (int64_t)tune_step_hz();
     if (hz < tune_low()) hz = tune_low();
     if (hz > 1766000000) hz = 1766000000;
     ls_args_t a = {.n = 1}; ls_val_t out;
     a.v[0].kind = LS_VAL_FLOAT; a.v[0].f = (float)(hz / 1e6);
     return ls_action_call("p25.freq", &a, &out, ls_quick_grant_builtin()) == LS_ACT_OK;
+}
+static bool tune_step(int direction)
+{
+    return tune_to((int64_t)s_tune_freq_hz + direction * (int64_t)tune_step_hz());
 }
 static void seek_tune(int direction)
 {
@@ -1367,6 +1772,8 @@ static void tune_draw(tui_surface *sf, tui_rect area)
     ls_radio_tune_draw(&s_tune, sf, area);
 }
 
+static void sq_tune_draw(tui_surface *sf, tui_rect area) { ls_sq_tune_draw(&s_tune, sf, area); }
+
 static void deck_draw(tui_surface *sf, tui_rect area)
 {
     s_deck_n = 0;
@@ -1383,9 +1790,20 @@ static void deck_draw(tui_surface *sf, tui_rect area)
         }
         return;
     }
-    if (ls_tui_is_wide() && area.h >= 10) {
-        tune_draw(sf, tui_rect_make(area.x, area.y, area.w, 4));
-        area.y += 4; area.h -= 4;
+    if (ls_tui_is_wide() && area.h >= ls_levels_rows(area.w)) {
+        /* Sideways: one strip with one long slider, and TUNE over it unless
+           the keyboard has those keys. */
+        const int lh = ls_levels_rows(area.w);
+        if (area.h >= lh + 4) {
+            /* A rule parts the tuning from the time slots right over it. */
+            if (dmr_face()) tui_hline(sf, area, area.x, area.y, area.w, '-', LS_ATTR_FAINT);
+            tune_draw(sf, tui_rect_make(area.x, area.y, area.w, 4));
+        } else memset(s_tune.keys, 0, sizeof(s_tune.keys));
+        if (s_deck_flash_ttl > 0 && --s_deck_flash_ttl == 0) s_deck_flash = -1;
+        deck_fill();
+        s_deck_n = lr_receiver() ? 1 : P25_N_CARD;
+        ls_levels_draw(&s_levels, sf, tui_rect_make(area.x, area.y + area.h - lh, area.w, lh), s_deck, s_deck_n);
+        return;
     }
     if (area.h < 6 || area.w < 28) return;
     if (s_deck_flash_ttl > 0 && --s_deck_flash_ttl == 0) s_deck_flash = -1;
@@ -1396,17 +1814,15 @@ static void deck_draw(tui_surface *sf, tui_rect area)
     const int n_cards = lr_receiver() ? 1 : P25_N_CARD;
     const int cols = area.w >= 56 && n_cards > 1 ? 2 : 1;
     const int rows = (n_cards + cols - 1) / cols;
-    const int gap = area.h >= rows * 8 + rows - 1 ? 1 : 0;
-    int card_h = (area.h - gap * (rows - 1)) / rows;
-    if (!ls_tui_is_wide() && card_h > 8) card_h = 8;
-    if (card_h > 9) card_h = 9;
-    if (card_h < 6) return;
+    int card_h, gap;
+    const int fit = ls_level_stack(area.h, rows, ls_tui_is_wide() ? 9 : 8, &card_h, &gap);
+    if (!fit) return;                    /* fewer than fit: the volume stays, OPTIONS has the gain */
     /* Anchor the deck to the health box, including a single LR card. */
     const int y0 = area.y;
     const int x0 = cols > 1 ? area.x : area.x + 1;
     const int w0 = cols > 1 ? area.w : area.w - 2;
     const int cw = w0 / cols;
-    for (int i = 0; i < n_cards; i++) {
+    for (int i = 0; i < n_cards && i < fit * cols; i++) {
         const tui_rect box = tui_rect_make(x0 + (i % cols) * cw,
                                            y0 + (i / cols) * (card_h + gap),
                                            cols > 1 ? cw - 1 : w0, card_h);
@@ -1554,6 +1970,7 @@ static bool deck_touch(int col, int row)
 {
     /* The lift of a drag that already set the value, not a press. */
     if (ls_slider_drag_tap_is_lift(&s_deck_drag)) return true;
+    if (ls_tui_is_wide() && !ls_tui_compact() && ls_levels_pick(&s_levels, col, row)) return true;
     for (int i = 0; i < s_deck_n; i++) {
         const ls_radio_card_t *c = &s_deck[i];
         const int part = ls_radio_vfo_card_hit(c->down, c->up, c->value_rect,
@@ -1619,6 +2036,7 @@ static void radio_view(void)
 }
 static void radio_action(char c)
 {
+    if(c=='r') {open_radio();return;}
     if(c=='P') {open_options();return;}
     if(c=='W') {set_page(1);return;}
     if(c=='M'||c=='D') {set_page(0);return;}
@@ -1637,9 +2055,19 @@ static bool desk_body(void)
 }
 /* For the desk layout (scr_p25_desk.h). */
 void ls_scr_p25_health(tui_surface *sf, tui_rect r) { draw_receiver_health(sf, r); }
+void ls_scr_p25_talk(tui_surface *sf, tui_rect r) { draw_talk(sf, r); }
+bool ls_scr_p25_talk_touch(int col, int row) { const ls_talk_ask_t ask = talk_ask(); return ls_talk_touch(col, row, &ask); }
+uint32_t ls_scr_p25_talk_tg(void) { return ls_talk_picked(); }
 const char *ls_scr_p25_receive_label(void) { return receive_label(); }
 const char *ls_scr_p25_voice_status(void) { return voice_status(); }
 #endif
+
+/* The bar names the decoder. Told only when it changes: this screen is drawn
+   beside another one while a finger carries it in. */
+static void title(const char *word)
+{
+    if (word != s_said) ls_tui_screen_title(s_said = word);
+}
 
 static void draw(tui_surface *sf, tui_rect area)
 {
@@ -1650,6 +2078,7 @@ static void draw(tui_surface *sf, tui_rect area)
     s_deck_n = 0;
     /* Every page follows the call, so CALLS opens on the truth. */
     p25_calls_live_tick();
+    ls_talk_poll(s_dmr ? s_nxdn & 1 ? LS_TALK_NXDN : LS_TALK_DMR : LS_TALK_P25);
     hunt_tick();
     if (ls_here_up(&HERE)) {
         LS_SNPUTS(t_scr_p25_here_hint, s_hint, sizeof(s_hint), "UP/DOWN move  ENTER open/tune  S hunt  G GPS  P packs  ESC back");
@@ -1663,17 +2092,25 @@ static void draw(tui_surface *sf, tui_rect area)
     }
     /* Desk: the talkgroup view says its counts in the window's status bar;
        any other view leaves it to the live line (the frequency). */
+    s_lanes.h = 0;
     if (s_page == 5) {
-        if (s_dmr_radio) LS_SNPUTS(t_scr_p25_radio_look_hint, s_hint, sizeof(s_hint), "S slot  H hold  V voice  I invert  +/- volume  W page");
-        else LS_SNPUTS(t_scr_p25_s_slot_h_hold, s_hint, sizeof(s_hint), "S slot  H hold  O options  1 P25  R radio");
-        draw_dmr(sf, area);
-        return;
+        title(s_nxdn & 1 ? "NXDN" : "DMR");
+        LS_SNPUTS(t_scr_p25_radio_look_hint, s_hint, sizeof(s_hint), "S slot  H hold  V voice  I invert  +/- volume  W page");
+        const bool square_nx = ls_tui_is_square() && (s_nxdn & 1);
+        if (draw_dmr(sf, square_nx ? tui_rect_make(area.x, area.y, area.w, area.h - LS_SQ_KEY_H) : area)) {
+            if (square_nx) decode_keys(sf, area);
+            s_keypad = false;
+            return;
+        }
     }
+    title(s_dmr ? "DMR" : NULL);
+    if (s_dmr) dmr_tick();
     snprintf(s_hint, sizeof(s_hint), "%s",
-             s_keypad && s_page == PV_VFO ? "0-9 . type  ENTER tune  BACKSPACE delete  ESC controls"
+             s_keypad && vfo_face() ? "0-9 . type  ENTER tune  BACKSPACE delete  ESC controls"
+             : dmr_face() ? "S slot H hold V voice / STEP T keyboard W radio look O options"
              : s_page == PV_WATERFALL ? "LEFT/RIGHT select  SPACE tune  1 VFO  3 scanner  R radio"
              : scan_engine_active() ? "N next K skip H hold/resume X stop / STEP T keyboard O options"
-             : "LEFT/RIGHT step ,/. seek / STEP T keyboard 1/2/3 views R radio O options");
+             : "LEFT/RIGHT step ,/. seek / STEP T keyboard 1-4 views R radio O options");
     s_blink++;
     /* The desk lays out as landscape does, at one row a bar. */
     const bool compact = ls_tui_compact();
@@ -1684,20 +2121,43 @@ static void draw(tui_surface *sf, tui_rect area)
         { "DMR",   NULL, '6', false, false },
         { "HERE",  ls_here_count(&HERE), '7', false, false },
         ls_rsel_button(LS_RSEL_P25),
-        ls_opt_button(&CTX_P25),
+        ls_opt_button(s_dmr ? &CTX_DMR : &CTX_P25),
     };
+    if (s_dmr) {
+        ctl[PC_DMR] = (ls_btn_t){ "P25", NULL, '1', false, false };
+        ctl[PC_HERE] = (ls_btn_t){ "NXDN", NULL, 'n', false, false };
+    }
     ls_btn_t tabs[N_VIEWS + N_CTLS];
     for (int i = 0; i < N_VIEWS; i++) {
         tabs[i] = VIEWS[i];
         tabs[i].on = s_page == i;
     }
-    if (!(s_page == PV_VFO)) s_keypad = false;
+    if (s_dmr) {
+        tabs[PV_VFO].key = '6';
+        tabs[PV_VFO].on = s_page == 5;
+        tabs[PV_SCANNER] = (ls_btn_t){ "VOICE", dmr_app_voice() ? "ON" : "OFF", 'v', dmr_app_voice(), false };
+    }
+    if (!vfo_face()) s_keypad = false;
 
     s_ctl_rect = s_quick_rect = s_kbd_btn = s_deck_frame = tui_rect_make(0, -1, 0, 0);
     memset(s_tune.keys, 0, sizeof(s_tune.keys));
     tui_rect body;
     int ntabs = N_VIEWS;
-    if (wide) {
+    const bool square = ls_tui_is_square();
+    if (square) {
+        ls_btn_bar_raised_slot(sf, tui_rect_make(area.x, area.y, area.w, 0), ctl, N_CTLS, -1, LS_BTN_SLOT_SCREEN);
+        s_dial = s_pick_key = s_call_list = tui_rect_make(0, -1, 0, 0);
+        if (s_keypad) {
+            s_bar = tui_rect_make(0, -1, 0, 0);
+            s_quick_rect = tui_rect_make(area.x, area.y + 6, area.w, area.h - 6);
+            ls_sq_pad_draw(sf, area, s_tune_freq_hz, s_entry, s_entry_bad, s_blink, s_key, s_key_act);
+            return;
+        }
+        s_bar = tui_rect_make(area.x, area.y + area.h - LS_SQ_KEY_H, area.w, LS_SQ_KEY_H);
+        body = tui_rect_make(area.x, area.y, area.w, area.h - LS_SQ_KEY_H);
+        if (vfo_face()) body = area;
+        sq_keys(sf, s_bar);
+    } else if (wide) {
         /* LANDSCAPE: one bar along the top, views first, as FM's is. The
            deck is the bottom of the screen, and the keyboard toggle comes
            out of its right end. */
@@ -1706,7 +2166,7 @@ static void draw(tui_surface *sf, tui_rect area)
         const tui_rect probe = tui_rect_make(area.x, area.y, area.w, 3);
         const bool fits = ls_btn_compact_fits(probe, tabs, ntabs);
         const int bar_h = compact ? 1
-                        : (ls_tui_keyboard_mode() && fits) || area.h < 24 || s_page == PV_VFO ? 3 : 4;
+                        : (ls_tui_keyboard_mode() && fits) || area.h < 24 || vfo_face() ? 3 : 4;
         s_bar = tui_rect_make(area.x, area.y, area.w, bar_h);
         body = tui_rect_make(area.x, area.y + bar_h, area.w, area.h - bar_h);
 #if LS_TUI_HAS_COMPACT
@@ -1726,17 +2186,17 @@ static void draw(tui_surface *sf, tui_rect area)
             }
         }
 #endif
-        if (compact && s_page == PV_VFO && area.w >= 56 && body.h >= 14) {
+        if (compact && vfo_face() && area.w >= 56 && body.h >= 14) {
             /* Desk deck: a tune row and a slider row, KEYBOARD at its end,
                in an etched group box on the face. */
             s_deck_frame = tui_rect_make(body.x, body.y + body.h - 4, body.w, 4);
             s_quick_rect = tui_rect_make(body.x + 1, body.y + body.h - 3, body.w - 2, 2);
             body.h -= 4;
             s_kbd_btn = tui_rect_make(s_quick_rect.x + s_quick_rect.w - 14, s_quick_rect.y, 14, 1);
-        } else if (s_page == PV_VFO && area.w >= 56 && !compact) {
-            int deck_h = s_keypad ? body.h - 11 : body.h >= 25 ? 13 : body.h >= 24 ? 12 : 10;
+        } else if (vfo_face() && area.w >= 56 && !compact) {
+            int deck_h = s_keypad ? body.h - 11 : ls_levels_rows(body.w) + (ls_tui_real_keys() ? 0 : 4);
             if (body.h - deck_h < 10) deck_h = 0;
-            if (deck_h >= 5) {
+            if (deck_h >= 2) {
                 s_quick_rect = tui_rect_make(body.x, body.y + body.h - deck_h,
                                              body.w, deck_h);
                 body.h -= deck_h;
@@ -1760,11 +2220,11 @@ static void draw(tui_surface *sf, tui_rect area)
         s_bar = tui_rect_make(area.x, area.y + area.h - tabs_h, area.w, tabs_h);
         body = tui_rect_make(area.x, area.y + ctl_h, area.w,
                              area.h - ctl_h - tabs_h);
-        if (s_page == PV_VFO) {
+        if (vfo_face()) {
             /* Match FM's eight-row portrait cards. Spend the activity
                slack first, then the separating blank row on shorter panes. */
             int deck_h = s_keypad ? body.h - (body.h >= 40 ? 19 : 12)
-                                 : lr_receiver() ? 8 : body.h >= 54 ? 17 : 16;
+                                 : lr_receiver() ? 8 : body.h >= 54 ? 17 : 14;
             if (!s_keypad && body.h - deck_h < 21) deck_h = body.h - 19;
             if (deck_h >= 8) {
                 s_quick_rect = tui_rect_make(body.x, body.y + body.h - deck_h,
@@ -1780,7 +2240,7 @@ static void draw(tui_surface *sf, tui_rect area)
             }
         }
     }
-    if (s_quick_rect.h <= 0) s_keypad = false;
+    if (s_quick_rect.h <= 0 && !square) s_keypad = false;
 
     if (body.h > 0) {
         if (s_page == PV_WATERFALL) draw_signal(sf, body);
@@ -1788,11 +2248,13 @@ static void draw(tui_surface *sf, tui_rect area)
             radio_view();
             ls_radio_panel_draw(&s_radio, &s_view, sf, body);
         }
+        else if (s_page == PV_TALK) draw_talk(sf, body);
 #if LS_TUI_HAS_COMPACT
         /* In a desk window the VFO view's middle is the talkgroup table
            (scr_p25_desk.c); the view bar above and the deck below stay. */
         else if (desk_body()) ls_p25_desk_draw(sf, body);
 #endif
+        else if (square) draw_square(sf, body);
         else draw_decode(sf, body);
     }
 
@@ -1824,7 +2286,8 @@ static void draw(tui_surface *sf, tui_rect area)
         if (s_bar.h > 0) ls_btn_tabs_flat_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     } else
 #endif
-    if (wide) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
+    if (square) { }     /* sq_keys drew them */
+    else if (wide) ls_btn_bar_raised_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     else ls_btn_bar_slot(sf, s_bar, tabs, ntabs, -1, LS_BTN_SLOT_QUICK);
     if (s_kbd_btn.h > 0) kbd_toggle_draw(sf, s_kbd_btn);
 #if LS_TUI_HAS_COMPACT
@@ -1849,7 +2312,7 @@ static bool key(ls_tk_t k, char ch)
 {
     if (ls_here_up(&HERE)) return ls_here_key(k, ch);
     if (ls_calls_active()) return ls_calls_key(k, ch);
-    if (k == LS_TK_CHAR && ch == '7' && !s_keypad && s_page != PV_SCANNER) { here_open(); return true; }
+    if (k == LS_TK_CHAR && ch == '7' && !(s_keypad && vfo_face()) && s_page != PV_SCANNER) { here_open(); return true; }
     /* THE FREQUENCY KEYBOARD OWNS THE KEYS WHILE IT IS UP.
 
        A digit is a digit when a frequency is half typed - the pages, CALLS
@@ -1857,7 +2320,7 @@ static bool key(ls_tk_t k, char ch)
        to tune and ESC to put the controls back. This is the rule the VFO's
        inline keypad follows, and it has to be checked before anything else
        claims a number. */
-    if (s_keypad && s_page == PV_VFO) {
+    if (s_keypad && vfo_face()) {
         if (k == LS_TK_ESC) { keypad_set(false); return true; }
         if (k == LS_TK_ENTER) { entry_tune(); return true; }
         if (k == LS_TK_BACKSPACE) return entry_char('d');
@@ -1880,9 +2343,19 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_CHAR && (ch == 'r' || ch == 'R')) { open_radio(); return true; }
         if (k == LS_TK_CHAR && (ch == '+' || ch == '-'))
             return ls_quick_key(ch, quick(), quick_count(), ls_quick_grant_builtin(), NULL);
-        if (s_nxdn & 1) return false;
+        const ls_talk_ask_t ask = {.sys = s_nxdn & 1 ? LS_TALK_NXDN : LS_TALK_DMR};
+        if ((s_nxdn & 1) || ls_tui_compact()) {     /* pages with the log on them */
+            if (ls_talk_key(k, ch, &ask)) return true;
+            if (s_nxdn & 1) return false;
+        }
+        if (k == LS_TK_CHAR && (ch == '2' || ch == '4')) { set_page(ch - '1'); return true; }
+        if (dmr_face() && ls_radio_tune_key(&s_tune, k, ch)) return true;
+        if (dmr_face() && k == LS_TK_CHAR && (ch == 't' || ch == 'T') && (s_quick_rect.h > 0 || ls_tui_is_square())) {
+            keypad_set(!s_keypad);
+            return true;
+        }
         if (k == LS_TK_CHAR && (ch == 'v' || ch == 'V')) {
-            dmr_app_set_voice(!dmr_app_voice());
+            dmr_voice_flip();
             return true;
         }
         if (k == LS_TK_CHAR && ls_opt_key(&CTX_DMR, ch)) return true;
@@ -1892,15 +2365,20 @@ static bool key(ls_tk_t k, char ch)
         if (k == LS_TK_CHAR && (ch == 'h' || ch == 'H')) { dmr_hold(); return true; }
         if (k == LS_TK_CHAR && (ch == 'w' || ch == 'W')) { s_dmr_radio = !s_dmr_radio; return true; }
         if (s_dmr_radio && k == LS_TK_CHAR && (ch == 'i' || ch == 'I')) { s_wk_invert = !s_wk_invert; return true; }
-        return false;
+        return k == LS_TK_CHAR && ls_quick_key(ch, quick(), quick_count(), ls_quick_grant_builtin(), NULL);
     }
     /* R is RADIO on every page, except inside the scanner's lists, where
        R is RANGE. */
     if(k==LS_TK_CHAR && (ch=='r'||ch=='R') && !(s_page==2 && (s_radio.lists || s_radio.scan_choice))) {open_radio();return true;}
     /* O is OPTIONS on the same terms: inside the lists it is SCAN TYPE. */
     if(k==LS_TK_CHAR && !(s_page==2 && (s_radio.lists || s_radio.scan_choice)) && (ch=='o'||ch=='O')) {open_options();return true;}
-    if(k==LS_TK_CHAR && (ch=='4'||((ch=='p'||ch=='P')&&s_page!=1))) {open_options();return true;}
-    if(k==LS_TK_CHAR && ch>='1'&&ch<='3') { set_page(ch - '1'); return true; }
+    if(k==LS_TK_CHAR && (ch=='p'||ch=='P')&&s_page!=1) {open_options();return true;}
+    if (s_dmr && k == LS_TK_CHAR && (ch == 'v' || ch == 'V')) { dmr_voice_flip(); return true; }
+    if(k==LS_TK_CHAR && ch>='1'&&ch<='4') { set_page(ch - '1'); return true; }
+    if (s_page == PV_TALK) {
+        const ls_talk_ask_t ask = talk_ask();
+        if (ls_talk_key(k, ch, &ask)) return true;
+    }
     /* 'l' for load. The profile chooser gets no quick-bar slot on purpose:
        every control there costs rows the waterfall and the activity table
        need, and choosing a profile is not what a thumb does while watching a
@@ -1916,7 +2394,7 @@ static bool key(ls_tk_t k, char ch)
        keyboard in place of the controls rather than a window over the decode.
        The scanner page keeps the house keypad, which is what it always had. */
     if (k == LS_TK_CHAR && (ch == 't' || ch == 'T') && s_page == PV_VFO &&
-        s_quick_rect.h > 0) {
+        (s_quick_rect.h > 0 || ls_tui_is_square())) {
         keypad_set(!s_keypad);
         return true;
     }
@@ -1934,7 +2412,7 @@ static bool key(ls_tk_t k, char ch)
     /* ESC on another page comes back to the VFO; on the VFO it leaves, as
        it does on FM. */
     if (k==LS_TK_ESC && s_page==0) return false;
-    if (k==LS_TK_ESC || (k==LS_TK_CHAR && ch=='0')) { s_page=0; ls_wf_source_release(); return true; }
+    if (k==LS_TK_ESC || (k==LS_TK_CHAR && ch=='0')) { set_page(s_dmr ? 5 : 0); return true; }
     if (k == LS_TK_CHAR) {
         /* The same controls the panel draws, so a keyboard and a thumb reach
            them by one path. After the page keys, so a digit still pages. */
@@ -1951,18 +2429,46 @@ static bool key(ls_tk_t k, char ch)
     return false;
 }
 
+/* HERE's place: beside P25 what is around here, beside DMR the third decoder. */
+static void other_open(void)
+{
+    if (s_dmr) { set_page(5); key(LS_TK_CHAR, 'n'); }
+    else here_open();
+}
+
 static bool touch(int col, int row)
 {
     if (ls_here_up(&HERE)) return ls_here_touch(col, row);
     if (ls_calls_active()) return ls_calls_touch(col, row);
-    if (s_page == 5) {
-        int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
-        static const char keys[] = {'1', 's', 'h', 'v', 'r', 'o', 'n'};
-        static const char nkeys[] = {'1', 'n', 'v', 'r'};
-        if (s_nxdn & 1) return i >= 0 && i < 4 && key(LS_TK_CHAR, nkeys[i]);
+    if (s_page == 5 && !dmr_face()) {
         if (s_wk_shown) return dmr_radio_touch(col, row, key);
-        if (i >= 0 && i < 7) return key(LS_TK_CHAR, keys[i]);
-        return false;
+        const ls_talk_ask_t ask = {.sys = LS_TALK_NXDN};
+        if (ls_tui_is_square()) {
+            int id = row < LS_DECK_ROW ? ls_sq_keys_hit(s_bar, s_sq_key, s_sq_n, col, row) : -1;
+            if (id < 0 && ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN) == 0) id = 'r';
+            return id >= 0 ? key(LS_TK_CHAR, (char)id) : ls_talk_touch(col, row, &ask);
+        }
+        const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
+        static const char nkeys[] = {'1', 'n', 'v', 'r'};
+        return i >= 0 && i < 4 ? key(LS_TK_CHAR, nkeys[i]) : ls_talk_touch(col, row, &ask);
+    }
+    if (ls_tui_is_square() && row < LS_DECK_ROW) {
+        if (tui_rect_contains(s_bar, col, row)) {
+            const int id = ls_sq_keys_hit(s_bar, s_sq_key, s_sq_n, col, row);
+            if (id == SQ_CALLS) { ls_calls_open("P25"); ls_wf_source_release(); }
+            else if (id == SQ_KEYPAD) keypad_set(true);
+            else if (id == 'v') key(LS_TK_CHAR, 'v');
+            else if (id >= 0) set_page(id);
+            return true;
+        }
+        if (vfo_face() && !s_keypad) {
+            if (tui_rect_contains(s_pick_key, col, row)) { open_radio(); return true; }
+            if (tui_rect_contains(s_dial, col, row)) { keypad_set(true); return true; }
+            if (tui_rect_contains(s_call_list, col, row)) {
+                if (!ls_drag_scroll_tap_is_lift(&s_call_drag)) { ls_calls_open("P25"); ls_wf_source_release(); }
+                return true;
+            }
+        }
     }
     /* First: it shares a row band with the tabs in portrait and with the
        deck in landscape, and both of those claim their whole band. */
@@ -1974,27 +2480,29 @@ static bool touch(int col, int row)
     if (desk_body() && ls_p25_desk_touch(col, row)) return true;
 #endif
     if (ls_rsel_sdr_missing_touch(col, row, LS_RSEL_P25, radio_chosen, NULL)) return true;
-    if (s_ctl_rect.h > 0 && tui_rect_contains(s_ctl_rect, col, row)) {
+    if ((s_ctl_rect.h > 0 && tui_rect_contains(s_ctl_rect, col, row)) || row >= LS_DECK_ROW) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_SCREEN);
         if (i == PC_CALLS) { ls_calls_open("P25"); ls_wf_source_release(); }
-        else if (i == PC_DMR) set_page(5);
-        else if (i == PC_HERE) here_open();
+        else if (i == PC_DMR) set_page(s_dmr ? PV_VFO : 5);
+        else if (i == PC_HERE) other_open();
         else if (i == PC_RADIO) open_radio();
         else if (i == PC_OPTIONS) open_options();
-        return true;
+        if (i >= 0 || row < LS_DECK_ROW) return true;
     }
     if (row >= s_bar.y && row < s_bar.y + s_bar.h) {
         const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_QUICK);
-        if (i >= 0 && i < N_VIEWS) { set_page(i); return true; }
+        if (s_dmr && i == PV_SCANNER) return key(LS_TK_CHAR, 'v');
+        if (i >= 0 && i < N_VIEWS) { set_page(s_dmr && i == PV_VFO ? 5 : i); return true; }
         /* Landscape carries the controls on the same bar, after the views. */
         if (i == N_VIEWS + PC_CALLS) { ls_calls_open("P25"); ls_wf_source_release(); }
-        else if (i == N_VIEWS + PC_DMR) set_page(5);
-        else if (i == N_VIEWS + PC_HERE) here_open();
+        else if (i == N_VIEWS + PC_DMR) set_page(s_dmr ? PV_VFO : 5);
+        else if (i == N_VIEWS + PC_HERE) other_open();
         else if (i == N_VIEWS + PC_RADIO) open_radio();
         else if (i == N_VIEWS + PC_OPTIONS) open_options();
         return true;
     }
-    if (s_page == PV_VFO && !s_keypad && ls_radio_tune_touch(&s_tune, col, row)) return true;
+    if (!s_keypad && dmr_lane_touch(col, row)) return true;
+    if (vfo_face() && !s_keypad && ls_radio_tune_touch(&s_tune, col, row)) return true;
     if (s_quick_rect.h > 0 && tui_rect_contains(s_quick_rect, col, row)) {
         if (s_keypad) {
             entry_char(ls_freq_pad_hit(s_key, s_key_act, col, row));
@@ -2005,9 +2513,28 @@ static bool touch(int col, int row)
                            ls_quick_grant_builtin(), NULL)) return true;
         return true;
     }
-    if (s_page == PV_WATERFALL) return ls_wf_touch(col, row);
+    if (s_page == PV_TALK || (s_page == 5 && ls_tui_compact())) { const ls_talk_ask_t ask = talk_ask(); return ls_talk_touch(col, row, &ask); }
+    if (s_page == PV_WATERFALL) {
+        const char id = ls_tui_is_square() && row < LS_DECK_ROW ? ls_sq_falls_hit(&s_falls, col, row) : 0;
+        return id ? ls_wf_key(LS_TK_CHAR, id) : ls_wf_touch(col, row);
+    }
     if (s_page == PV_SCANNER) { radio_view(); radio_action(ls_radio_panel_touch(&s_radio,&s_view,col,row)); return true; }
     return false;
+}
+
+/* Sideways, left for the next one up: a channel of a running scan, a step of
+   the dial, or on FALLS the band under the finger. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    if (!ls_tui_is_square()) return false;
+    (void)dy; (void)col; (void)row;
+    if (ls_calls_active()) return ls_calls_swipe(dx);
+    if (!dx || s_keypad || !(vfo_face() || s_page == PV_WATERFALL) || ls_here_up(&HERE)) return false;
+    if (vfo_face()) {
+        if (scan_engine_active()) return ls_radio_scan_key('N');
+        return tune_step(dx < 0 ? 1 : -1);
+    }
+    return tune_to(ls_sq_falls_drag(&s_falls, s_tune_freq_hz, dx, 12500));
 }
 
 const ls_tui_screen_t ls_scr_p25 = {
@@ -2028,4 +2555,5 @@ const ls_tui_screen_t ls_scr_p25 = {
     .draw = draw,
     .key = key,
     .touch = touch,
+    .swipe = swipe,
 };

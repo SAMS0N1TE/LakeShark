@@ -1,3 +1,4 @@
+#include "../../lakeshark/core/ls_mem_plain.h"
 /* State metadata and entitlement policy. Included on the serialized cells worker. */
 static bool cells_record_flags(uint32_t,const char *,const uint8_t *,unsigned);
 static bool cells_delete(uint32_t);
@@ -5,6 +6,7 @@ static void cells_library(void);
 static bool cells_receiving(void);
 typedef struct { char code[3],name[64];bool partial;uint8_t cover[CELLS_BITS];unsigned count;uint64_t bytes,base_bytes,detail_bytes; } cells_state_row;
 static EXT_RAM_BSS_ATTR cells_state_row cells_states[52];
+LS_PLAIN_STATIC(cells_states);
 static unsigned cells_states_count;
 static bool cells_states_dirty;
 /* Set by a reader of the per-state list (TILES is the one). The count is
@@ -107,10 +109,10 @@ static bool cells_states_parse(const char *path,bool activate) {
     char *text=ok?heap_caps_malloc((size_t)st.st_size+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
     if(!text) { fclose(f);return false; }
     ok=fread(text,1,(size_t)st.st_size,f)==(size_t)st.st_size;fclose(f);text[st.st_size]=0;
-    cells_jtoken *tokens=heap_caps_calloc(CELLS_STATES_JSON_TOKENS,sizeof(*tokens),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    cells_jtoken *tokens=ls_mem_plain(heap_caps_calloc(CELLS_STATES_JSON_TOKENS,sizeof(*tokens),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     cells_jparser parser={.s=text,.n=(size_t)st.st_size,.t=tokens,.cap=CELLS_STATES_JSON_TOKENS};
     ok=ok && tokens && cells_json_bounds(text,(size_t)st.st_size) && cells_jparse(&parser) && tokens[0].type=='{';
-    cells_state_row *rows=ok?heap_caps_calloc(52,sizeof(*rows),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+    cells_state_row *rows=ok?ls_mem_plain(heap_caps_calloc(52,sizeof(*rows),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):NULL;
     ok=ok && rows;unsigned count=0,at=1;cells_outline_asset outlines={0};bool seen_outlines=false;
     for(unsigned item=0;ok && item<tokens[0].count;item++) {
         char key[16];int value=(int)at+1;

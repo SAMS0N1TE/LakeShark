@@ -1,0 +1,6 @@
+{
+  "category": "radio",
+  "group": "radio",
+  "version": "1.0.0",
+  "description": "API 2.16 example: the LTE towers around you, from the board's own cell search. A skyline of every cell by frequency and level, a lane for each operator, and a page that follows one tower: its level as you turn, and the direction it is strongest in. Receive only. Needs an RTL-SDR."
+}

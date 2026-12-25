@@ -41,6 +41,7 @@
  * or a TX cancel: standby, then the part's reset and LoRa back. The TX takes
  * the board's normal antenna route (tx_begin/tx_end), whichever antenna the
  * operator picked; one line says which. */
+#include "../core/ls_mem_plain.h"
 #include "lr2021_fmc_image.h"
 #include "ls_gps.h"
 #include "ls_time.h"
@@ -197,7 +198,7 @@ static void ft8_fill(ft8_job_t *j, uint8_t *f, uint8_t seq)
 
 static bool ft8_pulse_init(ft8_job_t *j)
 {
-    j->pulse = heap_caps_malloc(sizeof(float) * 3 * FT8_SPS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    j->pulse = ls_mem_plain(heap_caps_malloc(sizeof(float) * 3 * FT8_SPS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!j->pulse) return false;
     /* the GMSK frequency pulse with BT 2.0, as DIGI's synthesizer */
     const float c = 3.14159265f * sqrtf(2.0f / logf(2.0f)) * 2.0f;

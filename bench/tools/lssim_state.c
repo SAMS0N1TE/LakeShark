@@ -4,7 +4,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include "screens/main/p25_calls_live.h"
 #include <stdio.h>
+#include <math.h>
+#include "perf.h"
 
 #include "esp_timer.h"
 #include "esp_err.h"
@@ -36,6 +39,7 @@ void settings_set_autodim_timeout(int v) { s_dimt = v; }
 int  display_ctl_get_user(void) { return s_bright; }
 void display_ctl_set_user(int v) { s_bright = v; }
 void display_ctl_preview_user(int v) { s_bright = v; }
+void display_ctl_set_off(bool off) { (void)off; }
 bool display_ctl_autodim_enabled(void) { return s_autodim; }
 void display_ctl_set_autodim(bool v) { s_autodim = v; }
 int  display_ctl_autodim_timeout(void) { return s_dimt; }
@@ -142,11 +146,11 @@ static bool s_daylight;
 bool settings_get_daylight(void) { return s_daylight; }
 void settings_set_daylight(bool v) { s_daylight = v; }
 
-/* Franklin, NH again - the GPS fix below already puts the radar's live
+/* The same place again - the GPS fix below already puts the radar's live
    centre there, so the saved-home fallback agreeing is what makes -e (no
    fix) and the ordinary case draw the same picture instead of two
    unrelated ones. */
-static float s_home_lat=43.4445f, s_home_lon=-71.6473f;
+static float s_home_lat=40.9047f, s_home_lon=-73.7567f;
 /* LSSIM_HOME=lat,lon moves the saved home; LSSIM_MAP_SAVED=lat,lon,zoom is
    the view MAP was left at before this "boot". */
 #include "core/ls_map_view.h"
@@ -166,6 +170,7 @@ void settings_set_map_view(double lat, double lon, int zoom)
 bool settings_get_home(float *lat, float *lon)
 {
     const char *e = getenv("LSSIM_HOME"); static bool read;
+    if (e && !strcmp(e, "none")) return false;
     if (!read && e) sscanf(e, "%f,%f", &s_home_lat, &s_home_lon);
     read = true;
     if(lat)*lat=s_home_lat;
@@ -331,9 +336,10 @@ void lakeshark_fm_scan_restart(void) { }
    screen's TRACK control renders from these, and a fixture that claimed to
    be recording would mean the not-recording layout was the one nobody could
    look at. */
-bool ls_track_rec_running(void) { return false; }
+bool lssim_gps_recording(void);
+bool ls_track_rec_running(void) { return lssim_gps_recording(); }   /* LSSIM_GPS_REC */
 esp_err_t ls_track_rec_error(void) { return ESP_OK; }
-int  ls_track_points(void) { return 0; }
+int  ls_track_points(void) { return lssim_gps_recording() ? 214 : 0; }
 esp_err_t ls_track_rec_start(void) { return -1; }
 void ls_track_rec_stop(void) { }
 int  lakeshark_fm_get_mode(void) { return (int)FM.mode; }
@@ -386,7 +392,7 @@ const struct ls_rx_head *lakeshark_fm_rx_head(void)
 /* --------------------------------------------------------------- gps ---- */
 
 /* A fix, because the no-fix layout is three fields and a sentence and the
-   one worth looking at is the full one. Franklin, New Hampshire - the same
+   one worth looking at is the full one. The map archive's own place - the same
    place the map fixture covers, so the two screens agree about where this
    imaginary radio is. */
 static ls_gps_state_t s_gps = {
@@ -401,8 +407,8 @@ static ls_gps_state_t s_gps = {
     .cn0_best = 44,
     .cn0_top4 = 40,
     .antenna = LS_GPS_ANT_OK,
-    .lat_deg = 43.44450,
-    .lon_deg = -71.64730,
+    .lat_deg = 40.90470,
+    .lon_deg = -73.75670,
     .alt_m = 132.0f,
     .hdop = 1.2f,
     .speed_kts = 3.4f,
@@ -435,11 +441,17 @@ static ls_gps_state_t s_gps = {
     },
 };
 
+bool lssim_gps_walk(ls_gps_state_t *out);
+bool lssim_gps_recording(void);
 void ls_gps_get(ls_gps_state_t *out) {
     if(!out) return;
+    /* LSSIM_GPS_WALK: sentences through the real parser instead (lssim_gps.c). */
+    if(lssim_gps_walk(out)) return;
     *out=s_gps;
     if(getenv("LSSIM_SWEEP_NO_GPS")) out->fix=false;
+    if(getenv("LSSIM_BARE")) { out->fix=out->alive=false; out->last_sentence_us=0; out->sats_used=out->sats_visible=out->sats_tracked=out->sat_count=out->cn0_best=0; }   /* an empty GPS socket */
     /* LSSIM_GPS_AT=lat,lon: stand somewhere else, for what is near. */
+    if(getenv("LSSIM_HOME") && !strcmp(getenv("LSSIM_HOME"),"none")) out->fix = false;
     if(getenv("LSSIM_GPS_AT")) sscanf(getenv("LSSIM_GPS_AT"), "%lf,%lf", &out->lat_deg, &out->lon_deg);
     /* The live simulator fixture emits a fresh fix; -e remains unavailable. */
     if(out->alive) out->last_sentence_us=out->last_gsv_us=esp_timer_get_time();
@@ -489,6 +501,7 @@ bool ls_board_hw_antenna_mmcx_tx(void) { return s_stub_mmcx_tx; }
 bool ls_board_hw_antenna_is_external(void) { return s_ant_ext_hw; }
 static int s_ant_types[2]; static bool s_ant_auto_stub;
 void ls_board_hw_antenna_set_types(int i, int e, bool a) { s_ant_types[0] = i; s_ant_types[1] = e; s_ant_auto_stub = a; }
+uint32_t ls_board_hw_antenna_hz(void) { return 910525000u; }
 int  ls_board_hw_antenna_type(int port) { return s_ant_types[port ? 1 : 0]; }
 bool ls_board_hw_antenna_auto(void) { return s_ant_auto_stub; }
 int  ls_board_hw_antenna_pick(uint32_t hz) { (void)hz; return -1; }
@@ -568,6 +581,25 @@ void lssim_seed_state(void)
     /* Keep the static fixture inside a decoded call. */
     P25.voice_active_until_us = esp_timer_get_time() + 5000000;
     snprintf(P25.dsd_modulation, sizeof(P25.dsd_modulation), "C4FM");
+    /* LSSIM_P25=idle: a channel with nobody on it. LSSIM_P25_LOG=n: n calls
+       that ended before the picture was taken. */
+    const char *scene = getenv("LSSIM_P25");
+    if (scene && !strcmp(scene, "idle")) {
+        P25.dsd_tg = P25.dsd_src = 0;
+        P25.dsd_has_sync = false;
+        P25.voice_active_until_us = 0;
+        P25.iq_level = 0.04f;
+    }
+    if (getenv("LSSIM_P25_LOG")) {
+        static const struct { uint16_t tg; uint32_t unit; uint16_t s; uint8_t fl; } LOG[] = {
+            { 1041, 220158, 14, 0 }, { 2051, 118420, 6, 0 }, { 1041, 220171, 31, 0 }, { 3307, 90417, 9, 1 },
+            { 1043, 220004, 22, 0 }, { 2051, 118433, 4, 0 }, { 1041, 220158, 11, 0 }, { 4410, 700121, 47, 0 } };
+        const int n = atoi(getenv("LSSIM_P25_LOG"));
+        const int64_t now = esp_timer_get_time();
+        for (int i = n - 1; i >= 0; i--)
+            p25_call_log_add(&(p25_call_log_t){ .tg = LOG[i % 8].tg, .unit = LOG[i % 8].unit, .enc = LOG[i % 8].fl & 1,
+                .ms = LOG[i % 8].s * 1000u + 7u * (uint32_t)i, .start_us = now - (20 + 47LL * i + (i % 3) * 11) * 1000000 });
+    }
     /* Static layout fixtures, opt-in; the firmware screen uses live state. */
     const char *lr = getenv("LSSIM_P25_LR");
     if (lr) {
@@ -617,11 +649,33 @@ void lssim_tick_p25_calls(uint32_t frame);
    batches, an address and a message together when somebody is paged, and
    the occasional uncorrectable codeword because the signal is never
    perfect. */
+void lssim_rid_fly(void);      /* lssim_field.c: LSSIM_RID_FLY */
+void lssim_sweep_room(void);   /* lssim_sweep.c: LSSIM_SWEEP_ROOM */
 void lssim_tick_state(void)
 {
+    lssim_rid_fly();
+    lssim_sweep_room();
+    /* LSSIM_PAGER=wait: a pager channel no page has come from yet. */
+    if (getenv("LSSIM_PAGER") && !strcmp(getenv("LSSIM_PAGER"), "wait")) FM.page_count = 0;
+    /* LSSIM_LEVEL=1: a channel with a burst every few seconds, for pictures. */
+    if (getenv("LSSIM_LEVEL")) {
+        const uint32_t t = (uint32_t)(esp_timer_get_time() / 250000);
+        const bool on = (t * 7 + t / 31) % 37 < 9;
+        const float wob = (float)((t * 1103515245u + 12345u) >> 16 & 255) / 255.0f;
+        FM.noise = on ? 0.18f + 0.12f * wob : 0.82f + 0.12f * wob;
+        FM.iq_level = on ? 0.055f + 0.02f * wob : 0.012f + 0.008f * wob;
+    }
     static uint32_t t;
     t++;
     lssim_tick_p25_calls(t);
+    void lssim_tick_talk(void);
+    lssim_tick_talk();
+    /* LSSIM_ADSB_RATE: messages a second, coming and going, for the strip. */
+    if (getenv("LSSIM_ADSB_RATE"))
+        for (int i = atoi(getenv("LSSIM_ADSB_RATE")) * (int)(60 + 30 * sin(t / 5.0) + t * 7 % 11) / 100, once = 1; i > 0; i--) {
+            perf_count_msg_good();
+            if (i == 1 && once) { extern void perf_sim_second(void); perf_sim_second(); once = 0; }
+        }
 
     FM.pocsag_frames += 1;                       /* a batch a frame */
     if (t % 40 == 0) { FM.pocsag_addr += 1; FM.pocsag_msg += 3;
@@ -698,9 +752,53 @@ bool fm_spectrum_read(float *out, int n, uint32_t now,
         *snap = (fm_spectrum_snapshot_t){centre, span, now, now / 100 + 1};
         return true;
     }
-    for (int i = 0; i < n; ++i) out[i] = i == n / 2 ? 0.8f : 0.15f;
-    *snap = (fm_spectrum_snapshot_t){FM.freq_hz, FM_RTL_RATE, now, now / 100 + 1};
-    return true;
+    /* LSSIM_BAND=1: a working channel plan on a real noise floor - the tuned
+       carrier with speech on it, a steady neighbour, one that keys up now and
+       then and a weak one - so the scope and its history have something to say. */
+    if (getenv("LSSIM_BAND")) {
+        const double per = (double)FM_RTL_RATE / n;
+        const uint32_t seq = now / 30 + 1;
+        const bool key = (seq / 45) % 3 == 1;
+        const double sig[][3] = { {0, 5200 + 2600 * ((seq * 7) % 5) / 4.0, 0.52}, {-62500, 5200, 0.33},
+                                  {50000, 6200, key ? 0.42 : 0.0}, {87500, 4200, 0.15} };
+        uint32_t r = seq * 2654435761u;
+        for (int i = 0; i < n; ++i) {
+            const double off = (i - n / 2) * per;
+            r = r * 1664525u + 1013904223u;
+            float v = 0.22f + 0.055f * (float)(r >> 24) / 255.0f;
+            for (int k = 0; k < 4; ++k) {
+                const double d = (off - sig[k][0]) / sig[k][1];
+                if (d > -1.0 && d < 1.0) v += (float)(sig[k][2] * (1.0 - d * d * d * d));
+            }
+            out[i] = v;
+        }
+        *snap = (fm_spectrum_snapshot_t){FM.freq_hz, FM_RTL_RATE, now, seq};
+        return true;
+    }
+    /* A made-up band that stays put when the dial moves: a noise floor, the
+       station on the dial, and others 25 kHz apart that come and go. */
+    {
+        int64_t shift = s_fm_view ? (int64_t)s_fm_view - FM.freq_hz : 0;
+        const int64_t reach = FM_RTL_RATE / 2 - FM_RTL_RATE / s_fm_zoom / 2;
+        if (shift > reach || shift < -reach) shift = 0;
+        const uint32_t centre = (uint32_t)(FM.freq_hz + shift), span = FM_RTL_RATE / s_fm_zoom;
+        const double per = (double)span / n, wide = FM.mode == FM_MODE_WFM ? 90000 : 5500;
+        for (int i = 0; i < n; ++i) {
+            const double hz = centre + (i - n / 2) * per;
+            const uint32_t r = ((uint32_t)(hz / per) * 2654435761u ^ (now / 100) * 40503u) >> 7;
+            float v = 0.15f + 0.05f * (float)(r % 97) / 97.0f;
+            const double off = fabs(hz - FM.freq_hz) / wide;
+            if (off < 1.0) v += (float)(0.62 * (1.0 - off * off) * (0.85 + 0.15 * (double)((r >> 9) % 64) / 64.0));
+            const uint32_t ch = (uint32_t)(hz / 25000.0 + 0.5), h = ch * 2246822519u;
+            const double d = fabs(hz - ch * 25000.0) / 4200.0;
+            if (wide < 9000 && h % 5 < 2 && d < 1.0 && ((now / 1000 + (h >> 8)) % 23) < 6 + (h >> 16) % 14)
+                v += (float)((0.16 + 0.05 * (double)((h >> 20) % 6)) * (1.0 - d * d));
+            out[i] = v > 1.0f ? 1.0f : v;
+        }
+        if (n > 0) out[n / 2] = s_fm_zoom == 1 ? 0.8f : out[n / 2];
+        *snap = (fm_spectrum_snapshot_t){centre, span, now, now / 100 + 1};
+        return true;
+    }
 }
 bool p25_spectrum_enabled(void) { return s_spec_on; }
 void p25_spectrum_invalidate(void) { s_spec_seq = 0; }
@@ -781,6 +879,7 @@ const p25_program_t *p25_program_session(void) { return 0; }
 bool p25_program_step_control_now(int delta) { (void)delta; return false; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 /* perf.c publishes a heartbeat onto the event bus, which is a task and a
    queue and nothing a still image needs. */
@@ -826,15 +925,16 @@ bool ls_track_rec_requested(void) { return false; }
    observed-talkgroup store, and a call on air. LSSIM_P25_CALLS picks the
    scene: "clear" (default), "enc" (an encrypted call, carrier only),
    "quiet" (the call ends after LSSIM_P25_QUIET_AT frames, default 40). */
+#include "ls_slide.h"
 #include "apps/p25/p25_tg_observed.h"
 static const char *s_calls_scene;
 void lssim_seed_p25_calls(void)
 {
     s_calls_scene = getenv("LSSIM_P25_CALLS");
     if (!s_calls_scene) s_calls_scene = "clear";
-    /* Twenty minutes in, so the store can hold sixteen of history. */
-    ls_shim_time_set(20LL * 60 * 1000000);
-    const uint32_t now_ms = 20u * 60 * 1000;
+    /* Over an hour in, so the store can hold an hour of history. */
+    ls_shim_time_set(65LL * 60 * 1000000);
+    const uint32_t now_ms = 65u * 60 * 1000;
     static const struct { uint16_t tg; const char *busy; } PLAN[] = {
         /* hits per minute, oldest first, as letters a=1 .. z=26 */
         { 1041, "..cf.b.ahk.cdgi." },
@@ -847,12 +947,12 @@ void lssim_seed_p25_calls(void)
     };
     p25_tg_observed_clear();
     for (unsigned i = 0; i < sizeof(PLAN) / sizeof(PLAN[0]); i++)
-        for (unsigned m = 0; m < 16; m++) {
-            const char c = PLAN[i].busy[m];
+        for (int m = -43; m < 16; m++) {      /* the first forty minutes: the same marks in another order */
+            const char c = m >= 0 ? PLAN[i].busy[m] : i > 4 || (m + 43) / 6 % 3 == (int)i % 3 ? '.' : PLAN[i].busy[(m + 60) * 5 % 16];
             if (c == '.') continue;
             /* Inside minute m, never past now: the store has no future. */
             const int hits = (c - 'a' + 1) * 6;
-            const uint32_t t0 = now_ms - (16 - m) * 60000u + 1000u;
+            const uint32_t t0 = now_ms - (uint32_t)(16 - m) * 60000u + 1000u;
             for (int k = 0; k < hits; k++)
                 p25_tg_observed_record(851012500ULL + i * 250000ULL, 0x293, PLAN[i].tg,
                                        P25_TG_SEEN_LCW, t0 + (uint32_t)(k * 55000 / hits));
@@ -917,6 +1017,8 @@ void lssim_tick_p25_calls(uint32_t frame)
 
 esp_err_t esp_vfs_fat_info(const char *path, uint64_t *total, uint64_t *free_bytes)
 {
-    (void)path; (void)total; (void)free_bytes;
-    return ESP_FAIL;
+    (void)path;
+    if (!ls_tui_is_square()) return ESP_FAIL;
+    *total = 31914983424ull; *free_bytes = 13314398617ull;     /* the square board's 32 GB card */
+    return ESP_OK;
 }

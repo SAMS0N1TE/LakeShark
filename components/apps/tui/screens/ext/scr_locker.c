@@ -9,12 +9,18 @@
 #include "../../ls_picker.h"
 #include "../../ls_glyph.h"
 #include "../../ls_text.h"
+#include "../../ls_calls.h"
+#include "../../ls_app.h"
+#include "../../ls_radio_panel.h"
+#include "../../ls_slide.h"
+#include "scr_sq_kit.h"
 #include "ls_hub.h"
 
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "esp_attr.h"
 #include "esp_timer.h"
@@ -39,6 +45,14 @@ EXT_RAM_BSS_ATTR static struct {
     bool pick_dir[PICK_MAX];
     int npick;
     char inbox_have[LS_LOCKER_LIST_MAX];    /* 1: already in /sdcard/inbox at that size */
+    int waiting, inbox_n;                   /* website files not fetched; what the inbox folder holds */
+    uint32_t waiting_b, inbox_b;
+    struct { char name[48]; uint32_t size; time_t at; } in[8];      /* the inbox's newest, newest first */
+    int nin;
+    tui_rect inbox;
+    bool rescan;
+    struct { tui_rect r; int row; } box[24];   /* the crates on the rack, for a finger */
+    int nbox;
 } L;
 
 #define A(fg) TUI_ATTR((fg), TUI_BLACK)
@@ -63,6 +77,13 @@ static bool is_lock_op(const char *w)
     return false;
 }
 
+/* Text, and the column after it. */
+static int put(tui_surface *sf, tui_rect clip, int x, int y, const char *t, uint8_t at)
+{
+    tui_put_str(sf, clip, x, y, t, at);
+    return x + (int)strlen(t);
+}
+
 static void size_str(char *o, size_t n, uint32_t b)
 {
     if (b < 1024) snprintf(o, n, "%lu B", (unsigned long)b);
@@ -72,6 +93,9 @@ static void size_str(char *o, size_t n, uint32_t b)
 
 static void refresh_inbox(void)
 {
+    L.waiting = L.inbox_n = 0;
+    L.waiting_b = L.inbox_b = 0;
+    L.nin = 0;
     for (int i = 0; i < ls_locker_count() && i < LS_LOCKER_LIST_MAX; i++) {
         ls_locker_file_t f;
         char p[96];
@@ -80,12 +104,32 @@ static void refresh_inbox(void)
         if (!ls_locker_file(i, &f) || !f.from_web) continue;
         snprintf(p, sizeof(p), "/sdcard/inbox/%s", f.name);
         L.inbox_have[i] = !stat(p, &st) && (uint32_t)st.st_size == f.size;
+        if (!L.inbox_have[i]) { L.waiting++; L.waiting_b += f.size; }
     }
+    DIR *d = opendir("/sdcard/inbox");
+    struct dirent *e;
+    while (d && L.inbox_n < 500 && (e = readdir(d))) {
+        char p[300];
+        struct stat st;
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof(p), "/sdcard/inbox/%s", e->d_name);
+        if (!stat(p, &st) && !S_ISDIR(st.st_mode)) {
+            L.inbox_n++; L.inbox_b += (uint32_t)st.st_size;
+            int k = L.nin < 8 ? L.nin++ : 8;
+            while (k && L.in[k - 1].at < st.st_mtime) { if (k < 8) L.in[k] = L.in[k - 1]; k--; }
+            if (k < 8) {
+                snprintf(L.in[k].name, sizeof(L.in[k].name), "%.47s", e->d_name);
+                L.in[k].size = (uint32_t)st.st_size; L.in[k].at = st.st_mtime;
+            }
+        }
+    }
+    if (d) closedir(d);
 }
 
 void ls_locker_page_enter(bool send, void (*options)(void))
 {
     s_options = options;
+    L.rescan = true;                       /* the card may have changed while this was closed */
     if (s_send != send) { L.sel = L.top = 0; s_count = 0; }
     s_send = send;
     L.list.h = 0;
@@ -222,15 +266,31 @@ static void more_open(void)
 
 void ls_locker_page_options(void) { more_open(); }
 
-static void buttons(ls_btn_t b[2])
+/* What is in the way decides the first key: no Wi-Fi, no link, or neither. */
+enum { WAY_WIFI, WAY_LINK, WAY_CLEAR, WAY_SHUT };
+static int way(void)
+{
+    if (!ls_hub_online()) return WAY_WIFI;
+    const int rd = ls_locker_ready();
+    return rd == 0 ? WAY_LINK : rd == 1 ? WAY_CLEAR : WAY_SHUT;
+}
+static char s_newtext[24];
+static int buttons(ls_btn_t b[3])
 {
     ls_locker_file_t file;
     const bool have = picked(&file);
-    b[0] = s_send
-        ? (ls_btn_t){.label = "UPLOAD", .value = "CARD", .key = 'u', .dim = ls_locker_ready() != 1}
-        : (ls_btn_t){.label = "GET", .value = have && L.inbox_have[s_rows[L.sel]] ? "AGAIN" : "INBOX",
-                     .key = 'g', .dim = !have};
-    b[1] = (ls_btn_t){.label = "OPTIONS", .key = 'm', .badge = ls_locker_ready() == 0};
+    const int w = way();
+    if (w == WAY_WIFI) b[0] = (ls_btn_t){.label = "JOIN WI-FI", .key = 'w'};
+    else if (w == WAY_LINK) b[0] = (ls_btn_t){.label = "LINK A COMPUTER", .key = 'l'};
+    else b[0] = s_send
+        ? (ls_btn_t){.label = "UPLOAD", .key = 'u', .dim = w != WAY_CLEAR}
+        : (ls_btn_t){.label = have && L.inbox_have[s_rows[L.sel]] ? "GET AGAIN" : "GET", .key = 'g', .dim = !have};
+    if (w == WAY_WIFI || w == WAY_LINK) { b[1] = (ls_btn_t){.label = "OPTIONS", .key = 'm'}; return 2; }
+    snprintf(s_newtext, sizeof(s_newtext), L.waiting ? "GET ALL %d" : "GET ALL", L.waiting);
+    b[1] = s_send ? (ls_btn_t){.label = "DELETE", .key = 'x', .dim = !have}
+                  : (ls_btn_t){.label = s_newtext, .key = 'a', .dim = !L.waiting};
+    b[2] = (ls_btn_t){.label = "OPTIONS", .key = 'm'};
+    return 3;
 }
 
 static bool act(char k)
@@ -240,8 +300,9 @@ static bool act(char k)
     switch (k) {
     case 'u': if (ls_locker_ready() == 1) pick_open(); return true;
     case 'g': case '\r': if (have) ls_locker_get(f.name); return true;
-    case 'x': more_done(1); return true;      /* asks first, as MORE > DELETE */
+    case 'x': if (have) more_done(1); return true;      /* asks first, as MORE > DELETE */
     case 'l': ls_locker_pair(); return true;
+    case 'w': (void)ls_app_open_id("link"); return true;
     case 'm': s_options(); return true;
     case 'a': ls_locker_pull(); return true;
     case 'r': ls_locker_list(); return true;
@@ -302,12 +363,13 @@ static int draw_code(tui_surface *sf, tui_rect r, const char *code, uint32_t lef
 {
     ls_panel_box(sf, r, "LINK A COMPUTER", TUI_YELLOW);
     const tui_rect in = tui_rect_make(r.x + 2, r.y + 1, r.w - 4, r.h - 2);
+    const bool sq = ls_tui_is_square();
     tui_put_str(sf, in, in.x, in.y, "On a computer open", LS_ATTR_DIM);
-    tui_put_str(sf, in, in.x + 19, in.y, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
-    tui_put_str(sf, in, in.x, in.y + 1, "and type this code:", LS_ATTR_DIM);
-    const int dw = 7, w = 6 * dw + 1, x0 = in.x + (in.w - w) / 2;
+    tui_put_str(sf, in, sq ? in.x + 17 : in.x + 19, sq ? in.y + 1 : in.y, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
+    tui_put_str(sf, in, in.x, in.y + 1, sq ? "and type it at" : "and type this code:", LS_ATTR_DIM);
+    const int dw = 7, w = 6 * dw + 1, x0 = sq ? r.x + (r.w - 40) / 2 : in.x + (in.w - w) / 2;
     for (int i = 0; i < 6 && code[i]; i++)
-        big_digit(sf, in, x0 + i * dw + (i >= 3 ? 2 : 0), in.y + 3, code[i], ls_ink(LS_INK_STRONG, A(TUI_YELLOW | TUI_BRIGHT)));
+        big_digit(sf, sq ? r : in, x0 + i * dw + (i >= 3 && !sq ? 2 : 0), in.y + 3, code[i], ls_ink(LS_INK_STRONG, A(TUI_YELLOW | TUI_BRIGHT)));
     /* a fuse that burns down with the real seconds left */
     char t[24];
     const int fw = in.w - 16 > 30 ? 30 : in.w - 16;
@@ -328,7 +390,6 @@ static void draw_head(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web, i
     const tui_rect in = tui_rect_make(r.x + (art ? 21 : 0), r.y, r.w - (art ? 21 : 0), r.h);
     char t[48], a[16], b[16];
     int y = in.y;
-    tui_put_str(sf, in, in.x, y++, s_send ? "SEND / FILE LOCKER" : "RECEIVE / FILE LOCKER", ls_ink(LS_INK_STRONG, A(TUI_WHITE | TUI_BRIGHT)));
     tui_put_str(sf, in, in.x, y++, LOCKER_WEB, ls_ink(LS_INK_ACCENT, A(TUI_CYAN | TUI_BRIGHT)));
     const bool on = ls_hub_online();
     const int rd = ls_locker_ready();
@@ -345,6 +406,24 @@ static void draw_head(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web, i
     tui_put_str(sf, in, in.x, y++, t, A(TUI_CYAN));
     snprintf(t, sizeof(t), "v %d down %s", nweb, b);
     tui_put_str(sf, in, in.x, y++, t, A(TUI_MAGENTA));
+    size_str(a, sizeof(a), L.inbox_b);
+    if (L.inbox_n) snprintf(t, sizeof(t), "= %d in the inbox %s", L.inbox_n, a);
+    else snprintf(t, sizeof(t), "= inbox empty");
+    tui_put_str(sf, in, in.x, y++, t, L.inbox_n ? A(TUI_GREEN) : LS_ATTR_FAINT);
+}
+
+/* The square panel's head: the two doors as one bar and the state, two rows. */
+static void draw_slim(tui_surface *sf, tui_rect r, uint32_t dev, uint32_t web)
+{
+    char a[16], t[48];
+    const int w = way();
+    int x = ls_radio_chip(sf, r, r.x, r.y, w == WAY_WIFI ? "NO WI-FI" : w == WAY_LINK ? "NOT LINKED" : w == WAY_CLEAR ? "LINKED" : "ONLINE",
+                          true, w == WAY_CLEAR ? TUI_GREEN : TUI_YELLOW) + 1;
+    size_str(a, sizeof(a), dev + web);
+    snprintf(t, sizeof(t), "%s of 200 MB", a);
+    tui_put_str(sf, r, r.x + r.w - (int)strlen(t), r.y, t, A(TUI_WHITE | TUI_BRIGHT));
+    if (L.waiting) { snprintf(t, sizeof(t), "%d NEW", L.waiting); (void)ls_radio_chip(sf, r, x, r.y, t, true, TUI_MAGENTA); }
+    ls_meter_ascii(sf, r, r.x, r.y + 1, r.w, (float)(dev + web) / (float)QUOTA, TUI_CYAN | TUI_BRIGHT);
 }
 
 /* ---------------------------------------------------------- the shelf -- */
@@ -393,6 +472,7 @@ static void crate(tui_surface *sf, tui_rect c, int x, int y, int w, const char *
 static void draw_rack(tui_surface *sf, tui_rect r)
 {
     const int n = ls_locker_count();
+    L.nbox = 0;
     /* the rack's frame, ASCII like the doors above it */
     tui_put_char(sf, r, r.x, r.y, '.', LS_ATTR_DIM);
     tui_hline(sf, r, r.x + 1, r.y, r.w - 2, '-', LS_ATTR_DIM);
@@ -445,10 +525,33 @@ static void draw_rack(tui_surface *sf, tui_rect r)
                                : f.age_s < 6 * 3600 ? A(hue | TUI_BRIGHT) : f.age_s < 3 * 86400 ? A(hue) : LS_ATTR_DIM;
             const uint8_t face = dl <= 2 ? A(TUI_YELLOW | TUI_BRIGHT) : L.sel < count() && i == s_rows[L.sel] ? A(hue | TUI_BRIGHT) : A(TUI_WHITE);
             crate(sf, r, x, y + 1, w, lab, edge, face);
+            if (L.nbox < 24) { L.box[L.nbox].r = tui_rect_make(x, y + 1, w + 1, 4); L.box[L.nbox++].row = i; }
             x += w + 2;
             left--;
         }
     }
+}
+
+/* What has landed on the card, newest first; a tap opens the folder there. */
+static void draw_inbox(tui_surface *sf, tui_rect r)
+{
+    char t[40], sz[16];
+    L.inbox = r;
+    ls_panel_box(sf, r, NULL, TUI_GREEN);
+    tui_put_str(sf, r, r.x + 1, r.y, " INBOX ON THE CARD ", ls_ink(LS_INK_CAPTION, TUI_ATTR(TUI_BLACK, TUI_GREEN | TUI_BRIGHT)));
+    size_str(sz, sizeof(sz), L.inbox_b);
+    snprintf(t, sizeof(t), " %d file%s  %s ", L.inbox_n, L.inbox_n == 1 ? "" : "s", sz);
+    tui_put_str(sf, r, r.x + r.w - (int)strlen(t) - 1, r.y, t, A(TUI_GREEN | TUI_BRIGHT));
+    uint32_t top = 1;
+    for (int i = 0; i < L.nin; i++) if (L.in[i].size > top) top = L.in[i].size;
+    for (int i = 0; i < L.nin && i < r.h - 2; i++) {
+        const int y = r.y + 1 + i, bw = r.w / 5;
+        size_str(sz, sizeof(sz), L.in[i].size);
+        tui_put_str(sf, tui_rect_make(r.x + 1, y, r.w - bw - 14, 1), r.x + 2, y, L.in[i].name, A(TUI_WHITE | TUI_BRIGHT));
+        ls_meter_ascii(sf, r, r.x + r.w - bw - 12, y, bw, (float)L.in[i].size / (float)top, TUI_GREEN);
+        tui_put_str(sf, r, r.x + r.w - 2 - (int)strlen(sz), y, sz, A(TUI_WHITE));
+    }
+    if (!L.nin) tui_put_str(sf, r, r.x + 2, r.y + 1, "empty", LS_ATTR_FAINT);
 }
 
 /* Fourteen days on a ruler: each file sits at its age and walks right as
@@ -485,6 +588,7 @@ static void draw_days(tui_surface *sf, tui_rect r)
     }
 }
 
+static bool s_wide;                             /* the rack stands beside the list */
 static void draw_list(tui_surface *sf, tui_rect r)
 {
     tui_fill(sf, r, ' ', TUI_DEFAULT_ATTR);
@@ -501,17 +605,17 @@ static void draw_list(tui_surface *sf, tui_rect r)
     const bool art = r.w >= 40;
     if (!n) {
         const int rd = ls_locker_ready();
-        if (art && r.h >= 26) {             /* the empty rack over the word on why */
+        if (art && !s_wide && r.h >= 26) {             /* the empty rack over the word on why */
             draw_rack(sf, tui_rect_make(r.x, r.y + 1, r.w, 14));
             r.y += 15;
             r.h -= 15;
         }
-        if (!ls_hub_online()) ls_panel_notice(sf, r, "NO WI-FI", "Connect Wi-Fi in Settings,", "then come back here.");
-        else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", "OPTIONS > LINK shows a code at", LOCKER_WEB " on a computer.");
+        if (!ls_hub_online()) ls_panel_notice(sf, r, "NO WI-FI", "", "");
+        else if (rd == 0) ls_panel_notice(sf, r, "NOT LINKED YET", LOCKER_WEB, "");
         else if (rd == -2) ls_panel_notice(sf, r, "OFFICIAL BUILDS ONLY", "The locker is for official", "LakeShark builds (terminalbay.com).");
         else if (rd < 0) ls_panel_notice(sf, r, "LOCKER", "Asking terminalbay.com...", "");
-        else if (s_send) ls_panel_notice(sf, r, "NOTHING SENT", "UPLOAD sends a file from the card.", "");
-        else ls_panel_notice(sf, r, "NOTHING RECEIVED", "Add files at " LOCKER_WEB, "then GET to save them in the inbox.");
+        else if (s_send) ls_panel_notice(sf, r, "NOTHING SENT", "", "");
+        else ls_panel_notice(sf, r, "NOTHING RECEIVED", LOCKER_WEB, "");
         return;
     }
     const int rw = r.w - (n > L.rows ? 2 : 0);
@@ -531,25 +635,29 @@ static void draw_list(tui_surface *sf, tui_rect r)
         tui_put_str(sf, row, r.x + rw - (int)strlen(sz), y, sz, on ? band : A(TUI_WHITE));
         const tui_rect l2 = tui_rect_make(r.x, y + 1, rw, 1);
         ls_age_str(age, sizeof(age), 1, f.age_s + 1);
-        const int dl = TTL_D - (int)(f.age_s / 86400);
-        snprintf(t, sizeof(t), "%s  %s ago", f.from_web ? "from web" : "from board", age[0] == ' ' ? age + 1 : age);
-        tui_put_str(sf, l2, r.x + 2, y + 1, t, LS_ATTR_DIM);
+        const int dl = TTL_D - (int)(f.age_s / 86400) > 0 ? TTL_D - (int)(f.age_s / 86400) : 0;
+        snprintf(t, sizeof(t), "%s ago", age[0] == ' ' ? age + 1 : age);
+        int x = put(sf, l2, r.x + 2, y + 1, t, LS_ATTR_DIM) + 1;
         const bool have = L.inbox_have[s_rows[i]];
-        if (f.from_web || have) snprintf(t, sizeof(t), "%s", have ? "in inbox" : "NEW");
-        else snprintf(t, sizeof(t), "%dd left", dl < 0 ? 0 : dl);
-        tui_put_str(sf, l2, r.x + rw - (int)strlen(t), y + 1, t,
-                    have ? ls_ink_hue(A(TUI_GREEN)) : f.from_web ? ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)) : LS_ATTR_FAINT);
-    }
-    char code[8];
-    if (r.h - n * 2 >= 7 && !ls_locker_code(code, NULL)) {   /* room under a short list: how the other end works */
-        const int y = r.y + r.h - 4;
-        tui_hline(sf, r, r.x + 2, y - 1, r.w - 4, '.', LS_ATTR_FAINT);
-        tui_put_str(sf, r, r.x + 2, y, "On a computer: " LOCKER_WEB, A(TUI_CYAN));
-        tui_put_str(sf, r, r.x + 2, y + 1, "OPTIONS > LINK gives you a code to type.", LS_ATTR_DIM);
-        tui_put_str(sf, r, r.x + 2, y + 2, "GET saves files to /sdcard/inbox.", LS_ATTR_DIM);
+        if (have) snprintf(t, sizeof(t), "in inbox");
+        else if (f.from_web) snprintf(t, sizeof(t), "NEW");
+        else t[0] = 0;
+        const int tw = 9;
+        tui_put_str(sf, l2, r.x + rw - (int)strlen(t), y + 1, t, have ? ls_ink_hue(A(TUI_GREEN)) : ls_ink_hue(A(TUI_YELLOW | TUI_BRIGHT)));
+        /* the days it has left before the locker lets it go, burning down */
+        char dt[12];
+        snprintf(dt, sizeof(dt), "%d d", dl);
+        if (x < r.x + 11) x = r.x + 11;
+        const int fw = r.x + rw - tw - 1 - (int)strlen(dt) - 1 - x, room = fw > 28 ? 28 : fw;
+        const uint8_t burn = dl <= 2 ? TUI_RED : dl <= 5 ? TUI_YELLOW : TUI_GREEN;
+        for (int q = 0; q < room; q++) {
+            const int lit = room * dl / TTL_D;
+            tui_put_char(sf, l2, x + q, y + 1, q < lit ? '~' : q == lit ? '*' : '.', q < lit ? A(burn) : q == lit ? A(burn | TUI_BRIGHT) : LS_ATTR_FAINT);
+        }
+        if (room > 0) tui_put_str(sf, l2, x + room + 1, y + 1, dt, A(burn | TUI_BRIGHT));
     }
     /* Under a short list: the rack, then the days ruler, in what room is left. */
-    const int room = r.h - n * 2 - (r.h - n * 2 >= 7 && !ls_locker_code(code, NULL) ? 6 : 1);
+    const int room = s_wide ? 0 : r.h - n * 2 - 1;
     if (art && n <= L.rows && room >= 5) {
         int y = r.y + n * 2 + 1;
         if (room >= 14 + 6) {
@@ -558,7 +666,10 @@ static void draw_list(tui_surface *sf, tui_rect r)
         }
         if (room >= 14 + 6 || room < 14) draw_days(sf, tui_rect_make(r.x, y, r.w, 5));
         else draw_rack(sf, tui_rect_make(r.x, y, r.w, 14));
-    }
+        y += 6;
+        const int over = r.y + r.h - y, h = L.nin + 2 > 3 ? L.nin + 2 : 3;
+        if (room >= 14 + 6 && over >= 3) draw_inbox(sf, tui_rect_make(r.x, y, r.w, over < h ? over : h));
+    } else if (s_wide && r.h - n * 2 - 1 >= 14) draw_rack(sf, tui_rect_make(r.x, r.y + n * 2 + 1, r.w, 14));
     if (n > L.rows) {
         const int h = r.h, y0 = L.top * h / n, y1 = (L.top + L.rows) * h / n;
         for (int y = 0; y < h; y++)
@@ -587,7 +698,129 @@ static const char *message(const ls_hub_status_t *st, int64_t now, char *t, size
         return t;
     }
     *at = A(TUI_CYAN);
-    return "Files stay 14 days. Downloads go to /sdcard/inbox.";
+    if (!L.waiting) return "";
+    char a[16];
+    size_str(a, sizeof(a), L.waiting_b);
+    snprintf(t, n, "%d waiting, %s", L.waiting, a);
+    return t;
+}
+
+/* A square face: what each side has put there in one line, the files, the days
+   they have left where the list leaves room, and the key for how things stand. */
+static tui_rect s_sq[2], s_sq_tab[2];
+static char s_sq_do[2];
+static void sq_foot(tui_surface *sf, tui_rect a, int i, int x, int w, char what, const char *label, const char *value, uint8_t hue)
+{
+    s_sq[i] = tui_rect_make(a.x + x, a.y + a.h - 4, w, 4);
+    s_sq_do[i] = what;
+    sq_key(sf, a, s_sq[i], label, value, hue, false);
+}
+/* Each file by its age, as tall as it is big, against the 14 days it stays. */
+static void sq_days(tui_surface *sf, tui_rect r)
+{
+    if (r.h < 5) return;
+    uint32_t big = 1024;
+    ls_locker_file_t f;
+    for (int i = 0; i < count(); i++) if (page_file(i, &f) && f.size > big) big = f.size;
+    char t[24];
+    size_str(t, sizeof(t), big);
+    sq_rule(sf, r, r.y, "THE 14 DAYS THEY STAY", t, TUI_CYAN);
+    const tui_rect g = tui_rect_make(r.x, r.y + 1, r.w, r.h - 2);
+    int top = 1;
+    for (uint32_t b = big; b > 1; b >>= 1) top++;
+    for (int i = 0; i < count(); i++) {
+        if (!page_file(i, &f)) continue;
+        const uint32_t ttl = TTL_D * 86400u, age = f.age_s < ttl ? f.age_s : ttl;
+        int bits = 1;
+        for (uint32_t b = f.size; b > 1; b >>= 1) bits++;
+        const int x = (int)((uint64_t)age * (uint64_t)(g.w * 2 - 2) / ttl), h = bits * (g.h * 4 - 1) / top;
+        const uint8_t at = i == L.sel ? SQ_BRIGHT(TUI_WHITE) : SQ_BRIGHT(s_send ? TUI_CYAN : TUI_MAGENTA);
+        for (int k = 0; k < 2; k++) sq_stem(sf, g, x + k, g.h * 4 - 1 - h, g.h * 4 - 1, at);
+    }
+    const int y = r.y + r.h - 1;
+    tui_put_str(sf, r, r.x + 1, y, "new", LS_ATTR_DIM);
+    tui_put_str(sf, r, r.x + r.w / 2 - 3, y, "7 days", LS_ATTR_DIM);
+    tui_put_str(sf, r, r.x + r.w - 5, y, "gone", SQ_INK(TUI_RED));
+}
+static void sq_files(tui_surface *sf, tui_rect r)
+{
+    const int n = count();
+    L.list = r;
+    L.rows = r.h / 2 > 0 ? r.h / 2 : 1;
+    if (L.sel >= n) L.sel = n - 1;
+    if (L.sel < 0) L.sel = 0;
+    ls_drag_scroll(&L.drag, r, 2, &L.top, n, L.rows);
+    if (L.top > n - L.rows) L.top = n - L.rows;
+    if (L.top < 0) L.top = 0;
+    for (int k = 0; k < L.rows && L.top + k < n; k++) {
+        const int i = L.top + k, y = r.y + k * 2;
+        ls_locker_file_t f;
+        if (!page_file(i, &f)) break;
+        const uint8_t hue = f.from_web ? TUI_MAGENTA : TUI_CYAN;
+        const bool on = i == L.sel;
+        char t[64], age[8];
+        size_str(age, sizeof(age), f.size);
+        const int room = r.w - 4 - 8;
+        snprintf(t, sizeof(t), "%.*s", room < 63 ? room : 63, f.name);
+        tui_put_str(sf, r, r.x + 2, y, t, on ? SQ_BRIGHT(TUI_WHITE) : SQ_BRIGHT(hue));
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(age), y, age, SQ_INK(TUI_WHITE));
+        ls_age_str(age, sizeof(age), 1, f.age_s + 1);
+        snprintf(t, sizeof(t), "%s ago", age[0] == ' ' ? age + 1 : age);
+        tui_put_str(sf, r, r.x + 2, y + 1, t, LS_ATTR_DIM);
+        const int dl = TTL_D - (int)(f.age_s / 86400);
+        const bool have = L.inbox_have[s_rows[i]];
+        if (f.from_web) snprintf(t, sizeof(t), "%s", have ? "on the card" : "new");
+        else snprintf(t, sizeof(t), "%d days left", dl < 0 ? 0 : dl);
+        tui_put_str(sf, r, r.x + r.w - 1 - (int)strlen(t), y + 1, t, SQ_INK(f.from_web ? have ? TUI_GREEN : TUI_YELLOW : dl < 3 ? TUI_RED : TUI_BLUE));
+        if (on) for (int j = 0; j < 2; j++) tui_put_char(sf, r, r.x, y + j, '|', SQ_BRIGHT(hue));
+    }
+    const int used = (n < L.rows ? n : L.rows) * 2;
+    if (n && r.h - used > 5) sq_days(sf, tui_rect_make(r.x, r.y + used + 1, r.w, r.h - used - 1));
+}
+static void draw_square(tui_surface *sf, tui_rect a, const ls_hub_status_t *st, uint32_t used, const int num[2])
+{
+    memset(s_sq, 0, sizeof(s_sq));
+    L.list.h = 0;
+    char t[96], sz[16], tab[2][16];
+    snprintf(tab[0], sizeof(tab[0]), "SENT %d", num[0]);
+    snprintf(tab[1], sizeof(tab[1]), "RECEIVED %d", num[1]);
+    const bool online = ls_hub_online(), module = !online && sq_no_wifi_module();
+    const int rd = ls_locker_ready();
+    size_str(sz, sizeof(sz), used);
+    snprintf(t, sizeof(t), "%s of 200", sz);
+    sq_tabs(sf, a, (const char *const[2]){tab[0], tab[1]}, 2, !s_send, online && rd == 1 ? t : NULL, s_sq_tab);
+    tui_rect body = tui_rect_make(a.x + 1, a.y + 3, a.w - 2, a.h - 7);
+    uint8_t at;
+    float frac;
+    const char *m = message(st, 0, t, sizeof(t), &at, &frac);
+    if (at != A(TUI_CYAN) || frac >= 0.0f) {      /* the last job, and its bytes while they move */
+        body.h -= 2;
+        tui_put_str(sf, body, body.x + 1, body.y + body.h, m, at);
+        const tui_rect g = tui_rect_make(body.x, body.y + body.h + 1, body.w, 1);
+        for (int k = 0; frac >= 0.0f && k < g.w * 2; k++) sq_stem(sf, a, (g.x - a.x) * 2 + k, (g.y - a.y) * 4 + 1, (g.y - a.y) * 4 + 2, k < (int)(frac * g.w * 2) ? SQ_BRIGHT(TUI_GREEN) : LS_ATTR_FAINT);
+    }
+    char code[8];
+    uint32_t left = 0;
+    if (ls_locker_code(code, &left)) {
+        draw_code(sf, tui_rect_make(body.x, body.y + 1, body.w, 12), code, left);
+        body.y += 13;
+        body.h -= 13;
+    }
+    const char *why = !online ? module ? "NO WI-FI ADD-ON" : "NO WI-FI" : rd == 0 ? "no computer linked yet" : rd == -2 ? "for official builds" : rd < 0 ? "asking terminalbay.com"
+                    : count() ? NULL : s_send ? "nothing sent yet" : "nothing waiting for you";
+    if (why && body.h > 2) tui_put_str(sf, body, body.x + (body.w - (int)strlen(why)) / 2, online ? body.y + body.h / 2 : body.y, why, SQ_BRIGHT(online ? TUI_WHITE : TUI_YELLOW));
+    else if (body.h > 1) sq_files(sf, body);
+    ls_locker_file_t f;
+    const bool have = online && rd == 1 && picked(&f);
+    if (!online) {
+        if (module) sq_foot(sf, a, 0, 1, a.w - 2, 'b', "FILES", "on the card", TUI_YELLOW);
+        else sq_foot(sf, a, 0, 1, a.w - 2, 'w', "WI-FI", "not on", TUI_YELLOW);
+    } else if (rd == 0) sq_foot(sf, a, 0, 1, a.w - 2, 'l', "LINK A COMPUTER", LOCKER_WEB, TUI_GREEN);
+    else {
+        if (s_send) sq_foot(sf, a, 0, 1, 27, 'u', "UPLOAD", "from the card", TUI_CYAN);
+        else sq_foot(sf, a, 0, 1, 27, have ? 'g' : 'r', have ? "GET IT" : "LOOK AGAIN", have ? L.inbox_have[s_rows[L.sel]] ? "again" : "to the card" : LOCKER_WEB, TUI_MAGENTA);
+        sq_foot(sf, a, 1, 29, a.w - 30, 'm', "OPTIONS", "link, delete", TUI_CYAN);
+    }
 }
 
 /* A desk window: a menu bar (File, Link) and one toolbar of raised buttons;
@@ -600,7 +833,7 @@ void ls_locker_page_draw(tui_surface *sf, tui_rect area)
     ls_hub_status_t st;
     ls_hub_status(&st);
     static uint32_t seen;
-    if (st.seq != seen) { seen = st.seq; refresh_inbox(); }
+    if (st.seq != seen || L.rescan) { seen = st.seq; L.rescan = false; refresh_inbox(); }
     const int64_t now = esp_timer_get_time();
     if (now > L.next_list && st.state != LS_HUB_BUSY && ls_hub_online() && ls_locker_ready() == 1) {
         L.next_list = now + 15000000;           /* while open: what the website put there shows up */
@@ -615,28 +848,42 @@ void ls_locker_page_draw(tui_surface *sf, tui_rect area)
         if (f.from_web) { web += f.size; nweb++; } else { dev += f.size; ndev++; }
         if (f.from_web != s_send) s_rows[s_count++] = i;
     }
-    ls_btn_t btn[2];
-    buttons(btn);
-    const int bar_h = ls_tui_compact() ? 1 : 3;
+    if (ls_tui_is_square()) { draw_square(sf, area, &st, dev + web, (const int[2]){ndev, nweb}); return; }
+    ls_btn_t btn[3];
+    const int nb = buttons(btn), bar_h = ls_tui_compact() ? 1 : 3;
     const tui_rect bar = tui_rect_make(area.x, area.y + area.h - bar_h, area.w, bar_h);
     const tui_rect msg = tui_rect_make(area.x, bar.y - 2, area.w, 2);
-    const bool wide = area.w >= 96;
-    const int head_h = area.h >= 40 || wide ? 8 : 0;
-    tui_rect body = tui_rect_make(area.x, area.y + head_h + (head_h ? 1 : 0), area.w, msg.y - area.y - head_h - (head_h ? 1 : 0));
-    if (head_h) draw_head(sf, tui_rect_make(area.x, area.y, wide ? area.w / 2 : area.w, head_h), dev, web, ndev, nweb);
     char code[8];
     uint32_t left = 0;
-    if (ls_locker_code(code, &left)) {
-        tui_rect cr = wide ? tui_rect_make(area.x + area.w / 2, area.y, area.w - area.w / 2, 12)
-                           : tui_rect_make(body.x, body.y, body.w, 12);
-        if (cr.h > body.h + (wide ? head_h : 0)) cr.h = body.h;
-        draw_code(sf, cr, code, left);
-        if (!wide) { body.y += 13; body.h -= 13; }
-        else if (head_h < 13) { body.y = area.y + 13; body.h = msg.y - body.y; }
+    const bool linking = ls_locker_code(code, &left);
+    s_wide = area.w >= 96;
+    L.nbox = 0;
+    L.list.h = L.inbox.w = 0;
+    if (s_wide) {
+        /* the locker itself on the left, the files the whole height on the right */
+        const int lw = area.w * 9 / 20, h = msg.y - area.y;
+        draw_head(sf, tui_rect_make(area.x, area.y, lw, 8), dev, web, ndev, nweb);
+        const tui_rect low = tui_rect_make(area.x, area.y + 9, lw, h - 9);
+        if (linking) draw_code(sf, tui_rect_make(low.x, low.y, low.w, low.h > 12 ? 12 : low.h), code, left);
+        else {
+            if (low.h >= 5) draw_days(sf, tui_rect_make(low.x, low.y, low.w, 5));
+            if (low.h >= 10) draw_inbox(sf, tui_rect_make(low.x, low.y + 6, low.w, low.h - 6));
+        }
+        draw_list(sf, tui_rect_make(area.x + lw + 2, area.y, area.w - lw - 2, h));
+    } else {
+        const int head_h = area.h >= 40 ? 8 : 2;
+        const tui_rect hr = tui_rect_make(area.x, area.y, area.w, head_h);
+        if (head_h > 2) draw_head(sf, hr, dev, web, ndev, nweb);
+        else draw_slim(sf, hr, dev, web);
+        tui_rect body = tui_rect_make(area.x, area.y + head_h + 1, area.w, msg.y - area.y - head_h - 1);
+        if (linking) {
+            const int ch = body.h < 12 ? body.h : 12;
+            draw_code(sf, tui_rect_make(body.x, body.y, body.w, ch), code, left);
+            body.y += ch + 1; body.h -= ch + 1;
+        }
+        tui_hline(sf, area, area.x, body.y - 1, area.w, '-', ls_ink(LS_INK_RULE, LS_ATTR_FAINT));
+        if (body.h > 1) draw_list(sf, body);
     }
-    tui_hline(sf, area, area.x, body.y - 1 >= area.y ? body.y - 1 : area.y, area.w, '-', ls_ink(LS_INK_RULE, LS_ATTR_FAINT));
-    L.list.h = 0;
-    if (body.h > 1) draw_list(sf, body);
 
     /* the hub's word on the last job, with the bytes while one runs */
     tui_fill(sf, msg, ' ', TUI_DEFAULT_ATTR);
@@ -646,7 +893,8 @@ void ls_locker_page_draw(tui_surface *sf, tui_rect area)
     const char *m = message(&st, now, t, sizeof(t), &mat, &frac);
     ls_safe_line(sf, msg, msg.y, m, mat);
     if (frac >= 0.0f) ls_meter_ascii(sf, msg, msg.x + 1, msg.y + 1, msg.w - 2, frac, TUI_GREEN);
-    ls_btn_bar_grid_slot(sf, bar, btn, 2, -1, LS_BTN_SLOT_SCREEN, 1, NULL);
+    static const uint8_t HUE[] = {TUI_GREEN, TUI_MAGENTA, TUI_CYAN};
+    ls_btn_bar_grid_slot(sf, bar, btn, nb, -1, LS_BTN_SLOT_SCREEN, 1, nb == 3 ? HUE : NULL);
 }
 
 /* --------------------------------------------------------------- input -- */
@@ -669,12 +917,34 @@ bool ls_locker_page_key(ls_tk_t k, char ch)
     return true;
 }
 
+int ls_locker_page_tab(int col, int row) { return sq_tab_hit(s_sq_tab, 2, col, row); }
 bool ls_locker_page_touch(int col, int row)
 {
     if (ls_drag_scroll_tap_is_lift(&L.drag)) return true;
+    for (int i = 0; i < 2 && ls_tui_is_square(); i++)
+        if (s_sq[i].h > 0 && tui_rect_contains(s_sq[i], col, row)) {
+            if (s_sq_do[i] == 'w') ls_app_open_id("link");
+            else if (s_sq_do[i] != 'b') return act(s_sq_do[i]);
+            else return false;                  /* FILES turns its own page */
+            return true;
+        }
     const int b = ls_btn_hit(col, row);
-    if (b == 0) return act(s_send ? 'u' : 'g');
-    if (b == 1) return act('m');
+    if (b >= 0) {
+        ls_btn_t btn[3];
+        return b < buttons(btn) && !btn[b].dim ? act(btn[b].key) : true;
+    }
+    for (int i = 0; i < L.nbox; i++)
+        if (tui_rect_contains(L.box[i].r, col, row)) {        /* a crate: its file, when it is on this page */
+            for (int k = 0; k < count(); k++) if (s_rows[k] == L.box[i].row) L.sel = k;
+            return true;
+        }
+    if (L.inbox.w && tui_rect_contains(L.inbox, col, row)) {
+        extern bool ls_scr_files_show_path(const char *, void (*)(void));
+        char p[72];
+        snprintf(p, sizeof(p), "/sdcard/inbox/%s", L.nin ? L.in[row - L.inbox.y - 1 >= 0 && row - L.inbox.y - 1 < L.nin ? row - L.inbox.y - 1 : 0].name : "");
+        (void)ls_scr_files_show_path(p, NULL);
+        return true;
+    }
     if (tui_rect_contains(L.list, col, row)) {
         const int k = L.top + (row - L.list.y) / 2;
         if (k < count()) L.sel = k;

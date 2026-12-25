@@ -24,6 +24,7 @@ bool ls_lap_sys_immersive(void);      /* the app took the whole screen, close bu
 /* lap_io worker: mesh refresh and sends, card jobs. True when it did work
  * and wants to be called again soon. */
 bool ls_lap_sys_service(void);
+bool ls_lap_sys_card_idle(void);   /* lap_io: closes a tape nobody writes to any more; true while one is open */
 void ls_lap_sys_set_wake(void (*wake)(void));
 
 #if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
@@ -48,6 +49,7 @@ typedef struct {
     int wifi_count;
     uint32_t wifi_seq;          /* lap_wifi_seq: one more per finished scan */
     lap_wifi_ap_t aps[16];
+    bool wifi_off;              /* lap_wifi_on answers false */
     int ble_count;
     lap_ble_dev_t ble[24];
     int tones;                  /* notes queued so far */

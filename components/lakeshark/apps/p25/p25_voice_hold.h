@@ -5,7 +5,7 @@
  * the ESS arrives from the HDU or from the END of an LDU2 - after that LDU2's
  * own nine frames. A call joined without a clean HDU therefore lost its first
  * LDU1 and its first LDU2, 360 ms, and every LDU2 whose ESS failed
- * Reed-Solomon before the call was proven cost another 360 ms. On 154.7850
+ * Reed-Solomon before the call was proven cost another 360 ms. On one VHF channel
  * that was 4905 of 5553 muted frames in one session on 2026-09-23: the gate was
  * unsure far more often than the traffic was encrypted.
  *

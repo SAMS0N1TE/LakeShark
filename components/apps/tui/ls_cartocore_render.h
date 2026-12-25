@@ -3,14 +3,24 @@
 #define CELL_BYTES (4u*1024u*1024u)
 /* Internal (= DMA-capable) RAM MAP leaves for BLE adverts, Wi-Fi and SPI. */
 #define CARTO_INTERNAL_KEEP (48u*1024u)
-/* What the SD bounce buffer leaves of the DMA pool. */
+/* What the SD bounce buffer leaves of the DMA pool. The CoreP4X starts MAP
+   with 46 KB there: 8 KB instead of 16 loads the map as fast (87 ms) and
+   the lowest internal memory with MAP open is 48 KB instead of 40. */
+#if defined(CONFIG_LS_BOARD_M5_COREP4X)
+#define CARTO_DMA_KEEP (36u*1024u)
+#else
 #define CARTO_DMA_KEEP (24u*1024u)
+#endif
 /* PSRAM held back from the plan for what MAP allocates after it, so the
    board keeps about 3 MB with MAP open (reserve 2 MiB + guard + this). */
 #define CARTO_MAP_HEADROOM (1u*1024u*1024u)
 #include "ls_carto_budget.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
+#ifdef LS_CARTOCORE_HOST
+#include <time.h>
+#endif
 static bool carto_memory_failed;
-static bool carto_lean;     /* the open map runs on the lean plan */
+static atomic_bool carto_lean;     /* the open map runs on the lean plan */
 static carto_budget carto_last_budget;
 typedef struct {
     void *memory,*hot_memory,*decoded_memory,*cell_memory,*idle_memory;
@@ -55,12 +65,25 @@ static void carto_failure(const char *step,int cols,int rows,unsigned z) {
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
         heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
 }
-static render_state *create(int cols,int rows,unsigned z,bool external,bool tilecache)
+/* Buffers of the picture that were taken right before create(). The headroom of the full plan is
+   meant for them, so they count as free there, and that plan comes out as if they came later. */
+static size_t create_own;
+/* Every piece of one map, found by carto_place() with real allocations. create() then takes
+   these and asks for none. */
+typedef struct { void *state,*hot,*cells,*decoded,*cold; size_t decoded_size,cold_size; } carto_pieces;
+static carto_pieces create_placed;
+static render_state *create(int cols,int rows,unsigned z,bool external,bool tilecache,cc_decoded_cache *reuse)
 {
+    const carto_pieces placed=create_placed;create_placed=(carto_pieces){0};
+    const size_t own=create_own;create_own=0;
     carto_memory_failed=true;
     uint32_t caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
     cc_ctile map;
-    if(!open_map(&map)) { carto_memory_failed=false;carto_failure("map",cols,rows,z);return NULL; }
+    if(!open_map(&map)) {
+        heap_caps_free(placed.state);heap_caps_free(placed.hot);heap_caps_free(placed.cells);
+        heap_caps_free(placed.decoded);heap_caps_free(placed.cold);
+        carto_memory_failed=false;carto_failure("map",cols,rows,z);return NULL;
+    }
     bool v7=(map.source?map.source->header[8]:map.bytes.data[8])==7;
     size_t hot_bytes=cc_renderer_hot_bytes(cols,rows);
     size_t overhead=sizeof(render_state)+hot_bytes+(size_t)cols*rows*(sizeof(cc_cell)+2*sizeof(tui_cell));
@@ -68,10 +91,16 @@ static render_state *create(int cols,int rows,unsigned z,bool external,bool tile
     /* MAP's own buffers (picture, cell handles and blocks, labels) come after
        this plan: without room for them the board fell to 1.3 MB free with MAP
        open (2026-11-20, LR2021). The planner's reserve stays as measured. */
+    /* The caller can transfer a decoded arena only within one open source.
+       Account for its bytes in the plan, but never move its interior pointers. */
+    if(reuse && reuse->data) free_bytes+=reuse->size;
     const size_t free_all=free_bytes;
+    free_bytes+=own;
     free_bytes=free_bytes>CARTO_MAP_HEADROOM?free_bytes-CARTO_MAP_HEADROOM:0;
     carto_lean=false;
-    if(!carto_plan_budget(free_bytes,largest,overhead,v7,map.cellset!=NULL,map.source!=NULL,tilecache,&carto_last_budget)) {
+    if(placed.state) {
+        carto_last_budget=(carto_budget){placed.cold_size,placed.decoded_size,0,0};carto_lean=true;free_bytes=free_all;
+    } else if(!carto_plan_budget(free_bytes,largest,overhead,v7,map.cellset!=NULL,map.source!=NULL,tilecache,&carto_last_budget)) {
         /* Short of memory: a smaller map, not none (ls_carto_budget.h). */
         if(!carto_plan_budget_lean(free_all,largest,overhead,v7,map.cellset!=NULL,&carto_last_budget)) {
             carto_failure("not enough memory (PSRAM budget)",cols,rows,z);return NULL;
@@ -79,16 +108,30 @@ static render_state *create(int cols,int rows,unsigned z,bool external,bool tile
         carto_lean=true;free_bytes=free_all;
         printf("carto MAP: lean plan, %zu free largest %zu\n",free_all,largest);
     }
+    if(map.cellset && !carto_lean && cols*rows>CARTO_WIDE_GRID) carto_plan_wide(free_bytes,largest,overhead,&carto_last_budget);
 #ifdef LS_CARTOCORE_HOST
     /* Host measurements of the arena/decoded trade (ls_carto_budget.h), in 256 KiB units. */
-    if(getenv("LSSIM_CARTO_COLD")) carto_last_budget.cold=(size_t)atoi(getenv("LSSIM_CARTO_COLD"))*256u*1024u;
-    if(getenv("LSSIM_CARTO_DECODED")) carto_last_budget.decoded=(size_t)atoi(getenv("LSSIM_CARTO_DECODED"))*256u*1024u;
+    if(!placed.state && getenv("LSSIM_CARTO_COLD")) carto_last_budget.cold=(size_t)atoi(getenv("LSSIM_CARTO_COLD"))*256u*1024u;
+    if(!placed.state && getenv("LSSIM_CARTO_DECODED")) carto_last_budget.decoded=(size_t)atoi(getenv("LSSIM_CARTO_DECODED"))*256u*1024u;
 #endif
+    /* During focus changes MAP still displays the previous window. Keep
+       room for the incoming scratch pair before releasing that lease. A
+       marginal three-MiB pool would be discarded on every focus change.
+       Keep a smaller live pool on return instead of growing it cold. */
+    if(reuse && map.cellset && !carto_lean) {
+        const size_t pair=(size_t)cols*rows*8*4;
+        const size_t planned=CARTO_PSRAM_RESERVE+overhead+carto_last_budget.cold+carto_last_budget.decoded;
+        if(reuse->data && reuse->size>=CARTO_CELLS_DECODED_MIN && reuse->size<carto_last_budget.decoded)
+            carto_last_budget.decoded=reuse->size;
+        else if(!reuse->data && carto_last_budget.decoded==2*CARTO_CELLS_DECODED_MIN &&
+                free_bytes<planned+2*pair+CARTO_MAP_HEADROOM)
+            carto_last_budget.decoded=CARTO_CELLS_DECODED_MIN;
+    }
     size_t capacity=carto_last_budget.cold;
     printf("carto budget free=%zu reserve=%u guard=%u cold=%zu decoded=%zu cache=%zu idle=%zu overhead=%zu\n",
            free_bytes,CARTO_PSRAM_RESERVE,256u*1024u,capacity,carto_last_budget.decoded,
            carto_last_budget.cache,carto_last_budget.idle,overhead);
-    render_state *s=heap_caps_calloc(1,sizeof(*s),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    render_state *s=placed.state?memset(placed.state,0,sizeof(*s)):heap_caps_calloc(1,sizeof(*s),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if (!s) { carto_failure("state allocation",cols,rows,z); return NULL; }
     (void)external; /* Both console options now use split storage. */
     s->cols=cols; s->rows=rows; s->z=z; s->labels=1;
@@ -97,9 +140,20 @@ static render_state *create(int cols,int rows,unsigned z,bool external,bool tile
        6 MiB largest block, cold took the 6 MiB block and decoded never fit
        again. Decoded steps down until it fits; cold then takes what is left. */
     const char *step="decoded allocation";
+    if(placed.state) {
+        s->decoded_memory=placed.decoded;s->memory=placed.cold;s->hot_memory=placed.hot;s->cells=placed.cells;
+        goto have_all;
+    }
     size_t decoded=carto_last_budget.decoded;
-    const size_t decoded_min=carto_lean?512u*1024u:map.cellset?CARTO_CELLS_DECODED_MIN:decoded;
-    while(!(s->decoded_memory=heap_caps_aligned_alloc(16,decoded,caps)) && decoded>decoded_min)
+    const size_t decoded_min=carto_lean?CARTO_LEAN_DECODED_MIN:map.cellset?CARTO_CELLS_DECODED_MIN:decoded;
+    if(reuse && reuse->data) {
+        if(reuse->size==decoded) {
+            s->decoded=*reuse;
+            s->decoded_memory=reuse->data;
+        } else heap_caps_free(reuse->data);
+        reuse->data=NULL;
+    }
+    while(!s->decoded_memory && !(s->decoded_memory=ls_mem_plain(heap_caps_aligned_alloc(16,decoded,caps))) && decoded>decoded_min)
         decoded=decoded>2u*decoded_min?decoded-decoded_min:decoded_min;
     if(!s->decoded_memory) goto fail;
     carto_last_budget.decoded=decoded;
@@ -108,35 +162,36 @@ static render_state *create(int cols,int rows,unsigned z,bool external,bool tile
     if(capacity>left) capacity=left;
     carto_last_budget.cold=capacity;
     step="cold allocation";
-    if(capacity<(carto_lean?CARTO_LEAN_COLD_MIN:2u*CARTO_MIB) || !(s->memory=heap_caps_aligned_alloc(16,capacity,caps))) goto fail;
+    if(capacity<(carto_lean?CARTO_LEAN_COLD_MIN:2u*CARTO_MIB) || !(s->memory=ls_mem_plain(heap_caps_aligned_alloc(16,capacity,caps)))) goto fail;
     /* Internal RAM is the DMA pool BLE, Wi-Fi and the SPI radios share; the
        hot arena only goes there while that pool keeps its headroom. */
     if(!v7 && heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)>hot_bytes+CARTO_INTERNAL_KEEP)
-        s->hot_memory=heap_caps_aligned_alloc(16,hot_bytes,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
-    if(!s->hot_memory) s->hot_memory=heap_caps_aligned_alloc(16,hot_bytes,caps);
-    s->cells=heap_caps_aligned_alloc(16,(size_t)cols*rows*sizeof(cc_cell),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s->hot_memory=ls_mem_plain(heap_caps_aligned_alloc(16,hot_bytes,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    if(!s->hot_memory) s->hot_memory=ls_mem_plain(heap_caps_aligned_alloc(16,hot_bytes,caps));
+    s->cells=ls_mem_plain(heap_caps_aligned_alloc(16,(size_t)cols*rows*sizeof(cc_cell),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     step="hot allocation (internal and PSRAM)";
     if(!s->hot_memory) goto fail;
     step="cell allocation";if(!s->cells) goto fail;
+have_all:
     s->map=map;
     cc_arena_init(&s->arena,s->memory,capacity);
     cc_arena_init(&s->hot_arena,s->hot_memory,hot_bytes);
     step="renderer"; if (!cc_renderer_init_split(&s->renderer,&s->hot_arena,&s->arena,cols,rows,s->cells)) goto fail;
     printf("carto arenas hot=%s used=%zu capacity=%zu cold=PSRAM capacity=%zu output-row=%zu saved-frame=PSRAM\n",
            esp_ptr_internal(s->hot_memory)?"internal":"PSRAM fallback",s->hot_arena.used,hot_bytes,capacity,(size_t)cols*sizeof(cc_cell));
-    step="decoded"; if (!cc_decoded_cache_init(&s->decoded,s->decoded_memory,carto_last_budget.decoded)) goto fail;
+    step="decoded"; if (!s->decoded.data && !cc_decoded_cache_init(&s->decoded,s->decoded_memory,carto_last_budget.decoded)) goto fail;
     s->renderer.decoded_cache=&s->decoded; s->renderer.colors16=1;
     s->renderer.terrain_strength=saved.terrain_on?saved.terrain_strength:0;
     /* The raster cache retains borrowed tile scenes; a callback's staging
        is ephemeral. Streaming uses the source-aware renderer/decoded cache. */
     if (tilecache && !s->map.source && carto_last_budget.cache) {
-        s->cell_memory=heap_caps_aligned_alloc(16,CELL_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s->cell_memory=ls_mem_plain(heap_caps_aligned_alloc(16,CELL_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         step="cellcache"; if (!s->cell_memory || !cc_cell_cache_init(&s->tiles,s->cell_memory,CELL_BYTES)) goto fail;
         s->tiles.terrain_strength=s->renderer.terrain_strength; s->tiles.colors16=1; s->tiles.decoded_cache=&s->decoded; s->tiles.deferred=1;
     }
     if(carto_last_budget.idle) {
         size_t idle_bytes=carto_last_budget.idle;
-        s->idle_memory=heap_caps_malloc(idle_bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s->idle_memory=ls_mem_plain(heap_caps_malloc(idle_bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
         step="idle scratch"; if(!s->idle_memory) goto fail;
         cc_arena_init(&s->idle_arena,s->idle_memory,idle_bytes);
     }
@@ -234,6 +289,9 @@ static int render_frame(render_state *s,cc_mode mode,cc_edges edges,int64_t left
     }
 #endif
     s->coarse=0;
+#ifdef LS_CARTOCORE_HOST
+    const clock_t began=clock();
+#endif
     int ok=cc_render(&s->renderer,&s->map,s->z,left,top,mode,s->labels,out);
     if(ok && s->renderer.scene.degraded) {
         /* Some tiles did not fit the arena and came from a coarser zoom; the
@@ -273,7 +331,7 @@ static int render_frame(render_state *s,cc_mode mode,cc_edges edges,int64_t left
     s->arena.size=original_size;
 #endif
 #ifdef LS_CARTOCORE_HOST
-    if(getenv("LSSIM_CARTO_COLD")) printf("carto host: render z%u ok=%d coarse=%d degraded=%zu arena peak=%zu size=%zu decoded peak=%zu\n",s->z,ok,s->coarse,ok && !s->coarse?s->renderer.scene.degraded:0,s->arena.peak,s->arena.size,s->decoded.peak);
+    if(getenv("LSSIM_CARTO_COLD")) printf("carto host: render z%u ok=%d coarse=%d degraded=%zu arena peak=%zu size=%zu decoded peak=%zu ms=%lld\n",s->z,ok,s->coarse,ok && !s->coarse?s->renderer.scene.degraded:0,s->arena.peak,s->arena.size,s->decoded.peak,(long long)(clock()-began)*1000/CLOCKS_PER_SEC);
 #endif
     carto_hw_sample(s);
     /* Failure is transactional: invalidate scratch, keep the published frame.

@@ -64,7 +64,7 @@ LS_CASE(repeats_merge_inside_their_window_only)
     /* One aircraft heard for ten minutes in 30 s steps: one row. */
     for (int s = 0; s < 600; s += 30) {
         ls_decoded_t d = ev(LS_DECODED_ADSB, 1000 + s, 0xA1B2C3, s < 60 ? "" : "UAL442", "");
-        if (s == 300) { d.has_pos = true; d.lat = 43.2; d.lon = -71.5; }
+        if (s == 300) { d.has_pos = true; d.lat = 28.2955; d.lon = -81.2583; }
         ls_tm_tl_add(tl, &d, NULL, NULL);
     }
     LS_EQ_UINT(tl->n, 1);

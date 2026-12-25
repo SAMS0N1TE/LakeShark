@@ -7,11 +7,12 @@
    (wd_feed.h), notes what it heard here, appends WiGLE rows to the live log
    and writes the exports. The screen reads the same state under wd_lock().
 
-   The CSV is WigleWifi-1.4: one row the first time a network is heard with a
-   position and a clock, again when it is 6 dB stronger than its last row, and
-   again 50 m on from where that row was. Wi-Fi and Bluetooth only: WiGLE has
-   no row for an LTE cell known by EARFCN and PCI alone, nor for a drone; those
-   go into the GPX as waypoints beside the track. */
+   The CSV is WigleWifi-1.6 (1.4 before: the readers take both): one row the
+   first time a network is heard with a position and a clock, again when it is
+   6 dB stronger than its last row, and again 50 m on from where that row was.
+   Wi-Fi, Bluetooth, and LTE cells whose operator, area and number are known:
+   WiGLE has no row for one known by EARFCN and PCI alone, nor for a drone.
+   Every cell and drone is a waypoint in the GPX, beside the track. */
 #ifndef WD_CORE_H
 #define WD_CORE_H
 
@@ -56,12 +57,16 @@ enum {
     WD_AUTH_WPA3, WD_AUTH_WPA2_WPA3, WD_AUTH_OWE, WD_AUTH_WAPI, WD_AUTH_WPA3_EAP, WD_AUTH_UNKNOWN
 };
 /* ...and the five classes the counters show. */
+/* The tags that make a find a target (what HUNT lists), not just a note. */
+#define WD_HIT_TAGS ((uint16_t)~(WD_T_REGULAR | WD_T_NEWHERE))
 enum { WD_SEC_OPEN, WD_SEC_WEP, WD_SEC_WPA, WD_SEC_WPA2, WD_SEC_WPA3, WD_SECS };
 
 #define WD_CAP      4096        /* devices held; the least recently heard leaves a full table */
 #define WD_TRAIL    8192        /* track points; a full track keeps every other one */
 #define WD_DROPS    48          /* the newest finds, for LIVE's rain */
 #define WD_ROWS_BUF 16384       /* CSV text between worker passes */
+#define WD_ROAD     64          /* pieces of road LIVE's picture holds, */
+#define WD_ROAD_M   80.4672f    /* each a twentieth of a mile */
 
 typedef struct {
     bool fix;                   /* a position from the last few seconds */
@@ -94,6 +99,11 @@ typedef struct {
     int16_t mfg0, svc0;
     uint16_t appearance;
     uint8_t ble_type;           /* Bluetooth address type + 1 (1 public, 2 random...); 0 not known */
+    /* An LTE cell: what its broadcast says it is, mcc 0 not read.
+       addr: which of several masts [0], EARFCN [1..3], PCI [4..5]. */
+    uint8_t mnc_digits;
+    uint16_t mcc, mnc, tac;
+    uint32_t cell_id, earfcn;   /* earfcn: in the band it named, 0 the address's */
 } wd_obs_t;
 
 #define WD_F_PLACED 1           /* lat/lon hold where it was strongest */
@@ -117,6 +127,9 @@ typedef struct {
        in wd_obs_t. */
     uint8_t ad_have, ble_type;  /* ble_type as in wd_obs_t */
     uint16_t company, uuid16, appearance;
+    uint8_t mnc_digits;         /* an LTE cell, as in wd_obs_t */
+    uint16_t mcc, mnc, tac;
+    uint32_t cell_id, earfcn;
 } wd_dev_t;
 
 typedef struct { double lat, lon; float x, z, alt, speed; uint32_t ms; } wd_pt_t;
@@ -160,6 +173,9 @@ typedef struct {
     uint16_t sec_new[60];       /* new devices in each of the last 60 seconds */
     uint16_t min_new[30];       /* ...and in each of the last 30 minutes */
     uint32_t min_stamp[30];
+    uint32_t road_at;           /* the piece of road the board is on; piece k is in slot k % WD_ROAD */
+    uint8_t road[WD_ROAD][WD_KINDS];    /* new finds on each piece, */
+    uint16_t road_tags[WD_ROAD];        /* and what the targets among them are */
     long utc_base;              /* utc - ms/1000, 0 until a clock was seen */
     char stamp[24];             /* the session's file name stem */
     char csv[128], gpx[128];    /* the files written, "" none */
@@ -185,6 +201,10 @@ const wd_drop_t *wd_drop_at(int i);
 /* New devices in the last minute, and in minute `ago` (0 this one). */
 unsigned wd_new_last_minute(uint32_t now_ms);
 unsigned wd_new_in_minute(uint32_t now_ms, int ago);
+/* How loud device i was along the road, for lap_spot ({ east, north, dBm }): a level for about every 8 m it was heard on, then the places
+   between where it was not (NAN; live Wi-Fi and Bluetooth only). East and north of the drive's start. Returns how many;
+   *heard: how many with a level. -1: a kind that is not kept (a cell's mast is miles off, aircraft fly). */
+int  wd_heard(int i, float (*out)[3], int most, int *heard);
 /* The class of a Wi-Fi security, and its WiGLE capability string. */
 int  wd_sec_class(unsigned auth);
 const char *wd_auth_name(unsigned auth);
@@ -201,6 +221,11 @@ void wd_view_origin(double lat, double lon);
 const char *wd_kind_name(int kind);
 const char *wd_kind_short(int kind);
 const char *wd_kind_tag(int kind);
+/* A cell's channel and sector from its address. */
+uint32_t wd_cell_earfcn(const uint8_t addr[6]);
+unsigned wd_cell_pci(const uint8_t addr[6]);
+/* An address as shown: a MAC, or a cell's "5120 PCI 235". */
+char *wd_addr_text(char *out, size_t cap, int kind, const uint8_t addr[6]);
 /* The highest-priority WD_T_* bit's word ("ALPR", "BODYCAM", ...), "" none. */
 const char *wd_tag_word(uint16_t tags);
 

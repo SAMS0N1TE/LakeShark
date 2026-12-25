@@ -1,3 +1,4 @@
+#include "ls_mem_plain.h"
 #include "ls_nodes.h"
 
 #include <ctype.h>
@@ -58,7 +59,9 @@ _Static_assert(sizeof(ls_node_t) == 104, "ls_node_t is the card format");
 #define HEARD_NOW_S 60u
 
 static EXT_RAM_BSS_ATTR ls_node_t s_nodes[LS_NODES_MAX];
+LS_PLAIN_STATIC(s_nodes);
 static EXT_RAM_BSS_ATTR ls_node_t s_stage[LS_NODES_MAX];
+LS_PLAIN_STATIC(s_stage);
 static EXT_RAM_BSS_ATTR uint16_t s_idx[LS_NODES_MAX];
 static int s_n;
 static uint32_t s_seq, s_rev;

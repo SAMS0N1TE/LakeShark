@@ -15,7 +15,8 @@ card = work / 'build' / 'lssim_sdcard' / 'freqs'
 
 
 def run(name, script, grid='160x48'):
-    env = dict(os.environ, LSSIM_GRID=grid, LSSIM_FREQS_FROM=str(banks))
+    env = dict(os.environ, LSSIM_GRID=grid, LSSIM_FREQS_FROM=str(banks),
+               LSSIM_FREQS_DIR='build/lssim_sdcard/freqs')
     result = subprocess.run([str(sim), 'desk', '-x', script, '-d', '-o', str(work / (name + '.bmp'))],
                             capture_output=True, text=True, check=True, cwd=work, env=env)
     (work / (name + '.txt')).write_text(result.stdout, encoding='utf-8')

@@ -63,6 +63,10 @@ static void clipped_strokes(cc_planes *p,const cc_scene *scene,int dx,int dy) {
     int w=p->cols*2,h=p->rows*4;
     for(unsigned pr=0;pr<16;pr++)for(const cc_feature *f=scene->first[pr];f;f=f->next) {
         if(!f->style.line || f->type==1)continue;
+        /* A complete feature inside this view cannot touch a clipped edge.
+           Packed paths can stay packed on this common pan path. */
+        if(f->bounds_valid && f->bounds_min.x>=0 && f->bounds_min.y>=0 &&
+           f->bounds_max.x<w && f->bounds_max.y<h)continue;
         for(size_t k=0;k<f->count;k++) {
             const cc_path *path=&f->paths[k];
             for(size_t j=0;j<path->count;j++) {
@@ -80,6 +84,16 @@ static void clipped_strokes(cc_planes *p,const cc_scene *scene,int dx,int dy) {
             }
         }
     }
+}
+/* A picture's scene has only what its dots and its caller's names need; cells
+   label the rest too, so the two never share one. */
+static int take_scene(cc_renderer *r,const cc_ctile *map,unsigned z,int64_t left,int64_t top,int show) {
+    if(r->scene_ready && r->scene_show==show && r->map==map && r->z==z && r->left==left && r->top==top) return 1;
+    r->scene_ready=0; r->arena->used=r->mark;
+    cc_ctile seen=*map; seen.show=(uint8_t)show;
+    if(!cc_ctile_scene_cached(&seen,z,left,top,r->planes.cols,r->planes.rows,r->arena,&r->scene,r->decoded_cache)) return 0;
+    r->scene_ready=1; r->scene_show=show;
+    return 1;
 }
 int cc_render(cc_renderer *r,const cc_ctile *map,unsigned z,int64_t left,int64_t top,
               cc_mode mode,int labels,cc_cell *cells) {
@@ -105,11 +119,7 @@ int cc_render(cc_renderer *r,const cc_ctile *map,unsigned z,int64_t left,int64_t
         int keep_y0=r->planes.keep_y0,keep_y1=r->planes.keep_y1;
         r->planes.reuse_fill=0;
         r->valid=0;
-        if(!r->scene_ready || r->map!=map || r->z!=z || r->left!=left || r->top!=top) {
-            r->scene_ready=0; r->arena->used=r->mark;
-            if(!cc_ctile_scene_cached(map,z,left,top,r->planes.cols,r->planes.rows,r->arena,&r->scene,r->decoded_cache)) return 0;
-            r->scene_ready=1;
-        }
+        if(!take_scene(r,map,z,left,top,cells?0:(int)z)) return 0;
         r->planes.colors16=r->active_colors16=r->colors16; r->planes.edges_mode=edges; r->active_edges=edges;
         r->planes.terrain_strength=r->active_terrain_strength=r->terrain_strength;
         {
@@ -132,6 +142,8 @@ int cc_render(cc_renderer *r,const cc_ctile *map,unsigned z,int64_t left,int64_t
         return 1;
     }
     if(changed || !r->encoded || r->mode!=mode || r->labels!=labels) {
+        /* The dots stand, but a picture drew them last. */
+        if(labels && !take_scene(r,map,z,left,top,0)) { r->valid=0; return 0; }
         uint64_t stamp=cc_profiling?cc_ticks():0;
         encode_frame(r,mode);
         if(cc_profiling) { cc_profiling->ticks[CC_ENCODE]+=cc_ticks()-stamp; stamp=cc_ticks(); }

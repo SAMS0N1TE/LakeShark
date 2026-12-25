@@ -13,14 +13,14 @@ In the CartoCore checkout, with `C:/mingw64/bin` on PATH:
 ```powershell
 cmake -G Ninja -S . -B build
 cmake --build build
-./build/cartocore.exe build --pbf data/new-hampshire-latest.osm.pbf --bbox '-71.672,43.432,-71.622,43.458' --zmin 13 --zmax 15 --profile fast --out data/franklin_mini.ctile
+./build/cartocore.exe build --pbf STATE.osm.pbf --bbox 'WEST,SOUTH,EAST,NORTH' --zmin 13 --zmax 15 --profile fast --out data/sample_mini.ctile
 ```
 
 Fast produced 915,302 bytes, but the linked firmware exceeded the unchanged
 4,718,592-byte OTA slot. Rebuilding with `--profile compact` produced 356,054
-bytes. The final `data/franklin_mini.ctile` in both repositories is that compact
-map, SHA256 `f848335dc4bd346ff46128f8ee930eee3b33151ab251c7b9795a27d6014a97a4`.
-The firmware embeds it as flash rodata; it needs no SD card.
+bytes. Since 2026-12-24 `data/sample_mini.ctile` is a different piece: New Rochelle
+and the Sound, z13 and z14, cut out of the public New York cells and packed the same
+way (CT5 in CTZ, 584,147 bytes). Firmware images no longer hold it.
 
 From this firmware worktree:
 
@@ -113,7 +113,7 @@ conversion header to create CartoCore records for the real TUI blitter:
 
 ```powershell
 gcc -O2 -Wall -Wextra -I "$env:CARTOCORE_DIR/include" -I components/apps/tui bench/tools/carto_record.c components/apps/tui/ls_theme.c "$env:CARTOCORE_DIR/build/libcartocore.a" -o bench/build/carto_record.exe
-./bench/build/carto_record.exe data/franklin_mini.ctile bench/build/carto-portrait.lsrec 52 70 0 14
+./bench/build/carto_record.exe data/sample_mini.ctile bench/build/carto-portrait.lsrec 52 70 0 14
 ./bench/build/lssim.exe play bench/build/carto-portrait.lsrec bench/build/carto-portrait.rgb
 ```
 
@@ -189,7 +189,7 @@ need hardware measurement. No commits, public pushes, Forge or delegation.
 
 MAP STYLE now retains five fills in the existing settings word: the three
 libcarto fills, CartoCore smooth (quadrant/smooth) and CartoCore braille (smooth).
-CartoCore uses the selected CTILE, falling back to embedded Franklin if its saved
+CartoCore uses the selected CTILE, falling back to the embedded piece if its saved
 SD file is missing. Source selection and view are a versioned NVS blob. Hiding
 or leaving releases the source without changing that selection. An explicit
 embedded selection clears it. Verified downloads blocked by an open SD source
@@ -233,8 +233,8 @@ landscape renders include both fills, pan, zoom, touch and GPX/RS41 fixtures.
 
 `verify.ps1 -Level host` remains blocked by existing board-identity rules and
 regression-tooling errors (speech-level wiring and historical missing document
-references). Its release incident list is also unresolved. The large Central
-NH fixture was absent; SD streaming used real terrain-enabled Franklin compact.
+references). Its release incident list is also unresolved. The large state
+fixture was absent; SD streaming used a real terrain-enabled town map.
 No firmware build, hardware/serial execution, flashing, audio exercise or remote
 git operation was performed. Physical panel output, SD/FAT power-loss behavior,
 NVS persistence on the P4, actual audio and device timings remain unverified.
@@ -356,7 +356,7 @@ Two fixed 64-entry label snapshots add 16.75 KiB PSRAM; only counters use intern
 RAM. No TUI file operations or new task stack. The label-copy API joins the
 mandatory stack/call-graph guard (10 roots, 192-byte maximum host frame).
 
-The overlay regression renders 43.45,-71.65 at z12 and z13, both fills and
+The overlay regression renders 40.9105,-73.7594 at z12 and z13, both fills and
 orientations, with rings, live markers, and a separate HOME/GPS-wait case.
 All 16 overlay-labels-*.png images were inspected: complete river/place names,
 solid plates, visible rings/HOME/GPS and no label holes. The final-cell audit
@@ -424,18 +424,18 @@ Night uses its strongest existing warm ink (FCEF) in that slot to keep its red
 palette. The contrast suite includes a map-label row plus a >=7:1 and warm-hue
 check across every palette. The label adapter test covers all six classes in
 normal/Daylight modes, with shapes unchanged. Inspected `labels-*-z12.png` and
-`labels-*-z14.png` show the requested 43.45,-71.65 view in both fills and both
+`labels-*-z14.png` show the requested 40.9105,-73.7594 view in both fills and both
 orientations; `labels-yellow-*.png` are comparison sheets.
 
 
 ### Firmware without an embedded map
 
-The firmware no longer links `data/franklin_mini.ctile`. MAP and `carto show`
+The firmware no longer links `data/sample_mini.ctile`. MAP and `carto show`
 select the saved SD source, an installed cellset, or a suitable SD `.ctile`.
 With none available, MAP shows "No map installed" and directs the user to
 TILES > SEARCH; console show reports the same guidance. An unavailable saved
 map can fall back to another installed source. `carto bench` uses an already
-open source or `/sdcard/maps/franklin_mini.ctile`, and reports a missing fixture
+open source or `/sdcard/maps/sample_mini.ctile`, and reports a missing fixture
 without allocating render arenas. The former `carto open embedded` alias now
 opens that SD path. Host fixtures remain embedded only in lssim.
 

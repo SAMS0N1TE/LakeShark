@@ -20,7 +20,7 @@ collar on MAP. Receive only. Protocol from garmin-atemos by spicemank (MIT, comm
 
 | Receiver | 169.4 MHz | Used here |
 | --- | --- | --- |
-| LR2021 | Inside its datasheet sub-GHz range, 150 to 960 MHz (`ls_lap_radio_hw.c`); the measured reach starts at 104 MHz | Yes: its GFSK packet engine |
+| LR2021 | Inside its datasheet sub-GHz range, 150 to 960 MHz (`ls_lap_radio_hw.c`); the measured reach starts at 84 MHz | Yes: its GFSK packet engine |
 | SX1262 | Inside its datasheet range, 150 to 960 MHz | The same session, without the LR20xx pulse shape. Never tried |
 | RTL-SDR | R820T tunes 24 to 1766 MHz; one 250 kS/s capture covers all five channels | No. It needs an I/Q demodulator on the P4 (upstream `receiver.py`), and the T-Display image has about 1 KB free |
 

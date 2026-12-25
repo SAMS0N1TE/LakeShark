@@ -1,5 +1,6 @@
 """SET: quality-of-life checks (lssim)."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -23,24 +24,33 @@ def has(g, *words):
         assert any(w in r for r in rows), (w, g)
 
 
-# A narrow card names the setting a bare value belongs to.
-has(grid("root"), "Voice off", "Boot sound chirp", "LoRa radio onboard", "Theme Terminal Bay")
-has(grid("root-land", "-l"), "Voice off", "Dim after 60 s",
-    "theme, dim, lock")
-print("PASS the cards name their values; DISPLAY's line is whole")
+# Every group shows every setting it holds, by name, with its value.
+has(grid("root"), "Voice off", "Boot sound chirp", "LoRa radio onboard", "Theme Terminal Bay", "Bug report send")
+# SCROLL is there on a board with the slides, and in a simulator built with them.
+slides = "SCROLL" in grid("root")
+if slides:
+    has(grid("root"), "Glide quick")
+has(grid("root-land", "-l"), "Voice off", "Dim after 60 s", "Units", "Watch keeps all")
+square = grid("root-square", "--corep4x")
+# A square face shows the groups as pictures; what a group holds is one tap in (below).
+has(square, "DISPLAY", "SOUND", "POWER", "RADIO", "NETWORK", "SYSTEM", "FIND", *(["SCROLL"] if slides else []))
+for g in (square, grid("root-land2", "-l")):
+    assert not re.search(r"[a-z]\.\.", g), g
+print("PASS the cards name their values and cut none")
 
-# Panel lines wrap rather than being cut at the panel's edge.
-for land, disp, power, radio in (([], "10:30", "10:45", "38:45"), (["-l"], "60:6", "60:14", "95:14")):
-    has(grid("display", *land, "-x", disp), "default")
-    g = grid("power", *land, "-x", power)
-    has(g, "rate", "from the gauge")
-    has(grid("watch", *land, "-x", power + ",@left"), "job", "dark keeps EVERYTHING")
-    has(grid("radio", *land, "-x", radio), "Front ends and the radios:", "RADIOS > OPTIONS")
-print("PASS DISPLAY, POWER and RADIO panels read whole")
+# FIND: letters typed anywhere leave the settings that answer to them.
+has(grid("find", "-k", "vol"), "Volume")
+has(grid("find-clock", "-k", "clock"), "Clock")
+has(grid("find-sq", "--corep4x", "-k", "dim"), "Auto dim")
+print("PASS typing finds a setting in every shape")
 
-# The large font's list: lines stop before the arrow, words values are whole.
-g = grid("big", "-F", "2")
-assert "di>" not in g and "theme, d >" in g, g
-has(grid("big-display", "-F", "2", "-x", "10:14"), "Theme Terminal Bay")
-has(grid("big-power", "-F", "2", "-x", "10:16"), "Keyboard dim with screen")
+# A page draws its answers as keys, and every page is reachable by touch.
+D = ["-K", "down,down,down,down,down,enter"]
+for shape in ([], ["-l"], ["--corep4x"]):
+    # the square has no BACK key: a pull from the left edge is the way out there
+    has(grid("display", *shape, *D), "15 s", "4 min", "Theme", *([] if "--corep4x" in shape else ["BACK"]))
+print("PASS DISPLAY shows its answers as keys")
+
+# The large font's list keeps its words whole.
+has(grid("big-display", "-F", "2", *D), "Theme", "Terminal Bay")
 print("PASS the large-font list keeps its words whole")

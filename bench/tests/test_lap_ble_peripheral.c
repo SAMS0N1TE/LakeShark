@@ -81,6 +81,38 @@ static void db(void) {
     a[3].flags = LAP_GATTS_READ | LAP_GATTS_AUTHENTICATE;
 }
 #endif
+#if !defined(LS_LAP_PERIPH_DISABLED)
+/* Reads a gamepad's report map as a computer does: where the buttons, the cross and the axes lie. */
+typedef struct { int bits, buttons, hat, hat_min, hat_max, axes, axis_at; bool hat_null; } lap_pad_t;
+static bool pad_of(int kind, lap_pad_t *o) {
+    uint8_t m[128];
+    int n = lap_hid_device_report_map(kind, m, sizeof(m)), page = 0, lo = 0, hi = 0, size = 0, count = 0, usage = 0, depth = 0;
+    *o = (lap_pad_t){.hat = -1, .axis_at = -1};
+    for (int i = 0; i < n;) {
+        const int tag = m[i] & 0xfc, len = (m[i] & 3) == 3 ? 4 : m[i] & 3, v = len == 1 ? m[i + 1] : len == 2 ? m[i + 1] | m[i + 2] << 8 : 0;
+        i += 1 + len;
+        switch (tag) {
+        case 0x04: page = v; break;
+        case 0x14: lo = (int8_t)v; break;
+        case 0x24: hi = v; break;
+        case 0x74: size = v; break;
+        case 0x94: count = v; break;
+        case 0x08: if (depth) usage = v; break;
+        case 0xa0: depth++; break;
+        case 0xc0: depth--; break;
+        case 0x80:
+            if (page == 9) o->buttons = count;
+            else if (usage == 0x39) { o->hat = o->bits; o->hat_min = lo; o->hat_max = hi; o->hat_null = v & 0x40; }
+            else { o->axes = count; o->axis_at = o->bits; }
+            o->bits += size * count;
+            break;
+        default: break;
+        }
+        if (i > n) return false;
+    }
+    return n > 0 && depth == 0;
+}
+#endif
 int main(void) {
     lap_ble_advert_config_t adv = {.size = sizeof(adv),
                                    .version = 1,
@@ -232,7 +264,7 @@ int main(void) {
     grants = LAP_CAP_RADIO_TX;
     CHECK(lap_hid_device_open(3, "test") == LAP_IO_EACCES);
     grants |= LAP_CAP_HID_DEVICE;
-    for (int kind = 1; kind <= 3; kind++) {
+    for (int kind = 1; kind <= 4; kind++) {
         CHECK(lap_hid_device_report_map(kind, data, 1) == LAP_IO_ELIMIT);
         CHECK(lap_hid_device_report_map(kind, data, 128) > 40);
         h = lap_hid_device_open(kind, "LakeShark");
@@ -256,7 +288,13 @@ int main(void) {
         tick();
         CHECK(!ls_lap_peripheral_reserved());
     }
-    CHECK(lap_hid_device_report_map(4, data, 128) == LAP_IO_EINVAL);
+    CHECK(lap_hid_device_report_map(5, data, 128) == LAP_IO_EINVAL);
+    {   /* both gamepads: the same six bytes; the old one keeps 16 buttons and has no cross */
+        lap_pad_t plain, hat;
+        CHECK(pad_of(LAP_HID_GAMEPAD, &plain) && plain.bits == 48 && plain.buttons == 16 && plain.hat < 0 && plain.axes == 4 && plain.axis_at == 16);
+        CHECK(pad_of(LAP_HID_GAMEPAD_HAT, &hat) && hat.bits == 48 && hat.buttons == 12 && hat.hat == 12 && hat.axes == 4 && hat.axis_at == 16);
+        CHECK(hat.hat_min == 1 && hat.hat_max == 8 && hat.hat_null);
+    }
     ls_lap_peripheral_script("peripherror=-105");
     adv.server = 0;
     adv.connectable = 0;

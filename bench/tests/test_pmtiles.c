@@ -15,11 +15,11 @@
 #include <string.h>
 
 #ifndef PMTILES_FIXTURE
-#define PMTILES_FIXTURE "fixtures/carto/franklin_z12.pmtiles"
+#define PMTILES_FIXTURE "fixtures/carto/sample_z12.pmtiles"
 #endif
 
-#define LAT 43.4445
-#define LON (-71.6473)
+#define LAT 40.9047
+#define LON (-73.7567)
 
 static PmTiles *g_pm;
 

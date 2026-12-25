@@ -432,7 +432,7 @@ for name, app, grid in [('map', 'map', '160x45'), ('waterfall', 'fm', '160x45'),
         env.update(LSSIM_FM_LR='1', LSSIM_LR_IQ='1')
     command = [str(root / 'bench/build/lssim.exe'), app, '-F', '4', '-f', '8', '-o', str(dest / 'glass.bmp')]
     if app == 'map':
-        command += ['-m', str(root / 'bench/fixtures/carto/franklin_z12.pmtiles')]
+        command += ['-m', str(root / 'bench/fixtures/carto/sample_z12.pmtiles')]
     else:
         command += ['-k', '3']
     subprocess.run(command, env=env, cwd=root, check=True, capture_output=True)

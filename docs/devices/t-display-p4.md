@@ -74,21 +74,21 @@ Add an RTL-SDR Blog/Nooelec V3/V4 or a HackRF One (experimental) on USB, the MIX
 <img src="../screenshots/tdp4/motion/dice3d-roll-20261205.gif" width="32%" alt="DICE 3D rolling" />
 <img src="../screenshots/tdp4/home-20261025.png" width="32%" alt="HOME" />
 <img src="../screenshots/tdp4/motion/music-scan-20261014.gif" width="32%" alt="MUSIC analyzer and waterfall" />
-<img src="../screenshots/tdp4/motion/adsb.gif" width="32%" alt="ADS-B" />
-<img src="../screenshots/tdp4/motion/p25-call-20261022.gif" width="32%" alt="P25 decoding a call" />
+<img src="../screenshots/tdp4/motion/adsb-20261224.gif" width="32%" alt="ADS-B" />
+<img src="../screenshots/tdp4/motion/p25-call-20261224.gif" width="32%" alt="P25 decoding a call" />
 <img src="../screenshots/tdp4/motion/music-waterfall-smooth-20261022.gif" width="32%" alt="MUSIC waterfall drawing a picture hidden in a WAV" />
 <img src="../screenshots/tdp4/motion/boot-splash-20261022.gif" width="32%" alt="Boot globe and progress line" />
 <img src="../screenshots/tdp4/motion/update.gif" width="32%" alt="UPDATE over WiFi" />
-<img src="../screenshots/tdp4/motion/map.gif" width="32%" alt="MAP following an aircraft" />
+<img src="../screenshots/tdp4/motion/map-20261224.gif" width="32%" alt="MAP following an aircraft" />
 <img src="../screenshots/tdp4/motion/compass.gif" width="32%" alt="COMPASS FIND" />
 <img src="../screenshots/tdp4/motion/falls-chip-20261103.gif" width="32%" alt="FALLS on the LR2021, computed on the chip" />
 <img src="../screenshots/tdp4/motion/subghz_scan2.gif" width="32%" alt="SUB-GHZ scan" />
 <img src="../screenshots/tdp4/motion/subghz-lr2021-hackrf-ook-decode-20261014.gif" width="32%" alt="SUB-GHZ decoding a Flipper" />
 <img src="../screenshots/tdp4/motion/fm-pager-20261025.gif" width="32%" alt="FM on a busy VHF channel" />
 <img src="../screenshots/tdp4/motion/music-bands-20261022.gif" width="32%" alt="MUSIC 2/3 octave bands" />
-<img src="../screenshots/tdp4/motion/mesh-notice.gif" width="32%" alt="Mesh message notices" />
+<img src="../screenshots/tdp4/motion/mesh-notice-20261224.gif" width="32%" alt="Mesh message notices" />
 <img src="../screenshots/tdp4/gallery-20261007/experiments-port.png" width="32%" alt="EXPERIMENTS" />
-<img src="../screenshots/tdp4/motion/night-theme.gif" width="32%" alt="Night theme" />
+<img src="../screenshots/tdp4/motion/night-theme-20261224.gif" width="32%" alt="Night theme" />
 <img src="../screenshots/tdp4/files-to-music-20261022.png" width="32%" alt="FILES sending a P25 call to MUSIC" />
 </p>
 

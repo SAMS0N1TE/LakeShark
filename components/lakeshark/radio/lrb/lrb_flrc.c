@@ -17,6 +17,7 @@
    sets it, -9 dBm, then FIFO write + SetTx a packet) and A receives through
    its own FLRC session. B's TX does not pass through ls_tx_protect; it is a
    -9 dBm ISM-band bench tool that stops after `count` packets. */
+#include "../../core/ls_mem_plain.h"
 #include "lrb.h"
 
 #include <math.h>
@@ -569,7 +570,7 @@ int lrb_flrc_command(int argc, char **argv)
     memset(&s_f, 0, sizeof(s_f));
     s_f.ts = s_ts;
     if (s_ts) {
-        float *m = heap_caps_malloc(5u * count * sizeof(float), MALLOC_CAP_SPIRAM);
+        float *m = ls_mem_plain(heap_caps_malloc(5u * count * sizeof(float), MALLOC_CAP_SPIRAM));
         if (!m) { printf("lrb flrc: no memory for timestamps\n"); return 1; }
         for (int k = 0; k < 5; k++) s_f.ts_d[k] = m + (size_t)k * count;
     }
@@ -747,7 +748,7 @@ int lrb_tdoa_command(int argc, char **argv)
     for (int s = 0; s < 3; s++)
         if (lr20xx_write(0x0216, &SRC[s], 1) != ESP_OK) { printf("lrb tdoa: A timestamp setup refused\n"); break; }
     enum { MAXP = 512 };
-    float *d = heap_caps_malloc(3u * MAXP * sizeof(float), MALLOC_CAP_SPIRAM);
+    float *d = ls_mem_plain(heap_caps_malloc(3u * MAXP * sizeof(float), MALLOC_CAP_SPIRAM));
     if (!d) { printf("lrb tdoa: no memory\n"); (void)lrb_configure(&saved); return 1; }
     unsigned n = 0, pk = 0, stale = 0, a_pk = 0;
     static uint8_t abuf[256];

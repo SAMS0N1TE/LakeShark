@@ -349,7 +349,7 @@ float ls_rfs_floor_update(ls_rfs_floor_t *f, int ch, float level)
 
 /* -------------------------------------------------------------- the grid -- */
 
-#define M_PER_DEG_LAT 111132.0
+
 
 const char *ls_rfs_metric_name(int m)
 {
@@ -372,7 +372,7 @@ static void origin(ls_rfs_grid_t *g, double lat, double lon)
 {
     if (g->origin_set) return;
     g->lat0 = lat; g->lon0 = lon;
-    g->m_per_deg_lon = M_PER_DEG_LAT * cos(lat * M_PI / 180.0);
+    g->m_per_deg_lon = LS_RFS_M_PER_DEG_LAT * cos(lat * M_PI / 180.0);
     if (g->m_per_deg_lon < 1) g->m_per_deg_lon = 1;
     g->origin_set = true;
 }
@@ -383,7 +383,7 @@ void ls_rfs_grid_index(ls_rfs_grid_t *g, double lat, double lon, int *ix, int *i
     double dlon = lon - g->lon0;
     if (dlon > 180) dlon -= 360;
     if (dlon < -180) dlon += 360;
-    const double x = dlon * g->m_per_deg_lon, y = (lat - g->lat0) * M_PER_DEG_LAT;
+    const double x = dlon * g->m_per_deg_lon, y = (lat - g->lat0) * LS_RFS_M_PER_DEG_LAT;
     *ix = (int)floor(x / g->cell_m);
     *iy = (int)floor(y / g->cell_m);
 }
@@ -437,7 +437,7 @@ int ls_rfs_grid_add(ls_rfs_grid_t *g, const ls_rfs_row_t *r)
 void ls_rfs_grid_centre(const ls_rfs_grid_t *g, int idx, double *lat, double *lon)
 {
     if (!g || idx < 0 || idx >= g->count) { *lat = *lon = NAN; return; }
-    *lat = g->lat0 + (g->cell[idx].iy + 0.5) * g->cell_m / M_PER_DEG_LAT;
+    *lat = g->lat0 + (g->cell[idx].iy + 0.5) * g->cell_m / LS_RFS_M_PER_DEG_LAT;
     *lon = g->lon0 + (g->cell[idx].ix + 0.5) * g->cell_m / g->m_per_deg_lon;
 }
 

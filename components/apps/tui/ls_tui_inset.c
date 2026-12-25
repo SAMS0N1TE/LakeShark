@@ -49,6 +49,14 @@ void ls_tui_corner_inset(int screen_w, int screen_h,
     if (oy) *oy = best_y;
 }
 
+void ls_tui_edge_inset(int screen_w, int screen_h, int cell_w, int cell_h,
+                       int edge_x, int edge_y, int *ox, int *oy)
+{
+    if (cell_w <= 0 || cell_h <= 0 || screen_w <= 2 * edge_x || screen_h <= 2 * edge_y) return;
+    if (ox) *ox = (screen_w - (screen_w - 2 * edge_x) / cell_w * cell_w) / 2;
+    if (oy) *oy = (screen_h - (screen_h - 2 * edge_y) / cell_h * cell_h) / 2;
+}
+
 /* See ls_tui_inset.h. */
 
 int ls_tui_row_inset(int y, int screen_h, int radius)

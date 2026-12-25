@@ -667,6 +667,27 @@ LS_CASE(fetch_queued_job_waits_for_network_then_gives_up_clearly)
     (void)a; (void)b; (void)c; (void)d;
 }
 
+LS_CASE(fetch_for_an_open_app_goes_before_a_waiting_background_job)
+{
+    fresh(100);
+    s_done_n = 0;
+    static char b1[200], b2[200];
+    lf_rf_busy = true;
+    ls_fetch_req_t bg = { .url = URL, .buf = b1, .cap = sizeof(b1), .timeout_s = 100, .done = on_done,
+                          .flags = LS_FETCH_BACKGROUND };
+    ls_fetch_req_t fg = { .url = URL, .buf = b2, .cap = sizeof(b2), .timeout_s = 100, .done = on_done };
+    const int64_t t0 = esp_timer_get_time();
+    const int first = ls_fetch_start(&bg);
+    const int second = ls_fetch_start(&fg);
+    LS_CHECK(first && second);
+    lf_task_pump();
+    LS_EQ_INT(s_done_n, 2);
+    LS_EQ_INT(s_done_res[0], LS_FETCH_OK);          /* the app's, at once */
+    LS_EQ_INT(s_done_res[1], LS_FETCH_BUSY);        /* then the background's own wait, no longer than before */
+    LS_CHECK(esp_timer_get_time() - t0 < 105000000);
+    lf_rf_busy = false;
+}
+
 static void nested_run(size_t served)
 {
     static bool once;

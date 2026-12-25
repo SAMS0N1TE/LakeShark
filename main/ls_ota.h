@@ -29,6 +29,9 @@ struct esp_http_client *ls_ota_open_from(const char *url, const char *token, uin
 /* An RF app is streaming or receiving: background traffic waits. */
 bool ls_ota_rf_busy(void);
 
+/* An update of the P4 or the C6 is being fetched or written. */
+bool ls_ota_working(void);
+
 /* The `ota` console command. */
 void ls_ota_console_register(void);
 

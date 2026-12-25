@@ -661,3 +661,15 @@ void ls_cells_world_init(void) {
     };
     ls_cells_world_attach(&jobs);
 }
+
+/* Before the module leaves memory (ls_mod.c); false: a list or a download is under way. */
+bool ls_cells_world_release(void);
+bool ls_tiles_end(void);       /* the other half of the module */
+bool ls_cells_world_release(void) {
+    if(world.stage || world.dirty || esp_timer_get_time()<world_seen_until)return false;
+#ifdef LS_MODULE_BUILD
+    if(!ls_tiles_end())return false;
+#endif
+    ls_cells_world_attach(NULL);
+    return true;
+}

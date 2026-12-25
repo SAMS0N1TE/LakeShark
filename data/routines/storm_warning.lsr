@@ -1,0 +1,4 @@
+ROUTINE Storm warning
+WHEN weather alert with "Warning"
+DO alert "A weather warning came in" vibrate
+DO log weather

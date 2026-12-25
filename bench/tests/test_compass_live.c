@@ -176,9 +176,9 @@ LS_CASE(great_circle_bearing_and_distance)
     double b, d;
     ls_compass_nav(0, 0, 0, 1, &b, &d);
     LS_NEAR(b, 90, 1e-6); LS_NEAR(d, 111195, 5);
-    ls_compass_nav(43.2, -71.65, 43.3, -71.65, &b, &d);
+    ls_compass_nav(28.2955, -81.3822, 28.3955, -81.3822, &b, &d);
     LS_NEAR(b, 0, 1e-6); LS_NEAR(d, 11119.5, 1);
-    ls_compass_nav(43.2, -71.65, 41.66, -70.2, &b, &d);   /* Franklin NH to West Dennis MA */
+    ls_compass_nav(28.2955, -81.3822, 26.7506, -80.1701, &b, &d);   /* 210 km to the south east */
     LS_CHECK(b > 140 && b < 150);
     LS_CHECK(d > 205000 && d < 215000);
 }
@@ -188,7 +188,7 @@ LS_CASE(the_target_is_kept_until_cleared)
     double lat, lon; char name[48];
     ls_compass_clear_target();
     LS_CHECK(!ls_compass_target(&lat, &lon, name, sizeof(name)));
-    ls_compass_set_target(43.1, -71.2, "North tower");
+    ls_compass_set_target(28.1955, -81.0103, "North tower");
     LS_CHECK(ls_compass_target(&lat, &lon, name, sizeof(name)));
     LS_EQ_STR(name, "North tower");
     ls_compass_set_target(NAN, 0, "bad");

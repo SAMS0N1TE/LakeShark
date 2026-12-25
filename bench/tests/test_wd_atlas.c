@@ -25,8 +25,9 @@ bool wd_feed_spawn(void) { return false; }
 bool wd_feed_worker_alive(void) { return false; }
 void wd_lock(void) {}
 void wd_unlock(void) {}
-void *wd_feed_alloc(size_t bytes) { return calloc(1, bytes); }
-void wd_feed_free(void *p) { free(p); }
+static int blocks;
+void *wd_feed_alloc(size_t bytes) { void *p = calloc(1, bytes); blocks += p != NULL; return p; }
+void wd_feed_free(void *p) { blocks -= p != NULL; free(p); }
 bool wd_feed_card(void) { return true; }
 const char *wd_feed_dir(void) { return dir; }
 const char *wd_feed_board(void) { return "bench"; }
@@ -34,8 +35,8 @@ bool wd_feed_upload(const char *path) { (void)path; return false; }
 bool wd_feed_hub(char *out, size_t cap, bool *busy) { (void)out; (void)cap; (void)busy; return false; }
 
 /* ---- the drive ---- */
-#define LAT0 43.0005
-#define LON0 -71.0
+#define LAT0 28.0005
+#define LON0 -81.0
 #define SPAN 0.0625                 /* 40 grid cells east, about 5 km */
 #define NDEV 60
 typedef struct { double lat, lon; uint8_t mac[6]; } dev_t_;
@@ -341,6 +342,30 @@ int main(void)
     wd_atlas_info(&in);
     const uint32_t runs_a = in.runs, seq_a2 = in.seq;
     assert(in.state == WD_ATLAS_READY && runs_a >= 5);
+
+    /* the module leaves memory: nothing stays behind, and if it is kept after all, all is back at the next step */
+    for (int round = 0; round < 3; round++) {
+        const int with = blocks;
+        const uint32_t cells = wd_atlas_cell_count();
+        assert(cells && !wd_atlas_empty());
+        wd_atlas_pins_want();
+        settle();
+        wd_atlas_end();
+        assert(blocks == with - 12 && wd_atlas_empty());    /* the drive's own tables stay, and so does the app then */
+        wd_dev_t e = { .kind = 1 };
+        wd_atlas_sample_t at[4];
+        wd_atlas_note(0, &e, true, clk);
+        int cursor = 0;
+        const wd_atlas_pin_t *pins;
+        double ext[4];
+        assert(!wd_atlas_batch(&cursor, at, 4) && !wd_atlas_cell_count() && !wd_atlas_pins(&pins, ext));
+        wd_atlas_info(&in);
+        assert(in.state == WD_ATLAS_OFF);
+        wd_atlas_end();
+        settle();
+        wd_atlas_info(&in);
+        assert(blocks == with && in.seq == seq_a2 && in.runs == runs_a && in.devices == 60 && wd_atlas_cell_count() == cells);
+    }
 
     /* ---- a log the card will not open right now (a flaky card, no free
        file handle) is not a missing log: nothing is wiped, and the next

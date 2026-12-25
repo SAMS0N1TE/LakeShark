@@ -4,6 +4,21 @@
 #include "ls_lap_sys.h"
 #include "ls_lap_service.h"
 #include "ls_lap_kit.h"
+#include "ls_rt_hook.h"
+#include <stdio.h>
+/* An app's own literals and statics are its image, which this harness has not
+   got: through the stack instead. */
+#include "lakeshark_app.h"
+static int st_subscribe(const char *t) { char c[32]; snprintf(c,sizeof(c),"%s",t); return lap_ipc_subscribe(c); }
+static int st_publish(const char *t, uint32_t type, const void *d, uint32_t n) { char c[32]; snprintf(c,sizeof(c),"%s",t); return lap_ipc_publish(c,type,d,n); }
+static int st_next(lap_ipc_message_t *m) { lap_ipc_message_t s; const int r=lap_ipc_next(&s); if (r==1) *m=s; return r; }
+#define lap_ipc_subscribe st_subscribe
+#define lap_ipc_publish st_publish
+#define lap_ipc_next st_next
+#include "../../app-sdk/lib/lap_rules.h"
+#undef lap_ipc_subscribe
+#undef lap_ipc_publish
+#undef lap_ipc_next
 #include "../shims/lap_kit_widgets.h"
 #include <assert.h>
 #include <stdio.h>
@@ -204,9 +219,56 @@ static void isolation(void) {
     assert(lap_stream_close(stream)==0&&!lap_screen_open()); ls_lap_free(p); end();
     assert(ls_lap_instance_delete(b));
 }
+/* An app and ROUTINES, over lib/lap_rules.h. */
+static char rules_got[200];
+static void rules_said(const char *app, uint32_t type, const void *data, size_t len) {
+    snprintf(rules_got+strlen(rules_got),sizeof(rules_got)-strlen(rules_got),"%s %u %.*s|",app,(unsigned)type,(int)len,(const char *)data);
+}
+static void rules(void) {
+    char word[LAP_RULE_WORD];
+    begin("rule-timer");
+    assert(lap_rule_says("done",NULL)==0);              /* ROUTINES is not loaded */
+    assert(!ls_lap_rule_send("rule-timer","start"));    /* and we don't listen yet */
+    ls_rt_hook.said=rules_said;
+    assert(lap_rule_offer("done","The time is up",LAP_RULE_SAYS)==1&&lap_rule_says("done","Tea is ready")==1);
+    assert(!strcmp(rules_got,"rule-timer 2 done The time is up|rule-timer 1 done Tea is ready|"));
+    char big[300]; memset(big,'x',299); big[299]=0;
+    assert(lap_rule_says("done",big)==1&&strlen(rules_got)<sizeof(rules_got));
+    assert(lap_rule_listen()==0&&!lap_rule_next(word));
+    assert(ls_lap_rule_send("rule-timer","start")&&!ls_lap_rule_send("rule-lamp","off")); end();
+    assert(!ls_lap_rule_send("rule-timer","late"));     /* closed: nothing waits for the next time */
+    /* Another app can't pass for a rule. */
+    char stop[8]="stop"; begin("rule-fake"); assert(st_publish("routine.do",1,stop,5)==1); end();
+    begin("rule-timer"); assert(ls_lap_rule_send("rule-timer","again"));
+    assert(lap_rule_next(word)&&!strcmp(word,"start")); assert(lap_rule_next(word)&&!strcmp(word,"again"));
+    assert(!lap_rule_next(word));
+    char topic[32]="routine.do"; assert(lap_ipc_unsubscribe(topic)==0); end();
+    ls_rt_hook.said=NULL;
+}
+/* The ninth app to post takes a mailbox that holds nothing, a second after its
+   last word; one that listens keeps its own. */
+extern uint32_t (*ls_lap_api_host_clock)(void);
+static uint32_t ninth_ms=5000;
+static uint32_t ninth_clock(void) { return ninth_ms; }
+static void ninth(void) {
+    uint32_t (*was)(void)=ls_lap_api_host_clock; ls_lap_api_host_clock=ninth_clock;
+    char topic[32]="ninth.topic", body[2]="x", id[16];
+    begin("ninth-reader"); assert(lap_ipc_subscribe(topic)==0); end();
+    for (int i=0,waited=0;i<12;i++) {
+        snprintf(id,sizeof(id),"ninth-%d",i); begin(id);
+        int r=lap_ipc_publish(topic,1,body,2);
+        if (r==LAP_SYS_ELIMIT) {
+            assert(++waited<4); ninth_ms+=1100;
+            r=lap_ipc_publish(topic,1,body,2);
+        }
+        assert(r==(i<8)); end();
+    }
+    begin("ninth-reader"); lap_ipc_message_t m; assert(lap_ipc_next(&m)==1&&!strcmp(m.sender,"ninth-0")); assert(lap_ipc_unsubscribe(topic)==0); end();
+    ls_lap_api_host_clock=was;
+}
 int main(void) {
     MKDIR("lap-system-sd");
-    assert(lap_api_version()==0x2000e);
-    storage(); notices(); messaging(); picker(); desktop(); desktop_requests(); isolation();
+    assert(lap_api_version()==0x20015);
+    storage(); notices(); messaging(); rules(); picker(); desktop(); desktop_requests(); ninth(); isolation();
     puts("system API 2.5 contracts PASS"); return 0;
 }

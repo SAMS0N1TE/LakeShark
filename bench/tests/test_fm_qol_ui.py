@@ -31,9 +31,10 @@ print("PASS landscape OPTIONS and RADIO whole")
 # still ends on the box's right edge.
 for land in ([], ["-l"]):
     rows = grid("acars-list" + ("-land" if land else ""), *land, "-k", "2", LSSIM_ACARS="1").splitlines()
-    top = next(i for i, l in enumerate(rows) if "-MESSAGES-" in l)
+    top = next(i for i, l in enumerate(rows) if "AIRCRAFT MESSAGES" in l)
     right = rows[top].rindex("+")
     for l in rows[top + 1:top + 8]:
         assert l[right] == "|", (l, rows[top])
-    assert any("N456DEF Q0 Flight" in l for l in rows)
+    at = next(i for i, l in enumerate(rows) if "N456DEF Q0" in l)
+    assert "Flight AB1234" in rows[at + 1], rows[at + 1]
 print("PASS ACARS rows stay inside the box")

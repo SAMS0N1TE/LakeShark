@@ -21,6 +21,7 @@
 #include "apps/p25/p25_program.h"
 #include "apps/fm/fm_state.h"
 #include "apps/fm/fm_spectrum.h"
+#include "apps/fm/fm_hf.h"
 
 /* ---- the widget ------------------------------------------------------- */
 
@@ -99,11 +100,17 @@ esp_err_t ls_lora_scan_begin(uint32_t lo, uint32_t hi)
     return ESP_OK;
 }
 
+/* An LR2021 that takes the band whole when asked to. */
+static bool g_wide_chip, g_wide_asked, g_quiet;
+void lr20xx_scan_wide(bool on) { g_wide_asked = on; }
+bool lr20xx_scan_is_wide(void) { return g_wide_chip && g_wide_asked && g_scanning; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return 34; }
+
 int ls_lora_scan_pass(float *dbm, int n, bool *row_done)
 {
     if (row_done) *row_done = false;
     if (!g_scanning || !dbm || n <= 0) return 0;
-    for (int i = 0; i < n; i++) dbm[i] = (i == n / 2) ? -60.0f : -120.0f;
+    for (int i = 0; i < n; i++) dbm[i] = (i == n / 2 && !g_quiet) ? -60.0f : -120.0f;
     if (++g_look >= g_looks) {
         g_look = 0;
         if (row_done) *row_done = true;
@@ -159,7 +166,16 @@ void fm_get_receiver_status(ls_iq_control_status_t *out)
 }
 
 static int g_scan_restarts;
-void lakeshark_fm_set_mode(int mode) { g_fm_mode_asked = mode; FM.mode = mode; }
+static int g_demod = FM_HF_AM;         /* what AM mode demodulates as */
+static bool g_slow_mode;                /* the receive task has not taken the mode yet */
+static int g_landing = -1;
+void lakeshark_fm_set_mode(int mode) { g_fm_mode_asked = mode; if (g_slow_mode) g_landing = mode; else FM.mode = mode; }
+void lakeshark_fm_set_rx(int rx)
+{
+    if (rx >= FM_RX_AM) g_demod = rx - FM_RX_AM;
+    lakeshark_fm_set_mode(rx == FM_RX_NFM ? FM_MODE_LISTEN : rx == FM_RX_WFM ? FM_MODE_WFM : FM_MODE_AM);
+}
+int lakeshark_fm_rx(void) { return FM.mode == FM_MODE_LISTEN ? FM_RX_NFM : FM.mode == FM_MODE_WFM ? FM_RX_WFM : FM.mode == FM_MODE_AM ? FM_RX_AM + g_demod : -1; }
 static bool g_fm_locked;
 static uint32_t g_fm_lock_hz;
 /* Mirrors the real one: a lock refuses a tune somewhere else rather than
@@ -167,6 +183,7 @@ static uint32_t g_fm_lock_hz;
 bool lakeshark_fm_set_freq(uint32_t hz)
 {
     if (g_fm_locked && hz != g_fm_lock_hz) return false;
+    if ((g_landing >= 0 ? g_landing : (int)FM.mode) == FM_MODE_AIS && hz != 162000000u) return false;
     FM.freq_hz = hz;
     return true;
 }
@@ -205,6 +222,7 @@ const p25_program_t *p25_program_session(void) { return NULL; }
 bool p25_program_step_control_now(int delta) { (void)delta; return false; }
 bool p25_program_request_reload_path(const char *path)
 { (void)path; return false; }
+int p25_program_last_auto(int set) { return set < 0 ? 1 : set; }
 
 /* ---- between cases ------------------------------------------------------ */
 
@@ -260,6 +278,7 @@ static void fresh(void)
     g_claims_none = g_owner_changes = g_pushes = g_row_n = 0;
     memset(&g_feed, 0, sizeof(g_feed));
     g_scanning = g_scan_ours = false;
+    g_wide_chip = g_quiet = false;
     g_begins = g_retunes = g_ends = 0;
     g_looks = 1;
     g_look = 0;
@@ -538,6 +557,30 @@ LS_CASE(a_wide_band_row_goes_in_once_every_look_is_in)
     LS_EQ_UINT(300u, g_feed.period_ms);
 }
 
+LS_CASE(an_lr2021_takes_the_band_whole_and_says_what_it_can_miss)
+{
+    fresh();
+    g_wide_chip = g_quiet = true;
+    ls_wf_source_select(LS_WF_SRC_LORA);
+    for (int i = 0; i < 40; i++) { ls_shim_time_set(5000000 + i * 90000); ls_wf_source_pump(); }
+    LS_EQ_INT(LS_WF_OWNER_LORA, g_owner);
+    LS_EQ_INT(256, g_row_n);
+    LS_CHECK(g_feed.over_floor && g_feed.span_hz == 26000000u);
+    LS_EQ_STR(g_feed.note, "FFT; bursts under 40 ms can be missed");
+    LS_CHECK(g_row[128] < 0.25f);
+    g_quiet = false;
+    ls_wf_source_pump();
+    LS_CHECK(g_row[128] > 0.95f && g_row[100] < 0.25f);      /* a burst stands over its own floor */
+    ls_wf_source_release();
+    LS_CHECK(!g_wide_asked && !g_scanning);                  /* the next sweep is in dBm again */
+    /* A chip that refuses is swept, in 64 columns and dBm. */
+    fresh();
+    ls_wf_source_select(LS_WF_SRC_LORA);
+    ls_wf_source_pump();
+    LS_EQ_INT(64, g_row_n);
+    LS_CHECK(!g_feed.over_floor);
+}
+
 LS_CASE(an_fm_row_tells_the_waterfall_how_long_a_sweep_takes)
 {
     fresh();
@@ -616,11 +659,73 @@ LS_CASE(fm_band_presets_keep_an_in_band_frequency)
     LS_EQ_INT(0, g_scan_restarts);
 }
 
+/* From every mode to every BAND entry: the dial stands in it at once, a single
+   channel exactly, and nothing is left over that moves the dial later. */
+LS_CASE(every_band_from_every_mode_tunes_there_and_only_once)
+{
+    static const int modes[] = { FM_MODE_LISTEN, FM_MODE_SCAN, FM_MODE_POCSAG, FM_MODE_ACARS, FM_MODE_FLEX, FM_MODE_WFM, FM_MODE_AM, FM_MODE_SAME, FM_MODE_APRS, FM_MODE_AIS };
+    const int n = ls_wf_preset_count(LS_WF_SRC_FM);
+    LS_EQ_INT(18, n);
+    for (int slow = 0; slow < 2; slow++)
+        for (int locked = 0; locked < 2; locked++)
+            for (unsigned m = 0; m < sizeof(modes) / sizeof(modes[0]); m++)
+                for (int demod = 0; demod < (modes[m] == FM_MODE_AM ? FM_HF_DEMOD_COUNT : 1); demod++)
+                    for (int i = 0; i < n; i++) {
+                        fresh();
+                        g_slow_mode = false; g_landing = -1; g_demod = demod;
+                        FM.mode = modes[m];
+                        FM.freq_hz = 159000000u;
+                        lakeshark_fm_frequency_lock(locked != 0);
+                        g_slow_mode = slow != 0;
+                        LS_CHECK(ls_wf_preset_apply(LS_WF_SRC_FM, i));
+                        const uint32_t hz = FM.freq_hz;
+                        /* The lock is still on, and on the new carrier. */
+                        LS_EQ_INT(locked, lakeshark_fm_frequency_locked());
+                        if (locked && i >= 11) LS_EQ_UINT(hz, lakeshark_fm_frequency_lock_hz());
+                        if (locked && i < 11 && modes[m] != FM_MODE_SCAN) LS_EQ_UINT(hz, lakeshark_fm_frequency_lock_hz());
+                        lakeshark_fm_frequency_lock(false);
+                        LS_CHECK(FM.scan_stop_hz > FM.scan_start_hz || !FM.scan_stop_hz);
+                        if (i >= 11) LS_EQ_INT(0, g_scan_restarts);
+                        if (i >= 11) LS_EQ_UINT(162400000u + (uint32_t)(i - 11) * 25000u, hz);
+                        else if (modes[m] != FM_MODE_SCAN) LS_CHECK(hz >= FM.scan_start_hz && hz <= FM.scan_stop_hz);
+                        if (g_landing >= 0) { FM.mode = g_landing; g_landing = -1; }
+                        g_slow_mode = false;
+                        if (i >= 11) LS_EQ_INT(FM_MODE_LISTEN, FM.mode);
+                        /* The dial goes elsewhere, a waterfall opens: it stays there. */
+                        FM.freq_hz = 146520000u;
+                        ls_wf_source_select(LS_WF_SRC_FM);
+                        ls_wf_source_pump(); ls_wf_source_pump();
+                        LS_EQ_UINT(146520000u, FM.freq_hz);
+                    }
+    g_demod = 0;
+}
+
+LS_CASE(a_band_brings_its_own_mode)
+{
+    static const struct { int from, demod, band, to; } T[] = {
+        { FM_MODE_LISTEN, 0, 1, FM_MODE_WFM }, { FM_MODE_AM, FM_HF_USB, 1, FM_MODE_WFM },
+        { FM_MODE_LISTEN, 0, 2, FM_MODE_AM }, { FM_MODE_WFM, 0, 9, FM_MODE_AM }, { FM_MODE_WFM, 0, 5, FM_MODE_LISTEN },
+        { FM_MODE_AM, FM_HF_AM, 4, FM_MODE_LISTEN },
+        { FM_MODE_AM, FM_HF_USB, 3, FM_MODE_AM },               /* sideband on 2 m is meant */
+        { FM_MODE_AIS, 0, 0, FM_MODE_LISTEN }, { FM_MODE_AIS, 0, 1, FM_MODE_WFM },      /* AIS hears its two channels only: a band ends it */
+        { FM_MODE_POCSAG, 0, 7, FM_MODE_POCSAG }, { FM_MODE_SCAN, 0, 1, FM_MODE_SCAN },
+    };
+    for (unsigned i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        fresh();
+        FM.mode = T[i].from; g_demod = T[i].demod; FM.freq_hz = 159000000u;
+        LS_CHECK(ls_wf_preset_apply(LS_WF_SRC_FM, T[i].band));
+        LS_EQ_INT(T[i].to, FM.mode);
+        if (T[i].to == FM_MODE_AM) LS_EQ_INT(T[i].from == FM_MODE_AM ? T[i].demod : FM_HF_AM, g_demod);
+    }
+    g_demod = 0;
+}
+
 LS_CASE(fm_sweep_is_separate_from_band_selection)
 {
     fresh();
     FM.mode = FM_MODE_AM;
     LS_CHECK(ls_wf_preset_apply(LS_WF_SRC_FM, 5));
+    FM.mode = FM_MODE_AM;
     ls_wf_fm_sweep(true);
     LS_EQ_INT(FM_MODE_SCAN, FM.mode);
     LS_EQ_INT(1, g_scan_restarts);
@@ -688,13 +793,13 @@ LS_CASE(marker_tune_stops_fm_sweep_and_uses_mark_frequency)
     FM.mode=FM_MODE_LISTEN;ls_wf_fm_sweep(true);
     ls_wf_source_select(LS_WF_SRC_FM);ls_wf_source_pump();
     LS_CHECK(test_tuner!=NULL);
-    LS_CHECK(test_tuner(LS_WF_OWNER_FM,154785000));
+    LS_CHECK(test_tuner(LS_WF_OWNER_FM,155000000));
     LS_EQ_INT(FM.mode,FM_MODE_LISTEN);
-    LS_EQ_INT(FM.freq_hz,154785000);
+    LS_EQ_INT(FM.freq_hz,155000000);
     g_fm_streaming=false;
     LS_CHECK(!test_tuner(LS_WF_OWNER_FM,152600000));
-    LS_EQ_INT(FM.freq_hz,154785000);
-    LS_CHECK(!test_tuner(LS_WF_OWNER_USER,154785000));
+    LS_EQ_INT(FM.freq_hz,155000000);
+    LS_CHECK(!test_tuner(LS_WF_OWNER_USER,155000000));
 }
 
 static const char *tune_reason;
@@ -703,7 +808,7 @@ LS_CASE(locked_marker_is_a_manual_tune_across_fm_bands)
 {
     fresh(); g_fm_streaming=true; FM.mode=FM_MODE_LISTEN;
     ls_wf_source_select(LS_WF_SRC_FM); ls_wf_source_pump();
-    uint32_t frequencies[]={33940000,91000000,154785000,433920000};
+    uint32_t frequencies[]={33940000,91000000,155000000,433920000};
     for (int i=0;i<4;++i) {
         lakeshark_fm_frequency_lock(true);
         LS_CHECK(test_tuner(LS_WF_OWNER_FM,frequencies[i]));
@@ -747,7 +852,7 @@ bool ls_scr_labs_tune_marker(uint32_t hz)
 LS_CASE(marker_tune_routes_p25_and_lora_to_their_receivers)
 {
     fresh();ls_wf_source_pump();g_p25_streaming=true;
-    LS_CHECK(test_tuner(LS_WF_OWNER_P25,154785000));LS_EQ_INT(g_p25_tuned,154785000);
+    LS_CHECK(test_tuner(LS_WF_OWNER_P25,155000000));LS_EQ_INT(g_p25_tuned,155000000);
     LS_CHECK(!test_tuner(LS_WF_OWNER_P25,1000000));
     ls_wf_source_select(LS_WF_SRC_LORA); ls_wf_source_pump();
     int handoffs = g_labs_handoffs;
@@ -1011,17 +1116,17 @@ LS_CASE(p25_lr_iq_explicit_and_auto_enable_and_keep_the_tap)
     for (int i = 0; i < 2; ++i) {
         fresh(); g_lr = g_rtl = true; g_p25_radio = LS_RSEL_LORA;
         g_p25_streaming = P25.lr_iq_active = true;
-        lr_spec_begin(154785000);
+        lr_spec_begin(155000000);
         ls_wf_source_select(sources[i]);
         LS_EQ_INT(LS_WF_SRC_P25, ls_wf_source_get());
         ls_wf_source_pump(); LS_CHECK(lr_tap_enabled()); LS_CHECK(!g_p25_feed);
         publish_lr_row(); ls_wf_source_pump();
         LS_EQ_INT(1, g_pushes); LS_CHECK(g_feed.iq);
-        LS_EQ_UINT(154785000, g_feed.center_hz); LS_EQ_UINT(125000, g_feed.span_hz);
+        LS_EQ_UINT(155000000, g_feed.center_hz); LS_EQ_UINT(125000, g_feed.span_hz);
         ls_wf_source_pump(); LS_EQ_INT(1, g_pushes);
         LS_EQ_INT(0, g_iq_starts); LS_CHECK(!g_hold_asked);
         ls_wf_source_release(); LS_CHECK(!lr_tap_enabled());
-        LS_EQ_INT(0, g_iq_stops); LS_EQ_UINT(154785000, lr_spec_center());
+        LS_EQ_INT(0, g_iq_stops); LS_EQ_UINT(155000000, lr_spec_center());
         LS_CHECK(g_p25_streaming); LS_CHECK(P25.lr_iq_active);
     }
 }
@@ -1074,9 +1179,9 @@ LS_CASE(fm_lr_uses_selected_receiver_tap_even_in_scan_mode)
 }
 LS_CASE(auto_lr_only_idle_starts_view_session_and_releases_it_once)
 {
-    fresh(); g_lr = true; ls_wf_source_view(154785000);
+    fresh(); g_lr = true; ls_wf_source_view(155000000);
     LS_EQ_INT(LS_WF_SRC_LORA, ls_wf_source_get()); ls_wf_source_pump();
-    LS_CHECK(lr_tap_enabled()); LS_EQ_UINT(154785000, g_iq_hz);
+    LS_CHECK(lr_tap_enabled()); LS_EQ_UINT(155000000, g_iq_hz);
     LS_EQ_INT(1, g_iq_starts); LS_CHECK(g_hold_asked);
     LS_CHECK(!ls_wf_source_yield_lr_sweep());
     LS_EQ_INT(0, g_iq_stops); LS_CHECK(g_hold_asked);
@@ -1085,7 +1190,7 @@ LS_CASE(auto_lr_only_idle_starts_view_session_and_releases_it_once)
 }
 LS_CASE(rtl_app_receivers_ignore_an_unrelated_lr_capture)
 {
-    fresh(); g_lr = g_rtl = true; lr_spec_begin(154785000);
+    fresh(); g_lr = g_rtl = true; lr_spec_begin(155000000);
     g_p25_streaming = g_p25_ready = true;
     g_p25_snap = (p25_spectrum_snapshot_t){.center_hz = 851000000, .span_hz = 240000, .sequence = 1};
     ls_wf_source_pump();
@@ -1180,8 +1285,8 @@ LS_CASE(lr_fm_marker_reports_range_and_relocks_manual_tune)
     lr_spec_begin(FM.freq_hz);
     ls_wf_source_select(LS_WF_SRC_FM); ls_wf_source_pump();
     lakeshark_fm_frequency_lock(true);
-    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA,91000000));
-    LS_EQ_STR(tune_reason,"below LR2021 range (104 MHz)");
+    LS_CHECK(!test_tuner(LS_WF_OWNER_LORA,81000000));
+    LS_EQ_STR(tune_reason,"below LR2021 range (84 MHz)");
     LS_CHECK(test_tuner(LS_WF_OWNER_LORA,433920000));
     LS_EQ_UINT(lakeshark_fm_frequency_lock_hz(),433920000);
 }

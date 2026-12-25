@@ -2,12 +2,14 @@
    up, each system its kind's letter at its real bearing, the distance on a
    square-root scale so the near ones spread out. It changes only when the
    list or the position does. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_here.h"
 #include "ls_location.h"
 #include "ls_action.h"
 #include "ls_app.h"
 #include "ls_quick.h"
 #include "ls_tui_ui.h"
+#include "ls_square_list.h"
 #include "ls_textpack.h"
 #include "esp_attr.h"
 #include <math.h>
@@ -22,6 +24,7 @@
 
 static const ls_here_cfg_t *s_cfg;
 static EXT_RAM_BSS_ATTR ls_pack_sys_t s_sys[NMAX], s_cur;
+LS_PLAIN_STATIC(s_sys);
 static EXT_RAM_BSS_ATTR ls_pack_freq_t s_fq[FMAX];
 static EXT_RAM_BSS_ATTR char s_msg[96];
 static int s_n, s_sel, s_first, s_nf, s_fsel, s_ffirst, s_per = 2, s_rows;
@@ -49,8 +52,12 @@ static const char *bearing(double la0, double lo0, double la1, double lo1, float
     return P[(int)((a + 22.5f) / 45.0f) % 8];
 }
 
-static void km_text(float km, char *out, size_t n)
+/* Miles or km, as SETTINGS has it. */
+static float per_km(void) { return ls_sq_miles() ? 0.621371f : 1.0f; }
+static const char *unit(void) { return ls_sq_miles() ? "mi" : "km"; }
+static void far_text(float km, char *out, size_t n)
 {
+    km *= per_km();
     snprintf(out, n, km < 10 ? "%.1f" : "%.0f", (double)km);
 }
 
@@ -99,8 +106,9 @@ static void radar(tui_surface *sf, tui_rect r, double lat, double lon)
     for (int y = r.y; y < r.y + r.h; y++) put(sf, r, cx, y, ':', rule);
     put(sf, r, cx, r.y, 'N', A(BR(TUI_WHITE), TUI_BLACK));
     /* Scale: the farthest shown, rounded up to a figure a person says. */
+    const float u = per_km();
     float far = 5.0f;
-    for (int i = 0; i < s_n; i++) if (s_sys[i].dist_km > far) far = s_sys[i].dist_km;
+    for (int i = 0; i < s_n; i++) if (s_sys[i].dist_km * u > far) far = s_sys[i].dist_km * u;
     static const float NICE[] = { 5, 10, 25, 50, 100, 250 };
     for (unsigned i = 0; i < sizeof(NICE) / sizeof(NICE[0]); i++) if (far <= NICE[i]) { far = NICE[i]; break; }
     for (int pass = 0; pass < 2; pass++)
@@ -109,14 +117,14 @@ static void radar(tui_surface *sf, tui_rect r, double lat, double lon)
             if (sel != (pass == 1)) continue;
             float deg;
             bearing(lat, lon, s_sys[i].lat, s_sys[i].lon, &deg);
-            const float f = sqrtf(s_sys[i].dist_km / far);
+            const float f = sqrtf(s_sys[i].dist_km * u / far);
             const int x = cx + (int)lroundf(sinf(deg * k) * rx * f), y = cy - (int)lroundf(cosf(deg * k) * ry * f);
             const uint8_t h = LS_HERE_HUE[s_sys[i].kind % LS_PK_COUNT];
             put(sf, r, x, y, LS_HERE_GLYPH[s_sys[i].kind % LS_PK_COUNT], sel ? A(TUI_BLACK, h) : A(h, TUI_BLACK));
         }
     put(sf, r, cx, cy, '+', A(BR(TUI_WHITE), TUI_BLACK));
     char t[16];
-    snprintf(t, sizeof(t), "%.0f km", (double)far);
+    snprintf(t, sizeof(t), "%.0f %s", (double)far, unit());
     tui_put_str(sf, r, r.x + r.w - (int)strlen(t), r.y + r.h - 1, t, LS_ATTR_DIM);
 }
 
@@ -148,8 +156,8 @@ static void empty(tui_surface *sf, tui_rect r, const ls_packs_status_t *st, bool
     line(sf, r, y++, !have ? LS_TEXT(t_here_no_pos, "No position yet: the GPS key turns it on.")
                      : st->installed ? LS_TEXT(t_here_no_cover, "No installed pack covers here.")
                                      : LS_TEXT(t_here_no_packs, "No data packs on the card yet."), A(BR(hue), TUI_BLACK));
-    line(sf, r, y++, LS_TEXT(t_here_offer, "INSTALL MY AREA gets every pack within"), LS_ATTR_DIM);
-    line(sf, r, y++, LS_TEXT(t_here_offer2, "50 km of you; PACKS picks regions by hand."), LS_ATTR_DIM);
+    line(sf, r, y++, LS_TEXT(t_here_offer, "INSTALL MY AREA gets every pack near you;"), LS_ATTR_DIM);
+    line(sf, r, y++, LS_TEXT(t_here_offer2, "PACKS picks regions by hand."), LS_ATTR_DIM);
     y++;
     char t[48];
     if (st->state == LS_PACKS_FETCHING) {
@@ -165,7 +173,7 @@ static void empty(tui_surface *sf, tui_rect r, const ls_packs_status_t *st, bool
     }
     const int bh = ls_tui_compact() ? 1 : 3;
     if (y + bh <= r.y + r.h) {
-        const ls_btn_t b = { "INSTALL MY AREA", "50 km", 'a', false, st->state == LS_PACKS_FETCHING, false };
+        const ls_btn_t b = { "INSTALL MY AREA", ls_sq_miles() ? "31 mi" : "50 km", 'a', false, st->state == LS_PACKS_FETCHING, false };
         ls_btn_bar_raised_slot(sf, tui_rect_make(r.x, y, r.w, bh), &b, 1, -1, LS_BTN_SLOT_QUICK);
     }
 }
@@ -185,10 +193,10 @@ static void list(tui_surface *sf, tui_rect r, double lat, double lon)
         const uint8_t at = sel ? ls_ink(LS_INK_SELECT, A(TUI_BLACK, s_cfg->hue)) : ls_ink(LS_INK_STRONG, A(BR(TUI_WHITE), TUI_BLACK));
         char d[12], row[96];
         float deg;
-        km_text(s->dist_km, d, sizeof(d));
+        far_text(s->dist_km, d, sizeof(d));
         const char *b = bearing(lat, lon, s->lat, s->lon, &deg);
         if (sel) tui_fill(sf, tui_rect_make(r.x, y, r.w, 1), ' ', at);
-        snprintf(row, sizeof(row), "%5s km %-2s ", d, b);
+        snprintf(row, sizeof(row), "%5s %s %-2s ", d, unit(), b);
         tui_put_str(sf, r, r.x, y, row, sel ? at : A(TUI_CYAN, TUI_BLACK));
         const int kx = r.x + r.w - 5;
         snprintf(row, sizeof(row), "%.*s", kx - r.x - 13 > 0 ? kx - r.x - 13 : 0, s->name);
@@ -212,9 +220,9 @@ static void detail(tui_surface *sf, tui_rect r, double lat, double lon)
     float deg;
     int y = r.y;
     line(sf, r, y++, s_cur.name, A(hue, TUI_BLACK));
-    km_text(s_cur.dist_km, d, sizeof(d));
-    snprintf(t, sizeof(t), "%s km %s  radius %.0f km  %s", d, bearing(lat, lon, s_cur.lat, s_cur.lon, &deg),
-             (double)s_cur.radius_km, ls_pack_kind_name(s_cur.kind));
+    far_text(s_cur.dist_km, d, sizeof(d));
+    snprintf(t, sizeof(t), "%s %s %s  radius %.0f %s  %s", d, unit(), bearing(lat, lon, s_cur.lat, s_cur.lon, &deg),
+             (double)(s_cur.radius_km * per_km()), unit(), ls_pack_kind_name(s_cur.kind));
     line(sf, r, y++, t, A(TUI_CYAN, TUI_BLACK));
     if (!ls_pack_extra(&s_cur, "ident", who, sizeof(who))) ls_pack_extra(&s_cur, "lic", who, sizeof(who));
     if (!ls_pack_extra(&s_cur, "own", where, sizeof(where))) ls_pack_extra(&s_cur, "city", where, sizeof(where));
@@ -292,7 +300,7 @@ void ls_here_draw(tui_surface *sf, tui_rect a)
         kinds_text(s_cfg->kinds, kt, sizeof(kt));
         line(sf, info, y++, kt, A(s_cfg->hue, TUI_BLACK));
         y++;
-        snprintf(t, sizeof(t), "%d within %.0f km", s_n, (double)RANGE_KM);
+        snprintf(t, sizeof(t), "%d within %.0f %s", s_n, (double)(RANGE_KM * per_km()), unit());
         line(sf, info, y++, t, ls_ink(LS_INK_TEXT, A(TUI_WHITE, TUI_BLACK)));
         if (have) {
             snprintf(t, sizeof(t), "%.3f%c %.3f%c", fabs(lat), lat < 0 ? 'S' : 'N', fabs(lon), lon < 0 ? 'W' : 'E');

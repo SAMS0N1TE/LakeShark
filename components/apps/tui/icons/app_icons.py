@@ -741,6 +741,16 @@ def rtltcp():
     return i
 
 
+def routines():                    # ROUTINES: a trigger, a yes/no and two things it does
+    i = Ic()
+    i.disc(3, 9, 2.6, A); i.disc(3, 9, 1.1, 'f')
+    i.rect(6, 8, 2, 2, '7')
+    i.poly([(11, 5), (15, 9), (11, 13), (7, 9)], a); i.poly([(11, 7), (13, 9), (11, 11), (9, 9)], '0')
+    i.rect(14, 8, 2, 2, '7'); i.rect(15, 4, 1, 10, '7')
+    i.rect(16, 2, 4, 4, 'b'); i.rect(16, 12, 4, 4, 'g')
+    return i
+
+
 def lorasniff():                   # LORA SNIFF: LoRa up-chirps over the packet they carry
     i = Ic()
     for k in range(4):
@@ -813,7 +823,7 @@ def cat_comms():                    # COMMS group: two open speech bubbles
 
 def cat_system():                   # SYSTEM group: three faders on their tracks
     i = Ic()
-    for x, y in ((4, 10), (10, 3), (16, 12)):
+    for x, y in ((4, 9), (10, 3), (16, 12)):        # y in threes, x even: a cell holds two colours
         i.rect(x, 1, 1, 16, '8')
         i.rect(x - 2, y, 5, 3, A); i.rect(x - 2, y, 5, 1, 'f')
     return i
@@ -822,8 +832,8 @@ def cat_system():                   # SYSTEM group: three faders on their tracks
 def cat_user():                     # USER group: blocks stacked, two and one
     i = Ic()
     def block(x, y):
-        i.rect(x, y, 7, 7, a); i.rect(x, y, 7, 2, A); i.rect(x + 6, y, 1, 7, '8'); i.set(x, y, 'f')
-    block(6, 2); block(2, 10); block(11, 10)
+        i.rect(x, y, 7, 8, a); i.rect(x, y, 7, 3, A); i.rect(x + 6, y, 1, 8, '8'); i.set(x, y, 'f')
+    block(6, 0); block(2, 9); block(10, 9)          # x even, y in threes: a cell holds two colours
     return i
 
 
@@ -857,6 +867,28 @@ def muted():                        # QUICK's MUTE, sound off: the speaker cross
     i.poly([(4, 6), (10, 1), (10, 17), (4, 12)], '8')
     for d in (0, 1):
         i.line(12 + d, 5, 18 + d, 13, A); i.line(12 + d, 13, 18 + d, 5, A)
+    return i
+
+
+def bridge():                       # BRIDGE: two meshes, one each side, a span between
+    i = Ic()
+    i.rect(0, 12, 20, 1, '8')
+    i.rect(4, 3, 2, 12, '7'); i.rect(14, 3, 2, 12, '7')          # the towers
+    i.line(5, 3, 0, 9, A); i.line(5, 3, 10, 9, A)
+    i.line(14, 3, 10, 9, A); i.line(14, 3, 19, 9, A)             # the cable
+    for x in (2, 8, 11, 17): i.rect(x, 9, 1, 3, a)
+    i.rect(0, 10, 20, 2, 'f')
+    i.rect(1, 10, 3, 1, 'g'); i.rect(16, 10, 3, 1, 'e')          # one from each side
+    i.rect(1, 15, 5, 1, '4'); i.rect(8, 16, 6, 1, '4'); i.rect(15, 15, 4, 1, '4')
+    return i
+
+
+def xlate():                        # XLATE: a line in one language, the same in another
+    i = Ic()
+    i.rect(0, 0, 12, 8, A); i.poly([(2, 8), (5, 8), (2, 11)], A)
+    i.line(3, 6, 5.5, 1.5, 'f'); i.line(5.5, 1.5, 8, 6, 'f'); i.rect(4, 4, 4, 1, 'f')      # A
+    i.rect(8, 9, 12, 8, '7'); i.poly([(15, 9), (18, 9), (18, 6)], '7')
+    i.line(11, 11, 11, 15, '0'); i.line(16, 11, 16, 15, '0'); i.line(16, 11, 11, 15, '0'); i.rect(13, 10, 2, 1, '9')
     return i
 
 
@@ -895,11 +927,12 @@ ICONS = [  # (enum name, function, sample hue for the preview)
     ('DIGI', digi, 2), ('TMACH', tmach, 5), ('RADIO', radio, 3), ('FREQS', freqs, 3),
     ('METER', meter, 3), ('PINS', pins, 2), ('BOOTLOG', bootlog, 3), ('STORE', store, 6),
     ('PACKS', packs, 6), ('WARDRIVE', wardrive, 3), ('PARTY', party, 5), ('LOCKER', locker, 6),
-    ('CHAT', chat, 5), ('RTLTCP', rtltcp, 3), ('LORASNIFF', lorasniff, 5), ('ZIGBEE', zigbee, 2),
+    ('CHAT', chat, 5), ('RTLTCP', rtltcp, 3), ('ROUTINES', routines, 6), ('LORASNIFF', lorasniff, 5), ('ZIGBEE', zigbee, 2),
     ('CAT_RADIO', cat_radio, 3), ('CAT_SURVEY', cat_survey, 1), ('CAT_NET', cat_net, 6),
     ('CAT_FIELD', cat_field, 2), ('CAT_COMMS', cat_comms, 5), ('CAT_SYSTEM', cat_system, 7),
     ('CAT_USER', cat_user, 4), ('CAT_SIGNALS', cat_signals, 5),
     ('SPEAKER', speaker, 2), ('MUTED', muted, 1), ('TV', tv, 6),
+    ('BRIDGE', bridge, 5), ('XLATE', xlate, 3),
 ]
 
 

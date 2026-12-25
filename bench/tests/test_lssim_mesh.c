@@ -52,7 +52,7 @@ static bool said(const char *what) { return strstr(s_out, what) != NULL; }
 
 LS_CASE(save_hands_the_backend_the_whole_key)
 {
-    /* NODES, the second node (KB1QWE, the one with a key), its page, SAVE. */
+    /* NODES, the second node (N0CALL, the one with a key), its page, SAVE. */
     run("-x ~2,@right,@down,@enter,+s", NULL);
     LS_CHECK_MSG(said("mesh-stub add_contact 17BC5E90A3D46F82114C09E75A30D86B"
                       "F2289140CD773EA506BB1F9462E08D53 ok"),
@@ -80,7 +80,7 @@ LS_CASE(landscape_tabs_answer_only_on_their_own_row)
 
 LS_CASE(landscape_tap_on_the_name_leaves_the_dm)
 {
-    /* Armed, so the chip is drawn: lock the chat to KB1QWE, tap its chip,
+    /* Armed, so the chip is drawn: lock the chat to N0CALL, tap its chip,
        then send. */
     run("-l -x ~2,@mic,@right,@down,@enter,+d,~2,2:27,~2,+hi,@enter", NULL);
     LS_CHECK_MSG(said("mesh-stub send_on 0 hi"),
@@ -92,7 +92,7 @@ LS_CASE(a_reply_to_a_dm_goes_back_to_its_sender_and_the_row_says_dm)
     run("-x ~2,@mic,+ok,@enter", "dm");
     LS_CHECK_MSG(said("mesh-stub send_dm 17BC5E90A3D46F82 ok"),
                  "the reply did not go to the DM's sender:\n%s", s_out);
-    LS_CHECK_MSG(said("<@KB1QWE"), "the DM row is not marked:\n%s", s_out);
+    LS_CHECK_MSG(said("<@N0CALL"), "the DM row is not marked:\n%s", s_out);
 }
 
 LS_CASE(a_reply_on_a_private_channel_stays_on_it_and_the_row_says_so)
@@ -100,7 +100,7 @@ LS_CASE(a_reply_on_a_private_channel_stays_on_it_and_the_row_says_so)
     run("-x ~2,@mic,+ok,@enter", "chan");
     LS_CHECK_MSG(said("mesh-stub send_on 1 ok"),
                  "the reply did not stay on the private channel:\n%s", s_out);
-    LS_CHECK_MSG(said("<#TILTON ROOM"), "the channel row is not marked:\n%s", s_out);
+    LS_CHECK_MSG(said("<#HARBOR ROOM"), "the channel row is not marked:\n%s", s_out);
     LS_CHECK_MSG(said("LAKE CHANNEL"), "the box does not name the channel:\n%s", s_out);
 }
 
@@ -152,7 +152,7 @@ LS_CASE(node_advert_refusal_and_stop_failure_are_honest)
 LS_CASE(wrapped_feed_keeps_the_end_and_history_scrolls)
 {
     run("-x ~2,@up", NULL);
-    LS_CHECK_MSG(said("NORTHFIELD"), "history unavailable:\n%s", s_out);
+    LS_CHECK_MSG(said("NORTH"), "history unavailable:\n%s", s_out);
     LS_CHECK_MSG(said("hill again"), "message tail clipped:\n%s", s_out);
 }
 

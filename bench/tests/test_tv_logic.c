@@ -6,6 +6,7 @@
 #include "ls_test.h"
 
 #include "scr_tv_logic.h"
+#include "tv_air.h"
 
 #include <string.h>
 
@@ -182,4 +183,133 @@ LS_CASE(guide_span_is_an_hour_unless_programmes_are_short)
     LS_EQ_INT(tv_ui_guide_span(line, idx, 3, gw), 600);
     /* Only the entries named in idx count. */
     LS_EQ_INT(tv_ui_guide_span(line, idx, 2, gw), 3600);
+}
+
+LS_CASE(the_graph_is_what_arrived_and_when)
+{
+    static tv_rate_t g;
+    memset(&g, 0, sizeof(g));
+#define AT(mine, other, guide, repair) ((const uint32_t[TV_RATE_LANES]){ mine, other, guide, repair })
+    /* The first look only learns the totals: no spike from hours of packets. */
+    LS_CHECK(!tv_rate_add(&g, AT(1000000, 9000, 50, 70), 500, 90, 5000));
+    LS_EQ_INT(g.n, 0);
+    LS_CHECK(!tv_rate_add(&g, AT(1000100, 9000, 50, 70), 500, 90, 5100));     /* too soon */
+    LS_CHECK(tv_rate_add(&g, AT(1000215, 9040, 54, 80), 503, 91, 5250));
+    LS_EQ_INT(g.n, 1);
+    LS_EQ_INT(g.kbps[TV_RATE_MINE][0], 215 * 192 * 8 / 250);
+    LS_EQ_INT(g.kbps[TV_RATE_OTHER][0], 40 * 192 * 8 / 250);
+    LS_EQ_INT(g.kbps[TV_RATE_GUIDE][0], 4 * 192 * 8 / 250);
+    LS_EQ_INT(g.kbps[TV_RATE_REPAIR][0], 10 * 192 * 8 / 250);
+    LS_EQ_INT(g.lost[0], 3);
+    LS_EQ_INT(g.mended[0], 1);
+    /* A sheet was open for a second: four samples of the true average. */
+    LS_CHECK(tv_rate_add(&g, AT(1001075, 9040, 54, 80), 505, 91, 6250));
+    LS_EQ_INT(g.n, 5);
+    for (int i = 0; i < 4; i++) LS_EQ_INT(g.kbps[TV_RATE_MINE][i], 860 * 192 * 8 / 1000);
+    LS_EQ_INT(tv_rate_sum(g.lost, 4), 2);
+    LS_EQ_INT(g.lost[4], 3);
+    LS_EQ_INT(tv_rate_now(&g, TV_RATE_MINE), 860 * 192 * 8 / 1000);
+    LS_EQ_INT(tv_rate_all(&g), 860 * 192 * 8 / 1000);
+    /* Nothing arrives: the line falls to nothing. */
+    LS_CHECK(tv_rate_add(&g, AT(1001075, 9040, 54, 80), 505, 91, 6250 + 30000));
+    LS_EQ_INT(g.n, TV_RATE_N);
+    LS_EQ_INT(tv_rate_all(&g), 0);
+    unsigned lo, hi;
+    tv_rate_span(&g, TV_RATE_MINE, 90, &lo, &hi);
+    LS_EQ_INT(lo, 0);
+    LS_EQ_INT(hi, 16);
+    /* A new channel starts its count again. */
+    LS_CHECK(tv_rate_add(&g, AT(12, 0, 0, 0), 0, 0, 36500));
+    LS_EQ_INT(g.kbps[TV_RATE_MINE][0], 0);
+}
+
+LS_CASE(a_steady_line_is_scaled_to_its_swings)
+{
+    static tv_rate_t g;
+    memset(&g, 0, sizeof(g));
+    unsigned lo, hi;
+    g.n = 40;
+    for (int i = 0; i < 40; i++) g.kbps[TV_RATE_OTHER][i] = (uint16_t)(800 + (i % 5) * 20);
+    tv_rate_span(&g, TV_RATE_OTHER, 40, &lo, &hi);
+    LS_EQ_INT(lo, 744);
+    LS_EQ_INT(hi, 880);
+    /* One that comes down to nothing keeps its true height. */
+    g.kbps[TV_RATE_OTHER][7] = 0;
+    tv_rate_span(&g, TV_RATE_OTHER, 40, &lo, &hi);
+    LS_EQ_INT(lo, 0);
+}
+
+LS_CASE(a_weak_signal_is_said_once_it_lasts)
+{
+    tv_weak_t w = { 0 };
+    LS_CHECK(!tv_weak_step(&w, true, 400, 1000));
+    LS_CHECK(!tv_weak_step(&w, true, 400, 2500));
+    LS_CHECK(!tv_weak_step(&w, true, 10, 2600));      /* a gap, not a weak signal */
+    LS_CHECK(!tv_weak_step(&w, true, 400, 2700));
+    LS_CHECK(!tv_weak_step(&w, true, 400, 4600));
+    LS_CHECK(tv_weak_step(&w, true, 400, 4700));
+    LS_EQ_INT(w.since_ms, 4700);
+    LS_CHECK(tv_weak_step(&w, true, 40, 9000));       /* between the two marks it stays */
+    LS_CHECK(tv_weak_step(&w, true, 20, 9100));
+    LS_CHECK(!tv_weak_step(&w, true, 20, 11100));
+    LS_CHECK(!tv_weak_step(&w, true, 60, 12000));
+    LS_CHECK(tv_weak_step(&w, true, 60, 14000));
+    LS_CHECK(!tv_weak_step(&w, false, 60, 14100));    /* no station is said elsewhere */
+}
+
+LS_CASE(loss_marks_grow_slower_than_the_loss)
+{
+    LS_EQ_INT(tv_rate_mark(0), 0);
+    LS_EQ_INT(tv_rate_mark(1), 1);
+    LS_EQ_INT(tv_rate_mark(3), 2);
+    LS_EQ_INT(tv_rate_mark(9), 3);
+    LS_EQ_INT(tv_rate_mark(255), 4);
+}
+
+/* AIM on the board's own radio: a look twice a second while nobody sends, and
+   none that holds a level read while the station was on. */
+LS_CASE(quiet_channel_gives_two_looks_a_second)
+{
+    tv_air_look_t l = { 0 };
+    tv_lab_air_t a = { 0 };
+    const int64_t heard = 5000000;
+    int64_t t = heard;
+    for (; t < heard + 1000000; t += 41000) LS_CHECK(!tv_air_read(&l, &a, t, heard, -192, 7));
+    LS_EQ_INT((int)a.serial, 0);
+    int k = 0;
+    for (; t < heard + 5000000; t += 41000, k++) tv_air_read(&l, &a, t, heard, k % 5 ? -192 : -150, 7);
+    LS_CHECK((int)a.serial >= 7 && (int)a.serial <= 8);
+    LS_EQ_INT(a.lo_dbm, -96);
+    LS_EQ_INT(a.hi_dbm, -75);
+    LS_CHECK(a.mean_dbm >= -93 && a.mean_dbm <= -90);
+    LS_EQ_INT((int)a.broken, 7);
+}
+
+LS_CASE(a_returning_station_ends_the_look)
+{
+    tv_air_look_t l = { 0 };
+    tv_lab_air_t a = { 0 };
+    int64_t t = 2000000, heard = 0;
+    for (int i = 0; i < 11; i++, t += 41000) tv_air_read(&l, &a, t, heard, -190, 0);
+    LS_EQ_INT((int)a.serial, 0);
+    tv_air_read(&l, &a, t, heard, -80, 0);      /* read while the first packet was on the air */
+    heard = t + 500;
+    tv_air_drop(&l);
+    t += 41000;
+    LS_CHECK(!tv_air_read(&l, &a, t, heard, -80, 0));
+    LS_EQ_INT((int)a.serial, 0);
+    /* Gone again: a second of silence first, then looks without the old read. */
+    for (t = heard + 1000000; t < heard + 1700000; t += 41000) tv_air_read(&l, &a, t, heard, -190, 0);
+    LS_EQ_INT((int)a.serial, 1);
+    LS_EQ_INT(a.hi_dbm, -95);
+}
+
+/* A receiver that has to be rebuilt every third of a second still gets there. */
+LS_CASE(looks_survive_the_retunes_of_a_lost_station)
+{
+    tv_air_look_t l = { 0 };
+    tv_lab_air_t a = { 0 };
+    int64_t t = 1000000;
+    for (int i = 0; i < 40; i++, t += i % 7 ? 41000 : 150000) tv_air_read(&l, &a, t, 0, -190, 0);
+    LS_CHECK((int)a.serial >= 3);
 }

@@ -9,9 +9,11 @@
  * Nothing here loads Semtech's own patch, so all of PRAM is free. NRESET
  * clears it: every session uploads the program, and ends with the same
  * reset and LoRa reprogram the I/Q stream ends with. */
+#include "../core/ls_mem_plain.h"
 #include "lr2021_pram_image.h"
 #include "lr2021_scan_image.h"
 #include "lr2021_ddc_image.h"
+#include "lr_wide.h"
 
 #define COP_PRAM_HOST   0x801000u   /* write window */
 #define COP_PRAM_CPU    0x101000u   /* where the program runs and reads back */
@@ -143,6 +145,7 @@ static esp_err_t cop_upload_image_locked(const cop_image_t *img)
     }
     for (unsigned i = 0; err == ESP_OK && i < img->n; i += 32) {
         LORA_TABLE static uint8_t b[128];
+        LS_PLAIN_STATIC(b);
         const unsigned n = img->n - i > 32 ? 32 : img->n - i;
         err = cop_mem_read_locked(COP_PRAM_CPU + 4u * i, b, n);
         for (unsigned j = 0; err == ESP_OK && j < n; j++) {
@@ -232,7 +235,7 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
 {
     lr20xx_chip_result_t res = {0};
     if (!cfg || !sink || cfg->nseg < 1 || cfg->nseg > 4 || cfg->gain > 13 ||
-        cfg->hz < LR20XX_FREQ_MIN_HZ || cfg->hz > LR20XX_FREQ_MAX_HZ) {
+        cfg->hz < LR20XX_CHIP_RX_MIN_HZ || cfg->hz > LR20XX_FREQ_MAX_HZ) {
         if (out) { *out = res; out->error = ESP_ERR_INVALID_ARG; }
         return ESP_ERR_INVALID_ARG;
     }
@@ -243,8 +246,7 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
         if (out) { *out = res; out->error = ESP_ERR_INVALID_STATE; }
         return ESP_ERR_INVALID_STATE;
     }
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
+    esp_err_t err = ls_lora_hw_lock_live() ? cop_state_ok_locked() : ESP_ERR_TIMEOUT;
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (touched) s_cop.sessions++;
@@ -257,6 +259,7 @@ esp_err_t lr20xx_chip_spectrum(const lr20xx_chip_spec_cfg_t *cfg, lr20xx_chip_sp
         err = cop_program_rx_locked(cfg->hz, cfg->bw_hz, cfg->gain, &evidence);
     }
     LORA_TABLE static uint8_t db[256];   /* console callers have a small stack */
+    LS_PLAIN_STATIC(db);
     while (err == ESP_OK) {
         const uint8_t p[3] = {9, cfg->nseg, 0};
         uint8_t r[4] = {0};
@@ -347,6 +350,7 @@ static esp_err_t cop_sweep_frame_locked(const lr20xx_chip_sweep_cfg_t *cfg, floa
         if (err == ESP_OK && (((uint32_t)r[0] << 8) | r[1]) != n) err = ESP_ERR_INVALID_RESPONSE;
         for (uint32_t i = 0; err == ESP_OK && i < n; i += 64) {
             LORA_TABLE static uint8_t b[128];
+            LS_PLAIN_STATIC(b);
             const uint32_t k = n - i > 64 ? 64 : n - i;
             err = cop_mem_read_locked(COP_SWEEP_OUT + 2u * i, b, (k + 1) / 2);
             for (uint32_t j = 0; err == ESP_OK && j < k; j++)
@@ -369,13 +373,12 @@ static esp_err_t cop_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20x
     lr20xx_chip_result_t res = {0};
     const uint32_t avg = cfg ? cfg->avg : 0;
     if (!cfg || !dbm || !cfg->points || !cfg->step_hz || !avg || avg > 64 || cfg->bw_hz == 0 ||
-        cfg->start_hz < LR20XX_FREQ_MIN_HZ ||
+        cfg->start_hz < LR20XX_CHIP_RX_MIN_HZ ||
         cfg->start_hz + (uint64_t)cfg->step_hz * (cfg->points - 1) > LR20XX_FREQ_MAX_HZ) {
         if (out) { *out = res; out->error = ESP_ERR_INVALID_ARG; }
         return ESP_ERR_INVALID_ARG;
     }
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
+    esp_err_t err = ls_lora_hw_lock_live() ? cop_state_ok_locked() : ESP_ERR_TIMEOUT;
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (err == ESP_OK) err = cop_upload_locked();
@@ -420,18 +423,116 @@ esp_err_t lr20xx_chip_sweep(const lr20xx_chip_sweep_cfg_t *cfg, float *dbm, lr20
  * four or more a point. The looks of a row are one evenly spaced run of
  * n x looks points (ls_lora_scan_look_hz is linear in looks*i + k), each bin
  * keeping its strongest look. lr.scan_bin counts points here, not bins. */
+/* The same band from the chip's FFT instead (lr_wide.h), when the caller asked
+ * for it (lr20xx_scan_wide): 8 MHz at a look, so 902 to 928 MHz is seen whole
+ * several times in a row where the sweep reads each frequency once.
+ * A row is the mean power over whole passes in WIDE_ROW_US. */
+#define WIDE_ROW_US 90000
+#define WIDE_DBM    (-178.5f)   /* about: a quiet bin (31 kHz, step 13) near -121 */
+static bool s_wide_asked, s_wide, s_wide_off;
+static uint32_t s_wide_passes, s_wide_gap_us;     /* the longest a frequency went unheard lately */
+static int64_t s_wide_last;
+EXT_RAM_BSS_ATTR static float s_wide_acc[256], s_wide_power[256];
+
+void lr20xx_scan_wide(bool on) { s_wide_asked = on; }
+bool lr20xx_scan_is_wide(void) { return s_wide; }
+uint32_t lr20xx_scan_wide_gap_ms(void) { return (s_wide_gap_us + 999u) / 1000u; }
+
+static esp_err_t cop_wide_setup_locked(void)
+{
+    const uint32_t mid = lr.scan_min_hz + (lr.scan_max_hz - lr.scan_min_hz) / 2;
+    /* Raw capture at 8,000,000 samples a second, then a stop that keeps the
+       setting: the program's own capture command inherits it. */
+    static const uint8_t start[10] = {0xFE, 0x00, 0x7A, 0x12, 0x00, 0xD0, 0x00, 0x00, 0x08, 0x00}, keep[6] = {0xFF};
+    cop_evidence_t e = {0};
+    esp_err_t err = lr20xx_set_standby(false);
+    if (err == ESP_OK) err = cop_program_rx_locked(mid, 62500, 13, &e);
+    if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, start, sizeof(start)), "wide capture");
+    if (err == ESP_OK) err = step_ok(lr20xx_write(0x0290, keep, sizeof(keep)), "wide capture keep");
+    if (err == ESP_OK) lr.cal_hz = mid;
+    s_wide_last = 0; s_wide_gap_us = 0;
+    for (int i = 0; i < 256; i++) s_wide_power[i] = powf(10.0f, (float)i / 20.0f);
+    return err;
+}
+
+static int cop_wide_pass_locked(float *dbm, int n, bool *row_done)
+{
+    static int64_t row_t0;
+    const uint32_t lo = lr.scan_min_hz, hi = lr.scan_max_hz;
+    const int looks = lr_wide_looks(lo, hi);
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t err = ESP_OK;
+    unsigned done = 0;
+    do {
+        const int k = lr.scan_bin % looks;
+        if (!lr.scan_bin) { memset(s_wide_acc, 0, sizeof(s_wide_acc)); s_wide_passes = 0; row_t0 = esp_timer_get_time(); }
+        if (!k) {
+            const int64_t now = esp_timer_get_time();
+            const uint32_t gap = s_wide_last ? (uint32_t)(now - s_wide_last) : 0;
+            s_wide_gap_us -= s_wide_gap_us / 64;
+            if (gap > s_wide_gap_us) s_wide_gap_us = gap;
+            s_wide_last = now;
+        }
+        EXT_RAM_BSS_ATTR static uint8_t db[256];
+        const uint8_t p[3] = {9, 1, 0};
+        uint8_t r[4] = {0};
+        err = lr20xx_set_standby(true);
+        if (err == ESP_OK) err = lr20xx_set_rf_frequency(lr_wide_look_hz(lo, hi, looks, k));
+        if (err == ESP_OK) err = cop_call_locked(p, 3, r, 4, 50);
+        if (err == ESP_OK && (r[0] || r[1] != 1 || (((unsigned)r[2] << 8) | r[3]) < 512u)) err = ESP_ERR_INVALID_RESPONSE;
+        if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB, db, 32);
+        if (err == ESP_OK) err = cop_mem_read_locked(COP_FFT_DB + 128u, db + 128, 32);
+        if (err != ESP_OK) break;
+        lr_wide_add(s_wide_acc, n, lo, hi, looks, k, db, s_wide_power);
+        done++;
+        lr.scan_bin++;
+        if (k == looks - 1) {
+            s_wide_passes++;
+            if (esp_timer_get_time() - row_t0 >= WIDE_ROW_US) {
+                for (int i = 0; i < n; i++)
+                    dbm[i] = 10.0f * log10f(s_wide_acc[i] / (float)s_wide_passes + 1e-3f) + WIDE_DBM;
+                lr.scan_bin = 0;
+                if (row_done) *row_done = true;
+                break;
+            }
+        }
+    } while (esp_timer_get_time() - t0 < SCAN_PASS_BUDGET_US);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "wide view: %s, swept from here", esp_err_to_name(err));
+        s_cop.last_error = err;
+        s_wide_off = true;
+        s_wide = s_cop_scan = s_cop_scan_rx = false;
+        s_recovered = false;
+        (void)recover_locked("wide view failed");
+        lr.scan_plan_n = 0;
+        return 0;
+    }
+    s_cop.frames += done;
+    lr.prof.settle_us = (uint32_t)((esp_timer_get_time() - t0) / (int64_t)done);
+    lr.prof.standby_us = lr.prof.tune_us = lr.prof.rx_us = lr.prof.rssi_us = 0;
+    return n;
+}
+
 static void cop_scan_arm_locked(void)
 {
-    s_cop_scan = s_cop_scan_rx = false;
+    s_cop_scan = s_cop_scan_rx = s_wide = false;
+    if (lr.scan_min_hz < LR20XX_CHIP_RX_MIN_HZ) return;     /* the host-driven sweep does the low end */
     if (s_cop_off || !s_info.lr2021 || s_info.fw_major != 1 || s_info.fw_minor != 24) return;
     if (cop_upload_locked() == ESP_OK) s_cop_scan = true;
-    else s_cop_off = true;   /* the host-driven sweep from here on this boot */
+    else { s_cop_off = true; return; }   /* the host-driven sweep from here on this boot */
+    if (!s_wide_asked || s_wide_off || !lr_wide_looks(lr.scan_min_hz, lr.scan_max_hz)) return;
+    if (cop_wide_setup_locked() == ESP_OK) { s_wide = true; return; }
+    s_wide_off = true;
+    s_cop_scan = false;
+    s_recovered = false;
+    (void)recover_locked("wide view refused");
+    lr.scan_plan_n = 0;      /* the next pass plans again, and sweeps */
 }
 
 static void cop_scan_stop_locked(void)
 {
     if (!s_cop_scan) return;
-    s_cop_scan = s_cop_scan_rx = false;
+    s_cop_scan = s_cop_scan_rx = s_wide = false;
     (void)lr20xx_set_standby(false);
     s_recovered = false;
     (void)recover_locked("chip sweep finished");
@@ -450,6 +551,7 @@ static uint32_t cop_point_hz(uint32_t j, int n, int looks)
 static int cop_scan_pass_locked(float *dbm, int n, bool *row_done)
 {
     if (n < 2) return 0;
+    if (s_wide && n <= 256) return cop_wide_pass_locked(dbm, n, row_done);
     const int looks = lr.scan_plan.looks > 0 ? lr.scan_plan.looks : 1;
     const uint32_t total = (uint32_t)n * (uint32_t)looks;
     const uint32_t step = (uint32_t)(((uint64_t)(lr.scan_max_hz - lr.scan_min_hz) * 2u) /
@@ -499,6 +601,7 @@ static int cop_scan_pass_locked(float *dbm, int n, bool *row_done)
     }
     for (uint32_t m = 0; err == ESP_OK && m < c; m += 64) {
         LORA_TABLE static uint8_t b[128];
+        LS_PLAIN_STATIC(b);
         const uint32_t k = c - m > 64 ? 64 : c - m;
         err = cop_mem_read_locked(COP_SWEEP_OUT + 2u * m, b, (k + 1) / 2);
         for (uint32_t q = 0; err == ESP_OK && q < k; q++) {
@@ -619,7 +722,7 @@ static esp_err_t cop_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_sc
     bool bad = !cfg || (!sink && !cad) || !cfg->chans || cfg->n < 1 || cfg->n > 32 || cfg->cad_symbols < 1 || cfg->cad_symbols > 2;
     for (unsigned i = 0; !bad && i < cfg->n; i++) {
         const lr20xx_chip_chan_t *c = &cfg->chans[i];
-        bad = c->sf < 5 || c->sf > 12 || !ls_lora_packet_rx_hz_ok(lr_caps(), c->hz) ||
+        bad = c->sf < 5 || c->sf > 12 || !ls_lora_packet_rx_hz_ok(lr_caps(), c->hz) || c->hz < LR20XX_CHIP_RX_MIN_HZ ||
               lr20xx_path_for_hz(c->hz) != lr20xx_path_for_hz(cfg->chans[0].hz);
     }
     if (bad) {
@@ -631,8 +734,7 @@ static esp_err_t cop_lora_scan(const lr20xx_chip_scan_cfg_t *cfg, lr20xx_chip_sc
         if (out) { *out = res; out->error = ESP_ERR_INVALID_STATE; }
         return ESP_ERR_INVALID_STATE;
     }
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
+    esp_err_t err = ls_lora_hw_lock_live() ? cop_state_ok_locked() : ESP_ERR_TIMEOUT;
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (touched) s_cop.sessions++;
@@ -863,8 +965,7 @@ esp_err_t lr20xx_chip_ddc_live(const lr20xx_chip_ddc_cfg_t *cfg, lr20xx_chip_ddc
     uint8_t route[11];
     lr20xx_iq_format_t fmt;
     const unsigned t = cfg->t ? cfg->t : 448;
-    ls_lora_hw_lock();
-    esp_err_t err = cop_state_ok_locked();
+    esp_err_t err = ls_lora_hw_lock_live() ? cop_state_ok_locked() : ESP_ERR_TIMEOUT;
     const bool rx = lr.rx_mode || lr.rearm;
     const bool touched = err == ESP_OK;
     if (err == ESP_OK && !lr20xx_iq_route_build(c.route, c.code, 0, route, &res.in_rate_hz, &fmt)) err = ESP_ERR_INVALID_ARG;
@@ -1279,7 +1380,7 @@ static int cop_frames_command(int argc, char **argv)
     }
     cop_capture_t capture = {.capacity = count};
     if (!span) {
-        capture.frames = heap_caps_malloc(count * sizeof(cop_frame_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        capture.frames = ls_mem_plain(heap_caps_malloc(count * sizeof(cop_frame_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!capture.frames) { puts("lrchip frames: out of memory"); return 1; }
     }
     const lr20xx_chip_spec_cfg_t cfg = {.hz = hz, .bw_hz = 62500, .nseg = (uint8_t)segments, .gain = 0};
@@ -1321,7 +1422,7 @@ static int cop_frames_command(int argc, char **argv)
 LR_CMD cop_command(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[2], "stats") && !strcmp(argv[3], "calib")) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         const uint32_t attempts = s_cop.input_retries, recovered = s_cop.input_recovered;
         ls_lora_hw_unlock();
         printf("lrchip calibration: input_retries=%lu input_recovered=%lu\n",
@@ -1329,7 +1430,7 @@ LR_CMD cop_command(int argc, char **argv)
         return 0;
     }
     if (argc == 3 && !strcmp(argv[2], "fault")) {
-        ls_lora_hw_lock();
+        if (!ls_lora_hw_lock_wait()) return lr_busy();
         const cop_fft_fault_t f = s_fft_fault;
         ls_lora_hw_unlock();
         if (!f.stage) { puts("lrchip fault: none"); return 0; }
@@ -1359,10 +1460,10 @@ LR_CMD cop_command(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[2], "stats")) {
         printf("lrchip stats: sessions=%lu frames=%lu sweep_passes=%lu points=%lu uploads=%lu fail=%lu loaded=%d "
-               "scan=%s settle_us=%lu last=%s\n", (unsigned long)s_cop.sessions, (unsigned long)s_cop.frames,
+               "scan=%s settle_us=%lu wide_gap_ms=%lu last=%s\n", (unsigned long)s_cop.sessions, (unsigned long)s_cop.frames,
                (unsigned long)s_cop.sweeps, (unsigned long)s_cop.points, (unsigned long)s_cop.uploads,
-               (unsigned long)s_cop.upload_fail, s_cop_loaded, s_cop_off ? "host" : s_cop_scan ? "chip (active)" : "chip",
-               (unsigned long)lr.prof.settle_us, esp_err_to_name(s_cop.last_error));
+               (unsigned long)s_cop.upload_fail, s_cop_loaded, s_cop_off ? "host" : s_wide ? "wide" : s_cop_scan ? "chip (active)" : "chip",
+               (unsigned long)lr.prof.settle_us, (unsigned long)lr20xx_scan_wide_gap_ms(), esp_err_to_name(s_cop.last_error));
         return 0;
     }
     if (argc == 4 && !strcmp(argv[2], "scan") && (!strcmp(argv[3], "on") || !strcmp(argv[3], "off"))) {
@@ -1380,7 +1481,7 @@ LR_CMD cop_command(int argc, char **argv)
             return 1;
         }
         const uint32_t n = (b - a) / s + 1;
-        float *dbm = heap_caps_malloc(n * sizeof(float), MALLOC_CAP_SPIRAM);
+        float *dbm = ls_mem_plain(heap_caps_malloc(n * sizeof(float), MALLOC_CAP_SPIRAM));
         if (!dbm) return 1;
         const lr20xx_chip_sweep_cfg_t c = {.start_hz = a, .step_hz = s, .points = (uint16_t)n,
             .dwell = (uint16_t)dwell, .avg = 4, .bw_hz = 62500};

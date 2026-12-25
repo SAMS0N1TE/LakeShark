@@ -1,5 +1,6 @@
 /* SYSTEM > UPDATE > C6 FIRMWARE. All file/RPC work belongs to the backend. */
 #include "ls_c6_view.h"
+#include "ls_slide.h"
 #include "ls_deskui.h"
 #include "ls_action.h"
 #include "esp_attr.h"
@@ -313,6 +314,53 @@ static void c6_desk(tui_surface *sf, tui_rect a, long stage, long sent, long siz
 }
 #endif /* LS_TUI_HAS_COMPACT */
 
+#if LS_HAS_SLIDES
+/* The square glass: the versions, the state in large, the bytes, what to
+   know, and one row of keys. Same facts and same order of keys as below. */
+static void square(tui_surface *sf, tui_rect a, long stage, long sent, long size, long boot, bool off,
+                   bool unavailable, bool failed, bool done, uint8_t hue, const char *label)
+{
+    char v[32], status[240], line[96];
+    int y = a.y + 1;
+    const char *const id[2] = { "c6.old", "c6.image" }, *const what[2] = { "Wi-Fi chip runs", "Image to install" };
+    for (int i = 0; i < 2; i++, y++) {
+        text_value(i == 0 && done ? "c6.new" : id[i], v, sizeof(v));
+        tui_put_str(sf, a, a.x + 2, y, what[i], LS_ATTR_DIM);
+        tui_put_str(sf, a, a.x + 20, y, v, TUI_ATTR((i ? TUI_MAGENTA : TUI_WHITE) | TUI_BRIGHT, TUI_BLACK));
+    }
+    char num[32];
+    text_value("c6.state", status, sizeof(status));
+    const bool nofile = failed && !unavailable && strstr(status, "Cannot open SD image") != NULL;
+    if (nofile) { label = "READY"; hue = TUI_CYAN; }
+    if (stage == LS_C6_WRITE) { snprintf(num, sizeof(num), "%ld", size > 0 ? sent * 100 / size : 0); label = num; }
+    figures(sf, tui_rect_make(a.x + 1, y + 1, a.w - 2, 5), label, hue);
+    y += 7;
+    if (size > 0) {
+        ls_meter_ascii(sf, a, a.x + 2, y++, a.w - 4, (float)sent / size, hue);
+        snprintf(line, sizeof(line), "%ld of %ld bytes written", sent, size);
+        tui_put_str(sf, a, a.x + 2, y++, line, TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    }
+    if (unavailable) snprintf(status, sizeof(status), "This build cannot update the Wi-Fi chip.");
+    if (nofile) snprintf(status, sizeof(status), "No Wi-Fi chip file on the card. Nothing was written.");
+    const tui_rect t = tui_rect_make(a.x + 1, a.y, a.w - 2, a.h - 5);
+    y = paragraph(sf, t, y + 1, status, nofile ? TUI_YELLOW | TUI_BRIGHT : failed ? TUI_RED | TUI_BRIGHT : TUI_WHITE);
+    if (s_notice[0]) y = paragraph(sf, t, y, s_notice, TUI_RED | TUI_BRIGHT);
+    if (s_confirm) {
+        y = paragraph(sf, t, y + 1, "Wi-Fi and Bluetooth stop while it writes. The board restarts by itself when done.", TUI_YELLOW | TUI_BRIGHT);
+        paragraph(sf, t, y, s_force ? "The same or an older version is allowed, once." : "Only a newer version is allowed.", TUI_CYAN);
+    } else if (failed && !unavailable && !nofile)
+        paragraph(sf, t, y + 1, boot ? "The new image was not confirmed running." : "The Wi-Fi chip still runs its old image.", TUI_YELLOW);
+    else if (!done && !unavailable)
+        paragraph(sf, t, y + 1, "The chip, the file, the power and the version are checked before anything is written.", TUI_CYAN);
+    const ls_btn_t k[] = {
+        { .label = s_confirm ? "CANCEL" : "BACK" },
+        { .label = s_confirm ? "INSTALL" : "UPDATE", .key = s_confirm ? 'y' : 'i', .on = s_confirm, .dim = off },
+        { .label = "CHECK SD", .key = 'r', .dim = off || s_confirm },
+        { .label = "OPTIONS", .key = 'o', .dim = off || s_confirm } };
+    ls_btn_bar_square(sf, tui_rect_make(a.x + 1, a.y + a.h - 4, a.w - 2, 4), k, 4, -1, LS_BTN_SLOT_SCREEN);
+}
+#endif
+
 void ls_c6_view_draw(tui_surface *sf, tui_rect a)
 {
     const bool off = blocked();
@@ -329,6 +377,12 @@ void ls_c6_view_draw(tui_surface *sf, tui_rect a)
 #if LS_TUI_HAS_COMPACT
     s_desk = false;
     if (ls_dui_desk()) { c6_desk(sf, a, stage, sent, size, boot, off, unavailable, failed, done); return; }
+#endif
+#if LS_HAS_SLIDES
+    if (ls_tui_is_square()) {
+        square(sf, a, stage, sent, size, boot, off, unavailable, failed, done, hue, label);
+        return;
+    }
 #endif
     ls_btn_t buttons[] = {{s_confirm ? "CANCEL" : "BACK", "ESC", 0, false, false, false},
         {s_confirm ? "CONFIRM" : "UPDATE", s_confirm ? "Y" : "I", s_confirm ? 'y' : 'i', s_confirm, off, false},
@@ -412,8 +466,8 @@ void ls_c6_view_draw(tui_surface *sf, tui_rect a)
         y=paragraph(sf,detail,y,s_path,TUI_WHITE);
     }
     if (!off && y+2 < detail.y+detail.h)
-        paragraph(sf,detail,y+1,s_confirm ? "Tap CONFIRM [Y] to start / CANCEL [ESC] to keep current firmware." :
-                  "Tap UPDATE [I] to review / CHECK SD [R] to refresh / OPTIONS [O].",TUI_CYAN);
+        paragraph(sf,detail,y+1,s_confirm ? LS_KEYS("Tap CONFIRM [Y] to start / CANCEL [ESC] to keep current firmware.", "Tap CONFIRM to start / CANCEL to keep current firmware.") :
+                  LS_KEYS("Tap UPDATE [I] to review / CHECK SD [R] to refresh / OPTIONS [O].", "Tap UPDATE to review / CHECK SD to refresh."),TUI_CYAN);
 }
 static bool s_back;
 bool ls_c6_view_wants_back(void) { const bool b = s_back; s_back = false; return b; }

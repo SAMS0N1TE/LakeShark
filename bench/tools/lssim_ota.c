@@ -5,8 +5,12 @@
    the offered build the one that last did not start. LSSIM_OTA_NOTIFY=1 says a
    newer verified build is known (the HOME dots), and LSSIM_OTA_NOTICE=<version>
    raises the one UPDATE pop-up for it (lssim_ota_notice, called after setup).
-   LSSIM_OTA_NOTHING=1 makes
-   the up-to-date stage the one where the server has no manifest. In stage 7 (written,
+   LSSIM_OTA_CHANNEL=DEV names the channel (STABLE without). LSSIM_OTA_NOTHING=1 makes
+   the up-to-date stage the one where the server has no manifest. LSSIM_OTA=10 is
+   the question about the app in slot 2 (LSSIM_OTA_GUEST names it, HALF-LIFE
+   without; LSSIM_OTA_NOCARD=1 takes the SD card out; LSSIM_OTA_GUEST_BAD=1:
+   the app is damaged) and 11 the saving of it,
+   LSSIM_OTA_PCT percent done. In stage 7 (written,
    waiting to restart) LSSIM_OTA_PCT is how far through the ten-second wait:
    100 is the restart itself. */
 
@@ -79,6 +83,13 @@ static bool v_notes(ls_val_t *o)
     o->s = known() ? "Updates over WiFi from the UPDATE app, with a picture of what is happening." : "";
     return true;
 }
+static bool v_channel(ls_val_t *o)
+{
+    const char *c = getenv("LSSIM_OTA_CHANNEL");
+    o->kind = LS_VAL_TEXT;
+    o->s = c ? c : "STABLE";
+    return true;
+}
 static bool v_running(ls_val_t *o)
 {
     now();
@@ -100,6 +111,11 @@ static bool v_restart(ls_val_t *o)
     o->i = s_stage == LS_OTA_ST_RESTARTING ? (long)ceilf(10.0f * (1.0f - s_frac)) : 0;
     return true;
 }
+static const char *guest(void)
+{
+    const char *g = getenv("LSSIM_OTA_GUEST");
+    return g ? g : "HALF-LIFE";
+}
 static bool v_state(ls_val_t *o)
 {
     static char text[64];
@@ -113,6 +129,9 @@ static bool v_state(ls_val_t *o)
                                          ? "2.8.4-rc1 did not start: tap INSTALL to retry"
                                          : "2.8.4-rc1 ready: tap INSTALL"); break;
     case LS_OTA_ST_DOWNLOADING: snprintf(text, sizeof(text), "downloading %d%%", (int)(s_frac * 100)); break;
+    case LS_OTA_ST_ASK:         snprintf(text, sizeof(text), getenv("LSSIM_OTA_GUEST_BAD") ? "%s fails its check: clear it?"
+                                         : "%s is in slot 2: park it?", guest()); break;
+    case LS_OTA_ST_PARKING:     snprintf(text, sizeof(text), "saving %s to SD %d%%", guest(), (int)(s_frac * 100)); break;
     case LS_OTA_ST_VERIFYING:   snprintf(text, sizeof(text), "checking the image"); break;
     case LS_OTA_ST_RESTARTING:
     {
@@ -132,6 +151,10 @@ static bool v_state(ls_val_t *o)
     o->s = text;
     return true;
 }
+
+static bool v_guest(ls_val_t *o) { o->kind = LS_VAL_TEXT; o->s = guest(); return true; }
+static bool v_guest_bad(ls_val_t *o) { o->kind = LS_VAL_INT; o->i = getenv("LSSIM_OTA_GUEST_BAD") != NULL; return true; }
+static bool v_saved(ls_val_t *o) { now(); o->kind = LS_VAL_INT; o->i = (long)(s_frac * 100 + 0.5f); return true; }
 
 static bool v_notify(ls_val_t *o)
 {
@@ -172,16 +195,33 @@ static ls_act_status_t a_step(const ls_args_t *in, ls_val_t *out)
 }
 
 static void c6_publish(void);
+/* LSSIM_WIFI: the network joined; "" (none) without it. */
+static bool v_link(ls_val_t *o)
+{
+    const char *s = getenv("LSSIM_WIFI");
+    o->kind = LS_VAL_TEXT;
+    o->s = s ? s : "";
+    return true;
+}
 void lssim_ota_publish(void)
 {
     c6_publish();
+    ls_value_publish("wifi.link", NULL, v_link);
     ls_value_publish("ota.state", NULL, v_state);
     ls_value_publish("ota.stage", NULL, v_stage);
+    ls_value_publish("ota.guest", NULL, v_guest);
+    ls_value_publish("ota.guest_bad", NULL, v_guest_bad);
+    ls_value_publish("ota.saved", "%", v_saved);
+    if (getenv("LSSIM_OTA")) {
+        extern bool ls_test_sd_mounted;
+        ls_test_sd_mounted = !getenv("LSSIM_OTA_NOCARD");
+    }
     ls_value_publish("ota.got", "B", v_got);
     ls_value_publish("ota.size", "B", v_size);
     ls_value_publish("ota.build", NULL, v_build);
     ls_value_publish("ota.notes", NULL, v_notes);
     ls_value_publish("ota.running", NULL, v_running);
+    ls_value_publish("ota.channel", NULL, v_channel);
     ls_value_publish("ota.failed", NULL, v_failed);
     ls_value_publish("ota.notify", NULL, v_notify);
     ls_value_publish("ota.trial", "s", v_trial);
@@ -222,5 +262,6 @@ static void c6_publish(void)
     ls_value_publish("c6.image",NULL,c6_image);
     ls_value_publish("c6.boot",NULL,c6_boot);
     ls_action_register("c6.inspect","s",LS_CAP_STORE|LS_CAP_POWER,a_step,"Read-only fixture");
+    ls_action_register("c6.auto","",LS_CAP_STORE|LS_CAP_POWER,c6_no_write,"Read-only fixture");
     ls_action_register("c6.update","sb",LS_CAP_STORE|LS_CAP_POWER,c6_no_write,"Read-only fixture");
 }

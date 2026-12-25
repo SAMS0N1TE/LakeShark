@@ -55,7 +55,7 @@ int main(void)
     assert(wd_replay_utc("2026-11-22 10:00:00") == 1795341600L);
     assert(wd_replay_utc("2026-11-22T10:00:05Z") == 1795341605L);
     assert(wd_replay_utc("garbage") < 0);
-    char line[] = "aa:bb:cc:dd:ee:ff,\"Cafe, \"\"Free\"\"\",[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-61,43.1,-71.2,,,WIFI";
+    char line[] = "aa:bb:cc:dd:ee:ff,\"Cafe, \"\"Free\"\"\",[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-61,28.1,-81.2,,,WIFI";
     char *fl[12];
     assert(wd_replay_csv_fields(line, fl, 12) == 11);
     assert(!strcmp(fl[1], "Cafe, \"Free\"") && !strcmp(fl[10], "WIFI") && !strcmp(fl[5], "-61"));
@@ -72,20 +72,20 @@ int main(void)
 #endif
     put_file("2026-11-22_100000.gpx",
           "<?xml version=\"1.0\"?>\n<gpx>\n"
-          "<wpt lat=\"43.1010000\" lon=\"-71.2000000\"><time>2026-11-22T10:01:00Z</time><name>EARFCN 5230 PCI 7</name>"
+          "<wpt lat=\"28.1010000\" lon=\"-81.2000000\"><time>2026-11-22T10:01:00Z</time><name>EARFCN 5230 PCI 7</name>"
           "<desc>LTE cell, strongest -88 dBm, heard 3 times</desc><type>cell</type></wpt>\n"
           "<trk><name>x</name><trkseg>\n"
-          "<trkpt lat=\"43.1000000\" lon=\"-71.2000000\"><time>2026-11-22T10:00:00Z</time></trkpt>\n"
-          "<trkpt lat=\"43.1005000\" lon=\"-71.2000000\"><time>2026-11-22T10:01:00Z</time></trkpt>\n"
-          "<trkpt lat=\"43.1010000\" lon=\"-71.2000000\"><time>2026-11-22T10:02:00Z</time></trkpt>\n"
-          "<trkpt lat=\"43.1015000\" lon=\"-71.2000000\"><time>2026-11-22T10:03:00Z</time></trkpt>\n"
+          "<trkpt lat=\"28.1000000\" lon=\"-81.2000000\"><time>2026-11-22T10:00:00Z</time></trkpt>\n"
+          "<trkpt lat=\"28.1005000\" lon=\"-81.2000000\"><time>2026-11-22T10:01:00Z</time></trkpt>\n"
+          "<trkpt lat=\"28.1010000\" lon=\"-81.2000000\"><time>2026-11-22T10:02:00Z</time></trkpt>\n"
+          "<trkpt lat=\"28.1015000\" lon=\"-81.2000000\"><time>2026-11-22T10:03:00Z</time></trkpt>\n"
           "</trkseg></trk>\n</gpx>\n");
     put_file("2026-11-22_100000.csv",
           "WigleWifi-1.4,appRelease=WARDRIVE-1.0\nMAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n"
-          "00:11:22:33:44:01,Home,[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-70,43.1000000,-71.2000000,,,WIFI\n"
-          "00:11:22:33:44:02,Open,[ESS],2026-11-22 10:01:00,1,-60,43.1005000,-71.2000000,,,WIFI\n"
-          "00:11:22:33:44:01,Home,[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-55,43.1010000,-71.2000000,,,WIFI\n"
-          "aa:bb:cc:00:00:03,Tag,Misc [LE],2026-11-22 10:02:30,0,-80,43.1012000,-71.2000000,,,BLE\n");
+          "00:11:22:33:44:01,Home,[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-70,28.1000000,-81.2000000,,,WIFI\n"
+          "00:11:22:33:44:02,Open,[ESS],2026-11-22 10:01:00,1,-60,28.1005000,-81.2000000,,,WIFI\n"
+          "00:11:22:33:44:01,Home,[WPA2-PSK-CCMP][ESS],2026-11-22 10:00:00,6,-55,28.1010000,-81.2000000,,,WIFI\n"
+          "aa:bb:cc:00:00:03,Tag,Misc [LE],2026-11-22 10:02:30,0,-80,28.1012000,-81.2000000,,,BLE\n");
     put_file("2026-11-21_090000.csv", "WigleWifi-1.4\n");
 
     char names[WD_REPLAY_LIST][WD_REPLAY_NAME];
@@ -143,7 +143,7 @@ int main(void)
     /* the twice written network kept its strongest, where it was strongest */
     int home = -1;
     for (int i = 0; i < wd_dev_count(); i++) if (!strcmp(wd_dev_at(i)->name, "Home")) home = i;
-    assert(home >= 0 && wd_dev_at(home)->rssi == -55 && fabs(wd_dev_at(home)->lat - 43.101) < 1e-6);
+    assert(home >= 0 && wd_dev_at(home)->rssi == -55 && fabs(wd_dev_at(home)->lat - 28.101) < 1e-6);
     assert(wd_stats()->total[WD_WIFI] == 2 && wd_stats()->total[WD_BLE] == 1 && wd_stats()->total[WD_CELL] == 1);
     assert(wd_stats()->dist_m > 150 && wd_stats()->dist_m < 200);
     /* back to the start: the session is begun again and fed up to there */

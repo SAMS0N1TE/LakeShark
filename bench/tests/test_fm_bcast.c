@@ -95,3 +95,46 @@ LS_CASE(the_wfm_history_stands_still_without_publishes_and_clears_on_idle)
     fm_wfm_publish(&s);
     LS_EQ_INT(fm_wfm_history(l, r, q, mono, FM_WFM_HIST), 0);
 }
+
+/* Ten minutes of who talked: shares of five second slots, quiet told apart
+   from not scanned, and a new plan starting clean. */
+LS_CASE(airband_talk_history_keeps_shares_quiet_and_gaps_apart)
+{
+    static uint8_t lv[8];
+    uint8_t t[FM_AIR_SLOTS];
+    fm_air_status_t s;
+    memset(&s, 0, sizeof(s));
+    s.preset = AIR_PRESET_AIR25; s.nch = 8;
+    int64_t now = FM_AIR_SLOT_US * 1000;
+    /* One slot hopping, one with channel 3 talking for half of it, one all of it. */
+    for (int i = 0; i < 300; ++i, now += 50000) {
+        const int slot = i / 100;
+        const bool on = slot == 2 || (slot == 1 && i % 100 < 50);
+        s.now_us = now; s.phase = on ? AIR_PH_LISTEN : AIR_PH_HOP;
+        s.listen_ch = on ? 3 : -1; s.carrier = on;
+        lv[3] = on ? 25 : 0;
+        fm_air_publish(&s, lv, 8);
+    }
+    fm_air_talk(3, t);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 1], FM_AIR_FULL);
+    LS_CHECK(t[FM_AIR_SLOTS - 2] >= FM_AIR_FULL / 2 - 1 && t[FM_AIR_SLOTS - 2] <= FM_AIR_FULL / 2 + 1);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 3], 1);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 4], 0);
+    fm_air_talk(5, t);                              /* watched, never heard */
+    LS_EQ_INT(t[FM_AIR_SLOTS - 1], 1);
+    uint8_t tr[FM_AIR_TRACE];
+    fm_air_trace(tr);
+    LS_EQ_INT(tr[FM_AIR_TRACE - 1], 25);
+    /* Stopped for a minute, from a slot's first moment: twelve stay empty and
+       the busy one is thirteen back. */
+    now += 60000000; s.now_us = now; s.phase = AIR_PH_HOP; s.listen_ch = -1; s.carrier = false;
+    fm_air_publish(&s, lv, 8);
+    fm_air_talk(3, t);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 5], 0);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 1 - 13], FM_AIR_FULL);
+    /* Another plan has its own channel numbers. */
+    s.preset = AIR_PRESET_CB_AM; s.now_us = now + 50000;
+    fm_air_publish(&s, lv, 8);
+    fm_air_talk(3, t);
+    LS_EQ_INT(t[FM_AIR_SLOTS - 1 - 13], 0);
+}

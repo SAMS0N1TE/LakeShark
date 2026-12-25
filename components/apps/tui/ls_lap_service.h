@@ -95,6 +95,8 @@ typedef struct {
 } ls_lap_service_info_t;
 /* Snapshot all residents for Settings, RADIOS and the console. */
 int ls_lap_services(ls_lap_service_info_t *out, int max);
+/* The app in a slot, a service or the one on the screen: false when it is empty. */
+bool ls_lap_app_in(int slot, ls_lap_service_info_t *out);
 
 #if !defined(ESP_PLATFORM) || defined(LS_LAP_HOST_TEST)
 /* The bench's clock for tick timing, in microseconds; NULL uses the API's. */

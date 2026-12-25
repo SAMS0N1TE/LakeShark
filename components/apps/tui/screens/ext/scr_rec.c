@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "esp_attr.h"
 #include "../../ls_motion.h"
+#include "../../ls_slide.h"
 #include "../../ls_rec_replay.h"
 #include "../../ls_catch_ui.h"
 #include "apps/rec/rec_catch.h"
@@ -448,6 +449,60 @@ static void draw_button(tui_surface *sf, tui_rect a, bool active)
                     TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
 }
 
+/* A square face: the level against the trigger over most of it, what the
+   receiver delivers under that, every number in a frame's edge. */
+static void edge_text(tui_surface *sf, tui_rect r, int y, bool right, const char *text, uint8_t at)
+{
+    tui_put_str(sf, r, right ? r.x + r.w - 2 - (int)strlen(text) : r.x + 2, y, text, at);
+}
+static void draw_square(tui_surface *sf, tui_rect a, const rec_hub_status_t *st, bool sampled)
+{
+    const uint8_t cyan = TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK), white = TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK),
+                  green = TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK), yellow = TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK),
+                  red = TUI_ATTR(TUI_RED | TUI_BRIGHT, TUI_BLACK);
+    const bool active = st->phase == REC_ARMED || st->phase == REC_CAPTURING;
+    const int key_h = 4, rate_h = 7;
+    const tui_rect lv = tui_rect_make(a.x, a.y, a.w, a.h - key_h - rate_h);
+    const tui_rect rt = tui_rect_make(a.x, lv.y + lv.h, a.w, rate_h);
+    char buf[48], size[24];
+    if (sampled) level_scale(lv.w - 2);
+    const int level = s_head >= 0 ? s_mag[s_head] : 0, trigger = s_head >= 0 ? s_thresh[s_head] : 0;
+    ls_panel_box(sf, lv, NULL, st->phase == REC_CAPTURING ? TUI_RED : st->phase == REC_ARMED ? TUI_YELLOW : TUI_CYAN);
+    snprintf(buf, sizeof(buf), " %s ", !st->receiver_streaming ? "NO SIGNAL IN" : st->phase == REC_ARMED ? "ARMED" :
+             st->phase == REC_CAPTURING ? "CAPTURING" : "LEVEL");
+    edge_text(sf, lv, lv.y, false, buf, st->phase == REC_CAPTURING || !st->receiver_streaming ? red : st->phase == REC_ARMED ? yellow : cyan);
+    snprintf(buf, sizeof(buf), " %.4f MHz ", (double)st->freq_hz / 1e6);
+    edge_text(sf, lv, lv.y, true, buf, cyan);
+    chart(sf, lv, lv.x + 1, lv.y + 1, lv.w - 2, lv.h - 2, s_mag, s_thresh, 0, s_level_top, trigger, green, red, yellow);
+    snprintf(buf, sizeof(buf), " level %d ", level);
+    edge_text(sf, lv, lv.y + lv.h - 1, false, buf, trigger > 0 && level >= trigger ? red : green);
+    snprintf(buf, sizeof(buf), " trigger %d of %d ", trigger, s_level_top);
+    edge_text(sf, lv, lv.y + lv.h - 1, true, buf, yellow);
+
+    int lo, top;
+    ring_range(s_rate, &lo, &top);
+    if (top < lo + 8) top = lo + 8;
+    ls_panel_box(sf, rt, NULL, TUI_BLUE);
+    snprintf(buf, sizeof(buf), " RECEIVED %d KiB/s ", s_head >= 0 ? s_rate[s_head] : 0);
+    edge_text(sf, rt, rt.y, false, buf, cyan);
+    chart(sf, rt, rt.x + 1, rt.y + 1, rt.w - 2, rt.h - 2, s_rate, NULL, lo, top, -1, cyan, cyan, cyan);
+    snprintf(buf, sizeof(buf), " %u kept  %d edges ", (unsigned)st->captures, st->edges);
+    edge_text(sf, rt, rt.y + rt.h - 1, false, buf, st->captures ? green : white);
+    if (s_free_known) {
+        if (s_free_bytes != UINT64_MAX) human_bytes(size, sizeof(size), s_free_bytes);
+        else snprintf(size, sizeof(size), "no card");
+        snprintf(buf, sizeof(buf), s_free_bytes != UINT64_MAX ? " %s free " : " %s ", size);
+        edge_text(sf, rt, rt.y + rt.h - 1, true, buf, s_free_bytes == UINT64_MAX ? red : white);
+    }
+
+    s_btn = tui_rect_make(a.x, a.y + a.h - key_h, a.w, key_h);
+    ls_rframe(sf, s_btn, s_btn, active ? '=' : '-', active ? red : green);
+    const char *k = active ? "STOP" : "ARM";
+    tui_put_str(sf, s_btn, s_btn.x + (s_btn.w - (int)strlen(k)) / 2, s_btn.y + 1, k, white);
+    const char *to = rec_dir();
+    if (to) tui_put_str(sf, s_btn, s_btn.x + (s_btn.w - (int)strlen(to)) / 2, s_btn.y + 2, to, LS_ATTR_DIM);
+}
+
 static void draw(tui_surface *sf, tui_rect area)
 {
     const uint8_t frame = TUI_ATTR(TUI_CYAN, TUI_BLACK);
@@ -458,6 +513,7 @@ static void draw(tui_surface *sf, tui_rect area)
     memset(&st, 0, sizeof(st));
     rec_get_hub_status(&st);
     const bool sampled = sample(&st);
+    if (ls_tui_is_square() && area.h >= 20) { s_blink++; draw_square(sf, area, &st, sampled); return; }
     char stamp[LS_TIME_STAMP_MAX];
     if(st.captures || st.phase==REC_CAPTURING)
         ls_time_render_stamp_at(stamp,sizeof(stamp),0,(int64_t)st.capture_uptime_s*1000000);

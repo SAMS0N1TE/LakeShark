@@ -1297,6 +1297,15 @@ bool party_init(void)
     return true;
 }
 
+bool party_end(void)
+{
+    if (party_running()) return false;
+    free(C);
+    C = NULL;
+    s_prof_pending = false;
+    return true;
+}
+
 const party_t *party_state(void) { return C ? &P : NULL; }
 bool party_running(void) { return C && P.running; }
 

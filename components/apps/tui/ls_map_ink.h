@@ -17,7 +17,16 @@ extern "C" {
 
 /* Start a canvas over `cells`. False when the rectangle is empty or larger
    than the canvas can hold; every other call is then a no-op. */
+enum { LS_INK_COLS = 384, LS_INK_ROWS = 112, LS_INK_MASK = LS_INK_COLS * LS_INK_ROWS / 8 };
 bool ls_ink_begin(tui_rect cells);
+/* Opt in after begin for MAP and its preview. Other plots add all dots. */
+void ls_ink_protect_symbols(void);
+/* Inclusive, pane-relative range. Symbols reserve cells before any label. */
+void ls_ink_reserve(int x0, int x1, int y);
+bool ls_ink_reserved(int x0, int x1, int y);
+/* Off-screen outline cache only. Its back buffer must match the ink
+   rectangle in size, with the first cell at cache offset zero. */
+void ls_ink_flush_cache(tui_surface *cache);
 
 /* The same canvas in braille: two dots across and four down a cell, 0..2w-1
    by 0..4h-1, flushed as braille characters. For screens drawing their
@@ -26,7 +35,8 @@ bool ls_ink_begin_braille(tui_rect cells);
 
 /* In dots from the rectangle's top left: 0..2w-1 across, 0..3h-1 down.
    A cell takes the attribute of the highest priority dot written into it,
-   the later one on a tie. */
+   the later one on a tie. In protected mode priorities 4 and above own the silhouette as well:
+   weaker strokes cannot add dots to a symbol. */
 void ls_ink_dot(int x, int y, uint8_t attr, uint8_t prio);
 
 /* `dash` 0 is solid; n draws n dots and skips n; -n draws one in every n. */

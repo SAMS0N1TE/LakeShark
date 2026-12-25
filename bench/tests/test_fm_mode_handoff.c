@@ -112,7 +112,7 @@ LS_CASE(the_scanner_and_zero_hertz_take_no_explicit_tune)
     fm_mode_handoff_t h = FM_MODE_HANDOFF_INITIALIZER;
     fm_mode_t mode = FM_MODE_LISTEN;
     fm_mode_handoff_request(&h, FM_MODE_SCAN);
-    LS_CHECK(!fm_mode_handoff_note_tune(&h, 154785000u, &mode));
+    LS_CHECK(!fm_mode_handoff_note_tune(&h, 155000000u, &mode));
     fm_mode_handoff_request(&h, FM_MODE_ACARS);
     LS_CHECK(!fm_mode_handoff_note_tune(&h, 0, &mode));
     LS_EQ_UINT(0, fm_mode_handoff_take_tune(&h));

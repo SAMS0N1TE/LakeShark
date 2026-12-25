@@ -3,7 +3,7 @@
    from a coarser zoom, clipped to their own squares, instead of failing the
    frame. Bad data still fails the frame. A decode left in the arena keeps only
    its result, and a CT5 group is written as CT3 straight into its CT6.
-   argv: franklin_mini.ctile, the generated cells fixture directory. */
+   argv: sample_mini.ctile, the generated cells fixture directory. */
 #include "../../components/cartocore/upstream/src/ingest/host_cellset.h"
 #include "cartocore/render.h"
 #include <assert.h>
@@ -70,7 +70,7 @@ static void decode_in_place(const cc_ctile *map) {
     cc_str t={0};
     for(unsigned i=0;i<map->count;i++) {
         const uint8_t *p=map->bytes.data+64+i*24;
-        if(p[0]==15 && (!t.data || read32(p+20)>t.size)) t=(cc_str){map->bytes.data+read32(p+12),read32(p+20)};
+        if(p[0]==14 && (!t.data || read32(p+20)>t.size)) t=(cc_str){map->bytes.data+read32(p+12),read32(p+20)};
     }
     assert(t.data && !memcmp(t.data,"CTZ\0",4));
     uint8_t *ct5=malloc(read32(t.data+4));assert(ct5);
@@ -127,7 +127,7 @@ int main(int argc,char **argv) {
     cc_str mono=load(path);cc_ctile single;assert(cc_ctile_open(mono,&single));
     cc_host_cellset h;assert(cc_host_cellset_open(&h,argv[2]));
     for(unsigned z=14;z<=16;z+=2) {
-        int64_t cx=(INT64_C(77)*256<<z)/256,cy=(INT64_C(93)*256<<z)/256+(INT64_C(100)<<(z-14))-20;
+        int64_t cx=(INT64_C(75)*256<<z)/256,cy=(INT64_C(96)*256<<z)/256+(INT64_C(100)<<(z-14))-20;
         squeeze("single file",&single,z,cx-80,cy,80,30);
         squeeze("cells",&h.set.map,z,cx-80,cy,80,30);
     }

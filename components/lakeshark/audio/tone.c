@@ -244,7 +244,7 @@ static const char *TEST_NAMES[SND_TEST_COUNT] = {
 static QueueHandle_t s_test_q = NULL;
 static StaticQueue_t s_test_q_ctrl;
 static uint8_t       s_test_q_store[2 * sizeof(uint8_t)];
-static LS_NANO_EXT_BSS StackType_t s_test_stack[TEST_STACK_WORDS];
+static LS_NANO_EXT_BSS StackType_t s_test_stack[TEST_STACK_WORDS] __attribute__((aligned(16)));
 static StaticTask_t  s_test_tcb;
 static TaskHandle_t  s_test_task;
 static volatile bool s_test_busy = false;

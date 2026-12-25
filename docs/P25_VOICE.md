@@ -117,7 +117,7 @@ bench.
 
 ## What went wrong, and what it looked like
 
-All on 154.7850 (conventional, C4FM, NAC 527), 2026-09-23 unless dated.
+All on one VHF channel (conventional, C4FM), 2026-09-23 unless dated.
 
 | Symptom | Cause | Measured | Fix |
 |---|---|---|---|

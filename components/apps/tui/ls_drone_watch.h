@@ -11,7 +11,8 @@ extern "C" {
 #define LS_DW_HISTORY 32
 typedef enum { LS_DW_ELRS900, LS_DW_ELRS24, LS_DW_HOPPER900,
     LS_DW_WIDE24, LS_DW_ANALOG58, LS_DW_RID, LS_DW_SOURCES } ls_dw_source_t;
-typedef enum { LS_DW_POSSIBLE, LS_DW_LIKELY, LS_DW_CONFIRMED } ls_dw_confidence_t;
+/* SEEN: a signal that is no drone by itself. Shown on DRONES, never an alert, a count or a WARDRIVE find. */
+typedef enum { LS_DW_SEEN, LS_DW_POSSIBLE, LS_DW_LIKELY, LS_DW_CONFIRMED } ls_dw_confidence_t;
 typedef enum { LS_DW_STEADY, LS_DW_APPROACHING, LS_DW_RECEDING } ls_dw_trend_t;
 typedef struct { int64_t us; float dbm; } ls_dw_rssi_t;
 typedef struct {
@@ -49,7 +50,7 @@ bool ls_drone_watch_alerts(bool on);
  * For drawing scan progress from real measurements; lock free. */
 typedef struct { uint32_t lo_mhz, hi_mhz; int64_t us; } ls_dw_cursor_t;
 void ls_drone_watch_cursor(ls_dw_cursor_t out[LS_DW_SOURCES]);
-/* Live entries, cheap enough for a home tile every frame. */
+/* Live entries above SEEN, cheap enough for a home tile every frame. */
 unsigned ls_drone_watch_count(void);
 /* DRONES is on screen: the watch may pause MeshCore to use the LoRa radio.
  * In the background it waits for the mesh instead. */
@@ -65,7 +66,8 @@ int ls_drone_watch_command(int argc, char **argv);
 /* Producer API; all calls below are serialized on the RF worker. Useful for
  * recorded/fake feeds too. Packet activity is preamble/header only. */
 void ls_drone_watch_lora900(unsigned band, unsigned channel, float dbm, int64_t us);
-void ls_drone_watch_activity(ls_dw_source_t source, uint64_t hz, float dbm, int64_t us);
+/* One look for ELRS 2.4 is over: a quarter of a second on one channel at SF5 + sf, dbm the strongest answer, 0 for none. */
+void ls_drone_watch_elrs24(uint64_t hz, unsigned sf, float dbm, int64_t us);
 /* Contiguous RSSI bins, each pass's actual measurement timestamp, not a timer.
  * Sequential sweeps are heuristic evidence, never proof of modulation. */
 void ls_drone_watch_spectrum(ls_dw_source_t source, const float *dbm, size_t n,

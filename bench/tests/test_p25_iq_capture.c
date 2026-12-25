@@ -22,7 +22,7 @@ static void reset_capture(void)
     LS_EQ_INT(p25_iq_capture_free(), P25_IQ_CAPTURE_OK);
     p25_iq_capture_receiver(true);
     ls_shim_heap_reset();
-    meta = (p25_iq_capture_meta_t){154785000, 240000, 12000, 7, 252, 0, -9000, 100};
+    meta = (p25_iq_capture_meta_t){155000000, 240000, 12000, 7, 252, 0, -9000, 100};
     for (unsigned i = 0; i < sizeof(block); ++i) block[i] = (uint8_t)(i * 17);
 }
 

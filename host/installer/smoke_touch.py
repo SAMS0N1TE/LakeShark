@@ -82,7 +82,7 @@ def main():
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             raw = screen.frame()
-            info, text = grid(raw)
+            info, text = grid(raw, screen)
             if predicate(text):
                 (out / (label + ".cells")).write_bytes(raw)
                 (out / (label + ".txt")).write_text(text, encoding="utf-8")

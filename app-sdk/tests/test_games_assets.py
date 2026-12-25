@@ -16,7 +16,7 @@ import api_registry
 import apidoc
 import lap
 import lsdk
-BUILD=SDK.parent/'bench/build'
+BUILD=Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent/'bench/build')
 EXE=BUILD/('test_lap_games_assets.exe' if os.name=='nt' else 'test_lap_games_assets')
 SIM=BUILD/('lssim.exe' if os.name=='nt' else 'lssim')
 WORK=BUILD/'games-assets-scenarios'
@@ -124,7 +124,7 @@ class GamesAssets(unittest.TestCase):
         self.assertEqual(api_registry.version(SDK),lap.sdk_api_version(SDK))
         for target in ('arcade2d','flight3d'):
             p=BUILD/'sdk-contracts'/('template_'+target+'.lap');elf=lap.Elf(p.read_bytes())
-            self.assertEqual(elf.manifest['api_minor'],lap.sdk_api_version(SDK)[1]);self.assertLess(len(elf.data),512*1024)
+            self.assertEqual(elf.manifest['api_minor'],lap.LOWEST[1]);self.assertLess(len(elf.data),512*1024)
             self.assertEqual(elf.sections[elf.names.index('.lap_app')][5],228)
         folder=WORK/'legacy24';folder.mkdir(exist_ok=True)
         (folder/'main.c').write_text('#define LAP_TARGET_API_24\n#include "lakeshark_app.h"\nLAP_APP(.id="legacy24",.name="LEGACY",.version="1");\n')

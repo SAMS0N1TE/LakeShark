@@ -50,7 +50,8 @@ static int esp_ptr_internal(const void *p) { (void)p;return 0; }
  * allocations. Other simulator allocations stand in for the board's idle use. */
 typedef struct carto_host_alloc { void *ptr;size_t bytes;struct carto_host_alloc *next; } carto_host_alloc;
 static carto_host_alloc *carto_host_allocs;
-static size_t carto_host_psram_used;
+static size_t carto_host_psram_used,carto_peak;
+size_t lssim_peak_psram(void) { return carto_peak; }
 static size_t carto_host_psram_free(unsigned caps) {
     if(!(caps&MALLOC_CAP_SPIRAM)) return heap_caps_get_free_size(caps);
     const char *limit=getenv("LSSIM_CARTO_PSRAM_FREE");
@@ -69,6 +70,7 @@ static void *carto_host_malloc(size_t bytes,unsigned caps) {
     if(p && (caps&MALLOC_CAP_SPIRAM)) {
         carto_host_alloc *a=malloc(sizeof(*a));assert(a);
         *a=(carto_host_alloc){p,bytes,carto_host_allocs};carto_host_allocs=a;carto_host_psram_used+=bytes;
+        if(carto_host_psram_used>carto_peak) carto_peak=carto_host_psram_used;
     }
     return p;
 }

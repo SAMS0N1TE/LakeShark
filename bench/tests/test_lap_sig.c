@@ -385,7 +385,7 @@ static void check_fsk_frame(uint32_t pairs, unsigned rate, unsigned baud,
 static void test_rtl_file(const char *name)
 {
     FILE *f = fopen(name, "rb");
-    if (!f && errno == ENOENT) { printf("Skipping missing capture %s\n", name); return; }
+    if (!f && errno == ENOENT) { printf("SKIP: no recording %s\n", name); return; }
     CHECK(f != NULL);
     if (!f) return;
     size_t bytes = fread(iq, 1, sizeof(iq), f);

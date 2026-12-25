@@ -8,6 +8,12 @@
 #include "hackrf_adapter_private.h"
 #include "event_bus.h"
 #include "sdkconfig.h"
+#include "ls_board.h"
+#include "ls_caps.h"
+#ifndef LS_TV_RX_USB
+#error "ls_caps.h says whether the W16 is routed here"
+#endif
+#include "w16_tv.h"
 #if CONFIG_LS_USB_ETH
 #include "usb_net.h"
 #include "usb_net_desc.h"
@@ -94,6 +100,9 @@ static void client_event_cb(const usb_host_client_event_msg_t *event_msg, void *
 #if CONFIG_LS_USB_ETH
         (void)ls_usb_net_note_removed(event_msg->dev_gone.dev_hdl);
 #endif
+#if LS_TV_RX_USB
+        (void)ls_w16_note_removed(event_msg->dev_gone.dev_hdl);
+#endif
         xSemaphoreTake(driver_obj->constant.mux_lock, portMAX_DELAY);
         for (uint8_t i = 0; i < DEV_MAX_COUNT; i++) {
             if (driver_obj->mux_protected.device[i].dev_hdl ==
@@ -175,6 +184,11 @@ static void action_probe_dev(usb_device_t *d)
     const usb_device_desc_t *descriptor = NULL;
     error = usb_host_get_device_descriptor(device, &descriptor);
     bool valid = error == ESP_OK && descriptor;
+    usb_device_info_t info;
+    if (valid && usb_host_device_info(device, &info) == ESP_OK)
+        ESP_LOGI(TAG, "addr %u: %04x:%04x class %u, %s speed", d->dev_addr, descriptor->idVendor,
+                 descriptor->idProduct, descriptor->bDeviceClass,
+                 info.speed == USB_SPEED_HIGH ? "high" : info.speed == USB_SPEED_FULL ? "full" : "low");
     bool hackrf = valid && hackrf_adapter_matches(descriptor->idVendor,
                                                    descriptor->idProduct);
 #if CONFIG_LS_USB_ETH
@@ -191,6 +205,9 @@ static void action_probe_dev(usb_device_t *d)
                                                          descriptor->idProduct));
     }
 #endif
+#if LS_TV_RX_USB
+    const bool w16 = valid && ls_w16_matches(descriptor->idVendor, descriptor->idProduct);
+#endif
     /* The adapters share this USB client. Release the descriptor probe before
      * starting exactly one adapter; overlapping opens return INVALID_STATE. */
     error = usb_host_device_close(d->client_hdl, device);
@@ -198,6 +215,9 @@ static void action_probe_dev(usb_device_t *d)
         ESP_LOGW(TAG, "USB descriptor probe could not hand off addr=%u", d->dev_addr);
         return;
     }
+#if LS_TV_RX_USB
+    if (w16) { ls_w16_probe_async(d->dev_addr, d->client_hdl); return; }
+#endif
 #if CONFIG_LS_USB_ETH
     if (route == LS_USB_ROUTE_NET || route == LS_USB_ROUTE_NET_PROBE) {
         ls_usb_net_probe_async(d->dev_addr, d->client_hdl, route == LS_USB_ROUTE_NET_PROBE);

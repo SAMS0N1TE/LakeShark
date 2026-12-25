@@ -4,7 +4,7 @@
    in by hand as on a card). No signature or hash check, no task, no network:
    enough to draw PACKS and the HERE lists.
 
-     LSSIM_HERE=lat,lon      the position (default central Florida)
+     LSSIM_HERE=lat,lon      the position (default the simulator's place, as lssim_state.c)
      LSSIM_GPS=off|nofix     the GPS key's state (default a 3D fix)
      LSSIM_PACKS_STATE=fetching|nowifi|failed   what ls_packs_status says
      LSSIM_PACKS_SRC=dir     where INSTALL copies a pack from (instant) */
@@ -44,7 +44,7 @@ static const char *ext_of(const char *id) { return is_lang(id) ? ".bin" : ".txt"
 static void here_get(double *lat, double *lon)
 {
     const char *h = getenv("LSSIM_HERE");
-    *lat = 28.54; *lon = -81.38;
+    *lat = 40.90470; *lon = -73.75670;
     if (h) sscanf(h, "%lf,%lf", lat, lon);
 }
 
@@ -62,7 +62,7 @@ void ls_location_get(ls_location_t *out)
     here_get(&out->lat, &out->lon);
     out->sats = 9; out->dim = 3; out->quality = 1;
     const char *rg = getenv("LSSIM_REGION");
-    snprintf(out->region, sizeof(out->region), "%s", rg && *rg ? rg : "US-FL");
+    snprintf(out->region, sizeof(out->region), "%s", rg && *rg ? rg : out->lat < 32 ? "US-FL" : "US-NY");
 }
 ls_loc_src_t ls_location_here(double *lat, double *lon)
 {

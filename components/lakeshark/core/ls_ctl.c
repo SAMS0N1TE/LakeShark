@@ -1,3 +1,4 @@
+#include "ls_mem_plain.h"
 #include "ls_ctl.h"
 #include "settings.h"
 #include "location_pref.h"
@@ -21,6 +22,9 @@
 #include "ls_board.h"
 /**/
 #include "ls_crash.h"
+#if defined(ESP_PLATFORM) && CONFIG_LS_DEV_CONSOLE
+#include "hal/wdt_hal.h"
+#endif
 /**/
 #include "ls_search.h"
 #include "rec_catch.h"
@@ -65,6 +69,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../apps/dmr/dmr_watch.h"
+#include "../apps/dmr/dmr_voice.h"
+#include "../apps/dmr/dmr_app.h"
 #include "ls_textpack.h"
 
 static const char *TAG = "ls_ctl";
@@ -493,11 +499,49 @@ static int cmd_wf(int argc, char **argv)
     return 0;
 }
 
+/* What the receive corrections are, and the path's own counters: enough to
+   hold one setting against another on the same channel. */
+static int dmr_fix_command(int argc, char **argv)
+{
+    unsigned fix = dmr_watch_fix();
+    if (argc == 2) {
+        const bool on = !strcmp(argv[1], "on"), all = !strcmp(argv[0], "all");
+        const bool filter = !strcmp(argv[0], "filter");
+        const unsigned bits = all ? DMR_FIX_SYNC | DMR_FIX_FIT
+                            : !strcmp(argv[0], "sync") ? DMR_FIX_SYNC
+                            : !strcmp(argv[0], "fit") ? DMR_FIX_FIT : 0;
+        if ((!bits && !filter) || (!on && strcmp(argv[1], "off"))) argc = -1;
+        else {
+            dmr_watch_set_fix(fix = on ? fix | bits : fix & ~bits);
+            if (all || filter) P25.lr_narrow_filter = on;
+        }
+    } else if (argc) argc = -1;
+    if (argc < 0) { puts("usage: dmr fix [sync|fit|filter|all on|off]"); return 1; }
+    printf("DMRFIX sync=%s fit=%s filter=%s\n", fix & DMR_FIX_SYNC ? "on" : "off",
+           fix & DMR_FIX_FIT ? "on" : "off", P25.lr_narrow_filter ? "on" : "off");
+    return 0;
+}
+
 /* `dmr` - what the DMR watcher has seen on the C4FM discriminator output
- * the P25 receiver is already producing. Read-only; it steers nothing. */
+ * the P25 receiver is already producing. `dmr fix` and `dmr iq` aside, it
+ * only reads. */
 static int cmd_dmr(int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    if (argc >= 2 && !strcmp(argv[1], "fix")) return dmr_fix_command(argc - 2, argv + 2);
+    if (argc >= 2 && !strcmp(argv[1], "iq")) return p25_lr_iq_take_command(argc - 2, argv + 2);
+    dmr_fix_command(0, NULL);
+    dmr_voice_stats_t v;
+    dmr_voice_get_stats(&v);
+    printf("DMRVOICE frames=%lu bits_fixed=%lu repeated=%lu silent=%lu\n",
+           (unsigned long)v.frames, (unsigned long)v.bits_fixed,
+           (unsigned long)v.repeated, (unsigned long)v.silent);
+    printf("DMRPATH voice=%u slot=%u lr=%u listen=%u blocks=%lu bad=%lu gaps=%lu fifo_loss=%lu fe=%lu dsp=%lu permille cuts=%lu worst=%lu ms underruns=%lu\n",
+           (unsigned)dmr_app_voice(), dmr_watch_listening_slot(),
+           P25.lr_iq_active, P25.lr_dmr_listen, (unsigned long)P25.lr_iq_good,
+           (unsigned long)P25.lr_iq_bad, (unsigned long)P25.lr_iq_gaps,
+           (unsigned long)P25.lr_iq_fifo_overruns, (unsigned long)P25.lr_fe_permille,
+           (unsigned long)P25.lr_dsp_permille, (unsigned long)audio_cuts_get(),
+           (unsigned long)audio_cut_worst_ms_get(), (unsigned long)audio_underruns_get());
     static EXT_RAM_BSS_ATTR dmr_watch_t w;
     if (!dmr_watch_get(&w)) {
         LS_FPUTS(msg_ls_ctl_dmr_nothing_fed_yet, "dmr: nothing fed yet - the watcher runs while the P25 receiver is in C4FM\n", stdout);
@@ -713,9 +757,9 @@ static void p25_lr_bench_one(const char *where, uint32_t caps)
     enum { BLOCKS = 200, PAIRS = 320 };
     p25_lr_frontend_t *fe = heap_caps_malloc(sizeof(*fe), caps);
     dsp_state_t *dsp = heap_caps_malloc(sizeof(*dsp), caps);
-    int16_t *in = heap_caps_malloc(PAIRS * 4, caps);
-    float *iq = heap_caps_malloc(640 * 2 * sizeof(float), caps);
-    int16_t *audio = heap_caps_malloc(1024 * sizeof(int16_t), caps);
+    int16_t *in = ls_mem_plain(heap_caps_malloc(PAIRS * 4, caps));
+    float *iq = ls_mem_plain(heap_caps_malloc(640 * 2 * sizeof(float), caps));
+    int16_t *audio = ls_mem_plain(heap_caps_malloc(1024 * sizeof(int16_t), caps));
     if (!fe || !dsp || !in || !iq || !audio) {
         printf("P25LRBENCH %s: no memory\n", where);
     } else {
@@ -923,9 +967,9 @@ static int p25_lrwide_command(int argc, char **argv)
         }
     }
     const p25_lr_wide_pref_t pref = p25_lr_wide_pref();
-    const bool shared = lr_wf_shared_wide();
-    printf("P25LRWIDE pref=%s shared=%s -> %s | running=%s\n", p25_lr_wide_pref_name(pref),
-           shared ? "on" : "off", p25_lr_wide_pick(pref, shared) ? "wide" : "narrow",
+    const bool chip = lr_wf_chip_wide_for(s_tune_freq_hz);
+    printf("P25LRWIDE pref=%s chip=%s -> %s | running=%s\n", p25_lr_wide_pref_name(pref),
+           chip ? "on" : "off", p25_lr_wide_pick(pref, chip) ? "wide" : "narrow",
            !P25.lr_iq_active ? "none" : P25.lr_iq_wide ? "wide" : "narrow");
     static const char *const path[2] = {"narrow", "wide"};
     for (int i = 0; i < 2; ++i)
@@ -1385,7 +1429,7 @@ static int cmd_version(int argc, char **argv)
 }
 
 /**/
-/* `crash` reports bounded metadata, never parses ELF on-device.
+/* `crash` reads the dump itself, bounded, never with the IDF parser.
    Export and preserve the full partition before explicit crash clear. */
 static int cmd_crash(int argc, char **argv)
 {
@@ -1394,6 +1438,23 @@ static int cmd_crash(int argc, char **argv)
         else                  printf("crash: erase failed - see log\n");
         return 0;
     }
+#if defined(ESP_PLATFORM) && CONFIG_LS_DEV_CONSOLE
+    /* A real reset by the chip's own watchdog, the kind that leaves nothing
+       behind but its reason: what the next boot makes of it is the test.
+       `crash wdt rtc` resets the low-power half as well. */
+    if (argc >= 2 && !strcmp(argv[1], "wdt")) {
+        printf("crash: the RTC watchdog resets the chip now\n");
+        fflush(stdout);
+        wdt_hal_context_t w = RWDT_HAL_CONTEXT_DEFAULT();
+        wdt_hal_init(&w, WDT_RWDT, 0, false);
+        wdt_hal_write_protect_disable(&w);
+        wdt_hal_config_stage(&w, WDT_STAGE0, 60000,
+                             argc > 2 ? WDT_STAGE_ACTION_RESET_RTC : WDT_STAGE_ACTION_RESET_SYSTEM);
+        wdt_hal_enable(&w);
+        wdt_hal_write_protect_enable(&w);
+        return 0;
+    }
+#endif
     /* One buffer big enough for a full RISC-V summary with a reason string
        and a 16-frame Xtensa backtrace. On the REPL task stack (4KB). */
     char buf[768];
@@ -1517,11 +1578,9 @@ void ls_ctl_register_commands(void)
         { .command = "radios",
           .help = LS_TXT(con_ls_ctl_radios_help, "Which radios start at boot: 'radios', 'radios ble off'"),
           .hint = LS_TXT(con_ls_ctl_radios_hint, "[ble|wifi] [on|off]"), .func = &cmd_radios },
-#if CONFIG_LS_DEV_CONSOLE
         { .command = "dmr",
           .help = LS_TXT(con_ls_ctl_dmr_help, "DMR seen on the P25 symbol stream: bursts, colour code, last LC"),
           .func = &cmd_dmr },
-#endif
         /**/
         { .command = "p25enc",
           .help = LS_TXT(con_ls_ctl_p25enc_help, "P25 encryption gate: status, counters, and leave-on-encrypted"),
@@ -1612,7 +1671,7 @@ static void start_repl(bool full)
         uart_driver_install(CONFIG_ESP_CONSOLE_UART_NUM, 512, 0, 0, NULL, 0);
     }
     /**/
-    static StackType_t cli_stack[4096 / sizeof(StackType_t)];
+    static StackType_t cli_stack[4096 / sizeof(StackType_t)] __attribute__((aligned(16)));
     static StaticTask_t cli_tcb;
     xTaskCreateStaticPinnedToCore(cli_task, "ls_cli", 4096 / sizeof(StackType_t),
                                   NULL, 3, cli_stack, &cli_tcb, 0);

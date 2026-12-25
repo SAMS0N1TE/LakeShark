@@ -9,7 +9,10 @@
 extern "C" {
 #endif
 
-void fm_sstv_draw(tui_surface *sf, tui_rect area);
+/* `deaf`: the radio in use cannot hear below 24 MHz. */
+void fm_sstv_draw(tui_surface *sf, tui_rect area, uint32_t dial_hz, bool deaf);
+/* A key for a frequency pictures are sent on: where, and FM or USB. */
+bool fm_sstv_touch(int col, int row, uint32_t *hz, bool *usb);
 /* Any frame the page is not drawn: give the grid its own colours back. */
 void fm_sstv_view_idle(void);
 /* OPTIONS row: SSTV PICTURES on/off. */

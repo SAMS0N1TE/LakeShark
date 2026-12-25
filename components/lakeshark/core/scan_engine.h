@@ -51,6 +51,12 @@ void scan_engine_set_zone(int zone);
 void scan_engine_set_priority_ms(int ms);
 
 int   scan_engine_current(void);
+/* Where the scan stopped on a signal since power-up, newest first. held_ms is
+   how long the signal was there, without the hang after it. A stop that HOLD
+   made is not one. */
+#define SCAN_STOPS_MAX 48
+typedef struct { uint32_t hz, at_ms, held_ms; uint8_t mode; } scan_stop_t;
+int   scan_engine_stops(scan_stop_t *out, int max);
 int   scan_engine_get_hang_ms(void);
 /**/
 int   scan_engine_get_threshold_pct(void);

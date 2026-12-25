@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lsdk
 sys.path.insert(0, str(SDK / "tools"))
 from wifi_survey_diff import compare as survey_diff, compare_channels
-from pcapng_gen import Pcapng, mac, BCAST, beacon, probe_req, deauth, assoc_req, eapol_key, qos_data
+from pcapng_gen import Pcapng, mac, BCAST, beacon, probe_req, deauth, assoc_req, eapol_key, qos_data, hdr
 BUILD = Path(os.environ.get('LS_BENCH_BUILD') or SDK.parent / 'bench/build')
 
 AP = mac('02:aa:00:00:00:01')       # TEST-LakeNet, WPA2
@@ -147,32 +147,25 @@ class WifiApps(unittest.TestCase):
             logs = {p.name: p.read_bytes().decode('utf-8', 'replace') for p in Path(d).glob('sdcard/**/*.csv')}
             return text, logs
 
-    def test_energy_waterfall_channel_and_hold(self):
-        signal = ('1:iorssi=-990;2:ionoise=70;3:ioburst=2437,-610,12;'
-                  '60:key=.;64:key=.;68:key=.;72:key=.;76:key=.;100:key=h')
-        for grid in ('52x70', '160x45'):
-            held, files = self.run_app('wifi_energy', signal, frames=130, grid=grid, LAPSIM_RADIO='sim')
-            self.assertIn('SIM  HOLD', held)
-            self.assertIn('CH 6   2437 MHz', held)
-            self.assertIn('Peak -61.0 dBm', held)
-            self.assertIn('Read window 1 us', held)
+    def test_energy_measures_names_the_free_channel_and_holds(self):
+        # A steady carrier on 2437 MHz, 12 dB of jitter elsewhere: 6 is full, 1 or 11 is free.
+        signal = '1:iorssi=-1040;2:ionoise=30;3:iorssif=2437,-610;900:key=h'
+        for grid in ('52x70', '160x45', '45x32'):
+            held, files = self.run_app('wifi_energy', signal, frames=930, grid=grid, LAPSIM_RADIO='sim')
+            self.assertIn('HOLD', held)
+            self.assertRegex(held, r'FREE: (1|11)\b')
+            self.assertIn('CONSTANT', held)
             self.assertNotIn('dBFS', held)
-            self.assertRegex(held, r'Sweeps [1-9][0-9]*')
             self.assertFalse(files)
-        resumed, _ = self.run_app('wifi_energy', signal+';140:key=h', frames=180, LAPSIM_RADIO='sim')
-        self.assertIn('SIM  LIVE', resumed)
-        self.assertIn('CH 6   2437 MHz', resumed)
+        self.assertIn('CH 6  2437 MHz', self.run_app('wifi_energy', signal, frames=930, grid='52x70', LAPSIM_RADIO='sim')[0])
 
-    def test_energy_tap_selects_marker_or_channel_strip(self):
-        for target, expected in (('37:23', 'CH 10   2457 MHz'), ('22:57', 'CH 6   2437 MHz')):
-            text, _ = self.run_app('wifi_energy', '', frames=130, grid='52x70',
-                                   taps='~90,'+target+',~5', LAPSIM_RADIO='sim')
-            self.assertIn(expected, text)
+    def test_energy_tap_selects_a_channel(self):
+        text, _ = self.run_app('wifi_energy', '', frames=130, grid='52x70', taps='~90,37:23,~5', LAPSIM_RADIO='sim')
+        self.assertRegex(text, r'CH (9|10)  24(52|57) MHz')
 
     def test_energy_query_reads_last_complete_sweep(self):
-        signal = ('3:ioburst=2437,-610,12;60:key=.;64:key=.;68:key=.;72:key=.;76:key=.;'
-                  '100:key=h;105:key=q;110:key=q;115:key=h;140:key=q')
-        text, _ = self.run_app('wifi_energy', signal, frames=150, LAPSIM_RADIO='sim')
+        signal = ('3:ioburst=2437,-610,12;200:key=h;205:key=q;210:key=q;215:key=h;290:key=q')
+        text, _ = self.run_app('wifi_energy', signal, frames=300, LAPSIM_RADIO='sim')
         records = re.findall(r'wifi_energy src=SIM state=(HOLD|LIVE) sweep=(\d+) drops=(\d+) '
                              r'ch=6 db10=-610 reads=([1-9]\d*) t_us=(\d+) width_us=1', text)
         self.assertEqual([r[0] for r in records], ['HOLD', 'HOLD', 'LIVE'], text)
@@ -181,17 +174,17 @@ class WifiApps(unittest.TestCase):
         self.assertGreater(int(records[2][4]), int(records[0][4]))
 
     def test_energy_without_lr_receiver(self):
-        text, files = self.run_app('wifi_energy', '60:key=h;65:key=q', grid='52x70')
+        text, files = self.run_app('wifi_energy', '65:key=q', grid='52x70')
         self.assertIn('LR2021 unavailable', text)
+        self.assertIn('Needs the LR2021 in the LoRa socket.', text)
         self.assertIn('RETRY', text)
-        self.assertNotIn('Read window', text)
-        self.assertRegex(text, r'wifi_energy src=LR2021 state=OFF sweep=0 drops=0 ch=1\s')
+        self.assertRegex(text, r'wifi_energy src=LR2021 state=OFF sweep=0 drops=0 ch=6\s')
         self.assertFalse(files)
 
     # ---- WIFI WATCH ----------------------------------------------------
     def test_watch_raises_each_alert_and_logs_them(self):
-        text, logs = self.run_app('wifi_watch', '', watch_capture(), frames=260)
-        self.assertRegex(text, r' ALERTS .*\n.* 1/6 ')           # the handheld's tab strip: name, then i/n
+        text, logs = self.run_app('wifi_watch', '1:key=2', watch_capture(), frames=260)
+        self.assertRegex(text, r' ALERTS .*\n.* 2/7 ')           # the handheld's tab strip: name, then i/n
         self.assertNotIn('NOT LISTENING', text)
         self.assertEqual(len(logs), 1, text)
         log = next(iter(logs.values()))
@@ -206,17 +199,17 @@ class WifiApps(unittest.TestCase):
         self.assertNotIn('0102030405060708', log.replace(':', ''))  # the PMKID pattern is never written
 
     def test_watch_counts_and_probe_table(self):
-        text, _ = self.run_app('wifi_watch', '200:key=2', watch_capture(), frames=260)
-        self.assertRegex(text, r' COUNTERS .*\n.* 2/6 ')
+        text, _ = self.run_app('wifi_watch', '200:key=3', watch_capture(), frames=260)
+        self.assertRegex(text, r' COUNTERS .*\n.* 3/7 ')
         self.assertRegex(text, r'Deauthentication +25 ')
         self.assertRegex(text, r'Disassociation +12 ')
-        text, _ = self.run_app('wifi_watch', '200:key=5', watch_capture(), frames=260)
+        text, _ = self.run_app('wifi_watch', '200:key=6', watch_capture(), frames=260)
         self.assertIn('da:a1:19:00:00:01 R', text)               # randomised address flagged
         self.assertIn('00:1b:63:00:00:02  ', text)
         self.assertIn('"TEST-HomeNet" (any)', text)
 
     def test_watch_handshake_is_only_marked(self):
-        text, _ = self.run_app('wifi_watch', '200:key=6', watch_capture(), frames=260)
+        text, _ = self.run_app('wifi_watch', '200:key=7', watch_capture(), frames=260)
         self.assertIn('M1234 PMKID', text)
         self.assertIn('Seen, not kept', text)
 
@@ -228,7 +221,7 @@ class WifiApps(unittest.TestCase):
         self.assertEqual(logs, {})
 
     def test_watch_on_a_network_falls_back_to_its_channel(self):
-        text, _ = self.run_app('wifi_watch', '', watch_capture(), frames=60, LAPSIM_CAPTURE_JOINED='1')
+        text, _ = self.run_app('wifi_watch', '1:key=2', watch_capture(), frames=60, LAPSIM_CAPTURE_JOINED='1')
         self.assertIn('LINK ch', text)
         self.assertIn('network: watching its', text)
 
@@ -304,7 +297,7 @@ class WifiApps(unittest.TestCase):
     def test_watch_mesh_says_why_it_cannot_send(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as d:
             down = ';'.join('%d:key=@down' % f for f in range(201, 251))
-            text, sent = self.run_watch(d, '200:key=2;' + down, watch_capture(), frames=270, prefs=self.watch_prefs(mesh_to=2))
+            text, sent = self.run_watch(d, '200:key=3;' + down, watch_capture(), frames=270, prefs=self.watch_prefs(mesh_to=2))
             self.assertEqual(sent, [])                                  # no mesh in this simulator run
             self.assertIn('no LoRa mesh', text)
             self.assertIn('held', text)                                # the alerts wait for it
@@ -332,19 +325,42 @@ class WifiApps(unittest.TestCase):
             self.assertRegex(text, r'test: sound, no motor, spoken, LoRa: sent to CH2')   # the simulator has no motor
             self.assertIn('{x}', text)                                 # and the header says so
 
+    def test_watch_guards_my_network(self):
+        p = Pcapng()
+        down = lambda sta, n: hdr(0x88, sta, AP, AP, n, fc1=0x42) + bytes(42)
+        for i in range(110):
+            p.wifi(1_000_000 + i * 100_000, beacon(AP, 'TEST-LakeNet', 6, 'wpa2', seq=i), ch=6, rssi=-48)
+            p.wifi(1_000_200 + i * 100_000, beacon(CAFE, 'TEST-OpenCafe', 1, 'open', seq=i), ch=1, rssi=-70)
+            p.wifi(1_000_400 + i * 100_000, down(STA, i), ch=6, rssi=-48)
+            if i >= 60:
+                p.wifi(1_000_600 + i * 100_000, down(LAPTOP, i), ch=6, rssi=-48)
+        with tempfile.TemporaryDirectory(dir=BUILD) as d:
+            # pick the strongest name, MORE > ALL OF IT IS MINE; then another device turns up
+            text, _ = self.run_watch(d, '40:key=k;90:key=m;95:dialogpick=1', p, frames=260)
+            self.assertRegex(text, r'TEST-LakeNet +\*1 NOT YOURS\*')
+            self.assertRegex(text, r'!00:00:02 ')
+            self.assertRegex(text, r'\| 00:00:10 ')
+            self.assertNotIn('OpenCafe', text)
+            log = ''.join(f.read_text() for f in Path(d).glob('sdcard/wifi_watch/*.csv'))
+            self.assertEqual(log.count('NEW DEV'), 1, log)
+            self.assertIn('00:1b:63:00:00:02', log)
+            # opened again: the same network, and the stranger is still one
+            text, _ = self.run_watch(d, '', p, frames=30)
+            self.assertRegex(text, r'TEST-LakeNet +\*1 NOT YOURS\*')
+
     def test_watch_content_taps_never_open_the_menus(self):
         # "Touching in probes opens the settings": a tap in a tab's list must not
         # fall through to the board, which turns an unused tap into ENTER (MORE).
         # -x taps run from the first frame: pick the tab at frame 1, tap once
         # into its list (rows 27-48 are the band the board would make ENTER)
         # after the alerts are in, and look at the very next frames.
-        for tab in range(1, 7):
+        for tab in range(1, 8):
             for at in ('20:40', '8:30', '45:46'):
                 with tempfile.TemporaryDirectory(dir=BUILD) as d:
                     text, _ = self.run_watch(d, '1:key=%d' % tab, watch_capture(), frames=160, taps='~150,%s,~3' % at)
                     self.assertNotIn('CHOOSE', text, 'tab %d tap %s' % (tab, at))
                     self.assertNotIn('OPTIONS-', text, 'tab %d tap %s' % (tab, at))
-                    self.assertRegex(text, r' %d/6 ' % tab)            # still on its tab
+                    self.assertRegex(text, r' %d/7 ' % tab)            # still on its tab
 
     # ---- WIFI SURVEY ---------------------------------------------------
     def test_survey_lists_scan_and_beacons(self):
@@ -355,14 +371,14 @@ class WifiApps(unittest.TestCase):
         self.assertIn('TEST-Printer', text)                      # from the scan only
 
     def test_survey_channels_and_traffic(self):
-        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=2', survey_capture(), frames=150)
-        self.assertIn('2/5', text)                               # the < CHANNELS > strip
+        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=3', survey_capture(), frames=150)
+        self.assertIn('3/6', text)                               # the < CHANNELS > strip
         self.assertIn('+- CHANNELS -', text)                      # its panel, the name on the rule
         # the plot fills the first page; DOWN pages to the tables under it
-        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=2', survey_capture(), frames=150, taps='22:66')
+        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=3', survey_capture(), frames=150, taps='22:66')
         self.assertIn('5 GHz', text)                             # TEST-Home5G on 36
-        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=3', survey_capture(), frames=150)
-        self.assertIn('3/5', text)
+        text, _ = self.run_app('wifi_survey', '5:wifi=8;140:key=4', survey_capture(), frames=150)
+        self.assertIn('4/6', text)
         self.assertIn('+- TRAFFIC ', text)
         self.assertRegex(text, r' 6 +1\d\d ')                    # 120 data + beacons heard on channel 6
 
@@ -370,7 +386,7 @@ class WifiApps(unittest.TestCase):
         import csv
         import io
         capture = retry_capture()
-        text, logs = self.run_app('wifi_survey', '85:key=3;100:key=w', capture, frames=140)
+        text, logs = self.run_app('wifi_survey', '85:key=4;100:key=w', capture, frames=140)
         self.assertRegex(text, r'6 +9 +37.5%')
         self.assertRegex(text, r'11 +4 +0%')
         raw = next(v for k,v in logs.items() if k.endswith('-channels.csv'))
@@ -378,9 +394,26 @@ class WifiApps(unittest.TestCase):
         for ch, expected in ((6,(8,3)), (11,(4,0)), (1,(0,0))):
             self.assertEqual(tuple(int(rows[ch][k]) for k in ('data_frames','data_retries')), expected)
 
+    def test_survey_rooms_before_and_after(self):
+        # two access points of one name; the second is moved closer after 20 s
+        p = Pcapng()
+        for i in range(350):
+            p.wifi(1_000_000 + i * 100_000, beacon(AP, 'TEST-LakeNet', 6, 'wpa2', seq=i), ch=6, rssi=-78 + i % 3)
+            p.wifi(1_000_300 + i * 100_000, beacon(HIDDEN, 'TEST-LakeNet', 11, 'wpa2', seq=i), ch=11, rssi=-85 + i % 3 if i < 200 else -56 + i % 3)
+            p.wifi(1_000_600 + i * 100_000, beacon(CAFE, 'TEST-OpenCafe', 1, 'open', seq=i), ch=1, rssi=-40)
+        script = '30:key=2;40:key=m;44:dialogpick=0;48:dialogpick=1;60:key=n;64:dialogpick=2;540:key=n;870:key=w'
+        text, logs = self.run_app('wifi_survey', script, p, frames=880)
+        self.assertRegex(text, r'\| TEST-LakeNet ')
+        self.assertRegex(text, r'BEDROOM +-7[678] +-5[456] +FULL +\+2[123]')      # -77 from one, then -55 from the other
+        self.assertRegex(text, r'A 02:aa:00:00:00:01 +ch6 +best in 0 of 1')
+        self.assertRegex(text, r'B 02:aa:00:00:00:03 +ch11 +best in 1 of 1')
+        self.assertNotRegex(text, r'\| TEST-OpenCafe')
+        rooms = logs[[n for n in logs if n.endswith('-rooms.csv')][0]]
+        self.assertRegex(rooms, r'TEST-LakeNet,BEDROOM,B,02:aa:00:00:00:03,11,-5\d,-8\d\r\n')
+
     def test_survey_history_and_csv(self):
-        text, logs = self.run_app('wifi_survey', '5:wifi=8;30:wifiwalk=3;60:wifiwalk=3;90:key=4;120:key=w', survey_capture(), frames=150)
-        self.assertIn('4/5', text)
+        text, logs = self.run_app('wifi_survey', '5:wifi=8;30:wifiwalk=3;60:wifiwalk=3;90:key=5;120:key=w', survey_capture(), frames=150)
+        self.assertIn('5/6', text)
         self.assertIn('+- HISTORY -', text)
         names = sorted(logs)
         self.assertEqual(len(names), 2, names)
@@ -399,7 +432,7 @@ class WifiApps(unittest.TestCase):
             for i in range(15):
                 capture.wifi(1_000_000 + 102_400 * i, beacon(AP, "TEST-LakeBench", ch, sec, seq=i),
                              ch=ch, rssi=rssi)
-            text, logs = self.run_app("wifi_survey", "100:key=3;120:key=w", capture, frames=160)
+            text, logs = self.run_app("wifi_survey", "100:key=4;120:key=w", capture, frames=160)
             if ch == 6:
                 self.assertRegex(text, r" 6 +15 +- +[0-9]+ +[0-9]+ +0\.[1-9]%")
             exports.append(next(data for name, data in logs.items() if name.endswith("-aps.csv")))
@@ -461,7 +494,7 @@ class WifiApps(unittest.TestCase):
                 compare_channels(a,b)
 
     def test_survey_without_capture_still_scans(self):
-        text, _ = self.run_app('wifi_survey', '5:wifi=8;100:key=3', survey_capture(), frames=110, LAPSIM_CAPTURE_NO_TRANSPORT='1')
+        text, _ = self.run_app('wifi_survey', '5:wifi=8;100:key=4', survey_capture(), frames=110, LAPSIM_CAPTURE_NO_TRANSPORT='1')
         self.assertIn('SYSTEM > UPDATE > C6 RADIO FW', text)
         text, _ = self.run_app('wifi_survey', '5:wifi=8', survey_capture(), frames=60, LAPSIM_CAPTURE_NO_TRANSPORT='1')
         self.assertIn('TEST-LakeNet', text)
@@ -479,9 +512,9 @@ class WifiApps(unittest.TestCase):
         return {n: v for n, v in logs.items() if re.fullmatch(r'\d{8}_\d{6}(_\d{3})?\.csv', n)}
 
     def test_record_writes_wigle_rows_and_summary(self):
-        script = '2:gpsfix=-34.6,-58.4,25;3:key=5;4:key=r;150:key=r'
+        script = '2:gpsfix=-34.6,-58.4,25;3:key=6;4:key=r;150:key=r'
         text, logs = self.run_app('wifi_survey', script, crowd_capture(), frames=260, LAPSIM_HW='wifi,ble,gps,sd')
-        self.assertIn('5/5', text)
+        self.assertIn('6/6', text)
         self.assertIn('Session saved', text)
         found = self.sessions(logs)
         self.assertEqual(len(found), 1, sorted(logs))
@@ -498,11 +531,11 @@ class WifiApps(unittest.TestCase):
         self.assertIn('\n06:05:04:03:02:01,BLE,0,"",', summary)
 
     def test_record_needs_a_fix_or_says_why(self):
-        text, logs = self.run_app('wifi_survey', '3:key=5;4:key=r', survey_capture(), frames=40)
+        text, logs = self.run_app('wifi_survey', '3:key=6;4:key=r', survey_capture(), frames=40)
         self.assertIn('no GPS here: turn ONLY GPS FIX off', text)
         self.assertFalse(self.sessions(logs))
         # ONLY GPS FIX off (MORE on RECORD, its fourth row): rows without a position, a scan alone is not one
-        script = '3:key=5;4:key=m;6:dialogpick=3;8:dialogcancel;10:key=r;120:key=r'
+        script = '3:key=6;4:key=m;6:dialogpick=3;8:dialogcancel;10:key=r;120:key=r'
         text, logs = self.run_app('wifi_survey', '1:wifi=8;' + script, survey_capture(), frames=200)
         found = self.sessions(logs)
         self.assertEqual(len(found), 1, sorted(logs))
@@ -512,15 +545,16 @@ class WifiApps(unittest.TestCase):
         self.assertNotIn('TEST-Printer', rows)                   # heard by scan only: no BSSID, no row
 
     def test_record_keeps_going_behind_home(self):
-        script = '2:gpsfix=-34.6,-58.4,25;3:key=5;4:key=r;40:hide;100:services;120:show'
-        text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, LAPSIM_HW='wifi,ble,gps,sd')
-        m = re.search(r'service id=wifi_survey shown=0 ticks=(\d+)', text)
-        self.assertTrue(m and int(m.group(1)) > 0, text[-2000:])  # the tick ran with the screen closed
-        self.assertIn('+- RECORD LIVE', text)                    # reopened on RECORD, still recording
-        self.assertIn('Keeps recording behind HOME', text)
+        script = '2:gpsfix=-34.6,-58.4,25;3:key=6;4:key=r;40:hide;100:services;120:show'
+        for busy in ({}, {'LAPSIM_STALL': '45'}):               # and on a PC that holds every tick 45 ms
+            text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, LAPSIM_HW='wifi,ble,gps,sd', **busy)
+            m = re.search(r'service id=wifi_survey shown=0 ticks=(\d+)', text)
+            self.assertTrue(m and int(m.group(1)) > 0, text[-2000:])  # the tick ran with the screen closed
+            self.assertIn('+- RECORD LIVE', text)                # reopened on RECORD, still recording
+            self.assertIn('Keeps recording behind HOME', text)
 
     def test_record_landscape_and_desk(self):
-        script = '2:gpsfix=-34.6,-58.4,25;3:key=5;4:key=r'
+        script = '2:gpsfix=-34.6,-58.4,25;3:key=6;4:key=r'
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=60, landscape=True, LAPSIM_HW='wifi,ble,gps,sd')
         self.assertIn('WI-FI APs', text)
         self.assertRegex(text, r'REC 00:00:0\d')
@@ -560,8 +594,8 @@ class WifiApps(unittest.TestCase):
                 self.assertTrue(apart, (a, b))                   # a column between, a row above or below
 
     def test_survey_channels_crowded_portrait(self):
-        text, _ = self.run_app('wifi_survey', '140:key=2', crowd_capture(), frames=160)
-        self.assertIn('2/5', text)
+        text, _ = self.run_app('wifi_survey', '140:key=3', crowd_capture(), frames=160)
+        self.assertIn('3/6', text)
         self.assertIn('+- CHANNELS -', text)
         self.assertRegex(text, r'2\.4 GHz +\.ALL\. ch 1-13')
         self.assertIn('> TEST-Jasmine  ch 6  -', text)            # the AP picked on ACCESS POINTS
@@ -572,53 +606,53 @@ class WifiApps(unittest.TestCase):
         top = next(i for i, r in enumerate(rows) if '2.4 GHz' in r)
         axis = next(i for i in range(top, len(rows)) if re.search(r'-{20,}', rows[i]))
         self.assertGreaterEqual(axis - top - 2, 30)              # a tall plot: 30+ rows
-        text, _ = self.run_app('wifi_survey', '140:key=2', crowd_capture(), frames=160, taps='22:66')
+        text, _ = self.run_app('wifi_survey', '140:key=3', crowd_capture(), frames=160, taps='22:66')
         self.assertRegex(text, r'\| +6 +6 +\d+ +-[34]\d')       # a page down: the per-channel table is still there
 
     def test_survey_channels_crowded_landscape(self):
-        text, _ = self.run_app('wifi_survey', '140:key=2', crowd_capture(), frames=160, landscape=True)
+        text, _ = self.run_app('wifi_survey', '140:key=3', crowd_capture(), frames=160, landscape=True)
         self.assertIn('+- CHANNELS -', text)
         labels = self.plot_labels(text)
         self.assert_labels_readable(labels, 5, 12)
         self.assertTrue(any(re.fullmatch(r'TEST-Jasmine -\d+', t) for _, _, t in labels), labels)
 
     def test_survey_channels_zoom_and_pan(self):
-        script = '140:key=2;150:key=z'
+        script = '140:key=3;150:key=z'
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160)
         self.assertRegex(text, r'\*ZOOM\* x2 ch 3-11')           # centred on the middle of 1-13
         self.assertRegex(text, r'\[=+\]')                       # where the view sits
         self.assert_labels_readable(self.plot_labels(text), 3, 8)
         # a drag right on the plot brings the lower channels in; its swipe is not a tab change
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, taps='S15:40>40:40')
-        self.assertIn('2/5', text)
+        self.assertIn('3/6', text)
         self.assertRegex(text, r'x2 ch 1-[67] ')
         self.assertRegex(text, r'\n +\d+ \| +1 +2 +3 +4 +5 +6 ')     # the numbers follow
         # a drag left, the higher ones
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, taps='S40:40>10:40')
-        self.assertIn('2/5', text)
+        self.assertIn('3/6', text)
         self.assertRegex(text, r'x2 ch 7-13 ')
         # a sideways swipe off the plot still changes tabs, and a vertical drag on it scrolls
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, taps='S40:61>10:61')
-        self.assertIn('3/5', text)
+        self.assertIn('4/6', text)
         text, _ = self.run_app('wifi_survey', script, crowd_capture(), frames=160, taps='S25:50>25:30')
-        self.assertIn('2/5', text)
+        self.assertIn('3/6', text)
         self.assertNotIn('*ZOOM* x2', text)                      # scrolled past the top of the tab
         # at ALL there is nothing to pan: the swipe changes tabs as anywhere else
-        text, _ = self.run_app('wifi_survey', '140:key=2', crowd_capture(), frames=160, taps='S40:40>10:40')
-        self.assertIn('3/5', text)
+        text, _ = self.run_app('wifi_survey', '140:key=3', crowd_capture(), frames=160, taps='S40:40>10:40')
+        self.assertIn('4/6', text)
 
     def test_survey_channels_tap_lists_a_channel(self):
-        text, _ = self.run_app('wifi_survey', '140:key=2', crowd_capture(), frames=160, taps='25:40')
+        text, _ = self.run_app('wifi_survey', '140:key=3', crowd_capture(), frames=160, taps='25:40')
         self.assertIn('CH 6  2437 MHz  6 APs on it, 5 over it', text)
         for name in ('TEST-Kiosk', 'TEST-Lantern', 'TEST-Maple', 'TEST-Nook', 'TEST-Oasis'):
             self.assertRegex(text, r'# ' + name + r' +-\d+ ')
         # zoomed and panned, a tap after the drag is a tap again
-        text, _ = self.run_app('wifi_survey', '140:key=2;150:key=z', crowd_capture(), frames=160, taps='S40:40>10:40,=400,27:40')
+        text, _ = self.run_app('wifi_survey', '140:key=3;150:key=z', crowd_capture(), frames=160, taps='S40:40>10:40,=400,27:40')
         self.assertRegex(text, r'x2 ch 7-13 ')
         self.assertIn('CH 11  2462 MHz  5 APs on it', text)
 
     def test_survey_channels_desktop_zoom_keys(self):
-        text, _ = self.run_app('wifi_survey', '140:key=2;150:key=z;152:key=z;154:key=.;156:key=.', crowd_capture(), frames=160, grid='160x45')
+        text, _ = self.run_app('wifi_survey', '140:key=3;150:key=z;152:key=z;154:key=.;156:key=.', crowd_capture(), frames=160, grid='160x45')
         self.assertRegex(text, r'\*ZOOM\* x3 ch \d+-\d+')
         self.assertRegex(text, r'\d 24\d\d ')                     # wide channels carry their MHz
         self.assert_labels_readable(self.plot_labels(text), 3, 16)
@@ -635,8 +669,7 @@ class WifiApps(unittest.TestCase):
 
     def test_qol_survey_tab_key_fits(self):
         text, _ = self.run_app('wifi_survey', '5:wifi=4', survey_capture(), frames=40)
-        self.assertIn('| ACCESS PTS', text)
-        self.assertNotIn('ACCESS POIN ', text)
+        self.assertRegex(text, r'NETWORKS\b')
 
     def test_qol_survey_no_capture_says_why_once(self):
         text, _ = self.run_app('wifi_survey', '5:wifi=8', survey_capture(), frames=30, LAPSIM_CAPTURE_NO_TRANSPORT='1')
@@ -658,8 +691,8 @@ class WifiApps(unittest.TestCase):
             gb = [r for r in self.grid_rows(self.run_app('wifi_survey', script, cap, frames=b)[0]) if 'READY' not in r]
             return ga == gb
         self.assertTrue(still('', None, 60, 67))                  # the radar, the mast: no scans, no frames
-        self.assertTrue(still('5:key=5', None, 60, 67))           # RECORD idle: walker and reels stand
-        self.assertFalse(still('5:key=5', survey_capture(), 40, 47))   # frames arriving: the walker walks
+        self.assertTrue(still('5:key=6', None, 60, 67))           # RECORD idle: walker and reels stand
+        self.assertFalse(still('5:key=6', survey_capture(), 40, 47))   # frames arriving: the walker walks
 
     def test_qol_watch_not_listening_offers_retry(self):
         text, _ = self.run_app('wifi_watch', '', watch_capture(), frames=40, LAPSIM_CAPTURE_NO_TRANSPORT='1')
@@ -703,15 +736,10 @@ class WifiApps(unittest.TestCase):
 
     def test_qol_watch_shield_still_when_quiet(self):
         def shield(frames):
-            rows = self.grid_rows(self.run_app('wifi_watch', '', survey_capture(), frames=frames)[0])   # beacons only: no alerts
+            rows = self.grid_rows(self.run_app('wifi_watch', '1:key=2', survey_capture(), frames=frames)[0])   # beacons only: no alerts
             i = next(k for k, r in enumerate(rows) if '.-------.' in r)
             return rows[i:i + 5]
         self.assertEqual(shield(260), shield(267))
-
-    def test_qol_energy_stuck_line_names_the_way_out(self):
-        text, _ = self.run_app('wifi_energy', '', grid='52x70')
-        self.assertIn('LR2021 unavailable', text)
-        self.assertIn('Needs the LR2021 (LoRa socket). RETRY looks again.', text)
 
 
 if __name__ == '__main__':

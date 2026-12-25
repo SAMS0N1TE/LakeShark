@@ -28,6 +28,7 @@ typedef struct {
     char     task[LS_CRASH_TASK_MAX];     /* task that faulted (may be empty) */
     uint32_t pc;                          /* faulting PC / mepc */
     uint32_t ra;                          /* return address, RISC-V (0 if n/a) */
+    uint32_t sp;                          /* the crashed task's stack pointer (0 if n/a) */
     uint32_t fault_code;                  /* mcause on RV, exccause on Xtensa */
     uint32_t fault_addr;                  /* mtval / excvaddr */
     uint32_t core_dump_version;
@@ -108,6 +109,18 @@ void ls_crash_init(const ls_crash_source_t *src, const char *running_id);
    The empty case ("no crash recorded") is formatted here too, so the
    console command has one entry point and never has to know the state. */
 size_t ls_crash_format(char *buf, size_t buflen);
+/* The same for a bug report: a dump of an earlier crash is only named. */
+size_t ls_crash_format_last(char *buf, size_t buflen);
+
+/* A dump that could not be written leaves the one before in flash. The last
+   crash's record tells them apart: fn gives its reason and its crumb text
+   ("... pc 4ff0c8cc tval 0 ra 4ff0c882 sp 4ff4c1c0"), false when there is
+   none. Asked only when a dump is read. */
+typedef bool (*ls_crash_record_fn)(const char **reason, const char **crumb);
+void ls_crash_set_record(ls_crash_record_fn fn);
+/* Whether the dump is from an earlier crash than that record. False too when
+   the record cannot say: a panic with no crumb. */
+bool ls_crash_is_earlier(const ls_crash_summary_t *s, const char *reason, const char *crumb);
 
 /* Erase the stored dump. Returns true on success (or if there was none). */
 bool ls_crash_erase(void);

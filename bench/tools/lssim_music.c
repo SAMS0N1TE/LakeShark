@@ -3,18 +3,28 @@
 #include "esp_timer.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 static ls_music_state_t state;
 static bool warm;
-static int vol=43,track;
+static int track;
+int audio_volume_get(void);void audio_volume_set(int v);
+#ifdef LSSIM_MUSIC_AUDIO      /* a test with no other speaker */
+static int vol=43;
+int audio_volume_get(void){return vol;}
+void audio_volume_set(int v){vol=v;}
+void audio_volume_preview(int v){vol=v;}
+bool audio_is_muted(void){return false;}
+#endif
 static uint32_t position, archive_ms;
 static unsigned sample_rate=44100,channels=2;
 static int64_t since;
 static const char*names[]={"forge-test.wav","Gojira - The art of dying.wav","Night Dive - Below the surface.wav","LakeShark - Midnight radio.wav"};
 bool ls_music_open(void){state=LS_MUSIC_STOPPED;return true;}
 void ls_music_close(void){state=LS_MUSIC_STOPPED;}
-bool ls_music_scan(int source){(void)source;return true;}
-int ls_music_count(void){return 4;}
+static int from;
+bool ls_music_scan(int source){from=source;return true;}
+int ls_music_count(void){return !from&&getenv("LSSIM_MUSIC_EMPTY")?0:4;}
 const char*ls_music_name(int i){return i>=0&&i<4?names[i]:"";}
 const char*ls_music_error(void){return "";}
 bool ls_music_play(int i){if(i<0||i>=4)return false;track=i;archive_ms=0;sample_rate=44100;channels=2;position=i==0?2000:72000;since=esp_timer_get_time();state=LS_MUSIC_PLAYING;return true;}
@@ -23,8 +33,8 @@ uint32_t ls_music_duration_ms(void){return archive_ms?archive_ms:track==0?8000:5
 bool ls_music_toggle(void){if(state==LS_MUSIC_PLAYING){position=ls_music_position_ms();state=LS_MUSIC_PAUSED;}else{since=esp_timer_get_time();state=LS_MUSIC_PLAYING;}return true;}
 void ls_music_stop(void){state=LS_MUSIC_STOPPED;position=0;}
 ls_music_state_t ls_music_state(void){return state;}
-int ls_music_volume(void){return vol;}
-void ls_music_volume_step(int d){vol+=d;if(vol<0)vol=0;if(vol>100)vol=100;}
+int ls_music_volume(void){return audio_volume_get();}
+void ls_music_volume_step(int d){d+=audio_volume_get();audio_volume_set(d<0?0:d>100?100:d);}
 const char*ls_music_output(void){return "SIMULATED AUDIO";}
 bool ls_music_warm(void){return warm;}
 void ls_music_set_warm(bool b){warm=b;}
@@ -40,7 +50,7 @@ unsigned ls_music_peak(int ch){double t=esp_timer_get_time()/1000000.0;return ls
 /* A falling tilt with each band breathing at its own rate. */
 int ls_music_spectrum(float lo,float hi,int n,float*db){(void)lo;(void)hi;double t=esp_timer_get_time()/1000000.0;for(int i=0;i<n;i++)db[i]=ls_music_live()?(float)(-10-2.2*i+9*sin(t*(1.7+.37*i)+i)):-INFINITY;return ls_music_live()?n:0;}
 bool ls_music_format(ls_music_format_t*f){f->epoch=0;f->rate_hz=sample_rate;f->bits=16;f->channels=channels;f->mono_out=true;return true;}
-float ls_music_volume_db(void){return (vol-100)*0.5f;}
+float ls_music_volume_db(void){return (audio_volume_get()-100)*0.5f;}
 static ls_music_mic_t mic;
 bool ls_music_mic_start(bool record){state=LS_MUSIC_STOPPED;mic=record?LS_MIC_RECORDING:LS_MIC_LIVE;since=esp_timer_get_time();return true;}
 void ls_music_mic_stop(void){mic=LS_MIC_OFF;}

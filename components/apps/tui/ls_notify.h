@@ -18,7 +18,7 @@ extern "C" {
 #define LS_NOTIFY_BODY  128
 
 typedef struct {
-    char    title[LS_NOTIFY_TITLE];  /* who: "MESH", "KB1QWE"          */
+    char    title[LS_NOTIFY_TITLE];  /* who: "MESH", "N0CALL"          */
     char    body[LS_NOTIFY_BODY];    /* what: the message, or a summary */
     uint8_t hue;                     /* the source app's colour         */
     /* Which screen to open when the banner is tapped, or -1 for none.
@@ -45,9 +45,10 @@ typedef struct {
    frame from the draw path, so it must be cheap and must not block. */
 typedef bool (*ls_notify_probe_t)(ls_notice_t *out);
 
-/* Up to six sources. Installing the same probe twice is ignored, so a
+/* Up to 16 sources. Installing the same probe twice is ignored, so a
    caller that runs its setup more than once cannot double up the notices. */
 void ls_notify_add_probe(ls_notify_probe_t probe);
+void ls_notify_drop_probe(ls_notify_probe_t probe);   /* its code is about to go */
 
 void ls_notify_poll(int visible);
 

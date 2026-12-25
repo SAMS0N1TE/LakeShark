@@ -65,6 +65,10 @@ typedef struct {
     uint32_t tsbk_valid;
     uint32_t tsbk_invalid;
     uint32_t tsbk_vendor;
+    /* Messages by what they are for, all of them already counted by the
+       parser: the site naming itself and its neighbours, units registering,
+       joining and being answered, private calls, telephone and data. */
+    uint32_t msg_site, msg_units, msg_data;
     uint16_t unhandled[P25_HEALTH_OPCODE_COUNT];
 
     char     effective_demod[16];
@@ -130,6 +134,7 @@ typedef struct {
     uint32_t tsbk_valid;
     uint32_t tsbk_invalid;
     uint32_t tsbk_vendor;
+    uint32_t msg_site, msg_units, msg_data;
     uint32_t unhandled_total;
     uint8_t  unhandled_distinct;
     uint16_t unhandled[P25_HEALTH_OPCODE_COUNT];

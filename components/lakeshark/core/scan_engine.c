@@ -1,3 +1,4 @@
+#include "ls_mem_plain.h"
 #include "scan_engine.h"
 #include "scan_channels.h"
 #include "app_registry.h"
@@ -18,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_attr.h"
 #include <math.h>
@@ -79,7 +81,7 @@ static scan_geo_t geo_snapshot(void) {
     portEXIT_CRITICAL(&s_geo_lock);
     return copy;
 }
-static EXT_RAM_BSS_ATTR scan_channel_t s_geo_channels[SCAN_MAX_CHANNELS];
+static scan_channel_t *s_geo_channels;         /* the first scan by location asks for it */
 static EXT_RAM_BSS_ATTR ls_gps_state_t s_geo_gps;
 static int64_t s_geo_poll;
 
@@ -107,6 +109,9 @@ static void update_location(void)
     int64_t now = esp_timer_get_time();
     if (!s_location || now < s_geo_poll) return;
     s_geo_poll = now + 1000000;
+    if (!s_geo_channels)
+        s_geo_channels = ls_mem_plain(heap_caps_malloc(SCAN_MAX_CHANNELS * sizeof(*s_geo_channels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!s_geo_channels) return;
     if (!ls_gps_running()) (void)ls_gps_start();
     ls_gps_get(&s_geo_gps);
     int n = scan_channels_count();
@@ -700,6 +705,26 @@ int scan_engine_band_steps(void) { return band_steps(); }
 /* Defined below; the calibration sweep needs both and sits above them so it
    can read next to the squelch logic it exists to set. */
 static int  measure_noise(int settle_ms, int win_ms);
+
+/* One writer, the scan task. The ring is longer than a reader takes, so the
+   entry being written is never among the ones it copies. */
+#define STOP_RING (SCAN_STOPS_MAX + 16)
+static EXT_RAM_BSS_ATTR scan_stop_t s_stop[STOP_RING];
+static volatile uint32_t s_stop_n;
+static void stop_note(uint32_t hz, int mode, int64_t from_us, int64_t last_us)
+{
+    s_stop[s_stop_n % STOP_RING] = (scan_stop_t){ .hz = hz, .at_ms = (uint32_t)(from_us / 1000),
+        .held_ms = (uint32_t)((last_us - from_us) / 1000), .mode = (uint8_t)mode };
+    s_stop_n++;
+}
+int scan_engine_stops(scan_stop_t *out, int max)
+{
+    const uint32_t n = s_stop_n;
+    int k = 0;
+    if (max > SCAN_STOPS_MAX) max = SCAN_STOPS_MAX;
+    for (; out && k < max && (uint32_t)k < n; k++) out[k] = s_stop[(n - 1 - (uint32_t)k) % STOP_RING];
+    return k;
+}
 static bool channel_eligible(const scan_channel_t *c);
 
 /**/
@@ -1288,6 +1313,7 @@ static void scan_task(void *arg)
         s_journal_holds++;
         s_pass.holds++;
         const int64_t held_since = esp_timer_get_time();
+        const bool by_signal = !scan_engine_manual_hold();
         snprintf(s_status, sizeof(s_status), "HOLD %-10s %.4f", c->name, c->freq_hz / 1e6);
         ls_iq_control_status_t held_at_start;
         receiver_status_for(c->mode, &held_at_start);
@@ -1301,7 +1327,7 @@ static void scan_task(void *arg)
         const bool cur_is_pri = (c->flags & SCAN_FLAG_PRIORITY) != 0;
         const uint32_t hold_hz = c->freq_hz;
 
-        int64_t last = esp_timer_get_time();
+        int64_t last = esp_timer_get_time(), heard = last;      /* heard: HOLD on a quiet channel is not time on air */
         int64_t pri_next = esp_timer_get_time() + (int64_t)s_pri_ms * 1000;
         const char *release_reason = "hang expired";
         for (;;) {
@@ -1313,11 +1339,12 @@ static void scan_task(void *arg)
             if (!held_receiver.receiver_streaming) { release_reason = "stream unavailable"; break; }
             if (scan_engine_manual_hold()) {
                 last = esp_timer_get_time();
+                if (carrier_held(c->mode)) heard = last;
                 vTaskDelay(pdMS_TO_TICKS(30));
                 continue;
             }
             /**/
-            if (carrier_held(c->mode)) last = esp_timer_get_time();
+            if (carrier_held(c->mode)) heard = last = esp_timer_get_time();
             else if (esp_timer_get_time() - last > (int64_t)s_hang_ms * 1000) break;
 
             /**/
@@ -1353,6 +1380,7 @@ static void scan_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(30));
         }
         s_pass.hold_us += esp_timer_get_time() - held_since;
+        if (by_signal) stop_note(hold_hz, c->mode, held_since, heard);
         s_cur = -1;
         s_journal_releases++;
         scan_journal_record_t release_record = journal_record(

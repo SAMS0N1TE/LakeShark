@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "../../../../main/ble_hid.h"
-#include "../../../../app-sdk/apps/meshtastic/qrcodegen.h"
+#include "../../../../app-sdk/lib/qrcodegen.h"
 #include "../ls_braille.h"
 #include "../ls_rterm.h"
 #include "../ls_tui_ui.h"
@@ -324,7 +324,7 @@ static void phone_draw(tui_surface *sf, tui_rect c, tui_rect clip, bool front)
 {
     dk_fill(sf, clip, TUI_DEFAULT_ATTR);
     if (!front) return;
-    static uint16_t pixels[PHONE_QR_SIDE * PHONE_QR_SIDE];
+    static EXT_RAM_BSS_ATTR uint16_t pixels[PHONE_QR_SIDE * PHONE_QR_SIDE];
     static char last_url[40];
     static unsigned serial;
     char url[40];

@@ -66,6 +66,14 @@ void ls_meters_begin(void)
     ls_exp_hw_wake();
 }
 
+void ls_meters_end(void)
+{
+    if (s_begun) rec_ism_unsubscribe(sink, NULL);
+    s_begun = false;
+    if (s_mutex) vSemaphoreDelete(s_mutex);
+    s_mutex = NULL;                     /* the next lock makes another */
+}
+
 bool ls_meters_snapshot(lsm_store_t *out, uint32_t *seq)
 {
     if (!out || !seq) return false;

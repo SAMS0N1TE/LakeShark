@@ -11,6 +11,7 @@
 #include "ls_numpad.h"
 #include "ls_picker.h"
 #include "ls_radio_select.h"
+#include "ls_slide.h"
 #include "ls_i18n.h"
 
 /* The context the list was opened on, and which table row each list row is.
@@ -116,8 +117,15 @@ void ls_opt_value(const ls_opt_t *o, char *out, size_t n)
 static void detail(const ls_opt_t *o, char *out, size_t n)
 {
     const char *why = o->why_not ? o->why_not(o) : NULL;
-    if (why) snprintf(out, n, "%s", why);
-    else ls_opt_value(o, out, n);
+    if (why) { snprintf(out, n, "%s", why); return; }
+    ls_opt_value(o, out, n);
+    /* The square list has room for the unit, without its remarks. */
+    if (o->unit && !o->show && ls_tui_is_square() && (o->kind == LS_OPT_NUMBER || o->kind == LS_OPT_LEVEL)) {
+        const char *u = ls_tr(o->unit);
+        const size_t at = strlen(out);
+        snprintf(out + at, n - at, " %.*s", (int)strcspn(u, "(:,;"), u);
+    }
+    if (!out[0] && o->kind == LS_OPT_ACTION && ls_tui_is_square()) snprintf(out, n, ">");      /* it does something */
 }
 
 /* ------------------------------------------------------------ the list -- */
@@ -134,7 +142,7 @@ static void fill(const ls_opt_ctx_t *ctx)
 {
     char title[LS_PICKER_DETAIL];
     const ls_rsel_radio_t radio = ls_opt_radio(ctx);
-    const char *rname = radio < LS_RSEL_RADIOS ? ls_rsel_name(radio) : NULL;
+    const char *rname = radio < LS_RSEL_RADIOS && !(ls_tui_is_square() && ls_rsel_absent(radio)) ? ls_rsel_name(radio) : NULL;
     if (s_depth > 0) {
         const char *parent = ls_tr(s_up[s_depth - 1]->name);
         const char *name = ls_tr(ctx->name);
@@ -152,7 +160,8 @@ static void fill(const ls_opt_ctx_t *ctx)
     ls_picker_header(root->draw_header);
     ls_picker_preview(ctx->preview ? ctx->preview : root->preview);
     if (ctx->fixed_rows) ls_picker_fixed_rows();
-    if (s_depth > 0 || ctx->back_to_screen || s_root_back) ls_picker_back(go_up);
+    /* On the square a list's first page has CLOSE alone: BACK would do the same. */
+    if (s_depth > 0 || s_root_back || (ctx->back_to_screen && !ls_tui_is_square())) ls_picker_back(go_up);
     s_ctx = ctx;
     s_values_us = esp_timer_get_time();
     if(ctx->menu_arrows) ls_picker_navigation(navigate);
@@ -162,7 +171,12 @@ static void fill(const ls_opt_ctx_t *ctx)
         const ls_opt_t *o = &ctx->opt[i];
         if (!row_for(o, radio)) continue;
         detail(o, d, sizeof(d));
-        ls_picker_add(o->label, d);
+        /* "Minimum move, metres" over "10 metres": the value says the unit. */
+        const char *cut = o->unit && ls_tui_is_square() ? strchr(ls_tr(o->label), ',') : NULL;
+        char l[LS_PICKER_TEXT];
+        if (cut) snprintf(l, sizeof(l), "%.*s", (int)(cut - ls_tr(o->label)), ls_tr(o->label));
+        ls_picker_add(cut ? l : o->label, d);
+        ls_picker_off(s_rows, o->why_not && o->why_not(o));
         if ((o->kind == LS_OPT_LEVEL || (o->kind == LS_OPT_CYCLE && o->step > 0)) &&
             !(o->why_not && o->why_not(o)))
             ls_picker_stepper(s_rows, stepped);
@@ -380,8 +394,10 @@ void ls_opt_poll(void)
            are requests a worker takes a moment to carry out. */
         char d[LS_PICKER_DETAIL];
         for (int r = 0; r < s_rows; r++) {
-            detail(&s_ctx->opt[s_row_opt[r]], d, sizeof(d));
+            const ls_opt_t *o = &s_ctx->opt[s_row_opt[r]];
+            detail(o, d, sizeof(d));
             ls_picker_set_detail(r, d);
+            ls_picker_off(r, o->why_not && o->why_not(o));
         }
         return;
     }
@@ -875,3 +891,14 @@ static void dlg_end(void) {}
 static void dlg_form_on(void) {}
 static void dlg_begin(const ls_opt_ctx_t *ctx) { (void)ctx; }
 #endif
+
+void ls_opt_forget(void)
+{
+    if (s_ctx && s_back < 0 && !overlay_up()) ls_opt_close();
+    if (!s_ctx) {
+        memset(s_up, 0, sizeof(s_up));
+#if LS_TUI_HAS_COMPACT
+        memset(s_snap, 0, sizeof(s_snap));
+#endif
+    }
+}

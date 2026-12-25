@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix='cells-',dir=root/'bench/build') as temp
     log=run('city-preview',sd,'+sConcord_NH,~40,@enter,~10,@right,~10',wide=True);assert 'City radius: 30 km' in log
     run('keyboard',sd,'+s,@f1,+Concord,~20')
     log=run('info',sd,'+s,@f4',wide=True);assert 'CC BY' in log and 'GeoNames' in log
-    cfg=dict(LSSIM_CARTOCORE='smooth',LSSIM_CARTO_CENTER='43.45,-71.71875',LSSIM_CARTO_ZOOM='12',LSSIM_CELLS_MEMORY='1',LSSIM_CARTO_CHECK_COMPLETE='1')
+    cfg=dict(LSSIM_CARTOCORE='smooth',LSSIM_CARTO_CENTER='40.9105,-73.828125',LSSIM_CARTO_ZOOM='12',LSSIM_CELLS_MEMORY='1',LSSIM_CARTO_CHECK_COMPLETE='1')
     log=run('map-go-to',sd,'+f,@enter,+Concord_NH,~40,@enter,~8',app='map',wide=True,frames=8,extra=cfg);assert 'SEARCH PLACES' not in log
     missing=Path(temp)/'missing';(missing/'cells').mkdir(parents=True)
     for name in ['index.cci','overview.ctile','8-77-93.ctile']:shutil.copyfile(sd/'cells'/name,missing/'cells'/name)

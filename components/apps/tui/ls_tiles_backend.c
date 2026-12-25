@@ -1,4 +1,5 @@
 #include "ls_board.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 /* SD and network operations live off the render/input task. */
 #include "sdkconfig.h"
 #include "ls_textpack.h"
@@ -194,7 +195,7 @@ static bool parse(ls_tiles_catalog *d,const char *json) {
     cJSON *root=cJSON_ParseWithOpts(json,NULL,true); if(!root) return false;
     cJSON *rows=cJSON_IsArray(root)?root:cJSON_GetObjectItemCaseSensitive(root,"regions");
     if(!cJSON_IsArray(rows) || cJSON_GetArraySize(rows)>LS_TILES_MAX) { cJSON_Delete(root); return false; }
-    ls_tile_region *next=heap_caps_calloc(LS_TILES_MAX,sizeof(*next),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    ls_tile_region *next=ls_mem_plain(heap_caps_calloc(LS_TILES_MAX,sizeof(*next),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!next) { cJSON_Delete(root); return false; }
     int count=0; cJSON *o;
     cJSON_ArrayForEach(o,rows) {
@@ -267,10 +268,18 @@ static bool catalog_download(ls_tiles_catalog *d) {
     free(buf); return ok;
 }
 
+/* Before the module leaves memory; false: the worker runs. */
+bool ls_tiles_end(void);
+bool ls_tiles_end(void) {
+    if(atomic_load(&busy))return false;
+    SemaphoreHandle_t was=atomic_exchange(&lock,NULL);   /* ensure_lock makes another */
+    if(was)vSemaphoreDelete(was);
+    return true;
+}
 typedef struct { int action; bool online; ls_tile_region r; } request;
 static void work(void *arg) {
     stage(S_ALLOC,"state-alloc","");
-    request *q=arg; ls_tiles_catalog *d=heap_caps_calloc(1,sizeof(*d),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    request *q=arg; ls_tiles_catalog *d=ls_mem_plain(heap_caps_calloc(1,sizeof(*d),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
     if(!d) { publish_error(ESP_ERR_NO_MEM,LS_TEXT(t_ls_tiles_backend_tiles_state_allocation_failed, "Tiles state allocation failed")); goto done; }
     stage(S_LOCK,"catalog-lock",""); xSemaphoreTake(lock,portMAX_DELAY); *d=data; xSemaphoreGive(lock);
     d->message[0]=0; d->last_error=ESP_OK;

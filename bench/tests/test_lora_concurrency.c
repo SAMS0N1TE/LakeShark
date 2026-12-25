@@ -115,6 +115,145 @@ LS_CASE(tx_status_returns_while_another_task_owns_the_capture_lock)
     LS_EQ_INT(fk.nframes, frames_before); /* snapshot issues no radio commands */
 }
 
+/* LAKE TV holds the lock from its first packet to its last. Every way in from
+   a screen, the console or a timer has to come back by itself meanwhile, and
+   say that the radio was busy (the `ant int` console hang). */
+typedef struct { const char *name; int (*call)(void); int want; int got; long ms; } busy_call_t;
+#define BUSY_CALL(fn, expr) static int fn(void) { uint8_t b[32] = {1}; float f; uint32_t u; bool t; \
+    (void)b; (void)f; (void)u; (void)t; return (int)(expr); }
+static ls_lora_cfg_t busy_cfg;
+static ls_fsk_cfg_t busy_fsk;
+static ls_ook_cfg_t busy_ook;
+BUSY_CALL(b_start,     ls_lora_start())
+BUSY_CALL(b_park,      ls_lora_park())
+BUSY_CALL(b_stop,      (ls_lora_stop(), ls_lora_present() ? 1 : 0))
+BUSY_CALL(b_status,    ls_lora_status(b))
+BUSY_CALL(b_configure, ls_lora_configure(&busy_cfg))
+BUSY_CALL(b_receive,   ls_lora_receive())
+BUSY_CALL(b_send,      ls_lora_send(b, 1))
+BUSY_CALL(b_done,      ls_lora_send_done())
+BUSY_CALL(b_poll,      ls_lora_poll(b, sizeof(b), &f, &f))
+BUSY_CALL(b_activity,  ls_lora_activity(&f))
+BUSY_CALL(b_peek,      ls_lora_rx_peek())
+BUSY_CALL(b_hop,       ls_lora_rx_hop(&busy_cfg))
+BUSY_CALL(b_rssi,      ls_lora_rssi_inst(&f))
+BUSY_CALL(b_fskb,      ls_lora_fsk_begin(&busy_fsk))
+BUSY_CALL(b_fskp,      ls_lora_fsk_poll(b, sizeof(b), &f))
+BUSY_CALL(b_fsks,      ls_lora_fsk_send(b, 1))
+BUSY_CALL(b_fske,      ls_lora_fsk_end())
+BUSY_CALL(b_fskr,      ls_lora_fsk_retune(915000000u))
+BUSY_CALL(b_stream,    ls_lora_fsk_stream_read(b, sizeof(b), &t))
+BUSY_CALL(b_retune,    ls_lora_rx_retune(915000000u))
+BUSY_CALL(b_scanb,     ls_lora_scan_begin(902000000u, 928000000u))
+BUSY_CALL(b_scanp,     ls_lora_scan_pass(&f, 1, &t))
+BUSY_CALL(b_scane,     ls_lora_scan_end())
+BUSY_CALL(b_modes,     ls_lora_modes_poll(b, sizeof(b), &f))
+BUSY_CALL(b_modesb,    ls_lora_modes_begin(1090000000u, 0))
+BUSY_CALL(b_modese,    ls_lora_modes_end())
+BUSY_CALL(b_ookb,      ls_lora_ook_begin(&busy_ook))
+BUSY_CALL(b_ookp,      ls_lora_ook_poll(b, sizeof(b), &f))
+BUSY_CALL(b_ooke,      ls_lora_ook_end())
+BUSY_CALL(b_inst,      lr20xx_get_rssi_inst(&f))
+BUSY_CALL(b_reg,       lr20xx_read_reg32(0x800FF8u, &u))
+BUSY_CALL(b_write,     lr20xx_write(0x0100, NULL, 0))
+BUSY_CALL(b_expe,      lr20xx_exp_end())
+
+static void *busy_caller(void *arg)
+{
+    busy_call_t *c = arg;
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    c->got = c->call();
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    __atomic_store_n(&c->ms, (b.tv_sec - a.tv_sec) * 1000L + (b.tv_nsec - a.tv_nsec) / 1000000L + 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+LS_CASE(every_caller_returns_within_its_limit_while_tv_holds_the_radio)
+{
+#define T ESP_ERR_TIMEOUT
+#define C(n, f, w) { .name = n, .call = f, .want = w }
+    static busy_call_t calls[] = {
+        C("start", b_start, T), C("park", b_park, T), C("stop", b_stop, 1), C("status", b_status, T),
+        C("configure", b_configure, T), C("receive", b_receive, T), C("send", b_send, T),
+        C("send_done", b_done, 0), C("poll", b_poll, 0), C("activity", b_activity, -1),
+        C("rx_peek", b_peek, -1), C("rx_hop", b_hop, T), C("rssi_inst", b_rssi, T),
+        C("fsk_begin", b_fskb, T), C("fsk_poll", b_fskp, 0), C("fsk_send", b_fsks, T),
+        C("fsk_end", b_fske, T), C("fsk_retune", b_fskr, T), C("fsk_stream_read", b_stream, -1),
+        C("rx_retune", b_retune, T), C("scan_begin", b_scanb, T), C("scan_pass", b_scanp, 0),
+        C("scan_end", b_scane, T), C("modes_poll", b_modes, -1), C("modes_begin", b_modesb, T),
+        C("modes_end", b_modese, T), C("ook_begin", b_ookb, T), C("ook_poll", b_ookp, 0),
+        C("ook_end", b_ooke, T), C("lr rssi", b_inst, T), C("lr reg", b_reg, T),
+        C("lr write", b_write, T), C("lr exp_end", b_expe, T),
+    };
+#undef C
+#undef T
+    enum { N = sizeof(calls) / sizeof(calls[0]) };
+    fk_install(FK_LR);
+    ls_lora_cfg_default(&busy_cfg);
+    LS_EQ_INT(ls_lora_configure(&busy_cfg), ESP_OK);
+    busy_fsk = (ls_fsk_cfg_t){ .freq_hz = 915000000u, .bitrate = 50000, .payload_bytes = 32, .sync_bits = 32 };
+
+    ls_lora_hw_lock();              /* what tv_clock_on does */
+    ls_lora_hw_session(true);
+    const int frames = fk.nframes;
+    pthread_t th[N];
+    for (int i = 0; i < N; i++) {
+        calls[i].ms = 0;
+        LS_EQ_INT(pthread_create(&th[i], NULL, busy_caller, &calls[i]), 0);
+    }
+    const struct timespec wait = { LS_LORA_WAIT_SESSION_MS / 1000 + 2, 0 };
+    nanosleep(&wait, NULL);
+    long ms[N];
+    for (int i = 0; i < N; i++) ms[i] = __atomic_load_n(&calls[i].ms, __ATOMIC_ACQUIRE);
+    LS_EQ_INT(fk.nframes, frames);  /* and none of them reached the part */
+    /* Asked again in the same session it is a matter of one slice: this is
+       what a page that polls every frame pays. */
+    busy_call_t again = { .name = "again", .call = b_rssi, .want = ESP_ERR_TIMEOUT };
+    pthread_t poll;
+    LS_EQ_INT(pthread_create(&poll, NULL, busy_caller, &again), 0);
+    const struct timespec shortly = { 0, 600000000 };
+    nanosleep(&shortly, NULL);
+    const long again_ms = __atomic_load_n(&again.ms, __ATOMIC_ACQUIRE);
+    /* Released before the join, so a caller that still waits fails below
+       instead of hanging the runner. */
+    ls_lora_hw_session(false);
+    ls_lora_hw_unlock();
+    for (int i = 0; i < N; i++) pthread_join(th[i], NULL);
+    pthread_join(poll, NULL);
+    LS_CHECK_MSG(again_ms > 0 && again_ms < 300, "a second call waits the long limit again");
+    LS_EQ_INT(again.got, ESP_ERR_TIMEOUT);
+    for (int i = 0; i < N; i++) {
+        LS_CHECK_MSG(ms[i] > 0 && ms[i] < LS_LORA_WAIT_SESSION_MS + 1500, calls[i].name);
+        LS_CHECK_MSG(calls[i].got == calls[i].want, calls[i].name);
+    }
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);   /* the radio is whole afterwards */
+}
+
+/* A holder that is only slow is still waited for. */
+static void *slow_holder(void *arg)
+{
+    ls_lora_hw_lock();
+    atomic_store((atomic_int *)arg, 1);
+    const struct timespec t = { 1, 900000000 };     /* longer than a session's limit */
+    nanosleep(&t, NULL);
+    ls_lora_hw_unlock();
+    return NULL;
+}
+
+LS_CASE(a_slow_command_is_waited_for)
+{
+    fk_install(FK_LR);
+    ls_lora_cfg_default(&busy_cfg);
+    LS_EQ_INT(ls_lora_configure(&busy_cfg), ESP_OK);
+    atomic_int held = 0;
+    pthread_t t;
+    LS_EQ_INT(pthread_create(&t, NULL, slow_holder, &held), 0);
+    while (!atomic_load(&held)) sched_yield();
+    LS_EQ_INT(ls_lora_receive(), ESP_OK);
+    pthread_join(t, NULL);
+}
+
 static void wait_go(void)
 {
     while (!atomic_load(&go)) sched_yield();

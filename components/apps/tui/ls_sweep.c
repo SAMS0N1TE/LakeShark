@@ -1,4 +1,5 @@
 /* Clean-room implementation from public specifications: Bluetooth SIG company IDs, IEEE OUIs, ASTM F3411. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_sweep_app.h"
 #include "ls_rid.h"
 #include "ls_seen.h"
@@ -42,9 +43,12 @@ typedef struct { uint8_t kind, category, bytes[16]; char value[64], label[48], v
 enum { R_OUI, R_COMPANY, R_NAME, R_UUID16, R_UUID128, R_SSID };
 static EXT_RAM_BSS_ATTR rule_t staging[LS_SWEEP_RULES];
 static EXT_RAM_BSS_ATTR char rule_text[LS_SWEEP_RULE_BYTES+1];
+LS_PLAIN_STATIC(rule_text);
 #define FOLD_ROW_BYTES 320
 static EXT_RAM_BSS_ATTR char fold_text[LS_SWEEP_RULES*FOLD_ROW_BYTES];
+LS_PLAIN_STATIC(fold_text);
 static EXT_RAM_BSS_ATTR ls_sweep_device_t table[LS_SWEEP_CAP];
+LS_PLAIN_STATIC(table);
 static EXT_RAM_BSS_ATTR ls_sweep_device_t log_queue[8];
 static unsigned log_count;
 static bool reload_requested;
@@ -120,6 +124,7 @@ static void lock(void);
 static void unlock(void);
 #define UNIQUE_CAP 1024
 static EXT_RAM_BSS_ATTR recent_t unique[UNIQUE_CAP];
+LS_PLAIN_STATIC(unique);
 /* Open addressing; expired slots can be reused after checking for a match.
  * This counts address/type pairs, including unclassified BLE traffic. */
 static void note_address(const uint8_t mac[6],uint8_t type,int64_t now) {
@@ -343,7 +348,7 @@ bool ls_sweep_rules_reload(void) {
 }
 /* ---- classifying through the shared table ---- */
 /* The table's tags as SWEEP's five categories, -1: not one SWEEP shows. */
-static int tag_category(uint16_t t) {
+int ls_sweep_tag_category(uint16_t t) {
     if(t&WD_T_TRACKER) return SW_TRACKER;
     if(t&WD_T_DRONE) return SW_DRONE;
     if(t&(WD_T_BODYCAM|WD_T_POLICE)) return SW_BODYCAM;
@@ -364,7 +369,7 @@ static void consider(pick_t *p,uint16_t sig) {
     /* a log-only row (alert 0: doorbells, generic leads) stays WARDRIVE's;
        SWEEP takes it only when it was one of SWEEP's own (its source says so) */
     if(!i->alert && !(i->source && (strstr(i->source,"SWEEP") || !strncmp(i->source,"sweep:",6)))) return;
-    int c=tag_category(i->tags);if(c<0) return;
+    int c=ls_sweep_tag_category(i->tags);if(c<0) return;
     if(p->row<0 || i->alert>p->alert) {p->row=sig-1;p->cat=c;p->alert=i->alert;}
 }
 static bool picked(const pick_t *p,ls_sweep_match_t *out) {
@@ -794,7 +799,7 @@ int ls_sweep_command(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"list")) {
         ls_sweep_device_t *v;
 #ifdef ESP_PLATFORM
-        v=heap_caps_malloc(sizeof(*v)*LS_SWEEP_CAP,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        v=ls_mem_plain(heap_caps_malloc(sizeof(*v)*LS_SWEEP_CAP,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
 #else
         v=malloc(sizeof(*v)*LS_SWEEP_CAP);
 #endif

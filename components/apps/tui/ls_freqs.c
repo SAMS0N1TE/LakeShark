@@ -1,9 +1,11 @@
 /* See ls_freqs.h. The model and the card; nothing in here moves a radio. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_freqs.h"
 
 #include <ctype.h>
 #include <dirent.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -756,9 +758,12 @@ static const char *s_bp;        /* read point in the built-in text, NULL: not re
 static ls_freq_csv_t s_csv;
 static int s_lineno;
 static bool s_loading, s_dirty;
+static atomic_bool s_look;      /* the bank list is to be read again */
+static bool (*s_card_start)(void);
 static uint32_t s_gen;
 static ls_freq_tally_t s_tally;
 static EXT_RAM_BSS_ATTR char s_line[512];
+LS_PLAIN_STATIC(s_line);
 
 /* The UI task loads a bank a few lines a frame; the console's `freq` and a
    freq.save called from any task scan the card and write to it meanwhile.
@@ -843,8 +848,8 @@ int ls_freqs_bank_find(const char *name)
 
 static bool room(void)
 {
-    if (!s_e) s_e = heap_caps_calloc(LS_FREQ_MAX, sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_key) s_key = heap_caps_calloc(LS_FREQ_MAX, sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_e) s_e = ls_mem_plain(heap_caps_calloc(LS_FREQ_MAX, sizeof(ls_freq_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!s_key) s_key = ls_mem_plain(heap_caps_calloc(LS_FREQ_MAX, sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     return s_e && s_key;
 }
 
@@ -916,10 +921,9 @@ static bool next_line(void)
     return true;
 }
 
-bool ls_freqs_pump(int lines)
+/* Under the lock: up to `lines` lines of the load that is under way. */
+static bool read_on(int lines)
 {
-    lock();
-    if (s_dirty && !s_loading) load_now(s_which);
     while (s_loading && lines-- > 0) {
         if (!s_f && !s_bp && !open_next()) {
             s_loading = false;
@@ -947,15 +951,56 @@ bool ls_freqs_pump(int lines)
         }
         e.bank = s_f ? (uint8_t)s_file : LS_FREQ_BANK_BUILTIN;
         e.line = (uint16_t)(s_f && s_lineno < 65535 ? s_lineno : 0);
-        s_e[s_n++] = e;
+        s_e[s_n] = e;
+        __atomic_store_n(&s_n, s_n + 1, __ATOMIC_RELEASE);      /* counted once it is there */
         s_tally.loaded++;
     }
-    const bool more = s_loading;
+    return s_loading;
+}
+
+void ls_freqs_card_worker(bool (*start)(void)) { s_card_start = start; }
+bool ls_freqs_looking(void) { return atomic_load(&s_look); }
+
+bool ls_freqs_card_step(int lines)
+{
+    lock();
+    if (ls_freqs_looking()) {
+        scan_now();
+        atomic_store(&s_look, false);
+        unlock();
+        return true;
+    }
+    const bool more = read_on(lines);
     unlock();
     return more;
 }
 
-bool ls_freqs_loading(void) { return s_loading; }
+void ls_freqs_look(void)
+{
+    atomic_store(&s_look, true);
+    if (!s_card_start || !s_card_start()) ls_freqs_card_step(0);
+}
+
+/* The entries are the screen's to read while it draws, so only the screen
+   throws a set away; the worker adds to the one that is loading. */
+bool ls_freqs_pump(int lines)
+{
+    if (s_card_start) {
+        if (!s_lock) ls_freqs_lock_init();
+        if (xSemaphoreTake(s_lock, 0) != pdTRUE) return true;   /* the worker is at the card */
+        if (s_dirty && !s_loading && !ls_freqs_looking()) load_now(s_which);
+        const bool more = s_loading || ls_freqs_looking();
+        unlock();
+        if (!more || s_card_start()) return more;
+    } else {
+        lock();
+        if (s_dirty && !s_loading) load_now(s_which);
+        unlock();
+    }
+    return ls_freqs_card_step(lines);
+}
+
+bool ls_freqs_loading(void) { return s_loading || ls_freqs_looking(); }
 int ls_freqs_which(void) { return s_which; }
 uint32_t ls_freqs_generation(void) { return s_gen; }
 int ls_freqs_count(void) { return s_n; }

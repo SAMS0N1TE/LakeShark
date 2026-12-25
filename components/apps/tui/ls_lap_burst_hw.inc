@@ -1,4 +1,5 @@
 /* Native IQ8 capture, with a separate owner for each LR2021. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "esp_task_wdt.h"
 #include "freertos/idf_additions.h"
 #include "ls_lap_burst_hw.h"
@@ -157,7 +158,7 @@ static int burst_sx_run(burst_hw_t *w)
     ls_fsk_cfg_t cfg = rec_watch_fsk_config(&mod, w->hz, fsk ? w->bandwidth_hz : 467000u);
     int32_t *runs = NULL;
     if (!fsk) {
-        runs = heap_caps_malloc(REC_WATCH_EDGES * sizeof(*runs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        runs = ls_mem_plain(heap_caps_malloc(REC_WATCH_EDGES * sizeof(*runs), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!runs) return LAP_RX_ENOMEM;
     }
     esp_err_t e = ls_lora_fsk_begin(&cfg);

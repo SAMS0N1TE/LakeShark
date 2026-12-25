@@ -8,7 +8,8 @@ root=Path(__file__).resolve().parents[2]
 _build=tempfile.TemporaryDirectory(prefix="ls_mib_vectors_")
 _library=Path(_build.name)/"lte_mib.dll"
 subprocess.run(["gcc", "-O2", "-shared", "-o", str(_library),
-                str(root/"components/lakeshark/apps/cell/lte_mib.c"), "-lm"], check=True)
+                str(root/"components/lakeshark/apps/cell/lte_mib.c"), str(root/"components/lakeshark/apps/cell/lte_fft.c"),
+                str(root/"components/lakeshark/apps/cell/lte_code.c"), "-lm"], check=True)
 dll=c.CDLL(str(_library))
 dll.lte_mib_workspace_size.restype=c.c_size_t
 class Mib(c.Structure):

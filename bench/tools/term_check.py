@@ -1,6 +1,6 @@
 """Drive `lssim <app> --term` like a person at a terminal and check what it draws.
 
-  python -I term_check.py <lssim.exe> [app] [--keys "f1,down,enter"] [--tap C:R] [--dump]
+  python -I term_check.py <lssim.exe> [app] [--keys "f1,down,enter"] [--tap C:R|LABEL] [--dump]
 
 Feeds the keys as terminal bytes, reads the escape stream back through a
 small interpreter of exactly what ls_term_vt.c emits (cursor moves, 24-bit
@@ -90,14 +90,23 @@ def main():
     p = subprocess.Popen([exe, app, "-l", "--term"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL)
     got = bytearray()
-    t = threading.Thread(target=lambda: [got.extend(b) for b in iter(lambda: p.stdout.read(4096), b"")],
+    t = threading.Thread(target=lambda: [got.extend(b) for b in iter(lambda: p.stdout.read1(4096), b"")],
                          daemon=True)
     t.start()
     time.sleep(1.5)
     for k in keys:
         p.stdin.write(KEYS.get(k, k.encode())); p.stdin.flush(); time.sleep(0.4)
     for tap in taps:
-        c, r = (int(x) for x in tap.split(":"))
+        if re.fullmatch(r"\d+:\d+", tap):
+            c, r = (int(x) for x in tap.split(":"))
+        else:                       # a key by its name: tap where the screen draws it now
+            now = Screen()
+            now.feed(bytes(got))
+            at = [(row, line.find(tap)) for row, line in enumerate(now.text().split("\n")) if tap in line]
+            if not at:
+                print("no %r on the screen to tap" % tap)
+                break
+            r, c = at[-1][0], at[-1][1] + len(tap) // 2
         p.stdin.write(b"\x1b[<0;%d;%dM\x1b[<0;%d;%dm" % (c + 1, r + 1, c + 1, r + 1)); p.stdin.flush()
         time.sleep(0.6)
     time.sleep(0.8)
@@ -120,7 +129,7 @@ def main():
     left = got.endswith(b"\x1b[?1049l")
     print("restored terminal:", left)
     expect = sys.argv[sys.argv.index("--expect") + 1] if "--expect" in sys.argv else ""
-    seen = expect in out
+    seen = expect in re.sub(" +", " ", out)
     if expect:
         print("expected %r on screen: %s" % (expect, seen))
     sys.exit(0 if s.cells and not s.unknown and quit_ok and left and seen else 1)

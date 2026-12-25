@@ -27,8 +27,8 @@ static void rows(ls_jrnd_row_t *r)
     r[1] = entry(1, "Antenna test", "2026-11-12 09:30:00Z", "MESH", 910525000, -98);
     r[2] = entry(2, "", "0:04:10", "GPS", 0, 0);                    /* before the clock was set, no title */
     r[3] = entry(3, "Camp", "2026-11-10 20:15:42Z", "GPS", 0, 0);
-    r[0].gps = true; r[0].lat = 43.44; r[0].lon = -71.64;
-    r[3].gps = true; r[3].lat = 44.10; r[3].lon = -71.20;
+    r[0].gps = true; r[0].lat = 28.5355; r[0].lon = -81.3740;
+    r[3].gps = true; r[3].lat = 29.1955; r[3].lon = -81.0103;
     r[0].chars = 120; r[1].chars = 40; r[2].chars = 0; r[3].chars = 700;
     r[0].saved = r[3].saved = true;
 }
@@ -76,7 +76,7 @@ LS_CASE(cells_read_as_the_table_prints_them)
     CELL(2, LS_JC_FREQ, "");
     CELL(1, LS_JC_RSSI, "-98");
     CELL(3, LS_JC_RSSI, "");
-    CELL(0, LS_JC_PLACE, "43.4400 -71.6400");
+    CELL(0, LS_JC_PLACE, "28.5355 -81.3740");
     CELL(1, LS_JC_PLACE, "");
     CELL(3, LS_JC_SIZE, "700");
     CELL(0, LS_JC_KEPT, "SD");

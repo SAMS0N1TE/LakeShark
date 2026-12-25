@@ -462,9 +462,9 @@ LS_CASE(every_frame_names_the_receiver_and_only_complains_with_a_reason)
    it reads as no mode, so no mode shows as live (2.15.0: "P25 live"). */
 LS_CASE(a_parked_receiver_reports_no_mode)
 {
-    char buf[160] = "$ f=154785000 dm=0 dmn=C4FM g=260 md=P25 ft=LDU1 e=-";
+    char buf[160] = "$ f=155000000 dm=0 dmn=C4FM g=260 md=P25 ft=LDU1 e=-";
     const int n = ls_telemetry_set_mode(buf, sizeof buf, "PARKED");
-    LS_EQ_STR(buf, "$ f=154785000 dm=0 dmn=C4FM g=260 md=PARKED ft=LDU1 e=-");
+    LS_EQ_STR(buf, "$ f=155000000 dm=0 dmn=C4FM g=260 md=PARKED ft=LDU1 e=-");
     LS_EQ_INT(n, (int)strlen(buf));
     char tail[64] = "$ f=1090000000 rtl=1 md=ADSB";
     LS_CHECK(ls_telemetry_set_mode(tail, sizeof tail, "PARKED") > 0);

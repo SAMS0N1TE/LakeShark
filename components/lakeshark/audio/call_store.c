@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 #include "call_store.h"
 #include <dirent.h>
 #include <sys/stat.h>
@@ -88,11 +89,13 @@ static void finish(call_writer_t *w, bool discard)
         FILE *f = fopen(side, "w");
         if (!f) ok = false;
         else {
-            int n = LS_FPRINTF(t_call_store_lld_lu_lu_lu, f, "%lld,%lu,%lu,%lu,%lu,%lu,%u,%.8f,%.8f\n",
+            /* The tenth field says the audio had a key applied to it. It
+               came after the other nine, so a reader has to do without it. */
+            int n = LS_FPRINTF(t_call_store_lld_lu_lu_lu_u, f, "%lld,%lu,%lu,%lu,%lu,%lu,%u,%.8f,%.8f,%u\n",
                 (long long)w->meta.time, (unsigned long)ms,
                 (unsigned long)w->meta.hz, (unsigned long)w->meta.talkgroup,
                 (unsigned long)w->meta.source, (unsigned long)w->meta.rate,
-                w->meta.gps, w->meta.lat, w->meta.lon);
+                w->meta.gps, w->meta.lat, w->meta.lon, w->meta.descrambled);
             if (n < 0) ok = false;
             if (fclose(f)) ok = false;
         }
@@ -227,7 +230,7 @@ int call_store_scan(const char *root, call_entry_t *entries, int capacity)
     if (capacity <= 0) return 0;
     const int keep = capacity * 2;
 #ifdef ESP_PLATFORM
-    call_name_t *names = heap_caps_malloc(sizeof(*names) * keep, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    call_name_t *names = ls_mem_plain(heap_caps_malloc(sizeof(*names) * keep, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!names) names = malloc(sizeof(*names) * keep);
 #else
     call_name_t *names = malloc(sizeof(*names) * keep);
@@ -262,16 +265,20 @@ int call_store_scan(const char *root, call_entry_t *entries, int capacity)
             if (n < 0 || n >= (int)sizeof(e.path)) continue;
             char side[CALL_PATH_MAX + 8]; snprintf(side, sizeof(side), "%s.meta", e.path);
             FILE *f = fopen(side, "r"); if (!f) continue;
-            long long stamp; unsigned ms, hz, tg, src, rate, gps;
+            long long stamp; unsigned ms, hz, tg, src, rate, gps, key = 0;
             /* sscanf on the line, not fscanf: that would link newlib's FILE
                scanner (8 KB) for this one call. The writer's line is < 120. */
             char line[160]; size_t len = fread(line, 1, sizeof(line) - 1, f);
             fclose(f); line[len] = 0;
-            int got = sscanf(line, "%lld,%u,%u,%u,%u,%u,%u,%lf,%lf", &stamp, &ms,
-                &hz, &tg, &src, &rate, &gps, &e.meta.lat, &e.meta.lon);
-            if (got != 9) continue;
+            int got = sscanf(line, "%lld,%u,%u,%u,%u,%u,%u,%lf,%lf,%u", &stamp, &ms,
+                &hz, &tg, &src, &rate, &gps, &e.meta.lat, &e.meta.lon, &key);
+            /* Nine fields is a card written before the tenth existed: such a
+               recording was made under the old rule, which kept nothing a key
+               had been applied to, so its absence reads as false. */
+            if (got != 9 && got != 10) continue;
             e.meta.time = stamp; e.meta.hz = hz; e.meta.talkgroup = tg;
             e.meta.source = src; e.meta.rate = rate; e.meta.gps = gps != 0;
+            e.meta.descrambled = key != 0;
             e.duration_ms = ms;
             snprintf(side,sizeof(side),"%s.keep",e.path);e.kept=access(side,F_OK)==0;
             struct stat st; if (!stat(e.path,&st) && S_ISREG(st.st_mode)) e.bytes=(uint32_t)st.st_size;

@@ -5,7 +5,7 @@ static uint32_t sdbench_hash(uint32_t h,const uint8_t *p,size_t n) {
     return h;
 }
 static int sdbench(int mb) {
-    char path[512]=MAP_DIR "/central_nh_compact.ctile"; struct stat st;
+    char path[512]=MAP_DIR "/state_compact.ctile"; struct stat st;
     if(stat(path,&st)) { path[0]=0; if(map_directory(path,sizeof(path))) return 1; }
     if(stat(path,&st) || st.st_size<128*1024 || (uint64_t)st.st_size>LONG_MAX) {
         puts("sdbench: need an existing .ctile >=128 KiB"); return 1;

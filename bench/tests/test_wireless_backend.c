@@ -36,6 +36,24 @@ esp_err_t ble_link_pin_peer(const char *addr) { return ESP_OK; }
 void ble_link_unpin_peer(void) {}
 void ble_link_set_name_filter(const char *name) {}
 void ble_link_set_tel_hz(int hz) {}
+static bool s_fitted = true;
+bool ls_board_hw_c6_fitted(void) { return s_fitted; }
+/* An add-on that shows up after boot: what a look finds, and whether its link comes up. */
+static bool s_look_finds, s_ble_boot, s_wifi_boot;
+static int s_looks, s_links, s_link_result;
+bool ls_board_hw_c6_look(void) { s_looks++; return s_look_finds; }
+int esp_hosted_connect_to_slave(void) { s_links++; return s_link_result; }
+bool settings_get_ble_at_boot(void) { return s_ble_boot; }
+bool settings_get_wifi_at_boot(void) { return s_wifi_boot; }
+LS_CASE(a_missing_add_on_is_said_not_retried) {
+    ls_wireless_snapshot_t out;
+    s_fitted = false;
+    ls_wireless_get(&out);
+    LS_CHECK(!out.wifi_available && !out.bt_available && out.no_module);
+    s_fitted = true;
+    ls_wireless_get(&out);
+    LS_CHECK(!out.no_module);
+}
 LS_CASE(cold_snapshot_reports_fitted_radios_without_starting_worker) {
     static ls_wireless_snapshot_t out;
     ls_wireless_get(&out);
@@ -97,4 +115,30 @@ LS_CASE(compass_observer_reconciles_on_worker_and_retries_without_head_rescan) {
     find_ble_tick(s_find_ble_requested);LS_CHECK(!s_find_ble_owned);
     LS_EQ_INT(find_stops, 1);LS_EQ_INT(scans, initial_scans);LS_EQ_INT(leaves, initial_leaves);
     starts=initial_starts;s_worker=false;s_worker_task=NULL;
+}
+
+LS_CASE(a_late_add_on_is_looked_for_every_five_seconds_and_joins_as_at_boot) {
+    const int bt = scans;
+    s_ble_boot = s_wifi_boot = true;
+    late_addon();                                   /* fitted: nothing to look for */
+    LS_EQ_INT(s_looks, 0);
+    s_fitted = false;
+    ls_shim_time_advance(10000000);
+    late_addon(); late_addon();
+    LS_EQ_INT(s_looks, 1);
+    LS_EQ_INT(s_links, 0);
+    ls_shim_time_advance(6000000);
+    s_look_finds = true; s_link_result = -1;        /* there, but its link does not come up */
+    snprintf(saved_join, sizeof(saved_join), "kept");
+    late_addon();
+    LS_EQ_INT(s_links, 1);
+    LS_EQ_INT(scans, bt);
+    LS_CHECK(!strcmp(saved_join, "kept"));
+    ls_shim_time_advance(6000000);
+    s_link_result = 0; s_ble_boot = false;          /* only Wi-Fi was on at boot */
+    late_addon();
+    LS_EQ_INT(s_links, 2);
+    LS_EQ_INT(scans, bt);
+    LS_CHECK(!saved_join[0]);
+    s_fitted = true;
 }

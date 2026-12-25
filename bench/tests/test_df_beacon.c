@@ -18,9 +18,9 @@ LS_CASE(a_beacon_packet_round_trips)
     LS_EQ_INT(b.sats, 9);
     LS_EQ_INT(b.tx_dbm, 10);
     /* Western and negative power survive the sign. */
-    ls_dfs_beacon_encode(p, 1, true, 43.45, -71.65, 7, -4);
+    ls_dfs_beacon_encode(p, 1, true, 28.5455, -81.3822, 7, -4);
     LS_CHECK(ls_dfs_beacon_parse(p, sizeof(p), &b));
-    LS_CHECK(fabs(b.lon - -71.65) < 2e-7);
+    LS_CHECK(fabs(b.lon - -81.3822) < 2e-7);
     LS_EQ_INT(b.tx_dbm, -4);
 }
 
@@ -47,7 +47,7 @@ LS_CASE(a_zero_position_is_no_fix)
     ls_dfs_beacon_encode(p, 3, true, 0, 0, 0, 10);
     LS_CHECK(ls_dfs_beacon_parse(p, sizeof(p), &b));
     LS_CHECK(!b.fix);
-    ls_dfs_beacon_encode(p, 3, false, 43.4, -71.6, 0, 10);
+    ls_dfs_beacon_encode(p, 3, false, 28.4955, -81.3409, 0, 10);
     LS_CHECK(ls_dfs_beacon_parse(p, sizeof(p), &b));
     LS_CHECK(!b.fix);
 }

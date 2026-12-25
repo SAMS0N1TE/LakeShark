@@ -1,8 +1,15 @@
 #include "tui/ls_wireless.h"
+#include "ls_board_hw.h"
 #include "ls_wifi.h"
 #include "tui/ls_sweep_app.h"
+#include "tui/ls_rt_hook.h"
 #include "tui/ls_seen.h"
 #include "ble_link.h"
+#include "settings.h"
+#include "sdkconfig.h"
+#if CONFIG_LS_C6_LINK
+#include "esp_hosted.h"
+#endif
 #include "ls_flash_task.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -149,6 +156,22 @@ static void find_ble_tick(bool want)
         s_find_ble_owned = want;
 }
 
+/* An add-on that was not there at boot is looked for again while somebody is
+   looking at its state, and joins in as it would have at boot. */
+static void late_addon(void)
+{
+#if CONFIG_LS_C6_LINK
+    static uint32_t last;
+    const uint32_t now = now_ms();
+    if (ls_board_hw_c6_fitted() || (last && now - last < 5000)) return;
+    last = now ? now : 1;
+    if (!ls_board_hw_c6_look()) return;
+    if (esp_hosted_connect_to_slave() != 0) return;
+    if (settings_get_ble_at_boot()) ble_link_start();
+    if (settings_get_wifi_at_boot()) ls_wifi_sta_autojoin();
+#endif
+}
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -161,7 +184,7 @@ static void worker(void *arg)
         memcpy(ssid, s_ssid, sizeof(ssid));
         memcpy(pass, s_pass, sizeof(pass));
         wipe(s_pass, sizeof(s_pass));
-        bool find_ble = s_find_ble_requested;
+        bool find_ble = s_find_ble_requested || ls_rt_hook.ble;
         bool stop = find_ble == s_find_ble_owned && !s_active && !s_observer && !s_rid_requested && !s_rid_owned && op == LS_WIRELESS_NONE;
         portEXIT_CRITICAL(&s_mux);
         find_ble_tick(find_ble);
@@ -181,7 +204,7 @@ static void worker(void *arg)
             wipe(pass, sizeof(pass));
             if (rc == ESP_OK) {
                 const char *done = "Connection updated";
-                if (op == LS_WIRELESS_SCAN) done = "Scan complete; tap a network to join";
+                if (op == LS_WIRELESS_SCAN) done = "Scan done, tap one to join";
                 if (op == LS_WIRELESS_JOIN || op == LS_WIRELESS_SAVED) done = "";
                 if (op == LS_WIRELESS_FORGET) done = "Saved network removed";
                 snprintf(s_model.message, sizeof(s_model.message), "%s", done);
@@ -199,6 +222,7 @@ static void worker(void *arg)
         wipe(pass, sizeof(pass));
         uint32_t now = now_ms();
         if (!last_poll || now - last_poll >= 1000) {
+            if (op == LS_WIRELESS_NONE && s_active) late_addon();
             poll_radios();
             publish();
             last_poll = now_ms();
@@ -271,11 +295,12 @@ void ls_wireless_get(ls_wireless_snapshot_t *out)
     *out = s_public;
     portEXIT_CRITICAL(&s_mux);
 #if CONFIG_LS_C6_LINK
-    out->wifi_available = true;
+    out->wifi_available = ls_board_hw_c6_fitted();
 #endif
 #if CONFIG_LS_BLE_HEAD
-    out->bt_available = true;
+    out->bt_available = ls_board_hw_c6_fitted();
 #endif
+    out->no_module = !ls_board_hw_c6_fitted();
     out->now_ms = now_ms();
 }
 

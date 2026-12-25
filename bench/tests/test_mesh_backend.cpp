@@ -346,6 +346,7 @@ LS_CASE(listener_pacing_tracks_modulation_and_bounds_bad_config)
 
 extern unsigned mesh_fake_polls;
 extern int mesh_fake_packet;
+extern bool mesh_fake_no_crc;
 LS_CASE(packet_pending_between_polls_is_collected_at_deadline)
 {
     reset_port(); ls_shim_time_set(1000000);
@@ -362,6 +363,10 @@ LS_CASE(packet_pending_between_polls_is_collected_at_deadline)
     ls_shim_time_advance(47000); mesh_fake_packet = -1;
     LS_EQ_INT(s_radio->recvRaw(&byte, 1), 0);
     LS_EQ_UINT(s_radio->bad(), 1);
+    /* no checksum in its header: nobody checked it, so it is a bad one */
+    ls_shim_time_advance(47000); mesh_fake_packet = 1; mesh_fake_no_crc = true;
+    LS_EQ_INT(s_radio->recvRaw(&byte, 1), 0);
+    LS_EQ_UINT(s_radio->bad(), 2); LS_EQ_UINT(s_radio->rx(), 1);
     stop_port(); reset_port();
 }
 

@@ -1,5 +1,6 @@
 /* The boot log's buffer and files; see ls_bootlog.h. */
 
+#include "ls_mem_plain.h"
 #include "ls_bootlog.h"
 
 #include <stdatomic.h>
@@ -29,6 +30,7 @@ typedef struct {
 
 /* No initializer: PSRAM .bss, zeroed before app_main. */
 EXT_RAM_BSS_ATTR static bootlog_t B;
+LS_PLAIN_STATIC(B);
 
 void ls_bootlog_reset(void) { memset(&B, 0, sizeof(B)); }
 uint32_t ls_bootlog_seq(void) { return B.seq; }

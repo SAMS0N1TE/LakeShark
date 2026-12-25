@@ -90,8 +90,7 @@ void ls_radio_bargraph(tui_surface *sf, tui_rect box, int x, int y, int w,
                        int rows, float frac, float peak);
 
 /* One control: its label and bracketed number on the header row, the travel
-   under it, and the two keys at the right end. thumb_keys gives exact entry
-   its own filled key beside the travel, with all three keys at least 3x8. The caller fills everything
+   under it with a key at each end. The caller fills everything
    above `down` and reads the four rects back out.
 
    THE TRAVEL AND THE NUMBER ARE DIFFERENT TARGETS. `bar` sets the value at
@@ -105,7 +104,6 @@ typedef struct {
     uint8_t     hue;
     bool        live;        /* false: drawn unavailable, no target at all  */
     bool        settable;    /* false: steps only, no travel to press       */
-    bool        thumb_keys;  /* filled >=3x8 exact-entry and +/- keys */
     char        key_down, key_up; /* optional VFO header shortcut badge */
     bool        flash_down, flash_up;   /* key lit by a tap, caller's timer */
     tui_rect    down, up, value_rect, bar;   /* out */
@@ -113,7 +111,7 @@ typedef struct {
 void ls_radio_card_draw(tui_surface *sf, tui_rect box, ls_radio_card_t *card);
 /* Shared N/K/H/X scanner actions; true when handled. */
 bool ls_radio_scan_key(int key);
-/* VFO style: value in title, travel and >=3x8 +/- keys below. */
+/* VFO style: value in title, travel below between - and +. */
 void ls_radio_vfo_card_draw(tui_surface *sf, tui_rect box, ls_radio_card_t *card);
 /* VFO only: +/- step, the bar is a slider (BAR), the title value opens exact
    entry (VALUE). Returns LS_RADIO_PART_DOWN/UP/BAR/VALUE, or -1 for a miss. */
@@ -122,11 +120,42 @@ int ls_radio_vfo_card_hit(tui_rect down, tui_rect up, tui_rect value,
 /* The fill a tap at `col` on a VFO card's bar asks for, 0..1. */
 float ls_radio_vfo_card_bar_frac(tui_rect bar, int col);
 
+/* LEVELS: volume, gain, squelch and the like, one control for every page.
+
+   Tall panes get a card a level. Sideways, and in any pane too short for
+   cards, the levels are names with their values and there is ONE slider, for
+   the name that is lit: long enough for a finger, with a small - and + at
+   its ends. A tap on another name gives it the slider, and so does a level
+   that is changed any other way (a key, a knob, a phone). A tap on the lit
+   name is VALUE, exact entry.
+
+   Sideways with a keyboard fitted the - and + are not drawn and the strip is
+   two rows: ls_tui_real_keys() is asked every frame, so plugging one in or
+   out changes the page at once. A page leaves out its own on-screen copies
+   of real keys (KEYBOARD, step, mode) on the same answer.
+
+   The cards' rects come back as from ls_radio_vfo_card_draw and are hit with
+   ls_radio_vfo_card_hit; the ones that are not lit have empty rects. Ask
+   ls_levels_pick first. */
+#define LS_LEVELS_MAX 4
+typedef struct {
+    int8_t   sel;                       /* the level that has the slider */
+    bool     seen;
+    char     was[LS_LEVELS_MAX][12];    /* values last drawn */
+    tui_rect name[LS_LEVELS_MAX];
+} ls_levels_t;
+/* The rows it wants in a pane this wide; more are welcome upright (cards). */
+int  ls_levels_rows(int w);
+void ls_levels_draw(ls_levels_t *s, tui_surface *sf, tui_rect a, ls_radio_card_t *c, int n);
+bool ls_levels_pick(ls_levels_t *s, int col, int row);
+/* Sideways with a keyboard: keys on the glass that it has too are not drawn. */
+bool ls_tui_real_keys(void);
+
 #define LS_RADIO_CARD_GATE (-1)
 /* DOWN and UP step; BAR is the travel, which sets the value at the column
-   pressed; VALUE is the bracketed number (a filled key with thumb_keys), the
-   only thing that opens exact entry. BAR and VALUE never overlap - a slider
-   that also types is a slider you cannot trust. */
+   pressed; VALUE is the bracketed number, the only thing that opens exact
+   entry. BAR and VALUE never overlap - a slider that also types is a slider
+   you cannot trust. */
 enum { LS_RADIO_PART_DOWN = 0, LS_RADIO_PART_UP, LS_RADIO_PART_VALUE,
        LS_RADIO_PART_BAR };
 bool ls_radio_panel_control_rect(int card, int part, int *x, int *y, int *w, int *h);

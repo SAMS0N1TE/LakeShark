@@ -26,6 +26,7 @@
 #include <string.h>
 
 bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
+#include "ls_tui_ui.h"
 void ls_tui_image(tui_rect r, const uint16_t *p, int w, int h, uint32_t serial) { (void)r; (void)p; (void)w; (void)h; (void)serial; }
 void ls_tui_image_ring(tui_rect r, const uint16_t *p, int w, int h, int x0, int y0, int dx, int dy, uint32_t serial) {
     (void)r; (void)p; (void)w; (void)h; (void)x0; (void)y0; (void)dx; (void)dy; (void)serial;
@@ -102,7 +103,7 @@ static void abi(const char *api13, const char *api20, const char *now, const cha
         }
     }
     fclose(f);
-    CHECK(declared == 29);                                         /* every call in the header */
+    CHECK(declared == 34);                                         /* every call in the header */
     CHECK(ls_lap_resolve("lap_service_start") && ls_lap_resolve("lap_event_source") && ls_lap_resolve("lap_emit_dropped"));
 }
 
@@ -198,6 +199,36 @@ static void controls(void) {
     CHECK(lap_ui_vfo_hit(0, 3, 5, frac) == LAP_UI_PART_BAR && *frac == 0.0f);
     CHECK(lap_ui_vfo_hit(0, 3, 5, (float *)&checks) == LAP_UI_PART_BAR);   /* answer kept from foreign memory */
     CHECK(lap_ui_vfo_hit(9, 3, 5, frac) == -1);
+    /* Two cards over each other are kept a fingertip apart: 9 mm from middle
+       to middle, seven rows here. One alone, or beside another, keeps its box. */
+    lap_ui_vfo(0, 0, 0, 20, 6, words, words, 0.5f, LAP_CYAN);
+    const tui_rect first = lap_kit_seen.last;
+    CHECK(first.h == 6);
+    lap_ui_vfo(1, 0, 6, 20, 9, words, words, 0.5f, LAP_CYAN);
+    CHECK(lap_kit_seen.last.y >= first.y + first.h + 1 && lap_kit_seen.last.h >= 6);
+    CHECK(2 * lap_kit_seen.last.y + lap_kit_seen.last.h - (2 * first.y + first.h) >= 14);
+    lap_kit_seen.calls = 0;
+    lap_ui_vfo(1, 0, 6, 20, 5, words, words, 0.5f, LAP_CYAN);            /* no room for both: not drawn, not hit */
+    CHECK(lap_kit_seen.calls == 0 && lap_ui_vfo_hit(1, 1, 8, frac) == -1);
+    lap_ui_vfo(0, 0, 10, 20, 6, words, words, 0.5f, LAP_CYAN);           /* the later one gives way upwards too */
+    lap_ui_vfo(1, 0, 0, 20, 10, words, words, 0.5f, LAP_CYAN);
+    CHECK(lap_kit_seen.last.y == AREA.y && lap_kit_seen.last.h >= 6 && lap_kit_seen.last.h < 10);
+    /* Levels: the lit one has the slider, a tap on another name moves it. */
+    lap_level_t *lvl = ls_lap_malloc(sizeof(*lvl) * 2);
+    int *which = ls_lap_malloc(sizeof(int));
+    lvl[0] = lvl[1] = (lap_level_t){.label = words, .value = words, .frac = 0.5f, .hue = LAP_CYAN};
+    lap_ui_levels(0, 4, 20, 3, lvl, 2);
+    CHECK(inside_area(lap_kit_seen.last) && lap_ui_levels_hit(10, 5, which, frac) == LAP_UI_PART_DOWN && *which == 0);
+    CHECK(lap_ui_levels_hit(7, 5, which, frac) == -1);
+    lap_ui_levels(0, 4, 20, 3, lvl, 2);
+    CHECK(lap_ui_levels_hit(13, 5, which, frac) == LAP_UI_PART_BAR && *which == 1 && *frac == 0.0f);
+    CHECK(lap_ui_levels_hit(13, 5, (int *)&checks, frac) == LAP_UI_PART_BAR);
+    lvl[1].dim = true;
+    lap_ui_levels(0, 4, 20, 3, lvl, 2);
+    CHECK(lap_ui_levels_hit(13, 5, which, frac) == -1);          /* a dim one is not set */
+    lap_ui_levels(0, 4, 20, 3, lvl, LAP_LEVELS_MAX + 1);
+    lap_ui_levels(0, 4, 20, 3, (const lap_level_t *)&checks, 1);
+    CHECK(lap_ui_levels_hit(10, 5, which, frac) == -1);
     int *lv = ls_lap_malloc(sizeof(int) * 8);
     for (int i = 0; i < 8; i++) lv[i] = i;
     lap_kit_seen.calls = 0;

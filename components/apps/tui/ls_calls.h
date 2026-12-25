@@ -3,11 +3,27 @@
 #include "ls_options.h"
 extern const ls_opt_ctx_t ls_calls_options;
 void ls_calls_open(const char *receiver);
+/* Opens the archive and plays the newest recording made on `hz`, as soon as
+   the card has listed it. */
+void ls_calls_replay(const char *receiver, uint32_t hz);
 void ls_calls_leave(void);
+/* How many recordings on the card were made on `hz`, and when the newest was
+   (0 when the clock was not set). The card is read by its own task: 0 until
+   it has. ls_calls_look starts that. Only the newest CALL_RECENT_MAX are
+   known: `more` says the card may hold others. */
+void ls_calls_look(void);
+int ls_calls_heard(uint32_t hz, int64_t *newest, bool *more);
+/* The same recordings by the hour of the day they were made, local time;
+   `hz` 0 is every channel.
+   Returns how many had a clock; the rest are not in `hour`. */
+int ls_calls_hours(uint32_t hz, uint8_t hour[24]);
 bool ls_calls_active(void);
 void ls_calls_draw(tui_surface *sf, tui_rect area);
 bool ls_calls_key(ls_tk_t key, char ch);
 bool ls_calls_touch(int col, int row);
+/* The square glass: a sideways swipe is the next kind of call, or the next
+   call while one is open. */
+bool ls_calls_swipe(int dx);
 #define LS_CALLS_MENU { .label = "Call archive", .kind = LS_OPT_MENU, .sub = &ls_calls_options }
 
 /* A receiver's live face inside CALLS. P25 registers one: what is on air
@@ -24,8 +40,9 @@ typedef struct {
   /* Rows the live card wants at width w; 0 when it has nothing.     */
   int (*card_rows)(int w);
   void (*card_draw)(tui_surface *sf, tui_rect r);
-  /* Rows the talkgroup strip wants at width w, given at most `most`. */
-  int (*strip_rows)(int w, int most);
+  /* Rows the talkgroup strip wants at width w, given at most `most`. With
+     `hour` it may take more and draw each one's last hour under its line. */
+  int (*strip_rows)(int w, int most, bool hour);
   void (*strip_draw)(tui_surface *sf, tui_rect r);
   /* The talkgroup under a tap in the strip, or 0.                    */
   uint32_t (*strip_hit)(int col, int row);

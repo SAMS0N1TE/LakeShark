@@ -344,7 +344,7 @@ LS_CASE(real_capture_if_supplied)
 {
     const char *path = getenv("LS_FSK_CAPTURE");
     const char *expect = getenv("LS_FSK_EXPECT");
-    if (!path || !*path) { ls_note("LS_FSK_CAPTURE not set; skipped"); return; }
+    if (!path || !*path) LS_SKIP("no recorded packet to decode (LS_FSK_CAPTURE)");
     FILE *f = fopen(path, "r");
     LS_CHECK_MSG(f != NULL, "cannot open %s", path);
     if (!f) return;

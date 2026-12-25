@@ -1,4 +1,5 @@
 #include "ls_static_task.h"
+#include "../../core/ls_mem_plain.h"
 #include "call_archive.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,7 +77,7 @@ void ls_chandb_board_p25(uint32_t hz, int nac, int wacn, int sysid, int rfss, in
 
 p25_state_t       P25 = {0};
 EXT_RAM_BSS_ATTR scan_state_t SCAN;   /* 2.2 KB of channel lists: PSRAM, zeroed at boot */
-uint32_t          s_tune_freq_hz = 154785000UL;
+uint32_t          s_tune_freq_hz = 155000000UL;
 dsp_state_t       s_dsp;
 dsd_opts          s_dsd_opts;
 /**/
@@ -274,6 +275,11 @@ static void p25_health_publish_ui(uint32_t now_ms)
     raw->tsbk_invalid = s_dsd_state.p25_tsbk_crc_errors +
                         s_dsd_state.p25_tsbk_trellis_errors;
     raw->tsbk_vendor = s_dsd_state.p25_tsbk_vendor_count;
+    raw->msg_site = s_dsd_state.p25_net_generation + s_dsd_state.p25_rfss_generation +
+                    s_dsd_state.p25_sccb_generation + s_dsd_state.p25_neighbor_generation;
+    raw->msg_units = s_dsd_state.p25_reg_event_count;
+    raw->msg_data = s_dsd_state.p25_uu_grant_count + s_dsd_state.p25_data_grant_count +
+                    s_dsd_state.p25_interconnect_grant_count;
     memcpy(raw->unhandled, s_dsd_state.p25_tsbk_unhandled,
            sizeof(raw->unhandled));
 
@@ -706,7 +712,7 @@ void p25_get_receiver_status(ls_iq_control_status_t *out)
 }
 
 /* Transmission-trunked systems end the call at every PTT release and grant
- * the next over on the same channel. Measured on Manatee-Sarasota: one TG
+ * the next over on the same channel. Measured on one busy system: one TG
  * granted the same channel seven times in seven seconds, ~120 ms lost to
  * each return and retune. Saved; FOLLOW LINGER in OPTIONS or 'p25 follow linger <ms>'. */
 static unsigned int s_follow_linger_ms = P25_FOLLOW_LINGER_DEFAULT_MS;
@@ -1753,7 +1759,7 @@ static void p25_split_owner_service(void)
 /* The symbol capture: four dibits to a byte, a ring counted in symbols. */
 #define P25_SYM_CAP_BYTES (1024u * 1024u)
 #define P25_SYM_CAP_SAFE  ((P25_SYM_CAP_BYTES - 256u * 1024u) * 4u)
-static EXT_RAM_BSS_ATTR uint8_t s_sym_cap[P25_SYM_CAP_BYTES];
+static uint8_t *s_sym_cap;      /* a bench verb: 1 MB from the first capture on */
 static volatile uint32_t s_sym_cap_n;
 static volatile bool s_sym_cap_on;
 
@@ -1773,6 +1779,8 @@ LS_COLD void p25_sym_capture_start(void)
 {
     s_sym_cap_on = false;
     s_sym_cap_n = 0;
+    if (!s_sym_cap) s_sym_cap = ls_mem_plain(heap_caps_malloc(P25_SYM_CAP_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!s_sym_cap) return;
     dsd_symbol_hook = p25_sym_hook;
     s_sym_cap_on = true;
 }
@@ -1781,7 +1789,7 @@ void p25_sym_capture_stop(void) { s_sym_cap_on = false; }
 
 #define P25_IMBE_CAP_RECS 16384u                        /* five minutes of voice */
 #define P25_IMBE_CAP_SAFE (P25_IMBE_CAP_RECS - 2048u)
-static EXT_RAM_BSS_ATTR uint8_t s_imbe_cap[P25_IMBE_CAP_RECS * P25_IMBE_REC];
+static uint8_t *s_imbe_cap;
 static volatile uint32_t s_imbe_cap_n;
 static volatile bool s_imbe_cap_on;
 static int64_t s_imbe_cap_t0;
@@ -1804,6 +1812,8 @@ LS_COLD void p25_imbe_capture_start(void)
 {
     s_imbe_cap_on = false;
     s_imbe_cap_n = 0;
+    if (!s_imbe_cap) s_imbe_cap = ls_mem_plain(heap_caps_malloc(P25_IMBE_CAP_RECS * P25_IMBE_REC, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!s_imbe_cap) return;
     s_imbe_cap_t0 = esp_timer_get_time();
     dsd_imbe_hook = p25_imbe_hook;
     s_imbe_cap_on = true;
@@ -1887,7 +1897,7 @@ static void p25_rx_task(void *arg)
     memset(&s_ring, 0, sizeof(s_ring));
     P25.ring_size = DSD_SAMPLE_RING_SIZE;
 
-    s_iq_buf = heap_caps_malloc(P25_IQ_BLOCK_BYTES, MALLOC_CAP_SPIRAM);
+    s_iq_buf = ls_mem_plain(heap_caps_malloc(P25_IQ_BLOCK_BYTES, MALLOC_CAP_SPIRAM));
     if (!s_iq_buf) s_iq_buf = malloc(P25_IQ_BLOCK_BYTES);
     if (!s_iq_buf) {
         sys_log(4, "OOM rx buffer");
@@ -1932,8 +1942,14 @@ static void p25_rx_task(void *arg)
 #if CONFIG_LS_LRB
     if (lrb_ready()) lr_single = false;
 #endif
-    const BaseType_t decoder_core = 0;
-    const UBaseType_t decoder_prio = 10;
+    /* 2026-12-09, one LR2021 on the wide route: the 576k capture (wf_iq_rx,
+       core 0, priority 24) left the decoder on core 0 a third of what it
+       needed; 28k of 48k samples a second dropped, IDLE0 tripped the task
+       watchdog, while core 1 sat 53% idle (the direct front end since 12-08).
+       On one LR2021 the decoder goes back to core 1, under the wide route's
+       owner task (wf_iq, priority 10) and over the screen and the front end. */
+    const BaseType_t decoder_core = lr_single ? 1 : 0;
+    const UBaseType_t decoder_prio = lr_single ? 9 : 10;
     /* p25_rx shares core 1 with the screen (ls_tui, priority 4). At 10 it took
        all of it on an LR2021 and keys waited for its gaps. At the screen's
        priority (rc7) they time-sliced and keys still lagged. One below the
@@ -2458,6 +2474,7 @@ LS_COLD static void p25_on_enter(void)
 {
     call_archive_init();
     dmr_voice_set_bp_key(settings_get_dmr_bp_key());
+    dmr_app_set_voice(settings_get_dmr_voice());
     portENTER_CRITICAL(&s_acquisition_lock);
     memset(&s_acquisition_status, 0, sizeof(s_acquisition_status));
     portEXIT_CRITICAL(&s_acquisition_lock);
@@ -2685,6 +2702,9 @@ LS_COLD static void p25_on_enter(void)
                                     LS_RADIO_ERR_NO_MEMORY);
         sys_log(4, "P25 RX task could not be created");
     }
+    /* Issue 36: after a reset, come back on the profile that last loaded.
+       The request is queued for the owner task, so it runs once p25_rx is up. */
+    if (rx_task && !scan_engine_decoder_handoff()) (void)p25_program_load_last_on_entry();
 }
 
 LS_COLD static bool p25_on_stop(void)
@@ -2731,7 +2751,7 @@ extern void p25_on_key(tui_key_t k);
 
 static const app_t P25_APP = {
     .name         = "P25",
-    .default_freq = 154785000UL,
+    .default_freq = 155000000UL,
     .default_rate = RTL_SAMPLE_RATE,
     .default_gain = RTL_DEFAULT_GAIN,
     .banner       = "CONV VOICE",

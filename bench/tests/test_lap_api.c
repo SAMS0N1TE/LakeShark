@@ -19,6 +19,7 @@
 #include <unistd.h>
 static unsigned image_calls, image_clears;
 bool ls_tui_cutout(tui_rect *cells) { (void)cells; return false; }   /* no TFT camera hole on the host */
+#include "ls_tui_ui.h"
 void ls_tui_image(tui_rect r, const uint16_t *p, int w, int h, uint32_t serial) {
     if (!p) {
         assert(!r.w && !r.h);
@@ -138,8 +139,17 @@ int main(void) {
     ls_lap_api_draw_begin(&sf, tui_rect_make(3, 2, 10, 8));
     ls_lap_api_draw_end();
     assert(image_clears == 1);
+    /* A map (lap_map_draw) is such a picture too: gone from the frame, gone from the glass. */
+    ls_lap_api_draw_begin(&sf, tui_rect_make(3, 2, 10, 8)); ls_lap_api_pictured(tui_rect_make(3, 2, 4, 4)); ls_lap_api_draw_end();
+    assert(image_clears == 1);
+    ls_lap_api_draw_begin(&sf, tui_rect_make(3, 2, 10, 8)); ls_lap_api_draw_end();
+    assert(image_clears == 2);
     checks++;
-    assert(!lap_cols());
+    /* Outside a picture: the last one's size. Turned, or with a keyboard up, the next picture's. */
+    assert(lap_cols() == 10 && lap_rows() == 8);
+    ls_lap_api_draw_begin(&sf, tui_rect_make(3, 2, 8, 5)); assert(lap_cols() == 8 && lap_rows() == 5); ls_lap_api_draw_end();
+    assert(lap_cols() == 8 && lap_rows() == 5);
+    ls_lap_api_draw_begin(&sf, tui_rect_make(3, 2, 10, 8)); ls_lap_api_draw_end();
     memcpy(before, back, sizeof(back));
     lap_clear(4);
     assert(!memcmp(before, back, sizeof(back)));
@@ -329,6 +339,84 @@ int main(void) {
         j = lap_sd_read("lap-sd/f.txt", 6, buf, 32);
         ls_lap_sys_service();
         assert(lap_sd_poll(j) == 5 && !memcmp(buf, "card!", 5));
+        /* Large pieces at places that are not whole sectors, the way a tape is written: no byte is
+           translated, moved or lost, and a read past the end gives what there is. */
+        {
+            enum { HEAD = 128, PART = 63984 };
+            unsigned char *big = ls_lap_malloc(HEAD + PART);
+            uint32_t at = 0, sum = 0, back = 0;
+            for (int k = 0; k < 3; k++) {
+                const uint32_t n = k ? PART : HEAD + PART;
+                for (uint32_t i = 0; i < n; i++) { big[i] = (unsigned char)((at + i) * 7u + ((at + i) >> 8)); sum = sum * 31u + big[i]; }
+                j = lap_sd_write("lap-sd/tape.bin", at, big, n);
+                ls_lap_sys_service();
+                assert(lap_sd_poll(j) == (int)n);
+                at += n;
+            }
+            for (uint32_t got = 0; got < at;) {
+                j = lap_sd_read("lap-sd/tape.bin", got, big, 50001);
+                ls_lap_sys_service();
+                const int n = lap_sd_poll(j);
+                assert(n == (int)(at - got < 50001 ? at - got : 50001));
+                for (int i = 0; i < n; i++) back = back * 31u + big[i];
+                got += (uint32_t)n;
+            }
+            assert(back == sum);
+            /* The tape stays open between pieces. Reading it back, writing over its start (the length in
+               the header) and going on at the end all find every byte in its place. */
+            memset(big, 0xA5, 20000);
+            j = lap_sd_write("lap-sd/tape.bin", at, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            assert(ls_lap_sys_card_idle());
+            memcpy(big, "\1\2\3\4", 4); j = lap_sd_write("lap-sd/tape.bin", 4, big, 4); ls_lap_sys_service(); assert(lap_sd_poll(j) == 4);
+            assert(!ls_lap_sys_card_idle());                        /* a small write closes it */
+            memset(big, 0xA5, 4);
+            j = lap_sd_write("lap-sd/tape.bin", at + 20000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_write("lap-sd/other.bin", 0, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_write("lap-sd/tape.bin", at + 40000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_size("lap-sd/tape.bin"); ls_lap_sys_service(); assert(lap_sd_poll(j) == (int)at + 60000);
+            assert(!ls_lap_sys_card_idle());                        /* so does any other job */
+            j = lap_sd_size("lap-sd/other.bin"); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            memset(big, 0, 16);
+            j = lap_sd_read("lap-sd/tape.bin", 0, big, 8); ls_lap_sys_service(); assert(lap_sd_poll(j) == 8 && !memcmp(big + 4, "\1\2\3\4", 4));
+            j = lap_sd_read("lap-sd/tape.bin", at + 59999, big, 8); ls_lap_sys_service(); assert(lap_sd_poll(j) == 1 && big[0] == 0xA5);
+            memset(big, 0xA5, 20000);
+            j = lap_sd_write("lap-sd/tape.bin", at + 60000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_remove("lap-sd/tape.bin"); ls_lap_sys_service(); assert(lap_sd_poll(j) == 0);   /* an open file can not be removed on Windows */
+            j = lap_sd_write("lap-sd/tape.bin", 0, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_remove("lap-sd/other.bin"); ls_lap_sys_service(); assert(lap_sd_poll(j) == 0);
+            /* The card is pulled while a tape is open: the write says so, the file is let go at once, and
+               the next recording works. Windows refuses to remove a file somebody still holds. */
+            extern int ls_lap_test_card_gone;
+            j = lap_sd_write("lap-sd/tape.bin", 20000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            assert(ls_lap_sys_card_idle());
+            ls_lap_test_card_gone = 1;
+            for (int k = 0; k < 3; k++) {
+                j = lap_sd_write("lap-sd/tape.bin", 40000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == LAP_SD_EIO);
+                assert(!ls_lap_sys_card_idle());
+            }
+            ls_lap_test_card_gone = 0;
+            assert(remove("lap-sd/tape.bin") == 0);
+            j = lap_sd_write("lap-sd/tape.bin", 0, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_write("lap-sd/tape.bin", 20000, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            /* The app is closed in the middle of it, one job still waiting: nobody asks for that job any
+               more, and the file is let go half a second later. */
+            assert(ls_lap_sys_card_idle());
+            (void)lap_sd_write("lap-sd/tape.bin", 40000, big, 20000);
+            ls_lap_sys_end();
+            ls_lap_sys_service();
+            assert(ls_lap_sys_card_idle());
+            usleep(600000);
+            assert(!ls_lap_sys_card_idle());
+            assert(remove("lap-sd/tape.bin") == 0);
+            j = lap_sd_write("lap-sd/tape.bin", 0, big, 20000); ls_lap_sys_service(); assert(lap_sd_poll(j) == 20000);
+            j = lap_sd_write("lap-sd/none.bin", 512, big, 16);      /* only a write at 0 makes a file */
+            ls_lap_sys_service();
+            assert(lap_sd_poll(j) == LAP_SD_ENOENT);
+            j = lap_sd_remove("lap-sd/tape.bin");
+            ls_lap_sys_service();
+            assert(lap_sd_poll(j) == 0);
+            ls_lap_free(big);
+        }
         lap_sd_entry_t *list = ls_lap_calloc(8, sizeof(lap_sd_entry_t));
         j = lap_sd_list("lap-sd", list, 8);
         ls_lap_sys_service();

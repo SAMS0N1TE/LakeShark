@@ -344,13 +344,13 @@ LS_CASE(the_outbox_is_bounded_and_positions_leave_no_line)
     LS_EQ_UINT(0, ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_TEXT, 0, 0, "y", 0, 0));
     ls_inbox_out_t o;
     for (int i = 0; i < LS_INBOX_OUT; i++) LS_CHECK(ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o));
-    LS_CHECK(ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_POS, 0, 0, "", 43.5, -71.5) != 0);
+    LS_CHECK(ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_POS, 0, 0, "", 28.5955, -81.2583) != 0);
     ls_inbox_thread_t t[LS_INBOX_THREADS];
     LS_EQ_INT(0, ls_inbox_threads(t, LS_INBOX_THREADS));
     LS_CHECK(ls_inbox_take(LS_NODE_NET_MESHTASTIC, &o));
     LS_EQ_INT(LS_INBOX_OUT_POS, o.kind);
-    LS_NEAR(43.5, o.lat, 1e-9);
-    LS_NEAR(-71.5, o.lon, 1e-9);
+    LS_NEAR(28.5955, o.lat, 1e-9);
+    LS_NEAR(-81.2583, o.lon, 1e-9);
     LS_EQ_UINT(0, ls_inbox_queue(LS_NODE_NET_MESHTASTIC, LS_INBOX_OUT_TEXT, 0, 0, "", 0, 0));
 }
 

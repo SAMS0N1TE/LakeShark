@@ -1,5 +1,6 @@
 /* STORE backend: catalogs, the app table, and one worker for refresh,
    install, update and remove. See ls_store.h. */
+#include "../../lakeshark/core/ls_mem_plain.h"
 #include "ls_store.h"
 
 #include <ctype.h>
@@ -14,6 +15,7 @@
 #include "ls_cells_json.h"
 #include "ls_fetch.h"
 #include "ls_lap.h"
+#include "ls_lap_ble_peripheral.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -63,6 +65,7 @@ EXT_RAM_BSS_ATTR static struct {
     ls_store_app_t *stage;      /* refresh only */
     int sn;
 } S;
+LS_PLAIN_STATIC(S.apps);
 
 /* ------------------------------------------------------------ locking -- */
 
@@ -138,6 +141,14 @@ static bool fw_ok(const ls_store_app_t *a)
     return !a->minfw[0] || !isdigit((unsigned char)*fw) || ls_store_ver_cmp(fw, a->minfw) >= 0;
 }
 
+/* Only what is fixed in a board's firmware counts: a reader or a receiver can be plugged in later. */
+static uint32_t lacking(const ls_store_app_t *a)
+{
+    const uint32_t fixed = LAP_HW_BLE_ADVERTISER | LAP_HW_GATT_SERVER | LAP_HW_HID_DEVICE;
+    return a->hardware & fixed & ~ls_lap_peripheral_built();
+}
+const char *ls_store_lacks(const ls_store_app_t *a) { return lacking(a) ? "Bluetooth sending" : ""; }
+
 static bool installed(const char *id, char *have, int cap)
 {
 #ifdef ESP_PLATFORM
@@ -156,9 +167,9 @@ ls_store_state_t ls_store_state(int i, char *have, int cap)
     const ls_store_app_t *a = ls_store_at(i);
     if (!a) return LS_ST_NEW;
     if (installed(a->id, have, cap))
-        return ls_store_ver_cmp(a->ver, have) <= 0 ? LS_ST_INSTALLED : fw_ok(a) ? LS_ST_UPDATE : LS_ST_NEEDS_FW;
+        return ls_store_ver_cmp(a->ver, have) <= 0 ? LS_ST_INSTALLED : lacking(a) ? LS_ST_NOT_HERE : fw_ok(a) ? LS_ST_UPDATE : LS_ST_NEEDS_FW;
     if (ls_app_by_id(a->id)) return LS_ST_BUILTIN;
-    return fw_ok(a) ? LS_ST_NEW : LS_ST_NEEDS_FW;
+    return lacking(a) ? LS_ST_NOT_HERE : fw_ok(a) ? LS_ST_NEW : LS_ST_NEEDS_FW;
 }
 
 void ls_store_caps_text(uint8_t caps, char *out, int cap)
@@ -293,9 +304,12 @@ static void parse_one(const cells_jparser *p, int o, int src)
     field(p, o, "category", a->cat, sizeof(a->cat));
     field(p, o, "license", a->license, sizeof(a->license));
     field(p, o, "description", a->desc, sizeof(a->desc));
+    if (strlen(a->desc) == sizeof(a->desc) - 1) strcpy(a->desc + sizeof(a->desc) - 4, "...");   /* longer than the room for it */
     const int pub = cells_jget(p, o, "publisher");
     if (pub >= 0) field(p, pub, "login", a->publisher, sizeof(a->publisher));
     a->caps = (uint8_t)fnum(p, o, "caps", 0xFF);
+    const double hw = fnum(p, o, "hardware", 0);
+    a->hardware = hw > 0 && hw < 4294967296.0 ? (uint32_t)hw : 0;
     a->color = (uint8_t)fnum(p, o, "color", 6) & 15;
     char tmp[16];
     field(p, o, "status", tmp, sizeof(tmp));
@@ -440,6 +454,7 @@ static void do_install(const char *id)
     ls_store_unlock();
     if (i < 0) { say(true, "%s is not in the catalog.", id, 0); return; }
     if (st == LS_ST_BUILTIN) { say(true, "%s is a built-in app's name.", a.name, 0); return; }
+    if (st == LS_ST_NOT_HERE) { say(true, "This board has no %s.", ls_store_lacks(&a), 0); return; }
     if (st == LS_ST_NEEDS_FW) { say(true, "%s needs firmware %s: update the firmware first.", a.name, a.minfw); return; }
     if (st == LS_ST_INSTALLED) { say(false, "%s %s is up to date.", a.name, a.ver); return; }
 #ifdef ESP_PLATFORM
@@ -617,7 +632,7 @@ static void wait_jobs(void)
 
 static int command(int argc, char **argv)
 {
-    static const char *const ST[] = {"new", "installed", "update", "needs-fw", "builtin"};
+    static const char *const ST[] = {"new", "installed", "update", "needs-fw", "builtin", "not-this-board"};
     const char *v = argc > 1 ? argv[1] : "list";
     if (!S.loaded && (!strcmp(v, "list") || !strcmp(v, "install") || !strcmp(v, "update"))) {
         ls_store_refresh();

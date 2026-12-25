@@ -1,0 +1,20 @@
+diff --git a/components/esp_driver_sdmmc/src/sdmmc_transaction.c b/components/esp_driver_sdmmc/src/sdmmc_transaction.c
+index eef7579..3bcf6da 100644
+--- a/components/esp_driver_sdmmc/src/sdmmc_transaction.c
++++ b/components/esp_driver_sdmmc/src/sdmmc_transaction.c
+@@ -224,9 +224,13 @@ static esp_err_t handle_event(int slot, sdmmc_command_t* cmd, sdmmc_req_state_t*
+                               sdmmc_event_t* unhandled_events)
+ {
+     sdmmc_event_t event;
+-    esp_err_t err = sdmmc_host_wait_for_event(cmd->timeout_ms / portTICK_PERIOD_MS, &event);
++    /* LakeShark: after a data error the DMA is stopped, and a write that ran dry has no end to wait
++     * for. The other slot waits with us, so 300 ms has to do. */
++    const uint32_t after_error_ms = 300;
++    const uint32_t wait_ms = cmd->error != ESP_OK && cmd->timeout_ms > after_error_ms ? after_error_ms : cmd->timeout_ms;
++    esp_err_t err = sdmmc_host_wait_for_event(wait_ms / portTICK_PERIOD_MS, &event);
+     if (err != ESP_OK) {
+-        ESP_LOGE(TAG, "sdmmc_host_wait_for_event returned 0x%x", err);
++        ESP_LOGE(TAG, "sdmmc_host_wait_for_event returned 0x%x (data error 0x%x)", err, cmd->error);
+         if (err == ESP_ERR_TIMEOUT) {
+             sdmmc_host_dma_stop();
+         }

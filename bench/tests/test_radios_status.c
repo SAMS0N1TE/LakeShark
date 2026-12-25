@@ -27,6 +27,7 @@ ls_radio_err_t ls_radio_endpoint_get(const char *id, ls_radio_endpoint_info_t *o
 static int parks;
 void ls_tui_radio_want(const char *mode) { if (!mode) ++parks; }
 bool ls_gps_running(void) { return false; }
+bool ls_rsel_heard(ls_rsel_radio_t r) { (void)r; return false; }
 void ls_gps_get(ls_gps_state_t *out) { memset(out, 0, sizeof(*out)); }
 esp_err_t ls_gps_start(void) { return gps_error; }
 void ls_gps_stop(void) { }
@@ -34,6 +35,7 @@ bool ls_mesh_running(void) { return running; }
 void ls_mesh_socket_get(ls_mesh_socket_t *out) { *out = socket_state; out->present |= running; }
 void ls_mesh_radio_block(bool on) { socket_state.blocked = on; }
 void ls_wireless_observe(bool active) { (void)active; }
+bool ls_wireless_request(ls_wireless_op_t op, const char *ssid, const char *pass) { (void)op; (void)ssid; (void)pass; return true; }
 void ls_wireless_get(ls_wireless_snapshot_t *out) { *out = wireless; }
 ls_radio_err_t ls_radio_endpoint_pause(const char *id, const char *owner, bool pause)
 { ls_radio_endpoint_info_t *p = !strcmp(id, LS_RADIO_ENDPOINT_RTL_USB) ? &rtl : &hackrf;
@@ -44,6 +46,8 @@ esp_err_t ls_mesh_start(void) { running = true; return ESP_OK; }
 esp_err_t ls_mesh_stop(void) { if (!stop_error) running = false; return stop_error; }
 void ls_mixrf_snapshot(ls_mixrf_status_t *out) { *out = mix; }
 bool ls_nfc_suite_busy(void) { return false; }
+bool ls_tui_is_square(void) { return false; }
+bool ls_lora_present(void) { return true; }
 int ls_app_count(void) { return 0; }
 const ls_app_t *ls_app_at(int i) { return NULL; }
 void ls_app_open(int i) { }
@@ -52,6 +56,8 @@ void ls_board_hw_antenna_set_types(int i, int e, bool a) { (void)i; (void)e; (vo
 int  ls_board_hw_antenna_type(int port) { (void)port; return 0; }
 bool ls_board_hw_antenna_auto(void) { return false; }
 void ls_board_hw_antenna_refollow(void) { }
+uint32_t ls_board_hw_antenna_hz(void) { return 910525000u; }
+uint32_t ls_lora_caps(void) { return 0; }
 bool ls_board_hw_antenna_tx_allowed(void) { return true; }
 esp_err_t ls_board_hw_antenna_tx_begin(void) { return ESP_OK; }
 void ls_board_hw_antenna_tx_end(void) { }
@@ -75,6 +81,8 @@ void ls_btn_bar_raised(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n
 { rendered_button = bar; }
 void ls_btn_bar_transport(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus)
 { rendered_button = bar; }
+void ls_btn_bar_grid_slot(tui_surface *sf, tui_rect bar, const ls_btn_t *btn, int n, int focus, int slot, int rows, const uint8_t *hues)
+{ (void)sf; (void)btn; (void)n; (void)focus; (void)slot; (void)rows; (void)hues; rendered_button = bar; }
 /* The paged bar's keys (large font); these panes fit on one page. */
 int ls_btn_hit_slot(int col, int row, int slot) { (void)col; (void)row; (void)slot; return -1; }
 bool ls_btn_rect_slot(int slot, int i, int *x, int *y, int *w, int *h)
@@ -86,6 +94,7 @@ void settings_set_wifi_at_boot(bool on) { }
 bool ls_tui_is_wide(void) { return wide; }
 char ls_motion_pip(bool on) { return '*'; }
 void ls_panel_box(tui_surface *sf, tui_rect r, const char *title, uint8_t hue) { }
+void ls_safe_line(tui_surface *sf, tui_rect area, int row, const char *s, uint8_t attr) { (void)sf; (void)area; (void)row; (void)s; (void)attr; }
 static int monitor_stops, iq_stops;
 void cell_monitor_stop(void) { ++monitor_stops; }
 void cell_iq_stop(void) { ++iq_stops; }
@@ -248,9 +257,14 @@ LS_CASE(large_font_pages_follow_keys_and_touch_maps_real_rows)
 {
     static tui_cell back[79 * 46], front[79 * 46];
     tui_surface sf;
+    /* Everything fitted, so there is more than one screen of cards. */
+    memset(&rtl, 0, sizeof(rtl)); memset(&hackrf, 0, sizeof(hackrf));
+    rtl.present = hackrf.present = running = true;
+    mix.cc = mix.nrf = mix.nfc = true;
+    wireless.wifi_available = wireless.bt_available = true;
     for (int view = 0; view < 2; view++) {
         wide = view != 0;
-        tui_surface_setup(&sf, back, front, wide ? 79 : 34, wide ? 20 : 46);
+        tui_surface_setup(&sf, back, front, wide ? 79 : 34, wide ? 20 : 34);
         for (int i = 0; i < N_ROWS; i++) {
             s_sel = i; draw(&sf, tui_surface_rect(&sf));
             bool seen = false;
@@ -264,11 +278,44 @@ LS_CASE(large_font_pages_follow_keys_and_touch_maps_real_rows)
         LS_CHECK(s_page_size < N_ROWS);
         touch(tui_surface_rect(&sf).x + tui_surface_rect(&sf).w - 7, s_page_next.y);
         draw(&sf, tui_surface_rect(&sf));
-        LS_EQ_INT(s_hit_row[0], s_page_first);
+        LS_EQ_INT(s_hit_row[0], s_order[s_page_first]);
         touch(s_hit[0].x, s_hit[0].y);
         LS_EQ_INT(s_sel, s_hit_row[0]);
         }
-    wide = false;
+    wide = running = false;
+    memset(&mix, 0, sizeof(mix)); memset(&wireless, 0, sizeof(wireless));
+}
+
+/* What is fitted comes first, and keys walk the list as it is shown. */
+LS_CASE(fitted_radios_lead_and_only_the_key_acts)
+{
+    static tui_cell back[56 * 58], front[56 * 58];
+    tui_surface sf;
+    memset(&rtl, 0, sizeof(rtl)); memset(&hackrf, 0, sizeof(hackrf));
+    hackrf.present = true;
+    wide = false; s_error = NULL; s_sel = 1;
+    tui_surface_setup(&sf, back, front, 56, 58);
+    draw(&sf, tui_surface_rect(&sf));
+    LS_EQ_INT(s_order[0], 1);                    /* HackRF; no RTL-SDR here */
+    LS_CHECK(place_of(0) >= s_fitted);
+    LS_EQ_INT(s_page_size, N_ROWS);
+    key(LS_TK_DOWN, 0); LS_EQ_INT(s_sel, s_order[1]);
+    key(LS_TK_UP, 0); LS_EQ_INT(s_sel, 1);
+    /* On the card it picks; on the key it acts. */
+    hackrf.streaming = true; pauses = 0; s_sel = 2;
+    draw(&sf, tui_surface_rect(&sf));
+    touch(s_row_hit[0].x + 2, s_row_hit[0].y + 1);
+    LS_EQ_INT(s_sel, 1); LS_EQ_INT(pauses, 0);
+    touch(s_hit[0].x + 1, s_hit[0].y);
+    LS_EQ_INT(pauses, 1); LS_CHECK(hackrf.paused);
+}
+
+LS_CASE(the_ruler_puts_each_band_in_order)
+{
+    const tui_rect r = tui_rect_make(3, 0, 40, 1);
+    LS_EQ_INT(ruler_x(r, 1), 3);                 /* off the left end stays on it */
+    LS_EQ_INT(ruler_x(r, 6000), 42);
+    LS_CHECK(ruler_x(r, 100) < ruler_x(r, 433) && ruler_x(r, 433) < ruler_x(r, 915) && ruler_x(r, 915) < ruler_x(r, 2450));
 }
 
 LS_CASE(gps_start_error_is_visible)

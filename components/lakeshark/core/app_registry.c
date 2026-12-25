@@ -81,7 +81,13 @@ static bool recovery_remember(const char *name)
 
 const char *app_recovery_take(void)
 {
-    if (s_recover_magic != RECOVER_MAGIC) return NULL;
+    if (s_recover_magic != RECOVER_MAGIC) {
+        /* After power on this memory holds chance values, which read as addresses kept
+           closed apps from leaving (ls_mod_refs.h). */
+        memset(s_recover_app, 0, sizeof(s_recover_app));
+        s_recover_count = 0;
+        return NULL;
+    }
     s_recover_magic = 0;
     if (!s_recover_app[0]) return NULL;
     s_booted_from_recovery = true;

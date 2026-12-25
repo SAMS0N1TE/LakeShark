@@ -3,8 +3,14 @@
    strength on any radio, and a level. See ls_compass_live.h, ls_df.h,
    ls_df_sources.h, ls_df_hits.h, ls_df_view.h and ls_compass_art.h for the
    parts. */
+#include "../../ls_deskui.h"
+#include "../../ls_skyview.h"
 #include "../../ls_tui_screen.h"
 #include "../../ls_tui_ui.h"
+#include "../../ls_braille.h"
+#include "ls_imu.h"
+#include "core/ls_trend.h"
+#include "../../ls_slide.h"
 #include "../../ls_desk_appbar.h"
 #include "../../ls_compass_live.h"
 #include "../../ls_compass_art.h"
@@ -346,23 +352,28 @@ __attribute__((noinline)) static void info_lines(tui_surface *sf, tui_rect a, in
     const uint8_t quality_ink = ls_ink_hue(TUI_ATTR((s_r.quality == LS_COMPASS_GOOD ? TUI_GREEN :
         s_r.quality == LS_COMPASS_DISTURBED ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
     snprintf(line, sizeof(line), "FIELD %s", ls_compass_quality_name(s_r.quality)); LINE(quality_ink);
-    if (s_r.quality == LS_COMPASS_DISTURBED) {
-        LS_SNPUTS(t_scr_compass_magnet_or_metal_nearby, line, sizeof(line), "magnet or metal nearby,"); LINE(quality_ink);
-        snprintf(line, sizeof(line), "or recalibrate (K)"); LINE(quality_ink);
-    } else if (s_r.quality == LS_COMPASS_UNCALIBRATED) {
-        LS_SNPUTS(t_scr_compass_k_recalibrate_before_navigating, line, sizeof(line), "K RECALIBRATE before navigating"); LINE(quality_ink);
-    }
+    if (s_r.quality == LS_COMPASS_DISTURBED) { snprintf(line, sizeof(line), "magnet or metal nearby"); LINE(quality_ink); }
     snprintf(line, sizeof(line), "%s NORTH  %s%s", true_mode() ? "TRUE" : "MAGNETIC",
              !s_r.valid ? "waiting for a heading" : s_r.back_axis ? "sighting the back" : "board top",
              true_mode() && s_r.position_saved ? "  (saved position)" : "");
     LINE(TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
     /* Strength against the calibration's own figure when there is one:
        that is what the interference check uses (ls_compass_apply_model). */
-    if (isfinite(s_r.declination)) LS_SNPRINTF(t_scr_compass_decl_1f_dip_0f, line, sizeof(line), "DECL %+.1f  DIP %.0f/%.0f  %.0f/%.0f uT",
+    if (a.w < 34 && !isfinite(s_r.field_ut)) {       /* nothing read yet */
+        n = rows;
+    } else if (a.w < 34) { /* beside the figures */
+        if (isfinite(s_r.declination)) snprintf(line, sizeof(line), "DECL %+.1f  DIP %.0f", s_r.declination, s_r.dip);
+        else snprintf(line, sizeof(line), "DIP %.0f", s_r.dip);
+        LINE(LS_ATTR_DIM);
+        snprintf(line, sizeof(line), "%.0f uT", s_r.field_ut);
+        if (isfinite(s_r.cal_ut) || isfinite(s_r.expected_ut))
+            snprintf(line, sizeof(line), "%.0f uT of %.0f", s_r.field_ut, isfinite(s_r.cal_ut) ? s_r.cal_ut : s_r.expected_ut);
+        LINE(LS_ATTR_DIM);
+    } else if (isfinite(s_r.declination)) LS_SNPRINTF(t_scr_compass_decl_1f_dip_0f, line, sizeof(line), "DECL %+.1f  DIP %.0f/%.0f  %.0f/%.0f uT",
                                             s_r.declination, s_r.dip, s_r.expected_dip, s_r.field_ut,
                                             isfinite(s_r.cal_ut) ? s_r.cal_ut : s_r.expected_ut);
     else LS_SNPRINTF(fmt_scr_compass_dip_ut_true_north, line, sizeof(line), "DIP %.0f  %.0f uT  true north needs a GPS fix once", s_r.dip, s_r.field_ut);
-    LINE(LS_ATTR_DIM);
+    if (a.w >= 34) LINE(LS_ATTR_DIM);
     float el = NAN; const float sun = sun_azimuth(&el);
     if (isfinite(sun)) { LS_SNPRINTF(t_scr_compass_sun_03_0f_s, line, sizeof(line), "SUN %03.0f %s  %.0f deg up", to_dial(sun), ref(), el); LINE(ls_ink_hue(TUI_ATTR(TUI_YELLOW, TUI_BLACK))); }
     LS_SNPRINTF(t_scr_compass_back_03_0f_tilt, line, sizeof(line), "BACK %03.0f  TILT %.0f", isfinite(h) ? fmodf(h + 180.0f, 360.0f) : 0.0f, s_r.tilt);
@@ -423,12 +434,100 @@ static void level_line(tui_surface *sf, tui_rect a, int y)
     tui_put_str(sf, a, a.x + 1, y, t, ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK)));
 }
 
+/* The strength of the field, two samples a second for the last minute, with
+   the strength it was calibrated at dotted across: iron or a magnet nearby
+   lifts the line away from the dots before the needle has gone far wrong. */
+EXT_RAM_BSS_ATTR static ls_trend_t s_field;
+static int64_t s_field_us;
+static void field_note(int64_t now)
+{
+    if (!s_r.valid || !isfinite(s_r.field_ut) || now - s_field_us < 500000) return;
+    s_field_us = now;
+    ls_trend_push(&s_field, (uint16_t)lrintf(fminf(s_r.field_ut, 6000) * 10));
+}
+__attribute__((noinline)) static void field_trace(tui_surface *sf, tui_rect a)
+{
+    char t[24];
+    const int cols = a.w < 64 ? a.w : 64, n = ls_trend_len(&s_field), rows = a.h - 1, dots = rows * 4;
+    const float ref_ut = isfinite(s_r.cal_ut) ? s_r.cal_ut : s_r.expected_ut;
+    if (rows < 2 || cols < 12 || !n) return;
+    int x = a.x;
+    tui_put_str(sf, a, x, a.y, "FIELD", LS_ATTR_DIM);
+    snprintf(t, sizeof(t), "%.0f uT", s_r.field_ut);
+    tui_put_str(sf, a, x + 6, a.y, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    const int span = n < cols * 2 ? n : cols * 2;
+    float lo = ls_trend_min(&s_field, span) / 10.0f, hi = ls_trend_max(&s_field, span) / 10.0f;
+    if (isfinite(ref_ut)) {
+        snprintf(t, sizeof(t), "due %.0f", ref_ut);
+        tui_put_str(sf, a, a.x + cols - (int)strlen(t), a.y, t, LS_ATTR_DIM);
+        lo = fminf(lo, ref_ut); hi = fmaxf(hi, ref_ut);
+    }
+    if (hi - lo < 10) { const float m = (hi + lo) / 2; lo = m - 5; hi = m + 5; }
+    const int due = isfinite(ref_ut) ? (int)((hi - ref_ut) * (dots - 1) / (hi - lo)) : -1;
+    if (due >= 0) for (int c = 0; c < cols; c += 2)
+        ls_braille_put(sf, a, a.x + c, a.y + 1 + due / 4, (int16_t)(0x2800 | ls_braille_dot(3 - due % 4, 0)), TUI_ATTR(TUI_CYAN, TUI_BLACK));
+    for (int c = 0; c < cols; c++) {
+        uint8_t bits[8] = { 0 };
+        float worst = 0;
+        for (int h = 0; h < 2; h++) {
+            const int back = (cols - 1 - c) * 2 + 1 - h;
+            if (back >= n) continue;
+            const float v = ls_trend_at(&s_field, back) / 10.0f;
+            const int y = (int)((hi - v) * (dots - 1) / (hi - lo));
+            if (y >= 0 && y < dots && y / 4 < 8) bits[y / 4] |= ls_braille_dot(3 - y % 4, h);
+            if (isfinite(ref_ut) && ref_ut > 0) worst = fmaxf(worst, fabsf(v - ref_ut) / ref_ut);
+        }
+        const uint8_t hue = worst > 0.25f ? TUI_RED : worst > 0.12f ? TUI_YELLOW : TUI_GREEN;
+        for (int r = 0; r < rows && r < 8; r++)
+            if (bits[r]) ls_braille_put(sf, a, a.x + c, a.y + 1 + r, (int16_t)(0x2800 | bits[r]), TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+    }
+}
+
+/* A square: the dial takes the page, and under it the heading in big digits
+   with the readings in two short columns beside it. */
+__attribute__((noinline)) static void draw_square(tui_surface *sf, tui_rect a, const ls_compass_scene_t *sc)
+{
+    static char t[40];
+    const float h = shown_heading();
+    const uint8_t q = ls_ink_hue(TUI_ATTR((s_r.quality == LS_COMPASS_GOOD ? TUI_GREEN : s_r.quality == LS_COMPASS_DISTURBED ? TUI_RED : TUI_YELLOW) | TUI_BRIGHT, TUI_BLACK));
+    const int foot = 6;
+    ls_compass_art_draw(sf, tui_rect_make(a.x, a.y, a.w, a.h - foot), sc);
+    const tui_rect r = tui_rect_make(a.x, a.y + a.h - foot, a.w, foot);
+    if (!ls_imu_has_compass()) {        /* level and turning are all this board feels */
+        level_line(sf, tui_rect_make(r.x + 1, r.y, r.w - 2, r.h), r.y);
+        ls_safe_line(sf, r, r.y + 2, "NO COMPASS CHIP ON THIS BOARD", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        snprintf(t, sizeof(t), "TILT %.1f deg", s_r.tilt);
+        ls_safe_line(sf, r, r.y + 3, t, LS_ATTR_DIM);
+        return;
+    }
+    const int w = 3 * (LS_GLYPH_COLS + 1) - 1, x = r.x + 2, tx = x + w + 2;
+    big_number(sf, r, x, r.y, h, ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+    snprintf(t, sizeof(t), "%s  %s", cardinal(h), true_mode() ? "TRUE" : "MAGNETIC");
+    tui_put_str(sf, r, tx, r.y, t, TUI_ATTR(TUI_CYAN | TUI_BRIGHT, TUI_BLACK));
+    tui_put_str(sf, r, tx, r.y + 1, s_r.quality == LS_COMPASS_DISTURBED ? "MAGNET OR METAL NEARBY" : ls_compass_quality_name(s_r.quality), q);
+    snprintf(t, sizeof(t), "BACK %03.0f  TILT %.0f", isfinite(h) ? fmodf(h + 180.0f, 360.0f) : 0.0f, s_r.tilt);
+    tui_put_str(sf, r, tx, r.y + 2, t, LS_ATTR_DIM);
+    if (isfinite(s_r.declination)) snprintf(t, sizeof(t), "DECL %+.1f  %.0f uT", s_r.declination, s_r.field_ut);
+    else snprintf(t, sizeof(t), "DIP %.0f  %.0f uT", s_r.dip, s_r.field_ut);
+    tui_put_str(sf, r, tx, r.y + 3, t, LS_ATTR_DIM);
+    double tb, tm; char tn[40];
+    if (isfinite(s_lock) && isfinite(h)) {
+        const float off = fmodf(locked_heading() - h + 540.0f, 360.0f) - 180.0f;
+        snprintf(t, sizeof(t), "LOCK %03.0f  steer %s %.0f", locked_heading(), off >= 0 ? "right" : "left", fabsf(off));
+        tui_put_str(sf, r, tx, r.y + 4, t, TUI_ATTR(TUI_MAGENTA | TUI_BRIGHT, TUI_BLACK));
+    } else if (target_nav(&tb, &tm, tn, sizeof(tn))) {
+        char d[24]; distance_text(tm, d, sizeof(d));
+        snprintf(t, sizeof(t), "%.9s %03.0f %s", tn, to_dial((float)tb), d);
+        tui_put_str(sf, r, tx, r.y + 4, t, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
+    } else if (!s_level_off && isfinite(s_r.roll)) level_line(sf, tui_rect_make(tx - 1, r.y, r.x + r.w - tx + 1, r.h), r.y + 4);
+}
+
 __attribute__((noinline)) static void draw_dial(tui_surface *sf, tui_rect body)
 {
     ls_compass_scene_t sc; scene(&sc, false);
     ls_btn_t buttons[] = { { "LOCK", isfinite(s_lock) ? "CLEAR" : "HERE", 'l', isfinite(s_lock), !s_r.valid },
                            { "MARK", "NOTE", 'm', false, false },
-                           { s_r.quality == LS_COMPASS_GOOD ? "CAL" : "RECALIBRATE", "K SETUP", 'k', s_r.quality != LS_COMPASS_GOOD, false } };
+                           { s_r.quality == LS_COMPASS_GOOD ? "CAL" : "RECALIBRATE", "FIELD", 'k', s_r.quality != LS_COMPASS_GOOD, false } };
     tui_rect side;
     const int bar_h = page_bar_h(body, 3);
     if (s_simple) {
@@ -437,11 +536,16 @@ __attribute__((noinline)) static void draw_dial(tui_surface *sf, tui_rect body)
         page_bar(sf, tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), buttons, 3, button_focus);
         return;
     }
-    tui_rect art = art_and_side(tui_rect_make(body.x, body.y, body.w, body.h - bar_h), &side, 15);
+    if (!ls_tui_compact() && body.w < 60 && body.h - bar_h < 32) { draw_square(sf, tui_rect_make(body.x, body.y, body.w, body.h - bar_h), &sc);
+        page_bar(sf, tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), buttons, 3, button_focus);
+        return; }
+    tui_rect art = art_and_side(tui_rect_make(body.x, body.y, body.w, body.h - bar_h), &side, body.h - bar_h >= 46 ? 20 : 15);
     ls_compass_art_draw(sf, art, &sc);
     readout(sf, side, side.y + 1);
     level_line(sf, side, side.y + 6);         /* the free row under the number */
-    info_lines(sf, side, side.y + 7, side.h - 7);
+    const int trace = ls_tui_compact() || side.h < 17 || side.w < 26 ? 0 : side.h >= 19 ? 5 : 4;
+    info_lines(sf, side, side.y + 7, side.h - 7 - trace);
+    if (trace) field_trace(sf, tui_rect_make(side.x + 1, side.y + side.h - trace, side.w - 2, trace));
     page_bar(sf, tui_rect_make(body.x, body.y + body.h - bar_h, body.w, bar_h), buttons, 3, button_focus);
 }
 
@@ -1240,7 +1344,7 @@ __attribute__((noinline)) static void draw_log(tui_surface *sf, tui_rect side)
                       to_dial(p->heading), ref(), track_tag(p->track));
         ls_safe_line(sf, side, y++, line, LS_ATTR_DIM);
     } else {
-        ls_safe_line(sf, side, y++, "Tap a row: its heading shows on the dial", LS_ATTR_DIM);
+        if (!ls_tui_compact()) ls_safe_line(sf, side, y++, "Tap a row: its heading shows on the dial", LS_ATTR_DIM);
         y++;
     }
     ls_safe_line(sf, side, y++, "1x one read  CLIP overloaded  FAST turned fast", LS_ATTR_DIM);
@@ -1304,7 +1408,7 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
     bar_h = page_bar_h(body, nb);
     page_bar(sf, tui_rect_make(body.x, body.y, body.w, bar_h), buttons, nb, button_focus);
     tui_rect side;
-    const tui_rect art = art_and_side(tui_rect_make(body.x, body.y + bar_h, body.w, body.h - bar_h), &side, 15);
+    const tui_rect art = art_and_side(tui_rect_make(body.x, body.y + bar_h, body.w, body.h - bar_h), &side, ls_tui_is_square() ? 10 : 15);
     draw_find_view(sf, art);
     EXT_RAM_BSS_ATTR static char line[120];
     int y = side.y + 1;
@@ -1398,10 +1502,15 @@ __attribute__((noinline)) static void draw_find(tui_surface *sf, tui_rect body)
     }
     if (s_fix.valid) {
         LS_SNPRINTF(t_scr_compass_fix_5f_5f_0f, line, sizeof(line), "FIX %.5f, %.5f  +/-%.0f m", s_fix.lat, s_fix.lon, s_fix.radius_m);
+        if (ls_tui_is_square()) {
+            char off[16];
+            distance_text(s_fix.radius_m, off, sizeof(off));
+            snprintf(line, sizeof(line), "FIX %.4f, %.4f  +/-%s", s_fix.lat, s_fix.lon, off);
+        }
         ls_safe_line(sf, side, y++, line, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
     }
     if (!s_r.calibrated)
-        ls_safe_line(sf, side, y++, "Calibrate first (K): bent heading, bent bearing", ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
+        ls_safe_line(sf, side, y++, ls_fit(side.w - 4, LS_KEYS("Calibrate first (K): bent heading, bent bearing", "Calibrate first: bent heading, bent bearing"), "Calibrate first or the bearing is off"), ls_ink(LS_INK_WARN, TUI_ATTR(TUI_YELLOW | TUI_BRIGHT, TUI_BLACK)));
 }
 
 __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
@@ -1416,14 +1525,21 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
     page_bar(sf, tui_rect_make(body.x, body.y, body.w, bar_h), buttons, 3, button_focus);
     ls_compass_scene_t sc; scene(&sc, false);
     tui_rect side;
-    tui_rect art = art_and_side(tui_rect_make(body.x, body.y + bar_h, body.w, body.h - bar_h), &side, 13);
+    tui_rect art = art_and_side(tui_rect_make(body.x, body.y + bar_h, body.w, body.h - bar_h), &side, ls_tui_is_square() ? 9 : 13);
     ls_compass_art_draw(sf, art, &sc);
     mag_caution(sf, art);
     EXT_RAM_BSS_ATTR static char line[120];
     int y = side.y + 1;
+    if (!set && ls_tui_is_square()) {
+        /* the one thing to do here, in thumb's reach */
+        static const ls_btn_t pick = { "SET TARGET", NULL, 't', true, false, false };
+        ls_btn_bar_slot(sf, tui_rect_make(body.x + 10, body.y + body.h - 6, body.w - 20, 4), &pick, 1, -1, LS_BTN_SLOT_SCREEN);
+        ls_safe_line(sf, side, side.y + 1, "a note, a mesh node, home or a GPS fix", LS_ATTR_DIM);
+        return;
+    }
     if (!set) {
         ls_safe_line(sf, side, y++, "No target. SET picks a note with a place,", LS_ATTR_DIM);
-        ls_safe_line(sf, side, y++, "a mesh node, the map centre, home or a fix.", LS_ATTR_DIM);
+        ls_safe_line(sf, side, y++, ls_fit(side.w - 4, "a mesh node, the map centre, home or a fix.", "a mesh node, map centre, home or a fix."), LS_ATTR_DIM);
         return;
     }
     ls_safe_line(sf, side, y++, name, ls_ink(LS_INK_GOOD, TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK)));
@@ -1464,6 +1580,26 @@ __attribute__((noinline)) static void draw_goto(tui_surface *sf, tui_rect body)
 
 __attribute__((noinline)) static void draw_level(tui_surface *sf, tui_rect body)
 {
+    if (ls_tui_is_square()) {
+        const bool level = fabsf(s_r.pitch) < 0.5f && fabsf(s_r.roll) < 0.5f;
+        const uint8_t hue = level ? TUI_GREEN : TUI_YELLOW, ink = ls_ink_hue(TUI_ATTR(hue | TUI_BRIGHT, TUI_BLACK));
+        const tui_rect f = tui_rect_make(body.x, body.y + body.h - 6, body.w, 6);
+        char t[40];
+        ls_level_dial_draw(sf, tui_rect_make(body.x, body.y, body.w, body.h - 6), s_r.pitch, s_r.roll, hue);
+        snprintf(t, sizeof(t), "%.1f", s_r.tilt);
+        ls_dui_vfd(sf, tui_rect_make(f.x + 1, f.y, 21, 5), t, (level ? LS_DUI_VFD_GREEN : LS_DUI_VFD_AMBER) | LS_DUI_VFD_BARE);
+        const tui_rect g = tui_rect_make(f.x + 23, f.y, f.w - 23, 5);
+        tui_put_str(sf, g, g.x, g.y, level ? "LEVEL" : fabsf(s_r.pitch) > fabsf(s_r.roll) ? (s_r.pitch > 0 ? "TOP HIGH" : "TOP LOW") : s_r.roll > 0 ? "LEFT HIGH" : "RIGHT HIGH", ink);
+        snprintf(t, sizeof(t), "pitch %+.1f", s_r.pitch);
+        tui_put_str(sf, g, g.x, g.y + 1, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        snprintf(t, sizeof(t), "roll  %+.1f", s_r.roll);
+        tui_put_str(sf, g, g.x, g.y + 2, t, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+        if (s_r.tilt > 45) snprintf(t, sizeof(t), "%.1f off plumb", 90 - s_r.tilt);
+        else snprintf(t, sizeof(t), "%.1f%% grade", tanf(s_r.tilt * 0.0174533f) * 100);
+        tui_put_str(sf, g, g.x, g.y + 3, t, LS_ATTR_DIM);
+        return;
+    }
+    const int under = 6;                    /* rows of figures below the level */
     tui_rect box = tui_rect_make(body.x + 1, body.y + 1, body.w - 2, body.h - 8);
     /* the level is art: on the desk, on its own glass */
     if (ls_dui_desk()) box = ls_dab_art_begin(sf, box);
@@ -1489,12 +1625,12 @@ __attribute__((noinline)) static void draw_level(tui_surface *sf, tui_rect body)
     ls_dab_art_end();
     EXT_RAM_BSS_ATTR static char line[100];
     LS_SNPRINTF(t_scr_compass_pitch_5_1f_roll, line, sizeof(line), "PITCH %+5.1f   ROLL %+5.1f   TILT %.1f", s_r.pitch, s_r.roll, s_r.tilt);
-    ls_safe_line(sf, body, body.y + body.h - 6, line, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
-    ls_safe_line(sf, body, body.y + body.h - 5, level ? "LEVEL" : "Lay it flat; the bubble shows the high side",
-                 ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
+    ls_safe_line(sf, body, body.y + body.h - under, line, TUI_ATTR(TUI_WHITE | TUI_BRIGHT, TUI_BLACK));
+    snprintf(line, sizeof(line), "%s", level ? "LEVEL" : "Lay it flat; the bubble shows the high side");
+    ls_safe_line(sf, body, body.y + body.h - under + 1, line, ls_ink_hue(TUI_ATTR(hue, TUI_BLACK)));
     LS_SNPRINTF(fmt_scr_compass_stood_on_an_edge, line, sizeof(line), "On an edge, the slope: %.1f deg, %.0f%% grade",
              90 - s_r.tilt, tanf((90 - s_r.tilt) * 0.0174533f) * 100);
-    if (s_r.tilt > 45) ls_safe_line(sf, body, body.y + body.h - 4, line, LS_ATTR_DIM);
+    if (s_r.tilt > 45) ls_safe_line(sf, body, body.y + body.h - under + 2, line, LS_ATTR_DIM);
 }
 
 static bool s_steady_true;
@@ -1565,7 +1701,8 @@ static void draw(tui_surface *sf, tui_rect a)
         for (int i = 0; i < 3; i++) r2 += (g[i] - s_steady.rest[i]) * (g[i] - s_steady.rest[i]);
         s_rate = p.imu_valid ? sqrtf(r2) : NAN;
         s_yaw = s_steady.yaw;
-        heading_note(now, to_true(shown_heading()));
+    heading_note(now, to_true(shown_heading()));
+        field_note(now);
     }
     /* No spring on the fused heading. It was there to hide jitter the
        fusion no longer has, and with it the dial swung past every stop and
@@ -1580,7 +1717,10 @@ static void draw(tui_surface *sf, tui_rect a)
     tabs[P_COUNT + 1] = (ls_btn_t){ "LOOKS", NULL, 'y', false, false };
     /* The six tabs take the room five did, in two short rows if need be,
        so LOOKS costs the dial none of its height. */
-    const int bar_h = ls_btn_raised_height(a, P_COUNT + 1);
+    int bar_h = ls_btn_raised_height(a, P_COUNT + 1);
+    /* A square gives the pages one row of keys; LOOKS is under OPTIONS. */
+    const bool square = !ls_tui_compact() && a.w < 60 && a.h < 40 && bar_h > 4;
+    if (square) bar_h = 4;
     tui_rect body = tui_rect_make(a.x, a.y + bar_h, a.w, a.h - bar_h - 1);
     s_tool = tui_rect_make(0, -1, 0, 0);
     const tui_rect whole = a;
@@ -1599,6 +1739,9 @@ static void draw(tui_surface *sf, tui_rect a)
         s_tool = tui_rect_make(a.x, a.y, a.w, 1);
         ls_btn_tabs_slot(sf, tui_rect_make(a.x, a.y + 1, a.w, 1), tabs, P_COUNT, -1, LS_BTN_SLOT_QUICK);
         body = tui_rect_make(a.x, a.y + 2, a.w, a.h - 3);
+    } else if (square) {
+        tabs[P_COUNT].value = NULL;
+        ls_btn_bar_grid_slot(sf, tui_rect_make(a.x, a.y, a.w, bar_h), tabs, P_COUNT + 1, -1, LS_BTN_SLOT_QUICK, 1, NULL);
     } else
     ls_btn_bar_raised_slot(sf, tui_rect_make(a.x, a.y, a.w, bar_h), tabs, P_COUNT + 2, -1, LS_BTN_SLOT_QUICK);
     find_requests();
@@ -1892,6 +2035,7 @@ static const char *o_second_why(const ls_opt_t *o)
 }
 #define MORE_ROW(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_more, .show = o_more_show }
 #define FIND_OPT(l, i) { .label = (l), .kind = LS_OPT_ACTION, .arg = (i), .act = o_find_opt, .show = o_find_opt_show }
+static void o_looks(const ls_opt_t *o) { (void)o; open_looks(); }
 #define COMPASS_ROWS \
     MORE_ROW("North", M_NORTH), MORE_ROW("Style", M_STYLE), \
     { .label = "Calibrate", .kind = LS_OPT_ACTION, .arg = M_CAL, .act = o_more, .show = o_more_show, .leaves = true }, \
@@ -1899,6 +2043,7 @@ static const char *o_second_why(const ls_opt_t *o)
     MORE_ROW("Clear saved bearings", M_BEARINGS), \
     { .label = "Calibrate FIND", .kind = LS_OPT_ACTION, .arg = M_DFCAL, .act = o_more, .show = o_more_show, .leaves = true }, \
     MORE_ROW("Clear FIND correction", M_DFCLEAR), \
+    { .label = "Looks", .kind = LS_OPT_ACTION, .act = o_looks, .leaves = true }, \
     { .label = "Level on the dial", .kind = LS_OPT_TOGGLE, .get = o_level_get, .set = o_level_set }
 static const ls_opt_t OPT_COMPASS[] = { COMPASS_ROWS, { .label="Route", .kind=LS_OPT_MENU, .sub=&LS_ROUTE_OPTIONS } };
 static const ls_opt_t OPT_FIND[] = {
@@ -2315,7 +2460,7 @@ static bool key(ls_tk_t k, char ch)
     if ((ch == 'x' || ch == 'X') && s_radios_key.w && ls_radios_open) { ls_radios_open(); return true; }
     if ((ch == 'p' || ch == 'P') && s_gps_key.w) { open_app("gps"); return true; }
 #if LS_TUI_HAS_COMPACT
-    if (ls_dui_desk() && ls_dab_key(&DAB, k, ch)) return true;
+    if (ls_tui_compact() && ls_dab_key(&DAB, k, ch)) return true;
 #endif
     if (s_page == P_FIND && s_logmode && (k == LS_TK_UP || k == LS_TK_DOWN)) {
         const int total = ls_df_log_count(&s_log);
@@ -2395,6 +2540,7 @@ static void enter(void)
        from the next reading, and keeps what it knows of the gyro. */
     s_steady.started = false; s_display_heading = NAN; s_fusion_sample_us = 0;
     load_df_offset();
+    if (!ls_imu_has_compass() && s_page == P_DIAL) s_page = P_LEVEL;
     show_page(s_page);
 }
 
@@ -2695,8 +2841,17 @@ bool ls_scr_compass_console(int argc, char **argv)
     return true;
 }
 
+/* Sideways turns the page: DIAL, FIND, GO TO, LEVEL. */
+static bool swipe(int dx, int dy, int col, int row)
+{
+    (void)dy; (void)col; (void)row;
+    if (!dx) return false;
+    show_page((s_page + (dx < 0 ? 1 : P_COUNT - 1)) % P_COUNT);
+    return true;
+}
+
 const ls_tui_screen_t ls_scr_compass = {
-    .name = "COMPASS", .hint = "1-4 page  O options  K recalibrate",
+    .swipe = swipe, .name = "COMPASS", .hint = "1-4 page  O options  K recalibrate",
     .enter = enter, .leave = leave, .draw = draw, .key = key, .touch = touch,
     .hold_auto_rotation = true,
 };

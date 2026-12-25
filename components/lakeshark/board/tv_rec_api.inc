@@ -12,7 +12,7 @@ esp_err_t tv_lab_record(bool on)
     }else if(!tv_screen||ts.writer||ts.reader||tv_stride!=168||!services[selected].number){
         err=ESP_ERR_INVALID_STATE;
     }else{
-        if(!ts.pending)ts.pending=heap_caps_malloc(REC_DEPTH*sizeof(rec_row),MALLOC_CAP_SPIRAM);
+        if(!ts.pending)ts.pending=ls_mem_plain(heap_caps_malloc(REC_DEPTH*sizeof(rec_row),MALLOC_CAP_SPIRAM));
         if(!ts.pending){tv_ungate();return ESP_ERR_NO_MEM;}
         ts.slot=selected;ts.rows=ts.crc=ts.errors=0;
         ts.closing=ts.active=false;ts.failed=ts.max_us=ts.high=ts.put=ts.get=0;

@@ -7,9 +7,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* LTE FDD normal CP, 1.92 MS/s. PSS/SSS yields PCI, not subscriber identity,
+/* LTE normal CP, 1.92 MS/s. PSS/SSS yields PCI, not subscriber identity,
  * PLMN, tracking area, cell global identity, or proof of a simulator. */
-typedef struct { int pci,hits,pairs,cfo_hz;float pss_score,sss_score; } lte_sync_result_t;
+typedef struct { int pci,hits,pairs,cfo_hz;float pss_score,sss_score;bool tdd; } lte_sync_result_t;
 typedef bool (*lte_sync_yield_fn)(void *arg);
 size_t lte_sync_workspace_size(void);
 /* First 10 ms frame boundary in the most recently searched IQ, or -1.
@@ -17,6 +17,13 @@ size_t lte_sync_workspace_size(void);
 int lte_sync_frame_start(const void *workspace);
 bool lte_sync_find(const uint8_t *iq,size_t samples,void *workspace,
                    lte_sync_result_t *out,lte_sync_yield_fn yield,void *arg);
+/* The same search for the kinds of cell a frequency can hold: FDD, TDD (where
+ * up and down share the channel and the two sync symbols sit further apart),
+ * or both, which looks for TDD only where no FDD cell was found. */
+#define LTE_SYNC_FDD 1u
+#define LTE_SYNC_TDD 2u
+bool lte_sync_find_duplex(const uint8_t *iq,size_t samples,void *workspace,
+                          lte_sync_result_t *out,lte_sync_yield_fn yield,void *arg,unsigned duplex);
 /* Every cell that reaches three consistent SSS observations in one capture,
  * strongest first (neighbouring sectors on one carrier differ in N_ID(2) or
  * in timing). Each carries the 10 ms frame boundary in this capture. The PSS
@@ -28,6 +35,18 @@ typedef struct { lte_sync_result_t r; int frame_start; } lte_sync_cell_t;
 typedef struct { int count; lte_sync_cell_t cell[LTE_SYNC_MAX_CELLS]; } lte_sync_set_t;
 bool lte_sync_find_cells(const uint8_t *iq,size_t samples,void *workspace,lte_sync_set_t *out,
                          lte_sync_yield_fn yield,void *arg,int fo_centre,int fo_span);
+/* Where the primary sync symbol comes every 5 ms, from the whole capture at
+ * once: the half frames are added up, so a cell too weak to show in any one of
+ * them still stands out. pos is that symbol's first sample modulo 9600, nid2
+ * the strongest of the three it could be, z how far it is above the rest of
+ * the half millisecond grid in standard deviations. Strongest first; echoes of
+ * a peak (the sequence shifts in time with a frequency error) are left out.
+ * Widens the frequency search only while nothing has been found. */
+#define LTE_SYNC_MAX_TIMINGS 4
+typedef struct { int pos, nid2, fo; float z; } lte_sync_timing_t;
+size_t lte_sync_timing_workspace_size(void);
+int lte_sync_timings(const uint8_t *iq,size_t samples,void *workspace,lte_sync_timing_t *out,int max,
+                     lte_sync_yield_fn yield,void *arg,int fo_centre,int fo_span);
 #ifdef __cplusplus
 }
 #endif

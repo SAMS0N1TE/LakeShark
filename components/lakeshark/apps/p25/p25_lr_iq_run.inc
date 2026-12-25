@@ -1,3 +1,4 @@
+#include "../../core/ls_mem_plain.h"
 #include "esp_attr.h"
 /* Capture yields between batches on core 0; RX owner runs IQ DSP on core 1. */
 #include "lr2021_iq_queue.h"
@@ -7,6 +8,7 @@
 #include "p25_lr_direct.h"
 #include "p25_lr_wide.h"
 #include "p25_lr_iq_record.inc"
+#include "p25_lr_iq_take.inc"
 typedef struct {
     lr2021_iq_queue queue;
     atomic_bool stop, done, full;
@@ -43,7 +45,7 @@ static bool p25_lr_iq_wanted(void)
 static uint32_t s_lr_wide_refused_hz;
 static bool p25_lr_wide_now(void)
 {
-    return p25_lr_wide_pick(p25_lr_wide_pref(), lr_wf_shared_wide()) &&
+    return p25_lr_wide_pick(p25_lr_wide_pref(), lr_wf_chip_wide_for(s_tune_freq_hz)) &&
            s_tune_freq_hz != s_lr_wide_refused_hz;
 }
 /* A hop (first start or retune) is timed from the request to the first
@@ -140,6 +142,7 @@ static bool p25_lr_block(p25_lr_feed_t *f, lr2021_iq_queue *q, const lr2021_iq_b
 {
     if (b->generation != generation || b->first_pair != f->expected) { f->why = 1; return false; }
     p25_lr_record_feed(b);
+    p25_lr_take_feed(b);
     const bool direct = p25_lr_front_pick(f);
     const int64_t t0 = esp_timer_get_time();
     float peak = 0;
@@ -289,6 +292,7 @@ static void p25_lr_wide_session(p25_lr_wide_sink_t *k, p25_lr_feed_t *f, uint32_
             if (!p25_lr_block(f, &k->queue, b, *generation)) { bad = true; break; }
         }
         p25_lr_record_gap();
+        p25_lr_take_gap();
         p25_decoder_retuned(s_tune_freq_hz);
         ls_iq_control_set_streaming(&s_radio_control, false, LS_RADIO_ERR_STOPPED);
         if (bad) P25.lr_iq_bad++;
@@ -361,12 +365,12 @@ static void p25_lr_iq_run(void)
     /* PSRAM, as the wide sink's queue below: 10.6 KB the DMA pool could not
        spare while P25 runs. The capture task copies each validated batch in
        from the driver's internal buffer; nothing here is a DMA target. */
-    p25_lr_capture_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    float *iq = heap_caps_malloc(640 * 2 * sizeof(*iq), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t *audio = heap_caps_malloc(1024 * sizeof(*audio), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    p25_lr_capture_t *c = ls_mem_plain(heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    float *iq = ls_mem_plain(heap_caps_malloc(640 * 2 * sizeof(*iq), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    int16_t *audio = ls_mem_plain(heap_caps_malloc(1024 * sizeof(*audio), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     /* 19 KB, most of it the direct front end's weights. Without it the
        stream runs on the 240 kHz front end, as before. */
-    p25_lr_direct_t *direct = heap_caps_calloc(1, sizeof(*direct), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    p25_lr_direct_t *direct = ls_mem_plain(heap_caps_calloc(1, sizeof(*direct), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     /* Wide only: its producer is the session's owner task, already working
        from PSRAM, so its queue lives there and costs no internal RAM. */
     p25_lr_wide_sink_t *wide = NULL;
@@ -406,7 +410,7 @@ static void p25_lr_iq_run(void)
             continue;
         }
         if (p25_lr_wide_now()) {
-            if (!wide) wide = heap_caps_calloc(1, sizeof(*wide), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!wide) wide = ls_mem_plain(heap_caps_calloc(1, sizeof(*wide), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
             if (!wide) {
                 sys_log(4, "LR wide: no memory for its queue; narrow");
                 s_lr_wide_refused_hz = s_tune_freq_hz;
@@ -437,7 +441,7 @@ static void p25_lr_iq_run(void)
         if (c->generation) P25.lr_iq_gaps++;
         ++c->generation;
         p25_lr_generation_begin();
-        if (!p25_lr_frontend_init(&frontend, 0, false) || !lr2021_iq_queue_init(&c->queue)) break;
+        if (!p25_lr_frontend_init(&frontend, 0, P25.lr_narrow_filter) || !lr2021_iq_queue_init(&c->queue)) break;
         atomic_store(&c->stop, false); atomic_store(&c->done, false); atomic_store(&c->full, false);
         if (xTaskCreatePinnedToCore(p25_lr_capture_task, "lr_iq_rx", 4096, c,
                                   configMAX_PRIORITIES - 1, NULL, 0) != pdPASS) {
@@ -460,6 +464,8 @@ static void p25_lr_iq_run(void)
             if (p25_lr_tune_request()) { retune = true; s_lr_hop_t0 = esp_timer_get_time(); break; }
             /* WIDE I/Q switched on (or P25 pinned to it): hand over. */
             if (p25_lr_wide_now()) break;
+            /* `dmr fix filter`: a new run, with the other front end. */
+            if (frontend.filtered != P25.lr_narrow_filter) break;
             const lr2021_iq_block *b = lr2021_iq_queue_peek(&c->queue);
             if (!b) { vTaskDelay(1); continue; }
             if (b->generation != c->generation || b->first_pair != f.expected) { f.why = 1; consumer_bad = true; break; }
@@ -472,6 +478,7 @@ static void p25_lr_iq_run(void)
         atomic_store(&c->stop, true);
         lr_spec_end();
         p25_lr_record_gap();
+        p25_lr_take_gap();
         while (!atomic_load_explicit(&c->done, memory_order_acquire)) vTaskDelay(1);
         lr20xx_stream_result_t *result = &c->result;
         bool bad = consumer_bad || atomic_load(&c->full) || c->error != ESP_OK;

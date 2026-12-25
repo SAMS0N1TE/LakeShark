@@ -31,6 +31,7 @@ print("PASS idle face is square")
 # The SX1262 cannot hear ERT: LISTEN OFF, not PAUSED. L pauses: PAUSED.
 g = grid("sx", "-x", "+r,~3,20:19,~3", LSSIM_METERS_EMPTY="1")
 assert "|LISTEN |" in g and "PAUSED" not in g, g
+assert "not listening" in g and "SX1262 hears" not in g and "| ON" not in g, g
 g = grid("paused", "-x", "+l,~2", LSSIM_METERS_EMPTY="1")
 assert "|PAUSED |" in g, g
 print("PASS a refused start reads LISTEN OFF")

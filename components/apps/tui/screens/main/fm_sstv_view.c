@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../../ls_braille.h"
+#include "../../ls_fieldkit.h"
 #include "../../ls_tui_ui.h"
 #include "apps/fm/fm_bcast.h"
 #include "esp_attr.h"
@@ -140,29 +141,77 @@ static int draw_picture(tui_surface *sf, tui_rect a, tui_rect p, const uint16_t 
     return done;
 }
 
-/* 1000 to 2400 Hz, the four tones marked, the audio's tone the pointer. */
-static void draw_scale(tui_surface *sf, tui_rect a, int x, int y, int w, float hz, bool live)
+/* The audio's tone over the last while, a column a publish, between the four
+   tones a picture is made of: a picture reads as a band between BLACK and
+   WHITE with a dip to SYNC each line, a mistuned one sits off its marks. */
+#define TONES 256
+static EXT_RAM_BSS_ATTR uint8_t s_tone[TONES];       /* 0 silence, else 1 + (hz - 1000) / 6 */
+static uint32_t s_tone_n, s_tone_pub;
+static void hear(void)
 {
-    if (w < 24) return;
-    static const struct { float hz; const char *name; uint8_t hue; } MARKS[] = {
-        { 1200, "SYNC", TUI_RED }, { 1500, "BLACK", TUI_WHITE }, { 1900, "VIS", TUI_YELLOW }, { 2300, "WHITE", TUI_WHITE },
+    if (s_st.pubs == s_tone_pub) return;
+    s_tone_pub = s_st.pubs;
+    const float v = (s_st.tone_hz - 1000.0f) / 6.0f;
+    s_tone[s_tone_n++ % TONES] = s_st.level <= 0.01f || v < 0 || v > 250 ? 0 : (uint8_t)(1 + v);
+}
+static void draw_tones(tui_surface *sf, tui_rect r)
+{
+    static const struct { int hz; const char *name; uint8_t hue; } MARKS[] = {
+        { 2300, "WHITE", TUI_WHITE | TUI_BRIGHT }, { 1900, "VIS", TUI_YELLOW }, { 1500, "BLACK", TUI_BLUE | TUI_BRIGHT }, { 1200, "SYNC", TUI_RED | TUI_BRIGHT },
     };
-    for (int i = 0; i < w; ++i) tui_put_char(sf, a, x + i, y + 1, '-', LS_ATTR_FAINT);
-    for (unsigned m = 0; m < 4; ++m) {
-        const int mx = x + (int)((MARKS[m].hz - 1000.0f) * (float)(w - 1) / 1400.0f);
-        tui_put_char(sf, a, mx, y + 1, '+', TUI_ATTR(MARKS[m].hue, TUI_BLACK));
-        tui_put_str(sf, a, mx - (int)strlen(MARKS[m].name) / 2, y + 2, MARKS[m].name, TUI_ATTR(MARKS[m].hue, TUI_BLACK));
+    const tui_rect p = tui_rect_make(r.x + 11, r.y, r.w - 11, r.h);
+    if (p.w < 10 || p.h < 3) return;
+    #define ROW(hz) (int)((2400 - (hz)) * (p.h * 4 - 1) / 1400)
+    for (unsigned i = 0; i < 4; ++i) {
+        const int y = p.y + ROW(MARKS[i].hz) / 4;
+        fk_put(sf, r, r.x, y, FK_A(MARKS[i].hue), "%-5s %d", MARKS[i].name, MARKS[i].hz);
+        for (int x = 0; x < p.w; x += 3) tui_put_char(sf, p, p.x + x, y, '-', LS_ATTR_FAINT);
     }
-    if (live && hz > 1000.0f && hz < 2400.0f) {
-        const int px = x + (int)((hz - 1000.0f) * (float)(w - 1) / 1400.0f);
-        tui_put_char(sf, a, px, y, 'v', TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
-        tui_put_char(sf, a, px, y + 1, '|', TUI_ATTR(TUI_GREEN | TUI_BRIGHT, TUI_BLACK));
+    const int cols = p.w * 2, n = s_tone_n < (uint32_t)TONES ? (int)s_tone_n : TONES;
+    for (int c = 0; c < p.w; ++c) {
+        int at[2] = { -1, -1 };
+        for (int k = 0; k < 2; ++k) {
+            const int back = cols - 1 - (c * 2 + k);
+            if (back >= n) continue;
+            const uint8_t v = s_tone[(s_tone_n - 1 - (uint32_t)back) % TONES];
+            if (v) at[k] = ROW(1000 + (v - 1) * 6);
+        }
+        for (int k = 0; k < 2; ++k) {
+            if (at[k] < 0) continue;
+            unsigned bits = ls_braille_dot((unsigned)(3 - at[k] % 4), k);
+            if (at[!k] >= 0 && at[!k] / 4 == at[k] / 4) bits |= ls_braille_dot((unsigned)(3 - at[!k] % 4), !k);
+            ls_braille_put(sf, p, p.x + c, p.y + at[k] / 4, (int16_t)(0x2800 | bits), FK_B(TUI_GREEN));
+        }
     }
+    #undef ROW
 }
 
-void fm_sstv_draw(tui_surface *sf, tui_rect a)
+/* Where pictures are sent, one tap each. */
+static const struct { const char *name; uint32_t hz; bool usb; } CALLS[] = {
+    { "ISS 145.800", 145800000, false }, { "2M 144.500", 144500000, false }, { "10M 28.680", 28680000, true }, { "20M 14.230", 14230000, true },
+};
+#define N_CALLS ((int)(sizeof(CALLS) / sizeof(CALLS[0])))
+static tui_rect s_keys;
+bool fm_sstv_touch(int col, int row, uint32_t *hz, bool *usb)
+{
+    if (!ls_btn_in_bar(s_keys, LS_BTN_SLOT_WATERFALL, col, row)) return false;
+    const int i = ls_btn_hit_slot(col, row, LS_BTN_SLOT_WATERFALL);
+    if (i < 0 || i >= N_CALLS) return false;
+    *hz = CALLS[i].hz; *usb = CALLS[i].usb;
+    return true;
+}
+
+void fm_sstv_draw(tui_surface *sf, tui_rect a, uint32_t dial, bool deaf)
 {
     fm_sstv_status(&s_st);
+    hear();
+    ls_btn_t keys[N_CALLS];
+    for (int i = 0; i < N_CALLS; ++i)
+        keys[i] = (ls_btn_t){ .label = CALLS[i].name, .on = dial == CALLS[i].hz, .dim = deaf && CALLS[i].hz < 24000000u };
+    const int kh = ls_btn_raised_height(a, N_CALLS);
+    s_keys = tui_rect_make(a.x, a.y + a.h - kh, a.w, kh);
+    ls_btn_bar_raised_slot(sf, s_keys, keys, N_CALLS, -1, LS_BTN_SLOT_WATERFALL);
+    a.h -= kh;
     int w = 0, h = 0;
     const uint16_t *pix = fm_sstv_image(&w, &h);
     char title[40], buf[96];
@@ -208,8 +257,8 @@ void fm_sstv_draw(tui_surface *sf, tui_rect a)
         fm_sstv_view_idle();
         static const char *const ART[] = {
             "  .---------------------.  ",
-            "  |  ::  waiting for  ::  |  ",
-            "  |  ::  a VIS header ::  |  ",
+            "  | ::  waiting for  :: |  ",
+            "  | ::  a VIS header :: |  ",
             "  '---------------------'  ",
         };
         const int ay = pic.y + pic.h / 2 - 2;
@@ -244,5 +293,10 @@ void fm_sstv_draw(tui_surface *sf, tui_rect a)
         tui_put_str(sf, a, ix, y++, buf, TUI_ATTR(s_st.saving ? TUI_YELLOW : TUI_CYAN, TUI_BLACK));
     }
     y++;
-    if (y + 2 <= last) draw_scale(sf, a, ix, y, info_w, s_st.tone_hz, s_st.level > 0.01f);
+    if (y + 4 <= last) {
+        fk_put(sf, a, ix, y, FK_B(TUI_CYAN), "TONE");
+        if (s_st.level > 0.01f) fk_put(sf, a, ix + 5, y, FK_B(TUI_GREEN), "%.0f Hz", (double)s_st.tone_hz);
+        else fk_put(sf, a, ix + 5, y, LS_ATTR_DIM, "quiet");
+        draw_tones(sf, tui_rect_make(ix, y + 1, info_w, last - y));
+    }
 }

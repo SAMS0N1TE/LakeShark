@@ -181,6 +181,10 @@ typedef struct {
     uint32_t read_addr;            /* ReadRegMem32 address of the pending read */
     /* The one register the Mode S tuning touches: the OOK detection threshold. */
     uint32_t thr_reg;
+    uint32_t synth_rom;             /* the frequency word SetRfFrequency left, MHz x 2^20 */
+    uint32_t synth_word;            /* what the synthesiser runs on                      */
+    bool     synth_locked;          /* in Rx, and the word is one it locks to            */
+    bool     synth_dead;            /* a part that never locks below 100 MHz             */
     uint32_t iq_fifo_base, iq_fifo_size;  /* raw-IQ FIFO mapping registers */
     uint32_t tx_fifo_base, tx_fifo_size;
     uint16_t tx_samples;
@@ -221,6 +225,7 @@ typedef struct {
     uint16_t rx_pkt_len;           /* GetRxPktLength                            */
     int8_t   lora_snr_q;           /* GetLoraPacketStatus: SNR in quarter dB    */
     uint8_t  lora_rssi_hi, lora_rssi_flags;   /* RSSI(8:1), and its bit 0 in bit 1 */
+    bool     lora_no_crc;          /* the last header announced no checksum      */
     uint8_t  gfsk_rssi_avg, gfsk_rssi_flags;
     uint8_t  gfsk_stats[14];       /* GetFskRxStats: seven big-endian counters  */
     int      gfsk_stats_reads;
@@ -370,6 +375,8 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
             } else if (fk.read_addr == 0xF30E14u) {
                 d[0] = (uint8_t)(fk.thr_reg >> 24); d[1] = (uint8_t)(fk.thr_reg >> 16);
                 d[2] = (uint8_t)(fk.thr_reg >> 8);  d[3] = (uint8_t)fk.thr_reg;
+            } else if (fk.read_addr == 0xF40138u) {
+                d[0] = fk.synth_locked && fk.mode == 4 ? 0x80 : 0; d[1] = 0; d[2] = 0x55; d[3] = 0x10;
             } else if (fk.read_addr == 0xF40200u) {
                 d[0] = (uint8_t)(fk.dcdc_adc >> 24); d[1] = (uint8_t)(fk.dcdc_adc >> 16);
                 d[2] = (uint8_t)(fk.dcdc_adc >> 8);  d[3] = (uint8_t)fk.dcdc_adc;
@@ -389,9 +396,9 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         case 0x0124: d[0] = 0x0D; d[1] = 0x00; n = 2; break;          /* 3328 mV */
         case 0x0219: d[0] = 200; d[1] = 150; d[2] = 190; d[3] = 0; n = 4; break;
         case 0x0212: d[0] = (uint8_t)(fk.rx_pkt_len >> 8); d[1] = (uint8_t)fk.rx_pkt_len; n = 2; break;
-        case 0x022A: d[0] = 0x11; d[1] = (uint8_t)fk.rx_pkt_len; d[2] = (uint8_t)fk.lora_snr_q;
+        case 0x022A: d[0] = fk.lora_no_crc ? 0x01 : 0x11; d[1] = (uint8_t)fk.rx_pkt_len; d[2] = (uint8_t)fk.lora_snr_q;
                      d[3] = fk.lora_rssi_hi; d[4] = fk.lora_rssi_hi; d[5] = fk.lora_rssi_flags; d[6] = (uint32_t)fk.lora_fei >> 16; d[7] = (uint32_t)fk.lora_fei >> 8; d[8] = fk.lora_fei; n = 9; break;
-        case 0x0273: case 0x029A: memcpy(d,fk.engine_status,8); n = fk.read_op == 0x0273 ? 8 : 7; break;
+        case 0x0273: case 0x029A: case 0x02A1: memcpy(d,fk.engine_status,8); n = fk.read_op == 0x0273 ? 8 : 7; break;
         case 0x0272: case 0x0299: memcpy(d,fk.engine_stats,6); n = 6; break;
         case 0x0247: d[0] = (uint8_t)(fk.rx_pkt_len >> 8); d[1] = (uint8_t)fk.rx_pkt_len;
                      d[2] = fk.gfsk_rssi_avg; d[3] = fk.gfsk_rssi_avg; d[4] = fk.gfsk_rssi_flags; n = 6; break;
@@ -449,7 +456,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         return;
     case 0x0124: case 0x0125: case 0x0219:
     case 0x0101: case 0x0110: case 0x020B: case 0x0117: case 0x011C: case 0x011B: case 0x011D: case 0x0287: case 0x0106: case 0x0291:
-    case 0x0212: case 0x022A: case 0x0246: case 0x0247: case 0x0272: case 0x0273: case 0x0299: case 0x029A:
+    case 0x0212: case 0x022A: case 0x0246: case 0x0247: case 0x0272: case 0x0273: case 0x0299: case 0x029A: case 0x02A1:
         fk.read_pending = true;
         fk.read_op = op;
         if (op == 0x0106) fk.read_addr = ((uint32_t)t[2] << 16) | ((uint32_t)t[3] << 8) | t[4];
@@ -494,7 +501,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         { 0x0200, 4 }, { 0x0201, 2 }, { 0x0218, 3 }, { 0x0202, 3 }, { 0x0203, 2 }, { 0x0206, 1 }, { 0x0207, 1 },
         { 0x020C, 3 }, { 0x020D, 3 }, { 0x020F, 1 }, { 0x021A, 1 },
         { 0x0220, 2 }, { 0x0221, 4 }, { 0x0223, 1 }, { 0x0240, 9 }, { 0x0241, 7 }, { 0x0244, 9 },
-        { 0x0281, 7 }, { 0x0282, 6 }, { 0x0284, 5 }, { 0x0288, 5 }, { 0x0293, 7 },
+        { 0x0281, 7 }, { 0x0282, 6 }, { 0x0284, 5 }, { 0x0288, 5 }, { 0x0293, 7 }, { 0x029F, 6 },
     };
     const size_t nargs = len > 2 ? len - 2 : 0;
     if (op == 0x0224 || op == 0x0225) {
@@ -550,6 +557,10 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
             if (addr == 0xF30030u) fk.iq_fifo_size = v;
             if (addr == 0xF3002Cu) fk.tx_fifo_base = v;
             if (addr == 0xF30034u) fk.tx_fifo_size = v;
+            break;
+        }
+        if (addr == 0xF40144u) {
+            fk.synth_word = ((uint32_t)t[5] << 24) | ((uint32_t)t[6] << 16) | ((uint32_t)t[7] << 8) | t[8];
             break;
         }
         if (addr >= 0x802000u && addr <= 0x8023FCu) {
@@ -616,7 +627,7 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         break;
     case 0x029D: fk.mode = 4; fk.rx_arms++; break;
     case 0x0224: case 0x0225: break;
-    case 0x0270: case 0x0271: case 0x0297: case 0x0298: case 0x029C: break;
+    case 0x0270: case 0x0271: case 0x0297: case 0x0298: case 0x029C: case 0x029F: break;
     case 0x0220: case 0x0221: case 0x0223:          /* LoRa commands need the LoRa packet type */
         if (fk.packet_type != 0x00) { fk.cmd_status = 0; fk.bad_mode++; break; }
         if (op == 0x0220) { memcpy(fk.lora_mod, &t[2], 2); fk.lora_mod_set = true; }
@@ -633,14 +644,21 @@ static void fk_respond_lr(const uint8_t *tx, uint8_t *rx, size_t len)
         /* Fails when the part is already in Rx (6.3.5). */
         if (fk.mode == 4) { fk.cmd_status = 0; fk.bad_mode++; break; }
         fk.mode = 4; fk.rx_arms++;
+        fk.synth_locked = fk.synth_word >= (100u << 20) || (fk.synth_word >= 87766835u && !fk.synth_dead);  /* 83.7 MHz */
         break;
     case 0x0123:                                               /* CalibFE refuses in Rx */
         if (fk.mode == 4) fk.cmd_status = 0;
+        else if ((((unsigned)t[2] << 8 | t[3]) & 0x7FFFu) < 26) { fk.cmd_status = 0; fk.errors |= 0x80u; }  /* under 104 MHz */
         else if (fk.calfe_saturate > 0) { fk.calfe_saturate--; fk.cmd_status = 0; fk.errors |= 0x4000u; }
         break;
-    case 0x0200: fk.last_freq_hz = ((uint32_t)t[2] << 24) | ((uint32_t)t[3] << 16) |
-                                   ((uint32_t)t[4] << 8) | t[5]; break;
-    case 0x0201: fk.last_path = t[2]; fk.last_boost = t[3]; break;
+    case 0x0200: {
+        const uint32_t hz = ((uint32_t)t[2] << 24) | ((uint32_t)t[3] << 16) | ((uint32_t)t[4] << 8) | t[5];
+        if (hz < 100000000u) { fk.cmd_status = 1; break; }      /* ROM 1.24 refuses it and changes nothing */
+        fk.last_freq_hz = hz;
+        fk.synth_rom = fk.synth_word = (uint32_t)(((uint64_t)hz << 20) / 1000000u);
+        break;
+    }
+    case 0x0201: fk.last_path = t[2]; fk.last_boost = t[3]; fk.synth_word = fk.synth_rom; break;
     case 0x0116: fk.irq &= ~(((uint32_t)t[2] << 24) | ((uint32_t)t[3] << 16) |
                              ((uint32_t)t[4] << 8) | t[5]); break;
     case 0x0111: fk.errors = 0; break;

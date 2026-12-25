@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #define CARTO_MIB (1024u*1024u)
 /* The scene arena for cell sources. 4.75 MiB (3,210,105 measured bytes *
-   1.5, for one NH cell) ran out on the LR2021 board for a z8 view over
+   1.5, for one state cell) ran out on the LR2021 board for a z8 view over
    Tampa that straddles several cells (2026-10-30: peak 3.69 MB of a 3.93 MB
    arena, then the coarse fallback drew it as broken dashes). 6 MiB fixed z8 but
    pushed decoded to 3 MiB, and a z12 view there then ran out (peak 5.88 MB):
@@ -35,7 +35,7 @@
    high-water mark was 5.08 MB (5.49 MB and two coarse frames before). */
 /* Decoded scene space for cell sources. The US cells (2026-10-20) decode to
    1.16 MB per z12 tile and 3.96 MB per dense z8 tile, and a view decodes all
-   its tiles at once, so 1.5 MiB (sized for the first NH cells) failed with
+   its tiles at once, so 1.5 MiB (sized for the first state cells) failed with
    "render/decode". Take 4.5 MiB when PSRAM allows (it covers both, and the
    2026-10-30 cells, whose z8 lines are joined, decode to under 0.5 MB a
    tile), stepping down to the old 1.5 MiB only when memory is short. */
@@ -46,7 +46,7 @@
    of the scene arena plus decoded cache both fitting, and a z12 frame fell
    back coarse there (2026-10-31). */
 #define CARTO_PSRAM_RESERVE (2u*CARTO_MIB)
-/* The scene arena for a single map file. 2 MiB drew central_nh_compact down
+/* The scene arena for a single map file. 2 MiB drew state_compact down
    to z9 and failed its lowest zoom for good (z8: one 185 KB tile holding the
    whole region, 2026-11-14, LR2021 board, 11.5 MB free); with 4 MiB it draws.
    Taken only when PSRAM has it: short of memory the arena is what is left,
@@ -79,6 +79,21 @@ static bool carto_plan_budget(size_t free_bytes,size_t largest,size_t overhead,
     if(b->cold>available) b->cold=available;
     return b->cold>=2u*CARTO_MIB;
 }
+/* A screen larger than the T-Display's (118x31) sees more tiles at once. Those
+   the pool cannot hold are unpacked again at every full redraw: Manhattan at
+   z12, ms on the PC, 120x45 with 4.5 / 7.5 / 9 / 12 MB of pool: 61 / 40 / 34 /
+   17, 164x45: 93 / 77 / 52 / 38 (2026-12-24). So up to 9 MB there, in the same
+   steps, and only when one free block holds it and the whole scene arena: the
+   pool is allocated first and must not take the arena's place. */
+#define CARTO_WIDE_GRID 4000
+#define CARTO_CELLS_DECODED_WIDE (6u*CARTO_CELLS_DECODED_MIN)
+static inline void carto_plan_wide(size_t free_bytes,size_t largest,size_t overhead,carto_budget *b) {
+    const size_t step=CARTO_CELLS_DECODED_MIN;
+    while(b->cold==CARTO_CELLS_COLD && b->decoded>=CARTO_CELLS_DECODED && b->decoded<CARTO_CELLS_DECODED_WIDE &&
+          b->cold+b->decoded+step+128u*1024u<=largest &&
+          free_bytes>CARTO_PSRAM_RESERVE+256u*1024u+overhead+b->cache+b->idle+b->cold+b->decoded+step)
+        b->decoded+=step;
+}
 /* PSRAM kept for the rest of the board when MAP runs lean. */
 #define CARTO_PSRAM_RESERVE_LEAN (512u*1024u)
 /* The smallest arena a lean plan takes. Under the full plan's 2 MiB a file
@@ -86,6 +101,7 @@ static bool carto_plan_budget(size_t free_bytes,size_t largest,size_t overhead,
    from a coarser zoom, but every other zoom draws: a map with gaps at z8
    beats "not enough memory" at every zoom. */
 #define CARTO_LEAN_COLD_MIN (768u*1024u)
+#define CARTO_LEAN_DECODED_MIN (512u*1024u)
 /* When carto_plan_budget says no: half the reserve, the smallest decoded
    cache, no idle scratch and no raster cache, and whatever arena is left
    (capped as before). Needs about 2.5 MB free where the full plan needs 7 to

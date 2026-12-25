@@ -31,6 +31,10 @@ esp_err_t ls_audio_hw_write(void *data, size_t len, size_t *written, uint32_t ti
    the I2S channel was opened with a NULL receive handle, so the electret
    microphone wired to the codec's ADC had nowhere to send anything. */
 esp_err_t ls_audio_hw_read(void *data, size_t len, size_t *got);
+/* Only what is there already, never waiting; and the bytes thrown away since boot
+   because nobody read in time (80 ms at 16 kHz), counted while nobody listens too. */
+esp_err_t ls_audio_hw_read_waiting(void *data, size_t len, size_t *got);
+uint32_t  ls_audio_hw_read_lost(void);
 esp_err_t ls_audio_hw_in_gain(float db);
 bool      ls_audio_hw_has_mic(void);
 esp_err_t ls_audio_hw_volume(int volume, int *actual);

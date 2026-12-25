@@ -1,8 +1,11 @@
 /* See ls_map.h. The part neither vendored half has: which tiles a
    viewport covers and where each one lands. */
 #include "ls_map.h"
+#include "../../lakeshark/core/ls_mem_plain.h"
 
 #include <math.h>
+#include <stdatomic.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +60,45 @@ static carto_label_sink s_draw_sink = { s_draw_labels, LABELS_MAX, 0 };
 static void step_abandon(void);
 
 static uint32_t s_serial;
+EXT_RAM_BSS_ATTR static carto_label s_history_labels[LABELS_MAX];
+
+/* Single UI producer, single carto-idle consumer. READY freezes the two
+   renderer buffers until the UI accepts or rolls back their pointer swap. */
+typedef struct {
+    double lat,lon;
+    int zoom,w,h,tile;
+    unsigned source;
+    bool world,thin,online,fixed;
+    char path[128];
+} field_request;
+static EXT_RAM_BSS_ATTR field_request wanted,job;
+static EXT_RAM_BSS_ATTR struct {
+    const uint16_t *front;
+    double lat,lon;
+    int z,lo,hi,source_z,n;
+    unsigned serial;
+    const char *why;
+    ls_map_stats_t stats;
+} field;
+enum { FIELD_IDLE, FIELD_WORK, FIELD_READY, FIELD_DROP };
+static atomic_uint field_state;
+static bool async_field,field_busy,s_external_view;
+static unsigned opened_source;
+#ifdef LS_CARTOCORE_HOST
+static bool field_worker;
+static void check_worker(void) {
+    if(async_field && !field_worker && getenv("LSSIM_FIELD_GUARD")) abort();
+}
+#else
+#define check_worker() ((void)0)
+#endif
+bool ls_map_worker_active(void) { return async_field; }
+static void field_drop(void) {
+    field.front=NULL;field.n=0;field.why=NULL;field_busy=false;
+    field.lo=0;field.hi=22;
+    wanted.source++;wanted.w=wanted.h=0;
+    atomic_store(&field_state,FIELD_DROP);
+}
 
 /* See the note in ls_map_begin: the frame is in PSRAM and internal RAM has
    been measured and ruled out. Kept as a getter so the console readout does
@@ -65,13 +107,14 @@ bool ls_map_frame_is_internal(void) { return false; }
 
 static int  s_tz_used;      /* the zoom the last render actually fetched */
 
-uint32_t ls_map_render_serial(void) { return s_serial; }
+uint32_t ls_map_render_serial(void) { return async_field?field.serial:s_serial; }
 
 static bool s_front_ok;
 /* The names of the frame ls_map_render hands back: the finished one, or
    until there is one, the render under way as it collects them. */
 int ls_map_labels(const carto_label **out)
 {
+    if(async_field) { if(out) *out=s_history_labels;return field.n; }
     if (!s_front_ok) { if (out) *out = s_draw_labels; return s_draw_sink.n; }
     if (out) *out = s_labels;
     return s_label_sink.n;
@@ -226,7 +269,7 @@ static void tile_cache_put(uint8_t z, uint32_t x, uint32_t y,
     }
     if (slot->cap) tile_cache_drop(slot);
 
-    slot->buf = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    slot->buf = ls_mem_plain(heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     /* A failure here costs time and not correctness - the caller already
        holds the bytes in the scratch buffer and renders from there. */
     if (!slot->buf) return;
@@ -250,6 +293,7 @@ static void tile_cache_put(uint8_t z, uint32_t x, uint32_t y,
 static bool tile_bytes(uint8_t z, uint32_t x, uint32_t y,
                        const uint8_t **out, size_t *out_len, bool want, bool *empty)
 {
+    check_worker();
     if (empty) *empty = false;
     tile_slot_t *hit = tile_cache_find(z, x, y);
     if (hit) {
@@ -264,7 +308,7 @@ static bool tile_bytes(uint8_t z, uint32_t x, uint32_t y,
        either way - what the store keeps is a copy. */
     size_t len = 0;
     if (s_world) {
-        const ls_mt_result r = ls_maptiles_get(z, x, y, s_tile, s_tile_cap, &len, want);
+        const ls_mt_result r = ls_maptiles_get(z, x, y, s_tile, s_tile_cap, &len, want && (!async_field || job.online));
         if (r == LS_MT_WAIT) s_waiting++;
         if (r == LS_MT_EMPTY && empty) *empty = true;
         if (r != LS_MT_HAVE || !len) { s_tc_absent++; return false; }
@@ -300,20 +344,20 @@ static char        s_path[128];
 static const char *s_open_error;
 static const char *s_why = "no map archive loaded";
 
-static double s_lat = 43.4445, s_lon = -71.6473;   /* until told otherwise */
+static double s_lat = 40.7580, s_lon = -73.9855;   /* until told otherwise */
 static int    s_zoom = 12;
 static unsigned s_center_serial;                   /* counts every centring this boot */
 
 /* The last view that drew a tile, so "take me back" always has an
-   answer. Seeded with the compiled default, which is inside the archive this
-   board ships with and is a better guess than nothing on a fresh card. */
-static double s_good_lat = 43.4445, s_good_lon = -71.6473;
+   answer. Seeded with the compiled default, Times Square: a public place, and
+   a better guess than nothing on a fresh card. */
+static double s_good_lat = 40.7580, s_good_lon = -73.9855;
 static int    s_good_zoom = 12;
 static bool   s_have_good;
 
 static ls_map_stats_t s_st;
 static uint16_t *s_history_pixels;
-EXT_RAM_BSS_ATTR static carto_label s_history_labels[LABELS_MAX];
+
 static int s_history_n;
 static double s_history_lat, s_history_lon;
 static int s_history_zoom;
@@ -332,7 +376,7 @@ static bool s_alloc_failed;
 
 /* ------------------------------------------------------------ lifetime -- */
 
-void ls_map_end(void)
+static void field_end(void)
 {
     history_free();
     s_cache_valid = false;
@@ -354,6 +398,7 @@ void ls_map_end(void)
    re-read of tiles from the card, not a fresh start. */
 void ls_map_trim(void)
 {
+    if(async_field) { if(!s_external_view) field_drop();return; }
     history_free();
     s_cache_valid = false;
     step_abandon();     /* a render in progress may hold cached tiles */
@@ -361,15 +406,19 @@ void ls_map_trim(void)
 }
 
 /* CartoCore borrows the geographic view, without allocating a libcarto framebuffer. */
-static bool s_external_view;
+
 void ls_map_external_view(int w,int h) {
+    if(async_field) {
+        if(!s_external_view) ls_map_end();
+        s_external_view=true;wanted.w=w;wanted.h=h;return;
+    }
     if(!s_external_view || SRC_ON) ls_map_end();
     s_external_view=true;s_w=w;s_h=h;
 }
-bool ls_map_begin(int px_w, int px_h)
+static bool field_begin(int px_w, int px_h)
 {
+    check_worker();
     if (px_w <= 0 || px_h <= 0) return false;
-    s_external_view=false;
     if (s_pixels && px_w == s_w && px_h == s_h) return true;
     history_free();
     s_cache_valid = false;
@@ -389,10 +438,10 @@ bool ls_map_begin(int px_w, int px_h)
     /* PSRAM, and internal RAM is NOT an option. */
 
     const size_t px = (size_t)px_w * (size_t)px_h * sizeof(uint16_t);
-    s_pixels = heap_caps_malloc(px, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_draw = heap_caps_malloc(px, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_arena_buf = heap_caps_malloc(ARENA_BYTES,
-                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_pixels = ls_mem_plain(heap_caps_malloc(px, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    s_draw = ls_mem_plain(heap_caps_malloc(px, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    s_arena_buf = ls_mem_plain(heap_caps_malloc(ARENA_BYTES,
+                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_pixels || !s_draw || !s_arena_buf) {
         heap_caps_free(s_pixels);   s_pixels = NULL;
         heap_caps_free(s_draw);     s_draw = NULL;
@@ -412,7 +461,7 @@ bool ls_map_begin(int px_w, int px_h)
     return true;
 }
 
-LS_COLD void ls_map_set_tile_px(int px)
+static void field_set_tile_px(int px)
 {
     if (px < 16) px = 16;
     if (px > TILE_PX_NATURAL) px = TILE_PX_NATURAL;
@@ -424,13 +473,13 @@ LS_COLD void ls_map_set_tile_px(int px)
     s_front_ok = false;         /* drawn at the old scale: not a picture of any view now */
 }
 
-int ls_map_tile_px(void) { return s_tile_px; }
+int ls_map_tile_px(void) { return async_field?wanted.tile:s_tile_px; }
 
 /* Hairline roads for the line look: one pixel, two for the biggest roads
    once zoomed in. The frame is a third of the panel's pixels across, so a
    default-width road is a bar on the glass. */
 static bool s_thin;
-void ls_map_set_thin(bool thin)
+static void field_set_thin(bool thin)
 {
     if (thin == s_thin) return;
     s_thin = thin;
@@ -455,11 +504,12 @@ const char *ls_map_check_archive(const char *path)
     return NULL;
 }
 
-const char *ls_map_open_error(void) { return s_open_error; }
-const char *ls_map_archive(void) { return s_pm ? s_path : NULL; }
+const char *ls_map_open_error(void) { return async_field?field.why:s_open_error; }
+const char *ls_map_archive(void) { return async_field?(wanted.path[0]?wanted.path:NULL):(s_pm?s_path:NULL); }
 
-LS_COLD bool ls_map_open(const char *path)
+static bool field_open(const char *path)
 {
+    check_worker();
     s_open_error = ls_map_check_archive(path);
     if (s_open_error) {
         if (!s_pm) s_why = s_open_error;
@@ -503,6 +553,7 @@ LS_COLD bool ls_map_open(const char *path)
        another one is opened. It takes no memory until a tile arrives. */
     tile_cache_begin();
 
+    if(async_field) { s_why=NULL;return true; }
     const int zmin = pmtiles_min_zoom(s_pm), zmax = pmtiles_max_zoom(s_pm);
     if (s_zoom < zmin) s_zoom = zmin;
     if (s_zoom > zmax) s_zoom = zmax;
@@ -511,8 +562,9 @@ LS_COLD bool ls_map_open(const char *path)
     return true;
 }
 
-LS_COLD bool ls_map_open_world(void)
+static bool field_open_world(void)
 {
+    check_worker();
     if (s_world && s_tile) return true;
     uint8_t *tile = heap_caps_malloc(WORLD_TILE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!tile) {
@@ -533,14 +585,17 @@ LS_COLD bool ls_map_open_world(void)
     s_path[0] = 0;
     s_open_error = NULL;
     s_why = NULL;
-    if (s_zoom < 0) s_zoom = 0;
+    if (!async_field && s_zoom < 0) s_zoom = 0;
     return true;
 }
 
-bool ls_map_world(void) { return s_world; }
+bool ls_map_world(void) { return async_field?wanted.world:s_world; }
 
 const char *ls_map_status(void)
 {
+    /* An outline or CartoCore pane has no FIELD frame to report on. */
+    if(s_external_view) return NULL;
+    if(async_field) return field.why;
     /* Not started is not out of memory. */
 
     if (!s_pixels) return s_alloc_failed ? "no PSRAM for the map"
@@ -666,7 +721,7 @@ void ls_map_follow_fix(bool valid, double lat, double lon, int64_t stamp, int64_
     } else { v_lat = lat; v_lon = lon; v_stamp = stamp; m_lat = m_lon = 0; }
     if (ls_map_render_busy()) return;
     s_follow_stamp = stamp;
-    const double world = ldexp(1.0, s_zoom) * s_tile_px;
+    const double world = ldexp(1.0, s_zoom) * ls_map_tile_px();
     double dx = carto_lon_to_norm(lon) - carto_lon_to_norm(s_lon);
     if (dx > 0.5) dx -= 1;
     if (dx < -0.5) dx += 1;
@@ -675,13 +730,14 @@ void ls_map_follow_fix(bool valid, double lat, double lon, int64_t stamp, int64_
        would repeatedly discard unfinished tile work during a drive. Moving, the
        new centre goes ahead of the marker by most of that third: the road ahead
        is on screen and the marker crosses the whole third before the next jump. */
-    if (s_follow_first || fabs(dx * world) > s_w / 6.0 || fabs(dy * world) > s_h / 6.0) {
+    const int w=async_field?wanted.w:s_w, h=async_field?wanted.h:s_h;
+    if (s_follow_first || fabs(dx * world) > w / 6.0 || fabs(dy * world) > h / 6.0) {
         double c_lat = lat, c_lon = lon;
         if (m_lat || m_lon) {
             const double mx = carto_lon_to_norm(lon) - carto_lon_to_norm(lon - m_lon);
             const double my = carto_lat_to_norm(lat) - carto_lat_to_norm(lat - m_lat);
             const double n = hypot(mx, my) * world;              /* pixels for the last move */
-            const double lead = (s_w < s_h ? s_w : s_h) / 7.0;   /* pixels ahead */
+            const double lead = (w<h?w:h) / 7.0;   /* pixels ahead */
             if (n > 0.5) { c_lat += m_lat * lead / n; c_lon += m_lon * lead / n; }
         }
         ls_map_center(c_lat, c_lon);
@@ -731,6 +787,11 @@ int ls_map_zoom(void) { return s_zoom; }
 
 void ls_map_zoom_limits(int *lo, int *hi)
 {
+    if(async_field) {
+        if(lo) *lo=field.lo;
+        if(hi) *hi=field.hi<19?field.hi+3:22;
+        return;
+    }
     const int max_source = !s_external_view && SRC_ON ? src_zmax() : 22;
     if (lo) *lo = !s_external_view && SRC_ON ? src_zmin() : 0;
     if (hi) *hi = max_source < 19 ? max_source + 3 : 22;
@@ -803,35 +864,41 @@ static bool tile_at(int z, double lat, double lon, uint32_t *tx, uint32_t *ty)
 
 #define ZOOM_SEARCH_SPAN 3
 
-LS_COLD int ls_map_zoom_covering(double lat, double lon)
+static int field_covering(double lat,double lon,int zoom)
 {
-    if (s_world) return s_zoom > LS_MAPTILES_MAXZ ? LS_MAPTILES_MAXZ : s_zoom;
+    if (s_world) return zoom > LS_MAPTILES_MAXZ ? LS_MAPTILES_MAXZ : zoom;
     if (!s_pm) return -1;
     const int zmin = pmtiles_min_zoom(s_pm);
     const int zmax = pmtiles_max_zoom(s_pm);
     uint32_t tx = 0, ty = 0;
 
-    if (s_zoom >= zmin && s_zoom <= zmax &&
-        tile_at(s_zoom, lat, lon, &tx, &ty) &&
-        pmtiles_has_tile(s_pm, (uint8_t)s_zoom, tx, ty))
-        return s_zoom;
+    if (zoom >= zmin && zoom <= zmax &&
+        tile_at(zoom, lat, lon, &tx, &ty) &&
+        pmtiles_has_tile(s_pm, (uint8_t)zoom, tx, ty))
+        return zoom;
 
-    const int lo = (s_zoom - ZOOM_SEARCH_SPAN) > zmin
-                 ? (s_zoom - ZOOM_SEARCH_SPAN) : zmin;
-    const int hi = (s_zoom + ZOOM_SEARCH_SPAN) < zmax
-                 ? (s_zoom + ZOOM_SEARCH_SPAN) : zmax;
+    const int lo = (zoom - ZOOM_SEARCH_SPAN) > zmin
+                 ? (zoom - ZOOM_SEARCH_SPAN) : zmin;
+    const int hi = (zoom + ZOOM_SEARCH_SPAN) < zmax
+                 ? (zoom + ZOOM_SEARCH_SPAN) : zmax;
 
-    for (int z = s_zoom - 1; z >= lo; z--)
+    for (int z = zoom - 1; z >= lo; z--)
         if (tile_at(z, lat, lon, &tx, &ty) &&
             pmtiles_has_tile(s_pm, (uint8_t)z, tx, ty))
             return z;
 
-    for (int z = s_zoom + 1; z <= hi; z++)
+    for (int z = zoom + 1; z <= hi; z++)
         if (tile_at(z, lat, lon, &tx, &ty) &&
             pmtiles_has_tile(s_pm, (uint8_t)z, tx, ty))
             return z;
 
     return -1;
+}
+
+int ls_map_zoom_covering(double lat,double lon)
+{
+    if(async_field) return field.front ? field.source_z : -1;
+    return field_covering(lat,lon,s_zoom);
 }
 
 LS_COLD void ls_map_pan(double dx_px, double dy_px)
@@ -840,7 +907,7 @@ LS_COLD void ls_map_pan(double dx_px, double dy_px)
     ls_map_trace("pan", (int32_t)dx_px, (int32_t)dy_px);
     ls_map_follow_set(false);
 
-    const double world = ldexp(1.0, s_zoom) * (double)s_tile_px;
+    const double world = ldexp(1.0, s_zoom) * (double)ls_map_tile_px();
     double nx = carto_lon_to_norm(s_lon) * world + (double)dx_px;
     double ny = carto_lat_to_norm(s_lat) * world + (double)dy_px;
 
@@ -858,15 +925,16 @@ LS_COLD void ls_map_pan(double dx_px, double dy_px)
 
 /* -------------------------------------------------------------- render -- */
 
-void ls_map_stats(ls_map_stats_t *out) { if (out) *out = s_st; }
+void ls_map_stats(ls_map_stats_t *out) { if (out) *out = async_field?field.stats:s_st; }
 
 void ls_map_zoom_range(int *lo, int *hi)
 {
+    if(async_field) { if(lo) *lo=field.lo;if(hi) *hi=field.hi;return; }
     if (lo) *lo = !s_external_view && SRC_ON ? src_zmin() : 0;
     if (hi) *hi = SRC_ON ? src_zmax() : 0;
 }
 
-int ls_map_source_zoom(void) { return s_tz_used; }
+int ls_map_source_zoom(void) { return async_field?field.source_z:s_tz_used; }
 
 /* A render spread over frames, because it cannot be made short. */
 
@@ -905,24 +973,28 @@ static void step_abandon(void)
    while it overlaps by half: the screen moves the finished frame to the view
    (ls_map_render_view), and a drag gets fresh pictures as it goes instead of
    none until it stops. Another zoom or size, or further away, it is dropped. */
-static bool step_useful(void)
+static bool step_useful(double lat,double lon,int zoom)
 {
-    if (!s_step_on || s_step_zoom != s_zoom || s_step_w != s_w || s_step_h != s_h) return false;
-    if (s_step_lat == s_lat && s_step_lon == s_lon) return true;
-    const double world = ldexp(1.0, s_zoom) * (double)s_tile_px;
-    double dx = carto_lon_to_norm(s_lon) - carto_lon_to_norm(s_step_lon);
+    if (!s_step_on || s_step_zoom != zoom || s_step_w != s_w || s_step_h != s_h) return false;
+    if (s_step_lat == lat && s_step_lon == lon) return true;
+    const double world = ldexp(1.0, zoom) * (double)s_tile_px;
+    double dx = carto_lon_to_norm(lon) - carto_lon_to_norm(s_step_lon);
     if (dx > 0.5) dx -= 1;
     if (dx < -0.5) dx += 1;
-    const double dy = carto_lat_to_norm(s_lat) - carto_lat_to_norm(s_step_lat);
+    const double dy = carto_lat_to_norm(lat) - carto_lat_to_norm(s_step_lat);
     return fabs(dx * world) < s_w / 2.0 && fabs(dy * world) < s_h / 2.0;
 }
 
 static const uint16_t *shown_frame(void) { return s_front_ok ? s_pixels : s_draw; }
 
-bool ls_map_render_busy(void) { return s_step_on; }
+bool ls_map_render_busy(void) { return async_field?field_busy:s_step_on; }
 
 bool ls_map_render_view(double *lat, double *lon, int *zoom)
 {
+    if(async_field) {
+        if(!field.front) return false;
+        *lat=field.lat;*lon=field.lon;*zoom=field.z;return true;
+    }
     if (s_front_ok) { *lat = s_front_lat; *lon = s_front_lon; *zoom = s_front_zoom; return true; }
     if (s_step_on) { *lat = s_step_lat; *lon = s_step_lon; *zoom = s_step_zoom; return true; }
     return false;
@@ -931,6 +1003,7 @@ bool ls_map_render_view(double *lat, double *lon, int *zoom)
    yet, per mille (after the first, the finished frame is what is shown). */
 int ls_map_render_unfinished(void)
 {
+    if(async_field) return !field.front && field_busy?1000:0;
     if (!s_step_on || s_front_ok) return 0;
     const int total = (s_step_tx1 - s_step_tx0 + 1) * (s_step_ty1 - s_step_ty0 + 1);
     const int done = (int)s_step_st.tiles_wanted;
@@ -1021,7 +1094,7 @@ static const uint16_t *step_render(void)
           : ls_maptiles_online() ? "no map data here" : ls_maptiles_offline_why();
     /* Remember a view that worked. See ls_map.h. The view is the one this
        render was for, which the map may have moved on from since. */
-    if (s_st.tiles_drawn > 0) {
+    if (!async_field && s_st.tiles_drawn > 0) {
         s_good_lat = s_step_lat;
         s_good_lon = s_step_lon;
         s_good_zoom = s_step_zoom;
@@ -1044,8 +1117,9 @@ static const uint16_t *step_render(void)
     return s_pixels;
 }
 
-const uint16_t *ls_map_render(int *w, int *h)
+static const uint16_t *field_render(int *w,int *h,double lat,double lon,int zoom)
 {
+    check_worker();
     if (w) *w = s_w;
     if (h) *h = s_h;
     if (!s_pixels || !SRC_ON || !s_tile) return NULL;
@@ -1056,11 +1130,12 @@ const uint16_t *ls_map_render(int *w, int *h)
        the render. */
     {
         int lo, hi;
-        ls_map_zoom_limits(&lo, &hi);
-        if (s_zoom < lo) s_zoom = lo;
-        if (s_zoom > hi) s_zoom = hi;
+        lo=src_zmin();hi=src_zmax();hi=hi<19?hi+3:22;
+        if (zoom < lo) zoom = lo;
+        if (zoom > hi) zoom = hi;
     }
 
+    if(!async_field) s_zoom=zoom;
     /* Tiles that were on their way when this frame was drawn: draw it again
        once they are all in, or every few seconds while they keep coming. */
     if (s_world && s_cache_valid && s_st.tiles_waiting) {
@@ -1076,10 +1151,10 @@ const uint16_t *ls_map_render(int *w, int *h)
     /* Drop a render that is no use any more BEFORE anything else, including
        before the cache is consulted. */
 
-    if (s_step_on && !step_useful()) step_abandon();
+    if (s_step_on && !step_useful(lat,lon,zoom)) step_abandon();
 
-    if (s_cache_valid && s_cache_lat == s_lat && s_cache_lon == s_lon &&
-        s_cache_zoom == s_zoom && s_cache_w == s_w && s_cache_h == s_h)
+    if (s_cache_valid && s_cache_lat == lat && s_cache_lon == lon &&
+        s_cache_zoom == zoom && s_cache_w == s_w && s_cache_h == s_h)
         return s_pixels;
 
     /* A render already under way for this view, or one near it, carries on. */
@@ -1087,8 +1162,8 @@ const uint16_t *ls_map_render(int *w, int *h)
 
     /* Keep one completed view for returning from a pan or zoom. */
     /* Allow inverse-Mercator roundoff after panning back. */
-    if (s_history_valid && fabs(s_history_lat - s_lat) < 1e-12 && fabs(s_history_lon - s_lon) < 1e-12 &&
-        s_history_zoom == s_zoom) {
+    if (s_history_valid && fabs(s_history_lat - lat) < 1e-12 && fabs(s_history_lon - lon) < 1e-12 &&
+        s_history_zoom == zoom) {
         const int64_t restored_at = esp_timer_get_time();
         uint16_t *old = s_pixels;
         s_pixels = s_history_pixels;
@@ -1109,26 +1184,26 @@ const uint16_t *ls_map_render(int *w, int *h)
         s_history_lat = s_cache_lat;
         s_history_lon = s_cache_lon;
         s_history_zoom = s_cache_zoom;
-        s_cache_lat = s_lat; s_cache_lon = s_lon;
-        s_cache_zoom = s_zoom; s_cache_w = s_w; s_cache_h = s_h;
+        s_cache_lat = lat; s_cache_lon = lon;
+        s_cache_zoom = zoom; s_cache_w = s_w; s_cache_h = s_h;
         s_cache_valid = true;
         s_front_ok = true;
-        s_front_lat = s_lat; s_front_lon = s_lon; s_front_zoom = s_zoom;
-        s_tz_used = s_zoom > src_zmax() ? src_zmax() : s_zoom;
+        s_front_lat = lat; s_front_lon = lon; s_front_zoom = zoom;
+        s_tz_used = zoom > src_zmax() ? src_zmax() : zoom;
         s_why = s_st.tiles_drawn ? NULL : "no tiles here at this zoom";
         if (s_st.tiles_drawn) {
-            s_good_lat = s_lat; s_good_lon = s_lon;
-            s_good_zoom = s_zoom; s_have_good = true;
+            s_good_lat = lat; s_good_lon = lon;
+            s_good_zoom = zoom; s_have_good = true;
         }
         s_serial++;
         s_st.render_us = (uint32_t)(esp_timer_get_time() - restored_at);
-        ls_map_trace("world restore", s_zoom, 0);
+        ls_map_trace("world restore", zoom, 0);
         return s_pixels;
     }
-    if (s_cache_valid) {
+    if (!async_field && s_cache_valid) {
         const size_t bytes = (size_t)s_w * s_h * sizeof(uint16_t);
         if (!s_history_pixels && bytes <= 512u * 1024u)
-            s_history_pixels = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            s_history_pixels = ls_mem_plain(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (s_history_pixels) {
             memcpy(s_history_pixels, s_pixels, bytes);
             memcpy(s_history_labels, s_labels, sizeof(s_labels));
@@ -1158,7 +1233,7 @@ const uint16_t *ls_map_render(int *w, int *h)
 
     /* Keep native tiles at every available level. Beyond the archive maximum,
        magnify its finest vectors, bounded to 8x. This adds no map detail. */
-    s_step_tz = s_zoom > src_zmax() ? src_zmax() : s_zoom;
+    s_step_tz = zoom > src_zmax() ? src_zmax() : zoom;
     if (s_step_tz < src_zmin()) s_step_tz = src_zmin();
     if (s_world) {
         s_world_serial = ls_maptiles_serial();
@@ -1169,12 +1244,12 @@ const uint16_t *ls_map_render(int *w, int *h)
 
     carto_viewport vp;
     memset(&vp, 0, sizeof(vp));
-    vp.lat = s_lat;
-    vp.lon = s_lon;
+    vp.lat = lat;
+    vp.lon = lon;
     vp.zoom = s_step_tz;
     vp.fb_w = s_w;
     vp.fb_h = s_h;
-    vp.tile_px = s_zoom >= s_step_tz ? s_tile_px * (1 << (s_zoom - s_step_tz)) : s_tile_px;
+    vp.tile_px = zoom >= s_step_tz ? s_tile_px * (1 << (zoom - s_step_tz)) : s_tile_px;
 
     /* carto_begin clears the frame to the background and computes the world
        origin; every tile below is placed against that same origin, which is
@@ -1198,8 +1273,8 @@ const uint16_t *ls_map_render(int *w, int *h)
        down one edge and read as a rendering fault. */
     const double tp = (double)vp.tile_px;
     const double world = ldexp(1.0, s_step_tz) * tp;
-    const double ox = carto_lon_to_norm(s_lon) * world - s_w / 2.0;
-    const double oy = carto_lat_to_norm(s_lat) * world - s_h / 2.0;
+    const double ox = carto_lon_to_norm(lon) * world - s_w / 2.0;
+    const double oy = carto_lat_to_norm(lat) * world - s_h / 2.0;
 
     s_step_tx0 = (int)floor(ox / tp);
     s_step_ty0 = (int)floor(oy / tp);
@@ -1209,10 +1284,336 @@ const uint16_t *ls_map_render(int *w, int *h)
     s_step_y = s_step_ty0;
 
     /* The view this render belongs to, so a pan can tell it is stale. */
-    s_step_lat = s_lat; s_step_lon = s_lon;
-    s_step_zoom = s_zoom; s_step_w = s_w; s_step_h = s_h;
+    s_step_lat = lat; s_step_lon = lon;
+    s_step_zoom = zoom; s_step_w = s_w; s_step_h = s_h;
     s_step_on = true;
-    ls_map_trace("world render", s_zoom, (s_step_tx1 - s_step_tx0 + 1) * (s_step_ty1 - s_step_ty0 + 1));
+    ls_map_trace("world render", zoom, (s_step_tx1 - s_step_tx0 + 1) * (s_step_ty1 - s_step_ty0 + 1));
 
     return step_render();
+}
+
+#define MAP_DIR "/sdcard/maps"
+static bool find_archive(char *out, size_t cap)
+{
+    DIR *d = opendir(MAP_DIR);
+    if (!d) return false;
+
+    bool found = false;
+    const struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const size_t n = strlen(e->d_name);
+        if (n < 9) continue;
+        if (strcasecmp(e->d_name + n - 8, ".pmtiles") != 0) continue;
+        char path[128];
+        if (n + sizeof(MAP_DIR) + 1 > sizeof(path)) continue;
+        snprintf(path, sizeof(path), "%s/%.*s", MAP_DIR, (int)n, e->d_name);
+        if (strlen(path) >= cap || ls_map_check_archive(path)) continue;
+        if (!found || strcasecmp(path, out) < 0) {
+            snprintf(out, cap, "%s", path);
+            found = true;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static void archive_view(const char *path,field_request *r)
+{
+    if (field_covering(r->lat,r->lon,r->zoom) < 0) {
+        FILE *f = fopen(path, "rb");
+        uint8_t h[127];
+        if (f) {
+            if (fread(h, 1, sizeof(h), f) == sizeof(h)) {
+                const uint32_t x = (uint32_t)h[119] | (uint32_t)h[120] << 8 |
+                    (uint32_t)h[121] << 16 | (uint32_t)h[122] << 24;
+                const uint32_t y = (uint32_t)h[123] | (uint32_t)h[124] << 8 |
+                    (uint32_t)h[125] << 16 | (uint32_t)h[126] << 24;
+                if(x || y) {            /* all zero: the file does not say where it is */
+                    r->lat=(int32_t)y/1e7;r->lon=(int32_t)x/1e7;
+                    r->zoom=h[118];
+                }
+            }
+            fclose(f);
+        }
+    }
+}
+
+
+void ls_map_worker_start(void)
+{
+    if(async_field) return;
+    wanted.tile=s_tile_px;wanted.thin=s_thin;wanted.world=s_world;
+    if(s_pm) strcpy(wanted.path,s_path);
+    field.hi=22;
+    async_field=true;
+}
+
+void ls_map_end(void)
+{
+    if(!async_field) { field_end();return; }
+    field_drop();wanted.path[0]=0;wanted.world=false;
+}
+
+bool ls_map_begin(int w,int h)
+{
+    s_external_view=false;
+    if(!async_field) return field_begin(w,h);
+    if(wanted.w!=w || wanted.h!=h) { field.front=NULL;field.n=0; }
+    wanted.w=w;wanted.h=h;
+    return w>0 && h>0;
+}
+
+void ls_map_set_tile_px(int px)
+{
+    if(async_field) wanted.tile=px<16?16:px>TILE_PX_NATURAL?TILE_PX_NATURAL:px;
+    else field_set_tile_px(px);
+}
+
+void ls_map_set_thin(bool thin)
+{
+    if(async_field) wanted.thin=thin;
+    else field_set_thin(thin);
+}
+
+bool ls_map_open(const char *path)
+{
+    if(!async_field) return field_open(path);
+    if(!path || strlen(path)>=sizeof(wanted.path)) return false;
+    field_drop();wanted.world=false;
+    if(path!=wanted.path) strcpy(wanted.path,path);
+    return true;
+}
+
+bool ls_map_open_default(void)
+{
+    if(async_field) return ls_map_open(wanted.path);
+    char path[128];
+    if(!find_archive(path,sizeof(path))) {
+        s_open_error="no compatible map found; choose MAPS";
+        return false;
+    }
+    if(!field_open(path)) return false;
+    field_request r={.lat=s_lat,.lon=s_lon,.zoom=s_zoom};
+    archive_view(path,&r);
+    ls_map_center(r.lat,r.lon);ls_map_zoom_by(r.zoom-s_zoom);
+    return true;
+}
+
+bool ls_map_open_world(void) { return ls_map_world_request(true); }
+bool ls_map_world_request(bool online)
+{
+    if(!async_field) return field_open_world();
+    if(!wanted.world || wanted.online!=online) { field_drop();wanted.world=true;wanted.online=online;wanted.path[0]=0; }
+    return true;
+}
+
+/* UI scratch is leased until replaced or explicitly returned. Only the
+   worker allocates or reclaims it. A resize keeps the old lease usable. */
+typedef struct scratch {
+    struct scratch *next;
+    size_t size;
+} scratch;
+typedef struct {
+    atomic_size_t need;
+    _Atomic(scratch *) ready;
+    scratch *live;
+} map_buffer;
+static EXT_RAM_BSS_ATTR map_buffer buffers[LS_MAP_BUFFERS];
+static _Atomic(scratch *) returned;
+
+/* Single returning task. The only possible concurrent modification is
+   carto-idle emptying the list, so one retry with a null tail suffices. */
+void ls_map_buffer_return(void *ptr)
+{
+    if(!ptr) return;
+    scratch *p=(scratch *)ptr-1;
+    if(!async_field) { heap_caps_free(p);return; }
+    p->next=atomic_load(&returned);
+    if(!atomic_compare_exchange_strong(&returned,&p->next,p)) atomic_store(&returned,p);
+}
+
+static scratch *scratch_new(size_t bytes)
+{
+    check_worker();
+    scratch *p=heap_caps_malloc(sizeof(*p)+bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(p) p->size=bytes;
+    return p;
+}
+
+static atomic_uint wanted_ms;           /* when a page last asked in vain: one that closed asks no more */
+void *ls_map_buffer(unsigned slot,size_t bytes)
+{
+    map_buffer *b=&buffers[slot];
+    scratch *p=async_field?atomic_exchange(&b->ready,NULL):scratch_new(bytes);
+    if(!p || p->size!=bytes) {
+        if(p) ls_map_buffer_return(p+1);
+        atomic_store(&b->need,bytes);
+        atomic_store(&wanted_ms,(unsigned)(esp_timer_get_time()/1000));
+        return NULL;
+    }
+    atomic_store(&b->need,0);
+    b->live=p;
+    return p+1;
+}
+
+void ls_map_buffer_release(unsigned slot)
+{
+    map_buffer *b=&buffers[slot];
+    atomic_store(&b->need,0);
+    if(b->live) ls_map_buffer_return(b->live+1);
+    b->live=NULL;
+}
+
+/* False: there is no piece long enough for a buffer that a page waits for. */
+static bool service_buffers(void)
+{
+    bool all=true;
+    scratch *p=atomic_exchange(&returned,NULL);
+    while(p) { scratch *next=p->next;heap_caps_free(p);p=next; }
+    for(unsigned i=0;i<LS_MAP_BUFFERS;i++) {
+        map_buffer *b=&buffers[i];
+        size_t bytes=atomic_load(&b->need);
+        if(!bytes) { heap_caps_free(atomic_exchange(&b->ready,NULL));continue; }
+        scratch *have=atomic_exchange(&b->ready,NULL);
+        if(have && have->size!=bytes) { heap_caps_free(have);have=NULL; }   /* the board was turned meanwhile */
+        if(!have) have=scratch_new(bytes);
+        if(!have) all=false;
+        atomic_store(&b->ready,have);
+    }
+    return all;
+}
+
+bool ls_map_buffers_now(void) { return service_buffers(); }
+size_t ls_map_buffer_wants(unsigned slot)
+{
+    const size_t bytes=atomic_load(&buffers[slot].need);
+    return bytes?bytes+sizeof(scratch):0;
+}
+void ls_map_buffer_put(unsigned slot,void *block,size_t bytes)
+{
+    scratch *b=block;*b=(scratch){.size=bytes-sizeof(*b)};
+    heap_caps_free(atomic_exchange(&buffers[slot].ready,b));
+}
+void ls_map_buffers_drop(void)
+{
+    for(unsigned i=0;i<LS_MAP_BUFFERS;i++) heap_caps_free(atomic_exchange(&buffers[i].ready,NULL));
+}
+extern void ls_psram_ask(bool radio_too) __attribute__((weak));     /* ls_psram_room.h; not in every host build */
+void ls_map_ask_room(void)
+{
+    static int64_t last;static unsigned tries;
+    const int64_t now=esp_timer_get_time();
+    if(last && now-last<3000000) return;
+    tries=last && now-last<10000000?tries+1:1;last=now;
+    if(ls_psram_ask) ls_psram_ask(tries>1);
+}
+static atomic_bool buffers_short;
+bool ls_map_buffers_short(void) { return atomic_load(&buffers_short); }
+static void watch_buffers(bool all)
+{
+    static int64_t since;
+    const int64_t now=esp_timer_get_time();
+    if(all || (unsigned)(now/1000)-atomic_load(&wanted_ms)>10000) { since=0;atomic_store(&buffers_short,false);return; }
+    if(!since) since=now;
+    if(now-since<300000) return;
+    atomic_store(&buffers_short,true);
+    ls_map_ask_room();
+}
+
+/* A map drawn for one given place (a note, an app) stays there when the archive
+   does not reach it; only MAP goes to look at what the archive has. */
+static bool s_fixed,view_due;
+void ls_map_hold(bool on) { s_fixed=on; }
+
+static double requested_lat,requested_lon;
+static int requested_z;
+static void field_step(void)
+{
+    watch_buffers(service_buffers());
+    unsigned state=atomic_load(&field_state);
+    if(state==FIELD_DROP) {
+        field_end();
+        atomic_store(&field_state,FIELD_IDLE);
+        return;
+    }
+    if(state!=FIELD_WORK) return;
+    if(job.source!=opened_source) {
+        opened_source=job.source;view_due=false;
+        if(job.world) field_open_world();
+        else if(!job.path[0] && !find_archive(job.path,sizeof(job.path)))
+            s_why="no map archive loaded";
+        else view_due=field_open(job.path);
+    }
+    if(view_due && !job.fixed) { view_due=false;archive_view(s_path,&job); }
+    if(SRC_ON) {
+        field_set_tile_px(job.tile);field_set_thin(job.thin);
+        if(field_begin(job.w,job.h)) {
+            field_render(NULL,NULL,job.lat,job.lon,job.zoom);
+            if(s_step_on) return;
+        }
+    }
+    atomic_compare_exchange_strong(&field_state,&state,FIELD_READY);
+}
+
+void ls_map_worker_step(void)
+{
+#ifdef LS_CARTOCORE_HOST
+    field_worker=true;
+#endif
+    field_step();
+#ifdef LS_CARTOCORE_HOST
+    field_worker=false;
+    if(atomic_load(&field_state)==FIELD_READY && getenv("LSSIM_FIELD_GUARD"))
+        puts(s_pm?"FIELD worker":"FIELD offline");
+#endif
+}
+
+const uint16_t *ls_map_render(int *w,int *h)
+{
+    if(!async_field) return field_render(w,h,s_lat,s_lon,s_zoom);
+    if(w) *w=wanted.w;
+    if(h) *h=wanted.h;
+    if(s_external_view || !wanted.w || !wanted.h) return NULL;
+    unsigned state=atomic_load(&field_state);
+    if(state==FIELD_READY) {
+        bool same=job.source==wanted.source && job.w==wanted.w && job.h==wanted.h &&
+            job.tile==wanted.tile && job.thin==wanted.thin &&
+            requested_lat==s_lat && requested_lon==s_lon && requested_z==s_zoom;
+        if(same) {
+            field.why=s_why;field_busy=false;
+            if(SRC_ON) {
+                field.lo=src_zmin();field.hi=src_zmax();
+                if(!wanted.path[0] && s_pm) strcpy(wanted.path,s_path);
+            }
+            if(s_front_ok && s_cache_valid && s_pixels) {
+                field.front=s_pixels;field.serial=s_serial;
+                field.lat=s_front_lat;field.lon=s_front_lon;field.z=s_front_zoom;
+                field.source_z=s_tz_used;field.stats=s_st;
+                field.n=s_label_sink.n;
+                memcpy(s_history_labels,s_labels,field.n*sizeof(*s_labels));
+                if(job.lat!=s_lat || job.lon!=s_lon) ls_map_center(job.lat,job.lon);
+                s_zoom=field.z;
+                if(s_st.tiles_drawn) {
+                    s_good_lat=s_lat;s_good_lon=s_lon;s_good_zoom=s_zoom;s_have_good=true;
+                }
+            }
+        } else if(field.front && field.front==s_draw) {
+            /* The next raster must never overwrite a still-visible front. */
+            s_draw=s_pixels;s_pixels=(uint16_t *)field.front;s_cache_valid=false;
+        }
+        atomic_store(&field_state,FIELD_IDLE);
+        state=FIELD_IDLE;
+    }
+    if(state!=FIELD_IDLE) return field.front;
+    const bool released=job.fixed && !s_fixed;
+    bool moved=!field.front || field.lat!=s_lat || field.lon!=s_lon || field.z!=s_zoom ||
+               wanted.tile!=job.tile || wanted.thin!=job.thin || released;
+    if((moved || field.stats.tiles_waiting) && (released || !(field.why && !field.front))) {
+        wanted.lat=requested_lat=s_lat;wanted.lon=requested_lon=s_lon;
+        wanted.zoom=requested_z=s_zoom;wanted.fixed=s_fixed;
+        job=wanted;
+        field_busy=moved;
+        atomic_store(&field_state,FIELD_WORK);
+    }
+    return field.front;
 }

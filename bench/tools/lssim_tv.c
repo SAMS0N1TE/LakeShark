@@ -1,13 +1,15 @@
 /* lssim: a stand-in LAKE TV receiver with numbers like the bench's 12-18
    runs (915 MHz, 2.08 Mbit/s, 576x320 MJPEG, ~10 fps). LSSIM_TV picks the
-   state: live (default), rough, nosignal, off. LSSIM_TV_FRAME names a raw
+   state: live (default), rough, nosignal, off, none (no radio), nomem, busy (a start refused so). LSSIM_TV_FRAME names a raw
    576x320 RGB565 picture. */
+#include "ls_compass_live.h"
 #include "tv_lab.h"
 #include "esp_timer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 static tv_lab_stats_t st;
 static tv_lab_tape_t tape;
@@ -37,6 +39,31 @@ static const tv_lab_channel_t *entry(uint8_t n)
     for (int i = 0; i < NLINE; i++) if (LINEUP[i].number == n) return &LINEUP[i];
     return NULL;
 }
+/* With LSSIM_TURN the station stands at 240 degrees true and the board's antenna
+   hears up to 14 dB less of it the further it is turned away. */
+extern float lssim_turn_deg(void);
+static float turned(float back_s)
+{
+    if (!getenv("LSSIM_TURN")) return 0;
+    ls_compass_reading_t r;                     /* the board turns by its compass, which points at magnetic north */
+    ls_compass_live(&r);
+    const float north = isfinite(r.declination) ? r.declination : 0;
+    return -7.0f * (1.0f - cosf((lssim_turn_deg() + north - (float)atof(getenv("LSSIM_TURN")) * back_s - 240.0f) * 0.01745329f));
+}
+/* LSSIM_TV_NOAIR=1: a receiver that cannot measure an empty channel. LSSIM_TV_WEAK=1: a station too
+   far away, only broken packets; =0: never one. */
+bool tv_lab_air(tv_lab_air_t *out)
+{
+    const char *mode = getenv("LSSIM_TV");
+    if (!mode || strcmp(mode, "nosignal") || getenv("LSSIM_TV_NOAIR")) return false;
+    const uint32_t s = (uint32_t)(esp_timer_get_time() / 3500000) + 1, h = (s * 2654435761u) >> 26;
+    const int lift = getenv("LSSIM_TURN") ? (int)lrintf(14.0f + turned(1.75f)) : (getenv("LSSIM_TV_WEAK") ? getenv("LSSIM_TV_WEAK")[0] == '1' : s % 60 > 40) ? 9 : 0;
+    *out = (tv_lab_air_t){ .lo_dbm = (int16_t)(-112 + (int)(h % 4) + lift), .hi_dbm = (int16_t)(-104 + (int)(h % 7) + lift),
+                           .mean_dbm = (int16_t)(-108 + (int)(h % 5) + lift), .broken = lift ? 40 + h : 0, .serial = s };
+    return true;
+}
+static uint32_t sorts[TV_SORTS];
+void tv_lab_sorts(uint32_t out[TV_SORTS]) { memcpy(out, sorts, sizeof(sorts)); }
 static uint32_t mix(uint32_t x) { x ^= x >> 15; x *= 0x2C1B3C6Du; x ^= x >> 12; x *= 0x297A2D39u; return x ^ (x >> 15); }
 
 void lssim_tv_seed(const char *mode)
@@ -57,7 +84,7 @@ void lssim_tv_seed(const char *mode)
     if (ch) cur_ch = (uint8_t)atoi(ch);
     const char *sc = getenv("LSSIM_TV_SCAN");
     scan_mode = sc ? (!strcmp(sc, "busy") ? 1 : !strcmp(sc, "done") ? 2 : 0) : 0;
-    if (mode && !strcmp(mode, "off")) return;
+    if (mode && (!strcmp(mode, "off") || !strcmp(mode, "none") || !strcmp(mode, "nomem") || !strcmp(mode, "busy"))) return;
     st.running = true;
     if (mode && !strcmp(mode, "nosignal")) return;
     const bool rough = mode && !strcmp(mode, "rough");
@@ -92,6 +119,11 @@ void lssim_tv_seed(const char *mode)
 
 esp_err_t tv_lab_start(tv_lab_band_t band, uint32_t freq_hz)
 {
+    const char *mode = getenv("LSSIM_TV");
+    if (mode && !strcmp(mode, "none")) return ESP_ERR_NOT_FOUND;     /* a board without the radio */
+    if (mode && !strcmp(mode, "busy")) return ESP_ERR_TIMEOUT;
+    static int tries;
+    if (mode && !strcmp(mode, "nomem") && ++tries < 3) return ESP_ERR_NO_MEM;       /* room comes with the third try */
     st.running = true;
     st.freq_hz = freq_hz ? freq_hz : (uint32_t)band * 1000000u;
     return ESP_OK;
@@ -105,9 +137,27 @@ void tv_lab_stats(tv_lab_stats_t *out)
     static uint32_t n;
     n++;
     *out = st;
+    /* The totals run with the clock, unevenly, as the bench's captures did. */
+    if (st.locked) {
+        static uint32_t last, got, lost, mended;
+        const uint32_t t = (uint32_t)(esp_timer_get_time() / 1000) / 50u;
+        if (!last || t - last > 4000u) last = t;
+        for (; last < t; last++) {
+            const uint32_t h = mix(last), want = (uint32_t)(st.packets_per_s / 20.0f);
+            const bool bad = h % 100u < (st.loss_pct > 1.0f ? 30u : 3u);
+            const uint32_t in = want - (bad ? h % (want / 2u) : h % 3u);
+            got += in;
+            /* a picture's packets come in a burst at each key frame */
+            const uint32_t own = last % 40u < 5u ? in * 6u / 10u : in * (2u + h / 11u % 2u) / 10u, table = h % 29u == 0 ? 4u : 0;
+            sorts[TV_SORT_PICTURE] += own; sorts[TV_SORT_REPAIR] += own / 5u + h / 5u % 2u;
+            sorts[TV_SORT_GUIDE] += table; sorts[TV_SORT_OTHER] += in - own - own / 5u - table;
+            if (bad) { lost += 1u + h / 100u % (st.loss_pct > 1.0f ? 12u : 2u); mended += h / 7u % 4u; }
+        }
+        out->packets += got; out->missed += lost; out->fec_fixes += mended;
+    }
     if (st.locked && entry(cur_ch)) snprintf(out->title, sizeof(out->title), "%s", entry(cur_ch)->now);
     out->last_packet_ms = st.locked ? (uint32_t)(esp_timer_get_time() / 1000) : 0;
-    if (st.locked) out->rssi_dbm = st.rssi_dbm + (float)(mix(n) % 9u) - 4.0f - (float)((n / 17u) % 3u) * 3.0f;
+    if (st.locked) out->rssi_dbm = st.rssi_dbm + (float)(mix(n) % 9u) - 4.0f - (float)((n / 17u) % 3u) * 3.0f + turned(0);
 }
 bool tv_lab_frame_acquire(tv_lab_frame_t *out)
 {

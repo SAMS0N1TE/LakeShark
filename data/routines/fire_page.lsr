@@ -1,0 +1,5 @@
+ROUTINE Fire page
+WHEN page contains "FIRE"
+DO alert "Fire page"
+DO log pages
+HOURS 08:00..22:00

@@ -3,7 +3,7 @@
 The board's `app` command (components/apps/tui/ls_lap_console.c) takes an
 upload as lines:
 
-    app put NAME.lap SIZE SHA256      -> APP OK put chunk=72 next=0
+    app put NAME.lap SIZE SHA256      -> APP OK put chunk=72 next=0 bare=@
     app data SEQ BASE64               -> APP OK data next=N received=M   (72 bytes a line)
     app end                           -> APP OK end NAME.lap | APP ERR verify WHY
     app list                          -> APP OK app id=.. name=.. ... , then APP OK list end
@@ -72,10 +72,10 @@ def app_name(data):
 # A board's console reads through a 256-byte UART buffer and answers a line
 # only after echoing it and writing the chunk to the card. Two lines in flight
 # (about 220 bytes) always fit; four overran it on the P4-NANO, and the lost
-# bytes came back as "APP ERR base64" or "APP ERR seq".
+# bytes came back as "APP ERR base64", "APP ERR seq" or "APP ERR args".
 WINDOW = 2
 # Replies that mean a line was damaged or lost on the way, not a real refusal.
-RESEND = re.compile(r"APP ERR (seq|base64) |out of step|did not answer")
+RESEND = re.compile(r"APP ERR (seq|base64|args) |out of step|did not answer")
 
 
 def do_install(sess, data, name, progress=None, window=WINDOW):
@@ -106,12 +106,15 @@ def _upload(sess, data, name, progress, window):
     r = sess.expect(r"^APP (OK put|ERR)", 10)
     if r.startswith("APP ERR"):
         raise BoardError(r)
+    # The board says that a row may start with @: it is then answered without its echo, which
+    # took longer on the way back than the row did on the way in. Older firmware does not say it.
+    bare = "@" if re.search(r" bare=@( |$)", r) else ""
     chunks = [data[o:o + CHUNK] for o in range(0, total, CHUNK)]
     sent = acked = 0
     reply = re.compile(r"^APP (OK data|ERR)")
     while acked < len(chunks):
         while sent < len(chunks) and sent - acked < max(1, window):
-            sess.send("app data %d %s" % (sent, base64.b64encode(chunks[sent]).decode()))
+            sess.send(bare + "app data %d %s" % (sent, base64.b64encode(chunks[sent]).decode()))
             sent += 1
         r = sess.expect(reply, 10)
         if r.startswith("APP ERR"):
@@ -124,6 +127,11 @@ def _upload(sess, data, name, progress, window):
     say(total, total, "checking on the board")
     sess.send("app end")
     r = sess.expect(r"^APP (OK end|ERR)", 30)
+    if "unsupported app API" in r:
+        import lap
+        m = lap.Elf(data).manifest
+        raise BoardError("the board's firmware is too old for this app, which uses API %d.%d: update the board (%s)"
+                         % (m["api_major"], m["api_minor"], r))
     if r.startswith("APP ERR"):
         raise BoardError(r)
     say(total, total, "installed")
@@ -211,13 +219,17 @@ class Lines:
 
 # ---------------------------------------------------------------- serial link
 
+def _desk():
+    try:
+        return json.load(open(os.path.join(os.path.expanduser("~"), ".lsdesk.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def board_ports():
     """Ports that look like a LakeShark board, minus those ~/.lsdesk.json skips."""
     import serial.tools.list_ports
-    try:
-        cfg = json.load(open(os.path.join(os.path.expanduser("~"), ".lsdesk.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        cfg = {}
+    cfg = _desk()
     skip = set(x.upper() for x in cfg.get("skip", []))
     ports = [p for p in serial.tools.list_ports.comports()
              if p.vid in BOARD_VIDS and p.device.upper() not in skip and (p.serial_number or "").upper() not in skip]
@@ -246,7 +258,9 @@ class SerialSession(Session):
     def _read(self):
         while self.alive:
             try:
-                data = self.s.read(4096)
+                # What is there, or the first byte to come: read(4096) waits out its
+                # 50 ms for a full buffer, and every row of an upload paid that.
+                data = self.s.read(max(1, getattr(self.s, "in_waiting", 0)))
             except Exception:
                 self.alive = False
                 self.q.put(None)
@@ -283,8 +297,8 @@ class SerialLink:
             ports = board_ports()
             if not ports:
                 raise BoardError("no LakeShark board on USB (or name it: --port COMx)")
-            if len(ports) > 1 and not ports[0].serial_number:
-                raise BoardError("several boards: name one with --port (%s)" % ", ".join(p.device for p in ports))
+            if len(ports) > 1 and (not ports[0].serial_number or ports[0].serial_number != _desk().get("board")):   # never a guess: an install goes to it
+                raise BoardError("%d boards on USB: name one with --port (%s)" % (len(ports), ", ".join(p.device for p in ports)))
             port = ports[0].device
         self.port = port
 
@@ -438,5 +452,10 @@ def remove(lk, app_id, data=False):
 
 
 def open_on_board(lk, app_id):
-    """Open the app in a desk window (the Nano's LakeShark Desktop)."""
-    return lk.rpc(["desk open " + app_id], r"^desk: ", timeout=3)
+    """Open the app: in a desk window on the Nano's LakeShark Desktop, else on the board's screen."""
+    lines = lk.rpc(["desk open " + app_id], r"^desk: |^Unrecognized command", timeout=3)
+    if lines and lines[-1].startswith("Unrecognized"):
+        lines = lk.rpc(["tui open " + app_id], r"^tui: ", timeout=3)
+    if not re.search(r"opened|^desk: ", lines[-1] if lines else ""):
+        raise BoardError(lines[-1] if lines else "the board did not answer")
+    return lines

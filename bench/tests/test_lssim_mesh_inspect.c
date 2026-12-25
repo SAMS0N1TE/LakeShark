@@ -3,6 +3,7 @@
    The simulator's mesh stub prints every send and save on stderr as
    "mesh-stub ...", so a case can see what a tap would have put on the air. */
 #include "ls_test.h"
+#include "lssim_drawn.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,18 +67,27 @@ LS_CASE(inspect_refuses_when_disarmed)
     LS_CHECK(said("NOT PERMITTED"));
     LS_CHECK(said("mesh-stub inspect trace A41F09D7C2B8E350 5"));
 }
-LS_CASE(portrait_touch_enters_inspector_and_probes)
+/* Taps INSPECT where the node's page draws it, on each row of the key, and
+   TRACE where the inspector draws that. */
+static void inspect_by_touch(const char *way)
 {
-    run("-x ~2,@right,@enter,20:62,@mic,8:61,~8 -o bench/build/inspect-ui.bmp", NULL);
+    char opts[200];
+    int c = 0, r = 0, tc = 0, tr = 0;
+    snprintf(opts, sizeof(opts), "%s-x ~2,@right,@enter -o bench/build/inspect-ui.bmp", way);
+    run(opts, NULL);
+    LS_CHECK(drawn_at(s_out, "INSPECT", &c, &r));
+    for (int dy = -1; dy <= 1; dy++) {
+        snprintf(opts, sizeof(opts), "%s-x ~2,@right,@enter,%d:%d -o bench/build/inspect-ui.bmp", way, c, r + dy);
+        run(opts, NULL);
+        LS_CHECK_MSG(drawn_at(s_out, "TRACE", &tc, &tr), "INSPECT is drawn at %d:%d; a tap %d off its middle row missed it", c, r, dy);
+    }
+    snprintf(opts, sizeof(opts), "%s-x ~2,@right,@enter,%d:%d,@mic,%d:%d,~8 -o bench/build/inspect-ui.bmp", way, c, r, tc, tr);
+    run(opts, NULL);
     LS_CHECK(said("WAITING"));
     LS_CHECK(said("mesh-stub inspect trace A41F09D7C2B8E350 1"));
 }
-LS_CASE(landscape_touch_enters_inspector_and_probes)
-{
-    run("-l -x ~2,@right,@enter,80:26,@mic,18:26,~8 -o bench/build/inspect-ui.bmp", NULL);
-    LS_CHECK(said("WAITING"));
-    LS_CHECK(said("mesh-stub inspect trace A41F09D7C2B8E350 1"));
-}
+LS_CASE(portrait_touch_enters_inspector_and_probes) { inspect_by_touch(""); }
+LS_CASE(landscape_touch_enters_inspector_and_probes) { inspect_by_touch("-l "); }
 LS_CASE(inspector_rejects_a_second_probe)
 {
     run("-x ~2,@right,@enter,+i,@mic,+pp -o bench/build/inspect-ui.bmp", NULL);
@@ -130,13 +140,13 @@ LS_CASE(login_defaults_to_a_blank_guest_password)
 LS_CASE(inspector_header_shows_the_advertised_name_then_the_key)
 {
     run("-x ~2,@right,@enter,+i -o bench/build/inspect-ui.bmp", NULL);
-    LS_CHECK(said("NORTHFIELD  READY"));
+    LS_CHECK(said("NORTH  READY"));
     LS_CHECK(said("A41F09D7C2B8E350  repeater"));
 }
 LS_CASE(landscape_inspector_header_and_buttons)
 {
     run("-l -x ~2,@right,@enter,+i -o bench/build/inspect-ui.bmp", NULL);
-    LS_CHECK(said("NORTHFIELD  READY"));
+    LS_CHECK(said("NORTH  READY"));
     LS_CHECK(said("LOGIN guest"));
 }
 LS_CASE(options_offer_login_password_and_answering)

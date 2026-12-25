@@ -16,14 +16,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LAT0 43.4445
-#define LON0 -71.6473
+static double origin_lat = 40.9047, origin_lon = -73.7567;
 #define SPEED 13.0                  /* m/s */
 #define T_END_MS 1500000u           /* the frozen instant of the picture */
 #define SEED_MS 300000u
 #define N_AP 520
 #define N_BLE 160
-#define N_CELL 5
+#define N_CELL 6
 
 typedef struct { double e, n; } pt_t;
 static const pt_t ROUTE[] = {
@@ -33,9 +32,12 @@ static const pt_t ROUTE[] = {
 #define NR ((int)(sizeof(ROUTE) / sizeof(ROUTE[0])))
 
 typedef struct { double e, n; uint8_t mac[6], auth, ch; char name[33]; } thing_t;
-static thing_t AP[N_AP], BLE[N_BLE], CELL[N_CELL];
+/* The towers: some the receiver read the broadcast of, some only the sync of. */
+typedef struct { double e, n; uint32_t khz; wd_cell_t w; } mast_t;
+static thing_t AP[N_AP], BLE[N_BLE];
+static mast_t CELL[N_CELL];
 static bool s_built, s_src[WD_KINDS];
-static uint32_t s_t0, s_last_ble, s_last_cell, s_last_rid;
+static uint32_t s_t0, s_last_ble, s_last_rid;
 static double s_len;
 
 static uint32_t rnd(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
@@ -98,13 +100,17 @@ static void build(void)
         for (int k = 0; k < 6; k++) t->mac[k] = (uint8_t)rnd(&s);
         snprintf(t->name, sizeof(t->name), BTN[rnd(&s) % 12], (unsigned)(rnd(&s) % 900 + 100));
     }
+    static const struct { uint32_t khz, earfcn; uint16_t pci, mcc, mnc, tac; uint8_t digits; uint32_t cell; const char *op; } C[N_CELL] = {
+        { 740000, 5120, 95, 310, 410, 4121, 3, 104204801, "AT&T" }, { 751000, 5230, 140, 311, 480, 24680, 3, 104208386, "Verizon" },
+        { 763000, 5330, 266, 0, 0, 0, 0, 0, "" }, { 732500, 5045, 207, 0, 0, 0, 0, 0, "" },
+        { 886500, 2575, 212, 0, 0, 0, 0, 0, "" }, { 740000, 5120, 235, 310, 410, 4121, 3, 104204802, "AT&T" },
+    };
     for (int i = 0; i < N_CELL; i++) {
-        thing_t *t = &CELL[i];
-        t->e = -400 + i * 450.0; t->n = (i & 1) ? 500 : -700;
-        memset(t->mac, 0, 6);
-        const unsigned earfcn = i < 3 ? 5230 : 2175, pci = 100 + 37u * (unsigned)i;
-        t->mac[2] = (uint8_t)(earfcn >> 8); t->mac[3] = (uint8_t)earfcn; t->mac[4] = (uint8_t)(pci >> 8); t->mac[5] = (uint8_t)pci;
-        snprintf(t->name, sizeof(t->name), "LTE %u PCI %u", earfcn, pci);
+        CELL[i].e = -400 + i * 450.0; CELL[i].n = (i & 1) ? 500 : -700;
+        CELL[i].khz = C[i].khz;
+        CELL[i].w = (wd_cell_t){ .hz = C[i].khz * 1000, .earfcn = C[i].earfcn, .cell_id = C[i].cell, .pci = C[i].pci,
+                                 .tac = C[i].tac, .mcc = C[i].mcc, .mnc = C[i].mnc, .mnc_digits = C[i].digits };
+        snprintf(CELL[i].w.op, sizeof(CELL[i].w.op), "%s", C[i].op);
     }
 }
 
@@ -123,7 +129,12 @@ static int level(double d, double n_exp, uint32_t salt)
 void wd_feed_start(const bool src[WD_KINDS], int pace) { (void)pace; build(); memcpy(s_src, src, sizeof(s_src)); wd_radio_start(src); }
 void wd_feed_stop(void) { wd_radio_stop(); }
 void wd_feed_pace(int pace) { (void)pace; }
-bool wd_feed_has(int kind) { return kind >= 0 && kind < WD_KINDS; }
+/* LSSIM_WD_HAS: a board without any radio (none), or with Bluetooth alone (ble) */
+bool wd_feed_has(int kind)
+{
+    const char *has = getenv("LSSIM_WD_HAS");
+    return has ? !strcmp(has, "ble") && (kind == WD_BLE || kind == WD_DRONE) : kind >= 0 && kind < WD_KINDS;
+}
 
 bool wd_feed_fix(wd_fix_t *f, uint32_t now)
 {
@@ -132,8 +143,8 @@ bool wd_feed_fix(wd_fix_t *f, uint32_t now)
     car(now, &e, &n, &course);
     const char *g = getenv("LSSIM_GPS");
     f->fix = !(g && strcmp(g, "fix"));
-    f->lat = LAT0 + n / 111194.9266;
-    f->lon = LON0 + e / (111194.9266 * cos(LAT0 * M_PI / 180));
+    f->lat = origin_lat + n / 111194.9266;
+    f->lon = origin_lon + e / (111194.9266 * cos(origin_lat * M_PI / 180));
     f->alt_m = 95; f->hdop = 0.9f; f->sats = 9;
     /* LSSIM_GPS=garage: the last minute's fixes are weak (HDOP 9), so the
        position comes from the atlas's access points (wd_atlas_locate) */
@@ -225,6 +236,7 @@ static void rbuild(void)
     }
 }
 
+static int s_cell_at;            /* the mast the search is on */
 static bool sdr_present(void) { const char *v = getenv("LSSIM_SDR"); return !(v && !strcmp(v, "none")); }
 
 void wd_rport_probe(int r, wd_rport_t *o)
@@ -240,7 +252,8 @@ void wd_rport_probe(int r, wd_rport_t *o)
     }
     o->present = sdr_present();
     snprintf(o->name, sizeof(o->name), "RTL-SDR");
-    o->can = 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM | 1 << WD_JOB_AIR;
+    o->can = 1 << WD_JOB_TPMS | 1 << WD_JOB_ISM | 1 << WD_JOB_AIR | 1 << WD_JOB_CELL;
+    if (s_rjob[r] == WD_JOB_CELL) o->freq_khz = CELL[s_cell_at].khz;
 }
 
 bool wd_rport_run(int r, int job, int region, char *why, size_t n)
@@ -264,8 +277,8 @@ static bool sent(uint32_t a, uint32_t b, uint32_t every, uint32_t phase)
 
 static void local_ll(double e, double n, double *lat, double *lon)
 {
-    *lat = LAT0 + n / 111194.9266;
-    *lon = LON0 + e / (111194.9266 * cos(LAT0 * M_PI / 180));
+    *lat = origin_lat + n / 111194.9266;
+    *lon = origin_lon + e / (111194.9266 * cos(origin_lat * M_PI / 180));
 }
 
 int wd_rport_poll(int r, wd_obs_t *out, int cap, uint32_t now)
@@ -318,6 +331,13 @@ int wd_rport_poll(int r, wd_obs_t *out, int cap, uint32_t now)
             w.lat = (float)lat; w.lon = (float)lon;
             wd_radio_obs_air(&out[k++], &w, radio);
         }
+    } else if (job == WD_JOB_CELL) {
+        if (now / 4000 == a / 4000) return 0;                  /* a channel every four seconds */
+        s_cell_at = (s_cell_at + 1) % N_CELL;
+        const mast_t *t = &CELL[s_cell_at];
+        wd_cell_t w = t->w;
+        w.dbm = (float)level(hypot(t->e - e, t->n - n), 2.2, (uint32_t)s_cell_at);
+        if (w.dbm > -100) wd_radio_obs_cell(&out[k++], &w, radio);
     } else if (job == WD_JOB_MESH) {
         for (int i = 0; i < N_NODE && k < cap; i++) {
             if (!sent(a, now, NODE[i].every, NODE[i].phase)) continue;
@@ -376,13 +396,6 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
             if (r > -94) emit(out, cap, &k, WD_BLE, &BLE[i], r, now);
         }
     }
-    if (s_src[WD_CELL] && now - s_last_cell >= 3000) {
-        s_last_cell = now;
-        for (int i = 0; i < N_CELL; i++) {
-            const int r = level(hypot(CELL[i].e - e, CELL[i].n - n), 2.2, (uint32_t)i);
-            if (r > -100) emit(out, cap, &k, WD_CELL, &CELL[i], r, now);
-        }
-    }
     if (s_src[WD_DRONE] && now - s_last_rid >= 1000 && k < cap) {
         s_last_rid = now;
         const double de = 1000 - e, dn = 150 - n, d = hypot(de, dn);
@@ -390,11 +403,11 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
             static const thing_t uas = { 1000, 150, { 0x60, 0x60, 0x1f, 0x22, 0x33, 0x44 }, 0, 0, "1581F5FJD239C00DW22E" };
             emit(out, cap, &k, WD_DRONE, &uas, level(d, 2.4, now / 1000), now);
             out[k - 1].own_pos = true;
-            out[k - 1].lat = LAT0 + 150 / 111194.9266;
-            out[k - 1].lon = LON0 + 1000 / (111194.9266 * cos(LAT0 * M_PI / 180));
+            out[k - 1].lat = origin_lat + 150 / 111194.9266;
+            out[k - 1].lon = origin_lon + 1000 / (111194.9266 * cos(origin_lat * M_PI / 180));
         }
     }
-    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA]) && k < cap) k += wd_radio_poll(out + k, cap - k, now);
+    if ((s_src[WD_RF] || s_src[WD_AIR] || s_src[WD_LORA] || s_src[WD_CELL]) && k < cap) k += wd_radio_poll(out + k, cap - k, now);
     {
         /* HUNT's targets along the road (lssim_wd_hunt_seed.c) */
         extern int lssim_wd_hunt_obs(wd_obs_t *out, int cap, uint32_t now, double e, double n);
@@ -418,10 +431,12 @@ int wd_feed_poll(wd_obs_t *out, int cap, uint32_t now, unsigned *scans)
 bool wd_feed_spawn(void) { return false; }
 bool wd_feed_worker_alive(void) { return false; }
 bool wd_feed_run(void (*job)(void)) { (void)job; return false; }
+bool wd_try_lock(void) { return true; }
 void wd_lock(void) { }
 void wd_unlock(void) { }
 void *wd_feed_alloc(size_t bytes) { return calloc(1, bytes); }
 void wd_feed_free(void *p) { free(p); }
+void wd_feed_end(void) {}
 bool wd_feed_card(void) { return true; }
 const char *wd_feed_dir(void)
 {
@@ -437,18 +452,28 @@ bool wd_feed_hub(char *out, size_t cap, bool *busy) { snprintf(out, cap, "no hub
 /* Five minutes of driving before the first frame. */
 void lssim_wardrive_seed(void)
 {
+    if (getenv("LSSIM_NYC")) {
+        origin_lat = 40.7549;
+        origin_lon = -73.9840;
+    }
     const char *m = getenv("LSSIM_WD");
     ls_shim_time_set((int64_t)T_END_MS * 1000);
     if (m && !strcmp(m, "idle")) return;
     build();
     s_t0 = T_END_MS - SEED_MS;
-    s_last_ble = s_last_cell = s_last_rid = s_t0 - 5000;
+    s_last_ble = s_last_rid = s_t0 - 5000;
     const bool src[WD_KINDS] = { true, true, true, true, true, true, true };
     wd_lock();
     wd_begin(s_t0, src, false);
     wd_unlock();
     wd_feed_start(src, WD_PACE_NORMAL);
-    for (uint32_t t = s_t0; t <= T_END_MS; t += 250) wd_step(t);
+    /* LSSIM_WD_CELL=1: the SDR put on the towers for the last minute. */
+    const bool cells = getenv("LSSIM_WD_CELL") != NULL;
+    for (uint32_t t = s_t0; t <= T_END_MS; t += 250) {
+        if (cells && t == T_END_MS - 80000) wd_radio_pin(WD_RJ_SDR, WD_JOB_CELL);
+        if (cells && t == T_END_MS - 78000) wd_radio_pin(WD_RJ_SDR, -1);
+        wd_step(t);
+    }
     /* LSSIM_WD=stopped: the drive over, its files written. */
     if (m && !strcmp(m, "stopped")) {
         wd_lock(); wd_end(T_END_MS); wd_request(WD_REQ_EXPORT); wd_unlock();

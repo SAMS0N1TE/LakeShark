@@ -1,0 +1,62 @@
+LSCAN1
+# LakeShark conventional scan list - an example route
+#
+# The places and the local channels are made up; NOAA, marine, VCALL10 and the
+# amateur calling frequencies are the nationwide ones. Copy the file, put your
+# own channels in, and load it from the SD card:
+#
+#     ch load /sdcard/scanlist_route.lscan
+#
+# 'ch load' REPLACES the whole channel list and stops the scanner.
+#
+# name|freq_hz|MODE|zone|latitude|longitude|radius_km|priority
+#
+# MODE is P25 or NFM. Every field must be present; '#' starts a comment line.
+# Coordinates and radius count only with LOCATION on in the SCAN app: a channel
+# is then skipped unless the GPS fix is inside its circle.
+# Priority channels are checked between every other channel, so keep them few.
+
+# --- Zone 0: the whole northern half ---------------------------------------
+STATE WIDE|155010000|P25|0|39.7675|-98.8936|150|1
+STATE FIRE|154010000|NFM|0|39.7675|-98.8936|150|0
+MEDICAL 1|155025000|NFM|0|39.7675|-98.8936|150|0
+MEDICAL 2|155040000|NFM|0|39.7675|-98.8936|150|0
+
+# --- Zone 1: where the route starts ----------------------------------------
+NORTH LOCAL|155000000|P25|1|40.0000|-99.0000|25|1
+LAKE DISPATCH|154025000|NFM|1|40.0873|-98.8299|60|1
+LAKE SECOND|154040000|NFM|1|40.0873|-98.8299|60|0
+FOREST PATROL|155055000|P25|1|40.4194|-98.6384|80|0
+
+# --- Zone 2: the second town -----------------------------------------------
+MILL PATROL|155070000|P25|2|39.7675|-98.8936|80|1
+MILL WEST|155085000|P25|2|39.7675|-98.8936|60|0
+MILL EAST|155100000|P25|2|39.7675|-98.8936|60|0
+MILL LOCAL|155115000|P25|2|39.7675|-98.8936|30|0
+MILL FIRE|154055000|NFM|2|39.7675|-98.8936|60|0
+
+# --- Zone 3: the towns with a trunked system have little left here ---------
+QUARRY PATROL|155130000|P25|3|39.5054|-98.8731|60|1
+
+# --- Zone 4: wide circles over the middle of the route ---------------------
+WIDE NORTH|460010000|P25|4|39.0594|-98.4780|80|0
+WIDE EAST|460035000|P25|4|38.4594|-98.3823|80|0
+WIDE SOUTH|460060000|P25|4|38.5594|-98.5725|80|0
+COAST LOCAL|460085000|P25|4|38.5178|-98.0662|50|0
+
+# --- Zone 5: where the route ends ------------------------------------------
+BEACH FIRE 1|855262500|NFM|5|38.2597|-97.7165|50|0
+BEACH FIRE 2|855287500|NFM|5|38.2597|-97.7165|50|0
+CANAL CONTROL|156650000|NFM|5|38.3034|-98.0171|40|0
+
+# --- Zone 6: weather and marine --------------------------------------------
+NOAA NORTH|162400000|NFM|6|39.7675|-98.8936|120|0
+NOAA MIDDLE|162525000|NFM|6|39.5550|-98.8150|80|0
+NOAA SOUTH|162550000|NFM|6|38.2114|-97.6993|100|0
+MARINE 16|156800000|NFM|6|38.2214|-97.5928|60|1
+MARINE 22A|157100000|NFM|6|38.2214|-97.5928|60|0
+
+# --- Zone 7: nationwide calling frequencies --------------------------------
+VCALL10|155752500|NFM|7|39.1094|-98.2976|130|0
+2M CALL|146520000|NFM|7|39.1094|-98.2976|130|0
+70CM CALL|446000000|NFM|7|39.1094|-98.2976|130|0

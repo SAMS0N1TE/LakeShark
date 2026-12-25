@@ -142,6 +142,7 @@ ls_btn_t ls_opt_button(const ls_opt_ctx_t *ctx);
    context with nothing to set. ESC or BACK in a list opened from a MENU row
    comes back to that row; at the top they close. */
 void ls_opt_open(const ls_opt_ctx_t *ctx);
+void ls_opt_forget(void);   /* closed: lets go of the last owner's lists */
 /* Return from a root opened by another picker. */
 void ls_opt_back(void (*on_back)(void));
 

@@ -1,9 +1,12 @@
+#include "ls_task_reap.h"
 #include "display_ctl.h"
+#include "ls_board_hw.h"
 #include "tui/ls_lap_capture.h"
 #include "tui/ls_sweep_app.h"
 #include "tui/ls_rid.h"
 #include "tui/ls_ble_heard.h"
 #include "tui/ls_ble_ad.h"
+#include "tui/ls_rt_hook.h"
 #include "ble_link.h"
 #include "tui/ls_lap_net_audio.h"
 #include "ble_hid.h"
@@ -91,6 +94,9 @@ void __wrap_ble_gap_rx_adv_report(struct ble_gap_disc_desc *desc)
 static const char *TAG = "ble_link";
 static EXT_RAM_BSS_ATTR ble_link_observer_t s_adverts;
 static TaskHandle_t s_advert_task;
+static portMUX_TYPE s_start_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_starting;
+static bool observing(void);
 
 /* Duplicate filtering is disabled: observers need repeated payloads. */
 void ls_sweep_transport_stats(ls_sweep_transport_stats_t *out)
@@ -138,16 +144,24 @@ static void heard_advert(const ble_link_advert_t *a, void *ctx)
     ls_ble_heard_note(a->addr, (const char *)name, name_len, a->rssi, a->seen_us);
     ls_ble_heard_note_ad(a->addr, a->data, a->len);
     ls_ble_heard_note_type(a->addr, a->addr_type);
+    if (ls_rt_hook.advert) ls_rt_hook.advert(a->addr, a->addr_type, a->rssi, a->data, a->len, a->seen_us);
 }
+
+static void start_scan(void);
+static bool worker_ends(TaskHandle_t *self, bool head, int64_t *off_since);
 
 static void advert_task(void *arg)
 {
     (void)arg;
-    for (;;) {
+    int64_t off_since = 0;
+    for (unsigned turn = 0; !worker_ends(&s_advert_task, false, &off_since); turn++) {
         ble_link_observer_dispatch(&s_adverts, BLE_LINK_AD_DEPTH);
         ble_hid_console_pump();
+        /* Discovery that stopped or did not start: with a head ble_tel sees to it. */
+        if (turn % 10 == 0 && observing()) start_scan();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+    ls_task_retire_self();
 }
 
 static bool advert_worker_start(void)
@@ -160,9 +174,7 @@ static bool advert_worker_start(void)
     /* Dispatch only: SWEEP/RID/SEEN update RAM/queues; HID pump prints.
      * Nothing here touches FAT, flash or NVS (the Wi-Fi/BLE survey that
      * wrote SD from this task moved to the WIFI SURVEY app). Keep 4096 B;
-     * re-audit before adding a callback that does storage.
-     * Permanent worker; any future deletion must be from another task
-     * using vTaskDeleteWithCaps(s_advert_task). */
+     * re-audit before adding a callback that does storage. */
     const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 #else
     const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -293,6 +305,7 @@ static bool s_passive;
 static bool s_sdk_peripheral;
 static volatile bool s_disconnect_requested, s_cancel_connect_requested;
 static bool     s_stack_up     = false;
+static bool observing(void) { return s_run && s_passive; }
 
 /* Frame reassembly lives in ble_link_core so the bench can drive it. */
 static ble_link_rx_t s_rx = { .pos = 0, .lines = 0, .drops = 0 };
@@ -495,8 +508,9 @@ static void cmd_task(void *arg)
     (void)arg;
     ble_cmd_t cmd;
     char      reply[REPLY_MAX];
+    int64_t   off_since = 0;
 
-    for (;;) {
+    while (!worker_ends(&s_cmd_task, true, &off_since)) {
         if (xQueueReceive(s_cmd_q, &cmd, pdMS_TO_TICKS(200)) != pdTRUE) continue;
         if (!s_run) continue;
 
@@ -504,13 +518,15 @@ static void cmd_task(void *arg)
         flipper_link_inject(cmd.line, reply, sizeof(reply));
         if (reply[0]) ble_write(reply, (int)strlen(reply));
     }
+    ls_task_retire_self();
 }
 
 static void tel_task(void *arg)
 {
     (void)arg;
     char tel[TEL_MAX];
-    for (;;) {
+    int64_t off_since = 0;
+    while (!worker_ends(&s_tel_task, true, &off_since)) {
         if (!s_run) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
 
         start_scan(); /* Idempotent recovery if discovery stopped or start failed. */
@@ -535,6 +551,7 @@ static void tel_task(void *arg)
         if (scn > 0) ble_write(scanline, scn);
         vTaskDelay(pdMS_TO_TICKS(1000 / hz));
     }
+    ls_task_retire_self();
 }
 
 /**/ /**/
@@ -1401,10 +1418,12 @@ static void host_task(void *param)
 }
 
 /**/
+/* The workers for a head: its commands and what is sent to it. Observers only
+   listen, and do with ble_adverts alone. */
 static bool workers_start(void)
 {
-    if (!s_cmd_q) {
-        s_cmd_q = xQueueCreate(CMD_Q_DEPTH, sizeof(ble_cmd_t));
+    if (!s_cmd_q) {     /* only tasks use it, none with the cache off */
+        s_cmd_q = xQueueCreateWithCaps(CMD_Q_DEPTH, sizeof(ble_cmd_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (!s_cmd_q) {
             ESP_LOGE(TAG, "command queue alloc failed");
             return false;
@@ -1427,8 +1446,7 @@ static bool workers_start(void)
 #if CONFIG_LS_RAM_BUDGET
     /* tel_task only posts scan events to nimble_host, reads snapshots and
      * sends GATT data. It never dispatches commands or writes flash/NVS.
-     * Keep the full float-formatting budget. It lives forever; if shutdown
-     * is added, another task must call vTaskDeleteWithCaps(s_tel_task). */
+     * Keep the full float-formatting budget. */
     const uint32_t tel_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 #else
     const uint32_t tel_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -1461,7 +1479,7 @@ static esp_err_t link_start(void)
         s_rescan_at_us = 0;
         s_backoff_ms   = BLE_LINK_RECONNECT_BACKOFF_MS;
 
-        if (!workers_start()) {
+        if (!s_passive && !workers_start()) {
             s_run = false;
             s_state = BLE_LINK_OFF;
             return ESP_ERR_NO_MEM;
@@ -1554,7 +1572,7 @@ static esp_err_t link_start(void)
         return ESP_ERR_NO_MEM;
     }
 
-    if (!workers_start()) {
+    if (!s_passive && !workers_start()) {
         s_run = false;
         s_state = BLE_LINK_OFF;
         start_scan();
@@ -1563,8 +1581,28 @@ static esp_err_t link_start(void)
     return ESP_OK;
 }
 
-static portMUX_TYPE s_start_mux = portMUX_INITIALIZER_UNLOCKED;
-static bool s_starting, s_primary, s_sweep_observer, s_rid_observer, s_find_observer, s_hid_observer, s_sdk_observer;
+static bool s_primary, s_sweep_observer, s_rid_observer, s_find_observer, s_hid_observer, s_sdk_observer;
+
+/* Bluetooth off, or no head any more: five seconds later a worker ends and
+   gives its internal stack back (6, 4.6 and 4 KB). The next start makes it
+   again. NimBLE's own host stays: its stack is a fixed 5 KB reservation, its
+   pools are in PSRAM, and a deinit and second init of it on this link does not
+   come back reliably. */
+#define WORKER_LINGER_US 5000000
+static bool worker_ends(TaskHandle_t *self, bool head, int64_t *off_since)
+{
+    if (s_run && !(head && s_passive)) { *off_since = 0; return false; }
+    const int64_t now = esp_timer_get_time();
+    if (!*off_since) *off_since = now;
+    if (now - *off_since < WORKER_LINGER_US) return false;
+    /* A start sets s_starting, or s_run and s_passive, under this lock before
+       it looks whether the worker is there. */
+    portENTER_CRITICAL(&s_start_mux);
+    const bool over = !s_starting && !(s_run && !(head && s_passive));
+    if (over) *self = NULL;
+    portEXIT_CRITICAL(&s_start_mux);
+    return over;
+}
 
 static void stop_mode(unsigned observer)
 {
@@ -1794,6 +1832,7 @@ bool ble_link_is_connected(void)
 
 static esp_err_t start_mode(bool passive, unsigned observer)
 {
+    if (!ls_board_hw_c6_fitted()) return ESP_ERR_NOT_SUPPORTED;
     portENTER_CRITICAL(&s_start_mux);
     bool busy = __atomic_load_n(&s_c6_inhibit, __ATOMIC_ACQUIRE) ||
                 s_starting || (observer != 6 && s_sdk_peripheral) ||
@@ -1812,7 +1851,13 @@ static esp_err_t start_mode(bool passive, unsigned observer)
     portEXIT_CRITICAL(&s_start_mux);
     if (busy) return ESP_ERR_INVALID_STATE;
     if (warm) {
-        if (!observer && !passive) ble_link_rescan();
+        if (!observer && !passive) {
+            if (!workers_start()) {     /* observers ran without them */
+                stop_mode(0);
+                return ESP_ERR_NO_MEM;
+            }
+            ble_link_rescan();
+        }
         else start_scan();
         return ESP_OK;
     }

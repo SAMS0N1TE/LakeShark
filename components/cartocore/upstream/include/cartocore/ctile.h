@@ -30,7 +30,13 @@ typedef struct {
     struct { uint64_t off; uint32_t x,y,len; uint8_t z,state; } memo[CC_CTILE_MEMO];
     size_t memo_hits;
 } cc_ctile_source;
-typedef struct { cc_str bytes; uint32_t count; uint8_t zmin,zmax; cc_ctile_source *source; struct cc_cellset *cellset,*directory_owner; } cc_ctile;
+/* show: scenes leave out the classes no picture draws at that zoom, whose
+   records filled the arena for nothing, and lines without a name to place
+   share theirs; 0 keeps every feature. The flag: a clip follows. */
+#define CC_SHOW_CLIPPED 128
+/* The most names a picture's caller takes: a tile keeps no more of one class. */
+#define CC_PICTURE_NAMES 64
+typedef struct { cc_str bytes; uint32_t count; uint8_t zmin,zmax,show; cc_ctile_source *source; struct cc_cellset *cellset,*directory_owner; } cc_ctile;
 /* Header and directory validated at open; blobs validated on first decode.
    At least 24 directory bytes required. Smaller buffers use paged binary search.
    Source, buffers and immutable backing file must outlive all scenes/cache entries.

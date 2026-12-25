@@ -5,8 +5,16 @@
 #include <string.h>
 static void u32(uint8_t *p,int32_t v) {for(unsigned i=0;i<4;i++) p[i]=(uint32_t)v>>(i*8);}
 void lssim_sweep_seed(void) {
+    if(getenv("LSSIM_SWEEP_READER")) {        /* a tag reader on 915.25 MHz, heard by the LoRa chip */
+        ls_sweep_start(true);
+        ls_sweep_reader_t r={.seen_us=esp_timer_get_time(),.hz=915250000,.confidence=82,.channels=31,.hopping=true};
+        ls_sweep_reader_status(ls_sweep_reader_session(),SW_READER_LISTEN,&r);
+        return;
+    }
     if(!getenv("LSSIM_SWEEP")) return;
-    ls_sweep_start(true);ls_sweep_runtime_status(true,"Simulated BLE adverts / Wi-Fi cache");
+    ls_sweep_start(true);
+    if(!strcmp(getenv("LSSIM_SWEEP"),"none")) {ls_sweep_runtime_status(false,"BLE unavailable / retrying");return;}    /* a board without Bluetooth */
+    ls_sweep_runtime_status(true,"Simulated BLE adverts / Wi-Fi cache");
     if(getenv("LSSIM_SWEEP_LIST")) ls_shim_time_set(2200000000LL);
     int64_t now=esp_timer_get_time();
     if(getenv("LSSIM_SWEEP_QUIET")) return;
@@ -35,7 +43,7 @@ void lssim_sweep_seed(void) {
         ls_sweep_settings_t settings;ls_sweep_settings_get(&settings);
         settings.enabled=31;ls_sweep_settings_set(&settings);
         static const int ages[]={0,2,5,8,11,14,17,20,23,26,29,32,36,40,44};
-        static const char *const labels[]={"Axis camera hint","Bodycam name hint","Remote ID drone","Apple Find My","Attack rule hint"};
+        static const char *const labels[]={"Axis camera hint","BODYCAM (BY NAME)","Remote ID drone","Apple Find My","Attack rule hint"};
         static const char *const vendors[]={"Axis","Unverified","RID","Apple","Unverified"};
         for(unsigned i=0;i<15;i++) {
             uint8_t address[6]={0x12,0x34,0x56,0x78,(uint8_t)(i*17),(uint8_t)(i+1)};
@@ -59,8 +67,32 @@ void lssim_sweep_seed(void) {
     mac[0]=3;uint8_t name[]={13,9,'B','o','d','y','c','a','m',' ','H','i','n','t'};ls_sweep_ble(mac,0,-56,name,sizeof(name),now);
     mac[0]=4;uint8_t ad[31]={30,0x16,0xfa,0xff,0x0d,0,2,0x12};memcpy(ad+8,"SWEEP-DEMO-RID",14);ls_sweep_ble(mac,0,-39,ad,31,now);
     memset(ad+6,0,25);ad[6]=0x12;ad[7]=0x20;ad[8]=90;ad[9]=48;
-    u32(ad+11,434500000);u32(ad+15,-716500000);ad[21]=0xc0;ad[22]=8;
+    u32(ad+11,409104740);u32(ad+15,-737593750);ad[21]=0xc0;ad[22]=8;
     for(int i=0;i<24;i++) ls_sweep_ble(mac,0,-62+i,ad,31,now);
-    memset(ad+6,0,25);ad[6]=0x42;ad[7]=1;u32(ad+8,434490000);u32(ad+12,-716490000);ls_sweep_ble(mac,0,-39,ad,31,now);
+    memset(ad+6,0,25);ad[6]=0x42;ad[7]=1;u32(ad+8,409094330);u32(ad+12,-737583750);ls_sweep_ble(mac,0,-39,ad,31,now);
     if(getenv("LSSIM_SWEEP_FLOOD")) for(unsigned i=0;i<40;i++) {mac[0]=i;mac[1]=0xee;ls_sweep_ble(mac,1,-50,apple,31,now);}
+}
+/* LSSIM_SWEEP_ROOM=<seconds>: made-up devices heard every second, outside a room for that long and then inside it, for
+   ROOM CHECK. The camera and the bodycam are in the room, the tag is in the pocket, the drone and one camera are not,
+   the second tag stands by the door. */
+void lssim_sweep_room(void) {
+    static int64_t last,from;
+    const char *e=getenv("LSSIM_SWEEP_ROOM");const int64_t now=esp_timer_get_time();
+    if(getenv("LSSIM_SWEEP_QUIET") && !strcmp(getenv("LSSIM_SWEEP_QUIET"),"heard")) {   /* somebody's earphones, nobody we know */
+        static const uint8_t ad[]={2,1,6,3,0xff,0x34,0x12};const uint8_t who[6]={9,9,9,9,9,9};
+        ls_sweep_ble(who,1,-70,ad,sizeof(ad),now);
+    }
+    if(!e || (last && now-last<1000000)) return;
+    if(!from) {from=now;ls_sweep_start(true);ls_sweep_runtime_status(true,"Simulated room");}
+    last=now;
+    const bool in=now-from>=atoll(e)*1000000;const unsigned n=(unsigned)((now-from)/1000000);
+    static const struct {uint8_t cat;const char *label;int8_t out,in;} D[]={
+        {SW_CAMERA,"Wi-Fi camera",-81,-52},{SW_BODYCAM,"BODYCAM (BY NAME)",-88,-63},{SW_TRACKER,"AirTag",-49,-48},
+        {SW_TRACKER,"Tile",-70,-65},{SW_CAMERA,"Doorbell",-61,-78},{SW_DRONE,"Remote ID drone",-83,-128}};
+    for(unsigned i=0;i<sizeof(D)/sizeof(D[0]);i++) {
+        if((in?D[i].in:D[i].out)<-120 || (n*5+i*3)%7==0) continue;
+        uint8_t mac[6]={0x21,0x43,0x65,0x10,0,(uint8_t)(i+1)};
+        ls_sweep_match_t m={.category=D[i].cat};strncpy(m.label,D[i].label,sizeof(m.label)-1);
+        ls_sweep_observe(mac,0,0,(in?D[i].in:D[i].out)+(int)((n*2654435761u+i*40503u)>>28)%9-4,&m,now);
+    }
 }

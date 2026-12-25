@@ -26,7 +26,9 @@ for filename in ('ls_cartocore.c','tui_core.c'):
 # External leaves are deliberately closed: adding a dependency requires review.
 # ls_map_trace (ls_map.c, 'carto trace'): an atomic index and four stores into a
 # static ring; no I/O, no allocation, a few bytes of stack.
-leaves={'memcpy','strlen','strcpy','strcmp','heap_caps_free','_assert','ls_map_trace'}
+# ls_map_buffers_short (ls_map.c): returns one atomic flag.
+leaves={'memcpy','strlen','strcpy','strcmp','heap_caps_free','_assert','ls_map_trace',
+        'ls_map_buffers_short'}
 seen=set();pending=list(roots)
 while pending:
     name=pending.pop()

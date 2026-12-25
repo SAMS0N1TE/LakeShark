@@ -46,8 +46,8 @@ LS_CASE(location_manual_entry_is_strict)
 LS_CASE(location_pair_accepts_signed_coordinates_and_rejects_partial_input)
 {
     double lat=12,lon=34;
-    LS_CHECK(location_parse_pair(" 43.4445, -71.6473 ",&lat,&lon));
-    LS_CHECK(fabs(lat-43.4445)<1e-8 && fabs(lon+71.6473)<1e-8);
+    LS_CHECK(location_parse_pair(" 28.5400, -81.3800 ",&lat,&lon));
+    LS_CHECK(fabs(lat-28.5400)<1e-8 && fabs(lon+81.3800)<1e-8);
     const char *bad[]={"",",","43","43,","43,-71x","43,-71,2","nan,0","91,0","1 2,3"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
         lat=12;lon=34;

@@ -87,6 +87,10 @@ size_t ls_wf_source_format_status(char *buf, size_t n, uint32_t stops, uint32_t 
 /* The same with this boot's counters and idle reason. */
 size_t ls_wf_source_status(char *buf, size_t n);
 
+/* The LORA source here is the Meshnology W16 on the USB port, by its own
+   survey (w16_spec.h): a board with no LoRa radio of its own. */
+bool ls_wf_source_w16(void);
+
 /* Name of the source actually feeding right now, which under AUTO is not
    necessarily the one that was selected. "none" when nothing is. */
 const char *ls_wf_source_name(void);

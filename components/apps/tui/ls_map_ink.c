@@ -9,17 +9,35 @@
 
 #include "ls_tui.h"
 
-#define INK_COLS 160
-#define INK_ROWS 100
-
-/* PSRAM: four bytes a cell for the largest map pane, touched only by the
-   UI task's draw. */
-EXT_RAM_BSS_ATTR static uint8_t s_bits[INK_COLS * INK_ROWS];
-EXT_RAM_BSS_ATTR static uint8_t s_attr[INK_COLS * INK_ROWS];
-EXT_RAM_BSS_ATTR static uint8_t s_prio[INK_COLS * INK_ROWS];
-EXT_RAM_BSS_ATTR static uint8_t s_used[INK_COLS * INK_ROWS]; /* a dot that is not a pulse */
+/* The old underlay backup and byte-per-cell occupancy planes paid for
+   this canvas. Rasterize each stroke and notify the remote observer once,
+   independent of strip boundaries. Flush only the active part of each row. */
+#define INK_CELLS (LS_INK_COLS * LS_INK_ROWS)
+/* All ink producers use ranks 1..9. Pack adjacent ranks on the smaller
+   boards and exercise the same layout in lssim. The Wi-Fi 6 desk has
+   room for a byte per cell in its hot compositor path. As for s_attr,
+   a priority is read only if that cell has ink in the current frame. */
+#if CONFIG_LS_BOARD_P4_WIFI6
+EXT_RAM_BSS_ATTR static uint8_t s_bits[INK_CELLS], s_attr[INK_CELLS], s_prio[INK_CELLS];
+#define ink_rank(i) s_prio[i]
+#define set_rank(i, value) (s_prio[i] = (value))
+#else
+EXT_RAM_BSS_ATTR static uint8_t s_bits[INK_CELLS], s_attr[INK_CELLS], s_prio[(INK_CELLS+1)/2];
+static inline uint8_t ink_rank(int i)
+{
+    return (s_prio[i>>1] >> ((i&1)*4)) & 15;
+}
+static inline void set_rank(int i, uint8_t value)
+{
+    unsigned shift=(i&1)*4;
+    uint8_t *pair=&s_prio[i>>1];
+    *pair=(*pair & ~(15u<<shift)) | ((value>15?15u:value)<<shift);
+}
+#endif
+EXT_RAM_BSS_ATTR static uint8_t s_used[LS_INK_MASK], s_reserved[LS_INK_MASK];
+EXT_RAM_BSS_ATTR static uint16_t first[LS_INK_ROWS], end[LS_INK_ROWS];
 static tui_rect s_rect;
-static bool     s_on, s_pulse;
+static bool     s_on, s_pulse, s_symbols;
 /* Braille: two dots across and four down a cell instead of sextants. */
 static bool     s_braille;
 static int      s_dy = 3;
@@ -45,14 +63,18 @@ uint8_t ls_ink_tinted(uint8_t attr)
 
 bool ls_ink_begin(tui_rect cells)
 {
-    s_on = cells.w > 0 && cells.h > 0 && cells.w <= INK_COLS && cells.h <= INK_ROWS;
+    s_on = cells.w > 0 && cells.h > 0 && cells.w <= LS_INK_COLS && cells.h <= LS_INK_ROWS;
     s_rect = cells;
+    s_symbols = false;
     s_braille = false; s_dy = 3;
     if (!s_on) return false;
+    const size_t n = (size_t)cells.w * cells.h;
+    memset(s_bits, 0, n);
+    memset(s_used, 0, (n + 7) / 8);
+    memset(s_reserved, 0, (n + 7) / 8);
     for (int r = 0; r < cells.h; r++) {
-        memset(s_bits + r * INK_COLS, 0, (size_t)cells.w);
-        memset(s_prio + r * INK_COLS, 0, (size_t)cells.w);
-        memset(s_used + r * INK_COLS, 0, (size_t)cells.w);
+        first[r] = cells.w;
+        end[r] = 0;
     }
     return true;
 }
@@ -64,17 +86,30 @@ bool ls_ink_begin_braille(tui_rect cells)
     return ok;
 }
 
+void ls_ink_protect_symbols(void) { s_symbols = true; }
+
 void ls_ink_dot(int x, int y, uint8_t attr, uint8_t prio)
 {
     if (!s_on || x < 0 || y < 0 || x >= s_rect.w * 2 || y >= s_rect.h * s_dy) return;
     const int col = x / 2, row = y / s_dy;
-    const int i = row * INK_COLS + col;
+    const int i = row * s_rect.w + col;
+    if (col < first[row]) first[row] = col;
+    if (col >= end[row]) end[row] = col + 1;
+    const uint8_t old = s_bits[i] ? ink_rank(i) : 0;
+    /* Keep trails and range rings out of the winning symbol's silhouette.
+       Equal-priority dots still make one continuous stroke. */
+    if (s_symbols) {
+        if (prio < old && old >= 4) return;
+        if (prio > old && prio >= 4) s_bits[i] = 0;
+    }
     /* Unicode braille numbers its dots down the left column, then the
        right, and the bottom pair last. */
     static const uint8_t BRAILLE[4][2] = { { 0, 3 }, { 1, 4 }, { 2, 5 }, { 6, 7 } };
     s_bits[i] |= (uint8_t)(1u << (s_braille ? BRAILLE[y % 4][x % 2] : (y % 3) * 2 + (x % 2)));
-    if (!s_pulse) s_used[i] = 1;
-    if (prio >= s_prio[i]) { s_prio[i] = prio ? prio : 1; s_attr[i] = attr; }
+    const uint8_t bit = (uint8_t)(1u << (i & 7));
+    if (!s_pulse) s_used[i >> 3] |= bit;
+    if (!s_pulse && prio >= 3) s_reserved[i >> 3] |= bit;
+    if (prio >= old) { set_rank(i, prio ? prio : 1); s_attr[i] = attr; }
 }
 
 static bool on_dash(int dash, int k)
@@ -188,36 +223,69 @@ void ls_ink_ellipse(int cx, int cy, int rx, int ry, uint8_t attr, uint8_t prio, 
 bool ls_ink_cell_used(int col, int row)
 {
     if (!s_on || col < 0 || row < 0 || col >= s_rect.w || row >= s_rect.h) return false;
-    return s_used[row * INK_COLS + col] != 0;
+    const int i = row * s_rect.w + col;
+    return (s_used[i >> 3] >> (i & 7)) & 1;
+}
+
+void ls_ink_reserve(int x0, int x1, int y)
+{
+    if (!s_on || y < 0 || y >= s_rect.h) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= s_rect.w) x1 = s_rect.w - 1;
+    if (x0 > x1) return;
+    if (first[y] > x0) first[y] = x0;
+    if (end[y] <= x1) end[y] = x1 + 1;
+    for (int i = y*s_rect.w + x0, stop = y*s_rect.w + x1; i <= stop; i++)
+        s_reserved[i >> 3] |= 1u << (i & 7);
+}
+
+bool ls_ink_reserved(int x0, int x1, int y)
+{
+    if (!s_on || y < 0 || y >= s_rect.h || x1 < first[y] || x0 >= end[y]) return false;
+    if (x0 < first[y]) x0 = first[y];
+    if (x1 >= end[y]) x1 = end[y] - 1;
+    for (int i = y * s_rect.w + x0, stop = y * s_rect.w + x1; i <= stop; i++)
+        if (s_reserved[i >> 3] & (1u << (i & 7))) return true;
+    return false;
 }
 
 int ls_ink_cell_prio(int col, int row)
 {
     if (!s_on || col < 0 || row < 0 || col >= s_rect.w || row >= s_rect.h) return 0;
-    return s_bits[row * INK_COLS + col] ? s_prio[row * INK_COLS + col] : 0;
+    const int i = row * s_rect.w + col;
+    return s_bits[i] ? ink_rank(i) : 0;
 }
 
-void ls_ink_flush(tui_surface *sf, tui_rect skip)
+static void flush(tui_surface *sf, tui_rect skip, bool cache)
 {
     if (!s_on) return;
     for (int r = 0; r < s_rect.h; r++) {
         const int y = s_rect.y + r;
-        for (int c = 0; c < s_rect.w; c++) {
-            const uint8_t b = s_bits[r * INK_COLS + c];
+        for (int left = first[r]; left < end[r]; left += 160) {
+          const int right = left + 160 < end[r] ? left + 160 : end[r];
+          for (int c = left; c < right; c++) {
+            const int i = r * s_rect.w + c;
+            const uint8_t b = s_bits[i];
             if (!b) continue;
             const int x = s_rect.x + c;
             if (skip.h > 0 && x >= skip.x && x < skip.x + skip.w &&
                 y >= skip.y && y < skip.y + skip.h) continue;
             uint16_t glyph=LS_TUI_SEXT(b);
             if (s_braille) glyph = (uint16_t)(0x2800 | b);
-            else if(s_prio[r*INK_COLS+c]<=3) {
+            else if(ink_rank(i)<=3) {
                 static const uint8_t dots[6]={1,8,2,16,4,32};
                 glyph=0x2800;for(int k=0;k<6;k++) if(b&(1u<<k)) glyph|=dots[k];
             }
-            ls_tui_put_glass(sf, s_rect, x, y, glyph, ls_ink_tinted(s_attr[r * INK_COLS + c]));
+            uint8_t attr = ls_ink_tinted(s_attr[i]);
+            if (cache) sf->back[i] = (tui_cell){ glyph, attr };
+            else ls_tui_put_glass(sf, s_rect, x, y, glyph, attr);
+          }
         }
     }
 }
+
+void ls_ink_flush(tui_surface *sf, tui_rect skip) { flush(sf, skip, false); }
+void ls_ink_flush_cache(tui_surface *cache) { flush(cache, (tui_rect){0}, true); }
 
 void ls_ink_text(tui_surface *sf, tui_rect clip, int x, int y, const char *s, int n, uint8_t attr)
 {

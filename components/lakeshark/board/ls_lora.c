@@ -60,121 +60,8 @@
 #define LR20XX_BACKEND_BUILT 0
 #endif
 
-/* ------------------------------------------------------------ ladder -- */
-
-/* The SX126x LoRa bandwidth ladder, once. The sweep plan below is built on it
-   and so is the SX126x backend; the LR20xx has its own filter table. */
-
-const ls_lora_bw_rung_t ls_lora_sx126x_bw_ladder[] = {
-    {   7810, 0x00 }, {  10420, 0x08 }, {  15630, 0x01 }, {  20830, 0x09 },
-    {  31250, 0x02 }, {  41670, 0x0A }, {  62500, 0x03 }, { 125000, 0x04 },
-    { 250000, 0x05 }, { 500000, 0x06 },
-};
-const int ls_lora_sx126x_bw_ladder_n =
-    (int)(sizeof(ls_lora_sx126x_bw_ladder) / sizeof(ls_lora_sx126x_bw_ladder[0]));
-#define BW_LADDER   ls_lora_sx126x_bw_ladder
-#define BW_LADDER_N ls_lora_sx126x_bw_ladder_n
-
-/* -------------------------------------------------------- sweep plan -- */
-
-/* At 500 kHz, which is the case it was measured in and the case it
-   stays the figure for. The plan below adds to it as the filter narrows. */
-#define SCAN_SETTLE_US   300
-#define SCAN_BW_WIDEST   500000u
-
-/* Preserve the measured wideband acquisition interval in filter samples.
-   The former additive 8/BW estimate read 41.67kHz before RSSI was ready. */
-uint32_t ls_lora_scan_settle_us(uint32_t bw_hz)
-{
-    if (!bw_hz || bw_hz>SCAN_BW_WIDEST)bw_hz=SCAN_BW_WIDEST;
-    return (SCAN_SETTLE_US*SCAN_BW_WIDEST+bw_hz-1)/bw_hz;
-}
-
-void ls_lora_scan_plan(uint32_t min_hz, uint32_t max_hz, int n,
-                       ls_lora_scan_plan_t *out)
-{
-    if (!out) return;
-    out->bw_hz = SCAN_BW_WIDEST;
-    out->looks = 1;
-    /* A single bin or an empty band has no spacing to plan from, and gets
-       what every sweep got before: the widest filter and one look. */
-    if (n > 1 && max_hz > min_hz) {
-        const uint64_t span = (uint64_t)(max_hz - min_hz);
-        const uint64_t gaps = (uint64_t)(n - 1);
-
-        for (int r = 0; r < BW_LADDER_N; r++) {
-            if ((uint64_t)BW_LADDER[r].hz * gaps >= span) {
-                out->bw_hz = BW_LADDER[r].hz;
-                break;
-            }
-        }
-        const uint64_t covered = (uint64_t)out->bw_hz * gaps;
-        if (covered < span) {
-            uint64_t looks = (span + covered - 1) / covered;
-            if (looks > LS_LORA_SCAN_LOOKS_MAX) looks = LS_LORA_SCAN_LOOKS_MAX;
-            out->looks = (int)looks;
-        }
-    }
-    out->settle_us = ls_lora_scan_settle_us(out->bw_hz);
-}
-
-uint32_t ls_lora_scan_look_hz(uint32_t min_hz, uint32_t max_hz, int n, int i,
-                              int looks, int k)
-{
-    if (looks <= 1 || n <= 1 || max_hz <= min_hz)
-        return ls_lora_scan_bin_hz(min_hz, max_hz, n, i);
-    if (i < 0) i = 0;
-    if (i >= n) i = n - 1;
-    if (k < 0) k = 0;
-    if (k >= looks) k = looks - 1;
-    /* Bin i owns the slice from half a spacing below its centre to half a spacing above, and look k sits in the middle of the k-th of `looks` equal parts of it: */
-
-    const int64_t span = (int64_t)(max_hz - min_hz);
-    const int64_t num  = 2LL * looks * i - looks + 2LL * k + 1;
-    const int64_t den  = 2LL * looks * (n - 1);
-    int64_t off = (span * num) / den;
-    if (off < 0)    off = 0;
-    if (off > span) off = span;
-    return min_hz + (uint32_t)off;
-}
-
-/* Arithmetic only, so every board has it. It sat inside the fitted-radio
-   half, and rec_watch_runtime.c calls it on every board: the five boards
-   without an SX1262 stopped linking. An LR20xx has a filter table of its own,
-   used only while one is bound; every other board, with a part or without,
-   gets the SX126x ladder below. */
-uint32_t ls_lora_fsk_bw_snap(uint32_t hz)
-{
-#if LR20XX_BACKEND_BUILT
-    if (ls_lora_chip() == LS_LORA_CHIP_LR20XX) return lr20xx_fsk_rx_bw(hz).hz;
-#endif
-    static const uint32_t RUNG[] = {
-        4800,5800,7300,9700,11700,14600,19500,23400,29300,39000,46900,
-        58600,78200,93800,117300,156200,187200,234300,312000,373600,467000
-    };
-    for (size_t i = 0; i < sizeof(RUNG)/sizeof(RUNG[0]); i++)
-        if (RUNG[i] >= hz) return RUNG[i];
-    return RUNG[sizeof(RUNG)/sizeof(RUNG[0]) - 1];
-}
-
-/* See ls_lora.h. Both pure, both used once per bin. They describe the SX126x
-   synthesiser step and the evenly spaced bin grid, with or without a part on
-   the board, so they stay out of the conditional. */
-uint32_t ls_lora_freq_steps(uint32_t hz)
-{
-    return (uint32_t)(((uint64_t)hz << 25) / 32000000ull);
-}
-
-uint32_t ls_lora_scan_bin_hz(uint32_t min_hz, uint32_t max_hz, int n, int i)
-{
-    if (n <= 0) return min_hz;
-    if (i < 0) i = 0;
-    if (i >= n) i = n - 1;
-    if (n == 1 || max_hz <= min_hz) return min_hz;
-
-    const uint64_t span = (uint64_t)(max_hz - min_hz);
-    return min_hz + (uint32_t)((span * (uint64_t)i) / (uint64_t)(n - 1));
-}
+/* The bandwidth ladder and the sweep plan, shared with the T-Beam Supreme node. */
+#include "ls_lora_plan.inc"
 
 #if LS_LORA_WIRED
 
@@ -242,14 +129,58 @@ void LORA_HOT ls_lora_hw_lock(void)
     __atomic_store_n(&s_lock_owner, xTaskGetCurrentTaskHandle(), __ATOMIC_RELEASE);
 }
 
-bool ls_lora_hw_try_lock(void)
+bool ls_lora_hw_lock_for(uint32_t ms)
 {
     if (ls_lora_hw_locked_by_me()) { s_lock_depth++; return true; }
     SemaphoreHandle_t h = lock_handle();
-    if (xSemaphoreTakeRecursive(h, 0) != pdTRUE) return false;
+    if (xSemaphoreTakeRecursive(h, pdMS_TO_TICKS(ms)) != pdTRUE) return false;
     s_lock_depth = 1;
     __atomic_store_n(&s_lock_owner, xTaskGetCurrentTaskHandle(), __ATOMIC_RELEASE);
     return true;
+}
+bool ls_lora_hw_try_lock(void) { return ls_lora_hw_lock_for(0); }
+
+/* A receiver that keeps the lock from its first frame to its last (LAKE TV,
+   live I/Q) lasts minutes, so its marker shortens everyone else's wait. */
+static bool s_session;
+void ls_lora_hw_session(bool on) { __atomic_store_n(&s_session, on, __ATOMIC_RELEASE); }
+bool ls_lora_hw_session_active(void)
+{
+#if LR20XX_BACKEND_BUILT
+    if (lr20xx_stream_source2_active()) return true;
+#endif
+    return __atomic_load_n(&s_session, __ATOMIC_ACQUIRE);
+}
+
+static bool lock_slices(bool (*session)(void))
+{
+    /* Once a session has refused somebody, the rest of it refuses at the next
+       slice: a page or a poll that asks every frame costs 50 ms, not 1.5 s. */
+    static bool refused;
+    /* In slices: a session may begin while this waits. */
+    for (uint32_t waited = 0; waited < (!session() ? LS_LORA_WAIT_MS :
+                                        __atomic_load_n(&refused, __ATOMIC_RELAXED) ? LS_LORA_WAIT_SLICE_MS : LS_LORA_WAIT_SESSION_MS);
+         waited += LS_LORA_WAIT_SLICE_MS)
+        if (ls_lora_hw_lock_for(LS_LORA_WAIT_SLICE_MS)) {
+            __atomic_store_n(&refused, false, __ATOMIC_RELAXED);
+            return true;
+        }
+    if (!__atomic_exchange_n(&refused, true, __ATOMIC_RELAXED))
+        ESP_LOGW(TAG, "radio busy: another receiver holds it");
+    return false;
+}
+bool LORA_HOT ls_lora_hw_lock_wait(void)
+{
+    if (ls_lora_hw_locked_by_me()) { s_lock_depth++; return true; }
+    return lock_slices(ls_lora_hw_session_active);
+}
+/* Live I/Q marks itself active before it has the lock: its own mark is not
+   the holder it waits for. */
+static bool session_marked(void) { return __atomic_load_n(&s_session, __ATOMIC_ACQUIRE); }
+bool ls_lora_hw_lock_live(void)
+{
+    if (ls_lora_hw_locked_by_me()) { s_lock_depth++; return true; }
+    return lock_slices(session_marked);
 }
 
 bool ls_lora_diagnostic_try_begin(void)
@@ -501,13 +432,22 @@ esp_err_t LORA_HOT ls_lora_hw_transmit(spi_transaction_t *t)
    moved off a receive-only MMCX1 goes back first, so receive re-arms there. */
 static void tx_route_settle(void);
 #define LOCKED_RET(type, expr)                                                \
-    do { ls_lora_hw_lock(); tx_route_settle(); type r_ = (expr);              \
+    do { if (!ls_lora_hw_lock_wait()) return LOCKED_BUSY_##type;            \
+         tx_route_settle(); type r_ = (expr);                                 \
+         ls_lora_hw_unlock(); return r_; } while (0)
+
+/* A packet poll that finds the radio busy has heard nothing. -1 would count
+   as a damaged packet in every page's numbers. */
+#define LOCKED_POLL(expr)                                                     \
+    do { if (!ls_lora_hw_lock_wait()) return 0;                              \
+         tx_route_settle(); int r_ = (expr);                                  \
          ls_lora_hw_unlock(); return r_; } while (0)
 
 /* A transmit: the route first, then the part. A refused start puts the
    route straight back. */
 #define TX_ROUTED(expr, airtime, power)                                                       \
-    do { ls_lora_hw_lock(); tx_route_settle();                                \
+    do { if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;                 \
+         tx_route_settle();                                                   \
          int protect_ = ls_tx_protect(LS_TX_SOCKET,(power),false,(airtime),esp_timer_get_time()); \
          esp_err_t r_ = protect_ ? ESP_ERR_INVALID_STATE : ls_board_hw_antenna_tx_begin();                       \
          if (r_ == ESP_OK) { r_ = (expr); if (r_ != ESP_OK) tx_route_settle(); } \
@@ -769,6 +709,10 @@ static bool ensure_pkt(void)
 #define START_ATTEMPTS 4
 static const unsigned START_SETTLE_MS[START_ATTEMPTS] = { 10, 30, 60, 120 };
 
+/* Whether BUSY was seen to rise after the last reset: a part that starts
+   raises it even when nothing it says can be read. */
+static bool s_busy_rose;
+
 /* One NRESET pulse (an expander pin) and the wait for the part to come up.
    BUSY rises as it starts and falls when it is ready; a level read the moment
    NRESET is released can be the low from before it started, so the rise is
@@ -789,7 +733,11 @@ static esp_err_t reset_part_held_locked(unsigned low_ms, unsigned settle_ms)
                  esp_err_to_name(rst_hi));
     }
 
-    for (int i = 0; i < 50 && !gpio_get_level(BUSY_PIN); i++) esp_rom_delay_us(100);
+    s_busy_rose = false;
+    for (int i = 0; i < 50 && !s_busy_rose; i++) {
+        s_busy_rose = gpio_get_level(BUSY_PIN) != 0;
+        if (!s_busy_rose) esp_rom_delay_us(100);
+    }
 
     /* Cold start runs the 32 MHz crystal up; the datasheet allows several
        milliseconds and BUSY stays high throughout. */
@@ -936,6 +884,75 @@ static esp_err_t identify_locked(bool last)
 
 #pragma weak ls_mixrf_park
 extern void ls_mixrf_park(void);
+#pragma weak ls_keypad_present
+extern bool ls_keypad_present(void);
+#pragma weak ls_keypad_start
+extern esp_err_t ls_keypad_start(void);
+#pragma weak ls_mixrf_rail
+extern bool ls_mixrf_rail(bool on, int *readback);
+
+/* How many of 32 looks at MISO, nothing selected, read low. */
+static int miso_low_count(gpio_num_t miso)
+{
+    int lo = 0;
+    esp_rom_delay_us(50);
+    for (int i = 0; i < 32; i++) { lo += !gpio_get_level(miso); esp_rom_delay_us(10); }
+    return lo;
+}
+
+/* One line on the bus with nothing selected. MISO is pulled up, then down:
+   low both ways is a line something holds, following the pull is a free one. */
+static void bus_report(const char *when, int rail)
+{
+    int sclk = -1, mosi = -1, miso = -1;
+    if (!ls_spi_pins(LS_SPI_RADIO, &sclk, &mosi, &miso) || miso < 0) return;
+    const gpio_num_t pin = (gpio_num_t)miso;
+    gpio_pulldown_dis(pin);
+    gpio_pullup_en(pin);
+    const int up = miso_low_count(pin);
+    gpio_pullup_dis(pin);
+    gpio_pulldown_en(pin);
+    const int down = miso_low_count(pin);
+    gpio_pulldown_dis(pin);
+    (void)ls_lora_hw_set_bus_pulls(s_bus_pulls);
+    ESP_LOGW(TAG, "bus, %s: MISO low %d/32 pulled up, %d/32 pulled down (%s); BUSY %s after reset;"
+                  " keyboard radio power reads %d", when, up, down,
+             up == 32 ? "held low" : down == 0 ? "held high" : up == 0 && down == 32 ? "free" : "unsteady",
+             s_busy_rose ? "rose" : "never rose", rail);
+}
+
+/* Issue 34: a radio still silent with the keyboard's radios parked. Parking
+   only switches their power on, so a chip already stuck stays stuck. Their
+   power goes off and on again, as their own probe does, and the part is looked
+   for once more; failing that, once with the power left off, and it stays off
+   if that is what frees the bus. */
+static esp_err_t free_bus_from_keyboard_locked(void)
+{
+    int rail = -1;
+    bus_report("keyboard radios parked", rail);
+    if (!ls_mixrf_rail(false, &rail)) return ESP_ERR_NOT_FOUND;
+    vTaskDelay(pdMS_TO_TICKS(50));
+    bus_report("keyboard radios off", rail);
+    (void)ls_mixrf_rail(true, &rail);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_err_t err = reset_part_locked(START_SETTLE_MS[1]);
+    if (err == ESP_OK) err = identify_locked(false);
+    bus_report("keyboard radios power cycled", rail);
+    if (err != ESP_ERR_NOT_FOUND) return err;
+
+    (void)ls_mixrf_rail(false, &rail);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    err = reset_part_locked(START_SETTLE_MS[1]);
+    if (err == ESP_OK) err = identify_locked(false);
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "the radio answers only with the keyboard's radios off: they stay off");
+        return err;
+    }
+    (void)ls_mixrf_rail(true, &rail);
+    ESP_LOGE(TAG, "no radio with the keyboard's radios parked, power cycled or off");
+    return err;
+}
+
 static esp_err_t start_locked(void)
 {
     if (s_present) return ESP_OK;
@@ -1028,9 +1045,13 @@ static esp_err_t start_locked(void)
            weak pulls the I/Q sessions failed with it fitted at every clock;
            with them, 20 MHz and below pass. */
         (void)ls_lora_hw_set_bus_pulls(true);
-        /* and the keyboard's own radios on the same lines parked (ls_mixrf.c) */
-        if (ls_mixrf_park) ls_mixrf_park();
     }
+    /* and the keyboard's own radios on the same lines parked (ls_mixrf.c).
+       Parking needs the keyboard found, and at boot this runs before anything
+       else has looked for one: fitted at power-on, it held MISO low through
+       all four looks below and the radio was called absent. */
+    if (ls_keypad_present && ls_keypad_start && !ls_keypad_present()) (void)ls_keypad_start();
+    if (ls_mixrf_park) ls_mixrf_park();
 
     /* ls_board_hw parks the radio in reset at boot, deliberately. Releasing
        it is this driver's job and nobody else's, so a board with no LoRa
@@ -1061,6 +1082,8 @@ static esp_err_t start_locked(void)
         err = identify_locked(last);
         if (err != ESP_ERR_NOT_FOUND) break;
     }
+    if (err == ESP_ERR_NOT_FOUND && ls_mixrf_rail && ls_keypad_present && ls_keypad_present())
+        err = free_bus_from_keyboard_locked();
     if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_NOT_FOUND || err == ESP_ERR_NOT_SUPPORTED) {
         /* Nothing answered: the socket is empty now, whatever it held. */
         s_fitted = LS_LORA_CHIP_NONE;
@@ -1102,7 +1125,7 @@ bool ls_lora_present(void) { return s_present && (s_ops->caps() & LS_LORA_CAP_LO
 
 esp_err_t ls_lora_park(void)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = !s_ops->send_done() ? ESP_ERR_INVALID_STATE : rst_out(false);
     if (err == ESP_OK) ls_lora_stop();
     ls_lora_hw_unlock();
@@ -1116,7 +1139,7 @@ void ls_lora_stop(void)
        the part answered is the whole job, so the next start re-runs the
        reset and the identification, and a module that was swapped meanwhile
        is not left bound to the wrong backend. */
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return;      /* the part belongs to a running receiver */
     if (s_ops->stop) s_ops->stop();
     s_scan_owner = NULL;
     s_present = false;
@@ -1185,7 +1208,7 @@ esp_err_t ls_lora_configure(const ls_lora_cfg_t *cfg)
 {
     /* Bring the part up first so the right backend is bound before it is
        asked to configure anything. */
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t e = s_present ? ESP_OK : start_locked();
     if (e == ESP_OK) e = s_ops->configure(cfg);
     ls_lora_hw_unlock();
@@ -1220,7 +1243,8 @@ bool ls_lora_send_done(void)
 }
 
 int ls_lora_poll(uint8_t *buf, size_t max, float *rssi_dbm, float *snr_db)
-{ LOCKED_RET(int, s_ops->poll(buf, max, rssi_dbm, snr_db)); }
+{ LOCKED_POLL(s_ops->poll(buf, max, rssi_dbm, snr_db)); }
+bool ls_lora_rx_no_crc(void) { return s_ops->rx_no_crc && s_ops->rx_no_crc(); }
 
 int ls_lora_activity(float *dbm)
 { LOCKED_RET(int, s_present && s_ops->activity ? s_ops->activity(dbm) : -1); }
@@ -1233,7 +1257,7 @@ uint32_t ls_lora_airtime_ms(int len) { return s_ops->airtime_ms(len); }
 static ls_fsk_cfg_t tx_fsk_cfg;
 esp_err_t ls_lora_fsk_begin(const ls_fsk_cfg_t *cfg)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t e = !bound_locked() ? ESP_ERR_NOT_SUPPORTED
                   /* FLRC is the LR2021's alone: every other part is told no here. */
                   : cfg && cfg->flrc && !(s_ops->caps() & LS_LORA_CAP_FLRC) ? ESP_ERR_NOT_SUPPORTED
@@ -1254,7 +1278,7 @@ static uint64_t fsk_tx_us(size_t len)
            (tx_fsk_cfg.bitrate ? tx_fsk_cfg.bitrate : 1) + 1;
 }
 int ls_lora_fsk_poll(uint8_t *buf, size_t size, float *rssi_dbm)
-{ LOCKED_RET(int, s_ops->fsk_poll(buf, size, rssi_dbm)); }
+{ LOCKED_POLL(s_ops->fsk_poll(buf, size, rssi_dbm)); }
 esp_err_t ls_lora_fsk_send(const uint8_t *data, size_t len)
 {
     if(!data||!len)return ESP_ERR_INVALID_ARG;
@@ -1282,7 +1306,7 @@ esp_err_t ls_lora_ook_edges(uint32_t hz, int dbm, const int32_t *edges, size_t c
     }
     /* This synchronous path holds the hardware lock for the whole envelope. */
     if (span > 10000000u) return ESP_ERR_INVALID_SIZE;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     tx_route_settle();
     esp_err_t e = !s_ops->ook_edges ? ESP_ERR_NOT_SUPPORTED :
         ls_tx_protect(LS_TX_SOCKET,dbm,false,tx_duration(on),esp_timer_get_time()) ?
@@ -1316,7 +1340,7 @@ esp_err_t ls_lora_cw_begin(uint32_t hz, int dbm, bool limited)
     s_cw_dbm = dbm;
     s_cw_paid_to = esp_timer_get_time() + CW_PAY_US;
     if (limited) TX_ROUTED(s_ops->cw_begin(hz, dbm), CW_PAY_US, dbm);
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     tx_route_settle();
     esp_err_t r = ls_board_hw_antenna_tx_begin();
     if (r == ESP_OK) { r = s_ops->cw_begin(hz, dbm); if (r != ESP_OK) tx_route_settle(); }
@@ -1347,7 +1371,7 @@ esp_err_t ls_lora_fsk_end(void) { LOCKED_RET(esp_err_t, s_ops->fsk_end()); }
 bool ls_lora_fsk_active(void) { return s_ops->fsk_active(); }
 esp_err_t ls_lora_rx_retune(uint32_t freq_hz)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->rx_retune) ? ESP_ERR_NOT_SUPPORTED : s_ops->rx_retune(freq_hz);
     ls_lora_hw_unlock();
     return e;
@@ -1355,7 +1379,7 @@ esp_err_t ls_lora_rx_retune(uint32_t freq_hz)
 
 esp_err_t ls_lora_fsk_retune(uint32_t freq_hz)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->fsk_retune) ? ESP_ERR_NOT_SUPPORTED
                                                            : s_ops->fsk_retune(freq_hz);
     ls_lora_hw_unlock();
@@ -1364,7 +1388,7 @@ esp_err_t ls_lora_fsk_retune(uint32_t freq_hz)
 int ls_lora_fsk_stream_read(uint8_t *buf, size_t size, bool *restarted)
 {
     if (restarted) *restarted = false;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return -1;
     const int n = (!s_present || !s_ops->fsk_stream_read) ? -1
                                                           : s_ops->fsk_stream_read(buf, size, restarted);
     ls_lora_hw_unlock();
@@ -1375,7 +1399,7 @@ int ls_lora_fsk_stream_read(uint8_t *buf, size_t size, bool *restarted)
    The device lock makes acquisition and backend state changes atomic. */
 esp_err_t ls_lora_scan_begin(uint32_t min_hz, uint32_t max_hz)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     TaskHandle_t me = xTaskGetCurrentTaskHandle();
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (!s_scan_owner || s_scan_owner == me) {
@@ -1399,7 +1423,7 @@ int ls_lora_scan_sweep(float *dbm, int n)
 int ls_lora_scan_pass(float *dbm, int n, bool *row_done)
 {
     if (row_done) *row_done = false;
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return 0;
     int got = s_scan_owner == xTaskGetCurrentTaskHandle()
             ? s_ops->scan_pass(dbm, n, row_done) : 0;
     ls_lora_hw_unlock();
@@ -1407,7 +1431,7 @@ int ls_lora_scan_pass(float *dbm, int n, bool *row_done)
 }
 esp_err_t ls_lora_scan_end(void)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     esp_err_t err = s_scan_owner ? ESP_ERR_INVALID_STATE : ESP_OK;
     if (s_scan_owner && s_scan_owner == xTaskGetCurrentTaskHandle()) {
         err = s_ops->scan_end();
@@ -1421,7 +1445,7 @@ void ls_lora_scan_profile(ls_lora_scan_prof_t *out) { s_ops->scan_profile(out); 
 
 esp_err_t ls_lora_modes_begin(uint32_t freq_hz, int gain_step)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!bound_locked() || !s_ops->modes_begin) ? ESP_ERR_NOT_SUPPORTED
                                                             : s_ops->modes_begin(freq_hz, gain_step);
     ls_lora_hw_unlock();
@@ -1430,7 +1454,7 @@ esp_err_t ls_lora_modes_begin(uint32_t freq_hz, int gain_step)
 
 int ls_lora_modes_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return -1;
     const int n = (!s_present || !s_ops->modes_poll) ? -1
                                                      : s_ops->modes_poll(buf, size, rssi_dbm);
     ls_lora_hw_unlock();
@@ -1439,7 +1463,7 @@ int ls_lora_modes_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 
 esp_err_t ls_lora_modes_set_gain(int gain_step)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_set_gain) ? ESP_ERR_NOT_SUPPORTED
                                                                : s_ops->modes_set_gain(gain_step);
     ls_lora_hw_unlock();
@@ -1448,7 +1472,7 @@ esp_err_t ls_lora_modes_set_gain(int gain_step)
 
 esp_err_t ls_lora_modes_end(void)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_end) ? ESP_OK : s_ops->modes_end();
     ls_lora_hw_unlock();
     return e;
@@ -1461,7 +1485,7 @@ bool ls_lora_modes_active(void)
 
 esp_err_t ls_lora_modes_tuning(ls_lora_modes_tuning_t *out)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_tuning) ? ESP_ERR_NOT_SUPPORTED
                                                              : s_ops->modes_tuning(out);
     ls_lora_hw_unlock();
@@ -1470,7 +1494,7 @@ esp_err_t ls_lora_modes_tuning(ls_lora_modes_tuning_t *out)
 
 esp_err_t ls_lora_modes_set_boost(int boost)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_set_boost) ? ESP_ERR_NOT_SUPPORTED
                                                                 : s_ops->modes_set_boost(boost);
     ls_lora_hw_unlock();
@@ -1479,7 +1503,7 @@ esp_err_t ls_lora_modes_set_boost(int boost)
 
 esp_err_t ls_lora_modes_set_bw(uint32_t hz, uint32_t *chosen_hz)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_set_bw) ? ESP_ERR_NOT_SUPPORTED
                                                              : s_ops->modes_set_bw(hz, chosen_hz);
     ls_lora_hw_unlock();
@@ -1488,7 +1512,7 @@ esp_err_t ls_lora_modes_set_bw(uint32_t hz, uint32_t *chosen_hz)
 
 esp_err_t ls_lora_modes_set_threshold(int level_db, bool automatic)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_set_thresh) ? ESP_ERR_NOT_SUPPORTED
                                                                  : s_ops->modes_set_thresh(level_db, automatic);
     ls_lora_hw_unlock();
@@ -1497,7 +1521,7 @@ esp_err_t ls_lora_modes_set_threshold(int level_db, bool automatic)
 
 esp_err_t ls_lora_modes_read_threshold(int *raw)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->modes_read_thresh) ? ESP_ERR_NOT_SUPPORTED
                                                                   : s_ops->modes_read_thresh(raw);
     ls_lora_hw_unlock();
@@ -1506,7 +1530,7 @@ esp_err_t ls_lora_modes_read_threshold(int *raw)
 
 esp_err_t ls_lora_ook_begin(const ls_ook_cfg_t *cfg)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!bound_locked() || !s_ops->ook_begin) ? ESP_ERR_NOT_SUPPORTED : s_ops->ook_begin(cfg);
     ls_lora_hw_unlock();
     return e;
@@ -1514,7 +1538,7 @@ esp_err_t ls_lora_ook_begin(const ls_ook_cfg_t *cfg)
 
 int ls_lora_ook_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return 0;
     const int n = (!s_present || !s_ops->ook_poll) ? -1 : s_ops->ook_poll(buf, size, rssi_dbm);
     ls_lora_hw_unlock();
     return n;
@@ -1522,7 +1546,7 @@ int ls_lora_ook_poll(uint8_t *buf, size_t size, float *rssi_dbm)
 
 esp_err_t ls_lora_ook_end(void)
 {
-    ls_lora_hw_lock();
+    if (!ls_lora_hw_lock_wait()) return ESP_ERR_TIMEOUT;
     const esp_err_t e = (!s_present || !s_ops->ook_end) ? ESP_OK : s_ops->ook_end();
     ls_lora_hw_unlock();
     return e;
@@ -1585,6 +1609,7 @@ uint32_t ls_lora_busy_tick_waits(void) { return 0; }
 bool ls_lora_is_transmitting(void) { return false; }
 int ls_lora_poll(uint8_t *b, size_t m, float *r, float *n)
 { (void)b; (void)m; (void)r; (void)n; return 0; }
+bool ls_lora_rx_no_crc(void) { return false; }
 int ls_lora_activity(float *d) { (void)d; return -1; }
 int ls_lora_rx_peek(void) { return -1; }
 esp_err_t ls_lora_rx_hop(const ls_lora_cfg_t *c) { (void)c; return ESP_ERR_NOT_SUPPORTED; }

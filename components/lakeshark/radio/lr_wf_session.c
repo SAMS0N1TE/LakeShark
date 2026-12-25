@@ -1,3 +1,4 @@
+#include "../core/ls_mem_plain.h"
 #include "esp_attr.h"
 #include "lr_wf_session.h"
 #include "lr_iq_spectrum.h"
@@ -159,6 +160,8 @@ static inline bool chip_usable(void)
     return atomic_load(&wide_chip) && !atomic_load(&chip_failed) && lr20xx_chip_ddc_live;
 }
 bool lr_wf_shared_wide(void) { return atomic_load(&wide_on) || chip_usable(); }
+static uint32_t chip_lo(uint32_t hz, bool *plus);
+bool lr_wf_chip_wide_for(uint32_t hz) { return chip_usable() && chip_lo(hz, NULL); }
 /* The LO for chip wide at hz: a quarter rate below, or above where below is
    out of range or on the other input. 0 when neither fits. */
 static uint32_t chip_lo(uint32_t hz, bool *plus)
@@ -491,11 +494,11 @@ static esp_err_t prepare_run(session_t *s)
     const uint32_t lo = s->hz - (uint32_t)s->run_offset;
     if (!ls_lora_packet_rx_hz_ok(ls_lora_caps(), lo)) return ESP_ERR_INVALID_ARG;
     if (!s->wide) {
-        s->wide = heap_caps_malloc(sizeof(*s->wide), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s->wide = ls_mem_plain(heap_caps_malloc(sizeof(*s->wide), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!s->wide) return ESP_ERR_NO_MEM;
     }
     if (!s->dsp) {
-        s->dsp = heap_caps_malloc(sizeof(*s->dsp), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s->dsp = ls_mem_plain(heap_caps_malloc(sizeof(*s->dsp), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (!s->dsp) return ESP_ERR_NO_MEM;
     }
     atomic_store(&s->wide->write_index, 0); atomic_store(&s->wide->read_index, 0);
