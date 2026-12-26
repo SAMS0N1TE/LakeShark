@@ -77,7 +77,7 @@
   </thead>
   <tbody>
     <tr><td><strong>RTL-SDR Blog/Nooelec V3/V4</strong></td><td>USB SDR</td><td>All P4 builds</td></tr>
-    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All P4 builds, not yet tested on the CoreP4X</td></tr>
+    <tr><td><strong>HackRF One</strong></td><td>USB SDR (experimental)</td><td>All P4 builds</td></tr>
     <tr><td><strong>MIX-RF keyboard</strong></td><td>Keys, CC1101, nRF24 and NFC, with a page for each radio</td><td>T-Display-P4</td></tr>
     <tr><td><strong>Flipper Zero</strong></td><td>Control head (<a href="https://github.com/SAMS0N1TE/LakeShark-Flipper">LakeShark-Flipper app</a>)</td><td>T-Display-P4, headless NANO</td></tr>
     <tr><td><strong>LakeShark Node</strong></td><td>Bluetooth radio node (NODE app)</td><td>T-Display-P4</td></tr>
