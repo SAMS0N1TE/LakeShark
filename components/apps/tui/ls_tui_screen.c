@@ -520,6 +520,19 @@ static bool hole_gap(int row, int n, int *g0, int *g1)
     return true;
 }
 
+/* The rows between the status row and the page: the tabs, which part round a
+   camera hole. With the tabs on the drop-down an upright page would begin
+   under the hole, so it starts below it. A bare screen has asked for those
+   rows and keeps clear of the hole itself; a desk window has no hole. */
+static int top_rows(void)
+{
+    const int th = tab_rows();
+    tui_rect h;
+    if (th || s_bare || s_view_w > 0 || ls_tui_is_wide() || !ls_tui_cutout(&h)) return th;
+    const int sr = status_rows(), under = h.y + h.h - sr;
+    return h.y <= sr && under > 0 ? under : 0;
+}
+
 #if defined(CONFIG_LS_LR2021_ONLY) && CONFIG_LS_LR2021_ONLY
 static const char BRAND[] = "LAKESHARK LR";
 #define BRAND_LEN ((int)sizeof(BRAND) - 1)
@@ -967,7 +980,7 @@ void ls_tui_router_draw(tui_surface *sf)
     s_view_w = on_grid || s_globals ? 0 : cols;
     s_view_h = on_grid || s_globals ? 0 : rows;
 
-    const int th = tab_rows();
+    const int th = tab_rows(), top = top_rows();
 
     ls_route_live_poll();
     ls_notify_poll(s_current);
@@ -999,7 +1012,7 @@ void ls_tui_router_draw(tui_surface *sf)
     if (sr) draw_status(sf, cols);
     if (th) draw_tabs(sf, cols, 1, th);
 
-    tui_rect area = tui_rect_make(0, sr + th, cols, rows - sr - th);
+    tui_rect area = tui_rect_make(0, sr + top, cols, rows - sr - top);
 
     /* The opening animation draws instead of the screen, not over it.
        A screen half-visible behind an animation is worse than either, and
@@ -1244,12 +1257,12 @@ void ls_tui_router_page(tui_surface *sf)
 {
     const ls_tui_screen_t *s = s_count ? s_screens[s_current] : NULL;
     if (!sf || !s || !s->draw) return;
-    const int th = tab_rows(), sr = status_rows();
+    const int th = tab_rows(), top = top_rows(), sr = status_rows();
     tui_frame_begin(sf);
     ls_btn_clear_hits();
     if (sr) draw_status(sf, sf->w);
     if (th) draw_tabs(sf, sf->w, 1, th);
-    s->draw(sf, tui_rect_make(0, sr + th, sf->w, sf->h - sr - th));
+    s->draw(sf, tui_rect_make(0, sr + top, sf->w, sf->h - sr - top));
 }
 bool ls_tui_router_over(void)
 {
@@ -1319,7 +1332,7 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     if (ls_notify_touch(col, row)) return true;
     /* These stand under the title and the tabs, which stay on the glass and
        keep working: HOME is the way out of anything. */
-    if (row >= status_rows() + tab_rows() || row < 0) {
+    if (row >= status_rows() + top_rows() || row < 0) {
         if (ls_numpad_active()) return ls_numpad_touch(col, row);
         if (ls_keyboard_active()) return ls_keyboard_touch(col, row);
         if (ls_picker_active()) return ls_picker_touch(col, row);
@@ -1332,7 +1345,7 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
     }
     int cols, rows;
     drawn_size(&cols, &rows);
-    const int th = tab_rows();
+    const int th = top_rows();
     if (ls_anim_active()) {
         ls_anim_cancel();
         /* The chrome was drawn during the opening. Body hit rectangles have
@@ -1345,7 +1358,7 @@ LS_COLD static bool router_touch_dispatch(int col, int row)
         return true;
     }
     if (row >= 1 && row < 1 + th) {
-        for (int i = 0; i < tab_count(); i++)
+        for (int i = 0; tab_rows() && i < tab_count(); i++)
             if (col >= s_tab_x0[i] && col <= s_tab_x1[i]) {
                 entry_close();          /* also when it is this very app's tab */
                 ls_tui_screen_show(tab_screen(i));

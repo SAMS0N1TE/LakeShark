@@ -61,6 +61,7 @@ static int s_keys_seen[8];
 static ls_tk_t s_last_key[8];
 static bool s_consume;
 static int s_enters[8], s_leaves[8];
+static tui_rect s_area;            /* the page the last draw was given */
 
 #define SCREEN(idx, nm)                                                      \
     static void enter##idx(void) { s_enters[idx]++; }                       \
@@ -69,7 +70,7 @@ static int s_enters[8], s_leaves[8];
         (void)ch; s_keys_seen[idx]++; s_last_key[idx] = k;                   \
         return s_consume;                                                    \
     }                                                                        \
-    static void draw##idx(tui_surface *sf, tui_rect a) { (void)sf; (void)a; }\
+    static void draw##idx(tui_surface *sf, tui_rect a) { (void)sf; s_area = a; }\
     static const ls_tui_screen_t SCR##idx = {                                \
         .name = nm, .hint = "H hint", .enter = enter##idx, .leave = leave##idx,          \
         .draw = draw##idx, .key = key##idx }
@@ -890,6 +891,65 @@ LS_CASE(portrait_chrome_goes_round_the_camera_and_taps_follow_it)
         LS_EQ_INT(1, ls_tui_screen_current());
     }
     ls_tui_status_set_clock("");
+    s_hole = tui_rect_make(0, 0, 0, 0);
+}
+
+LS_CASE(with_the_tabs_hidden_an_upright_page_begins_below_the_camera)
+{
+    /* The TFT's grids in its three fonts, and the rows the hole covers. */
+    static const struct { int cols, rows; tui_rect hole; } G[] = {
+        { 52, 67, { 23, 0, 6, 4 } }, { 58, 71, { 25, 0, 8, 4 } }, { 34, 44, { 15, 0, 4, 3 } } };
+    for (unsigned i = 0; i < sizeof(G) / sizeof(G[0]); i++) {
+        setup(G[i].cols, G[i].rows);
+        s_hole = G[i].hole;
+        const int top = G[i].hole.h;
+        ls_tui_screen_hide_tabs(true);
+        s_consume = true;
+        ls_tui_router_draw(&g_sf);
+        LS_EQ_INT(top, s_area.y);
+        LS_EQ_INT(s_rows, s_area.y + s_area.h);
+        /* The rows beside the hole are nobody's: no tab that is not drawn, no key. */
+        for (int r = 1; r < top; r++) for (int c = 0; c < s_cols; c++) {
+            memset(s_keys_seen, 0, sizeof(s_keys_seen));
+            LS_CHECK(ls_tui_router_touch(c, r));
+            LS_EQ_INT(0, s_keys_seen[0]);
+            LS_EQ_INT(0, ls_tui_screen_current());
+        }
+        LS_CHECK(ls_tui_router_touch(5, top));
+        LS_EQ_INT(LS_TK_UP, s_last_key[0]);
+        LS_CHECK(ls_tui_router_touch(5, s_rows - 1));
+        LS_EQ_INT(LS_TK_DOWN, s_last_key[0]);
+
+        /* A bare or a full screen asked for those rows and has them. */
+        ls_tui_screen_set_bare(true);
+        ls_tui_router_draw(&g_sf);
+        LS_EQ_INT(1, s_area.y);
+        ls_tui_screen_set_bare(false);
+        ls_tui_screen_set_full(true);
+        ls_tui_router_draw(&g_sf);
+        LS_EQ_INT(0, s_area.y);
+        ls_tui_screen_set_full(false);
+
+        /* With the tabs back they part round it, as before. */
+        ls_tui_screen_hide_tabs(false);
+        ls_tui_router_draw(&g_sf);
+        LS_EQ_INT(6, s_area.y);
+
+        /* No hole (the AMOLED): every row but the status one. */
+        s_hole = tui_rect_make(0, 0, 0, 0);
+        ls_tui_screen_hide_tabs(true);
+        ls_tui_router_draw(&g_sf);
+        LS_EQ_INT(1, s_area.y);
+        ls_tui_screen_hide_tabs(false);
+    }
+    /* On its side the hole is halfway down an edge and takes no rows. */
+    setup(115, 30);
+    s_hole = tui_rect_make(109, 13, 6, 4);
+    ls_tui_screen_hide_tabs(true);
+    ls_tui_router_draw(&g_sf);
+    LS_EQ_INT(1, s_area.y);
+    LS_EQ_INT(29, s_area.h);
+    ls_tui_screen_hide_tabs(false);
     s_hole = tui_rect_make(0, 0, 0, 0);
 }
 
