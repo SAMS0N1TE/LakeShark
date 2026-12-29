@@ -79,6 +79,14 @@ static inline __attribute__((always_inline)) bool sx_slope_correctable(unsigned 
     return missing == 1 && !hard_gap && free_pairs >= 2;
 }
 
+/* Only defer the first missed launch in a continuous run. The usual
+ * midpoint and ring capacity checks apply when a real sample arrives. */
+static inline __attribute__((always_inline)) bool sx_slope_busy_retry(uint64_t last, uint64_t slot,
+                                                                     bool hard_gap)
+{
+    return !hard_gap && last && slot == last + 1u;
+}
+
 enum { SX_SLOPE_COLLECT_MIN_US = 32, SX_SLOPE_COLLECT_MAX_US = 96 };
 
 /* Keep a recently launched frame pending. One still-busy response beyond

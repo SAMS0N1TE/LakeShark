@@ -8,6 +8,7 @@ static void bench_color(int i) {
 }
 static void bench_send(void) {
     if(!dmr || ptt.mic || id_dialog>0 || say.dialog>0 || previewing || automatic.stage) return;
+    if(!tx_enabled) {tx_menu();return;}
     const char *blocked=dmr_tx_block_reason();
     if(blocked) {note(blocked);return;}
     if(say.handle>0 && say.length<=0) {note("Preparing TTS");return;}
@@ -16,9 +17,12 @@ static void bench_send(void) {
     bench.hz=station(channel);bench.radio=radio.radio;bench.clip=say.handle;
     if(!lap_dmr_bench_valid(&bench)) {note("Invalid DMR settings");return;}
     auto_off();
-    int dialog=lap_p25(LAP_DMR_BENCH_ASK,&bench,sizeof bench);
-    if(dialog<=0) {note(dialog==LAP_RX_EACCES?"TX permission denied":"TTS firmware needed");return;}
-    bench.dialog=dialog;
+    int rc=lap_p25(LAP_DMR_TTS_TAP,&bench,sizeof bench);
+    if(rc!=1) {
+        note(rc==LAP_RX_EACCES || rc==LAP_IO_EACCES?"Check radio / mic access":"TTS firmware needed");
+        return;
+    }
+    bench.dialog=-1; /* One authorized send pending RX shutdown. */
     memset(&ptt,0,sizeof ptt);
     ptt.mic=-1;ptt.clip=true;ptt.radio=bench.radio;ptt.hz=bench.hz;ptt.start=lap_millis();
     together=suppress=false;notice=NULL;
@@ -40,7 +44,8 @@ static void bench_pick(int i) {
         for(int db=-9;db<=22;db++) {snprintf(v,sizeof v,"%d dBm",db);lap_picker_add(v,NULL);}
         lap_picker_select(bench.dbm+9);break;
     case 5: edit_id(BENCH_DELAY);break;
-    case 6: if(page==MESSAGES) bench_send();else menu();break;
+    case 6: menu();break;
+    case 7: tx_menu();break;
     }
 }
 static void bench_menu(void) {
@@ -54,8 +59,6 @@ static void bench_menu(void) {
     snprintf(v,sizeof v,"%d",(int)bench.cc);lap_picker_add("Color code",v);
     snprintf(v,sizeof v,"%d dBm",(int)bench.dbm);lap_picker_add("TX power",v);
     snprintf(v,sizeof v,"%d us",(int)bench.delay_us);lap_picker_add("Delay",v);
-    if(page==MESSAGES)
-        lap_picker_add("Send once",say.length>DMR_TTS_MAX_SAMPLES?"TTS <=10s":
-                      say.length>0?"Confirm":say.handle>0?"Preparing TTS":"Prepare TTS");
-    else lap_picker_add("Radio menu",NULL);
+    lap_picker_add(page==MESSAGES?"TTS menu":"Radio menu",NULL);
+    lap_picker_add("TX control",tx_enabled?"ON":"OFF");
 }

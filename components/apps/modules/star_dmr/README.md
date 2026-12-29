@@ -19,8 +19,10 @@ reinitialize the direct-mode framer across a symbol discontinuity.
 Voice release requires either a checked full voice LC header or successful
 embedded LC reassembly in bursts B–E. Late entry starts playing at E. Color
 code, Link Control identity, Voice Burst order and the EMB privacy indicator
-are checked where carried. Unsupported FIDs or embedded LC types drop the
-current voice state. A voice event carries three 20 ms AMBE+2 frames. Its
+are checked where carried. A checked group or individual voice LC is classified by its
+opcode, protect flag and service options, as in the standalone DMR receiver.
+A nonzero feature set ID alone does not mute it. Unsupported embedded LC
+types still drop the current voice state. A voice event carries three 20 ms AMBE+2 frames. Its
 first-voice flag resets the slot's PCM history before synthesis. Use one
 synthesizer context per slot and produce 480 signed 16-bit samples at 8 kHz
 per voice event. Coordinate the first decode with the existing LakeShark
@@ -40,9 +42,7 @@ P25-only module cannot masquerade as a DMR decoder.
 ## Clear voice transmit on ESP32-P4
 
 The C backend accepts microphone or synthesized PCM. It has two radio
-transports, SX1262 and LR2021, and uses one at a time. StarLight still
-exposes reception only. No app gets permission to key the transmitter
-through this interface.
+transports, SX1262 and LR2021, and uses one at a time. StarLight uses held PTT or a confirmed TTS clip. The codec itself has no radio access.
 
 ### Speech analysis
 

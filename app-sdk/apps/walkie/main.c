@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * LakeShark StarLight, LR2021 I/Q or SX1262 NFM16. The owner controls board volume.
- * Hold TX for live voice or tap SEND for prepared speech. Routines require consent.
+ * Held voice and confirmed speech share one foreground TX switch.
  */
 #include <lakeshark_app.h>
 #include "lap_nfm.h"
@@ -70,6 +70,7 @@ static uint32_t dwell, quiet, hint_at;
 enum { LINK_AUTO, NATIVE, HYBRID, DUPLEX, MONITOR };
 static int link_mode;
 static bool lr_voice,voice_0dbm;
+static lap_dmr_bench_t bench;
 static bool rtl, together, suppress, checking_tx, occupied;
 static uint32_t quiet_samples;
 static uint32_t probe_at, tail_at;
@@ -222,6 +223,7 @@ static void enter(void) {
         if(hw[j].kind==LAP_RADIO_KIND_SX1262) group.unit=1002;
         if(hw[j].kind==LAP_RADIO_KIND_LR2021) lr_voice=true;
     }
+    if(lr_voice)bench.delay_us=500;
     link_mode=NATIVE;
     rtl=together=suppress=checking_tx=false;
     init_display();
@@ -352,7 +354,7 @@ static void pump(void) {
     if(!lr_voice) {
         for(int j=0;j<radio.n;j++)
             if(radio.radios[j].present && radio.radios[j].kind==LAP_RADIO_KIND_LR2021)
-                lr_voice=true;
+                {lr_voice=true;bench.delay_us=500;}
     }
     if(!unit_edited && group.unit==1001) {
         for(int j=0;j<radio.n;j++)if(radio.radios[j].kind==LAP_RADIO_KIND_SX1262)group.unit=1002;
@@ -484,6 +486,6 @@ static void pump(void) {
 
 #include "panel.h"
 
-LAP_APP(.id="walkie", .name="StarLight", .sub="FM, P25 + DMR voice", .version="0.8.0",
+LAP_APP(.id="walkie", .name="StarLight", .sub="FM, P25 + DMR voice", .version="0.8.6",
         .author="LakeShark", .flags=LAP_CAP_RADIO_RX|LAP_CAP_RADIO_TX|LAP_CAP_MIC, .icon=LAP_ICON_TOWER,
         .color=LAP_CYAN, .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch);

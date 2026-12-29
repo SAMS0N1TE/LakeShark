@@ -2,7 +2,7 @@
 
 ## Use the TTS panel
 
-- **SEND TTS** plays the prepared message once on the current transmit channel. Tap **STOP** to cancel.
+- TX starts enabled. **TX control → RX only** disables it for this session. In FM, tap **SEND TTS** once. The quiet-channel countdown and the limits below still apply. P25 and the optional FM hold mode require continuous contact with **HOLD TTS**. In DMR, set both IDs and tap **SEND TTS** once to send the prepared clip. Tap **STOP** to cancel.
 - **SEND ONCE** in **TTS → MENU → Routines** sends a prepared clip after the destination confirmation, a quiet-channel check and a three-second countdown.
 - **ARM REPORT** accepts `walkie/report`. The six named preset buttons on the AUTO page accept one corresponding named preset. Confirm the displayed TX frequency and CTCSS code. Arming alone sends nothing.
 - **OFF** replaces AUTO while armed. Tap anywhere during the countdown or automatic transmission to cancel and disarm. A keyboard key also stops it. The app must stay open. Leaving StarLight, changing the link or destination, or changing the armed preset text disarms it. There is no time limit on an armed routine. An idle session can stay armed until you tap OFF. An interrupted send, busy-channel check failure or loss of the approved route can still disarm it. Restarting the board or closing the app clears consent.

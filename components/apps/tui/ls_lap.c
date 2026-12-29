@@ -62,7 +62,7 @@ EXT_RAM_BSS_ATTR static struct {
     uint32_t generation, opened_ms;
     int active, desired;
     int rescanned;              /* catalog slot + 1 rescanned after LS_LAP_FILE_CHANGED, 0 none */
-    bool visible, entered, radio_requested;
+    bool visible, entered, radio_requested, speech_tap;
     atomic_uint stack_unused;
     unsigned callbacks;
     struct {
@@ -1361,6 +1361,14 @@ static bool key(ls_tk_t k, char ch) {
     }
     return used;
 }
+/* One foreground touch callback may authorize one StarLight clip.
+ * No keyboard, timer, background or later draw callback inherits it. */
+bool ls_lap_take_speech_tap(void) {
+    if(!ls_lap_api_inside() || !lap_state.speech_tap) return false;
+    lap_state.speech_tap=false;
+    return true;
+}
+
 static bool touch(int col, int row) {
     bool used = false;
     if (lap_state.status.state != LS_LAP_RUNNING)
@@ -1387,7 +1395,9 @@ static bool touch(int col, int row) {
         if (desk_key > 0) return key(LS_TK_CHAR, (char)desk_key);
         const tui_rect at = ls_lap_api_desk_bar(NULL) ? ls_lap_api_area() : lap_state.area;
         before();
+        lap_state.speech_tap=true;
         used = lap_state.app->touch(col - at.x, row - at.y);
+        lap_state.speech_tap=false;
         after();
     }
     if (ls_lap_api_exit_requested()) {

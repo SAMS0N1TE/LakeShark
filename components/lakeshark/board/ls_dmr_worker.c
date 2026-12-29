@@ -5,6 +5,7 @@
 #ifndef LS_DMR_RADIO_HOST_TEST
 #include "ls_lora_priv.h"
 #include "esp_timer.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif
@@ -76,7 +77,13 @@ esp_err_t ls_dmr_voice_run_power(star_dmr_voice_t *v, uint32_t hz, int dbm,
             rc = ls_dmr_radio_prepare(p.packed, sizeof p.packed);
             if (rc != ESP_OK) break;
             rc = ls_dmr_radio_send_at(p.launch_us, p.deadline_us, revoked, &guard);
-            if (rc != ESP_OK) break;
+            if (rc != ESP_OK) {
+#ifndef LS_DMR_RADIO_HOST_TEST
+                ESP_LOGW("dmr", "burst %u failed %d, %lld us after scheduled launch",
+                         (unsigned)v->bursts, (int)rc, (long long)(esp_timer_get_time()-p.launch_us));
+#endif
+                break;
+            }
             if (v->complete) break;
         }
         esp_err_t closed = ls_dmr_radio_end();

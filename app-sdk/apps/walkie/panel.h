@@ -243,7 +243,35 @@ static face_t tx_face(void) {
     if(mic.h) f.w-=mic.w+1;
     return f;
 }
-static void reset_ptt(void) { bench=(lap_dmr_bench_t){.dbm=-9,.cc=1}; memset(&ptt,0,sizeof ptt); memset(&say,0,sizeof say);memset(&automatic,0,sizeof automatic);auto_page=swipe_blocked=false;init_book(); }
+/* The switch lasts only until the app closes. Enabling never keys the radio.
+   The firmware still checks grants, touch, destination and per-send consent. */
+static void tx_pick(int i) {
+    if(i<0 || i>(digital?1:2) || ptt.mic || automatic.stage || automatic.dialog>0) return;
+    auto_off();
+    tx_enabled=i!=0;
+    if(!digital) fm_hold=i==2;
+    ptt.blocked=true;
+    ptt.candidate=false;
+    note(!tx_enabled?"RX only":dmr?"TX on / set both IDs":hold_clip()?"TX on / hold for TTS":"TX on / tap FM TTS");
+}
+static void tx_menu(void) {
+    if(ptt.mic || automatic.stage || automatic.dialog>0 ||
+       !lap_picker_open("TX / ALL MODES",tx_pick)) return;
+    lap_picker_add("RX only","Disable TX");
+    lap_picker_add("Enable TX",dmr?"Set IDs":digital?"Hold TTS":"Tap TTS");
+    if(!digital) lap_picker_add("TX + hold","Hold TTS");
+    lap_picker_select(!tx_enabled?0:!digital && fm_hold?2:1);
+}
+static void reset_ptt(void) {
+    tx_enabled=true;
+    fm_hold=false;
+    bench=(lap_dmr_bench_t){.dbm=-9,.cc=1};
+    memset(&ptt,0,sizeof ptt);
+    memset(&say,0,sizeof say);
+    memset(&automatic,0,sizeof automatic);
+    auto_page=swipe_blocked=false;
+    init_book();
+}
 static void choose_channel(int i) {
     if(i>=0 && i<channels()) tune(i+1,true);
 }
@@ -386,12 +414,12 @@ static void mode_pick(int i) {
 }
 static void choose_mode(void) {
     if(!radio.on) {note("Resume RX first");return;}
-    if(!lap_picker_open("RECEIVE MODE",mode_pick))return;
+    if(!lap_picker_open("MODE",mode_pick))return;
     lap_picker_add("Channel","Listen on one channel");
     lap_picker_add("Scan","Hold on active channels");
     lap_picker_add("Open squelch",sx_source()?"SQL 0, SX gate stays active":"SQL 0, open squelch");
     lap_picker_add("P25 Phase 1","Clear C4FM / manual PTT");
-    lap_picker_add("DMR RX","Clear voice / manual PTT");
+    lap_picker_add("DMR","Clear voice / PTT + TTS");
     lap_picker_select(dmr?MODE_DMR:digital?MODE_P25:scanning?MODE_SCAN:level?MODE_CHANNEL:MODE_OPEN);
 }
 static void change_source(void) {
@@ -490,13 +518,15 @@ static void tts_options_pick(int i) {
     case 4: choose_slot(true); break;
     case 5: auto_menu(); break;
     case 6: radio_tools(); break;
-    case 7: select_page(DIGITS); break;
+    case 7: if(strip.h) tx_menu();else select_page(DIGITS);break;
+    case 8: tx_menu();break;
     }
 }
 static void options_pick(int i) {
     if(!i) {choose_mode();return;}
     --i;
     if(dmr && i>=8)i+=2;
+    if(i==13+(vfo[bank]!=0)) {tx_menu();return;}
     menu_pick(i);
 }
 static void menu(void) {
@@ -511,12 +541,13 @@ static void menu(void) {
         else lap_picker_add(automatic.armed?"Turn off routine":"Routines",NULL);
         lap_picker_add("Radio controls",NULL);
         if(!strip.h) lap_picker_add("Keys",NULL);
+        lap_picker_add("TX control",tx_enabled?"ON":"OFF");
         return;
     }
     if(!lap_picker_open("StarLight",options_pick)) return;
     first=pressed=-1;
     char label[16], filter[12];
-    lap_picker_add("RX mode",dmr?"DMR RX":digital?"P25 Phase 1":"FM");
+    lap_picker_add("Mode",dmr?"DMR":digital?"P25 Phase 1":"FM");
     lap_picker_add("Channels",NULL);
     lap_picker_add(audible?"Mute audio":"Unmute RX",NULL);
     if(dmr) {
@@ -555,12 +586,18 @@ static void menu(void) {
         snprintf(label,sizeof label,"%s kHz",steps[step_index[bank]].label);
         lap_picker_add("VFO step",label);
     }
+    lap_picker_add("TX control",tx_enabled?"ON":"OFF");
 }
 static bool press(int id) {
     if(id<0 || id>=COUNT) return false;
     if(page==MESSAGES && id==EXIT && auto_page) {auto_page=false;return true;}
     if(id==MENU && page==MESSAGES && automatic.armed) {auto_menu();return true;}
-    if(id==TX && dmr && page==MESSAGES) {bench_menu();return true;}
+    if(id==TX && !tx_enabled) {tx_menu();return true;}
+    if(id==TX && dmr && page==MESSAGES) {
+        if(!bench.source || !bench.destination) bench_menu();
+        else if(!ptt.blocked && !auto_page) bench_send();
+        return true;
+    }
     if(id==TX) {
         first=-1;
         const char *blocked=dmr?dmr_tx_block_reason():NULL;
@@ -688,9 +725,13 @@ static bool touch(int x,int y) {
     }
     if(tx) {
         if(ptt.ignore_tap && lap_millis()-ptt.release<160) return true;
-        if(dmr || page!=MESSAGES || !say.selected) return press(TX);
-        if(!auto_page && !ptt.blocked && !say.dialog && !id_dialog && !automatic.dialog)
-            ptt_start(lap_millis(),true);
+        if(!tx_enabled || dmr || page!=MESSAGES || !say.selected) return press(TX);
+        if(!auto_page && !ptt.blocked && !say.dialog && !id_dialog && !automatic.dialog) {
+            if(automatic.armed) note("Turn off routine first");
+            else if(hold_clip()) note("Hold TTS until finished");
+            else if(previewing) note("Stop preview first");
+            else start_routine(0,true);
+        }
         return true;
     }
     if(page==MIX && inside(mix_box(),x,y)){mix_set(x,y,true);return true;}
@@ -835,11 +876,11 @@ static void display(int w,int h,uint32_t now) {
         else if(scanning) lap_put_str(2,1,locked?"SCAN HOLD":"SCANNING",ATTR(LAP_GREEN));
         else if(ptt.mic) {
             const char *tx_state=ptt.dmr_live && ptt.mic<0?"ENDING":
-                ptt.live?"ON AIR":dmr && bench.dialog?"CONFIRM":
+                ptt.live?"ON AIR":dmr && bench.dialog?"STARTING":
                 digital && ptt.clip && !prepared?"ENCODING":"STARTING";
             lap_put_str(2,1,tx_state,ATTR(LAP_RED));
         }
-        else lap_printf(2,1,LAP_UI_DIM,"%s",radio.on?(dmr?(radio.h && dmr_ready && !p25_fault?"LISTENING":""):"RX / PTT"):"PAUSED");
+        else lap_printf(2,1,LAP_UI_DIM,"%s",radio.on?(!tx_enabled?"RX ONLY":dmr?(radio.h && dmr_ready && !p25_fault?"LISTENING":""):"RX / PTT"):"PAUSED");
         if(page!=MESSAGES && inbox>=0 && !say.selected && w>=44) lap_put_str(14,1,"TTS INBOX",ATTR(LAP_YELLOW));
         if(!dmr && page!=MESSAGES && say.selected && w>=44) lap_put_str(14,1,ptt.mic?"TTS":say.length?"TTS READY":say.handle?"TTS WAIT":"TTS ERROR",ATTR(LAP_YELLOW));
         if(digital)lap_put_str(w-7,1,audible?(dmr?"SPKR":"AUDIO"):"MUTED",LAP_UI_DIM);
@@ -875,7 +916,9 @@ static void display(int w,int h,uint32_t now) {
         lap_printf(2,y,ATTR(LAP_YELLOW),"Speaker %d",mix_error);
     else if(first>=0 && top==1) lap_printf(2,y,ATTR(LAP_YELLOW),"CHANNEL  %d_",first);
     else lap_printf(2,y,ATTR(passing?LAP_GREEN:LAP_CYAN),"%s",status);
-    if(seen) {
+    if(seen && sx && dmr && sx_sign) {
+        lap_put_str(w-12,y,"1-BIT I/Q",ATTR(LAP_CYAN));
+    } else if(seen) {
         lap_printf(w-12,y,LAP_UI_DIM,"%d %s",power,sx?"dBm":"dBFS");
         if(!compact_tts && h>=bottom+3) {
             int v=power+(sx?128:96);
@@ -909,7 +952,7 @@ static void live_panel(face_t tx,uint32_t now) {
     if(ptt.mic) {
         lap_ui_bezel(x,y,w,h,ptt.clip?" TTS ":" MIC ");
         bool ready=ptt.live && now-ptt.air_at>=(ptt.tone?600u:160u);
-        lap_put_str(x+2,y+1,ptt.clip?"TAP TO STOP":ready?"TALK NOW":"OPENING CHANNEL",ready?ATTR(LAP_GREEN):ATTR(LAP_YELLOW));
+        lap_put_str(x+2,y+1,ptt.clip?(ptt.automatic?"TAP TO STOP":"HOLD TO SEND"):ready?"TALK NOW":"OPENING CHANNEL",ready?ATTR(LAP_GREEN):ATTR(LAP_YELLOW));
         int peak=together?(int)(ptt.peak>>7):voice.n?marks[(voice.total-1)%128].peak:0;
         lap_ui_bargraph(x+2,y+3,w-4,1,peak/255.f,-1);
         return;
@@ -1146,6 +1189,7 @@ static void numeral(int x,int y,int digit,uint8_t ink) {
     }
 }
 static bool tts_send_ready(void) {
+    if(!tx_enabled) return false;
     if(dmr) return say.selected && say.handle>0 && say.length>0 &&
         say.length<=DMR_TTS_MAX_SAMPLES && !dmr_tx_block_reason();
     return !auto_page && say.selected && !ptt_block_reason(true) && ptt_radio_index()>=0;
@@ -1168,20 +1212,26 @@ static void keypad(uint32_t now) {
         if(i==TX) {
             f=tx_face();
             face_t mic=mic_face();
+            if(!tx_enabled) {
+                if(mic.h) paint_key(mic,"MIC",NULL,LAP_GREEN,false,true);
+                paint_key(f,f.w>=8?"TX OFF":"OFF",NULL,LAP_YELLOW,false,true);
+                continue;
+            }
             if(dmr) {
                 const char *label=ptt.dmr_live?(ptt.mic<0?"ENDING":ptt.live?"ON AIR":"STARTING"):
-                    ptt.mic?"STOP":page==MESSAGES?"DMR TTS":f.w>=10?"HOLD TX":"TX";
+                    ptt.mic?"STOP":page==MESSAGES?
+                    (!bench.source || !bench.destination?"SET IDs":f.w>=12?"SEND TTS":"SEND"):f.w>=10?"HOLD TX":"TX";
                 bool ready=page==MESSAGES?tts_send_ready():!dmr_tx_block_reason();
                 paint_key(f,label,NULL,ptt.mic || ready?LAP_RED:LAP_YELLOW,ptt.mic,true);
                 continue;
             }
             if(mic.h) paint_key(mic,"MIC",NULL,LAP_GREEN,false,true);
             if((ptt.mic && ptt.clip) || automatic.stage) {
-                paint_key(f,"STOP",NULL,LAP_RED,true,true);
+                paint_key(f,automatic.stage?"STOP":f.w>=17?"HOLD TO SEND":"HOLD",NULL,LAP_RED,true,true);
                 continue;
             }
             if(page==MESSAGES) {
-                paint_key(f,f.w>=18?"SEND TTS":"SEND",NULL,tts_send_ready()?LAP_RED:LAP_WHITE,false,true);
+                paint_key(f,hold_clip()?(f.w>=12?"HOLD TTS":"HOLD"):(f.w>=18?"SEND TTS":"SEND"),NULL,tts_send_ready()?LAP_RED:LAP_WHITE,false,true);
                 continue;
             }
             if(!prefs.compact && f.h>=9 && f.w>=13) {

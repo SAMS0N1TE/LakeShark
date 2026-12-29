@@ -7,7 +7,6 @@
 
 #define LC_HEADER 1u
 #define LC_TERMINATOR 2u
-#define PRIVACY_OPTION 0x40u
 #define MAX_SYNC_ERRORS 5u
 
 /* Direct-mode patterns from OP25 frame_sync_magics.h, copyright Max Parke,
@@ -213,8 +212,7 @@ void star_dmr_rx_gap(star_dmr_rx_t *rx)
 
 static bool clear_call(const dmr_lc_t *lc, star_dmr_call_t *call)
 {
-    if (lc->protect_flag || lc->fid || (lc->service_options & PRIVACY_OPTION) ||
-        (lc->flco != DMR_FLCO_GROUP_VOICE && lc->flco != DMR_FLCO_UNIT_VOICE))
+    if (!dmr_lc_is_voice(lc) || dmr_lc_protected(lc))
         return false;
     *call = (star_dmr_call_t){
         .source = lc->source,

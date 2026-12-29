@@ -54,7 +54,7 @@ static void message_face(int i,face_t f,bool down) {
         lap_put_cell(f.x+(f.w-len)/2+k,y+1,name[k],ink);
 }
 static const char *message_state(bool ready) {
-    if(dmr && ptt.mic) return bench.dialog?"CONFIRM":ptt.live?"SENDING":"ENCODING";
+    if(dmr && ptt.mic) return bench.dialog?"STARTING":ptt.live?"SENDING":"ENCODING";
     if(ptt.mic && ptt.clip) return ptt.live?"ON AIR":digital?"ENCODING":"STARTING";
     if(previewing) return "LOCAL PLAY";
     if(!say.text[0]) return "NEW";
@@ -99,10 +99,16 @@ static void message_panel(face_t f) {
         ++row;
     }
     int last=y+f.h-2;
+    if(dmr && !sending && !previewing && w>=32) {
+        if(bench.source && bench.destination)
+            lap_printf(x,last,ATTR(LAP_YELLOW),"CC%d %s%u %ddBm",bench.cc,
+                       bench.individual?"ID":"TG",(unsigned)bench.destination,bench.dbm);
+        else lap_put_str(x,last,"Set both DMR IDs",ATTR(LAP_YELLOW));
+    }
     int pos=sending?say.pos-say_lead():previewing?played:0;
     if(pos<0) pos=0;
     if(pos>say.length) pos=say.length;
-    if(f.h>=10 && w>=32 && say.length)
+    if(f.h>=10 && w>=(dmr?38:32) && say.length)
         lap_printf(x+w-14,last,LAP_UI_TEXT,"%d.%d / %d.%ds",
                                    pos/16000,pos/1600%10,say.length/16000,say.length/1600%10);
     int half=(last-row-2)/2;

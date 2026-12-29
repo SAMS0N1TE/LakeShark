@@ -8,6 +8,7 @@
 #endif
 #include "../../lakeshark/board/ls_dmr_worker.h"
 #include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
 enum { DMR_BENCH_FORMAT=61, DMR_CLIP_MAX=10*LAP_AUDIO_RATE };
 _Static_assert(DMR_CLIP_MAX<=STAR_DMR_QUEUE*320,"short DMR queue");
 extern int ls_lap_dmr_prompt(const char *,const char *);
@@ -95,7 +96,16 @@ static void dmr_encode_mic(void *context)
         if(j->voice.encoded>=6) atomic_store(&j->primed,true);
     }
     atomic_store(&j->producer_done,true);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
+}
+/* The LR can have less than 24 KiB of contiguous internal RAM after
+ * I/Q reception. Use the same external stack allocation as LR capture.
+ * These workers use the normal SPI API and never run in an ISR. */
+static BaseType_t dmr_worker(TaskFunction_t task,const char *name,unsigned stack,
+                             dmr_job_t *j,unsigned priority)
+{
+    return xTaskCreatePinnedToCoreWithCaps(task,name,stack,j,priority,NULL,1,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 static void dmr_bench_task(void *context)
 {
@@ -110,7 +120,10 @@ static void dmr_bench_task(void *context)
     bool held=false,producer=false;
     if(!star_dmr_voice_init(&j->voice,&cfg)) goto done;
     if(j->mic) {
-        if(xTaskCreatePinnedToCore(dmr_encode_mic,"dmr_mic",24576,j,9,NULL,1)!=pdPASS) goto done;
+        if(dmr_worker(dmr_encode_mic,"dmr_mic",24576,j,9)!=pdPASS) {
+            e=LAP_RX_ENOMEM;
+            goto done;
+        }
         producer=true;
         uint64_t ready_by=now_us()+1500000;
         while(!atomic_load(&j->primed)) {
@@ -135,7 +148,12 @@ static void dmr_bench_task(void *context)
     lk();
     if(p4_tx_slots[j->slot].id==j->h) p4_tx_slots[j->slot].status.state=LAP_IO_RUNNING;
     ul();
+    /* Let UI and decoder tasks run during the scheduler's tick waits,
+     * without preempting the last microseconds of a timed SPI launch. */
+    UBaseType_t priority=uxTaskPriorityGet(NULL);
+    vTaskPrioritySet(NULL,configMAX_PRIORITIES-2);
     e=nfm_tx_error(ls_dmr_voice_run_power(&j->voice,j->tuned,b->dbm,dmr_permit,j));
+    vTaskPrioritySet(NULL,priority);
 done:
     if(held) ls_mesh_radio_hold(false);
     if(producer) {
@@ -143,7 +161,7 @@ done:
         while(!atomic_load(&j->producer_done)) vTaskDelay(1);
     }
     dmr_done(j,e);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 static int dmr_start(const lap_dmr_bench_t *,unsigned,unsigned,int,int);
 int ls_lap_dmr_bench(int op,const lap_dmr_bench_t *b)
@@ -151,10 +169,20 @@ int ls_lap_dmr_bench(int op,const lap_dmr_bench_t *b)
     if(!speech_owner()) return LAP_RX_EACCES;
     if(!lap_dmr_bench_valid(b)) return LAP_RX_EINVAL;
     unsigned slot=ls_lap_context_index(),epoch=atomic_load(&ls_lap_av_epoch);
-    if(op==LAP_DMR_BENCH_ASK) {
+    if(op==LAP_DMR_BENCH_ASK || op==LAP_DMR_TTS_TAP) {
         if(b->dialog) return LAP_RX_EINVAL;
         int count=ls_lap_clip_block(b->clip,0,NULL,0);
         if(count<=0 || count>DMR_CLIP_MAX) return LAP_RX_EINVAL;
+        if(op==LAP_DMR_TTS_TAP) {
+            if(lap_ui_overlay() || !ls_lap_take_speech_tap()) return LAP_RX_EACCES;
+            lk();
+            dmr_prompts[slot].request=*b;
+            dmr_prompts[slot].request.dialog=-1;
+            dmr_prompts[slot].epoch=epoch;
+            dmr_prompts[slot].expires=now_us()+1000000;
+            ul();
+            return 1;
+        }
         char line[48],target[32];
         snprintf(line,sizeof line,"LOAD ONLY  %u.%05u MHz %ddBm",
                  (unsigned)(b->hz/1000000),(unsigned)(b->hz%1000000/10),(int)b->dbm);
@@ -169,7 +197,21 @@ int ls_lap_dmr_bench(int op,const lap_dmr_bench_t *b)
         ul();
         return id;
     }
-    if(op!=LAP_DMR_BENCH_SEND || b->dialog<=0) return LAP_RX_EACCES;
+    if(op!=LAP_DMR_BENCH_SEND) return LAP_RX_EACCES;
+    if(b->dialog==-1) {
+        /* RX closes asynchronously. Wait for its lease, then consume the
+         * exact clip, route and epoch once before entering the TX worker. */
+        if(lap_ui_overlay()) return LAP_RX_EACCES;
+        bool busy=ls_lap_rx_socket_busy();
+        lk();
+        bool valid=epoch==dmr_prompts[slot].epoch && now_us()<dmr_prompts[slot].expires &&
+                   !memcmp(b,&dmr_prompts[slot].request,sizeof *b);
+        if(valid && !busy) dmr_prompts[slot].request.dialog=0;
+        ul();
+        if(!valid) return LAP_RX_EACCES;
+        return busy ? 0 : dmr_start(b,slot,epoch,0,100);
+    }
+    if(b->dialog<=0) return LAP_RX_EACCES;
     lk();
     bool matches=epoch==dmr_prompts[slot].epoch &&
                  !memcmp(b,&dmr_prompts[slot].request,sizeof *b);
@@ -226,7 +268,7 @@ static int dmr_start(const lap_dmr_bench_t *b,unsigned slot,unsigned epoch,int m
     int n=mic?0:ls_lap_clip_block(b->clip,0,NULL,0);
     if(!mic && (n<=0 || n>DMR_CLIP_MAX)) return LAP_RX_EINVAL;
     dmr_job_t *j=heap_caps_malloc(sizeof *j+n*sizeof(int16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    if(!j) return LAP_IO_EBUSY;
+    if(!j) return LAP_RX_ENOMEM;
     if(!mic && ls_lap_clip_block(b->clip,0,j->pcm,n)!=n) {free(j);return LAP_IO_ECLOSED;}
     j->length=n;j->b=*b;j->slot=slot;j->epoch=epoch;
     j->tuned=r.kind==LAP_RADIO_KIND_LR2021?ls_lap_lr_tx_hz(b->hz,settings_get_lr_fcorr_ppb()):b->hz;
@@ -249,9 +291,9 @@ static int dmr_start(const lap_dmr_bench_t *b,unsigned slot,unsigned epoch,int m
     dmr_active[slot]=j;
     atomic_store(&p4_physical_tx,true);
     ul();
-    if(xTaskCreatePinnedToCore(dmr_bench_task,"dmr_voice",mic?8192:24576,j,12,NULL,1)!=pdPASS) {
-        dmr_done(j,LAP_IO_EBUSY);
-        return LAP_IO_EBUSY;
+    if(dmr_worker(dmr_bench_task,"dmr_voice",mic?8192:24576,j,12)!=pdPASS) {
+        dmr_done(j,LAP_RX_ENOMEM);
+        return LAP_RX_ENOMEM;
     }
     return h;
 }

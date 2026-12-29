@@ -21,6 +21,10 @@
 extern "C" {
 #endif
 int lap_nfm_write(int radio,int h,uint32_t hz,const uint8_t *data,int bytes);
+/* Arm a single FM clip in a foreground touch callback without a dialog.
+   LAP_NFM_TAPPED indicates acceptance. Normal channel and rate checks apply. */
+#define LAP_NFM_TAP (-2)
+#define LAP_NFM_TAPPED (-7101)
 #define LAP_NFM_COMPLETE (-7100)
 #define LAP_NFM_PAUSE_MS 60000u
 /* Request consent for foreground speech with dialog=0, or use -1 for one send.

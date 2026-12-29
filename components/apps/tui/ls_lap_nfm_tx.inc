@@ -199,6 +199,7 @@ static int nfm_append(int radio,int h,uint32_t hz,const uint8_t *data,int bytes,
 #include "ls_lap_net_audio.h"
 #include "../../../app-sdk/include/lakeshark_ui.h"
 #include "../../../app-sdk/apps/walkie/star_tx.c"
+extern bool ls_lap_take_speech_tap(void);
 extern int ls_lap_nfm_consent(uint32_t,int,int);
 extern int ls_lap_clip_block(int,int,int16_t *,int);
 static struct {
@@ -240,6 +241,12 @@ int lap_nfm_arm(int radio,uint32_t hz,int tone,int dialog) {
         permit.slot=ls_lap_context_index();
         permit.radio=radio;permit.hz=hz;permit.tone=tone;
         permit.once=dialog<0;
+        if(dialog==LAP_NFM_TAP) {
+            permit.prompt=0;
+            if(lap_ui_overlay() || !ls_lap_take_speech_tap()) return LAP_RX_EACCES;
+            permit.until=now_us()+45000000ULL;
+            return LAP_NFM_TAPPED;
+        }
         return permit.prompt=ls_lap_nfm_consent(hz,tone,dialog);
     }
     if(dialog<1 || dialog!=permit.prompt || !same_destination(radio,hz,tone)) return LAP_RX_EACCES;

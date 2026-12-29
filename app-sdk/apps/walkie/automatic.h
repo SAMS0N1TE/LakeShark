@@ -86,8 +86,8 @@ static bool auto_request(int i) {
     schedule_auto();
     return true;
 }
-static void choose_auto(int i) {
-    if(digital){note(dmr?"DMR / receive only":"P25 / manual PTT only");return;}
+static void start_routine(int i,bool tapped) {
+    if(digital){note(dmr?"Use DMR TX":"P25 / hold TTS");return;}
     if(i<0 || i>SLOTS+2) return;
     if(automatic.armed || automatic.dialog>0 || ptt.mic || say.dialog>0) return;
     if(i==SLOTS+2) {
@@ -95,6 +95,8 @@ static void choose_auto(int i) {
         message_input(BLOCK_WORDS,custom_words);
         return;
     }
+    if(!tx_enabled) {tx_menu();return;}
+    if(!i && say.length>10*LAP_AUDIO_RATE) {note("Over 10s / use HOLD");return;}
     if(!radio.h || !seen || !radio.on || scanning || first>=0 || editing || !level ||
        (link_mode>=DUPLEX && !rtl) || (link_mode==DUPLEX && station(channel)==tx_hz())) {
         note("Check RX / split / SQL");return;
@@ -113,9 +115,19 @@ static void choose_auto(int i) {
     automatic.radio=index;automatic.hz=tx_hz();automatic.tone=tx_code();
     automatic.mode=link_mode;automatic.usb=rtl;automatic.action=i-1;
     if(i>1) strcpy(automatic.text,book.slots[i-2].text);
-    automatic.dialog=lap_nfm_arm(index,automatic.hz,automatic.tone,i?0:-1);
+    if(tapped && !i) {
+        int rc=lap_nfm_arm(index,automatic.hz,automatic.tone,LAP_NFM_TAP);
+        if(rc==LAP_NFM_TAPPED) {
+            automatic.armed=true;
+            schedule_auto();
+            return;
+        }
+        /* Earlier firmware opens its usual confirmation dialog. */
+        automatic.dialog=rc;
+    } else automatic.dialog=lap_nfm_arm(index,automatic.hz,automatic.tone,i?0:-1);
     if(automatic.dialog<=0) {automatic.dialog=0;note("Auto unavailable");}
 }
+static void choose_auto(int i) { start_routine(i,false); }
 static void auto_menu(void) {
     if(automatic.armed) {abort_auto("Auto off");return;}
     if(strip.h) {stop_preview();auto_page=true;return;}
@@ -144,7 +156,7 @@ static void start_auto(uint32_t now) {
     automatic.stage=AIR_AUTO;
 }
 static bool auto_step(uint32_t now) {
-    if(dmr && (automatic.armed || automatic.dialog>0)) {abort_auto("DMR / receive only");return true;}
+    if(dmr && (automatic.armed || automatic.dialog>0)) {abort_auto("DMR / routine off");return true;}
     if(automatic.dialog>0) {
         int r=lap_nfm_arm(automatic.radio,automatic.hz,automatic.tone,automatic.dialog);
         if(!r) return true;

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * The microphone follows a physical hold. Prepared speech starts from a
- * completed send tap and keeps playing after the finger lifts. */
+ * lap_nfm_write requires a live touch on every call, even for clips.
+ * Only firmware-confirmed sends may continue after release. */
 #include "lap_nfm.h"
+static bool tx_enabled, fm_hold;
+static bool hold_clip(void) { return !dmr && (digital || fm_hold); }
+static void tx_menu(void);
 #include "speech.h"
 /* Party's level is the default. Extra modulation gain is opt-in. */
 static bool boost;
@@ -18,10 +21,10 @@ static struct {
     unsigned lost,active_loss,peak;
     star_tx_t mod;
 } ptt;
-static lap_dmr_bench_t bench;
 static lap_dmr_ptt_t dmr_ptt;
 #define DMR_TTS_MAX_SAMPLES (10*LAP_AUDIO_RATE)
 static const char *dmr_tx_block_reason(void) {
+    if(!tx_enabled) return "TX off / tap TX OFF";
     if(writing_words) return "Saving filter";
     if(previewing) return "Stop preview first";
     if(!radio.on || !radio.h || rtl || scanning || first>=0 || !dmr_ready || p25_fault)
@@ -35,7 +38,6 @@ static const char *dmr_tx_block_reason(void) {
 }
 static void discard_call(void);
 static void ptt_end(const char *reason,bool resume) {
-    if(bench.dialog>0) lap_dialog_cancel(bench.dialog);
     bench.dialog=0;
     ptt.air_ms=ptt.live?lap_millis()-ptt.air_at:0;
     ptt.result=reason;
@@ -70,7 +72,9 @@ static void leave(void) {
     close_rx();
 }
 static const char *ptt_reason(int e) {
-    if(e==LAP_IO_EACCES || e==LAP_RX_EACCES) return "TX permission denied";
+    if(e==LAP_IO_EACCES || e==LAP_RX_EACCES)
+        return ptt.automatic?"TX blocked / check limits":"TX blocked / check access";
+    if(e==LAP_RX_ENOMEM) return "Not enough memory";
     if(e==LAP_RX_EBUSY || e==LAP_IO_EBUSY) return "Radio busy";
     if(e==LAP_IO_ETIMEOUT || e==LAP_IO_ECLOSED) return "TX stream stopped";
     if(e==LAP_RX_EUNSUPPORTED || e==LAP_IO_ENOTSUP) return "PTT firmware needed";
@@ -173,6 +177,7 @@ static void ptt_feed(uint32_t now) {
 }
 #include "automatic.h"
 static const char *ptt_block_reason(bool clip) {
+    if(!tx_enabled) return "TX off / tap TX OFF";
     if(dmr) return clip?"Use DMR TTS menu":dmr_tx_block_reason();
     if(writing_words) return "Saving filter";
     if(previewing) return "Stop preview first";
@@ -287,7 +292,8 @@ static void ptt_step(uint32_t now) {
         return;
     }
     if(dmr && ptt.mic && ptt.clip) {
-        if(bench.dialog>0) {
+        if(bench.dialog==-1) {
+            if(lap_ui_overlay() || now-ptt.start>=1000) {ptt_end("TTS stopped",true);return;}
             int h=lap_p25(LAP_DMR_BENCH_SEND,&bench,sizeof bench);
             if(!h) return;
             bench.dialog=0;
@@ -305,16 +311,12 @@ static void ptt_step(uint32_t now) {
         return;
     }
     if(auto_step(now)) return;
-    if(ptt.mic && ptt.clip) {
-        if(lap_ui_overlay()) ptt_end("TTS stopped",true);
-        else ptt_feed(now);
-        return;
-    }
+    if(!tx_enabled) return;
     lap_touch_t t={0};
     bool down=lap_touch(&t) && t.down;
     if(!down) {
         if(ptt.dmr_live) {dmr_ptt_release(now);return;}
-        if(ptt.mic) ptt_end("Released",true);
+        if(ptt.mic) ptt_end(ptt.clip?"TTS stopped":"Released",true);
         else if(page==MESSAGES && ptt.blocked) {
             /* The completed tap can reach the app after the lift frame. */
             ptt.ignore_tap=true;
@@ -342,7 +344,21 @@ static void ptt_step(uint32_t now) {
     ptt.held=t.held_ms;
     if(page==MESSAGES) {
         int dx=t.x-t.x0,dy=t.y-t.y0;
-        if(t.held_ms>=350 || dx>cw || dx< -cw || dy>ch || dy< -ch) ptt.blocked=true;
+        if(dx>cw || dx< -cw || dy>ch || dy< -ch) {
+            if(ptt.mic) ptt_end("TTS stopped",true);
+            ptt.blocked=true;
+            return;
+        }
+        if(!hold_clip() || automatic.armed || auto_page) {
+            if(t.held_ms>=350) ptt.blocked=true;
+            return;
+        }
+        if(!ptt.mic) {
+            if(!say.selected || say.length<=0) {ptt.blocked=true;return;}
+            if(t.held_ms<350) return;
+            if(!ptt_start(now,true)) {ptt.blocked=true;return;}
+        }
+        ptt_feed(now);
         return;
     }
     if(!ptt.mic) {

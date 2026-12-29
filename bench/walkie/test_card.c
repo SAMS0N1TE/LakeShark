@@ -7,6 +7,8 @@ int lap_rx_gain(int h,int gain){return 0;}
 #ifdef STAR_IMBE
 extern int star_p25_io(unsigned,int,void *,int);
 static lap_p25_sx_filter_t last_filter;
+static int support_iq;
+static bool decoder_ready;
 static bool legacy_worker;
 static unsigned pushed;
 static int bench_answer,bench_polls;
@@ -15,25 +17,30 @@ static int dmr_ptt_op(int op,void *buf,int count);
 int lap_p25(int op,void *buf,int count){
     if(op==LAP_DMR_PTT_BEGIN || op==LAP_DMR_PTT_HOLD || op==LAP_DMR_PTT_FINISH)
         return dmr_ptt_op(op,buf,count);
-    if(op==LAP_DMR_BENCH_ASK || op==LAP_DMR_BENCH_SEND) {
+    if(op==LAP_DMR_TTS_TAP || op==LAP_DMR_BENCH_SEND) {
         assert(count==sizeof asked && lap_dmr_bench_valid(buf));
-        if(op==LAP_DMR_BENCH_ASK) {
+        if(op==LAP_DMR_TTS_TAP) {
             asked=*(lap_dmr_bench_t *)buf;
             assert(!asked.dialog && radio.on);
-            return asked.dialog=57;
+            asked.dialog=-1;return 1;
         }
         assert(!memcmp(&asked,buf,count) && !radio.on);
         ++bench_polls;
         return bench_answer;
     }
+    if(op==LAP_P25_STOP || op==LAP_P25_RX)decoder_ready=false;
     if(op==LAP_P25_SX_FILTER){
         assert(count==sizeof last_filter);
-        memcpy(&last_filter,buf,sizeof last_filter);return 1;
+        memcpy(&last_filter,buf,sizeof last_filter);
+        if(last_filter.bw<0)assert(decoder_ready);
+        return last_filter.bw<0 && !support_iq ? LAP_RX_ERANGE:1;
     }
     if(op==LAP_P25_PUSH)++pushed;
     int rc=star_p25_io(1,op,buf,count);
     if(legacy_worker && op==LAP_P25_STATS && rc>0)
         ((lap_p25_stats_t *)buf)->alg=0;
+    if(op==LAP_P25_STATS && rc==sizeof(lap_p25_stats_t))
+        decoder_ready=(((lap_p25_stats_t *)buf)->alg & LAP_DMR_STATS_MARKER)!=0;
     return rc;
 }
 #else
@@ -99,6 +106,7 @@ bool lap_picker_open(const char *title,void (*done)(int)){
     picked=done;options=0;picker_opens++;picker_title=title;return true;
 }
 bool lap_picker_add(const char *label,const char *detail){
+    if(picked==tx_pick) assert(strlen(label)<=11 && detail && strlen(detail)<=11);
 #ifdef STAR_IMBE
     if(capture_labels && options>=3 && options<=5)
         snprintf(menu_details[options-3],sizeof menu_details[0],"%s",detail?detail:"");
@@ -241,12 +249,16 @@ static int consent,allowed,auto_frames;
 int lap_nfm_arm(int r,uint32_t hz,int ct,int dialog){
     if(r<0){allowed=0;return 0;}
     assert(r==(voice_0dbm?LAP_NFM_LR_0DBM:0) && hz==tx_hz() && ct==tx_code());
+    if(dialog==LAP_NFM_TAP) {
+        if(consent!=1) return LAP_RX_EACCES;
+        allowed=1;return LAP_NFM_TAPPED;
+    }
     if(dialog<=0)return 71;
     assert(dialog==71);
     return (allowed=consent);
 }
 int lap_nfm_auto(int r,int h,uint32_t hz,int ct,int clip){
-    assert(!active_mic && !finger.down && clip==93 && allowed==1);
+    assert(tx_enabled && !active_mic && !finger.down && clip==93 && allowed==1);
     assert(ptt.automatic && hz==tx_hz() && ct==tx_code() && r==(voice_0dbm?LAP_NFM_LR_0DBM:0));
     if(auto_frames>=20)return LAP_NFM_COMPLETE;
     auto_frames++;sent+=200;return 90;
@@ -265,7 +277,7 @@ int lap_mic_read(int h,int16_t *dst,int count,lap_operation_t *op){
     return count;
 }
 int lap_nfm_write(int r,int h,uint32_t hz,const uint8_t *bits,int bytes){
-    assert((ptt.clip?!active_mic:active_mic) && (!opened || usb_open) && (ptt.clip?!finger.down:finger.down) && r==(!digital && voice_0dbm?LAP_NFM_LR_0DBM:0) && hz==(usb_open?tx_hz():freq) && bytes==200);
+    assert((ptt.clip?!active_mic:active_mic) && (!opened || usb_open) && finger.down && r==(!digital && voice_0dbm?LAP_NFM_LR_0DBM:0) && hz==(usb_open?tx_hz():freq) && bytes==200);
     assert(!h || h==90);
     if(delayed){--delayed;return LAP_RX_EBUSY;}
     if(failed_tx)return LAP_RX_EACCES;
@@ -430,15 +442,23 @@ static void up_from(int row) {
     finger=(lap_touch_t){.x0=30,.y0=row*17,.x=30,.y=(row-4)*17};
     sw=LAP_SWIPE_UP;
 }
+static void enable_tx(int option) {
+    assert(!tx_enabled && !active_mic && !ptt.mic);
+    tap_face(tx_face());
+    assert(picked==tx_pick);
+    picked(option);feed(20);
+    assert(tx_enabled && !ptt.mic && !active_mic);
+}
 static void check_options_swipe(void) {
     W=52;H=69;enter();feed(40);
+    assert(tx_enabled);
     for(int i=0;i<PAGE_COUNT;i++) {
         select_page(i);draw();
         int before=picker_opens;
         up_from(H-1);draw();
         assert(picker_opens==before+1);
-        if(i==MESSAGES) assert(picked==tts_options_pick && options==7);
-        else assert(picked==options_pick && options==14);
+        if(i==MESSAGES) assert(picked==tts_options_pick && options==8);
+        else assert(picked==options_pick && options==15);
         assert(!strcmp(picker_title,i==MESSAGES?"TTS OPTIONS":"StarLight") && page==i && opened && !ptt.mic);
         picked(-1);draw();
         assert(picker_opens==before+1 && page==i);
@@ -486,11 +506,12 @@ static void check_vfo(void) {
     assert(!lr_voice);
     feed(40);
     assert(opened && !bank && !vfo[0] && !vfo[1]);
+    assert(tx_enabled);
     keypad_mhz("446.075");feed(3);
     assert(!editing && freq==446075000 && tx_hz()==freq && vfo[0]==freq);
     tap(UP);assert(freq==446100000 && tx_hz()==freq);
     tap(DOWN);assert(freq==446075000);
-    menu();assert(options==15);picked(14);assert(picked==choose_step && options==8);
+    menu();assert(options==16);picked(14);assert(picked==choose_step && options==8);
     picked(3);tap(UP);assert(freq==446081250 && vfo[0]==freq);
     tap(DOWN);assert(freq==446075000);
     tap(HASH);assert(bank==1 && !vfo[1] && freq==462562500);
@@ -518,6 +539,9 @@ static void check_ptt(void){
     W=52;H=69;enter();feed(40);
     assert(opened && audible);
     assert(action(SOUND) && !audible);
+    assert(tx_enabled);menu();picked(options-1);assert(picked==tx_pick);picked(0);
+    hold_ptt(40);release_ptt();assert(!sent && !active_mic && !tx_enabled);
+    enable_tx(1);
     hold_ptt(5);release_ptt();assert(!sent && !active_mic);
     deny_mic=1;hold_ptt(25);assert(opened && !active_mic && !sent);
     deny_mic=0;hold_ptt(12);assert(!active_mic);release_ptt();
@@ -543,14 +567,16 @@ static void check_ptt(void){
     clip_reads=0;
     hold_ptt(40);tap_face(tx_face());assert(!ptt.mic && !sent);release_ptt();
     up_from(H-1);tap_face(tx_face());assert(!ptt.mic && !sent);picked(-1);feed(2);
-    tap_face(tx_face());assert(ptt.clip && ptt.mic && !active_mic);
-    feed(100);
+    menu();picked(options-1);assert(picked==tx_pick);picked(2);feed(20);
+    tap_face(tx_face());assert(!ptt.mic && !active_mic);
+    hold_ptt(34);assert(!ptt.mic && !sent);
+    hold_ptt(100);
     assert(!active_mic && !ptt.live && cancelled==7 && clip_reads==clip_ready);
     assert(ptt.result && !strcmp(ptt.result,"TTS complete") && ptt.peak>2400);
     int prior=sent;hold_ptt(60);assert(sent==prior);release_ptt();
     clip_ready=-1;say_pick(2);feed(1);tap_face(tx_face());feed(40);assert(!active_mic && sent==prior);release_ptt();
-    clip_ready=96000;say_pick(2);feed(2);tap_face(tx_face());feed(12);assert(ptt.live && !active_mic);
-    tap_face(tx_face());feed(3);assert(cancelled==8 && opened);
+    clip_ready=96000;say_pick(2);feed(2);hold_ptt(46);assert(ptt.live && !active_mic);
+    release_ptt();assert(cancelled==8 && opened && !ptt.mic);
     tap_face(mic_face());assert(page==VOICE && !say.selected && !ptt.mic);
     draw();hold_ptt(35);assert(active_mic && ptt.live && !ptt.clip);
     release_ptt();assert(opened && !ptt.mic && !ptt.live && cancelled==9);
@@ -575,7 +601,7 @@ static void check_ptt(void){
     }
     hold_ptt(35);leave();assert(cancelled==(nfm?10:11) && !active_mic && !opened);
     sent=cancelled=0;finger=(lap_touch_t){0};
-    puts("PASS: TTS tap to send, hold and swipe guards, one shot, no mic, failure, tap to stop, voice return");
+    puts("PASS: TTS hold and swipe guards, one shot, no mic, failure, release to stop, voice return");
     puts("PASS: PTT hold, busy, denial, actual PCM, tone, release, drag out, overlay, stall, timeout, exit");
 }
 /* A broadband rise every 120 ms must not open the whole window like
@@ -650,7 +676,7 @@ static void check_reduction(void){
     }
 }
 static void check_usb(void) {
-    usb_present=1;enter();feed(510);
+    usb_present=1;enter();feed(510);assert(tx_enabled);
     assert(link_mode==NATIVE && opened && !rtl && !usb_open && freq==446081250);
     key(LAP_KEY_CHAR,'l');assert(options==5);picked(LINK_AUTO);feed(100);
     assert(link_mode==LINK_AUTO);
@@ -721,6 +747,7 @@ static void check_messages(void) {
     assert(slot==5 && !strcmp(book.slots[5].name,"SECOND"));
     W=47;H=26;draw();
     assert(!strip.h && mic_face().w>=18 && mic_face().h>=4);
+    assert(tx_enabled && tts_send_ready());menu();picked(options-1);assert(picked==tx_pick);picked(1);feed(20);
     assert(tts_send_ready() && !strcmp(message_state(true),"READY"));
     assert(!strcmp(message_state(false),"CLIP READY"));
     previewing=true;assert(!tts_send_ready());previewing=false;
@@ -733,6 +760,22 @@ static void check_messages(void) {
     leave();
     puts("PASS: TTS keyboard, edit cancel, waveform, SD reload + failure, preview interlock, routine staging, expiry, split lead");
 }
+static void check_sx_send(void) {
+    W=52;H=69;nfm=1;kind=LAP_RADIO_KIND_SX1262;
+    src_ch=sent=auto_frames=0;
+    clock_ms+=LAP_NFM_PAUSE_MS; /* Previous LR session used the shared cooldown. */
+    enter();feed(150);select_page(MESSAGES);draw();
+    assert(sx_source() && seen && !occupied && tx_enabled);
+    clip_ready=8000;say_prepare("Signal check SX");feed(4);
+    consent=1;assert(tx_enabled);
+    assert(!automatic.dialog && !sent);
+    tap_face(tx_face());
+    assert(!automatic.dialog && automatic.armed && automatic.action==-1 && !sent);
+    feed(250);assert(automatic.stage==GUARD_AUTO && !sent);
+    feed(100);assert(sent==4000 && !active_mic && !ptt.mic && !automatic.armed && !allowed);
+    leave();sent=auto_frames=0;
+    puts("PASS: SX TX enabled at startup without sending, single tap, quiet check, one send, return to RX");
+}
 static void check_auto(void) {
     W=52;H=69;src_ch=0;enter();feed(150);select_page(MESSAGES);
     assert(seen && !occupied && !sent);
@@ -744,15 +787,17 @@ static void check_auto(void) {
     assert(speech_clean(safe,"Private library. Example.") && !strcmp(safe,"beep library. beep."));
     assert(!strcmp(filter_saved,"private example"));
     choose_auto(8);typed="";feed(4);assert(!custom_words[0]);
+    assert(tx_enabled);
     clip_ready=8000;say_prepare("Mayday");feed(3);choose_auto(0);assert(!automatic.dialog);
     say_prepare("Signal check");feed(2);
-    consent=-1;choose_auto(0);feed(4);assert(!automatic.armed && !sent);
-    consent=1;choose_auto(0);feed(100);assert(automatic.stage==GUARD_AUTO && !sent);
+    consent=-1;tap_face(tx_face());assert(!automatic.dialog && !automatic.armed);
+    feed(25);assert(!automatic.armed && !sent);
+    consent=1;tap_face(tx_face());feed(100);assert(automatic.stage==GUARD_AUTO && !sent);
     touch(5,5);feed(4);assert(!automatic.armed && !sent);
     choose_auto(0);feed(20);src_ch=7;feed(60);assert(!automatic.armed && !sent);
     src_ch=0;feed(140);
     tools_pick(3);assert(voice_0dbm);
-    choose_auto(0);assert(automatic.radio==LAP_NFM_LR_0DBM);
+    tap_face(tx_face());assert(automatic.radio==LAP_NFM_LR_0DBM);
     feed(350);
     assert(sent==4000 && !ptt.mic && !active_mic && !automatic.armed && !allowed);
     choose_auto(0);assert(!automatic.dialog && too_soon(clock_ms));
@@ -779,6 +824,9 @@ static void check_auto(void) {
     auto_menu();assert(!automatic.armed && !allowed);
     request="report";feed(5);assert(inbox==0 && !automatic.stage && sent==12000);
     choose_auto(1);feed(5);assert(automatic.armed);
+    menu();picked(options-1);assert(picked==tx_pick);picked(0);
+    assert(!tx_enabled && !allowed && !automatic.armed);
+    enable_tx(1);choose_auto(1);feed(5);assert(automatic.armed);
     leave();
     assert(!allowed && !automatic.armed);
     puts("PASS: recurring arm past 30 minutes and 24 hours, report, OFF, exit, cancellation, busy TX, cooldown, duplicate, text checks");
@@ -872,9 +920,20 @@ static void dmr_card_call(bool sx, bool wrong_destination) {
         for(;n<chunk && i<N*rate/4800;++i,++n) {
             int symbol=symbols[i*4800/rate];
             double hz=(symbol&2?-1:1)*(symbol&1?1944.:648.);
-            if(sx) {
+            if(sx && support_iq) {
+                unsigned bits=0;
+                for(int j=0;j<4;j++) {
+                    int d=symbols[(4*i+j)*4800/(4*rate)];
+                    double deviation=(d&2?-1:1)*(d&1?1944.:648.);
+                    phase+=6.283185307179586*(5500+deviation)/(4*rate);
+                    bits|=((cos(phase)>0) | ((sin(phase)>0)<<1))<<(2*j);
+                }
+                iq[2*n]=bits;
+                iq[2*n+1]=-2;
+            } else if(sx) {
                 double z=hz/1800.;
-                iq[2*n]=100*lrint(-163+10*z-1.6*z*z);
+                /* A single RSSI spike must not set the level of every later burst. */
+                iq[2*n]=i==850 ? 50*210 : 50*lrint(356-24*z+5*z*z);
                 iq[2*n+1]=-831;
             } else {
                 phase+=6.283185307179586*hz/rate;
@@ -883,6 +942,7 @@ static void dmr_card_call(bool sx, bool wrong_destination) {
             }
         }
         clock_ms+=10;
+        last_data=clock_ms; /* mirror the live receive loop for each injected block */
         p25_rx_block(sx,n,rate);
         p25_audio(clock_ms);
         speaker_flush();
@@ -944,6 +1004,8 @@ static void check_dmr_live(void) {
 }
 
 static void check_dmr_card(bool sx) {
+    assert(!strcmp(ptt_reason(LAP_RX_ENOMEM),"Not enough memory"));
+    assert(!strcmp(ptt_reason(LAP_RX_EBUSY),"Radio busy"));
     int before=sent;
     memset(&dmr_tx,0,sizeof dmr_tx);
     legacy_worker=true;
@@ -965,7 +1027,7 @@ static void check_dmr_card(bool sx) {
     assert(!dmr_group.unit);
     const lap_p25_config_t rx_before=dmr_group;
     select_page(MESSAGES);
-    menu();picked(5);assert(options==7 && picked==bench_pick);
+    menu();picked(5);assert(options==8 && picked==bench_pick);
     assert(bench.dbm==-9 && !bench.source && !bench.destination);
     picked(4);assert(options==32);picked(31);assert(bench.dbm==22);
     bench_power(32);assert(bench.dbm==22);
@@ -976,18 +1038,21 @@ static void check_dmr_card(bool sx) {
     assert(!dmr_tx.begins && !active_mic && !ptt.tx && !bench.destination && opened);
     select_page(MESSAGES);
     typed="65537";bench_pick(1);poll_id();
-    typed="801";bench_pick(5);poll_id();assert(!bench.delay_us);
+    typed="801";bench_pick(5);poll_id();assert(bench.delay_us==(sx?0:500));
     typed="300";bench_pick(5);poll_id();
     assert(bench.source==16777215 && bench.destination==65537 && bench.cc==15 &&
            bench.individual==1 && bench.delay_us==300);
     assert(!memcmp(&rx_before,&dmr_group,sizeof rx_before));
+    bench_menu();picked(7);assert(picked==tx_pick);picked(0);
+    assert(!tx_enabled);bench_send();assert(!bench.dialog && !ptt.mic);
+    enable_tx(1);
     check_dmr_live();
     select_page(MESSAGES);
     feed(3);
     say.selected=true;say.handle=93;say.length=160001;clip_ready=160000;drawn=0;
     bench_send();assert(!ptt.mic && !bench.dialog);
     say.length=160000;
-    bench_send();assert(bench.dialog==57 && !radio.on && !active_mic);
+    draw();tap_face(tx_face());assert(bench.dialog==-1 && !radio.on && !active_mic);
     lap_dmr_bench_t bad=asked;
     bad.dbm=23;assert(!lap_dmr_bench_valid(&bad));
     bad.dbm=-10;assert(!lap_dmr_bench_valid(&bad));
@@ -995,13 +1060,25 @@ static void check_dmr_card(bool sx) {
     int was=bench_polls;
     bench_answer=0;ptt_step(clock_ms);assert(bench_polls==was+1 && !ptt.tx);
     bench_answer=LAP_RX_EACCES;ptt_step(clock_ms);assert(radio.on && !ptt.mic);
-    feed(6);bench_send();bench_answer=90;ptt_step(clock_ms);ptt_step(clock_ms);
+    feed(20);draw();tap_face(tx_face());bench_answer=90;ptt_step(clock_ms);ptt_step(clock_ms);
     assert(ptt.live && ptt.tx==90 && !active_mic && asked.hz==station(channel));
+    /* The same button stops an active clip. A trailing tap cannot restart it. */
+    tap_face(tx_face());assert(radio.on && !ptt.mic && !bench.dialog);
+    tap_face(tx_face());assert(radio.on && !ptt.mic && !bench.dialog);
+    feed(20);tap_face(tx_face());ptt_step(clock_ms);ptt_step(clock_ms);
+    assert(ptt.live && ptt.tx==90);
     bench_answer=0;ptt_step(clock_ms);assert(radio.on && !ptt.mic && !bench.dialog);
     memset(&say,0,sizeof say);
     clip_ready=0;select_page(DIGITS);feed(6);
     dmr_card_call(sx,false);
     dmr_card_call(sx,true);
+    if(sx) {
+        support_iq=1;
+        dmr_card_call(true,false);
+        assert(sx_sign && last_filter.bw==-29300 && last_filter.offset==-5500);
+        dmr_card_call(true,true);
+        support_iq=0;
+    }
     typed=prior_text;
     mode_pick(3);
     assert(digital && !dmr && !passing && !pending_audio);
@@ -1015,6 +1092,7 @@ void star_card_test(void) {
         nfm=sx;kind=sx?LAP_RADIO_KIND_SX1262:LAP_RADIO_KIND_LR2021;
         sent=cancelled=0;enter();feed(40);
         assert(opened && !digital);
+        assert(tx_enabled);
 #ifdef STAR_DMR_RX
         check_dmr_card(sx);
 #endif
@@ -1046,7 +1124,8 @@ void star_card_test(void) {
         select_page(MESSAGES);say_pick(2);feed(5);
         hold_ptt(11);assert(!active_mic && sent==previous && !ptt.tx);
         release_ptt();assert(!encoded && !active_mic && sent==previous);
-        drain_checks=0;tap_face(tx_face());feed(170);assert(drain_checks>=4);assert(!active_mic && !encoded && !ptt.tx && sent>previous);
+        drain_checks=0;tap_face(tx_face());assert(!ptt.mic && sent==previous);
+        hold_ptt(210);assert(drain_checks>=4);assert(!active_mic && !encoded && !ptt.tx && sent>previous);
         assert(ptt.result && !strcmp(ptt.result,"TTS complete"));
         previous=sent;hold_ptt(50);assert(!active_mic && sent==previous);
         release_ptt();
@@ -1079,7 +1158,7 @@ int main(void){
     assert(action(SOUND) && !audible);
     kind=LAP_RADIO_KIND_LR2021;busy=1;feed(210);assert(!opened);
     busy=0;feed(210);assert(opened && !passing && !writes);
-    int widths[]={48,64,32,116,52,52,113},heights[]={64,21,16,28,69,70,30};
+    assert(tx_enabled);int widths[]={48,64,32,116,52,52,113},heights[]={64,21,16,28,69,70,30};
     for(int shape=0;shape<7;++shape) {
         W=widths[shape];H=heights[shape];
         draw();
@@ -1103,7 +1182,7 @@ int main(void){
     unsigned save_freq=freq;
     finger=(lap_touch_t){.x0=200,.y0=56*17};
     sw=LAP_SWIPE_LEFT;draw();assert(page==VOICE && freq==save_freq);
-    tap(MENU);assert(options==14);picked(13);assert(options==4);picked(0);draw();
+    tap(MENU);assert(options==15);picked(13);assert(options==4);picked(0);draw();
     assert(page==RADIO && freq==save_freq);
     tap(ONE);assert(options==5);picked(2);assert(level==0);
     tap(ONE);picked(0);assert(level==3);
@@ -1149,7 +1228,7 @@ int main(void){
     tap(ZERO);tap(ZERO);assert(channel==1 && notice);
     tap(ONE);clock_ms+=1900;draw();assert(first<0 && channel==1);
     tap(STAR);assert(scanning);tap(EXIT);assert(!scanning && !exits);
-    tap(MENU);assert(options==14);picked(9);assert(!reduction);menu_pick(8);assert(reduction);
+    tap(MENU);assert(options==15);picked(9);assert(!reduction);menu_pick(8);assert(reduction);
     assert(!boost);menu_pick(9);assert(boost);menu_pick(9);
     tap(MENU);picked(1);assert(options==16);picked(15);assert(channel==16);
     tap(MENU);picked(3);assert(options==10);picked(3);assert(level==3);
@@ -1226,5 +1305,6 @@ int main(void){
     check_usb();nfm=0;kind=LAP_RADIO_KIND_LR2021;check_vfo();check_ptt();check_usb();check_messages();
     check_auto();
     check_options_swipe();
+    check_sx_send();
 }
 #endif

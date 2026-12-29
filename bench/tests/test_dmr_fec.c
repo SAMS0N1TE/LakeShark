@@ -244,6 +244,24 @@ LS_CASE(embedded_lc_matches_the_independent_layout)
     LS_CHECK(memcmp(lc9, EMB_LC9, 9) == 0);
 }
 
+LS_CASE(embedded_lc_corrects_every_single_wire_bit)
+{
+    for (unsigned k = 0; k < 128; ++k) {
+        uint32_t f[4];
+        uint8_t lc9[9];
+        memcpy(f, EMB_FRAGS, sizeof f);
+        f[k / 32] ^= 1u << (31 - k % 32);
+        LS_EQ_INT(dmr_emb_lc_decode(f, lc9), 1);
+        LS_CHECK(memcmp(lc9, EMB_LC9, sizeof lc9) == 0);
+    }
+    /* The parity row still rejects an uncorrectable pair. */
+    uint32_t f[4];
+    uint8_t lc9[9];
+    memcpy(f, EMB_FRAGS, sizeof f);
+    f[0] ^= (1u << 24) | (1u << 16);
+    LS_EQ_INT(dmr_emb_lc_decode(f, lc9), -1);
+}
+
 LS_CASE(embedded_lc_corrects_one_bit_per_row_and_refuses_a_bad_checksum)
 {
     uint8_t lc9[9];

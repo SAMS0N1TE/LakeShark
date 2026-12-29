@@ -1549,7 +1549,7 @@ int lap_p25(int op,void *buf,int n) {
         extern int ls_lap_dmr_ptt(int,const lap_dmr_ptt_t *);
         return ls_lap_dmr_ptt(op,&p);
     }
-    case LAP_DMR_BENCH_ASK:case LAP_DMR_BENCH_SEND: {
+    case LAP_DMR_TTS_TAP:case LAP_DMR_BENCH_ASK:case LAP_DMR_BENCH_SEND: {
         lap_dmr_bench_t b;
         if(n!=sizeof b || !ls_lap_api_readable(buf,n))return LAP_IO_EINVAL;
         if(!(ls_lap_granted() & LAP_CAP_RADIO_TX))return LAP_IO_EACCES;

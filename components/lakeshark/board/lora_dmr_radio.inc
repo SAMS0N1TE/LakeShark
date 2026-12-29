@@ -16,7 +16,12 @@ static void dmr_radio_wait_step(int64_t left)
 {
     const int64_t tick_us = (int64_t)portTICK_PERIOD_MS * 1000;
     if (left >= 2 * tick_us) vTaskDelay(1);
-    else esp_rom_delay_us((uint32_t)(left < DMR_POLL_US ? left : DMR_POLL_US));
+    else {
+        /* Recheck the clock close to launch. An interrupt during the last
+         * full delay otherwise consumes the entire 100 us tolerance. */
+        const int64_t step = left < 2 * DMR_POLL_US ? 10 : DMR_POLL_US;
+        esp_rom_delay_us((uint32_t)(left < step ? left : step));
+    }
 }
 
 static esp_err_t dmr_radio_finish(esp_err_t err)

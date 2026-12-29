@@ -132,6 +132,18 @@ int dmr_lc_correct(const uint8_t bits96[12], uint8_t data_type, dmr_lc_t *out);
 #define DMR_FLCO_TA_BLOCK3     0x07u
 #define DMR_FLCO_GPS           0x08u     /* GPS Info                       */
 
+/* Both receivers classify a checked voice LC by opcode and the two
+ * protection indicators. The feature set ID alone is not a privacy flag. */
+static inline bool dmr_lc_is_voice(const dmr_lc_t *lc)
+{
+    return lc->flco == DMR_FLCO_GROUP_VOICE || lc->flco == DMR_FLCO_UNIT_VOICE;
+}
+
+static inline bool dmr_lc_protected(const dmr_lc_t *lc)
+{
+    return lc->protect_flag || (lc->service_options & 0x40u);
+}
+
 /* The 72 LC bits as nine octets, for the opcodes whose payload is not the
  * service options / destination / source layout dmr_lc_t carries. */
 void dmr_lc_pack(const dmr_lc_t *lc, uint8_t out[DMR_LC_BYTES]);

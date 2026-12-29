@@ -1,5 +1,10 @@
 #include "lap_p25_sx.h"
 static lap_p25_sx_t edge;
+#include "dmr_sx.h"
+static star_dmr_edge_t dmr_edge;
+#include "dmr_iq.h"
+static star_dmr_iq_t sign_iq;
+static bool sx_sign;
 /* Clear conventional Phase 1 and DMR. Keep the discriminator DC offset for
  * the sync estimator. No analog squelch, tone, or de-emphasis here. */
 static void p25_rx_block(bool sx,int n,unsigned rate) {
@@ -8,12 +13,15 @@ static void p25_rx_block(bool sx,int n,unsigned rate) {
         lap_p25_config_t cfg=dmr?dmr_group:group;
         if(dmr) cfg.unit|=LAP_DMR_RX;
         if(sx) {
+            sx_sign=false;
             lap_p25_sx_filter_t f={radio.h,LAP_P25_SX_BW,LAP_P25_SX_EDGE};
-            if(lap_p25(LAP_P25_SX_FILTER,&f,sizeof f)<=0) {
+            if(!dmr && lap_p25(LAP_P25_SX_FILTER,&f,sizeof f)<=0) {
                 status="SX filter unavailable";p25_fault=true;return;
             }
             cfg.unit|=LAP_P25_RX_FIXED_CLOCK;
+            sign_iq=(star_dmr_iq_t){0};
             edge=(lap_p25_sx_t){0};
+            dmr_edge=(star_dmr_edge_t){0};
         }
         if(lap_p25(LAP_P25_RX,&cfg,sizeof cfg)<=0) {
             status=dmr?"DMR module unavailable":"P25 module unavailable";p25_fault=true;return;
@@ -30,15 +38,32 @@ static void p25_rx_block(bool sx,int n,unsigned rate) {
             status="Update voice module";p25_fault=true;
             lap_p25(LAP_P25_STOP,NULL,0);return;
         }
+        /* A cold start loads and relocates p25voice. Keep the high-rate
+         * SX capture interrupt off until the decoder reports ready. */
+        if(sx) {
+            lap_p25_sx_filter_t request={radio.h,-29300,-5500};
+            sx_sign=lap_p25(LAP_P25_SX_FILTER,&request,sizeof request)>0;
+            lap_p25_sx_filter_t f={radio.h,LAP_P25_SX_BW,LAP_P25_SX_EDGE};
+            if(!sx_sign && lap_p25(LAP_P25_SX_FILTER,&f,sizeof f)<=0) {
+                status="SX filter unavailable";p25_fault=true;
+                lap_p25(LAP_P25_STOP,NULL,0);return;
+            }
+        }
         dmr_ready=true;
     }
     int samples;
-    if(sx) {
+    if(sx && dmr && sx_sign) {
+        for(int j=0;j<n;j++) {
+            if(iq[2*j+1]!=-2)return;
+            out[j]=star_dmr_iq_sample(&sign_iq,(unsigned)iq[2*j]);
+        }
+        samples=n;
+    } else if(sx) {
         /* Ignore any analog samples already in the queue at the change. */
         int sum=0;
         for(int j=0;j<n;j++) {
             if(iq[2*j+1]%5!=-1)return;
-            out[j]=lap_p25_sx_sample(&edge,iq[2*j]);
+            out[j]=dmr?star_dmr_edge_sample(&dmr_edge,iq[2*j]):lap_p25_sx_sample(&edge,iq[2*j]);
             int v=iq[2*j+1];sum+=v<0?-v:v;
         }
         samples=n;power=-sum/(10*n);
@@ -47,7 +72,7 @@ static void p25_rx_block(bool sx,int n,unsigned rate) {
         for(int j=0;j<samples;j++) out[j]=(int32_t)out[j]*31250/65536;
         power=(int)star_rx_power_db(&rx);
     }
-    sample_level(power,n,rate);
+    if(!(sx && dmr && sx_sign))sample_level(power,n,rate);
     if(samples && lap_p25(LAP_P25_PUSH,out,samples)!=samples)skipped+=samples;
 }
 static void p25_audio(uint32_t now) {

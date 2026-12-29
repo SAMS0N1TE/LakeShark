@@ -13,6 +13,11 @@ int main(void)
     assert(sx_slope_sample_slot(95) == 1 && sx_slope_sample_slot(96) == 2);
     assert(sx_slope_missing_slots(0, 9) == 0 && sx_slope_missing_slots(8, 9) == 0);
     assert(sx_slope_missing_slots(8, 10) == 1 && sx_slope_missing_slots(8, 11) == 2);
+    assert(!sx_slope_busy_retry(0, 1, false));
+    assert(!sx_slope_busy_retry(7, 8, true));
+    assert(sx_slope_busy_retry(7, 8, false));
+    assert(!sx_slope_busy_retry(7, 9, false));
+    assert(sx_slope_correctable(sx_slope_missing_slots(7, 9), false, 2));
     assert(sx_slope_correctable(1, false, 2));
     assert(!sx_slope_correctable(1, true, 2));
     assert(!sx_slope_correctable(1, false, 1));

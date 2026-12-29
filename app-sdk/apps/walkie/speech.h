@@ -61,7 +61,7 @@ static void say_poll(void) {
             note("TTS failed / try shorter text");
         } else {
             say.length=n;
-            if(say.selected) note("TTS ready / tap SEND");
+            if(say.selected) note("TTS ready");
         }
     }
 }

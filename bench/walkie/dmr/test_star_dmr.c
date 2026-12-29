@@ -163,8 +163,15 @@ static void test_clear_gate_and_late_entry(void)
         marker.flco = flag == 3u ? 4u : DMR_FLCO_GROUP_VOICE;
         dmr_gen_burst(synthetic, dmr_sync_pattern(DMR_SYNC_MS_DATA), channel.colour_code, 1, &marker);
         assert(star_dmr_rx_burst(&receiver, bursts[HEADER], &event) == STAR_DMR_START);
-        assert(star_dmr_rx_burst(&receiver, synthetic, &event) == STAR_DMR_NONE);
-        assert(star_dmr_rx_burst(&receiver, bursts[VOICE_A], &event) == STAR_DMR_NONE);
+        /* FID alone never marks an otherwise clear group call protected. */
+        if (flag == 2u) {
+            assert(star_dmr_rx_burst(&receiver, synthetic, &event) == STAR_DMR_START);
+            assert(star_dmr_rx_burst(&receiver, bursts[VOICE_A], &event) == STAR_DMR_VOICE);
+            check_call(&event, &group);
+        } else {
+            assert(star_dmr_rx_burst(&receiver, synthetic, &event) == STAR_DMR_NONE);
+            assert(star_dmr_rx_burst(&receiver, bursts[VOICE_A], &event) == STAR_DMR_NONE);
+        }
     }
 
     uint8_t lc[12];

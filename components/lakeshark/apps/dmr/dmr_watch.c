@@ -221,7 +221,7 @@ static void call_identity(unsigned slot, const dmr_lc_t *lc, uint8_t cc,
     call->colour_code = cc;
     call->group = lc->flco == DMR_FLCO_GROUP_VOICE;
     /* Service options privacy bit means encrypted voice. PF protects LC. */
-    call->encrypted = (lc->service_options & 0x40u) != 0 || lc->protect_flag != 0;
+    call->encrypted = dmr_lc_protected(lc);
     call->last_us = now;
     call->active = !terminator;
     call->end_us = terminator ? now : 0;
@@ -266,7 +266,7 @@ static void apply_lc(unsigned slot, const uint8_t lc9[DMR_LC_BYTES], uint8_t cc,
     dmr_lc_parse(b12, &lc);
     learned(cc, lc.flco == DMR_FLCO_GROUP_VOICE ? lc.destination : 0);
     if (!slot) return;
-    if (lc.flco == DMR_FLCO_GROUP_VOICE || lc.flco == DMR_FLCO_UNIT_VOICE)
+    if (dmr_lc_is_voice(&lc))
         call_identity(slot, &lc, cc, terminator, embedded, corrected, now);
     else
         call_extra(slot, lc9, now);

@@ -11,6 +11,7 @@
 #include "hal/timer_ll.h"
 #include "soc/interrupts.h"
 #include "soc/soc_caps.h"
+#include "soc/gpio_reg.h"
 #define SX_SLOPE_ISR 1
 #else
 #define SX_SLOPE_ISR 0
@@ -54,7 +55,7 @@ static esp_err_t sx_slope_program(int bw, int offset)
     if (tune < 150000000 || tune > 960000000) return ESP_ERR_INVALID_ARG;
     const uint8_t standby = STANDBY_RC, gfsk = 0;
     const uint8_t modulation[] = { OP_SET_MOD_PARAMS, 0x03, 0x41, 0x55, 0,
-                                   fsk_bw_code((uint32_t)bw), 0, 0x09, 0xD5 };
+                                   fsk_bw_code((uint32_t)(bw<0?-bw:bw)), 0, 0x09, 0xD5 };
     const uint8_t packet[] = { OP_SET_PKT_PARAMS, 0, 32, 0, 32, 0, 0, 16, 1, 0 };
     const uint8_t rx[] = { 0xff, 0xff, 0xff };
     esp_err_t err = cmd(OP_SET_STANDBY, &standby, 1, NULL, 0);
@@ -155,7 +156,13 @@ bool ls_sx_request_filter(int bw, int offset)
         bw = SX_VOICE_BW;
         offset = SX_VOICE_OFFSET;
     }
-    if (bw <= 0 || !fsk_bw_code((uint32_t)bw) || !offset || offset < -bw || offset > bw)
+    /* The experimental card explicitly requests packed sign I/Q.
+       Never switch the pin mux on a different socket or legacy request. */
+    bool iq=false;
+#if SX_SLOPE_ISR && CONFIG_LS_TDP4_UNIVERSAL
+    iq = bw == -29300 && !ls_lora_port_is_header() && offset >= -11000 && offset <= -3000;
+#endif
+    if (!iq && (bw <= 0 || !fsk_bw_code((uint32_t)bw) || !offset || offset < -bw || offset > bw))
         return false;
     portENTER_CRITICAL(&s_slope_filter_lock);
     if (s_slope_bw != bw || s_slope_offset != offset) {
@@ -228,6 +235,8 @@ static struct {
     uint64_t compare, last_slot, last_launch, pending_slot;
     uint32_t pending_started;
     uint8_t last_raw;
+    uint8_t saved_mux, iq_bits, iq_count, iq_last, slow_run;
+    bool iq;
     bool started, enabled, complete, fault, missed, pending, rechecked, yield_bus;
 } s_slope_irq;
 
@@ -269,6 +278,38 @@ static void IRAM_ATTR sx_slope_collect(sx_slope_stats_t *stats, uint8_t raw)
     s_slope_irq.last_raw = raw;
 }
 
+/* SX1262 FSK sign I/Q, as reported by jeffersonpimenta/sx1262-re.
+ * MISO is I on the high half of BUSY and Q on the low half. Vote on
+ * short simultaneous GPIO snapshots, never spin waiting for an edge. */
+static unsigned IRAM_ATTR sx_iq_read(void)
+{
+    int i=0,q=0;
+    const uint32_t began=esp_cpu_get_cycle_count();
+    for (unsigned n=0;n<12;n++) {
+        if(esp_cpu_get_cycle_count()-began>3u*CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ) break;
+        unsigned pins=*(volatile uint32_t *)GPIO_IN_REG;
+        int sign=(pins & (1u<<LS_BOARD_SPI_MISO_GPIO)) ? 1 : -1;
+        if (pins & (1u<<LS_BOARD_LORA_BUSY_GPIO)) i+=sign;
+        else q+=sign;
+    }
+    return (i>0) | ((q>0)<<1);
+}
+
+static void IRAM_ATTR sx_iq_pack(sx_slope_stats_t *stats, unsigned sample)
+{
+    s_slope_irq.iq_bits=(s_slope_irq.iq_bits>>2) | (sample<<6);
+    if (++s_slope_irq.iq_count<4) return;
+    s_slope_irq.iq_count=0;
+    unsigned w=__atomic_load_n(&s_slope_write,__ATOMIC_RELAXED);
+    if (!sx_slope_room(stats,w)) {s_slope.gap=true;return;}
+    int16_t *pair=s_slope_ring[w%SX_SLOPE_RING_PAIRS].pair;
+    pair[0]=s_slope_irq.iq_bits;
+    pair[1]=-2; /* unique tag, no power reading in sign mode */
+    if (s_slope.gap) {pair[1]+=SX_SLOPE_GAP_TAG;stats->gaps++;s_slope.gap=false;}
+    __atomic_store_n(&s_slope_write,w+1,__ATOMIC_RELEASE);
+    stats->sampled++;
+}
+
 static void IRAM_ATTR sx_slope_tick(void *unused)
 {
     (void)unused;
@@ -291,7 +332,8 @@ static void IRAM_ATTR sx_slope_tick(void *unused)
     const uint64_t timer_us = timer_ll_get_counter_value(SX_TIMER_HW, SX_TIMER_INDEX);
     const uint32_t timer_cycles = esp_cpu_get_cycle_count();
     const uint64_t scheduled = s_slope_irq.compare;
-    s_slope_irq.compare = sx_slope_next_compare(timer_us);
+    s_slope_irq.compare = s_slope_irq.iq ? ((timer_us+21u)&~(uint64_t)15) :
+                         sx_slope_next_compare(timer_us);
     timer_ll_set_alarm_value(SX_TIMER_HW, SX_TIMER_INDEX, s_slope_irq.compare);
     timer_ll_enable_alarm(SX_TIMER_HW, SX_TIMER_INDEX, true);
     if (!__atomic_load_n(&s_slope_irq.enabled, __ATOMIC_ACQUIRE)) {
@@ -299,6 +341,37 @@ static void IRAM_ATTR sx_slope_tick(void *unused)
         return;
     }
     sx_slope_stats_t *stats = s_slope_irq.stats;
+    if (s_slope_irq.iq) {
+        if (__atomic_load_n(&s_slope_closing,__ATOMIC_RELAXED) ||
+            __atomic_load_n(&s_slope_filter_changed,__ATOMIC_RELAXED) ||
+            __atomic_load_n(&s_slope_irq.yield_bus,__ATOMIC_RELAXED)) {
+            sx_slope_irq_done(true,false);
+            return;
+        }
+        const unsigned sample=sx_iq_read();
+        uint64_t slot=(timer_us+8)>>4;
+        if(slot<=s_slope_irq.last_slot) return;
+        unsigned lost=sx_slope_missing_slots(s_slope_irq.last_slot,slot);
+        stats->missed+=lost;
+        /* A short stall can damage a symbol but should not shift the
+         * remainder of the call. Bound the work to eight output words. */
+        if(lost>32) {s_slope.gap=true;s_slope_irq.iq_count=0;}
+        else for(unsigned k=0;k<lost;k++) sx_iq_pack(stats,s_slope_irq.iq_last);
+        s_slope_irq.iq_last=sample;
+        s_slope_irq.last_slot=slot;
+        sx_iq_pack(stats,sample);
+        /* Never reenter continuously if peripheral reads stall or the
+         * timer takes too long. Let the scheduler service the watchdog. */
+        if(esp_cpu_get_cycle_count()-start>=10u*CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ) {
+            stats->early++;
+            if(++s_slope_irq.slow_run>=4) {
+                timer_ll_enable_alarm(SX_TIMER_HW,SX_TIMER_INDEX,false);
+                sx_slope_irq_done(false,true);
+            }
+        } else s_slope_irq.slow_run=0;
+        if(s_slope_irq.slow_run==0) stats->fast_retry_run=0;
+        return;
+    }
     if (s_slope_irq.pending) {
         const uint32_t age = esp_cpu_get_cycle_count() - s_slope_irq.pending_started;
         if (sx_slope_collect_early(age, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ)) {
@@ -345,6 +418,10 @@ static void IRAM_ATTR sx_slope_tick(void *unused)
     }
     if (ls_lora_hw_busy_level()) {
         stats->busy++;
+        /* A single BUSY sample is recoverable at the next timer tick.
+         * Never start SPI while BUSY. For a longer stall yield the bus
+         * and mark a discontinuity as before. */
+        if (sx_slope_busy_retry(s_slope_irq.last_slot, slot, s_slope.gap)) return;
         sx_slope_irq_done(false, false);
         return;
     }
@@ -417,7 +494,7 @@ static void sx_slope_pause_irq(void)
 static bool sx_slope_start_irq(void)
 {
     if (esp_intr_enable(s_slope_irq.timer) != ESP_OK) return false;
-    s_slope_irq.compare = SX_SLOPE_TICK_US;
+    s_slope_irq.compare = s_slope_irq.iq ? 16 : SX_SLOPE_TICK_US;
     s_slope_irq.last_slot = 0;
     s_slope_irq.last_launch = 0;
     timer_ll_set_reload_value(SX_TIMER_HW, SX_TIMER_INDEX, 0);
@@ -440,9 +517,48 @@ static void sx_slope_free_timer(void)
     sx_slope_drop_timer();
 }
 
+/* BUSY becomes a clock and SPI reads are unavailable until the raw
+ * restore write. Keep the bus exclusively leased until readback succeeds
+ * or the radio has been reset. DIO2 remains the antenna switch. */
+static esp_err_t sx_iq_mux(uint8_t value)
+{
+    spi_transaction_t t={.flags=SPI_TRANS_USE_TXDATA|SPI_TRANS_USE_RXDATA,
+        .length=32,.tx_data={OP_WRITE_REGISTER,0x05,0x87,value},.override_freq_hz=2000000};
+    return spi_device_polling_transmit(ls_lora_hw_dev(),&t);
+}
+
+static esp_err_t sx_iq_release(void)
+{
+    esp_err_t err=sx_iq_mux(s_slope_irq.saved_mux);
+    esp_rom_delay_us(60);
+    uint8_t data[8] __attribute__((aligned(4)))={OP_READ_REGISTER,0x05,0x87,0,0};
+    spi_transaction_t check={.length=40,.tx_buffer=data,.rx_buffer=data};
+    if(err!=ESP_OK || !ls_lora_hw_wait_not_busy(20) ||
+       spi_device_polling_transmit(ls_lora_hw_dev(),&check)!=ESP_OK ||
+       data[4]!=s_slope_irq.saved_mux) {
+        (void)ls_lora_hw_reset();
+        err=ESP_FAIL;
+        ESP_LOGE(TAG,"SX I/Q pin restore failed");
+    }
+    spi_device_release_bus(ls_lora_hw_dev());
+    return err;
+}
+
+static esp_err_t sx_iq_acquire(void)
+{
+    if(sx_read_reg(0x0587,&s_slope_irq.saved_mux,1)!=ESP_OK ||
+       !ls_lora_hw_wait_not_busy(20)) return ESP_FAIL;
+    if(spi_device_acquire_bus(ls_lora_hw_dev(),portMAX_DELAY)!=ESP_OK) return ESP_FAIL;
+    if(sx_iq_mux(0xe4)!=ESP_OK) { (void)sx_iq_release();return ESP_FAIL; }
+    esp_rom_delay_us(60);
+    s_slope_irq.iq_count=s_slope_irq.slow_run=0;
+    return ESP_OK;
+}
+
 static bool sx_slope_capture_irq(sx_slope_stats_t *stats, int64_t report_at)
 {
-    if (ls_lora_hw_slope_spi(true) != ESP_OK) {
+    s_slope_irq.iq=s_slope.bw<0;
+    if ((s_slope_irq.iq ? sx_iq_acquire() : ls_lora_hw_slope_spi(true)) != ESP_OK) {
         stats->fast_faults++;
         stats->fast_retry_run++;
         return false;
@@ -450,7 +566,7 @@ static bool sx_slope_capture_irq(sx_slope_stats_t *stats, int64_t report_at)
     if (!s_slope_irq.started) {
         s_slope_irq.started = sx_slope_start_irq();
         if (!s_slope_irq.started) {
-            (void)ls_lora_hw_slope_spi(false);
+            if(s_slope_irq.iq) (void)sx_iq_release();else (void)ls_lora_hw_slope_spi(false);
             stats->fast_faults++;
             stats->fast_retry_run++;
             return false;
@@ -480,7 +596,8 @@ static bool sx_slope_capture_irq(sx_slope_stats_t *stats, int64_t report_at)
             __atomic_store_n(&s_slope_irq.yield_bus, true, __ATOMIC_RELAXED);
     } while (!notified && stalled < SX_SLOPE_STALL_WATCHES);
     __atomic_store_n(&s_slope_irq.enabled, false, __ATOMIC_RELEASE);
-    const esp_err_t released = ls_lora_hw_slope_spi(false);
+    if(s_slope_irq.iq) sx_slope_pause_irq();
+    const esp_err_t released = s_slope_irq.iq ? sx_iq_release() : ls_lora_hw_slope_spi(false);
     ls_lora_hw_session(false);
     if (!notified) stats->watch_faults++;
     if (!notified || s_slope_irq.fault || released != ESP_OK) {

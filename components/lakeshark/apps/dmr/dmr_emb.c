@@ -151,7 +151,10 @@ int dmr_emb_lc_decode(const uint32_t frag[4], uint8_t lc9[DMR_LC_BYTES])
         M[k % 8][k / 8] = (uint8_t)((frag[k / 32] >> (31 - k % 32)) & 1u);
 
     int fixed = 0;
-    for (unsigned r = 0; r < 7; r++) {
+    /* Row 7 is the XOR of seven valid extended Hamming codewords.
+     * Linearity makes it a valid codeword too. Correct that row before
+     * checking all column parities, including when only row 7 was hit. */
+    for (unsigned r = 0; r < 8; r++) {
         const int e = hamming16_correct(M[r]);
         if (e < 0) return -1;
         fixed += e;

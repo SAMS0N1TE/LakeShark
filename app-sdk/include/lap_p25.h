@@ -5,7 +5,9 @@
 enum { LAP_P25_RX=1, LAP_P25_TX, LAP_P25_PUSH, LAP_P25_PULL,
        LAP_P25_FINISH, LAP_P25_STATS, LAP_P25_STOP, LAP_P25_SX_FILTER,
        LAP_DMR_BENCH_ASK, LAP_DMR_BENCH_SEND,
-       LAP_DMR_PTT_BEGIN, LAP_DMR_PTT_HOLD, LAP_DMR_PTT_FINISH };
+       LAP_DMR_PTT_BEGIN, LAP_DMR_PTT_HOLD, LAP_DMR_PTT_FINISH, LAP_DMR_TTS_TAP };
+/* TAP accepts a single clip in the foreground touch callback. On return
+ * 1, close RX and poll SEND with dialog = -1 and identical settings. */
 /* Private T-Display development test. ASK returns a confirmation handle.
  * SEND polls that handle with the identical request, returning 0 while
  * pending, a TX handle once, or a negative error. Local simplex origin

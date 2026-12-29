@@ -19,7 +19,7 @@
 
 enum {
     COLOUR_MASK = 15,
-    PI_HEADER = 0, VOICE_HEADER = 1, TERMINATOR = 2, PRIVACY_OPTION = 0x40,
+    PI_HEADER = 0, VOICE_HEADER = 1, TERMINATOR = 2,
     SYNC_DIBITS = DMR_SYNC_BITS / 2,
     SYNC_LAST = DMR_SYNC_OFFSET_BITS / 2 + SYNC_DIBITS - 1,
     SYNC_BACK = STAR_DMR_BURST_DIBITS - SYNC_LAST,
@@ -313,8 +313,7 @@ static void mute(const slot_t *track, unsigned polarity, lap_p25_stats_t *stats)
 
 static bool unsupported_lc(const dmr_lc_t *lc)
 {
-    return lc->protect_flag || lc->fid || (lc->service_options & PRIVACY_OPTION) ||
-           (lc->flco != DMR_FLCO_GROUP_VOICE && lc->flco != DMR_FLCO_UNIT_VOICE);
+    return !dmr_lc_is_voice(lc) || dmr_lc_protected(lc);
 }
 
 static void data_burst(slot_t *track, unsigned polarity, star_dmr_channel_t channel,
@@ -365,7 +364,8 @@ static void schedule(slot_t *track, const eye_t *eye)
     track->next_at = eye->at + (uint32_t)whole;
     track->next_frac = first - (float)whole;
     /* Leave room for the last symbol and its interpolation margin. */
-    track->ready_at = track->next_at + (unsigned)(STAR_DMR_BURST_DIBITS * SYMBOL_PERIOD) + 4u;
+    track->ready_at = track->next_at + (unsigned)(STAR_DMR_BURST_DIBITS * SYMBOL_PERIOD) +
+                      (stream.fixed_clock ? 7u : 4u);
     track->high = eye->high;
     track->low = eye->low;
 }
@@ -437,13 +437,18 @@ static void on_sync(const pattern_t *pattern, bool data, const eye_t *eye,
 static bool embedded_burst(unsigned polarity, const slot_t *track, unsigned lcss,
                            uint8_t *colour, bool *privacy, uint8_t *burst, eye_t *grid)
 {
-    static const float phases[] = { 0, -0.35f, 0.35f, -0.7f, 0.7f, -1.05f, 1.05f, -1.4f, 1.4f };
+    /* Fixed-clock input anchors B-F to A. A delayed A moves every
+     * prediction early, while a delayed B-F moves just that burst late.
+     * Search +/-269 us on that path. Still require the expected EMB,
+     * slot and color and rank valid candidates by whole-burst error. */
+    const int steps = stream.fixed_clock ? 12 : 4;
     /* Reject valid-looking EMB fields in a window without a four-level eye. */
     const float half = 0.5f * (track->high - track->low);
     float best = STAR_DMR_BURST_DIBITS * half * half * 0.18f;
     bool found = false;
-    for (unsigned i = 0; i < sizeof(phases) / sizeof(phases[0]); ++i) {
-        const eye_t eye = { track->next_at, track->next_frac + phases[i], SYMBOL_PERIOD,
+    for (int i = 0; i <= 2 * steps; ++i) {
+        const float phase = (i & 1 ? -(i + 1) / 2 : i / 2) * 0.35f;
+        const eye_t eye = { track->next_at, track->next_frac + phase, SYMBOL_PERIOD,
                             track->high, track->low };
         uint8_t candidate[STAR_DMR_BURST_BYTES], cc, ls;
         bool pi;
