@@ -486,6 +486,6 @@ static void pump(void) {
 
 #include "panel.h"
 
-LAP_APP(.id="walkie", .name="StarLight", .sub="FM, P25 + DMR voice", .version="0.8.6",
+LAP_APP(.id="walkie", .name="StarLight", .sub="FM, P25 + DMR voice", .version="0.8.7",
         .author="LakeShark", .flags=LAP_CAP_RADIO_RX|LAP_CAP_RADIO_TX|LAP_CAP_MIC, .icon=LAP_ICON_TOWER,
         .color=LAP_CYAN, .enter=enter, .leave=leave, .draw=draw, .key=key, .touch=touch);

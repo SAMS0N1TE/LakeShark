@@ -39,6 +39,18 @@ static void say_pick(int choice) {
     } else if(choice==2) say_prepare("Radio check. One, two, three.");
     else if(choice==3 && say.length>0) say.selected=true;
 }
+/* A full stop starts a new synthesis pass on sentence-based voices.
+ * Use a clause pause within a radio clip. Leave the draft, final stop,
+ * decimal points and deliberate ellipses alone. */
+static void say_phrasing(char spoken[81],const char *text) {
+    strcpy(spoken,text);
+    for(int i=0;spoken[i];i++) {
+        if(!i || spoken[i]!='.' || spoken[i-1]=='.' || spoken[i+1]!=' ')continue;
+        int j=i+2;
+        while(spoken[j]==' ')j++;
+        if(spoken[j])spoken[i]=',';
+    }
+}
 static void say_poll(void) {
     if(say.dialog>0) {
         char text[81]={0};
@@ -49,7 +61,9 @@ static void say_poll(void) {
         if(result==1) accept_input(text,choice);
     }
     if(say.handle==LAP_IO_EBUSY) {
-        say.handle=lap_voice_prepare(say.text);
+        char spoken[81];
+        say_phrasing(spoken,say.text);
+        say.handle=lap_voice_prepare(spoken);
         if(say.handle==LAP_IO_EBUSY && lap_millis()-say.requested<15000) return;
         if(say.handle<=0) {say.handle=0;note("TTS busy or unavailable");return;}
     }

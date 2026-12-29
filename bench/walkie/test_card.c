@@ -153,8 +153,10 @@ int lap_voice_play(const int16_t *p,int n){
     return lap_mixer_write(LAP_MIX_VOICE,p,n);
 }
 static int clip_ready,clip_reads,clip_busy;
+static char prepared_text[81];
 int lap_voice_prepare(const char *text){
-    assert(text && *text);
+    assert(text && *text && strlen(text)<sizeof prepared_text);
+    strcpy(prepared_text,text);
     if(clip_busy) {--clip_busy;return LAP_IO_EBUSY;}
     return 93;
 }
@@ -718,6 +720,17 @@ static void check_messages(void) {
     prefs.compact=0;
     hold_ptt(40);assert(!active_mic && !sent);release_ptt();
     clip_ready=36000;
+    char spoken[81];
+    say_phrasing(spoken,"433.450 MHz.  Ready... Over. ");
+    assert(!strcmp(spoken,"433.450 MHz,  Ready... Over. "));
+    say_phrasing(spoken,"Ready? Go! Wait. Copy. Over.");
+    assert(!strcmp(spoken,"Ready? Go! Wait, Copy, Over."));
+    say_phrasing(spoken,"");
+    assert(!*spoken);
+    recall(0);
+    feed(2);
+    assert(!strcmp(prepared_text,"Copy that, Over."));
+    assert(!strcmp(say.text,"Copy that. Over.") && !strcmp(book.slots[0].text,say.text));
     typed="Report from base.";
     key(LAP_KEY_CHAR,'R');assert(!strcmp(started,"R"));feed(14);
     assert(say.selected && say.length && !strcmp(say.text,typed) && clip_wave.n==140);

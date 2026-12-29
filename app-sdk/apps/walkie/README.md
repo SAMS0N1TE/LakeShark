@@ -90,6 +90,11 @@ Tap **MIC**
 to open the Voice panel. The pull-up menu contains the radio check, channel
 report, inbox, preset management and [hands-free reports](ROUTINES.md).
 
+For speech, StarLight uses a short pause between sentences separated by
+a period and a space. The preview and transmission use the same clip.
+The draft and saved presets keep their original punctuation. Decimal
+points, ellipses and closing punctuation are preserved.
+
 The app builds with the LakeShark SDK as `walkie`. `test_star_card` runs the
 analog app with synthetic LR, SX and USB input. `test_star_p25` covers the codec
 and digital app controls with generated samples.
